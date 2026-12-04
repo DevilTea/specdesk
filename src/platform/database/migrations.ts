@@ -523,6 +523,7 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 		up: async (db) => {
 			await db.schema.alterTable('review_threads').addColumn('archive_claim', 'text').execute()
 			await db.schema.alterTable('review_threads').addColumn('archive_held', 'text').execute()
+			await db.schema.alterTable('review_threads').addColumn('archive_attempted_at', 'bigint').execute()
 			await db.schema.alterTable('review_messages').addColumn('edited_at', 'bigint').execute()
 			await db.schema.alterTable('review_messages').addColumn('withdrawn_at', 'bigint').execute()
 			await db.schema.alterTable('review_messages').addColumn('redacted_at', 'bigint').execute()
@@ -558,7 +559,12 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.addColumn('created_at', 'bigint', column => column.notNull())
 				.addColumn('archive_claim', 'text')
 				.addColumn('archive_held', 'text')
+				.addColumn('redact_pending', 'integer', column => column.notNull().defaultTo(0))
 				.addUniqueConstraint('review_tombstones_target', ['project_id', 'thread_id', 'target_position'])
+				.execute()
+			await db.schema.createTable('review_archive_slots')
+				.addColumn('project_id', 'text', column => column.primaryKey().references('projects.id'))
+				.addColumn('last_slot', 'bigint', column => column.notNull())
 				.execute()
 		},
 	},

@@ -12,7 +12,7 @@ import type { ProjectService } from '../../platform/projects/service'
 import { projectRefusal } from '../../platform/projects/state'
 import { holdsConnectionStamp, type ProjectRepositoryStore, type RepositoryRecord } from '../../platform/repositories/store'
 import { ARCHIVE_DIRECTORY, messageFile, threadFile, threadFilePath, tombstoneFile, validateArchiveFile, type ArchivedAuthor, type ArchivedSeen, type ArchiveFile } from '../../platform/reviews/archive-format'
-import { archiveCommitViolations, createArchiveCommit, listTreeEntries, writeArchiveBlobs } from '../../platform/reviews/archive-git'
+import { archiveCommitViolations, createArchiveCommit, listTreeEntries, pruneUnreachableObjects, writeArchiveBlobs } from '../../platform/reviews/archive-git'
 import { DECISION_TOMBSTONE_POSITION, type ReviewAuthor, type ReviewDecisionRecord, type ReviewMessageRecord, type ReviewSeen, type ReviewThreadRecord, type ReviewThreadStore, type ReviewTombstoneRecord } from '../../platform/reviews/store'
 import { DEFAULT_REVIEW_ARCHIVE_HOUR } from '../../platform/reviews/threads'
 import type { BackupSigner } from '../../platform/secret-key'
@@ -96,8 +96,12 @@ export type ReviewArchiver = Readonly<{
 	runProject(projectId: string, options?: Readonly<{ immediate?: boolean }>): Promise<ArchiveRunResult>
 	/** 封存專案的第 3 步（D185）：立刻歸檔已經定案的留言串，回傳還沒歸檔的。歸檔沒有成功時丟出錯誤（封存照常完成）。 */
 	archiveFinalizedThreads(projectId: string): Promise<Readonly<{ unarchived: readonly string[] }>>
-	/** 排程到了（`at` 是這一次的 UTC 整點）：離峰時段是這個整點、有東西要歸檔的專案各歸檔一次。 */
-	runDue(at?: number): Promise<void>
+	/** 排程到了：離峰時段剛過、還沒處理過的專案各處理一次（D291）。 */
+	runDue(): Promise<void>
+	/** 這個標記是不是一次正在進行的歸檔（D297：只有正在進行時才拒絕新增刪除標記，結果不明留下的標記不算）。 */
+	isActiveClaim(claim: string): boolean
+	/** 清掉這個專案 clone 裡沒有被引用的物件（D297），在獨占的 git 鎖裡。 */
+	pruneClone(projectId: string): Promise<void>
 	/** 實例守衛完成後開始排程。 */
 	start(ready?: Promise<void>): void
 	close(): Promise<void>
@@ -125,6 +129,8 @@ export type ReviewArchiverOptions = Readonly<{
 	/** 測試用：蓋過 Workspace 設定的離峰 UTC 整點（`review.archive.offPeakHour`）。 */
 	hour?: number
 	now?: () => number
+	/** 測試用：排程看的專案（預設是所有還在的專案；共用資料庫的測試只看自己的專案）。 */
+	listProjects?: () => Promise<readonly string[]>
 	/** 測試用：每一次 push 之前（例如讓遠端在這時候前進）。 */
 	beforePush?: (projectId: string, attempt: number) => Promise<void>
 	/** 測試用：push 成功之後、刪資料庫之前（丟出錯誤模擬崩潰）。 */
@@ -227,11 +233,12 @@ export function latestArchiveSlot(at: number, hour: number): number {
 }
 
 /**
- * 該不該歸檔（D99、D291〔推得：第一版每天在離峰時段跑一次〕）：上一次歸檔（`lastRun`）之後，又經過了一次這個專案的離峰時段。沒有上一次的
- * 紀錄（服務剛啟動）時當作今天（UTC）還沒跑過：錯過的離峰時段在同一天補跑，不會在凌晨補跑前一天的。
+ * 該不該歸檔（D99、D291〔推得：第一版每天在離峰時段跑一次〕）：最近一次離峰時段落在（上一次處理過的時段, 現在］裡。離峰時段過了就算用掉，
+ * 不論當時有沒有東西要歸檔；前一批跑太久、程序暫停或重新啟動而錯過的時段在下一次排程補跑，但不會補一個已經處理過的時段。沒有紀錄時
+ * （第一次看到這個專案）只算最近一小時內的時段。
  */
-export function archiveDue(at: number, hour: number, lastRun: number | undefined): boolean {
-	return latestArchiveSlot(at, hour) > (lastRun ?? Math.floor(at / DAY_MS) * DAY_MS - 1)
+export function archiveDue(now: number, hour: number, lastSlot: number | undefined): boolean {
+	return latestArchiveSlot(now, hour) > (lastSlot ?? now - 3_600_000)
 }
 
 /** 依大小上限把檔案分成好幾個 commit（D74、D99）：照順序裝，裝不下就開新的一個；一個檔案永遠自己放得下（呼叫端先確認）。 */
@@ -260,8 +267,10 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 	const now = options.now ?? Date.now
 	const layoutOf = (projectId: string) => projectDataLayout(options.dataDirectory, projectId)
 	let timer: ReturnType<typeof setTimeout> | undefined
-	/** 每個專案上一次排程歸檔的時間（排程的那個整點，{@link archiveDue}）。 */
-	const lastRuns = new Map<string, number>()
+	/** 正在進行的歸檔的標記（D297）。 */
+	const activeClaims = new Set<string>()
+	/** 這一次歸檔清掉了之前寫進 clone 的內容、結束後要清 clone 的專案（D297）。 */
+	const pruneAfter = new Set<string>()
 	/** 設定讀不到而跳過、已經記過 log 的那一天（UTC 的日序）。 */
 	const skipLogged = new Map<string, number>()
 	let closed = false
@@ -366,6 +375,8 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 
 		const store = await options.reviews()
 		const claim = generateUuidV7()
+		// 標上之前先登記：新增刪除標記時看到這個標記就知道歸檔正在進行（D297）。
+		activeClaims.add(claim)
 		const claimed = await store.claimArchive(projectId, { claim, closedBefore: immediate ? null : now() - waitMs })
 		const held = new Map<string, readonly string[]>()
 		const heldTombstones = new Map<string, readonly string[]>()
@@ -410,13 +421,18 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 				threadFiles.set(threadId, files)
 			}
 			const tombstoneFiles = new Map(claimed.tombstones.map(tombstone => [tombstone.id, { tombstone, file: tombstoneArchiveFile(tombstone) }]))
-			const ordered = [...threadFiles.values()].flat().concat([...tombstoneFiles.values()].map(item => item.file))
+			// 前一次結果不明之後新增、還沒清掉內容的刪除標記（D297）：那些留言串的內容先只算 ID，不寫進 clone，照遠端確定之後再決定。
+			const pendingThreads = new Set<string>()
+			for (const threadId of threadFiles.keys()) if (await store.pendingRedactions(projectId, threadId) > 0) pendingThreads.add(threadId)
+			const ordered = [...threadFiles].filter(([id]) => !pendingThreads.has(id)).flatMap(([, files]) => files).concat([...tombstoneFiles.values()].map(item => item.file))
+			const pendingFiles = [...threadFiles].filter(([id]) => pendingThreads.has(id)).flatMap(([, files]) => files)
 			const repoPath = (file: ArchiveFile) => `${workspacePath}/${file.path}`
-			const { oids, existing } = await local(projectId, async s => ({
+			const { oids, pendingOids, existing } = await local(projectId, async s => ({
 				oids: await writeArchiveBlobs(s, clone, ordered),
+				pendingOids: await writeArchiveBlobs(s, clone, pendingFiles, { write: false }),
 				existing: await listTreeEntries(s, clone, tip, [...new Set([...threadFiles.keys(), ...claimed.tombstones.map(item => item.threadId)])].map(id => `${workspacePath}/${ARCHIVE_DIRECTORY}/${id}`)),
 			}))
-			const oidOf = new Map(ordered.map((file, index) => [repoPath(file), oids[index]!]))
+			const oidOf = new Map([...ordered.map((file, index) => [repoPath(file), oids[index]!] as const), ...pendingFiles.map((file, index) => [repoPath(file), pendingOids[index]!] as const)])
 			/** 和歸檔分支上已經有的比：`landed` 全部已經在；`differs` 有內容不同的；其他回傳要新增的。 */
 			const compare = (files: readonly ArchiveFile[]): Readonly<{ kind: 'landed' }> | Readonly<{ kind: 'differs' }> | Readonly<{ kind: 'add'; entries: readonly Entry[] }> => {
 				const entries: Entry[] = []
@@ -428,6 +444,29 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 				}
 				return entries.length === 0 ? { kind: 'landed' } : { kind: 'add', entries }
 			}
+			// 等著清掉內容的留言串：前一次已經落地（遠端的檔案和清掉之前的內容一樣）就是歸檔後的刪除（D292，只是不顯示）；沒有落地時先清掉內容，
+			// 照清掉之後的狀態重新產生（D297）。之前沒落地的那一次已經把內容寫進 clone 的話，這一次結束後清掉 clone 裡沒有被引用的物件。
+			for (const threadId of pendingThreads) {
+				if (compare(threadFiles.get(threadId)!).kind === 'landed') continue
+				await store.applyRedactions(projectId, threadId)
+				const content = await store.archiveContent(projectId, threadId)
+				if (!content) {
+					threadFiles.delete(threadId)
+					continue
+				}
+				if (content.thread.archiveAttemptedAt !== null) pruneAfter.add(projectId)
+				const files = threadArchiveFiles(content.thread, content.messages, content.decision)
+				if (files.some(file => !validateArchiveFile(file.path, file.bytes).ok)) {
+					threadFiles.delete(threadId)
+					held.set(threadId, ['review_archive.invalid_schema'])
+					continue
+				}
+				threadFiles.set(threadId, files)
+				const written = await local(projectId, s => writeArchiveBlobs(s, clone, files))
+				files.forEach((file, index) => oidOf.set(repoPath(file), written[index]!))
+			}
+			// 內容寫進了 clone 的物件：之後清掉內容時要順便清 clone（D297）。落地的會整個刪掉。
+			await store.markArchiveAttempt(projectId, [...threadFiles.keys()])
 			const landedThreads: string[] = []
 			const units: Unit[] = []
 			for (const [threadId, files] of threadFiles) {
@@ -551,6 +590,7 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		finally {
 			// 丟出錯誤：push 還沒開始時標記放開，下一次再歸檔；push 已經開始時可能已經落地，標記留著，下一次照遠端確定。
 			if (!finished) await store.finishArchive(projectId, { claim, archived: [], archivedTombstones: [], held: new Map(), heldTombstones: new Map(), evaluated: false, keepClaims: pushInFlight }).catch((error: unknown) => log.warn(`specdesk: releasing the review archive claim of project ${projectId} failed: ${error instanceof Error ? error.message : String(error)}`))
+			activeClaims.delete(claim)
 		}
 	}
 
@@ -567,8 +607,13 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 			if ('reason' in limits) return result('skipped', branch, { reason: limits.reason })
 			if (limits.branch !== branch) return result('skipped', branch, { reason: 'archive_branch_changed' })
 			const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, branch, immediate, attempt, limits))
+			if (pruneAfter.delete(projectId)) await pruneClone(projectId).catch((error: unknown) => log.warn(`specdesk: pruning the clone of project ${projectId} after removing review content failed: ${error instanceof Error ? error.message : String(error)}`))
 			if (outcome.kind === 'done') return outcome.result
 		}
+	}
+
+	async function pruneClone(projectId: string): Promise<void> {
+		await options.gitLock.exclusive(projectId, () => session({ kind: 'none' }, s => pruneUnreachableObjects(s, layoutOf(projectId).clone)))
 	}
 
 	async function runProject(projectId: string, runOptions: Readonly<{ immediate?: boolean }> = {}): Promise<ArchiveRunResult> {
@@ -597,14 +642,18 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 	}
 
 	/**
-	 * 排程到了（`at` 是這一次的 UTC 整點）：每個有東西要歸檔的專案，上一次歸檔之後又經過了它的離峰時段（`review.archive.offPeakHour`）
-	 * 時歸檔一次（{@link archiveDue}）。前一批跑太久、程序暫停或計時器晚到而錯過的離峰時段，在下一次排程補跑，每個專案每天（UTC）一次。
-	 * 先用最短的等待時間（1 小時）找出可能有東西的專案，實際的等待時間由各專案的設定決定。設定讀不到的專案跳過，同一天只記一次 log。
+	 * 排程到了：每個專案的離峰時段（`review.archive.offPeakHour`）落在（上一次處理過的時段, 現在］裡時，記下這個時段（用掉了），有東西要
+	 * 歸檔就歸檔一次（{@link archiveDue}）。處理過的時段記在資料庫，重新啟動之後同一個時段不會再跑。一律照現在的時間判斷（計時器晚到也
+	 * 一樣）。設定讀不到、又有東西要歸檔的專案跳過，同一天只記一次 log。
 	 */
-	async function runDue(at: number = now()): Promise<void> {
-		const today = Math.floor(at / DAY_MS)
+	async function runDue(): Promise<void> {
+		const store = await options.reviews()
 		let projects: readonly string[]
-		try { projects = await (await options.reviews()).projectsWithArchiveWork(now() - (options.waitMs ?? REVIEW_ARCHIVE_SETTING_LIMITS.waitHours.min * HOUR_MS)) }
+		let work: ReadonlySet<string>
+		try {
+			projects = options.listProjects ? await options.listProjects() : await store.liveProjectIds()
+			work = new Set(await store.projectsWithArchiveWork(now() - (options.waitMs ?? REVIEW_ARCHIVE_SETTING_LIMITS.waitHours.min * HOUR_MS)))
+		}
 		catch (error) {
 			log.warn(`specdesk: listing the projects to archive review threads for failed: ${error instanceof Error ? error.message : String(error)}`)
 			return
@@ -614,18 +663,28 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 			try {
 				const located = await archiveSettings(projectId)
 				if ('reason' in located) {
-					if (skipLogged.get(projectId) !== today) log.info(`specdesk: the review archive of project ${projectId} is skipped (${located.reason}); it is checked again every hour.`)
+					const today = Math.floor(now() / DAY_MS)
+					if (work.has(projectId) && skipLogged.get(projectId) !== today) log.info(`specdesk: the review archive of project ${projectId} is skipped (${located.reason}); it is checked again every hour.`)
 					skipLogged.set(projectId, today)
 					continue
 				}
-				if (!archiveDue(at, located.hour, lastRuns.get(projectId))) continue
-				lastRuns.set(projectId, at)
+				const at = now()
+				const slot = latestArchiveSlot(at, located.hour)
+				const last = await store.lastArchiveSlot(projectId)
+				if (!archiveDue(at, located.hour, last)) {
+					// 第一次看到這個專案：記下最近的時段當作起點。
+					if (last === undefined) await store.recordArchiveSlot(projectId, slot)
+					continue
+				}
+				// 時段用掉了：先記下（跑到一半中斷也不會在同一個時段再跑），有東西要歸檔才跑。
+				await store.recordArchiveSlot(projectId, slot)
+				if (!work.has(projectId)) continue
 				const refused = await stateRefusal(projectId)
 				const outcome = refused ? result('skipped', null, { reason: refused }) : await runLocated(projectId, located.branch, {})
-				if (outcome.kind === 'failed' || outcome.kind === 'skipped') log.info(`specdesk: the review archive of project ${projectId} did not run (${outcome.reason ?? outcome.kind}); it is retried the next day.`)
+				if (outcome.kind === 'failed' || outcome.kind === 'skipped') log.info(`specdesk: the review archive of project ${projectId} did not run (${outcome.reason ?? outcome.kind}); it runs again at its next off-peak hour.`)
 			}
 			catch (error) {
-				log.warn(`specdesk: archiving the review threads of project ${projectId} failed; it is retried at the next run: ${error instanceof Error ? error.message : String(error)}`)
+				log.warn(`specdesk: archiving the review threads of project ${projectId} failed; it runs again at its next off-peak hour: ${error instanceof Error ? error.message : String(error)}`)
 			}
 		}
 	}
@@ -637,7 +696,7 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		const delay = Math.min(Math.max(next - now(), 1000), 2 ** 31 - 1)
 		timer = setTimeout(() => {
 			timer = undefined
-			running = runDue(next).finally(() => {
+			running = runDue().finally(() => {
 				running = undefined
 				schedule()
 			})
@@ -649,6 +708,8 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		runProject,
 		archiveFinalizedThreads,
 		runDue,
+		isActiveClaim: (claim: string) => activeClaims.has(claim),
+		pruneClone,
 		start(ready?: Promise<void>) {
 			if (timer !== undefined || closed) return
 			void (ready ?? Promise.resolve()).then(() => schedule(), () => {})

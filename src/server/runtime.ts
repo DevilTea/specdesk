@@ -199,6 +199,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 	// Review 留言串（P1-10）：資料在平台資料庫；版本從變更集（`compareIndexes`）或長期分支的 Git 物件讀。
 	const reviews: ReviewService = createReviewService({
 		archive: archiveReader,
+		// 只有正在進行的歸檔才擋新增刪除標記；清掉內容之後清 clone 裡沒有被引用的物件（D297）。
+		archiveClaims: { isActive: claim => reviewArchiver.isActiveClaim(claim), prune: projectId => reviewArchiver.pruneClone(projectId) },
 		projects: projectService,
 		changeSets: options.changeSetStore ?? getChangeSetStore,
 		changeSetService: () => changeSets,

@@ -81,12 +81,14 @@ describe('review archive files (P1-11)', () => {
 		expect(latestArchiveSlot(at(7, 3), 3)).toBe(at(7, 3))
 		expect(latestArchiveSlot(at(7, 2, 59), 3)).toBe(at(6, 3))
 		expect(latestArchiveSlot(at(31, 23, 59), 23)).toBe(at(31, 23))
-		// 服務剛啟動（沒有紀錄）：今天的離峰時段之前不跑，之後補跑；不會在凌晨補跑前一天的。
+		// 第一次看到這個專案（沒有紀錄）：只算最近一小時內的時段；早就過了的時段不補跑。
 		expect(archiveDue(at(7, 1), 3, undefined)).toBe(false)
 		expect(archiveDue(at(7, 3), 3, undefined)).toBe(true)
-		expect(archiveDue(at(7, 5), 3, undefined)).toBe(true)
-		// 跑過之後同一天不再跑，第二天的離峰時段（或之後）再跑一次。
+		expect(archiveDue(at(7, 3, 59), 3, undefined)).toBe(true)
+		expect(archiveDue(at(7, 5), 3, undefined)).toBe(false)
+		// 處理過的時段不再跑（不論當時有沒有東西要歸檔）；下一個時段（或之後補跑）再處理。
 		expect(archiveDue(at(7, 5), 3, at(7, 3))).toBe(false)
+		expect(archiveDue(at(7, 15), 3, at(7, 3))).toBe(false)
 		expect(archiveDue(at(8, 2), 3, at(7, 3))).toBe(false)
 		expect(archiveDue(at(8, 4), 3, at(7, 3))).toBe(true)
 		// 離峰時段是 23 點、前一批跑過午夜：第二天凌晨照樣補跑前一天的。
@@ -98,11 +100,12 @@ describe('review archive files (P1-11)', () => {
 		onTestFinished(() => { vi.useRealTimers() })
 		const runs: string[] = []
 		const hours: Record<string, number> = { p1: 3, p2: 4 }
+		const slots = new Map<string, number>()
 		const settings = { ...currentManifest(), review: { archive: {} } }
 		const archiver = createReviewArchiver({
 			projects: async () => ({ projectState: async () => ({ phase: 'ready', archived: false, credentialsFailed: false, deleted: false }) }) as never,
 			repositories: async () => ({}) as never,
-			reviews: async () => ({ projectsWithArchiveWork: async () => ['p1', 'p2'] }) as never,
+			reviews: async () => ({ projectsWithArchiveWork: async () => ['p1', 'p2'], liveProjectIds: async () => Object.keys(hours), lastArchiveSlot: async (id: string) => slots.get(id), recordArchiveSlot: async (id: string, slot: number) => { slots.set(id, Math.max(slots.get(id) ?? 0, slot)) } }) as never,
 			workspaceSettings: () => ({
 				projectSettings: async (projectId: string) => ({ state: 'valid', settings: { ...settings, review: { archive: { offPeakHour: hours[projectId] } } } }),
 				longLivedBranches: async () => ['main'],
@@ -125,11 +128,12 @@ describe('review archive files (P1-11)', () => {
 		archiver.start()
 		await vi.advanceTimersByTimeAsync(2 * 24 * 3_600_000)
 		await archiver.close()
+		// p2 的 4 點被 p1 蓋過：p1 一結束就補跑（同一次排程照現在的時間判斷），每天一次。
 		expect(runs).toEqual([
 			'p1@2026-12-05T03:00:00.000Z',
-			'p2@2026-12-05T05:00:00.000Z',
+			'p2@2026-12-05T04:10:00.000Z',
 			'p1@2026-12-06T03:00:00.000Z',
-			'p2@2026-12-06T05:00:00.000Z',
+			'p2@2026-12-06T04:10:00.000Z',
 		])
 	})
 
@@ -141,10 +145,12 @@ describe('review archive files (P1-11)', () => {
 			vi.useRealTimers()
 		})
 		let reads = 0
+		const hours: Record<string, number> = { p3: 3 }
+		const slots = new Map<string, number>()
 		const archiver = createReviewArchiver({
 			projects: async () => ({ projectState: async () => ({ phase: 'ready', archived: false, credentialsFailed: false, deleted: false }) }) as never,
 			repositories: async () => ({}) as never,
-			reviews: async () => ({ projectsWithArchiveWork: async () => ['p3'] }) as never,
+			reviews: async () => ({ projectsWithArchiveWork: async () => ['p3'], liveProjectIds: async () => Object.keys(hours), lastArchiveSlot: async (id: string) => slots.get(id), recordArchiveSlot: async (id: string, slot: number) => { slots.set(id, Math.max(slots.get(id) ?? 0, slot)) } }) as never,
 			workspaceSettings: () => ({
 				projectSettings: async () => {
 					reads++

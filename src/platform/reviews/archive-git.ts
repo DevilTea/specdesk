@@ -23,8 +23,11 @@ function check(step: string, result: GitResult): string {
 
 const temporaryName = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`
 
-/** 檔案寫成 blob（`hash-object -w`，不套用任何 filter），回傳照順序的 blob ID。 */
-export async function writeArchiveBlobs(session: GitSession, cwd: string, files: readonly ArchiveFile[]): Promise<readonly string[]> {
+/**
+ * 檔案寫成 blob（`hash-object -w`，不套用任何 filter），回傳照順序的 blob ID。`write: false` 時只算 ID、不寫進物件庫（還不確定要不要寫的
+ * 內容，例如等著清掉的訊息，D297）。
+ */
+export async function writeArchiveBlobs(session: GitSession, cwd: string, files: readonly ArchiveFile[], options: Readonly<{ write?: boolean }> = {}): Promise<readonly string[]> {
 	if (files.length === 0) return []
 	const directory = join(session.directory, temporaryName('archive-blobs'))
 	await mkdir(directory, { recursive: true, mode: 0o700 })
@@ -34,7 +37,7 @@ export async function writeArchiveBlobs(session: GitSession, cwd: string, files:
 		await writeFile(path, file.bytes)
 		paths.push(path)
 	}
-	const ids = check('write the archive files', await session.run(['hash-object', '-w', '--no-filters', '--stdin-paths'], { cwd, input: `${paths.join('\n')}\n` })).split('\n').map(line => line.trim()).filter(line => line !== '')
+	const ids = check('write the archive files', await session.run(['hash-object', ...(options.write === false ? [] : ['-w']), '--no-filters', '--stdin-paths'], { cwd, input: `${paths.join('\n')}\n` })).split('\n').map(line => line.trim()).filter(line => line !== '')
 	if (ids.length !== files.length) throw new ChangeSetGitError('write the archive files', { ok: false, failure: 'other', detail: `hash-object returned ${ids.length} IDs for ${files.length} files` })
 	return ids
 }
@@ -68,6 +71,14 @@ export async function createArchiveCommit(session: GitSession, cwd: string, inpu
 	const tree = check('write the archive tree', await session.run(['write-tree'], { cwd, indexFile })).trim()
 	const identity = ['-c', `user.name=${input.identity.name}`, '-c', `user.email=${input.identity.email}`]
 	return check('create the archive commit', await session.run([...WRITE_CONFIG, ...identity, 'commit-tree', tree, '-p', input.parent, '-m', input.message(tree, [input.parent])], { cwd })).trim()
+}
+
+/**
+ * 清掉 clone 裡沒有被任何東西引用的物件（D297：沒有落地的歸檔留下的 blob 和 commit，裡面可能有之後清掉的內容）。`git prune` 照 ref、
+ * reflog、每個 worktree 的 HEAD 和 index 判斷引用，引用得到的一律保留。呼叫端持有這個專案的獨占 git 鎖（沒有進行中的寫入）。
+ */
+export async function pruneUnreachableObjects(session: GitSession, cwd: string): Promise<void> {
+	check('prune unreachable objects', await session.run([...WRITE_CONFIG, 'prune', '--expire=now'], { cwd }))
 }
 
 /** 好幾個 blob 的內容（`cat-file --batch`，照位元組讀）。讀不到的不在結果裡。 */

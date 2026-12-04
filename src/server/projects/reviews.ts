@@ -281,6 +281,11 @@ export type ReviewServiceOptions = Readonly<{
 	/** 已經歸檔的留言串（P1-11）；沒給時只讀資料庫（只測留言串本身的測試）。伺服器一定給。 */
 	archive?: ArchiveReader
 	/**
+	 * 歸檔的標記和 clone 的清理（D297，伺服器接到 `review-archive.ts`）：`isActive` 判斷留言串上的標記是不是正在進行的歸檔（只有那時拒絕
+	 * 新增刪除標記）；`prune` 清掉 clone 裡沒有被引用的物件。沒給時有標記一律當成正在進行，也不清 clone。
+	 */
+	archiveClaims?: Readonly<{ isActive: (claim: string) => boolean; prune: (projectId: string) => Promise<void> }>
+	/**
 	 * 測試用：蓋過 Workspace 設定的等待時間。沒給時照專案預設分支上的 `review.archive.waitHours`（D99、D291，和歸檔用同一個值），設定讀不到時
 	 * 用預設的 24 小時。
 	 */
@@ -740,7 +745,21 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 
 	/** 留言串正在歸檔（那一次已經讀了內容）：這時候不新增刪除標記，等歸檔結束再刪（D297）。 */
 	function beingArchived(what: string): ReviewError {
-		return new ReviewError('review.not_editable', `The thread is being archived right now, so ${what} cannot be marked deleted at this moment; try again once the archive has finished.`)
+		return new ReviewError('review.not_editable', `The thread is being archived right now, so ${what} cannot be marked deleted at this moment; try again in a moment. If that archive run succeeds, the content is already in the Git history, so rotate any secret it contained (D297).`)
+	}
+
+	/** 新增刪除標記；清掉內容的留言串之前寫進過 clone 的話，清掉 clone 裡沒有被引用的物件（D297）。 */
+	async function addTombstone(projectId: string, input: Omit<Parameters<ReviewThreadStore['addTombstone']>[1], 'claimActive'>): ReturnType<ReviewThreadStore['addTombstone']> {
+		const added = await (await options.reviews()).addTombstone(projectId, { ...input, ...(options.archiveClaims ? { claimActive: options.archiveClaims.isActive } : {}) })
+		if (typeof added === 'object' && added.pruneClone && options.archiveClaims)
+			await options.archiveClaims.prune(projectId).catch((error: unknown) => log.warn(`specdesk: pruning the clone of project ${projectId} after removing review content failed: ${error instanceof Error ? error.message : String(error)}`))
+		return added
+	}
+
+	/** 這個人現在有沒有這個錨點的定案權限。 */
+	async function holdsFinalize(projectId: string, target: FinalizeTarget, who: Who): Promise<boolean> {
+		const keys = await finalizeKeys(projectId, target)
+		return who.permissions.some(key => keys.includes(key))
 	}
 
 	function notEditable(thread: ReviewThreadRecord, what: string): ReviewError {
@@ -987,7 +1006,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			if (byAdmin && !await isMessageAdmin(who, actor)) requireMessageAuthor(who, message.author)
 			if (message.withdrawnAt !== null) throw new ReviewError('review.not_editable', 'The message was withdrawn before it was archived; there is nothing to mark deleted.')
 			if (target.deletions.has(position)) throw new ReviewError('review.invalid_transition', 'The message is already marked deleted.')
-			const added = await store.addTombstone(projectId, {
+			const added = await addTombstone(projectId, {
 				threadId,
 				targetPosition: position,
 				author: authorOf(who),
@@ -997,7 +1016,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			if (added === undefined) throw notFound()
 			if (added === 'duplicate') throw new ReviewError('review.invalid_transition', 'The message is already marked deleted.')
 			if (added === 'claimed') throw beingArchived('the message')
-			const deleted = deletionOf(added)
+			const deleted = deletionOf(added.tombstone)
 			const view = target.kind === 'db' ? messageView(message as ReviewMessageRecord, deleted) : archivedMessageView(message as ArchivedMessage, deleted)
 			return { thread: await threadViewAfterTombstone(projectId, threadId), message: view, removal: 'tombstone' as const }
 		},
@@ -1024,10 +1043,12 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			requireTokenCanAct(who)
 			const store = await options.reviews()
 			const thread = isUuidV7(threadId) ? await store.get(projectId, threadId) : undefined
-			// 管理者標記刪除別人的 Decision 一律是標記刪除（D298）：撤回只有記錄的人能做。
+			// 管理者標記刪除別人的 Decision 一律是標記刪除（D298）：撤回只有記錄的人能做，而且要還有定案權限（D125）；記錄的人沒有定案權限了
+			// 時也改成標記刪除（自己的 Decision 一律可以標記刪除，和訊息一樣）。
 			const recordedHere = thread ? await store.decision(projectId, thread.id) : undefined
 			const adminOnOthers = recordedHere !== undefined && recordedHere.author.accountId !== who.accountId && await isMessageAdmin(who, actor)
-			if (thread && !adminOnOthers && !editWindowClosed(thread, now())) {
+			const recorderWithoutFinalize = thread !== undefined && recordedHere !== undefined && !who.agent && recordedHere.author.accountId === who.accountId && !await holdsFinalize(projectId, thread, who)
+			if (thread && !adminOnOthers && !recorderWithoutFinalize && !editWindowClosed(thread, now())) {
 				const decision = await store.decision(projectId, thread.id)
 				if (!decision) throw new ReviewError('review.invalid_transition', 'The thread has no Decision to withdraw.')
 				await requireDecisionAuthor(projectId, who, decision.author, thread, 'withdraw the Decision of')
@@ -1044,11 +1065,14 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			const target = await tombstoneTarget(projectId, threadId)
 			const decision = target.kind === 'db' ? await store.decision(projectId, threadId) : target.thread.decision
 			if (!decision) throw new ReviewError('review.invalid_transition', 'The thread has no Decision to mark deleted.')
-			// 記錄的人（要有定案權限），或管理者（D298：只拿掉說明，Decision 本身、綁定的 digest 和效力不變）。
+			// 記錄的人（自己的 Decision 一律可以標記刪除，和訊息一樣），或管理者（D298：只拿掉說明，Decision 本身、綁定的 digest 和效力不變）。
 			const byAdmin = decision.author.accountId !== who.accountId && await isMessageAdmin(who, actor)
-			if (!byAdmin) await requireDecisionAuthor(projectId, who, decision.author, target.anchor, 'mark the Decision deleted on')
+			if (!byAdmin) {
+				refuseAgent(who, 'mark the Decision deleted on')
+				if (decision.author.accountId !== who.accountId) throw new ReviewError('review.not_author', 'Only the person who recorded a Decision, or a project or platform administrator, marks it deleted (D75, D298).')
+			}
 			if (target.deletions.has(DECISION_TOMBSTONE_POSITION)) throw new ReviewError('review.invalid_transition', 'The Decision is already marked deleted.')
-			const added = await store.addTombstone(projectId, {
+			const added = await addTombstone(projectId, {
 				threadId,
 				targetPosition: DECISION_TOMBSTONE_POSITION,
 				author: authorOf(who),
