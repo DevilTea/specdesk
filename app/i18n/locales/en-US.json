@@ -557,6 +557,9 @@
       "truncated": "There are more derived test paths than the limit, or deriving ran out of its check budget, so only part of them is listed.",
       "unavailable": "The Lifecycle model was not fully checked, so no test paths were derived from it."
     },
+    "coverage": {
+      "no_evidence": "This rule has no accepted verification evidence yet: no Scenario demonstrates it, no decision table passes the checker, no derived-path evidence, and no evidence accepted in review."
+    },
     "decision_table": {
       "gap": "No rule in the decision table answers this combination.",
       "overlap": "More than one rule answers the same combination in a unique decision table.",
@@ -683,6 +686,7 @@
     "lifecycle": "There is a problem with a Lifecycle.",
     "event_path": "There is a problem with a Scenario's event path.",
     "derived": "There is a problem with the test paths derived from a Lifecycle.",
+    "coverage": "Test-basis coverage has a gap.",
     "anchor": "There is a problem with an anchor.",
     "validation": "Validation found a problem.",
     "fixture": "The example data could not be changed.",
