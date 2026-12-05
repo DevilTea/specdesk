@@ -156,8 +156,9 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  *   這次的修改造成的影響），有上次的確認時 `reopened` 記下舊確認串和自上次確認以來的差異，第一則訊息寫明哪個上游又被修改或開始影響；
  *   mention 這個分類的定案職責和上次確認的人（還是成員的）。開的人記成那次寫入的人。最新的一串還開著時，它沒有列的新原因或被修改的原因
  *   照樣開新的一串。從來沒列過的節點照「新出現的要補確認」由人開；`unreadable`、`unconfirmed`、`retargeted`、`author` 不自動開，由人開。
+ *   同步、改目標和採用目標分支的版本之後也完整檢查一次（目標分支帶進來的新原因；沒有執行的人時記成變更集的建立者開的）。
  *   快速判斷：這次寫入改到的節點和任何一串都沒有關係（不是列過的上游或節點、引用它的一方沒有列在任何一串、沒有用 `governedBy` 指向列過的
- *   節點）時，不重新計算整個 Impact。自動開沒有成功時，merge 前的檢查照樣擋下，手動開的串會把這些節點列進去。
+ *   節點）時，不重新計算整個 Impact；合併變更集不用快速判斷。自動開沒有成功時，merge 前的檢查照樣擋下，手動開的串會把這些節點列進去。
  * - **merge 前**（{@link ReviewService.impactMergeDiagnostics}，22 §3「影響確認」那一列）：開著的影響確認串一律擋（阻擋性，D148）；Impact 裡
  *   每個受影響節點，這個變更集也改到它，或它的每一對都是 `confirmed`；受影響的每個分類都要有啟用中的成員擁有定案權限（D149）。資料庫裡的和
  *   已經歸檔的影響確認串都算（27 §4 第 8 點）。merge 前自己完整計算，不用快速判斷。
@@ -409,7 +410,7 @@ export type ReviewService = Readonly<{
 	 * D152：寫入之後，確認過的上游又被修改時自動開新的影響確認串，回傳新開的留言串。給變更集服務的 `afterWrite` 呼叫（`actor` 是寫入的人，
 	 * 記成開的人）；自己拿變更集的鎖。
 	 */
-	reconcileImpact(projectId: string, changeSetId: string, actor: ProjectActor, previousHead?: string): Promise<readonly ReviewThreadView[]>
+	reconcileImpact(projectId: string, changeSetId: string, actor: ProjectActor | undefined, previousHead?: string): Promise<readonly ReviewThreadView[]>
 }>
 
 export type ReviewServiceOptions = Readonly<{
@@ -1866,18 +1867,22 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			return found
 		},
 
-		async reconcileImpact(projectId: string, changeSetId: string, actor: ProjectActor, previousHead?: string) {
+		async reconcileImpact(projectId: string, changeSetId: string, actor: ProjectActor | undefined, previousHead?: string) {
 			// 這個變更集還沒有任何影響確認串時，沒有列過的節點要重新確認（每次寫入都會呼叫，先只查資料庫和歸檔）。
 			const known = await impactThreadsOf(projectId, changeSetId)
 			if (known.length === 0) return []
-			// 快速判斷：這次寫入改到的節點和任何一串都沒有關係時不重新計算。
-			if (previousHead !== undefined && !await writeTouchesImpact(projectId, changeSetId, previousHead, known)) {
+			const current = await (await options.changeSets()).get(projectId, changeSetId)
+			if (!current || current.state !== 'open') return []
+			// 快速判斷：這次寫入改到的節點和任何一串都沒有關係時不重新計算。合併變更集不用：它的 Impact 以檔案為單位只看重新撰寫的資源，
+			// 寫到一個檔案就讓那個檔案裡所有和目標分支不同的節點變成上游，從寫入前後的差別看不出來。
+			if (previousHead !== undefined && current.kind !== 'merge-change-set' && !await writeTouchesImpact(projectId, changeSetId, previousHead, known)) {
 				options.onImpactReconcile?.('skipped')
 				return []
 			}
 			options.onImpactReconcile?.('full')
 			let who: Who
-			try { who = await resolveWho(projectId, actor) }
+			// 沒有執行的人（fetch 之後的自動同步）：記成變更集的建立者開的。
+			try { who = await resolveWho(projectId, actor ?? { kind: 'account', accountId: current.createdBy.accountId }) }
 			catch (error) {
 				log.warn(`specdesk: the writer of change set ${changeSetId} is no longer a member, so no impact confirmation thread is reopened on their behalf; the merge check still asks for one: ${error instanceof Error ? error.message : String(error)}`)
 				return []

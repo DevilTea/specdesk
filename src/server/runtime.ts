@@ -172,6 +172,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		backupSigner: () => getPlatformConfig().secretKey.changeSetBackups,
 		// 確認之後上游又被修改時自動開新的影響確認串（P1-14，D152）。
 		afterWrite: async (projectId, changeSetId, actor, previousHead) => { await reviews.reconcileImpact(projectId, changeSetId, actor, previousHead) },
+		// 同步、改目標之後：目標分支帶進來的新原因也要開影響確認串（P1-14，D302）。
+		afterSync: async (projectId, changeSetId, actor) => { await reviews.reconcileImpact(projectId, changeSetId, actor) },
 		...(options.git ? { git: options.git } : {}),
 		...(options.changeSetBackupDelayMs !== undefined ? { backupDelayMs: options.changeSetBackupDelayMs } : {}),
 	})

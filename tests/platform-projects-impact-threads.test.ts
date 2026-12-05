@@ -236,6 +236,7 @@ describe.each(TEST_DATABASE_KINDS)('impact confirmation threads on %s (P1-14)', 
 			defaultTargetBranch: id => settings.defaultTargetBranch(id),
 			// 和伺服器 runtime 一樣：寫入之後看要不要自動開新的影響確認串（D152）。
 			afterWrite: async (projectId, changeSetId, actor, previousHead) => { await holder.reviews!.reconcileImpact(projectId, changeSetId, actor, previousHead) },
+			afterSync: async (projectId, changeSetId, actor) => { await holder.reviews!.reconcileImpact(projectId, changeSetId, actor) },
 		})
 		holder.service = service
 		const approvals = createApprovalService({
@@ -384,7 +385,19 @@ describe.each(TEST_DATABASE_KINDS)('impact confirmation threads on %s (P1-14)', 
 			const row = await database.db.selectFrom('review_threads').select('impact').where('id', '=', threadId).executeTakeFirstOrThrow()
 			await database.db.updateTable('review_threads').set({ impact: JSON.stringify(change(JSON.parse(row.impact!) as Record<string, unknown>)) }).where('id', '=', threadId).execute()
 		}
-		return { ...g0, admin, service, approvals, merges, reviews, inbox, semantic, fixtures, roleId, member, memberWith, agentOf, editRule, editScenario, approveAndMerge, writeSequenceOf, branches: holder.branches, archiver: holder.archiver, pushRuleTo, reconciles, tamper }
+		/** 外部 commit：在遠端分支上改一個資源的 JSON（Scenario 的 demonstrates、範例資料的值）。 */
+		const pushJsonTo = async (branch: string, path: string, change: (value: Record<string, unknown>) => Record<string, unknown>) => {
+			const work = remote.workTree
+			git(work, 'fetch', '-q', 'origin')
+			git(work, 'checkout', '-q', '-B', `local-${branch}`, `origin/${branch}`)
+			await writeFile(join(work, '.specdesk', path), resourceJsonBytes(change(JSON.parse(git(work, 'show', `HEAD:.specdesk/${path}`)) as Record<string, unknown>)))
+			git(work, 'add', '-A')
+			git(work, 'commit', '-q', '-m', 'external change')
+			git(work, 'push', '-q', 'origin', `HEAD:refs/heads/${branch}`)
+		}
+		const pushScenarioTo = (branch: string, id: string, demonstrates: readonly string[]) => pushJsonTo(branch, `semantic/scenarios/${id}.json`, value => ({ ...value, demonstrates: [...demonstrates] }))
+		const pushFixtureTo = (branch: string, value: unknown) => pushJsonTo(branch, `fixtures/${FX}.json`, current => ({ ...current, value }))
+		return { ...g0, admin, service, approvals, merges, reviews, inbox, semantic, fixtures, roleId, member, memberWith, agentOf, editRule, editScenario, approveAndMerge, writeSequenceOf, branches: holder.branches, archiver: holder.archiver, pushRuleTo, pushScenarioTo, pushFixtureTo, reconciles, tamper }
 	}
 
 	it('blocks the merge of a change set to a Rule a Scenario demonstrates until its impact thread is confirmed (acceptance: exit criterion 2, step 4; D148, D149, D151, 22 §3)', async () => {
@@ -833,6 +846,57 @@ describe.each(TEST_DATABASE_KINDS)('impact confirmation threads on %s (P1-14)', 
 		const writeSequence = await h.writeSequenceOf(changeSet.id)
 		for (const thread of opened.threads) await h.reviews.resolve(h.projectId, thread.id, { writeSequence }, reviewer)
 		expect(await h.reviews.impactMergeDiagnostics(h.projectId, changeSet.id)).toEqual([])
+	}, HEAVY_TEST_MS)
+
+
+	it('checks in full after a sync, so a cause the target brings in to a listed node gets its own thread (D302; review round 4)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const reviewer = await h.member('pm')
+		const changeSet = await h.service.open(h.projectId, { title: 'A 和 C' }, pm)
+		await h.editRule(changeSet.id, A, '只能分享給專案成員', pm)
+		await h.editRule(changeSet.id, C, '分享的人和管理者可以撤回', pm)
+		const first = await h.reviews.openImpact(h.projectId, changeSet.id, { category: 'semantic', body: 'A、C 改了' }, pm)
+		expect(first.thread.impact?.affected.map(node => [node.id, node.via.map(via => via.changed)])).toEqual([[SAB, [A]], [SC, [C]]])
+		await h.reviews.resolve(h.projectId, first.thread.id, { writeSequence: await h.writeSequenceOf(changeSet.id) }, reviewer)
+		// 目標分支上有人讓 SAB 也 demonstrates C：同步之後 C 成了 SAB 的新原因，沒有列在任何清單上。
+		await h.pushScenarioTo('main', SAB, [A, B, C])
+		await h.service.sync(h.projectId, changeSet.id, pm)
+		const threads = (await h.reviews.list(h.projectId, pm, { changeSetId: changeSet.id })).threads
+		expect(threads.map(thread => [thread.state, thread.impact?.affected.map(node => [node.id, node.via.map(via => via.changed)])])).toEqual([
+			['resolved', [[SAB, [A]], [SC, [C]]]],
+			['open', [[SAB, [C]]]],
+		])
+		expect(threads[1]!.impact?.reopened?.previous.map(item => item.thread)).toEqual([first.thread.id])
+	})
+
+	it('does not take the write fast path in a merge change set, where re-authoring a file makes its unreviewed nodes new upstream (22 §3; review round 4)', async () => {
+		const h = await harness({ gitFlow: true })
+		const pm = await h.member('pm')
+		const reviewer = await h.member('pm')
+		const pmRole = await h.roleId('pm')
+		// release 上走完一個改 D 的變更集（SF 在那時就確認過）。
+		const onRelease = await h.service.open(h.projectId, { title: 'D', targetBranch: RELEASE }, pm)
+		await h.editRule(onRelease.id, D, '分享的收藏照範例資料排序', pm)
+		await h.service.markReady(h.projectId, onRelease.id, pm)
+		const confirmed = await h.reviews.openImpact(h.projectId, onRelease.id, { category: 'semantic', body: 'D 改了' }, pm)
+		await h.reviews.resolve(h.projectId, confirmed.thread.id, { writeSequence: await h.writeSequenceOf(onRelease.id) }, reviewer)
+		expect(await h.approveAndMerge(onRelease.id, reviewer, pmRole)).toMatchObject({ changeSet: { state: 'merged' } })
+		// 外部 commit 改了 release 上的範例資料：合併變更集只看它（FX → SF），release 上已經核准的 D 不算。
+		await h.pushFixtureTo(RELEASE, [9, 9, 9])
+		const opened = await h.branches!.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)
+		const mergeChangeSet = (opened as Extract<typeof opened, { kind: 'change_set' }>).changeSet
+		const first = await h.reviews.openImpact(h.projectId, mergeChangeSet.id, { category: 'semantic', body: '外部改了範例資料' }, pm)
+		expect(first.thread.impact?.affected.map(node => [node.id, node.via.map(via => via.changed)])).toEqual([[SF, [FX]]])
+		await h.reviews.resolve(h.projectId, first.thread.id, { writeSequence: await h.writeSequenceOf(mergeChangeSet.id) }, reviewer)
+		// 在合併變更集裡改 A：FEATURE2 這個檔案被重新撰寫，裡面和目標分支不同的 D 也成了上游，SF × D 沒有列在任何清單上。
+		await h.editRule(mergeChangeSet.id, A, '只能分享給專案成員', pm)
+		expect(h.reconciles.at(-1)).toBe('full')
+		const threads = (await h.reviews.list(h.projectId, pm, { changeSetId: mergeChangeSet.id })).threads
+		expect(threads.map(thread => [thread.state, thread.impact?.affected.map(node => [node.id, node.via.map(via => via.changed)])])).toEqual([
+			['resolved', [[SF, [FX]]]],
+			['open', [[SF, [D]]]],
+		])
 	}, HEAVY_TEST_MS)
 
 })

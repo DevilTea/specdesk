@@ -70,7 +70,8 @@ export const REVIEW_MESSAGE_MAX_LENGTH = 20_000
  * commit，一次 push。
  *
  * - 1 MiB 大約是兩千則一般長度的訊息；Git 主機處理這個大小的 commit 沒有負擔，出問題時在 Git 歷史裡也看得完。
- * - 至少放得下八則最大的訊息（見 {@link REVIEW_MESSAGE_MAX_LENGTH}；帶滿 mention 時至少四則，P1-12），所以一個檔案永遠放得進一個 commit。
+ * - 至少放得下八則最大的訊息（見 {@link REVIEW_MESSAGE_MAX_LENGTH}；帶滿使用者能加的 50 個 mention 時至少四則，P1-12），所以使用者寫的檔案
+ *   永遠放得進一個 commit。系統自動加很多 mention 的訊息（P1-14，最多 1000 個）是例外，見 `REVIEW_ARCHIVE_SETTING_LIMITS`。
  */
 export const REVIEW_ARCHIVE_COMMIT_MAX_BYTES = 1024 * 1024
 

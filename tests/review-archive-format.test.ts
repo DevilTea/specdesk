@@ -106,7 +106,8 @@ describe('review archive files (P1-11)', () => {
 	// 原因太多的節點拆到好幾串，不截斷，每一對「節點 × 上游」剛好在一串裡。
 	it('splits impact listings to fit the archive commit limit and the schema caps without truncating (P1-14)', () => {
 		const upstreamIds = Array.from({ length: 450 }, (_, index) => `rule-${String(index).padStart(4, '0')}`)
-		const wide = { id: 'story-wide', kind: 'story', file: 'semantic/stories/story-wide.json', deleted: false, via: upstreamIds.map(changed => ({ changed, relation: 'motivates', direction: 'referrer' as const })) }
+		// 第 200 個上游有兩個引用（不同的關係），剛好落在 200 筆的邊界上：兩筆要在同一段，這一對才只在一串裡。
+		const wide = { id: 'story-wide', kind: 'story', file: 'semantic/stories/story-wide.json', deleted: false, via: upstreamIds.flatMap((changed, index) => [{ changed, relation: 'motivates', direction: 'referrer' as const }, ...(index === IMPACT_VIA_MAX - 1 ? [{ changed, relation: 'governedBy', direction: 'target' as const }] : [])]) }
 		const many = Array.from({ length: 300 }, (_, index) => ({ id: `scenario-${String(index).padStart(4, '0')}`, kind: 'scenario', file: `semantic/scenarios/scenario-${String(index).padStart(4, '0')}.json`, deleted: false, via: [{ changed: upstreamIds[index % 7]!, relation: 'demonstrates', direction: 'referrer' as const }] }))
 		const build = (listed: readonly ImpactListedNode[]): ImpactThreadData => ({ category: 'semantic', affected: listed, upstream: [...new Set(listed.flatMap(node => node.via.map(via => via.changed)))].map(id => ({ id, kind: 'rule', category: 'semantic' })) })
 		const maxCommitBytes = REVIEW_ARCHIVE_SETTING_LIMITS.maxCommitBytes.min
@@ -125,6 +126,10 @@ describe('review archive files (P1-11)', () => {
 			expect(parseImpactThreadData(impactThreadJson(confirmed), '/impact', path => issues.push(path)), issues.join(', ')).toBeDefined()
 		}
 		expect(pairs.sort()).toEqual([wide, ...many].flatMap(node => node.via.map(via => `${node.id}>${via.changed}`)).sort())
+		// 每一對「節點 × 上游」剛好在一串裡。
+		const owners = new Map<string, Set<number>>()
+		chunks.forEach((chunk, position) => { for (const node of chunk) for (const via of node.via) owners.set(`${node.id}>${via.changed}`, new Set([...(owners.get(`${node.id}>${via.changed}`) ?? []), position])) })
+		expect([...owners.values()].filter(set => set.size !== 1)).toEqual([])
 	})
 
 	// P1-14（審查的裁定 6）：系統自動 mention 的定案職責不算進使用者加的 50 個，歸檔照樣驗得過。

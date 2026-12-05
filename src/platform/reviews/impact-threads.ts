@@ -315,14 +315,31 @@ export function impactArchiveBytes(data: ImpactThreadData): number {
 /**
  * 把要列的節點拆成好幾串（27 §3.1；歸檔的大小上限 D74、D99）：每一串確認之後的 `thread.json` 放得進 `budget`（{@link impactThreadBudget}），
  * 清單、上游和每個節點的原因都在 schema 的上限裡（{@link IMPACT_THREAD_MAX_NODES}、{@link IMPACT_VIA_MAX}）。原因太多的節點拆成好幾段放在
- * 不同的串（同一串裡一個節點只出現一次），不截斷；每一對「節點 × 上游」剛好在一串裡。`build` 把一串的清單組成完整的資料（帶上游、
+ * 不同的串（同一串裡一個節點只出現一次），不截斷；拆的時候同一個上游的引用（不同的關係、方向）放在同一段，所以每一對「節點 × 上游」
+ * 剛好在一串裡。`build` 把一串的清單組成完整的資料（帶上游、
  * `reopened`），用來量大小。
  */
 export function splitImpactListing(nodes: readonly ImpactListedNode[], budget: number, build: (listed: readonly ImpactListedNode[]) => ImpactThreadData): readonly (readonly ImpactListedNode[])[] {
 	const pieces = nodes.flatMap((node) => {
+		// 依上游分組，一組不拆開（一對「節點 × 上游」只在一段裡）；只有單一上游的引用就超過上限時才不得不切開那一組。
+		const groups = new Map<string, ImpactListedNode['via'][number][]>()
+		for (const via of node.via) groups.set(via.changed, [...(groups.get(via.changed) ?? []), via])
 		const parts: ImpactListedNode[] = []
-		for (let start = 0; start < Math.max(node.via.length, 1); start += IMPACT_VIA_MAX) parts.push({ ...node, via: node.via.slice(start, start + IMPACT_VIA_MAX) })
-		return parts
+		let current: ImpactListedNode['via'][number][] = []
+		const flush = () => {
+			if (current.length > 0) parts.push({ ...node, via: current })
+			current = []
+		}
+		for (const group of groups.values()) {
+			if (current.length + group.length > IMPACT_VIA_MAX) flush()
+			for (let start = 0; start < group.length; start += IMPACT_VIA_MAX) {
+				const slice = group.slice(start, start + IMPACT_VIA_MAX)
+				if (current.length + slice.length > IMPACT_VIA_MAX) flush()
+				current.push(...slice)
+			}
+		}
+		flush()
+		return parts.length > 0 ? parts : [node]
 	})
 	const empty = impactArchiveBytes(build([]))
 	const fits = (listed: readonly ImpactListedNode[]) => {

@@ -442,6 +442,11 @@ export type ChangeSetServiceOptions = Readonly<{
 	 * 寫入的結果（寫入已經完成）。
 	 */
 	afterWrite?: (projectId: string, changeSetId: string, actor: ProjectActor, previousHead?: string) => Promise<void>
+	/**
+	 * 同步（目標分支前進、base 移動）或改目標之後、放開變更集的鎖之後（P1-14：目標分支帶進來的新原因也要開影響確認串，D302）。`actor` 是
+	 * 執行的人；fetch 之後的自動同步沒有執行的人，是 undefined。丟出的錯誤只記 log。
+	 */
+	afterSync?: (projectId: string, changeSetId: string, actor: ProjectActor | undefined) => Promise<void>
 }>
 
 export type ChangeSetService = Readonly<{
@@ -1708,14 +1713,22 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		}
 	}
 
+	/** 同步或改目標之後（放開變更集的鎖之後）的 {@link ChangeSetServiceOptions.afterSync}：錯誤只記 log。 */
+	async function runAfterSync(projectId: string, id: string, actor: ProjectActor | undefined): Promise<void> {
+		if (!options.afterSync) return
+		try { await options.afterSync(projectId, id, actor) }
+		catch (error) {
+			diagnostics.warn(`specdesk: the follow-up after syncing change set ${id} failed: ${error instanceof Error ? error.message : String(error)}`)
+		}
+	}
+
 	async function acceptTarget(idOrSlug: string, id: string, input: Readonly<{ path: unknown }>, actor: ProjectActor): Promise<ChangeSetView> {
 		const project = await requireProject(idOrSlug)
 		await resolveActor(project.id, actor)
 		const path = typeof input.path === 'string' ? input.path : ''
-		// 拿鎖之前讀的 head：只可能比這次寫入之前的 head 舊，快速判斷只會多算。
-		const before = isUuidV7(id) ? (await (await options.changeSets()).get(project.id, id))?.headCommit : undefined
 		const view = await acceptTargetLocked(project.id, id, path, actor)
-		await runAfterWrite(project.id, id, actor, before)
+		// 採用目標分支的版本會帶進目標分支的內容：不用快速判斷，完整檢查一次（目標分支帶進來的新原因也要開影響確認串）。
+		await runAfterWrite(project.id, id, actor)
 		return view
 	}
 
@@ -1885,11 +1898,13 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		await assertState(project.id, 'changeset.manage')
 		// 先 fetch（它之後會同步這個專案所有的變更集）；fetch 失敗時照最近一次 fetch 的結果同步。
 		await options.fetchNow?.(project.id).catch(() => undefined)
-		return guarded(project.id, id, 'changeset.manage', async () => {
+		const view = await guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
 			requireAnyWrite(who, 'Syncing a change set')
 			return viewFor(await syncLocked(project.id, id, who.audit))
 		})
+		await runAfterSync(project.id, id, actor)
+		return view
 	}
 
 	async function syncHeld(projectId: string, id: string, actor: AuditActor): Promise<ChangeSetView> {
@@ -1914,6 +1929,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			await local(session => targetCommit(session, project.id, chosen))
 			await (await options.changeSets()).retarget(project.id, id, chosen, who.audit)
 			return viewFor(await syncLocked(project.id, id, who.audit))
+		}).then(async (view) => {
+			await runAfterSync(project.id, id, actor)
+			return view
 		})
 	}
 
@@ -3001,11 +3019,14 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		}
 		await rebuildMissing(projectId)
 		const records = await store.list(projectId)
+		const moved: string[] = []
 		for (const record of records.filter(item => item.state === 'open')) {
 			try {
 				await guardedOrSkip(projectId, record.id, async () => {
-					if ((await store.get(projectId, record.id))?.state !== 'open') return
-					await syncLocked(projectId, record.id, { kind: 'system' })
+					const before = await store.get(projectId, record.id)
+					if (before?.state !== 'open') return
+					const after = await syncLocked(projectId, record.id, { kind: 'system' })
+					if (after.baseCommit !== before.baseCommit) moved.push(record.id)
 				})
 			}
 			catch (error) {
@@ -3014,6 +3035,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					diagnostics.warn(`specdesk: syncing change set ${record.id} of project ${projectId} failed: ${error instanceof Error ? error.message : String(error)}`)
 			}
 		}
+		// base 移動過的變更集：放開所有變更集的鎖之後再處理（P1-14 的影響確認串，`afterSync`）。
+		for (const id of moved) await runAfterSync(projectId, id, undefined)
 		await flushBackups(projectId)
 		await sweepOrphans(projectId, records)
 	}
