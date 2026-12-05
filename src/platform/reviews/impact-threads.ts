@@ -1,5 +1,7 @@
 import { isRecord, isSha256Digest } from '../../domain/validation'
+import { resourceJsonBytes } from '../../persistence/file-native'
 import { CONTENT_CATEGORIES } from '../projects/permissions'
+import { REVIEW_MESSAGE_MAX_LENGTH } from './threads'
 
 /**
  * 影響確認串的資料（P1-14；27 §3.1，D148、D149、D151、D152、D247、D275）。規則在 `src/server/projects/reviews.ts`；這裡是資料的
@@ -40,16 +42,22 @@ export type ImpactUpstream = Readonly<{ id: string; kind: string; category: stri
 /** 再寫入時被取代的舊確認（D152：舊確認串的連結）。 */
 export type ImpactPrevious = Readonly<{ thread: string; base: string; head: string }>
 
-/** 自上次確認以來被修改的上游節點（D152：附上差異）。 */
-export type ImpactModified = Readonly<{ id: string; kind: string; status: string; before: string | null; after: string | null }>
+/** 自上次確認以來被修改的上游節點（D152：附上差異）和它的分類（D23 判斷改動者時用）。 */
+export type ImpactModified = Readonly<{ id: string; kind: string; category: string | null; status: string; before: string | null; after: string | null }>
 
 export type ImpactReopened = Readonly<{ previous: readonly ImpactPrevious[]; modified: readonly ImpactModified[] }>
 
-/** 確認當時一個節點的上游原因（D302：確認綁定「下游資源 × 確認當時造成影響的上游」）；確認時已經不受影響的節點是空的。 */
+/**
+ * 一個節點被這個確認涵蓋的上游原因（D302：確認綁定「下游資源 × 上游」）：就是清單上列給確認的人看的那些（`via`，D151：確認的人看過
+ * 清單後送出），之後才出現、沒有列在任何清單上的原因不算。
+ */
 export type ImpactCause = Readonly<{ node: string; upstream: readonly string[] }>
 
-/** resolve 時記下的確認（D151、D152、D302）。 */
-export type ImpactConfirmation = Readonly<{ base: string; head: string; writeSequence: number; adjusted: readonly string[]; unaffected: readonly string[]; causes: readonly ImpactCause[] }>
+/**
+ * resolve 時記下的確認（D151、D152、D302）。`targetGeneration`：確認時變更集的目標世代，改目標之後確認失效（比照核准，D182：Impact 是
+ * 相對於目標分支算的）。
+ */
+export type ImpactConfirmation = Readonly<{ base: string; head: string; writeSequence: number; targetGeneration: number; adjusted: readonly string[]; unaffected: readonly string[]; causes: readonly ImpactCause[] }>
 
 export type ImpactThreadData = Readonly<{
 	category: string
@@ -60,13 +68,16 @@ export type ImpactThreadData = Readonly<{
 }>
 
 /**
- * 一個影響確認串最多列幾個節點。RFC 沒有規定（D74 把大小上限留給實作）；這個數字讓 `thread.json` 維持在幾百 KB 以內，放得進
- * 預設 1 MiB 的歸檔 commit（`review.archive.maxCommitBytes`）。一個分類受影響的節點超過這個數字時，拆成好幾串開（每一串列出還沒被
- * 涵蓋的前 {@link IMPACT_THREAD_MAX_NODES} 個）。
+ * schema 的上限：一個影響確認串的清單最多幾個節點、上游最多幾個（RFC 沒有規定，D74 把大小上限留給實作）。實際上一串列多少由
+ * {@link splitImpactListing} 照歸檔的大小決定，這裡只是防止繞過服務的檔案寫了不合理的數字。
  */
 export const IMPACT_THREAD_MAX_NODES = 2000
-/** 一個節點最多記幾個造成影響的引用（超過的部分照樣算受影響，只是不全部記下）。 */
+/** schema 的上限：一個節點在一串裡最多列幾個上游原因（超過時拆到好幾串，不截斷，{@link splitImpactListing}）。 */
 export const IMPACT_VIA_MAX = 200
+/**
+ * `thread.json` 裡影響確認串資料以外的部分最多佔多少位元組：Decision 的說明最壞的寫法（每個字元 `\u00XX`）加上其他欄位的餘裕。
+ */
+export const IMPACT_ARCHIVE_OVERHEAD_BYTES = REVIEW_MESSAGE_MAX_LENGTH * 6 + 16 * 1024
 
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u
 const NODE_STATUSES = ['added', 'removed', 'deleted', 'restored', 'modified', 'unchanged']
@@ -105,10 +116,10 @@ function jsonAsIs(normalized: ImpactThreadData): Record<string, unknown> {
 		affected: normalized.affected.map(node => ({ id: node.id, kind: node.kind, file: node.file, ...(node.owner === undefined ? {} : { owner: node.owner }), deleted: node.deleted, via: node.via.map(item => ({ changed: item.changed, relation: item.relation, direction: item.direction })) })),
 		upstream: normalized.upstream.map(item => ({ id: item.id, kind: item.kind, category: item.category })),
 		...(normalized.reopened
-			? { reopened: { previous: normalized.reopened.previous.map(item => ({ thread: item.thread, base: item.base, head: item.head })), modified: normalized.reopened.modified.map(item => ({ id: item.id, kind: item.kind, status: item.status, before: item.before, after: item.after })) } }
+			? { reopened: { previous: normalized.reopened.previous.map(item => ({ thread: item.thread, base: item.base, head: item.head })), modified: normalized.reopened.modified.map(item => ({ id: item.id, kind: item.kind, category: item.category, status: item.status, before: item.before, after: item.after })) } }
 			: {}),
 		...(normalized.confirmation
-			? { confirmation: { base: normalized.confirmation.base, head: normalized.confirmation.head, writeSequence: normalized.confirmation.writeSequence, adjusted: [...normalized.confirmation.adjusted], unaffected: [...normalized.confirmation.unaffected], causes: normalized.confirmation.causes.map(cause => ({ node: cause.node, upstream: [...cause.upstream] })) } }
+			? { confirmation: { base: normalized.confirmation.base, head: normalized.confirmation.head, writeSequence: normalized.confirmation.writeSequence, targetGeneration: normalized.confirmation.targetGeneration, adjusted: [...normalized.confirmation.adjusted], unaffected: [...normalized.confirmation.unaffected], causes: normalized.confirmation.causes.map(cause => ({ node: cause.node, upstream: [...cause.upstream] })) } }
 			: {}),
 	}
 }
@@ -208,10 +219,10 @@ export function parseImpactThreadData(value: unknown, path: string, issue: (path
 			})
 			const modified = list(raw.modified, `${path}/reopened/modified`, IMPACT_THREAD_MAX_NODES).map((item, index) => {
 				const at = `${path}/reopened/modified/${index}`
-				const entry = keys(item, at, ['id', 'kind', 'status', 'before', 'after'])
-				if (!entry) return { id: '', kind: '', status: '', before: null, after: null }
+				const entry = keys(item, at, ['id', 'kind', 'category', 'status', 'before', 'after'])
+				if (!entry) return { id: '', kind: '', category: null, status: '', before: null, after: null }
 				if (!NODE_STATUSES.includes(entry.status as string)) fail(`${at}/status`, `must be one of ${NODE_STATUSES.join(', ')}.`)
-				return { id: text(entry.id, `${at}/id`, 100), kind: text(entry.kind, `${at}/kind`, 64), status: String(entry.status), before: digest(entry.before, `${at}/before`), after: digest(entry.after, `${at}/after`) }
+				return { id: text(entry.id, `${at}/id`, 100), kind: text(entry.kind, `${at}/kind`, 64), category: entry.category === null ? null : text(entry.category, `${at}/category`, 64), status: String(entry.status), before: digest(entry.before, `${at}/before`), after: digest(entry.after, `${at}/after`) }
 			})
 			if (previous.length === 0) fail(`${path}/reopened/previous`, 'lists at least one earlier confirmation.')
 			reopened = { previous, modified }
@@ -219,15 +230,16 @@ export function parseImpactThreadData(value: unknown, path: string, issue: (path
 	}
 	let confirmation: ImpactConfirmation | undefined
 	if (record.confirmation !== undefined) {
-		const raw = keys(record.confirmation, `${path}/confirmation`, ['base', 'head', 'writeSequence', 'adjusted', 'unaffected', 'causes'])
+		const raw = keys(record.confirmation, `${path}/confirmation`, ['base', 'head', 'writeSequence', 'targetGeneration', 'adjusted', 'unaffected', 'causes'])
 		if (raw) {
 			if (typeof raw.writeSequence !== 'number' || !Number.isSafeInteger(raw.writeSequence) || raw.writeSequence < 0) fail(`${path}/confirmation/writeSequence`, 'must be a non-negative integer.')
+			if (typeof raw.targetGeneration !== 'number' || !Number.isSafeInteger(raw.targetGeneration) || raw.targetGeneration < 0) fail(`${path}/confirmation/targetGeneration`, 'must be a non-negative integer.')
 			const causes = list(raw.causes, `${path}/confirmation/causes`, IMPACT_THREAD_MAX_NODES).map((item, index) => {
 				const at = `${path}/confirmation/causes/${index}`
 				const entry = keys(item, at, ['node', 'upstream'])
 				return entry ? { node: text(entry.node, `${at}/node`, 100), upstream: list(entry.upstream, `${at}/upstream`, IMPACT_VIA_MAX).map((id, position) => text(id, `${at}/upstream/${position}`, 100)) } : { node: '', upstream: [] }
 			})
-			confirmation = { base: commit(raw.base, `${path}/confirmation/base`), head: commit(raw.head, `${path}/confirmation/head`), writeSequence: Number(raw.writeSequence), adjusted: ids(raw.adjusted, `${path}/confirmation/adjusted`), unaffected: ids(raw.unaffected, `${path}/confirmation/unaffected`), causes }
+			confirmation = { base: commit(raw.base, `${path}/confirmation/base`), head: commit(raw.head, `${path}/confirmation/head`), writeSequence: Number(raw.writeSequence), targetGeneration: Number(raw.targetGeneration), adjusted: ids(raw.adjusted, `${path}/confirmation/adjusted`), unaffected: ids(raw.unaffected, `${path}/confirmation/unaffected`), causes }
 		}
 	}
 	if (!ok) return undefined
@@ -243,22 +255,109 @@ export function parseImpactThreadData(value: unknown, path: string, issue: (path
 /** 影響確認串（資料庫或歸檔裡的）在判斷涵蓋關係時要的欄位。 */
 export type ImpactThreadEntry = Readonly<{ id: string; state: string; closedBy: string | null; impact: ImpactThreadData }>
 
+/** 這串的清單有沒有列出「這個節點 × 這個上游」（D302）。 */
+export function listsImpactPair(thread: ImpactThreadEntry, nodeId: string, upstream: string): boolean {
+	return thread.impact.affected.some(node => node.id === nodeId && node.via.some(via => via.changed === upstream))
+}
+
 /**
- * 涵蓋這個節點的最新的影響確認串（27 §3.1：merge 前只看最新的確認）：`threads` 依建立的順序（UUIDv7 的 ID 順序）排好，回傳最後一個
- * 清單裡有這個節點的留言串。之前的留言串對這個節點的確認就是「已被之後的修改取代」（D152）。
+ * 涵蓋「這個節點 × 這個上游」的最新的影響確認串（27 §3.1：merge 前只看最新的確認；D302：確認以「下游資源 × 上游」為單位）：
+ * `threads` 依建立的順序（UUIDv7 的 ID 順序）排好，回傳最後一個清單裡列了這一對的留言串。之前的留言串對這一對的確認就是「已被之後的
+ * 修改取代」（D152）。
  */
+export function latestImpactThreadFor<T extends ImpactThreadEntry>(threads: readonly T[], nodeId: string, upstream: string): T | undefined {
+	for (let index = threads.length - 1; index >= 0; index--) if (listsImpactPair(threads[index]!, nodeId, upstream)) return threads[index]
+	return undefined
+}
+
+/** 清單裡有這個節點的最新影響確認串（不分上游；顯示用）。 */
 export function latestImpactThread<T extends ImpactThreadEntry>(threads: readonly T[], nodeId: string): T | undefined {
 	for (let index = threads.length - 1; index >= 0; index--) if (threads[index]!.impact.affected.some(node => node.id === nodeId)) return threads[index]
 	return undefined
 }
 
-/** 清單上的節點在 `thread` 之後被哪個留言串取代（D152）：之後第一個清單裡也有它的留言串。 */
-export function supersededImpactNodes<T extends ImpactThreadEntry>(threads: readonly T[], thread: T): readonly Readonly<{ id: string; by: string }>[] {
+/** `thread` 清單上的「節點 × 上游」被之後哪個留言串取代（D152）：之後第一個也列了這一對的留言串。 */
+export function supersededImpactNodes<T extends ImpactThreadEntry>(threads: readonly T[], thread: T): readonly Readonly<{ id: string; upstream: string; by: string }>[] {
 	const position = threads.findIndex(item => item.id === thread.id)
 	if (position < 0) return []
 	const later = threads.slice(position + 1)
-	return thread.impact.affected.flatMap((node) => {
-		const by = later.find(item => item.impact.affected.some(entry => entry.id === node.id))
-		return by ? [{ id: node.id, by: by.id }] : []
+	return thread.impact.affected.flatMap(node => [...new Set(node.via.map(via => via.changed))].sort().flatMap((upstream) => {
+		const by = later.find(item => listsImpactPair(item, node.id, upstream))
+		return by ? [{ id: node.id, upstream, by: by.id }] : []
+	}))
+}
+
+/** 每一串可以用多少位元組放影響確認串的資料：歸檔 commit 的上限留四分之一的餘裕，再扣掉 `thread.json` 其他部分最壞的大小。 */
+export function impactThreadBudget(maxCommitBytes: number): number {
+	return Math.max(Math.floor(maxCommitBytes * 3 / 4) - IMPACT_ARCHIVE_OVERHEAD_BYTES, 4 * 1024)
+}
+
+/**
+ * 這串確認之後寫進 `thread.json` 的影響確認串資料最大有多大（位元組）：照最壞的確認紀錄（最長的 commit ID、最大的數字、每個節點都記在
+ * 結果和原因裡）算，寫法和歸檔相同。
+ */
+export function impactArchiveBytes(data: ImpactThreadData): number {
+	const worst: ImpactThreadData = {
+		...data,
+		confirmation: {
+			base: 'f'.repeat(64),
+			head: 'f'.repeat(64),
+			writeSequence: Number.MAX_SAFE_INTEGER,
+			targetGeneration: Number.MAX_SAFE_INTEGER,
+			adjusted: [],
+			unaffected: data.affected.map(node => node.id),
+			causes: data.affected.map(node => ({ node: node.id, upstream: [...new Set(node.via.map(via => via.changed))] })),
+		},
+	}
+	return resourceJsonBytes({ impact: impactThreadJson(worst) }, 'impact confirmation thread').length
+}
+
+/**
+ * 把要列的節點拆成好幾串（27 §3.1；歸檔的大小上限 D74、D99）：每一串確認之後的 `thread.json` 放得進 `budget`（{@link impactThreadBudget}），
+ * 清單、上游和每個節點的原因都在 schema 的上限裡（{@link IMPACT_THREAD_MAX_NODES}、{@link IMPACT_VIA_MAX}）。原因太多的節點拆成好幾段放在
+ * 不同的串（同一串裡一個節點只出現一次），不截斷；每一對「節點 × 上游」剛好在一串裡。`build` 把一串的清單組成完整的資料（帶上游、
+ * `reopened`），用來量大小。
+ */
+export function splitImpactListing(nodes: readonly ImpactListedNode[], budget: number, build: (listed: readonly ImpactListedNode[]) => ImpactThreadData): readonly (readonly ImpactListedNode[])[] {
+	const pieces = nodes.flatMap((node) => {
+		const parts: ImpactListedNode[] = []
+		for (let start = 0; start < Math.max(node.via.length, 1); start += IMPACT_VIA_MAX) parts.push({ ...node, via: node.via.slice(start, start + IMPACT_VIA_MAX) })
+		return parts
 	})
+	const empty = impactArchiveBytes(build([]))
+	const fits = (listed: readonly ImpactListedNode[]) => {
+		const data = build(listed)
+		return listed.length <= IMPACT_THREAD_MAX_NODES && data.upstream.length <= IMPACT_THREAD_MAX_NODES && impactArchiveBytes(data) <= budget
+	}
+	const chunks: ImpactListedNode[][] = []
+	let current: ImpactListedNode[] = []
+	let estimate = empty
+	let upstream = new Set<string>()
+	for (const piece of pieces) {
+		// 估計值偏大（共用的上游也各算一次），最後再照實際的大小確認。
+		const cost = impactArchiveBytes(build([piece])) - empty
+		const added = new Set([...upstream, ...piece.via.map(via => via.changed)])
+		if (current.length > 0 && (current.some(item => item.id === piece.id) || current.length + 1 > IMPACT_THREAD_MAX_NODES || added.size > IMPACT_THREAD_MAX_NODES || estimate + cost > budget)) {
+			chunks.push(current)
+			current = []
+			estimate = empty
+			upstream = new Set()
+		}
+		current.push(piece)
+		estimate += cost
+		for (const via of piece.via) upstream.add(via.changed)
+	}
+	if (current.length > 0) chunks.push(current)
+	// 照實際的大小確認；還是放不下的對半拆（一段只有一個節點時已經是最小的單位）。
+	const result: (readonly ImpactListedNode[])[] = []
+	const settle = (chunk: readonly ImpactListedNode[]): void => {
+		if (chunk.length <= 1 || fits(chunk)) result.push(chunk)
+		else {
+			const middle = Math.ceil(chunk.length / 2)
+			settle(chunk.slice(0, middle))
+			settle(chunk.slice(middle))
+		}
+	}
+	for (const chunk of chunks) settle(chunk)
+	return result
 }

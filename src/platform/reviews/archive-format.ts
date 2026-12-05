@@ -3,7 +3,7 @@ import { isRecord, isSha256Digest, type Diagnostic } from '../../domain/validati
 import { resourceJsonBytes } from '../../persistence/file-native'
 import { isVia } from '../change-sets/trailers'
 import { impactThreadJson, parseImpactThreadData, type ImpactThreadData } from './impact-threads'
-import { REVIEW_MENTION_MAX, type MentionRecord } from './mentions'
+import { REVIEW_MENTION_STORED_MAX, type MentionRecord } from './mentions'
 import { IMPACT_THREAD_KIND, REVIEW_ANCHOR_KINDS, REVIEW_MESSAGE_MAX_LENGTH, REVIEW_THREAD_STATES, type ReviewAnchorKind, type ReviewMessageKind, type ReviewThreadState, type SeenAnchor } from './threads'
 
 /**
@@ -364,10 +364,10 @@ class Checker {
 		return value
 	}
 
-	/** mention（P1-12）：寫了就不能是空的、最多 {@link REVIEW_MENTION_MAX} 個；每一項是 `{ accountId, name }` 或 `{ roleId, name }`，不重複。 */
+	/** mention（P1-12）：寫了就不能是空的、最多 {@link REVIEW_MENTION_STORED_MAX} 個；每一項是 `{ accountId, name }` 或 `{ roleId, name }`，不重複。 */
 	mentions(value: unknown, path: string): MentionRecord[] | undefined {
-		if (!Array.isArray(value) || value.length === 0 || value.length > REVIEW_MENTION_MAX) {
-			this.issue(path, `must be a list of 1 to ${REVIEW_MENTION_MAX} mentions when present.`)
+		if (!Array.isArray(value) || value.length === 0 || value.length > REVIEW_MENTION_STORED_MAX) {
+			this.issue(path, `must be a list of 1 to ${REVIEW_MENTION_STORED_MAX} mentions when present.`)
 			return undefined
 		}
 		const found: MentionRecord[] = []

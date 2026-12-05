@@ -802,7 +802,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		name: 'open_impact_thread',
 		title: 'Open an impact confirmation thread',
 		description: [
-			'Opens an impact confirmation thread on an open change set for one affected category (27 §3.1, D148), so the people downstream know before the merge. The service lists the affected nodes of that category that are not covered yet (get_impact shows the impact; get_impact_confirmations shows what is covered), mentions the roles holding <category>.finalize, and adds your mentions. body says what changed upstream and why.',
+			'Opens an impact confirmation thread on an open change set for one affected category (27 §3.1, D148), so the people downstream know before the merge. The service lists, for that category, each affected node with the upstream nodes causing it that no confirmation still covers (a confirmation covers only the node × upstream pairs listed in its thread, D302; get_impact shows the impact, get_impact_confirmations shows what is covered), mentions the roles holding <category>.finalize, and adds your mentions (at most 50 of yours). A long list is split into several threads so each one can be archived; thread is the first and threads lists all of them. body says what changed upstream and why.',
 			'The thread always blocks the merge until someone with <category>.finalize confirms it in the Workbench; it cannot be dismissed, and the result (adjusted or no impact) is decided from what this change set changes (D151). To adjust downstream content, write it into this same change set before the confirmation. If an upstream node changes again after the confirmation, the service opens a new thread by itself (D152).',
 		].join(' '),
 		module: CORE_MODULE,

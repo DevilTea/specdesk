@@ -171,7 +171,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		// 備份的簽章（D210）用平台設定的 `SPECDESK_SECRET_KEY` 導出的子金鑰；推或驗證備份時才讀。
 		backupSigner: () => getPlatformConfig().secretKey.changeSetBackups,
 		// 確認之後上游又被修改時自動開新的影響確認串（P1-14，D152）。
-		afterWrite: async (projectId, changeSetId, actor) => { await reviews.reconcileImpact(projectId, changeSetId, actor) },
+		afterWrite: async (projectId, changeSetId, actor, previousHead) => { await reviews.reconcileImpact(projectId, changeSetId, actor, previousHead) },
 		...(options.git ? { git: options.git } : {}),
 		...(options.changeSetBackupDelayMs !== undefined ? { backupDelayMs: options.changeSetBackupDelayMs } : {}),
 	})

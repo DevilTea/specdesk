@@ -148,6 +148,8 @@ export type NewReviewThread = Readonly<{
 	seen: ReviewSeen
 	/** 第一則留言 mention 的對象（P1-12）。 */
 	mentions?: readonly MentionTarget[]
+	/** 系統自動 mention 的對象（P1-14：定案職責、上次確認的人），不算進使用者加的上限（`mentions.ts`）。 */
+	systemMentions?: readonly MentionTarget[]
 	/** 影響確認串（P1-14）：種類是 `impact`，帶它的資料。沒給時是一般的留言串。 */
 	impact?: ImpactThreadData
 }>
@@ -344,7 +346,7 @@ export class ReviewThreadStore {
 			if (!await lockLiveProject(trx, input.projectId)) return undefined
 			await trx.insertInto('review_threads').values(row).execute()
 			await trx.insertInto('review_messages').values(message).execute()
-			const recorded = await recordMentions(trx, { projectId: input.projectId, threadId: id, position: 0, author: input.opener, targets: input.mentions ?? [], now })
+			const recorded = await recordMentions(trx, { projectId: input.projectId, threadId: id, position: 0, author: input.opener, targets: input.mentions ?? [], ...(input.systemMentions ? { systemTargets: input.systemMentions } : {}), now })
 			return { thread: threadOf(row), message: messageOf(message), ...recorded }
 		})
 	}

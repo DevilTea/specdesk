@@ -437,10 +437,11 @@ export type ChangeSetServiceOptions = Readonly<{
 	/** 測試用：備份訊息的大小上限（預設 {@link BACKUP_MESSAGE_MAX_BYTES}）。 */
 	backupMessageMaxBytes?: number
 	/**
-	 * 寫入成功（產生新的 commit）、放開變更集的鎖之後（P1-14：確認之後上游又被修改時自動開新的影響確認串，D152）。`actor` 是寫入的人。
-	 * 丟出的錯誤只記 log，不影響寫入的結果（寫入已經完成）。
+	 * 寫入成功（產生新的 commit）、放開變更集的鎖之後（P1-14：確認之後上游又被修改時自動開新的影響確認串，D152）。`actor` 是寫入的人；
+	 * `previousHead` 是這次寫入之前的 head（給影響確認的快速判斷；可能比實際的前一個 head 舊，只會多算）。丟出的錯誤只記 log，不影響
+	 * 寫入的結果（寫入已經完成）。
 	 */
-	afterWrite?: (projectId: string, changeSetId: string, actor: ProjectActor) => Promise<void>
+	afterWrite?: (projectId: string, changeSetId: string, actor: ProjectActor, previousHead?: string) => Promise<void>
 }>
 
 export type ChangeSetService = Readonly<{
@@ -1622,6 +1623,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const project = await requireProject(idOrSlug)
 		await resolveActor(project.id, actor)
 		const declared = normalizeCategories(request.categories)
+		let previousHead: string | undefined
 		return guarded(project.id, id, writeOperation(declared), async () => {
 			const who = await resolveActor(project.id, actor)
 			requireCategories(who, declared)
@@ -1630,6 +1632,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const store = await options.changeSets()
 			return options.gitLock.shared(project.id, async () => {
 				const record = await assertWritable(project.id, id, engine)
+				previousHead = record.headCommit
 				const conflictRows = await store.conflicts(id)
 				const workspacePath = (await requireRepository(project.id)).workspacePath
 				const context: WriteContext = {
@@ -1691,15 +1694,15 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				return { result, written: true, changeSet: await viewFor(updated) }
 			})
 		}).then(async (outcome) => {
-			if (outcome.written) await runAfterWrite(project.id, id, actor)
+			if (outcome.written) await runAfterWrite(project.id, id, actor, previousHead)
 			return outcome
 		})
 	}
 
 	/** 寫入之後（放開變更集的鎖之後）的 {@link ChangeSetServiceOptions.afterWrite}：錯誤只記 log。 */
-	async function runAfterWrite(projectId: string, id: string, actor: ProjectActor): Promise<void> {
+	async function runAfterWrite(projectId: string, id: string, actor: ProjectActor, previousHead?: string): Promise<void> {
 		if (!options.afterWrite) return
-		try { await options.afterWrite(projectId, id, actor) }
+		try { await options.afterWrite(projectId, id, actor, previousHead) }
 		catch (error) {
 			diagnostics.warn(`specdesk: the follow-up after a write to change set ${id} failed: ${error instanceof Error ? error.message : String(error)}`)
 		}
@@ -1709,8 +1712,10 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const project = await requireProject(idOrSlug)
 		await resolveActor(project.id, actor)
 		const path = typeof input.path === 'string' ? input.path : ''
+		// 拿鎖之前讀的 head：只可能比這次寫入之前的 head 舊，快速判斷只會多算。
+		const before = isUuidV7(id) ? (await (await options.changeSets()).get(project.id, id))?.headCommit : undefined
 		const view = await acceptTargetLocked(project.id, id, path, actor)
-		await runAfterWrite(project.id, id, actor)
+		await runAfterWrite(project.id, id, actor, before)
 		return view
 	}
 
