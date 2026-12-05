@@ -177,7 +177,7 @@ export interface ReviewThreadsTable {
 	/** UUIDv7。 */
 	id: string
 	project_id: string
-	/** `review`（一般的留言串）；P1-14 的影響確認串另外一種。 */
+	/** `review`（一般的留言串）或 `impact`（P1-14 的影響確認串，27 §3.1）。 */
 	kind: string
 	/** 錨點的寫法（27 §3）：`node`、`topic`、`change_set`、`resource`。 */
 	anchor_kind: string
@@ -221,6 +221,12 @@ export interface ReviewThreadsTable {
 	 * 留言串照「既有檔案不同」退回、還在資料庫。有值時算已經歸檔：不能修改、撤回，之後的刪除標記只是不顯示，不清內容。
 	 */
 	archive_landed: number | null
+	/**
+	 * 影響確認串的資料（P1-14，27 §3.1；`src/platform/reviews/impact-threads.ts` 的 JSON）：分類、開的時候系統帶入的受影響節點清單和
+	 * 上游節點，D152 自動開的另外帶被取代的舊確認，resolve 時記下確認的時間點和兩組結果（D151）。一般的留言串是 null。跟著留言串
+	 * 歸檔（寫進 `thread.json`），落地之後和那一列一起刪掉。
+	 */
+	impact: string | null
 }
 
 /**

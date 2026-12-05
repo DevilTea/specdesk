@@ -1,5 +1,5 @@
 import { computeImpact, type AffectedNode } from '../../platform/impact/impact'
-import { ownChangesSince, semanticDiff, type NodeChange, type NodeChangeStatus } from '../../platform/impact/semantic-diff'
+import { ownChangesSince, semanticDiff, type NodeChange, type NodeChangeStatus, type SemanticDiff } from '../../platform/impact/semantic-diff'
 import type { ProjectActor } from '../../platform/projects/service'
 import { SemanticReadError } from '../../platform/semantic/reads'
 import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
@@ -105,22 +105,40 @@ function page<Item extends Readonly<{ file: string; id: string }>>(items: readon
 	return start + limit < items.length ? { items: chosen, nextCursor: `${chosen.at(-1)!.file}#${chosen.at(-1)!.id}` } : { items: chosen }
 }
 
+/**
+ * 要列出的 diff：一般是 base 和 head 之間；給 `since` 時是那個時間點以來這個變更集自己的修改（D152）。`since` 不列還沒解決的衝突資源
+ * （和它的 Rule、Clause）：worktree 裡是目標分支的版本（D230），看起來像這個變更集改了它，其實是還沒決定。回應的 `changeSet.conflicts`
+ * 列出它們，P1-14 等衝突解決之後再判斷（解決時寫回確認時的內容就不算修改）。一般的比較本來就看不到它們（head 和 base 相同）。
+ * P1-14 的影響確認串用同一個判斷（D275：只改順序、只改 `derivedFrom` 都不算修改）。
+ */
+export function comparisonDiff(comparison: ChangeSetComparison): SemanticDiff {
+	if (!comparison.since) return semanticDiff(comparison.base.index, comparison.head.index, PRODUCT_IMPACT_POLICY)
+	const own = ownChangesSince({ base: comparison.since.base.index, head: comparison.since.head.index }, { base: comparison.base.index, head: comparison.head.index }, PRODUCT_IMPACT_POLICY)
+	const files = new Set(comparison.changeSet.conflicts.map(conflict => conflict.path))
+	const keys = new Set(comparison.changeSet.conflicts.map(conflict => conflict.key))
+	return { nodes: own.nodes.filter(node => !files.has(node.file) && !keys.has(node.id) && !(node.owner !== undefined && keys.has(node.owner))) }
+}
+
+/** 整個變更集的 Impact（不分頁），和 {@link ImpactService.impact} 不帶 `refs`、`since` 時的結果相同。 */
+export type FullImpact = Readonly<{ sources: readonly ImpactSource[]; affected: readonly AffectedNode[]; changed: ReadonlySet<string> }>
+
+/**
+ * 變更集（base 到 head）的 Impact，不分頁（P1-14 的影響確認串和 merge 前的檢查用，22 §3、27 §3.1）。`files` 給了時只把這些檔案裡的
+ * 節點當成被改的（合併變更集只看重新撰寫的資源，22 §3），「這個變更集也改到它」也只算這些檔案裡的節點。
+ */
+export function fullImpact(comparison: ChangeSetComparison, files?: ReadonlySet<string>): FullImpact {
+	const head = comparison.head.index
+	const diff = semanticDiff(comparison.base.index, head, PRODUCT_IMPACT_POLICY).nodes.filter(node => files === undefined || files.has(node.file))
+	const changed = new Set(diff.map(node => node.id))
+	const sources = diff.filter(node => node.affectsReferrers).map(node => ({ id: node.id, kind: node.kind, embedded: node.embedded, ...(node.owner === undefined ? {} : { owner: node.owner }), file: node.file, status: node.status }))
+	return { sources, affected: computeImpact(head, sources.map(source => source.id), PRODUCT_IMPACT_POLICY, changed, comparison.base.index), changed }
+}
+
 export function createImpactService(options: Readonly<{ changeSets: () => ChangeSetService }>): ImpactService {
 	const compare = (idOrSlug: string, changeSetId: string, actor: ProjectActor, query: Readonly<{ base?: string; since?: SincePoint }>) =>
 		options.changeSets().compareIndexes(idOrSlug, changeSetId, actor, PRODUCT_WORKSPACE_INDEX, query.since ? { since: query.since } : query.base === undefined ? {} : { base: query.base })
 
-	/**
-	 * 要列出的 diff：一般是 base 和 head 之間；給 `since` 時是那個時間點以來這個變更集自己的修改（D152）。`since` 不列還沒解決的衝突資源
-	 * （和它的 Rule、Clause）：worktree 裡是目標分支的版本（D230），看起來像這個變更集改了它，其實是還沒決定。回應的 `changeSet.conflicts`
-	 * 列出它們，P1-14 等衝突解決之後再判斷（解決時寫回確認時的內容就不算修改）。一般的比較本來就看不到它們（head 和 base 相同）。
-	 */
-	const diffOf = (comparison: ChangeSetComparison) => {
-		if (!comparison.since) return semanticDiff(comparison.base.index, comparison.head.index, PRODUCT_IMPACT_POLICY)
-		const own = ownChangesSince({ base: comparison.since.base.index, head: comparison.since.head.index }, { base: comparison.base.index, head: comparison.head.index }, PRODUCT_IMPACT_POLICY)
-		const files = new Set(comparison.changeSet.conflicts.map(conflict => conflict.path))
-		const keys = new Set(comparison.changeSet.conflicts.map(conflict => conflict.key))
-		return { nodes: own.nodes.filter(node => !files.has(node.file) && !keys.has(node.id) && !(node.owner !== undefined && keys.has(node.owner))) }
-	}
+	const diffOf = comparisonDiff
 
 	const sinceOf = (comparison: ChangeSetComparison) => comparison.since ? { since: { base: comparison.since.base.commit, head: comparison.since.head.commit } } : {}
 

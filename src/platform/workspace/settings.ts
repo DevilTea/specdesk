@@ -88,8 +88,11 @@ export type WorkspaceSettings = Readonly<{
 }>
 
 /**
- * 歸檔設定的範圍和預設（D99、D291）。`maxCommitBytes` 的下限 256 KiB 比最大的一則訊息的檔案（約 120 KB，見
- * `REVIEW_MESSAGE_MAX_LENGTH`）大，所以任何設定值都至少放得下一則訊息，拆 commit 一定拆得開。
+ * 歸檔設定的範圍和預設（D99、D291）。`maxCommitBytes` 的下限 256 KiB 比使用者寫得出的最大一則訊息的檔案（約 120 KB，見
+ * `REVIEW_MESSAGE_MAX_LENGTH`；使用者加的 mention 最多 50 個）大，所以這種訊息在任何設定值下都放得進一個 commit，拆 commit 一定拆得開。
+ * 例外是系統自動加的 mention（P1-14：影響確認串的第一則訊息 mention 點亮定案權限的所有職責，記下的 mention 合起來最多 1000 個，
+ * `REVIEW_MENTION_STORED_MAX`）：極端情況下（一個分類有幾百個定案職責）那個訊息檔案可能超過設定的上限，這時那個留言串不自動歸檔、留在
+ * 資料庫，標成 `review_archive.too_large`（D290），資料不會遺失，管理者調高上限或處理之後下一次歸檔再試。
  */
 export const REVIEW_ARCHIVE_SETTING_LIMITS = Object.freeze({
 	waitHours: Object.freeze({ min: 1, max: 168, default: DEFAULT_REVIEW_ARCHIVE_WAIT_MS / 3_600_000 }),

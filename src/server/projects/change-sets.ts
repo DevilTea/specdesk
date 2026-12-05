@@ -436,6 +436,17 @@ export type ChangeSetServiceOptions = Readonly<{
 	beforeWriteCommit?: (changeSetId: string) => Promise<void>
 	/** 測試用：備份訊息的大小上限（預設 {@link BACKUP_MESSAGE_MAX_BYTES}）。 */
 	backupMessageMaxBytes?: number
+	/**
+	 * 寫入成功（產生新的 commit）、放開變更集的鎖之後（P1-14：確認之後上游又被修改時自動開新的影響確認串，D152）。`actor` 是寫入的人；
+	 * `previousHead` 是這次寫入之前的 head（給影響確認的快速判斷；可能比實際的前一個 head 舊，只會多算）。丟出的錯誤只記 log，不影響
+	 * 寫入的結果（寫入已經完成）。
+	 */
+	afterWrite?: (projectId: string, changeSetId: string, actor: ProjectActor, previousHead?: string) => Promise<void>
+	/**
+	 * 同步（目標分支前進、base 移動）或改目標之後、放開變更集的鎖之後（P1-14：目標分支帶進來的新原因也要開影響確認串，D302）。`actor` 是
+	 * 執行的人；fetch 之後的自動同步沒有執行的人，是 undefined。丟出的錯誤只記 log。
+	 */
+	afterSync?: (projectId: string, changeSetId: string, actor: ProjectActor | undefined) => Promise<void>
 }>
 
 export type ChangeSetService = Readonly<{
@@ -462,6 +473,10 @@ export type ChangeSetService = Readonly<{
 	 * 的索引快取起來。只給開啟中的變更集；讀的權限和讀變更集相同（D122）。
 	 */
 	compareIndexes(idOrSlug: string, id: string, actor: ProjectActor, config: WorkspaceIndexConfig, options?: CompareOptions): Promise<ChangeSetComparison>
+	/** {@link compareIndexes} 不檢查身分和專案狀態的版本：給服務內部已經檢查過的呼叫端（P1-14 的影響確認串、merge 前的檢查）。 */
+	compareIndexesHeld(projectId: string, id: string, config: WorkspaceIndexConfig, options?: CompareOptions): Promise<ChangeSetComparison>
+	/** 合併變更集重新撰寫的資源（Workspace 裡的相對路徑，22 §3、23 §5.1）；一般的變更集是 undefined。 */
+	reviewedPaths(projectId: string, record: ChangeSetRecord): Promise<readonly string[] | undefined>
 	abandon(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
 	sync(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
 	/**
@@ -1252,6 +1267,12 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const project = await requireProject(idOrSlug)
 		await resolveActor(project.id, actor)
 		await assertState(project.id, 'changeset.read')
+		return compareIndexesHeld(project.id, id, config, compare)
+	}
+
+	/** {@link compareIndexes} 不檢查身分和專案狀態的版本（P1-14 的影響確認串在服務內部用，呼叫端已經檢查過）。 */
+	async function compareIndexesHeld(projectId: string, id: string, config: WorkspaceIndexConfig, compare: CompareOptions = {}): Promise<ChangeSetComparison> {
+		const project = { id: projectId }
 		const record = await requireChangeSet(project.id, id)
 		const repository = await requireRepository(project.id)
 		const clone = layoutOf(project.id).clone
@@ -1307,6 +1328,17 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const written = (path: string) => fromSource.has(path) ? !asMerged.has(path) : differs.has(path)
 			return candidates.filter(path => written(path) || (external.has(path) && differs.has(path)))
 		})
+	}
+
+	/**
+	 * 合併變更集的核准範圍（{@link reviewPaths}），寫成 Workspace 裡的相對路徑（P1-14：22 §3「合併變更集只看重新撰寫的資源」）；一般的
+	 * 變更集是 undefined（整個 base 到 head 都算）。
+	 */
+	async function reviewedPaths(projectId: string, record: ChangeSetRecord): Promise<readonly string[] | undefined> {
+		if (record.kind !== 'merge-change-set') return undefined
+		const repository = await requireRepository(projectId)
+		const prefix = `${repository.workspacePath}/`
+		return (await reviewPaths(record, repository.workspacePath, layoutOf(projectId).clone)).flatMap(path => path.startsWith(prefix) ? [path.slice(prefix.length)] : [])
 	}
 
 	async function changedCategories(projectId: string, record: ChangeSetRecord): Promise<Readonly<{ categories: readonly ContentCategory[]; unclassified: readonly string[]; assets?: boolean }>> {
@@ -1596,6 +1628,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const project = await requireProject(idOrSlug)
 		await resolveActor(project.id, actor)
 		const declared = normalizeCategories(request.categories)
+		let previousHead: string | undefined
 		return guarded(project.id, id, writeOperation(declared), async () => {
 			const who = await resolveActor(project.id, actor)
 			requireCategories(who, declared)
@@ -1604,6 +1637,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const store = await options.changeSets()
 			return options.gitLock.shared(project.id, async () => {
 				const record = await assertWritable(project.id, id, engine)
+				previousHead = record.headCommit
 				const conflictRows = await store.conflicts(id)
 				const workspacePath = (await requireRepository(project.id)).workspacePath
 				const context: WriteContext = {
@@ -1664,13 +1698,42 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				scheduleBackup(project.id, id)
 				return { result, written: true, changeSet: await viewFor(updated) }
 			})
+		}).then(async (outcome) => {
+			if (outcome.written) await runAfterWrite(project.id, id, actor, previousHead)
+			return outcome
 		})
+	}
+
+	/** 寫入之後（放開變更集的鎖之後）的 {@link ChangeSetServiceOptions.afterWrite}：錯誤只記 log。 */
+	async function runAfterWrite(projectId: string, id: string, actor: ProjectActor, previousHead?: string): Promise<void> {
+		if (!options.afterWrite) return
+		try { await options.afterWrite(projectId, id, actor, previousHead) }
+		catch (error) {
+			diagnostics.warn(`specdesk: the follow-up after a write to change set ${id} failed: ${error instanceof Error ? error.message : String(error)}`)
+		}
+	}
+
+	/** 同步或改目標之後（放開變更集的鎖之後）的 {@link ChangeSetServiceOptions.afterSync}：錯誤只記 log。 */
+	async function runAfterSync(projectId: string, id: string, actor: ProjectActor | undefined): Promise<void> {
+		if (!options.afterSync) return
+		try { await options.afterSync(projectId, id, actor) }
+		catch (error) {
+			diagnostics.warn(`specdesk: the follow-up after syncing change set ${id} failed: ${error instanceof Error ? error.message : String(error)}`)
+		}
 	}
 
 	async function acceptTarget(idOrSlug: string, id: string, input: Readonly<{ path: unknown }>, actor: ProjectActor): Promise<ChangeSetView> {
 		const project = await requireProject(idOrSlug)
 		await resolveActor(project.id, actor)
 		const path = typeof input.path === 'string' ? input.path : ''
+		const view = await acceptTargetLocked(project.id, id, path, actor)
+		// 採用目標分支的版本會帶進目標分支的內容：不用快速判斷，完整檢查一次（目標分支帶進來的新原因也要開影響確認串）。
+		await runAfterWrite(project.id, id, actor)
+		return view
+	}
+
+	function acceptTargetLocked(projectId: string, id: string, path: string, actor: ProjectActor): Promise<ChangeSetView> {
+		const project = { id: projectId }
 		return guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
 			await requireChangeSet(project.id, id)
@@ -1835,11 +1898,13 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		await assertState(project.id, 'changeset.manage')
 		// 先 fetch（它之後會同步這個專案所有的變更集）；fetch 失敗時照最近一次 fetch 的結果同步。
 		await options.fetchNow?.(project.id).catch(() => undefined)
-		return guarded(project.id, id, 'changeset.manage', async () => {
+		const view = await guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
 			requireAnyWrite(who, 'Syncing a change set')
 			return viewFor(await syncLocked(project.id, id, who.audit))
 		})
+		await runAfterSync(project.id, id, actor)
+		return view
 	}
 
 	async function syncHeld(projectId: string, id: string, actor: AuditActor): Promise<ChangeSetView> {
@@ -1864,6 +1929,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			await local(session => targetCommit(session, project.id, chosen))
 			await (await options.changeSets()).retarget(project.id, id, chosen, who.audit)
 			return viewFor(await syncLocked(project.id, id, who.audit))
+		}).then(async (view) => {
+			await runAfterSync(project.id, id, actor)
+			return view
 		})
 	}
 
@@ -2951,11 +3019,14 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		}
 		await rebuildMissing(projectId)
 		const records = await store.list(projectId)
+		const moved: string[] = []
 		for (const record of records.filter(item => item.state === 'open')) {
 			try {
 				await guardedOrSkip(projectId, record.id, async () => {
-					if ((await store.get(projectId, record.id))?.state !== 'open') return
-					await syncLocked(projectId, record.id, { kind: 'system' })
+					const before = await store.get(projectId, record.id)
+					if (before?.state !== 'open') return
+					const after = await syncLocked(projectId, record.id, { kind: 'system' })
+					if (after.baseCommit !== before.baseCommit) moved.push(record.id)
 				})
 			}
 			catch (error) {
@@ -2964,6 +3035,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					diagnostics.warn(`specdesk: syncing change set ${record.id} of project ${projectId} failed: ${error instanceof Error ? error.message : String(error)}`)
 			}
 		}
+		// base 移動過的變更集：放開所有變更集的鎖之後再處理（P1-14 的影響確認串，`afterSync`）。
+		for (const id of moved) await runAfterSync(projectId, id, undefined)
 		await flushBackups(projectId)
 		await sweepOrphans(projectId, records)
 	}
@@ -3012,6 +3085,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		acceptTarget,
 		read,
 		compareIndexes,
+		compareIndexesHeld,
+		reviewedPaths,
 		abandon,
 		sync,
 		syncHeld,

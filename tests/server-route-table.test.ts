@@ -66,6 +66,9 @@ describe('server route table', () => {
 		expect(await hit('GET', '/api/projects/p/inbox')).toBe('api/projects/[slug]/inbox.get.ts')
 		expect(await hit('GET', '/api/projects/p/inbox/unread-count')).toBe('api/projects/[slug]/inbox/unread-count.get.ts')
 		expect(await hit('POST', '/api/projects/p/inbox/mark')).toBe('api/projects/[slug]/inbox/mark.post.ts')
+		// 影響確認串（P1-14）。
+		expect(await hit('POST', `/api/projects/p/change-sets/${id}/impact-threads`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/impact-threads.post.ts')
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/impact-confirmations`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/impact-confirmations.get.ts')
 		// 修改、撤回和標記刪除（P1-11，D75）。
 		for (const method of ['PATCH', 'DELETE'] as const) {
 			expect(await hit(method, `/api/projects/p/review-threads/${id}/messages/3`)).toBe(`api/projects/[slug]/review-threads/[threadId]/messages/[position].${method.toLowerCase()}.ts`)

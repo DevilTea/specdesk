@@ -8,7 +8,8 @@ import { diagnostics } from '../src/logging/diagnostics'
 import { withGitSession } from '../src/platform/git/isolated-git'
 import { ARCHIVE_THREAD_MAX_MESSAGES, archiveBytes, messageFile, threadFile, tombstoneFile, validateArchiveFile, type ArchivedMessage, type ArchivedThread } from '../src/platform/reviews/archive-format'
 import { archiveCommitViolations, createArchiveCommit, writeArchiveBlobs } from '../src/platform/reviews/archive-git'
-import { REVIEW_MENTION_MAX } from '../src/platform/reviews/mentions'
+import { IMPACT_ARCHIVE_OVERHEAD_BYTES, IMPACT_VIA_MAX, impactArchiveBytes, impactThreadBudget, impactThreadJson, parseImpactThreadData, splitImpactListing, type ImpactListedNode, type ImpactThreadData } from '../src/platform/reviews/impact-threads'
+import { REVIEW_MENTION_MAX, REVIEW_MENTION_STORED_MAX } from '../src/platform/reviews/mentions'
 import { REVIEW_ARCHIVE_COMMIT_MAX_BYTES, REVIEW_MESSAGE_MAX_LENGTH } from '../src/platform/reviews/threads'
 import { applySettingsChange, REVIEW_ARCHIVE_SETTING_LIMITS, reviewArchiveSettingsOf, validateWorkspaceSettings } from '../src/platform/workspace/settings'
 import { archiveDue, createReviewArchiver, latestArchiveSlot, packArchiveCommits } from '../src/server/projects/review-archive'
@@ -69,7 +70,7 @@ describe('review archive files (P1-11)', () => {
 			{ ...good, mentions: [{ roleId: 'role-1', name: 'x'.repeat(101) }] },
 			{ ...good, mentions: [{ roleId: 'role-1', name: '😀'.repeat(101) }] },
 			{ ...good, mentions: [{ roleId: 'role-1', name: 'a\u0007b' }] },
-			{ ...good, mentions: Array.from({ length: REVIEW_MENTION_MAX + 1 }, (_, index) => ({ roleId: `r${index}`, name: 'r' })) },
+			{ ...good, mentions: Array.from({ length: REVIEW_MENTION_STORED_MAX + 1 }, (_, index) => ({ roleId: `r${index}`, name: 'r' })) },
 			{ ...good, mentions: [{ roleId: 'role-1' }] },
 		]) expect(bad(value), JSON.stringify(value.mentions).slice(0, 80)).toBe(false)
 		// 名稱照 code point 算，和顯示名稱的上限相同：100 個 emoji（UTF-16 是 200 個單位）照樣驗得過（審查發現：照 UTF-16 算會讓留言串
@@ -99,6 +100,74 @@ describe('review archive files (P1-11)', () => {
 		expect(validateArchiveFile(`reviews/${THREAD}/thread.json`, Buffer.from(JSON.stringify(good))).ok).toBe(false)
 		expect(validateArchiveFile(`reviews/${THREAD}/notes.json`, threadFile(thread()).bytes).ok).toBe(false)
 		expect(bad(`reviews/${THREAD}/messages/0.json`, { ...JSON.parse(messageFile(message()).bytes.toString('utf8')), position: 3 }).ok).toBe(false)
+	})
+
+	// P1-14（審查的裁定 3）：清單照歸檔 commit 的上限拆成好幾串，每一串確認之後的 `thread.json` 放得進去，所有清單都在 schema 的上限裡；
+	// 原因太多的節點拆到好幾串，不截斷，每一對「節點 × 上游」剛好在一串裡。
+	it('splits impact listings to fit the archive commit limit and the schema caps without truncating (P1-14)', () => {
+		const upstreamIds = Array.from({ length: 450 }, (_, index) => `rule-${String(index).padStart(4, '0')}`)
+		// 第 200 個上游有兩個引用（不同的關係），剛好落在 200 筆的邊界上：兩筆要在同一段，這一對才只在一串裡。
+		const wide = { id: 'story-wide', kind: 'story', file: 'semantic/stories/story-wide.json', deleted: false, via: upstreamIds.flatMap((changed, index) => [{ changed, relation: 'motivates', direction: 'referrer' as const }, ...(index === IMPACT_VIA_MAX - 1 ? [{ changed, relation: 'governedBy', direction: 'target' as const }] : [])]) }
+		const many = Array.from({ length: 300 }, (_, index) => ({ id: `scenario-${String(index).padStart(4, '0')}`, kind: 'scenario', file: `semantic/scenarios/scenario-${String(index).padStart(4, '0')}.json`, deleted: false, via: [{ changed: upstreamIds[index % 7]!, relation: 'demonstrates', direction: 'referrer' as const }] }))
+		const build = (listed: readonly ImpactListedNode[]): ImpactThreadData => ({ category: 'semantic', affected: listed, upstream: [...new Set(listed.flatMap(node => node.via.map(via => via.changed)))].map(id => ({ id, kind: 'rule', category: 'semantic' })) })
+		const maxCommitBytes = REVIEW_ARCHIVE_SETTING_LIMITS.maxCommitBytes.min
+		const chunks = splitImpactListing([wide, ...many], impactThreadBudget(maxCommitBytes), build)
+		expect(chunks.length).toBeGreaterThan(2)
+		const pairs: string[] = []
+		for (const chunk of chunks) {
+			expect(new Set(chunk.map(node => node.id)).size).toBe(chunk.length)
+			for (const node of chunk) expect(node.via.length).toBeLessThanOrEqual(IMPACT_VIA_MAX)
+			for (const node of chunk) for (const via of node.via) pairs.push(`${node.id}>${via.changed}`)
+			// 確認之後（最壞的紀錄）加上 Decision 最壞的大小，仍然放得進一個歸檔 commit；schema 驗得過。
+			expect(impactArchiveBytes(build(chunk)) + IMPACT_ARCHIVE_OVERHEAD_BYTES).toBeLessThanOrEqual(maxCommitBytes)
+			const data = build(chunk)
+			const confirmed = { ...data, confirmation: { base: 'a'.repeat(40), head: 'a'.repeat(40), writeSequence: 1, targetGeneration: 0, adjusted: [], unaffected: chunk.map(node => node.id), causes: chunk.map(node => ({ node: node.id, upstream: node.via.map(via => via.changed) })) } }
+			const issues: string[] = []
+			expect(parseImpactThreadData(impactThreadJson(confirmed), '/impact', path => issues.push(path)), issues.join(', ')).toBeDefined()
+		}
+		expect(pairs.sort()).toEqual([wide, ...many].flatMap(node => node.via.map(via => `${node.id}>${via.changed}`)).sort())
+		// 每一對「節點 × 上游」剛好在一串裡。
+		const owners = new Map<string, Set<number>>()
+		chunks.forEach((chunk, position) => { for (const node of chunk) for (const via of node.via) owners.set(`${node.id}>${via.changed}`, new Set([...(owners.get(`${node.id}>${via.changed}`) ?? []), position])) })
+		expect([...owners.values()].filter(set => set.size !== 1)).toEqual([])
+	})
+
+	// P1-14（審查的裁定 6）：系統自動 mention 的定案職責不算進使用者加的 50 個，歸檔照樣驗得過。
+	it('archives more than 50 mentions when the system added them (P1-14)', () => {
+		const file = messageFile(message({ mentions: Array.from({ length: REVIEW_MENTION_MAX + 10 }, (_, index) => ({ kind: 'role' as const, id: `role-${index}`, name: `定案 ${index}` })) }))
+		expect(validateArchiveFile(file.path, file.bytes).ok).toBe(true)
+	})
+
+	// P1-14：影響確認串的資料（分類、清單、確認的時間點和兩組結果、被取代的舊確認）跟著歸檔，merge 前的檢查之後從歸檔分支讀
+	// （27 §3.1、§4 第 8 點）。同一份內容只有一種寫法。
+	it('archives the data of an impact confirmation thread and validates it strictly (P1-14)', () => {
+		const commit = 'c'.repeat(40)
+		const impact = {
+			category: 'semantic',
+			affected: [{ id: 'scenario-1', kind: 'scenario', file: 'semantic/scenarios/scenario-1.json', deleted: false, via: [{ changed: 'rule-1', relation: 'demonstrates', direction: 'referrer' as const }] }],
+			upstream: [{ id: 'rule-1', kind: 'rule', category: 'semantic' }],
+			reopened: { previous: [{ thread: MESSAGE, base: commit, head: commit }], modified: [{ id: 'rule-1', kind: 'rule', category: 'semantic', status: 'modified', before: `sha256:${'d'.repeat(64)}`, after: `sha256:${'e'.repeat(64)}` }] },
+			confirmation: { base: commit, head: commit, writeSequence: 3, targetGeneration: 0, adjusted: [], unaffected: ['scenario-1'], causes: [{ node: 'scenario-1', upstream: ['rule-1'] }] },
+		}
+		const impactThread = thread({ kind: 'impact', anchorKind: 'change_set', anchorId: TOMBSTONE, anchorNodeKind: 'change-set', changeSetId: TOMBSTONE, openedBranch: null, decision: null, impact })
+		const file = threadFile(impactThread)
+		const parsed = validateArchiveFile(file.path, file.bytes)
+		expect(parsed.ok && parsed.file.kind === 'thread' ? parsed.file.thread.impact : undefined).toEqual(impact)
+		const good = JSON.parse(file.bytes.toString('utf8')) as Record<string, unknown> & { impact: typeof impact }
+		const bad = (value: unknown) => validateArchiveFile(file.path, archiveBytes(value)).ok
+		for (const value of [
+			// 影響確認串沒有資料；一般的留言串帶資料。
+			Object.fromEntries(Object.entries(good).filter(([key]) => key !== 'impact')),
+			{ ...JSON.parse(threadFile(thread()).bytes.toString('utf8')), impact: good.impact },
+			// 不是內容分類、清單是空的、不認得的欄位、順序不是規範的順序、確認的 commit 不完整。
+			{ ...good, impact: { ...good.impact, category: 'nope' } },
+			{ ...good, impact: { ...good.impact, affected: [] } },
+			{ ...good, impact: { ...good.impact, extra: 1 } },
+			{ ...good, impact: { ...good.impact, affected: [{ ...good.impact.affected[0], file: 'semantic/scenarios/z.json' }, good.impact.affected[0]] } },
+			{ ...good, impact: { ...good.impact, confirmation: { ...good.impact.confirmation, head: 'abc' } } },
+			// 確認沒有記下當時的上游原因（D302）。
+			{ ...good, impact: { ...good.impact, confirmation: Object.fromEntries(Object.entries(good.impact.confirmation).filter(([key]) => key !== 'causes')) } },
+		]) expect(bad(value), JSON.stringify(value).slice(0, 120)).toBe(false)
 	})
 
 	it('packs files into commits under the limit in order (D99)', () => {

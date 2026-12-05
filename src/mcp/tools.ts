@@ -14,7 +14,7 @@ import type { TopicService } from '../server/projects/topics'
 import type { InboxService } from '../server/projects/inbox'
 import { inboxQuerySchema } from '../server/inbox-http'
 import type { ReviewService } from '../server/projects/reviews'
-import { listReviewThreadsSchema, openReviewThreadSchema, replyReviewThreadSchema, reviewListQuery, reviewMessagePageSchema, reviewTransitionSchema } from '../server/reviews-http'
+import { listReviewThreadsSchema, openImpactThreadSchema, openReviewThreadSchema, replyReviewThreadSchema, reviewListQuery, reviewMessagePageSchema, reviewTransitionSchema } from '../server/reviews-http'
 import type { SemanticService } from '../server/projects/semantic'
 import { changesQuerySchema, contractRenameSchema, derivedScenariosQuerySchema, impactQuerySchema, nodeQuerySchema, nodeReadOptions, outlineQuerySchema, replayEventsQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
@@ -786,6 +786,31 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		readOnly: false,
 		input: replyReviewThreadSchema.extend({ threadId }),
 		run: async (input, context, services) => services.reviews().reopen(context.projectId, input.threadId, { body: input.body, at: input.at, mentions: input.mentions }, context.actor),
+	}),
+	tool({
+		name: 'get_impact_confirmations',
+		title: 'Read the impact confirmations of a change set',
+		description: 'Returns what the change set affects downstream and how far it is confirmed (27 §3.1): each affected node with its category, whether this change set changes it too (then it needs no confirmation, D149), and its status: unlisted (in no impact confirmation thread), pending (its thread is open), confirmed, or stale (its upstream changed again after the confirmation, D152). Also the impact confirmation threads (with the nodes later threads superseded, and for open ones the two lists a confirmation would record now: adjusted and unaffected, D151) and, per affected category, whether any member may finalize it (D149). The merge needs every open impact thread confirmed, every affected node changed or confirmed, and a finalizer for every affected category.',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId }).strict(),
+		run: async (input, context, services) => services.reviews().impactConfirmations(context.projectId, input.changeSetId, context.actor),
+	}),
+	tool({
+		name: 'open_impact_thread',
+		title: 'Open an impact confirmation thread',
+		description: [
+			'Opens an impact confirmation thread on an open change set for one affected category (27 §3.1, D148), so the people downstream know before the merge. The service lists, for that category, each affected node with the upstream nodes causing it that no confirmation still covers (a confirmation covers only the node × upstream pairs listed in its thread, D302; get_impact shows the impact, get_impact_confirmations shows what is covered), mentions the roles holding <category>.finalize, and adds your mentions (at most 50 of yours). A long list is split into several threads so each one can be archived; thread is the first and threads lists all of them. body says what changed upstream and why.',
+			'The thread always blocks the merge until someone with <category>.finalize confirms it in the Workbench; it cannot be dismissed, and the result (adjusted or no impact) is decided from what this change set changes (D151). To adjust downstream content, write it into this same change set before the confirmation. If an upstream node changes again after the confirmation, the service opens a new thread by itself (D152).',
+		].join(' '),
+		module: CORE_MODULE,
+		operation: 'content.comment',
+		listing: 'any-permission',
+		readOnly: false,
+		input: openImpactThreadSchema.extend({ changeSetId }),
+		run: async (input, context, services) => services.reviews().openImpact(context.projectId, input.changeSetId, { category: input.category, body: input.body, mentions: input.mentions }, context.actor),
 	}),
 ])
 

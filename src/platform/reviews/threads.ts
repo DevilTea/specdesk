@@ -7,7 +7,8 @@
  * - **錨點**（27 §3，D153）：第 1 階段有 `{ node }`（語意節點，內嵌的 Rule、Clause 以節點本身為單位，D247）、`{ topicId }`、
  *   `{ changeSetId }`（D77）、`{ resourceId }`（上面沒有專用寫法的資源，D76）。錨點一律用內部 ID（D57、D73）。
  *   `{viewId, widgetId}`、`{apiId, operationId}`、`{dictionaryId, key}`、`{scope: "workspace"}` 跟著各自的領域在之後的階段加。
- * - **種類**：第 1 階段只有一般的留言串（`review`）；P1-14 的影響確認串用另一個種類，有自己的規則（27 §3.1，D148）。
+ * - **種類**：一般的留言串（`review`）和 P1-14 的影響確認串（`impact`，27 §3.1，D148、D149、D151、D152）。影響確認串一律錨定在
+ *   `{ changeSetId }` 上，帶系統填的受影響資源清單（`impact-threads.ts`），規則在 `src/server/projects/reviews.ts`。
  */
 
 export const REVIEW_THREAD_STATES = Object.freeze(['open', 'ready', 'resolved', 'dismissed'] as const)
@@ -20,8 +21,11 @@ export function isReviewThreadState(value: unknown): value is ReviewThreadState 
 	return typeof value === 'string' && (REVIEW_THREAD_STATES as readonly string[]).includes(value)
 }
 
-/** 留言串的種類：第 1 階段只有一般的留言串（P1-14 的影響確認串之後加）。 */
+/** 一般的留言串的種類。 */
 export const REVIEW_THREAD_KIND = 'review'
+
+/** 影響確認串的種類（P1-14，27 §3.1）。 */
+export const IMPACT_THREAD_KIND = 'impact'
 
 /** 錨點的寫法（資料庫的 `anchor_kind`）。 */
 export const REVIEW_ANCHOR_KINDS = Object.freeze(['node', 'topic', 'change_set', 'resource'] as const)
@@ -66,7 +70,8 @@ export const REVIEW_MESSAGE_MAX_LENGTH = 20_000
  * commit，一次 push。
  *
  * - 1 MiB 大約是兩千則一般長度的訊息；Git 主機處理這個大小的 commit 沒有負擔，出問題時在 Git 歷史裡也看得完。
- * - 至少放得下八則最大的訊息（見 {@link REVIEW_MESSAGE_MAX_LENGTH}；帶滿 mention 時至少四則，P1-12），所以一個檔案永遠放得進一個 commit。
+ * - 至少放得下八則最大的訊息（見 {@link REVIEW_MESSAGE_MAX_LENGTH}；帶滿使用者能加的 50 個 mention 時至少四則，P1-12），所以使用者寫的檔案
+ *   永遠放得進一個 commit。系統自動加很多 mention 的訊息（P1-14，最多 1000 個）是例外，見 `REVIEW_ARCHIVE_SETTING_LIMITS`。
  */
 export const REVIEW_ARCHIVE_COMMIT_MAX_BYTES = 1024 * 1024
 
@@ -106,6 +111,12 @@ export type ReviewErrorCode
 		| 'review.not_author'
 	/** 留言串的訊息數到上限（和歸檔的上限相同，D74）；最後一個位置留給定案。 */
 		| 'review.too_many_messages'
+	/** 這個分類沒有要確認的受影響資源：都已經列在開著的、或還有效的已確認的影響確認串裡（P1-14，27 §3.1）。 */
+		| 'review.impact_nothing_to_confirm'
+	/** 確認的人看到的寫入序號不是變更集現在的寫入序號：看過清單之後又有寫入，重新讀過再確認（P1-14，27 §3.1）。 */
+		| 'review.impact_stale'
+	/** Workspace 設定成「核准人必須不是作者」時，改動者本人不能確認（27 §3.1、D23、D178）。 */
+		| 'review.impact_self_confirm'
 
 export const REVIEW_ERROR_HTTP_STATUS: Readonly<Record<ReviewErrorCode, number>> = Object.freeze({
 	'review.invalid_input': 400,
@@ -121,6 +132,9 @@ export const REVIEW_ERROR_HTTP_STATUS: Readonly<Record<ReviewErrorCode, number>>
 	'review.not_editable': 409,
 	'review.not_author': 403,
 	'review.too_many_messages': 409,
+	'review.impact_nothing_to_confirm': 409,
+	'review.impact_stale': 409,
+	'review.impact_self_confirm': 403,
 })
 
 export class ReviewError extends Error {

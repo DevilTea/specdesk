@@ -1,6 +1,7 @@
 import { getQuery, type H3Event } from 'h3'
 import { z } from 'zod'
 
+import { CONTENT_CATEGORIES } from '../platform/projects/permissions'
 import { REVIEW_MENTION_MAX, REVIEW_MENTION_RAW_MAX } from '../platform/reviews/mentions'
 import { REVIEW_MESSAGE_MAX_LENGTH, REVIEW_THREAD_STATES } from '../platform/reviews/threads'
 import { projectPayload, projectQuery, routeParam, runProjectRoute } from './projects-http'
@@ -37,6 +38,13 @@ import { getServerRuntime } from './runtime'
  * - `PATCH /api/projects/:slug/review-threads/:threadId/decision`：`{ body }` 歸檔前修改自己記錄的 Decision，`{ thread }`。
  * - `DELETE /api/projects/:slug/review-threads/:threadId/decision`：歸檔前撤回自己記錄的 Decision，之後標記刪除，`{ thread, removal }`。
  * 這幾個 MCP 都不提供（Agent 只留言、標成 ready，24 §1）。
+ *
+ * P1-14（影響確認串，27 §3.1；規則見 `projects/reviews.ts`）：
+ * - `POST /api/projects/:slug/change-sets/:changeSetId/impact-threads`：`{ category, body, mentions? }` 開影響確認串，201
+ *   `{ thread, message, notified }`；人和 Agent 都能開（MCP `open_impact_thread`）。
+ * - `GET /api/projects/:slug/change-sets/:changeSetId/impact-confirmations`：受影響的節點和確認狀態、影響確認串（被取代的節點、開著的
+ *   留言串現在 resolve 會記下的兩組結果）、分類的定案權限（MCP `get_impact_confirmations`）。
+ * - 確認用上面的 `/resolve`，另外帶 `writeSequence`（看過清單時變更集的寫入序號）；影響確認串不能 dismiss，也不能改阻擋性。
  */
 
 const id = z.string().min(1).max(100)
@@ -76,6 +84,14 @@ export const reviewTransitionSchema = z.object({ body: body.optional().describe(
 /** resolve 另外可以記錄 Decision（P1-11、D76）；MCP 不提供 resolve（24 §1）。 */
 const resolveSchema = reviewTransitionSchema.extend({
 	decision: body.optional().describe('A Decision recorded with the resolve (D76). Needs the finalize permission (D125); give at unless the thread is on a change set, so the Decision binds the anchor\'s digest (D265).'),
+	writeSequence: z.number().int().min(0).optional().describe('Required to confirm an impact confirmation thread (P1-14): the change set\'s write sequence when you read the list; a later write refuses the confirmation (27 §3.1).'),
+}).strict()
+
+/** 開影響確認串（P1-14，27 §3.1；MCP `open_impact_thread` 也用）。 */
+export const openImpactThreadSchema = z.object({
+	category: z.enum(CONTENT_CATEGORIES).describe('The affected content category (D130): one thread per category (D148). get_impact_confirmations lists the affected categories.'),
+	body: body.describe('What changed upstream and why, written by the person or Agent who changed it (27 §3.1).'),
+	mentions: reviewMentionsSchema.optional().describe('More members or roles to notify; the roles holding <category>.finalize are mentioned automatically (27 §3.1, §5).'),
 }).strict()
 
 const editSchema = z.object({ body: body.describe('The new text.') }).strict()
@@ -204,4 +220,14 @@ export async function editReviewDecisionForHttp(event: H3Event, services: HttpRe
 
 export function removeReviewDecisionForHttp(event: H3Event, services: HttpReviewServices = defaults) {
 	return runProjectRoute(event, actor => services.reviews().removeDecision(routeParam(event, 'slug'), routeParam(event, 'threadId'), actor))
+}
+
+export async function openImpactThreadForHttp(event: H3Event, services: HttpReviewServices = defaults) {
+	const parsed = await projectPayload(event, openImpactThreadSchema)
+	if (!parsed.ok) return parsed.response
+	return runProjectRoute(event, actor => services.reviews().openImpact(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), parsed.data, actor), 201)
+}
+
+export function getImpactConfirmationsForHttp(event: H3Event, services: HttpReviewServices = defaults) {
+	return runProjectRoute(event, actor => services.reviews().impactConfirmations(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor))
 }

@@ -258,7 +258,10 @@
       "inbox_agent_not_allowed": "Agents can read the inbox but cannot mark items read. Mark them read in the Workbench.",
       "not_editable": "This can no longer be changed or withdrawn. Once a thread is archived, you can only mark it deleted, and the content stays in the Git history.",
       "not_author": "Only the person who wrote it can change, withdraw or delete it.",
-      "too_many_messages": "This thread has as many messages as it can hold. Resolve or dismiss it, and open a new thread to continue."
+      "too_many_messages": "This thread has as many messages as it can hold. Resolve or dismiss it, and open a new thread to continue.",
+      "impact_nothing_to_confirm": "Every affected resource of this category is already listed in an impact confirmation thread, so there is nothing to open.",
+      "impact_stale": "The change set was written to after you read the list. Read it again, then confirm.",
+      "impact_self_confirm": "This project requires approvers who are not authors, so the person who changed the upstream cannot confirm the impact."
     },
     "review_archive": {
       "invalid_schema": "An archive file is not in the review archive format, so the thread was not archived automatically.",
@@ -435,7 +438,9 @@
       "source_merged": "The target branch already contains this merge change set's source; abandon it.",
       "outside_conflict": "Files outside the Workspace conflict between the two branches. Resolve them with the usual Git flow first.",
       "content_lost": "This merge change set lost its content when the data directory was lost. Abandon it and run the branch merge again.",
-      "review_threads": "A blocking review thread of this change set is still open or ready. Resolve or dismiss it first."
+      "review_threads": "A blocking review thread of this change set is still open or ready. Resolve or dismiss it first.",
+      "impact_confirmations": "An affected resource is not confirmed yet: this change set does not change it, and it is not listed in a confirmed impact thread, or its upstream changed again after the confirmation.",
+      "impact_finalizers": "An affected category has no member with the finalize permission, so nobody can confirm the impact. A project administrator adds the role first."
     },
     "branch_merge": {
       "agent_token": "Agent tokens cannot run branch merges. Run it in the Workbench, or with a personal token through the API.",

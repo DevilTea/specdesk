@@ -109,6 +109,11 @@ describe('the MCP tool catalog (P0-17)', () => {
 		// 標成已讀沒有 MCP 工具（通知是給擁有者本人的）。
 		for (const name of ['list_mention_targets', 'list_inbox']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
 		for (const name of ['open_review_thread', 'reply_review_thread', 'mark_review_thread_ready', 'reopen_review_thread']) expect(Object.hasOwn(byName(name).input.shape, 'mentions'), name).toBe(true)
+		// 影響確認串（P1-14，27 §3.1）：人和 Agent 都能開（權限和留言相同），讀所有人都能；確認只在 Workbench。
+		expect(toolListed(byName('open_impact_thread'), context({ permissions: ['semantic.write'] }))).toBe(true)
+		expect(toolListed(byName('open_impact_thread'), context({ permissions: [] }))).toBe(false)
+		expect(toolListed(byName('get_impact_confirmations'), context({ permissions: [] }))).toBe(true)
+		expect(Object.hasOwn(byName('open_impact_thread').input.shape, 'mentions')).toBe(true)
 		expect(MCP_TOOLS.filter(item => /inbox|mention/u.test(item.name) && !item.readOnly).map(item => item.name)).toEqual([])
 		// 衍生的 Scenario（P1-22，24 §1）：只讀、不寫入，所有成員都能用。
 		for (const name of ['get_derived_scenarios', 'replay_event_path']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)

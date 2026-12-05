@@ -136,6 +136,11 @@ export type MergeServiceOptions = Readonly<{
 	 * 這一項視為通過；伺服器一定給。
 	 */
 	reviewBlockers?: (projectId: string, changeSetId: string) => Promise<readonly Readonly<{ id: string; state: string; anchor: Readonly<Record<string, string>> }>[]>
+	/**
+	 * 合併前限制的「影響確認」那一列（P1-14，`reviews.ts` 的 `impactMergeDiagnostics`；22 §3、27 §3.1、D148、D149、D151、D152）：沒通過的
+	 * 項目（`merge.impact_confirmations`、`merge.impact_finalizers`）。沒給（只測 merge 本身的測試）時這一項視為通過；伺服器一定給。
+	 */
+	impactBlockers?: (projectId: string, changeSetId: string) => Promise<readonly Diagnostic[]>
 }>
 
 export type MergeResult = Readonly<{
@@ -583,7 +588,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	}
 
 	/**
-	 * 合併前的限制（22 §3「變更集 → 長期分支」；第 0 階段生效的部分，D187，加上 P1-04 的衍生索引驗證和 P1-10 的阻擋性留言串）。呼叫端持有變更集的鎖、在寫入閘門裡、已經同步，
+	 * 合併前的限制（22 §3「變更集 → 長期分支」；第 0 階段生效的部分，D187，加上 P1-04 的衍生索引驗證、P1-10 的阻擋性留言串和 P1-14 的影響確認）。呼叫端持有變更集的鎖、在寫入閘門裡、已經同步，
 	 * **不能**持有 git 鎖（讀 Workspace 設定和核准規則會拿共用區段；衍生索引的驗證自己在 `local` 裡拿 git 鎖）。回傳沒有通過的項目
 	 * （空的就是全部通過）、核准的計算結果（trailer 的 `Approved-By`），以及 merge 結果驗證裡只警告的診斷（`warnings`，最多列出
 	 * `MERGE_DIAGNOSTIC_LIST_LIMIT` 筆）。
@@ -682,6 +687,9 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		// `open` 和 `ready` 都擋（`ready` 要等人接受）。在長期分支的內容上開的不擋。
 		const threads = options.reviewBlockers ? await options.reviewBlockers(projectId, record.id) : []
 		for (const thread of threads) found.push(diagnostic('merge.review_threads', `Review thread ${thread.id} (on ${JSON.stringify(thread.anchor)}) is a blocking thread of this change set and still ${thread.state}; someone who may finalize it resolves or dismisses it${thread.state === 'ready' ? ' (accepting ready)' : ''}, or the person who opened it (when a person did) resolves it, or that person or someone who may finalize it makes it only a suggestion, first (27 §3, D125, D126, D288).`, `/reviewThreads/${thread.id}`))
+		// 影響確認（22 §3、27 §3.1、D148、D149、D151、D152）：開著的影響確認串一律擋；每個受影響資源，這個變更集也改到它，或列在涵蓋它的最新
+		// 確認裡、確認之後上游沒有再被修改；受影響的分類都有成員擁有定案權限。
+		if (options.impactBlockers) found.push(...await options.impactBlockers(projectId, record.id))
 		return { diagnostics: found, warnings: validation.warnings, evaluation, ...(outerTree !== undefined ? { outerTree } : {}) }
 	}
 

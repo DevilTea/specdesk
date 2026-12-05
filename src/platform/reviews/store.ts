@@ -7,7 +7,8 @@ import type { PlatformSchema, ReviewDecisionsTable, ReviewMessagesTable, ReviewT
 import { lockLiveProject } from '../projects/operation-log'
 import { chunkedByThread, deleteThreadMentions, forgetMessageMentions, loadMentions, mentionKey, recordMentions, redactMessageMentions, type MentionRecord, type MentionTarget, type MessageRef, type RecordedMentions } from './mentions'
 import { ARCHIVE_THREAD_MAX_MESSAGES, messageFilePath, threadFilePath } from './archive-format'
-import { ACTIVE_REVIEW_STATES, FINALIZED_REVIEW_STATES, REVIEW_THREAD_KIND, type ReviewAnchorKind, type ReviewMessageKind, type ReviewThreadState, type SeenAnchor } from './threads'
+import { impactThreadJson, type ImpactThreadData } from './impact-threads'
+import { ACTIVE_REVIEW_STATES, FINALIZED_REVIEW_STATES, IMPACT_THREAD_KIND, REVIEW_THREAD_KIND, type ReviewAnchorKind, type ReviewMessageKind, type ReviewThreadState, type SeenAnchor } from './threads'
 
 /**
  * 進行中的 Review 留言串的資料（P1-10、P1-11；27 §4 第 1、2、4、6 點，D72、D73、D75、D76）。誰能做什麼由
@@ -69,6 +70,8 @@ export type ReviewThreadRecord = Readonly<{
 	archiveHeld: readonly string[] | null
 	/** 內容已經在遠端的 Git 歷史裡（D292、D297，見 `schema.ts` 的 `archive_landed`）。 */
 	archiveLanded: number | null
+	/** 影響確認串的資料（P1-14，`impact-threads.ts`）；一般的留言串是 null。 */
+	impact: ImpactThreadData | null
 }>
 
 export type ReviewMessageRecord = Readonly<{
@@ -145,6 +148,10 @@ export type NewReviewThread = Readonly<{
 	seen: ReviewSeen
 	/** 第一則留言 mention 的對象（P1-12）。 */
 	mentions?: readonly MentionTarget[]
+	/** 系統自動 mention 的對象（P1-14：定案職責、上次確認的人），不算進使用者加的上限（`mentions.ts`）。 */
+	systemMentions?: readonly MentionTarget[]
+	/** 影響確認串（P1-14）：種類是 `impact`，帶它的資料。沒給時是一般的留言串。 */
+	impact?: ImpactThreadData
 }>
 
 /** 狀態或阻擋性的改變：目前的狀態必須是 `from` 之一（阻擋性另外必須和 `blocking` 不同），否則不寫。 */
@@ -159,6 +166,8 @@ export type ReviewThreadChange = Readonly<{
 	 * 不會因此退回人標的 ready。
 	 */
 	lastReady?: number
+	/** 影響確認串的新資料（P1-14：resolve 時記下確認，D151），和狀態改變在同一個交易寫入。 */
+	impact?: ImpactThreadData
 }>
 
 export type ReviewThreadFilter = Readonly<{
@@ -253,6 +262,8 @@ function threadOf(row: ThreadRow): ReviewThreadRecord {
 		archiveClaim: row.archive_claim,
 		archiveHeld: heldOf(row.archive_held),
 		archiveLanded: row.archive_landed === null ? null : Number(row.archive_landed),
+		// 只有這個檔案寫這一欄（`impactThreadJson`）。
+		impact: row.impact === null ? null : JSON.parse(row.impact) as ImpactThreadData,
 	})
 }
 
@@ -309,7 +320,7 @@ export class ReviewThreadStore {
 		const row: ThreadRow = {
 			id,
 			project_id: input.projectId,
-			kind: REVIEW_THREAD_KIND,
+			kind: input.impact ? IMPACT_THREAD_KIND : REVIEW_THREAD_KIND,
 			anchor_kind: input.anchorKind,
 			anchor_id: input.anchorId,
 			anchor_node_kind: input.anchorNodeKind,
@@ -328,13 +339,14 @@ export class ReviewThreadStore {
 			archive_claim: null,
 			archive_held: null,
 			archive_landed: null,
+			impact: input.impact ? JSON.stringify(impactThreadJson(input.impact)) : null,
 		}
 		const message = messageRow(input.projectId, id, 0, { kind: 'comment', body: input.body, author: input.opener, seen: input.seen }, now)
 		return this.#db.transaction().execute(async (trx) => {
 			if (!await lockLiveProject(trx, input.projectId)) return undefined
 			await trx.insertInto('review_threads').values(row).execute()
 			await trx.insertInto('review_messages').values(message).execute()
-			const recorded = await recordMentions(trx, { projectId: input.projectId, threadId: id, position: 0, author: input.opener, targets: input.mentions ?? [], now })
+			const recorded = await recordMentions(trx, { projectId: input.projectId, threadId: id, position: 0, author: input.opener, targets: input.mentions ?? [], ...(input.systemMentions ? { systemTargets: input.systemMentions } : {}), now })
 			return { thread: threadOf(row), message: messageOf(message), ...recorded }
 		})
 	}
@@ -413,7 +425,8 @@ export class ReviewThreadStore {
 
 	/**
 	 * 擋這個變更集 merge 的留言串（27 §3、D126、22 §3）：屬於這個變更集、阻擋性、狀態是 `open` 或 `ready`。阻擋性只由人設定（人開的預設
-	 * 阻擋，Agent 開的只有定案的人能改成阻擋，D288），所以不另外看發起人。只有一般的留言串；P1-14 的影響確認串另外檢查。
+	 * 阻擋，Agent 開的只有定案的人能改成阻擋，D288），所以不另外看發起人。只有一般的留言串；P1-14 的影響確認串另外檢查
+	 * （`reviews.ts` 的 `impactMergeDiagnostics`：開著的影響確認串一律擋，D148）。
 	 */
 	async mergeBlockers(projectId: string, changeSetId: string): Promise<readonly ReviewThreadRecord[]> {
 		return (await this.#db.selectFrom('review_threads').selectAll()
@@ -422,6 +435,16 @@ export class ReviewThreadStore {
 			.where('kind', '=', REVIEW_THREAD_KIND)
 			.where('blocking', '=', 1)
 			.where('state', 'in', [...ACTIVE_REVIEW_STATES])
+			.orderBy('id')
+			.execute()).map(threadOf)
+	}
+
+	/** 這個變更集的影響確認串（P1-14；還在資料庫的，任何狀態），依 ID（建立的順序）排列。 */
+	async impactThreads(projectId: string, changeSetId: string): Promise<readonly ReviewThreadRecord[]> {
+		return (await this.#db.selectFrom('review_threads').selectAll()
+			.where('project_id', '=', projectId)
+			.where('change_set_id', '=', changeSetId)
+			.where('kind', '=', IMPACT_THREAD_KIND)
 			.orderBy('id')
 			.execute()).map(threadOf)
 	}
@@ -459,6 +482,7 @@ export class ReviewThreadStore {
 				...(change?.state !== undefined ? { state: change.state } : {}),
 				...(change?.blocking !== undefined ? { blocking: change.blocking ? 1 : 0 } : {}),
 				...(change?.closedBy !== undefined ? { closed_at: now, closed_by: change.closedBy } : {}),
+				...(change?.impact !== undefined ? { impact: JSON.stringify(impactThreadJson(change.impact)) } : {}),
 			}).where('id', '=', threadId).execute()
 			// resolve 時記錄的 Decision（D76）：和狀態改變在同一個交易。
 			let recorded: DecisionRow | undefined

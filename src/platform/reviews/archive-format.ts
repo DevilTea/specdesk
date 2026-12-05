@@ -2,8 +2,9 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, isSha256Digest, type Diagnostic } from '../../domain/validation'
 import { resourceJsonBytes } from '../../persistence/file-native'
 import { isVia } from '../change-sets/trailers'
-import { REVIEW_MENTION_MAX, type MentionRecord } from './mentions'
-import { REVIEW_ANCHOR_KINDS, REVIEW_MESSAGE_MAX_LENGTH, REVIEW_THREAD_STATES, type ReviewAnchorKind, type ReviewMessageKind, type ReviewThreadState, type SeenAnchor } from './threads'
+import { impactThreadJson, parseImpactThreadData, type ImpactThreadData } from './impact-threads'
+import { REVIEW_MENTION_STORED_MAX, type MentionRecord } from './mentions'
+import { IMPACT_THREAD_KIND, REVIEW_ANCHOR_KINDS, REVIEW_MESSAGE_MAX_LENGTH, REVIEW_THREAD_STATES, type ReviewAnchorKind, type ReviewMessageKind, type ReviewThreadState, type SeenAnchor } from './threads'
 
 /**
  * Review 歸檔檔案的格式（P1-11；27 §4 第 3、4、6 點，20 §2；D73–D76、D265）。定案（resolve、dismiss）的留言串、它的訊息和 Decision，
@@ -11,7 +12,7 @@ import { REVIEW_ANCHOR_KINDS, REVIEW_MESSAGE_MAX_LENGTH, REVIEW_THREAD_STATES, t
  * （20 §2，D153）。
  *
  * ```text
- * reviews/<留言串 ID>/thread.json                 留言串：錨點、最後的狀態、阻擋性、訊息數、Decision
+ * reviews/<留言串 ID>/thread.json                 留言串：錨點、最後的狀態、阻擋性、訊息數、Decision，影響確認串另外帶 `impact`
  * reviews/<留言串 ID>/messages/<位置>.json         一則訊息一個檔案（位置從 0 開始，十進位）
  * reviews/<留言串 ID>/tombstones/<標記 ID>.json    歸檔之後的刪除標記（D75）：只能用新的紀錄標記刪除
  * ```
@@ -86,6 +87,8 @@ export type ArchivedThread = Readonly<{
 	closedAt: string
 	closedBy: string
 	decision: ArchivedDecision | null
+	/** 影響確認串的資料（P1-14，`impact-threads.ts`）：種類是 `impact` 的留言串一定有，其他的沒有。 */
+	impact?: ImpactThreadData
 }>
 
 export type ArchivedMessage = Readonly<{
@@ -193,6 +196,7 @@ export function threadFile(thread: ArchivedThread): ArchiveFile {
 						recordedAt: thread.decision.recordedAt,
 						seen: seenJson(thread.decision.seen),
 					},
+			...(thread.impact ? { impact: impactThreadJson(thread.impact) } : {}),
 		}),
 	}
 }
@@ -360,10 +364,10 @@ class Checker {
 		return value
 	}
 
-	/** mention（P1-12）：寫了就不能是空的、最多 {@link REVIEW_MENTION_MAX} 個；每一項是 `{ accountId, name }` 或 `{ roleId, name }`，不重複。 */
+	/** mention（P1-12）：寫了就不能是空的、最多 {@link REVIEW_MENTION_STORED_MAX} 個；每一項是 `{ accountId, name }` 或 `{ roleId, name }`，不重複。 */
 	mentions(value: unknown, path: string): MentionRecord[] | undefined {
-		if (!Array.isArray(value) || value.length === 0 || value.length > REVIEW_MENTION_MAX) {
-			this.issue(path, `must be a list of 1 to ${REVIEW_MENTION_MAX} mentions when present.`)
+		if (!Array.isArray(value) || value.length === 0 || value.length > REVIEW_MENTION_STORED_MAX) {
+			this.issue(path, `must be a list of 1 to ${REVIEW_MENTION_STORED_MAX} mentions when present.`)
 			return undefined
 		}
 		const found: MentionRecord[] = []
@@ -392,7 +396,7 @@ class Checker {
 }
 
 function parseThread(value: unknown, expectedId: string, check: Checker): ArchivedThread | undefined {
-	const record = check.keys(value, '', ['format', 'id', 'kind', 'anchor', 'anchorKind', 'state', 'blocking', 'changeSetId', 'openedOn', 'openedBy', 'messageCount', 'createdAt', 'updatedAt', 'closedAt', 'closedBy', 'decision'])
+	const record = check.keys(value, '', ['format', 'id', 'kind', 'anchor', 'anchorKind', 'state', 'blocking', 'changeSetId', 'openedOn', 'openedBy', 'messageCount', 'createdAt', 'updatedAt', 'closedAt', 'closedBy', 'decision'], ['impact'])
 	if (!record) return undefined
 	if (record.format !== ARCHIVE_FORMAT) check.issue('/format', `must be ${ARCHIVE_FORMAT}.`)
 	if (record.id !== expectedId) check.issue('/id', 'must be the thread ID in the path.')
@@ -450,10 +454,17 @@ function parseThread(value: unknown, expectedId: string, check: Checker): Archiv
 			if (author && body !== undefined && redactedAt !== undefined && editedAt !== undefined && recordedAt && seen !== undefined) decision = { author, body, editedAt, recordedAt, seen, redactedAt }
 		}
 	}
+	// 影響確認串的資料（P1-14）：種類是 `impact` 時必填，其他種類不能有。
+	let impact: ImpactThreadData | undefined
+	if (record.impact !== undefined) {
+		if (kind !== IMPACT_THREAD_KIND) check.issue('/impact', 'is only on impact confirmation threads.')
+		else impact = parseImpactThreadData(record.impact, '/impact', (path, message) => check.issue(path, message))
+	}
+	else if (kind === IMPACT_THREAD_KIND) check.issue('/impact', 'is required on an impact confirmation thread.')
 	if (check.found.length > 0 || kind === undefined || anchorKind === undefined || anchorId === undefined || anchorNodeKind === undefined || state === undefined || blocking === undefined || changeSetId === undefined || openedBranch === undefined || !openedBy || openedBy.accountId === undefined || openedBy.agent === undefined || openedBy.via === undefined || messageCount === undefined || !createdAt || !updatedAt || !closedAt || closedBy === undefined || decision === undefined)
 		return undefined
 	if (!(REVIEW_ANCHOR_KINDS as readonly string[]).includes(anchorKind)) return undefined
-	return { format: ARCHIVE_FORMAT, id: expectedId, kind, anchorKind, anchorId, anchorNodeKind, state, blocking, changeSetId, openedBranch, openedBy: { accountId: openedBy.accountId, agent: openedBy.agent, via: openedBy.via }, messageCount, createdAt, updatedAt, closedAt, closedBy, decision }
+	return { format: ARCHIVE_FORMAT, id: expectedId, kind, anchorKind, anchorId, anchorNodeKind, state, blocking, changeSetId, openedBranch, openedBy: { accountId: openedBy.accountId, agent: openedBy.agent, via: openedBy.via }, messageCount, createdAt, updatedAt, closedAt, closedBy, decision, ...(impact ? { impact } : {}) }
 }
 
 function parseMessage(value: unknown, thread: string, position: number, check: Checker): ArchivedMessage | undefined {

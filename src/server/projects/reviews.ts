@@ -2,20 +2,21 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import type { AuditActor } from '../../platform/accounts/audit'
 import { diagnostics as log } from '../../logging/diagnostics'
 import { ASSET_RESOURCE_KIND } from '../../persistence/assets'
-import { categoryOfResource } from '../../platform/change-sets/categories'
-import type { ChangeSetStore, ClosedCategories } from '../../platform/change-sets/store'
+import { ASSET_WRITE_SCOPE, categoryOfResource } from '../../platform/change-sets/categories'
+import { UNKNOWN_CATEGORY, type ChangeSetRecord, type ChangeSetStore, type ClosedCategories } from '../../platform/change-sets/store'
 import type { DerivedIndex, IndexedNode, WorkspaceIndexConfig } from '../../platform/derived-index/index'
 import { buildDerivedIndex } from '../../platform/derived-index/index'
 import { gitTreeSnapshot, SnapshotReadError } from '../../platform/derived-index/snapshot'
 import { ChangeSetGitError, resolveCommit } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
-import { pinDigestOf, type ImpactPolicy } from '../../platform/impact/semantic-diff'
+import { pinDigestOf, semanticDiff, type ImpactPolicy, type NodeChange } from '../../platform/impact/semantic-diff'
 import { CONTENT_CATEGORIES, PROJECT_ADMIN_KEY } from '../../platform/projects/permissions'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
 import { normalizeBranchName, type ProjectRepositoryStore } from '../../platform/repositories/store'
 import { ARCHIVE_THREAD_MAX_MESSAGES, type ArchivedAuthor, type ArchivedDecision, type ArchivedMessage, type ArchivedThread, type ArchivedTombstone } from '../../platform/reviews/archive-format'
+import { impactThreadBudget, latestImpactThread, latestImpactThreadFor, splitImpactListing, supersededImpactNodes, type ImpactConfirmation, type ImpactListedNode, type ImpactModified, type ImpactPrevious, type ImpactThreadData, type ImpactThreadEntry, type ImpactUpstream } from '../../platform/reviews/impact-threads'
 import { mentionKey, uniqueMentionTargets, type MentionRecord, type MentionTarget, type MessageRef } from '../../platform/reviews/mentions'
 import { DECISION_TOMBSTONE_POSITION, type ReviewAuthor, type ReviewDecisionRecord, type ReviewMessageRecord, type ReviewSeen, type ReviewThreadRecord, type ReviewThreadStore, type ReviewTombstoneRecord } from '../../platform/reviews/store'
 import {
@@ -23,6 +24,7 @@ import {
 	anchorOf,
 	CHANGE_SET_ANCHOR_NODE_KIND,
 	DEFAULT_REVIEW_ARCHIVE_WAIT_MS,
+	IMPACT_THREAD_KIND,
 	isReviewThreadState,
 	REVIEW_MESSAGE_MAX_LENGTH,
 	REVIEW_THREAD_KIND,
@@ -35,10 +37,15 @@ import {
 import { LIFECYCLE_RESOURCE_KIND, SEMANTIC_RESOURCE_KINDS } from '../../platform/semantic/schema'
 import { TOPIC_RESOURCE_KIND } from '../../platform/topics/topic'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
-import { reviewArchiveSettingsOf } from '../../platform/workspace/settings'
+import { REVIEW_ARCHIVE_SETTING_LIMITS, reviewArchiveSettingsOf } from '../../platform/workspace/settings'
 import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
-import type { ChangeSetService } from './change-sets'
+import type { Diagnostic } from '../../domain/validation'
+import type { AffectedNode } from '../../platform/impact/impact'
+import { ApprovalRulesError } from '../../platform/change-sets/approvals'
+import { approvalRulesFromWorkspace } from './approvals'
+import type { ChangeSetComparison, ChangeSetService } from './change-sets'
+import { comparisonDiff, fullImpact, type FullImpact } from './impact'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
 import type { ArchiveReader, ArchiveSnapshot } from './review-archive-reader'
@@ -121,8 +128,43 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  * 每個留言串帶 `archive`：`pending`（還在資料庫；`editableUntil` 是修改和撤回的期限，還開著時是 null；`held` 是上一次沒有自動歸檔的
  * 原因）或 `archived`。歸檔本身見 `review-archive.ts`。
  *
- * **接下來的工作項目接上的地方**：P1-14 的影響確認串用另一個 `kind`（`ReviewThreadsTable.kind`），有自己的定案規則，自動 mention 定案
- * 職責用同一個 `mentions`；P1-16 的 `readiness` 用 {@link ReviewService.list} 找範圍內開著的阻擋性留言串，豁免讀 Decision 的 `seen.digest`。
+ * **影響確認串**（P1-14；27 §3.1、22 §3，D148、D149、D151、D152、D247、D275、D302、D303）：`kind` 是 `impact` 的留言串，資料在 `impact`
+ * 欄位（`src/platform/reviews/impact-threads.ts`）。確認以「下游節點 × 上游」為單位（D302）：一串的清單列出節點和造成影響的上游（`via`），
+ * 確認只涵蓋清單上列給確認的人看的這些對（D151：確認的人看過清單後送出），之後才出現、沒有列在任何清單上的原因不算。
+ * - **開**（{@link ReviewService.openImpact}）：人和 Agent 都能開（權限和留言相同），錨定在開啟中的變更集上（`{ changeSetId }`），一個受影響
+ *   的分類一批。系統依變更集現在的 Impact（`impact.ts` 的 {@link fullImpact}；合併變更集只看重新撰寫的資源，22 §3）帶入這個分類還要確認的
+ *   「節點 × 上游」：沒有列在任何一串裡的，加上最新列了它的確認已經不涵蓋的（見下面的涵蓋規則）；開著的串已經列了的、還有效的確認涵蓋的
+ *   不再列。沒有可以列的時候拒絕（`review.impact_nothing_to_confirm`）。清單照歸檔 commit 的上限拆成需要的幾串，一次全部開好
+ *   （`splitImpactListing`：每一串確認之後的 `thread.json` 放得進 `review.archive.maxCommitBytes` 並留餘裕，清單、上游和每個節點的原因都在
+ *   schema 的上限裡；原因太多的節點拆到好幾串，不截斷）。第一則訊息是開的人寫的說明，自動 mention 點亮這個分類「定案」權限的職責，開的人
+ *   可以再加（27 §5）；系統自動加的不算進使用者最多 50 個的上限。一律是阻擋性（D148：不受 D126「Agent 開的不是阻擋性」限制），不能改
+ *   （{@link ReviewService.setBlocking} 拒絕）。在變更集的鎖裡開（和 merge 同一把鎖）。
+ * - **確認**（{@link ReviewService.resolve}）：有這個分類定案權限的人（`<分類>.finalize`），一位 resolve 就算確認；發起人自己 resolve（D125）
+ *   不適用，不能 dismiss（D151）。resolve 要帶看到的寫入序號（`writeSequence`），和變更集現在的不同時拒絕（`review.impact_stale`）。結果不讓人
+ *   選：在變更集的鎖裡依 Impact 判斷，清單裡這個變更集改過的（D149「這個變更集也改到它」，照核准規則）記為 `adjusted`，其餘記為
+ *   `unaffected`，連同確認的時間點（base、head、寫入序號、目標世代）和清單上的原因（`causes`）和狀態改變在同一個交易記下（D151）。Workspace
+ *   設定成「核准人必須不是作者」時（D23），在這串涵蓋的上游（清單上的原因，和 D152 記下的被修改的上游）所屬分類寫過資源的人（D178）不能確認
+ *   （`review.impact_self_confirm`）。
+ * - **涵蓋規則**：每一對「節點 × 上游」看最新列了它的影響確認串（27 §3.1：merge 前只看最新的確認）。那串還開著是 `pending`；已確認、確認之後
+ *   這個上游沒有再被這個變更集自己修改（`comparisonDiff` 的 `since`：同步帶進來的不算，只改 notes、順序、`derivedFrom` 不算，D275）、目標沒有
+ *   改（比照核准，D182）、確認的人現在不是涵蓋的上游所屬分類的作者（D303：不論確認和寫入的先後）是 `confirmed`；否則是 `stale`（原因
+ *   `modified`、`retargeted`、`author`；讀不到確認時的 commit 是 `unreadable`，resolve 了卻沒有確認紀錄是 `unconfirmed`，都 fail closed）。
+ *   之前的串對這一對的確認就是「已被之後的修改取代」，{@link ReviewService.get} 和 {@link ReviewService.impactConfirmations} 的 `superseded`
+ *   標出來；舊留言串的紀錄不變。
+ * - **再寫入**（D152、D302，{@link ReviewService.reconcileImpact}）：每次寫入之後（變更集服務的 `afterWrite`），已經列在某一串裡的節點，
+ *   有一對 `stale`（`modified`）或多了一個沒有列在任何清單上的原因時，系統為這些節點自動開新的串：同一個分類、`via` 只留這些上游（只列出
+ *   這次的修改造成的影響），有上次的確認時 `reopened` 記下舊確認串和自上次確認以來的差異，第一則訊息寫明哪個上游又被修改或開始影響；
+ *   mention 這個分類的定案職責和上次確認的人（還是成員的）。開的人記成那次寫入的人。最新的一串還開著時，它沒有列的新原因或被修改的原因
+ *   照樣開新的一串。從來沒列過的節點照「新出現的要補確認」由人開；`unreadable`、`unconfirmed`、`retargeted`、`author` 不自動開，由人開。
+ *   同步、改目標和採用目標分支的版本之後也完整檢查一次（目標分支帶進來的新原因；沒有執行的人時記成變更集的建立者開的）。
+ *   快速判斷：這次寫入改到的節點和任何一串都沒有關係（不是列過的上游或節點、引用它的一方沒有列在任何一串、沒有用 `governedBy` 指向列過的
+ *   節點）時，不重新計算整個 Impact；合併變更集不用快速判斷。自動開沒有成功時，merge 前的檢查照樣擋下，手動開的串會把這些節點列進去。
+ * - **merge 前**（{@link ReviewService.impactMergeDiagnostics}，22 §3「影響確認」那一列）：開著的影響確認串一律擋（阻擋性，D148）；Impact 裡
+ *   每個受影響節點，這個變更集也改到它，或它的每一對都是 `confirmed`；受影響的每個分類都要有啟用中的成員擁有定案權限（D149）。資料庫裡的和
+ *   已經歸檔的影響確認串都算（27 §4 第 8 點）。merge 前自己完整計算，不用快速判斷。
+ *
+ * **接下來的工作項目接上的地方**：P1-16 的 `readiness` 用 {@link ReviewService.list} 找範圍內開著的阻擋性留言串，豁免讀 Decision 的 `seen.digest`；
+ * P1-24 把 Lifecycle 的行為差異附在影響確認串上；P1-27 的 Workbench 顯示影響確認（兩組清單、`superseded`）。
  */
 
 export const DEFAULT_REVIEW_LIST_LIMIT = 100
@@ -223,6 +265,67 @@ export type ReviewThreadView = Readonly<{
 	/** resolve 時記錄的 Decision（P1-11）。 */
 	decision: ReviewDecisionView | null
 	archive: ReviewArchiveView
+	/** 影響確認串的資料（P1-14）；一般的留言串沒有。 */
+	impact?: ReviewImpactView
+}>
+
+/**
+ * 影響確認串的資料（`impact-threads.ts`）。`superseded`：清單上被之後的影響確認串取代的節點（D152：「已被之後的修改取代」）；只有讀一個
+ * 留言串（{@link ReviewService.get}）時算。
+ */
+export type ReviewImpactView = ImpactThreadData & Readonly<{ superseded?: readonly Readonly<{ id: string; upstream: string; by: string }>[] }>
+
+/** 一個受影響節點的確認狀態（P1-14）。 */
+export type ImpactResourceStatus
+	/** 沒有列在任何影響確認串裡。 */
+	= | 'unlisted'
+	/** 涵蓋它的最新影響確認串還開著。 */
+		| 'pending'
+	/** 涵蓋它的最新影響確認串已經確認，確認之後上游沒有再被修改。 */
+		| 'confirmed'
+	/** 涵蓋它的最新影響確認串已經確認，但記下的上游在確認之後又被這個變更集修改（D152）。 */
+		| 'stale'
+
+export type ImpactConfirmationResource = Readonly<{
+	id: string
+	kind: string
+	file: string
+	owner?: string
+	category: string | null
+	deleted: boolean
+	/** 這個變更集也改到它（D149，照核准規則）：不需要確認也能 merge。 */
+	changed: boolean
+	status: ImpactResourceStatus
+	/** 涵蓋它的最新影響確認串。 */
+	thread: string | null
+	/** `stale` 時：確認之後又被修改的上游節點。 */
+	modifiedUpstream?: readonly string[]
+	/**
+	 * 每一對「節點 × 上游」的狀態（D302：確認以這一對為單位）。`reason` 是 `stale` 的原因：`modified`（確認之後又被修改）、`unreadable`
+	 * （讀不到確認時的 commit）、`unconfirmed`（resolve 了卻沒有確認紀錄）、`retargeted`（確認之後改了目標）、`author`（確認的人後來成了
+	 * 涵蓋的上游所屬分類的作者，D303）。
+	 */
+	causes: readonly Readonly<{ upstream: string; status: ImpactResourceStatus; reason?: string; thread: string | null }>[]
+}>
+
+export type ImpactConfirmationThread = Readonly<{
+	id: string
+	state: ReviewThreadState
+	category: string
+	closedBy: string | null
+	/** 清單上被之後的影響確認串取代的節點（D152）。 */
+	superseded: readonly Readonly<{ id: string; upstream: string; by: string }>[]
+	/** 還開著時：現在 resolve 會記下的兩組結果（D151：這個變更集改過的記為已調整，其餘記為沒有影響）。 */
+	outcome?: Readonly<{ adjusted: readonly string[]; unaffected: readonly string[] }>
+}>
+
+/** 變更集的影響確認（P1-14；Workbench 的變更集頁、MCP 的 `get_impact_confirmations`）。 */
+export type ImpactConfirmations = Readonly<{
+	changeSet: Readonly<{ id: string; writeSequence: number; baseCommit: string; headCommit: string }>
+	/** 受影響的分類：有沒有啟用中的成員擁有定案權限（D149），以及點亮定案權限的職責（自動 mention 的對象）。 */
+	categories: readonly Readonly<{ category: string; finalizers: boolean; roles: readonly string[] }>[]
+	resources: readonly ImpactConfirmationResource[]
+	threads: readonly ImpactConfirmationThread[]
 }>
 
 /** 讀一個留言串：訊息依位置分頁（`nextCursor` 是這一頁最後一則的位置）。 */
@@ -245,8 +348,13 @@ export type ReviewMessageAt = Readonly<{ thread: ReviewThreadView; message: Revi
 
 export type OpenThreadInput = Readonly<{ anchor?: unknown; at?: unknown; body?: unknown; blocking?: unknown; mentions?: unknown }>
 export type ReplyInput = Readonly<{ at?: unknown; body?: unknown; mentions?: unknown }>
-/** `decision`：resolve 時記錄的 Decision（D76）；只有 resolve 接受。 */
-export type TransitionInput = Readonly<{ at?: unknown; body?: unknown; decision?: unknown; mentions?: unknown }>
+/**
+ * `decision`：resolve 時記錄的 Decision（D76）；只有 resolve 接受。`writeSequence`：resolve 影響確認串時必填，確認的人看過清單時變更集的
+ * 寫入序號（P1-14）。
+ */
+export type TransitionInput = Readonly<{ at?: unknown; body?: unknown; decision?: unknown; mentions?: unknown; writeSequence?: unknown }>
+/** 開影響確認串（P1-14）：受影響的分類、說明和另外要 mention 的對象。 */
+export type OpenImpactInput = Readonly<{ category?: unknown; body?: unknown; mentions?: unknown }>
 export type EditInput = Readonly<{ body?: unknown }>
 export type BlockingInput = Readonly<{ blocking?: unknown; body?: unknown; mentions?: unknown }>
 export type ReviewListQuery = Readonly<{
@@ -289,6 +397,20 @@ export type ReviewService = Readonly<{
 	 * 找不到的（例如歸檔分支暫時讀不到、或歸檔檔案驗不過）不在結果裡。鍵是 {@link mentionKey}。
 	 */
 	messagesAt(projectId: string, refs: readonly MessageRef[]): Promise<ReadonlyMap<string, ReviewMessageAt>>
+	/** 開影響確認串（P1-14，27 §3.1）。 */
+	openImpact(idOrSlug: string, changeSetId: string, input: OpenImpactInput, actor: ProjectActor): Promise<ReviewMessageOutcome & Readonly<{ threads: readonly ReviewThreadView[] }>>
+	/** 變更集的影響確認：受影響的節點和它們的確認狀態、影響確認串、分類的定案權限（P1-14）。 */
+	impactConfirmations(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<ImpactConfirmations>
+	/**
+	 * 合併前限制的「影響確認」那一列（22 §3、27 §3.1、D148、D149、D151、D152）：沒通過的項目（`merge.impact_confirmations`、
+	 * `merge.impact_finalizers`）。給 merge 服務在變更集的鎖裡呼叫（呼叫端已經檢查過權限，不能持有 git 鎖）。
+	 */
+	impactMergeDiagnostics(projectId: string, changeSetId: string): Promise<readonly Diagnostic[]>
+	/**
+	 * D152：寫入之後，確認過的上游又被修改時自動開新的影響確認串，回傳新開的留言串。給變更集服務的 `afterWrite` 呼叫（`actor` 是寫入的人，
+	 * 記成開的人）；自己拿變更集的鎖。
+	 */
+	reconcileImpact(projectId: string, changeSetId: string, actor: ProjectActor | undefined, previousHead?: string): Promise<readonly ReviewThreadView[]>
 }>
 
 export type ReviewServiceOptions = Readonly<{
@@ -299,7 +421,7 @@ export type ReviewServiceOptions = Readonly<{
 	tokens?: () => Promise<TokenService>
 	repositories: () => Promise<ProjectRepositoryStore>
 	/** 長期分支的清單（以專案預設分支上的 Workspace 設定為準，D166）。呼叫時不持有 git 鎖。 */
-	workspaceSettings: () => Pick<WorkspaceSettingsService, 'longLivedBranches' | 'projectSettings'>
+	workspaceSettings: () => Pick<WorkspaceSettingsService, 'longLivedBranches' | 'projectSettings' | 'rulesAt'>
 	/** `SPECDESK_HOME`。 */
 	dataDirectory: string
 	gitLock: ProjectGitLock
@@ -323,6 +445,8 @@ export type ReviewServiceOptions = Readonly<{
 	archiveWaitMs?: number
 	/** 現在的時間（測試用；判斷修改期限，資料庫的交易裡用留言串的資料存取自己的時鐘再判斷一次）。 */
 	now?: () => number
+	/** 測試用：寫入之後的影響確認檢查走了快速判斷（`skipped`）或完整計算（`full`）。 */
+	onImpactReconcile?: (kind: 'skipped' | 'full') => void
 }>
 
 type Who = Readonly<{
@@ -339,8 +463,8 @@ type Who = Readonly<{
 /** 解析好的版本：變更集或分支、commit 和那個 commit 的衍生索引。 */
 type Version = Readonly<{ changeSetId: string | null; branch: string | null; commit: string; writeSequence: number | null; index: DerivedIndex }>
 
-/** 判斷定案權限要的錨點（資料庫或歸檔裡的留言串都有）。 */
-type FinalizeTarget = Pick<ReviewThreadRecord, 'anchorKind' | 'anchorId' | 'anchorNodeKind'>
+/** 判斷定案權限要的錨點（資料庫或歸檔裡的留言串都有）；影響確認串照它的分類（P1-14）。 */
+type FinalizeTarget = Pick<ReviewThreadRecord, 'anchorKind' | 'anchorId' | 'anchorNodeKind'> & Readonly<{ kind?: string; impact?: ImpactThreadData | null }>
 
 const iso = (value: number | null): string | null => value === null ? null : new Date(value).toISOString()
 
@@ -407,6 +531,7 @@ export function archivedThreadView(thread: ArchivedThread, deletions: Deletions,
 		closedBy: thread.closedBy,
 		decision: thread.decision === null ? null : decisionView(thread.decision, deletions.get(DECISION_TOMBSTONE_POSITION)),
 		archive: { state: 'archived' as const, ...(held.length > 0 ? { held } : {}) },
+		...(thread.impact ? { impact: thread.impact } : {}),
 	})
 }
 
@@ -458,6 +583,7 @@ export function reviewThreadView(record: ReviewThreadRecord, extra: Readonly<{ d
 			...(held.length > 0 ? { held } : {}),
 			...(record.archiveLanded !== null ? { inGitHistory: true as const } : {}),
 		},
+		...(record.impact ? { impact: record.impact } : {}),
 	})
 }
 
@@ -728,6 +854,8 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 
 	/** 能定案這個錨點的權限 key，有其中任何一個就可以（22 §1.1、27 §2、D167）；空的是沒有人能定案。 */
 	async function finalizeKeys(projectId: string, thread: FinalizeTarget): Promise<readonly string[]> {
+		// 影響確認串：有受影響分類「定案」權限的成員（27 §3.1、D148），不是錨點（變更集）的規則。
+		if (thread.kind === IMPACT_THREAD_KIND && thread.impact) return [`${thread.impact.category}.finalize`]
 		switch (thread.anchorKind) {
 			case 'node': return ['semantic.finalize']
 			case 'topic': return ['topic.finalize']
@@ -932,6 +1060,11 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		if (target !== 'ready') {
 			refuseAgent(who, target === 'resolved' ? 'resolve' : 'dismiss')
 			if (!ACTIVE_REVIEW_STATES.includes(thread.state)) throw transitionRefused(thread, target)
+			// 影響確認串（27 §3.1）：不能 dismiss（D151）；確認有自己的規則（發起人自己 resolve 不適用，D148）。
+			if (thread.kind === IMPACT_THREAD_KIND) {
+				if (target === 'dismissed') throw new ReviewError('review.invalid_transition', 'An impact confirmation thread cannot be dismissed: someone who may finalize its category confirms it, and the result is decided from what this change set changes (27 §3.1, D151).')
+				return resolveImpact(projectId, who, thread, input, { body, mentions, decision: decisionBody })
+			}
 			// 人開的留言串，發起人本人可以 resolve（D125）；dismiss、記錄 Decision 和 Agent 開的留言串不適用。
 			const ownResolve = target === 'resolved' && !thread.openedByAgent && thread.openedBy === who.accountId && decisionBody === undefined
 			if (!ownResolve) await requireFinalize(projectId, thread, who, decisionBody !== undefined ? 'record a Decision on' : target === 'resolved' ? 'resolve' : 'dismiss')
@@ -946,6 +1079,297 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			state: target,
 			...(target === 'ready' ? {} : { closedBy: who.accountId }),
 		}, decisionBody === undefined ? undefined : { body: decisionBody, author: authorOf(who), seen })
+	}
+
+	// ---- 影響確認串（P1-14；27 §3.1、22 §3） ----
+
+	/** 影響確認串（資料庫或歸檔裡的）。 */
+	type ImpactThreadItem = ImpactThreadEntry & Readonly<{ state: ReviewThreadState }>
+
+	/** 這個變更集的影響確認串：資料庫裡的加上已經歸檔的（27 §4 第 8 點），依 ID（建立的順序）排列。 */
+	async function impactThreadsOf(projectId: string, changeSetId: string): Promise<readonly ImpactThreadItem[]> {
+		const fromDatabase = (await (await options.reviews()).impactThreads(projectId, changeSetId)).flatMap(thread => thread.impact ? [{ id: thread.id, state: thread.state, closedBy: thread.closedBy, impact: thread.impact }] : [])
+		const inDatabase = new Set(fromDatabase.map(thread => thread.id))
+		const snapshot = await archiveSnapshot(projectId)
+		const archived = [...(snapshot?.threads.values() ?? [])]
+			.filter(thread => thread.kind === IMPACT_THREAD_KIND && thread.changeSetId === changeSetId && thread.impact !== undefined && !inDatabase.has(thread.id))
+			.map(thread => ({ id: thread.id, state: thread.state, closedBy: thread.closedBy, impact: thread.impact! }))
+		return [...fromDatabase, ...archived].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+	}
+
+	/** 讀一個影響確認串時，標出清單上被之後的影響確認串取代的「節點 × 上游」（D152）。其他留言串原樣回傳。 */
+	async function withSuperseded(projectId: string, view: ReviewThreadView): Promise<ReviewThreadView> {
+		if (!view.impact || view.changeSetId === null) return view
+		const threads = await impactThreadsOf(projectId, view.changeSetId)
+		const self = threads.find(thread => thread.id === view.id)
+		return self ? Object.freeze({ ...view, impact: { ...view.impact, superseded: supersededImpactNodes(threads, self) } }) : view
+	}
+
+	/** 變更集現在的 Impact（P1-14）：比較的兩份索引和整個 Impact（合併變更集只看重新撰寫的資源，22 §3）。 */
+	type ImpactNow = Readonly<{ record: ChangeSetRecord; comparison: ChangeSetComparison; impact: FullImpact }>
+
+	async function impactNow(projectId: string, record: ChangeSetRecord): Promise<ImpactNow> {
+		const service = options.changeSetService()
+		const comparison = await service.compareIndexesHeld(projectId, record.id, config)
+		const reviewed = await service.reviewedPaths(projectId, record)
+		return { record, comparison, impact: fullImpact(comparison, reviewed === undefined ? undefined : new Set(reviewed)) }
+	}
+
+	/** 確認之後這個變更集自己修改過的節點（D152、D275；讀不到確認時的 commit 時 `readable` 是 false）。 */
+	type ModifiedSince = Readonly<{ readable: boolean; nodes: readonly NodeChange[] }>
+
+	function modifiedSinceReader(projectId: string, changeSetId: string): (confirmation: ImpactConfirmation) => Promise<ModifiedSince> {
+		const memo = new Map<string, Promise<ModifiedSince>>()
+		return (confirmation) => {
+			const key = `${confirmation.base}:${confirmation.head}`
+			let found = memo.get(key)
+			if (!found) {
+				found = options.changeSetService().compareIndexesHeld(projectId, changeSetId, config, { since: { base: confirmation.base, head: confirmation.head } })
+					.then(comparison => ({ readable: true, nodes: comparisonDiff(comparison).nodes.filter(node => node.affectsReferrers) }))
+					.catch((error: unknown) => {
+						// 確認時的 commit 讀不到（例如同步之後舊的 commit 被 Git 清掉）：分不出上游有沒有又被修改，merge 前當成已經被修改（fail closed）。
+						log.warn(`specdesk: reading change set ${changeSetId} at the impact confirmation ${key} failed; treating its upstream as changed since: ${error instanceof Error ? error.message : String(error)}`)
+						return { readable: false, nodes: [] }
+					})
+				memo.set(key, found)
+			}
+			return found
+		}
+	}
+
+	/** 確認不再涵蓋一對「節點 × 上游」的原因。 */
+	type StaleReason
+		/** 確認之後這個上游又被修改（D152、D302）。 */
+		= | 'modified'
+		/** 讀不到確認時的 commit（fail closed）。 */
+		| 'unreadable'
+		/** 留言串已經 resolve，卻沒有確認的紀錄（例如被改過的歸檔檔案；fail closed）。 */
+		| 'unconfirmed'
+		/** 確認之後改了目標分支（比照核准，D182）。 */
+		| 'retargeted'
+		/** 確認的人後來成了涵蓋的上游所屬分類的作者（D23、D178、D303）。 */
+		| 'author'
+
+	/** 一對「節點 × 上游」的確認狀態。 */
+	type PairCoverage = Readonly<{ upstream: string; status: ImpactResourceStatus; reason?: StaleReason; thread: ImpactThreadItem | undefined }>
+
+	type Coverage = Readonly<{
+		node: AffectedNode
+		/** 節點的狀態：有一對 `stale` 就是 `stale`，否則有一對 `unlisted` 就是 `unlisted`，否則有一對 `pending` 就是 `pending`。 */
+		status: ImpactResourceStatus
+		pairs: readonly PairCoverage[]
+	}>
+
+	/** D23、D303：Workspace 設定成「核准人必須不是作者」時，每個人在這個變更集寫過的分類（D178）；允許時是 undefined。 */
+	type SelfRule = ReadonlyMap<string, ReadonlySet<string>> | undefined
+
+	async function selfRuleOf(projectId: string, record: ChangeSetRecord): Promise<SelfRule> {
+		let selfApproval: 'allow' | 'deny'
+		try {
+			selfApproval = approvalRulesFromWorkspace(await options.workspaceSettings().rulesAt(projectId, record.targetBranch))?.selfApproval ?? 'allow'
+		}
+		catch (error) {
+			if (!(error instanceof ApprovalRulesError)) throw error
+			throw new ReviewError('review.version_unavailable', `Whether the person who changed the upstream may confirm cannot be read right now (${error.message}); try again (D23).`)
+		}
+		if (selfApproval === 'allow') return undefined
+		const authored = new Map<string, Set<string>>()
+		for (const author of await (await options.changeSets()).authors(record.id)) authored.set(author.accountId, new Set([...(authored.get(author.accountId) ?? []), author.category]))
+		return authored
+	}
+
+	/**
+	 * 一串確認涵蓋的上游所屬的分類（D23、D303）：清單上的原因（`upstream`），加上 D152 記下的被修改的上游（`reopened.modified`）。Asset 的上游
+	 * 看 Asset 的寫入。
+	 */
+	function coveredCategories(data: ImpactThreadData): readonly string[] {
+		const scope = (category: string | null, kind: string) => category ?? (kind === ASSET_RESOURCE_KIND ? ASSET_WRITE_SCOPE : null)
+		return [...new Set([...data.upstream.map(item => scope(item.category, item.kind)), ...(data.reopened?.modified ?? []).map(item => scope(item.category, item.kind))].filter((item): item is string => item !== null))]
+	}
+
+	/** 這個人是不是涵蓋的上游所屬分類的作者（D23、D178；不知道分類的寫入 `*` 算作每個分類的作者）。 */
+	function authorOfCovered(rule: SelfRule, accountId: string | null, data: ImpactThreadData): boolean {
+		if (!rule || accountId === null) return false
+		const authored = rule.get(accountId)
+		if (!authored) return false
+		return authored.has(UNKNOWN_CATEGORY) || coveredCategories(data).some(category => authored.has(category))
+	}
+
+	/**
+	 * 每個受影響節點的確認狀態，以「節點 × 上游」為單位（27 §3.1、D302）：每一對看最新列了它的影響確認串。那串還開著是 `pending`；已經確認、
+	 * 確認之後這個上游沒有再被修改、目標沒有改、確認的人不是涵蓋的上游的作者（D303）是 `confirmed`，否則是 `stale`。沒有任何一串列過這一對是
+	 * `unlisted`：確認只涵蓋清單上列給確認的人看的原因（D151），之後才出現的原因不算。
+	 */
+	async function coverageOf(now: ImpactNow, threads: readonly ImpactThreadItem[], modifiedSince: (confirmation: ImpactConfirmation) => Promise<ModifiedSince>, self: SelfRule): Promise<readonly Coverage[]> {
+		const result: Coverage[] = []
+		const pairOf = async (node: AffectedNode, upstream: string): Promise<PairCoverage> => {
+			const thread = latestImpactThreadFor(threads, node.id, upstream)
+			if (!thread || thread.state === 'dismissed') return { upstream, status: 'unlisted', thread }
+			if (ACTIVE_REVIEW_STATES.includes(thread.state)) return { upstream, status: 'pending', thread }
+			const confirmation = thread.impact.confirmation
+			if (!confirmation) return { upstream, status: 'stale', reason: 'unconfirmed', thread }
+			if (confirmation.targetGeneration !== now.record.targetGeneration) return { upstream, status: 'stale', reason: 'retargeted', thread }
+			const since = await modifiedSince(confirmation)
+			if (!since.readable) return { upstream, status: 'stale', reason: 'unreadable', thread }
+			if (since.nodes.some(changed => changed.id === upstream)) return { upstream, status: 'stale', reason: 'modified', thread }
+			if (authorOfCovered(self, thread.closedBy, thread.impact)) return { upstream, status: 'stale', reason: 'author', thread }
+			return { upstream, status: 'confirmed', thread }
+		}
+		for (const node of now.impact.affected) {
+			const pairs: PairCoverage[] = []
+			for (const upstream of [...new Set(node.via.map(via => via.changed))].sort()) pairs.push(await pairOf(node, upstream))
+			const status: ImpactResourceStatus = pairs.some(pair => pair.status === 'stale') ? 'stale' : pairs.some(pair => pair.status === 'unlisted') ? 'unlisted' : pairs.some(pair => pair.status === 'pending') ? 'pending' : 'confirmed'
+			result.push({ node, status, pairs })
+		}
+		return result
+	}
+
+	/** 還要確認的「節點 × 上游」（`unlisted`、`stale`）：開影響確認串時列進清單的就是這些（`via` 只留這些上游）。 */
+	function uncoveredOf(item: Coverage, accept: (pair: PairCoverage) => boolean = pair => pair.status === 'unlisted' || pair.status === 'stale'): AffectedNode | undefined {
+		const upstream = new Set(item.pairs.filter(accept).map(pair => pair.upstream))
+		if (upstream.size === 0) return undefined
+		return { ...item.node, via: item.node.via.filter(via => upstream.has(via.changed)) }
+	}
+
+	/** 清單上的一個節點（`via` 去掉重複；太多的由 {@link splitImpactListing} 拆到好幾串）。 */
+	function listedOf(node: AffectedNode): ImpactListedNode {
+		const via = new Map<string, ImpactListedNode['via'][number]>()
+		for (const item of node.via) via.set(`${item.changed}\u0000${item.relation}\u0000${item.direction}`, { changed: item.changed, relation: item.relation, direction: item.direction })
+		return { id: node.id, kind: node.kind, file: node.file, ...(node.owner === undefined ? {} : { owner: node.owner }), deleted: node.deleted, via: [...via.values()] }
+	}
+
+	/** 上游節點的種類和分類（內嵌節點用所在資源的種類算；head 沒有時看 base）。 */
+	function upstreamFor(now: ImpactNow, ids: readonly string[]): readonly ImpactUpstream[] {
+		return ids.map((id) => {
+			for (const index of [now.comparison.head.index, now.comparison.base.index]) {
+				const found = index.resolve(id).find(item => !item.embedded) ?? index.resolve(id)[0]
+				if (!found) continue
+				const ownerKind = found.owner === undefined ? found.kind : (index.resolve(found.owner).find(item => !item.embedded)?.kind ?? found.kind)
+				return { id, kind: found.kind, category: policy.categoryOf(ownerKind) }
+			}
+			return { id, kind: 'unknown', category: null }
+		})
+	}
+
+	/** 開好的變更集（開影響確認串、確認時要是開啟中的）。 */
+	async function openChangeSet(projectId: string, changeSetId: string): Promise<ChangeSetRecord> {
+		const record = isUuidV7(changeSetId) ? await (await options.changeSets()).get(projectId, changeSetId) : undefined
+		if (!record || record.state !== 'open')
+			throw new ReviewError('review.version_not_found', `No open change set ${JSON.stringify(changeSetId)} in this project; impact confirmation threads are opened and confirmed on an open change set (27 §3.1).`)
+		return record
+	}
+
+	/** 這個專案的歸檔 commit 上限（D291）；讀不到設定時用最小值，拆得比較細也不會放不進去。 */
+	async function maxCommitBytesOf(projectId: string): Promise<number> {
+		try {
+			const read = await options.workspaceSettings().projectSettings(projectId)
+			if (read.state === 'valid') return reviewArchiveSettingsOf(read.settings).maxCommitBytes
+		}
+		catch (error) {
+			log.warn(`specdesk: reading the review archive settings of project ${projectId} failed; sizing impact confirmation threads for the smallest archive commit: ${error instanceof Error ? error.message : String(error)}`)
+		}
+		return REVIEW_ARCHIVE_SETTING_LIMITS.maxCommitBytes.min
+	}
+
+	/**
+	 * 開影響確認串（呼叫端持有變更集的鎖）：照歸檔的大小上限拆成需要的幾串，一次全部開好（{@link splitImpactListing}）。每一串自動 mention
+	 * 點亮這個分類定案權限的職責（27 §3.1），加上系統要通知的成員（`notify`），都不算進使用者加的 `mentions` 的上限。
+	 */
+	async function openImpactThreads(projectId: string, now: ImpactNow, input: Readonly<{ category: string; listed: readonly AffectedNode[]; who: Who; body: string; mentions: readonly MentionTarget[]; notify?: readonly string[]; reopened?: ImpactThreadData['reopened'] }>) {
+		const roles = await (await options.projects()).rolesWithPermission(projectId, `${input.category}.finalize`)
+		const system: MentionTarget[] = [...roles.map(id => ({ kind: 'role' as const, id })), ...(input.notify ?? []).map(id => ({ kind: 'account' as const, id }))]
+		const build = (listed: readonly ImpactListedNode[]): ImpactThreadData => ({ category: input.category, affected: listed, upstream: upstreamFor(now, [...new Set(listed.flatMap(node => node.via.map(via => via.changed)))]), ...(input.reopened ? { reopened: input.reopened } : {}) })
+		const chunks = splitImpactListing(input.listed.map(listedOf), impactThreadBudget(await maxCommitBytesOf(projectId)), build)
+		const changeSet = now.comparison.changeSet
+		const opened = []
+		for (const chunk of chunks) {
+			const thread = await (await options.reviews()).open({
+				projectId,
+				anchorKind: 'change_set',
+				anchorId: changeSet.id,
+				anchorNodeKind: CHANGE_SET_ANCHOR_NODE_KIND,
+				// 一律是阻擋性（D148）。
+				blocking: true,
+				changeSetId: changeSet.id,
+				openedBranch: null,
+				opener: authorOf(input.who),
+				body: chunks.length > 1 ? `${input.body}\n\n（清單太長，拆成 ${chunks.length} 串，這是第 ${opened.length + 1} 串。）` : input.body,
+				seen: { changeSetId: changeSet.id, branch: null, commit: now.comparison.head.commit, writeSequence: changeSet.writeSequence, anchor: null, digest: null },
+				mentions: input.mentions,
+				systemMentions: system,
+				impact: build(chunk),
+			})
+			if (!thread) throw notFound()
+			opened.push(thread)
+		}
+		return opened
+	}
+
+	function normalizeCategory(raw: unknown): string {
+		if (typeof raw !== 'string' || !(CONTENT_CATEGORIES as readonly string[]).includes(raw)) throw invalid(`category is the affected content category: one of ${CONTENT_CATEGORIES.join(', ')} (D130).`)
+		return raw
+	}
+
+	/**
+	 * resolve 一串影響確認串（D151）：結果由系統依這個變更集改過什麼判斷，和確認的時間點一起記下。確認只涵蓋清單上列的原因（`causes` 就是
+	 * 清單的 `via`，D151、D302）。Workspace 設定成「核准人必須不是作者」時（D23），涵蓋的上游（清單上的原因和 D152 記下的被修改的上游）所屬
+	 * 分類的作者不能確認（D178）。
+	 */
+	async function resolveImpact(projectId: string, who: Who, thread: ReviewThreadRecord, input: TransitionInput, message: Readonly<{ body: string; mentions: readonly MentionTarget[]; decision: string | undefined }>): Promise<ReviewMessageOutcome> {
+		const data = thread.impact!
+		await requireFinalize(projectId, thread, who, message.decision !== undefined ? 'record a Decision on' : 'confirm')
+		const raw = input.writeSequence
+		if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) throw invalid('writeSequence is the write sequence of the change set when you read the list (27 §3.1: the person who confirms reads the list, then submits).')
+		const changeSetId = thread.changeSetId!
+		return options.changeSetService().withChangeSetLock(projectId, changeSetId, async () => {
+			const record = isUuidV7(changeSetId) ? await (await options.changeSets()).get(projectId, changeSetId) : undefined
+			if (!record || record.state !== 'open') throw new ReviewError('review.invalid_transition', `The change set of this impact confirmation thread is ${record?.state ?? 'gone'}, so it can no longer be confirmed.`)
+			if (record.writeSequence !== raw) throw new ReviewError('review.impact_stale', `The change set is at write ${record.writeSequence}, not ${raw}: it was written to after you read the list. Read it again, then confirm (27 §3.1).`)
+			if (authorOfCovered(await selfRuleOf(projectId, record), who.accountId, data))
+				throw new ReviewError('review.impact_self_confirm', 'This project requires approvers who are not authors (D23), and you wrote in the category of an upstream this confirmation covers in this change set, so someone else who may finalize the category confirms it (27 §3.1, D178).')
+			const now = await impactNow(projectId, record)
+			// D151：這個變更集裡改過的（D149，照核准規則）記為已調整，其餘記為沒有影響。
+			const confirmation: ImpactConfirmation = {
+				base: now.comparison.base.commit,
+				head: now.comparison.head.commit,
+				writeSequence: record.writeSequence,
+				targetGeneration: record.targetGeneration,
+				adjusted: data.affected.filter(node => now.impact.changed.has(node.id)).map(node => node.id),
+				unaffected: data.affected.filter(node => !now.impact.changed.has(node.id)).map(node => node.id),
+				causes: data.affected.map(node => ({ node: node.id, upstream: [...new Set(node.via.map(via => via.changed))] })),
+			}
+			const seen: ReviewSeen = { changeSetId, branch: null, commit: now.comparison.head.commit, writeSequence: record.writeSequence, anchor: null, digest: null }
+			return appendTo(projectId, thread, { kind: 'state', body: message.body, author: authorOf(who), seen, state: 'resolved', mentions: message.mentions }, {
+				from: ACTIVE_REVIEW_STATES,
+				state: 'resolved',
+				closedBy: who.accountId,
+				impact: { ...data, confirmation },
+			}, message.decision === undefined ? undefined : { body: message.decision, author: authorOf(who), seen })
+		})
+	}
+
+	/**
+	 * 寫入之後的快速判斷（{@link ReviewService.reconcileImpact}）：這次寫入改到的節點（`previousHead` 到現在的 head，不算只改 notes、順序和
+	 * `derivedFrom` 的）和影響確認串沒有任何關係時，不必重新算整個 Impact。有關係的是：任何一串列過的上游原因或節點本身；引用它的一方
+	 * 列在某一串裡（D302：會讓列過的節點多一個原因）；它用兩個方向都算的關係（`governedBy`）指向列在某一串裡的節點。merge 前的檢查照樣
+	 * 自己完整計算。讀不到的時候當成有關係。
+	 */
+	async function writeTouchesImpact(projectId: string, changeSetId: string, previousHead: string, threads: readonly ImpactThreadItem[]): Promise<boolean> {
+		try {
+			const comparison = await options.changeSetService().compareIndexesHeld(projectId, changeSetId, config, { base: previousHead })
+			const changed = semanticDiff(comparison.base.index, comparison.head.index, policy).nodes.filter(node => node.affectsReferrers).map(node => node.id)
+			if (changed.length === 0) return false
+			const listed = new Set(threads.flatMap(thread => thread.impact.affected.map(node => node.id)))
+			const causes = new Set(threads.flatMap(thread => [...thread.impact.affected.flatMap(node => node.via.map(via => via.changed)), ...thread.impact.upstream.map(item => item.id), ...(thread.impact.reopened?.modified ?? []).map(item => item.id)]))
+			const indexes = [comparison.base.index, comparison.head.index]
+			return changed.some(id => causes.has(id) || listed.has(id)
+				|| indexes.some(index => index.referencesTo(id).some(reference => listed.has(reference.source.id)))
+				|| indexes.some(index => index.referencesFrom(id).some(reference => policy.bidirectionalRelations.includes(reference.relation) && listed.has(reference.target))))
+		}
+		catch (error) {
+			log.warn(`specdesk: comparing change set ${changeSetId} with ${previousHead} failed; checking its impact confirmations in full: ${error instanceof Error ? error.message : String(error)}`)
+			return true
+		}
 	}
 
 	return Object.freeze({
@@ -1006,7 +1430,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				// 等待時間過了、還沒歸檔的留言串也可能有刪除標記（還沒寫進 Git）。
 				const deletions = deletionsOf([], await store.tombstones(projectId, thread.id))
 				const mentions = await store.mentionsOf(projectId, shown.map(message => ({ threadId: thread.id, position: message.position })))
-				return { thread: await dbThreadView(projectId, thread), messages: shown.map(message => reviewMessageView(message, deletions.get(message.position), mentions.get(mentionKey(thread.id, message.position)))), ...(found.length > limit ? { nextCursor: String(shown.at(-1)!.position) } : {}) }
+				return { thread: await withSuperseded(projectId, await dbThreadView(projectId, thread)), messages: shown.map(message => reviewMessageView(message, deletions.get(message.position), mentions.get(mentionKey(thread.id, message.position)))), ...(found.length > limit ? { nextCursor: String(shown.at(-1)!.position) } : {}) }
 			}
 			// 已經歸檔的：從歸檔分支讀（27 §4 第 8 點）。
 			const archived = isUuidV7(threadId) ? await archivedThread(projectId, threadId) : undefined
@@ -1014,7 +1438,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			const found = (await options.archive!.messages(projectId, archived.snapshot, threadId)).filter(message => message.position > after).slice(0, limit + 1)
 			const shown = found.slice(0, limit)
 			return {
-				thread: archivedThreadView(archived.thread, archived.deletions, archived.held),
+				thread: await withSuperseded(projectId, archivedThreadView(archived.thread, archived.deletions, archived.held)),
 				messages: shown.map(message => archivedMessageView(message, archived.deletions.get(message.position))),
 				...(found.length > limit ? { nextCursor: String(shown.at(-1)!.position) } : {}),
 			}
@@ -1254,6 +1678,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			const mentions = normalizeMentions(input.mentions)
 			refuseAgent(who, 'change whether it blocks')
 			const thread = await requireThread(projectId, threadId)
+			if (thread.kind === IMPACT_THREAD_KIND) throw new ReviewError('review.blocking_not_allowed', 'An impact confirmation thread always blocks the merge of its change set until it is confirmed (27 §3.1, D148).')
 			// 阻擋性由人設定（D126）：人開的留言串的發起人本人，或有這個留言串分類定案權限的人（能 resolve、dismiss 它的人，D288）。
 			// Agent 開的留言串開的時候不是阻擋性，之後只有定案權限能改。每次改變都是一則 `blocking` 訊息，留在留言串的歷程裡。
 			const opener = !thread.openedByAgent && thread.openedBy === who.accountId
@@ -1325,6 +1750,194 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				}
 			}
 			return found
+		},
+
+		async openImpact(idOrSlug: string, changeSetId: string, input: OpenImpactInput, actor: ProjectActor) {
+			const { projectId, who } = await begin(idOrSlug, actor, 'content.comment')
+			requireTokenCanAct(who)
+			const category = normalizeCategory(input.category)
+			const body = normalizeBody(input.body, true)
+			const mentions = normalizeMentions(input.mentions)
+			requireId(changeSetId, 'changeSetId')
+			// 在變更集的鎖裡開（和 merge 同一把鎖）：merge 檢查合併前的限制到 push 完成之間不會冒出新的影響確認串。
+			const opened = await options.changeSetService().withChangeSetLock(projectId, changeSetId, async () => {
+				const record = await openChangeSet(projectId, changeSetId)
+				const now = await impactNow(projectId, record)
+				const threads = await impactThreadsOf(projectId, record.id)
+				const coverage = await coverageOf(now, threads, modifiedSinceReader(projectId, record.id), await selfRuleOf(projectId, record))
+				// 還沒被涵蓋的「節點 × 上游」（27 §3.1：新出現、還沒被任何確認串涵蓋的要補確認；D152、D302、D303）；開著的串已經列了的、還有效的
+				// 確認涵蓋的不再列。
+				const listed = coverage.filter(item => item.node.category === category).flatMap(item => uncoveredOf(item) ?? [])
+				if (listed.length === 0) {
+					const any = now.impact.affected.some(node => node.category === category)
+					throw new ReviewError('review.impact_nothing_to_confirm', any
+						? `Every affected resource of ${category} is already listed in an open impact confirmation thread, or in a confirmation that still holds (27 §3.1).`
+						: `Nothing of ${category} is affected by this change set right now (21 §5, D147).`)
+				}
+				return openImpactThreads(projectId, now, { category, listed, who, body, mentions })
+			})
+			const threads = opened.map(item => reviewThreadView(item.thread, { waitMs: waitOf(projectId) }))
+			return { thread: threads[0]!, message: reviewMessageView(opened[0]!.message, undefined, opened[0]!.mentions), notified: opened[0]!.notified, threads }
+		},
+
+		async impactConfirmations(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<ImpactConfirmations> {
+			const { projectId } = await begin(idOrSlug, actor, 'content.read')
+			const record = await openChangeSet(projectId, changeSetId)
+			const now = await impactNow(projectId, record)
+			const threads = await impactThreadsOf(projectId, record.id)
+			const coverage = await coverageOf(now, threads, modifiedSinceReader(projectId, record.id), await selfRuleOf(projectId, record))
+			const categories = CONTENT_CATEGORIES.filter(category => now.impact.affected.some(node => node.category === category) || threads.some(thread => thread.impact.category === category))
+			const projects = await options.projects()
+			const held = await projects.keysHeldByMembers(projectId, categories.map(category => `${category}.finalize`))
+			return {
+				changeSet: { id: record.id, writeSequence: now.comparison.changeSet.writeSequence, baseCommit: now.comparison.base.commit, headCommit: now.comparison.head.commit },
+				categories: await Promise.all(categories.map(async category => ({ category, finalizers: held.has(`${category}.finalize`), roles: await projects.rolesWithPermission(projectId, `${category}.finalize`) }))),
+				resources: coverage.map((item) => {
+					const modified = item.pairs.filter(pair => pair.reason === 'modified').map(pair => pair.upstream)
+					return {
+						id: item.node.id,
+						kind: item.node.kind,
+						file: item.node.file,
+						...(item.node.owner === undefined ? {} : { owner: item.node.owner }),
+						category: item.node.category,
+						deleted: item.node.deleted,
+						changed: item.node.changed,
+						status: item.status,
+						thread: latestImpactThread(threads, item.node.id)?.id ?? null,
+						causes: item.pairs.map(pair => ({ upstream: pair.upstream, status: pair.status, ...(pair.reason ? { reason: pair.reason } : {}), thread: pair.thread?.id ?? null })),
+						...(modified.length > 0 ? { modifiedUpstream: modified } : {}),
+					}
+				}),
+				threads: threads.map(thread => ({
+					id: thread.id,
+					state: thread.state,
+					category: thread.impact.category,
+					closedBy: thread.closedBy,
+					superseded: supersededImpactNodes(threads, thread),
+					...(ACTIVE_REVIEW_STATES.includes(thread.state)
+						? { outcome: { adjusted: thread.impact.affected.filter(node => now.impact.changed.has(node.id)).map(node => node.id), unaffected: thread.impact.affected.filter(node => !now.impact.changed.has(node.id)).map(node => node.id) } }
+						: {}),
+				})),
+			}
+		},
+
+		async impactMergeDiagnostics(projectId: string, changeSetId: string) {
+			const record = await (await options.changeSets()).get(projectId, changeSetId)
+			if (!record) return []
+			const found: Diagnostic[] = []
+			const threads = await impactThreadsOf(projectId, changeSetId)
+			// 開著的影響確認串一律是阻擋性（D148），`open`、`ready` 都擋，即使清單上的資源都已經調整了。
+			for (const thread of threads.filter(item => ACTIVE_REVIEW_STATES.includes(item.state)))
+				found.push({ code: 'merge.impact_confirmations', path: `/reviewThreads/${thread.id}`, message: `Impact confirmation thread ${thread.id} for ${thread.impact.category} is still ${thread.state}; someone with ${thread.impact.category}.finalize confirms it first (27 §3.1, D148, D151).` })
+			let now: ImpactNow
+			let coverage: readonly Coverage[]
+			try {
+				now = await impactNow(projectId, record)
+				coverage = await coverageOf(now, threads, modifiedSinceReader(projectId, changeSetId), await selfRuleOf(projectId, record))
+			}
+			catch (error) {
+				log.warn(`specdesk: computing the impact of change set ${changeSetId} of project ${projectId} for the merge failed: ${error instanceof Error ? error.message : String(error)}`)
+				found.push({ code: 'merge.impact_confirmations', path: '/impact', message: 'The impact of this change set cannot be computed right now, so its confirmations cannot be checked; try again (22 §3).' })
+				return found
+			}
+			const why: Readonly<Record<StaleReason, string>> = {
+				modified: 'it changed again in this change set after that confirmation (D152, D302)',
+				unreadable: 'the change set at that confirmation cannot be read any more, so whether it changed since is unknown',
+				unconfirmed: 'that thread is resolved but holds no confirmation record',
+				retargeted: 'the change set was retargeted after that confirmation (D182)',
+				author: 'the person who confirmed it has since written in the category of an upstream it covers, and this project requires approvers who are not authors (D23, D303)',
+			}
+			for (const item of coverage) {
+				const { node } = item
+				// 這個變更集也改到它：照核准規則處理（D149）。
+				if (node.changed) continue
+				const problems = item.pairs.flatMap(pair => pair.status === 'unlisted'
+					? [`${pair.upstream} is not listed in any impact confirmation thread`]
+					: pair.status === 'stale' ? [`${pair.upstream} was confirmed in impact confirmation thread ${pair.thread!.id}, but ${why[pair.reason!]}`] : [])
+				if (problems.length > 0)
+					found.push({ code: 'merge.impact_confirmations', path: `/impact/${node.id}`, message: `${node.kind} ${node.id} (${node.file}) is affected by this change set and is not changed by it, so each upstream affecting it needs a confirmation that still holds: ${problems.join('; ')}. Open an impact confirmation thread for ${node.category ?? 'its category'} and have someone else confirm it (27 §3.1, D149).` })
+			}
+			// 受影響的分類都要有成員擁有定案權限（D149）；沒有分類的節點沒有人能確認。
+			for (const node of now.impact.affected.filter(item => item.category === null))
+				found.push({ code: 'merge.impact_finalizers', path: `/impact/${node.id}`, message: `${node.kind} ${node.id} is affected but belongs to no content category, so nobody can confirm the impact on it (22 §1.1, D149).` })
+			const categories = CONTENT_CATEGORIES.filter(category => now.impact.affected.some(node => node.category === category))
+			const held = await (await options.projects()).keysHeldByMembers(projectId, categories.map(category => `${category}.finalize`))
+			for (const category of categories.filter(item => !held.has(`${item}.finalize`)))
+				found.push({ code: 'merge.impact_finalizers', path: `/impact/categories/${category}`, message: `${category} is affected by this change set, but no member of this project holds ${category}.finalize, so nobody can confirm the impact; a project administrator gives a member a role with it first (27 §3.1, D149).` })
+			return found
+		},
+
+		async reconcileImpact(projectId: string, changeSetId: string, actor: ProjectActor | undefined, previousHead?: string) {
+			// 這個變更集還沒有任何影響確認串時，沒有列過的節點要重新確認（每次寫入都會呼叫，先只查資料庫和歸檔）。
+			const known = await impactThreadsOf(projectId, changeSetId)
+			if (known.length === 0) return []
+			const current = await (await options.changeSets()).get(projectId, changeSetId)
+			if (!current || current.state !== 'open') return []
+			// 快速判斷：這次寫入改到的節點和任何一串都沒有關係時不重新計算。合併變更集不用：它的 Impact 以檔案為單位只看重新撰寫的資源，
+			// 寫到一個檔案就讓那個檔案裡所有和目標分支不同的節點變成上游，從寫入前後的差別看不出來。
+			if (previousHead !== undefined && current.kind !== 'merge-change-set' && !await writeTouchesImpact(projectId, changeSetId, previousHead, known)) {
+				options.onImpactReconcile?.('skipped')
+				return []
+			}
+			options.onImpactReconcile?.('full')
+			let who: Who
+			// 沒有執行的人（fetch 之後的自動同步）：記成變更集的建立者開的。
+			try { who = await resolveWho(projectId, actor ?? { kind: 'account', accountId: current.createdBy.accountId }) }
+			catch (error) {
+				log.warn(`specdesk: the writer of change set ${changeSetId} is no longer a member, so no impact confirmation thread is reopened on their behalf; the merge check still asks for one: ${error instanceof Error ? error.message : String(error)}`)
+				return []
+			}
+			return options.changeSetService().withChangeSetLock(projectId, changeSetId, async () => {
+				const record = await (await options.changeSets()).get(projectId, changeSetId)
+				if (!record || record.state !== 'open') return []
+				const threads = await impactThreadsOf(projectId, changeSetId)
+				const now = await impactNow(projectId, record)
+				const modifiedSince = modifiedSinceReader(projectId, changeSetId)
+				const coverage = await coverageOf(now, threads, modifiedSince, await selfRuleOf(projectId, record))
+				// 自動開的（D152、D302）：已經列在某一串裡的節點，確認之後它的上游又被修改，或多了一個沒有列在任何清單上的原因。讀不到確認時的
+				// commit、沒有確認紀錄、改了目標、確認的人成了作者的不自動開：merge 前的檢查照樣擋下，由人開。從來沒列過的節點照「新出現的要補
+				// 確認」由人開。
+				const auto = (pair: PairCoverage) => pair.status === 'unlisted' || (pair.status === 'stale' && pair.reason === 'modified')
+				const items = coverage.filter(item => latestImpactThread(threads, item.node.id) !== undefined).flatMap((item) => {
+					const node = uncoveredOf(item, auto)
+					return node ? [{ item, node }] : []
+				})
+				const byCategory = new Map<string, typeof items>()
+				for (const entry of items) {
+					if (entry.node.category === null) continue
+					byCategory.set(entry.node.category, [...(byCategory.get(entry.node.category) ?? []), entry])
+				}
+				const opened: ReviewThreadView[] = []
+				for (const [category, entries] of byCategory) {
+					const sources = [...new Set(entries.flatMap(entry => entry.node.via.map(via => via.changed)))].sort()
+					// 上次的確認：被修改的那一對最新列在的串，或這個節點最新的已確認的串（D152：附上舊確認串的連結和差異）。
+					const earlier = new Map<string, ImpactThreadItem>()
+					for (const { item } of entries) {
+						for (const pair of item.pairs.filter(auto)) {
+							const thread = pair.status === 'stale' ? pair.thread : [...threads].reverse().find(candidate => candidate.state === 'resolved' && candidate.impact.confirmation && candidate.impact.affected.some(node => node.id === item.node.id))
+							if (thread?.impact.confirmation) earlier.set(thread.id, thread)
+						}
+					}
+					const previous: ImpactPrevious[] = [...earlier.values()].map(thread => ({ thread: thread.id, base: thread.impact.confirmation!.base, head: thread.impact.confirmation!.head }))
+					const modified = new Map<string, ImpactModified>()
+					const categories = new Map(upstreamFor(now, sources).map(item => [item.id, item.category]))
+					for (const thread of earlier.values()) {
+						for (const node of (await modifiedSince(thread.impact.confirmation!)).nodes) {
+							if (sources.includes(node.id) && !modified.has(node.id)) modified.set(node.id, { id: node.id, kind: node.kind, category: categories.get(node.id) ?? null, status: node.status, before: node.digests.base, after: node.digests.head })
+						}
+					}
+					// 通知上次確認的人（還是成員的；mention 的對象要是目前的成員，27 §5）。
+					const projects = await options.projects()
+					const confirmers = [...new Set([...earlier.values()].flatMap(thread => thread.closedBy === null ? [] : [thread.closedBy]))]
+					const members = (await Promise.all(confirmers.map(async accountId => await projects.membership(projectId, accountId) ? accountId : undefined))).filter((id): id is string => id !== undefined)
+					const body = previous.length > 0
+						? `上游的 ${sources.join('、')} 在上次確認（影響確認串 ${previous.map(item => item.thread).join('、')}）之後又被修改，或開始影響已經列過的資源，以下要確認（D152、D302）。`
+						: `上游的 ${sources.join('、')} 開始影響已經列在影響確認串裡的資源，這些原因還沒有列在任何清單上，以下要確認（D302）。`
+					const threadsOpened = await openImpactThreads(projectId, now, { category, listed: entries.map(entry => entry.node), who, body, mentions: [], notify: members, ...(previous.length > 0 ? { reopened: { previous, modified: [...modified.values()] } } : {}) })
+					for (const thread of threadsOpened) opened.push(reviewThreadView(thread.thread, { waitMs: waitOf(projectId) }))
+				}
+				return opened
+			})
 		},
 	})
 }

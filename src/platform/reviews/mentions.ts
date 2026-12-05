@@ -26,6 +26,11 @@ import { ReviewError } from './threads'
 
 /** 一則訊息最多 mention 幾個對象（去掉重複之後）。 */
 export const REVIEW_MENTION_MAX = 50
+/**
+ * 一則訊息記下的 mention 最多幾個（使用者加的 {@link REVIEW_MENTION_MAX} 個，加上系統自動加的職責和成員，P1-14）。歸檔格式照這個上限
+ * 驗證。
+ */
+export const REVIEW_MENTION_STORED_MAX = 1000
 /** 請求裡 `mentions` 最多幾項（去掉重複之前）：HTTP、MCP 和服務都一樣，只是擋掉不合理的大小，真正的上限是 {@link REVIEW_MENTION_MAX}。 */
 export const REVIEW_MENTION_RAW_MAX = 1000
 
@@ -81,6 +86,11 @@ export type RecordMentionsInput = Readonly<{
 	position: number
 	author: ReviewAuthor
 	targets: readonly MentionTarget[]
+	/**
+	 * 系統自動加的對象（P1-14：點亮受影響分類定案權限的職責、上次確認的人，27 §3.1）：一律放進去，不算進使用者加的
+	 * {@link REVIEW_MENTION_MAX} 個；合起來最多 {@link REVIEW_MENTION_STORED_MAX} 個。
+	 */
+	systemTargets?: readonly MentionTarget[]
 	now: number
 }>
 
@@ -102,10 +112,19 @@ const ITEM_ID = 'i.id' as const
 /**
  * 在新增訊息的交易裡記下 mention、展開成收件匣的通知。對象不是目前的成員或這個專案的職責時丟出 `review.mention_not_found`，整個交易
  * 回復（訊息也不寫）。這裡自己再去掉重複的對象、檢查數量（`review.invalid_input`），所以不管從哪裡來的 mention（例如 P1-14 系統
- * 自動 mention 的職責加上改動者自己加的），寫進去的都歸檔得了（歸檔格式不接受重複，最多 {@link REVIEW_MENTION_MAX} 個）。
+ * 自動 mention 的職責加上改動者自己加的），寫進去的都歸檔得了（歸檔格式不接受重複，最多 {@link REVIEW_MENTION_STORED_MAX} 個）。
+ * 使用者加的對象最多 {@link REVIEW_MENTION_MAX} 個；系統自動加的（`systemTargets`）不算進去，排在前面。
  */
 export async function recordMentions(trx: Kysely<PlatformSchema>, input: RecordMentionsInput): Promise<RecordedMentions> {
-	const targets = uniqueMentionTargets(input.targets)
+	const user = uniqueMentionTargets(input.targets)
+	const seen = new Set<string>()
+	const targets = [...(input.systemTargets ?? []), ...user].filter((target) => {
+		const key = `${target.kind}:${target.id}`
+		if (seen.has(key)) return false
+		seen.add(key)
+		return true
+	})
+	if (targets.length > REVIEW_MENTION_STORED_MAX) throw new ReviewError('review.invalid_input', `A message mentions at most ${REVIEW_MENTION_STORED_MAX} members or roles in all.`)
 	if (targets.length === 0) return { mentions: [], notified: [] }
 	const accountIds = targets.filter(target => target.kind === 'account').map(target => target.id)
 	const roleIds = targets.filter(target => target.kind === 'role').map(target => target.id)
