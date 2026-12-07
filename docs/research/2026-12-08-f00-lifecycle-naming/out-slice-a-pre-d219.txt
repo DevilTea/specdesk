@@ -2,7 +2,7 @@ model slice-a-pre-d219.json
 reachable 50 50
 cases 49 49
 assertion verdicts {"canAlwaysFinish":"pass","claimCanBeLifted":"pass","claimedCannotMerge":"pass","cleanSyncKeepsApproval":"pass","conflictCanBeResolved":"pass","conflictedCannotMerge":"pass","draftCannotMerge":"pass","escapeHatch":"fail","mergeAttemptCanTerminate":"pass","ownMergeNeverConflicted":"pass","resolveVoidsApproval":"pass","writeLockedDuringMergeAndUnknown":"pass","writeVoidsApproval":"pass"} | id names same (by assertion): true
-dead ends / warnings  | 
+dead ends / warnings (none) | (none)
 paths only with key names: 10 paths only with id names: 10 same order: false
   key : changeTargetConflict changeTargetClean
   key : changeTargetConflict changeTargetConflict
