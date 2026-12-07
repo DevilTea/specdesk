@@ -1,17 +1,17 @@
-import type { Expression, Literal, Predicate } from './types'
+import type { DecisionExpression, DecisionLiteral, DecisionPredicate } from './types'
 import { describe, expect, it } from 'vitest'
 import { evaluatePredicate, predicateSteps } from './predicate'
 
-const integer = (value: string): Literal => ({ type: 'integer', value })
-const bool = (value: boolean): Literal => ({ type: 'boolean', value })
-function resolve(expression: Expression): Literal {
+const integer = (value: string): DecisionLiteral => ({ type: 'integer', value })
+const bool = (value: boolean): DecisionLiteral => ({ type: 'boolean', value })
+function resolve(expression: DecisionExpression): DecisionLiteral {
 	if ('type' in expression)
 		return expression
 	throw new Error('unexpected demand')
 }
-const yes: Predicate = { op: 'eq', args: [bool(true), bool(true)] }
-const no: Predicate = { op: 'eq', args: [bool(true), bool(false)] }
-const poison: Predicate = { op: 'eq', args: [{ binding: 'poison' }, bool(true)] }
+const yes: DecisionPredicate = { op: 'eq', args: [bool(true), bool(true)] }
+const no: DecisionPredicate = { op: 'eq', args: [bool(true), bool(false)] }
+const poison: DecisionPredicate = { op: 'eq', args: [{ binding: 'poison' }, bool(true)] }
 
 describe('predicate semantics', () => {
 	it.each([
@@ -65,7 +65,7 @@ describe('predicate semantics', () => {
 
 describe('predicate demand paths', () => {
 	it('requests operands and emits nested predicate paths in execution order', () => {
-		const pred: Predicate = { op: 'all', args: [
+		const pred: DecisionPredicate = { op: 'all', args: [
 			{ op: 'not', args: [{ op: 'eq', args: [bool(true), bool(false)] }] },
 			{ op: 'in', args: [integer('2'), [integer('1'), integer('2'), integer('3')]] },
 		] }

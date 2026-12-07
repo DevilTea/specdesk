@@ -287,11 +287,11 @@ export function validateLifecycleData(data: unknown): readonly Diagnostic[] {
 	}
 	if (data.notes !== undefined && typeof data.notes !== 'string') issues.add('semantic.invalid_value', '/notes', 'notes is text.')
 	if (data.model === undefined) {
-		issues.add('semantic.required', '/model', 'model is required: a merifold Config (11 §7.2).')
+		issues.add('semantic.required', '/model', 'model is required: a Lifecycle model (11 §7.2).')
 		return issues.list
 	}
 	if (!isRecord(data.model)) {
-		issues.add('semantic.invalid_value', '/model', 'model is a merifold Config object (kind fsm or composition).')
+		issues.add('semantic.invalid_value', '/model', 'model is a Lifecycle model object (kind fsm or composition).')
 		return issues.list
 	}
 	declaration(issues, data.model, '/model')
@@ -362,7 +362,7 @@ function declaration(issues: Issues, config: Record<string, unknown>, path: stri
 }
 
 function extraField(key: string): string {
-	return `${key} is not a field merifold reads. model holds only what merifold uses to interpret behavior; titles, narratives and transient flags go in the envelope (events, states, subject) so that editing them does not change the model digest (11 §7.2).`
+	return `${key} is not a field the Lifecycle model reads. model holds only what the Lifecycle model check uses to interpret behavior; titles, narratives and transient flags go in the envelope (events, states, subject) so that editing them does not change the model digest (11 §7.2).`
 }
 
 function name(issues: Issues, path: string, value: string, kind: 'member' | 'state' | 'event' | 'id' | 'declaration' | 'signal' | 'observable' | 'assertion'): void {

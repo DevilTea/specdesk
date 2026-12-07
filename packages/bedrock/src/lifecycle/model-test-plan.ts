@@ -1,7 +1,7 @@
-import type { Config } from './config'
+import type { LifecycleConfig } from './config'
 import type { BudgetLimit } from './model-budget'
-import type { DeepReadonly, ValidDefinition, VerifiedModel } from './model-definition'
-import type { Snapshot } from './model-engine'
+import type { DeepReadonly, ValidLifecycleDefinition, VerifiedModel } from './model-definition'
+import type { LifecycleSnapshot } from './model-engine'
 import type { Observables } from './model-predicates'
 import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { getVerifiedModel } from './model-definition'
@@ -32,13 +32,13 @@ export interface TestPlanOptions {
 	readonly analysis?: Partial<TestPlanLimits>
 }
 export interface TestPlanObservation {
-	readonly snapshot: Snapshot
+	readonly snapshot: LifecycleSnapshot
 	readonly enabled: readonly string[]
 	readonly observables: Observables
 }
 export interface TestPlanStep extends TestPlanObservation {
 	readonly event: string
-	readonly source: Snapshot
+	readonly source: LifecycleSnapshot
 	readonly accepted: boolean
 	readonly signals: readonly string[]
 }
@@ -80,7 +80,7 @@ export type TestPlanLimit = BudgetLimit | 'snapshots' | 'transitions' | 'cases'
 export interface TestPlan {
 	readonly formatVersion: 2
 	/** 精確、不可變的模型資料。外部證據還必須釘住它的來源版本。 */
-	readonly config: DeepReadonly<Config>
+	readonly config: DeepReadonly<LifecycleConfig>
 	readonly status: 'complete' | 'incomplete'
 	readonly reason?: TestPlanLimit
 	readonly coverage: TestPlanCoverage
@@ -95,10 +95,10 @@ export interface TestPlan {
 	readonly statistics: TestPlanStatistics
 }
 
-const planOrigins = new WeakMap<ValidDefinition, WeakSet<TestPlan>>()
+const planOrigins = new WeakMap<ValidLifecycleDefinition, WeakSet<TestPlan>>()
 
 /** 只在同一個 process 內追蹤來源；序列化的計畫必須重新產生。 */
-export function assertTestPlanOrigin(plan: TestPlan, definition: ValidDefinition) {
+export function assertTestPlanOrigin(plan: TestPlan, definition: ValidLifecycleDefinition) {
 	if (!planOrigins.get(definition)
 		?.has(plan)) {
 		throw new TypeError('Expected a test plan generated for the supplied definition.')
@@ -201,7 +201,7 @@ interface Candidate {
 	node?: Entry
 }
 interface Entry {
-	snapshot: Snapshot
+	snapshot: LifecycleSnapshot
 	key: string
 	previous: Entry | undefined
 	step: TestPlanStep | undefined
@@ -244,9 +244,9 @@ function makeCase(entry: Entry | undefined, step: TestPlanStep | undefined, budg
 function receivers(v: VerifiedModel, event: string): readonly string[] {
 	return v.model.kind === 'composition' ? v.model.events.get(event)!.map(d => d.member) : [v.model.id]
 }
-function effectKey(v: VerifiedModel, event: string, source: Snapshot, target: Snapshot | undefined, budget: EngineBudget): string {
+function effectKey(v: VerifiedModel, event: string, source: LifecycleSnapshot, target: LifecycleSnapshot | undefined, budget: EngineBudget): string {
 	// A member is an FSM state or a nested composition snapshot; its shape never changes.
-	const state = (value: string | Snapshot) => typeof value === 'string' ? value : snapshotKey(value, budget)
+	const state = (value: string | LifecycleSnapshot) => typeof value === 'string' ? value : snapshotKey(value, budget)
 	const members = new Set(receivers(v, event))
 	if (target) {
 		for (const member of Object.keys(source)) {
@@ -302,7 +302,7 @@ function analyze(v: VerifiedModel, w: WorkScope, initial: TestPlanObservation, i
 	const alphabet = new Set(w.scope.events)
 	const entries = new Map<string, Entry>()
 	const queue: Entry[] = []
-	function discover(snapshot: Snapshot, key: string, candidate: Candidate | undefined, previous?: Entry, step?: TestPlanStep) {
+	function discover(snapshot: LifecycleSnapshot, key: string, candidate: Candidate | undefined, previous?: Entry, step?: TestPlanStep) {
 		if (entries.has(key))
 			return
 		if (counters.exploredSnapshots >= limits.maxSnapshots)
@@ -412,7 +412,7 @@ function analyze(v: VerifiedModel, w: WorkScope, initial: TestPlanObservation, i
 }
 
 /** Generate deterministic root-graph test material. Never executes an external application. */
-export function generateTestPlan(definition: ValidDefinition, options: TestPlanOptions = {}): TestPlan {
+export function generateTestPlan(definition: ValidLifecycleDefinition, options: TestPlanOptions = {}): TestPlan {
 	const v = getVerifiedModel(definition)
 	const limits = limitsOf(options)
 	const requested = options.coverage ?? { kind: 'global' }

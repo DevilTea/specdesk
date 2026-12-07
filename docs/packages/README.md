@@ -83,6 +83,22 @@ git show 3f61d15f:docs/packages/README.md   # 「發布」一節
 
 恢復發布時要另外決定：發布哪個套件名稱（bedrock 這個名字在 npm 上已經被別人用了）、要不要拆回 `@deviltea/merifold` 和 `@deviltea/verdifold`，以及 specdesk 的 tarball 是否改回依賴 registry。`packages/docs/release-cutover.md` 是 labs 的發布程序，留作參考。
 
+## D311：命名和共用
+
+owner 在 2026-12-07 採用盤點（[bedrock-inventory.md](bedrock-inventory.md)）第 5 節的建議（D311）：
+
+- **內部的 core**：`packages/bedrock/src/core/types.ts`（`DeepReadonly`、`SourcePath`）和 `diagnostic.ts`（`DiagnosticBase`）。只有型別，沒有執行時的程式；`bedrock/lifecycle` 照舊 export `DeepReadonly`，`bedrock/decision` export `DeepReadonly`、`SourcePath`。`LifecycleDiagnostic`、`DecisionDiagnostic` 都延伸 `DiagnosticBase`，各自的 severity 和 path 照舊。decision 原本私用的 `Snapshot<T>` 改用 `DeepReadonly`（定義逐字相同）。
+- **前綴改名**：照盤點第 6 節的對照表改了 82 個公開名稱（lifecycle 33、Vue 2、decision 47），宣告和內部引用一起改。新增 `DecisionDiagnosticCode`（38 個 code 的聯集），decision 產生 diagnostic 的 helper 參數從 `string` 收窄成它；有 3 個測試檔故意注入聯集以外的 code（`FAULT`、`UNEXPECTED`、`CALL_FAILURE`、`OTHER`）測防禦路徑，這些地方加了型別轉換，測試行為不變。
+- **diagnostic code 和字串值不變**：71 個 code、所有 `status`、`kind`、`reason` 的值、Config 和 wire 格式的欄位都沒有改。`LifecycleSnapshotError`（原 `SnapshotError`）的 `code` 和 `error.name`（`Error`）不變；class 的 `constructor.name` 跟著改名變成 `LifecycleSnapshotError`，這是 D311 改名的結果，可以接受。
+- **specdesk**：9 個檔案改用新名稱，拿掉 `MerifoldDiagnostic` 別名（`LifecycleDiagnostic` 和 specdesk 自己的 `Diagnostic` 不再撞名）。給使用者看的文字裡的「merifold」改成 Lifecycle 的說法：診斷訊息（`merifold <CODE>: …` 改成 `Lifecycle <CODE>: …`、`The Lifecycle model check could not compile …`、`The Lifecycle rename refused the renames …`、`The Lifecycle assertion check did not finish …`）、寫入拒絕的訊息、衍生路徑的 claim、MCP 和 HTTP 的工具說明、`en-US.json` 的 `lifecycle.model_invalid` 和 `lifecycle.model_extra_field`（zh-TW 原本就寫「模型檢查」，en 改成一致）。程式碼註解、測試名稱、RFC 和歷史文件裡的 merifold 照舊。
+
+### 改名的做法和驗證
+
+- 用 TypeScript 的 LanguageService（`findRenameLocations`）依符號改名，只改識別字，不碰字串常值；`vi.spyOn` 的屬性名稱字串另外手改。TypeScript 看不到的檔案（打包後的使用端 fixture、`.mjs` 的 benchmark、README 的範例）用字界比對改名，再逐行檢查差異。
+- 反向檢查：把改名後的原始碼換回舊名稱，和改名前比對，85 個檔案裡 70 個逐字相同，其餘只差 core 的 import、型別收窄和 tsconfig 的 include。
+- `dist` 比對：分別建置改名前後的 bedrock，把新 `dist/*.mjs` 裡的新名稱（字界）換回舊名稱、chunk 檔名換成同一個佔位、`export`／`import` 清單只留真正的名稱並排序（rolldown 依名稱的字母順序排 export 和短別名），再逐字比較。先確認舊 `dist` 裡沒有任何新名稱，反向替換才不會失真。結果：`dist/lifecycle` 的 3 個 `.mjs` 和 `dist/decision/index.mjs` 全部相同。`.d.mts` 因為型別名稱和新增的型別而不同，不在比對範圍。
+- 打包後的使用端檢查：export 清單、型別檢查和執行都換成新名稱，另外加上負向檢查，確認舊名稱（`define`、`useRuntime`、`createDefinition`）不再 export。
+
 ## 來源
 
 | 項目 | 值 |

@@ -1,8 +1,8 @@
-import type { FSMConfig, Runtime } from './index'
+import type { FSMConfig, LifecycleRuntime } from './index'
 import * as fc from 'fast-check'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 import * as core from './index'
-import { assertValidDefinition, createRuntime, define, transition } from './index'
+import { assertValidLifecycle, createLifecycleRuntime, defineLifecycle, transition } from './index'
 
 const workflow = {
 	kind: 'fsm',
@@ -15,8 +15,8 @@ const workflow = {
 	},
 } as const
 
-const workflowDefinition = define(workflow)
-assertValidDefinition(workflowDefinition)
+const workflowDefinition = defineLifecycle(workflow)
+assertValidLifecycle(workflowDefinition)
 
 const properties = { numRuns: 200, seed: 20261126 }
 const stateKey = fc.oneof(fc.string({ maxLength: 10 }), fc.constantFrom('', '__proto__', 'toString', 'constructor', 'hasOwnProperty'))
@@ -51,10 +51,10 @@ const graph = fc.uniqueArray(stateKey, { minLength: 1, maxLength: 8 })
 
 describe('state transition properties', () => {
 	it('matches an independent edge-list model, including notification and filter semantics', () => fc.assert(fc.property(graph, ({ config, sequence, edges, keys, filter }) => {
-		const definition = define(config)
-		assertValidDefinition(definition)
-		const machine = createRuntime(definition)
-		const other = createRuntime(definition)
+		const definition = defineLifecycle(config)
+		assertValidLifecycle(definition)
+		const machine = createLifecycleRuntime(definition)
+		const other = createLifecycleRuntime(definition)
 		const seen: unknown[] = []
 		const filtered: unknown[] = []
 		const expected: unknown[] = []
@@ -104,8 +104,8 @@ describe('state transition properties', () => {
 	}), properties))
 
 	it('processes nested events in FIFO order for every observer', () => fc.assert(fc.property(fc.array(fc.constantFrom('start', 'finish', 'retry', 'cancel', 'skip', 'invalid'), { maxLength: 40 }), (events) => {
-		const machine = createRuntime(workflowDefinition)
-		const reference = createRuntime(workflowDefinition)
+		const machine = createLifecycleRuntime(workflowDefinition)
+		const reference = createLifecycleRuntime(workflowDefinition)
 		const expected: unknown[] = []
 		const observed: unknown[] = []
 		reference.onTransition(({ transition }) => expected.push(transition))
@@ -136,7 +136,7 @@ describe('state transition properties', () => {
 
 describe('factory runtime', () => {
 	it('exports Runtime only as a type and keeps instance state private', () => {
-		const machine: Runtime<typeof workflowDefinition> = createRuntime(workflowDefinition)
+		const machine: LifecycleRuntime<typeof workflowDefinition> = createLifecycleRuntime(workflowDefinition)
 		expect(Object.hasOwn(core, 'Runtime'))
 			.toBe(false)
 		expect(Object.keys(machine)
@@ -155,8 +155,8 @@ describe('factory runtime', () => {
 	})
 
 	it('supports detached methods and stable callback identity without a receiver', () => {
-		const machine = createRuntime(workflowDefinition)
-		const other = createRuntime(workflowDefinition)
+		const machine = createLifecycleRuntime(workflowDefinition)
+		const other = createLifecycleRuntime(workflowDefinition)
 		const { can, send, onTransition, onBeforeDestroy, onAfterDestroy, destroy } = machine
 		const trace: string[] = []
 		const unsubscribe = onTransition({ event: 'start' }, (payload) => {
@@ -209,9 +209,9 @@ describe('factory runtime', () => {
 	})
 
 	it('distinguishes empty state keys from unavailable events in both runtime and pure lookup', () => {
-		const definition = define({ kind: 'fsm', id: 'workflow', initial: 'a', states: { 'a': { on: { go: '' } }, '': { on: { '': '' } } } })
-		assertValidDefinition(definition)
-		const machine = createRuntime(definition)
+		const definition = defineLifecycle({ kind: 'fsm', id: 'workflow', initial: 'a', states: { 'a': { on: { go: '' } }, '': { on: { '': '' } } } })
+		assertValidLifecycle(definition)
+		const machine = createLifecycleRuntime(definition)
 		const observer = vi.fn()
 		machine.onTransition(observer)
 		expect(transition(definition, { workflow: 'a' }, 'go')?.transition.target.workflow)
@@ -241,26 +241,26 @@ describe('factory runtime', () => {
 describe('configuration', () => {
 	it('snapshots the graph independently of subsequent config mutations', () => {
 		const config = { kind: 'fsm', id: 'workflow', initial: 'a', states: { a: { on: { go: 'b' } }, b: {} } } satisfies FSMConfig
-		const definition = define(config)
-		assertValidDefinition(definition)
-		const machine = createRuntime(definition)
+		const definition = defineLifecycle(config)
+		assertValidLifecycle(definition)
+		const machine = createLifecycleRuntime(definition)
 		config.states.a!.on!.go = 'a'
 		machine.send('go')
 		expect(machine.currentState.workflow)
 			.toBe('b')
-		const updated = define(config)
-		assertValidDefinition(updated)
-		expect(createRuntime(updated).currentState.workflow)
+		const updated = defineLifecycle(config)
+		assertValidLifecycle(updated)
+		expect(createLifecycleRuntime(updated).currentState.workflow)
 			.toBe('a')
 	})
 	it('does not recognize inherited events, but accepts explicitly declared special keys', () => {
-		const machine = createRuntime(workflowDefinition)
+		const machine = createLifecycleRuntime(workflowDefinition)
 		machine.send('toString' as never)
 		expect(machine.currentState.workflow)
 			.toBe('idle')
-		const specialDefinition = define({ kind: 'fsm', id: 'workflow', initial: 'a', states: { a: { on: { ['__proto__']: 'constructor' } }, constructor: {} } })
-		assertValidDefinition(specialDefinition)
-		const special = createRuntime(specialDefinition)
+		const specialDefinition = defineLifecycle({ kind: 'fsm', id: 'workflow', initial: 'a', states: { a: { on: { ['__proto__']: 'constructor' } }, constructor: {} } })
+		assertValidLifecycle(specialDefinition)
+		const special = createLifecycleRuntime(specialDefinition)
 		special.send('__proto__')
 		expect(special.currentState.workflow)
 			.toBe('constructor')
@@ -269,7 +269,7 @@ describe('configuration', () => {
 
 describe('notifications and lifecycle', () => {
 	it('uses immutable shared payloads and consistently supplies null in final states', () => {
-		const machine = createRuntime(workflowDefinition)
+		const machine = createLifecycleRuntime(workflowDefinition)
 		const observed: unknown[] = []
 		machine.onTransition({ target: { workflow: 'done' } }, (payload) => {
 			expect(Object.isFrozen(payload))
@@ -297,7 +297,7 @@ describe('notifications and lifecycle', () => {
 	})
 
 	it('snapshots filters, skips removed subscriptions, and delays newly added subscriptions', () => {
-		const machine = createRuntime(workflowDefinition)
+		const machine = createLifecycleRuntime(workflowDefinition)
 		const calls: string[] = []
 		let stop: () => void
 		const filter: { source: { workflow: 'idle' | 'working' } } = { source: { workflow: 'idle' } }
@@ -319,7 +319,7 @@ describe('notifications and lifecycle', () => {
 	})
 
 	it('notifies all observers and drains queued work even after synchronous errors', () => {
-		const machine = createRuntime(workflowDefinition)
+		const machine = createLifecycleRuntime(workflowDefinition)
 		const a = new Error('first')
 		const b = new Error('second')
 		machine.onTransition({ event: 'start' }, ({ send }) => {
@@ -350,7 +350,7 @@ describe('notifications and lifecycle', () => {
 	})
 
 	it('rethrows a single error by identity and accepts later events', () => {
-		const machine = createRuntime(workflowDefinition)
+		const machine = createLifecycleRuntime(workflowDefinition)
 		const error = new Error('single')
 		machine.onTransition({ event: 'start' }, () => {
 			throw error
@@ -363,7 +363,7 @@ describe('notifications and lifecycle', () => {
 	})
 
 	it('defers destruction during notification, discards queued events, and cleans up after errors', () => {
-		const machine = createRuntime(workflowDefinition)
+		const machine = createLifecycleRuntime(workflowDefinition)
 		const calls: string[] = []
 		const error = new Error('before')
 		const unsubscribe = machine.onTransition(({ runtime: machine }) => {
@@ -419,7 +419,7 @@ describe('notifications and lifecycle', () => {
 	})
 
 	it('supports direct destruction, removing lifecycle subscriptions, and multiple lifecycle errors', () => {
-		const machine = createRuntime(workflowDefinition)
+		const machine = createLifecycleRuntime(workflowDefinition)
 		const removed = vi.fn()
 		const stopBefore = machine.onBeforeDestroy(removed)
 		const stopAfter = machine.onAfterDestroy(removed)
@@ -444,7 +444,7 @@ describe('notifications and lifecycle', () => {
 })
 
 it('infers public state, event and target-specific handler types', () => {
-	const machine = createRuntime(workflowDefinition)
+	const machine = createLifecycleRuntime(workflowDefinition)
 	expectTypeOf(machine.currentState.workflow)
 		.toEqualTypeOf<'idle' | 'working' | 'done'>()
 	expectTypeOf(machine.send)
@@ -466,17 +466,17 @@ it('infers public state, event and target-specific handler types', () => {
 	machine.onTransition({ source: { workflow: 'idle' }, event: 'finish' }, () => {})
 	const invalid = () => {
 		// @ts-expect-error raw configs cannot create a machine
-		createRuntime(workflow)
+		createLifecycleRuntime(workflow)
 		// @ts-expect-error Runtime is a type, not a constructor export
 		void new core.Runtime(workflowDefinition)
 		// @ts-expect-error context is no longer accepted
-		createRuntime(workflowDefinition, {})
+		createLifecycleRuntime(workflowDefinition, {})
 		// @ts-expect-error context factories are no longer accepted
-		createRuntime(workflowDefinition, () => ({}))
+		createLifecycleRuntime(workflowDefinition, () => ({}))
 		// @ts-expect-error context is no longer a member
 		void machine.context
 		// @ts-expect-error context generic is removed
-		const legacy: Runtime<typeof workflowDefinition, null> = machine
+		const legacy: LifecycleRuntime<typeof workflowDefinition, null> = machine
 		void legacy
 		// @ts-expect-error MachineContext is no longer exported
 		const context: core.MachineContext = {}

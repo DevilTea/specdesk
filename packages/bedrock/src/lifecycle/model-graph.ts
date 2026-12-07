@@ -1,13 +1,13 @@
 import type { BudgetLimit } from './model-budget'
 import type { CompiledFSM, CompiledModel } from './model-compiler'
-import type { ReachableEntry, ValidDefinition, VerifiedModel } from './model-definition'
-import type { Snapshot, TransitionResult } from './model-engine'
+import type { ReachableEntry, ValidLifecycleDefinition, VerifiedModel } from './model-definition'
+import type { LifecycleSnapshot, TransitionResult } from './model-engine'
 import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { getVerifiedModel } from './model-definition'
 import { evaluateTransition } from './model-engine'
 import { readObservables } from './model-predicates'
 
-export class SnapshotError extends Error {
+export class LifecycleSnapshotError extends Error {
 	constructor(readonly code: 'INVALID_SNAPSHOT' | 'UNKNOWN_STATE' | 'UNREACHABLE_SNAPSHOT', readonly path: readonly string[]) {
 		super({
 			INVALID_SNAPSHOT: 'Expected a complete plain-data snapshot.',
@@ -19,26 +19,26 @@ export class SnapshotError extends Error {
 
 function fields(value: unknown, keys: readonly string[], path: readonly string[]): readonly unknown[] {
 	if (typeof value !== 'object' || value === null)
-		throw new SnapshotError('INVALID_SNAPSHOT', path)
+		throw new LifecycleSnapshotError('INVALID_SNAPSHOT', path)
 	const prototype: unknown = Object.getPrototypeOf(value)
 	if (prototype !== Object.prototype && prototype !== null)
-		throw new SnapshotError('INVALID_SNAPSHOT', path)
+		throw new LifecycleSnapshotError('INVALID_SNAPSHOT', path)
 	if (Reflect.ownKeys(value).length !== keys.length)
-		throw new SnapshotError('INVALID_SNAPSHOT', path)
+		throw new LifecycleSnapshotError('INVALID_SNAPSHOT', path)
 	return keys.map((key) => {
 		const descriptor = Object.getOwnPropertyDescriptor(value, key)
 		if (!descriptor || !descriptor.enumerable || !Object.hasOwn(descriptor, 'value'))
-			throw new SnapshotError('INVALID_SNAPSHOT', [...path, key])
+			throw new LifecycleSnapshotError('INVALID_SNAPSHOT', [...path, key])
 		return descriptor.value
 	})
 }
 
-function normalizeNode(model: CompiledModel, value: unknown, path: readonly string[]): string | Snapshot {
+function normalizeNode(model: CompiledModel, value: unknown, path: readonly string[]): string | LifecycleSnapshot {
 	if (model.kind === 'fsm') {
 		if (typeof value !== 'string')
-			throw new SnapshotError('INVALID_SNAPSHOT', path)
+			throw new LifecycleSnapshotError('INVALID_SNAPSHOT', path)
 		if (!model.states.has(value))
-			throw new SnapshotError('UNKNOWN_STATE', path)
+			throw new LifecycleSnapshotError('UNKNOWN_STATE', path)
 		return value
 	}
 	const keys = [...model.members.keys()]
@@ -47,25 +47,25 @@ function normalizeNode(model: CompiledModel, value: unknown, path: readonly stri
 }
 
 export function reachableEntry(verified: VerifiedModel, value: unknown): ReachableEntry {
-	let snapshot: Snapshot
+	let snapshot: LifecycleSnapshot
 	try {
 		const { model } = verified
 		snapshot = model.kind === 'fsm'
 			? Object.freeze(Object.fromEntries([[model.id, normalizeNode(model, fields(value, [model.id], [])[0], [model.id])]]))
-			: normalizeNode(model, value, []) as Snapshot
+			: normalizeNode(model, value, []) as LifecycleSnapshot
 	}
 	catch (error) {
-		if (error instanceof SnapshotError)
+		if (error instanceof LifecycleSnapshotError)
 			throw error
-		throw new SnapshotError('INVALID_SNAPSHOT', [])
+		throw new LifecycleSnapshotError('INVALID_SNAPSHOT', [])
 	}
 	const entry = verified.reachable.lookup(snapshot, new EngineBudget(verified.limits.maxWork, verified.limits.maxDepth))
 	if (!entry)
-		throw new SnapshotError('UNREACHABLE_SNAPSHOT', [])
+		throw new LifecycleSnapshotError('UNREACHABLE_SNAPSHOT', [])
 	return entry
 }
 
-export function getInitialState(definition: ValidDefinition): Snapshot {
+export function getInitialState(definition: ValidLifecycleDefinition): LifecycleSnapshot {
 	return getVerifiedModel(definition).initial
 }
 
@@ -75,7 +75,7 @@ export class ObservableBudgetError extends Error {
 	}
 }
 
-export function getObservables(definition: ValidDefinition, snapshot: unknown) {
+export function getObservables(definition: ValidLifecycleDefinition, snapshot: unknown) {
 	const v = getVerifiedModel(definition)
 	try {
 		const entry = reachableEntry(v, snapshot)
@@ -88,11 +88,11 @@ export function getObservables(definition: ValidDefinition, snapshot: unknown) {
 	}
 }
 
-export function getEnabledEvents(definition: ValidDefinition, snapshot: unknown): readonly string[] {
+export function getEnabledEvents(definition: ValidLifecycleDefinition, snapshot: unknown): readonly string[] {
 	return reachableEntry(getVerifiedModel(definition), snapshot).enabled
 }
 
-export function isFinalState(definition: ValidDefinition, snapshot: unknown): boolean {
+export function isFinalState(definition: ValidLifecycleDefinition, snapshot: unknown): boolean {
 	return reachableEntry(getVerifiedModel(definition), snapshot).final
 }
 
@@ -109,12 +109,12 @@ export function evaluateVerifiedEdge(verified: VerifiedModel, entry: ReachableEn
 	return outcome.result
 }
 
-export function transition(definition: ValidDefinition, snapshot: unknown, event: string): TransitionResult | undefined {
+export function transition(definition: ValidLifecycleDefinition, snapshot: unknown, event: string): TransitionResult | undefined {
 	const verified = getVerifiedModel(definition)
 	return evaluateVerifiedEdge(verified, reachableEntry(verified, snapshot), event)
 }
 
-function snapshots(entries: () => Iterable<ReachableEntry>): Iterable<Snapshot> {
+function snapshots(entries: () => Iterable<ReachableEntry>): Iterable<LifecycleSnapshot> {
 	return {
 		* [Symbol.iterator]() {
 			for (const entry of entries())
@@ -123,23 +123,23 @@ function snapshots(entries: () => Iterable<ReachableEntry>): Iterable<Snapshot> 
 	}
 }
 
-export function getReachableStateCount(definition: ValidDefinition): bigint {
+export function getReachableStateCount(definition: ValidLifecycleDefinition): bigint {
 	return getVerifiedModel(definition).reachable.count()
 }
 
-export function getReachableStates(definition: ValidDefinition): Iterable<Snapshot> {
+export function getReachableStates(definition: ValidLifecycleDefinition): Iterable<LifecycleSnapshot> {
 	return snapshots(getVerifiedModel(definition).reachable.values)
 }
 
-export function getFinalStates(definition: ValidDefinition): Iterable<Snapshot> {
+export function getFinalStates(definition: ValidLifecycleDefinition): Iterable<LifecycleSnapshot> {
 	return snapshots(getVerifiedModel(definition).reachable.finals)
 }
 
-export function getDeadEndStates(definition: ValidDefinition): Iterable<Snapshot> {
+export function getDeadEndStates(definition: ValidLifecycleDefinition): Iterable<LifecycleSnapshot> {
 	return snapshots(getVerifiedModel(definition).reachable.deadEnds)
 }
 
-export function getReachableTransitions(definition: ValidDefinition): Iterable<TransitionResult> {
+export function getReachableTransitions(definition: ValidLifecycleDefinition): Iterable<TransitionResult> {
 	const verified = getVerifiedModel(definition)
 	return {
 		* [Symbol.iterator]() {
@@ -163,11 +163,11 @@ export interface DeclaredTransition {
 	readonly target: string
 }
 
-export function getDeclaredStates(definition: ValidDefinition): readonly string[] {
+export function getDeclaredStates(definition: ValidLifecycleDefinition): readonly string[] {
 	return Object.freeze([...fsm(getVerifiedModel(definition)).states.keys()])
 }
 
-export function getDeclaredTransitions(definition: ValidDefinition): readonly DeclaredTransition[] {
+export function getDeclaredTransitions(definition: ValidLifecycleDefinition): readonly DeclaredTransition[] {
 	const result: DeclaredTransition[] = []
 	for (const [source, state] of fsm(getVerifiedModel(definition)).states) {
 		for (const [event, target] of state.transitions)
@@ -176,7 +176,7 @@ export function getDeclaredTransitions(definition: ValidDefinition): readonly De
 	return Object.freeze(result)
 }
 
-export function getUnreachableStates(definition: ValidDefinition): readonly string[] {
+export function getUnreachableStates(definition: ValidLifecycleDefinition): readonly string[] {
 	const verified = getVerifiedModel(definition)
 	const model = fsm(verified)
 	const reachable = new Set([...verified.reachable.values()].map(entry => entry.snapshot[model.id]))

@@ -4,6 +4,7 @@
 		"noEmit": true
 	},
 	"include": [
+		"src/core/**/*.ts",
 		"src/decision/**/*.ts",
 		"tests/decision/oracles/**/*.ts",
 		"vitest.config.ts",

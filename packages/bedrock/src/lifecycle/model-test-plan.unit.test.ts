@@ -1,9 +1,9 @@
-import type { Config } from './config'
-import type { ValidDefinition } from './model-definition'
+import type { LifecycleConfig } from './config'
+import type { ValidLifecycleDefinition } from './model-definition'
 import type { TestPlan, TestPlanOptions } from './model-test-plan'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { assertValidDefinition, define, generateTestPlan, getEnabledEvents, getInitialState, getObservables, transition } from './index'
+import { assertValidLifecycle, defineLifecycle, generateTestPlan, getEnabledEvents, getInitialState, getObservables, transition } from './index'
 
 const leaf = {
 	kind: 'fsm',
@@ -11,17 +11,17 @@ const leaf = {
 	initial: 'idle',
 	states: { idle: { on: { run: 'done', stay: 'idle' } }, done: { type: 'final' }, unused: {} },
 	emits: { finished: { event: 'run' } },
-} as const satisfies Config
+} as const satisfies LifecycleConfig
 const bit = { kind: 'fsm', id: 'bit', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } as const
-function valid(config: Config): ValidDefinition {
-	const d = define(config)
-	assertValidDefinition(d)
+function valid(config: LifecycleConfig): ValidLifecycleDefinition {
+	const d = defineLifecycle(config)
+	assertValidLifecycle(d)
 	return d
 }
 function independent(names: string[]) {
 	return valid({ kind: 'composition', id: 'root', defs: { bit }, members: Object.fromEntries(names.map(n => [n, 'bit'])), events: Object.fromEntries(names.map(n => [n, [{ member: n, event: 'flip' }]])) })
 }
-function replay(d: ValidDefinition, p: TestPlan) {
+function replay(d: ValidLifecycleDefinition, p: TestPlan) {
 	const states = new Set<string>()
 	const transitions = new Set<string>()
 	const disabled = new Set<string>()

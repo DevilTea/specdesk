@@ -1,4 +1,4 @@
-import type { Assertion, TransitionPredicate } from './config'
+import type { LifecycleAssertion, TransitionPredicate } from './config'
 import type { EngineBudget } from './model-budget'
 import type { CompiledModel } from './model-compiler'
 
@@ -149,7 +149,7 @@ export function checkObservableReferences(model: CompiledModel, budget: EngineBu
 	}
 }
 
-export function checkAssertionReferences(model: CompiledModel, assertions: Readonly<Record<string, Assertion>> | undefined, budget: EngineBudget, issue: Issue) {
+export function checkAssertionReferences(model: CompiledModel, assertions: Readonly<Record<string, LifecycleAssertion>> | undefined, budget: EngineBudget, issue: Issue) {
 	if (!assertions)
 		return
 	const visit = referenceVisitor(model, budget, issue, false)

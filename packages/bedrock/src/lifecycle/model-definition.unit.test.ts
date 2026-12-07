@@ -1,18 +1,18 @@
-import type { CompositionConfig, Config, FSMConfig } from './config'
-import type { Definition, ValidationLimits, ValidDefinition } from './model-definition'
-import type { Snapshot } from './model-engine'
+import type { CompositionConfig, FSMConfig, LifecycleConfig } from './config'
+import type { LifecycleDefinition, LifecycleValidationLimits, ValidLifecycleDefinition } from './model-definition'
+import type { LifecycleSnapshot } from './model-engine'
 import * as fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
 import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { compileConfig } from './model-compiler'
-import { assertValidDefinition, define, getVerifiedModel } from './model-definition'
+import { assertValidLifecycle, defineLifecycle, getVerifiedModel } from './model-definition'
 import { evaluateTransition, initialSnapshot } from './model-engine'
-import { getDeadEndStates, getDeclaredStates, getDeclaredTransitions, getEnabledEvents, getFinalStates, getInitialState, getReachableStates, getReachableTransitions, getUnreachableStates, isFinalState, SnapshotError, transition } from './model-graph'
+import { getDeadEndStates, getDeclaredStates, getDeclaredTransitions, getEnabledEvents, getFinalStates, getInitialState, getReachableStates, getReachableTransitions, getUnreachableStates, isFinalState, LifecycleSnapshotError, transition } from './model-graph'
 
-function valid<C extends Config>(definition: Definition<C>): ValidDefinition<C> {
+function valid<C extends LifecycleConfig>(definition: LifecycleDefinition<C>): ValidLifecycleDefinition<C> {
 	expect(definition.valid)
 		.toBe(true)
-	assertValidDefinition(definition)
+	assertValidLifecycle(definition)
 	return definition
 }
 
@@ -45,13 +45,13 @@ const synchronized = {
 	events: { toggle: [{ member: 'a', event: 'flip' }, { member: 'b', event: 'flip' }] },
 } as const satisfies CompositionConfig
 
-function warningCodes(definition: Definition) {
+function warningCodes(definition: LifecycleDefinition) {
 	return definition.diagnostics.map(d => [d.code, d.severity, d.path])
 }
 
 describe('verified model identity and graph contracts', () => {
 	it('verifies every reachable FSM edge while preserving declared unreachable states', () => {
-		const definition = valid(define(leaf))
+		const definition = valid(defineLifecycle(leaf))
 		expect(definition.data)
 			.toEqual(leaf)
 		expect(definition.data).not.toBe(leaf)
@@ -111,7 +111,7 @@ describe('verified model identity and graph contracts', () => {
 	})
 
 	it('accepts equivalent JSON snapshots and never retains mutable caller input', () => {
-		const definition = valid(define(synchronized))
+		const definition = valid(defineLifecycle(synchronized))
 		expect(definition.diagnostics)
 			.toEqual([])
 		const caller = { b: 'off', a: 'off' }
@@ -139,7 +139,7 @@ describe('verified model identity and graph contracts', () => {
 	})
 
 	it('rejects malformed, unknown and unreachable snapshots distinctly across pure queries', () => {
-		const definition = valid(define(synchronized))
+		const definition = valid(defineLifecycle(synchronized))
 		const accessor = vi.fn(() => 'off')
 		const hidden = Object.defineProperty({ a: 'off' }, 'b', { value: 'off' })
 		const withAccessor = Object.defineProperty({ a: 'off' }, 'b', { enumerable: true, get: accessor })
@@ -166,13 +166,13 @@ describe('verified model identity and graph contracts', () => {
 				() => isFinalState(definition, snapshot),
 			]) {
 				expect(query)
-					.toThrow(SnapshotError)
+					.toThrow(LifecycleSnapshotError)
 				expect(query)
 					.toThrow(expect.objectContaining({ code, message: expect.stringMatching(/\S/) }))
 			}
 		}
 		expect(accessor).not.toHaveBeenCalled()
-		const standalone = valid(define(leaf))
+		const standalone = valid(defineLifecycle(leaf))
 		expect(() => transition(standalone, { leaf: 'dead' }, 'impossible'))
 			.toThrow(expect.objectContaining({ code: 'UNREACHABLE_SNAPSHOT', path: [] }))
 		expect(() => getEnabledEvents(standalone, { leaf: 'unknown' }))
@@ -182,13 +182,13 @@ describe('verified model identity and graph contracts', () => {
 	})
 
 	it('rejects invalid, copied, deserialized and legacy configs before lazy iteration', () => {
-		const genuine = valid(define(leaf))
-		const bad = define({ ...leaf, initial: 'missing' })
+		const genuine = valid(defineLifecycle(leaf))
+		const bad = defineLifecycle({ ...leaf, initial: 'missing' })
 		for (const fake of [bad, { ...genuine }, JSON.parse(JSON.stringify(genuine)), { initial: 'a', states: { a: {} } }, null]) {
 			expect(() => getVerifiedModel(fake))
 				.toThrow('Expected a valid definition produced by define().')
 			for (const query of [getInitialState, getReachableStates, getReachableTransitions, getFinalStates, getDeadEndStates, getDeclaredStates, getDeclaredTransitions, getUnreachableStates]) {
-				expect(() => query(fake as ValidDefinition))
+				expect(() => query(fake as ValidLifecycleDefinition))
 					.toThrow()
 			}
 		}
@@ -197,8 +197,8 @@ describe('verified model identity and graph contracts', () => {
 	})
 
 	it('normalizes nested and reserved keys structurally, without dot paths or inherited values', () => {
-		const config = JSON.parse('{"kind":"composition","id":"root","defs":{"leaf":{"kind":"fsm","id":"__proto__","initial":"","states":{"":{"on":{"go":"constructor"}},"constructor":{}}},"inner":{"kind":"composition","id":"inner","members":{"b":"leaf"},"events":{"go":[{"member":"b","event":"go"}]}}},"members":{"__proto__":"leaf","a.b":"leaf","a":"inner"},"events":{"go":[{"member":"a","event":"go"},{"member":"__proto__","event":"go"}]}}') as Config
-		const definition = valid(define(config))
+		const config = JSON.parse('{"kind":"composition","id":"root","defs":{"leaf":{"kind":"fsm","id":"__proto__","initial":"","states":{"":{"on":{"go":"constructor"}},"constructor":{}}},"inner":{"kind":"composition","id":"inner","members":{"b":"leaf"},"events":{"go":[{"member":"b","event":"go"}]}}},"members":{"__proto__":"leaf","a.b":"leaf","a":"inner"},"events":{"go":[{"member":"a","event":"go"},{"member":"__proto__","event":"go"}]}}') as LifecycleConfig
+		const definition = valid(defineLifecycle(config))
 		const state = JSON.parse('{"a.b":"","a":{"b":""},"__proto__":""}')
 		const result = transition(definition, state, 'go')!
 		expect(result.transition.target)
@@ -227,7 +227,7 @@ describe('behavioral validation and counterexamples', () => {
 			},
 			routes: [{ from: { member: 'task', signal: 'finished' }, to: [{ member: 'sink', event: 'off' }] }],
 		} as const satisfies CompositionConfig
-		const definition = define(broken)
+		const definition = defineLifecycle(broken)
 		expect(definition.valid)
 			.toBe(false)
 		expect(definition.data)
@@ -263,12 +263,12 @@ describe('behavioral validation and counterexamples', () => {
 			.toBe(true)
 		expect(definition.statistics.status)
 			.toBe('partial')
-		expect(() => assertValidDefinition(definition))
+		expect(() => assertValidLifecycle(definition))
 			.toThrow()
 	})
 
 	it('rejects reachable conflicts, including duplicate external destinations', () => {
-		const result = define({ ...synchronized, events: { duplicate: [{ member: 'a', event: 'flip' }, { member: 'a', event: 'flip' }] } })
+		const result = defineLifecycle({ ...synchronized, events: { duplicate: [{ member: 'a', event: 'flip' }, { member: 'a', event: 'flip' }] } })
 		expect(result.valid)
 			.toBe(false)
 		expect(result.diagnostics.find(d => d.severity === 'error'))
@@ -285,7 +285,7 @@ describe('behavioral validation and counterexamples', () => {
 			events: { run: [{ member: 'a', event: 'stay' }] },
 			routes: [{ from: { member: 'a', signal: 'stay' }, to: [{ member: 'a', event: 'stay' }] }],
 		} as const
-		const result = define(looping)
+		const result = defineLifecycle(looping)
 		expect(result.valid)
 			.toBe(false)
 		expect(result.diagnostics.find(d => d.severity === 'error'))
@@ -294,7 +294,7 @@ describe('behavioral validation and counterexamples', () => {
 				path: ['routes', '0', 'to', '0'],
 				counterexample: { events: ['run'], failure: { cycleStart: 0, frames: [{ working: { a: 'off', b: 'off' }, pending: [{ member: 'a', event: 'stay' }] }] } },
 			})
-		const incomplete = define(looping, { validation: { maxMacrostepWork: 10 } })
+		const incomplete = defineLifecycle(looping, { validation: { maxMacrostepWork: 10 } })
 		expect(incomplete.valid)
 			.toBe(false)
 		expect(incomplete.diagnostics.filter(d => d.severity !== 'warning'))
@@ -311,7 +311,7 @@ describe('behavioral validation and counterexamples', () => {
 			events: { cancel: [{ member: 'a', event: 'on' }] },
 			routes: [{ from: { member: 'a', signal: 'on' }, to: [{ member: 'a', event: 'on' }] }],
 		} as const
-		const result = define({ ...synchronized, defs: { switcher, broken } })
+		const result = defineLifecycle({ ...synchronized, defs: { switcher, broken } })
 		expect(result.valid)
 			.toBe(false)
 		expect(result.diagnostics.find(d => d.severity === 'error'))
@@ -338,7 +338,7 @@ describe('behavioral validation and counterexamples', () => {
 				{ from: { member: 'task', signal: 'started' }, to: [{ member: 'sink', event: 'off', optional: true }, { member: 'sink', event: 'on', optional: true }] },
 			],
 		} as const
-		const definition = valid(define(model))
+		const definition = valid(defineLifecycle(model))
 		expect(warningCodes(definition))
 			.toEqual(expect.arrayContaining([
 				['NEVER_ENABLED_EVENT', 'warning', ['events', 'impossible']],
@@ -357,7 +357,7 @@ describe('behavioral validation and counterexamples', () => {
 			events: { pulse: [{ member: 'a', event: 'stay' }], enable: [{ member: 'b', event: 'on' }] },
 			routes: [{ from: { member: 'a', signal: 'stay' }, to: [{ member: 'b', event: 'off', optional: true }] }],
 		} as const
-		const definition = valid(define(model))
+		const definition = valid(defineLifecycle(model))
 		expect(definition.diagnostics.some(d => d.code === 'OPTIONAL_ROUTE_NEVER_DELIVERED' || d.code === 'UNTRIGGERED_ROUTE'))
 			.toBe(false)
 		const first = transition(definition, getInitialState(definition), 'pulse')!
@@ -418,7 +418,7 @@ describe('behavioral validation and counterexamples', () => {
 			members: { x: 'noFinish' },
 			finalMembers: ['x'],
 		} as const
-		const definition = valid(define(config))
+		const definition = valid(defineLifecycle(config))
 		expect(warningCodes(definition))
 			.toEqual(expect.arrayContaining([
 				['DEAD_END_STATE', 'warning', []],
@@ -437,7 +437,7 @@ describe('behavioral validation and counterexamples', () => {
 			.toEqual([])
 		expect(definition.statistics)
 			.toMatchObject({ verifiedModels: 3, materializedSnapshots: 3, exploredTransitions: 0 })
-		const final = valid(define({ ...noFinish, initial: 'done' }))
+		const final = valid(defineLifecycle({ ...noFinish, initial: 'done' }))
 		expect([...getFinalStates(final)])
 			.toEqual([{ noFinish: 'done' }])
 		expect([...getDeadEndStates(final)])
@@ -450,7 +450,7 @@ describe('behavioral validation and counterexamples', () => {
 describe('shared validation budget and statistics', () => {
 	it('records actual partial compilation statistics for invalid input without a reachable index', () => {
 		const input = { ...leaf, id: '' }
-		const result = define(input)
+		const result = defineLifecycle(input)
 		expect(result.valid)
 			.toBe(false)
 		expect(result.data)
@@ -482,7 +482,7 @@ describe('shared validation budget and statistics', () => {
 				.toEqual([expect.objectContaining({ code: 'VALIDATION_BUDGET_EXCEEDED', severity: 'incomplete', path: [], message: expect.stringContaining('work') })])
 			expect(budget.used)
 				.toBe(maxWork)
-			const definition = define(synchronized, { validation: { maxWork } })
+			const definition = defineLifecycle(synchronized, { validation: { maxWork } })
 			expect(definition.valid)
 				.toBe(false)
 			expect(definition.statistics)
@@ -491,13 +491,13 @@ describe('shared validation budget and statistics', () => {
 	})
 
 	it('succeeds at exact measured limits and cannot reset counters for each model or transition', () => {
-		const baseline = valid(define(synchronized))
+		const baseline = valid(defineLifecycle(synchronized))
 		const { work, dataNodes, materializedSnapshots, exploredTransitions, maxMacrostepWork } = baseline.statistics
 		const exact = { maxWork: work, maxDataNodes: dataNodes, maxSnapshots: materializedSnapshots, maxTransitions: exploredTransitions, maxMacrostepWork }
-		expect(valid(define(synchronized, { validation: exact })).statistics)
+		expect(valid(defineLifecycle(synchronized, { validation: exact })).statistics)
 			.toEqual(baseline.statistics)
 		for (const [key, value] of Object.entries(exact) as [keyof typeof exact, number][]) {
-			const result = define(synchronized, { validation: { ...exact, [key]: value - 1 } })
+			const result = defineLifecycle(synchronized, { validation: { ...exact, [key]: value - 1 } })
 			expect(result.valid)
 				.toBe(false)
 			expect(result.statistics.status)
@@ -508,9 +508,9 @@ describe('shared validation budget and statistics', () => {
 				.toThrow()
 		}
 		// 每個模型單獨都放得下，合起來就放不下。
-		expect(valid(define(switcher, { validation: { maxSnapshots: 2 } })).statistics.materializedSnapshots)
+		expect(valid(defineLifecycle(switcher, { validation: { maxSnapshots: 2 } })).statistics.materializedSnapshots)
 			.toBe(2)
-		const partial = define(synchronized, { validation: { maxSnapshots: 2 } })
+		const partial = defineLifecycle(synchronized, { validation: { maxSnapshots: 2 } })
 		expect(partial.statistics)
 			.toMatchObject({ verifiedModels: 1, materializedSnapshots: 2, exploredTransitions: 6 })
 		expect(partial.diagnostics.at(-1))
@@ -528,7 +528,7 @@ describe('shared validation budget and statistics', () => {
 		[{ maxTransitions: 0 }, 'transitions'],
 		[{ maxMacrostepWork: 0 }, 'macrostep'],
 	] as const)('reports incomplete, never valid, for limit %#', (validation, message) => {
-		const result = define(synchronized, { validation })
+		const result = defineLifecycle(synchronized, { validation })
 		expect(result.valid)
 			.toBe(false)
 		expect(result.statistics.status)
@@ -538,11 +538,11 @@ describe('shared validation budget and statistics', () => {
 	})
 
 	it('limits expanded recursive member depth even when the raw config tree is shallow', () => {
-		const defs: Record<string, Config> = { leaf: switcher }
+		const defs: Record<string, LifecycleConfig> = { leaf: switcher }
 		for (let i = 0; i < 12; i++)
 			defs[String(i)] = { kind: 'composition', id: String(i), members: { next: i === 0 ? 'leaf' : String(i - 1) } }
 		const config = { kind: 'composition', id: 'root', defs, members: { next: '11' } } as const
-		const result = define(config, { validation: { maxDepth: 7 } })
+		const result = defineLifecycle(config, { validation: { maxDepth: 7 } })
 		expect(result.valid)
 			.toBe(false)
 		expect(result.diagnostics.at(-1))
@@ -551,13 +551,13 @@ describe('shared validation budget and statistics', () => {
 			.toBe(14)
 		expect(result.statistics.verifiedModels)
 			.toBeLessThan(14)
-		expect(valid(define(config)).statistics.verifiedModels)
+		expect(valid(defineLifecycle(config)).statistics.verifiedModels)
 			.toBe(14)
 	})
 
 	it('rejects invalid option values without treating a programming error as model invalidity', () => {
-		for (const validation of [{ maxWork: -1 }, { maxSnapshots: 1.2 }, { maxTransitions: Infinity }, { maxDepth: 129 }, { maxDataNodes: NaN }, { maxMacrostepWork: -1 }] satisfies Partial<ValidationLimits>[]) {
-			expect(() => define(leaf, { validation }))
+		for (const validation of [{ maxWork: -1 }, { maxSnapshots: 1.2 }, { maxTransitions: Infinity }, { maxDepth: 129 }, { maxDataNodes: NaN }, { maxMacrostepWork: -1 }] satisfies Partial<LifecycleValidationLimits>[]) {
+			expect(() => defineLifecycle(leaf, { validation }))
 				.toThrow(RangeError)
 		}
 	})
@@ -594,7 +594,7 @@ describe('independent graph reachability properties', () => {
 		const target = fc.option(fc.constantFrom(...stateKeys), { nil: null })
 		fc.assert(fc.property(fc.array(fc.tuple(target, target), { minLength: 4, maxLength: 4 }), fc.constantFrom(...stateKeys), (table, initial) => {
 			const states = Object.fromEntries(stateKeys.map((key, i) => [key, { on: Object.fromEntries(eventKeys.flatMap((event, j) => table[i]![j] === null ? [] : [[event, table[i]![j]!]])) }]))
-			const definition = valid(define({ kind: 'fsm', id: 'f', initial, states }))
+			const definition = valid(defineLifecycle({ kind: 'fsm', id: 'f', initial, states }))
 			const reachable = new Set([initial])
 			const edges: { source: string, event: string, target: string }[] = []
 			for (const source of reachable) {
@@ -625,13 +625,13 @@ describe('independent graph reachability properties', () => {
 			const members = { a: 'switcher', b: 'switcher', c: 'switcher' } as const
 			const events = Object.fromEntries(masks.map((mask, i) => [String(i), Object.keys(members)
 				.flatMap((member, bit) => mask[bit] ? [{ member, event: 'flip' }] : [])]))
-			const definition = valid(define({ kind: 'composition', id: 'root', defs: { switcher }, members, events }))
+			const definition = valid(defineLifecycle({ kind: 'composition', id: 'root', defs: { switcher }, members, events }))
 			const reachable = new Set([0])
 			for (const value of reachable) {
 				for (const mask of masks)
 					reachable.add(value ^ mask.reduce((bits, set, bit) => bits | (set ? 1 << bit : 0), 0))
 			}
-			const toBits = (snapshot: Snapshot) => Object.keys(members)
+			const toBits = (snapshot: LifecycleSnapshot) => Object.keys(members)
 				.reduce((bits, key, bit) => bits | (snapshot[key] === 'on' ? 1 << bit : 0), 0)
 			expect([...getReachableStates(definition)].map(toBits))
 				.toEqual([...reachable])
@@ -672,7 +672,7 @@ describe('integration audit regressions', () => {
 			routes: [{ from: { member: 'chain', signal: 'pulse' }, to: [{ member: 'sink', event: 'next', optional: true }] }],
 			emits: { pulse: { member: 'chain', signal: 'pulse' } },
 		} as const satisfies CompositionConfig
-		const definition = valid(define(config))
+		const definition = valid(defineLifecycle(config))
 		const result = transition(definition, getInitialState(definition), 'run')!
 		expect(result.signals)
 			.toEqual(['pulse', 'pulse'])
@@ -704,7 +704,7 @@ describe('integration audit regressions', () => {
 	})
 
 	it('accounts for a nested declaration exhausting the shared snapshot budget at its own path', () => {
-		const result = define(synchronized, { validation: { maxSnapshots: 1 } })
+		const result = defineLifecycle(synchronized, { validation: { maxSnapshots: 1 } })
 		expect(result.valid)
 			.toBe(false)
 		expect(result.diagnostics)
@@ -719,19 +719,19 @@ describe('integration audit regressions', () => {
 	})
 
 	it('reports nonempty messages for exact contract violations and invalid limits', () => {
-		const invalid = define({ ...synchronized, events: { conflict: [{ member: 'a', event: 'flip' }, { member: 'a', event: 'flip' }] } })
+		const invalid = defineLifecycle({ ...synchronized, events: { conflict: [{ member: 'a', event: 'flip' }, { member: 'a', event: 'flip' }] } })
 		expect(invalid.diagnostics.at(-1))
 			.toMatchObject({ code: 'INPUT_CONFLICT', message: 'Multiple enabled events target the same member in one batch.' })
-		const cycle = define({
+		const cycle = defineLifecycle({
 			...synchronized,
 			events: { run: [{ member: 'a', event: 'stay' }] },
 			routes: [{ from: { member: 'a', signal: 'stay' }, to: [{ member: 'a', event: 'stay' }] }],
 		})
 		expect(cycle.diagnostics.at(-1))
 			.toMatchObject({ code: 'NONTERMINATING_MACROSTEP', message: 'A complete semantic configuration recurs before the macrostep terminates.' })
-		expect(() => define(leaf, { validation: { maxWork: -1 } }))
+		expect(() => defineLifecycle(leaf, { validation: { maxWork: -1 } }))
 			.toThrow('Invalid validation limit: maxWork.')
-		expect(() => define(leaf, { validation: { maxDepth: 129 } }))
+		expect(() => defineLifecycle(leaf, { validation: { maxDepth: 129 } }))
 			.toThrow('Validation depth must not exceed 128.')
 	})
 
@@ -743,12 +743,12 @@ describe('integration audit regressions', () => {
 		// 求值 2 + 既有目標的 key 2；warning 掃描 3；
 		// 走訪用到的宣告 1 + 宣告掃描 1 = 45。
 		const model = { kind: 'fsm', id: 'x', initial: 's', states: { s: { on: { go: 's' } } } } as const
-		const result = valid(define(model))
+		const result = valid(defineLifecycle(model))
 		expect(result.statistics)
 			.toMatchObject({ dataNodes: 8, compiledModels: 1, verifiedModels: 1, materializedSnapshots: 1, exploredTransitions: 1, maxMacrostepWork: 2, work: 45 })
-		expect(define(model, { validation: { maxWork: 45 } }).valid)
+		expect(defineLifecycle(model, { validation: { maxWork: 45 } }).valid)
 			.toBe(true)
-		const incomplete = define(model, { validation: { maxWork: 44 } })
+		const incomplete = defineLifecycle(model, { validation: { maxWork: 44 } })
 		expect(incomplete.valid)
 			.toBe(false)
 		expect(incomplete.diagnostics.at(-1)?.severity)
@@ -773,7 +773,7 @@ it('matches an independent nested DAG oracle over every reachable snapshot and p
 	fc.assert(fc.property(fc.array(layerArbitrary, { minLength: 1, maxLength: 3 }), (layers) => {
 		// 宣告共用一個 bit 模型。每個巢狀 composition 轉發
 		// 內層的 pulse，把它路由到自己的同層成員，並轉發內層所有的 flip。
-		const defs: Record<string, Config> = { bit: bitLeaf }
+		const defs: Record<string, LifecycleConfig> = { bit: bitLeaf }
 		for (const [i, layer] of layers.entries()) {
 			const events: Record<string, readonly { member: string, event: string }[]> = {
 				step: [{ member: 'inner', event: i === 0 ? 'flip' : 'step' }],
@@ -795,18 +795,18 @@ it('matches an independent nested DAG oracle over every reachable snapshot and p
 		const rootDefs = Object.fromEntries(Object.entries(defs)
 			.filter(([key]) => key !== `layer${layers.length - 1}`))
 		const config = { ...outer, defs: rootDefs }
-		const definition = define(config)
+		const definition = defineLifecycle(config)
 
 		// Independent bit-vector oracle: recursively routed "step" toggles the
 		// innermost bit and visits peers from inside out. Explicit flipN changes
 		// exactly one peer. No engine, compiler or graph helper builds expectations.
 		const initial = Array.from<Bit>({ length: layers.length + 1 })
 			.fill(0)
-		function snapshot(bits: readonly Bit[]): Snapshot {
-			let node: string | Snapshot = String(bits[0])
+		function snapshot(bits: readonly Bit[]): LifecycleSnapshot {
+			let node: string | LifecycleSnapshot = String(bits[0])
 			for (let i = 0; i < layers.length; i++)
 				node = { inner: node, peer: String(bits[i + 1]) }
-			return node as Snapshot
+			return node as LifecycleSnapshot
 		}
 		const events = [...layers.map((_, i) => `flip${i}`), 'step']
 		function next(bits: readonly Bit[], event: string): Bit[] | undefined {
@@ -857,7 +857,7 @@ it('matches an independent nested DAG oracle over every reachable snapshot and p
 				.toBe(true)
 			return
 		}
-		assertValidDefinition(definition)
+		assertValidLifecycle(definition)
 		expect(new Set([...getReachableStates(definition)].map(s => JSON.stringify(s))))
 			.toEqual(new Set(queue.map(bits => JSON.stringify(snapshot(bits)))))
 		for (const bits of queue) {

@@ -1,7 +1,7 @@
 import type { FiniteEdge, FiniteValue } from './finite-theory'
 import type { NumericNode, OrderEdge } from './numeric-theory'
 import type { Atom, Formula, SignedAtom, SolverQuery, SolverResult, Term } from './solver-types'
-import type { Literal } from './types'
+import type { DecisionLiteral } from './types'
 import { solveFinite } from './finite-theory'
 import { solveNumeric } from './numeric-theory'
 import { Budget, SolverLimit } from './solver-types'
@@ -22,7 +22,7 @@ function addGoal(state: State, formula: Formula, positive: boolean): State {
 function addConstraint(state: State, atom: Atom, positive: boolean): State {
 	return { ...state, constraints: { value: { atom, positive }, ...(state.constraints ? { next: state.constraints } : {}) } }
 }
-function theory(query: SolverQuery, list: Constraint | undefined, budget: Budget): readonly Literal[] | undefined {
+function theory(query: SolverQuery, list: Constraint | undefined, budget: Budget): readonly DecisionLiteral[] | undefined {
 	const numeric: NumericNode[] = []
 	const finite: FiniteValue[][] = []
 	const orders: OrderEdge[] = []

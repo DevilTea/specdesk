@@ -1,28 +1,28 @@
-import type { AnalysisTarget } from './evaluation-types'
+import type { DecisionAnalysisTarget } from './evaluation-types'
 import type { LoweredDefinition } from './lowering'
 import type { Formula } from './solver-types'
-import type { Definition, Expression, Literal, Predicate } from './types'
+import type { DecisionDefinition, DecisionExpression, DecisionLiteral, DecisionPredicate } from './types'
 import { describe, expect, it } from 'vitest'
 import { evaluateInternal, replayAssertion, traceInternal } from './evaluation'
 import { and, lowerDefinition, not, or, targetKey } from './lowering'
 import { solve } from './solver'
 import { resolveStructure } from './structure'
 
-const b = (value: boolean): Literal => ({ type: 'boolean', value })
-const e = (value: string): Literal => ({ type: 'enum', value })
-const n = (value: string): Literal => ({ type: 'number', value })
-const eq = (left: Expression, right: Expression): Predicate => ({ op: 'eq', args: [left, right] })
-const input = (name: string): Expression => ({ input: name })
-function resolved(definition: Definition) {
+const b = (value: boolean): DecisionLiteral => ({ type: 'boolean', value })
+const e = (value: string): DecisionLiteral => ({ type: 'enum', value })
+const n = (value: string): DecisionLiteral => ({ type: 'number', value })
+const eq = (left: DecisionExpression, right: DecisionExpression): DecisionPredicate => ({ op: 'eq', args: [left, right] })
+const input = (name: string): DecisionExpression => ({ input: name })
+function resolved(definition: DecisionDefinition) {
 	const result = resolveStructure(definition)
 	if ('diagnostic' in result || result.structure.diagnostics.length)
 		throw new Error('Invalid fixture')
 	return result.structure
 }
-function decision(value: Expression, extras: Partial<Definition> = {}): Definition {
+function decision(value: DecisionExpression, extras: Partial<DecisionDefinition> = {}): DecisionDefinition {
 	return { inputs: {}, output: { type: 'boolean' }, entry: 'end', nodes: { end: { kind: 'result', value } }, ...extras }
 }
-function satisfiable(lowered: LoweredDefinition, inputs: Record<string, Literal>, formula: Formula, output = false): boolean {
+function satisfiable(lowered: LoweredDefinition, inputs: Record<string, DecisionLiteral>, formula: Formula, output = false): boolean {
 	const fix = lowered.inputNames.map((name, variable): Formula => ({ op: 'eq', left: { variable }, right: inputs[name]! }))
 	const result = solve({ variables: lowered.variables, formula: and(lowered.auxiliary, ...fix, formula, output ? lowered.outputRelation : true) })
 	expect(result.status).not.toBe('unknown')
@@ -57,7 +57,7 @@ describe('symbolic lowering contracts', () => {
 		const fail = decision(b(true), { constraints: [{ op: 'any', args: [] }] })
 		const bad = eq({ op: 'call', decision: 'fail', args: {} }, b(true))
 		const x = eq(input('x'), b(true))
-		const contracts: [Predicate, [string, string]][] = [
+		const contracts: [DecisionPredicate, [string, string]][] = [
 			[{ op: 'all', args: [x, bad] }, ['false', 'undefined']],
 			[{ op: 'any', args: [x, bad] }, ['undefined', 'true']],
 			[{ op: 'in', args: [input('x'), [b(true), { op: 'call', decision: 'fail', args: {} }]] }, ['undefined', 'true']],
@@ -127,7 +127,7 @@ describe('symbolic lowering contracts', () => {
 							.toBe(false)
 					}
 				}
-				const targets: AnalysisTarget[] = [
+				const targets: DecisionAnalysisTarget[] = [
 					{ path: ['nodes', 'start', 'cases', 0, 'condition'], invocationPath: [] },
 					{ path: ['nodes', 'start', 'cases', 0, 'then'], invocationPath: [] },
 					{ path: ['nodes', 'start', 'fallback'], invocationPath: [] },
@@ -178,7 +178,7 @@ describe('symbolic lowering contracts', () => {
 describe('symbolic fault and demand propagation', () => {
 	it('does not mistake a faulting selected branch predicate for its false fallback', () => {
 		const fail = decision(b(true), { constraints: [{ op: 'any', args: [] }] })
-		const condition: Predicate = { op: 'any', args: [eq(input('x'), b(true)), eq({ op: 'call', decision: 'fail', args: {} }, b(true))] }
+		const condition: DecisionPredicate = { op: 'any', args: [eq(input('x'), b(true)), eq({ op: 'call', decision: 'fail', args: {} }, b(true))] }
 		const structure = resolved(decision(b(true), {
 			inputs: { x: { type: 'boolean' } },
 			defs: { fail },
@@ -204,7 +204,7 @@ describe('symbolic fault and demand propagation', () => {
 	})
 	it('preserves nested call demand identity inside constraints, arguments, predicates and field projection', () => {
 		const identity = decision(input('x'), { inputs: { x: { type: 'boolean' } } })
-		const asCall = (x: Expression): Expression => ({ op: 'call', decision: 'identity', args: { x } })
+		const asCall = (x: DecisionExpression): DecisionExpression => ({ op: 'call', decision: 'identity', args: { x } })
 		const makeRecord = decision({ record: { x: input('x') } }, {
 			inputs: { x: { type: 'boolean' } },
 			output: { type: 'record', fields: { x: { type: 'boolean' } } },
@@ -316,9 +316,9 @@ describe('ordered symbolic demand boundaries', () => {
 		})
 		const pass = decision(b(true))
 		const combine = decision(input('second'), { inputs: { first: { type: 'boolean' }, second: { type: 'boolean' } } })
-		const first: Expression = { op: 'call', decision: 'fail', args: { x: input('x') } }
-		const second: Expression = { op: 'call', decision: 'pass', args: {} }
-		const values: { expression: Expression, output: Definition['output'], secondPath: (string | number)[] }[] = [
+		const first: DecisionExpression = { op: 'call', decision: 'fail', args: { x: input('x') } }
+		const second: DecisionExpression = { op: 'call', decision: 'pass', args: {} }
+		const values: { expression: DecisionExpression, output: DecisionDefinition['output'], secondPath: (string | number)[] }[] = [
 			{
 				expression: { record: { first, second } },
 				output: { type: 'record', fields: { first: { type: 'boolean' }, second: { type: 'boolean' } } },
@@ -353,7 +353,7 @@ describe('ordered symbolic demand boundaries', () => {
 			inputs: { x: { type: 'boolean' } },
 			assertions: { must: { kind: 'forall', assert: eq({ result: true }, b(true)) } },
 		})
-		const asCall = (x: Expression): Expression => ({ op: 'call', decision: 'leaf', args: { x } })
+		const asCall = (x: DecisionExpression): DecisionExpression => ({ op: 'call', decision: 'leaf', args: { x } })
 		const structure = resolved(decision(b(true), {
 			inputs: { select: { type: 'boolean' }, x: { type: 'boolean' } },
 			defs: { leaf },

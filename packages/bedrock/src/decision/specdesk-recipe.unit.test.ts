@@ -1,9 +1,9 @@
-import type { Definition, Predicate } from './index'
+import type { DecisionDefinition, DecisionPredicate } from './index'
 import { describe, expect, it } from 'vitest'
-import { analyze, createDefinition, evaluate } from './index'
+import { analyzeDecision, defineDecision, evaluateDecision } from './index'
 
 const inputs = { eligible: { type: 'boolean' } } as const
-function match(condition: Predicate): Definition {
+function match(condition: DecisionPredicate): DecisionDefinition {
 	return {
 		inputs,
 		output: { type: 'boolean' },
@@ -20,7 +20,7 @@ function match(condition: Predicate): Definition {
 	}
 }
 
-const definition: Definition = {
+const definition: DecisionDefinition = {
 	inputs,
 	output: {
 		type: 'record',
@@ -64,14 +64,14 @@ const definition: Definition = {
 
 describe('documented SpecDesk recipe', () => {
 	it('reports overlap', () => {
-		const checked = createDefinition(definition)
+		const checked = defineDecision(definition)
 		expect(checked.valid)
 			.toBe(true)
 		if (checked.valid) {
-			const execution = evaluate(checked.data, {
+			const execution = evaluateDecision(checked.data, {
 				eligible: { type: 'boolean', value: true },
 			})
-			const overlap = analyze(checked.data, {
+			const overlap = analyzeDecision(checked.data, {
 				kind: 'assertion',
 				targets: [{ path: ['assertions', 'overlap'], invocationPath: [] }],
 			})

@@ -5,16 +5,17 @@ SpecDesk 共用的語意規格基礎套件。依 D310，原本兩個獨立的套
 | subpath | 內容 | 原本的套件 | 文件 |
 | --- | --- | --- | --- |
 | `bedrock/lifecycle` | 有限行為規格：狀態機、composition、驗證、assertion、測試計畫、行為比較、改名 | `@deviltea/merifold`（根進入點） | [docs/lifecycle/README.md](docs/lifecycle/README.md) |
-| `bedrock/lifecycle/vue` | lifecycle 加上 Vue adapter（`useRuntime`）；`vue` 是選用的 peer | `@deviltea/merifold/vue` | 同上 |
+| `bedrock/lifecycle/vue` | lifecycle 加上 Vue adapter（`useLifecycleRuntime`）；`vue` 是選用的 peer | `@deviltea/merifold/vue` | 同上 |
 | `bedrock/lifecycle/schema.json` | lifecycle Config 的 draft-07 JSON Schema | `@deviltea/merifold/schema.json` | 同上 |
 | `bedrock/decision` | 可以驗證的決策圖 | `@deviltea/verdifold` | [docs/decision/README.md](docs/decision/README.md) |
 
 之後的 Expression（D307）會加在 `bedrock/expression`。
 
-這一版只搬移：API、行為和 Verdifold 的精確數值語意都和搬移前相同，`dist` 的程式碼除了來源路徑的註解和 `lifecycle/vue.mjs` 兩行 import 的順序以外逐字相同。兩邊同名或可以共用的東西怎麼整合，見 [docs/packages/bedrock-inventory.md](../../docs/packages/bedrock-inventory.md)（owner 已確認，D311）。
+API 和行為：D310 的搬移只改位置；D311 把同名或泛用的公開名稱加上模組前綴（例如 `defineLifecycle`、`DecisionDefinition`，完整對照表見 [docs/packages/bedrock-inventory.md](../../docs/packages/bedrock-inventory.md) 第 6 節），diagnostic code 和所有字串值不變。兩次修改之後，`dist` 的程式碼把新名稱換回舊名稱、export 清單排序之後，和搬移前逐字相同（比對方法見 [docs/packages/README.md](../../docs/packages/README.md)）。共用的型別（`DeepReadonly`、`SourcePath`、`DiagnosticBase`）在內部的 `src/core/`，由各 subpath re-export。
 
 ## 目錄
 
+- `src/core/`：模組共用的型別（不是公開的 subpath）。
 - `src/lifecycle/`、`src/lifecycle/vue/`、`src/decision/`：原始碼和放在旁邊的 `*.unit.test.ts`。lifecycle 的貢獻指南在 [src/lifecycle/AGENTS.md](src/lifecycle/AGENTS.md)。
 - `schemas/lifecycle.json`：`bedrock/lifecycle/schema.json` 的內容。
 - `tests/decision/`：decision 的打包使用端檢查、benchmark 和 solver oracle。lifecycle 的打包使用端檢查在 `packages/scripts/test-fsm-package.mjs`。

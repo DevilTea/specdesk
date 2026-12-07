@@ -51,7 +51,7 @@ function freeze<T extends object>(value: T): T {
 	return Object.freeze(value)
 }
 
-export const definitionSchema = freeze({
+export const decisionSchema = freeze({
 	$schema: 'https://json-schema.org/draft/2020-12/schema',
 	...ref('definition'),
 	$defs: {

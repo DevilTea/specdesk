@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { analyzeTestPlanImpact, assertValidDefinition, compareBehavior, define, generateTestPlan, renameConfig, type Config } from 'bedrock/lifecycle'
+import { analyzeTestPlanImpact, assertValidLifecycle, compareLifecycleBehavior, defineLifecycle, generateTestPlan, renameLifecycleConfig, type LifecycleConfig } from 'bedrock/lifecycle'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { JsonObject } from '../src/domain/validation'
@@ -24,8 +24,8 @@ import { commitAll, git } from './support/git'
 import { crashImage, listFiles, makeStorageProject } from './support/storage-project'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 
-// 驗收依據（P1-23，docs/plan/phase-1.md）：「Lifecycle 的原子改名：member、狀態、事件名稱；`renameConfig` 改模型，依它回傳的 `changes`
-// 在同一個交易更新外殼、錨點、決策表條件、`eventPath`；`renameConfig` 失敗時整批拒絕」，驗收是結束條件 3 的改名（試作的 C2：改一個
+// 驗收依據（P1-23，docs/plan/phase-1.md）：「Lifecycle 的原子改名：member、狀態、事件名稱；`renameLifecycleConfig` 改模型，依它回傳的 `changes`
+// 在同一個交易更新外殼、錨點、決策表條件、`eventPath`；`renameLifecycleConfig` 失敗時整批拒絕」，驗收是結束條件 3 的改名（試作的 C2：改一個
 // 狀態名稱，模型、錨點、決策表條件、`eventPath` 在同一個交易裡一起更新；改名後的舊模型和新模型比較是「相同」，160 個案例都沒變），
 // 以及「改名中途崩潰時依交易日誌復原，不留下一半的引用」。其他行為照 RFC：
 // - 11 §7.6（D234）：`renames` 是 `{ kind, path?, from, to }`，`path` 是宣告的位置；三個命名空間分開，可以互換；失敗時沒有任何部分
@@ -37,14 +37,14 @@ import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 //   Lifecycle、讀不出來，或 Lifecycle 本身衝突中）整批拒絕，不照 D230 以目標版本改寫。D287：改名紀錄（服務層）。
 // 變更集、兩種資料庫和 MCP 的部分在 platform-projects-semantic.test.ts、platform-projects-mcp.test.ts。
 
-// 「merifold 回報的 changes 一定包含宣告那一層的 key」的防護要能被測到：用旗標讓 renameConfig 回傳拿掉 changes 的結果。
+// 「merifold 回報的 changes 一定包含宣告那一層的 key」的防護要能被測到：用旗標讓 renameLifecycleConfig 回傳拿掉 changes 的結果。
 const merifold = vi.hoisted(() => ({ dropChanges: false }))
 vi.mock('bedrock/lifecycle', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('bedrock/lifecycle')>()
 	return {
 		...actual,
-		renameConfig: (...args: Parameters<typeof actual.renameConfig>) => {
-			const result = actual.renameConfig(...args)
+		renameLifecycleConfig: (...args: Parameters<typeof actual.renameLifecycleConfig>) => {
+			const result = actual.renameLifecycleConfig(...args)
 			return merifold.dropChanges && result.ok ? { ...result, changes: [] } : result
 		},
 	}
@@ -189,16 +189,16 @@ describe('renaming a state of slice A (結束條件 3, the spike\'s C2)', () => 
 		expect(codes(await validate(engine))).toEqual(codes(diagnosticsBefore))
 
 		// 11 §7.6：先對舊的 Config 套用同樣的改名，再和新的比較，結果是「相同」，160 個案例都沒變。
-		const renamedOld = renameConfig(before.model, [{ kind: 'state', path: ['defs', 'mergeAttempt'], from: 'unknown', to: 'outcomePending' }])
+		const renamedOld = renameLifecycleConfig(before.model, [{ kind: 'state', path: ['defs', 'mergeAttempt'], from: 'unknown', to: 'outcomePending' }])
 		if (!renamedOld.ok) throw new Error('rename failed')
-		const aligned = define(renamedOld.config as Config)
-		const current = define(after.model as Config)
-		assertValidDefinition(aligned)
-		assertValidDefinition(current)
-		expect(compareBehavior(aligned, current).status).toBe('same')
-		const original = define(before.model as Config)
-		assertValidDefinition(original)
-		expect(compareBehavior(original, current).status).toBe('different')
+		const aligned = defineLifecycle(renamedOld.config as LifecycleConfig)
+		const current = defineLifecycle(after.model as LifecycleConfig)
+		assertValidLifecycle(aligned)
+		assertValidLifecycle(current)
+		expect(compareLifecycleBehavior(aligned, current).status).toBe('same')
+		const original = defineLifecycle(before.model as LifecycleConfig)
+		assertValidLifecycle(original)
+		expect(compareLifecycleBehavior(original, current).status).toBe('different')
 		// 試作的 160 個案例在 merifold 0.2.0 對應 `compact: true` 的全部可達邊（merifold 自己的 C2 fixture 測試也這樣量；不加 compact 是 188 個，
 		// 一樣全部沒變）。
 		const plan = generateTestPlan(aligned, { compact: true })
@@ -854,7 +854,7 @@ describe('the rename map (pure)', () => {
 		expect(outcome.map.event('flip')).toBe('flip')
 		expect(outcome.map.memberPath('a')).toBe('left')
 		expect(outcome.map.memberState('b', 'on')).toBe('lit')
-		// 輸入不被修改（`lifecycle-check.ts` 依物件快取 define() 的結果）。
+		// 輸入不被修改（`lifecycle-check.ts` 依物件快取 defineLifecycle() 的結果）。
 		expect((data.model as Model).members).toEqual({ a: 'bit', b: 'bit' })
 	})
 })

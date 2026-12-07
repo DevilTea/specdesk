@@ -1,4 +1,4 @@
-import type { Literal, NumericLiteral } from './types'
+import type { DecisionLiteral, DecisionNumericLiteral } from './types'
 
 // 解析和 JSON schema 共用同一份文法。這是 R0 接受的 wire 文法。
 // pattern 使用 ECMAScript 語法，不用 multiline 旗標。
@@ -13,7 +13,7 @@ interface Decimal {
 	readonly scale: number
 }
 
-export function parseNumeric(literal: NumericLiteral): Decimal {
+export function parseNumeric(literal: DecisionNumericLiteral): Decimal {
 	const pattern = literal.type === 'integer' ? integerRegex : numberRegex
 	if (!pattern.test(literal.value))
 		throw new TypeError('Invalid numeric literal')
@@ -48,7 +48,7 @@ function compareMagnitude(a: Decimal, b: Decimal): -1 | 0 | 1 {
 	return 0
 }
 
-export function compareNumeric(a: NumericLiteral, b: NumericLiteral): -1 | 0 | 1 {
+export function compareNumeric(a: DecisionNumericLiteral, b: DecisionNumericLiteral): -1 | 0 | 1 {
 	const left = parseNumeric(a)
 	const right = parseNumeric(b)
 	if (left.sign !== right.sign)
@@ -59,15 +59,15 @@ export function compareNumeric(a: NumericLiteral, b: NumericLiteral): -1 | 0 | 1
 	return left.sign === 1 || magnitude === 0 ? magnitude : magnitude === 1 ? -1 : 1
 }
 
-export function isNumeric(value: Literal): value is NumericLiteral {
+export function isNumeric(value: DecisionLiteral): value is DecisionNumericLiteral {
 	return value.type === 'integer' || value.type === 'number'
 }
 
-export function isIntegral(value: NumericLiteral): boolean {
+export function isIntegral(value: DecisionNumericLiteral): boolean {
 	return parseNumeric(value).scale === 0
 }
 
-export function equalValues(a: Literal, b: Literal): boolean {
+export function equalValues(a: DecisionLiteral, b: DecisionLiteral): boolean {
 	if (isNumeric(a) && isNumeric(b))
 		return compareNumeric(a, b) === 0
 	if (a.type !== b.type)

@@ -1,14 +1,14 @@
-import type { GraphEdge, GraphVertex, InspectionGraphs, InspectionResult, NarrowingObligation } from './inspection-types'
-import type { Definition, Diagnostic, Expression, OutputDomain, Predicate, ScalarDomain, SourcePath } from './types'
+import type { DecisionGraphEdge, DecisionGraphVertex, DecisionInspectionGraphs, DecisionInspectionResult, NarrowingObligation } from './inspection-types'
+import type { DecisionDefinition, DecisionDiagnostic, DecisionDiagnosticCode, DecisionExpression, DecisionOutputDomain, DecisionPredicate, DecisionScalarDomain, SourcePath } from './types'
 import { InspectionLimit, readDefinition } from './shape'
 
-interface Graph { vertices: GraphVertex[], edges: GraphEdge[] }
+interface Graph { vertices: DecisionGraphVertex[], edges: DecisionGraphEdge[] }
 interface Scope {
 	path: SourcePath
-	definition: Definition
+	definition: DecisionDefinition
 	parent?: Scope
 	children: Map<string, Scope>
-	bindingTypes: Map<string, OutputDomain>
+	bindingTypes: Map<string, DecisionOutputDomain>
 }
 interface Context {
 	scope: Scope
@@ -16,26 +16,26 @@ interface Context {
 	assertion: boolean
 }
 export interface ResolvedStructure {
-	definition: Definition
+	definition: DecisionDefinition
 	root: Scope
 	scopes: readonly Scope[]
-	callTargets: ReadonlyMap<Expression, Scope>
-	expressionTypes: ReadonlyMap<Expression, OutputDomain>
-	graphs: InspectionGraphs
+	callTargets: ReadonlyMap<DecisionExpression, Scope>
+	expressionTypes: ReadonlyMap<DecisionExpression, DecisionOutputDomain>
+	graphs: DecisionInspectionGraphs
 	obligations: readonly NarrowingObligation[]
-	diagnostics: readonly Diagnostic[]
+	diagnostics: readonly DecisionDiagnostic[]
 }
-type StructureResult = { structure: ResolvedStructure } | { diagnostic: Diagnostic }
+type StructureResult = { structure: ResolvedStructure } | { diagnostic: DecisionDiagnostic }
 const keyOf = (path: SourcePath): string => JSON.stringify(path)
 const graph = (): Graph => ({ vertices: [], edges: [] })
 function own<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
 	return record && Object.hasOwn(record, key) ? record[key] : undefined
 }
-const numeric = (type: OutputDomain): boolean => type.type === 'integer' || type.type === 'number'
+const numeric = (type: DecisionOutputDomain): boolean => type.type === 'integer' || type.type === 'number'
 
 /** 迭代式的 DFS 回報 back edge，並算出相依優先的順序。 */
-function dependencyOrder(vertices: readonly GraphVertex[], edges: readonly GraphEdge[], onCycle: (edge: GraphEdge, cycle: SourcePath[]) => void): string[] {
-	const outgoing = new Map<string, GraphEdge[]>()
+function dependencyOrder(vertices: readonly DecisionGraphVertex[], edges: readonly DecisionGraphEdge[], onCycle: (edge: DecisionGraphEdge, cycle: SourcePath[]) => void): string[] {
+	const outgoing = new Map<string, DecisionGraphEdge[]>()
 	for (const edge of edges) {
 		const from = keyOf(edge.from)
 		const list = outgoing.get(from) ?? []
@@ -87,27 +87,27 @@ export function resolveStructure(input: unknown): StructureResult {
 	const parsed = readDefinition(input)
 	if ('diagnostic' in parsed)
 		return parsed
-	const diagnostics: Diagnostic[] = []
+	const diagnostics: DecisionDiagnostic[] = []
 	const obligations: NarrowingObligation[] = []
 	const scopes: Scope[] = []
-	const callTargets = new Map<Expression, Scope>()
-	const expressionTypes = new Map<Expression, OutputDomain>()
+	const callTargets = new Map<DecisionExpression, Scope>()
+	const expressionTypes = new Map<DecisionExpression, DecisionOutputDomain>()
 	const controlFlow = graph()
 	const decisionDependency = graph()
 	const dataDependency = graph()
-	const bindingEdges: GraphEdge[] = []
-	const bindingVertices: GraphVertex[] = []
-	const bindingDefinitions = new Map<string, { scope: Scope, name: string, expression: Expression }>()
-	const addDiagnostic = (code: string, path: SourcePath, message: string, related?: SourcePath[]): void => {
+	const bindingEdges: DecisionGraphEdge[] = []
+	const bindingVertices: DecisionGraphVertex[] = []
+	const bindingDefinitions = new Map<string, { scope: Scope, name: string, expression: DecisionExpression }>()
+	const addDiagnostic = (code: DecisionDiagnosticCode, path: SourcePath, message: string, related?: SourcePath[]): void => {
 		diagnostics.push({ code, path, message, severity: 'error', ...(related ? { related } : {}) })
 	}
-	const addVertex = (target: Graph, path: SourcePath, kind: GraphVertex['kind']): void => {
+	const addVertex = (target: Graph, path: SourcePath, kind: DecisionGraphVertex['kind']): void => {
 		target.vertices.push({ path, kind })
 	}
-	const addEdge = (target: Graph, from: SourcePath, to: SourcePath, path: SourcePath, kind: GraphEdge['kind']): void => {
+	const addEdge = (target: Graph, from: SourcePath, to: SourcePath, path: SourcePath, kind: DecisionGraphEdge['kind']): void => {
 		target.edges.push({ from, to, path, kind })
 	}
-	function collect(definition: Definition, path: SourcePath, parent?: Scope): Scope {
+	function collect(definition: DecisionDefinition, path: SourcePath, parent?: Scope): Scope {
 		const scope: Scope = { path, definition, ...(parent ? { parent } : {}), children: new Map(), bindingTypes: new Map() }
 		scopes.push(scope)
 		addVertex(controlFlow, path, 'definition')
@@ -134,7 +134,7 @@ export function resolveStructure(input: unknown): StructureResult {
 		return scope
 	}
 	const root = collect(parsed.definition, [])
-	function walkExpression(expression: Expression, path: SourcePath, ctx: Context): void {
+	function walkExpression(expression: DecisionExpression, path: SourcePath, ctx: Context): void {
 		const { scope, source } = ctx
 		if ('input' in expression) {
 			const target = [...scope.path, 'inputs', expression.input]
@@ -189,7 +189,7 @@ export function resolveStructure(input: unknown): StructureResult {
 				addEdge(dataDependency, source, [...scope.path, 'output'], path, 'result')
 		}
 	}
-	function walkPredicate(predicate: Predicate, path: SourcePath, ctx: Context): void {
+	function walkPredicate(predicate: DecisionPredicate, path: SourcePath, ctx: Context): void {
 		switch (predicate.op) {
 			case 'all':
 			case 'any':
@@ -248,7 +248,7 @@ export function resolveStructure(input: unknown): StructureResult {
 	dependencyOrder(decisionDependency.vertices, decisionDependency.edges, (edge, cycle) => addDiagnostic('DECISION_CYCLE', edge.path, 'Decision dependency contains a cycle', cycle))
 	const bindingOrder = dependencyOrder(bindingVertices, bindingEdges, (edge, cycle) => addDiagnostic('BINDING_CYCLE', edge.path, 'Binding dependency contains a cycle', cycle))
 
-	function compatibleScalar(actual: ScalarDomain, expected: ScalarDomain, path: SourcePath, field?: string): void {
+	function compatibleScalar(actual: DecisionScalarDomain, expected: DecisionScalarDomain, path: SourcePath, field?: string): void {
 		const context = { path, ...(field === undefined ? {} : { field }), actual, expected }
 		if (actual.type === 'number' && expected.type === 'integer') {
 			obligations.push({ ...context, kind: 'integrality' })
@@ -261,7 +261,7 @@ export function resolveStructure(input: unknown): StructureResult {
 			addDiagnostic('TYPE_INCOMPATIBLE', path, 'Value domain is incompatible with the required domain')
 		}
 	}
-	function compatible(actual: OutputDomain | undefined, expected: OutputDomain, path: SourcePath): void {
+	function compatible(actual: DecisionOutputDomain | undefined, expected: DecisionOutputDomain, path: SourcePath): void {
 		if (!actual)
 			return
 		if (actual.type === 'record' && expected.type === 'record') {
@@ -284,8 +284,8 @@ export function resolveStructure(input: unknown): StructureResult {
 			compatibleScalar(actual, expected, path)
 		}
 	}
-	function infer(expression: Expression, path: SourcePath, ctx: Context): OutputDomain | undefined {
-		let domain: OutputDomain | undefined
+	function infer(expression: DecisionExpression, path: SourcePath, ctx: Context): DecisionOutputDomain | undefined {
+		let domain: DecisionOutputDomain | undefined
 		if ('type' in expression) {
 			domain = expression.type === 'enum' ? { type: 'enum', values: [expression.value] } : { type: expression.type }
 		}
@@ -307,7 +307,7 @@ export function resolveStructure(input: unknown): StructureResult {
 			domain = target?.definition.output
 		}
 		else if ('record' in expression) {
-			const fields: Record<string, ScalarDomain> = Object.create(null)
+			const fields: Record<string, DecisionScalarDomain> = Object.create(null)
 			let complete = true
 			for (const [name, field] of Object.entries(expression.record)) {
 				const fieldPath = [...path, 'record', name]
@@ -340,13 +340,13 @@ export function resolveStructure(input: unknown): StructureResult {
 			expressionTypes.set(expression, domain)
 		return domain
 	}
-	function compare(left: OutputDomain | undefined, right: OutputDomain | undefined, ordered: boolean, path: SourcePath): void {
+	function compare(left: DecisionOutputDomain | undefined, right: DecisionOutputDomain | undefined, ordered: boolean, path: SourcePath): void {
 		if (!left || !right)
 			return
 		if (ordered ? !numeric(left) || !numeric(right) : left.type === 'record' || right.type === 'record' || (left.type !== right.type && !(numeric(left) && numeric(right))))
 			addDiagnostic('PREDICATE_TYPE_INCOMPATIBLE', path, 'Predicate operand domains are incompatible')
 	}
-	function typePredicate(predicate: Predicate, path: SourcePath, ctx: Context): void {
+	function typePredicate(predicate: DecisionPredicate, path: SourcePath, ctx: Context): void {
 		switch (predicate.op) {
 			case 'all':
 			case 'any':
@@ -399,7 +399,7 @@ export function resolveStructure(input: unknown): StructureResult {
 	return { structure: { definition: parsed.definition, root, scopes, callTargets, expressionTypes, graphs: { controlFlow, decisionDependency, dataDependency }, obligations, diagnostics } }
 }
 
-export function inspectDefinition(input: unknown): InspectionResult {
+export function inspectDecision(input: unknown): DecisionInspectionResult {
 	try {
 		const result = resolveStructure(input)
 		if ('diagnostic' in result)

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { performance } from 'node:perf_hooks'
 import process from 'node:process'
 // eslint-disable-next-line antfu/no-import-dist -- measure the published package build
-import { assertValidDefinition, define, getReachableStateCount, verifyAssertions } from '../../../dist/lifecycle/index.mjs'
+import { assertValidLifecycle as assertValidDefinition, defineLifecycle as define, getReachableStateCount, verifyLifecycleAssertions as verifyAssertions } from '../../../dist/lifecycle/index.mjs'
 
 const cycle = {
 	kind: 'fsm',

@@ -1,58 +1,58 @@
-import type { Assertion, TransitionPredicate } from './config'
-import type { ValidDefinition, VerifiedModel } from './model-definition'
-import type { Snapshot, TransitionResult } from './model-engine'
+import type { LifecycleAssertion, TransitionPredicate } from './config'
+import type { ValidLifecycleDefinition, VerifiedModel } from './model-definition'
+import type { LifecycleSnapshot, TransitionResult } from './model-engine'
 import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { getAssertionModels } from './model-definition'
 import { evaluateTransition, snapshotKey } from './model-engine'
 import { compareWitness, partition } from './model-factorization'
 import { predicateDependencies, testPredicate } from './model-predicates'
 
-export interface AssertionLimits {
+export interface LifecycleAssertionLimits {
 	readonly maxWork: number
 	readonly maxSnapshots: number
 	readonly maxTransitions: number
 }
-export interface AssertionOptions {
-	readonly analysis?: Partial<AssertionLimits>
+export interface LifecycleAssertionOptions {
+	readonly analysis?: Partial<LifecycleAssertionLimits>
 }
-export interface AssertionStatistics {
+export interface LifecycleAssertionStatistics {
 	readonly work: number
 	readonly exploredSnapshots: number
 	readonly exploredTransitions: number
 }
-export type AssertionWitness
-	= | { readonly events: readonly string[], readonly snapshot: Snapshot, readonly minimumSteps?: number | null }
-		| { readonly events: readonly string[], readonly snapshot: Snapshot, readonly continuation: readonly string[], readonly target: Snapshot, readonly reason: 'deadline' | 'dead-end' }
+export type LifecycleAssertionWitness
+	= | { readonly events: readonly string[], readonly snapshot: LifecycleSnapshot, readonly minimumSteps?: number | null }
+		| { readonly events: readonly string[], readonly snapshot: LifecycleSnapshot, readonly continuation: readonly string[], readonly target: LifecycleSnapshot, readonly reason: 'deadline' | 'dead-end' }
 		| { readonly events: readonly string[], readonly transition: TransitionResult['transition'], readonly signals: readonly string[] }
 
 interface AssertionIdentity {
 	readonly path: readonly string[]
-	readonly kind: Assertion['kind']
+	readonly kind: LifecycleAssertion['kind']
 }
-export type AssertionResult = AssertionIdentity & (
-	| { readonly status: 'pass', readonly applicability?: 'matched' | 'none', readonly witness?: AssertionWitness, readonly maximumSteps?: number | null }
-	| { readonly status: 'fail', readonly witness?: AssertionWitness }
+export type LifecycleAssertionResult = AssertionIdentity & (
+	| { readonly status: 'pass', readonly applicability?: 'matched' | 'none', readonly witness?: LifecycleAssertionWitness, readonly maximumSteps?: number | null }
+	| { readonly status: 'fail', readonly witness?: LifecycleAssertionWitness }
 	| { readonly status: 'incomplete', readonly reason: 'work' | 'depth' | 'macrostep' | 'snapshots' | 'transitions' }
 )
-export interface AssertionReport {
+export interface LifecycleAssertionReport {
 	/** 已知的失敗優先於 incomplete；剩下的義務要看個別的結果。 */
 	readonly status: 'pass' | 'fail' | 'incomplete'
-	readonly results: readonly AssertionResult[]
-	readonly statistics: AssertionStatistics
+	readonly results: readonly LifecycleAssertionResult[]
+	readonly statistics: LifecycleAssertionStatistics
 }
 
-const defaults: AssertionLimits = Object.freeze({ maxWork: 10_000_000, maxSnapshots: 50_000, maxTransitions: 250_000 })
+const defaults: LifecycleAssertionLimits = Object.freeze({ maxWork: 10_000_000, maxSnapshots: 50_000, maxTransitions: 250_000 })
 
-type Limit = Extract<AssertionResult, { status: 'incomplete' }>['reason']
+type Limit = Extract<LifecycleAssertionResult, { status: 'incomplete' }>['reason']
 class AnalysisLimit extends Error {
 	constructor(readonly reason: Limit) {
 		super('Assertion analysis budget exhausted.')
 	}
 }
 
-function limitsOf(options: AssertionOptions): AssertionLimits {
+function limitsOf(options: LifecycleAssertionOptions): LifecycleAssertionLimits {
 	const limits = { ...defaults, ...options.analysis }
-	for (const key of Object.keys(defaults) as (keyof AssertionLimits)[]) {
+	for (const key of Object.keys(defaults) as (keyof LifecycleAssertionLimits)[]) {
 		if (!Number.isSafeInteger(limits[key]) || limits[key] < 0)
 			throw new RangeError(`Invalid assertion analysis limit: ${key}`)
 	}
@@ -60,7 +60,7 @@ function limitsOf(options: AssertionOptions): AssertionLimits {
 }
 
 interface Entry {
-	readonly snapshot: Snapshot
+	readonly snapshot: LifecycleSnapshot
 	readonly previous: Entry | undefined
 	readonly event: string | undefined
 }
@@ -81,7 +81,7 @@ interface AnalysisScope {
  * signal observations depend on the active event group, not on omitted
  * coordinates (which cannot change during that macrostep).
  */
-function analysisScopes(verified: VerifiedModel, assertion: Assertion, budget: EngineBudget): readonly AnalysisScope[] {
+function analysisScopes(verified: VerifiedModel, assertion: LifecycleAssertion, budget: EngineBudget): readonly AnalysisScope[] {
 	const { model } = verified
 	if (model.kind !== 'composition' || model.finalMembers)
 		return [{}]
@@ -148,17 +148,17 @@ function witness(entry: Entry, budget: EngineBudget, event?: string): readonly s
 }
 
 type Verdict = (
-	| { readonly status: 'pass', readonly applicability?: 'matched' | 'none', readonly witness?: AssertionWitness, readonly maximumSteps?: number | null }
-	| { readonly status: 'fail', readonly witness?: AssertionWitness }
+	| { readonly status: 'pass', readonly applicability?: 'matched' | 'none', readonly witness?: LifecycleAssertionWitness, readonly maximumSteps?: number | null }
+	| { readonly status: 'fail', readonly witness?: LifecycleAssertionWitness }
 )
 
-function analyzeScope(verified: VerifiedModel, assertion: Assertion, scope: AnalysisScope, limits: AssertionLimits, budget: EngineBudget, counters: Counters): Verdict {
+function analyzeScope(verified: VerifiedModel, assertion: LifecycleAssertion, scope: AnalysisScope, limits: LifecycleAssertionLimits, budget: EngineBudget, counters: Counters): Verdict {
 	budget.consume()
 	const { model, initial } = verified
 	const queue: Entry[] = []
 	const seen = new Set<string>()
 	let matched = false
-	function discover(snapshot: Snapshot, previous: Entry | undefined, event: string | undefined): Verdict | undefined {
+	function discover(snapshot: LifecycleSnapshot, previous: Entry | undefined, event: string | undefined): Verdict | undefined {
 		const key = snapshotKey(snapshot, budget)
 		if (seen.has(key))
 			return
@@ -227,11 +227,11 @@ interface FutureEntry extends Entry {
 	when: boolean
 }
 
-function analyzeFuture(v: VerifiedModel, assertion: Extract<Assertion, { kind: 'recoverability' | 'response' }>, limits: AssertionLimits, budget: EngineBudget, counters: Counters): Verdict {
+function analyzeFuture(v: VerifiedModel, assertion: Extract<LifecycleAssertion, { kind: 'recoverability' | 'response' }>, limits: LifecycleAssertionLimits, budget: EngineBudget, counters: Counters): Verdict {
 	const universal = assertion.kind === 'response'
 	const relevant = analysisScopes(v, assertion, budget)[0]!.alphabet
 
-	function step(snapshot: Snapshot, event: string) {
+	function step(snapshot: LifecycleSnapshot, event: string) {
 		if (counters.exploredTransitions >= limits.maxTransitions)
 			throw new AnalysisLimit('transitions')
 		counters.exploredTransitions++
@@ -246,7 +246,7 @@ function analyzeFuture(v: VerifiedModel, assertion: Extract<Assertion, { kind: '
 		const entries = new Map<string, FutureEntry>()
 		const queue: FutureEntry[] = []
 		const winning: FutureEntry[] = []
-		function discover(snapshot: Snapshot, previous?: FutureEntry, event?: string): FutureEntry {
+		function discover(snapshot: LifecycleSnapshot, previous?: FutureEntry, event?: string): FutureEntry {
 			const key = snapshotKey(snapshot, budget)
 			const old = entries.get(key)
 			if (old)
@@ -375,7 +375,7 @@ function analyzeFuture(v: VerifiedModel, assertion: Extract<Assertion, { kind: '
 	return { status: 'pass', applicability: matched ? 'matched' : 'none', maximumSteps: matched ? maximum : null }
 }
 
-function analyze(verified: VerifiedModel, assertion: Assertion, limits: AssertionLimits, budget: EngineBudget, counters: Counters): Verdict {
+function analyze(verified: VerifiedModel, assertion: LifecycleAssertion, limits: LifecycleAssertionLimits, budget: EngineBudget, counters: Counters): Verdict {
 	if (assertion.kind === 'recoverability' || assertion.kind === 'response')
 		return analyzeFuture(verified, assertion, limits, budget, counters)
 	const scopes = analysisScopes(verified, assertion, budget)
@@ -403,13 +403,13 @@ function analyze(verified: VerifiedModel, assertion: Assertion, limits: Assertio
  * unused definitions). A fresh shared analysis ledger never affects runtime
  * validity. Each result identifies the declaration and local assertion key.
  */
-export function verifyAssertions(definition: ValidDefinition, options: AssertionOptions = {}): AssertionReport {
+export function verifyLifecycleAssertions(definition: ValidLifecycleDefinition, options: LifecycleAssertionOptions = {}): LifecycleAssertionReport {
 	const models = getAssertionModels(definition)
 	const limits = limitsOf(options)
 	// All verified declarations were compiled with the same depth limit.
 	const budget = new EngineBudget(limits.maxWork, models[0]?.limits.maxDepth ?? 128)
 	const counters: Counters = { exploredSnapshots: 0, exploredTransitions: 0 }
-	const results: AssertionResult[] = []
+	const results: LifecycleAssertionResult[] = []
 	let exhausted: Limit | undefined
 	for (const verified of models) {
 		const assertions = verified.model.assertions!
@@ -417,7 +417,7 @@ export function verifyAssertions(definition: ValidDefinition, options: Assertion
 			.sort()) {
 			const assertion = assertions[key]!
 			const identity = { path: Object.freeze([...verified.model.path, 'assertions', key]), kind: assertion.kind }
-			let result: AssertionResult
+			let result: LifecycleAssertionResult
 			if (exhausted) {
 				result = { ...identity, status: 'incomplete', reason: exhausted }
 			}

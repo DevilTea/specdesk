@@ -1,4 +1,4 @@
-import type { Definition } from '../../src/decision/types'
+import type { DecisionDefinition } from '../../src/decision/types'
 
 export const orderDiscount = {
 	inputs: {
@@ -39,4 +39,4 @@ export const orderDiscount = {
 			{ type: 'integer', value: '0' },
 		] } },
 	},
-} as const satisfies Definition
+} as const satisfies DecisionDefinition

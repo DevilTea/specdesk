@@ -1,12 +1,12 @@
-import type { CompositionConfig, Config, FSMConfig, Route } from './config'
+import type { CompositionConfig, FSMConfig, LifecycleConfig, Route } from './config'
 import type { CompiledModel } from './model-compiler'
-import type { Evaluation, Snapshot, TransitionResult } from './model-engine'
+import type { Evaluation, LifecycleSnapshot, TransitionResult } from './model-engine'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { compileConfig } from './model-compiler'
 import { enabledEvents, EngineBudget, EngineBudgetExceeded, evaluateTransition, initialSnapshot, isFinalSnapshot, snapshotKey } from './model-engine'
 
-function compile(config: Config): CompiledModel {
+function compile(config: LifecycleConfig): CompiledModel {
 	const compilation = compileConfig(config)
 	expect(compilation.diagnostics)
 		.toEqual([])
@@ -23,7 +23,7 @@ function initial(model: CompiledModel) {
 	return initialSnapshot(model, budget())
 }
 
-function evaluate(model: CompiledModel, snapshot: Snapshot, event: string) {
+function evaluate(model: CompiledModel, snapshot: LifecycleSnapshot, event: string) {
 	return evaluateTransition(model, snapshot, event, budget())
 }
 
@@ -204,7 +204,7 @@ describe('pure FSM and recursive composition', () => {
 	})
 
 	it('safely represents reserved and empty member/state/event/signal keys', () => {
-		const config = JSON.parse('{"kind":"composition","id":"root","defs":{"constructor":{"kind":"fsm","id":"__proto__","initial":"","states":{"":{"on":{"__proto__":"constructor"}},"constructor":{"type":"final"}},"emits":{"":{"event":"__proto__"}}}},"members":{"__proto__":"constructor","":"constructor"},"events":{"":[{"member":"__proto__","event":"__proto__"}]},"emits":{"__proto__":{"member":"__proto__","signal":""}}}') as Config
+		const config = JSON.parse('{"kind":"composition","id":"root","defs":{"constructor":{"kind":"fsm","id":"__proto__","initial":"","states":{"":{"on":{"__proto__":"constructor"}},"constructor":{"type":"final"}},"emits":{"":{"event":"__proto__"}}}},"members":{"__proto__":"constructor","":"constructor"},"events":{"":[{"member":"__proto__","event":"__proto__"}]},"emits":{"__proto__":{"member":"__proto__","signal":""}}}') as LifecycleConfig
 		const model = compile(config)
 		const state = initial(model)
 		expect(Object.hasOwn(state, '__proto__'))
@@ -619,9 +619,9 @@ describe('independent bounded reference model', () => {
 })
 
 it('canonicalizes arbitrary own-key order and bounds recursive key construction', () => {
-	const a = JSON.parse('{"x.y":"s","__proto__":{"":"x"},"2":"z","10":"a"}') as Snapshot
-	const b = JSON.parse('{"10":"a","2":"z","__proto__":{"":"x"},"x.y":"s"}') as Snapshot
-	const c = JSON.parse('{"x":{"y":"s"},"__proto__":{"":"x"},"2":"z","10":"a"}') as Snapshot
+	const a = JSON.parse('{"x.y":"s","__proto__":{"":"x"},"2":"z","10":"a"}') as LifecycleSnapshot
+	const b = JSON.parse('{"10":"a","2":"z","__proto__":{"":"x"},"x.y":"s"}') as LifecycleSnapshot
+	const c = JSON.parse('{"x":{"y":"s"},"__proto__":{"":"x"},"2":"z","10":"a"}') as LifecycleSnapshot
 	expect(snapshotKey(a, budget()))
 		.toBe(snapshotKey(b, budget()))
 	expect(snapshotKey(a, budget())).not.toBe(snapshotKey(c, budget()))

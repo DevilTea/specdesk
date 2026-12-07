@@ -1,20 +1,20 @@
-import type { RuntimeValue } from './evaluation-types'
-import type { Literal, ScalarDomain } from './types'
+import type { DecisionValue } from './evaluation-types'
+import type { DecisionLiteral, DecisionScalarDomain } from './types'
 import { describe, expect, it } from 'vitest'
 import { belongs, checkInputs, checkOutput } from './runtime-values'
 
-const boolean: ScalarDomain = { type: 'boolean' }
-const integer: ScalarDomain = { type: 'integer' }
-const number: ScalarDomain = { type: 'number' }
-const tag: ScalarDomain = { type: 'enum', values: ['a', ''] }
-const b = (value: boolean): Literal => ({ type: 'boolean', value })
-const i = (value: string): Literal => ({ type: 'integer', value })
-const n = (value: string): Literal => ({ type: 'number', value })
-const e = (value: string): Literal => ({ type: 'enum', value })
+const boolean: DecisionScalarDomain = { type: 'boolean' }
+const integer: DecisionScalarDomain = { type: 'integer' }
+const number: DecisionScalarDomain = { type: 'number' }
+const tag: DecisionScalarDomain = { type: 'enum', values: ['a', ''] }
+const b = (value: boolean): DecisionLiteral => ({ type: 'boolean', value })
+const i = (value: string): DecisionLiteral => ({ type: 'integer', value })
+const n = (value: string): DecisionLiteral => ({ type: 'number', value })
+const e = (value: string): DecisionLiteral => ({ type: 'enum', value })
 
 describe('runtime domain boundaries', () => {
 	it('distinguishes scalar domain membership without coercion', () => {
-		const cases: [Literal, boolean[]][] = [
+		const cases: [DecisionLiteral, boolean[]][] = [
 			[b(false), [true, false, false, false]],
 			[b(true), [true, false, false, false]],
 			[i('0'), [false, true, true, false]],
@@ -38,7 +38,7 @@ describe('runtime domain boundaries', () => {
 			.toEqual({ violation: { path: ['x'], message: 'Missing required input' } })
 		expect(checkInputs({ extra: b(true) }, {}))
 			.toEqual({ violation: { path: ['extra'], message: 'Unexpected input' } })
-		const cases: [ScalarDomain, unknown[]][] = [
+		const cases: [DecisionScalarDomain, unknown[]][] = [
 			[number, [n('NaN'), n('1e2'), n(' 1'), n('1.'), n(''), n('1\n'), { type: 'number', value: 1 }, { type: 'unknown', value: '1' }, i('1.0'), { type: 'integer', value: 1 }]],
 			[tag, [{ type: 'enum', value: true }, { type: 'enum', value: 1 }, e('b'), e('A')]],
 			[boolean, [{ type: 'boolean', value: 'true' }, { type: 'boolean', value: 1 }, { type: 'boolean' }, { type: 'boolean', extra: true }, { type: 'boolean', value: true, extra: 1 }, null, [], true, { value: true }, e('a')]],
@@ -56,7 +56,7 @@ describe('runtime domain boundaries', () => {
 	})
 	it('rejects missing, incompatible and extra output fields independently', () => {
 		const domain = { type: 'record', fields: { x: integer, tag } } as const
-		const record = (fields: Record<string, Literal>): RuntimeValue => ({ type: 'record', fields })
+		const record = (fields: Record<string, DecisionLiteral>): DecisionValue => ({ type: 'record', fields })
 		expect(checkOutput(record({ x: i('2'), tag: e('a') }), domain))
 			.toBeUndefined()
 		expect(checkOutput(b(true), domain))

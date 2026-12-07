@@ -1,4 +1,4 @@
-import { generateTestPlan, type Snapshot, type TestPlanLimits } from 'bedrock/lifecycle'
+import { generateTestPlan, type LifecycleSnapshot, type TestPlanLimits } from 'bedrock/lifecycle'
 
 import { isRecord, type Diagnostic } from '../../domain/validation'
 import { LIFECYCLE_MEMBER_PATH_SEPARATOR, lifecycleDigest, snapshotStateEntries, stateEntryKey, type SnapshotLeaf } from './lifecycle'
@@ -31,9 +31,9 @@ import { defineLifecycleModel } from './lifecycle-check'
  *   沒有事件的初始案例；這裡替 `global` 多要一個，所以沒有 `compact` 時列出的案例數最多剛好是上限。加上 `compact` 時，上限套用在
  *   `compact` 之前：merifold 在產生到上限時停下來，再拿掉前綴案例，列出的可能比上限少，訊息照實寫出這兩個數字。超過時回傳已經
  *   產生的案例，標成 `truncated`（`reason: 'cases'`），附上 `derived.truncated`。
- * - 工作量、snapshot、轉換數用 {@link DERIVED_PLAN_LIMITS}（和 `define()` 同一個量級，試作的變更集模型用約 1.7 萬工作量）。超過時
+ * - 工作量、snapshot、轉換數用 {@link DERIVED_PLAN_LIMITS}（和 `defineLifecycle()` 同一個量級，試作的變更集模型用約 1.7 萬工作量）。超過時
  *   同樣截斷（`reason: 'budget'`），附上 `derived.truncated`：merifold 回傳的部分案例仍然是合法的路徑。
- * - `define()` 沒有完成（超過預算，或模型無效：只會出現在繞過服務的檔案）時沒有 genuine 的 definition，不衍生任何路徑：
+ * - `defineLifecycle()` 沒有完成（超過預算，或模型無效：只會出現在繞過服務的檔案）時沒有 genuine 的 definition，不衍生任何路徑：
  *   `status: 'unavailable'`，附上 `derived.unavailable`。
  * - 結果只取決於模型、選項和上限，依 digest 快取最近的 {@link CACHE_SIZE} 份，而且所有快取的步驟數合計不超過
  *   {@link CACHE_MAX_STEPS}。同一個狀態的狀態 key 陣列在一次衍生裡共用同一個（凍結的）陣列：記憶體和可達狀態數成正比，不是和
@@ -55,11 +55,11 @@ export type DerivedCoverage = typeof DERIVED_COVERAGES[number]
  */
 export const DERIVED_MAX_CASES = 1000
 
-/** `generateTestPlan` 的其他上限（11 §7.2）：和 `define()` 的上限同一個量級（`lifecycle-check.ts`）。 */
+/** `generateTestPlan` 的其他上限（11 §7.2）：和 `defineLifecycle()` 的上限同一個量級（`lifecycle-check.ts`）。 */
 export const DERIVED_PLAN_LIMITS: Readonly<Omit<TestPlanLimits, 'maxCases'>> = Object.freeze({ maxWork: 1_000_000, maxSnapshots: 20_000, maxTransitions: 100_000 })
 
 /** 衍生路徑是什麼、不是什麼（D264、D265）：隨結果一起回傳，不讓讀的人把它當成測試結果。 */
-export const DERIVED_PATHS_CLAIM = 'Derived from the Lifecycle model, not executed: each path is a shortest event sequence from the initial state that merifold planned for the chosen coverage. An event or state on a path is reachable in the model; no product test has run.'
+export const DERIVED_PATHS_CLAIM = 'Derived from the Lifecycle model, not executed: each path is a shortest event sequence from the initial state, planned from the Lifecycle model for the chosen coverage. An event or state on a path is reachable in the model; no product test has run.'
 
 export type DerivedPathOptions = Readonly<{
 	coverage?: DerivedCoverage
@@ -92,9 +92,9 @@ export type DerivedPaths = Readonly<{
 	digest: string
 	coverage: DerivedCoverage
 	compact: boolean
-	/** `complete`：全部列出；`truncated`：超過上限，只列出一部分；`unavailable`：`define()` 沒有完成，沒有路徑。 */
+	/** `complete`：全部列出；`truncated`：超過上限，只列出一部分；`unavailable`：`defineLifecycle()` 沒有完成，沒有路徑。 */
 	status: DerivedPathsStatus
-	/** `truncated`：`cases` 是案例數上限，`budget` 是其他上限；`unavailable`：`budget` 是 `define()` 超過預算，`invalid` 是模型無效。 */
+	/** `truncated`：`cases` 是案例數上限，`budget` 是其他上限；`unavailable`：`budget` 是 `defineLifecycle()` 超過預算，`invalid` 是模型無效。 */
 	reason?: 'cases' | 'budget' | 'invalid'
 	/** 依 {@link compareEventPaths} 排序。 */
 	paths: readonly DerivedPath[]
@@ -166,7 +166,7 @@ function derive(model: unknown, digest: string, coverage: DerivedCoverage, compa
 			visited: { events: [], states: [] },
 			findings: [{ level: 'advisory', code: 'derived.unavailable', path: '/model', message: invalid
 				? 'The model is not valid, so no test paths were derived from it (11 §7.4).'
-				: 'define() did not finish within the check budget, so no test paths were derived from the model (11 §7.2, D241).' }],
+				: 'The Lifecycle model check did not finish within the check budget, so no test paths were derived from the model (11 §7.2, D241).' }],
 		}
 	}
 	// merifold 的 maxCases 也算 global 沒有事件的初始案例，多要一個，讓列出的案例數最多剛好是上限（compact 之前）。
@@ -175,7 +175,7 @@ function derive(model: unknown, digest: string, coverage: DerivedCoverage, compa
 	const fsm = isRecord(model) && model.kind === 'fsm'
 	const receivers = receivingMembers(model)
 	const interned = new Map<string, SnapshotStates>()
-	const snapshotStates = (snapshot: Snapshot): SnapshotStates => {
+	const snapshotStates = (snapshot: LifecycleSnapshot): SnapshotStates => {
 		const entries = snapshotStateEntries(snapshot, fsm)
 		const keys = entries.map(stateEntryKey)
 		const id = keys.join('\n')

@@ -1,5 +1,5 @@
-import type { Assertion, CompositionConfig, Config, FSMConfig, FSMTransitionFilter, MemberEvent, MemberSignal, Route, SnapshotPredicate } from './config'
-import type { Diagnostic, DiagnosticCode } from './model-diagnostics'
+import type { CompositionConfig, FSMConfig, FSMTransitionFilter, LifecycleAssertion, LifecycleConfig, MemberEvent, MemberSignal, Route, SnapshotPredicate } from './config'
+import type { LifecycleDiagnostic, LifecycleDiagnosticCode } from './model-diagnostics'
 import { checkAssertionReferences, checkAssertionStructure, checkObservableReferences, checkObservableStructure } from './model-assertion-config'
 import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { errorDiagnostic, incompleteDiagnostic } from './model-diagnostics'
@@ -10,7 +10,7 @@ interface CompiledBase {
 	readonly eventNames: ReadonlySet<string>
 	readonly signalNames: ReadonlySet<string>
 	readonly hasFinal: boolean
-	readonly assertions: Readonly<Record<string, Assertion>> | undefined
+	readonly assertions: Readonly<Record<string, LifecycleAssertion>> | undefined
 	readonly observables: Readonly<Record<string, SnapshotPredicate>> | undefined
 }
 
@@ -34,13 +34,13 @@ export type CompiledModel = CompiledFSM | CompiledComposition
 
 /** 結構編譯的結果刻意不是 ValidDefinition。行為驗證是另外一步。 */
 type CompilationOutcome
-	= | { readonly compiled: true, readonly data: Config, readonly diagnostics: readonly Diagnostic[], readonly root: CompiledModel, readonly models: readonly CompiledModel[] }
-		| { readonly compiled: false, readonly data: unknown, readonly diagnostics: readonly Diagnostic[], readonly phase: 'data' | 'structure' | 'references' }
+	= | { readonly compiled: true, readonly data: LifecycleConfig, readonly diagnostics: readonly LifecycleDiagnostic[], readonly root: CompiledModel, readonly models: readonly CompiledModel[] }
+		| { readonly compiled: false, readonly data: unknown, readonly diagnostics: readonly LifecycleDiagnostic[], readonly phase: 'data' | 'structure' | 'references' }
 
 export type CompilationResult = CompilationOutcome & { readonly dataNodes: number }
 
 type Path = readonly string[]
-type Issue = (code: DiagnosticCode, path: Path, message: string) => void
+type Issue = (code: LifecycleDiagnosticCode, path: Path, message: string) => void
 type RecordData = Record<string, unknown>
 
 function record(value: unknown): value is RecordData {
@@ -241,13 +241,13 @@ interface Scope {
 }
 
 interface Declaration {
-	readonly config: Config
+	readonly config: LifecycleConfig
 	readonly path: Path
 	readonly scope: Scope
 	readonly members: Map<string, Declaration>
 }
 
-function collect(config: Config, path: Path, outer: Scope | undefined, all: Declaration[], budget: EngineBudget): Declaration {
+function collect(config: LifecycleConfig, path: Path, outer: Scope | undefined, all: Declaration[], budget: EngineBudget): Declaration {
 	budget.consume()
 	const scope: Scope = { local: new Map(), outer }
 	const declaration = { config, path, scope, members: new Map<string, Declaration>() }
@@ -395,7 +395,7 @@ function compileComposition(config: CompositionConfig, declaration: Declaration,
 
 export function compileConfig(input: unknown, budget = new EngineBudget(10_000_000), maxDataNodes = 100_000): CompilationResult {
 	const count = { nodes: 0 }
-	const diagnostics: Diagnostic[] = []
+	const diagnostics: LifecycleDiagnostic[] = []
 	const issue: Issue = (code, path, message) => {
 		diagnostics.push(errorDiagnostic(code, [...path], message))
 	}
@@ -422,7 +422,7 @@ export function compileConfig(input: unknown, budget = new EngineBudget(10_000_0
 		if (diagnostics.length)
 			return fail('structure')
 		phase = 'references'
-		const config = data as Config
+		const config = data as LifecycleConfig
 		const all: Declaration[] = []
 		const root = collect(config, [], undefined, all, budget)
 		for (const declaration of all) {

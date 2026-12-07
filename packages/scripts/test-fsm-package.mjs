@@ -95,7 +95,7 @@ try {
 
 	// Bundle a browser consumer without Vue. Check the actual included module
 	// graph rather than guessing from a minified string or bundle size.
-	writeFileSync(join(core, 'browser.mjs'), 'export { define, createRuntime } from \'bedrock/lifecycle\'\n')
+	writeFileSync(join(core, 'browser.mjs'), 'export { defineLifecycle, createLifecycleRuntime } from \'bedrock/lifecycle\'\n')
 	await build({
 		root: core,
 		configFile: false,

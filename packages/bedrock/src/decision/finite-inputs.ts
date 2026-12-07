@@ -1,5 +1,5 @@
-import type { RuntimeInputs } from './evaluation-types'
-import type { Literal, ScalarDomain } from './types'
+import type { DecisionInputs } from './evaluation-types'
+import type { DecisionLiteral, DecisionScalarDomain } from './types'
 
 /** 只有有限的純量值域，根輸入才能窮舉。 */
 export const MAX_FINITE_COMBINATIONS = 10_000
@@ -18,8 +18,8 @@ export class EvaluationBudget {
 }
 
 /** lazy、決定性的笛卡兒積。絕對不抽樣無限或過大的值域。 */
-export function finiteInputs(domains: Readonly<Record<string, ScalarDomain>>, maxCombinations = MAX_FINITE_COMBINATIONS): Iterable<RuntimeInputs> | undefined {
-	const columns: [string, readonly Literal[]][] = []
+export function finiteInputs(domains: Readonly<Record<string, DecisionScalarDomain>>, maxCombinations = MAX_FINITE_COMBINATIONS): Iterable<DecisionInputs> | undefined {
+	const columns: [string, readonly DecisionLiteral[]][] = []
 	let count = 1
 	for (const [name, domain] of Object.entries(domains)) {
 		if (domain.type === 'boolean') {

@@ -5,17 +5,17 @@ import { EngineBudgetExceeded } from './model-budget'
 
 export { EngineBudget, EngineBudgetExceeded } from './model-budget'
 
-export interface Snapshot {
-	readonly [key: string]: string | Snapshot
+export interface LifecycleSnapshot {
+	readonly [key: string]: string | LifecycleSnapshot
 }
 
-type NodeState = string | Snapshot
+type NodeState = string | LifecycleSnapshot
 
 export interface TransitionResult {
 	readonly transition: {
-		readonly source: Snapshot
+		readonly source: LifecycleSnapshot
 		readonly event: string
-		readonly target: Snapshot
+		readonly target: LifecycleSnapshot
 	}
 	readonly signals: readonly string[]
 	readonly trace: readonly MicrostepTrace[]
@@ -49,8 +49,8 @@ export interface FailureFrame {
 	readonly modelPath: readonly string[]
 	readonly memberPath: readonly string[]
 	readonly event: string
-	readonly source: Snapshot
-	readonly working: Snapshot
+	readonly source: LifecycleSnapshot
+	readonly working: LifecycleSnapshot
 	readonly pending: readonly PendingEvent[]
 	readonly trace: readonly MicrostepTrace[]
 }
@@ -76,11 +76,11 @@ function frozenRecord<T>(entries: Iterable<readonly [string, T]>): Readonly<Reco
 	return Object.freeze(Object.fromEntries(entries))
 }
 
-function snapshotOf(model: CompiledModel, state: NodeState): Snapshot {
-	return model.kind === 'fsm' ? frozenRecord([[model.id, state as string]]) : state as Snapshot
+function snapshotOf(model: CompiledModel, state: NodeState): LifecycleSnapshot {
+	return model.kind === 'fsm' ? frozenRecord([[model.id, state as string]]) : state as LifecycleSnapshot
 }
 
-function nodeOf(model: CompiledModel, snapshot: Snapshot): NodeState {
+function nodeOf(model: CompiledModel, snapshot: LifecycleSnapshot): NodeState {
 	return model.kind === 'fsm' ? snapshot[model.id]! : snapshot
 }
 
@@ -95,7 +95,7 @@ function initialNode(model: CompiledModel, budget: EngineBudget, depth: number):
 	return frozenRecord(members)
 }
 
-export function initialSnapshot(model: CompiledModel, budget: EngineBudget): Snapshot {
+export function initialSnapshot(model: CompiledModel, budget: EngineBudget): LifecycleSnapshot {
 	return snapshotOf(model, initialNode(model, budget, 0))
 }
 
@@ -107,10 +107,10 @@ function finalNode(model: CompiledModel, state: NodeState, budget: EngineBudget,
 		return model.states.get(state as string)!.final
 	if (!model.finalMembers)
 		return false
-	return model.finalMembers.every(key => finalNode(model.members.get(key)!, (state as Snapshot)[key]!, budget, depth + 1))
+	return model.finalMembers.every(key => finalNode(model.members.get(key)!, (state as LifecycleSnapshot)[key]!, budget, depth + 1))
 }
 
-export function isFinalSnapshot(model: CompiledModel, snapshot: Snapshot, budget: EngineBudget): boolean {
+export function isFinalSnapshot(model: CompiledModel, snapshot: LifecycleSnapshot, budget: EngineBudget): boolean {
 	return finalNode(model, nodeOf(model, snapshot), budget, 0)
 }
 
@@ -122,10 +122,10 @@ function enabledNode(model: CompiledModel, state: NodeState, event: string, budg
 	const destinations = model.events.get(event)
 	if (!destinations || finalNode(model, state, budget, depth))
 		return false
-	return destinations.every(dest => enabledNode(model.members.get(dest.member)!, (state as Snapshot)[dest.member]!, dest.event, budget, depth + 1))
+	return destinations.every(dest => enabledNode(model.members.get(dest.member)!, (state as LifecycleSnapshot)[dest.member]!, dest.event, budget, depth + 1))
 }
 
-export function enabledEvents(model: CompiledModel, snapshot: Snapshot, budget: EngineBudget): readonly string[] {
+export function enabledEvents(model: CompiledModel, snapshot: LifecycleSnapshot, budget: EngineBudget): readonly string[] {
 	const state = nodeOf(model, snapshot)
 	const result: string[] = []
 	for (const event of [...model.eventNames].sort(compare)) {
@@ -148,11 +148,11 @@ function canonicalState(state: NodeState, budget: EngineBudget, depth: number): 
 	return ['node', entries]
 }
 
-export function snapshotKey(state: Snapshot, budget: EngineBudget): string {
+export function snapshotKey(state: LifecycleSnapshot, budget: EngineBudget): string {
 	return JSON.stringify(canonicalState(state, budget, 0))
 }
 
-function configurationKey(state: Snapshot, pending: readonly PendingEvent[], budget: EngineBudget, depth: number): string {
+function configurationKey(state: LifecycleSnapshot, pending: readonly PendingEvent[], budget: EngineBudget, depth: number): string {
 	const events: string[] = []
 	for (const input of pending) {
 		budget.consume()
@@ -199,7 +199,7 @@ function runNode(model: CompiledModel, source: NodeState, event: string, budget:
 		return { status: 'success', state: target, result: resultOf(model, source, event, target, signals, []) }
 	}
 
-	let working = source as Snapshot
+	let working = source as LifecycleSnapshot
 	const signals: string[] = []
 	const trace: MicrostepTrace[] = []
 	const first: PendingEvent[] = []
@@ -214,7 +214,7 @@ function runNode(model: CompiledModel, source: NodeState, event: string, budget:
 			modelPath: Object.freeze([...model.path]),
 			memberPath: Object.freeze([...memberPath]),
 			event,
-			source: source as Snapshot,
+			source: source as LifecycleSnapshot,
 			working,
 			pending,
 			trace: Object.freeze([...trace]),
@@ -350,7 +350,7 @@ function runNode(model: CompiledModel, source: NodeState, event: string, budget:
  * 在編譯後的模型和引擎擁有的不可變快照上執行純粹的語意。
  * 不建立 runtime；incomplete 和 invalid 的求值絕對不會產生結果。
  */
-export function evaluateTransition(model: CompiledModel, snapshot: Snapshot, event: string, budget: EngineBudget): Evaluation {
+export function evaluateTransition(model: CompiledModel, snapshot: LifecycleSnapshot, event: string, budget: EngineBudget): Evaluation {
 	try {
 		const source = nodeOf(model, snapshot)
 		if (!enabledNode(model, source, event, budget, 0))

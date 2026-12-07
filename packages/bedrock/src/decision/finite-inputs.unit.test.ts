@@ -1,21 +1,21 @@
-import type { Definition, Expression, Literal, Predicate, ScalarDomain } from './types'
+import type { DecisionDefinition, DecisionDiagnosticCode, DecisionExpression, DecisionLiteral, DecisionPredicate, DecisionScalarDomain } from './types'
 import fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
 import { analyzeFiniteTarget, analyzeInternal } from './analysis'
 import { getStructure, verify, verifyFinite } from './definition'
 import * as evaluation from './evaluation'
 import { EvaluationBudget, EvaluationLimit, finiteInputs } from './finite-inputs'
-import { analyze, createDefinition, evaluate } from './index'
+import { analyzeDecision, defineDecision, evaluateDecision } from './index'
 import * as solver from './solver'
 import { resolveStructure } from './structure'
 
-const b = (value: boolean): Literal => ({ type: 'boolean', value })
-const e = (value: string): Literal => ({ type: 'enum', value })
-const x: Expression = { input: 'x' }
-const eq = (left: Expression, right: Expression): Predicate => ({ op: 'eq', args: [left, right] })
-const not = (arg: Predicate): Predicate => ({ op: 'not', args: [arg] })
+const b = (value: boolean): DecisionLiteral => ({ type: 'boolean', value })
+const e = (value: string): DecisionLiteral => ({ type: 'enum', value })
+const x: DecisionExpression = { input: 'x' }
+const eq = (left: DecisionExpression, right: DecisionExpression): DecisionPredicate => ({ op: 'eq', args: [left, right] })
+const not = (arg: DecisionPredicate): DecisionPredicate => ({ op: 'not', args: [arg] })
 const bool = { type: 'boolean' } as const
-function decision(value: Expression, extra: Partial<Definition> = {}): Definition {
+function decision(value: DecisionExpression, extra: Partial<DecisionDefinition> = {}): DecisionDefinition {
 	return {
 		inputs: { x: bool },
 		output: bool,
@@ -25,15 +25,15 @@ function decision(value: Expression, extra: Partial<Definition> = {}): Definitio
 	}
 }
 const child = decision(b(true), { constraints: [eq(x, b(true))] })
-const call: Expression = { op: 'call', decision: 'child', args: { x } }
-function resolved(d: Definition) {
+const call: DecisionExpression = { op: 'call', decision: 'child', args: { x } }
+function resolved(d: DecisionDefinition) {
 	const result = resolveStructure(d)
 	if ('diagnostic' in result || result.structure.diagnostics.length)
 		throw new Error('Invalid fixture')
 	return result.structure
 }
-function handle(d: Definition) {
-	const result = createDefinition(d)
+function handle(d: DecisionDefinition) {
+	const result = defineDecision(d)
 	if (!result.valid)
 		throw new Error(JSON.stringify(result))
 	return result.data
@@ -42,7 +42,7 @@ const target = (path: readonly (string | number)[]) => ({ path, invocationPath: 
 
 describe('bounded exact finite product', () => {
 	it('enumerates booleans, enums, the empty product and unusual names without duplicates', () => {
-		const domains = Object.fromEntries([['x', bool], ['__proto__', { type: 'enum', values: ['a', 'b'] }]]) as Record<string, ScalarDomain>
+		const domains = Object.fromEntries([['x', bool], ['__proto__', { type: 'enum', values: ['a', 'b'] }]]) as Record<string, DecisionScalarDomain>
 		const product = finiteInputs(domains, 4)!
 		const rows = [...product]
 		expect(rows)
@@ -85,7 +85,7 @@ describe('bounded exact finite product', () => {
 describe('finite proof admission', () => {
 	it('distinguishes root rejection, input contract faults, body faults and empty domains', () => {
 		const fault = decision(call, { defs: { child } })
-		const cases: [Definition, string[]][] = [
+		const cases: [DecisionDefinition, string[]][] = [
 			[decision(x), []],
 			[{ ...fault, constraints: [eq(x, b(true))] }, []],
 			[{ ...fault, constraints: [{ op: 'any', args: [] }] }, ['INPUT_DOMAIN_EMPTY']],
@@ -104,7 +104,7 @@ describe('finite proof admission', () => {
 			expect(finite.diagnostics.map(d => d.code))
 				.toEqual(symbolic.diagnostics.map(d => d.code))
 			if (finite.valid) {
-				expect(evaluate(finite.data, { x: b(true) }).success)
+				expect(evaluateDecision(finite.data, { x: b(true) }).success)
 					.toBe(true)
 			}
 			else if (codes.includes('DECISION_NOT_TOTAL')) {
@@ -131,7 +131,7 @@ describe('finite proof admission', () => {
 		const mock = vi.spyOn(evaluation, 'evaluateInternal')
 		const fail = (code: string, rootPhase?: string, invocationPath: string[][] = []) => ({
 			success: false as const,
-			diagnostics: [{ code, severity: 'error' as const, message: 'fixture', path: ['nodes', 'end'], details: { rootPhase, invocationPath } }],
+			diagnostics: [{ code: code as DecisionDiagnosticCode, severity: 'error' as const, message: 'fixture', path: ['nodes', 'end'], details: { rootPhase, invocationPath } }],
 		})
 		try {
 			for (const code of ['INPUT_INSPECTION_LIMIT', 'INPUT_INVALID', 'INPUT_DOMAIN']) {
@@ -179,14 +179,14 @@ describe('finite proof admission', () => {
 		const solve = vi.spyOn(solver, 'solve')
 		try {
 			solve.mockReturnValue({ status: 'unknown', reason: 'budget' })
-			expect(createDefinition(decision(x)).status)
+			expect(defineDecision(decision(x)).status)
 				.toBe('valid')
-			expect(createDefinition(decision(call, { defs: { child } })).diagnostics[0]?.code)
+			expect(defineDecision(decision(call, { defs: { child } })).diagnostics[0]?.code)
 				.toBe('DECISION_NOT_TOTAL')
-			expect(createDefinition(decision(b(true), { inputs: { n: { type: 'number' } } })).status)
+			expect(defineDecision(decision(b(true), { inputs: { n: { type: 'number' } } })).status)
 				.toBe('unverified')
 			solve.mockReturnValue({ status: 'sat', witness: [b(true)] })
-			expect(createDefinition(decision(x)).diagnostics[0]?.code)
+			expect(defineDecision(decision(x)).diagnostics[0]?.code)
 				.toBe('VERIFICATION_MISMATCH')
 		}
 		finally {
@@ -236,7 +236,7 @@ describe('finite and symbolic analysis differential', () => {
 							.toMatchObject({ vacuous: expected.vacuous })
 					}
 					if ('witness' in actual && actual.witness) {
-						expect(evaluate(finite.data, actual.witness.inputs))
+						expect(evaluateDecision(finite.data, actual.witness.inputs))
 							.toMatchObject({ success: true, output: actual.witness.output, terminal: actual.witness.terminal })
 					}
 				}
@@ -272,7 +272,7 @@ describe('finite and symbolic analysis differential', () => {
 		const successful = { success: true as const, output: b(false), terminal: target(['nodes', 'no']) }
 		const fail = (code: string, invocationPath?: string[][]) => ({
 			success: false as const,
-			diagnostics: [{ code, severity: 'error' as const, message: 'fixture', path: [], ...(invocationPath ? { details: { invocationPath } } : {}) }],
+			diagnostics: [{ code: code as DecisionDiagnosticCode, severity: 'error' as const, message: 'fixture', path: [], ...(invocationPath ? { details: { invocationPath } } : {}) }],
 		})
 		const trace = vi.spyOn(evaluation, 'traceInternal')
 		const replay = vi.spyOn(evaluation, 'replayCounterfactual')
@@ -320,7 +320,7 @@ describe('finite and symbolic analysis differential', () => {
 		const structure = resolved(decision(x, { assertions: { a: { kind: 'forall', assert: eq(x, b(true)) } } }))
 		const t = target(['assertions', 'a'])
 		const result = { success: true as const, output: b(false), terminal: target(['nodes', 'end']) }
-		const diagnostic = { code: 'FAULT', severity: 'error' as const, path: t.path, message: 'fixture' }
+		const diagnostic = { code: 'FAULT' as DecisionDiagnosticCode, severity: 'error' as const, path: t.path, message: 'fixture' }
 		const replay = vi.spyOn(evaluation, 'replayAssertion')
 		try {
 			replay.mockReturnValue({ result })
@@ -356,7 +356,7 @@ describe('finite and symbolic analysis differential', () => {
 		const solve = vi.spyOn(solver, 'solve')
 			.mockReturnValue({ status: 'unknown', reason: 'budget' })
 		try {
-			const report = analyze(validated, { kind: 'assertion', targets: [a, target(['missing'])] })
+			const report = analyzeDecision(validated, { kind: 'assertion', targets: [a, target(['missing'])] })
 			expect(report.status)
 				.toBe('invalid')
 			expect(report.results)

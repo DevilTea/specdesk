@@ -1,16 +1,16 @@
-import type { Definition, Expression, Literal, Predicate } from './types'
+import type { DecisionDefinition, DecisionExpression, DecisionLiteral, DecisionPredicate } from './types'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { analyze, createDefinition, evaluate, getPaths, trace } from './index'
+import { analyzeDecision, defineDecision, evaluateDecision, getDecisionPaths, traceDecision } from './index'
 
-const number = (value: number): Literal => ({ type: 'number', value: String(value) })
-const integer = (value: number): Literal => ({ type: 'integer', value: String(value) })
-const tag = (value: string): Literal => ({ type: 'enum', value })
-const input = (name: string): Expression => ({ input: name })
-const eq = (left: Expression, right: Expression): Predicate => ({ op: 'eq', args: [left, right] })
+const number = (value: number): DecisionLiteral => ({ type: 'number', value: String(value) })
+const integer = (value: number): DecisionLiteral => ({ type: 'integer', value: String(value) })
+const tag = (value: string): DecisionLiteral => ({ type: 'enum', value })
+const input = (name: string): DecisionExpression => ({ input: name })
+const eq = (left: DecisionExpression, right: DecisionExpression): DecisionPredicate => ({ op: 'eq', args: [left, right] })
 const xs = [-1, 0, 0.5, 1]
 const tags = ['a', 'b']
-const narrow: Definition = {
+const narrow: DecisionDefinition = {
 	inputs: { x: { type: 'integer' } },
 	output: { type: 'integer' },
 	entry: 'value',
@@ -20,7 +20,7 @@ const narrow: Definition = {
 describe('mixed-domain end-to-end differential verification', () => {
 	it('agrees with a finite independent numeric/enum oracle through composition and assertions', () => {
 		fc.assert(fc.property(fc.constantFrom('lt', 'lte', 'gt', 'gte'), fc.constantFrom(...xs), fc.constantFrom(...tags), fc.constantFrom(-1, 0, 1), (op, threshold, wanted, fallback) => {
-			const definition: Definition = {
+			const definition: DecisionDefinition = {
 				inputs: { x: { type: 'number' }, tag: { type: 'enum', values: tags } },
 				constraints: [{ op: 'in', args: [input('x'), xs.map(number)] }],
 				output: { type: 'integer' },
@@ -49,7 +49,7 @@ describe('mixed-domain end-to-end differential verification', () => {
 				return { x, tag, selected, output: selected ? x : fallback }
 			}))
 			const invalid = rows.some(row => !Number.isInteger(row.output))
-			const validated = createDefinition(definition)
+			const validated = defineDecision(definition)
 			expect(validated.status)
 				.toBe(invalid ? 'invalid' : 'valid')
 			if (!validated.valid) {
@@ -58,11 +58,11 @@ describe('mixed-domain end-to-end differential verification', () => {
 				return
 			}
 			const handle = validated.data
-			expect(getPaths(handle).paths)
+			expect(getDecisionPaths(handle).paths)
 				.toHaveLength(2)
 			for (const row of rows) {
 				const inputs = { x: number(row.x), tag: tag(row.tag) }
-				const result = evaluate(handle, inputs)
+				const result = evaluateDecision(handle, inputs)
 				expect(result.success)
 					.toBe(true)
 				if (result.success && result.output.type !== 'record') {
@@ -71,10 +71,10 @@ describe('mixed-domain end-to-end differential verification', () => {
 					expect(result.terminal.path)
 						.toEqual(['nodes', row.selected ? 'selected' : 'fallback'])
 				}
-				expect(trace(handle, inputs).result)
+				expect(traceDecision(handle, inputs).result)
 					.toEqual(result)
 			}
-			const report = analyze(handle, { kind: 'assertion', targets: [
+			const report = analyzeDecision(handle, { kind: 'assertion', targets: [
 				{ path: ['assertions', 'nonnegative'], invocationPath: [] },
 				{ path: ['assertions', 'hasOne'], invocationPath: [] },
 			] })

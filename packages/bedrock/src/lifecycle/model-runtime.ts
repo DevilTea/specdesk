@@ -1,30 +1,30 @@
 import type { CompiledModel } from './model-compiler'
-import type { ReachableEntry, ValidDefinition, VerifiedModel } from './model-definition'
-import type { Snapshot, TransitionResult } from './model-engine'
+import type { ReachableEntry, ValidLifecycleDefinition, VerifiedModel } from './model-definition'
+import type { LifecycleSnapshot, TransitionResult } from './model-engine'
 import type { EventOf, PayloadSend, PossibleFilter, StateOf, TransitionFilter, TransitionResultOf } from './model-types'
 import { getVerifiedModel } from './model-definition'
 import { evaluateVerifiedEdge, reachableEntry } from './model-graph'
 
-export interface TransitionPayload<D extends ValidDefinition, F = unknown> extends TransitionResultOf<D, F> {
-	readonly runtime: Runtime<D>
+export interface TransitionPayload<D extends ValidLifecycleDefinition, F = unknown> extends TransitionResultOf<D, F> {
+	readonly runtime: LifecycleRuntime<D>
 	readonly send: PayloadSend<D, F>
 }
 
-export type TransitionHandler<D extends ValidDefinition, F = unknown> = (payload: TransitionPayload<D, F>) => unknown
+export type TransitionHandler<D extends ValidLifecycleDefinition, F = unknown> = (payload: TransitionPayload<D, F>) => unknown
 
-export interface Runtime<D extends ValidDefinition = ValidDefinition> {
+export interface LifecycleRuntime<D extends ValidLifecycleDefinition = ValidLifecycleDefinition> {
 	readonly currentState: StateOf<D>
 	readonly isFinal: boolean
 	readonly isDestroyed: boolean
 	readonly can: (event: string) => boolean
 	readonly send: (event: EventOf<D>) => void
 	readonly onTransition: ((handler: TransitionHandler<D>) => () => void) & (<const F extends TransitionFilter<D>>(filter: F & PossibleFilter<D, F>, handler: TransitionHandler<D, F>) => () => void)
-	readonly onBeforeDestroy: (handler: (runtime: Runtime<D>) => unknown) => () => void
+	readonly onBeforeDestroy: (handler: (runtime: LifecycleRuntime<D>) => unknown) => () => void
 	readonly onAfterDestroy: (handler: () => unknown) => () => void
 	readonly destroy: () => void
 }
 
-interface Filter { readonly source?: Snapshot, readonly event?: string, readonly target?: Snapshot }
+interface Filter { readonly source?: LifecycleSnapshot, readonly event?: string, readonly target?: LifecycleSnapshot }
 
 function invalidFilter(): never {
 	throw new TypeError('Invalid transition filter.')
@@ -45,7 +45,7 @@ function ownEntries(value: unknown): [string, unknown][] {
 		})
 }
 
-function filterNode(model: CompiledModel, value: unknown): string | Snapshot {
+function filterNode(model: CompiledModel, value: unknown): string | LifecycleSnapshot {
 	if (model.kind === 'fsm') {
 		if (typeof value !== 'string' || !model.states.has(value))
 			return invalidFilter()
@@ -60,9 +60,9 @@ function filterNode(model: CompiledModel, value: unknown): string | Snapshot {
 		})))
 }
 
-function filterSnapshot(model: CompiledModel, value: unknown): Snapshot {
+function filterSnapshot(model: CompiledModel, value: unknown): LifecycleSnapshot {
 	if (model.kind === 'composition')
-		return filterNode(model, value) as Snapshot
+		return filterNode(model, value) as LifecycleSnapshot
 	return Object.freeze(Object.fromEntries(ownEntries(value)
 		.map(([key, child]) => {
 			if (key !== model.id)
@@ -88,7 +88,7 @@ function captureFilter(model: CompiledModel, input: unknown): Filter {
 	}
 }
 
-function matchesSnapshot(snapshot: Snapshot, filter: Snapshot): boolean {
+function matchesSnapshot(snapshot: LifecycleSnapshot, filter: LifecycleSnapshot): boolean {
 	return Object.entries(filter)
 		.every(([key, expected]) => {
 			if (!Object.hasOwn(snapshot, key))
@@ -131,7 +131,7 @@ interface InternalPayload extends TransitionResult {
 }
 
 interface InternalRuntime {
-	readonly currentState: Snapshot
+	readonly currentState: LifecycleSnapshot
 	readonly isFinal: boolean
 	readonly isDestroyed: boolean
 	readonly can: (event: string) => boolean
@@ -289,6 +289,6 @@ function instantiate(model: VerifiedModel): InternalRuntime {
  * 唯一的型別邊界：從模型推導的型別由真正、已驗證的 definition 保證；
  * 實作絕對不會捏造有型別的狀態。
  */
-export function createRuntime<D extends ValidDefinition>(definition: D): Runtime<D> {
-	return instantiate(getVerifiedModel(definition)) as unknown as Runtime<D>
+export function createLifecycleRuntime<D extends ValidLifecycleDefinition>(definition: D): LifecycleRuntime<D> {
+	return instantiate(getVerifiedModel(definition)) as unknown as LifecycleRuntime<D>
 }

@@ -1,8 +1,8 @@
-import type { Config, FSMConfig } from './config'
-import type { ValidDefinition } from './model-definition'
-import type { MicrostepTrace, Snapshot } from './model-engine'
+import type { FSMConfig, LifecycleConfig } from './config'
+import type { ValidLifecycleDefinition } from './model-definition'
+import type { LifecycleSnapshot, MicrostepTrace } from './model-engine'
 
-type ConfigOf<T> = T extends ValidDefinition<infer C> ? C : T extends Config ? T : never
+type ConfigOf<T> = T extends ValidLifecycleDefinition<infer C> ? C : T extends LifecycleConfig ? T : never
 type TextKeys<T> = T extends unknown ? `${Extract<keyof T, string | number>}` : never
 type TextMap<T> = { readonly [K in keyof T as K extends string | number ? `${K}` : never]: T[K] }
 type Field<T, K extends PropertyKey> = T extends unknown ? K extends keyof T ? T[K] : never : never
@@ -10,23 +10,23 @@ type KeysOfMap<T, K extends PropertyKey> = [NonNullable<Field<T, K>>] extends [n
 
 type Scope = readonly object[]
 type RequiredKeys<T> = { [K in keyof T]-?: Record<never, never> extends Pick<T, K> ? never : K }[keyof T]
-type UnknownNode = string | Snapshot
+type UnknownNode = string | LifecycleSnapshot
 type StateKey<C extends FSMConfig> = TextKeys<C['states']>
 
 // A lookup returns the definition together with the scope at its declaration
 // site. Dropping the preceding scopes prevents dynamic/use-site shadowing.
 type Resolve<K extends string, Env extends Scope>
 	= Env extends readonly [infer Local extends object, ...infer Outer extends Scope]
-		? string extends K ? [Config, Scope]
-			: string extends keyof Local ? [Config, Scope]
-				: K extends keyof Local ? K extends RequiredKeys<Local> ? [Extract<Local[K], Config>, Env] : [Config, Scope]
+		? string extends K ? [LifecycleConfig, Scope]
+			: string extends keyof Local ? [LifecycleConfig, Scope]
+				: K extends keyof Local ? K extends RequiredKeys<Local> ? [Extract<Local[K], LifecycleConfig>, Env] : [LifecycleConfig, Scope]
 					: Resolve<K, Outer>
-		: [Config, Scope]
+		: [LifecycleConfig, Scope]
 
 type LocalScope<C> = C extends { readonly defs: infer D }
 	? TextMap<D>
 	: [NonNullable<Field<C, 'defs'>>] extends [never] ? Record<never, never>
-			: Readonly<Record<string, Config>>
+			: Readonly<Record<string, LifecycleConfig>>
 
 type ResolveNode<K, Env extends Scope, Depth extends readonly unknown[]> = K extends string
 	? Resolve<K, Env> extends [infer C, infer DeclarationEnv extends Scope]
@@ -41,7 +41,7 @@ type NodeState<C, Env extends Scope, Depth extends readonly unknown[]>
 	= Depth['length'] extends 12 ? UnknownNode
 		: C extends FSMConfig ? StateKey<C>
 			: C extends { readonly kind: 'composition', readonly members: infer M }
-				? string extends keyof M ? Snapshot
+				? string extends keyof M ? LifecycleSnapshot
 					: { readonly [K in keyof TextMap<M>]: ResolveNode<TextMap<M>[K], readonly [LocalScope<C>, ...Env], readonly [...Depth, 0]> }
 				: UnknownNode
 
@@ -49,8 +49,8 @@ type RootFSMState<I extends string, S> = I extends unknown ? { readonly [K in I]
 
 type RootState<C> = C extends FSMConfig
 	? RootFSMState<C['id'], StateKey<C>>
-	: C extends { readonly kind: 'composition' } ? Extract<NodeState<C, [], []>, Snapshot>
-		: Snapshot
+	: C extends { readonly kind: 'composition' } ? Extract<NodeState<C, [], []>, LifecycleSnapshot>
+		: LifecycleSnapshot
 
 export type StateOf<T> = RootState<ConfigOf<T>>
 
@@ -61,7 +61,7 @@ type FSMEvent<C extends FSMConfig, K extends StateKey<C> = StateKey<C>> = K exte
 type ConfigEvent<C> = C extends FSMConfig ? FSMEvent<C> : C extends { readonly kind: 'composition' } ? KeysOfMap<C, 'events'> : never
 
 export type EventOf<T> = ConfigEvent<ConfigOf<T>>
-export type ObservableOf<T> = ConfigOf<T> extends infer C ? C extends Config ? KeysOfMap<C, 'observables'> : never : never
+export type ObservableOf<T> = ConfigOf<T> extends infer C ? C extends LifecycleConfig ? KeysOfMap<C, 'observables'> : never : never
 type ObservableValues<O> = O extends object
 	? string extends TextKeys<O> ? Readonly<Partial<Record<string, boolean>>> : { readonly [K in keyof O as K extends string | number ? `${K}` : never]: boolean }
 	: Readonly<Record<never, never>>
@@ -69,7 +69,7 @@ type ObservableMap<C> = C extends { readonly observables: infer O }
 	? ObservableValues<O>
 	: Readonly<Partial<Record<KeysOfMap<C, 'observables'>, boolean>>>
 export type ObservablesOf<T> = ObservableMap<ConfigOf<T>>
-export type SignalOf<T> = ConfigOf<T> extends infer C ? C extends Config ? KeysOfMap<C, 'emits'> : never : never
+export type SignalOf<T> = ConfigOf<T> extends infer C ? C extends LifecycleConfig ? KeysOfMap<C, 'emits'> : never : never
 export type StateKeyOf<T> = ConfigOf<T> extends infer C ? C extends FSMConfig ? StateKey<C> : never : never
 
 interface RawEdge { readonly source: string, readonly event: string, readonly target: string }

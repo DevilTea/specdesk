@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { performance } from 'node:perf_hooks'
 import process from 'node:process'
-import { analyze, compareDefinitions, createDefinition, evaluate, flattenDefinition, getPaths, optimizeDefinition, trace } from 'bedrock/decision'
+import { analyzeDecision as analyze, compareDecisions as compareDefinitions, defineDecision as createDefinition, evaluateDecision as evaluate, flattenDecision as flattenDefinition, getDecisionPaths as getPaths, optimizeDecision as optimizeDefinition, traceDecision as trace } from 'bedrock/decision'
 
 const bool = value => ({ type: 'boolean', value })
 const eq = (left, right) => ({ op: 'eq', args: [left, right] })

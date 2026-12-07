@@ -2,7 +2,7 @@
 
 > 只提供 ESM 的套件。
 
-依 D310，原本的 `@deviltea/merifold` 併進 private 套件 `bedrock`，從 `bedrock/lifecycle`、`bedrock/lifecycle/vue`、`bedrock/lifecycle/schema.json` 匯入，不發布到 npm。下面的 API 和行為照舊；npm 上既有的 `@deviltea/merifold` 版本（到 0.2.0）照舊留著，不再發布新版。
+依 D310，原本的 `@deviltea/merifold` 併進 private 套件 `bedrock`，從 `bedrock/lifecycle`、`bedrock/lifecycle/vue`、`bedrock/lifecycle/schema.json` 匯入，不發布到 npm。行為照舊；公開名稱依 D311 加上模組前綴（例如 `define` 改成 `defineLifecycle`、`createRuntime` 改成 `createLifecycleRuntime`，對照表見 `docs/packages/bedrock-inventory.md` 第 6 節），下面的範例已經是新名稱；npm 上既有的 `@deviltea/merifold` 版本（到 0.2.0）照舊留著，不再發布新版。
 
 ## 概覽
 
@@ -17,9 +17,9 @@ Merifold 是可以組合的引擎，用來建模、驗證和執行有限的行�
 ## 單獨的 FSM
 
 ```ts
-import { assertValidDefinition, createRuntime, define } from 'bedrock/lifecycle'
+import { assertValidLifecycle, createLifecycleRuntime, defineLifecycle } from 'bedrock/lifecycle'
 
-const definition = define({
+const definition = defineLifecycle({
 	kind: 'fsm',
 	id: 'download',
 	initial: 'idle',
@@ -30,9 +30,9 @@ const definition = define({
 	},
 	emits: { completed: { target: 'done' } },
 })
-assertValidDefinition(definition)
+assertValidLifecycle(definition)
 
-const runtime = createRuntime(definition)
+const runtime = createLifecycleRuntime(definition)
 const stop = runtime.onTransition({ event: 'finish' }, ({ transition, signals, send }) => {
 	console.log(transition.target.download) // 'done'
 	console.log(signals) // ['completed']
@@ -55,7 +55,7 @@ runtime.destroy()
 composition 用 `defs` 裡宣告的名稱引用其他模型來組合。即使好幾個成員引用同一個宣告，每個成員也各有獨立的狀態。composition 的公開事件對應到直接成員的事件；它的路由把成員的 signal 接到成員的事件。廣播和跨層定址成員都不會隱含發生。
 
 ```ts
-import { assertValidDefinition, createRuntime, define } from 'bedrock/lifecycle'
+import { assertValidLifecycle, createLifecycleRuntime, defineLifecycle } from 'bedrock/lifecycle'
 
 const task = {
 	kind: 'fsm',
@@ -68,7 +68,7 @@ const task = {
 	emits: { completed: { target: 'done' } },
 } as const
 
-const definition = define({
+const definition = defineLifecycle({
 	kind: 'composition',
 	id: 'pipeline',
 	defs: { task },
@@ -81,8 +81,8 @@ const definition = define({
 	finalMembers: ['first', 'second'],
 	emits: { completed: { final: true } },
 })
-assertValidDefinition(definition)
-const runtime = createRuntime(definition)
+assertValidLifecycle(definition)
+const runtime = createLifecycleRuntime(definition)
 
 runtime.onTransition(({ transition, signals, trace }) => {
 	console.log(transition.target) // { first: 'done', second: 'done' }
@@ -92,7 +92,7 @@ runtime.onTransition(({ transition, signals, trace }) => {
 runtime.send('run')
 ```
 
-- `defs` 放原始的 FSM 或 Composition config，不是 Definition 包裝。成員用字串引用宣告的 key。Definition 的 ID、宣告的 key 和成員的 key 彼此獨立。
+- `defs` 放原始的 FSM 或 Composition config，不是 LifecycleDefinition 包裝。成員用字串引用宣告的 key。LifecycleDefinition 的 ID、宣告的 key 和成員的 key 彼此獨立。
 - 宣告的查找是詞法範圍：內層的宣告遮蔽外層的同名宣告，可以先引用後宣告，被引用的 composition 在它自己宣告的位置解析自己的成員。宣告之間的相依循環不合法；FSM 狀態之間的循環合法。
 - `events` 把每個公開事件對應到非空的成員目的地陣列。所有目的地都可用時，這個公開事件才可用。
 - `routes` 把直接成員的公開 signal 對應到非空的目的地陣列。預設是必要投遞。標了 `optional: true` 的目的地不可用時會略過，但選用投遞不會掩蓋無效的引用、衝突或不終止。
@@ -103,15 +103,15 @@ macrostep 是一個根事件引起的全部行為。它的 microstep 是同步�
 
 根 FSM 的快照把狀態包在模型 ID 底下；根 composition 的快照用成員的 key，一路遞迴。子 FSM 的 trace 用那個 FSM 自己的 ID，外層 composition 的快照則用成員的 key。
 
-## Definition、診斷和驗證
+## LifecycleDefinition、診斷和驗證
 
 ```ts
-import { createRuntime, define } from 'bedrock/lifecycle'
+import { createLifecycleRuntime, defineLifecycle } from 'bedrock/lifecycle'
 
 const input: unknown = JSON.parse(jsonText)
-const definition = define(input)
+const definition = defineLifecycle(input)
 if (definition.valid) {
-	const runtime = createRuntime(definition)
+	const runtime = createLifecycleRuntime(definition)
 	console.log(runtime.currentState)
 }
 else {
@@ -119,7 +119,7 @@ else {
 }
 ```
 
-`define(input, options?)` 接受有型別的字面值，也接受 unknown 的輸入，回傳 discriminated union `Definition<C>`。只有完整、成功的驗證才會產生真正的 `ValidDefinition<C>`。所有宣告的模型（包括沒用到的宣告）都會分別驗證：先探索它們可達的公開事件路徑，再驗證父層的協作。valid definition 裡有不可變的原始 config 資料、診斷和統計。invalid definition 把原始輸入保留成 unknown。複製品、反序列化出來的包裝，以及另一個套件實例產生的包裝，都不能建立 runtime；要持久保存的是 config 資料，之後再呼叫一次 `define`。
+`defineLifecycle(input, options?)` 接受有型別的字面值，也接受 unknown 的輸入，回傳 discriminated union `LifecycleDefinition<C>`。只有完整、成功的驗證才會產生真正的 `ValidLifecycleDefinition<C>`。所有宣告的模型（包括沒用到的宣告）都會分別驗證：先探索它們可達的公開事件路徑，再驗證父層的協作。valid definition 裡有不可變的原始 config 資料、診斷和統計。invalid definition 把原始輸入保留成 unknown。複製品、反序列化出來的包裝，以及另一個套件實例產生的包裝，都不能建立 runtime；要持久保存的是 config 資料，之後再呼叫一次 `defineLifecycle`。
 
 診斷有 `code`、`severity`、`message` 和由字串片段組成的 `path`。行為錯誤附上模型內的反例：公開事件序列和失敗的 frame，包括宣告和成員的路徑、來源快照和進行中的快照、待處理的事件和部分 trace。廣度優先探索在探索過的模型裡找到最短的公開事件反例，但內部的 microstep 序列不一定最短。
 
@@ -129,13 +129,13 @@ else {
 | `incomplete` | 必要的驗證沒辦法在上限內完成；不允許執行 |
 | `warning` | 已驗證的觀察，例如不可達的狀態、沒用到的宣告、不可用的事件、不是 final 的 dead end 或沒用到的路由；不影響執行 |
 
-`DefineOptions.validation` 接受部分的 `ValidationLimits`：`maxWork`、`maxDataNodes`、`maxDepth`、`maxSnapshots`、`maxTransitions` 和 `maxMacrostepWork`。這些上限由編譯和所有宣告的模型共用，另外每個完整的 macrostep 還有自己的上限。用更大、合適的預算重試，可能讓 incomplete 的 definition 完成驗證，但不會讓真正的違規變成合法。值必須是非負的安全整數；depth 最多 128。統計回報完整或部分的狀態、資料節點數、編譯和驗證過的模型數、`materializedSnapshots`（所有宣告的模型保留的可達索引項目，加上為了診斷額外立即建立的快照）、`exploredTransitions`（求值過的可用 macrostep）、work，以及觀察到的最大 macrostep work。work 單位是實作內部的計數，不保證牆上時間、heap 或 sandbox。校準過的預設值是 10,000,000 個 work 單位、100,000 個資料節點、depth 128、50,000 個快照、250,000 個轉移，以及每個 macrostep 250,000 個 work 單位。第一個用完的上限會停止驗證。`maxSnapshots` 和 `maxTransitions` 限制的是驗證實際的計數，不是圖在邏輯上的大小。安全的時候，引擎會自動對比較大的獨立乘積使用精確的相依分解，否則用明確的廣度優先探索。共用的事件和路由會把參與的成員綁在一起；有 final 閘門的 composition 改用明確探索。兩種做法都會驗證每個宣告的模型和完整的可達行為。資源計數描述實際的演算法，不保證是邏輯圖的下界。量測到的取捨和可重現的 benchmark 見[驗證報告](https://github.com/DevilTea/specdesk/blob/main/packages/bedrock/docs/lifecycle/verification/tiny-state-machine-composition.md)。
+`DefineLifecycleOptions.validation` 接受部分的 `LifecycleValidationLimits`：`maxWork`、`maxDataNodes`、`maxDepth`、`maxSnapshots`、`maxTransitions` 和 `maxMacrostepWork`。這些上限由編譯和所有宣告的模型共用，另外每個完整的 macrostep 還有自己的上限。用更大、合適的預算重試，可能讓 incomplete 的 definition 完成驗證，但不會讓真正的違規變成合法。值必須是非負的安全整數；depth 最多 128。統計回報完整或部分的狀態、資料節點數、編譯和驗證過的模型數、`materializedSnapshots`（所有宣告的模型保留的可達索引項目，加上為了診斷額外立即建立的快照）、`exploredTransitions`（求值過的可用 macrostep）、work，以及觀察到的最大 macrostep work。work 單位是實作內部的計數，不保證牆上時間、heap 或 sandbox。校準過的預設值是 10,000,000 個 work 單位、100,000 個資料節點、depth 128、50,000 個快照、250,000 個轉移，以及每個 macrostep 250,000 個 work 單位。第一個用完的上限會停止驗證。`maxSnapshots` 和 `maxTransitions` 限制的是驗證實際的計數，不是圖在邏輯上的大小。安全的時候，引擎會自動對比較大的獨立乘積使用精確的相依分解，否則用明確的廣度優先探索。共用的事件和路由會把參與的成員綁在一起；有 final 閘門的 composition 改用明確探索。兩種做法都會驗證每個宣告的模型和完整的可達行為。資源計數描述實際的演算法，不保證是邏輯圖的下界。量測到的取捨和可重現的 benchmark 見[驗證報告](https://github.com/DevilTea/specdesk/blob/main/packages/bedrock/docs/lifecycle/verification/tiny-state-machine-composition.md)。
 
-發布的 draft-07 JSON Schema 在 `bedrock/lifecycle/schema.json`，它驗證遞迴的 Config 結構，不驗證引用、可達性或行為。Config 資料要和 JSON 相容：一般物件或 null prototype 物件、密集陣列、有限的數字、字串、布林值和 null。明確的 undefined、accessor、不可列舉的自有欄位、symbol、循環和特殊物件都會被拒絕。Config 和狀態的 metadata 會保留；路由和選擇器的結構不接受未知欄位。這不是給不受信任的 JavaScript proxy 用的 sandbox。
+發布的 draft-07 JSON Schema 在 `bedrock/lifecycle/schema.json`，它驗證遞迴的 LifecycleConfig 結構，不驗證引用、可達性或行為。LifecycleConfig 資料要和 JSON 相容：一般物件或 null prototype 物件、密集陣列、有限的數字、字串、布林值和 null。明確的 undefined、accessor、不可列舉的自有欄位、symbol、循環和特殊物件都會被拒絕。LifecycleConfig 和狀態的 metadata 會保留；路由和選擇器的結構不接受未知欄位。這不是給不受信任的 JavaScript proxy 用的 sandbox。
 
 ## 純函式的圖 API
 
-所有查詢都要求真正的 valid definition。以快照為參數的查詢要求快照完整、已知而且可達，比較的是值，不是物件的同一性。`SnapshotError.code` 分成 `INVALID_SNAPSHOT`、`UNKNOWN_STATE` 和 `UNREACHABLE_SNAPSHOT`。
+所有查詢都要求真正的 valid definition。以快照為參數的查詢要求快照完整、已知而且可達，比較的是值，不是物件的同一性。`LifecycleSnapshotError.code` 分成 `INVALID_SNAPSHOT`、`UNKNOWN_STATE` 和 `UNREACHABLE_SNAPSHOT`。
 
 | 函式 | 結果 |
 | --- | --- |
@@ -160,7 +160,7 @@ else {
 任何 FSM 或 Composition 都可以加上選用的 `assertions` 表，宣告具名的驗證義務，不改變轉移的語意。例如：
 
 ```ts
-import { assertValidDefinition, define, verifyAssertions } from 'bedrock/lifecycle'
+import { assertValidLifecycle, defineLifecycle, verifyLifecycleAssertions } from 'bedrock/lifecycle'
 
 const config = {
 	kind: 'fsm',
@@ -185,14 +185,14 @@ const config = {
 	},
 } as const
 
-const definition = define(config)
-assertValidDefinition(definition)
-const report = verifyAssertions(definition)
+const definition = defineLifecycle(config)
+assertValidLifecycle(definition)
+const report = verifyLifecycleAssertions(definition)
 ```
 
-`define()` 檢查 assertion 的結構和每一個引用（包括短路的分支），輸入無效時給 `INVALID_ASSERTION` 診斷。它不證明命題本身。`verifyAssertions()` 要求真正的 valid definition，對每個有 assertion 的宣告在它原本的詞法範圍驗證一次，沒用到的宣告也一樣。它不修改 definition，不改變事件的可用性；義務不成立時也不阻止建立 runtime。
+`defineLifecycle()` 檢查 assertion 的結構和每一個引用（包括短路的分支），輸入無效時給 `INVALID_ASSERTION` 診斷。它不證明命題本身。`verifyLifecycleAssertions()` 要求真正的 valid definition，對每個有 assertion 的宣告在它原本的詞法範圍驗證一次，沒用到的宣告也一樣。它不修改 definition，不改變事件的可用性；義務不成立時也不阻止建立 runtime。
 
-| Assertion kind | 量化方式 |
+| LifecycleAssertion kind | 量化方式 |
 | --- | --- |
 | `invariant` | 所有可達的已提交快照（包括初始快照）裡，符合選用的快照 predicate `when` 的，都必須滿足 `assert`。 |
 | `transition` | 選用的公開事件 `event`（省略時是所有事件）所有可用的 macrostep 裡，來源符合選用的 `when` 的，都必須滿足 `assert`。`assert` 裡的快照 predicate 看的是目標快照。 |
@@ -219,7 +219,7 @@ predicate 是格式固定的 JSON 物件。選用的 `member` 選一個直接成
 
 未來狀態的義務只在觸發點判斷 `when`，之後不需要一直成立。目標可能一開始就成立（零步）。上界是非負的安全整數，計算所有已提交的公開 macrostep，包括自我轉移和無關的獨立事件，不計內部的 microstep，也不是秒數。對 response 來說，在目標之前結束的極大路徑（包括 final 或不是 final 的 dead end）算失敗；避開目標的循環可以把整個上界用完。模型不假設可用的事件真的會被送出。
 
-`verifyAssertions(definition, { analysis: { maxWork, maxSnapshots, maxTransitions } })` 接受選用的部分上限（預設 10,000,000、50,000、250,000）。所有宣告、assertion 和獨立的分析案例共用這些上限。每個求值的 macrostep 都用原本驗證過的引擎和它量測過的上限。計數的是實際發現的分析代表和求值過的邊（不同 assertion 之間重複的也算），不是邏輯上的覆蓋，也不是牆上時間。每個結果都有宣告內的 assertion `path`、`kind` 和 `status`：
+`verifyLifecycleAssertions(definition, { analysis: { maxWork, maxSnapshots, maxTransitions } })` 接受選用的部分上限（預設 10,000,000、50,000、250,000）。所有宣告、assertion 和獨立的分析案例共用這些上限。每個求值的 macrostep 都用原本驗證過的引擎和它量測過的上限。計數的是實際發現的分析代表和求值過的邊（不同 assertion 之間重複的也算），不是邏輯上的覆蓋，也不是牆上時間。每個結果都有宣告內的 assertion `path`、`kind` 和 `status`：
 
 - `pass`、`fail` 是確定的結論。invariant 和 transition 失敗時附上最短的公開事件 witness，以及違規的快照或 source、event、target 和公開 signal。reachability 成功時附上最短的 witness；reachability 失敗時不會捏造反例。recoverability 失敗時回報走到違規快照的最短前綴，以及 `minimumSteps`（精確的最短恢復距離，沒有路徑時是 null）。response 失敗時回報最短的觸發前綴、違規快照、決定性的合法 `continuation`、結束的 `target` 和 `reason: deadline | dead-end`；合起來的 trace 不一定是全域最短。未來狀態的 pass 附上 `maximumSteps`（所有符合條件的來源裡最大的最短恢復距離或最差的回應長度，空真時是 null）。
 - 全稱的 pass 附上 `applicability: 'matched' | 'none'`；`none` 表示沒有符合條件的快照或邊。`assert` 裡的蘊含也可能空真；前件的覆蓋不會另外追蹤。
@@ -258,19 +258,19 @@ const config = {
 } as const
 ```
 
-父層可以用 `{ kind: 'observable', member: 'task', name: 'completed' }` 讀直接成員的具名 export。在父層的 observable 或 assertion 裡用這個 atom，就不必公開內部後代的路徑。observable 宣告只能引用直接子層的 observable；assertion 還可以引用宣告自己的 export。其他所有快照 predicate 形式都支援。沒有邊的 predicate、本地 observable 引用的循環、callback 或任意計算出來的業務資料。子層的 `enabled` 和 final 觀察維持上面說明的本地語意。define 會驗證每個詞法範圍裡的 observable 宣告（包括沒用到的），結構或引用無效時給 `INVALID_OBSERVABLE` 診斷。初始的 export 在共用的驗證預算內求值並保留；這不代表對 observable 的值做了一般性的證明。
+父層可以用 `{ kind: 'observable', member: 'task', name: 'completed' }` 讀直接成員的具名 export。在父層的 observable 或 assertion 裡用這個 atom，就不必公開內部後代的路徑。observable 宣告只能引用直接子層的 observable；assertion 還可以引用宣告自己的 export。其他所有快照 predicate 形式都支援。沒有邊的 predicate、本地 observable 引用的循環、callback 或任意計算出來的業務資料。子層的 `enabled` 和 final 觀察維持上面說明的本地語意。defineLifecycle 會驗證每個詞法範圍裡的 observable 宣告（包括沒用到的），結構或引用無效時給 `INVALID_OBSERVABLE` 診斷。初始的 export 在共用的驗證預算內求值並保留；這不代表對 observable 的值做了一般性的證明。
 
 `getObservables(definition, snapshot)` 回傳根 export 的凍結布林表（沒有時是空表）。它和其他純函式查詢一樣，驗證 definition 是真正的，而且快照完整、可達。`ObservableOf<T>` 推導字面的名稱，`ObservablesOf<T>` 推導唯讀的值；宣告被放寬或是選用時，保守地推導成選用。求值使用 definition 的 work 和 depth 上限；超過上限時丟出帶 `reason` 的 `ObservableBudgetError`，不會捏造值。同一次查詢內的 memoization 會重用重複的子運算式；沒有跨查詢或跨狀態的快取。R1 到 R3 的分析把求值算在自己共用的分析預算裡，必要時回傳 incomplete。runtime 和 Vue binding 沒有改變；Vue 的使用端可以在需要時計算 `getObservables(definition, currentState.value)`。
 
 ## 以模型產生測試計畫
 
-`generateTestPlan(definition, options?)` 從真正、已驗證的 definition 推導出不可變、和 JSON 相容的測試素材。它不執行應用程式，也不改變 Config、Runtime 或 assertion 的語意。
+`generateTestPlan(definition, options?)` 從真正、已驗證的 definition 推導出不可變、和 JSON 相容的測試素材。它不執行應用程式，也不改變 LifecycleConfig、LifecycleRuntime 或 assertion 的語意。
 
 ```ts
-import { assertValidDefinition, define, generateTestPlan } from 'bedrock/lifecycle'
+import { assertValidLifecycle, defineLifecycle, generateTestPlan } from 'bedrock/lifecycle'
 
-const definition = define(config)
-assertValidDefinition(definition)
+const definition = defineLifecycle(config)
+assertValidLifecycle(definition)
 
 const plan = generateTestPlan(definition, {
 	coverage: { kind: 'groups', pairs: [['payment', 'panel']] },
@@ -304,29 +304,29 @@ const plan = generateTestPlan(definition, {
 
 ## 行為差異和影響分析
 
-這三個分析函式接受真正、已驗證的 definition，不修改 Config 或 Runtime：
+這三個分析函式接受真正、已驗證的 definition，不修改 LifecycleConfig 或 LifecycleRuntime：
 
 ```ts
-import { analyzeTestPlanImpact, compareAssertions, compareBehavior, generateTestPlan } from 'bedrock/lifecycle'
+import { analyzeTestPlanImpact, compareLifecycleAssertions, compareLifecycleBehavior, generateTestPlan } from 'bedrock/lifecycle'
 
-const behavior = compareBehavior(before, after)
-const assertions = compareAssertions(before, after)
+const behavior = compareLifecycleBehavior(before, after)
+const assertions = compareLifecycleAssertions(before, after)
 const previousPlan = generateTestPlan(before, { includeDisabled: true })
 const impact = analyzeTestPlanImpact(before, after, previousPlan)
 ```
 
 **行為比較。** 預設的 `projection: full` 對齊要求根 ID、根 kind 和遞迴的快照 key、葉節點結構都相同。狀態標籤、公開事件名稱和 signal 名稱都是字面的觀察；不推測重新命名，也沒有自訂對應。內部的宣告 ID 和 key 可以改，不影響這些觀察。比較的是初始和可達的已提交快照、根 observable 的值、可用事件集合、final 和 dead end 狀態，以及有順序的公開 signal 序列（包括次數）。物件 key 的順序不重要；陣列的順序會保留。內部的 microstep trace、observer 的行為、assertion 運算式和外部應用程式的行為都不在這個投影裡。
 
-`compareBehavior` 另外用 `structuralChanged` 回報 Config 結構是否相等，加上 `interfaces`（新增或移除的宣告事件、signal 和 observable 名稱，以及 final 契約的變化）。不可達的介面變化可以和狀態 `same` 同時存在。這些 metadata 欄位還沒確定時是 null。它的狀態是：
+`compareLifecycleBehavior` 另外用 `structuralChanged` 回報 LifecycleConfig 結構是否相等，加上 `interfaces`（新增或移除的宣告事件、signal 和 observable 名稱，以及 final 契約的變化）。不可達的介面變化可以和狀態 `same` 同時存在。這些 metadata 欄位還沒確定時是 null。它的狀態是：
 
 - `same`：在指定的觀察投影下完全相等；這不代表一般的 API 相容，也不代表實作等價。
 - `different`：走到觀察差異的最短共同合法事件序列，附上事前和事後的觀察、改變的 `fields`，以及適用時最後一個 macrostep 的公開 `signals`。空路徑表示初始觀察就不同。可用性的差異停在可用事件不同的來源快照。
 - `unaligned`：根 ID、kind、快照結構（full）或 observable 介面（observables）沒辦法對齊。不猜測重新命名。
 - `incomplete`：用完分析上限；選用的 `knownDifference` 是真的 witness，但不保證是全域最短。
 
-明確指定 `compareBehavior(before, after, { projection: "observables" })` 時，比較的是名稱相同、非空的根 export 和它們的布林值、可用事件、final 和 dead end，以及有順序的公開 signal。它要求根 ID 和 kind 相同，但允許內部的快照結構不同。底層的快照保留下來給診斷用的 witness，不參與投影後的相等判斷。成對狀態的 BFS 必須追蹤兩邊完整的快照，因為只靠相等的觀察沒辦法預測之後的行為；這個模式使用保守、有界的完整成對探索。
+明確指定 `compareLifecycleBehavior(before, after, { projection: "observables" })` 時，比較的是名稱相同、非空的根 export 和它們的布林值、可用事件、final 和 dead end，以及有順序的公開 signal。它要求根 ID 和 kind 相同，但允許內部的快照結構不同。底層的快照保留下來給診斷用的 witness，不參與投影後的相等判斷。成對狀態的 BFS 必須追蹤兩邊完整的快照，因為只靠相等的觀察沒辦法預測之後的行為；這個模式使用保守、有界的完整成對探索。
 
-**投影對齊。** after 版本擴充 before 版本時（例如在任意深度新增成員），把 `alignment: "project"`（預設是 `"exact"`）傳給 `compareBehavior` 或 `analyzeTestPlanImpact`。它要求根 ID 和 kind 相同，而且 before 快照的每一條路徑都要存在於 after 快照裡，葉節點或 composition 的種類也相同。否則結果是 `unaligned`，原因是 `snapshot-shape`。
+**投影對齊。** after 版本擴充 before 版本時（例如在任意深度新增成員），把 `alignment: "project"`（預設是 `"exact"`）傳給 `compareLifecycleBehavior` 或 `analyzeTestPlanImpact`。它要求根 ID 和 kind 相同，而且 before 快照的每一條路徑都要存在於 after 快照裡，葉節點或 composition 的種類也相同。否則結果是 `unaligned`，原因是 `snapshot-shape`。
 
 接著比較會：
 
@@ -341,27 +341,27 @@ witness 的 `after` 觀察和影響分析的 `actual` 步驟都是投影過的�
 
 最短的 witness 依 UTF-16 的事件順序排。沒有閘門的獨立 composition 比較兩個版本相依分割的聯集，包括事件歸屬的改變。完整比較也會合併每個具名 observable 在兩個版本的相依關係；涵蓋整個根的相依關係改用完整探索。新耦合在一起的群組必須一起分析。有閘門或分不開的圖用完整探索。witness 是第一個例子，不是每條改變的邊的清單。
 
-**明確的重新命名。** `renameConfig(config, renames, options?)` 是純粹的 Config 轉換，不是分析。用它宣告哪些名稱改了。每個重新命名是 `{ kind, path?, from, to }`：
+**明確的重新命名。** `renameLifecycleConfig(config, renames, options?)` 是純粹的 LifecycleConfig 轉換，不是分析。用它宣告哪些名稱改了。每個重新命名是 `{ kind, path?, from, to }`：
 
 - `kind` 是 `state`、`event`、`signal`、`observable` 或 `member`。
 - `path` 是宣告的詞法路徑，例如 `["defs", "merge"]`。預設是根。
 
 轉換先編譯輸入，再改寫宣告的名稱和每個指向它的詞法引用，包括成員解析到這個宣告的父 composition 裡的引用：`events`、`routes`、`emits`、`finalMembers`，以及 predicate 的 `member`、`is`、`event`、`name`、`signal` 欄位。其他宣告裡同名的名稱，或同一個宣告裡其他命名空間的同名名稱，都不會動。未知的 metadata 欄位照原樣複製。所有重新命名同時套用，所以可以互換名稱。結果是全有或全無：
 
-- 成功時是 `{ ok: true, config, changes }`。`config` 是凍結、重新編譯過的。`changes` 依改寫後 Config 裡的路徑列出每個改寫的 key 或值，讓外部的錨點可以跟著更新。
+- 成功時是 `{ ok: true, config, changes }`。`config` 是凍結、重新編譯過的。`changes` 依改寫後 LifecycleConfig 裡的路徑列出每個改寫的 key 或值，讓外部的錨點可以跟著更新。
 - 失敗時是 `{ ok: false, diagnostics }`，內容是編譯器的診斷、位在 `["renames", index, field?]` 的 `INVALID_RENAME`（格式錯誤的項目、未知的路徑、宣告沒有的 kind、未知或重複的 `from`，或重新命名之後撞名），或 `VALIDATION_BUDGET_EXCEEDED`。
 
-選項使用 `define` 的 `validation.maxWork`、`maxDataNodes` 和 `maxDepth`。它不驗證行為；請對結果呼叫 `define`。要跨重新命名比較時，先重新命名舊的 Config 再比較：`compareBehavior(define(renamed.config), after)`。分析影響時，用原本的選項從重新命名過的舊 Config 重新產生先前的計畫。JavaScript 一律把看起來像整數的物件 key 排在前面，所以重新命名的 key 只在非整數 key 之間保持原本的位置。
+選項使用 `defineLifecycle` 的 `validation.maxWork`、`maxDataNodes` 和 `maxDepth`。它不驗證行為；請對結果呼叫 `defineLifecycle`。要跨重新命名比較時，先重新命名舊的 LifecycleConfig 再比較：`compareLifecycleBehavior(defineLifecycle(renamed.config), after)`。分析影響時，用原本的選項從重新命名過的舊 LifecycleConfig 重新產生先前的計畫。JavaScript 一律把看起來像整數的物件 key 排在前面，所以重新命名的 key 只在非整數 key 之間保持原本的位置。
 
-**Assertion 比較。** `compareAssertions` 用字面的宣告路徑加上 assertion key 配對，包括沒用到和重複使用、在原本詞法範圍裡的宣告。每個項目回報 `expression`（added、removed、changed、same）和 `outcome`（added、removed、changed、same、unknown），以及事前和事後的 R1 結果或 null。outcome 比較的是證明狀態和成功時的 applicability；只有 witness 或量到的 maximumSteps 改變時，outcome 不變。配對到的結果是 incomplete 時，outcome 是 unknown。added 和 removed 描述的是存在與否，不是真假。報告包含兩份驗證報告（還沒開始時是 null），以及狀態 complete 或 incomplete；結果可能只是部分清單。兩次驗證共用剩下的 work、快照和轉移上限，配對和比較另外計 work。
+**LifecycleAssertion 比較。** `compareLifecycleAssertions` 用字面的宣告路徑加上 assertion key 配對，包括沒用到和重複使用、在原本詞法範圍裡的宣告。每個項目回報 `expression`（added、removed、changed、same）和 `outcome`（added、removed、changed、same、unknown），以及事前和事後的 R1 結果或 null。outcome 比較的是證明狀態和成功時的 applicability；只有 witness 或量到的 maximumSteps 改變時，outcome 不變。配對到的結果是 incomplete 時，outcome 是 unknown。added 和 removed 描述的是存在與否，不是真假。報告包含兩份驗證報告（還沒開始時是 null），以及狀態 complete 或 incomplete；結果可能只是部分清單。兩次驗證共用剩下的 work、快照和轉移上限，配對和比較另外計 work。
 
-**測試計畫預期的影響。** `analyzeTestPlanImpact` 只接受 `generateTestPlan` 針對傳入的 before definition 回傳的那份真正、凍結的計畫，不接受複製品、重建的物件或從 JSON 匯入的資料。原本的 definition 和計畫要放在一起保存。要分析持久保存的素材時，先確認它的來源，再從釘住的舊 Config、產生器版本和選項重新產生計畫。沒有提供匯入不受信任成品的 API。它拿原計畫的初始觀察和每個保留案例的預期步驟，和 after definition 比較；每個案例在第一個改變的觀察停止。移除的宣告事件即使是不可用探測也會回報。報告包含 `unchanged`、附上範圍、案例和步驟索引（初始是 -1）的 `changed` 項目、原因、預期和實際的值、`notAnalyzed` 和 `priorPlanStatus`。complete 表示傳入計畫的所有案例都比較過了；先前 incomplete 的計畫仍然是不完整的證據。unaligned 和 incomplete 的報告不會把沒看過的案例歸類成 unchanged。不評估新模型的覆蓋和實際的測試執行。預期沒有改變，不代表可以略過外部測試或重用舊的執行證據。
+**測試計畫預期的影響。** `analyzeTestPlanImpact` 只接受 `generateTestPlan` 針對傳入的 before definition 回傳的那份真正、凍結的計畫，不接受複製品、重建的物件或從 JSON 匯入的資料。原本的 definition 和計畫要放在一起保存。要分析持久保存的素材時，先確認它的來源，再從釘住的舊 LifecycleConfig、產生器版本和選項重新產生計畫。沒有提供匯入不受信任成品的 API。它拿原計畫的初始觀察和每個保留案例的預期步驟，和 after definition 比較；每個案例在第一個改變的觀察停止。移除的宣告事件即使是不可用探測也會回報。報告包含 `unchanged`、附上範圍、案例和步驟索引（初始是 -1）的 `changed` 項目、原因、預期和實際的值、`notAnalyzed` 和 `priorPlanStatus`。complete 表示傳入計畫的所有案例都比較過了；先前 incomplete 的計畫仍然是不完整的證據。unaligned 和 incomplete 的報告不會把沒看過的案例歸類成 unchanged。不評估新模型的覆蓋和實際的測試執行。預期沒有改變，不代表可以略過外部測試或重用舊的執行證據。
 
 每個 API 都接受選用的 `{ analysis: { maxWork, maxSnapshots, maxTransitions } }`，預設 10,000,000 / 50,000 / 250,000，必須是非負的安全整數。work 計算比較和求值器的工作量，不是牆上時間或序列化的位元組。行為比較的計數是發現的成對代表和比較過的可用邊；assertion 比較的計數是兩次證明的總和；影響分析計算每個案例的重設和每一步觀察，以及嘗試比較的事件（包括不可用探測）。所有結果都不可變，而且和 JSON 相容。巢狀的行為改變時，要重新驗證父層。版本釘選、功能對應、adapter 的版本管理、實際的執行證據和驗收政策屬於整合層。
 
-## Runtime 和 TypeScript
+## LifecycleRuntime 和 TypeScript
 
-`Runtime<D>` 提供唯讀的 `currentState`、`isFinal`、`isDestroyed`，以及 `can(event: string): boolean`、有型別的 `send(event)`、`onTransition(handler)`、`onTransition(filter, handler)`、`onBeforeDestroy(handler)`、`onAfterDestroy(handler)` 和 `destroy()`。方法由 closure 實作，不依賴 receiver。
+`LifecycleRuntime<D>` 提供唯讀的 `currentState`、`isFinal`、`isDestroyed`，以及 `can(event: string): boolean`、有型別的 `send(event)`、`onTransition(handler)`、`onTransition(filter, handler)`、`onBeforeDestroy(handler)`、`onAfterDestroy(handler)` 和 `destroy()`。方法由 closure 實作，不依賴 receiver。
 
 - 每個成功的根 macrostep 都先提交完整的快照，再通知 observer 一次。不可變的 payload 剛好是 `{ transition, signals, trace, runtime, send }`。純函式的結果沒有 runtime 和 send。trace 由 microstep 組成，每個 microstep 有以成員 key 為索引、內容是遞迴結果的 `transitions` 表，以及記錄略過的選用路由的 `skipped`。FSM 的 trace 是空的。
 - filter 用深層的部分快照和自有 key，比對 source、event、target 的任意組合。filter 在註冊時複製。空的 filter 比對所有轉移，實際發生的自我轉移也會通知 observer。
@@ -369,7 +369,7 @@ witness 的 `after` 觀察和影響分析的 `actual` 步驟都是投影過的�
 - 巢狀的 send 依 FIFO 排隊；callback 是同步的，看到的是已提交的狀態。移除的 listener 會被略過，新的 listener 從下一次轉移開始。同步的錯誤不會阻止其他 observer 或排隊的事件；只有一個例外時原樣重新丟出，多個時合併成一個。Promise 的 rejection 由呼叫端負責。
 - 通知期間要求的 destroy 延到那次通知結束才執行，並丟棄排隊的工作。before-destroy 的 callback 可以讀 state、final 和 can，但不能 send、訂閱或 destroy。after-destroy 的 callback 在清理之後執行。銷毀後的 runtime 拒絕存取狀態和其他操作，只能讀 `isDestroyed` 和呼叫取消訂閱的函式。共用同一個模型的其他 runtime 不受影響。
 
-`StateOf<T>`、`EventOf<T>`、`SignalOf<T>`、`ObservableOf<T>`、`ObservablesOf<T>` 接受 Config 或 Definition。從字面的 config 推導型別時，會保留巢狀成員狀態的 union 和公開名稱，包括詞法引用。深層的部分 filter 會收窄必填的欄位；單獨的 FSM filter 保留依宣告的邊和目標推導 send 的能力。Composition 的型別不模擬排程或可達性。範圍很廣的 JSON 輸入和遞迴很深的型別會保守地退回比較寬的型別；需要保留字面值時視情況使用 `as const` 或 `satisfies Config`。所有模型仍然需要 runtime 的驗證。
+`StateOf<T>`、`EventOf<T>`、`SignalOf<T>`、`ObservableOf<T>`、`ObservablesOf<T>` 接受 LifecycleConfig 或 LifecycleDefinition。從字面的 config 推導型別時，會保留巢狀成員狀態的 union 和公開名稱，包括詞法引用。深層的部分 filter 會收窄必填的欄位；單獨的 FSM filter 保留依宣告的邊和目標推導 send 的能力。Composition 的型別不模擬排程或可達性。範圍很廣的 JSON 輸入和遞迴很深的型別會保守地退回比較寬的型別；需要保留字面值時視情況使用 `as const` 或 `satisfies LifecycleConfig`。所有模型仍然需要 runtime 的驗證。
 
 領域資料和副作用放在應用程式自己的 closure 或 store；Core 不提供 Context、guard、action、actor、reset 或直接的子 runtime。
 
@@ -382,9 +382,9 @@ pnpm add vue
 ```
 
 ```ts
-import { assertValidDefinition, createRuntime, define, useRuntime } from 'bedrock/lifecycle/vue'
+import { assertValidLifecycle, createLifecycleRuntime, defineLifecycle, useLifecycleRuntime } from 'bedrock/lifecycle/vue'
 
-const definition = define({
+const definition = defineLifecycle({
 	kind: 'fsm',
 	id: 'download',
 	initial: 'idle',
@@ -394,10 +394,10 @@ const definition = define({
 		done: { type: 'final' },
 	},
 })
-assertValidDefinition(definition)
-const runtime = createRuntime(definition)
+assertValidLifecycle(definition)
+const runtime = createLifecycleRuntime(definition)
 
-const { currentState, isFinal, isDisposed, send, can, dispose } = useRuntime(runtime)
+const { currentState, isFinal, isDisposed, send, can, dispose } = useLifecycleRuntime(runtime)
 
 send('start')
 console.log(currentState.value.download) // working
@@ -420,7 +420,7 @@ adapter 直接 re-export Core，單獨的 FSM 和遞迴的 composition 都能用
 
 ### 擁有權和釋放
 
-`useRuntime(runtime)` 預設借用既有的實例。啟用中的 Vue effect scope 停止時會釋放 binding，但不銷毀 runtime。多個 binding 可以觀察同一個 runtime。只有 binding 獨占那個 runtime 時才設 `autoDestroy: true`。在啟用中的 scope 之外，要手動呼叫 `dispose()`。
+`useLifecycleRuntime(runtime)` 預設借用既有的實例。啟用中的 Vue effect scope 停止時會釋放 binding，但不銷毀 runtime。多個 binding 可以觀察同一個 runtime。只有 binding 獨占那個 runtime 時才設 `autoDestroy: true`。在啟用中的 scope 之外，要手動呼叫 `dispose()`。
 
 runtime 從外部被銷毀時，binding 會標成已釋放。釋放後保留最後觀察到的快照和 final 旗標，can 回傳 false，send 會被拒絕。已釋放的 binding 不能重用。銷毀 runtime 時的錯誤會往外傳，但清理仍然會完成。綁定已經銷毀的 runtime 會被拒絕。
 

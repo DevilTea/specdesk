@@ -81,7 +81,7 @@ function nested(): Data {
 	}
 }
 
-/** 超過 `define()` 預算的合成（和 lifecycles.test.ts 的 ring 相同：12 個耦合的切換）。 */
+/** 超過 `defineLifecycle()` 預算的合成（和 lifecycles.test.ts 的 ring 相同：12 個耦合的切換）。 */
 function ring(size: number): Data {
 	const members: Record<string, string> = {}
 	const events: Record<string, unknown> = {}

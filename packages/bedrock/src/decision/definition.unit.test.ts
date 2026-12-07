@@ -1,31 +1,31 @@
-import type { ValidatedDefinition } from './index'
-import type { Definition, Expression, Literal, Predicate } from './types'
+import type { ValidatedDecisionDefinition } from './index'
+import type { DecisionDefinition, DecisionExpression, DecisionLiteral, DecisionPredicate } from './types'
 import fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
 import { orderDiscount } from '../../fixtures/decision/order-discount'
 import { verify } from './definition'
 import { evaluateInternal } from './evaluation'
-import { createDefinition, evaluate, trace } from './index'
+import { defineDecision, evaluateDecision, traceDecision } from './index'
 import * as solver from './solver'
 import { resolveStructure } from './structure'
 
-const bool = (value: boolean): Literal => ({ type: 'boolean', value })
-const num = (value: string): Literal => ({ type: 'number', value })
-const tag = (value: string): Literal => ({ type: 'enum', value })
-const eq = (a: Expression, b: Expression): Predicate => ({ op: 'eq', args: [a, b] })
-const input = (name: string): Expression => ({ input: name })
-const call = (decision: string, args: Record<string, Expression> = {}): Expression => ({ op: 'call', decision, args })
-function decision(value: Expression = bool(true), extras: Partial<Definition> = {}): Definition {
+const bool = (value: boolean): DecisionLiteral => ({ type: 'boolean', value })
+const num = (value: string): DecisionLiteral => ({ type: 'number', value })
+const tag = (value: string): DecisionLiteral => ({ type: 'enum', value })
+const eq = (a: DecisionExpression, b: DecisionExpression): DecisionPredicate => ({ op: 'eq', args: [a, b] })
+const input = (name: string): DecisionExpression => ({ input: name })
+const call = (decision: string, args: Record<string, DecisionExpression> = {}): DecisionExpression => ({ op: 'call', decision, args })
+function decision(value: DecisionExpression = bool(true), extras: Partial<DecisionDefinition> = {}): DecisionDefinition {
 	return { inputs: {}, output: { type: 'boolean' }, entry: 'return', nodes: { return: { kind: 'result', value } }, ...extras }
 }
-function resolved(definition: Definition) {
+function resolved(definition: DecisionDefinition) {
 	const result = resolveStructure(definition)
 	if ('diagnostic' in result || result.structure.diagnostics.length)
 		throw new Error('Fixture is structurally invalid')
 	return result.structure
 }
-function validated(definition: Definition): ValidatedDefinition {
-	const result = createDefinition(definition)
+function validated(definition: DecisionDefinition): ValidatedDecisionDefinition {
+	const result = defineDecision(definition)
 	expect(result)
 		.toMatchObject({ valid: true, status: 'valid' })
 	if (!result.valid)
@@ -37,7 +37,7 @@ const sub = decision(bool(true), {
 	constraints: [eq(input('x'), bool(true))],
 })
 const check = call('check', { x: input('x') })
-function root(value: Expression, extras: Partial<Definition> = {}): Definition {
+function root(value: DecisionExpression, extras: Partial<DecisionDefinition> = {}): DecisionDefinition {
 	return decision(value, {
 		inputs: { x: { type: 'boolean' } },
 		defs: { check: sub },
@@ -49,33 +49,33 @@ describe('mandatory verification and trusted execution', () => {
 	it('validates and executes the composed canonical fixture', () => {
 		const handle = validated(orderDiscount)
 		const inputs = { total: num('1000'), member: bool(true) }
-		expect(evaluate(handle, inputs))
+		expect(evaluateDecision(handle, inputs))
 			.toMatchObject({ success: true, output: { type: 'record', fields: { rate: num('0.1'), eligible: bool(true) } } })
-		expect(trace(handle, inputs).result)
-			.toEqual(evaluate(handle, inputs))
-		expect(trace(handle, inputs, 0).status)
+		expect(traceDecision(handle, inputs).result)
+			.toEqual(evaluateDecision(handle, inputs))
+		expect(traceDecision(handle, inputs, 0).status)
 			.toBe('incomplete')
-		expect(evaluate(handle, { ...inputs, total: num('-1') }))
+		expect(evaluateDecision(handle, { ...inputs, total: num('-1') }))
 			.toMatchObject({ success: false, diagnostics: [{ code: 'INPUT_CONSTRAINT' }] })
 	})
 	it('rejects malformed and structurally invalid definitions', () => {
-		expect(createDefinition(null))
+		expect(defineDecision(null))
 			.toMatchObject({ valid: false, status: 'invalid' })
-		expect(createDefinition(decision(input('missing'))))
+		expect(defineDecision(decision(input('missing'))))
 			.toMatchObject({ valid: false, status: 'invalid' })
 	})
 	it('rejects an empty legal domain', () => {
-		expect(createDefinition(root(bool(true), { constraints: [eq(input('x'), bool(true)), eq(input('x'), bool(false))] })))
+		expect(defineDecision(root(bool(true), { constraints: [eq(input('x'), bool(true)), eq(input('x'), bool(false))] })))
 			.toMatchObject({ valid: false, status: 'invalid', diagnostics: [{ code: 'INPUT_DOMAIN_EMPTY' }] })
 	})
 	it('replays a demanded failing call in the raw input contract', () => {
 		const definition = root(bool(true), { constraints: [eq(check, bool(true))] })
-		const result = createDefinition(definition)
+		const result = defineDecision(definition)
 		expect(result)
 			.toMatchObject({ valid: false, status: 'invalid', diagnostics: [{ code: 'INPUT_CONTRACT_UNDEFINED', details: { witness: { inputs: { x: bool(false) } }, runtimeDiagnostic: { code: 'INPUT_CONSTRAINT' } } }] })
 	})
 	it('replays a failing call on legal input, but accepts a guarding assumption', () => {
-		expect(createDefinition(root(check)))
+		expect(defineDecision(root(check)))
 			.toMatchObject({ valid: false, status: 'invalid', diagnostics: [{ code: 'DECISION_NOT_TOTAL', details: { witness: { inputs: { x: bool(false) } } } }] })
 		validated(root(check, { constraints: [eq(input('x'), bool(true))] }))
 	})
@@ -96,19 +96,19 @@ describe('mandatory verification and trusted execution', () => {
 			{ op: 'any', args: [eq(input('x'), bool(false)), eq(check, bool(true))] },
 			{ op: 'not', args: [{ op: 'all', args: [eq(input('x'), bool(true)), eq(check, bool(false))] }] },
 			{ op: 'in', args: [input('x'), [bool(false), check]] },
-		] satisfies Predicate[]) {
+		] satisfies DecisionPredicate[]) {
 			validated(root(bool(true), { constraints: [condition] }))
 		}
-		expect(createDefinition(root(bool(true), { constraints: [{ op: 'in', args: [check, []] }] })))
+		expect(defineDecision(root(bool(true), { constraints: [{ op: 'in', args: [check, []] }] })))
 			.toMatchObject({ valid: false, status: 'invalid', diagnostics: [{ code: 'INPUT_CONTRACT_UNDEFINED' }, { code: 'INPUT_DOMAIN_EMPTY' }] })
 	})
 	it('validates numeric return and call argument narrowing over exact mathematical values', () => {
 		const narrow = decision(input('x'), { inputs: { x: { type: 'integer' } }, output: { type: 'integer' } })
 		const definition = decision(call('narrow', { x: input('x') }), { inputs: { x: { type: 'number' } }, output: { type: 'integer' }, defs: { narrow } })
-		expect(createDefinition(definition))
+		expect(defineDecision(definition))
 			.toMatchObject({ valid: false, status: 'invalid', diagnostics: [{ code: 'DECISION_NOT_TOTAL', details: { runtimeDiagnostic: { code: 'INPUT_DOMAIN' } } }] })
 		validated({ ...definition, constraints: [eq(input('x'), num('9999999999999999999999999.000'))] })
-		expect(createDefinition(decision(input('x'), { inputs: { x: { type: 'number' } }, output: { type: 'integer' } })))
+		expect(defineDecision(decision(input('x'), { inputs: { x: { type: 'number' } }, output: { type: 'integer' } })))
 			.toMatchObject({ valid: false, status: 'invalid', diagnostics: [{ code: 'DECISION_NOT_TOTAL', details: { runtimeDiagnostic: { code: 'OUTPUT_DOMAIN' } } }] })
 	})
 	it('validates enum narrowing through record call projection', () => {
@@ -121,7 +121,7 @@ describe('mandatory verification and trusted execution', () => {
 			output: { type: 'enum', values: ['a'] },
 			defs: { child },
 		})
-		expect(createDefinition(definition))
+		expect(defineDecision(definition))
 			.toMatchObject({ valid: false, status: 'invalid', diagnostics: [{ code: 'DECISION_NOT_TOTAL', details: { witness: { inputs: { x: tag('b') } } } }] })
 		validated({ ...definition, constraints: [eq(input('x'), tag('a'))] })
 	})
@@ -140,12 +140,12 @@ describe('mandatory verification and trusted execution', () => {
 		definition.nodes = {}
 		expect(Object.isFrozen(handle.definition.nodes))
 			.toBe(true)
-		expect(evaluate(handle, {}))
+		expect(evaluateDecision(handle, {}))
 			.toMatchObject({ success: true })
 		for (const forged of [{ ...handle }, JSON.parse(JSON.stringify(handle)), null]) {
-			expect(evaluate(forged as ValidatedDefinition, {}))
+			expect(evaluateDecision(forged as ValidatedDecisionDefinition, {}))
 				.toMatchObject({ success: false, diagnostics: [{ code: 'DEFINITION_NOT_VALIDATED' }] })
-			expect(trace(forged as ValidatedDefinition, {}).result)
+			expect(traceDecision(forged as ValidatedDecisionDefinition, {}).result)
 				.toMatchObject({ success: false })
 		}
 	})
@@ -167,7 +167,7 @@ describe('mandatory verification and trusted execution', () => {
 			const structure = resolved(definition)
 			const legal = constrain ? [true] : [true, false]
 			const expected = legal.every(x => evaluateInternal(structure, { x: bool(x) }).success)
-			expect(createDefinition(definition).status)
+			expect(defineDecision(definition).status)
 				.toBe(expected ? 'valid' : 'invalid')
 		}), { numRuns: 150 })
 	})
@@ -178,7 +178,7 @@ describe('public resource and immutable-handle regressions', () => {
 		let nested: unknown = {}
 		for (let index = 0; index < 260; index++)
 			nested = { next: nested }
-		expect(createDefinition(nested))
+		expect(defineDecision(nested))
 			.toEqual({ valid: false, status: 'unverified', diagnostics: [{ code: 'VERIFICATION_LIMIT', severity: 'error', path: [], message: 'Mandatory verification exceeded its resource limit' }] })
 	})
 	it('returns unverified rather than admitting unsupported precision work', () => {
@@ -190,7 +190,7 @@ describe('public resource and immutable-handle regressions', () => {
 				{ op: 'lt', args: [input('x'), num(`0.${'0'.repeat(499999)}1`)] },
 			],
 		})
-		expect(createDefinition(definition))
+		expect(defineDecision(definition))
 			.toMatchObject({ valid: false, status: 'unverified', diagnostics: [{ code: 'VERIFICATION_LIMIT' }] })
 	})
 	it('retains a confirmed violation even if other proof obligations exceed their budgets', () => {
@@ -249,17 +249,17 @@ describe('independent verification replay safety', () => {
 
 describe('verification admission and diagnostic contracts', () => {
 	it('reports the exact origin of an empty domain and of replayed obligations', () => {
-		expect(createDefinition(root(bool(true), { constraints: [{ op: 'any', args: [] }] })))
+		expect(defineDecision(root(bool(true), { constraints: [{ op: 'any', args: [] }] })))
 			.toEqual({ valid: false, status: 'invalid', diagnostics: [{ code: 'INPUT_DOMAIN_EMPTY', severity: 'error', path: ['constraints'], message: 'No raw input satisfies the input contract' }] })
 		for (const [source, code, message] of [
 			[root(bool(true), { constraints: [eq(check, bool(true))] }), 'INPUT_CONTRACT_UNDEFINED', 'Input contract evaluation fails for a raw input'],
 			[root(check), 'DECISION_NOT_TOTAL', 'Execution fails for a legal input'],
 		] as const) {
-			const result = createDefinition(source)
+			const result = defineDecision(source)
 			expect(result.diagnostics[0])
 				.toMatchObject({ code, message, severity: 'error', path: ['defs', 'check', 'constraints', 0] })
 		}
-		expect(createDefinition(decision()).diagnostics)
+		expect(defineDecision(decision()).diagnostics)
 			.toEqual([])
 	})
 	it('does not confuse a body failure with an empty legal domain', () => {
@@ -288,7 +288,7 @@ describe('verification admission and diagnostic contracts', () => {
 			deep = { child: deep }
 		const solve = vi.spyOn(solver, 'solve')
 		try {
-			for (const witness of [[], [num('1')], [deep as Literal]]) {
+			for (const witness of [[], [num('1')], [deep as DecisionLiteral]]) {
 				solve.mockReturnValueOnce({ status: 'sat', witness })
 					.mockReturnValueOnce({ status: 'sat', witness: [bool(true)] })
 					.mockReturnValueOnce({ status: 'unsat' })
@@ -307,7 +307,7 @@ describe('verification admission and diagnostic contracts', () => {
 		try {
 			expect(() => verify(resolved(decision())))
 				.toThrow(error)
-			expect(() => createDefinition(decision()))
+			expect(() => defineDecision(decision()))
 				.toThrow(error)
 		}
 		finally {
@@ -315,13 +315,13 @@ describe('verification admission and diagnostic contracts', () => {
 		}
 	})
 	it('returns no execution events for untrusted handles', () => {
-		const forged = {} as ValidatedDefinition
+		const forged = {} as ValidatedDecisionDefinition
 		const result = { success: false, diagnostics: [{ code: 'DEFINITION_NOT_VALIDATED', severity: 'error', path: [], message: 'Execution requires a trusted validated definition' }] }
-		expect(evaluate(forged, {}))
+		expect(evaluateDecision(forged, {}))
 			.toEqual(result)
-		expect(trace(forged, {}))
+		expect(traceDecision(forged, {}))
 			.toEqual({ result, status: 'complete', events: [] })
-		expect(createDefinition(null).diagnostics)
+		expect(defineDecision(null).diagnostics)
 			.toHaveLength(1)
 	})
 })

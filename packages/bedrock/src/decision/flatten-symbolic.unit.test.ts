@@ -1,22 +1,22 @@
-import type { Definition, Literal, Predicate } from './types'
+import type { DecisionDefinition, DecisionLiteral, DecisionPredicate } from './types'
 import fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
 import { getStructure } from './definition'
 import { EvaluationBudget } from './finite-inputs'
 import { flattenSymbolic } from './flatten-symbolic'
-import { analyze, createDefinition, evaluate } from './index'
+import { analyzeDecision, defineDecision, evaluateDecision } from './index'
 import * as transformation from './transformation-common'
 
-const b = (value: boolean): Literal => ({ type: 'boolean', value })
-const n = (value: string): Literal => ({ type: 'number', value })
-const i = (value: string): Literal => ({ type: 'integer', value })
-function valid(d: Definition) {
-	const checked = createDefinition(d)
+const b = (value: boolean): DecisionLiteral => ({ type: 'boolean', value })
+const n = (value: string): DecisionLiteral => ({ type: 'number', value })
+const i = (value: string): DecisionLiteral => ({ type: 'integer', value })
+function valid(d: DecisionDefinition) {
+	const checked = defineDecision(d)
 	if (!checked.valid)
 		throw new Error(JSON.stringify(checked))
 	return checked.data
 }
-const child: Definition = {
+const child: DecisionDefinition = {
 	inputs: { x: { type: 'integer' } },
 	output: { type: 'number' },
 	entry: 'choose',
@@ -26,7 +26,7 @@ const child: Definition = {
 		constant: { kind: 'result', value: n('0.00') },
 	},
 }
-const graph: Definition = {
+const graph: DecisionDefinition = {
 	inputs: { x: { type: 'integer' }, ok: { type: 'boolean' } },
 	output: { type: 'record', fields: { x: { type: 'number' }, ok: { type: 'boolean' } } },
 	defs: { child },
@@ -56,8 +56,8 @@ describe('symbolic flattening candidate', () => {
 		for (const x of [i('-1'), n('-0.0'), i('0'), i('1'), n('1.00'), n('2.000'), i('999999999999999999999999')]) {
 			for (const ok of [b(false), b(true)]) {
 				const inputs = { x, ok }
-				const before = evaluate(original, inputs)
-				const after = evaluate(flat.data, inputs)
+				const before = evaluateDecision(original, inputs)
+				const after = evaluateDecision(flat.data, inputs)
 				expect(before.success && after.success)
 					.toBe(true)
 				if (before.success && after.success) {
@@ -67,7 +67,7 @@ describe('symbolic flattening candidate', () => {
 			}
 		}
 		const query = { kind: 'assertion', targets: [{ path: ['assertions', 'nonnegative'], invocationPath: [] }] } as const
-		expect(analyze(flat.data, query).results[0])
+		expect(analyzeDecision(flat.data, query).results[0])
 			.toMatchObject({ verdict: 'satisfied' })
 	})
 	it('rejects resource exhaustion and nested assertions', () => {
@@ -88,7 +88,7 @@ describe('symbolic flattening candidate', () => {
 describe('symbolic specialization boundaries', () => {
 	it('keeps ordered child branches and exact representations even when outputs are mathematically equal', () => {
 		const domain = { type: 'number' } as const
-		const select: Definition = {
+		const select: DecisionDefinition = {
 			inputs: { x: domain },
 			output: domain,
 			entry: 'choose',
@@ -106,7 +106,7 @@ describe('symbolic specialization boundaries', () => {
 				identity: { kind: 'result', value: { input: 'x' } },
 			},
 		}
-		const source: Definition = {
+		const source: DecisionDefinition = {
 			inputs: select.inputs,
 			output: domain,
 			defs: { select },
@@ -142,7 +142,7 @@ describe('symbolic specialization boundaries', () => {
 		] as const
 		for (const [x, output] of expected) {
 			for (const data of [original, flat.data]) {
-				const evaluation = evaluate(data, { x })
+				const evaluation = evaluateDecision(data, { x })
 				if (output) {
 					expect(evaluation)
 						.toMatchObject({ success: true, output })
@@ -159,7 +159,7 @@ describe('symbolic specialization boundaries', () => {
 		}
 		expect(new Set(flat.provenance.sources.map(s => JSON.stringify(s))).size)
 			.toBe(flat.provenance.sources.length)
-		expect(analyze(flat.data, { kind: 'assertion', targets: [{ path: ['assertions', 'a'], invocationPath: [] }] }).results[0])
+		expect(analyzeDecision(flat.data, { kind: 'assertion', targets: [{ path: ['assertions', 'a'], invocationPath: [] }] }).results[0])
 			.toMatchObject({ verdict: 'satisfied', vacuous: false })
 	})
 })
@@ -167,15 +167,15 @@ describe('symbolic specialization boundaries', () => {
 describe('symbolic occurrence and expression specialization', () => {
 	it('preserves nested field and membership call occurrences per generated node', () => {
 		const domain = { type: 'enum', values: ['a', 'b', 'c', 'none'] } as const
-		const e = (value: string): Literal => ({ type: 'enum', value })
+		const e = (value: string): DecisionLiteral => ({ type: 'enum', value })
 		const record = { type: 'record', fields: { value: domain } } as const
-		const leaf: Definition = {
+		const leaf: DecisionDefinition = {
 			inputs: { x: domain },
 			output: record,
 			entry: 'out',
 			nodes: { out: { kind: 'result', value: { record: { value: { input: 'x' } } } } },
 		}
-		const wrap: Definition = {
+		const wrap: DecisionDefinition = {
 			inputs: { x: domain },
 			output: domain,
 			defs: { leaf },
@@ -183,7 +183,7 @@ describe('symbolic occurrence and expression specialization', () => {
 			nodes: { out: { kind: 'result', value: { field: 'value', of: { op: 'call', decision: 'leaf', args: { x: { input: 'x' } } } } } },
 		}
 		const call = { op: 'call', decision: 'wrap', args: { x: { input: 'x' } } } as const
-		const source: Definition = {
+		const source: DecisionDefinition = {
 			inputs: { x: domain },
 			output: domain,
 			defs: { wrap },
@@ -217,7 +217,7 @@ describe('symbolic occurrence and expression specialization', () => {
 			.toHaveLength(7)
 		for (const [x, output] of [[e('none'), e('none')], [e('a'), e('a')], [e('b'), e('b')], [e('c'), e('none')]] as const) {
 			for (const data of [original, flat.data]) {
-				expect(evaluate(data, { x }))
+				expect(evaluateDecision(data, { x }))
 					.toMatchObject({ success: true, output })
 			}
 		}
@@ -225,7 +225,7 @@ describe('symbolic occurrence and expression specialization', () => {
 	it('eliminates constant false and contradictory child alternatives without changing exact results', () => {
 		const domain = { type: 'integer' } as const
 		const eq = { op: 'eq', args: [{ input: 'x' }, i('1')] } as const
-		const childGraph: Definition = {
+		const childGraph: DecisionDefinition = {
 			inputs: { x: domain },
 			output: domain,
 			entry: 'choose',
@@ -258,7 +258,7 @@ describe('symbolic occurrence and expression specialization', () => {
 				{ path: ['defs', 'childGraph', 'nodes', 'yes'], invocationPath: [['nodes', 'out', 'value']] },
 			])
 		for (const x of [i('-1'), i('1'), n('2.00')]) {
-			expect(evaluate(flat.data, { x }))
+			expect(evaluateDecision(flat.data, { x }))
 				.toMatchObject({ success: true, output: x })
 		}
 	})
@@ -266,7 +266,7 @@ describe('symbolic occurrence and expression specialization', () => {
 
 it('specializes independent calls in a record and in another call argument', () => {
 	const domain = { type: 'boolean' } as const
-	const picker: Definition = {
+	const picker: DecisionDefinition = {
 		inputs: { flag: domain },
 		output: { type: 'number' },
 		entry: 'choose',
@@ -276,7 +276,7 @@ it('specializes independent calls in a record and in another call argument', () 
 			no: { kind: 'result', value: i('1') },
 		},
 	}
-	const echo: Definition = {
+	const echo: DecisionDefinition = {
 		inputs: { value: { type: 'number' } },
 		output: { type: 'number' },
 		entry: 'ret',
@@ -284,7 +284,7 @@ it('specializes independent calls in a record and in another call argument', () 
 	}
 	const left = { op: 'call', decision: 'picker', args: { flag: { input: 'left' } } } as const
 	const right = { op: 'call', decision: 'picker', args: { flag: { input: 'right' } } } as const
-	const source: Definition = {
+	const source: DecisionDefinition = {
 		inputs: { left: domain, right: domain },
 		output: { type: 'record', fields: { first: { type: 'number' }, second: { type: 'number' } } },
 		defs: { picker, echo },
@@ -300,7 +300,7 @@ it('specializes independent calls in a record and in another call argument', () 
 			const inputs = { left: b(l), right: b(r) }
 			const output = { type: 'record', fields: { first: l ? n('1.00') : i('1'), second: r ? n('1.00') : i('1') } }
 			for (const data of [original, flat.data]) {
-				expect(evaluate(data, inputs))
+				expect(evaluateDecision(data, inputs))
 					.toMatchObject({ success: true, output })
 			}
 		}
@@ -317,13 +317,13 @@ it('specializes independent calls in a record and in another call argument', () 
 describe('symbolic resource and error boundaries', () => {
 	it('accounts for provenance even when the specialized graph is tiny', () => {
 		const names = Array.from({ length: 20 }, (_, index) => `node${index}_${'a'.repeat(100)}`)
-		const nodes: Definition['nodes'] = Object.fromEntries(names.map((name, index) => [
+		const nodes: DecisionDefinition['nodes'] = Object.fromEntries(names.map((name, index) => [
 			name,
 			index === names.length - 1
 				? { kind: 'result', value: b(true) }
 				: { kind: 'branch', cases: [{ condition: { op: 'all', args: [] }, then: names[index + 1]! }], fallback: names.at(-1)! },
 		]))
-		const child: Definition = { inputs: {}, output: { type: 'boolean' }, entry: names[0]!, nodes }
+		const child: DecisionDefinition = { inputs: {}, output: { type: 'boolean' }, entry: names[0]!, nodes }
 		const original = valid({
 			inputs: {},
 			output: child.output,
@@ -370,14 +370,14 @@ describe('symbolic resource and error boundaries', () => {
 
 it('preserves results of short-circuited partial calls and accounts for generated branches', () => {
 	const flag = { type: 'boolean' } as const
-	const guarded: Definition = {
+	const guarded: DecisionDefinition = {
 		inputs: { ok: flag },
 		constraints: [{ op: 'eq', args: [{ input: 'ok' }, b(true)] }],
 		output: { type: 'number' },
 		entry: 'end',
 		nodes: { end: { kind: 'result', value: n('1.00') } },
 	}
-	const select: Definition = {
+	const select: DecisionDefinition = {
 		inputs: { ok: flag },
 		output: guarded.output,
 		defs: { guarded },
@@ -406,7 +406,7 @@ it('preserves results of short-circuited partial calls and accounts for generate
 	for (const ok of [false, true]) {
 		const inputs = { ok: b(ok) }
 		for (const data of [original, flat.data]) {
-			expect(evaluate(data, inputs))
+			expect(evaluateDecision(data, inputs))
 				.toMatchObject({ success: true, output: ok ? n('1.00') : i('1') })
 		}
 	}
@@ -418,8 +418,8 @@ it('matches an independent priority-table oracle for generated composed exact-ou
 	const inputs = { x: domain, y: domain }
 	const conditionNames = ['x', 'y', 'not-x', 'x-and-y', 'x-or-y', 'true', 'false'] as const
 	const values = [i('1'), n('1.0'), n('1.00'), n('-0.0'), i('0'), n('2.5')]
-	const equalTrue = (input: string): Predicate => ({ op: 'eq', args: [{ input }, b(true)] })
-	const conditions: Record<typeof conditionNames[number], Predicate> = {
+	const equalTrue = (input: string): DecisionPredicate => ({ op: 'eq', args: [{ input }, b(true)] })
+	const conditions: Record<typeof conditionNames[number], DecisionPredicate> = {
 		'x': equalTrue('x'),
 		'y': { op: 'in', args: [{ input: 'y' }, [b(true)]] },
 		'not-x': { op: 'not', args: [equalTrue('x')] },
@@ -444,7 +444,7 @@ it('matches an independent priority-table oracle for generated composed exact-ou
 		output: fc.integer({ min: 0, max: values.length - 1 }),
 	}), { minLength: 1, maxLength: 2 })
 	fc.assert(fc.property(rules, fc.integer({ min: 0, max: values.length - 1 }), (rules, fallback) => {
-		const child: Definition = {
+		const child: DecisionDefinition = {
 			inputs,
 			output: numeric,
 			entry: 'choose',
@@ -453,7 +453,7 @@ it('matches an independent priority-table oracle for generated composed exact-ou
 				...Object.fromEntries(values.map((value, index) => [`out${index}`, { kind: 'result', value }])),
 			},
 		}
-		const source: Definition = {
+		const source: DecisionDefinition = {
 			inputs,
 			output: { type: 'record', fields: { first: numeric, second: numeric } },
 			defs: { child },
@@ -472,7 +472,7 @@ it('matches an independent priority-table oracle for generated composed exact-ou
 			for (const y of [false, true]) {
 				const output = { type: 'record', fields: { first: expected(x, y), second: expected(y, x) } }
 				for (const data of [original, flat.data]) {
-					expect(evaluate(data, { x: b(x), y: b(y) }))
+					expect(evaluateDecision(data, { x: b(x), y: b(y) }))
 						.toMatchObject({ success: true, output })
 				}
 			}

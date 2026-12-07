@@ -1,10 +1,10 @@
-import type { ValidatedDefinition } from './definition'
-import type { GraphEdge, GraphProjection, GraphVertex } from './inspection-types'
-import type { Diagnostic, Expression, SourcePath } from './types'
+import type { ValidatedDecisionDefinition } from './definition'
+import type { DecisionGraphEdge, DecisionGraphProjection, DecisionGraphVertex } from './inspection-types'
+import type { DecisionDiagnostic, DecisionDiagnosticCode, DecisionExpression, SourcePath } from './types'
 import { getStructure } from './definition'
 
-export interface Graph { vertices: readonly GraphVertex[], edges: readonly GraphEdge[] }
-export type GraphResult = { success: true, graph: Graph } | { success: false, diagnostics: readonly Diagnostic[] }
+export interface DecisionGraph { vertices: readonly DecisionGraphVertex[], edges: readonly DecisionGraphEdge[] }
+export type DecisionGraphResult = { success: true, graph: DecisionGraph } | { success: false, diagnostics: readonly DecisionDiagnostic[] }
 export type EffectiveCondition
 	= | { kind: 'always' }
 		| { kind: 'predicate', path: SourcePath }
@@ -15,22 +15,22 @@ export interface StructuralPath {
 	edges: readonly SourcePath[]
 	condition: number
 	terminal: SourcePath
-	result: Expression
+	result: DecisionExpression
 }
-export interface PathsReport {
+export interface DecisionPathsReport {
 	status: 'complete' | 'incomplete' | 'invalid'
 	scope: SourcePath
 	/** 條件使用這個陣列的索引，範圍是宣告的位置。 */
 	conditions: readonly EffectiveCondition[]
 	paths: readonly StructuralPath[]
-	diagnostics: readonly Diagnostic[]
+	diagnostics: readonly DecisionDiagnostic[]
 }
-export interface PathsOptions {
+export interface DecisionPathsOptions {
 	scope?: SourcePath
 	maxPaths?: number
 }
 export const pathKey = (path: SourcePath): string => JSON.stringify(path)
-export function queryDiagnostic(code: string, message: string, path: SourcePath = []): Diagnostic {
+export function queryDiagnostic(code: DecisionDiagnosticCode, message: string, path: SourcePath = []): DecisionDiagnostic {
 	return { code, message, severity: 'error', path }
 }
 export function validPath(path: unknown): path is SourcePath {
@@ -45,7 +45,7 @@ export function validPath(path: unknown): path is SourcePath {
 	}
 	return true
 }
-export function getGraph(definition: ValidatedDefinition, projection: GraphProjection): GraphResult {
+export function getDecisionGraph(definition: ValidatedDecisionDefinition, projection: DecisionGraphProjection): DecisionGraphResult {
 	const structure = getStructure(definition)
 	if (!structure)
 		return { success: false, diagnostics: [queryDiagnostic('DEFINITION_NOT_VALIDATED', 'Graph inspection requires a validated definition')] }
@@ -55,11 +55,11 @@ export function getGraph(definition: ValidatedDefinition, projection: GraphProje
 	return { success: true, graph: structuredClone(graph) }
 }
 
-export function getPaths(definition: ValidatedDefinition, options: PathsOptions = {}): PathsReport {
+export function getDecisionPaths(definition: ValidatedDecisionDefinition, options: DecisionPathsOptions = {}): DecisionPathsReport {
 	const structure = getStructure(definition)
 	const conditions: EffectiveCondition[] = []
 	const paths: StructuralPath[] = []
-	const invalid = (code: string, message: string): PathsReport => ({ status: 'invalid', scope: [], conditions, paths, diagnostics: [queryDiagnostic(code, message)] })
+	const invalid = (code: DecisionDiagnosticCode, message: string): DecisionPathsReport => ({ status: 'invalid', scope: [], conditions, paths, diagnostics: [queryDiagnostic(code, message)] })
 	if (!structure)
 		return invalid('DEFINITION_NOT_VALIDATED', 'Path inspection requires a validated definition')
 	if (typeof options !== 'object' || options === null || Array.isArray(options))

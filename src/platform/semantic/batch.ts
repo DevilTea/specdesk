@@ -596,7 +596,7 @@ class Batch {
 			throw new SemanticBatchError('semantic.resource_deleted', 'The Lifecycle is deleted.', [{ code: 'semantic.resource_deleted', path: '/target/id', message: `The Lifecycle ${lifecycle.id} is deleted; restore it first (write_semantic_nodes, op: restore).` }])
 		const digestBefore = lifecycleDigest(lifecycle.data.model)
 		const outcome = renameLifecycle(lifecycle.data, input.renames)
-		if (!outcome.ok) throw invalid('merifold renameConfig refused the renames; nothing was written (11 §7.6).', outcome.diagnostics)
+		if (!outcome.ok) throw invalid('The Lifecycle rename refused the renames; nothing was written (11 §7.6).', outcome.diagnostics)
 		const { found, unreadable } = await this.referrers(lifecycle.id)
 		this.refuseConflicted(lifecycle, found, unreadable, conflicted, conflictedOurs)
 		this.commit(lifecycle, 0, this.prepare(0, LIFECYCLE_RESOURCE_KIND, outcome.data, lifecycle, {}, () => RENAME_OPERATION).data, undefined)
@@ -911,7 +911,7 @@ class Batch {
 	checkLifecycleCount(): void {
 		const touched = [...this.resources.values()].filter(working => working.kind === LIFECYCLE_RESOURCE_KIND && working.touched.length > 0)
 		if (touched.length > MAX_SEMANTIC_BATCH_LIFECYCLES)
-			throw invalid('The batch changes too many Lifecycles.', [{ code: 'semantic.batch_too_many_lifecycles', path: '/operations', message: `The batch creates or changes ${touched.length} Lifecycles; a batch changes at most ${MAX_SEMANTIC_BATCH_LIFECYCLES}, because each one is checked by merifold before it is written. Split it into several batches.` }])
+			throw invalid('The batch changes too many Lifecycles.', [{ code: 'semantic.batch_too_many_lifecycles', path: '/operations', message: `The batch creates or changes ${touched.length} Lifecycles; a batch changes at most ${MAX_SEMANTIC_BATCH_LIFECYCLES}, because each one is checked by the Lifecycle model check before it is written. Split it into several batches.` }])
 	}
 
 	lifecycleDiagnostics(): readonly SemanticBatchDiagnostic[] {

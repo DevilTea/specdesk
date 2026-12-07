@@ -1,17 +1,17 @@
-import type { CompositionConfig, Config, FSMConfig } from './config'
-import type { ValidDefinition } from './model-definition'
+import type { CompositionConfig, FSMConfig, LifecycleConfig } from './config'
+import type { ValidLifecycleDefinition } from './model-definition'
 import type { BehaviorDiffOptions, TestPlanImpactOptions } from './model-diff'
 import { readFileSync } from 'node:fs'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { analyzeTestPlanImpact, assertValidDefinition, compareBehavior, define, generateTestPlan } from './index'
+import { analyzeTestPlanImpact, assertValidLifecycle, compareLifecycleBehavior, defineLifecycle, generateTestPlan } from './index'
 
-function valid(config: Config): ValidDefinition {
-	const d = define(config)
-	assertValidDefinition(d)
+function valid(config: LifecycleConfig): ValidLifecycleDefinition {
+	const d = defineLifecycle(config)
+	assertValidLifecycle(d)
 	return d
 }
-const fixture = (name: string): Config => JSON.parse(readFileSync(new URL(`./fixtures/specdesk-lifecycle/${name}.json`, import.meta.url), 'utf8'))
+const fixture = (name: string): LifecycleConfig => JSON.parse(readFileSync(new URL(`./fixtures/specdesk-lifecycle/${name}.json`, import.meta.url), 'utf8'))
 
 const door = {
 	kind: 'fsm',
@@ -77,22 +77,22 @@ describe('projected behavior alignment', () => {
 	it('keeps exact alignment as the default and accepts an added member under projection', () => {
 		const before = valid(house)
 		const after = valid(withLight)
-		expect(compareBehavior(before, after))
+		expect(compareLifecycleBehavior(before, after))
 			.toMatchObject({ alignment: 'exact', status: 'unaligned', reason: 'snapshot-shape' })
-		const result = compareBehavior(before, after, project)
+		const result = compareLifecycleBehavior(before, after, project)
 		expect(result)
 			.toMatchObject({ projection: 'full', alignment: 'project', status: 'same', structuralChanged: true })
 		expect(result.interfaces)
 			.toEqual({ events: { added: ['toggle'], removed: [] }, signals: { added: ['flash'], removed: [] }, observables: { added: ['lit'], removed: [] }, finalContractChanged: false })
 		// Hidden effects of existing events on the added member are not differences.
-		expect(compareBehavior(before, valid(withEcho), project).status)
+		expect(compareLifecycleBehavior(before, valid(withEcho), project).status)
 			.toBe('same')
 		expect(JSON.parse(JSON.stringify(result)))
 			.toEqual(result)
 	})
 
 	it('reports the shortest projected difference when an added member gates an existing event', () => {
-		const result = compareBehavior(valid(house), valid(withLock), project)
+		const result = compareLifecycleBehavior(valid(house), valid(withLock), project)
 		expect(result)
 			.toMatchObject({ status: 'different' })
 		if (result.status !== 'different')
@@ -110,22 +110,22 @@ describe('projected behavior alignment', () => {
 
 	it('distinguishes hidden after states behind the same before snapshot', () => {
 		// A BFS keyed only by before snapshots would stop at the second closed door.
-		const result = compareBehavior(valid(house), valid(withCounter), project)
+		const result = compareLifecycleBehavior(valid(house), valid(withCounter), project)
 		expect(result.status === 'different' && [result.witness.events, result.witness.fields, result.witness.after.snapshot])
 			.toEqual([['open', 'close', 'open', 'close'], ['enabled', 'deadEnd'], { door: 'closed' }])
 	})
 
 	it('treats removed events and exports as differences, not hidden names', () => {
 		const noClose = { ...withLight, events: { open: house.events.open, toggle: withLight.events.toggle } } as const satisfies CompositionConfig
-		const removedEvent = compareBehavior(valid(house), valid(noClose), project)
+		const removedEvent = compareLifecycleBehavior(valid(house), valid(noClose), project)
 		expect(removedEvent.status === 'different' && [removedEvent.witness.events, removedEvent.witness.fields])
 			.toEqual([['open'], ['enabled', 'deadEnd']])
 		const noSignal = { ...withLight, emits: { flash: withLight.emits.flash } } as const satisfies CompositionConfig
-		const removedSignal = compareBehavior(valid(house), valid(noSignal), project)
+		const removedSignal = compareLifecycleBehavior(valid(house), valid(noSignal), project)
 		expect(removedSignal.status === 'different' && [removedSignal.witness.events, removedSignal.witness.fields, removedSignal.witness.signals])
 			.toEqual([['open'], ['signals'], { before: ['opened'], after: [] }])
 		const noExport = { ...withLight, observables: { lit: withLight.observables.lit } } as const satisfies CompositionConfig
-		const removedExport = compareBehavior(valid(house), valid(noExport), project)
+		const removedExport = compareLifecycleBehavior(valid(house), valid(noExport), project)
 		expect(removedExport.status === 'different' && removedExport.witness)
 			.toMatchObject({ events: [], fields: ['observables'], before: { observables: { doorOpen: false } } })
 		expect(removedExport.status === 'different' && Object.keys(removedExport.witness.after.observables))
@@ -136,29 +136,29 @@ describe('projected behavior alignment', () => {
 		const room = { kind: 'composition', id: 'room', members: { door: 'door' }, events: { open: [{ member: 'door', event: 'open' }], close: [{ member: 'door', event: 'close' }] } } as const satisfies CompositionConfig
 		const building = { kind: 'composition', id: 'building', defs: { door, bit, room }, members: { room: 'room' }, events: { open: [{ member: 'room', event: 'open' }], close: [{ member: 'room', event: 'close' }] } } as const satisfies CompositionConfig
 		const lit = { ...building, defs: { ...building.defs, room: { ...room, members: { door: 'door', light: 'bit' } } } } as const satisfies CompositionConfig
-		expect(compareBehavior(valid(building), valid(lit), project).status)
+		expect(compareLifecycleBehavior(valid(building), valid(lit), project).status)
 			.toBe('same')
-		expect(compareBehavior(valid(building), valid(lit)).status)
+		expect(compareLifecycleBehavior(valid(building), valid(lit)).status)
 			.toBe('unaligned')
 		// Projection never drops before paths or changes a leaf into a composition.
-		expect(compareBehavior(valid(withLight), valid(house), project))
+		expect(compareLifecycleBehavior(valid(withLight), valid(house), project))
 			.toMatchObject({ status: 'unaligned', reason: 'snapshot-shape' })
 		const reshaped = { ...building, members: { room: 'door' }, events: { open: [{ member: 'room', event: 'open' }], close: [{ member: 'room', event: 'close' }] } } as const satisfies CompositionConfig
-		expect(compareBehavior(valid(building), valid(reshaped), project))
+		expect(compareLifecycleBehavior(valid(building), valid(reshaped), project))
 			.toMatchObject({ status: 'unaligned', reason: 'snapshot-shape' })
-		expect(compareBehavior(valid(house), valid({ ...withLight, id: 'other' }), project))
+		expect(compareLifecycleBehavior(valid(house), valid({ ...withLight, id: 'other' }), project))
 			.toMatchObject({ status: 'unaligned', reason: 'root-id' })
 	})
 
 	it('matches exact comparison for identical shapes, including FSM roots', () => {
 		const changedDoor = { ...door, states: { ...door.states, opened: { on: { close: 'opened' } } } } as const satisfies FSMConfig
-		const exact = compareBehavior(valid(door), valid(changedDoor))
-		const projected = compareBehavior(valid(door), valid(changedDoor), project)
+		const exact = compareLifecycleBehavior(valid(door), valid(changedDoor))
+		const projected = compareLifecycleBehavior(valid(door), valid(changedDoor), project)
 		expect({ ...projected, alignment: 'exact', statistics: exact.statistics })
 			.toEqual(exact)
 		const lockedHouse = valid({ ...house, events: { ...house.events, close: [{ member: 'door', event: 'open' }] } })
-		const a = compareBehavior(valid(house), lockedHouse)
-		const b = compareBehavior(valid(house), lockedHouse, project)
+		const a = compareLifecycleBehavior(valid(house), lockedHouse)
+		const b = compareLifecycleBehavior(valid(house), lockedHouse, project)
 		expect(a.status)
 			.toBe('different')
 		// Same conclusion and witness; projected exploration may cost more than partition scoping.
@@ -167,7 +167,7 @@ describe('projected behavior alignment', () => {
 	})
 
 	it('composes with the observables projection', () => {
-		const result = compareBehavior(valid(house), valid(withLock), { projection: 'observables', alignment: 'project' })
+		const result = compareLifecycleBehavior(valid(house), valid(withLock), { projection: 'observables', alignment: 'project' })
 		expect(result)
 			.toMatchObject({ projection: 'observables', alignment: 'project', status: 'different' })
 		expect(result.status === 'different' && [result.witness.events, result.witness.fields])
@@ -178,27 +178,27 @@ describe('projected behavior alignment', () => {
 		const options = { projection: 'observables', alignment: 'project' } as const
 		const roomy = { ...house, defs: { ...house.defs, room: { kind: 'composition', id: 'room', members: { light: 'bit' } } }, members: { door: 'door', room: 'room' } } as const satisfies CompositionConfig
 		const roomless = { ...roomy, members: { door: 'door' } } as const satisfies CompositionConfig
-		expect(compareBehavior(valid(roomy), valid(roomless), options))
+		expect(compareLifecycleBehavior(valid(roomy), valid(roomless), options))
 			.toMatchObject({ status: 'unaligned', reason: 'snapshot-shape' })
 		// Exact observables projection still allows different internal shapes.
-		expect(compareBehavior(valid(roomy), valid(roomless), { projection: 'observables' }).status)
+		expect(compareLifecycleBehavior(valid(roomy), valid(roomless), { projection: 'observables' }).status)
 			.toBe('same')
 		const extra = { ...withLight, observables: { ...withLight.observables, extra: { kind: 'state', member: 'light', is: 'on' } } } as const satisfies CompositionConfig
-		expect(compareBehavior(valid(house), valid(extra), options))
+		expect(compareLifecycleBehavior(valid(house), valid(extra), options))
 			.toMatchObject({ projection: 'observables', alignment: 'project', status: 'same' })
-		expect(compareBehavior(valid(house), valid(extra), { projection: 'observables' }))
+		expect(compareLifecycleBehavior(valid(house), valid(extra), { projection: 'observables' }))
 			.toMatchObject({ status: 'unaligned', reason: 'observable-interface' })
 		const renamedExport = { ...withLight, observables: { lit: withLight.observables.lit, opened: house.observables.doorOpen } } as const satisfies CompositionConfig
-		const removed = compareBehavior(valid(house), valid(renamedExport), options)
+		const removed = compareLifecycleBehavior(valid(house), valid(renamedExport), options)
 		expect(removed.status === 'different' && [removed.witness.events, removed.witness.fields, removed.witness.after.observables])
 			.toEqual([[], ['observables'], {}])
-		expect(compareBehavior(valid({ ...door, observables: {} }), valid(door), options))
+		expect(compareLifecycleBehavior(valid({ ...door, observables: {} }), valid(door), options))
 			.toMatchObject({ status: 'unaligned', reason: 'observable-interface' })
 	})
 
 	it('rejects unknown alignments', () => {
 		const a = valid(house)
-		expect(() => compareBehavior(a, a, { alignment: 'loose' } as unknown as BehaviorDiffOptions))
+		expect(() => compareLifecycleBehavior(a, a, { alignment: 'loose' } as unknown as BehaviorDiffOptions))
 			.toThrow(new TypeError('Unknown behavior alignment.'))
 		expect(() => analyzeTestPlanImpact(a, a, generateTestPlan(a), { alignment: 'loose' } as unknown as TestPlanImpactOptions))
 			.toThrow(new TypeError('Unknown behavior alignment.'))
@@ -235,7 +235,7 @@ describe('projected behavior alignment', () => {
 		const before = valid(house)
 		const after = valid(withEcho)
 		const plan = generateTestPlan(before, { includeDisabled: true, compact: true })
-		for (const run of [(maxWork?: number) => compareBehavior(before, after, { ...project, analysis: maxWork === undefined ? {} : { maxWork } }), (maxWork?: number) => analyzeTestPlanImpact(before, after, plan, { ...project, analysis: maxWork === undefined ? {} : { maxWork } })]) {
+		for (const run of [(maxWork?: number) => compareLifecycleBehavior(before, after, { ...project, analysis: maxWork === undefined ? {} : { maxWork } }), (maxWork?: number) => analyzeTestPlanImpact(before, after, plan, { ...project, analysis: maxWork === undefined ? {} : { maxWork } })]) {
 			const full = run()
 			expect(['same', 'complete'])
 				.toContain(full.status)
@@ -251,7 +251,7 @@ describe('projected behavior alignment', () => {
 				.toEqual(full)
 		}
 		for (const [key, reason] of [['maxSnapshots', 'snapshots'], ['maxTransitions', 'transitions']] as const) {
-			const behavior = compareBehavior(before, after, { ...project, analysis: { [key]: 1 } })
+			const behavior = compareLifecycleBehavior(before, after, { ...project, analysis: { [key]: 1 } })
 			expect(behavior)
 				.toMatchObject({ status: 'incomplete', reason })
 			const impact = analyzeTestPlanImpact(before, after, plan, { ...project, analysis: { [key]: 1 } })
@@ -269,7 +269,7 @@ describe('projected behavior alignment', () => {
 		// Baseline: exact alignment cannot compare an added member.
 		expect(analyzeTestPlanImpact(before, after, plan))
 			.toMatchObject({ status: 'unaligned', reason: 'snapshot-shape', notAnalyzed: 68 })
-		expect(compareBehavior(before, after, project).status)
+		expect(compareLifecycleBehavior(before, after, project).status)
 			.toBe('same')
 		expect(analyzeTestPlanImpact(before, after, plan, project))
 			.toMatchObject({ status: 'complete', unchanged: 68, changed: [], notAnalyzed: 0 })
@@ -288,11 +288,11 @@ describe('projected behavior alignment', () => {
 		fc.assert(fc.property(machine, machine, (core, extra) => {
 			const base: CompositionConfig = { kind: 'composition', id: 'root', defs: { core, extra: { ...extra, id: 'x' } }, members: { m: 'core' }, events: events(core, 'm', '') }
 			const extended: CompositionConfig = { ...base, members: { m: 'core', x: 'extra' }, events: { ...base.events, ...events(extra, 'x', 'x.') } }
-			const before = define(base)
-			const after = define(extended)
+			const before = defineLifecycle(base)
+			const after = defineLifecycle(extended)
 			if (!before.valid || !after.valid)
 				return
-			expect(compareBehavior(before, after, project).status)
+			expect(compareLifecycleBehavior(before, after, project).status)
 				.toBe('same')
 			const plan = generateTestPlan(before, { includeDisabled: true, compact: true })
 			expect(analyzeTestPlanImpact(before, after, plan, project))

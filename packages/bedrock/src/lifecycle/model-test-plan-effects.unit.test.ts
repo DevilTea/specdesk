@@ -1,18 +1,18 @@
-import type { CompositionConfig, Config, FSMConfig } from './config'
-import type { ValidDefinition } from './model-definition'
-import type { Snapshot } from './model-engine'
+import type { CompositionConfig, FSMConfig, LifecycleConfig } from './config'
+import type { ValidLifecycleDefinition } from './model-definition'
+import type { LifecycleSnapshot } from './model-engine'
 import type { TestPlan } from './model-test-plan'
 import { readFileSync } from 'node:fs'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { analyzeTestPlanImpact, assertValidDefinition, define, generateTestPlan, getEnabledEvents, getInitialState, getObservables, transition } from './index'
+import { analyzeTestPlanImpact, assertValidLifecycle, defineLifecycle, generateTestPlan, getEnabledEvents, getInitialState, getObservables, transition } from './index'
 
-function valid(config: Config): ValidDefinition {
-	const d = define(config)
-	assertValidDefinition(d)
+function valid(config: LifecycleConfig): ValidLifecycleDefinition {
+	const d = defineLifecycle(config)
+	assertValidLifecycle(d)
 	return d
 }
-const fixture = (name: string): Config => JSON.parse(readFileSync(new URL(`./fixtures/specdesk-lifecycle/${name}.json`, import.meta.url), 'utf8'))
+const fixture = (name: string): LifecycleConfig => JSON.parse(readFileSync(new URL(`./fixtures/specdesk-lifecycle/${name}.json`, import.meta.url), 'utf8'))
 const effects = { coverage: { kind: 'effects' } } as const
 const paths = (p: TestPlan) => p.scopes.flatMap(s => s.cases.map(c => [...c.events, ...(c.disabled === undefined ? [] : [`!${c.disabled}`])].join(' ')))
 
@@ -20,15 +20,15 @@ const paths = (p: TestPlan) => p.scopes.flatMap(s => s.cases.map(c => [...c.even
  * Independent oracle from the public graph API: BFS shortest lexical paths,
  * then one case per (event, receiving or changed member transitions).
  */
-function oracle(d: ValidDefinition, receivers: (event: string) => readonly string[], includeDisabled = false) {
-	const config = d.data as Config
+function oracle(d: ValidLifecycleDefinition, receivers: (event: string) => readonly string[], includeDisabled = false) {
+	const config = d.data as LifecycleConfig
 	const declared = config.kind === 'fsm'
 		? Object.values(config.states)
 				.flatMap(s => Object.keys(s.on ?? {}))
 		: Object.keys(config.events ?? {})
 	const key = (s: unknown) => JSON.stringify(s)
 	const state = (v: unknown) => typeof v === 'string' ? v : key(v)
-	const start = getInitialState(d) as Snapshot
+	const start = getInitialState(d) as LifecycleSnapshot
 	const path = new Map<string, string[]>([[key(start), []]])
 	const queue = [start]
 	const chosen = new Map<string, string[]>()
@@ -40,7 +40,7 @@ function oracle(d: ValidDefinition, receivers: (event: string) => readonly strin
 	for (const s of queue) {
 		const enabled = getEnabledEvents(d, s) as string[]
 		for (const event of [...enabled].sort()) {
-			const target = transition(d, s, event)!.transition.target as Snapshot
+			const target = transition(d, s, event)!.transition.target as LifecycleSnapshot
 			const members = new Set([...receivers(event), ...Object.keys(s)
 				.filter(m => state(s[m]) !== state(target[m]))])
 			offer(key([event, [...members].sort()
@@ -63,7 +63,7 @@ function oracle(d: ValidDefinition, receivers: (event: string) => readonly strin
 		.sort()
 }
 /** Unique obligations over every step of the retained cases, from the public API. */
-function replayed(d: ValidDefinition, p: TestPlan) {
+function replayed(d: ValidLifecycleDefinition, p: TestPlan) {
 	const states = new Set<string>()
 	const transitions = new Set<string>()
 	const disabled = new Set<string>()
@@ -308,7 +308,7 @@ describe('effects test-plan coverage', () => {
 					.map(e => [`two.${e}`, [{ member: 'two', event: e }]])) },
 				...(route && !nested && eventsOf(m2).length ? { routes: [{ from: { member: 'one', signal: 'hit' }, to: [{ member: 'two', event: eventsOf(m2)[0]!, optional: true }] }] } : {}),
 			}
-			const d = define(config)
+			const d = defineLifecycle(config)
 			if (!d.valid)
 				return
 			for (const compact of [false, true]) {

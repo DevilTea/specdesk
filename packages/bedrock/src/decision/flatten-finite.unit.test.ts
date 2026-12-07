@@ -1,16 +1,16 @@
-import type { Definition, Literal } from './types'
+import type { DecisionDefinition, DecisionDiagnosticCode, DecisionLiteral } from './types'
 import { describe, expect, it, vi } from 'vitest'
 import { getStructure } from './definition'
 import * as evaluation from './evaluation'
 import { EvaluationBudget } from './finite-inputs'
 import { flattenFinite } from './flatten-finite'
-import { analyze, compareDefinitions, createDefinition, evaluate } from './index'
+import { analyzeDecision, compareDecisions, defineDecision, evaluateDecision } from './index'
 import * as transformation from './transformation-common'
 
-const b = (value: boolean): Literal => ({ type: 'boolean', value })
-const n = (value: string): Literal => ({ type: 'number', value })
+const b = (value: boolean): DecisionLiteral => ({ type: 'boolean', value })
+const n = (value: string): DecisionLiteral => ({ type: 'number', value })
 const bool = { type: 'boolean' } as const
-const child: Definition = {
+const child: DecisionDefinition = {
 	inputs: { flag: bool },
 	output: { type: 'number' },
 	entry: 'start',
@@ -20,7 +20,7 @@ const child: Definition = {
 		no: { kind: 'result', value: { type: 'integer', value: '1' } },
 	},
 }
-function graph(): Definition {
+function graph(): DecisionDefinition {
 	return {
 		inputs: { flag: bool, allowed: bool },
 		constraints: [{ op: 'eq', args: [{ input: 'allowed' }, b(true)] }],
@@ -32,8 +32,8 @@ function graph(): Definition {
 		assertions: { positive: { kind: 'forall', when: { op: 'eq', args: [{ binding: 'pure' }, b(true)] }, assert: { op: 'gt', args: [{ result: true }, n('0')] } } },
 	}
 }
-function valid(d: Definition) {
-	const checked = createDefinition(d)
+function valid(d: DecisionDefinition) {
+	const checked = defineDecision(d)
 	if (!checked.valid)
 		throw new Error(JSON.stringify(checked))
 	return checked.data
@@ -54,13 +54,13 @@ describe('finite flattening candidate', () => {
 			.toEqual(original.definition.assertions)
 		expect(result.data.definition.nodes)
 			.toHaveProperty('entry')
-		expect(compareDefinitions(original, result.data).status)
+		expect(compareDecisions(original, result.data).status)
 			.toBe('equivalent')
 		for (const flag of [false, true]) {
 			for (const allowed of [false, true]) {
 				const inputs = { flag: b(flag), allowed: b(allowed) }
-				const before = evaluate(original, inputs)
-				const after = evaluate(result.data, inputs)
+				const before = evaluateDecision(original, inputs)
+				const after = evaluateDecision(result.data, inputs)
 				expect(before.success)
 					.toBe(after.success)
 				if (before.success && after.success) {
@@ -72,9 +72,9 @@ describe('finite flattening candidate', () => {
 		expect(result.provenance.sources)
 			.toContainEqual({ path: ['defs', 'child', 'nodes', 'yes'], invocationPath: [['bindings', 'unused']] })
 		const query = { kind: 'assertion', targets: [{ path: ['assertions', 'positive'], invocationPath: [] }] } as const
-		expect(analyze(original, query).results[0])
+		expect(analyzeDecision(original, query).results[0])
 			.toMatchObject({ verdict: 'satisfied', vacuous: false })
-		expect(analyze(result.data, query).results[0])
+		expect(analyzeDecision(result.data, query).results[0])
 			.toMatchObject({ verdict: 'satisfied', vacuous: false })
 	})
 	it('reports unsupported nested or call-dependent assertions rather than removing them', () => {
@@ -132,7 +132,7 @@ describe('finite flatten replay admission', () => {
 				{ code: 'INPUT_DOMAIN', details: { invocationPath: [] } },
 				{ code: 'INPUT_CONSTRAINT' },
 			]) {
-				trace.mockReturnValue({ status: 'complete', events: [], result: { success: false, diagnostics: [{ ...diagnostic, severity: 'error', path: [], message: 'fixture' }] } })
+				trace.mockReturnValue({ status: 'complete', events: [], result: { success: false, diagnostics: [{ ...diagnostic, code: diagnostic.code as DecisionDiagnosticCode, severity: 'error', path: [], message: 'fixture' }] } })
 				expect(flattenFinite(structure, constant))
 					.toEqual({ status: 'proof-failed', reason: 'Validated snapshot evaluation could not be replayed' })
 			}

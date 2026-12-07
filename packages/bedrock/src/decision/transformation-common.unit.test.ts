@@ -1,21 +1,21 @@
-import type { Definition } from './index'
+import type { DecisionDefinition } from './index'
 import { describe, expect, it, vi } from 'vitest'
 import * as comparison from './comparison'
 import * as definition from './definition'
 import * as finite from './flatten-finite'
 import * as symbolic from './flatten-symbolic'
-import { createDefinition, flattenDefinition, optimizeDefinition } from './index'
+import { defineDecision, flattenDecision, optimizeDecision } from './index'
 import { verifyTransformationCandidate } from './transformation-common'
 
-const source: Definition = {
+const source: DecisionDefinition = {
 	inputs: {},
 	output: { type: 'boolean' },
 	entry: 'end',
 	nodes: { end: { kind: 'result', value: { type: 'boolean', value: true } } },
 }
-const opposite: Definition = { ...source, nodes: { end: { kind: 'result', value: { type: 'boolean', value: false } } } }
-function valid(d: Definition) {
-	const result = createDefinition(d)
+const opposite: DecisionDefinition = { ...source, nodes: { end: { kind: 'result', value: { type: 'boolean', value: false } } } }
+function valid(d: DecisionDefinition) {
+	const result = defineDecision(d)
 	if (!result.valid)
 		throw new Error(JSON.stringify(result))
 	return result.data
@@ -34,8 +34,8 @@ describe('transformation admission gate', () => {
 	})
 	it('fails closed on unverified candidates and inconclusive comparison', () => {
 		const original = valid(source)
-		const create = vi.spyOn(definition, 'createDefinition')
-		const compare = vi.spyOn(comparison, 'compareDefinitions')
+		const create = vi.spyOn(definition, 'defineDecision')
+		const compare = vi.spyOn(comparison, 'compareDecisions')
 		try {
 			create.mockReturnValue({ status: 'unverified', valid: false, diagnostics: [] })
 			expect(verifyTransformationCandidate(original, source, [], {}))
@@ -45,7 +45,7 @@ describe('transformation admission gate', () => {
 			compare.mockReturnValue({ status: 'unknown', complete: false, diagnostics: [], results: [] })
 			expect(verifyTransformationCandidate(original, source, [], {}))
 				.toEqual({ status: 'incomplete', reason: 'Candidate equivalence could not be established' })
-			expect(optimizeDefinition(original))
+			expect(optimizeDecision(original))
 				.toEqual({ status: 'incomplete', reason: 'Candidate equivalence could not be established' })
 		}
 		finally {
@@ -61,17 +61,17 @@ describe('transformation admission gate', () => {
 			for (const status of ['unsupported', 'proof-failed'] as const) {
 				const failure = { status, reason: 'fixture' }
 				finiteMock.mockReturnValue(failure)
-				expect(flattenDefinition(original))
+				expect(flattenDecision(original))
 					.toEqual(failure)
 				expect(symbolicMock).not.toHaveBeenCalled()
 			}
 			finiteMock.mockReturnValue({ status: 'incomplete', reason: 'fixture' })
-			expect(flattenDefinition(original))
+			expect(flattenDecision(original))
 				.toMatchObject({ status: 'complete', method: 'symbolic' })
 			expect(symbolicMock)
 				.toHaveBeenCalledTimes(1)
 			symbolicMock.mockReturnValue({ status: 'incomplete', reason: 'symbolic fixture' })
-			expect(flattenDefinition(original))
+			expect(flattenDecision(original))
 				.toEqual({ status: 'incomplete', reason: 'symbolic fixture' })
 		}
 		finally {

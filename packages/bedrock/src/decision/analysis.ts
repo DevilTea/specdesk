@@ -1,9 +1,9 @@
-import type { ValidatedDefinition } from './definition'
-import type { AnalysisTarget, RuntimeInputs, RuntimeValue } from './evaluation-types'
+import type { ValidatedDecisionDefinition } from './definition'
+import type { DecisionAnalysisTarget, DecisionInputs, DecisionValue } from './evaluation-types'
 import type { LoweredDefinition } from './lowering'
 import type { Formula } from './solver-types'
 import type { ResolvedStructure } from './structure'
-import type { Assertion, Diagnostic, Expression, SourcePath } from './types'
+import type { DecisionAssertion, DecisionDiagnostic, DecisionExpression, SourcePath } from './types'
 import { getStructure } from './definition'
 import { replayAssertion, replayCounterfactual, traceInternal } from './evaluation'
 import { EvaluationBudget, EvaluationLimit, finiteInputs } from './finite-inputs'
@@ -12,34 +12,34 @@ import { and, lowerDefinition, targetKey } from './lowering'
 import { solve } from './solver'
 import { SolverLimit } from './solver-types'
 
-export interface AnalysisQuery { kind: 'reachability' | 'shadowing' | 'assertion', targets: readonly AnalysisTarget[] }
-export interface Evidence {
-	inputs: RuntimeInputs
-	output: RuntimeValue
-	terminal: AnalysisTarget
+export interface DecisionAnalysisQuery { kind: 'reachability' | 'shadowing' | 'assertion', targets: readonly DecisionAnalysisTarget[] }
+export interface DecisionEvidence {
+	inputs: DecisionInputs
+	output: DecisionValue
+	terminal: DecisionAnalysisTarget
 }
-interface Inconclusive { verdict: 'unknown' | 'query-error', diagnostic: Diagnostic }
-export type AnalysisItem = { target: AnalysisTarget } & (
+interface Inconclusive { verdict: 'unknown' | 'query-error', diagnostic: DecisionDiagnostic }
+export type DecisionAnalysisItem = { target: DecisionAnalysisTarget } & (
 	| ({ kind: 'reachability' } & (
-		| { verdict: 'reachable', witness: Evidence }
+		| { verdict: 'reachable', witness: DecisionEvidence }
 		| { verdict: 'unreachable' }
 		| Inconclusive
 	))
 	| ({ kind: 'shadowing' } & (
-		| { verdict: 'shadowed', witness: Evidence }
+		| { verdict: 'shadowed', witness: DecisionEvidence }
 		| { verdict: 'not-shadowed' }
 		| Inconclusive
 	))
 	| ({ kind: 'assertion' } & (
-		| { verdict: 'satisfied' | 'violated', vacuous: boolean | 'unknown', witness?: Evidence, counterexample?: Evidence }
-		| { verdict: 'invalid', vacuous: boolean | 'unknown', witness: Evidence, diagnostic: Diagnostic }
+		| { verdict: 'satisfied' | 'violated', vacuous: boolean | 'unknown', witness?: DecisionEvidence, counterexample?: DecisionEvidence }
+		| { verdict: 'invalid', vacuous: boolean | 'unknown', witness: DecisionEvidence, diagnostic: DecisionDiagnostic }
 		| (Inconclusive & { vacuous: boolean | 'unknown' })
 	))
 )
-export interface AnalysisReport {
+export interface DecisionAnalysisReport {
 	status: 'complete' | 'incomplete' | 'invalid'
-	results: readonly AnalysisItem[]
-	diagnostics: readonly Diagnostic[]
+	results: readonly DecisionAnalysisItem[]
+	diagnostics: readonly DecisionDiagnostic[]
 }
 const ANALYSIS_LIMIT_MESSAGE = 'Analysis exceeded its resource limit'
 type Scope = ResolvedStructure['root']
@@ -55,7 +55,7 @@ function read(root: unknown, path: SourcePath): unknown {
 function relative(scope: Scope, path: SourcePath): SourcePath | undefined {
 	return pathKey(path.slice(0, scope.path.length)) === pathKey(scope.path) ? path.slice(scope.path.length) : undefined
 }
-function occurrence(structure: ResolvedStructure, target: AnalysisTarget): Scope | undefined {
+function occurrence(structure: ResolvedStructure, target: DecisionAnalysisTarget): Scope | undefined {
 	if (!target || !validPath(target.path) || !Array.isArray(target.invocationPath))
 		return undefined
 	let scope = structure.root
@@ -66,7 +66,7 @@ function occurrence(structure: ResolvedStructure, target: AnalysisTarget): Scope
 		const local = relative(scope, call)
 		if (!local || !['nodes', 'bindings', 'constraints'].includes(local[0] as string))
 			return undefined
-		const expr = read(scope.definition, local) as Expression
+		const expr = read(scope.definition, local) as DecisionExpression
 		const next = structure.callTargets.get(expr)
 		if (!next)
 			return undefined
@@ -74,7 +74,7 @@ function occurrence(structure: ResolvedStructure, target: AnalysisTarget): Scope
 	}
 	return scope
 }
-function selector(structure: ResolvedStructure, kind: AnalysisQuery['kind'], target: AnalysisTarget): Scope | undefined {
+function selector(structure: ResolvedStructure, kind: DecisionAnalysisQuery['kind'], target: DecisionAnalysisTarget): Scope | undefined {
 	const scope = occurrence(structure, target)
 	if (!scope)
 		return undefined
@@ -98,11 +98,11 @@ function selector(structure: ResolvedStructure, kind: AnalysisQuery['kind'], tar
 	return undefined
 }
 
-function matchesEvent(target: AnalysisTarget, event: import('./evaluation-types').TraceEvent): boolean {
+function matchesEvent(target: DecisionAnalysisTarget, event: import('./evaluation-types').DecisionTraceEvent): boolean {
 	const path = event.kind === 'binding-evaluated' || event.kind === 'binding-reused' ? event.binding : event.path
 	return targetKey({ path, invocationPath: event.invocationPath }) === targetKey(target)
 }
-type Finding = { status: 'sat', inputs: RuntimeInputs } | { status: 'unsat' } | { status: 'unknown' }
+type Finding = { status: 'sat', inputs: DecisionInputs } | { status: 'unsat' } | { status: 'unknown' }
 function find(lowered: LoweredDefinition, formula: Formula, maxWork?: number, output = false): Finding {
 	if (formula === false)
 		return { status: 'unsat' }
@@ -114,21 +114,21 @@ function find(lowered: LoweredDefinition, formula: Formula, maxWork?: number, ou
 		? { status: 'sat', inputs: Object.fromEntries(lowered.inputNames.map((name, index) => [name, result.witness[index]!])) }
 		: result
 }
-function evidence(inputs: RuntimeInputs, result: import('./evaluation-types').EvaluationResult): Evidence | undefined {
+function evidence(inputs: DecisionInputs, result: import('./evaluation-types').DecisionEvaluationResult): DecisionEvidence | undefined {
 	return result.success ? { inputs, output: result.output, terminal: result.terminal } : undefined
 }
 /** work 預算是內部的；公開的呼叫端會收到明確的 incomplete 結果。 */
-export function analyzeInternal(definition: ValidatedDefinition, query: AnalysisQuery, maxSolverWork?: number, maxLowerWork?: number): AnalysisReport {
+export function analyzeInternal(definition: ValidatedDecisionDefinition, query: DecisionAnalysisQuery, maxSolverWork?: number, maxLowerWork?: number): DecisionAnalysisReport {
 	const structure = getStructure(definition)
 	if (!structure)
 		return { status: 'invalid', results: [], diagnostics: [queryDiagnostic('DEFINITION_NOT_VALIDATED', 'Analysis requires a validated definition')] }
 	if (!query || !['reachability', 'shadowing', 'assertion'].includes(query.kind) || !Array.isArray(query.targets))
 		return { status: 'invalid', results: [], diagnostics: [queryDiagnostic('QUERY_INVALID', 'Invalid analysis query')] }
-	const results: AnalysisItem[] = []
+	const results: DecisionAnalysisItem[] = []
 	let common: LoweredDefinition | undefined
 	for (const target of query.targets) {
 		const kind = query.kind
-		const pending = (verdict: 'unknown' | 'query-error', diagnostic: Diagnostic, vacuous: boolean | 'unknown' = 'unknown'): AnalysisItem => kind === 'assertion'
+		const pending = (verdict: 'unknown' | 'query-error', diagnostic: DecisionDiagnostic, vacuous: boolean | 'unknown' = 'unknown'): DecisionAnalysisItem => kind === 'assertion'
 			? { target, kind, verdict, diagnostic, vacuous }
 			: { target, kind, verdict, diagnostic }
 		const scope = selector(structure, kind, target)
@@ -136,7 +136,7 @@ export function analyzeInternal(definition: ValidatedDefinition, query: Analysis
 			results.push(pending('query-error', queryDiagnostic('QUERY_INVALID', 'Invalid analysis target')))
 			continue
 		}
-		const unknown = (message = ANALYSIS_LIMIT_MESSAGE, vacuous: boolean | 'unknown' = 'unknown'): AnalysisItem => pending('unknown', queryDiagnostic('ANALYSIS_INCOMPLETE', message, target.path), vacuous)
+		const unknown = (message = ANALYSIS_LIMIT_MESSAGE, vacuous: boolean | 'unknown' = 'unknown'): DecisionAnalysisItem => pending('unknown', queryDiagnostic('ANALYSIS_INCOMPLETE', message, target.path), vacuous)
 		try {
 			if (kind === 'reachability' || kind === 'shadowing') {
 				const lowered = kind === 'reachability'
@@ -177,7 +177,7 @@ export function analyzeInternal(definition: ValidatedDefinition, query: Analysis
 			}
 			const lowered = lowerDefinition(structure, maxLowerWork, { assertion: target })
 			const assertion = lowered.assertion ?? { applicable: false, satisfied: false, violated: false, invalid: false }
-			const source = scope.definition.assertions![target.path.at(-1) as string] as Assertion
+			const source = scope.definition.assertions![target.path.at(-1) as string] as DecisionAssertion
 			const applicable = find(lowered, assertion.applicable, maxSolverWork, true)
 			const invalid = find(lowered, assertion.invalid, maxSolverWork, true)
 			let vacuous: boolean | 'unknown' = applicable.status === 'unsat' && invalid.status === 'unsat' ? true : 'unknown'
@@ -223,19 +223,19 @@ export function analyzeInternal(definition: ValidatedDefinition, query: Analysis
 	}
 	return summarize(results)
 }
-function summarize(results: readonly AnalysisItem[]): AnalysisReport {
+function summarize(results: readonly DecisionAnalysisItem[]): DecisionAnalysisReport {
 	const diagnostics = results.flatMap(item => 'diagnostic' in item ? [item.diagnostic] : [])
 	return { status: results.some(item => item.verdict === 'query-error') ? 'invalid' : results.some(item => item.verdict === 'unknown' || ('vacuous' in item && item.vacuous === 'unknown' && item.verdict !== 'invalid')) ? 'incomplete' : 'complete', results, diagnostics }
 }
 
 /** 獨立、有界的窮舉分析。undefined 表示證明沒辦法完成。 */
-export function analyzeFiniteTarget(structure: ResolvedStructure, kind: AnalysisQuery['kind'], target: AnalysisTarget, budget = new EvaluationBudget(), maxCombinations?: number): AnalysisItem | undefined {
+export function analyzeFiniteTarget(structure: ResolvedStructure, kind: DecisionAnalysisQuery['kind'], target: DecisionAnalysisTarget, budget = new EvaluationBudget(), maxCombinations?: number): DecisionAnalysisItem | undefined {
 	const scope = selector(structure, kind, target)
 	const assignments = finiteInputs(structure.definition.inputs, maxCombinations)
 	if (!scope || !assignments)
 		return undefined
-	let matched: Evidence | undefined
-	let invalid: { witness: Evidence, diagnostic: Diagnostic } | undefined
+	let matched: DecisionEvidence | undefined
+	let invalid: { witness: DecisionEvidence, diagnostic: DecisionDiagnostic } | undefined
 	let applicable = false
 	const universal = kind === 'assertion' && scope.definition.assertions![target.path.at(-1) as string]!.kind === 'forall'
 	try {
@@ -306,7 +306,7 @@ export function analyzeFiniteTarget(structure: ResolvedStructure, kind: Analysis
 	return { target, kind, verdict: universal ? 'satisfied' : 'violated', vacuous: !applicable }
 }
 
-export function analyze(definition: ValidatedDefinition, query: AnalysisQuery): AnalysisReport {
+export function analyzeDecision(definition: ValidatedDecisionDefinition, query: DecisionAnalysisQuery): DecisionAnalysisReport {
 	const report = analyzeInternal(definition, query)
 	const structure = getStructure(definition)
 	if (!structure || !report.results.some(item => item.verdict === 'unknown' && item.diagnostic.message === ANALYSIS_LIMIT_MESSAGE))

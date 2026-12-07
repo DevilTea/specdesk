@@ -1,9 +1,9 @@
 import type { Budget } from './solver-types'
-import type { NumericLiteral } from './types'
+import type { DecisionNumericLiteral } from './types'
 import { parseNumeric } from './values'
 
 export interface NumericNode {
-	constant?: NumericLiteral
+	constant?: DecisionNumericLiteral
 	membership: 'integer' | 'noninteger' | 'any'
 }
 export interface OrderEdge { from: number, to: number, strict: boolean }
@@ -88,7 +88,7 @@ function components(size: number, edges: readonly OrderEdge[], budget: Budget): 
  * rounding at integer anchors, retaining positive infinitesimal offsets for dense
  * strict edges and noninteger membership. Materialize one exact decimal epsilon.
  */
-export function solveNumeric(nodes: readonly NumericNode[], edges: readonly OrderEdge[], budget: Budget): NumericLiteral[] | undefined {
+export function solveNumeric(nodes: readonly NumericNode[], edges: readonly OrderEdge[], budget: Budget): DecisionNumericLiteral[] | undefined {
 	const { ids, groups } = components(nodes.length, edges, budget)
 	const incoming: OrderEdge[][] = groups.map(() => [])
 	for (const edge of edges) {

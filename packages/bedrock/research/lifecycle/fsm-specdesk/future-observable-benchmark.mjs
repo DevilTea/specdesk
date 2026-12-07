@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { performance } from 'node:perf_hooks'
 import process from 'node:process'
 // eslint-disable-next-line antfu/no-import-dist -- measure the packed implementation
-import { assertValidDefinition, compareBehavior, define, generateTestPlan, getInitialState, getObservables, getReachableStateCount, verifyAssertions } from '../../../dist/lifecycle/index.mjs'
+import { assertValidLifecycle as assertValidDefinition, compareLifecycleBehavior as compareBehavior, defineLifecycle as define, generateTestPlan, getInitialState, getObservables, getReachableStateCount, verifyLifecycleAssertions as verifyAssertions } from '../../../dist/lifecycle/index.mjs'
 
 const cycle = { kind: 'fsm', id: 'cycle', initial: 's0', states: Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`s${i}`, { on: { next: `s${(i + 1) % 5}` } }])) }
 const members = Array.from({ length: 16 }, (_, i) => `m${i}`)

@@ -1,5 +1,5 @@
-import type { EvaluationResult } from './evaluation-types'
-import type { Definition, Expression, Literal, Predicate } from './types'
+import type { DecisionEvaluationResult } from './evaluation-types'
+import type { DecisionDefinition, DecisionExpression, DecisionLiteral, DecisionPredicate } from './types'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { orderDiscount } from '../../fixtures/decision/order-discount'
@@ -7,13 +7,13 @@ import { evaluateInternal, replayAssertion, replayCounterfactual, traceInternal 
 import { EvaluationBudget, EvaluationLimit } from './finite-inputs'
 import { resolveStructure } from './structure'
 
-const bool = (value: boolean): Literal => ({ type: 'boolean', value })
-const integer = (value: string): Literal => ({ type: 'integer', value })
-const decimal = (value: string): Literal => ({ type: 'number', value })
-const enumeration = (value: string): Literal => ({ type: 'enum', value })
-const call = (decision: string, args: Record<string, Expression> = {}): Expression => ({ op: 'call', decision, args })
-const eq = (a: Expression, b: Expression): Predicate => ({ op: 'eq', args: [a, b] })
-function decision(value: Expression = bool(true), extras: Partial<Definition> = {}): Definition {
+const bool = (value: boolean): DecisionLiteral => ({ type: 'boolean', value })
+const integer = (value: string): DecisionLiteral => ({ type: 'integer', value })
+const decimal = (value: string): DecisionLiteral => ({ type: 'number', value })
+const enumeration = (value: string): DecisionLiteral => ({ type: 'enum', value })
+const call = (decision: string, args: Record<string, DecisionExpression> = {}): DecisionExpression => ({ op: 'call', decision, args })
+const eq = (a: DecisionExpression, b: DecisionExpression): DecisionPredicate => ({ op: 'eq', args: [a, b] })
+function decision(value: DecisionExpression = bool(true), extras: Partial<DecisionDefinition> = {}): DecisionDefinition {
 	return {
 		inputs: {},
 		output: { type: 'boolean' },
@@ -22,7 +22,7 @@ function decision(value: Expression = bool(true), extras: Partial<Definition> = 
 		...extras,
 	}
 }
-function resolved(definition: Definition) {
+function resolved(definition: DecisionDefinition) {
 	const result = resolveStructure(definition)
 	if ('diagnostic' in result)
 		throw new Error(JSON.stringify(result.diagnostic))
@@ -30,7 +30,7 @@ function resolved(definition: Definition) {
 		.toEqual([])
 	return result.structure
 }
-function output(result: EvaluationResult) {
+function output(result: DecisionEvaluationResult) {
 	if (!result.success)
 		throw new Error(JSON.stringify(result.diagnostics))
 	return result.output
@@ -105,7 +105,7 @@ describe('internal evaluation and trace', () => {
 	})
 	it('short circuits all/any/not/in without fabricating skipped predicate events', () => {
 		const bad = eq({ binding: 'bad' }, bool(true))
-		const conditions: Predicate[] = [
+		const conditions: DecisionPredicate[] = [
 			{ op: 'any', args: [eq(bool(true), bool(true)), bad] },
 			{ op: 'not', args: [{ op: 'all', args: [eq(bool(true), bool(false)), bad] }] },
 			{ op: 'in', args: [bool(true), [bool(true), { binding: 'bad' }]] },
@@ -288,13 +288,13 @@ describe('internal evaluation and trace', () => {
 			.toThrow(TypeError)
 	})
 	it('processes 3001 forward bindings and deep call chains without recursive execution', () => {
-		const bindings: Record<string, Expression> = {}
+		const bindings: Record<string, DecisionExpression> = {}
 		for (let i = 0; i < 3000; i++)
 			bindings[String(i)] = { binding: String(i + 1) }
 		bindings['3000'] = bool(true)
 		expect(output(evaluateInternal(resolved(decision({ binding: '0' }, { bindings })), {})))
 			.toEqual(bool(true))
-		const defs: Record<string, Definition> = {}
+		const defs: Record<string, DecisionDefinition> = {}
 		for (let i = 0; i < 1000; i++)
 			defs[String(i)] = decision(call(String(i + 1)))
 		defs['1000'] = decision()
@@ -303,8 +303,8 @@ describe('internal evaluation and trace', () => {
 	})
 	it('agrees with an independent priority/fallback reference over generated DAGs', () => {
 		fc.assert(fc.property(fc.array(fc.tuple(fc.integer({ min: -20, max: 20 }), fc.boolean()), { maxLength: 12 }), fc.integer({ min: -30, max: 30 }), fc.boolean(), (rules, x, fallback) => {
-			const cases = rules.map(([threshold], i) => ({ condition: { op: 'gte', args: [{ input: 'x' }, integer(String(threshold))] } as Predicate, then: String(i) }))
-			const nodes: Record<string, Definition['nodes'][string]> = { fallback: { kind: 'result', value: bool(fallback) } }
+			const cases = rules.map(([threshold], i) => ({ condition: { op: 'gte', args: [{ input: 'x' }, integer(String(threshold))] } as DecisionPredicate, then: String(i) }))
+			const nodes: Record<string, DecisionDefinition['nodes'][string]> = { fallback: { kind: 'result', value: bool(fallback) } }
 			for (const [i, [, outcome]] of rules.entries())
 				nodes[String(i)] = { kind: 'result', value: bool(outcome) }
 			if (cases.length)

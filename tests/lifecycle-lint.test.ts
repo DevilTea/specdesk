@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { define, getEnabledEvents, getReachableStates, transition, type ValidDefinition } from 'bedrock/lifecycle'
+import { defineLifecycle, getEnabledEvents, getReachableStates, transition, type ValidLifecycleDefinition } from 'bedrock/lifecycle'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { DIAGNOSTIC_KINDS } from '../src/domain/diagnostic-kinds'
@@ -23,8 +23,8 @@ import { nodeQuerySchema, nodeReadOptions } from '../src/server/semantic-http'
 import { makeStorageProject } from './support/storage-project'
 
 // 驗收依據（P1-19，docs/plan/phase-1.md）：結束條件 3 的前三點——
-// - slice A 的最終模型：`define()` 有效（lifecycles.test.ts）。
-// - D219 之前的變體：`escapeHatch` FAIL、最終模型 PASS（lifecycles.test.ts）；D218 之前的變體：`define()` 的 dead end warning
+// - slice A 的最終模型：`defineLifecycle()` 有效（lifecycles.test.ts）。
+// - D219 之前的變體：`escapeHatch` FAIL、最終模型 PASS（lifecycles.test.ts）；D218 之前的變體：`defineLifecycle()` 的 dead end warning
 //   （lifecycles.test.ts）。整合層 lint 的輸出和試作紀錄（`out/a-07-final.lint.txt`、`out/a-variant-pre-D219.escape.txt`）逐行一致，
 //   名稱照轉換後的格式對照（這個檔案）。
 // - 空的狀態機被 lint 標出來，訊息照 D260 改成「不需要 Lifecycle，改寫成 Rule（或決策表）」（試作的 slice-c 輸出寫的是舊的
@@ -202,7 +202,7 @@ describe('a transient step with only one outcome (11 §7.4, D276)', () => {
 	it('runs on the structure even when define() did not finish', () => {
 		const data = fsm({ a: { on: { go: 'b' } }, b: { on: { back: 'a' } } }, 'a')
 		data.states = { ...data.states, a: { narrative: 'a', transient: true } }
-		const result = lintLifecycle(asData(data), define(data.model, { validation: { maxWork: 1 } }))
+		const result = lintLifecycle(asData(data), defineLifecycle(data.model, { validation: { maxWork: 1 } }))
 		expect(codes(result.findings)).toEqual([['lifecycle.single_outcome_step', '/model/states/a']])
 		expect(result.empty).toBeUndefined()
 	})
@@ -368,7 +368,7 @@ describe('the views of a Lifecycle (11 §7.5)', () => {
 
 	it('lists for every reachable state the public events that can happen and where they lead, agreeing with merifold', () => {
 		const data = fixture('slice-a-final')
-		const definition = defineLifecycleModel(data.model) as ValidDefinition
+		const definition = defineLifecycleModel(data.model) as ValidLifecycleDefinition
 		const { enabled } = lifecycleViews(asData(data), definition, ['enabled'])
 		if (!enabled || enabled.status === 'unavailable') throw new Error('expected the table')
 		expect(enabled).toMatchObject({ status: 'complete', total: 52 })
@@ -388,13 +388,13 @@ describe('the views of a Lifecycle (11 §7.5)', () => {
 	})
 
 	it('reports the views as unavailable when the model is over the lint\'s own limit, without marking a model merifold verified as incomplete (D279)', () => {
-		// 16 個互不相干的開關：merifold 分解計算，define() 和 verifyAssertions 在預算內完成，但可達狀態有 65,536 個，超過整合層檢查的上限。
+		// 16 個互不相干的開關：merifold 分解計算，defineLifecycle() 和 verifyLifecycleAssertions 在預算內完成，但可達狀態有 65,536 個，超過整合層檢查的上限。
 		const data = switches(16)
 		const definition = defineLifecycleModel(data.model)
 		expect(definition.valid).toBe(true)
 		expect(2 ** 16).toBeGreaterThan(LIFECYCLE_GRAPH_MAX_STATES)
 		const check = checkLifecycle(data)
-		// `status` 只看 define() 和 verifyAssertions：整合層的上限只多一筆「檢查沒有完成」。
+		// `status` 只看 defineLifecycle() 和 verifyLifecycleAssertions：整合層的上限只多一筆「檢查沒有完成」。
 		expect(check.status).toBe('complete')
 		expect(check.findings).toEqual([expect.objectContaining({ code: 'lifecycle.check_incomplete', kind: 'checkIncomplete', path: '/model', message: expect.stringContaining('65536 reachable states') })])
 		const views = lifecycleViews(asData(data), definition, ['enabled', 'diagrams'])

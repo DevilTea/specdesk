@@ -1,14 +1,14 @@
 import type { Formula, SolverQuery, Term } from './solver-types'
-import type { Literal, ScalarDomain } from './types'
+import type { DecisionLiteral, DecisionScalarDomain } from './types'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { solve } from './solver'
 
 const v = (variable: number): Term => ({ variable })
-const n = (value: string): Literal => ({ type: 'number', value })
-const i = (value: string): Literal => ({ type: 'integer', value })
-const e = (value: string): Literal => ({ type: 'enum', value })
-const b = (value: boolean): Literal => ({ type: 'boolean', value })
+const n = (value: string): DecisionLiteral => ({ type: 'number', value })
+const i = (value: string): DecisionLiteral => ({ type: 'integer', value })
+const e = (value: string): DecisionLiteral => ({ type: 'enum', value })
+const b = (value: boolean): DecisionLiteral => ({ type: 'boolean', value })
 const eq = (left: Term, right: Term): Formula => ({ op: 'eq', left, right })
 const lt = (left: Term, right: Term): Formula => ({ op: 'lt', left, right })
 const lte = (left: Term, right: Term): Formula => ({ op: 'lte', left, right })
@@ -17,24 +17,24 @@ const member = (term: Term, values: string[]): Formula => ({ op: 'member', term,
 const not = (arg: Formula): Formula => ({ op: 'not', arg })
 const and = (...args: Formula[]): Formula => ({ op: 'and', args })
 const or = (...args: Formula[]): Formula => ({ op: 'or', args })
-const number: ScalarDomain = { type: 'number' }
-const integer: ScalarDomain = { type: 'integer' }
-const boolean: ScalarDomain = { type: 'boolean' }
-const enums: ScalarDomain = { type: 'enum', values: ['a', 'b', 'c'] }
+const number: DecisionScalarDomain = { type: 'number' }
+const integer: DecisionScalarDomain = { type: 'integer' }
+const boolean: DecisionScalarDomain = { type: 'boolean' }
+const enums: DecisionScalarDomain = { type: 'enum', values: ['a', 'b', 'c'] }
 
-function rational(value: Literal): [bigint, bigint] {
+function rational(value: DecisionLiteral): [bigint, bigint] {
 	if (value.type !== 'number' && value.type !== 'integer')
 		throw new Error('expected numeric')
 	const [whole = '', frac = ''] = value.value.split('.')
 	return [BigInt(whole + frac), 10n ** BigInt(frac.length)]
 }
-function compare(a: Literal, b: Literal): bigint {
+function compare(a: DecisionLiteral, b: DecisionLiteral): bigint {
 	const [x, dx] = rational(a)
 	const [y, dy] = rational(b)
 	return x * dy - y * dx
 }
-function evaluate(formula: Formula, values: readonly Literal[]): boolean {
-	const get = (term: Term): Literal => 'variable' in term ? values[term.variable]! : term
+function evaluate(formula: Formula, values: readonly DecisionLiteral[]): boolean {
+	const get = (term: Term): DecisionLiteral => 'variable' in term ? values[term.variable]! : term
 	if (typeof formula === 'boolean')
 		return formula
 	switch (formula.op) {
@@ -59,7 +59,7 @@ function evaluate(formula: Formula, values: readonly Literal[]): boolean {
 		}
 	}
 }
-function assertModel(query: SolverQuery, witness: readonly Literal[]): void {
+function assertModel(query: SolverQuery, witness: readonly DecisionLiteral[]): void {
 	expect(witness)
 		.toHaveLength(query.variables.length)
 	for (const [index, domain] of query.variables.entries()) {
@@ -84,7 +84,7 @@ function assertModel(query: SolverQuery, witness: readonly Literal[]): void {
 	expect(evaluate(query.formula, witness))
 		.toBe(true)
 }
-function check(variables: ScalarDomain[], formula: Formula, expected: 'sat' | 'unsat'): void {
+function check(variables: DecisionScalarDomain[], formula: Formula, expected: 'sat' | 'unsat'): void {
 	const query = { variables, formula }
 	const result = solve(query)
 	expect(result.status)
@@ -92,8 +92,8 @@ function check(variables: ScalarDomain[], formula: Formula, expected: 'sat' | 'u
 	if (result.status === 'sat')
 		assertModel(query, result.witness)
 }
-function brute(query: SolverQuery, domains: readonly (readonly Literal[])[]): boolean {
-	const assignment: Literal[] = []
+function brute(query: SolverQuery, domains: readonly (readonly DecisionLiteral[])[]): boolean {
+	const assignment: DecisionLiteral[] = []
 	function recurse(index: number): boolean {
 		if (index === domains.length)
 			return evaluate(query.formula, assignment)

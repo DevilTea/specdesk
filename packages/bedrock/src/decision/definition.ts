@@ -1,6 +1,7 @@
-import type { EvaluationResult, TraceResult } from './evaluation-types'
+import type { DeepReadonly } from '../core/types'
+import type { DecisionEvaluationResult, DecisionTraceResult } from './evaluation-types'
 import type { ResolvedStructure } from './structure'
-import type { Definition, Diagnostic } from './types'
+import type { DecisionDefinition, DecisionDiagnostic, DecisionDiagnosticCode } from './types'
 import { evaluateInternal, traceInternal } from './evaluation'
 import { EvaluationBudget, EvaluationLimit, finiteInputs } from './finite-inputs'
 import { and, lowerDefinition, not, or } from './lowering'
@@ -9,35 +10,34 @@ import { solve } from './solver'
 import { SolverLimit } from './solver-types'
 import { resolveStructure } from './structure'
 
-type Snapshot<T> = T extends object ? { readonly [K in keyof T]: Snapshot<T[K]> } : T
 declare const validatedBrand: unique symbol
-export interface ValidatedDefinition {
+export interface ValidatedDecisionDefinition {
 	readonly [validatedBrand]: true
-	readonly definition: Snapshot<Definition>
+	readonly definition: DeepReadonly<DecisionDefinition>
 }
-export type CreateDefinitionResult
-	= | { valid: true, status: 'valid', data: ValidatedDefinition, diagnostics: readonly Diagnostic[] }
-		| { valid: false, status: 'invalid' | 'unverified', diagnostics: readonly Diagnostic[] }
+export type DefineDecisionResult
+	= | { valid: true, status: 'valid', data: ValidatedDecisionDefinition, diagnostics: readonly DecisionDiagnostic[] }
+		| { valid: false, status: 'invalid' | 'unverified', diagnostics: readonly DecisionDiagnostic[] }
 
-const handles = new WeakMap<ValidatedDefinition, ResolvedStructure>()
+const handles = new WeakMap<ValidatedDecisionDefinition, ResolvedStructure>()
 /** 內部存取：套件的進入點絕對不 export。 */
-export function getStructure(definition: ValidatedDefinition): ResolvedStructure | undefined {
+export function getStructure(definition: ValidatedDecisionDefinition): ResolvedStructure | undefined {
 	return handles.get(definition)
 }
-function diagnostic(code: string, message: string, details?: Record<string, unknown>, path: Diagnostic['path'] = []): Diagnostic {
+function diagnostic(code: DecisionDiagnosticCode, message: string, details?: Record<string, unknown>, path: DecisionDiagnostic['path'] = []): DecisionDiagnostic {
 	return { code, severity: 'error', path, message, ...(details ? { details } : {}) }
 }
-function admit(structure: ResolvedStructure): CreateDefinitionResult {
-	const data = Object.freeze({ definition: structure.definition }) as ValidatedDefinition
+function admit(structure: ResolvedStructure): DefineDecisionResult {
+	const data = Object.freeze({ definition: structure.definition }) as ValidatedDecisionDefinition
 	handles.set(data, structure)
 	return { valid: true, status: 'valid', data, diagnostics: [] }
 }
-function incomplete(): CreateDefinitionResult {
+function incomplete(): DefineDecisionResult {
 	return { valid: false, status: 'unverified', diagnostics: [diagnostic('VERIFICATION_LIMIT', 'Mandatory verification exceeded its resource limit')] }
 }
 
 /** 給決定性測試用的內部預算控制；沒有公開的 solver 注入。 */
-export function verify(structure: ResolvedStructure, maxSolverWork?: number, maxLowerWork?: number): CreateDefinitionResult {
+export function verify(structure: ResolvedStructure, maxSolverWork?: number, maxLowerWork?: number): DefineDecisionResult {
 	try {
 		const lowered = lowerDefinition(structure, maxLowerWork)
 		const { auxiliary, contract, body, variables, inputNames } = lowered
@@ -46,7 +46,7 @@ export function verify(structure: ResolvedStructure, maxSolverWork?: number, max
 			{ kind: 'nonempty', formula: contract.yes },
 			{ kind: 'total', formula: and(contract.yes, not(body.defined)) },
 		] as const
-		const violations: Diagnostic[] = []
+		const violations: DecisionDiagnostic[] = []
 		let unknown = false
 		let mismatch = false
 		for (const obligation of obligations) {
@@ -98,12 +98,12 @@ export function verify(structure: ResolvedStructure, maxSolverWork?: number, max
 }
 
 /** 有界有限輸入的精確替代證明。沒有不經檢查的公開執行。 */
-export function verifyFinite(structure: ResolvedStructure, budget = new EvaluationBudget(), maxCombinations?: number): CreateDefinitionResult {
+export function verifyFinite(structure: ResolvedStructure, budget = new EvaluationBudget(), maxCombinations?: number): DefineDecisionResult {
 	const assignments = finiteInputs(structure.definition.inputs, maxCombinations)
 	if (!assignments)
 		return incomplete()
-	let undefinedContract: Diagnostic | undefined
-	let bodyFailure: Diagnostic | undefined
+	let undefinedContract: DecisionDiagnostic | undefined
+	let bodyFailure: DecisionDiagnostic | undefined
 	let nonempty = false
 	let complete = true
 	try {
@@ -145,13 +145,13 @@ export function verifyFinite(structure: ResolvedStructure, budget = new Evaluati
 		undefinedContract,
 		complete && !nonempty ? diagnostic('INPUT_DOMAIN_EMPTY', 'No raw input satisfies the input contract', undefined, ['constraints']) : undefined,
 		bodyFailure,
-	].filter((item): item is Diagnostic => item !== undefined)
+	].filter((item): item is DecisionDiagnostic => item !== undefined)
 	if (violations.length)
 		return { valid: false, status: 'invalid', diagnostics: violations }
 	return complete ? admit(structure) : incomplete()
 }
 
-export function createDefinition(input: unknown): CreateDefinitionResult {
+export function defineDecision(input: unknown): DefineDecisionResult {
 	try {
 		const resolved = resolveStructure(input)
 		if ('diagnostic' in resolved)
@@ -169,14 +169,14 @@ export function createDefinition(input: unknown): CreateDefinitionResult {
 		throw error
 	}
 }
-function unvalidated(): EvaluationResult {
+function unvalidated(): DecisionEvaluationResult {
 	return { success: false, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', 'Execution requires a trusted validated definition')] }
 }
-export function evaluate(definition: ValidatedDefinition, inputs: unknown): EvaluationResult {
+export function evaluateDecision(definition: ValidatedDecisionDefinition, inputs: unknown): DecisionEvaluationResult {
 	const structure = handles.get(definition)
 	return structure ? evaluateInternal(structure, inputs) : unvalidated()
 }
-export function trace(definition: ValidatedDefinition, inputs: unknown, traceLimit = 10_000): TraceResult {
+export function traceDecision(definition: ValidatedDecisionDefinition, inputs: unknown, traceLimit = 10_000): DecisionTraceResult {
 	const structure = handles.get(definition)
 	return structure ? traceInternal(structure, inputs, traceLimit) : { result: unvalidated(), events: [], status: 'complete' }
 }

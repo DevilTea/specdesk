@@ -1,7 +1,7 @@
 import type { EngineBudget } from './model-budget'
 import type { CompiledComposition } from './model-compiler'
 import type { ReachableEntry } from './model-definition'
-import type { Snapshot } from './model-engine'
+import type { LifecycleSnapshot } from './model-engine'
 import { snapshotKey } from './model-engine'
 
 /** 私有的因子圖；不提供公開的策略或可變的索引。 */
@@ -12,7 +12,7 @@ export interface Factor {
 	readonly queue: FactorEntry[]
 }
 export interface FactorEntry {
-	readonly snapshot: Snapshot
+	readonly snapshot: LifecycleSnapshot
 	readonly enabled: readonly string[]
 	readonly previous: FactorEntry | undefined
 	readonly event: string | undefined
@@ -97,14 +97,14 @@ export function partition(model: CompiledComposition, budget: EngineBudget): Fac
 	return [...groups.values()].map(g => ({ ...g, entries: new Map(), queue: [] }))
 }
 
-export function project(snapshot: Snapshot, members: readonly string[], budget: EngineBudget): Snapshot {
+export function project(snapshot: LifecycleSnapshot, members: readonly string[], budget: EngineBudget): LifecycleSnapshot {
 	return Object.freeze(Object.fromEntries(members.map((member) => {
 		budget.consume()
 		return [member, snapshot[member]!]
 	})))
 }
 
-export function representative(initial: Snapshot, local: Snapshot, budget: EngineBudget): Snapshot {
+export function representative(initial: LifecycleSnapshot, local: LifecycleSnapshot, budget: EngineBudget): LifecycleSnapshot {
 	return Object.freeze(Object.fromEntries(Object.entries(initial)
 		.map(([member, state]) => {
 			budget.consume()
@@ -113,7 +113,7 @@ export function representative(initial: Snapshot, local: Snapshot, budget: Engin
 }
 
 function mergedEntry(tuple: readonly FactorEntry[], budget?: EngineBudget): ReachableEntry {
-	const members: [string, string | Snapshot][] = []
+	const members: [string, string | LifecycleSnapshot][] = []
 	const events: string[] = []
 	for (const entry of tuple) {
 		budget?.consume()
@@ -188,7 +188,7 @@ function witness(tuple: readonly FactorEntry[], budget: EngineBudget): readonly 
 
 export interface ReachableIndex {
 	count: () => bigint
-	lookup: (snapshot: Snapshot, budget: EngineBudget) => ReachableEntry | undefined
+	lookup: (snapshot: LifecycleSnapshot, budget: EngineBudget) => ReachableEntry | undefined
 	values: () => Iterable<ReachableEntry>
 	finals: () => Iterable<ReachableEntry>
 	deadEnds: () => Iterable<ReachableEntry>
@@ -264,7 +264,7 @@ export function collectDeadEnds(factors: readonly Factor[], budget: EngineBudget
  * 每個組合剛好有一個前驅：拿掉字典序最小的全域最短 witness 的最後一個事件
  * 得到的組合。
  */
-export function factorizedIndex(factors: readonly Factor[], deadEnds: readonly ReachableEntry[], initial: Snapshot, budget: EngineBudget): ReachableIndex {
+export function factorizedIndex(factors: readonly Factor[], deadEnds: readonly ReachableEntry[], initial: LifecycleSnapshot, budget: EngineBudget): ReachableIndex {
 	let count = 1n
 	for (const factor of factors) {
 		budget.consume()

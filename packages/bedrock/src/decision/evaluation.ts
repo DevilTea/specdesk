@@ -1,7 +1,7 @@
-import type { AnalysisTarget, EvaluationResult, RuntimeInputs, RuntimeValue, TraceEvent, TraceResult } from './evaluation-types'
+import type { DecisionAnalysisTarget, DecisionEvaluationResult, DecisionInputs, DecisionTraceEvent, DecisionTraceResult, DecisionValue } from './evaluation-types'
 import type { EvaluationBudget } from './finite-inputs'
 import type { ResolvedStructure } from './structure'
-import type { Diagnostic, Expression, Literal, Predicate, SourcePath } from './types'
+import type { DecisionDiagnostic, DecisionDiagnosticCode, DecisionExpression, DecisionLiteral, DecisionPredicate, SourcePath } from './types'
 import { predicateSteps } from './predicate'
 import { checkInputs, checkOutput } from './runtime-values'
 import { InspectionLimit, InvalidJson, snapshotJson } from './shape'
@@ -10,12 +10,12 @@ type Scope = ResolvedStructure['root']
 interface Frame {
 	scope: Scope
 	invocationPath: readonly SourcePath[]
-	inputs: RuntimeInputs
-	bindings: Map<string, RuntimeValue>
+	inputs: DecisionInputs
+	bindings: Map<string, DecisionValue>
 	phase: 'input' | 'body'
-	assertionResult?: RuntimeValue
+	assertionResult?: DecisionValue
 }
-type Payload = TraceEvent extends infer E ? E extends TraceEvent ? Omit<E, keyof AnalysisTarget> : never : never
+type Payload = DecisionTraceEvent extends infer E ? E extends DecisionTraceEvent ? Omit<E, keyof DecisionAnalysisTarget> : never : never
 // 所有暫停的工作都在明確的堆疊上執行。工作可以要求另一個工作，
 // 而不必在 JavaScript 的 call stack 上巢狀呼叫 generator.next()。
 type Task<T> = Generator<Task<unknown>, T, unknown>
@@ -52,7 +52,7 @@ function run<T>(root: Task<T>, budget?: EvaluationBudget): T {
 	return value as T
 }
 class ContractFault extends Error {
-	constructor(readonly diagnostic: Diagnostic) {
+	constructor(readonly diagnostic: DecisionDiagnostic) {
 		super(diagnostic.message)
 	}
 }
@@ -64,27 +64,27 @@ function own<T>(record: Readonly<Record<string, T>> | undefined, name: string): 
 		return invariant('unresolved reference')
 	return record[name]!
 }
-function scalar(value: RuntimeValue): Literal {
+function scalar(value: DecisionValue): DecisionLiteral {
 	return value.type === 'record' ? invariant('expected scalar') : value
 }
-function record(fields: Record<string, Literal>): RuntimeValue {
+function record(fields: Record<string, DecisionLiteral>): DecisionValue {
 	return Object.freeze({ type: 'record', fields: Object.freeze(fields) })
 }
 interface InvocationResult {
-	output: RuntimeValue
-	terminal: AnalysisTarget
+	output: DecisionValue
+	terminal: DecisionAnalysisTarget
 }
-export type AssertionReplay = { status: 'not-applicable' | 'satisfied' | 'violated' } | { status: 'invalid', diagnostic: Diagnostic, applicable?: boolean }
+export type AssertionReplay = { status: 'not-applicable' | 'satisfied' | 'violated' } | { status: 'invalid', diagnostic: DecisionDiagnostic, applicable?: boolean }
 interface EngineOptions {
 	budget?: EvaluationBudget
 	traceLimit?: number
-	assertion?: { target: AnalysisTarget, report: (result: AssertionReplay) => void }
-	counterfactual?: { target: AnalysisTarget, report: (value: boolean) => void }
+	assertion?: { target: DecisionAnalysisTarget, report: (result: AssertionReplay) => void }
+	counterfactual?: { target: DecisionAnalysisTarget, report: (value: boolean) => void }
 }
-function execute(structure: ResolvedStructure, raw: unknown, options: EngineOptions): TraceResult {
+function execute(structure: ResolvedStructure, raw: unknown, options: EngineOptions): DecisionTraceResult {
 	if (structure.diagnostics.length)
 		return invariant('unchecked structurally invalid definition')
-	const events: TraceEvent[] = []
+	const events: DecisionTraceEvent[] = []
 	const active: Frame[] = []
 	const limit = options.traceLimit
 	const budget = options.budget
@@ -98,9 +98,9 @@ function execute(structure: ResolvedStructure, raw: unknown, options: EngineOpti
 			truncated = true
 			return
 		}
-		events.push({ ...payload, path, invocationPath: frame.invocationPath } as TraceEvent)
+		events.push({ ...payload, path, invocationPath: frame.invocationPath } as DecisionTraceEvent)
 	}
-	function fault(frame: Frame, code: string, path: SourcePath, message: string, details: Record<string, unknown> = {}): never {
+	function fault(frame: Frame, code: DecisionDiagnosticCode, path: SourcePath, message: string, details: Record<string, unknown> = {}): never {
 		throw new ContractFault({
 			code,
 			severity: 'error',
@@ -109,7 +109,7 @@ function execute(structure: ResolvedStructure, raw: unknown, options: EngineOpti
 			details: { invocationPath: frame.invocationPath, phase: frame.phase, rootPhase: active[0]?.phase, ...details },
 		})
 	}
-	function* expression(frame: Frame, expr: Expression, path: SourcePath): Task<RuntimeValue> {
+	function* expression(frame: Frame, expr: DecisionExpression, path: SourcePath): Task<DecisionValue> {
 		if ('type' in expr) {
 			budget?.tick(typeof expr.value === 'string' ? expr.value.length + 1 : 1)
 			return expr
@@ -130,14 +130,14 @@ function execute(structure: ResolvedStructure, raw: unknown, options: EngineOpti
 		}
 		if ('op' in expr) {
 			const target = structure.callTargets.get(expr) ?? invariant('unresolved call')
-			const args: Record<string, Literal> = Object.create(null)
+			const args: Record<string, DecisionLiteral> = Object.create(null)
 			for (const [name, arg] of Object.entries(expr.args))
 				args[name] = scalar(yield* request(expression(frame, arg, [...path, 'args', name])))
 			const result = yield* request(invoke(target, Object.freeze(args), [...frame.invocationPath, path], path))
 			return result.output
 		}
 		if ('record' in expr) {
-			const fields: Record<string, Literal> = Object.create(null)
+			const fields: Record<string, DecisionLiteral> = Object.create(null)
 			for (const [name, field] of Object.entries(expr.record))
 				fields[name] = scalar(yield* request(expression(frame, field, [...path, 'record', name])))
 			return record(fields)
@@ -148,10 +148,10 @@ function execute(structure: ResolvedStructure, raw: unknown, options: EngineOpti
 		}
 		return frame.assertionResult ?? invariant('result reference outside analysis')
 	}
-	function* predicate(frame: Frame, pred: Predicate, path: SourcePath): Task<boolean> {
+	function* predicate(frame: Frame, pred: DecisionPredicate, path: SourcePath): Task<boolean> {
 		const observe = limit === undefined && !budget
 			? undefined
-			: (p: Predicate, source: SourcePath, value: boolean): void => {
+			: (p: DecisionPredicate, source: SourcePath, value: boolean): void => {
 					budget?.tick()
 					emit(frame, source, { kind: 'predicate-evaluated', operator: p.op, value })
 				}
@@ -267,7 +267,7 @@ function execute(structure: ResolvedStructure, raw: unknown, options: EngineOpti
 			nodeName = chosen
 		}
 	}
-	let result: EvaluationResult
+	let result: DecisionEvaluationResult
 	try {
 		result = { success: true, ...run(invoke(structure.root, raw, []), budget) }
 	}
@@ -282,15 +282,15 @@ function execute(structure: ResolvedStructure, raw: unknown, options: EngineOpti
 }
 
 /** Internal only: M4 must establish a trusted validated handle before public execution. */
-export function evaluateInternal(structure: ResolvedStructure, inputs: unknown, budget?: EvaluationBudget): EvaluationResult {
+export function evaluateInternal(structure: ResolvedStructure, inputs: unknown, budget?: EvaluationBudget): DecisionEvaluationResult {
 	return execute(structure, inputs, { budget }).result
 }
-export function traceInternal(structure: ResolvedStructure, inputs: unknown, traceLimit = 10_000, budget?: EvaluationBudget): TraceResult {
+export function traceInternal(structure: ResolvedStructure, inputs: unknown, traceLimit = 10_000, budget?: EvaluationBudget): DecisionTraceResult {
 	return execute(structure, inputs, { traceLimit, budget })
 }
 
 /** Independently replay assertion evaluation in the selected actual invocation. */
-export function replayAssertion(structure: ResolvedStructure, inputs: RuntimeInputs, target: AnalysisTarget, budget?: EvaluationBudget): { result: EvaluationResult, assertion?: AssertionReplay } {
+export function replayAssertion(structure: ResolvedStructure, inputs: DecisionInputs, target: DecisionAnalysisTarget, budget?: EvaluationBudget): { result: DecisionEvaluationResult, assertion?: AssertionReplay } {
 	let assertion: AssertionReplay | undefined
 	const report = (value: AssertionReplay): void => {
 		assertion = value
@@ -299,7 +299,7 @@ export function replayAssertion(structure: ResolvedStructure, inputs: RuntimeInp
 	return { result, ...(assertion ? { assertion } : {}) }
 }
 
-export function replayCounterfactual(structure: ResolvedStructure, inputs: RuntimeInputs, target: AnalysisTarget, budget?: EvaluationBudget): { result: EvaluationResult, matches?: boolean } {
+export function replayCounterfactual(structure: ResolvedStructure, inputs: DecisionInputs, target: DecisionAnalysisTarget, budget?: EvaluationBudget): { result: DecisionEvaluationResult, matches?: boolean } {
 	let matches: boolean | undefined
 	const { result } = execute(structure, inputs, { budget, counterfactual: { target, report: (value) => {
 		matches = value

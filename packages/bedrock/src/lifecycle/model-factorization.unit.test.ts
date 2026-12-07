@@ -1,15 +1,15 @@
-import type { CompositionConfig, Config, FSMConfig } from './config'
-import type { Definition, ValidDefinition } from './model-definition'
-import type { Snapshot } from './model-engine'
+import type { CompositionConfig, FSMConfig, LifecycleConfig } from './config'
+import type { LifecycleDefinition, ValidLifecycleDefinition } from './model-definition'
+import type { LifecycleSnapshot } from './model-engine'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { assertValidDefinition, define, defineWithStrategy } from './model-definition'
+import { assertValidLifecycle, defineLifecycle, defineWithStrategy } from './model-definition'
 import { compareWitness } from './model-factorization'
 import { getDeadEndStates, getEnabledEvents, getFinalStates, getInitialState, getReachableStateCount, getReachableStates, getReachableTransitions, isFinalState, transition } from './model-graph'
-import { createRuntime } from './model-runtime'
+import { createLifecycleRuntime } from './model-runtime'
 
-function valid<C extends Config>(d: Definition<C>): ValidDefinition<C> {
-	assertValidDefinition(d)
+function valid<C extends LifecycleConfig>(d: LifecycleDefinition<C>): ValidLifecycleDefinition<C> {
+	assertValidLifecycle(d)
 	return d
 }
 
@@ -35,7 +35,7 @@ function independent(n: number, k = 2): CompositionConfig {
 const explicit = (input: unknown, options = {}) => defineWithStrategy(input, options, 'explicit')
 const factorized = (input: unknown, options = {}) => defineWithStrategy(input, options, 'factorized')
 
-function equivalent(config: Config) {
+function equivalent(config: LifecycleConfig) {
 	const a = explicit(config)
 	const b = factorized(config)
 	expect(b.valid)
@@ -85,12 +85,12 @@ describe('factorized behavioral verification', () => {
 			.toBe(false)
 		expect(baseline.diagnostics.at(-1)?.severity)
 			.toBe('incomplete')
-		const d = valid(define(config, { validation: { maxSnapshots: 40 } }))
+		const d = valid(defineLifecycle(config, { validation: { maxSnapshots: 40 } }))
 		expect(d.statistics)
 			.toMatchObject({ status: 'complete', compiledModels: 2, verifiedModels: 2, materializedSnapshots: 40, exploredTransitions: 40 })
 		expect(d.diagnostics)
 			.toEqual([])
-		const runtime = createRuntime(d)
+		const runtime = createLifecycleRuntime(d)
 		const observed: unknown[] = []
 		runtime.onTransition(r => observed.push(r.transition))
 		runtime.send('3')
@@ -104,13 +104,13 @@ describe('factorized behavioral verification', () => {
 			.toEqual([])
 		expect([...getFinalStates(d)])
 			.toEqual([])
-		expect(() => assertValidDefinition({ ...d }))
+		expect(() => assertValidLifecycle({ ...d }))
 			.toThrow()
 		runtime.destroy()
 	})
 
 	it('enumerates only requested prefixes of a huge logical product', () => {
-		const d = valid(define(independent(16, 5)))
+		const d = valid(defineLifecycle(independent(16, 5)))
 		expect(d.statistics.materializedSnapshots)
 			.toBe(85)
 		const states = getReachableStates(d)
@@ -213,7 +213,7 @@ describe('factorized behavioral verification', () => {
 		const coupled = { ...independent(4), events: { all: Array.from({ length: 4 }, (_, i) => ({ member: String(i), event: 'next' })) } }
 		equivalent(coupled)
 		expect(factorized(coupled).statistics.materializedSnapshots)
-			.toBe(define(coupled).statistics.materializedSnapshots)
+			.toBe(defineLifecycle(coupled).statistics.materializedSnapshots)
 	})
 
 	it('shares all budgets across declarations and factors', () => {
@@ -231,7 +231,7 @@ describe('factorized behavioral verification', () => {
 				.toBe('partial')
 			expect(incomplete.diagnostics.at(-1)?.severity)
 				.toBe('incomplete')
-			expect(() => assertValidDefinition(incomplete))
+			expect(() => assertValidLifecycle(incomplete))
 				.toThrow()
 		}
 	})
@@ -280,7 +280,7 @@ describe('factorized behavioral verification', () => {
 				for (const mask of masks)
 					reachable.add(value ^ mask.reduce((n, active, i) => n | (active ? 1 << i : 0), 0))
 			}
-			const encode = (s: Snapshot) => members.reduce((value, m, i) => value | (s[m] === 'on' ? 1 << i : 0), 0)
+			const encode = (s: LifecycleSnapshot) => members.reduce((value, m, i) => value | (s[m] === 'on' ? 1 << i : 0), 0)
 			expect([...getReachableStates(d)].map(encode))
 				.toEqual([...reachable])
 			equivalent(config)
@@ -380,8 +380,8 @@ describe('factorized behavioral verification', () => {
 	it('chooses explicit indices for small products and factors larger ones automatically', () => {
 		const small = independent(8)
 		const large = independent(9)
-		const a = valid(define(small))
-		const b = valid(define(large))
+		const a = valid(defineLifecycle(small))
+		const b = valid(defineLifecycle(large))
 		expect(getReachableStateCount(a))
 			.toBe(256n)
 		expect(a.statistics.materializedSnapshots)
@@ -400,7 +400,7 @@ describe('factorized behavioral verification', () => {
 	})
 
 	it('reports cardinality beyond Number.MAX_SAFE_INTEGER without enumeration', () => {
-		const d = valid(define(independent(24, 5)))
+		const d = valid(defineLifecycle(independent(24, 5)))
 		expect(getReachableStateCount(d))
 			.toBe(59604644775390625n)
 		expect(d.statistics.materializedSnapshots)
@@ -410,7 +410,7 @@ describe('factorized behavioral verification', () => {
 		const iterator = states[Symbol.iterator]()
 		expect(iterator.next().value)
 			.toEqual(initial)
-		const runtime = createRuntime(d)
+		const runtime = createLifecycleRuntime(d)
 		runtime.send('23')
 		expect(runtime.currentState)
 			.toMatchObject({ 23: 's1' })
@@ -423,7 +423,7 @@ describe('factorized behavioral verification', () => {
 		const one = { ...wide, events: { only: [{ member: '0', event: 'next' }] } }
 		const two = { ...wide, events: { first: [{ member: '0', event: 'next' }], second: [{ member: '1', event: 'next' }] } }
 		for (const [config, count] of [[frozen, 1], [one, 5], [two, 25]] as const) {
-			const d = valid(define(config))
+			const d = valid(defineLifecycle(config))
 			expect(getReachableStateCount(d))
 				.toBe(BigInt(count))
 			expect(d.statistics.materializedSnapshots)

@@ -54,7 +54,7 @@ function fixture(depth) {
 	const path = depth > 0 ? `.m0${'.child'.repeat(Math.min(depth, 10))}` : '.cycle'
 	const stateType = depth > 10 ? 'unknown' : '"s0" | "s1" | "s2" | "s3" | "s4"'
 	return [
-		`import { define, createRuntime, assertValidDefinition, getInitialState, type StateOf } from ${JSON.stringify(modulePath)}`,
+		`import { defineLifecycle as define, createLifecycleRuntime as createRuntime, assertValidLifecycle as assertValidDefinition, getInitialState, type StateOf } from ${JSON.stringify(modulePath)}`,
 		`const definition = define(${JSON.stringify(model)} as const)`,
 		'assertValidDefinition(definition)',
 		'const runtime = createRuntime(definition)',

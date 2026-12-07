@@ -59,7 +59,7 @@ async function main() {
 		run('pnpm', ['exec', 'publint', installed])
 		writeFileSync(join(consumer, 'index.html'), '<!doctype html><body><script type="module" src="./runtime.mjs"></script></body>')
 		await build({ root: consumer, configFile: false, base: './', build: { target: 'es2022', outDir: 'full' }, logLevel: 'error' })
-		writeFileSync(join(consumer, 'schema.mjs'), 'import { definitionSchema } from \'bedrock/decision\'; document.body.textContent = JSON.stringify(definitionSchema)')
+		writeFileSync(join(consumer, 'schema.mjs'), 'import { decisionSchema } from \'bedrock/decision\'; document.body.textContent = JSON.stringify(decisionSchema)')
 		writeFileSync(join(consumer, 'index.html'), '<!doctype html><body><script type="module" src="./schema.mjs"></script></body>')
 		await build({ root: consumer, configFile: false, base: './', build: { target: 'es2022', outDir: 'schema' }, logLevel: 'error' })
 		const full = bundleSize(join(consumer, 'full'))

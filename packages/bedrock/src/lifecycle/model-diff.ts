@@ -1,11 +1,11 @@
-import type { Assertion } from './config'
-import type { AssertionReport, AssertionResult } from './model-assertions'
+import type { LifecycleAssertion } from './config'
+import type { LifecycleAssertionReport, LifecycleAssertionResult } from './model-assertions'
 import type { BudgetLimit } from './model-budget'
-import type { ValidDefinition, VerifiedModel } from './model-definition'
-import type { Snapshot } from './model-engine'
+import type { ValidLifecycleDefinition, VerifiedModel } from './model-definition'
+import type { LifecycleSnapshot } from './model-engine'
 import type { Observables } from './model-predicates'
 import type { TestPlan, TestPlanObservation, TestPlanStep } from './model-test-plan'
-import { verifyAssertions } from './model-assertions'
+import { verifyLifecycleAssertions } from './model-assertions'
 import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { getAssertionModels, getVerifiedModel } from './model-definition'
 import { evaluateTransition, snapshotKey } from './model-engine'
@@ -13,13 +13,13 @@ import { compareWitness, partition } from './model-factorization'
 import { predicateDependencies, readObservables } from './model-predicates'
 import { assertTestPlanOrigin } from './model-test-plan'
 
-export interface DiffLimits {
+export interface LifecycleDiffLimits {
 	readonly maxWork: number
 	readonly maxSnapshots: number
 	readonly maxTransitions: number
 }
-export interface DiffOptions {
-	readonly analysis?: Partial<DiffLimits>
+export interface LifecycleDiffOptions {
+	readonly analysis?: Partial<LifecycleDiffLimits>
 }
 export type BehaviorProjection = 'full' | 'observables'
 /**
@@ -28,17 +28,17 @@ export type BehaviorProjection = 'full' | 'observables'
  * before 的根沒有宣告的公開事件、signal 和 observable。
  */
 export type BehaviorAlignment = 'exact' | 'project'
-export interface BehaviorDiffOptions extends DiffOptions {
+export interface BehaviorDiffOptions extends LifecycleDiffOptions {
 	readonly projection?: BehaviorProjection
 	readonly alignment?: BehaviorAlignment
 }
-export interface TestPlanImpactOptions extends DiffOptions { readonly alignment?: BehaviorAlignment }
-export interface DiffStatistics {
+export interface TestPlanImpactOptions extends LifecycleDiffOptions { readonly alignment?: BehaviorAlignment }
+export interface LifecycleDiffStatistics {
 	readonly work: number
 	readonly exploredSnapshots: number
 	readonly exploredTransitions: number
 }
-export type DiffLimit = BudgetLimit | 'snapshots' | 'transitions'
+export type LifecycleDiffLimit = BudgetLimit | 'snapshots' | 'transitions'
 export type AlignmentFailure = 'root-id' | 'root-kind' | 'snapshot-shape' | 'observable-interface'
 export interface BehaviorObservation extends TestPlanObservation {
 	readonly final: boolean
@@ -69,28 +69,28 @@ interface BehaviorBase {
 	/** 結構比較沒有完成時是 null。 */
 	readonly structuralChanged: boolean | null
 	readonly interfaces: InterfaceDelta | null
-	readonly statistics: DiffStatistics
+	readonly statistics: LifecycleDiffStatistics
 }
 export type BehaviorDiff = BehaviorBase & (
 	| { readonly status: 'same' }
 	| { readonly status: 'different', readonly witness: BehaviorWitness }
 	| { readonly status: 'unaligned', readonly reason: AlignmentFailure }
-	| { readonly status: 'incomplete', readonly reason: DiffLimit, readonly knownDifference?: BehaviorWitness }
+	| { readonly status: 'incomplete', readonly reason: LifecycleDiffLimit, readonly knownDifference?: BehaviorWitness }
 )
-export interface AssertionDelta {
+export interface LifecycleAssertionDelta {
 	readonly path: readonly string[]
 	readonly expression: 'added' | 'removed' | 'changed' | 'same'
 	readonly outcome: 'added' | 'removed' | 'changed' | 'same' | 'unknown'
-	readonly before: AssertionResult | null
-	readonly after: AssertionResult | null
+	readonly before: LifecycleAssertionResult | null
+	readonly after: LifecycleAssertionResult | null
 }
-export interface AssertionDiff {
+export interface LifecycleAssertionDiff {
 	readonly status: 'complete' | 'incomplete'
-	readonly reason?: DiffLimit
-	readonly changes: readonly AssertionDelta[]
-	readonly before: AssertionReport | null
-	readonly after: AssertionReport | null
-	readonly statistics: DiffStatistics
+	readonly reason?: LifecycleDiffLimit
+	readonly changes: readonly LifecycleAssertionDelta[]
+	readonly before: LifecycleAssertionReport | null
+	readonly after: LifecycleAssertionReport | null
+	readonly statistics: LifecycleDiffStatistics
 }
 export interface TestCaseImpact {
 	readonly scope: number
@@ -107,29 +107,29 @@ interface ImpactBase {
 	readonly unchanged: number
 	readonly changed: readonly TestCaseImpact[]
 	readonly notAnalyzed: number
-	readonly statistics: DiffStatistics
+	readonly statistics: LifecycleDiffStatistics
 }
 export type TestPlanImpact = ImpactBase & (
 	| { readonly status: 'complete' }
 	| { readonly status: 'unaligned', readonly reason: AlignmentFailure }
-	| { readonly status: 'incomplete', readonly reason: DiffLimit }
+	| { readonly status: 'incomplete', readonly reason: LifecycleDiffLimit }
 )
 
-const defaults: DiffLimits = Object.freeze({ maxWork: 10_000_000, maxSnapshots: 50_000, maxTransitions: 250_000 })
+const defaults: LifecycleDiffLimits = Object.freeze({ maxWork: 10_000_000, maxSnapshots: 50_000, maxTransitions: 250_000 })
 class DiffBudgetExceeded extends Error {
-	constructor(readonly reason: DiffLimit) {
+	constructor(readonly reason: LifecycleDiffLimit) {
 		super('Diff analysis budget exhausted.')
 	}
 }
 class Ledger {
-	readonly limits: DiffLimits
+	readonly limits: LifecycleDiffLimits
 	readonly budget: EngineBudget
 	snapshots = 0
 	transitions = 0
 
-	constructor(a: VerifiedModel, b: VerifiedModel, options: DiffOptions) {
+	constructor(a: VerifiedModel, b: VerifiedModel, options: LifecycleDiffOptions) {
 		this.limits = { ...defaults, ...options.analysis }
-		for (const key of Object.keys(defaults) as (keyof DiffLimits)[]) {
+		for (const key of Object.keys(defaults) as (keyof LifecycleDiffLimits)[]) {
 			if (!Number.isSafeInteger(this.limits[key]) || this.limits[key] < 0)
 				throw new RangeError(`Invalid diff analysis limit: ${key}`)
 		}
@@ -152,18 +152,18 @@ class Ledger {
 		return { maxWork: this.limits.maxWork - this.budget.used, maxSnapshots: this.limits.maxSnapshots - this.snapshots, maxTransitions: this.limits.maxTransitions - this.transitions }
 	}
 
-	charge(report: AssertionReport) {
+	charge(report: LifecycleAssertionReport) {
 		this.budget.consume(report.statistics.work)
 		this.snapshots += report.statistics.exploredSnapshots
 		this.transitions += report.statistics.exploredTransitions
 	}
 
-	statistics(): DiffStatistics {
+	statistics(): LifecycleDiffStatistics {
 		return Object.freeze({ work: this.budget.used, exploredSnapshots: this.snapshots, exploredTransitions: this.transitions })
 	}
 }
 
-function exhausted(error: unknown): DiffLimit {
+function exhausted(error: unknown): LifecycleDiffLimit {
 	if (error instanceof DiffBudgetExceeded)
 		return error.reason
 	if (error instanceof EngineBudgetExceeded)
@@ -185,7 +185,7 @@ function equalData(a: unknown, b: unknown, budget: EngineBudget): boolean {
 	return keys.length === other.length && keys.every(key => Object.hasOwn(b, key) && equalData((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key], budget))
 }
 
-function sameShape(a: string | Snapshot, b: string | Snapshot, budget: EngineBudget): boolean {
+function sameShape(a: string | LifecycleSnapshot, b: string | LifecycleSnapshot, budget: EngineBudget): boolean {
 	budget.consume()
 	if (typeof a === 'string' || typeof b === 'string')
 		return typeof a === typeof b
@@ -195,7 +195,7 @@ function sameShape(a: string | Snapshot, b: string | Snapshot, budget: EngineBud
 }
 
 /** Every key of the before shape exists in the after shape with the same leaf/object kind. */
-function containsShape(a: string | Snapshot, b: string | Snapshot, budget: EngineBudget): boolean {
+function containsShape(a: string | LifecycleSnapshot, b: string | LifecycleSnapshot, budget: EngineBudget): boolean {
 	budget.consume()
 	if (typeof a === 'string' || typeof b === 'string')
 		return typeof a === typeof b
@@ -236,7 +236,7 @@ function alignmentOf(options: { readonly alignment?: unknown }): BehaviorAlignme
  * Identity for exact alignment, so exact comparisons keep their cost.
  */
 interface View {
-	readonly snapshot: (snapshot: Snapshot) => Snapshot
+	readonly snapshot: (snapshot: LifecycleSnapshot) => LifecycleSnapshot
 	readonly events: (names: readonly string[]) => readonly string[]
 	readonly signals: (names: readonly string[]) => readonly string[]
 	readonly observables: (observables: Observables) => Observables
@@ -251,19 +251,19 @@ function viewOf(a: VerifiedModel, b: VerifiedModel, mode: BehaviorAlignment, bud
 		.filter(name => Object.hasOwn(b.model.observables ?? {}, name))
 	budget.consume(exported.length)
 	// containsShape established that every before leaf is an after leaf.
-	const project = (s: string | Snapshot, d: string | Snapshot): string | Snapshot => {
+	const project = (s: string | LifecycleSnapshot, d: string | LifecycleSnapshot): string | LifecycleSnapshot => {
 		budget.consume()
 		if (typeof s === 'string')
 			return d
 		return Object.freeze(Object.fromEntries(Object.keys(s)
-			.map(k => [k, project(s[k]!, (d as Snapshot)[k]!)])))
+			.map(k => [k, project(s[k]!, (d as LifecycleSnapshot)[k]!)])))
 	}
 	const declared = (names: readonly string[], allowed: ReadonlySet<string>) => {
 		budget.consume(names.length)
 		return Object.freeze(names.filter(name => allowed.has(name)))
 	}
 	return {
-		snapshot: snapshot => project(shape, snapshot) as Snapshot,
+		snapshot: snapshot => project(shape, snapshot) as LifecycleSnapshot,
 		events: names => declared(names, a.model.eventNames),
 		signals: names => declared(names, a.model.signalNames),
 		observables: (observables) => {
@@ -294,7 +294,7 @@ function names(a: ReadonlySet<string>, b: ReadonlySet<string>, budget: EngineBud
 	budget.consume(a.size + b.size)
 	return Object.freeze({ added: sorted([...b].filter(key => !a.has(key)), budget), removed: sorted([...a].filter(key => !b.has(key)), budget) })
 }
-function observe(v: VerifiedModel, snapshot: Snapshot, ledger: Ledger): BehaviorObservation {
+function observe(v: VerifiedModel, snapshot: LifecycleSnapshot, ledger: Ledger): BehaviorObservation {
 	const entry = v.reachable.lookup(snapshot, ledger.budget)
 	if (!entry)
 		throw new Error('Expected verified reachable snapshot.')
@@ -398,7 +398,7 @@ function scopes(a: VerifiedModel, b: VerifiedModel, budget: EngineBudget): reado
 	}
 	return alphabets.size === 1 ? [undefined] : [...alphabets.values()]
 }
-function edge(v: VerifiedModel, source: Snapshot, event: string, budget: EngineBudget) {
+function edge(v: VerifiedModel, source: LifecycleSnapshot, event: string, budget: EngineBudget) {
 	const result = evaluateTransition(v.model, source, event, budget.macrostep(v.maxMacrostepWork))
 	if (result.status === 'incomplete')
 		throw new DiffBudgetExceeded(result.limit)
@@ -461,7 +461,7 @@ function compareScope(a: VerifiedModel, b: VerifiedModel, initialA: BehaviorObse
  * Exact equality of aligned committed root observations, not every API or
  * implementation behavior. A different result contains the shortest witness.
  */
-export function compareBehavior(before: ValidDefinition, after: ValidDefinition, options: BehaviorDiffOptions = {}): BehaviorDiff {
+export function compareLifecycleBehavior(before: ValidLifecycleDefinition, after: ValidLifecycleDefinition, options: BehaviorDiffOptions = {}): BehaviorDiff {
 	const a = getVerifiedModel(before)
 	const b = getVerifiedModel(after)
 	const ledger = new Ledger(a, b, options)
@@ -508,9 +508,9 @@ export function compareBehavior(before: ValidDefinition, after: ValidDefinition,
 
 interface AssertionEntry {
 	path: readonly string[]
-	expression: Assertion
+	expression: LifecycleAssertion
 }
-function expressions(d: ValidDefinition, budget: EngineBudget): Map<string, AssertionEntry> {
+function expressions(d: ValidLifecycleDefinition, budget: EngineBudget): Map<string, AssertionEntry> {
 	const result = new Map<string, AssertionEntry>()
 	for (const v of getAssertionModels(d)) {
 		budget.consume()
@@ -522,7 +522,7 @@ function expressions(d: ValidDefinition, budget: EngineBudget): Map<string, Asse
 	}
 	return result
 }
-function assertionReason(report: AssertionReport): DiffLimit | undefined {
+function assertionReason(report: LifecycleAssertionReport): LifecycleDiffLimit | undefined {
 	for (const r of report.results) {
 		if (r.status === 'incomplete')
 			return r.reason
@@ -533,19 +533,19 @@ function assertionReason(report: AssertionReport): DiffLimit | undefined {
  * Match lexical declaration paths; compare expression and outcome separately.
  * Both verification passes share the remaining analysis ledger.
  */
-export function compareAssertions(before: ValidDefinition, after: ValidDefinition, options: DiffOptions = {}): AssertionDiff {
+export function compareLifecycleAssertions(before: ValidLifecycleDefinition, after: ValidLifecycleDefinition, options: LifecycleDiffOptions = {}): LifecycleAssertionDiff {
 	const ledger = new Ledger(getVerifiedModel(before), getVerifiedModel(after), options)
 	const budget = ledger.budget
-	let oldReport: AssertionReport | null = null
-	let newReport: AssertionReport | null = null
-	let reason: DiffLimit | undefined
-	const changes: AssertionDelta[] = []
+	let oldReport: LifecycleAssertionReport | null = null
+	let newReport: LifecycleAssertionReport | null = null
+	let reason: LifecycleDiffLimit | undefined
+	const changes: LifecycleAssertionDelta[] = []
 	try {
 		const a = expressions(before, budget)
 		const b = expressions(after, budget)
-		oldReport = verifyAssertions(before, { analysis: ledger.remaining() })
+		oldReport = verifyLifecycleAssertions(before, { analysis: ledger.remaining() })
 		ledger.charge(oldReport)
-		newReport = verifyAssertions(after, { analysis: ledger.remaining() })
+		newReport = verifyLifecycleAssertions(after, { analysis: ledger.remaining() })
 		ledger.charge(newReport)
 		budget.consume(oldReport.results.length + newReport.results.length + a.size + b.size)
 		reason = assertionReason(oldReport) ?? assertionReason(newReport)
@@ -572,7 +572,7 @@ export function compareAssertions(before: ValidDefinition, after: ValidDefinitio
  * Compare only expectations of the genuine prior generated plan. Never
  * authorize reusing actual external execution evidence or infer new coverage.
  */
-export function analyzeTestPlanImpact(before: ValidDefinition, after: ValidDefinition, plan: TestPlan, options: TestPlanImpactOptions = {}): TestPlanImpact {
+export function analyzeTestPlanImpact(before: ValidLifecycleDefinition, after: ValidLifecycleDefinition, plan: TestPlan, options: TestPlanImpactOptions = {}): TestPlanImpact {
 	const a = getVerifiedModel(before)
 	const b = getVerifiedModel(after)
 	assertTestPlanOrigin(plan, before)

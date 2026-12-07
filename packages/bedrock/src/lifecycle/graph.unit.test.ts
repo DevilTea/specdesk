@@ -1,9 +1,9 @@
 import type { FSMConfig } from './index'
 import * as fc from 'fast-check'
 import { describe, expect, expectTypeOf, it } from 'vitest'
-import { assertValidDefinition, createRuntime, define, getDeadEndStates, getDeclaredStates, getDeclaredTransitions, getEnabledEvents, getFinalStates, getReachableStates, getUnreachableStates, transition } from './index'
+import { assertValidLifecycle, createLifecycleRuntime, defineLifecycle, getDeadEndStates, getDeclaredStates, getDeclaredTransitions, getEnabledEvents, getFinalStates, getReachableStates, getUnreachableStates, transition } from './index'
 
-const graph = define({
+const graph = defineLifecycle({
 	kind: 'fsm',
 	id: 'workflow',
 	initial: 'idle',
@@ -16,7 +16,7 @@ const graph = define({
 		unused: { type: 'final', on: {} },
 	},
 })
-assertValidDefinition(graph)
+assertValidLifecycle(graph)
 
 describe('pure graph operations', () => {
 	it('returns ordered states, local events, exact edges and explicit finals', () => {
@@ -63,7 +63,7 @@ describe('pure graph operations', () => {
 
 	it('resolves transitions without mutating definition or a running instance', () => {
 		const snapshot = JSON.stringify(graph)
-		const machine = createRuntime(graph)
+		const machine = createLifecycleRuntime(graph)
 		expect(transition(graph, { workflow: 'idle' }, 'start')?.transition.target.workflow)
 			.toBe('running')
 		expect(transition(graph, { workflow: 'running' }, 'retry')?.transition.target.workflow)
@@ -81,7 +81,7 @@ describe('pure graph operations', () => {
 	})
 
 	it('rejects untrusted definitions and unknown source states', () => {
-		const invalid = define({ kind: 'fsm', id: 'workflow', initial: 'a', states: { a: { on: { go: 'missing' } } } })
+		const invalid = defineLifecycle({ kind: 'fsm', id: 'workflow', initial: 'a', states: { a: { on: { go: 'missing' } } } })
 		for (const inspect of [() => getDeclaredStates(invalid as never), () => getDeclaredTransitions(invalid as never), () => getFinalStates(invalid as never), () => getDeadEndStates(invalid as never), () => getReachableStates(invalid as never), () => getUnreachableStates(invalid as never)]) {
 			expect(inspect)
 				.toThrow('Expected a valid definition produced by define().')
@@ -114,8 +114,8 @@ describe('pure graph operations', () => {
 				initial,
 				states: Object.fromEntries(keys.map((key, i) => [key, nodes[i]!.final ? { type: 'final' } : { on: Object.fromEntries(nodes[i]!.edges) }])),
 			}
-			const definition = define(config)
-			assertValidDefinition(definition)
+			const definition = defineLifecycle(config)
+			assertValidLifecycle(definition)
 			// 在獨立產生的邊清單上求不動點，不用函式庫的走訪。
 			const reachable = new Set([initial])
 			for (let i = 0; i < keys.length; i++) {

@@ -1,7 +1,7 @@
-import type { CompositionConfig, Config, Definition, EventOf, FSMConfig, SignalOf, Snapshot, StateOf, TransitionFilter, ValidDefinition } from './index'
+import type { CompositionConfig, EventOf, FSMConfig, LifecycleConfig, LifecycleDefinition, LifecycleSnapshot, SignalOf, StateOf, TransitionFilter, ValidLifecycleDefinition } from './index'
 import * as fc from 'fast-check'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
-import { assertValidDefinition, createRuntime, define, getDeclaredStates, getDeclaredTransitions, getEnabledEvents, getInitialState, getReachableStates, getReachableTransitions, getUnreachableStates, transition } from './index'
+import { assertValidLifecycle, createLifecycleRuntime, defineLifecycle, getDeclaredStates, getDeclaredTransitions, getEnabledEvents, getInitialState, getReachableStates, getReachableTransitions, getUnreachableStates, transition } from './index'
 
 const leaf = {
 	kind: 'fsm',
@@ -51,16 +51,16 @@ const root = {
 	finalMembers: ['foreground'],
 } as const satisfies CompositionConfig
 
-function valid<C extends Config>(definition: Definition<C>): ValidDefinition<C> {
-	assertValidDefinition(definition)
+function valid<C extends LifecycleConfig>(definition: LifecycleDefinition<C>): ValidLifecycleDefinition<C> {
+	assertValidLifecycle(definition)
 	return definition
 }
 
 describe('unified runtime', () => {
 	it('uses the pure graph result, commits a whole nested macrostep once, and keeps instances independent', () => {
-		const def = valid(define(root))
-		const runtime = createRuntime(def)
-		const other = createRuntime(def)
+		const def = valid(defineLifecycle(root))
+		const runtime = createLifecycleRuntime(def)
+		const other = createLifecycleRuntime(def)
 		const received: unknown[] = []
 		const { send, can, onTransition, destroy } = runtime
 		onTransition((payload) => {
@@ -129,7 +129,7 @@ describe('unified runtime', () => {
 	})
 
 	it('retains a self-transition and ignores a JS unknown event without notifying', () => {
-		const runtime = createRuntime(valid(define(leaf)))
+		const runtime = createLifecycleRuntime(valid(defineLifecycle(leaf)))
 		const observed = vi.fn()
 		runtime.onTransition(observed)
 		Reflect.apply(runtime.send, null, ['missing'])
@@ -151,8 +151,8 @@ describe('unified runtime', () => {
 	})
 
 	it('rejects forged and invalid definitions and starts an initially final runtime without signals', () => {
-		const def = valid(define({ ...leaf, initial: 'done' }))
-		const runtime = createRuntime(def)
+		const def = valid(defineLifecycle({ ...leaf, initial: 'done' }))
+		const runtime = createLifecycleRuntime(def)
 		expect(runtime.isFinal)
 			.toBe(true)
 		expect(runtime.currentState)
@@ -161,8 +161,8 @@ describe('unified runtime', () => {
 		runtime.onTransition(handler)
 		runtime.send('start')
 		expect(handler).not.toHaveBeenCalled()
-		for (const fake of [define({ ...leaf, initial: 'invalid' }), { ...def }, JSON.parse(JSON.stringify(def)), null]) {
-			expect(() => createRuntime(fake as ValidDefinition))
+		for (const fake of [defineLifecycle({ ...leaf, initial: 'invalid' }), { ...def }, JSON.parse(JSON.stringify(def)), null]) {
+			expect(() => createLifecycleRuntime(fake as ValidLifecycleDefinition))
 				.toThrow('Expected a valid definition produced by define().')
 		}
 	})
@@ -170,7 +170,7 @@ describe('unified runtime', () => {
 
 describe('transition filters', () => {
 	it('matches deep partial snapshots conjunctively, copies mutable filters, and accepts empty filters', () => {
-		const runtime = createRuntime(valid(define(root)))
+		const runtime = createLifecycleRuntime(valid(defineLifecycle(root)))
 		const filter: TransitionFilter<typeof root> = { source: { foreground: { file: 'working' } }, target: { foreground: { worker: 'processing' } }, event: 'finishDownload' }
 		const matched = vi.fn()
 		const all = vi.fn()
@@ -211,7 +211,7 @@ describe('transition filters', () => {
 	})
 
 	it('rejects unsupported filter values, unknown own keys, invalid states, accessors and exotic objects at registration', () => {
-		const runtime = createRuntime(valid(define(root)))
+		const runtime = createLifecycleRuntime(valid(defineLifecycle(root)))
 		const handler = vi.fn()
 		const getter = vi.fn(() => 'start')
 		const bad = [
@@ -252,7 +252,7 @@ describe('transition filters', () => {
 
 	it('validates FSM root shape and supports empty and reserved keys without invoking inherited values', () => {
 		const config = JSON.parse('{"kind":"fsm","id":"__proto__","initial":"","states":{"":{"on":{"":"constructor"}},"constructor":{"on":{"back":""}}}}') as FSMConfig
-		const runtime = createRuntime(valid(define(config)))
+		const runtime = createLifecycleRuntime(valid(defineLifecycle(config)))
 		const match = vi.fn()
 		const filter = JSON.parse('{"source":{"__proto__":""},"target":{"__proto__":"constructor"},"event":""}')
 		Reflect.apply(runtime.onTransition, null, [filter, match])
@@ -277,7 +277,7 @@ describe('transition filters', () => {
 
 describe('runtime notification and destruction', () => {
 	it('drains nested sends in FIFO order after a registration-order snapshot of observers', () => {
-		const runtime = createRuntime(valid(define(leaf)))
+		const runtime = createLifecycleRuntime(valid(defineLifecycle(leaf)))
 		const order: string[] = []
 		let removeSecond = () => {}
 		runtime.onTransition(({ transition, send }) => {
@@ -303,7 +303,7 @@ describe('runtime notification and destruction', () => {
 	})
 
 	it('preserves exception identity and continues observers and queued sends before aggregating errors', () => {
-		const runtime = createRuntime(valid(define(leaf)))
+		const runtime = createLifecycleRuntime(valid(defineLifecycle(leaf)))
 		const first = new Error('first')
 		const second = new Error('second')
 		const observed: string[] = []
@@ -344,7 +344,7 @@ describe('runtime notification and destruction', () => {
 	})
 
 	it('defers destroy until the current notification finishes, discards queued events, and rejects operations during cleanup', () => {
-		const runtime = createRuntime(valid(define(leaf)))
+		const runtime = createLifecycleRuntime(valid(defineLifecycle(leaf)))
 		const order: string[] = []
 		const { send, destroy, onBeforeDestroy, onAfterDestroy } = runtime
 		const remove = runtime.onTransition(({ transition }) => {
@@ -398,7 +398,7 @@ describe('runtime notification and destruction', () => {
 	})
 
 	it('finishes direct destruction despite errors, skips removed lifecycle handlers and preserves remaining order', () => {
-		const runtime = createRuntime(valid(define(leaf)))
+		const runtime = createLifecycleRuntime(valid(defineLifecycle(leaf)))
 		const first = new Error('before')
 		const second = new Error('after')
 		const order: string[] = []
@@ -431,7 +431,7 @@ describe('runtime notification and destruction', () => {
 			.toEqual(['before1', 'before3', 'after1', 'after3'])
 		expect(runtime.isDestroyed)
 			.toBe(true)
-		const another = createRuntime(valid(define(leaf)))
+		const another = createLifecycleRuntime(valid(defineLifecycle(leaf)))
 		another.onAfterDestroy(() => {
 			throw second
 		})
@@ -442,7 +442,7 @@ describe('runtime notification and destruction', () => {
 	})
 
 	it('combines notification and deferred destruction errors without suppressing cleanup', () => {
-		const runtime = createRuntime(valid(define(leaf)))
+		const runtime = createLifecycleRuntime(valid(defineLifecycle(leaf)))
 		const transitionError = new Error('transition')
 		const cleanupError = new Error('cleanup')
 		const final = vi.fn()
@@ -472,9 +472,9 @@ describe('runtime notification and destruction', () => {
 
 describe('runtime versus pure graph properties', () => {
 	it('matches all external event prefixes for generated nested pipeline event sequences', () => {
-		const definition = valid(define(root))
+		const definition = valid(defineLifecycle(root))
 		fc.assert(fc.property(fc.array(fc.constantFrom('start', 'finishDownload', 'finishWorker', 'unknown'), { maxLength: 30 }), (events) => {
-			const runtime = createRuntime(definition)
+			const runtime = createLifecycleRuntime(definition)
 			let state = getInitialState(definition)
 			let notifications = 0
 			runtime.onTransition(({ transition: data }) => {
@@ -504,13 +504,13 @@ describe('runtime versus pure graph properties', () => {
 
 describe('typeScript consumer contracts', () => {
 	it('infers exact FSM snapshots, events, signals, declared edges and narrowed handlers', () => {
-		const definition = valid(define(leaf))
-		const runtime = createRuntime(definition)
+		const definition = valid(defineLifecycle(leaf))
+		const runtime = createLifecycleRuntime(definition)
 		expectTypeOf<StateOf<typeof leaf>>()
 			.toEqualTypeOf<{ readonly download: 'idle' | 'working' | 'done' | 'unreachable' }>()
 		expectTypeOf<StateOf<typeof definition>>()
 			.toEqualTypeOf<StateOf<typeof leaf>>()
-		expectTypeOf<EventOf<Definition<typeof leaf>>>()
+		expectTypeOf<EventOf<LifecycleDefinition<typeof leaf>>>()
 			.toEqualTypeOf<'start' | 'finish' | 'repeat' | 'cancel' | 'unreachable'>()
 		expectTypeOf<SignalOf<typeof leaf>>()
 			.toEqualTypeOf<'completed' | 'repeated'>()
@@ -555,9 +555,9 @@ describe('typeScript consumer contracts', () => {
 			// @ts-expect-error unknown state key
 			runtime.onTransition({ source: { download: 'idle', typo: 'idle' } }, () => {})
 			// @ts-expect-error raw config is not a verified definition
-			createRuntime(leaf)
+			createLifecycleRuntime(leaf)
 			// @ts-expect-error unverified definition is not accepted
-			createRuntime(define(leaf))
+			createLifecycleRuntime(defineLifecycle(leaf))
 		}
 	})
 
@@ -579,8 +579,8 @@ describe('typeScript consumer contracts', () => {
 			members: { a: 'wrapper', b: 'shared', c: 'leaf' },
 			events: {},
 		} as const satisfies CompositionConfig
-		const def = valid(define(scoped))
-		const runtime = createRuntime(def)
+		const def = valid(defineLifecycle(scoped))
+		const runtime = createLifecycleRuntime(def)
 		expectTypeOf(runtime.currentState)
 			.toEqualTypeOf<{
 			readonly a: { readonly own: 'inner', readonly referenced: { readonly selected: 'outer' } }
@@ -596,8 +596,8 @@ describe('typeScript consumer contracts', () => {
 	})
 
 	it('narrows deep composition filters without pretending to infer reachable combinations', () => {
-		const definition = valid(define(root))
-		const runtime = createRuntime(definition)
+		const definition = valid(defineLifecycle(root))
+		const runtime = createLifecycleRuntime(definition)
 		interface Expected { readonly foreground: { readonly file: 'idle' | 'working' | 'done' | 'unreachable', readonly worker: 'idle' | 'processing' | 'done' } }
 		expectTypeOf(runtime.currentState)
 			.toEqualTypeOf<Expected>()
@@ -640,7 +640,7 @@ describe('typeScript consumer contracts', () => {
 			states: { 0: { on: { 1: '2' } }, 2: { type: 'final' } },
 			emits: { 3: { target: '2' } },
 		} as const satisfies FSMConfig
-		const runtime = createRuntime(valid(define(numeric)))
+		const runtime = createLifecycleRuntime(valid(defineLifecycle(numeric)))
 		expectTypeOf(runtime.currentState)
 			.toEqualTypeOf<{ readonly num: '0' | '2' }>()
 		expectTypeOf(runtime.send)
@@ -651,14 +651,14 @@ describe('typeScript consumer contracts', () => {
 		expect(runtime.currentState)
 			.toEqual({ num: '2' })
 		const input: unknown = JSON.parse(JSON.stringify(root))
-		const dynamic = valid(define(input))
-		const unknownRuntime = createRuntime(dynamic)
+		const dynamic = valid(defineLifecycle(input))
+		const unknownRuntime = createLifecycleRuntime(dynamic)
 		expectTypeOf(unknownRuntime.send)
 			.toEqualTypeOf<(event: string) => void>()
-		expectTypeOf<SignalOf<Config>>()
+		expectTypeOf<SignalOf<LifecycleConfig>>()
 			.toEqualTypeOf<string>()
 		expectTypeOf<StateOf<typeof dynamic>>()
-			.toExtend<Snapshot>()
+			.toExtend<LifecycleSnapshot>()
 		expectTypeOf<StateOf<typeof dynamic>>().not.toBeAny()
 		expectTypeOf(unknownRuntime.can)
 			.toEqualTypeOf<(event: string) => boolean>()
@@ -674,7 +674,7 @@ describe('typeScript consumer contracts', () => {
 			members: { '2': '0', '': '0' },
 			events: { 3: [{ member: '2', event: 'start' }] },
 		} as const satisfies CompositionConfig
-		const runtime = createRuntime(valid(define(config)))
+		const runtime = createLifecycleRuntime(valid(defineLifecycle(config)))
 		expectTypeOf(runtime.currentState)
 			.toEqualTypeOf<{ readonly '2': StateOf<typeof leaf>['download'], readonly '': StateOf<typeof leaf>['download'] }>()
 		expectTypeOf(runtime.send)
@@ -703,16 +703,16 @@ describe('typeScript consumer contracts', () => {
 			},
 			members: { inner: 'inner' },
 		} as const satisfies CompositionConfig
-		const runtime = createRuntime(valid(define(config)))
+		const runtime = createLifecycleRuntime(valid(defineLifecycle(config)))
 		expectTypeOf(runtime.currentState.inner.selected)
-			.toEqualTypeOf<string | Snapshot>()
+			.toEqualTypeOf<string | LifecycleSnapshot>()
 		expect(runtime.currentState)
 			.toEqual({ inner: { selected: 'idle' } })
-		const widenedDefs: Readonly<Record<string, Config>> = { leaf }
+		const widenedDefs: Readonly<Record<string, LifecycleConfig>> = { leaf }
 		const dynamicScope = { kind: 'composition', id: 'dynamic', defs: widenedDefs, members: { selected: 'leaf' } } as const satisfies CompositionConfig
 		expectTypeOf<StateOf<typeof dynamicScope>['selected']>()
-			.toEqualTypeOf<string | Snapshot>()
-		const dynamic = createRuntime(valid(define(dynamicScope)))
+			.toEqualTypeOf<string | LifecycleSnapshot>()
+		const dynamic = createLifecycleRuntime(valid(defineLifecycle(dynamicScope)))
 		expect(dynamic.currentState)
 			.toEqual({ selected: 'idle' })
 	})
@@ -744,11 +744,11 @@ describe('typeScript consumer contracts', () => {
 		type Twelve = readonly [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 		type Deep = Descend<StateOf<typeof config>, Twelve>
 		expectTypeOf<Deep>()
-			.toEqualTypeOf<string | Snapshot>()
+			.toEqualTypeOf<string | LifecycleSnapshot>()
 		expectTypeOf<StateOf<typeof config>>()
-			.toExtend<Snapshot>()
-		const runtime = createRuntime(valid(define(config)))
-		let snapshot: string | Snapshot = runtime.currentState
+			.toExtend<LifecycleSnapshot>()
+		const runtime = createLifecycleRuntime(valid(defineLifecycle(config)))
+		let snapshot: string | LifecycleSnapshot = runtime.currentState
 		for (let i = 0; i < 13; i++) {
 			if (typeof snapshot === 'string')
 				throw new TypeError('Unexpected leaf depth.')
@@ -758,21 +758,21 @@ describe('typeScript consumer contracts', () => {
 			.toBe('idle')
 		const cycle = { kind: 'composition', id: 'cycle', defs: { loop: { kind: 'composition', id: 'loop', members: { child: 'loop' } } }, members: { child: 'loop' } } as const satisfies CompositionConfig
 		expectTypeOf<Descend<StateOf<typeof cycle>, Twelve>>()
-			.toEqualTypeOf<string | Snapshot>()
-		expect(define(cycle).valid)
+			.toEqualTypeOf<string | LifecycleSnapshot>()
+		expect(defineLifecycle(cycle).valid)
 			.toBe(false)
 	})
 })
 
 it('represents a union of possible FSM IDs as alternative snapshots, not simultaneous keys', () => {
 	const id: 'alpha' | 'beta' = ['alpha', 'beta'][0] as 'alpha' | 'beta'
-	const definition = valid(define({
+	const definition = valid(defineLifecycle({
 		kind: 'fsm',
 		id,
 		initial: 'idle',
 		states: { idle: { on: { run: 'done' } }, done: { type: 'final' } },
 	}))
-	const runtime = createRuntime(definition)
+	const runtime = createLifecycleRuntime(definition)
 	expectTypeOf(runtime.currentState)
 		.toEqualTypeOf<{ readonly alpha: 'idle' | 'done' } | { readonly beta: 'idle' | 'done' }>()
 	runtime.onTransition({ event: 'run' }, ({ transition }) => {
@@ -798,7 +798,7 @@ it('represents a union of possible FSM IDs as alternative snapshots, not simulta
 })
 
 it('accepts own data filters with null prototypes and rejects malformed proxy descriptors', () => {
-	const runtime = createRuntime(valid(define(root)))
+	const runtime = createLifecycleRuntime(valid(defineLifecycle(root)))
 	const matched = vi.fn()
 	const filter = Object.assign(Object.create(null), {
 		event: 'start',
@@ -817,7 +817,7 @@ it('accepts own data filters with null prototypes and rejects malformed proxy de
 })
 
 it('rejects a symbol-named filter even when its string description resembles a supported key', () => {
-	const runtime = createRuntime(valid(define(root)))
+	const runtime = createLifecycleRuntime(valid(defineLifecycle(root)))
 	const handler = vi.fn()
 	const filter = { [Symbol('event')]: 'start', event: 'start' }
 	expect(() => Reflect.apply(runtime.onTransition, null, [filter, handler]))

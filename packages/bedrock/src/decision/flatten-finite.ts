@@ -1,22 +1,22 @@
-import type { ValidatedDefinition } from './definition'
-import type { AnalysisTarget, RuntimeValue } from './evaluation-types'
+import type { ValidatedDecisionDefinition } from './definition'
+import type { DecisionAnalysisTarget, DecisionValue } from './evaluation-types'
 import type { ResolvedStructure } from './structure'
 import type { TransformationCandidateResult } from './transformation-common'
-import type { Definition, Expression, Node, Predicate } from './types'
+import type { DecisionDefinition, DecisionExpression, DecisionNode, DecisionPredicate } from './types'
 import { getStructure } from './definition'
 import { evaluateInternal, traceInternal } from './evaluation'
 import { EvaluationBudget, EvaluationLimit, finiteInputs } from './finite-inputs'
 import { assertionBindings, verifyTransformationCandidate } from './transformation-common'
 
 interface Group {
-	value: Expression
-	guards: Predicate[]
+	value: DecisionExpression
+	guards: DecisionPredicate[]
 	origins: Set<number>
 }
 const MAX_SIZE = 2_000_000
 const MAX_NODES = 10_000
 const TRACE_LIMIT = 100_000
-function literalExpression(value: RuntimeValue): Expression {
+function literalExpression(value: DecisionValue): DecisionExpression {
 	return value.type === 'record' ? { record: value.fields } : value
 }
 function rejectedAtRoot(result: ReturnType<typeof traceInternal>['result']): boolean {
@@ -28,7 +28,7 @@ function rejectedAtRoot(result: ReturnType<typeof traceInternal>['result']): boo
 }
 
 /** 有界的有限編譯。刻意還不是公開 API。 */
-export function flattenFinite(structure: ResolvedStructure, original: ValidatedDefinition, budget = new EvaluationBudget(), maxSize = MAX_SIZE, maxNodes = MAX_NODES, maxCombinations?: number): TransformationCandidateResult {
+export function flattenFinite(structure: ResolvedStructure, original: ValidatedDecisionDefinition, budget = new EvaluationBudget(), maxSize = MAX_SIZE, maxNodes = MAX_NODES, maxCombinations?: number): TransformationCandidateResult {
 	try {
 		const root = structure.definition
 		const bindings = assertionBindings(structure, budget)
@@ -38,9 +38,9 @@ export function flattenFinite(structure: ResolvedStructure, original: ValidatedD
 		if (!assignments)
 			return { status: 'unsupported', reason: 'Finite root domain is not exhaustible' }
 		const groups = new Map<string, Group>()
-		const accepted: Predicate[] = []
+		const accepted: DecisionPredicate[] = []
 		const origins = new Map<string, number>()
-		const sources: AnalysisTarget[] = []
+		const sources: DecisionAnalysisTarget[] = []
 		let rejected = false
 		let size = JSON.stringify(root.inputs).length + JSON.stringify(root.output).length + JSON.stringify(root.assertions ?? {}).length + JSON.stringify(bindings).length
 		function charge(value: string): void {
@@ -60,7 +60,7 @@ export function flattenFinite(structure: ResolvedStructure, original: ValidatedD
 			}
 			if (trace.status !== 'complete')
 				return { status: 'incomplete', reason: 'Provenance trace exceeded its limit' }
-			const guard: Predicate = { op: 'all', args: Object.entries(inputs)
+			const guard: DecisionPredicate = { op: 'all', args: Object.entries(inputs)
 				.map(([name, value]) => ({ op: 'eq', args: [{ input: name }, value] })) }
 			charge(JSON.stringify(guard))
 			accepted.push(guard)
@@ -78,7 +78,7 @@ export function flattenFinite(structure: ResolvedStructure, original: ValidatedD
 			for (const event of trace.events) {
 				if (event.kind !== 'result-produced' && event.kind !== 'node-entered')
 					continue
-				const target: AnalysisTarget = { path: event.path, invocationPath: event.invocationPath }
+				const target: DecisionAnalysisTarget = { path: event.path, invocationPath: event.invocationPath }
 				const key = JSON.stringify(target)
 				budget.tick(key.length + 1)
 				let id = origins.get(key)
@@ -95,7 +95,7 @@ export function flattenFinite(structure: ResolvedStructure, original: ValidatedD
 		}
 		if (!groups.size)
 			return { status: 'proof-failed', reason: 'Validated snapshot has no successful assignment' }
-		const nodes: Record<string, Node> = Object.create(null)
+		const nodes: Record<string, DecisionNode> = Object.create(null)
 		const provenance: Record<string, readonly number[]> = Object.create(null)
 		const list = [...groups.values()]
 		for (const [index, group] of list.entries()) {
@@ -109,7 +109,7 @@ export function flattenFinite(structure: ResolvedStructure, original: ValidatedD
 			nodes.entry = { kind: 'branch', cases, fallback: `out${cases.length}` }
 			provenance.entry = sources.map((_, index) => index)
 		}
-		const candidate: Definition = {
+		const candidate: DecisionDefinition = {
 			inputs: root.inputs,
 			output: root.output,
 			entry: cases.length ? 'entry' : 'out0',

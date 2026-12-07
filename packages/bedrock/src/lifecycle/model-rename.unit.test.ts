@@ -1,14 +1,14 @@
-import type { CompositionConfig, Config, FSMConfig } from './config'
+import type { CompositionConfig, FSMConfig, LifecycleConfig } from './config'
 import type { DeepReadonly } from './model-definition'
 import type { Rename, RenameResult } from './model-rename'
 import { readFileSync } from 'node:fs'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { analyzeTestPlanImpact, assertValidDefinition, compareBehavior, define, generateTestPlan, renameConfig } from './index'
+import { analyzeTestPlanImpact, assertValidLifecycle, compareLifecycleBehavior, defineLifecycle, generateTestPlan, renameLifecycleConfig } from './index'
 
 /** 名稱會改變，所以為了測試好寫，結果只對照輸入的結構做型別檢查。 */
-function renamed<C extends Config>(input: C, renames: readonly Rename[]) {
-	const result = renameConfig(input, renames)
+function renamed<C extends LifecycleConfig>(input: C, renames: readonly Rename[]) {
+	const result = renameLifecycleConfig(input, renames)
 	if (!result.ok)
 		throw new Error(`Expected a successful rename: ${JSON.stringify(result.diagnostics)}`)
 	return { ...result, config: result.config as DeepReadonly<C> }
@@ -34,7 +34,7 @@ function deepFreeze<T>(value: T): T {
 	return value
 }
 
-const fixture = (name: string): Config => JSON.parse(readFileSync(new URL(`./fixtures/specdesk-lifecycle/${name}.json`, import.meta.url), 'utf8'))
+const fixture = (name: string): LifecycleConfig => JSON.parse(readFileSync(new URL(`./fixtures/specdesk-lifecycle/${name}.json`, import.meta.url), 'utf8'))
 
 const door = {
 	kind: 'fsm',
@@ -107,7 +107,7 @@ describe('renameConfig', () => {
 		// The signal key `shut` is a different namespace from the state `closed` renamed to `shut`.
 		expect(Object.keys(result.config.emits!))
 			.toEqual(['pushed', 'shut'])
-		assertValidDefinition(define(result.config as Config))
+		assertValidLifecycle(defineLifecycle(result.config as LifecycleConfig))
 	})
 
 	const bit = {
@@ -230,7 +230,7 @@ describe('renameConfig', () => {
 			})
 		expect(result.changes.map(c => c.path.join('/')))
 			.toEqual(['members/main', 'members/front', 'events/open/0/member', 'routes/0/from/member', 'routes/0/to/0/member', 'emits/opened/member', 'finalMembers/0', 'finalMembers/1', 'observables/frontOpen/member', 'assertions/still/assert/of/0/member', 'assertions/still/assert/of/1/member', 'assertions/still/assert/of/2/member'])
-		assertValidDefinition(define(result.config as Config))
+		assertValidLifecycle(defineLifecycle(result.config as LifecycleConfig))
 	})
 
 	it('only rewrites references that resolve to the renamed lexical declaration', () => {
@@ -264,7 +264,7 @@ describe('renameConfig', () => {
 			.toBe('__proto__')
 		expect(result.config.states.closed)
 			.toEqual({ on: { close: '__proto__', lock: 'locked' } })
-		assertValidDefinition(define(result.config as Config))
+		assertValidLifecycle(defineLifecycle(result.config as LifecycleConfig))
 	})
 
 	it('treats a rename to the same name as a no-op', () => {
@@ -278,28 +278,28 @@ describe('renameConfig', () => {
 	it('rejects invalid renames atomically with addressed diagnostics', () => {
 		const error = (path: string[], message: string) => ({ code: 'INVALID_RENAME', severity: 'error', path, message })
 		const collision = 'Renamed state collides with another state of the declaration.'
-		expect(failed(renameConfig(door, [{ kind: 'state', from: 'open', to: 'closed' }])))
+		expect(failed(renameLifecycleConfig(door, [{ kind: 'state', from: 'open', to: 'closed' }])))
 			.toEqual([error(['renames', '0', 'to'], collision)])
-		expect(failed(renameConfig(door, [{ kind: 'state', from: 'open', to: 'x' }, { kind: 'state', from: 'closed', to: 'x' }])))
+		expect(failed(renameLifecycleConfig(door, [{ kind: 'state', from: 'open', to: 'x' }, { kind: 'state', from: 'closed', to: 'x' }])))
 			.toEqual([error(['renames', '0', 'to'], collision), error(['renames', '1', 'to'], collision)])
 		// Every colliding entry is reported exactly once.
-		expect(failed(renameConfig(door, [{ kind: 'state', from: 'open', to: 'x' }, { kind: 'state', from: 'closed', to: 'x' }, { kind: 'state', from: 'locked', to: 'x' }])))
+		expect(failed(renameLifecycleConfig(door, [{ kind: 'state', from: 'open', to: 'x' }, { kind: 'state', from: 'closed', to: 'x' }, { kind: 'state', from: 'locked', to: 'x' }])))
 			.toEqual([0, 1, 2].map(i => error(['renames', String(i), 'to'], collision)))
-		expect(failed(renameConfig(door, [{ kind: 'state', from: 'ghost', to: 'x' }, { kind: 'event', from: 'closed', to: 'x' }])))
+		expect(failed(renameLifecycleConfig(door, [{ kind: 'state', from: 'ghost', to: 'x' }, { kind: 'event', from: 'closed', to: 'x' }])))
 			.toEqual([error(['renames', '0', 'from'], 'Unknown state of the declaration.'), error(['renames', '1', 'from'], 'Unknown event of the declaration.')])
-		expect(failed(renameConfig(door, [{ kind: 'state', from: 'open', to: 'a' }, { kind: 'state', from: 'open', to: 'b' }])))
+		expect(failed(renameLifecycleConfig(door, [{ kind: 'state', from: 'open', to: 'a' }, { kind: 'state', from: 'open', to: 'b' }])))
 			.toEqual([error(['renames', '1', 'from'], 'Duplicate rename of this state.')])
-		expect(failed(renameConfig(door, [{ kind: 'member', from: 'open', to: 'x' }])))
+		expect(failed(renameLifecycleConfig(door, [{ kind: 'member', from: 'open', to: 'x' }])))
 			.toEqual([error(['renames', '0', 'kind'], 'A fsm declaration has no member names.')])
-		expect(failed(renameConfig(panel, [{ kind: 'state', from: 'on', to: 'x' }])))
+		expect(failed(renameLifecycleConfig(panel, [{ kind: 'state', from: 'on', to: 'x' }])))
 			.toEqual([error(['renames', '0', 'kind'], 'A composition declaration has no state names.')])
-		expect(failed(renameConfig(panel, [{ kind: 'state', path: ['defs', 'nope'], from: 'on', to: 'x' }])))
+		expect(failed(renameLifecycleConfig(panel, [{ kind: 'state', path: ['defs', 'nope'], from: 'on', to: 'x' }])))
 			.toEqual([error(['renames', '0', 'path'], 'Expected the path of a declared model.')])
 		for (const malformed of [null, { kind: 'def', from: 'a', to: 'b' }, { kind: 'state', from: 'open' }, { kind: 'state', from: 'open', to: 1 }, { kind: 'state', from: 'open', to: 'x', extra: true }, { kind: 'state', path: 'states', from: 'open', to: 'x' }, { kind: 'state', path: [1], from: 'open', to: 'x' }, { kind: 'state', path: ['defs', 1], from: 'open', to: 'x' }, { kind: 'state', from: 1, to: 'x' }]) {
-			expect(failed(renameConfig(door, [malformed as never])))
+			expect(failed(renameLifecycleConfig(door, [malformed as never])))
 				.toEqual([error(['renames', '0'], 'Expected { kind, path?, from, to } with a supported kind.')])
 		}
-		expect(failed(renameConfig(door, 'open' as never)))
+		expect(failed(renameLifecycleConfig(door, 'open' as never)))
 			.toEqual([error(['renames'], 'Expected an array of renames.')])
 		// Renames are snapshotted like Config data before any field is read.
 		let reads = 0
@@ -308,21 +308,21 @@ describe('renameConfig', () => {
 		} }
 		const inherited = Object.assign(Object.create({ to: 'x' }), { kind: 'state', from: 'open' })
 		const plain = 'Expected plain JSON-compatible rename data.'
-		expect(failed(renameConfig(door, [accessor as never])))
+		expect(failed(renameLifecycleConfig(door, [accessor as never])))
 			.toEqual([error(['renames', '0', 'to'], plain)])
 		expect(reads)
 			.toBe(0)
-		expect(failed(renameConfig(door, [inherited])))
+		expect(failed(renameLifecycleConfig(door, [inherited])))
 			.toEqual([error(['renames', '0'], plain)])
-		expect(failed(renameConfig(door, [{ kind: 'state', path: Array.from<string>({ length: 200_000 })
+		expect(failed(renameLifecycleConfig(door, [{ kind: 'state', path: Array.from<string>({ length: 200_000 })
 			.fill('defs'), from: 'open', to: 'x' }])))
 			.toEqual([{ code: 'VALIDATION_BUDGET_EXCEEDED', severity: 'incomplete', path: ['renames', '0', 'path'], message: 'Configuration snapshot budget exhausted.' }])
 	})
 
 	it('reports configuration errors before considering renames', () => {
-		expect(failed(renameConfig({ ...door, initial: 'missing' }, [{ kind: 'state', from: 'open', to: 'x' }])))
+		expect(failed(renameLifecycleConfig({ ...door, initial: 'missing' }, [{ kind: 'state', from: 'open', to: 'x' }])))
 			.toEqual([{ code: 'UNKNOWN_INITIAL_STATE', severity: 'error', path: ['initial'], message: 'Unknown initial state.' }])
-		expect(failed(renameConfig(() => door, [])))
+		expect(failed(renameLifecycleConfig(() => door, [])))
 			.toEqual([{ code: 'INVALID_DATA', severity: 'error', path: [], message: 'Expected inspectable JSON-compatible data.' }])
 	})
 
@@ -333,39 +333,39 @@ describe('renameConfig', () => {
 		expect(input)
 			.toEqual(panel)
 		let work = 0
-		while (!renameConfig(panel, renames, { validation: { maxWork: work } }).ok)
+		while (!renameLifecycleConfig(panel, renames, { validation: { maxWork: work } }).ok)
 			work++
 		for (const cap of [0, Math.floor(work / 2), work - 1]) {
-			expect(failed(renameConfig(panel, renames, { validation: { maxWork: cap } })))
+			expect(failed(renameLifecycleConfig(panel, renames, { validation: { maxWork: cap } })))
 				.toEqual([{ code: 'VALIDATION_BUDGET_EXCEEDED', severity: 'incomplete', path: [], message: 'Engine work budget exhausted.' }])
 		}
 		// Each rename entry is charged: with the minimum work for a valid rename, many entries exhaust the budget.
-		expect(failed(renameConfig(panel, Array.from({ length: work }, () => null as never), { validation: { maxWork: work } })))
+		expect(failed(renameLifecycleConfig(panel, Array.from({ length: work }, () => null as never), { validation: { maxWork: work } })))
 			.toEqual([{ code: 'VALIDATION_BUDGET_EXCEEDED', severity: 'incomplete', path: [], message: 'Engine work budget exhausted.' }])
-		const minimal = renameConfig(panel, renames, { validation: { maxWork: work } })
+		const minimal = renameLifecycleConfig(panel, renames, { validation: { maxWork: work } })
 		expect(minimal)
 			.toEqual(result)
 		expect(minimal.ok && Object.isFrozen(minimal.config.kind === 'composition' && minimal.config.defs!.bit))
 			.toBe(true)
-		expect(() => renameConfig(panel, renames, { validation: { maxWork: -1 } }))
+		expect(() => renameLifecycleConfig(panel, renames, { validation: { maxWork: -1 } }))
 			.toThrow(RangeError)
 	})
 
 	it('makes a rename-only revision compare as the same behavior (SpecDesk C2 fixture)', () => {
 		const before = fixture('rename-before')
-		const after = define(fixture('rename-after'))
-		assertValidDefinition(after)
-		const original = define(before)
-		assertValidDefinition(original)
+		const after = defineLifecycle(fixture('rename-after'))
+		assertValidLifecycle(after)
+		const original = defineLifecycle(before)
+		assertValidLifecycle(original)
 		// Baseline without the rename: the state name change is reported as behavior.
-		expect(compareBehavior(original, after).status)
+		expect(compareLifecycleBehavior(original, after).status)
 			.toBe('different')
 		const result = renamed(before, [{ kind: 'state', path: ['defs', 'mergeAttempt'], from: 'unknown', to: 'outcomePending' }])
 		expect(result.changes.map(change => change.path.join('/')))
 			.toContain('observables/outcomeUnknown/of/0/is')
-		const aligned = define(result.config as Config)
-		assertValidDefinition(aligned)
-		expect(compareBehavior(aligned, after).status)
+		const aligned = defineLifecycle(result.config as LifecycleConfig)
+		assertValidLifecycle(aligned)
+		expect(compareLifecycleBehavior(aligned, after).status)
 			.toBe('same')
 		const plan = generateTestPlan(aligned, { compact: true })
 		const impact = analyzeTestPlanImpact(aligned, after, plan)
@@ -404,7 +404,7 @@ describe('renameConfig', () => {
 			assertions: { step: { kind: 'transition', event: 'start', assert: { kind: 'all', of: [{ kind: 'unchanged', member: 'c' }, { kind: 'enabled', member: 'a', event: 'start' }, { kind: 'state', member: 'b', is: 's0' }] } } },
 		} as const satisfies CompositionConfig
 		/** Enumerates declared names from raw Config, independently of the compiler. */
-		function declared(config: Config, path: string[] = []): Rename[] {
+		function declared(config: LifecycleConfig, path: string[] = []): Rename[] {
 			const own = (kind: Rename['kind'], names: Iterable<string>) => [...new Set(names)].map(from => ({ kind, path, from, to: `${kind}|${path.join('/')}|${from}` }))
 			const shared = [...own('signal', Object.keys(config.emits ?? {})), ...own('observable', Object.keys(config.observables ?? {}))]
 			if (config.kind === 'fsm') {
@@ -414,14 +414,14 @@ describe('renameConfig', () => {
 			return [...own('member', Object.keys(config.members)), ...own('event', Object.keys(config.events ?? {})), ...shared, ...Object.entries(config.defs ?? {})
 				.flatMap(([key, def]) => declared(def, [...path, 'defs', key]))]
 		}
-		for (const config of [nested, fixture('rename-before'), fixture('rename-after'), fixture('member-before'), fixture('member-after')] as Config[]) {
-			assertValidDefinition(define(config))
+		for (const config of [nested, fixture('rename-before'), fixture('rename-after'), fixture('member-before'), fixture('member-after')] as LifecycleConfig[]) {
+			assertValidLifecycle(defineLifecycle(config))
 			const renames = declared(config)
 			const forward = renamed(config, renames)
 			expect(forward.changes.length)
 				.toBeGreaterThanOrEqual(renames.length)
-			assertValidDefinition(define(forward.config as Config))
-			const back = renamed(forward.config as Config, renames.map(r => ({ ...r, from: r.to, to: r.from })))
+			assertValidLifecycle(defineLifecycle(forward.config as LifecycleConfig))
+			const back = renamed(forward.config as LifecycleConfig, renames.map(r => ({ ...r, from: r.to, to: r.from })))
 			expect(back.config)
 				.toEqual(config)
 		}

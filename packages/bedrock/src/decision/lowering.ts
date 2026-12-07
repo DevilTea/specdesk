@@ -1,7 +1,7 @@
-import type { AnalysisTarget } from './evaluation-types'
+import type { DecisionAnalysisTarget } from './evaluation-types'
 import type { Formula, Term } from './solver-types'
 import type { ResolvedStructure } from './structure'
-import type { Expression, OutputDomain, Predicate, ScalarDomain, SourcePath } from './types'
+import type { DecisionExpression, DecisionOutputDomain, DecisionPredicate, DecisionScalarDomain, SourcePath } from './types'
 import { belongs } from './runtime-values'
 import { Budget } from './solver-types'
 
@@ -15,11 +15,11 @@ interface Activation {
 	outgoing: Activation[]
 	events: { key: string, guard: Formula }[]
 }
-export const targetKey = (target: AnalysisTarget): string => JSON.stringify([target.invocationPath, target.path])
+export const targetKey = (target: DecisionAnalysisTarget): string => JSON.stringify([target.invocationPath, target.path])
 interface LoweringOptions {
 	observe?: boolean
-	shadow?: AnalysisTarget
-	assertion?: AnalysisTarget
+	shadow?: DecisionAnalysisTarget
+	assertion?: DecisionAnalysisTarget
 }
 export interface LoweredAssertion {
 	applicable: Formula
@@ -67,7 +67,7 @@ function sequence(items: Iterable<Truth>, all: boolean): Truth {
 	}
 	return all ? { yes: remaining, no: selected } : { yes: selected, no: remaining }
 }
-function member(value: Value, domain: OutputDomain): Formula {
+function member(value: Value, domain: DecisionOutputDomain): Formula {
 	if (domain.type === 'record') {
 		return and(...Object.entries(domain.fields)
 			.map(([name, type]) => member(fields(value)
@@ -89,7 +89,7 @@ function equalValue(left: Value, right: Value): Formula {
 		: eq(left, scalar(right))
 }
 export interface LoweredDefinition {
-	variables: readonly ScalarDomain[]
+	variables: readonly DecisionScalarDomain[]
 	inputNames: readonly string[]
 	auxiliary: Formula
 	outputRelation: Formula
@@ -103,7 +103,7 @@ export interface LoweredDefinition {
 /** 每個靜態需求 lowering 一次呼叫，同一次呼叫內共用 lazy binding。 */
 export function lowerDefinition(structure: ResolvedStructure, maxWork = 100_000, options: LoweringOptions = {}): LoweredDefinition {
 	const budget = new Budget(maxWork)
-	const variables: ScalarDomain[] = []
+	const variables: DecisionScalarDomain[] = []
 	const auxiliary: Formula[] = []
 	const activations: Activation[] = []
 	const reach = new Map<string, Formula>()
@@ -124,14 +124,14 @@ export function lowerDefinition(structure: ResolvedStructure, maxWork = 100_000,
 		from.outgoing.push(to)
 		to.incoming.push({ from, guard })
 	}
-	function mark(node: Activation, target: AnalysisTarget, guard: Formula): void {
+	function mark(node: Activation, target: DecisionAnalysisTarget, guard: Formula): void {
 		if (!options.observe || guard === false)
 			return
 		budget.tick()
 		node.events.push({ key: targetKey(target), guard })
 	}
 	const enumValues = new Set<string>()
-	function collect(domain: OutputDomain): void {
+	function collect(domain: DecisionOutputDomain): void {
 		if (domain.type === 'enum') {
 			domain.values.forEach(value => enumValues.add(value))
 		}
@@ -147,13 +147,13 @@ export function lowerDefinition(structure: ResolvedStructure, maxWork = 100_000,
 	}
 	structure.expressionTypes.forEach(collect)
 	const universe = [...enumValues]
-	function fresh(domain: ScalarDomain): Term {
+	function fresh(domain: DecisionScalarDomain): Term {
 		budget.tick()
 		const variable = variables.length
 		variables.push(domain)
 		return { variable }
 	}
-	function freshOutput(domain: OutputDomain): Value {
+	function freshOutput(domain: DecisionOutputDomain): Value {
 		if (domain.type === 'record') {
 			return { fields: new Map(Object.entries(domain.fields)
 				.map(([name, field]) => [name, scalar(freshOutput(field))])) }
@@ -164,11 +164,11 @@ export function lowerDefinition(structure: ResolvedStructure, maxWork = 100_000,
 		budget.tick()
 		const bindings = new Map<string, { value: Symbolic, active: Activation }>()
 		const { definition } = scope
-		const target = (path: SourcePath): AnalysisTarget => ({ path, invocationPath })
+		const target = (path: SourcePath): DecisionAnalysisTarget => ({ path, invocationPath })
 		const observe = (active: Activation, path: SourcePath, guard: Formula): void => mark(active, target(path), guard)
 		observe(active, scope.path, true)
 		let assertionResult: Value | undefined
-		function expression(expr: Expression, path: SourcePath, parent: Activation, guard: Formula): Symbolic {
+		function expression(expr: DecisionExpression, path: SourcePath, parent: Activation, guard: Formula): Symbolic {
 			budget.tick()
 			if ('type' in expr)
 				return { value: expr, defined: true }
@@ -222,7 +222,7 @@ export function lowerDefinition(structure: ResolvedStructure, maxWork = 100_000,
 				return { value: assertionResult, defined: true }
 			throw new Error('Lowering invariant: result reference outside assertion')
 		}
-		function predicates(items: readonly Predicate[], path: SourcePath, all: boolean, parent: Activation, guard: Formula): Truth {
+		function predicates(items: readonly DecisionPredicate[], path: SourcePath, all: boolean, parent: Activation, guard: Formula): Truth {
 			function* values(): Iterable<Truth> {
 				let remaining = guard
 				for (const [index, pred] of items.entries()) {
@@ -233,7 +233,7 @@ export function lowerDefinition(structure: ResolvedStructure, maxWork = 100_000,
 			}
 			return sequence(values(), all)
 		}
-		function predicate(pred: Predicate, path: SourcePath, parent: Activation, guard: Formula): Truth {
+		function predicate(pred: DecisionPredicate, path: SourcePath, parent: Activation, guard: Formula): Truth {
 			budget.tick()
 			const truth = compute()
 			observe(parent, path, and(guard, or(truth.yes, truth.no)))

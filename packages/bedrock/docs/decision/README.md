@@ -2,7 +2,7 @@
 
 可以組合、可以驗證的決策圖。
 
-依 D310，原本的 `@deviltea/verdifold` 併進 private 套件 `bedrock`，從 `bedrock/decision` 匯入，不發布到 npm。下面的 API 和行為照舊。
+依 D310，原本的 `@deviltea/verdifold` 併進 private 套件 `bedrock`，從 `bedrock/decision` 匯入，不發布到 npm。行為照舊；公開名稱依 D311 加上模組前綴（例如 `createDefinition` 改成 `defineDecision`、`Definition` 改成 `DecisionDefinition`，對照表見 `docs/packages/bedrock-inventory.md` 第 6 節），下面的範例已經是新名稱。
 
 **R0.5 開發預覽版。** R0 的 wire schema 已經接受。結構檢視不會給已驗證的 runtime handle。公開的求值和 trace 之前，必須先做同步的語意驗證。已經提供圖的投影、路徑列舉、可達性、遮蔽和 assertion，以及行為比較和驗證過的轉換。
 
@@ -11,8 +11,8 @@
 ## 快速開始
 
 ```ts
-import type { Definition } from 'bedrock/decision'
-import { analyze, createDefinition, evaluate } from 'bedrock/decision'
+import type { DecisionDefinition } from 'bedrock/decision'
+import { analyzeDecision, defineDecision, evaluateDecision } from 'bedrock/decision'
 
 const definition = {
 	inputs: { eligible: { type: 'boolean' } },
@@ -27,12 +27,12 @@ const definition = {
 			assert: { op: 'eq', args: [{ result: true }, { input: 'eligible' }] },
 		},
 	},
-} satisfies Definition
+} satisfies DecisionDefinition
 
-const checked = createDefinition(definition)
+const checked = defineDecision(definition)
 if (checked.valid) {
-	evaluate(checked.data, { eligible: { type: 'boolean', value: true } })
-	analyze(checked.data, {
+	evaluateDecision(checked.data, { eligible: { type: 'boolean', value: true } })
+	analyzeDecision(checked.data, {
 		kind: 'assertion',
 		targets: [{ path: ['assertions', 'identity'], invocationPath: [] }],
 	})
@@ -41,7 +41,7 @@ if (checked.valid) {
 
 建立時可能回傳 `invalid` 或 `unverified`；兩者都不會給執行用的 handle。
 所有公開 API 都是同步的。數值字面值用精確的十進位字串，不是 JavaScript
-的浮點數。檢視草稿用 `inspectDefinition`。驗證證據、資源上限和品質門檻的
+的浮點數。檢視草稿用 `inspectDecision`。驗證證據、資源上限和品質門檻的
 結果見 [M6 驗證紀錄](https://github.com/DevilTea/specdesk/blob/main/packages/bedrock/docs/decision/m6-validation.md)。
 
 ## 分支和分析
@@ -50,8 +50,8 @@ if (checked.valid) {
 都是 false 時才走 fallback。回傳否定的業務決策不算執行失敗。
 
 ```ts
-import type { Definition } from 'bedrock/decision'
-import { analyze, createDefinition, getGraph, getPaths, trace } from 'bedrock/decision'
+import type { DecisionDefinition } from 'bedrock/decision'
+import { analyzeDecision, defineDecision, getDecisionGraph, getDecisionPaths, traceDecision } from 'bedrock/decision'
 
 const discount = {
 	inputs: { total: { type: 'number' } },
@@ -77,20 +77,20 @@ const discount = {
 			assert: { op: 'gte', args: [{ result: true }, { type: 'integer', value: '0' }] },
 		},
 	},
-} satisfies Definition
+} satisfies DecisionDefinition
 
-const checked = createDefinition(discount)
+const checked = defineDecision(discount)
 if (checked.valid) {
 	const { data } = checked
-	const execution = trace(data, { total: { type: 'number', value: '1000' } })
+	const execution = traceDecision(data, { total: { type: 'number', value: '1000' } })
 	// execution.result：成功，輸出 { type: 'number', value: '0.1' }
 	// execution.events：呼叫、輸入檢查、branch 和 result 事件
 
-	const graph = getGraph(data, 'control-flow')
-	const paths = getPaths(data, { maxPaths: 10 })
+	const graph = getDecisionGraph(data, 'control-flow')
+	const paths = getDecisionPaths(data, { maxPaths: 10 })
 	// 兩條結構路徑；每條都有有效條件和終端。
 
-	const reachability = analyze(data, {
+	const reachability = analyzeDecision(data, {
 		kind: 'reachability',
 		targets: [
 			{ path: ['nodes', 'preferred'], invocationPath: [] },
@@ -99,7 +99,7 @@ if (checked.valid) {
 	})
 	// 兩個節點都可達，各自附上獨立重播過的 witness。
 
-	const assertions = analyze(data, {
+	const assertions = analyzeDecision(data, {
 		kind: 'assertion',
 		targets: [{ path: ['assertions', 'nonNegative'], invocationPath: [] }],
 	})
@@ -117,17 +117,17 @@ if (checked.valid) {
 
 | API | 用途 |
 | --- | --- |
-| `definitionSchema` | 序列化 definition 的 JSON Schema |
-| `inspectDefinition` | 草稿的結構診斷和圖投影 |
-| `createDefinition` | 驗證強制的契約，取得不可變、受信任的 handle |
-| `evaluate` | 執行已驗證的 definition |
-| `trace` | 求值並產生決定性的執行事件 |
-| `getGraph` | 檢視控制流、資料和決策的相依 |
-| `getPaths` | 列舉結構路徑和有效條件 |
-| `analyze` | 檢查可達性、遮蔽和量化的 assertion |
-| `compareDefinitions` | 證明接受集合和輸出行為等價，或回傳附 witness 的有方向差異 |
-| `flattenDefinition` | 產生另外驗證、沒有 call 的 definition，附上貢獻來源 |
-| `optimizeDefinition` | 保守地改寫沒有 call 的圖，回傳驗證過的快照和節點數 |
+| `decisionSchema` | 序列化 definition 的 JSON Schema |
+| `inspectDecision` | 草稿的結構診斷和圖投影 |
+| `defineDecision` | 驗證強制的契約，取得不可變、受信任的 handle |
+| `evaluateDecision` | 執行已驗證的 definition |
+| `traceDecision` | 求值並產生決定性的執行事件 |
+| `getDecisionGraph` | 檢視控制流、資料和決策的相依 |
+| `getDecisionPaths` | 列舉結構路徑和有效條件 |
+| `analyzeDecision` | 檢查可達性、遮蔽和量化的 assertion |
+| `compareDecisions` | 證明接受集合和輸出行為等價，或回傳附 witness 的有方向差異 |
+| `flattenDecision` | 產生另外驗證、沒有 call 的 definition，附上貢獻來源 |
+| `optimizeDecision` | 保守地改寫沒有 call 的圖，回傳驗證過的快照和節點數 |
 
 建立時會區分不合法的 definition 和沒有驗證的 definition
 （例如資源用完）。兩者都不能透過公開 API 求值。

@@ -4,7 +4,7 @@ import { rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
-import { define } from 'bedrock/lifecycle'
+import { defineLifecycle } from 'bedrock/lifecycle'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { FileNativePersistence } from '../src/persistence'
@@ -26,22 +26,22 @@ import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collectio
 import { outlineQuerySchema, searchQuerySchema, semanticBatchSchema } from '../src/server/semantic-http'
 import { makeStorageProject } from './support/storage-project'
 
-// 驗收依據（P1-17，docs/plan/phase-1.md）：「`define()` 無效的模型寫不進去；warning 和 assertion 結果出現在診斷裡；名稱不是英文
+// 驗收依據（P1-17，docs/plan/phase-1.md）：「`defineLifecycle()` 無效的模型寫不進去；warning 和 assertion 結果出現在診斷裡；名稱不是英文
 // 識別名稱、或 `model` 裡帶說明欄位時拒絕；只改外殼的說明時 digest 不變；超過預算時寫入成功並出現『檢查沒有完成』」。其他行為照 RFC：
 // - 11 §7.2：外殼（subject、events、states、fold、notes）和 merifold Config（model）；文字只放外殼；名稱是小寫開頭的 camelCase，
 //   不重複的範圍分 member、同一個 member 的狀態、公開事件三種，不同範圍可以同名；檢查的預算。
 // - 11 §2〔推得〕：外殼和模型在同一個資源裡，外殼引用模型裡沒有的名稱是寫入時拒絕的錯誤。
-// - 11 §7.4、D241：`define()` 的 error 擋寫入；warning、assertion FAIL 是診斷。18 §2.1：digest 是 model 的 canonical JSON 雜湊。
+// - 11 §7.4、D241：`defineLifecycle()` 的 error 擋寫入；warning、assertion FAIL 是診斷。18 §2.1：digest 是 model 的 canonical JSON 雜湊。
 // - 24 §1：批次寫入的操作加上 Lifecycle 的建立、修改、軟刪除，同一批用暫時代號引用（決策表條件的 `lifecycleId`）；讀取工具支援 Lifecycle。
 // - 11 §8、21 §2、D110：決策表條件引用 Lifecycle 的 member，domain 是那個 member 的全部狀態；不存在、已軟刪除照 D110。
 // - D243：Lifecycle 屬於 `semantic` 分類。
 // fixture 是試作（docs/research/2026-12-02-spikes/spike-lifecycle/）轉成 11 §7.2 格式的資料（結束條件 3），轉換方式寫在每個檔案的 `$comment`。
 // 變更集、權限、兩種資料庫的部分在 platform-projects-semantic.test.ts。
 
-// 數 `define()` 被呼叫幾次（行為不變，只是包一層）：確認同一批寫入不會對同一份模型跑兩次。
+// 數 `defineLifecycle()` 被呼叫幾次（行為不變，只是包一層）：確認同一批寫入不會對同一份模型跑兩次。
 vi.mock('bedrock/lifecycle', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('bedrock/lifecycle')>()
-	return { ...actual, define: vi.fn(actual.define) }
+	return { ...actual, defineLifecycle: vi.fn(actual.defineLifecycle) }
 })
 
 const FIXTURES = join(import.meta.dirname, 'fixtures', 'lifecycles')
@@ -615,18 +615,18 @@ describe('storing Lifecycles through the storage engine and the batch write (24 
 			data.model.id = `door${index}x${Date.now()}`
 			return data
 		})
-		const calls = vi.mocked(define).mock.calls.length
+		const calls = vi.mocked(defineLifecycle).mock.calls.length
 		await applySemanticBatch(engine, { operations: doors.map((data, index) => ({ op: 'create' as const, kind: 'lifecycle' as const, alias: `tmp:d${index}`, data })) })
-		// 每一份新的模型只跑一次 define()：寫入時的內容檢查跑一次，回應的檢查沿用。
-		expect(vi.mocked(define).mock.calls.length - calls).toBe(MAX_SEMANTIC_BATCH_LIFECYCLES)
+		// 每一份新的模型只跑一次 defineLifecycle()：寫入時的內容檢查跑一次，回應的檢查沿用。
+		expect(vi.mocked(defineLifecycle).mock.calls.length - calls).toBe(MAX_SEMANTIC_BATCH_LIFECYCLES)
 		// 同一個物件在 digest 快取被擠掉之後仍然沿用。
 		const kept = door()
 		kept.model.id = `kept${Date.now()}`
 		lifecycleModelRefusals(kept.model)
 		for (let index = 0; index < 80; index++) lifecycleModelRefusals({ ...door().model, id: `flood${index}x${Date.now()}` })
-		const before = vi.mocked(define).mock.calls.length
+		const before = vi.mocked(defineLifecycle).mock.calls.length
 		checkLifecycle(kept)
-		expect(vi.mocked(define).mock.calls.length).toBe(before)
+		expect(vi.mocked(defineLifecycle).mock.calls.length).toBe(before)
 		// 檢查之後就地改了同一個物件：不能沿用舊的結果。
 		expect(lifecycleModelRefusals(kept.model)).toEqual([])
 		;(kept.model.states as Record<string, { on: Record<string, string> }>).opened!.on.close = 'nowhere'

@@ -1,7 +1,7 @@
-import type { ValidatedDefinition } from './definition'
-import type { AnalysisTarget } from './evaluation-types'
+import type { ValidatedDecisionDefinition } from './definition'
+import type { DecisionAnalysisTarget } from './evaluation-types'
 import type { TransformationCandidateResult } from './transformation-common'
-import type { Definition, Node, Predicate } from './types'
+import type { DecisionDefinition, DecisionNode, DecisionPredicate } from './types'
 import { getStructure } from './definition'
 import { EvaluationBudget, EvaluationLimit } from './finite-inputs'
 import { evaluatePredicate } from './predicate'
@@ -13,7 +13,7 @@ export type OptimizationReport
 		| { status: 'invalid', reason: string }
 
 /** 只摺疊完整、沒有 call 的字面 predicate。undefined 表示不知道。 */
-function constantPredicate(predicate: Predicate, budget: EvaluationBudget): boolean | undefined {
+function constantPredicate(predicate: DecisionPredicate, budget: EvaluationBudget): boolean | undefined {
 	budget.tick()
 	switch (predicate.op) {
 		case 'all':
@@ -56,7 +56,7 @@ function constantPredicate(predicate: Predicate, budget: EvaluationBudget): bool
 	}
 }
 
-function reachable(nodes: Definition['nodes'], entry: string, budget: EvaluationBudget): Set<string> {
+function reachable(nodes: DecisionDefinition['nodes'], entry: string, budget: EvaluationBudget): Set<string> {
 	const result = new Set<string>()
 	const stack = [entry]
 	while (stack.length) {
@@ -76,7 +76,7 @@ function reachable(nodes: Definition['nodes'], entry: string, budget: Evaluation
 }
 
 /** 對沒有 call 的圖做保守、保留表示方式的改寫。 */
-export function optimizeDefinition(definition: ValidatedDefinition): OptimizationReport {
+export function optimizeDecision(definition: ValidatedDecisionDefinition): OptimizationReport {
 	const structure = getStructure(definition)
 	if (!structure)
 		return { status: 'invalid', reason: 'Optimization requires a validated definition' }
@@ -109,16 +109,16 @@ export function optimizeDefinition(definition: ValidatedDefinition): Optimizatio
 		}
 		const canonical = new Map<string, string>()
 		const identical = new Map<string, string>()
-		const rewritten: Record<string, Node> = Object.create(null)
+		const rewritten: Record<string, DecisionNode> = Object.create(null)
 		const origins = new Map<string, string[]>()
 		for (const name of order) {
 			budget.tick()
 			const node = root.nodes[name]!
-			let candidate: Node = node
+			let candidate: DecisionNode = node
 			let alias: string | undefined
 			if (node.kind === 'branch') {
 				let fallback = canonical.get(node.fallback)!
-				const cases: { condition: Predicate, then: string }[] = []
+				const cases: { condition: DecisionPredicate, then: string }[] = []
 				for (const c of node.cases) {
 					const known = constantPredicate(c.condition, budget)
 					if (known === false)
@@ -156,12 +156,12 @@ export function optimizeDefinition(definition: ValidatedDefinition): Optimizatio
 		const entry = canonical.get(root.entry)!
 		const retained = reachable(rewritten, entry, budget)
 		const nodes = Object.fromEntries([...retained].map(name => [name, rewritten[name]!]))
-		const sources: AnalysisTarget[] = []
+		const sources: DecisionAnalysisTarget[] = []
 		const provenance: Record<string, readonly number[]> = Object.create(null)
 		for (const name of retained) {
 			provenance[name] = origins.get(name)!.map(origin => sources.push({ path: ['nodes', origin], invocationPath: [] }) - 1)
 		}
-		const candidate: Definition = { ...root, entry, nodes }
+		const candidate: DecisionDefinition = { ...root, entry, nodes }
 		const result = verifyTransformationCandidate(definition, candidate, sources, provenance)
 		if (result.status !== 'complete')
 			return result

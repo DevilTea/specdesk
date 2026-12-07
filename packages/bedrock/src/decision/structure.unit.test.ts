@@ -1,15 +1,15 @@
-import type { Definition, Expression, OutputDomain, Predicate } from './types'
+import type { DecisionDefinition, DecisionExpression, DecisionOutputDomain, DecisionPredicate } from './types'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { orderDiscount } from '../../fixtures/decision/order-discount'
-import { definitionSchema, inspectDefinition } from './index'
+import { decisionSchema, inspectDecision } from './index'
 import { resolveStructure } from './structure'
 
-const integer = (value: string): Expression => ({ type: 'integer', value })
-const bool = (value: boolean): Expression => ({ type: 'boolean', value })
-const call = (decision: string, args: Record<string, Expression> = {}): Expression => ({ op: 'call', decision, args })
-const eq = (left: Expression, right: Expression): Predicate => ({ op: 'eq', args: [left, right] })
-function decision(value: Expression = bool(true), extras: Partial<Definition> = {}): Definition {
+const integer = (value: string): DecisionExpression => ({ type: 'integer', value })
+const bool = (value: boolean): DecisionExpression => ({ type: 'boolean', value })
+const call = (decision: string, args: Record<string, DecisionExpression> = {}): DecisionExpression => ({ op: 'call', decision, args })
+const eq = (left: DecisionExpression, right: DecisionExpression): DecisionPredicate => ({ op: 'eq', args: [left, right] })
+function decision(value: DecisionExpression = bool(true), extras: Partial<DecisionDefinition> = {}): DecisionDefinition {
 	return {
 		inputs: {},
 		output: { type: 'boolean' },
@@ -19,7 +19,7 @@ function decision(value: Expression = bool(true), extras: Partial<Definition> = 
 	}
 }
 function codes(definition: unknown): string[] {
-	const result = inspectDefinition(definition)
+	const result = inspectDecision(definition)
 	for (const diagnostic of result.diagnostics) {
 		expect(diagnostic.severity)
 			.toBe('error')
@@ -31,7 +31,7 @@ function codes(definition: unknown): string[] {
 
 describe('inspectDefinition structural validation', () => {
 	it('returns structural information but never a validated runtime handle', () => {
-		const result = inspectDefinition(orderDiscount)
+		const result = inspectDecision(orderDiscount)
 		expect(result.status)
 			.toBe('structurally-valid')
 		expect(result.diagnostics)
@@ -49,7 +49,7 @@ describe('inspectDefinition structural validation', () => {
 			.toContainEqual({ from: ['assertions', 'nonNegative'], to: ['output'], path: ['assertions', 'nonNegative', 'assert', 'args', 0, 'of'], kind: 'result' })
 	})
 	it('retains unused declared nodes and distinct parallel edges', () => {
-		const result = inspectDefinition(decision(bool(true), { entry: 'start', nodes: {
+		const result = inspectDecision(decision(bool(true), { entry: 'start', nodes: {
 			start: { kind: 'branch', cases: [
 				{ condition: eq(bool(true), bool(true)), then: 'return' },
 				{ condition: eq(bool(false), bool(true)), then: 'return' },
@@ -70,7 +70,7 @@ describe('inspectDefinition structural validation', () => {
 			])
 	})
 	it('keeps graph information when schema is valid but references are broken', () => {
-		const result = inspectDefinition(decision(bool(true), { entry: 'not-there' }))
+		const result = inspectDecision(decision(bool(true), { entry: 'not-there' }))
 		expect(result.status)
 			.toBe('invalid')
 		expect(result.diagnostics)
@@ -80,7 +80,7 @@ describe('inspectDefinition structural validation', () => {
 		expect(result).not.toHaveProperty('data')
 	})
 	it('rejects bad references in every unused declaration', () => {
-		const result = inspectDefinition(decision(bool(true), {
+		const result = inspectDecision(decision(bool(true), {
 			bindings: { unused: { binding: 'missing' } },
 			defs: { unused: decision({ input: 'missing' }) },
 			nodes: { return: { kind: 'result', value: bool(true) }, unused: { kind: 'result', value: call('missing') } },
@@ -97,7 +97,7 @@ describe('inspectDefinition structural validation', () => {
 				helper: decision(bool(true)),
 			},
 		})
-		const result = inspectDefinition(root)
+		const result = inspectDecision(root)
 		if (result.status !== 'structurally-valid')
 			throw new Error('fixture failed')
 		expect(result.graphs.decisionDependency.edges.map(edge => [edge.from, edge.to]))
@@ -115,7 +115,7 @@ describe('inspectDefinition structural validation', () => {
 				target: decision(bool(true)),
 			},
 		})
-		const result = inspectDefinition(root)
+		const result = inspectDecision(root)
 		if (result.status !== 'structurally-valid')
 			throw new Error('fixture failed')
 		expect(result.graphs.decisionDependency.edges)
@@ -140,7 +140,7 @@ describe('inspectDefinition structural validation', () => {
 			defs: { a: decision(call('b')), b: decision(call('a')) },
 			nodes: { return: { kind: 'result', value: bool(true) }, unused: { kind: 'branch', cases: [{ condition: eq(bool(true), bool(true)), then: 'unused' }], fallback: 'return' } },
 		})
-		const result = inspectDefinition(source)
+		const result = inspectDecision(source)
 		expect(result.diagnostics.map(d => d.code)
 			.sort())
 			.toEqual(['BINDING_CYCLE', 'CONTROL_FLOW_CYCLE', 'DECISION_CYCLE'])
@@ -160,12 +160,12 @@ describe('inspectDefinition structural validation', () => {
 	})
 	it('supports acyclic bindings declared in reverse order', () => {
 		const root = decision({ binding: 'a' }, { bindings: { a: { binding: 'b' }, b: { binding: 'c' }, c: bool(true) } })
-		expect(inspectDefinition(root).status)
+		expect(inspectDecision(root).status)
 			.toBe('structurally-valid')
 	})
 	it('rejects missing and unexpected call arguments and incompatible types', () => {
 		const callee = decision(bool(true), { inputs: { a: { type: 'boolean' }, b: { type: 'boolean' } } })
-		const result = inspectDefinition(decision(call('callee', { a: integer('1'), extra: bool(true) }), { defs: { callee } }))
+		const result = inspectDecision(decision(call('callee', { a: integer('1'), extra: bool(true) }), { defs: { callee } }))
 		expect(result.diagnostics.map(d => d.code))
 			.toEqual(['ARGUMENT_MISSING', 'ARGUMENT_UNEXPECTED', 'TYPE_INCOMPATIBLE'])
 	})
@@ -176,7 +176,7 @@ describe('inspectDefinition structural validation', () => {
 			output: { type: 'record', fields: { count: { type: 'number' }, category: { type: 'enum', values: ['a'] } } },
 			defs: { target },
 		})
-		const result = inspectDefinition(root)
+		const result = inspectDecision(root)
 		if (result.status !== 'structurally-valid')
 			throw new Error('fixture failed')
 		expect(result.obligations)
@@ -190,7 +190,7 @@ describe('inspectDefinition structural validation', () => {
 			output: { type: 'integer' },
 			nodes: { return: { kind: 'result', value: integer('0') }, unused: { kind: 'result', value: { type: 'number', value: '1.5' } } },
 		})
-		expect(inspectDefinition(root))
+		expect(inspectDecision(root))
 			.toMatchObject({ status: 'structurally-valid', obligations: [{ path: ['nodes', 'unused', 'value'], kind: 'integrality' }] })
 	})
 	it('allows equal enum kinds even with disjoint sets; narrowing remains a semantic obligation', () => {
@@ -198,7 +198,7 @@ describe('inspectDefinition structural validation', () => {
 			output: { type: 'enum', values: ['a'] },
 			constraints: [eq({ type: 'enum', value: 'a' }, { type: 'enum', value: 'b' })],
 		})
-		expect(inspectDefinition(root))
+		expect(inspectDecision(root))
 			.toMatchObject({ status: 'structurally-valid', obligations: [{ kind: 'enum-membership' }] })
 	})
 	it('rejects incorrect record shapes, nested records, missing fields and scalar projections', () => {
@@ -228,7 +228,7 @@ describe('inspectDefinition structural validation', () => {
 	it('restricts result references to assertion scope and permits assertion result guards', () => {
 		expect(codes(decision({ result: true })))
 			.toEqual(['RESULT_OUTSIDE_ASSERTION'])
-		expect(inspectDefinition(decision(bool(true), { assertions: { a: { kind: 'forall', when: eq({ result: true }, bool(true)), assert: eq({ result: true }, bool(false)) } } })).status)
+		expect(inspectDecision(decision(bool(true), { assertions: { a: { kind: 'forall', when: eq({ result: true }, bool(true)), assert: eq({ result: true }, bool(false)) } } })).status)
 			.toBe('structurally-valid')
 	})
 	it('uses own keys only and handles prototype-named identifiers', () => {
@@ -236,7 +236,7 @@ describe('inspectDefinition structural validation', () => {
 		expect(codes(malformed))
 			.toEqual(['INPUT_NOT_FOUND'])
 		const valid = JSON.parse('{"inputs":{"__proto__":{"type":"boolean"}},"output":{"type":"boolean"},"entry":"constructor","nodes":{"constructor":{"kind":"result","value":{"input":"__proto__"}}}}')
-		expect(inspectDefinition(valid).status)
+		expect(inspectDecision(valid).status)
 			.toBe('structurally-valid')
 	})
 	it('builds an immutable internal snapshot and does not expose it through inspection', () => {
@@ -249,9 +249,9 @@ describe('inspectDefinition structural validation', () => {
 		expect(Object.isFrozen(resolved.structure.definition.nodes.return))
 			.toBe(true)
 		expect(resolved.structure.definition).not.toBe(original)
-		expect(Object.isFrozen(definitionSchema))
+		expect(Object.isFrozen(decisionSchema))
 			.toBe(true)
-		expect(Object.isFrozen(definitionSchema.$defs))
+		expect(Object.isFrozen(decisionSchema.$defs))
 			.toBe(true)
 	})
 })
@@ -269,7 +269,7 @@ describe('cycle detection differential checks', () => {
 				}
 			}
 			const expected = reach.some((row, i) => row[i])
-			const nodes: Record<string, Definition['nodes'][string]> = { result: { kind: 'result', value: bool(true) } }
+			const nodes: Record<string, DecisionDefinition['nodes'][string]> = { result: { kind: 'result', value: bool(true) } }
 			for (const [index, targets] of adjacency.entries()) {
 				nodes[String(index)] = targets.length
 					? { kind: 'branch', cases: targets.map(target => ({ condition: eq(bool(true), bool(true)), then: String(target) })), fallback: 'result' }
@@ -282,11 +282,11 @@ describe('cycle detection differential checks', () => {
 		}), { numRuns: 1000, seed: 20261206 })
 	})
 	it('handles long forward binding chains without recursive graph traversal', () => {
-		const bindings: Record<string, Expression> = {}
+		const bindings: Record<string, DecisionExpression> = {}
 		for (let i = 0; i < 3000; i++)
 			bindings[String(i)] = { binding: String(i + 1) }
 		bindings['3000'] = bool(true)
-		expect(inspectDefinition(decision({ binding: '0' }, { bindings })).status)
+		expect(inspectDecision(decision({ binding: '0' }, { bindings })).status)
 			.toBe('structurally-valid')
 	})
 })
@@ -306,7 +306,7 @@ describe('structural projection contracts', () => {
 			assertions: { check: { kind: 'forall', when: eq({ input: 'x' }, bool(true)), assert: eq({ result: true }, { binding: 'b' }) } },
 			defs: { child: decision({ input: 'y' }, { inputs: { y: { type: 'boolean' } } }) },
 		})
-		const result = inspectDefinition(root)
+		const result = inspectDecision(root)
 		expect(result.status)
 			.toBe('structurally-valid')
 		if (result.status !== 'structurally-valid')
@@ -380,7 +380,7 @@ describe('structural projection contracts', () => {
 			constraints: [eq({ result: true }, bool(true))],
 			defs: { child: decision(bool(true), { inputs: { required: { type: 'boolean' } } }) },
 		})
-		const result = inspectDefinition(source)
+		const result = inspectDecision(source)
 		expect(result.status)
 			.toBe('invalid')
 		expect(result.diagnostics)
@@ -411,7 +411,7 @@ describe('type and cycle diagnostic contracts', () => {
 					const ordered = op !== 'eq' && op !== 'neq'
 					const compatible = ordered ? numeric(left.type) && numeric(right.type) : left.type === right.type || (numeric(left.type) && numeric(right.type))
 					const root = decision(bool(true), { inputs: { a: left, b: right }, constraints: [{ op, args: [{ input: 'a' }, { input: 'b' }] }] })
-					const result = inspectDefinition(root)
+					const result = inspectDecision(root)
 					expect(result.status)
 						.toBe(compatible ? 'structurally-valid' : 'invalid')
 					if (!compatible) {
@@ -419,7 +419,7 @@ describe('type and cycle diagnostic contracts', () => {
 							.toMatchObject([{ code: 'PREDICATE_TYPE_INCOMPATIBLE', path: ['constraints', 0], severity: 'error' }])
 					}
 				}
-				const result = inspectDefinition(decision({ input: 'x' }, { inputs: { x: left }, output: right }))
+				const result = inspectDecision(decision({ input: 'x' }, { inputs: { x: left }, output: right }))
 				const compatible = left.type === right.type || (numeric(left.type) && numeric(right.type))
 				expect(result.status)
 					.toBe(compatible ? 'structurally-valid' : 'invalid')
@@ -431,7 +431,7 @@ describe('type and cycle diagnostic contracts', () => {
 		}
 	})
 	it('reports the closing edge and exact cycle rather than the acyclic prefix', () => {
-		const result = inspectDefinition(decision(bool(true), {
+		const result = inspectDecision(decision(bool(true), {
 			bindings: { prefix: { binding: 'a' }, a: { binding: 'b' }, b: { binding: 'a' } },
 		}))
 		expect(result.status)
@@ -447,7 +447,7 @@ describe('type and cycle diagnostic contracts', () => {
 			.toBeGreaterThan(0)
 	})
 	it('reports precise nested expression paths for incompatible branch and assertion predicates', () => {
-		const result = inspectDefinition(decision(bool(true), {
+		const result = inspectDecision(decision(bool(true), {
 			entry: 'check',
 			nodes: {
 				check: { kind: 'branch', cases: [{ condition: { op: 'all', args: [eq(bool(true), integer('1'))] }, then: 'return' }], fallback: 'return' },
@@ -478,12 +478,12 @@ describe('record type diagnostics and incomplete inspection', () => {
 			[decision(bool(true), { constraints: [eq({ record: {} }, bool(true))] }), 'PREDICATE_TYPE_INCOMPATIBLE', ['constraints', 0], 'Predicate operand domains are incompatible'],
 		] as const
 		for (const [source, code, path, message] of fixtures) {
-			expect(inspectDefinition(source))
+			expect(inspectDecision(source))
 				.toMatchObject({ status: 'invalid', diagnostics: [{ code, severity: 'error', path, message }] })
 		}
 	})
 	it('does not infer a partial record type when a field is unresolved', () => {
-		const result = inspectDefinition(decision({ record: { missing: { input: 'missing' } } }, { output: { type: 'record', fields: { missing: { type: 'boolean' } } } }))
+		const result = inspectDecision(decision({ record: { missing: { input: 'missing' } } }, { output: { type: 'record', fields: { missing: { type: 'boolean' } } } }))
 		expect(result.diagnostics.map(diagnostic => diagnostic.code))
 			.toEqual(['INPUT_NOT_FOUND'])
 	})
@@ -491,7 +491,7 @@ describe('record type diagnostics and incomplete inspection', () => {
 		let source: unknown = {}
 		for (let index = 0; index < 300; index++)
 			source = { child: source }
-		expect(inspectDefinition(source))
+		expect(inspectDecision(source))
 			.toEqual({ status: 'incomplete', diagnostics: [{ code: 'INSPECTION_LIMIT', severity: 'error', path: [], message: 'Structural inspection exceeded its resource limit' }] })
 	})
 })
@@ -522,7 +522,7 @@ describe('resolved expression domains', () => {
 		expect(structure.diagnostics)
 			.toEqual([])
 		expect(structure.root.bindingTypes)
-			.toEqual(new Map<string, OutputDomain>([['literal', { type: 'enum', values: ['a'] }], ['result', record], ['projected', tag]]))
+			.toEqual(new Map<string, DecisionOutputDomain>([['literal', { type: 'enum', values: ['a'] }], ['result', record], ['projected', tag]]))
 		const bindings = structure.definition.bindings!
 		expect(structure.callTargets.get(bindings.result!)?.path)
 			.toEqual(['defs', 'child'])

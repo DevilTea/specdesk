@@ -1,10 +1,10 @@
-import type { Assertion, Config, SnapshotPredicate } from './config'
-import type { ValidDefinition } from './model-definition'
+import type { LifecycleAssertion, LifecycleConfig, SnapshotPredicate } from './config'
+import type { ValidLifecycleDefinition } from './model-definition'
 import Ajv from 'ajv'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import schema from '../../schemas/lifecycle.json'
-import { assertValidDefinition, createRuntime, define, getInitialState, transition, verifyAssertions } from './index'
+import { assertValidLifecycle, createLifecycleRuntime, defineLifecycle, getInitialState, transition, verifyLifecycleAssertions } from './index'
 import { compileConfig } from './model-compiler'
 
 const bit = {
@@ -13,18 +13,18 @@ const bit = {
 	initial: 'off',
 	states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } }, unused: {} },
 	emits: { pulse: { event: 'flip' } },
-} as const satisfies Config
-function valid(config: Config): ValidDefinition {
-	const d = define(config)
-	assertValidDefinition(d)
+} as const satisfies LifecycleConfig
+function valid(config: LifecycleConfig): ValidLifecycleDefinition {
+	const d = defineLifecycle(config)
+	assertValidLifecycle(d)
 	return d
 }
 const state = (is: string, member?: string): SnapshotPredicate => member === undefined ? { kind: 'state', is } : { kind: 'state', member, is }
-function invariant(assertion: SnapshotPredicate): Assertion {
+function invariant(assertion: SnapshotPredicate): LifecycleAssertion {
 	return { kind: 'invariant', assert: assertion }
 }
-function one(config: Config, assertion: Assertion) {
-	return verifyAssertions(valid({ ...config, assertions: { test: assertion } })).results[0]!
+function one(config: LifecycleConfig, assertion: LifecycleAssertion) {
+	return verifyLifecycleAssertions(valid({ ...config, assertions: { test: assertion } })).results[0]!
 }
 describe('declarative assertions', () => {
 	it('checks the initial snapshot and returns shortest reachability and violation witnesses', () => {
@@ -35,7 +35,7 @@ describe('declarative assertions', () => {
 			unreachable: { kind: 'reachability', assert: state('unused') },
 			emptyPath: { kind: 'reachability', assert: state('off') },
 		} })
-		const report = verifyAssertions(d)
+		const report = verifyLifecycleAssertions(d)
 		expect(report.status)
 			.toBe('fail')
 		expect(report.results)
@@ -54,7 +54,7 @@ describe('declarative assertions', () => {
 			.toBe(true)
 		expect(Object.isFrozen(report.statistics))
 			.toBe(true)
-		const runtime = createRuntime(d)
+		const runtime = createLifecycleRuntime(d)
 		runtime.send('flip')
 		expect(runtime.currentState)
 			.toEqual({ bit: 'on' })
@@ -80,7 +80,7 @@ describe('declarative assertions', () => {
 			idle: { on: { finish: 'done', fail: 'stuck' } },
 			done: { type: 'final' },
 			stuck: {},
-		} } as const satisfies Config
+		} } as const satisfies LifecycleConfig
 		expect(one(flow, { kind: 'reachability', assert: { kind: 'final' } }))
 			.toMatchObject({ status: 'pass', witness: { events: ['finish'], snapshot: { flow: 'done' } } })
 		expect(one(flow, invariant({ kind: 'not', of: { kind: 'deadEnd' } })))
@@ -95,7 +95,7 @@ describe('declarative assertions', () => {
 
 	it('uses direct member event availability and root gate separately', () => {
 		const done = { kind: 'fsm', id: 'done', initial: 'done', states: { done: { type: 'final' } } } as const
-		const config = { kind: 'composition', id: 'root', defs: { bit, done }, members: { bit: 'bit', done: 'done' }, events: { toggle: [{ member: 'bit', event: 'flip' }] }, finalMembers: ['done'] } as const satisfies Config
+		const config = { kind: 'composition', id: 'root', defs: { bit, done }, members: { bit: 'bit', done: 'done' }, events: { toggle: [{ member: 'bit', event: 'flip' }] }, finalMembers: ['done'] } as const satisfies LifecycleConfig
 		expect(one(config, invariant({ kind: 'all', of: [
 			{ kind: 'final' },
 			{ kind: 'final', member: 'done' },
@@ -119,7 +119,7 @@ describe('declarative assertions', () => {
 			runner,
 			// 內層的 macrostep 回到它的初始狀態。
 			inner: { kind: 'composition', id: 'inner', members: { r: 'runner' }, events: { run: [{ member: 'r', event: 'start' }] }, routes: [{ from: { member: 'r', signal: 'started' }, to: [{ member: 'r', event: 'settle' }] }], emits: { pulse: { member: 'r', signal: 'pulse' } } },
-		}, members: { inner: 'inner', runner: 'runner' }, events: { run: [{ member: 'inner', event: 'run' }], other: [{ member: 'runner', event: 'start' }] }, emits: { pulse: { member: 'inner', signal: 'pulse' }, other: { member: 'runner', signal: 'pulse' } } } as const satisfies Config
+		}, members: { inner: 'inner', runner: 'runner' }, events: { run: [{ member: 'inner', event: 'run' }], other: [{ member: 'runner', event: 'start' }] }, emits: { pulse: { member: 'inner', signal: 'pulse' }, other: { member: 'runner', signal: 'pulse' } } } as const satisfies LifecycleConfig
 		expect(one(config, { kind: 'transition', event: 'run', assert: { kind: 'all', of: [
 			{ kind: 'signal', signal: 'pulse', count: 1 },
 			{ kind: 'signal', signal: 'pulse' },
@@ -138,7 +138,7 @@ describe('declarative assertions', () => {
 			b: { on: { next: 'done' } },
 			done: { type: 'final' },
 		}, emits: { pulse: { event: 'next' } } } as const
-		const repeated = { kind: 'composition', id: 'repeat', defs: { chain }, members: { chain: 'chain' }, events: { run: [{ member: 'chain', event: 'next' }] }, routes: [{ from: { member: 'chain', signal: 'pulse' }, to: [{ member: 'chain', event: 'next', optional: true }] }], emits: { pulse: { member: 'chain', signal: 'pulse' } } } as const satisfies Config
+		const repeated = { kind: 'composition', id: 'repeat', defs: { chain }, members: { chain: 'chain' }, events: { run: [{ member: 'chain', event: 'next' }] }, routes: [{ from: { member: 'chain', signal: 'pulse' }, to: [{ member: 'chain', event: 'next', optional: true }] }], emits: { pulse: { member: 'chain', signal: 'pulse' } } } as const satisfies LifecycleConfig
 		expect(one(repeated, { kind: 'transition', event: 'run', assert: { kind: 'signal', signal: 'pulse', count: 2 } }))
 			.toMatchObject({ status: 'pass' })
 		expect(one(repeated, { kind: 'transition', event: 'run', assert: { kind: 'signal', signal: 'pulse', count: 1 } }))
@@ -153,8 +153,8 @@ describe('declarative assertions', () => {
 			shared,
 			unused: { ...bit, assertions: { broken: invariant(state('on')) } },
 			wrapper: { kind: 'composition', id: 'wrapper', defs: { leaf: { kind: 'fsm', id: 'shadow', initial: 'idle', states: { idle: {} } } }, members: { a: 'shared', b: 'shared', shadow: 'leaf' } },
-		}, members: { one: 'wrapper', two: 'wrapper' }, assertions: {} } as const satisfies Config
-		const report = verifyAssertions(valid(config))
+		}, members: { one: 'wrapper', two: 'wrapper' }, assertions: {} } as const satisfies LifecycleConfig
+		const report = verifyLifecycleAssertions(valid(config))
 		expect(report.results)
 			.toEqual([
 				{ path: ['defs', 'leaf', 'assertions', 'flip'], kind: 'reachability', status: 'pass', witness: { events: ['flip'], snapshot: { bit: 'on' } } },
@@ -165,14 +165,14 @@ describe('declarative assertions', () => {
 
 	it('keeps exact analysis local for large factored products, including event dependencies', () => {
 		const members = Array.from({ length: 16 }, (_, i) => String(i))
-		const config = { kind: 'composition', id: 'wide', defs: { bit }, members: Object.fromEntries(members.map(m => [m, 'bit'])), events: Object.fromEntries(members.map(m => [m, [{ member: m, event: 'flip' }]])) } as const satisfies Config
+		const config = { kind: 'composition', id: 'wide', defs: { bit }, members: Object.fromEntries(members.map(m => [m, 'bit'])), events: Object.fromEntries(members.map(m => [m, [{ member: m, event: 'flip' }]])) } as const satisfies LifecycleConfig
 		const d = valid({ ...config, assertions: {
 			local: invariant({ kind: 'any', of: [state('off', '0'), state('on', '0')] }),
 			isolation: { kind: 'transition', event: '1', when: state('on', '0'), assert: { kind: 'unchanged', member: '0' } },
 			cross: invariant({ kind: 'not', of: { kind: 'all', of: [state('on', '0'), state('on', '1')] } }),
 			available: { kind: 'reachability', assert: { kind: 'enabled', event: '15' } },
 		} })
-		const report = verifyAssertions(d, { analysis: { maxSnapshots: 20, maxTransitions: 50 } })
+		const report = verifyLifecycleAssertions(d, { analysis: { maxSnapshots: 20, maxTransitions: 50 } })
 		expect(report.results.map(r => r.status))
 			.toEqual(['pass', 'fail', 'pass', 'pass'])
 		expect(report.results[1])
@@ -182,7 +182,7 @@ describe('declarative assertions', () => {
 	})
 
 	it('keeps a coupled routing group even when only its destination is observed', () => {
-		const config = { kind: 'composition', id: 'root', defs: { bit }, members: { a: 'bit', b: 'bit', c: 'bit' }, events: { flip: [{ member: 'a', event: 'flip' }], other: [{ member: 'c', event: 'flip' }] }, routes: [{ from: { member: 'a', signal: 'pulse' }, to: [{ member: 'b', event: 'flip' }] }] } as const satisfies Config
+		const config = { kind: 'composition', id: 'root', defs: { bit }, members: { a: 'bit', b: 'bit', c: 'bit' }, events: { flip: [{ member: 'a', event: 'flip' }], other: [{ member: 'c', event: 'flip' }] }, routes: [{ from: { member: 'a', signal: 'pulse' }, to: [{ member: 'b', event: 'flip' }] }] } as const satisfies LifecycleConfig
 		expect(one(config, invariant(state('off', 'b'))))
 			.toMatchObject({ status: 'fail', witness: { events: ['flip'], snapshot: { a: 'on', b: 'on', c: 'off' } } })
 		expect(one(config, invariant({ kind: 'implies', if: state('on', 'b'), then: state('on', 'a') })))
@@ -191,14 +191,14 @@ describe('declarative assertions', () => {
 
 	it('uses bounded shared analysis work and never promotes incomplete to pass', () => {
 		const d = valid({ ...bit, assertions: { a: invariant({ kind: 'any', of: [state('off'), state('on')] }), b: { kind: 'reachability', assert: state('on') } } })
-		const full = verifyAssertions(d)
+		const full = verifyLifecycleAssertions(d)
 		expect(full.status)
 			.toBe('pass')
 		const exact = { maxWork: full.statistics.work, maxSnapshots: full.statistics.exploredSnapshots, maxTransitions: full.statistics.exploredTransitions }
-		expect(verifyAssertions(d, { analysis: exact }))
+		expect(verifyLifecycleAssertions(d, { analysis: exact }))
 			.toEqual(full)
 		for (const [key, value] of Object.entries(exact)) {
-			const bounded = verifyAssertions(d, { analysis: { ...exact, [key]: value - 1 } })
+			const bounded = verifyLifecycleAssertions(d, { analysis: { ...exact, [key]: value - 1 } })
 			expect(bounded.status)
 				.toBe('incomplete')
 			expect(bounded.results[0])
@@ -206,27 +206,27 @@ describe('declarative assertions', () => {
 			expect(bounded.results[1])
 				.toMatchObject({ status: 'incomplete' })
 		}
-		expect(verifyAssertions(d, { analysis: { maxWork: 0 } }).results.map(r => r.status))
+		expect(verifyLifecycleAssertions(d, { analysis: { maxWork: 0 } }).results.map(r => r.status))
 			.toEqual(['incomplete', 'incomplete'])
-		expect(verifyAssertions(valid({ ...bit, assertions: { a: invariant(state('on')), z: invariant(state('off')) } }), { analysis: { maxSnapshots: 1 } }))
+		expect(verifyLifecycleAssertions(valid({ ...bit, assertions: { a: invariant(state('on')), z: invariant(state('off')) } }), { analysis: { maxSnapshots: 1 } }))
 			.toMatchObject({ status: 'fail', results: [{ status: 'fail' }, { status: 'incomplete', reason: 'snapshots' }] })
 		for (const limit of [-1, NaN, Infinity, 0.5]) {
-			expect(() => verifyAssertions(d, { analysis: { maxWork: limit } }))
+			expect(() => verifyLifecycleAssertions(d, { analysis: { maxWork: limit } }))
 				.toThrow(RangeError)
 		}
-		expect(() => verifyAssertions({ ...d }))
+		expect(() => verifyLifecycleAssertions({ ...d }))
 			.toThrow()
-		expect(verifyAssertions(valid(bit)))
+		expect(verifyLifecycleAssertions(valid(bit)))
 			.toEqual({ status: 'pass', results: [], statistics: { work: 0, exploredSnapshots: 0, exploredTransitions: 0 } })
 	})
 
 	it('rejects references even in short-circuited predicates and does not pierce a composition', () => {
-		const bad = define({ ...bit, assertions: { bad: invariant({ kind: 'any', of: [state('off'), state('missing')] }) } })
+		const bad = defineLifecycle({ ...bit, assertions: { bad: invariant({ kind: 'any', of: [state('off'), state('missing')] }) } })
 		expect(bad.valid)
 			.toBe(false)
 		expect(bad.diagnostics)
 			.toEqual([expect.objectContaining({ code: 'INVALID_ASSERTION', path: ['assertions', 'bad', 'assert', 'of', '1', 'is'] })])
-		const composition = { kind: 'composition', id: 'root', defs: { bit, nested: { kind: 'composition', id: 'nested', members: { bit: 'bit' } } }, members: { nested: 'nested' } } as const satisfies Config
+		const composition = { kind: 'composition', id: 'root', defs: { bit, nested: { kind: 'composition', id: 'nested', members: { bit: 'bit' } } }, members: { nested: 'nested' } } as const satisfies LifecycleConfig
 		for (const assertion of [
 			invariant(state('off', 'nested')),
 			invariant(state('off', 'nested.bit')),
@@ -235,19 +235,19 @@ describe('declarative assertions', () => {
 			{ kind: 'transition', event: 'missing', assert: { kind: 'unchanged' } },
 			{ kind: 'transition', assert: { kind: 'signal', signal: 'missing' } },
 		]) {
-			expect(define({ ...composition, assertions: { bad: assertion } }).diagnostics.some(d => d.code === 'INVALID_ASSERTION'))
+			expect(defineLifecycle({ ...composition, assertions: { bad: assertion } }).diagnostics.some(d => d.code === 'INVALID_ASSERTION'))
 				.toBe(true)
 		}
-		expect(define({ ...bit, assertions: { bad: invariant(state('off', 'bit')) } }).valid)
+		expect(defineLifecycle({ ...bit, assertions: { bad: invariant(state('off', 'bit')) } }).valid)
 			.toBe(false)
 	})
 
 	it('preserves literal reserved and empty keys and frozen assertions', () => {
-		const config = { kind: 'composition', id: 'root', defs: { bit }, members: Object.fromEntries([['__proto__', 'bit'], ['', 'bit']]), events: Object.fromEntries([['', [{ member: '__proto__', event: 'flip' }]], ['constructor', [{ member: '', event: 'flip' }]]]), assertions: Object.fromEntries([['__proto__', { kind: 'reachability', assert: state('on', '__proto__') }], ['', { kind: 'reachability', assert: state('on', '') }]]) } as const satisfies Config
+		const config = { kind: 'composition', id: 'root', defs: { bit }, members: Object.fromEntries([['__proto__', 'bit'], ['', 'bit']]), events: Object.fromEntries([['', [{ member: '__proto__', event: 'flip' }]], ['constructor', [{ member: '', event: 'flip' }]]]), assertions: Object.fromEntries([['__proto__', { kind: 'reachability', assert: state('on', '__proto__') }], ['', { kind: 'reachability', assert: state('on', '') }]]) } as const satisfies LifecycleConfig
 		const d = valid(config)
 		expect(Object.isFrozen(d.data.assertions))
 			.toBe(true)
-		expect(verifyAssertions(d).results)
+		expect(verifyLifecycleAssertions(d).results)
 			.toEqual([
 				{ path: ['assertions', ''], kind: 'reachability', status: 'pass', witness: { events: ['constructor'], snapshot: Object.fromEntries([['__proto__', 'off'], ['', 'on']]) } },
 				{ path: ['assertions', '__proto__'], kind: 'reachability', status: 'pass', witness: { events: [''], snapshot: Object.fromEntries([['__proto__', 'on'], ['', 'off']]) } },
@@ -264,11 +264,11 @@ describe('declarative assertions', () => {
 			defs: { bit },
 			members: Object.fromEntries(members.map(m => [m, 'bit'])),
 			events: Object.fromEntries(members.map((m, i) => [eventNames[i]!, [{ member: m, event: 'flip' }]])),
-		} as const satisfies Config
+		} as const satisfies LifecycleConfig
 		const isolation = valid({ ...config, assertions: {
 			local: { kind: 'transition', when: state('on', '0'), assert: { kind: 'any', of: [{ kind: 'unchanged', member: '0' }, state('off', '0')] } },
 		} })
-		expect(verifyAssertions(isolation, { analysis: { maxSnapshots: 100, maxTransitions: 200 } }))
+		expect(verifyLifecycleAssertions(isolation, { analysis: { maxSnapshots: 100, maxTransitions: 200 } }))
 			.toMatchObject({
 				status: 'pass',
 				results: [{ status: 'pass', applicability: 'matched' }],
@@ -277,7 +277,7 @@ describe('declarative assertions', () => {
 		const failure = valid({ ...config, assertions: {
 			global: { kind: 'transition', assert: { kind: 'unchanged' } },
 		} })
-		expect(verifyAssertions(failure, { analysis: { maxSnapshots: 100 } }))
+		expect(verifyLifecycleAssertions(failure, { analysis: { maxSnapshots: 100 } }))
 			.toMatchObject({
 				status: 'fail',
 				results: [{ status: 'fail', witness: { events: ['a'] } }],
@@ -285,20 +285,20 @@ describe('declarative assertions', () => {
 		const delayed = valid({ ...config, assertions: {
 			global: { kind: 'transition', when: state('on', '0'), assert: state('off', '0') },
 		} })
-		expect(verifyAssertions(delayed, { analysis: { maxSnapshots: 100, maxTransitions: 200 } }))
+		expect(verifyLifecycleAssertions(delayed, { analysis: { maxSnapshots: 100, maxTransitions: 200 } }))
 			.toMatchObject({
 				status: 'fail',
 				results: [{ status: 'fail', witness: { events: ['z', 'a'] } }],
 			})
 		// A later case may contain a shorter witness; cannot certify the
 		// first failure as globally shortest after exhausting the ledger.
-		expect(verifyAssertions(failure, { analysis: { maxSnapshots: 1 } }))
+		expect(verifyLifecycleAssertions(failure, { analysis: { maxSnapshots: 1 } }))
 			.toMatchObject({ status: 'incomplete', results: [{ status: 'incomplete', reason: 'snapshots' }] })
 	})
 
 	it('retains all relevant groups for root event availability and global dead-end observations', () => {
 		const task = { kind: 'fsm', id: 'task', initial: 'idle', states: { idle: { on: { stop: 'stuck' } }, stuck: {} } } as const
-		const config = { kind: 'composition', id: 'root', defs: { task, bit }, members: { a: 'task', b: 'task', c: 'bit' }, events: { a: [{ member: 'a', event: 'stop' }], b: [{ member: 'b', event: 'stop' }] } } as const satisfies Config
+		const config = { kind: 'composition', id: 'root', defs: { task, bit }, members: { a: 'task', b: 'task', c: 'bit' }, events: { a: [{ member: 'a', event: 'stop' }], b: [{ member: 'b', event: 'stop' }] } } as const satisfies LifecycleConfig
 		expect(one(config, invariant({ kind: 'not', of: { kind: 'deadEnd' } })))
 			.toMatchObject({
 				status: 'fail',
@@ -313,7 +313,7 @@ describe('declarative assertions', () => {
 	})
 
 	it('reports exact lexical reference paths in every Boolean branch and source condition', () => {
-		const d = define({ ...bit, assertions: {
+		const d = defineLifecycle({ ...bit, assertions: {
 			z: { kind: 'transition', event: 'missing', when: { kind: 'enabled', event: 'bad' }, assert: { kind: 'signal', signal: 'missing' } },
 			a: { kind: 'invariant', when: { kind: 'not', of: state('missing') }, assert: { kind: 'implies', if: { kind: 'final' }, then: state('off', 'missing') } },
 		} })
@@ -333,7 +333,7 @@ describe('declarative assertions', () => {
 	it('distinguishes absent signals, changing direct members and nested observations', () => {
 		const leaf = { kind: 'fsm', id: 'task', initial: 'idle', states: { idle: { on: { run: 'done', stay: 'idle' } }, done: { type: 'final' } }, emits: { done: { event: 'run' } } } as const
 		const inner = { kind: 'composition', id: 'inner', members: { task: 'leaf' }, events: { run: [{ member: 'task', event: 'run' }], stay: [{ member: 'task', event: 'stay' }] }, finalMembers: ['task'], emits: { done: { final: true } } } as const
-		const config = { kind: 'composition', id: 'root', defs: { leaf, inner }, members: { direct: 'leaf', child: 'inner' }, events: { direct: [{ member: 'direct', event: 'run' }], run: [{ member: 'child', event: 'run' }], stay: [{ member: 'child', event: 'stay' }] }, emits: { done: { member: 'child', signal: 'done' } } } as const satisfies Config
+		const config = { kind: 'composition', id: 'root', defs: { leaf, inner }, members: { direct: 'leaf', child: 'inner' }, events: { direct: [{ member: 'direct', event: 'run' }], run: [{ member: 'child', event: 'run' }], stay: [{ member: 'child', event: 'stay' }] }, emits: { done: { member: 'child', signal: 'done' } } } as const satisfies LifecycleConfig
 		expect(one(config, { kind: 'transition', event: 'stay', assert: { kind: 'signal', signal: 'done' } }))
 			.toMatchObject({ status: 'fail', witness: { events: ['stay'], signals: [] } })
 		expect(one(config, { kind: 'transition', event: 'direct', assert: { kind: 'unchanged', member: 'direct' } }))
@@ -352,22 +352,22 @@ describe('declarative assertions', () => {
 		const d = valid({ ...bit, assertions: { a: invariant({ kind: 'any', of: [state('off'), state('on')] }), b: invariant(state('on')) } })
 		for (const key of ['maxWork', 'maxSnapshots', 'maxTransitions'] as const) {
 			for (const value of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
-				expect(() => verifyAssertions(d, { analysis: { [key]: value } }))
+				expect(() => verifyLifecycleAssertions(d, { analysis: { [key]: value } }))
 					.toThrow(`Invalid assertion analysis limit: ${key}`)
 			}
 		}
 		for (const [key, reason] of [['maxWork', 'work'], ['maxSnapshots', 'snapshots'], ['maxTransitions', 'transitions']] as const) {
-			const report = verifyAssertions(d, { analysis: { [key]: 0 } })
+			const report = verifyLifecycleAssertions(d, { analysis: { [key]: 0 } })
 			expect(report.results)
 				.toMatchObject([{ status: 'incomplete', reason }, { status: 'incomplete', reason }])
 			expect(report.status)
 				.toBe('incomplete')
 		}
-		const full = verifyAssertions(d)
+		const full = verifyLifecycleAssertions(d)
 		// Work is charged to the enclosing analysis even while the verified
 		// macrostep runs. Exhaustion must never escape as a normal failure.
 		for (let maxWork = 0; maxWork < full.statistics.work; maxWork++) {
-			const report = verifyAssertions(d, { analysis: { maxWork } })
+			const report = verifyLifecycleAssertions(d, { analysis: { maxWork } })
 			expect(report.status)
 				.toBe('incomplete')
 			expect(report.statistics.work)
@@ -377,11 +377,11 @@ describe('declarative assertions', () => {
 
 	it('preserves vacuity for a large all-event assertion whose when never matches', () => {
 		const members = Array.from({ length: 10 }, (_, i) => String(i))
-		const config = { kind: 'composition', id: 'wide', defs: { bit }, members: Object.fromEntries(members.map(m => [m, 'bit'])), events: Object.fromEntries(members.map(m => [m, [{ member: m, event: 'flip' }]])) } as const satisfies Config
+		const config = { kind: 'composition', id: 'wide', defs: { bit }, members: Object.fromEntries(members.map(m => [m, 'bit'])), events: Object.fromEntries(members.map(m => [m, [{ member: m, event: 'flip' }]])) } as const satisfies LifecycleConfig
 		expect(one(config, { kind: 'transition', when: state('unused', '0'), assert: { kind: 'unchanged' } }))
 			.toMatchObject({ status: 'pass', applicability: 'none' })
-		const allMembers = { ...config, assertions: { test: { kind: 'transition', assert: { kind: 'all', of: members.map(member => ({ kind: 'any', of: [state('off', member), state('on', member)] })) } } } } as const satisfies Config
-		const bounded = verifyAssertions(valid(allMembers), { analysis: { maxSnapshots: 2 } })
+		const allMembers = { ...config, assertions: { test: { kind: 'transition', assert: { kind: 'all', of: members.map(member => ({ kind: 'any', of: [state('off', member), state('on', member)] })) } } } } as const satisfies LifecycleConfig
+		const bounded = verifyLifecycleAssertions(valid(allMembers), { analysis: { maxSnapshots: 2 } })
 		expect(bounded)
 			.toMatchObject({ status: 'incomplete', results: [{ status: 'incomplete', reason: 'snapshots' }] })
 	})
@@ -394,7 +394,7 @@ describe('declarative assertions', () => {
 				invariant: invariant({ kind: 'implies', if: state('on', members[a]), then: state('on', members[b]) }),
 				reach: { kind: 'reachability', assert: { kind: 'all', of: [state('on', members[a]), state('on', members[b])] } },
 				edge: { kind: 'transition', event: '0', when: state('on', members[a]), assert: state('on', members[b]) },
-			} } as const satisfies Config
+			} } as const satisfies LifecycleConfig
 			const states = new Map<number, string[]>([[0, []]])
 			for (const [value, witness] of states) {
 				for (let i = 0; i < masks.length; i++) {
@@ -407,7 +407,7 @@ describe('declarative assertions', () => {
 			const reach = [...states].find(([s]) => Boolean(s & (1 << a)) && Boolean(s & (1 << b)))
 			const edge = [...states].find(([s]) => Boolean(s & (1 << a)) && !((s ^ masks[0]!) & (1 << b)))
 			const d = valid(config)
-			const report = verifyAssertions(d)
+			const report = verifyLifecycleAssertions(d)
 			expect(report.results.map(r => r.status))
 				.toEqual([edge ? 'fail' : 'pass', failure ? 'fail' : 'pass', reach ? 'pass' : 'fail'])
 			expect(report.results[0])

@@ -1,7 +1,8 @@
-import type { Config } from './config'
+import type { DeepReadonly } from '../core/types'
+import type { LifecycleConfig } from './config'
 import type { CompiledComposition, CompiledModel } from './model-compiler'
-import type { Diagnostic, DiagnosticCode } from './model-diagnostics'
-import type { EngineFailure, Snapshot, TransitionResult } from './model-engine'
+import type { LifecycleDiagnostic, LifecycleDiagnosticCode } from './model-diagnostics'
+import type { EngineFailure, LifecycleSnapshot, TransitionResult } from './model-engine'
 import type { Factor, FactorEntry, ReachableIndex } from './model-factorization'
 import type { Observables } from './model-predicates'
 import { EngineBudget, EngineBudgetExceeded } from './model-budget'
@@ -11,9 +12,9 @@ import { enabledEvents, evaluateTransition, initialSnapshot, isFinalSnapshot, sn
 import { collectDeadEnds, compareWitness, explicitIndex, factorizedIndex, localWitness, partition, project, representative } from './model-factorization'
 import { readObservables } from './model-predicates'
 
-export type DeepReadonly<T> = T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T
+export type { DeepReadonly } from '../core/types'
 
-export interface ValidationLimits {
+export interface LifecycleValidationLimits {
 	readonly maxWork: number
 	readonly maxDataNodes: number
 	readonly maxDepth: number
@@ -24,12 +25,12 @@ export interface ValidationLimits {
 	readonly maxMacrostepWork: number
 }
 
-export interface DefineOptions {
-	readonly validation?: Partial<ValidationLimits>
+export interface DefineLifecycleOptions {
+	readonly validation?: Partial<LifecycleValidationLimits>
 }
 
 /** 預設的決定性上限，用有代表性的 fixture 校準（見驗證報告）。 */
-const defaults: ValidationLimits = Object.freeze({
+const defaults: LifecycleValidationLimits = Object.freeze({
 	maxWork: 10_000_000,
 	maxDataNodes: 100_000,
 	maxDepth: 128,
@@ -38,7 +39,7 @@ const defaults: ValidationLimits = Object.freeze({
 	maxMacrostepWork: 250_000,
 })
 
-export interface ValidationStatistics {
+export interface LifecycleValidationStatistics {
 	readonly status: 'complete' | 'partial'
 	readonly dataNodes: number
 	readonly compiledModels: number
@@ -50,53 +51,53 @@ export interface ValidationStatistics {
 	readonly maxMacrostepWork: number
 }
 
-type Counters = { -readonly [K in Exclude<keyof ValidationStatistics, 'status' | 'work'>]: ValidationStatistics[K] }
+type Counters = { -readonly [K in Exclude<keyof LifecycleValidationStatistics, 'status' | 'work'>]: LifecycleValidationStatistics[K] }
 
 declare const modelBrand: unique symbol
 
-export interface ValidDefinition<C extends Config = Config> {
+export interface ValidLifecycleDefinition<C extends LifecycleConfig = LifecycleConfig> {
 	readonly valid: true
 	readonly data: DeepReadonly<C>
-	readonly diagnostics: readonly Diagnostic[]
-	readonly statistics: ValidationStatistics
+	readonly diagnostics: readonly LifecycleDiagnostic[]
+	readonly statistics: LifecycleValidationStatistics
 	readonly [modelBrand]: C
 }
 
-export interface InvalidDefinition {
+export interface InvalidLifecycleDefinition {
 	readonly valid: false
 	readonly data: unknown
-	readonly diagnostics: readonly Diagnostic[]
-	readonly statistics: ValidationStatistics
+	readonly diagnostics: readonly LifecycleDiagnostic[]
+	readonly statistics: LifecycleValidationStatistics
 }
 
-export type Definition<C extends Config = Config> = ValidDefinition<C> | InvalidDefinition
+export type LifecycleDefinition<C extends LifecycleConfig = LifecycleConfig> = ValidLifecycleDefinition<C> | InvalidLifecycleDefinition
 
-export interface Counterexample {
+export interface LifecycleCounterexample {
 	readonly modelPath: readonly string[]
 	readonly events: readonly string[]
 	readonly failure: EngineFailure
 }
 
 export interface ReachableEntry {
-	readonly snapshot: Snapshot
+	readonly snapshot: LifecycleSnapshot
 	readonly enabled: readonly string[]
 	readonly final: boolean
 }
 
 export interface VerifiedModel {
 	readonly model: CompiledModel
-	readonly initial: Snapshot
+	readonly initial: LifecycleSnapshot
 	readonly initialObservables: Observables
 	readonly reachable: ReachableIndex
-	readonly limits: ValidationLimits
+	readonly limits: LifecycleValidationLimits
 	readonly maxMacrostepWork: number
 }
 
 const registry = new WeakMap<object, { root: VerifiedModel, assertionModels: readonly VerifiedModel[] }>()
 
-export function limitsOf(options: DefineOptions): ValidationLimits {
+export function limitsOf(options: DefineLifecycleOptions): LifecycleValidationLimits {
 	const limits = { ...defaults, ...options.validation }
-	for (const key of Object.keys(defaults) as (keyof ValidationLimits)[]) {
+	for (const key of Object.keys(defaults) as (keyof LifecycleValidationLimits)[]) {
 		if (!Number.isSafeInteger(limits[key]) || limits[key] < 0)
 			throw new RangeError(`Invalid validation limit: ${key}.`)
 	}
@@ -105,17 +106,17 @@ export function limitsOf(options: DefineOptions): ValidationLimits {
 	return Object.freeze(limits)
 }
 
-function warning(code: DiagnosticCode, path: readonly string[], message: string, snapshot?: Snapshot): Diagnostic {
+function warning(code: LifecycleDiagnosticCode, path: readonly string[], message: string, snapshot?: LifecycleSnapshot): LifecycleDiagnostic {
 	return Object.freeze({ code, severity: 'warning', path: Object.freeze([...path]), message, ...(snapshot === undefined ? {} : { snapshot }) })
 }
 
-function behavioralDiagnostic(model: CompiledModel, events: string[], failure: EngineFailure): Diagnostic {
+function behavioralDiagnostic(model: CompiledModel, events: string[], failure: EngineFailure): LifecycleDiagnostic {
 	const frame = failure.frames[failure.frames.length - 1]!
 	const origin = failure.related[0]?.origin
 	const path = origin?.kind === 'route'
 		? [...frame.modelPath, 'routes', String(origin.routeIndex), 'to', String(origin.destinationIndex)]
 		: [...frame.modelPath, 'events', frame.event]
-	const counterexample: Counterexample = Object.freeze({ modelPath: Object.freeze([...model.path]), events: Object.freeze(events), failure })
+	const counterexample: LifecycleCounterexample = Object.freeze({ modelPath: Object.freeze([...model.path]), events: Object.freeze(events), failure })
 	const message = {
 		ROUTE_EVENT_UNAVAILABLE: 'A required destination is unavailable.',
 		INPUT_CONFLICT: 'Multiple enabled events target the same member in one batch.',
@@ -189,7 +190,7 @@ function eventSequence(queue: readonly QueueEntry[], at: number, last: string): 
 	return result.reverse()
 }
 
-function verify(model: CompiledModel, budget: EngineBudget, limits: ValidationLimits, counters: Counters, diagnostics: Diagnostic[]): VerifiedModel | undefined {
+function verify(model: CompiledModel, budget: EngineBudget, limits: LifecycleValidationLimits, counters: Counters, diagnostics: LifecycleDiagnostic[]): VerifiedModel | undefined {
 	const initial = initialSnapshot(model, budget)
 	const reachable = new Map<string, ReachableEntry>()
 	const queue: QueueEntry[] = []
@@ -197,7 +198,7 @@ function verify(model: CompiledModel, budget: EngineBudget, limits: ValidationLi
 	const usage: RouteUsage = { triggered: new Set(), delivered: new Set() }
 	let maxMacrostepWork = 0
 
-	function discover(snapshot: Snapshot, previous: number, event: string) {
+	function discover(snapshot: LifecycleSnapshot, previous: number, event: string) {
 		const key = snapshotKey(snapshot, budget)
 		if (reachable.has(key))
 			return
@@ -270,7 +271,7 @@ function verify(model: CompiledModel, budget: EngineBudget, limits: ValidationLi
 	return { model, initial, initialObservables: readObservables(model, initial, budget), reachable: explicitIndex(reachable), limits, maxMacrostepWork }
 }
 
-function warnRoutes(model: CompiledComposition, usage: RouteUsage, budget: EngineBudget, diagnostics: Diagnostic[]) {
+function warnRoutes(model: CompiledComposition, usage: RouteUsage, budget: EngineBudget, diagnostics: LifecycleDiagnostic[]) {
 	for (const [index, route] of model.routes.entries()) {
 		budget.consume()
 		const path = [...model.path, 'routes', String(index)]
@@ -292,7 +293,7 @@ function warnRoutes(model: CompiledComposition, usage: RouteUsage, budget: Engin
  * representatives preserves route provenance, nested errors, and macrostep
  * work. Count actual explored representatives, not the logical product.
  */
-function verifyFactorized(model: CompiledComposition, factors: readonly Factor[], budget: EngineBudget, limits: ValidationLimits, counters: Counters, diagnostics: Diagnostic[]): VerifiedModel | undefined {
+function verifyFactorized(model: CompiledComposition, factors: readonly Factor[], budget: EngineBudget, limits: LifecycleValidationLimits, counters: Counters, diagnostics: LifecycleDiagnostic[]): VerifiedModel | undefined {
 	const initial = initialSnapshot(model, budget)
 	const usedEvents = new Set<string>()
 	const usage: RouteUsage = { triggered: new Set(), delivered: new Set() }
@@ -300,7 +301,7 @@ function verifyFactorized(model: CompiledComposition, factors: readonly Factor[]
 	let failure: { events: string[], failure: EngineFailure } | undefined
 	for (const factor of factors) {
 		const events = new Set(factor.events)
-		function discover(snapshot: Snapshot, previous?: FactorEntry, event?: string) {
+		function discover(snapshot: LifecycleSnapshot, previous?: FactorEntry, event?: string) {
 			const local = project(snapshot, factor.members, budget)
 			const key = snapshotKey(local, budget)
 			if (factor.entries.has(key))
@@ -433,7 +434,7 @@ function selectFactors(model: CompiledComposition, strategy: 'auto' | 'explicit'
 	return activeGroups > 1 && largeProduct(active, counts, budget) ? factors : undefined
 }
 
-function warnUnused(root: CompiledModel, models: readonly CompiledModel[], budget: EngineBudget, diagnostics: Diagnostic[]) {
+function warnUnused(root: CompiledModel, models: readonly CompiledModel[], budget: EngineBudget, diagnostics: LifecycleDiagnostic[]) {
 	const used = new Set<CompiledModel>()
 	const stack = [root]
 	while (stack.length > 0) {
@@ -460,24 +461,24 @@ function warnUnused(root: CompiledModel, models: readonly CompiledModel[], budge
  * Compile and verify a configuration before runtime creation.
  * All declared models must be verified independently.
  */
-export function define<const C extends Config>(input: C, options?: DefineOptions): Definition<C>
-export function define(input: unknown, options?: DefineOptions): Definition
-export function define(input: unknown, options: DefineOptions = {}): Definition {
+export function defineLifecycle<const C extends LifecycleConfig>(input: C, options?: DefineLifecycleOptions): LifecycleDefinition<C>
+export function defineLifecycle(input: unknown, options?: DefineLifecycleOptions): LifecycleDefinition
+export function defineLifecycle(input: unknown, options: DefineLifecycleOptions = {}): LifecycleDefinition {
 	return defineWithStrategy(input, options, 'auto')
 }
 
 /** Private comparison entry point for differential tests and benchmarks. */
-export function defineWithStrategy<const C extends Config>(input: C, options: DefineOptions, strategy: 'auto' | 'explicit' | 'factorized'): Definition<C>
-export function defineWithStrategy(input: unknown, options: DefineOptions, strategy: 'auto' | 'explicit' | 'factorized'): Definition
-export function defineWithStrategy(input: unknown, options: DefineOptions, strategy: 'auto' | 'explicit' | 'factorized'): Definition {
+export function defineWithStrategy<const C extends LifecycleConfig>(input: C, options: DefineLifecycleOptions, strategy: 'auto' | 'explicit' | 'factorized'): LifecycleDefinition<C>
+export function defineWithStrategy(input: unknown, options: DefineLifecycleOptions, strategy: 'auto' | 'explicit' | 'factorized'): LifecycleDefinition
+export function defineWithStrategy(input: unknown, options: DefineLifecycleOptions, strategy: 'auto' | 'explicit' | 'factorized'): LifecycleDefinition {
 	const limits = limitsOf(options)
 	const budget = new EngineBudget(limits.maxWork, limits.maxDepth)
 	const counters: Counters = { dataNodes: 0, compiledModels: 0, verifiedModels: 0, materializedSnapshots: 0, exploredTransitions: 0, maxMacrostepWork: 0 }
-	const statistics = (status: ValidationStatistics['status']): ValidationStatistics => Object.freeze({ status, ...counters, work: budget.used })
+	const statistics = (status: LifecycleValidationStatistics['status']): LifecycleValidationStatistics => Object.freeze({ status, ...counters, work: budget.used })
 	const compilation = compileConfig(input, budget, limits.maxDataNodes)
 	counters.dataNodes = compilation.dataNodes
 	const diagnostics = [...compilation.diagnostics]
-	const invalid = (): InvalidDefinition => Object.freeze({ valid: false, data: input, diagnostics: Object.freeze(diagnostics), statistics: statistics('partial') })
+	const invalid = (): InvalidLifecycleDefinition => Object.freeze({ valid: false, data: input, diagnostics: Object.freeze(diagnostics), statistics: statistics('partial') })
 	if (!compilation.compiled)
 		return invalid()
 	counters.compiledModels = compilation.models.length
@@ -501,7 +502,7 @@ export function defineWithStrategy(input: unknown, options: DefineOptions, strat
 				root = result
 		}
 		warnUnused(compilation.root, compilation.models, budget, diagnostics)
-		const definition = Object.freeze({ valid: true, data: compilation.data, diagnostics: Object.freeze(diagnostics), statistics: statistics('complete') }) as ValidDefinition
+		const definition = Object.freeze({ valid: true, data: compilation.data, diagnostics: Object.freeze(diagnostics), statistics: statistics('complete') }) as ValidLifecycleDefinition
 		registry.set(definition, { root: root!, assertionModels: Object.freeze(assertionModels) })
 		return definition
 	}
@@ -528,6 +529,6 @@ export function getAssertionModels(definition: unknown): readonly VerifiedModel[
 	return getVerifiedDefinition(definition).assertionModels
 }
 
-export function assertValidDefinition<C extends Config>(definition: Definition<C>): asserts definition is ValidDefinition<C> {
+export function assertValidLifecycle<C extends LifecycleConfig>(definition: LifecycleDefinition<C>): asserts definition is ValidLifecycleDefinition<C> {
 	getVerifiedModel(definition)
 }

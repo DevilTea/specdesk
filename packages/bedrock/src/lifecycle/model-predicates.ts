@@ -1,24 +1,24 @@
 import type { TransitionPredicate } from './config'
 import type { EngineBudget } from './model-budget'
 import type { CompiledModel } from './model-compiler'
-import type { Snapshot, TransitionResult } from './model-engine'
+import type { LifecycleSnapshot, TransitionResult } from './model-engine'
 import { enabledEvents, isFinalSnapshot, snapshotKey } from './model-engine'
 
-interface Context { readonly snapshot: Snapshot, readonly edge?: TransitionResult }
-type PredicateMemo = Map<CompiledModel, Map<string | Snapshot, Map<string, boolean>>>
+interface Context { readonly snapshot: LifecycleSnapshot, readonly edge?: TransitionResult }
+type PredicateMemo = Map<CompiledModel, Map<string | LifecycleSnapshot, Map<string, boolean>>>
 export type Observables = Readonly<Record<string, boolean>>
 const empty: Observables = Object.freeze({})
 
-function selected(model: CompiledModel, snapshot: Snapshot, member: string | undefined): [CompiledModel, Snapshot] {
+function selected(model: CompiledModel, snapshot: LifecycleSnapshot, member: string | undefined): [CompiledModel, LifecycleSnapshot] {
 	if (member === undefined)
 		return [model, snapshot]
 	if (model.kind !== 'composition')
 		throw new Error('Invalid compiled member selector.')
 	const child = model.members.get(member)!
-	return [child, child.kind === 'fsm' ? Object.freeze({ [child.id]: snapshot[member]! }) : snapshot[member] as Snapshot]
+	return [child, child.kind === 'fsm' ? Object.freeze({ [child.id]: snapshot[member]! }) : snapshot[member] as LifecycleSnapshot]
 }
 
-function sameState(a: string | Snapshot, b: string | Snapshot, budget: EngineBudget): boolean {
+function sameState(a: string | LifecycleSnapshot, b: string | LifecycleSnapshot, budget: EngineBudget): boolean {
 	if (typeof a === 'string' || typeof b === 'string') {
 		budget.consume()
 		return a === b
@@ -81,7 +81,7 @@ export function testPredicate(model: CompiledModel, p: TransitionPredicate, ctx:
 	}
 }
 
-export function readObservables(model: CompiledModel, snapshot: Snapshot, budget: EngineBudget): Observables {
+export function readObservables(model: CompiledModel, snapshot: LifecycleSnapshot, budget: EngineBudget): Observables {
 	if (!model.observables)
 		return empty
 	const memo: PredicateMemo = new Map()

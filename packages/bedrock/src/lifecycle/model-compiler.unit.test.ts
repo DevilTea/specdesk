@@ -4,7 +4,7 @@ import Ajv from 'ajv'
 import * as fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
 import schema from '../../schemas/lifecycle.json'
-import { assertValidDefinition, createRuntime } from './index'
+import { assertValidLifecycle, createLifecycleRuntime } from './index'
 import { EngineBudget } from './model-budget'
 import { compileConfig } from './model-compiler'
 
@@ -111,9 +111,9 @@ describe('model compilation', () => {
 			.toEqual(['download', 'pipeline', 'app'])
 		// 結構編譯的結果不是可以執行的 definition。
 		expect(result).not.toHaveProperty('valid')
-		expect(() => assertValidDefinition(result as never))
+		expect(() => assertValidLifecycle(result as never))
 			.toThrow()
-		expect(() => createRuntime({ valid: true, data: result.data, diagnostics: [] } as never))
+		expect(() => createLifecycleRuntime({ valid: true, data: result.data, diagnostics: [] } as never))
 			.toThrow()
 	})
 

@@ -1,9 +1,9 @@
-import type { Definition, DiagnosticCode, FSMConfig, ValidDefinition } from './index'
+import type { FSMConfig, LifecycleDefinition, LifecycleDiagnosticCode, ValidLifecycleDefinition } from './index'
 import Ajv from 'ajv'
 import * as fc from 'fast-check'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 import schema from '../../schemas/lifecycle.json'
-import { assertValidDefinition, createRuntime, define, getDeclaredStates, getDeclaredTransitions, getEnabledEvents, getReachableStates, transition } from './index'
+import { assertValidLifecycle, createLifecycleRuntime, defineLifecycle, getDeclaredStates, getDeclaredTransitions, getEnabledEvents, getReachableStates, transition } from './index'
 
 const config = {
 	kind: 'fsm',
@@ -17,21 +17,21 @@ const config = {
 
 describe('definition boundary', () => {
 	it('preserves literal types and exposes only validated, deeply readonly snapshots', () => {
-		const definition = define(config)
+		const definition = defineLifecycle(config)
 		expectTypeOf(definition)
-			.toEqualTypeOf<Definition<typeof config>>()
+			.toEqualTypeOf<LifecycleDefinition<typeof config>>()
 		const invalidUses = () => {
 			// @ts-expect-error definition must be narrowed
-			createRuntime(definition)
+			createLifecycleRuntime(definition)
 			// @ts-expect-error definition must be narrowed
 			getDeclaredStates(definition)
 			// @ts-expect-error a structurally identical object lacks the private brand
-			const forged: ValidDefinition<typeof config> = { valid: true, data: config, diagnostics: [], statistics: definition.statistics }
+			const forged: ValidLifecycleDefinition<typeof config> = { valid: true, data: config, diagnostics: [], statistics: definition.statistics }
 			return forged
 		}
 		expectTypeOf(invalidUses)
 			.toBeFunction()
-		assertValidDefinition(definition)
+		assertValidLifecycle(definition)
 		expect(definition.valid)
 			.toBe(true)
 		expect(definition.diagnostics)
@@ -41,8 +41,8 @@ describe('definition boundary', () => {
 		expect(definition.data).not.toBe(config)
 		expectTypeOf(definition.data.states.idle.on.start)
 			.toEqualTypeOf<'done'>()
-		const a = createRuntime(definition)
-		const b = createRuntime(definition)
+		const a = createLifecycleRuntime(definition)
+		const b = createLifecycleRuntime(definition)
 		a.send('start')
 		expect(a.currentState.workflow)
 			.toBe('done')
@@ -69,10 +69,10 @@ describe('definition boundary', () => {
 			states: { a: { on: { go: 'b' as 'a' | 'b' } }, b: {} },
 			metadata: { labels: ['first', 'second'], nested: { value: 3 } },
 		} satisfies FSMConfig & { metadata: object }
-		const definition = define(input)
-		assertValidDefinition(definition)
-		const a = createRuntime(definition)
-		const b = createRuntime(definition)
+		const definition = defineLifecycle(input)
+		assertValidLifecycle(definition)
+		const a = createLifecycleRuntime(definition)
+		const b = createLifecycleRuntime(definition)
 		input.initial = 'b'
 		input.states.a.on.go = 'a'
 		input.metadata.labels[0] = 'changed'
@@ -94,7 +94,7 @@ describe('definition boundary', () => {
 		b.destroy()
 		expect(getDeclaredTransitions(definition))
 			.toEqual([{ source: 'a', event: 'go', target: 'b' }])
-		expect(createRuntime(definition).currentState.test)
+		expect(createLifecycleRuntime(definition).currentState.test)
 			.toBe('a')
 		const edges = getDeclaredTransitions(definition)
 		expect(Reflect.set(edges, 'length', 0))
@@ -106,13 +106,13 @@ describe('definition boundary', () => {
 	})
 
 	it('rejects invalid and forged definitions at every consumption boundary', () => {
-		const invalid = define({ kind: 'fsm', id: 'test', initial: 'missing', states: {} })
-		const valid = define(config)
-		assertValidDefinition(valid)
+		const invalid = defineLifecycle({ kind: 'fsm', id: 'test', initial: 'missing', states: {} })
+		const valid = defineLifecycle(config)
+		assertValidLifecycle(valid)
 		for (const value of [undefined, null, 42, config, invalid, { valid: true, data: config, diagnostics: [] }, { ...valid }, JSON.parse(JSON.stringify(valid))]) {
 			for (const consume of [
-				() => assertValidDefinition(value as never),
-				() => createRuntime(value as never),
+				() => assertValidLifecycle(value as never),
+				() => createLifecycleRuntime(value as never),
 				() => getDeclaredStates(value as never),
 				() => getEnabledEvents(value as never, { workflow: 'idle' }),
 				() => getDeclaredTransitions(value as never),
@@ -127,18 +127,18 @@ describe('definition boundary', () => {
 
 	it('keeps all reserved own keys and rejects explicit undefined fields', () => {
 		const input: unknown = JSON.parse('{"kind":"fsm","id":"workflow","initial":"__proto__","states":{"__proto__":{"on":{"constructor":"prototype"}},"prototype":{"on":{"__proto__":""}},"":{"on":{"":"constructor"}},"constructor":{"type":"final"}}}')
-		const definition = define(input)
-		assertValidDefinition(definition)
+		const definition = defineLifecycle(input)
+		assertValidLifecycle(definition)
 		expect(Object.keys((definition.data as FSMConfig).states))
 			.toEqual(['__proto__', 'prototype', '', 'constructor'])
-		expect(getDeclaredStates(definition as ValidDefinition<FSMConfig>))
+		expect(getDeclaredStates(definition as ValidLifecycleDefinition<FSMConfig>))
 			.toEqual(['', '__proto__', 'constructor', 'prototype'])
-		const machine = createRuntime(definition)
+		const machine = createLifecycleRuntime(definition)
 		for (const event of ['constructor', '__proto__', ''])
 			machine.send(event)
 		expect(machine.currentState)
 			.toEqual({ workflow: 'constructor' })
-		const optional = define({ kind: 'fsm', id: 'workflow', initial: '', states: { '': { on: undefined, type: undefined }, 'end': { type: 'final', on: {} } } })
+		const optional = defineLifecycle({ kind: 'fsm', id: 'workflow', initial: '', states: { '': { on: undefined, type: undefined }, 'end': { type: 'final', on: {} } } })
 		expect(optional.valid)
 			.toBe(false)
 		expect(optional.diagnostics[0])
@@ -148,7 +148,7 @@ describe('definition boundary', () => {
 	it('reports stable codes, precise paths, and immutable diagnostics without throwing or editing input', () => {
 		const input = JSON.parse('{"kind":"fsm","id":1,"initial":"missing","states":{"a":{"on":{"bad":"missing","__proto__":1}},"b":{"type":"final","on":{"go":"a"}},"constructor":null,"broken":{"on":[]},"wrong":{"type":"nested"}}}')
 		const before = JSON.stringify(input)
-		const definition = define(input)
+		const definition = defineLifecycle(input)
 		expect(definition.valid)
 			.toBe(false)
 		expect(definition.data)
@@ -178,7 +178,7 @@ describe('definition boundary', () => {
 			.toBe(before)
 	})
 
-	it.each<[unknown, DiagnosticCode]>([
+	it.each<[unknown, LifecycleDiagnosticCode]>([
 		[null, 'INVALID_CONFIG'],
 		[[], 'INVALID_CONFIG'],
 		[undefined, 'INVALID_DATA'],
@@ -190,7 +190,7 @@ describe('definition boundary', () => {
 		[{ kind: 'fsm', id: 'test', initial: 'a', states: { a: { on: { go: 'constructor' } } } }, 'UNKNOWN_TRANSITION_TARGET'],
 		[{ kind: 'fsm', id: 'test', initial: 'a', states: Object.defineProperty({ a: { on: { go: 'hidden' } } }, 'hidden', { value: {} }) }, 'INVALID_DATA'],
 	])('rejects malformed configuration %#', (input, code) => {
-		const result = define(input)
+		const result = defineLifecycle(input)
 		expect(result.valid)
 			.toBe(false)
 		expect(result.diagnostics.map(d => d.code))
@@ -221,20 +221,20 @@ describe('definition boundary', () => {
 			{ ...config, [Symbol('x')]: 1 },
 			new Proxy(config, { ownKeys() { throw new Error('trap') } }),
 		]) {
-			const result = define(input)
+			const result = defineLifecycle(input)
 			expect(result.valid)
 				.toBe(false)
 			expect(result.diagnostics[0]?.code)
 				.toBe('INVALID_DATA')
 		}
 		expect(getter).not.toHaveBeenCalled()
-		const result = define(Object.assign(Object.create(null), config))
+		const result = defineLifecycle(Object.assign(Object.create(null), config))
 		expect(result.valid)
 			.toBe(true)
 	})
 
 	it('accepts cycles in the graph, unreachable states, non-final dead ends and no final states', () => {
-		const result = define({ kind: 'fsm', id: 'test', initial: 'a', states: { a: { on: { loop: 'a' } }, b: {} } })
+		const result = defineLifecycle({ kind: 'fsm', id: 'test', initial: 'a', states: { a: { on: { loop: 'a' } }, b: {} } })
 		expect(result.valid)
 			.toBe(true)
 		expect(result.diagnostics)
@@ -246,7 +246,7 @@ describe('portable JSON schema contract', () => {
 	const validate = new Ajv({ ownProperties: true })
 		.compile(schema)
 	function matchesStructure(input: unknown) {
-		const result = define(input)
+		const result = defineLifecycle(input)
 		const structuralErrors = result.diagnostics.filter(d => d.severity === 'error' && d.code !== 'UNKNOWN_INITIAL_STATE' && d.code !== 'UNKNOWN_TRANSITION_TARGET')
 		expect(structuralErrors.length === 0)
 			.toBe(validate(input))
@@ -276,7 +276,7 @@ describe('portable JSON schema contract', () => {
 		]) {
 			expect(validate(input))
 				.toBe(true)
-			expect(define(input).valid)
+			expect(defineLifecycle(input).valid)
 				.toBe(false)
 		}
 		for (const input of [

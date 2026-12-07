@@ -1,14 +1,14 @@
-import type { Expression, Literal, Predicate, SourcePath } from './types'
+import type { DecisionExpression, DecisionLiteral, DecisionPredicate, SourcePath } from './types'
 import { compareNumeric, equalValues, isNumeric } from './values'
 
 interface Demand {
-	expression: Expression
+	expression: DecisionExpression
 	path: SourcePath
 }
-type Observer = (predicate: Predicate, path: SourcePath, result: boolean) => void
+type Observer = (predicate: DecisionPredicate, path: SourcePath, result: boolean) => void
 
 /** 純量和圖求值器共用的有順序、依需求驅動的 predicate 語意。 */
-export function* predicateSteps(predicate: Predicate, path: SourcePath, observe?: Observer): Generator<Demand, boolean, Literal> {
+export function* predicateSteps(predicate: DecisionPredicate, path: SourcePath, observe?: Observer): Generator<Demand, boolean, DecisionLiteral> {
 	let value: boolean
 	switch (predicate.op) {
 		case 'all':
@@ -68,7 +68,7 @@ export function* predicateSteps(predicate: Predicate, path: SourcePath, observe?
 	return value
 }
 
-export function evaluatePredicate(predicate: Predicate, resolve: (expression: Expression) => Literal): boolean {
+export function evaluatePredicate(predicate: DecisionPredicate, resolve: (expression: DecisionExpression) => DecisionLiteral): boolean {
 	const steps = predicateSteps(predicate, [])
 	let step = steps.next()
 	while (!step.done)

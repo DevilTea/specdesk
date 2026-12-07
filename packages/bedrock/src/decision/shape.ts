@@ -1,5 +1,5 @@
-import type { Definition, Diagnostic, SourcePath } from './types'
-import { definitionSchema } from './schema'
+import type { DecisionDefinition, DecisionDiagnostic, SourcePath } from './types'
+import { decisionSchema } from './schema'
 
 /** 有界、只有 JSON 的快照可以防止執行 accessor、可變的別名和遞迴迴圈。 */
 export class InspectionLimit extends Error {}
@@ -78,8 +78,8 @@ interface Shape {
 	pattern?: string
 }
 interface ShapeError { path: SourcePath, message: string }
-const definitions = definitionSchema.$defs as Record<string, Shape>
-const root = definitionSchema as Shape
+const definitions = decisionSchema.$defs as Record<string, Shape>
+const root = decisionSchema as Shape
 const patterns = new Map<string, RegExp>()
 
 /** 優先採用明確選到的物件變體的錯誤，而不是不相關變體的錯誤。 */
@@ -200,13 +200,13 @@ export function snapshotJson(value: unknown): unknown {
 	}
 }
 
-export function readDefinition(value: unknown): { definition: Definition } | { diagnostic: Diagnostic } {
+export function readDefinition(value: unknown): { definition: DecisionDefinition } | { diagnostic: DecisionDiagnostic } {
 	try {
 		const copy = snapshotJson(value)
 		const failure = checkShape(root, copy, [], { remaining: MAX_WORK })
 		if (failure)
 			return { diagnostic: { code: 'SCHEMA_INVALID', severity: 'error', ...failure } }
-		return { definition: copy as Definition }
+		return { definition: copy as DecisionDefinition }
 	}
 	catch (error) {
 		if (error instanceof InvalidJson)

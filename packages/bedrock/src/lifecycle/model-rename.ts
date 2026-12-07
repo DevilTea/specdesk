@@ -1,7 +1,7 @@
-import type { Assertion, CompositionConfig, Config, FSMConfig, MemberEvent, MemberSignal, Route, TransitionPredicate } from './config'
+import type { CompositionConfig, FSMConfig, LifecycleAssertion, LifecycleConfig, MemberEvent, MemberSignal, Route, TransitionPredicate } from './config'
 import type { CompiledComposition, CompiledModel } from './model-compiler'
-import type { DeepReadonly, DefineOptions } from './model-definition'
-import type { Diagnostic } from './model-diagnostics'
+import type { DeepReadonly, DefineLifecycleOptions } from './model-definition'
+import type { LifecycleDiagnostic } from './model-diagnostics'
 import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { compileConfig, DataFailure, snapshot } from './model-compiler'
 import { limitsOf } from './model-definition'
@@ -22,8 +22,8 @@ export interface RenameChange {
 	readonly after: string
 }
 export type RenameResult
-	= | { readonly ok: true, readonly config: DeepReadonly<Config>, readonly changes: readonly RenameChange[] }
-		| { readonly ok: false, readonly diagnostics: readonly Diagnostic[] }
+	= | { readonly ok: true, readonly config: DeepReadonly<LifecycleConfig>, readonly changes: readonly RenameChange[] }
+		| { readonly ok: false, readonly diagnostics: readonly LifecycleDiagnostic[] }
 
 type Path = readonly string[]
 type Names = ReadonlyMap<string, string>
@@ -66,10 +66,10 @@ function namesOf(model: CompiledModel, kind: RenameKind): ReadonlySet<string> | 
  * 從原本的名稱同時套用，所以可以互換；每個宣告、每個 kind 重新命名後的名稱
  * 必須維持不重複。
  */
-export function renameConfig(input: unknown, renames: readonly Rename[], options: DefineOptions = {}): RenameResult {
+export function renameLifecycleConfig(input: unknown, renames: readonly Rename[], options: DefineLifecycleOptions = {}): RenameResult {
 	const limits = limitsOf(options)
 	const budget = new EngineBudget(limits.maxWork, limits.maxDepth)
-	const failure = (diagnostics: readonly Diagnostic[]): RenameResult => Object.freeze({ ok: false, diagnostics: Object.freeze([...diagnostics]) })
+	const failure = (diagnostics: readonly LifecycleDiagnostic[]): RenameResult => Object.freeze({ ok: false, diagnostics: Object.freeze([...diagnostics]) })
 	try {
 		const compiled = compileConfig(input, budget, limits.maxDataNodes)
 		if (!compiled.compiled)
@@ -87,7 +87,7 @@ export function renameConfig(input: unknown, renames: readonly Rename[], options
 		}
 		if (!Array.isArray(entries))
 			return failure([errorDiagnostic('INVALID_RENAME', ['renames'], 'Expected an array of renames.')])
-		const diagnostics: Diagnostic[] = []
+		const diagnostics: LifecycleDiagnostic[] = []
 		const invalid = (index: number, field: string | undefined, message: string): void => {
 			diagnostics.push(errorDiagnostic('INVALID_RENAME', field === undefined ? ['renames', String(index)] : ['renames', String(index), field], message))
 		}
@@ -192,7 +192,7 @@ export function renameConfig(input: unknown, renames: readonly Rename[], options
 			return fields(p, at, { member: own.member, is: selected.state, event: selected.event, name: selected.observable })
 		}
 
-		const rewrite = (value: Config, model: CompiledModel, at: Path): Config => {
+		const rewrite = (value: LifecycleConfig, model: CompiledModel, at: Path): LifecycleConfig => {
 			const own = tables(model)
 			const child = (member: string) => tables((model as CompiledComposition).members.get(member))
 			const memberEvent = <T extends MemberEvent>(ref: T, q: Path): T => fields(ref, q, { member: own.member, event: child(ref.member).event })
@@ -200,7 +200,7 @@ export function renameConfig(input: unknown, renames: readonly Rename[], options
 			// Structural validation guarantees each field below belongs to this model kind.
 			const rewriters: Record<string, (item: never, p: Path) => unknown> = {
 				observables: (item: Record<string, TransitionPredicate>, p) => object(item, p, own.observable, (o, q) => predicate(model, o, q)),
-				assertions: (item: Record<string, Assertion>, p) => object(item, p, none, (a, q) => {
+				assertions: (item: Record<string, LifecycleAssertion>, p) => object(item, p, none, (a, q) => {
 					const result: Record<string, unknown> = fields(a, q, { event: own.event })
 					for (const part of ['when', 'assert'] as const) {
 						if (part in a)
@@ -227,14 +227,14 @@ export function renameConfig(input: unknown, renames: readonly Rename[], options
 					.map(([key, def]) => [key, rewrite(def, models.get(pathKey([...p, key]))!, [...p, key])])),
 			}
 			return Object.fromEntries(Object.entries(value)
-				.map(([key, item]) => [key, Object.hasOwn(rewriters, key) ? rewriters[key]!(item as never, [...at, key]) : item])) as Config
+				.map(([key, item]) => [key, Object.hasOwn(rewriters, key) ? rewriters[key]!(item as never, [...at, key]) : item])) as LifecycleConfig
 		}
 
 		const verified = compileConfig(rewrite(compiled.data, compiled.root, []), budget, limits.maxDataNodes)
 		// An injective rename keeps every reference valid; only the shared budget can stop recompilation.
 		if (!verified.compiled)
 			return failure(verified.diagnostics)
-		return Object.freeze({ ok: true, config: verified.data as DeepReadonly<Config>, changes: Object.freeze(changes) })
+		return Object.freeze({ ok: true, config: verified.data as DeepReadonly<LifecycleConfig>, changes: Object.freeze(changes) })
 	}
 	catch (error) {
 		if (!(error instanceof EngineBudgetExceeded))

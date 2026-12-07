@@ -1,5 +1,5 @@
 /** JSON 和 TypeScript 使用端共用的純資料設定。 */
-export type Config = FSMConfig | CompositionConfig
+export type LifecycleConfig = FSMConfig | CompositionConfig
 
 export type FSMStateConfig
 	= | { readonly type?: never, readonly on?: Readonly<Record<string, string>>, readonly [key: string]: unknown }
@@ -14,7 +14,7 @@ export interface FSMTransitionFilter {
 export interface FSMConfig {
 	readonly kind: 'fsm'
 	readonly id: string
-	readonly assertions?: Readonly<Record<string, Assertion>>
+	readonly assertions?: Readonly<Record<string, LifecycleAssertion>>
 	readonly observables?: Readonly<Record<string, SnapshotPredicate>>
 	readonly initial: string
 	readonly states: Readonly<Record<string, FSMStateConfig>>
@@ -45,9 +45,9 @@ export interface Route {
 export interface CompositionConfig {
 	readonly kind: 'composition'
 	readonly id: string
-	readonly assertions?: Readonly<Record<string, Assertion>>
+	readonly assertions?: Readonly<Record<string, LifecycleAssertion>>
 	readonly observables?: Readonly<Record<string, SnapshotPredicate>>
-	readonly defs?: Readonly<Record<string, Config>>
+	readonly defs?: Readonly<Record<string, LifecycleConfig>>
 	readonly members: Readonly<Record<string, string>>
 	readonly events?: Readonly<Record<string, readonly MemberEvent[]>>
 	readonly routes?: readonly Route[]
@@ -89,7 +89,7 @@ export type TransitionPredicate
 		| PredicateImplication<TransitionPredicate>
 
 /** 宣告式的義務，絕對不是 runtime 的 guard。key 只在宣告內有效。 */
-export type Assertion
+export type LifecycleAssertion
 	= | { readonly kind: 'invariant', readonly when?: SnapshotPredicate, readonly assert: SnapshotPredicate }
 		| { readonly kind: 'transition', readonly event?: string, readonly when?: SnapshotPredicate, readonly assert: TransitionPredicate }
 		| { readonly kind: 'reachability', readonly assert: SnapshotPredicate }

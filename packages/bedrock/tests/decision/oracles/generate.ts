@@ -1,5 +1,5 @@
 import type { Formula, SolverQuery, Term } from '../../../src/decision/solver-types'
-import type { Literal, ScalarDomain } from '../../../src/decision/types'
+import type { DecisionLiteral, DecisionScalarDomain } from '../../../src/decision/types'
 import process from 'node:process'
 import { solve } from '../../../src/decision/solver'
 
@@ -11,15 +11,15 @@ function random(max: number): number {
 function pick<T>(array: readonly T[]): T {
 	return array[random(array.length)]!
 }
-const numeric = (value: string): Literal => ({ type: 'number', value })
-const enumValue = (value: string): Literal => ({ type: 'enum', value })
-const boolean = (value: boolean): Literal => ({ type: 'boolean', value })
+const numeric = (value: string): DecisionLiteral => ({ type: 'number', value })
+const enumValue = (value: string): DecisionLiteral => ({ type: 'enum', value })
+const boolean = (value: boolean): DecisionLiteral => ({ type: 'boolean', value })
 const variable = (index: number): Term => ({ variable: index })
 function signed(formula: Formula): Formula {
 	return random(3) === 0 ? { op: 'not', arg: formula } : formula
 }
 for (let index = 0; index < 1500; index++) {
-	const domains: ScalarDomain[] = []
+	const domains: DecisionScalarDomain[] = []
 	const numerics: Term[] = ['-3.000001', '-1.5', '-1', '-0.00001', '0', '0.00001', '0.9999', '1', '1.5', '3', '999999999999999999999999999999.00000001'].map(numeric)
 	const enums: Term[] = ['a', 'b', 'c', 'd', 'e'].map(enumValue)
 	const bools: Term[] = [boolean(true), boolean(false)]

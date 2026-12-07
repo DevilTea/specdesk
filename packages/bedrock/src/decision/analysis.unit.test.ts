@@ -1,28 +1,28 @@
-import type { AnalysisQuery, AnalysisTarget, ValidatedDefinition } from './index'
-import type { Definition, Expression, Literal, Predicate } from './types'
+import type { DecisionAnalysisQuery, DecisionAnalysisTarget, ValidatedDecisionDefinition } from './index'
+import type { DecisionDefinition, DecisionDiagnosticCode, DecisionExpression, DecisionLiteral, DecisionPredicate } from './types'
 import fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
 import { analyzeInternal } from './analysis'
 import * as evaluation from './evaluation'
-import { analyze, createDefinition, evaluate, trace } from './index'
+import { analyzeDecision, defineDecision, evaluateDecision, traceDecision } from './index'
 import * as solver from './solver'
 
-const bool = (value: boolean): Literal => ({ type: 'boolean', value })
-const eq = (a: Expression, b: Expression): Predicate => ({ op: 'eq', args: [a, b] })
-const input = (name: string): Expression => ({ input: name })
-const call = (decision: string, args: Record<string, Expression>): Expression => ({ op: 'call', decision, args })
-const target = (path: AnalysisTarget['path'], invocationPath: AnalysisTarget['invocationPath'] = []): AnalysisTarget => ({ path, invocationPath })
-function decision(value: Expression, extras: Partial<Definition> = {}): Definition {
+const bool = (value: boolean): DecisionLiteral => ({ type: 'boolean', value })
+const eq = (a: DecisionExpression, b: DecisionExpression): DecisionPredicate => ({ op: 'eq', args: [a, b] })
+const input = (name: string): DecisionExpression => ({ input: name })
+const call = (decision: string, args: Record<string, DecisionExpression>): DecisionExpression => ({ op: 'call', decision, args })
+const target = (path: DecisionAnalysisTarget['path'], invocationPath: DecisionAnalysisTarget['invocationPath'] = []): DecisionAnalysisTarget => ({ path, invocationPath })
+function decision(value: DecisionExpression, extras: Partial<DecisionDefinition> = {}): DecisionDefinition {
 	return { inputs: {}, output: { type: 'boolean' }, entry: 'result', nodes: { result: { kind: 'result', value } }, ...extras }
 }
-function handle(definition: Definition) {
-	const result = createDefinition(definition)
+function handle(definition: DecisionDefinition) {
+	const result = defineDecision(definition)
 	if (!result.valid)
 		throw new Error(JSON.stringify(result))
 	return result.data
 }
-function query(definition: Definition, kind: AnalysisQuery['kind'], targets: AnalysisTarget[]) {
-	return analyze(handle(definition), { kind, targets })
+function query(definition: DecisionDefinition, kind: DecisionAnalysisQuery['kind'], targets: DecisionAnalysisTarget[]) {
+	return analyzeDecision(handle(definition), { kind, targets })
 }
 const child = decision(input('x'), {
 	inputs: { x: { type: 'boolean' } },
@@ -163,25 +163,25 @@ describe('analysis', () => {
 			},
 		})
 		const validated = handle(definition)
-		const report = analyze(validated, { kind: 'assertion', targets: Object.keys(definition.assertions!)
+		const report = analyzeDecision(validated, { kind: 'assertion', targets: Object.keys(definition.assertions!)
 			.map(name => target(['assertions', name])) })
 		expect(report.results.map(result => result.verdict))
 			.toEqual(['invalid', 'invalid', 'satisfied', 'satisfied'])
 		expect(report.results[0])
 			.toMatchObject({ diagnostic: { code: 'INPUT_CONSTRAINT' }, witness: { inputs: { x: bool(false) }, output: bool(true) } })
-		expect(evaluate(validated, { x: bool(false) }).success)
+		expect(evaluateDecision(validated, { x: bool(false) }).success)
 			.toBe(true)
 	})
 	it('rejects selectors that are not canonical, preserves other results and fails closed on budget', () => {
 		const validated = handle(root)
-		const report = analyze(validated, { kind: 'reachability', targets: [branch(0), target(['nodes', 'check', 'cases', '0', 'condition']), target(['nodes', 'missing']), target(['defs', 'child'], [['missing']])] })
+		const report = analyzeDecision(validated, { kind: 'reachability', targets: [branch(0), target(['nodes', 'check', 'cases', '0', 'condition']), target(['nodes', 'missing']), target(['defs', 'child'], [['missing']])] })
 		expect(report.status)
 			.toBe('invalid')
 		expect(report.results.map(result => result.verdict))
 			.toEqual(['reachable', 'query-error', 'query-error', 'query-error'])
-		expect(analyze({} as ValidatedDefinition, { kind: 'reachability', targets: [] }).status)
+		expect(analyzeDecision({} as ValidatedDecisionDefinition, { kind: 'reachability', targets: [] }).status)
 			.toBe('invalid')
-		expect(analyze(validated, { kind: 'bad', targets: [] } as never).status)
+		expect(analyzeDecision(validated, { kind: 'bad', targets: [] } as never).status)
 			.toBe('invalid')
 		const limited = analyzeInternal(validated, { kind: 'reachability', targets: [branch(0)] }, 0)
 		expect(limited)
@@ -201,9 +201,9 @@ describe('analysis', () => {
 			})
 			const validated = handle(definition)
 			const targets = cases.flatMap((_, index) => [branch(index), tested(index)])
-			const traces = [true, false].flatMap(x => trace(validated, { x: bool(x) }).events)
+			const traces = [true, false].flatMap(x => traceDecision(validated, { x: bool(x) }).events)
 			const expected = targets.map(target => traces.some(event => JSON.stringify(event.path) === JSON.stringify(target.path)) ? 'reachable' : 'unreachable')
-			expect(analyze(validated, { kind: 'reachability', targets }).results.map(result => result.verdict))
+			expect(analyzeDecision(validated, { kind: 'reachability', targets }).results.map(result => result.verdict))
 				.toEqual(expected)
 		}), { numRuns: 100 })
 	})
@@ -226,13 +226,13 @@ describe('analysis differential and counterfactual regressions', () => {
 			})
 			const validated = handle(definition)
 			const targets = [target(['bindings', 'cached']), target(['defs', 'child'], [['bindings', 'cached']]), target(['defs', 'child', 'nodes', 'yes'], [['bindings', 'cached']]), target(['defs', 'child', 'nodes', 'no'], [['bindings', 'cached']])]
-			const traces = [true, false].flatMap(x => trace(validated, { x: bool(x) }).events)
+			const traces = [true, false].flatMap(x => traceDecision(validated, { x: bool(x) }).events)
 			const expected = targets.map(target => traces.some(event => JSON.stringify({ path: event.kind === 'binding-evaluated' || event.kind === 'binding-reused' ? event.binding : event.path, invocationPath: event.invocationPath }) === JSON.stringify(target)) ? 'reachable' : 'unreachable')
-			expect(analyze(validated, { kind: 'reachability', targets }).results.map(result => result.verdict))
+			expect(analyzeDecision(validated, { kind: 'reachability', targets }).results.map(result => result.verdict))
 				.toEqual(expected)
-			const output = evaluate(validated, { x: bool(when) })
+			const output = evaluateDecision(validated, { x: bool(when) })
 			const verdict = output.success && output.output.type === 'boolean' && output.output.value === expectedOutput ? 'satisfied' : 'violated'
-			expect(analyze(validated, { kind: 'assertion', targets: [target(['assertions', 'property'])] }).results[0])
+			expect(analyzeDecision(validated, { kind: 'assertion', targets: [target(['assertions', 'property'])] }).results[0])
 				.toMatchObject({ verdict, vacuous: false })
 		}), { numRuns: 100 })
 	})
@@ -250,7 +250,7 @@ describe('analysis differential and counterfactual regressions', () => {
 			.toMatchObject({ status: 'complete', results: [{ verdict: 'not-shadowed' }] })
 	})
 	it('proves exact decimal assertions and preserves finite counterexamples', () => {
-		const decimal = (value: string): Literal => ({ type: 'number', value })
+		const decimal = (value: string): DecisionLiteral => ({ type: 'number', value })
 		const definition = decision(input('x'), {
 			inputs: { x: { type: 'number' } },
 			constraints: [{ op: 'gt', args: [input('x'), decimal('0')] }, { op: 'lt', args: [input('x'), decimal('0.000000000000000000000001')] }],
@@ -282,7 +282,7 @@ describe('analysis query boundary contracts', () => {
 	it('rejects malformed top-level queries and noncanonical target shapes without throwing', () => {
 		const validated = handle(root)
 		for (const bad of [null, undefined, {}, { kind: 'reachability', targets: null }, { kind: 'reachability', targets: {} }]) {
-			expect(analyze(validated, bad as never))
+			expect(analyzeDecision(validated, bad as never))
 				.toMatchObject({ status: 'invalid', results: [], diagnostics: [{ code: 'QUERY_INVALID', path: [], severity: 'error' }] })
 		}
 		const targets = [
@@ -299,7 +299,7 @@ describe('analysis query boundary contracts', () => {
 			target(['entry']),
 			target(['nodes', 'check', 'cases', 0, 'then', 'extra']),
 		]
-		const report = analyze(validated, { kind: 'reachability', targets: targets as never })
+		const report = analyzeDecision(validated, { kind: 'reachability', targets: targets as never })
 		expect(report.status)
 			.toBe('invalid')
 		expect(report.results)
@@ -317,15 +317,15 @@ describe('analysis query boundary contracts', () => {
 		const fallback = target(['nodes', 'check', 'fallback'])
 		const condition = tested(0)
 		const assertion = target(['assertions', 'checked'])
-		expect(analyze(validated, { kind: 'reachability', targets: [fallback, condition, assertion] }).results)
+		expect(analyzeDecision(validated, { kind: 'reachability', targets: [fallback, condition, assertion] }).results)
 			.toMatchObject([
 				{ target: fallback, kind: 'reachability', verdict: 'reachable', witness: { inputs: { x: bool(false) }, output: bool(false) } },
 				{ verdict: 'reachable' },
 				{ verdict: 'query-error' },
 			])
-		expect(analyze(validated, { kind: 'shadowing', targets: [fallback, condition, assertion] }).results.map(item => item.verdict))
+		expect(analyzeDecision(validated, { kind: 'shadowing', targets: [fallback, condition, assertion] }).results.map(item => item.verdict))
 			.toEqual(['query-error', 'query-error', 'query-error'])
-		const report = analyze(validated, { kind: 'assertion', targets: [assertion, branch(0), target(['assertions', 'checked', 'assert'])] })
+		const report = analyzeDecision(validated, { kind: 'assertion', targets: [assertion, branch(0), target(['assertions', 'checked', 'assert'])] })
 		expect(report.status)
 			.toBe('invalid')
 		expect(report.results)
@@ -359,7 +359,7 @@ describe('analysis evidence replay safety', () => {
 		const solve = vi.spyOn(solver, 'solve')
 			.mockReturnValue({ status: 'sat', witness: [bool(false)] })
 		try {
-			const report = analyze(validated, { kind: 'reachability', targets: [branch(0)] })
+			const report = analyzeDecision(validated, { kind: 'reachability', targets: [branch(0)] })
 			expect(report)
 				.toMatchObject({ status: 'incomplete', results: [{ verdict: 'unknown', diagnostic: { code: 'ANALYSIS_INCOMPLETE', path: branch(0).path, message: 'Reachability witness could not be replayed' } }] })
 			expect(report.results[0]).not.toHaveProperty('witness')
@@ -375,7 +375,7 @@ describe('analysis evidence replay safety', () => {
 			// x=true 時 branch 1 被 branch 0 遮蔽。x=false 不是有效的反事實 witness。
 			solve.mockReturnValueOnce({ status: 'unsat' })
 				.mockReturnValue({ status: 'sat', witness: [bool(false)] })
-			const report = analyze(validated, { kind: 'shadowing', targets: [branch(1)] })
+			const report = analyzeDecision(validated, { kind: 'shadowing', targets: [branch(1)] })
 			expect(report)
 				.toMatchObject({ status: 'incomplete', results: [{ verdict: 'unknown', diagnostic: { code: 'ANALYSIS_INCOMPLETE', message: 'Shadowing witness could not be replayed' } }] })
 		}
@@ -388,7 +388,7 @@ describe('analysis evidence replay safety', () => {
 		const solve = vi.spyOn(solver, 'solve')
 			.mockReturnValue({ status: 'sat', witness: [bool(true)] })
 		try {
-			const report = analyze(validated, { kind: 'assertion', targets: [target(['assertions', 'a'])] })
+			const report = analyzeDecision(validated, { kind: 'assertion', targets: [target(['assertions', 'a'])] })
 			expect(report)
 				.toMatchObject({ status: 'incomplete', results: [{ verdict: 'unknown', vacuous: false, diagnostic: { code: 'ANALYSIS_INCOMPLETE', message: 'Assertion witness could not be replayed' } }] })
 			expect(report.results[0]).not.toHaveProperty('counterexample')
@@ -404,7 +404,7 @@ describe('sparse JavaScript query paths', () => {
 		const validated = handle(root)
 		const sparse = Array.from({ length: 1 }, () => [] as string[])
 		delete sparse[0]
-		const report = analyze(validated, { kind: 'reachability', targets: [branch(0), target([], sparse), branch(1)] })
+		const report = analyzeDecision(validated, { kind: 'reachability', targets: [branch(0), target([], sparse), branch(1)] })
 		expect(report.status)
 			.toBe('invalid')
 		expect(report.results.map(item => item.verdict))
@@ -413,7 +413,7 @@ describe('sparse JavaScript query paths', () => {
 	it('rejects holes in a source path', () => {
 		const path = ['nodes', 'check']
 		delete path[0]
-		expect(analyze(handle(root), { kind: 'reachability', targets: [target(path)] }))
+		expect(analyzeDecision(handle(root), { kind: 'reachability', targets: [target(path)] }))
 			.toMatchObject({ status: 'invalid', results: [{ verdict: 'query-error' }] })
 	})
 })
@@ -436,16 +436,16 @@ describe('selector occurrence and evidence boundaries', () => {
 			target(leaf, [outer, ['defs', 'inner', 'nodes', 'result', 'value', 'args', 0]]),
 			target(leaf, [['defs', 'inner', 'nodes', 'result', 'value']]),
 		]
-		const report = analyze(validated, { kind: 'reachability', targets: [valid, ...invalid] })
+		const report = analyzeDecision(validated, { kind: 'reachability', targets: [valid, ...invalid] })
 		expect(report.results.map(item => item.verdict))
 			.toEqual(['reachable', ...invalid.map(() => 'query-error')])
 		expect(report.results[0])
 			.toMatchObject({ witness: { inputs: { x: bool(true) }, terminal: { path: ['nodes', 'result'], invocationPath: [] } } })
 	})
 	it('accepts every predicate operator as an execution target, not its enclosing array or operands', () => {
-		const n = (value: string): Literal => ({ type: 'integer', value })
+		const n = (value: string): DecisionLiteral => ({ type: 'integer', value })
 		const numeric = input('n')
-		const predicates: Predicate[] = [
+		const predicates: DecisionPredicate[] = [
 			{ op: 'eq', args: [numeric, n('0')] },
 			{ op: 'neq', args: [numeric, n('1')] },
 			{ op: 'gt', args: [numeric, n('-1')] },
@@ -459,10 +459,10 @@ describe('selector occurrence and evidence boundaries', () => {
 		]
 		const validated = handle(decision(bool(true), { inputs: { n: { type: 'integer' } }, constraints: predicates }))
 		const targets = predicates.map((_, index) => target(['constraints', index]))
-		expect(analyze(validated, { kind: 'reachability', targets }).results.map(item => item.verdict))
+		expect(analyzeDecision(validated, { kind: 'reachability', targets }).results.map(item => item.verdict))
 			.toEqual(predicates.map(() => 'reachable'))
 		const invalid = [target(['constraints']), target(['constraints', 0, 'args']), target(['constraints', 0, 'args', 0]), target(['constraints', 0, 'op'])]
-		expect(analyze(validated, { kind: 'reachability', targets: invalid }).results.map(item => item.verdict))
+		expect(analyzeDecision(validated, { kind: 'reachability', targets: invalid }).results.map(item => item.verdict))
 			.toEqual(invalid.map(() => 'query-error'))
 	})
 	it('preserves unknown counterfactual feasibility rather than reporting not-shadowed', () => {
@@ -518,11 +518,11 @@ describe('selector occurrence and evidence boundaries', () => {
 describe('analysis public failure containment', () => {
 	it('returns exact diagnostics for invalid handles and malformed queries', () => {
 		const validated = handle(root)
-		expect(analyze({ ...validated } as ValidatedDefinition, { kind: 'reachability', targets: [branch(0)] }))
+		expect(analyzeDecision({ ...validated } as ValidatedDecisionDefinition, { kind: 'reachability', targets: [branch(0)] }))
 			.toEqual({ status: 'invalid', results: [], diagnostics: [{ code: 'DEFINITION_NOT_VALIDATED', message: 'Analysis requires a validated definition', severity: 'error', path: [] }] })
-		expect(analyze(validated, { kind: 'invalid', targets: [] } as never))
+		expect(analyzeDecision(validated, { kind: 'invalid', targets: [] } as never))
 			.toEqual({ status: 'invalid', results: [], diagnostics: [{ code: 'QUERY_INVALID', message: 'Invalid analysis query', severity: 'error', path: [] }] })
-		expect(analyze(validated, { kind: 'shadowing', targets: [target(['nodes', 'check', 'cases', 0, 'condition'])] }).diagnostics)
+		expect(analyzeDecision(validated, { kind: 'shadowing', targets: [target(['nodes', 'check', 'cases', 0, 'condition'])] }).diagnostics)
 			.toEqual([{ code: 'QUERY_INVALID', message: 'Invalid analysis target', severity: 'error', path: [] }])
 	})
 	it('never masks a replay mismatch with finite fallback, even alongside a valid result', () => {
@@ -530,7 +530,7 @@ describe('analysis public failure containment', () => {
 		const solve = vi.spyOn(solver, 'solve')
 		try {
 			solve.mockReturnValue({ status: 'sat', witness: [bool(false)] })
-			const report = analyze(validated, { kind: 'reachability', targets: [branch(0), target(['nodes', 'no'])] })
+			const report = analyzeDecision(validated, { kind: 'reachability', targets: [branch(0), target(['nodes', 'no'])] })
 			expect(report)
 				.toMatchObject({ status: 'incomplete', results: [
 					{ verdict: 'unknown', diagnostic: { code: 'ANALYSIS_INCOMPLETE', message: 'Reachability witness could not be replayed' } },
@@ -552,7 +552,7 @@ describe('analysis public failure containment', () => {
 		}))
 		const t = target(['assertions', 'a'])
 		const result = { success: true as const, output: bool(true), terminal: target(['nodes', 'result']) }
-		const diagnostic = { code: 'FAULT', severity: 'error' as const, message: 'fixture', path: [] }
+		const diagnostic = { code: 'FAULT' as DecisionDiagnosticCode, severity: 'error' as const, message: 'fixture', path: [] }
 		const replay = vi.spyOn(evaluation, 'replayAssertion')
 		const solve = vi.spyOn(solver, 'solve')
 		try {
@@ -592,7 +592,7 @@ it('rejects existing but ineligible authored paths for each query kind', () => {
 		bindings: { a: input('x') },
 		assertions: { rule: { kind: 'forall', assert: eq({ result: true }, bool(true)) } },
 	})
-	const cases: { kind: AnalysisQuery['kind'], good: AnalysisTarget, invalid: AnalysisTarget[] }[] = [
+	const cases: { kind: DecisionAnalysisQuery['kind'], good: DecisionAnalysisTarget, invalid: DecisionAnalysisTarget[] }[] = [
 		{
 			kind: 'shadowing',
 			good: branch(1),
@@ -610,7 +610,7 @@ it('rejects existing but ineligible authored paths for each query kind', () => {
 		},
 	]
 	for (const { kind, good, invalid } of cases) {
-		const report = analyze(source, { kind, targets: [...invalid, good] })
+		const report = analyzeDecision(source, { kind, targets: [...invalid, good] })
 		expect(report.status)
 			.toBe('invalid')
 		expect(report.results.slice(0, -1))

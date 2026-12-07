@@ -1,17 +1,17 @@
-import type { EventOf, Runtime, StateOf, ValidDefinition } from '../index'
+import type { EventOf, LifecycleRuntime, StateOf, ValidLifecycleDefinition } from '../index'
 import { computed, getCurrentScope, onScopeDispose, shallowRef } from 'vue'
 
 export * from '../index'
 
-export interface UseRuntimeOptions {
+export interface UseLifecycleRuntimeOptions {
 	/** 只有這個 scope 獨占 runtime 時才設成 true。 */
 	autoDestroy?: boolean
 }
 
 /** 觀察既有的 runtime；binding 預設是借用它。 */
-export function useRuntime<D extends ValidDefinition>(
-	runtime: Runtime<D>,
-	{ autoDestroy = false }: UseRuntimeOptions = {},
+export function useLifecycleRuntime<D extends ValidLifecycleDefinition>(
+	runtime: LifecycleRuntime<D>,
+	{ autoDestroy = false }: UseLifecycleRuntimeOptions = {},
 ) {
 	// 快照和完成旗標一起發布，sync watcher 看到的也一樣。
 	const observed = shallowRef<{ state: StateOf<D>, final: boolean }>({

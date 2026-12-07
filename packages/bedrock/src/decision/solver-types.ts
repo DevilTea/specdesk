@@ -1,17 +1,17 @@
-import type { Literal, ScalarDomain } from './types'
+import type { DecisionLiteral, DecisionScalarDomain } from './types'
 
-export type Term = Literal | { variable: number }
+export type Term = DecisionLiteral | { variable: number }
 export type Atom
 	= | { op: 'eq' | 'lt' | 'lte', left: Term, right: Term }
 		| { op: 'integral', term: Term }
 		| { op: 'member', term: Term, values: readonly string[] }
 export type Formula = boolean | Atom | { op: 'and' | 'or', args: readonly Formula[] } | { op: 'not', arg: Formula }
 export interface SolverQuery {
-	variables: readonly ScalarDomain[]
+	variables: readonly DecisionScalarDomain[]
 	formula: Formula
 }
 export type SolverResult
-	= | { status: 'sat', witness: readonly Literal[] }
+	= | { status: 'sat', witness: readonly DecisionLiteral[] }
 		| { status: 'unsat' }
 		| { status: 'unknown', reason: 'budget' }
 export class SolverLimit extends Error {}

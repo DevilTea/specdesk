@@ -1,4 +1,4 @@
-import type { ValidatedDefinition } from './definition'
+import type { ValidatedDecisionDefinition } from './definition'
 import type { TransformationCandidateResult } from './transformation-common'
 import { getStructure } from './definition'
 import { finiteInputs } from './finite-inputs'
@@ -11,7 +11,7 @@ export type FlattenReport
 		| { status: 'invalid', reason: string }
 
 /** 產生另外驗證、沒有 call 的快照；絕對不回傳沒有證明的候選。 */
-export function flattenDefinition(definition: ValidatedDefinition): FlattenReport {
+export function flattenDecision(definition: ValidatedDecisionDefinition): FlattenReport {
 	const structure = getStructure(definition)
 	if (!structure)
 		return { status: 'invalid', reason: 'Flattening requires a validated definition' }

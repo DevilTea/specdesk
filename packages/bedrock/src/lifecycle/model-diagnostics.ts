@@ -1,7 +1,8 @@
-import type { Counterexample } from './model-definition'
-import type { Snapshot } from './model-engine'
+import type { DiagnosticBase } from '../core/diagnostic'
+import type { LifecycleCounterexample } from './model-definition'
+import type { LifecycleSnapshot } from './model-engine'
 
-export type DiagnosticCode
+export type LifecycleDiagnosticCode
 	= | 'INVALID_DATA'
 		| 'INVALID_CONFIG'
 		| 'INVALID_ASSERTION'
@@ -36,19 +37,19 @@ export type DiagnosticCode
 		| 'UNUSED_DEFINITION'
 		| 'INVALID_RENAME'
 
-export interface Diagnostic {
-	readonly code: DiagnosticCode
+export interface LifecycleDiagnostic extends DiagnosticBase<LifecycleDiagnosticCode, 'error' | 'incomplete' | 'warning', readonly string[]> {
+	readonly code: LifecycleDiagnosticCode
 	readonly severity: 'error' | 'incomplete' | 'warning'
 	readonly message: string
 	readonly path: readonly string[]
-	readonly counterexample?: Counterexample
-	readonly snapshot?: Snapshot
+	readonly counterexample?: LifecycleCounterexample
+	readonly snapshot?: LifecycleSnapshot
 }
 
-export function errorDiagnostic(code: DiagnosticCode, path: string[], message: string): Diagnostic {
+export function errorDiagnostic(code: LifecycleDiagnosticCode, path: string[], message: string): LifecycleDiagnostic {
 	return Object.freeze({ code, severity: 'error', path: Object.freeze(path), message })
 }
 
-export function incompleteDiagnostic(code: DiagnosticCode, path: string[], message: string): Diagnostic {
+export function incompleteDiagnostic(code: LifecycleDiagnosticCode, path: string[], message: string): LifecycleDiagnostic {
 	return Object.freeze({ code, severity: 'incomplete', path: Object.freeze(path), message })
 }

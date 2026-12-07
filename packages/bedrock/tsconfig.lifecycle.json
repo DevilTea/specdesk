@@ -4,6 +4,7 @@
 		"composite": true
 	},
 	"include": [
+		"./src/core/**/*.ts",
 		"./src/lifecycle/**/*.ts"
 	],
 	"exclude": [

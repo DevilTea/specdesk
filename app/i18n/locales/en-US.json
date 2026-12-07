@@ -599,8 +599,8 @@
       "more_findings": "There are more findings of this kind than are listed."
     },
     "lifecycle": {
-      "model_invalid": "The Lifecycle model is not a valid merifold model.",
-      "model_extra_field": "The Lifecycle model has a field merifold does not read. Put titles and descriptions in the envelope.",
+      "model_invalid": "The Lifecycle model is not valid; the model check rejected it.",
+      "model_extra_field": "The Lifecycle model has a field the model check does not read. Put titles and descriptions in the envelope.",
       "invalid_name": "A member, state or event name is not an English identifier in camelCase.",
       "unknown_event": "The envelope describes an event the model does not have.",
       "unknown_state": "The envelope names a state the model does not have.",

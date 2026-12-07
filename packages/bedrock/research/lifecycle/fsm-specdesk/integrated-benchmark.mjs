@@ -120,7 +120,7 @@ async function main() {
 	const name = process.argv[4]
 	const api = await import(pathToFileURL(resolve(process.argv[2])).href)
 	assert(['baseline', 'candidate'].includes(mode))
-	const define = mode === 'candidate' ? api.define : api.defineExplicit
+	const define = mode === 'candidate' ? api.defineLifecycle : api.defineExplicit
 	const f = fixture(name)
 	const iterations = name === 'fsm' ? 1000 : name === 'synchronized-16' ? 100 : 1
 
@@ -187,7 +187,7 @@ async function main() {
 			assert.equal(first.signals.length, f.signals)
 		report.lookupUs = median(Array.from({ length: 5 }, () => measure(query, 1000) * 1000))
 		report.pureUs = median(Array.from({ length: 5 }, () => measure(pure, 1000) * 1000))
-		const runtime = api.createRuntime(last)
+		const runtime = api.createLifecycleRuntime(last)
 		if (f.edges > 1) {
 			// These benchmark events cycle. Synchronized/nested/independent all
 			// remain enabled on every successful dispatch.

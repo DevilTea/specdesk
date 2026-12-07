@@ -1,4 +1,4 @@
-import { getReachableStateCount, getReachableStates, getReachableTransitions, isFinalState, type Definition, type ValidDefinition } from 'bedrock/lifecycle'
+import { getReachableStateCount, getReachableStates, getReachableTransitions, isFinalState, type LifecycleDefinition, type ValidLifecycleDefinition } from 'bedrock/lifecycle'
 
 import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
@@ -7,7 +7,7 @@ import { LIFECYCLE_STATE_KEY_SEPARATOR, lifecycleMemberDeclarations, lifecycleNa
 /**
  * Lifecycle 的整合層檢查和檢視（P1-19；11 §7.4、§7.5，D234、D241、D260、D265、D276、D296）。merifold 沒有的分析由 specdesk 用
  * merifold 的公開 API 做（D234）：可達狀態和轉換用 `getReachableStates`、`getReachableTransitions`、`isFinalState`，不另外探索模型。
- * merifold 自己的檢查（`define()`、`verifyAssertions`）在 `lifecycle-check.ts`，它把這裡的診斷接在後面。
+ * merifold 自己的檢查（`defineLifecycle()`、`verifyLifecycleAssertions`）在 `lifecycle-check.ts`，它把這裡的診斷接在後面。
  *
  * **檢查**（{@link lintLifecycle}；都是 D241 的建議性診斷，不擋寫入和 merge；`kind` 照 D276）：
  *
@@ -21,14 +21,14 @@ import { LIFECYCLE_STATE_KEY_SEPARATOR, lifecycleMemberDeclarations, lifecycleNa
  * | `lifecycle.user_cannot_finish` | 只用使用者能無條件發動的事件，有走不到 final 的可達狀態（只檢查有 final 的模型） | 資訊 | 11 §7.4、D296 |
  * | `lifecycle.fold_chain` | `fold.merge` 的鏈（a 併進 b、b 又併進 c）或循環，請作者改寫 | 未完成 | D301 |
  * | `lifecycle.fold_nondeterministic` | 折疊檢視裡同一個粗狀態、同一個事件到不同的粗狀態 | 資訊 | 11 §7.4、D276 |
- * | `lifecycle.check_incomplete` | 可達狀態或轉換超過整合層檢查的上限，或 FSM member 太多；不改變 `checkLifecycle` 的 `status`（只看 `define()` 和 `verifyAssertions`，D279） | 檢查沒有完成 | 11 §7.2、D276 |
+ * | `lifecycle.check_incomplete` | 可達狀態或轉換超過整合層檢查的上限，或 FSM member 太多；不改變 `checkLifecycle` 的 `status`（只看 `defineLifecycle()` 和 `verifyLifecycleAssertions`，D279） | 檢查沒有完成 | 11 §7.2、D276 |
  * | `lifecycle.more_findings` | 同一種診斷超過 {@link LIFECYCLE_FINDING_LIST_LIMIT} 筆，其餘合成一筆 | 同那一種 | — |
  *
  * 各項的細節：
  * - **缺用語**：公開事件（合成的 `events`；單一 FSM 的轉換事件）要有 title 和發動者；每個 FSM member 宣告的每個狀態（合成是
- *   `<member 路徑>=<state>`，單一 FSM 是狀態名稱）要有敘述。看外殼和 Config 的結構，不需要 `define()` 完成。
+ *   `<member 路徑>=<state>`，單一 FSM 是狀態名稱）要有敘述。看外殼和 Config 的結構，不需要 `defineLifecycle()` 完成。
  * - **過渡步驟只有一種結果**（11 §7.4「等於宣稱這一步不會失敗，要人確認」）：外殼標成過渡步驟（`transient: true`）的狀態，在宣告
- *   裡離開它的轉換（目標不是自己）只有一個事件時產生診斷。看宣告的轉換（和試作 `lib/lint.mjs` 相同），不需要 `define()` 完成。
+ *   裡離開它的轉換（目標不是自己）只有一個事件時產生診斷。看宣告的轉換（和試作 `lib/lint.mjs` 相同），不需要 `defineLifecycle()` 完成。
  *   離開的事件各算一種結果，但中斷不算（D300）：外殼的公開事件標成 `interrupt: true`（任何一步都可能發生的中斷，例如崩潰、
  *   取消），送來那個 member 事件的公開事件全都是中斷時，那個事件不算結果。試作的紀錄 `out/a-07-final.lint.txt` 用
  *   `--ignore=crashed` 排除崩潰事件，fixture 改成把 `serviceCrashed` 標成中斷。
@@ -50,15 +50,15 @@ import { LIFECYCLE_STATE_KEY_SEPARATOR, lifecycleMemberDeclarations, lifecycleNa
  * - `enabled`：每個可達狀態（狀態 key）可以發生哪些公開事件、會到哪個狀態；沒列的事件就是不能發生。
  *
  * **上限**（11 §7.2「整合層檢查都帶上限」）：可達狀態最多 {@link LIFECYCLE_GRAPH_MAX_STATES} 個（先用 merifold 的
- * `getReachableStateCount` 算，不列舉）、可達轉換最多 {@link LIFECYCLE_GRAPH_MAX_TRANSITIONS} 個，和 `define()` 的上限同一個量級；
+ * `getReachableStateCount` 算，不列舉）、可達轉換最多 {@link LIFECYCLE_GRAPH_MAX_TRANSITIONS} 個，和 `defineLifecycle()` 的上限同一個量級；
  * 超過時不做需要可達狀態的檢查，產生 `lifecycle.check_incomplete`，檢視回報 `unavailable`。FSM member 最多列
  * {@link LIFECYCLE_MAX_MEMBER_PATHS} 個。可用事件表最多回傳 {@link LIFECYCLE_ENABLED_MAX_ROWS} 列（回應大小，24 §1）。
  * 可達的圖依 merifold definition 快取（WeakMap，definition 本身依 digest 快取在 `lifecycle-check.ts`）。
  */
 
-/** 整合層檢查列舉的可達狀態上限（和 `define()` 的 `maxSnapshots` 同一個量級）。 */
+/** 整合層檢查列舉的可達狀態上限（和 `defineLifecycle()` 的 `maxSnapshots` 同一個量級）。 */
 export const LIFECYCLE_GRAPH_MAX_STATES = 20_000
-/** 整合層檢查列舉的可達轉換上限（和 `define()` 的 `maxTransitions` 同一個量級）。 */
+/** 整合層檢查列舉的可達轉換上限（和 `defineLifecycle()` 的 `maxTransitions` 同一個量級）。 */
 export const LIFECYCLE_GRAPH_MAX_TRANSITIONS = 100_000
 /** 缺用語、過渡步驟、狀態圖最多看幾個 FSM member 路徑。 */
 export const LIFECYCLE_MAX_MEMBER_PATHS = 1_000
@@ -85,7 +85,7 @@ export type LifecycleGraph = Readonly<{
 
 const graphs = new WeakMap<object, LifecycleGraph>()
 
-export function lifecycleGraph(definition: ValidDefinition, fsm: boolean): LifecycleGraph {
+export function lifecycleGraph(definition: ValidLifecycleDefinition, fsm: boolean): LifecycleGraph {
 	const hit = graphs.get(definition)
 	if (hit) return hit
 	const graph = buildGraph(definition, fsm)
@@ -93,7 +93,7 @@ export function lifecycleGraph(definition: ValidDefinition, fsm: boolean): Lifec
 	return graph
 }
 
-function buildGraph(definition: ValidDefinition, fsm: boolean): LifecycleGraph {
+function buildGraph(definition: ValidLifecycleDefinition, fsm: boolean): LifecycleGraph {
 	const count = getReachableStateCount(definition)
 	if (count > BigInt(LIFECYCLE_GRAPH_MAX_STATES))
 		return { status: 'incomplete', reason: 'states', message: `the model has ${count} reachable states, more than the ${LIFECYCLE_GRAPH_MAX_STATES} the integration checks examine` }
@@ -144,9 +144,9 @@ export type LifecycleLint = Readonly<{
 
 /**
  * 一份 Lifecycle 的整合層檢查（純函式）。`data` 要先通過 `validateLifecycleData`；`definition` 是 `defineLifecycleModel` 的結果，
- * 沒有完成（`valid: false`）時只做不需要可達狀態的檢查（缺用語、過渡步驟），`define()` 的「檢查沒有完成」由 `lifecycle-check.ts` 報。
+ * 沒有完成（`valid: false`）時只做不需要可達狀態的檢查（缺用語、過渡步驟），`defineLifecycle()` 的「檢查沒有完成」由 `lifecycle-check.ts` 報。
  */
-export function lintLifecycle(data: LifecycleData, definition: Definition): LifecycleLint {
+export function lintLifecycle(data: LifecycleData, definition: LifecycleDefinition): LifecycleLint {
 	const findings: LifecycleLintFinding[] = []
 	const model = data.model
 	const fsm = model.kind === 'fsm'
@@ -236,7 +236,7 @@ function stateKey(member: LifecycleMemberDeclaration, state: string): string {
 
 /**
  * 外殼標成過渡步驟的狀態，看宣告裡離開它（目標不是自己）的事件：不算中斷（D300）的只有一個時是「只有一種結果」；有離開的事件、
- * 但全部是中斷時是「只有中斷」〔推得：D276、D300〕。都沒有離開的事件時不在這裡（dead end 由 `define()` 報）。
+ * 但全部是中斷時是「只有中斷」〔推得：D276、D300〕。都沒有離開的事件時不在這裡（dead end 由 `defineLifecycle()` 報）。
  */
 export function transientSteps(data: LifecycleData, members: readonly LifecycleMemberDeclaration[]): Readonly<{ singleOutcome: readonly SingleOutcomeStep[]; interruptOnly: readonly InterruptOnlyStep[] }> {
 	const singleOutcome: SingleOutcomeStep[] = []
@@ -420,12 +420,12 @@ export type LifecycleViews = Readonly<{
 }>
 
 /** 一份 Lifecycle 的檢視（11 §7.5）。`data` 要先通過 `validateLifecycleData`；`definition` 是 `defineLifecycleModel` 的結果。 */
-export function lifecycleViews(data: LifecycleData, definition: Definition, which: readonly LifecycleViewName[]): LifecycleViews {
+export function lifecycleViews(data: LifecycleData, definition: LifecycleDefinition, which: readonly LifecycleViewName[]): LifecycleViews {
 	const wanted = new Set(which)
 	const graph = (): Extract<LifecycleGraph, { status: 'complete' }> | Unavailable => {
 		if (!definition.valid) {
 			const invalid = definition.diagnostics.some(item => item.severity === 'error')
-			return { status: 'unavailable', reason: invalid ? 'invalid' : 'budget', message: invalid ? 'The model is not valid (11 §7.4).' : 'define() did not finish within the check budget, so the reachable states are unknown (11 §7.2).' }
+			return { status: 'unavailable', reason: invalid ? 'invalid' : 'budget', message: invalid ? 'The model is not valid (11 §7.4).' : 'The Lifecycle model check did not finish within the check budget, so the reachable states are unknown (11 §7.2).' }
 		}
 		const found = lifecycleGraph(definition, data.model.kind === 'fsm')
 		return found.status === 'complete' ? found : { status: 'unavailable', reason: 'budget', message: `The reachable states were not listed: ${found.message} (11 §7.2).` }

@@ -1,10 +1,10 @@
-import type { NumericLiteral } from './types'
+import type { DecisionNumericLiteral } from './types'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { compareNumeric, equalValues, isIntegral, parseNumeric } from './values'
 
-const i = (value: string): NumericLiteral => ({ type: 'integer', value })
-const n = (value: string): NumericLiteral => ({ type: 'number', value })
+const i = (value: string): DecisionNumericLiteral => ({ type: 'integer', value })
+const n = (value: string): DecisionNumericLiteral => ({ type: 'number', value })
 
 describe('exact numeric model', () => {
 	it.each([
@@ -52,7 +52,7 @@ describe('exact numeric model', () => {
 	})
 	it('agrees with independent scaled BigInt comparison', () => {
 		const decimal = fc.tuple(fc.bigInt({ min: -(10n ** 80n), max: 10n ** 80n }), fc.integer({ min: 0, max: 100 }))
-		const spell = (coefficient: bigint, scale: number): NumericLiteral => {
+		const spell = (coefficient: bigint, scale: number): DecisionNumericLiteral => {
 			const magnitude = (coefficient < 0n ? -coefficient : coefficient).toString()
 				.padStart(scale + 1, '0')
 			const digits = scale ? `${magnitude.slice(0, -scale)}.${magnitude.slice(-scale)}` : magnitude

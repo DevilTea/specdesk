@@ -1,18 +1,18 @@
-import type { Assertion, Config, SnapshotPredicate } from './config'
-import type { ValidDefinition } from './model-definition'
+import type { LifecycleAssertion, LifecycleConfig, SnapshotPredicate } from './config'
+import type { ValidLifecycleDefinition } from './model-definition'
 import Ajv from 'ajv'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import schema from '../../schemas/lifecycle.json'
-import { analyzeTestPlanImpact, assertValidDefinition, compareAssertions, compareBehavior, define, generateTestPlan, getEnabledEvents, getInitialState, getObservables, ObservableBudgetError, transition, verifyAssertions } from './index'
+import { analyzeTestPlanImpact, assertValidLifecycle, compareLifecycleAssertions, compareLifecycleBehavior, defineLifecycle, generateTestPlan, getEnabledEvents, getInitialState, getObservables, ObservableBudgetError, transition, verifyLifecycleAssertions } from './index'
 import { EngineBudget } from './model-budget'
 import { compileConfig } from './model-compiler'
 import { getVerifiedModel } from './model-definition'
 import { readObservables } from './model-predicates'
 
-function valid(config: Config): ValidDefinition {
-	const d = define(config)
-	assertValidDefinition(d)
+function valid(config: LifecycleConfig): ValidLifecycleDefinition {
+	const d = defineLifecycle(config)
+	assertValidLifecycle(d)
 	return d
 }
 const state = (is: string, member?: string): SnapshotPredicate => member === undefined ? { kind: 'state', is } : { kind: 'state', is, member }
@@ -23,13 +23,13 @@ const task = {
 	initial: 'idle',
 	states: { idle: { on: { start: 'running' } }, running: { on: { finish: 'done', error: 'stuck', loop: 'running' } }, done: { type: 'final' }, stuck: {} },
 	observables: { done: state('done'), working: state('running') },
-} as const satisfies Config
-const bit = { kind: 'fsm', id: 'bit', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } }, observables: { on: state('on') } } as const satisfies Config
-function result(config: Config, assertion: Assertion) {
-	return verifyAssertions(valid({ ...config, assertions: { test: assertion } })).results[0]!
+} as const satisfies LifecycleConfig
+const bit = { kind: 'fsm', id: 'bit', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } }, observables: { on: state('on') } } as const satisfies LifecycleConfig
+function result(config: LifecycleConfig, assertion: LifecycleAssertion) {
+	return verifyLifecycleAssertions(valid({ ...config, assertions: { test: assertion } })).results[0]!
 }
-function independent(names: string[], leaf: Config = bit) {
-	return { kind: 'composition', id: 'root', defs: { leaf }, members: Object.fromEntries(names.map(m => [m, 'leaf'])), events: Object.fromEntries(names.map(m => [m, [{ member: m, event: 'flip' }]])) } as const satisfies Config
+function independent(names: string[], leaf: LifecycleConfig = bit) {
+	return { kind: 'composition', id: 'root', defs: { leaf }, members: Object.fromEntries(names.map(m => [m, 'leaf'])), events: Object.fromEntries(names.map(m => [m, [{ member: m, event: 'flip' }]])) } as const satisfies LifecycleConfig
 }
 describe('future snapshot obligations', () => {
 	it('distinguishes possible recovery from bounded guaranteed response', () => {
@@ -41,10 +41,10 @@ describe('future snapshot obligations', () => {
 			.toMatchObject({ status: 'fail', witness: { events: ['start'], minimumSteps: 1 } })
 		expect(result(task, { kind: 'response', when: state('running'), assert: state('done'), within: 3 }))
 			.toMatchObject({ status: 'fail', witness: { events: ['start'], continuation: ['error'], target: { task: 'stuck' }, reason: 'dead-end' } })
-		const loop = { ...task, states: { ...task.states, running: { on: { finish: 'done', loop: 'running' } } } } as const satisfies Config
+		const loop = { ...task, states: { ...task.states, running: { on: { finish: 'done', loop: 'running' } } } } as const satisfies LifecycleConfig
 		expect(result(loop, { kind: 'response', when: state('running'), assert: state('done'), within: 3 }))
 			.toMatchObject({ status: 'fail', witness: { events: ['start'], continuation: ['loop', 'loop', 'loop'], reason: 'deadline' } })
-		const acyclic = { ...task, states: { ...task.states, running: { on: { finish: 'done' } } } } as const satisfies Config
+		const acyclic = { ...task, states: { ...task.states, running: { on: { finish: 'done' } } } } as const satisfies LifecycleConfig
 		expect(result(acyclic, { kind: 'response', assert: state('done'), within: 2 }))
 			.toMatchObject({ status: 'pass', maximumSteps: 2 })
 		expect(result(acyclic, { kind: 'response', when: state('done'), assert: state('done'), within: 0 }))
@@ -55,7 +55,7 @@ describe('future snapshot obligations', () => {
 			.toMatchObject({ status: 'fail', witness: { events: ['start'], continuation: [], target: { task: 'running' }, reason: 'deadline' } })
 	})
 	it('counts all independent macrosteps, including finite delays and cycles', () => {
-		const finite = { kind: 'fsm', id: 'finite', initial: 's0', states: { s0: { on: { flip: 's1' } }, s1: { on: { flip: 's2' } }, s2: { type: 'final' } } } as const satisfies Config
+		const finite = { kind: 'fsm', id: 'finite', initial: 's0', states: { s0: { on: { flip: 's1' } }, s1: { on: { flip: 's2' } }, s2: { type: 'final' } } } as const satisfies LifecycleConfig
 		const c = independent(['a', 'b', 'c'], finite)
 		expect(result(c, { kind: 'response', assert: state('s2', 'a'), within: 6 }))
 			.toMatchObject({ status: 'pass', maximumSteps: 6 })
@@ -68,18 +68,18 @@ describe('future snapshot obligations', () => {
 			recover: { kind: 'recoverability', assert: observed('goal'), within: 1 },
 			response: { kind: 'response', assert: observed('goal'), within: 4 },
 		} })
-		const r = verifyAssertions(d, { analysis: { maxSnapshots: 34 } })
+		const r = verifyLifecycleAssertions(d, { analysis: { maxSnapshots: 34 } })
 		expect(r)
 			.toMatchObject({ status: 'fail', statistics: { exploredSnapshots: 34 }, results: [{ status: 'pass', maximumSteps: 1 }, { status: 'fail', witness: { events: [], continuation: ['m1', 'm1', 'm1', 'm1'], reason: 'deadline' } }] })
 	})
 	it('retains required route closure and respects root final gates', () => {
 		const leaf = { kind: 'fsm', id: 'leaf', initial: 'idle', states: { idle: { on: { run: 'done' } }, done: { type: 'final' } }, emits: { done: { target: 'done' } } } as const
-		const c = { kind: 'composition', id: 'root', defs: { leaf }, members: { a: 'leaf', b: 'leaf', c: 'leaf' }, events: { run: [{ member: 'a', event: 'run' }], other: [{ member: 'c', event: 'run' }] }, routes: [{ from: { member: 'a', signal: 'done' }, to: [{ member: 'b', event: 'run' }] }] } as const satisfies Config
+		const c = { kind: 'composition', id: 'root', defs: { leaf }, members: { a: 'leaf', b: 'leaf', c: 'leaf' }, events: { run: [{ member: 'a', event: 'run' }], other: [{ member: 'c', event: 'run' }] }, routes: [{ from: { member: 'a', signal: 'done' }, to: [{ member: 'b', event: 'run' }] }] } as const satisfies LifecycleConfig
 		expect(result(c, { kind: 'recoverability', assert: { kind: 'final', member: 'b' }, within: 1 }))
 			.toMatchObject({ status: 'pass', maximumSteps: 1 })
 		expect(result(c, { kind: 'response', assert: { kind: 'final', member: 'b' }, within: 2 }))
 			.toMatchObject({ status: 'pass', maximumSteps: 2 })
-		const gated = { ...c, finalMembers: ['c'] } as const satisfies Config
+		const gated = { ...c, finalMembers: ['c'] } as const satisfies LifecycleConfig
 		expect(result(gated, { kind: 'recoverability', assert: { kind: 'final', member: 'b' } }))
 			.toMatchObject({ status: 'fail', witness: { events: ['other'], minimumSteps: null } })
 		expect(result(gated, { kind: 'response', assert: { kind: 'final', member: 'b' }, within: 2 }))
@@ -87,7 +87,7 @@ describe('future snapshot obligations', () => {
 	})
 	it('uses shared limits and returns frozen JSON-compatible counterexamples', () => {
 		const d = valid({ ...task, assertions: { a: { kind: 'recoverability', assert: state('done') }, b: { kind: 'response', assert: state('done'), within: 4 } } })
-		const full = verifyAssertions(d)
+		const full = verifyLifecycleAssertions(d)
 		expect(full.status)
 			.toBe('fail')
 		expect(JSON.parse(JSON.stringify(full)))
@@ -105,19 +105,19 @@ describe('future snapshot obligations', () => {
 				.toBe(true)
 		}
 		for (const key of ['maxWork', 'maxSnapshots', 'maxTransitions'] as const) {
-			expect(verifyAssertions(d, { analysis: { [key]: 0 } }).status)
+			expect(verifyLifecycleAssertions(d, { analysis: { [key]: 0 } }).status)
 				.toBe('incomplete')
 		}
 		const caps = { maxWork: full.statistics.work, maxSnapshots: full.statistics.exploredSnapshots, maxTransitions: full.statistics.exploredTransitions }
-		expect(verifyAssertions(d, { analysis: caps }))
+		expect(verifyLifecycleAssertions(d, { analysis: caps }))
 			.toEqual(full)
 		for (const [key, n] of Object.entries(caps)) {
-			const partial = verifyAssertions(d, { analysis: { ...caps, [key]: n - 1 } })
+			const partial = verifyLifecycleAssertions(d, { analysis: { ...caps, [key]: n - 1 } })
 			expect(partial.results[1]!.status)
 				.toBe('incomplete')
 		}
 		const huge = valid({ ...task, states: { ...task.states, running: { on: { loop: 'running', finish: 'done' } } }, assertions: { test: { kind: 'response', when: state('running'), assert: state('done'), within: Number.MAX_SAFE_INTEGER } } })
-		expect(verifyAssertions(huge, { analysis: { maxWork: 200 } }).status)
+		expect(verifyLifecycleAssertions(huge, { analysis: { maxWork: 200 } }).status)
 			.toBe('incomplete')
 	})
 	it('matches independent forward searches and bounded path recursion on 240 generated tables', () => {
@@ -154,7 +154,7 @@ describe('future snapshot obligations', () => {
 			}
 			const when = selected === 4 ? {} : { when: state(names[selected]!) }
 			const assert = state(names[goal]!)
-			const config = { kind: 'fsm', id: 'oracle', initial: 's0', states } as const satisfies Config
+			const config = { kind: 'fsm', id: 'oracle', initial: 's0', states } as const satisfies LifecycleConfig
 			for (const [a, predicate] of [
 				[{ kind: 'recoverability', ...when, assert }, (s: number) => distance(s) < Infinity],
 				[{ kind: 'recoverability', ...when, assert, within: bound }, (s: number) => distance(s) <= bound],
@@ -197,7 +197,7 @@ describe('future snapshot obligations', () => {
 			const table = members.map((_, i) => [0, 1, 2].map(j => values.slice(i * 6 + j * 2, i * 6 + j * 2 + 2)))
 			const defs = Object.fromEntries(members.map((m, i) => [m, { kind: 'fsm' as const, id: m, initial: '0', states: Object.fromEntries([0, 1, 2].map(s => [String(s), { on: Object.fromEntries(table[i]![s]!.flatMap((t, j) => t < 0 ? [] : [[String(j), String(t)]])) }])) }]))
 			const events = Object.fromEntries(members.flatMap((m, i) => [0, 1].flatMap(j => table[i]!.some(row => row[j]! >= 0) ? [[m + j, [{ member: m, event: String(j) }]]] : [])))
-			const c = { kind: 'composition', id: 'root', defs, members: { a: 'a', b: 'b', c: 'c' }, events } as const satisfies Config
+			const c = { kind: 'composition', id: 'root', defs, members: { a: 'a', b: 'b', c: 'c' }, events } as const satisfies LifecycleConfig
 			const d = valid({ ...c, assertions: { test: { kind: 'response', when: state(String(when), 'a'), assert: state(String(goal), 'a'), within } } })
 			function successors(s: number[]) {
 				return members.flatMap((m, i) => table[i]![s[i]!]!.flatMap((t, j) => {
@@ -223,7 +223,7 @@ describe('future snapshot obligations', () => {
 			}
 			const candidates = [...entries.values()].filter(e => e.s[0] === when)
 			const bad = candidates.find(e => !allPaths(e.s, within))
-			const r = verifyAssertions(d).results[0]!
+			const r = verifyLifecycleAssertions(d).results[0]!
 			expect(r.status)
 				.toBe(bad ? 'fail' : 'pass')
 			if (bad && r.status === 'fail') {
@@ -261,8 +261,8 @@ describe('future snapshot obligations', () => {
 
 describe('composable observables', () => {
 	it('reads typed immutable local values through lexical nested declarations and reused instances', () => {
-		const inner = { kind: 'composition', id: 'inner', members: { task: 'bit' }, events: { flip: [{ member: 'task', event: 'flip' }] }, observables: { on: observed('on', 'task') } } as const satisfies Config
-		const root = { kind: 'composition', id: 'root', defs: { bit, inner }, members: { a: 'inner', b: 'inner' }, events: { a: [{ member: 'a', event: 'flip' }], b: [{ member: 'b', event: 'flip' }] }, observables: Object.fromEntries([['', observed('on', 'a')], ['__proto__', observed('on', 'b')], ['constructor', { kind: 'all', of: [observed('on', 'a'), observed('on', 'b')] }]]) } as const satisfies Config
+		const inner = { kind: 'composition', id: 'inner', members: { task: 'bit' }, events: { flip: [{ member: 'task', event: 'flip' }] }, observables: { on: observed('on', 'task') } } as const satisfies LifecycleConfig
+		const root = { kind: 'composition', id: 'root', defs: { bit, inner }, members: { a: 'inner', b: 'inner' }, events: { a: [{ member: 'a', event: 'flip' }], b: [{ member: 'b', event: 'flip' }] }, observables: Object.fromEntries([['', observed('on', 'a')], ['__proto__', observed('on', 'b')], ['constructor', { kind: 'all', of: [observed('on', 'a'), observed('on', 'b')] }]]) } as const satisfies LifecycleConfig
 		const d = valid(root)
 		const initial = getInitialState(d)
 		expect(getObservables(d, initial))
@@ -296,13 +296,13 @@ describe('composable observables', () => {
 		}
 		for (const value of [observed('on'), observed('missing', 'a'), state('off', 'missing'), { kind: 'all', of: [state('off', 'a'), observed('missing', 'a')] }]) {
 			const input = { ...independent(['a', 'b']), observables: { invalid: value } }
-			expect(define(input).diagnostics.some(d => d.code === 'INVALID_OBSERVABLE'))
+			expect(defineLifecycle(input).diagnostics.some(d => d.code === 'INVALID_OBSERVABLE'))
 				.toBe(true)
 		}
 		const c = independent(['a', 'b'])
-		expect(define({ ...c, defs: { ...c.defs, unused: { ...bit, observables: { invalid: observed('on') } } } }).diagnostics)
+		expect(defineLifecycle({ ...c, defs: { ...c.defs, unused: { ...bit, observables: { invalid: observed('on') } } } }).diagnostics)
 			.toContainEqual(expect.objectContaining({ code: 'INVALID_OBSERVABLE', path: ['defs', 'unused', 'observables', 'invalid'] }))
-		expect(define({ ...bit, assertions: { bad: { kind: 'invariant', assert: observed('missing') } } }).diagnostics.some(d => d.code === 'INVALID_ASSERTION'))
+		expect(defineLifecycle({ ...bit, assertions: { bad: { kind: 'invariant', assert: observed('missing') } } }).diagnostics.some(d => d.code === 'INVALID_ASSERTION'))
 			.toBe(true)
 		for (const kind of ['recoverability', 'response']) {
 			for (const within of [-1, 0.5, '3', null, Number.MAX_SAFE_INTEGER + 1]) {
@@ -320,7 +320,7 @@ describe('composable observables', () => {
 			.toMatchObject({ compiled: false, phase: 'structure' })
 	})
 	it('uses memoization across repeated child references within one observation', () => {
-		const defs: Record<string, Config> = { base: { kind: 'fsm', id: 'base', initial: 'on', states: { on: {} }, observables: { ok: state('on') } } }
+		const defs: Record<string, LifecycleConfig> = { base: { kind: 'fsm', id: 'base', initial: 'on', states: { on: {} }, observables: { ok: state('on') } } }
 		let prior = 'base'
 		for (let i = 0; i < 16; i++) {
 			const id = `level${i}`
@@ -335,15 +335,15 @@ describe('composable observables', () => {
 			.toBeLessThan(100)
 	})
 	it('returns explicit budget failure for a deep observation and preserves incomplete test material', () => {
-		const defs: Record<string, Config> = { base: { kind: 'fsm', id: 'base', initial: 'off', states: { off: { on: { start: 'on' } }, on: {} }, observables: { ok: state('on') } } }
+		const defs: Record<string, LifecycleConfig> = { base: { kind: 'fsm', id: 'base', initial: 'off', states: { off: { on: { start: 'on' } }, on: {} }, observables: { ok: state('on') } } }
 		let prior = 'base'
 		for (let i = 0; i < 7; i++) {
 			const id = `level${i}`
 			defs[id] = { kind: 'composition', id, members: { child: prior }, events: { start: [{ member: 'child', event: 'start' }] }, observables: { ok: { kind: 'any', of: [{ kind: 'enabled', event: 'start' }, observed('ok', 'child')] } } }
 			prior = id
 		}
-		const d = define({ kind: 'composition', id: 'root', defs, members: { child: prior }, events: { start: [{ member: 'child', event: 'start' }] }, observables: { ok: { kind: 'any', of: [{ kind: 'enabled', event: 'start' }, observed('ok', 'child')] } } }, { validation: { maxDepth: 14 } })
-		assertValidDefinition(d)
+		const d = defineLifecycle({ kind: 'composition', id: 'root', defs, members: { child: prior }, events: { start: [{ member: 'child', event: 'start' }] }, observables: { ok: { kind: 'any', of: [{ kind: 'enabled', event: 'start' }, observed('ok', 'child')] } } }, { validation: { maxDepth: 14 } })
+		assertValidLifecycle(d)
 		const initial = getInitialState(d)
 		expect(getObservables(d, initial))
 			.toEqual({ ok: true })
@@ -352,7 +352,7 @@ describe('composable observables', () => {
 			.toThrow(ObservableBudgetError)
 		expect(generateTestPlan(d))
 			.toMatchObject({ status: 'incomplete', reason: 'depth', initial: { observables: { ok: true } } })
-		expect(compareBehavior(d, d))
+		expect(compareLifecycleBehavior(d, d))
 			.toMatchObject({ status: 'incomplete', reason: 'depth' })
 	})
 	it('supports observable predicates in existing assertions and full plan v2 steps', () => {
@@ -361,7 +361,7 @@ describe('composable observables', () => {
 			b: { kind: 'transition', when: { kind: 'not', of: observed('on') }, assert: observed('on') },
 			c: { kind: 'reachability', assert: observed('on') },
 		} })
-		expect(verifyAssertions(d).status)
+		expect(verifyLifecycleAssertions(d).status)
 			.toBe('pass')
 		const p = generateTestPlan(d)
 		expect(p.formatVersion)
@@ -382,83 +382,83 @@ describe('composable observables', () => {
 	it('compares named behavior with hidden state pairs and explicit observable alignment', () => {
 		const a = valid({ kind: 'fsm', id: 'root', initial: 'a', states: { a: { on: { next: 'a' } } }, observables: { ready: state('a') } })
 		const b = valid({ kind: 'fsm', id: 'root', initial: 'a', states: { a: { on: { next: 'b' } }, b: { on: { next: 'c' } }, c: {} }, observables: { ready: { kind: 'any', of: [state('a'), state('b'), state('c')] } } })
-		expect(compareBehavior(a, b, { projection: 'observables' }))
+		expect(compareLifecycleBehavior(a, b, { projection: 'observables' }))
 			.toMatchObject({ status: 'different', projection: 'observables', witness: { events: ['next', 'next'], fields: ['enabled', 'deadEnd'] } })
 		const renamed = valid({ kind: 'fsm', id: 'root', initial: 'renamed', states: { renamed: { on: { next: 'renamed' } } }, observables: { ready: state('renamed') } })
-		expect(compareBehavior(a, renamed))
+		expect(compareLifecycleBehavior(a, renamed))
 			.toMatchObject({ status: 'different', witness: { events: [], fields: ['snapshot'] } })
-		expect(compareBehavior(a, renamed, { projection: 'observables' }))
+		expect(compareLifecycleBehavior(a, renamed, { projection: 'observables' }))
 			.toMatchObject({ status: 'same' })
 		const noExports = valid({ ...a.data, observables: {} })
-		expect(compareBehavior(a, noExports, { projection: 'observables' }))
+		expect(compareLifecycleBehavior(a, noExports, { projection: 'observables' }))
 			.toMatchObject({ status: 'unaligned', reason: 'observable-interface', interfaces: { observables: { removed: ['ready'], added: [] } } })
-		expect(compareBehavior(noExports, noExports, { projection: 'observables' }))
+		expect(compareLifecycleBehavior(noExports, noExports, { projection: 'observables' }))
 			.toMatchObject({ status: 'unaligned', reason: 'observable-interface' })
-		expect(compareBehavior(a, b, { projection: 'observables', analysis: { maxSnapshots: 1 } }))
+		expect(compareLifecycleBehavior(a, b, { projection: 'observables', analysis: { maxSnapshots: 1 } }))
 			.toMatchObject({ status: 'incomplete', reason: 'snapshots' })
-		expect(() => compareBehavior(a, b, { projection: 'bad' as 'full' }))
+		expect(() => compareLifecycleBehavior(a, b, { projection: 'bad' as 'full' }))
 			.toThrow('Unknown behavior projection')
 	})
 	it('joins cross-group observable dependencies before full comparison', () => {
 		const c = independent(['a', 'b', 'c'])
 		const a = valid({ ...c, observables: { both: { kind: 'all', of: [observed('on', 'a'), observed('on', 'b')] } } })
 		const b = valid({ ...c, observables: { both: { kind: 'all', of: [observed('on', 'a'), observed('on', 'c')] } } })
-		expect(compareBehavior(a, b))
+		expect(compareLifecycleBehavior(a, b))
 			.toMatchObject({ status: 'different', witness: { events: ['a', 'b'], fields: ['observables'], before: { observables: { both: true } }, after: { observables: { both: false } } } })
-		expect(compareBehavior(a, b, { projection: 'observables' }))
+		expect(compareLifecycleBehavior(a, b, { projection: 'observables' }))
 			.toMatchObject({ status: 'different', witness: { events: ['a', 'b'], fields: ['observables'] } })
 		const wide = independent(Array.from({ length: 16 }, (_, i) => `m${i}`))
 		const d = valid({ ...wide, observables: { on: observed('on', 'm0') } })
-		expect(compareBehavior(d, d, { analysis: { maxSnapshots: 32 } }))
+		expect(compareLifecycleBehavior(d, d, { analysis: { maxSnapshots: 32 } }))
 			.toMatchObject({ status: 'same', statistics: { exploredSnapshots: 32 } })
 	})
 	it('compares new assertion proof outcomes separately from expressions', () => {
 		const a = valid({ ...task, assertions: { test: { kind: 'recoverability', when: observed('working'), assert: observed('done') } } })
 		const b = valid({ ...task, observables: { ...task.observables, done: state('idle') }, assertions: a.data.assertions! })
-		expect(compareAssertions(a, b))
+		expect(compareLifecycleAssertions(a, b))
 			.toMatchObject({ status: 'complete', changes: [{ expression: 'same', outcome: 'changed', before: { status: 'pass', maximumSteps: 1 }, after: { status: 'fail', witness: { minimumSteps: null } } }] })
 	})
 })
 
 describe('future-state and observation boundary regressions', () => {
 	it('retains the full target when replaying omitted delays followed by relevant events', () => {
-		const finite = { kind: 'fsm', id: 'finite', initial: 's0', states: { s0: { on: { flip: 's1' } }, s1: { on: { flip: 's2' } }, s2: { type: 'final' } } } as const satisfies Config
+		const finite = { kind: 'fsm', id: 'finite', initial: 's0', states: { s0: { on: { flip: 's1' } }, s1: { on: { flip: 's2' } }, s2: { type: 'final' } } } as const satisfies LifecycleConfig
 		const c = independent(['a', 'b', 'c'], finite)
 		expect(result(c, { kind: 'response', assert: state('s2', 'a'), within: 5 }))
 			.toMatchObject({ status: 'fail', witness: { events: [], snapshot: { a: 's0', b: 's0', c: 's0' }, continuation: ['b', 'b', 'c', 'c', 'a'], target: { a: 's1', b: 's2', c: 's2' }, reason: 'deadline' } })
-		const branching = { ...finite, states: { ...finite.states, s0: { on: { flip: 's1', early: 's2' } } } } as const satisfies Config
-		const d = { ...independent(['a', 'b'], branching), events: { a: [{ member: 'a', event: 'flip' }], b: [{ member: 'b', event: 'flip' }], bEarly: [{ member: 'b', event: 'early' }] } } as const satisfies Config
+		const branching = { ...finite, states: { ...finite.states, s0: { on: { flip: 's1', early: 's2' } } } } as const satisfies LifecycleConfig
+		const d = { ...independent(['a', 'b'], branching), events: { a: [{ member: 'a', event: 'flip' }], b: [{ member: 'b', event: 'flip' }], bEarly: [{ member: 'b', event: 'early' }] } } as const satisfies LifecycleConfig
 		expect(result(d, { kind: 'response', assert: state('s2', 'a'), within: 3 }))
 			.toMatchObject({ status: 'fail', witness: { continuation: ['b', 'b', 'a'], target: { a: 's1', b: 's2' } } })
 	})
 	it('treats root dead-end observation as a global dependency', () => {
-		const finite = { kind: 'fsm', id: 'finite', initial: 'idle', states: { idle: { on: { flip: 'done' } }, done: { type: 'final' } } } as const satisfies Config
+		const finite = { kind: 'fsm', id: 'finite', initial: 'idle', states: { idle: { on: { flip: 'done' } }, done: { type: 'final' } } } as const satisfies LifecycleConfig
 		const c = independent(['a', 'b'], finite)
 		const a = valid({ ...c, observables: { stopped: { kind: 'deadEnd' } } })
 		const b = valid({ ...c, observables: { stopped: { kind: 'all', of: [state('done', 'a'), state('idle', 'a')] } } })
-		expect(compareBehavior(a, b))
+		expect(compareLifecycleBehavior(a, b))
 			.toMatchObject({ status: 'different', witness: { events: ['a', 'b'], fields: ['observables'], before: { observables: { stopped: true } }, after: { observables: { stopped: false } } } })
-		expect(compareBehavior(a, b, { analysis: { maxSnapshots: 2 } }))
+		expect(compareLifecycleBehavior(a, b, { analysis: { maxSnapshots: 2 } }))
 			.toMatchObject({ status: 'incomplete', reason: 'snapshots' })
 	})
 	it('joins root enabled-event dependencies across revisions', () => {
 		const c = independent(['a', 'b', 'c'])
 		const off = (event: string): SnapshotPredicate => ({ kind: 'not', of: { kind: 'enabled', event } })
-		const finite = { kind: 'fsm', id: 'finite', initial: 'idle', states: { idle: { on: { flip: 'done' } }, done: { type: 'final' } } } as const satisfies Config
+		const finite = { kind: 'fsm', id: 'finite', initial: 'idle', states: { idle: { on: { flip: 'done' } }, done: { type: 'final' } } } as const satisfies LifecycleConfig
 		const root = { ...c, defs: { leaf: finite } }
 		const a = valid({ ...root, observables: { ready: { kind: 'all', of: [off('a'), off('b')] } } })
 		const b = valid({ ...root, observables: { ready: { kind: 'all', of: [off('a'), off('c')] } } })
-		expect(compareBehavior(a, b))
+		expect(compareLifecycleBehavior(a, b))
 			.toMatchObject({ status: 'different', witness: { events: ['a', 'b'], fields: ['observables'] } })
 	})
 	it('reports observable interface changes without guessing renamed exports', () => {
 		const c = independent(['a', 'b'])
 		const a = valid({ ...c, observables: { common: observed('on', 'a'), old: observed('on', 'b') } })
 		const b = valid({ ...c, observables: { common: observed('on', 'a'), next: observed('on', 'b') } })
-		expect(compareBehavior(a, b, { projection: 'observables' }))
+		expect(compareLifecycleBehavior(a, b, { projection: 'observables' }))
 			.toMatchObject({ status: 'unaligned', reason: 'observable-interface', interfaces: { observables: { added: ['next'], removed: ['old'] } } })
 		const missing = valid(c)
-		expect(compareBehavior(a, missing))
+		expect(compareLifecycleBehavior(a, missing))
 			.toMatchObject({ status: 'different', witness: { events: [], fields: ['observables'] }, interfaces: { observables: { added: [], removed: ['common', 'old'] } } })
 	})
 	it('keeps independently reused FSM instances distinct in a memoized query', () => {

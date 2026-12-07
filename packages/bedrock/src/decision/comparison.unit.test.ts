@@ -1,21 +1,21 @@
-import type { ComparisonKind, ComparisonReport, Definition, EvaluationResult, Expression, Literal, Predicate, ScalarDomain, ValidatedDefinition } from './index'
+import type { DecisionComparisonKind, DecisionComparisonReport, DecisionDefinition, DecisionEvaluationResult, DecisionExpression, DecisionLiteral, DecisionPredicate, DecisionScalarDomain, ValidatedDecisionDefinition } from './index'
 import fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
 import { compareFinite, compareSymbolic } from './comparison'
 import { getStructure } from './definition'
 import * as evaluation from './evaluation'
 import { EvaluationBudget, EvaluationLimit } from './finite-inputs'
-import { compareDefinitions, createDefinition, evaluate } from './index'
+import { compareDecisions, defineDecision, evaluateDecision } from './index'
 import * as solver from './solver'
 import { SolverLimit } from './solver-types'
 
-const b = (value: boolean): Literal => ({ type: 'boolean', value })
-const e = (value: string): Literal => ({ type: 'enum', value })
-const n = (value: string): Literal => ({ type: 'number', value })
-const i = (value: string): Literal => ({ type: 'integer', value })
-const inp = (name: string): Expression => ({ input: name })
-const eq = (left: Expression, right: Expression): Predicate => ({ op: 'eq', args: [left, right] })
-function constant(value: Expression = b(true), extras: Partial<Definition> = {}): Definition {
+const b = (value: boolean): DecisionLiteral => ({ type: 'boolean', value })
+const e = (value: string): DecisionLiteral => ({ type: 'enum', value })
+const n = (value: string): DecisionLiteral => ({ type: 'number', value })
+const i = (value: string): DecisionLiteral => ({ type: 'integer', value })
+const inp = (name: string): DecisionExpression => ({ input: name })
+const eq = (left: DecisionExpression, right: DecisionExpression): DecisionPredicate => ({ op: 'eq', args: [left, right] })
+function constant(value: DecisionExpression = b(true), extras: Partial<DecisionDefinition> = {}): DecisionDefinition {
 	return {
 		inputs: {},
 		output: { type: 'boolean' },
@@ -24,34 +24,34 @@ function constant(value: Expression = b(true), extras: Partial<Definition> = {})
 		...extras,
 	}
 }
-function handle(d: Definition): ValidatedDefinition {
-	const r = createDefinition(d)
+function handle(d: DecisionDefinition): ValidatedDecisionDefinition {
+	const r = defineDecision(d)
 	if (!r.valid)
 		throw new Error(JSON.stringify(r))
 	return r.data
 }
-function compare(a: Definition, z: Definition) {
+function compare(a: DecisionDefinition, z: DecisionDefinition) {
 	const before = handle(a)
 	const after = handle(z)
-	const r = compareDefinitions(before, after)
+	const r = compareDecisions(before, after)
 	for (const item of r.results) {
 		if (item.verdict === 'present') {
-			expect(evaluate(before, item.witness.inputs))
+			expect(evaluateDecision(before, item.witness.inputs))
 				.toEqual(item.witness.before)
-			expect(evaluate(after, item.witness.inputs))
+			expect(evaluateDecision(after, item.witness.inputs))
 				.toEqual(item.witness.after)
 		}
 	}
 	return r
 }
-function verdicts(report: ComparisonReport) {
+function verdicts(report: DecisionComparisonReport) {
 	return Object.fromEntries(report.results.map(item => [item.kind, item.verdict]))
 }
 const absent = { 'input-removed': 'absent', 'input-added': 'absent', 'output-changed': 'absent' }
 const bool = { type: 'boolean' } as const
 const number = { type: 'number' } as const
-const threshold = (v: string): Predicate => ({ op: 'lte', args: [n(v), inp('x')] })
-function numericDecision(v: string, constraint = '0', reverse = false): Definition {
+const threshold = (v: string): DecisionPredicate => ({ op: 'lte', args: [n(v), inp('x')] })
+function numericDecision(v: string, constraint = '0', reverse = false): DecisionDefinition {
 	return {
 		inputs: reverse ? { flag: bool, x: number } : { x: number, flag: bool },
 		constraints: [threshold(constraint)],
@@ -126,14 +126,14 @@ describe('behavior comparison public contract', () => {
 	})
 	it('does not equate mismatched domain interfaces or accept untrusted handles', () => {
 		const before = handle(constant(b(true), { inputs: { x: bool } }))
-		expect(compareDefinitions(before, before))
+		expect(compareDecisions(before, before))
 			.toMatchObject({ status: 'equivalent', complete: true })
-		expect(compareDefinitions({ ...before }, before))
+		expect(compareDecisions({ ...before }, before))
 			.toMatchObject({ status: 'invalid', complete: false, results: [], diagnostics: [{ code: 'DEFINITION_NOT_VALIDATED' }] })
-		expect(compareDefinitions(before, {} as ValidatedDefinition).status)
+		expect(compareDecisions(before, {} as ValidatedDecisionDefinition).status)
 			.toBe('invalid')
 		const mismatched = handle(constant(n('1'), { inputs: { x: number }, output: number }))
-		expect(compareDefinitions(before, mismatched))
+		expect(compareDecisions(before, mismatched))
 			.toMatchObject({ status: 'incompatible', complete: false, results: [], diagnostics: [{ code: 'COMPARISON_INPUT_DOMAIN', path: ['inputs'] }, { code: 'COMPARISON_OUTPUT_DOMAIN', path: ['output'] }] })
 		const enumCase = (values: string[]) => constant(e(values[0]!), { inputs: { x: { type: 'enum', values } }, output: { type: 'enum', values } })
 		expect(compare(enumCase(['a', 'b']), enumCase(['a', 'c'])).status)
@@ -145,7 +145,7 @@ describe('behavior comparison public contract', () => {
 	})
 	it('ignores assertion and source/terminal identity changes, not business value changes', () => {
 		const a = constant()
-		const z = { ...a, entry: 'other', nodes: { other: { kind: 'result', value: b(true) } }, assertions: { false: { kind: 'forall', assert: eq(b(false), b(true)) } } } satisfies Definition
+		const z = { ...a, entry: 'other', nodes: { other: { kind: 'result', value: b(true) } }, assertions: { false: { kind: 'forall', assert: eq(b(false), b(true)) } } } satisfies DecisionDefinition
 		expect(compare(a, z).status)
 			.toBe('equivalent')
 	})
@@ -153,8 +153,8 @@ describe('behavior comparison public contract', () => {
 
 describe('backend agreement and incomplete comparison', () => {
 	it('cross-checks symbolic and finite results against independent enum decision oracle', () => {
-		const domain: ScalarDomain = { type: 'enum', values: ['a', 'b', 'c', 'd'] }
-		const make = (mask: boolean[], values: boolean[]): Definition => ({
+		const domain: DecisionScalarDomain = { type: 'enum', values: ['a', 'b', 'c', 'd'] }
+		const make = (mask: boolean[], values: boolean[]): DecisionDefinition => ({
 			inputs: { x: domain },
 			constraints: [{ op: 'in', args: [inp('x'), ['a', 'b', 'c', 'd'].filter((_, j) => mask[j])
 				.map(e)] }],
@@ -188,7 +188,7 @@ describe('backend agreement and incomplete comparison', () => {
 						.toBe(expected[index])
 				}
 			}
-			for (const checks of [compareFinite(getStructure(a)!, getStructure(z)!), compareDefinitions(a, z).results]) {
+			for (const checks of [compareFinite(getStructure(a)!, getStructure(z)!), compareDecisions(a, z).results]) {
 				expect(checks.map(c => c.verdict))
 					.toEqual(expected)
 			}
@@ -209,10 +209,10 @@ describe('backend agreement and incomplete comparison', () => {
 		const solve = vi.spyOn(solver, 'solve')
 		try {
 			solve.mockReturnValue({ status: 'unknown', reason: 'budget' })
-			expect(compareDefinitions(a, z))
+			expect(compareDecisions(a, z))
 				.toMatchObject({ status: 'unknown', complete: false })
 			solve.mockReturnValue({ status: 'sat', witness: [n('0'), b(false)] })
-			expect(compareDefinitions(a, z))
+			expect(compareDecisions(a, z))
 				.toMatchObject({ status: 'unknown', complete: false, diagnostics: [{ code: 'COMPARISON_MISMATCH' }, { code: 'COMPARISON_MISMATCH' }, { code: 'COMPARISON_MISMATCH' }] })
 		}
 		finally {
@@ -225,10 +225,10 @@ describe('backend agreement and incomplete comparison', () => {
 		const solve = vi.spyOn(solver, 'solve')
 		try {
 			solve.mockReturnValue({ status: 'unknown', reason: 'budget' })
-			expect(compareDefinitions(a, z))
+			expect(compareDecisions(a, z))
 				.toMatchObject({ status: 'different', complete: true })
 			solve.mockReturnValue({ status: 'sat', witness: [b(false)] })
-			const mixed = compareDefinitions(a, z)
+			const mixed = compareDecisions(a, z)
 			expect(mixed)
 				.toMatchObject({ status: 'different', complete: false })
 			expect(mixed.results.map(c => c.verdict))
@@ -244,7 +244,7 @@ describe('backend agreement and incomplete comparison', () => {
 				.map(c => c.verdict))
 				.toEqual(['unknown', 'unknown', 'unknown'])
 		}
-		const requested: ComparisonKind[] = ['output-changed']
+		const requested: DecisionComparisonKind[] = ['output-changed']
 		expect(compareFinite(getStructure(a)!, getStructure(z)!, requested))
 			.toMatchObject([{ kind: 'output-changed', verdict: 'present' }])
 		expect(compareFinite(getStructure(a)!, getStructure(z)!, requested, undefined, 1))
@@ -278,7 +278,7 @@ describe('comparison proof failure boundaries', () => {
 			.toBe('incompatible')
 		expect(compare(enums(['a', 'b']), enums(['a'])).status)
 			.toBe('incompatible')
-		expect(compareDefinitions({} as ValidatedDefinition, handle(a)))
+		expect(compareDecisions({} as ValidatedDecisionDefinition, handle(a)))
 			.toEqual({
 				status: 'invalid',
 				complete: false,
@@ -319,10 +319,10 @@ describe('comparison proof failure boundaries', () => {
 	it('does not reinterpret internal replay faults as root rejection or as equality', () => {
 		const a = handle(constant(b(true)))
 		const z = handle(constant(b(false)))
-		const good = evaluate(a, {})
+		const good = evaluateDecision(a, {})
 		const mock = vi.spyOn(evaluation, 'evaluateInternal')
 		try {
-			const failures: EvaluationResult[] = [
+			const failures: DecisionEvaluationResult[] = [
 				{ success: false, diagnostics: [] },
 				{ success: false, diagnostics: [{ code: 'INPUT_CONSTRAINT', severity: 'error', path: [], message: '' }] },
 				{ success: false, diagnostics: [{ code: 'INPUT_CONSTRAINT', severity: 'error', path: [], message: '', details: { invocationPath: 'not-an-array' } }] },

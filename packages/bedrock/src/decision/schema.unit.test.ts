@@ -1,10 +1,10 @@
 import Ajv2020 from 'ajv/dist/2020.js'
 import { describe, expect, it } from 'vitest'
 import { orderDiscount } from '../../fixtures/decision/order-discount'
-import { definitionSchema } from './index'
+import { decisionSchema } from './index'
 
 const ajv = new Ajv2020({ strict: true, allErrors: true })
-const validate = ajv.compile(definitionSchema)
+const validate = ajv.compile(decisionSchema)
 const minimal = { inputs: {}, output: { type: 'integer' }, entry: 'a', nodes: { a: { kind: 'result', value: { type: 'integer', value: '0' } } } }
 
 describe('draft definition schema', () => {

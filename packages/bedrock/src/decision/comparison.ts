@@ -1,9 +1,9 @@
-import type { ValidatedDefinition } from './definition'
-import type { EvaluationResult, RuntimeInputs, RuntimeValue } from './evaluation-types'
+import type { ValidatedDecisionDefinition } from './definition'
+import type { DecisionEvaluationResult, DecisionInputs, DecisionValue } from './evaluation-types'
 import type { LoweredDefinition } from './lowering'
 import type { Formula, Term } from './solver-types'
 import type { ResolvedStructure } from './structure'
-import type { Diagnostic, OutputDomain, ScalarDomain } from './types'
+import type { DecisionDiagnostic, DecisionDiagnosticCode, DecisionOutputDomain, DecisionScalarDomain } from './types'
 import { getStructure } from './definition'
 import { evaluateInternal } from './evaluation'
 import { EvaluationBudget, EvaluationLimit, finiteInputs } from './finite-inputs'
@@ -12,32 +12,32 @@ import { solve } from './solver'
 import { Budget, SolverLimit } from './solver-types'
 import { equalValues } from './values'
 
-export type ComparisonKind = 'input-removed' | 'input-added' | 'output-changed'
-export interface ComparisonWitness {
-	inputs: RuntimeInputs
-	before: EvaluationResult
-	after: EvaluationResult
+export type DecisionComparisonKind = 'input-removed' | 'input-added' | 'output-changed'
+export interface DecisionComparisonWitness {
+	inputs: DecisionInputs
+	before: DecisionEvaluationResult
+	after: DecisionEvaluationResult
 }
-export type ComparisonCheck = { kind: ComparisonKind } & (
-	| { verdict: 'present', witness: ComparisonWitness }
+export type DecisionComparisonCheck = { kind: DecisionComparisonKind } & (
+	| { verdict: 'present', witness: DecisionComparisonWitness }
 	| { verdict: 'absent' }
-	| { verdict: 'unknown', diagnostic: Diagnostic }
+	| { verdict: 'unknown', diagnostic: DecisionDiagnostic }
 )
-export interface ComparisonReport {
+export interface DecisionComparisonReport {
 	status: 'equivalent' | 'different' | 'unknown' | 'incompatible' | 'invalid'
 	/** 只有每個行為問題都判定了才是 true。 */
 	complete: boolean
-	results: readonly ComparisonCheck[]
-	diagnostics: readonly Diagnostic[]
+	results: readonly DecisionComparisonCheck[]
+	diagnostics: readonly DecisionDiagnostic[]
 }
 
-const kinds: readonly ComparisonKind[] = ['input-removed', 'input-added', 'output-changed']
+const kinds: readonly DecisionComparisonKind[] = ['input-removed', 'input-added', 'output-changed']
 const LIMIT = 'COMPARISON_LIMIT'
 const MISMATCH = 'COMPARISON_MISMATCH'
-function unknown(kind: ComparisonKind, code = LIMIT): ComparisonCheck {
+function unknown(kind: DecisionComparisonKind, code: DecisionDiagnosticCode = LIMIT): DecisionComparisonCheck {
 	return { kind, verdict: 'unknown', diagnostic: { code, severity: 'error', path: [], message: code === LIMIT ? 'Behavioral comparison exceeded its resource limit' : 'Comparison witness could not be independently replayed', details: { kind } } }
 }
-function summarize(results: readonly ComparisonCheck[]): ComparisonReport {
+function summarize(results: readonly DecisionComparisonCheck[]): DecisionComparisonReport {
 	const complete = results.every(item => item.verdict !== 'unknown')
 	return {
 		status: results.some(item => item.verdict === 'present') ? 'different' : complete ? 'equivalent' : 'unknown',
@@ -46,7 +46,7 @@ function summarize(results: readonly ComparisonCheck[]): ComparisonReport {
 		diagnostics: results.flatMap(item => 'diagnostic' in item ? [item.diagnostic] : []),
 	}
 }
-function sameScalar(a: ScalarDomain, b: ScalarDomain): boolean {
+function sameScalar(a: DecisionScalarDomain, b: DecisionScalarDomain): boolean {
 	if (a.type !== b.type)
 		return false
 	if (a.type !== 'enum' || b.type !== 'enum')
@@ -54,17 +54,17 @@ function sameScalar(a: ScalarDomain, b: ScalarDomain): boolean {
 	const values = new Set(b.values)
 	return a.values.length === values.size && a.values.every(value => values.has(value))
 }
-function sameFields(a: Readonly<Record<string, ScalarDomain>>, b: Readonly<Record<string, ScalarDomain>>): boolean {
+function sameFields(a: Readonly<Record<string, DecisionScalarDomain>>, b: Readonly<Record<string, DecisionScalarDomain>>): boolean {
 	return Object.keys(a).length === Object.keys(b).length && Object.entries(a)
 		.every(([name, domain]) => Object.hasOwn(b, name) && sameScalar(domain, b[name]!))
 }
-function sameOutput(a: OutputDomain, b: OutputDomain): boolean {
+function sameOutput(a: DecisionOutputDomain, b: DecisionOutputDomain): boolean {
 	if (a.type === 'record' || b.type === 'record')
 		return a.type === 'record' && b.type === 'record' && sameFields(a.fields, b.fields)
 	return sameScalar(a, b)
 }
-function incompatible(before: ResolvedStructure, after: ResolvedStructure): Diagnostic[] {
-	const diagnostics: Diagnostic[] = []
+function incompatible(before: ResolvedStructure, after: ResolvedStructure): DecisionDiagnostic[] {
+	const diagnostics: DecisionDiagnostic[] = []
 	if (!sameFields(before.definition.inputs, after.definition.inputs))
 		diagnostics.push({ code: 'COMPARISON_INPUT_DOMAIN', severity: 'error', path: ['inputs'], message: 'Declared input names and domains must match' })
 	if (!sameOutput(before.definition.output, after.definition.output))
@@ -72,7 +72,7 @@ function incompatible(before: ResolvedStructure, after: ResolvedStructure): Diag
 	return diagnostics
 }
 
-function sameValue(a: RuntimeValue, b: RuntimeValue): boolean {
+function sameValue(a: DecisionValue, b: DecisionValue): boolean {
 	if (a.type === 'record' || b.type === 'record') {
 		return a.type === 'record' && b.type === 'record' && Object.keys(a.fields).length === Object.keys(b.fields).length
 			&& Object.entries(a.fields)
@@ -80,7 +80,7 @@ function sameValue(a: RuntimeValue, b: RuntimeValue): boolean {
 	}
 	return equalValues(a, b)
 }
-function rejection(result: EvaluationResult): boolean {
+function rejection(result: DecisionEvaluationResult): boolean {
 	if (result.success)
 		return false
 	const failure = result.diagnostics[0]
@@ -88,7 +88,7 @@ function rejection(result: EvaluationResult): boolean {
 	return failure?.code === 'INPUT_CONSTRAINT' && Array.isArray(path) && path.length === 0
 }
 /** undefined 表示成功比較而且相等的觀察，null 表示不受信任的觀察。 */
-function difference(before: EvaluationResult, after: EvaluationResult): ComparisonKind | undefined | null {
+function difference(before: DecisionEvaluationResult, after: DecisionEvaluationResult): DecisionComparisonKind | undefined | null {
 	if ((!before.success && !rejection(before)) || (!after.success && !rejection(after)))
 		return null
 	if (before.success && !after.success)
@@ -153,12 +153,12 @@ function remapRight(left: LoweredDefinition, right: LoweredDefinition, maxWork?:
 }
 
 /** 內部的符號後端；內部預算是測試用的控制，不是公開選項。 */
-export function compareSymbolic(before: ResolvedStructure, after: ResolvedStructure, maxSolverWork?: number, maxLowerWork?: number): readonly ComparisonCheck[] {
+export function compareSymbolic(before: ResolvedStructure, after: ResolvedStructure, maxSolverWork?: number, maxLowerWork?: number): readonly DecisionComparisonCheck[] {
 	try {
 		const left = lowerDefinition(before, maxLowerWork)
 		const right = lowerDefinition(after, maxLowerWork)
 		const { variables, formulas } = remapRight(left, right, maxLowerWork)
-		return kinds.map((kind, index): ComparisonCheck => {
+		return kinds.map((kind, index): DecisionComparisonCheck => {
 			try {
 				const result = solve({ variables, formula: formulas[index]! }, maxSolverWork)
 				if (result.status === 'unknown')
@@ -187,12 +187,12 @@ export function compareSymbolic(before: ResolvedStructure, after: ResolvedStruct
 }
 
 /** 精確的有限備援。確認的差異在預算用完時仍然保留。 */
-export function compareFinite(before: ResolvedStructure, after: ResolvedStructure, requested: readonly ComparisonKind[] = kinds, budget = new EvaluationBudget(), maxCombinations?: number): readonly ComparisonCheck[] {
+export function compareFinite(before: ResolvedStructure, after: ResolvedStructure, requested: readonly DecisionComparisonKind[] = kinds, budget = new EvaluationBudget(), maxCombinations?: number): readonly DecisionComparisonCheck[] {
 	const assignments = finiteInputs(before.definition.inputs, maxCombinations)
 	if (!assignments)
 		return requested.map(kind => unknown(kind))
-	const found = new Map<ComparisonKind, ComparisonWitness>()
-	let incomplete: string | undefined
+	const found = new Map<DecisionComparisonKind, DecisionComparisonWitness>()
+	let incomplete: DecisionDiagnosticCode | undefined
 	try {
 		for (const inputs of assignments) {
 			budget.tick()
@@ -213,14 +213,14 @@ export function compareFinite(before: ResolvedStructure, after: ResolvedStructur
 			throw error
 		incomplete = LIMIT
 	}
-	return requested.map((kind): ComparisonCheck => {
+	return requested.map((kind): DecisionComparisonCheck => {
 		const witness = found.get(kind)
 		return witness ? { kind, verdict: 'present', witness } : incomplete ? unknown(kind, incomplete) : { kind, verdict: 'absent' }
 	})
 }
 
 /** 比較兩個受信任、不可變的 definition 在語意上的接受集合和輸出。 */
-export function compareDefinitions(before: ValidatedDefinition, after: ValidatedDefinition): ComparisonReport {
+export function compareDecisions(before: ValidatedDecisionDefinition, after: ValidatedDecisionDefinition): DecisionComparisonReport {
 	const a = getStructure(before)
 	const b = getStructure(after)
 	if (!a || !b)
