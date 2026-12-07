@@ -20,7 +20,7 @@ export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const TIMINGS_PATH = join('tests', 'support', 'test-timings.json')
 
 /** CI 每個測試組的分片數（scripts/ci-scope.mjs 輸出成 .github/workflows/ci.yml 的矩陣）。 */
-export const CI_SHARDS = Object.freeze({ all: 4, postgres: 2 })
+export const CI_SHARDS = Object.freeze({ all: 5, postgres: 2 })
 
 /**
  * CI 的 PostgreSQL job 跑的測試檔（P0-04、D120）：可能用到 PostgreSQL 的測試檔都要列在這裡，用不到的不列
@@ -39,8 +39,16 @@ export const POSTGRES_TEST_FILES = Object.freeze([
 	'tests/platform-projects-approvals.test.ts',
 	'tests/platform-projects-assets-http.test.ts',
 	'tests/platform-projects-assets.test.ts',
-	'tests/platform-projects-branch-merges.test.ts',
-	'tests/platform-projects-change-sets.test.ts',
+	'tests/platform-projects-branch-merges-basics.test.ts',
+	'tests/platform-projects-branch-merges-branches.test.ts',
+	'tests/platform-projects-branch-merges-checks.test.ts',
+	'tests/platform-projects-branch-merges-records.test.ts',
+	'tests/platform-projects-branch-merges-signatures.test.ts',
+	'tests/platform-projects-change-sets-backup-recovery.test.ts',
+	'tests/platform-projects-change-sets-basics.test.ts',
+	'tests/platform-projects-change-sets-divergence.test.ts',
+	'tests/platform-projects-change-sets-signed-backups.test.ts',
+	'tests/platform-projects-change-sets-write-recovery.test.ts',
 	'tests/platform-projects-fixtures.test.ts',
 	'tests/platform-projects-g0.test.ts',
 	'tests/platform-projects-impact.test.ts',
@@ -49,7 +57,10 @@ export const POSTGRES_TEST_FILES = Object.freeze([
 	'tests/platform-projects-last-valid-settings.test.ts',
 	'tests/platform-projects-lifecycle.test.ts',
 	'tests/platform-projects-mcp.test.ts',
-	'tests/platform-projects-merge.test.ts',
+	'tests/platform-projects-merge-basics.test.ts',
+	'tests/platform-projects-merge-crash-and-queue.test.ts',
+	'tests/platform-projects-merge-settlement.test.ts',
+	'tests/platform-projects-merge-unknown-results.test.ts',
 	'tests/platform-projects-operation-log-concurrency.test.ts',
 	'tests/platform-projects-operation-log-http.test.ts',
 	'tests/platform-projects-operation-log.test.ts',
