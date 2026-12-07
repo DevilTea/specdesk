@@ -7,7 +7,7 @@ export default deviltea({
 		'**/coverage/**',
 		'**/reports/mutation/**',
 		'**/.stryker-tmp/**',
-		// Frozen third-party spike evidence; kept byte-for-byte as recorded.
+		// 凍結的第三方 spike 證據，照記錄時的樣子逐 byte 保留。
 		'merifold/research/specdesk-lifecycle-spike/**',
 	],
 }, {

@@ -36,7 +36,7 @@ assert.equal(packed.version, packageVersion(id))
 assert.deepEqual(packed.exports, json(join(directory, 'package.json')).exports)
 run('pnpm', ['exec', 'publint', 'run', tarball], toolingRoot)
 
-// Existing consumer contracts can consume the exact artifact that will be published.
+// 既有的使用端契約可以直接使用之後要發布的那個成品。
 switch (id) {
 	case 'merifold':
 		run(process.execPath, ['scripts/test-fsm-package.mjs'], toolingRoot, { MERIFOLD_SMOKE_TARBALL: tarball })

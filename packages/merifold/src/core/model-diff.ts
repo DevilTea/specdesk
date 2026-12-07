@@ -23,10 +23,9 @@ export interface DiffOptions {
 }
 export type BehaviorProjection = 'full' | 'observables'
 /**
- * `exact` requires identical snapshot shapes. `project` accepts an after
- * revision whose snapshot shape contains the before shape (for example added
- * members), projects after snapshots onto the before shape and hides public
- * events, signals and observables that the before root does not declare.
+ * `exact` 要求快照結構完全相同。`project` 接受快照結構包含 before 結構的
+ * after 版本（例如新增了成員），把 after 快照投影到 before 的結構上，並隱藏
+ * before 的根沒有宣告的公開事件、signal 和 observable。
  */
 export type BehaviorAlignment = 'exact' | 'project'
 export interface BehaviorDiffOptions extends DiffOptions {
@@ -51,7 +50,7 @@ export interface BehaviorWitness {
 	readonly before: BehaviorObservation
 	readonly after: BehaviorObservation
 	readonly fields: readonly BehaviorField[]
-	/** Public signals from the last common legal macrostep; absent at initial. */
+	/** 最後一個共同的合法 macrostep 送出的公開 signal；初始時沒有這個欄位。 */
 	readonly signals?: { readonly before: readonly string[], readonly after: readonly string[] }
 }
 export interface NameDelta {
@@ -67,7 +66,7 @@ export interface InterfaceDelta {
 interface BehaviorBase {
 	readonly projection: BehaviorProjection
 	readonly alignment: BehaviorAlignment
-	/** Null when structural comparison did not finish. */
+	/** 結構比較沒有完成時是 null。 */
 	readonly structuralChanged: boolean | null
 	readonly interfaces: InterfaceDelta | null
 	readonly statistics: DiffStatistics
@@ -96,7 +95,7 @@ export interface AssertionDiff {
 export interface TestCaseImpact {
 	readonly scope: number
 	readonly case: number
-	/** -1 denotes the initial observation. */
+	/** -1 表示初始觀察。 */
 	readonly step: number
 	readonly reason: 'initial' | 'event-removed' | 'step'
 	readonly expected: TestPlanObservation | TestPlanStep

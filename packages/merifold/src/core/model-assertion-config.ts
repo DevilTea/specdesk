@@ -19,7 +19,7 @@ function optionalString(value: Data, key: string) {
 	return !Object.hasOwn(value, key) || typeof value[key] === 'string'
 }
 
-/** Called only on the bounded, frozen JSON snapshot from the compiler. */
+/** 只對編譯器產生的有界、凍結的 JSON 快照呼叫。 */
 function predicate(value: unknown, edge: boolean): boolean {
 	if (!record(value))
 		return false
@@ -96,7 +96,7 @@ export function checkObservableStructure(value: unknown, path: Path, issue: Issu
 	}
 }
 
-/** Validate every reference, including short-circuited branches. */
+/** 驗證每個引用，包括短路的分支。 */
 function referenceVisitor(model: CompiledModel, budget: EngineBudget, issue: Issue, declaration: boolean) {
 	return function visit(p: TransitionPredicate, path: Path, depth: number) {
 		budget.checkDepth(depth)

@@ -12,7 +12,7 @@ export type OptimizationReport
 		| Exclude<TransformationCandidateResult, { status: 'complete' }>
 		| { status: 'invalid', reason: string }
 
-/** Fold only total, call-free literal predicates. Undefined means not known. */
+/** 只摺疊完整、沒有 call 的字面 predicate。undefined 表示不知道。 */
 function constantPredicate(predicate: Predicate, budget: EvaluationBudget): boolean | undefined {
 	budget.tick()
 	switch (predicate.op) {
@@ -75,7 +75,7 @@ function reachable(nodes: Definition['nodes'], entry: string, budget: Evaluation
 	return result
 }
 
-/** Conservative, representation-preserving rewrites of a call-free graph. */
+/** 對沒有 call 的圖做保守、保留表示方式的改寫。 */
 export function optimizeDefinition(definition: ValidatedDefinition): OptimizationReport {
 	const structure = getStructure(definition)
 	if (!structure)
@@ -85,7 +85,7 @@ export function optimizeDefinition(definition: ValidatedDefinition): Optimizatio
 		return { status: 'unsupported', reason: 'Optimize a call-free definition; flatten composition first' }
 	try {
 		const budget = new EvaluationBudget(2_000_000)
-		// Iterative postorder, without duplicating shared subgraphs.
+		// 迭代式的後序走訪，不複製共用的子圖。
 		const order: string[] = []
 		const visited = new Set<string>()
 		const stack: { name: string, expanded: boolean }[] = [{ name: root.entry, expanded: false }]
@@ -130,7 +130,7 @@ export function optimizeDefinition(definition: ValidatedDefinition): Optimizatio
 					}
 					cases.push({ condition: c.condition, then })
 				}
-				// Earlier matching cases may shadow later, distinct targets.
+				// 前面符合的 case 可能遮蔽後面、目標不同的 case。
 				while (cases.at(-1)?.then === fallback)
 					cases.pop()
 				if (!cases.length)

@@ -16,11 +16,10 @@ export interface TestPlanLimits {
 	readonly maxCases: number
 }
 /**
- * `global` covers every reachable root edge, `groups` every edge of each
- * independent group (plus selected pairs), and `effects` one shortest case per
- * distinct event effect: the public event with the before/after state of each
- * direct member that receives the event or whose state differs between the
- * macrostep's source and target snapshots (the root state for an FSM).
+ * `global` 涵蓋每條可達的根邊，`groups` 涵蓋每個獨立群組的每條邊（加上選定的
+ * pair），`effects` 則是每個不同的事件 effect 一個最短案例：effect 是公開事件，
+ * 加上每個接收到這個事件、或狀態在 macrostep 的來源和目標快照之間不同的直接成員
+ * 事前和事後的狀態（FSM 則是根狀態）。
  */
 export type TestPlanCoverage
 	= | { readonly kind: 'global' }
@@ -45,12 +44,12 @@ export interface TestPlanStep extends TestPlanObservation {
 }
 export interface TestPlanCase {
 	readonly events: readonly string[]
-	/** Terminal negative probe, never part of a legal event path. */
+	/** 終端的負向探測，絕對不屬於合法的事件路徑。 */
 	readonly disabled?: string
 	readonly steps: readonly TestPlanStep[]
 }
 export interface TestPlanDenominators {
-	/** Exact decimal integers; null means not established within the budget. */
+	/** 精確的十進位整數；null 表示在預算內沒有確定。 */
 	readonly states: string | null
 	readonly transitions: string | null
 	readonly disabled: string | null
@@ -74,13 +73,13 @@ export interface TestPlanStatistics {
 	readonly work: number
 	readonly exploredSnapshots: number
 	readonly exploredTransitions: number
-	/** Before optional prefix compaction. */
+	/** 選用的前綴壓縮之前的數量。 */
 	readonly generatedCases: number
 }
 export type TestPlanLimit = BudgetLimit | 'snapshots' | 'transitions' | 'cases'
 export interface TestPlan {
 	readonly formatVersion: 2
-	/** Exact immutable model data. External evidence must also pin its source revision. */
+	/** 精確、不可變的模型資料。外部證據還必須釘住它的來源版本。 */
 	readonly config: DeepReadonly<Config>
 	readonly status: 'complete' | 'incomplete'
 	readonly reason?: TestPlanLimit
@@ -90,7 +89,7 @@ export interface TestPlan {
 	readonly compact: boolean
 	readonly initial: TestPlanObservation
 	readonly denominators: TestPlanDenominators
-	/** Unique GLOBAL representative obligations in the generated cases, not executed evidence. */
+	/** 產生的案例裡不重複的 GLOBAL 代表義務，不是執行過的證據。 */
 	readonly planned: TestPlanCounts
 	readonly scopes: readonly TestPlanScope[]
 	readonly statistics: TestPlanStatistics
@@ -98,7 +97,7 @@ export interface TestPlan {
 
 const planOrigins = new WeakMap<ValidDefinition, WeakSet<TestPlan>>()
 
-/** In-process provenance only; serialized plans must be regenerated. */
+/** 只在同一個 process 內追蹤來源；序列化的計畫必須重新產生。 */
 export function assertTestPlanOrigin(plan: TestPlan, definition: ValidDefinition) {
 	if (!planOrigins.get(definition)
 		?.has(plan)) {

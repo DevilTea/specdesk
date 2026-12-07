@@ -19,14 +19,14 @@ function constant(p: Predicate): boolean | undefined {
 	return (p.op === 'all' || p.op === 'any') && !p.args.length ? p.op === 'all' : undefined
 }
 
-/** Bounded call-free specialization. Only validated snapshots may reach this compiler. */
+/** 有界、消除 call 的特化。只有已驗證的快照能進到這個編譯器。 */
 export function flattenSymbolic(structure: ResolvedStructure, original: ValidatedDefinition, budget = new EvaluationBudget(2_000_000), maxSize = 2_000_000, maxNodes = 10_000): TransformationCandidateResult {
 	try {
 		const root = structure.definition
 		const bindings = assertionBindings(structure, budget)
 		if (!bindings)
 			return { status: 'unsupported', reason: 'Assertions require composition' }
-		// Charge expanded tree size without serializing shared subtrees prematurely.
+		// 為展開後的樹大小計費，但不提早序列化共用的子樹。
 		const sizes = new WeakMap<object, number>()
 		function measure(value: unknown): number {
 			budget.tick()

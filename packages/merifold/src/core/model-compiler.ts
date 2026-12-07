@@ -32,7 +32,7 @@ export interface CompiledComposition extends CompiledBase {
 
 export type CompiledModel = CompiledFSM | CompiledComposition
 
-/** Structural compilation is deliberately not a ValidDefinition. Behavioral verification is a separate step. */
+/** 結構編譯的結果刻意不是 ValidDefinition。行為驗證是另外一步。 */
 type CompilationOutcome
 	= | { readonly compiled: true, readonly data: Config, readonly diagnostics: readonly Diagnostic[], readonly root: CompiledModel, readonly models: readonly CompiledModel[] }
 		| { readonly compiled: false, readonly data: unknown, readonly diagnostics: readonly Diagnostic[], readonly phase: 'data' | 'structure' | 'references' }
@@ -269,7 +269,7 @@ function resolve(key: string, scope: Scope | undefined, budget: EngineBudget): D
 	return undefined
 }
 
-/** Iterative DFS avoids call-stack growth from long reference chains. */
+/** 迭代式的 DFS 避免很長的引用鏈讓 call stack 變深。 */
 function dependencyOrder(all: readonly Declaration[], issue: Issue, budget: EngineBudget): Declaration[] {
 	const marks = new Map<Declaration, 'visiting' | 'done'>()
 	const ordered: Declaration[] = []
@@ -324,7 +324,7 @@ function compileFSM(config: FSMConfig, path: Path, issue: Issue, budget: EngineB
 			eventNames.add(event)
 			if (!Object.hasOwn(config.states, target))
 				issue('UNKNOWN_TRANSITION_TARGET', [...path, 'states', key, 'on', event], 'Unknown transition target.')
-			// Seven non-empty filter masks; no Cartesian scan of edges × signals.
+			// 七種非空的 filter 遮罩；不對「邊 × signal」做笛卡兒掃描。
 			for (const source of [key, null]) {
 				for (const name of [event, null]) {
 					for (const destination of [target, null]) {
@@ -415,8 +415,8 @@ export function compileConfig(input: unknown, budget = new EngineBudget(10_000_0
 	}
 	let phase: 'structure' | 'references' = 'structure'
 	try {
-		// The structure pass visits at most the captured data tree. Charge the
-		// whole tree up front, independently of whether a field is metadata.
+		// 結構走訪最多只造訪擷取的資料樹。一開始就為整棵樹
+		// 計費，不管欄位是不是 metadata。
 		budget.consume(count.nodes)
 		structure(data, [], issue)
 		if (diagnostics.length)

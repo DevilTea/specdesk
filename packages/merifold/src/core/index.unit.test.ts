@@ -71,7 +71,7 @@ describe('state transition properties', () => {
 				.toBe(config.states[transition.target.workflow!]?.type === 'final')
 			seen.push({ source: transition.source.workflow, event: transition.event, target: transition.target.workflow })
 		})
-		// Generated filters deliberately include impossible combinations and omissions.
+		// 產生的 filter 刻意包含不可能的組合和省略。
 		const captured = { ...(filter.source === undefined ? {} : { source: { workflow: filter.source } }), ...(filter.target === undefined ? {} : { target: { workflow: filter.target } }), ...(filter.event === undefined ? {} : { event: filter.event }) }
 		machine.onTransition(captured, ({ transition }) => filtered.push({ source: transition.source.workflow, event: transition.event, target: transition.target.workflow }))
 		for (const event of sequence) {
@@ -113,7 +113,7 @@ describe('state transition properties', () => {
 		for (const event of events)
 			reference.send(event as never)
 		machine.onTransition({ source: { workflow: 'idle' }, event: 'start' }, ({ runtime: machine }) => {
-			// Only the initial event enqueues, not later transitions.
+			// 只有最初的事件會排入佇列，之後的轉移不會。
 			if (observed.length === 0) {
 				for (const event of events)
 					machine.send(event as never)

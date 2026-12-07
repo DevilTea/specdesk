@@ -35,7 +35,7 @@ export type AssertionResult = AssertionIdentity & (
 	| { readonly status: 'incomplete', readonly reason: 'work' | 'depth' | 'macrostep' | 'snapshots' | 'transitions' }
 )
 export interface AssertionReport {
-	/** Known failures dominate incomplete; inspect individual results for remaining obligations. */
+	/** 已知的失敗優先於 incomplete；剩下的義務要看個別的結果。 */
 	readonly status: 'pass' | 'fail' | 'incomplete'
 	readonly results: readonly AssertionResult[]
 	readonly statistics: AssertionStatistics

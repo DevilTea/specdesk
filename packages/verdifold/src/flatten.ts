@@ -10,7 +10,7 @@ export type FlattenReport
 		| Exclude<TransformationCandidateResult, { status: 'complete' }>
 		| { status: 'invalid', reason: string }
 
-/** Produce a separately verified call-free snapshot; never return an unproved candidate. */
+/** 產生另外驗證、沒有 call 的快照；絕對不回傳沒有證明的候選。 */
 export function flattenDefinition(definition: ValidatedDefinition): FlattenReport {
 	const structure = getStructure(definition)
 	if (!structure)

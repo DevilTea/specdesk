@@ -28,7 +28,7 @@ describe('numeric theory boundaries', () => {
 				return edges.every(({ from, to, strict }) => strict ? values[from]! < values[to]! : values[from]! <= values[to]!)
 			}
 			const domains = memberships.map(membership => grid.filter(value => matches(value, membership)))
-			// Three variables need at most three interior grid points between adjacent anchors.
+			// 三個變數在相鄰錨點之間最多需要三個內部格點。
 			const oracle = domains[0]!.some(a => domains[1]!.some(b => domains[2]!.some(c => accepts([a, b, c, ...anchors]))))
 			const result = solveNumeric(nodes, edges, new Budget(10_000))
 			expect(result !== undefined)

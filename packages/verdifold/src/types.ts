@@ -1,4 +1,4 @@
-// Serialized definition wire types. Semantic validity is established by later milestones.
+// 序列化 definition 的 wire 型別。語意上的合法性由之後的里程碑確立。
 export type SourcePath = readonly (string | number)[]
 export interface Diagnostic {
 	code: string

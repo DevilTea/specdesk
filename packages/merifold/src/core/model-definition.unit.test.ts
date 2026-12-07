@@ -385,8 +385,8 @@ describe('behavioral validation and counterexamples', () => {
 		if (!compiled.compiled)
 			throw new Error('Fixture must compile.')
 		const initial = initialSnapshot(compiled.root, new EngineBudget(100))
-		// Work units are an internal accounting contract, not elapsed time:
-		// 5 setup + 21 first batch + 21 second batch + 9 skipped batch + 1 final check.
+		// work 單位是內部的計算契約，不是經過的時間：
+		// 準備 5 + 第一批 21 + 第二批 21 + 略過的批次 9 + 最後檢查 1。
 		const exact = new EngineBudget(57)
 		const result = evaluateTransition(compiled.root, initial, 'go', exact)
 		expect(result.status)
@@ -507,7 +507,7 @@ describe('shared validation budget and statistics', () => {
 			expect(() => getVerifiedModel(result))
 				.toThrow()
 		}
-		// Each model fits individually; their total does not.
+		// 每個模型單獨都放得下，合起來就放不下。
 		expect(valid(define(switcher, { validation: { maxSnapshots: 2 } })).statistics.materializedSnapshots)
 			.toBe(2)
 		const partial = define(synchronized, { validation: { maxSnapshots: 2 } })
@@ -736,12 +736,12 @@ describe('integration audit regressions', () => {
 	})
 
 	it('charges compilation, reachable exploration and warnings to the same deterministic ledger', () => {
-		// One FSM, one state, one self-edge, no signals. Independently count:
-		// 8 data nodes * 2; collect 1; resolve scan 1; DFS 2;
-		// compile dispatch 1 + state 1 + edge masks 8; initial 1;
-		// discover key 2 + enabled 1 + final 1; BFS 1;
-		// evaluate 2 + existing-target key 2; warning scan 3;
-		// used declaration walk 1 + declaration scan 1 = 45.
+		// 一個 FSM、一個狀態、一條自我邊、沒有 signal。獨立計算：
+		// 8 個資料節點 * 2；收集 1；解析掃描 1；DFS 2；
+		// 編譯分派 1 + 狀態 1 + 邊遮罩 8；初始 1；
+		// 發現 key 2 + enabled 1 + final 1；BFS 1；
+		// 求值 2 + 既有目標的 key 2；warning 掃描 3；
+		// 走訪用到的宣告 1 + 宣告掃描 1 = 45。
 		const model = { kind: 'fsm', id: 'x', initial: 's', states: { s: { on: { go: 's' } } } } as const
 		const result = valid(define(model))
 		expect(result.statistics)
@@ -771,8 +771,8 @@ it('matches an independent nested DAG oracle over every reachable snapshot and p
 	} as const satisfies FSMConfig
 	const layerArbitrary = fc.record({ mode: fc.constantFrom<Mode>('flip', 'on', 'off'), optional: fc.boolean() })
 	fc.assert(fc.property(fc.array(layerArbitrary, { minLength: 1, maxLength: 3 }), (layers) => {
-		// Declarations share one bit model. Each nested composition forwards the
-		// inner pulse, routes it to its own peer, and forwards all inner flips.
+		// 宣告共用一個 bit 模型。每個巢狀 composition 轉發
+		// 內層的 pulse，把它路由到自己的同層成員，並轉發內層所有的 flip。
 		const defs: Record<string, Config> = { bit: bitLeaf }
 		for (const [i, layer] of layers.entries()) {
 			const events: Record<string, readonly { member: string, event: string }[]> = {

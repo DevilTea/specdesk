@@ -6,7 +6,7 @@ import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { analyzeTestPlanImpact, assertValidDefinition, compareBehavior, define, generateTestPlan, renameConfig } from './index'
 
-/** Names change, so the result is only checked against the input shape for test ergonomics. */
+/** 名稱會改變，所以為了測試好寫，結果只對照輸入的結構做型別檢查。 */
 function renamed<C extends Config>(input: C, renames: readonly Rename[]) {
 	const result = renameConfig(input, renames)
 	if (!result.ok)

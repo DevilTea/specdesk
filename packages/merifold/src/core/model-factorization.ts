@@ -4,7 +4,7 @@ import type { ReachableEntry } from './model-definition'
 import type { Snapshot } from './model-engine'
 import { snapshotKey } from './model-engine'
 
-/** Private factor graph; no public strategy or mutable index is exposed. */
+/** 私有的因子圖；不提供公開的策略或可變的索引。 */
 export interface Factor {
 	readonly members: readonly string[]
 	readonly events: readonly string[]
@@ -37,8 +37,8 @@ export function compareWitness(a: readonly string[], b: readonly string[]): numb
 }
 
 /**
- * A public event and a route are hyperedges, including every destination.
- * A root final gate is global, so reject that case before any exploration.
+ * 公開事件和路由都是 hyperedge，包含所有目的地。
+ * 根的 final 閘門是全域的，所以在任何探索之前就排除這種情況。
  */
 export function partition(model: CompiledComposition, budget: EngineBudget): Factor[] | undefined {
 	if (model.finalMembers || model.members.size < 2)
@@ -54,7 +54,7 @@ export function partition(model: CompiledComposition, budget: EngineBudget): Fac
 			budget.consume()
 			r = parents.get(r)!
 		}
-		// Compress iteratively, including pathological chains.
+		// 迭代地壓縮，包括病態的長鏈。
 		while (member !== r) {
 			budget.consume()
 			const next = parents.get(member)!
@@ -140,9 +140,8 @@ function mergedEntry(tuple: readonly FactorEntry[], budget?: EngineBudget): Reac
 }
 
 /**
- * In a lexicographically least shuffle of disjoint alphabets, the group
- * containing the largest event must finish last: once that event reaches
- * its head, every remaining event of the other groups is smaller.
+ * 在互斥字母表字典序最小的交錯合併裡，包含最大事件的群組一定最後結束：
+ * 那個事件一排到最前面，其他群組剩下的每個事件都比它小。
  */
 function lastGroup(tuple: readonly FactorEntry[]): number {
 	let last = -1
@@ -216,9 +215,8 @@ export function explicitIndex(entries: ReadonlyMap<string, ReachableEntry>): Rea
 }
 
 /**
- * Build eager, exact dead-end diagnostics under the shared ledger, without
- * traversing the whole product. The current public diagnostic array cannot
- * compress multiple snapshots into one warning.
+ * 在共用的帳本下立即建立精確的 dead end 診斷，不走訪整個乘積。
+ * 目前公開的診斷陣列沒辦法把多個快照壓縮成一個 warning。
  */
 export function collectDeadEnds(factors: readonly Factor[], budget: EngineBudget, materialize: () => void): readonly ReachableEntry[] {
 	const choices = factors.map(f => f.queue.filter((entry) => {
@@ -227,8 +225,8 @@ export function collectDeadEnds(factors: readonly Factor[], budget: EngineBudget
 	}))
 	if (choices.some(c => c.length === 0))
 		return []
-	// Iterative odometer avoids recursion on wide products. Charge every
-	// combination before retaining its snapshot/witness.
+	// 迭代式的里程表計數避免在很寬的乘積上遞迴。保留每個組合的
+	// 快照和 witness 之前先為它計費。
 	const positions = choices.map(() => 0)
 	const output: { entry: ReachableEntry, path: readonly string[] }[] = []
 	for (;;) {
@@ -262,9 +260,9 @@ export function collectDeadEnds(factors: readonly Factor[], budget: EngineBudget
 }
 
 /**
- * Enumerate the product's canonical BFS witness tree, not its full graph.
- * Each tuple has exactly one predecessor obtained by dropping the last
- * event of the lexicographically least shortest global witness.
+ * 列舉乘積的正規 BFS witness 樹，不列舉完整的圖。
+ * 每個組合剛好有一個前驅：拿掉字典序最小的全域最短 witness 的最後一個事件
+ * 得到的組合。
  */
 export function factorizedIndex(factors: readonly Factor[], deadEnds: readonly ReachableEntry[], initial: Snapshot, budget: EngineBudget): ReachableIndex {
 	let count = 1n

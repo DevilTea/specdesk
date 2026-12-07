@@ -175,8 +175,8 @@ describe('backend agreement and incomplete comparison', () => {
 				zm.some((v, j) => v && !am[j]),
 				am.some((v, j) => v && zm[j] && av[j] !== zv[j]),
 			].map(v => v ? 'present' : 'absent')
-			// A bounded symbolic proof may be inconclusive; it must never contradict
-			// the oracle. The exact finite backend and public fallback must decide.
+			// 有界的符號證明可能沒有結論，但絕對不能和 oracle 矛盾。
+			// 精確的有限後端和公開的備援必須做出判定。
 			for (const [index, check] of compareSymbolic(getStructure(a)!, getStructure(z)!)
 				.entries()) {
 				if (check.verdict === 'unknown') {

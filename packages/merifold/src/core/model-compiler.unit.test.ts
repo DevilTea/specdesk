@@ -109,7 +109,7 @@ describe('model compilation', () => {
 			.toBeUndefined()
 		expect(result.models.map(model => model.id))
 			.toEqual(['download', 'pipeline', 'app'])
-		// Structural compilation is not an executable definition.
+		// 結構編譯的結果不是可以執行的 definition。
 		expect(result).not.toHaveProperty('valid')
 		expect(() => assertValidDefinition(result as never))
 			.toThrow()

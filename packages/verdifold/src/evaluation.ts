@@ -16,8 +16,8 @@ interface Frame {
 	assertionResult?: RuntimeValue
 }
 type Payload = TraceEvent extends infer E ? E extends TraceEvent ? Omit<E, keyof AnalysisTarget> : never : never
-// All suspended tasks run on an explicit stack. A task can request another task
-// without nesting generator.next() calls on the JavaScript call stack.
+// 所有暫停的工作都在明確的堆疊上執行。工作可以要求另一個工作，
+// 而不必在 JavaScript 的 call stack 上巢狀呼叫 generator.next()。
 type Task<T> = Generator<Task<unknown>, T, unknown>
 function* request<T>(task: Task<T>): Task<T> {
 	return (yield task) as T

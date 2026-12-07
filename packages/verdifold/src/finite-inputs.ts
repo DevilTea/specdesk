@@ -1,13 +1,13 @@
 import type { RuntimeInputs } from './evaluation-types'
 import type { Literal, ScalarDomain } from './types'
 
-/** Root inputs are exhaustible only for finite scalar domains. */
+/** 只有有限的純量值域，根輸入才能窮舉。 */
 export const MAX_FINITE_COMBINATIONS = 10_000
 export const MAX_FINITE_WORK = 20_000_000
 
 export class EvaluationLimit extends Error {}
 
-/** Shared over an entire finite proof, not reset for each assignment. */
+/** 整個有限證明共用，不會在每組指派重設。 */
 export class EvaluationBudget {
 	constructor(private remaining: number = MAX_FINITE_WORK) {}
 	tick(cost = 1): void {
@@ -17,7 +17,7 @@ export class EvaluationBudget {
 	}
 }
 
-/** Lazy, deterministic Cartesian product. Never samples an infinite or oversized domain. */
+/** lazy、決定性的笛卡兒積。絕對不抽樣無限或過大的值域。 */
 export function finiteInputs(domains: Readonly<Record<string, ScalarDomain>>, maxCombinations = MAX_FINITE_COMBINATIONS): Iterable<RuntimeInputs> | undefined {
 	const columns: [string, readonly Literal[]][] = []
 	let count = 1

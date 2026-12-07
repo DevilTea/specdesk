@@ -24,8 +24,8 @@ export { generateTestPlan } from './model-test-plan'
 
 export type { DeclaredTransitionOf, EventOf, ObservableOf, ObservablesOf, SignalOf, StateKeyOf, StateOf, TransitionFilter, TransitionOf, TransitionResultOf } from './model-types'
 
-// All assertions are at this single typed facade. The underlying graph
-// validates definition identity and snapshot contents before returning data.
+// 所有型別斷言都集中在這個有型別的門面。底層的圖
+// 回傳資料之前會驗證 definition 的身分和快照的內容。
 export const getInitialState = graph.getInitialState as <D extends ValidDefinition>(definition: D) => StateOf<D>
 export const getObservables = graph.getObservables as <D extends ValidDefinition>(definition: D, snapshot: unknown) => ObservablesOf<D>
 export const getEnabledEvents = graph.getEnabledEvents as <D extends ValidDefinition>(definition: D, snapshot: unknown) => readonly EventOf<D>[]

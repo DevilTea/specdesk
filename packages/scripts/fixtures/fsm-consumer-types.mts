@@ -20,7 +20,7 @@ const config = {
 	id: 'app',
 	defs: {
 		leaf,
-		// The local leaf shadows the outer leaf; shared resolves at its own declaration.
+		// 本地的 leaf 遮蔽外層的 leaf；shared 在它自己宣告的位置解析。
 		shared: { kind: 'composition', id: 'shared', members: { task: 'leaf' } },
 		inner: {
 			kind: 'composition',

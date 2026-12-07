@@ -1,7 +1,7 @@
 import type { Literal, NumericLiteral } from './types'
 
-// One grammar shared by parsing and JSON schema. Wire grammar accepted for R0.
-// Patterns use ECMAScript syntax without the multiline flag.
+// 解析和 JSON schema 共用同一份文法。這是 R0 接受的 wire 文法。
+// pattern 使用 ECMAScript 語法，不用 multiline 旗標。
 export const integerPattern = /^-?(?:0|[1-9]\d*)$/.source
 export const numberPattern = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.source
 const integerRegex = new RegExp(integerPattern)
@@ -38,7 +38,7 @@ function compareMagnitude(a: Decimal, b: Decimal): -1 | 0 | 1 {
 	const bOrder = b.digits.length - b.scale
 	if (aOrder !== bOrder)
 		return aOrder < bOrder ? -1 : 1
-	// Compare virtual trailing zeroes without constructing padded strings.
+	// 比較虛擬的結尾零，不實際建立補零後的字串。
 	for (let i = 0; i < Math.max(a.digits.length, b.digits.length); i++) {
 		const x = a.digits[i] ?? '0'
 		const y = b.digits[i] ?? '0'

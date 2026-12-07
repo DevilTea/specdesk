@@ -4,16 +4,16 @@ import { computed, getCurrentScope, onScopeDispose, shallowRef } from 'vue'
 export * from '../index'
 
 export interface UseRuntimeOptions {
-	/** Set true only when this scope exclusively owns the runtime. */
+	/** 只有這個 scope 獨占 runtime 時才設成 true。 */
 	autoDestroy?: boolean
 }
 
-/** Observe an existing runtime; by default the binding borrows it. */
+/** 觀察既有的 runtime；binding 預設是借用它。 */
 export function useRuntime<D extends ValidDefinition>(
 	runtime: Runtime<D>,
 	{ autoDestroy = false }: UseRuntimeOptions = {},
 ) {
-	// Publish the snapshot and completion flag together, including to sync watchers.
+	// 快照和完成旗標一起發布，sync watcher 看到的也一樣。
 	const observed = shallowRef<{ state: StateOf<D>, final: boolean }>({
 		state: runtime.currentState,
 		final: runtime.isFinal,
@@ -30,7 +30,7 @@ export function useRuntime<D extends ValidDefinition>(
 	function dispose() {
 		if (disposed.value)
 			return
-		// Unsubscribe even if a synchronous watcher of disposal throws.
+		// 即使監看釋放的同步 watcher 丟出例外，也要取消訂閱。
 		try {
 			disposed.value = true
 		}
@@ -49,7 +49,7 @@ export function useRuntime<D extends ValidDefinition>(
 		runtime.send(event)
 	}
 	function can(event: string) {
-		// Track committed snapshots when used in a computed or template.
+		// 在 computed 或 template 裡使用時，追蹤已提交的快照。
 		void observed.value
 		return !disposed.value && !runtime.isDestroyed && runtime.can(event)
 	}

@@ -20,7 +20,7 @@ export type CreateDefinitionResult
 		| { valid: false, status: 'invalid' | 'unverified', diagnostics: readonly Diagnostic[] }
 
 const handles = new WeakMap<ValidatedDefinition, ResolvedStructure>()
-/** Internal access: never exported by the package entry point. */
+/** 內部存取：套件的進入點絕對不 export。 */
 export function getStructure(definition: ValidatedDefinition): ResolvedStructure | undefined {
 	return handles.get(definition)
 }
@@ -36,7 +36,7 @@ function incomplete(): CreateDefinitionResult {
 	return { valid: false, status: 'unverified', diagnostics: [diagnostic('VERIFICATION_LIMIT', 'Mandatory verification exceeded its resource limit')] }
 }
 
-/** Internal budget controls for deterministic tests; no public solver injection. */
+/** 給決定性測試用的內部預算控制；沒有公開的 solver 注入。 */
 export function verify(structure: ResolvedStructure, maxSolverWork?: number, maxLowerWork?: number): CreateDefinitionResult {
 	try {
 		const lowered = lowerDefinition(structure, maxLowerWork)
@@ -97,7 +97,7 @@ export function verify(structure: ResolvedStructure, maxSolverWork?: number, max
 	}
 }
 
-/** An exact alternative proof for bounded finite inputs. No unchecked public execution. */
+/** 有界有限輸入的精確替代證明。沒有不經檢查的公開執行。 */
 export function verifyFinite(structure: ResolvedStructure, budget = new EvaluationBudget(), maxCombinations?: number): CreateDefinitionResult {
 	const assignments = finiteInputs(structure.definition.inputs, maxCombinations)
 	if (!assignments)

@@ -182,7 +182,7 @@ describe('snapshot diagnostics and malformed schema variants', () => {
 			[{ bad: { [Symbol('key')]: 1 } }, ['bad']],
 			[{ bad: nonEnumerable }, ['bad', 'hidden']],
 		]
-		// An empty array is valid JSON, but invalid as an extra definition property.
+		// 空陣列是合法的 JSON，但當成多餘的 definition 屬性是不合法的。
 		for (const [source, path] of cases) {
 			const result = readDefinition(source)
 			expect(result)

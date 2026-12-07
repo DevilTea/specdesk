@@ -17,9 +17,9 @@ export interface ValidationLimits {
 	readonly maxWork: number
 	readonly maxDataNodes: number
 	readonly maxDepth: number
-	/** Total retained index entries and additional eager diagnostic snapshots. */
+	/** 保留的索引項目加上額外立即建立的診斷快照的總數。 */
 	readonly maxSnapshots: number
-	/** Total evaluated enabled macrosteps during verification. */
+	/** 驗證期間求值的可用 macrostep 總數。 */
 	readonly maxTransitions: number
 	readonly maxMacrostepWork: number
 }
@@ -28,7 +28,7 @@ export interface DefineOptions {
 	readonly validation?: Partial<ValidationLimits>
 }
 
-/** Default deterministic limits, calibrated on representative fixtures (see verification report). */
+/** 預設的決定性上限，用有代表性的 fixture 校準（見驗證報告）。 */
 const defaults: ValidationLimits = Object.freeze({
 	maxWork: 10_000_000,
 	maxDataNodes: 100_000,
@@ -43,7 +43,7 @@ export interface ValidationStatistics {
 	readonly dataNodes: number
 	readonly compiledModels: number
 	readonly verifiedModels: number
-	/** Physical entries across all declarations, not the logical root cardinality. */
+	/** 所有宣告實際的項目數，不是邏輯上的根數量。 */
 	readonly materializedSnapshots: number
 	readonly exploredTransitions: number
 	readonly work: number

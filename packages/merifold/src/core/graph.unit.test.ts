@@ -116,7 +116,7 @@ describe('pure graph operations', () => {
 			}
 			const definition = define(config)
 			assertValidDefinition(definition)
-			// Fixed point over an independently generated edge list, not the library traversal.
+			// 在獨立產生的邊清單上求不動點，不用函式庫的走訪。
 			const reachable = new Set([initial])
 			for (let i = 0; i < keys.length; i++) {
 				for (const edge of edges) {

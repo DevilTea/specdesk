@@ -92,7 +92,7 @@ function selector(structure: ResolvedStructure, kind: AnalysisQuery['kind'], tar
 		return head === 'assertions' && typeof name === 'string' && local.length === 2 ? scope : undefined
 	if (!local.length || branch || (head === 'nodes' && (local.length === 2 || (local.length === 3 && cases === 'fallback'))) || (head === 'bindings' && local.length === 2))
 		return scope
-	// Only predicate objects in the ordinary execution portions of the declaration.
+	// 只包含宣告裡一般執行部分的 predicate 物件。
 	if ((head === 'constraints' || head === 'nodes') && typeof value === 'object' && value && 'op' in value && ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'all', 'any', 'not'].includes(String(value.op)))
 		return scope
 	return undefined
@@ -117,7 +117,7 @@ function find(lowered: LoweredDefinition, formula: Formula, maxWork?: number, ou
 function evidence(inputs: RuntimeInputs, result: import('./evaluation-types').EvaluationResult): Evidence | undefined {
 	return result.success ? { inputs, output: result.output, terminal: result.terminal } : undefined
 }
-/** Work budgets are internal; public callers receive explicit incomplete results. */
+/** work 預算是內部的；公開的呼叫端會收到明確的 incomplete 結果。 */
 export function analyzeInternal(definition: ValidatedDefinition, query: AnalysisQuery, maxSolverWork?: number, maxLowerWork?: number): AnalysisReport {
 	const structure = getStructure(definition)
 	if (!structure)
@@ -228,7 +228,7 @@ function summarize(results: readonly AnalysisItem[]): AnalysisReport {
 	return { status: results.some(item => item.verdict === 'query-error') ? 'invalid' : results.some(item => item.verdict === 'unknown' || ('vacuous' in item && item.vacuous === 'unknown' && item.verdict !== 'invalid')) ? 'incomplete' : 'complete', results, diagnostics }
 }
 
-/** Independent bounded exhaustive analysis. Undefined means the proof could not complete. */
+/** 獨立、有界的窮舉分析。undefined 表示證明沒辦法完成。 */
 export function analyzeFiniteTarget(structure: ResolvedStructure, kind: AnalysisQuery['kind'], target: AnalysisTarget, budget = new EvaluationBudget(), maxCombinations?: number): AnalysisItem | undefined {
 	const scope = selector(structure, kind, target)
 	const assignments = finiteInputs(structure.definition.inputs, maxCombinations)
@@ -265,7 +265,7 @@ export function analyzeFiniteTarget(structure: ResolvedStructure, kind: Analysis
 					if (assertion.status === (universal ? 'violated' : 'satisfied'))
 						matched ??= witness
 				}
-				// Faults take precedence over both proof and counterexample.
+				// 錯誤優先於證明和反例。
 				if (invalid && applicable)
 					return { target, kind, verdict: 'invalid', vacuous: false, ...invalid }
 			}
