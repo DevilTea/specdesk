@@ -73,6 +73,8 @@ export function listTestFiles(root = ROOT) {
 	/** @type {(directory: string) => string[]} */
 	const walk = directory => readdirSync(join(root, directory), { withFileTypes: true }).flatMap((entry) => {
 		const path = `${directory}/${entry.name}`
+		// Vitest 的 glob 會跟著符號連結走，這裡不會；兩邊的檔案清單會不一致，分片可能漏掉測試，所以直接拒絕。
+		if (entry.isSymbolicLink()) throw new Error(`${path} is a symbolic link; tests/ must not contain symbolic links (CI shards would not see what Vitest runs).`)
 		if (entry.isDirectory()) return entry.name === 'node_modules' ? [] : walk(path)
 		return entry.name.endsWith('.test.ts') ? [path] : []
 	})

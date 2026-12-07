@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -12,12 +13,31 @@ import { CI_SHARDS, estimate, listTestFiles, parseShard, planShards, readTimings
 const ROOT = join(import.meta.dirname, '..')
 
 describe('test sharding', () => {
-	it('lists the same test files as the Vitest include pattern', () => {
+	it('lists exactly the test files Vitest itself finds', () => {
 		const files = listTestFiles()
 		expect(files.length).toBeGreaterThan(100)
 		expect(files.every(file => /^tests\/.+\.test\.ts$/u.test(file))).toBe(true)
-		expect(files).toContain('tests/test-plan.test.ts')
-		expect(files).toContain('tests/database-test-coverage.test.ts')
+		// Vitest 用 vitest.config.ts 的 include 找到的檔案（不分片、不排除伺服器測試）。
+		const env = { ...process.env }
+		for (const name of ['SPECDESK_TEST_SUITE', 'SPECDESK_TEST_SHARD', 'SPECDESK_TEST_SKIP_SERVER']) delete env[name]
+		const listed = spawnSync('pnpm', ['exec', 'vitest', 'list', '--filesOnly'], { cwd: ROOT, encoding: 'utf8', env, timeout: 120_000 })
+		expect(listed.status, listed.stderr).toBe(0)
+		const vitestFiles = listed.stdout.split('\n').map(line => line.trim()).filter(line => line.endsWith('.test.ts')).sort()
+		expect(vitestFiles).toEqual(files)
+	}, 150_000)
+
+	it('refuses symbolic links under tests/, which Vitest would follow and the shards would miss', () => {
+		const root = mkdtempSync(join(process.env.TMPDIR!, 'test-plan-links-'))
+		try {
+			mkdirSync(join(root, 'tests', 'real'), { recursive: true })
+			writeFileSync(join(root, 'tests', 'real', 'a.test.ts'), '')
+			expect(listTestFiles(root)).toEqual(['tests/real/a.test.ts'])
+			symlinkSync(join(root, 'tests', 'real'), join(root, 'tests', 'linked'))
+			expect(() => listTestFiles(root)).toThrow('tests/linked is a symbolic link')
+		}
+		finally {
+			rmSync(root, { recursive: true, force: true })
+		}
 	})
 
 	it.each(SUITES.flatMap(suite => [1, 2, 3, 4, 5, 6, 8].map(count => [suite, count] as const)))('splits the %s suite into %i shards that together run every file exactly once', (suite, count) => {
