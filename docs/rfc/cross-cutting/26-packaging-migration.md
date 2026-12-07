@@ -255,7 +255,18 @@
 ## 10. 相依套件的 supply-chain 設定〔共識：見各條〕
 
 - **採用的設定**〔共識：D316〕：specdesk 的 `pnpm-workspace.yaml` 採用 `minimumReleaseAge: 4320`、`trustPolicy: no-downgrade`、`blockExoticSubdeps: true`。
-- **`strictDepBuilds` 另開 PR 試**〔共識：D316〕：要列出允許 build 的套件，並用 CI 驗證。
+- ~~**`strictDepBuilds` 另開 PR 試**〔共識：D316〕：要列出允許 build 的套件，並用 CI 驗證。~~ 2026-12-07 試過，由 D319 修訂：在 specdesk 的設定下不生效，不採用〔共識：D319〕。
+- **試驗的結果**〔背景〕：2026-12-07 用 pnpm 10.34.4 在暫時的 workspace 做對照實驗。esbuild 的 postinstall 執行後會把 `bin/esbuild` 換成二進位檔，用這一點判斷 script 有沒有執行。
+  - `sharedWorkspaceLockfile: true` 時行為和文件一致：`strictDepBuilds: true` 而沒有列出 esbuild 時，安裝失敗（`ERR_PNPM_IGNORED_BUILDS`）；列進 `onlyBuiltDependencies` 時 script 執行；列進 `ignoredBuiltDependencies` 時安裝通過、script 不執行。
+  - `sharedWorkspaceLockfile: false`（specdesk 的設定）時，安裝一律通過，script 一律沒有執行：`strictDepBuilds` 開或關、清單放在 `pnpm-workspace.yaml`、`package.json` 的 `pnpm` 欄位或 `.npmrc`、相依套件在 root 或子專案，結果都一樣。specdesk 的乾淨 clone 也一樣：只加 `strictDepBuilds: true`、不列清單，`pnpm install --frozen-lockfile` 照樣通過。
+  - `ignoredBuiltDependencies` 在這個模式下只有一個作用：清單裡的套件不會出現在 `pnpm ignored-builds` 的回報。
+  - 三份 lockfile 裡有 install script 的套件只有 esbuild（root、`packages/`）和 vue-demi（root），`packages/bedrock` 沒有。只在其他平台安裝的套件裡，fsevents 的 tarball 沒有 install script，也沒有 `binding.gyp`。
+  - pnpm 11 不認 `onlyBuiltDependencies`、`ignoredBuiltDependencies`，改用 `allowBuilds`，而且會在 `pnpm-workspace.yaml` 寫進 `allowBuilds` 的佔位值。
+- **改用審查清單和 CI 檢查**〔共識：D319〕：
+  - 審過、不需要執行 script 的套件列在 `pnpm-workspace.yaml` 的 `ignoredBuiltDependencies`，每一項用註解寫理由；這份清單是唯一的來源。目前是 esbuild 和 vue-demi。
+  - CI 對 workspace 的每個專案檢查：有 script 卻不在清單裡的套件讓檢查失敗，要先審查 script 是否需要，再加進清單；清單裡已經沒有任何專案需要的項目也讓檢查失敗。
+  - 改回共用 lockfile 或升級 pnpm 時，重新評估是否加上 `strictDepBuilds`，pnpm 會原生採用同一份清單；pnpm 11 改用 `allowBuilds`，升級時檢查要先改格式。
+- **檢查的實作**〔實作：scripts/check-ignored-builds.mjs〕：比對 `pnpm ignored-builds` 的回報和掃描 `node_modules/.pnpm` 找到的有 script 的套件；pnpm 的版本和 `packageManager` 不同時也失敗。在 CI 的 static job（每次都跑，不受變動範圍判斷影響）和 `pnpm check` 執行。
 - **不採用的設定**〔共識：D316〕：deviltea-labs 的 `shellEmulator` 和 `nanoid` override 不採用。
 - **放在這一章**〔推得：D316〕：這些是 repo 開發和建置時解析相依套件的設定，影響 npm 發佈物和容器映像的內容，所以和打包放在同一章；25 章只談部署平台。
-- 實作分成兩個 PR：前三項設定一個，`strictDepBuilds` 一個（[plan/phase-1](../../plan/phase-1.md) 的 W-04）〔推得：D316〕。
+- 實作分成兩個 PR：前三項設定一個（#118），`strictDepBuilds` 的試驗和改用的審查清單檢查一個（[plan/phase-1](../../plan/phase-1.md) 的 W-04）〔推得：D316、D319〕。

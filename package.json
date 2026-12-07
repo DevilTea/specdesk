@@ -43,7 +43,8 @@
 	"scripts": {
 		"build": "node ./scripts/build.mjs",
 		"build:packages": "node ./scripts/build.mjs --packages-only",
-		"check": "pnpm run lint && pnpm run build && pnpm run typecheck && pnpm run test && pnpm run smoke:package && pnpm run smoke:server",
+		"check": "pnpm run lint && pnpm run check:builds && pnpm run build && pnpm run typecheck && pnpm run test && pnpm run smoke:package && pnpm run smoke:server",
+		"check:builds": "node ./scripts/check-ignored-builds.mjs",
 		"dev": "node ./scripts/build.mjs --packages-only --if-stale && nuxt dev --host 127.0.0.1",
 		"lint": "eslint . --max-warnings=0",
 		"packages:check": "pnpm --filter specdesk-packages run check",
