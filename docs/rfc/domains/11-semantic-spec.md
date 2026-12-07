@@ -16,33 +16,54 @@
 | --- | --- | --- |
 | Story | title、actor、goal、value | 自己的檔案 |
 | Feature | title、summary | 自己的檔案；~~Rule 內嵌在裡面~~ Rule 各自一個檔案（D321） |
-| Rule | statement；「不需要 UI」標示（D84，UI 模組的需求覆蓋用；多個 Partition 時的寫法見 D334）；~~領域定義標示 `definition`（D280）~~（D321 拿掉） | ~~內嵌在 Feature~~ 自己的檔案，帶 `parent` 和 `rank`（D321） |
-| Scenario | title、Gherkin 步驟；引用的範例資料（D91） | `.feature` 檔，一個檔案可以放多個 |
-| Contract | title、summary | 自己的檔案；~~Clause 內嵌在裡面~~ Clause 各自一個檔案（D321） |
-| Clause | statement | ~~內嵌在 Contract~~ 自己的檔案，帶 `parent` 和 `rank`（D321） |
-| 名詞（D321） | 名稱、文字定義、選填的型別 | 自己的檔案 |
+| Rule | statement；「不需要 UI」標示（D84，UI 模組的需求覆蓋用；多個 Partition 時的寫法見 D334）；~~領域定義標示 `definition`（D280）~~（D321 拿掉）；選填的 `constrains`（D336，原本只有 Clause 有） | ~~內嵌在 Feature~~ 自己的檔案，帶 `parent` 和 `rank`（D321） |
+| Scenario | title、~~Gherkin 步驟~~ `given`、`when`、`then` 三段步驟（D331，見下方「內部模型和 Gherkin 分開」）；引用的範例資料（D91） | ~~`.feature` 檔，一個檔案可以放多個~~ 自己的檔案（D59） |
+| ~~Contract~~ | ~~title、summary~~ | ~~自己的檔案；Clause 各自一個檔案（D321）~~（D336：Contract 拿掉，改寫成 Feature） |
+| ~~Clause~~ | ~~statement~~ | ~~自己的檔案，帶 `parent` 和 `rank`（D321）~~（D336：Clause 拿掉，改寫成 Rule） |
+| 名詞（D321） | ~~名稱、文字定義、選填的型別~~ `key`、`title`、`definition`、選填的 `type`（見下方「名詞」） | 自己的檔案 |
+| Lifecycle（D231） | 見 §7 | 自己的檔案 |
 
-- **每個 Rule、Clause 一個檔案**〔共識：D321〕：Rule、Clause 不再內嵌在 Feature、Contract 的檔案裡。每個節點一個檔案，帶所屬 Feature 或 Contract 的內部 ID（`parent`）和只在同一個 parent 內比較的排序鍵 `rank`；ID 就是檔名，節點的種類由 parent 決定；每個節點有自己的 revision，是衝突的單位（D176），刪除照 D58。Feature、Contract 的檔案只放自己的欄位，新增、刪除、搬移、重排 Rule 都不改到它們。
-  - 檔案的欄位、`rank` 的寫法和同值時的排序由基礎重構的設計（F-00）定案〔待討論〕。
-  - Rule 和 Clause 要不要合併成一種節點，基礎重構期間用小型對照取得證據後由 owner 決定（§9 第 12 條）〔時機已定：D322〕。
+- **只有 Feature 和 Rule**〔共識：D336〕：Rule 和 Clause 合併成一種節點，容器只有 Feature。Rule 可以帶選填的 `constrains`（Feature 或 Rule），表示除了所屬的 Feature 之外，這條 Rule 也約束這些地方；不能指向自己所屬的 Feature，有寫就不能是空的；沒有預設範圍。原本的 Contract 改寫成 Feature（介面 Feature 或共用政策 Feature，見下方「Contract 的使用時機」），Clause 改寫成 Rule。
+  - 讀法〔推得：D336〕：本章和其他各章在 D336 之前寫「Rule、Clause」的地方，讀成 Rule；寫「Feature、Contract」或「Feature 或 Contract」的地方，讀成 Feature。各章的規範段落已經逐一改寫，劃線的是原本的文字。
+
+- **每個 Rule、Clause 一個檔案**〔共識：D321〕：Rule、Clause 不再內嵌在 Feature、Contract 的檔案裡。每個節點一個檔案，帶所屬 Feature 或 Contract 的內部 ID（`parent`）和只在同一個 parent 內比較的排序鍵 `rank`；ID 就是檔名，節點的種類由 parent 決定；每個節點有自己的 revision，是衝突的單位（D176），刪除照 D58。Feature、Contract 的檔案只放自己的欄位，新增、刪除、搬移、重排 Rule 都不改到它們。D336 之後只有 Rule，`parent` 一律是 Feature〔共識：D336〕。
+  - ~~檔案的欄位、`rank` 的寫法和同值時的排序由基礎重構的設計（F-00）定案〔待討論〕。~~ 2026-12-08 照 [F-00 設計提案](../research/f00-foundation.md) §1 定下如下。
+  - **Rule 檔的欄位**〔推得：D321、D324、D336〕：`parent`、`rank`、`statement`（片段陣列，見 [21](../cross-cutting/21-relations.md) §2）、選填的 `constrains`、`uiNotNeeded`、`anchors`（§7.3）、`decisionTable` 和 `guards`（§8）、`notes`、`derivedFrom`；W-03 加上 `expression`。檔案裡沒有 `kind`，種類只有 Rule。
+  - **`rank`**〔推得：D321、D57〕：只在同一個 `parent` 底下比較；同值時依 ID 排序（UUIDv7 依建立時間遞增）。`rank` 和 ID 一樣由工具配發，呼叫端不寫：建立和搬移時只說位置（最前、最後、某條 Rule 之前或之後），工具算出夾在鄰居之間的鍵。兩個變更集在同一個位置各插一條 Rule，各自只寫新 Rule 的檔案，同步時不衝突，同值就依 ID 決定先後；兩個變更集重排同一條 Rule 改的是同一個檔案，照 D176 是衝突。鍵的字元集、長度上限和用完時重新配發的做法是實作細節（D54），見設計提案 §1.5。
+  - **`parent`**〔推得：D110、D321、D336〕：D336 之後節點的欄位不依賴容器的種類，`parent` 就是指向 Feature 的結構性引用，照 D110 處理：寫入時不檢查目標是否存在；目標不存在擋 merge；目標是別種資源是種類不對，同樣擋 merge（[21](../cross-cutting/21-relations.md) §4）。
+    - 照 D110 的結果：在已軟刪除的 Feature 底下建立或復原 Rule，寫入成功，這條 Rule 實際上算已刪除（下一條），merge 只警告，不擋〔推得：D58、D110〕。
+  - **實際上已刪除**〔推得：D58、D321〕：所屬的 Feature 軟刪除時，它的 Rule 也算已刪除（指向它們的引用照 D110 只警告，讀取和交接預設排除），Rule 的檔案不動；復原 Feature 時，沒有自己帶刪除標記的 Rule 跟著回來。這延續內嵌時「所在的資源已軟刪除就算已刪除」的規則。
+  - **`derivedFrom`**〔推得：D95、D321〕：Rule 是自己的資源，和其他資源一樣可以用 `derivedFrom` 指向主題（[21](../cross-cutting/21-relations.md) §3）。
+  - ~~Rule 和 Clause 要不要合併成一種節點，基礎重構期間用小型對照取得證據後由 owner 決定（§9 第 12 條）〔時機已定：D322〕。~~ 2026-12-08 由 D336 決定合併（上面「只有 Feature 和 Rule」）。
 - **名詞**〔共識：D321〕：名詞是獨立的語意節點種類，一個名詞一個檔案；可以帶型別（D306 的欄位、型別、單位、範圍、精度、列舉），也可以只有文字定義。名詞不是需求，不進測試依據覆蓋和 UI 需求覆蓋（§6）；Rule 不再有 `definition` 欄位。
-  - 名詞檔案的欄位、型別的寫法、要不要分組（例如歸在某個 Feature 底下）由 F-00 和 W-03 的設計定案〔待討論〕。W-03 設計第二版的「詞彙表」（條目內嵌在一個資源裡）是在 D321 之前提出的草案，沒有採用。
-- Rule 和 Clause 可以選擇用決策表當內文，D232 的 condition Rule 也接受決策表〔共識：D235〕；權限類的「狀態 × 操作」表也可以寫成決策表〔共識：D262〕；細節見 §8。
-- **結構化內容是權威**〔共識：D261〕：Rule、Clause 有結構化內容（決策表）或受 Lifecycle 約束時，結構化內容是權威，statement 是摘要；兩者不一致是 review finding（[21](../cross-cutting/21-relations.md) §4 的語意一致性），交接寫明這條規則（[18](18-handoff.md) §2.1）。
+  - ~~名詞檔案的欄位、型別的寫法、要不要分組（例如歸在某個 Feature 底下）由 F-00 和 W-03 的設計定案〔待討論〕。~~ W-03 設計第二版的「詞彙表」（條目內嵌在一個資源裡）是在 D321 之前提出的草案，沒有採用。2026-12-08 照 F-00 設計提案 §2 定下欄位和分組，型別的寫法仍由 W-03 定：
+  - **欄位**：`key`（英文識別名稱，小寫開頭的 camelCase，在名稱空間裡唯一）；`title`（一行，給人看的詞，statement 和步驟裡的引用顯示它）；`definition`（文字定義，必填，片段陣列，可以引用其他名詞或 Rule）〔共識：D340〕；選填的 `type`（D306 的欄位、型別、單位、範圍、精度、列舉），寫法照 `bedrock/expression` 的型別，由 W-03 的設計定案〔待討論〕；`notes`、`derivedFrom`。
+  - **不分組**〔推得：D324〕：名詞檔案沒有 `parent` 或群組欄位。名稱空間是整個 Workspace，名詞本來就跨 Feature 共用；掛在一個 Feature 底下的分組被第二個 Feature 用到就失去意義，搬群組只改檔案不改意思，卻要核准。交接從引用找名詞，Workbench 依使用處分組。之後需要時加選填的分組欄位是相容的擴充。
+  - 名詞的資料夾是 `semantic/nouns/`，分類 `semantic`〔推得：D243、D321〕。
+  - 名詞的 digest 只排除 `notes` 和 `derivedFrom`，包括 `key`：名詞的 `key` 會變成由名詞產生的 JSON Schema 和 OpenAPI 的欄位名稱（D333），改它等於改資料契約〔共識：D340〕。名詞的任何修改都讓直接引用它的一方受影響（D147），型別的修改沿依賴遞移（D330）。
+- Rule~~ 和 Clause~~ 可以選擇用決策表當內文，D232 的 condition Rule 也接受決策表〔共識：D235〕；權限類的「狀態 × 操作」表也可以寫成決策表〔共識：D262〕；細節見 §8。
+- **結構化內容是權威**〔共識：D261〕：Rule~~、Clause~~ 有結構化內容（決策表）或受 Lifecycle 約束時，結構化內容是權威，statement 是摘要；兩者不一致是 review finding（[21](../cross-cutting/21-relations.md) §4 的語意一致性），交接寫明這條規則（[18](18-handoff.md) §2.1）。
   - 也就是說，決策表涵蓋的條件以決策表為準，順序以 Lifecycle 為準（D232）〔推得：D232、D261〕。
 - ~~**名詞、公式和 Predicate**〔共識：D312〕：名詞放在定義類 Rule（`definition: true`）的結構化內文，公式和 Predicate 放在一般 Rule 的結構化內文，比照決策表；不新增資源類型（維持 D270）。名稱在同一個 Feature 內不重複，跨 Feature 用 `{{ref}}` 的方式引用。格式本身要有版本號，改變等於 Workspace 的 schema 改變（比照 D250）。~~ 2026-12-07 由 D321、D324、D332 修訂成下一條。
-- **名詞、公式和 Predicate**〔共識：D321、D324、D332〕：名詞是自己的節點（上面「名詞」）；公式和 Predicate 放在 Rule 或 Clause 的結構化內文，Clause 和 Rule 一樣可以定義（D324）。
+- **名詞、公式和 Predicate**〔共識：D321、D324、D332〕：名詞是自己的節點（上面「名詞」）；公式和 Predicate 放在 Rule~~ 或 Clause~~ 的結構化內文~~，Clause 和 Rule 一樣可以定義（D324）~~（D336 之後只有 Rule）。
   - 整個 Workspace 一個名稱空間：名詞、公式、Predicate、決策表的名稱都在裡面，不能重複；新加的重複在寫入時拒絕，兩個變更集各自加的重複由 validate 回報 error、在 merge 前擋下〔共識：D324〕。
+    - 名稱就是定義的 `key`；Lifecycle 元素的 `key` 不在這個名稱空間裡，它們的範圍在 Lifecycle 之內（§7.2）〔推得：D323、D324〕。
+    - 重複的判斷用 ASCII 小寫比較，`orderId` 和 `orderID` 不能同時存在，避免只差大小寫、讀起來一樣的兩個名稱〔共識：D341〕。
+    - 「新加的重複」指這次寫入新建、或改了 `key` 的定義和變更集裡另一個沒刪除的定義同名；變更集裡已經存在的重複（例如同步帶進來的）不擋其他寫入，也不擋只改其他欄位的寫入（比照 D255 的模式）〔推得：D255、D324〕。
+    - 已軟刪除的定義不佔名稱：引用存的是 ID，不會和新的同名定義混淆。復原一個名稱已經被沒刪除的定義用了的定義時，拒絕復原，要先改名；MCP 用名稱解析時只看沒刪除的定義〔共識：D341〕。
   - 公式、Predicate、例子表裡的引用存內部 ID，MCP 和顯示用名稱；名稱可以直接修改，不是「名稱就是契約」的識別（[20](../cross-cutting/20-storage-identity.md) §3）〔共識：D324〕。
+    - 交給 `bedrock/expression`、`bedrock/decision` 的定義，名稱要不要也比照 D337 用 ID 衍生的名稱（讓抽樣的 seed，D328，和其他分析結果不受改名影響），由 W-03 的設計定案〔待討論〕；D337 只講 Lifecycle，F-00 設計提案 §3.5 的建議是比照。
+    - 公式、Predicate、決策表、例子列這些內嵌的定義各有工具配發的 UUIDv7；同一個資源改寫時照 ID 保留，換到另一個資源就是新的 ID，所以同一個 ID 不會合法地出現在兩個檔案，出現時是 validate 的 error（20 §7 的 ID 唯一）〔推得：D57、D321〕。各自的欄位形狀由 W-03 定。
   - 格式的版本：bedrock 的格式各有版本號；Workspace 只存 `schemaVersion`，對應寫在 schema 政策；物件本身不帶版本〔共識：D332〕。
-  - 公式、Predicate 的欄位形狀、引用的寫法、已軟刪除的定義佔不佔名稱，由 W-03 的設計定案〔待討論〕；W-03 設計第二版 §2.1、§2.3 的形狀是草案。
+  - 公式、Predicate 的欄位形狀~~、引用的寫法、已軟刪除的定義佔不佔名稱~~，由 W-03 的設計定案〔待討論〕；W-03 設計第二版 §2.1、§2.3 的形狀是草案。引用的寫法（存 ID，見 [21](../cross-cutting/21-relations.md) §2）和已軟刪除的定義不佔名稱（上面）在 2026-12-08 照 F-00 設計提案 §2.3、§3.5 定下。
   - 結構化內容是權威、statement 是摘要的規則同樣適用〔推得：D261、D312〕。
   - 名詞是資料形狀的唯一來源；現在不擴充實體、關係和 aggregate 邊界，細節見 [26](../cross-cutting/26-packaging-migration.md) §8.1 第 6 題〔共識：D313〕。
   - ~~這是語意規格之後的發展方向（D306），實作還沒授權，見 [26](../cross-cutting/26-packaging-migration.md) §8.1〔推得：D306、D312〕。~~ 2026-12-07 授權：排在恢復第 1 階段之前，先做基礎重構再做 W-03〔共識：D320〕。
-- **第 1 階段新增的欄位**〔共識：D250〕：表格的欄位之外，Rule 和 Clause 選填 `anchors`（錨定到 Lifecycle 的事件或狀態，見 §7.3）和 `decisionTable`（決策表內文，見 §8）；Scenario 選填 `eventPath`（Lifecycle 的事件序列，見 §7.5）。三者都是結構性引用或資源內容，不是新的關係（[21](../cross-cutting/21-relations.md) §2）。同一批寫入裡新建的節點用暫時代號互相引用（[24](../cross-cutting/24-mcp-skills.md) §1）。
+- **第 1 階段新增的欄位**〔共識：D250〕：表格的欄位之外，Rule~~ 和 Clause~~ 選填 `anchors`（錨定到 Lifecycle 的事件或狀態，見 §7.3）和 `decisionTable`（決策表內文，見 §8）；Scenario 選填 `eventPath`（Lifecycle 的事件序列，見 §7.5）。三者都是結構性引用或資源內容，不是新的關係（[21](../cross-cutting/21-relations.md) §2）。同一批寫入裡新建的節點用暫時代號互相引用（[24](../cross-cutting/24-mcp-skills.md) §1）。
 - **寫入時就拒絕的錯誤**〔共識：D250〕：資源本身就看得出來、和其他資源無關的錯誤，寫入時拒絕；牽涉其他資源的照 D110 只產生診斷。拒絕的有：
-  - Scenario 的步驟順序不是 `Given* → When+ → Then+`（spec-tool 也是寫入時拒絕）；
-  - 關係的目標存在但種類不在允許範圍內，或同一個關係重複；只檢查這次寫入新加的關係；原本就有、因為目標改變（例如 Rule 和 Clause 互轉）或繞過服務而變成種類不對的關係，牽涉其他資源，照 D110 只產生診斷〔推得：D110、D250〕；
+  - ~~Scenario 的步驟順序不是 `Given* → When+ → Then+`（spec-tool 也是寫入時拒絕）；~~ D331 之後步驟分成三段，結構上就是合法的順序，不需要這項檢查（下方「內部模型和 Gherkin 分開」）〔推得：D331〕；Scenario 的 `when`、`then` 是空的照樣拒絕；
+  - 關係的目標存在但種類不在允許範圍內，或同一個關係重複；只檢查這次寫入新加的關係；原本就有、因為目標改變~~（例如 Rule 和 Clause 互轉）~~或繞過服務而變成種類不對的關係，牽涉其他資源，照 D110 只產生診斷〔推得：D110、D250〕；
+  - Rule 的 `constrains` 指向自己的 `parent`（同一個資源本身就看得出來）〔推得：D336〕；
   - 錨點的種類和目標的組合不允許（§7.3）；
   - 決策表本身不一致：`when` 用了不在自己 domain 裡的值、引用不存在的條件或輸出、domain 是空的、規則 ID 重複、deny-overrides 沒有指定 deny 值、`guards[]` 引用不存在的輸出或不在輸出 domain 裡的值（§8）。
     - 決策表改用 `bedrock/decision` 的格式（D326），寫入時拒絕的清單照新格式改寫，由 W-03 的設計定案〔待討論〕。
@@ -53,29 +74,35 @@
 
 - **關係**：
   - `motivates`：Story→Feature。
-  - `demonstrates`：Scenario→Rule、Clause、Feature、Contract。這是規格關係，不代表測試覆蓋。
-  - `constrains`：Contract／Clause→Feature／Rule。
+  - `demonstrates`：Scenario→Rule、~~Clause、~~Feature~~、Contract~~（D336）。這是規格關係，不代表測試覆蓋。
+  - `constrains`：~~Contract／Clause→Feature／Rule~~ Rule→Feature、Rule（D336）。
 - **沿用 spec-tool 的結構驗證**〔推得：D165〕（spec-tool `src/v1/storage.ts`、`client.ts`、`scenario.ts`，見 [spec-tool 調查](../research/spec-tool.md)）：
-  - `constrains` 的目標：Contract 只能指向 Feature；Clause 可以指向 Feature 或 Rule。Clause 寫了 `constrains` 時完整取代 Contract 的範圍，不是聯集。
-  - 關係至少要有一個目標：Story 的 `motivates`、Scenario 的 `demonstrates`、Contract 的 `constrains`；Clause 的 `constrains` 有寫就不能是空的。
-  - Scenario 的 title 和每一步的文字都只能一行；「一行」不含任何換行字元（Unicode 的強制斷行字元：LF、VT、FF、CR、NEL、U+2028、U+2029；spec-tool 拒絕其中的 CR、LF、U+2028、U+2029）〔推得：D165〕。
-  - Feature 和 Contract 的 title 也只能一行〔共識：D253〕。
-  - 步驟的關鍵字只存 `given`、`when`、`then`；And、But 是匯出時的呈現。
+  - ~~`constrains` 的目標：Contract 只能指向 Feature；Clause 可以指向 Feature 或 Rule。Clause 寫了 `constrains` 時完整取代 Contract 的範圍，不是聯集。~~ D336 之後 Rule 的 `constrains` 指向 Feature 或 Rule，加在所屬的 Feature 之外，沒有預設範圍可以取代〔共識：D336〕。
+  - 關係至少要有一個目標：Story 的 `motivates`、Scenario 的 `demonstrates`~~、Contract 的 `constrains`~~；~~Clause~~ Rule 的 `constrains` 有寫就不能是空的。
+  - Scenario 的 title 和每一步的文字都只能一行；「一行」不含任何換行字元（Unicode 的強制斷行字元：LF、VT、FF、CR、NEL、U+2028、U+2029；spec-tool 拒絕其中的 CR、LF、U+2028、U+2029）〔推得：D165〕。D331 之後「每一步的文字」指步驟片段陣列匯出後的文字：文字片段不能有換行字元，名詞引用顯示的 `title` 本來就是一行〔推得：D165、D331〕。
+  - Feature~~ 和 Contract~~ 的 title 也只能一行〔共識：D253〕。
+  - ~~步驟的關鍵字只存 `given`、`when`、`then`；And、But 是匯出時的呈現。~~ D331 之後步驟存在三段裡，沒有關鍵字欄位；And、But 照樣是匯出時的呈現〔推得：D331〕。
 - **Rule、Clause 的 ID 和刪除**（2026-12-07 起 Rule、Clause 不再內嵌，D321；下面劃掉的是內嵌時的規則）：
-  - Rule 和 Clause 的 ID 也由工具配發，呼叫端不能指定〔推得：D134、D165〕；換 Feature、Rule 和 Clause 互轉都不改 ID（spec-tool 的規則，見 [spec-tool 調查](../research/spec-tool.md)）〔推得：D165〕。
-  - Rule 和 Clause 互轉之後，其他節點指向它、但種類不再允許的關係（例如 Clause 的 `constrains` 指向轉成 Clause 的節點），牽涉其他資源，照 D110 只產生診斷，不擋這次寫入〔推得：D110、D250〕。
+  - Rule~~ 和 Clause~~ 的 ID 也由工具配發，呼叫端不能指定〔推得：D134、D165〕；換 Feature~~、Rule 和 Clause 互轉~~都不改 ID（spec-tool 的規則，見 [spec-tool 調查](../research/spec-tool.md)）〔推得：D165〕。
+  - ~~Rule 和 Clause 互轉之後，其他節點指向它、但種類不再允許的關係（例如 Clause 的 `constrains` 指向轉成 Clause 的節點），牽涉其他資源，照 D110 只產生診斷，不擋這次寫入〔推得：D110、D250〕。~~ D336 之後沒有互轉。
+  - **搬移和重排**〔推得：D321、D67〕：搬到另一個 Feature 只改 `parent`，重排只改 `rank`，ID 不變，只寫這條 Rule 的檔案；批次寫入的建立和搬移用位置（最前、最後、某條 Rule 之前或之後）表示，不寫 `rank`（上面「`rank`」）。Feature 的 `update` 不碰它的 Rule，Feature 的資料也不帶 Rule；要一次建立 Feature 和它的 Rule，就在同一批裡分別建立，用暫時代號連起來（[24](../cross-cutting/24-mcp-skills.md) §1）。
   - ~~兩個檔案有同一個內嵌節點 ID 時，寫入只拒絕這次新加進來的重複；既有的重複由 validate 產生診斷、擋 merge，可以從其中一個檔案直接拿掉那一份（另一份還沒刪除時），不留刪除標記〔共識：D255〕。~~
     - ~~「另一份還沒刪除」指那一份本身沒有刪除標記，而且所在的 Feature 或 Contract 也沒有軟刪除〔推得：D58、D255〕。~~
     - ~~兩個變更集可能各拿掉不同的一份，合起來讓 ID 完全消失；所以 merge 前的驗證要確認目標分支上存在的內嵌節點 ID，在 merge 結果裡仍然存在（可以是軟刪除），否則擋 merge〔推得：D252、D255〕。~~
     - 2026-12-07 由 D321 拿掉：ID 就是檔名，同一個 ID 出現在兩個檔案在格式上不可能；ID 消失的檢查併進資源檔不見的檢查（[21](../cross-cutting/21-relations.md) §4）〔共識：D321〕。
-  - 「新加的關係」以節點判斷：搬到另一個檔案的 Rule 或 Clause，原本就有的關係不算新加〔推得：D110、D250〕。D321 之後搬移只改 `parent`，同樣不算新加〔推得：D110、D321〕。
+  - 「新加的關係」以節點判斷：搬到另一個檔案的 Rule~~ 或 Clause~~，原本就有的關係不算新加〔推得：D110、D250〕。D321 之後搬移只改 `parent`，同樣不算新加〔推得：D110、D321〕。
   - ~~刪除 Rule 或 Clause 是軟刪除：帶刪除標記留在檔案裡，可以用同一個 ID 復原；指向它的關係照 D110 的「已軟刪除」只產生警告；讀取、匯出和交接預設排除已刪除的節點〔共識：D252〕。~~ 2026-12-07 由 D321 修訂：Rule、Clause 是自己的資源，軟刪除照一般的 D58〔共識：D321〕。
-- **規則**：Rule 和 Clause 有明確的 owner；Feature 不一定要有 Story 或 Scenario。~~獨立的 Contract 只用在跨 Feature、又需要獨立治理的情況~~：2026-12-03 改成下一條的統一規則，拿掉「獨立治理」的說法，因為沒有機制支撐（D260）。
-- **Contract 的使用時機**〔共識：D260〕：Contract 只用在兩種情況，其他一律寫成所屬 Feature 的 Rule：
-  1. OpenAPI 表達不了的外部契約，例如 CLI、檔案格式、SDK 介面、事件（D141）。HTTP 介面的形狀一律寫在 OpenAPI，不另外寫成 Contract；schema 表達不了的 HTTP 行為約束屬於這一種（OpenAPI 表達不了的外部契約），寫成 Clause，用 `governedBy` 指向 operation（見 [16](16-api-contract.md)）〔共識：D141、D260〕。
-  2. 同時適用於多個 Feature 的義務，用 `constrains` 表達。
-  - 這條規則取代原本三處互相衝突的說法：上一條的「跨 Feature、又需要獨立治理」、D141 的「只用在外部契約」，和 §7.4 lint 原本的「空的狀態機改寫成 Contract、Clause」。
+- **規則**：Rule~~ 和 Clause~~ 有明確的 owner（D336 之後就是所屬的 Feature）；Feature 不一定要有 Story 或 Scenario。~~獨立的 Contract 只用在跨 Feature、又需要獨立治理的情況~~：2026-12-03 改成下一條的統一規則，拿掉「獨立治理」的說法，因為沒有機制支撐（D260）。
+- **Contract 的使用時機**〔共識：D260〕：~~Contract 只用在兩種情況，其他一律寫成所屬 Feature 的 Rule：~~
+  1. ~~OpenAPI 表達不了的外部契約，例如 CLI、檔案格式、SDK 介面、事件（D141）。HTTP 介面的形狀一律寫在 OpenAPI，不另外寫成 Contract；schema 表達不了的 HTTP 行為約束屬於這一種（OpenAPI 表達不了的外部契約），寫成 Clause，用 `governedBy` 指向 operation（見 [16](16-api-contract.md)）〔共識：D141、D260〕。~~
+  2. ~~同時適用於多個 Feature 的義務，用 `constrains` 表達。~~
+  - ~~這條規則取代原本三處互相衝突的說法：上一條的「跨 Feature、又需要獨立治理」、D141 的「只用在外部契約」，和 §7.4 lint 原本的「空的狀態機改寫成 Contract、Clause」。~~
   - ~~Rule 和 Clause 要不要合併成一種節點，見 §9〔時機已定：D260〕。~~ 2026-12-07 改成基礎重構期間決定，見 §9〔時機已定：D322〕。
+  - **2026-12-08 由 D336 改寫**〔共識：D336〕：Contract 和 Clause 拿掉，D260 的兩種用法都寫成 Feature 的 Rule：
+    1. OpenAPI 表達不了的外部契約（CLI、檔案格式、SDK 介面、事件，D141）寫成介面 Feature（例如「MCP 介面」「commit trailer 格式」）的 Rule。HTTP 介面的形狀照舊寫在 OpenAPI；schema 表達不了的 HTTP 行為約束寫成 Rule，用 `governedBy` 指向 operation（見 [16](16-api-contract.md)）。
+    2. 同時適用於多個 Feature 的義務，寫成所屬 Feature 或共用政策 Feature 的 Rule，用 `constrains` 連到其他 Feature 或 Rule。
+  - 介面 Feature 的 Rule 在 D334 的 Partition 分配設計完成之前標「不需要 UI」（`uiNotNeeded`）：這是撰寫指引，寫進 skill（P1-29、W-03j），不是機械檢查的規則〔共識：D336〕。
+  - 依據是 F-B6 的對照：uiux dogfood 的 430 條 Clause 有 90% 自己寫範圍，互轉從來沒有發生；S 模型表達不了「某個 Feature 自己的規則又約束別的 Feature」，範圍擴大要互轉，繼承的範圍改變也不進 Impact（[F-00 設計提案](../research/f00-foundation.md) §7）〔背景〕。
 - **領域定義和非功能需求**〔共識：D267〕：
   - ~~dogfood 期間，領域定義寫成定義類的 Rule，集中在一個 Feature，加上一個最小的標示，讓覆蓋排除這些 Rule（§6）。~~
   - ~~標示是 Rule 上的選填欄位 `definition: true`，Clause 沒有這個欄位；測試依據覆蓋（§6）和 UI 需求覆蓋（D84）都排除它；照常可以被 `{{ref}}` 引用，也照常進 Impact〔共識：D280〕。~~
@@ -84,17 +111,22 @@
   - ~~要不要有專用的定義資源，見 §9〔時機已定：D267〕。~~ 2026-12-07 由 D321 決定：要，就是名詞節點〔共識：D321〕。
 - **Gherkin 限制**：步驟順序是 `Given* → When+ → Then+`，每一步一行；不支援 Background、Outline、表格。
   - **內部模型和 Gherkin 分開**〔共識：D331〕：Scenario 的內部模型依需要重新設計（例如步驟可以帶參數、綁到名詞），不再等於 spec-tool 的 Gherkin 子集；Gherkin 只是匯出格式，匯出負責展開成合法的子集，這一條的限制（步驟順序、每一步一行、不支援 Background、Outline、表格）和下面的最小匯出照舊是匯出結果的限制。
-    - 內部模型的欄位、步驟參數怎麼綁到名詞、寫入時要不要照舊檢查步驟順序，由 F-00（基礎）和 W-03 的設計定案〔待討論〕。
-  - 〔共識：D66〕D59 之後 Gherkin 只是匯出格式。內部用 JSON 儲存步驟，關鍵字是一個不帶語言的欄位（例如 `"keyword": "given"`）；匯出時可以選擇關鍵字的語言，預設英文；步驟文字不限語言。
+    - ~~內部模型的欄位、步驟參數怎麼綁到名詞、寫入時要不要照舊檢查步驟順序，由 F-00（基礎）和 W-03 的設計定案〔待討論〕。~~ 2026-12-08 照 F-00 設計提案 §5 定下基礎，例子表和值的佔位由 W-03 定：
+    - **三段步驟**〔推得：D331〕：Scenario 存 `given`（可以是空的）、`when`、`then`（各至少一步）三個步驟陣列。Gherkin 的 `Given* → When+ → Then+` 直接是結構，寫不出不合法的順序，寫入時不需要檢查順序，也沒有關鍵字欄位。
+    - **步驟文字是片段陣列**〔推得：D324、D331〕：步驟是 `{ text: <片段陣列> }`，片段是文字，或指向名詞的引用（匯出時換成名詞的 `title`；名詞改了 Scenario 受影響，D147）。步驟只能引用名詞，不能引用 Rule。這是沒有例子表的 Scenario「綁到名詞」的方式。
+    - 值的佔位（匯出時換成例子列的值）是另一種片段，指向定義的 ID，只在有例子表、而且那個定義列在例子表的欄時合法；細節由 W-03 的設計定案〔待討論〕。
+    - MCP 可以把步驟寫成字串，照 [21](../cross-cutting/21-relations.md) §2 的字串寫法解析〔推得：D324〕。
+  - 〔共識：D66〕D59 之後 Gherkin 只是匯出格式。內部用 JSON 儲存步驟，~~關鍵字是一個不帶語言的欄位（例如 `"keyword": "given"`）~~ D331 之後是不帶語言的三段（上面）〔推得：D331〕；匯出時可以選擇關鍵字的語言，預設英文；步驟文字不限語言。
   - **第 1 階段的最小匯出**〔共識：D250〕：
-    - 透過 API 匯出，範圍是一個 Feature 或一個 Contract；第 1 階段從變更集讀，從長期分支讀等交接（P1-16）需要讀 Git 物件時一起做〔推得：D250〕；一個範圍一個 `.feature` 檔，`Feature:` 標頭用 Feature 或 Contract 的 title。
-    - 內容是 `demonstrates` 範圍內節點（Feature 本身和它的 Rule；Contract 本身和它的 Clause）的手寫 Scenario。每個 Scenario 帶 `@spec:id:<id>` 和每個 `demonstrates` 目標的 `@spec:demonstrates:<id>` tag（已軟刪除的目標不列，範圍外的目標照列〔推得：D252〕），沿用 spec-tool 的寫法和只有這兩種 tag 的限制。
+    - 透過 API 匯出，範圍是一個 Feature~~ 或一個 Contract~~（D336）；第 1 階段從變更集讀，從長期分支讀等交接（P1-16）需要讀 Git 物件時一起做〔推得：D250〕；一個範圍一個 `.feature` 檔，`Feature:` 標頭用 Feature~~ 或 Contract~~ 的 title。
+    - 每一段的第一步用那一段的關鍵字（Given、When、Then），其餘用 And〔推得：D66、D331〕。
+    - 內容是 `demonstrates` 範圍內節點（Feature 本身和它的 Rule~~；Contract 本身和它的 Clause~~）的手寫 Scenario。每個 Scenario 帶 `@spec:id:<id>` 和每個 `demonstrates` 目標的 `@spec:demonstrates:<id>` tag（已軟刪除的目標不列，範圍外的目標照列〔推得：D252〕），沿用 spec-tool 的寫法和只有這兩種 tag 的限制。
       - 例子表的列是例外：每一列匯出成自己的 Scenario，帶 `@spec:id:<列的 ID>`，另外加 `@spec:examples:<Scenario ID>`〔共識：D321〕。
     - 關鍵字語言是參數，預設英文；只接受 Gherkin 官方支援的語言代碼。
-    - 步驟順序在寫入時就檢查（見下方「寫入時就拒絕的錯誤」），匯出時不會遇到不合法的 Scenario。
+    - ~~步驟順序在寫入時就檢查（見下方「寫入時就拒絕的錯誤」），匯出時不會遇到不合法的 Scenario。~~ D331 之後步驟的三段在結構上就是合法的順序，匯出時不會遇到不合法的 Scenario〔推得：D331〕。
     - 匯出結果要能被標準的 Gherkin parser（`@cucumber/gherkin`，當 devDependency 用在測試）解析。
     - 模型衍生的 Scenario（§7.5）由參數另外要求，輸出成另一個檔案，tag 見 §7.5。
-      - 要附哪些 Lifecycle 的衍生檔，照 [18](18-handoff.md) §2.1 交接的展開規則：範圍內沒刪除的 Rule、Clause 錨定的 Lifecycle、決策表條件引用的 Lifecycle，加上匯出的手寫 Scenario 的 `eventPath` 用到的 Lifecycle；每份 Lifecycle 一個 `.derived.feature` 檔〔共識：D285〕。
+      - 要附哪些 Lifecycle 的衍生檔，照 [18](18-handoff.md) §2.1 交接的展開規則：範圍內沒刪除的 Rule~~、Clause~~ 錨定的 Lifecycle、決策表條件引用的 Lifecycle，加上匯出的手寫 Scenario 的 `eventPath` 用到的 Lifecycle；每份 Lifecycle 一個 `.derived.feature` 檔〔共識：D285〕。
     - 不做 Background、Outline、表格和反向匯入。
   - **例子表**〔共識：D312〕：例子表存成結構化內容，每一列綁到名詞；匯出 Gherkin 時每一列展開成一個 Scenario，維持上面不支援表格和 Outline 的限制。
     - 例子表是 Scenario 的結構化形式：一列是一組綁到名詞的值，照樣用 `demonstrates` 指向 Rule〔共識：D318〕。
@@ -131,14 +163,14 @@
 
 | 畫面 | 內容 | 用途 |
 | --- | --- | --- |
-| 大綱樹 | Story → Feature → Rule；Contract → Clause；Scenario 列在它 `demonstrates` 的節點底下 | 瀏覽和撰寫時掌握整體結構 |
-| 追溯矩陣 | 每條 Rule（和 Clause）一列，欄位是 `demonstrates` 它的 Scenario、`realizes` 它的 View 或 Flow、`governedBy` 的 API operation、`verifies` 它的測試案例；空格就是缺口，和 D84 的需求覆蓋、測試依據覆蓋用同一份計算 | 審查和 G2 前找缺口；可以用 Feature、Partition 篩選 |
+| 大綱樹 | Story → Feature → Rule；~~Contract → Clause；~~（D336）Scenario 列在它 `demonstrates` 的節點底下 | 瀏覽和撰寫時掌握整體結構 |
+| 追溯矩陣 | 每條 Rule~~（和 Clause）~~一列，欄位是 `demonstrates` 它的 Scenario、`realizes` 它的 View 或 Flow、`governedBy` 的 API operation、`verifies` 它的測試案例；空格就是缺口，和 D84 的需求覆蓋、測試依據覆蓋用同一份計算 | 審查和 G2 前找缺口；可以用 Feature、Partition 篩選 |
 | 局部關聯圖 | 以一個節點為中心，畫出一到兩層的關聯和結構性引用 | 看某條 Rule 或某個 View 牽動哪些資源；和 Impact（[21](../cross-cutting/21-relations.md) §5）共用衍生索引 |
 
 - 不做全域關聯圖：節點一多就無法閱讀。
 - 沒啟用的模組，追溯矩陣不顯示對應的欄位（D46）。
 - ~~**測試依據覆蓋**〔D242〕：有宣告（Scenario `demonstrates`、測試案例 `verifies`），加上錨定在轉換上的 permission、invariant Rule 和錨定在狀態上的 invariant Rule 由衍生路徑示範的「衍生」~~：2026-12-03 改成下一條（D264，修訂 D242、D248）。
-- **測試依據覆蓋**〔共識：D264〕：決定一條 Rule 或 Clause 算不算有測試依據，是 G2 的檢查項目。每條 Rule、Clause 至少要有一個被接受的驗證依據，並回報依據的種類：
+- **測試依據覆蓋**〔共識：D264〕：決定一條 Rule~~ 或 Clause~~ 算不算有測試依據，是 G2 的檢查項目。每條 Rule~~、Clause~~ 至少要有一個被接受的驗證依據，並回報依據的種類：
 
   | 種類 | 條件 |
   | --- | --- |
@@ -155,11 +187,11 @@
   - 錨點或決策表所在的 Lifecycle 已軟刪除時，不算驗證依據，也不加檢查標示；「通過檢查器」只看缺口和矛盾，重疊、到不了的規則和 guard 檢查不影響〔推得：D264、D257〕。
   - ~~標成領域定義的 Rule 不能直接搬成 Clause（Clause 沒有這個欄位），要先拿掉標示〔推得：D280〕。~~ D321 拿掉 `definition` 欄位之後不再適用。
   - 可能的組合是 0 個的決策表（例如全部宣告成不可能）不算通過檢查器；衍生路徑被截斷時，不在列出路徑上的錨點算「檢查沒有完成」，列出路徑上的照樣算〔推得：D264、D276〕。
-  - Scenario `demonstrates` Feature 或 Contract 時，不展開到底下的 Rule、Clause；一份豁免涵蓋那個 `model` digest 下全部的必要 assertion FAIL，主張裡寫出豁免的 Decision〔推得：D84、D265、D278〕。
+  - Scenario `demonstrates` Feature~~ 或 Contract~~ 時，不展開到底下的 Rule~~、Clause~~；一份豁免涵蓋那個 `model` digest 下全部的必要 assertion FAIL，主張裡寫出豁免的 Decision〔推得：D84、D265、D278〕。
   - 介面上的標籤寫成「衍生路徑的依據」，避免和 Evidence 資源混淆〔推得：D264〕。
   - **invariant 錨點連到 Predicate 時**〔共識：D312〕：上表 invariant 錨點的第二個條件「那份 Lifecycle 的檢查有完成」換成「Predicate 在例子表上都成立，而且沒有已知矛盾」；顯示時照 D265 寫明實際的層級（例子一致或抽樣通過），不寫「經過檢查」。寫法見 §7.3。
     - ~~「例子表都成立」指哪些例子，W-03 設計時決定，開工前提出設計給 owner 確認〔時機已定：D318〕。~~ 2026-12-07 由 D327 決定如下。
-    - 「例子表都成立」的範圍〔共識：D327〕：整個 Workspace 裡落在錨定處的例子列，加上 `demonstrates` 錨點所在 Rule（或 Clause）的 Scenario 裡、在那份 Lifecycle 上沒有位置的列；範圍至少要有一列。「落在錨定處」怎麼從列的事件序列和預期狀態判斷，由 W-03 的設計定案〔待討論〕。
+    - 「例子表都成立」的範圍〔共識：D327〕：整個 Workspace 裡落在錨定處的例子列，加上 `demonstrates` 錨點所在 Rule~~（或 Clause）~~的 Scenario 裡、在那份 Lifecycle 上沒有位置的列；範圍至少要有一列。「落在錨定處」怎麼從列的事件序列和預期狀態判斷，由 W-03 的設計定案〔待討論〕。
     - 列落在錨定處、Predicate 卻不成立，是已知矛盾（§7.4）〔共識：D327〕。
   - **「抽樣通過」不是依據的種類**〔共識：D312〕：「抽樣通過」是新的顯示類別，不是上表的種類；要算驗證依據時，照上表的「其他」由人在 review 接受。
   - **證據層級和依據種類分開標示**〔共識：D312〕：證據層級（結構正確、例子求值一致、抽樣通過、證明，D306）和上表的依據種類分開標示。
@@ -175,7 +207,7 @@
 
 ### 7.1 定位
 
-- 有生命週期的主體（例如變更集、專案、Review 留言串）可以建一個選用的一等資源 Lifecycle，用 merifold 的有限狀態行為模型描述主體的狀態和事件；它不是整個語意模型必經的骨幹，沒有生命週期的內容維持 Rule、Clause 和 Contract〔共識：D231〕。
+- 有生命週期的主體（例如變更集、專案、Review 留言串）可以建一個選用的一等資源 Lifecycle，用 merifold 的有限狀態行為模型描述主體的狀態和事件；它不是整個語意模型必經的骨幹，沒有生命週期的內容維持 Rule~~、Clause 和 Contract~~〔共識：D231〕。
 - 有 Lifecycle 的範圍裡，模型管順序，Rule 管條件：哪些事件在哪個狀態能發生、會到哪裡，以 Lifecycle 為準；條件和資料以錨定在那個轉換上的 Rule 為準〔共識：D232〕。
 - **什麼時候用**〔共識：D250〕：主體有會停留的狀態，而且同一個事件在不同狀態下能不能發生、結果不同。試作裡模型找得到的是順序和可達性的缺口；資料條件、安全、兩份儲存不一致、崩潰復原這幾類模型幫不上，仍然只寫 Rule。
 - **細化的方式**〔共識：D250〕：大多是加正交的面向（member）、把一個轉換展開成子流程，或拆開一個狀態。抽象版不另外手寫，而是投影到某個 member、再把細狀態併進粗狀態的折疊檢視（§7.5）。
@@ -185,10 +217,19 @@
 ### 7.2 內容
 
 - **specdesk 自己的格式**〔共識：D323〕：2026-12-07 起 Lifecycle 不原樣存放 `bedrock/lifecycle` 的 Config。member、狀態、事件、assertion 各是一個元素，帶內部 ID 和英文識別名稱 `key`；說明、發動者、條件事件、過渡步驟、中斷（D300）和必要標示寫在同一個元素上，每個元素只寫一次；轉換、合成、折疊用元素的 ID 引用。分析時編譯成 `bedrock/lifecycle` 的 Config，分析結果和原樣存放時相同（D310）。
+  - **編譯名稱和「相同」的意思**〔共識：D337〕：編譯時名稱一律用元素 ID 衍生的名稱（`x` 加上 ID 去掉連字號的 32 位十六進位），分析只看 digest 涵蓋的內容，改 `key` 不改變任何分析結果；以 `key` 為名稱的 Config 只用在給人看的 Config 檢視和等價性測試。上一句的「相同」指判定、數量、可達狀態、覆蓋的義務相同（可達狀態數、可用事件表、衍生案例數、每一條 assertion 的結果、`define()` 的診斷、整合層 lint 標出的項目），同樣長度的見證路徑可以和舊格式不同（試作 slice A 的三份模型各有 10 條）。
+    - bedrock 回傳的名稱（快照、事件、診斷的 `path`）去掉 `x` 就是元素 ID，再對到元素的位置和 `key`、title 顯示；診斷訊息裡的名稱換成 `key`〔推得：D337〕。
   - digest 以行為的投影計算（結構和 ID），不含說明和 `key`，所以只改說明不會讓交接過期，也不讓 Lifecycle 矛盾的豁免失效（[18](18-handoff.md) §2.1）〔共識：D323〕。
+    - digest 包含元素上的旗標（事件的發動者、條件事件、中斷，狀態的過渡步驟，assertion 的必要標示：凡是會改變檢查結果的旗標都算行為）和 `fold`，只排除說明（`title`、狀態的敘述、主體的 title 和 summary）、`key`、`notes` 和 `derivedFrom`；改發動者或過渡步驟會讓交接過期、讓豁免失效。D250 曾把過渡步驟列為說明（下面劃掉的「文字只放外殼」），由 D339 修訂〔共識：D339〕。
   - assertion 的必要或探索性必填（`necessary: true` 或 `false`），沒有預設值，缺少時寫入拒絕〔共識：D323〕。
   - D300 的中斷事件、D301 的 fold 鏈照原本的語意搬進新格式〔推得：D300、D301、D323〕。
-  - 元素的欄位和 JSON 形狀、合成重用同一個 def 時的引用路徑、`key` 不重複的範圍是否沿用下面「名稱」的三種、編譯器放在 bedrock 還是 specdesk（照 D325 的內聚準則），由 F-00 定案〔待討論〕。
+  - ~~元素的欄位和 JSON 形狀、合成重用同一個 def 時的引用路徑、`key` 不重複的範圍是否沿用下面「名稱」的三種、編譯器放在 bedrock 還是 specdesk（照 D325 的內聚準則），由 F-00 定案〔待討論〕。~~ 2026-12-08 照 [F-00 設計提案](../research/f00-foundation.md) §4 定下：
+  - **檔案結構**〔推得：D323、D54〕：`subject`、`root`（根機器的元素 ID）、`machines`（以元素 ID 為 key，所有 FSM 和合成的宣告都攤平在這裡）、選填的 `fold`、`notes`、`derivedFrom`。Config 的 `defs` 只是詞法範圍；元素用 ID 引用，不需要詞法範圍，編譯時其他機器都放進根的 `defs`。元素的完整欄位和例子見設計提案 §4.2、§4.13。
+  - **元素**〔推得：D323〕：機器（FSM 或合成）、member、狀態、事件、signal、observable、assertion 各有工具配發的 UUIDv7 和 `key`；route 沒有自己的 ID。FSM 的初始狀態寫在 FSM 上；說明和旗標（`title`、發動者、條件事件、中斷）只寫在根的公開事件上，因為錨點只能指向公開事件、衍生 Gherkin 只用公開事件的 title（§7.3、§7.5），寫在 member 內部的事件上時拒絕寫入。同一台 FSM 被好幾個 member 使用時，狀態的敘述共用，顯示和衍生 Gherkin 前面加上 member 的 title。
+  - **`key` 的範圍**〔推得：D250、D323〕：照下面「名稱」的寫法，套用到所有元素；機器在整份 Lifecycle 內唯一，member 在同一個合成內，狀態在同一台 FSM 內，事件、signal、observable、assertion 各自在同一台機器內，不同種類可以同名。
+  - **合成重用 def 時的引用路徑**〔推得：D323〕：指向合成裡的狀態時另外寫 member 路徑，也就是從根往下到那台 FSM 的 member ID 陣列；根是合成時一定要寫，即使那台 FSM 現在只被一個 member 使用。顯示時寫成 D256 的 `outer.inner=state`。
+  - **MCP 的 key 檢視**：讀取時回傳以 `key` 為 key、`id` 放在裡面的形狀〔推得：D323〕；寫入是整份取代，元素帶 `id` 就是那個既有的元素（可以改 `key`，這就是改名），沒帶 `id` 時同一個範圍裡同 `key` 的既有元素沿用它的 ID，找不到的 `key` 是新元素，沒出現的既有元素就是移除（引用照 §7.3「名稱被刪掉時」）〔共識：D342〕。
+  - **編譯器放在 specdesk**〔推得：D325、D337〕：元素格式是 specdesk 自己的格式，帶發動者、條件事件、過渡步驟、中斷、必要標示、敘述這些 specdesk 的概念；編譯器和把結果對回元素的程式跟著格式。編譯名稱照 D337 用 ID 衍生的名稱之後，bedrock 的輸出本來就以元素為單位，`bedrock/lifecycle` 不需要改。
   - 下面的表格和接下來劃掉的幾條是 D250 原本的格式，保留作歷史紀錄。
 
 | 欄位 | 內容 |
@@ -206,8 +247,8 @@
   - ~~編譯成 merifold Config 的專用撰寫格式列入 [backlog](../backlog.md)，當長期研究；常見 Lifecycle 修改的 MCP 巨集操作在 dogfood 之後評估（[24](../cross-cutting/24-mcp-skills.md) §3）〔共識：D262〕。~~
   - 2026-12-07 由 D323 修訂上面兩條的撰寫格式：specdesk 自己的格式就是撰寫和儲存的格式，不再有外殼和 Config 兩份，backlog 的長期研究拿掉。常見 Lifecycle 修改的 MCP 巨集操作照 D262 在 dogfood 之後評估〔共識：D323〕。
 - ~~**文字只放外殼**〔共識：D250〕：`model` 只放 merifold 解讀行為用的欄位。title、敘述、過渡步驟這類說明寫在外殼；`model` 裡出現這些欄位時拒絕寫入。這樣只改說明不會改到模型的 digest（[18](18-handoff.md) §2.1）。~~
-- **名稱**〔共識：D250〕：member、狀態、事件名稱是英文識別名稱（小寫開頭的 camelCase），~~屬於保留名稱（§7.6、[20](../cross-cutting/20-storage-identity.md) §3）~~（D323 之後是元素的 `key`，改名只改 `key`，不是保留名稱）；中文放在~~外殼的~~ title 和敘述。不重複的範圍分開算：member 名稱之間、同一個 member 的狀態名稱之間、公開事件名稱之間，三者可以同名（試作的變更集模型就有同名的 member 和事件）。
-- ~~**模型裡的識別名稱**〔推得：D250〕：「文字只放外殼」也涵蓋名稱，所以 `model` 裡所有的識別名稱（根的 `id`、`defs` 的名稱、assertion、observable、signal 的名稱）和 member、狀態、事件一樣用英文識別名稱。~~ 主體的 title 和 Feature、Contract 一樣只能一行（D253）。
+- **名稱**〔共識：D250〕：member、狀態、事件名稱是英文識別名稱（小寫開頭的 camelCase），~~屬於保留名稱（§7.6、[20](../cross-cutting/20-storage-identity.md) §3）~~（D323 之後是元素的 `key`，改名只改 `key`，不是保留名稱）；中文放在~~外殼的~~ title 和敘述。不重複的範圍分開算：member 名稱之間、同一個 member 的狀態名稱之間、公開事件名稱之間，三者可以同名（試作的變更集模型就有同名的 member 和事件）。D323 之後擴充到所有元素，見上面「`key` 的範圍」〔推得：D250、D323〕。
+- ~~**模型裡的識別名稱**〔推得：D250〕：「文字只放外殼」也涵蓋名稱，所以 `model` 裡所有的識別名稱（根的 `id`、`defs` 的名稱、assertion、observable、signal 的名稱）和 member、狀態、事件一樣用英文識別名稱。~~ 主體的 title 和 Feature~~、Contract~~ 一樣只能一行（D253）。
 - ~~**外殼和模型一致**〔推得：D250〕：外殼的 `events`、`states`、`fold`（以及 `assertions`〔推得：D250、D277〕）寫了模型裡沒有的名稱時拒絕寫入（同一個資源本身的不一致，§2）；直接改模型拿掉名稱時，同一次寫入要一起改外殼。~~ D323 之後每個元素只寫一次，沒有兩份要一致。事件 title 和狀態敘述只能一行（衍生 Gherkin 的步驟用它們，§2、§7.5）〔推得：D250〕。camelCase 的規則套用到所有事件的 `key`，包括 member 內部的事件〔推得：D250、D323〕。
 - ~~**merifold 的格式改變**〔共識：D250〕：`model` 照 merifold 的格式原樣存放，所以 merifold 的 Config 格式改變（例如 0.1 到 0.2）就是 Workspace 的 schema 改變。第一次公開發佈之前照 D112 由 Agent 或一次性的腳本調整。~~ 2026-12-07 由 D323 修訂：Config 不再是 Workspace 格式，`bedrock/lifecycle` 可以照 D310 調整；Workspace 的格式版本照 D332〔共識：D323、D332〕。
 - **檢查的預算**〔共識：D250〕：`define()`、`verifyAssertions` 和整合層檢查都帶上限（可達狀態數、時間），數值在實作時決定。模型本身有效、只是超過上限時，寫入照樣成功，產生「檢查沒有完成」的診斷，照 D241 處理。
@@ -215,9 +256,10 @@
 
 ### 7.3 錨點
 
-- Rule 和 Clause 可以錨定到 Lifecycle 的狀態或轉換〔共識：D231〕。
-- **寫法**〔共識：D250〕：Rule 和 Clause 上的 `anchors[]`，每一筆是 `{ lifecycleId, event, kind }` 或 `{ lifecycleId, state, kind }`。
-  - D323 之後 `event`、`state` 存元素的內部 ID，MCP 的輸入和輸出可以寫 `key`，寫入時換成 ID〔共識：D323〕；欄位形狀由 F-00 定案〔待討論〕。
+- Rule~~ 和 Clause~~ 可以錨定到 Lifecycle 的狀態或轉換〔共識：D231〕。
+- **寫法**〔共識：D250〕：Rule~~ 和 Clause~~ 上的 `anchors[]`，每一筆是 `{ lifecycleId, event, kind }` 或 `{ lifecycleId, state, kind }`。
+  - D323 之後 `event`、`state` 存元素的內部 ID，MCP 的輸入和輸出可以寫 `key`，寫入時換成 ID〔共識：D323〕；~~欄位形狀由 F-00 定案〔待討論〕。~~
+    - 欄位形狀〔推得：D323〕：事件錨點 `{ lifecycleId, event: <事件 ID>, kind }`；狀態錨點 `{ lifecycleId, state: <狀態 ID>, member?: [<member ID>…], kind }`，`member` 是 §7.2 的 member 路徑，根是 FSM 時省略。MCP 的輸入每個位置可以寫 `key`、ID 或讀到的 `{ id, key }`（`id` 優先），輸出一律帶 `{ id, key }` 和顯示用的路徑字串。名稱寫法的檢查（camelCase）不再需要，因為存的是 ID。
   - `event` 只能是公開事件（合成的 `events` 裡的名稱；單一 FSM 的轉換事件），member 內部的事件不能錨定。「錨定在轉換上」就是 `event` 錨點。
   - ~~`state` 在合成裡寫成 `<member>=<state>`（巢狀合成用 member 路徑，例如 `outer.inner=state`〔共識：D256〕），單一 FSM 直接寫狀態名稱。~~ D323 之後存元素的 ID；`outer.inner=state` 這種路徑字串只用在顯示〔共識：D323〕。
   - 種類和允許的目標：
@@ -231,10 +273,10 @@
 
     不允許的組合在寫入時拒絕（§2 的寫入錯誤）。
   - 種類只描述用途，不再決定覆蓋；覆蓋照 §6 的驗證依據〔共識：D261〕。
-  - 細節〔推得：D110、D250〕：重複的錨點寫入時拒絕；決策表 `guards[].event` 必須是同一條 Rule 的 condition 錨點的事件，否則寫入時拒絕（同一個節點本身的不一致）；condition 錨定的事件存在、但不是條件事件，要看 Lifecycle 才知道，算 validate 的 error（[21](../cross-cutting/21-relations.md) §4 的種類不對）；錨點清單是集合，只換順序不算修改；Clause 也可以是 condition Rule；已刪除的節點不算 condition Rule；已軟刪除的 Lifecycle 不檢查「條件事件沒有 condition Rule」。
+  - 細節〔推得：D110、D250〕：重複的錨點寫入時拒絕；決策表 `guards[].event` 必須是同一條 Rule 的 condition 錨點的事件，否則寫入時拒絕（同一個節點本身的不一致）；condition 錨定的事件存在、但不是條件事件，要看 Lifecycle 才知道，算 validate 的 error（[21](../cross-cutting/21-relations.md) §4 的種類不對）；錨點清單是集合，只換順序不算修改；~~Clause 也可以是 condition Rule；~~已刪除的節點不算 condition Rule；已軟刪除的 Lifecycle 不檢查「條件事件沒有 condition Rule」。
   - ~~一條 Rule 在兩份 Lifecycle 上有同名事件的 condition 錨點時，寫那個事件名稱的 `guards[].event` 指的是哪一個並不明確，寫入時拒絕；作者要改名或拆開這條 Rule，guard 的格式維持 §8 的寫法〔共識：D274〕。~~ 2026-12-07 由 D323 拿掉這個限制：guard 引用事件元素的 ID，不會有歧義〔共識：D323〕。
-  - 語意節點和 Lifecycle 都可以用 `derivedFrom` 指向主題（21 §3「資源 → 主題」）；~~Rule、Clause 是內嵌節點，不帶 `derivedFrom`〔推得：D250〕。~~ D321 之後 Rule、Clause 是自己的資源，要不要帶 `derivedFrom` 由 F-00 定案〔待討論〕。
-- 錨點存在 Rule、Clause 上（D95 的原則 1），是結構性引用，不是第十種關係〔推得：D95、D242〕；目標檢查、衍生索引、Impact 照 [21](../cross-cutting/21-relations.md) 處理。
+  - 語意節點和 Lifecycle 都可以用 `derivedFrom` 指向主題（21 §3「資源 → 主題」）；~~Rule、Clause 是內嵌節點，不帶 `derivedFrom`〔推得：D250〕。~~ ~~D321 之後 Rule、Clause 是自己的資源，要不要帶 `derivedFrom` 由 F-00 定案〔待討論〕。~~ D321 之後 Rule 是自己的資源，照樣可以帶 `derivedFrom`（§2）〔推得：D95、D321〕。
+- 錨點存在 Rule~~、Clause~~ 上（D95 的原則 1），是結構性引用，不是第十種關係〔推得：D95、D242〕；目標檢查、衍生索引、Impact 照 [21](../cross-cutting/21-relations.md) 處理。
 - ~~D242 的「衍生」算 `event` 錨點的 permission、invariant Rule，以及錨定在 `state`、而且那個狀態出現在衍生路徑上的 invariant Rule（D248）~~：2026-12-03 改成 §6 的驗證依據：invariant 錨點是一種驗證依據，permission 錨點只顯示「事件可達」，不算覆蓋（D264）。
 - **invariant 錨點可以連到 Predicate**〔共識：D312〕：invariant 錨點可以連到一個 Predicate（§2「名詞、公式和 Predicate」）；這時算不算驗證依據照 §6「invariant 錨點連到 Predicate 時」。和 Lifecycle assertion 的直接連結仍照 D261 延到 dogfood 之後。
   - 錨點上引用 Predicate 的欄位寫法由 W-03 的設計定案，見 [26](../cross-cutting/26-packaging-migration.md) §8.1〔待討論〕；Predicate 用內部 ID 引用（D324）。
@@ -260,7 +302,10 @@
 
 - ~~能力的歸屬照 D234：上表 merifold 那幾列和原子改名、新增 member 時的比較對齊、依事件效果選的測試覆蓋在 merifold；其餘在 specdesk 的整合層，用 merifold 的公開 API 實作〔推得：D234〕。跨模型的 guard 檢查也用 merifold 的公開 API 做，由 specdesk 負責〔共識：D263〕。~~ 2026-12-07 由 D325 修訂成下一條。
 - **能力的歸屬依內聚判斷**〔共識：D325〕：和 specdesk 概念無關的通用分析放進 bedrock，共用套件內部的探索和預算；錨點、驗證依據、readiness、覆蓋和診斷種類的歸屬留在 specdesk。搬進 bedrock 的程式要達到 bedrock 的 coverage 和 mutation 門檻。
-  - 哪些既有的整合層檢查要搬進 `bedrock/lifecycle`，由 F-00 列出（決定審查 B2 舉的例子是折疊和細化的檢查、和事件發動者有關的可達性、在可達快照上評估 guard）〔待討論〕。
+  - ~~哪些既有的整合層檢查要搬進 `bedrock/lifecycle`，由 F-00 列出（決定審查 B2 舉的例子是折疊和細化的檢查、和事件發動者有關的可達性、在可達快照上評估 guard）〔待討論〕。~~ 2026-12-08 照 F-00 設計提案 §6 列出如下。
+  - **搬進 `bedrock/lifecycle`**〔推得：D325〕：折疊（投影到一個 member、依 merge 表合併狀態，鏈遞移合併、循環時沒有結果，找出非決定性）；只用一組指定事件時走不到 final 的可達狀態；有沒有改變狀態的可達轉換（空的狀態機）；事件序列重放和第一個走不通的位置；可達快照在某些 member 上的投影，可以限定某個事件可以發生（跨模型 guard 檢查的通用部分，D263）；可用事件表。specdesk 自己的可達圖列舉和上限刪掉，預算只剩 bedrock 一套。
+  - **留在 specdesk**〔推得：D325〕：缺用語、過渡步驟只有一種結果、只有中斷事件離開（欄位是 specdesk 的）；條件事件沒有 condition Rule（錨點）；選出「使用者能無條件發動的事件」、排除過渡步驟、D296 的資訊歸屬；跨模型 guard 檢查的組合（guard、條件事件、D282 的假設說明，D307）；衍生 Scenario 的文字和 mermaid；編譯器；四種診斷的歸屬。測試計畫照舊在 bedrock。
+  - 細化檢查（D250 第 1 階段不做）、比較時隱藏事件、數量不固定的主體（D250 時機已定）不在這份清單裡〔推得：D250〕。
 - 不做 data-aware 的 model checking〔共識：D263〕。
 - ~~上表的「診斷」在寫入和 merge 時都只是診斷，在交接範圍內列進 `readiness.advisory`~~：2026-12-03 依 D265 改成下面的四種診斷（修訂 D241）。`define()` 的 error 擋寫入；目標不存在照 D110〔共識：D241〕。
 - **診斷的種類**〔共識：D265〕：readiness 的診斷分成四種：
@@ -319,14 +364,16 @@
   - 步驟的寫法〔共識：D250〕：一條路徑 e1…en 對應一個案例，目標是最後一個轉換。Given 是 e1…e(n-1) 走到的狀態的敘述，When 是 en 的 title，Then 是 en 改變的那些狀態的敘述。
     - en 沒有改變任何狀態（自我迴圈）時，Then 列收到這個事件的 member 的（沒變的）狀態敘述，也就是 merifold 的「事件效果」，所以 Then 不會是空的，符合 §2 的 `Given* → When+ → Then+`〔共識：D284〕。
   - 標題〔共識：D284〕：用最後一個事件的 title；同一個事件有多個案例時加「(k/n)」。識別靠 `@spec:path:`，標題只求好讀。
-  - 識別〔共識：D250〕：衍生的 Scenario 沒有內部 ID，不帶 `@spec:id:`；改帶 `@spec:lifecycle:<Lifecycle ID>` 和 `@spec:path:<事件序列>`，路徑相同就是同一個案例。衍生的 Scenario 匯出到另一個檔案，手寫 Scenario 的檔案維持 spec-tool 的兩種 tag（§2）。
-    - D323 之後 `@spec:path:` 的事件序列用元素的 `key` 還是 ID（例如 ID 路徑的摘要，改名時產品測試的追溯不斷），由 F-00 和 W-03 的設計定案〔待討論〕。
+  - 識別〔共識：D250〕：衍生的 Scenario 沒有內部 ID，不帶 `@spec:id:`；改帶 `@spec:lifecycle:<Lifecycle ID>` 和 ~~`@spec:path:<事件序列>`~~ `@spec:path:<摘要>`（D338），路徑相同就是同一個案例。衍生的 Scenario 匯出到另一個檔案，手寫 Scenario 的檔案維持 spec-tool 的兩種 tag（§2）。
+    - ~~D323 之後 `@spec:path:` 的事件序列用元素的 `key` 還是 ID（例如 ID 路徑的摘要，改名時產品測試的追溯不斷），由 F-00 和 W-03 的設計定案〔待討論〕。~~
+    - `@spec:path:` 是 `lifecycleId` 和事件 ID 序列的 SHA-256 摘要，取 Crockford base32 的前 16 個字元；改 `key` 不改變 tag〔共識：D338〕。衍生路徑本身照 D337 用 ID 衍生的名稱算出，所以改名也不會換掉路徑〔推得：D337、D338〕。
+    - 雜湊輸入的序列化和 base32 的大小寫 D338 沒有寫，由 F-04b 提出、owner 確認〔待討論〕。F-00 的提案：UTF-8，`lifecycleId` 和各事件 ID 依序用 `\n` 連接、結尾不加換行，base32 用小寫。
   - 計算量〔共識：D250〕：衍生的案例數量有上限，超過時截斷並附上診斷；數值在實作時決定。
     - 實作的數值：一份 Lifecycle 最多 1000 個衍生案例，超過的部分截斷，回報有截斷〔推得：D250〕。
   - 依事件效果的覆蓋涵蓋每個可達的公開事件，所以「錨定的事件出現在衍生路徑上」等於「錨定的事件可達」〔共識：D250〕。§6 的「事件可達」只看這一點；「衍生路徑的證據」另外涵蓋錨定的狀態出現在衍生路徑上，而且要求錨點所在的 Lifecycle 檢查通過（§6、[21](../cross-cutting/21-relations.md) §2）〔共識：D264〕。
 - **手寫 Scenario**〔共識：D250〕：保留。帶資料的例子照樣手寫，可以帶 `eventPath`（Lifecycle ID 和事件序列）；工具從模型的初始狀態開始重放，走不通時產生診斷。
   - 走不通、超過預算沒有完成的重放結果都不擋 merge〔推得：D241〕；走不通算已知矛盾（擋正式交付，可以豁免），超過預算算檢查沒有完成（§7.4）〔共識：D276〕；`eventPath` 的 Lifecycle 或事件名稱不存在是引用問題，照 D110 擋 merge，Lifecycle 已軟刪除只警告。
-  - 重放的檢查標示（§6）只在 Lifecycle 沒有軟刪除、重放成功時標上，標在 `demonstrates` 的 Rule 和 Clause（追溯矩陣的列）；`demonstrates` Feature 或 Contract 時不展開〔推得：D110、D250〕。
+  - 重放的檢查標示（§6）只在 Lifecycle 沒有軟刪除、重放成功時標上，標在 `demonstrates` 的 Rule~~ 和 Clause~~（追溯矩陣的列）；`demonstrates` Feature~~ 或 Contract~~ 時不展開〔推得：D110、D250〕。
   - `events` 不能是空的，事件名稱不是英文識別名稱時寫入拒絕（不可能存在於任何模型，§7.2）〔推得：D250〕。
 - **次數和時間**〔共識：D243〕：模型數不了次數，也沒有時間。次數、重試和時間一律用具名事件代表結果（例如「已到重試上限」「已逾時」），這條指引寫進 skill。
 - **數量不固定的主體**（例如 N 個變更集）由 specdesk 的整合層處理（D234）；做法在重寫 specdesk 自己的規格時決定〔時機已定：D250〕。
@@ -352,14 +399,15 @@
 
 ## 8. 決策表〔共識：D250〕
 
-- Rule 和 Clause 可以選擇用決策表當內文：條件有有限的 domain，可以引用 Lifecycle 的成員狀態；輸出有 domain；hit policy 只有 unique、first、deny-overrides〔共識：D235〕。2026-12-07 由 D326 修訂：格式和檢查改由 `bedrock/decision` 承載，三種 hit policy 的意思不變（下一條）。
-- **`bedrock/decision` 是唯一的決策模型**〔共識：D326〕：`bedrock/decision` 新增決策表的格式（規則 ID、三種 hit policy、不可能的組合和理由），Rule、Clause 存這個格式，取代下面 D250 的格式和 P1-20 的檢查器。
+- Rule~~ 和 Clause~~ 可以選擇用決策表當內文：條件有有限的 domain，可以引用 Lifecycle 的成員狀態；輸出有 domain；hit policy 只有 unique、first、deny-overrides〔共識：D235〕。2026-12-07 由 D326 修訂：格式和檢查改由 `bedrock/decision` 承載，三種 hit policy 的意思不變（下一條）。
+- **`bedrock/decision` 是唯一的決策模型**〔共識：D326〕：`bedrock/decision` 新增決策表的格式（規則 ID、三種 hit policy、不可能的組合和理由），Rule~~、Clause~~ 存這個格式，取代下面 D250 的格式和 P1-20 的檢查器。
   - unique、first、deny-overrides 是 bedrock 決策表的原生語意，維持三種，意思照下面「重疊和矛盾照 hit policy 的意思判斷」〔共識：D326〕。
   - 完整性、重疊、矛盾用方塊代數精確計算，結果是區域、完整列出，不列舉組合；solver 只當交叉驗證和後援〔共識：D326〕。
   - Rule 的決策內容是一張表，不是 decision 的圖；跨 Rule 的決策組合之後再開（[backlog](../backlog.md) §11）〔共識：D326〕。
   - 純量型別統一放在 bedrock 內部的 core，decision 原生支援 decimal 和 money；既有 `number`、`integer` 的語意不變〔共識：D326〕。
   - 決策表要有名稱，放進 Workspace 的名稱空間（§2「名詞、公式和 Predicate」）〔共識：D324〕。
-  - 格式的欄位和 JSON 形狀、儲存格和區間的寫法、條件引用名詞或公式的寫法（是否照 D324 存內部 ID，由 F-00 和 W-03 決定）、guard 留在 specdesk 的寫法、預算和上限的數值，由 W-03 的設計定案〔待討論〕；W-03 設計第二版 §2.4 的形狀是草案。
+  - 格式的欄位和 JSON 形狀、儲存格和區間的寫法、條件引用名詞或公式的寫法~~（是否照 D324 存內部 ID，由 F-00 和 W-03 決定）~~、guard 留在 specdesk 的寫法、預算和上限的數值，由 W-03 的設計定案〔待討論〕；W-03 設計第二版 §2.4 的形狀是草案。
+    - 條件引用名詞、公式、Predicate 時存定義的內部 ID，引用 Lifecycle 時存 `lifecycleId` 和 member 路徑（§7.2），MCP 寫名稱和 `key`；guard 的事件存事件元素的 ID（2026-12-08 照 F-00 設計提案 §3.5）〔推得：D323、D324〕。
 - **格式**〔共識：D250〕（2026-12-07 由 D326 取代，表格保留作歷史紀錄）：
 
   | 部分 | 內容 |
@@ -410,8 +458,8 @@
 9. ~~§2「刻意排除的範圍」裡的「生命週期」~~：指語意節點本身的狀態，§2 已寫明（D243）。
 10. ~~錨定在 `state` 的 invariant Rule 算不算 D242 的「衍生」~~：算，那個狀態出現在衍生路徑上時（D248，修訂 D242）。2026-12-03 依 D264 修訂：改成 invariant 錨點這種驗證依據，描述成衍生路徑的證據（§6）。
 11. ~~Contract 的使用時機有三處互相衝突的說法~~：統一成「OpenAPI 表達不了的外部契約，或同時適用於多個 Feature 的義務」，其他寫成 Rule（D260，§2）。
-12. Rule 和 Clause 要不要合併成一種節點〔時機已定：D322〕：~~dogfood 之後、第 6 階段發佈之前，依 dogfood 的資料（互轉次數、分類爭議）決定（D260）。~~ 2026-12-07 改成基礎重構期間用小型對照（D268 的方法）取得證據，由 owner 依結果決定（D322）。
+12. ~~Rule 和 Clause 要不要合併成一種節點~~：~~dogfood 之後、第 6 階段發佈之前，依 dogfood 的資料（互轉次數、分類爭議）決定（D260）。2026-12-07 改成基礎重構期間用小型對照（D268 的方法）取得證據，由 owner 依結果決定（D322）。~~ 2026-12-08 依小型對照（F-B6）決定合併：只有 Feature 和 Rule，Rule 可以帶 `constrains`（D336，§2）。
 13. invariant 錨點要不要連到 merifold 的 assertion〔時機已定：D261〕：dogfood 之後決定；在那之前照 §6 描述成衍生路徑的證據。
 14. ~~要不要有專用的領域定義資源~~：要，領域定義寫成名詞節點，拿掉 Rule 的 `definition` 欄位（D321，§2）。原本照 D267 在 dogfood 之後決定。
-15. 資源模型要不要調整〔時機已定：D270〕：暫時維持；dogfood 期間收集統計，dogfood 之後重新評估（見 [26](../cross-cutting/26-packaging-migration.md) §3）。2026-12-07 的例外：新增名詞節點、Rule 和 Clause 各自一個檔案（D321），Rule 和 Clause 合併與否改在基礎重構期間決定（D322）。
+15. 資源模型要不要調整〔時機已定：D270〕：暫時維持；dogfood 期間收集統計，dogfood 之後重新評估（見 [26](../cross-cutting/26-packaging-migration.md) §3）。2026-12-07 的例外：新增名詞節點、Rule 和 Clause 各自一個檔案（D321），Rule 和 Clause 合併與否改在基礎重構期間決定（D322）；2026-12-08 決定合併（D336）。
 16. ~~Verdifold 和決策表的關係~~：2026-12-07 由 D326 決定：`bedrock/decision` 是唯一的決策模型，新增決策表的格式，§8 改存這個格式，三種 hit policy 是原生語意，檢查用方塊代數。原本的紀錄：D305 定了 merifold 和 verdifold 的分工，但沒有決定 §8 的決策表要不要改用 Verdifold；在決定之前 §8 照舊（見 [26](../cross-cutting/26-packaging-migration.md) §6.2）。決策表要不要改用 D307 的新共用格式，同樣待討論（26 §8.2）。2026-12-07 依 D312 定了方向：數值區間的檢查交給 `bedrock/decision` 的 solver（§8「數值條件寫成區間」）；格式要不要整個改用 decision 的 wire 格式仍待討論。

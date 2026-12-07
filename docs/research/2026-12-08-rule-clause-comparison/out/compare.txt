@@ -1,0 +1,58 @@
+# Rule 和 Clause 的對照（F-B6，D322）
+
+同一批條目：是；statement 逐字相同：是
+
+## 節點和檔案
+S：{"feature":14,"rule":12,"scenario":5,"contract":8,"clause":8}；檔案 47 個；容器種類 2（Feature、Contract），節點種類 2（Rule、Clause）
+M：{"feature":22,"rule":20,"scenario":5}；檔案 47 個；容器種類 1（Feature），節點種類 1（Rule）
+
+## 欄位（F-00 §1 的格式）
+S 只有 Rule 有：uiNotNeeded；只有 Clause 有：constrains
+M 的 Rule：11 個欄位，沒有只屬於某一種的欄位；互轉不存在，搬移只改 parent
+
+## 實際約束的範圍（每個 specdesk 條目最後的範圍，和 units.json 的時間軸最後一筆比較）
+u01 clause S=FFETCH,FG0,FMERGE  M=FFETCH,FG0,FMERGE
+u02 clause S=FARCHIVE,FBACKUP,FMERGE  M=FARCHIVE,FBACKUP,FMERGE
+u03 clause S=FASSET,FWRITE  M=FASSET,FWRITE
+u04 rule   S=FSTATE（少了 FASSET,FINBOX,FMERGE,FWRITE）  M=FASSET,FINBOX,FMERGE,FSTATE,FWRITE
+u05 rule   S=FTOKEN（少了 FMERGE）  M=FMERGE,FTOKEN
+u06 clause S=FASSET,FWRITE  M=FASSET,FWRITE
+u07 clause S=FEXPORT  M=FEXPORT
+u08 clause S=FARCHIVE,FBACKUP,FMERGE  M=FARCHIVE,FBACKUP,FMERGE
+u09 clause S=FLIFE,FREF  M=FLIFE,FREF
+u10 clause S=FWRITE  M=FWRITE
+u11 rule   S=FINBOX  M=FINBOX
+u12 rule   S=FMERGE  M=FMERGE
+u13 rule   S=FASSET  M=FASSET
+S 表達不了的範圍：2 個條目（Rule 不能帶 constrains）；M：0 個
+
+## 交接展開（範圍：核准和 merge；Feature 的 Rule，加上約束它的 Clause 或 Rule）
+S：u01,u02,u08,u12
+M：u01,u02,u04,u05,u08,u12
+M 多出來的：u04,u05（S 寫成 Rule、約束不到別的 Feature）
+
+## 範圍改變的重放
+u01 S 4 個操作、M 3 個操作；D244：改 Contract 的預設範圍，Clause 檔案不變
+u02 S 2 個操作、M 2 個操作
+u03 S 4 個操作、M 3 個操作；D251：Rule 互轉成 Clause
+u04 S 2 個操作、M 2 個操作；D294：S 寫成 Rule，範圍表達不了
+u05 S 1 個操作、M 1 個操作
+u06 S 2 個操作、M 2 個操作
+u07 S 2 個操作、M 2 個操作
+u08 S 2 個操作、M 2 個操作
+u09 S 4 個操作、M 3 個操作；D250：Rule 互轉成 Clause
+u10 S 3 個操作、M 3 個操作；D251：改 Clause 自己的 constrains
+u11 S 1 個操作、M 1 個操作
+u12 S 1 個操作、M 1 個操作
+u13 S 1 個操作、M 1 個操作
+合計：S 29 個操作、互轉 2 次；M 26 個操作、互轉 0 次
+範圍改了、示範的 Scenario 照 D147 收到影響的次數：S 2，M 3；S 裡範圍靠 Contract 繼承、Scenario 沒有收到影響的次數 1
+
+## 分類爭議（單一作者的判斷，標準見 units.json）
+S：種類（Rule 或 Clause）爭議 4／13（u04,u05,u06,u07）；容器爭議 4
+M：種類爭議 0（只有一種節點）；容器爭議 4，選錯時改 parent（同種類的搬移，F-00 建議不算修改）
+
+## 其他面向
+Gherkin 匯出的範圍：S 22 個（Feature 加 Contract），M 22 個（都是 Feature），內容相同
+覆蓋（D264）的單位：S 20 個（Rule 加 Clause），M 20 個 Rule，相同
+訂單付款 spike：兩個模型逐字相同（7 條 Rule、2 個 Scenario，沒有跨 Feature 的義務）

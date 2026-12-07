@@ -50,7 +50,7 @@
   - 流程就是既有專案導入（[01](../01-lifecycle.md) §5，D137）：Agent 參考舊資料，用一般的寫入工具分批寫進變更集。
   - 14 §2.1 的分類結果（套話、建模說明、和 Rule 重複、混合內容，D104）是重寫時判斷內容要不要留、要放在哪裡的依據；View 直接照大顆粒的切法撰寫（D106），Variant 直接寫成樹（D108）。
 - **dogfood 期間要做的事**：D260–D270 的「dogfood」指在 specdesk 上重寫 specdesk 自己的規格（上一條）〔推得：D162、D270〕。
-  - **收集統計**〔共識：D270〕：暫時維持現在的資源模型；dogfood 期間收集各種資源建立的數量、Rule 和 Clause 互轉的次數、review 時被改掉的錨點種類、寫入被拒絕的原因，dogfood 之後依這些資料重新評估（[11](../domains/11-semantic-spec.md) §9）。~~Rule 和 Clause 要不要合併（D260）也用這份資料。~~ Rule 和 Clause 要不要合併改在基礎重構期間用小型對照決定（D322）；名詞節點和 Rule、Clause 各自一個檔案已經由 D321 決定。
+  - **收集統計**〔共識：D270〕：暫時維持現在的資源模型；dogfood 期間收集各種資源建立的數量、Rule 和 Clause 互轉的次數、review 時被改掉的錨點種類、寫入被拒絕的原因，dogfood 之後依這些資料重新評估（[11](../domains/11-semantic-spec.md) §9）。~~Rule 和 Clause 要不要合併（D260）也用這份資料。~~ Rule 和 Clause 要不要合併改在基礎重構期間用小型對照決定（D322）；名詞節點和 Rule、Clause 各自一個檔案已經由 D321 決定。2026-12-08 依小型對照決定合併（D336），統計裡的「Rule 和 Clause 互轉的次數」不再有意義〔推得：D336〕。
     - 收集方式〔共識：D283〕：寫入被拒不會留在 Git 裡，所以服務在資料庫記一張計數表，只記「被拒原因代碼 × 日期 × 專案」，不記內容；只給平台管理者看，dogfood 結束後可以清掉。其他三項事後從 Git 歷史和 Review 紀錄分析，不另外記。
   - **小規模的對照試驗**〔共識：D268〕：拿一章 RFC 做歷史重播，分兩組：結構化 Markdown 加上同一套撰寫方法（D266，[24](24-mcp-skills.md) §2），對上 specdesk；同一個模型、預算和驗收標準。量測漏掉的下游修改、Impact 的準確度、實作違反隱藏測試的情況、撰寫的 token 和時間、人的審查時間。
   - 對照試驗的結果決定第 6 階段發佈前要不要做完整的三組對照研究（含 ablation）〔時機已定：D268〕。
@@ -146,7 +146,7 @@
 - **前提**（owner 講明的方向）：
   - 契約不綁死在 FSM 上。
   - ~~先不新增第三個公開套件，也不承諾這一層最後放在哪裡。~~ 2026-12-07 由 D307 修訂：Expression（名詞和型別、Formula、Predicate）放在新的第三個共用套件（§8.2），再由 D310 修訂成放在 `bedrock/expression`〔共識：D307、D310〕。
-    - Operation Contract 本身放在哪一層，D307 沒有寫明〔待討論〕。
+    - Operation Contract 本身放在哪一層，D307 沒有寫明〔待討論〕。W-03 不處理，列在 [backlog](../backlog.md) §11；不屬於基礎重構（F-00）的範圍。
 - **待驗證**：
   - 能不能重用 Predicate 表達 precondition、postcondition 和 frame condition（操作沒有改到的部分維持不變）。
   - Merifold 的事件可以引用契約；pure function 或 API 也可以單獨使用同一份契約，不需要 FSM。
@@ -173,7 +173,7 @@
 1. ~~Verdifold 和 specdesk 決策表（D235、D262、P1-20）的關係，見 §6.2。~~ 由 D326 回答，見 §6.2〔共識：D326〕。
 2. D263 的跨模型 guard 檢查在可達快照上評估決策表的 guard，而且不做 data-aware 的 model checking。如果之後 guard 能引用 Predicate 或 Expression，這條界線要怎麼維持？
 3. D232 的「模型管順序，Rule 管條件」：Operation Contract 的 precondition 和 condition Rule 是同一件事，還是兩層？Merifold 的事件引用契約時，條件的權威在 Rule 還是契約？
-4. 語意規格已經有 Contract 節點（D260，[11](../domains/11-semantic-spec.md) §2），範圍是 OpenAPI 表達不了的外部契約和跨 Feature 的義務。Operation Contract 和它是不是同一個概念，名稱會不會混淆？
+4. ~~語意規格已經有 Contract 節點（D260，[11](../domains/11-semantic-spec.md) §2），範圍是 OpenAPI 表達不了的外部契約和跨 Feature 的義務。Operation Contract 和它是不是同一個概念，名稱會不會混淆？~~ 2026-12-08 起語意規格沒有 Contract 節點（D336），名稱不會混淆；Operation Contract 本身仍在 backlog §11。
 5. ~~Solver 回報的「未完成」，和 D265 的四種診斷（特別是「未完成」和「檢查沒有完成」）怎麼對應？~~ 由 D312 回答：solver 不支援的證明歸到「檢查沒有完成」；公式求不出值、跨層缺口歸到「未完成」（§8.1 第 5 題）〔共識：D312〕。
 6. ~~Expression 的求值和依賴追蹤如果放進 merifold 或 verdifold，是否符合 D234「需要套件內部時才加進套件」的準則？~~ Expression 放在新的第三個共用套件，不放進 merifold 或 verdifold（D307，§8.2）。
 
@@ -197,12 +197,12 @@
   4. 證明：只限 solver 處理得了的片段；處理不了時~~回報未完成~~回報「檢查沒有完成」，不放寬〔推得：D312〕。
 - **審查和交接**〔共識：D306〕：審查時從結構產生文字，和 statement 並排比對；交接的每一項證據都帶層級。
 - ~~**具體格式和語法**〔待討論〕：名詞、公式、區間、例子表的格式和儲存位置，以及上面的檢查和既有的診斷、驗證依據怎麼對應，由 spike 決定。~~ 2026-12-07 由 D312 回答儲存位置、匯出、區間的檢查方式和診斷的對應（見下面「spike 的結論」）〔共識：D312〕。
-  - 欄位層級的具體語法（JSON 的形狀、例子表的欄位、invariant 錨點怎麼引用 Predicate）在實作的工作項目裡提出，由 owner 確認〔待討論〕。2026-12-07 owner 決定了 W-03 設計的問題（D320–D335）；具體語法由基礎重構的設計（F-00）和 W-03 的設計提出〔待討論〕。
+  - 欄位層級的具體語法（JSON 的形狀、例子表的欄位、invariant 錨點怎麼引用 Predicate）在實作的工作項目裡提出，由 owner 確認〔待討論〕。2026-12-07 owner 決定了 W-03 設計的問題（D320–D335）；具體語法由基礎重構的設計（F-00）和 W-03 的設計提出〔待討論〕。F-00 的部分（語意節點的檔案、名詞、以 ID 引用、Lifecycle 的元素格式、Scenario 的三段）2026-12-08 定下，見 D336–D342 和 [11](../domains/11-semantic-spec.md)、[21](21-relations.md) 標「推得」的段落；例子表、公式、決策表的格式和 invariant 錨點的 `predicate` 欄位仍由 W-03 的設計提出。
 - ~~**和既有決定衝突時照既有決定**〔推得：D306〕：D306 定的是方向。§8.1 列的步驟、檢查和分類（例如「結論不同是已知矛盾」）和既有決定衝突的部分，在 spike 的結果經 owner 確認、記成新的決定之前，既有決定照舊，實作也照既有決定。~~ 2026-12-07 spike 的結果經 owner 確認，記成 D312–D314；衝突的部分照這三個決定，沒有被它們涵蓋的部分仍照既有決定〔共識：D312、D313、D314〕。
 - ~~**spike 要回答的衝突**〔待討論〕：只列問題，還沒有結論。~~ 由 D312 回答第 1 到 5 題、D313 回答第 6 題（owner 在 2026-12-07 追加），spike 報告見 `docs/research/2026-12-07-order-payment-spike/README.md`〔共識：D312、D313〕。
   1. ~~例子表和 Gherkin 的限制：[11](../domains/11-semantic-spec.md) §2 和 D250 不支援表格和 Outline。例子表怎麼存、怎麼匯出？~~ 由 D312 回答：例子表存成結構化內容，每一列綁到名詞；匯出 Gherkin 時每一列展開成一個 Scenario，維持 D250 不支援表格和 Outline〔共識：D312〕。
   2. ~~數值區間和 D235 的有限 domain、11 §8 的笛卡兒積上限和完整性檢查：區間的完整性、重疊和缺口要用什麼規則檢查？~~ 由 D312 回答：每個條件獨立的區間用區間掃描；多個輸入互相組合時用 `bedrock/decision` 的 solver；沒有數值條件的表照舊用 D235 的有限 domain 和笛卡兒積上限〔共識：D312〕。2026-12-07 由 D326 修訂：檢查改用 `bedrock/decision` 的方塊代數，solver 只當交叉驗證和後援〔共識：D326〕。
-  3. ~~名詞和資料，和 D267、D280、D270 的關係：dogfood 期間領域定義寫成 `definition: true` 的定義類 Rule，專用的定義資源等 dogfood 之後決定（D267 定了時機），資源模型暫時維持（D270）。~~ 由 D312 回答：名詞放在定義類 Rule（`definition: true`）的結構化內文，公式和 Predicate 放在一般 Rule 的結構化內文；不新增資源類型（維持 D270）；名稱在同一個 Feature 內不重複，跨 Feature 用 `{{ref}}` 的方式引用；專用的定義資源仍照 D267 在 dogfood 之後決定〔共識：D312〕。2026-12-07 由 D321、D324 修訂：名詞是獨立節點，公式和 Predicate 放在 Rule 或 Clause，整個 Workspace 一個名稱空間，引用存內部 ID〔共識：D321、D324〕。
+  3. ~~名詞和資料，和 D267、D280、D270 的關係：dogfood 期間領域定義寫成 `definition: true` 的定義類 Rule，專用的定義資源等 dogfood 之後決定（D267 定了時機），資源模型暫時維持（D270）。~~ 由 D312 回答：名詞放在定義類 Rule（`definition: true`）的結構化內文，公式和 Predicate 放在一般 Rule 的結構化內文；不新增資源類型（維持 D270）；名稱在同一個 Feature 內不重複，跨 Feature 用 `{{ref}}` 的方式引用；專用的定義資源仍照 D267 在 dogfood 之後決定〔共識：D312〕。2026-12-07 由 D321、D324 修訂：名詞是獨立節點，公式和 Predicate 放在 Rule~~ 或 Clause~~（D336 之後只有 Rule），整個 Workspace 一個名稱空間，引用存內部 ID〔共識：D321、D324〕。
   4. ~~invariant 寫成 Predicate，和 D261（invariant 和 assertion 的連結延到 dogfood 之後）、D279（invariant 錨點算驗證依據的條件）的關係。~~ 由 D312 回答：invariant 錨點可以連到一個 Predicate；這時 D279 的「Lifecycle 的檢查有完成」換成「Predicate 在例子表上都成立，而且沒有已知矛盾」，顯示時照 D265 寫明實際的層級；和 Lifecycle assertion 的直接連結仍照 D261 延到 dogfood 之後〔共識：D312〕。
   5. ~~一致性檢查和四層證據，怎麼對應 D264 的驗證依據種類，以及 D265、D276 的四種診斷歸屬（例如已知矛盾會擋 G2）？「抽樣通過」是新的顯示類別。~~ 由 D312 回答：例子和公式、決策表、Lifecycle 不一致是已知矛盾；公式求不出值是未完成；solver 不支援的證明是檢查沒有完成；跨層缺口是未完成；「抽樣通過」不是 D264 的驗證依據種類，要算依據時由人在 review 接受；證據層級和依據種類分開標示〔共識：D312〕。公式在輸入都在範圍內時算出超出範圍的結果，是已知矛盾（D314）〔共識：D314〕。細節見 [11](../domains/11-semantic-spec.md) §7.4。
   6. 名詞和資料需不需要實體、關係和 aggregate 邊界？和 OpenAPI schema（16 章）、範例資料 schema（19 §4）怎麼共用？由 D313 回答：現在不擴充；單一 aggregate 內用 record 的 list 加上 sum、篩選和 Predicate，跨 aggregate 的檢查由組合層逐張切成 aggregate 求值；名詞是資料形狀的唯一來源，OpenAPI 的 component schema 和範例資料的 schema 由名詞產生資料形狀的部分，API 和範例資料各自的額外設定放在引用名詞的那一層；等 dogfood 出現「跨 aggregate、又必須在規格裡寫明」的 invariant 時再加上 `ref` 和 `forall`〔共識：D313〕。
@@ -219,7 +219,7 @@
 - ~~**和 D234 的關係**〔推得：D234、D307〕：D307 對通用格式採「能共用就共用」；D234 對 merifold 分析能力的其他準則照舊：需要 merifold 內部、依賴 Config 語法或修正既有契約的缺陷時才加進 merifold，其餘留在整合層，有第二個使用者或規模上的證據時再搬進 merifold。~~ 2026-12-07 由 D325 修訂：能力歸屬也依內聚判斷，不再用「需要 merifold 內部」「第二個使用者」的準則；和 specdesk 概念無關的通用分析放進 bedrock，搬進去的程式要達到 bedrock 的 coverage 和 mutation 門檻〔共識：D325〕。
 - ~~**Expression 放在新的第三個共用套件**〔共識：D307〕：名詞和型別、Formula、Predicate 都在這個套件。這修訂了 §7.2 原本的「先不新增第三個公開套件」。~~ 2026-12-07 由 D310 修訂：Expression 放在 `bedrock/expression`〔共識：D310〕。
 - ~~**新套件的位置**〔推得：D304、D307〕：和 merifold、verdifold 一樣放在這個 repo 的 `packages/`，是可以獨立使用、獨立發布的 npm 套件，不能依賴 specdesk app。~~ 由 D310 修訂：放在 `packages/bedrock` 的 `bedrock/expression` subpath，不另外建套件〔共識：D310〕。
-- **還沒決定的部分**〔待討論〕：
+- **還沒決定的部分**〔待討論〕：剩下的兩項（verdifold 是否改用 expression、merifold 是否依賴它）由 W-03 的設計處理，不屬於基礎重構：
   - ~~套件名稱。~~ D310：`bedrock/expression`。
   - ~~建立和首次發布的時機。目前沒有授權實作，也沒有授權發布。~~ 2026-12-07 依 D308 改成：套件在訂單付款 spike 開始時建立，直接在 `packages/` 建成獨立套件；發布照 D308 暫時不發布（§6.3）〔共識：D308〕。D310 再修訂成在 `packages/bedrock` 加上 `bedrock/expression` subpath，不發布。
   - verdifold 是否、何時改用這個套件。verdifold 既有的驗證契約和數值語意不放寬。D326 決定純量型別統一放在 bedrock 內部的 core，decision 原生支援 decimal 和 money，既有 `number`、`integer` 的語意不變〔共識：D326〕。

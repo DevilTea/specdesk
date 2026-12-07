@@ -1,0 +1,150 @@
+{
+	"snapshot": "1e82b6db",
+	"totals": {
+		"features": 54,
+		"rules": 882,
+		"contracts": 11,
+		"clauses": 430,
+		"scenarios": 253
+	},
+	"contracts": [
+		{
+			"id": "01a1144e-52e8-7a30-b49e-368e16cf8762",
+			"title": "Workspace persisted format",
+			"clauses": 98,
+			"contractConstrains": 21,
+			"overridden": 98,
+			"ruleTargetClauses": 0,
+			"singleFeatureClauses": 48
+		},
+		{
+			"id": "01a1161c-3f11-7cc9-8e58-ccca1b3a422a",
+			"title": "Preview cross-iframe protocol",
+			"clauses": 70,
+			"contractConstrains": 7,
+			"overridden": 63,
+			"ruleTargetClauses": 0,
+			"singleFeatureClauses": 31
+		},
+		{
+			"id": "01a11485-f4a9-7c81-b343-45b72953a048",
+			"title": "Access control",
+			"clauses": 53,
+			"contractConstrains": 11,
+			"overridden": 53,
+			"ruleTargetClauses": 0,
+			"singleFeatureClauses": 27
+		},
+		{
+			"id": "01a11485-f48a-7500-a24f-4febb2061ab2",
+			"title": "MCP interface",
+			"clauses": 47,
+			"contractConstrains": 21,
+			"overridden": 47,
+			"ruleTargetClauses": 0,
+			"singleFeatureClauses": 7
+		},
+		{
+			"id": "01a115cd-cdb2-7d01-9485-dd50fee323a3",
+			"title": "Adapter interface",
+			"clauses": 44,
+			"contractConstrains": 5,
+			"overridden": 44,
+			"ruleTargetClauses": 0,
+			"singleFeatureClauses": 34
+		},
+		{
+			"id": "01a1144e-52fc-74e6-a7bc-e415c8ab168d",
+			"title": "Command-line interface",
+			"clauses": 33,
+			"contractConstrains": 7,
+			"overridden": 33,
+			"ruleTargetClauses": 0,
+			"singleFeatureClauses": 7
+		},
+		{
+			"id": "01a11485-f46d-773b-b935-2856e1ee2d54",
+			"title": "Mutation and revision semantics",
+			"clauses": 32,
+			"contractConstrains": 18,
+			"overridden": 18,
+			"ruleTargetClauses": 0,
+			"singleFeatureClauses": 12
+		},
+		{
+			"id": "01a11bb1-8635-76b1-ad6f-40aa3512e737",
+			"title": "Product Kit",
+			"clauses": 19,
+			"contractConstrains": 7,
+			"overridden": 19,
+			"ruleTargetClauses": 0,
+			"singleFeatureClauses": 11
+		},
+		{
+			"id": "01a115cd-cde8-7e3f-b1ba-3d4737dde0a7",
+			"title": "Handoff bundle",
+			"clauses": 17,
+			"contractConstrains": 1,
+			"overridden": 2,
+			"ruleTargetClauses": 0,
+			"singleFeatureClauses": 16
+		},
+		{
+			"id": "01a116f0-9683-76ae-b59d-c720e3064f5c",
+			"title": "Workbench addresses and deep links",
+			"clauses": 10,
+			"contractConstrains": 3,
+			"overridden": 8,
+			"ruleTargetClauses": 2,
+			"singleFeatureClauses": 6
+		},
+		{
+			"id": "01a19b99-cb2f-76fb-add5-2ede8d0aebdd",
+			"title": "View thumbnail records",
+			"clauses": 7,
+			"contractConstrains": 2,
+			"overridden": 1,
+			"ruleTargetClauses": 0,
+			"singleFeatureClauses": 0
+		}
+	],
+	"clauseScopeBreadth": {
+		"1": 199,
+		"2": 163,
+		"3-5": 43,
+		"6+": 25
+	},
+	"clausesWithOverride": 386,
+	"clausesTargetingRules": 2,
+	"rulesCitingContract": 18,
+	"rulesCitingClauseId": 34,
+	"clausesCitingRuleId": 13,
+	"demonstrates": {
+		"rule": 334,
+		"clause": 190,
+		"feature": 0,
+		"contract": 0,
+		"other": 0
+	},
+	"scenariosTouchingClause": 138,
+	"history": {
+		"commits": 182,
+		"conversions": [],
+		"moves": {
+			"rule": 0,
+			"clause": 0
+		},
+		"contractsCreated": 12,
+		"contractsDeleted": 1,
+		"overrideAdded": 0,
+		"overrideRemoved": 0,
+		"contractScopeChanges": 21,
+		"clausesCreated": 477,
+		"rulesCreated": 1031,
+		"rulesDeleted": 149,
+		"clausesDeleted": 47,
+		"recreatedAcrossKinds": [],
+		"finalMatchesSnapshot": true,
+		"conversionCount": 0
+	}
+}
