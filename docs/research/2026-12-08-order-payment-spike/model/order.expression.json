@@ -1,0 +1,35 @@
+{
+	"$comment": "名詞和公式（bedrock/expression）。總額只定義一次；付款的合規檢查引用同一個總額。",
+	"nouns": {
+		"items": { "type": { "type": "list", "item": { "unitPrice": { "type": "money", "currency": "TWD", "scale": 0, "min": "0" }, "quantity": { "type": "integer", "min": "1" } }, "maxItems": 100 }, "description": "訂單明細" },
+		"coupon": { "type": { "type": "money", "currency": "TWD", "scale": 0, "min": "0" }, "description": "折價券金額" },
+		"paymentAmount": { "type": { "type": "money", "currency": "TWD", "scale": 0, "min": "0" }, "description": "付款金額" },
+		"paymentMethod": { "type": { "type": "enum", "values": ["card", "cashOnDelivery"] }, "description": "付款方式" }
+	},
+	"formulas": {
+		"subtotal": {
+			"description": "小計＝明細單價 × 數量的加總",
+			"type": { "type": "money", "currency": "TWD", "scale": 0 },
+			"expression": { "op": "sum", "list": "items", "of": { "op": "mul", "args": [{ "field": "unitPrice" }, { "field": "quantity" }] } }
+		},
+		"discounted": {
+			"description": "折扣後金額＝max(0, 小計 − 折價券)",
+			"type": { "type": "money", "currency": "TWD", "scale": 0, "min": "0" },
+			"expression": { "op": "max", "args": [{ "literal": { "type": "money", "currency": "TWD", "value": "0" } }, { "op": "sub", "args": [{ "formula": "subtotal" }, { "noun": "coupon" }] }] }
+		},
+		"shipping": {
+			"description": "運費：折扣後金額 ≥ 1000 免運，否則 80",
+			"type": { "type": "money", "currency": "TWD", "scale": 0 },
+			"expression": { "op": "if", "condition": { "op": "gte", "args": [{ "formula": "discounted" }, { "literal": { "type": "money", "currency": "TWD", "value": "1000" } }] }, "then": { "literal": { "type": "money", "currency": "TWD", "value": "0" } }, "else": { "literal": { "type": "money", "currency": "TWD", "value": "80" } } }
+		},
+		"total": {
+			"description": "總額＝折扣後金額＋運費",
+			"type": { "type": "money", "currency": "TWD", "scale": 0 },
+			"expression": { "op": "add", "args": [{ "formula": "discounted" }, { "formula": "shipping" }] }
+		}
+	},
+	"predicates": {
+		"amountMatchesTotal": { "description": "付款金額＝總額", "predicate": { "op": "eq", "args": [{ "noun": "paymentAmount" }, { "formula": "total" }] } },
+		"couponWithinSubtotal": { "description": "折價券 ≤ 小計", "predicate": { "op": "lte", "args": [{ "noun": "coupon" }, { "formula": "subtotal" }] } }
+	}
+}

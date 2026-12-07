@@ -1,0 +1,88 @@
+## 1. 結構檢查（第 1 層）
+
+expression: valid
+decision: valid
+lifecycle: valid (0 diagnostics)
+
+## 2. 依賴圖（給 Impact 用）
+
+formula discounted: nouns [coupon, items], formulas [subtotal]
+formula shipping: nouns [coupon, items], formulas [discounted, subtotal]
+formula subtotal: nouns [items], formulas []
+formula total: nouns [coupon, items], formulas [discounted, shipping, subtotal]
+predicate amountMatchesTotal: nouns [coupon, items, paymentAmount], formulas [discounted, shipping, subtotal, total]
+predicate couponWithinSubtotal: nouns [coupon, items], formulas [subtotal]
+改名詞 coupon 會影響：formula:discounted, formula:shipping, formula:total, predicate:amountMatchesTotal, predicate:couponWithinSubtotal
+
+## 3. 例子表和手寫例子（第 2 層：例子求值一致）
+
+t1  [一致] 免運門檻下：折扣後 999
+    total=1079 shipping=80 amountMatches=true couponOk=true → allowed=true reason=none state=paid
+t2  [一致] 免運門檻：折扣後剛好 1000
+    total=1000 shipping=0 amountMatches=true couponOk=true → allowed=true reason=none state=paid
+t3  [一致] 免運門檻上：折扣後 1001
+    total=1001 shipping=0 amountMatches=true couponOk=true → allowed=true reason=none state=paid
+t4  [一致] 用折價券剛好折到 1000
+    total=1000 shipping=0 amountMatches=true couponOk=true → allowed=true reason=none state=paid
+t5  [一致] 用折價券折到 999
+    total=1079 shipping=80 amountMatches=true couponOk=true → allowed=true reason=none state=paid
+t6  [一致] 最低值：單價 0 的一件
+    total=80 shipping=80 amountMatches=true couponOk=true → allowed=true reason=none state=paid
+t7  [一致] 最低值：沒有明細
+    total=80 shipping=80 amountMatches=true couponOk=true → allowed=true reason=none state=paid
+t8  [gap] 折價券超過小計：折扣後是 0，只付運費
+    total=80 shipping=80 amountMatches=true couponOk=false → allowed=true reason=none state=paid
+    - gap (composition): couponWithinSubtotal is false but the decision allows the payment; the case does not say what should happen
+t9  [一致] 付款金額不符
+    total=1000 shipping=0 amountMatches=false couponOk=true → allowed=false reason=amountMismatch state=awaitingPayment
+t10 [一致] 貨到付款上限：總額剛好 20000
+    total=20000 shipping=0 amountMatches=true couponOk=true → allowed=true reason=none state=paid
+t11 [一致] 貨到付款上限：總額 20001
+    total=20001 shipping=0 amountMatches=true couponOk=true → allowed=false reason=cashOnDeliveryLimit state=awaitingPayment
+t12 [一致] 總額 20001 但刷卡
+    total=20001 shipping=0 amountMatches=true couponOk=true → allowed=true reason=none state=paid
+h1  [knownContradiction] （故意的矛盾）折扣後剛好 1000 也收運費，總額 1080
+    total=1000 shipping=0 amountMatches=false couponOk=true → allowed=false reason=amountMismatch state=awaitingPayment
+    - knownContradiction (expression): shipping: example says "80", model gives "0"
+    - knownContradiction (expression): total: example says "1080", model gives "1000"
+    - knownContradiction (decision): allowed: example says true, model gives false
+    - knownContradiction (decision): reason: example says "none", model gives "amountMismatch"
+    - knownContradiction (lifecycle): state: example says "paid", model gives "awaitingPayment"
+h2  [一致] 兩件 300 元、用 100 元折價券，付 580
+    total=580 shipping=80 amountMatches=true couponOk=true → allowed=true reason=none state=paid
+
+已知矛盾：h1；缺口：t8；未完成：無
+
+## 4. 抽樣性質（第 3 層：只能標成「抽樣通過」）
+
+seed 20261208，500 筆隨機購物車：抽樣通過
+
+## 5. 證明（第 4 層：只限 solver 或有限窮舉處理得了的片段）
+
+decision（solver）：status complete
+    assertions/mismatchIsNeverAllowed: satisfied
+    assertions/matchingCardIsAllowed: satisfied
+    assertions/cashOnDeliveryAtLimitIsAllowed: satisfied
+lifecycle（有限狀態窮舉）：status pass
+    assertions/paidAcceptsNoPayment (invariant): pass
+    assertions/paidIsReachable (reachability): pass
+expression amountMatchesTotal: incomplete（PROOF_UNSUPPORTED）
+expression couponWithinSubtotal: incomplete（PROOF_UNSUPPORTED）
+
+## 6. 撰寫成本：免運門檻改成 1500
+
+公式裡要改的地方：1 個字面值（shipping 的條件）
+改了公式之後，一致性檢查標出和新公式矛盾的例子：t2, t3, t4, t9
+原本矛盾、改了之後變成一致的例子：h1（門檻 1500 時，h1 的「1000 也收運費」剛好成立）
+依賴圖列出受影響的公式和 Predicate： formula:total, predicate:amountMatchesTotal
+
+## 7. 實體、關係和 aggregate 邊界（第 6 題）
+
+A. 單一訂單（明細、付款、退款都是這張訂單底下的 list）：definition valid
+   退款剛好等於已付款 → refundWithinPaid = {"status":"value","value":true}
+   退款超過已付款     → refundWithinPaid = {"status":"value","value":false}
+B. 多張訂單放在同一份資料，退款用 orderId 指向訂單：definition valid
+   整體寫法（全部退款 ≤ 全部已付款）→ {"status":"value","value":true}；實際上訂單 1 已經違反（1200 > 1000 (violated)）
+   組合層逐張切成 aggregate 再求值 → {"1":{"status":"value","value":false},"2":{"status":"value","value":true}}
+C. 用外層 orderId 篩選內層退款的寫法：["NESTED_SUM at formulas/worstOrder/expression/of/args/0"]
+D. 從名詞產生的 JSON Schema（items 的 unitPrice）： {"type":"string","pattern":"^-?(0|[1-9][0-9]*)$","x-bedrock-type":"money","x-bedrock-scale":0,"x-bedrock-currency":"TWD","x-bedrock-min":"0"}
