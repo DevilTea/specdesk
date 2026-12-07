@@ -342,6 +342,13 @@
 | D302 | 補充 D152：影響確認綁定「下游資源 × 確認當時造成影響的上游」。確認之後，同一個變更集改了另一個原本不在確認原因裡、但會影響已確認資源的上游時，系統也為那些資源自動開一串新的影響確認串，只列出這個新上游造成的影響，內容和通知照 D152；merge 前，舊確認不涵蓋這個新原因。不影響已確認資源的修改，確認照樣有效（2026-12-05） | [27](cross-cutting/27-review.md) |
 | D303 | 補充 D148、D23：專案設成「核准人必須不是作者」時，影響確認除了 resolve 當下檢查，merge 前也依當下的分類作者（D178）重算；確認的人後來成了確認所涵蓋上游的分類作者時，他的確認不算，要別人重新確認，結果不受確認和寫入的先後影響（2026-12-05） | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md) |
 
+## 2026-12-07（owner 在 Claude Code 對話中確認）
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D304 | 補充 D234：`@deviltea/merifold` 和 `@deviltea/verdifold` 從 `DevilTea/deviltea-labs` 搬進 specdesk repo 的 `packages/merifold`、`packages/verdifold`，specdesk repo 成為兩個套件日後的開發和維護來源。兩者仍是可以獨立使用、獨立發布的 npm 套件，保留套件名稱、exports 和 subpaths，各自有版本，不能依賴 specdesk app。遷移那一輪不改 API、不加功能。npm 發布入口的切換（Trusted Publisher）和來源 repo 的退役，等遷移 PR 驗收、owner 確認切換方式之後才做，避免兩個 repo 同時是維護或發布入口。specdesk 以 merifold 為相依套件，這點不變 | [26](cross-cutting/26-packaging-migration.md) |
+| D305 | merifold 和 verdifold 的分工：Merifold 表達 lifecycle，也就是哪些狀態、事件和轉換是合法的，不為了資料契約把 FSM 擴張成資料運算引擎；Verdifold 表達 decision，依條件選出結果，保留既有的 First Match 和可分析性要求，已經採用的精確數值語意在搬遷時不改。Verdifold 和 specdesk 決策表（D235、D262）的關係沒有決定 | [26](cross-cutting/26-packaging-migration.md) |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |

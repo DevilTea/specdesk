@@ -80,3 +80,76 @@
 | [20](20-storage-identity.md) §8 沒有引用的 Asset | 不自動清理，比照 D97（D115） |
 | [20](20-storage-identity.md) §9 交易日誌和鎖的位置 | 服務的資料目錄（D115） |
 | [22](22-access-approval.md) §6 合併前限制的完整清單、trailer 格式 | 已決定（D127–D130） |
+
+## 6. merifold 和 verdifold 的位置和分工〔共識：見各條〕
+
+### 6.1 位置
+
+- **搬進 specdesk repo**〔共識：D304〕：`@deviltea/merifold` 和 `@deviltea/verdifold` 從 `DevilTea/deviltea-labs` 搬進這個 repo 的 `packages/merifold`、`packages/verdifold`。之後兩個套件的開發和維護都在這個 repo。
+- **仍是獨立的套件**〔共識：D304〕：兩者照樣可以獨立使用、獨立發布到 npm，保留套件名稱、exports 和 subpaths，各自有自己的版本。兩者都不能依賴 specdesk app。
+- **遷移那一輪只搬家**〔共識：D304〕：不改 API，不加功能。
+- **發布入口和來源 repo 之後才處理**〔共識：D304〕：npm 發布入口的切換（Trusted Publisher）和 deviltea-labs 的退役，等遷移 PR 驗收、owner 確認切換方式之後才做。這樣不會有兩個 repo 同時是維護或發布的入口。
+- **和 D234 的關係**〔共識：D304〕：D304 補充 D234。specdesk 以 merifold 為相依套件，這點不變。
+  - 套件放在同一個 repo，不改變 D234 的能力歸屬：哪些能力加進 merifold、哪些留在 specdesk 的整合層，仍照 D234 的準則判斷（[11](../domains/11-semantic-spec.md) §7.4）〔推得：D234、D304〕。
+- **舊的來源敘述**〔推得：D304〕：RFC 和計畫裡指向 deviltea-labs 的來源（例如 merifold 0.2.0 的發布 issue、試作的證據）是當時的歷史紀錄，照原樣保留；套件日後的維護來源以 D304 為準。
+
+### 6.2 分工
+
+- **Merifold 表達 lifecycle**〔共識：D305〕：哪些狀態、事件和轉換是合法的。不為了資料契約把 FSM 擴張成資料運算引擎。
+- **Verdifold 表達 decision**〔共識：D305〕：依條件選出結果。保留既有的 First Match 和可分析性要求；已經採用的精確數值語意在搬遷時不改。
+- **Verdifold 和 specdesk 決策表的關係**〔待討論〕：specdesk 的決策表（D235、D262，[11](../domains/11-semantic-spec.md) §8）由 P1-20 在 specdesk 裡實作。D305 只定兩個套件的分工，沒有決定 specdesk 的決策表要不要改用 Verdifold、共用其中一部分，或維持各自獨立；在決定之前，11 §8 的規則照舊。待回答的問題：
+  - 決策表的三種 hit policy（unique、first、deny-overrides）和 Verdifold 的 First Match 怎麼對應。
+  - 決策表的檢查（完整性、矛盾和重疊、到不了的規則、D263 的跨模型檢查）和 Verdifold 的可分析性要求有多少重疊。
+  - 如果改用或共用，決策表的格式（11 §8）是不是 Workspace 的 schema 改變，比照 D250 對 merifold Config 的處理。
+
+## 7. 待研究：Expression、Predicate、Operation Contract〔待討論〕
+
+這一節記錄 owner 在 2026-12-07 講明的研究方向。沒有決定編號，不是定案的 API；Expression、Predicate、Operation Contract 是研究用的稱呼。每一小節分成三部分：owner 講明的前提、待驗證的問題、研究要回答什麼和什麼結果會推翻這個方向。這些研究是遷移（D304）之後的下一步，不阻擋遷移。
+
+### 7.1 Formula 和 Predicate 的缺口
+
+- **問題**：Formula 描述「值怎麼算」，Predicate 描述「值是否合規」。目前兩者之間有缺口。
+- **前提**（owner 講明的方向）：
+  - 不開放任意 JS。
+  - 不把所有能執行的運算都塞進 Decision Graph。
+  - 能對具體輸入求值，不等於 Solver 能證明。Solver 不支援的證明要明確回報「未完成」，不放寬 Verdifold 現有的驗證契約。
+- **待驗證**：Formula 和 Predicate 能不能共用同一套 Expression。這套 Expression 要可以序列化、有型別、沒有副作用、能追蹤依賴；Predicate 就是回傳 Boolean 的 Expression。
+- **研究要回答**：
+  - 共用一套 Expression 之後，Formula 和 Predicate 是不是都不必放寬上面的前提。
+  - 哪些 Expression 只能求值、哪些 Solver 能證明，「未完成」的回報範圍有多大。
+- **會推翻這個方向的結果**：共用的 Expression 為了容納其中一邊，必須違反上面任何一個前提；或者 §7.3 的案例顯示，不共用也不會重複寫規則。
+
+### 7.2 Operation Contract
+
+- **前提**（owner 講明的方向）：
+  - 契約不綁死在 FSM 上。
+  - 先不新增第三個公開套件，也不承諾這一層最後放在哪裡。
+- **待驗證**：
+  - 能不能重用 Predicate 表達 precondition、postcondition 和 frame condition（操作沒有改到的部分維持不變）。
+  - Merifold 的事件可以引用契約；pure function 或 API 也可以單獨使用同一份契約，不需要 FSM。
+- **研究要回答**：契約引用 Predicate 時，哪些條件能驗證、由哪一層驗證；契約和 Merifold、Verdifold 之間要不要新的抽象。
+- **會推翻這個方向的結果**：§7.3 的案例裡，precondition、postcondition 用既有的 Verdifold 條件或 Merifold 的事件就能表達，沒有重複，也沒有驗證不到的地方。
+
+### 7.3 第一個研究案例：訂單付款
+
+- **案例設定**（owner 講明）：
+  - 總額公式只定義一次。
+  - 付款金額的合規檢查引用同一個總額。
+  - Verdifold 選出允許或拒絕，以及原因。
+  - Merifold 只負責付款成功後的狀態轉換。
+- **用這個案例檢查**：
+  - 是不是得重複寫規則。
+  - 每一層能驗證什麼。
+  - 是不是真的需要新的抽象。
+- 案例的具體欄位、公式和狀態在研究時才定，這裡不預先決定。
+
+### 7.4 和 specdesk 既有設計的接點
+
+只列問題，還沒有結論：
+
+1. Verdifold 和 specdesk 決策表（D235、D262、P1-20）的關係，見 §6.2。
+2. D263 的跨模型 guard 檢查在可達快照上評估決策表的 guard，而且不做 data-aware 的 model checking。如果之後 guard 能引用 Predicate 或 Expression，這條界線要怎麼維持？
+3. D232 的「模型管順序，Rule 管條件」：Operation Contract 的 precondition 和 condition Rule 是同一件事，還是兩層？Merifold 的事件引用契約時，條件的權威在 Rule 還是契約？
+4. 語意規格已經有 Contract 節點（D260，[11](../domains/11-semantic-spec.md) §2），範圍是 OpenAPI 表達不了的外部契約和跨 Feature 的義務。Operation Contract 和它是不是同一個概念，名稱會不會混淆？
+5. Solver 回報的「未完成」，和 D265 的四種診斷（特別是「未完成」和「檢查沒有完成」）怎麼對應？
+6. Expression 的求值和依賴追蹤如果放進 merifold 或 verdifold，是否符合 D234「需要套件內部時才加進套件」的準則？
