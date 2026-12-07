@@ -1,0 +1,59 @@
+import * as api from 'bedrock/decision'
+
+function assert(condition, message) {
+	if (!condition)
+		throw new Error(message)
+}
+function literal(value) {
+	return { type: 'boolean', value }
+}
+const expected = ['analyzeDecision', 'compareDecisions', 'decisionSchema', 'defineDecision', 'evaluateDecision', 'flattenDecision', 'getDecisionGraph', 'getDecisionPaths', 'inspectDecision', 'optimizeDecision', 'traceDecision']
+assert(JSON.stringify(Object.keys(api)
+	.sort()) === JSON.stringify(expected), 'Unexpected public exports')
+const definition = {
+	inputs: { allowed: { type: 'boolean' } },
+	output: { type: 'boolean' },
+	entry: 'select',
+	nodes: {
+		select: {
+			kind: 'branch',
+			cases: [{ condition: { op: 'eq', args: [{ input: 'allowed' }, literal(true)] }, then: 'yes' }],
+			fallback: 'no',
+		},
+		yes: { kind: 'result', value: literal(true) },
+		no: { kind: 'result', value: literal(false) },
+	},
+	assertions: {
+		returnsInput: { kind: 'forall', assert: { op: 'eq', args: [{ result: true }, { input: 'allowed' }] } },
+	},
+}
+assert(api.inspectDecision(definition).status === 'structurally-valid', 'Inspect failed')
+const checked = api.defineDecision(definition)
+assert(checked.valid && checked.status === 'valid', 'Validate failed')
+const handle = checked.data
+assert(Object.isFrozen(handle.definition.nodes), 'Snapshot must be immutable')
+for (const allowed of [true, false]) {
+	const inputs = { allowed: literal(allowed) }
+	const result = api.evaluateDecision(handle, inputs)
+	assert(result.success && result.output.value === allowed, 'Unexpected result')
+	assert(JSON.stringify(result) === JSON.stringify(api.traceDecision(handle, inputs).result), 'Trace differs')
+}
+assert(!api.evaluateDecision({ ...handle }, { allowed: literal(true) }).success, 'Forged handle accepted')
+assert(!api.evaluateDecision(handle, {}).success, 'Invalid input accepted')
+assert(api.getDecisionGraph(handle, 'control-flow').success, 'Graph failed')
+assert(api.getDecisionPaths(handle).paths.length === 2, 'Paths failed')
+const analysis = api.analyzeDecision(handle, { kind: 'assertion', targets: [{ path: ['assertions', 'returnsInput'], invocationPath: [] }] })
+assert(analysis.status === 'complete' && analysis.results[0].verdict === 'satisfied', 'Assertion failed')
+const copy = api.defineDecision(structuredClone(definition))
+assert(copy.valid, 'Copied definition failed')
+const comparison = api.compareDecisions(handle, copy.data)
+const flat = api.flattenDecision(handle)
+assert(flat.status === 'complete' && api.compareDecisions(handle, flat.data).status === 'equivalent', 'Flattening failed')
+const optimized = api.optimizeDecision(handle)
+assert(optimized.status === 'complete' && api.compareDecisions(handle, optimized.data).status === 'equivalent', 'Optimization failed')
+assert(comparison.status === 'equivalent' && comparison.complete, 'Comparison failed')
+if (typeof document !== 'undefined')
+	document.body.textContent = 'VERDIFOLD_CONSUMER_PASS'
+else
+	// eslint-disable-next-line no-console -- stdout sentinel for the packed Node consumer.
+	console.log('VERDIFOLD_CONSUMER_PASS')

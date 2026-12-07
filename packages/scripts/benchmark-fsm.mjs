@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const defaultModule = fileURLToPath(new URL('../merifold/dist/index.mjs', import.meta.url))
+const defaultModule = fileURLToPath(new URL('../bedrock/dist/lifecycle/index.mjs', import.meta.url))
 const samples = 5
 const cycle = {
 	kind: 'fsm',
@@ -125,11 +125,13 @@ function measure(fn, iterations) {
 async function worker(modulePath, name) {
 	const api = await import(pathToFileURL(resolve(modulePath)).href)
 	const f = fixture(name)
-	const legacy = !api.define
+	// bedrock/lifecycle 的名稱是 defineLifecycle、createLifecycleRuntime（D311）；比較舊版時照舊讀 define 或 defineMachine。
+	const current = api.defineLifecycle ?? api.define
+	const legacy = !current
 	assert(!legacy || name === 'fsm', 'Legacy comparison only supports standalone FSM')
 	const config = legacy ? { id: cycle.id, initial: cycle.initial, states: cycle.states } : f.config
-	const define = legacy ? api.defineMachine : api.define
-	const create = legacy ? api.createMachine : api.createRuntime
+	const define = legacy ? api.defineMachine : current
+	const create = legacy ? api.createMachine : api.createLifecycleRuntime ?? api.createRuntime
 	const iterations = name === 'fsm' ? 1000 : 1
 	const warmup = name === 'fsm' ? 1000 : 1
 	let last

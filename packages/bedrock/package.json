@@ -1,0 +1,73 @@
+{
+	"name": "bedrock",
+	"type": "module",
+	"version": "0.0.0",
+	"private": true,
+	"description": "SpecDesk 共用的語意規格基礎：lifecycle（有限行為規格，原 @deviltea/merifold）、decision（可以驗證的決策圖，原 @deviltea/verdifold）和 expression（有型別的名詞、Formula 和 Predicate，實驗性）。",
+	"author": "DevilTea <ch19980814@gmail.com>",
+	"license": "MIT",
+	"homepage": "https://github.com/DevilTea/specdesk/tree/main/packages/bedrock#readme",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/DevilTea/specdesk.git",
+		"directory": "packages/bedrock"
+	},
+	"bugs": {
+		"url": "https://github.com/DevilTea/specdesk/issues"
+	},
+	"keywords": [],
+	"sideEffects": false,
+	"exports": {
+		"./lifecycle": {
+			"types": "./dist/lifecycle/index.d.mts",
+			"import": "./dist/lifecycle/index.mjs"
+		},
+		"./lifecycle/vue": {
+			"types": "./dist/lifecycle/vue.d.mts",
+			"import": "./dist/lifecycle/vue.mjs"
+		},
+		"./lifecycle/schema.json": "./schemas/lifecycle.json",
+		"./decision": {
+			"types": "./dist/decision/index.d.mts",
+			"import": "./dist/decision/index.mjs"
+		},
+		"./expression": {
+			"types": "./dist/expression/index.d.mts",
+			"import": "./dist/expression/index.mjs"
+		}
+	},
+	"files": [
+		"dist",
+		"schemas"
+	],
+	"engines": {
+		"node": "^22.14.0 || ^24.0.0"
+	},
+	"scripts": {
+		"build": "tsdown",
+		"dev": "tsdown --watch",
+		"test": "vitest run --config vitest.config.ts",
+		"typecheck": "pnpm typecheck:lifecycle && pnpm typecheck:lifecycle-tests && pnpm typecheck:decision && pnpm typecheck:expression && pnpm typecheck:expression-tests",
+		"typecheck:lifecycle": "tsc --project ./tsconfig.lifecycle.json --noEmit",
+		"typecheck:lifecycle-tests": "tsc --project ./tsconfig.lifecycle.tests.json --noEmit",
+		"typecheck:decision": "tsc --project ./tsconfig.decision.json --noEmit",
+		"benchmark:decision": "node tests/decision/benchmark.mjs",
+		"typecheck:expression": "tsc --project ./tsconfig.expression.json --noEmit",
+		"typecheck:expression-tests": "tsc --project ./tsconfig.expression.tests.json --noEmit"
+	},
+	"peerDependencies": {
+		"vue": "^3.5.0"
+	},
+	"peerDependenciesMeta": {
+		"vue": {
+			"optional": true
+		}
+	},
+	"devDependencies": {
+		"ajv": "catalog:",
+		"fast-check": "catalog:",
+		"tsdown": "catalog:",
+		"vitest": "catalog:",
+		"vue": "catalog:"
+	}
+}

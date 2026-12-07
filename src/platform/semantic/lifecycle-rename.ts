@@ -1,4 +1,4 @@
-import { renameConfig, type Diagnostic as MerifoldDiagnostic, type Rename, type RenameChange } from '@deviltea/merifold'
+import { renameLifecycleConfig, type LifecycleDiagnostic, type Rename, type RenameChange } from 'bedrock/lifecycle'
 
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { LIFECYCLE_DEFINE_LIMITS } from './lifecycle-check'
@@ -10,11 +10,11 @@ import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_NAME_PATTERN, LIFECYCLE_STAT
  * 舊名稱 → 新名稱的對照（{@link LifecycleRenameMap}），再用對照改寫 Rule、Clause、Scenario；讀檔、revision 和交易在 `batch.ts` 的
  * `applyLifecycleRename`。
  *
- * **改模型**（11 §7.6，D234）：`renames` 原樣交給 merifold 0.2.0 的 `renameConfig(config, renames)`。每一筆是
+ * **改模型**（11 §7.6，D234）：`renames` 原樣交給 merifold 0.2.0 的 `renameLifecycleConfig(config, renames)`。每一筆是
  * `{ kind, path?, from, to }`，`kind` 是 merifold 的五種（`state`、`event`、`member`、`signal`、`observable`；11 §7.6 寫成
  * `'state' | 'event' | 'member' | …`），`path` 是宣告所在的位置（`["defs", "mergeAttempt"]`，預設是最上層）。三種命名空間分開，
- * 可以互換名稱（同時套用）。`renameConfig` 失敗時（名稱衝突、未知的名稱或路徑、超過檢查預算）沒有任何部分被套用，整批拒絕。
- * - 預算用 `define()` 的上限（{@link LIFECYCLE_DEFINE_LIMITS}，merifold 的 `renameConfig` 接受同一組 `validation` 上限）。
+ * 可以互換名稱（同時套用）。`renameLifecycleConfig` 失敗時（名稱衝突、未知的名稱或路徑、超過檢查預算）沒有任何部分被套用，整批拒絕。
+ * - 預算用 `defineLifecycle()` 的上限（{@link LIFECYCLE_DEFINE_LIMITS}，merifold 的 `renameLifecycleConfig` 接受同一組 `validation` 上限）。
  * - `to` 先檢查是小寫開頭的 camelCase（11 §7.2：`model` 裡所有的識別名稱都是這種寫法）；merifold 接受任何字串，不合的名稱寫入時
  *   一定被 `lifecycle.ts` 拒絕，先在這裡指出是哪一筆改名。
  *
@@ -38,7 +38,7 @@ import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_NAME_PATTERN, LIFECYCLE_STAT
  * - Scenario 的 `eventPath`（`lifecycleId` 是這份 Lifecycle 的）：`events`。
  */
 
-/** merifold 0.2.0 `renameConfig` 的名稱種類（README「Explicit renames」）。 */
+/** merifold 0.2.0 `renameLifecycleConfig` 的名稱種類（README「Explicit renames」）。 */
 export const LIFECYCLE_RENAME_KINDS = Object.freeze(['state', 'event', 'member', 'signal', 'observable'] as const)
 export type LifecycleRenameKind = typeof LIFECYCLE_RENAME_KINDS[number]
 
@@ -85,7 +85,7 @@ export function renameLifecycle(data: JsonObject, renames: readonly LifecycleRen
 	}
 	if (names.length > 0) return { ok: false, diagnostics: names }
 	const model = data.model
-	const result = renameConfig(model, renames as readonly Rename[], { validation: LIFECYCLE_DEFINE_LIMITS })
+	const result = renameLifecycleConfig(model, renames as readonly Rename[], { validation: LIFECYCLE_DEFINE_LIMITS })
 	if (!result.ok) return { ok: false, diagnostics: result.diagnostics.map(renameDiagnostic) }
 	const map = renameMap(model, renames, result.changes)
 	const renamedModel = JSON.parse(JSON.stringify(result.config)) as JsonObject
@@ -101,11 +101,11 @@ export function renameLifecycle(data: JsonObject, renames: readonly LifecycleRen
 	}
 }
 
-function renameDiagnostic(item: MerifoldDiagnostic): Diagnostic {
+function renameDiagnostic(item: LifecycleDiagnostic): Diagnostic {
 	const [head, ...rest] = item.path
 	const path = head === 'renames' ? rest.reduce((pointer, segment) => jsonPointer(pointer, segment), '/renames') : item.path.reduce((pointer, segment) => jsonPointer(pointer, segment), '/model')
 	const code = item.code === 'INVALID_RENAME' ? 'lifecycle.invalid_rename' : item.code === 'VALIDATION_BUDGET_EXCEEDED' ? 'lifecycle.check_incomplete' : 'lifecycle.model_invalid'
-	return { code, path, message: `merifold renameConfig refused the renames, so nothing was renamed (11 §7.6): ${item.code}: ${item.message}` }
+	return { code, path, message: `The Lifecycle rename refused the renames, so nothing was renamed (11 §7.6): ${item.code}: ${item.message}` }
 }
 
 function renameKeys(record: Readonly<Record<string, unknown>>, rename: (key: string) => string): Record<string, unknown> {
@@ -195,7 +195,7 @@ function renameMap(model: unknown, renames: readonly LifecycleRename[], changes:
 		}
 		else continue
 		if (!changes.some(change => change.before === rename.from && change.after === rename.to && declared(change)))
-			throw new Error(`merifold renameConfig did not report the declaration of the ${rename.kind} ${rename.from} → ${rename.to} at ${JSON.stringify(at)}; the references were not rewritten.`)
+			throw new Error(`The Lifecycle rename did not report the declaration of the ${rename.kind} ${rename.from} → ${rename.to} at ${JSON.stringify(at)}; the references were not rewritten.`)
 	}
 	const changed = states.size > 0 || members.size > 0 || events.size > 0
 	const resolved = new Map<string, MemberDeclarations | undefined>()

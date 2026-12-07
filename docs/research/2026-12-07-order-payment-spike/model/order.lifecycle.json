@@ -1,0 +1,19 @@
+{
+	"$comment": "付款的狀態轉換（bedrock/lifecycle）。只管付款成功後的轉換；paymentAccepted、paymentRejected 是條件事件（條件在 decision），已付款不能再付款由模型保證。",
+	"kind": "fsm",
+	"id": "orderPayment",
+	"initial": "draft",
+	"states": {
+		"draft": { "on": { "submit": "awaitingPayment" } },
+		"awaitingPayment": { "on": { "paymentAccepted": "paid", "paymentRejected": "awaitingPayment" } },
+		"paid": { "type": "final" }
+	},
+	"assertions": {
+		"paidAcceptsNoPayment": {
+			"kind": "invariant",
+			"when": { "kind": "state", "is": "paid" },
+			"assert": { "kind": "not", "of": { "kind": "any", "of": [{ "kind": "enabled", "event": "paymentAccepted" }, { "kind": "enabled", "event": "paymentRejected" }] } }
+		},
+		"paidIsReachable": { "kind": "reachability", "assert": { "kind": "state", "is": "paid" } }
+	}
+}

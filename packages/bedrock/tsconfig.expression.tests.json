@@ -1,0 +1,10 @@
+{
+	"extends": "@deviltea/tsconfig/node-bundler",
+	"compilerOptions": {
+		"composite": true
+	},
+	"include": [
+		"./src/core/**/*.ts",
+		"./src/expression/**/*.ts"
+	]
+}

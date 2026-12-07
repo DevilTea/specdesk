@@ -86,11 +86,11 @@
 ### 6.1 位置
 
 - **搬進 specdesk repo**〔共識：D304〕：`@deviltea/merifold` 和 `@deviltea/verdifold` 從 `DevilTea/deviltea-labs` 搬進這個 repo 的 `packages/merifold`、`packages/verdifold`。之後兩個套件的開發和維護都在這個 repo。
-- **仍是獨立的套件**〔共識：D304〕：兩者照樣可以獨立使用、獨立發布到 npm，保留套件名稱、exports 和 subpaths，各自有自己的版本。兩者都不能依賴 specdesk app。
-  - 暫時不發布〔共識：D308〕：2026-12-07 決定 merifold、verdifold 和 §8.2 的新共用套件暫時不發布到 npm，只在 specdesk 使用，保留未來獨立發布的可能，見 §6.3。
+- ~~**仍是獨立的套件**〔共識：D304〕：兩者照樣可以獨立使用、獨立發布到 npm，保留套件名稱、exports 和 subpaths，各自有自己的版本。兩者都不能依賴 specdesk app。~~ 2026-12-07 由 D310 修訂：兩個套件合併成 private 套件 `bedrock`，見 §9〔共識：D310〕。
+  - ~~暫時不發布〔共識：D308〕：2026-12-07 決定 merifold、verdifold 和 §8.2 的新共用套件暫時不發布到 npm，只在 specdesk 使用，保留未來獨立發布的可能，見 §6.3。~~ 2026-12-07 由 D310 修訂：bedrock 是 private，見 §9〔共識：D310〕。
 - **遷移那一輪只搬家**〔共識：D304〕：不改 API，不加功能。
-- **發布入口和來源 repo 之後才處理**〔共識：D304〕：npm 發布入口的切換（Trusted Publisher）和 deviltea-labs 的退役，等遷移 PR 驗收、owner 確認切換方式之後才做。這樣不會有兩個 repo 同時是維護或發布的入口。
-  - 發布入口的切換沒有時程〔共識：D308〕：等 owner 決定恢復發布時才做；在那之前兩個 repo 都不發布這些套件。
+- ~~**發布入口和來源 repo 之後才處理**〔共識：D304〕：npm 發布入口的切換（Trusted Publisher）和 deviltea-labs 的退役，等遷移 PR 驗收、owner 確認切換方式之後才做。這樣不會有兩個 repo 同時是維護或發布的入口。~~ 發布入口的部分由 D310 修訂：bedrock 是 private，沒有發布入口要切換〔共識：D310〕。deviltea-labs 的退役照 D304 在遷移 PR 驗收、owner 確認之後執行，2026-12-07 已經完成（deviltea-labs#120，`20a18111`）〔共識：D304〕。
+  - ~~發布入口的切換沒有時程〔共識：D308〕：等 owner 決定恢復發布時才做；在那之前兩個 repo 都不發布這些套件。~~ 由 D310 修訂：不發布，見 §9〔共識：D310〕。
 - **和 D234 的關係**〔共識：D304〕：D304 補充 D234。specdesk 以 merifold 為相依套件，這點不變。
   - 套件放在同一個 repo，不改變 D234 的能力歸屬：哪些能力加進 merifold、哪些留在 specdesk 的整合層，仍照 D234 的準則判斷（[11](../domains/11-semantic-spec.md) §7.4）〔推得：D234、D304〕。
 - **舊的來源敘述**〔推得：D304〕：RFC 和計畫裡指向 deviltea-labs 的來源（例如 merifold 0.2.0 的發布 issue、試作的證據）是當時的歷史紀錄，照原樣保留；套件日後的維護來源以 D304 為準。
@@ -106,17 +106,17 @@
 
 ### 6.3 暫時不發布〔共識：見各條〕
 
-- **只在 specdesk 使用**〔共識：D308〕：merifold、verdifold 和 D307 的新共用套件暫時不發布到 npm，只在 specdesk 使用，保留未來獨立發布的可能。
+- ~~**只在 specdesk 使用**〔共識：D308〕：merifold、verdifold 和 D307 的新共用套件暫時不發布到 npm，只在 specdesk 使用，保留未來獨立發布的可能。~~ 由 D310 修訂：bedrock 是 private 套件，只在 specdesk 使用〔共識：D310〕。
 - **npm 上的現況**〔共識：D308〕：merifold 既有的版本（0.0.0-stage 到 0.2.0）照舊留在 npm；verdifold 不註冊。
-- **保留獨立發布的意思**〔推得：D304、D308〕：每個套件維持自己的 package.json、名稱、版本和 exports，不依賴 specdesk app；打包後能在 workspace 外安裝和匯入，用 pack smoke 檢查。
-- **specdesk 發佈物的風險**〔實作：`scripts/smoke-package.mjs`、`Dockerfile`〕：specdesk 的 npm tarball 把 `workspace:*` 改寫成 workspace 的 merifold 版本（目前 `0.2.0`），單獨安裝時從 npm 拿這個版本。workspace 裡的 merifold 一旦和 npm 上的 0.2.0 分歧，specdesk 的 npm tarball 就要把 workspace 套件一起打包，不能再依賴 registry。容器映像不受影響：lockfile 裡是 `link:packages/merifold`，`Dockerfile` 換上同一個 commit 打包的 merifold，不經過 registry。
-  - 打包方式（例如 bundle 進發佈物，或改用其他方式）還沒決定〔待討論〕。
+- ~~**保留獨立發布的意思**〔推得：D304、D308〕：每個套件維持自己的 package.json、名稱、版本和 exports，不依賴 specdesk app；打包後能在 workspace 外安裝和匯入，用 pack smoke 檢查。~~ 由 D310 修訂：不再保留獨立發布；打包後在 workspace 外安裝、匯入和執行的檢查照樣保留，見 §9〔推得：D310〕。
+- ~~**specdesk 發佈物的風險**〔實作：`scripts/smoke-package.mjs`、`Dockerfile`〕：specdesk 的 npm tarball 把 `workspace:*` 改寫成 workspace 的 merifold 版本（目前 `0.2.0`），單獨安裝時從 npm 拿這個版本。workspace 裡的 merifold 一旦和 npm 上的 0.2.0 分歧，specdesk 的 npm tarball 就要把 workspace 套件一起打包，不能再依賴 registry。容器映像不受影響：lockfile 裡是 `link:packages/merifold`，`Dockerfile` 換上同一個 commit 打包的 merifold，不經過 registry。~~ D310 之後 bedrock 只是 specdesk 的 devDependency，見 §9。
+  - ~~打包方式（例如 bundle 進發佈物，或改用其他方式）還沒決定〔待討論〕。~~ 結論：不 bundle，bedrock 改成 devDependency，執行時用 Nitro inline 進 `.output` 的程式，見 §9〔實作：`scripts/smoke-package.mjs`、`Dockerfile`〕。
 
 ### 6.4 語言〔共識：見各條〕
 
 - **`packages/` 也照 D19**〔共識：D309〕：套件的文件（README、docs）和程式碼註解用台灣繁體中文，和 repo 的其他部分相同。
 - **維持原文的部分**〔推得：D304、D309〕：識別名稱、錯誤訊息和其他執行時輸出的字串是套件的對外行為，遷移時不改（D304 不改 API），維持原文。
-- **凍結的研究證據不翻譯**〔推得：D304、D309〕：`packages/merifold/research/specdesk-lifecycle-spike` 是逐 byte 保留的證據，屬於資料，不翻譯。
+- **凍結的研究證據不翻譯**〔推得：D304、D309〕：`packages/merifold/research/specdesk-lifecycle-spike` 是逐 byte 保留的證據，屬於資料，不翻譯（D310 之後的位置是 `packages/bedrock/research/lifecycle/specdesk-lifecycle-spike`）。
 
 ## 7. 待研究：Expression、Predicate、Operation Contract〔待討論〕
 
@@ -141,7 +141,7 @@
 
 - **前提**（owner 講明的方向）：
   - 契約不綁死在 FSM 上。
-  - ~~先不新增第三個公開套件，也不承諾這一層最後放在哪裡。~~ 2026-12-07 由 D307 修訂：Expression（名詞和型別、Formula、Predicate）放在新的第三個共用套件（§8.2）〔共識：D307〕。
+  - ~~先不新增第三個公開套件，也不承諾這一層最後放在哪裡。~~ 2026-12-07 由 D307 修訂：Expression（名詞和型別、Formula、Predicate）放在新的第三個共用套件（§8.2），再由 D310 修訂成放在 `bedrock/expression`〔共識：D307、D310〕。
     - Operation Contract 本身放在哪一層，D307 沒有寫明〔待討論〕。
 - **待驗證**：
   - 能不能重用 Predicate 表達 precondition、postcondition 和 frame condition（操作沒有改到的部分維持不變）。
@@ -208,12 +208,32 @@
 - **merifold 不碰資料**〔共識：D307〕：事件只用名稱或 ID 引用契約，不求值，維持 D305。
 - **組合在 SpecDesk 做**〔共識：D307〕：把引用接起來、求值、一致性檢查、交接內容。
 - **和 D234 的關係**〔推得：D234、D307〕：D307 對通用格式採「能共用就共用」；D234 對 merifold 分析能力的其他準則照舊：需要 merifold 內部、依賴 Config 語法或修正既有契約的缺陷時才加進 merifold，其餘留在整合層，有第二個使用者或規模上的證據時再搬進 merifold。
-- **Expression 放在新的第三個共用套件**〔共識：D307〕：名詞和型別、Formula、Predicate 都在這個套件。這修訂了 §7.2 原本的「先不新增第三個公開套件」。
-- **新套件的位置**〔推得：D304、D307〕：和 merifold、verdifold 一樣放在這個 repo 的 `packages/`，是可以獨立使用、獨立發布的 npm 套件，不能依賴 specdesk app。
+- ~~**Expression 放在新的第三個共用套件**〔共識：D307〕：名詞和型別、Formula、Predicate 都在這個套件。這修訂了 §7.2 原本的「先不新增第三個公開套件」。~~ 2026-12-07 由 D310 修訂：Expression 放在 `bedrock/expression`〔共識：D310〕。
+- ~~**新套件的位置**〔推得：D304、D307〕：和 merifold、verdifold 一樣放在這個 repo 的 `packages/`，是可以獨立使用、獨立發布的 npm 套件，不能依賴 specdesk app。~~ 由 D310 修訂：放在 `packages/bedrock` 的 `bedrock/expression` subpath，不另外建套件〔共識：D310〕。
 - **還沒決定的部分**〔待討論〕：
-  - 套件名稱。
-  - ~~建立和首次發布的時機。目前沒有授權實作，也沒有授權發布。~~ 2026-12-07 依 D308 改成：套件在訂單付款 spike 開始時建立，直接在 `packages/` 建成獨立套件；發布照 D308 暫時不發布（§6.3）〔共識：D308〕。
+  - ~~套件名稱。~~ D310：`bedrock/expression`。
+  - ~~建立和首次發布的時機。目前沒有授權實作，也沒有授權發布。~~ 2026-12-07 依 D308 改成：套件在訂單付款 spike 開始時建立，直接在 `packages/` 建成獨立套件；發布照 D308 暫時不發布（§6.3）〔共識：D308〕。D310 再修訂成在 `packages/bedrock` 加上 `bedrock/expression` subpath，不發布。
   - verdifold 是否、何時改用這個套件。verdifold 既有的驗證契約和數值語意不放寬。
   - merifold 是否需要依賴這個套件。依 D307，merifold 只引用名稱，預設不需要。
   - 共用格式要有自己的版本號；格式改變等於 Workspace 的 schema 改變，比照 D250 對 merifold Config 的處理。
   - SpecDesk 的決策表（P1-20）是否改用共用格式。照 D112，第一次公開發佈前可以調整，但要排工作項目。
+
+## 9. bedrock〔共識：見各條〕
+
+### 9.1 合併成一個套件
+
+- **一個 private 套件**〔共識：D310〕：merifold、verdifold 和之後的 Expression 合併成 `packages/bedrock`，名稱 `bedrock`（無 scope）、`private: true`。修訂 D304、D307、D308（§6.1、§6.3、§8.2）。
+- **subpath 用功能名**〔共識：D310〕：`bedrock/lifecycle`（原 merifold 根入口）、`bedrock/lifecycle/vue`、`bedrock/lifecycle/schema.json`、`bedrock/decision`（原 verdifold）、`bedrock/expression`。
+- **可以改 API，行為和語意不變**〔共識：D310〕：bedrock 只有 specdesk 用；改 API 時呼叫端一起改，decision 的精確數值語意和 lifecycle 的分析結果不變。
+- **D305、D306 的分工照舊**〔推得：D305、D310〕：lifecycle、decision、expression 的分工和 §6.2、§8 相同，只是放在同一個套件的不同 subpath。
+- **Workspace 的格式不變**〔推得：D250、D310〕：Lifecycle 資源存的 Config 和改名紀錄（D287）的欄位名稱和值不變；合併只改 import 路徑和型別名稱。
+- **移除發布工具**〔推得：D310〕：private 套件不發布，發布用的 workflow 和工具刪除；打包後在 workspace 外安裝、匯入和執行的檢查保留。要恢復發布時從 Git 歷史找回（`docs/packages/README.md`）。
+- **specdesk 的 npm 發佈物**〔實作：`scripts/smoke-package.mjs`、`Dockerfile`〕：bedrock 是 specdesk 的 devDependency。CLI 執行時打包的 `src/` 模組用不到它，伺服器用的是 Nitro inline 進 `.output` 的程式，所以 specdesk 的 tarball 和容器映像都不帶 bedrock，也不依賴 registry。這取代 §6.3 的風險和待討論的打包方式。
+
+### 9.2 命名和共用
+
+- **內部的 core**〔共識：D311〕：共用的型別（`DeepReadonly`、`SourcePath`、`DiagnosticBase`）放在內部的 `src/core`，由各 subpath re-export，不公開 `bedrock/core`。
+- **前綴命名**〔共識：D311〕：兩個模組都有的名稱、和一邊獨有但是泛用詞的名稱加模組前綴（例如 `defineLifecycle`、`LifecycleDefinition`、`DecisionDefinition`、`evaluateDecision`）；已經帶模組領域詞的名稱不改（例如 `generateTestPlan`、`TestPlan`）。完整的對照表見 `docs/packages/bedrock-inventory.md`。不採用 namespace 物件。
+- **diagnostic code 不加 namespace**〔共識：D311〕：71 個 code 和所有字串值維持原樣；只新增 `DecisionDiagnosticCode` 型別，`DiagnosticCode` 改名 `LifecycleDiagnosticCode`。
+- **使用者看到的文字**〔共識：D311〕：specdesk 給使用者看的文字（訊息、i18n、MCP 和 HTTP 工具說明）裡的「merifold」改成 Lifecycle 的說法；RFC 和歷史文件照舊。
+- **不合併的部分**〔共識：D311〕：Diagnostic 的值（severity、path）、budget、快照和凍結、圖演算法、結果型別和錯誤類別兩邊語意不同，合併會改變行為，所以不合併；理由見 `docs/packages/bedrock-inventory.md`。

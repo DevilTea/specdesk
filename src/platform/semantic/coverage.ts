@@ -287,8 +287,8 @@ function viewWith(resource: IndexedResource, facts: LifecycleFacts, decisions: C
 	return { deleted: resource.deleted, facts, necessaryFailures: necessaryAssertionFailures(resource.data, facts), ...(waiver ? { waiver: waiver.id } : {}) }
 }
 
-const INVARIANT_CLAIM = (target: string) => `The anchored ${target} is on a path derived from the Lifecycle model (11 §7.5), the Lifecycle check (define() and verifyAssertions) finished, and no necessary assertion fails unless waived (D279). This is derived-path evidence: no assertion is linked to this Rule (D261) and no product test has run.`
-const ANCHORED_EVENT_MARK = 'The anchored event is on a path derived from the Lifecycle model, and verifyAssertions finished with no failing assertion in this Lifecycle.'
+const INVARIANT_CLAIM = (target: string) => `The anchored ${target} is on a path derived from the Lifecycle model (11 §7.5), the Lifecycle check (the model check and the assertion check) finished, and no necessary assertion fails unless waived (D279). This is derived-path evidence: no assertion is linked to this Rule (D261) and no product test has run.`
+const ANCHORED_EVENT_MARK = 'The anchored event is on a path derived from the Lifecycle model, and the Lifecycle assertion check finished with no failing assertion in this Lifecycle.'
 const REPLAY_MARK = 'The Scenario\'s eventPath replayed on the Lifecycle model from its initial state.'
 
 /**

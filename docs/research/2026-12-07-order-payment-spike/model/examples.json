@@ -1,0 +1,20 @@
+{
+	"$comment": "例子表（邊界值）和手寫的例子。每一列是名詞的值加上預期的結果；h1 是故意放的矛盾：作者以為折扣後剛好 1000 也要收運費。",
+	"columns": ["id", "source", "note", "items", "coupon", "paymentAmount", "paymentMethod", "expect"],
+	"rows": [
+		{ "id": "t1", "source": "table", "note": "免運門檻下：折扣後 999", "items": [["999", "1"]], "coupon": "0", "paymentAmount": "1079", "paymentMethod": "card", "expect": { "discounted": "999", "shipping": "80", "total": "1079", "allowed": true, "reason": "none", "state": "paid" } },
+		{ "id": "t2", "source": "table", "note": "免運門檻：折扣後剛好 1000", "items": [["500", "2"]], "coupon": "0", "paymentAmount": "1000", "paymentMethod": "card", "expect": { "discounted": "1000", "shipping": "0", "total": "1000", "allowed": true, "reason": "none", "state": "paid" } },
+		{ "id": "t3", "source": "table", "note": "免運門檻上：折扣後 1001", "items": [["1001", "1"]], "coupon": "0", "paymentAmount": "1001", "paymentMethod": "card", "expect": { "shipping": "0", "total": "1001", "allowed": true, "reason": "none", "state": "paid" } },
+		{ "id": "t4", "source": "table", "note": "用折價券剛好折到 1000", "items": [["600", "2"]], "coupon": "200", "paymentAmount": "1000", "paymentMethod": "card", "expect": { "subtotal": "1200", "discounted": "1000", "shipping": "0", "total": "1000", "allowed": true, "reason": "none", "state": "paid" } },
+		{ "id": "t5", "source": "table", "note": "用折價券折到 999", "items": [["600", "2"]], "coupon": "201", "paymentAmount": "1079", "paymentMethod": "card", "expect": { "discounted": "999", "shipping": "80", "total": "1079", "allowed": true, "reason": "none", "state": "paid" } },
+		{ "id": "t6", "source": "table", "note": "最低值：單價 0 的一件", "items": [["0", "1"]], "coupon": "0", "paymentAmount": "80", "paymentMethod": "card", "expect": { "subtotal": "0", "total": "80", "allowed": true, "reason": "none", "state": "paid" } },
+		{ "id": "t7", "source": "table", "note": "最低值：沒有明細", "items": [], "coupon": "0", "paymentAmount": "80", "paymentMethod": "card", "expect": { "subtotal": "0", "total": "80", "allowed": true, "reason": "none", "state": "paid" } },
+		{ "id": "t8", "source": "table", "note": "折價券超過小計：折扣後是 0，只付運費", "items": [["100", "1"]], "coupon": "300", "paymentAmount": "80", "paymentMethod": "card", "expect": { "discounted": "0", "shipping": "80", "total": "80", "couponWithinSubtotal": false } },
+		{ "id": "t9", "source": "table", "note": "付款金額不符", "items": [["500", "2"]], "coupon": "0", "paymentAmount": "900", "paymentMethod": "card", "expect": { "total": "1000", "amountMatchesTotal": false, "allowed": false, "reason": "amountMismatch", "state": "awaitingPayment" } },
+		{ "id": "t10", "source": "table", "note": "貨到付款上限：總額剛好 20000", "items": [["20000", "1"]], "coupon": "0", "paymentAmount": "20000", "paymentMethod": "cashOnDelivery", "expect": { "total": "20000", "allowed": true, "reason": "none", "state": "paid" } },
+		{ "id": "t11", "source": "table", "note": "貨到付款上限：總額 20001", "items": [["20001", "1"]], "coupon": "0", "paymentAmount": "20001", "paymentMethod": "cashOnDelivery", "expect": { "total": "20001", "allowed": false, "reason": "cashOnDeliveryLimit", "state": "awaitingPayment" } },
+		{ "id": "t12", "source": "table", "note": "總額 20001 但刷卡", "items": [["20001", "1"]], "coupon": "0", "paymentAmount": "20001", "paymentMethod": "card", "expect": { "total": "20001", "allowed": true, "reason": "none", "state": "paid" } },
+		{ "id": "h1", "source": "handwritten", "note": "（故意的矛盾）折扣後剛好 1000 也收運費，總額 1080", "items": [["500", "2"]], "coupon": "0", "paymentAmount": "1080", "paymentMethod": "card", "expect": { "shipping": "80", "total": "1080", "allowed": true, "reason": "none", "state": "paid" } },
+		{ "id": "h2", "source": "handwritten", "note": "兩件 300 元、用 100 元折價券，付 580", "items": [["300", "2"]], "coupon": "100", "paymentAmount": "580", "paymentMethod": "card", "expect": { "subtotal": "600", "discounted": "500", "shipping": "80", "total": "580", "allowed": true, "reason": "none", "state": "paid" } }
+	]
+}

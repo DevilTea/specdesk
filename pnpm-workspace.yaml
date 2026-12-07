@@ -3,7 +3,6 @@ packages:
   - packages/*
 
 catalog:
-  '@clack/prompts': ^1.9.0
   '@deviltea/eslint-config': 9.0.0
   '@deviltea/tsconfig': 1.0.0
   '@stryker-mutator/core': 10.1.1
@@ -11,7 +10,6 @@ catalog:
   '@types/node': ^24.19.2
   '@vitest/coverage-v8': 5.1.1
   ajv: ^8.20.0
-  bumpp: 12.3.0
   eslint: 10.15.0
   fast-check: ^4.11.0
   publint: ^0.3.25
@@ -21,6 +19,5 @@ catalog:
   vite: ^8.3.8
   vitest: 5.1.1
   vue: ^3.5.46
-  zx: ^8.8.5
 
 sharedWorkspaceLockfile: false

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import { AstBuilder, compile, GherkinClassicTokenMatcher, Parser } from '@cucumber/gherkin'
 import { IdGenerator, type GherkinDocument } from '@cucumber/messages'
-import { generateTestPlan } from '@deviltea/merifold'
+import { generateTestPlan } from 'bedrock/lifecycle'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { generateUuidV7 } from '../src/domain/uuid-v7'
@@ -81,7 +81,7 @@ function nested(): Data {
 	}
 }
 
-/** 超過 `define()` 預算的合成（和 lifecycles.test.ts 的 ring 相同：12 個耦合的切換）。 */
+/** 超過 `defineLifecycle()` 預算的合成（和 lifecycles.test.ts 的 ring 相同：12 個耦合的切換）。 */
 function ring(size: number): Data {
 	const members: Record<string, string> = {}
 	const events: Record<string, unknown> = {}

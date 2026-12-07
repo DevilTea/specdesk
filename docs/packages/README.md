@@ -1,10 +1,111 @@
-# packages/：merifold 和 verdifold 的遷移與交接
+# packages/：merifold 和 verdifold 的遷移、bedrock 和交接
 
-`@deviltea/merifold` 和 `@deviltea/verdifold` 從 2026-12-07 起在這個 repo 的 `packages/` 開發。依 owner 的決定（D308），兩者暫時不發布到 npm，只在 specdesk 使用，但保留之後獨立發布的可能：各自的 `package.json`、名稱、版本、exports 不動，不依賴 specdesk app，CI 照樣打包並在 workspace 外安裝、匯入和執行。這份文件記錄遷移的來源和範圍、開發指令、specdesk 發佈物的風險，以及恢復發布時才需要的 Trusted Publisher 切換步驟。
+`@deviltea/merifold` 和 `@deviltea/verdifold` 從 2026-12-07 起在這個 repo 的 `packages/` 開發（D304），先是兩個獨立的套件（D308：暫時不發布）。同一天依 D310 併成一個 private 套件 `bedrock`（`packages/bedrock`），subpath 是 `bedrock/lifecycle`（原 merifold 根入口）、`bedrock/lifecycle/vue`、`bedrock/lifecycle/schema.json`、`bedrock/decision`（原 verdifold），之後加 `bedrock/expression`。bedrock 只有 specdesk 用，不發布到 npm，可以改 API，但行為和語意不能變。這份文件記錄遷移的來源和範圍、D310 的搬移、開發指令、specdesk 發佈物的處理，以及恢復發布時要從哪裡找回發布工具。兩邊同名和可以共用的東西怎麼整合，見 [bedrock-inventory.md](bedrock-inventory.md)（owner 已確認，D311）。
 
 依 D309，`packages/` 也照 D19 的語言規則：文件和程式碼註解用台灣繁體中文，識別名稱、錯誤訊息和執行時輸出的字串維持原文。遷移時只翻譯新寫的內容（`packages/README.md`、新加的設定和註解）；從 labs 匯入的 README、docs 和註解在之後的 PR 翻譯完成，範圍、沒翻的部分和術語對照見「語言和術語對照」。
 
-**合併這個分支時一定要用 merge commit。** squash 或 rebase 會丟掉匯入的歷史和每個 commit 的 `Source-Commit` 對應；這份文件也引用匯入的 merge commit `941a5243`。
+**合併這個分支時一定要用 merge commit。** squash 或 rebase 會丟掉匯入的歷史和每個 commit 的 `Source-Commit` 對應；這份文件也引用匯入的 merge commit `941a5243`。D310 的搬移（分支 `feat/bedrock`）也一樣：搬移 commit 用 `git mv`，squash 之後 rename 偵測仍然可行，但和後續修改混在同一個 commit 會讓 `git log --follow` 追不到。
+
+## D310：併成 bedrock
+
+### 位置對照
+
+搬移 commit 只用 `git mv` 改位置，內容只改必要的相對路徑。下表的舊路徑是 `3f61d15f`（PR #116 merge 之後的 main）。
+
+| 舊路徑 | 新路徑 | 說明 |
+| --- | --- | --- |
+| `packages/merifold/src/core/` | `packages/bedrock/src/lifecycle/` | 原始碼和放在旁邊的測試；`fixtures/` 一起搬 |
+| `packages/merifold/src/vue/` | `packages/bedrock/src/lifecycle/vue/` | `import ... from '../index'` 剛好指到 `src/lifecycle/index.ts`，不用改 |
+| `packages/merifold/src/index.ts` | 刪除 | 原本只有 `export * from './core/index'`；`bedrock/lifecycle` 直接以 `src/lifecycle/index.ts` 為進入點 |
+| `packages/merifold/schema.json` | `packages/bedrock/schemas/lifecycle.json` | exports 的 `./lifecycle/schema.json` 指過去。放在 `src/` 外面，tarball 才不會帶 `src/`（lifecycle 的使用端檢查要求沒有 `src/`） |
+| `packages/merifold/AGENTS.md`、`CLAUDE.md` | `packages/bedrock/src/lifecycle/` | 貢獻指南只管 lifecycle；路徑和指令改成新的 |
+| `packages/merifold/README.md`、`docs/` | `packages/bedrock/docs/lifecycle/`（`README.md`、`migration/`、`verification/`） | README 的 import 範例改成 `bedrock/lifecycle`，拿掉 npm 徽章和安裝指令；連到 GitHub 的網址改成新位置。`verification/` 的歷史紀錄照原樣 |
+| `packages/merifold/research/` | `packages/bedrock/research/lifecycle/` | benchmark 的相對路徑改成 `dist/lifecycle`、`src/lifecycle`；`specdesk-lifecycle-spike/` 逐 byte 不動 |
+| `packages/verdifold/src/` | `packages/bedrock/src/decision/` | 測試引用 fixtures 的相對路徑改成 `../../fixtures/decision/` |
+| `packages/verdifold/tests/` | `packages/bedrock/tests/decision/` | `package-smoke.mjs`、`consumer/`、`oracles/`、`benchmark.mjs`；import 改成 `bedrock/decision` |
+| `packages/verdifold/fixtures/` | `packages/bedrock/fixtures/decision/` | |
+| `packages/verdifold/README.md`、`docs/` | `packages/bedrock/docs/decision/` | README 的 import 範例改成 `bedrock/decision`；`maintainer-handoff.md` 的指令、`m4-solver.md` 的 oracle 路徑、連結改成新位置；其他歷史紀錄照原樣 |
+| `packages/merifold/LICENSE`、`packages/verdifold/LICENSE` | `packages/bedrock/LICENSE` | 兩份內容相同，留一份 |
+| `packages/merifold/pnpm-lock.yaml` | `packages/bedrock/pnpm-lock.yaml` | verdifold 的 devDependencies 是 merifold 的子集，重新安裝後 lockfile 逐 byte 相同；verdifold 的 lockfile 刪除 |
+| 兩邊的 `tsconfig*.json` | `packages/bedrock/tsconfig.lifecycle.json`（原 merifold `tsconfig.package.json`，`neutral`）、`tsconfig.lifecycle.tests.json`（原 `tsconfig.tests.json`，`node-bundler`）、`tsconfig.decision.json`（原 verdifold `tsconfig.json`，`node-bundler`）、`tsconfig.json`（solution） | 兩邊的嚴格度照原樣，只換 include 的路徑 |
+| 兩邊的 `tsdown.config.ts` | `packages/bedrock/tsdown.config.ts` | 兩份建置，分別輸出到 `dist/lifecycle/` 和 `dist/decision/`，型別宣告各用原本的 tsconfig |
+| 兩邊的 `vitest.config.ts` | `packages/bedrock/vitest.config.ts` | 合併成一份：整體和每個模組（`src/lifecycle/**`、`src/decision/**`）各自要達到 90% coverage，typecheck 開啟 |
+| merifold `vitest.mutation.config.ts`、兩邊的 `stryker.config.json` | `vitest.mutation.lifecycle.config.ts`、`vitest.mutation.decision.config.ts`、`stryker.lifecycle.config.json`、`stryker.decision.config.json` | 門檻和 concurrency 照原樣，mutate 換成新路徑；報告分別寫到 `reports/mutation/lifecycle/`、`reports/mutation/decision/`。decision 原本直接用套件的 vitest 設定，合併後那份也會跑 lifecycle 的測試，所以另外寫一份只跑 decision 的設定（內容照原本的 verdifold 設定） |
+| `packages/scripts/verify-release-tarball.mjs` | `packages/scripts/verify-tarball.mjs` | 不再依賴發布用的套件表；對同一個 bedrock tarball 跑 lifecycle 和 decision 的使用端檢查 |
+
+`packages/bedrock/package.json`：`name: bedrock`、`private: true`、`version: 0.0.0`，exports 只有 `./lifecycle`、`./lifecycle/vue`、`./lifecycle/schema.json`、`./decision`，`files` 是 `dist`、`schemas`，`sideEffects: false`，engines 照 merifold（`^22.14.0 || ^24.0.0`），`vue` 照舊是選用的 peer。merifold 的 `main`、`module`、`types` 和 `publishConfig` 拿掉（沒有根入口，也不發布）。
+
+追溯歷史：
+
+```bash
+git log --follow packages/bedrock/src/lifecycle/index.ts   # 追到 2023-12-07 的 Initial commit
+git log --follow packages/bedrock/src/decision/index.ts    # 追到 verdifold R0（labs #118）
+```
+
+### 搬移後的 dist
+
+用搬移前（`3f61d15f`）和搬移後各自建置比對：`dist/decision/index.mjs` 和原本的 verdifold `dist/index.mjs`、`dist/lifecycle/` 的 chunk 和原本的 merifold chunk，去掉 tsdown 留下的來源路徑註解（`// src/core/...` 變成 `// src/lifecycle/...`）之後逐字相同；`dist/lifecycle/vue.mjs` 只差兩行 import 的順序（`vue` 排到 chunk 前面），因為原本 `src/vue` 經過 `src/index.ts` 再到 core，現在直接到 `src/lifecycle/index.ts`；所有 `.d.mts` 逐字相同。chunk 檔名從 `src-<hash>.mjs` 變成 `lifecycle-<hash>.mjs`。
+
+### 使用端檢查
+
+`packages/scripts/ci-packages.mjs` 打包一次 bedrock，交給 `verify-tarball.mjs`：檢查 manifest（名稱、版本、`private`、exports）和 publint，再對同一個 tarball 執行：
+
+- lifecycle：`packages/scripts/test-fsm-package.mjs`（原 merifold 的檢查全部保留：exports、沒有 `src/`、沒有 dependencies、Vue 選用 peer 的 metadata、`dist/lifecycle` 的四個檔案、schema 和 workspace 的內容相同、沒有 Vue 和有 Vue 兩個使用端的型別和執行檢查、不含 Vue 的瀏覽器 bundle），另外加上「瀏覽器 bundle 不含 `dist/decision`」。
+- decision：`packages/bedrock/tests/decision/package-smoke.mjs`（原 verdifold 的檢查全部保留：名稱、LICENSE、`sideEffects`、沒有 dependencies、Node 執行、TypeScript 正反向契約、publint、完整和只有 schema 的瀏覽器 bundle），exports 改成檢查四個 subpath，另外加上「decision 的 bundle 不含 lifecycle 的程式」。環境變數改名：`BEDROCK_SMOKE_TARBALL`、`BEDROCK_NODE22`、`BEDROCK_CHROMIUM`（原 `MERIFOLD_SMOKE_TARBALL`、`VERDIFOLD_*`）。
+
+### specdesk 的 npm tarball：bedrock 只當 devDependency
+
+bedrock 不發布，specdesk 的 tarball 不能再依賴 registry（npm 上還有一個無關的 `bedrock` 套件，最新是 4.5.1）。查過執行路徑：
+
+- `bin/specdesk.mjs` 執行時用 esbuild 打包 `src/` 的四個進入點（`src/cli/accounts.ts`、`src/cli/projects.ts`、`src/platform/config.ts`、`src/server/network-access.ts`，`bin/bundle.mjs`）。用 esbuild 的 metafile 檢查：這四個的相依圖都沒有 lifecycle 的模組，也沒有 merifold。
+- 伺服器跑 `.output/server/index.mjs`。Nitro 把 workspace 連結的套件 inline 進 chunk（`.output/server/chunks/nitro/nitro.mjs` 含有 lifecycle 的程式），`.output/server/node_modules` 裡沒有 bedrock，`.output` 裡也沒有對 `bedrock` 的 import。
+
+所以採用「改成 devDependency」：root `package.json` 的 `"bedrock": "workspace:*"` 放在 `devDependencies`。`pnpm pack` 會把它改寫成 `"bedrock": "0.0.0"` 留在 devDependencies，安裝 specdesk 時不會裝 devDependencies。沒有採用 `bundledDependencies`：執行時用不到，打包進去只會多帶一份沒人載入的程式。
+
+驗證（`scripts/smoke-package.mjs`）：只裝 specdesk 的 tarball，不另外裝 bedrock，也不碰 registry；檢查打包出來的 manifest 在 `dependencies`、`optionalDependencies`、`peerDependencies`、`bundledDependencies` 裡沒有 `bedrock` 或 `@deviltea/*`，安裝結果的 `package-lock.json` 沒有這些套件，伺服器的 `.mjs` 沒有 import 它們，而且含有 inline 的 lifecycle 程式（`UNREACHABLE_SNAPSHOT`）；之後 CLI 和伺服器的檢查都在這個沒有 bedrock 的安裝裡跑。容器映像（`Dockerfile`）同樣：建置時從原始碼建置 bedrock，`--prod` 安裝不會裝它，三個階段分別檢查打包的 specdesk 不依賴它、執行時的 `node_modules` 沒有 `bedrock` 和 `@deviltea`。
+
+`tests/lifecycles.test.ts` 原本檢查 merifold 的版本是 0.2.0（版本代表 Config 的格式）。bedrock 的版本是 0.0.0，改成釘住 `bedrock/lifecycle/schema.json` 的 sha256（`3abcec2c…070d`，和 npm 上 `@deviltea/merifold@0.2.0` 的 `schema.json` 逐 byte 相同）；schema 一改就要照 D250 處理。
+
+### 移除的發布工具
+
+bedrock 是 private（D310），以下檔案刪除。要恢復發布時從 `3f61d15f`（PR #116 merge 之後的 main）找回，當時這份文件的「發布」一節也記錄了 Trusted Publisher 的切換步驟：
+
+- `.github/workflows/publish-packages.yml`
+- `packages/scripts/release.ts`、`release-ci.ts`、`release-package.ts`、`ci-gate.ts` 和它們的 unit test（`release-ci.unit.test.ts`、`release-package.unit.test.ts`、`ci-gate.unit.test.ts`，共 32 個測試）
+- `packages/vitest.scripts.config.ts`、`packages/tsconfig.scripts.json`（`packages/scripts/` 不再有 `.ts` 檔）
+- `packages/package.json` 的 `release`、`release:tag`、`test:scripts` 和只有發布工具用的 `@clack/prompts`、`bumpp`、`zx`（`pnpm-workspace.yaml` 的 catalog 一起拿掉；`tsx` 保留給 decision 的 oracle 產生器）
+
+```bash
+git show 3f61d15f:.github/workflows/publish-packages.yml
+git show 3f61d15f:packages/scripts/release-package.ts
+git show 3f61d15f:docs/packages/README.md   # 「發布」一節
+```
+
+恢復發布時要另外決定：發布哪個套件名稱（bedrock 這個名字在 npm 上已經被別人用了）、要不要拆回 `@deviltea/merifold` 和 `@deviltea/verdifold`，以及 specdesk 的 tarball 是否改回依賴 registry。`packages/docs/release-cutover.md` 是 labs 的發布程序，留作參考。
+
+## D311：命名和共用
+
+owner 在 2026-12-07 採用盤點（[bedrock-inventory.md](bedrock-inventory.md)）第 5 節的建議（D311）：
+
+- **內部的 core**：`packages/bedrock/src/core/types.ts`（`DeepReadonly`、`SourcePath`）和 `diagnostic.ts`（`DiagnosticBase`）。只有型別，沒有執行時的程式；`bedrock/lifecycle` 照舊 export `DeepReadonly`，`bedrock/decision` export `DeepReadonly`、`SourcePath`。`LifecycleDiagnostic`、`DecisionDiagnostic` 都延伸 `DiagnosticBase`，各自的 severity 和 path 照舊。decision 原本私用的 `Snapshot<T>` 改用 `DeepReadonly`（定義逐字相同）。
+- **前綴改名**：照盤點第 6 節的對照表改了 82 個公開名稱（lifecycle 33、Vue 2、decision 47），宣告和內部引用一起改。新增 `DecisionDiagnosticCode`（38 個 code 的聯集），decision 產生 diagnostic 的 helper 參數從 `string` 收窄成它；有 3 個測試檔故意注入聯集以外的 code（`FAULT`、`UNEXPECTED`、`CALL_FAILURE`、`OTHER`）測防禦路徑，這些地方加了型別轉換，測試行為不變。
+- **diagnostic code 和字串值不變**：71 個 code、所有 `status`、`kind`、`reason` 的值、Config 和 wire 格式的欄位都沒有改。`LifecycleSnapshotError`（原 `SnapshotError`）的 `code` 和 `error.name`（`Error`）不變；class 的 `constructor.name` 跟著改名變成 `LifecycleSnapshotError`，這是 D311 改名的結果，可以接受。
+- **specdesk**：9 個檔案改用新名稱，拿掉 `MerifoldDiagnostic` 別名（`LifecycleDiagnostic` 和 specdesk 自己的 `Diagnostic` 不再撞名）。給使用者看的文字裡的「merifold」改成 Lifecycle 的說法：診斷訊息（`merifold <CODE>: …` 改成 `Lifecycle <CODE>: …`、`The Lifecycle model check could not compile …`、`The Lifecycle rename refused the renames …`、`The Lifecycle assertion check did not finish …`）、寫入拒絕的訊息、衍生路徑的 claim、MCP 和 HTTP 的工具說明、`en-US.json` 的 `lifecycle.model_invalid` 和 `lifecycle.model_extra_field`（zh-TW 原本就寫「模型檢查」，en 改成一致）。程式碼註解、測試名稱、RFC 和歷史文件裡的 merifold 照舊。
+
+### 改名的做法和驗證
+
+- 用 TypeScript 的 LanguageService（`findRenameLocations`）依符號改名，只改識別字，不碰字串常值；`vi.spyOn` 的屬性名稱字串另外手改。TypeScript 看不到的檔案（打包後的使用端 fixture、`.mjs` 的 benchmark、README 的範例）用字界比對改名，再逐行檢查差異。
+- 反向檢查：把改名後的原始碼換回舊名稱，和改名前比對，85 個檔案裡 70 個逐字相同，其餘只差 core 的 import、型別收窄和 tsconfig 的 include。
+- `dist` 比對：分別建置改名前後的 bedrock，把新 `dist/*.mjs` 裡的新名稱（字界）換回舊名稱、chunk 檔名換成同一個佔位、`export`／`import` 清單只留真正的名稱並排序（rolldown 依名稱的字母順序排 export 和短別名），再逐字比較。先確認舊 `dist` 裡沒有任何新名稱，反向替換才不會失真。結果：`dist/lifecycle` 的 3 個 `.mjs` 和 `dist/decision/index.mjs` 全部相同。`.d.mts` 因為型別名稱和新增的型別而不同，不在比對範圍。
+- 打包後的使用端檢查：export 清單、型別檢查和執行都換成新名稱，另外加上負向檢查，確認舊名稱（`define`、`useRuntime`、`createDefinition`）不再 export。
+
+## bedrock/expression 和訂單付款 spike
+
+- **`bedrock/expression`（實驗性）**：有型別的名詞、Formula 和 Predicate，精確十進位求值、依賴圖和上限；不接 solver，證明一律回報檢查沒有完成。API 見 [packages/bedrock/docs/expression/README.md](../../packages/bedrock/docs/expression/README.md)。specdesk app 沒有使用，Workspace 的格式不變。
+- **十進位搬到 core**：`src/decision/values.ts` 用 `git mv` 搬成 `src/core/decimal.ts`（`git log --follow` 追得到 verdifold R0），型別換成 core 自己的 `DecimalLiteral`（和 `DecisionNumericLiteral` 同一種形狀），函式本體不變；expression 的算術（`src/expression/arithmetic.ts`）用它解析和比較。decision 的 Stryker mutate 加上 `src/core/decimal.ts`。搬移後 `dist/decision/index.mjs` 去掉來源路徑註解之後，頂層的宣告區塊（158 個）完全相同，只差 `isIntegral`、`isNumeric` 等函式宣告的先後（函式宣告會提升，不影響行為）。
+- **建置**：三份 tsdown 建置分開輸出（`dist/lifecycle`、`dist/decision`、`dist/expression`）。core 目前只有型別和十進位的純函式，decision 和 expression 的 bundle 各帶一份，沒有 class、WeakMap 或 symbol，不會有身分分裂，所以沒有改成同一份建置；之後 core 放進有身分的執行時程式時要改。
+- **mutation**：expression 不是 mutation 的 target（照 owner 指定的兩個 target：lifecycle、decision）。
+- **spike**：[docs/research/2026-12-07-order-payment-spike/](../research/2026-12-07-order-payment-spike/README.md)，結論都是提案〔待討論〕。
 
 ## 來源
 
@@ -29,13 +130,15 @@
 追溯方式：
 
 ```bash
-git log --follow packages/merifold/src/core/index.ts   # 一路追到 2023-12-07 的 Initial commit
+git log --follow packages/bedrock/src/lifecycle/index.ts   # D310 之後的路徑；一路追到 2023-12-07 的 Initial commit
 git log --grep 'Source-Commit: DevilTea/deviltea-labs@<sha>'
 ```
 
 labs 的 tag（`merifold@0.1.0`、`merifold@0.2.0` 等）沒有匯入，留在 labs repo。
 
 ## 搬了什麼、放在哪
+
+這一節和下面兩節記錄 D304 遷移那一輪的位置（`packages/merifold`、`packages/verdifold`）；D310 之後的位置見「D310：併成 bedrock」。表裡提到的發布工具（`release*.ts`、`ci-gate.ts`、`publish-packages.yml`）在 D310 刪除。
 
 套件目錄以外的檔案用複製的方式搬（沒有帶歷史），內容只做必要的路徑調整。對應規則：只屬於單一套件的放在該套件裡，兩個套件共用的工具放在 `packages/` 的工具專案（`specdesk-packages`）。下表的來源路徑都是 labs `1cf5f8c`。
 
@@ -106,20 +209,20 @@ merifold 在 labs 沒有自己的 LICENSE，但 `pnpm pack` 會把 workspace roo
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm packages:check                 # build、lint、typecheck、test（coverage）、tarball 驗證
+pnpm packages:check                 # build、lint、typecheck、test（coverage）、打包後的使用端檢查
 pnpm packages:lint
-pnpm packages:mutation:merifold     # 完整的 Stryker 執行（約 15 分鐘）
-pnpm packages:mutation:verdifold
-pnpm --filter specdesk-packages run typecheck:merifold
-pnpm --filter @deviltea/merifold test
-pnpm --filter specdesk-packages run test:packages   # 兩個套件打包後在 workspace 外安裝、匯入和執行
+pnpm packages:mutation:lifecycle    # 完整的 Stryker 執行（約 15 分鐘）
+pnpm packages:mutation:decision
+pnpm --filter specdesk-packages run typecheck:bedrock
+pnpm --filter bedrock test
+pnpm --filter specdesk-packages run test:packages   # 打包後在 workspace 外安裝、匯入和執行
 ```
 
-- workspace 的每個專案（root 的 specdesk、`packages/`、`packages/merifold`、`packages/verdifold`）各有自己的 `pnpm-lock.yaml`（`pnpm-workspace.yaml` 的 `sharedWorkspaceLockfile: false`）。共用一份 lockfile 時，套件工具帶進來的 vite 8.4.1、rolldown 1.3.4、Babel 8 等版本會被 pnpm 拿去解析 specdesk 的 peer dependency，改變 app 的相依套件；分開之後 specdesk 的 lockfile 除了 merifold 改成 `link:packages/merifold` 以外沒有變。
-- specdesk 用 `"@deviltea/merifold": "workspace:*"`。`build`、`dev`、`typecheck` 會先 `pnpm run build:merifold`；`test`、`test:postgres`、`prepack` 都經過 `build`。
-- `pnpm pack` 會把 `workspace:*` 改寫成具體版本（目前 `0.2.0`）；`npm pack` 不會，所以 specdesk 的打包（`scripts/smoke-package.mjs`、`Dockerfile`）改用 `pnpm pack`。smoke 把 specdesk 和 merifold 的 tarball 一起裝進 workspace 外的目錄，並確認裝到的 merifold 是本機 tarball、`dist` 和 `packages/merifold/dist` 相同。容器映像裝完正式環境的相依套件後，把 merifold 換成同一個 commit 打包的 tarball，建置時檢查版本一致。
-- 套件的 lint、mutation 和 tarball 驗證要透過 `packages/` 的工具專案執行：pnpm 執行套件的 script 時只把套件自己和 repo root 的 `node_modules/.bin` 放進 `PATH`，`stryker`、`publint`、`eslint 10.15` 在 `packages/node_modules`。直接在 `packages/verdifold` 執行 `pnpm test:mutation`、`pnpm test:package` 會找不到 `stryker`、`publint`；改用 `pnpm packages:mutation:verdifold`、`pnpm --filter specdesk-packages run test:packages`。`packages/scripts/verify-release-tarball.mjs` 執行套件的 consumer contract 時會把 `packages/node_modules/.bin` 加進 `PATH`，所以 CI 和 publish workflow 直接用 `node` 執行它也可以。直接執行套件的 `typecheck` script 時，pnpm 先找到 repo root 的 `tsc`（specdesk 的 TypeScript）；所以 `packages:check` 和 CI 改用工具專案的 `typecheck:merifold`、`typecheck:verdifold`，照套件的 script 呼叫 `packages/node_modules` 的 `tsc`。
-- verdifold 的 `tests/oracles/generate.ts` 和 `z3_oracle.py` 需要 Python 和 z3，只在開發時產生 oracle 用，不在任何 script 或 CI 裡。specdesk 不需要 Python。
+- workspace 的每個專案（root 的 specdesk、`packages/`、`packages/bedrock`）各有自己的 `pnpm-lock.yaml`（`pnpm-workspace.yaml` 的 `sharedWorkspaceLockfile: false`）。共用一份 lockfile 時，套件工具帶進來的 vite 8.4.1、rolldown 1.3.4、Babel 8 等版本會被 pnpm 拿去解析 specdesk 的 peer dependency，改變 app 的相依套件；分開之後 specdesk 的 lockfile 除了 `bedrock` 的 `link:packages/bedrock` 以外沒有變。
+- specdesk 用 `"bedrock": "workspace:*"`（devDependency）。`pnpm run build:packages`（`scripts/build.mjs --packages-only`）建置 specdesk 依賴的 workspace 套件（`pnpm --filter "specdesk^..."`，不寫死名稱）；`build` 先建置套件再建置 Nuxt，`dev`、`typecheck` 只在套件的產物比原始碼舊時重建；`test`、`test:*`、`smoke:*` 沿用和原始碼一致的建置（build stamp，見 README 的 Checks），`prepack` 一律完整建置。
+- 打包 specdesk 一律用 `pnpm pack`（`scripts/smoke-package.mjs`、`Dockerfile`）：`npm pack` 不會改寫 `workspace:` 協定。
+- 套件的 lint、mutation 和打包後的使用端檢查要透過 `packages/` 的工具專案執行：pnpm 執行套件的 script 時只把套件自己和 repo root 的 `node_modules/.bin` 放進 `PATH`，`stryker`、`publint`、`eslint 10.15` 在 `packages/node_modules`。直接在 `packages/bedrock` 執行 `pnpm exec stryker` 會找不到；改用 `pnpm packages:mutation:<lifecycle|decision>`。`packages/scripts/verify-tarball.mjs` 執行使用端檢查時會把 `packages/node_modules/.bin` 加進 `PATH`，所以 CI 直接用 `node` 執行它也可以。直接執行 bedrock 的 `typecheck` script 時，pnpm 先找到 repo root 的 `tsc`（specdesk 的 TypeScript）；所以 `packages:check` 和 CI 改用工具專案的 `typecheck:bedrock`，呼叫 `packages/node_modules` 的 `tsc`。
+- decision 的 `tests/decision/oracles/generate.ts` 和 `z3_oracle.py` 需要 Python 和 z3，只在開發時產生 oracle 用，不在任何 script 或 CI 裡。specdesk 不需要 Python。
 
 ### 相依套件版本和 labs 的差異
 
@@ -136,79 +239,17 @@ catalog 的 specifier 和 labs 相同（只搬用到的項目）。直接相依�
 
 `.github/workflows/ci.yml`：
 
-- 原本的 `check`、`postgres`、`image` 不變，只加上多份 lockfile 的 cache key。`pnpm check` 會先建置 merifold，所以 merifold 的修改也會跑 specdesk 的測試；沒有 path filter。
-- `packages`：matrix（merifold、verdifold）×（Node 24、22）。安裝一律用 Node 24（specdesk 的 engines 只接受 Node 24），之後換成矩陣的 Node 版本；Node 22 的矩陣關掉 `engine-strict`，否則 pnpm 會因為 root 的 engines 拒絕執行 script。接著執行 lint（只在 Node 24）、typecheck（經過 `specdesk-packages`）、build、test（含 coverage 門檻）、`pnpm pack` 再用 `packages/scripts/verify-release-tarball.mjs` 在 workspace 外安裝、匯入和執行。
-- `packages-tooling`：`packages/` 共用檔案的 lint、`packages/scripts` 的 typecheck 和 unit test。
+- 原本的 `check`、`postgres`、`image` 不變，只加上多份 lockfile 的 cache key。`pnpm check` 會先建置 bedrock，所以 bedrock 的修改也會跑 specdesk 的測試；沒有 path filter。
+- `packages`：bedrock ×（Node 24、22）。安裝一律用 Node 24（specdesk 的 engines 只接受 Node 24），之後換成矩陣的 Node 版本；Node 22 的矩陣關掉 `engine-strict`，否則 pnpm 會因為 root 的 engines 拒絕執行 script。接著執行 lint（只在 Node 24）、typecheck（經過 `specdesk-packages`）、build、test（含 coverage 門檻）、`pnpm pack` 再用 `packages/scripts/verify-tarball.mjs` 在 workspace 外安裝、匯入和執行。
+- `packages-tooling`：`packages/` 裡 bedrock 以外的檔案的 lint。發布工具的 typecheck 和 unit test 跟著工具一起移除。
 
-`.github/workflows/mutation-packages.yml`：只能手動執行（`workflow_dispatch`，選 merifold、verdifold 或兩者）。
+`.github/workflows/mutation-packages.yml`：只能手動執行（`workflow_dispatch`，選 lifecycle、decision 或兩者），報告上傳成 `bedrock-<target>-mutation-report`。
 
 ## 發布
 
-### 現況（2026-12-07）
-
-- 依 D308，merifold 和 verdifold 暫時不發布到 npm，沒有時程。恢復發布之前，下面的 Trusted Publisher 切換、verdifold 的 placeholder 註冊都不做。
-- `@deviltea/merifold`：npm 上有 0.0.0-stage、0.0.1（手動註冊用的 placeholder）、0.1.0、0.2.0；labs 有 tag `merifold@0.1.0`、`merifold@0.2.0`。npm 的 Trusted Publisher 目前應該仍指向 labs 的 `publish.yml`（依 labs 的 release-cutover.md；npm 上的實際設定這次沒有核對）。之後發布的版本必須大於 0.2.0。
-- `@deviltea/verdifold`：npm 上沒有這個套件（還沒註冊）。source 的 version 是 0.1.0。
-- `packages/scripts/release-package.ts` 擋掉 placeholder 版本的 tag：`merifold@0.0.1`、`verdifold@0.0.0`。
-- specdesk 的 `publish-packages.yml` 保留著，但 repo variable `PACKAGES_PUBLISH_ENABLED` 沒有設定，tag 推上來時第一個步驟就會失敗。這次沒有打 tag、沒有發布、沒有改 npm 上的任何設定。
-
-### 風險：specdesk 的發佈物和 registry 上的 merifold
-
-specdesk 的 `package.json` 寫 `"@deviltea/merifold": "workspace:*"`，`pnpm pack` 打包時改寫成 workspace 的版本，目前是 `"0.2.0"`。所以：
-
-- **specdesk 的 npm tarball**：單獨安裝時，npm 會從 registry 拿 `@deviltea/merifold@0.2.0`。現在 registry 上的 0.2.0 和 workspace 的 build 逐 byte 相同（遷移時比對過），所以裝得起來、內容也一樣。workspace 的 merifold 一旦和 0.2.0 分歧，就會出問題：升了版本卻沒有發布，specdesk tarball 會因為 registry 上沒有那個版本而裝不起來；改了程式碼卻沒有升版本，裝起來的是 registry 上舊的 0.2.0，和 specdesk 測試過的不一樣，而且不會報錯。`scripts/smoke-package.mjs` 把 specdesk 和同一個 commit 的 merifold tarball 一起裝，檢查裝到的是本機 tarball、`dist` 和 `packages/merifold/dist` 相同，所以 smoke 測的是 workspace 的 merifold；它不代表 specdesk tarball 單獨安裝也拿得到同樣的 merifold。
-- **容器映像**：不從 registry 拿 merifold。`Dockerfile` 在建置階段從原始碼建置 `packages/merifold` 並用 `pnpm pack` 打包，正式環境的 `node_modules` 照 lockfile 裝完（lockfile 裡是 `link:packages/merifold`，不經過 registry）之後，把 merifold 換成這個 tarball 的內容，三個階段都檢查版本和 specdesk 要求的一致。映像跟著 workspace 走，merifold 分歧也不受影響。review 時從乾淨 clone 實際 `docker build` 過：三個階段的版本檢查通過，merifold 也已經 inline 進 Nitro 的 chunks。
-- **「0.2.0」不再代表固定的內容**：改成 `workspace:*` 之後，改了 `packages/merifold` 的程式碼卻沒有升版本，specdesk 也會用到新的程式碼，版本號還是 0.2.0。`docs/plan/phase-1.md` 寫的「固定依賴 0.2.0」（第 48、73 行）是當時的計畫敘述，計畫不改，以這裡為準。
-- **之後的處理**：specdesk 本身要發布到 npm、而 merifold 又不發布時，specdesk 的發佈物要把 workspace 套件一起帶著（例如 `bundledDependencies`，或讓 Nitro 的輸出內含 merifold），不能再依賴 registry。這輪沒有處理，留給決定 specdesk 發佈方式的時候。
-
-### 恢復發布時的流程
-
-和 labs 相同：從乾淨的 main 執行 `pnpm --dir packages run release <merifold|verdifold> <patch|minor|major|版本>` 開 release PR，merge 之後執行 `pnpm --dir packages run release:tag <套件>` 推 annotated tag `<套件>@<版本>`。`publish-packages.yml` 檢查 tag 指向的 commit 在 main 上、tag 和 `package.json` 的版本相同、這個 commit 在 main 上的 CI（`.github/workflows/ci.yml`，workflow 名稱 `CI`）成功，然後 build、`pnpm pack`、驗證 tarball，最後 `npm publish --provenance`。release 的流程細節見 `packages/docs/release-cutover.md`。
-
-### Trusted Publisher 切換清單（恢復發布時才做）
-
-| 項目 | 現在（labs） | 切換後（specdesk） |
-| --- | --- | --- |
-| npm 套件 | `@deviltea/merifold`（verdifold 註冊後同樣設定） | 同左 |
-| Publisher | GitHub Actions | GitHub Actions |
-| Organization／user | `DevilTea` | `DevilTea` |
-| Repository | `deviltea-labs` | `specdesk` |
-| Workflow filename | `publish.yml` | `publish-packages.yml` |
-| Environment | 無（labs 的 publish.yml 沒有用 environment） | 無 |
-| GitHub repo variable | 無 | `PACKAGES_PUBLISH_ENABLED=true`（設在 `DevilTea/specdesk`） |
-
-套件 `package.json` 的 `repository.url` 已經是 specdesk；provenance 要求它和發布的 repo 一致，所以 labs 之後不能再用這份 manifest 發布。
-
-### 恢復發布前要先處理的事
-
-- **publish 的守門只在 workflow 檔裡**：有寫入權限的人可以在拿掉守門的 commit 上推 tag。目前真正擋住發布的，是 npm 的 Trusted Publisher 仍然只信任 labs。恢復發布時，建議用 GitHub environment（deployment 規則限定 tag），並讓 npm 的 Trusted Publisher 綁定這個 environment，下面切換清單的 Environment 也跟著改。
-- **`release.ts` 的 auto-merge**：它用 `gh pr merge --auto --squash`，但 specdesk repo 的 `allow_auto_merge` 是 false、main 沒有 branch protection，而且 squash 和 specdesk 用 merge commit 的慣例不同。release PR 的英文 commit message 也和 specdesk 的慣例不同。
-- **`release.ts` 提示的指令**：訊息裡的 `pnpm release:tag <套件>` 在 repo root 不存在，要用 `pnpm --dir packages run release:tag <套件>`。
-- 這輪都不改，只記在這裡。
-
-### 切換步驟（恢復發布、owner 確認後執行）
-
-1. main 上的 CI 全部成功。
-2. 在 npmjs.com 的 `@deviltea/merifold` → Settings → Trusted Publisher，把 repository 改成 `specdesk`、workflow 改成 `publish-packages.yml`，environment 留空。
-3. 在 `DevilTea/specdesk` 設定 repo variable `PACKAGES_PUBLISH_ENABLED=true`。
-4. 從 specdesk 發布下一個 merifold 版本（> 0.2.0），確認 npm 上的 provenance 指向 `DevilTea/specdesk` 和 `publish-packages.yml`，並用 `npm install @deviltea/merifold@<版本>` 驗證 registry 上的套件（有 Vue 和沒有 Vue 兩種）。
-5. 確認之後才做來源 repo 退役裡和發布有關的項目（下一節）。順序是先改 npm 的 Trusted Publisher，再移除 labs 的 tag 觸發。
-
-### verdifold 第一次發布（恢復發布時才做）
-
-1. 先完成 R0.5 的 mutation gate（完整、非 incremental 的 Stryker 執行，分數至少 90%；這次遷移的結果見最後一節）。
-2. 照 `packages/docs/release-cutover.md` 的「Verdifold registration placeholder」手動發布 `@deviltea/verdifold@0.0.0`：在 workspace 外的暫時目錄打包只有 manifest、MIT LICENSE 和說明是 placeholder 的 README，檢查 tarball，用互動式 npm 驗證發布，不打 tag、不改 workspace 的版本。
-3. 在 npm 上設定 Trusted Publisher（同上表，repository `specdesk`、workflow `publish-packages.yml`）。
-4. 用正常的 tag 流程發布第一個功能版本（`verdifold@0.1.0`）。
-
-### 回復步驟
-
-切換之後 specdesk 的發布出問題，要回到 labs 發布時：
-
-1. 在 `DevilTea/specdesk` 刪除或改掉 `PACKAGES_PUBLISH_ENABLED`，`publish-packages.yml` 就不會再發布。
-2. 把 npm 的 Trusted Publisher 改回 repository `deviltea-labs`、workflow `publish.yml`。
-3. labs 的套件 `package.json` 的 `repository.url` 仍然是 deviltea-labs；如果 labs 那邊已經刪掉套件或 tag 觸發，要先還原那些 commit。
-4. 在 labs 發布時，要把 specdesk 這邊同時期的修改同步回去，兩邊的版本號不能重複。
+- bedrock 是 private 套件（D310），不發布到 npm，也沒有發布用的 workflow 和工具。要恢復發布時從 `3f61d15f` 找回，見「移除的發布工具」。
+- npm 上既有的 `@deviltea/merifold`（0.0.0-stage、0.0.1、0.1.0、0.2.0）照舊留著（D308）；`@deviltea/verdifold` 沒有註冊。npm 的 Trusted Publisher 應該仍然指向 labs 的 `publish.yml`（依 labs 的 release-cutover.md；npm 上的實際設定沒有核對）。這次沒有改 npm 上的任何設定。
+- specdesk 的發佈物不依賴 registry 上的任何 bedrock 或 `@deviltea` 套件，見「specdesk 的 npm tarball：bedrock 只當 devDependency」。
 
 ## 來源 repo 退役待辦
 
@@ -229,7 +270,7 @@ specdesk 的 `package.json` 寫 `"@deviltea/merifold": "workspace:*"`，`pnpm pa
 
 ## 語言和術語對照
 
-依 D309，從 labs 匯入的英文內容已經翻成台灣繁體中文（分支 `docs/packages-zh-tw`）。
+依 D309，從 labs 匯入的英文內容已經翻成台灣繁體中文（分支 `docs/packages-zh-tw`）。下面的路徑是翻譯當時（D310 之前）的位置，對應的新位置見「D310：併成 bedrock」的位置對照。
 
 **翻了什麼**
 
@@ -293,15 +334,14 @@ specdesk 的 `package.json` 寫 `"@deviltea/merifold": "workspace:*"`，`pnpm pa
 
 ## 待辦
 
-- 恢復發布前，處理上面「恢復發布前要先處理的事」。
+- D310 的整合設計（同名 export 的改名、共用型別）等 owner 看過 [bedrock-inventory.md](bedrock-inventory.md) 再實作；實作後跑完整的 mutation。
+- 恢復發布前，先看 `3f61d15f` 這份文件的「恢復發布前要先處理的事」。
 
 ## 待決事項
 
 - **supply-chain 設定**：labs 的 `pnpm-workspace.yaml` 有 `minimumReleaseAge: 4320`（加上對 `@deviltea/eslint-config`、`@deviltea/tsconfig` 的例外和 `minimumReleaseAgeExcludePrune`）、`blockExoticSubdeps`、`trustPolicy: no-downgrade`、`strictDepBuilds`、`shellEmulator`、`overrides: nanoid 3.3.18`、`ignoredBuiltDependencies`、`onlyBuiltDependencies: []`。這些放進 specdesk 的 `pnpm-workspace.yaml` 會影響整個 specdesk 的安裝，這次沒有套用。
-- **release 流程的慣例**：`release.ts` 開的 release PR 用英文 commit message（`chore(merifold): release vX`）並開啟 auto-merge（squash）；specdesk 的 commit message 和 PR 用中文、merge 時用 merge commit。這次照原樣搬，沒有改。
-- `release-ci.ts` 的 `classify`、`record-pr` 和 `ci-gate.ts` 是 labs CI 的 version-only 快速路徑，specdesk 的 CI 沒有用到；`publish-packages.yml` 和 `release.ts` 只用 `verify-main`。要不要刪掉。
-- verdifold 的 `package.json` 沒有 `homepage`、`bugs`，要不要補。
-- `packages/verdifold/docs/` 裡的歷史紀錄（例如 `m4-solver.md`、`m6-validation.md` 的指令、`r0-spec.md` 的「DevilTea Labs monorepo」）照原樣保留，沒有改成 specdesk 的指令。
+- 發布工具（`release.ts` 的慣例、`release-ci.ts`、`ci-gate.ts`）的待決事項隨工具在 D310 刪除；verdifold 的 `package.json` 沒有 `homepage`、`bugs` 的問題也因為合併成 bedrock 而不存在。
+- `packages/bedrock/docs/decision/`（原 `packages/verdifold/docs/`）裡的歷史紀錄（例如 `m4-solver.md`、`m6-validation.md` 的指令、`r0-spec.md` 的「DevilTea Labs monorepo」）照原樣保留，沒有改成 specdesk 的指令；只有 `m4-solver.md` 產生 oracle 的兩個路徑在 D310 改成新位置。
 
 ## 遷移時的驗證紀錄
 
@@ -336,3 +376,55 @@ specdesk 的 `package.json` 寫 `"@deviltea/merifold": "workspace:*"`，`pnpm pa
 - verdifold 用 `--concurrency 10`（設定檔是 4）。用 4 時 Stryker 估計要 3 小時以上，超過這次 90 分鐘的上限；concurrency 只影響平行度，但負載高時比較容易出現 timeout。dry run 43 秒就完成，沒有遇到 labs 記錄的 dry run timeout，所以沒有調整 timeout 相關參數。
 - Stryker 把 timeout 算成偵測到。verdifold 的 53 個 timeout 不算的話分數是 89.56%，低於門檻；分數離門檻只有 0.54 個百分點。要當成 R0.5 的 gate 證據，建議再用設定檔的 concurrency（例如手動執行 `mutation-packages.yml`）跑一次確認。
 - verdifold 的 14 個 errors 都在 `schema.ts`（Stryker 不計入分數）。
+
+## D310 的驗證紀錄
+
+2026-12-07 在分支 `feat/bedrock`（`a8c45bcd`）、本機（Linux，12 核，Node 24.20.0）實際執行的結果。specdesk 的 build 和測試在 scratchpad 的乾淨 clone 跑（巢狀 worktree 裡 `nuxt build` 會往上找到 owner checkout 的 tsconfig），資料目錄用暫時的 `SPECDESK_HOME`。
+
+| 檢查 | 結果 |
+| --- | --- |
+| bedrock `test`（含 coverage） | 39 個檔案、655 個測試通過（lifecycle 373 + decision 282，和搬移前相同）；整體 statements 99.02%、branches 97.54%、functions 100%、lines 98.98%；lifecycle 98.93／97.55／100／98.89（vue 100%），decision 99.1／97.51／100／99.05。把 decision 的 lines 門檻暫時改成 99.9% 時測試失敗，確認每個模組的門檻有作用 |
+| `pnpm packages:check` | 通過（build、lint、typecheck、test、打包後的使用端檢查）。`packages/scripts` 的 unit test 是 0 個（原本的 32 個都屬於移除的發布工具） |
+| 打包後的使用端檢查加上 `BEDROCK_NODE22`、`BEDROCK_CHROMIUM` | 通過（Node 24.20.0、Node 22.23.5、Chrome for Testing 153 headless shell） |
+| CI 的 packages job 在 Node 22（乾淨 clone，Node 24 安裝後切換，`engine-strict` 關掉） | typecheck、build、test（655）、pack 加 `verify-tarball.mjs` 都通過 |
+| dist 和搬移前比對 | 見「搬移後的 dist」 |
+| Stryker dry run（`--dryRunOnly`） | lifecycle：16 個檔案、4935 個 mutant，初始測試 373 個通過；decision：26 個檔案、5424 個 mutant，初始測試 282 個通過。mutant 數和遷移時相同。完整的 mutation 這一輪沒有跑 |
+| `git log --follow` | `packages/bedrock/src/lifecycle/index.ts` 追到 2023-12-07 的 Initial commit；`packages/bedrock/src/decision/index.ts` 追到 verdifold R0（labs #118） |
+| 乾淨 clone 的 `pnpm install --frozen-lockfile` | 通過；root lockfile 除了 `@deviltea/merifold` 換成 `bedrock`（`link:packages/bedrock`）以外沒有變，`packages/bedrock/pnpm-lock.yaml` 和原本 merifold 的逐 byte 相同 |
+| specdesk `pnpm check`（乾淨 clone） | 通過：123 個測試檔通過、1 個略過，1932 個測試通過、11 個略過（和遷移時相同）；smoke:package、smoke:server 通過。前兩次在機器高負載時（load average 15 到 19，另一個工作同時在跑測試和瀏覽器）分別有 10 個、9 個測試失敗（/tmp 空間不足、逾時、連線被拒），失敗的 6 個檔案單獨重跑 285 個測試全部通過，負載降下來後完整重跑通過 |
+| lifecycle 的整合測試 | `tests/lifecycles.test.ts` 32、`lifecycle-lint` 28、`lifecycle-rename` 31、`derived-paths` 22 個測試通過 |
+| `smoke:package` 只裝 specdesk 的 tarball | 通過（見「specdesk 的 npm tarball」） |
+| Dockerfile（乾淨 clone `docker build`） | 建置成功，三個階段的檢查通過；映像的 `node_modules` 沒有 `bedrock`、`@deviltea`，`.output/server/chunks/nitro/nitro.mjs` 含有 lifecycle 的程式。`node scripts/smoke-image.mjs image` 通過（本機不能改 /etc/hosts，用 `--import` 在 process 裡把 `specdesk.test` 解析成 127.0.0.1）；compose smoke 沒有跑 |
+| `node docs/rfc/tools/check.mjs` | 通過 |
+
+## D311 和 expression 的驗證紀錄
+
+2026-12-07 在分支 `feat/bedrock`（`668c88fc`，review 修正之後的 `31b3d4ff` 另外重跑 bedrock 和 specdesk 的檢查）、本機（Linux，12 核，Node 24.20.0）實際執行的結果。specdesk 的 build 和測試在 scratchpad 的乾淨 clone 跑，資料目錄用暫時的 `SPECDESK_HOME`。
+
+| 檢查 | 結果 |
+| --- | --- |
+| bedrock `test`（含 coverage） | `31b3d4ff`：42 個檔案、682 個測試通過（lifecycle 373、decision 282 和改名前相同，expression 新增 27）；整體 98.79／97.02／99.49／98.81；core 100%，decision 99.08／97.45／100／99.03，expression 97.45／94.95／96.07／97.84，lifecycle 98.93／97.55／100／98.89 |
+| `pnpm packages:check`（乾淨 clone，`31b3d4ff`） | 通過（build、lint、typecheck 五份 tsconfig、test、打包後的使用端檢查） |
+| CI 的 packages job 在 Node 22（乾淨 clone，`31b3d4ff`） | typecheck、build、test（682）、pack 加 `verify-tarball.mjs` 都通過 |
+| 打包後的使用端檢查加上 `BEDROCK_NODE22`、`BEDROCK_CHROMIUM` | lifecycle、decision、expression 都通過（Node 24.20.0、Node 22.23.5、Chrome for Testing 153） |
+| `dist` 比對（改名） | 見「D311：命名和共用」：lifecycle、decision 的 `.mjs` 把新名稱換回舊名稱、export 清單排序之後和改名前逐字相同 |
+| `dist` 比對（十進位搬到 core） | lifecycle 逐字相同；decision 去掉來源路徑註解之後，158 個頂層宣告區塊完全相同，只差函式宣告的先後 |
+| specdesk `pnpm check`（乾淨 clone，`668c88fc` 和 `31b3d4ff` 各一次） | 兩次都通過：123 個測試檔通過、1 個略過，1932 個測試通過、11 個略過；smoke:package、smoke:server 通過。中途的一次執行（改名的 commit，高負載時）有 2 個瀏覽器和 acceptance 測試檔失敗（連線被拒、逾時），單獨重跑 43 個測試全部通過 |
+| lifecycle 的整合測試 | `tests/lifecycles.test.ts`、`lifecycle-lint`、`lifecycle-rename`、`derived-paths`、`coverage`、`semantic-gherkin` 共 144 個測試通過；`tests/lifecycles.test.ts` 釘住的 schema sha256 沒有變 |
+| Dockerfile（乾淨 clone `docker build`，`668c88fc`） | 建置成功；映像的 `node_modules` 沒有 `bedrock`、`@deviltea`；image smoke 通過；compose smoke 沒有跑 |
+| `node docs/rfc/tools/check.mjs` | 通過 |
+| 訂單付款 spike | `node docs/research/2026-12-07-order-payment-spike/run.mjs` 的輸出存在 `output.txt`；目錄改名和 review 修正之後重跑，輸出逐字相同 |
+| review 的兩個 should-fix | 引用鏈和數值大小的 6 個新測試（`limits.unit.test.ts`），其中 5 個在修正前的程式上失敗（`RangeError: Maximum call stack size exceeded`、算 1677 萬位的大數要 3 秒以上） |
+
+### Mutation testing（D311 和十進位搬移之後）
+
+都是完整、非 incremental 的執行，concurrency 照設定檔（4），在乾淨 clone（`daf18752`；之後到 `31b3d4ff` 的 bedrock 修改只在 expression，不在 mutation 的範圍）。
+
+| target | 分數 | killed | timeout | survived | no coverage | errors | 門檻 90 | 時間 | 遷移時（3f61d15f 以前） |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| lifecycle（4935 個 mutant） | 90.92% | 4453 | 34 | 427 | 21 | 0 | 通過 | 16 分 49 秒 | 90.92%、4453／34／427／21／0（concurrency 4，15 分 19 秒）：完全相同 |
+| decision（5424 個 mutant，含搬到 core 的 `decimal.ts` 的 134 個） | 90.52% | 4845 | 52 | 475 | 38 | 14 | 通過 | 74 分 43 秒 | 90.54%、4845／53／474／38／14（concurrency 10，42 分 54 秒）：killed 相同，1 個 timeout 變成 survived |
+
+- decision 這次照設定檔的 concurrency 4 跑（遷移時用 10）。差的 1 個 mutant 在 timeout 和 survived 之間換邊，killed 數相同；timeout 對負載和平行度敏感，這個差異是預期內的。不算 timeout 時，兩次都是 4845／5410 ＝ 89.56%，離門檻的距離沒有改善，遷移時的提醒照舊。
+- decision 的 14 個 errors 照舊都在 `schema.ts`（Stryker 不計入分數）。
+- expression 不是 mutation 的 target（owner 指定 lifecycle、decision 兩個）。

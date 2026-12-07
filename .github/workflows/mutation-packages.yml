@@ -1,35 +1,36 @@
-# packages/ 的 mutation testing（Stryker，從 deviltea-labs 的 mutation.yml 搬來，見 docs/packages/README.md）。
-# 只能從 Actions 頁面手動執行；一般 CI 不跑。門檻是各套件 stryker.config.json 的 thresholds.break（90）：分數低於
-# 門檻時 Stryker 以非 0 結束，這個 job 失敗。gate 指的是完整、非 incremental 的執行。
+# packages/bedrock 的 mutation testing（Stryker，從 deviltea-labs 的 mutation.yml 搬來，見 docs/packages/README.md）。
+# 只能從 Actions 頁面手動執行；一般 CI 不跑。lifecycle（原 merifold）和 decision（原 verdifold）各有一份 Stryker
+# 設定（packages/bedrock/stryker.<target>.config.json），門檻是各自的 thresholds.break（90）：分數低於門檻時 Stryker
+# 以非 0 結束，這個 job 失敗。gate 指的是完整、非 incremental 的執行。
 name: Mutation testing (packages)
 
 on:
   workflow_dispatch:
     inputs:
-      package:
-        description: Package to mutate
+      target:
+        description: bedrock module to mutate
         type: choice
         required: true
         default: both
         options:
           - both
-          - merifold
-          - verdifold
+          - lifecycle
+          - decision
 
 permissions:
   contents: read
 
 jobs:
   mutation:
-    name: Mutation testing (${{ matrix.package }}, Node 24)
+    name: Mutation testing (bedrock ${{ matrix.target }}, Node 24)
     runs-on: ubuntu-latest
-    # 遷移時在本機（12 核）量到：merifold 約 15 分鐘（concurrency 4）；verdifold 的 5424 個 mutant 用 concurrency 4
-    # 估計要 3 小時以上。GitHub 託管的 runner 最多跑 6 小時。
+    # 遷移時在本機（12 核）量到：lifecycle（merifold）約 15 分鐘（concurrency 4）；decision（verdifold）的 5424 個 mutant
+    # 用 concurrency 4 估計要 3 小時以上。GitHub 託管的 runner 最多跑 6 小時。
     timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
-        package: ${{ fromJSON(inputs.package == 'both' && '["merifold","verdifold"]' || format('["{0}"]', inputs.package)) }}
+        target: ${{ fromJSON(inputs.target == 'both' && '["lifecycle","decision"]' || format('["{0}"]', inputs.target)) }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -42,11 +43,11 @@ jobs:
           cache-dependency-path: '**/pnpm-lock.yaml'
       - run: pnpm install --frozen-lockfile
       - name: Run mutation tests
-        run: pnpm packages:mutation:${{ matrix.package }}
+        run: pnpm packages:mutation:${{ matrix.target }}
       - name: Upload mutation report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.package }}-mutation-report
-          path: packages/${{ matrix.package }}/reports/mutation/
+          name: bedrock-${{ matrix.target }}-mutation-report
+          path: packages/bedrock/reports/mutation/${{ matrix.target }}/
           if-no-files-found: ignore

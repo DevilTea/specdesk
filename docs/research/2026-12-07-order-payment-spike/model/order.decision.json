@@ -1,0 +1,52 @@
+{
+	"$comment": "付款決策（bedrock/decision，First Match）。輸入是 expression 算出來的值：amountMatches 是 Predicate amountMatchesTotal 的結果，total 是公式 total 的值。",
+	"inputs": {
+		"amountMatches": { "type": "boolean" },
+		"method": { "type": "enum", "values": ["card", "cashOnDelivery"] },
+		"total": { "type": "number" }
+	},
+	"constraints": [
+		{ "op": "gte", "args": [{ "input": "total" }, { "type": "integer", "value": "0" }] }
+	],
+	"output": { "type": "record", "fields": { "allowed": { "type": "boolean" }, "reason": { "type": "enum", "values": ["amountMismatch", "cashOnDeliveryLimit", "none"] } } },
+	"entry": "payment",
+	"nodes": {
+		"payment": {
+			"kind": "branch",
+			"cases": [
+				{ "condition": { "op": "eq", "args": [{ "input": "amountMatches" }, { "type": "boolean", "value": false }] }, "then": "rejectMismatch" },
+				{ "condition": { "op": "all", "args": [
+					{ "op": "eq", "args": [{ "input": "method" }, { "type": "enum", "value": "cashOnDelivery" }] },
+					{ "op": "gt", "args": [{ "input": "total" }, { "type": "integer", "value": "20000" }] }
+				] }, "then": "rejectCashOnDelivery" }
+			],
+			"fallback": "accept"
+		},
+		"rejectMismatch": { "kind": "result", "value": { "record": { "allowed": { "type": "boolean", "value": false }, "reason": { "type": "enum", "value": "amountMismatch" } } } },
+		"rejectCashOnDelivery": { "kind": "result", "value": { "record": { "allowed": { "type": "boolean", "value": false }, "reason": { "type": "enum", "value": "cashOnDeliveryLimit" } } } },
+		"accept": { "kind": "result", "value": { "record": { "allowed": { "type": "boolean", "value": true }, "reason": { "type": "enum", "value": "none" } } } }
+	},
+	"assertions": {
+		"mismatchIsNeverAllowed": {
+			"kind": "forall",
+			"when": { "op": "eq", "args": [{ "input": "amountMatches" }, { "type": "boolean", "value": false }] },
+			"assert": { "op": "eq", "args": [{ "field": "allowed", "of": { "result": true } }, { "type": "boolean", "value": false }] }
+		},
+		"matchingCardIsAllowed": {
+			"kind": "forall",
+			"when": { "op": "all", "args": [
+				{ "op": "eq", "args": [{ "input": "amountMatches" }, { "type": "boolean", "value": true }] },
+				{ "op": "eq", "args": [{ "input": "method" }, { "type": "enum", "value": "card" }] }
+			] },
+			"assert": { "op": "eq", "args": [{ "field": "allowed", "of": { "result": true } }, { "type": "boolean", "value": true }] }
+		},
+		"cashOnDeliveryAtLimitIsAllowed": {
+			"kind": "forall",
+			"when": { "op": "all", "args": [
+				{ "op": "eq", "args": [{ "input": "amountMatches" }, { "type": "boolean", "value": true }] },
+				{ "op": "lte", "args": [{ "input": "total" }, { "type": "integer", "value": "20000" }] }
+			] },
+			"assert": { "op": "eq", "args": [{ "field": "allowed", "of": { "result": true } }, { "type": "boolean", "value": true }] }
+		}
+	}
+}

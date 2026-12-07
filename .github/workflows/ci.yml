@@ -6,6 +6,16 @@
 # - workflow_dispatch：需要時從 Actions 頁面手動重跑。
 # - 同一個 PR 有新的 push 時，取消還在跑的舊執行，舊 commit 的結果已經沒用。main 和手動執行不取消也不排隊互相取代：
 #   每個執行各自一個 concurrency group，main 上每個 merge commit 都有自己的結果。
+#
+# 結構（縮短牆鐘時間，測試一個都不少跑）：
+# - scope：依 PR 的變更路徑決定要不要跑重的 job（scripts/ci-scope.mjs）。只改文件（docs/，被測試讀取的 docs/research/
+#   除外；根目錄的 *.md）時略過；push 到 main 和手動執行一律全跑（手動執行可以用 scope-base 模擬 PR 的判斷）。
+# - static：lint、RFC 檢查每次都跑；typecheck 跟著重的 job。
+# - build：建置一次（scripts/build.mjs，含 build stamp），產物上傳成 artifact；test、smoke、postgres 下載後用
+#   SPECDESK_REQUIRE_PREBUILT=1 確認產物和這個 commit 的原始碼一致，不一致就失敗，不會在各 job 各自重建。
+# - test、postgres：依各檔耗時分片（scripts/test-plan.mjs、tests/support/test-timings.json），每片一台 runner。
+# - gate：彙整所有 job 的結果（被範圍判斷略過算通過，失敗或取消算失敗），並確認各片的 report 合起來剛好是全部的測試檔。
+#   branch protection 只需要要求這一個 check。
 name: CI
 
 on:
@@ -13,14 +23,76 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      scope-base:
+        description: 模擬 PR 的範圍判斷：和這個 commit 或 ref 比較變更的路徑（留空時全跑）
+        type: string
+        required: false
+        default: ''
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
-  check:
+  scope:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      heavy: ${{ steps.scope.outputs.heavy }}
+      test-shards: ${{ steps.scope.outputs.test-shards }}
+      postgres-shards: ${{ steps.scope.outputs.postgres-shards }}
+    steps:
+      # pull_request 的 checkout 是 PR 和 base 的 merge commit：它和第一個 parent（base 的最新 commit）的差異就是這個 PR
+      # 帶進 base 的變更，所以只需要兩層歷史。
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Fetch the comparison base of a manual run
+        if: github.event_name == 'workflow_dispatch' && inputs.scope-base != ''
+        env:
+          SCOPE_BASE: ${{ inputs.scope-base }}
+        run: git fetch --no-tags --depth=1 origin "$SCOPE_BASE"
+      - name: Decide the scope
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          SCOPE_BASE: ${{ inputs.scope-base }}
+        run: |
+          base=''
+          if [ "$EVENT" = pull_request ]; then
+            # 不是 merge commit（兩個 parent）時不知道比較範圍，交給 ci-scope.mjs 判斷成全跑。
+            if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" = 3 ]; then base=HEAD^1; fi
+          elif [ "$EVENT" = workflow_dispatch ] && [ -n "$SCOPE_BASE" ]; then
+            base=FETCH_HEAD
+          fi
+          # 改壞判斷規則的變更不能用自己的規則判自己：先用比較基準那份 ci-scope.mjs（和它 import 的 test-plan.mjs）判斷，
+          # 它沒有判成只改文件、或取不到、執行失敗時，這次一律全跑。
+          force=()
+          if [ -n "$base" ]; then
+            rules="$RUNNER_TEMP/base-rules/scripts"
+            mkdir -p "$rules"
+            if git show "$base:scripts/ci-scope.mjs" > "$rules/ci-scope.mjs" 2>/dev/null \
+              && git show "$base:scripts/test-plan.mjs" > "$rules/test-plan.mjs" 2>/dev/null \
+              && base_result="$(env -u GITHUB_OUTPUT node "$rules/ci-scope.mjs" --event "$EVENT" --base "$base" --head HEAD)"; then
+              echo "Base rules: $(printf '%s\n' "$base_result" | grep -E '^(heavy|reason)=' | tr '\n' ' ')"
+              if ! printf '%s\n' "$base_result" | grep -qx 'heavy=false'; then
+                force=(--force-heavy 'the scope rules of the comparison base run everything')
+              fi
+            else
+              force=(--force-heavy 'the scope rules of the comparison base are missing or failed, so everything runs')
+            fi
+          fi
+          node scripts/ci-scope.mjs --event "$EVENT" --base "$base" --head HEAD "${force[@]}"
+
+  static:
+    name: lint & typecheck
+    needs: scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -31,6 +103,65 @@ jobs:
           node-version: 24.20.0
           cache: pnpm
           # workspace 的每個專案各有自己的 lockfile（pnpm-workspace.yaml 的 sharedWorkspaceLockfile: false）。
+          cache-dependency-path: '**/pnpm-lock.yaml'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - name: RFC check
+        run: node docs/rfc/tools/check.mjs
+      - name: Typecheck
+        if: needs.scope.outputs.heavy == 'true'
+        run: pnpm typecheck
+
+  build:
+    needs: scope
+    if: needs.scope.outputs.heavy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.20.0
+          cache: pnpm
+          cache-dependency-path: '**/pnpm-lock.yaml'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      # .output、.nuxt（測試的 tsconfig.json 延伸 .nuxt/tsconfig.json）、workspace 相依套件的 dist（packages/*/dist，名稱
+      # 不寫死）和 build stamp 打成一個 tarball（保留檔案權限）。
+      - name: Pack the build output
+        run: tar -czf "$RUNNER_TEMP/build-output.tgz" .output .nuxt packages/*/dist node_modules/.cache/specdesk-build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-output
+          path: ${{ runner.temp }}/build-output.tgz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  test:
+    name: test (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: [scope, build]
+    if: needs.scope.outputs.heavy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.scope.outputs.test-shards) }}
+    env:
+      SPECDESK_REQUIRE_PREBUILT: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.20.0
+          cache: pnpm
           cache-dependency-path: '**/pnpm-lock.yaml'
       - run: pnpm install --frozen-lockfile
       # Playwright 的瀏覽器用快取：key 是 lockfile 安裝的 Playwright 版本，版本變了就重新下載。
@@ -50,14 +181,63 @@ jobs:
       - name: Install Playwright system dependencies
         if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: pnpm exec playwright install-deps chromium
-      - run: pnpm check
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-output
+          path: ${{ runner.temp }}
+      - name: Unpack the build output
+        run: tar -xzf "$RUNNER_TEMP/build-output.tgz"
+      - name: Test shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: node scripts/test-run.mjs all ${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=json --outputFile.json=vitest-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vitest-report-all-${{ matrix.shard }}
+          path: vitest-report.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  smoke:
+    needs: [scope, build]
+    if: needs.scope.outputs.heavy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SPECDESK_REQUIRE_PREBUILT: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.20.0
+          cache: pnpm
+          cache-dependency-path: '**/pnpm-lock.yaml'
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-output
+          path: ${{ runner.temp }}
+      - name: Unpack the build output
+        run: tar -xzf "$RUNNER_TEMP/build-output.tgz"
+      - run: pnpm smoke:package
+      - run: pnpm smoke:server
 
   # 平台資料庫（P0-04、D120）：同一套 migration 和資料庫測試在 PostgreSQL 上也跑一次。SQLite 那一份在上面的
-  # pnpm check 裡，所以這裡設 SPECDESK_TEST_DATABASE_KINDS=postgres，只跑 PostgreSQL 的變體；pnpm test:postgres 也只
-  # 篩選用得到 PostgreSQL 的測試檔（tests/database-test-coverage.test.ts 檢查兩個方向）。測試在這個資料庫裡各自建立
-  # schema，結束時刪掉（tests/support/database.ts）。
+  # test job 裡，所以這裡設 SPECDESK_TEST_DATABASE_KINDS=postgres，只跑 PostgreSQL 的變體；測試組 postgres 也只
+  # 包含用得到 PostgreSQL 的測試檔（scripts/test-plan.mjs 的 POSTGRES_TEST_FILES，tests/database-test-coverage.test.ts
+  # 檢查兩個方向）。測試在這個資料庫裡各自建立 schema，結束時刪掉（tests/support/database.ts）。
   postgres:
+    name: postgres (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: [scope, build]
+    if: needs.scope.outputs.heavy == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.scope.outputs.postgres-shards) }}
     services:
       postgres:
         image: postgres:17
@@ -75,6 +255,7 @@ jobs:
     env:
       SPECDESK_TEST_DATABASE_URL: postgres://specdesk:specdesk-ci-only@127.0.0.1:5432/specdesk_test
       SPECDESK_TEST_DATABASE_KINDS: postgres
+      SPECDESK_REQUIRE_PREBUILT: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -84,24 +265,39 @@ jobs:
         with:
           node-version: 24.20.0
           cache: pnpm
-          # workspace 的每個專案各有自己的 lockfile（pnpm-workspace.yaml 的 sharedWorkspaceLockfile: false）。
           cache-dependency-path: '**/pnpm-lock.yaml'
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test:postgres
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-output
+          path: ${{ runner.temp }}
+      - name: Unpack the build output
+        run: tar -xzf "$RUNNER_TEMP/build-output.tgz"
+      - name: PostgreSQL shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: node scripts/test-run.mjs postgres ${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=json --outputFile.json=vitest-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vitest-report-postgres-${{ matrix.shard }}
+          path: vitest-report.json
+          retention-days: 7
+          if-no-files-found: ignore
 
-  # packages/ 的獨立 npm 套件（@deviltea/merifold、@deviltea/verdifold，見 docs/packages/README.md）：各自 lint、typecheck、
-  # build、test（含 coverage 門檻 90%），再用 pnpm pack 打出要發布的 tarball，在 workspace 外安裝、匯入和執行
-  # （packages/scripts/verify-release-tarball.mjs：manifest 和 exports、publint、套件的 consumer contract）。套件的
+  # packages/bedrock（lifecycle 和 decision，見 docs/packages/README.md）：lint、typecheck、
+  # build、test（含 coverage 門檻 90%），再用 pnpm pack 打出 tarball，在 workspace 外安裝、匯入和執行
+  # （packages/scripts/verify-tarball.mjs：manifest 和 exports、publint、lifecycle 和 decision 的 consumer contract）。套件的
   # engines 包含 Node 22，所以 Node 22 也跑一次；安裝一律用 Node 24（specdesk 本身的 engines 只接受 Node 24），
-  # 之後才換成矩陣的 Node 版本。沒有 path filter：specdesk 依賴 packages/merifold，上面的 check 也會跑到它。
+  # 之後才換成矩陣的 Node 版本。沒有另外的 path filter：跟著 scope 的判斷（只改文件時略過）；specdesk 依賴
+  # packages/bedrock，上面的 build 和 test 也會跑到它。
   packages:
-    name: packages (${{ matrix.package }}, Node ${{ matrix.node }})
+    name: packages (bedrock, Node ${{ matrix.node }})
+    needs: scope
+    if: needs.scope.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        package: [merifold, verdifold]
         node: [24, 22]
     env:
       # root 的 package.json（specdesk）只接受 Node 24，.npmrc 又開了 engine-strict，pnpm run 在 Node 22 會直接拒絕；
@@ -125,29 +321,31 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: Lint
         if: matrix.node == 24
-        run: pnpm --dir packages exec eslint ${{ matrix.package }} --max-warnings=0
+        run: pnpm --dir packages exec eslint bedrock --max-warnings=0
       # 經過 packages/ 的工具專案執行，tsc 用 packages/node_modules 的 TypeScript；直接跑套件的 typecheck script 會先找到
       # specdesk root 的 tsc。
       - name: Typecheck
-        run: pnpm --filter specdesk-packages run typecheck:${{ matrix.package }}
+        run: pnpm --filter specdesk-packages run typecheck:bedrock
       - name: Build
-        run: pnpm --filter @deviltea/${{ matrix.package }} run build
+        run: pnpm --filter bedrock run build
       - name: Test (coverage thresholds 90%)
-        run: pnpm --filter @deviltea/${{ matrix.package }} run test
+        run: pnpm --filter bedrock run test
       - name: Pack and verify the tarball outside the workspace
         run: |
-          destination="$RUNNER_TEMP/${{ matrix.package }}-tarball"
+          destination="$RUNNER_TEMP/bedrock-tarball"
           mkdir -p "$destination"
-          pnpm --filter @deviltea/${{ matrix.package }} pack --pack-destination "$destination"
+          pnpm --filter bedrock pack --pack-destination "$destination"
           tarballs=("$destination"/*.tgz)
           if [ "${#tarballs[@]}" -ne 1 ] || [ ! -f "${tarballs[0]}" ]; then
             echo "Expected one tarball in $destination" >&2
             exit 1
           fi
-          node packages/scripts/verify-release-tarball.mjs ${{ matrix.package }} "${tarballs[0]}"
+          node packages/scripts/verify-tarball.mjs "${tarballs[0]}"
 
-  # packages/ 的共用工具（packages/scripts 的發布腳本和它們的 unit test、packages/docs 和其他不屬於單一套件的檔案）。
+  # packages/ 的共用工具（packages/scripts、packages/docs 和其他不屬於單一套件的檔案）。
   packages-tooling:
+    needs: scope
+    if: needs.scope.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -162,15 +360,13 @@ jobs:
           cache-dependency-path: '**/pnpm-lock.yaml'
       - run: pnpm install --frozen-lockfile
       - name: Lint (outside the packages)
-        run: pnpm --dir packages exec eslint . --ignore-pattern 'merifold/**' --ignore-pattern 'verdifold/**' --max-warnings=0
-      - name: Typecheck the release scripts
-        run: pnpm --dir packages exec tsc --project tsconfig.scripts.json --noEmit
-      - name: Test the release scripts
-        run: pnpm --filter specdesk-packages run test:scripts
+        run: pnpm --dir packages exec eslint . --ignore-pattern 'bedrock/**' --max-warnings=0
 
   # 容器映像（P0-19、D96、D117）：建置 Dockerfile，用 scripts/smoke-image.mjs 在容器裡走到核准，檢查實例守衛、Recreate、
   # Git 的擁有者檢查（25 §2），再用 deploy/ 的 compose 範例（Caddy 加上 PostgreSQL）走一次。映像不推到 registry。
   image:
+    needs: scope
+    if: needs.scope.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -187,3 +383,37 @@ jobs:
         run: node scripts/smoke-image.mjs image specdesk:ci
       - name: Compose smoke (Caddy and PostgreSQL)
         run: node scripts/smoke-image.mjs compose specdesk:ci
+
+  # 唯一要看的狀態：所有 job 的結果（scripts/ci-gate.mjs），以及各片的 Vitest report 合起來剛好是整個測試組。
+  gate:
+    if: always()
+    needs: [scope, static, build, test, smoke, postgres, packages, packages-tooling, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # 兩層歷史：第一個 parent（PR 的 base、main 的前一個 commit）那份 gate 規則也要通過，改壞 gate 規則的變更不能只用
+      # 自己的規則判自己。
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Check the job results
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          node scripts/ci-gate.mjs --always scope,static
+          if git show HEAD^1:scripts/ci-gate.mjs > "$RUNNER_TEMP/base-ci-gate.mjs" 2>/dev/null; then
+            echo 'The gate rules of the first parent:'
+            node "$RUNNER_TEMP/base-ci-gate.mjs" --always scope,static
+          else
+            echo 'The first parent has no scripts/ci-gate.mjs; only the gate rules of this commit apply.'
+          fi
+      - uses: actions/download-artifact@v4
+        if: needs.scope.outputs.heavy == 'true'
+        with:
+          pattern: vitest-report-*
+          path: ${{ runner.temp }}/reports
+      - name: Check that the shards ran every test file exactly once
+        if: needs.scope.outputs.heavy == 'true'
+        run: |
+          node scripts/test-plan.mjs verify all "$RUNNER_TEMP"/reports/vitest-report-all-*/vitest-report.json
+          node scripts/test-plan.mjs verify postgres "$RUNNER_TEMP"/reports/vitest-report-postgres-*/vitest-report.json

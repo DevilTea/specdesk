@@ -10,8 +10,8 @@ import { build } from 'vite'
 const root = fileURLToPath(new URL('..', import.meta.url))
 // pnpm workspace 的 root（packageManager、pnpm-workspace.yaml、.npmrc）是 repo 的 root。
 const repository = fileURLToPath(new URL('../..', import.meta.url))
-const pkg = resolve(root, 'merifold')
-const work = mkdtempSync(join(tmpdir(), 'deviltea-merifold-consumer-'))
+const pkg = resolve(root, 'bedrock')
+const work = mkdtempSync(join(tmpdir(), 'bedrock-lifecycle-consumer-'))
 
 function json(path) {
 	return JSON.parse(readFileSync(path, 'utf8'))
@@ -41,7 +41,7 @@ function installConsumer(name, dependencies) {
 	const store = dirname(execFileSync('pnpm', ['store', 'path'], { cwd: root, encoding: 'utf8' })
 		.trim())
 	run('pnpm', ['install', '--prefer-offline', '--store-dir', store, '--ignore-scripts', '--strict-peer-dependencies'], consumer)
-	const installed = join(consumer, 'node_modules/@deviltea/merifold')
+	const installed = join(consumer, 'node_modules/bedrock')
 	const manifest = json(join(installed, 'package.json'))
 	assert.deepEqual(manifest.exports, json(join(pkg, 'package.json')).exports)
 	assert.equal(manifest.type, 'module')
@@ -51,8 +51,9 @@ function installConsumer(name, dependencies) {
 	assert.deepEqual(manifest.peerDependencies, { vue: '^3.5.0' })
 	assert.deepEqual(manifest.peerDependenciesMeta, { vue: { optional: true } })
 	for (const file of ['index.mjs', 'index.d.mts', 'vue.mjs', 'vue.d.mts'])
-		assert.equal(existsSync(join(installed, 'dist', file)), true, file)
-	assert.deepEqual(json(join(installed, 'schema.json')), json(join(pkg, 'schema.json')))
+		assert.equal(existsSync(join(installed, 'dist/lifecycle', file)), true, file)
+	const schemaPath = manifest.exports['./lifecycle/schema.json']
+	assert.deepEqual(json(join(installed, schemaPath)), json(join(pkg, schemaPath)))
 	writeFileSync(join(consumer, 'tsconfig.json'), JSON.stringify({
 		compilerOptions: {
 			module: 'NodeNext',
@@ -79,22 +80,22 @@ function verifyConsumer(consumer, types, runtime) {
 try {
 	const destination = join(work, 'pack')
 	mkdirSync(destination)
-	const supplied = process.env.MERIFOLD_SMOKE_TARBALL
+	const supplied = process.env.BEDROCK_SMOKE_TARBALL
 	if (supplied)
-		copyFileSync(resolve(supplied), join(destination, 'merifold.tgz'))
+		copyFileSync(resolve(supplied), join(destination, 'bedrock.tgz'))
 	else
 		run('pnpm', ['pack', '--pack-destination', destination], pkg)
 	const files = readdirSync(destination)
 		.filter(name => name.endsWith('.tgz'))
 	assert.equal(files.length, 1)
-	const dependency = { '@deviltea/merifold': `file:../pack/${files[0]}` }
+	const dependency = { bedrock: `file:../pack/${files[0]}` }
 
-	const core = installConsumer('merifold-core-consumer', dependency)
+	const core = installConsumer('bedrock-lifecycle-consumer', dependency)
 	verifyConsumer(core, 'merifold-core-types.mts', 'merifold-core-runtime.mjs')
 
 	// Bundle a browser consumer without Vue. Check the actual included module
 	// graph rather than guessing from a minified string or bundle size.
-	writeFileSync(join(core, 'browser.mjs'), 'export { define, createRuntime } from \'@deviltea/merifold\'\n')
+	writeFileSync(join(core, 'browser.mjs'), 'export { defineLifecycle, createLifecycleRuntime } from \'bedrock/lifecycle\'\n')
 	await build({
 		root: core,
 		configFile: false,
@@ -109,19 +110,21 @@ try {
 				const modules = Object.values(bundle)
 					.flatMap(chunk => chunk.type === 'chunk' ? Object.keys(chunk.modules) : [])
 				assert(modules.some(id => id.replaceAll('\\', '/')
-					.includes('/merifold/dist/')))
+					.includes('/bedrock/dist/lifecycle/')))
+				// lifecycle 的使用端不會載入 decision 和 expression 的程式。
+				assert(!modules.some(id => /\/bedrock\/dist\/(?:decision|expression)\//.test(id.replaceAll('\\', '/'))), modules.join('\n'))
 				assert(!modules.some(id => /\/vue\/|\/@vue\/|\/vue\.mjs$/.test(id.replaceAll('\\', '/'))), modules.join('\n'))
 			},
 		}],
 	})
 
-	const consumer = installConsumer('merifold-vue-consumer', {
+	const consumer = installConsumer('bedrock-lifecycle-vue-consumer', {
 		...dependency,
 		vue: json(join(pkg, 'node_modules/vue/package.json')).version,
 		ajv: json(join(pkg, 'node_modules/ajv/package.json')).version,
 	})
 	verifyConsumer(consumer, 'fsm-consumer-types.mts', 'fsm-consumer-runtime.mjs')
-	console.log('Packed Merifold root, Vue subpath, shared identity, schema, types, optional peer and browser isolation passed.')
+	console.log('Packed bedrock/lifecycle root, Vue subpath, shared identity, schema, types, optional peer and browser isolation passed.')
 }
 finally {
 	rmSync(work, { recursive: true, force: true })
