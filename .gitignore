@@ -35,3 +35,9 @@ test-results/
 deploy/secrets/
 .specdesk-browser-test-*/
 .specdesk-server-smoke-*/
+
+# packages/：mutation testing（Stryker）的暫存目錄和報告、TypeScript 的 build info、打包出來的 tarball
+.stryker-tmp/
+packages/*/reports/
+*.tsbuildinfo
+packages/**/*.tgz

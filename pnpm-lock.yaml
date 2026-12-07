@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@deviltea/merifold':
-        specifier: 0.2.0
-        version: 0.2.0(vue@3.5.43(typescript@6.0.3))
+        specifier: workspace:*
+        version: link:packages/merifold
       '@fontsource-variable/inter':
         specifier: 5.3.0
         version: 5.3.0
@@ -284,15 +284,6 @@ packages:
 
   '@cucumber/messages@35.0.0':
     resolution: {integrity: sha512-lubB5srgXxXwz9uVIJXdk4dm+CdKj7qfrGNHqFvlBtt4wrUb9413KBOJUpdUWTasJmQe9pYAa2rYNIl3yfW4Ag==}
-
-  '@deviltea/merifold@0.2.0':
-    resolution: {integrity: sha512-yoMNZkuBC3gqVwzQGg03sSrBa+sCMn+1U2YN7136/tNp3T++SHs1jkwd4QQQnSyuOgWPvBqfia7KV9KcpfkvKA==}
-    engines: {node: ^22.14.0 || ^24.0.0}
-    peerDependencies:
-      vue: ^3.5.0
-    peerDependenciesMeta:
-      vue:
-        optional: true
 
   '@dxup/nuxt@0.5.10':
     resolution: {integrity: sha512-54Vehb7LmR7qYpC6KFwjDTSm6CB1CayBu+JXdHrPLrIjjr5xAgb43jvgOU+mnB+tsRh414fSsEy0QjBMKILQ8g==}
@@ -5716,10 +5707,6 @@ snapshots:
       '@cucumber/messages': 35.0.0
 
   '@cucumber/messages@35.0.0': {}
-
-  '@deviltea/merifold@0.2.0(vue@3.5.43(typescript@6.0.3))':
-    optionalDependencies:
-      vue: 3.5.43(typescript@6.0.3)
 
   '@dxup/nuxt@0.5.10(esbuild@0.28.2)(magicast@0.5.5)(oxc-parser@0.141.0)(rolldown@1.2.11)(rollup@4.63.5)(vite@8.3.1(@types/node@24.19.0)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(yaml@2.9.1))':
     dependencies:

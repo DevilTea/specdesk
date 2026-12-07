@@ -42,7 +42,7 @@ async function main() {
 		run('tar', ['-xzf', tarball, '-C', installed, '--strip-components=1'])
 		const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'))
 		assert.equal(manifest.name, '@deviltea/verdifold')
-		assert.equal(readFileSync(join(installed, 'LICENSE'), 'utf8'), readFileSync(join(directory, '../../LICENSE'), 'utf8'))
+		assert.equal(readFileSync(join(installed, 'LICENSE'), 'utf8'), readFileSync(join(directory, 'LICENSE'), 'utf8'))
 		assert.equal(manifest.sideEffects, false)
 		assert.deepEqual(Object.keys(manifest.exports), ['.'])
 		assert.equal(Object.keys(manifest.dependencies ?? {}).length, 0)

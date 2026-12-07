@@ -1,0 +1,23 @@
+{
+	// Fallback for files under packages/ that no package tsconfig includes (for example
+	// verdifold/fixtures). Without it, tools that resolve the nearest tsconfig walk up to the
+	// specdesk app's tsconfig.json, which extends the generated .nuxt/tsconfig.json. Stryker sandboxes
+	// (.stryker-tmp) are deliberately not excluded: their copied fixtures need this fallback too.
+	"extends": "@deviltea/tsconfig/node-bundler",
+	"compilerOptions": {
+		"noEmit": true
+	},
+	"references": [
+		{
+			"path": "./tsconfig.scripts.json"
+		}
+	],
+	"include": [
+		"**/*.ts",
+		"**/*.mts"
+	],
+	"exclude": [
+		"**/node_modules/**",
+		"**/dist/**"
+	]
+}
