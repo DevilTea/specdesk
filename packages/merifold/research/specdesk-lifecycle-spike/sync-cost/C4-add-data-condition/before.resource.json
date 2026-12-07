@@ -1,0 +1,193 @@
+{
+	"$comment": "提案中的 Lifecycle 資源外殼（未定案）。model 指向 merifold config；events 和 states 補上 merifold 沒有的東西：標題、發動者、條件事件、Gherkin 用語。",
+	"resourceKind": "lifecycle",
+	"id": "changeSet",
+	"subject": {
+		"title": "變更集",
+		"summary": "一批要一起核准、一起 merge 進目標分支的規格修改"
+	},
+	"model": "before.model.json",
+	"fold": {
+		"member": "lifecycle",
+		"hide": {
+			"abandonedPendingOutcome": "abandoned"
+		}
+	},
+	"events": {
+		"write": {
+			"actor": "user",
+			"phrase": "作者寫入一個沒有衝突的資源"
+		},
+		"resolveConflict": {
+			"actor": "user",
+			"phrase": "作者解掉一個衝突中的資源，還有其他衝突"
+		},
+		"resolveLastConflict": {
+			"actor": "user",
+			"condition": true,
+			"phrase": "作者解掉最後一個衝突中的資源"
+		},
+		"markReviewable": {
+			"actor": "user",
+			"phrase": "作者把變更集標成可以審查"
+		},
+		"approvalsSatisfied": {
+			"actor": "user",
+			"condition": true,
+			"phrase": "最後一個需要的核准給出，核准規則滿足"
+		},
+		"approvalWithdrawn": {
+			"actor": "user",
+			"condition": true,
+			"phrase": "核准人撤回核准，核准規則不再滿足"
+		},
+		"changeTargetClean": {
+			"actor": "user",
+			"condition": true,
+			"phrase": "改目標分支，同步後沒有衝突"
+		},
+		"changeTargetConflict": {
+			"actor": "user",
+			"condition": true,
+			"phrase": "改目標分支，同步後有衝突"
+		},
+		"targetAdvancedClean": {
+			"actor": "environment",
+			"condition": true,
+			"phrase": "目標分支前進，同步後沒有衝突"
+		},
+		"targetAdvancedConflict": {
+			"actor": "environment",
+			"condition": true,
+			"phrase": "目標分支前進，同步後有衝突"
+		},
+		"abandon": {
+			"actor": "user",
+			"phrase": "有權限的人放棄變更集"
+		},
+		"abandonWhileOutcomeUnknown": {
+			"actor": "user",
+			"phrase": "有權限的人在 merge 結果不明時放棄變更集"
+		},
+		"unverifiedMergeTrailerSeen": {
+			"actor": "environment",
+			"condition": true,
+			"phrase": "fetch 之後，目標分支上出現帶這個變更集 trailer、簽章驗不過的 commit"
+		},
+		"claimCleared": {
+			"actor": "user",
+			"phrase": "有權限的人確認那個 commit 不是這個變更集的 merge，解除標記"
+		},
+		"verifiedMergeCommitSeen": {
+			"actor": "environment",
+			"condition": true,
+			"phrase": "fetch 之後，目標分支上出現這個變更集、簽章驗得過的 merge commit"
+		},
+		"merge": {
+			"actor": "user",
+			"phrase": "有「merge 變更集」權限的人執行 merge"
+		},
+		"fetched": {
+			"actor": "service",
+			"phrase": "服務 fetch 目標分支完成"
+		},
+		"syncClean": {
+			"actor": "service",
+			"condition": true,
+			"phrase": "同步到最新的目標分支，沒有衝突"
+		},
+		"syncConflict": {
+			"actor": "service",
+			"condition": true,
+			"phrase": "同步到最新的目標分支，發現衝突"
+		},
+		"checksPass": {
+			"actor": "service",
+			"condition": true,
+			"phrase": "合併前的限制全部通過"
+		},
+		"checksFail": {
+			"actor": "service",
+			"condition": true,
+			"phrase": "合併前的限制有一項沒通過"
+		},
+		"committed": {
+			"actor": "service",
+			"phrase": "服務把變更集 squash 成一個 commit 並記下它"
+		},
+		"pushAccepted": {
+			"actor": "service",
+			"phrase": "遠端接受 push"
+		},
+		"pushRejectedNonFastForward": {
+			"actor": "service",
+			"condition": true,
+			"phrase": "push 因為 non-fast-forward 被拒絕，還沒到重試上限"
+		},
+		"pushRetryExhausted": {
+			"actor": "service",
+			"condition": true,
+			"phrase": "push 因為 non-fast-forward 被拒絕，已到重試上限"
+		},
+		"pushRejectedPermission": {
+			"actor": "service",
+			"condition": true,
+			"phrase": "push 因為權限或分支保護被拒絕"
+		},
+		"pushOutcomeUnknown": {
+			"actor": "service",
+			"condition": true,
+			"phrase": "push 沒有得到明確的結果"
+		},
+		"retryMerge": {
+			"actor": "user",
+			"phrase": "有「merge 變更集」權限的人重按 merge"
+		},
+		"repushRejected": {
+			"actor": "service",
+			"phrase": "重推被遠端明確拒絕"
+		},
+		"mergeLandedDetected": {
+			"actor": "environment",
+			"condition": true,
+			"phrase": "遠端的目標分支含有記下的那個 commit"
+		},
+		"mergeNotLandedConfirmed": {
+			"actor": "environment",
+			"condition": true,
+			"phrase": "目標分支移到不含那個 commit 的地方，或被刪除"
+		},
+		"mergeNotLandedAfterAbandon": {
+			"actor": "environment",
+			"condition": true,
+			"phrase": "放棄之後，目標分支移到不含那個 commit 的地方，或被刪除"
+		},
+		"serviceCrashed": {
+			"actor": "environment",
+			"phrase": "服務在 merge 中途崩潰後重新啟動"
+		}
+	},
+	"states": {
+		"lifecycle=open": "變更集是開啟的",
+		"lifecycle=merged": "變更集已 merge",
+		"lifecycle=abandoned": "變更集已放棄",
+		"lifecycle=abandonedPendingOutcome": "變更集已放棄，那次 merge 的結果還不明",
+		"review=draft": "變更集是草稿",
+		"review=reviewable": "變更集可以審查",
+		"approval=unsatisfied": "核准規則未滿足",
+		"approval=satisfied": "核准規則已滿足",
+		"sync=inSync": "沒有衝突中的資源",
+		"sync=conflicted": "有衝突中的資源",
+		"claim=clear": "沒有「自稱已 merge」的標記",
+		"claim=claimed": "標著「自稱已 merge」",
+		"merge=idle": "沒有進行中的 merge",
+		"merge=fetching": "merge 正在 fetch",
+		"merge=syncing": "merge 正在同步",
+		"merge=checking": "merge 正在檢查合併前的限制",
+		"merge=committing": "merge 正在產生 commit",
+		"merge=pushing": "merge 正在 push",
+		"merge=unknown": "merge 的結果不明",
+		"merge=repushing": "merge 正在重推同一個 commit",
+		"merge=done": "merge 已經落地"
+	}
+}

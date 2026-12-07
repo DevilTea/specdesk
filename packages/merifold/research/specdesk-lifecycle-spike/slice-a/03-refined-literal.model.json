@@ -1,0 +1,64 @@
+{
+	"kind": "composition",
+	"id": "changeSet",
+	"title": "變更集（細化版 v1：照粗略想法 §3–§5 字面寫，不補任何沒寫的東西）",
+	"defs": {
+		"lifecycle": {
+			"kind": "fsm", "id": "lifecycle", "initial": "open",
+			"states": {
+				"open": { "on": { "write": "writing" } },
+				"writing": { "on": { "write": "writing", "submit": "inReview" } },
+				"inReview": { "on": { "startMerge": "merging", "abandon": "abandoned" } },
+				"merging": { "refinedBy": "mergeAttempt", "on": { "mergeDone": "merged", "mergeStopped": "inReview" } },
+				"merged": { "type": "final" },
+				"abandoned": { "type": "final" }
+			}
+		},
+		"sync": {
+			"kind": "fsm", "id": "sync", "initial": "inSync",
+			"states": {
+				"inSync": { "on": { "write": "inSync", "targetAdvancedClean": "inSync", "conflictFound": "conflicted" } },
+				"conflicted": { "title": "有衝突：擋下這個變更集的寫入（§4.1）；由人指揮 Agent 重新撰寫（§4.2）", "on": {} }
+			}
+		},
+		"mergeAttempt": {
+			"kind": "fsm", "id": "mergeAttempt", "initial": "idle",
+			"states": {
+				"idle": { "on": { "start": "fetching" } },
+				"fetching": { "on": { "fetched": "syncing" } },
+				"syncing": { "on": { "syncClean": "checking", "syncConflict": "idle" } },
+				"checking": { "on": { "checksPass": "committing" } },
+				"committing": { "on": { "committed": "pushing" } },
+				"pushing": { "on": { "pushAccepted": "done", "pushRejected": "fetching" } },
+				"done": { "type": "final" }
+			}
+		}
+	},
+	"members": { "lifecycle": "lifecycle", "sync": "sync", "merge": "mergeAttempt" },
+	"events": {
+		"write": [{ "member": "lifecycle", "event": "write" }, { "member": "sync", "event": "write" }],
+		"submit": [{ "member": "lifecycle", "event": "submit" }],
+		"abandon": [{ "member": "lifecycle", "event": "abandon" }],
+		"approveAndMerge": [{ "member": "lifecycle", "event": "startMerge" }, { "member": "merge", "event": "start" }],
+		"targetAdvancedClean": [{ "member": "sync", "event": "targetAdvancedClean" }],
+		"targetAdvancedConflict": [{ "member": "sync", "event": "conflictFound" }],
+		"fetched": [{ "member": "merge", "event": "fetched" }],
+		"syncClean": [{ "member": "merge", "event": "syncClean" }],
+		"syncConflict": [{ "member": "merge", "event": "syncConflict" }, { "member": "sync", "event": "conflictFound" }, { "member": "lifecycle", "event": "mergeStopped" }],
+		"checksPass": [{ "member": "merge", "event": "checksPass" }],
+		"committed": [{ "member": "merge", "event": "committed" }],
+		"pushAccepted": [{ "member": "merge", "event": "pushAccepted" }, { "member": "lifecycle", "event": "mergeDone" }],
+		"pushRejected": [{ "member": "merge", "event": "pushRejected" }]
+	},
+	"finalMembers": ["lifecycle"],
+	"assertions": {
+		"canAlwaysFinish": { "kind": "recoverability", "assert": { "kind": "final" } },
+		"conflictCanBeResolved": { "kind": "recoverability", "when": { "kind": "state", "member": "sync", "is": "conflicted" }, "assert": { "kind": "state", "member": "sync", "is": "inSync" } },
+		"conflictBlocksWrite": { "kind": "invariant", "when": { "kind": "state", "member": "sync", "is": "conflicted" }, "assert": { "kind": "not", "of": { "kind": "enabled", "event": "write" } } },
+		"neverMergedWhileConflicted": { "kind": "invariant", "when": { "kind": "state", "member": "lifecycle", "is": "merged" }, "assert": { "kind": "state", "member": "sync", "is": "inSync" } },
+		"mergeAttemptTerminates": { "kind": "response", "when": { "kind": "state", "member": "lifecycle", "is": "merging" }, "assert": { "kind": "not", "of": { "kind": "state", "member": "lifecycle", "is": "merging" } }, "within": 12 },
+		"mergedMeansAttemptDone": { "kind": "invariant", "when": { "kind": "state", "member": "lifecycle", "is": "merged" }, "assert": { "kind": "final", "member": "merge" } },
+		"canAbandonAnytime": { "kind": "invariant", "when": { "kind": "not", "of": { "kind": "final" } }, "assert": { "kind": "enabled", "event": "abandon" } },
+		"mergeNeverStuck": { "kind": "invariant", "when": { "kind": "state", "member": "lifecycle", "is": "merging" }, "assert": { "kind": "not", "of": { "kind": "deadEnd" } } }
+	}
+}

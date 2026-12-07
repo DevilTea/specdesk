@@ -1,0 +1,269 @@
+[
+	{
+		"change": "C1-add-abandon-while-unknown",
+		"note": "D219",
+		"handEdits": {
+			"assert": 1,
+			"obs": 1,
+			"rule": 3,
+			"trans": 4,
+			"state": 1,
+			"event": 2,
+			"evmeta": 2,
+			"stmeta": 1
+		},
+		"handEditsTotal": 15,
+		"jsonLeafDiff": {
+			"model": 28,
+			"sidecar": 6,
+			"rules": 25
+		},
+		"compareBehavior": {
+			"status": "different",
+			"witnessPath": [
+				"markReviewable",
+				"approvalsSatisfied",
+				"merge",
+				"fetched",
+				"syncClean",
+				"checksPass",
+				"committed",
+				"pushOutcomeUnknown"
+			],
+			"keys": [
+				"projection",
+				"structuralChanged",
+				"interfaces",
+				"statistics",
+				"status",
+				"witness"
+			],
+			"interfaces": {
+				"events": {
+					"added": [
+						"abandonWhileOutcomeUnknown",
+						"mergeNotLandedAfterAbandon"
+					],
+					"removed": []
+				},
+				"signals": {
+					"added": [],
+					"removed": []
+				},
+				"observables": {
+					"added": [],
+					"removed": []
+				},
+				"finalContractChanged": false
+			}
+		},
+		"testPlanImpact": {
+			"status": "complete",
+			"cases": 156,
+			"unchanged": 138,
+			"changed": 18,
+			"notAnalyzed": 0
+		},
+		"derivedScenarios": {
+			"before": 49,
+			"after": 52,
+			"removedOrChanged": 1,
+			"addedOrChanged": 4
+		},
+		"derivedFeatureLinesChanged": 14
+	},
+	{
+		"change": "C2-rename-state",
+		"note": "狀態改名（識別名稱和中文用語一起改）",
+		"handEdits": {
+			"trans": 9,
+			"state": 1,
+			"obs": 1,
+			"evmeta": 1,
+			"stmeta": 1,
+			"rule": 3
+		},
+		"handEditsTotal": 16,
+		"jsonLeafDiff": {
+			"model": 16,
+			"sidecar": 3,
+			"rules": 4
+		},
+		"compareBehavior": {
+			"status": "different",
+			"witnessPath": [
+				"markReviewable",
+				"approvalsSatisfied",
+				"merge",
+				"fetched",
+				"syncClean",
+				"checksPass",
+				"committed",
+				"pushOutcomeUnknown"
+			],
+			"keys": [
+				"projection",
+				"structuralChanged",
+				"interfaces",
+				"statistics",
+				"status",
+				"witness"
+			],
+			"interfaces": {
+				"events": {
+					"added": [],
+					"removed": []
+				},
+				"signals": {
+					"added": [],
+					"removed": []
+				},
+				"observables": {
+					"added": [],
+					"removed": []
+				},
+				"finalContractChanged": false
+			}
+		},
+		"testPlanImpact": {
+			"status": "complete",
+			"cases": 160,
+			"unchanged": 138,
+			"changed": 22,
+			"notAnalyzed": 0
+		},
+		"derivedScenarios": {
+			"before": 52,
+			"after": 52,
+			"removedOrChanged": 8,
+			"addedOrChanged": 8
+		},
+		"derivedFeatureLinesChanged": 15,
+		"occurrences": {
+			"identifierInModel": 8,
+			"identifierInSidecarAndRules": 2,
+			"phraseInSidecar": 2,
+			"phraseInRuleStatements": 3,
+			"phraseInGeneratedFeatureBefore": 15
+		}
+	},
+	{
+		"change": "C3-add-ordering-condition",
+		"note": "D216、D218：新增一個會擋 merge 的旗標",
+		"handEdits": {
+			"event": 3,
+			"state": 2,
+			"trans": 3,
+			"assert": 2,
+			"member": 1,
+			"evmeta": 2,
+			"stmeta": 2,
+			"rule": 2
+		},
+		"handEditsTotal": 17,
+		"jsonLeafDiff": {
+			"model": 38,
+			"sidecar": 7,
+			"rules": 16
+		},
+		"compareBehavior": {
+			"status": "unaligned",
+			"reason": "snapshot-shape",
+			"witnessPath": null,
+			"keys": [
+				"projection",
+				"structuralChanged",
+				"interfaces",
+				"statistics",
+				"status",
+				"reason"
+			],
+			"interfaces": {
+				"events": {
+					"added": [
+						"claimCleared",
+						"unverifiedMergeTrailerSeen"
+					],
+					"removed": []
+				},
+				"signals": {
+					"added": [],
+					"removed": []
+				},
+				"observables": {
+					"added": [],
+					"removed": []
+				},
+				"finalContractChanged": false
+			}
+		},
+		"testPlanImpact": {
+			"status": "unaligned",
+			"reason": "snapshot-shape",
+			"cases": 68,
+			"unchanged": 0,
+			"changed": 0,
+			"notAnalyzed": 68
+		},
+		"derivedScenarios": {
+			"before": 50,
+			"after": 52,
+			"removedOrChanged": 0,
+			"addedOrChanged": 2
+		},
+		"derivedFeatureLinesChanged": 15
+	},
+	{
+		"change": "C4-add-data-condition",
+		"note": "D230：只多一條 Rule",
+		"handEdits": {
+			"rule": 1
+		},
+		"handEditsTotal": 1,
+		"jsonLeafDiff": {
+			"model": 0,
+			"sidecar": 0,
+			"rules": 136
+		},
+		"compareBehavior": {
+			"status": "same",
+			"witnessPath": null,
+			"keys": [
+				"projection",
+				"structuralChanged",
+				"interfaces",
+				"statistics",
+				"status"
+			],
+			"interfaces": {
+				"events": {
+					"added": [],
+					"removed": []
+				},
+				"signals": {
+					"added": [],
+					"removed": []
+				},
+				"observables": {
+					"added": [],
+					"removed": []
+				},
+				"finalContractChanged": false
+			}
+		},
+		"testPlanImpact": {
+			"status": "complete",
+			"cases": 160,
+			"unchanged": 160,
+			"changed": 0,
+			"notAnalyzed": 0
+		},
+		"derivedScenarios": {
+			"before": 52,
+			"after": 52,
+			"removedOrChanged": 0,
+			"addedOrChanged": 0
+		},
+		"derivedFeatureLinesChanged": 6
+	}
+]

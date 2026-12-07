@@ -1,0 +1,39 @@
+{
+	"name": "@deviltea/verdifold",
+	"type": "module",
+	"publishConfig": {
+		"access": "public"
+	},
+	"version": "0.1.0",
+	"description": "Composable, verifiable decision graphs.",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/DevilTea/specdesk.git",
+		"directory": "packages/verdifold"
+	},
+	"sideEffects": false,
+	"exports": {
+		".": {
+			"types": "./dist/index.d.mts",
+			"import": "./dist/index.mjs"
+		}
+	},
+	"files": [
+		"dist"
+	],
+	"scripts": {
+		"build": "tsdown",
+		"test": "vitest run --config vitest.config.ts",
+		"typecheck": "tsc --project tsconfig.json --noEmit",
+		"test:mutation": "stryker run",
+		"test:package": "node tests/package-smoke.mjs",
+		"benchmark": "node tests/benchmark.mjs"
+	},
+	"devDependencies": {
+		"ajv": "catalog:",
+		"fast-check": "catalog:",
+		"tsdown": "catalog:",
+		"vitest": "catalog:"
+	}
+}

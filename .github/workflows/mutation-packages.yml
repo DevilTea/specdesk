@@ -1,0 +1,52 @@
+# packages/ 的 mutation testing（Stryker，從 deviltea-labs 的 mutation.yml 搬來，見 docs/packages/README.md）。
+# 只能從 Actions 頁面手動執行；一般 CI 不跑。門檻是各套件 stryker.config.json 的 thresholds.break（90）：分數低於
+# 門檻時 Stryker 以非 0 結束，這個 job 失敗。gate 指的是完整、非 incremental 的執行。
+name: Mutation testing (packages)
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Package to mutate
+        type: choice
+        required: true
+        default: both
+        options:
+          - both
+          - merifold
+          - verdifold
+
+permissions:
+  contents: read
+
+jobs:
+  mutation:
+    name: Mutation testing (${{ matrix.package }}, Node 24)
+    runs-on: ubuntu-latest
+    # 遷移時在本機（12 核）量到：merifold 約 15 分鐘（concurrency 4）；verdifold 的 5424 個 mutant 用 concurrency 4
+    # 估計要 3 小時以上。GitHub 託管的 runner 最多跑 6 小時。
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(inputs.package == 'both' && '["merifold","verdifold"]' || format('["{0}"]', inputs.package)) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.20.0
+          cache: pnpm
+          cache-dependency-path: '**/pnpm-lock.yaml'
+      - run: pnpm install --frozen-lockfile
+      - name: Run mutation tests
+        run: pnpm packages:mutation:${{ matrix.package }}
+      - name: Upload mutation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.package }}-mutation-report
+          path: packages/${{ matrix.package }}/reports/mutation/
+          if-no-files-found: ignore

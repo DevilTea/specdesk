@@ -1,0 +1,40 @@
+{
+	"name": "specdesk-packages",
+	"type": "module",
+	"version": "0.0.0",
+	"private": true,
+	"description": "packages/* 裡獨立 npm 套件共用的開發工具（取代 DevilTea/deviltea-labs 的 root）。",
+	"license": "MIT",
+	"scripts": {
+		"build": "pnpm --filter @deviltea/merifold --filter @deviltea/verdifold run build",
+		"check": "pnpm run build && pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run test:packages",
+		"lint": "eslint . --max-warnings=0",
+		"release": "tsx scripts/release.ts open",
+		"release:tag": "tsx scripts/release.ts tag",
+		"test": "pnpm --filter @deviltea/merifold --filter @deviltea/verdifold run test && pnpm run test:scripts",
+		"test:mutation:merifold": "pnpm --filter @deviltea/merifold exec stryker run",
+		"test:mutation:verdifold": "pnpm --filter @deviltea/verdifold run test:mutation",
+		"test:packages": "node scripts/ci-packages.mjs",
+		"test:scripts": "vitest run --config vitest.scripts.config.ts",
+		"typecheck": "pnpm run typecheck:merifold && pnpm run typecheck:verdifold && tsc --project tsconfig.scripts.json --noEmit",
+		"typecheck:merifold": "tsc --project merifold/tsconfig.package.json --noEmit && tsc --project merifold/tsconfig.tests.json --noEmit",
+		"typecheck:verdifold": "tsc --project verdifold/tsconfig.json --noEmit"
+	},
+	"devDependencies": {
+		"@clack/prompts": "catalog:",
+		"@deviltea/eslint-config": "catalog:",
+		"@deviltea/tsconfig": "catalog:",
+		"@stryker-mutator/core": "catalog:",
+		"@stryker-mutator/vitest-runner": "catalog:",
+		"@types/node": "catalog:",
+		"@vitest/coverage-v8": "catalog:",
+		"bumpp": "catalog:",
+		"eslint": "catalog:",
+		"publint": "catalog:",
+		"tsx": "catalog:",
+		"typescript": "catalog:",
+		"vite": "catalog:",
+		"vitest": "catalog:",
+		"zx": "catalog:"
+	}
+}

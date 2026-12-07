@@ -1,0 +1,762 @@
+{
+	"$schema": "http://json-schema.org/draft-07/schema#",
+	"$ref": "#/definitions/config",
+	"definitions": {
+		"config": {
+			"oneOf": [
+				{
+					"$ref": "#/definitions/fsm"
+				},
+				{
+					"$ref": "#/definitions/composition"
+				}
+			]
+		},
+		"stringMap": {
+			"type": "object",
+			"additionalProperties": {
+				"type": "string"
+			}
+		},
+		"state": {
+			"type": "object",
+			"properties": {
+				"type": {
+					"const": "final"
+				},
+				"on": {
+					"$ref": "#/definitions/stringMap"
+				}
+			},
+			"if": {
+				"required": [
+					"type"
+				],
+				"properties": {
+					"type": {
+						"const": "final"
+					}
+				}
+			},
+			"then": {
+				"properties": {
+					"on": {
+						"type": "object",
+						"maxProperties": 0
+					}
+				}
+			}
+		},
+		"filter": {
+			"type": "object",
+			"minProperties": 1,
+			"additionalProperties": false,
+			"properties": {
+				"source": {
+					"type": "string"
+				},
+				"event": {
+					"type": "string"
+				},
+				"target": {
+					"type": "string"
+				}
+			}
+		},
+		"memberEvent": {
+			"type": "object",
+			"required": [
+				"member",
+				"event"
+			],
+			"additionalProperties": false,
+			"properties": {
+				"member": {
+					"type": "string"
+				},
+				"event": {
+					"type": "string"
+				}
+			}
+		},
+		"routeDestination": {
+			"type": "object",
+			"required": [
+				"member",
+				"event"
+			],
+			"additionalProperties": false,
+			"properties": {
+				"member": {
+					"type": "string"
+				},
+				"event": {
+					"type": "string"
+				},
+				"optional": {
+					"type": "boolean"
+				}
+			}
+		},
+		"memberSignal": {
+			"type": "object",
+			"required": [
+				"member",
+				"signal"
+			],
+			"additionalProperties": false,
+			"properties": {
+				"member": {
+					"type": "string"
+				},
+				"signal": {
+					"type": "string"
+				}
+			}
+		},
+		"completionSignal": {
+			"type": "object",
+			"required": [
+				"final"
+			],
+			"additionalProperties": false,
+			"properties": {
+				"final": {
+					"const": true
+				}
+			}
+		},
+		"route": {
+			"type": "object",
+			"required": [
+				"from",
+				"to"
+			],
+			"additionalProperties": false,
+			"properties": {
+				"from": {
+					"$ref": "#/definitions/memberSignal"
+				},
+				"to": {
+					"type": "array",
+					"minItems": 1,
+					"items": {
+						"$ref": "#/definitions/routeDestination"
+					}
+				}
+			}
+		},
+		"fsm": {
+			"type": "object",
+			"required": [
+				"kind",
+				"id",
+				"initial",
+				"states"
+			],
+			"properties": {
+				"kind": {
+					"const": "fsm"
+				},
+				"id": {
+					"type": "string",
+					"minLength": 1
+				},
+				"initial": {
+					"type": "string"
+				},
+				"states": {
+					"type": "object",
+					"minProperties": 1,
+					"additionalProperties": {
+						"$ref": "#/definitions/state"
+					}
+				},
+				"emits": {
+					"type": "object",
+					"additionalProperties": {
+						"$ref": "#/definitions/filter"
+					}
+				},
+				"defs": false,
+				"members": false,
+				"events": false,
+				"routes": false,
+				"finalMembers": false,
+				"assertions": {
+					"$ref": "#/definitions/assertions"
+				},
+				"observables": {
+					"$ref": "#/definitions/observables"
+				}
+			}
+		},
+		"composition": {
+			"type": "object",
+			"required": [
+				"kind",
+				"id",
+				"members"
+			],
+			"properties": {
+				"kind": {
+					"const": "composition"
+				},
+				"id": {
+					"type": "string",
+					"minLength": 1
+				},
+				"defs": {
+					"type": "object",
+					"additionalProperties": {
+						"$ref": "#/definitions/config"
+					}
+				},
+				"members": {
+					"type": "object",
+					"minProperties": 1,
+					"additionalProperties": {
+						"type": "string"
+					}
+				},
+				"events": {
+					"type": "object",
+					"additionalProperties": {
+						"type": "array",
+						"minItems": 1,
+						"items": {
+							"$ref": "#/definitions/memberEvent"
+						}
+					}
+				},
+				"routes": {
+					"type": "array",
+					"items": {
+						"$ref": "#/definitions/route"
+					}
+				},
+				"emits": {
+					"type": "object",
+					"additionalProperties": {
+						"oneOf": [
+							{
+								"$ref": "#/definitions/memberSignal"
+							},
+							{
+								"$ref": "#/definitions/completionSignal"
+							}
+						]
+					}
+				},
+				"finalMembers": {
+					"type": "array",
+					"minItems": 1,
+					"uniqueItems": true,
+					"items": {
+						"type": "string"
+					}
+				},
+				"initial": false,
+				"states": false,
+				"assertions": {
+					"$ref": "#/definitions/assertions"
+				},
+				"observables": {
+					"$ref": "#/definitions/observables"
+				}
+			}
+		},
+		"snapshotPredicate": {
+			"oneOf": [
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"is"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "state"
+						},
+						"is": {
+							"type": "string"
+						},
+						"member": {
+							"type": "string"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "final"
+						},
+						"member": {
+							"type": "string"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "deadEnd"
+						},
+						"member": {
+							"type": "string"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"event"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "enabled"
+						},
+						"event": {
+							"type": "string"
+						},
+						"member": {
+							"type": "string"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"of"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "not"
+						},
+						"of": {
+							"$ref": "#/definitions/snapshotPredicate"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"of"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "all"
+						},
+						"of": {
+							"type": "array",
+							"minItems": 1,
+							"items": {
+								"$ref": "#/definitions/snapshotPredicate"
+							}
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"of"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "any"
+						},
+						"of": {
+							"type": "array",
+							"minItems": 1,
+							"items": {
+								"$ref": "#/definitions/snapshotPredicate"
+							}
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"if",
+						"then"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "implies"
+						},
+						"if": {
+							"$ref": "#/definitions/snapshotPredicate"
+						},
+						"then": {
+							"$ref": "#/definitions/snapshotPredicate"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"name"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "observable"
+						},
+						"name": {
+							"type": "string"
+						},
+						"member": {
+							"type": "string"
+						}
+					}
+				}
+			]
+		},
+		"transitionPredicate": {
+			"oneOf": [
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"is"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "state"
+						},
+						"is": {
+							"type": "string"
+						},
+						"member": {
+							"type": "string"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "final"
+						},
+						"member": {
+							"type": "string"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "deadEnd"
+						},
+						"member": {
+							"type": "string"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"event"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "enabled"
+						},
+						"event": {
+							"type": "string"
+						},
+						"member": {
+							"type": "string"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"signal"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "signal"
+						},
+						"signal": {
+							"type": "string"
+						},
+						"count": {
+							"type": "integer",
+							"minimum": 0,
+							"maximum": 9007199254740991
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "unchanged"
+						},
+						"member": {
+							"type": "string"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"of"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "not"
+						},
+						"of": {
+							"$ref": "#/definitions/transitionPredicate"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"of"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "all"
+						},
+						"of": {
+							"type": "array",
+							"minItems": 1,
+							"items": {
+								"$ref": "#/definitions/transitionPredicate"
+							}
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"of"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "any"
+						},
+						"of": {
+							"type": "array",
+							"minItems": 1,
+							"items": {
+								"$ref": "#/definitions/transitionPredicate"
+							}
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"if",
+						"then"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "implies"
+						},
+						"if": {
+							"$ref": "#/definitions/transitionPredicate"
+						},
+						"then": {
+							"$ref": "#/definitions/transitionPredicate"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"name"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "observable"
+						},
+						"name": {
+							"type": "string"
+						},
+						"member": {
+							"type": "string"
+						}
+					}
+				}
+			]
+		},
+		"assertion": {
+			"oneOf": [
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"assert"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "invariant"
+						},
+						"assert": {
+							"$ref": "#/definitions/snapshotPredicate"
+						},
+						"when": {
+							"$ref": "#/definitions/snapshotPredicate"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"assert"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "transition"
+						},
+						"assert": {
+							"$ref": "#/definitions/transitionPredicate"
+						},
+						"event": {
+							"type": "string"
+						},
+						"when": {
+							"$ref": "#/definitions/snapshotPredicate"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"assert"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "reachability"
+						},
+						"assert": {
+							"$ref": "#/definitions/snapshotPredicate"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"assert"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "recoverability"
+						},
+						"assert": {
+							"$ref": "#/definitions/snapshotPredicate"
+						},
+						"when": {
+							"$ref": "#/definitions/snapshotPredicate"
+						},
+						"within": {
+							"type": "integer",
+							"minimum": 0,
+							"maximum": 9007199254740991
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"assert",
+						"within"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "response"
+						},
+						"assert": {
+							"$ref": "#/definitions/snapshotPredicate"
+						},
+						"when": {
+							"$ref": "#/definitions/snapshotPredicate"
+						},
+						"within": {
+							"type": "integer",
+							"minimum": 0,
+							"maximum": 9007199254740991
+						}
+					}
+				}
+			]
+		},
+		"assertions": {
+			"type": "object",
+			"additionalProperties": {
+				"$ref": "#/definitions/assertion"
+			}
+		},
+		"observables": {
+			"type": "object",
+			"additionalProperties": {
+				"$ref": "#/definitions/snapshotPredicate"
+			}
+		}
+	}
+}

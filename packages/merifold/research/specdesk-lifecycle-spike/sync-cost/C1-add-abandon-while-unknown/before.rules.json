@@ -1,0 +1,286 @@
+{
+	"$comment": "錨定在狀態或轉換上的 Rule（原則 3、4）。anchor.event 指 Lifecycle 的公開事件；anchor.state 指成員狀態。kind：condition＝決定某個條件事件會不會發生；data＝事件帶的資料或資料上的後果；permission＝誰能發動；invariant＝在這個狀態下成立。",
+	"feature": "變更集的核准與 merge",
+	"rules": [
+		{
+			"id": "R-open-who",
+			"kind": "permission",
+			"anchor": {
+				"state": "lifecycle=open"
+			},
+			"statement": "有任何一個分類「撰寫」權限的人或 token 可以開變更集，開的時候要給標題。",
+			"source": "23 §3.1, D132",
+			"also": []
+		},
+		{
+			"id": "R-reviewable-who",
+			"kind": "permission",
+			"anchor": {
+				"event": "markReviewable"
+			},
+			"statement": "建立者和寫入過的人都算作者，都可以標成可以審查。",
+			"source": "23 §3.1, D145",
+			"also": []
+		},
+		{
+			"id": "R-write-seq",
+			"kind": "data",
+			"anchor": {
+				"event": "write"
+			},
+			"statement": "每次內容寫入讓變更集的寫入序號加一；已經給出的核准全部作廢。",
+			"source": "D124, D182",
+			"also": []
+		},
+		{
+			"id": "R-conflict-unit",
+			"kind": "condition",
+			"anchor": {
+				"event": "targetAdvancedConflict"
+			},
+			"also": [
+				"changeTargetConflict",
+				"syncConflict",
+				"targetAdvancedClean",
+				"changeTargetClean",
+				"syncClean"
+			],
+			"statement": "雙方都改到同一個資源就是衝突，即使改的是不同的行；雙方改成相同的內容時不算衝突。",
+			"source": "D176, D221"
+		},
+		{
+			"id": "R-conflict-write",
+			"kind": "data",
+			"anchor": {
+				"event": "resolveConflict"
+			},
+			"also": [
+				"resolveLastConflict"
+			],
+			"statement": "寫入衝突中的資源一律要帶目標分支版本的 expectedRevision；沒帶或帶我方的舊 revision 都拒絕並回傳衝突的診斷。目標分支已經刪掉那個資源時，先採用目標版本再重新建立。",
+			"source": "D230"
+		},
+		{
+			"id": "R-conflict-adopt",
+			"kind": "data",
+			"anchor": {
+				"event": "resolveConflict"
+			},
+			"also": [
+				"resolveLastConflict"
+			],
+			"statement": "直接採用目標分支的版本也算解決衝突、算一次寫入。",
+			"source": "23 §4.2〔推得：D133〕"
+		},
+		{
+			"id": "R-conflict-others",
+			"kind": "invariant",
+			"anchor": {
+				"state": "sync=conflicted"
+			},
+			"statement": "有衝突時只擋衝突中的資源，其他資源照常可以寫。",
+			"source": "D133",
+			"also": []
+		},
+		{
+			"id": "R-conflict-done",
+			"kind": "condition",
+			"anchor": {
+				"event": "resolveLastConflict"
+			},
+			"statement": "所有衝突中的資源都解完，變更集才算沒有衝突；解完之前不能 merge。",
+			"source": "D133, D127",
+			"also": []
+		},
+		{
+			"id": "R-clean-sync",
+			"kind": "data",
+			"anchor": {
+				"event": "targetAdvancedClean"
+			},
+			"statement": "沒有衝突的同步不加寫入序號，不讓核准作廢。",
+			"source": "D133, D182",
+			"also": []
+		},
+		{
+			"id": "R-approval-rule",
+			"kind": "condition",
+			"anchor": {
+				"event": "approvalsSatisfied"
+			},
+			"also": [
+				"approvalWithdrawn"
+			],
+			"statement": "每個被改到的分類照 Workspace 設定的條件計算核准人數；核准要帶審查人看到的寫入序號和目標世代，不符就拒絕。",
+			"source": "D124, D182, 22 §2"
+		},
+		{
+			"id": "R-withdraw",
+			"kind": "permission",
+			"anchor": {
+				"event": "approvalWithdrawn"
+			},
+			"statement": "merge 之前核准人可以撤回自己的核准，不能撤回別人的。",
+			"source": "D212",
+			"also": []
+		},
+		{
+			"id": "R-change-target",
+			"kind": "data",
+			"anchor": {
+				"event": "changeTargetClean"
+			},
+			"also": [
+				"changeTargetConflict"
+			],
+			"statement": "改目標讓目標世代加一、已經給出的核准全部作廢；權限和開變更集相同。",
+			"source": "D83, D182"
+		},
+		{
+			"id": "R-merge-who",
+			"kind": "permission",
+			"anchor": {
+				"event": "merge"
+			},
+			"also": [
+				"retryMerge"
+			],
+			"statement": "由有「merge 變更集」權限的人執行。",
+			"source": "23 §5.1"
+		},
+		{
+			"id": "R-premerge",
+			"kind": "condition",
+			"anchor": {
+				"event": "checksPass"
+			},
+			"also": [
+				"checksFail"
+			],
+			"statement": "合併前的限制照 22 §3 的清單逐項檢查，每一項沒通過都回傳診斷碼。",
+			"source": "D127"
+		},
+		{
+			"id": "R-write-lock",
+			"kind": "invariant",
+			"anchor": {
+				"state": "merge=checking"
+			},
+			"also": [
+				"merge=committing",
+				"merge=pushing",
+				"merge=unknown",
+				"merge=repushing"
+			],
+			"statement": "merge 期間和結果不明期間，寫入一律等待或拒絕。",
+			"source": "D182, D219"
+		},
+		{
+			"id": "R-squash",
+			"kind": "data",
+			"anchor": {
+				"event": "committed"
+			},
+			"statement": "squash 成一個 commit；trailer 記錄寫入的人、所有核准人、執行 merge 的人和變更集 ID，並帶 HMAC 簽章。",
+			"source": "D86, D128, D216",
+			"also": []
+		},
+		{
+			"id": "R-push-nonff",
+			"kind": "condition",
+			"anchor": {
+				"event": "pushRejectedNonFastForward"
+			},
+			"also": [
+				"pushRetryExhausted"
+			],
+			"statement": "non-fast-forward 的拒絕重新 fetch 再做一次，有次數上限。",
+			"source": "D183"
+		},
+		{
+			"id": "R-push-perm",
+			"kind": "condition",
+			"anchor": {
+				"event": "pushRejectedPermission"
+			},
+			"statement": "權限或分支保護造成的拒絕停止、回傳診斷碼和設定指引，不重試；專案不進入認證失效。",
+			"source": "D183, D227",
+			"also": []
+		},
+		{
+			"id": "R-landed",
+			"kind": "condition",
+			"anchor": {
+				"event": "mergeLandedDetected"
+			},
+			"also": [
+				"mergeNotLandedConfirmed",
+				"pushOutcomeUnknown"
+			],
+			"statement": "遠端含有記下的那個 commit 就算落地；目標分支移到不含那個 commit 的地方或被刪除才算確定沒有落地；目標分支還是 base 時結果不明。",
+			"source": "23 §5.5〔推得：D183〕"
+		},
+		{
+			"id": "R-repush",
+			"kind": "data",
+			"anchor": {
+				"event": "retryMerge"
+			},
+			"statement": "重按 merge 再推同一個 commit，不重建新的 commit，核准不重新計算。",
+			"source": "23 §5.5〔推得：D183、D212〕",
+			"also": []
+		},
+		{
+			"id": "R-repush-rejected",
+			"kind": "invariant",
+			"anchor": {
+				"event": "repushRejected"
+			},
+			"statement": "重推被明確拒絕只代表這一次沒有成功，前一次 push 可能還在進行，紀錄保留。",
+			"source": "23 §5.5〔推得：D183〕",
+			"also": []
+		},
+		{
+			"id": "R-abandon-who",
+			"kind": "permission",
+			"anchor": {
+				"event": "abandon"
+			},
+			"also": [],
+			"statement": "建立者或有「merge 變更集」權限的人可以放棄；放棄後刪除遠端備份。",
+			"source": "D132, D87"
+		},
+		{
+			"id": "R-claim",
+			"kind": "condition",
+			"anchor": {
+				"event": "unverifiedMergeTrailerSeen"
+			},
+			"also": [
+				"verifiedMergeCommitSeen"
+			],
+			"statement": "只有 Specdesk-Kind 是 change-set、簽章驗得過的 commit 才把變更集標成已 merge；驗不過的只是自稱已 merge。",
+			"source": "D216"
+		},
+		{
+			"id": "R-claim-clear",
+			"kind": "permission",
+			"anchor": {
+				"event": "claimCleared"
+			},
+			"statement": "建立者或有「merge 變更集」權限的人確認之後解除，記進操作紀錄。",
+			"source": "D218",
+			"also": []
+		},
+		{
+			"id": "R-crash",
+			"kind": "data",
+			"anchor": {
+				"event": "serviceCrashed"
+			},
+			"statement": "本機 commit 了但沒 push 成功的 merge 視為沒有發生；本機的目標分支 ref 重設成遠端的位置。",
+			"source": "D183",
+			"also": []
+		}
+	]
+}

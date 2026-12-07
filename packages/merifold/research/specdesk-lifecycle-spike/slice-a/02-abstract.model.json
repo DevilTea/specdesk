@@ -1,0 +1,17 @@
+{
+	"kind": "fsm",
+	"id": "changeSet",
+	"title": "變更集（抽象版，照粗略想法 §3.1 字面寫）",
+	"initial": "open",
+	"states": {
+		"open": { "title": "開啟", "on": { "startWriting": "writing" } },
+		"writing": { "title": "撰寫中", "on": { "submitForReview": "inReview" } },
+		"inReview": { "title": "送審", "on": { "merge": "merged", "abandon": "abandoned" } },
+		"merged": { "title": "已 merge", "type": "final" },
+		"abandoned": { "title": "已放棄", "type": "final" }
+	},
+	"assertions": {
+		"canAlwaysFinish": { "kind": "recoverability", "assert": { "kind": "final" } },
+		"canAbandonAnytime": { "kind": "invariant", "when": { "kind": "not", "of": { "kind": "final" } }, "assert": { "kind": "enabled", "event": "abandon" } }
+	}
+}

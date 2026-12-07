@@ -1,0 +1,598 @@
+{
+	"file": "slice-a/variants/pre-D219.model.json",
+	"valid": true,
+	"diagnostics": [],
+	"reachableStates": "50",
+	"reachableTransitions": 181,
+	"finalStates": [
+		"approval=unsatisfied claim=clear lifecycle=abandoned merge=idle review=draft sync=inSync",
+		"approval=unsatisfied claim=clear lifecycle=merged merge=done review=draft sync=inSync",
+		"approval=unsatisfied claim=clear lifecycle=abandoned merge=idle review=draft sync=conflicted",
+		"approval=unsatisfied claim=clear lifecycle=merged merge=done review=draft sync=conflicted",
+		"approval=unsatisfied claim=clear lifecycle=abandoned merge=idle review=reviewable sync=inSync",
+		"approval=unsatisfied claim=clear lifecycle=merged merge=done review=reviewable sync=inSync",
+		"approval=unsatisfied claim=claimed lifecycle=abandoned merge=idle review=draft sync=inSync",
+		"approval=unsatisfied claim=claimed lifecycle=merged merge=done review=draft sync=inSync",
+		"approval=unsatisfied claim=clear lifecycle=abandoned merge=idle review=reviewable sync=conflicted",
+		"approval=unsatisfied claim=clear lifecycle=merged merge=done review=reviewable sync=conflicted",
+		"approval=unsatisfied claim=claimed lifecycle=abandoned merge=idle review=draft sync=conflicted",
+		"approval=unsatisfied claim=claimed lifecycle=merged merge=done review=draft sync=conflicted",
+		"approval=satisfied claim=clear lifecycle=abandoned merge=idle review=reviewable sync=inSync",
+		"approval=satisfied claim=clear lifecycle=merged merge=done review=reviewable sync=inSync",
+		"approval=unsatisfied claim=claimed lifecycle=abandoned merge=idle review=reviewable sync=inSync",
+		"approval=unsatisfied claim=claimed lifecycle=merged merge=done review=reviewable sync=inSync",
+		"approval=satisfied claim=clear lifecycle=abandoned merge=idle review=reviewable sync=conflicted",
+		"approval=satisfied claim=clear lifecycle=merged merge=done review=reviewable sync=conflicted",
+		"approval=unsatisfied claim=claimed lifecycle=abandoned merge=idle review=reviewable sync=conflicted",
+		"approval=unsatisfied claim=claimed lifecycle=merged merge=done review=reviewable sync=conflicted",
+		"approval=satisfied claim=claimed lifecycle=abandoned merge=idle review=reviewable sync=inSync",
+		"approval=satisfied claim=claimed lifecycle=merged merge=done review=reviewable sync=inSync",
+		"approval=satisfied claim=claimed lifecycle=abandoned merge=idle review=reviewable sync=conflicted",
+		"approval=satisfied claim=claimed lifecycle=merged merge=done review=reviewable sync=conflicted"
+	],
+	"deadEnds": [],
+	"table": [
+		{
+			"state": "approval=unsatisfied claim=clear lifecycle=open merge=idle review=draft sync=inSync",
+			"enabled": [
+				"abandon",
+				"changeTargetClean",
+				"changeTargetConflict",
+				"markReviewable",
+				"targetAdvancedClean",
+				"targetAdvancedConflict",
+				"unverifiedMergeTrailerSeen",
+				"verifiedMergeCommitSeen",
+				"write"
+			]
+		},
+		{
+			"state": "approval=unsatisfied claim=clear lifecycle=abandoned merge=idle review=draft sync=inSync",
+			"enabled": []
+		},
+		{
+			"state": "approval=unsatisfied claim=clear lifecycle=open merge=idle review=draft sync=conflicted",
+			"enabled": [
+				"abandon",
+				"changeTargetClean",
+				"changeTargetConflict",
+				"markReviewable",
+				"resolveConflict",
+				"resolveLastConflict",
+				"targetAdvancedClean",
+				"targetAdvancedConflict",
+				"unverifiedMergeTrailerSeen",
+				"verifiedMergeCommitSeen",
+				"write"
+			]
+		},
+		{
+			"state": "approval=unsatisfied claim=clear lifecycle=open merge=idle review=reviewable sync=inSync",
+			"enabled": [
+				"abandon",
+				"approvalsSatisfied",
+				"changeTargetClean",
+				"changeTargetConflict",
+				"targetAdvancedClean",
+				"targetAdvancedConflict",
+				"unverifiedMergeTrailerSeen",
+				"verifiedMergeCommitSeen",
+				"write"
+			]
+		},
+		{
+			"state": "approval=unsatisfied claim=claimed lifecycle=open merge=idle review=draft sync=inSync",
+			"enabled": [
+				"abandon",
+				"changeTargetClean",
+				"changeTargetConflict",
+				"claimCleared",
+				"markReviewable",
+				"targetAdvancedClean",
+				"targetAdvancedConflict",
+				"verifiedMergeCommitSeen",
+				"write"
+			]
+		},
+		{
+			"state": "approval=unsatisfied claim=clear lifecycle=merged merge=done review=draft sync=inSync",
+			"enabled": []
+		},
+		{
+			"state": "approval=unsatisfied claim=clear lifecycle=abandoned merge=idle review=draft sync=conflicted",
+			"enabled": []
+		},
+		{
+			"state": "approval=unsatisfied claim=clear lifecycle=open merge=idle review=reviewable sync=conflicted",
+			"enabled": [
+				"abandon",
+				"approvalsSatisfied",
+				"changeTargetClean",
+				"changeTargetConflict",
+				"resolveConflict",
+				"resolveLastConflict",
+				"targetAdvancedClean",
+				"targetAdvancedConflict",
+				"unverifiedMergeTrailerSeen",
+				"verifiedMergeCommitSeen",
+				"write"
+			]
+		},
+		{
+			"state": "approval=unsatisfied claim=claimed lifecycle=open merge=idle review=draft sync=conflicted",
+			"enabled": [
+				"abandon",
+				"changeTargetClean",
+				"changeTargetConflict",
+				"claimCleared",
+				"markReviewable",
+				"resolveConflict",
+				"resolveLastConflict",
+				"targetAdvancedClean",
+				"targetAdvancedConflict",
+				"verifiedMergeCommitSeen",
+				"write"
+			]
+		},
+		{
+			"state": "approval=unsatisfied claim=clear lifecycle=merged merge=done review=draft sync=conflicted",
+			"enabled": []
+		},
+		{
+			"state": "approval=unsatisfied claim=clear lifecycle=abandoned merge=idle review=reviewable sync=inSync",
+			"enabled": []
+		},
+		{
+			"state": "approval=satisfied claim=clear lifecycle=open merge=idle review=reviewable sync=inSync",
+			"enabled": [
+				"abandon",
+				"approvalWithdrawn",
+				"changeTargetClean",
+				"changeTargetConflict",
+				"merge",
+				"targetAdvancedClean",
+				"targetAdvancedConflict",
+				"unverifiedMergeTrailerSeen",
+				"verifiedMergeCommitSeen",
+				"write"
+			]
+		},
+		{
+			"state": "approval=unsatisfied claim=claimed lifecycle=open merge=idle review=reviewable sync=inSync",
+			"enabled": [
+				"abandon",
+				"approvalsSatisfied",
+				"changeTargetClean",
+				"changeTargetConflict",
+				"claimCleared",
+				"targetAdvancedClean",
+				"targetAdvancedConflict",
+				"verifiedMergeCommitSeen",
+				"write"
+			]
+		},
+		{
+			"state": "approval=unsatisfied claim=clear lifecycle=merged merge=done review=reviewable sync=inSync",
+			"enabled": []
+		},
+		{
+			"state": "approval=unsatisfied claim=claimed lifecycle=abandoned merge=idle review=draft sync=inSync",
+			"enabled": []
+		},
+		{
+			"state": "approval=unsatisfied claim=claimed lifecycle=merged merge=done review=draft sync=inSync",
+			"enabled": []
+		},
+		{
+			"state": "approval=unsatisfied claim=clear lifecycle=abandoned merge=idle review=reviewable sync=conflicted",
+			"enabled": []
+		},
+		{
+			"state": "approval=satisfied claim=clear lifecycle=open merge=idle review=reviewable sync=conflicted",
+			"enabled": [
+				"abandon",
+				"approvalWithdrawn",
+				"changeTargetClean",
+				"changeTargetConflict",
+				"resolveConflict",
+				"resolveLastConflict",
+				"targetAdvancedClean",
+				"targetAdvancedConflict",
+				"unverifiedMergeTrailerSeen",
+				"verifiedMergeCommitSeen",
+				"write"
+			]
+		},
+		{
+			"state": "approval=unsatisfied claim=claimed lifecycle=open merge=idle review=reviewable sync=conflicted",
+			"enabled": [
+				"abandon",
+				"approvalsSatisfied",
+				"changeTargetClean",
+				"changeTargetConflict",
+				"claimCleared",
+				"resolveConflict",
+				"resolveLastConflict",
+				"targetAdvancedClean",
+				"targetAdvancedConflict",
+				"verifiedMergeCommitSeen",
+				"write"
+			]
+		},
+		{
+			"state": "approval=unsatisfied claim=clear lifecycle=merged merge=done review=reviewable sync=conflicted",
+			"enabled": []
+		},
+		{
+			"state": "approval=unsatisfied claim=claimed lifecycle=abandoned merge=idle review=draft sync=conflicted",
+			"enabled": []
+		},
+		{
+			"state": "approval=unsatisfied claim=claimed lifecycle=merged merge=done review=draft sync=conflicted",
+			"enabled": []
+		},
+		{
+			"state": "approval=satisfied claim=clear lifecycle=abandoned merge=idle review=reviewable sync=inSync",
+			"enabled": []
+		},
+		{
+			"state": "approval=satisfied claim=clear lifecycle=open merge=fetching review=reviewable sync=inSync",
+			"enabled": [
+				"fetched",
+				"serviceCrashed",
+				"unverifiedMergeTrailerSeen"
+			]
+		},
+		{
+			"state": "approval=satisfied claim=claimed lifecycle=open merge=idle review=reviewable sync=inSync",
+			"enabled": [
+				"abandon",
+				"approvalWithdrawn",
+				"changeTargetClean",
+				"changeTargetConflict",
+				"claimCleared",
+				"targetAdvancedClean",
+				"targetAdvancedConflict",
+				"verifiedMergeCommitSeen",
+				"write"
+			]
+		},
+		{
+			"state": "approval=satisfied claim=clear lifecycle=merged merge=done review=reviewable sync=inSync",
+			"enabled": []
+		},
+		{
+			"state": "approval=unsatisfied claim=claimed lifecycle=abandoned merge=idle review=reviewable sync=inSync",
+			"enabled": []
+		},
+		{
+			"state": "approval=unsatisfied claim=claimed lifecycle=merged merge=done review=reviewable sync=inSync",
+			"enabled": []
+		},
+		{
+			"state": "approval=satisfied claim=clear lifecycle=abandoned merge=idle review=reviewable sync=conflicted",
+			"enabled": []
+		},
+		{
+			"state": "approval=satisfied claim=claimed lifecycle=open merge=idle review=reviewable sync=conflicted",
+			"enabled": [
+				"abandon",
+				"approvalWithdrawn",
+				"changeTargetClean",
+				"changeTargetConflict",
+				"claimCleared",
+				"resolveConflict",
+				"resolveLastConflict",
+				"targetAdvancedClean",
+				"targetAdvancedConflict",
+				"verifiedMergeCommitSeen",
+				"write"
+			]
+		},
+		{
+			"state": "approval=satisfied claim=clear lifecycle=merged merge=done review=reviewable sync=conflicted",
+			"enabled": []
+		},
+		{
+			"state": "approval=unsatisfied claim=claimed lifecycle=abandoned merge=idle review=reviewable sync=conflicted",
+			"enabled": []
+		},
+		{
+			"state": "approval=unsatisfied claim=claimed lifecycle=merged merge=done review=reviewable sync=conflicted",
+			"enabled": []
+		},
+		{
+			"state": "approval=satisfied claim=clear lifecycle=open merge=syncing review=reviewable sync=inSync",
+			"enabled": [
+				"serviceCrashed",
+				"syncClean",
+				"syncConflict",
+				"unverifiedMergeTrailerSeen"
+			]
+		},
+		{
+			"state": "approval=satisfied claim=claimed lifecycle=open merge=fetching review=reviewable sync=inSync",
+			"enabled": [
+				"claimCleared",
+				"fetched",
+				"serviceCrashed"
+			]
+		},
+		{
+			"state": "approval=satisfied claim=claimed lifecycle=abandoned merge=idle review=reviewable sync=inSync",
+			"enabled": []
+		},
+		{
+			"state": "approval=satisfied claim=claimed lifecycle=merged merge=done review=reviewable sync=inSync",
+			"enabled": []
+		},
+		{
+			"state": "approval=satisfied claim=claimed lifecycle=abandoned merge=idle review=reviewable sync=conflicted",
+			"enabled": []
+		},
+		{
+			"state": "approval=satisfied claim=claimed lifecycle=merged merge=done review=reviewable sync=conflicted",
+			"enabled": []
+		},
+		{
+			"state": "approval=satisfied claim=clear lifecycle=open merge=checking review=reviewable sync=inSync",
+			"enabled": [
+				"checksFail",
+				"checksPass",
+				"serviceCrashed",
+				"unverifiedMergeTrailerSeen"
+			]
+		},
+		{
+			"state": "approval=satisfied claim=claimed lifecycle=open merge=syncing review=reviewable sync=inSync",
+			"enabled": [
+				"claimCleared",
+				"serviceCrashed",
+				"syncClean",
+				"syncConflict"
+			]
+		},
+		{
+			"state": "approval=satisfied claim=clear lifecycle=open merge=committing review=reviewable sync=inSync",
+			"enabled": [
+				"committed",
+				"serviceCrashed",
+				"unverifiedMergeTrailerSeen"
+			]
+		},
+		{
+			"state": "approval=satisfied claim=claimed lifecycle=open merge=checking review=reviewable sync=inSync",
+			"enabled": [
+				"checksFail",
+				"checksPass",
+				"claimCleared",
+				"serviceCrashed"
+			]
+		},
+		{
+			"state": "approval=satisfied claim=clear lifecycle=open merge=pushing review=reviewable sync=inSync",
+			"enabled": [
+				"pushAccepted",
+				"pushOutcomeUnknown",
+				"pushRejectedNonFastForward",
+				"pushRejectedPermission",
+				"pushRetryExhausted",
+				"serviceCrashed",
+				"unverifiedMergeTrailerSeen"
+			]
+		},
+		{
+			"state": "approval=satisfied claim=claimed lifecycle=open merge=committing review=reviewable sync=inSync",
+			"enabled": [
+				"claimCleared",
+				"committed",
+				"serviceCrashed"
+			]
+		},
+		{
+			"state": "approval=satisfied claim=clear lifecycle=open merge=unknown review=reviewable sync=inSync",
+			"enabled": [
+				"mergeLandedDetected",
+				"mergeNotLandedConfirmed",
+				"retryMerge",
+				"unverifiedMergeTrailerSeen"
+			]
+		},
+		{
+			"state": "approval=satisfied claim=claimed lifecycle=open merge=pushing review=reviewable sync=inSync",
+			"enabled": [
+				"claimCleared",
+				"pushAccepted",
+				"pushOutcomeUnknown",
+				"pushRejectedNonFastForward",
+				"pushRejectedPermission",
+				"pushRetryExhausted",
+				"serviceCrashed"
+			]
+		},
+		{
+			"state": "approval=satisfied claim=clear lifecycle=open merge=repushing review=reviewable sync=inSync",
+			"enabled": [
+				"pushAccepted",
+				"pushOutcomeUnknown",
+				"repushRejected",
+				"serviceCrashed",
+				"unverifiedMergeTrailerSeen"
+			]
+		},
+		{
+			"state": "approval=satisfied claim=claimed lifecycle=open merge=unknown review=reviewable sync=inSync",
+			"enabled": [
+				"claimCleared",
+				"mergeLandedDetected",
+				"mergeNotLandedConfirmed",
+				"retryMerge"
+			]
+		},
+		{
+			"state": "approval=satisfied claim=claimed lifecycle=open merge=repushing review=reviewable sync=inSync",
+			"enabled": [
+				"claimCleared",
+				"pushAccepted",
+				"pushOutcomeUnknown",
+				"repushRejected",
+				"serviceCrashed"
+			]
+		}
+	],
+	"cells": {
+		"total": 1550,
+		"enabled": 181,
+		"disabled": 1369
+	},
+	"assertions": {
+		"status": "fail",
+		"results": [
+			{
+				"path": [
+					"assertions",
+					"canAlwaysFinish"
+				],
+				"kind": "recoverability",
+				"status": "pass",
+				"applicability": "matched",
+				"maximumSteps": 2
+			},
+			{
+				"path": [
+					"assertions",
+					"claimCanBeLifted"
+				],
+				"kind": "recoverability",
+				"status": "pass",
+				"applicability": "matched",
+				"maximumSteps": 1
+			},
+			{
+				"path": [
+					"assertions",
+					"claimedCannotMerge"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"cleanSyncKeepsApproval"
+				],
+				"kind": "transition",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"conflictCanBeResolved"
+				],
+				"kind": "recoverability",
+				"status": "pass",
+				"applicability": "matched",
+				"maximumSteps": 1
+			},
+			{
+				"path": [
+					"assertions",
+					"conflictedCannotMerge"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"draftCannotMerge"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"escapeHatch"
+				],
+				"kind": "invariant",
+				"status": "fail",
+				"witness": {
+					"events": [
+						"markReviewable",
+						"approvalsSatisfied",
+						"merge",
+						"fetched",
+						"syncClean",
+						"checksPass",
+						"committed",
+						"pushOutcomeUnknown"
+					],
+					"snapshot": {
+						"approval": "satisfied",
+						"claim": "clear",
+						"lifecycle": "open",
+						"merge": "unknown",
+						"review": "reviewable",
+						"sync": "inSync"
+					}
+				}
+			},
+			{
+				"path": [
+					"assertions",
+					"mergeAttemptCanTerminate"
+				],
+				"kind": "recoverability",
+				"status": "pass",
+				"applicability": "matched",
+				"maximumSteps": 1
+			},
+			{
+				"path": [
+					"assertions",
+					"ownMergeNeverConflicted"
+				],
+				"kind": "transition",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"resolveVoidsApproval"
+				],
+				"kind": "transition",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"writeLockedDuringMergeAndUnknown"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"writeVoidsApproval"
+				],
+				"kind": "transition",
+				"status": "pass",
+				"applicability": "matched"
+			}
+		],
+		"statistics": {
+			"work": 138868,
+			"exploredSnapshots": 646,
+			"exploredTransitions": 2320
+		}
+	}
+}

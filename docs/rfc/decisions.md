@@ -342,6 +342,17 @@
 | D302 | 補充 D152：影響確認綁定「下游資源 × 確認當時造成影響的上游」。確認之後，同一個變更集改了另一個原本不在確認原因裡、但會影響已確認資源的上游時，系統也為那些資源自動開一串新的影響確認串，只列出這個新上游造成的影響，內容和通知照 D152；merge 前，舊確認不涵蓋這個新原因。不影響已確認資源的修改，確認照樣有效（2026-12-05） | [27](cross-cutting/27-review.md) |
 | D303 | 補充 D148、D23：專案設成「核准人必須不是作者」時，影響確認除了 resolve 當下檢查，merge 前也依當下的分類作者（D178）重算；確認的人後來成了確認所涵蓋上游的分類作者時，他的確認不算，要別人重新確認，結果不受確認和寫入的先後影響（2026-12-05） | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md) |
 
+## 2026-12-07（owner 在 Claude Code 對話中確認）
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D304 | 補充 D234：`@deviltea/merifold` 和 `@deviltea/verdifold` 從 `DevilTea/deviltea-labs` 搬進 specdesk repo 的 `packages/merifold`、`packages/verdifold`，specdesk repo 成為兩個套件日後的開發和維護來源。兩者仍是可以獨立使用、獨立發布的 npm 套件，保留套件名稱、exports 和 subpaths，各自有版本，不能依賴 specdesk app。遷移那一輪不改 API、不加功能。npm 發布入口的切換（Trusted Publisher）和來源 repo 的退役，等遷移 PR 驗收、owner 確認切換方式之後才做，避免兩個 repo 同時是維護或發布入口。specdesk 以 merifold 為相依套件，這點不變 | [26](cross-cutting/26-packaging-migration.md) |
+| D305 | merifold 和 verdifold 的分工：Merifold 表達 lifecycle，也就是哪些狀態、事件和轉換是合法的，不為了資料契約把 FSM 擴張成資料運算引擎；Verdifold 表達 decision，依條件選出結果，保留既有的 First Match 和可分析性要求，已經採用的精確數值語意在搬遷時不改。Verdifold 和 specdesk 決策表（D235、D262）的關係沒有決定 | [26](cross-cutting/26-packaging-migration.md) |
+| D306 | 接受語意規格之後的發展方向：規格路徑新增「名詞和資料」（有型別的定義，決策表的 domain、公式輸入、Scenario 的數值都引用同一份）和「公式和判斷」（Formula、Predicate 共用一套 Expression，Predicate 是回傳 Boolean 的 Expression，四捨五入和精度寫在公式上，invariant 的內容可以寫成 Predicate，公式只定義一次）；調整條件、例子、驗證三步（決策表引用名詞和公式、數值條件寫成區間；Scenario 的數值綁到名詞、支援例子表；例子和決策表、公式的一致性檢查）；證據分四層並標示（結構正確、例子求值一致、抽樣通過、solver 處理得了的證明，處理不了回報未完成、不放寬）；審查時從結構產生文字和 statement 並排比對，交接的證據帶層級。只在出錯代價高的地方要求正規化，文字 Rule 照樣允許。具體格式、語法、儲存位置和要不要納入哪個階段，由訂單付款案例的 spike 決定，再由 owner 確認；不是第 1 階段的工作項目，不改現有的計畫 | [26](cross-cutting/26-packaging-migration.md) |
+| D307 | 共用和組合的分工：能共用的通用格式和分析能力放在套件裡，merifold、verdifold 和新的共用格式之間能共用就共用，不各自定義相容的 schema；SpecDesk 自己的概念（錨點、驗證依據的種類、readiness、Impact、覆蓋、證據層級的標示、留言串）留在 SpecDesk；merifold 不碰資料，事件只用名稱或 ID 引用契約、不求值（維持 D305）；組合在 SpecDesk 做（接上引用、求值、一致性檢查、交接內容）。Expression（名詞和型別、Formula、Predicate）放在新的第三個共用套件，修訂 26 §7.2「先不新增第三個公開套件」 | [26](cross-cutting/26-packaging-migration.md) |
+| D308 | merifold、verdifold 和 D307 的新共用套件暫時不發布到 npm，只在 specdesk 使用，保留未來獨立發布的可能。D304 的 npm 發布入口切換（Trusted Publisher）沒有時程，等 owner 決定恢復發布時才做，在那之前兩個 repo 都不發布這些套件；npm 上 merifold 既有的 0.0.0-stage 到 0.2.0 照舊，verdifold 不註冊。D307 的新共用套件在訂單付款 spike 開始時建立，直接在 `packages/` 建成獨立套件；套件名稱仍待討論 | [26](cross-cutting/26-packaging-migration.md) |
+| D309 | D19 的語言規則也適用 `packages/`：套件的文件（README、docs）和程式碼註解用台灣繁體中文（2026-12-07） | [26](cross-cutting/26-packaging-migration.md) |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |

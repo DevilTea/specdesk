@@ -3,7 +3,8 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdirSync, readdirSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -52,6 +53,16 @@ async function waitForHealth(port, server, output) {
 	throw new Error(`Packed specdesk server did not become ready within 15 seconds.\n${output()}`)
 }
 
+// 在 repo 根目錄執行 pnpm（pack 會先跑 prepack），回傳目的地目錄裡唯一的 tarball。
+function packOne(args, label) {
+	const destination = args[args.indexOf('--pack-destination') + 1]
+	mkdirSync(destination, { recursive: true })
+	execFileSync('pnpm', args, { cwd: new URL('..', import.meta.url), stdio: 'pipe' })
+	const tarballs = readdirSync(destination).filter(file => file.endsWith('.tgz'))
+	if (tarballs.length !== 1) throw new Error(`pnpm pack produced ${tarballs.length} ${label} tarballs.`)
+	return join(destination, tarballs[0])
+}
+
 async function stopServer(server) {
 	if (server.exitCode !== null) return
 	server.kill('SIGTERM')
@@ -69,12 +80,30 @@ try {
 	await mkdir(packDirectory, { recursive: true })
 	await mkdir(installDirectory, { recursive: true })
 
-	const packedFilename = execFileSync('npm', ['pack', '--pack-destination', packDirectory, '--silent'], { encoding: 'utf8' }).trim().split('\n').at(-1)
-	if (!packedFilename) throw new Error('npm pack did not report a tarball filename.')
-
-	const tarballPath = join(packDirectory, packedFilename)
+	// specdesk 依賴 workspace 裡的 packages/merifold（workspace:*）：npm pack 不會改寫 workspace: 協定，所以用 pnpm pack，
+	// 打出來的 package.json 是具體版本。merifold 也從這個 commit 打包，和 specdesk 一起裝進 workspace 外的目錄，確認跑的是
+	// 這個 commit 的 merifold，不是 registry 上的版本。
+	const tarballPath = packOne(['pack', '--pack-destination', join(packDirectory, 'specdesk')], 'specdesk')
+	const merifoldTarballPath = packOne(['--filter', '@deviltea/merifold', 'pack', '--pack-destination', join(packDirectory, 'merifold')], 'merifold')
+	const merifoldVersion = JSON.parse(await readFile(new URL('../packages/merifold/package.json', import.meta.url), 'utf8')).version
+	const packedManifest = JSON.parse(execFileSync('tar', ['-xOf', tarballPath, 'package/package.json'], { encoding: 'utf8' }))
+	if (packedManifest.dependencies?.['@deviltea/merifold'] !== merifoldVersion)
+		throw new Error(`Packed specdesk depends on @deviltea/merifold ${packedManifest.dependencies?.['@deviltea/merifold']}, expected the workspace version ${merifoldVersion}.`)
 	await writeFile(join(installDirectory, 'package.json'), JSON.stringify({ private: true }, null, 2))
-	execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath], { cwd: installDirectory, stdio: 'pipe' })
+	execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath, merifoldTarballPath], { cwd: installDirectory, stdio: 'pipe' })
+	const installedMerifold = join(installDirectory, 'node_modules', '@deviltea', 'merifold')
+	const lock = JSON.parse(await readFile(join(installDirectory, 'package-lock.json'), 'utf8'))
+	const merifoldEntries = Object.entries(lock.packages).filter(([path]) => path.endsWith('node_modules/@deviltea/merifold'))
+	if (merifoldEntries.length !== 1 || merifoldEntries[0][0] !== 'node_modules/@deviltea/merifold' || !merifoldEntries[0][1].resolved?.startsWith('file:'))
+		throw new Error(`Packed specdesk did not use the local merifold tarball: ${JSON.stringify(merifoldEntries)}`)
+	if (JSON.parse(await readFile(join(installedMerifold, 'package.json'), 'utf8')).version !== merifoldVersion)
+		throw new Error('Installed @deviltea/merifold is not the workspace version.')
+	const merifoldDist = new URL('../packages/merifold/dist/', import.meta.url)
+	for (const file of await readdir(merifoldDist)) {
+		const [installed, workspace] = await Promise.all([readFile(join(installedMerifold, 'dist', file)), readFile(new URL(file, merifoldDist))])
+		if (!installed.equals(workspace))
+			throw new Error(`Installed @deviltea/merifold dist/${file} differs from packages/merifold/dist/${file}.`)
+	}
 
 	const packageRoot = join(installDirectory, 'node_modules', 'specdesk')
 	const installedPackage = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'))

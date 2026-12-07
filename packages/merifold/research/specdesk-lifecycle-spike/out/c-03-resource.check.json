@@ -1,0 +1,65 @@
+{
+	"file": "slice-c/03-resource.model.json",
+	"valid": true,
+	"diagnostics": [],
+	"reachableStates": "3",
+	"reachableTransitions": 5,
+	"finalStates": [],
+	"deadEnds": [],
+	"table": [
+		{
+			"state": "absent",
+			"enabled": [
+				"create"
+			]
+		},
+		{
+			"state": "live",
+			"enabled": [
+				"rename",
+				"softDelete",
+				"write"
+			]
+		},
+		{
+			"state": "softDeleted",
+			"enabled": [
+				"restore"
+			]
+		}
+	],
+	"cells": {
+		"total": 15,
+		"enabled": 5,
+		"disabled": 10
+	},
+	"assertions": {
+		"status": "pass",
+		"results": [
+			{
+				"path": [
+					"assertions",
+					"deleteIsReversible"
+				],
+				"kind": "recoverability",
+				"status": "pass",
+				"applicability": "matched",
+				"maximumSteps": 1
+			},
+			{
+				"path": [
+					"assertions",
+					"deletedIsNotWritable"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			}
+		],
+		"statistics": {
+			"work": 100,
+			"exploredSnapshots": 6,
+			"exploredTransitions": 10
+		}
+	}
+}
