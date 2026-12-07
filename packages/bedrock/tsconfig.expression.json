@@ -1,0 +1,13 @@
+{
+	"extends": "@deviltea/tsconfig/neutral",
+	"compilerOptions": {
+		"composite": true
+	},
+	"include": [
+		"./src/core/**/*.ts",
+		"./src/expression/**/*.ts"
+	],
+	"exclude": [
+		"./src/expression/**/*.unit.test.ts"
+	]
+}

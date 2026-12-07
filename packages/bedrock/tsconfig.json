@@ -1,7 +1,9 @@
 {
 	"references": [
 		{ "path": "./tsconfig.lifecycle.json" },
-		{ "path": "./tsconfig.lifecycle.tests.json" }
+		{ "path": "./tsconfig.lifecycle.tests.json" },
+		{ "path": "./tsconfig.expression.json" },
+		{ "path": "./tsconfig.expression.tests.json" }
 	],
 	"files": []
 }

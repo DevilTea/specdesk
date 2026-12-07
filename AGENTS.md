@@ -40,7 +40,7 @@
 - `src/server/`：路由和測試共用的伺服器程式碼。
 - `bin/`：CLI 進入點。
 - `docs/rfc/`：架構 RFC；`docs/plan/`：實作計畫。
-- `packages/bedrock`：private 套件 `bedrock`（D310），由從 deviltea-labs 搬來的 `@deviltea/merifold`、`@deviltea/verdifold` 合併而成，subpath 是 `bedrock/lifecycle`（原 merifold）、`bedrock/lifecycle/vue`、`bedrock/lifecycle/schema.json`、`bedrock/decision`（原 verdifold）。不發布到 npm；交接文件見 [docs/packages/README.md](docs/packages/README.md)。
+- `packages/bedrock`：private 套件 `bedrock`（D310），由從 deviltea-labs 搬來的 `@deviltea/merifold`、`@deviltea/verdifold` 合併而成，subpath 是 `bedrock/lifecycle`（原 merifold）、`bedrock/lifecycle/vue`、`bedrock/lifecycle/schema.json`、`bedrock/decision`（原 verdifold）、`bedrock/expression`（實驗性）。不發布到 npm；交接文件見 [docs/packages/README.md](docs/packages/README.md)。
   - 套件不能 import specdesk app 的任何程式碼，也不能依賴 root 的設定；specdesk 透過 `workspace:*`（devDependency）使用 `packages/bedrock` 的 build，Nitro 把它 inline 進 `.output`。
   - 只有 specdesk 用，可以改 API，但行為和語意（decision 的精確數值語意、lifecycle 的分析結果）不能變，呼叫端一起改（D310）。
   - `packages/` 也照 D19 的語言規則（D309）：文件和程式碼註解用台灣繁體中文；識別名稱、錯誤訊息和其他執行時輸出的字串維持原文，凍結的研究證據（`packages/bedrock/research/lifecycle/specdesk-lifecycle-spike`）不翻譯。從 deviltea-labs 匯入的英文內容已經翻譯，術語對照見交接文件的「語言和術語對照」。

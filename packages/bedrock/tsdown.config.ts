@@ -1,8 +1,9 @@
 import { defineConfig } from 'tsdown'
 
-// lifecycle（原 merifold）和 decision（原 verdifold）各自一份建置，設定照搬移前的樣子：輸出目錄分開，
-// 型別宣告各用原本的 tsconfig，所以搬移不會改變兩邊的 dist 內容。之後抽出共用的 core 時，要改成同一份建置，
-// 讓兩個 subpath 共用同一份 chunk。
+// lifecycle（原 merifold）、decision（原 verdifold）和 expression 各自一份建置：輸出目錄分開，型別宣告各用自己的
+// tsconfig，所以搬移和改名不會改變 lifecycle、decision 的 dist 程式碼。src/core 目前只有型別和精確十進位的純函式，
+// decision 和 expression 的 bundle 各帶一份十進位函式，沒有 class、WeakMap 或 symbol，不會有身分分裂的問題。之後 core
+// 放進有身分的執行時程式（例如 class 或 registry）時，要改成同一份建置，讓各個 subpath 共用同一份 chunk。
 export default defineConfig([
 	{
 		entry: { index: 'src/lifecycle/index.ts', vue: 'src/lifecycle/vue/index.ts' },
@@ -27,6 +28,17 @@ export default defineConfig([
 		target: 'es2022',
 		dts: {
 			tsconfig: './tsconfig.decision.json',
+		},
+		clean: true,
+	},
+	{
+		entry: { index: 'src/expression/index.ts' },
+		outDir: 'dist/expression',
+		tsconfig: './tsconfig.expression.json',
+		format: 'esm',
+		target: 'es2022',
+		dts: {
+			tsconfig: './tsconfig.expression.json',
 		},
 		clean: true,
 	},

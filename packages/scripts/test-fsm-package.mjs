@@ -111,9 +111,8 @@ try {
 					.flatMap(chunk => chunk.type === 'chunk' ? Object.keys(chunk.modules) : [])
 				assert(modules.some(id => id.replaceAll('\\', '/')
 					.includes('/bedrock/dist/lifecycle/')))
-				// lifecycle 的使用端不會載入 decision 的程式。
-				assert(!modules.some(id => id.replaceAll('\\', '/')
-					.includes('/bedrock/dist/decision/')), modules.join('\n'))
+				// lifecycle 的使用端不會載入 decision 和 expression 的程式。
+				assert(!modules.some(id => /\/bedrock\/dist\/(?:decision|expression)\//.test(id.replaceAll('\\', '/'))), modules.join('\n'))
 				assert(!modules.some(id => /\/vue\/|\/@vue\/|\/vue\.mjs$/.test(id.replaceAll('\\', '/'))), modules.join('\n'))
 			},
 		}],

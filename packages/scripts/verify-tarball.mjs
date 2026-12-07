@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 // 用法：node packages/scripts/verify-tarball.mjs <bedrock 的 tarball>
 // bedrock 不發布（private，D310），但打包後要能在 workspace 外安裝、匯入和執行：檢查 manifest 和 exports、publint，
-// 再對同一個 tarball 執行 lifecycle 和 decision 原本的 consumer contract。
+// 再對同一個 tarball 執行 lifecycle 和 decision 原本的 consumer contract，以及 expression 的使用端檢查。
 const [path, ...extra] = process.argv.slice(2)
 assert(path && extra.length === 0, 'Expected the exact bedrock tarball path.')
 const tarball = resolve(path)
@@ -43,4 +43,5 @@ run('pnpm', ['exec', 'publint', 'run', tarball], toolingRoot)
 // 既有的使用端契約直接使用同一個 tarball。
 run(process.execPath, ['scripts/test-fsm-package.mjs'], toolingRoot, { BEDROCK_SMOKE_TARBALL: tarball })
 run(process.execPath, ['tests/decision/package-smoke.mjs'], directory, { BEDROCK_SMOKE_TARBALL: tarball })
+run(process.execPath, ['tests/expression/package-smoke.mjs'], directory, { BEDROCK_SMOKE_TARBALL: tarball })
 console.log(`Verified the packed ${packed.name}@${packed.version} tarball.`)

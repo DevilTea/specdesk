@@ -36,6 +36,8 @@ export default defineConfig({
 				...thresholds,
 				'src/lifecycle/**/*.ts': thresholds,
 				'src/decision/**/*.ts': thresholds,
+				'src/expression/**/*.ts': thresholds,
+				'src/core/**/*.ts': thresholds,
 			},
 		},
 		typecheck: {

@@ -4,7 +4,7 @@
 
 | 套件 | 目錄 | 說明 |
 | --- | --- | --- |
-| [`bedrock`](bedrock/README.md) | `bedrock/` | private 套件（D310），subpath `bedrock/lifecycle`（原 `@deviltea/merifold`）、`bedrock/lifecycle/vue`、`bedrock/lifecycle/schema.json`、`bedrock/decision`（原 `@deviltea/verdifold`）。SpecDesk 透過 `workspace:*` 使用 workspace 裡的 build。 |
+| [`bedrock`](bedrock/README.md) | `bedrock/` | private 套件（D310），subpath `bedrock/lifecycle`（原 `@deviltea/merifold`）、`bedrock/lifecycle/vue`、`bedrock/lifecycle/schema.json`、`bedrock/decision`（原 `@deviltea/verdifold`）、`bedrock/expression`（實驗性）。SpecDesk 透過 `workspace:*` 使用 workspace 裡的 build。 |
 
 merifold 和 verdifold 連同 Git 歷史從 [`DevilTea/deviltea-labs`](https://github.com/DevilTea/deviltea-labs) 的 `1cf5f8c9396902b2f22cf5549829fb602b46171c` 搬過來，D310 之後用 `git mv` 併進 `bedrock/`。每個檔案的來源對照和交接寫在 [docs/packages/README.md](../docs/packages/README.md)。
 
@@ -22,7 +22,7 @@ merifold 和 verdifold 連同 Git 歷史從 [`DevilTea/deviltea-labs`](https://g
 - `package.json`：共用的開發工具（ESLint 加 `@deviltea/eslint-config`、`@deviltea/tsconfig`、TypeScript、Vitest coverage、StrykerJS、publint）和下面的 scripts。
 - `eslint.config.js`：這個目錄底下所有檔案的 lint 規則。
 - `tsconfig.json`：沒有被套件的 tsconfig 涵蓋的檔案用它。
-- `scripts/`：打包後的使用端檢查（`ci-packages.mjs`、`verify-tarball.mjs`、lifecycle 的 `test-fsm-package.mjs` 和它的 `fixtures/`）和 lifecycle 的 benchmark。decision 的使用端檢查在 `bedrock/tests/decision/package-smoke.mjs`。
+- `scripts/`：打包後的使用端檢查（`ci-packages.mjs`、`verify-tarball.mjs`、lifecycle 的 `test-fsm-package.mjs` 和它的 `fixtures/`）和 lifecycle 的 benchmark。decision 和 expression 的使用端檢查在 `bedrock/tests/decision/package-smoke.mjs`、`bedrock/tests/expression/package-smoke.mjs`。
 - `docs/release-cutover.md`：deviltea-labs 的發布程序，留作參考。
 - 只屬於 bedrock 的設定放在 `bedrock/`：`vitest.config.ts`（coverage 門檻 90%）、`stryker.lifecycle.config.json` 和 `stryker.decision.config.json`（mutation 的 break 門檻 90）。
 

@@ -14,7 +14,7 @@
 		"test:mutation:decision": "pnpm --filter bedrock exec stryker run stryker.decision.config.json",
 		"test:packages": "node scripts/ci-packages.mjs",
 		"typecheck": "pnpm run typecheck:bedrock",
-		"typecheck:bedrock": "tsc --project bedrock/tsconfig.lifecycle.json --noEmit && tsc --project bedrock/tsconfig.lifecycle.tests.json --noEmit && tsc --project bedrock/tsconfig.decision.json --noEmit"
+		"typecheck:bedrock": "tsc --project bedrock/tsconfig.lifecycle.json --noEmit && tsc --project bedrock/tsconfig.lifecycle.tests.json --noEmit && tsc --project bedrock/tsconfig.decision.json --noEmit && tsc --project bedrock/tsconfig.expression.json --noEmit && tsc --project bedrock/tsconfig.expression.tests.json --noEmit"
 	},
 	"devDependencies": {
 		"@deviltea/eslint-config": "catalog:",

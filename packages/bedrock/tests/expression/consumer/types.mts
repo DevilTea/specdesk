@@ -1,0 +1,25 @@
+import type { ExpressionDefinition, ExpressionEvaluationResult, ValidatedExpressionDefinition } from 'bedrock/expression'
+import { defineExpression, evaluateExpression, getExpressionDependencies, proveExpression } from 'bedrock/expression'
+
+const definition = {
+	nouns: { price: { type: { type: 'money', currency: 'TWD', scale: 0 } } },
+	formulas: { doubled: { type: { type: 'money', currency: 'TWD', scale: 0 }, expression: { op: 'mul', args: [{ noun: 'price' }, { literal: { type: 'integer', value: '2' } }] } } },
+} satisfies ExpressionDefinition
+const checked = defineExpression(definition)
+if (checked.valid) {
+	const handle: ValidatedExpressionDefinition = checked.data
+	// @ts-expect-error A validated snapshot cannot be mutated.
+	handle.definition.nouns = {}
+	const result: ExpressionEvaluationResult = evaluateExpression(handle, { price: '10' }, { formulas: ['doubled'] })
+	void result
+	void getExpressionDependencies(handle)
+	void proveExpression(handle, 'doubled')
+}
+// @ts-expect-error Raw definitions must not be evaluated.
+evaluateExpression(definition, {})
+// @ts-expect-error Creating a structurally identical handle is forbidden.
+const forged: ValidatedExpressionDefinition = { definition }
+void forged
+// @ts-expect-error Unknown rounding modes are rejected by the types.
+const bad: ExpressionDefinition = { nouns: {}, formulas: { f: { type: { type: 'integer' }, expression: { op: 'round', arg: { literal: { type: 'integer', value: '1' } }, scale: 0, rounding: 'sideways' } } } }
+void bad

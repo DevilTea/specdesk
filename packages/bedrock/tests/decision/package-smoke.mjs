@@ -44,7 +44,7 @@ async function main() {
 		assert.equal(manifest.name, 'bedrock')
 		assert.equal(readFileSync(join(installed, 'LICENSE'), 'utf8'), readFileSync(join(directory, 'LICENSE'), 'utf8'))
 		assert.equal(manifest.sideEffects, false)
-		assert.deepEqual(Object.keys(manifest.exports), ['./lifecycle', './lifecycle/vue', './lifecycle/schema.json', './decision'])
+		assert.deepEqual(Object.keys(manifest.exports), ['./lifecycle', './lifecycle/vue', './lifecycle/schema.json', './decision', './expression'])
 		assert.equal(Object.keys(manifest.dependencies ?? {}).length, 0)
 		copyFileSync(join(fixtures, 'runtime.mjs'), join(consumer, 'runtime.mjs'))
 		copyFileSync(join(fixtures, 'types.mts'), join(consumer, 'types.mts'))
