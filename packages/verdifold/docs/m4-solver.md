@@ -1,29 +1,23 @@
-# M4 — Synchronous solver
+# M4：同步的 solver
 
-The internal solver accepts a typed scalar formula and returns a concrete SAT
-witness, UNSAT, or UNKNOWN (work budget). It is deliberately independent of
-the graph evaluator. It is not a public API.
+內部的 solver 接受有型別的純量 formula，回傳具體的 SAT witness、UNSAT，
+或 UNKNOWN（work 預算用完）。它刻意和圖的求值器分開，不是公開 API。
 
-The Boolean search expands signed formula goals lazily. Numeric disequality
-splits into two strict order alternatives. Numeric conjunctions collapse
-strongly connected components of the order graph; a strict edge within a
-component contradicts equality. After condensation, a topological lower-bound
-pass is sufficient for the order-only theory. Integer components round incoming
-bounds up (strictness at an integer requires the next integer); number components
-propagate exact decimal bounds with symbolic positive infinitesimals. A finite
-decimal epsilon small enough to preserve all distinct bounds materializes the
-witness. Finite-domain conjunctions use equality classes, membership
-intersection and disequality coloring with bounded search.
+布林搜尋 lazy 地展開帶正負號的 formula 目標。數值的不等式拆成兩個嚴格的
+順序選項。數值的合取會把順序圖的強連通元件收縮起來；元件內的嚴格邊和
+相等矛盾。收縮之後，只有順序的理論用一趟拓樸排序的下界傳遞就夠了。
+整數元件把傳進來的下界往上取整（在整數上的嚴格不等表示要下一個整數）；
+數字元件用符號化的正無窮小，傳遞精確的十進位下界。一個小到能保住所有
+不同下界的有限十進位 epsilon，就能把 witness 具體化。有限值域的合取使用
+相等類別、成員資格的交集，以及不等關係的著色加上有界的搜尋。
 
-No floating-point approximation or external solver is used in production.
-Budget exhaustion cannot imply UNSAT.
+正式環境不使用浮點數近似，也不用外部的 solver。預算用完不能推論成 UNSAT。
 
-## Independent validation
+## 獨立驗證
 
-Unit tests include 2,000 comparisons against independent exhaustive finite
-models. An optional development oracle also compares randomly generated mixed
-theory formulas against Z3, including exact witness substitution. From the
-repository root:
+單元測試包含 2,000 次和獨立、窮舉的有限模型的比較。另外有一個選用的開發用
+oracle，把隨機產生的混合理論 formula 拿去和 Z3 比較，包括代入精確的 witness。
+從 repo root：
 
 ```sh
 python3 -m venv /tmp/verdifold-z3-oracle
@@ -32,8 +26,8 @@ pnpm exec tsx packages/verdifold/tests/oracles/generate.ts \
   | /tmp/verdifold-z3-oracle/bin/python packages/verdifold/tests/oracles/z3_oracle.py
 ```
 
-The initial 1,500-query seed yielded 162 SAT and 1,338 UNSAT from Z3, with
-zero unknown results or disagreements and all 162 witnesses replayed.
-This is empirical cross-validation, not a formal proof of the solver.
+最初 1,500 個查詢的 seed 從 Z3 得到 162 個 SAT 和 1,338 個 UNSAT，
+沒有 unknown 結果，也沒有不一致，162 個 witness 全部重播成功。
+這是經驗上的交叉驗證，不是 solver 的形式證明。
 
-Graph lowering and validated public execution are documented in [mandatory verification](m4-verification.md). M6 adds branch-local signed formula memoization; see [validation](m6-validation.md).
+圖的 lowering 和已驗證的公開執行寫在[強制驗證](m4-verification.md)。M6 加上分支內帶正負號 formula 的 memoization；見[驗證紀錄](m6-validation.md)。

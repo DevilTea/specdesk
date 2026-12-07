@@ -1,4 +1,4 @@
-/** Pure-data configuration shared by JSON and TypeScript consumers. */
+/** JSON 和 TypeScript 使用端共用的純資料設定。 */
 export type Config = FSMConfig | CompositionConfig
 
 export type FSMStateConfig
@@ -58,7 +58,7 @@ export interface CompositionConfig {
 	readonly [key: string]: unknown
 }
 
-/** Snapshot observations are relative to the declaration, or a direct member. */
+/** 快照的觀察以宣告本身或一個直接成員為準。 */
 type SnapshotAtom
 	= | { readonly kind: 'state', readonly member?: string, readonly is: string }
 		| { readonly kind: 'final' | 'deadEnd', readonly member?: string }
@@ -88,7 +88,7 @@ export type TransitionPredicate
 		| PredicateNot<TransitionPredicate>
 		| PredicateImplication<TransitionPredicate>
 
-/** Declarative obligations, never runtime guards. Keys are local to a declaration. */
+/** 宣告式的義務，絕對不是 runtime 的 guard。key 只在宣告內有效。 */
 export type Assertion
 	= | { readonly kind: 'invariant', readonly when?: SnapshotPredicate, readonly assert: SnapshotPredicate }
 		| { readonly kind: 'transition', readonly event?: string, readonly when?: SnapshotPredicate, readonly assert: TransitionPredicate }

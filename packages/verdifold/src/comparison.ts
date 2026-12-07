@@ -25,7 +25,7 @@ export type ComparisonCheck = { kind: ComparisonKind } & (
 )
 export interface ComparisonReport {
 	status: 'equivalent' | 'different' | 'unknown' | 'incompatible' | 'invalid'
-	/** True only when every behavioral question was decided. */
+	/** 只有每個行為問題都判定了才是 true。 */
 	complete: boolean
 	results: readonly ComparisonCheck[]
 	diagnostics: readonly Diagnostic[]
@@ -87,7 +87,7 @@ function rejection(result: EvaluationResult): boolean {
 	const path = failure?.details?.invocationPath
 	return failure?.code === 'INPUT_CONSTRAINT' && Array.isArray(path) && path.length === 0
 }
-/** undefined denotes a successfully compared equal observation, null an untrusted observation. */
+/** undefined 表示成功比較而且相等的觀察，null 表示不受信任的觀察。 */
 function difference(before: EvaluationResult, after: EvaluationResult): ComparisonKind | undefined | null {
 	if ((!before.success && !rejection(before)) || (!after.success && !rejection(after)))
 		return null
@@ -152,7 +152,7 @@ function remapRight(left: LoweredDefinition, right: LoweredDefinition, maxWork?:
 	}
 }
 
-/** Internal symbolic backend; internal budgets are test controls, not public options. */
+/** 內部的符號後端；內部預算是測試用的控制，不是公開選項。 */
 export function compareSymbolic(before: ResolvedStructure, after: ResolvedStructure, maxSolverWork?: number, maxLowerWork?: number): readonly ComparisonCheck[] {
 	try {
 		const left = lowerDefinition(before, maxLowerWork)
@@ -186,7 +186,7 @@ export function compareSymbolic(before: ResolvedStructure, after: ResolvedStruct
 	}
 }
 
-/** Exact finite fallback. A confirmed difference survives budget exhaustion. */
+/** 精確的有限備援。確認的差異在預算用完時仍然保留。 */
 export function compareFinite(before: ResolvedStructure, after: ResolvedStructure, requested: readonly ComparisonKind[] = kinds, budget = new EvaluationBudget(), maxCombinations?: number): readonly ComparisonCheck[] {
 	const assignments = finiteInputs(before.definition.inputs, maxCombinations)
 	if (!assignments)
@@ -219,7 +219,7 @@ export function compareFinite(before: ResolvedStructure, after: ResolvedStructur
 	})
 }
 
-/** Compare semantic acceptance and outputs of two trusted immutable definitions. */
+/** 比較兩個受信任、不可變的 definition 在語意上的接受集合和輸出。 */
 export function compareDefinitions(before: ValidatedDefinition, after: ValidatedDefinition): ComparisonReport {
 	const a = getStructure(before)
 	const b = getStructure(after)

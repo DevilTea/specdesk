@@ -1,12 +1,11 @@
-# M6 — Integration and quality validation
+# M6：整合和品質驗證
 
-Status: M6 local implementation and validation complete; no release
-authorization. The package remains private at 0.0.0. All R0 APIs are
-implemented and the configured full-source mutation gate has passed.
+狀態：M6 的本機實作和驗證已完成；沒有 release 授權。套件仍然是私有的
+0.0.0。所有 R0 API 都已實作，設定好的完整原始碼 mutation 門檻已經通過。
 
-## Commands
+## 指令
 
-From the repository root:
+從 repo root：
 
 ```sh
 pnpm check
@@ -16,285 +15,244 @@ pnpm --filter @deviltea/verdifold benchmark
 pnpm --filter @deviltea/verdifold test:mutation
 ```
 
-Set `VERDIFOLD_NODE22` to an alternate Node 22 executable and
-`VERDIFOLD_CHROMIUM` to a Chromium executable to additionally test both
-runtimes against the same packed artifact. The package smoke command extracts
-the actual local tarball into an isolated consumer, verifies exports,
-runtime behavior, positive and negative TypeScript 6 contracts, publint,
-browser bundling and tree-shaking. It does not publish or contact npm.
-Chromium execution is explicitly skipped when an executable is not supplied.
+把 `VERDIFOLD_NODE22` 設成另一個 Node 22 執行檔、
+`VERDIFOLD_CHROMIUM` 設成 Chromium 執行檔，就會另外用同一個打包成品
+測試這兩個 runtime。套件 smoke 指令把實際的本機 tarball 解開到隔離的使用端，
+驗證 exports、runtime 行為、TypeScript 6 的正向和反向契約、publint、
+瀏覽器打包和 tree-shaking。它不發布，也不連線到 npm。
+沒有提供執行檔時，會明確略過 Chromium 的執行。
 
-Stryker uses a separate package configuration, all runtime source files,
-per-test coverage, and the existing 90% break threshold. Reports are written
-under `reports/mutation/` in the package directory. Do not lower the threshold
-or exclude source files to mask surviving behavioral mutants.
+Stryker 使用另外的套件設定、所有 runtime 原始碼檔案、每個測試各自的覆蓋，
+以及既有的 90% break 門檻。報告寫在套件目錄底下的 `reports/mutation/`。
+不要降低門檻或排除原始碼檔案來掩蓋存活的行為 mutant。
 
-## Evidence collected on 2026-12-06
+## 2026-12-06 收集的證據
 
-- Original M5 workspace check: 651 tests in 47 files, zero type errors,
-  94.52% workspace branch coverage, and all existing packed-consumer checks
-  passed.
-- Added mixed numeric/enum differential examples: 64 generated graphs with
-  eight exhaustive raw input combinations per graph. Verification and
-  invalid witnesses are compared against a finite independent oracle;
-  valid instances also check evaluation, trace equivalence, paths and
-  quantified assertions.
-- Shared signed formula memoization avoids exponential re-expansion of
-  repeated formula DAG nodes. It is branch-local; a failed alternative
-  cannot contaminate its siblings. Every skipped duplicate is logically
-  implied by the already selected signed goal. Opposite polarity is an
-  immediate contradiction. Work budgets still apply to the copies.
-- This resolves an actual regression fixture where a four-value numeric
-  input domain with a two-value enum input and a narrow child call caused
-  an existential assertion to exhaust the default solver budget. The same
-  budget now gives a conclusive answer for all 64 generated examples.
-- Independent Z3 recheck after this change: 1,500 queries, 162 SAT witnesses
-  replayed, 1,338 UNSAT, zero disagreement and zero unknown.
-- Final workspace check: 658 tests in 48 files, zero type errors, 94.59%
-  workspace branch coverage, and all existing packed-consumer checks
-  passed. Vitest excludes temporary Stryker sandboxes from discovery and
-  coverage, without excluding production code.
-- Package-local tests: 138 passed in 11 files; typecheck and scoped lint
-  passed. The typed validated snapshot is now deeply readonly as well as
-  runtime frozen. Invalid JavaScript path options are explicitly rejected.
-- Exact tarball passed Node 24.20.0 and Node 22.22.1, TypeScript 6, publint and
-  headless Chromium 153.0.8010.12. The Vite ES2022 full API consumer emitted
-  48,988 bytes / 16,159 bytes gzip; schema-only import 2,630 / 1,242 bytes.
-  Solver and analysis diagnostic sentinels are absent from schema-only output.
-  These are bundled consumer sizes, not raw npm tarball sizes.
+- 原本的 M5 workspace 檢查：47 個檔案、651 個測試，零個型別錯誤，
+  workspace branch 覆蓋率 94.52%，所有既有的打包使用端檢查都通過。
+- 加入數值和 enum 混合的差分範例：64 個產生的圖，每個圖窮舉八種原始輸入
+  組合。驗證結果和 invalid 的 witness 都和獨立的有限 oracle 比較；
+  valid 的實例另外檢查求值、trace 等價、路徑和量化的 assertion。
+- 共用的帶正負號 formula memoization 避免重複的 formula DAG 節點被指數地
+  重新展開。它只在分支內有效；失敗的選項不會污染它的兄弟分支。每個略過的
+  重複項目，在邏輯上都由已經選定的帶正負號目標蘊含。極性相反就是立即的矛盾。
+  work 預算仍然適用於這些複本。
+- 這解決了一個實際的回歸 fixture：四個值的數值輸入值域，加上兩個值的
+  enum 輸入和一個收窄的子 call，讓存在 assertion 用完預設的 solver 預算。
+  同樣的預算現在對全部 64 個產生的範例都給出確定的答案。
+- 這次修改之後用 Z3 獨立重新檢查：1,500 個查詢，162 個 SAT witness 重播成功，
+  1,338 個 UNSAT，零個不一致，零個 unknown。
+- 最後的 workspace 檢查：48 個檔案、658 個測試，零個型別錯誤，workspace
+  branch 覆蓋率 94.59%，所有既有的打包使用端檢查都通過。Vitest 把 Stryker
+  的暫時 sandbox 排除在測試搜尋和覆蓋之外，沒有排除正式程式碼。
+- 套件本身的測試：11 個檔案、138 個通過；typecheck 和限定範圍的 lint 通過。
+  有型別的已驗證快照現在除了 runtime 凍結之外，型別上也是深層唯讀。
+  無效的 JavaScript 路徑選項會被明確拒絕。
+- 確切的 tarball 在 Node 24.20.0 和 Node 22.22.1、TypeScript 6、publint 和
+  headless Chromium 153.0.8010.12 都通過。Vite ES2022 的完整 API 使用端輸出
+  48,988 位元組 / gzip 16,159 位元組；只 import schema 是 2,630 / 1,242 位元組。
+  只用 schema 的輸出裡沒有 solver 和分析診斷的哨兵值。
+  這些是使用端打包後的大小，不是原始 npm tarball 的大小。
 
-## Performance and resource checks
+## 效能和資源檢查
 
-Measured on the development VM (Ryzen 5 3600, 10 virtual CPUs, Node 24.20.0),
-one warmup then five timed samples (three for the largest decimal case).
-Mutation testing was running concurrently; times describe the observed
-workloads, not isolated production guarantees or a controlled speedup
-comparison.
+在開發用的 VM（Ryzen 5 3600、10 個虛擬 CPU、Node 24.20.0）上量測，
+暖機一次後量五次樣本（最大的十進位案例量三次）。
+量測時同時在跑 mutation testing；時間描述的是觀察到的工作量，
+不是隔離的正式環境保證，也不是受控的加速比較。
 
-| Workload | Median ms | Result |
+| 工作量 | 中位數 ms | 結果 |
 | --- | ---: | --- |
-| Create 10-branch reconverging chain | 1.285 | valid |
-| Create 100-branch reconverging chain | 8.781 | valid |
-| Create 1,000-branch reconverging chain | 57.578 | valid |
-| Evaluate 1,000-branch chain | 3.415 | successful |
-| Trace 1,000-branch chain | 3.048 | complete, 3,005 events |
-| Reachability of last node | 15.230 | reachable |
-| Enumerate chain paths (limit 100) | 12.019 | incomplete, 99 returned (work limit) |
-| Create 500 sibling definitions in a call chain | 36.380 | valid |
-| Evaluate 500-call chain | 3.951 | successful |
-| Create dense decimal interval, scale 10,000 | 212.030 | valid |
-| Assert positivity in same interval | 267.253 | satisfied |
-| Create dense interval, scale 500,000 | 3.096 | unverified |
+| 建立 10 個 branch 的重新匯合鏈 | 1.285 | valid |
+| 建立 100 個 branch 的重新匯合鏈 | 8.781 | valid |
+| 建立 1,000 個 branch 的重新匯合鏈 | 57.578 | valid |
+| 求值 1,000 個 branch 的鏈 | 3.415 | successful |
+| Trace 1,000 個 branch 的鏈 | 3.048 | complete，3,005 個事件 |
+| 最後一個節點的可達性 | 15.230 | reachable |
+| 列舉鏈的路徑（上限 100） | 12.019 | incomplete，回傳 99 條（work 上限） |
+| 在 call 鏈裡建立 500 個兄弟 definition | 36.380 | valid |
+| 求值 500 個 call 的鏈 | 3.951 | successful |
+| 建立密集的十進位區間，尺度 10,000 | 212.030 | valid |
+| 在同一個區間 assert 為正 | 267.253 | satisfied |
+| 建立密集區間，尺度 500,000 | 3.096 | unverified |
 
-All timings are workload-specific. Reconverging chains have exponentially
-many structural paths but checking totality does not enumerate them.
-Default solver and lowering limits are work budgets, not wall-clock
-deadlines. Snapshot nesting beyond 256 returns unverified; path enumeration
-returns partial results; trace truncation does not change evaluation.
+所有時間都和工作量有關。重新匯合的鏈在結構上有指數多條路徑，
+但檢查完整性時不會列舉它們。預設的 solver 和 lowering 上限是 work 預算，
+不是牆上時間的期限。快照巢狀超過 256 層時回傳 unverified；路徑列舉
+回傳部分結果；trace 截斷不改變求值。
 
-## Mutation gate history
+## Mutation 門檻的歷程
 
-The first complete-source mutation run was started using the M5 source and
-131 tests before the additional M6 regressions. It found 3,713 mutants.
-It finished in 15m43s with a **76.86%** mutation score (78.45% covered):
-2,806 killed, 37 timed out, 781 survived, 75 uncovered, 14 runtime errors.
-The 90% gate failed. The largest groups of survivors/uncovered mutants
-are structure (172), analysis (163), lowering (100), shape (97), and
-evaluation (70). These are triage priorities, not necessarily distinct bugs.
-The baseline JSON report is preserved in the development VM at
-`/tmp/verdifold-m5-mutation-baseline.json`; the latest run writes its own
-report under `reports/mutation/`. The 90% threshold remains unchanged. See the final result below.
+第一次完整原始碼的 mutation 執行使用 M5 的原始碼和 131 個測試，在加入
+M6 的回歸測試之前開始。它找到 3,713 個 mutant，
+花了 15 分 43 秒，mutation 分數 **76.86%**（有覆蓋的部分 78.45%）：
+2,806 個 killed、37 個 timeout、781 個存活、75 個沒有覆蓋、14 個 runtime 錯誤。
+90% 門檻沒有通過。存活和沒有覆蓋的 mutant 最多的幾組是
+structure（172）、analysis（163）、lowering（100）、shape（97）和
+evaluation（70）。這些是處理的優先順序，不一定代表不同的 bug。
+基準的 JSON 報告保存在開發 VM 的
+`/tmp/verdifold-m5-mutation-baseline.json`；最新的執行把自己的報告寫在
+`reports/mutation/`。90% 門檻維持不變。最終結果見下面。
 
-No publish, push, release tag or merge has been performed.
+沒有做任何 publish、push、release tag 或 merge。
 
-### First targeted follow-up
+### 第一次針對性的後續處理
 
-Five additional tests cover exact graph vertices/edges and qualified paths,
-diagnostic source paths and related declarations, malformed analysis query
-and target shapes, fallback versus predicate/branch/assertion selectors,
-and mixed unknown/query-error diagnostics. All 143 package tests and the
-package typecheck pass. These tests address findings in the baseline's
-structure and analysis groups; the impact on mutation score requires a
-new run.
+新增五個測試，涵蓋確切的圖頂點和邊以及限定的路徑、診斷的來源路徑和相關的
+宣告、格式錯誤的分析查詢和目標結構、fallback 和 predicate、branch、assertion
+選擇器的區別，以及 unknown 和查詢錯誤混合的診斷。套件全部 143 個測試和
+套件的 typecheck 都通過。這些測試處理基準報告裡 structure 和 analysis
+兩組的發現；對 mutation 分數的影響需要重新執行才知道。
 
-Four further shape-reader tests cover shared-object copying, JSON primitive
-preservation, array accessors and nonenumerable properties, the exact depth
-limit, oversized sparse arrays, and unambiguous schema-diagnostic paths.
-All 147 package tests plus typecheck and scoped lint pass. The shape-reader
-tests were added after the first focused mutation run started.
+另外四個 shape 讀取器的測試涵蓋共用物件的複製、JSON 原始值的保留、陣列的
+accessor 和不可列舉的屬性、確切的深度上限、過大的稀疏陣列，以及不會混淆的
+schema 診斷路徑。套件全部 147 個測試加上 typecheck 和限定範圍的 lint 都通過。
+shape 讀取器的測試是在第一次聚焦的 mutation 執行開始之後才加的。
 
-The first focused run (143 tests, exactly 1,114 mutants across structure and
-analysis) completed in 2m37s. Structure improved from 72.91% to 82.83%;
-analysis from 65.97% to 76.41%; combined 80.07%, still below 90%. The
-report is preserved at `/tmp/verdifold-m6-structure-analysis.json`.
-A workspace lint run identified the generated mutation JSON report as
-a lint input; only that report directory is excluded.
+第一次聚焦的執行（143 個測試，structure 和 analysis 剛好 1,114 個 mutant）
+花了 2 分 37 秒。structure 從 72.91% 提高到 82.83%；
+analysis 從 65.97% 提高到 76.41%；合計 80.07%，仍然低於 90%。報告
+保存在 `/tmp/verdifold-m6-structure-analysis.json`。
+workspace 的 lint 執行把產生的 mutation JSON 報告當成 lint 的輸入；
+只排除了那個報告目錄。
 
-Two additional fault-injection tests mock the internal solver dependency
-to supply non-replayable and inadmissible witnesses. They confirm mandatory
-verification returns unverified with VERIFICATION_MISMATCH rather than
-minting a trusted definition. There is no new public solver API.
-All 149 package tests, package typecheck and scoped lint pass.
+另外兩個故障注入測試 mock 內部的 solver 相依，提供無法重播和不允許的
+witness。它們確認強制驗證會回傳 unverified 和 VERIFICATION_MISMATCH，
+而不是產生受信任的 definition。沒有新的公開 solver API。
+套件全部 149 個測試、套件的 typecheck 和限定範圍的 lint 都通過。
 
-### Second targeted follow-up
+### 第二次針對性的後續處理
 
-The shape/definition focused run (509 mutants, 149 tests) completed in
-3m13s: definition 82.76% (baseline 66.09%), shape 79.70% (baseline
-71.04%); combined 80.75%. The report is preserved at
-`/tmp/verdifold-m6-shape-definition.json`. The corrected full workspace
-check at commit 5a66d95 passed: 669 tests in 48 files and 94.89% branch
-coverage.
+shape 和 definition 的聚焦執行（509 個 mutant、149 個測試）花了
+3 分 13 秒：definition 82.76%（基準 66.09%）、shape 79.70%（基準
+71.04%）；合計 80.75%。報告保存在
+`/tmp/verdifold-m6-shape-definition.json`。commit 5a66d95 修正後的完整
+workspace 檢查通過：48 個檔案、669 個測試，branch 覆蓋率 94.89%。
 
-Added direct runtime domain membership and record validation matrices,
-exact trace event contracts, isolated assertion and counterfactual replay
-tests, and direct symbolic lowering checks. Lowering tests distinguish
-true, false and undefined input contracts; prove unique record field
-values for fixed inputs; compare reachability against actual invocation
-events; and partition assertion outcomes by concrete replay.
-The focused runtime/evaluation/lowering run (982 mutants, 160 tests)
-completed in 2m09s: runtime-values 96.03%, evaluation 87.46%, lowering
-80.65%, combined 85.34%. Report:
-`/tmp/verdifold-m6-runtime-lowering.json`.
+加入直接的 runtime 值域成員資格和 record 驗證矩陣、確切的 trace 事件契約、
+隔離的 assertion 和反事實重播測試，以及直接的符號 lowering 檢查。lowering
+測試區分 true、false 和沒有定義的輸入契約；證明固定輸入時 record 欄位的值
+唯一；拿可達性和實際的呼叫事件比較；並依具體重播把 assertion 結果分類。
+runtime、evaluation、lowering 的聚焦執行（982 個 mutant、160 個測試）
+花了 2 分 09 秒：runtime-values 96.03%、evaluation 87.46%、lowering
+80.65%，合計 85.34%。報告：
+`/tmp/verdifold-m6-runtime-lowering.json`。
 
-Further tests cover structural domain compatibility in both directions
-for all comparison operators, exact cycle witnesses (excluding acyclic
-prefixes), qualified diagnostic paths, non-replayable analysis witnesses,
-predicate demand paths, and exponential path enumeration work limits.
-All 170 package tests, typecheck, and scoped lint pass. A new full
-mutation run is necessary to measure the combined suite: the focused
-runs are not interchangeable with a full-source gate.
+更多的測試涵蓋所有比較運算子雙向的結構值域相容性、確切的循環 witness
+（排除無環的前綴）、限定的診斷路徑、無法重播的分析 witness、predicate 的
+需求路徑，以及指數路徑列舉的 work 上限。套件全部 170 個測試、typecheck 和
+限定範圍的 lint 都通過。要量測合起來的測試，需要重新跑一次完整的 mutation：
+聚焦執行不能替代完整原始碼的門檻。
 
-### Third targeted follow-up
+### 第三次針對性的後續處理
 
-The full workspace check at adc359f passed: 690 tests in 50 files,
-95.16% branch coverage, and existing packed-consumer checks.
+adc359f 的完整 workspace 檢查通過：50 個檔案、690 個測試，
+branch 覆蓋率 95.16%，既有的打包使用端檢查也通過。
 
-A regression test reproduced a TypeError for sparse JavaScript invocation
-paths. Dense own-index validation now rejects malformed paths and preserves
-results for the remaining queries in the batch (dec4068). This does not
-change the public path contract. Additional symbolic tests cover faults
-in branch predicates, nested calls and projected record fields, and
-literal narrowing. Direct theory tests cover canonical exact decimal
-anchors, integer/noninteger constraints, mixed finite values, and budget
-exhaustion. Two seeded differential properties each generate 500 cases:
-a four-variable finite-domain oracle and a bounded three-variable numeric
-order oracle over a complete representative grid for those constraints.
-All 182 package tests, package typecheck and scoped lint pass.
+一個回歸測試重現了稀疏的 JavaScript 呼叫路徑造成的 TypeError。現在密集的
+自有索引檢查會拒絕格式錯誤的路徑，並保留同一批其他查詢的結果（dec4068）。
+這沒有改變公開的路徑契約。另外的符號測試涵蓋 branch predicate、巢狀 call
+和投影的 record 欄位裡的錯誤，以及字面值的收窄。直接的理論測試涵蓋正規的
+精確十進位錨點、整數和非整數限制、混合的有限值，以及預算用完。兩個有 seed
+的差分性質各產生 500 個案例：一個是四個變數的有限值域 oracle，一個是三個
+變數的有界數值順序 oracle，後者在那些限制條件的完整代表格點上執行。
+套件全部 182 個測試、套件的 typecheck 和限定範圍的 lint 都通過。
 
-The full-source mutation rerun begun at adc359f includes 170 tests and
-3,748 mutants; it predates the sparse-path fix and these additional tests.
-It cannot serve as the final quality gate.
+在 adc359f 開始的完整原始碼 mutation 重跑包含 170 個測試和 3,748 個
+mutant；它早於稀疏路徑的修正和這些額外的測試，不能當成最終的品質門檻。
 
-The workspace and packed-consumer checks at 95bf458 both completed with
-exit code 0: 702 tests in 51 files, 95.17% workspace branch coverage,
-Node 24.20.0 and 22.22.1, TypeScript 6 positive and negative contracts,
-and headless Chromium 153.0.8010.12. The bundled full API consumer is
-49,138 bytes / 16,210 bytes gzip; the schema-only result remains
-2,630 bytes / 1,242 bytes gzip.
+95bf458 的 workspace 和打包使用端檢查都以結束碼 0 完成：51 個檔案、
+702 個測試，workspace branch 覆蓋率 95.17%，Node 24.20.0 和 22.22.1、
+TypeScript 6 正向和反向契約，以及 headless Chromium 153.0.8010.12。
+打包的完整 API 使用端是 49,138 位元組 / gzip 16,210 位元組；只用 schema 的
+結果仍然是 2,630 位元組 / gzip 1,242 位元組。
 
-### Fourth targeted follow-up
+### 第四次針對性的後續處理
 
-The complete mutation rerun against adc359f completed in 20m27s:
-**86.07%** (87.01% covered), 3,748 mutants, 3,188 killed, 26 timed
-out, 480 survived, 40 uncovered and 14 runtime errors. Compared to the
-M5 baseline (76.86%), the increase is 9.21 percentage points; the 90%
-break threshold is still unmet. Analysis (89 surviving, 10 uncovered),
-lowering (90 surviving, 5 uncovered), shape (55 surviving, 8 uncovered)
-and numeric theory (44 surviving, 1 uncovered) are major remaining
-groups. The full report is /tmp/verdifold-m6-full-adc359f.json.
+對 adc359f 的完整 mutation 重跑花了 20 分 27 秒：
+**86.07%**（有覆蓋的部分 87.01%），3,748 個 mutant，3,188 個 killed、26 個
+timeout、480 個存活、40 個沒有覆蓋、14 個 runtime 錯誤。和 M5 基準
+（76.86%）相比提高了 9.21 個百分點；90% break 門檻仍然沒有達到。
+analysis（89 個存活、10 個沒有覆蓋）、lowering（90 個存活、5 個沒有覆蓋）、
+shape（55 個存活、8 個沒有覆蓋）和 numeric theory（44 個存活、1 個沒有覆蓋）
+是剩下的主要群組。完整報告是 /tmp/verdifold-m6-full-adc359f.json。
 
-After this run, the following additional changes were made:
-- Selected schema variants now take precedence for error paths. A result
-  node missing its value previously reported the unrelated branch cases
-  property. Validation success/failure still agrees with the Ajv oracle.
-- Nested occurrence and selector tests cover every predicate operator,
-  malformed qualified call paths, unknown counterfactual/quantified
-  evidence, and incorrectly claimed assertion faults.
-- Direct symbolic tests cover unrelated negated atoms, repeated input
-  terms, and enum output narrowing failures.
+這次執行之後，又做了下面的修改：
+- 錯誤路徑現在以選到的 schema 變體為優先。以前 result 節點缺少 value 時，
+  回報的是不相關的 branch cases 屬性。驗證的成功或失敗仍然和 Ajv oracle 一致。
+- 巢狀出現位置和選擇器的測試涵蓋每個 predicate 運算子、格式錯誤的限定 call
+  路徑、未知的反事實或量化證據，以及錯誤宣稱的 assertion 錯誤。
+- 直接的符號測試涵蓋不相關的否定 atom、重複的輸入項，以及 enum 輸出收窄失敗。
 
-All 191 package tests (14 files), scoped ESLint and typecheck passed.
-The full mutation run against 8f38bf7 includes these changes and the
-numeric/finite oracle and sparse path tests added after adc359f.
+套件全部 191 個測試（14 個檔案）、限定範圍的 ESLint 和 typecheck 都通過。
+對 8f38bf7 的完整 mutation 執行包含這些修改，以及 adc359f 之後加的數值和有限
+oracle 測試、稀疏路徑測試。
 
-Workspace and packed-consumer verification against 8f38bf7 completed
-with exit code 0: 711 tests in 51 files, 95.45% workspace branch
-coverage, Node 24.20.0 and 22.22.1, TypeScript 6 positive/negative
-contracts and headless Chromium 153.0.8010.12. Full browser consumer:
-49,405 bytes / 16,297 bytes gzip; schema-only: 2,630 / 1,242.
-The new complete mutation run contains 3,804 mutants and passed its
-191-test initial run; its final score is recorded in the fifth follow-up.
+8f38bf7 的 workspace 和打包使用端驗證以結束碼 0 完成：51 個檔案、711 個測試，
+workspace branch 覆蓋率 95.45%，Node 24.20.0 和 22.22.1、TypeScript 6 正向和
+反向契約，以及 headless Chromium 153.0.8010.12。完整的瀏覽器使用端：
+49,405 位元組 / gzip 16,297 位元組；只用 schema：2,630 / 1,242。
+新的完整 mutation 執行包含 3,804 個 mutant，通過了 191 個測試的初始執行；
+最終分數記錄在第五次後續處理。
 
-### Fifth targeted follow-up
+### 第五次針對性的後續處理
 
-The full mutation rerun against 8f38bf7 completed in 19m29s:
-**88.26%** (88.96% covered), 3,804 mutants, 3,320 killed, 25 timed
-out, 415 survived, 30 uncovered and 14 runtime errors. The increase
-over adc359f is 2.19 percentage points. The unchanged 90% threshold
-still requires at least 66 additional detected mutants at the same
-denominator. Report: /tmp/verdifold-m6-full-8f38bf7.json.
+對 8f38bf7 的完整 mutation 重跑花了 19 分 29 秒：
+**88.26%**（有覆蓋的部分 88.96%），3,804 個 mutant，3,320 個 killed、25 個
+timeout、415 個存活、30 個沒有覆蓋、14 個 runtime 錯誤。比 adc359f 提高了
+2.19 個百分點。在同樣的分母下，沒有改的 90% 門檻還需要至少再偵測到 66 個
+mutant。報告：/tmp/verdifold-m6-full-8f38bf7.json。
 
-Commit 5096c97 adds 18 regression tests across six existing test files:
-- Independent replay rejects malformed/raw-domain witnesses and keeps
-  nonemptiness separate from totality. Unexpected solver faults propagate.
-- Structural paths preserve declaration-site predicate identity across
-  successive decisions; malformed and sparse paths are rejected.
-- Assertion and counterfactual replay select the intended invocation
-  even when the same declaration is called twice with different inputs.
-- Root input rejection traces and snapshot resource failures retain
-  precise diagnostic origin.
-- Invalid solver sorts and resource limits are tested directly, together
-  with record type and schema failure diagnostics.
+commit 5096c97 在六個既有的測試檔加了 18 個回歸測試：
+- 獨立重播會拒絕格式錯誤或原始值域的 witness，並把非空和完整性分開。
+  非預期的 solver 錯誤會往外傳。
+- 結構路徑在連續的決策之間保留宣告位置的 predicate 身分；格式錯誤和稀疏的
+  路徑會被拒絕。
+- 即使同一個宣告用不同的輸入被呼叫兩次，assertion 和反事實重播也會選到
+  預期的那次呼叫。
+- 根輸入拒絕的 trace 和快照資源失敗保留精確的診斷來源。
+- 直接測試無效的 solver sort 和資源上限，以及 record 型別和 schema 失敗的診斷。
 
-Package typecheck, scoped ESLint and all 209 tests passed.
-The full-source rerun against 5096c97 instrumented 3,804 mutants and
-passed the 209-test initial run; the final result is recorded below.
+套件的 typecheck、限定範圍的 ESLint 和全部 209 個測試都通過。
+對 5096c97 的完整原始碼重跑插樁了 3,804 個 mutant，通過了 209 個測試的
+初始執行；最終結果記錄在下面。
 
-The workspace and packed-consumer checks against 5096c97 both completed
-with exit code 0: 729 tests in 51 files, no type errors, and 95.69%
-workspace branch coverage. The exact tarball again passed Node 24.20.0
-and 22.22.1, TypeScript 6 positive/negative contracts and headless
-Chromium 153.0.8010.12. Browser bundle sizes remained unchanged
-(49,405 / 16,297 gzip full, 2,630 / 1,242 gzip schema-only).
+5096c97 的 workspace 和打包使用端檢查都以結束碼 0 完成：51 個檔案、
+729 個測試，沒有型別錯誤，workspace branch 覆蓋率 95.69%。確切的 tarball
+再次在 Node 24.20.0 和 22.22.1、TypeScript 6 正向和反向契約，以及 headless
+Chromium 153.0.8010.12 通過。瀏覽器 bundle 的大小不變
+（完整 49,405 / gzip 16,297，只用 schema 2,630 / gzip 1,242）。
 
-The 14 excluded runtime-error mutants in the 8f38bf7 report arise from
-malformed schema initialization or Ajv rejecting invalid schemas during
-test discovery. They are not ordinary surviving mutants; the reported
-score is Stryker's configured score, excluding these runtime errors.
-No changes to mutation configuration or score calculation were made.
+8f38bf7 報告裡被排除的 14 個 runtime 錯誤 mutant，來自格式錯誤的 schema
+初始化，或 Ajv 在測試搜尋期間拒絕無效的 schema。它們不是一般的存活 mutant；
+回報的分數是 Stryker 設定的分數，排除了這些 runtime 錯誤。
+沒有修改 mutation 設定或分數的計算方式。
 
-## Final M6 validation
+## M6 最終驗證
 
-The full-source mutation run against 5096c97 completed with exit code 0
-in 18m38s. The **90.16%** score (90.78% covered) passes the unchanged
-90% break threshold. The 3,804 mutants comprise 3,392 killed, 25 timed
-out, 347 survived, 26 uncovered and 14 runtime errors (the latter
-excluded by Stryker's score calculation). No runtime source files or
-mutators were excluded to attain this score. The archived report is
-/tmp/verdifold-m6-full-5096c97.json.
+對 5096c97 的完整原始碼 mutation 執行以結束碼 0 完成，
+花了 18 分 38 秒。分數 **90.16%**（有覆蓋的部分 90.78%）通過沒有改的
+90% break 門檻。3,804 個 mutant 包括 3,392 個 killed、25 個 timeout、
+347 個存活、26 個沒有覆蓋和 14 個 runtime 錯誤（後者依 Stryker 的分數計算
+排除）。沒有為了達到這個分數而排除任何 runtime 原始碼檔案或 mutator。
+封存的報告是 /tmp/verdifold-m6-full-5096c97.json。
 
-| Full-source run | Mutation score |
+| 完整原始碼執行 | Mutation 分數 |
 | --- | ---: |
-| M5 baseline | 76.86% |
+| M5 基準 | 76.86% |
 | adc359f | 86.07% |
 | 8f38bf7 | 88.26% |
 | 5096c97 | 90.16% |
 
-The final source, tests and mutation configuration are identical to
-5096c97; subsequent commits modify documentation only. All 209 Verdifold
-tests and 729 workspace tests passed, with no type errors, 95.69%
-workspace branch coverage, and the Node/TypeScript/Chromium packed
-consumer checks reported above. The README branching example was also
-typechecked and executed against the built package.
+最終的原始碼、測試和 mutation 設定和 5096c97 相同；之後的 commit 只改文件。
+Verdifold 全部 209 個測試和 workspace 729 個測試都通過，沒有型別錯誤，
+workspace branch 覆蓋率 95.69%，上面也記錄了 Node、TypeScript、Chromium
+的打包使用端檢查。README 的 branch 範例也對建置好的套件做過 typecheck 和執行。
 
-Residual risk: 347 surviving mutants and 26 uncovered mutants are
-not eliminated by this gate, and the score includes timeout detections.
-In particular analysis (83.88%), lowering (84.88%), finite theory
-(83.56%), numeric theory (88.59%) and shape (89.30%) have lower
-individual scores than the aggregate. The gate is aggregate, not a
-mathematical correctness proof or a per-file threshold. These are
-priorities for future evidence-driven improvements, not a basis for
-claiming zero defects.
+剩餘風險：這個門檻沒有消除 347 個存活的 mutant 和 26 個沒有覆蓋的 mutant，
+分數也包括 timeout 的偵測。特別是 analysis（83.88%）、lowering（84.88%）、
+finite theory（83.56%）、numeric theory（88.59%）和 shape（89.30%）的個別
+分數都低於總分。這個門檻看的是總分，不是數學上的正確性證明，也不是每個檔案
+各自的門檻。這些是之後依證據改進的優先項目，不能據此宣稱零缺陷。
 
-M6 passed before the feature PR. See the [release procedure](../../docs/release-cutover.md)
-for the checks required after merge and before the first npm publish.
+M6 在功能 PR 之前就通過了。merge 之後、第一次 npm 發布之前需要的檢查，見 [release 程序](../../docs/release-cutover.md)。

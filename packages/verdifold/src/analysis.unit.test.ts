@@ -372,7 +372,7 @@ describe('analysis evidence replay safety', () => {
 		const validated = handle(root)
 		const solve = vi.spyOn(solver, 'solve')
 		try {
-			// Branch 1 is shadowed by branch 0 for x=true. x=false is not a valid counterfactual witness.
+			// x=true 時 branch 1 被 branch 0 遮蔽。x=false 不是有效的反事實 witness。
 			solve.mockReturnValueOnce({ status: 'unsat' })
 				.mockReturnValue({ status: 'sat', witness: [bool(false)] })
 			const report = analyze(validated, { kind: 'shadowing', targets: [branch(1)] })

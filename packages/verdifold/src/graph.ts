@@ -20,7 +20,7 @@ export interface StructuralPath {
 export interface PathsReport {
 	status: 'complete' | 'incomplete' | 'invalid'
 	scope: SourcePath
-	/** Conditions use indices into this array, with declaration-site scope. */
+	/** 條件使用這個陣列的索引，範圍是宣告的位置。 */
 	conditions: readonly EffectiveCondition[]
 	paths: readonly StructuralPath[]
 	diagnostics: readonly Diagnostic[]

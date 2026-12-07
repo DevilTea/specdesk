@@ -109,7 +109,7 @@ function theory(query: SolverQuery, list: Constraint | undefined, budget: Budget
 		: ref.sort === 'boolean' ? { type: 'boolean', value: f[ref.index] as boolean } : { type: 'enum', value: f[ref.index] as string })
 }
 
-/** Lazy signed-formula search; never eagerly constructs a full DNF. */
+/** lazy 的帶正負號 formula 搜尋；絕對不一開始就建構完整的 DNF。 */
 export function solve(query: SolverQuery, maxWork = 2_000_000): SolverResult {
 	if (!Number.isSafeInteger(maxWork) || maxWork < 0)
 		throw new TypeError('maxWork must be a nonnegative safe integer')
@@ -119,8 +119,8 @@ export function solve(query: SolverQuery, maxWork = 2_000_000): SolverResult {
 		while (stack.length) {
 			budget.tick()
 			let current = stack.pop()!
-			// A signed goal is guaranteed by the selected alternative in this branch.
-			// Forks own snapshots; a failed alternative must not constrain siblings.
+			// 帶正負號的目標由這個分支裡選到的選項保證。
+			// 分叉各自擁有快照；失敗的選項不能限制兄弟分支。
 			const seen = new Map(current.seen)
 			budget.tick(seen.size)
 			let failed = false

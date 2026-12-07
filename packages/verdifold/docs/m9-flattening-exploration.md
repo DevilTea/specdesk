@@ -1,108 +1,85 @@
-# M9 — Flattening feasibility
+# M9：攤平的可行性
 
-**Status:** Experiments, not a shipped transformation API. Based on M8
-(`086f764`).
+**狀態：** 實驗，不是已經交付的轉換 API。以 M8（`086f764`）為基礎。
 
-## Requirements
+## 需求
 
-A transformed graph must be a separately validated immutable snapshot, not a
-replacement for authoring data. It must have no decision calls or nested
-definitions, keep the same declared root domains, preserve legal-input
-acceptance and exact output representation, and pass M8 comparison.
-Inconclusive comparison is not permission to publish a transformed handle.
-Trace identity and performance are not preserved; static provenance should
-identify contributing source locations and must not be presented as runtime
-execution evidence. Node count, expansion work and candidate serialized size
-must be bounded before materializing the candidate.
+轉換後的圖必須是另外驗證過、不可變的快照，不是用來取代撰寫的資料。
+它不能有決策 call 或巢狀的 definition，要保留相同的宣告根值域、合法輸入的
+接受集合和確切的輸出表示，並通過 M8 的比較。比較沒有結論，不代表可以
+發布轉換後的 handle。trace 的身分和效能不會保留；靜態的來源應該指出
+貢獻的原始位置，不能當成 runtime 的執行證據呈現。建立候選之前，節點數、
+展開的 work 和候選序列化後的大小都必須有上限。
 
-Nested assertions cannot simply be discarded. Root assertions may use
-invocation-local bindings and may be undefined even on legal inputs. Preserve
-call-free root assertions (and their required call-free bindings), or return an
-explicit unsupported result until a stronger assertion preservation mechanism
-exists. This restriction is not a statement that assertion equivalence follows
-from output equivalence.
+巢狀的 assertion 不能直接丟掉。根 assertion 可能使用呼叫層級的 binding，
+即使在合法輸入上也可能沒有定義。要保留沒有 call 的根 assertion（以及它們
+需要的、沒有 call 的 binding），或在有更強的 assertion 保留機制之前，回傳
+明確的 unsupported 結果。這個限制不表示 assertion 等價可以從輸出等價推得。
 
-## Symbolic specialization
+## 符號特化
 
-For a demanded expression, enumerate bounded alternatives of a call-free
-expression plus a guard under which it is selected.
+對用到的運算式，列舉有限個沒有 call 的運算式選項，加上選到它的 guard。
 
-- Resolve call targets from the original lexical scope; substitute arguments
-  into the callee, then recursively specialize reachable result expressions.
-- Inline lazy bindings when demanded. Re-evaluation of pure expressions is
-  semantically safe, but changes trace and cost.
-- Use ordered branch guards: prior cases false, current case true; for fallback,
-  all previous cases false. Preserve short-circuit operators for predicates.
-- Specialize predicates into guarded comparisons; preserve exact literal
-  representations and input references. No Number coercion in production.
-- Original mandatory validation ensures demanded calls succeed. Dropping
-  child checks is permitted only under this premise and independent validation
-  of the candidate. It does not justify dropping assertion failures.
-- Avoid whole-root path enumeration if possible. Preserve the root DAG and
-  expand only affected result/expression continuations.
+- 從原本的詞法範圍解析 call 目標；把參數代入被呼叫者，再遞迴特化可達的
+  result 運算式。
+- 用到時把 lazy binding 內嵌進來。重新求值純的運算式在語意上是安全的，
+  但會改變 trace 和成本。
+- 使用有順序的 branch guard：前面的 case 為 false、目前的 case 為 true；
+  fallback 則是前面所有 case 都為 false。predicate 保留短路運算子。
+- 把 predicate 特化成有 guard 的比較；保留確切的字面值表示和輸入引用。
+  正式環境不做 Number 強制轉換。
+- 原本的強制驗證保證用到的 call 會成功。只有在這個前提、加上候選另外
+  驗證時，才可以拿掉子層的檢查。這不能當成拿掉 assertion 失敗的理由。
+- 盡量避免列舉整個根的路徑。保留根的 DAG，只展開受影響的 result 或運算式後續。
 
-A temporary prototype with an integer input, Boolean short-circuit condition,
-lazy child binding and record output produced an independently valid flattening.
-The naive expansion was inconclusive under the default M8 comparison budget.
-Simplifying literal predicates and redundant Boolean guards made all three
-obligations conclusive and equivalent (4 generated nodes, 818 serialized bytes).
-14 input observations included alternate tags and spellings such as integer 1,
-number 1.00 and negative zero; all output representations matched exactly.
-The experimental constant folder used JS Number for tiny literals only; it
-must be replaced with existing exact numeric primitives before implementation.
+一個暫時的原型，用一個 integer 輸入、布林短路條件、lazy 子 binding 和
+record 輸出，產生了獨立驗證合法的攤平結果。在預設的 M8 比較預算下，
+直接展開沒有結論。化簡字面 predicate 和多餘的布林 guard 之後，三個
+義務都有結論而且等價（產生 4 個節點、818 個序列化位元組）。
+14 個輸入觀察包括不同的標籤和寫法，例如 integer 1、number 1.00 和負零；
+所有輸出表示都完全一致。實驗用的常數摺疊只對很小的字面值使用 JS Number；
+實作之前必須換成既有的精確數值原語。
 
-## Finite alternative
+## 有限的替代做法
 
-For Boolean/enum roots, concretely enumerate every raw assignment under explicit
-work/size limits, group exact output records, and generate equality guards.
-Only accepted assignments may return outputs. If root constraints are also to
-be transformed, preserve the acceptance set exactly. The finite universe
-permits exact representation preservation because all root values are canonical
-Boolean/enum literals, unlike numeric input spellings.
+根是 Boolean/enum 時，在明確的 work 和大小上限下具體列舉每一組原始指派，
+把確切的輸出 record 分組，並產生相等 guard。只有接受的指派可以回傳輸出。
+如果也要轉換根的限制條件，必須精確保留接受集合。有限的範圍允許精確保留
+表示方式，因為所有根值都是正規的 Boolean/enum 字面值，不像數值輸入有不同寫法。
 
-A temporary prototype on the two pinned SpecDesk match-vector fixture graphs:
+在兩個釘住版本的 SpecDesk 比對向量 fixture 圖上的暫時原型：
 
-| Fixture | Distinct output records | Flat nodes | Original JSON bytes | Flat JSON bytes | Validation ms | Comparison ms |
+| Fixture | 不同的輸出 record | 攤平後節點數 | 原始 JSON 位元組 | 攤平後 JSON 位元組 | 驗證 ms | 比較 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | git-failure | 13 | 14 | 11,110 | 11,987 | 143 | 132 |
 | project-state-ops | 158 | 159 | 70,958 | 480,388 | 388 | 501 |
 
-Both comparisons were equivalent and complete; exact output comparison across
-all 226 raw inputs found no mismatch. Timings were single runs on agent-01,
-not performance claims. These fixture graphs had no root rejection constraints
-(they returned an infeasibility field), and no assertions; those cases still
-need dedicated tests.
+兩次比較都是等價而且完整；在全部 226 個原始輸入上精確比較輸出，沒有不一致。
+時間是在 agent-01 上的單次執行，不是效能宣稱。這些 fixture 圖沒有根的拒絕
+限制條件（它們回傳一個不可行欄位），也沒有 assertion；這些情況仍然需要專門的測試。
 
-## Consequences
+## 結論
 
-- Finite compilation has a practical path for SpecDesk's actual graph sizes,
-  but can expand JSON substantially (6.77x on project-state-ops).
-- Symbolic inlining can preserve numeric input representations but may exceed
-  proof or expansion budgets even for small graphs. Predicate simplification
-  and preserving shared DAG structure materially matter.
-- Flattening is not optimization. Neither backend should silently fall back to
-  an incomplete graph or a sampled proof.
-- Implement bounded specialization and independently tested finite fallback,
-  explicit unsupported/limit/proof failure outcomes, provenance and assertion
-  treatment before introducing a stable public transformation contract.
+- 有限編譯對 SpecDesk 實際的圖大小有可行的做法，但可能讓 JSON 大幅膨脹
+  （project-state-ops 上是 6.77 倍）。
+- 符號內嵌可以保留數值輸入的表示，但即使是小圖也可能超過證明或展開的預算。
+  predicate 化簡和保留共用的 DAG 結構有實質的影響。
+- 攤平不是最佳化。兩個後端都不應該悄悄退回不完整的圖或抽樣的證明。
+- 在推出穩定的公開轉換契約之前，先實作有界的特化和獨立測試的有限備援、
+  明確的 unsupported、上限和證明失敗結果、來源，以及 assertion 的處理方式。
 
-## Internal finite implementation follow-up
+## 內部有限實作的後續
 
-The isolated M9 development branch now contains an internal finite candidate
-compiler, not a public export. It groups exact output representations,
-reconstructs a restricted root acceptance set when necessary, retains
-call-free root assertions and their transitive bindings, and refuses
-composition-dependent assertions. It maps each generated node to a pool of
-observed original node/result source targets, including invocation paths.
-This is contributing-source evidence, not a reconstructed trace. Rejected
-assignments do not contribute to node provenance. Limits cover assignment
-count, evaluator work, trace length, node count and combined candidate and
-provenance serialized size (UTF-16 code units).
+隔離的 M9 開發分支現在有內部的有限候選編譯器，不是公開的 export。
+它把確切的輸出表示分組，必要時重建受限的根接受集合，保留沒有 call 的
+根 assertion 和它們遞移用到的 binding，並拒絕依賴組合的 assertion。它把每個
+產生的節點對應到一組觀察到的原始節點或 result 來源目標，包括呼叫路徑。
+這是貢獻來源的證據，不是重建的 trace。被拒絕的指派不算進節點的來源。
+上限涵蓋指派數、求值器的 work、trace 長度、節點數，以及候選和來源合計的
+序列化大小（UTF-16 code unit）。
 
-Both SpecDesk match-vector fixtures pass the compiler's default budgets and
-the comparison gate after deduplicating shared provenance source paths.
-All 226 outputs match the original graphs. Additional tests exercise exact
-numeric tags and spelling over finite roots, root rejection, preserved
-assertions, provenance, unsupported assertions, zero-input graphs, and
-resource limits. The symbolic compiler, unified API, full workspace and new
-mutation gate remain pending.
+把共用的來源路徑去除重複之後，兩個 SpecDesk 比對向量 fixture 都在編譯器的
+預設預算內通過比較門檻。226 個輸出全部和原本的圖一致。另外的測試涵蓋
+有限根上精確的數值標籤和寫法、根的拒絕、保留的 assertion、來源、不支援的
+assertion、沒有輸入的圖和資源上限。符號編譯器、統一的 API、完整的 workspace
+和新的 mutation 門檻還沒完成。

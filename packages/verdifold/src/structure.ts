@@ -33,7 +33,7 @@ function own<T>(record: Readonly<Record<string, T>> | undefined, key: string): T
 }
 const numeric = (type: OutputDomain): boolean => type.type === 'integer' || type.type === 'number'
 
-/** Iterative DFS reports back edges and computes dependencies-first order. */
+/** 迭代式的 DFS 回報 back edge，並算出相依優先的順序。 */
 function dependencyOrder(vertices: readonly GraphVertex[], edges: readonly GraphEdge[], onCycle: (edge: GraphEdge, cycle: SourcePath[]) => void): string[] {
 	const outgoing = new Map<string, GraphEdge[]>()
 	for (const edge of edges) {

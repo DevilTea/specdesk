@@ -1,48 +1,48 @@
-# Merifold: explicit lexical renames
+# Merifold：明確的詞法重新命名
 
-Contract: [#112](https://github.com/DevilTea/deviltea-labs/issues/112), item 1, as narrowed on 2026-12-02 (see `research/specdesk-lifecycle-spike/README.md`). Merifold owns this because the reference sites are merifold's Config grammar. A copy in a consumer would silently miss new reference kinds when the grammar grows. Behavior comparison needs no new option: rename the old Config, then compare.
+契約：[#112](https://github.com/DevilTea/deviltea-labs/issues/112) 第 1 項，依 2026-12-02 縮小後的範圍（見 `research/specdesk-lifecycle-spike/README.md`）。這一項由 Merifold 負責，因為引用的位置是 merifold 的 Config 語法。使用端自己複製一份的話，語法擴充時會悄悄漏掉新的引用種類。行為比較不需要新選項：先重新命名舊的 Config，再比較。
 
-## Contract
+## 契約
 
-`renameConfig(input, renames, options?)` is a pure transform. It does not create a Definition, verify behavior, or change any Config, schema, scheduler, runtime or diff semantics.
+`renameConfig(input, renames, options?)` 是純粹的轉換。它不建立 Definition，不驗證行為，也不改變任何 Config、schema、排程器、runtime 或 diff 的語意。
 
-1. Compile the input with the shared `validation` limits (`maxWork`, `maxDataNodes`, `maxDepth`). Compiler diagnostics are returned unchanged.
-2. Snapshot the renames with the compiler's data snapshot. Only own, enumerable, plain JSON is accepted; it is charged per node and bounded by `maxDataNodes`. Accessors and inherited fields are rejected before any field is read. Each declaration's name set is materialized and charged once. A rename is rejected (`INVALID_RENAME`) when:
-   - it is malformed;
-   - `path` names no declared model (the root is `[]`; nested models are `["defs", key, …]`);
-   - its kind does not exist for that model kind (`state` needs an FSM, `member` needs a composition);
-   - `from` is unknown or renamed twice;
-   - two names of the same declaration and kind become equal. Every colliding entry is reported once.
-3. Apply all renames simultaneously from the original names, so swaps are valid.
-4. Rewrite in one linear pass, charged as the compiled data-node count. The pass covers the renamed declaration and every composition whose direct members resolve lexically to it. Compiled member resolution is reused, so shadowed declarations with the same key are unaffected. Each namespace is separate: renaming a child's event never renames the parent's public event of the same name.
-5. Recompile the result as the frozen snapshot. Recompilation can fail only by exhausting the shared budget.
+1. 用共用的 `validation` 上限（`maxWork`、`maxDataNodes`、`maxDepth`）編譯輸入。編譯器的診斷原樣回傳。
+2. 用編譯器的資料快照擷取 renames。只接受自有、可列舉的純 JSON；每個節點都計費，上限是 `maxDataNodes`。accessor 和繼承的欄位在讀任何欄位之前就會被拒絕。每個宣告的名稱集合只建立和計費一次。下列情況會拒絕重新命名（`INVALID_RENAME`）：
+   - 格式錯誤；
+   - `path` 沒有指到宣告的模型（根是 `[]`；巢狀的模型是 `["defs", key, …]`）；
+   - 那種模型沒有這個 kind（`state` 需要 FSM，`member` 需要 composition）；
+   - `from` 不存在，或被重新命名兩次；
+   - 同一個宣告、同一個 kind 的兩個名稱變得相同。每個撞名的項目各回報一次。
+3. 所有重新命名都從原本的名稱同時套用，所以可以互換。
+4. 用一趟線性的走訪改寫，計費量是編譯後的資料節點數。這一趟涵蓋被重新命名的宣告，以及直接成員在詞法上解析到它的每個 composition。它重用編譯時的成員解析結果，所以被遮蔽、key 相同的宣告不受影響。每個命名空間各自獨立：重新命名子層的事件，絕對不會改到父層同名的公開事件。
+5. 把結果重新編譯成凍結的快照。重新編譯只會因為用完共用預算而失敗。
 
-| Renamed name | Rewritten references |
+| 被重新命名的名稱 | 改寫的引用 |
 | --- | --- |
-| FSM state | state keys, `initial`, `on` targets, emits `source`/`target`, predicates `is` (own, or via `member` in parents) |
-| event | FSM `on` keys, emits `event`, composition `events` keys, transition assertion `event`, predicate `event`; parent `events`/`routes` destinations |
-| signal | `emits` keys, transition predicate `signal`; parent `routes.from` and `emits` selectors |
-| observable | `observables` keys, predicate `name` (own assertions, or via `member` in parents) |
-| member | `members` keys, `events`/`routes`/`emits` member fields, `finalMembers`, predicate `member` (including `unchanged`, `final`, `deadEnd`) |
+| FSM 狀態 | 狀態 key、`initial`、`on` 的目標、emits 的 `source`、`target`、predicate 的 `is`（自己的，或父層經由 `member` 的） |
+| event | FSM 的 `on` key、emits 的 `event`、composition 的 `events` key、transition assertion 的 `event`、predicate 的 `event`；父層 `events`、`routes` 的目的地 |
+| signal | `emits` 的 key、transition predicate 的 `signal`；父層的 `routes.from` 和 `emits` 選擇器 |
+| observable | `observables` 的 key、predicate 的 `name`（自己的 assertion，或父層經由 `member` 的） |
+| member | `members` 的 key、`events`、`routes`、`emits` 的成員欄位、`finalMembers`、predicate 的 `member`（包括 `unchanged`、`final`、`deadEnd`） |
 
-Unknown metadata fields (for example `title`, `transient`) and assertion keys are copied verbatim. `changes` lists each rewritten key or value at its path in the returned Config, in traversal order. JavaScript orders integer-like keys first, so key position is preserved only among other keys.
+未知的 metadata 欄位（例如 `title`、`transient`）和 assertion 的 key 照原樣複製。`changes` 依走訪順序列出每個改寫的 key 或值在回傳的 Config 裡的路徑。JavaScript 把看起來像整數的 key 排在前面，所以 key 的位置只在其他 key 之間保持不變。
 
-## Verification
+## 驗證
 
-- 14 new tests in `model-rename.unit.test.ts`. They cover:
-  - exact full output and `changes` for FSM and nested-composition renames of every kind, including `implies`/`not` predicates and the member-field forms;
-  - namespace separation, lexical shadowing, simultaneous swaps, and `__proto__` as an own key;
-  - no-op renames and every rejection path with exact code, path and message;
-  - accessor, inherited and oversized rename data;
-  - three-way collisions;
-  - compiler errors taking precedence;
-  - input immutability and frozen output;
-  - every work cap below the measured minimum returning `incomplete` with no partial result, and per-entry charging.
-- Independent completeness oracle. It enumerates every declared name of every kind in each declaration from raw Config, renames all of them to unique names, and checks that the result defines validly and that the inverse rename restores the original exactly. It runs on the four SpecDesk fixtures and on a nested Config with outer-scope member resolution, a shadowing local declaration, nested public names referenced by the parent, routes, final signals, and own `observable`/`final`/`deadEnd` predicates.
-- fast-check property (seed 20261202, 300 runs) over random FSMs with special keys, comparing against an independently generated edge list. It covers arbitrary injective state renames (fresh names and permutations) and checks that every edge and `initial` map correctly and that the inverse rename restores the content.
-- SpecDesk acceptance on the C2 fixture (`fixtures/specdesk-lifecycle/rename-*.json`). The baseline `compareBehavior` returns `different`, and test-plan impact has 22 of 160 cases changed. After `renameConfig` with one state rename, the result is `same`, and impact has 160 unchanged, 0 changed and 0 not analyzed.
-- Merifold suite: 349/349. Stryker on `model-rename.ts`: 97.86% (320 killed, 7 survived). The survivors are all equivalent, for example:
-  - a redundant array guard;
-  - the up-front data-node charge, which the minimum-work search absorbs;
-  - the `{ final: true }` selector branch, where both paths return it unchanged;
-  - the rethrow of non-budget errors, which do not occur.
+- `model-rename.unit.test.ts` 新增 14 個測試，涵蓋：
+  - FSM 和巢狀 composition 每一種 kind 的重新命名，比對完整的輸出和 `changes`，包括 `implies`、`not` predicate 和各種成員欄位的寫法；
+  - 命名空間分離、詞法遮蔽、同時互換，以及 `__proto__` 當自有 key；
+  - 沒有作用的重新命名，以及每一條拒絕路徑的確切代碼、路徑和訊息；
+  - accessor、繼承的和過大的 rename 資料；
+  - 三方撞名；
+  - 編譯器錯誤優先；
+  - 輸入不被修改，輸出是凍結的；
+  - 低於量到的最小值的每個 work 上限都回傳 `incomplete`、沒有部分結果，以及每個項目的計費。
+- 獨立的完整性 oracle。它從原始 Config 列舉每個宣告裡每一種 kind 的所有宣告名稱，全部重新命名成不重複的名稱，檢查結果能合法 define，而且反向重新命名能精確還原。它在四個 SpecDesk fixture 上執行，也在一個巢狀 Config 上執行，這個 Config 有外層範圍的成員解析、遮蔽外層的本地宣告、父層引用的巢狀公開名稱、路由、final signal，以及自己的 `observable`、`final`、`deadEnd` predicate。
+- fast-check 性質（seed 20261202，300 次），用有特殊 key 的隨機 FSM，和獨立產生的邊清單比較。它涵蓋任意的單射狀態重新命名（全新的名稱和排列），檢查每條邊和 `initial` 都正確對應，而且反向重新命名能還原內容。
+- 在 C2 fixture（`fixtures/specdesk-lifecycle/rename-*.json`）上的 SpecDesk 驗收。基準的 `compareBehavior` 回傳 `different`，測試計畫影響分析 160 個案例裡有 22 個改變。用 `renameConfig` 重新命名一個狀態之後，結果是 `same`，影響分析 160 個不變、0 個改變、0 個沒有分析。
+- Merifold 測試：349/349。對 `model-rename.ts` 跑 Stryker：97.86%（320 個 killed，7 個存活）。存活的都是等價 mutant，例如：
+  - 多餘的陣列 guard；
+  - 一開始的資料節點計費，最小 work 的搜尋會吸收掉；
+  - `{ final: true }` 選擇器的分支，兩條路徑都原樣回傳它；
+  - 重新丟出非預算錯誤的地方，這種錯誤不會發生。

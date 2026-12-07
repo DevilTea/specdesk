@@ -8,14 +8,14 @@ import { limitsOf } from './model-definition'
 import { errorDiagnostic, incompleteDiagnostic } from './model-diagnostics'
 
 export type RenameKind = 'state' | 'event' | 'signal' | 'observable' | 'member'
-/** Renames one lexical name of the declaration at `path` (default: the root). */
+/** 重新命名位在 `path`（預設是根）的宣告的一個詞法名稱。 */
 export interface Rename {
 	readonly kind: RenameKind
 	readonly path?: readonly string[]
 	readonly from: string
 	readonly to: string
 }
-/** One rewritten key or value, addressed by its location in the returned Config. */
+/** 一個改寫過的 key 或值，以它在回傳的 Config 裡的位置定址。 */
 export interface RenameChange {
 	readonly path: readonly string[]
 	readonly before: string
@@ -44,7 +44,7 @@ function shape(value: unknown): value is Rename {
 		&& (rename.path === undefined || (Array.isArray(rename.path) && rename.path.every(segment => typeof segment === 'string')))
 }
 
-/** The names a declaration owns for each rename kind. */
+/** 宣告在每一種 rename kind 擁有的名稱。 */
 function namesOf(model: CompiledModel, kind: RenameKind): ReadonlySet<string> | undefined {
 	switch (kind) {
 		case 'state':
@@ -61,11 +61,10 @@ function namesOf(model: CompiledModel, kind: RenameKind): ReadonlySet<string> | 
 }
 
 /**
- * Atomically renames lexical names and every reference to them, including
- * references from compositions whose members resolve to the renamed
- * declaration. Unknown metadata fields are preserved verbatim. All renames are
- * applied simultaneously from the original names, so swaps are allowed; the
- * renamed names of each declaration and kind must remain distinct.
+ * 不可分割地重新命名詞法名稱和每個指向它們的引用，包括成員解析到被重新命名的
+ * 宣告的 composition 裡的引用。未知的 metadata 欄位照原樣保留。所有重新命名都
+ * 從原本的名稱同時套用，所以可以互換；每個宣告、每個 kind 重新命名後的名稱
+ * 必須維持不重複。
  */
 export function renameConfig(input: unknown, renames: readonly Rename[], options: DefineOptions = {}): RenameResult {
 	const limits = limitsOf(options)
@@ -75,7 +74,7 @@ export function renameConfig(input: unknown, renames: readonly Rename[], options
 		const compiled = compileConfig(input, budget, limits.maxDataNodes)
 		if (!compiled.compiled)
 			return failure(compiled.diagnostics)
-		// Snapshot renames like Config data: own enumerable plain JSON only, charged per node.
+		// 像 Config 資料一樣擷取 renames 的快照：只接受自有、可列舉的純 JSON，每個節點計費。
 		let entries: unknown
 		try {
 			entries = snapshot(renames, budget, limits.maxDataNodes, { nodes: 0 })
@@ -96,7 +95,7 @@ export function renameConfig(input: unknown, renames: readonly Rename[], options
 		const maps = new Map<string, Map<RenameKind, Map<string, string>>>()
 		const origin = new Map<string, number[]>()
 		const nameSets = new Map<string, ReadonlySet<string> | undefined>()
-		/** Names are materialized and charged once per declaration and kind. */
+		/** 名稱在每個宣告、每個 kind 只建立和計費一次。 */
 		const namesFor = (model: CompiledModel, kind: RenameKind) => {
 			const cacheKey = JSON.stringify([model.path, kind])
 			if (!nameSets.has(cacheKey)) {

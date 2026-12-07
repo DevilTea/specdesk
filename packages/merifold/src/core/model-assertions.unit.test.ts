@@ -117,7 +117,7 @@ describe('declarative assertions', () => {
 		}, emits: { started: { event: 'start' }, pulse: { source: 'a', event: 'start' }, settled: { event: 'settle' } } } as const
 		const config = { kind: 'composition', id: 'root', defs: {
 			runner,
-			// An inner macrostep returns to its initial state.
+			// 內層的 macrostep 回到它的初始狀態。
 			inner: { kind: 'composition', id: 'inner', members: { r: 'runner' }, events: { run: [{ member: 'r', event: 'start' }] }, routes: [{ from: { member: 'r', signal: 'started' }, to: [{ member: 'r', event: 'settle' }] }], emits: { pulse: { member: 'r', signal: 'pulse' } } },
 		}, members: { inner: 'inner', runner: 'runner' }, events: { run: [{ member: 'inner', event: 'run' }], other: [{ member: 'runner', event: 'start' }] }, emits: { pulse: { member: 'inner', signal: 'pulse' }, other: { member: 'runner', signal: 'pulse' } } } as const satisfies Config
 		expect(one(config, { kind: 'transition', event: 'run', assert: { kind: 'all', of: [

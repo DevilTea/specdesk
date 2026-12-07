@@ -182,8 +182,8 @@ it('unsubscribes once on explicit disposal, without warning outside a scope', ()
 	}
 })
 
-// One public event completes the first member and routes to the second;
-// no watcher may see the intermediate (done, idle) snapshot.
+// 一個公開事件讓第一個成員完成，再路由到第二個成員；
+// 任何 watcher 都不能看到中間的 (done, idle) 快照。
 it('publishes the whole composition macrostep and final flag coherently to sync watchers', () => {
 	const child = {
 		kind: 'fsm',

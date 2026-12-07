@@ -30,8 +30,8 @@ export function isForwardStableVersion(before: string, after: string) {
 	return false
 }
 
-// Compare actual bytes, not branch names, commit subjects or JSON values alone.
-// A formatting, mode, dependency, lockfile or other edit invalidates reuse.
+// 比較實際的位元組，不只比較 branch 名稱、commit 標題或 JSON 值。
+// 格式、檔案模式、相依套件、lockfile 或其他任何修改都會讓重用失效。
 export function classifyVersionChange(before: string, after: string, cwd = workspaceRoot) {
 	if (!sha.test(before) || !sha.test(after))
 		return undefined

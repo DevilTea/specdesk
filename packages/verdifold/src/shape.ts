@@ -1,7 +1,7 @@
 import type { Definition, Diagnostic, SourcePath } from './types'
 import { definitionSchema } from './schema'
 
-/** A bounded, JSON-only snapshot prevents accessor execution, mutation aliases and recursion loops. */
+/** 有界、只有 JSON 的快照可以防止執行 accessor、可變的別名和遞迴迴圈。 */
 export class InspectionLimit extends Error {}
 export class InvalidJson extends Error {
 	constructor(readonly path: SourcePath, message: string) { super(message) }
@@ -56,8 +56,8 @@ function snapshot(value: unknown, path: SourcePath, ancestors: Set<object>, budg
 	}
 }
 
-// The interpreter supports exactly the keywords used by our frozen schema;
-// Ajv remains an independent test oracle rather than a runtime dependency.
+// 直譯器剛好支援我們凍結的 schema 用到的關鍵字；
+// Ajv 仍然是獨立的測試 oracle，不是 runtime 相依。
 interface Shape {
 	$ref?: string
 	type?: string
@@ -82,7 +82,7 @@ const definitions = definitionSchema.$defs as Record<string, Shape>
 const root = definitionSchema as Shape
 const patterns = new Map<string, RegExp>()
 
-/** Prefer errors from an explicitly selected object variant over unrelated variants. */
+/** 優先採用明確選到的物件變體的錯誤，而不是不相關變體的錯誤。 */
 function matchesDiscriminator(schema: Shape, value: unknown): boolean {
 	if (typeof value !== 'object' || value === null || Array.isArray(value))
 		return false
@@ -172,7 +172,7 @@ function checkShape(schema: Shape, value: unknown, path: SourcePath, budget: { r
 			return error('Expected an array')
 		if ((schema.minItems !== undefined && value.length < schema.minItems) || (schema.maxItems !== undefined && value.length > schema.maxItems))
 			return error('Unexpected array length')
-		// The only uniqueItems case in the schema is the enum string list.
+		// schema 裡唯一用到 uniqueItems 的是 enum 的字串清單。
 		if (schema.uniqueItems && new Set(value).size !== value.length)
 			return error('Duplicate array item')
 		for (let index = 0; index < value.length; index++) {

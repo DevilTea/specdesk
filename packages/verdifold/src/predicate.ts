@@ -7,7 +7,7 @@ interface Demand {
 }
 type Observer = (predicate: Predicate, path: SourcePath, result: boolean) => void
 
-/** Ordered, demand-driven predicate semantics shared by the scalar and graph evaluators. */
+/** 純量和圖求值器共用的有順序、依需求驅動的 predicate 語意。 */
 export function* predicateSteps(predicate: Predicate, path: SourcePath, observe?: Observer): Generator<Demand, boolean, Literal> {
 	let value: boolean
 	switch (predicate.op) {

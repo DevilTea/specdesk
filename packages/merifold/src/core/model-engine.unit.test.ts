@@ -523,8 +523,8 @@ interface OracleInput { member: Member, event: LocalEvent, optional: boolean }
 interface OracleRoute { from: { member: Member, signal: LocalEvent }, to: readonly OracleInput[] }
 type OracleState = Record<Member, 'off' | 'on'>
 
-// Deliberately independent of the compiler, engine state representation,
-// transition lookup, canonicalization, trace construction and scheduler helpers.
+// 刻意不依賴編譯器、引擎的狀態表示、
+// 轉移查找、正規化、trace 建構和排程器的 helper。
 function oracle(source: OracleState, inputs: readonly OracleInput[], routes: readonly OracleRoute[]) {
 	const available = (state: OracleState, input: OracleInput) =>
 		input.event === 'flip' || input.event === 'stay' || (input.event === 'on' ? state[input.member] === 'off' : state[input.member] === 'on')

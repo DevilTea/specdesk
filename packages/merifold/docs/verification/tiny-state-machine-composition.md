@@ -1,28 +1,28 @@
-# Tiny State Machine composition verification
+# Tiny State Machine composition 的驗證
 
-This is the historical S6 explicit-BFS baseline. The R0.5 factorized verifier changes the physical snapshot accounting and can verify large independent products without materializing them; see [R0.5 verification](tiny-state-machine-factorization.md). The measurements below are retained as historical evidence.
+這是歷史上 S6 明確 BFS 的基準。R0.5 的分解驗證器改變了實際快照的計算方式，可以驗證大型的獨立乘積而不必整個展開；見 [R0.5 驗證](tiny-state-machine-factorization.md)。下面的量測留作歷史證據。
 
-Scope: Issue [#89](https://github.com/DevilTea/deviltea-labs/issues/89), S6. Baseline: merged S5 `e88cebe13e84519909dc87303a52255d8b0b2674`. This report is evidence of bounded testing, not a formal correctness proof or a production performance guarantee.
+範圍：Issue [#89](https://github.com/DevilTea/deviltea-labs/issues/89)，S6。基準：merge 後的 S5 `e88cebe13e84519909dc87303a52255d8b0b2674`。這份報告是有界測試的證據，不是形式化的正確性證明，也不保證正式環境的效能。
 
-## Correctness and acceptance matrix
+## 正確性和驗收矩陣
 
-The existing compiler, engine, definition, graph, runtime and Vue suites remain enabled. S6 fixes an unsound TypeScript inference when the FSM ID is a union: one runtime uses one ID, so the root snapshot and transition must distribute over possible IDs instead of requiring every key simultaneously. The new regression failed TypeScript compilation on S5 and passes after the fix. The actual packed declaration is also tested. No runtime scheduling semantics or validation limits were relaxed.
+既有的 compiler、engine、definition、graph、runtime 和 Vue 測試都維持啟用。S6 修正了 FSM ID 是 union 時不健全的 TypeScript 推導：一個 runtime 只用一個 ID，所以根快照和轉移應該分配到每個可能的 ID，而不是同時要求每個 key。新的回歸測試在 S5 上 TypeScript 編譯失敗，修正後通過。實際打包出來的型別宣告也有測試。沒有放寬任何 runtime 排程語意或驗證上限。
 
-| Acceptance | Direct evidence |
+| 驗收項目 | 直接證據 |
 | --- | --- |
-| A01–A03 | Definition identity, config snapshots, lexical declaration resolution, reused model instances, reserved/empty keys, cycle and unknown-reference rejection |
-| A04–A07 | Independent flat two-member scheduler oracle, complete nested macrosteps, optional skips, required failures, conflicts, repeated child signals, deterministic ordering |
-| A08–A10 | Final contracts, completion emissions, self transitions, pending routes after completion, repeated configuration detection, shortest public-event counterexamples, model-local warnings |
-| A11 | Independent fixed-point FSM oracle, generated synchronized composition reachability, malformed/unknown/unreachable snapshot rejection and new nested DAG differential oracle |
-| A12–A13 | Committed root notification, immutable results, deep partial filters, FIFO, exception aggregation, deferred destruction, shared model lifetime |
-| A14 | Real Vue effect scopes, synchronous watcher coherence, ownership/disposal, external destruction and direct Core re-exports |
-| A15 | Ajv recursive schema parity, TypeScript positive/negative source and packed-consumer contracts, ESM export identity, exact peer version, real tarball install, shared budget accounting and the benchmarks below |
+| A01–A03 | Definition 的身分、config 快照、詞法宣告解析、重複使用的模型實例、保留和空的 key、拒絕循環和未知的引用 |
+| A04–A07 | 獨立的扁平兩成員排程 oracle、完整的巢狀 macrostep、選用的略過、必要投遞的失敗、衝突、重複的子 signal、決定性的順序 |
+| A08–A10 | final 契約、完成時送出的 signal、自我轉移、完成後待處理的路由、偵測重複的設定、最短的公開事件反例、模型內的 warning |
+| A11 | 獨立的不動點 FSM oracle、產生的同步 composition 可達性、拒絕格式錯誤、未知和不可達的快照，以及新的巢狀 DAG 差分 oracle |
+| A12–A13 | 已提交的根通知、不可變的結果、深層的部分 filter、FIFO、例外合併、延後的銷毀、共用模型的生命週期 |
+| A14 | 真正的 Vue effect scope、同步 watcher 的一致性、擁有權和釋放、外部銷毀和直接的 Core re-export |
+| A15 | Ajv 遞迴 schema 一致性、TypeScript 正向和反向的原始碼及打包後使用端契約、ESM export 同一性、精確的 peer 版本、實際安裝 tarball、共用預算的計算，以及下面的 benchmark |
 
-S6 adds eleven Core test cases (202 → 213). In addition to the original flat reference model, the nested DAG test generates 100 one-to-three-layer models (seed 20261130), reuses one lexical bit-machine declaration, independently enumerates the bit-vector graph and tests every reachable public edge in valid generated models. Required-delivery failures are checked for invalid generated models. The independent oracle does not call the production compiler, scheduler, or graph API to construct expectations. This remains bounded testing; arbitrary nesting, routing graphs, or workload sizes are not exhaustively proved.
+S6 新增十一個 Core 測試案例（202 → 213）。除了原本扁平的參考模型，巢狀 DAG 測試產生 100 個一到三層的模型（seed 20261130），重用一個詞法的 bit-machine 宣告，獨立列舉 bit-vector 圖，並在產生的合法模型上測試每條可達的公開邊。產生的不合法模型則檢查必要投遞的失敗。獨立的 oracle 建構預期結果時，不呼叫正式的編譯器、排程器或圖 API。這仍然是有界的測試；任意的巢狀、路由圖或工作量大小都沒有窮舉證明。
 
-## Reproducible performance measurements
+## 可重現的效能量測
 
-Run after building the Core, on an otherwise idle machine:
+在建置 Core 之後、機器沒有其他負載時執行：
 
 ```sh
 pnpm --filter @deviltea/tiny-state-machine build
@@ -30,64 +30,64 @@ node scripts/benchmark-fsm.mjs
 node scripts/benchmark-fsm-types.mjs
 ```
 
-Both scripts also accept a path to a built Core module. For the legacy comparison, build the pre-composition tree at `ba7f7cb2fda1e798291b6ccfff937ceaa5eddf91` and pass its `dist/index.mjs` to the runtime script with fixture `fsm`, and to the type script with `--legacy`. The measured old worktree at `9f97d5c` has an identical tracked tree to that baseline and was rebuilt before measurement.
+兩個 script 都可以接受建置好的 Core 模組路徑。要和舊版比較時，建置 composition 之前的樹 `ba7f7cb2fda1e798291b6ccfff937ceaa5eddf91`，把它的 `dist/index.mjs` 搭配 fixture `fsm` 傳給 runtime script，搭配 `--legacy` 傳給型別 script。量測用的舊 worktree `9f97d5c` 追蹤的樹和那個基準相同，量測前重新建置過。
 
-Environment: AMD Ryzen 5 3600 VM, 10 logical CPUs, 15,473 MiB RAM, Node 24.20.0, pnpm 10.34.4, TypeScript 6.0.3. Five measured samples after warmup; separate process per runtime fixture. Times are medians, not deadlines. Runtime fixture counts and expected statuses are asserted. RSS is process-wide high-water memory through definition, including V8 baseline and warmup; retained heap is an approximate post-GC delta for the last definition, not total allocated memory. Small deltas can be dominated by GC/JIT noise.
+環境：AMD Ryzen 5 3600 VM、10 個邏輯 CPU、15,473 MiB RAM、Node 24.20.0、pnpm 10.34.4、TypeScript 6.0.3。暖機後量五次樣本；每個 runtime fixture 用獨立的 process。時間是中位數，不是期限。runtime fixture 的數量和預期狀態都有檢查。RSS 是整個 process 到 definition 為止的最高記憶體用量，包括 V8 的基本用量和暖機；保留的 heap 是最後一個 definition 在 GC 之後的大約差值，不是配置的總記憶體。差值小時，可能主要是 GC 和 JIT 的雜訊。
 
-### Standalone five-state cycle
+### 單獨的五狀態循環
 
-| API generation | Define (µs/op) | Pure transition (µs/op) | Send (µs/op) |
+| API 世代 | Define（µs/op） | 純轉移（µs/op） | Send（µs/op） |
 | --- | ---: | ---: | ---: |
-| Published-interface baseline, 0.0.5 source tree | 11.27 | 0.0270 | 0.224 |
-| Composition API, S6 | 61.43 | 1.455 | 1.754 |
+| 發布介面的基準，0.0.5 的原始碼樹 | 11.27 | 0.0270 | 0.224 |
+| Composition API，S6 | 61.43 | 1.455 | 1.754 |
 
-Define uses 1,000 operations per sample; pure/send use 100,000. The newer API is approximately 5.45x, 53.9x and 7.84x slower respectively on this microbenchmark. It performs different work (complete reachability verification, reachable snapshot normalization, immutable macrostep data and dispatch). The regression is real even though the APIs are not work-equivalent. Do not interpret it as a pure scheduler efficiency comparison or extrapolate to application latency.
+Define 每次樣本跑 1,000 次操作；純轉移和 send 跑 100,000 次。在這個 microbenchmark 上，新 API 分別慢了大約 5.45 倍、53.9 倍和 7.84 倍。它做的工作不同（完整的可達性驗證、可達快照的正規化、不可變的 macrostep 資料和派送）。雖然兩個 API 做的工作不等價，退步是真的。不要把它解讀成單純的排程效率比較，也不要外推到應用程式的延遲。
 
-### Composition definition / resource calibration
+### Composition 的 definition 和資源校準
 
-Root snapshot counts exclude separately verified child declarations; the discovered/edge/work counters include all declarations. The one-shot fan-out and multiplicity dispatch measurement includes create/send/destroy; other dispatch timings reuse an instance. The pure timing always evaluates the initial snapshot.
+根快照數不包括另外驗證的子宣告；發現數、邊數和 work 計數包括所有宣告。一次性的扇出和次數派送量測包括 create、send、destroy；其他派送時間重用同一個實例。純函式的時間一律對初始快照求值。
 
-| Fixture | Root reachable (theoretical) | Discovered total | Explored edges | Work | Define ms | Retained heap MiB | Define peak RSS MiB | Result |
+| Fixture | 根可達數（理論） | 發現總數 | 探索的邊 | Work | Define ms | 保留 heap MiB | Define 最高 RSS MiB | 結果 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| 4 independent five-state members | 625 | 630 | 2,505 | 82,112 | 31.25 | 0.33 | 71.6 | Complete |
-| 5 independent members | 3,125 | 3,130 | 15,630 | 556,506 | 134.21 | 1.62 | 105.1 | Complete |
-| 6 independent members | 15,625 | 15,630 | 93,755 | 3,609,650 | 671.49 | 7.72 | 208.4 | Complete |
-| 7 independent members | 78,125 | 42,311 | 237,769 | 10,000,000 | 1,815.13 | 0.11 | 225.4 | Incomplete |
-| 16 synchronized five-state members | 5 | 10 | 10 | 1,525 | 1.04 | 0.02 | 52.3 | Complete |
-| 20 nested declarations + root, shared leaf | 5 | 110 | 110 | 45,040 | 12.52 | 0.07 | 64.8 | Complete |
-| Fan-out to 64 members + 64 optional skips | 2 | 4 | 2 | 4,104 | 2.62 | 0.07 | 53.3 | Complete |
-| 64 repeated forwarded signals | 2 | 69 | 66 | 4,305 | 2.86 | 0.06 | 54.5 | Complete |
-| Unknown initial state | N/A | 0 | 0 | 90 | 0.21 | 0.01 | 51.2 | Error |
+| 4 個獨立的五狀態成員 | 625 | 630 | 2,505 | 82,112 | 31.25 | 0.33 | 71.6 | Complete |
+| 5 個獨立成員 | 3,125 | 3,130 | 15,630 | 556,506 | 134.21 | 1.62 | 105.1 | Complete |
+| 6 個獨立成員 | 15,625 | 15,630 | 93,755 | 3,609,650 | 671.49 | 7.72 | 208.4 | Complete |
+| 7 個獨立成員 | 78,125 | 42,311 | 237,769 | 10,000,000 | 1,815.13 | 0.11 | 225.4 | Incomplete |
+| 16 個同步的五狀態成員 | 5 | 10 | 10 | 1,525 | 1.04 | 0.02 | 52.3 | Complete |
+| 20 個巢狀宣告加上根，共用葉節點 | 5 | 110 | 110 | 45,040 | 12.52 | 0.07 | 64.8 | Complete |
+| 扇出到 64 個成員，加上 64 個選用略過 | 2 | 4 | 2 | 4,104 | 2.62 | 0.07 | 53.3 | Complete |
+| 64 個重複轉發的 signal | 2 | 69 | 66 | 4,305 | 2.86 | 0.06 | 54.5 | Complete |
+| 未知的初始狀態 | N/A | 0 | 0 | 90 | 0.21 | 0.01 | 51.2 | Error |
 
-| Fixture | Pure µs/op | Dispatch µs/op |
+| Fixture | 純函式 µs/op | 派送 µs/op |
 | --- | ---: | ---: |
-| Independent 4 | 7.92 | 7.22 |
-| Independent 5 | 7.33 | 7.40 |
-| Independent 6 | 7.66 | 7.90 |
-| Synchronized 16 | 36.49 | 37.13 |
-| Nested 20 | 144.20 | 144.06 |
-| Fan-out 64 | 255.74 | 296.67 (create/send/destroy) |
-| Multiplicity 64 | 190.65 | 219.10 (create/send/destroy) |
+| 獨立 4 | 7.92 | 7.22 |
+| 獨立 5 | 7.33 | 7.40 |
+| 獨立 6 | 7.66 | 7.90 |
+| 同步 16 | 36.49 | 37.13 |
+| 巢狀 20 | 144.20 | 144.06 |
+| 扇出 64 | 255.74 | 296.67（create/send/destroy） |
+| 次數 64 | 190.65 | 219.10（create/send/destroy） |
 
-The failed seven-member fixture does not retain a valid reachable index. Its low post-GC retained heap is not a low peak-memory cost. Keep the existing defaults, rather than increase the limits to fit an exponentially growing model: maxWork 10,000,000, maxDataNodes 100,000, maxDepth 128, maxSnapshots 50,000, maxTransitions 250,000, maxMacrostepWork 250,000. Six independent members are supported on this fixture; seven stop predictably at maxWork. Wide synchronized and deep shared-declaration models fit comfortably. These are representative calibration measurements, not a guarantee of support for every topology of those sizes. Work units are not a wall-time/heap bound; long strings, object allocation, GC, sorting and JS proxies remain relevant. Explicitly tune limits or move verification out of a latency-sensitive UI path when needed. No unchecked execution escape hatch is introduced.
+失敗的七成員 fixture 不保留合法的可達索引。它在 GC 之後保留的 heap 很低，不代表最高記憶體用量低。維持既有的預設值，不為了容納指數成長的模型而提高上限：maxWork 10,000,000、maxDataNodes 100,000、maxDepth 128、maxSnapshots 50,000、maxTransitions 250,000、maxMacrostepWork 250,000。在這個 fixture 上支援六個獨立成員；七個時會在 maxWork 可預期地停下。很寬的同步模型和很深的共用宣告模型都輕鬆放得下。這些是有代表性的校準量測，不保證支援這些大小的每一種拓樸。work 單位不是牆上時間或 heap 的上限；長字串、物件配置、GC、排序和 JS proxy 仍然有影響。需要時明確調整上限，或把驗證移出對延遲敏感的 UI 路徑。沒有加入不經檢查就執行的逃生口。
 
-### TypeScript compile cost
+### TypeScript 的編譯成本
 
-Strict NodeNext consumer probes against the built declarations, five fresh compiler processes after one warmup per fixture, `--extendedDiagnostics`, no skipLibCheck. The newer probe also exercises pure initial-state inference, so the standalone comparison is not exactly identical work. The 16-member cases reuse a nested declaration and check a representative member path; the deepest case exercises conservative type fallback without asserting full deep precision.
+對建置好的型別宣告做嚴格的 NodeNext 使用端探測，每個 fixture 先暖機一次，再跑五個全新的編譯器 process，使用 `--extendedDiagnostics`，不用 skipLibCheck。新的探測也測了純函式初始狀態的推導，所以單獨 FSM 的比較做的工作不完全相同。16 個成員的案例重用一個巢狀宣告，檢查一條有代表性的成員路徑；最深的案例測保守的型別退路，不要求深層完全精確。
 
-| Model | Types | Instantiations | Compiler memory KiB | Check s | Total s |
+| 模型 | Types | Instantiations | 編譯器記憶體 KiB | Check s | Total s |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Legacy FSM | 29,665 | 35,535 | 136,604 | 0.74 | 0.99 |
-| New FSM | 31,823 | 42,701 | 150,225 | 0.78 | 1.03 |
-| 16 members, depth 4 | 32,058 | 43,059 | 152,194 | 0.79 | 1.06 |
-| 16 members, depth 10 | 32,385 | 45,336 | 155,284 | 0.80 | 1.06 |
-| 16 members, depth 16 | 32,584 | 46,386 | 157,384 | 0.80 | 1.06 |
+| 舊 FSM | 29,665 | 35,535 | 136,604 | 0.74 | 0.99 |
+| 新 FSM | 31,823 | 42,701 | 150,225 | 0.78 | 1.03 |
+| 16 個成員，深度 4 | 32,058 | 43,059 | 152,194 | 0.79 | 1.06 |
+| 16 個成員，深度 10 | 32,385 | 45,336 | 155,284 | 0.80 | 1.06 |
+| 16 個成員，深度 16 | 32,584 | 46,386 | 157,384 | 0.80 | 1.06 |
 
-## Mutation review
+## Mutation 檢視
 
-S5 and the first S6 run each mutate the same 1,844 production mutants. First S6 run included 212 Core tests + 11 Vue tests; the final nested oracle and trailing-hole case were added afterward and are covered by the final CI gate. S5: 1,697 killed, 9 timed out, 135 survived, 3 uncovered, score 92.52%. First S6 run: 1,733 killed, 9 timed out, 99 survived, 3 uncovered, score 94.47%. All thresholds remain unchanged. A timeout is counted by Stryker as detected, but is not a direct correctness assertion.
+S5 和第一次 S6 執行都對同樣 1,844 個正式程式碼的 mutant 做 mutation。第一次 S6 執行包含 212 個 Core 測試和 11 個 Vue 測試；最後的巢狀 oracle 和結尾空洞的案例是之後才加的，由最終的 CI 門檻涵蓋。S5：1,697 個 killed、9 個 timeout、135 個存活、3 個沒有覆蓋，分數 92.52%。第一次 S6 執行：1,733 個 killed、9 個 timeout、99 個存活、3 個沒有覆蓋，分數 94.47%。所有門檻都沒有改。Stryker 把 timeout 算成偵測到，但它不是直接的正確性 assertion。
 
-| Module | S5 | First S6 |
+| 模組 | S5 | 第一次 S6 |
 | --- | ---: | ---: |
 | Budget | 97.56% | 97.56% |
 | Compiler | 94.76% | 96.30% |
@@ -98,13 +98,13 @@ S5 and the first S6 run each mutate the same 1,844 production mutants. First S6 
 | Runtime | 90.50% | 90.91% |
 | Vue | 100% | 100% |
 
-The 138 original surviving/uncovered mutants were inspected by source location and actual replacement. The first S6 run killed 36 of those (compiler 12, definition 18, engine 5, runtime 1). The remaining 102 in that run are grouped below by mutation IDs from that report (IDs are run-local; not a stable package contract). This is a review of remaining risks, not a claim that every survivor is provably equivalent.
+原本 138 個存活或沒有覆蓋的 mutant，都依原始碼位置和實際的替換內容檢查過。第一次 S6 執行殺掉其中 36 個（compiler 12、definition 18、engine 5、runtime 1）。那次執行剩下的 102 個依那份報告的 mutation ID 分組如下（ID 只在那次執行有效，不是穩定的套件契約）。這是剩餘風險的檢視，不是宣稱每個存活者都可以證明等價。
 
-- Definition (25): 1037, 914, 918, 1185, 1004, 1033, 1039, 1057, 1142, 1172 are defensive, unreachable under verified engine invariants, or redundant work/initial data. 940, 942, 944, 954, 960, 968, 1109, 1121, 1150 remove work charges (fine-grained resource-accounting test gaps, not relaxed limits). 958 and 952 affect skip bookkeeping; identical destinations in one batch have identical availability, and duplicated skip occurrences are tested. 1068, 1118, 1159, 1069 change warning text/order; warnings still have verified codes and paths, and exact text/order is not a semantic priority.
-- Graph (7): 1614, 1610 defend verified-edge success; 1522, 1523, 1524, 1527 remove checks which the subsequent prototype/descriptor checks and catch also enforce; 1595 changes the generic fallback error path. Public invalid, unknown and unreachable snapshots are covered; the exact proxy fallback path remains a test gap.
-- Runtime (22): 1751, 1750, 1762, 1764 concern impossible shape mismatches between captured filters and verified snapshots; 1665, 1666, 1667, 1670, 1685, 1689, 1702, 1709, 1736, 1737, 1738, 1741 are redundant rejection checks or rejections reached through another guard. 1801 is covered by the preceding single-error branch; 1806 and 1862 enqueue/inspect an unavailable sentinel. 1892, 1893, 1896 remove cleanup calls: no observable future event can be dispatched on a destroyed runtime, but these remain memory-retention risks and are deliberately preserved (no GC-sensitive finalization assertion).
-- Budget (1): 23 changes an internal RangeError message; negative limit behavior is tested.
-- Compiler (29): 71, 823, 832, 881 change internal/error fallback text, path or exception propagation. 171 removes dense-array length validation (added a trailing-hole regression after this run); 192, 219, 726, 725, 740, 741, 77, 78, 104, 580, 671, 849 concern guards redundant with preceding structural checks or impossible selectors. 591, 636, 704, 711, 770, 788 are fine-grained work charges. 63, 66, 67, 68, 69 concern comparator behavior on equal/order-comparison keys; deterministic ordering is tested, not all permutations. 81 changes an exact snapshot depth boundary; max-depth behavior is covered but not every boundary in the structural compiler.
-- Engine (18): 1270, 1394, 1427, 1257, 1317 concern defense-in-depth depth checks (public models are separately depth-validated; not all internal checks have independent boundary assertions). 1297, 1303, 1310, 1375, 1212, 1214, 1287, 1288, 1294 concern canonical encoding, ordering or absent cycle metadata. Repeated semantic configurations, multiplicity and reordered snapshots are covered; removing internal tags can remain injective over well-typed shapes. 1490 is the final-signal work charge. 1496, 1353, 1505 alter private result discrimination/extra internal fields; public success/error behavior remains covered.
+- Definition（25）：1037、914、918、1185、1004、1033、1039、1057、1142、1172 是防禦性的檢查、在已驗證的引擎不變量下不可達，或是多餘的工作或初始資料。940、942、944、954、960、968、1109、1121、1150 拿掉 work 計費（細部資源計算的測試缺口，不是放寬上限）。958 和 952 影響略過的紀錄；同一批次裡相同的目的地可用性相同，重複的略過紀錄也有測試。1068、1118、1159、1069 改變 warning 的文字或順序；warning 仍然有驗證過的代碼和路徑，確切的文字和順序不是語意上的優先順序。
+- Graph（7）：1614、1610 防護已驗證邊的成功路徑；1522、1523、1524、1527 拿掉的檢查，後面的 prototype、descriptor 檢查和 catch 也會強制執行；1595 改變一般的退路錯誤路徑。公開的不合法、未知和不可達快照都有覆蓋；確切的 proxy 退路仍然是測試缺口。
+- Runtime（22）：1751、1750、1762、1764 是擷取的 filter 和已驗證快照之間不可能出現的結構不符；1665、1666、1667、1670、1685、1689、1702、1709、1736、1737、1738、1741 是多餘的拒絕檢查，或經由另一個 guard 到達的拒絕。1801 被前面的單一錯誤分支涵蓋；1806 和 1862 把不可用的哨兵值排入佇列或檢查它。1892、1893、1896 拿掉清理呼叫：已銷毀的 runtime 上不可能派送可觀察的未來事件，但這些仍然是記憶體被留住的風險，刻意保留（沒有依賴 GC 的 finalization assertion）。
+- Budget（1）：23 改變內部的 RangeError 訊息；負數上限的行為有測試。
+- Compiler（29）：71、823、832、881 改變內部或錯誤退路的文字、路徑或例外的傳遞。171 拿掉密集陣列長度的檢查（這次執行之後加了結尾空洞的回歸測試）；192、219、726、725、740、741、77、78、104、580、671、849 是和前面結構檢查重複的 guard，或不可能出現的選擇器。591、636、704、711、770、788 是細部的 work 計費。63、66、67、68、69 是比較函式在相等或順序比較的 key 上的行為；決定性的順序有測試，但沒有測所有排列。81 改變一個確切的快照深度邊界；最大深度的行為有覆蓋，但結構編譯器裡不是每個邊界都有。
+- Engine（18）：1270、1394、1427、1257、1317 是縱深防禦的深度檢查（公開的模型另外檢查過深度；不是所有內部檢查都有獨立的邊界 assertion）。1297、1303、1310、1375、1212、1214、1287、1288、1294 是正規編碼、排序或不存在的循環 metadata。重複的語意設定、次數和重新排序的快照都有覆蓋；拿掉內部標籤後，在型別正確的結構上仍然可能是單射。1490 是 final signal 的 work 計費。1496、1353、1505 改變私有的結果判別或多出來的內部欄位；公開的成功和錯誤行為仍然有覆蓋。
 
-Fine-grained accounting, diagnostic presentation and internal invariant checks remain areas for future test improvements. Preserve defensive checks and cleanup; do not remove them to raise the mutation score. The remaining mutants are not a proof of bugs or absence of bugs. The independently checked contracts, package smoke tests, coverage thresholds and full CI are the release gates. No version bump or publication is included.
+細部的資源計算、診斷的呈現方式和內部不變量的檢查，仍然是之後可以改進測試的地方。保留防禦性的檢查和清理；不要為了提高 mutation 分數而拿掉它們。剩下的 mutant 不證明有 bug，也不證明沒有 bug。獨立檢查的契約、套件 smoke 測試、覆蓋率門檻和完整的 CI 才是 release 的門檻。這次不包含版本升級或發布。

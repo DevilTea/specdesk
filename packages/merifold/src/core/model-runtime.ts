@@ -286,8 +286,8 @@ function instantiate(model: VerifiedModel): InternalRuntime {
 }
 
 /**
- * The sole typed boundary: model-derived types are justified by the genuine
- * verified definition; the implementation never fabricates typed states.
+ * 唯一的型別邊界：從模型推導的型別由真正、已驗證的 definition 保證；
+ * 實作絕對不會捏造有型別的狀態。
  */
 export function createRuntime<D extends ValidDefinition>(definition: D): Runtime<D> {
 	return instantiate(getVerifiedModel(definition)) as unknown as Runtime<D>

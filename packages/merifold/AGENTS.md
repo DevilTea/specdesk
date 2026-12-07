@@ -1,36 +1,36 @@
-# @deviltea/merifold contributor guide
+# @deviltea/merifold 貢獻指南
 
-## Scope and layout
+## 範圍和結構
 
-The ESM-only, dependency-free Core implements finite-state machines and recursive compositions. Keep source and colocated tests in `src/core/`:
+只提供 ESM、沒有相依套件的 Core 實作有限狀態機和遞迴的 composition。原始碼和放在旁邊的測試都放在 `src/core/`：
 
-- `src/index.ts` re-exports `src/core/index.ts`, the public typed facade; `config.ts` defines raw JSON-compatible Config shapes.
-- `model-compiler.ts` snapshots and compiles lexical declarations; `model-definition.ts` performs complete behavioral verification, owns genuine Definition identity and reachable indices, and exposes diagnostics/statistics.
-- `model-factorization.ts` contains private exact dependency partitions and explicit/factorized reachable indices. Preserve complete verification, shared budgets, ordered lazy queries, and conservative BFS fallback; do not introduce a second scheduler.
-- `model-assertion-config.ts` validates declarative assertion shapes and lexical references; `model-assertions.ts` checks named obligations over genuine verified declarations with an independent analysis ledger. Future-state obligations use reverse ranks and exact independent-group delays; preserve strong finite termination semantics and bounded witness replay. Never enforce an assertion as a runtime guard or bypass genuine-definition validation.
-- `model-predicates.ts` shares snapshot/edge evaluation, named Boolean observables, query-local memoization and dependency analysis. Observable declarations only reference direct-child exports, and queries stay outside runtime scheduling.
-- `model-test-plan.ts` generates bounded root/global or independent-group/selected-pair plans using the verified graph and evaluator. Never confuse planned representative coverage with actual execution evidence; keep external runners and bindings outside Core.
-- `model-diff.ts` compares aligned root observations, lexical assertion outcomes and genuine prior plan expectations with bounded work. Preserve union of both dependency partitions, shortest witnesses and explicit incomplete/unaligned states. Never claim implementation equivalence or reuse external execution evidence.
-- `model-budget.ts` provides shared work/depth limits; `model-diagnostics.ts` defines stable diagnostic codes.
-- `model-engine.ts` is the single pure macrostep evaluator. `model-graph.ts` provides verified graph queries, `model-runtime.ts` manages execution/observers/lifecycle, and `model-types.ts` derives consumer types. Compiled models and registries are private.
-- `schema.json` is the sole published recursive structural schema; maintain Ajv/fast-check parity with the compiler. References and behavior are checked by `define`, not by JSON Schema.
-- `tsdown.config.ts` builds `src/index.ts` and `src/vue/index.ts` together to ESM and declarations in `dist/`; never edit generated files.
+- `src/index.ts` re-export `src/core/index.ts`，也就是有型別的公開門面；`config.ts` 定義和 JSON 相容的原始 Config 結構。
+- `model-compiler.ts` 擷取快照並編譯詞法範圍的宣告；`model-definition.ts` 執行完整的行為驗證，管理真正 Definition 的身分和可達索引，並提供診斷和統計。
+- `model-factorization.ts` 放私有的精確相依分割，以及明確或分解的可達索引。要維持完整的驗證、共用的預算、有順序的 lazy 查詢和保守的 BFS 退路；不要加入第二個排程器。
+- `model-assertion-config.ts` 驗證宣告式 assertion 的結構和詞法引用；`model-assertions.ts` 用獨立的分析帳本，在真正、已驗證的宣告上檢查具名的義務。未來狀態的義務使用反向排名和精確的獨立群組延遲；要維持強的有限終止語意和有界的 witness 重播。絕對不要把 assertion 當成 runtime 的 guard 強制執行，也不要略過真正 definition 的檢查。
+- `model-predicates.ts` 共用快照和邊的求值、具名的布林 observable、同一次查詢內的 memoization 和相依分析。observable 宣告只引用直接子層的 export，查詢不進入 runtime 的排程。
+- `model-test-plan.ts` 用已驗證的圖和求值器，產生有界的根全域計畫，或獨立群組加上選定 pair 的計畫。絕對不要把計畫的代表覆蓋和實際的執行證據混為一談；外部的 runner 和 binding 留在 Core 之外。
+- `model-diff.ts` 在有限的 work 內比較對齊的根觀察、詞法 assertion 的結果，以及真正的先前計畫的預期。要維持兩邊相依分割的聯集、最短的 witness，以及明確的 incomplete 和 unaligned 狀態。絕對不要宣稱實作等價，也不要重用外部的執行證據。
+- `model-budget.ts` 提供共用的 work 和 depth 上限；`model-diagnostics.ts` 定義穩定的診斷代碼。
+- `model-engine.ts` 是唯一的純 macrostep 求值器。`model-graph.ts` 提供已驗證圖的查詢，`model-runtime.ts` 管理執行、observer 和生命週期，`model-types.ts` 推導給使用端的型別。編譯後的模型和 registry 是私有的。
+- `schema.json` 是唯一發布的遞迴結構 schema；要讓 Ajv 和 fast-check 的測試和編譯器保持一致。引用和行為由 `define` 檢查，不是 JSON Schema。
+- `tsdown.config.ts` 把 `src/index.ts` 和 `src/vue/index.ts` 一起建置成 `dist/` 裡的 ESM 和型別宣告；絕對不要手改產生的檔案。
 
-`define(input, options?)` snapshots JSON-compatible data, compiles lexical references and verifies every declared model and all reachable enabled root macrosteps. Only successful complete verification yields a genuine `ValidDefinition`. A budget limit is incomplete, not proof of a model violation; never allow execution of incomplete or forged definitions. Preserve reserved own keys, immutable data, per-model diagnostics, and the distinction between declared and reachable analysis. No runtime dependencies.
+`define(input, options?)` 擷取和 JSON 相容的資料的快照，編譯詞法引用，並驗證每個宣告的模型和所有可達、可用的根 macrostep。只有成功、完整的驗證才會產生真正的 `ValidDefinition`。碰到預算上限是 incomplete，不是模型違規的證明；絕對不要允許執行 incomplete 或偽造的 definition。要維持保留的自有 key、不可變的資料、每個模型各自的診斷，以及宣告層級和可達層級分析的區別。沒有 runtime 相依套件。
 
-`createRuntime(validDefinition)` is the sole runtime factory. FSM snapshots wrap the root ID; composition snapshots use member keys. A successful complete macrostep commits before notification. No child runtimes or independent scheduler. Required/optional routing, conflict, final and signal semantics belong in the pure evaluator. The immutable payload is exactly `{ transition, signals, trace, runtime, send }`; final targets yield send null, otherwise send is the same receiver-free runtime function. Deep-partial filters match own keys conjunctively and are copied at registration. Nested sends drain FIFO after all current observers, collecting synchronous exceptions.
+`createRuntime(validDefinition)` 是唯一的 runtime 工廠。FSM 快照用根 ID 包起來；composition 快照用成員 key。成功、完整的 macrostep 先提交再通知。沒有子 runtime，也沒有獨立的排程器。必要和選用路由、衝突、final 和 signal 的語意都屬於純求值器。不可變的 payload 剛好是 `{ transition, signals, trace, runtime, send }`；目標是 final 時 send 是 null，否則 send 是同一個不依賴 receiver 的 runtime 函式。深層的部分 filter 用 AND 比對自有 key，並在註冊時複製。巢狀的 send 在目前所有 observer 執行完之後依 FIFO 處理，並收集同步的例外。
 
-`destroy()` runs `onBeforeDestroy` handlers while state/final/can are readable but operations are forbidden, clears resources, marks the runtime destroyed, and runs `onAfterDestroy`. During notification destruction is deferred until it finishes and queued events are discarded. Cleanup completes despite synchronous handler errors. Destroyed state access/operations reject except isDestroyed and unsubscribe; shared model indices survive. Keep business data in application closures/stores.
+`destroy()` 先執行 `onBeforeDestroy` handler（這時可以讀 state、final、can，但禁止其他操作），接著清理資源、把 runtime 標成已銷毀，再執行 `onAfterDestroy`。通知期間要求的銷毀延到通知結束才進行，排隊的事件會被丟棄。即使 handler 丟出同步錯誤，清理仍然會完成。銷毀後存取狀態或執行操作都會被拒絕，只有 isDestroyed 和取消訂閱例外；共用的模型索引會保留。業務資料放在應用程式的 closure 或 store。
 
-Merifold has one manifest and release identifier (`merifold`). Root and Vue subpath must share the same genuine Definition registry and plan provenance; Vue is an optional external peer and the root must not load it. No second legacy implementation.
+Merifold 只有一份 manifest 和一個 release 識別名稱（`merifold`）。根和 Vue subpath 必須共用同一個真正 Definition 的 registry 和計畫來源；Vue 是選用的外部 peer，根不能載入它。不要有第二份舊的實作。
 
 ## Vue adapter
 
-`useRuntime` returns readonly computed currentState, isFinal, and isDisposed, typed send, reactive can, and idempotent dispose. Observe only committed root macrosteps and publish snapshot/final coherently. Default ownership is borrowed; active scope disposal unsubscribes, explicit autoDestroy owns the runtime, and outside a scope the caller disposes manually. External destruction marks disposed. Retain the last observed state/final; can returns false and send rejects after disposal. Do not reimplement transition or final semantics. Preserve the direct re-exports and shared Core identity. Use real Vue effect scopes and reactive effects to test ownership, export identity, disposal and errors.
+`useRuntime` 回傳唯讀的 computed currentState、isFinal 和 isDisposed，以及有型別的 send、reactive 的 can 和可重複呼叫的 dispose。只觀察已提交的根 macrostep，快照和 final 要一致地發布。預設的擁有權是借用；啟用中的 scope 釋放時取消訂閱，明確設定 autoDestroy 時擁有 runtime，在 scope 之外由呼叫端手動釋放。runtime 從外部被銷毀時標成已釋放。保留最後觀察到的 state 和 final；釋放後 can 回傳 false，send 會被拒絕。不要重新實作轉移或 final 的語意。維持直接的 re-export 和共用的 Core 身分。用真正的 Vue effect scope 和 reactive effect 測試擁有權、export 的同一性、釋放和錯誤。
 
-## Commands
+## 指令
 
-Run from this directory or with `pnpm --filter @deviltea/merifold` from the repository root. Lint, mutation testing and packed-consumer checks use the shared tooling in `packages/` (see `packages/README.md`); from the repository root:
+在這個目錄執行，或從 repo root 用 `pnpm --filter @deviltea/merifold` 執行。lint、mutation testing 和打包後的使用端檢查用 `packages/` 裡共用的工具（見 `packages/README.md`）；從 repo root：
 
 ```bash
 pnpm test
@@ -39,17 +39,17 @@ pnpm build
 pnpm packages:lint
 ```
 
-`test` runs `vitest run`. `typecheck` checks both package declarations and tests. Build before package/publishing validation when changing exports.
+`test` 執行 `vitest run`。`typecheck` 同時檢查套件的型別宣告和測試。改到 exports 時，先 build 再做套件和發布的驗證。
 
-## Unit-test standard
+## 單元測試的標準
 
-Use Vitest and name colocated tests `*.unit.test.ts`. Test behavior, not implementation details or coverage percentage. Each change must include assertions that distinguish the intended implementation from plausible near-misses:
+用 Vitest，放在旁邊的測試命名成 `*.unit.test.ts`。測試行為，不測實作細節或覆蓋率數字。每個修改都要有 assertion，能分辨預期的實作和看似合理但錯了一點的實作：
 
-- assert exact transition records, payload values/identity, ordering, and observable errors;
-- cover boundary states/events, inverse or non-matching filters, invalid events, unsubscribe and cleanup behavior;
-- cover error paths and lifecycle semantics, including repeated/invalid operations where they are part of the public contract;
-- use coverage only as a diagnostic: high coverage is never sufficient evidence of correct behavior.
+- 確認確切的轉移紀錄、payload 的值和同一性、順序，以及可觀察到的錯誤；
+- 涵蓋邊界的狀態和事件、相反或不符合的 filter、無效的事件、取消訂閱和清理的行為；
+- 涵蓋錯誤路徑和生命週期的語意，包括屬於公開契約的重複或無效操作；
+- 覆蓋率只當診斷用：覆蓋率高絕對不足以證明行為正確。
 
-Avoid production changes solely to make tests easier. Preserve the synchronous notification and lifecycle semantics unless the public API is intentionally changed.
+不要只為了讓測試好寫就改正式的程式碼。除非刻意改變公開 API，否則維持同步通知和生命週期的語意。
 
-Use fast-check for graph and event-sequence properties. Mutation testing is optional and manual: use the dedicated Mutation testing workflow or run `pnpm packages:mutation:merifold` from the repository root for substantial behavioral changes or test-quality investigation. Treat surviving mutants as evidence to investigate, not a reason to test private implementation details.
+圖和事件序列的性質用 fast-check 測。mutation testing 是選用、手動的：行為有重大修改或要調查測試品質時，用專用的 Mutation testing workflow，或從 repo root 執行 `pnpm packages:mutation:merifold`。存活的 mutant 是要調查的證據，不是去測私有實作細節的理由。

@@ -1,34 +1,34 @@
-# M7 — Bounded finite-domain verification
+# M7：有界的有限值域驗證
 
-**Status:** Implemented; consumer and differential tests pass. Full workspace and mutation validation are tracked separately.
+**狀態：** 已實作；使用端和差分測試通過。完整的 workspace 和 mutation 驗證另外追蹤。
 
-## Proof strategy
+## 證明策略
 
-The public synchronous APIs retain their R0 meaning and wire format. Try the original symbolic proof first; only the explicit resource-limit outcome may trigger finite proof. A replay mismatch must remain unverified/unknown, not be hidden by another backend. This conservative dispatch is deliberate; a cost-based selection policy can be benchmarked later.
+公開的同步 API 維持 R0 的意義和 wire format。先嘗試原本的符號證明；只有明確的「碰到資源上限」結果才可能觸發有限證明。重播結果不符時必須維持 unverified 或 unknown，不能被另一個後端蓋過。這種保守的分派是刻意的；依成本選擇的政策之後可以做 benchmark 再評估。
 
-Finite proof is eligible only when all root inputs have Boolean or enum domains and the Cartesian product is at most 10,000 assignments. It visits the entire product lazily, including the empty product (one assignment). No numeric input is enumerated or sampled. Child numeric values, narrowing and predicates are still evaluated exactly using R0 semantics.
+只有所有根輸入的值域都是 Boolean 或 enum，而且笛卡兒積最多 10,000 組指派時，才適用有限證明。它 lazy 地走過整個乘積，包括空乘積（一組指派）。數值輸入不會被列舉或抽樣。子層的數值、收窄和 predicate 仍然用 R0 的語意精確求值。
 
-A shared internal budget (20,000,000 work units) bounds finite evaluation, including generator execution, predicate work, literal length and domain membership work. It is not a wall-clock guarantee. Finite analysis shares its fallback budget across targets in a report. Trace collection remains capped at 100,000 events per replay. Exhaustion never yields an absence or equivalence proof from a prefix.
+一份共用的內部預算（20,000,000 個 work 單位）限制有限求值，包括 generator 的執行、predicate 的工作、字面值的長度和值域成員資格的工作。它不是牆上時間的保證。有限分析在同一份報告的所有目標之間共用它的備援預算。trace 收集仍然限制在每次重播 100,000 個事件。用完預算絕對不會從前綴得出「不存在」或等價的證明。
 
-Mandatory verification classifies every raw input as legally accepted, explicitly rejected at the root, undefined contract, or non-total body. A root constraint rejection is not a child constraint fault. Admit a branded immutable handle only after all obligations are satisfied. A concrete violation can still invalidate a definition if other work is incomplete; empty legal domain requires exhaustive absence. Ordinary assertions remain outside mandatory verification.
+強制驗證把每個原始輸入歸類成：合法接受、在根被明確拒絕、契約沒有定義，或主體不完整。根的限制條件拒絕不是子層的限制條件錯誤。所有義務都滿足之後，才給加了 brand 的不可變 handle。即使其他工作不完整，具體的違規仍然可以讓 definition 變成不合法；合法值域為空則需要窮舉證明不存在。一般的 assertion 仍然不屬於強制驗證。
 
-Finite analysis uses actual traces, assertion replay and counterfactual replay to preserve invocation identity, short-circuiting and lazy bindings. Reachability requires an observed event. Shadowing requires both absence of actual selection and existence of a true counterfactual at the visited node. Assertion faults take precedence over quantifier witnesses; applicability and vacuity retain the R0 contract. A truncated trace without the sought event is not proof of absence.
+有限分析使用實際的 trace、assertion 重播和反事實重播，以保留呼叫的身分、短路和 lazy binding。reachability 要求觀察到事件。shadowing 要求實際上沒有被選到，而且在造訪的節點上存在為 true 的反事實。assertion 錯誤優先於量詞的 witness；適用性和空真維持 R0 的契約。被截斷、沒有找到目標事件的 trace，不能證明不存在。
 
-## Evidence
+## 證據
 
-Pinned SpecDesk fixtures (main 66cb012d) are checked into fixtures/specdesk. Prior R0 failures are documented in specdesk-readiness.md. Tests exercise the public APIs, not the unchecked evaluator. Independent simple table matching enumerates every input combination, validates each match vector, and confirms each reported witness. These probes are reusable but not a SpecDesk-specific runtime API.
+釘住版本的 SpecDesk fixture（main 66cb012d）放在 fixtures/specdesk。R0 先前的失敗記錄在 specdesk-readiness.md。測試使用公開 API，不是沒有檢查的求值器。獨立、簡單的表格比對會列舉每一種輸入組合，驗證每個比對向量，並確認每個回報的 witness。這些探測可以重用，但不是 SpecDesk 專用的 runtime API。
 
-| Fixture | R0 createDefinition | M7 createDefinition | Raw inputs checked | M7 gap/pair-conflict/pair-overlap query |
+| Fixture | R0 createDefinition | M7 createDefinition | 檢查的原始輸入 | M7 缺口、成對衝突、成對重疊查詢 |
 | --- | --- | --- | ---: | --- |
 | Git failure | unverified | valid | 22 | complete |
 | Project state operations | unverified | valid | 204 | complete |
 
-The pair-existence queries do not replace SpecDesk's exact grouped overlap or hit-policy reports. All 226 match vectors and all six assertion outcomes agree with the independent oracle. Single sequential built-package probe observations: 167/432 ms creation, 5/153 ms evaluation, 434/1406 ms analysis (git failure / project operations). These are not latency guarantees; run under comparable workload before tuning dispatch.
+成對存在的查詢不能取代 SpecDesk 精確的分組重疊或 hit policy 報告。全部 226 個比對向量和全部六個 assertion 結果都和獨立的 oracle 一致。對建置好的套件依序探測一次的觀察：建立 167/432 ms、求值 5/153 ms、分析 434/1406 ms（git failure / project operations）。這些不是延遲的保證；調整分派之前，先在相當的工作量下執行。
 
-Additional property-based tests compare the finite backend to the original symbolic verdicts under generated valid branch orders, constraints, quantifiers and shadowing. Unit tests cover resource exhaustion, trust boundary, numeric ineligibility, counterexamples, unknown vs mismatch, assertion faults and empty products. No public APIs or runtime dependencies were added.
+另外的性質測試在產生的合法 branch 順序、限制條件、量詞和 shadowing 下，拿有限後端和原本的符號判定比較。單元測試涵蓋資源用完、信任邊界、數值不適用、反例、unknown 和不符的區別、assertion 錯誤和空乘積。沒有新增公開 API 或 runtime 相依套件。
 
-## Remaining
+## 剩下的工作
 
-- Consumer-scale stress and packed verification; full mutation quality gate.
-- Behavioral comparison followed by flattening and conservative optimization.
-- Document consumer integration and handoff. Do not publish a functional version without authorization.
+- 使用端規模的壓力測試和打包後的驗證；完整的 mutation 品質門檻。
+- 行為比較，接著是攤平和保守的最佳化。
+- 撰寫使用端整合和交接的文件。沒有授權不要發布有功能的版本。

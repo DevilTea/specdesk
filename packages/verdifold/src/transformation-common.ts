@@ -6,18 +6,18 @@ import type { Definition, Expression } from './types'
 import { compareDefinitions } from './comparison'
 import { createDefinition } from './definition'
 
-/** Contributing original node occurrences, not a reconstructed execution trace. */
+/** 貢獻的原始節點出現位置，不是重建的執行 trace。 */
 export interface TransformationProvenance {
 	sources: readonly AnalysisTarget[]
 	nodes: Readonly<Record<string, readonly number[]>>
 }
 
-/** Internal candidate contract shared by transformations. */
+/** 各種轉換共用的內部候選契約。 */
 export type TransformationCandidateResult
 	= | { status: 'complete', data: ValidatedDefinition, provenance: TransformationProvenance }
 		| { status: 'unsupported' | 'incomplete' | 'proof-failed', reason: string }
 
-/** Retain original root assertion expressions and only their transitive pure bindings. */
+/** 保留原本的根 assertion 運算式，以及只有它們遞移用到的純 binding。 */
 export function assertionBindings(structure: ResolvedStructure, budget: EvaluationBudget): Readonly<Record<string, Expression>> | undefined {
 	if (structure.scopes.some(scope => scope !== structure.root && Object.keys(scope.definition.assertions ?? {}).length !== 0))
 		return undefined

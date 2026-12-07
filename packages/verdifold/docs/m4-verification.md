@@ -1,61 +1,54 @@
-# M4 — Mandatory verification and validated execution
+# M4：強制驗證和已驗證的執行
 
-The synchronous public entry points are:
+同步的公開進入點是：
 
 - `createDefinition(input: unknown): CreateDefinitionResult`
 - `evaluate(definition: ValidatedDefinition, inputs: unknown): EvaluationResult`
 - `trace(definition: ValidatedDefinition, inputs: unknown, traceLimit?: number): TraceResult`
 
-The existing structure checker remains the initial gate. The validated handle
-owns the frozen definition snapshot and is recognized by private identity,
-not by structural resemblance, a serialized flag, or TypeScript branding
-alone. Unknown and invalid definitions have no handle. The evaluator remains
-independent of the solver. The default trace limit is 10,000 events.
+既有的結構檢查仍然是第一道關卡。已驗證的 handle
+擁有凍結的 definition 快照，靠私有的身分辨認，
+不是靠結構相似、序列化的旗標，也不只是 TypeScript 的 brand。
+未知和不合法的 definition 沒有 handle。求值器仍然和 solver 分開。
+預設的 trace 上限是 10,000 個事件。
 
-## Symbolic execution model
+## 符號執行模型
 
-Predicates have two formulas, true and false. Neither holding represents
-failure during evaluation, rather than a Boolean false value. Construction of
-ordered conjunctions/disjunctions and membership tests propagates the demand
-of prior operands. Each invocation shares its lazy bindings; calls with
-different demands receive independent symbolic outputs.
+predicate 有兩個 formula：true 和 false。兩個都不成立表示求值時
+失敗，而不是布林的 false 值。建構有順序的合取、析取和成員資格測試時，
+會傳遞前面運算元的需求。每次呼叫共用它的 lazy binding；需求不同的 call
+各自得到獨立的符號輸出。
 
-Control-flow reach guards are propagated in topological order and merged at
-joins. Earlier true branch conditions exclude subsequent cases. Body
-definedness is the absence of a reachable failing predicate or terminal.
-This avoids requiring SAT search to rediscover exhaustive control flow even
-when every terminal is trivially valid.
+控制流的到達 guard 依拓樸順序傳遞，在匯合點合併。前面為 true 的
+branch 條件會排除後面的 case。主體有定義，表示沒有可達的失敗 predicate
+或終端。這樣即使每個終端都明顯合法，也不需要用 SAT 搜尋重新發現
+完整的控制流。
 
-Fresh outputs have broad scalar domains. Guarded equalities connect them to
-actual successful terminal values. They do not constrain failures to the
-declared output domain, which would hide narrowing errors. Root output
-equalities are separate from auxiliary call equalities because mandatory
-verification requires root totality, not its concrete returned value.
+全新的輸出有寬的純量值域。有 guard 的相等把它們接到實際成功的
+終端值。它們不把失敗限制在宣告的輸出值域裡，否則會藏住收窄錯誤。
+根輸出的相等和輔助 call 的相等分開，因為強制驗證要求的是根的完整性，
+不是它具體回傳的值。
 
-The solver checks three independent obligations:
+solver 檢查三個獨立的義務：
 
-| Obligation | Query | Required result |
+| 義務 | 查詢 | 要求的結果 |
 | --- | --- | --- |
-| Input contract defined over raw inputs | Neither true nor false | UNSAT |
-| Legal domain nonempty | Contract true | SAT |
-| Total execution on legal inputs | Contract true and body undefined | UNSAT |
+| 輸入契約在原始輸入上有定義 | true 和 false 都不成立 | UNSAT |
+| 合法值域非空 | 契約為 true | SAT |
+| 在合法輸入上完整執行 | 契約為 true 而且主體沒有定義 | UNSAT |
 
-A counterexample is replayed by the independent evaluator, with the root
-phase distinguished from the phase of a nested invocation. A replay mismatch
-returns unverified unless a different violation has been confirmed. Confirmed
-violations take precedence over exhausted budgets. Ordinary assertions are
-not part of mandatory verification.
+反例由獨立的求值器重播，並區分根的階段和巢狀呼叫的階段。重播結果不符時
+回傳 unverified，除非已經確認了另一個違規。確認的違規優先於用完的預算。
+一般的 assertion 不屬於強制驗證。
 
-## Limits
+## 上限
 
-Lowering has a default 100,000-work-unit limit; each solver query has a
-2,000,000-work-unit limit. The budgets are internal and do not represent
-wall-clock guarantees. A large or difficult graph may remain unverified;
-the core does not silently downgrade to unchecked evaluation. The public
-API is synchronous and has no solver injection. Future work may improve the
-search algorithm without changing this contract.
+lowering 預設上限是 100,000 個 work 單位；每個 solver 查詢上限是
+2,000,000 個 work 單位。這些預算是內部的，不代表牆上時間的保證。
+大或困難的圖可能維持 unverified；核心不會悄悄退回沒有檢查的求值。
+公開 API 是同步的，不能注入 solver。之後可以改進搜尋演算法，
+不必改變這份契約。
 
-The M4 regression suite compares generated finite graphs against the
-independent evaluator, exercises short circuit, nested call and output
-narrowing, witnesses, budget exhaustion, and snapshot identity.
-See [solver validation](m4-solver.md) for separate theory-level oracles.
+M4 的回歸測試拿產生的有限圖和獨立的求值器比較，
+測試短路、巢狀 call 和輸出收窄、witness、預算用完和快照的身分。
+理論層級的 oracle 另外見 [solver 的驗證](m4-solver.md)。

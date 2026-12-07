@@ -1,12 +1,12 @@
 # Verdifold
 
-Composable, verifiable decision graphs.
+可以組合、可以驗證的決策圖。
 
-**R0.5 development preview.** The R0 wire schema is accepted. Structural inspection does not grant a validated runtime handle. Synchronous semantic verification is required before public evaluation and trace. Graph projection, path enumeration, reachability, shadowing and assertions are available, along with behavioral comparison and verified transformations.
+**R0.5 開發預覽版。** R0 的 wire schema 已經接受。結構檢視不會給已驗證的 runtime handle。公開的求值和 trace 之前，必須先做同步的語意驗證。已經提供圖的投影、路徑列舉、可達性、遮蔽和 assertion，以及行為比較和驗證過的轉換。
 
-See [R0 baseline](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/r0-spec.md), [R0 wire format](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/wire-format.md), [M2 structural inspection](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m2-inspection.md), [M3 evaluation](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m3-evaluation.md), [M4 verification](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m4-verification.md), and [M5 analysis](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m5-analysis.md).
+見 [R0 基準](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/r0-spec.md)、[R0 wire format](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/wire-format.md)、[M2 結構檢視](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m2-inspection.md)、[M3 求值](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m3-evaluation.md)、[M4 驗證](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m4-verification.md)和 [M5 分析](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m5-analysis.md)。
 
-## Quick start
+## 快速開始
 
 ```ts
 import type { Definition } from '@deviltea/verdifold'
@@ -37,17 +37,15 @@ if (checked.valid) {
 }
 ```
 
-Creation can return `invalid` or `unverified`; neither grants an execution
-handle. All public APIs are synchronous. Numeric literals use exact decimal
-strings, not JavaScript floating-point values. For draft inspection use
-`inspectDefinition`. See [M6 validation](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m6-validation.md) for verification
-evidence, resource limits, and quality-gate results.
+建立時可能回傳 `invalid` 或 `unverified`；兩者都不會給執行用的 handle。
+所有公開 API 都是同步的。數值字面值用精確的十進位字串，不是 JavaScript
+的浮點數。檢視草稿用 `inspectDefinition`。驗證證據、資源上限和品質門檻的
+結果見 [M6 驗證紀錄](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m6-validation.md)。
 
-## Branching and analysis
+## 分支和分析
 
-A decision is a directed acyclic graph. Cases are evaluated in order; the
-first true condition wins. The fallback is taken only if all cases are
-false. Returning a negative business decision is not an execution failure.
+決策是有向無環圖。case 依序求值，第一個為 true 的條件勝出。只有所有 case
+都是 false 時才走 fallback。回傳否定的業務決策不算執行失敗。
 
 ```ts
 import type { Definition } from '@deviltea/verdifold'
@@ -83,12 +81,12 @@ const checked = createDefinition(discount)
 if (checked.valid) {
 	const { data } = checked
 	const execution = trace(data, { total: { type: 'number', value: '1000' } })
-	// execution.result: successful, output { type: 'number', value: '0.1' }
-	// execution.events: invocation, input check, branch and result events
+	// execution.result：成功，輸出 { type: 'number', value: '0.1' }
+	// execution.events：呼叫、輸入檢查、branch 和 result 事件
 
 	const graph = getGraph(data, 'control-flow')
 	const paths = getPaths(data, { maxPaths: 10 })
-	// Two structural paths; each has an effective condition and terminal.
+	// 兩條結構路徑；每條都有有效條件和終端。
 
 	const reachability = analyze(data, {
 		kind: 'reachability',
@@ -97,58 +95,54 @@ if (checked.valid) {
 			{ path: ['nodes', 'regular'], invocationPath: [] },
 		],
 	})
-	// Both nodes are reachable, with independently replayed witnesses.
+	// 兩個節點都可達，各自附上獨立重播過的 witness。
 
 	const assertions = analyze(data, {
 		kind: 'assertion',
 		targets: [{ path: ['assertions', 'nonNegative'], invocationPath: [] }],
 	})
-	// The universal assertion is satisfied, not vacuous.
+	// 全稱 assertion 成立，而且不是空真。
 }
 ```
 
-Structural paths and proven reachability answer different questions: a
-declared path can exist even when no legal input takes it. For composed
-decisions, an analysis target includes both its absolute declaration path
-and the call-expression paths identifying the actual invocation. See the
-[composed order-discount fixture](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/fixtures/order-discount.ts) and
-[analysis guide](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m5-analysis.md).
+結構路徑和證明的可達性回答的是不同的問題：即使沒有任何合法輸入會走某條
+宣告的路徑，那條路徑仍然可以存在。組合的決策裡，分析目標同時包含絕對的
+宣告路徑，以及指出實際那次呼叫的 call 運算式路徑。見
+[組合的 order-discount fixture](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/fixtures/order-discount.ts) 和
+[分析指南](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m5-analysis.md)。
 
-## Public API
+## 公開 API
 
-| API | Purpose |
+| API | 用途 |
 | --- | --- |
-| `definitionSchema` | JSON Schema for serialized definitions |
-| `inspectDefinition` | Structural diagnostics and graph projections for drafts |
-| `createDefinition` | Verify mandatory contracts and obtain an immutable trusted handle |
-| `evaluate` | Execute a validated definition |
-| `trace` | Evaluate with deterministic execution events |
-| `getGraph` | Inspect control-flow, data and decision dependencies |
-| `getPaths` | Enumerate structural paths and effective conditions |
-| `analyze` | Check reachability, shadowing and quantified assertions |
-| `compareDefinitions` | Prove equivalent acceptance and output behavior, or return directional differences with witnesses |
-| `flattenDefinition` | Produce a separately validated call-free definition with contributing-source provenance |
-| `optimizeDefinition` | Conservatively rewrite a call-free graph, returning verified snapshot and node counts |
+| `definitionSchema` | 序列化 definition 的 JSON Schema |
+| `inspectDefinition` | 草稿的結構診斷和圖投影 |
+| `createDefinition` | 驗證強制的契約，取得不可變、受信任的 handle |
+| `evaluate` | 執行已驗證的 definition |
+| `trace` | 求值並產生決定性的執行事件 |
+| `getGraph` | 檢視控制流、資料和決策的相依 |
+| `getPaths` | 列舉結構路徑和有效條件 |
+| `analyze` | 檢查可達性、遮蔽和量化的 assertion |
+| `compareDefinitions` | 證明接受集合和輸出行為等價，或回傳附 witness 的有方向差異 |
+| `flattenDefinition` | 產生另外驗證、沒有 call 的 definition，附上貢獻來源 |
+| `optimizeDefinition` | 保守地改寫沒有 call 的圖，回傳驗證過的快照和節點數 |
 
-Creation distinguishes invalid definitions from unverified definitions
-(e.g. resource exhaustion). Neither can be evaluated through the public API.
-A valid definition means mandatory verification confirmed a nonempty legal
-input domain and total execution on those legal inputs; ordinary assertions
-are analyzed separately. Runtime values are immutable JSON-compatible
-snapshots; do not assume they inherit from Object.prototype.
+建立時會區分不合法的 definition 和沒有驗證的 definition
+（例如資源用完）。兩者都不能透過公開 API 求值。
+valid 的 definition 表示強制驗證確認了合法輸入值域非空，而且在這些合法
+輸入上的執行是完整的；一般的 assertion 另外分析。runtime 值是不可變、
+和 JSON 相容的快照；不要假設它們繼承 Object.prototype。
 
-Analysis can return unknown verdicts, and path/trace reports can be incomplete
-when their resource limits are reached. Do not interpret an incomplete proof
-as an unreachable target, a satisfied assertion, or a failed decision.
+分析可能回傳 unknown 的判定，路徑和 trace 報告在碰到資源上限時可能不完整。
+不要把不完整的證明解讀成目標不可達、assertion 成立或決策失敗。
 
-## Behavioral comparison
+## 行為比較
 
-Compare separately validated definitions with identical declared input and output
-domains. The report distinguishes removed legal inputs, added legal inputs and
-changed outputs. A difference may be known even when another obligation is
-inconclusive. Only an equivalent report proves all three absence obligations.
-See [M8 comparison](docs/m8-comparison.md) for the contract and proof boundaries.
+比較兩個另外驗證、宣告的輸入和輸出值域相同的 definition。報告區分被移除的
+合法輸入、新增的合法輸入和改變的輸出。即使另一個義務沒有結論，差異也可能
+已經確定。只有 equivalent 的報告證明三種情況都不存在。
+契約和證明的邊界見 [M8 比較](docs/m8-comparison.md)。
 
-## Integration
+## 整合
 
-See the [SpecDesk integration guide](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/specdesk-integration.md) for modeling draft rules, detecting overlaps, handling incomplete verification, and preserving authored identities.
+為草稿規則建模、偵測重疊、處理不完整的驗證和保留撰寫時的身分，見 [SpecDesk 整合指南](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/specdesk-integration.md)。

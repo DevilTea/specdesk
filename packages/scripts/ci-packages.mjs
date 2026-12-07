@@ -13,8 +13,8 @@ function run(command, args, cwd = workspaceRoot, env = {}) {
 	execFileSync(command, args, { cwd, env: { ...process.env, ...env }, stdio: 'inherit', timeout: 240_000 })
 }
 
-// All publishable packages have already been built by the caller. Pack each
-// once and use exactly that tarball for all of its independent consumers.
+// 呼叫端已經 build 好所有可發布的套件。每個套件只打包一次，
+// 它所有獨立的使用端都用同一個 tarball。
 try {
 	for (const id of packageIds) {
 		const directory = join(workspaceRoot, packageEntry(id).directory)

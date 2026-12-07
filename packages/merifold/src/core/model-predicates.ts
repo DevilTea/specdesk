@@ -26,7 +26,7 @@ function sameState(a: string | Snapshot, b: string | Snapshot, budget: EngineBud
 	return snapshotKey(a, budget) === snapshotKey(b, budget)
 }
 
-/** Snapshot atoms observe the source in when, the target in a transition assertion. */
+/** 快照 atom 在 when 裡看來源，在 transition assertion 裡看目標。 */
 export function testPredicate(model: CompiledModel, p: TransitionPredicate, ctx: Context, budget: EngineBudget, depth = 0, memo: PredicateMemo = new Map()): boolean {
 	budget.checkDepth(depth)
 	budget.consume()

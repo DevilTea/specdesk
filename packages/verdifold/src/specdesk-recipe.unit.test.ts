@@ -79,8 +79,8 @@ describe('documented SpecDesk recipe', () => {
 				.toMatchObject({ success: true, output: { type: 'record', fields: { ruleA: { type: 'boolean', value: true }, ruleB: { type: 'boolean', value: true } } } })
 			expect(overlap.results[0])
 				.toMatchObject({ verdict: 'satisfied' })
-			// overlap: satisfied (a witness exists). This is a business conflict
-			// only when the application's hit policy and rule outputs say so.
+			// overlap：satisfied（存在 witness）。只有應用程式的 hit policy 和
+			// 規則輸出這麼認定時，這才是業務衝突。
 		}
 	})
 })

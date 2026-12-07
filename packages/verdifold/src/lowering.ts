@@ -100,7 +100,7 @@ export interface LoweredDefinition {
 	assertion?: LoweredAssertion
 }
 
-/** Lower one invocation per static demand, sharing lazy bindings within each invocation. */
+/** 每個靜態需求 lowering 一次呼叫，同一次呼叫內共用 lazy binding。 */
 export function lowerDefinition(structure: ResolvedStructure, maxWork = 100_000, options: LoweringOptions = {}): LoweredDefinition {
 	const budget = new Budget(maxWork)
 	const variables: ScalarDomain[] = []

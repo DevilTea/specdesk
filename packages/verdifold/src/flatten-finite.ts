@@ -27,7 +27,7 @@ function rejectedAtRoot(result: ReturnType<typeof traceInternal>['result']): boo
 	return first?.code === 'INPUT_CONSTRAINT' && Array.isArray(path) && path.length === 0
 }
 
-/** Bounded finite compilation. This is deliberately not a public API yet. */
+/** 有界的有限編譯。刻意還不是公開 API。 */
 export function flattenFinite(structure: ResolvedStructure, original: ValidatedDefinition, budget = new EvaluationBudget(), maxSize = MAX_SIZE, maxNodes = MAX_NODES, maxCombinations?: number): TransformationCandidateResult {
 	try {
 		const root = structure.definition

@@ -99,7 +99,7 @@ export function initialSnapshot(model: CompiledModel, budget: EngineBudget): Sna
 	return snapshotOf(model, initialNode(model, budget, 0))
 }
 
-/** Only accepts internal, shape-correct snapshots. The public graph facade validates caller snapshots. */
+/** 只接受內部、結構正確的快照。呼叫端的快照由公開的圖門面驗證。 */
 function finalNode(model: CompiledModel, state: NodeState, budget: EngineBudget, depth: number): boolean {
 	budget.checkDepth(depth)
 	budget.consume()
@@ -135,7 +135,7 @@ export function enabledEvents(model: CompiledModel, snapshot: Snapshot, budget: 
 	return Object.freeze(result)
 }
 
-/** Collision-free structure encoding; route origins are diagnostic data, not behavior. */
+/** 不會碰撞的結構編碼；路由的來源是診斷資料，不是行為。 */
 function canonicalState(state: NodeState, budget: EngineBudget, depth: number): unknown {
 	budget.checkDepth(depth)
 	budget.consume()
@@ -237,7 +237,7 @@ function runNode(model: CompiledModel, source: NodeState, event: string, budget:
 			return fail('NONTERMINATING_MACROSTEP', [...pending], previous)
 		seen.set(key, trace.length)
 
-		// Every destination reads the same pre-batch state; do not commit a partial batch.
+		// 每個目的地讀的都是批次開始前的同一份狀態；不要提交只有一部分的批次。
 		const active: PendingEvent[] = []
 		const skipped: SkippedRoute[] = []
 		const unavailable: PendingEvent[] = []
@@ -251,7 +251,7 @@ function runNode(model: CompiledModel, source: NodeState, event: string, budget:
 				unavailable.push(input)
 			}
 			else {
-				// Only route destinations may be optional.
+				// 只有路由的目的地可以是選用的。
 				const origin = input.origin as Extract<Origin, { kind: 'route' }>
 				skipped.push(Object.freeze({
 					from: origin.from,
@@ -328,14 +328,14 @@ function runNode(model: CompiledModel, source: NodeState, event: string, budget:
 				}
 			}
 		}
-		// Preserve time order between batches; canonicalize simultaneous public signals.
+		// 保留批次之間的時間順序；同時送出的公開 signal 正規化排序。
 		for (const signal of forwarded.sort(compare))
 			signals.push(signal)
 		pending = freezePending(next)
 	}
 
-	// A model starts a macrostep only if non-final. Completion is checked after
-	// its own routes drain, even if finalMembers became final in an earlier batch.
+	// 模型不是 final 時才開始 macrostep。完成與否在它自己的路由
+	// 處理完之後才檢查，即使 finalMembers 在更早的批次就已經是 final。
 	if (finalNode(model, working, budget, depth)) {
 		for (const [signal, selector] of model.emits) {
 			budget.consume()
@@ -347,8 +347,8 @@ function runNode(model: CompiledModel, source: NodeState, event: string, budget:
 }
 
 /**
- * Pure semantics over a compiled model and an engine-owned immutable snapshot.
- * No runtime is created; incomplete and invalid evaluations never yield a result.
+ * 在編譯後的模型和引擎擁有的不可變快照上執行純粹的語意。
+ * 不建立 runtime；incomplete 和 invalid 的求值絕對不會產生結果。
  */
 export function evaluateTransition(model: CompiledModel, snapshot: Snapshot, event: string, budget: EngineBudget): Evaluation {
 	try {
