@@ -1,0 +1,29 @@
+{
+	"member": "lifecycle",
+	"hide": {
+		"abandonedPendingOutcome": "abandoned"
+	},
+	"edges": [
+		{
+			"edge": "open --> abandoned",
+			"events": [
+				"abandon",
+				"abandonWhileOutcomeUnknown"
+			]
+		},
+		{
+			"edge": "open --> merged",
+			"events": [
+				"verifiedMergeCommitSeen",
+				"pushAccepted",
+				"mergeLandedDetected"
+			]
+		},
+		{
+			"edge": "abandoned --> merged",
+			"events": [
+				"mergeLandedDetected"
+			]
+		}
+	]
+}

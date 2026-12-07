@@ -1,0 +1,265 @@
+{
+	"file": "slice-b/02-pre-optimistic.model.json",
+	"valid": true,
+	"diagnostics": [],
+	"reachableStates": "15",
+	"reachableTransitions": 107,
+	"finalStates": [
+		"arch=deleted cred=valid setup=configuring",
+		"arch=deleted cred=valid setup=normal",
+		"arch=deleted cred=valid setup=uninitialized",
+		"arch=deleted cred=failed setup=normal",
+		"arch=deleted cred=failed setup=uninitialized"
+	],
+	"deadEnds": [],
+	"table": [
+		{
+			"state": "arch=active cred=valid setup=configuring",
+			"enabled": [
+				"archive",
+				"changeG0Settings",
+				"g0CompletedWithWorkspace",
+				"g0CompletedWithoutWorkspace",
+				"grantAccess",
+				"reduceAccess"
+			]
+		},
+		{
+			"state": "arch=archived cred=valid setup=configuring",
+			"enabled": [
+				"changeG0Settings",
+				"delete",
+				"grantAccess",
+				"reduceAccess",
+				"unarchive"
+			]
+		},
+		{
+			"state": "arch=active cred=valid setup=normal",
+			"enabled": [
+				"approve",
+				"archive",
+				"branchMerge",
+				"changeG0Settings",
+				"comment",
+				"createBranch",
+				"createReleaseTag",
+				"credentialsFailed",
+				"deliverHandoff",
+				"finalizeThread",
+				"grantAccess",
+				"mergeChangeSet",
+				"periodicFetch",
+				"read",
+				"readHandoff",
+				"reduceAccess",
+				"writeContent",
+				"writeWorkspaceConfig"
+			]
+		},
+		{
+			"state": "arch=active cred=valid setup=uninitialized",
+			"enabled": [
+				"approve",
+				"archive",
+				"branchMerge",
+				"changeG0Settings",
+				"comment",
+				"createBranch",
+				"createReleaseTag",
+				"credentialsFailed",
+				"deliverHandoff",
+				"finalizeThread",
+				"grantAccess",
+				"initialChangeSetMerged",
+				"mergeChangeSet",
+				"periodicFetch",
+				"read",
+				"readHandoff",
+				"reduceAccess",
+				"writeWorkspaceConfig"
+			]
+		},
+		{
+			"state": "arch=deleted cred=valid setup=configuring",
+			"enabled": []
+		},
+		{
+			"state": "arch=archived cred=valid setup=normal",
+			"enabled": [
+				"changeG0Settings",
+				"delete",
+				"deliverHandoff",
+				"grantAccess",
+				"read",
+				"readHandoff",
+				"reduceAccess",
+				"unarchive"
+			]
+		},
+		{
+			"state": "arch=active cred=failed setup=normal",
+			"enabled": [
+				"approve",
+				"archive",
+				"changeG0Settings",
+				"comment",
+				"createBranch",
+				"createReleaseTag",
+				"credentialsUpdated",
+				"deliverHandoff",
+				"finalizeThread",
+				"grantAccess",
+				"periodicFetch",
+				"read",
+				"readHandoff",
+				"reduceAccess"
+			]
+		},
+		{
+			"state": "arch=archived cred=valid setup=uninitialized",
+			"enabled": [
+				"changeG0Settings",
+				"delete",
+				"deliverHandoff",
+				"grantAccess",
+				"read",
+				"readHandoff",
+				"reduceAccess",
+				"unarchive"
+			]
+		},
+		{
+			"state": "arch=active cred=failed setup=uninitialized",
+			"enabled": [
+				"approve",
+				"archive",
+				"changeG0Settings",
+				"comment",
+				"createBranch",
+				"createReleaseTag",
+				"credentialsUpdated",
+				"deliverHandoff",
+				"finalizeThread",
+				"grantAccess",
+				"periodicFetch",
+				"read",
+				"readHandoff",
+				"reduceAccess"
+			]
+		},
+		{
+			"state": "arch=deleted cred=valid setup=normal",
+			"enabled": []
+		},
+		{
+			"state": "arch=archived cred=failed setup=normal",
+			"enabled": [
+				"changeG0Settings",
+				"delete",
+				"deliverHandoff",
+				"grantAccess",
+				"read",
+				"readHandoff",
+				"reduceAccess",
+				"unarchive"
+			]
+		},
+		{
+			"state": "arch=deleted cred=valid setup=uninitialized",
+			"enabled": []
+		},
+		{
+			"state": "arch=archived cred=failed setup=uninitialized",
+			"enabled": [
+				"changeG0Settings",
+				"delete",
+				"deliverHandoff",
+				"grantAccess",
+				"read",
+				"readHandoff",
+				"reduceAccess",
+				"unarchive"
+			]
+		},
+		{
+			"state": "arch=deleted cred=failed setup=normal",
+			"enabled": []
+		},
+		{
+			"state": "arch=deleted cred=failed setup=uninitialized",
+			"enabled": []
+		}
+	],
+	"cells": {
+		"total": 360,
+		"enabled": 107,
+		"disabled": 253
+	},
+	"assertions": {
+		"status": "fail",
+		"results": [
+			{
+				"path": [
+					"assertions",
+					"accessCanAlwaysBeReduced"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"archivedIsReadOnly"
+				],
+				"kind": "invariant",
+				"status": "fail",
+				"witness": {
+					"events": [
+						"archive"
+					],
+					"snapshot": {
+						"arch": "archived",
+						"cred": "valid",
+						"setup": "configuring"
+					}
+				}
+			},
+			{
+				"path": [
+					"assertions",
+					"bothMustBeLifted"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"canAlwaysBeDeleted"
+				],
+				"kind": "recoverability",
+				"status": "pass",
+				"applicability": "matched",
+				"maximumSteps": 2
+			},
+			{
+				"path": [
+					"assertions",
+					"canReturnToNormal"
+				],
+				"kind": "recoverability",
+				"status": "pass",
+				"applicability": "matched",
+				"maximumSteps": 2
+			}
+		],
+		"statistics": {
+			"work": 21706,
+			"exploredSnapshots": 62,
+			"exploredTransitions": 429
+		}
+	}
+}

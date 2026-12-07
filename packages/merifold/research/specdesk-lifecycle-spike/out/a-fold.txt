@@ -1,0 +1,57 @@
+# 折疊：slice-a/03-refined-literal.model.json 投影到成員 lifecycle，併入 {"merging":"inReview"}
+```mermaid
+stateDiagram-v2
+  open --> writing: write
+  writing --> inReview: submit
+  inReview --> abandoned: abandon
+  inReview --> merged: pushAccepted
+```
+
+對照 slice-a/02-abstract.model.json：
+  抽象有、折疊沒有的狀態：—
+  折疊有、抽象沒有的狀態：—
+  抽象有、細化後不可能的邊：—
+  細化後出現、抽象沒有的邊：—
+  merifold compareBehavior(abstract, refined) → status=unaligned reason=root-kind
+
+# 折疊：slice-a/03-refined-v2.model.json 投影到成員 lifecycle，併入 {"merging":"inReview"}
+```mermaid
+stateDiagram-v2
+  writing --> abandoned: abandon
+  writing --> inReview: submit
+  inReview --> abandoned: abandon
+  inReview --> writing: reopen
+  inReview --> merged: pushAccepted / confirmedPushed
+```
+
+對照 slice-a/02-abstract.model.json：
+  抽象有、折疊沒有的狀態：open
+  折疊有、抽象沒有的狀態：—
+  抽象有、細化後不可能的邊：open --> writing
+  細化後出現、抽象沒有的邊：writing --> abandoned ; inReview --> writing
+  merifold compareBehavior(abstract, refined) → status=unaligned reason=root-kind
+
+# 折疊：slice-a/07-final.model.json 投影到成員 lifecycle
+```mermaid
+stateDiagram-v2
+  open --> abandoned: abandon
+  open --> merged: verifiedMergeCommitSeen / pushAccepted / mergeLandedDetected
+  open --> abandonedPendingOutcome: abandonWhileOutcomeUnknown
+  abandonedPendingOutcome --> merged: mergeLandedDetected
+  abandonedPendingOutcome --> abandoned: mergeNotLandedAfterAbandon
+```
+
+對照 slice-a/02-abstract.model.json：
+  抽象有、折疊沒有的狀態：writing, inReview
+  折疊有、抽象沒有的狀態：abandonedPendingOutcome
+  抽象有、細化後不可能的邊：open --> writing ; writing --> inReview ; inReview --> merged ; inReview --> abandoned
+  細化後出現、抽象沒有的邊：open --> abandoned ; open --> merged ; open --> abandonedPendingOutcome ; abandonedPendingOutcome --> merged ; abandonedPendingOutcome --> abandoned
+  merifold compareBehavior(abstract, refined) → status=unaligned reason=root-kind
+
+# 折疊：slice-a/07-final.model.json 投影到成員 lifecycle，併入 {"abandonedPendingOutcome":"abandoned"}
+```mermaid
+stateDiagram-v2
+  open --> abandoned: abandon / abandonWhileOutcomeUnknown
+  open --> merged: verifiedMergeCommitSeen / pushAccepted / mergeLandedDetected
+  abandoned --> merged: mergeLandedDetected
+```

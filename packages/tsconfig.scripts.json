@@ -1,0 +1,10 @@
+{
+	"extends": "@deviltea/tsconfig/tooling",
+	"compilerOptions": {
+		"composite": true,
+		"rewriteRelativeImportExtensions": true
+	},
+	"include": [
+		"./scripts/*.ts"
+	]
+}

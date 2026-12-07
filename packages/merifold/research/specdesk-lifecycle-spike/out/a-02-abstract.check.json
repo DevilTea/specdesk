@@ -1,0 +1,80 @@
+{
+	"file": "slice-a/02-abstract.model.json",
+	"valid": true,
+	"diagnostics": [],
+	"reachableStates": "5",
+	"reachableTransitions": 4,
+	"finalStates": [
+		"abandoned",
+		"merged"
+	],
+	"deadEnds": [],
+	"table": [
+		{
+			"state": "open",
+			"enabled": [
+				"startWriting"
+			]
+		},
+		{
+			"state": "writing",
+			"enabled": [
+				"submitForReview"
+			]
+		},
+		{
+			"state": "inReview",
+			"enabled": [
+				"abandon",
+				"merge"
+			]
+		},
+		{
+			"state": "abandoned",
+			"enabled": []
+		},
+		{
+			"state": "merged",
+			"enabled": []
+		}
+	],
+	"cells": {
+		"total": 20,
+		"enabled": 4,
+		"disabled": 16
+	},
+	"assertions": {
+		"status": "fail",
+		"results": [
+			{
+				"path": [
+					"assertions",
+					"canAbandonAnytime"
+				],
+				"kind": "invariant",
+				"status": "fail",
+				"witness": {
+					"events": [],
+					"snapshot": {
+						"changeSet": "open"
+					}
+				}
+			},
+			{
+				"path": [
+					"assertions",
+					"canAlwaysFinish"
+				],
+				"kind": "recoverability",
+				"status": "pass",
+				"applicability": "matched",
+				"maximumSteps": 3
+			}
+		],
+		"statistics": {
+			"work": 72,
+			"exploredSnapshots": 6,
+			"exploredTransitions": 4
+		}
+	}
+}

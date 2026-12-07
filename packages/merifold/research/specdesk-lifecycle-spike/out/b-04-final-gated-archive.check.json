@@ -1,0 +1,197 @@
+{
+	"file": "slice-b/04-final-gated-archive.model.json",
+	"valid": true,
+	"diagnostics": [],
+	"reachableStates": "13",
+	"reachableTransitions": 48,
+	"finalStates": [
+		"arch=deleted cred=valid setup=normal",
+		"arch=deleted cred=valid setup=uninitialized",
+		"arch=deleted cred=failed setup=normal",
+		"arch=deleted cred=failed setup=uninitialized"
+	],
+	"deadEnds": [],
+	"table": [
+		{
+			"state": "arch=active cred=valid setup=configuring",
+			"enabled": [
+				"changeG0Settings",
+				"g0CompletedWithWorkspace",
+				"g0CompletedWithoutWorkspace"
+			]
+		},
+		{
+			"state": "arch=active cred=valid setup=normal",
+			"enabled": [
+				"approve",
+				"archive",
+				"branchMerge",
+				"changeG0Settings",
+				"comment",
+				"createBranch",
+				"createReleaseTag",
+				"credentialsFailed",
+				"deliverHandoff",
+				"finalizeThread",
+				"grantAccess",
+				"mergeChangeSet",
+				"periodicFetch",
+				"read",
+				"readHandoff",
+				"reduceAccess",
+				"writeContent",
+				"writeWorkspaceConfig"
+			]
+		},
+		{
+			"state": "arch=active cred=valid setup=uninitialized",
+			"enabled": [
+				"approve",
+				"archive",
+				"credentialsFailed",
+				"initialChangeSetMerged",
+				"mergeChangeSet",
+				"periodicFetch",
+				"writeWorkspaceConfig"
+			]
+		},
+		{
+			"state": "arch=archived cred=valid setup=normal",
+			"enabled": [
+				"delete",
+				"read",
+				"readHandoff",
+				"reduceAccess",
+				"unarchive"
+			]
+		},
+		{
+			"state": "arch=active cred=failed setup=normal",
+			"enabled": [
+				"archive",
+				"changeG0Settings",
+				"credentialsUpdated",
+				"read",
+				"readHandoff"
+			]
+		},
+		{
+			"state": "arch=archived cred=valid setup=uninitialized",
+			"enabled": [
+				"delete",
+				"unarchive"
+			]
+		},
+		{
+			"state": "arch=active cred=failed setup=uninitialized",
+			"enabled": [
+				"archive",
+				"credentialsUpdated"
+			]
+		},
+		{
+			"state": "arch=deleted cred=valid setup=normal",
+			"enabled": []
+		},
+		{
+			"state": "arch=archived cred=failed setup=normal",
+			"enabled": [
+				"delete",
+				"read",
+				"readHandoff",
+				"unarchive"
+			]
+		},
+		{
+			"state": "arch=deleted cred=valid setup=uninitialized",
+			"enabled": []
+		},
+		{
+			"state": "arch=archived cred=failed setup=uninitialized",
+			"enabled": [
+				"delete",
+				"unarchive"
+			]
+		},
+		{
+			"state": "arch=deleted cred=failed setup=normal",
+			"enabled": []
+		},
+		{
+			"state": "arch=deleted cred=failed setup=uninitialized",
+			"enabled": []
+		}
+	],
+	"cells": {
+		"total": 312,
+		"enabled": 48,
+		"disabled": 264
+	},
+	"assertions": {
+		"status": "fail",
+		"results": [
+			{
+				"path": [
+					"assertions",
+					"accessCanAlwaysBeReduced"
+				],
+				"kind": "invariant",
+				"status": "fail",
+				"witness": {
+					"events": [
+						"g0CompletedWithWorkspace",
+						"credentialsFailed"
+					],
+					"snapshot": {
+						"arch": "active",
+						"cred": "failed",
+						"setup": "normal"
+					}
+				}
+			},
+			{
+				"path": [
+					"assertions",
+					"archivedIsReadOnly"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"bothMustBeLifted"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"canAlwaysBeDeleted"
+				],
+				"kind": "recoverability",
+				"status": "pass",
+				"applicability": "matched",
+				"maximumSteps": 3
+			},
+			{
+				"path": [
+					"assertions",
+					"canReturnToNormal"
+				],
+				"kind": "recoverability",
+				"status": "pass",
+				"applicability": "matched",
+				"maximumSteps": 2
+			}
+		],
+		"statistics": {
+			"work": 15213,
+			"exploredSnapshots": 57,
+			"exploredTransitions": 203
+		}
+	}
+}

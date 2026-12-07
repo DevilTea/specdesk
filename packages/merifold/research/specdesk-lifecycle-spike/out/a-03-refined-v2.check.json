@@ -1,0 +1,268 @@
+{
+	"file": "slice-a/03-refined-v2.model.json",
+	"valid": true,
+	"diagnostics": [],
+	"reachableStates": "13",
+	"reachableTransitions": 33,
+	"finalStates": [
+		"lifecycle=abandoned merge=idle sync=inSync",
+		"lifecycle=abandoned merge=idle sync=conflicted",
+		"lifecycle=merged merge=done sync=inSync"
+	],
+	"deadEnds": [],
+	"table": [
+		{
+			"state": "lifecycle=writing merge=idle sync=inSync",
+			"enabled": [
+				"abandon",
+				"submit",
+				"targetAdvancedClean",
+				"targetAdvancedConflict",
+				"write"
+			]
+		},
+		{
+			"state": "lifecycle=abandoned merge=idle sync=inSync",
+			"enabled": []
+		},
+		{
+			"state": "lifecycle=inReview merge=idle sync=inSync",
+			"enabled": [
+				"abandon",
+				"approveAndMerge",
+				"reopen",
+				"targetAdvancedClean",
+				"targetAdvancedConflict"
+			]
+		},
+		{
+			"state": "lifecycle=writing merge=idle sync=conflicted",
+			"enabled": [
+				"abandon",
+				"allConflictsResolved",
+				"resolveWrite",
+				"submit",
+				"targetAdvancedConflict"
+			]
+		},
+		{
+			"state": "lifecycle=merging merge=fetching sync=inSync",
+			"enabled": [
+				"fetchFailed",
+				"fetched"
+			]
+		},
+		{
+			"state": "lifecycle=inReview merge=idle sync=conflicted",
+			"enabled": [
+				"abandon",
+				"allConflictsResolved",
+				"reopen",
+				"targetAdvancedConflict"
+			]
+		},
+		{
+			"state": "lifecycle=abandoned merge=idle sync=conflicted",
+			"enabled": []
+		},
+		{
+			"state": "lifecycle=merging merge=syncing sync=inSync",
+			"enabled": [
+				"syncClean",
+				"syncConflict"
+			]
+		},
+		{
+			"state": "lifecycle=merging merge=checking sync=inSync",
+			"enabled": [
+				"checksFail",
+				"checksPass"
+			]
+		},
+		{
+			"state": "lifecycle=merging merge=committing sync=inSync",
+			"enabled": [
+				"committed"
+			]
+		},
+		{
+			"state": "lifecycle=merging merge=pushing sync=inSync",
+			"enabled": [
+				"pushAccepted",
+				"pushFailed",
+				"pushOutcomeUnknown",
+				"pushRejected",
+				"pushRetryExhausted"
+			]
+		},
+		{
+			"state": "lifecycle=merged merge=done sync=inSync",
+			"enabled": []
+		},
+		{
+			"state": "lifecycle=merging merge=unknown sync=inSync",
+			"enabled": [
+				"confirmedNotPushed",
+				"confirmedPushed"
+			]
+		}
+	],
+	"cells": {
+		"total": 299,
+		"enabled": 33,
+		"disabled": 266
+	},
+	"assertions": {
+		"status": "fail",
+		"results": [
+			{
+				"path": [
+					"assertions",
+					"attemptIdleOutsideMerging"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"canAbandonAnytime"
+				],
+				"kind": "invariant",
+				"status": "fail",
+				"witness": {
+					"events": [
+						"submit",
+						"approveAndMerge"
+					],
+					"snapshot": {
+						"lifecycle": "merging",
+						"merge": "fetching",
+						"sync": "inSync"
+					}
+				}
+			},
+			{
+				"path": [
+					"assertions",
+					"canAbandonUnlessMerging"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"canAlwaysFinish"
+				],
+				"kind": "recoverability",
+				"status": "pass",
+				"applicability": "matched",
+				"maximumSteps": 2
+			},
+			{
+				"path": [
+					"assertions",
+					"conflictBlocksWrite"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"conflictCanBeResolved"
+				],
+				"kind": "recoverability",
+				"status": "fail",
+				"witness": {
+					"events": [
+						"targetAdvancedConflict",
+						"abandon"
+					],
+					"snapshot": {
+						"lifecycle": "abandoned",
+						"merge": "idle",
+						"sync": "conflicted"
+					},
+					"minimumSteps": null
+				}
+			},
+			{
+				"path": [
+					"assertions",
+					"mergeAttemptCanTerminate"
+				],
+				"kind": "recoverability",
+				"status": "pass",
+				"applicability": "matched",
+				"maximumSteps": 2
+			},
+			{
+				"path": [
+					"assertions",
+					"mergeAttemptTerminates"
+				],
+				"kind": "response",
+				"status": "fail",
+				"witness": {
+					"events": [
+						"submit",
+						"approveAndMerge"
+					],
+					"snapshot": {
+						"lifecycle": "merging",
+						"merge": "fetching",
+						"sync": "inSync"
+					},
+					"continuation": [
+						"fetched",
+						"syncClean",
+						"checksPass",
+						"committed",
+						"pushRejected",
+						"fetched",
+						"syncClean",
+						"checksPass",
+						"committed",
+						"pushRejected",
+						"fetched",
+						"syncClean"
+					],
+					"target": {
+						"lifecycle": "merging",
+						"merge": "checking",
+						"sync": "inSync"
+					},
+					"reason": "deadline"
+				}
+			},
+			{
+				"path": [
+					"assertions",
+					"mergedMeansAttemptDone"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"neverMergedWhileConflicted"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			}
+		],
+		"statistics": {
+			"work": 11880,
+			"exploredSnapshots": 122,
+			"exploredTransitions": 304
+		}
+	}
+}
