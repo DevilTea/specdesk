@@ -188,13 +188,27 @@ export function serverTestFiles(root = ROOT) {
 	return listTestFiles(root).filter(file => startsServer(file))
 }
 
+/**
+ * report 裡的絕對路徑換成相對於 root 的路徑。report 來自別的機器（例如在本機用 CI 的 report 更新耗時表）時，
+ * 路徑不在 root 底下，改取最後一個 `/tests/` 之後的部分。
+ * @param {string} name
+ * @param {string} root
+ */
+function reportFile(name, root) {
+	const local = relative(root, name).replaceAll('\\', '/')
+	if (!local.startsWith('../')) return local
+	const normalized = name.replaceAll('\\', '/')
+	const index = normalized.lastIndexOf('/tests/')
+	return index === -1 ? local : normalized.slice(index + 1)
+}
+
 /** 從 Vitest 的 JSON report（`--reporter=json`）讀出每個測試檔的耗時、測試數和結果，路徑換成相對於 root。 */
 export function readReport(path, root = ROOT) {
 	const report = JSON.parse(readFileSync(path, 'utf8'))
 	return (report.testResults ?? []).map((result) => {
 		const assertions = result.assertionResults ?? []
 		return {
-			file: relative(root, result.name).replaceAll('\\', '/'),
+			file: reportFile(result.name, root),
 			durationMs: Math.max(0, Math.round((result.endTime ?? 0) - (result.startTime ?? 0))),
 			status: result.status,
 			passed: assertions.filter(test => test.status === 'passed').length,

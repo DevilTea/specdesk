@@ -104,6 +104,13 @@ describe('shard report verification', () => {
 		expect(totals).toEqual({ files: files.length, passed: files.length, skipped: half, failed: 0 })
 	})
 
+	it('reads reports written on another machine, such as a CI runner', () => {
+		const files = suiteFiles('postgres')
+		const path = join(directory, 'ci.json')
+		writeFileSync(path, JSON.stringify({ testResults: files.map(file => ({ name: `/home/runner/work/specdesk/specdesk/${file}`, status: 'passed', startTime: 0, endTime: 1, assertionResults: [] })) }))
+		expect(verifyReports('postgres', [path]).errors).toEqual([])
+	})
+
 	it('reports missing, duplicated, unknown and failed files', () => {
 		const files = suiteFiles('postgres')
 		const paths = [
