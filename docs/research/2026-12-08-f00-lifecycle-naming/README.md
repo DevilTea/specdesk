@@ -1,6 +1,6 @@
 # 2026-12-08 Lifecycle 編譯名稱的實驗（F-00 §4）
 
-- 狀態：**研究紀錄，結論是提案〔待討論〕**；設計和問題見 [F-00 設計文件](../../rfc/research/f00-foundation.md) §4、§11。
+- 狀態：**研究紀錄**。owner 在 2026-12-08 依這份實驗決定編譯時用 ID 衍生的名稱（D337），以 decisions.md 和 RFC 為準；設計和問題見 [F-00 設計文件](../../rfc/research/f00-foundation.md) §4、§11。
 - 問題：D323 之後 Lifecycle 存 specdesk 自己的格式（元素帶內部 ID 和 `key`），分析時編譯成 `bedrock/lifecycle` 的 Config。Config 裡的名稱可以用元素的 `key`，也可以用從 ID 衍生的名稱。兩種做法的分析結果差在哪裡？只改一個 `key`（D323 的改名）時，分析結果會不會變？
 - 做法：拿 `tests/fixtures/lifecycles/` 的三份 slice A 模型（舊格式，`model` 就是 Config），照模型的結構把名稱逐一替換：全部換成 `x` 加上 32 位十六進位（模擬 ID 衍生的名稱），或只換一個名稱（模擬改名）；再用 bedrock 跑 `defineLifecycle`、`verifyLifecycleAssertions`、`generateTestPlan(effects)` 和可達狀態數，換回原名比較。
 - 限制：替換程式只處理這三份模型用到的欄位（沒有 `routes`、`emits`）；只比較衍生路徑的事件序列，沒有比較每一步的快照。

@@ -90,7 +90,7 @@
 
 - **怎麼擋**：Implementation Context 一律可以產生，附上 `readiness`，讓人和 Developer Agent 看到哪些地方還沒準備好。有阻擋項目時，拒絕執行正式交付的動作，例如 `prepare_work_items` 產生 Issue 草稿。
 - **「不需要 UI」**是 Rule 上的欄位，由 Agent 設定，merge 時由人審查。多個 Partition 時的寫法（例如把需求正向分配到 Partition）在第 2 階段 UI 模組開工前設計，在那之前照這一條〔時機已定：D334〕。
-  - D336 之後原本的 Clause 也是 Rule：介面 Feature 的 Rule（例如 CLI、檔案格式）在 D334 的設計完成之前要標「不需要 UI」〔共識：D336〕。
+  - D336 之後原本的 Clause 也是 Rule：介面 Feature 的 Rule（例如 CLI、檔案格式）在 D334 的設計完成之前標「不需要 UI」，這是寫進 skill 的撰寫指引（P1-29、W-03j），不是機械檢查的規則〔共識：D336〕。
 
 ## 4. 這不是瀑布〔共識：交接文件〕
 

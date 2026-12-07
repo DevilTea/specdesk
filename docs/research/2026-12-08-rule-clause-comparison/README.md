@@ -1,6 +1,6 @@
 # 2026-12-08 Rule 和 Clause 要不要合併：小型對照（F-B6）
 
-- 狀態：**研究紀錄，結論是提案〔待討論〕**。D322 要求基礎重構期間用小型對照提早取得證據，由 owner 決定 Rule 和 Clause 要不要合併成一種節點。這份紀錄不改任何既有決定；設計的建議和問題寫在 [F-00 設計文件](../../rfc/research/f00-foundation.md) §7、§11。
+- 狀態：**研究紀錄**。owner 在 2026-12-08 依這份對照決定合併（D336），以 decisions.md 和 RFC 為準。D322 要求基礎重構期間用小型對照提早取得證據，由 owner 決定 Rule 和 Clause 要不要合併成一種節點。這份紀錄不改任何既有決定；設計的建議和問題寫在 [F-00 設計文件](../../rfc/research/f00-foundation.md) §7、§11。
 - 比較的兩個模型：
   - **S（分開）**：D321 照現狀。Feature 裡是 Rule，Contract 裡是 Clause；兩者都存在 `semantic/rules/<id>.json`，種類由 `parent` 決定；只有 Clause 能帶 `constrains`，Clause 沒寫時沿用 Contract 的範圍。
   - **M（合併）**：只有 Feature 和 Rule。Rule 可以帶 `constrains`（Feature 或 Rule），意思是「除了所屬的 Feature，這條 Rule 也約束這些地方」。原本的 Contract 換成介面或共用政策的 Feature，沒有預設範圍。

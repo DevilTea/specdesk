@@ -17,7 +17,7 @@
 **展開規則**：
 0. **起點**〔共識：D156〕：範圍是語意節點時直接從它開始。範圍是 View、Flow、Partition 或 API operation 時，先反查一步，找到它連到的 Rule、~~Clause、~~Feature（View、Flow 用 `realizes`；API operation 用 `governedBy` 和 `invokes` 的另一端），再從這些節點照下面的規則展開。
 1. Feature → 它的 Rule、示範它的 Scenario、~~約束它的 Contract 和 Clause~~ `constrains` 指向它或它的 Rule 的 Rule（D336）；另外用 `motivates` 反查，加上動機 Story 的摘要（actor、goal、value）〔共識：D156〕。
-   - 用 `constrains` 加進來的 Rule 照樣展開它自己的錨點和引用（§2.1），它所屬的 Feature 只列出參照，不展開那個 Feature 的其他 Rule〔推得：D156、D336〕。
+   - 用 `constrains` 加進來的 Rule 要不要照樣展開它自己的錨點和引用、它所屬的 Feature 是不是只列出參照，由交接的設計（W-03h、P1-16）定案〔待討論〕；F-00 設計提案的建議是展開那條 Rule，所屬的 Feature 只列參照、不展開它的其他 Rule。
 2. → 透過 `realizes`、`illustrates` 找到的**正式** View、Variant、Flow；View 包含 `purpose`、`behaviors` 和導覽，不包含 `notes`（D104）。
 3. → 從 IR 計算出的 Widget 類型、i18n key、Asset。
 4. → `invokes` 和 `governedBy` 的 API operation。
@@ -73,7 +73,7 @@ ImplementationContext
 
   決策表是 Rule~~、Clause~~ 的內容，跟著 `items[]` 交付，附上檢查器的結果。
 - **Lifecycle 的 digest**〔共識：D323〕：上面 `lifecycles[].digest` 在 D323 之後以行為的投影計算（結構和 ID），不含說明和 `key`；只改說明照樣不會讓交接過期。
-  - 投影包含元素上的旗標（發動者、條件事件、中斷、過渡步驟、必要標示）和 `fold`，所以改這些會讓交接過期〔共識：D339〕。`derivedPaths`、`enabled` 這些分析結果照 D337 用 ID 衍生的名稱算出，改 `key` 不會讓它們改變，和 digest 一致〔推得：D337〕。
+  - 投影包含元素上的旗標（發動者、條件事件、中斷、過渡步驟、必要標示）和 `fold`，所以改這些會讓交接過期〔共識：D339〕。`derivedPaths`、`enabled` 這些分析結果照 D337 用 ID 衍生的名稱算出，改 `key` 時以 ID 表示的路徑和表格不變（顯示的 key 跟著改），和 digest 一致〔推得：D337〕。
 - **結構化內文的交接內容**〔共識：D320〕：名詞、公式、Predicate、決策表、例子表在交接裡怎麼展開和輸出，和 W-03 一起設計，P1-16、P1-25 的相關部分拉進 W-03 實作。展開規則、新欄位和證據層級的寫法由 W-03 的設計定案〔待討論〕；W-03 設計第二版 §4.3 是草案。
 - **假設說明**〔共識：D263〕：每一項 Lifecycle 分析結果都附上固定的假設說明：條件事件是環境的自由選擇；不含資料；不算次數，也沒有時間。
   - 決策表的條件引用兩份不同的 Lifecycle 時，假設說明另外寫明：兩份 Lifecycle 的可達狀態直接相乘，不推論兩者的關聯（可能多報，不會漏報）〔共識：D282〕。

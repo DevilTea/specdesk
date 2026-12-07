@@ -3,7 +3,7 @@
 [← 索引](../README.md)
 
 - 狀態：**〔草案〕，全部是提案**。owner 確認、記進 [decisions.md](../decisions.md) 之後才算數，再寫進各章並標成〔共識〕，之後才實作（[plan/phase-1](../../plan/phase-1.md)「F：基礎重構」，D320）。這份文件不改 RFC 正文和 decisions.md。
-  - **owner 2026-12-08 已確認 Q1–Q3 和 digest 的範圍，見 D336–D339**；標「推得」的修訂已經寫進各章（標成〔推得〕）。之後以 RFC 和 [plan/phase-1](../../plan/phase-1.md) 為準，本文仍是研究紀錄。
+  - **owner 2026-12-08 已確認 Q1–Q3 和 digest 的範圍，見 D336–D339；review 之後另外確認名詞的欄位、名稱空間的兩條規則、MCP 輸入的兩條規則，見 D340–D342**；標「推得」的修訂已經寫進各章（標成〔推得〕）。之後以 RFC 和 [plan/phase-1](../../plan/phase-1.md) 為準，本文仍是研究紀錄。
   - 和本文不同的一處：§1.5 建議 `parent` 在寫入時檢查，理由是要靠 `parent` 判斷種類、檢查 Clause 專屬的欄位。Q1 選了合併之後只剩 Rule，欄位不依賴容器的種類，這個理由不再成立，所以 RFC 照 D110 寫成推得（寫入時不檢查，不存在或種類不對擋 merge），見 11 §2。owner 仍要寫入時拒絕的話，需要一條新的決定（它是 D110 的例外）。
 - 範圍：D320 的基礎重構設計（F-00），加上 Rule 和 Clause 要不要合併的小型對照（F-B6，D322）。
 - 依據：D320–D335 和它們修訂的舊決定；[決定審查](decision-audit-2026-12-07.md)的 A1、A2、A3、B1、B2、B5、B6；[W-03 設計第二版](w03-structured-content.md)；11、18、20、21、24、26、27 章；既有實作（P1-01 到 P1-23 已 merge 的程式，只當現況參考）。
@@ -105,6 +105,7 @@ owner 在 2026-12-07 定的原則照舊：排序依據是終態的品質（正�
 | `notes`、`derivedFrom` | §1.1 | D69、21 §3 |
 
 - **種類由 `parent` 決定**（P1）：檔案裡沒有 `kind`。讀取工具的回應另外帶算出來的 `kind`。
+- （2026-12-08 註：D336 合併之後以 RFC 為準，11 §2 照 D110 處理 `parent`：寫入時不檢查；在已軟刪除的 Feature 底下建立或復原 Rule，寫入成功、Rule 實際上算已刪除、merge 只警告。下面這一條是合併之前的建議。）
 - **`parent` 在寫入時檢查**：要存在、沒有軟刪除，而且是 Feature 或 Contract，否則拒絕寫入（`semantic.parent_missing`、`semantic.parent_deleted`、`semantic.parent_kind`）。這和 D110「牽涉其他資源只產生診斷」不同，理由是：種類要從 `parent` 推出來，欄位（例如 `constrains`、`uiNotNeeded`）才檢查得了；容器的種類由 ID 固定、不會改變（D134），已經存在的 Feature 不會變成 Contract；之後才發生的並行刪除是軟刪除，照下一條處理，不會留下解析不到的 `parent`（推得：D321、D134、D58）。
 - **實際上已刪除**：`parent` 軟刪除時，它的 Rule 也算已刪除（指向它們的引用照 D110 只警告，讀取和交接預設排除），Rule 的檔案不動；復原 Feature 時，沒有自己帶 `deleted` 的 Rule 跟著回來。在已刪除的 Feature 底下建立或復原 Rule 時拒絕，要先復原 Feature。這延續內嵌時「所在的資源已軟刪除就算已刪除」的規則（推得：D58、D321）。`parent` 整個不見（繞過服務）是 validate 的 error，擋 merge（21 §4）。
 - **`rank` 的寫法**：
@@ -787,7 +788,7 @@ uiux 的 dogfood 規格（spec-tool 格式，就是 S 模型的實際使用；54
 | PR | 內容 | 驗收 | 相依 | 規模 |
 | --- | --- | --- | --- | --- |
 | F-00r | **確認紀錄**（文件）：owner 確認的部分記進 decisions.md，11、18、20、21、24、26、27 章改成〔共識〕，15 §8 的鎖；plan 補上 F 的驗收條件 | `node docs/rfc/tools/check.mjs` 沒有錯誤；本文 §11、§12 的每一項都有對應的決定或 RFC 段落 | F-00 確認 | M（文件） |
-| F-01 | **每條 Rule 一個檔案**（Q1 選 (a) 時同時合併成一種節點）：`semantic/rules` 集合、`parent`、`rank`、`place`、`move`；容器只放自己的欄位；實際上已刪除；Rule 的 `derivedFrom`；Impact、merge 前檢查改成資源粒度；拿掉內嵌節點的程式；`authoring-http.ts` 的殘留 | (1) 每條 Rule 一個檔案，檔名是 ID，帶 `parent`、`rank`；Feature 檔案沒有 Rule（D321）。(2) 兩個變更集改同一個 Feature 的不同 Rule、或各新增一條，同步不衝突；改同一條衝突（D176、D321）。(3) 同一個位置的並行插入同步後兩條都在、順序依 `rank` 再依 ID、兩邊相同（推得：D321）。(4) 只改 `rank`、同種類的搬移，Impact 不列引用方、D152 不重開，變更集仍要核准（D254、D321、D149、§1.10）。(5) 刪除照 D58；Feature 軟刪除時它的 Rule 算已刪除，引用只警告；在已刪除的 Feature 底下建立、復原 Rule 被拒絕（推得：D58、D321）。(6) merge 結果裡 Rule 檔不見擋 merge（21 §4、D321）；程式裡沒有 `semantic.embedded_node_omitted`、`semantic.ambiguous_node` 這些內嵌節點的診斷，批次寫入沒有 `owner` 參數。(7) 同一批建立 Feature 和它的 Rule；搬移 ID 不變；呼叫端不寫 `rank`（24 §1、D250）。(8) Rule 可以帶 `derivedFrom`，只改它不算修改（21 §3、D271）。(9) 節點 digest 不含 `notes`、`derivedFrom`、`rank`、同種類的 `parent`（D281、§1.1）。(10) Q1 (a)：沒有 Contract 和 Clause；`constrains` 在 Rule 上、不能指向自己的 `parent`；`demonstrates` 指向 Rule、Feature；Gherkin 以 Feature 為範圍。(11) SQLite、PostgreSQL 兩邊 `pnpm check` 通過 | F-00r | L（Q1 (a) 時 L–XL）：約 2,500–3,500 行 |
+| F-01 | **每條 Rule 一個檔案**（Q1 選 (a) 時同時合併成一種節點）：`semantic/rules` 集合、`parent`、`rank`、`place`、`move`；容器只放自己的欄位；實際上已刪除；Rule 的 `derivedFrom`；Impact、merge 前檢查改成資源粒度；拿掉內嵌節點的程式；`authoring-http.ts` 的殘留 | (1) 每條 Rule 一個檔案，檔名是 ID，帶 `parent`、`rank`；Feature 檔案沒有 Rule（D321）。(2) 兩個變更集改同一個 Feature 的不同 Rule、或各新增一條，同步不衝突；改同一條衝突（D176、D321）。(3) 同一個位置的並行插入同步後兩條都在、順序依 `rank` 再依 ID、兩邊相同（推得：D321）。(4) 只改 `rank`、同種類的搬移，Impact 不列引用方、D152 不重開，變更集仍要核准（D254、D321、D149、§1.10）。(5) 刪除照 D58；Feature 軟刪除時它的 Rule 算已刪除，引用只警告；在已刪除的 Feature 底下建立、復原 Rule 被拒絕（推得：D58、D321）（2026-12-08 註：以 RFC 和 plan 為準，改成照 D110：寫入成功、Rule 實際上算已刪除、merge 只警告）。(6) merge 結果裡 Rule 檔不見擋 merge（21 §4、D321）；程式裡沒有 `semantic.embedded_node_omitted`、`semantic.ambiguous_node` 這些內嵌節點的診斷，批次寫入沒有 `owner` 參數。(7) 同一批建立 Feature 和它的 Rule；搬移 ID 不變；呼叫端不寫 `rank`（24 §1、D250）。(8) Rule 可以帶 `derivedFrom`，只改它不算修改（21 §3、D271）。(9) 節點 digest 不含 `notes`、`derivedFrom`、`rank`、同種類的 `parent`（D281、§1.1）。(10) Q1 (a)：沒有 Contract 和 Clause；`constrains` 在 Rule 上、不能指向自己的 `parent`；`demonstrates` 指向 Rule、Feature；Gherkin 以 Feature 為範圍。(11) SQLite、PostgreSQL 兩邊 `pnpm check` 通過 | F-00r | L（Q1 (a) 時 L–XL）：約 2,500–3,500 行 |
 | F-02 | **名詞和名稱空間**：`semantic/nouns`、`key`、`title`、`definition`（先只接受文字片段）；名稱索引；拿掉 Rule 的 `definition` 和覆蓋的排除 | (1) 名詞一個檔案，分類 `semantic`（D321、D243）。(2) `key` 是 camelCase，不分大小寫唯一；新加的重複寫入時拒絕；兩個變更集各加同名，validate 報 error 擋 merge（D324，比照 D255）。(3) 已刪除的名詞不佔名稱，復原時撞名拒絕（推得：D324）。(4) 名詞不在測試依據覆蓋和 UI 需求覆蓋裡；Rule 沒有 `definition` 欄位（D321）。(5) 批次寫入、讀取、大綱、搜尋支援名詞（24 §1）。(6) 名詞的 `type` 寫了拒絕（留給 W-03d） | F-01 | M：約 1,200–2,000 行 |
 | F-03 | **片段陣列**：Rule 的 statement、名詞的 definition；引用 Rule、Clause、名詞；MCP 的字串解析；顯示字串；大綱和搜尋 | (1) 儲存的是片段陣列，寫入時正規化，沒有任何標記（D324）。(2) 引用目標是 Rule、Clause、名詞；種類不對、不存在擋 merge，已刪除只警告（21 §4、D110）。(3) MCP 接受片段陣列和含 `{{ref:}}` 的字串（ID、`tmp:` 代號、名詞 key），沒有跳脫和近似標記的拒絕（D324）。(4) 讀取回傳片段和顯示字串，顯示照 D258；大綱、搜尋回傳顯示字串，搜尋比對引用目標的顯示文字（D324 修訂 D272）。(5) 像 UUID 的文字帶提示、不擋寫入（D324）。(6) 被引用的 Rule、名詞改了，引用方在 Impact（D147） | F-02 | M：約 800–1,500 行 |
 | F-04a | **Lifecycle 元素格式、編譯器、匯入器**（specdesk 內部模組，還不切換儲存） | (1) 元素格式的 schema 和 §4.7 的同資源檢查。(2) key 名稱模式把四份 fixture 編譯回原本的 Config，canonical JSON 逐字相同（D323、D310）。(3) 匯入器和編譯器的來回轉換性質測試。(4) Q2 (a)：ID 名稱模式和 key 名稱模式的可達狀態數、案例數、assertion 結果、`define()` 診斷相同；任意改 `key` 不改變 ID 名稱模式的任何輸出。(5) digest 照 §4.9：只改 key 和說明不變，改旗標、結構、ID 會變（D323） | F-03（只是順序；程式上不相依） | L：約 1,500–2,500 行 |
@@ -827,7 +828,7 @@ uiux 的 dogfood 規格（spec-tool 格式，就是 S 模型的實際使用；54
 
 ### Q2 Lifecycle 編譯時用什麼名稱，「分析結果和原樣存放時相同」怎麼解讀（D323）
 
-- (a) **用 ID 衍生的名稱**：分析只看 digest 涵蓋的內容，改名完全不影響分析。和現在（以 key 為名稱）的結果相比，可達狀態、可用事件表、案例數、assertion 結果、`define()` 診斷、lint 標出的項目都相同；同樣長度的見證路徑可能選另一條（slice A 的三份模型各有 52 條、49 條、51 條裡的 10 條）。D323 的「相同」改寫成上面這個意思，plan 結束條件 3 的比對照 §4.12。
+- (a) **用 ID 衍生的名稱**：分析只看 digest 涵蓋的內容，改名完全不影響分析。和現在（以 key 為名稱）的結果相比，可達狀態、可用事件表、案例數、assertion 結果、`define()` 診斷、lint 標出的項目都相同（2026-12-08 註：實驗量了可達狀態數、案例數、assertion 結果和 `define()` 的 warning；可用事件表和 lint 沒有量，它們以集合比較、預期相同，要在 F-04a 驗證）；同樣長度的見證路徑可能選另一條（slice A 的三份模型各有 52 條、49 條、51 條裡的 10 條）。D323 的「相同」改寫成上面這個意思，plan 結束條件 3 的比對照 §4.12。
 - (b) 用 key 為名稱：結果和現在逐條相同，但只改 key 就可能換掉衍生路徑（實驗裡改一個事件名稱換掉 52 條裡的 10 條），而 digest 不含 key，交接不會過期，`@spec:path:` 和衍生 Scenario 卻變了。要堵住就得把 key 放進 digest，等於修訂 D323 的「digest 不含 key」，只改 key 也會讓交接過期、豁免失效。
 - 建議 (a)。D323 的目標是「改名只改 key、引用方不動」，(b) 讓改名仍然改變分析的輸出；(a) 的差別只在同長見證路徑的選擇，判定和數量都不變。
 - 會推翻建議的證據：產品測試或交接需要和舊格式的衍生路徑逐條對應（目前沒有任何外部使用者）；或之後發現 ID 名稱讓 bedrock 的某個分析變慢（ID 衍生的名稱是 33 字元，比多數 key 長；這次的實驗沒有量測時間）。
