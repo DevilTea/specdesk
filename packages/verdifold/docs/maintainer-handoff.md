@@ -77,9 +77,9 @@ From the repository root:
 ```sh
 pnpm packages:check
 pnpm --filter @deviltea/verdifold test
-pnpm --filter @deviltea/verdifold typecheck
+pnpm --filter specdesk-packages run typecheck:verdifold
 pnpm --filter @deviltea/verdifold build
-pnpm --filter @deviltea/verdifold test:package
+pnpm --filter specdesk-packages run test:packages
 pnpm --filter @deviltea/verdifold benchmark
 pnpm packages:mutation:verdifold
 ```

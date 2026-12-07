@@ -3,7 +3,7 @@
 	"type": "module",
 	"version": "0.0.0",
 	"private": true,
-	"description": "Shared development tooling for the independent npm packages in packages/* (moved from the DevilTea/deviltea-labs root).",
+	"description": "packages/* 裡獨立 npm 套件共用的開發工具（取代 DevilTea/deviltea-labs 的 root）。",
 	"license": "MIT",
 	"scripts": {
 		"build": "pnpm --filter @deviltea/merifold --filter @deviltea/verdifold run build",
@@ -16,7 +16,9 @@
 		"test:mutation:verdifold": "pnpm --filter @deviltea/verdifold run test:mutation",
 		"test:packages": "node scripts/ci-packages.mjs",
 		"test:scripts": "vitest run --config vitest.scripts.config.ts",
-		"typecheck": "pnpm --filter @deviltea/merifold --filter @deviltea/verdifold run typecheck && tsc --project tsconfig.scripts.json --noEmit"
+		"typecheck": "pnpm run typecheck:merifold && pnpm run typecheck:verdifold && tsc --project tsconfig.scripts.json --noEmit",
+		"typecheck:merifold": "tsc --project merifold/tsconfig.package.json --noEmit && tsc --project merifold/tsconfig.tests.json --noEmit",
+		"typecheck:verdifold": "tsc --project verdifold/tsconfig.json --noEmit"
 	},
 	"devDependencies": {
 		"@clack/prompts": "catalog:",

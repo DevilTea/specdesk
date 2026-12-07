@@ -62,7 +62,7 @@ Add a non-empty ID and the `kind` discriminator to saved Configs. Remove explici
 
 ## Composition and filters
 
-Members reference raw definitions by key. A root composition with members `{ primary: 'task', secondary: 'task' }` has a snapshot such as `{ primary: 'idle', secondary: 'done' }`; these are independent instances, not nested runtime objects. See the [Core composition example](https://github.com/DevilTea/deviltea-labs/tree/main/packages/merifold#composition).
+Members reference raw definitions by key. A root composition with members `{ primary: 'task', secondary: 'task' }` has a snapshot such as `{ primary: 'idle', secondary: 'done' }`; these are independent instances, not nested runtime objects. See the [Core composition example](https://github.com/DevilTea/specdesk/tree/main/packages/merifold#composition).
 
 A parent only sends declared public events and routes direct member public signals. Multi-step routing is verified and committed as one macrostep. Use deep partial snapshot filters on the root transition, not dot-separated paths or intermediate trace. A handler's typed send refers to the current runtime, not its historical target snapshot.
 
@@ -76,4 +76,4 @@ Import `useRuntime` from `@deviltea/merifold/vue` and pass a verified runtime. R
 
 ## Verification
 
-Run `pnpm check` and `pnpm test:mutation`. After building Merifold, `pnpm test:fsm-package` packs and installs it in independent consumers with and without Vue, checks optional peer metadata, imports the schema and ESM exports, verifies strict positive/negative TypeScript contracts, tests shared Core identity and plan provenance, and bundles the root for a browser without Vue. Version bump, release tag and npm publication are separate from this migration.
+Run `pnpm packages:check` and `pnpm packages:mutation:merifold` from the repository root. After building Merifold, `pnpm --filter specdesk-packages run test:packages` (through `packages/scripts/test-fsm-package.mjs`) packs and installs it in independent consumers with and without Vue, checks optional peer metadata, imports the schema and ESM exports, verifies strict positive/negative TypeScript contracts, tests shared Core identity and plan provenance, and bundles the root for a browser without Vue. Version bump, release tag and npm publication are separate from this migration.

@@ -126,8 +126,10 @@ jobs:
       - name: Lint
         if: matrix.node == 24
         run: pnpm --dir packages exec eslint ${{ matrix.package }} --max-warnings=0
+      # 經過 packages/ 的工具專案執行，tsc 用 packages/node_modules 的 TypeScript；直接跑套件的 typecheck script 會先找到
+      # specdesk root 的 tsc。
       - name: Typecheck
-        run: pnpm --filter @deviltea/${{ matrix.package }} run typecheck
+        run: pnpm --filter specdesk-packages run typecheck:${{ matrix.package }}
       - name: Build
         run: pnpm --filter @deviltea/${{ matrix.package }} run build
       - name: Test (coverage thresholds 90%)
