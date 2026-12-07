@@ -10,7 +10,7 @@ export default defineConfig({
 		coverage: {
 			enabled: true,
 			provider: 'v8',
-			include: ['src/decision/**/*.ts'],
+			include: ['src/core/decimal.ts', 'src/decision/**/*.ts'],
 			exclude: [
 				'**/*.unit.test.ts',
 				'**/.stryker-tmp/**',

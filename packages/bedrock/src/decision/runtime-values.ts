@@ -1,6 +1,6 @@
 import type { DecisionInputs, DecisionValue } from './evaluation-types'
 import type { DecisionLiteral, DecisionOutputDomain, DecisionScalarDomain, SourcePath } from './types'
-import { integerPattern, isIntegral, isNumeric, numberPattern } from './values'
+import { integerPattern, isIntegral, isNumeric, numberPattern } from '../core/decimal'
 
 const integerRegex = new RegExp(integerPattern)
 const numberRegex = new RegExp(numberPattern)

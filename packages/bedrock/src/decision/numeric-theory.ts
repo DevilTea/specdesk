@@ -1,6 +1,6 @@
 import type { Budget } from './solver-types'
 import type { DecisionNumericLiteral } from './types'
-import { parseNumeric } from './values'
+import { parseNumeric } from '../core/decimal'
 
 export interface NumericNode {
 	constant?: DecisionNumericLiteral

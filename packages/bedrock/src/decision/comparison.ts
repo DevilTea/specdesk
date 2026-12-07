@@ -10,7 +10,7 @@ import { EvaluationBudget, EvaluationLimit, finiteInputs } from './finite-inputs
 import { and, lowerDefinition, not } from './lowering'
 import { solve } from './solver'
 import { Budget, SolverLimit } from './solver-types'
-import { equalValues } from './values'
+import { equalValues } from '../core/decimal'
 
 export type DecisionComparisonKind = 'input-removed' | 'input-added' | 'output-changed'
 export interface DecisionComparisonWitness {

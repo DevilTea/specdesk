@@ -1,7 +1,7 @@
 import type { DecisionNumericLiteral } from './types'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { compareNumeric, equalValues, isIntegral, parseNumeric } from './values'
+import { compareNumeric, equalValues, isIntegral, parseNumeric } from '../core/decimal'
 
 const i = (value: string): DecisionNumericLiteral => ({ type: 'integer', value })
 const n = (value: string): DecisionNumericLiteral => ({ type: 'number', value })

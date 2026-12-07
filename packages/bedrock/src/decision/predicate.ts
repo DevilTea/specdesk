@@ -1,5 +1,5 @@
 import type { DecisionExpression, DecisionLiteral, DecisionPredicate, SourcePath } from './types'
-import { compareNumeric, equalValues, isNumeric } from './values'
+import { compareNumeric, equalValues, isNumeric } from '../core/decimal'
 
 interface Demand {
 	expression: DecisionExpression

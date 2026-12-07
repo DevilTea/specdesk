@@ -1,4 +1,11 @@
-import type { DecisionLiteral, DecisionNumericLiteral } from './types'
+// bedrock 共用的精確十進位（D311）：原本是 decision 的 values.ts，decision 和 expression 共用同一份，語意逐字保留。
+
+/** 十進位字串和它的文法：integer 只接受整數，number 可以有小數。值不經過 JS number。 */
+export interface DecimalLiteral {
+	readonly type: 'integer' | 'number'
+	readonly value: string
+}
+type Literal = DecimalLiteral | { readonly type: 'boolean', readonly value: boolean } | { readonly type: 'enum', readonly value: string }
 
 // 解析和 JSON schema 共用同一份文法。這是 R0 接受的 wire 文法。
 // pattern 使用 ECMAScript 語法，不用 multiline 旗標。
@@ -13,7 +20,7 @@ interface Decimal {
 	readonly scale: number
 }
 
-export function parseNumeric(literal: DecisionNumericLiteral): Decimal {
+export function parseNumeric(literal: DecimalLiteral): Decimal {
 	const pattern = literal.type === 'integer' ? integerRegex : numberRegex
 	if (!pattern.test(literal.value))
 		throw new TypeError('Invalid numeric literal')
@@ -48,7 +55,7 @@ function compareMagnitude(a: Decimal, b: Decimal): -1 | 0 | 1 {
 	return 0
 }
 
-export function compareNumeric(a: DecisionNumericLiteral, b: DecisionNumericLiteral): -1 | 0 | 1 {
+export function compareNumeric(a: DecimalLiteral, b: DecimalLiteral): -1 | 0 | 1 {
 	const left = parseNumeric(a)
 	const right = parseNumeric(b)
 	if (left.sign !== right.sign)
@@ -59,15 +66,15 @@ export function compareNumeric(a: DecisionNumericLiteral, b: DecisionNumericLite
 	return left.sign === 1 || magnitude === 0 ? magnitude : magnitude === 1 ? -1 : 1
 }
 
-export function isNumeric(value: DecisionLiteral): value is DecisionNumericLiteral {
-	return value.type === 'integer' || value.type === 'number'
-}
-
-export function isIntegral(value: DecisionNumericLiteral): boolean {
+export function isIntegral(value: DecimalLiteral): boolean {
 	return parseNumeric(value).scale === 0
 }
 
-export function equalValues(a: DecisionLiteral, b: DecisionLiteral): boolean {
+export function isNumeric(value: Literal): value is DecimalLiteral {
+	return value.type === 'integer' || value.type === 'number'
+}
+
+export function equalValues(a: Literal, b: Literal): boolean {
 	if (isNumeric(a) && isNumeric(b))
 		return compareNumeric(a, b) === 0
 	if (a.type !== b.type)

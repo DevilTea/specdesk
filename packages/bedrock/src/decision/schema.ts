@@ -1,4 +1,4 @@
-import { integerPattern, numberPattern } from './values'
+import { integerPattern, numberPattern } from '../core/decimal'
 
 type Schema = Readonly<Record<string, unknown>>
 const ref = (name: string): Schema => ({ $ref: `#/$defs/${name}` })

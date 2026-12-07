@@ -1,6 +1,7 @@
 {
 	"$schema": "../node_modules/@stryker-mutator/core/schema/stryker-schema.json",
 	"mutate": [
+		"src/core/decimal.ts",
 		"src/decision/**/*.ts",
 		"!src/decision/**/*.unit.test.ts"
 	],
