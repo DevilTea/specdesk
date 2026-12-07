@@ -104,6 +104,15 @@
 - P1-04 之後，Review（P1-09 至 P1-12）、Impact（P1-13）、資源（P1-07、P1-08）、Lifecycle（P1-17 起）四條線可以並行。
 - 每個工作項目可以再拆成多個 PR；PR 說明引用工作項目編號和 D 編號。
 
+## 恢復第 1 階段之前
+
+owner 在 2026-12-07 指派：下面兩項完成之後，才繼續第 1 階段剩下的工作項目。
+
+| 編號 | 工作 | 依據 | 驗收 |
+| --- | --- | --- | --- |
+| W-01 | **bedrock 合併和訂單付款 spike**：merifold、verdifold 用 `git mv` 合併成 private 套件 `packages/bedrock`；照盤點的對照表改名、建內部的 `src/core`；specdesk 改用 `bedrock/lifecycle`，使用者看到的文字改成 Lifecycle 的說法；新增 `bedrock/expression`（實驗性）；訂單付款 spike 的組合程式和報告 | D306、D307、D310、D311，26 §7、§8、§9，`docs/packages/bedrock-inventory.md` | bedrock 的測試數不少於合併前（655），每個模組的 coverage ≥ 90%，typecheck、lint、build 通過；`dist` 的程式碼去掉名稱差異後和合併前逐字相同；打包後在 workspace 外對每個 subpath 跑使用端檢查（含 Vue 選用 peer、瀏覽器隔離、Node 22）；`git log --follow` 追得到 merifold 和 verdifold 的歷史；specdesk 乾淨 clone 的 `pnpm check` 通過，`smoke:package` 只裝 specdesk 的 tarball；Lifecycle Config 的 schema sha256 不變；`docker build` 和 image smoke 通過；lifecycle 和 decision 各一次完整的 mutation（門檻 90）；spike 能用 node 重跑，報告回答 26 §8.1 的五個衝突問題，結論都是提案 |
+| W-02 | **測試執行最佳化** | — | 全套 PR CI 的牆鐘時間 ≤ 6 分鐘，而且一個測試都不少；只改文件的 PR ≤ 2 分鐘；main 永遠跑全套；本機 `pnpm check` 只 build 一次，並有增量的 `pnpm test:changed`；分片的聯集檢查（所有分片合起來剛好是全部測試）；判斷範圍的規則有單元測試，未知的路徑一律全跑 |
+
 ## 架構審查的影響
 
 2026-12-03 的架構審查之後，owner 決定 D260–D270。對第 1 階段工作項目的影響（D270）：

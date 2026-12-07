@@ -1,6 +1,6 @@
 # bedrock 的盤點和整合設計
 
-- 狀態：**提案，等 owner 看過對照表再實作**。這份文件只盤點和提出設計，不是 RFC 的決定；採用的部分要由 owner 確認、記進 `docs/rfc/decisions.md` 之後才照著改。
+- 狀態：**owner 已確認（D311，2026-12-07）**：第 5 節的建議全部採用（內部 core、前綴命名、code 不加 namespace），另外決定 specdesk 給使用者看的文字裡的「merifold」改成 Lifecycle 的說法。RFC 的條文在 [26](../rfc/cross-cutting/26-packaging-migration.md) §9。
 - 背景：D310（2026-12-07）把 `@deviltea/merifold` 和 `@deviltea/verdifold` 併成 private 套件 `bedrock`，subpath 是 `bedrock/lifecycle`（原 merifold 根入口）、`bedrock/lifecycle/vue`、`bedrock/lifecycle/schema.json`、`bedrock/decision`（原 verdifold），之後加 `bedrock/expression`。bedrock 只有 specdesk 用，可以改 API，但行為和語意不能變。
 - 盤點的版本：`feat/bedrock` 分支的純搬移 commit（`packages/bedrock/src/lifecycle`、`src/decision`，和 origin/main `3f61d15f` 的 merifold、verdifold 程式碼相同）。下面的路徑都相對 `packages/bedrock/src/`。
 - 規模：lifecycle 公開 24 個值、82 個型別，Vue subpath 另外加 `useRuntime` 和 `UseRuntimeOptions`；decision 公開 11 個值、44 個型別。lifecycle 有 33 個 diagnostic code，decision 有 38 個。

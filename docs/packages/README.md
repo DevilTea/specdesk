@@ -1,6 +1,6 @@
 # packages/：merifold 和 verdifold 的遷移、bedrock 和交接
 
-`@deviltea/merifold` 和 `@deviltea/verdifold` 從 2026-12-07 起在這個 repo 的 `packages/` 開發（D304），先是兩個獨立的套件（D308：暫時不發布）。同一天依 D310 併成一個 private 套件 `bedrock`（`packages/bedrock`），subpath 是 `bedrock/lifecycle`（原 merifold 根入口）、`bedrock/lifecycle/vue`、`bedrock/lifecycle/schema.json`、`bedrock/decision`（原 verdifold），之後加 `bedrock/expression`。bedrock 只有 specdesk 用，不發布到 npm，可以改 API，但行為和語意不能變。這份文件記錄遷移的來源和範圍、D310 的搬移、開發指令、specdesk 發佈物的處理，以及恢復發布時要從哪裡找回發布工具。兩邊同名和可以共用的東西怎麼整合，見 [bedrock-inventory.md](bedrock-inventory.md)（提案，等 owner 確認）。
+`@deviltea/merifold` 和 `@deviltea/verdifold` 從 2026-12-07 起在這個 repo 的 `packages/` 開發（D304），先是兩個獨立的套件（D308：暫時不發布）。同一天依 D310 併成一個 private 套件 `bedrock`（`packages/bedrock`），subpath 是 `bedrock/lifecycle`（原 merifold 根入口）、`bedrock/lifecycle/vue`、`bedrock/lifecycle/schema.json`、`bedrock/decision`（原 verdifold），之後加 `bedrock/expression`。bedrock 只有 specdesk 用，不發布到 npm，可以改 API，但行為和語意不能變。這份文件記錄遷移的來源和範圍、D310 的搬移、開發指令、specdesk 發佈物的處理，以及恢復發布時要從哪裡找回發布工具。兩邊同名和可以共用的東西怎麼整合，見 [bedrock-inventory.md](bedrock-inventory.md)（owner 已確認，D311）。
 
 依 D309，`packages/` 也照 D19 的語言規則：文件和程式碼註解用台灣繁體中文，識別名稱、錯誤訊息和執行時輸出的字串維持原文。遷移時只翻譯新寫的內容（`packages/README.md`、新加的設定和註解）；從 labs 匯入的 README、docs 和註解在之後的 PR 翻譯完成，範圍、沒翻的部分和術語對照見「語言和術語對照」。
 

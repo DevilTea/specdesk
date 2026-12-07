@@ -11,7 +11,7 @@ SpecDesk 共用的語意規格基礎套件。依 D310，原本兩個獨立的套
 
 之後的 Expression（D307）會加在 `bedrock/expression`。
 
-這一版只搬移：API、行為和 Verdifold 的精確數值語意都和搬移前相同，`dist` 的程式碼除了來源路徑的註解和 `lifecycle/vue.mjs` 兩行 import 的順序以外逐字相同。兩邊同名或可以共用的東西怎麼整合，見 [docs/packages/bedrock-inventory.md](../../docs/packages/bedrock-inventory.md)（提案，等 owner 確認）。
+這一版只搬移：API、行為和 Verdifold 的精確數值語意都和搬移前相同，`dist` 的程式碼除了來源路徑的註解和 `lifecycle/vue.mjs` 兩行 import 的順序以外逐字相同。兩邊同名或可以共用的東西怎麼整合，見 [docs/packages/bedrock-inventory.md](../../docs/packages/bedrock-inventory.md)（owner 已確認，D311）。
 
 ## 目錄
 
