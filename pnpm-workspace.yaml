@@ -1,3 +1,12 @@
+# 相依套件的 supply-chain 設定（D316，RFC 26 §10）。三項都只影響之後新解析的版本，
+# 照 pnpm-lock.yaml 安裝（--frozen-lockfile）時不會改變已經鎖定的版本。
+# 新發布的版本至少要過 4320 分鐘（3 天）才會被解析，給 registry 時間撤下被入侵的版本。
+minimumReleaseAge: 4320
+# 套件的發布證據（trusted publisher、provenance）比之前的版本弱時拒絕解析，例如原本用 CI 發布、新版改成手動發布。
+trustPolicy: no-downgrade
+# 間接相依只能來自 registry；git URL、tarball URL 這類來源只允許出現在專案自己的 package.json。
+blockExoticSubdeps: true
+
 packages:
   - packages
   - packages/*

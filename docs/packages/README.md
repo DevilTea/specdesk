@@ -340,6 +340,7 @@ catalog 的 specifier 和 labs 相同（只搬用到的項目）。直接相依�
 ## 待決事項
 
 - **supply-chain 設定**：labs 的 `pnpm-workspace.yaml` 有 `minimumReleaseAge: 4320`（加上對 `@deviltea/eslint-config`、`@deviltea/tsconfig` 的例外和 `minimumReleaseAgeExcludePrune`）、`blockExoticSubdeps`、`trustPolicy: no-downgrade`、`strictDepBuilds`、`shellEmulator`、`overrides: nanoid 3.3.18`、`ignoredBuiltDependencies`、`onlyBuiltDependencies: []`。這些放進 specdesk 的 `pnpm-workspace.yaml` 會影響整個 specdesk 的安裝，這次沒有套用。
+  - 後來由 D316 決定（RFC 26 §10，plan/phase-1 的 W-04）：`pnpm-workspace.yaml` 採用 `minimumReleaseAge: 4320`、`trustPolicy: no-downgrade`、`blockExoticSubdeps: true`；`strictDepBuilds` 另開 PR 試；`shellEmulator` 和 `nanoid` override 不採用。labs 對 `@deviltea/eslint-config`、`@deviltea/tsconfig` 的 `minimumReleaseAgeExclude` 不在 D316 裡，specdesk 沒有設定。允許 build 的套件清單由 `strictDepBuilds` 的 PR 列出（D316）。
 - 發布工具（`release.ts` 的慣例、`release-ci.ts`、`ci-gate.ts`）的待決事項隨工具在 D310 刪除；verdifold 的 `package.json` 沒有 `homepage`、`bugs` 的問題也因為合併成 bedrock 而不存在。
 - `packages/bedrock/docs/decision/`（原 `packages/verdifold/docs/`）裡的歷史紀錄（例如 `m4-solver.md`、`m6-validation.md` 的指令、`r0-spec.md` 的「DevilTea Labs monorepo」）照原樣保留，沒有改成 specdesk 的指令；只有 `m4-solver.md` 產生 oracle 的兩個路徑在 D310 改成新位置。
 
