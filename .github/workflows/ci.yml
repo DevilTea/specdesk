@@ -112,9 +112,10 @@ jobs:
           cache-dependency-path: '**/pnpm-lock.yaml'
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      # .output、workspace 相依套件的 dist（packages/*/dist，名稱不寫死）和 build stamp 打成一個 tarball（保留檔案權限）。
+      # .output、.nuxt（測試的 tsconfig.json 延伸 .nuxt/tsconfig.json）、workspace 相依套件的 dist（packages/*/dist，名稱
+      # 不寫死）和 build stamp 打成一個 tarball（保留檔案權限）。
       - name: Pack the build output
-        run: tar -czf "$RUNNER_TEMP/build-output.tgz" .output packages/*/dist node_modules/.cache/specdesk-build
+        run: tar -czf "$RUNNER_TEMP/build-output.tgz" .output .nuxt packages/*/dist node_modules/.cache/specdesk-build
       - uses: actions/upload-artifact@v4
         with:
           name: build-output

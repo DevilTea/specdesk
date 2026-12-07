@@ -24,7 +24,7 @@ function writeStamp(stamp: Record<string, string>) {
 beforeEach(() => {
 	root = mkdtempSync(join(process.env.TMPDIR!, 'build-stamp-'))
 	execFileSync('git', ['init', '-q', root])
-	write('.gitignore', 'node_modules/\n.output/\ndist\n')
+	write('.gitignore', 'node_modules/\n.output/\n.nuxt/\ndist\n')
 	write('package.json', JSON.stringify({ name: 'app', dependencies: { lib: 'workspace:*', other: '1.0.0' } }))
 	write('packages/lib/package.json', JSON.stringify({ name: 'lib', main: 'dist/index.mjs', dependencies: { inner: 'workspace:^' } }))
 	write('packages/inner/package.json', JSON.stringify({ name: 'inner', module: 'dist/inner.mjs' }))
@@ -102,6 +102,8 @@ describe('build stamp', () => {
 		expect(buildStatus(root, 'packages')).toMatchObject({ fresh: true })
 		expect(buildStatus(root, 'app')).toMatchObject({ fresh: false })
 		write('.output/server/index.mjs', 'built\n')
+		expect(buildStatus(root, 'app')).toMatchObject({ fresh: false, reason: expect.stringContaining('outputs are missing') })
+		write('.nuxt/tsconfig.json', '{}\n')
 		expect(buildStatus(root, 'app')).toMatchObject({ fresh: true })
 		write('src/index.ts', 'export const a = 4\n')
 		expect(buildStatus(root, 'app')).toMatchObject({ fresh: false, reason: expect.stringContaining('older than the sources') })

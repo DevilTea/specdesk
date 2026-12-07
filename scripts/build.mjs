@@ -89,11 +89,14 @@ export function workspaceDependencies(root = ROOT) {
 	return [...found.values()]
 }
 
-/** 建置產物是否還在：Nitro 伺服器的進入點，和每個相依套件 package.json 的 main/module 指向的檔案。 */
+/**
+ * 建置產物是否還在：Nitro 伺服器的進入點、Nuxt 產生的 .nuxt/tsconfig.json（測試的 tsconfig 延伸它，Vitest 轉譯測試時要讀），
+ * 和每個相依套件 package.json 的 main/module 指向的檔案。
+ */
 function outputsPresent(root, target) {
 	const packagesPresent = workspaceDependencies(root).every(({ directory, manifest }) => [manifest.main, manifest.module].filter(Boolean).every(entry => existsSync(join(root, directory, entry))))
 	if (target === 'packages') return packagesPresent
-	return packagesPresent && existsSync(join(root, '.output', 'server', 'index.mjs'))
+	return packagesPresent && existsSync(join(root, '.output', 'server', 'index.mjs')) && existsSync(join(root, '.nuxt', 'tsconfig.json'))
 }
 
 function readStamp(root) {
