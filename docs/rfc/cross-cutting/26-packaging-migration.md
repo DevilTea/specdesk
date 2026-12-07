@@ -87,8 +87,10 @@
 
 - **搬進 specdesk repo**〔共識：D304〕：`@deviltea/merifold` 和 `@deviltea/verdifold` 從 `DevilTea/deviltea-labs` 搬進這個 repo 的 `packages/merifold`、`packages/verdifold`。之後兩個套件的開發和維護都在這個 repo。
 - **仍是獨立的套件**〔共識：D304〕：兩者照樣可以獨立使用、獨立發布到 npm，保留套件名稱、exports 和 subpaths，各自有自己的版本。兩者都不能依賴 specdesk app。
+  - 暫時不發布〔共識：D308〕：2026-12-07 決定 merifold、verdifold 和 §8.2 的新共用套件暫時不發布到 npm，只在 specdesk 使用，保留未來獨立發布的可能，見 §6.3。
 - **遷移那一輪只搬家**〔共識：D304〕：不改 API，不加功能。
 - **發布入口和來源 repo 之後才處理**〔共識：D304〕：npm 發布入口的切換（Trusted Publisher）和 deviltea-labs 的退役，等遷移 PR 驗收、owner 確認切換方式之後才做。這樣不會有兩個 repo 同時是維護或發布的入口。
+  - 發布入口的切換沒有時程〔共識：D308〕：等 owner 決定恢復發布時才做；在那之前兩個 repo 都不發布這些套件。
 - **和 D234 的關係**〔共識：D304〕：D304 補充 D234。specdesk 以 merifold 為相依套件，這點不變。
   - 套件放在同一個 repo，不改變 D234 的能力歸屬：哪些能力加進 merifold、哪些留在 specdesk 的整合層，仍照 D234 的準則判斷（[11](../domains/11-semantic-spec.md) §7.4）〔推得：D234、D304〕。
 - **舊的來源敘述**〔推得：D304〕：RFC 和計畫裡指向 deviltea-labs 的來源（例如 merifold 0.2.0 的發布 issue、試作的證據）是當時的歷史紀錄，照原樣保留；套件日後的維護來源以 D304 為準。
@@ -102,9 +104,19 @@
   - 決策表的檢查（完整性、矛盾和重疊、到不了的規則、D263 的跨模型檢查）和 Verdifold 的可分析性要求有多少重疊。
   - 如果改用或共用，決策表的格式（11 §8）是不是 Workspace 的 schema 改變，比照 D250 對 merifold Config 的處理。
 
+### 6.3 暫時不發布〔共識：見各條〕
+
+- **只在 specdesk 使用**〔共識：D308〕：merifold、verdifold 和 D307 的新共用套件暫時不發布到 npm，只在 specdesk 使用，保留未來獨立發布的可能。
+- **npm 上的現況**〔共識：D308〕：merifold 既有的版本（0.0.0-stage 到 0.2.0）照舊留在 npm；verdifold 不註冊。
+- **保留獨立發布的意思**〔推得：D304、D308〕：每個套件維持自己的 package.json、名稱、版本和 exports，不依賴 specdesk app；打包後能在 workspace 外安裝和匯入，用 pack smoke 檢查。
+- **specdesk 發佈物的風險**〔推得：D308〕：specdesk 自己的打包（npm tarball、容器映像）目前把 merifold 解析成 npm 上的 0.2.0。workspace 裡的 merifold 一旦和 0.2.0 分歧，specdesk 的發佈物就要把 workspace 套件一起打包，不能再依賴 registry。
+  - 打包方式（例如 bundle 進發佈物，或改用其他方式）還沒決定〔待討論〕。
+
 ## 7. 待研究：Expression、Predicate、Operation Contract〔待討論〕
 
 這一節記錄 owner 在 2026-12-07 講明的研究方向。沒有決定編號，不是定案的 API；Expression、Predicate、Operation Contract 是研究用的稱呼。每一小節分成三部分：owner 講明的前提、待驗證的問題、研究要回答什麼和什麼結果會推翻這個方向。這些研究是遷移（D304）之後的下一步，不阻擋遷移。
+
+- **方向已接受**〔共識：D306〕：2026-12-07 owner 接受以這些研究為基礎的語意規格發展方向，內容見 §8。§7.1、§7.3 的前提不變；§7.4 的接點問題保留，在 spike 和之後的討論中回答。這一節的具體格式和語法仍然待討論。
 
 ### 7.1 Formula 和 Predicate 的缺口
 
@@ -123,7 +135,8 @@
 
 - **前提**（owner 講明的方向）：
   - 契約不綁死在 FSM 上。
-  - 先不新增第三個公開套件，也不承諾這一層最後放在哪裡。
+  - ~~先不新增第三個公開套件，也不承諾這一層最後放在哪裡。~~ 2026-12-07 由 D307 修訂：Expression（名詞和型別、Formula、Predicate）放在新的第三個共用套件（§8.2）〔共識：D307〕。
+    - Operation Contract 本身放在哪一層，D307 沒有寫明〔待討論〕。
 - **待驗證**：
   - 能不能重用 Predicate 表達 precondition、postcondition 和 frame condition（操作沒有改到的部分維持不變）。
   - Merifold 的事件可以引用契約；pure function 或 API 也可以單獨使用同一份契約，不需要 FSM。
@@ -152,4 +165,41 @@
 3. D232 的「模型管順序，Rule 管條件」：Operation Contract 的 precondition 和 condition Rule 是同一件事，還是兩層？Merifold 的事件引用契約時，條件的權威在 Rule 還是契約？
 4. 語意規格已經有 Contract 節點（D260，[11](../domains/11-semantic-spec.md) §2），範圍是 OpenAPI 表達不了的外部契約和跨 Feature 的義務。Operation Contract 和它是不是同一個概念，名稱會不會混淆？
 5. Solver 回報的「未完成」，和 D265 的四種診斷（特別是「未完成」和「檢查沒有完成」）怎麼對應？
-6. Expression 的求值和依賴追蹤如果放進 merifold 或 verdifold，是否符合 D234「需要套件內部時才加進套件」的準則？
+6. ~~Expression 的求值和依賴追蹤如果放進 merifold 或 verdifold，是否符合 D234「需要套件內部時才加進套件」的準則？~~ Expression 放在新的第三個共用套件，不放進 merifold 或 verdifold（D307，§8.2）。
+
+## 8. 語意規格之後的發展方向和套件分工〔共識：見各條〕
+
+### 8.1 方向
+
+- **定位**〔共識：D306〕：這是語意規格之後的發展方向，不是第 1 階段的工作項目，也不改現有的計畫。具體格式、語法、儲存位置，以及要不要納入哪個階段，由訂單付款案例的 spike（§7.3）結果決定，再由 owner 確認。
+- **範圍**〔共識：D306〕：只在出錯代價高的地方要求正規化，文字 Rule 照樣允許。spike 結果不好就不納入。
+- **規格路徑新增兩步**〔共識：D306〕：
+  - 名詞和資料：有型別的定義，包括欄位、型別、單位、範圍、精度、列舉。決策表的 domain、公式的輸入、Scenario 的數值都引用同一份定義。
+  - 公式和判斷：Formula 和 Predicate 共用一套 Expression，Predicate 是回傳 Boolean 的 Expression。四捨五入和精度寫在公式上。invariant 的內容可以寫成 Predicate。公式只定義一次，其他地方用引用。
+- **調整三步**〔共識：D306〕：
+  - 條件：決策表可以引用名詞和公式，數值條件寫成區間。
+  - 例子：Scenario 的數值綁到名詞，支援例子表。
+  - 驗證：加上一致性檢查。例子拿去跑決策表和公式，結論不同是已知矛盾；公式求不出值是未完成；solver 不支援的證明是檢查沒有完成。
+- **證據分四層，並標示層級**〔共識：D306〕：
+  1. 結構正確。
+  2. 例子求值一致。
+  3. 抽樣性質：只能標成「抽樣通過」。
+  4. 證明：只限 solver 處理得了的片段；處理不了時回報未完成，不放寬。
+- **審查和交接**〔共識：D306〕：審查時從結構產生文字，和 statement 並排比對；交接的每一項證據都帶層級。
+- **具體格式和語法**〔待討論〕：名詞、公式、區間、例子表的格式和儲存位置，以及上面的檢查和既有的診斷、驗證依據怎麼對應，由 spike 決定。
+
+### 8.2 共用和組合的分工
+
+- **通用的部分放在套件裡**〔共識：D307〕：能共用的通用格式和分析能力放在套件裡。merifold、verdifold 和新的共用格式之間能共用就共用，不各自定義相容的 schema。
+- **SpecDesk 自己的概念留在 SpecDesk**〔共識：D307〕：錨點、驗證依據的種類、readiness、Impact、覆蓋、證據層級的標示、留言串。
+- **merifold 不碰資料**〔共識：D307〕：事件只用名稱或 ID 引用契約，不求值，維持 D305。
+- **組合在 SpecDesk 做**〔共識：D307〕：把引用接起來、求值、一致性檢查、交接內容。
+- **Expression 放在新的第三個共用套件**〔共識：D307〕：名詞和型別、Formula、Predicate 都在這個套件。這修訂了 §7.2 原本的「先不新增第三個公開套件」。
+- **新套件的位置**〔推得：D304、D307〕：和 merifold、verdifold 一樣放在這個 repo 的 `packages/`，是可以獨立使用、獨立發布的 npm 套件，不能依賴 specdesk app。
+- **還沒決定的部分**〔待討論〕：
+  - 套件名稱。
+  - ~~建立和首次發布的時機。目前沒有授權實作，也沒有授權發布。~~ 2026-12-07 依 D308 改成：套件在訂單付款 spike 開始時建立，直接在 `packages/` 建成獨立套件；發布照 D308 暫時不發布（§6.3）〔共識：D308〕。
+  - verdifold 是否、何時改用這個套件。verdifold 既有的驗證契約和數值語意不放寬。
+  - merifold 是否需要依賴這個套件。依 D307，merifold 只引用名稱，預設不需要。
+  - 共用格式要有自己的版本號；格式改變等於 Workspace 的 schema 改變，比照 D250 對 merifold Config 的處理。
+  - SpecDesk 的決策表（P1-20）是否改用共用格式。照 D112，第一次公開發佈前可以調整，但要排工作項目。
