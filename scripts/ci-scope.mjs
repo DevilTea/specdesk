@@ -10,6 +10,10 @@
 //   reason=<說明>
 //   test-shards=[1,2,...]   測試分片的矩陣（scripts/test-plan.mjs 的 CI_SHARDS）
 //   postgres-shards=[1,...]
+//
+// 改壞規則的變更不能用自己的規則判自己：ci.yml 的 scope job 先執行比較基準（base）那份 ci-scope.mjs，base 的規則沒有
+// 判成「只改文件」、或取不到 base 的規則時，用 --force-heavy <原因> 要求這份也全跑。兩份都判成只改文件才略過。
+// 改到判斷規則和測試基礎設施（RULE_PATHS）一律全跑。
 
 import { execFileSync } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
@@ -24,8 +28,24 @@ import { CI_SHARDS } from './test-plan.mjs'
  */
 export const DOCS_READ_BY_CODE = Object.freeze(['docs/research/'])
 
+/**
+ * 判斷規則和測試基礎設施：範圍判斷、gate、分片、建置、CI 設定、Vitest 設定、套件的 manifest 和 lockfile。
+ * 改到這些一律全跑（它們本來就不在白名單裡；這裡明列，讓將來放寬白名單時也不會略過它們）。
+ */
+export const RULE_PATHS = Object.freeze([
+	/^scripts\/(?:ci-scope|ci-gate|test-plan|test-run|build)\.mjs$/u,
+	/^\.github\//u,
+	/^vitest\.config\.[cm]?[jt]s$/u,
+	/^tests\/support\/(?:test-timings\.json|global-setup\.ts|specdesk-home-guard\.ts)$/u,
+	/(?:^|\/)package\.json$/u,
+	/(?:^|\/)pnpm-lock\.yaml$/u,
+	/^pnpm-workspace\.yaml$/u,
+	/^\.npmrc$/u,
+])
+
 /** 這個路徑是否確定和測試、建置無關：根目錄的 Markdown，以及 docs/ 底下（DOCS_READ_BY_CODE 除外）。 */
 export function isSkippable(path) {
+	if (RULE_PATHS.some(pattern => pattern.test(path))) return false
 	if (/^[^/]+\.md$/u.test(path)) return true
 	return path.startsWith('docs/') && !DOCS_READ_BY_CODE.some(prefix => path.startsWith(prefix))
 }
@@ -71,7 +91,10 @@ function option(argv, name) {
 }
 
 function main(argv) {
-	const result = decide({ event: option(argv, '--event'), base: option(argv, '--base') || undefined, head: option(argv, '--head') || undefined })
+	const forced = option(argv, '--force-heavy')
+	const result = forced
+		? { heavy: true, reason: forced.replaceAll('\n', ' ') }
+		: decide({ event: option(argv, '--event'), base: option(argv, '--base') || undefined, head: option(argv, '--head') || undefined })
 	const shards = suite => JSON.stringify(Array.from({ length: CI_SHARDS[suite] }, (_, index) => index + 1))
 	const lines = [`heavy=${result.heavy}`, `reason=${result.reason}`, `test-shards=${shards('all')}`, `postgres-shards=${shards('postgres')}`]
 	for (const line of lines) console.log(line)

@@ -69,7 +69,24 @@ jobs:
           elif [ "$EVENT" = workflow_dispatch ] && [ -n "$SCOPE_BASE" ]; then
             base=FETCH_HEAD
           fi
-          node scripts/ci-scope.mjs --event "$EVENT" --base "$base" --head HEAD
+          # 改壞判斷規則的變更不能用自己的規則判自己：先用比較基準那份 ci-scope.mjs（和它 import 的 test-plan.mjs）判斷，
+          # 它沒有判成只改文件、或取不到、執行失敗時，這次一律全跑。
+          force=()
+          if [ -n "$base" ]; then
+            rules="$RUNNER_TEMP/base-rules/scripts"
+            mkdir -p "$rules"
+            if git show "$base:scripts/ci-scope.mjs" > "$rules/ci-scope.mjs" 2>/dev/null \
+              && git show "$base:scripts/test-plan.mjs" > "$rules/test-plan.mjs" 2>/dev/null \
+              && base_result="$(env -u GITHUB_OUTPUT node "$rules/ci-scope.mjs" --event "$EVENT" --base "$base" --head HEAD)"; then
+              echo "Base rules: $(printf '%s\n' "$base_result" | grep -E '^(heavy|reason)=' | tr '\n' ' ')"
+              if ! printf '%s\n' "$base_result" | grep -qx 'heavy=false'; then
+                force=(--force-heavy 'the scope rules of the comparison base run everything')
+              fi
+            else
+              force=(--force-heavy 'the scope rules of the comparison base are missing or failed, so everything runs')
+            fi
+          fi
+          node scripts/ci-scope.mjs --event "$EVENT" --base "$base" --head HEAD "${force[@]}"
 
   static:
     name: lint & typecheck
@@ -374,11 +391,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # 兩層歷史：第一個 parent（PR 的 base、main 的前一個 commit）那份 gate 規則也要通過，改壞 gate 規則的變更不能只用
+      # 自己的規則判自己。
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - name: Check the job results
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: node scripts/ci-gate.mjs --always scope,static
+        run: |
+          node scripts/ci-gate.mjs --always scope,static
+          if git show HEAD^1:scripts/ci-gate.mjs > "$RUNNER_TEMP/base-ci-gate.mjs" 2>/dev/null; then
+            echo 'The gate rules of the first parent:'
+            node "$RUNNER_TEMP/base-ci-gate.mjs" --always scope,static
+          else
+            echo 'The first parent has no scripts/ci-gate.mjs; only the gate rules of this commit apply.'
+          fi
       - uses: actions/download-artifact@v4
         if: needs.scope.outputs.heavy == 'true'
         with:
