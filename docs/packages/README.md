@@ -396,3 +396,35 @@ catalog 的 specifier 和 labs 相同（只搬用到的項目）。直接相依�
 | `smoke:package` 只裝 specdesk 的 tarball | 通過（見「specdesk 的 npm tarball」） |
 | Dockerfile（乾淨 clone `docker build`） | 建置成功，三個階段的檢查通過；映像的 `node_modules` 沒有 `bedrock`、`@deviltea`，`.output/server/chunks/nitro/nitro.mjs` 含有 lifecycle 的程式。`node scripts/smoke-image.mjs image` 通過（本機不能改 /etc/hosts，用 `--import` 在 process 裡把 `specdesk.test` 解析成 127.0.0.1）；compose smoke 沒有跑 |
 | `node docs/rfc/tools/check.mjs` | 通過 |
+
+## D311 和 expression 的驗證紀錄
+
+2026-12-07 在分支 `feat/bedrock`（`668c88fc`，review 修正之後的 `31b3d4ff` 另外重跑 bedrock 和 specdesk 的檢查）、本機（Linux，12 核，Node 24.20.0）實際執行的結果。specdesk 的 build 和測試在 scratchpad 的乾淨 clone 跑，資料目錄用暫時的 `SPECDESK_HOME`。
+
+| 檢查 | 結果 |
+| --- | --- |
+| bedrock `test`（含 coverage） | `31b3d4ff`：42 個檔案、682 個測試通過（lifecycle 373、decision 282 和改名前相同，expression 新增 27）；整體 98.79／97.02／99.49／98.81；core 100%，decision 99.08／97.45／100／99.03，expression 97.45／94.95／96.07／97.84，lifecycle 98.93／97.55／100／98.89 |
+| `pnpm packages:check`（乾淨 clone，`31b3d4ff`） | 通過（build、lint、typecheck 五份 tsconfig、test、打包後的使用端檢查） |
+| CI 的 packages job 在 Node 22（乾淨 clone，`31b3d4ff`） | typecheck、build、test（682）、pack 加 `verify-tarball.mjs` 都通過 |
+| 打包後的使用端檢查加上 `BEDROCK_NODE22`、`BEDROCK_CHROMIUM` | lifecycle、decision、expression 都通過（Node 24.20.0、Node 22.23.5、Chrome for Testing 153） |
+| `dist` 比對（改名） | 見「D311：命名和共用」：lifecycle、decision 的 `.mjs` 把新名稱換回舊名稱、export 清單排序之後和改名前逐字相同 |
+| `dist` 比對（十進位搬到 core） | lifecycle 逐字相同；decision 去掉來源路徑註解之後，158 個頂層宣告區塊完全相同，只差函式宣告的先後 |
+| specdesk `pnpm check`（乾淨 clone，`668c88fc` 和 `31b3d4ff` 各一次） | 兩次都通過：123 個測試檔通過、1 個略過，1932 個測試通過、11 個略過；smoke:package、smoke:server 通過。中途的一次執行（改名的 commit，高負載時）有 2 個瀏覽器和 acceptance 測試檔失敗（連線被拒、逾時），單獨重跑 43 個測試全部通過 |
+| lifecycle 的整合測試 | `tests/lifecycles.test.ts`、`lifecycle-lint`、`lifecycle-rename`、`derived-paths`、`coverage`、`semantic-gherkin` 共 144 個測試通過；`tests/lifecycles.test.ts` 釘住的 schema sha256 沒有變 |
+| Dockerfile（乾淨 clone `docker build`，`668c88fc`） | 建置成功；映像的 `node_modules` 沒有 `bedrock`、`@deviltea`；image smoke 通過；compose smoke 沒有跑 |
+| `node docs/rfc/tools/check.mjs` | 通過 |
+| 訂單付款 spike | `node docs/research/2026-12-07-order-payment-spike/run.mjs` 的輸出存在 `output.txt`；目錄改名和 review 修正之後重跑，輸出逐字相同 |
+| review 的兩個 should-fix | 引用鏈和數值大小的 6 個新測試（`limits.unit.test.ts`），其中 5 個在修正前的程式上失敗（`RangeError: Maximum call stack size exceeded`、算 1677 萬位的大數要 3 秒以上） |
+
+### Mutation testing（D311 和十進位搬移之後）
+
+都是完整、非 incremental 的執行，concurrency 照設定檔（4），在乾淨 clone（`daf18752`；之後到 `31b3d4ff` 的 bedrock 修改只在 expression，不在 mutation 的範圍）。
+
+| target | 分數 | killed | timeout | survived | no coverage | errors | 門檻 90 | 時間 | 遷移時（3f61d15f 以前） |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| lifecycle（4935 個 mutant） | 90.92% | 4453 | 34 | 427 | 21 | 0 | 通過 | 16 分 49 秒 | 90.92%、4453／34／427／21／0（concurrency 4，15 分 19 秒）：完全相同 |
+| decision（5424 個 mutant，含搬到 core 的 `decimal.ts` 的 134 個） | 90.52% | 4845 | 52 | 475 | 38 | 14 | 通過 | 74 分 43 秒 | 90.54%、4845／53／474／38／14（concurrency 10，42 分 54 秒）：killed 相同，1 個 timeout 變成 survived |
+
+- decision 這次照設定檔的 concurrency 4 跑（遷移時用 10）。差的 1 個 mutant 在 timeout 和 survived 之間換邊，killed 數相同；timeout 對負載和平行度敏感，這個差異是預期內的。不算 timeout 時，兩次都是 4845／5410 ＝ 89.56%，離門檻的距離沒有改善，遷移時的提醒照舊。
+- decision 的 14 個 errors 照舊都在 `schema.ts`（Stryker 不計入分數）。
+- expression 不是 mutation 的 target（owner 指定 lifecycle、decision 兩個）。
