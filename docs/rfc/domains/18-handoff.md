@@ -50,26 +50,28 @@ ImplementationContext
 
 ### 2.1 Lifecycle、決策表和衍生路徑〔共識：D250〕
 
-- **pin 的單位**〔共識：D247〕：`pinned.resources` 除了檔案的 revision，另外記每個內嵌節點（Rule、Clause）的 digest；版本一致性以節點為單位判斷，是否過期以 digest 為準（§2「版本一致性」）〔共識：D281〕。
+- ~~**pin 的單位**〔共識：D247〕：`pinned.resources` 除了檔案的 revision，另外記每個內嵌節點（Rule、Clause）的 digest；~~ 2026-12-07 由 D321 修訂：每個 Rule、Clause 是自己的資源，`pinned.resources` 每個節點一筆〔共識：D321〕。版本一致性以節點為單位判斷，是否過期以 digest 為準（§2「版本一致性」）〔共識：D281〕。
 - **展開**：展開規則第 1 步之後，從範圍內的節點沿第 1 階段新增的結構性引用（[21](../cross-cutting/21-relations.md) §2）再走一步，不遞迴：
   - 範圍內的 Rule、Clause 有錨點，或決策表的條件引用 Lifecycle 時，加上那個 Lifecycle（整份，不切片）。Clause 和 Rule 一樣。
   - 範圍內的 Scenario 帶 `eventPath` 時，加上那個 Lifecycle。
-  - Rule、Clause 文字裡 `{{ref:…}}` 的目標只列出參照（ref、title、uri），不展開它的內容，也不從它再往下展開；Developer Agent 需要時透過 `uri` 讀取。
+  - Rule、Clause 文字裡 ~~`{{ref:…}}`~~ 引用片段（D324）的目標只列出參照（ref、title、uri），不展開它的內容，也不從它再往下展開；Developer Agent 需要時透過 `uri` 讀取。
   - 範圍也可以直接是一個 Lifecycle，這時從錨定在它上面的 Rule、Clause 開始，照第 1 步展開到它們的 Feature、Contract。
 - **輸出**：`ImplementationContext` 新增一個欄位：
 
   ```text
   lifecycles[]: {
-    ref, digest,                  # digest 是 model（merifold Config）的 canonical JSON 雜湊，列進 pinned；只改外殼的說明不會變（11 §7.2）
+    ref, digest,                  # digest 是 model（merifold Config）的 canonical JSON 雜湊，列進 pinned；只改外殼的說明不會變（11 §7.2）；D323 之後改成行為投影的雜湊
     enabled,                      # 可用事件表：每個可達狀態可以發生哪些事件、會到哪裡
     anchors: { [event|state]: ruleRef[] },   # 每個轉換、狀態錨定的 Rule 和種類
     derivedPaths[],               # 模型衍生的測試路徑，覆蓋方式同 11 §7.5
-    assertions,                   # verifyAssertions 的結果；每個 assertion 標明必要或探索性（D265；標示在外殼，沒標示算探索性，D277）
+    assertions,                   # verifyAssertions 的結果；每個 assertion 標明必要或探索性（D265；D323 之後標示在 assertion 元素上，必填）
     diagnostics[]                 # 11 §7.4 整合層檢查的結果，標明四種診斷的哪一種（D265）
   }                               # 每一項分析結果都附上固定的假設說明（D263）
   ```
 
   決策表是 Rule、Clause 的內容，跟著 `items[]` 交付，附上檢查器的結果。
+- **Lifecycle 的 digest**〔共識：D323〕：上面 `lifecycles[].digest` 在 D323 之後以行為的投影計算（結構和 ID），不含說明和 `key`；只改說明照樣不會讓交接過期。
+- **結構化內文的交接內容**〔共識：D320〕：名詞、公式、Predicate、決策表、例子表在交接裡怎麼展開和輸出，和 W-03 一起設計，P1-16、P1-25 的相關部分拉進 W-03 實作。展開規則、新欄位和證據層級的寫法由 W-03 的設計定案〔待討論〕；W-03 設計第二版 §4.3 是草案。
 - **假設說明**〔共識：D263〕：每一項 Lifecycle 分析結果都附上固定的假設說明：條件事件是環境的自由選擇；不含資料；不算次數，也沒有時間。
   - 決策表的條件引用兩份不同的 Lifecycle 時，假設說明另外寫明：兩份 Lifecycle 的可達狀態直接相乘，不推論兩者的關聯（可能多報，不會漏報）〔共識：D282〕。
 - **證據的欄位**〔共識：D265〕：交接的每一項證據都帶種類（kind）、主張（claim）和假設（assumptions）；標示寫出實際檢查了什麼，不寫籠統的「經過檢查」（[11](11-semantic-spec.md) §6）。
@@ -78,7 +80,7 @@ ImplementationContext
 - **`readiness` 的核心檢查項目增加**（01 §3 的 G2 表已經補上 D241、D242、D264、D265 的部分）：
   - 錨點、決策表條件、`eventPath` 的目標不存在或已軟刪除：照 D110 列為阻擋，和其他引用相同〔推得：D110、D241〕。
   - ~~範圍內的 Lifecycle 有 `define()` 的 warning、條件事件沒有 condition Rule（D232）、assertion FAIL、整合層 lint 的診斷、「檢查沒有完成」，或決策表有缺口、矛盾，或「狀態 × 操作」表有沒答案的格子：列進 `advisory`，不阻擋（D241）~~：2026-12-03 依 D265 改成下一條。
-  - 範圍內 Lifecycle 和決策表的診斷分成 [11](11-semantic-spec.md) §7.4 的四種（各診斷的歸屬見 D276），每一項標明種類〔共識：D265〕：已知矛盾（例如 unique 下的矛盾、必要 assertion 的 FAIL）列進 `blocking`，人已經用 Decision 豁免、而且節點內容沒有改變的除外（Lifecycle 的矛盾看 `model` 的 digest，D278）；未完成和檢查沒有完成列進 `advisory`〔共識：D241、D265〕。
+  - 範圍內 Lifecycle 和決策表的診斷分成 [11](11-semantic-spec.md) §7.4 的四種（各診斷的歸屬見 D276），每一項標明種類〔共識：D265〕：已知矛盾（例如 unique 下的矛盾、必要 assertion 的 FAIL）列進 `blocking`，人已經用 Decision 豁免、而且節點內容沒有改變的除外（Lifecycle 的矛盾看 `model` 的 digest，D278；牽涉多個節點的矛盾看每個牽涉節點的 digest，D329）；未完成和檢查沒有完成列進 `advisory`〔共識：D241、D265〕。
   - 檢查標示寫出實際檢查了什麼，本身不影響測試依據覆蓋（[11](11-semantic-spec.md) §6）〔共識：D265〕。
   - ~~測試依據覆蓋承認衍生路徑：錨定在轉換上的 permission、invariant Rule 可以由衍生路徑示範，顯示成「衍生」（D242、D248）~~：2026-12-03 依 D264 改成下一條。
   - 測試依據覆蓋：每條 Rule、Clause 至少有一個被接受的驗證依據，回報依據的種類（Scenario、測試案例、通過檢查器的決策表、invariant 錨點、人在 review 接受的其他依據，見 [11](11-semantic-spec.md) §6）；permission Rule 的事件可達只顯示「事件可達」，不算覆蓋；預設不阻擋〔共識：D264〕。

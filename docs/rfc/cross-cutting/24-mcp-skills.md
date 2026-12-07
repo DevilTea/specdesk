@@ -31,25 +31,31 @@
 | 變更集的生命週期 | 標成可以審查、改標題、放棄變更集（D132、D145） |
 | 影響確認和通知 | 開影響確認串、mention 成員或職責、讀取收件匣（D148、D150）；確認只能由人在 Workbench 執行 |
 | 證據擷取 | 對變更集、長期分支或 tag 觸發正式證據的擷取（D170） |
-| 既有工具 | View、Flow、Review、證據，沿用並依 #491 精簡 |
+| 既有工具 | View、Flow、Review、證據，沿用並依 #491 精簡；View 的撰寫操作（SourcePatch 或以 ID 定位的操作）在第 2 階段開工前和 UI 的 IR 一起決定（D334） |
 
 **第 1 階段補充的工具**〔共識：D250〕：上表的分組不變，以下是第 1 階段在既有分組裡增加的能力；名稱照樣在實作時決定。
 
 | 分組 | 增加的能力 |
 | --- | --- |
-| 語意節點的批次寫入工具 | 操作種類加上 Lifecycle 的建立、修改、軟刪除；Rule、Clause 的 `anchors` 和決策表；Scenario 的 `eventPath`；statement 裡的 `{{ref:<內部 ID>}}` 引用（[21](21-relations.md) §2）。`define()` 的 error 和 [11](../domains/11-semantic-spec.md) §2 的寫入錯誤讓整批寫入失敗，其他檢查結果附在回應的診斷裡；同一批裡新建的資源用暫時代號互相引用（見下方）；代號只在同一次工具呼叫裡有效，範例資料、Asset 這些有自己工具的資源要先建立，再用它的 ID 引用〔推得：D250〕 |
+| 語意節點的批次寫入工具 | 操作種類加上 Lifecycle 的建立、修改、軟刪除；Rule、Clause 的 `anchors` 和決策表；Scenario 的 `eventPath`；statement 裡的 ~~`{{ref:<內部 ID>}}`~~ 引用（D324 之後是片段陣列，[21](21-relations.md) §2）。`define()` 的 error 和 [11](../domains/11-semantic-spec.md) §2 的寫入錯誤讓整批寫入失敗，其他檢查結果附在回應的診斷裡；同一批裡新建的資源用暫時代號互相引用（見下方）；代號只在同一次工具呼叫裡有效，範例資料、Asset 這些有自己工具的資源要先建立，再用它的 ID 引用〔推得：D250〕 |
 | 語意節點的讀取工具 | 讀一個 Lifecycle 時可以選檢視：模型、可用事件表、折疊後的抽象圖、mermaid 狀態圖、錨點對照（[11](../domains/11-semantic-spec.md) §7.5）；讀決策表時附上檢查器的結果 |
 | `validate(scope?)` | 包含 Lifecycle 和決策表的全部檢查（[11](../domains/11-semantic-spec.md) §7.4、§8） |
 | 衍生的 Scenario | 依 Lifecycle 和覆蓋方式回傳模型衍生的 Scenario 和測試路徑，不寫入任何資源；在模型上重放一條 `eventPath`，回傳走到的狀態或走不通的位置 |
-| 通用的原子改名 | 支援 Lifecycle 的 member、狀態和事件名稱（[20](20-storage-identity.md) §3） |
+| 通用的原子改名 | ~~支援 Lifecycle 的 member、狀態和事件名稱（[20](20-storage-identity.md) §3）~~ D323 之後 Lifecycle 改名只改元素的 `key`，用一般的寫入，不需要原子改名 |
 | `get_impact(refs \| base)` | 被改的是 Lifecycle 時附上行為差異（[21](21-relations.md) §5） |
 | Review | 開留言串、回覆、標成 `ready`，錨點照 [27](27-review.md) §3；resolve、dismiss 和接受 `ready` 只能由人執行，不列在 MCP（定案權限不能給 Agent token，D122）。開影響確認串在上表「影響確認和通知」那一組，人和 Agent 都能開；確認（resolve）只在 Workbench（D148） |
 
 - Gherkin 匯出照 D59 走 API，不另外提供 MCP 工具；Agent 要看 Gherkin 時用「衍生的 Scenario」或讀 Scenario 的步驟〔共識：D250〕。
 - **批次裡的暫時代號**〔共識：D250〕：新資源的 ID 由工具配發（D134），呼叫端事先不知道，所以同一批裡「建立 Feature 和它的 Rule，再建立 `demonstrates` 這條 Rule 的 Scenario」需要另一種寫法。
-  - 建立操作可以帶一個暫時代號，例如 `"alias": "tmp:feature1"`；同一批的其他操作在任何寫內部 ID 的地方都可以改寫 `tmp:` 開頭的代號，包括關聯、`{{ref:…}}`、`anchors` 的 `lifecycleId`、`eventPath`、決策表條件的 `lifecycleId`。
+  - 建立操作可以帶一個暫時代號，例如 `"alias": "tmp:feature1"`；同一批的其他操作在任何寫內部 ID 的地方都可以改寫 `tmp:` 開頭的代號，包括關聯、~~`{{ref:…}}`~~ statement 的引用片段（D324）、`anchors` 的 `lifecycleId`、`eventPath`、決策表條件的 `lifecycleId`。
   - 代號只在這一次呼叫裡有效，交易裡先配發 ID、再把代號換成 ID，寫進檔案的一律是內部 ID。
   - 回應附上代號 → ID 的對照表。代號重複、或引用了這一批沒有定義的代號時，整批拒絕。
+
+**結構化內文的工具**〔共識：見各條〕：
+
+- 讀寫工具接受和回傳名稱（名詞、公式、Predicate、決策表）和 Lifecycle 元素的 `key`，寫入時換成內部 ID〔共識：D323、D324〕；statement 的工具接受片段陣列，也可以接受字串再轉換〔共識：D324〕。
+- 提供唯讀的試算工具：在變更集上對給定的輸入算公式、Predicate 和決策表，不寫入；工具說明寫明預期值要從需求寫，不照抄算出來的值〔共識：D328〕。
+- 工具的名稱、參數和查名稱的讀取工具，和 W-03 一起設計〔待討論〕；W-03 設計第二版 §5 是草案。
 
 **依專案提供端點**〔共識：D117、D123〕：每個專案有自己的 MCP 端點（例如 `/projects/<slug>/mcp`），token 只屬於一個專案。
 
@@ -77,6 +83,7 @@
   1. 撰寫方法：句型（把 EARS 的句型對應到錨點和 Rule；把 Design by Contract 的前置條件、後置條件、不變式對應到錨點的種類）、粒度、每條需求都要回答的失敗和例外問題、表示法的選擇、定義放在哪裡；
   2. 審查準則：給 review Agent 和人用，依 IEEE 29148 的品質特性。
 - skill 列出不該用 Lifecycle 的反例〔共識：D262〕。
+- skill 裡結構化內文的部分和 W-03 一起設計，P1-29 的相關部分拉進 W-03 實作〔共識：D320〕；skill 提醒預期值要從需求寫〔共識：D328〕。
 
 ## 3. 問題紀錄
 
