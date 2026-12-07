@@ -91,6 +91,7 @@
 | [widget.md](research/widget.md) | widget 套件調查摘要（2026-11-18） |
 | [w03-structured-content.md](research/w03-structured-content.md) | W-03 結構化內文的設計提案第二版（2026-12-07，研究紀錄；owner 的決定見 D320–D335） |
 | [decision-audit-2026-12-07.md](research/decision-audit-2026-12-07.md) | 決定審查：遷就既有實作的決定（2026-12-07，研究紀錄；owner 的決定見 D320–D335） |
+| [f00-foundation.md](research/f00-foundation.md) | 基礎重構的設計提案 F-00，含 Rule 和 Clause 合併的對照 F-B6（2026-12-08，〔草案〕，等 owner 確認） |
 
 ## 建議的討論順序
 

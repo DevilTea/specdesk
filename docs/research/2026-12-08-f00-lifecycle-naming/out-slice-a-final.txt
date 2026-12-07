@@ -1,0 +1,19 @@
+model slice-a-final.json
+reachable 52 52
+cases 52 52
+assertion verdicts {"canAlwaysFinish":"pass","claimCanBeLifted":"pass","claimedCannotMerge":"pass","cleanSyncKeepsApproval":"pass","conflictCanBeResolved":"pass","conflictedCannotMerge":"pass","draftCannotMerge":"pass","escapeHatch":"pass","mergeAttemptCanTerminate":"pass","ownMergeNeverConflicted":"pass","resolveVoidsApproval":"pass","writeLockedDuringMergeAndUnknown":"pass","writeVoidsApproval":"pass"} | id names same (by assertion): true
+dead ends / warnings  | 
+paths only with key names: 10 paths only with id names: 10 same order: false
+  key : changeTargetConflict changeTargetClean
+  key : changeTargetConflict changeTargetConflict
+  key : changeTargetConflict resolveConflict
+  id  : targetAdvancedConflict changeTargetClean
+  id  : targetAdvancedConflict targetAdvancedClean
+  id  : targetAdvancedConflict targetAdvancedConflict
+rename event write→zzWrite {"cases":52,"changed":0,"sameOrder":true}
+rename event abandon→aaAbandon {"cases":52,"changed":0,"sameOrder":true}
+rename event merge→aMerge {"cases":52,"changed":0,"sameOrder":false}
+rename state unsatisfied→aUnsat {"cases":52,"changed":0,"sameOrder":true}
+rename member sync→zSync {"cases":52,"changed":0,"sameOrder":true}
+rename event targetAdvancedConflict→aTargetAdvancedConflict {"cases":52,"changed":10,"sameOrder":false}
+rename event changeTargetConflict→zChangeTargetConflict {"cases":52,"changed":10,"sameOrder":false}
