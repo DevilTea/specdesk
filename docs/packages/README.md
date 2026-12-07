@@ -2,7 +2,7 @@
 
 `@deviltea/merifold` 和 `@deviltea/verdifold` 從 2026-12-07 起在這個 repo 的 `packages/` 開發。依 owner 的決定（D308），兩者暫時不發布到 npm，只在 specdesk 使用，但保留之後獨立發布的可能：各自的 `package.json`、名稱、版本、exports 不動，不依賴 specdesk app，CI 照樣打包並在 workspace 外安裝、匯入和執行。這份文件記錄遷移的來源和範圍、開發指令、specdesk 發佈物的風險，以及恢復發布時才需要的 Trusted Publisher 切換步驟。
 
-依 D309，`packages/` 也照 D19 的語言規則：文件和程式碼註解用台灣繁體中文，識別名稱、錯誤訊息和執行時輸出的字串維持原文。這次遷移只翻譯新寫的內容（`packages/README.md`、新加的設定和註解）；從 labs 匯入、還是英文的 README、docs 和註解，排在遷移之後的 PR（見「待辦」）。
+依 D309，`packages/` 也照 D19 的語言規則：文件和程式碼註解用台灣繁體中文，識別名稱、錯誤訊息和執行時輸出的字串維持原文。遷移時只翻譯新寫的內容（`packages/README.md`、新加的設定和註解）；從 labs 匯入的 README、docs 和註解在之後的 PR 翻譯完成，範圍、沒翻的部分和術語對照見「語言和術語對照」。
 
 **合併這個分支時一定要用 merge commit。** squash 或 rebase 會丟掉匯入的歷史和每個 commit 的 `Source-Commit` 對應；這份文件也引用匯入的 merge commit `941a5243`。
 
@@ -227,9 +227,72 @@ specdesk 的 `package.json` 寫 `"@deviltea/merifold": "workspace:*"`，`pnpm pa
 - `docs/migration/release-cutover.md`：Trusted Publishing 表、Merifold 和 Verdifold 段落改成說明已經搬到 specdesk。
 - `pnpm-lock.yaml` 和 catalog：移除只有這兩個套件用到的項目（例如 fast-check、ajv、Stryker）之前先確認其他套件沒有用。
 
+## 語言和術語對照
+
+依 D309，從 labs 匯入的英文內容已經翻成台灣繁體中文（分支 `docs/packages-zh-tw`）。
+
+**翻了什麼**
+
+- 文件：`packages/merifold` 的 README.md、AGENTS.md、`docs/migration/`、`docs/verification/`；`packages/verdifold` 的 README.md、`docs/`、`fixtures/specdesk/README.md`；`packages/docs/release-cutover.md`。歷史紀錄性質的文件也翻，但指令、輸出、數字、SHA、路徑和 URL 照原樣，裡面記錄的 labs 指令（例如 `pnpm docs:build`、`pnpm --filter @deviltea/tiny-state-machine build`）和「DevilTea Labs monorepo」等敘述也沒有改成 specdesk 的現況。
+- 註解：`packages/merifold/src/**`、`packages/verdifold/src/**`、`packages/scripts/**` 和 `packages/eslint.config.js` 的 `//`、`/* */` 和 JSDoc。README 和 docs 範例程式碼裡說明用的 `//` 註解也翻了；表示輸出值的註解（例如 `// 'done'`）照原樣。
+
+**沒有翻的部分和原因**
+
+- 識別名稱、字串常值（錯誤訊息、診斷訊息、例外文字、log、CLI 輸出）、`describe`／`it`／`test` 的名稱、快照、fixtures 和資料檔：屬於對外行為或測試資料（D304、D309）。
+- `packages/merifold/schema.json`（包括 description）和各 `package.json` 的欄位：會進發布物和 npm metadata。
+- `packages/merifold/research/specdesk-lifecycle-spike/**`：凍結的研究證據，逐 byte 保留。
+- `LICENSE`、eslint 的 disable 註解、URL。
+- `packages/verdifold/tests/oracles/z3_oracle.py` 開頭的 docstring：Python 的 docstring 是字串常值（`__doc__`），照「字串常值不改」的規則保留英文。
+- `packages/merifold/CLAUDE.md` 只有 `@AGENTS.md` 一行，不用翻。
+
+`tsdown` 會把註解保留在 `dist/*.mjs` 和 `dist/*.d.mts`，所以 build 產物裡的註解和 JSDoc 會跟著變成中文，chunk 檔名裡的內容 hash 也會改變；程式的 token（包括字串常值）和 `schema.json` 不變。
+
+**術語對照**（兩個套件共用；表裡沒有的技術詞依 `zh-tw-writing` 的原則處理，識別名稱一律保留原文）
+
+| 英文 | 譯法 | 說明 |
+| --- | --- | --- |
+| state machine、FSM | 狀態機、FSM | |
+| state、transition、event | 狀態、轉移、事件 | `kind: 'fsm'` 等識別名稱保留 |
+| composition、member、declaration | composition、成員、宣告 | composition 是 `kind` 的值，保留原文 |
+| snapshot | 快照 | |
+| macrostep、microstep | macrostep、microstep | 保留原文 |
+| signal、route、public event | signal、路由、公開事件 | |
+| observer、observable | observer、observable | observable 是 Config 的 key，保留原文 |
+| guard、assertion、predicate、atom | guard、assertion、predicate、atom | 保留原文 |
+| invariant、reachability、recoverability、response | 同英文 | assertion kind，保留原文 |
+| obligation | 義務 | verification obligation 譯「驗證義務」 |
+| witness、counterexample | witness、反例 | |
+| reachable、dead end、final | 可達、dead end、final | |
+| vacuous | 空真 | |
+| budget、limit、work units、ledger | 預算、上限、work 單位、帳本 | |
+| factorization、dependency group、partition | 分解、相依群組、分割 | |
+| projection、alignment | 投影、對齊 | |
+| test plan、case、negative probe、denominator | 測試計畫、案例、負向探測、分母 | merifold 的測試案例 |
+| case、fallback、branch | case、fallback、branch | verdifold 決策圖的分支 case，保留原文以免和測試案例混淆 |
+| coverage | 覆蓋、覆蓋率 | |
+| provenance | 來源 | |
+| consumer | 使用端 | packed consumer 譯「打包後的使用端」 |
+| genuine definition | 真正的 definition | 由 `define`／`createDefinition` 產生、通過身分檢查的 definition |
+| verification、validation | 驗證 | 兩者都譯「驗證」；verdifold M6 的 validation 文件稱「驗證紀錄」 |
+| validated definition、handle | 已驗證的 definition、handle | |
+| inspection | 檢視 | structural inspection 譯「結構檢視」 |
+| evaluation、evaluator | 求值、求值器 | |
+| domain | 值域 | |
+| constraint | 限制條件 | |
+| binding | binding | verdifold 的具名運算式和 Vue binding 都保留原文 |
+| shadowing | 遮蔽 | 也用於詞法遮蔽 |
+| narrowing | 收窄 | |
+| lowering、solver、formula | lowering、solver、formula | 保留原文 |
+| flattening、optimization | 攤平、最佳化 | |
+| invocation、invocation path | 呼叫、呼叫路徑 | |
+| First Match | First Match | |
+| mutation、mutant、survived、killed | mutation、mutant、存活、killed | |
+| tarball、fixture、oracle、runtime、schema | 同英文 | 保留原文 |
+| release、publish | release、發布 | |
+| ownership、borrow、dispose、destroy | 擁有權、借用、釋放、銷毀 | |
+
 ## 待辦
 
-- **翻譯匯入的內容**（D309）：遷移 merge 之後開 PR，把 `packages/merifold`、`packages/verdifold` 從 labs 匯入的 README、AGENTS.md、docs、測試和原始碼的註解，以及 `packages/scripts`、`packages/docs` 裡匯入的英文內容翻成台灣繁體中文。識別名稱、錯誤訊息和執行時輸出的字串維持原文；`packages/merifold/research/specdesk-lifecycle-spike` 是凍結的證據，不翻譯。
 - 恢復發布前，處理上面「恢復發布前要先處理的事」。
 
 ## 待決事項

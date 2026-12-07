@@ -42,6 +42,6 @@
 - `docs/rfc/`：架構 RFC；`docs/plan/`：實作計畫。
 - `packages/`：從 deviltea-labs 搬來的獨立 npm 套件 `@deviltea/merifold`、`@deviltea/verdifold`，由這個 repo 開發；目前不發布到 npm（D308），但保留獨立發布的可能（交接文件、風險和恢復發布的步驟見 [docs/packages/README.md](docs/packages/README.md)）。
   - 套件不能 import specdesk app 的任何程式碼，也不能依賴 root 的設定；specdesk 透過 `workspace:*` 使用 `packages/merifold` 的 build。
-  - `packages/` 也照 D19 的語言規則（D309）：文件和程式碼註解用台灣繁體中文；識別名稱、錯誤訊息和其他執行時輸出的字串維持原文，凍結的研究證據（`packages/merifold/research/specdesk-lifecycle-spike`）不翻譯。從 deviltea-labs 匯入、還是英文的內容在遷移之後另外翻譯（見交接文件的待辦）。
+  - `packages/` 也照 D19 的語言規則（D309）：文件和程式碼註解用台灣繁體中文；識別名稱、錯誤訊息和其他執行時輸出的字串維持原文，凍結的研究證據（`packages/merifold/research/specdesk-lifecycle-spike`）不翻譯。從 deviltea-labs 匯入的英文內容已經翻譯，術語對照見交接文件的「語言和術語對照」。
   - lint、typecheck、mutation 和發布工具在 `packages/package.json`（`specdesk-packages`），從 root 用 `pnpm packages:check`、`pnpm packages:lint`、`pnpm packages:mutation:<套件>` 執行。
   - workspace 的每個專案各有自己的 `pnpm-lock.yaml`（`sharedWorkspaceLockfile: false`），套件的工具不會改變 specdesk 的相依套件解析。

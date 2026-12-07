@@ -13,7 +13,7 @@
 
 - 套件不能 import SpecDesk app 的程式碼（`app/`、`server/`、`src/`、`bin/`），也不能依賴 repo root 的設定。
 - 發布版本以外，不要改套件的名稱、版本、exports、files、engines 和 peer dependencies。
-- 文件和程式碼註解用台灣繁體中文（D19、D309）；識別名稱、錯誤訊息和其他執行時輸出的字串維持原文。從 deviltea-labs 匯入、還是英文的 README、docs 和註解，在遷移之後另外翻譯。
+- 文件和程式碼註解用台灣繁體中文（D19、D309）；識別名稱、錯誤訊息和其他執行時輸出的字串維持原文。從 deviltea-labs 匯入的 README、docs 和註解已經翻譯，術語對照見 [docs/packages/README.md](../docs/packages/README.md#語言和術語對照)。
 - workspace 的每個專案各有自己的 `pnpm-lock.yaml`（`pnpm-workspace.yaml` 的 `sharedWorkspaceLockfile: false`），套件的工具不會改變 SpecDesk app 解析相依套件的結果。
 
 ## 配置
