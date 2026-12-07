@@ -11,6 +11,9 @@
 //
 // 輸入 hash 涵蓋 Git 追蹤和未追蹤（不含 .gitignore 忽略）的檔案內容，扣掉確定不影響建置產物的路徑（BUILD_IGNORED）。
 // 沒有 Git（例如容器映像的 build context）時不寫 stamp，--if-stale 一律重建、--verify 一律失敗。
+//
+// 不在 hash 裡的輸入：環境變數，以及 .gitignore 忽略的檔案（例如 .env）。目前 nuxt.config.ts 和建置流程都不讀它們，
+// 所以建置產物只由原始碼決定。之後建置如果開始讀環境變數或被忽略的檔案，要把它們加進 inputHashes，否則會沿用舊的產物。
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -90,11 +93,32 @@ export function workspaceDependencies(root = ROOT) {
 }
 
 /**
+ * 套件 package.json 宣告的進入點檔案：`main`、`module`、`types`，以及 `exports` 每個條目（含巢狀的條件）指向的檔案。
+ * 含 `*` 的 subpath pattern 沒有固定的檔案，略過。
+ */
+export function manifestEntryFiles(manifest) {
+	const files = new Set([manifest.main, manifest.module, manifest.types, manifest.typings].filter(entry => typeof entry === 'string'))
+	const visit = (value) => {
+		if (typeof value === 'string') {
+			if (!value.includes('*')) files.add(value)
+		}
+		else if (Array.isArray(value)) {
+			value.forEach(visit)
+		}
+		else if (value && typeof value === 'object') {
+			Object.values(value).forEach(visit)
+		}
+	}
+	visit(manifest.exports)
+	return [...files].sort()
+}
+
+/**
  * 建置產物是否還在：Nitro 伺服器的進入點、Nuxt 產生的 .nuxt/tsconfig.json（測試的 tsconfig 延伸它，Vitest 轉譯測試時要讀），
- * 和每個相依套件 package.json 的 main/module 指向的檔案。
+ * 和每個相依套件 package.json 宣告的進入點檔案（manifestEntryFiles）。
  */
 function outputsPresent(root, target) {
-	const packagesPresent = workspaceDependencies(root).every(({ directory, manifest }) => [manifest.main, manifest.module].filter(Boolean).every(entry => existsSync(join(root, directory, entry))))
+	const packagesPresent = workspaceDependencies(root).every(({ directory, manifest }) => manifestEntryFiles(manifest).every(entry => existsSync(join(root, directory, entry))))
 	if (target === 'packages') return packagesPresent
 	return packagesPresent && existsSync(join(root, '.output', 'server', 'index.mjs')) && existsSync(join(root, '.nuxt', 'tsconfig.json'))
 }
