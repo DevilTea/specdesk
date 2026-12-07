@@ -1,4 +1,4 @@
-import { generateTestPlan, type Snapshot, type TestPlanLimits } from '@deviltea/merifold'
+import { generateTestPlan, type Snapshot, type TestPlanLimits } from 'bedrock/lifecycle'
 
 import { isRecord, type Diagnostic } from '../../domain/validation'
 import { LIFECYCLE_MEMBER_PATH_SEPARATOR, lifecycleDigest, snapshotStateEntries, stateEntryKey, type SnapshotLeaf } from './lifecycle'

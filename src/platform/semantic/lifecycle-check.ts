@@ -7,7 +7,7 @@ import {
 	type Definition,
 	type Diagnostic as MerifoldDiagnostic,
 	type ValidationLimits,
-} from '@deviltea/merifold'
+} from 'bedrock/lifecycle'
 
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'

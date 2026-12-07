@@ -1,4 +1,4 @@
-import { getEnabledEvents, getInitialState, transition, type Snapshot, type ValidDefinition } from '@deviltea/merifold'
+import { getEnabledEvents, getInitialState, transition, type Snapshot, type ValidDefinition } from 'bedrock/lifecycle'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'

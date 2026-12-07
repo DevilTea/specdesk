@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import { AstBuilder, compile, GherkinClassicTokenMatcher, Parser } from '@cucumber/gherkin'
 import { IdGenerator, type GherkinDocument } from '@cucumber/messages'
-import { generateTestPlan } from '@deviltea/merifold'
+import { generateTestPlan } from 'bedrock/lifecycle'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { generateUuidV7 } from '../src/domain/uuid-v7'

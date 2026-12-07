@@ -13,19 +13,17 @@
 !bin/
 !server/
 !src/
-# packages/merifold 是 specdesk 的 workspace 相依套件（workspace:*），建置映像時從原始碼建置；packages/ 的工具專案
-# 提供它建置時用的 @deviltea/tsconfig、publint 和 tsconfig 的 fallback（packages/tsconfig.json）。verdifold 只需要 manifest 和 lockfile，--frozen-lockfile 才裝得起來。
+# packages/bedrock 是 specdesk 的 workspace 相依套件（workspace:*，devDependency），建置映像時從原始碼建置；packages/
+# 的工具專案提供它建置時用的 @deviltea/tsconfig、publint 和 tsconfig 的 fallback（packages/tsconfig.json）。
 !packages/package.json
 !packages/pnpm-lock.yaml
 !packages/tsconfig.json
 !packages/tsconfig.scripts.json
-!packages/merifold/
-!packages/verdifold/package.json
-!packages/verdifold/pnpm-lock.yaml
+!packages/bedrock/
 packages/**/node_modules/
 packages/**/dist/
 packages/**/coverage/
 packages/**/reports/
 packages/**/.stryker-tmp/
-packages/merifold/docs/
-packages/merifold/research/
+packages/bedrock/docs/
+packages/bedrock/research/

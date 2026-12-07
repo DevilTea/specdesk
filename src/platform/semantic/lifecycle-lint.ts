@@ -1,4 +1,4 @@
-import { getReachableStateCount, getReachableStates, getReachableTransitions, isFinalState, type Definition, type ValidDefinition } from '@deviltea/merifold'
+import { getReachableStateCount, getReachableStates, getReachableTransitions, isFinalState, type Definition, type ValidDefinition } from 'bedrock/lifecycle'
 
 import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'

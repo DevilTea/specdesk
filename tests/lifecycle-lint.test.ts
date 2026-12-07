@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { define, getEnabledEvents, getReachableStates, transition, type ValidDefinition } from '@deviltea/merifold'
+import { define, getEnabledEvents, getReachableStates, transition, type ValidDefinition } from 'bedrock/lifecycle'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { DIAGNOSTIC_KINDS } from '../src/domain/diagnostic-kinds'

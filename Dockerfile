@@ -8,11 +8,11 @@
 #   digest 一起改，版本要和 package.json 的 playwright 相同（下面的建置會檢查）。
 # - 相依套件照 pnpm-lock.yaml 安裝（--frozen-lockfile），pnpm 的版本固定；套件內容和 npm 發佈的套件相同
 #   （pnpm pack，依 package.json 的 files）。
-# - @deviltea/merifold 來自 workspace 的 packages/merifold（workspace:*）：先建置它，再用 pnpm pack 打包 specdesk
-#   （package.json 裡的 workspace:* 改寫成具體版本）和 merifold；執行時的 node_modules 裝的是這個 commit 的 merifold
-#   tarball，不是 registry 上的版本，建置時檢查兩邊的版本一致。workspace 的每個專案各有自己的 pnpm-lock.yaml
-#   （pnpm-workspace.yaml 的 sharedWorkspaceLockfile: false），新增 packages/ 底下的專案時要一起加進下面的 COPY
-#   和 .dockerignore。
+# - bedrock 來自 workspace 的 packages/bedrock（private、不發布，D310），只是 specdesk 的 devDependency：建置 Nuxt
+#   之前先建置它，Nitro 把用到的程式 inline 進 .output 的 chunk。執行時的 node_modules 只裝 dependencies，裡面沒有
+#   bedrock，也沒有任何從 registry 裝的 bedrock 或 @deviltea 套件，下面三個階段都會檢查。workspace 的每個專案各有
+#   自己的 pnpm-lock.yaml（pnpm-workspace.yaml 的 sharedWorkspaceLockfile: false），新增 packages/ 底下的專案時要一起
+#   加進下面的 COPY 和 .dockerignore。
 # - 映像裡沒有任何機密：SPECDESK_SECRET_KEY 一律在執行時提供（環境變數或 _FILE，D121、D190）。
 
 ARG BASE_IMAGE=mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
@@ -28,8 +28,7 @@ RUN npm install --global --prefix /opt/pnpm --no-audit --no-fund pnpm@10.34.4 \
 	&& pnpm --version
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 COPY packages/package.json packages/pnpm-lock.yaml packages/
-COPY packages/merifold/package.json packages/merifold/pnpm-lock.yaml packages/merifold/
-COPY packages/verdifold/package.json packages/verdifold/pnpm-lock.yaml packages/verdifold/
+COPY packages/bedrock/package.json packages/bedrock/pnpm-lock.yaml packages/bedrock/
 # 基底映像的 Node.js 要符合 package.json 的 engines（Node 24 系列 24.11 以上；.npmrc 的 engine-strict 也會擋）。
 RUN node -e " \
 	const [major, minor] = process.versions.node.split('.').map(Number); \
@@ -48,39 +47,28 @@ RUN node -e " \
 	if (!require('node:fs').existsSync('/ms-playwright/chromium-' + chromium.revision)) throw new Error('The base image has no Chromium ' + chromium.revision + ' for Playwright ' + want); \
 	"
 COPY . .
-# pnpm run build 先建置 packages/merifold 再建置 Nuxt；pnpm pack 會再跑一次 prepack（同一個 build），所以這裡
-# 直接用 pack 觸發建置。
-RUN mkdir -p /pack/specdesk /pack/merifold /package \
+# pnpm run build 先建置 packages/bedrock 再建置 Nuxt；pnpm pack 會再跑一次 prepack（同一個 build），所以這裡
+# 直接用 pack 觸發建置。打包出來的 specdesk 執行時不能需要 bedrock：dependencies 裡不能有它。
+RUN mkdir -p /pack/specdesk /package \
 	&& pnpm pack --pack-destination /pack/specdesk \
-	&& pnpm --filter @deviltea/merifold pack --pack-destination /pack/merifold \
 	&& tar -xzf /pack/specdesk/specdesk-*.tgz -C /package --strip-components=1 \
 	&& node -e " \
-		const want = require('./packages/merifold/package.json').version; \
-		const got = require('/package/package.json').dependencies['@deviltea/merifold']; \
-		if (got !== want) throw new Error('Packed specdesk depends on @deviltea/merifold ' + got + ', expected the workspace version ' + want); \
-		const packed = require('node:fs').readdirSync('/pack/merifold'); \
-		if (packed.length !== 1 || packed[0] !== 'deviltea-merifold-' + want + '.tgz') throw new Error('Unexpected merifold tarballs: ' + packed); \
+		const dependencies = Object.keys(require('/package/package.json').dependencies ?? {}); \
+		const found = dependencies.filter(name => name === 'bedrock' || name.startsWith('@deviltea/')); \
+		if (found.length > 0) throw new Error('Packed specdesk depends on workspace packages at runtime: ' + found); \
 		"
 
 # ---- 執行時的相依套件：只裝 dependencies，同樣照 lockfile ----
 FROM build AS production-dependencies
 WORKDIR /dependencies
 RUN cp /build/package.json /build/pnpm-lock.yaml /build/pnpm-workspace.yaml /build/.npmrc ./ \
-	&& for project in packages packages/merifold packages/verdifold; do \
+	&& for project in packages packages/bedrock; do \
 		mkdir -p "$project" && cp "/build/$project/package.json" "/build/$project/pnpm-lock.yaml" "$project/"; \
 	done
 RUN --mount=type=cache,id=specdesk-pnpm-store,target=/pnpm-store \
 	pnpm install --frozen-lockfile --prod --filter specdesk
-# pnpm 把 workspace:* 裝成指向 packages/merifold 的連結；換成上面打包的 merifold tarball 的內容（和 npm 安裝的
-# 套件相同），再確認版本和打包出來的 specdesk 要求的一致。
-RUN rm -rf node_modules/@deviltea/merifold \
-	&& mkdir -p node_modules/@deviltea/merifold \
-	&& tar -xzf /pack/merifold/deviltea-merifold-*.tgz -C node_modules/@deviltea/merifold --strip-components=1 \
-	&& node -e " \
-		const want = require('/package/package.json').dependencies['@deviltea/merifold']; \
-		const got = require('./node_modules/@deviltea/merifold/package.json').version; \
-		if (got !== want) throw new Error('Installed @deviltea/merifold ' + got + ' does not match ' + want); \
-		"
+# bedrock 是 devDependency，--prod 不會裝；確認執行時的 node_modules 沒有它，也沒有 @deviltea 的套件。
+RUN test ! -e node_modules/bedrock && test ! -e node_modules/@deviltea
 
 # ---- 執行 ----
 FROM ${BASE_IMAGE} AS runtime
@@ -101,7 +89,7 @@ COPY --from=production-dependencies /dependencies/node_modules /opt/specdesk/nod
 RUN chmod 0755 /opt/specdesk/bin/specdesk.mjs \
 	&& ln -s /opt/specdesk/bin/specdesk.mjs /usr/local/bin/specdesk \
 	&& specdesk --version \
-	&& node -e "if (require('/opt/specdesk/node_modules/@deviltea/merifold/package.json').version !== require('/opt/specdesk/package.json').dependencies['@deviltea/merifold']) throw new Error('@deviltea/merifold version mismatch')" \
+	&& test ! -e /opt/specdesk/node_modules/bedrock && test ! -e /opt/specdesk/node_modules/@deviltea \
 	&& git --version \
 	&& for tool in ssh ssh-keygen ssh-keyscan tini; do command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 1; }; done
 

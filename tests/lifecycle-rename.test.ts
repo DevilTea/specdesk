@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { analyzeTestPlanImpact, assertValidDefinition, compareBehavior, define, generateTestPlan, renameConfig, type Config } from '@deviltea/merifold'
+import { analyzeTestPlanImpact, assertValidDefinition, compareBehavior, define, generateTestPlan, renameConfig, type Config } from 'bedrock/lifecycle'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { JsonObject } from '../src/domain/validation'
@@ -39,8 +39,8 @@ import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 
 // 「merifold 回報的 changes 一定包含宣告那一層的 key」的防護要能被測到：用旗標讓 renameConfig 回傳拿掉 changes 的結果。
 const merifold = vi.hoisted(() => ({ dropChanges: false }))
-vi.mock('@deviltea/merifold', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('@deviltea/merifold')>()
+vi.mock('bedrock/lifecycle', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('bedrock/lifecycle')>()
 	return {
 		...actual,
 		renameConfig: (...args: Parameters<typeof actual.renameConfig>) => {

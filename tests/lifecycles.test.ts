@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
-import { define } from '@deviltea/merifold'
+import { define } from 'bedrock/lifecycle'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { FileNativePersistence } from '../src/persistence'
@@ -37,8 +39,8 @@ import { makeStorageProject } from './support/storage-project'
 // 變更集、權限、兩種資料庫的部分在 platform-projects-semantic.test.ts。
 
 // 數 `define()` 被呼叫幾次（行為不變，只是包一層）：確認同一批寫入不會對同一份模型跑兩次。
-vi.mock('@deviltea/merifold', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('@deviltea/merifold')>()
+vi.mock('bedrock/lifecycle', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('bedrock/lifecycle')>()
 	return { ...actual, define: vi.fn(actual.define) }
 })
 
@@ -247,7 +249,8 @@ describe('the Lifecycle format and write-time refusals (11 §7.2, §2)', () => {
 	})
 
 	it('uses exactly the Config and state fields of merifold 0.2.0\'s schema.json as the allowed model fields', () => {
-		const schema = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'node_modules', '@deviltea', 'merifold', 'schema.json'), 'utf8')) as { definitions: Record<string, { properties: Record<string, unknown> }> }
+		const schemaPath = createRequire(import.meta.url).resolve('bedrock/lifecycle/schema.json')
+		const schema = JSON.parse(readFileSync(schemaPath, 'utf8')) as { definitions: Record<string, { properties: Record<string, unknown> }> }
 		const configKeys = new Set([...Object.keys(schema.definitions.fsm!.properties), ...Object.keys(schema.definitions.composition!.properties)])
 		expect([...MERIFOLD_CONFIG_KEYS].sort()).toEqual([...configKeys].sort())
 		expect([...MERIFOLD_STATE_KEYS].sort()).toEqual(Object.keys(schema.definitions.state!.properties).sort())
@@ -266,14 +269,13 @@ describe('the Lifecycle format and write-time refusals (11 §7.2, §2)', () => {
 		expect(open).toEqual([])
 		expect(schema.definitions.fsm).not.toHaveProperty('additionalProperties', false)
 		expect(schema.definitions.state).not.toHaveProperty('additionalProperties', false)
-		const installed = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'node_modules', '@deviltea', 'merifold', 'package.json'), 'utf8')) as { version: string }
-		expect(installed.version).toBe('0.2.0')
-		// specdesk 透過 workspace:* 使用 packages/merifold（docs/packages/README.md），版本由 packages/merifold/package.json
-		// 決定，pnpm pack 時改寫成這個版本；所以 0.2.0 要看 workspace 套件本身的版本。
-		const declared = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { dependencies: Record<string, string> }
-		expect(declared.dependencies['@deviltea/merifold']).toBe('workspace:*')
-		const workspace = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'packages', 'merifold', 'package.json'), 'utf8')) as { version: string }
-		expect(workspace.version).toBe('0.2.0')
+		// merifold 併進 private 的 bedrock（D310，版本 0.0.0），版本號不再代表 Config 的格式，所以改成釘住 schema 的內容：和
+		// npm 上 @deviltea/merifold@0.2.0 的 schema.json 逐 byte 相同。schema 改變等於 Workspace 的 schema 改變（D250），這裡會
+		// 失敗，要照 D250 處理之後才能改這個值。
+		expect(createHash('sha256').update(readFileSync(schemaPath)).digest('hex')).toBe('3abcec2c3cacd23cef6b0147a620fcd71f474af4922fd6189e655163c806070d')
+		// specdesk 透過 workspace:* 使用 packages/bedrock（docs/packages/README.md）。
+		const declared = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { devDependencies: Record<string, string> }
+		expect(declared.devDependencies.bedrock).toBe('workspace:*')
 	})
 
 	it('refuses envelope entries that name events, members or states the model does not have (11 §2: the same resource)', () => {

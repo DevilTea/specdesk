@@ -80,30 +80,36 @@ try {
 	await mkdir(packDirectory, { recursive: true })
 	await mkdir(installDirectory, { recursive: true })
 
-	// specdesk 依賴 workspace 裡的 packages/merifold（workspace:*）：npm pack 不會改寫 workspace: 協定，所以用 pnpm pack，
-	// 打出來的 package.json 是具體版本。merifold 也從這個 commit 打包，和 specdesk 一起裝進 workspace 外的目錄，確認跑的是
-	// 這個 commit 的 merifold，不是 registry 上的版本。
+	// specdesk 用 workspace 裡的 packages/bedrock（private，不發布，D310），而且只當 devDependency：執行時的程式（bin/ 的
+	// CLI 打包的 src/ 模組、.output 裡 Nitro 打包好的伺服器）都不從 node_modules 載入 bedrock，Nitro 把它 inline 進
+	// chunk。所以這裡只裝 specdesk 的 tarball，不另外裝 bedrock，也不碰 registry 上任何叫 bedrock 的套件；下面的 CLI 和
+	// 伺服器檢查都在沒有 bedrock 的安裝裡執行。用 pnpm pack 打包（和 Dockerfile 相同），devDependencies 裡的 workspace:*
+	// 會改寫成具體版本，但安裝 specdesk 時不會裝 devDependencies。
 	const tarballPath = packOne(['pack', '--pack-destination', join(packDirectory, 'specdesk')], 'specdesk')
-	const merifoldTarballPath = packOne(['--filter', '@deviltea/merifold', 'pack', '--pack-destination', join(packDirectory, 'merifold')], 'merifold')
-	const merifoldVersion = JSON.parse(await readFile(new URL('../packages/merifold/package.json', import.meta.url), 'utf8')).version
 	const packedManifest = JSON.parse(execFileSync('tar', ['-xOf', tarballPath, 'package/package.json'], { encoding: 'utf8' }))
-	if (packedManifest.dependencies?.['@deviltea/merifold'] !== merifoldVersion)
-		throw new Error(`Packed specdesk depends on @deviltea/merifold ${packedManifest.dependencies?.['@deviltea/merifold']}, expected the workspace version ${merifoldVersion}.`)
-	await writeFile(join(installDirectory, 'package.json'), JSON.stringify({ private: true }, null, 2))
-	execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath, merifoldTarballPath], { cwd: installDirectory, stdio: 'pipe' })
-	const installedMerifold = join(installDirectory, 'node_modules', '@deviltea', 'merifold')
-	const lock = JSON.parse(await readFile(join(installDirectory, 'package-lock.json'), 'utf8'))
-	const merifoldEntries = Object.entries(lock.packages).filter(([path]) => path.endsWith('node_modules/@deviltea/merifold'))
-	if (merifoldEntries.length !== 1 || merifoldEntries[0][0] !== 'node_modules/@deviltea/merifold' || !merifoldEntries[0][1].resolved?.startsWith('file:'))
-		throw new Error(`Packed specdesk did not use the local merifold tarball: ${JSON.stringify(merifoldEntries)}`)
-	if (JSON.parse(await readFile(join(installedMerifold, 'package.json'), 'utf8')).version !== merifoldVersion)
-		throw new Error('Installed @deviltea/merifold is not the workspace version.')
-	const merifoldDist = new URL('../packages/merifold/dist/', import.meta.url)
-	for (const file of await readdir(merifoldDist)) {
-		const [installed, workspace] = await Promise.all([readFile(join(installedMerifold, 'dist', file)), readFile(new URL(file, merifoldDist))])
-		if (!installed.equals(workspace))
-			throw new Error(`Installed @deviltea/merifold dist/${file} differs from packages/merifold/dist/${file}.`)
+	for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'bundledDependencies', 'bundleDependencies']) {
+		const value = packedManifest[field] ?? {}
+		const names = Array.isArray(value) ? value : Object.keys(value)
+		if (names.some(name => name === 'bedrock' || name.startsWith('@deviltea/')))
+			throw new Error(`Packed specdesk must not need bedrock or the former @deviltea packages at runtime (${field}: ${names.join(', ')}).`)
 	}
+	await writeFile(join(installDirectory, 'package.json'), JSON.stringify({ private: true }, null, 2))
+	execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath], { cwd: installDirectory, stdio: 'pipe' })
+	const lock = JSON.parse(await readFile(join(installDirectory, 'package-lock.json'), 'utf8'))
+	const workspacePackages = Object.keys(lock.packages).filter(path => /node_modules\/(?:bedrock|@deviltea\/[^/]+)$/u.test(path))
+	if (workspacePackages.length > 0)
+		throw new Error(`Installing the specdesk tarball pulled in workspace packages: ${workspacePackages.join(', ')}`)
+	// 伺服器的 chunk 不能留下對 bedrock 的 import（否則執行時會去 node_modules 找），而且要真的含有 lifecycle 的程式。
+	const serverFiles = (await readdir(join(installDirectory, 'node_modules', 'specdesk', '.output', 'server'), { recursive: true })).filter(file => file.endsWith('.mjs'))
+	let inlinedLifecycle = false
+	for (const file of serverFiles) {
+		const source = await readFile(join(installDirectory, 'node_modules', 'specdesk', '.output', 'server', file), 'utf8')
+		if (/(?:from\s*|import\s*\(\s*|require\s*\(\s*)['"](?:bedrock|@deviltea\/)/u.test(source))
+			throw new Error(`Packed server chunk ${file} still imports bedrock from node_modules.`)
+		if (source.includes('UNREACHABLE_SNAPSHOT')) inlinedLifecycle = true
+	}
+	if (!inlinedLifecycle)
+		throw new Error('Packed server output does not contain the inlined bedrock/lifecycle code.')
 
 	const packageRoot = join(installDirectory, 'node_modules', 'specdesk')
 	const installedPackage = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'))

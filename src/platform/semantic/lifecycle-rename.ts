@@ -1,4 +1,4 @@
-import { renameConfig, type Diagnostic as MerifoldDiagnostic, type Rename, type RenameChange } from '@deviltea/merifold'
+import { renameConfig, type Diagnostic as MerifoldDiagnostic, type Rename, type RenameChange } from 'bedrock/lifecycle'
 
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { LIFECYCLE_DEFINE_LIMITS } from './lifecycle-check'
