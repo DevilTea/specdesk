@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import process from 'node:process'
 import { packageEntry, packageVersion, workspaceRoot } from './release-package.ts'
 
@@ -10,8 +10,12 @@ assert(id && path && extra.length === 0, 'Expected package ID and exact tarball 
 const tarball = resolve(path)
 const entry = packageEntry(id)
 const directory = join(workspaceRoot, entry.directory)
-// Package tooling (publint, the Merifold consumer contract) lives in the packages/ tooling workspace.
+// Package tooling (publint, tsc, the Merifold consumer contract) lives in the packages/ tooling workspace.
+// The deviltea-labs root put these binaries on PATH for every package script; pnpm only adds the package's own
+// and the repository root's node_modules/.bin, so the consumer contracts get the tooling binaries explicitly.
 const toolingRoot = join(workspaceRoot, 'packages')
+const toolingPath = [join(toolingRoot, 'node_modules', '.bin'), process.env.PATH].filter(Boolean)
+	.join(delimiter)
 
 function json(path) {
 	return JSON.parse(readFileSync(path, 'utf8'))
@@ -20,7 +24,7 @@ function json(path) {
 function run(command, args, cwd = workspaceRoot, env = {}) {
 	execFileSync(command, args, {
 		cwd,
-		env: { ...process.env, ...env },
+		env: { ...process.env, PATH: toolingPath, ...env },
 		stdio: 'inherit',
 		timeout: 240_000,
 	})

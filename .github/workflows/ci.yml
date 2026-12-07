@@ -103,6 +103,10 @@ jobs:
       matrix:
         package: [merifold, verdifold]
         node: [24, 22]
+    env:
+      # root 的 package.json（specdesk）只接受 Node 24，.npmrc 又開了 engine-strict，pnpm run 在 Node 22 會直接拒絕；
+      # Node 22 的矩陣關掉這個檢查（套件自己的 engines 包含 Node 22）。
+      npm_config_engine_strict: ${{ matrix.node == 24 }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
