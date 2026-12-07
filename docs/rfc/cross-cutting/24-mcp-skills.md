@@ -37,7 +37,7 @@
 
 | 分組 | 增加的能力 |
 | --- | --- |
-| 語意節點的批次寫入工具 | 操作種類加上 Lifecycle 的建立、修改、軟刪除；Rule、Clause 的 `anchors` 和決策表；Scenario 的 `eventPath`；statement 裡的 ~~`{{ref:<內部 ID>}}`~~ 引用（D324 之後是片段陣列，[21](21-relations.md) §2）。`define()` 的 error 和 [11](../domains/11-semantic-spec.md) §2 的寫入錯誤讓整批寫入失敗，其他檢查結果附在回應的診斷裡；同一批裡新建的資源用暫時代號互相引用（見下方）；代號只在同一次工具呼叫裡有效，範例資料、Asset 這些有自己工具的資源要先建立，再用它的 ID 引用〔推得：D250〕 |
+| 語意節點的批次寫入工具 | 操作種類加上 Lifecycle 的建立、修改、軟刪除；Rule~~、Clause~~ 的 `anchors` 和決策表；Scenario 的 `eventPath`；statement 裡的 ~~`{{ref:<內部 ID>}}`~~ 引用（D324 之後是片段陣列，[21](21-relations.md) §2）。`define()` 的 error 和 [11](../domains/11-semantic-spec.md) §2 的寫入錯誤讓整批寫入失敗，其他檢查結果附在回應的診斷裡；同一批裡新建的資源用暫時代號互相引用（見下方）；代號只在同一次工具呼叫裡有效，範例資料、Asset 這些有自己工具的資源要先建立，再用它的 ID 引用〔推得：D250〕 |
 | 語意節點的讀取工具 | 讀一個 Lifecycle 時可以選檢視：模型、可用事件表、折疊後的抽象圖、mermaid 狀態圖、錨點對照（[11](../domains/11-semantic-spec.md) §7.5）；讀決策表時附上檢查器的結果 |
 | `validate(scope?)` | 包含 Lifecycle 和決策表的全部檢查（[11](../domains/11-semantic-spec.md) §7.4、§8） |
 | 衍生的 Scenario | 依 Lifecycle 和覆蓋方式回傳模型衍生的 Scenario 和測試路徑，不寫入任何資源；在模型上重放一條 `eventPath`，回傳走到的狀態或走不通的位置 |
@@ -50,6 +50,12 @@
   - 建立操作可以帶一個暫時代號，例如 `"alias": "tmp:feature1"`；同一批的其他操作在任何寫內部 ID 的地方都可以改寫 `tmp:` 開頭的代號，包括關聯、~~`{{ref:…}}`~~ statement 的引用片段（D324）、`anchors` 的 `lifecycleId`、`eventPath`、決策表條件的 `lifecycleId`。
   - 代號只在這一次呼叫裡有效，交易裡先配發 ID、再把代號換成 ID，寫進檔案的一律是內部 ID。
   - 回應附上代號 → ID 的對照表。代號重複、或引用了這一批沒有定義的代號時，整批拒絕。
+- **基礎重構之後的批次寫入**〔推得：D321、D323、D324、D336〕：
+  - 資源的種類是 Story、Feature、Rule、Scenario、名詞、Lifecycle（D336 之後沒有 Contract、Clause）。Rule 的資料帶 `parent`；Feature 的資料不帶 Rule，要一次建立 Feature 和它的 Rule 就在同一批裡分別建立，用暫時代號連起來（[11](../domains/11-semantic-spec.md) §2）。
+  - 建立和搬移 Rule 時用位置（最前、最後、某條 Rule 之前或之後）表示順序，呼叫端不寫 `rank`；搬移是改 `parent` 或位置，ID 不變；不再有內嵌節點的 `owner` 參數；`expectedRevisions` 以資源為單位，Rule 用自己的 revision（D230 照舊）。
+  - statement、名詞的 `definition`、Scenario 的步驟接受片段陣列或含 `{{ref:<ID、tmp 代號或名詞 key>}}` 的字串（[21](21-relations.md) §2）。
+  - Lifecycle 的輸入和輸出是 key 檢視：以 `key` 為 key、`id` 放在裡面；寫入是整份取代，元素依 `id`、沒有 `id` 時依同範圍的 `key` 對應既有元素（[11](../domains/11-semantic-spec.md) §7.2）。
+  - Lifecycle 的改名就是一般的寫入（D323），MCP 的 `rename_contract_names` 拿掉；「通用的原子改名」這一組等 i18n key、`operationId`、Widget ID 的模組再實作。
 
 **結構化內文的工具**〔共識：見各條〕：
 

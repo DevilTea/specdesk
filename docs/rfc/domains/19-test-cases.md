@@ -24,7 +24,7 @@
 
 - **內容**：
   - 一串有順序的步驟，每個步驟指向下面其中一種：Flow 的某個步驟或轉場、某個 API operation、一段文字（給手動測試或補充說明）；
-  - `verifies`：指向它驗證的 Rule、Clause 或 Scenario（見 [21 關聯](../cross-cutting/21-relations.md)）；
+  - `verifies`：指向它驗證的 Rule~~、Clause~~ 或 Scenario（見 [21 關聯](../cross-cutting/21-relations.md)）；
   - 前置條件；
   - 要用的範例資料。
 - **只引用，不複製**：測試案例引用 Scenario 和 Flow，不複製它們的內容。單純驗證規則邏輯的測試直接用 Scenario 就夠了，不必另外建立測試案例；測試案例只用在需要把多個東西串起來的時候，例如一條 e2e 流程。Scenario、Flow、測試案例的分工見 [02](../02-domain-map.md) §1.1（D140）。
@@ -33,7 +33,7 @@
 - **和產品測試的對應**：產品的測試可以在名稱裡帶上測試案例的 ID，方便追溯。這只是建議的慣例，specdesk 不檢查。
 - **測試依據覆蓋**（D84 的修訂）：範圍內每條 Rule 都有 Scenario `demonstrates` 它，或有測試案例 `verifies` 它（直接驗證，或驗證一個 `demonstrates` 它的 Scenario）。是否列為 G2 的阻擋條件，由 Workspace 設定決定。
   - ~~〔D242〕另外承認模型衍生的路徑：錨定在 Lifecycle 轉換上的 permission、invariant Rule 由衍生路徑示範，顯示成「衍生」（D248）~~：2026-12-03 依 D264 改成下一條。
-  - 〔共識：D264〕覆蓋的單位是 Rule 和 Clause，條件是至少有一個被接受的驗證依據，並回報依據的種類：Scenario 示範、測試案例驗證（上一條），以及通過檢查器的決策表、Lifecycle 檢查通過的 invariant 錨點、人在 review 接受的其他依據（例如指標和門檻、人工檢查）。permission Rule 的事件可達只顯示「事件可達」，不算覆蓋。Workspace 設定的預設是不阻擋（見 [11](11-semantic-spec.md) §6）。
+  - 〔共識：D264〕覆蓋的單位是 Rule~~ 和 Clause~~，條件是至少有一個被接受的驗證依據，並回報依據的種類：Scenario 示範、測試案例驗證（上一條），以及通過檢查器的決策表、Lifecycle 檢查通過的 invariant 錨點、人在 review 接受的其他依據（例如指標和門檻、人工檢查）。permission Rule 的事件可達只顯示「事件可達」，不算覆蓋。Workspace 設定的預設是不阻擋（見 [11](11-semantic-spec.md) §6）。
 
 ## 4. 範例資料（核心共用資源）〔共識：D91〕
 
