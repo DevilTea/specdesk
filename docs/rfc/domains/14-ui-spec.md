@@ -12,6 +12,8 @@
 | View Spec | `intent`、`entryConditions`、`interactionRules`、`constraints`、`accessibility`、`references`、`decisions`（全部是自由文字；新結構見 §2.1，D104） |
 | UX Flow | 步驟（指向 View 或 Variant）、轉場（由 `(widgetId, event)` 觸發） |
 
+- View 的 IR 要不要改成 specdesk 自己定義的 schema、結構修改用 SourcePatch 還是以 ID 定位的操作、Widget ID 的性質，在第 2 階段開工前一起決定，和 manifest schema（D116）同一個時機〔時機已定：D334〕。
+
 ## 2. 新工具的變動〔共識：D157、D158〕
 
 0. **View Spec 的 `decisions` 欄位移除**〔共識：D76〕：Decision 改成 resolve 留言串時的紀錄，跟著留言串歸檔（見 [27 審查](../cross-cutting/27-review.md)）。

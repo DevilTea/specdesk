@@ -103,7 +103,8 @@
 
 | 項目 | 來源 |
 | --- | --- |
-| 編譯成 merifold Config 的 Lifecycle 專用撰寫格式（長期研究） | D262，[11](domains/11-semantic-spec.md) §7.2 |
+| ~~編譯成 merifold Config 的 Lifecycle 專用撰寫格式（長期研究）~~ 2026-12-07 由 D323 取代：Lifecycle 直接存 specdesk 自己的格式，分析時編譯成 Config | D262、D323，[11](domains/11-semantic-spec.md) §7.2 |
+| 跨 Rule 的決策組合（一張決策表呼叫另一張）；在那之前 Rule 的決策內容是一張表 | D326，[11](domains/11-semantic-spec.md) §8 |
 | 名詞和資料的實體、關係和 aggregate 邊界（`ref`、`forall`）：等 dogfood 出現「跨 aggregate、又必須在規格裡寫明」的 invariant 時再加；在那之前單一 aggregate 內用 record 的 list，跨 aggregate 的檢查由組合層逐張切成 aggregate 求值 | D313，[26](cross-cutting/26-packaging-migration.md) §8.1 第 6 題 |
 | 時間和次數的結構化表示（例如逾時、重試上限寫成有型別的值，能拿來求值或檢查）；在那之前照 D243 一律用具名事件代表結果（例如「已逾時」「已到重試上限」） | D243，[11](domains/11-semantic-spec.md) §7.5「次數和時間」；owner 在 2026-12-07 決定 W-03 不處理（[plan/phase-1](../plan/phase-1.md)「W-03 的做法」） |
 | 可量測的非功能需求格式（指標、門檻、量測條件寫成結構化內容）；在那之前非功能需求寫成 Rule，驗證依據是「其他、人接受」 | D264、D267，[11](domains/11-semantic-spec.md) §2、§6；owner 在 2026-12-07 決定 W-03 不處理 |

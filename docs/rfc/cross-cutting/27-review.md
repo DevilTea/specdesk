@@ -29,7 +29,7 @@
 ## 3. 錨點〔共識：D153、D155〕
 
 - 原本有 `{viewId, widgetId}`（草圖也適用）和 `{scope:"workspace"}`。`{viewId, widgetId}` 可以再帶 Variant ID，表示留言指的是哪個狀態下的那個 widget〔共識：D108〕。新增：
-  - `{node: <語意節點參照>}`：內嵌的 Rule、Clause 以節點本身為單位，不是內嵌它的 Feature、Contract〔共識：D247〕
+  - `{node: <語意節點參照>}`：內嵌的 Rule、Clause 以節點本身為單位，不是內嵌它的 Feature、Contract〔共識：D247〕；D321 之後 Rule、Clause 各自是一個資源，本來就以節點為單位〔共識：D321〕
   - `{topicId}`：主題，用來承載待確認問題〔共識：D65〕
   - `{changeSetId}`：對整個變更集留言，例如「這批改動方向不對」〔共識：D77〕
   - `{resourceId}`：通用錨點，給上面沒有專用寫法的資源，例如 Flow、API 契約文件、測試案例、範例資料、Design System、字典、Partition。D76 規定 Decision 可以錨定在任何資源上，所以需要這個通用寫法〔推得：D76〕
@@ -82,6 +82,7 @@
 3. **定案後歸檔進 Git**：resolve 或 dismiss 之後，留言、resolve 的結果和 Decision 一起寫成歸檔檔案。
 4. **Decision**（D76）：Decision 是 resolve 留言串時的紀錄，跟著留言串歸檔，可以錨定在任何資源上，所以語意節點也能有決策紀錄。不再寫進 View Spec 的 `decisions` 欄位，這修訂了 #491 已接受的做法。
    - Decision 也用來豁免已知矛盾：綁定節點的 digest，內容改變時失效（[11](../domains/11-semantic-spec.md) §7.4）〔共識：D265〕。
+   - 牽涉多個節點的已知矛盾，Decision 綁定每個牽涉節點的 digest，加上矛盾的識別（診斷碼和位置）；任何一個 digest 改變或矛盾不再出現，豁免就失效。歸檔格式因此要能記多筆綁定，這是永久格式；欄位形狀由 W-03 的設計定案〔共識：D329〕。
 5. **定期自動歸檔**（D74）：服務定期把歸檔 merge 到 Workspace 設定的**歸檔分支**（預設是 repo 的預設分支，D83），這是 D22「merge 需要人核准」唯一的例外。條件由服務在 merge 時強制檢查：
    - 只限服務自己產生的歸檔變更集，Agent 和人開的變更集一律不算；
    - 只新增歸檔路徑下的檔案，不修改、不刪除既有檔案；

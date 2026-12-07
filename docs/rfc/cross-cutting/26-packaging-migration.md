@@ -19,7 +19,7 @@
 | 階段 | 內容 | 結束時可以做到 |
 | --- | --- | --- |
 | 0 基礎 | 從 uiux 1e82b6db 之後複製並改名（D88、D89）；平台層：帳號、可以替換的登入介面加上本機帳號密碼、平台管理員、專案清單、專案的 G0、ENV 設定（D117、D118、D121）；資料庫同時支援 SQLite 和 PostgreSQL（D120）；職責和權限的框架、核准規則（D122、D124）；儲存引擎：JSON、schemaVersion 1、UUIDv7、revision CAS、交易日誌、軟刪除（D58、D59）；變更集：squash、遠端備份、改目標（D21、D86、D87）；merge 和合併前的限制（D22）；分支模型和分支合併（D83）；兩類 token，一個 token 屬於一個專案（D85、D123）；audit 和 trailer；模組啟用機制（D46、D82）；MCP 和 Workbench 的骨架；完整映像（D96）；建立專案的預設職責、變更集的草稿狀態、衝突處理（D131–D133）；專案的封存和刪除（D136） | 建立專案後，空的 Workspace 可以走完「寫入 → 核准 → merge → push」；驗收情境另外涵蓋同步和衝突、改目標、備份還原、push 被拒的兩種情況、崩潰復原，SQLite 和 PostgreSQL 兩邊都要跑（D187） |
-| 1 語意規格和共用機制 | 語意模型和批次寫入工具（D67）；選用的 Lifecycle 資源（merifold 的有限狀態行為模型），Rule 錨定到狀態和轉換、從模型衍生 Gherkin 和測試路徑（D231–D234）；Gherkin 匯出（D59、D66）；九種關聯和結構性引用、衍生索引、失效引用驗證（D95、D110）；Impact、影響確認串、mention 和收件匣（D147–D150）；主題（D63–D65）；Review：四種狀態、錨點、歸檔、Decision（D73–D77、D99）；範例資料（D91）；Asset；交接的核心部分、G2 框架、`readiness`（D84）；spec-tool 的測試和 fixture 當作回歸基準（D113）；語意規格的畫面（D142）；影響確認的結果和再寫入（D151、D152）；Asset 的權限（D154）；新的錨點（D155）；交接的展開（D156） | spec-tool 的功能都有了，specdesk 可以管理自己的規格，開始重新撰寫 specdesk 自己的語意規格（§3） |
+| 1 語意規格和共用機制 | 語意模型和批次寫入工具（D67）；選用的 Lifecycle 資源（merifold 的有限狀態行為模型），Rule 錨定到狀態和轉換、從模型衍生 Gherkin 和測試路徑（D231–D234）；Gherkin 匯出（D59、D66）；九種關聯和結構性引用、衍生索引、失效引用驗證（D95、D110）；Impact、影響確認串、mention 和收件匣（D147–D150）；主題（D63–D65）；Review：四種狀態、錨點、歸檔、Decision（D73–D77、D99）；範例資料（D91）；Asset；交接的核心部分、G2 框架、`readiness`（D84）；spec-tool 的測試和 fixture 當作回歸基準（D113）；語意規格的畫面（D142）；影響確認的結果和再寫入（D151、D152）；Asset 的權限（D154）；新的錨點（D155）；交接的展開（D156） | ~~spec-tool 的功能都有了~~ 涵蓋 spec-tool 的使用情境（D335），specdesk 可以管理自己的規格，開始重新撰寫 specdesk 自己的語意規格（§3） |
 | 2 UI 模組 | Design System：套件格式、上傳、隔離、widget catalog、DESIGN.md、版本切換（D30、D101、D103）；Partition 和渲染情境（D51、D52）；i18n 模組（D53、D102）；View Spec、Variant 樹、root widget、導覽事件（D104–D108）；Flow；證據；G1（D81）、需求覆蓋；`feature` 標籤移除（D158）；證據的過期判斷、必須擷取的組合和擷取方式（D159、D170）；翻譯缺漏的處理（D160）；切換 Design System 版本的影響範圍（D161、D172） | uiux 的功能都有了，開始撰寫 specdesk 自己的 UI 規格（§3） |
 | 3 草圖和轉正 | 草圖 widget、草圖板；轉正和對應（D94）；轉正時阻擋還開著的草圖留言 | |
 | 4 API 模組 | OpenAPI 撰寫和驗證（D79、D80）；`invokes`／`governedBy`、API diff；範例資料展開成 `examples`、範例資料的 schema 驗證 | |
@@ -33,7 +33,9 @@
   - 第 3、4、5 階段互不依賴（D82），可以對調。測試案例排在最後，是因為它的步驟引用 Flow 和 API operation，那兩者先完成，測試案例才完整。
 - **隨各階段一起加入**：每個模組加上自己的交接欄位、G2 檢查、skill 內容，以及權限的內容分類（D122）；第 6 階段只做正式交付和發佈。
 - **測試依據覆蓋**〔推得：D90、D264〕：第 1 階段就計算 D264 的驗證依據（Scenario 示範、通過檢查器的決策表、invariant 錨點、人在 review 接受的其他依據）；第 5 階段只是把測試案例的 `verifies` 也算進去。
-- **第 1 階段的結束條件等 merifold 0.2.0**〔共識：D240〕：0.2.0 晚到時，先完成其他工作項目，並開始重寫 specdesk 自己不用 Lifecycle 的規格。merifold 0.2.0 已在 2026-12-03 發布〔背景〕。
+- **第 1 階段的結束條件 1**〔共識：D335〕：上表第 1 階段的「spec-tool 的功能都有了」改成「涵蓋 spec-tool 的使用情境」：spec-tool 的每個案例都有對應的處理（保留、改寫或不搬），不要求和 spec-tool 的行為一致，RFC 和 spec-tool 衝突時以 RFC 為準；P1-02 的對照表照新格式改寫。D113（回歸基準）保留。
+- **基礎重構和 W-03 排在恢復第 1 階段之前**〔共識：D320〕：順序是基礎重構（F）→ W-03 → 第 1 階段剩下的項目，細節見 [plan/phase-1](../../plan/phase-1.md)。
+- **第 1 階段的結束條件等 merifold 0.2.0**〔共識：D240〕：0.2.0 晚到時，先完成其他工作項目，並開始重寫 specdesk 自己不用 Lifecycle 的規格。merifold 0.2.0 已在 2026-12-03 發布〔背景〕。等待條件已經滿足，這一條只留作歷史紀錄（D325）。
 - **開工前先確認草案**：每個階段開工前，先確認相關章節裡標成「草案」的段落。這些段落大多已經被決定限制住，但還沒有逐段確認。2026-11-24 第一版範圍內的草案已經全部確認（D135、D153、D157、D163），之後新增的草案照同樣方式處理；第 1 階段計畫新增的草案在 2026-12-03 確認（D250）。
 - **schema 升級的時機**（D112）：在第一次公開發佈之前，schemaVersion 維持 1；格式改變時，specdesk 自己的規格由 Agent 或一次性的腳本調整，不提供升級程式（D162 修訂，原本是重跑轉換腳本）。代價是發佈前不讓外部團隊長期使用。發佈之後依 D62，每次改 schema 都附上升級程式。
 - D22 之後不再需要 provider adapter 和開 PR。
@@ -48,11 +50,11 @@
   - 流程就是既有專案導入（[01](../01-lifecycle.md) §5，D137）：Agent 參考舊資料，用一般的寫入工具分批寫進變更集。
   - 14 §2.1 的分類結果（套話、建模說明、和 Rule 重複、混合內容，D104）是重寫時判斷內容要不要留、要放在哪裡的依據；View 直接照大顆粒的切法撰寫（D106），Variant 直接寫成樹（D108）。
 - **dogfood 期間要做的事**：D260–D270 的「dogfood」指在 specdesk 上重寫 specdesk 自己的規格（上一條）〔推得：D162、D270〕。
-  - **收集統計**〔共識：D270〕：暫時維持現在的資源模型；dogfood 期間收集各種資源建立的數量、Rule 和 Clause 互轉的次數、review 時被改掉的錨點種類、寫入被拒絕的原因，dogfood 之後依這些資料重新評估（[11](../domains/11-semantic-spec.md) §9）。Rule 和 Clause 要不要合併（D260）也用這份資料。
+  - **收集統計**〔共識：D270〕：暫時維持現在的資源模型；dogfood 期間收集各種資源建立的數量、Rule 和 Clause 互轉的次數、review 時被改掉的錨點種類、寫入被拒絕的原因，dogfood 之後依這些資料重新評估（[11](../domains/11-semantic-spec.md) §9）。~~Rule 和 Clause 要不要合併（D260）也用這份資料。~~ Rule 和 Clause 要不要合併改在基礎重構期間用小型對照決定（D322）；名詞節點和 Rule、Clause 各自一個檔案已經由 D321 決定。
     - 收集方式〔共識：D283〕：寫入被拒不會留在 Git 裡，所以服務在資料庫記一張計數表，只記「被拒原因代碼 × 日期 × 專案」，不記內容；只給平台管理者看，dogfood 結束後可以清掉。其他三項事後從 Git 歷史和 Review 紀錄分析，不另外記。
   - **小規模的對照試驗**〔共識：D268〕：拿一章 RFC 做歷史重播，分兩組：結構化 Markdown 加上同一套撰寫方法（D266，[24](24-mcp-skills.md) §2），對上 specdesk；同一個模型、預算和驗收標準。量測漏掉的下游修改、Impact 的準確度、實作違反隱藏測試的情況、撰寫的 token 和時間、人的審查時間。
   - 對照試驗的結果決定第 6 階段發佈前要不要做完整的三組對照研究（含 ablation）〔時機已定：D268〕。
-  - 撰寫方法和審查準則在 dogfood 期間修訂〔共識：D266〕；領域定義和非功能需求的寫法見 [11](../domains/11-semantic-spec.md) §2〔共識：D267〕。
+  - 撰寫方法和審查準則在 dogfood 期間修訂〔共識：D266〕；領域定義和非功能需求的寫法見 [11](../domains/11-semantic-spec.md) §2〔共識：D267〕；領域定義在 D321 之後寫成名詞節點〔共識：D321〕。
 - **不做轉換腳本，也不做匯入指令**：archive uiux 和 spec-tool 時，說明裡寫明沒有自動轉換，要在 specdesk 重新建立。
 - **程式碼 repo 裡的複本**〔共識：D188，修訂 D164〕：從 uiux 複製來的 `.spec/`、`.uiux/`，以及後續階段才需要的 uiux 程式碼（預覽、證據、Kit、Adapter、View／Flow／Review 的領域和頁面、交接匯出，連同對應的測試、script 和文件），在第 0 階段一開始（P0-01）全部移出版控。
   - 本機放在 gitignored 的 `.reference/` 裡，內容是 uiux `1e82b6db` 的完整快照，Agent 需要時可以讀。
@@ -92,19 +94,19 @@
 - ~~**發布入口和來源 repo 之後才處理**〔共識：D304〕：npm 發布入口的切換（Trusted Publisher）和 deviltea-labs 的退役，等遷移 PR 驗收、owner 確認切換方式之後才做。這樣不會有兩個 repo 同時是維護或發布的入口。~~ 發布入口的部分由 D310 修訂：bedrock 是 private，沒有發布入口要切換〔共識：D310〕。deviltea-labs 的退役照 D304 在遷移 PR 驗收、owner 確認之後執行，2026-12-07 已經完成（deviltea-labs#120，`20a18111`）〔共識：D304〕。
   - ~~發布入口的切換沒有時程〔共識：D308〕：等 owner 決定恢復發布時才做；在那之前兩個 repo 都不發布這些套件。~~ 由 D310 修訂：不發布，見 §9〔共識：D310〕。
 - **和 D234 的關係**〔共識：D304〕：D304 補充 D234。specdesk 以 merifold 為相依套件，這點不變。
-  - 套件放在同一個 repo，不改變 D234 的能力歸屬：哪些能力加進 merifold、哪些留在 specdesk 的整合層，仍照 D234 的準則判斷（[11](../domains/11-semantic-spec.md) §7.4）〔推得：D234、D304〕。
+  - ~~套件放在同一個 repo，不改變 D234 的能力歸屬：哪些能力加進 merifold、哪些留在 specdesk 的整合層，仍照 D234 的準則判斷（[11](../domains/11-semantic-spec.md) §7.4）〔推得：D234、D304〕。~~ 2026-12-07 由 D325 修訂：能力歸屬改依內聚判斷，和 D307 一致（§8.2、[11](../domains/11-semantic-spec.md) §7.4）〔共識：D325〕。
 - **舊的來源敘述**〔推得：D304〕：RFC 和計畫裡指向 deviltea-labs 的來源（例如 merifold 0.2.0 的發布 issue、試作的證據）是當時的歷史紀錄，照原樣保留；套件日後的維護來源以 D304 為準。
 
 ### 6.2 分工
 
 - **Merifold 表達 lifecycle**〔共識：D305〕：哪些狀態、事件和轉換是合法的。不為了資料契約把 FSM 擴張成資料運算引擎。
 - **Verdifold 表達 decision**〔共識：D305〕：依條件選出結果。保留既有的 First Match 和可分析性要求；已經採用的精確數值語意在搬遷時不改。
-- **Verdifold 和 specdesk 決策表的關係**〔待討論〕：specdesk 的決策表（D235、D262，[11](../domains/11-semantic-spec.md) §8）由 P1-20 在 specdesk 裡實作。D305 只定兩個套件的分工，沒有決定 specdesk 的決策表要不要改用 Verdifold、共用其中一部分，或維持各自獨立；在決定之前，11 §8 的規則照舊。待回答的問題：
-  - 決策表的三種 hit policy（unique、first、deny-overrides）和 Verdifold 的 First Match 怎麼對應。
-  - 決策表的檢查（完整性、矛盾和重疊、到不了的規則、D263 的跨模型檢查）和 Verdifold 的可分析性要求有多少重疊。
-  - 如果改用或共用，決策表的格式（11 §8）是不是 Workspace 的 schema 改變，比照 D250 對 merifold Config 的處理。
-  - **方向：數值區間的檢查交給 `bedrock/decision`**〔共識：D312〕：決策表的數值條件寫成區間時，每個條件獨立的區間用區間掃描，多個輸入互相組合時用 `bedrock/decision` 的 solver 檢查完整性、重疊和缺口（§8.1）。所以 SpecDesk 的決策表之後要能使用 `bedrock/decision` 的 solver；開始使用之前，先完成 D315 的條件式工作（§9.3）。
-    - 決策表的格式要不要整個改用 decision 的 wire 格式，以及上面三個問題，仍待討論〔待討論〕。
+- ~~**Verdifold 和 specdesk 決策表的關係**〔待討論〕：specdesk 的決策表（D235、D262，[11](../domains/11-semantic-spec.md) §8）由 P1-20 在 specdesk 裡實作。D305 只定兩個套件的分工，沒有決定 specdesk 的決策表要不要改用 Verdifold、共用其中一部分，或維持各自獨立；在決定之前，11 §8 的規則照舊。待回答的問題：~~ 2026-12-07 由 D326 決定：`bedrock/decision` 是唯一的決策模型，新增決策表的格式，specdesk 存這個格式，取代 11 §8 的格式和 P1-20 的檢查器；三種 hit policy 是 bedrock 決策表的原生語意；檢查用方塊代數；這修訂 D305 的「Verdifold 和 specdesk 決策表的關係沒有決定」，decision 除了 First Match 也承載決策表〔共識：D326〕。決策表的格式改變是 Workspace 的 schema 改變，版本照 D332〔共識：D332〕。
+  - ~~決策表的三種 hit policy（unique、first、deny-overrides）和 Verdifold 的 First Match 怎麼對應。~~
+  - ~~決策表的檢查（完整性、矛盾和重疊、到不了的規則、D263 的跨模型檢查）和 Verdifold 的可分析性要求有多少重疊。~~
+  - ~~如果改用或共用，決策表的格式（11 §8）是不是 Workspace 的 schema 改變，比照 D250 對 merifold Config 的處理。~~
+  - ~~**方向：數值區間的檢查交給 `bedrock/decision`**〔共識：D312〕：決策表的數值條件寫成區間時，每個條件獨立的區間用區間掃描，多個輸入互相組合時用 `bedrock/decision` 的 solver 檢查完整性、重疊和缺口（§8.1）。所以 SpecDesk 的決策表之後要能使用 `bedrock/decision` 的 solver；開始使用之前，先完成 D315 的條件式工作（§9.3）。~~ 檢查方法由 D326 改成方塊代數，solver 只當交叉驗證和後援〔共識：D326〕。
+    - ~~決策表的格式要不要整個改用 decision 的 wire 格式，以及上面三個問題，仍待討論〔待討論〕。~~ 由 D326 回答。
 
 ### 6.3 暫時不發布〔共識：見各條〕
 
@@ -168,7 +170,7 @@
 
 只列問題，還沒有結論：
 
-1. Verdifold 和 specdesk 決策表（D235、D262、P1-20）的關係，見 §6.2。
+1. ~~Verdifold 和 specdesk 決策表（D235、D262、P1-20）的關係，見 §6.2。~~ 由 D326 回答，見 §6.2〔共識：D326〕。
 2. D263 的跨模型 guard 檢查在可達快照上評估決策表的 guard，而且不做 data-aware 的 model checking。如果之後 guard 能引用 Predicate 或 Expression，這條界線要怎麼維持？
 3. D232 的「模型管順序，Rule 管條件」：Operation Contract 的 precondition 和 condition Rule 是同一件事，還是兩層？Merifold 的事件引用契約時，條件的權威在 Rule 還是契約？
 4. 語意規格已經有 Contract 節點（D260，[11](../domains/11-semantic-spec.md) §2），範圍是 OpenAPI 表達不了的外部契約和跨 Feature 的義務。Operation Contract 和它是不是同一個概念，名稱會不會混淆？
@@ -195,7 +197,7 @@
   4. 證明：只限 solver 處理得了的片段；處理不了時~~回報未完成~~回報「檢查沒有完成」，不放寬〔推得：D312〕。
 - **審查和交接**〔共識：D306〕：審查時從結構產生文字，和 statement 並排比對；交接的每一項證據都帶層級。
 - ~~**具體格式和語法**〔待討論〕：名詞、公式、區間、例子表的格式和儲存位置，以及上面的檢查和既有的診斷、驗證依據怎麼對應，由 spike 決定。~~ 2026-12-07 由 D312 回答儲存位置、匯出、區間的檢查方式和診斷的對應（見下面「spike 的結論」）〔共識：D312〕。
-  - 欄位層級的具體語法（JSON 的形狀、例子表的欄位、invariant 錨點怎麼引用 Predicate）在實作的工作項目裡提出，由 owner 確認〔待討論〕。
+  - 欄位層級的具體語法（JSON 的形狀、例子表的欄位、invariant 錨點怎麼引用 Predicate）在實作的工作項目裡提出，由 owner 確認〔待討論〕。2026-12-07 owner 決定了 W-03 設計的問題（D320–D335）；具體語法由基礎重構的設計（F-00）和 W-03 的設計提出〔待討論〕。
 - ~~**和既有決定衝突時照既有決定**〔推得：D306〕：D306 定的是方向。§8.1 列的步驟、檢查和分類（例如「結論不同是已知矛盾」）和既有決定衝突的部分，在 spike 的結果經 owner 確認、記成新的決定之前，既有決定照舊，實作也照既有決定。~~ 2026-12-07 spike 的結果經 owner 確認，記成 D312–D314；衝突的部分照這三個決定，沒有被它們涵蓋的部分仍照既有決定〔共識：D312、D313、D314〕。
 - ~~**spike 要回答的衝突**〔待討論〕：只列問題，還沒有結論。~~ 由 D312 回答第 1 到 5 題、D313 回答第 6 題（owner 在 2026-12-07 追加），spike 報告見 `docs/research/2026-12-07-order-payment-spike/README.md`〔共識：D312、D313〕。
   1. ~~例子表和 Gherkin 的限制：[11](../domains/11-semantic-spec.md) §2 和 D250 不支援表格和 Outline。例子表怎麼存、怎麼匯出？~~ 由 D312 回答：例子表存成結構化內容，每一列綁到名詞；匯出 Gherkin 時每一列展開成一個 Scenario，維持 D250 不支援表格和 Outline〔共識：D312〕。
@@ -205,8 +207,8 @@
   5. ~~一致性檢查和四層證據，怎麼對應 D264 的驗證依據種類，以及 D265、D276 的四種診斷歸屬（例如已知矛盾會擋 G2）？「抽樣通過」是新的顯示類別。~~ 由 D312 回答：例子和公式、決策表、Lifecycle 不一致是已知矛盾；公式求不出值是未完成；solver 不支援的證明是檢查沒有完成；跨層缺口是未完成；「抽樣通過」不是 D264 的驗證依據種類，要算依據時由人在 review 接受；證據層級和依據種類分開標示〔共識：D312〕。公式在輸入都在範圍內時算出超出範圍的結果，是已知矛盾（D314）〔共識：D314〕。細節見 [11](../domains/11-semantic-spec.md) §7.4。
   6. 名詞和資料需不需要實體、關係和 aggregate 邊界？和 OpenAPI schema（16 章）、範例資料 schema（19 §4）怎麼共用？由 D313 回答：現在不擴充；單一 aggregate 內用 record 的 list 加上 sum、篩選和 Predicate，跨 aggregate 的檢查由組合層逐張切成 aggregate 求值；名詞是資料形狀的唯一來源，OpenAPI 的 component schema 和範例資料的 schema 由名詞產生資料形狀的部分，API 和範例資料各自的額外設定放在引用名詞的那一層；等 dogfood 出現「跨 aggregate、又必須在規格裡寫明」的 invariant 時再加上 `ref` 和 `forall`〔共識：D313〕。
      - 和 16 章、19 §4 的分工由 D317 調和：HTTP 介面的路徑、參數、狀態碼、序列化等細節仍以 OpenAPI 為準；領域資料的 component schema 由名詞產生、不手改；範例資料的 schema 引用名詞或由名詞產生的 schema〔共識：D317〕。
-- **格式的版本**〔共識：D312〕：名詞、公式、Predicate、例子表和區間的格式本身要有版本號，改變等於 Workspace 的 schema 改變，比照 D250（§8.2）。
-- **實作還沒授權**〔推得：D306、D312〕：D312–D314 定的是格式和規則；實作排進哪個階段、什麼順序，由 owner 另外授權（[plan/phase-1](../../plan/phase-1.md)「之後的工作」）。
+- ~~**格式的版本**〔共識：D312〕：名詞、公式、Predicate、例子表和區間的格式本身要有版本號，改變等於 Workspace 的 schema 改變，比照 D250（§8.2）。~~ 2026-12-07 由 D332 定下位置：bedrock 的格式各有版本號；Workspace 只存 `schemaVersion`，對應寫在 schema 政策；物件本身不帶版本〔共識：D332〕。
+- ~~**實作還沒授權**〔推得：D306、D312〕：D312–D314 定的是格式和規則；實作排進哪個階段、什麼順序，由 owner 另外授權（[plan/phase-1](../../plan/phase-1.md)「之後的工作」）。~~ 2026-12-07 授權：排在恢復第 1 階段之前，先做基礎重構再做 W-03〔共識：D320〕。
 
 ### 8.2 共用和組合的分工
 
@@ -214,17 +216,17 @@
 - **SpecDesk 自己的概念留在 SpecDesk**〔共識：D307〕：錨點、驗證依據的種類、readiness、Impact、覆蓋、證據層級的標示、留言串。
 - **merifold 不碰資料**〔共識：D307〕：事件只用名稱或 ID 引用契約，不求值，維持 D305。
 - **組合在 SpecDesk 做**〔共識：D307〕：把引用接起來、求值、一致性檢查、交接內容。
-- **和 D234 的關係**〔推得：D234、D307〕：D307 對通用格式採「能共用就共用」；D234 對 merifold 分析能力的其他準則照舊：需要 merifold 內部、依賴 Config 語法或修正既有契約的缺陷時才加進 merifold，其餘留在整合層，有第二個使用者或規模上的證據時再搬進 merifold。
+- ~~**和 D234 的關係**〔推得：D234、D307〕：D307 對通用格式採「能共用就共用」；D234 對 merifold 分析能力的其他準則照舊：需要 merifold 內部、依賴 Config 語法或修正既有契約的缺陷時才加進 merifold，其餘留在整合層，有第二個使用者或規模上的證據時再搬進 merifold。~~ 2026-12-07 由 D325 修訂：能力歸屬也依內聚判斷，不再用「需要 merifold 內部」「第二個使用者」的準則；和 specdesk 概念無關的通用分析放進 bedrock，搬進去的程式要達到 bedrock 的 coverage 和 mutation 門檻〔共識：D325〕。
 - ~~**Expression 放在新的第三個共用套件**〔共識：D307〕：名詞和型別、Formula、Predicate 都在這個套件。這修訂了 §7.2 原本的「先不新增第三個公開套件」。~~ 2026-12-07 由 D310 修訂：Expression 放在 `bedrock/expression`〔共識：D310〕。
 - ~~**新套件的位置**〔推得：D304、D307〕：和 merifold、verdifold 一樣放在這個 repo 的 `packages/`，是可以獨立使用、獨立發布的 npm 套件，不能依賴 specdesk app。~~ 由 D310 修訂：放在 `packages/bedrock` 的 `bedrock/expression` subpath，不另外建套件〔共識：D310〕。
 - **還沒決定的部分**〔待討論〕：
   - ~~套件名稱。~~ D310：`bedrock/expression`。
   - ~~建立和首次發布的時機。目前沒有授權實作，也沒有授權發布。~~ 2026-12-07 依 D308 改成：套件在訂單付款 spike 開始時建立，直接在 `packages/` 建成獨立套件；發布照 D308 暫時不發布（§6.3）〔共識：D308〕。D310 再修訂成在 `packages/bedrock` 加上 `bedrock/expression` subpath，不發布。
-  - verdifold 是否、何時改用這個套件。verdifold 既有的驗證契約和數值語意不放寬。
+  - verdifold 是否、何時改用這個套件。verdifold 既有的驗證契約和數值語意不放寬。D326 決定純量型別統一放在 bedrock 內部的 core，decision 原生支援 decimal 和 money，既有 `number`、`integer` 的語意不變〔共識：D326〕。
   - merifold 是否需要依賴這個套件。依 D307，merifold 只引用名稱，預設不需要。
   - ~~共用格式要有自己的版本號；格式改變等於 Workspace 的 schema 改變，比照 D250 對 merifold Config 的處理。~~ 由 D312 確認：格式本身要有版本號，改變等於 Workspace 的 schema 改變（§8.1「格式的版本」）〔共識：D312〕。
-  - SpecDesk 的決策表（P1-20）是否改用共用格式。照 D112，第一次公開發佈前可以調整，但要排工作項目。
-    - D312 定了方向：數值區間的檢查交給 `bedrock/decision` 的 solver；格式要不要整個改用 decision 的 wire 格式仍待討論（§6.2）。
+  - ~~SpecDesk 的決策表（P1-20）是否改用共用格式。照 D112，第一次公開發佈前可以調整，但要排工作項目。~~
+    - ~~D312 定了方向：數值區間的檢查交給 `bedrock/decision` 的 solver；格式要不要整個改用 decision 的 wire 格式仍待討論（§6.2）。~~ 由 D326 回答：改用 `bedrock/decision` 的決策表格式（§6.2）〔共識：D326〕。
 
 ## 9. bedrock〔共識：見各條〕
 
@@ -234,7 +236,7 @@
 - **subpath 用功能名**〔共識：D310〕：`bedrock/lifecycle`（原 merifold 根入口）、`bedrock/lifecycle/vue`、`bedrock/lifecycle/schema.json`、`bedrock/decision`（原 verdifold）、`bedrock/expression`。
 - **可以改 API，行為和語意不變**〔共識：D310〕：bedrock 只有 specdesk 用；改 API 時呼叫端一起改，decision 的精確數值語意和 lifecycle 的分析結果不變。
 - **D305、D306 的分工照舊**〔推得：D305、D310〕：lifecycle、decision、expression 的分工和 §6.2、§8 相同，只是放在同一個套件的不同 subpath。
-- **Workspace 的格式不變**〔推得：D250、D310〕：Lifecycle 資源存的 Config 和改名紀錄（D287）的欄位名稱和值不變；合併只改 import 路徑和型別名稱。
+- ~~**Workspace 的格式不變**〔推得：D250、D310〕：Lifecycle 資源存的 Config 和改名紀錄（D287）的欄位名稱和值不變；合併只改 import 路徑和型別名稱。~~ 2026-12-07 由 D323 修訂：Lifecycle 改存 specdesk 自己的格式，Config 不再是 Workspace 格式，改名紀錄拿掉；`bedrock/lifecycle` 可以照 D310 調整〔共識：D323〕。
 - **移除發布工具**〔推得：D310〕：private 套件不發布，發布用的 workflow 和工具刪除；打包後在 workspace 外安裝、匯入和執行的檢查保留。要恢復發布時從 Git 歷史找回（`docs/packages/README.md`）。
 - **specdesk 的 npm 發佈物**〔實作：`scripts/smoke-package.mjs`、`Dockerfile`〕：bedrock 是 specdesk 的 devDependency。CLI 執行時打包的 `src/` 模組用不到它，伺服器用的是 Nitro inline 進 `.output` 的程式，所以 specdesk 的 tarball 和容器映像都不帶 bedrock，也不依賴 registry。這取代 §6.3 的風險和待討論的打包方式。
 
@@ -250,7 +252,8 @@
 
 - **改成條件式的工作**〔共識：D315〕：bedrock 是 private、不發布（D310），verdifold 原本的發布 gate 暫時沒有發布可擋。SpecDesk 開始實際使用 `bedrock/decision`（例如決策表接上它，§6.2、D312）之前，要先補測試，讓不算 timeout 的 mutation 分數也 ≥ 90%。
 - **目前的分數**〔背景〕：2026-12-07 完整執行的結果，算 timeout 是 90.52%，不算 timeout 是 89.56%（4845／5410），見 `docs/packages/README.md` 的「Mutation testing（D311 和十進位搬移之後）」。
-- **計畫上的位置**〔推得：D315〕：這是「決策表接上 `bedrock/decision`」那個工作項目的前置條件，不是現在要做的工作（[plan/phase-1](../../plan/phase-1.md)「之後的工作」）。
+- ~~**計畫上的位置**〔推得：D315〕：這是「決策表接上 `bedrock/decision`」那個工作項目的前置條件，不是現在要做的工作（[plan/phase-1](../../plan/phase-1.md)「之後的工作」）。~~ 2026-12-07 改成 W-03 的第一個工作項目 W-03a；只改 bedrock/decision 的測試，和基礎重構沒有相依，可以在基礎重構期間先做（[plan/phase-1](../../plan/phase-1.md)「恢復第 1 階段之前」）〔推得：D315、D320〕。
+- **expression 的 mutation**〔共識：D325〕：`bedrock/expression` 加進 mutation 的 target，門檻 90。
 
 ## 10. 相依套件的 supply-chain 設定〔共識：見各條〕
 

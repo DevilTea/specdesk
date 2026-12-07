@@ -32,19 +32,24 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
 | 決策表的條件 → Lifecycle 的 member（單一 FSM 時是 Lifecycle 本身） | Rule、Clause | 條件的 domain 是那個 member 的狀態（D235） |
 | Scenario 的 `eventPath` → Lifecycle 的事件 | Scenario | 手寫 Scenario 在模型上重放的路徑（[11](../domains/11-semantic-spec.md) §7.5） |
 
+- 引用 Lifecycle 的錨點、決策表條件、`eventPath` 在 D323 之後存元素的內部 ID〔共識：D323〕。
+- **W-03 新增的結構性引用**〔共識：D321、D324、D333〕：公式、Predicate、例子表（和決策表）引用名詞、公式、Predicate、決策表，存內部 ID（D324）；statement 的引用片段可以指向名詞（D321、D324）；例子列引用範例資料、範例資料以名詞當型別（D333）。完整的來源 → 目標表、存放位置和解析方式由 W-03 的設計定案〔待討論〕；W-03 設計第二版 §4.1 是草案。
+
 - **Rule、Clause 之間的文字引用**：
   - 現況〔背景〕：前一份評估在 dogfood 規格裡數到約 40 處 statement 直接寫另一條 Rule 的 UUID。這些引用沒有被解析，目標刪掉或軟刪除時沒有人知道，Impact 也算不到。
-  - statement 裡用 `{{ref:<內部 ID>}}` 標記引用〔共識：D243〕。
+  - ~~statement 裡用 `{{ref:<內部 ID>}}` 標記引用〔共識：D243〕。~~ 2026-12-07 由 D324 修訂成下一條。
+  - **statement 存成片段陣列**〔共識：D324〕：文字片段和引用節點，不用字串裡的標記。讀取回傳片段陣列和顯示用的字串，顯示規則照下面的 D258；文字片段裡出現像內部 ID 的字串時產生提示；MCP 可以接受字串再轉換成片段，解析只在輸入邊界，不進儲存格式。下面關於標記、跳脫和近似標記的規則（D259、D272、D273）不再適用。
+    - 片段的形狀、引用目標可以是哪些種類、MCP 接受的字串寫法、大綱和搜尋怎麼比對，由基礎重構的設計（F-00）定案〔待討論〕。
   - 寫入工具把標記解析出來，當成結構性引用存放和檢查。這不是新的關係：它不表達跨區塊的語意，只是內容的一部分（D95 對結構性引用的定義）〔共識：D250〕。
-  - 讀取工具和 Workbench 把標記換成目標的 title 和連結；目標已軟刪除時照樣顯示，並加上標示〔共識：D250〕。
-    - 只有讀取單一節點和 Workbench 把標記換成顯示文字；大綱和搜尋回傳原始的 statement，因為它們是用來找節點的〔共識：D272〕。
-    - 「title」用目標 statement 的第一行，截短，裡面的引用不再展開〔共識：D258〕；目標不存在時顯示 ID 並標成「不存在」〔推得：D250、D258〕。讀取回應保留原始標記，供寫回使用。
+  - ~~讀取工具和 Workbench 把標記換成目標的 title 和連結；目標已軟刪除時照樣顯示，並加上標示〔共識：D250〕。~~ D324 之後讀取照樣附上目標的顯示文字和連結，已軟刪除的目標加上標示〔推得：D250、D324〕。
+    - ~~只有讀取單一節點和 Workbench 把標記換成顯示文字；大綱和搜尋回傳原始的 statement，因為它們是用來找節點的〔共識：D272〕。~~ D324 修訂：沒有標記要替換。
+    - ~~「title」用目標 statement 的第一行，截短，裡面的引用不再展開〔共識：D258〕；目標不存在時顯示 ID 並標成「不存在」〔推得：D250、D258〕。讀取回應保留原始標記，供寫回使用。~~ 顯示文字的規則（目標 statement 的第一行、截短、裡面的引用不再展開、目標不存在時顯示 ID 並標成「不存在」）照 D258 保留，用在片段的顯示〔共識：D258、D324〕。
     - API 回傳的狀態標示可以是英文的旗標（`missing`、`deleted`），由 Workbench 翻成「不存在」「已刪除」〔推得：D258〕。
-  - `\{{ref:` 表示字面文字；其他以 `{{ref:` 開頭但格式不對的標記，在寫入時拒絕〔共識：D259〕。
-    - 跳脫的細節〔共識：D273〕：只有緊接在 `{{ref:` 前面的反斜線有特殊意義。數量是奇數時，最後一個反斜線跳脫這個標記，標記是字面文字；數量是偶數 2n 時，標記是真的引用，顯示成 n 個反斜線。所以 `\{{ref:` 是字面文字，要在真的引用前面放一個字面的反斜線，寫成 `\\{{ref:<id>}}`。
-    - 很像標記的寫法也在寫入時拒絕〔共識：D273〕，理由和 D259 相同：不讓打錯的引用默默失去追蹤。包括大小寫不同（`{{REF:`）、裡面有空白（`{{ ref:`）、全形冒號（`{{ref：`）或全形大括號（`｛｛ref:`）、大括號和 `ref` 之間有零寬字元。真的要寫字面文字時，用同樣的反斜線規則跳脫。
+  - ~~`\{{ref:` 表示字面文字；其他以 `{{ref:` 開頭但格式不對的標記，在寫入時拒絕〔共識：D259〕。~~
+    - ~~跳脫的細節〔共識：D273〕：只有緊接在 `{{ref:` 前面的反斜線有特殊意義。數量是奇數時，最後一個反斜線跳脫這個標記，標記是字面文字；數量是偶數 2n 時，標記是真的引用，顯示成 n 個反斜線。所以 `\{{ref:` 是字面文字，要在真的引用前面放一個字面的反斜線，寫成 `\\{{ref:<id>}}`。~~
+    - ~~很像標記的寫法也在寫入時拒絕〔共識：D273〕，理由和 D259 相同：不讓打錯的引用默默失去追蹤。包括大小寫不同（`{{REF:`）、裡面有空白（`{{ ref:`）、全形冒號（`{{ref：`）或全形大括號（`｛｛ref:`）、大括號和 `ref` 之間有零寬字元。真的要寫字面文字時，用同樣的反斜線規則跳脫。~~ 2026-12-07 由 D324 拿掉上面三條：片段陣列沒有跳脫的問題，近似標記不可能出現〔共識：D324〕。
   - Impact 暫時照 D147：被引用的 Rule、Clause 改了，引用它的一方受影響（§5）〔共識：D243〕。
-- 引用 Lifecycle 內部元素（事件、狀態、member）的結構性引用，目標分兩層解析：Lifecycle 本身，和裡面的名稱。Lifecycle 存在但名稱不存在，算「目標根本不存在」；Lifecycle 已軟刪除，算「目標已被軟刪除」（§4）〔共識：D250〕。
+- 引用 Lifecycle 內部元素（事件、狀態、member）的結構性引用，目標分兩層解析：Lifecycle 本身，和裡面的名稱（D323 之後是元素的 ID〔推得：D250、D323〕）。Lifecycle 存在但名稱不存在，算「目標根本不存在」；Lifecycle 已軟刪除，算「目標已被軟刪除」（§4）〔共識：D250〕。
 - 錨點是結構性引用，原則上照上表「不參與覆蓋率計算」〔推得：D95、D264〕。
 - ~~**例外**〔D242〕：錨定在轉換上的 permission、invariant Rule，以及錨定在狀態上的 invariant Rule（D248），可以由衍生路徑示範，顯示成「衍生」~~：2026-12-03 依 D264 改成下一條。
 - **例外**〔共識：D264〕：G2 的測試依據覆蓋承認 invariant 錨點當驗證依據：錨點所在的 Lifecycle 檢查通過時算；和 merifold assertion 的精確連結照 D261 的時機決定，在那之前只對錨定在狀態或事件上的 invariant Rule，描述成「衍生路徑的證據」（見 [11](../domains/11-semantic-spec.md) §6）。permission Rule 不再算，錨定的事件可達只顯示「事件可達」。上表「不參與覆蓋率計算」在這個情況有例外。
@@ -82,7 +87,8 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
   - 結構性引用（§2）套用同樣的規則。結構性引用的目標種類不對（例如 Scenario 的範例資料引用指向 Rule）也照這張表處理：寫入成功，validate 回報 error 擋 merge〔推得：D110、D250〕。
   - 來源節點本身已軟刪除時，它持有的引用指向不存在的目標只警告，不擋 merge；來源復原後照上表檢查〔共識：D257〕。已刪除來源持有的其他引用問題（種類不對、Lifecycle 名稱不存在）也一樣只警告〔推得：D257〕。
   - 種類不對的關係：寫入時只拒絕新加的（[11](../domains/11-semantic-spec.md) §2），既有的照 [20](20-storage-identity.md) §7「關係合法」和 [22](22-access-approval.md) §3 的圖完整性擋 merge〔推得：D110、D250〕。
-  - 目標分支上存在的資源檔，在 merge 結果裡整個不見（不是軟刪除，例如繞過服務直接刪檔）時擋 merge，和內嵌節點 ID 一樣（D58、D252）〔推得：D58、D252〕。Asset 的資料夾 `assets/<id>/` 也算資源；讀不懂的檔案算存在，但本身是 error。內嵌節點 ID「仍然存在」指仍是 Rule 或 Clause（兩者互轉可以），變成其他種類的節點算不見；資源也一樣，同一個 ID 換成另一種資源（例如 Story 檔刪掉、同 ID 的 Feature 檔出現）算不見，因為 ID 由工具配發、種類不會改變（D134）。
+  - ~~目標分支上存在的資源檔，在 merge 結果裡整個不見（不是軟刪除，例如繞過服務直接刪檔）時擋 merge，和內嵌節點 ID 一樣（D58、D252）〔推得：D58、D252〕。Asset 的資料夾 `assets/<id>/` 也算資源；讀不懂的檔案算存在，但本身是 error。內嵌節點 ID「仍然存在」指仍是 Rule 或 Clause（兩者互轉可以），變成其他種類的節點算不見；資源也一樣，同一個 ID 換成另一種資源（例如 Story 檔刪掉、同 ID 的 Feature 檔出現）算不見，因為 ID 由工具配發、種類不會改變（D134）。~~ 2026-12-07 D321 之後改成下一條。
+  - 目標分支上存在的資源檔，在 merge 結果裡整個不見（不是軟刪除，例如繞過服務直接刪檔）時擋 merge（D58）。D321 之後 Rule、Clause 是自己的資源檔，原本內嵌節點 ID 的檢查併進這一條〔共識：D321〕。Asset 的資料夾 `assets/<id>/` 也算資源；讀不懂的檔案算存在，但本身是 error。同一個 ID 換成另一種資源（例如 Story 檔刪掉、同 ID 的 Feature 檔出現）算不見，因為 ID 由工具配發、種類不會改變（D134）；Rule 和 Clause 互轉（換 `parent`）不算不見〔推得：D58、D134、D321〕。
   - Workspace 的語意資料夾和 `assets/` 底下不符合版面的檔案，validate 回報 error、擋 merge（merge 結果要通過全部驗證，[22](22-access-approval.md) §3）〔推得：D250、22 §3〕。範圍是語意集合資料夾，以及其他登記的集合資料夾（例如範例資料的 `fixtures/`），裡面不是 `<集合>/<UUIDv7>.json` 的任何項目；集合資料夾本身變成一般檔案或符號連結也算（README、`.gitkeep`、子資料夾、符號連結、gitlink 都算），和 `assets/` 底下不是 `<UUIDv7>/asset.json`、`<UUIDv7>/content` 的項目。
   - 繞過服務的內容可能很大或很深：單檔大小、巢狀深度和一次驗證的總量都有上限，數值在實作時決定；超過上限的檔案回報成讀不懂的 error，驗證本身不能因此崩潰或耗盡記憶體（fail closed，[22](22-access-approval.md) §3）〔推得：D250、22 §3〕。
   - merge 的驗證看整個結果：目標分支上本來就有的 error 也會擋住這次 merge，和 Workspace 設定一致（[22](22-access-approval.md) §3「merge 結果要通過全部驗證」）〔推得：D250、22 §3〕。
@@ -96,19 +102,20 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
   - 原則是「引用被改資源的一方受影響」。例如改了 Rule，用 `realizes`、`demonstrates`、`verifies` 指向它的 View、Flow、Scenario、測試案例受影響；改了 API operation，`invokes` 它的 View、Flow 受影響；改了 widget、範例資料或 Asset，用到它的資源受影響（Asset 見 D154）。
   - `governedBy` 兩個方向都算：Rule 改了，後端也要知道。
   - 不算：`derivedFrom`（只記來源）；主題和草圖（不是權威內容）。
-  - 只改 `notes` 不讓引用方受影響；只調整 Rule 或 Clause 的順序也不算〔共識：D254〕；只改節點的 `derivedFrom`（來源主題）也不算〔共識：D271〕；其他任何修改都算，改動者不能宣告「不影響下游」。
-  - 細節〔推得：D147、D247、D254、D271〕：比對的單位是節點（D247），所以 Rule 搬到另一個 Feature、內容不變時不算修改；Rule 和 Clause 互轉算修改（種類變了）。關係目標的清單是集合，只換順序不算修改。Asset 只改名稱算修改（排除的只有 notes、順序和 `derivedFrom`）。已軟刪除的引用方照樣列出並標明；引用方以變更集 head 的內容為準。Feature 裡新增、刪掉或搬走 Rule，不算 Feature 本身修改（Rule 是獨立的節點）。`governedBy` 被拿掉、或持有它的一方被刪掉時，原本的目標也算受影響（兩個方向都要知道）。
+  - 只改 `notes` 不讓引用方受影響；只調整 Rule 或 Clause 的順序也不算〔共識：D254〕（D321 之後是只改 `rank`〔共識：D321〕）；只改節點的 `derivedFrom`（來源主題）也不算〔共識：D271〕；其他任何修改都算，改動者不能宣告「不影響下游」。
+  - 細節〔推得：D147、D247、D254、D271〕：比對的單位是節點（D247），所以 Rule 搬到另一個 Feature、內容不變時不算修改（D321 之後搬移是改 `parent`，算不算修改由 F-00 確認〔待討論〕）；Rule 和 Clause 互轉算修改（種類變了）。關係目標的清單是集合，只換順序不算修改。Asset 只改名稱算修改（排除的只有 notes、順序和 `derivedFrom`）。已軟刪除的引用方照樣列出並標明；引用方以變更集 head 的內容為準。Feature 裡新增、刪掉或搬走 Rule，不算 Feature 本身修改（Rule 是獨立的節點）。`governedBy` 被拿掉、或持有它的一方被刪掉時，原本的目標也算受影響（兩個方向都要知道）。
   - D149「這個變更集也改到它」照核准規則判斷：只改 notes、順序或 `derivedFrom` 也算改到（檔案改了，要核准，D254、D271）。
   - D152「自上次確認以來」只看這個變更集自己的修改：中間同步帶進來的目標分支修改不算〔推得：D147、D149、D152〕。
-  - Lifecycle 在交接 `pinned.resources` 用 [18](../domains/18-handoff.md) §2.1 只算 `model` 的 digest；Impact 照 D147 看整個檔案（只排除 notes 和 `derivedFrom`，D271），所以只改外殼的說明會讓引用方受影響，但不會讓交接過期。
+  - Lifecycle 在交接 `pinned.resources` 用 [18](../domains/18-handoff.md) §2.1 只算 `model` 的 digest（D323 之後是行為投影的 digest〔推得：D281、D323〕）；Impact 照 D147 看整個檔案（只排除 notes 和 `derivedFrom`，D271），所以只改外殼的說明會讓引用方受影響，但不會讓交接過期。
 - **事先知道**〔共識：D147〕：變更集撰寫期間，Workbench 的變更集頁和 MCP 都能隨時查詢目前的 Impact。skill 教 Agent 改上游前先查 Impact，再決定一起修改下游，或開影響確認串（見 [27](27-review.md) §3.1）。
 - **納入 Design System 的變更**〔共識：D95〕：例如新版本刪掉一個 widget，列出用到它的 View（從 IR 計算，見 [13](../domains/13-design-system.md) §6）。切換 Design System 版本時，指定它的 Partition 底下所有正式 View 都算受影響，因為從 manifest 看不出哪個 widget 的實作改了（D161）。Partition 指定 Design System 和字典是結構性引用，照 D147 一樣算受影響：切換 Design System 版本或修改字典時，指定它的 Partition 算受影響，開 `config` 分類的影響確認串（D172）。結構性引用也一起納入，例如刪掉一份範例資料時，列出引用它的 Scenario 和 Variant。
+- **值的語意改變沿依賴遞移**〔共識：D330〕：擴充 D147：名詞的型別、公式或 Predicate 的運算式和型別、決策表的規則改變時，依賴它的公式、Predicate、決策表、例子列和持有它們的節點都受影響；只改說明文字照 D147 只算直接引用；只改 `notes`、順序、`derivedFrom` 照舊不算。依賴圖怎麼算、例子列以列還是 Scenario 為單位，由 W-03 的設計定案〔待討論〕。
 - **第 1 階段新增的引用怎麼算**〔推得：D147、D243〕：引用方受影響。改了 Rule，在 statement 裡引用它的 Rule、Clause 受影響；改了 Lifecycle，錨定到它的 Rule、Clause 受影響。
   - 決策表的條件和 Scenario 的 `eventPath` 也是結構性引用（§2），照同一個原則：改了 Lifecycle，引用它的決策表所在的 Rule、Clause，以及帶它 `eventPath` 的 Scenario 也受影響〔共識：D250〕。
-- **內嵌節點的粒度**〔共識：D247〕：Rule 內嵌在 Feature、Clause 內嵌在 Contract（[11](../domains/11-semantic-spec.md) §2），revision 是整個檔案一個。Impact、D149 的「這個變更集也改到它」、D152 的「上游又被修改」、Review 的錨點和交接的 pin 都以節點（Rule、Clause）為單位：比對檔案裡每個節點的內容，只有引用到改過的那個節點（或引用 Feature、Contract 本身，而它自己的欄位改了）的一方受影響；`pinned.resources` 除了檔案的 revision，另外記每個節點的 digest。
+- ~~**內嵌節點的粒度**〔共識：D247〕：Rule 內嵌在 Feature、Clause 內嵌在 Contract（[11](../domains/11-semantic-spec.md) §2），revision 是整個檔案一個。Impact、D149 的「這個變更集也改到它」、D152 的「上游又被修改」、Review 的錨點和交接的 pin 都以節點（Rule、Clause）為單位：比對檔案裡每個節點的內容，只有引用到改過的那個節點（或引用 Feature、Contract 本身，而它自己的欄位改了）的一方受影響；`pinned.resources` 除了檔案的 revision，另外記每個節點的 digest。~~ 2026-12-07 由 D321 修訂：每個 Rule、Clause 一個檔案，節點粒度就是資源粒度，`pinned.resources` 每個節點一筆〔共識：D321〕。
 - **有模型時的行為差異**〔共識：D250〕：
   - 被改的資源是 Lifecycle 時，Impact 和影響確認串另外附上 merifold `compareBehavior` 的結果：可用事件和轉換的增減、一條走得到差異的見證路徑，以及哪些錨點落在有變化的事件或狀態上。新增 member、狀態或事件時，用 merifold 0.2.0 `compareBehavior` 的 `alignment: 'project'` 對齊比較（D234）：根的 id 和種類要相同，舊的形狀要包含在新的裡面；新版的觀察投影到舊版上，新增的名稱不顯示，刪掉的名稱算差異，只走舊版有的事件。它檢查的是保守擴充（舊的行為有沒有被改變），不是細化。試作的 C3（新增一個排序條件）這樣比較的結果是「相同」，68 個案例都沒變。
-  - 改名時先對舊的 Config 套用同樣的 `renameConfig`，再比較（[11](../domains/11-semantic-spec.md) §7.6）。套用的依據是變更集資料庫裡的改名紀錄（Lifecycle ID、`renames`、改名前後的 `model` digest），依序套用；只看 git diff 分不出改名和「刪掉舊名稱、加上新名稱」〔共識：D287〕。測試路徑的影響用 `analyzeTestPlanImpact`，同樣接受 `alignment: 'project'` 和依事件效果的測試計畫。
+  - ~~改名時先對舊的 Config 套用同樣的 `renameConfig`，再比較（[11](../domains/11-semantic-spec.md) §7.6）。套用的依據是變更集資料庫裡的改名紀錄（Lifecycle ID、`renames`、改名前後的 `model` digest），依序套用；只看 git diff 分不出改名和「刪掉舊名稱、加上新名稱」〔共識：D287〕。測試路徑的影響用 `analyzeTestPlanImpact`，同樣接受 `alignment: 'project'` 和依事件效果的測試計畫。~~ 2026-12-07 由 D323 修訂：元素以 ID 對齊，改名只改 `key`，不需要先套用改名，也不需要改名紀錄；測試路徑的影響仍用 `analyzeTestPlanImpact`〔共識：D323〕。
   - 目的是讓確認的人分得出改字和改行為：試作時觀察到，只看資源層級的 Impact，確認串可能變成例行公事。
   - 這只是附加資訊，不縮小受影響的範圍〔共識：D243〕：錨定到這個 Lifecycle 的 Rule、Clause 都算受影響，不只是錨點落在有變化元素上的那些。
   - 只改 title、敘述這類用語欄位也算影響，因為排除的只有 `notes`、順序和 `derivedFrom`（D147、D254、D271）〔推得：D147、D243〕。
@@ -117,6 +124,6 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
 
 1. ~~關係詞彙是否足夠，或有沒有多餘的~~：固定為九種（D95）。
 2. ~~Design System 的變更要不要也納入 Impact~~：要，結構性引用也一起納入（D95）。
-3. ~~Rule、Clause 之間文字引用的標記寫法和 Impact~~：用 `{{ref:<內部 ID>}}`；Impact 暫時照 D147，引用方受影響（D243）。
+3. ~~Rule、Clause 之間文字引用的標記寫法和 Impact~~：用 `{{ref:<內部 ID>}}`；Impact 暫時照 D147，引用方受影響（D243）。2026-12-07 由 D324 改成片段陣列。
 4. ~~Lifecycle 的 Impact 要不要依行為差異縮小範圍~~：不縮小，行為差異只是附加資訊；只改用語欄位也算影響（D243、D147）。
-5. ~~內嵌的 Rule、Clause 在 Impact、影響確認、Review 錨點和交接裡的粒度~~：以節點為單位，`pinned.resources` 另外記節點的 digest（D247）。
+5. ~~內嵌的 Rule、Clause 在 Impact、影響確認、Review 錨點和交接裡的粒度~~：以節點為單位，`pinned.resources` 另外記節點的 digest（D247）。2026-12-07 由 D321 改成每個 Rule、Clause 一個檔案，節點就是資源。

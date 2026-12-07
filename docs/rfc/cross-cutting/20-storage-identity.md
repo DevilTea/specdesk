@@ -25,8 +25,11 @@
 ├── workspace.json                  # manifest、Workspace 設定、啟用的模組、Partition 和指派
 ├── semantic/
 │   ├── stories/<id>.json
-│   ├── features/<id>.json          # Rule 內嵌
-│   ├── contracts/<id>.json         # Clause 內嵌
+│   ├── features/<id>.json
+│   ├── contracts/<id>.json
+│   ├── rules/<id>.json             # Rule 和 Clause，每個節點一個檔案（D321）
+│   ├── nouns/<id>.json             # 名詞（D321；資料夾名稱由 F-00 定）
+│   ├── lifecycles/<id>.json
 │   └── scenarios/<id>.json
 ├── ui/
 │   ├── views/<id>.json             # 含 stage、所屬 Partition、links
@@ -43,7 +46,8 @@
 └── i18n/<字典 id>/                  # 具名字典的設定和各 Locale 的內容（D53）
 ```
 
-- Lifecycle 放在 `semantic/lifecycles/<id>.json`，每個 Lifecycle 一個檔案；決策表是 Rule、Clause 的內容，跟著 Feature、Contract 的檔案存放〔共識：D250〕（D231、D235，見 [11](../domains/11-semantic-spec.md) §7、§8）。
+- ~~2026-11-24 的版面是 `features/<id>.json` 內嵌 Rule、`contracts/<id>.json` 內嵌 Clause（D153）。~~ 2026-12-07 改成每個 Rule、Clause 一個檔案，帶 `parent` 和 `rank`；名詞也是自己的檔案〔共識：D321〕。檔案的欄位和資料夾名稱由基礎重構的設計（F-00）定案〔待討論〕。
+- Lifecycle 放在 `semantic/lifecycles/<id>.json`，每個 Lifecycle 一個檔案；~~決策表是 Rule、Clause 的內容，跟著 Feature、Contract 的檔案存放~~〔共識：D250〕（D231、D235，見 [11](../domains/11-semantic-spec.md) §7、§8）。決策表是 Rule、Clause 的內容，D321 之後跟著 Rule、Clause 自己的檔案存放〔推得：D250、D321〕。
 - 渲染證據是衍生資料，不進 Git（D61）；快取放在服務的資料目錄，每個專案一個子目錄（D134）。
 - `workspace.json` 的 Workspace 設定也包括分支政策（D83）、能否核准自己的變更（D23）和核准規則（D124）。
 - Review 歸檔的設定〔共識：D291〕：`review.archive.waitHours`（1–168，預設 24）、`review.archive.offPeakHour`（0–23，UTC 的整點，預設 3）、`review.archive.maxCommitBytes`（256 KiB–8 MiB，預設 1 MiB），意思見 [27](27-review.md) §4 第 9 點。
@@ -70,8 +74,10 @@
   - Locale 的 BCP 47 標籤；
   - Widget ID（View 內唯一）；
   - API 的 `operationId`（D79）。
-  - Lifecycle 的 member、狀態和事件名稱〔共識：D250〕：錨點、決策表的條件、Scenario 的 `eventPath`、衍生的 Gherkin 和產品測試都用它們（D231、D235）。寫法是英文識別名稱（小寫開頭的 camelCase），中文放在 title 和敘述欄位。不重複的範圍分三種：member 名稱之間、同一個 member 的狀態名稱之間、公開事件名稱之間；不同範圍可以同名（見 [11](../domains/11-semantic-spec.md) §7.2）。試作的資料裡有不符合 camelCase 的名稱（例如專案模型的 `allow_*` 事件），當 fixture 時要改名。修改模型可以刪掉還被引用的名稱，引用照 D110 處理（[11](../domains/11-semantic-spec.md) §7.3）。改名用 merifold 0.2.0 的 `renameConfig`，加上 specdesk 在同一個交易裡更新所有引用（D234，見 [11](../domains/11-semantic-spec.md) §7.6）。
+  - ~~Lifecycle 的 member、狀態和事件名稱〔共識：D250〕：錨點、決策表的條件、Scenario 的 `eventPath`、衍生的 Gherkin 和產品測試都用它們（D231、D235）。寫法是英文識別名稱（小寫開頭的 camelCase），中文放在 title 和敘述欄位。不重複的範圍分三種：member 名稱之間、同一個 member 的狀態名稱之間、公開事件名稱之間；不同範圍可以同名（見 [11](../domains/11-semantic-spec.md) §7.2）。試作的資料裡有不符合 camelCase 的名稱（例如專案模型的 `allow_*` 事件），當 fixture 時要改名。修改模型可以刪掉還被引用的名稱，引用照 D110 處理（[11](../domains/11-semantic-spec.md) §7.3）。改名用 merifold 0.2.0 的 `renameConfig`，加上 specdesk 在同一個交易裡更新所有引用（D234，見 [11](../domains/11-semantic-spec.md) §7.6）。~~ 2026-12-07 由 D323 修訂：Lifecycle 的元素帶內部 ID，引用方存 ID，member、狀態、事件的 `key` 可以直接修改，不再是這裡的識別〔共識：D323〕。
   - ~~Variant 名稱~~：Variant 改用內部 ID，名稱可以自由修改（D108）。
+  - 名詞、公式、Predicate、決策表的名稱不在這個清單裡：引用存內部 ID，名稱可以直接修改〔共識：D324〕。
+  - Widget ID 的性質（要不要改成服務配發的內部 ID）在第 2 階段開工前和 UI 的 IR 一起決定〔時機已定：D334〕。
 - **Design System 套件宣告的名稱**（widget 類型、viewport、主題）由外部套件定義，specdesk 改不了；切換版本時靠影響分析找出受影響的地方（見 [13](../domains/13-design-system.md) §6）。
 - 證據和 Design System 套件用 sha256 識別。
 
@@ -81,7 +87,7 @@
 - 指向已刪除資源的引用產生警告，不擋 merge；在交接範圍內則列為 G2 的阻擋條件（D110）。
 - 已刪除的資源預設不出現在列表和交接裡；錨定在它上面的 Review 留言仍然看得到。
 - 可以在變更集裡復原。
-- Lifecycle 的原子改名會一起改寫已軟刪除的引用方，是「刪除時內容不變」的例外（見 [11](../domains/11-semantic-spec.md) §7.6）〔共識：D286〕。
+- ~~Lifecycle 的原子改名會一起改寫已軟刪除的引用方，是「刪除時內容不變」的例外（見 [11](../domains/11-semantic-spec.md) §7.6）〔共識：D286〕。~~ D323 之後改名只改元素的 `key`，引用方不動，這個例外不再需要〔共識：D323〕。
 - 這也解決了變更集之間的問題：變更集 A 刪掉資源 X、變更集 B 同時新增指向 X 的引用，A 先 merge 之後，B 的引用指向的是「已刪除」的 X，驗證能清楚報出來，不會變成無法解析的懸空引用。
 - **永久清除**〔共識：D97〕：第一版不做，列入 [backlog](../backlog.md)。已刪除的資源不出現在列表和交接裡，留著幾乎不造成干擾；清除要確認所有開著的變更集都沒有引用它，已歸檔的留言串也會失去錨定對象；Git 歷史仍然保留檔案，省不了多少空間。之後要做時，由人在變更集裡明確執行，並保留只有 ID 和「已清除」標記的墓碑，讓引用仍然解析得到。
 

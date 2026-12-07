@@ -84,12 +84,12 @@
   | 範圍內的 Flow 只能連到正式 View（D94） | UI |
   | 正式 View 的 i18n 欄位都用 key，而且 key 都在所屬 Partition 字典的預設 Locale 裡（D49、D53、D160） | UI 加 i18n |
   | 其他 Locale 沒有缺少翻譯；是否列為阻擋條件，由 Workspace 設定決定，預設只提示（D160，見 [15](domains/15-i18n.md) §4） | UI 加 i18n |
-  | 需求覆蓋：範圍內每條 Rule 都有 View 實現它，或標示「不需要 UI」；標成領域定義（`definition: true`）的 Rule 不算（D280）。uiux 的 `dogfood:check` 已經有這項檢查 | UI |
-  | 測試依據覆蓋：範圍內每條 Rule、Clause 至少有一個被接受的驗證依據，回報依據的種類：Scenario 示範、測試案例驗證、通過檢查器的決策表、Lifecycle 檢查通過的 invariant 錨點、人在 review 接受的其他依據（D264，見 [11](domains/11-semantic-spec.md) §6）；permission Rule 的事件可達不算；標成領域定義的 Rule 不算（D267、D280）；是否列為阻擋條件，由 Workspace 設定決定，預設不阻擋（D90、D242） | 核心；測試案例模組啟用時也算入測試案例 |
+  | 需求覆蓋：範圍內每條 Rule 都有 View 實現它，或標示「不需要 UI」；~~標成領域定義（`definition: true`）的 Rule 不算（D280）~~ 領域定義是名詞節點，不是 Rule（D321）。uiux 的 `dogfood:check` 已經有這項檢查；多個 Partition 時怎麼表達「不需要 UI」，第 2 階段開工前設計（D334） | UI |
+  | 測試依據覆蓋：範圍內每條 Rule、Clause 至少有一個被接受的驗證依據，回報依據的種類：Scenario 示範、測試案例驗證、通過檢查器的決策表、Lifecycle 檢查通過的 invariant 錨點、人在 review 接受的其他依據（D264，見 [11](domains/11-semantic-spec.md) §6）；permission Rule 的事件可達不算；~~標成領域定義的 Rule 不算（D267、D280）~~ 名詞節點不在覆蓋的單位裡（D321）；是否列為阻擋條件，由 Workspace 設定決定，預設不阻擋（D90、D242） | 核心；測試案例模組啟用時也算入測試案例 |
   | Lifecycle 和決策表的檢查結果分成四種（D265，見 [11](domains/11-semantic-spec.md) §7.4）：已知矛盾（例如決策表在 unique 下的矛盾、必要 assertion 的 FAIL）列為阻擋，人可以用綁定節點 digest 的 Decision 豁免；未完成和檢查沒有完成只列進 `advisory`，不阻擋（D241）；覆蓋缺口照上一項；引用的目標不存在照上面「失效的關聯」那一項（見 [18](domains/18-handoff.md) §2.1） | 核心 |
 
 - **怎麼擋**：Implementation Context 一律可以產生，附上 `readiness`，讓人和 Developer Agent 看到哪些地方還沒準備好。有阻擋項目時，拒絕執行正式交付的動作，例如 `prepare_work_items` 產生 Issue 草稿。
-- **「不需要 UI」**是 Rule 上的欄位，由 Agent 設定，merge 時由人審查。
+- **「不需要 UI」**是 Rule 上的欄位，由 Agent 設定，merge 時由人審查。多個 Partition 時的寫法（例如把需求正向分配到 Partition）在第 2 階段 UI 模組開工前設計，在那之前照這一條〔時機已定：D334〕。
 
 ## 4. 這不是瀑布〔共識：交接文件〕
 
