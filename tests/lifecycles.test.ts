@@ -268,8 +268,12 @@ describe('the Lifecycle format and write-time refusals (11 §7.2, §2)', () => {
 		expect(schema.definitions.state).not.toHaveProperty('additionalProperties', false)
 		const installed = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'node_modules', '@deviltea', 'merifold', 'package.json'), 'utf8')) as { version: string }
 		expect(installed.version).toBe('0.2.0')
+		// specdesk 透過 workspace:* 使用 packages/merifold（docs/packages/README.md），版本由 packages/merifold/package.json
+		// 決定，pnpm pack 時改寫成這個版本；所以 0.2.0 要看 workspace 套件本身的版本。
 		const declared = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { dependencies: Record<string, string> }
-		expect(declared.dependencies['@deviltea/merifold']).toBe('0.2.0')
+		expect(declared.dependencies['@deviltea/merifold']).toBe('workspace:*')
+		const workspace = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'packages', 'merifold', 'package.json'), 'utf8')) as { version: string }
+		expect(workspace.version).toBe('0.2.0')
 	})
 
 	it('refuses envelope entries that name events, members or states the model does not have (11 §2: the same resource)', () => {
