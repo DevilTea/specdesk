@@ -1,6 +1,7 @@
 # 2026-12-07 訂單付款 spike
 
 - 狀態：**研究紀錄，結論全部是提案〔待討論〕**（D306：具體格式、語法和要不要納入哪個階段，由這個 spike 的結果決定，再由 owner 確認）。這份報告不是 RFC，不改任何既有決定；和既有決定衝突的地方，在 owner 記成新的決定之前照既有決定。
+  - 2026-12-07 owner 確認了這份報告的結論，記成 D312–D314，見文末「owner 的決定（2026-12-07）」。下面各節保留 spike 當時的原文（標成〔待討論〕的提案），以 RFC 和 decisions.md 為準。
 - 依據：26 §7.3（案例）、§8.1（要回答的衝突問題）、D306、D307、D310、D311；第 6 題是 owner 在 2026-12-07 追加的。
 - 用到的套件：`bedrock/expression`（這次新增，實驗性）、`bedrock/decision`、`bedrock/lifecycle`，只用公開 API。組合程式放在這個目錄（D307：組合在 specdesk 這一邊），不放進 bedrock，也沒有接進 specdesk app。
 
@@ -151,3 +152,26 @@ node docs/research/2026-12-07-order-payment-spike/run.mjs > docs/research/2026-1
 - Operation Contract（26 §7.2）：案例裡的付款前後條件用 Predicate 和 decision 表達，沒有試「同一份契約給 FSM 和 pure function 共用」。
 - 26 §7.4 的 D263 界線：這次 decision 的 guard 只用 expression 算好的值，沒有在 lifecycle 的可達快照上評估資料條件。
 - `bedrock/expression` 的上限數值、錯誤訊息的寫法、money 換算（不同幣別）都只是暫定。
+
+## owner 的決定（2026-12-07）
+
+owner 在 2026-12-07 確認了這份報告的結論。下面是報告的提案和決定的對照；權威是 [decisions.md](../../rfc/decisions.md) 和 RFC 的 26 §8.1、11 章，這裡只是索引。
+
+| 報告的提案 | 決定 |
+| --- | --- |
+| 第 1 題：例子表結構化，匯出時每一列展開成 Scenario | 採用（D312） |
+| 第 2 題：數值區間用區間掃描或 decision 的 solver 檢查 | 採用（D312）。SpecDesk 的決策表之後要能使用 `bedrock/decision` 的 solver；格式要不要整個改用 decision 的 wire 格式仍待討論 |
+| 第 3 題：名詞放在定義類 Rule，公式和 Predicate 放在一般 Rule，不新增資源類型 | 採用（D312） |
+| 第 4 題：invariant 錨點可以連到 Predicate | 採用（D312） |
+| 第 5 題：一致性檢查的診斷歸類，「抽樣通過」不是依據種類 | 採用（D312）。報告留下的「結果超出宣告的範圍要不要歸到已知矛盾」：輸入都在範圍內、公式卻算出超出範圍的結果，算已知矛盾；輸入本身超出範圍是例子寫錯，在寫入或驗證時拒絕（D314） |
+| 第 6 題：現在不擴充實體和關係；名詞產生 OpenAPI 和範例資料的資料形狀 | 採用（D313） |
+| 建議的格式：格式本身要有版本號 | 採用（D312） |
+
+- 同一天另外決定：`bedrock/decision` 的 mutation gate 改成條件式的工作，決策表接上 `bedrock/decision` 之前，不算 timeout 的分數也要 ≥ 90%（D315）。
+- 實作還沒授權，列在 [docs/plan/phase-1.md](../../plan/phase-1.md) 的「之後的工作」。
+
+### t8 的缺口：結帳時就擋下
+
+- owner 決定：折價券超過小計（`couponWithinSubtotal` 不成立）時，結帳時就擋下，不讓訂單進到付款。
+- 寫法：一條錨定在 `checkout` 事件上的 data Rule，不合規就到不了付款。順序歸 Lifecycle、條件歸 Rule（D232）。
+- 這是 spike 完成之後的決定，範例沒有更新：`model/` 的 JSON、`run.mjs` 和 [output.txt](output.txt) 維持 spike 當時的內容，t8 在輸出裡照樣列成缺口。範例的 lifecycle 沒有叫做 `checkout` 的事件；從 draft 進到 awaitingPayment 的是 `submit`，兩者應該是同一個步驟，但這是推論，沒有經過 owner 確認。

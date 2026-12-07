@@ -113,6 +113,16 @@ owner 在 2026-12-07 指派：下面兩項完成之後，才繼續第 1 階段�
 | W-01 | **bedrock 合併和訂單付款 spike**：merifold、verdifold 用 `git mv` 合併成 private 套件 `packages/bedrock`；照盤點的對照表改名、建內部的 `src/core`；specdesk 改用 `bedrock/lifecycle`，使用者看到的文字改成 Lifecycle 的說法；新增 `bedrock/expression`（實驗性）；訂單付款 spike 的組合程式和報告 | D306、D307、D310、D311，26 §7、§8、§9，`docs/packages/bedrock-inventory.md` | bedrock 的測試數不少於合併前（655），每個模組的 coverage ≥ 90%，typecheck、lint、build 通過；`dist` 的程式碼去掉名稱差異後和合併前逐字相同；打包後在 workspace 外對每個 subpath 跑使用端檢查（含 Vue 選用 peer、瀏覽器隔離、Node 22）；`git log --follow` 追得到 merifold 和 verdifold 的歷史；specdesk 乾淨 clone 的 `pnpm check` 通過，`smoke:package` 只裝 specdesk 的 tarball；Lifecycle Config 的 schema sha256 不變；`docker build` 和 image smoke 通過；lifecycle 和 decision 各一次完整的 mutation（門檻 90）；spike 能用 node 重跑，報告回答 26 §8.1 的五個衝突問題，結論都是提案 |
 | W-02 | **測試執行最佳化** | — | 全套 PR CI 的牆鐘時間 ≤ 6 分鐘，而且一個測試都不少；只改文件的 PR ≤ 2 分鐘；main 永遠跑全套；本機 `pnpm check` 只 build 一次，並有增量的 `pnpm test:changed`；分片的聯集檢查（所有分片合起來剛好是全部測試）；判斷範圍的規則有單元測試，未知的路徑一律全跑 |
 
+## 之後的工作
+
+owner 在 2026-12-07 確認訂單付款 spike 的結論（D312–D314）和兩項相關的決定（D315、D316）。下面記錄這些決定帶出的工作。W-03 **還沒授權**：要等 owner 授權並排定順序才開始，不屬於第 1 階段的工作項目（D306）。W-04 的設定已經決定，什麼時候做照 owner 的指派。
+
+| 編號 | 工作 | 依據 | 狀態和驗收 |
+| --- | --- | --- | --- |
+| W-03 | **結構化內文**：名詞、公式、Predicate、例子表、決策表的數值區間、一致性檢查和證據層級的標示 | D306、D312、D313、D314，26 §8.1，11 §2、§6、§7.3、§7.4、§8 | 還沒授權，尚待 owner 授權和排序。驗收條件在授權時從 RFC 推導，不從實作反推；欄位層級的語法（26 §8.1、11 §2 和 §7.3 標成〔待討論〕的部分）要先提出 RFC 的修改，由 owner 確認。前置條件：決策表接上 `bedrock/decision` 之前，必須先完成 D315 的條件式工作（下一列） |
+| （前置） | **decision 的 mutation 分數**：補 `bedrock/decision` 的測試 | D315，26 §9.3 | 不是獨立排程的工作，是「決策表接上 `bedrock/decision`」之前必做的前置條件。驗收：完整的 mutation（concurrency 照設定檔）不算 timeout 的分數 ≥ 90%（2026-12-07 是 89.56%），算 timeout 的分數照舊 ≥ 90% |
+| W-04 | **supply-chain 設定**：`pnpm-workspace.yaml` 加上 `minimumReleaseAge: 4320`、`trustPolicy: no-downgrade`、`blockExoticSubdeps: true`；另外試 `strictDepBuilds` | D316，26 §10 | 分兩個 PR：第一個加前三項設定，`pnpm install --frozen-lockfile` 和 `pnpm check` 通過；第二個試 `strictDepBuilds`，列出允許 build 的套件，用 CI 驗證。deviltea-labs 的 `shellEmulator` 和 `nanoid` override 不採用 |
+
 ## 架構審查的影響
 
 2026-12-03 的架構審查之後，owner 決定 D260–D270。對第 1 階段工作項目的影響（D270）：

@@ -24,6 +24,10 @@
 - Rule 和 Clause 可以選擇用決策表當內文，D232 的 condition Rule 也接受決策表〔共識：D235〕；權限類的「狀態 × 操作」表也可以寫成決策表〔共識：D262〕；細節見 §8。
 - **結構化內容是權威**〔共識：D261〕：Rule、Clause 有結構化內容（決策表）或受 Lifecycle 約束時，結構化內容是權威，statement 是摘要；兩者不一致是 review finding（[21](../cross-cutting/21-relations.md) §4 的語意一致性），交接寫明這條規則（[18](18-handoff.md) §2.1）。
   - 也就是說，決策表涵蓋的條件以決策表為準，順序以 Lifecycle 為準（D232）〔推得：D232、D261〕。
+- **名詞、公式和 Predicate**〔共識：D312〕：名詞放在定義類 Rule（`definition: true`）的結構化內文，公式和 Predicate 放在一般 Rule 的結構化內文，比照決策表；不新增資源類型（維持 D270）。名稱在同一個 Feature 內不重複，跨 Feature 用 `{{ref}}` 的方式引用。格式本身要有版本號，改變等於 Workspace 的 schema 改變（比照 D250）。
+  - 結構化內容是權威、statement 是摘要的規則同樣適用〔推得：D261、D312〕。
+  - 名詞是資料形狀的唯一來源；現在不擴充實體、關係和 aggregate 邊界，細節見 [26](../cross-cutting/26-packaging-migration.md) §8.1 第 6 題〔共識：D313〕。
+  - 這是語意規格之後的發展方向（D306），實作還沒授權，見 [26](../cross-cutting/26-packaging-migration.md) §8.1〔推得：D306、D312〕。
 - **第 1 階段新增的欄位**〔共識：D250〕：表格的欄位之外，Rule 和 Clause 選填 `anchors`（錨定到 Lifecycle 的事件或狀態，見 §7.3）和 `decisionTable`（決策表內文，見 §8）；Scenario 選填 `eventPath`（Lifecycle 的事件序列，見 §7.5）。三者都是結構性引用或資源內容，不是新的關係（[21](../cross-cutting/21-relations.md) §2）。同一批寫入裡新建的節點用暫時代號互相引用（[24](../cross-cutting/24-mcp-skills.md) §1）。
 - **寫入時就拒絕的錯誤**〔共識：D250〕：資源本身就看得出來、和其他資源無關的錯誤，寫入時拒絕；牽涉其他資源的照 D110 只產生診斷。拒絕的有：
   - Scenario 的步驟順序不是 `Given* → When+ → Then+`（spec-tool 也是寫入時拒絕）；
@@ -31,6 +35,8 @@
   - 錨點的種類和目標的組合不允許（§7.3）；
   - 決策表本身不一致：`when` 用了不在自己 domain 裡的值、引用不存在的條件或輸出、domain 是空的、規則 ID 重複、deny-overrides 沒有指定 deny 值、`guards[]` 引用不存在的輸出或不在輸出 domain 裡的值（§8）。
   - 例外：引用 Lifecycle 的條件或錨點用了不存在的名稱，牽涉另一個資源，算目標不存在，照 D110 處理，不在寫入時拒絕。
+  - **例子的輸入超出名詞宣告的範圍**〔共識：D314〕：是例子寫錯，在寫入或驗證時拒絕，照這一條的原則判斷是哪一種。和「公式在輸入都在範圍內時算出超出範圍的結果」不同，後者是已知矛盾（§7.4）。
+    - 照這一條的原則，例子和它引用的名詞在同一個資源裡時寫入拒絕，在不同資源時是 validate 的錯誤；但例子表存在哪個資源（Scenario、Rule 或別的地方）D312 沒有寫明，validate 的錯誤擋不擋 merge 也沒有寫明，要在實作的工作項目裡提出〔待討論〕。
 
 - **關係**：
   - `motivates`：Story→Feature。
@@ -72,6 +78,7 @@
     - 模型衍生的 Scenario（§7.5）由參數另外要求，輸出成另一個檔案，tag 見 §7.5。
       - 要附哪些 Lifecycle 的衍生檔，照 [18](18-handoff.md) §2.1 交接的展開規則：範圍內沒刪除的 Rule、Clause 錨定的 Lifecycle、決策表條件引用的 Lifecycle，加上匯出的手寫 Scenario 的 `eventPath` 用到的 Lifecycle；每份 Lifecycle 一個 `.derived.feature` 檔〔共識：D285〕。
     - 不做 Background、Outline、表格和反向匯入。
+  - **例子表**〔共識：D312〕：例子表存成結構化內容，每一列綁到名詞；匯出 Gherkin 時每一列展開成一個 Scenario，維持上面不支援表格和 Outline 的限制。
 - **刻意排除的範圍**：實作、測試狀態、任務、生命週期、證據。
   - 這裡的「生命週期」指語意節點本身的狀態（§4）；產品裡主體的狀態和事件用 §7 的 Lifecycle 資源〔共識：D243〕。
 
@@ -128,6 +135,9 @@
   - 可能的組合是 0 個的決策表（例如全部宣告成不可能）不算通過檢查器；衍生路徑被截斷時，不在列出路徑上的錨點算「檢查沒有完成」，列出路徑上的照樣算〔推得：D264、D276〕。
   - Scenario `demonstrates` Feature 或 Contract 時，不展開到底下的 Rule、Clause；一份豁免涵蓋那個 `model` digest 下全部的必要 assertion FAIL，主張裡寫出豁免的 Decision〔推得：D84、D265、D278〕。
   - 介面上的標籤寫成「衍生路徑的依據」，避免和 Evidence 資源混淆〔推得：D264〕。
+  - **invariant 錨點連到 Predicate 時**〔共識：D312〕：上表 invariant 錨點的第二個條件「那份 Lifecycle 的檢查有完成」換成「Predicate 在例子表上都成立，而且沒有已知矛盾」；顯示時照 D265 寫明實際的層級（例子一致或抽樣通過），不寫「經過檢查」。寫法見 §7.3。
+  - **「抽樣通過」不是依據的種類**〔共識：D312〕：「抽樣通過」是新的顯示類別，不是上表的種類；要算驗證依據時，照上表的「其他」由人在 review 接受。
+  - **證據層級和依據種類分開標示**〔共識：D312〕：證據層級（結構正確、例子求值一致、抽樣通過、證明，D306）和上表的依據種類分開標示。
 - **檢查標示**〔共識：D250、D265〕：另一個標示，有機械檢查支撐的格子加上它。標示寫出實際檢查了什麼（例如「路徑在模型上重放成功」），不寫籠統的「經過檢查」〔共識：D265〕。標示本身不改變覆蓋算不算通過；通過檢查器的決策表另外是上表的一種驗證依據〔推得：D264、D265〕。第 1 階段的來源有三種：
   - 帶 `eventPath` 的 Scenario 在 Lifecycle 上重放成功：標在這個 Scenario `demonstrates` 的那些 Rule 的 Scenario 格；
   - 錨定的事件出現在衍生路徑上，而且錨定處沒有 assertion FAIL：標在 Lifecycle 格；
@@ -191,6 +201,8 @@
   - 語意節點和 Lifecycle 都可以用 `derivedFrom` 指向主題（21 §3「資源 → 主題」）；Rule、Clause 是內嵌節點，不帶 `derivedFrom`〔推得：D250〕。
 - 錨點存在 Rule、Clause 上（D95 的原則 1），是結構性引用，不是第十種關係〔推得：D95、D242〕；目標檢查、衍生索引、Impact 照 [21](../cross-cutting/21-relations.md) 處理。
 - ~~D242 的「衍生」算 `event` 錨點的 permission、invariant Rule，以及錨定在 `state`、而且那個狀態出現在衍生路徑上的 invariant Rule（D248）~~：2026-12-03 改成 §6 的驗證依據：invariant 錨點是一種驗證依據，permission 錨點只顯示「事件可達」，不算覆蓋（D264）。
+- **invariant 錨點可以連到 Predicate**〔共識：D312〕：invariant 錨點可以連到一個 Predicate（§2「名詞、公式和 Predicate」）；這時算不算驗證依據照 §6「invariant 錨點連到 Predicate 時」。和 Lifecycle assertion 的直接連結仍照 D261 延到 dogfood 之後。
+  - 錨點上引用 Predicate 的欄位寫法還沒定，見 [26](../cross-cutting/26-packaging-migration.md) §8.1〔待討論〕。
 - 一條 Rule 可以錨定多個事件，例如同一個條件的「發生」和「不發生」兩個條件事件〔共識：D250〕。
 - 每個條件事件都要連到一條 condition Rule〔共識：D232〕；沒有的話產生診斷（§7.4）。
 - Rule 的文字和模型對順序的說法不一致時，以模型為準，要修的是 Rule 或模型其中之一〔推得：D232〕；這種不一致是 review finding（§2「結構化內容是權威」）〔推得：D261〕。
@@ -232,9 +244,12 @@
     | --- | --- | --- |
     | 未完成 | 作者還沒寫完的地方 | 決策表的缺口；條件事件沒有 condition Rule；「狀態 × 操作」沒答案的格子；空的狀態機；dead end；過渡步驟只有一種結果；到不了的規則 |
     | 檢查沒有完成 | 預算用完 | Lifecycle 的 check_incomplete；決策表的 check_incomplete；`eventPath` 的 replay_incomplete |
-    | 已知矛盾 | 規格自己打架 | unique 下的決策表矛盾；必要 assertion FAIL；手寫 Scenario 的 `eventPath` 在模型上走不通（手寫 Scenario 和模型兩份權威不一致，D261）；可達快照上 guard 永遠成立或永遠不成立（D263） |
+    | 已知矛盾 | 規格自己打架 | unique 下的決策表矛盾；必要 assertion FAIL；手寫 Scenario 的 `eventPath` 在模型上走不通（手寫 Scenario 和模型兩份權威不一致，D261）；可達快照上 guard 永遠成立或永遠不成立（D263）；例子和公式、決策表、Lifecycle 不一致（D312）；公式在輸入都在宣告範圍內時算出超出範圍的結果（D314） |
     | 覆蓋缺口 | 驗證依據不足 | §6 的測試依據覆蓋（D264） |
 
+    - **結構化內文的一致性檢查**〔共識：D312〕：例子和公式、決策表、Lifecycle 不一致算已知矛盾，和「手寫 Scenario 的 `eventPath` 走不通」同一類（兩份權威不一致，D261），照 D265 擋 G2、不擋 merge、可以用 Decision 豁免；公式求不出值算未完成；solver 不支援的證明算檢查沒有完成；跨層缺口（合規 Predicate 不成立、決策沒有規則處理）算未完成。
+    - **公式的結果超出範圍**〔共識：D314〕：公式在輸入都在宣告範圍內時算出超出宣告範圍的結果，範圍和公式都是權威、彼此衝突（比照 D261），算已知矛盾，照 D265 擋 G2、不擋 merge、可以豁免。輸入本身超出範圍是例子寫錯，見 §2 的寫入錯誤。
+    - 「抽樣通過」不是四種診斷，也不是驗證依據的種類，是證據層級的顯示類別（§6）〔共識：D312〕。
     - 只是資訊、不屬於四種的：輸出一致的重疊、first 下不會生效的規則（屬於未完成的「到不了的規則」）以外的提示、折疊檢視的非決定性。
     - 事件沒有 title 或發動者、狀態沒有敘述，照「作者還沒寫完」的定義算未完成〔推得：D276〕。
     - `define()` 除了 dead end 以外的 warning（到不了的狀態、不會發生的事件、沒有用到的宣告）也算未完成，比照「到不了的規則」〔推得：D276〕。
@@ -313,6 +328,9 @@
   - 表格本身不一致時拒絕寫入〔共識：D250〕，見 §2 的寫入錯誤。
   - 條件 domain 的笛卡兒積超過上限時拒絕寫入，上限在實作時決定〔共識：D250〕。寫入時只算表格自己寫的 domain；引用 Lifecycle 的條件的 domain 屬於另一個資源，讀取時加上它超過上限，就回報「檢查沒有完成」的建議性診斷，不做分析〔推得：D250、§7.2〕。
   - 也算表格本身不一致〔推得：D250〕：`then` 的值不在輸出 domain 裡、規則沒有決定每個輸出、`infeasible[]` 的 `when` 超出 domain 或沒寫 `why`、`deny` 出現在 deny-overrides 以外、名稱或 domain 的值重複、`when` 是空陣列、沒有任何輸出。
+- **數值條件寫成區間**〔共識：D312〕：決策表的數值條件寫成區間。完整性、重疊和缺口：每個條件獨立的區間用區間掃描；多個輸入互相組合時用 `bedrock/decision` 的 solver。沒有數值條件的表照舊用上面的有限 domain 和笛卡兒積上限（D235）。
+  - 開始使用 `bedrock/decision` 之前，先完成 D315 的條件式工作（[26](../cross-cutting/26-packaging-migration.md) §9.3）〔共識：D315〕。
+  - 決策表的格式要不要整個改用 decision 的 wire 格式，仍待討論（§9 第 16 條）〔待討論〕。
 - **和 Lifecycle 的連結**：D232 的 condition Rule 也接受決策表，用指定的輸出值當條件事件的 guard，並檢查「發生」和「不發生」都有規則產生〔共識：D235〕。
   - 寫法〔共識：D250〕：condition Rule 的錨點指向條件事件，決策表另外寫 `guards[]`：`{ event, output, values }`。檢查器確認每個條件事件至少有一個組合產生它，也至少有一個組合不產生它。
 - **Gherkin**〔共識：D250〕：決策表的列不自動轉成 Scenario。§2 的 Gherkin 限制（沿用 spec-tool）不支援表格和 Outline；每一列是一個條件組合，不是有步驟的情境，展開成 Scenario 只會產生大量重複的步驟。交接和 MCP 直接提供表格本身。
@@ -334,4 +352,4 @@
 13. invariant 錨點要不要連到 merifold 的 assertion〔時機已定：D261〕：dogfood 之後決定；在那之前照 §6 描述成衍生路徑的證據。
 14. 要不要有專用的領域定義資源〔時機已定：D267〕：dogfood 之後決定；在那之前用集中在一個 Feature 的定義類 Rule（§2）。
 15. 資源模型要不要調整〔時機已定：D270〕：暫時維持；dogfood 期間收集統計，dogfood 之後重新評估（見 [26](../cross-cutting/26-packaging-migration.md) §3）。
-16. Verdifold 和決策表的關係〔待討論〕：D305 定了 merifold 和 verdifold 的分工，但沒有決定 §8 的決策表要不要改用 Verdifold；在決定之前 §8 照舊（見 [26](../cross-cutting/26-packaging-migration.md) §6.2）。決策表要不要改用 D307 的新共用格式，同樣待討論（26 §8.2）。
+16. Verdifold 和決策表的關係〔待討論〕：D305 定了 merifold 和 verdifold 的分工，但沒有決定 §8 的決策表要不要改用 Verdifold；在決定之前 §8 照舊（見 [26](../cross-cutting/26-packaging-migration.md) §6.2）。決策表要不要改用 D307 的新共用格式，同樣待討論（26 §8.2）。2026-12-07 依 D312 定了方向：數值區間的檢查交給 `bedrock/decision` 的 solver（§8「數值條件寫成區間」）；格式要不要整個改用 decision 的 wire 格式仍待討論。
