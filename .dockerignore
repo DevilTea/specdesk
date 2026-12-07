@@ -18,7 +18,6 @@
 !packages/package.json
 !packages/pnpm-lock.yaml
 !packages/tsconfig.json
-!packages/tsconfig.scripts.json
 !packages/bedrock/
 packages/**/node_modules/
 packages/**/dist/

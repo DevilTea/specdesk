@@ -6,11 +6,6 @@
 	"compilerOptions": {
 		"noEmit": true
 	},
-	"references": [
-		{
-			"path": "./tsconfig.scripts.json"
-		}
-	],
 	"include": [
 		"**/*.ts",
 		"**/*.mts"
