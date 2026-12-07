@@ -173,5 +173,5 @@ owner 在 2026-12-07 確認了這份報告的結論。下面是報告的提案�
 ### t8 的缺口：結帳時就擋下
 
 - owner 決定：折價券超過小計（`couponWithinSubtotal` 不成立）時，結帳時就擋下，不讓訂單進到付款。
-- 寫法：一條錨定在 `checkout` 事件上的 data Rule，不合規就到不了付款。順序歸 Lifecycle、條件歸 Rule（D232）。
-- 這是 spike 完成之後的決定，範例沒有更新：`model/` 的 JSON、`run.mjs` 和 [output.txt](output.txt) 維持 spike 當時的內容，t8 在輸出裡照樣列成缺口。範例的 lifecycle 沒有叫做 `checkout` 的事件；從 draft 進到 awaitingPayment 的是 `submit`，兩者應該是同一個步驟，但這是推論，沒有經過 owner 確認。
+- 寫法：一條錨定在 `submit` 事件（draft → awaitingPayment，範例 lifecycle 裡的結帳步驟）上的 data Rule，不合規就到不了付款。順序歸 Lifecycle、條件歸 Rule（D232）。
+- 這是 spike 完成之後的決定，範例沒有更新：`model/` 的 JSON、`run.mjs` 和 [output.txt](output.txt) 維持 spike 當時的內容，t8 在輸出裡照樣列成缺口。owner 說的「結帳時就擋下」，照範例的模型對應到 `submit`；範例的 lifecycle 沒有叫做 `checkout` 的事件。

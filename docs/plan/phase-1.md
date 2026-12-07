@@ -115,11 +115,11 @@ owner 在 2026-12-07 指派：下面兩項完成之後，才繼續第 1 階段�
 
 ## 之後的工作
 
-owner 在 2026-12-07 確認訂單付款 spike 的結論（D312–D314）和兩項相關的決定（D315、D316）。下面記錄這些決定帶出的工作。W-03 **還沒授權**：要等 owner 授權並排定順序才開始，不屬於第 1 階段的工作項目（D306）。W-04 的設定已經決定，什麼時候做照 owner 的指派。
+owner 在 2026-12-07 確認訂單付款 spike 的結論（D312–D314）和兩項相關的決定（D315、D316），同一天又補上名詞和 OpenAPI、範例資料 schema 的分工，以及例子表的位置（D317、D318）。下面記錄這些決定帶出的工作。W-03 **還沒授權**：要等 owner 授權並排定順序才開始，不屬於第 1 階段的工作項目（D306）。W-04 的設定已經決定，什麼時候做照 owner 的指派。
 
 | 編號 | 工作 | 依據 | 狀態和驗收 |
 | --- | --- | --- | --- |
-| W-03 | **結構化內文**：名詞、公式、Predicate、例子表、決策表的數值區間、一致性檢查和證據層級的標示 | D306、D312、D313、D314，26 §8.1，11 §2、§6、§7.3、§7.4、§8 | 還沒授權，尚待 owner 授權和排序。驗收條件在授權時從 RFC 推導，不從實作反推；欄位層級的語法（26 §8.1、11 §2 和 §7.3 標成〔待討論〕的部分）要先提出 RFC 的修改，由 owner 確認。前置條件：決策表接上 `bedrock/decision` 之前，必須先完成 D315 的條件式工作（下一列） |
+| W-03 | **結構化內文**：名詞、公式、Predicate、例子表、決策表的數值區間、一致性檢查和證據層級的標示 | D306、D312、D313、D314、D317、D318，26 §8.1，11 §2、§6、§7.3、§7.4、§8，16 §1，19 §4 | 還沒授權，尚待 owner 授權和排序。驗收條件在授權時從 RFC 推導，不從實作反推；欄位層級的語法（26 §8.1、11 §2 和 §7.3 標成〔待討論〕的部分）要先提出 RFC 的修改，由 owner 確認。例子表是 Scenario 的結構化形式，輸入超出名詞範圍是 validate 的錯誤、擋 merge（D318）。數值區間用 solver 檢查時三種 hit policy 怎麼對應、invariant 錨點連到 Predicate 時「例子表都成立」指哪些例子，開工前提出設計，由 owner 確認（D318）。前置條件：決策表接上 `bedrock/decision` 之前，必須先完成 D315 的條件式工作（下一列） |
 | （前置） | **decision 的 mutation 分數**：補 `bedrock/decision` 的測試 | D315，26 §9.3 | 不是獨立排程的工作，是「決策表接上 `bedrock/decision`」之前必做的前置條件。驗收：完整的 mutation（concurrency 照設定檔）不算 timeout 的分數 ≥ 90%（2026-12-07 是 89.56%），算 timeout 的分數照舊 ≥ 90% |
 | W-04 | **supply-chain 設定**：`pnpm-workspace.yaml` 加上 `minimumReleaseAge: 4320`、`trustPolicy: no-downgrade`、`blockExoticSubdeps: true`；另外試 `strictDepBuilds` | D316，26 §10 | 分兩個 PR：第一個加前三項設定，`pnpm install --frozen-lockfile` 和 `pnpm check` 通過；第二個試 `strictDepBuilds`，列出允許 build 的套件，用 CI 驗證。deviltea-labs 的 `shellEmulator` 和 `nanoid` override 不採用 |
 

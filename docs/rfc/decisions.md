@@ -359,6 +359,8 @@
 | D314 | 公式在輸入都在宣告範圍內時，算出超出宣告範圍的結果，算已知矛盾：範圍和公式都是權威、彼此衝突（比照 D261），照 D265 擋 G2、不擋 merge、可以豁免。輸入本身超出範圍是例子寫錯，在寫入或驗證時拒絕，照 11 §2 寫入錯誤的原則判斷是哪一種（2026-12-07） | [11](domains/11-semantic-spec.md)、[26](cross-cutting/26-packaging-migration.md) |
 | D315 | `bedrock/decision` 的 mutation gate 改成條件式的工作：bedrock 是 private、不發布（D310），verdifold 原本的發布 gate 暫時沒有發布可擋。SpecDesk 開始實際使用 `bedrock/decision`（例如決策表接上它，D312）之前，要先補測試，讓不算 timeout 的 mutation 分數也 ≥ 90%（2026-12-07 是 89.56%，算 timeout 是 90.52%）（2026-12-07） | [26](cross-cutting/26-packaging-migration.md)、[plan/phase-1](../plan/phase-1.md) |
 | D316 | specdesk 的 supply-chain 設定：`pnpm-workspace.yaml` 採用 `minimumReleaseAge: 4320`、`trustPolicy: no-downgrade`、`blockExoticSubdeps: true`；`strictDepBuilds` 另開 PR 試，要列出允許 build 的套件並用 CI 驗證；deviltea-labs 的 `shellEmulator` 和 `nanoid` override 不採用（2026-12-07） | [26](cross-cutting/26-packaging-migration.md)、[plan/phase-1](../plan/phase-1.md) |
+| D317 | 調和 D313 和 16 章、19 §4：HTTP 介面的路徑、參數、狀態碼、序列化等細節仍以 OpenAPI 為準，16 章原本的分工不變；領域資料的 component schema 由名詞產生、不手改（D313）。19 §4 範例資料的 schema 改成引用名詞，或由名詞產生的 schema，不再只指向手寫的 OpenAPI schema（2026-12-07） | [16](domains/16-api-contract.md)、[19](domains/19-test-cases.md)、[11](domains/11-semantic-spec.md) |
+| D318 | 例子表是 Scenario 的結構化形式：一列是一組綁到名詞的值，照樣用 `demonstrates` 指向 Rule。名詞在別的資源（定義類 Rule，D312），所以例子的輸入超出名詞宣告的範圍是 validate 的錯誤，比照 D110 擋 merge，不在寫入時拒絕；這回答 11 §2 在 D314 底下留下的問題。數值區間用 solver 檢查時三種 hit policy 怎麼對應、invariant 錨點連到 Predicate 時「例子表都成立」指哪些例子，這兩項細節延到 W-03 設計時決定，W-03 開工前提出設計給 owner 確認（2026-12-07） | [11](domains/11-semantic-spec.md)、[26](cross-cutting/26-packaging-migration.md)、[plan/phase-1](../plan/phase-1.md) |
 
 ## 既有、可以重用的決策
 
