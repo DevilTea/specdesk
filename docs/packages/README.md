@@ -352,3 +352,23 @@ catalog 的 specifier 和 labs 相同（只搬用到的項目）。直接相依�
 - verdifold 用 `--concurrency 10`（設定檔是 4）。用 4 時 Stryker 估計要 3 小時以上，超過這次 90 分鐘的上限；concurrency 只影響平行度，但負載高時比較容易出現 timeout。dry run 43 秒就完成，沒有遇到 labs 記錄的 dry run timeout，所以沒有調整 timeout 相關參數。
 - Stryker 把 timeout 算成偵測到。verdifold 的 53 個 timeout 不算的話分數是 89.56%，低於門檻；分數離門檻只有 0.54 個百分點。要當成 R0.5 的 gate 證據，建議再用設定檔的 concurrency（例如手動執行 `mutation-packages.yml`）跑一次確認。
 - verdifold 的 14 個 errors 都在 `schema.ts`（Stryker 不計入分數）。
+
+## D310 的驗證紀錄
+
+2026-12-07 在分支 `feat/bedrock`（`a8c45bcd`）、本機（Linux，12 核，Node 24.20.0）實際執行的結果。specdesk 的 build 和測試在 scratchpad 的乾淨 clone 跑（巢狀 worktree 裡 `nuxt build` 會往上找到 owner checkout 的 tsconfig），資料目錄用暫時的 `SPECDESK_HOME`。
+
+| 檢查 | 結果 |
+| --- | --- |
+| bedrock `test`（含 coverage） | 39 個檔案、655 個測試通過（lifecycle 373 + decision 282，和搬移前相同）；整體 statements 99.02%、branches 97.54%、functions 100%、lines 98.98%；lifecycle 98.93／97.55／100／98.89（vue 100%），decision 99.1／97.51／100／99.05。把 decision 的 lines 門檻暫時改成 99.9% 時測試失敗，確認每個模組的門檻有作用 |
+| `pnpm packages:check` | 通過（build、lint、typecheck、test、打包後的使用端檢查）。`packages/scripts` 的 unit test 是 0 個（原本的 32 個都屬於移除的發布工具） |
+| 打包後的使用端檢查加上 `BEDROCK_NODE22`、`BEDROCK_CHROMIUM` | 通過（Node 24.20.0、Node 22.23.5、Chrome for Testing 153 headless shell） |
+| CI 的 packages job 在 Node 22（乾淨 clone，Node 24 安裝後切換，`engine-strict` 關掉） | typecheck、build、test（655）、pack 加 `verify-tarball.mjs` 都通過 |
+| dist 和搬移前比對 | 見「搬移後的 dist」 |
+| Stryker dry run（`--dryRunOnly`） | lifecycle：16 個檔案、4935 個 mutant，初始測試 373 個通過；decision：26 個檔案、5424 個 mutant，初始測試 282 個通過。mutant 數和遷移時相同。完整的 mutation 這一輪沒有跑 |
+| `git log --follow` | `packages/bedrock/src/lifecycle/index.ts` 追到 2023-12-07 的 Initial commit；`packages/bedrock/src/decision/index.ts` 追到 verdifold R0（labs #118） |
+| 乾淨 clone 的 `pnpm install --frozen-lockfile` | 通過；root lockfile 除了 `@deviltea/merifold` 換成 `bedrock`（`link:packages/bedrock`）以外沒有變，`packages/bedrock/pnpm-lock.yaml` 和原本 merifold 的逐 byte 相同 |
+| specdesk `pnpm check`（乾淨 clone） | 通過：123 個測試檔通過、1 個略過，1932 個測試通過、11 個略過（和遷移時相同）；smoke:package、smoke:server 通過。前兩次在機器高負載時（load average 15 到 19，另一個工作同時在跑測試和瀏覽器）分別有 10 個、9 個測試失敗（/tmp 空間不足、逾時、連線被拒），失敗的 6 個檔案單獨重跑 285 個測試全部通過，負載降下來後完整重跑通過 |
+| lifecycle 的整合測試 | `tests/lifecycles.test.ts` 32、`lifecycle-lint` 28、`lifecycle-rename` 31、`derived-paths` 22 個測試通過 |
+| `smoke:package` 只裝 specdesk 的 tarball | 通過（見「specdesk 的 npm tarball」） |
+| Dockerfile（乾淨 clone `docker build`） | 建置成功，三個階段的檢查通過；映像的 `node_modules` 沒有 `bedrock`、`@deviltea`，`.output/server/chunks/nitro/nitro.mjs` 含有 lifecycle 的程式。`node scripts/smoke-image.mjs image` 通過（本機不能改 /etc/hosts，用 `--import` 在 process 裡把 `specdesk.test` 解析成 127.0.0.1）；compose smoke 沒有跑 |
+| `node docs/rfc/tools/check.mjs` | 通過 |
