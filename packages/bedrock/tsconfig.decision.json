@@ -1,0 +1,13 @@
+{
+	"extends": "@deviltea/tsconfig/node-bundler",
+	"compilerOptions": {
+		"noEmit": true
+	},
+	"include": [
+		"src/decision/**/*.ts",
+		"tests/decision/oracles/**/*.ts",
+		"vitest.config.ts",
+		"vitest.mutation.*.config.ts",
+		"tsdown.config.ts"
+	]
+}

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const tsc = join(root, 'node_modules/typescript/bin/tsc')
-const modulePath = resolve(process.argv[2] || join(root, 'merifold/dist/index.mjs'))
+const modulePath = resolve(process.argv[2] || join(root, 'bedrock/dist/lifecycle/index.mjs'))
 const legacy = process.argv.includes('--legacy')
 const work = mkdtempSync(join(tmpdir(), 'fsm-types-benchmark-'))
 

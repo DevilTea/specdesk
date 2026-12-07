@@ -1,0 +1,67 @@
+{
+	"name": "bedrock",
+	"type": "module",
+	"version": "0.0.0",
+	"private": true,
+	"description": "SpecDesk 共用的語意規格基礎：lifecycle（有限行為規格，原 @deviltea/merifold）和 decision（可以驗證的決策圖，原 @deviltea/verdifold）。",
+	"author": "DevilTea <ch19980814@gmail.com>",
+	"license": "MIT",
+	"homepage": "https://github.com/DevilTea/specdesk/tree/main/packages/bedrock#readme",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/DevilTea/specdesk.git",
+		"directory": "packages/bedrock"
+	},
+	"bugs": {
+		"url": "https://github.com/DevilTea/specdesk/issues"
+	},
+	"keywords": [],
+	"sideEffects": false,
+	"exports": {
+		"./lifecycle": {
+			"types": "./dist/lifecycle/index.d.mts",
+			"import": "./dist/lifecycle/index.mjs"
+		},
+		"./lifecycle/vue": {
+			"types": "./dist/lifecycle/vue.d.mts",
+			"import": "./dist/lifecycle/vue.mjs"
+		},
+		"./lifecycle/schema.json": "./schemas/lifecycle.json",
+		"./decision": {
+			"types": "./dist/decision/index.d.mts",
+			"import": "./dist/decision/index.mjs"
+		}
+	},
+	"files": [
+		"dist",
+		"schemas"
+	],
+	"engines": {
+		"node": "^22.14.0 || ^24.0.0"
+	},
+	"scripts": {
+		"build": "tsdown",
+		"dev": "tsdown --watch",
+		"test": "vitest run --config vitest.config.ts",
+		"typecheck": "pnpm typecheck:lifecycle && pnpm typecheck:lifecycle-tests && pnpm typecheck:decision",
+		"typecheck:lifecycle": "tsc --project ./tsconfig.lifecycle.json --noEmit",
+		"typecheck:lifecycle-tests": "tsc --project ./tsconfig.lifecycle.tests.json --noEmit",
+		"typecheck:decision": "tsc --project ./tsconfig.decision.json --noEmit",
+		"benchmark:decision": "node tests/decision/benchmark.mjs"
+	},
+	"peerDependencies": {
+		"vue": "^3.5.0"
+	},
+	"peerDependenciesMeta": {
+		"vue": {
+			"optional": true
+		}
+	},
+	"devDependencies": {
+		"ajv": "catalog:",
+		"fast-check": "catalog:",
+		"tsdown": "catalog:",
+		"vitest": "catalog:",
+		"vue": "catalog:"
+	}
+}

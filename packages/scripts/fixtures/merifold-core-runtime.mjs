@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { assertValidDefinition, createRuntime, define } from '@deviltea/merifold'
-import schema from '@deviltea/merifold/schema.json' with { type: 'json' }
+import { assertValidDefinition, createRuntime, define } from 'bedrock/lifecycle'
+import schema from 'bedrock/lifecycle/schema.json' with { type: 'json' }
 
 assert.throws(() => import.meta.resolve('vue'), { code: 'ERR_MODULE_NOT_FOUND' })
-await assert.rejects(import('@deviltea/merifold/vue'), { code: 'ERR_MODULE_NOT_FOUND' })
+await assert.rejects(import('bedrock/lifecycle/vue'), { code: 'ERR_MODULE_NOT_FOUND' })
 assert.equal(schema.$ref, '#/definitions/config')
 const definition = define({
 	kind: 'fsm',

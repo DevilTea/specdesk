@@ -1,0 +1,34 @@
+{
+	"$schema": "../node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+	"mutate": [
+		"src/decision/**/*.ts",
+		"!src/decision/**/*.unit.test.ts"
+	],
+	"testRunner": "vitest",
+	"plugins": [
+		"@stryker-mutator/vitest-runner"
+	],
+	"vitest": {
+		"configFile": "vitest.mutation.decision.config.ts",
+		"related": false
+	},
+	"coverageAnalysis": "perTest",
+	"concurrency": 4,
+	"reporters": [
+		"clear-text",
+		"progress",
+		"html",
+		"json"
+	],
+	"thresholds": {
+		"high": 95,
+		"low": 80,
+		"break": 90
+	},
+	"htmlReporter": {
+		"fileName": "reports/mutation/decision/mutation.html"
+	},
+	"jsonReporter": {
+		"fileName": "reports/mutation/decision/mutation.json"
+	}
+}

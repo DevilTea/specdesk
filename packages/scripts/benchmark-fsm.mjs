@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const defaultModule = fileURLToPath(new URL('../merifold/dist/index.mjs', import.meta.url))
+const defaultModule = fileURLToPath(new URL('../bedrock/dist/lifecycle/index.mjs', import.meta.url))
 const samples = 5
 const cycle = {
 	kind: 'fsm',

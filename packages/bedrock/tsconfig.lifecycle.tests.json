@@ -1,0 +1,10 @@
+{
+	"extends": "@deviltea/tsconfig/node-bundler",
+	"compilerOptions": {
+		"composite": true
+	},
+	"include": [
+		"./src/lifecycle/**/*.ts",
+		"./schemas/lifecycle.json"
+	]
+}

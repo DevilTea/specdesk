@@ -1,5 +1,5 @@
-import type { Config, Runtime, ValidDefinition } from '@deviltea/merifold'
-import * as core from '@deviltea/merifold'
+import type { Config, Runtime, ValidDefinition } from 'bedrock/lifecycle'
+import * as core from 'bedrock/lifecycle'
 // @ts-expect-error Vue-specific API must not be exported at the root
 void core.useRuntime
 

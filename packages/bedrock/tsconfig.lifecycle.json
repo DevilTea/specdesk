@@ -1,0 +1,12 @@
+{
+	"extends": "@deviltea/tsconfig/neutral",
+	"compilerOptions": {
+		"composite": true
+	},
+	"include": [
+		"./src/lifecycle/**/*.ts"
+	],
+	"exclude": [
+		"./src/lifecycle/**/*.unit.test.ts"
+	]
+}

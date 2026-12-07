@@ -1,0 +1,7 @@
+{
+	"references": [
+		{ "path": "./tsconfig.lifecycle.json" },
+		{ "path": "./tsconfig.lifecycle.tests.json" }
+	],
+	"files": []
+}

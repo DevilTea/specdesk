@@ -1,11 +1,11 @@
 /* eslint-disable import/no-duplicates -- separate negative imports verify missing legacy exports */
-import type { Assertion, AssertionDiff, AssertionReport, BehaviorAlignment, BehaviorDiff, Config, DiffOptions, EventOf, ObservableOf, ObservablesOf, Rename, RenameResult, SignalOf, SnapshotPredicate, StateOf, TestPlan, TestPlanImpact, TestPlanImpactOptions, TestPlanOptions } from '@deviltea/merifold'
-import { analyzeTestPlanImpact, assertValidDefinition, compareAssertions, compareBehavior, createRuntime, define, generateTestPlan, getDeclaredStates, getInitialState, getObservables, getReachableStateCount, renameConfig, verifyAssertions } from '@deviltea/merifold'
+import type { Assertion, AssertionDiff, AssertionReport, BehaviorAlignment, BehaviorDiff, Config, DiffOptions, EventOf, ObservableOf, ObservablesOf, Rename, RenameResult, SignalOf, SnapshotPredicate, StateOf, TestPlan, TestPlanImpact, TestPlanImpactOptions, TestPlanOptions } from 'bedrock/lifecycle'
+import { analyzeTestPlanImpact, assertValidDefinition, compareAssertions, compareBehavior, createRuntime, define, generateTestPlan, getDeclaredStates, getInitialState, getObservables, getReachableStateCount, renameConfig, verifyAssertions } from 'bedrock/lifecycle'
 // @ts-expect-error legacy APIs are not exported
-import { createMachine } from '@deviltea/merifold'
-import { createRuntime as createFromVue, define as defineFromVue, useRuntime } from '@deviltea/merifold/vue'
+import { createMachine } from 'bedrock/lifecycle'
+import { createRuntime as createFromVue, define as defineFromVue, useRuntime } from 'bedrock/lifecycle/vue'
 // @ts-expect-error legacy adapter is not exported
-import { useMachine } from '@deviltea/merifold/vue'
+import { useMachine } from 'bedrock/lifecycle/vue'
 
 const leaf = {
 	kind: 'fsm',

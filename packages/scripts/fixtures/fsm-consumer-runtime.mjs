@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import * as core from '@deviltea/merifold'
-import schema from '@deviltea/merifold/schema.json' with { type: 'json' }
-import * as adapter from '@deviltea/merifold/vue'
 import Ajv from 'ajv'
+import * as core from 'bedrock/lifecycle'
+import schema from 'bedrock/lifecycle/schema.json' with { type: 'json' }
+import * as adapter from 'bedrock/lifecycle/vue'
 import { effectScope, watch } from 'vue'
 
 const names = ['SnapshotError', 'ObservableBudgetError', 'getObservables', 'assertValidDefinition', 'createRuntime', 'define', 'getInitialState', 'getEnabledEvents', 'isFinalState', 'transition', 'getReachableStateCount', 'getReachableStates', 'getReachableTransitions', 'getFinalStates', 'getDeadEndStates', 'getDeclaredStates', 'getDeclaredTransitions', 'getUnreachableStates', 'verifyAssertions', 'generateTestPlan', 'compareBehavior', 'compareAssertions', 'analyzeTestPlanImpact', 'renameConfig'].sort()

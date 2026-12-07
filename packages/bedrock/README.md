@@ -1,0 +1,38 @@
+# bedrock
+
+SpecDesk 共用的語意規格基礎套件。依 D310，原本兩個獨立的套件 `@deviltea/merifold` 和 `@deviltea/verdifold` 併成這一個 private 套件（`private: true`、版本 `0.0.0`），只在這個 repo 使用，不發布到 npm。每個功能是一個 subpath：
+
+| subpath | 內容 | 原本的套件 | 文件 |
+| --- | --- | --- | --- |
+| `bedrock/lifecycle` | 有限行為規格：狀態機、composition、驗證、assertion、測試計畫、行為比較、改名 | `@deviltea/merifold`（根進入點） | [docs/lifecycle/README.md](docs/lifecycle/README.md) |
+| `bedrock/lifecycle/vue` | lifecycle 加上 Vue adapter（`useRuntime`）；`vue` 是選用的 peer | `@deviltea/merifold/vue` | 同上 |
+| `bedrock/lifecycle/schema.json` | lifecycle Config 的 draft-07 JSON Schema | `@deviltea/merifold/schema.json` | 同上 |
+| `bedrock/decision` | 可以驗證的決策圖 | `@deviltea/verdifold` | [docs/decision/README.md](docs/decision/README.md) |
+
+之後的 Expression（D307）會加在 `bedrock/expression`。
+
+這一版只搬移：API、行為和 Verdifold 的精確數值語意都和搬移前相同，`dist` 的程式碼除了來源路徑的註解以外逐字相同。
+
+## 目錄
+
+- `src/lifecycle/`、`src/lifecycle/vue/`、`src/decision/`：原始碼和放在旁邊的 `*.unit.test.ts`。lifecycle 的貢獻指南在 [src/lifecycle/AGENTS.md](src/lifecycle/AGENTS.md)。
+- `schemas/lifecycle.json`：`bedrock/lifecycle/schema.json` 的內容。
+- `tests/decision/`：decision 的打包使用端檢查、benchmark 和 solver oracle。lifecycle 的打包使用端檢查在 `packages/scripts/test-fsm-package.mjs`。
+- `fixtures/decision/`：decision 測試用的範例。
+- `docs/lifecycle/`、`docs/decision/`：兩邊的文件和驗證紀錄。
+- `research/lifecycle/`：lifecycle 的 benchmark 和凍結的研究證據。
+
+## 指令
+
+從 repo root：
+
+```bash
+pnpm --filter bedrock build        # 建置 dist/lifecycle 和 dist/decision
+pnpm --filter bedrock test         # 兩邊的測試和 coverage（整體和每個模組都要 90%）
+pnpm --filter specdesk-packages run typecheck:bedrock
+pnpm packages:check                # build、lint、typecheck、test 和打包後的使用端檢查
+pnpm packages:mutation:lifecycle   # Stryker（stryker.lifecycle.config.json）
+pnpm packages:mutation:decision    # Stryker（stryker.decision.config.json）
+```
+
+交接、驗證紀錄和 specdesk 發佈物的處理見 [docs/packages/README.md](../../docs/packages/README.md)。
