@@ -4,7 +4,7 @@ Composable, verifiable decision graphs.
 
 **R0.5 development preview.** The R0 wire schema is accepted. Structural inspection does not grant a validated runtime handle. Synchronous semantic verification is required before public evaluation and trace. Graph projection, path enumeration, reachability, shadowing and assertions are available, along with behavioral comparison and verified transformations.
 
-See [R0 baseline](https://github.com/DevilTea/deviltea-labs/blob/main/packages/verdifold/docs/r0-spec.md), [R0 wire format](https://github.com/DevilTea/deviltea-labs/blob/main/packages/verdifold/docs/wire-format.md), [M2 structural inspection](https://github.com/DevilTea/deviltea-labs/blob/main/packages/verdifold/docs/m2-inspection.md), [M3 evaluation](https://github.com/DevilTea/deviltea-labs/blob/main/packages/verdifold/docs/m3-evaluation.md), [M4 verification](https://github.com/DevilTea/deviltea-labs/blob/main/packages/verdifold/docs/m4-verification.md), and [M5 analysis](https://github.com/DevilTea/deviltea-labs/blob/main/packages/verdifold/docs/m5-analysis.md).
+See [R0 baseline](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/r0-spec.md), [R0 wire format](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/wire-format.md), [M2 structural inspection](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m2-inspection.md), [M3 evaluation](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m3-evaluation.md), [M4 verification](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m4-verification.md), and [M5 analysis](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m5-analysis.md).
 
 ## Quick start
 
@@ -40,7 +40,7 @@ if (checked.valid) {
 Creation can return `invalid` or `unverified`; neither grants an execution
 handle. All public APIs are synchronous. Numeric literals use exact decimal
 strings, not JavaScript floating-point values. For draft inspection use
-`inspectDefinition`. See [M6 validation](https://github.com/DevilTea/deviltea-labs/blob/main/packages/verdifold/docs/m6-validation.md) for verification
+`inspectDefinition`. See [M6 validation](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m6-validation.md) for verification
 evidence, resource limits, and quality-gate results.
 
 ## Branching and analysis
@@ -111,8 +111,8 @@ Structural paths and proven reachability answer different questions: a
 declared path can exist even when no legal input takes it. For composed
 decisions, an analysis target includes both its absolute declaration path
 and the call-expression paths identifying the actual invocation. See the
-[composed order-discount fixture](https://github.com/DevilTea/deviltea-labs/blob/main/packages/verdifold/fixtures/order-discount.ts) and
-[analysis guide](https://github.com/DevilTea/deviltea-labs/blob/main/packages/verdifold/docs/m5-analysis.md).
+[composed order-discount fixture](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/fixtures/order-discount.ts) and
+[analysis guide](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/m5-analysis.md).
 
 ## Public API
 
@@ -151,4 +151,4 @@ See [M8 comparison](docs/m8-comparison.md) for the contract and proof boundaries
 
 ## Integration
 
-See the [SpecDesk integration guide](https://github.com/DevilTea/deviltea-labs/blob/main/packages/verdifold/docs/specdesk-integration.md) for modeling draft rules, detecting overlaps, handling incomplete verification, and preserving authored identities.
+See the [SpecDesk integration guide](https://github.com/DevilTea/specdesk/blob/main/packages/verdifold/docs/specdesk-integration.md) for modeling draft rules, detecting overlaps, handling incomplete verification, and preserving authored identities.

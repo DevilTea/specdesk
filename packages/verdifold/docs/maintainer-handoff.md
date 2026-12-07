@@ -75,13 +75,13 @@ inequivalence, or bypass candidate proof admission to return a graph.
 From the repository root:
 
 ```sh
-pnpm check
+pnpm packages:check
 pnpm --filter @deviltea/verdifold test
 pnpm --filter @deviltea/verdifold typecheck
 pnpm --filter @deviltea/verdifold build
 pnpm --filter @deviltea/verdifold test:package
 pnpm --filter @deviltea/verdifold benchmark
-pnpm --filter @deviltea/verdifold test:mutation
+pnpm packages:mutation:verdifold
 ```
 
 Set `VERDIFOLD_NODE22` and `VERDIFOLD_CHROMIUM` to actual executable paths for

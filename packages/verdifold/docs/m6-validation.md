@@ -296,5 +296,5 @@ mathematical correctness proof or a per-file threshold. These are
 priorities for future evidence-driven improvements, not a basis for
 claiming zero defects.
 
-M6 passed before the feature PR. See the [release procedure](../../../docs/migration/release-cutover.md)
+M6 passed before the feature PR. See the [release procedure](../../docs/release-cutover.md)
 for the checks required after merge and before the first npm publish.

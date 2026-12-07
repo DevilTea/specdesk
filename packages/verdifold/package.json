@@ -9,7 +9,7 @@
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/DevilTea/deviltea-labs.git",
+		"url": "git+https://github.com/DevilTea/specdesk.git",
 		"directory": "packages/verdifold"
 	},
 	"sideEffects": false,

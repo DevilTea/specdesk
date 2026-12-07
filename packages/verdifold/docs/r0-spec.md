@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-06 (Asia/Taipei)
 **Status:** Accepted R0 baseline. M1–M6 are implemented and locally verified.
-**Project name:** Verdifold (`@deviltea/verdifold`), package in `DevilTea/deviltea-labs`.
+**Project name:** Verdifold (`@deviltea/verdifold`), package in `DevilTea/specdesk`.
 
 This document consolidates the decisions accepted during the design discussion. Normative statements below describe the agreed semantics and architecture. Illustrative wire syntax, unresolved details, and implementation suggestions are explicitly marked; they are not newly approved public contracts.
 
@@ -267,6 +267,6 @@ Accepted: core behavioral model, synchronous API direction, dedicated solver des
 
 M1 resolved the serialized schema, fixtures, and decimal grammar. Concrete APIs are finalized as their respective milestones are implemented. Where a genuinely new important public contract is needed, record it as a proposed delta rather than silently approving it. Internal representation, file organization, exact data structures, and testing machinery are implementation details constrained by the above requirements.
 
-Repository/package identity is now established: Verdifold in the DevilTea Labs monorepo. The R0 implementation and its npm release preparation are reviewed in the feature pull request. The registry bootstrap is described in the [release procedure](../../../docs/migration/release-cutover.md).
+Repository/package identity is now established: Verdifold in the DevilTea Labs monorepo. The R0 implementation and its npm release preparation are reviewed in the feature pull request. The registry bootstrap is described in the [release procedure](../../docs/release-cutover.md).
 
 M5 concrete report and selector contracts are documented in [analysis](m5-analysis.md). M6 validation is documented in [validation](m6-validation.md). Local validation has passed. Avoid expanding R0 unless an actual inconsistency or infeasibility is discovered.

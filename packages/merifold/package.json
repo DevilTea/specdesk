@@ -8,14 +8,14 @@
 	"description": "A composable engine for modeling, verifying, and executing finite behavioral specifications.",
 	"author": "DevilTea <ch19980814@gmail.com>",
 	"license": "MIT",
-	"homepage": "https://github.com/DevilTea/deviltea-labs/tree/main/packages/merifold#readme",
+	"homepage": "https://github.com/DevilTea/specdesk/tree/main/packages/merifold#readme",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/DevilTea/deviltea-labs.git",
+		"url": "git+https://github.com/DevilTea/specdesk.git",
 		"directory": "packages/merifold"
 	},
 	"bugs": {
-		"url": "https://github.com/DevilTea/deviltea-labs/issues"
+		"url": "https://github.com/DevilTea/specdesk/issues"
 	},
 	"keywords": [],
 	"sideEffects": false,

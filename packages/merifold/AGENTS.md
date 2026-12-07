@@ -30,13 +30,13 @@ Merifold has one manifest and release identifier (`merifold`). Root and Vue subp
 
 ## Commands
 
-Run from this directory or with `pnpm --filter @deviltea/merifold` from the repository root:
+Run from this directory or with `pnpm --filter @deviltea/merifold` from the repository root. Lint, mutation testing and packed-consumer checks use the shared tooling in `packages/` (see `packages/README.md`); from the repository root:
 
 ```bash
 pnpm test
 pnpm typecheck
 pnpm build
-pnpm exec eslint src
+pnpm packages:lint
 ```
 
 `test` runs `vitest run`. `typecheck` checks both package declarations and tests. Build before package/publishing validation when changing exports.
@@ -52,4 +52,4 @@ Use Vitest and name colocated tests `*.unit.test.ts`. Test behavior, not impleme
 
 Avoid production changes solely to make tests easier. Preserve the synchronous notification and lifecycle semantics unless the public API is intentionally changed.
 
-Use fast-check for graph and event-sequence properties. Mutation testing is optional and manual: use the dedicated Mutation testing workflow or run `pnpm test:mutation` from the workspace root for substantial behavioral changes or test-quality investigation. Treat surviving mutants as evidence to investigate, not a reason to test private implementation details.
+Use fast-check for graph and event-sequence properties. Mutation testing is optional and manual: use the dedicated Mutation testing workflow or run `pnpm packages:mutation:merifold` from the repository root for substantial behavioral changes or test-quality investigation. Treat surviving mutants as evidence to investigate, not a reason to test private implementation details.
