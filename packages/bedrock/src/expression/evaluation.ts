@@ -21,7 +21,7 @@ class Failure extends Error {
 const INTEGER = /^-?(?:0|[1-9]\d*)$/u
 const NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u
 
-function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath): Value | ExpressionDiagnostic {
+function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath, maxDigits: number): Value | ExpressionDiagnostic {
 	switch (type.type) {
 		case 'boolean':
 			return typeof raw === 'boolean' ? { kind: 'boolean', value: raw } : diagnostic('INPUT_INVALID', path, 'Expected a boolean')
@@ -31,6 +31,8 @@ function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath)
 			const integer = type.type === 'integer'
 			if (typeof raw !== 'string' || !(integer ? INTEGER : NUMBER).test(raw))
 				return diagnostic('INPUT_INVALID', path, 'Expected a decimal string')
+			if (raw.replace(/[-.]/g, '').length > maxDigits)
+				return diagnostic('EVALUATION_LIMIT', path, `A value has more than ${maxDigits} digits`, 'incomplete')
 			const scale = type.type === 'integer' ? 0 : type.scale
 			if (writtenScale(raw) > scale)
 				return diagnostic('INPUT_INVALID', path, `Expected at most ${scale} fraction digits`)
@@ -60,7 +62,7 @@ function readInputs(compiled: CompiledExpression, raw: unknown, needed: Readonly
 		}
 		const value = record[name]
 		if (noun.type.type !== 'list') {
-			const read = scalarInput(value, noun.type as ExpressionScalarType, [name])
+			const read = scalarInput(value, noun.type as ExpressionScalarType, [name], compiled.limits.maxDigits)
 			if ('code' in read)
 				issues.push(read)
 			else
@@ -93,7 +95,7 @@ function readInputs(compiled: CompiledExpression, raw: unknown, needed: Readonly
 					issues.push(diagnostic('INPUT_MISSING', [name, index, field], `Missing field ${field}`))
 					continue
 				}
-				const read = scalarInput((entry as Record<string, unknown>)[field], type as ExpressionScalarType, [name, index, field])
+				const read = scalarInput((entry as Record<string, unknown>)[field], type as ExpressionScalarType, [name, index, field], compiled.limits.maxDigits)
 				if ('code' in read)
 					issues.push(read)
 				else
@@ -114,9 +116,19 @@ interface Evaluator {
 	work: number
 }
 
-function tick(state: Evaluator, path: SourcePath): void {
-	if (++state.work > state.compiled.limits.maxWork)
+function tick(state: Evaluator, path: SourcePath, cost = 1): void {
+	state.work += cost
+	if (state.work > state.compiled.limits.maxWork)
 		throw new Failure(diagnostic('EVALUATION_LIMIT', path, 'Evaluation exceeded its work limit', 'incomplete'))
+}
+
+/** 數值運算的結果：位數超過上限就停，否則依位數扣 work（每 32 位數字算 1）。 */
+function bounded(value: Exact, path: SourcePath, state: Evaluator): Exact {
+	const digits = (value.n < 0n ? -value.n : value.n).toString().length
+	if (digits > state.compiled.limits.maxDigits)
+		throw new Failure(diagnostic('EVALUATION_LIMIT', path, `A value has more than ${state.compiled.limits.maxDigits} digits`, 'incomplete'))
+	tick(state, path, Math.ceil(digits / 32))
+	return value
 }
 
 function number(value: Value): Extract<Value, { kind: 'number' }> {
@@ -150,19 +162,19 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 		case 'sub': {
 			const a = number(evaluateNode(node.args[0], [...path, 'args', 0], state, item))
 			const b = number(evaluateNode(node.args[1], [...path, 'args', 1], state, item))
-			return { kind: 'number', value: node.op === 'add' ? add(a.value, b.value) : subtract(a.value, b.value), ...(a.currency ? { currency: a.currency } : {}) }
+			return { kind: 'number', value: bounded(node.op === 'add' ? add(a.value, b.value) : subtract(a.value, b.value), path, state), ...(a.currency ? { currency: a.currency } : {}) }
 		}
 		case 'mul':
 		case 'div': {
 			const a = number(evaluateNode(node.args[0], [...path, 'args', 0], state, item))
 			const b = number(evaluateNode(node.args[1], [...path, 'args', 1], state, item))
 			if (node.op === 'mul') {
-				const product = multiply(a.value, b.value)
+				const product = bounded(multiply(a.value, b.value), path, state)
 				const currency = a.currency ?? b.currency
 				return { kind: 'number', value: node.scale === undefined ? product : rescale(product, node.scale, node.rounding!), ...(currency ? { currency } : {}) }
 			}
 			try {
-				return { kind: 'number', value: divide(a.value, b.value, node.scale!, node.rounding!), ...(a.currency && !b.currency ? { currency: a.currency } : {}) }
+				return { kind: 'number', value: bounded(divide(a.value, b.value, node.scale!, node.rounding!), path, state), ...(a.currency && !b.currency ? { currency: a.currency } : {}) }
 			}
 			catch (error) {
 				if (error instanceof DivisionByZero)
@@ -172,7 +184,7 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 		}
 		case 'round': {
 			const a = number(evaluateNode(node.arg, [...path, 'arg'], state, item))
-			return { kind: 'number', value: rescale(a.value, node.scale, node.rounding), ...(a.currency ? { currency: a.currency } : {}) }
+			return { kind: 'number', value: bounded(rescale(a.value, node.scale, node.rounding), path, state), ...(a.currency ? { currency: a.currency } : {}) }
 		}
 		case 'min':
 		case 'max': {
@@ -196,7 +208,7 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 				if (node.where && !evaluatePredicate(node.where, [...path, 'where'], state, entry))
 					continue
 				const value = number(evaluateNode(node.of, [...path, 'of'], state, entry))
-				total = total ? { ...total, value: add(total.value, value.value) } : value
+				total = total ? { ...total, value: bounded(add(total.value, value.value), path, state) } : value
 			}
 			if (total)
 				return total
@@ -334,6 +346,24 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 	if (!(read instanceof Map))
 		return { success: false, diagnostics: read as readonly ExpressionDiagnostic[] }
 	const state: Evaluator = { compiled, inputs: read, formulas: new Map(), predicates: new Map(), work: 0 }
+	// 先照「被引用的先」的順序算好要用到的公式和 Predicate，之後的引用都是快取，遞迴不會沿著引用鏈變深。
+	const pending = new Set<string>()
+	for (const name of formulas) {
+		pending.add(`formula:${name}`)
+		compiled.dependencies.formulas[name]!.transitiveFormulas.forEach(dep => pending.add(`formula:${dep}`))
+		compiled.dependencies.formulas[name]!.transitivePredicates.forEach(dep => pending.add(`predicate:${dep}`))
+	}
+	for (const name of predicates) {
+		pending.add(`predicate:${name}`)
+		compiled.dependencies.predicates[name]!.transitiveFormulas.forEach(dep => pending.add(`formula:${dep}`))
+		compiled.dependencies.predicates[name]!.transitivePredicates.forEach(dep => pending.add(`predicate:${dep}`))
+	}
+	for (const key of compiled.order) {
+		if (!pending.has(key))
+			continue
+		const [kind, name] = key.split(':') as ['formula' | 'predicate', string]
+		item(() => kind === 'formula' ? formulaValue(name, state) : predicateValue(name, state))
+	}
 	const formulaResults: Record<string, ExpressionItemResult<ExpressionOutputValue>> = Object.create(null)
 	for (const name of formulas)
 		formulaResults[name] = item(() => output(formulaValue(name, state), compiled.definition.formulas![name]!.type as ExpressionScalarType))

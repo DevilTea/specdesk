@@ -166,4 +166,9 @@ export interface ExpressionLimits {
 	maxWork: number
 	/** 一個 list 輸入最多幾筆。 */
 	maxListItems: number
+	/**
+	 * 一個數值最多幾位數字（不算正負號和小數點）。輸入、字面值和每一步運算的結果都檢查；運算依結果的位數扣 work，
+	 * 所以連續相乘造成的大數會在這裡停下來，回報 EVALUATION_LIMIT（定義裡的字面值是 DEFINITION_LIMIT）。
+	 */
+	maxDigits: number
 }
