@@ -89,7 +89,7 @@
 - ~~**仍是獨立的套件**〔共識：D304〕：兩者照樣可以獨立使用、獨立發布到 npm，保留套件名稱、exports 和 subpaths，各自有自己的版本。兩者都不能依賴 specdesk app。~~ 2026-12-07 由 D310 修訂：兩個套件合併成 private 套件 `bedrock`，見 §9〔共識：D310〕。
   - ~~暫時不發布〔共識：D308〕：2026-12-07 決定 merifold、verdifold 和 §8.2 的新共用套件暫時不發布到 npm，只在 specdesk 使用，保留未來獨立發布的可能，見 §6.3。~~ 2026-12-07 由 D310 修訂：bedrock 是 private，見 §9〔共識：D310〕。
 - **遷移那一輪只搬家**〔共識：D304〕：不改 API，不加功能。
-- ~~**發布入口和來源 repo 之後才處理**〔共識：D304〕：npm 發布入口的切換（Trusted Publisher）和 deviltea-labs 的退役，等遷移 PR 驗收、owner 確認切換方式之後才做。這樣不會有兩個 repo 同時是維護或發布的入口。~~ 發布入口的部分由 D310 修訂：bedrock 是 private，沒有發布入口要切換；deviltea-labs 的退役仍等 owner 確認〔共識：D310〕。
+- ~~**發布入口和來源 repo 之後才處理**〔共識：D304〕：npm 發布入口的切換（Trusted Publisher）和 deviltea-labs 的退役，等遷移 PR 驗收、owner 確認切換方式之後才做。這樣不會有兩個 repo 同時是維護或發布的入口。~~ 發布入口的部分由 D310 修訂：bedrock 是 private，沒有發布入口要切換〔共識：D310〕。deviltea-labs 的退役照 D304 在遷移 PR 驗收、owner 確認之後執行，2026-12-07 已經完成（deviltea-labs#120，`20a18111`）〔共識：D304〕。
   - ~~發布入口的切換沒有時程〔共識：D308〕：等 owner 決定恢復發布時才做；在那之前兩個 repo 都不發布這些套件。~~ 由 D310 修訂：不發布，見 §9〔共識：D310〕。
 - **和 D234 的關係**〔共識：D304〕：D304 補充 D234。specdesk 以 merifold 為相依套件，這點不變。
   - 套件放在同一個 repo，不改變 D234 的能力歸屬：哪些能力加進 merifold、哪些留在 specdesk 的整合層，仍照 D234 的準則判斷（[11](../domains/11-semantic-spec.md) §7.4）〔推得：D234、D304〕。
@@ -237,4 +237,3 @@
 - **diagnostic code 不加 namespace**〔共識：D311〕：71 個 code 和所有字串值維持原樣；只新增 `DecisionDiagnosticCode` 型別，`DiagnosticCode` 改名 `LifecycleDiagnosticCode`。
 - **使用者看到的文字**〔共識：D311〕：specdesk 給使用者看的文字（訊息、i18n、MCP 和 HTTP 工具說明）裡的「merifold」改成 Lifecycle 的說法；RFC 和歷史文件照舊。
 - **不合併的部分**〔共識：D311〕：Diagnostic 的值（severity、path）、budget、快照和凍結、圖演算法、結果型別和錯誤類別兩邊語意不同，合併會改變行為，所以不合併；理由見 `docs/packages/bedrock-inventory.md`。
-

@@ -1,4 +1,4 @@
-# 2026-12-08 訂單付款 spike
+# 2026-12-07 訂單付款 spike
 
 - 狀態：**研究紀錄，結論全部是提案〔待討論〕**（D306：具體格式、語法和要不要納入哪個階段，由這個 spike 的結果決定，再由 owner 確認）。這份報告不是 RFC，不改任何既有決定；和既有決定衝突的地方，在 owner 記成新的決定之前照既有決定。
 - 依據：26 §7.3（案例）、§8.1（要回答的衝突問題）、D306、D307、D310、D311；第 6 題是 owner 在 2026-12-07 追加的。
@@ -11,7 +11,7 @@
 ```bash
 pnpm install --frozen-lockfile
 pnpm run build:packages
-node docs/research/2026-12-08-order-payment-spike/run.mjs > docs/research/2026-12-08-order-payment-spike/output.txt
+node docs/research/2026-12-07-order-payment-spike/run.mjs > docs/research/2026-12-07-order-payment-spike/output.txt
 ```
 
 輸出是決定性的（抽樣用固定的 seed `20261208`），這次的結果存在 [output.txt](output.txt)。

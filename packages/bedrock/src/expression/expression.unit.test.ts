@@ -257,7 +257,7 @@ describe('defineExpression', () => {
 		expect(() => defineExpression(order, { limits: { maxWork: -1 } }))
 			.toThrow(RangeError)
 		expect(DEFAULT_EXPRESSION_LIMITS)
-			.toEqual({ maxNodes: 10_000, maxDepth: 64, maxWork: 1_000_000, maxListItems: 10_000 })
+			.toEqual({ maxNodes: 10_000, maxDepth: 64, maxWork: 1_000_000, maxListItems: 10_000, maxDigits: 1_000 })
 	})
 })
 

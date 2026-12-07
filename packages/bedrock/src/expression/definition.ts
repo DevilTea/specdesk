@@ -3,7 +3,7 @@ import type { ExpressionDefinition, ExpressionDependencies, ExpressionDependency
 import { compare, exact, writtenScale } from './arithmetic'
 
 /** 預設上限（實驗性，數值之後依 spike 調整）。 */
-export const DEFAULT_EXPRESSION_LIMITS: Readonly<ExpressionLimits> = Object.freeze({ maxNodes: 10_000, maxDepth: 64, maxWork: 1_000_000, maxListItems: 10_000 })
+export const DEFAULT_EXPRESSION_LIMITS: Readonly<ExpressionLimits> = Object.freeze({ maxNodes: 10_000, maxDepth: 64, maxWork: 1_000_000, maxListItems: 10_000, maxDigits: 1_000 })
 
 const NAME = /^[a-z][A-Za-z0-9]*$/u
 const CURRENCY = /^[A-Z]{3}$/u
@@ -38,6 +38,8 @@ export interface CompiledExpression {
 	readonly dependencies: ExpressionDependencies
 	/** sum 節點的靜態型別（空的 sum 求值成 0 時要知道幣別）。 */
 	readonly sumTypes: WeakMap<object, StaticType>
+	/** 公式和 Predicate 依「被引用的先」排好的順序（`formula:<名稱>`、`predicate:<名稱>`）。 */
+	readonly order: readonly string[]
 }
 
 const handles = new WeakMap<ValidatedExpressionDefinition, CompiledExpression>()
@@ -109,7 +111,6 @@ interface Context {
 	readonly limits: Readonly<ExpressionLimits>
 	nodes: number
 	readonly formulaTypes: Map<string, StaticType | null>
-	readonly visiting: string[]
 	readonly predicatesChecked: Map<string, boolean>
 	readonly direct: Map<string, { nouns: Set<string>, formulas: Set<string>, predicates: Set<string> }>
 	readonly sumTypes: WeakMap<object, StaticType>
@@ -285,6 +286,8 @@ function literalType(literal: unknown, path: SourcePath, context: Context): Stat
 			}
 			if (literal.type === 'money' && (typeof literal.currency !== 'string' || !CURRENCY.test(literal.currency)))
 				break
+			if (value.replace(/[-.]/g, '').length > context.limits.maxDigits)
+				throw new Limit('definition')
 			const scale = writtenScale(value)
 			return literal.type === 'money'
 				? { kind: 'number', integer: false, scale, currency: literal.currency as string }
@@ -503,26 +506,15 @@ function checkPredicate(node: unknown, path: SourcePath, scope: Scope, context: 
 	return false
 }
 
-function cycle(key: string, path: SourcePath, context: Context): boolean {
-	const index = context.visiting.indexOf(key)
-	if (index < 0)
-		return false
-	context.issues.push(diagnostic('REFERENCE_CYCLE', path, `Reference cycle: ${[...context.visiting.slice(index), key].join(' -> ')}`))
-	return true
-}
-
+/** 照 referenceOrder 的順序呼叫：被引用的公式已經算好，這裡只會遞迴到同一個運算式裡。 */
 function formulaType(name: string, context: Context): StaticType | undefined {
 	if (context.formulaTypes.has(name))
 		return context.formulaTypes.get(name) ?? undefined
 	const key = `formula:${name}`
-	if (cycle(key, ['formulas', name], context))
-		return undefined
-	context.visiting.push(key)
 	context.direct.set(key, { nouns: new Set(), formulas: new Set(), predicates: new Set() })
 	const formula = context.definition.formulas![name]!
 	const declared = formulaDeclared(formula, name, context)
 	const inferred = declared === undefined ? undefined : infer(formula.expression, ['formulas', name, 'expression'], { owner: key }, context, 1)
-	context.visiting.pop()
 	const ok = declared !== undefined && inferred !== undefined && fits(inferred, declared, ['formulas', name], context)
 	context.formulaTypes.set(name, ok ? declared : null)
 	return ok ? declared : undefined
@@ -568,9 +560,6 @@ function namedPredicate(name: string, context: Context): boolean {
 	if (context.predicatesChecked.has(name))
 		return context.predicatesChecked.get(name)!
 	const key = `predicate:${name}`
-	if (cycle(key, ['predicates', name], context))
-		return false
-	context.visiting.push(key)
 	context.direct.set(key, { nouns: new Set(), formulas: new Set(), predicates: new Set() })
 	const entry = context.definition.predicates![name]!
 	let ok = false
@@ -578,7 +567,6 @@ function namedPredicate(name: string, context: Context): boolean {
 		context.issues.push(diagnostic('SHAPE_INVALID', ['predicates', name], 'Expected { predicate, description? }'))
 	else
 		ok = checkPredicate(entry.predicate, ['predicates', name, 'predicate'], { owner: key }, context, 1)
-	context.visiting.pop()
 	context.predicatesChecked.set(name, ok)
 	return ok
 }
@@ -640,6 +628,83 @@ function dependencies(context: Context): ExpressionDependencies {
 	return Object.freeze({ formulas: Object.freeze(formulas), predicates: Object.freeze(predicates), dependents: Object.freeze(reverse) })
 }
 
+/**
+ * 公式和 Predicate 之間的引用圖，依「被引用的先」排序（Kahn）。之後照這個順序推型別和求值，遞迴只會進到同一個運算式裡，
+ * 不會沿著引用鏈越疊越深；引用鏈再長，也只受節點總數的上限限制。走訪用明確的堆疊，不用遞迴。
+ * 回傳的 `blocked` 是排不進順序的節點（在循環上，或依賴循環），`cyclic` 是其中真的在循環上的。
+ */
+function referenceOrder(definition: ExpressionDefinition): { order: readonly string[], blocked: readonly string[], cyclic: ReadonlySet<string> } {
+	const nodes = [
+		...Object.keys(definition.formulas ?? {})
+			.map(name => [`formula:${name}`, (definition.formulas![name] as unknown as Record<string, unknown> | null)?.expression] as const),
+		...Object.keys(definition.predicates ?? {})
+			.map(name => [`predicate:${name}`, (definition.predicates![name] as unknown as Record<string, unknown> | null)?.predicate] as const),
+	]
+	const known = new Set(nodes.map(([key]) => key))
+	const edges = new Map<string, Set<string>>()
+	for (const [key, root] of nodes) {
+		const targets = new Set<string>()
+		const stack: unknown[] = [root]
+		while (stack.length) {
+			const value = stack.pop()
+			if (typeof value !== 'object' || value === null)
+				continue
+			if (Array.isArray(value)) {
+				stack.push(...value)
+				continue
+			}
+			const entry = value as Record<string, unknown>
+			const keys = Object.keys(entry)
+			if (keys.length === 1 && typeof entry.formula === 'string' && known.has(`formula:${entry.formula}`))
+				targets.add(`formula:${entry.formula}`)
+			else if (keys.length === 1 && typeof entry.predicate === 'string' && known.has(`predicate:${entry.predicate}`))
+				targets.add(`predicate:${entry.predicate}`)
+			else
+				stack.push(...Object.values(entry))
+		}
+		edges.set(key, targets)
+	}
+	const waiting = new Map([...edges].map(([key, targets]) => [key, targets.size]))
+	const dependents = new Map<string, string[]>()
+	for (const [key, targets] of edges) {
+		for (const target of targets)
+			dependents.set(target, [...(dependents.get(target) ?? []), key])
+	}
+	const order: string[] = []
+	const ready = [...waiting].filter(([, count]) => count === 0)
+		.map(([key]) => key)
+	while (ready.length) {
+		const key = ready.shift()!
+		order.push(key)
+		for (const dependent of dependents.get(key) ?? []) {
+			const count = waiting.get(dependent)! - 1
+			waiting.set(dependent, count)
+			if (count === 0)
+				ready.push(dependent)
+		}
+	}
+	const remaining = new Set([...waiting].filter(([, count]) => count > 0)
+		.map(([key]) => key))
+	const cyclic = new Set<string>()
+	for (const start of remaining) {
+		// 從 start 出發走得回 start，就是在循環上；只看還沒排進順序的節點。
+		const seen = new Set<string>()
+		const stack = [...edges.get(start)!]
+		while (stack.length) {
+			const key = stack.pop()!
+			if (key === start) {
+				cyclic.add(start)
+				break
+			}
+			if (seen.has(key) || !remaining.has(key))
+				continue
+			seen.add(key)
+			stack.push(...edges.get(key)!)
+		}
+	}
+	return { order, blocked: [...remaining].sort(), cyclic }
+}
+
 function readLimits(options: Partial<ExpressionLimits> | undefined): Readonly<ExpressionLimits> {
 	const limits = { ...DEFAULT_EXPRESSION_LIMITS, ...options }
 	for (const key of Object.keys(DEFAULT_EXPRESSION_LIMITS) as (keyof ExpressionLimits)[]) {
@@ -688,12 +753,26 @@ export function defineExpression(input: unknown, options: { limits?: Partial<Exp
 	if (issues.length)
 		return { valid: false, diagnostics: issues }
 	const definition = data as unknown as ExpressionDefinition
-	const context: Context = { definition, issues, limits, nodes: 0, formulaTypes: new Map(), visiting: [], predicatesChecked: new Map(), direct: new Map(), sumTypes: new WeakMap() }
+	const context: Context = { definition, issues, limits, nodes: 0, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), sumTypes: new WeakMap() }
+	const { order, blocked, cyclic } = referenceOrder(definition)
+	// 排不進順序的節點不推型別（否則又會沿著引用遞迴）；在循環上的報 REFERENCE_CYCLE，只是依賴循環的不另外報。
+	for (const key of blocked) {
+		const [kind, name] = key.split(':') as ['formula' | 'predicate', string]
+		if (cyclic.has(key))
+			issues.push(diagnostic('REFERENCE_CYCLE', [kind === 'formula' ? 'formulas' : 'predicates', name], `${name} is part of a reference cycle`))
+		if (kind === 'formula')
+			context.formulaTypes.set(name, null)
+		else
+			context.predicatesChecked.set(name, false)
+	}
 	try {
-		for (const name of Object.keys(definition.formulas ?? {}))
-			formulaType(name, context)
-		for (const name of Object.keys(definition.predicates ?? {}))
-			namedPredicate(name, context)
+		for (const key of order) {
+			const [kind, name] = key.split(':') as ['formula' | 'predicate', string]
+			if (kind === 'formula')
+				formulaType(name, context)
+			else
+				namedPredicate(name, context)
+		}
 	}
 	catch (error) {
 		if (error instanceof Limit)
@@ -706,7 +785,7 @@ export function defineExpression(input: unknown, options: { limits?: Partial<Exp
 	for (const [name, type] of context.formulaTypes)
 		formulaTypes.set(name, type!)
 	const handle = Object.freeze({ definition: data }) as unknown as ValidatedExpressionDefinition
-	handles.set(handle, Object.freeze({ definition: data as unknown as DeepReadonly<ExpressionDefinition>, limits, formulaTypes, dependencies: dependencies(context), sumTypes: context.sumTypes }))
+	handles.set(handle, Object.freeze({ definition: data as unknown as DeepReadonly<ExpressionDefinition>, limits, formulaTypes, dependencies: dependencies(context), sumTypes: context.sumTypes, order }))
 	return { valid: true, data: handle, diagnostics: [] }
 }
 

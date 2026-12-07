@@ -200,7 +200,7 @@ export function lifecycleValidator(limits?: LifecycleLimits): ResourceValidator 
 		const local = validateLifecycleData(data)
 		if (local.length > 0) throw new SemanticValidationError(`The lifecycle is not valid: ${summary(local)}.`, local, resource)
 		const refusals = lifecycleModelRefusals(data.model, limits)
-		if (refusals.length > 0) throw new SemanticValidationError(`The lifecycle model is not a valid Lifecycle model: ${summary(refusals)}.`, refusals, resource)
+		if (refusals.length > 0) throw new SemanticValidationError(`The Lifecycle model is invalid: ${summary(refusals)}.`, refusals, resource)
 		const kept = new Set(previous ? derivedFromRefs(previous) : [])
 		const added = derivedFromRefs(data).map((target, index) => ({ target, index })).filter(item => !kept.has(item.target))
 		if (added.length === 0) return
