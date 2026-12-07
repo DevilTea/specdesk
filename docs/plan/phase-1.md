@@ -3,6 +3,7 @@
 [← RFC 索引](../rfc/README.md)
 
 - 狀態：**owner 已確認並授權（2026-12-03）**。計畫起草時的待決問題都已決定（D240–D249），相關章節的草案都已確認（D250）；`@deviltea/merifold@0.2.0` 已在 2026-12-03 發布，D240 的等待條件已經滿足。同日架構審查後追加 D260–D270，部分工作項目要把修訂後的規則納入範圍才開始（見「架構審查的影響」）。
+- 暫停：2026-12-07 起，剩下的工作項目等「恢復第 1 階段之前」的工作（包括 W-03）全部完成才繼續（owner，2026-12-07）。
 - 範圍：[26](../rfc/cross-cutting/26-packaging-migration.md) §2 第 1 階段那一列（D111、D113、D233），加上 D231–D235：選用的 Lifecycle 資源、模型管順序 Rule 管條件、merifold 和 specdesk 的分工、決策表；以及 D240–D246 的決定；以及架構審查後的 D260–D270 裡影響第 1 階段的部分（D260–D267、D270），和之後補上的 D271–D275。
 - 開工前先確認草案（26 §2）：這份計畫依賴的章節段落（[11](../rfc/domains/11-semantic-spec.md) §2、§6、§7、§8，[21](../rfc/cross-cutting/21-relations.md) §2、§5，[18](../rfc/domains/18-handoff.md) §2.1，[20](../rfc/cross-cutting/20-storage-identity.md) §2、§3，[24](../rfc/cross-cutting/24-mcp-skills.md) §1）已在 2026-12-03 確認（D250）。
 - 每個工作項目的依據以 RFC 為準；實作時發現 RFC 沒寫或互相矛盾的地方，停下來提出 RFC 的修改，不自己發明規則。
@@ -106,22 +107,27 @@
 
 ## 恢復第 1 階段之前
 
-owner 在 2026-12-07 指派：下面兩項完成之後，才繼續第 1 階段剩下的工作項目。
+owner 在 2026-12-07 指派：下面的工作全部完成之後，才繼續第 1 階段剩下的工作項目（P1-02、P1-16、P1-24、P1-25、P1-26、P1-27（Asset 的部分已經做完）、P1-28、P1-29、P1-31、P1-33）。W-01、W-02 是第一批指派，W-04 是同一天決定的 supply-chain 設定（D316、D319），三項都已完成。W-03 由 owner 在同一天授權，排在恢復第 1 階段之前：「W-03 整個做完才繼續」，包括 D315 的前置。W-03 不屬於第 1 階段的工作項目（D306），只是排在第 1 階段恢復之前。
 
-| 編號 | 工作 | 依據 | 驗收 |
-| --- | --- | --- | --- |
-| W-01 | **bedrock 合併和訂單付款 spike**：merifold、verdifold 用 `git mv` 合併成 private 套件 `packages/bedrock`；照盤點的對照表改名、建內部的 `src/core`；specdesk 改用 `bedrock/lifecycle`，使用者看到的文字改成 Lifecycle 的說法；新增 `bedrock/expression`（實驗性）；訂單付款 spike 的組合程式和報告 | D306、D307、D310、D311，26 §7、§8、§9，`docs/packages/bedrock-inventory.md` | bedrock 的測試數不少於合併前（655），每個模組的 coverage ≥ 90%，typecheck、lint、build 通過；`dist` 的程式碼去掉名稱差異後和合併前逐字相同；打包後在 workspace 外對每個 subpath 跑使用端檢查（含 Vue 選用 peer、瀏覽器隔離、Node 22）；`git log --follow` 追得到 merifold 和 verdifold 的歷史；specdesk 乾淨 clone 的 `pnpm check` 通過，`smoke:package` 只裝 specdesk 的 tarball；Lifecycle Config 的 schema sha256 不變；`docker build` 和 image smoke 通過；lifecycle 和 decision 各一次完整的 mutation（門檻 90）；spike 能用 node 重跑，報告回答 26 §8.1 的五個衝突問題，結論都是提案 |
-| W-02 | **測試執行最佳化** | — | 全套 PR CI 的牆鐘時間 ≤ 6 分鐘，而且一個測試都不少；只改文件的 PR ≤ 2 分鐘；main 永遠跑全套；本機 `pnpm check` 只 build 一次，並有增量的 `pnpm test:changed`；分片的聯集檢查（所有分片合起來剛好是全部測試）；判斷範圍的規則有單元測試，未知的路徑一律全跑 |
+| 編號 | 工作 | 依據 | 驗收 | 狀態 |
+| --- | --- | --- | --- | --- |
+| W-01 | **bedrock 合併和訂單付款 spike**：merifold、verdifold 用 `git mv` 合併成 private 套件 `packages/bedrock`；照盤點的對照表改名、建內部的 `src/core`；specdesk 改用 `bedrock/lifecycle`，使用者看到的文字改成 Lifecycle 的說法；新增 `bedrock/expression`（實驗性）；訂單付款 spike 的組合程式和報告 | D304、D306、D307、D309、D310、D311，26 §6、§7、§8、§9，`docs/packages/bedrock-inventory.md` | bedrock 的測試數不少於合併前（655），每個模組的 coverage ≥ 90%，typecheck、lint、build 通過；`dist` 的程式碼去掉名稱差異後和合併前逐字相同；打包後在 workspace 外對每個 subpath 跑使用端檢查（含 Vue 選用 peer、瀏覽器隔離、Node 22）；`git log --follow` 追得到 merifold 和 verdifold 的歷史；specdesk 乾淨 clone 的 `pnpm check` 通過，`smoke:package` 只裝 specdesk 的 tarball；Lifecycle Config 的 schema sha256 不變；`docker build` 和 image smoke 通過；lifecycle 和 decision 各一次完整的 mutation（門檻 90）；spike 能用 node 重跑，報告回答 26 §8.1 的五個衝突問題，結論都是提案 | 完成：#115（從 deviltea-labs 匯入歷史，D304）、#116（`packages/` 的文件和註解翻成台灣繁體中文，D309）、#117（bedrock、`bedrock/expression` 和 spike，D310、D311）；spike 的結論由 owner 確認成 D312–D314 |
+| W-02 | **測試執行最佳化** | — | 全套 PR CI 的牆鐘時間 ≤ 6 分鐘，而且一個測試都不少；只改文件的 PR ≤ 2 分鐘；main 永遠跑全套；本機 `pnpm check` 只 build 一次，並有增量的 `pnpm test:changed`；分片的聯集檢查（所有分片合起來剛好是全部測試）；判斷範圍的規則有單元測試，未知的路徑一律全跑 | 完成：#117（只 build 一次、依耗時分片、依變動範圍略過重的 job）、#120（三個大測試檔依主題拆開，測試分片改成 5 片）。owner 接受目前約 6 分鐘的 CI，不再做其他最佳化 |
+| W-04 | **supply-chain 設定**：`pnpm-workspace.yaml` 加上 `minimumReleaseAge: 4320`、`trustPolicy: no-downgrade`、`blockExoticSubdeps: true`；另外試 `strictDepBuilds` | D316、D319，26 §10 | 第一個 PR 加前三項設定，`pnpm install --frozen-lockfile` 和 `pnpm check` 通過。第二個 PR 試 `strictDepBuilds`：`sharedWorkspaceLockfile: false` 下不生效，由 D319 改成 `pnpm-workspace.yaml` 的 `ignoredBuiltDependencies` 審查清單加上 CI 檢查（`scripts/check-ignored-builds.mjs`，static job 和 `pnpm check`）；有 script 卻不在清單裡的套件、清單裡多餘的項目都讓檢查失敗，乾淨安裝時檢查通過、三份 lockfile 不變。deviltea-labs 的 `shellEmulator` 和 `nanoid` override 不採用 | 完成：#118（前三項設定）、#119（審查清單和 CI 檢查，D319） |
+| W-03 | **結構化內文**：名詞、公式、Predicate、例子表、決策表的數值區間、一致性檢查和證據層級的標示 | D306、D312–D318，26 §8.1，11 §2、§6、§7.3、§7.4、§8，16 §1，19 §4 | 驗收條件在設計確認時從 RFC 推導，不從實作反推（見下方「W-03 的做法」）。已經定下的：例子表是 Scenario 的結構化形式，輸入超出名詞範圍是 validate 的錯誤、擋 merge（D318） | 已授權（owner，2026-12-07）；第一步是設計 |
+| （W-03 的前置） | **decision 的 mutation 分數**：補 `bedrock/decision` 的測試 | D315，26 §9.3 | 完整的 mutation（concurrency 照設定檔）不算 timeout 的分數 ≥ 90%（2026-12-07 是 89.56%），算 timeout 的分數照舊 ≥ 90% | 包含在 W-03 裡：決策表接上 `bedrock/decision` 之前必須完成 |
+
+### W-03 的做法
+
+- **第一步是設計**（owner，2026-12-07）：先提出欄位層級的語法（名詞、公式、Predicate、例子表、決策表的數值區間；26 §8.1、11 §2 和 §7.3 標成〔待討論〕的部分）、三種 hit policy 和 solver 的對應、invariant 錨點連到 Predicate 時「例子表都成立」指哪些例子（D318 延到 W-03 設計），以及決策表的格式（要不要整個改用 `bedrock/decision` 的 wire 格式，11 §8、§9 第 16 條）。設計寫成 RFC 的研究文件，標成〔草案〕；owner 確認、記進 decisions.md 之後才實作。
+- **驗收條件**：設計確認時從 RFC 和確認後的決定推導，連同 W-03 拆成的 PR 一起補進這份計畫；不從實作反推。
+- **D315 的前置**：決策表接上 `bedrock/decision` 之前，先補 `bedrock/decision` 的測試，讓不算 timeout 的 mutation 分數 ≥ 90%（上表最後一列）。
+- **這一輪不處理的缺口**：時間和次數的結構化表示、可量測的非功能需求格式、測試實際執行的結果接回規格、Operation Contract，列進 [backlog](../rfc/backlog.md) §11，維持現狀（時間和次數照 D243 用具名事件；非功能需求照 D264、D267 用「其他、人接受」）。D313 延後的實體、關係和 aggregate 邊界也在同一節。
+- **完成之後**：W-03 全部完成（設計確認、實作、D315 的前置），才繼續上面列出的第 1 階段工作項目。
 
 ## 之後的工作
 
-owner 在 2026-12-07 確認訂單付款 spike 的結論（D312–D314）和兩項相關的決定（D315、D316），同一天又補上名詞和 OpenAPI、範例資料 schema 的分工，以及例子表的位置（D317、D318）。W-04 的 `strictDepBuilds` 試過之後，同一天由 D319 修訂。下面記錄這些決定帶出的工作。W-03 **還沒授權**：要等 owner 授權並排定順序才開始，不屬於第 1 階段的工作項目（D306）。W-04 的設定已經決定，什麼時候做照 owner 的指派。
-
-| 編號 | 工作 | 依據 | 狀態和驗收 |
-| --- | --- | --- | --- |
-| W-03 | **結構化內文**：名詞、公式、Predicate、例子表、決策表的數值區間、一致性檢查和證據層級的標示 | D306、D312、D313、D314、D317、D318，26 §8.1，11 §2、§6、§7.3、§7.4、§8，16 §1，19 §4 | 還沒授權，尚待 owner 授權和排序。驗收條件在授權時從 RFC 推導，不從實作反推；欄位層級的語法（26 §8.1、11 §2 和 §7.3 標成〔待討論〕的部分）要先提出 RFC 的修改，由 owner 確認。例子表是 Scenario 的結構化形式，輸入超出名詞範圍是 validate 的錯誤、擋 merge（D318）。數值區間用 solver 檢查時三種 hit policy 怎麼對應、invariant 錨點連到 Predicate 時「例子表都成立」指哪些例子，開工前提出設計，由 owner 確認（D318）。前置條件：決策表接上 `bedrock/decision` 之前，必須先完成 D315 的條件式工作（下一列） |
-| （前置） | **decision 的 mutation 分數**：補 `bedrock/decision` 的測試 | D315，26 §9.3 | 不是獨立排程的工作，是「決策表接上 `bedrock/decision`」之前必做的前置條件。驗收：完整的 mutation（concurrency 照設定檔）不算 timeout 的分數 ≥ 90%（2026-12-07 是 89.56%），算 timeout 的分數照舊 ≥ 90% |
-| W-04 | **supply-chain 設定**：`pnpm-workspace.yaml` 加上 `minimumReleaseAge: 4320`、`trustPolicy: no-downgrade`、`blockExoticSubdeps: true`；另外試 `strictDepBuilds` | D316、D319，26 §10 | 分兩個 PR。第一個加前三項設定，`pnpm install --frozen-lockfile` 和 `pnpm check` 通過，已完成（#118）。第二個試 `strictDepBuilds`：`sharedWorkspaceLockfile: false` 下不生效，由 D319 改成 `pnpm-workspace.yaml` 的 `ignoredBuiltDependencies` 審查清單加上 CI 檢查（`scripts/check-ignored-builds.mjs`，static job 和 `pnpm check`）；驗收：有 script 卻不在清單裡的套件、清單裡多餘的項目都讓檢查失敗，乾淨安裝時檢查通過、三份 lockfile 不變。第二個 PR 進行中，完成後 W-04 完成。deviltea-labs 的 `shellEmulator` 和 `nanoid` override 不採用 |
+2026-12-07 的決定（D312–D319）帶出的工作，W-03、W-04 都已經排進上一節「恢復第 1 階段之前」：W-04 已完成，W-03 已授權。這一節目前沒有其他項目。
 
 ## 架構審查的影響
 
