@@ -2,7 +2,9 @@
 
 `@deviltea/merifold` 和 `@deviltea/verdifold` 從 2026-12-07 起在這個 repo 的 `packages/` 開發。依 owner 的決定（D308），兩者暫時不發布到 npm，只在 specdesk 使用，但保留之後獨立發布的可能：各自的 `package.json`、名稱、版本、exports 不動，不依賴 specdesk app，CI 照樣打包並在 workspace 外安裝、匯入和執行。這份文件記錄遷移的來源和範圍、開發指令、specdesk 發佈物的風險，以及恢復發布時才需要的 Trusted Publisher 切換步驟。
 
-套件本身的文件維持英文（`packages/README.md`、各套件的 README 和 AGENTS.md）；這份交接文件依 specdesk 的慣例用中文。
+依 D309，`packages/` 也照 D19 的語言規則：文件和程式碼註解用台灣繁體中文，識別名稱、錯誤訊息和執行時輸出的字串維持原文。這次遷移只翻譯新寫的內容（`packages/README.md`、新加的設定和註解）；從 labs 匯入、還是英文的 README、docs 和註解，排在遷移之後的 PR（見「待辦」）。
+
+**合併這個分支時一定要用 merge commit。** squash 或 rebase 會丟掉匯入的歷史和每個 commit 的 `Source-Commit` 對應；這份文件也引用匯入的 merge commit `941a5243`。
 
 ## 來源
 
@@ -57,7 +59,7 @@ labs 的 tag（`merifold@0.1.0`、`merifold@0.2.0` 等）沒有匯入，留在 l
 | `scripts/ci-packages.mjs` | `packages/scripts/` | 拿掉其他套件的分支和 `--latest`（只影響 eslint-config、tsconfig） |
 | `scripts/test-fsm-package.mjs`、`scripts/fixtures/*`（4 個檔案） | `packages/scripts/` | merifold 的路徑；workspace 設定改讀 repo root |
 | `scripts/benchmark-fsm.mjs`、`benchmark-fsm-types.mjs` | `packages/scripts/` | merifold `dist` 的路徑 |
-| `docs/verification/*.md`（10 個檔案） | `packages/merifold/docs/verification/` | 無 |
+| `docs/verification/*.md`（10 個檔案） | `packages/merifold/docs/verification/` | 無；裡面的指令（例如 `pnpm test:mutation`、`scripts/benchmark-fsm.mjs`）是 labs 時期的紀錄，照原樣保留，在 specdesk 不一定能直接執行 |
 | `docs/migration/tiny-state-machine-composition.md` | `packages/merifold/docs/migration/` | 無 |
 | `docs/migration/release-cutover.md` | `packages/docs/release-cutover.md` | 無（labs 的發布程序，留作參考；spec-tool 等段落不適用） |
 | `research/fsm-specdesk/*` | `packages/merifold/research/fsm-specdesk/` | merifold `dist`、`src` 的相對路徑 |
@@ -71,6 +73,8 @@ labs 的 tag（`merifold@0.1.0`、`merifold@0.2.0` 等）沒有匯入，留在 l
 - `package.json`：只改 `repository.url`（兩個套件）、`homepage` 和 `bugs.url`（merifold；verdifold 原本就沒有這兩個欄位，沒有新增）。name、version、exports、files、engines、peerDependencies、devDependencies 都沒有動。
 - `README.md`：指向 labs 的連結改成 specdesk 的位置（merifold 的 migration、verification、LICENSE 連結和 license 徽章；verdifold 的 docs 和 fixtures 連結），以及 merifold「從 workspace root 執行 `pnpm check`、`pnpm test:mutation`」改成 specdesk 的指令。內容其他不動。
 - `merifold/AGENTS.md`：lint 和 mutation 的指令改成 specdesk 能用的說法。
+- `merifold/docs/migration/tiny-state-machine-composition.md`：Core composition 範例的連結改到 specdesk；Verification 段落的指令改成 specdesk 能用的（`pnpm packages:check`、`pnpm packages:mutation:merifold`、`pnpm --filter specdesk-packages run test:packages`）。
+- `verdifold/docs/maintainer-handoff.md`：「Reproduce verification」的指令改成 specdesk 能用的（`pnpm packages:check`、`typecheck:verdifold`、`test:packages`、`pnpm packages:mutation:verdifold` 經過 `specdesk-packages`）。
 - `verdifold/docs/r0-spec.md`、`m6-validation.md`：release-cutover 的相對連結；r0-spec 的「package in `DevilTea/deviltea-labs`」改成 specdesk。
 - `verdifold/tests/package-smoke.mjs`：比對 tarball 的 LICENSE 時，改成和套件自己的 `LICENSE` 比（原本比 labs root 的 `LICENSE`，specdesk 的 root 沒有這個檔案；兩份內容相同）。
 - `vitest.config.ts`：加上 coverage 和 typecheck 設定（上表）。
@@ -106,6 +110,7 @@ pnpm packages:check                 # build、lint、typecheck、test（coverage
 pnpm packages:lint
 pnpm packages:mutation:merifold     # 完整的 Stryker 執行（約 15 分鐘）
 pnpm packages:mutation:verdifold
+pnpm --filter specdesk-packages run typecheck:merifold
 pnpm --filter @deviltea/merifold test
 pnpm --filter specdesk-packages run test:packages   # 兩個套件打包後在 workspace 外安裝、匯入和執行
 ```
@@ -113,7 +118,7 @@ pnpm --filter specdesk-packages run test:packages   # 兩個套件打包後在 w
 - workspace 的每個專案（root 的 specdesk、`packages/`、`packages/merifold`、`packages/verdifold`）各有自己的 `pnpm-lock.yaml`（`pnpm-workspace.yaml` 的 `sharedWorkspaceLockfile: false`）。共用一份 lockfile 時，套件工具帶進來的 vite 8.4.1、rolldown 1.3.4、Babel 8 等版本會被 pnpm 拿去解析 specdesk 的 peer dependency，改變 app 的相依套件；分開之後 specdesk 的 lockfile 除了 merifold 改成 `link:packages/merifold` 以外沒有變。
 - specdesk 用 `"@deviltea/merifold": "workspace:*"`。`build`、`dev`、`typecheck` 會先 `pnpm run build:merifold`；`test`、`test:postgres`、`prepack` 都經過 `build`。
 - `pnpm pack` 會把 `workspace:*` 改寫成具體版本（目前 `0.2.0`）；`npm pack` 不會，所以 specdesk 的打包（`scripts/smoke-package.mjs`、`Dockerfile`）改用 `pnpm pack`。smoke 把 specdesk 和 merifold 的 tarball 一起裝進 workspace 外的目錄，並確認裝到的 merifold 是本機 tarball、`dist` 和 `packages/merifold/dist` 相同。容器映像裝完正式環境的相依套件後，把 merifold 換成同一個 commit 打包的 tarball，建置時檢查版本一致。
-- 套件的 lint、mutation 和 tarball 驗證要透過 `packages/` 的工具專案執行：pnpm 執行套件的 script 時只把套件自己和 repo root 的 `node_modules/.bin` 放進 `PATH`，`stryker`、`publint`、`eslint 10.15` 在 `packages/node_modules`。直接在 `packages/verdifold` 執行 `pnpm test:mutation`、`pnpm test:package` 會找不到 `stryker`、`publint`；改用 `pnpm packages:mutation:verdifold`、`pnpm --filter specdesk-packages run test:packages`。`packages/scripts/verify-release-tarball.mjs` 執行套件的 consumer contract 時會把 `packages/node_modules/.bin` 加進 `PATH`，所以 CI 和 publish workflow 直接用 `node` 執行它也可以。`typecheck` 用到的 `tsc` 在套件裡找不到時，會用到 repo root 的 TypeScript（目前同樣是 6.0.3）。
+- 套件的 lint、mutation 和 tarball 驗證要透過 `packages/` 的工具專案執行：pnpm 執行套件的 script 時只把套件自己和 repo root 的 `node_modules/.bin` 放進 `PATH`，`stryker`、`publint`、`eslint 10.15` 在 `packages/node_modules`。直接在 `packages/verdifold` 執行 `pnpm test:mutation`、`pnpm test:package` 會找不到 `stryker`、`publint`；改用 `pnpm packages:mutation:verdifold`、`pnpm --filter specdesk-packages run test:packages`。`packages/scripts/verify-release-tarball.mjs` 執行套件的 consumer contract 時會把 `packages/node_modules/.bin` 加進 `PATH`，所以 CI 和 publish workflow 直接用 `node` 執行它也可以。直接執行套件的 `typecheck` script 時，pnpm 先找到 repo root 的 `tsc`（specdesk 的 TypeScript）；所以 `packages:check` 和 CI 改用工具專案的 `typecheck:merifold`、`typecheck:verdifold`，照套件的 script 呼叫 `packages/node_modules` 的 `tsc`。
 - verdifold 的 `tests/oracles/generate.ts` 和 `z3_oracle.py` 需要 Python 和 z3，只在開發時產生 oracle 用，不在任何 script 或 CI 裡。specdesk 不需要 Python。
 
 ### 相依套件版本和 labs 的差異
@@ -132,7 +137,7 @@ catalog 的 specifier 和 labs 相同（只搬用到的項目）。直接相依�
 `.github/workflows/ci.yml`：
 
 - 原本的 `check`、`postgres`、`image` 不變，只加上多份 lockfile 的 cache key。`pnpm check` 會先建置 merifold，所以 merifold 的修改也會跑 specdesk 的測試；沒有 path filter。
-- `packages`：matrix（merifold、verdifold）×（Node 24、22）。安裝一律用 Node 24（specdesk 的 engines 只接受 Node 24），之後換成矩陣的 Node 版本；Node 22 的矩陣關掉 `engine-strict`，否則 pnpm 會因為 root 的 engines 拒絕執行 script。接著執行 lint（只在 Node 24）、typecheck、build、test（含 coverage 門檻）、`pnpm pack` 再用 `packages/scripts/verify-release-tarball.mjs` 在 workspace 外安裝、匯入和執行。
+- `packages`：matrix（merifold、verdifold）×（Node 24、22）。安裝一律用 Node 24（specdesk 的 engines 只接受 Node 24），之後換成矩陣的 Node 版本；Node 22 的矩陣關掉 `engine-strict`，否則 pnpm 會因為 root 的 engines 拒絕執行 script。接著執行 lint（只在 Node 24）、typecheck（經過 `specdesk-packages`）、build、test（含 coverage 門檻）、`pnpm pack` 再用 `packages/scripts/verify-release-tarball.mjs` 在 workspace 外安裝、匯入和執行。
 - `packages-tooling`：`packages/` 共用檔案的 lint、`packages/scripts` 的 typecheck 和 unit test。
 
 `.github/workflows/mutation-packages.yml`：只能手動執行（`workflow_dispatch`，選 merifold、verdifold 或兩者）。
@@ -152,7 +157,8 @@ catalog 的 specifier 和 labs 相同（只搬用到的項目）。直接相依�
 specdesk 的 `package.json` 寫 `"@deviltea/merifold": "workspace:*"`，`pnpm pack` 打包時改寫成 workspace 的版本，目前是 `"0.2.0"`。所以：
 
 - **specdesk 的 npm tarball**：單獨安裝時，npm 會從 registry 拿 `@deviltea/merifold@0.2.0`。現在 registry 上的 0.2.0 和 workspace 的 build 逐 byte 相同（遷移時比對過），所以裝得起來、內容也一樣。workspace 的 merifold 一旦和 0.2.0 分歧，就會出問題：升了版本卻沒有發布，specdesk tarball 會因為 registry 上沒有那個版本而裝不起來；改了程式碼卻沒有升版本，裝起來的是 registry 上舊的 0.2.0，和 specdesk 測試過的不一樣，而且不會報錯。`scripts/smoke-package.mjs` 把 specdesk 和同一個 commit 的 merifold tarball 一起裝，檢查裝到的是本機 tarball、`dist` 和 `packages/merifold/dist` 相同，所以 smoke 測的是 workspace 的 merifold；它不代表 specdesk tarball 單獨安裝也拿得到同樣的 merifold。
-- **容器映像**：不從 registry 拿 merifold。`Dockerfile` 在建置階段從原始碼建置 `packages/merifold` 並用 `pnpm pack` 打包，正式環境的 `node_modules` 照 lockfile 裝完（lockfile 裡是 `link:packages/merifold`，不經過 registry）之後，把 merifold 換成這個 tarball 的內容，三個階段都檢查版本和 specdesk 要求的一致。映像跟著 workspace 走，merifold 分歧也不受影響。這個做法本機沒有 docker，只用指令模擬過各階段，實際建置要看 CI 的 image job。
+- **容器映像**：不從 registry 拿 merifold。`Dockerfile` 在建置階段從原始碼建置 `packages/merifold` 並用 `pnpm pack` 打包，正式環境的 `node_modules` 照 lockfile 裝完（lockfile 裡是 `link:packages/merifold`，不經過 registry）之後，把 merifold 換成這個 tarball 的內容，三個階段都檢查版本和 specdesk 要求的一致。映像跟著 workspace 走，merifold 分歧也不受影響。review 時從乾淨 clone 實際 `docker build` 過：三個階段的版本檢查通過，merifold 也已經 inline 進 Nitro 的 chunks。
+- **「0.2.0」不再代表固定的內容**：改成 `workspace:*` 之後，改了 `packages/merifold` 的程式碼卻沒有升版本，specdesk 也會用到新的程式碼，版本號還是 0.2.0。`docs/plan/phase-1.md` 寫的「固定依賴 0.2.0」（第 48、73 行）是當時的計畫敘述，計畫不改，以這裡為準。
 - **之後的處理**：specdesk 本身要發布到 npm、而 merifold 又不發布時，specdesk 的發佈物要把 workspace 套件一起帶著（例如 `bundledDependencies`，或讓 Nitro 的輸出內含 merifold），不能再依賴 registry。這輪沒有處理，留給決定 specdesk 發佈方式的時候。
 
 ### 恢復發布時的流程
@@ -172,6 +178,13 @@ specdesk 的 `package.json` 寫 `"@deviltea/merifold": "workspace:*"`，`pnpm pa
 | GitHub repo variable | 無 | `PACKAGES_PUBLISH_ENABLED=true`（設在 `DevilTea/specdesk`） |
 
 套件 `package.json` 的 `repository.url` 已經是 specdesk；provenance 要求它和發布的 repo 一致，所以 labs 之後不能再用這份 manifest 發布。
+
+### 恢復發布前要先處理的事
+
+- **publish 的守門只在 workflow 檔裡**：有寫入權限的人可以在拿掉守門的 commit 上推 tag。目前真正擋住發布的，是 npm 的 Trusted Publisher 仍然只信任 labs。恢復發布時，建議用 GitHub environment（deployment 規則限定 tag），並讓 npm 的 Trusted Publisher 綁定這個 environment，下面切換清單的 Environment 也跟著改。
+- **`release.ts` 的 auto-merge**：它用 `gh pr merge --auto --squash`，但 specdesk repo 的 `allow_auto_merge` 是 false、main 沒有 branch protection，而且 squash 和 specdesk 用 merge commit 的慣例不同。release PR 的英文 commit message 也和 specdesk 的慣例不同。
+- **`release.ts` 提示的指令**：訊息裡的 `pnpm release:tag <套件>` 在 repo root 不存在，要用 `pnpm --dir packages run release:tag <套件>`。
+- 這輪都不改，只記在這裡。
 
 ### 切換步驟（恢復發布、owner 確認後執行）
 
@@ -214,6 +227,11 @@ specdesk 的 `package.json` 寫 `"@deviltea/merifold": "workspace:*"`，`pnpm pa
 - `docs/migration/release-cutover.md`：Trusted Publishing 表、Merifold 和 Verdifold 段落改成說明已經搬到 specdesk。
 - `pnpm-lock.yaml` 和 catalog：移除只有這兩個套件用到的項目（例如 fast-check、ajv、Stryker）之前先確認其他套件沒有用。
 
+## 待辦
+
+- **翻譯匯入的內容**（D309）：遷移 merge 之後開 PR，把 `packages/merifold`、`packages/verdifold` 從 labs 匯入的 README、AGENTS.md、docs、測試和原始碼的註解，以及 `packages/scripts`、`packages/docs` 裡匯入的英文內容翻成台灣繁體中文。識別名稱、錯誤訊息和執行時輸出的字串維持原文；`packages/merifold/research/specdesk-lifecycle-spike` 是凍結的證據，不翻譯。
+- 恢復發布前，處理上面「恢復發布前要先處理的事」。
+
 ## 待決事項
 
 - **supply-chain 設定**：labs 的 `pnpm-workspace.yaml` 有 `minimumReleaseAge: 4320`（加上對 `@deviltea/eslint-config`、`@deviltea/tsconfig` 的例外和 `minimumReleaseAgeExcludePrune`）、`blockExoticSubdeps`、`trustPolicy: no-downgrade`、`strictDepBuilds`、`shellEmulator`、`overrides: nanoid 3.3.18`、`ignoredBuiltDependencies`、`onlyBuiltDependencies: []`。這些放進 specdesk 的 `pnpm-workspace.yaml` 會影響整個 specdesk 的安裝，這次沒有套用。
@@ -224,7 +242,7 @@ specdesk 的 `package.json` 寫 `"@deviltea/merifold": "workspace:*"`，`pnpm pa
 
 ## 遷移時的驗證紀錄
 
-2026-12-07 在這個分支、本機（Linux，12 核，Node 24.20.0）實際執行的結果。本機沒有 docker。
+2026-12-07 在這個分支、本機（Linux，12 核，Node 24.20.0）實際執行的結果。
 
 | 檢查 | 結果 |
 | --- | --- |
@@ -240,7 +258,7 @@ specdesk 的 `package.json` 寫 `"@deviltea/merifold": "workspace:*"`，`pnpm pa
 | specdesk `pnpm check` | 通過（乾淨 clone）：123 個測試檔通過、1 個略過，1932 個測試通過、11 個略過；smoke:package、smoke:server 通過 |
 | merifold 相關的整合測試 | `tests/lifecycles.test.ts` 32、`lifecycle-lint` 28、`lifecycle-rename` 31、`derived-paths` 22 個測試通過 |
 | specdesk 的 root tarball | `npm pack` 和 `pnpm pack` 的檔案清單相同（1343 個檔案，只差每次建置不同的 build id）；`pnpm pack` 把 merifold 改寫成 `0.2.0`，拿掉 `packageManager`，欄位順序不同 |
-| Dockerfile | 沒有 docker，只用指令模擬三個階段（`.dockerignore` 的 build context、安裝、pack、正式環境的相依套件、換上 merifold tarball、版本檢查、在 runtime 目錄匯入 merifold）：通過。實際的映像建置要看 CI 的 image job |
+| Dockerfile | 先用指令模擬三個階段（`.dockerignore` 的 build context、安裝、pack、正式環境的相依套件、換上 merifold tarball、版本檢查、在 runtime 目錄匯入 merifold）：通過。之後 review 從乾淨 clone 實際 `docker build`：建置成功，三個階段的版本檢查通過，image smoke 通過；compose smoke 沒有跑 |
 | `node docs/rfc/tools/check.mjs` | 通過 |
 
 ### Mutation testing
