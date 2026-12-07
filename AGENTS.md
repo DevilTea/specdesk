@@ -40,3 +40,7 @@
 - `src/server/`：路由和測試共用的伺服器程式碼。
 - `bin/`：CLI 進入點。
 - `docs/rfc/`：架構 RFC；`docs/plan/`：實作計畫。
+- `packages/`：從 deviltea-labs 搬來的獨立 npm 套件 `@deviltea/merifold`、`@deviltea/verdifold`，由這個 repo 開發；目前不發布到 npm（D308），但保留獨立發布的可能（交接文件、風險和恢復發布的步驟見 [docs/packages/README.md](docs/packages/README.md)）。
+  - 套件不能 import specdesk app 的任何程式碼，也不能依賴 root 的設定；specdesk 透過 `workspace:*` 使用 `packages/merifold` 的 build。
+  - 套件維持各自的英文慣例（README、註解、套件內的 AGENTS.md），不套用這份文件的語言規則；lint、mutation 和發布工具在 `packages/package.json`（`specdesk-packages`），從 root 用 `pnpm packages:check`、`pnpm packages:lint`、`pnpm packages:mutation:<套件>` 執行。
+  - workspace 的每個專案各有自己的 `pnpm-lock.yaml`（`sharedWorkspaceLockfile: false`），套件的工具不會改變 specdesk 的相依套件解析。
