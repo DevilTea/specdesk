@@ -1,9 +1,9 @@
-# M5 — Graphs, paths and analysis
+# M5：圖、路徑和分析
 
-These synchronous APIs accept an owned `ValidatedDefinition`. Use
-`inspectDefinition` for structural inspection of an unvalidated draft.
+這些同步的 API 接受自己擁有的 `ValidatedDefinition`。
+還沒驗證的草稿請用 `inspectDefinition` 做結構檢視。
 
-## Graph and path queries
+## 圖和路徑查詢
 
 ```ts
 getGraph(definition, 'control-flow')
@@ -12,32 +12,26 @@ getGraph(definition, 'data-dependency')
 getPaths(definition, { scope: [], maxPaths: 1000 })
 ```
 
-Graph queries return the same declaration-level vertices and edges as structural
-inspection, including unused structures. They return independent copies, not
-references to mutable internal graph data.
+圖查詢回傳的宣告層級頂點和邊和結構檢視相同，包括沒用到的結構。
+它們回傳獨立的複本，不是指向可變的內部圖資料的引用。
 
-Path reports enumerate entry-to-result paths in case order, then fallback.
-They retain the entry edge and every selected edge source path, so two
-branches leading to the same node remain distinct. The terminal and result
-expression are returned without assuming the expression is constant.
-Composition is not flattened: `scope` selects one declaration with an absolute
-source path, defaulting to the root.
+路徑報告依 case 的順序、最後是 fallback，列舉從 entry 到 result 的路徑。
+它們保留 entry 邊和每條選到的邊的來源路徑，所以通往同一個節點的兩個
+分支仍然分得開。終端和 result 運算式會回傳，不假設運算式是常數。
+組合不會被攤平：`scope` 用絕對的來源路徑選一個宣告，預設是根。
 
-The `conditions` array is a source-referential DAG. Each path's `condition`
-is an index into this array; `predicate` references the original predicate by
-source path in the report scope. Evaluate `all` operands in order with
-short-circuit semantics. Each case includes negations of predecessors, and
-fallback includes all predecessor negations. Conditions are relative to
-the declaration's legal inputs. A structural path need not be feasible.
-The path's terminal, condition and expression are sufficient for a derived
-decision-table view without another public API.
+`conditions` 陣列是引用來源的 DAG。每條路徑的 `condition`
+是這個陣列的索引；`predicate` 用報告範圍裡的來源路徑引用原本的 predicate。
+`all` 的運算元依序、用短路語意求值。每個 case 包含前面 case 的否定，
+fallback 包含前面所有 case 的否定。條件是相對於宣告的合法輸入而言。
+結構上的路徑不一定可行。路徑的終端、條件和運算式，就足以推導出決策表的
+檢視，不需要另外的公開 API。
 
-The default maximum is 1,000 paths; a separate internal work bound protects
-large/deep enumerations. Truncation returns an incomplete report with the
-paths already produced. An exact count equal to the requested limit is
-complete if enumeration finishes.
+預設最多 1,000 條路徑；另外有內部的 work 上限保護大或深的列舉。
+截斷時回傳 incomplete 的報告，附上已經產生的路徑。精確數量剛好等於
+要求的上限時，只要列舉完成就是 complete。
 
-## Typed analysis queries
+## 有型別的分析查詢
 
 ```ts
 const report = analyze(definition, {
@@ -50,64 +44,52 @@ const report = analyze(definition, {
 })
 ```
 
-`kind` is reachability, shadowing, or assertion. Every selector has an
-absolute source path and invocation path, the ordered list of enclosing call
-expression source paths. Each item retains its own verdict and any evidence.
-Malformed selectors return query errors, distinct from proven unreachable
-targets. Other items are retained.
+`kind` 是 reachability、shadowing 或 assertion。每個選擇器都有
+絕對的來源路徑和呼叫路徑，也就是外層 call 運算式來源路徑的有順序清單。
+每個項目保留自己的判定結果和證據。格式錯誤的選擇器回傳查詢錯誤，
+和證明不可達的目標分開。其他項目照樣保留。
 
-Reachability supports declaration invocation, nodes (including result
-terminals), selected case/fallback edges, tested predicates including nested
-predicates, and demanded bindings. Assertion-only calls are excluded from
-ordinary runtime reachability. A selected branch and its tested condition
-are distinct targets.
+reachability 支援宣告的呼叫、節點（包括 result 終端）、選到的 case 和
+fallback 邊、測試過的 predicate（包括巢狀的 predicate），以及用到的 binding。
+只在 assertion 裡用到的 call 不算進一般的 runtime 可達性。選到的 branch 和
+它測試的條件是不同的目標。
 
-Shadowing accepts a case's `then` path. A case is fully shadowed if selection
-is UNSAT but its condition can be true at a reachable node when considered
-without prior-case guards. An intrinsically impossible condition, unreachable
-node, or partially shadowed but selectable case is not fully shadowed.
-A counterfactual evaluation fault is not proof of a matching condition.
-The witness is independently replayed with the original evaluation and an
-isolated counterfactual predicate evaluation.
+shadowing 接受 case 的 `then` 路徑。如果一個 case 不可能被選到（UNSAT），
+但在不考慮前面 case 的 guard 時，它的條件可以在某個可達節點上為 true，
+這個 case 就是完全被遮蔽。條件本身就不可能成立、節點不可達，或部分被遮蔽
+但仍然選得到的 case，都不算完全被遮蔽。反事實求值的錯誤不能證明條件符合。
+witness 會用原本的求值和隔離的反事實 predicate 求值獨立重播。
 
-Assertion targets identify an assertion declaration and an invocation.
-Root assertions quantify over root legal inputs. Nested assertions quantify
-over root legal inputs that actually invoke the selected occurrence, not
-arbitrary values of the child declaration's inputs. Check a child independently
-by validating its standalone definition when its lexical dependencies permit.
-The guard and property may reference the actual result value.
-An uninvoked occurrence has no applicable inputs. A universal assertion is
-satisfied vacuously; an existential assertion is violated vacuously. A
-violated existential has no single counterexample. Demanded assertion faults
-produce an invalid verdict and diagnostic without changing ordinary execution.
-Applicability witness replay distinguishes a successful guard from a guard fault.
-Vacuity remains unknown when undefined applicability or resource exhaustion
-prevents a conclusion.
+assertion 目標指出一個 assertion 宣告和一次呼叫。根的 assertion
+對根的合法輸入量化。巢狀的 assertion 對實際呼叫到選定那一處的根合法輸入
+量化，不是對子宣告輸入的任意值量化。要獨立檢查子宣告時，在它的詞法相依
+允許時，驗證它單獨的 definition。guard 和性質可以引用實際的 result 值。
+沒有被呼叫的那一處沒有適用的輸入。全稱 assertion 空真地成立；存在
+assertion 空真地違反。違反的存在 assertion 沒有單一的反例。用到的
+assertion 發生錯誤時，產生 invalid 判定和診斷，不改變一般的執行。
+適用性 witness 的重播會區分 guard 成功和 guard 發生錯誤。
+適用性沒有定義或資源用完而無法下結論時，空真與否維持 unknown。
 
-All witnesses contain root input, output and terminal values; target identity
-specifies the occurrence. Reachability witnesses replay through actual trace
-events; assertion witnesses and counterexamples replay in the target frame.
+所有 witness 都包含根的輸入、輸出和終端值；目標的身分指出是哪一處。
+reachability 的 witness 透過實際的 trace 事件重播；assertion 的 witness 和反例
+在目標 frame 裡重播。
 
-## Implementation and resource behavior
+## 實作和資源行為
 
-The existing symbolic lowering remains independent from the evaluator.
-A demand DAG propagates activation guards through nested invocations and
-lazy binding references. Shared binding activation is the OR of actual demands;
-it is not the guard of the first statically visited reference. Control-flow
-guards preserve priority and predicate short circuit. Analysis does not
-flatten paths or expose the solver IR.
+既有的符號 lowering 仍然和求值器分開。
+需求 DAG 把啟動 guard 傳遞過巢狀的呼叫和 lazy binding 引用。
+共用 binding 的啟動條件是實際需求的 OR，不是靜態走訪時第一個引用的 guard。
+控制流的 guard 保留優先順序和 predicate 的短路。分析不攤平路徑，
+也不公開 solver 的 IR。
 
-Reachability lowers once for a batch. Shadowing and assertion lowering are
-per target to isolate speculative work and assertion-only demands. Each
-solver query has the same default work budget as mandatory verification.
-Resource exhaustion produces unknown; confirmed conclusions for other items
-are retained. A malformed selector makes the report invalid; unknown
-verdicts (or unresolved vacuity for an otherwise conclusive ordinary assertion)
-make it incomplete. An invalid assertion is itself a conclusive finding.
-Trace replay is bounded at 100,000 events, and inability to observe the
-witness target within that bound produces unknown.
+reachability 一批只 lowering 一次。shadowing 和 assertion 的 lowering
+每個目標各做一次，以隔離推測性的工作和只在 assertion 用到的需求。每個
+solver 查詢的預設 work 預算和強制驗證相同。資源用完時產生 unknown；
+其他項目確認的結論會保留。格式錯誤的選擇器讓報告變成 invalid；unknown
+判定（或其他部分已有結論的一般 assertion 空真與否還沒解決）讓報告變成
+incomplete。invalid 的 assertion 本身就是確定的發現。trace 重播的上限是
+100,000 個事件，在這個上限內觀察不到 witness 目標時產生 unknown。
 
-M5 tests include 200 generated Boolean graph/composed demand comparisons
-against exhaustive runtime traces and evaluated assertions, plus exact
-decimal assertions, nested invocation identity, shared binding activation,
-path priority, shadowing, and assertion fault replay.
+M5 的測試包括 200 個產生的布林圖和組合需求的比較，對照窮舉的 runtime
+trace 和求值過的 assertion，另外還有精確十進位的 assertion、巢狀呼叫的
+身分、共用 binding 的啟動、路徑的優先順序、shadowing 和 assertion 錯誤的重播。

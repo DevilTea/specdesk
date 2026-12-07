@@ -1,25 +1,25 @@
 # Merifold
 
-> ESM-only package.
+> 只提供 ESM 的套件。
 
 [![npm version][npm-version-src]][npm-version-href]
 [![npm downloads][npm-downloads-src]][npm-downloads-href]
 [![bundle][bundle-src]][bundle-href]
 [![License][license-src]][license-href]
 
-## Overview
+## 概覽
 
-A composable engine for modeling, verifying, and executing finite behavioral specifications. The ESM-only Core has no runtime dependencies. Define and verify the entire model before creating a runtime. Runtime instances share a private verified model, not mutable state.
+Merifold 是可以組合的引擎，用來建模、驗證和執行有限的行為規格。只提供 ESM 的 Core 沒有任何 runtime 相依套件。整個模型要先定義、驗證完，才能建立 runtime。多個 runtime 實例共用一份私有、已驗證的模型，不共用可變的狀態。
 
-> Merifold succeeds the legacy Tiny State Machine packages with a breaking API. See the migration guide before upgrading.
+> Merifold 接替舊的 Tiny State Machine 套件，API 不相容。升級前先看遷移指南。
 
-## Installation
+## 安裝
 
 ```sh
 pnpm add @deviltea/merifold
 ```
 
-## Standalone FSM
+## 單獨的 FSM
 
 ```ts
 import { assertValidDefinition, createRuntime, define } from '@deviltea/merifold'
@@ -53,11 +53,11 @@ stop()
 runtime.destroy()
 ```
 
-A model has a non-empty string `id` and a `kind` of `fsm` or `composition`. FSMs are flat: an initial state, a non-empty state map, and each state's event-to-target map. A state with `type: 'final'` has no outgoing edges. Events are strings, not payloads; signals are declared names emitted by actual matching transitions, including self-transitions. An FSM signal selector in `emits` has at least one of source/event/target, combined with AND.
+每個模型都有非空字串的 `id`，`kind` 是 `fsm` 或 `composition`。FSM 是扁平的：一個初始狀態、一份非空的狀態表，每個狀態有一份「事件對應目標」的表。`type: 'final'` 的狀態沒有往外的邊。事件是字串，不帶 payload。signal 是事先宣告的名稱，只在實際比對成功的轉移（包括自我轉移）發生時送出。`emits` 裡 FSM 的 signal 選擇器至少要有 source、event、target 其中一項，多項之間是 AND。
 
 ## Composition
 
-Compose models by reference to declarations in `defs`. Each member has independent state even when several members reference the same declaration. A composition's public events map to direct member events; its routes connect member signals to member events. Neither broadcast nor cross-layer member addressing is implicit.
+composition 用 `defs` 裡宣告的名稱引用其他模型來組合。即使好幾個成員引用同一個宣告，每個成員也各有獨立的狀態。composition 的公開事件對應到直接成員的事件；它的路由把成員的 signal 接到成員的事件。廣播和跨層定址成員都不會隱含發生。
 
 ```ts
 import { assertValidDefinition, createRuntime, define } from '@deviltea/merifold'
@@ -92,23 +92,23 @@ const runtime = createRuntime(definition)
 runtime.onTransition(({ transition, signals, trace }) => {
 	console.log(transition.target) // { first: 'done', second: 'done' }
 	console.log(signals) // ['completed']
-	console.log(trace.length) // 2 microsteps
+	console.log(trace.length) // 2 個 microstep
 })
 runtime.send('run')
 ```
 
-- `defs` contains raw FSM or Composition configs, not Definition wrappers. A member references a definition key by string. Definition IDs, declaration keys, and member keys are independent.
-- Definition lookup is lexical: local declarations shadow outer ones, forward references are allowed, and a referenced composition resolves its own members at its declaration site. Dependency cycles are invalid; cycles of FSM states are legal.
-- `events` maps each public event to a non-empty array of member destinations. All destinations must be enabled for the public event to be available.
-- `routes` maps a direct member's public signal to a non-empty array of destinations. Required delivery is the default. An unavailable destination with `optional: true` is skipped, but optional delivery never suppresses invalid references, conflicts, or nontermination.
-- `emits` forwards one named member signal or declares a completion signal with `{ final: true }`. Signals keep their multiplicity. Initial snapshots do not emit signals.
-- `finalMembers`, when present, lists distinct direct members with completion contracts. A composition is final when all listed members are final, after the complete internal macrostep drains. Without this list there is no composition final contract.
+- `defs` 放原始的 FSM 或 Composition config，不是 Definition 包裝。成員用字串引用宣告的 key。Definition 的 ID、宣告的 key 和成員的 key 彼此獨立。
+- 宣告的查找是詞法範圍：內層的宣告遮蔽外層的同名宣告，可以先引用後宣告，被引用的 composition 在它自己宣告的位置解析自己的成員。宣告之間的相依循環不合法；FSM 狀態之間的循環合法。
+- `events` 把每個公開事件對應到非空的成員目的地陣列。所有目的地都可用時，這個公開事件才可用。
+- `routes` 把直接成員的公開 signal 對應到非空的目的地陣列。預設是必要投遞。標了 `optional: true` 的目的地不可用時會略過，但選用投遞不會掩蓋無效的引用、衝突或不終止。
+- `emits` 轉發一個指名的成員 signal，或用 `{ final: true }` 宣告完成 signal。signal 保留出現的次數。初始快照不送出 signal。
+- 有 `finalMembers` 時，它列出不重複、有完成契約的直接成員。內部的 macrostep 完整跑完之後，列出的成員全部是 final，composition 才是 final。沒有這份清單就沒有 composition 的 final 契約。
 
-A macrostep is the entire behavior caused by one root event. Its microsteps are synchronous batches: each batch evaluates availability on the same pre-batch snapshot, skips unavailable optional destinations, and rejects more than one remaining event for the same member. A child composition finishes its macrostep before its public signals reach the parent. Signals route into the next batch. There is no implicit priority or deduplication. Nonterminating chains, reachable required-delivery failures and reachable conflicts are rejected by definition validation, not hidden by `can()`.
+macrostep 是一個根事件引起的全部行為。它的 microstep 是同步的批次：每個批次都在同一份批次開始前的快照上判斷可用性，略過不可用的選用目的地；同一個成員剩下不只一個事件時，整批拒絕。子 composition 先跑完自己的 macrostep，它的公開 signal 才會到達父層。signal 路由到下一個批次。沒有隱含的優先順序，也不會去除重複。不終止的連鎖、可達的必要投遞失敗和可達的衝突，都在 definition 驗證時拒絕，不會藏在 `can()` 後面。
 
-The root FSM snapshot wraps its state under its model ID; a root composition snapshot uses its member keys, recursively. A child FSM's trace uses that FSM's own ID, while the surrounding composition snapshot uses the member key.
+根 FSM 的快照把狀態包在模型 ID 底下；根 composition 的快照用成員的 key，一路遞迴。子 FSM 的 trace 用那個 FSM 自己的 ID，外層 composition 的快照則用成員的 key。
 
-## Definitions, diagnostics, and validation
+## Definition、診斷和驗證
 
 ```ts
 import { createRuntime, define } from '@deviltea/merifold'
@@ -124,45 +124,45 @@ else {
 }
 ```
 
-`define(input, options?)` accepts a typed literal or unknown input and returns `Definition<C>`, a discriminated union. Only complete, successful verification produces a genuine `ValidDefinition<C>`. All declared models, even unused declarations, are validated independently; their reachable public-event paths are explored before validating parent collaboration. A valid definition contains immutable original config data, diagnostics, and statistics. An invalid definition retains the original input as unknown. Copies, deserialized wrappers, and wrappers from a different package instance cannot create runtimes; persist the config data and call `define` again.
+`define(input, options?)` 接受有型別的字面值，也接受 unknown 的輸入，回傳 discriminated union `Definition<C>`。只有完整、成功的驗證才會產生真正的 `ValidDefinition<C>`。所有宣告的模型（包括沒用到的宣告）都會分別驗證：先探索它們可達的公開事件路徑，再驗證父層的協作。valid definition 裡有不可變的原始 config 資料、診斷和統計。invalid definition 把原始輸入保留成 unknown。複製品、反序列化出來的包裝，以及另一個套件實例產生的包裝，都不能建立 runtime；要持久保存的是 config 資料，之後再呼叫一次 `define`。
 
-Diagnostics expose `code`, `severity`, `message`, and a string-segment `path`. Behavioral errors include a model-local counterexample with the public event sequence and failure frames, including declaration/member paths, source/working snapshots, pending events and partial trace. Breadth-first exploration finds a shortest public-event counterexample in the explored model, not necessarily a shortest internal microstep sequence.
+診斷有 `code`、`severity`、`message` 和由字串片段組成的 `path`。行為錯誤附上模型內的反例：公開事件序列和失敗的 frame，包括宣告和成員的路徑、來源快照和進行中的快照、待處理的事件和部分 trace。廣度優先探索在探索過的模型裡找到最短的公開事件反例，但內部的 microstep 序列不一定最短。
 
-| Severity | Meaning |
+| Severity | 意思 |
 | --- | --- |
-| `error` | A known structural, reference, or behavioral contract violation |
-| `incomplete` | Necessary verification could not finish within its limits; execution is not allowed |
-| `warning` | A verified observation such as an unreachable state, unused declaration, unavailable event, non-final dead end or unused route; it does not prevent execution |
+| `error` | 已知的結構、引用或行為契約違規 |
+| `incomplete` | 必要的驗證沒辦法在上限內完成；不允許執行 |
+| `warning` | 已驗證的觀察，例如不可達的狀態、沒用到的宣告、不可用的事件、不是 final 的 dead end 或沒用到的路由；不影響執行 |
 
-`DefineOptions.validation` accepts partial `ValidationLimits`: `maxWork`, `maxDataNodes`, `maxDepth`, `maxSnapshots`, `maxTransitions`, and `maxMacrostepWork`. The limits are shared across compilation and all declared models, with an additional cap for each complete macrostep. A retry with a larger appropriate budget may finish an incomplete definition; it cannot make an actual violation valid. Values must be non-negative safe integers; depth is capped at 128. Statistics report complete/partial status, data nodes, compiled/verified models, `materializedSnapshots` (retained reachable index entries plus additional eager diagnostic snapshots across all declared models), `exploredTransitions` (evaluated enabled macrosteps), work, and maximum observed macrostep work. Work units are implementation counters, not wall-time, heap, or sandbox guarantees. The calibrated defaults are 10,000,000 work units, 100,000 data nodes, depth 128, 50,000 snapshots, 250,000 transitions, and 250,000 work units per macrostep. The first exhausted limit stops verification. `maxSnapshots` and `maxTransitions` cap those physical verification counters, not logical graph cardinality. The engine automatically uses exact dependency-based factorization for larger independent products when safe, and otherwise uses explicit breadth-first exploration. Shared events and routes couple their participating members; a composition with a final gate falls back to explicit exploration. Both paths verify every declared model and the complete reachable behavior. Resource counters describe the actual algorithm, not a guaranteed lower bound on the logical graph. See the [verification report](https://github.com/DevilTea/specdesk/blob/main/packages/merifold/docs/verification/tiny-state-machine-composition.md) for measured trade-offs and reproducible benchmarks.
+`DefineOptions.validation` 接受部分的 `ValidationLimits`：`maxWork`、`maxDataNodes`、`maxDepth`、`maxSnapshots`、`maxTransitions` 和 `maxMacrostepWork`。這些上限由編譯和所有宣告的模型共用，另外每個完整的 macrostep 還有自己的上限。用更大、合適的預算重試，可能讓 incomplete 的 definition 完成驗證，但不會讓真正的違規變成合法。值必須是非負的安全整數；depth 最多 128。統計回報完整或部分的狀態、資料節點數、編譯和驗證過的模型數、`materializedSnapshots`（所有宣告的模型保留的可達索引項目，加上為了診斷額外立即建立的快照）、`exploredTransitions`（求值過的可用 macrostep）、work，以及觀察到的最大 macrostep work。work 單位是實作內部的計數，不保證牆上時間、heap 或 sandbox。校準過的預設值是 10,000,000 個 work 單位、100,000 個資料節點、depth 128、50,000 個快照、250,000 個轉移，以及每個 macrostep 250,000 個 work 單位。第一個用完的上限會停止驗證。`maxSnapshots` 和 `maxTransitions` 限制的是驗證實際的計數，不是圖在邏輯上的大小。安全的時候，引擎會自動對比較大的獨立乘積使用精確的相依分解，否則用明確的廣度優先探索。共用的事件和路由會把參與的成員綁在一起；有 final 閘門的 composition 改用明確探索。兩種做法都會驗證每個宣告的模型和完整的可達行為。資源計數描述實際的演算法，不保證是邏輯圖的下界。量測到的取捨和可重現的 benchmark 見[驗證報告](https://github.com/DevilTea/specdesk/blob/main/packages/merifold/docs/verification/tiny-state-machine-composition.md)。
 
-The published draft-07 JSON Schema at `@deviltea/merifold/schema.json` validates the recursive structural Config. It does not verify references, reachability, or behavior. Config data is JSON-compatible: plain/null-prototype objects, dense arrays, finite numbers, strings, booleans and null. Explicit undefined, accessors, non-enumerable own fields, symbols, cycles, and exotic objects are rejected. Config/state metadata is preserved; routing and selector shapes reject unknown fields. This is not a sandbox for untrusted JavaScript proxies.
+發布的 draft-07 JSON Schema 在 `@deviltea/merifold/schema.json`，它驗證遞迴的 Config 結構，不驗證引用、可達性或行為。Config 資料要和 JSON 相容：一般物件或 null prototype 物件、密集陣列、有限的數字、字串、布林值和 null。明確的 undefined、accessor、不可列舉的自有欄位、symbol、循環和特殊物件都會被拒絕。Config 和狀態的 metadata 會保留；路由和選擇器的結構不接受未知欄位。這不是給不受信任的 JavaScript proxy 用的 sandbox。
 
-## Pure graph API
+## 純函式的圖 API
 
-All queries require a genuine valid definition. Snapshot-based queries require complete, known and reachable snapshots by value, not object identity. `SnapshotError.code` distinguishes `INVALID_SNAPSHOT`, `UNKNOWN_STATE`, and `UNREACHABLE_SNAPSHOT`.
+所有查詢都要求真正的 valid definition。以快照為參數的查詢要求快照完整、已知而且可達，比較的是值，不是物件的同一性。`SnapshotError.code` 分成 `INVALID_SNAPSHOT`、`UNKNOWN_STATE` 和 `UNREACHABLE_SNAPSHOT`。
 
-| Function | Result |
+| 函式 | 結果 |
 | --- | --- |
-| `getInitialState(definition)` | Initial snapshot |
-| `getEnabledEvents(definition, state)` | Readonly array of available public events |
-| `getObservables(definition, state)` | Readonly named Boolean observations |
-| `isFinalState(definition, state)` | Completion flag |
-| `transition(definition, state, event)` | Full macrostep result, or undefined if unavailable |
-| `getReachableStateCount(definition)` | Exact root-reachable snapshot count as `bigint`, without enumeration |
-| `getReachableStates(definition)` | Iterable of root-reachable snapshots, including initial |
-| `getReachableTransitions(definition)` | Iterable of enabled root macrostep results |
-| `getFinalStates(definition)` | Iterable of reachable final snapshots |
-| `getDeadEndStates(definition)` | Iterable of reachable non-final snapshots without enabled events |
-| `getDeclaredStates(fsmDefinition)` | Readonly declared FSM state keys, including unreachable ones |
-| `getDeclaredTransitions(fsmDefinition)` | Readonly declared FSM source/event/target triples |
-| `getUnreachableStates(fsmDefinition)` | Readonly unreachable declared FSM state keys |
+| `getInitialState(definition)` | 初始快照 |
+| `getEnabledEvents(definition, state)` | 可用公開事件的唯讀陣列 |
+| `getObservables(definition, state)` | 唯讀的具名布林觀察值 |
+| `isFinalState(definition, state)` | 是否完成 |
+| `transition(definition, state, event)` | 完整的 macrostep 結果；事件不可用時是 undefined |
+| `getReachableStateCount(definition)` | 從根可達的快照的精確數量（`bigint`），不需要列舉 |
+| `getReachableStates(definition)` | 從根可達的快照（包括初始快照）的 iterable |
+| `getReachableTransitions(definition)` | 根上可用的 macrostep 結果的 iterable |
+| `getFinalStates(definition)` | 可達的 final 快照的 iterable |
+| `getDeadEndStates(definition)` | 可達、不是 final、沒有可用事件的快照的 iterable |
+| `getDeclaredStates(fsmDefinition)` | FSM 宣告的狀態 key（包括不可達的）的唯讀陣列 |
+| `getDeclaredTransitions(fsmDefinition)` | FSM 宣告的 source、event、target 三元組的唯讀陣列 |
+| `getUnreachableStates(fsmDefinition)` | FSM 宣告但不可達的狀態 key 的唯讀陣列 |
 
-Reachable queries operate on the verified index in breadth-first discovery order. Declared FSM analysis uses sorted keys; ordering is not execution priority. Large reachable results are lazy iterables. Factorized indices preserve exact reachability and breadth-first discovery order without retaining the whole Cartesian product. Enumeration remains output-sensitive and may require a large frontier; use the count query (convert to a decimal string for JSON transport) or bounded prefixes instead of materializing very large graphs. Snapshot equality is by value; do not rely on repeated query object identity. The model does not retain a full transition table and does not enumerate a composition's unreachable Cartesian product. Pure queries never modify a runtime or invoke observers.
+可達性查詢依廣度優先的發現順序走已驗證的索引。宣告層級的 FSM 分析用排序過的 key；這個順序不是執行的優先順序。大的可達結果是 lazy 的 iterable。分解過的索引保留精確的可達性和廣度優先的發現順序，不需要保留整個笛卡兒積。列舉的成本仍然和輸出量成正比，可能需要很大的 frontier；圖很大時改用數量查詢（用 JSON 傳輸時轉成十進位字串）或只取有限的前綴，不要整個展開。快照相等是比值；不要依賴重複查詢回傳同一個物件。模型不保留完整的轉移表，也不列舉 composition 不可達的笛卡兒積。純函式查詢不會修改 runtime，也不會呼叫 observer。
 
-## Declarative assertions
+## 宣告式 assertion
 
-An optional `assertions` map on any FSM or Composition declares named verification obligations without changing transition semantics. For example:
+任何 FSM 或 Composition 都可以加上選用的 `assertions` 表，宣告具名的驗證義務，不改變轉移的語意。例如：
 
 ```ts
 import { assertValidDefinition, define, verifyAssertions } from '@deviltea/merifold'
@@ -195,46 +195,46 @@ assertValidDefinition(definition)
 const report = verifyAssertions(definition)
 ```
 
-`define()` checks assertion structure and every reference (including short-circuited branches), with `INVALID_ASSERTION` diagnostics on invalid input. It does not prove the propositions. `verifyAssertions()` requires a genuine valid definition and verifies every declaration with assertions once, at its original lexical scope, including unused declarations. It does not mutate the definition, change event availability, or prevent creating a runtime if an obligation fails.
+`define()` 檢查 assertion 的結構和每一個引用（包括短路的分支），輸入無效時給 `INVALID_ASSERTION` 診斷。它不證明命題本身。`verifyAssertions()` 要求真正的 valid definition，對每個有 assertion 的宣告在它原本的詞法範圍驗證一次，沒用到的宣告也一樣。它不修改 definition，不改變事件的可用性；義務不成立時也不阻止建立 runtime。
 
-| Assertion kind | Quantification |
+| Assertion kind | 量化方式 |
 | --- | --- |
-| `invariant` | All reachable committed snapshots, including initial, matching optional snapshot predicate `when`, must satisfy `assert`. |
-| `transition` | All enabled macrosteps of the optional public `event` (all events if omitted) whose source satisfies optional `when` must satisfy `assert`. Snapshot predicates in `assert` observe the target. |
-| `reachability` | At least one reachable committed snapshot must satisfy `assert`; no `when` field. |
-| `recoverability` | From every reachable committed snapshot matching optional `when`, some legal finite continuation reaches `assert`, within optional `within` macrosteps. |
-| `response` | From every matching reachable committed snapshot, every maximal legal continuation reaches `assert` within required `within` macrosteps. |
+| `invariant` | 所有可達的已提交快照（包括初始快照）裡，符合選用的快照 predicate `when` 的，都必須滿足 `assert`。 |
+| `transition` | 選用的公開事件 `event`（省略時是所有事件）所有可用的 macrostep 裡，來源符合選用的 `when` 的，都必須滿足 `assert`。`assert` 裡的快照 predicate 看的是目標快照。 |
+| `reachability` | 至少一個可達的已提交快照滿足 `assert`；沒有 `when` 欄位。 |
+| `recoverability` | 從每個符合選用的 `when`、可達的已提交快照出發，都有某個合法、有限的後續走到 `assert`；有選用的 `within` 時，要在這麼多個 macrostep 內走到。 |
+| `response` | 從每個符合條件、可達的已提交快照出發，每一條極大的合法後續都要在必填的 `within` 個 macrostep 內走到 `assert`。 |
 
-Predicate forms are exact JSON objects. The optional `member` selects one direct member; omitting it selects the declaration itself. It is a literal key, not a dotted path.
+predicate 是格式固定的 JSON 物件。選用的 `member` 選一個直接成員；省略時選宣告本身。它是字面的 key，不是用點分隔的路徑。
 
-| Predicate | Fields and semantics |
+| Predicate | 欄位和語意 |
 | --- | --- |
-| `state` | `is: string`, optional `member`; the selected model must be an FSM and the state must be declared. |
-| `final` | Optional `member`; requires a completion contract on the selected model. |
-| `enabled` | `event: string`, optional `member`; the selected model must declare that public event. Member availability is local to that member, not a promise the parent routes or exposes the event. |
-| `deadEnd` | Optional `member`; selected model is non-final and has no enabled public events. |
-| `observable` | `name: string`, optional `member`; a declared named Boolean export of the selected model. |
-| `signal` | Transition assertion only; `signal: string` must be a public signal of this declaration. Optional non-negative safe integer `count` specifies exact multiplicity, including zero; otherwise requires at least one. |
-| `unchanged` | Transition assertion only; optional `member`. Compares source and target snapshots by value. Internal transitions may occur even when the final snapshot is unchanged. |
-| `all`, `any` | `of`: non-empty array of predicates. |
-| `not` | `of`: one predicate. |
-| `implies` | `if`, `then`: predicates, interpreted as material implication. |
+| `state` | `is: string`、選用的 `member`；選到的模型必須是 FSM，而且這個狀態必須有宣告。 |
+| `final` | 選用的 `member`；選到的模型必須有完成契約。 |
+| `enabled` | `event: string`、選用的 `member`；選到的模型必須宣告這個公開事件。成員的可用性只就那個成員本身而言，不保證父層會路由或公開這個事件。 |
+| `deadEnd` | 選用的 `member`；選到的模型不是 final，而且沒有可用的公開事件。 |
+| `observable` | `name: string`、選用的 `member`；選到的模型宣告的具名布林 export。 |
+| `signal` | 只用在 transition assertion；`signal: string` 必須是這個宣告的公開 signal。選用的非負安全整數 `count` 指定確切的次數（包括零）；沒有 `count` 時要求至少一次。 |
+| `unchanged` | 只用在 transition assertion；選用的 `member`。依值比較來源和目標快照。最後的快照沒變時，內部仍可能發生轉移。 |
+| `all`、`any` | `of`：非空的 predicate 陣列。 |
+| `not` | `of`：一個 predicate。 |
+| `implies` | `if`、`then`：predicate，解讀成實質蘊含。 |
 
-A nested composition can expose named Boolean observations in addition to its final/availability/dead-end observations and net snapshot equality. A local assertion uses its declaration's entire standalone graph; a parent assertion observes its own actual reachable collaboration. There are no callbacks, context, microstep predicates, arbitrary history operators, wall-clock deadlines, or fairness assumptions. This verifies the finite model, not external UI, network, or business data implementations.
+巢狀的 composition 除了 final、可用性、dead end 的觀察和快照淨相等之外，還可以公開具名的布林觀察值。本地的 assertion 用宣告自己單獨的完整圖；父層的 assertion 觀察父層實際可達的協作。沒有 callback、context、microstep predicate、任意的歷史運算子、牆上時間的期限或公平性假設。這驗證的是有限模型，不是外部的 UI、網路或業務資料實作。
 
-Future-state obligations evaluate `when` at the trigger only; it need not remain true. The goal may already hold (zero steps). A bound is a non-negative safe integer counting all committed public macrosteps, including self-transitions and unrelated independent events, not internal microsteps or seconds. For response, a maximal path ending before the goal (including final/non-final dead ends) fails; a cycle avoiding the goal can consume the entire bound. The model does not assume an available event will actually be dispatched.
+未來狀態的義務只在觸發點判斷 `when`，之後不需要一直成立。目標可能一開始就成立（零步）。上界是非負的安全整數，計算所有已提交的公開 macrostep，包括自我轉移和無關的獨立事件，不計內部的 microstep，也不是秒數。對 response 來說，在目標之前結束的極大路徑（包括 final 或不是 final 的 dead end）算失敗；避開目標的循環可以把整個上界用完。模型不假設可用的事件真的會被送出。
 
-`verifyAssertions(definition, { analysis: { maxWork, maxSnapshots, maxTransitions } })` accepts optional partial limits (10,000,000, 50,000, 250,000 by default). They are shared across all declarations, assertions, and independent analysis cases. Each evaluated macrostep uses the original verified engine and its measured cap. Counters count actual discovered analysis representatives and evaluated edges (including repeats across separate assertions), not logical coverage or wall time. Every result has a declaration-local assertion `path`, `kind`, and `status`:
+`verifyAssertions(definition, { analysis: { maxWork, maxSnapshots, maxTransitions } })` 接受選用的部分上限（預設 10,000,000、50,000、250,000）。所有宣告、assertion 和獨立的分析案例共用這些上限。每個求值的 macrostep 都用原本驗證過的引擎和它量測過的上限。計數的是實際發現的分析代表和求值過的邊（不同 assertion 之間重複的也算），不是邏輯上的覆蓋，也不是牆上時間。每個結果都有宣告內的 assertion `path`、`kind` 和 `status`：
 
-- `pass`/ `fail` are conclusive. Invariant and transition failures include shortest public-event witnesses, with a violating snapshot or source/event/target and public signals. Successful reachability includes a shortest witness; failed reachability has no invented counterexample. Recoverability failure reports the shortest prefix to a violating snapshot and `minimumSteps` (exact shortest recovery distance, null if no path exists). Response failure reports the shortest trigger prefix, violating snapshot, deterministic legal `continuation`, end `target` and `reason: deadline | dead-end`; the combined trace need not be globally shortest. Future-state passes include `maximumSteps` (maximum shortest recovery or worst response length over matching sources, null for vacuity).
-- Universal passes include `applicability: 'matched' | 'none'`; `none` means no qualifying snapshot or edge. An implication inside `assert` can also be vacuous; its antecedent coverage is not independently tracked.
-- `incomplete` carries the exhausted limit. Once analysis exhausts a limit, remaining obligations are marked incomplete. No incomplete result is promoted to pass. Report status is fail if any result is fail, otherwise incomplete if any is incomplete, otherwise pass. Inspect individual results to distinguish partially analyzed reports.
+- `pass`、`fail` 是確定的結論。invariant 和 transition 失敗時附上最短的公開事件 witness，以及違規的快照或 source、event、target 和公開 signal。reachability 成功時附上最短的 witness；reachability 失敗時不會捏造反例。recoverability 失敗時回報走到違規快照的最短前綴，以及 `minimumSteps`（精確的最短恢復距離，沒有路徑時是 null）。response 失敗時回報最短的觸發前綴、違規快照、決定性的合法 `continuation`、結束的 `target` 和 `reason: deadline | dead-end`；合起來的 trace 不一定是全域最短。未來狀態的 pass 附上 `maximumSteps`（所有符合條件的來源裡最大的最短恢復距離或最差的回應長度，空真時是 null）。
+- 全稱的 pass 附上 `applicability: 'matched' | 'none'`；`none` 表示沒有符合條件的快照或邊。`assert` 裡的蘊含也可能空真；前件的覆蓋不會另外追蹤。
+- `incomplete` 帶著用完的上限。分析用完上限之後，剩下的義務都標成 incomplete。incomplete 的結果不會被提升成 pass。只要有一個結果是 fail，報告的狀態就是 fail；否則只要有一個 incomplete，就是 incomplete；否則是 pass。要分辨只分析了一部分的報告，請看個別的結果。
 
-Results are immutable and JSON-compatible. Equal-length witnesses use UTF-16 event-key order. An empty map yields a passing empty report. A projection may keep independent unobserved members at their initial states: exact dependency closure, not sampling. Ungated independent groups permit local analysis and per-event-group checks of large all-event obligations; root-wide dead-end queries and coupled/final-gated models may still require full exploration. The verifier reuses verified reachability membership and availability, while traversing relevant paths with a fresh analysis ledger. Future-state analysis uses reverse ranks on transient bounded graphs. Recoverability can omit independent irrelevant events; response instead includes their longest possible delays, infinite internally for cycles. Coupled or final-gated models conservatively explore the full relevant graph. Additional witness replay consumes budget. Cross-assertion caching, arbitrary temporal logic and unbounded liveness are deferred.
+結果不可變，而且和 JSON 相容。長度相同的 witness 依 UTF-16 的事件 key 順序排。空的表產生通過的空報告。投影可以讓沒被觀察的獨立成員停在初始狀態：這是精確的相依閉包，不是抽樣。沒有閘門的獨立群組可以做本地分析，大型的全事件義務可以按事件群組檢查；涵蓋整個根的 dead end 查詢，以及耦合或有 final 閘門的模型，仍然可能需要完整探索。驗證器重用已驗證的可達性成員資格和可用性，同時用新的分析帳本走相關的路徑。未來狀態的分析在暫時的有界圖上用反向排名。recoverability 可以略過無關的獨立事件；response 則把它們最長可能的延遲算進去，遇到循環時在內部當成無限。耦合或有 final 閘門的模型保守地探索整個相關的圖。另外重播 witness 也會消耗預算。跨 assertion 的快取、任意的時序邏輯和無界的 liveness 延後處理。
 
-## Composable observables
+## 可組合的 observable
 
-A model may declare named Boolean values under `observables`. Each value is a snapshot predicate evaluated on a committed snapshot. They do not add state, change event availability, emit signals, or run during every runtime transition.
+模型可以在 `observables` 底下宣告具名的布林值。每個值都是在已提交快照上求值的快照 predicate。它們不增加狀態、不改變事件的可用性、不送出 signal，也不會在每次 runtime 轉移時執行。
 
 ```ts
 const config = {
@@ -263,13 +263,13 @@ const config = {
 } as const
 ```
 
-A parent may read a direct member's named export with `{ kind: 'observable', member: 'task', name: 'completed' }`. Use this atom in a parent observable or assertion without exposing internal descendant paths. Observable declarations may reference direct child observables only; assertions may also refer to the declaration's own exports. All other snapshot predicate forms are supported. No edge predicates, local observable-reference cycles, callbacks or arbitrary computed business data. Child `enabled`/final observations retain the local semantics described above. Define validates every lexical observable declaration, including unused ones, with `INVALID_OBSERVABLE` diagnostics for invalid structure/reference. Initial exports are evaluated within the shared validation budget and retained; no general proof of observable values is implied.
+父層可以用 `{ kind: 'observable', member: 'task', name: 'completed' }` 讀直接成員的具名 export。在父層的 observable 或 assertion 裡用這個 atom，就不必公開內部後代的路徑。observable 宣告只能引用直接子層的 observable；assertion 還可以引用宣告自己的 export。其他所有快照 predicate 形式都支援。沒有邊的 predicate、本地 observable 引用的循環、callback 或任意計算出來的業務資料。子層的 `enabled` 和 final 觀察維持上面說明的本地語意。define 會驗證每個詞法範圍裡的 observable 宣告（包括沒用到的），結構或引用無效時給 `INVALID_OBSERVABLE` 診斷。初始的 export 在共用的驗證預算內求值並保留；這不代表對 observable 的值做了一般性的證明。
 
-`getObservables(definition, snapshot)` returns a frozen Boolean map of root exports (empty map when absent). It validates genuine definition identity and complete reachable snapshot values as other pure queries do. `ObservableOf<T>` derives literal names and `ObservablesOf<T>` derives readonly values, conservatively optional for a widened/optional declaration. Evaluation uses the definition's work/depth limits; an exceeded limit throws `ObservableBudgetError` with `reason` rather than inventing values. Query-local memoization reuses repeated child expressions; no cross-query/state cache. R1–R3 analyses charge evaluation to their own shared analysis budget and return incomplete where necessary. The runtime and Vue binding remain unchanged; a Vue consumer can compute `getObservables(definition, currentState.value)` on demand.
+`getObservables(definition, snapshot)` 回傳根 export 的凍結布林表（沒有時是空表）。它和其他純函式查詢一樣，驗證 definition 是真正的，而且快照完整、可達。`ObservableOf<T>` 推導字面的名稱，`ObservablesOf<T>` 推導唯讀的值；宣告被放寬或是選用時，保守地推導成選用。求值使用 definition 的 work 和 depth 上限；超過上限時丟出帶 `reason` 的 `ObservableBudgetError`，不會捏造值。同一次查詢內的 memoization 會重用重複的子運算式；沒有跨查詢或跨狀態的快取。R1 到 R3 的分析把求值算在自己共用的分析預算裡，必要時回傳 incomplete。runtime 和 Vue binding 沒有改變；Vue 的使用端可以在需要時計算 `getObservables(definition, currentState.value)`。
 
-## Model-based test plans
+## 以模型產生測試計畫
 
-`generateTestPlan(definition, options?)` derives immutable, JSON-compatible test material from a genuine verified definition. It does not execute an application or change Config, Runtime, or assertion semantics.
+`generateTestPlan(definition, options?)` 從真正、已驗證的 definition 推導出不可變、和 JSON 相容的測試素材。它不執行應用程式，也不改變 Config、Runtime 或 assertion 的語意。
 
 ```ts
 import { assertValidDefinition, define, generateTestPlan } from '@deviltea/merifold'
@@ -285,31 +285,31 @@ const plan = generateTestPlan(definition, {
 })
 ```
 
-Coverage options:
+覆蓋選項：
 
-- `{ kind: 'global' }` (default): every reachable committed root snapshot and enabled public macrostep edge, subject to limits.
-- `{ kind: 'groups', pairs?: readonly (readonly [string, string])[] }`: every independent root dependency group, plus explicitly selected two-group representative subgraphs. Each pair selects two distinct groups by any direct member key belonging to them; the full routing closure of both groups is retained. Unknown members, same-group pairs, and duplicate pairs (including reversed aliases) are rejected. Other coordinates remain initial. If there is no independent partition, a groups request without pairs has one explicitly reported global scope; pairs are rejected. There is no automatic all-pairs expansion or silent global-to-groups fallback.
-- `{ kind: 'effects' }`: one shortest case per distinct event effect over the global root graph. An effect is the public event together with the before/after state of each direct member that receives the event or whose state differs between the macrostep's source and target snapshots, for example after a route. A member that changes and reverts within one macrostep is not observable at step level and does not count. For an FSM root it is the event with the root state's source and target. Self-loops count. Paths are found by BFS in UTF-16 event order, so each case is the shortest path, with a lexical tie-break. There is no initial empty case. With `includeDisabled`, one terminal probe is added per disabled event and current state of its receiving members. `compact` drops a legal case whose path is a strict prefix of another retained case. The single scope is reported as `global` with the global denominators, and `planned` counts unique obligations over every step of the retained cases. On the SpecDesk change-set fixture this is 52 cases instead of 160.
+- `{ kind: 'global' }`（預設）：每個可達的已提交根快照和每條可用的公開 macrostep 邊，受上限限制。
+- `{ kind: 'groups', pairs?: readonly (readonly [string, string])[] }`：每個獨立的根相依群組，加上明確選擇的兩群組代表子圖。每一組 pair 用屬於群組的任一個直接成員 key 選出兩個不同的群組；兩個群組完整的路由閉包都會保留。未知的成員、同一群組的 pair 和重複的 pair（包括順序相反的別名）都會被拒絕。其他座標維持初始值。沒有獨立分割時，不帶 pairs 的 groups 請求只有一個明確回報的 global 範圍；帶 pairs 則被拒絕。不會自動展開所有 pair，也不會悄悄從 global 退回 groups。
+- `{ kind: 'effects' }`：在全域的根圖上，每個不同的事件 effect 一個最短的案例。effect 是公開事件，加上每個直接成員事前和事後的狀態；這裡的成員指接收到這個事件，或狀態在 macrostep 的來源和目標快照之間不同的成員，例如經過路由之後。在一個 macrostep 內改變又變回來的成員，在 step 層級觀察不到，不算。FSM 根的 effect 是事件加上根狀態的來源和目標。自我迴圈也算。路徑用 BFS 依 UTF-16 的事件順序找，所以每個案例都是最短路徑，平手時依字典序決定。沒有初始的空案例。有 `includeDisabled` 時，每個不可用的事件和接收它的成員的目前狀態各加一個終端探測。`compact` 會丟掉路徑是另一個保留案例的嚴格前綴的合法案例。唯一的範圍回報成 `global`，使用全域的分母，`planned` 計算保留案例每一步裡不重複的義務。在 SpecDesk 的 change-set fixture 上，這樣是 52 個案例，而不是 160 個。
 
-Every scope starts at the root initial snapshot. The uncompacted plan contains an initial empty case and one shortest path to each reachable enabled edge (shortest source witness plus that edge, UTF-16 event order). `includeDisabled` additionally generates a terminal negative probe for every declared but unavailable event in that scope's alphabet. Negative probes are not legal transitions; expect rejection, unchanged snapshot, observables and enabled events, and no public signals. `compact` removes a legal case only if its path is a strict prefix of another retained case in that scope. This requires equivalent resets and observations of every prefix. Terminal negative probes are retained. Neither option defaults to true. Compaction preserves planned state/edge/negative-probe coverage, not repeated-run or arbitrary history coverage.
+每個範圍都從根的初始快照開始。沒有壓縮的計畫包含一個初始的空案例，以及到每一條可達、可用的邊的一條最短路徑（最短的來源 witness 加上那條邊，依 UTF-16 的事件順序）。`includeDisabled` 另外為那個範圍字母表裡每個有宣告但不可用的事件產生一個終端負向探測。負向探測不是合法的轉移；預期的結果是被拒絕，快照、observable 和可用事件都不變，也沒有公開 signal。`compact` 只在合法案例的路徑是同一個範圍裡另一個保留案例的嚴格前綴時才移除它。這要求每個前綴的重設和觀察都等價。終端負向探測會保留。兩個選項的預設都不是 true。壓縮保留計畫中的狀態、邊和負向探測覆蓋，不保留重複執行或任意歷史的覆蓋。
 
-The report includes:
+報告包含：
 
-- `formatVersion: 2`, frozen exact `config`, normalized `coverage`, flags, and `limits`; the caller must pin the source revision and adapter identity when storing evidence.
-- `initial: { snapshot, enabled, observables }`, and scope `cases`: each has legal `events`, optional terminal `disabled`, and expected `steps`. Each step has `event`, `accepted`, `source`, target `snapshot`, target `enabled` events, root `observables` and public `signals` (including multiplicity and order).
-- `denominators: { states, transitions, disabled }`: exact decimal strings or null when the count is not established. Global state count comes from the verified index; global enabled and disabled state/event counts are exact when the global exploration or all factor explorations finish, even if subsequent pair exploration is incomplete. Local counts refer only to their scope and its event alphabet. Disabled counts are defined even when negative probes are not requested.
-- `planned`: number of unique state/edge/negative-probe obligations represented by emitted cases, plus retained case count. Root counts are unique GLOBAL representatives across all selected scopes; scope counts are per representative graph. These are **not actual test coverage**. A successful grouped plan cannot claim full global coverage. The report has no test-pass status.
-- Plan `status: 'complete' | 'incomplete'`, optional exhausted `reason`, scope status `complete | incomplete | not-started`, and statistics of discovered analysis snapshots, evaluated edges, generated cases before compaction, and work. If scope construction itself exhausts work, scopes are not yet established. Partial cases remain replayable. No resource exhaustion is promoted to complete.
+- `formatVersion: 2`、凍結的原始 `config`、正規化的 `coverage`、旗標和 `limits`；保存成證據時，呼叫端要釘住來源的版本和 adapter 的身分。
+- `initial: { snapshot, enabled, observables }`，以及範圍的 `cases`：每個案例有合法的 `events`、選用的終端 `disabled` 和預期的 `steps`。每一步有 `event`、`accepted`、`source`、目標 `snapshot`、目標的可用事件 `enabled`、根的 `observables` 和公開的 `signals`（包括次數和順序）。
+- `denominators: { states, transitions, disabled }`：精確的十進位字串；數量還沒確定時是 null。全域的狀態數來自已驗證的索引；全域探索或所有因子的探索完成時，全域的可用和不可用的狀態與事件數量就是精確的，即使之後的 pair 探索沒有完成。本地的數量只涵蓋自己的範圍和它的事件字母表。沒有要求負向探測時，也會算出不可用的數量。
+- `planned`：產生的案例代表的不重複狀態、邊和負向探測義務的數量，加上保留的案例數。根的數量是所有選到的範圍裡不重複的 GLOBAL 代表；範圍的數量則是每張代表圖各自計算。這些**不是實際的測試覆蓋率**。成功的分群計畫不能宣稱涵蓋整個全域。報告沒有測試通過與否的狀態。
+- 計畫的 `status: 'complete' | 'incomplete'`、選用的用完上限 `reason`、範圍的狀態 `complete | incomplete | not-started`，以及統計：發現的分析快照、求值的邊、壓縮前產生的案例和 work。如果建立範圍本身就用完 work，範圍就還沒確立。部分的案例仍然可以重播。資源用完不會被提升成 complete。
 
-Default analysis caps are maxWork 10,000,000, maxSnapshots 50,000, maxTransitions 250,000, maxCases 250,001; overrides are non-negative safe integers. The ledger is shared across scopes and charges emitted path steps, including candidates removed by compaction. Exact already-verified initial observation (including exports) and option normalization are outside the exploration ledger; subsequent exports are charged to it. Work is not a wall-clock, serialized-byte, or memory-size limit. Full JSON serialization repeats snapshots/steps and can be large. Keep generation caps appropriate for the external test runner.
+預設的分析上限是 maxWork 10,000,000、maxSnapshots 50,000、maxTransitions 250,000、maxCases 250,001；覆寫值必須是非負的安全整數。帳本由所有範圍共用，產生的路徑步數也要計費，包括被壓縮掉的候選。已經驗證過、精確的初始觀察（包括 export）和選項的正規化不算在探索帳本裡；之後的 export 會算進去。work 不是牆上時間、序列化位元組或記憶體大小的上限。完整的 JSON 序列化會重複快照和步驟，可能很大。產生的上限要配合外部 test runner 設定。
 
-The external runner must reset the real application to an equivalent initial condition, bind model events to UI/API/environment actions, await explicit application readiness, and compare actual observations at every step. Enabled events are a set (normalize order), public signals retain sequence and multiplicity. A disabled UI action may be tested by observing disabledness instead of forcing dispatch; only report the observation actually tested. Treat errors, cancellation, missing observations, and timeouts as incomplete or failed evidence. Store concrete replay paths and expected/actual results. Do not reuse expected data as actual observations. Only matched execution evidence counts toward actual coverage.
+外部的 runner 必須把真正的應用程式重設到等價的初始狀況，把模型事件綁到 UI、API 或環境的動作，等應用程式明確表示就緒，再在每一步比較實際的觀察。可用事件是集合（比較前先正規化順序），公開 signal 保留順序和次數。不可用的 UI 動作可以用觀察它是否 disabled 來測，不必強制送出；只回報實際測過的觀察。錯誤、取消、缺少的觀察和逾時都要當成不完整或失敗的證據。保存具體的重播路徑和預期、實際的結果。不要把預期的資料當成實際的觀察。只有比對成功的執行證據才算進實際的覆蓋。
 
-A complete edge plan cannot verify all histories, interleavings, hidden data, timing or concurrency. Additional explicit sequences, PBT, E2E and actual adapter integration remain complementary. Generation can be used for diagnosis even if assertions fail; spec approval workflows should separately require the appropriate assertion report. No runner, browser dependency, untrusted artifact parser or persistence mechanism is part of Core.
+完整的邊計畫不能驗證所有的歷史、交錯、隱藏的資料、時序或並行。額外明確寫出的序列、PBT、E2E 和實際的 adapter 整合仍然互補。即使 assertion 失敗，也可以拿產生的計畫來診斷；規格核准流程應該另外要求合適的 assertion 報告。Core 不包含 runner、瀏覽器相依、不受信任成品的解析器或持久化機制。
 
-## Behavioral diff and impact analysis
+## 行為差異和影響分析
 
-The three analysis functions accept genuine verified definitions and do not mutate Config or Runtime:
+這三個分析函式接受真正、已驗證的 definition，不修改 Config 或 Runtime：
 
 ```ts
 import { analyzeTestPlanImpact, compareAssertions, compareBehavior, generateTestPlan } from '@deviltea/merifold'
@@ -320,67 +320,67 @@ const previousPlan = generateTestPlan(before, { includeDisabled: true })
 const impact = analyzeTestPlanImpact(before, after, previousPlan)
 ```
 
-**Behavioral comparison.** The default `projection: full` alignment requires the same root ID, root kind and recursive snapshot key/leaf shape. State labels, public event names and signal names are literal observations; no inferred renaming or custom mapping. Internal declaration IDs/keys may change without changing these observations. Compare the initial and reachable committed snapshots, root observable values, enabled event sets, final/dead-end status and ordered public signal sequences (including multiplicity). Object key order is immaterial; array order is preserved. Internal microstep traces, observer behavior, assertion expressions and external application behavior are outside this projection.
+**行為比較。** 預設的 `projection: full` 對齊要求根 ID、根 kind 和遞迴的快照 key、葉節點結構都相同。狀態標籤、公開事件名稱和 signal 名稱都是字面的觀察；不推測重新命名，也沒有自訂對應。內部的宣告 ID 和 key 可以改，不影響這些觀察。比較的是初始和可達的已提交快照、根 observable 的值、可用事件集合、final 和 dead end 狀態，以及有順序的公開 signal 序列（包括次數）。物件 key 的順序不重要；陣列的順序會保留。內部的 microstep trace、observer 的行為、assertion 運算式和外部應用程式的行為都不在這個投影裡。
 
-`compareBehavior` reports structural Config equality separately as `structuralChanged`, plus `interfaces` (added/removed declared event, signal and observable names, final contract change). Unreachable interface changes can coexist with status `same`. These metadata fields are null if not yet established. Its status is:
+`compareBehavior` 另外用 `structuralChanged` 回報 Config 結構是否相等，加上 `interfaces`（新增或移除的宣告事件、signal 和 observable 名稱，以及 final 契約的變化）。不可達的介面變化可以和狀態 `same` 同時存在。這些 metadata 欄位還沒確定時是 null。它的狀態是：
 
-- `same`: complete equality under the specified observation projection, not general API compatibility or implementation equivalence.
-- `different`: shortest common legal event sequence leading to an observed difference, with before/after observations, changed `fields`, and last macrostep public `signals` when applicable. An empty path means initial observations already differ. Availability differences stop at the source snapshot where available events differ.
-- `unaligned`: root ID, kind, snapshot shape (full), or observable interface (observables) cannot be aligned. No guessed rename.
-- `incomplete`: exhausted analysis limit; an optional `knownDifference` is a real witness but not certified globally shortest.
+- `same`：在指定的觀察投影下完全相等；這不代表一般的 API 相容，也不代表實作等價。
+- `different`：走到觀察差異的最短共同合法事件序列，附上事前和事後的觀察、改變的 `fields`，以及適用時最後一個 macrostep 的公開 `signals`。空路徑表示初始觀察就不同。可用性的差異停在可用事件不同的來源快照。
+- `unaligned`：根 ID、kind、快照結構（full）或 observable 介面（observables）沒辦法對齊。不猜測重新命名。
+- `incomplete`：用完分析上限；選用的 `knownDifference` 是真的 witness，但不保證是全域最短。
 
-An explicit `compareBehavior(before, after, { projection: "observables" })` compares matching non-empty root export names, their Boolean values, enabled events, final/dead-end and ordered public signals. It requires the same root ID/kind but allows different internal snapshot shapes. Underlying snapshots are retained for diagnostic witnesses, excluded from the projected equality test. Pair-state BFS must track both full snapshots because equal observations alone cannot predict future behavior; this mode uses conservative bounded full pair exploration.
+明確指定 `compareBehavior(before, after, { projection: "observables" })` 時，比較的是名稱相同、非空的根 export 和它們的布林值、可用事件、final 和 dead end，以及有順序的公開 signal。它要求根 ID 和 kind 相同，但允許內部的快照結構不同。底層的快照保留下來給診斷用的 witness，不參與投影後的相等判斷。成對狀態的 BFS 必須追蹤兩邊完整的快照，因為只靠相等的觀察沒辦法預測之後的行為；這個模式使用保守、有界的完整成對探索。
 
-**Projected alignment.** Pass `alignment: "project"` (default `"exact"`) to `compareBehavior` or `analyzeTestPlanImpact` when the after revision extends the before revision, for example by adding members at any depth. It requires the same root ID and kind, and every before snapshot path must exist in the after snapshot with the same leaf or composition kind. Otherwise the result is `unaligned` with reason `snapshot-shape`.
+**投影對齊。** after 版本擴充 before 版本時（例如在任意深度新增成員），把 `alignment: "project"`（預設是 `"exact"`）傳給 `compareBehavior` 或 `analyzeTestPlanImpact`。它要求根 ID 和 kind 相同，而且 before 快照的每一條路徑都要存在於 after 快照裡，葉節點或 composition 的種類也相同。否則結果是 `unaligned`，原因是 `snapshot-shape`。
 
-The comparison then:
+接著比較會：
 
-- projects after snapshots onto the before shape;
-- restricts enabled events and public signals to the names the before root declares;
-- compares before observable exports by name;
-- defines a dead end as "no before-declared event is available".
+- 把 after 快照投影到 before 的結構上；
+- 把可用事件和公開 signal 限制在 before 的根宣告過的名稱；
+- 依名稱比較 before 的 observable export；
+- 把 dead end 定義成「沒有任何 before 宣告的事件可用」。
 
-Added events, signals and exports are hidden; the `interfaces` delta still reports them. Removed events, signals or exports are differences. Exploration uses only before public events over full pair states, so behavior that becomes reachable only through added events is outside this projection.
+新增的事件、signal 和 export 會被隱藏；`interfaces` 的差異仍然會列出它們。移除的事件、signal 或 export 算差異。探索只在完整的成對狀態上使用 before 的公開事件，所以只能經由新增事件到達的行為不在這個投影裡。
 
-Witness `after` observations and impact `actual` steps are projected. Results carry `alignment`. With `projection: "observables"` it still requires the shape containment and a non-empty set of before exports, hides added exports, and reports removed exports as differences. It is not weak bisimulation, refinement or a folding view: hiding events inside paths and merging states belong to the integration layer.
+witness 的 `after` 觀察和影響分析的 `actual` 步驟都是投影過的。結果帶有 `alignment`。搭配 `projection: "observables"` 時，仍然要求結構包含關係和非空的 before export 集合，隱藏新增的 export，把移除的 export 回報成差異。這不是 weak bisimulation、refinement 或摺疊檢視：在路徑中隱藏事件和合併狀態屬於整合層的工作。
 
-Shortest witnesses use UTF-16 event order. Ungated independent compositions compare the union of both revisions' dependency partitions, including changed event ownership. Full comparison also joins dependencies of each named observable across both versions; root-wide dependencies fall back to full exploration. A newly coupled group must be analyzed together. Gated/inseparable graphs use full exploration. A witness is a first example, not an inventory of every changed edge.
+最短的 witness 依 UTF-16 的事件順序排。沒有閘門的獨立 composition 比較兩個版本相依分割的聯集，包括事件歸屬的改變。完整比較也會合併每個具名 observable 在兩個版本的相依關係；涵蓋整個根的相依關係改用完整探索。新耦合在一起的群組必須一起分析。有閘門或分不開的圖用完整探索。witness 是第一個例子，不是每條改變的邊的清單。
 
-**Explicit renames.** `renameConfig(config, renames, options?)` is a pure Config transform, not an analysis. Use it to declare which names changed. Each rename is `{ kind, path?, from, to }`:
+**明確的重新命名。** `renameConfig(config, renames, options?)` 是純粹的 Config 轉換，不是分析。用它宣告哪些名稱改了。每個重新命名是 `{ kind, path?, from, to }`：
 
-- `kind` is `state`, `event`, `signal`, `observable` or `member`.
-- `path` is the lexical declaration path, such as `["defs", "merge"]`. It defaults to the root.
+- `kind` 是 `state`、`event`、`signal`、`observable` 或 `member`。
+- `path` 是宣告的詞法路徑，例如 `["defs", "merge"]`。預設是根。
 
-The transform first compiles the input. It then rewrites the declared name and every lexical reference to it, including references in parent compositions whose members resolve to that declaration: `events`, `routes`, `emits`, `finalMembers`, and predicate `member`/`is`/`event`/`name`/`signal` fields. Same-named names in other declarations, or in other namespaces of the same declaration, are left alone. Unknown metadata fields are copied verbatim. Renames apply simultaneously, so swaps work. The result is all or nothing:
+轉換先編譯輸入，再改寫宣告的名稱和每個指向它的詞法引用，包括成員解析到這個宣告的父 composition 裡的引用：`events`、`routes`、`emits`、`finalMembers`，以及 predicate 的 `member`、`is`、`event`、`name`、`signal` 欄位。其他宣告裡同名的名稱，或同一個宣告裡其他命名空間的同名名稱，都不會動。未知的 metadata 欄位照原樣複製。所有重新命名同時套用，所以可以互換名稱。結果是全有或全無：
 
-- On success it is `{ ok: true, config, changes }`. `config` is frozen and recompiled. `changes` lists each rewritten key or value by its path in the returned Config, so external anchors can be updated.
-- On failure it is `{ ok: false, diagnostics }`, with compiler diagnostics, `INVALID_RENAME` at `["renames", index, field?]` (malformed entry, unknown path, a kind the declaration lacks, an unknown or duplicate `from`, or a collision after renaming), or `VALIDATION_BUDGET_EXCEEDED`.
+- 成功時是 `{ ok: true, config, changes }`。`config` 是凍結、重新編譯過的。`changes` 依改寫後 Config 裡的路徑列出每個改寫的 key 或值，讓外部的錨點可以跟著更新。
+- 失敗時是 `{ ok: false, diagnostics }`，內容是編譯器的診斷、位在 `["renames", index, field?]` 的 `INVALID_RENAME`（格式錯誤的項目、未知的路徑、宣告沒有的 kind、未知或重複的 `from`，或重新命名之後撞名），或 `VALIDATION_BUDGET_EXCEEDED`。
 
-Options use `define`'s `validation.maxWork`, `maxDataNodes` and `maxDepth`. Behavior is not verified; call `define` on the result. To compare across a rename, rename the old Config, then compare: `compareBehavior(define(renamed.config), after)`. For impact, regenerate the prior plan from the renamed old Config with the original options. JavaScript always orders integer-like object keys first, so a renamed key keeps its position only among non-integer keys.
+選項使用 `define` 的 `validation.maxWork`、`maxDataNodes` 和 `maxDepth`。它不驗證行為；請對結果呼叫 `define`。要跨重新命名比較時，先重新命名舊的 Config 再比較：`compareBehavior(define(renamed.config), after)`。分析影響時，用原本的選項從重新命名過的舊 Config 重新產生先前的計畫。JavaScript 一律把看起來像整數的物件 key 排在前面，所以重新命名的 key 只在非整數 key 之間保持原本的位置。
 
-**Assertion comparison.** `compareAssertions` matches literal declaration path plus assertion key, including unused and reused declarations at their original lexical scope. Each entry reports `expression` (added/removed/changed/same) and `outcome` (added/removed/changed/same/unknown), with the before/after R1 results or null. Outcome compares proof status and successful applicability; witness or measured maximumSteps changes alone do not change the outcome. Incomplete matched results produce unknown. Added/removed describe presence, not truth. The report contains both verification reports (null if not started), and status complete/incomplete; results may be a partial list. Both verification passes share remaining work/snapshot/transition limits, with additional work charged for matching and comparison.
+**Assertion 比較。** `compareAssertions` 用字面的宣告路徑加上 assertion key 配對，包括沒用到和重複使用、在原本詞法範圍裡的宣告。每個項目回報 `expression`（added、removed、changed、same）和 `outcome`（added、removed、changed、same、unknown），以及事前和事後的 R1 結果或 null。outcome 比較的是證明狀態和成功時的 applicability；只有 witness 或量到的 maximumSteps 改變時，outcome 不變。配對到的結果是 incomplete 時，outcome 是 unknown。added 和 removed 描述的是存在與否，不是真假。報告包含兩份驗證報告（還沒開始時是 null），以及狀態 complete 或 incomplete；結果可能只是部分清單。兩次驗證共用剩下的 work、快照和轉移上限，配對和比較另外計 work。
 
-**Test-plan expectation impact.** `analyzeTestPlanImpact` accepts only the genuine frozen plan returned by `generateTestPlan` for the supplied before definition, not a clone, reconstructed object, or JSON import. Keep the original definition and plan together. To analyze persisted material, regenerate the plan from the pinned old Config, generator version and options after verifying its provenance. No untrusted artifact import API is provided. Compare the original plan's initial observation and every retained case's expected steps against the after definition, stopping at the first changed observation per case. Removed declared events are reported even for a disabled probe. The report includes `unchanged`, `changed` entries with scope/case/step indices (-1 initial), reason, expected/actual, `notAnalyzed` and `priorPlanStatus`. Complete means all cases of the supplied plan were compared; a prior incomplete plan remains incomplete evidence. Unaligned and incomplete reports never classify unseen cases as unchanged. New-model coverage and actual test execution are not assessed. Unchanged expectations do not authorize skipping external tests or reusing old execution evidence.
+**測試計畫預期的影響。** `analyzeTestPlanImpact` 只接受 `generateTestPlan` 針對傳入的 before definition 回傳的那份真正、凍結的計畫，不接受複製品、重建的物件或從 JSON 匯入的資料。原本的 definition 和計畫要放在一起保存。要分析持久保存的素材時，先確認它的來源，再從釘住的舊 Config、產生器版本和選項重新產生計畫。沒有提供匯入不受信任成品的 API。它拿原計畫的初始觀察和每個保留案例的預期步驟，和 after definition 比較；每個案例在第一個改變的觀察停止。移除的宣告事件即使是不可用探測也會回報。報告包含 `unchanged`、附上範圍、案例和步驟索引（初始是 -1）的 `changed` 項目、原因、預期和實際的值、`notAnalyzed` 和 `priorPlanStatus`。complete 表示傳入計畫的所有案例都比較過了；先前 incomplete 的計畫仍然是不完整的證據。unaligned 和 incomplete 的報告不會把沒看過的案例歸類成 unchanged。不評估新模型的覆蓋和實際的測試執行。預期沒有改變，不代表可以略過外部測試或重用舊的執行證據。
 
-Each API accepts optional `{ analysis: { maxWork, maxSnapshots, maxTransitions } }`, default 10,000,000 / 50,000 / 250,000, non-negative safe integers. Work charges the comparison and evaluator, not wall-clock time or serialized bytes. Behavioral counters count discovered paired representatives and compared enabled edges; assertion counters sum both proof passes; impact counts each case reset/step observation and attempted event comparison (including disabled probes). All results are immutable and JSON-compatible. Reverify parents when nested behavior changes. Revision pinning, feature mapping, adapter versioning, actual execution evidence and acceptance policy belong to the integration layer.
+每個 API 都接受選用的 `{ analysis: { maxWork, maxSnapshots, maxTransitions } }`，預設 10,000,000 / 50,000 / 250,000，必須是非負的安全整數。work 計算比較和求值器的工作量，不是牆上時間或序列化的位元組。行為比較的計數是發現的成對代表和比較過的可用邊；assertion 比較的計數是兩次證明的總和；影響分析計算每個案例的重設和每一步觀察，以及嘗試比較的事件（包括不可用探測）。所有結果都不可變，而且和 JSON 相容。巢狀的行為改變時，要重新驗證父層。版本釘選、功能對應、adapter 的版本管理、實際的執行證據和驗收政策屬於整合層。
 
-## Runtime and TypeScript
+## Runtime 和 TypeScript
 
-`Runtime<D>` exposes readonly `currentState`, `isFinal`, `isDestroyed`, `can(event: string): boolean`, typed `send(event)`, `onTransition(handler)`, `onTransition(filter, handler)`, `onBeforeDestroy(handler)`, `onAfterDestroy(handler)`, and `destroy()`. Methods are closure-backed and receiver-free.
+`Runtime<D>` 提供唯讀的 `currentState`、`isFinal`、`isDestroyed`，以及 `can(event: string): boolean`、有型別的 `send(event)`、`onTransition(handler)`、`onTransition(filter, handler)`、`onBeforeDestroy(handler)`、`onAfterDestroy(handler)` 和 `destroy()`。方法由 closure 實作，不依賴 receiver。
 
-- Each successful root macrostep commits its complete snapshot before notifying observers once. The immutable payload contains exactly `{ transition, signals, trace, runtime, send }`. Pure results omit runtime/send. The trace consists of microsteps with a member-keyed `transitions` map of recursive results and `skipped` optional-route records. FSM traces are empty.
-- Filters match any combination of source, event, and target using deep partial snapshots and own keys. The filter is copied at registration. An empty filter matches every transition, and an actual self-transition still notifies observers.
-- Final runtimes accept no events, but remain readable and can be subscribed to or destroyed. Payload send is null on final targets, otherwise the runtime's own send function. It acts on the current runtime, not a captured historical state.
-- Nested sends queue FIFO; callbacks are synchronous and observe committed state. Removed listeners are skipped and new listeners start on the next transition. Synchronous errors do not prevent other observers or queued events; one exception is rethrown by identity and multiple are aggregated. Promise rejections are the caller's responsibility.
-- Destroy requested during notification is deferred until that notification ends and discards queued work. Before-destroy callbacks can read state/final/can but cannot send, subscribe or destroy. After-destroy callbacks run after cleanup. Destroyed runtimes reject state access and operations except reading `isDestroyed` and calling unsubscribe functions. Other runtimes sharing the model are unaffected.
+- 每個成功的根 macrostep 都先提交完整的快照，再通知 observer 一次。不可變的 payload 剛好是 `{ transition, signals, trace, runtime, send }`。純函式的結果沒有 runtime 和 send。trace 由 microstep 組成，每個 microstep 有以成員 key 為索引、內容是遞迴結果的 `transitions` 表，以及記錄略過的選用路由的 `skipped`。FSM 的 trace 是空的。
+- filter 用深層的部分快照和自有 key，比對 source、event、target 的任意組合。filter 在註冊時複製。空的 filter 比對所有轉移，實際發生的自我轉移也會通知 observer。
+- final 的 runtime 不接受事件，但仍然可以讀取、訂閱或銷毀。目標是 final 時 payload 的 send 是 null，否則是 runtime 自己的 send 函式。它作用在目前的 runtime 上，不是當時擷取的歷史狀態。
+- 巢狀的 send 依 FIFO 排隊；callback 是同步的，看到的是已提交的狀態。移除的 listener 會被略過，新的 listener 從下一次轉移開始。同步的錯誤不會阻止其他 observer 或排隊的事件；只有一個例外時原樣重新丟出，多個時合併成一個。Promise 的 rejection 由呼叫端負責。
+- 通知期間要求的 destroy 延到那次通知結束才執行，並丟棄排隊的工作。before-destroy 的 callback 可以讀 state、final 和 can，但不能 send、訂閱或 destroy。after-destroy 的 callback 在清理之後執行。銷毀後的 runtime 拒絕存取狀態和其他操作，只能讀 `isDestroyed` 和呼叫取消訂閱的函式。共用同一個模型的其他 runtime 不受影響。
 
-`StateOf<T>`, `EventOf<T>`, `SignalOf<T>`, `ObservableOf<T>`, `ObservablesOf<T>` accept a Config or Definition. Literal config inference preserves nested member state unions and public names, including lexical references. Deep partial filters narrow required fields; standalone FSM filters retain declared-edge and target-specific send inference. Composition types do not simulate scheduling or reachability. Broad JSON input and deeply recursive types fall back conservatively; use `as const` or `satisfies Config` as appropriate to retain literals. All models still require runtime verification.
+`StateOf<T>`、`EventOf<T>`、`SignalOf<T>`、`ObservableOf<T>`、`ObservablesOf<T>` 接受 Config 或 Definition。從字面的 config 推導型別時，會保留巢狀成員狀態的 union 和公開名稱，包括詞法引用。深層的部分 filter 會收窄必填的欄位；單獨的 FSM filter 保留依宣告的邊和目標推導 send 的能力。Composition 的型別不模擬排程或可達性。範圍很廣的 JSON 輸入和遞迴很深的型別會保守地退回比較寬的型別；需要保留字面值時視情況使用 `as const` 或 `satisfies Config`。所有模型仍然需要 runtime 的驗證。
 
-Domain data and side effects belong in application-owned closures or stores; the core does not provide Context, guards, actions, actors, reset or direct child runtimes.
+領域資料和副作用放在應用程式自己的 closure 或 store；Core 不提供 Context、guard、action、actor、reset 或直接的子 runtime。
 
 ## Vue adapter
 
-Install Vue 3.5 within the declared peer range when using the adapter. Core does not require Vue.
+使用 adapter 時，安裝 peer 範圍內的 Vue 3.5。Core 不需要 Vue。
 
 ```sh
 pnpm add @deviltea/merifold vue
@@ -412,37 +412,37 @@ console.log(isFinal.value) // true
 dispose()
 ```
 
-The adapter directly re-exports Core and works with both standalone FSMs and recursive compositions. It observes only committed root macrosteps, not intermediate microsteps. State and completion are published from a single reactive record.
+adapter 直接 re-export Core，單獨的 FSM 和遞迴的 composition 都能用。它只觀察已提交的根 macrostep，不觀察中間的 microstep。狀態和完成與否從同一筆 reactive 紀錄發布。
 
-| Binding member | Meaning |
+| Binding 成員 | 意思 |
 | --- | --- |
-| `currentState` | Readonly computed snapshot, with nested member types |
-| `isFinal` | Readonly computed completion flag |
-| `isDisposed` | Readonly computed disposal flag |
-| `send(event)` | Typed runtime event dispatch |
-| `can(event)` | Reactive event availability, accepting arbitrary strings |
-| `dispose()` | Idempotent unsubscription, with optional ownership cleanup |
+| `currentState` | 唯讀的 computed 快照，帶有巢狀成員的型別 |
+| `isFinal` | 唯讀的 computed 完成旗標 |
+| `isDisposed` | 唯讀的 computed 已釋放旗標 |
+| `send(event)` | 有型別的 runtime 事件送出 |
+| `can(event)` | reactive 的事件可用性，接受任意字串 |
+| `dispose()` | 可重複呼叫的取消訂閱，可選擇一併清理擁有的 runtime |
 
-### Ownership and disposal
+### 擁有權和釋放
 
-By default, `useRuntime(runtime)` borrows an existing instance. An active Vue effect scope disposes the binding when stopped without destroying the runtime. Several bindings can observe the same runtime. Set `autoDestroy: true` only when the binding exclusively owns that runtime. Outside an active scope call `dispose()` manually.
+`useRuntime(runtime)` 預設借用既有的實例。啟用中的 Vue effect scope 停止時會釋放 binding，但不銷毀 runtime。多個 binding 可以觀察同一個 runtime。只有 binding 獨占那個 runtime 時才設 `autoDestroy: true`。在啟用中的 scope 之外，要手動呼叫 `dispose()`。
 
-External runtime destruction marks the binding disposed. Disposal retains the last observed snapshot and final flag, makes can return false, and rejects send. A disposed binding is not reusable. Errors from runtime destruction propagate; cleanup still takes place. Binding an already destroyed runtime is rejected.
+runtime 從外部被銷毀時，binding 會標成已釋放。釋放後保留最後觀察到的快照和 final 旗標，can 回傳 false，send 會被拒絕。已釋放的 binding 不能重用。銷毀 runtime 時的錯誤會往外傳，但清理仍然會完成。綁定已經銷毀的 runtime 會被拒絕。
 
-Core queries, including `getObservables(definition, currentState.value)`, are also re-exported. Compute named Boolean observations on demand (for example with Vue computed); the binding does not eagerly evaluate them on each transition.
+Core 的查詢（包括 `getObservables(definition, currentState.value)`）也會 re-export。需要時再計算具名的布林觀察值（例如用 Vue 的 computed）；binding 不會在每次轉移時主動求值。
 
-Vue is an optional external peer; the adapter does not implement its own transition, routing, or final-state logic.
+Vue 是選用的外部 peer；adapter 不自己實作轉移、路由或 final 狀態的邏輯。
 
-See the [migration guide](https://github.com/DevilTea/specdesk/blob/main/packages/merifold/docs/migration/tiny-state-machine-composition.md) for the changes from `useMachine` and the 0.0.5 Core APIs.
+從 `useMachine` 和 0.0.5 Core API 的改變見[遷移指南](https://github.com/DevilTea/specdesk/blob/main/packages/merifold/docs/migration/tiny-state-machine-composition.md)。
 
 
-## Migration and verification
+## 遷移和驗證
 
-See the [0.0.5 migration guide](https://github.com/DevilTea/specdesk/blob/main/packages/merifold/docs/migration/tiny-state-machine-composition.md). Merifold is a single package; Vue is an optional subpath. No legacy API aliases are retained. The formerly metadata-only `observables` key is now semantic; migrate unrelated metadata to another key. Test-plan formatVersion 2 requires root observable maps at initial and every step (empty when absent). Regenerate version 1 material from pinned original inputs; this does not establish reuse of old execution evidence.
+見 [0.0.5 遷移指南](https://github.com/DevilTea/specdesk/blob/main/packages/merifold/docs/migration/tiny-state-machine-composition.md)。Merifold 是單一套件；Vue 是選用的 subpath。不保留舊 API 的別名。以前只當 metadata 的 `observables` key 現在有語意了；不相關的 metadata 請移到別的 key。測試計畫 formatVersion 2 要求初始和每一步都有根 observable 表（沒有時是空表）。version 1 的素材要從釘住的原始輸入重新產生；這不代表舊的執行證據可以重用。
 
-Run `pnpm packages:check` and `pnpm packages:mutation:merifold` from the repository root. The test suite includes independent generated graph and routing oracles, schema parity, TypeScript contracts, Vue integration, and isolated packed-consumer installation. These are tests, not a formal proof of the library implementation.
+從 repo root 執行 `pnpm packages:check` 和 `pnpm packages:mutation:merifold`。測試包括獨立產生的圖和路由 oracle、schema 一致性、TypeScript 契約、Vue 整合，以及在隔離環境安裝打包後的套件的使用端測試。這些是測試，不是函式庫實作的形式證明。
 
-## License
+## 授權
 
 [MIT](https://github.com/DevilTea/specdesk/blob/main/packages/merifold/LICENSE) License © 2023-PRESENT [DevilTea](https://github.com/DevilTea)
 

@@ -1,17 +1,17 @@
-# M2 — structural inspection
+# M2：結構檢視
 
-Status: accepted on 2026-12-06 (Asia/Taipei); implementation verified.
+狀態：2026-12-06（Asia/Taipei）接受；實作已驗證。
 
-The synchronous `inspectDefinition(input: unknown)` validates JSON shape, graph topology, lexical resolution, call argument keys, expression/predicate domain compatibility and result shape. It returns one of:
+同步的 `inspectDefinition(input: unknown)` 驗證 JSON 結構、圖的拓樸、詞法解析、call 參數的 key、運算式和 predicate 的值域相容性，以及 result 的結構。它回傳下面其中一種：
 
-- `structurally-valid`: diagnostics, three static graph projections and unresolved narrowing obligations; not semantic validity.
-- `invalid`: structural diagnostics; projections/obligations available if schema shape was recognized. Missing references are diagnosed instead of fabricating graph vertices.
-- `incomplete`: inspection resource limit; no validity assertion.
+- `structurally-valid`：診斷、三種靜態的圖投影，以及還沒解決的收窄義務；不代表語意上合法。
+- `invalid`：結構診斷；認得 schema 結構時，也提供投影和義務。缺少的引用會給診斷，不會捏造圖的頂點。
+- `incomplete`：碰到檢視的資源上限；不宣稱合法與否。
 
-All declared definitions, nodes, bindings and assertions are checked, even when not demanded in execution. Control-flow edges are distinguished by source path. Dependency edges point from consumer to dependency; definition calls resolve lexically at declaration site. Constraints may call pure decisions or local bindings based on local inputs; result references are restricted to assertion expressions and guards, including nested projections. Record equality is not supported by the scalar predicate vocabulary.
+所有宣告的 definition、節點、binding 和 assertion 都會檢查，即使執行時用不到。控制流的邊依來源路徑區分。相依邊從使用的一方指向被依賴的一方；definition 的 call 在宣告的位置做詞法解析。限制條件可以呼叫純的決策，或依賴本地輸入的本地 binding；result 引用只能出現在 assertion 運算式和 guard 裡，包括巢狀的投影。純量 predicate 的詞彙不支援 record 相等。
 
-Narrowing obligations represent broader numeric/enum domains that cannot be accepted solely from type shape. Disjoint enum values remain same-kind compatibility, not automatic structural errors; downstream verification checks path-sensitive membership. A record narrowing obligation identifies the expression and the field. Both arguments and returned values are checked. At M2 no solver or public validated runtime handle existed; M3 added internal execution and M4 established mandatory verification.
+收窄義務表示比較寬的數值或 enum 值域，光看型別結構沒辦法接受。不相交的 enum 值仍然算同種類相容，不會自動變成結構錯誤；下游的驗證會檢查跟路徑相關的成員資格。record 的收窄義務會指出運算式和欄位。參數和回傳值都會檢查。M2 時還沒有 solver，也沒有公開的已驗證 runtime handle；M3 加上內部的執行，M4 建立強制驗證。
 
-Internal resolution uses an owned frozen JSON snapshot, per-declaration scopes and per-expression resolved call targets/types. Bindings are inferred in dependency order; all three cycle checks are iterative DFS. Shape inspection uses the accepted frozen JSON Schema with an interpreter limited to its used keywords; Ajv is solely a development oracle. Snapshot and shape inspection use bounded depth/work limits; exhaustion is not proof of invalidity. Non-JSON values, getters, sparse arrays and cycles in supplied data are rejected. Arbitrary hostile Proxy trap execution is not a supported safety boundary.
+內部解析使用自己擁有的凍結 JSON 快照、每個宣告各自的範圍，以及每個運算式解析好的 call 目標和型別。binding 依相依順序推導；三種循環檢查都是迭代式的 DFS。結構檢視使用接受的凍結 JSON Schema，搭配只支援它用到的關鍵字的直譯器；Ajv 只當開發用的 oracle。快照和結構檢視都有 depth 和 work 的上限；用完上限不代表不合法。傳入資料裡的非 JSON 值、getter、稀疏陣列和循環都會被拒絕。執行任意惡意的 Proxy trap 不在支援的安全邊界內。
 
-M3 uses the internal resolved structure. M4 discharges input, call, output and integrality/membership obligations. Public execution requires mandatory semantic verification.
+M3 使用內部解析好的結構。M4 證明輸入、call、輸出，以及整數性和成員資格的義務。公開的執行需要強制的語意驗證。
