@@ -8,6 +8,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const host = '127.0.0.1'
 const temporaryDirectory = await mkdtemp(join(tmpdir(), 'specdesk-package-smoke-'))
@@ -53,11 +54,13 @@ async function waitForHealth(port, server, output) {
 	throw new Error(`Packed specdesk server did not become ready within 15 seconds.\n${output()}`)
 }
 
-// 在 repo 根目錄執行 pnpm（pack 會先跑 prepack），回傳目的地目錄裡唯一的 tarball。
+// 在 repo 根目錄執行 pnpm pack，回傳目的地目錄裡唯一的 tarball。pack 不跑 lifecycle script（prepack 的建置）：打包之前
+// 先用 scripts/build.mjs --if-stale 確認建置產物和原始碼一致（不一致就重建；CI 設定 SPECDESK_REQUIRE_PREBUILT=1 時直接
+// 失敗），pnpm check 前面已經建置過的產物不再建置一次。
 function packOne(args, label) {
 	const destination = args[args.indexOf('--pack-destination') + 1]
 	mkdirSync(destination, { recursive: true })
-	execFileSync('pnpm', args, { cwd: new URL('..', import.meta.url), stdio: 'pipe' })
+	execFileSync('pnpm', ['--config.ignore-scripts=true', ...args], { cwd: new URL('..', import.meta.url), stdio: 'pipe' })
 	const tarballs = readdirSync(destination).filter(file => file.endsWith('.tgz'))
 	if (tarballs.length !== 1) throw new Error(`pnpm pack produced ${tarballs.length} ${label} tarballs.`)
 	return join(destination, tarballs[0])
@@ -83,6 +86,7 @@ try {
 	// specdesk 依賴 workspace 裡的 packages/merifold（workspace:*）：npm pack 不會改寫 workspace: 協定，所以用 pnpm pack，
 	// 打出來的 package.json 是具體版本。merifold 也從這個 commit 打包，和 specdesk 一起裝進 workspace 外的目錄，確認跑的是
 	// 這個 commit 的 merifold，不是 registry 上的版本。
+	execFileSync(process.execPath, [fileURLToPath(new URL('build.mjs', import.meta.url)), '--if-stale'], { cwd: new URL('..', import.meta.url), stdio: 'inherit' })
 	const tarballPath = packOne(['pack', '--pack-destination', join(packDirectory, 'specdesk')], 'specdesk')
 	const merifoldTarballPath = packOne(['--filter', '@deviltea/merifold', 'pack', '--pack-destination', join(packDirectory, 'merifold')], 'merifold')
 	const merifoldVersion = JSON.parse(await readFile(new URL('../packages/merifold/package.json', import.meta.url), 'utf8')).version
