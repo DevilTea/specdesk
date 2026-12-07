@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-// The pnpm workspace root (packageManager, pnpm-workspace.yaml, .npmrc) is the repository root.
+// pnpm workspace 的 root（packageManager、pnpm-workspace.yaml、.npmrc）是 repo 的 root。
 const repository = fileURLToPath(new URL('../..', import.meta.url))
 const pkg = resolve(root, 'merifold')
 const work = mkdtempSync(join(tmpdir(), 'deviltea-merifold-consumer-'))

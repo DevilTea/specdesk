@@ -10,9 +10,9 @@ assert(id && path && extra.length === 0, 'Expected package ID and exact tarball 
 const tarball = resolve(path)
 const entry = packageEntry(id)
 const directory = join(workspaceRoot, entry.directory)
-// Package tooling (publint, tsc, the Merifold consumer contract) lives in the packages/ tooling workspace.
-// The deviltea-labs root put these binaries on PATH for every package script; pnpm only adds the package's own
-// and the repository root's node_modules/.bin, so the consumer contracts get the tooling binaries explicitly.
+// 套件的工具（publint、tsc、Merifold 的 consumer contract）在 packages/ 的工具專案。deviltea-labs 的 root 會讓每個
+// 套件 script 的 PATH 都有這些工具；pnpm 只加套件自己和 repo root 的 node_modules/.bin，所以這裡明確把工具的
+// bin 加進 consumer contract 的 PATH。
 const toolingRoot = join(workspaceRoot, 'packages')
 const toolingPath = [join(toolingRoot, 'node_modules', '.bin'), process.env.PATH].filter(Boolean)
 	.join(delimiter)

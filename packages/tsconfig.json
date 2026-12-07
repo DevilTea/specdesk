@@ -1,8 +1,7 @@
 {
-	// Fallback for files under packages/ that no package tsconfig includes (for example
-	// verdifold/fixtures). Without it, tools that resolve the nearest tsconfig walk up to the
-	// specdesk app's tsconfig.json, which extends the generated .nuxt/tsconfig.json. Stryker sandboxes
-	// (.stryker-tmp) are deliberately not excluded: their copied fixtures need this fallback too.
+	// packages/ 底下沒有被套件 tsconfig 涵蓋的檔案（例如 verdifold/fixtures）用這份設定。少了它，找最近一份
+	// tsconfig 的工具會往上找到 specdesk app 的 tsconfig.json，那份 extends 產生出來的 .nuxt/tsconfig.json。
+	// 刻意不排除 Stryker 的 sandbox（.stryker-tmp）：裡面複製過去的 fixtures 也要用這份設定。
 	"extends": "@deviltea/tsconfig/node-bundler",
 	"compilerOptions": {
 		"noEmit": true

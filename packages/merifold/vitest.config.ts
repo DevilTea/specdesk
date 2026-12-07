@@ -1,10 +1,10 @@
 import { configDefaults, defineConfig } from 'vitest/config'
 
-// Coverage and type-test settings moved from the deviltea-labs root vitest.config.ts
-// (DevilTea/deviltea-labs@1cf5f8c), scoped to this package's published runtime source.
+// coverage 和型別測試的設定從 deviltea-labs root 的 vitest.config.ts（DevilTea/deviltea-labs@1cf5f8c）搬來，
+// 範圍縮小到這個套件發布出去的執行時原始碼。
 export default defineConfig({
 	test: {
-		// Package-local mutation sandboxes contain copied and instrumented tests.
+		// 套件裡的 mutation sandbox 有複製並插樁過的測試，不要跑到。
 		exclude: [...configDefaults.exclude, '**/.stryker-tmp/**'],
 		include: ['src/**/*.unit.test.ts'],
 		coverage: {
@@ -17,8 +17,7 @@ export default defineConfig({
 				'**/dist/**',
 			],
 			excludeAfterRemap: true,
-			// CI/agent environments default the text reporter to skip complete files.
-			// Keep them visible so this is a per-file report, not just a summary.
+			// CI 和 agent 環境的 text reporter 預設會略過 100% 的檔案；保留它們，報告才看得到每個檔案，不只是總結。
 			reporter: [
 				['text', { skipFull: false }],
 				'html',
