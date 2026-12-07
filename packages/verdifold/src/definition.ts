@@ -2,6 +2,7 @@ import type { EvaluationResult, TraceResult } from './evaluation-types'
 import type { ResolvedStructure } from './structure'
 import type { Definition, Diagnostic } from './types'
 import { evaluateInternal, traceInternal } from './evaluation'
+import { EvaluationBudget, EvaluationLimit, finiteInputs } from './finite-inputs'
 import { and, lowerDefinition, not, or } from './lowering'
 import { InspectionLimit } from './shape'
 import { solve } from './solver'
@@ -25,6 +26,11 @@ export function getStructure(definition: ValidatedDefinition): ResolvedStructure
 }
 function diagnostic(code: string, message: string, details?: Record<string, unknown>, path: Diagnostic['path'] = []): Diagnostic {
 	return { code, severity: 'error', path, message, ...(details ? { details } : {}) }
+}
+function admit(structure: ResolvedStructure): CreateDefinitionResult {
+	const data = Object.freeze({ definition: structure.definition }) as ValidatedDefinition
+	handles.set(data, structure)
+	return { valid: true, status: 'valid', data, diagnostics: [] }
 }
 function incomplete(): CreateDefinitionResult {
 	return { valid: false, status: 'unverified', diagnostics: [diagnostic('VERIFICATION_LIMIT', 'Mandatory verification exceeded its resource limit')] }
@@ -82,15 +88,67 @@ export function verify(structure: ResolvedStructure, maxSolverWork?: number, max
 			return { valid: false, status: 'unverified', diagnostics: [diagnostic('VERIFICATION_MISMATCH', 'Solver witness could not be independently replayed')] }
 		if (unknown)
 			return incomplete()
-		const data = Object.freeze({ definition: structure.definition }) as ValidatedDefinition
-		handles.set(data, structure)
-		return { valid: true, status: 'valid', data, diagnostics: [] }
+		return admit(structure)
 	}
 	catch (error) {
 		if (error instanceof SolverLimit || error instanceof RangeError)
 			return incomplete()
 		throw error
 	}
+}
+
+/** An exact alternative proof for bounded finite inputs. No unchecked public execution. */
+export function verifyFinite(structure: ResolvedStructure, budget = new EvaluationBudget(), maxCombinations?: number): CreateDefinitionResult {
+	const assignments = finiteInputs(structure.definition.inputs, maxCombinations)
+	if (!assignments)
+		return incomplete()
+	let undefinedContract: Diagnostic | undefined
+	let bodyFailure: Diagnostic | undefined
+	let nonempty = false
+	let complete = true
+	try {
+		for (const inputs of assignments) {
+			budget.tick()
+			const result = evaluateInternal(structure, inputs, budget)
+			if (result.success) {
+				nonempty = true
+				continue
+			}
+			const failure = result.diagnostics[0]!
+			const invocation = failure.details?.invocationPath
+			const root = Array.isArray(invocation) && invocation.length === 0
+			if (root && failure.code === 'INPUT_CONSTRAINT')
+				continue
+			if (failure.code === 'INPUT_INSPECTION_LIMIT' || failure.code === 'INPUT_INVALID' || (root && failure.code === 'INPUT_DOMAIN'))
+				return incomplete()
+			const details = { witness: { inputs }, runtimeDiagnostic: failure }
+			if (failure.details?.rootPhase === 'input') {
+				undefinedContract ??= diagnostic('INPUT_CONTRACT_UNDEFINED', 'Input contract evaluation fails for a raw input', details, failure.path)
+			}
+			else if (failure.details?.rootPhase === 'body') {
+				nonempty = true
+				bodyFailure ??= diagnostic('DECISION_NOT_TOTAL', 'Execution fails for a legal input', details, failure.path)
+			}
+			else {
+				return incomplete()
+			}
+			if (undefinedContract && bodyFailure)
+				break
+		}
+	}
+	catch (error) {
+		if (!(error instanceof EvaluationLimit || error instanceof RangeError))
+			throw error
+		complete = false
+	}
+	const violations = [
+		undefinedContract,
+		complete && !nonempty ? diagnostic('INPUT_DOMAIN_EMPTY', 'No raw input satisfies the input contract', undefined, ['constraints']) : undefined,
+		bodyFailure,
+	].filter((item): item is Diagnostic => item !== undefined)
+	if (violations.length)
+		return { valid: false, status: 'invalid', diagnostics: violations }
+	return complete ? admit(structure) : incomplete()
 }
 
 export function createDefinition(input: unknown): CreateDefinitionResult {
@@ -100,7 +158,10 @@ export function createDefinition(input: unknown): CreateDefinitionResult {
 			return { valid: false, status: 'invalid', diagnostics: [resolved.diagnostic] }
 		if (resolved.structure.diagnostics.length)
 			return { valid: false, status: 'invalid', diagnostics: resolved.structure.diagnostics }
-		return verify(resolved.structure)
+		const result = verify(resolved.structure)
+		return !result.valid && result.status === 'unverified' && result.diagnostics[0]?.code === 'VERIFICATION_LIMIT'
+			? verifyFinite(resolved.structure)
+			: result
 	}
 	catch (error) {
 		if (error instanceof InspectionLimit || error instanceof RangeError)

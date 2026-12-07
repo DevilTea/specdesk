@@ -6,6 +6,7 @@ import type { ResolvedStructure } from './structure'
 import type { Assertion, Diagnostic, Expression, SourcePath } from './types'
 import { getStructure } from './definition'
 import { replayAssertion, replayCounterfactual, traceInternal } from './evaluation'
+import { EvaluationBudget, EvaluationLimit, finiteInputs } from './finite-inputs'
 import { pathKey, queryDiagnostic, validPath } from './graph'
 import { and, lowerDefinition, targetKey } from './lowering'
 import { solve } from './solver'
@@ -40,6 +41,7 @@ export interface AnalysisReport {
 	results: readonly AnalysisItem[]
 	diagnostics: readonly Diagnostic[]
 }
+const ANALYSIS_LIMIT_MESSAGE = 'Analysis exceeded its resource limit'
 type Scope = ResolvedStructure['root']
 function read(root: unknown, path: SourcePath): unknown {
 	let current = root
@@ -134,7 +136,7 @@ export function analyzeInternal(definition: ValidatedDefinition, query: Analysis
 			results.push(pending('query-error', queryDiagnostic('QUERY_INVALID', 'Invalid analysis target')))
 			continue
 		}
-		const unknown = (message = 'Analysis exceeded its resource limit', vacuous: boolean | 'unknown' = 'unknown'): AnalysisItem => pending('unknown', queryDiagnostic('ANALYSIS_INCOMPLETE', message, target.path), vacuous)
+		const unknown = (message = ANALYSIS_LIMIT_MESSAGE, vacuous: boolean | 'unknown' = 'unknown'): AnalysisItem => pending('unknown', queryDiagnostic('ANALYSIS_INCOMPLETE', message, target.path), vacuous)
 		try {
 			if (kind === 'reachability' || kind === 'shadowing') {
 				const lowered = kind === 'reachability'
@@ -219,9 +221,101 @@ export function analyzeInternal(definition: ValidatedDefinition, query: Analysis
 			results.push(unknown())
 		}
 	}
+	return summarize(results)
+}
+function summarize(results: readonly AnalysisItem[]): AnalysisReport {
 	const diagnostics = results.flatMap(item => 'diagnostic' in item ? [item.diagnostic] : [])
 	return { status: results.some(item => item.verdict === 'query-error') ? 'invalid' : results.some(item => item.verdict === 'unknown' || ('vacuous' in item && item.vacuous === 'unknown' && item.verdict !== 'invalid')) ? 'incomplete' : 'complete', results, diagnostics }
 }
+
+/** Independent bounded exhaustive analysis. Undefined means the proof could not complete. */
+export function analyzeFiniteTarget(structure: ResolvedStructure, kind: AnalysisQuery['kind'], target: AnalysisTarget, budget = new EvaluationBudget(), maxCombinations?: number): AnalysisItem | undefined {
+	const scope = selector(structure, kind, target)
+	const assignments = finiteInputs(structure.definition.inputs, maxCombinations)
+	if (!scope || !assignments)
+		return undefined
+	let matched: Evidence | undefined
+	let invalid: { witness: Evidence, diagnostic: Diagnostic } | undefined
+	let applicable = false
+	const universal = kind === 'assertion' && scope.definition.assertions![target.path.at(-1) as string]!.kind === 'forall'
+	try {
+		for (const inputs of assignments) {
+			budget.tick()
+			const replay = kind === 'assertion' ? replayAssertion(structure, inputs, target, budget) : undefined
+			const traced = kind === 'assertion' ? undefined : traceInternal(structure, inputs, 100_000, budget)
+			const result = replay?.result ?? traced!.result
+			if (!result.success) {
+				const failure = result.diagnostics[0]
+				const invocation = failure?.details?.invocationPath
+				if (failure?.code === 'INPUT_CONSTRAINT' && Array.isArray(invocation) && invocation.length === 0)
+					continue
+				return undefined
+			}
+			const witness = evidence(inputs, result)!
+			if (kind === 'assertion') {
+				const assertion = replay?.assertion
+				if (!assertion || assertion.status === 'not-applicable')
+					continue
+				if (assertion.status === 'invalid') {
+					invalid ??= { witness, diagnostic: assertion.diagnostic }
+					applicable ||= assertion.applicable === true
+				}
+				else {
+					applicable = true
+					if (assertion.status === (universal ? 'violated' : 'satisfied'))
+						matched ??= witness
+				}
+				// Faults take precedence over both proof and counterexample.
+				if (invalid && applicable)
+					return { target, kind, verdict: 'invalid', vacuous: false, ...invalid }
+			}
+			else {
+				if (traced!.events.some(event => matchesEvent(target, event))) {
+					return kind === 'reachability'
+						? { target, kind, verdict: 'reachable', witness }
+						: { target, kind, verdict: 'not-shadowed' }
+				}
+				if (traced!.status !== 'complete')
+					return undefined
+				if (kind === 'shadowing' && !matched) {
+					const possible = replayCounterfactual(structure, inputs, target, budget)
+					if (!possible.result.success)
+						return undefined
+					if (possible.matches === true)
+						matched = witness
+				}
+			}
+		}
+	}
+	catch (error) {
+		if (!(error instanceof EvaluationLimit || error instanceof RangeError))
+			throw error
+		return undefined
+	}
+	if (kind === 'reachability')
+		return { target, kind, verdict: 'unreachable' }
+	if (kind === 'shadowing')
+		return matched ? { target, kind, verdict: 'shadowed', witness: matched } : { target, kind, verdict: 'not-shadowed' }
+	if (invalid)
+		return { target, kind, verdict: 'invalid', vacuous: applicable ? false : 'unknown', ...invalid }
+	if (matched) {
+		return universal
+			? { target, kind, verdict: 'violated', vacuous: false, counterexample: matched }
+			: { target, kind, verdict: 'satisfied', vacuous: false, witness: matched }
+	}
+	return { target, kind, verdict: universal ? 'satisfied' : 'violated', vacuous: !applicable }
+}
+
 export function analyze(definition: ValidatedDefinition, query: AnalysisQuery): AnalysisReport {
-	return analyzeInternal(definition, query)
+	const report = analyzeInternal(definition, query)
+	const structure = getStructure(definition)
+	if (!structure || !report.results.some(item => item.verdict === 'unknown' && item.diagnostic.message === ANALYSIS_LIMIT_MESSAGE))
+		return report
+	const budget = new EvaluationBudget()
+	const results = report.results.map(item =>
+		item.verdict === 'unknown' && item.diagnostic.message === ANALYSIS_LIMIT_MESSAGE
+			? analyzeFiniteTarget(structure, item.kind, item.target, budget) ?? item
+			: item,
+	)
+	return summarize(results)
 }

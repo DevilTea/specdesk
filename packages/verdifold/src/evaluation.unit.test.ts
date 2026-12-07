@@ -4,6 +4,7 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { orderDiscount } from '../fixtures/order-discount'
 import { evaluateInternal, replayAssertion, replayCounterfactual, traceInternal } from './evaluation'
+import { EvaluationBudget, EvaluationLimit } from './finite-inputs'
 import { resolveStructure } from './structure'
 
 const bool = (value: boolean): Literal => ({ type: 'boolean', value })
@@ -463,5 +464,37 @@ describe('invocation-specific replay and rejection provenance', () => {
 				result: { success: false, diagnostics: [{ code: 'INPUT_INSPECTION_LIMIT', path: ['inputs'], details: { inputPath: [], rootPhase: 'input' } }] },
 				events: [{ kind: 'invocation-start' }, { kind: 'input-checked', path: ['inputs'], success: false }, { kind: 'invocation-end', success: false }],
 			})
+	})
+})
+
+describe('bounded replay cost', () => {
+	it('charges input and output enum cardinality independently of expression count', () => {
+		const small = { type: 'enum', values: ['ok'] } as const
+		const large = { type: 'enum', values: ['ok', ...Array.from({ length: 200 }, (_, index) => `tag-${index}`)] } as const
+		const inputs = { x: enumeration('ok') }
+		const makeInput = (domain: typeof small | typeof large) => resolved(decision(bool(true), { inputs: { x: domain } }))
+		const makeOutput = (domain: typeof small | typeof large) => resolved(decision(enumeration('ok'), { output: domain }))
+		expect(evaluateInternal(makeInput(small), inputs, new EvaluationBudget(100)))
+			.toMatchObject({ success: true })
+		expect(evaluateInternal(makeOutput(small), {}, new EvaluationBudget(100)))
+			.toMatchObject({ success: true })
+		expect(() => evaluateInternal(makeInput(large), inputs, new EvaluationBudget(100)))
+			.toThrow(EvaluationLimit)
+		expect(() => evaluateInternal(makeOutput(large), {}, new EvaluationBudget(100)))
+			.toThrow(EvaluationLimit)
+	})
+	it('charges exact literal length and input operand length, not just node count', () => {
+		const numeric = { type: 'number' } as const
+		const long = decimal('1'.repeat(250))
+		const literal = resolved(decision(long, { output: numeric }))
+		const operand = resolved(decision(bool(true), { inputs: { x: numeric }, constraints: [eq({ input: 'x' }, { input: 'x' })] }))
+		expect(() => evaluateInternal(literal, {}, new EvaluationBudget(100)))
+			.toThrow(EvaluationLimit)
+		expect(() => evaluateInternal(operand, { x: long }, new EvaluationBudget(100)))
+			.toThrow(EvaluationLimit)
+		expect(evaluateInternal(literal, {}, new EvaluationBudget(1000)))
+			.toMatchObject({ success: true, output: long })
+		expect(evaluateInternal(operand, { x: long }, new EvaluationBudget(1000)))
+			.toMatchObject({ success: true, output: bool(true) })
 	})
 })

@@ -307,3 +307,113 @@ describe('symbolic simplification and enum output boundaries', () => {
 		}
 	})
 })
+
+describe('ordered symbolic demand boundaries', () => {
+	it('does not demand a later record field or argument after an earlier call has failed', () => {
+		const fail = decision(b(true), {
+			inputs: { x: { type: 'boolean' } },
+			constraints: [eq(input('x'), b(true))],
+		})
+		const pass = decision(b(true))
+		const combine = decision(input('second'), { inputs: { first: { type: 'boolean' }, second: { type: 'boolean' } } })
+		const first: Expression = { op: 'call', decision: 'fail', args: { x: input('x') } }
+		const second: Expression = { op: 'call', decision: 'pass', args: {} }
+		const values: { expression: Expression, output: Definition['output'], secondPath: (string | number)[] }[] = [
+			{
+				expression: { record: { first, second } },
+				output: { type: 'record', fields: { first: { type: 'boolean' }, second: { type: 'boolean' } } },
+				secondPath: ['nodes', 'end', 'value', 'record', 'second'],
+			},
+			{
+				expression: { op: 'call', decision: 'combine', args: { first, second } },
+				output: { type: 'boolean' },
+				secondPath: ['nodes', 'end', 'value', 'args', 'second'],
+			},
+		]
+		for (const { expression, output, secondPath } of values) {
+			const structure = resolved(decision(expression, { inputs: { x: { type: 'boolean' } }, defs: { fail, pass, combine }, output }))
+			const lowered = lowerDefinition(structure, undefined, { observe: true })
+			const target = { path: ['defs', 'pass'], invocationPath: [secondPath] }
+			for (const x of [false, true]) {
+				const inputs = { x: b(x) }
+				const replay = traceInternal(structure, inputs)
+				expect(replay.result.success)
+					.toBe(x)
+				expect(replay.events.some(event => event.kind === 'invocation-start' && targetKey(event) === targetKey(target)))
+					.toBe(x)
+				expect(satisfiable(lowered, inputs, lowered.body.defined))
+					.toBe(x)
+				expect(satisfiable(lowered, inputs, lowered.reach.get(targetKey(target)) ?? false))
+					.toBe(x)
+			}
+		}
+	})
+	it('distinguishes the selected nested assertion occurrence from an identical call elsewhere', () => {
+		const leaf = decision(input('x'), {
+			inputs: { x: { type: 'boolean' } },
+			assertions: { must: { kind: 'forall', assert: eq({ result: true }, b(true)) } },
+		})
+		const asCall = (x: Expression): Expression => ({ op: 'call', decision: 'leaf', args: { x } })
+		const structure = resolved(decision(b(true), {
+			inputs: { select: { type: 'boolean' }, x: { type: 'boolean' } },
+			defs: { leaf },
+			entry: 'choose',
+			nodes: {
+				choose: { kind: 'branch', cases: [{ condition: eq(input('select'), b(true)), then: 'yes' }], fallback: 'no' },
+				yes: { kind: 'result', value: asCall(input('x')) },
+				no: { kind: 'result', value: asCall(b(true)) },
+			},
+		}))
+		const target = { path: ['defs', 'leaf', 'assertions', 'must'], invocationPath: [['nodes', 'yes', 'value']] }
+		const lowered = lowerDefinition(structure, undefined, { assertion: target })
+		expect(lowered.assertion)
+			.toBeDefined()
+		for (const select of [false, true]) {
+			for (const x of [false, true]) {
+				const inputs = { select: b(select), x: b(x) }
+				const expected = { applicable: select, satisfied: select && x, violated: select && !x, invalid: false }
+				for (const key of ['applicable', 'satisfied', 'violated', 'invalid'] as const) {
+					expect(satisfiable(lowered, inputs, lowered.assertion![key], true))
+						.toBe(expected[key])
+				}
+			}
+		}
+	})
+})
+
+it('retains counterfactual shadow formulas for branches behind a constant-true predecessor', () => {
+	const child = decision(b(true), {
+		inputs: { x: { type: 'boolean' } },
+		entry: 'choose',
+		nodes: {
+			choose: { kind: 'branch', cases: [
+				{ condition: eq(input('x'), input('x')), then: 'yes' },
+				{ condition: eq(input('x'), b(true)), then: 'shadow' },
+			], fallback: 'no' },
+			yes: { kind: 'result', value: b(true) },
+			shadow: { kind: 'result', value: b(false) },
+			no: { kind: 'result', value: b(false) },
+		},
+	})
+	const structure = resolved(decision(b(false), {
+		inputs: { select: { type: 'boolean' }, x: { type: 'boolean' } },
+		defs: { child },
+		entry: 'choose',
+		nodes: {
+			choose: { kind: 'branch', cases: [{ condition: eq(input('select'), b(true)), then: 'yes' }], fallback: 'no' },
+			yes: { kind: 'result', value: { op: 'call', decision: 'child', args: { x: input('x') } } },
+			no: { kind: 'result', value: b(false) },
+		},
+	}))
+	const target = { path: ['defs', 'child', 'nodes', 'choose', 'cases', 1, 'then'], invocationPath: [['nodes', 'yes', 'value']] }
+	const lowered = lowerDefinition(structure, undefined, { shadow: target, observe: true })
+	for (const select of [false, true]) {
+		for (const x of [false, true]) {
+			const inputs = { select: b(select), x: b(x) }
+			expect(satisfiable(lowered, inputs, lowered.shadow))
+				.toBe(select && x)
+			expect(satisfiable(lowered, inputs, lowered.reach.get(targetKey(target)) ?? false))
+				.toBe(false)
+		}
+	}
+})

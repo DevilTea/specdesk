@@ -1,4 +1,5 @@
 import type { AnalysisTarget, EvaluationResult, RuntimeInputs, RuntimeValue, TraceEvent, TraceResult } from './evaluation-types'
+import type { EvaluationBudget } from './finite-inputs'
 import type { ResolvedStructure } from './structure'
 import type { Diagnostic, Expression, Literal, Predicate, SourcePath } from './types'
 import { predicateSteps } from './predicate'
@@ -21,11 +22,12 @@ type Task<T> = Generator<Task<unknown>, T, unknown>
 function* request<T>(task: Task<T>): Task<T> {
 	return (yield task) as T
 }
-function run<T>(root: Task<T>): T {
+function run<T>(root: Task<T>, budget?: EvaluationBudget): T {
 	const stack: Task<unknown>[] = [root]
 	let value: unknown
 	let failed = false
 	while (stack.length) {
+		budget?.tick()
 		const current = stack.at(-1)!
 		try {
 			const step = failed ? current.throw(value) : current.next(value)
@@ -74,6 +76,7 @@ interface InvocationResult {
 }
 export type AssertionReplay = { status: 'not-applicable' | 'satisfied' | 'violated' } | { status: 'invalid', diagnostic: Diagnostic, applicable?: boolean }
 interface EngineOptions {
+	budget?: EvaluationBudget
 	traceLimit?: number
 	assertion?: { target: AnalysisTarget, report: (result: AssertionReplay) => void }
 	counterfactual?: { target: AnalysisTarget, report: (value: boolean) => void }
@@ -84,6 +87,7 @@ function execute(structure: ResolvedStructure, raw: unknown, options: EngineOpti
 	const events: TraceEvent[] = []
 	const active: Frame[] = []
 	const limit = options.traceLimit
+	const budget = options.budget
 	if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0))
 		throw new TypeError('traceLimit must be a nonnegative safe integer')
 	let truncated = false
@@ -106,8 +110,10 @@ function execute(structure: ResolvedStructure, raw: unknown, options: EngineOpti
 		})
 	}
 	function* expression(frame: Frame, expr: Expression, path: SourcePath): Task<RuntimeValue> {
-		if ('type' in expr)
+		if ('type' in expr) {
+			budget?.tick(typeof expr.value === 'string' ? expr.value.length + 1 : 1)
 			return expr
+		}
 		if ('input' in expr)
 			return own(frame.inputs, expr.input)
 		if ('binding' in expr) {
@@ -143,12 +149,19 @@ function execute(structure: ResolvedStructure, raw: unknown, options: EngineOpti
 		return frame.assertionResult ?? invariant('result reference outside analysis')
 	}
 	function* predicate(frame: Frame, pred: Predicate, path: SourcePath): Task<boolean> {
-		const observe = limit === undefined ? undefined : (p: Predicate, source: SourcePath, value: boolean): void => emit(frame, source, { kind: 'predicate-evaluated', operator: p.op, value })
+		const observe = limit === undefined && !budget
+			? undefined
+			: (p: Predicate, source: SourcePath, value: boolean): void => {
+					budget?.tick()
+					emit(frame, source, { kind: 'predicate-evaluated', operator: p.op, value })
+				}
 		const steps = predicateSteps(pred, path, observe)
 		let step = steps.next()
 		while (!step.done) {
 			const demand = step.value
-			step = steps.next(scalar(yield* request(expression(frame, demand.expression, demand.path))))
+			const value = scalar(yield* request(expression(frame, demand.expression, demand.path)))
+			budget?.tick(typeof value.value === 'string' ? value.value.length + 1 : 1)
+			step = steps.next(value)
 		}
 		return step.value
 	}
@@ -165,6 +178,10 @@ function execute(structure: ResolvedStructure, raw: unknown, options: EngineOpti
 				throw error
 			emit(frame, [...scope.path, 'inputs'], { kind: 'input-checked', success: false })
 			fault(frame, error instanceof InspectionLimit ? 'INPUT_INSPECTION_LIMIT' : 'INPUT_INVALID', [...scope.path, 'inputs'], error.message, { inputPath: error instanceof InvalidJson ? error.path : [] })
+		}
+		if (budget) {
+			for (const domain of Object.values(scope.definition.inputs))
+				budget.tick(domain.type === 'enum' ? domain.values.length + 1 : 1)
 		}
 		const checked = checkInputs(snapshot, scope.definition.inputs)
 		if ('violation' in checked) {
@@ -188,6 +205,11 @@ function execute(structure: ResolvedStructure, raw: unknown, options: EngineOpti
 			emit(frame, path, { kind: 'node-entered' })
 			if (node.kind === 'result') {
 				const value = yield* request(expression(frame, node.value, [...path, 'value']))
+				if (budget) {
+					const output = scope.definition.output
+					for (const domain of output.type === 'record' ? Object.values(output.fields) : [output])
+						budget.tick(domain.type === 'enum' ? domain.values.length + 1 : 1)
+				}
 				const violation = checkOutput(value, scope.definition.output)
 				if (violation)
 					fault(frame, 'OUTPUT_DOMAIN', [...path, 'value'], violation.message, { outputPath: violation.path })
@@ -247,7 +269,7 @@ function execute(structure: ResolvedStructure, raw: unknown, options: EngineOpti
 	}
 	let result: EvaluationResult
 	try {
-		result = { success: true, ...run(invoke(structure.root, raw, [])) }
+		result = { success: true, ...run(invoke(structure.root, raw, []), budget) }
 	}
 	catch (error) {
 		if (!(error instanceof ContractFault))
@@ -260,26 +282,26 @@ function execute(structure: ResolvedStructure, raw: unknown, options: EngineOpti
 }
 
 /** Internal only: M4 must establish a trusted validated handle before public execution. */
-export function evaluateInternal(structure: ResolvedStructure, inputs: unknown): EvaluationResult {
-	return execute(structure, inputs, {}).result
+export function evaluateInternal(structure: ResolvedStructure, inputs: unknown, budget?: EvaluationBudget): EvaluationResult {
+	return execute(structure, inputs, { budget }).result
 }
-export function traceInternal(structure: ResolvedStructure, inputs: unknown, traceLimit = 10_000): TraceResult {
-	return execute(structure, inputs, { traceLimit })
+export function traceInternal(structure: ResolvedStructure, inputs: unknown, traceLimit = 10_000, budget?: EvaluationBudget): TraceResult {
+	return execute(structure, inputs, { traceLimit, budget })
 }
 
 /** Independently replay assertion evaluation in the selected actual invocation. */
-export function replayAssertion(structure: ResolvedStructure, inputs: RuntimeInputs, target: AnalysisTarget): { result: EvaluationResult, assertion?: AssertionReplay } {
+export function replayAssertion(structure: ResolvedStructure, inputs: RuntimeInputs, target: AnalysisTarget, budget?: EvaluationBudget): { result: EvaluationResult, assertion?: AssertionReplay } {
 	let assertion: AssertionReplay | undefined
 	const report = (value: AssertionReplay): void => {
 		assertion = value
 	}
-	const { result } = execute(structure, inputs, { assertion: { target, report } })
+	const { result } = execute(structure, inputs, { budget, assertion: { target, report } })
 	return { result, ...(assertion ? { assertion } : {}) }
 }
 
-export function replayCounterfactual(structure: ResolvedStructure, inputs: RuntimeInputs, target: AnalysisTarget): { result: EvaluationResult, matches?: boolean } {
+export function replayCounterfactual(structure: ResolvedStructure, inputs: RuntimeInputs, target: AnalysisTarget, budget?: EvaluationBudget): { result: EvaluationResult, matches?: boolean } {
 	let matches: boolean | undefined
-	const { result } = execute(structure, inputs, { counterfactual: { target, report: (value) => {
+	const { result } = execute(structure, inputs, { budget, counterfactual: { target, report: (value) => {
 		matches = value
 	} } })
 	return { result, ...(matches === undefined ? {} : { matches }) }

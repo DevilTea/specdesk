@@ -1,4 +1,4 @@
-import type { Definition, Expression, Predicate } from './types'
+import type { Definition, Expression, OutputDomain, Predicate } from './types'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { orderDiscount } from '../fixtures/order-discount'
@@ -493,5 +493,64 @@ describe('record type diagnostics and incomplete inspection', () => {
 			source = { child: source }
 		expect(inspectDefinition(source))
 			.toEqual({ status: 'incomplete', diagnostics: [{ code: 'INSPECTION_LIMIT', severity: 'error', path: [], message: 'Structural inspection exceeded its resource limit' }] })
+	})
+})
+
+describe('resolved expression domains', () => {
+	it('retains transitive binding, lexical call, record field and assertion result domains for lowering', () => {
+		const tag = { type: 'enum', values: ['a', 'b'] } as const
+		const num = { type: 'number' } as const
+		const record = { type: 'record', fields: { tag, amount: num } } as const
+		const child = decision({ record: { tag: { input: 'tag' }, amount: { input: 'amount' } } }, {
+			inputs: { tag, amount: num },
+			output: record,
+		})
+		const result = resolveStructure(decision({ binding: 'projected' }, {
+			inputs: { amount: num },
+			output: tag,
+			defs: { child },
+			bindings: {
+				projected: { field: 'tag', of: { binding: 'result' } },
+				result: call('child', { tag: { binding: 'literal' }, amount: { input: 'amount' } }),
+				literal: { type: 'enum', value: 'a' },
+			},
+			assertions: { a: { kind: 'forall', assert: eq({ result: true }, { binding: 'literal' }) } },
+		}))
+		if ('diagnostic' in result)
+			throw new Error(JSON.stringify(result))
+		const { structure } = result
+		expect(structure.diagnostics)
+			.toEqual([])
+		expect(structure.root.bindingTypes)
+			.toEqual(new Map<string, OutputDomain>([['literal', { type: 'enum', values: ['a'] }], ['result', record], ['projected', tag]]))
+		const bindings = structure.definition.bindings!
+		expect(structure.callTargets.get(bindings.result!)?.path)
+			.toEqual(['defs', 'child'])
+		expect(structure.expressionTypes.get(bindings.literal!))
+			.toEqual({ type: 'enum', values: ['a'] })
+		expect(structure.expressionTypes.get(bindings.projected!))
+			.toEqual(tag)
+		expect(structure.expressionTypes.get(bindings.result!))
+			.toEqual(record)
+		const assertion = structure.definition.assertions!.a!.assert
+		if (assertion.op !== 'eq')
+			throw new Error('Expected equality')
+		expect(structure.expressionTypes.get(assertion.args[0]))
+			.toEqual(tag)
+		expect(structure.expressionTypes.get(assertion.args[1]))
+			.toEqual({ type: 'enum', values: ['a'] })
+	})
+	it('does not resolve prototype names as missing declarations', () => {
+		const cases = [
+			[decision({ input: 'constructor' }), 'INPUT_NOT_FOUND'],
+			[decision({ binding: 'toString' }), 'BINDING_NOT_FOUND'],
+			[decision(call('__proto__')), 'DECISION_NOT_FOUND'],
+			[decision(bool(true), { entry: 'constructor' }), 'NODE_NOT_FOUND'],
+			[decision({ field: 'toString', of: { record: {} } }), 'FIELD_NOT_FOUND'],
+		] as const
+		for (const [source, code] of cases) {
+			expect(codes(source))
+				.toEqual([code])
+		}
 	})
 })

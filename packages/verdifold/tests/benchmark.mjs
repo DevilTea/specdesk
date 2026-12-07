@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { performance } from 'node:perf_hooks'
 import process from 'node:process'
-import { analyze, createDefinition, evaluate, getPaths, trace } from '@deviltea/verdifold'
+import { analyze, compareDefinitions, createDefinition, evaluate, flattenDefinition, getPaths, optimizeDefinition, trace } from '@deviltea/verdifold'
 
 const bool = value => ({ type: 'boolean', value })
 const eq = (left, right) => ({ op: 'eq', args: [left, right] })
@@ -85,3 +85,27 @@ measure('create decimal scale 500000 (resource bound)', () => {
 	assert.equal(checked.status, 'unverified')
 	return checked.status
 }, 3)
+
+for (const size of [10, 100]) {
+	const source = createDefinition(composed(size))
+	assert(source.valid)
+	measure(`flatten composition ${size}`, () => {
+		const report = flattenDefinition(source.data)
+		assert.equal(report.status, 'complete')
+		return { status: report.status, method: report.method, nodes: Object.keys(report.data.definition.nodes).length }
+	})
+	const flat = flattenDefinition(source.data)
+	assert.equal(flat.status, 'complete')
+	measure(`compare composition ${size}`, () => {
+		const report = compareDefinitions(source.data, flat.data)
+		assert.equal(report.status, 'equivalent')
+		return report.status
+	})
+	measure(`optimize chain ${size}`, () => {
+		const source = createDefinition(chain(size))
+		assert(source.valid)
+		const report = optimizeDefinition(source.data)
+		assert.equal(report.status, 'complete')
+		return report.stats
+	})
+}

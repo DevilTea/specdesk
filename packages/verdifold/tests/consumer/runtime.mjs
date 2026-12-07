@@ -7,7 +7,7 @@ function assert(condition, message) {
 function literal(value) {
 	return { type: 'boolean', value }
 }
-const expected = ['analyze', 'createDefinition', 'definitionSchema', 'evaluate', 'getGraph', 'getPaths', 'inspectDefinition', 'trace']
+const expected = ['analyze', 'compareDefinitions', 'createDefinition', 'definitionSchema', 'evaluate', 'flattenDefinition', 'getGraph', 'getPaths', 'inspectDefinition', 'optimizeDefinition', 'trace']
 assert(JSON.stringify(Object.keys(api)
 	.sort()) === JSON.stringify(expected), 'Unexpected public exports')
 const definition = {
@@ -44,6 +44,14 @@ assert(api.getGraph(handle, 'control-flow').success, 'Graph failed')
 assert(api.getPaths(handle).paths.length === 2, 'Paths failed')
 const analysis = api.analyze(handle, { kind: 'assertion', targets: [{ path: ['assertions', 'returnsInput'], invocationPath: [] }] })
 assert(analysis.status === 'complete' && analysis.results[0].verdict === 'satisfied', 'Assertion failed')
+const copy = api.createDefinition(structuredClone(definition))
+assert(copy.valid, 'Copied definition failed')
+const comparison = api.compareDefinitions(handle, copy.data)
+const flat = api.flattenDefinition(handle)
+assert(flat.status === 'complete' && api.compareDefinitions(handle, flat.data).status === 'equivalent', 'Flattening failed')
+const optimized = api.optimizeDefinition(handle)
+assert(optimized.status === 'complete' && api.compareDefinitions(handle, optimized.data).status === 'equivalent', 'Optimization failed')
+assert(comparison.status === 'equivalent' && comparison.complete, 'Comparison failed')
 if (typeof document !== 'undefined')
 	document.body.textContent = 'VERDIFOLD_CONSUMER_PASS'
 else
