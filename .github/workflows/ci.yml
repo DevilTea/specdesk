@@ -10,7 +10,8 @@
 # 結構（縮短牆鐘時間，測試一個都不少跑）：
 # - scope：依 PR 的變更路徑決定要不要跑重的 job（scripts/ci-scope.mjs）。只改文件（docs/，被測試讀取的 docs/research/
 #   除外；根目錄的 *.md）時略過；push 到 main 和手動執行一律全跑（手動執行可以用 scope-base 模擬 PR 的判斷）。
-# - static：lint、RFC 檢查每次都跑；typecheck 跟著重的 job。
+# - static：lint、相依套件 install script 的審查清單檢查（scripts/check-ignored-builds.mjs，D319）、RFC 檢查每次都跑，
+#   改到相依套件的 PR 一定會檢查到；typecheck 跟著重的 job。
 # - build：建置一次（scripts/build.mjs，含 build stamp），產物上傳成 artifact；test、smoke、postgres 下載後用
 #   SPECDESK_REQUIRE_PREBUILT=1 確認產物和這個 commit 的原始碼一致，不一致就失敗，不會在各 job 各自重建。
 # - test、postgres：依各檔耗時分片（scripts/test-plan.mjs、tests/support/test-timings.json），每片一台 runner。
@@ -106,6 +107,9 @@ jobs:
           cache-dependency-path: '**/pnpm-lock.yaml'
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
+      # sharedWorkspaceLockfile: false 下 pnpm 不理會 strictDepBuilds，由這個檢查擋下沒有審過的 install script（D319）。
+      - name: Dependency install scripts
+        run: pnpm check:builds
       - name: RFC check
         run: node docs/rfc/tools/check.mjs
       - name: Typecheck

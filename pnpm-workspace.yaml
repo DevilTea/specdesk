@@ -6,6 +6,19 @@ minimumReleaseAge: 4320
 trustPolicy: no-downgrade
 # 間接相依只能來自 registry；git URL、tarball URL 這類來源只允許出現在專案自己的 package.json。
 blockExoticSubdeps: true
+# 審過、確定不需要執行 install／postinstall／preinstall script 的相依套件（D319）。這份清單是唯一的來源。
+# - sharedWorkspaceLockfile: false 下 pnpm 10.34.4 不執行任何相依套件的 script，也不理會 strictDepBuilds 和
+#   onlyBuiltDependencies，所以沒有設定 strictDepBuilds；改由 scripts/check-ignored-builds.mjs（CI 的 static job、
+#   pnpm check）檢查：有 script 卻不在清單裡的套件、清單裡已經沒有專案用到的項目，都會讓檢查失敗。
+# - 新的相依套件帶進 script 時，先審查它的 script 是否需要，確定不需要才加進來，並寫上理由。
+# - 改回共用 lockfile 或升級 pnpm 時，重新評估是否加上 strictDepBuilds（pnpm 會原生採用這份清單）。pnpm 11 改用
+#   allowBuilds，升級時這份清單和檢查腳本要先改格式。
+ignoredBuiltDependencies:
+  # postinstall（node install.js）只檢查平台的二進位套件，缺少時才另外下載。pnpm 已經照 lockfile 裝好
+  # @esbuild/<平台> 套件，bin/esbuild 的 JS 入口和 API 都直接使用它。
+  - esbuild
+  # postinstall 依安裝的 Vue 版本切換 lib/ 的內容；發布的 lib/ 預設就是 Vue 3 的版本，specdesk 只用 Vue 3。
+  - vue-demi
 
 packages:
   - packages
