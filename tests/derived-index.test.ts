@@ -28,7 +28,7 @@ import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { makeStorageProject, NOTES } from './support/storage-project'
 
 // 驗收依據（P1-04，docs/plan/phase-1.md）：「引用不存在的目標時 merge 被擋、寫入照樣成功；指向已軟刪除資源只出現警告；刪掉索引後
-// 重建的結果相同」。merge 被擋的那一段（合併前限制的接線）在 platform-projects-merge.test.ts、platform-projects-branch-merges.test.ts。
+// 重建的結果相同」。merge 被擋的那一段（合併前限制的接線）在 platform-projects-merge-basics.test.ts、platform-projects-branch-merges-checks.test.ts。
 // 其他行為照 RFC：
 // - 21 §1 第 3 點、§2、§3（D95）：反向關聯只靠可以重建的衍生索引；關聯和結構性引用都進索引。
 // - 21 §4、D110：目標存在、種類、沒有重複的確定性檢查；目標不存在擋 merge，已軟刪除只警告（D58）。

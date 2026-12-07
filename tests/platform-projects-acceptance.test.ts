@@ -31,7 +31,7 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 //   （D227）；token 不被接受（401）才是認證失效（D119）。
 // - S6 崩潰復原（23 §5 第 5 點、D183、D219、D229）：三個時間點都是 hook 停住之後對伺服器程序 SIGKILL，再重新啟動；不會 merge 兩次。
 //   - push 前：push 已經送出、停在遠端的 pre-receive（還沒套用），伺服器被砍之後遠端拒絕。「記下 commit、還沒開始 git push」那一點
-//     由程序內的測試涵蓋（tests/platform-projects-merge.test.ts 的「a crash after recording the merge but before the push …」）。
+//     由程序內的測試涵蓋（tests/platform-projects-merge-crash-and-queue.test.ts 的「a crash after recording the merge but before the push …」）。
 //   - push 後：遠端已經更新 ref、停在 post-receive，伺服器還沒記下結果。
 //   - 遠端稍後才套用：以重新啟動的伺服器第一次看遠端為準，重新啟動時那次 push 還停在 pre-receive，目標分支還是 base，結果不明、
 //     寫入擋住；之後遠端才套用，再按 merge（或下一次 fetch）確定成已 merge，不再 push。結果不明時放棄、之後才落地的情況照 D219。
@@ -442,7 +442,7 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		await pause.release('accept')
 		await restartAfterCrash(project.remote, pause)
 		// 啟動時先 fetch：目標分支含有記下的那個 commit，就是落地了，標成已 merge（以遠端 Git 為準）。這裡靠的是記下的 commit；資料庫
-		// 沒有記下時靠簽章認得自己的 merge（D216），那條路徑由程序內的測試涵蓋（tests/platform-projects-merge.test.ts）。
+		// 沒有記下時靠簽章認得自己的 merge（D216），那條路徑由程序內的測試涵蓋（tests/platform-projects-merge-unknown-results.test.ts）。
 		await waitUntil(async () => (await changeSetOf(project.slug, changeSet.id)).state === 'merged', 30_000, 'the startup recovery to mark the change set merged')
 		expect(await changeSetOf(project.slug, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: landed, mergePending: null })
 		expect(pause.pushes()).toEqual([landed])
