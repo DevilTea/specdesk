@@ -46,7 +46,7 @@
 └── i18n/<字典 id>/                  # 具名字典的設定和各 Locale 的內容（D53）
 ```
 
-- ~~2026-11-24 的版面是 `features/<id>.json` 內嵌 Rule、`contracts/<id>.json` 內嵌 Clause（D153）。~~ 2026-12-07 改成每個 Rule、Clause 一個檔案，帶 `parent` 和 `rank`；名詞也是自己的檔案〔共識：D321〕。檔案的欄位和資料夾名稱由基礎重構的設計（F-00）定案〔待討論〕。
+- ~~2026-11-24 的版面是 `features/<id>.json` 內嵌 Rule、`contracts/<id>.json` 內嵌 Clause（D153）。~~ 2026-12-07 改成每個 Rule、Clause 一個檔案，帶 `parent` 和 `rank`；名詞也是自己的檔案〔共識：D321〕。Rule、Clause 的路徑照 D321 是 `semantic/rules/<id>.json`；名詞的資料夾名稱和檔案的欄位由基礎重構的設計（F-00）定案〔待討論〕。
 - Lifecycle 放在 `semantic/lifecycles/<id>.json`，每個 Lifecycle 一個檔案；~~決策表是 Rule、Clause 的內容，跟著 Feature、Contract 的檔案存放~~〔共識：D250〕（D231、D235，見 [11](../domains/11-semantic-spec.md) §7、§8）。決策表是 Rule、Clause 的內容，D321 之後跟著 Rule、Clause 自己的檔案存放〔推得：D250、D321〕。
 - 渲染證據是衍生資料，不進 Git（D61）；快取放在服務的資料目錄，每個專案一個子目錄（D134）。
 - `workspace.json` 的 Workspace 設定也包括分支政策（D83）、能否核准自己的變更（D23）和核准規則（D124）。

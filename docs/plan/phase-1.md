@@ -79,7 +79,7 @@
 | P1-22 | **從模型衍生 Gherkin 和測試路徑**：依事件效果的覆蓋；Given、When、Then 照 11 §7.5 的對應；tag 用 `@spec:lifecycle:`、`@spec:path:`，輸出到另一個檔案；不儲存；數量上限；匯出和讀取工具提供 | D231、D234、11 §7.5 | 結束條件 3 的 52 個案例；衍生的 Scenario 能被 `@cucumber/gherkin` 解析，路徑相同時 tag 相同 | P1-06、P1-17 |
 | P1-23 | **Lifecycle 的原子改名**：member、狀態、事件名稱；`renameConfig` 改模型，依它回傳的 `changes` 在同一個交易更新外殼、錨點、決策表條件、`eventPath`；`renameConfig` 失敗時整批拒絕 | D57、D234、11 §7.6、20 §3 | 結束條件 3 的改名；改名中途崩潰時依交易日誌復原，不留下一半的引用 | P1-18、P1-20、P1-21 |
 | P1-24 | **Lifecycle 在 Impact 裡的行為差異**：`compareBehavior` 的結果附在 Impact 和影響確認串上，不縮小受影響的範圍；新增名稱時用 `alignment: 'project'`（保守擴充），改名時先對舊模型套用同樣的改名；測試路徑的影響用 `analyzeTestPlanImpact` | D147、D234、D243、21 §5 | 只改事件 title 時行為差異是「相同」，但錨定的 Rule 仍然受影響；刪掉一個轉換時列出見證路徑和落在上面的錨點 | P1-14、P1-18 |
-| P1-25 | **交接的 Lifecycle 內容**：`lifecycles[]`（digest、可用事件表、錨點、衍生路徑、assertion、診斷）；每一項分析結果附上固定的假設說明（D263）；assertion 標成必要或探索性，只有必要 assertion 的 FAIL 算已知矛盾（D265；標示放在外殼的 `assertions`，沒標示算探索性，D277）；從錨點、決策表條件、`eventPath` 展開 Lifecycle，`{{ref}}` 只列參照；Lifecycle 當交接範圍；`readiness` 的 Lifecycle 項目照 D265 的四種 | D84、D156、D231、D241、D263、D264、D265、18 §2.1、11 §7.4 | Feature 範圍的交接包含它的 Rule、Clause 錨定的 Lifecycle 和 Scenario 的 `eventPath` 用到的 Lifecycle；digest 列進 `pinned`；每一項 Lifecycle 分析結果都帶假設說明；必要 assertion 的 FAIL 列進 `blocking`，探索性 assertion 的 FAIL 列進 `advisory` | P1-16、P1-19；`derivedPaths` 要 P1-22（部分） |
+| P1-25 | **交接的 Lifecycle 內容**：`lifecycles[]`（digest、可用事件表、錨點、衍生路徑、assertion、診斷）；每一項分析結果附上固定的假設說明（D263）；assertion 標成必要或探索性，只有必要 assertion 的 FAIL 算已知矛盾（D265；標示放在外殼的 `assertions`，沒標示算探索性，D277；2026-12-07 由 D323 改成 assertion 元素上的必填標示，沒有外殼）；從錨點、決策表條件、`eventPath` 展開 Lifecycle，`{{ref}}` 只列參照（D324 之後是片段陣列的引用）；Lifecycle 當交接範圍；`readiness` 的 Lifecycle 項目照 D265 的四種 | D84、D156、D231、D241、D263、D264、D265、18 §2.1、11 §7.4 | Feature 範圍的交接包含它的 Rule、Clause 錨定的 Lifecycle 和 Scenario 的 `eventPath` 用到的 Lifecycle；digest 列進 `pinned`；每一項 Lifecycle 分析結果都帶假設說明；必要 assertion 的 FAIL 列進 `blocking`，探索性 assertion 的 FAIL 列進 `advisory` | P1-16、P1-19；`derivedPaths` 要 P1-22（部分） |
 | P1-26 | **語意規格的 Workbench 畫面**：大綱樹、追溯矩陣（Scenario 欄、Lifecycle 欄；依據的種類和檢查標示分開顯示，invariant 錨點標「衍生路徑的證據」、permission 錨點標「事件可達」，D264；檢查標示寫出實際檢查了什麼，例如「路徑在模型上重放成功」，D265）、局部關聯圖；Lifecycle 的狀態圖、折疊圖、可用事件表；決策表和檢查結果 | D142、D116、D264、D265、11 §6 | 瀏覽器測試：從大綱樹打開 Rule，看到它的錨點和決策表；矩陣能用 Feature 篩選；沒啟用的模組不顯示欄位；畫面上沒有籠統的「經過檢查」字樣 | P1-15、P1-19、P1-20 |
 | P1-27 | **協作的 Workbench 畫面**：主題、範例資料、Asset；留言串（狀態、阻擋性、Decision）；收件匣；變更集頁的 Impact、影響確認（兩組清單）、`readiness` | D116、D142、D148、D150、D151 | 結束條件 2 裡人的步驟都在 Workbench 完成 | P1-09 至 P1-14、P1-16 |
 | P1-28 | **權限的內容分類**：新資源的分類對應、依權限列出 MCP 工具、Asset 的撰寫規則、各種錨點的定案權限 | D122、D130、D154、D167、D243 | 每個分類 × 撰寫、核准、定案的權限矩陣測試；沒有分類權限的 token 看不到也呼叫不了對應的寫入工具 | 各資源的工作項目 |
@@ -134,7 +134,7 @@ F 和 W-03 不屬於第 1 階段的工作項目（D306），只是排在第 1 �
 | F-B6 | **Rule 和 Clause 合併的小型對照**：上面那一條；結果由 owner 決定 | D322、D268 | 無（和 F-00 同時） | 待開始 |
 | F-01 | **每個 Rule、Clause 一個檔案**：新的集合、`parent` 和 `rank`、批次寫入的建立、搬移、互轉和重排；衝突和 revision 以節點為單位；刪除照 D58；拿掉內嵌節點的刪除標記、重複 ID 和 `owner` 指定的程式；merge 前的「內嵌 ID 仍然存在」併進資源檔不見的檢查；Impact、pin 和 Review 錨點改成每個節點一筆；只改 `rank` 不算影響 | D321、D58、D176、D254 | F-00、F-B6 的決定 | 待 F-00 確認 |
 | F-02 | **名詞節點和名稱空間**：名詞資源（型別可以省略）、拿掉 Rule 的 `definition` 欄位和覆蓋的排除；整個 Workspace 的名稱索引，先涵蓋名詞，新加的重複寫入時拒絕、並行的重複擋 merge | D321、D324 | F-01 | 待 F-00 確認 |
-| F-03 | **statement 的片段陣列**：取代 `{{ref:}}` 字串標記和跳脫、近似標記的規則；讀取回傳片段和顯示文字（D258）；引用目標包括名詞；像內部 ID 的文字片段產生提示；MCP 接受字串再轉換 | D324、D258 | F-02 | 待 F-00 確認 |
+| F-03 | **statement 的片段陣列**：取代 `{{ref:}}` 字串標記和跳脫、近似標記的規則；讀取回傳片段和顯示文字（D258）；引用目標的種類（例如能不能指向名詞）照 F-00 的決定；像內部 ID 的文字片段產生提示；MCP 接受字串再轉換 | D324、D258 | F-02 | 待 F-00 確認 |
 | F-04 | **Lifecycle 的元素格式和編譯器**：元素帶內部 ID 和 `key`、說明和旗標寫在元素上；編譯成 `bedrock/lifecycle` 的 Config，分析結果和原樣存放時逐項相同（D310）；行為投影的 digest；錨點、決策表條件、`eventPath`、`fold` 改存元素 ID；MCP 邊界的 `key` 轉換；assertion 的必要標示必填；拿掉原子改名、改名紀錄的資料表和備份 trailer（P1-23 的大部分）；試作 fixture 轉成新格式。可能拆成編譯器（bedrock）和 specdesk 切換兩個 PR | D323、D310、D325 | F-01 | 待 F-00 確認 |
 | F-05 | **bedrock 的能力歸屬**：依 F-00 列出的清單，把和 specdesk 概念無關的整合層分析（例如折疊、和發動者有關的可達性）搬進 `bedrock/lifecycle`，共用探索和預算；搬進去的程式達到 bedrock 的 coverage（每個模組 ≥ 90%）和 mutation 門檻 | D325 | F-04 | 待 F-00 確認 |
 | F-06 | **Scenario 內部模型的基礎**：照 F-00 的設計改內部的步驟模型，Gherkin 匯出展開成合法的子集；例子表留給 W-03f | D331、D250 | F-01 | 待 F-00 確認 |
@@ -145,20 +145,20 @@ F 和 W-03 不屬於第 1 階段的工作項目（D306），只是排在第 1 �
 ### W-03：結構化內文
 
 - **在 F 之後**（D320）。設計的依據是 [W-03 設計第二版](../rfc/research/w03-structured-content.md) 和 owner 的決定 D321–D335；設計第二版裡和這些決定不同的部分（例如 Q20 的詞彙表、Q2 的原子改名）照決定改。具體格式由 W-03 的設計定案（RFC 裡標成「由 W-03 的設計定案〔待討論〕」的地方），owner 確認之後才實作；驗收條件在那時從 RFC 推導，補進下表。
-- **W-03a 可以在 F 期間先做**：它只改 `bedrock/decision` 的測試，和 F 沒有相依；照單線規則一次一個 PR，排在 F 的 PR 之間。
+- **W-03a 照 D320 排在 F 之後**。它只改 `bedrock/decision` 的測試，和 F 沒有程式上的相依；要不要提早到 F 期間做是排程提案，需要 owner 確認。
 - 下表照設計第二版 §8 的拆分，依 D320–D335 調整內容；規模見設計第二版的粗估，沒有實際量測。
 
 | 編號 | 工作 | 依據 | 相依 | 狀態 |
 | --- | --- | --- | --- | --- |
-| W-03a | **`bedrock/decision` 的 mutation 測試**：只加測試，`dist/decision` 不變；完整的 mutation（concurrency 照設定檔）不算 timeout 的分數 ≥ 90%（2026-12-07 是 89.56%），算 timeout 的分數照舊 ≥ 90% | D315，26 §9.3 | 無（可以在 F 期間做） | 待開始 |
+| W-03a | **`bedrock/decision` 的 mutation 測試**：只加測試，`dist/decision` 不變；完整的 mutation（concurrency 照設定檔）不算 timeout 的分數 ≥ 90%（2026-12-07 是 89.56%），算 timeout 的分數照舊 ≥ 90% | D315，26 §9.3 | F（D320 的順序；程式上沒有相依） | 待開始 |
 | W-03b | **bedrock 的型別和 expression**：core 的共用純量型別；decision 原生支援 decimal、money；expression 的形狀檢查、格式版本號、由名詞產生 JSON Schema、決定性的抽樣、比較節點的值；expression 轉正並加進 mutation 的 target（門檻 90）；既有 decision 的行為不變 | D326、D325、D332、D310 | W-03a、F | 待設計 |
 | W-03c | **`bedrock/decision` 的決策表**：格式、三種 hit policy 的原生語意、方塊代數的分析、草稿比對、表格的行為比較；和暴力 oracle、solver 交叉驗證；decision 的 mutation 含新程式 ≥ 90% | D326、D315 | W-03b | 待設計 |
 | W-03d | **specdesk 的公式和 Predicate**：Rule、Clause 的公式和 Predicate（Clause 也可以定義）；名稱空間擴到公式、Predicate、決策表；引用存內部 ID；跨資源組合的 validate；值的語意改變沿依賴遞移的 Impact；MCP 的寫入和讀取 | D324、D330、D332 | W-03b、F | 待設計 |
 | W-03e | **specdesk 的決策表改用 bedrock**：Rule、Clause 存 bedrock 的決策表格式、決策表有名稱、guard、Lifecycle 的值域；取代 P1-20 的格式和檢查器；結束條件 3 的兩張表結果和改寫前一致；Impact 附上表格的行為差異 | D326、D324、D323 | W-03c、W-03d | 待設計 |
 | W-03f | **例子表**：列是 Scenario 的內嵌節點、一致性檢查、Gherkin 每一列一個 Scenario 和 `@spec:id:`、`@spec:examples:` 兩個 tag；範例資料以名詞當型別（validate 的錯誤）、列引用範例資料 | D321、D312、D314、D318、D331、D333 | W-03e、F-06 | 待設計 |
 | W-03g | **invariant 錨點和證據**：錨點連到 Predicate、「例子表都成立」的範圍、列違反 invariant 是已知矛盾、邊界覆蓋、抽樣放進 validate、唯讀的試算工具、證據層級進覆蓋計算、多節點的豁免 | D327、D328、D329、D312 | W-03f | 待設計 |
-| W-03h | **交接**：P1-16 的核心、P1-25 的 Lifecycle 內容，加上結構化內文的交接內容 | D320、D265、D281、D329，18 §2、§2.1 | W-03g | 待設計 |
-| W-03i | **Workbench**：P1-26 的語意規格畫面，加上名詞、公式、決策表區域、例子表和邊界覆蓋的畫面；瀏覽器測試 | D320、D142、D265 | W-03h | 待設計 |
+| W-03h | **交接**：P1-16、P1-25 和結構化內文有關的部分（範圍在 W-03 設計確認時寫清楚），加上結構化內文的交接內容 | D320、D265、D281、D329，18 §2、§2.1 | W-03g | 待設計 |
+| W-03i | **Workbench**：P1-26 和結構化內文有關的部分，加上名詞、公式、決策表區域、例子表和邊界覆蓋的畫面；瀏覽器測試 | D320、D142、D265 | W-03h | 待設計 |
 | W-03j | **skill**：P1-29 裡語意規格撰寫方法和審查準則中結構化內文的部分；寫明預期值從需求寫、粒度、名稱的命名紀律；skill 提到的工具名稱都存在（測試檢查） | D320、D266、D328 | W-03i | 待設計 |
 
 - **這一輪不處理的缺口**：時間和次數的結構化表示、可量測的非功能需求格式、測試實際執行的結果接回規格、Operation Contract、跨 Rule 的決策組合，列在 [backlog](../rfc/backlog.md) §11，維持現狀（時間和次數照 D243 用具名事件；非功能需求照 D264、D267 用「其他、人接受」）。D313 延後的實體、關係和 aggregate 邊界也在同一節。

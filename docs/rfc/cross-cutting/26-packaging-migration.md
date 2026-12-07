@@ -22,7 +22,7 @@
 | 1 語意規格和共用機制 | 語意模型和批次寫入工具（D67）；選用的 Lifecycle 資源（merifold 的有限狀態行為模型），Rule 錨定到狀態和轉換、從模型衍生 Gherkin 和測試路徑（D231–D234）；Gherkin 匯出（D59、D66）；九種關聯和結構性引用、衍生索引、失效引用驗證（D95、D110）；Impact、影響確認串、mention 和收件匣（D147–D150）；主題（D63–D65）；Review：四種狀態、錨點、歸檔、Decision（D73–D77、D99）；範例資料（D91）；Asset；交接的核心部分、G2 框架、`readiness`（D84）；spec-tool 的測試和 fixture 當作回歸基準（D113）；語意規格的畫面（D142）；影響確認的結果和再寫入（D151、D152）；Asset 的權限（D154）；新的錨點（D155）；交接的展開（D156） | ~~spec-tool 的功能都有了~~ 涵蓋 spec-tool 的使用情境（D335），specdesk 可以管理自己的規格，開始重新撰寫 specdesk 自己的語意規格（§3） |
 | 2 UI 模組 | Design System：套件格式、上傳、隔離、widget catalog、DESIGN.md、版本切換（D30、D101、D103）；Partition 和渲染情境（D51、D52）；i18n 模組（D53、D102）；View Spec、Variant 樹、root widget、導覽事件（D104–D108）；Flow；證據；G1（D81）、需求覆蓋；`feature` 標籤移除（D158）；證據的過期判斷、必須擷取的組合和擷取方式（D159、D170）；翻譯缺漏的處理（D160）；切換 Design System 版本的影響範圍（D161、D172） | uiux 的功能都有了，開始撰寫 specdesk 自己的 UI 規格（§3） |
 | 3 草圖和轉正 | 草圖 widget、草圖板；轉正和對應（D94）；轉正時阻擋還開著的草圖留言 | |
-| 4 API 模組 | OpenAPI 撰寫和驗證（D79、D80）；`invokes`／`governedBy`、API diff；範例資料展開成 `examples`、範例資料的 schema 驗證 | |
+| 4 API 模組 | OpenAPI 撰寫和驗證（D79、D80）；`invokes`／`governedBy`、API diff；範例資料展開成 `examples`；~~範例資料的 schema 驗證~~（範例資料以名詞當型別改在 W-03 做，D333） | |
 | 5 測試案例模組 | 測試案例（D92）；`get_test_basis`、交接的 `tests[]`、`fixtures[]`（D93）；測試依據覆蓋 | |
 | 6 交付和發佈 | `prepare_work_items`；skills 發佈（npm 加上 SEP-2640）；release 快照（D60、D98）；schema 升級機制（D62、D112）；第一次公開發佈；archive uiux 和 spec-tool | |
 
@@ -201,8 +201,8 @@
 - ~~**和既有決定衝突時照既有決定**〔推得：D306〕：D306 定的是方向。§8.1 列的步驟、檢查和分類（例如「結論不同是已知矛盾」）和既有決定衝突的部分，在 spike 的結果經 owner 確認、記成新的決定之前，既有決定照舊，實作也照既有決定。~~ 2026-12-07 spike 的結果經 owner 確認，記成 D312–D314；衝突的部分照這三個決定，沒有被它們涵蓋的部分仍照既有決定〔共識：D312、D313、D314〕。
 - ~~**spike 要回答的衝突**〔待討論〕：只列問題，還沒有結論。~~ 由 D312 回答第 1 到 5 題、D313 回答第 6 題（owner 在 2026-12-07 追加），spike 報告見 `docs/research/2026-12-07-order-payment-spike/README.md`〔共識：D312、D313〕。
   1. ~~例子表和 Gherkin 的限制：[11](../domains/11-semantic-spec.md) §2 和 D250 不支援表格和 Outline。例子表怎麼存、怎麼匯出？~~ 由 D312 回答：例子表存成結構化內容，每一列綁到名詞；匯出 Gherkin 時每一列展開成一個 Scenario，維持 D250 不支援表格和 Outline〔共識：D312〕。
-  2. ~~數值區間和 D235 的有限 domain、11 §8 的笛卡兒積上限和完整性檢查：區間的完整性、重疊和缺口要用什麼規則檢查？~~ 由 D312 回答：每個條件獨立的區間用區間掃描；多個輸入互相組合時用 `bedrock/decision` 的 solver；沒有數值條件的表照舊用 D235 的有限 domain 和笛卡兒積上限〔共識：D312〕。
-  3. ~~名詞和資料，和 D267、D280、D270 的關係：dogfood 期間領域定義寫成 `definition: true` 的定義類 Rule，專用的定義資源等 dogfood 之後決定（D267 定了時機），資源模型暫時維持（D270）。~~ 由 D312 回答：名詞放在定義類 Rule（`definition: true`）的結構化內文，公式和 Predicate 放在一般 Rule 的結構化內文；不新增資源類型（維持 D270）；名稱在同一個 Feature 內不重複，跨 Feature 用 `{{ref}}` 的方式引用；專用的定義資源仍照 D267 在 dogfood 之後決定〔共識：D312〕。
+  2. ~~數值區間和 D235 的有限 domain、11 §8 的笛卡兒積上限和完整性檢查：區間的完整性、重疊和缺口要用什麼規則檢查？~~ 由 D312 回答：每個條件獨立的區間用區間掃描；多個輸入互相組合時用 `bedrock/decision` 的 solver；沒有數值條件的表照舊用 D235 的有限 domain 和笛卡兒積上限〔共識：D312〕。2026-12-07 由 D326 修訂：檢查改用 `bedrock/decision` 的方塊代數，solver 只當交叉驗證和後援〔共識：D326〕。
+  3. ~~名詞和資料，和 D267、D280、D270 的關係：dogfood 期間領域定義寫成 `definition: true` 的定義類 Rule，專用的定義資源等 dogfood 之後決定（D267 定了時機），資源模型暫時維持（D270）。~~ 由 D312 回答：名詞放在定義類 Rule（`definition: true`）的結構化內文，公式和 Predicate 放在一般 Rule 的結構化內文；不新增資源類型（維持 D270）；名稱在同一個 Feature 內不重複，跨 Feature 用 `{{ref}}` 的方式引用；專用的定義資源仍照 D267 在 dogfood 之後決定〔共識：D312〕。2026-12-07 由 D321、D324 修訂：名詞是獨立節點，公式和 Predicate 放在 Rule 或 Clause，整個 Workspace 一個名稱空間，引用存內部 ID〔共識：D321、D324〕。
   4. ~~invariant 寫成 Predicate，和 D261（invariant 和 assertion 的連結延到 dogfood 之後）、D279（invariant 錨點算驗證依據的條件）的關係。~~ 由 D312 回答：invariant 錨點可以連到一個 Predicate；這時 D279 的「Lifecycle 的檢查有完成」換成「Predicate 在例子表上都成立，而且沒有已知矛盾」，顯示時照 D265 寫明實際的層級；和 Lifecycle assertion 的直接連結仍照 D261 延到 dogfood 之後〔共識：D312〕。
   5. ~~一致性檢查和四層證據，怎麼對應 D264 的驗證依據種類，以及 D265、D276 的四種診斷歸屬（例如已知矛盾會擋 G2）？「抽樣通過」是新的顯示類別。~~ 由 D312 回答：例子和公式、決策表、Lifecycle 不一致是已知矛盾；公式求不出值是未完成；solver 不支援的證明是檢查沒有完成；跨層缺口是未完成；「抽樣通過」不是 D264 的驗證依據種類，要算依據時由人在 review 接受；證據層級和依據種類分開標示〔共識：D312〕。公式在輸入都在範圍內時算出超出範圍的結果，是已知矛盾（D314）〔共識：D314〕。細節見 [11](../domains/11-semantic-spec.md) §7.4。
   6. 名詞和資料需不需要實體、關係和 aggregate 邊界？和 OpenAPI schema（16 章）、範例資料 schema（19 §4）怎麼共用？由 D313 回答：現在不擴充；單一 aggregate 內用 record 的 list 加上 sum、篩選和 Predicate，跨 aggregate 的檢查由組合層逐張切成 aggregate 求值；名詞是資料形狀的唯一來源，OpenAPI 的 component schema 和範例資料的 schema 由名詞產生資料形狀的部分，API 和範例資料各自的額外設定放在引用名詞的那一層；等 dogfood 出現「跨 aggregate、又必須在規格裡寫明」的 invariant 時再加上 `ref` 和 `forall`〔共識：D313〕。
@@ -224,7 +224,7 @@
   - ~~建立和首次發布的時機。目前沒有授權實作，也沒有授權發布。~~ 2026-12-07 依 D308 改成：套件在訂單付款 spike 開始時建立，直接在 `packages/` 建成獨立套件；發布照 D308 暫時不發布（§6.3）〔共識：D308〕。D310 再修訂成在 `packages/bedrock` 加上 `bedrock/expression` subpath，不發布。
   - verdifold 是否、何時改用這個套件。verdifold 既有的驗證契約和數值語意不放寬。D326 決定純量型別統一放在 bedrock 內部的 core，decision 原生支援 decimal 和 money，既有 `number`、`integer` 的語意不變〔共識：D326〕。
   - merifold 是否需要依賴這個套件。依 D307，merifold 只引用名稱，預設不需要。
-  - ~~共用格式要有自己的版本號；格式改變等於 Workspace 的 schema 改變，比照 D250 對 merifold Config 的處理。~~ 由 D312 確認：格式本身要有版本號，改變等於 Workspace 的 schema 改變（§8.1「格式的版本」）〔共識：D312〕。
+  - ~~共用格式要有自己的版本號；格式改變等於 Workspace 的 schema 改變，比照 D250 對 merifold Config 的處理。~~ 由 D312 確認：格式本身要有版本號，改變等於 Workspace 的 schema 改變（§8.1「格式的版本」）〔共識：D312〕。版本號的位置由 D332 定下：在 bedrock 的格式和 Workspace 的 `schemaVersion`，物件本身不帶〔共識：D332〕。
   - ~~SpecDesk 的決策表（P1-20）是否改用共用格式。照 D112，第一次公開發佈前可以調整，但要排工作項目。~~
     - ~~D312 定了方向：數值區間的檢查交給 `bedrock/decision` 的 solver；格式要不要整個改用 decision 的 wire 格式仍待討論（§6.2）。~~ 由 D326 回答：改用 `bedrock/decision` 的決策表格式（§6.2）〔共識：D326〕。
 
@@ -242,7 +242,7 @@
 
 ### 9.2 命名和共用
 
-- **內部的 core**〔共識：D311〕：共用的型別（`DeepReadonly`、`SourcePath`、`DiagnosticBase`）放在內部的 `src/core`，由各 subpath re-export，不公開 `bedrock/core`。
+- **內部的 core**〔共識：D311〕：共用的型別（`DeepReadonly`、`SourcePath`、`DiagnosticBase`）放在內部的 `src/core`，由各 subpath re-export，不公開 `bedrock/core`。D326 補充：純量型別也統一放在 core，decision 原生支援 decimal 和 money〔共識：D326〕。
 - **前綴命名**〔共識：D311〕：兩個模組都有的名稱、和一邊獨有但是泛用詞的名稱加模組前綴（例如 `defineLifecycle`、`LifecycleDefinition`、`DecisionDefinition`、`evaluateDecision`）；已經帶模組領域詞的名稱不改（例如 `generateTestPlan`、`TestPlan`）。完整的對照表見 `docs/packages/bedrock-inventory.md`。不採用 namespace 物件。
 - **diagnostic code 不加 namespace**〔共識：D311〕：71 個 code 和所有字串值維持原樣；只新增 `DecisionDiagnosticCode` 型別，`DiagnosticCode` 改名 `LifecycleDiagnosticCode`。
 - **使用者看到的文字**〔共識：D311〕：specdesk 給使用者看的文字（訊息、i18n、MCP 和 HTTP 工具說明）裡的「merifold」改成 Lifecycle 的說法；RFC 和歷史文件照舊。
@@ -252,7 +252,7 @@
 
 - **改成條件式的工作**〔共識：D315〕：bedrock 是 private、不發布（D310），verdifold 原本的發布 gate 暫時沒有發布可擋。SpecDesk 開始實際使用 `bedrock/decision`（例如決策表接上它，§6.2、D312）之前，要先補測試，讓不算 timeout 的 mutation 分數也 ≥ 90%。
 - **目前的分數**〔背景〕：2026-12-07 完整執行的結果，算 timeout 是 90.52%，不算 timeout 是 89.56%（4845／5410），見 `docs/packages/README.md` 的「Mutation testing（D311 和十進位搬移之後）」。
-- ~~**計畫上的位置**〔推得：D315〕：這是「決策表接上 `bedrock/decision`」那個工作項目的前置條件，不是現在要做的工作（[plan/phase-1](../../plan/phase-1.md)「之後的工作」）。~~ 2026-12-07 改成 W-03 的第一個工作項目 W-03a；只改 bedrock/decision 的測試，和基礎重構沒有相依，可以在基礎重構期間先做（[plan/phase-1](../../plan/phase-1.md)「恢復第 1 階段之前」）〔推得：D315、D320〕。
+- ~~**計畫上的位置**〔推得：D315〕：這是「決策表接上 `bedrock/decision`」那個工作項目的前置條件，不是現在要做的工作（[plan/phase-1](../../plan/phase-1.md)「之後的工作」）。~~ 2026-12-07 改成 W-03 的第一個工作項目 W-03a，照 D320 排在基礎重構之後（[plan/phase-1](../../plan/phase-1.md)「恢復第 1 階段之前」）〔推得：D315、D320〕。
 - **expression 的 mutation**〔共識：D325〕：`bedrock/expression` 加進 mutation 的 target，門檻 90。
 
 ## 10. 相依套件的 supply-chain 設定〔共識：見各條〕
