@@ -1,4 +1,4 @@
-// 訂單付款 spike：從 repo root 執行 `pnpm run build:bedrock && node docs/research/2026-12-08-order-payment-spike/run.mjs`。
+// 訂單付款 spike：從 repo root 執行 `pnpm run build:bedrock && node docs/research/2026-12-07-order-payment-spike/run.mjs`。
 // 輸出是決定性的（抽樣用固定的 seed），存一份在 output.txt。
 import process from 'node:process'
 import { defineAll, dependencies, prove, readModel, runExample, sampleProperties } from './compose.mjs'

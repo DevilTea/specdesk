@@ -105,7 +105,7 @@ owner 在 2026-12-07 採用盤點（[bedrock-inventory.md](bedrock-inventory.md)
 - **十進位搬到 core**：`src/decision/values.ts` 用 `git mv` 搬成 `src/core/decimal.ts`（`git log --follow` 追得到 verdifold R0），型別換成 core 自己的 `DecimalLiteral`（和 `DecisionNumericLiteral` 同一種形狀），函式本體不變；expression 的算術（`src/expression/arithmetic.ts`）用它解析和比較。decision 的 Stryker mutate 加上 `src/core/decimal.ts`。搬移後 `dist/decision/index.mjs` 去掉來源路徑註解之後，頂層的宣告區塊（158 個）完全相同，只差 `isIntegral`、`isNumeric` 等函式宣告的先後（函式宣告會提升，不影響行為）。
 - **建置**：三份 tsdown 建置分開輸出（`dist/lifecycle`、`dist/decision`、`dist/expression`）。core 目前只有型別和十進位的純函式，decision 和 expression 的 bundle 各帶一份，沒有 class、WeakMap 或 symbol，不會有身分分裂，所以沒有改成同一份建置；之後 core 放進有身分的執行時程式時要改。
 - **mutation**：expression 不是 mutation 的 target（照 owner 指定的兩個 target：lifecycle、decision）。
-- **spike**：[docs/research/2026-12-08-order-payment-spike/](../research/2026-12-08-order-payment-spike/README.md)，結論都是提案〔待討論〕。
+- **spike**：[docs/research/2026-12-07-order-payment-spike/](../research/2026-12-07-order-payment-spike/README.md)，結論都是提案〔待討論〕。
 
 ## 來源
 
