@@ -15,22 +15,18 @@ export type AuthoringHttpResult<T = unknown> = Readonly<{
 }>
 
 /**
- * Maps a mutation result to HTTP. Access refusals: `auth.scope_denied` is 403 and the lease
- * refusal `locked` (`resource.locked`) is 423 (accepted identity decisions 5 and 11).
+ * Maps a mutation result to HTTP. Access refusals: `auth.scope_denied` is 403.
  */
 export function mapAuthoringResultToHttpStatus(status: string, code?: string): number {
 	if (code === 'auth.scope_denied') return 403
 	// 專案狀態不開放這個寫入（P0-06，29 §8）：和請求一開始就被擋下時同樣的狀態碼。
 	if (code !== undefined && Object.hasOwn(PROJECT_STATE_HTTP_STATUS, code)) return PROJECT_STATE_HTTP_STATUS[code as keyof typeof PROJECT_STATE_HTTP_STATUS]
 	switch (status) {
-		case 'locked': return 423
 		case 'created': return 201
 		case 'updated': return 200
 		case 'deleted': return 200
 		case 'not_found': return 404
 		case 'conflict': return 409
-		// Clause 01a172ce-bdef-7cf6-bf8c-770dc9dd5e34: the caller must review the impact and resend with `acknowledgeImpact: true`.
-		case 'impact_acknowledgement_required': return 409
 		case 'already_exists': return 409
 		case 'invalid':
 		case 'invalid_expected_revision': return 400
