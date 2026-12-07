@@ -351,6 +351,7 @@
 | D306 | 接受語意規格之後的發展方向：規格路徑新增「名詞和資料」（有型別的定義，決策表的 domain、公式輸入、Scenario 的數值都引用同一份）和「公式和判斷」（Formula、Predicate 共用一套 Expression，Predicate 是回傳 Boolean 的 Expression，四捨五入和精度寫在公式上，invariant 的內容可以寫成 Predicate，公式只定義一次）；調整條件、例子、驗證三步（決策表引用名詞和公式、數值條件寫成區間；Scenario 的數值綁到名詞、支援例子表；例子和決策表、公式的一致性檢查）；證據分四層並標示（結構正確、例子求值一致、抽樣通過、solver 處理得了的證明，處理不了回報未完成、不放寬）；審查時從結構產生文字和 statement 並排比對，交接的證據帶層級。只在出錯代價高的地方要求正規化，文字 Rule 照樣允許。具體格式、語法、儲存位置和要不要納入哪個階段，由訂單付款案例的 spike 決定，再由 owner 確認；不是第 1 階段的工作項目，不改現有的計畫 | [26](cross-cutting/26-packaging-migration.md) |
 | D307 | 共用和組合的分工：能共用的通用格式和分析能力放在套件裡，merifold、verdifold 和新的共用格式之間能共用就共用，不各自定義相容的 schema；SpecDesk 自己的概念（錨點、驗證依據的種類、readiness、Impact、覆蓋、證據層級的標示、留言串）留在 SpecDesk；merifold 不碰資料，事件只用名稱或 ID 引用契約、不求值（維持 D305）；組合在 SpecDesk 做（接上引用、求值、一致性檢查、交接內容）。Expression（名詞和型別、Formula、Predicate）放在新的第三個共用套件，修訂 26 §7.2「先不新增第三個公開套件」 | [26](cross-cutting/26-packaging-migration.md) |
 | D308 | merifold、verdifold 和 D307 的新共用套件暫時不發布到 npm，只在 specdesk 使用，保留未來獨立發布的可能。D304 的 npm 發布入口切換（Trusted Publisher）沒有時程，等 owner 決定恢復發布時才做，在那之前兩個 repo 都不發布這些套件；npm 上 merifold 既有的 0.0.0-stage 到 0.2.0 照舊，verdifold 不註冊。D307 的新共用套件在訂單付款 spike 開始時建立，直接在 `packages/` 建成獨立套件；套件名稱仍待討論 | [26](cross-cutting/26-packaging-migration.md) |
+| D309 | D19 的語言規則也適用 `packages/`：套件的文件（README、docs）和程式碼註解用台灣繁體中文（2026-12-07） | [26](cross-cutting/26-packaging-migration.md) |
 
 ## 既有、可以重用的決策
 

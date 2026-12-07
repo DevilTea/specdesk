@@ -109,8 +109,14 @@
 - **只在 specdesk 使用**〔共識：D308〕：merifold、verdifold 和 D307 的新共用套件暫時不發布到 npm，只在 specdesk 使用，保留未來獨立發布的可能。
 - **npm 上的現況**〔共識：D308〕：merifold 既有的版本（0.0.0-stage 到 0.2.0）照舊留在 npm；verdifold 不註冊。
 - **保留獨立發布的意思**〔推得：D304、D308〕：每個套件維持自己的 package.json、名稱、版本和 exports，不依賴 specdesk app；打包後能在 workspace 外安裝和匯入，用 pack smoke 檢查。
-- **specdesk 發佈物的風險**〔推得：D308〕：specdesk 自己的打包（npm tarball、容器映像）目前把 merifold 解析成 npm 上的 0.2.0。workspace 裡的 merifold 一旦和 0.2.0 分歧，specdesk 的發佈物就要把 workspace 套件一起打包，不能再依賴 registry。
+- **specdesk 發佈物的風險**〔實作：`scripts/smoke-package.mjs`、`Dockerfile`〕：specdesk 的 npm tarball 把 `workspace:*` 改寫成 workspace 的 merifold 版本（目前 `0.2.0`），單獨安裝時從 npm 拿這個版本。workspace 裡的 merifold 一旦和 npm 上的 0.2.0 分歧，specdesk 的 npm tarball 就要把 workspace 套件一起打包，不能再依賴 registry。容器映像不受影響：lockfile 裡是 `link:packages/merifold`，`Dockerfile` 換上同一個 commit 打包的 merifold，不經過 registry。
   - 打包方式（例如 bundle 進發佈物，或改用其他方式）還沒決定〔待討論〕。
+
+### 6.4 語言〔共識：見各條〕
+
+- **`packages/` 也照 D19**〔共識：D309〕：套件的文件（README、docs）和程式碼註解用台灣繁體中文，和 repo 的其他部分相同。
+- **維持原文的部分**〔推得：D304、D309〕：識別名稱、錯誤訊息和其他執行時輸出的字串是套件的對外行為，遷移時不改（D304 不改 API），維持原文。
+- **凍結的研究證據不翻譯**〔推得：D304、D309〕：`packages/merifold/research/specdesk-lifecycle-spike` 是逐 byte 保留的證據，屬於資料，不翻譯。
 
 ## 7. 待研究：Expression、Predicate、Operation Contract〔待討論〕
 
