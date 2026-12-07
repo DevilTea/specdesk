@@ -30,6 +30,8 @@ jobs:
         with:
           node-version: 24.20.0
           cache: pnpm
+          # workspace 的每個專案各有自己的 lockfile（pnpm-workspace.yaml 的 sharedWorkspaceLockfile: false）。
+          cache-dependency-path: '**/pnpm-lock.yaml'
       - run: pnpm install --frozen-lockfile
       # Playwright 的瀏覽器用快取：key 是 lockfile 安裝的 Playwright 版本，版本變了就重新下載。
       # 命中快取時瀏覽器已經在 ~/.cache/ms-playwright，只需要安裝系統相依套件。
@@ -82,8 +84,83 @@ jobs:
         with:
           node-version: 24.20.0
           cache: pnpm
+          # workspace 的每個專案各有自己的 lockfile（pnpm-workspace.yaml 的 sharedWorkspaceLockfile: false）。
+          cache-dependency-path: '**/pnpm-lock.yaml'
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:postgres
+
+  # packages/ 的獨立 npm 套件（@deviltea/merifold、@deviltea/verdifold，見 docs/packages/README.md）：各自 lint、typecheck、
+  # build、test（含 coverage 門檻 90%），再用 pnpm pack 打出要發布的 tarball，在 workspace 外安裝、匯入和執行
+  # （packages/scripts/verify-release-tarball.mjs：manifest 和 exports、publint、套件的 consumer contract）。套件的
+  # engines 包含 Node 22，所以 Node 22 也跑一次；安裝一律用 Node 24（specdesk 本身的 engines 只接受 Node 24），
+  # 之後才換成矩陣的 Node 版本。沒有 path filter：specdesk 依賴 packages/merifold，上面的 check 也會跑到它。
+  packages:
+    name: packages (${{ matrix.package }}, Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [merifold, verdifold]
+        node: [24, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.20.0
+          cache: pnpm
+          cache-dependency-path: '**/pnpm-lock.yaml'
+      - run: pnpm install --frozen-lockfile
+      - name: Switch to Node ${{ matrix.node }}
+        if: matrix.node != 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Lint
+        if: matrix.node == 24
+        run: pnpm --dir packages exec eslint ${{ matrix.package }} --max-warnings=0
+      - name: Typecheck
+        run: pnpm --filter @deviltea/${{ matrix.package }} run typecheck
+      - name: Build
+        run: pnpm --filter @deviltea/${{ matrix.package }} run build
+      - name: Test (coverage thresholds 90%)
+        run: pnpm --filter @deviltea/${{ matrix.package }} run test
+      - name: Pack and verify the tarball outside the workspace
+        run: |
+          destination="$RUNNER_TEMP/${{ matrix.package }}-tarball"
+          mkdir -p "$destination"
+          pnpm --filter @deviltea/${{ matrix.package }} pack --pack-destination "$destination"
+          tarballs=("$destination"/*.tgz)
+          if [ "${#tarballs[@]}" -ne 1 ] || [ ! -f "${tarballs[0]}" ]; then
+            echo "Expected one tarball in $destination" >&2
+            exit 1
+          fi
+          node packages/scripts/verify-release-tarball.mjs ${{ matrix.package }} "${tarballs[0]}"
+
+  # packages/ 的共用工具（packages/scripts 的發布腳本和它們的 unit test、packages/docs 和其他不屬於單一套件的檔案）。
+  packages-tooling:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.20.0
+          cache: pnpm
+          cache-dependency-path: '**/pnpm-lock.yaml'
+      - run: pnpm install --frozen-lockfile
+      - name: Lint (outside the packages)
+        run: pnpm --dir packages exec eslint . --ignore-pattern 'merifold/**' --ignore-pattern 'verdifold/**' --max-warnings=0
+      - name: Typecheck the release scripts
+        run: pnpm --dir packages exec tsc --project tsconfig.scripts.json --noEmit
+      - name: Test the release scripts
+        run: pnpm --filter specdesk-packages run test:scripts
 
   # 容器映像（P0-19、D96、D117）：建置 Dockerfile，用 scripts/smoke-image.mjs 在容器裡走到核准，檢查實例守衛、Recreate、
   # Git 的擁有者檢查（25 §2），再用 deploy/ 的 compose 範例（Caddy 加上 PostgreSQL）走一次。映像不推到 registry。
