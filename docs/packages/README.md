@@ -219,7 +219,7 @@ pnpm --filter specdesk-packages run test:packages   # 打包後在 workspace 外
 ```
 
 - workspace 的每個專案（root 的 specdesk、`packages/`、`packages/bedrock`）各有自己的 `pnpm-lock.yaml`（`pnpm-workspace.yaml` 的 `sharedWorkspaceLockfile: false`）。共用一份 lockfile 時，套件工具帶進來的 vite 8.4.1、rolldown 1.3.4、Babel 8 等版本會被 pnpm 拿去解析 specdesk 的 peer dependency，改變 app 的相依套件；分開之後 specdesk 的 lockfile 除了 `bedrock` 的 `link:packages/bedrock` 以外沒有變。
-- specdesk 用 `"bedrock": "workspace:*"`（devDependency）。`build`、`dev`、`typecheck` 會先 `pnpm run build:bedrock`；`test`、`test:postgres`、`prepack` 都經過 `build`。
+- specdesk 用 `"bedrock": "workspace:*"`（devDependency）。`pnpm run build:packages`（`scripts/build.mjs --packages-only`）建置 specdesk 依賴的 workspace 套件（`pnpm --filter "specdesk^..."`，不寫死名稱）；`build` 先建置套件再建置 Nuxt，`dev`、`typecheck` 只在套件的產物比原始碼舊時重建；`test`、`test:*`、`smoke:*` 沿用和原始碼一致的建置（build stamp，見 README 的 Checks），`prepack` 一律完整建置。
 - 打包 specdesk 一律用 `pnpm pack`（`scripts/smoke-package.mjs`、`Dockerfile`）：`npm pack` 不會改寫 `workspace:` 協定。
 - 套件的 lint、mutation 和打包後的使用端檢查要透過 `packages/` 的工具專案執行：pnpm 執行套件的 script 時只把套件自己和 repo root 的 `node_modules/.bin` 放進 `PATH`，`stryker`、`publint`、`eslint 10.15` 在 `packages/node_modules`。直接在 `packages/bedrock` 執行 `pnpm exec stryker` 會找不到；改用 `pnpm packages:mutation:<lifecycle|decision>`。`packages/scripts/verify-tarball.mjs` 執行使用端檢查時會把 `packages/node_modules/.bin` 加進 `PATH`，所以 CI 直接用 `node` 執行它也可以。直接執行 bedrock 的 `typecheck` script 時，pnpm 先找到 repo root 的 `tsc`（specdesk 的 TypeScript）；所以 `packages:check` 和 CI 改用工具專案的 `typecheck:bedrock`，呼叫 `packages/node_modules` 的 `tsc`。
 - decision 的 `tests/decision/oracles/generate.ts` 和 `z3_oracle.py` 需要 Python 和 z3，只在開發時產生 oracle 用，不在任何 script 或 CI 裡。specdesk 不需要 Python。

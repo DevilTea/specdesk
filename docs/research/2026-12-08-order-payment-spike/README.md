@@ -10,7 +10,7 @@
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm run build:bedrock
+pnpm run build:packages
 node docs/research/2026-12-08-order-payment-spike/run.mjs > docs/research/2026-12-08-order-payment-spike/output.txt
 ```
 
