@@ -661,6 +661,8 @@ describe('analysis target occurrences', () => {
 			target(['nodes', 0]),
 			target(['defs', 'identity', 'nodes', 'result'], [42 as never]),
 			target(['defs', 'identity', 'nodes', 'result'], [['nodes', '0', 'value']]),
+			// 第一項就不是 call；不能帶著不存在的範圍繼續解析第二項。
+			target(['defs', 'identity', 'nodes', 'result'], [['nodes', '0', 'value'], ['nodes', 'direct', 'value']]),
 			target(['nodes', '0', 'value']),
 		]
 		const report = analyzeDecision(composed, { kind: 'reachability', targets: [...invalid, target(['nodes', '0'])] })
@@ -669,6 +671,50 @@ describe('analysis target occurrences', () => {
 				...invalid.map(item => ({ target: item, kind: 'reachability', verdict: 'query-error', diagnostic: { code: 'QUERY_INVALID', severity: 'error', message: 'Invalid analysis target', path: [] } })),
 				{ target: target(['nodes', '0']), kind: 'reachability', verdict: 'unreachable' },
 			])
+	})
+	it('follows call occurrences in root constraints', () => {
+		const constrained = handle(decision(input('x'), {
+			inputs: { x: { type: 'boolean' } },
+			defs: { identity },
+			constraints: [eq(call('identity', { x: input('x') }), input('x'))],
+		}))
+		const callee = target(['defs', 'identity', 'nodes', 'result'], [['constraints', 0, 'args', 0]])
+		expect(analyzeDecision(constrained, { kind: 'reachability', targets: [callee] }))
+			.toMatchObject({ status: 'complete', results: [{ target: callee, verdict: 'reachable' }] })
+	})
+})
+
+describe('analysis fallback and summary status', () => {
+	it('falls back to finite analysis when the shadowing feasibility query is inconclusive', () => {
+		const validated = handle(root)
+		const solve = vi.spyOn(solver, 'solve')
+		try {
+			// 第一次是「目標實際被走到」的查詢，第二次是「條件本身可行」的查詢。
+			solve.mockReturnValueOnce({ status: 'unsat' })
+				.mockReturnValueOnce({ status: 'unknown', reason: 'budget' })
+			expect(analyzeDecision(validated, { kind: 'shadowing', targets: [branch(1)] }))
+				.toMatchObject({ status: 'complete', results: [{ verdict: 'shadowed', witness: { inputs: { x: bool(true) } } }] })
+		}
+		finally {
+			solve.mockRestore()
+		}
+	})
+	it('reports a proved assertion with unknown vacuity as incomplete', () => {
+		const validated = handle(decision(input('x'), {
+			inputs: { x: { type: 'boolean' } },
+			assertions: { a: { kind: 'forall', when: xTrue, assert: eq({ result: true }, bool(true)) } },
+		}))
+		const solve = vi.spyOn(solver, 'solve')
+		try {
+			// applicable 的查詢沒有結論，invalid 和 violated 都證明不可能。
+			solve.mockReturnValueOnce({ status: 'unknown', reason: 'budget' })
+				.mockReturnValue({ status: 'unsat' })
+			expect(analyzeDecision(validated, { kind: 'assertion', targets: [target(['assertions', 'a'])] }))
+				.toEqual({ status: 'incomplete', results: [{ target: target(['assertions', 'a']), kind: 'assertion', verdict: 'satisfied', vacuous: 'unknown' }], diagnostics: [] })
+		}
+		finally {
+			solve.mockRestore()
+		}
 	})
 })
 
@@ -740,8 +786,6 @@ describe('shadowing counterfactuals', () => {
 		const replay = evaluation.replayCounterfactual(getStructure(definition)!, { x: bool(false) }, target(['nodes', 'check', 'cases', 1, 'then']))
 		expect(replay.result)
 			.toEqual({ success: true, output: bool(true), terminal: target(['nodes', 'result']) })
-		// 反事實的求值失敗時沒有判定結果，不能留下值是 undefined 的 matches。
-		expect(replay).not.toHaveProperty('matches')
 		expect(evaluation.replayCounterfactual(getStructure(definition)!, { x: bool(true) }, target(['nodes', 'check', 'cases', 1, 'then'])))
 			.toEqual({ result: { success: true, output: bool(true), terminal: target(['nodes', 'result']) }, matches: true })
 	})

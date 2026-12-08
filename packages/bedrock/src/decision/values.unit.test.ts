@@ -74,12 +74,17 @@ describe('exact numeric model', () => {
 		expect(() => equalValues({ type: 'enum', value: '1' }, n('1')))
 			.toThrow(new TypeError('Incompatible value kinds'))
 	})
-	it('normalizes every spelling of zero to the same canonical decimal', () => {
-		for (const zero of [i('0'), i('-0'), n('0.000'), n('-0.0')]) {
-			expect(parseNumeric(zero))
-				.toEqual({ sign: 0, digits: '0', scale: 0 })
+	it('treats every spelling of zero as the same value', () => {
+		const zeros = [i('0'), i('-0'), n('0.000'), n('-0.0')]
+		for (const left of zeros) {
+			for (const right of zeros) {
+				expect(compareNumeric(left, right))
+					.toBe(0)
+				expect(equalValues(left, right))
+					.toBe(true)
+			}
+			expect(isIntegral(left))
+				.toBe(true)
 		}
-		expect(parseNumeric(n('-12.3400')))
-			.toEqual({ sign: -1, digits: '1234', scale: 2 })
 	})
 })

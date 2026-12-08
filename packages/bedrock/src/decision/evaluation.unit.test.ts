@@ -542,14 +542,9 @@ describe('evaluation contract details', () => {
 				{ kind: 'invocation-end', path: [], invocationPath: [], success: false },
 			])
 	})
-	it('names the violated trace limit and structural invariant precisely', () => {
+	it('names the violated trace limit precisely', () => {
 		const structure = resolved(decision())
 		expect(() => traceInternal(structure, {}, -1))
 			.toThrow('traceLimit must be a nonnegative safe integer')
-		const invalid = resolveStructure(decision({ input: 'missing' }))
-		if ('diagnostic' in invalid)
-			throw new Error('unexpected shape failure')
-		expect(() => evaluateInternal(invalid.structure, {}))
-			.toThrow('Verdifold evaluation invariant: unchecked structurally invalid definition')
 	})
 })

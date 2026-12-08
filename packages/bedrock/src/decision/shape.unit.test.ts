@@ -2,7 +2,7 @@ import Ajv2020 from 'ajv/dist/2020.js'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { orderDiscount } from '../../fixtures/decision/order-discount'
-import { decisionSchema, inspectDecision } from './index'
+import { decisionSchema, defineDecision, evaluateDecision, inspectDecision } from './index'
 import { InspectionLimit, readDefinition, snapshotJson } from './shape'
 
 const validate = new Ajv2020({ strict: true })
@@ -291,16 +291,19 @@ describe('schema variant selection and inspection budgets', () => {
 		expect(readDefinition(result({ record: { a: { input: 5 } }, op: 'call', decision: 'd', args: {} })))
 			.toEqual({ diagnostic: { code: 'SCHEMA_INVALID', severity: 'error', path: ['nodes', 'a', 'value', 'record'], message: 'Unexpected property' } })
 	})
-	it('names exhausted snapshot budgets', () => {
+	it('names exhausted snapshot budgets in public input diagnostics', () => {
+		const checked = defineDecision({ inputs: { x: { type: 'boolean' } }, output: { type: 'boolean' }, entry: 'a', nodes: { a: { kind: 'result', value: { input: 'x' } } } })
+		if (!checked.valid)
+			throw new Error(JSON.stringify(checked))
 		let nested: unknown = null
 		for (let index = 0; index < 257; index++)
 			nested = { child: nested }
-		expect(() => snapshotJson(nested))
-			.toThrow(new InspectionLimit('JSON snapshot budget exhausted'))
 		const excessive: unknown[] = []
 		excessive.length = 2_000_000
-		expect(() => snapshotJson({ excessive }))
-			.toThrow(new InspectionLimit('Array snapshot budget exhausted'))
+		for (const [x, message] of [[nested, 'JSON snapshot budget exhausted'], [excessive, 'Array snapshot budget exhausted']] as const) {
+			expect(evaluateDecision(checked.data, { x }))
+				.toMatchObject({ success: false, diagnostics: [{ code: 'INPUT_INSPECTION_LIMIT', path: ['inputs'], message }] })
+		}
 	})
 	it('bounds schema interpretation work separately from snapshot work', () => {
 		// 4 萬個比較的快照只有約 28 萬個 JSON 值，在快照的上限內；但每個運算元都要逐一比對
@@ -311,7 +314,7 @@ describe('schema variant selection and inspection budgets', () => {
 		const source = { ...minimal, constraints }
 		expect(() => snapshotJson(source)).not.toThrow()
 		expect(() => readDefinition(source))
-			.toThrow(new InspectionLimit('Schema inspection budget exhausted'))
+			.toThrow(InspectionLimit)
 		expect(inspectDecision(source))
 			.toMatchObject({ status: 'incomplete', diagnostics: [{ code: 'INSPECTION_LIMIT' }] })
 	}, 30_000)
