@@ -78,7 +78,7 @@ const defaults: HttpSemanticServices = { changeSets: () => getServerRuntime().ch
 const semanticOf = (services: HttpSemanticServices) => createSemanticService({ changeSets: services.changeSets })
 
 const SEMANTIC_NODE_KINDS = [...SEMANTIC_RESOURCE_KINDS, LIFECYCLE_RESOURCE_KIND] as const
-/** 大綱的種類：Story、Feature、Scenario 和 Lifecycle（P1-17）；Rule 列在 Feature 底下。 */
+/** 大綱的種類：Story、Feature、Scenario、名詞（F-02）和 Lifecycle（P1-17）；Rule 列在 Feature 底下。 */
 const OUTLINE_KIND_VALUES = OUTLINE_KINDS
 
 const nodeId = z.string().min(1).max(100)
