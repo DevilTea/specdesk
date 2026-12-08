@@ -1,35 +1,39 @@
-import { readdirSync, readFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
-
 import { describe, expect, it } from 'vitest'
 
-import { headingProblems } from '../docs/rfc/tools/headings.mjs'
+import { headingProblems } from '../scripts/rfc-headings.mjs'
 
-// RFC 檢查（docs/rfc/tools/check.mjs）的標題結構檢查：一個檔案只有一個 H1、H2 的章節編號不重複。PR #124 的 review 抓到
-// String.replace 把新文字裡的 $` 換成「符合處之前的全部文字」，11 章的檔頭（H1、§1、§2 的開頭）被插進 §2 中間，原本的檢查都沒有報錯。
+// RFC 檢查（docs/rfc/tools/check.mjs）的標題結構檢查（scripts/rfc-headings.mjs）：一個檔案只有一個 H1、H2 的章節編號不重複。PR #124 的
+// review 抓到 String.replace 把新文字裡的 $` 換成「符合處之前的全部文字」，11 章的檔頭（H1、§1、§2 的開頭）被插進 §2 中間，原本的檢查
+// 都沒有報錯。RFC 本身的內容由 CI 的 static job 跑 check.mjs 檢查；這裡不讀 RFC，只用構造的文件，只改文件的 PR 不必跑全部測試。
 
-const RFC = join(import.meta.dirname, '..', 'docs', 'rfc')
+/** 和 11 章同樣形狀的小文件：H1、§1、§2（底下有一條寫了 regex 的項目）、§3。 */
+const DOCUMENT = [
+	'# 11 語意規格',
+	'',
+	'[← 索引](../README.md)',
+	'',
+	'## 1. 定位〔共識：D1〕',
+	'',
+	'- 內容。',
+	'',
+	'## 2. 重用的模型〔共識：D2〕',
+	'',
+	'- `key` 只用 ASCII 英文字母和數字（`^[a-z][A-Za-z0-9]*$`）。',
+	'',
+	'## 2.1 細節〔共識：D2〕',
+	'',
+	'## 3. 問題紀錄',
+	'',
+].join('\n')
 
-function markdownFiles(directory: string): string[] {
-	return readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? markdownFiles(join(directory, entry.name)) : entry.name.endsWith('.md') ? [join(directory, entry.name)] : [])
-}
-
-describe('RFC heading structure (docs/rfc/tools/headings.mjs)', () => {
-	it('finds no problem in the RFC as it is', () => {
-		const found = markdownFiles(RFC).flatMap(file => headingProblems(readFileSync(file, 'utf8')).map(problem => `${relative(RFC, file)}:${problem.line + 1} ${problem.message}`))
-		expect(found).toEqual([])
-	})
-
+describe('RFC heading structure (scripts/rfc-headings.mjs)', () => {
 	it('catches the start of a file copied into its middle, the way a replacement with $` does it', () => {
-		const original = readFileSync(join(RFC, 'domains', '11-semantic-spec.md'), 'utf8')
+		expect(headingProblems(DOCUMENT)).toEqual([])
 		const anchor = '`^[a-z][A-Za-z0-9]*'
-		const at = original.indexOf(anchor) + anchor.length
-		expect(at).toBeGreaterThan(anchor.length)
-		// 和 e5716c57 一樣：「$`」被換成符合處之前的文字（從檔頭開始），後面接回原本的句子。
-		const broken = original.slice(0, at) + original.slice(0, at) + original.slice(at)
-		expect(headingProblems(original)).toEqual([])
-		const problems = headingProblems(broken)
-		expect(problems.map(problem => problem.message)).toEqual(expect.arrayContaining([expect.stringMatching(/^重複的 H2 編號 1（/u), expect.stringMatching(/^重複的 H2 編號 2（/u)]))
+		// 和 e5716c57 一樣：要加的文字裡 `$` 後面接著反引號，`String.replace` 把它換成符合處之前的全部文字（從檔頭開始）。
+		const broken = DOCUMENT.replace('[A-Za-z0-9]*$`', '[A-Za-z0-9]*$`')
+		expect(broken.indexOf('# 11 語意規格', 1)).toBeGreaterThan(DOCUMENT.indexOf(anchor))
+		expect(headingProblems(broken).map(problem => problem.message)).toEqual([expect.stringMatching(/^重複的 H2 編號 1（/u), expect.stringMatching(/^重複的 H2 編號 2（/u)])
 	})
 
 	it('reports a second H1 and a repeated section number, and ignores code blocks and subsection numbers', () => {

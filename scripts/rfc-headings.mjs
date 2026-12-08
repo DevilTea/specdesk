@@ -1,4 +1,4 @@
-// RFC 文件的標題結構檢查（check.mjs 用）：一個檔案只有一個 H1，H2 的章節編號（`## 2.`）不重複。
+// RFC 文件的標題結構檢查（docs/rfc/tools/check.mjs 用）：一個檔案只有一個 H1，H2 的章節編號（`## 2.`）不重複。放在 scripts/，測試引用它時不讀 docs/（ci-scope 的 DOCS_READ_BY_CODE）。
 // 用來抓到整段內容被誤插進檔案（例如 String.replace 把 $` 當成「符合處之前的全部文字」，檔頭被複製進中間）。
 
 /** 一份 Markdown 文字的標題問題；`line` 是從 0 開始的行號。程式碼區塊裡的 `#` 不算。 */
