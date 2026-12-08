@@ -312,5 +312,7 @@ describe('schema variant selection and inspection budgets', () => {
 		expect(() => snapshotJson(source)).not.toThrow()
 		expect(() => readDefinition(source))
 			.toThrow(new InspectionLimit('Schema inspection budget exhausted'))
+		expect(inspectDecision(source))
+			.toMatchObject({ status: 'incomplete', diagnostics: [{ code: 'INSPECTION_LIMIT' }] })
 	}, 30_000)
 })
