@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -40,6 +41,37 @@ type SpikeResult = { total: number; infeasible: number; feasible: number; gaps: 
 
 const LIFECYCLE = '019ae000-0000-7000-8000-000000000002'
 
+/**
+ * 決策表引用 Lifecycle 的地方存元素 ID（member 路徑、狀態、guard 的事件，D323）。測試裡用名稱寫，{@link sid} 換成依名稱固定的 ID，
+ * {@link named} 把結果裡的 ID 換回名稱比較。
+ */
+const NAMES = new Map<string, string>()
+function sid(name: string): string {
+	const id = `019ae000-0000-7000-8000-${createHash('sha256').update(name).digest('hex').slice(0, 12)}`
+	NAMES.set(id, name)
+	return id
+}
+function named<T>(value: T): T {
+	if (typeof value === 'string') return (NAMES.get(value) ?? value) as T
+	if (Array.isArray(value)) return value.map(named) as T
+	if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, named(item)])) as T
+	return value
+}
+
+/** 名稱寫的表（Lifecycle 條件的 `member` 寫成 `a.b`）換成存放的形狀：member 路徑、Lifecycle 條件的值和 guard 的事件換成 ID。 */
+function withIds(table: unknown): DecisionTable {
+	const source = table as DecisionTable & { conditions: (DecisionTable['conditions'][number] & { member?: string | string[] })[] }
+	const lifecycleNames = new Set(source.conditions.filter(condition => 'lifecycleId' in condition).map(condition => condition.name))
+	const when = (value: DecisionTableWhen | undefined) => value && Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, lifecycleNames.has(name) ? (Array.isArray(entry) ? entry.map(sid) : sid(entry as string)) : entry]))
+	return {
+		...source,
+		conditions: source.conditions.map(condition => 'lifecycleId' in condition && typeof condition.member === 'string' ? { ...condition, member: String(condition.member).split('.').map(sid) } : condition) as DecisionTable['conditions'],
+		...(source.infeasible ? { infeasible: source.infeasible.map(item => ({ ...item, when: when(item.when)! })) } : {}),
+		rules: source.rules.map(rule => rule.when === undefined ? rule : { ...rule, when: when(rule.when) }),
+		...(source.guards ? { guards: source.guards.map(guard => ({ ...guard, event: sid(guard.event) })) } : {}),
+	}
+}
+
 /** 一張小表：兩個條件、一個輸出。 */
 function small(rules: DecisionTable['rules'], extra: Partial<DecisionTable> = {}): DecisionTable {
 	return {
@@ -51,12 +83,12 @@ function small(rules: DecisionTable['rules'], extra: Partial<DecisionTable> = {}
 	}
 }
 
-/** 測試用的 Lifecycle 解析：`states` 是每個 member 的狀態；`deleted` 時是已軟刪除。 */
+/** 測試用的 Lifecycle 解析：`states` 是每個 member 路徑（名稱以 `.` 連接）的狀態名稱；`deleted` 時是已軟刪除。domain 是狀態的 ID。 */
 function stubLifecycles(lifecycleId: string, states: Record<string, readonly string[]>, deleted = false): LifecycleDomainResolver {
 	return (ref) => {
 		if (ref.lifecycleId !== lifecycleId) return { status: 'lifecycle_missing' }
-		const found = ref.member === undefined ? undefined : states[ref.member]
-		return found ? { status: 'found', deleted, states: found } : { status: 'member_missing' }
+		const found = ref.member === undefined ? undefined : states[ref.member.map(id => NAMES.get(id) ?? id).join('.')]
+		return found ? { status: 'found', deleted, states: found.map(sid), label: (id: string) => NAMES.get(id) ?? id } : { status: 'member_missing' }
 	}
 }
 
@@ -67,15 +99,23 @@ describe('decision table format and write-time refusals (11 §2, §8, D250)', ()
 		expect(validateDecisionTable(small([{ id: 'r1', when: { role: 'admin' }, then: { allowed: 'yes' } }, { id: 'r2', then: { allowed: 'no' } }], {
 			hitPolicy: 'first',
 			infeasible: [{ when: { role: 'guest', state: 'closed' }, why: '訪客看不到關閉的項目' }],
-			guards: [{ event: 'accessDenied', output: 'allowed', values: ['no'] }],
+			guards: [{ event: sid('accessDenied'), output: 'allowed', values: ['no'] }],
 		}), '')).toEqual([])
-		expect(validateDecisionTable({
+		const lifecycleTable = withIds({
 			conditions: [{ name: 'phase', lifecycleId: LIFECYCLE, member: 'setup' }, { name: 'single', lifecycleId: LIFECYCLE }],
 			outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
 			hitPolicy: 'deny-overrides',
 			deny: { output: 'allowed', values: ['no'] },
 			rules: [{ id: 'r1', when: { phase: ['anything', 'goes'], single: 'idle' }, then: { allowed: 'no' } }],
-		}, '')).toEqual([])
+		})
+		expect(validateDecisionTable(lifecycleTable, '')).toEqual([])
+		// 引用 Lifecycle 的地方存元素 ID（D323）：名稱、不是 ID 陣列的 member 路徑在寫入時拒絕；是不是那台 FSM 的狀態照 D110 寫入時不查。
+		expect(codes(validateDecisionTable({ ...lifecycleTable, conditions: [{ name: 'phase', lifecycleId: LIFECYCLE, member: 'setup' }, { name: 'single', lifecycleId: LIFECYCLE }], rules: [{ id: 'r1', when: { phase: ['anything'], single: 'idle' }, then: { allowed: 'no' } }] } as unknown as DecisionTable, ''))).toEqual([
+			['semantic.invalid_value', '/conditions/0/member'],
+			['semantic.invalid_id', '/rules/0/when/phase/0'],
+			['semantic.invalid_id', '/rules/0/when/single'],
+		])
+		expect(codes(validateDecisionTable(small([{ id: 'r', then: { allowed: 'no' } }], { guards: [{ event: 'accessDenied', output: 'allowed', values: ['no'] }] }), ''))).toEqual([['semantic.invalid_id', '/guards/0/event']])
 	})
 
 	it('refuses when-values outside the domain, unknown conditions and outputs, empty domains, duplicate rule IDs', () => {
@@ -117,7 +157,7 @@ describe('decision table format and write-time refusals (11 §2, §8, D250)', ()
 	})
 
 	it('refuses guards that name a missing output or a value outside its domain', () => {
-		expect(codes(validateDecisionTable(small([], { guards: [{ event: 'denied', output: 'verdict', values: ['no'] }, { event: 'denied', output: 'allowed', values: ['no', 'never'] }, { event: '', output: 'allowed', values: [] }] }), ''))).toEqual([
+		expect(codes(validateDecisionTable(small([], { guards: [{ event: sid('denied'), output: 'verdict', values: ['no'] }, { event: sid('denied'), output: 'allowed', values: ['no', 'never'] }, { event: '', output: 'allowed', values: [] }] }), ''))).toEqual([
 			['semantic.decision_table_guard_unknown_output', '/guards/0/output'],
 			['semantic.decision_table_guard_value_outside_domain', '/guards/1/values/1'],
 			['semantic.required', '/guards/2/values'],
@@ -131,7 +171,7 @@ describe('decision table format and write-time refusals (11 §2, §8, D250)', ()
 		expect(DECISION_TABLE_MAX_COMBINATIONS).toBe(10_000)
 		expect(validateDecisionTable(at(100, 100), '')).toEqual([])
 		expect(codes(validateDecisionTable(at(101, 100), ''))).toEqual([['semantic.decision_table_too_large', '/conditions']])
-		const withLifecycle = { ...at(100, 100), conditions: [...at(100, 100).conditions, { name: 'phase', lifecycleId: LIFECYCLE, member: 'setup' }] }
+		const withLifecycle = { ...at(100, 100), conditions: [...at(100, 100).conditions, { name: 'phase', lifecycleId: LIFECYCLE, member: [sid('setup')] }] }
 		expect(validateDecisionTable(withLifecycle, '')).toEqual([])
 	})
 
@@ -265,7 +305,7 @@ describe('condition Rule guards (11 §8, D232, D235)', () => {
 })
 
 describe('conditions that name a Lifecycle (11 §2, §8, 21 §2, D110)', () => {
-	const table: DecisionTable = {
+	const table: DecisionTable = withIds({
 		conditions: [{ name: 'op', domain: ['read', 'write'] }, { name: 'setup', lifecycleId: LIFECYCLE, member: 'setup' }],
 		outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
 		hitPolicy: 'unique',
@@ -274,7 +314,7 @@ describe('conditions that name a Lifecycle (11 §2, §8, 21 §2, D110)', () => {
 			{ id: 'read', when: { op: 'read' }, then: { allowed: 'yes' } },
 			{ id: 'write-normal', when: { op: 'write', setup: ['normal', 'renamed'] }, then: { allowed: 'yes' } },
 		],
-	}
+	})
 
 	it('takes the domain from the Lifecycle member and reports names that do not exist as missing targets', async () => {
 		const check = await checkDecisionTable(table, stubLifecycles(LIFECYCLE, { setup: ['configuring', 'normal'] }))
@@ -283,7 +323,9 @@ describe('conditions that name a Lifecycle (11 §2, §8, 21 §2, D110)', () => {
 			['missing_target', 'decision_table.state_missing', '/rules/1/when/setup/1'],
 			['advisory', 'decision_table.gap', '/rules'],
 		])
-		expect(check.analysis!.gaps).toEqual([{ op: 'write', setup: 'configuring' }])
+		expect(named(check.analysis!.gaps)).toEqual([{ op: 'write', setup: 'configuring' }])
+		// 訊息裡的狀態顯示 key（解析器的 label）。
+		expect(check.findings.find(item => item.code === 'decision_table.gap')!.message).toContain('setup=configuring')
 	})
 
 	it('reports a missing Lifecycle or member as a missing target and skips the analysis; a deleted Lifecycle only warns', async () => {
@@ -309,7 +351,8 @@ describe('conditions that name a Lifecycle (11 §2, §8, 21 §2, D110)', () => {
 
 describe('spike tables as fixtures (exit condition 3)', () => {
 	it('git failure table: without the D237 rules the checker finds the push staleLease and refLocked gaps, as the spike recorded', async () => {
-		const fixture = json<GitFixture>(join(FIXTURES, 'git-failure.json'))
+		const raw = json<GitFixture>(join(FIXTURES, 'git-failure.json'))
+		const fixture = { ...raw, table: withIds(raw.table) }
 		expect(validateDecisionTable(fixture.table, '')).toEqual([])
 		const spike = json<SpikeResult>(join(SPIKE_OUT, 'dt-git-failure.json'))
 		const withoutD237: DecisionTable = { ...fixture.table, rules: fixture.table.rules.filter(rule => !fixture.d237RuleIds.includes(rule.id)) }
@@ -327,17 +370,18 @@ describe('spike tables as fixtures (exit condition 3)', () => {
 		expect(full.analysis!.gaps).toEqual([])
 		expect(codes(full.findings)).toEqual([['decision_table.contradiction', '/rules/9']])
 		// 當成條件事件 credentialsFailed 的 condition Rule：發生和不發生都有組合。
-		expect(full.analysis!.guards).toEqual([{ index: 0, event: 'credentialsFailed', occurs: 8, absent: 9, undetermined: 0 }])
+		expect(named(full.analysis!.guards)).toEqual([{ index: 0, event: 'credentialsFailed', occurs: 8, absent: 9, undetermined: 0 }])
 	})
 
 	it('project state × operation table: the unanswered combinations match the spike under unique and deny-overrides', async () => {
-		const fixture = json<ProjectFixture>(join(FIXTURES, 'project-state-ops.json'))
+		const raw = json<ProjectFixture>(join(FIXTURES, 'project-state-ops.json'))
+		const fixture = { ...raw, table: withIds(raw.table) }
 		expect(validateDecisionTable(fixture.table, '')).toEqual([])
 		const resolve = stubLifecycles(fixture.lifecycleId, fixture.lifecycleStates)
 		const unique = (await checkDecisionTable(fixture.table, resolve)).analysis!
 		const spikeUnique = json<SpikeResult>(join(SPIKE_OUT, 'dt-project-unique.json'))
 		expect(unique.combinations).toEqual({ total: spikeUnique.total, infeasible: spikeUnique.infeasible, feasible: spikeUnique.feasible })
-		expect(unique.gaps).toEqual(spikeUnique.gaps)
+		expect(named(unique.gaps)).toEqual(spikeUnique.gaps)
 		expect(unique.gaps).toHaveLength(19)
 		expect(unique.overlaps.flatMap(group => group.combinations)).toHaveLength(spikeUnique.overlaps.length)
 		expect(unique.contradictions.flatMap(group => group.combinations)).toHaveLength(spikeUnique.conflicts.length)
@@ -347,14 +391,15 @@ describe('spike tables as fixtures (exit condition 3)', () => {
 		expect(validateDecisionTable(denyTable, '')).toEqual([])
 		const deny = (await checkDecisionTable(denyTable, resolve)).analysis!
 		const spikeDeny = json<SpikeResult>(join(SPIKE_OUT, 'dt-project-deny-overrides.json'))
-		expect(deny.gaps).toEqual(spikeDeny.gaps)
+		expect(named(deny.gaps)).toEqual(spikeDeny.gaps)
 		expect([deny.unreachable, deny.ineffective]).toEqual([spikeDeny.unreachable, spikeDeny.neverEffective])
 		// 只有一個輸出：deny 規則一律勝出，沒有矛盾，重疊也不是 deny-overrides 的問題。
 		expect([deny.contradictions, deny.overlaps]).toEqual([[], []])
 	})
 
-	it('project table: renaming cred.failed in the Lifecycle without updating the table leaves missing targets (spike guard-demo)', async () => {
-		const fixture = json<ProjectFixture>(join(FIXTURES, 'project-state-ops.json'))
+	it('project table: a state the Lifecycle no longer has leaves missing targets (spike guard-demo; with IDs a rename keeps the ID, D323)', async () => {
+		const raw = json<ProjectFixture>(join(FIXTURES, 'project-state-ops.json'))
+		const fixture = { ...raw, table: withIds(raw.table) }
 		const renamed = stubLifecycles(fixture.lifecycleId, { ...fixture.lifecycleStates, cred: ['valid', 'credentialFailed'] })
 		const findings = (await checkDecisionTable(fixture.table, renamed)).findings.filter(item => item.level === 'missing_target')
 		// 試作記錄規則裡有 11 處；infeasible 裡的 cred=failed 也是同一個名稱。
@@ -419,7 +464,7 @@ describe('decision tables on stored Rules (P1-01 write and read paths)', () => {
 
 	it('writes a table that names a missing Lifecycle state (D110) and reports it on read with the given resolver', async () => {
 		const engine = await openEngine()
-		const table: DecisionTable = { conditions: [{ name: 'setup', lifecycleId: LIFECYCLE, member: 'setup' }], outputs: [{ name: 'allowed', domain: ['yes', 'no'] }], hitPolicy: 'first', rules: [{ id: 'normal', when: { setup: 'normal' }, then: { allowed: 'yes' } }, { id: 'typo', when: { setup: 'nromal' }, then: { allowed: 'no' } }] }
+		const table: DecisionTable = withIds({ conditions: [{ name: 'setup', lifecycleId: LIFECYCLE, member: 'setup' }], outputs: [{ name: 'allowed', domain: ['yes', 'no'] }], hitPolicy: 'first', rules: [{ id: 'normal', when: { setup: 'normal' }, then: { allowed: 'yes' } }, { id: 'typo', when: { setup: 'nromal' }, then: { allowed: 'no' } }] })
 		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S' })
 		const rule = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: [{ text: '正常狀態才能寫' }], decisionTable: table })
 		// 沒有這份 Lifecycle：預設的解析一律不存在。
@@ -471,7 +516,7 @@ describe('decision table size limits and checker budget (11 §8)', () => {
 				when: { ...Object.fromEntries(single.map(name => [name, 'only'])), [binary[index % 13]!]: String(index % 2) },
 				then: Object.fromEntries(outputs.map((name, output) => [name, (index + output) % 2 === 0 ? 'x' : 'y'])),
 			})),
-			guards: outputs.map(output => ({ event: `event${output}`, output, values: ['x'] })),
+			guards: outputs.map(output => ({ event: sid(`event${output}`), output, values: ['x'] })),
 		}
 	}
 
@@ -601,7 +646,7 @@ describe('decision table checker agrees with a direct reference implementation',
 				infeasible: Array.from({ length: random(2) }, () => ({ when: when(), why: '測試' })),
 				// 規則數有時跨過 32，涵蓋遮罩的第二個字。
 				rules: Array.from({ length: random(3) === 0 ? 33 + random(8) : random(6) }, (_, index) => ({ id: `r${index}`, when: when(), then: Object.fromEntries(outputs.map(output => [output.name, pick(output.domain)])) })),
-				guards: Array.from({ length: random(3) }, () => ({ event: 'e', output: pick(outputs).name, values: ['x', 'z'].slice(0, 1 + random(2)) })),
+				guards: Array.from({ length: random(3) }, () => ({ event: sid('e'), output: pick(outputs).name, values: ['x', 'z'].slice(0, 1 + random(2)) })),
 			}
 			expect(validateDecisionTable(table, '')).toEqual([])
 			const actual = analyzeDecisionTable(table, new Map(conditions.map(condition => [condition.name, condition.domain])))

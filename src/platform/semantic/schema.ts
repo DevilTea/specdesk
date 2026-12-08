@@ -55,8 +55,8 @@ export function isSemanticResourceKind(value: unknown): value is SemanticResourc
 
 /**
  * Lifecycle（P1-17，11 §7）：屬於語意規格分類（D243），在儲存引擎裡是另一個集合（`semantic/lifecycles`，20 §2），格式和檢查在
- * `lifecycle.ts`、`lifecycle-check.ts`。它不在 {@link SEMANTIC_RESOURCE_KINDS} 裡：那五種節點共用 `validateSemanticData` 和關係的
- * 規則，Lifecycle 沒有關係，內容是 merifold 的 Config 加外殼。
+ * `lifecycle-elements.ts`、`lifecycle-check.ts`。它不在 {@link SEMANTIC_RESOURCE_KINDS} 裡：那五種節點共用 `validateSemanticData` 和關係的
+ * 規則，Lifecycle 只有 `derivedFrom`，內容是元素格式（F-04b，11 §7.2）。
  */
 export const LIFECYCLE_RESOURCE_KIND = 'lifecycle'
 export type LifecycleResourceKind = typeof LIFECYCLE_RESOURCE_KIND

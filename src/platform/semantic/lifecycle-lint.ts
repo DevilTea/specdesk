@@ -1,6 +1,6 @@
 import { getReachableStateCount, getReachableStates, getReachableTransitions, isFinalState, type LifecycleDefinition, type ValidLifecycleDefinition } from 'bedrock/lifecycle'
 
-import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
+import { isRecord, jsonPointer, type Diagnostic, type JsonValue } from '../../domain/validation'
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { LIFECYCLE_STATE_KEY_SEPARATOR, lifecycleMemberDeclarations, lifecycleNames, snapshotStateKeys, type LifecycleData, type LifecycleMemberDeclaration } from './lifecycle'
 
@@ -143,7 +143,8 @@ export type LifecycleLint = Readonly<{
 }>
 
 /**
- * 一份 Lifecycle 的整合層檢查（純函式）。`data` 要先通過 `validateLifecycleData`；`definition` 是 `defineLifecycleModel` 的結果，
+ * 一份 Lifecycle 的整合層檢查（純函式）。`data` 是編譯結果的 `data`（`lifecycle-compile.ts`，F-04b 之後名稱是編譯名稱，結果由
+ * `lifecycle-check.ts` 對回元素）；`definition` 是 `defineLifecycleModel` 的結果，
  * 沒有完成（`valid: false`）時只做不需要可達狀態的檢查（缺用語、過渡步驟），`defineLifecycle()` 的「檢查沒有完成」由 `lifecycle-check.ts` 報。
  */
 export function lintLifecycle(data: LifecycleData, definition: LifecycleDefinition): LifecycleLint {
@@ -160,7 +161,7 @@ export function lintLifecycle(data: LifecycleData, definition: LifecycleDefiniti
 		const entry = data.events?.[event]
 		const missing = [...(entry?.title === undefined ? ['title'] : []), ...(entry?.initiator === undefined ? ['initiator'] : [])]
 		if (missing.length > 0)
-			eventItems.push({ level: 'advisory', kind: 'unfinished', code: 'lifecycle.event_wording_missing', path: jsonPointer('/events', event), message: `The event ${event} has no ${missing.join(' or ')} in the envelope: events.${event} needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4).` })
+			eventItems.push({ level: 'advisory', kind: 'unfinished', code: 'lifecycle.event_wording_missing', path: jsonPointer('/events', event), message: `The public event ${event} has no ${missing.join(' or ')}: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4).` })
 	}
 	listed(findings, eventItems)
 	const stateItems: LifecycleLintFinding[] = []
@@ -168,7 +169,7 @@ export function lintLifecycle(data: LifecycleData, definition: LifecycleDefiniti
 		for (const state of stateNames(member)) {
 			const key = stateKey(member, state)
 			if (data.states?.[key]?.narrative === undefined)
-				stateItems.push({ level: 'advisory', kind: 'unfinished', code: 'lifecycle.state_wording_missing', path: jsonPointer('/states', key), message: `The state ${key} has no narrative in the envelope: states.${key}.narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5).` })
+				stateItems.push({ level: 'advisory', kind: 'unfinished', code: 'lifecycle.state_wording_missing', path: jsonPointer('/states', key), message: `The state ${key} has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5).` })
 		}
 	}
 	listed(findings, stateItems)
@@ -375,7 +376,8 @@ function foldGraph(data: LifecycleData, resolved: ReadonlyMap<string, string>, g
 
 // ---- 檢視 ----
 
-export const LIFECYCLE_VIEW_NAMES = Object.freeze(['diagrams', 'folded', 'enabled'] as const)
+/** 讀取工具的檢視（24 §1）；`config` 是以 `key` 為名稱編譯的 Config（D337：只給人看），由 `reads.ts` 算，這裡不算。 */
+export const LIFECYCLE_VIEW_NAMES = Object.freeze(['diagrams', 'folded', 'enabled', 'config'] as const)
 export type LifecycleViewName = typeof LIFECYCLE_VIEW_NAMES[number]
 
 /** 檢視算不出來：`budget` 超過上限，`invalid` 模型無效，`fold_cycle` 是 `fold.merge` 的鏈形成循環（D301，只有折疊檢視）。 */
@@ -417,9 +419,11 @@ export type LifecycleViews = Readonly<{
 	/** 外殼沒有 `fold` 時是 `null`。 */
 	folded?: FoldedView | null
 	enabled?: EnabledEventsTable
+	/** 以 `key` 為名稱編譯的 Config（D337，`reads.ts`）。 */
+	config?: JsonValue
 }>
 
-/** 一份 Lifecycle 的檢視（11 §7.5）。`data` 要先通過 `validateLifecycleData`；`definition` 是 `defineLifecycleModel` 的結果。 */
+/** 一份 Lifecycle 的檢視（11 §7.5）。`data` 是編譯結果的 `data`；`definition` 是 `defineLifecycleModel` 的結果。名稱是編譯名稱，給人看之前要換成 `key`（`reads.ts`）。 */
 export function lifecycleViews(data: LifecycleData, definition: LifecycleDefinition, which: readonly LifecycleViewName[]): LifecycleViews {
 	const wanted = new Set(which)
 	const graph = (): Extract<LifecycleGraph, { status: 'complete' }> | Unavailable => {

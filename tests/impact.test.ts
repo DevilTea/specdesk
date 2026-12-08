@@ -19,6 +19,7 @@ import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { changedByChangeSet } from '../src/server/projects/impact'
 import { commitAll, git } from './support/git'
+import { keyViewOf } from './support/lifecycle-elements'
 import { makeStorageProject, NOTES } from './support/storage-project'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 
@@ -361,7 +362,7 @@ describe('impact through other references (21 §5, D147, D154, D243)', { timeout
 		const { engine, repo } = await setup()
 		const door = (title: string) => ({ subject: { title, summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } })
 		const written = await applySemanticBatch(engine, { operations: [
-			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door('門') },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(door('門')) },
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 's' } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '開著才能通過', decisionTable: {
 				conditions: [{ name: 'door', lifecycleId: 'tmp:door' }],
@@ -373,7 +374,7 @@ describe('impact through other references (21 §5, D147, D154, D243)', { timeout
 		] })
 		const base = commit(repo, 'base')
 		const doorId = written.aliases['tmp:door']!
-		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: door('大門') }], expectedRevisions: { [doorId]: (await engine.collection('lifecycle').read(doorId))!.revision } })
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: keyViewOf(door('大門')) }], expectedRevisions: { [doorId]: (await engine.collection('lifecycle').read(doorId))!.revision } })
 		const { diff, affected } = await compare(repo, base, commit(repo, 'rename the door'))
 		expect(summary(diff)).toEqual([[doorId, 'modified', true]])
 		expect(affected).toEqual([expect.objectContaining({ id: written.aliases['tmp:r']!, kind: 'rule', via: [expect.objectContaining({ relation: 'decisionTable.lifecycle', category: 'structural', path: '/decisionTable/conditions/0/lifecycleId' })] })])
@@ -385,7 +386,7 @@ describe('impact through other references (21 §5, D147, D154, D243)', { timeout
 		const topic = await engine.collection('topic').create({ title: '想法', status: 'active' })
 		const door = (title: string, extra: Record<string, unknown> = {}) => ({ subject: { title, summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } }, ...extra })
 		const written = await applySemanticBatch(engine, { operations: [
-			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door('門') },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(door('門')) },
 			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { ...scenario([ids.featureId], '開門'), eventPath: { lifecycleId: 'tmp:door', events: ['open'] } } },
 		] })
 		const [doorId, scenarioId] = [written.aliases['tmp:door']!, written.aliases['tmp:s']!]
@@ -393,20 +394,20 @@ describe('impact through other references (21 §5, D147, D154, D243)', { timeout
 		const base = commit(repo, 'base')
 		// 加上 derivedFrom：Feature 和 Lifecycle 都只標 sourceChanged，不算修改，沒有受影響的一方。
 		await edit(root, `semantic/features/${ids.featureId}.json`, data => ({ ...data, derivedFrom: [topic.id] }))
-		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: door('門', { derivedFrom: [topic.id] }) }], expectedRevisions: { [doorId]: await revision() } })
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: keyViewOf(door('門', { derivedFrom: [topic.id] })) }], expectedRevisions: { [doorId]: await revision() } })
 		const gained = commit(repo, 'gain derivedFrom')
 		const first = await compare(repo, base, gained)
 		expect(first.diff.map(node => [node.id, node.status, node.affectsReferrers, node.sourceChanged]).sort()).toEqual(sorted([ids.featureId, doorId]).map(id => [id, 'unchanged', false, true]))
 		expect(first.affected).toEqual([])
 		// 拿掉 derivedFrom 也一樣。
 		await edit(root, `semantic/features/${ids.featureId}.json`, ({ derivedFrom: _dropped, ...data }) => (void _dropped, data))
-		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: door('門') }], expectedRevisions: { [doorId]: await revision() } })
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: keyViewOf(door('門')) }], expectedRevisions: { [doorId]: await revision() } })
 		const lost = await compare(repo, gained, commit(repo, 'lose derivedFrom'))
 		expect(lost.affected).toEqual([])
 		expect(lost.diff.every(node => node.status === 'unchanged' && node.sourceChanged === true)).toBe(true)
 		// 其他修改照樣讓引用方受影響：改 Lifecycle 的用語，帶它 eventPath 的 Scenario 受影響；改 Feature 的標題，引用它的一方受影響。
 		const before = git(repo, 'rev-parse', 'HEAD').trim()
-		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: door('大門', { derivedFrom: [topic.id] }) }], expectedRevisions: { [doorId]: await revision() } })
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: keyViewOf(door('大門', { derivedFrom: [topic.id] })) }], expectedRevisions: { [doorId]: await revision() } })
 		await edit(root, `semantic/features/${ids.featureId}.json`, data => ({ ...data, title: '變更集（改）' }))
 		const other = await compare(repo, before, commit(repo, 'other edits'))
 		expect(other.affectedIds).toEqual(sorted([scenarioId, ids.sf, ids.kf, ids.storyId]))
@@ -590,11 +591,11 @@ describe('details of node digests (18 §2.1, D281, D321, D152)', { timeout: HEAV
 		expect(summary(renamed.diff)).toEqual([[noun.id, 'modified', true]])
 	})
 
-	it('pins a Lifecycle by its model only, and every other node by the Impact digest (18 §2.1)', async () => {
+	it('pins a Lifecycle by its behavior projection, and every other node by the Impact digest (18 §2.1, D323, D339)', async () => {
 		const { engine, repo } = await setup()
 		const door = (title: string, initial = 'closed') => ({ subject: { title, summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial, states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } })
 		const written = await applySemanticBatch(engine, { operations: [
-			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door('門') },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(door('門')) },
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 's' } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: 'r' } },
 		] })
@@ -603,20 +604,23 @@ describe('details of node digests (18 §2.1, D281, D321, D152)', { timeout: HEAV
 		const pins = pinDigests(first, PRODUCT_IMPACT_POLICY)
 		expect(pins.get(ruleId)).toBe(nodeDigests(first, PRODUCT_IMPACT_POLICY).get(ruleId)!.digest)
 		expect(pins.get(doorId)).not.toBe(nodeDigests(first, PRODUCT_IMPACT_POLICY).get(doorId)!.digest)
-		// 只改外殼的說明：Impact 的 digest 變了（D147 只排除 notes），pin 不變（交接不過期）。
+		// 只改說明：Impact 的 digest 變了（D147 只排除 notes），pin 不變（交接不過期，D323）。
 		const revision = async () => (await engine.collection('lifecycle').read(doorId))!.revision
-		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: door('大門') }], expectedRevisions: { [doorId]: await revision() } })
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: keyViewOf(door('大門')) }], expectedRevisions: { [doorId]: await revision() } })
 		const second = await indexAt(repo, commit(repo, 'rename the door'))
 		expect(nodeDigests(second, PRODUCT_IMPACT_POLICY).get(doorId)!.digest).not.toBe(nodeDigests(first, PRODUCT_IMPACT_POLICY).get(doorId)!.digest)
 		expect(pinDigests(second, PRODUCT_IMPACT_POLICY).get(doorId)).toBe(pins.get(doorId))
-		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: door('大門', 'opened') }], expectedRevisions: { [doorId]: await revision() } })
+		// 改旗標（事件的發動者）：pin 變了（D339：會改變檢查結果的旗標都算行為）。
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: keyViewOf({ ...door('大門'), events: { open: { initiator: 'user' } } }) }], expectedRevisions: { [doorId]: await revision() } })
+		expect(pinDigests(await indexAt(repo, commit(repo, 'mark an initiator')), PRODUCT_IMPACT_POLICY).get(doorId)).not.toBe(pins.get(doorId))
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: keyViewOf(door('大門', 'opened')) }], expectedRevisions: { [doorId]: await revision() } })
 		expect(pinDigests(await indexAt(repo, commit(repo, 'change the model')), PRODUCT_IMPACT_POLICY).get(doorId)).not.toBe(pins.get(doorId))
 	})
 
 	it('gives the same pin digest for one node as the whole map: Rules, Lifecycle, deleted and duplicated nodes (P1-10 pinDigestOf)', async () => {
 		const { engine, root, repo } = await setup()
 		const written = await applySemanticBatch(engine, { operations: [
-			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: { subject: { title: '門', summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } } },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf({ subject: { title: '門', summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } }) },
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 's' } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:r0', data: { parent: 'tmp:f', statement: '留著' } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:r1', data: { parent: 'tmp:f', statement: '刪掉' } },

@@ -3,25 +3,27 @@ import { getEnabledEvents, getInitialState, transition, type LifecycleSnapshot, 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
 import type { ValidationLevel } from '../derived-index/index'
-import { LIFECYCLE_NAME_PATTERN, lifecycleDigest, lifecycleNames, snapshotStateKeys } from './lifecycle'
+import { lifecycleDigest, snapshotStateKeys } from './lifecycle'
 import { defineLifecycleModel } from './lifecycle-check'
+import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
+import { elementRef, lifecycleModelOf, type LifecycleElementRef, type LifecycleModel } from './lifecycle-model'
 
 /**
- * 手寫 Scenario 的 `eventPath` 和重放（P1-21；11 §2、§6「經過檢查」、§7.5「手寫 Scenario」，21 §2、§4，D110、D231、D241、D250、
- * D256、D257）。
+ * 手寫 Scenario 的 `eventPath` 和重放（P1-21、F-04b；11 §2、§6「經過檢查」、§7.5「手寫 Scenario」，21 §2、§4，D110、D231、D241、D250、
+ * D256、D257、D323、D337）。
  *
  * **格式**（Scenario 選填，11 §2、§7.5「Lifecycle ID 和事件序列」；檔案是內部格式，D54，欄位名稱是實作的細節）：
  * `eventPath: { lifecycleId, events: [...] }`。`lifecycleId` 是 Lifecycle 的內部 ID（批次寫入可以寫同一批的 `tmp:` 代號，24 §1），
- * `events` 是公開事件名稱的序列（合成的 `events` 裡的名稱；單一 FSM 的轉換事件），可以重複。
+ * `events` 是公開事件元素 ID 的序列（根的事件：合成的 `events`，根是 FSM 時是它的事件），可以重複（D323：引用存 ID；MCP 寫 `key`，
+ * 由批次寫入換成 ID）。
  *
  * **寫入時拒絕**（11 §2：資源本身看得出來、和其他資源無關的錯誤），{@link validateEventPathField}：
  * - 不是 object、不認得的欄位、缺欄位；`lifecycleId` 不是 UUIDv7。
  * - `events` 不是陣列、是空的（有寫就至少一個事件，和選填關係「有寫就不能是空的」同一個寫法；空的路徑什麼都沒檢查，不該標「經過檢查」）、
  *   超過 {@link MAX_EVENT_PATH_EVENTS}。
- * - 事件名稱不是字串，或不是小寫開頭的 camelCase：所有事件名稱都是這種寫法（11 §7.2、20 §3），不合的名稱在任何模型裡都不可能存在，
- *   看這個資源本身就知道〔推得：11 §2、§7.2〕。
+ * - 事件不是元素 ID（小寫的 UUIDv7）：不是 ID 的值在任何 Lifecycle 裡都不可能存在，看這個資源本身就知道〔推得：11 §2、D323〕。
  *
- * **引用**（21 §2 的結構性引用、兩層解析；11 §2 的例外、§7.3「名稱被刪掉時」、D110）：Lifecycle 或事件名稱不存在不在寫入時拒絕，
+ * **引用**（21 §2 的結構性引用、兩層解析；11 §2 的例外、§7.3「元素被刪掉時」、D110）：Lifecycle 或事件不存在不在寫入時拒絕，
  * 由衍生索引的檢查（`index-contributors.ts`）照 D110 回報：
  * - Lifecycle 不存在（包括讀不懂的檔案）→ `event_path.lifecycle_missing`（`error`：擋 merge）。
  * - Lifecycle 存在、事件不是它的公開事件 → `event_path.event_missing`（`error`），每個位置一筆。member 內部的事件不算公開事件。
@@ -32,15 +34,16 @@ import { defineLifecycleModel } from './lifecycle-check'
  * 等級直接用 `validate` 的用詞（`error`、`warning`、`advisory`，`derived-index/index.ts`），讀取（`reads.ts`）和驗證
  * （`index-contributors.ts`）拿到的是同一份結果。
  *
- * **重放**（11 §7.5：從模型的初始狀態開始重放，走不通時產生診斷），{@link replayEventPath}：名稱都解析得到時，在帶預算、快取的
- * `defineLifecycleModel`（P1-17）的 genuine definition 上，從 `getInitialState` 開始逐步呼叫 merifold 的 `transition()`。結果：
- * - `walked`：每一步都走得通，`reached` 是走到的狀態（狀態 key：單一 FSM 是狀態名稱，合成是 `<member 路徑>=<state>`，巢狀合成以
- *   `.` 連接各層，D256）。
- * - `blocked`：第 `step` 步（從 0 開始）的事件在當時的狀態不能發生；附上當時的狀態和能發生的事件 → `event_path.blocked`。
+ * **重放**（11 §7.5：從模型的初始狀態開始重放，走不通時產生診斷），{@link replayEventPath}：事件都解析得到時，在 ID 名稱模式編譯的
+ * Config（D337）、帶預算、快取的 `defineLifecycleModel`（P1-17）的 genuine definition 上，從 `getInitialState` 開始逐步呼叫 bedrock 的
+ * `transition()`。結果：
+ * - `walked`：每一步都走得通，`reached` 是走到的狀態（顯示用的路徑字串：根是 FSM 時是狀態的 `key`，合成是 `<member 路徑>=<state>`，
+ *   巢狀合成以 `.` 連接各層，D256）。
+ * - `blocked`：第 `step` 步（從 0 開始）的事件在當時的狀態不能發生；附上當時的狀態和能發生的事件（`{ id, key }`）→ `event_path.blocked`。
  * - `unknown`：重放沒有做或沒有做完。`defineLifecycle()` 超過檢查預算、或重放本身會超過 {@link EVENT_PATH_REPLAY_MAX_WORK}（`reason:
  *   'budget'`，11 §7.2「檢查沒有完成」），或模型本身無效（`'invalid'`，只會出現在繞過服務的檔案，Lifecycle 自己另有 error）→
  *   `event_path.replay_incomplete`。
- * - `unresolved`：有名稱解析不到（上面的 D110 診斷），沒有重放。
+ * - `unresolved`：有事件解析不到（上面的 D110 診斷），沒有重放。Lifecycle 的內容不合法（繞過服務的修改）時是 `unknown`（`reason: 'invalid'`）。
  *
  * `event_path.blocked`、`event_path.replay_incomplete` 是 Lifecycle 的檢查結果，照 D241 只是建議性診斷（`advisory`）：不擋寫入和
  * merge，在交接範圍內列進 `readiness.advisory`〔推得：D241〕。
@@ -53,7 +56,8 @@ import { defineLifecycleModel } from './lifecycle-check'
  *   會跑幾十秒。所以重放之前先估：步數 ×（`maxMacrostepWork` + 初始 snapshot 的葉子數），超過
  *   {@link EVENT_PATH_REPLAY_MAX_WORK} 就不重放，回 `unknown`（`reason: 'budget'`）。估計值是確定的計數，同一份資料在任何機器上
  *   得到同樣的結果；它是上限的估計，不是實際的工作量（實際走到的邊可能比最大的便宜）。
- * - 結果依（模型 digest、事件序列）快取最近的 {@link REPLAY_CACHE_SIZE} 筆：`validate` 和讀取反覆重放同一條路徑時不重算。
+ * - 結果依（編譯出的 Config 的 digest、事件序列）快取最近的 {@link REPLAY_CACHE_SIZE} 筆：`validate` 和讀取反覆重放同一條路徑時不重算；
+ *   改 `key` 不改變 Config（D337），照樣命中。
  *
  * **「經過檢查」**（11 §6〔共識：D250〕；11 §7.5〔推得：D110、D250〕）：`checked` 是重放 `walked`、Lifecycle 沒有軟刪除，而且
  * Scenario 本身沒有軟刪除。已軟刪除的 Lifecycle 照樣重放（和決策表照樣用已刪除 Lifecycle 的 domain 一致），但不標「經過檢查」。
@@ -92,18 +96,18 @@ export type EventPathReplay = Readonly<{
 	lifecycleDeleted?: true
 	/** 重放成功、Lifecycle 和 Scenario 都沒有軟刪除：它 `demonstrates` 的 Rule 的 Scenario 格標「經過檢查」（11 §6、§7.5）。 */
 	checked: boolean
-	/** `walked`：走到的狀態 key（D256）。 */
+	/** `walked`：走到的狀態（顯示用的路徑字串，D256）。 */
 	reached?: readonly string[]
-	/** `blocked`：走不通的那一步（從 0 開始）、事件、當時的狀態 key 和能發生的公開事件。 */
-	blocked?: Readonly<{ step: number; event: string; at: readonly string[]; enabled: readonly string[] }>
+	/** `blocked`：走不通的那一步（從 0 開始）、事件、當時的狀態（顯示用的路徑字串）和能發生的公開事件。 */
+	blocked?: Readonly<{ step: number; event: LifecycleElementRef; at: readonly string[]; enabled: readonly LifecycleElementRef[] }>
 	/** `unknown`：`defineLifecycle()` 或重放超過預算，或模型本身無效。 */
 	reason?: 'budget' | 'invalid'
 	/** 位置是 Scenario 內容裡的 JSON pointer（`/eventPath/...`）。 */
 	findings: readonly EventPathFinding[]
 }>
 
-/** 重放時看到的 Lifecycle：不存在時是 `undefined`（讀不懂的檔案也算，D110）。 */
-export type EventPathLifecycle = Readonly<{ deleted: boolean; model: unknown }> | undefined
+/** 重放時看到的 Lifecycle：不存在時是 `undefined`（讀不懂的檔案也算，D110）；`data` 是存放的元素格式。 */
+export type EventPathLifecycle = Readonly<{ deleted: boolean; data: unknown }> | undefined
 
 const FIELDS = ['lifecycleId', 'events'] as const
 
@@ -125,13 +129,13 @@ export function validateEventPathField(holder: Readonly<Record<string, unknown>>
 	const events = value.events
 	const eventsAt = jsonPointer(at, 'events')
 	if (events === undefined) issues.push({ code: 'semantic.required', path: eventsAt, message: 'eventPath.events is the sequence of public events replayed from the initial state (11 §7.5).' })
-	else if (!Array.isArray(events)) issues.push({ code: 'semantic.invalid_value', path: eventsAt, message: 'eventPath.events is a list of public event names.' })
+	else if (!Array.isArray(events)) issues.push({ code: 'semantic.invalid_value', path: eventsAt, message: 'eventPath.events is a list of public event IDs.' })
 	else if (events.length === 0) issues.push({ code: 'semantic.required', path: eventsAt, message: 'eventPath.events needs at least one event; leave eventPath out instead.' })
 	else if (events.length > MAX_EVENT_PATH_EVENTS) issues.push({ code: 'semantic.too_many_events', path: eventsAt, message: `eventPath.events has ${events.length} events; an eventPath has at most ${MAX_EVENT_PATH_EVENTS}.` })
 	else {
 		for (const [index, event] of events.entries()) {
-			if (typeof event !== 'string' || !LIFECYCLE_NAME_PATTERN.test(event))
-				issues.push({ code: 'semantic.invalid_value', path: jsonPointer(eventsAt, index), message: `${JSON.stringify(event)} is not an event name: event names are English identifiers in camelCase starting with a lowercase letter (11 §7.2, 20 §3).` })
+			if (!isUuidV7(event))
+				issues.push({ code: 'semantic.invalid_id', path: jsonPointer(eventsAt, index), message: `${JSON.stringify(event)} is not an element ID: eventPath stores the public events' element IDs (D323); write_semantic_nodes also takes event keys and stores the IDs.` })
 		}
 	}
 	return issues
@@ -155,7 +159,7 @@ export type EventPathReplayOptions = Readonly<{
 /** 在模型上重放的結果（不含 Lifecycle ID 和診斷，可以快取）。 */
 type Walk =
 	| Readonly<{ status: 'walked'; reached: readonly string[] }>
-	| Readonly<{ status: 'blocked'; blocked: NonNullable<EventPathReplay['blocked']> }>
+	| Readonly<{ status: 'blocked'; blocked: Readonly<{ step: number; event: string; at: readonly string[]; enabled: readonly string[] }> }>
 	| Readonly<{ status: 'unknown'; reason: 'budget' | 'invalid'; estimate?: number }>
 
 const walks = new Map<string, Walk>()
@@ -179,19 +183,23 @@ export function replayEventPath(eventPath: EventPath, lifecycle: EventPathLifecy
 		return { ...base, status: 'unresolved', findings }
 	}
 	const deleted = lifecycle.deleted ? { lifecycleDeleted: true as const } : {}
-	const names = lifecycleNames(lifecycle.model)
-	const missing = events.flatMap((event, index) => names.events.has(event) ? [] : [{ event, index }])
+	const model = lifecycleModelOf(lifecycle.data)
+	if (!model) {
+		add('advisory', 'event_path.replay_incomplete', at, `The content of the Lifecycle ${lifecycleId} is not valid, so this eventPath was not replayed (11 §7.4).`)
+		return { ...base, ...deleted, status: 'unknown', reason: 'invalid', findings }
+	}
+	const missing = events.flatMap((event, index) => model.publicEvents.has(event) ? [] : [{ event, index }])
 	if (lifecycle.deleted) {
 		const absent = [...new Set(missing.map(item => item.event))]
 		add('warning', 'event_path.lifecycle_deleted', jsonPointer(at, 'lifecycleId'), `eventPath names the Lifecycle ${lifecycleId}, which is deleted${absent.length > 0 ? ` (and has no public event ${absent.join(', ')})` : ''} (D110).`)
 	}
 	else {
 		for (const { event, index } of missing)
-			add('error', 'event_path.event_missing', jsonPointer(jsonPointer(at, 'events'), index), `${event} is not a public event of the Lifecycle ${lifecycleId}${names.kind === 'composition' ? ' (a key of its composition events; member events cannot be replayed)' : ''} (D110).`)
+			add('error', 'event_path.event_missing', jsonPointer(jsonPointer(at, 'events'), index), `${model.keyOf(event) === undefined ? event : `${model.keyOf(event)} (${event})`} is not a public event of the Lifecycle ${lifecycleId}${model.rootKind === 'composition' ? ' (only the root composition\'s events can be replayed; member events cannot)' : ''} (D110).`)
 	}
 	if (missing.length > 0) return { ...base, ...deleted, status: 'unresolved', findings }
 
-	const walk = walkCached(lifecycle.model, events, options.maxWork ?? EVENT_PATH_REPLAY_MAX_WORK)
+	const walk = walkCached(model.compiled.config, events.map(lifecycleCompiledName), options.maxWork ?? EVENT_PATH_REPLAY_MAX_WORK)
 	switch (walk.status) {
 		case 'unknown':
 			add('advisory', 'event_path.replay_incomplete', at, walk.reason === 'invalid'
@@ -201,16 +209,28 @@ export function replayEventPath(eventPath: EventPath, lifecycle: EventPathLifecy
 					: `Replaying ${events.length} event(s) on the Lifecycle ${lifecycleId} could take up to ${walk.estimate} units of work, more than the replay budget of ${options.maxWork ?? EVENT_PATH_REPLAY_MAX_WORK}, so this eventPath was not replayed; shorten it or make the model narrower (11 §7.2, D241).`)
 			return { ...base, ...deleted, status: 'unknown', reason: walk.reason, findings }
 		case 'blocked': {
-			const { step, event, at: state, enabled } = walk.blocked
-			add('advisory', 'event_path.blocked', jsonPointer(jsonPointer(at, 'events'), step), `The eventPath cannot be walked: after ${step} event(s) the Lifecycle ${lifecycleId} is at ${state.join(', ')}, where ${event} cannot happen${enabled.length > 0 ? ` (it can take ${enabled.join(', ')})` : ' (no event can happen there)'}; fix the Scenario or the model (11 §7.5, D241).`)
-			return { ...base, ...deleted, status: 'blocked', blocked: walk.blocked, findings }
+			const blocked = displayBlocked(model, walk.blocked)
+			const { step, event, at: state, enabled } = blocked
+			add('advisory', 'event_path.blocked', jsonPointer(jsonPointer(at, 'events'), step), `The eventPath cannot be walked: after ${step} event(s) the Lifecycle ${lifecycleId} is at ${state.join(', ')}, where ${event.key ?? event.id} cannot happen${enabled.length > 0 ? ` (it can take ${enabled.map(item => item.key ?? item.id).join(', ')})` : ' (no event can happen there)'}; fix the Scenario or the model (11 §7.5, D241).`)
+			return { ...base, ...deleted, status: 'blocked', blocked, findings }
 		}
 		case 'walked':
-			return { ...base, ...deleted, status: 'walked', checked: !lifecycle.deleted && !scenarioDeleted, reached: walk.reached, findings }
+			return { ...base, ...deleted, status: 'walked', checked: !lifecycle.deleted && !scenarioDeleted, reached: walk.reached.map(model.displayCompiledState).sort(compareText), findings }
 	}
 }
 
-/** {@link walk} 的結果依（模型 digest、上限、事件序列）快取最近的 {@link REPLAY_CACHE_SIZE} 筆。 */
+/** 重放結果（編譯名稱）換成輸出：事件是 `{ id, key }`，狀態是顯示用的路徑字串。 */
+function displayBlocked(model: LifecycleModel, blocked: Readonly<{ step: number; event: string; at: readonly string[]; enabled: readonly string[] }>): NonNullable<EventPathReplay['blocked']> {
+	const ref = (name: string) => elementRef(model, lifecycleElementIdOfName(name) ?? name)
+	const enabled = blocked.enabled.map(ref).sort((left, right) => compareText(left.key ?? left.id, right.key ?? right.id))
+	return { step: blocked.step, event: ref(blocked.event), at: blocked.at.map(model.displayCompiledState).sort(compareText), enabled }
+}
+
+function compareText(left: string, right: string): number {
+	return left < right ? -1 : left > right ? 1 : 0
+}
+
+/** {@link walk} 的結果依（Config 的 digest、上限、事件序列）快取最近的 {@link REPLAY_CACHE_SIZE} 筆。 */
 function walkCached(model: unknown, events: readonly string[], maxWork: number): Walk {
 	const key = `${lifecycleDigest(model)}\0${maxWork}\0${events.join(',')}`
 	const hit = walks.get(key)
@@ -225,7 +245,7 @@ function walkCached(model: unknown, events: readonly string[], maxWork: number):
 	return result
 }
 
-/** 從初始狀態逐步重放（名稱都已經解析得到）；先估工作量，超過上限就不重放（見上方「預算」）。 */
+/** 從初始狀態逐步重放（事件都已經解析得到，名稱是編譯名稱）；先估工作量，超過上限就不重放（見上方「預算」）。 */
 function walk(model: unknown, events: readonly string[], maxWork: number): Walk {
 	const definition = defineLifecycleModel(model)
 	if (!definition.valid) return { status: 'unknown', reason: definition.diagnostics.some(item => item.severity === 'error') ? 'invalid' : 'budget' }

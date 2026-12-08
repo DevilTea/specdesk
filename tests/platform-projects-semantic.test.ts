@@ -33,6 +33,7 @@ import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from
 import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
 import { LIFECYCLE_CHECK_CODES, withoutLifecycleChecks } from './support/lifecycle-checks'
+import { elementsOf, keyViewOf } from './support/lifecycle-elements'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -547,12 +548,13 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const h = await harness()
 		const pm = await h.member('pm')
 		const opened = await h.service.open(h.projectId, { title: 'Lifecycle' }, pm)
-		const lifecycle = (JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'lifecycles', 'slice-a-pre-d218.json'), 'utf8')) as { data: Record<string, unknown> & { model: Record<string, unknown> } }).data
+		// MCP 和 HTTP 寫 key 檢視（F-04b）。
+		const lifecycle = keyViewOf((JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'lifecycles', 'slice-a-pre-d218.json'), 'utf8')) as { data: Record<string, unknown> & { model: Record<string, unknown> } }).data as never) as Record<string, unknown> & { root: string; machines: Record<string, Record<string, unknown>> }
 		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:cs', data: lifecycle },
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '變更集', summary: '寫入' } },
 			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '開啟時才能寫', decisionTable: {
-				conditions: [{ name: 'phase', lifecycleId: 'tmp:cs', member: 'lifecycle' }],
+				conditions: [{ name: 'phase', lifecycleId: 'tmp:cs', member: ['lifecycle'] }],
 				outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
 				hitPolicy: 'first',
 				rules: [{ id: 'open', when: { phase: 'open' }, then: { allowed: 'yes' } }, { id: 'rest', then: { allowed: 'no' } }],
@@ -573,11 +575,11 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		expect(read).toMatchObject({ node: { kind: 'lifecycle', id }, resource: { kind: 'lifecycle', title: '變更集' }, lifecycle: { status: 'complete', digest: expect.stringMatching(/^sha256:/u) } })
 		expect((await h.semantic.outline(h.projectId, opened.id, pm, { kinds: ['lifecycle'] })).entries.map(entry => entry.id)).toEqual([id])
 
-		// `define()` 無效的模型：整批不留，寫入序號不變、worktree 乾淨。
-		const invalid = { ...lifecycle, model: { ...lifecycle.model, finalMembers: ['nobody'] } }
+		// `define()` 無效的模型（空的 finalMembers 格式上合法，bedrock 拒絕）：整批不留，寫入序號不變、worktree 乾淨。
+		const invalid = { ...lifecycle, machines: { ...lifecycle.machines, [lifecycle.root]: { ...lifecycle.machines[lifecycle.root], finalMembers: [] } } }
 		const refused = await refusal(h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id, data: invalid }], expectedRevisions: { [id]: read.resource.revision } }, pm))
 		expect(refused).toBeInstanceOf(SemanticBatchError)
-		expect(refused).toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'lifecycle.model_invalid', path: expect.stringMatching(/^\/operations\/0\/data\/model\//u) })] })
+		expect(refused).toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'lifecycle.model_invalid', path: expect.stringMatching(/^\/operations\/0\/data\/machines\//u) })] })
 		expect(await h.service.get(h.projectId, opened.id, pm)).toMatchObject({ writeSequence: 1 })
 		expect(git(join(projectDataLayout(h.home, h.projectId).worktrees, opened.id), 'status', '--porcelain')).toBe('')
 
@@ -595,13 +597,13 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		})
 		const writeLifecycle = async (workTree: string, title: string) => {
 			await mkdir(join(workTree, '.specdesk', 'semantic', 'lifecycles'), { recursive: true })
-			await writeFile(join(workTree, '.specdesk', 'semantic', 'lifecycles', `${lifecycleId}.json`), resourceJsonBytes({ id: lifecycleId, ...door(title) }))
+			await writeFile(join(workTree, '.specdesk', 'semantic', 'lifecycles', `${lifecycleId}.json`), resourceJsonBytes({ id: lifecycleId, ...elementsOf(door(title)) }))
 		}
 		const h = await harness({ prepare: workTree => writeLifecycle(workTree, '原本') })
 		const pm = await h.member('pm')
 		const opened = await h.service.open(h.projectId, { title: 'Lifecycle 衝突' }, pm)
 		const base = await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)
-		const ours = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: door('我方') }], expectedRevisions: { [lifecycleId]: base.resource.revision } }, pm)
+		const ours = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: keyViewOf(door('我方')) }], expectedRevisions: { [lifecycleId]: base.resource.revision } }, pm)
 		await pushToRemote(h.remote, workTree => writeLifecycle(workTree, '目標分支'))
 		await h.fetcher.fetchNow(h.projectId)
 		const conflicted = await h.service.get(h.projectId, opened.id, pm)
@@ -609,11 +611,11 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const target = await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)
 		expect(target.node.data).toMatchObject({ subject: { title: '目標分支' } })
 		for (const expectedRevisions of [{}, { [lifecycleId]: ours.resources[0]!.revision }]) {
-			const refused = await refusal(h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: door('我方') }], expectedRevisions }, pm))
+			const refused = await refusal(h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: keyViewOf(door('我方')) }], expectedRevisions }, pm))
 			expect(refused, JSON.stringify(expectedRevisions)).toMatchObject({ code: 'semantic.revision_conflict', diagnostics: [expect.objectContaining({ code: expectedRevisions[lifecycleId] ? 'semantic.revision_conflict' : 'semantic.conflict_revision_required', message: expect.stringContaining('D230') })] })
 		}
 		expect(await h.service.get(h.projectId, opened.id, pm)).toMatchObject({ writeSequence: conflicted.writeSequence, conflicts: [{ key: lifecycleId }] })
-		const resolved = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: door('我方') }], expectedRevisions: { [lifecycleId]: target.resource.revision } }, pm)
+		const resolved = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: keyViewOf(door('我方')) }], expectedRevisions: { [lifecycleId]: target.resource.revision } }, pm)
 		expect(resolved).toMatchObject({ written: true, changeSet: { writeSequence: conflicted.writeSequence + 1, conflicts: [] } })
 	})
 
@@ -631,23 +633,26 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: '門的規則' } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '關著的門可以開' } },
 			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '開門', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: ['tmp:r'], eventPath: { lifecycleId: 'tmp:door', events: ['open', 'close'] } } },
-			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door('closed') },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(door('closed')) },
 		] }, pm)
 		const scenarioId = written.aliases['tmp:s']!
 		const lifecycleId = written.aliases['tmp:door']!
 		expect(written.validation).toEqual([])
-		expect(await h.semantic.node(h.projectId, opened.id, scenarioId, pm)).toMatchObject({ node: { data: { eventPath: { lifecycleId, events: ['open', 'close'] } } }, replay: { status: 'walked', checked: true, reached: ['closed'] } })
+		expect(await h.semantic.node(h.projectId, opened.id, scenarioId, pm)).toMatchObject({ node: { data: { eventPath: { lifecycleId, events: [{ key: 'open' }, { key: 'close' }] } } }, replay: { status: 'walked', checked: true, reached: ['closed'] } })
 
 		const lifecycleRevision = (await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)).resource.revision
-		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: door('opened') }], expectedRevisions: { [lifecycleId]: lifecycleRevision } }, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: keyViewOf(door('opened')) }], expectedRevisions: { [lifecycleId]: lifecycleRevision } }, pm)
 		const report = await h.semantic.validate(h.projectId, opened.id, pm)
 		expect(withoutLifecycleChecks(report.diagnostics).map(item => [item.level, item.code, item.file, item.path])).toEqual([['advisory', 'event_path.blocked', `semantic/scenarios/${scenarioId}.json`, '/eventPath/events/0']])
 		expect(report.mergeBlocked).toBe(false)
-		expect(await h.semantic.node(h.projectId, opened.id, scenarioId, pm)).toMatchObject({ replay: { status: 'blocked', checked: false, blocked: { step: 0, event: 'open' } } })
+		expect(await h.semantic.node(h.projectId, opened.id, scenarioId, pm)).toMatchObject({ replay: { status: 'blocked', checked: false, blocked: { step: 0, event: { key: 'open' } } } })
 
-		// 不存在的事件：寫得進去，寫入的回應和 validate 都報 D110 的 error。
+		// 寫入時解析不到的事件 key：整批拒絕（F-04b）。不存在的事件 ID：寫得進去，寫入的回應和 validate 都報 D110 的 error。
 		const scenarioRevision = (await h.semantic.node(h.projectId, opened.id, scenarioId, pm)).resource.revision
-		const missing = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: scenarioId, data: { title: '開門', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: [written.aliases['tmp:r']!], eventPath: { lifecycleId, events: ['close', 'slam'] } } }], expectedRevisions: { [scenarioId]: scenarioRevision } }, pm)
+		const slam = (events: unknown[]) => ({ op: 'update' as const, id: scenarioId, data: { title: '開門', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: [written.aliases['tmp:r']!], eventPath: { lifecycleId, events } } })
+		const unresolved = await refusal(h.semantic.write(h.projectId, opened.id, { operations: [slam(['close', 'slam'])], expectedRevisions: { [scenarioId]: scenarioRevision } }, pm))
+		expect(unresolved).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.lifecycle_ref_unresolved', path: '/operations/0/data/eventPath/events/1' })] })
+		const missing = await h.semantic.write(h.projectId, opened.id, { operations: [slam(['close', generateUuidV7()])], expectedRevisions: { [scenarioId]: scenarioRevision } }, pm)
 		expect(missing.validation.map(item => [item.level, item.code, item.path])).toEqual([['error', 'event_path.event_missing', '/eventPath/events/1']])
 		expect((await h.semantic.validate(h.projectId, opened.id, pm)).mergeBlocked).toBe(true)
 	})
@@ -664,13 +669,15 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: '門的規則' } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '刷卡成功才開門', anchors: [{ lifecycleId: 'tmp:door', event: 'granted', kind: 'condition' }] } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:p', data: { parent: 'tmp:f', statement: '只有住戶能關門', anchors: [{ lifecycleId: 'tmp:door', event: 'close', kind: 'permission' }] } },
-			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: full },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(full) },
 		] }, pm)
 		const lifecycleId = written.aliases['tmp:door']!
 		const featureId = written.aliases['tmp:f']!
-		// 寫到的 Lifecycle 的條件事件 denied 沒有 condition Rule：建議性診斷，不擋。
-		expect(written.validation.map(item => [item.level, item.code, item.path])).toEqual([['advisory', 'lifecycle.condition_event_unanchored', '/events/denied/condition']])
-		expect(await h.semantic.node(h.projectId, opened.id, written.aliases['tmp:r']!, pm)).toMatchObject({ node: { data: { anchors: [{ lifecycleId, event: 'granted', kind: 'condition' }] } } })
+		// 寫到的 Lifecycle 的條件事件 denied 沒有 condition Rule：建議性診斷，不擋；位置是存放格式裡的元素。
+		const stored = (await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)).node.data as { root: string; machines: Record<string, { id: string; events: Record<string, { id: string }> }> }
+		const root = stored.machines[stored.root]!
+		expect(written.validation.map(item => [item.level, item.code, item.path])).toEqual([['advisory', 'lifecycle.condition_event_unanchored', `/machines/${root.id}/events/${root.events.denied!.id}/condition`]])
+		expect(await h.semantic.node(h.projectId, opened.id, written.aliases['tmp:r']!, pm)).toMatchObject({ node: { data: { anchors: [{ lifecycleId, event: { id: root.events.granted!.id, key: 'granted' }, kind: 'condition' }] } } })
 
 		// condition 錨定在狀態上：寫入時整批拒絕。
 		const refused = await refusal(h.semantic.write(h.projectId, opened.id, { operations: [
@@ -687,7 +694,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 
 		// 改模型拿掉 close（外殼不用改）：寫入成功，validate 在錨定它的 Rule 上報「目標不存在」，擋 merge。
 		const lifecycleRevision = (await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)).resource.revision
-		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: door({ closed: { on: { open: 'checking' } }, checking: { on: { granted: 'opened', denied: 'closed' } }, opened: { type: 'final' } }, { granted: { condition: true }, denied: { condition: true } }) }], expectedRevisions: { [lifecycleId]: lifecycleRevision } }, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: keyViewOf(door({ closed: { on: { open: 'checking' } }, checking: { on: { granted: 'opened', denied: 'closed' } }, opened: { type: 'final' } }, { granted: { condition: true }, denied: { condition: true } })) }], expectedRevisions: { [lifecycleId]: lifecycleRevision } }, pm)
 		const report = await h.semantic.validate(h.projectId, opened.id, pm)
 		expect(withoutLifecycleChecks(report.diagnostics).map(item => [item.level, item.code, item.file, item.path])).toEqual([['error', 'anchor.event_missing', `semantic/rules/${written.aliases['tmp:p']}.json`, '/anchors/0/event']])
 		expect(report.mergeBlocked).toBe(true)

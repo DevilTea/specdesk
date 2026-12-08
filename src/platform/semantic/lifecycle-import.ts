@@ -1,11 +1,15 @@
 import { generateUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type ValidationResult } from '../../domain/validation'
-import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_STATE_KEY_SEPARATOR, MERIFOLD_CONFIG_KEYS, MERIFOLD_STATE_KEYS } from './lifecycle'
+import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_STATE_KEY_SEPARATOR } from './lifecycle'
 import { validateLifecycleElements, type LifecycleElements, type LifecyclePredicate } from './lifecycle-elements'
 
+/** 舊格式的 Config（`bedrock/lifecycle`）上 bedrock 解讀的欄位：宣告和狀態上多出來的欄位是舊外殼的說明，匯入時拒絕（`lifecycle.model_extra_field`）。 */
+const MERIFOLD_CONFIG_KEYS: readonly string[] = Object.freeze(['kind', 'id', 'initial', 'states', 'emits', 'defs', 'members', 'events', 'routes', 'finalMembers', 'assertions', 'observables'])
+const MERIFOLD_STATE_KEYS: readonly string[] = Object.freeze(['type', 'on'])
+
 /**
- * 舊格式（11 §7.2 劃掉的那一版：`bedrock/lifecycle` 的 Config 加上外殼）→ 元素格式的匯入器（F-04a）。給 F-04b 改寫 fixture 和之後
- * 的匯入用；specdesk 的寫入路徑不用它。
+ * 舊格式（11 §7.2 劃掉的那一版：`bedrock/lifecycle` 的 Config 加上外殼）→ 元素格式的匯入器（F-04a）。測試用它把舊格式的 fixture
+ * 轉成元素格式（F-04b），之後的匯入也可以用；specdesk 的寫入路徑不用它。
  *
  * **對應**：
  * - Config 的每個宣告（根和每一層 `defs` 裡的）是一台機器，`key` 是宣告的 `id`；`members` 照 Config 的詞法查找（由內往外）解析到

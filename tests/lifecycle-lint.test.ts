@@ -13,13 +13,16 @@ import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index
 import type { Anchor } from '../src/platform/semantic/anchors'
 import { applySemanticBatch } from '../src/platform/semantic/batch'
 import { anchorCell, lifecycleFacts, necessaryAssertionFailures, type LifecycleView } from '../src/platform/semantic/coverage'
-import { lifecycleMemberDeclarations, validateLifecycleData, type LifecycleData } from '../src/platform/semantic/lifecycle'
+import { lifecycleMemberDeclarations, type LifecycleData } from '../src/platform/semantic/lifecycle'
 import { assertionKey, checkLifecycle, defineLifecycleModel } from '../src/platform/semantic/lifecycle-check'
+import { validateLifecycleElements, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 import { LIFECYCLE_FINDING_LIST_LIMIT, LIFECYCLE_GRAPH_MAX_STATES, lifecycleViews, lintLifecycle } from '../src/platform/semantic/lifecycle-lint'
+import { lifecycleModelOf } from '../src/platform/semantic/lifecycle-model'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { nodeQuerySchema, nodeReadOptions } from '../src/server/semantic-http'
+import { elementsOf, keyViewOf, lifecycleIds } from './support/lifecycle-elements'
 import { makeStorageProject } from './support/storage-project'
 
 // 驗收依據（P1-19，docs/plan/phase-1.md）：結束條件 3 的前三點——
@@ -42,6 +45,11 @@ const asData = (data: Data): LifecycleData => data as unknown as LifecycleData
 const fixture = (name: string): Data => structuredClone((JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8')) as { data: Data }).data)
 const spike = (name: string): string[] => readFileSync(join(SPIKE_OUT, name), 'utf8').split('\n').filter(line => line.trim() !== '')
 const lint = (data: Data) => lintLifecycle(asData(data), defineLifecycleModel(data.model))
+/**
+ * 整合層 lint 本身在 Config 加外殼（編譯結果的形狀）上算，這裡的大部分測試直接用舊格式寫的資料；經過 `checkLifecycle`、儲存和 validate 的測試
+ * 用匯入器轉成存放的元素格式（F-04b），位置是存放格式裡的 JSON pointer。
+ */
+const el = (data: Data): LifecycleElements => elementsOf(data as never)
 const codes = (findings: readonly { code: string; path: string }[]) => findings.map(item => [item.code, item.path])
 
 const cleanup: string[] = []
@@ -125,18 +133,20 @@ describe('the spike records of slice A, line by line (exit condition 3)', () => 
 	})
 
 	it('flags the empty state machines of slice C with the D260 message, and not the resource model next to them', () => {
-		const empty = checkLifecycle(fixture('slice-c-forced-empty'))
+		const emptyDoc = el(fixture('slice-c-forced-empty'))
+		const empty = checkLifecycle(emptyDoc)
 		const flagged = empty.findings.find(item => item.code === 'lifecycle.empty_state_machine')!
-		expect(flagged).toMatchObject({ level: 'advisory', kind: 'unfinished', path: '/model' })
+		expect(flagged).toMatchObject({ level: 'advisory', kind: 'unfinished', path: `/machines/${emptyDoc.root}` })
 		// 訊息照 D260：不需要 Lifecycle，改寫成 Rule（或決策表）；不再建議 Contract、Clause。
 		expect(flagged.message).toMatch(/does not need a Lifecycle; write it as Rules \(or a decision table\)/u)
 		expect(flagged.message).not.toMatch(/Contract|Clause/u)
 		// 只有自我迴圈的反例（slice-c/02-forced-selfloop）：沒有 dead end，照樣是空的狀態機。
 		const selfLoop = fsm({ valid: { on: { write: 'valid', validate: 'valid' } } }, 'valid')
-		expect(codes(checkLifecycle(selfLoop).findings)).toEqual([['lifecycle.empty_state_machine', '/model']])
+		const selfLoopDoc = el(selfLoop)
+		expect(codes(checkLifecycle(selfLoopDoc).findings)).toEqual([['lifecycle.empty_state_machine', `/machines/${selfLoopDoc.root}`]])
 		// 對照組（slice-c/03-resource）：會改變狀態，不標。
 		const resource = fsm({ absent: { on: { create: 'live' } }, live: { on: { write: 'live', rename: 'live', softDelete: 'softDeleted' } }, softDeleted: { on: { restore: 'live' } } }, 'absent')
-		expect(checkLifecycle(resource).findings).toEqual([])
+		expect(checkLifecycle(el(resource)).findings).toEqual([])
 		expect(lint(resource).empty).toBe(false)
 	})
 })
@@ -170,7 +180,6 @@ describe('missing wording (11 §7.4, D276)', () => {
 			events: { press: { title: '按', initiator: 'user' } },
 			states: { 'outer.inner=off': { narrative: '內層關' }, 'top=off': { narrative: '上層關' }, 'top=on': { narrative: '上層開' } },
 		}
-		expect(validateLifecycleData(data)).toEqual([])
 		expect(codes(lint(data).findings)).toEqual([['lifecycle.event_wording_missing', '/events/tap'], ['lifecycle.state_wording_missing', '/states/outer.inner=on']])
 	})
 
@@ -304,7 +313,7 @@ describe('the folded view and its nondeterminism (11 §7.4, §7.5, D276)', () =>
 		;(data.model.states as Record<string, unknown>).working = { on: { never: 'working' } }
 		data.events = { ...data.events, never: { title: '不會發生', initiator: 'user' } }
 		data.states = { ...data.states, working: { narrative: '做事中' } }
-		expect(validateLifecycleData(data)).toEqual([])
+		expect(() => el(data)).not.toThrow()
 		const result = lint(data)
 		expect(result.nondeterministic).toEqual([
 			{ source: 'working', event: 'go', targets: ['done', 'failed'] },
@@ -324,7 +333,7 @@ describe('the folded view and its nondeterminism (11 §7.4, §7.5, D276)', () =>
 		const ring = { a: { on: { next: 'b' } }, b: { on: { next: 'c' } }, c: { on: { next: 'd' } }, d: { on: { next: 'a' } } }
 		const chained = fsm(ring, 'a', { fold: { merge: { a: 'b', b: 'c' } } })
 		// 寫入時不拒絕（D301）。
-		expect(validateLifecycleData(chained)).toEqual([])
+		expect(() => el(chained)).not.toThrow()
 		const result = lint(chained)
 		expect(result.findings.filter(item => item.code === 'lifecycle.fold_chain')).toEqual([
 			expect.objectContaining({ level: 'advisory', kind: 'unfinished', path: '/fold/merge/a', message: expect.stringContaining('(a → b → c); the folded view follows the chain to c, but write a: c directly') }),
@@ -336,7 +345,7 @@ describe('the folded view and its nondeterminism (11 §7.4, §7.5, D276)', () =>
 		expect(result.nondeterministic).toEqual([{ source: 'c', event: 'next', targets: ['c', 'd'] }])
 		// 循環：沒有折疊檢視，只有 fold_chain 的診斷，也不檢查非決定性。
 		const cyclic = fsm(ring, 'a', { fold: { merge: { a: 'b', b: 'a' } } })
-		expect(validateLifecycleData(cyclic)).toEqual([])
+		expect(() => el(cyclic)).not.toThrow()
 		const cycle = lint(cyclic)
 		expect(cycle.findings.filter(item => item.code.startsWith('lifecycle.fold_'))).toEqual([
 			expect.objectContaining({ code: 'lifecycle.fold_chain', kind: 'unfinished', path: '/fold/merge/a', message: expect.stringContaining('(a → b → a) runs into a cycle') }),
@@ -393,26 +402,28 @@ describe('the views of a Lifecycle (11 §7.5)', () => {
 		const definition = defineLifecycleModel(data.model)
 		expect(definition.valid).toBe(true)
 		expect(2 ** 16).toBeGreaterThan(LIFECYCLE_GRAPH_MAX_STATES)
-		const check = checkLifecycle(data)
+		const doc = el(data)
+		const check = checkLifecycle(doc)
 		// `status` 只看 defineLifecycle() 和 verifyLifecycleAssertions：整合層的上限只多一筆「檢查沒有完成」。
 		expect(check.status).toBe('complete')
-		expect(check.findings).toEqual([expect.objectContaining({ code: 'lifecycle.check_incomplete', kind: 'checkIncomplete', path: '/model', message: expect.stringContaining('65536 reachable states') })])
+		expect(check.findings).toEqual([expect.objectContaining({ code: 'lifecycle.check_incomplete', kind: 'checkIncomplete', path: `/machines/${doc.root}`, message: expect.stringContaining('65536 reachable states') })])
 		const views = lifecycleViews(asData(data), definition, ['enabled', 'diagrams'])
 		expect(views.enabled).toMatchObject({ status: 'unavailable', reason: 'budget' })
 		expect(views.diagrams!.members).toHaveLength(16)
 		// 覆蓋（P1-15，D279 的條件 2）照樣把 invariant 錨點算成衍生路徑的證據。
 		const lifecycleId = '019a0000-0000-7000-8000-0000000000aa'
-		const view: LifecycleView = { deleted: false, facts: lifecycleFacts(data), necessaryFailures: [] }
+		const view: LifecycleView = { deleted: false, facts: lifecycleFacts(doc), model: lifecycleModelOf(doc)!, necessaryFailures: [] }
 		expect(view.facts.status).toBe('complete')
-		const covered = anchorCell({ lifecycleId, kind: 'invariant', state: 'm3=on' } as Anchor, view)
+		const target = lifecycleIds(doc).state('on', ['m3'])
+		const covered = anchorCell({ lifecycleId, kind: 'invariant', ...target } as Anchor, view)
 		expect(covered.cell.status).toBe('derived_path_evidence')
-		expect(covered.evidence).toMatchObject({ kind: 'invariant_anchor', state: 'm3=on' })
+		expect(covered.evidence).toMatchObject({ kind: 'invariant_anchor', ...target, claim: expect.stringContaining('state m3=on') })
 	})
 
 	it('reads the views with a Lifecycle by ID only when asked (24 §1)', async () => {
 		const project = await makeStorageProject(cleanup)
 		const engine = project.open(project.repo, { collections: PRODUCT_RESOURCE_COLLECTIONS })
-		const written = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:a', data: fixture('slice-a-final') }] })
+		const written = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:a', data: keyViewOf(fixture('slice-a-final') as never) }] })
 		const id = written.aliases['tmp:a']!
 		expect((await readSemanticNodeById(engine, id)).view).not.toHaveProperty('lifecycleViews')
 		const view = (await readSemanticNodeById(engine, id, nodeReadOptions(nodeQuerySchema.parse({ id, lifecycleViews: ['folded', 'enabled'] })))).view!
@@ -421,6 +432,7 @@ describe('the views of a Lifecycle (11 §7.5)', () => {
 		// 批次寫入的回應也帶整合層的診斷和種類。
 		expect(written.diagnostics.map(item => [item.code, item.kind])).toEqual([['lifecycle.single_outcome_step', 'unfinished'], ['lifecycle.single_outcome_step', 'unfinished'], ['lifecycle.user_cannot_finish', 'information']])
 		expect(nodeQuerySchema.safeParse({ id, lifecycleViews: ['model'] }).success).toBe(false)
+		expect(nodeQuerySchema.safeParse({ id, lifecycleViews: ['config'] }).success).toBe(true)
 		expect(nodeQuerySchema.safeParse({ id, lifecycleViews: [] }).success).toBe(false)
 	})
 })
@@ -452,10 +464,11 @@ describe('interrupts are not outcomes of a transient step (D300)', () => {
 	}
 
 	it('validates interrupt like the other event flags: stored only as true', () => {
-		const data = job(false, { crash: { title: '崩潰', initiator: 'environment', interrupt: true } })
-		expect(validateLifecycleData(data)).toEqual([])
-		data.events = { ...data.events, crash: { title: '崩潰', initiator: 'environment', interrupt: false as unknown as true } }
-		expect(codes(validateLifecycleData(data))).toEqual([['semantic.invalid_value', '/events/crash/interrupt']])
+		const doc = el(job(false, { crash: { title: '崩潰', initiator: 'environment', interrupt: true } }))
+		const crash = lifecycleIds(doc).event('crash')
+		const changed = structuredClone(doc) as unknown as { machines: Record<string, { events: Record<string, Record<string, unknown>> }> }
+		changed.machines[doc.root]!.events[crash]!.interrupt = false
+		expect(codes(validateLifecycleElements(changed))).toEqual([['semantic.invalid_value', `/machines/${doc.root}/events/${crash}/interrupt`]])
 	})
 
 	it('drops an exit only when every public event reaching it is an interrupt, through nested member paths', () => {
@@ -475,7 +488,7 @@ describe('interrupts are not outcomes of a transient step (D300)', () => {
 describe('kinds of the merifold findings (D276, D265, D277)', () => {
 	it('labels every define() warning as unfinished, not only dead ends', () => {
 		const data = fsm({ a: { on: { go: 'b' } }, b: { on: { back: 'a' } }, island: { on: { stay: 'island' } } }, 'a')
-		const warnings = checkLifecycle(data).findings.filter(item => item.code === 'lifecycle.define_warning')
+		const warnings = checkLifecycle(el(data)).findings.filter(item => item.code === 'lifecycle.define_warning')
 		expect(warnings.some(item => item.message.includes('UNREACHABLE_STATE'))).toBe(true)
 		expect(warnings.every(item => item.kind === 'unfinished')).toBe(true)
 	})
@@ -488,23 +501,29 @@ describe('kinds of the merifold findings (D276, D265, D277)', () => {
 			events: { flipA: { title: '切 A', initiator: 'user' }, flipB: { title: '切 B', initiator: 'user' } },
 			states: { 'a=off': { narrative: 'A 關' }, 'a=on': { narrative: 'A 開' }, 'b=off': { narrative: 'B 關' }, 'b=on': { narrative: 'B 開' } },
 		}
-		const failed = checkLifecycle(data).findings.filter(item => item.code === 'lifecycle.assertion_failed')
-		// 11 §7.2 的 key：巢狀 defs 的路徑加上名稱，以 / 連接。
-		expect(failed.map(item => [item.assertion, item.path, item.kind])).toEqual([
-			['left/stayOff', '/model/defs/left/assertions/stayOff', 'information'],
-			['right/stayOff', '/model/defs/right/assertions/stayOff', 'information'],
-		])
-		expect(failed[0]!.message).toContain('assertion left/stayOff fails')
-		// 覆蓋計算用同一個 key 對照外殼的必要標示（D277；外殼的 assertions 欄位由 P1-25 做寫入）。
-		const facts = lifecycleFacts(data)
-		expect(necessaryAssertionFailures({ ...data, assertions: { 'left/stayOff': { necessary: true }, 'stayOff': { necessary: true } } }, facts)).toEqual(['left/stayOff'])
+		const doc = el(data)
+		const ids = lifecycleIds(doc)
+		const [left, right] = [ids.assertion('stayOff', 'left'), ids.assertion('stayOff', 'right')]
+		const failed = checkLifecycle(doc).findings.filter(item => item.code === 'lifecycle.assertion_failed')
+		// assertion 以元素 ID 識別，同名的 assertion 分得開；訊息用機器和 assertion 的 key。
+		expect(failed.map(item => [item.assertion, item.path, item.kind]).sort()).toEqual([
+			[left, `/machines/${ids.machine('left')}/assertions/${left}`, 'information'],
+			[right, `/machines/${ids.machine('right')}/assertions/${right}`, 'information'],
+		].sort())
+		expect(failed.map(item => item.message).join('\n')).toContain('assertion left/stayOff fails')
+		// 覆蓋計算看 assertion 元素的必要標示（D323）。
+		const marked = structuredClone(doc) as unknown as { machines: Record<string, { assertions: Record<string, { necessary: boolean }> }> }
+		marked.machines[ids.machine('left')]!.assertions[left]!.necessary = true
+		expect(necessaryAssertionFailures(marked, lifecycleFacts(marked))).toEqual(['left/stayOff'])
 	})
 
 	it('keys a top-level assertion by its bare name (11 §7.2)', () => {
 		expect(assertionKey(['assertions', 'escapeHatch'])).toBe('escapeHatch')
 		expect(assertionKey(['defs', 'outer', 'defs', 'inner', 'assertions', 'x'])).toBe('outer/inner/x')
-		const failed = checkLifecycle(fixture('slice-a-pre-d219')).findings.find(item => item.code === 'lifecycle.assertion_failed')!
-		expect(failed).toMatchObject({ assertion: 'escapeHatch', path: '/model/assertions/escapeHatch' })
+		const doc = el(fixture('slice-a-pre-d219'))
+		const escape = lifecycleIds(doc).assertion('escapeHatch')
+		const failed = checkLifecycle(doc).findings.find(item => item.code === 'lifecycle.assertion_failed')!
+		expect(failed).toMatchObject({ assertion: escape, path: `/machines/${doc.root}/assertions/${escape}`, message: expect.stringContaining('assertion escapeHatch fails') })
 	})
 })
 
@@ -529,18 +548,22 @@ describe('validate covers the Lifecycle checks (24 §1)', () => {
 	it('lists the define() warnings, assertion results and integration lints of live Lifecycles with their kinds, in the whole Workspace and the focused check', async () => {
 		const project = await makeStorageProject(cleanup)
 		const engine = project.open(project.repo, { collections: PRODUCT_RESOURCE_COLLECTIONS })
-		const written = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:a', data: fixture('slice-a-pre-d218') }] })
+		const written = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:a', data: keyViewOf(fixture('slice-a-pre-d218') as never) }] })
 		const id = written.aliases['tmp:a']!
 		const file = `semantic/lifecycles/${id}.json`
 		const whole = async () => validateDerivedIndex(await engine.withReadLock(() => buildDerivedIndex(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX)))
 		const lifecycleChecks = (list: readonly ValidationDiagnostic[]) => list.filter(item => item.file === file && item.code !== 'lifecycle.condition_event_unanchored').map(item => [item.level, item.code, item.kind, item.path])
 		const found = await whole()
+		const stored = (await engine.collection('lifecycle').read(id))!.data as unknown as LifecycleElements
+		const ids = lifecycleIds(stored)
+		const merge = ids.machine('mergeAttempt')
+		const stateOf = (key: string) => `/machines/${merge}/states/${Object.entries((stored.machines[merge] as { states: Record<string, { key: string }> }).states).find(([, state]) => state.key === key)![0]}`
 		expect(lifecycleChecks(found)).toEqual(expect.arrayContaining([
-			['advisory', 'lifecycle.define_warning', 'unfinished', expect.stringMatching(/^\/model/u)],
-			['advisory', 'lifecycle.assertion_failed', 'information', '/model/assertions/claimCanBeLifted'],
-			['advisory', 'lifecycle.single_outcome_step', 'unfinished', '/model/defs/mergeAttempt/states/committing'],
-			['advisory', 'lifecycle.single_outcome_step', 'unfinished', '/model/defs/mergeAttempt/states/fetching'],
-			['advisory', 'lifecycle.user_cannot_finish', 'information', '/model'],
+			['advisory', 'lifecycle.define_warning', 'unfinished', expect.stringMatching(/^\/machines\//u)],
+			['advisory', 'lifecycle.assertion_failed', 'information', `/machines/${stored.root}/assertions/${ids.assertion('claimCanBeLifted')}`],
+			['advisory', 'lifecycle.single_outcome_step', 'unfinished', stateOf('committing')],
+			['advisory', 'lifecycle.single_outcome_step', 'unfinished', stateOf('fetching')],
+			['advisory', 'lifecycle.user_cannot_finish', 'information', `/machines/${stored.root}`],
 		]))
 		expect(lifecycleChecks(found)).toHaveLength(5)
 		expect(found.filter(item => item.file === file).every(item => item.node === id)).toBe(true)

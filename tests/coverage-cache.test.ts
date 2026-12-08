@@ -5,6 +5,7 @@ import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/c
 import { checkDecisionTable } from '../src/platform/semantic/decision-table-check'
 import { checkLifecycle } from '../src/platform/semantic/lifecycle-check'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { elementsOf, lifecycleIds } from './support/lifecycle-elements'
 
 // 覆蓋計算的快取（P1-15 review）：追溯矩陣和 `readiness` 反覆在同一份索引上算覆蓋，不重跑決策表的檢查器和 Lifecycle 的檢查；
 // Lifecycle 超過 `lifecycle-check.ts`、`derived-paths.ts` 的 64 份快取時，新的索引（內容相同）也不必重算每一份 Lifecycle。
@@ -22,15 +23,16 @@ vi.mock('../src/platform/semantic/decision-table-check', async (importOriginal) 
 const LIFECYCLES = 70
 const id = (n: number) => `019a0000-0000-7000-8000-${n.toString(16).padStart(12, '0')}`
 
-/** 70 份不同的 Lifecycle（模型的 id 不同，digest 也不同），每份一條 invariant Rule；另外一條帶決策表的 Rule。 */
+/** 70 份不同的 Lifecycle（元素 ID 不同，編譯出的 Config 和 digest 也不同），每份一條 invariant Rule；另外一條帶決策表的 Rule。 */
 function resources(): IndexedResource[] {
 	const list: IndexedResource[] = []
 	const feature = id(3000)
 	const rule = (n: number, data: Record<string, unknown>): IndexedResource => ({ kind: 'rule', id: id(n), deleted: false, data: { parent: feature, rank: 'a2', ...data } as never, file: `semantic/rules/${id(n)}.json` })
 	for (let n = 1; n <= LIFECYCLES; n++) {
 		const model = { kind: 'fsm', id: `door${n}`, initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } }
-		list.push({ kind: 'lifecycle', id: id(n), deleted: false, data: { subject: { title: `門 ${n}`, summary: '開關' }, model }, file: `semantic/lifecycles/${id(n)}.json` })
-		list.push(rule(1000 + n, { statement: [{ text: `門 ${n} 開著` }], anchors: [{ lifecycleId: id(n), kind: 'invariant', state: 'opened' }] }))
+		const data = elementsOf({ subject: { title: `門 ${n}`, summary: '開關' }, model }, n)
+		list.push({ kind: 'lifecycle', id: id(n), deleted: false, data: data as never, file: `semantic/lifecycles/${id(n)}.json` })
+		list.push(rule(1000 + n, { statement: [{ text: `門 ${n} 開著` }], anchors: [{ lifecycleId: id(n), kind: 'invariant', state: lifecycleIds(data).state('opened').state }] }))
 	}
 	list.push(rule(2000, { statement: [{ text: '角色' }], decisionTable: { conditions: [{ name: 'role', domain: ['admin', 'guest'] }], outputs: [{ name: 'allowed', domain: ['yes', 'no'] }], hitPolicy: 'unique', rules: [{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }, { id: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }] } }))
 	list.push({ kind: 'feature', id: feature, deleted: false, data: { title: '門', summary: '很多門' }, file: `semantic/features/${feature}.json` })

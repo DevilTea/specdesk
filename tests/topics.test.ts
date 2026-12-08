@@ -20,6 +20,7 @@ import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collectio
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { withoutLifecycleChecks } from './support/lifecycle-checks'
+import { elementsOf, keyViewOf } from './support/lifecycle-elements'
 import { makeStorageProject } from './support/storage-project'
 
 // 驗收依據（P1-09，docs/plan/phase-1.md）：「主題：標題、想法簡述、user story 草稿、參考資料（Asset）；進行中、已封存；語意節點用
@@ -223,11 +224,12 @@ describe('derivedFrom from semantic nodes to topics (10 §4, 21 §3, D63, D110)'
 })
 
 describe('derivedFrom on a Lifecycle (11 §7.3〔推得：D250〕, 21 §3)', () => {
-	const door = (extra: Record<string, unknown> = {}) => ({
+	const DOOR = {
 		subject: { title: '門', summary: '開、關' },
 		model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } },
-		...extra,
-	})
+	}
+	/** 批次寫入用的 key 檢視（F-04b）；`extra` 蓋過最上層的欄位。 */
+	const door = (extra: Record<string, unknown> = {}) => ({ ...keyViewOf(DOOR), ...extra })
 
 	it('lets a Lifecycle name its topics in derivedFrom, checks the kind on write and D110 on validate, and never makes it affected (D147)', async () => {
 		const { engine } = await setup()
@@ -260,11 +262,12 @@ describe('derivedFrom on a Lifecycle (11 §7.3〔推得：D250〕, 21 §3)', () 
 })
 
 describe('derivedFrom refusals and set semantics found in review (11 §2, D250, 21 §5)', () => {
-	const door = (extra: Record<string, unknown> = {}) => ({
+	const DOOR = {
 		subject: { title: '門', summary: '開、關' },
 		model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } },
-		...extra,
-	})
+	}
+	/** 批次寫入用的 key 檢視（F-04b）；`extra` 蓋過最上層的欄位。 */
+	const door = (extra: Record<string, unknown> = {}) => ({ ...keyViewOf(DOOR), ...extra })
 	const lifecycleRevision = async (engine: FileNativePersistence, id: string) => (await engine.collection('lifecycle').read(id))!.revision
 
 	it('relates derivedFrom on a Lifecycle (and only derivedFrom), dropping the field with the last target', async () => {
@@ -299,7 +302,7 @@ describe('derivedFrom refusals and set semantics found in review (11 §2, D250, 
 		const f = await createSemanticNode(engine, 'feature', feature())
 		const id = newId()
 		await mkdir(join(root, 'semantic', 'lifecycles'), { recursive: true })
-		await writeFile(join(root, 'semantic', 'lifecycles', `${id}.json`), resourceJsonBytes({ id, ...door({ derivedFrom: [f.id] }) }))
+		await writeFile(join(root, 'semantic', 'lifecycles', `${id}.json`), resourceJsonBytes({ id, ...elementsOf(DOOR), derivedFrom: [f.id] }))
 		await applySemanticBatch(engine, { operations: [{ op: 'update', id, data: door({ subject: { title: '門（改）', summary: '開、關' }, derivedFrom: [f.id] }) }], expectedRevisions: { [id]: await lifecycleRevision(engine, id) } })
 		expect((await engine.collection('lifecycle').read(id))!.data.subject).toEqual({ title: '門（改）', summary: '開、關' })
 		expect(pick(await validate(engine))).toEqual([['error', 'validation.target_kind', `semantic/lifecycles/${id}.json`, '/derivedFrom/0']])

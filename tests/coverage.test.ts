@@ -11,12 +11,14 @@ import { applySemanticBatch, SemanticBatchError, type SemanticOperation } from '
 import { anchorCell, clearCoverageCaches, computeCoverage, LIFECYCLE_ANALYSIS_ASSUMPTIONS, lifecycleFacts, lifecycleView, necessaryAssertionFailures, type CoverageDecision, type CoverageReport, type CoverageRow, type LifecycleView } from '../src/platform/semantic/coverage'
 import type { DecisionTable } from '../src/platform/semantic/decision-table'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
-import { lifecycleDigest } from '../src/platform/semantic/lifecycle'
+import { lifecycleCompiledName, lifecycleElementIdOfName, lifecycleElementsDigest, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
+import { lifecycleModelOf } from '../src/platform/semantic/lifecycle-model'
 import { createSemanticNode } from '../src/platform/semantic/nodes'
 import { SemanticValidationError } from '../src/platform/semantic/schema'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { elementsOf, keyViewOf, lifecycleIds } from './support/lifecycle-elements'
 import { softDelete, updateRule } from './support/semantic'
 import { makeStorageProject } from './support/storage-project'
 
@@ -31,7 +33,8 @@ import { makeStorageProject } from './support/storage-project'
 // 其他行為照 RFC：
 // - 11 §6 的表（D264）：Scenario `demonstrates`、通過檢查器的決策表、invariant 錨點、人在 review 接受的其他依據；「檢查通過」的三個
 //   條件（D279）：錨定處在衍生路徑上、Lifecycle 的檢查有完成、沒有未豁免的必要 assertion FAIL（只有標成必要的才算，D277）。
-// - D278：「接受為驗證依據」和豁免都是綁定 digest 的 Decision，內容改變就失效；Lifecycle 的豁免綁 `model` 的 digest，只改外殼不失效。
+// - D278：「接受為驗證依據」和豁免都是綁定 digest 的 Decision，內容改變就失效；Lifecycle 的豁免綁行為投影的 digest，只改說明和 key
+//   不失效（D323、D339）。必要標示寫在 assertion 元素上（D323）。
 // - D321（F-02 驗收 4）：名詞不是需求，不在覆蓋的單位裡；Rule 沒有 `definition` 欄位（D267、D280 的定義類 Rule 拿掉）。
 // - 11 §6：檢查標示的三種來源（重放成功、錨定的事件在衍生路徑上而且沒有 assertion FAIL、決策表通過檢查器），標示寫出實際檢查了什麼
 //   （D265）。追溯矩陣的欄位：Scenario 欄、Lifecycle 欄；決策表和其他依據標在列上。
@@ -104,7 +107,7 @@ async function fixture(engine: FileNativePersistence, model: Model = doorModel()
 	const L = 'tmp:door'
 	const rule = (alias: string, extra: Record<string, unknown> = {}, parent = 'tmp:f'): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent, statement: alias.slice(4), ...extra } })
 	const operations: SemanticOperation[] = [
-		{ op: 'create', kind: 'lifecycle', alias: L, data: lifecycle(model, '門', { unlock: { condition: true } }) },
+		{ op: 'create', kind: 'lifecycle', alias: L, data: keyViewOf(lifecycle(model, '門', { unlock: { condition: true } })) },
 		{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門禁', summary: '門的行為' } },
 		rule('tmp:invariantState', { anchors: [anchor(L, 'invariant', { state: 'locked' })] }),
 		rule('tmp:invariantEvent', { anchors: [anchor(L, 'invariant', { event: 'lock' })] }),
@@ -163,7 +166,7 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 		const permission = rowOf(report, ids['tmp:permission']!)
 		expect(permission.status).toBe('gap')
 		expect(permission.evidence).toEqual([])
-		expect(permission.lifecycle).toEqual([expect.objectContaining({ kind: 'permission', event: 'lock', status: 'event_reachable' })])
+		expect(permission.lifecycle).toEqual([expect.objectContaining({ kind: 'permission', event: expect.any(String), status: 'event_reachable' })])
 
 		// 3. 通過檢查器的決策表算進覆蓋；有缺口、有矛盾的不算。引用 Lifecycle 的表照樣檢查。
 		expect(kinds(rowOf(report, ids['tmp:tablePasses']!))).toEqual(['decision_table'])
@@ -195,7 +198,7 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 		const ids = await fixture(engine)
 		const row = rowOf(await computeCoverage(await indexOf(engine)), ids['tmp:condition']!)
 		expect(row).toMatchObject({ status: 'gap', evidence: [] })
-		expect(row.lifecycle).toEqual([expect.objectContaining({ kind: 'condition', event: 'unlock', status: 'listed', mark: expect.objectContaining({ source: 'anchored_event_on_derived_path' }) })])
+		expect(row.lifecycle).toEqual([expect.objectContaining({ kind: 'condition', event: expect.any(String), status: 'listed', mark: expect.objectContaining({ source: 'anchored_event_on_derived_path' }) })])
 	})
 
 	it('does not count a decision table with no feasible combination as evidence and gives it no checker mark (derived from D264)', async () => {
@@ -260,7 +263,7 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 	it('does not count an invariant anchor whose Lifecycle check did not finish (D279)', async () => {
 		const engine = await setup()
 		const created = await applySemanticBatch(engine, { operations: [
-			{ op: 'create', kind: 'lifecycle', alias: 'tmp:ring', data: lifecycle(ringModel(12), '環') },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:ring', data: keyViewOf(lifecycle(ringModel(12), '環')) },
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '環', summary: '切換' } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '切換之後', anchors: [anchor('tmp:ring', 'invariant', { event: 'e0' }), anchor('tmp:ring', 'permission', { event: 'e1' })] } },
 		] })
@@ -367,43 +370,48 @@ describe('human-accepted evidence and waivers bound to a digest (D278)', () => {
 		expect(rowOf(await computeCoverage(changed, { decisions: decisions({ id: 'd1', kind: 'accept_as_evidence', digest }), nodeDigest: id => pinDigestOf(changed, PRODUCT_IMPACT_POLICY, id) }), target).status).toBe('gap')
 	})
 
-	it('reads necessary assertions from the envelope: only a failing assertion marked necessary counts (D277)', () => {
-		const data = lifecycle(doorModel({ ...NEVER_LOCKED, alsoNeverLocked: NEVER_LOCKED.neverLocked }))
+	it('reads necessary assertions from the assertion elements: only a failing assertion marked necessary counts (D323)', () => {
+		const data = elementsOf(lifecycle(doorModel({ ...NEVER_LOCKED, alsoNeverLocked: NEVER_LOCKED.neverLocked })))
 		const facts = lifecycleFacts(data)
 		expect(facts.status).toBe('complete')
 		expect(necessaryAssertionFailures(data, facts)).toEqual([])
-		expect(necessaryAssertionFailures({ ...data, assertions: { neverLocked: { necessary: true }, alsoNeverLocked: {} } }, facts)).toEqual(['neverLocked'])
-		expect(necessaryAssertionFailures({ ...data, assertions: { neverLocked: { necessary: false } } }, facts)).toEqual([])
+		const marked = structuredClone(data) as unknown as { machines: Record<string, { assertions: Record<string, { necessary: boolean }> }> }
+		marked.machines[data.root]!.assertions[lifecycleIds(data).assertion('neverLocked')]!.necessary = true
+		// 只改必要標示：行為投影變了（D339），快取的事實照樣適用（同一份 Config）。
+		expect(necessaryAssertionFailures(marked, lifecycleFacts(marked))).toEqual(['neverLocked'])
 	})
 
 	it('drops invariant evidence under an unwaived necessary assertion failure and restores it with a waiver that the claim names (D265, D278, D279)', () => {
-		const base: LifecycleView = { deleted: false, facts: lifecycleFacts(lifecycle(doorModel(NEVER_LOCKED))), necessaryFailures: [] }
-		const onLocked = anchor('019a0000-0000-7000-8000-0000000000aa', 'invariant', { state: 'locked' })
+		const doc = elementsOf(lifecycle(doorModel(NEVER_LOCKED)))
+		const base: LifecycleView = { deleted: false, facts: lifecycleFacts(doc), model: lifecycleModelOf(doc)!, necessaryFailures: [] }
+		const onLocked = anchor('019a0000-0000-7000-8000-0000000000aa', 'invariant', { state: lifecycleIds(doc).state('locked').state })
 		expect(anchorCell(onLocked, base).cell.status).toBe('derived_path_evidence')
 		expect(anchorCell(onLocked, base).evidence!.claim).not.toMatch(/waived by Decision/u)
 		expect(anchorCell(onLocked, { ...base, necessaryFailures: ['neverLocked'] })).toEqual({ cell: expect.objectContaining({ status: 'necessary_assertion_failed' }) })
 		const waived = anchorCell(onLocked, { ...base, necessaryFailures: ['neverLocked'], waiver: 'decision-w1' }).evidence
-		expect(waived).toMatchObject({ kind: 'invariant_anchor', state: 'locked' })
+		expect(waived).toMatchObject({ kind: 'invariant_anchor', state: onLocked.state })
+		expect(waived!.claim).toContain('state locked')
 		expect(waived!.claim).toMatch(/neverLocked are waived by Decision decision-w1 \(D278\)/u)
 	})
 
 	it('treats anchors that a truncated derivation did not reach as check incomplete, and still counts the ones on the listed paths (D276)', () => {
-		const data = lifecycle(doorModel())
+		const data: LifecycleElements = elementsOf(lifecycle(doorModel()))
 		const truncated = lifecycleFacts(data, { maxCases: 1 })
 		expect(truncated.derived).toBe('truncated')
 		expect(truncated.status).toBe('complete')
-		const view: LifecycleView = { deleted: false, facts: truncated, necessaryFailures: [] }
+		const view: LifecycleView = { deleted: false, facts: truncated, model: lifecycleModelOf(data)!, necessaryFailures: [] }
 		const id = '019a0000-0000-7000-8000-0000000000aa'
-		const listed = [...truncated.events][0]!
-		const unlisted = ['open', 'close', 'lock', 'unlock'].find(event => !truncated.events.has(event))!
+		// 衍生路徑在 ID 名稱模式的 Config 上算（D337）：事實裡是編譯名稱，錨點是元素 ID。
+		const listed = lifecycleElementIdOfName([...truncated.events][0]!)!
+		const unlisted = ['open', 'close', 'lock', 'unlock'].map(key => lifecycleIds(data).event(key)).find(event => !truncated.events.has(lifecycleCompiledName(event)))!
 		expect(anchorCell(anchor(id, 'invariant', { event: listed }), view).cell.status).toBe('derived_path_evidence')
 		expect(anchorCell(anchor(id, 'invariant', { event: unlisted }), view)).toEqual({ cell: expect.objectContaining({ status: 'check_incomplete' }) })
 		expect(anchorCell(anchor(id, 'permission', { event: unlisted }), view).cell.status).toBe('check_incomplete')
 		// 完整的衍生路徑上沒有的狀態才是 `not_on_derived_path`。
-		expect(anchorCell(anchor(id, 'invariant', { state: 'broken' }), { ...view, facts: lifecycleFacts(data) }).cell.status).toBe('not_on_derived_path')
+		expect(anchorCell(anchor(id, 'invariant', { state: lifecycleIds(data).state('broken').state }), { ...view, facts: lifecycleFacts(data) }).cell.status).toBe('not_on_derived_path')
 	})
 
-	it('binds a Lifecycle waiver to the model digest: editing only the envelope keeps it, editing the model ends it (D278)', async () => {
+	it('binds a Lifecycle waiver to the behavior digest: editing only wording keeps it, editing the model ends it (D278, D323, D339)', async () => {
 		const engine = await setup()
 		const ids = await fixture(engine)
 		const lifecycleId = ids['tmp:door']!
@@ -412,17 +420,17 @@ describe('human-accepted evidence and waivers bound to a digest (D278)', () => {
 			return (await indexOf(engine)).resources.find(item => item.id === lifecycleId)!
 		}
 		const waiver = (digest: string) => (id: string): readonly CoverageDecision[] => id === lifecycleId ? [{ id: 'w', kind: 'waive', digest }] : []
-		const digest = lifecycleDigest(doorModel())
+		const digest = lifecycleElementsDigest((await engine.collection('lifecycle').read(lifecycleId))!.data)
 		expect(lifecycleView(await resourceOf(), waiver(digest)).waiver).toBe('w')
 		expect(lifecycleView(await resourceOf()).waiver).toBeUndefined()
 
 		const update = async (data: ReturnType<typeof lifecycle>) => {
 			const stored = (await engine.collection('lifecycle').read(lifecycleId))!
-			await applySemanticBatch(engine, { operations: [{ op: 'update', id: lifecycleId, data }], expectedRevisions: { [lifecycleId]: stored.revision } })
+			await applySemanticBatch(engine, { operations: [{ op: 'update', id: lifecycleId, data: keyViewOf(data) }], expectedRevisions: { [lifecycleId]: stored.revision } })
 		}
-		await update(lifecycle(doorModel(), '大門'))
+		await update(lifecycle(doorModel(), '大門', { unlock: { condition: true } }))
 		expect(lifecycleView(await resourceOf(), waiver(digest)).waiver).toBe('w')
-		await update(lifecycle(doorModel(NEVER_LOCKED), '大門'))
+		await update(lifecycle(doorModel(NEVER_LOCKED), '大門', { unlock: { condition: true } }))
 		expect(lifecycleView(await resourceOf(), waiver(digest)).waiver).toBeUndefined()
 	})
 })

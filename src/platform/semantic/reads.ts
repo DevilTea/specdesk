@@ -1,12 +1,16 @@
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { isUuidV7 } from '../../domain/uuid-v7'
-import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
+import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
 import { FragmentDisplay } from './fragment-display'
 import { defineLifecycleModel, readLifecycle, type LifecycleCheck, type LifecycleRead } from './lifecycle-check'
+import { compileLifecycle } from './lifecycle-compile'
+import { lifecycleKeyView } from './lifecycle-key-view'
 import { lifecycleViews, type LifecycleViewName, type LifecycleViews } from './lifecycle-lint'
+import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
+import { decorateLifecycleRefs, type LifecycleModelSource } from './lifecycle-refs'
 import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './nodes'
 import { resolveName } from './names'
 import { compareRules } from './rule-rank'
@@ -31,9 +35,13 @@ import {
  * - 每個節點都附上它的資源和 revision。
  * - 讀不懂的檔案（繞過服務的修改）只略過那一個，列在回應的 `diagnostics`（`semantic.unreadable_resource`，`path` 是 Workspace
  *   裡的路徑），不讓一個壞掉的檔案擋住整個讀取（D110）。
- * - **Lifecycle**（P1-17；24 §1 第 1 階段補充的讀取工具）：用 ID 讀到的 Lifecycle 附上 `lifecycle`（digest 和 `lifecycle-check.ts`
- *   的檢查結果：`define()` 的 warning、assertion 的結果、「檢查沒有完成」）；大綱在三種節點之後列出 Lifecycle（`kind: 'lifecycle'`，
- *   title 是主體的 title）；搜尋也找主體的 title、summary、事件的 title、狀態的敘述和 notes。
+ * - **Lifecycle**（P1-17、F-04b；24 §1 第 1 階段補充的讀取工具）：用 ID 讀到的 Lifecycle，`data` 是 key 檢視（`lifecycle-key-view.ts`：以
+ *   `key` 為 key、`id` 放在裡面，引用寫 `key`，11 §7.2「MCP 的 key 檢視」〔推得：D323〕），附上 `lifecycle`（行為投影的 digest 和
+ *   `lifecycle-check.ts` 的檢查結果，位置是存放格式裡的 JSON pointer）；檢視裡的名稱換成 `key`，另外可以要 `config`：以 `key` 為名稱編譯
+ *   的 Config（給人看，D337）。內容不合法（繞過服務的修改）時 `data` 是存放的原樣。大綱在三種節點之後列出 Lifecycle（`kind: 'lifecycle'`，
+ *   title 是主體的 title）；搜尋也找主體的 title、summary、機器、member、事件、observable、assertion 的 title、狀態的敘述和 notes。
+ * - **Lifecycle 的引用**（F-04b；11 §7.3〔推得：D323〕）：Rule 的錨點、決策表的 Lifecycle 條件和 guard、Scenario 的 `eventPath` 存元素 ID，
+ *   讀取時換成 `{ id, key }`，錨點另外帶顯示用的路徑字串（`lifecycle-refs.ts` 的 `decorateLifecycleRefs`）；原樣寫回時批次寫入取 `id`。
  * - **Scenario 的 `eventPath`**（P1-21）：用 ID 讀到帶 `eventPath` 的 Scenario 時附上 `replay`（`event-path.ts` 的重放結果）。
  * - **片段陣列的顯示**（F-03；21 §2「顯示」「大綱和搜尋」〔推得：D258、D324〕，`fragment-display.ts`）：用 ID 讀到的 Rule、名詞，
  *   `data.statement`、`data.definition` 的引用片段另外帶 `kind`、`key`、`display`、`status`（寫回時忽略），節點另外帶顯示字串
@@ -116,7 +124,7 @@ export type SemanticNodeView = Readonly<{
 	lifecycle?: LifecycleCheck
 	/**
 	 * Lifecycle 才有、而且要求了檢視時才有（P1-19，`lifecycle-lint.ts`；11 §7.5、24 §1 讀取工具的檢視）：每個 member 的狀態圖、折疊後的
-	 * 抽象圖、可用事件表。外殼或模型本身不合法（繞過服務的檔案）時不算。
+	 * 抽象圖、可用事件表。元素格式或模型本身不合法（繞過服務的檔案）時不算。
 	 */
 	lifecycleViews?: LifecycleViews
 	/**
@@ -137,7 +145,7 @@ async function scenarioReplay(source: SemanticSource, data: JsonObject, scenario
 	let lifecycle: EventPathLifecycle
 	try {
 		const stored = await source.collection(LIFECYCLE_RESOURCE_KIND).read(eventPath.lifecycleId)
-		lifecycle = stored && { deleted: stored.deleted, model: stored.data.model }
+		lifecycle = stored && { deleted: stored.deleted, data: stored.data }
 	}
 	catch (error) {
 		if (!(error instanceof PersistenceError)) throw error
@@ -229,7 +237,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		await display.load([...(field ? [read.data[field]] : []), ...featureRules.map(rule => rule.data.statement)])
 		const rules = kind === 'feature' ? groupRules(featureRules, options.includeDeletedRules === true, display).get(id) ?? [] : undefined
 		const shown = field ? display.show(read.data[field]) : undefined
-		const data = field && shown ? { ...read.data, [field]: shown.fragments } as JsonObject : read.data
+		const data = await decorateLifecycleRefs(kind, field && shown ? { ...read.data, [field]: shown.fragments } as JsonObject : read.data, lifecycleModels(source))
 		return {
 			view: {
 				node: { kind, id, deleted: read.deleted || viaParent, ...(viaParent ? { parentDeleted: true as const } : {}), data, ...(shown ? { [`${field}Text`]: shown.text } : {}) },
@@ -248,14 +256,56 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		throw new SemanticReadError('semantic.unreadable_resource', `The lifecycle ${id} cannot be read (${error.code}); it was changed outside specdesk.`)
 	}
 	if (lifecycle) {
-		// 外殼和模型本身不合法（繞過服務的修改）時，和其他節點一樣列在 `diagnostics`；建議性診斷只在 `lifecycle.findings`。
+		// 內容本身不合法（繞過服務的修改）時，和其他節點一樣列在 `diagnostics`；建議性診斷只在 `lifecycle.findings`。
 		const invalid = lifecycle.check.findings.filter(item => item.level === 'invalid').map(item => ({ code: item.code, path: item.path, message: item.message }))
-		const views = options.lifecycleViews !== undefined && options.lifecycleViews.length > 0 && lifecycle.check.status !== 'invalid'
-			? lifecycleViews(lifecycle.data, defineLifecycleModel(lifecycle.data.model), options.lifecycleViews)
+		const model = lifecycleModelOf(lifecycle.data)
+		const views = model && options.lifecycleViews !== undefined && options.lifecycleViews.length > 0 && lifecycle.check.status !== 'invalid'
+			? keyedViews(model, options.lifecycleViews)
 			: undefined
-		return { view: { node: { kind: LIFECYCLE_RESOURCE_KIND, id, deleted: lifecycle.deleted, data: lifecycle.data }, resource: refOf(LIFECYCLE_RESOURCE_KIND, lifecycle), diagnostics: invalid, lifecycle: lifecycle.check, ...(views ? { lifecycleViews: views } : {}) }, diagnostics: skipped }
+		return { view: { node: { kind: LIFECYCLE_RESOURCE_KIND, id, deleted: lifecycle.deleted, data: model ? lifecycleKeyView(model.doc) : lifecycle.data }, resource: refOf(LIFECYCLE_RESOURCE_KIND, lifecycle), diagnostics: invalid, lifecycle: lifecycle.check, ...(views ? { lifecycleViews: views } : {}) }, diagnostics: skipped }
 	}
 	return { diagnostics: skipped }
+}
+
+/** 讀 Lifecycle 的模型（給引用換成 `{ id, key }`）：不存在、讀不懂或內容不合法時是 `undefined`；同一次讀取裡每份只讀一次。 */
+function lifecycleModels(source: SemanticSource): LifecycleModelSource {
+	const seen = new Map<string, Promise<LifecycleModel | undefined>>()
+	return (id: string) => {
+		let found = seen.get(id)
+		if (!found) {
+			found = (async () => {
+				if (!isUuidV7(id)) return undefined
+				try {
+					const stored = await source.collection(LIFECYCLE_RESOURCE_KIND).read(id)
+					return stored ? lifecycleModelOf(stored.data) : undefined
+				}
+				catch (error) {
+					if (error instanceof PersistenceError) return undefined
+					throw error
+				}
+			})()
+			seen.set(id, found)
+		}
+		return found
+	}
+}
+
+/**
+ * Lifecycle 的檢視（11 §7.5）：在 ID 名稱模式的編譯結果上算（D337），結果裡的編譯名稱換成元素的 `key`（狀態寫成 D256 的路徑），給人看。
+ * `config` 是以 `key` 為名稱編譯的 Config（D337：只給人看的 Config 檢視）。
+ */
+function keyedViews(model: LifecycleModel, which: readonly LifecycleViewName[]): LifecycleViews {
+	const computed = lifecycleViews(model.compiled.data, defineLifecycleModel(model.compiled.config), which)
+	const rename = (value: unknown): unknown => {
+		if (typeof value === 'string') return value.replaceAll(/x[0-9a-f]{32}/gu, name => model.displayName(name))
+		if (Array.isArray(value)) return value.map(rename)
+		if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [rename(key) as string, rename(item)]))
+		return value
+	}
+	return {
+		...rename(computed) as LifecycleViews,
+		...(which.includes('config') ? { config: compileLifecycle(model.doc, 'key').config as unknown as JsonValue } : {}),
+	}
 }
 
 export type OutlineEntry = Readonly<{
@@ -426,18 +476,23 @@ export async function searchSemanticNodes(source: SemanticSource, options: Searc
 	return { matches, truncated, diagnostics: skipped }
 }
 
-/** Lifecycle 外殼裡符合的文字欄位。 */
+/** Lifecycle 裡符合的文字欄位（存放格式裡的位置）：主體的 title、summary，各元素的 title、狀態的敘述，notes。 */
 function lifecycleTextFields(data: JsonObject, needle: string): string[] {
 	const fields: string[] = []
 	const hit = (value: unknown) => typeof value === 'string' && value.toLowerCase().includes(needle)
 	if (isRecord(data.subject)) {
 		for (const key of ['title', 'summary']) if (hit(data.subject[key])) fields.push(`/subject/${key}`)
 	}
-	for (const [event, entry] of Object.entries(isRecord(data.events) ? data.events : {})) {
-		if (isRecord(entry) && hit(entry.title)) fields.push(jsonPointer(jsonPointer('/events', event), 'title'))
-	}
-	for (const [key, entry] of Object.entries(isRecord(data.states) ? data.states : {})) {
-		if (isRecord(entry) && hit(entry.narrative)) fields.push(jsonPointer(jsonPointer('/states', key), 'narrative'))
+	for (const [machineId, machine] of Object.entries(isRecord(data.machines) ? data.machines : {})) {
+		if (!isRecord(machine)) continue
+		const at = jsonPointer('/machines', machineId)
+		if (hit(machine.title)) fields.push(jsonPointer(at, 'title'))
+		for (const field of ['members', 'events', 'observables', 'assertions', 'states']) {
+			for (const [id, element] of Object.entries(isRecord(machine[field]) ? machine[field] : {})) {
+				if (!isRecord(element)) continue
+				for (const text of ['title', 'narrative']) if (hit(element[text])) fields.push(jsonPointer(jsonPointer(jsonPointer(at, field), id), text))
+			}
+		}
 	}
 	if (hit(data.notes)) fields.push('/notes')
 	return fields

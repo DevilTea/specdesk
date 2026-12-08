@@ -1,5 +1,6 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
+import { memberPathProblem } from './lifecycle'
 
 /**
  * 決策表的格式和寫入時的檢查（P1-20；11 §2、§8，D235、D250）。決策表是 Rule 選填的內文（`decisionTable`），
@@ -7,24 +8,27 @@ import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
  *
  * | 欄位 | 內容 | 依據 |
  * | --- | --- | --- |
- * | `conditions[]` | `{ name, domain }`；引用 Lifecycle 時是 `{ name, lifecycleId, member? }`（單一 FSM 省略 `member`），不寫 `domain` | 11 §8 |
+ * | `conditions[]` | `{ name, domain }`；引用 Lifecycle 時是 `{ name, lifecycleId, member? }`，`member` 是 member 路徑（從根往下的 member ID 陣列，根是 FSM 時省略），不寫 `domain` | 11 §8〔推得：D323、D324〕 |
  * | `outputs[]` | `{ name, domain }` | 11 §8 |
  * | `hitPolicy` | `unique`、`first`、`deny-overrides` | D235 |
  * | `deny` | 只有 deny-overrides 有、而且必填：`{ output, values }`，哪個輸出的哪些值算 deny | 11 §8 |
  * | `infeasible[]` | `{ when, why }`：宣告不可能的組合和理由 | 11 §8 |
  * | `rules[]` | `{ id, when, then }`；`when` 每個條件是單一值、值的陣列，或省略（任何值）；`then` 給每個輸出一個值 | 11 §8 |
- * | `guards[]` | condition Rule 用：`{ event, output, values }`，輸出是這些值時產生條件事件 `event` | 11 §8、D232 |
+ * | `guards[]` | condition Rule 用：`{ event, output, values }`，`event` 是事件元素的 ID，輸出是這些值時產生那個條件事件 | 11 §8、D232、D323 |
  *
- * - 值一律是不空的字串（Lifecycle 的狀態名稱也是字串）；domain 裡不能重複。名稱在 `conditions`、`outputs` 各自不重複。
+ * - 值一律是不空的字串；引用 Lifecycle 的條件的值是狀態元素的 ID（D323：引用存 ID，MCP 寫 `key`，`batch.ts` 換成 ID）。domain 裡不能重複。名稱在
+ *   `conditions`、`outputs` 各自不重複。
  * - **寫入時拒絕**（11 §2、§8，D250：表格本身看得出來的不一致）：`when` 用了不在 domain 裡的值、引用不存在的條件或輸出、
  *   domain 是空的、規則 ID 重複、deny-overrides 沒有指定 deny 值、`guards[]` 引用不存在的輸出或不在輸出 domain 裡的值、
  *   條件 domain 的笛卡兒積或條件、輸出、規則、不可能的組合、guard 的數量超過上限（{@link DECISION_TABLE_MAX_COMBINATIONS}）。`infeasible[].when` 和 `rules[].when` 同樣檢查；`then`
  *   的值不在輸出 domain 裡、少了某個輸出，也是表格本身的不一致（11 §2 的原則：資源本身看得出來的錯誤）。
- * - **引用 Lifecycle 的條件**：domain 是那個 member 目前的全部狀態，屬於另一個資源，寫入時不檢查 `when` 的值，也不算進笛卡兒積；
+ * - **引用 Lifecycle 的條件**：domain 是那個 member 目前的全部狀態，屬於另一個資源，寫入時只檢查 `when` 的值是元素 ID（不是 ID 的值在任何
+ *   Lifecycle 裡都不存在，看這份資源就知道〔推得：11 §2、D323〕），不檢查是不是那台 FSM 的狀態，也不算進笛卡兒積；
  *   Lifecycle、member、狀態不存在照 D110 只產生診斷（11 §2 的例外，21 §2 的兩層解析），由檢查器（`decision-table-check.ts`）處理。
  *   Lifecycle 的 domain 讓組合數超過上限時，寫入已經成功，檢查器回報「檢查沒有完成」（照 11 §7.2 檢查預算的做法，D241）。
- * - `guards[].event` 是 Lifecycle 的條件事件名稱，這裡只檢查格式。它要是同一條 Rule 的 condition 錨點的事件（寫入時拒絕，
- *   `anchors.ts` 的 `validateGuardAnchors`）；屬於哪個 Lifecycle、事件存不存在由那個錨點解析（P1-18）。
+ * - `guards[].event` 是 Lifecycle 的條件事件元素的 ID，這裡只檢查格式。它要是同一條 Rule 的 condition 錨點的事件（寫入時拒絕，
+ *   `anchors.ts` 的 `validateGuardAnchors`）；屬於哪個 Lifecycle、事件存不存在由那個錨點解析（P1-18）。事件 ID 在 Lifecycle 裡不重複，
+ *   所以 D274 的同名歧義不再存在（D323）。
  */
 
 export const DECISION_TABLE_HIT_POLICIES = Object.freeze(['unique', 'first', 'deny-overrides'] as const)
@@ -58,7 +62,7 @@ export function exceedsCombinationCap(sizes: readonly number[]): boolean {
 }
 
 export type DecisionTableValueCondition = Readonly<{ name: string; domain: readonly string[] }>
-export type DecisionTableLifecycleCondition = Readonly<{ name: string; lifecycleId: string; member?: string }>
+export type DecisionTableLifecycleCondition = Readonly<{ name: string; lifecycleId: string; member?: readonly string[] }>
 export type DecisionTableCondition = DecisionTableValueCondition | DecisionTableLifecycleCondition
 export type DecisionTableOutput = Readonly<{ name: string; domain: readonly string[] }>
 /** 條件名稱 → 單一值或值的陣列；沒有列出的條件是任何值。 */
@@ -105,8 +109,8 @@ export function validateDecisionTable(value: unknown, at: string): readonly Diag
 	}
 
 	// 條件：名稱不重複；一般條件的 domain 不空、值不重複；引用 Lifecycle 的條件不寫 domain（11 §8）。
-	// 名稱 → domain；`null` 是這裡查不了值的條件（引用 Lifecycle，或 domain 本身已經回報錯誤）。
-	const conditions = new Map<string, ReadonlySet<string> | null>()
+	// 名稱 → domain；`lifecycle` 是引用 Lifecycle 的條件（值是狀態元素 ID），`null` 是 domain 本身已經回報錯誤的條件。
+	const conditions = new Map<string, ReadonlySet<string> | null | 'lifecycle'>()
 	const localSizes: number[] = []
 	for (const [index, item] of list(value, 'conditions', at, add, DECISION_TABLE_MAX_CONDITIONS).entries()) {
 		const path = jsonPointer(jsonPointer(at, 'conditions'), index)
@@ -119,8 +123,9 @@ export function validateDecisionTable(value: unknown, at: string): readonly Diag
 			fields(item, path, ['name', 'lifecycleId', 'member', 'domain'], add)
 			if (Object.hasOwn(item, 'domain')) add('semantic.unknown_field', jsonPointer(path, 'domain'), 'A condition that names a Lifecycle has no domain of its own; its domain is the member\'s states (11 §8).')
 			if (!isUuidV7(item.lifecycleId)) add('semantic.invalid_id', jsonPointer(path, 'lifecycleId'), 'lifecycleId is the Lifecycle\'s lowercase UUIDv7 internal ID (D57).')
-			if (Object.hasOwn(item, 'member') && !nonEmptyString(item.member)) add('semantic.invalid_value', jsonPointer(path, 'member'), 'member is a member name; leave it out for a single-FSM Lifecycle (11 §8).')
-			if (name !== undefined) conditions.set(name, null)
+			const memberProblem = Object.hasOwn(item, 'member') ? memberPathProblem(item.member) : undefined
+			if (memberProblem !== undefined) add('semantic.invalid_value', jsonPointer(path, 'member'), `${memberProblem} Leave member out for a Lifecycle whose root is an FSM (11 §8).`)
+			if (name !== undefined) conditions.set(name, 'lifecycle')
 		}
 		else {
 			fields(item, path, ['name', 'domain'], add)
@@ -194,6 +199,7 @@ export function validateDecisionTable(value: unknown, at: string): readonly Diag
 			const path = jsonPointer(jsonPointer(at, 'guards'), index)
 			outputValues(item, path, ['event', 'output', 'values'], outputs, 'semantic.decision_table_guard_unknown_output', 'semantic.decision_table_guard_value_outside_domain', add)
 			if (isRecord(item) && !nonEmptyString(item.event)) add('semantic.required', jsonPointer(path, 'event'), 'event is the conditional event this guard produces (11 §8).')
+			else if (isRecord(item) && !isUuidV7(item.event)) add('semantic.invalid_id', jsonPointer(path, 'event'), `${JSON.stringify(item.event)} is not an element ID: a guard names the event element by its ID (D323); write_semantic_nodes also takes the event key and stores the ID.`)
 		}
 	}
 	return issues
@@ -271,8 +277,11 @@ function domainOf(item: Record<string, unknown>, path: string, add: Add): Readon
 	return ok ? values : undefined
 }
 
-/** 一個 `when`：鍵是存在的條件；值是單一值或不空的值陣列；一般條件的值在 domain 裡（引用 Lifecycle 的條件照 D110，寫入時不查）。 */
-function when(value: unknown, path: string, conditions: ReadonlyMap<string, ReadonlySet<string> | null>, add: Add): void {
+/**
+ * 一個 `when`：鍵是存在的條件；值是單一值或不空的值陣列；一般條件的值在 domain 裡；引用 Lifecycle 的條件的值是元素 ID（是不是那台 FSM
+ * 的狀態照 D110，寫入時不查）。
+ */
+function when(value: unknown, path: string, conditions: ReadonlyMap<string, ReadonlySet<string> | null | 'lifecycle'>, add: Add): void {
 	if (!isRecord(value)) {
 		add('semantic.invalid_value', path, 'when maps condition names to a value or a list of values.')
 		return
@@ -289,6 +298,9 @@ function when(value: unknown, path: string, conditions: ReadonlyMap<string, Read
 		for (const [index, item] of values.entries()) {
 			const itemPath = Array.isArray(entry) ? jsonPointer(at, index) : at
 			if (!nonEmptyString(item)) add('semantic.invalid_value', itemPath, 'A condition value is non-empty text.')
+			else if (domain === 'lifecycle') {
+				if (!isUuidV7(item)) add('semantic.invalid_id', itemPath, `${JSON.stringify(item)} is not an element ID: a condition on a Lifecycle names states by their element IDs (D323); write_semantic_nodes also takes the state key and stores the ID.`)
+			}
 			else if (domain !== null && !domain.has(item)) add('semantic.decision_table_value_outside_domain', itemPath, `${item} is not in the domain of ${name} (11 §2).`)
 		}
 	}

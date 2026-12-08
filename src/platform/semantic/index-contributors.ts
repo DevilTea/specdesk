@@ -8,8 +8,8 @@ import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { validateDecisionTable, type DecisionTable } from './decision-table'
 import { checkDecisionTable, NO_LIFECYCLES, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
-import { validateLifecycleData } from './lifecycle'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
+import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
 import type { SemanticSource } from './nodes'
 import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, LIFECYCLE_RESOURCE_KIND, relationFields, RULE_PARENT_FIELD, RULE_PARENT_TARGET_KINDS, ruleParentOf, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
@@ -28,7 +28,7 @@ const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_
  * - **名稱**（F-02）：名詞的 `key` 進名稱索引（`names.ts`；11 §2〔共識：D324、D341〕），`validate` 報沒有刪除的定義同名。
  * - **結構性引用**（21 §2）：Rule 的 `parent` → Feature（`parent`，照 D110 由驗證檢查：不存在、不是 Feature 擋 merge，已軟刪除只警告，
  *   21 §2〔推得：D321、D336〕）；Rule 的決策表條件 → Lifecycle（`decisionTable.lifecycle`）；Scenario 的 `eventPath` → Lifecycle
- *   （`eventPath.lifecycle`，P1-21）。Lifecycle 本身、member、狀態和事件名稱的兩層解析由這裡的檢查做（`resolvedBy: 'contributor'`），
+ *   （`eventPath.lifecycle`，P1-21）。Lifecycle 本身和裡面的元素（member、狀態、事件，存元素 ID，D323）的兩層解析由這裡的檢查做（`resolvedBy: 'contributor'`），
  *   驗證不另外報目標不存在。Scenario 的 `fixtures` → 範例資料（P1-08，D91），允許的種類是 `fixture`，由驗證照 D110、D257 檢查。
  *   Rule 的 statement、名詞的 `definition` 的引用片段 → Rule、名詞（F-03，`statement.ref`、`definition.ref`，`fragments.ts`），由驗證照
  *   D110、D257 檢查；文字片段裡像內部 ID 的字串是建議性診斷（`semantic.text_looks_like_id`，D324）。
@@ -133,7 +133,7 @@ function indexedLifecycle(index: DerivedIndex, id: string): EventPathLifecycle {
 	let map = lifecycleMaps.get(index)
 	if (!map) lifecycleMaps.set(index, map = new Map(index.resources.filter(resource => resource.kind === LIFECYCLE_RESOURCE_KIND).map(resource => [resource.id, resource])))
 	const found = map.get(id)
-	return found ? { deleted: found.deleted, model: found.data.model } : undefined
+	return found ? { deleted: found.deleted, data: found.data } : undefined
 }
 const lifecycleMaps = new WeakMap<DerivedIndex, ReadonlyMap<string, IndexedResource>>()
 
@@ -190,8 +190,8 @@ export function checkedScenarioCells(index: DerivedIndex): readonly CheckedScena
 }
 
 /**
- * Lifecycle 的集合（P1-17，`semantic/lifecycles/<id>.json`）：資源本身是節點，目前沒有往外的引用。schema 是寫入時的同一份檢查
- * （`validateLifecycleData` 和 merifold `define()` 的 error，`lifecycle-check.ts`），只有繞過服務的檔案才會有；超過檢查預算的
+ * Lifecycle 的集合（P1-17，`semantic/lifecycles/<id>.json`）：資源本身是節點，往外的引用只有 `derivedFrom`。schema 是寫入時的同一份檢查
+ * （元素格式的 `validateLifecycleElements` 和編譯後 `define()` 的 error，`lifecycle-check.ts`，F-04b），只有繞過服務的檔案才會有；超過檢查預算的
  * `define()` 和 assertion 是建議性的結果，不在 schema 裡（D241）。檢查列出沒有 condition Rule 的條件事件（P1-18，`anchors.ts`），
  * 以及 `checkLifecycle` 的建議性診斷：`define()` 的 warning、assertion 的 FAIL、「檢查沒有完成」和整合層的 lint（P1-19；24 §1：
  * `validate` 包含 Lifecycle 的全部檢查），每一筆帶 `kind`（D265、D276）。已軟刪除的 Lifecycle 不列建議性診斷（和決策表一致，D252）。
@@ -200,17 +200,17 @@ export const LIFECYCLE_INDEX_CONTRIBUTOR: IndexContributor = Object.freeze({
 	kind: LIFECYCLE_RESOURCE_KIND,
 	directory: LIFECYCLE_DIRECTORY,
 	extract: (resource: IndexedResource): ContributedResource => {
-		const local = validateLifecycleData(resource.data)
-		// 外殼的 `derivedFrom` → 主題（P1-09，11 §7.3〔推得：D250〕）：關係，目標的存在、種類和軟刪除由 validate 照 D110、D257 判斷；Impact 不沿它擴散（D147）。
+		const local = validateLifecycleElements(resource.data)
+		// `derivedFrom` → 主題（P1-09，11 §7.3〔推得：D250〕）：關係，目標的存在、種類和軟刪除由 validate 照 D110、D257 判斷；Impact 不沿它擴散（D147）。
 		const references = derivedFromRefs(resource.data).flatMap((target, index) => isUuidV7(target) ? [{ path: `/${DERIVED_FROM_FIELD}/${index}`, relation: DERIVED_FROM_FIELD, category: 'relation' as const, target, allowed: DERIVED_FROM_TARGET_KINDS }] : [])
-		return { diagnostics: local.length > 0 ? local : lifecycleModelRefusals(resource.data.model), references }
+		return { diagnostics: local.length > 0 ? local : lifecycleModelRefusals(resource.data), references }
 	},
 	// 條件事件沒有 condition Rule（P1-18，11 §7.3、§7.4，D232、D241）：要看錨定它的 Rule。
 	checksReferrers: true,
 	check: async (resource: IndexedResource, index: DerivedIndex) => [...conditionEventFindings(resource, index), ...lifecycleCheckFindings(resource)],
 })
 
-/** 一份 Lifecycle 的建議性檢查結果，換成 `validate` 的診斷（外殼或模型本身不合法的已經在 schema 診斷裡）。 */
+/** 一份 Lifecycle 的建議性檢查結果，換成 `validate` 的診斷（內容本身不合法的已經在 schema 診斷裡）。 */
 function lifecycleCheckFindings(resource: IndexedResource): readonly ValidationDiagnostic[] {
 	if (resource.deleted) return []
 	return checkLifecycle(resource.data).findings

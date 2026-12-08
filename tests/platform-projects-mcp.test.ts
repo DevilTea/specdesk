@@ -36,6 +36,7 @@ import inboxRoute from '../server/api/projects/[slug]/inbox.get'
 import inboxUnreadCountRoute from '../server/api/projects/[slug]/inbox/unread-count.get'
 import inboxMarkRoute from '../server/api/projects/[slug]/inbox/mark.post'
 import { MCP_TOOLS } from '../src/mcp/tools'
+import { lifecyclePathTag } from '../src/platform/semantic/lifecycle-path-tag'
 import { generateUuidV7 } from '../src/domain/uuid-v7'
 import { resourceJsonBytes } from '../src/persistence/file-native'
 import { formatBackupMessage } from '../src/platform/change-sets/trailers'
@@ -54,6 +55,7 @@ import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createG0Project, type G0Project } from './support/g0'
 import { git } from './support/git'
+import { keyViewOf } from './support/lifecycle-elements'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -821,35 +823,45 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 				events: { open: { title: '開門' }, close: { title: '關門' }, knock: { title: '敲門' } },
 				states: { closed: { narrative: '門是關的' }, opened: { narrative: '門是開的' } },
 			}
-			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: door }] })
+			// MCP 寫 key 檢視（11 §7.2、F-04b）；讀回來的 key 檢視每個元素帶 `id`。
+			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: keyViewOf(door) }] })
 			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true } })
 			const lifecycleId = written.body.aliases['tmp:l'] as string
+			const view = (await tool(readerClient, 'get_semantic_node', { changeSetId, id: lifecycleId })).body.node.data as { machines: { door: { id: string; events: Record<string, { id: string }> } } }
+			const ev = (key: string) => view.machines.door.events[key]!.id
+			const ref = (key: string) => ({ id: ev(key), key })
+			const tag = (...keys: string[]) => lifecyclePathTag(lifecycleId, keys.map(ev))
 			const before = (await tool(readerClient, 'get_change_set', { changeSetId })).body.changeSet.writeSequence
 
 			const derived = await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId })
 			expect(derived, JSON.stringify(derived.body)).toMatchObject({ isError: false, body: { lifecycle: { id: lifecycleId, title: '門', deleted: false }, coverage: 'effects', compact: false, status: 'complete', cases: 3, diagnostics: [] } })
-			expect(derived.body.scenarios).toEqual([
-				{ id: 'open.close', tags: [`@spec:lifecycle:${lifecycleId}`, '@spec:path:open.close'], title: '關門', events: ['open', 'close'], given: ['opened'], then: ['closed'] },
-				{ id: 'knock', tags: [`@spec:lifecycle:${lifecycleId}`, '@spec:path:knock'], title: '敲門', events: ['knock'], given: ['closed'], then: ['closed'] },
-				{ id: 'open', tags: [`@spec:lifecycle:${lifecycleId}`, '@spec:path:open'], title: '開門', events: ['open'], given: ['closed'], then: ['opened'] },
-			])
+			// 衍生路徑在 ID 名稱上算（D337），先後跟著隨機的元素 ID，所以不比先後；路徑的識別是 @spec:path: 的值（D348）。
+			const scenarios = [
+				{ id: tag('open', 'close'), tags: [`@spec:lifecycle:${lifecycleId}`, `@spec:path:${tag('open', 'close')}`], title: '關門', events: [ref('open'), ref('close')], given: ['opened'], then: ['closed'] },
+				{ id: tag('knock'), tags: [`@spec:lifecycle:${lifecycleId}`, `@spec:path:${tag('knock')}`], title: '敲門', events: [ref('knock')], given: ['closed'], then: ['closed'] },
+				{ id: tag('open'), tags: [`@spec:lifecycle:${lifecycleId}`, `@spec:path:${tag('open')}`], title: '開門', events: [ref('open')], given: ['closed'], then: ['opened'] },
+			]
+			expect(derived.body.scenarios).toHaveLength(3)
+			expect(derived.body.scenarios).toEqual(expect.arrayContaining(scenarios))
 			expect(derived.body.claim).toContain('not executed')
-			expect(derived.body.file).toMatchObject({ name: `${lifecycleId}.derived.feature`, content: expect.stringContaining('  @spec:path:knock\n  Scenario: 敲門\n    Given 門是關的\n    When 敲門\n    Then 門是關的\n') })
+			expect(derived.body.file).toMatchObject({ name: `${lifecycleId}.derived.feature`, content: expect.stringContaining(`  @spec:path:${tag('knock')}\n  Scenario: 敲門\n    Given 門是關的\n    When 敲門\n    Then 門是關的\n`) })
 			expect((await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, compact: true, language: 'zh-TW' })).body).toMatchObject({ compact: true, cases: 2, file: { content: expect.stringMatching(/^# language: zh-TW\n功能: 門\n/u) } })
 			// 分頁、不附檔案（24 §1：考慮上下文大小）。
 			const firstPage = await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, limit: 2, includeFile: false })
 			expect(firstPage.body).toMatchObject({ cases: 3, file: null, nextCursor: expect.any(String) })
-			expect(firstPage.body.scenarios.map((scenario: Json) => scenario.id)).toEqual(['open.close', 'knock'])
+			expect(firstPage.body.scenarios.map((scenario: Json) => scenario.id)).toEqual(derived.body.scenarios.slice(0, 2).map((scenario: Json) => scenario.id))
 			const lastPage = await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, limit: 2, cursor: firstPage.body.nextCursor })
-			expect(lastPage.body.scenarios.map((scenario: Json) => scenario.id)).toEqual(['open'])
+			expect(lastPage.body.scenarios.map((scenario: Json) => scenario.id)).toEqual([derived.body.scenarios[2].id])
 			expect(lastPage.body.nextCursor).toBeUndefined()
 			expect(await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, limit: 0 })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 			expect(await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId: generateUuidV7() })).toMatchObject({ isError: true, body: { code: 'gherkin.node_not_found' } })
 			expect(await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, coverage: 'edges' })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 
 			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: ['open', 'close'] })).toMatchObject({ isError: false, body: { lifecycle: { id: lifecycleId }, status: 'walked', reached: ['closed'], findings: [] } })
-			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: ['close'] })).toMatchObject({ isError: false, body: { status: 'blocked', blocked: { step: 0, event: 'close', at: ['closed'], enabled: ['knock', 'open'] } } })
-			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: ['Open'] })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			// 事件寫 key 或元素 ID 都可以；輸出的事件帶 `{ id, key }`（D342）。
+			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: [ev('open'), 'close'] })).toMatchObject({ isError: false, body: { status: 'walked', reached: ['closed'] } })
+			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: ['close'] })).toMatchObject({ isError: false, body: { status: 'blocked', blocked: { step: 0, event: ref('close'), at: ['closed'], enabled: [ref('knock'), ref('open')] } } })
+			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: ['x'.repeat(201)] })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: [] })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 			// 11 §7.5：不儲存，讀取不產生寫入。
 			expect((await tool(readerClient, 'get_change_set', { changeSetId })).body.changeSet.writeSequence).toBe(before)

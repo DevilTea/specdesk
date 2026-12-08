@@ -1,8 +1,8 @@
 import { jsonPointer, type Diagnostic } from '../../domain/validation'
 import { ASSET_RESOURCE_KIND } from '../../persistence/assets'
 import type { ResourceCollectionDefinition, ResourceLookup, ResourceValidator } from '../../persistence/file-native'
-import { validateLifecycleData } from './lifecycle'
 import { lifecycleModelRefusals, type LifecycleLimits } from './lifecycle-check'
+import { validateLifecycleElements } from './lifecycle-elements'
 import { NAME_SOURCE_KINDS, newNameCollisions, restoredNameCollisions } from './names'
 import {
 	checkRelationKinds,
@@ -104,19 +104,20 @@ export const SEMANTIC_COLLECTIONS: readonly ResourceCollectionDefinition[] = Obj
 export const LIFECYCLE_DIRECTORY = 'semantic/lifecycles'
 
 /**
- * Lifecycle 的內容檢查（11 §2、§7.2、§7.4）：先檢查內容本身（`lifecycle.ts`：外殼、`model` 裡多出來的欄位、名稱、外殼引用的名稱），
- * 通過之後跑帶預算的 `define()`，error 拒絕寫入；超過預算不拒絕（11 §7.2）。不讀其他資源：引用 Lifecycle 的錨點、決策表條件
+ * Lifecycle 的內容檢查（11 §2、§7.2、§7.4，F-04b）：先檢查元素格式本身（`lifecycle-elements.ts` 的同一個資源的檢查：欄位、`key`、元素 ID、
+ * 說明和旗標只在根的公開事件、`necessary` 必填、內部引用、D349），通過之後用 ID 衍生的名稱編譯、跑帶預算的 `define()`（D337），error 拒絕
+ * 寫入；超過預算不拒絕（11 §7.2）。不讀其他資源：引用 Lifecycle 的錨點、決策表條件
  * 照 D110 在讀取和 validate 時處理。`limits` 只給測試換上限。
  *
- * 例外是外殼的 `derivedFrom`（P1-09，11 §7.3〔推得：D250〕）：和語意節點的關係一樣，這次新加的目標存在但不是主題時拒絕（11 §2、
+ * 例外是 `derivedFrom`（P1-09，11 §7.3〔推得：D250〕）：和語意節點的關係一樣，這次新加的目標存在但不是主題時拒絕（11 §2、
  * D250），原本就有的目標不再檢查；目標不存在、已軟刪除照 D110 只產生診斷。
  */
 export function lifecycleValidator(limits?: LifecycleLimits): ResourceValidator {
 	return async ({ id, data, previous, workspace }) => {
 		const resource = { kind: LIFECYCLE_RESOURCE_KIND, id } as const
-		const local = validateLifecycleData(data)
+		const local = validateLifecycleElements(data)
 		if (local.length > 0) throw new SemanticValidationError(`The lifecycle is not valid: ${summary(local)}.`, local, resource)
-		const refusals = lifecycleModelRefusals(data.model, limits)
+		const refusals = lifecycleModelRefusals(data, limits)
 		if (refusals.length > 0) throw new SemanticValidationError(`The Lifecycle model is invalid: ${summary(refusals)}.`, refusals, resource)
 		const kept = new Set(previous ? derivedFromRefs(previous) : [])
 		const added = derivedFromRefs(data).map((target, index) => ({ target, index })).filter(item => !kept.has(item.target))
