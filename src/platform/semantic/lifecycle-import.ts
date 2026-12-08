@@ -14,7 +14,7 @@ import { validateLifecycleElements, type LifecycleElements, type LifecyclePredic
  * - 狀態、FSM 的事件（轉換和 signal 的 filter 用到的名稱）、合成的事件、member、signal（`emits`）、observable、assertion 各配發
  *   一個 ID；`routes`、`finalMembers`、predicate 裡的名稱照所在的範圍換成 ID。
  * - 外殼：`events` 寫到根的公開事件；`states` 的 `<member 路徑>=<state>` 寫到那台 FSM 的狀態元素（狀態元素被好幾個 member 共用，
- *   不同 member 路徑寫了不同的敘述或過渡步驟時無法對應，回報 `lifecycle.import_conflict`）；`fold` 的 member 路徑和狀態換成 ID。
+ *   每條 member 路徑的條目逐一比較、沒寫的當成 `{}`，有任何不同（包括有寫和沒寫）就無法對應，回報 `lifecycle.import_conflict`，D350）；`fold` 的 member 路徑和狀態換成 ID。
  * - assertion 的 `necessary`：舊格式照 D277 只有明確標成必要（外殼 `assertions[<assertion key>].necessary: true`，key 是
  *   `lifecycle-check.ts` 的 `assertionKey`）才算必要，沒標示算探索性，所以匯入成 `false`〔推得：D277、D323〕。
  *
@@ -336,18 +336,21 @@ function applyShell(input: LegacyLifecycleInput, root: Decl, result: Record<stri
 		if (decl.kind !== 'fsm') fail('lifecycle.import_unresolved', at, `${text} ends at a composition, not an FSM.`)
 		return { decl, member }
 	}
-	const written = new Map<string, Record<string, unknown>>()
+	// 外殼的狀態條目，依 `<member 路徑>=<狀態>` 記下（根是 FSM 時 key 就是狀態名稱）。
+	const written = new Map<string, Readonly<{ key: string; shell: Record<string, unknown> }>>()
 	for (const [key, entry] of Object.entries(optionalRecord(input.states, '/states', 'states'))) {
 		const at = jsonPointer('/states', key)
 		let decl = root
 		let state = key
+		let path = ''
 		if (root.kind === 'composition') {
 			const separator = key.indexOf(LIFECYCLE_STATE_KEY_SEPARATOR)
 			if (separator < 0) fail('lifecycle.import_unresolved', at, `${key} is not <member path>=<state>.`)
-			decl = memberPath(key.slice(0, separator), at).decl
+			path = key.slice(0, separator)
+			decl = memberPath(path, at).decl
 			state = key.slice(separator + 1)
 		}
-		const id = lookup(decl.states, state, at, 'a state of the member')
+		lookup(decl.states, state, at, 'a state of the member')
 		const value = record(entry, at, 'A state entry')
 		const shell: Record<string, unknown> = {}
 		if (value.narrative !== undefined) shell.narrative = value.narrative
@@ -355,14 +358,32 @@ function applyShell(input: LegacyLifecycleInput, root: Decl, result: Record<stri
 		for (const field of Object.keys(value)) {
 			if (field !== 'narrative' && field !== 'transient') fail('semantic.unknown_field', jsonPointer(at, field), `${field} is not a field here.`)
 		}
-		const previous = written.get(id)
-		if (previous !== undefined) {
-			if (JSON.stringify(previous) !== JSON.stringify(shell))
-				fail('lifecycle.import_conflict', at, `The state ${state} is shared by several member paths, but this entry differs from another member path's; the element format writes a state's narrative and transient flag once (D323).`)
-			continue
+		written.set(`${path}\0${state}`, { key, shell })
+	}
+	// 元素格式的狀態被每一條用到那台 FSM 的 member 路徑共用，敘述和過渡步驟只寫一次（D323）。每條路徑的外殼逐一比較，沒寫的路徑
+	// 當成 `{}`，有任何不同（包括有寫和沒寫）就無法對應，回報 import_conflict，不自動拆開 FSM（D350）。
+	const paths = new Map<Decl, string[]>()
+	const walk = (decl: Decl, prefix: string | undefined) => {
+		if (decl.kind === 'fsm') {
+			paths.set(decl, [...(paths.get(decl) ?? []), prefix ?? ''])
+			return
 		}
-		written.set(id, shell)
-		Object.assign((machines[decl.id]!.states as Record<string, Record<string, unknown>>)[id]!, shell)
+		for (const [name, member] of decl.memberDecls) walk(member, prefix === undefined ? name : `${prefix}${LIFECYCLE_MEMBER_PATH_SEPARATOR}${name}`)
+	}
+	walk(root, undefined)
+	for (const [decl, list] of paths) {
+		for (const [state, id] of decl.states) {
+			const entries = list.map(path => written.get(`${path}\0${state}`))
+			const shells = entries.map(entry => JSON.stringify(entry?.shell ?? {}))
+			if (shells.some(shell => shell !== shells[0])) {
+				// 有不同就一定有寫了的條目；診斷指向第一個寫了的條目，訊息寫出和它不同的那條路徑。
+				const first = entries.findIndex(entry => entry !== undefined)
+				const other = list[shells.findIndex(shell => shell !== shells[first])]!
+				fail('lifecycle.import_conflict', jsonPointer('/states', entries[first]!.key), `The state ${state} is shared by several member paths, but the entry for ${entries[first]!.key} differs from the member path ${other}${written.has(`${other}\0${state}`) ? '' : ', which has no entry'}; the element format writes a state's narrative and transient flag once, so every member path needs the same entry or none (D323, D350).`)
+			}
+			const shell = entries[0]?.shell ?? {}
+			Object.assign((machines[decl.id]!.states as Record<string, Record<string, unknown>>)[id]!, shell)
+		}
 	}
 	if (input.fold !== undefined) {
 		const fold = record(input.fold, '/fold', 'fold')

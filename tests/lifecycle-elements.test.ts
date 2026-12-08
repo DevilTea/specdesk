@@ -168,6 +168,7 @@ describe('元素格式的檢查（F-04a (1)）', () => {
 		// 狀態的 ID 和事件的 ID 相同：兩種元素也不能共用 ID。
 		expect(issues(orderPayment, (doc) => {
 			doc.machines[id(410)].events[id(413)] = { key: 'cancel' }
+			doc.machines[id(410)].states[id(411)].on[id(413)] = id(411)
 		})).toEqual([['lifecycle.duplicate_id', `/machines/${id(410)}/events/${id(413)}`]])
 	})
 
@@ -189,9 +190,22 @@ describe('元素格式的檢查（F-04a (1)）', () => {
 		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].assertions[id(431)].within = 3 })).toEqual([['semantic.unknown_field', `/machines/${id(410)}/assertions/${id(431)}/within`]])
 	})
 
+	it('FSM 的事件要出現在某個狀態的 on 或某個 signal filter 的 event，否則拒絕（D349）', () => {
+		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].events[id(424)] = { key: 'cancel' } })).toEqual([['lifecycle.unused_event', `/machines/${id(410)}/events/${id(424)}`]])
+		// 拿掉唯一用到它的轉換，事件就沒用到。
+		expect(issues(orderPayment, (doc) => { delete doc.machines[id(410)].states[id(412)].on[id(423)] })).toEqual([['lifecycle.unused_event', `/machines/${id(410)}/events/${id(423)}`]])
+		// 只被 signal filter 用到也算用到（`define()` 另外會回報 filter 對不到轉換）。
+		expect(issues(orderPayment, (doc) => {
+			doc.machines[id(410)].events[id(424)] = { key: 'cancel' }
+			doc.machines[id(410)].signals = { [id(425)]: { key: 'cancelled', select: { event: id(424) } } }
+		})).toEqual([])
+		// 合成的事件不需要（它們是 dispatch 的來源，本身就是公開事件）。
+		expect(issues(pipeline, (doc) => { doc.machines[id(610)].events[id(630)] = { key: 'again', dispatch: [{ member: id(613), event: id(616) }] } })).toEqual([])
+	})
+
 	it('FSM 內部的引用：initial、on 的事件和目標屬於同一台 FSM', () => {
 		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].initial = id(999) })).toEqual([['lifecycle.unknown_state', `/machines/${id(410)}/initial`]])
-		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].states[id(411)].on = { [id(999)]: id(412) } })).toEqual([['lifecycle.unknown_event', `/machines/${id(410)}/states/${id(411)}/on/${id(999)}`]])
+		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].states[id(411)].on = { [id(999)]: id(412) } })).toEqual([['lifecycle.unknown_event', `/machines/${id(410)}/states/${id(411)}/on/${id(999)}`], ['lifecycle.unused_event', `/machines/${id(410)}/events/${id(421)}`]])
 		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].states[id(411)].on[id(421)] = id(999) })).toEqual([['lifecycle.unknown_state', `/machines/${id(410)}/states/${id(411)}/on/${id(421)}`]])
 	})
 
@@ -201,6 +215,8 @@ describe('元素格式的檢查（F-04a (1)）', () => {
 		// dispatch 的事件要是那個 member 的機器的事件：合成自己的公開事件不算。
 		expect(issues(pipeline, (doc) => { doc.machines[id(610)].events[id(618)].dispatch[0].event = id(618) })).toEqual([['lifecycle.unknown_event', `/machines/${id(610)}/events/${id(618)}/dispatch/0/event`]])
 		expect(issues(pipeline, (doc) => { doc.machines[id(610)].routes[0].from.signal = id(619) })).toEqual([['lifecycle.unknown_signal', `/machines/${id(610)}/routes/0/from/signal`]])
+		expect(issues(pipeline, (doc) => { doc.machines[id(610)].routes[0].to[0].optional = 'yes' })).toEqual([['semantic.invalid_value', `/machines/${id(610)}/routes/0/to/0/optional`]])
+		expect(issues(pipeline, (doc) => { doc.machines[id(610)].routes[0].to[0].optional = false })).toEqual([])
 		expect(issues(pipeline, (doc) => { doc.machines[id(610)].signals[id(619)].forward = { member: id(613), signal: id(616) } })).toEqual([['lifecycle.unknown_signal', `/machines/${id(610)}/signals/${id(619)}/forward/signal`]])
 		expect(issues(pipeline, (doc) => { doc.machines[id(610)].finalMembers = [id(611)] })).toEqual([['lifecycle.unknown_member', `/machines/${id(610)}/finalMembers/0`]])
 		expect(issues(pipeline, (doc) => { delete doc.machines[id(610)].events[id(618)].dispatch })).toEqual([['semantic.required', `/machines/${id(610)}/events/${id(618)}/dispatch`]])
@@ -211,6 +227,17 @@ describe('元素格式的檢查（F-04a (1)）', () => {
 		const assertion = `/machines/${id(610)}/assertions/${id(620)}`
 		expect(issues(pipeline, (doc) => { doc.machines[id(610)].assertions[id(620)].assert = { kind: 'state', member: id(612), is: id(614) } })).toEqual([])
 		expect(issues(pipeline, (doc) => { doc.machines[id(610)].assertions[id(620)].assert = { kind: 'state', is: id(614) } })).toEqual([['lifecycle.unknown_state', `${assertion}/assert/is`]])
+		// state 選到合成（合成本身，或 member 的機器是合成）：訊息說明要選 FSM，不是「沒有這個狀態」。
+		const nested = (doc: Mutable) => {
+			doc.machines[id(640)] = { key: 'box', kind: 'composition', members: { [id(641)]: { key: 'inner', machine: id(611) } }, events: {} }
+			doc.machines[id(610)].members[id(642)] = { key: 'boxed', machine: id(640) }
+		}
+		for (const assert of [{ kind: 'state', is: id(614) }, { kind: 'state', member: id(642), is: id(614) }]) {
+			const doc = pipeline() as unknown as Mutable
+			nested(doc)
+			doc.machines[id(610)].assertions[id(620)].assert = assert
+			expect(validateLifecycleElements(doc).map(item => [item.code, item.path, item.message])).toEqual([['lifecycle.unknown_state', `${assertion}/assert/is`, 'A state predicate selects an FSM: name a member whose machine is an FSM, or use it in an FSM.']])
+		}
 		expect(issues(pipeline, (doc) => { doc.machines[id(610)].assertions[id(620)].assert = { kind: 'state', member: id(611), is: id(614) } })).toEqual([['lifecycle.unknown_member', `${assertion}/assert/member`]])
 		expect(issues(pipeline, (doc) => { doc.machines[id(610)].assertions[id(620)].assert = { kind: 'enabled', member: id(612), event: id(618) } })).toEqual([['lifecycle.unknown_event', `${assertion}/assert/event`]])
 		expect(issues(pipeline, (doc) => { doc.machines[id(610)].assertions[id(620)].assert = { kind: 'observable', member: id(612), name: id(999) } })).toEqual([['lifecycle.unknown_observable', `${assertion}/assert/name`]])
@@ -234,7 +261,8 @@ describe('元素格式的檢查（F-04a (1)）', () => {
 		})
 		expect(cyclic.map(([code]) => code)).toEqual(['lifecycle.machine_cycle'])
 		expect(issues(orderPayment, (doc) => { doc.machines[id(500)] = { key: 'other', kind: 'fsm', initial: id(501), states: { [id(501)]: { key: 'only' } }, events: {} } })).toEqual([['lifecycle.root_fsm_extra_machine', `/machines/${id(500)}`]])
-		expect(issues(pipeline, (doc) => { doc.machines[id(610)].members[id(613)].machine = id(610) })).toEqual(expect.arrayContaining([['lifecycle.unknown_machine', `/machines/${id(610)}/members/${id(613)}/machine`]]))
+		// 根當 member 也形成循環，兩個診斷都有；根是 member 用專用的碼。
+		expect(issues(pipeline, (doc) => { doc.machines[id(610)].members[id(613)].machine = id(610) })).toEqual(expect.arrayContaining([['lifecycle.root_is_member', `/machines/${id(610)}/members/${id(613)}/machine`]]))
 	})
 
 	it('fold：member 路徑指到 FSM、merge 的狀態屬於那台 FSM；鏈和循環不擋（D301）', () => {
@@ -285,9 +313,33 @@ describe('匯入器（F-04a）', () => {
 		}
 		const result = importLegacyLifecycle(legacy, { newId: fixedIds() })
 		expect(result.ok).toBe(false)
-		if (!result.ok) expect(result.diagnostics.map(item => [item.code, item.path])).toEqual([['lifecycle.import_conflict', '/states/second=done']])
+		if (!result.ok) expect(result.diagnostics.map(item => [item.code, item.path])).toEqual([['lifecycle.import_conflict', '/states/first=done']])
 		const same = importLegacyLifecycle({ ...legacy, states: { 'first=done': { narrative: '完成' }, 'second=done': { narrative: '完成' } } }, { newId: fixedIds() })
 		expect(same.ok).toBe(true)
+	})
+
+	it('共用的 FSM 只在部分 member 路徑寫了外殼：有寫和沒寫也算不同，匯入拒絕，不自動拆開 FSM（D350）', () => {
+		// review 的重現案例：first、second 共用 task，只寫了 first=mid 的敘述和 transient。
+		const legacy = {
+			subject: { title: '兩段', summary: '重用。' },
+			model: {
+				kind: 'composition',
+				id: 'pipeline',
+				defs: { task: { kind: 'fsm', id: 'task', initial: 'idle', states: { idle: { on: { start: 'mid' } }, mid: { on: { finish: 'done', fail: 'idle' } }, done: { type: 'final' } } } },
+				members: { first: 'task', second: 'task' },
+				events: { start: [{ member: 'first', event: 'start' }], finish: [{ member: 'first', event: 'finish' }], fail: [{ member: 'first', event: 'fail' }] },
+			},
+			states: { 'first=mid': { narrative: '處理中', transient: true } },
+		}
+		const result = importLegacyLifecycle(legacy, { newId: fixedIds() })
+		expect(result.ok).toBe(false)
+		if (!result.ok) {
+			expect(result.diagnostics.map(item => [item.code, item.path])).toEqual([['lifecycle.import_conflict', '/states/first=mid']])
+			expect(result.diagnostics[0]!.message).toContain('second, which has no entry')
+		}
+		// 兩條路徑都寫一樣的條目就能匯入，兩條都沒寫也可以。
+		expect(importLegacyLifecycle({ ...legacy, states: { 'first=mid': { narrative: '處理中', transient: true }, 'second=mid': { narrative: '處理中', transient: true } } }, { newId: fixedIds() }).ok).toBe(true)
+		expect(importLegacyLifecycle({ ...legacy, states: {} }, { newId: fixedIds() }).ok).toBe(true)
 	})
 
 	it('巢狀 defs 照詞法查找攤平；defs 的 key 和宣告的 id 不同時無法對應', () => {
@@ -365,6 +417,48 @@ describe('digest（F-04a (5)、D323、D339）', () => {
 		expect(new Set(digests).size).toBe(digests.length)
 	})
 
+	it('行為相同的寫法 digest 相同，編譯出的 ID 名稱 Config 也相同（D339：digest 只隨行為改變）', () => {
+		const configOf = (doc: Mutable) => JSON.stringify(compileLifecycle(doc, 'id').config)
+		// [名稱, 例子, 參考的寫法（沒寫那個欄位）, 變體]
+		const variants: [string, () => LifecycleElements, (doc: Mutable) => void, (doc: Mutable) => void][] = [
+			['空的 signals', orderPayment, () => {}, (doc) => { doc.machines[id(410)].signals = {} }],
+			['空的 observables', orderPayment, () => {}, (doc) => { doc.machines[id(410)].observables = {} }],
+			['空的 assertions', pipeline, () => {}, (doc) => { doc.machines[id(611)].assertions = {} }],
+			// 拿掉 routes 會改變行為（second 不再被 first 的 signal 推動），所以參考的寫法也拿掉 routes。
+			['空的 routes', pipeline, (doc) => { delete doc.machines[id(610)].routes }, (doc) => { doc.machines[id(610)].routes = [] }],
+			['route 的 optional: false', pipeline, () => {}, (doc) => { doc.machines[id(610)].routes[0].to[0].optional = false }],
+			['finalMembers 換順序', pipeline, () => {}, (doc) => { doc.machines[id(610)].finalMembers = [id(613), id(612)] }],
+		]
+		for (const [name, base, reference, change] of variants) {
+			const expected = base() as unknown as Mutable
+			reference(expected)
+			const doc = base() as unknown as Mutable
+			reference(doc)
+			change(doc)
+			expect(validateLifecycleElements(doc), name).toEqual([])
+			expect(lifecycleElementsDigest(doc), name).toBe(lifecycleElementsDigest(expected))
+			expect(configOf(doc), name).toBe(configOf(expected))
+		}
+		// optional: true 是不同的行為。
+		expect(digestAfter(pipeline, (doc) => { doc.machines[id(610)].routes[0].to[0].optional = true })).not.toBe(lifecycleElementsDigest(pipeline()))
+	})
+
+	it('不合併的寫法：on: {} 和沒寫 on（Config 不同），空的 finalMembers 和沒寫（bedrock 拒絕空的）', () => {
+		const configOf = (doc: Mutable) => JSON.stringify(compileLifecycle(doc, 'id').config)
+		// `on: {}` 照寫進 Config（D218 之前的變體有，fixture 要逐字相同），Config 不同，digest 也跟著不同，維持「digest 相同 ⇔ ID 名稱
+		// 的 Config 相同」。
+		const withEmptyOn = orderPayment() as unknown as Mutable
+		withEmptyOn.machines[id(410)].states[id(413)].on = {}
+		expect(configOf(withEmptyOn)).not.toBe(configOf(orderPayment() as unknown as Mutable))
+		expect(lifecycleElementsDigest(withEmptyOn)).not.toBe(lifecycleElementsDigest(orderPayment()))
+		const emptyFinal = pipeline() as unknown as Mutable
+		emptyFinal.machines[id(610)].finalMembers = []
+		const noFinal = pipeline() as unknown as Mutable
+		delete noFinal.machines[id(610)].finalMembers
+		expect(lifecycleElementsDigest(emptyFinal)).not.toBe(lifecycleElementsDigest(noFinal))
+		expect(defineLifecycle(compileLifecycle(emptyFinal).config).diagnostics.some(item => item.severity === 'error')).toBe(true)
+	})
+
 	it('改 fold、結構、ID 會變', () => {
 		const before = lifecycleElementsDigest(orderPayment())
 		const withFold = digestAfter(orderPayment, (doc) => { doc.fold = { merge: { [id(411)]: id(412) } } })
@@ -419,5 +513,67 @@ describe('define() 診斷對回元素', () => {
 		const warning = diagnostics.find(item => item.code === 'NEVER_ENABLED_EVENT')!
 		expect(warning.message).toContain(lifecycleCompiledName(id(424)))
 		expect(compiledNever.message(warning.message)).toBe('Event "cancel" is never enabled.')
+	})
+
+	it('NEVER_ENABLED_EVENT：合成的事件對到事件元素；FSM 的只對到機器（bedrock 的 path 只到 states，事件名稱只在訊息裡）', () => {
+		// task 加上到不了的狀態 stuck 和只在那裡發生的 retry；合成的公開事件 retry 送到 first 的 retry，也不會發生。
+		const doc = pipeline() as unknown as Mutable
+		doc.machines[id(611)].states[id(650)] = { key: 'stuck', on: { [id(651)]: id(614) } }
+		doc.machines[id(611)].events[id(651)] = { key: 'retry' }
+		doc.machines[id(610)].events[id(652)] = { key: 'retry', dispatch: [{ member: id(612), event: id(651) }] }
+		for (const naming of ['id', 'key'] as const) {
+			const compiled = compileLifecycle(doc, naming)
+			const never = defineLifecycle(compiled.config).diagnostics.filter(item => item.code === 'NEVER_ENABLED_EVENT')
+			const located = never.map(item => compiled.locateDiagnostic(item)).sort((left, right) => left.pointer < right.pointer ? -1 : 1)
+			expect(located).toEqual([
+				{ pointer: `/machines/${id(610)}/events/${id(652)}`, element: id(652), machine: id(610) },
+				{ pointer: `/machines/${id(611)}`, element: id(611), machine: id(611) },
+			])
+			// 其他碼照 Config 路徑對回。
+			const unreachable = defineLifecycle(compiled.config).diagnostics.find(item => item.code === 'UNREACHABLE_STATE')!
+			expect(compiled.locateDiagnostic(unreachable)).toEqual({ pointer: `/machines/${id(611)}/states/${id(650)}`, element: id(650), machine: id(611) })
+		}
+	})
+
+	it('signal 的位置：FSM 的 filter 對到 select，合成的對到 forward', () => {
+		const compiled = compileLifecycle(pipeline(), 'id')
+		const name = compiled.nameOf
+		expect(compiled.locateConfigPath(['defs', name(id(611)), 'emits', name(id(617)), 'target'])).toEqual({ pointer: `/machines/${id(611)}/signals/${id(617)}/select/target`, element: id(617), machine: id(611) })
+		expect(compiled.locateConfigPath(['emits', name(id(619)), 'final'])).toEqual({ pointer: `/machines/${id(610)}/signals/${id(619)}/forward/final`, element: id(619), machine: id(610) })
+		// 真的 define() 診斷：合成的 final signal 沒有 finalMembers（INVALID_FINAL_CONTRACT）對到 signal 元素。
+		const doc = pipeline() as unknown as Mutable
+		delete doc.machines[id(610)].finalMembers
+		doc.machines[id(610)].assertions[id(620)].assert = { kind: 'deadEnd' }
+		const invalid = compileLifecycle(doc, 'id')
+		const error = defineLifecycle(invalid.config).diagnostics.find(item => item.code === 'INVALID_FINAL_CONTRACT')!
+		expect(invalid.locateDiagnostic(error)).toEqual({ pointer: `/machines/${id(610)}/signals/${id(619)}`, element: id(619), machine: id(610) })
+	})
+})
+
+describe('member 路徑超過上限', () => {
+	/** 每層 `width` 個 member、`depth` 層合成，最底下是同一台 FSM：FSM 的 member 路徑有 width^depth 條。 */
+	function wide(width: number, depth: number): LifecycleElements {
+		let next = 100
+		const fresh = () => id(next++)
+		const fsm = fresh()
+		const machines: Mutable = { [fsm]: { key: 'leaf', kind: 'fsm', initial: id(99), states: { [id(99)]: { key: 'only', narrative: '唯一的狀態' } }, events: {} } }
+		let inner = fsm
+		for (let level = 0; level < depth; level++) {
+			const composition = fresh()
+			machines[composition] = { key: `level${level}`, kind: 'composition', members: Object.fromEntries(Array.from({ length: width }, (_, index) => [fresh(), { key: `m${index}`, machine: inner }])), events: {} }
+			inner = composition
+		}
+		return { subject: { title: '很寬的合成', summary: '測試 member 路徑的上限。' }, root: inner, machines } as unknown as LifecycleElements
+	}
+
+	it('沒超過時每條路徑都寫出敘述；超過 1000 條時整個 states 不寫，回報 statesTruncated（兩種名稱相同）', () => {
+		for (const naming of ['id', 'key'] as const) {
+			const within = compileLifecycle(wide(5, 4), naming)
+			expect(within.statesTruncated).toBe(false)
+			expect(Object.keys(within.data.states ?? {})).toHaveLength(625)
+			const beyond = compileLifecycle(wide(6, 4), naming)
+			expect(beyond.statesTruncated).toBe(true)
+			expect(beyond.data.states).toBeUndefined()
+		}
 	})
 })

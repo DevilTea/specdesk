@@ -34,7 +34,7 @@ import { DERIVED_FROM_FIELD, validateDerivedFromField } from './schema'
  *
  * **同一個資源內的檢查**（{@link validateLifecycleElements}；11 §2、F-00 設計提案 §4.7）：欄位、必填、值的種類；`key` 的寫法和
  * 不重複的範圍（11 §7.2「`key` 的範圍」）；元素 ID 是 UUIDv7、整份不重複；說明和旗標只在根的公開事件；`necessary` 必填；敘述和
- * title 只能一行；內部引用都解析得到（member 的機器不能形成循環；根是 FSM 時 `machines` 只有它自己）。`fold.merge` 的鏈和循環
+ * title 只能一行；內部引用都解析得到（member 的機器不能形成循環；根是 FSM 時 `machines` 只有它自己；根不能是 member）；FSM 的事件要被轉換或 signal filter 用到（D349）。`fold.merge` 的鏈和循環
  * 不擋（D301，由編譯器正規化並回報）。`defineLifecycle()` 的檢查在編譯之後（`lifecycle-compile.ts`）。
  *
  * **digest**（{@link lifecycleElementsDigest}；11 §7.2，D323、D339）：拿掉 `key`、`title`、`narrative`、`subject`、`notes`、`derivedFrom`
@@ -157,7 +157,44 @@ const MAX_PREDICATE_DEPTH = 64
 const DIGEST_EXCLUDED_FIELDS: ReadonlySet<string> = new Set(['key', 'title', 'narrative'])
 const DIGEST_EXCLUDED_TOP_FIELDS: ReadonlySet<string> = new Set(['subject', 'notes', DERIVED_FROM_FIELD])
 
-/** 行為的投影（D323、D339）：遞迴拿掉 `key`、`title`、`narrative`，最上層再拿掉 `subject`、`notes`、`derivedFrom`。 */
+/** 機器上選填、空的時候等於沒寫的容器（編譯時空的不寫進 Config）。 */
+const OPTIONAL_MACHINE_MAPS = ['signals', 'observables', 'assertions'] as const
+
+/**
+ * 行為相同、寫法不同的內容換成同一種寫法（digest 只隨行為改變，D339）。原則是「編譯出的 Config 相同就算同一種寫法」：
+ * - 空的 `signals`、`observables`、`assertions` 和空的 `routes` 等於沒寫（編譯時不寫進 Config）。
+ * - route 目的地的 `optional: false` 是預設值，等於沒寫（編譯時不寫）。
+ * - `finalMembers` 是集合（`bedrock/lifecycle` 要每一個都到 final），依 ID 排序（編譯時依編譯名稱排序）。
+ * - 狀態的 `on: {}` 和沒寫 `on` 不合併：編譯時照寫（D218 之前的變體有 `on: {}`，fixture 要逐字相同），Config 不同。
+ * - 空的 `finalMembers` 不是沒寫：`bedrock/lifecycle` 把它當成不合法的 Config，行為不同。
+ * 不是物件的部分原樣保留（檢查不通過的內容也能算 digest）。
+ */
+function behaviorNormalForm(data: Record<string, unknown>): Record<string, unknown> {
+	if (!isRecord(data.machines)) return data
+	const machines = Object.fromEntries(Object.entries(data.machines).map(([id, machine]) => {
+		if (!isRecord(machine)) return [id, machine]
+		const out: Record<string, unknown> = { ...machine }
+		for (const field of OPTIONAL_MACHINE_MAPS) {
+			if (isRecord(out[field]) && Object.keys(out[field]).length === 0) delete out[field]
+		}
+		if (Array.isArray(out.routes)) {
+			if (out.routes.length === 0) delete out.routes
+			else {
+				out.routes = out.routes.map((route: unknown) => isRecord(route) && Array.isArray(route.to)
+					? { ...route, to: route.to.map((item: unknown) => isRecord(item) && item.optional === false ? Object.fromEntries(Object.entries(item).filter(([field]) => field !== 'optional')) : item) }
+					: route)
+			}
+		}
+		if (Array.isArray(out.finalMembers) && out.finalMembers.every(item => typeof item === 'string')) out.finalMembers = [...out.finalMembers].sort()
+		return [id, out]
+	}))
+	return { ...data, machines }
+}
+
+/**
+ * 行為的投影（D323、D339）：先換成同一種寫法（{@link behaviorNormalForm}），再遞迴拿掉 `key`、`title`、`narrative`，最上層再拿掉
+ * `subject`、`notes`、`derivedFrom`。
+ */
 export function lifecycleBehaviorProjection(data: unknown): unknown {
 	const project = (value: unknown): unknown => {
 		if (Array.isArray(value)) return value.map(project)
@@ -165,7 +202,7 @@ export function lifecycleBehaviorProjection(data: unknown): unknown {
 		return Object.fromEntries(Object.entries(value).filter(([field]) => !DIGEST_EXCLUDED_FIELDS.has(field)).map(([field, item]) => [field, project(item)]))
 	}
 	if (!isRecord(data)) return project(data)
-	return project(Object.fromEntries(Object.entries(data).filter(([field]) => !DIGEST_EXCLUDED_TOP_FIELDS.has(field))))
+	return project(Object.fromEntries(Object.entries(behaviorNormalForm(data)).filter(([field]) => !DIGEST_EXCLUDED_TOP_FIELDS.has(field))))
 }
 
 /** 元素格式的 digest（18 §2.1、11 §7.2）：行為投影的 canonical JSON 的 SHA-256，寫成 `sha256:<hex>`。 */
@@ -455,13 +492,25 @@ function checkMachineReferences(issues: Issues, id: string, machine: Record<stri
 			if (signal.select.event !== undefined) reference(signal.select.event, jsonPointer(pointer, 'event'), facts.events, 'lifecycle.unknown_event', 'an event of this FSM')
 			if (signal.select.target !== undefined) reference(signal.select.target, jsonPointer(pointer, 'target'), facts.states, 'lifecycle.unknown_state', 'a state of this FSM')
 		}
+		// FSM 的事件要出現在某個狀態的 `on`，或某個 signal filter 的 `event`（D349）：Config 的 FSM 事件只來自轉換，沒用到的事件
+		// 編譯之後會消失。
+		const used = new Set<unknown>()
+		for (const state of Object.values(isRecord(machine.states) ? machine.states : {})) {
+			if (isRecord(state) && isRecord(state.on)) for (const eventId of Object.keys(state.on)) used.add(eventId)
+		}
+		for (const signal of Object.values(signals)) {
+			if (isRecord(signal) && isRecord(signal.select)) used.add(signal.select.event)
+		}
+		for (const eventId of Object.keys(events)) {
+			if (!used.has(eventId)) issues.add('lifecycle.unused_event', jsonPointer(jsonPointer(at, 'events'), eventId), 'This FSM event is not used by any transition (a state\'s on) or signal filter (select.event); an FSM event exists only through them, so remove it or use it (D349).')
+		}
 	}
 	else if (facts.kind === 'composition') {
 		for (const [memberId, value] of Object.entries(isRecord(machine.members) ? machine.members : {})) {
 			if (!isRecord(value)) continue
 			const pointer = jsonPointer(jsonPointer(jsonPointer(at, 'members'), memberId), 'machine')
 			if (reference(value.machine, pointer, new Set(all.keys()), 'lifecycle.unknown_machine', 'a machine in machines') && value.machine === root)
-				issues.add('lifecycle.unknown_machine', pointer, 'The root machine cannot be a member: it is not a declaration other machines can use.')
+				issues.add('lifecycle.root_is_member', pointer, 'The root machine cannot be a member: it is not a declaration other machines can use (11 §7.2).')
 		}
 		for (const [eventId, event] of Object.entries(events)) {
 			if (!isRecord(event)) continue

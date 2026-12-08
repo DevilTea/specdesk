@@ -63,18 +63,19 @@ const leafText = (leaves: readonly LifecycleElementLeaf[]) => leaves.map(leaf =>
 
 /**
  * 一份編譯結果的分析，全部對回元素（D337 的比較項目）：`define()` 的診斷（碼、等級、位置、訊息，dead end 的快照）、可達狀態數、
- * 可用事件表（每個可達狀態 × 事件 → 目標）、衍生案例數（依事件效果、加上 compact、全部可達邊加上 compact）、依事件效果的
- * 每個案例的最後事件、長度和 Then、每一條 assertion 的結果、整合層 lint 標出的項目。見證路徑本身不比（D337）。
+ * 可用事件表（每個可達狀態 × 事件 → 目標）、衍生案例數（依事件效果、全部可達邊；加上 compact 的另外放在 compactCases）、依事件效果的
+ * 每個案例的最後事件和長度、每一條 assertion 的結果、整合層 lint 標出的項目。見證路徑本身不比（D337）。
  */
 export function analyzeCompiled(compiled: CompiledLifecycle) {
 	clearDerivedPathsCache()
 	const definition = defineLifecycle(compiled.config, { validation: LIFECYCLE_DEFINE_LIMITS })
 	// 行為的 error（探索可達狀態時遇到的失敗）：bedrock 照順序探索宣告和可達狀態，遇到第一個失敗就停，後面的宣告不再檢查。順序
 	// 和名稱的排序有關，所以有好幾個失敗時回報哪一個、停下來之前已經列出哪些 warning，都會隨名稱改變（和見證路徑同一類，D337）。
-	// 這種模型寫入時就被拒絕（11 §7.4）；名稱無關的是「有行為的 error、模型無效」這個判定，只比這一點。
+	// 這種模型寫入時就被拒絕（11 §7.4）；名稱無關的是「有行為的 error、模型無效」這個判定，只比這一點（D351）。預算邊界上「行為的
+	// error」和「檢查沒有完成」也可能因探索順序而不同（D351）。
 	const behavioral = definition.diagnostics.some(item => BEHAVIORAL_ERRORS.has(item.code))
 	const diagnostics = behavioral ? [{ code: 'behavioral', severity: 'error' }] : sortCanonical(definition.diagnostics.map((item) => {
-		const location = compiled.locateConfigPath(item.path)
+		const location = compiled.locateDiagnostic(item)
 		return {
 			code: item.code,
 			severity: item.severity,
@@ -107,20 +108,23 @@ export function analyzeCompiled(compiled: CompiledLifecycle) {
 	const enabledTable = Object.fromEntries([...rows].map(([state, events]) => [state, events.sort()]).sort(([left], [right]) => left! < right! ? -1 : 1))
 	const assertions = Object.fromEntries(verifyLifecycleAssertions(definition, { analysis: LIFECYCLE_ASSERTION_LIMITS }).results.map(result => [compiled.locateConfigPath(result.path).element!, result.status]).sort(([left], [right]) => left! < right! ? -1 : 1))
 	const effects = deriveLifecyclePaths(compiled.config, { coverage: 'effects' })
-	const effectCases = sortCanonical(effects.paths.map(path => ({ last: compiled.resolve('event', rootId, path.events.at(-1)!), length: path.events.length, then: sortCanonical(path.then.map(stateKey)) })))
+	const global = deriveLifecyclePaths(compiled.config, { coverage: 'global' })
+	// 衍生路徑在上限內完成時比案例數和每個效果案例的效果（最後事件、長度、Then，D351）；截斷時（案例數或預算的上限）列出哪些案例
+	// 由探索順序決定，只比「截斷了」這件事（和「檢查沒有完成」同一類）。
+	const count = (result: typeof effects) => result.status === 'complete' ? result.paths.length : result.status
+	const effectCases = effects.status !== 'complete'
+		? effects.status
+		: sortCanonical(effects.paths.map(path => ({ last: compiled.resolve('event', rootId, path.events.at(-1)!), length: path.events.length, then: sortCanonical(path.then.map(stateKey)) })))
 	return {
 		valid: true as const,
 		diagnostics,
 		reachable: String(getReachableStateCount(definition)),
 		enabledTable,
 		assertions,
-		cases: {
-			effects: effects.paths.length,
-			global: deriveLifecyclePaths(compiled.config, { coverage: 'global' }).paths.length,
-		},
+		cases: { effects: count(effects), global: count(global) },
 		/**
-		 * 加上 compact 的案例數。compact 合併案例時看路徑之間的前綴關係，見證路徑換了，合併的結果就可能不同，所以這兩個數字
-		 * 不一定和名稱無關（隨機模型找得到反例）；只在 fixture 上比對（結束條件 3 的 40、160）。
+		 * 加上 compact 的案例數。compact 只拿掉路徑是另一個保留案例嚴格前綴的案例；同一個效果有好幾條等長的最短路徑時選哪一條由名稱
+		 * 順序決定，能併掉的數量就不同，所以兩種名稱不比，只在四份 fixture 上比對（結束條件 3 的 40、160，D351）。
 		 */
 		compactCases: {
 			effects: deriveLifecyclePaths(compiled.config, { coverage: 'effects', compact: true }).paths.length,

@@ -29,8 +29,9 @@ import { SemanticValidationError } from './schema'
  *   逐字相同（canonical JSON）。
  *
  * **攤平**：根以外的機器都放進根的 `defs`（以名稱為 key），宣告的 `id` 和 `defs` 的 key 相同；Config 的詞法查找由內往外，放在根
- * 就到處都找得到（F-00 設計提案 §4.1）。物件依編譯後的名稱排序，陣列（`dispatch`、`routes`、`finalMembers`、predicate 的 `of`）
- * 保留順序，所以同樣的元素格式一定編譯出位元組相同的 Config。
+ * 就到處都找得到（F-00 設計提案 §4.1）。物件依編譯後的名稱排序，`finalMembers`（集合）也依名稱排序，其他陣列（`dispatch`、
+ * `routes`、predicate 的 `of`）保留順序；空的選填容器和 route 的 `optional: false` 不寫。所以同樣的元素格式一定編譯出位元組相同
+ * 的 Config，digest 相同（`lifecycle-elements.ts` 的行為投影）的兩份內容編譯出的 ID 名稱 Config 也相同。
  *
  * **給現有分析的資料**（`data`）：Config 加上照編譯名稱寫的 `events`、`states`、`fold`、`assertions`，形狀就是 `lifecycle.ts` 的
  * `LifecycleData`，現有的整合層檢查（`lintLifecycle`）、衍生路徑和重放可以原樣使用。`fold` 照元素原樣寫出（鏈不展開），讓
@@ -74,6 +75,11 @@ export type CompiledLifecycle = Readonly<{
 	fold?: NormalizedLifecycleFold
 	/** fold 的鏈和循環（D301），沒有時是空的。 */
 	foldChains: readonly LifecycleFoldChain[]
+	/**
+	 * FSM 的 member 路徑超過上限（`LIFECYCLE_MAX_MEMBER_PATHS`），`data` 沒有寫 `states`（敘述和過渡步驟）。這時現有的整合層 lint
+	 * 自己也只看前面的路徑、回報「檢查沒有完成」；呼叫端要把缺用語、過渡步驟這類結果當成沒有完成。
+	 */
+	statesTruncated: boolean
 	/** 每個元素 ID 的資訊。 */
 	elements: ReadonlyMap<string, LifecycleElementInfo>
 	/** 元素在 Config 裡的名稱。 */
@@ -89,6 +95,8 @@ export type CompiledLifecycle = Readonly<{
 	locateConfigPath(path: readonly string[]): LifecycleElementLocation
 	/** `data` 裡的 JSON pointer（整合層 lint 的 `path`）對回元素格式。 */
 	locateDataPointer(pointer: string): LifecycleElementLocation
+	/** `define()` 診斷的位置對回元素格式：一般是 {@link locateConfigPath}，個別診斷碼另外處理（見實作的註解）。 */
+	locateDiagnostic(diagnostic: Readonly<{ code: string; path: readonly string[] }>): LifecycleElementLocation
 	/** 訊息裡 ID 衍生的名稱換成元素的 `key`（`key` 模式不變；11 §7.2〔推得：D337〕）。 */
 	message(text: string): string
 }>
@@ -114,7 +122,7 @@ export function compileLifecycle(input: unknown, naming: LifecycleNaming = 'id')
 
 	const config = compileConfig(doc, nameOf)
 	const { fold, foldChains } = normalizeFold(doc)
-	const data = compileData(doc, config, nameOf, resolve)
+	const { data, statesTruncated } = compileData(doc, config, nameOf, resolve)
 
 	const snapshot = (value: unknown, machine = doc.root): readonly LifecycleElementLeaf[] => {
 		const leaves: LifecycleElementLeaf[] = []
@@ -235,13 +243,16 @@ export function compileLifecycle(input: unknown, naming: LifecycleNaming = 'id')
 			const state = machine && resolve('state', machine, segments[2])
 			if (state) return { pointer: rest(jsonPointer('/fold/merge', state), 3), element: state }
 		}
-		if (head === 'assertions' && second !== undefined) {
-			const parts = second.split('/')
-			const owner = parts.length === 2 ? resolve('machine', undefined, parts[0]!) : doc.root
-			const id = owner && resolve('assertion', owner, parts.at(-1)!)
-			if (owner && id) return { pointer: rest(jsonPointer(jsonPointer(jsonPointer('/machines', owner), 'assertions'), id), 2), element: id }
-		}
 		return { pointer: text }
+	}
+
+	const locateDiagnostic = (diagnostic: Readonly<{ code: string; path: readonly string[] }>): LifecycleElementLocation => {
+		const location = locateConfigPath(diagnostic.path)
+		// FSM 的 NEVER_ENABLED_EVENT：bedrock 的 path 只到 `[…, 'states']`，事件名稱只在訊息裡，診斷沒有結構化的事件欄位，所以只
+		// 對到機器。F-04b 的 UI 用 `message()`（名稱換成 key）顯示是哪個事件；要精確對到事件元素，需要 bedrock 在診斷帶事件名稱。
+		if (diagnostic.code === 'NEVER_ENABLED_EVENT' && diagnostic.path.at(-1) === 'states' && location.machine !== undefined && doc.machines[location.machine]?.kind === 'fsm')
+			return { pointer: jsonPointer('/machines', location.machine), element: location.machine, machine: location.machine }
+		return location
 	}
 
 	const message = naming === 'key'
@@ -257,12 +268,14 @@ export function compileLifecycle(input: unknown, naming: LifecycleNaming = 'id')
 		data,
 		...(fold ? { fold } : {}),
 		foldChains,
+		statesTruncated,
 		elements,
 		nameOf,
 		resolve,
 		snapshot,
 		locateConfigPath,
 		locateDataPointer,
+		locateDiagnostic,
 		message,
 	}
 }
@@ -357,7 +370,7 @@ function compileConfig(doc: LifecycleElements, nameOf: (id: string) => string): 
 		if (machine.routes !== undefined && machine.routes.length > 0) {
 			out.routes = machine.routes.map(route => ({
 				from: { member: nameOf(route.from.member), signal: nameOf(route.from.signal) },
-				to: route.to.map(item => ({ member: nameOf(item.member), event: nameOf(item.event), ...(item.optional === undefined ? {} : { optional: item.optional }) })),
+				to: route.to.map(item => ({ member: nameOf(item.member), event: nameOf(item.event), ...(item.optional === true ? { optional: true } : {}) })),
 			}))
 		}
 		withOptional(out, 'emits', named(Object.entries(machine.signals ?? {}), nameOf, (signal): JsonObject => {
@@ -365,7 +378,8 @@ function compileConfig(doc: LifecycleElements, nameOf: (id: string) => string): 
 			if ('final' in forward) return { final: true }
 			return { member: nameOf(forward.member), signal: nameOf(forward.signal) }
 		}))
-		if (machine.finalMembers !== undefined) out.finalMembers = machine.finalMembers.map(nameOf)
+		// finalMembers 是集合（每一個都要到 final），依編譯名稱排序；route 的 `optional: false` 是預設值，不寫。兩者都和 digest 的寫法一致。
+		if (machine.finalMembers !== undefined) out.finalMembers = machine.finalMembers.map(nameOf).sort(compareText)
 		common(machine, id, out)
 		return out
 	}
@@ -418,8 +432,12 @@ function normalizeFold(doc: LifecycleElements): Readonly<{ fold?: NormalizedLife
 	return { fold: { ...(doc.fold.member ? { member: doc.fold.member } : {}), merge: resolved }, foldChains: chains }
 }
 
-/** 給現有分析的舊格式資料：Config 加上照編譯名稱寫的外殼。 */
-function compileData(doc: LifecycleElements, config: LifecycleConfig, nameOf: (id: string) => string, resolve: (kind: LifecycleElementKind, owner: string | undefined, name: string) => string | undefined): CompiledLifecycleData {
+/**
+ * 給現有分析的舊格式資料：Config 加上照編譯名稱寫的外殼。舊格式的 `states` 以 member 路徑為 key，路徑數是各層 member 數的乘積，
+ * 所以最多列 `LIFECYCLE_MAX_MEMBER_PATHS` 條（和整合層 lint 同一個上限）。超過時列出哪幾條取決於 member 依名稱的排序，兩種名稱
+ * 會不同，所以整個 `states` 不寫，`statesTruncated` 回報 true。
+ */
+function compileData(doc: LifecycleElements, config: LifecycleConfig, nameOf: (id: string) => string, resolve: (kind: LifecycleElementKind, owner: string | undefined, name: string) => string | undefined): Readonly<{ data: CompiledLifecycleData; statesTruncated: boolean }> {
 	const root = doc.machines[doc.root]!
 	const events: Record<string, LifecycleEventEntry> = {}
 	for (const [id, event] of Object.entries(root.events)) {
@@ -432,7 +450,8 @@ function compileData(doc: LifecycleElements, config: LifecycleConfig, nameOf: (i
 		if (Object.keys(entry).length > 0) events[nameOf(id)] = entry
 	}
 	const states: Record<string, LifecycleStateEntry> = {}
-	for (const member of lifecycleMemberDeclarations(config, LIFECYCLE_MAX_MEMBER_PATHS).members) {
+	const declarations = lifecycleMemberDeclarations(config, LIFECYCLE_MAX_MEMBER_PATHS)
+	for (const member of declarations.truncated ? [] : declarations.members) {
 		const machineId = typeof member.declaration.id === 'string' ? resolve('machine', undefined, member.declaration.id) : undefined
 		const machine = machineId === undefined ? undefined : doc.machines[machineId]
 		if (!machine || machine.kind !== 'fsm') continue
@@ -457,7 +476,7 @@ function compileData(doc: LifecycleElements, config: LifecycleConfig, nameOf: (i
 				merge: Object.fromEntries(Object.entries(doc.fold.merge).map(([fine, coarse]) => [nameOf(fine), nameOf(coarse)])),
 			}
 		: undefined
-	return {
+	const data: CompiledLifecycleData = {
 		subject: doc.subject,
 		model: config as unknown as JsonObject,
 		...(Object.keys(events).length > 0 ? { events } : {}),
@@ -467,4 +486,5 @@ function compileData(doc: LifecycleElements, config: LifecycleConfig, nameOf: (i
 		...(doc.notes === undefined ? {} : { notes: doc.notes }),
 		...(doc.derivedFrom === undefined ? {} : { derivedFrom: doc.derivedFrom }),
 	}
+	return { data, statesTruncated: declarations.truncated }
 }

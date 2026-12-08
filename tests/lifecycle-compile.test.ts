@@ -10,7 +10,8 @@ import { analyzeCompiled, importCrossModel, importFixture, LEGACY_LIFECYCLE_FIXT
 // - (2) 以 `key` 為名稱編譯，四份 fixture 編譯回原本的 Config，canonical JSON 逐字相同（D323、D310）。
 // - (4) 以 ID 衍生的名稱和以 `key` 為名稱編譯，可達狀態數、可用事件表、案例數、每一條 assertion 的結果、`define()` 診斷、整合層 lint
 //   標出的項目（都對回元素之後比較）相同；任意改 `key` 不改變 ID 名稱的任何輸出（D337）。同樣長度的見證路徑可以不同（D337），
-//   所以比較的是案例數和每個案例的最後事件、長度、Then，不是路徑本身。
+//   所以比較的是 compact 之前的案例數和每個效果案例的最後事件、長度、Then，不是路徑本身；compact 之後的數字只在四份 fixture 上
+//   比對；有行為 error 的模型只比「無效」這個判定（D351）。
 // - 結束條件 3 的數字（D337 之後照案例數比對）：slice A 最終模型依事件效果 52 個案例、加上 compact 40 個、全部可達邊加上 compact 160 個。
 // - fold 鏈的正規化（11 §7.2〔推得：D343、D344〕）和 D301 現有的做法（`lintLifecycle` 的 `foldMerge`）相同。
 
@@ -37,18 +38,15 @@ describe('兩種名稱的分析結果相同（F-04a (4)、D337）', () => {
 		})
 	}
 
-	it('試作最大的模型（cross，可達狀態 372）：除了 compact 之後的案例數，其餘相同', () => {
+	it('試作最大的模型（cross，可達狀態 372）：compact 之前的案例數和每個效果案例相同（D351）', () => {
 		const elements = importCrossModel()
 		const keyResult = analyzeCompiled(compileLifecycle(elements, 'key'))
 		const idResult = analyzeCompiled(compileLifecycle(elements, 'id'))
 		expect(keyResult.valid && keyResult.reachable).toBe('372')
+		// 依事件效果 217 個案例；全部可達邊超過 1000 個案例的上限（截斷，D250）。compact 之後的數字照 D351 不比（這份模型 key 名稱
+		// 180 個、ID 名稱 179 個：等長的最短路徑選到哪一條由名稱順序決定，能併掉的前綴案例數量就不同）。
+		expect(keyResult.valid && keyResult.cases).toEqual({ effects: 217, global: 'truncated' })
 		expect(omit(idResult, ['paths', 'compactCases'])).toEqual(omit(keyResult, ['paths', 'compactCases']))
-		const keyCompact = keyResult.valid ? keyResult.compactCases : undefined
-		const idCompact = idResult.valid ? idResult.compactCases : undefined
-		// compact 合併案例時看見證路徑之間的前綴關係（見 analyzeCompiled 的說明）：這份模型依事件效果 217 個案例，compact 之後
-		// key 名稱 180 個、ID 名稱 179 個。記錄現況，交給 owner 判斷 D337 的「衍生案例數」是否包含 compact。
-		expect(keyCompact).toEqual({ effects: 180, global: 725 })
-		expect(idCompact).toEqual({ effects: 179, global: 725 })
 	})
 
 	it('slice A 最終模型：52／40／160 個案例，13 條 assertion 都通過，沒有 define() 診斷（結束條件 3）', () => {
