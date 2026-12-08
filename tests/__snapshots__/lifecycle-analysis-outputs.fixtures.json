@@ -1,0 +1,3657 @@
+{
+ "slice-a-final": {
+  "check": {
+   "status": "complete",
+   "findings": [
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.single_outcome_step",
+     "path": "/machines/019af232-b200-704c-8000-000000000000/states/019af232-b200-7052-8000-000000000000",
+     "message": "The transient step merge=fetching has only one outcome: it is left only on fetched (to syncing), which claims this step never fails; confirm that, or model its other outcomes (11 §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.single_outcome_step",
+     "path": "/machines/019af232-b200-704c-8000-000000000000/states/019af232-b200-705b-8000-000000000000",
+     "message": "The transient step merge=committing has only one outcome: it is left only on committed (to pushing), which claims this step never fails; confirm that, or model its other outcomes (11 §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "information",
+     "code": "lifecycle.user_cannot_finish",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Using only events a user can raise unconditionally (initiator user, not a condition event), 4 reachable state(s) that are not transient steps cannot reach a final state (16 of 52 reachable states counting transient steps): [lifecycle=open review=reviewable approval=satisfied sync=inSync claim=clear merge=unknown], [lifecycle=open review=reviewable approval=satisfied sync=inSync claim=claimed merge=unknown], [lifecycle=abandonedPendingOutcome review=reviewable approval=satisfied sync=inSync claim=clear merge=unknown], [lifecycle=abandonedPendingOutcome review=reviewable approval=satisfied sync=inSync claim=claimed merge=unknown]. Many models reach final only through service, environment or condition events, so this is information only (11 §7.4, D296)."
+    }
+   ]
+  },
+  "lint": {
+   "findings": [
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.single_outcome_step",
+     "path": "/machines/019af232-b200-704c-8000-000000000000/states/019af232-b200-7052-8000-000000000000",
+     "message": "The transient step merge=fetching has only one outcome: it is left only on fetched (to syncing), which claims this step never fails; confirm that, or model its other outcomes (11 §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.single_outcome_step",
+     "path": "/machines/019af232-b200-704c-8000-000000000000/states/019af232-b200-705b-8000-000000000000",
+     "message": "The transient step merge=committing has only one outcome: it is left only on committed (to pushing), which claims this step never fails; confirm that, or model its other outcomes (11 §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "information",
+     "code": "lifecycle.user_cannot_finish",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Using only events a user can raise unconditionally (initiator user, not a condition event), 4 reachable state(s) that are not transient steps cannot reach a final state (16 of 52 reachable states counting transient steps): [lifecycle=open review=reviewable approval=satisfied sync=inSync claim=clear merge=unknown], [lifecycle=open review=reviewable approval=satisfied sync=inSync claim=claimed merge=unknown], [lifecycle=abandonedPendingOutcome review=reviewable approval=satisfied sync=inSync claim=clear merge=unknown], [lifecycle=abandonedPendingOutcome review=reviewable approval=satisfied sync=inSync claim=claimed merge=unknown]. Many models reach final only through service, environment or condition events, so this is information only (11 §7.4, D296)."
+    }
+   ],
+   "singleOutcome": [
+    {
+     "key": "merge=fetching",
+     "path": "/model/defs/mergeAttempt/states/fetching",
+     "event": "fetched",
+     "target": "syncing"
+    },
+    {
+     "key": "merge=committing",
+     "path": "/model/defs/mergeAttempt/states/committing",
+     "event": "committed",
+     "target": "pushing"
+    }
+   ],
+   "interruptOnly": [],
+   "empty": false,
+   "userCannotFinish": {
+    "reachable": 52,
+    "stuck": 16,
+    "stable": [
+     [
+      "lifecycle=open",
+      "review=reviewable",
+      "approval=satisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=unknown"
+     ],
+     [
+      "lifecycle=open",
+      "review=reviewable",
+      "approval=satisfied",
+      "sync=inSync",
+      "claim=claimed",
+      "merge=unknown"
+     ],
+     [
+      "lifecycle=abandonedPendingOutcome",
+      "review=reviewable",
+      "approval=satisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=unknown"
+     ],
+     [
+      "lifecycle=abandonedPendingOutcome",
+      "review=reviewable",
+      "approval=satisfied",
+      "sync=inSync",
+      "claim=claimed",
+      "merge=unknown"
+     ]
+    ]
+   },
+   "nondeterministic": []
+  },
+  "views": {
+   "diagrams": "sha256:0775135c29bfe4e83d1a29fe3eff39402d11065fbfffb64cd035d1bb6b3f01f2",
+   "folded": {
+    "status": "complete",
+    "member": "lifecycle",
+    "merge": {
+     "abandonedPendingOutcome": "abandoned"
+    },
+    "initial": "open",
+    "states": [
+     "open",
+     "abandoned",
+     "merged"
+    ],
+    "edges": [
+     {
+      "source": "open",
+      "target": "open",
+      "events": [
+       "write",
+       "resolveConflict",
+       "resolveLastConflict",
+       "markReviewable",
+       "approvalsSatisfied",
+       "approvalWithdrawn",
+       "changeTargetClean",
+       "changeTargetConflict",
+       "targetAdvancedClean",
+       "targetAdvancedConflict",
+       "unverifiedMergeTrailerSeen",
+       "claimCleared",
+       "merge",
+       "fetched",
+       "syncClean",
+       "syncConflict",
+       "checksPass",
+       "checksFail",
+       "committed",
+       "pushRejectedNonFastForward",
+       "pushRetryExhausted",
+       "pushRejectedPermission",
+       "pushOutcomeUnknown",
+       "retryMerge",
+       "repushRejected",
+       "mergeNotLandedConfirmed",
+       "serviceCrashed"
+      ]
+     },
+     {
+      "source": "open",
+      "target": "abandoned",
+      "events": [
+       "abandon",
+       "abandonWhileOutcomeUnknown"
+      ]
+     },
+     {
+      "source": "open",
+      "target": "merged",
+      "events": [
+       "verifiedMergeCommitSeen",
+       "pushAccepted",
+       "mergeLandedDetected"
+      ]
+     },
+     {
+      "source": "abandoned",
+      "target": "merged",
+      "events": [
+       "mergeLandedDetected"
+      ]
+     },
+     {
+      "source": "abandoned",
+      "target": "abandoned",
+      "events": [
+       "mergeNotLandedAfterAbandon"
+      ]
+     }
+    ],
+    "nondeterministic": [],
+    "mermaid": "stateDiagram-v2\n  [*] --> open\n  open --> abandoned: abandon / abandonWhileOutcomeUnknown\n  open --> merged: verifiedMergeCommitSeen / pushAccepted / mergeLandedDetected\n  abandoned --> merged: mergeLandedDetected\n  abandoned --> [*]\n  merged --> [*]"
+   },
+   "enabled": {
+    "status": "complete",
+    "events": [
+     "write",
+     "resolveConflict",
+     "resolveLastConflict",
+     "markReviewable",
+     "approvalsSatisfied",
+     "approvalWithdrawn",
+     "changeTargetClean",
+     "changeTargetConflict",
+     "targetAdvancedClean",
+     "targetAdvancedConflict",
+     "abandon",
+     "abandonWhileOutcomeUnknown",
+     "unverifiedMergeTrailerSeen",
+     "claimCleared",
+     "verifiedMergeCommitSeen",
+     "merge",
+     "fetched",
+     "syncClean",
+     "syncConflict",
+     "checksPass",
+     "checksFail",
+     "committed",
+     "pushAccepted",
+     "pushRejectedNonFastForward",
+     "pushRetryExhausted",
+     "pushRejectedPermission",
+     "pushOutcomeUnknown",
+     "retryMerge",
+     "repushRejected",
+     "mergeLandedDetected",
+     "mergeNotLandedConfirmed",
+     "mergeNotLandedAfterAbandon",
+     "serviceCrashed"
+    ],
+    "total": 52,
+    "rowCount": 52,
+    "rows": "sha256:fe518773d1943a80f9a3f14ee5ec12e7c1317cb10b4efb96e3773add9e717124"
+   }
+  },
+  "replays": [
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 1,
+     "event": {
+      "id": "019af232-b200-700f-8000-000000000000",
+      "key": "targetAdvancedClean"
+     },
+     "at": [
+      "lifecycle=abandoned",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=idle"
+     ],
+     "enabled": []
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/1",
+      "message": "The eventPath cannot be walked: after 1 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=abandoned, review=draft, approval=unsatisfied, sync=inSync, claim=clear, merge=idle, where targetAdvancedClean cannot happen (no event can happen there); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-7026-8000-000000000000",
+      "key": "mergeNotLandedAfterAbandon"
+     },
+     "at": [
+      "lifecycle=open",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7007-8000-000000000000",
+       "key": "write"
+      },
+      {
+       "id": "019af232-b200-700a-8000-000000000000",
+       "key": "markReviewable"
+      },
+      {
+       "id": "019af232-b200-700d-8000-000000000000",
+       "key": "changeTargetClean"
+      },
+      {
+       "id": "019af232-b200-700e-8000-000000000000",
+       "key": "changeTargetConflict"
+      },
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "targetAdvancedClean"
+      },
+      {
+       "id": "019af232-b200-7010-8000-000000000000",
+       "key": "targetAdvancedConflict"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "abandon"
+      },
+      {
+       "id": "019af232-b200-7013-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7015-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=open, review=draft, approval=unsatisfied, sync=inSync, claim=clear, merge=idle, where mergeNotLandedAfterAbandon cannot happen (it can take write, markReviewable, changeTargetClean, changeTargetConflict, targetAdvancedClean, targetAdvancedConflict, abandon, unverifiedMergeTrailerSeen, verifiedMergeCommitSeen); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-7021-8000-000000000000",
+      "key": "pushOutcomeUnknown"
+     },
+     "at": [
+      "lifecycle=open",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7007-8000-000000000000",
+       "key": "write"
+      },
+      {
+       "id": "019af232-b200-700a-8000-000000000000",
+       "key": "markReviewable"
+      },
+      {
+       "id": "019af232-b200-700d-8000-000000000000",
+       "key": "changeTargetClean"
+      },
+      {
+       "id": "019af232-b200-700e-8000-000000000000",
+       "key": "changeTargetConflict"
+      },
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "targetAdvancedClean"
+      },
+      {
+       "id": "019af232-b200-7010-8000-000000000000",
+       "key": "targetAdvancedConflict"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "abandon"
+      },
+      {
+       "id": "019af232-b200-7013-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7015-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=open, review=draft, approval=unsatisfied, sync=inSync, claim=clear, merge=idle, where pushOutcomeUnknown cannot happen (it can take write, markReviewable, changeTargetClean, changeTargetConflict, targetAdvancedClean, targetAdvancedConflict, abandon, unverifiedMergeTrailerSeen, verifiedMergeCommitSeen); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-7008-8000-000000000000",
+      "key": "resolveConflict"
+     },
+     "at": [
+      "lifecycle=open",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7007-8000-000000000000",
+       "key": "write"
+      },
+      {
+       "id": "019af232-b200-700a-8000-000000000000",
+       "key": "markReviewable"
+      },
+      {
+       "id": "019af232-b200-700d-8000-000000000000",
+       "key": "changeTargetClean"
+      },
+      {
+       "id": "019af232-b200-700e-8000-000000000000",
+       "key": "changeTargetConflict"
+      },
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "targetAdvancedClean"
+      },
+      {
+       "id": "019af232-b200-7010-8000-000000000000",
+       "key": "targetAdvancedConflict"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "abandon"
+      },
+      {
+       "id": "019af232-b200-7013-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7015-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=open, review=draft, approval=unsatisfied, sync=inSync, claim=clear, merge=idle, where resolveConflict cannot happen (it can take write, markReviewable, changeTargetClean, changeTargetConflict, targetAdvancedClean, targetAdvancedConflict, abandon, unverifiedMergeTrailerSeen, verifiedMergeCommitSeen); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-7025-8000-000000000000",
+      "key": "mergeNotLandedConfirmed"
+     },
+     "at": [
+      "lifecycle=open",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7007-8000-000000000000",
+       "key": "write"
+      },
+      {
+       "id": "019af232-b200-700a-8000-000000000000",
+       "key": "markReviewable"
+      },
+      {
+       "id": "019af232-b200-700d-8000-000000000000",
+       "key": "changeTargetClean"
+      },
+      {
+       "id": "019af232-b200-700e-8000-000000000000",
+       "key": "changeTargetConflict"
+      },
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "targetAdvancedClean"
+      },
+      {
+       "id": "019af232-b200-7010-8000-000000000000",
+       "key": "targetAdvancedConflict"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "abandon"
+      },
+      {
+       "id": "019af232-b200-7013-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7015-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=open, review=draft, approval=unsatisfied, sync=inSync, claim=clear, merge=idle, where mergeNotLandedConfirmed cannot happen (it can take write, markReviewable, changeTargetClean, changeTargetConflict, targetAdvancedClean, targetAdvancedConflict, abandon, unverifiedMergeTrailerSeen, verifiedMergeCommitSeen); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-7022-8000-000000000000",
+      "key": "retryMerge"
+     },
+     "at": [
+      "lifecycle=open",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7007-8000-000000000000",
+       "key": "write"
+      },
+      {
+       "id": "019af232-b200-700a-8000-000000000000",
+       "key": "markReviewable"
+      },
+      {
+       "id": "019af232-b200-700d-8000-000000000000",
+       "key": "changeTargetClean"
+      },
+      {
+       "id": "019af232-b200-700e-8000-000000000000",
+       "key": "changeTargetConflict"
+      },
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "targetAdvancedClean"
+      },
+      {
+       "id": "019af232-b200-7010-8000-000000000000",
+       "key": "targetAdvancedConflict"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "abandon"
+      },
+      {
+       "id": "019af232-b200-7013-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7015-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=open, review=draft, approval=unsatisfied, sync=inSync, claim=clear, merge=idle, where retryMerge cannot happen (it can take write, markReviewable, changeTargetClean, changeTargetConflict, targetAdvancedClean, targetAdvancedConflict, abandon, unverifiedMergeTrailerSeen, verifiedMergeCommitSeen); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   }
+  ]
+ },
+ "slice-a-pre-d218": {
+  "check": {
+   "status": "complete",
+   "findings": [
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7045-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"claim\":\"claimed\"}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.assertion_failed",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/assertions/019af232-b200-7073-8000-000000000000",
+     "message": "The recoverability assertion claimCanBeLifted fails: witness events [unverifiedMergeTrailerSeen] reaching {\"lifecycle\":\"open\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"idle\"} (Lifecycle assertion check, D241).",
+     "level": "advisory",
+     "kind": "information",
+     "assertion": "019af232-b200-7073-8000-000000000000"
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.single_outcome_step",
+     "path": "/machines/019af232-b200-704a-8000-000000000000/states/019af232-b200-7050-8000-000000000000",
+     "message": "The transient step merge=fetching has only one outcome: it is left only on fetched (to syncing), which claims this step never fails; confirm that, or model its other outcomes (11 §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.single_outcome_step",
+     "path": "/machines/019af232-b200-704a-8000-000000000000/states/019af232-b200-7059-8000-000000000000",
+     "message": "The transient step merge=committing has only one outcome: it is left only on committed (to pushing), which claims this step never fails; confirm that, or model its other outcomes (11 §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "information",
+     "code": "lifecycle.user_cannot_finish",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Using only events a user can raise unconditionally (initiator user, not a condition event), 4 reachable state(s) that are not transient steps cannot reach a final state (16 of 52 reachable states counting transient steps): [lifecycle=open review=reviewable approval=satisfied sync=inSync claim=clear merge=unknown], [lifecycle=open review=reviewable approval=satisfied sync=inSync claim=claimed merge=unknown], [lifecycle=abandonedPendingOutcome review=reviewable approval=satisfied sync=inSync claim=clear merge=unknown], [lifecycle=abandonedPendingOutcome review=reviewable approval=satisfied sync=inSync claim=claimed merge=unknown]. Many models reach final only through service, environment or condition events, so this is information only (11 §7.4, D296)."
+    }
+   ]
+  },
+  "lint": {
+   "findings": [
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.single_outcome_step",
+     "path": "/machines/019af232-b200-704a-8000-000000000000/states/019af232-b200-7050-8000-000000000000",
+     "message": "The transient step merge=fetching has only one outcome: it is left only on fetched (to syncing), which claims this step never fails; confirm that, or model its other outcomes (11 §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.single_outcome_step",
+     "path": "/machines/019af232-b200-704a-8000-000000000000/states/019af232-b200-7059-8000-000000000000",
+     "message": "The transient step merge=committing has only one outcome: it is left only on committed (to pushing), which claims this step never fails; confirm that, or model its other outcomes (11 §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "information",
+     "code": "lifecycle.user_cannot_finish",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Using only events a user can raise unconditionally (initiator user, not a condition event), 4 reachable state(s) that are not transient steps cannot reach a final state (16 of 52 reachable states counting transient steps): [lifecycle=open review=reviewable approval=satisfied sync=inSync claim=clear merge=unknown], [lifecycle=open review=reviewable approval=satisfied sync=inSync claim=claimed merge=unknown], [lifecycle=abandonedPendingOutcome review=reviewable approval=satisfied sync=inSync claim=clear merge=unknown], [lifecycle=abandonedPendingOutcome review=reviewable approval=satisfied sync=inSync claim=claimed merge=unknown]. Many models reach final only through service, environment or condition events, so this is information only (11 §7.4, D296)."
+    }
+   ],
+   "singleOutcome": [
+    {
+     "key": "merge=fetching",
+     "path": "/model/defs/mergeAttempt/states/fetching",
+     "event": "fetched",
+     "target": "syncing"
+    },
+    {
+     "key": "merge=committing",
+     "path": "/model/defs/mergeAttempt/states/committing",
+     "event": "committed",
+     "target": "pushing"
+    }
+   ],
+   "interruptOnly": [],
+   "empty": false,
+   "userCannotFinish": {
+    "reachable": 52,
+    "stuck": 16,
+    "stable": [
+     [
+      "lifecycle=open",
+      "review=reviewable",
+      "approval=satisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=unknown"
+     ],
+     [
+      "lifecycle=open",
+      "review=reviewable",
+      "approval=satisfied",
+      "sync=inSync",
+      "claim=claimed",
+      "merge=unknown"
+     ],
+     [
+      "lifecycle=abandonedPendingOutcome",
+      "review=reviewable",
+      "approval=satisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=unknown"
+     ],
+     [
+      "lifecycle=abandonedPendingOutcome",
+      "review=reviewable",
+      "approval=satisfied",
+      "sync=inSync",
+      "claim=claimed",
+      "merge=unknown"
+     ]
+    ]
+   },
+   "nondeterministic": []
+  },
+  "views": {
+   "diagrams": "sha256:9e25f8fae7a84e63d9074cd4ef171481ba4a8224a2a0a6e76d49bc8e7239f8db",
+   "folded": {
+    "status": "complete",
+    "member": "lifecycle",
+    "merge": {
+     "abandonedPendingOutcome": "abandoned"
+    },
+    "initial": "open",
+    "states": [
+     "open",
+     "abandoned",
+     "merged"
+    ],
+    "edges": [
+     {
+      "source": "open",
+      "target": "open",
+      "events": [
+       "write",
+       "resolveConflict",
+       "resolveLastConflict",
+       "markReviewable",
+       "approvalsSatisfied",
+       "approvalWithdrawn",
+       "changeTargetClean",
+       "changeTargetConflict",
+       "targetAdvancedClean",
+       "targetAdvancedConflict",
+       "unverifiedMergeTrailerSeen",
+       "merge",
+       "fetched",
+       "syncClean",
+       "syncConflict",
+       "checksPass",
+       "checksFail",
+       "committed",
+       "pushRejectedNonFastForward",
+       "pushRetryExhausted",
+       "pushRejectedPermission",
+       "pushOutcomeUnknown",
+       "retryMerge",
+       "repushRejected",
+       "mergeNotLandedConfirmed",
+       "serviceCrashed"
+      ]
+     },
+     {
+      "source": "open",
+      "target": "abandoned",
+      "events": [
+       "abandon",
+       "abandonWhileOutcomeUnknown"
+      ]
+     },
+     {
+      "source": "open",
+      "target": "merged",
+      "events": [
+       "verifiedMergeCommitSeen",
+       "pushAccepted",
+       "mergeLandedDetected"
+      ]
+     },
+     {
+      "source": "abandoned",
+      "target": "merged",
+      "events": [
+       "mergeLandedDetected"
+      ]
+     },
+     {
+      "source": "abandoned",
+      "target": "abandoned",
+      "events": [
+       "mergeNotLandedAfterAbandon"
+      ]
+     }
+    ],
+    "nondeterministic": [],
+    "mermaid": "stateDiagram-v2\n  [*] --> open\n  open --> abandoned: abandon / abandonWhileOutcomeUnknown\n  open --> merged: verifiedMergeCommitSeen / pushAccepted / mergeLandedDetected\n  abandoned --> merged: mergeLandedDetected\n  abandoned --> [*]\n  merged --> [*]"
+   },
+   "enabled": {
+    "status": "complete",
+    "events": [
+     "write",
+     "resolveConflict",
+     "resolveLastConflict",
+     "markReviewable",
+     "approvalsSatisfied",
+     "approvalWithdrawn",
+     "changeTargetClean",
+     "changeTargetConflict",
+     "targetAdvancedClean",
+     "targetAdvancedConflict",
+     "abandon",
+     "abandonWhileOutcomeUnknown",
+     "unverifiedMergeTrailerSeen",
+     "verifiedMergeCommitSeen",
+     "merge",
+     "fetched",
+     "syncClean",
+     "syncConflict",
+     "checksPass",
+     "checksFail",
+     "committed",
+     "pushAccepted",
+     "pushRejectedNonFastForward",
+     "pushRetryExhausted",
+     "pushRejectedPermission",
+     "pushOutcomeUnknown",
+     "retryMerge",
+     "repushRejected",
+     "mergeLandedDetected",
+     "mergeNotLandedConfirmed",
+     "mergeNotLandedAfterAbandon",
+     "serviceCrashed"
+    ],
+    "total": 52,
+    "rowCount": 52,
+    "rows": "sha256:42bda427cd17209e808a7b944cdc0ab24fa560efd8af3105703bfd284dfafebb"
+   }
+  },
+  "replays": [
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-7025-8000-000000000000",
+      "key": "mergeNotLandedAfterAbandon"
+     },
+     "at": [
+      "lifecycle=open",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7007-8000-000000000000",
+       "key": "write"
+      },
+      {
+       "id": "019af232-b200-700a-8000-000000000000",
+       "key": "markReviewable"
+      },
+      {
+       "id": "019af232-b200-700d-8000-000000000000",
+       "key": "changeTargetClean"
+      },
+      {
+       "id": "019af232-b200-700e-8000-000000000000",
+       "key": "changeTargetConflict"
+      },
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "targetAdvancedClean"
+      },
+      {
+       "id": "019af232-b200-7010-8000-000000000000",
+       "key": "targetAdvancedConflict"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "abandon"
+      },
+      {
+       "id": "019af232-b200-7013-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7014-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=open, review=draft, approval=unsatisfied, sync=inSync, claim=clear, merge=idle, where mergeNotLandedAfterAbandon cannot happen (it can take write, markReviewable, changeTargetClean, changeTargetConflict, targetAdvancedClean, targetAdvancedConflict, abandon, unverifiedMergeTrailerSeen, verifiedMergeCommitSeen); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-701c-8000-000000000000",
+      "key": "pushAccepted"
+     },
+     "at": [
+      "lifecycle=open",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7007-8000-000000000000",
+       "key": "write"
+      },
+      {
+       "id": "019af232-b200-700a-8000-000000000000",
+       "key": "markReviewable"
+      },
+      {
+       "id": "019af232-b200-700d-8000-000000000000",
+       "key": "changeTargetClean"
+      },
+      {
+       "id": "019af232-b200-700e-8000-000000000000",
+       "key": "changeTargetConflict"
+      },
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "targetAdvancedClean"
+      },
+      {
+       "id": "019af232-b200-7010-8000-000000000000",
+       "key": "targetAdvancedConflict"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "abandon"
+      },
+      {
+       "id": "019af232-b200-7013-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7014-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=open, review=draft, approval=unsatisfied, sync=inSync, claim=clear, merge=idle, where pushAccepted cannot happen (it can take write, markReviewable, changeTargetClean, changeTargetConflict, targetAdvancedClean, targetAdvancedConflict, abandon, unverifiedMergeTrailerSeen, verifiedMergeCommitSeen); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-701e-8000-000000000000",
+      "key": "pushRetryExhausted"
+     },
+     "at": [
+      "lifecycle=open",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7007-8000-000000000000",
+       "key": "write"
+      },
+      {
+       "id": "019af232-b200-700a-8000-000000000000",
+       "key": "markReviewable"
+      },
+      {
+       "id": "019af232-b200-700d-8000-000000000000",
+       "key": "changeTargetClean"
+      },
+      {
+       "id": "019af232-b200-700e-8000-000000000000",
+       "key": "changeTargetConflict"
+      },
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "targetAdvancedClean"
+      },
+      {
+       "id": "019af232-b200-7010-8000-000000000000",
+       "key": "targetAdvancedConflict"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "abandon"
+      },
+      {
+       "id": "019af232-b200-7013-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7014-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=open, review=draft, approval=unsatisfied, sync=inSync, claim=clear, merge=idle, where pushRetryExhausted cannot happen (it can take write, markReviewable, changeTargetClean, changeTargetConflict, targetAdvancedClean, targetAdvancedConflict, abandon, unverifiedMergeTrailerSeen, verifiedMergeCommitSeen); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-7016-8000-000000000000",
+      "key": "fetched"
+     },
+     "at": [
+      "lifecycle=open",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7007-8000-000000000000",
+       "key": "write"
+      },
+      {
+       "id": "019af232-b200-700a-8000-000000000000",
+       "key": "markReviewable"
+      },
+      {
+       "id": "019af232-b200-700d-8000-000000000000",
+       "key": "changeTargetClean"
+      },
+      {
+       "id": "019af232-b200-700e-8000-000000000000",
+       "key": "changeTargetConflict"
+      },
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "targetAdvancedClean"
+      },
+      {
+       "id": "019af232-b200-7010-8000-000000000000",
+       "key": "targetAdvancedConflict"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "abandon"
+      },
+      {
+       "id": "019af232-b200-7013-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7014-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=open, review=draft, approval=unsatisfied, sync=inSync, claim=clear, merge=idle, where fetched cannot happen (it can take write, markReviewable, changeTargetClean, changeTargetConflict, targetAdvancedClean, targetAdvancedConflict, abandon, unverifiedMergeTrailerSeen, verifiedMergeCommitSeen); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 1,
+     "event": {
+      "id": "019af232-b200-701b-8000-000000000000",
+      "key": "committed"
+     },
+     "at": [
+      "lifecycle=open",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=conflicted",
+      "claim=clear",
+      "merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7007-8000-000000000000",
+       "key": "write"
+      },
+      {
+       "id": "019af232-b200-7008-8000-000000000000",
+       "key": "resolveConflict"
+      },
+      {
+       "id": "019af232-b200-7009-8000-000000000000",
+       "key": "resolveLastConflict"
+      },
+      {
+       "id": "019af232-b200-700a-8000-000000000000",
+       "key": "markReviewable"
+      },
+      {
+       "id": "019af232-b200-700d-8000-000000000000",
+       "key": "changeTargetClean"
+      },
+      {
+       "id": "019af232-b200-700e-8000-000000000000",
+       "key": "changeTargetConflict"
+      },
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "targetAdvancedClean"
+      },
+      {
+       "id": "019af232-b200-7010-8000-000000000000",
+       "key": "targetAdvancedConflict"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "abandon"
+      },
+      {
+       "id": "019af232-b200-7013-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7014-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/1",
+      "message": "The eventPath cannot be walked: after 1 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=open, review=draft, approval=unsatisfied, sync=conflicted, claim=clear, merge=idle, where committed cannot happen (it can take write, resolveConflict, resolveLastConflict, markReviewable, changeTargetClean, changeTargetConflict, targetAdvancedClean, targetAdvancedConflict, abandon, unverifiedMergeTrailerSeen, verifiedMergeCommitSeen); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-7026-8000-000000000000",
+      "key": "serviceCrashed"
+     },
+     "at": [
+      "lifecycle=open",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7007-8000-000000000000",
+       "key": "write"
+      },
+      {
+       "id": "019af232-b200-700a-8000-000000000000",
+       "key": "markReviewable"
+      },
+      {
+       "id": "019af232-b200-700d-8000-000000000000",
+       "key": "changeTargetClean"
+      },
+      {
+       "id": "019af232-b200-700e-8000-000000000000",
+       "key": "changeTargetConflict"
+      },
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "targetAdvancedClean"
+      },
+      {
+       "id": "019af232-b200-7010-8000-000000000000",
+       "key": "targetAdvancedConflict"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "abandon"
+      },
+      {
+       "id": "019af232-b200-7013-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7014-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=open, review=draft, approval=unsatisfied, sync=inSync, claim=clear, merge=idle, where serviceCrashed cannot happen (it can take write, markReviewable, changeTargetClean, changeTargetConflict, targetAdvancedClean, targetAdvancedConflict, abandon, unverifiedMergeTrailerSeen, verifiedMergeCommitSeen); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   }
+  ]
+ },
+ "slice-a-pre-d219": {
+  "check": {
+   "status": "complete",
+   "findings": [
+    {
+     "code": "lifecycle.assertion_failed",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/assertions/019af232-b200-706b-8000-000000000000",
+     "message": "The invariant assertion escapeHatch fails: witness events [markReviewable, approvalsSatisfied, merge, fetched, syncClean, checksPass, committed, pushOutcomeUnknown] reaching {\"lifecycle\":\"open\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"unknown\"} (Lifecycle assertion check, D241).",
+     "level": "advisory",
+     "kind": "information",
+     "assertion": "019af232-b200-706b-8000-000000000000"
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.single_outcome_step",
+     "path": "/machines/019af232-b200-7047-8000-000000000000/states/019af232-b200-704d-8000-000000000000",
+     "message": "The transient step merge=fetching has only one outcome: it is left only on fetched (to syncing), which claims this step never fails; confirm that, or model its other outcomes (11 §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.single_outcome_step",
+     "path": "/machines/019af232-b200-7047-8000-000000000000/states/019af232-b200-7056-8000-000000000000",
+     "message": "The transient step merge=committing has only one outcome: it is left only on committed (to pushing), which claims this step never fails; confirm that, or model its other outcomes (11 §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "information",
+     "code": "lifecycle.user_cannot_finish",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Using only events a user can raise unconditionally (initiator user, not a condition event), 2 reachable state(s) that are not transient steps cannot reach a final state (14 of 50 reachable states counting transient steps): [lifecycle=open review=reviewable approval=satisfied sync=inSync claim=clear merge=unknown], [lifecycle=open review=reviewable approval=satisfied sync=inSync claim=claimed merge=unknown]. Many models reach final only through service, environment or condition events, so this is information only (11 §7.4, D296)."
+    }
+   ]
+  },
+  "lint": {
+   "findings": [
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.single_outcome_step",
+     "path": "/machines/019af232-b200-7047-8000-000000000000/states/019af232-b200-704d-8000-000000000000",
+     "message": "The transient step merge=fetching has only one outcome: it is left only on fetched (to syncing), which claims this step never fails; confirm that, or model its other outcomes (11 §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.single_outcome_step",
+     "path": "/machines/019af232-b200-7047-8000-000000000000/states/019af232-b200-7056-8000-000000000000",
+     "message": "The transient step merge=committing has only one outcome: it is left only on committed (to pushing), which claims this step never fails; confirm that, or model its other outcomes (11 §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "information",
+     "code": "lifecycle.user_cannot_finish",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Using only events a user can raise unconditionally (initiator user, not a condition event), 2 reachable state(s) that are not transient steps cannot reach a final state (14 of 50 reachable states counting transient steps): [lifecycle=open review=reviewable approval=satisfied sync=inSync claim=clear merge=unknown], [lifecycle=open review=reviewable approval=satisfied sync=inSync claim=claimed merge=unknown]. Many models reach final only through service, environment or condition events, so this is information only (11 §7.4, D296)."
+    }
+   ],
+   "singleOutcome": [
+    {
+     "key": "merge=fetching",
+     "path": "/model/defs/mergeAttempt/states/fetching",
+     "event": "fetched",
+     "target": "syncing"
+    },
+    {
+     "key": "merge=committing",
+     "path": "/model/defs/mergeAttempt/states/committing",
+     "event": "committed",
+     "target": "pushing"
+    }
+   ],
+   "interruptOnly": [],
+   "empty": false,
+   "userCannotFinish": {
+    "reachable": 50,
+    "stuck": 14,
+    "stable": [
+     [
+      "lifecycle=open",
+      "review=reviewable",
+      "approval=satisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=unknown"
+     ],
+     [
+      "lifecycle=open",
+      "review=reviewable",
+      "approval=satisfied",
+      "sync=inSync",
+      "claim=claimed",
+      "merge=unknown"
+     ]
+    ]
+   },
+   "nondeterministic": []
+  },
+  "views": {
+   "diagrams": "sha256:2a07bec59049ed0956e335b928736eaecd87650d826f4ff3af980d9b0a79b7fc",
+   "folded": {
+    "status": "complete",
+    "member": "lifecycle",
+    "merge": {},
+    "initial": "open",
+    "states": [
+     "open",
+     "abandoned",
+     "merged"
+    ],
+    "edges": [
+     {
+      "source": "open",
+      "target": "open",
+      "events": [
+       "write",
+       "resolveConflict",
+       "resolveLastConflict",
+       "markReviewable",
+       "approvalsSatisfied",
+       "approvalWithdrawn",
+       "changeTargetClean",
+       "changeTargetConflict",
+       "targetAdvancedClean",
+       "targetAdvancedConflict",
+       "unverifiedMergeTrailerSeen",
+       "claimCleared",
+       "merge",
+       "fetched",
+       "syncClean",
+       "syncConflict",
+       "checksPass",
+       "checksFail",
+       "committed",
+       "pushRejectedNonFastForward",
+       "pushRetryExhausted",
+       "pushRejectedPermission",
+       "pushOutcomeUnknown",
+       "retryMerge",
+       "repushRejected",
+       "mergeNotLandedConfirmed",
+       "serviceCrashed"
+      ]
+     },
+     {
+      "source": "open",
+      "target": "abandoned",
+      "events": [
+       "abandon"
+      ]
+     },
+     {
+      "source": "open",
+      "target": "merged",
+      "events": [
+       "verifiedMergeCommitSeen",
+       "pushAccepted",
+       "mergeLandedDetected"
+      ]
+     }
+    ],
+    "nondeterministic": [],
+    "mermaid": "stateDiagram-v2\n  [*] --> open\n  open --> abandoned: abandon\n  open --> merged: verifiedMergeCommitSeen / pushAccepted / mergeLandedDetected\n  abandoned --> [*]\n  merged --> [*]"
+   },
+   "enabled": {
+    "status": "complete",
+    "events": [
+     "write",
+     "resolveConflict",
+     "resolveLastConflict",
+     "markReviewable",
+     "approvalsSatisfied",
+     "approvalWithdrawn",
+     "changeTargetClean",
+     "changeTargetConflict",
+     "targetAdvancedClean",
+     "targetAdvancedConflict",
+     "abandon",
+     "unverifiedMergeTrailerSeen",
+     "claimCleared",
+     "verifiedMergeCommitSeen",
+     "merge",
+     "fetched",
+     "syncClean",
+     "syncConflict",
+     "checksPass",
+     "checksFail",
+     "committed",
+     "pushAccepted",
+     "pushRejectedNonFastForward",
+     "pushRetryExhausted",
+     "pushRejectedPermission",
+     "pushOutcomeUnknown",
+     "retryMerge",
+     "repushRejected",
+     "mergeLandedDetected",
+     "mergeNotLandedConfirmed",
+     "serviceCrashed"
+    ],
+    "total": 50,
+    "rowCount": 50,
+    "rows": "sha256:a3ad7b45712d0d646c6f3d8cdbef02eb15fd636760da7bb49d46ba937e20cb68"
+   }
+  },
+  "replays": [
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-701e-8000-000000000000",
+      "key": "pushRetryExhausted"
+     },
+     "at": [
+      "lifecycle=open",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7007-8000-000000000000",
+       "key": "write"
+      },
+      {
+       "id": "019af232-b200-700a-8000-000000000000",
+       "key": "markReviewable"
+      },
+      {
+       "id": "019af232-b200-700d-8000-000000000000",
+       "key": "changeTargetClean"
+      },
+      {
+       "id": "019af232-b200-700e-8000-000000000000",
+       "key": "changeTargetConflict"
+      },
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "targetAdvancedClean"
+      },
+      {
+       "id": "019af232-b200-7010-8000-000000000000",
+       "key": "targetAdvancedConflict"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "abandon"
+      },
+      {
+       "id": "019af232-b200-7012-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7014-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=open, review=draft, approval=unsatisfied, sync=inSync, claim=clear, merge=idle, where pushRetryExhausted cannot happen (it can take write, markReviewable, changeTargetClean, changeTargetConflict, targetAdvancedClean, targetAdvancedConflict, abandon, unverifiedMergeTrailerSeen, verifiedMergeCommitSeen); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-7022-8000-000000000000",
+      "key": "repushRejected"
+     },
+     "at": [
+      "lifecycle=open",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7007-8000-000000000000",
+       "key": "write"
+      },
+      {
+       "id": "019af232-b200-700a-8000-000000000000",
+       "key": "markReviewable"
+      },
+      {
+       "id": "019af232-b200-700d-8000-000000000000",
+       "key": "changeTargetClean"
+      },
+      {
+       "id": "019af232-b200-700e-8000-000000000000",
+       "key": "changeTargetConflict"
+      },
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "targetAdvancedClean"
+      },
+      {
+       "id": "019af232-b200-7010-8000-000000000000",
+       "key": "targetAdvancedConflict"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "abandon"
+      },
+      {
+       "id": "019af232-b200-7012-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7014-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=open, review=draft, approval=unsatisfied, sync=inSync, claim=clear, merge=idle, where repushRejected cannot happen (it can take write, markReviewable, changeTargetClean, changeTargetConflict, targetAdvancedClean, targetAdvancedConflict, abandon, unverifiedMergeTrailerSeen, verifiedMergeCommitSeen); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-7016-8000-000000000000",
+      "key": "fetched"
+     },
+     "at": [
+      "lifecycle=open",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7007-8000-000000000000",
+       "key": "write"
+      },
+      {
+       "id": "019af232-b200-700a-8000-000000000000",
+       "key": "markReviewable"
+      },
+      {
+       "id": "019af232-b200-700d-8000-000000000000",
+       "key": "changeTargetClean"
+      },
+      {
+       "id": "019af232-b200-700e-8000-000000000000",
+       "key": "changeTargetConflict"
+      },
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "targetAdvancedClean"
+      },
+      {
+       "id": "019af232-b200-7010-8000-000000000000",
+       "key": "targetAdvancedConflict"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "abandon"
+      },
+      {
+       "id": "019af232-b200-7012-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7014-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=open, review=draft, approval=unsatisfied, sync=inSync, claim=clear, merge=idle, where fetched cannot happen (it can take write, markReviewable, changeTargetClean, changeTargetConflict, targetAdvancedClean, targetAdvancedConflict, abandon, unverifiedMergeTrailerSeen, verifiedMergeCommitSeen); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 1,
+     "event": {
+      "id": "019af232-b200-7022-8000-000000000000",
+      "key": "repushRejected"
+     },
+     "at": [
+      "lifecycle=merged",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=done"
+     ],
+     "enabled": []
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/1",
+      "message": "The eventPath cannot be walked: after 1 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=merged, review=draft, approval=unsatisfied, sync=inSync, claim=clear, merge=done, where repushRejected cannot happen (no event can happen there); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 1,
+     "event": {
+      "id": "019af232-b200-701b-8000-000000000000",
+      "key": "committed"
+     },
+     "at": [
+      "lifecycle=open",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=claimed",
+      "merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7007-8000-000000000000",
+       "key": "write"
+      },
+      {
+       "id": "019af232-b200-700a-8000-000000000000",
+       "key": "markReviewable"
+      },
+      {
+       "id": "019af232-b200-700d-8000-000000000000",
+       "key": "changeTargetClean"
+      },
+      {
+       "id": "019af232-b200-700e-8000-000000000000",
+       "key": "changeTargetConflict"
+      },
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "targetAdvancedClean"
+      },
+      {
+       "id": "019af232-b200-7010-8000-000000000000",
+       "key": "targetAdvancedConflict"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "abandon"
+      },
+      {
+       "id": "019af232-b200-7013-8000-000000000000",
+       "key": "claimCleared"
+      },
+      {
+       "id": "019af232-b200-7014-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/1",
+      "message": "The eventPath cannot be walked: after 1 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=open, review=draft, approval=unsatisfied, sync=inSync, claim=claimed, merge=idle, where committed cannot happen (it can take write, markReviewable, changeTargetClean, changeTargetConflict, targetAdvancedClean, targetAdvancedConflict, abandon, claimCleared, verifiedMergeCommitSeen); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-701e-8000-000000000000",
+      "key": "pushRetryExhausted"
+     },
+     "at": [
+      "lifecycle=open",
+      "review=draft",
+      "approval=unsatisfied",
+      "sync=inSync",
+      "claim=clear",
+      "merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7007-8000-000000000000",
+       "key": "write"
+      },
+      {
+       "id": "019af232-b200-700a-8000-000000000000",
+       "key": "markReviewable"
+      },
+      {
+       "id": "019af232-b200-700d-8000-000000000000",
+       "key": "changeTargetClean"
+      },
+      {
+       "id": "019af232-b200-700e-8000-000000000000",
+       "key": "changeTargetConflict"
+      },
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "targetAdvancedClean"
+      },
+      {
+       "id": "019af232-b200-7010-8000-000000000000",
+       "key": "targetAdvancedConflict"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "abandon"
+      },
+      {
+       "id": "019af232-b200-7012-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7014-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at lifecycle=open, review=draft, approval=unsatisfied, sync=inSync, claim=clear, merge=idle, where pushRetryExhausted cannot happen (it can take write, markReviewable, changeTargetClean, changeTargetConflict, targetAdvancedClean, targetAdvancedConflict, abandon, unverifiedMergeTrailerSeen, verifiedMergeCommitSeen); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   }
+  ]
+ },
+ "slice-c-forced-empty": {
+  "check": {
+   "status": "complete",
+   "findings": [
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"workspaceFormat\":\"valid\"}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/states/019af232-b200-7001-8000-000000000000",
+     "message": "The state valid has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.empty_state_machine",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "No reachable transition changes the state: this is an empty state machine. It does not need a Lifecycle; write it as Rules (or a decision table) instead (11 §7.4, D260)."
+    }
+   ]
+  },
+  "lint": {
+   "findings": [
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/states/019af232-b200-7001-8000-000000000000",
+     "message": "The state valid has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.empty_state_machine",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "No reachable transition changes the state: this is an empty state machine. It does not need a Lifecycle; write it as Rules (or a decision table) instead (11 §7.4, D260)."
+    }
+   ],
+   "singleOutcome": [],
+   "interruptOnly": [],
+   "empty": true
+  },
+  "views": {
+   "diagrams": "sha256:e11476ace78bc2e7308aa00832ef6d338abe72e8539184b047096430e2a800f0",
+   "folded": null,
+   "enabled": {
+    "status": "complete",
+    "events": [],
+    "total": 1,
+    "rowCount": 1,
+    "rows": "sha256:7d0d389e2fe347b4bf599a4fbf4f5e18eb514556b728bed503fe6046fe6c81ca"
+   }
+  },
+  "replays": []
+ },
+ "cross": {
+  "check": {
+   "status": "complete",
+   "findings": [
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"configuring\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"configuring\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"uninitialized\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"uninitialized\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"uninitialized\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"reviewable\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"reviewable\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"clear\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"uninitialized\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"uninitialized\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"reviewable\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"reviewable\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"claimed\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"uninitialized\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"reviewable\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"clear\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"reviewable\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"reviewable\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"reviewable\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"clear\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"uninitialized\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"reviewable\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"claimed\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"reviewable\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"reviewable\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"reviewable\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"claimed\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"uninitialized\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"conflicted\",\"claim\":\"clear\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"conflicted\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"reviewable\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"clear\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"reviewable\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"conflicted\",\"claim\":\"claimed\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"valid\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"conflicted\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"reviewable\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"claimed\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"reviewable\",\"approval\":\"unsatisfied\",\"sync\":\"conflicted\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"conflicted\",\"claim\":\"clear\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"conflicted\",\"claim\":\"clear\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"abandoned\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"conflicted\",\"claim\":\"claimed\",\"merge\":\"idle\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.define_warning",
+     "path": "/machines/019af232-b200-7000-8000-000000000000",
+     "message": "Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"deleted\"},\"changeSet\":{\"lifecycle\":\"merged\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"conflicted\",\"claim\":\"claimed\",\"merge\":\"done\"}}",
+     "level": "advisory",
+     "kind": "unfinished"
+    },
+    {
+     "code": "lifecycle.assertion_failed",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/assertions/019af232-b200-7104-8000-000000000000",
+     "message": "The transition assertion archivedFreezesChangeSet fails: witness events [projectArchive, unverifiedMergeTrailerSeen] on {\"source\":{\"project\":{\"setup\":\"configuring\",\"cred\":\"valid\",\"arch\":\"archived\"},\"changeSet\":{\"lifecycle\":\"open\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"idle\"}},\"event\":\"unverifiedMergeTrailerSeen\",\"target\":{\"project\":{\"setup\":\"configuring\",\"cred\":\"valid\",\"arch\":\"archived\"},\"changeSet\":{\"lifecycle\":\"open\",\"review\":\"draft\",\"approval\":\"unsatisfied\",\"sync\":\"inSync\",\"claim\":\"claimed\",\"merge\":\"idle\"}}} (Lifecycle assertion check, D241).",
+     "level": "advisory",
+     "kind": "information",
+     "assertion": "019af232-b200-7104-8000-000000000000"
+    },
+    {
+     "code": "lifecycle.assertion_failed",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/assertions/019af232-b200-7106-8000-000000000000",
+     "message": "The invariant assertion credFailedMidMergeStillFinishes fails: witness events [projectG0CompletedWithWorkspace, markReviewable, approvalsSatisfied, merge, fetched, syncClean, checksPass, committed, projectCredentialsFailed] reaching {\"project\":{\"setup\":\"normal\",\"cred\":\"failed\",\"arch\":\"active\"},\"changeSet\":{\"lifecycle\":\"open\",\"review\":\"reviewable\",\"approval\":\"satisfied\",\"sync\":\"inSync\",\"claim\":\"clear\",\"merge\":\"pushing\"}} (Lifecycle assertion check, D241).",
+     "level": "advisory",
+     "kind": "information",
+     "assertion": "019af232-b200-7106-8000-000000000000"
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7003-8000-000000000000",
+     "message": "The public event write has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7004-8000-000000000000",
+     "message": "The public event resolveConflict has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7005-8000-000000000000",
+     "message": "The public event resolveLastConflict has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7006-8000-000000000000",
+     "message": "The public event markReviewable has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7007-8000-000000000000",
+     "message": "The public event approvalsSatisfied has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7008-8000-000000000000",
+     "message": "The public event approvalWithdrawn has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7009-8000-000000000000",
+     "message": "The public event changeTargetClean has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-700a-8000-000000000000",
+     "message": "The public event changeTargetConflict has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-700b-8000-000000000000",
+     "message": "The public event targetAdvancedClean has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-700c-8000-000000000000",
+     "message": "The public event targetAdvancedConflict has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-700d-8000-000000000000",
+     "message": "The public event abandon has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-700e-8000-000000000000",
+     "message": "The public event abandonWhileOutcomeUnknown has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-700f-8000-000000000000",
+     "message": "The public event unverifiedMergeTrailerSeen has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7010-8000-000000000000",
+     "message": "The public event claimCleared has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7011-8000-000000000000",
+     "message": "The public event verifiedMergeCommitSeen has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7012-8000-000000000000",
+     "message": "The public event merge has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7013-8000-000000000000",
+     "message": "The public event fetched has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7014-8000-000000000000",
+     "message": "The public event syncClean has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7015-8000-000000000000",
+     "message": "The public event syncConflict has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7016-8000-000000000000",
+     "message": "The public event checksPass has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7017-8000-000000000000",
+     "message": "The public event checksFail has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7018-8000-000000000000",
+     "message": "The public event committed has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7019-8000-000000000000",
+     "message": "The public event pushAccepted has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-701a-8000-000000000000",
+     "message": "The public event pushRejectedNonFastForward has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-701b-8000-000000000000",
+     "message": "The public event pushRetryExhausted has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-701c-8000-000000000000",
+     "message": "The public event pushRejectedPermission has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-701d-8000-000000000000",
+     "message": "The public event pushOutcomeUnknown has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-701e-8000-000000000000",
+     "message": "The public event retryMerge has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-701f-8000-000000000000",
+     "message": "The public event repushRejected has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7020-8000-000000000000",
+     "message": "The public event mergeLandedDetected has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7021-8000-000000000000",
+     "message": "The public event mergeNotLandedConfirmed has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7022-8000-000000000000",
+     "message": "The public event mergeNotLandedAfterAbandon has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7023-8000-000000000000",
+     "message": "The public event serviceCrashed has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7024-8000-000000000000",
+     "message": "The public event projectArchive has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7025-8000-000000000000",
+     "message": "The public event projectUnarchive has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7026-8000-000000000000",
+     "message": "The public event projectDelete has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7027-8000-000000000000",
+     "message": "The public event projectCredentialsFailed has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7028-8000-000000000000",
+     "message": "The public event projectCredentialsUpdated has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7029-8000-000000000000",
+     "message": "The public event projectG0CompletedWithWorkspace has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-702a-8000-000000000000",
+     "message": "The public event projectG0CompletedWithoutWorkspace has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-702b-8000-000000000000",
+     "message": "The public event projectInitialChangeSetMerged has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-70b8-8000-000000000000/states/019af232-b200-70b9-8000-000000000000",
+     "message": "The state project.setup=configuring has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-70b8-8000-000000000000/states/019af232-b200-70bd-8000-000000000000",
+     "message": "The state project.setup=uninitialized has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-70b8-8000-000000000000/states/019af232-b200-70c4-8000-000000000000",
+     "message": "The state project.setup=normal has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-70d0-8000-000000000000/states/019af232-b200-70d1-8000-000000000000",
+     "message": "The state project.cred=valid has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-70d0-8000-000000000000/states/019af232-b200-70e4-8000-000000000000",
+     "message": "The state project.cred=failed has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-70e6-8000-000000000000/states/019af232-b200-70e7-8000-000000000000",
+     "message": "The state project.arch=active has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-70e6-8000-000000000000/states/019af232-b200-70fe-8000-000000000000",
+     "message": "The state project.arch=archived has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-70e6-8000-000000000000/states/019af232-b200-7101-8000-000000000000",
+     "message": "The state project.arch=deleted has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7054-8000-000000000000/states/019af232-b200-7055-8000-000000000000",
+     "message": "The state changeSet.lifecycle=open has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7054-8000-000000000000/states/019af232-b200-705a-8000-000000000000",
+     "message": "The state changeSet.lifecycle=abandonedPendingOutcome has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7054-8000-000000000000/states/019af232-b200-705c-8000-000000000000",
+     "message": "The state changeSet.lifecycle=merged has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7054-8000-000000000000/states/019af232-b200-705d-8000-000000000000",
+     "message": "The state changeSet.lifecycle=abandoned has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-705e-8000-000000000000/states/019af232-b200-705f-8000-000000000000",
+     "message": "The state changeSet.review=draft has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-705e-8000-000000000000/states/019af232-b200-7061-8000-000000000000",
+     "message": "The state changeSet.review=reviewable has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7063-8000-000000000000/states/019af232-b200-7064-8000-000000000000",
+     "message": "The state changeSet.approval=unsatisfied has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7063-8000-000000000000/states/019af232-b200-7067-8000-000000000000",
+     "message": "The state changeSet.approval=satisfied has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-706a-8000-000000000000/states/019af232-b200-706b-8000-000000000000",
+     "message": "The state changeSet.sync=inSync has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-706a-8000-000000000000/states/019af232-b200-706f-8000-000000000000",
+     "message": "The state changeSet.sync=conflicted has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7072-8000-000000000000/states/019af232-b200-7073-8000-000000000000",
+     "message": "The state changeSet.claim=clear has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7072-8000-000000000000/states/019af232-b200-7076-8000-000000000000",
+     "message": "The state changeSet.claim=claimed has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-7079-8000-000000000000",
+     "message": "The state changeSet.merge=idle has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-707e-8000-000000000000",
+     "message": "The state changeSet.merge=fetching has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-7081-8000-000000000000",
+     "message": "The state changeSet.merge=syncing has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-7084-8000-000000000000",
+     "message": "The state changeSet.merge=checking has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-7087-8000-000000000000",
+     "message": "The state changeSet.merge=committing has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-7089-8000-000000000000",
+     "message": "The state changeSet.merge=pushing has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-708f-8000-000000000000",
+     "message": "The state changeSet.merge=unknown has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-7094-8000-000000000000",
+     "message": "The state changeSet.merge=repushing has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-7096-8000-000000000000",
+     "message": "The state changeSet.merge=done has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    }
+   ]
+  },
+  "lint": {
+   "findings": [
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7003-8000-000000000000",
+     "message": "The public event write has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7004-8000-000000000000",
+     "message": "The public event resolveConflict has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7005-8000-000000000000",
+     "message": "The public event resolveLastConflict has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7006-8000-000000000000",
+     "message": "The public event markReviewable has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7007-8000-000000000000",
+     "message": "The public event approvalsSatisfied has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7008-8000-000000000000",
+     "message": "The public event approvalWithdrawn has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7009-8000-000000000000",
+     "message": "The public event changeTargetClean has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-700a-8000-000000000000",
+     "message": "The public event changeTargetConflict has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-700b-8000-000000000000",
+     "message": "The public event targetAdvancedClean has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-700c-8000-000000000000",
+     "message": "The public event targetAdvancedConflict has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-700d-8000-000000000000",
+     "message": "The public event abandon has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-700e-8000-000000000000",
+     "message": "The public event abandonWhileOutcomeUnknown has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-700f-8000-000000000000",
+     "message": "The public event unverifiedMergeTrailerSeen has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7010-8000-000000000000",
+     "message": "The public event claimCleared has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7011-8000-000000000000",
+     "message": "The public event verifiedMergeCommitSeen has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7012-8000-000000000000",
+     "message": "The public event merge has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7013-8000-000000000000",
+     "message": "The public event fetched has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7014-8000-000000000000",
+     "message": "The public event syncClean has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7015-8000-000000000000",
+     "message": "The public event syncConflict has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7016-8000-000000000000",
+     "message": "The public event checksPass has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7017-8000-000000000000",
+     "message": "The public event checksFail has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7018-8000-000000000000",
+     "message": "The public event committed has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7019-8000-000000000000",
+     "message": "The public event pushAccepted has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-701a-8000-000000000000",
+     "message": "The public event pushRejectedNonFastForward has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-701b-8000-000000000000",
+     "message": "The public event pushRetryExhausted has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-701c-8000-000000000000",
+     "message": "The public event pushRejectedPermission has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-701d-8000-000000000000",
+     "message": "The public event pushOutcomeUnknown has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-701e-8000-000000000000",
+     "message": "The public event retryMerge has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-701f-8000-000000000000",
+     "message": "The public event repushRejected has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7020-8000-000000000000",
+     "message": "The public event mergeLandedDetected has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7021-8000-000000000000",
+     "message": "The public event mergeNotLandedConfirmed has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7022-8000-000000000000",
+     "message": "The public event mergeNotLandedAfterAbandon has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7023-8000-000000000000",
+     "message": "The public event serviceCrashed has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7024-8000-000000000000",
+     "message": "The public event projectArchive has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7025-8000-000000000000",
+     "message": "The public event projectUnarchive has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7026-8000-000000000000",
+     "message": "The public event projectDelete has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7027-8000-000000000000",
+     "message": "The public event projectCredentialsFailed has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7028-8000-000000000000",
+     "message": "The public event projectCredentialsUpdated has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-7029-8000-000000000000",
+     "message": "The public event projectG0CompletedWithWorkspace has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-702a-8000-000000000000",
+     "message": "The public event projectG0CompletedWithoutWorkspace has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.event_wording_missing",
+     "path": "/machines/019af232-b200-7000-8000-000000000000/events/019af232-b200-702b-8000-000000000000",
+     "message": "The public event projectInitialChangeSetMerged has no title or initiator: it needs the title used as Gherkin wording and the initiator (user, service or environment) (11 §7.2, §7.4)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-70b8-8000-000000000000/states/019af232-b200-70b9-8000-000000000000",
+     "message": "The state project.setup=configuring has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-70b8-8000-000000000000/states/019af232-b200-70bd-8000-000000000000",
+     "message": "The state project.setup=uninitialized has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-70b8-8000-000000000000/states/019af232-b200-70c4-8000-000000000000",
+     "message": "The state project.setup=normal has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-70d0-8000-000000000000/states/019af232-b200-70d1-8000-000000000000",
+     "message": "The state project.cred=valid has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-70d0-8000-000000000000/states/019af232-b200-70e4-8000-000000000000",
+     "message": "The state project.cred=failed has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-70e6-8000-000000000000/states/019af232-b200-70e7-8000-000000000000",
+     "message": "The state project.arch=active has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-70e6-8000-000000000000/states/019af232-b200-70fe-8000-000000000000",
+     "message": "The state project.arch=archived has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-70e6-8000-000000000000/states/019af232-b200-7101-8000-000000000000",
+     "message": "The state project.arch=deleted has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7054-8000-000000000000/states/019af232-b200-7055-8000-000000000000",
+     "message": "The state changeSet.lifecycle=open has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7054-8000-000000000000/states/019af232-b200-705a-8000-000000000000",
+     "message": "The state changeSet.lifecycle=abandonedPendingOutcome has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7054-8000-000000000000/states/019af232-b200-705c-8000-000000000000",
+     "message": "The state changeSet.lifecycle=merged has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7054-8000-000000000000/states/019af232-b200-705d-8000-000000000000",
+     "message": "The state changeSet.lifecycle=abandoned has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-705e-8000-000000000000/states/019af232-b200-705f-8000-000000000000",
+     "message": "The state changeSet.review=draft has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-705e-8000-000000000000/states/019af232-b200-7061-8000-000000000000",
+     "message": "The state changeSet.review=reviewable has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7063-8000-000000000000/states/019af232-b200-7064-8000-000000000000",
+     "message": "The state changeSet.approval=unsatisfied has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7063-8000-000000000000/states/019af232-b200-7067-8000-000000000000",
+     "message": "The state changeSet.approval=satisfied has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-706a-8000-000000000000/states/019af232-b200-706b-8000-000000000000",
+     "message": "The state changeSet.sync=inSync has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-706a-8000-000000000000/states/019af232-b200-706f-8000-000000000000",
+     "message": "The state changeSet.sync=conflicted has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7072-8000-000000000000/states/019af232-b200-7073-8000-000000000000",
+     "message": "The state changeSet.claim=clear has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7072-8000-000000000000/states/019af232-b200-7076-8000-000000000000",
+     "message": "The state changeSet.claim=claimed has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-7079-8000-000000000000",
+     "message": "The state changeSet.merge=idle has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-707e-8000-000000000000",
+     "message": "The state changeSet.merge=fetching has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-7081-8000-000000000000",
+     "message": "The state changeSet.merge=syncing has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-7084-8000-000000000000",
+     "message": "The state changeSet.merge=checking has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-7087-8000-000000000000",
+     "message": "The state changeSet.merge=committing has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-7089-8000-000000000000",
+     "message": "The state changeSet.merge=pushing has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-708f-8000-000000000000",
+     "message": "The state changeSet.merge=unknown has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-7094-8000-000000000000",
+     "message": "The state changeSet.merge=repushing has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    },
+    {
+     "level": "advisory",
+     "kind": "unfinished",
+     "code": "lifecycle.state_wording_missing",
+     "path": "/machines/019af232-b200-7078-8000-000000000000/states/019af232-b200-7096-8000-000000000000",
+     "message": "The state changeSet.merge=done has no narrative: the narrative is the Given or Then wording of derived Scenarios (11 §7.2, §7.4, §7.5)."
+    }
+   ],
+   "singleOutcome": [],
+   "interruptOnly": [],
+   "empty": false
+  },
+  "views": {
+   "diagrams": "sha256:48795f3d14b0b4bdbaad67bfeda1b4c40a5c1cac01c07f4a3f19f24617797f26",
+   "folded": null,
+   "enabled": {
+    "status": "complete",
+    "events": [
+     "write",
+     "resolveConflict",
+     "resolveLastConflict",
+     "markReviewable",
+     "approvalsSatisfied",
+     "approvalWithdrawn",
+     "changeTargetClean",
+     "changeTargetConflict",
+     "targetAdvancedClean",
+     "targetAdvancedConflict",
+     "abandon",
+     "abandonWhileOutcomeUnknown",
+     "unverifiedMergeTrailerSeen",
+     "claimCleared",
+     "verifiedMergeCommitSeen",
+     "merge",
+     "fetched",
+     "syncClean",
+     "syncConflict",
+     "checksPass",
+     "checksFail",
+     "committed",
+     "pushAccepted",
+     "pushRejectedNonFastForward",
+     "pushRetryExhausted",
+     "pushRejectedPermission",
+     "pushOutcomeUnknown",
+     "retryMerge",
+     "repushRejected",
+     "mergeLandedDetected",
+     "mergeNotLandedConfirmed",
+     "mergeNotLandedAfterAbandon",
+     "serviceCrashed",
+     "projectArchive",
+     "projectUnarchive",
+     "projectDelete",
+     "projectCredentialsFailed",
+     "projectCredentialsUpdated",
+     "projectG0CompletedWithWorkspace",
+     "projectG0CompletedWithoutWorkspace",
+     "projectInitialChangeSetMerged"
+    ],
+    "total": 372,
+    "rowCount": 372,
+    "rows": "sha256:11cfcd4f2d79e21d0d21bd31f8c194939700df94650e4af62aecb1d3f8cd298b"
+   }
+  },
+  "replays": [
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-7017-8000-000000000000",
+      "key": "checksFail"
+     },
+     "at": [
+      "project.setup=configuring",
+      "project.cred=valid",
+      "project.arch=active",
+      "changeSet.lifecycle=open",
+      "changeSet.review=draft",
+      "changeSet.approval=unsatisfied",
+      "changeSet.sync=inSync",
+      "changeSet.claim=clear",
+      "changeSet.merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      },
+      {
+       "id": "019af232-b200-7024-8000-000000000000",
+       "key": "projectArchive"
+      },
+      {
+       "id": "019af232-b200-7029-8000-000000000000",
+       "key": "projectG0CompletedWithWorkspace"
+      },
+      {
+       "id": "019af232-b200-702a-8000-000000000000",
+       "key": "projectG0CompletedWithoutWorkspace"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at project.setup=configuring, project.cred=valid, project.arch=active, changeSet.lifecycle=open, changeSet.review=draft, changeSet.approval=unsatisfied, changeSet.sync=inSync, changeSet.claim=clear, changeSet.merge=idle, where checksFail cannot happen (it can take unverifiedMergeTrailerSeen, verifiedMergeCommitSeen, projectArchive, projectG0CompletedWithWorkspace, projectG0CompletedWithoutWorkspace); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-7007-8000-000000000000",
+      "key": "approvalsSatisfied"
+     },
+     "at": [
+      "project.setup=configuring",
+      "project.cred=valid",
+      "project.arch=active",
+      "changeSet.lifecycle=open",
+      "changeSet.review=draft",
+      "changeSet.approval=unsatisfied",
+      "changeSet.sync=inSync",
+      "changeSet.claim=clear",
+      "changeSet.merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      },
+      {
+       "id": "019af232-b200-7024-8000-000000000000",
+       "key": "projectArchive"
+      },
+      {
+       "id": "019af232-b200-7029-8000-000000000000",
+       "key": "projectG0CompletedWithWorkspace"
+      },
+      {
+       "id": "019af232-b200-702a-8000-000000000000",
+       "key": "projectG0CompletedWithoutWorkspace"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at project.setup=configuring, project.cred=valid, project.arch=active, changeSet.lifecycle=open, changeSet.review=draft, changeSet.approval=unsatisfied, changeSet.sync=inSync, changeSet.claim=clear, changeSet.merge=idle, where approvalsSatisfied cannot happen (it can take unverifiedMergeTrailerSeen, verifiedMergeCommitSeen, projectArchive, projectG0CompletedWithWorkspace, projectG0CompletedWithoutWorkspace); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-701a-8000-000000000000",
+      "key": "pushRejectedNonFastForward"
+     },
+     "at": [
+      "project.setup=configuring",
+      "project.cred=valid",
+      "project.arch=active",
+      "changeSet.lifecycle=open",
+      "changeSet.review=draft",
+      "changeSet.approval=unsatisfied",
+      "changeSet.sync=inSync",
+      "changeSet.claim=clear",
+      "changeSet.merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      },
+      {
+       "id": "019af232-b200-7024-8000-000000000000",
+       "key": "projectArchive"
+      },
+      {
+       "id": "019af232-b200-7029-8000-000000000000",
+       "key": "projectG0CompletedWithWorkspace"
+      },
+      {
+       "id": "019af232-b200-702a-8000-000000000000",
+       "key": "projectG0CompletedWithoutWorkspace"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at project.setup=configuring, project.cred=valid, project.arch=active, changeSet.lifecycle=open, changeSet.review=draft, changeSet.approval=unsatisfied, changeSet.sync=inSync, changeSet.claim=clear, changeSet.merge=idle, where pushRejectedNonFastForward cannot happen (it can take unverifiedMergeTrailerSeen, verifiedMergeCommitSeen, projectArchive, projectG0CompletedWithWorkspace, projectG0CompletedWithoutWorkspace); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-7025-8000-000000000000",
+      "key": "projectUnarchive"
+     },
+     "at": [
+      "project.setup=configuring",
+      "project.cred=valid",
+      "project.arch=active",
+      "changeSet.lifecycle=open",
+      "changeSet.review=draft",
+      "changeSet.approval=unsatisfied",
+      "changeSet.sync=inSync",
+      "changeSet.claim=clear",
+      "changeSet.merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      },
+      {
+       "id": "019af232-b200-7024-8000-000000000000",
+       "key": "projectArchive"
+      },
+      {
+       "id": "019af232-b200-7029-8000-000000000000",
+       "key": "projectG0CompletedWithWorkspace"
+      },
+      {
+       "id": "019af232-b200-702a-8000-000000000000",
+       "key": "projectG0CompletedWithoutWorkspace"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at project.setup=configuring, project.cred=valid, project.arch=active, changeSet.lifecycle=open, changeSet.review=draft, changeSet.approval=unsatisfied, changeSet.sync=inSync, changeSet.claim=clear, changeSet.merge=idle, where projectUnarchive cannot happen (it can take unverifiedMergeTrailerSeen, verifiedMergeCommitSeen, projectArchive, projectG0CompletedWithWorkspace, projectG0CompletedWithoutWorkspace); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 1,
+     "event": {
+      "id": "019af232-b200-7004-8000-000000000000",
+      "key": "resolveConflict"
+     },
+     "at": [
+      "project.setup=configuring",
+      "project.cred=valid",
+      "project.arch=active",
+      "changeSet.lifecycle=merged",
+      "changeSet.review=draft",
+      "changeSet.approval=unsatisfied",
+      "changeSet.sync=inSync",
+      "changeSet.claim=clear",
+      "changeSet.merge=done"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-7024-8000-000000000000",
+       "key": "projectArchive"
+      },
+      {
+       "id": "019af232-b200-7029-8000-000000000000",
+       "key": "projectG0CompletedWithWorkspace"
+      },
+      {
+       "id": "019af232-b200-702a-8000-000000000000",
+       "key": "projectG0CompletedWithoutWorkspace"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/1",
+      "message": "The eventPath cannot be walked: after 1 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at project.setup=configuring, project.cred=valid, project.arch=active, changeSet.lifecycle=merged, changeSet.review=draft, changeSet.approval=unsatisfied, changeSet.sync=inSync, changeSet.claim=clear, changeSet.merge=done, where resolveConflict cannot happen (it can take projectArchive, projectG0CompletedWithWorkspace, projectG0CompletedWithoutWorkspace); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   },
+   {
+    "lifecycleId": "019a0000-0000-7000-8000-0000000000aa",
+    "checked": false,
+    "status": "blocked",
+    "blocked": {
+     "step": 0,
+     "event": {
+      "id": "019af232-b200-701b-8000-000000000000",
+      "key": "pushRetryExhausted"
+     },
+     "at": [
+      "project.setup=configuring",
+      "project.cred=valid",
+      "project.arch=active",
+      "changeSet.lifecycle=open",
+      "changeSet.review=draft",
+      "changeSet.approval=unsatisfied",
+      "changeSet.sync=inSync",
+      "changeSet.claim=clear",
+      "changeSet.merge=idle"
+     ],
+     "enabled": [
+      {
+       "id": "019af232-b200-700f-8000-000000000000",
+       "key": "unverifiedMergeTrailerSeen"
+      },
+      {
+       "id": "019af232-b200-7011-8000-000000000000",
+       "key": "verifiedMergeCommitSeen"
+      },
+      {
+       "id": "019af232-b200-7024-8000-000000000000",
+       "key": "projectArchive"
+      },
+      {
+       "id": "019af232-b200-7029-8000-000000000000",
+       "key": "projectG0CompletedWithWorkspace"
+      },
+      {
+       "id": "019af232-b200-702a-8000-000000000000",
+       "key": "projectG0CompletedWithoutWorkspace"
+      }
+     ]
+    },
+    "findings": [
+     {
+      "level": "advisory",
+      "code": "event_path.blocked",
+      "path": "/eventPath/events/0",
+      "message": "The eventPath cannot be walked: after 0 event(s) the Lifecycle 019a0000-0000-7000-8000-0000000000aa is at project.setup=configuring, project.cred=valid, project.arch=active, changeSet.lifecycle=open, changeSet.review=draft, changeSet.approval=unsatisfied, changeSet.sync=inSync, changeSet.claim=clear, changeSet.merge=idle, where pushRetryExhausted cannot happen (it can take unverifiedMergeTrailerSeen, verifiedMergeCommitSeen, projectArchive, projectG0CompletedWithWorkspace, projectG0CompletedWithoutWorkspace); fix the Scenario or the model (11 §7.5, D241)."
+     }
+    ]
+   }
+  ]
+ }
+}

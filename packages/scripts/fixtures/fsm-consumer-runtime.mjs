@@ -5,7 +5,7 @@ import schema from 'bedrock/lifecycle/schema.json' with { type: 'json' }
 import * as adapter from 'bedrock/lifecycle/vue'
 import { effectScope, watch } from 'vue'
 
-const names = ['LifecycleSnapshotError', 'ObservableBudgetError', 'getObservables', 'assertValidLifecycle', 'createLifecycleRuntime', 'defineLifecycle', 'getInitialState', 'getEnabledEvents', 'isFinalState', 'transition', 'getReachableStateCount', 'getReachableStates', 'getReachableTransitions', 'getFinalStates', 'getDeadEndStates', 'getDeclaredStates', 'getDeclaredTransitions', 'getUnreachableStates', 'verifyLifecycleAssertions', 'generateTestPlan', 'compareLifecycleBehavior', 'compareLifecycleAssertions', 'analyzeTestPlanImpact', 'renameLifecycleConfig'].sort()
+const names = ['LifecycleSnapshotError', 'ObservableBudgetError', 'getObservables', 'assertValidLifecycle', 'createLifecycleRuntime', 'defineLifecycle', 'getInitialState', 'getEnabledEvents', 'isFinalState', 'transition', 'getReachableStateCount', 'getReachableStates', 'getReachableTransitions', 'getFinalStates', 'getDeadEndStates', 'getDeclaredStates', 'getDeclaredTransitions', 'getUnreachableStates', 'verifyLifecycleAssertions', 'generateTestPlan', 'compareLifecycleBehavior', 'compareLifecycleAssertions', 'analyzeTestPlanImpact', 'renameLifecycleConfig', 'getLifecycleEnabledEventTable', 'hasLifecycleStateChangingTransition', 'findLifecycleStatesUnableToFinish', 'getLifecycleReachableProjections', 'foldLifecycle', 'replayLifecycleEvents'].sort()
 assert.deepEqual(Object.keys(core)
 	.sort(), names)
 assert.deepEqual(Object.keys(adapter)
@@ -43,6 +43,13 @@ const runtime = core.createLifecycleRuntime(definition)
 assert.deepEqual(core.getInitialState(definition), { first: 'idle', second: 'idle' })
 const pure = core.transition(definition, runtime.currentState, 'run')
 assert.deepEqual(pure.signals, ['finished'])
+// 可達圖上的分析：一個事件就讓兩個 member 都完成。
+assert.deepEqual(core.getLifecycleEnabledEventTable(definition), { status: 'complete', rows: [{ snapshot: { first: 'idle', second: 'idle' }, final: false, transitions: [{ event: 'run', target: { first: 'done', second: 'done' } }] }, { snapshot: { first: 'done', second: 'done' }, final: true, transitions: [] }] })
+assert.deepEqual(adapter.hasLifecycleStateChangingTransition(definition), { status: 'complete', found: true })
+assert.deepEqual(core.findLifecycleStatesUnableToFinish(definition, { events: [] }), { status: 'complete', states: [{ first: 'idle', second: 'idle' }] })
+assert.deepEqual(core.getLifecycleReachableProjections(definition, { members: [['second']], whenEnabled: 'run' }), { status: 'complete', projections: [['idle']] })
+assert.deepEqual(core.foldLifecycle(definition, { member: ['first'], merge: { done: 'idle' } }).edges, [{ source: 'idle', target: 'idle', events: ['run'] }])
+assert.deepEqual(core.replayLifecycleEvents(definition, ['run', 'run']), { status: 'blocked', step: 1, event: 'run', snapshot: { first: 'done', second: 'done' }, enabled: [] })
 assert.equal(pure.trace.length, 2)
 const scope = effectScope()
 const binding = scope.run(() => adapter.useLifecycleRuntime(runtime, { autoDestroy: true }))

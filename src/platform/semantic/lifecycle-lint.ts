@@ -1,13 +1,26 @@
-import { getReachableStateCount, getReachableStates, getReachableTransitions, isFinalState, type LifecycleDefinition, type ValidLifecycleDefinition } from 'bedrock/lifecycle'
+import {
+	findLifecycleStatesUnableToFinish,
+	foldLifecycle,
+	getLifecycleEnabledEventTable,
+	getReachableStateCount,
+	hasLifecycleStateChangingTransition,
+	type LifecycleAnalysisIncomplete,
+	type LifecycleAnalysisLimits,
+	type LifecycleDefinition,
+	type ValidLifecycleDefinition,
+} from 'bedrock/lifecycle'
 
 import { isRecord, jsonPointer, type Diagnostic, type JsonValue } from '../../domain/validation'
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
-import { LIFECYCLE_STATE_KEY_SEPARATOR, lifecycleMemberDeclarations, lifecycleNames, snapshotStateKeys, type LifecycleData, type LifecycleMemberDeclaration } from './lifecycle'
+import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_STATE_KEY_SEPARATOR, lifecycleMemberDeclarations, lifecycleNames, snapshotStateKeys, type LifecycleData, type LifecycleMemberDeclaration } from './lifecycle'
 
 /**
- * Lifecycle 的整合層檢查和檢視（P1-19；11 §7.4、§7.5，D234、D241、D260、D265、D276、D296）。merifold 沒有的分析由 specdesk 用
- * merifold 的公開 API 做（D234）：可達狀態和轉換用 `getReachableStates`、`getReachableTransitions`、`isFinalState`，不另外探索模型。
- * merifold 自己的檢查（`defineLifecycle()`、`verifyLifecycleAssertions`）在 `lifecycle-check.ts`，它把這裡的診斷接在後面。
+ * Lifecycle 的整合層檢查和檢視（P1-19、F-05；11 §7.4、§7.5，D241、D260、D265、D276、D296、D325、D344）。需要可達狀態的通用分析在
+ * `bedrock/lifecycle`（11 §7.4「搬進 `bedrock/lifecycle`」〔推得：D325〕）：空的狀態機用 `hasLifecycleStateChangingTransition`、只用一組
+ * 事件到不了 final 用 `findLifecycleStatesUnableToFinish`、折疊用 `foldLifecycle`、可用事件表用 `getLifecycleEnabledEventTable`，共用
+ * bedrock 的預算（{@link LIFECYCLE_ANALYSIS_LIMITS}）。這裡留下 specdesk 的部分：選哪些事件、排除過渡步驟、fold 鏈的正規化（D301）、
+ * 外殼的用語和旗標、診斷的訊息和種類、mermaid。`defineLifecycle()`、`verifyLifecycleAssertions` 在 `lifecycle-check.ts`，它把這裡的
+ * 診斷接在後面。
  *
  * **檢查**（{@link lintLifecycle}；都是 D241 的建議性診斷，不擋寫入和 merge；`kind` 照 D276）：
  *
@@ -21,7 +34,7 @@ import { LIFECYCLE_STATE_KEY_SEPARATOR, lifecycleMemberDeclarations, lifecycleNa
  * | `lifecycle.user_cannot_finish` | 只用使用者能無條件發動的事件，有走不到 final 的可達狀態（只檢查有 final 的模型） | 資訊 | 11 §7.4、D296 |
  * | `lifecycle.fold_chain` | `fold.merge` 的鏈（a 併進 b、b 又併進 c）或循環，請作者改寫 | 未完成 | D301 |
  * | `lifecycle.fold_nondeterministic` | 折疊檢視裡同一個粗狀態、同一個事件到不同的粗狀態 | 資訊 | 11 §7.4、D276 |
- * | `lifecycle.check_incomplete` | 可達狀態或轉換超過整合層檢查的上限，或 FSM member 太多；不改變 `checkLifecycle` 的 `status`（只看 `defineLifecycle()` 和 `verifyLifecycleAssertions`，D279） | 檢查沒有完成 | 11 §7.2、D276 |
+ * | `lifecycle.check_incomplete` | 可達狀態、轉換或工作量超過整合層檢查的上限，或 FSM member 太多；不改變 `checkLifecycle` 的 `status`（只看 `defineLifecycle()` 和 `verifyLifecycleAssertions`，D279） | 檢查沒有完成 | 11 §7.2、D276 |
  * | `lifecycle.more_findings` | 同一種診斷超過 {@link LIFECYCLE_FINDING_LIST_LIMIT} 筆，其餘合成一筆 | 同那一種 | — |
  *
  * 各項的細節：
@@ -32,16 +45,19 @@ import { LIFECYCLE_STATE_KEY_SEPARATOR, lifecycleMemberDeclarations, lifecycleNa
  *   離開的事件各算一種結果，但中斷不算（D300）：外殼的公開事件標成 `interrupt: true`（任何一步都可能發生的中斷，例如崩潰、
  *   取消），送來那個 member 事件的公開事件全都是中斷時，那個事件不算結果。試作的紀錄 `out/a-07-final.lint.txt` 用
  *   `--ignore=crashed` 排除崩潰事件，fixture 改成把 `serviceCrashed` 標成中斷。
- * - **空的狀態機**（11 §7.4，訊息照 D260）：可達的轉換裡沒有一個改變狀態（和試作 `lib/trivial.mjs` 相同）。
+ * - **空的狀態機**（11 §7.4，訊息照 D260）：可達的轉換裡沒有一個改變狀態（和試作 `lib/trivial.mjs` 相同）；判斷是 bedrock 的
+ *   `hasLifecycleStateChangingTransition`，「改寫成 Rule」的訊息和種類在這裡（11 §7.4〔推得：D344〕）。
  * - **只用使用者無條件事件到不了 final**（D296：只是資訊）：只檢查有 final 的模型（單一 FSM 有 `type: 'final'` 的狀態；合成有
- *   `finalMembers`）。可以自由走的轉換是發動者為 `user`、而且不是條件事件的公開事件，並且改變狀態；從可達的 final 狀態反向找，
- *   找不到的可達狀態就是走不到 final。外殼沒寫發動者的事件不算使用者事件。過渡步驟（任何一個 member 在外殼標成過渡步驟的狀態）
- *   是服務做到一半的中途步驟，主體不會停在那裡，所以只列出不是過渡步驟的狀態，訊息另外寫出包括過渡步驟的總數（和試作
- *   `lib/escape.mjs`、`out/a-variant-pre-D219.escape.txt` 相同）；沒有這種狀態時不產生診斷。
- * - **折疊**（11 §7.5「依 `fold` 算出的抽象圖」）：外殼有 `fold` 時，把每個可達的轉換投影到 `fold.member`（單一 FSM 是根的狀態），
- *   細狀態依 `fold.merge` 換成粗狀態；merge 的鏈照鏈走到最後的粗狀態，另外產生 `fold_chain`，鏈形成循環時沒有折疊檢視、也不檢查
- *   非決定性（D301）。非決定性照 11 §7.4 的字面：同一個粗狀態、同一個事件，折疊後到的粗狀態不只一個；留在原來的粗狀態也算一個
- *   （試作 `lib/fold.mjs` 畫圖時略過自我迴圈，所以沒有算它）。
+ *   `finalMembers`）。可以自由走的事件是發動者為 `user`、而且不是條件事件的公開事件，由這裡選出來交給 bedrock 的
+ *   `findLifecycleStatesUnableToFinish`（從可達的 final 狀態反向找，找不到的可達狀態就是走不到 final；自我迴圈不影響結果）。外殼沒寫
+ *   發動者的事件不算使用者事件。過渡步驟（任何一個 member 在外殼標成過渡步驟的狀態）是服務做到一半的中途步驟，主體不會停在
+ *   那裡，所以只列出不是過渡步驟的狀態，訊息另外寫出包括過渡步驟的總數（和試作 `lib/escape.mjs`、
+ *   `out/a-variant-pre-D219.escape.txt` 相同）；沒有這種狀態時不產生診斷。
+ * - **折疊**（11 §7.5「依 `fold` 算出的抽象圖」）：外殼有 `fold` 時，merge 的鏈先照鏈走到最後的粗狀態（D301 的正規化留在 specdesk，
+ *   11 §7.4〔推得：D343、D344〕），另外產生 `fold_chain`，鏈形成循環時沒有折疊檢視、也不檢查非決定性；平坦的對應交給 bedrock 的
+ *   `foldLifecycle`，把每個可達的轉換投影到 `fold.member`（單一 FSM 是根的狀態），細狀態換成粗狀態。非決定性照 11 §7.4 的字面：
+ *   同一個粗狀態、同一個事件，折疊後到的粗狀態不只一個；留在原來的粗狀態也算一個（試作 `lib/fold.mjs` 畫圖時略過自我迴圈，所以
+ *   沒有算它）。
  *
  * **檢視**（{@link lifecycleViews}；11 §7.5「每個 member 一張狀態圖；依 `fold` 算出的抽象圖；可用事件表」；24 §1 讀取工具的檢視）：
  * 都從模型計算，不另外存。
@@ -49,17 +65,24 @@ import { LIFECYCLE_STATE_KEY_SEPARATOR, lifecycleMemberDeclarations, lifecycleNa
  * - `folded`：折疊後的粗狀態、邊（同一對粗狀態的事件合在一起，包括自我迴圈）、非決定性，附上 mermaid（不畫自我迴圈）。
  * - `enabled`：每個可達狀態（狀態 key）可以發生哪些公開事件、會到哪個狀態；沒列的事件就是不能發生。
  *
- * **上限**（11 §7.2「整合層檢查都帶上限」）：可達狀態最多 {@link LIFECYCLE_GRAPH_MAX_STATES} 個（先用 merifold 的
- * `getReachableStateCount` 算，不列舉）、可達轉換最多 {@link LIFECYCLE_GRAPH_MAX_TRANSITIONS} 個，和 `defineLifecycle()` 的上限同一個量級；
- * 超過時不做需要可達狀態的檢查，產生 `lifecycle.check_incomplete`，檢視回報 `unavailable`。FSM member 最多列
- * {@link LIFECYCLE_MAX_MEMBER_PATHS} 個。可用事件表最多回傳 {@link LIFECYCLE_ENABLED_MAX_ROWS} 列（回應大小，24 §1）。
- * 可達的圖依 merifold definition 快取（WeakMap，definition 本身依 digest 快取在 `lifecycle-check.ts`）。
+ * **上限**（11 §7.2「整合層檢查都帶上限」）：預算只有 bedrock 一套（11 §7.4〔推得：D325〕），數值見 {@link LIFECYCLE_ANALYSIS_LIMITS}：
+ * 可達狀態最多 2 萬個（bedrock 先比可達狀態數，不列舉）、可達轉換最多 10 萬條，和 `defineLifecycle()` 的上限同一個量級，另外有工作量
+ * 的上限。超過時不做需要可達狀態的檢查，產生 `lifecycle.check_incomplete`，檢視回報 `unavailable`。幾種分析在同一個 definition、
+ * 同樣的上限上共用 bedrock 列舉一次的可達圖（bedrock 依 definition 快取，definition 本身依 digest 快取在 `lifecycle-check.ts`），所以
+ * 一起完成或一起沒有完成。FSM member 最多列 {@link LIFECYCLE_MAX_MEMBER_PATHS} 個。可用事件表最多回傳
+ * {@link LIFECYCLE_ENABLED_MAX_ROWS} 列（回應大小，24 §1；截斷是這裡的事，bedrock 回傳整張表）。
  */
 
-/** 整合層檢查列舉的可達狀態上限（和 `defineLifecycle()` 的 `maxSnapshots` 同一個量級）。 */
-export const LIFECYCLE_GRAPH_MAX_STATES = 20_000
-/** 整合層檢查列舉的可達轉換上限（和 `defineLifecycle()` 的 `maxTransitions` 同一個量級）。 */
-export const LIFECYCLE_GRAPH_MAX_TRANSITIONS = 100_000
+/**
+ * 整合層檢查交給 bedrock 分析的上限（11 §7.2）：可達狀態和轉換和 `defineLifecycle()` 的 `maxSnapshots`、`maxTransitions` 同一個量級
+ * （F-05 之前 specdesk 自己列舉時的上限，數值不變）。工作量是 bedrock 的計數，F-05 之前沒有這個上限，所以要大到讓狀態和轉換的上限
+ * 先起作用：列舉可達圖要重新求值每一條轉換，試作最大的模型（cross，372 個狀態、1193 條轉換）用了約 9.6 萬；分解計算的寬模型一條轉換
+ * 要幾十單位，13 個互不相干的開關（8,192 個狀態、106,496 條轉換）全部列出要約 590 萬、開發機上約 0.8 秒。用完 2000 萬要多久和
+ * 模型的寬度有關：快照的 member 越多，每一單位工作量背後的快照比對越貴。F-05 review 在開發機上量到，11 個獨立開關加 100 個共用開關約
+ * 2.4 秒，10 個加 3000 個約 5.2 秒，CI 可能更慢。這個上限擋住 member 很多、一條轉換很貴的模型；F-05 之前這種模型照樣列舉，時間沒有上限。
+ */
+export const LIFECYCLE_ANALYSIS_LIMITS: Readonly<LifecycleAnalysisLimits> = Object.freeze({ maxWork: 20_000_000, maxSnapshots: 20_000, maxTransitions: 100_000 })
+const ANALYSIS = Object.freeze({ analysis: LIFECYCLE_ANALYSIS_LIMITS })
 /** 缺用語、過渡步驟、狀態圖最多看幾個 FSM member 路徑。 */
 export const LIFECYCLE_MAX_MEMBER_PATHS = 1_000
 /** 同一種診斷最多列幾筆，其餘合成一筆 `lifecycle.more_findings`。 */
@@ -73,51 +96,16 @@ export type LifecycleLintFinding = Diagnostic & Readonly<{ level: 'advisory'; ki
 
 // ---- 可達的圖 ----
 
-type GraphTransition = Readonly<{ source: number; event: string; target: number }>
-
-/** 可達狀態（狀態 key，依 merifold snapshot 的 member 順序）和轉換；超過上限時是 `incomplete`。 */
-export type LifecycleGraph = Readonly<{
-	status: 'complete'
-	states: readonly (readonly string[])[]
-	finals: readonly boolean[]
-	transitions: readonly GraphTransition[]
-}> | Readonly<{ status: 'incomplete'; reason: 'states' | 'transitions'; message: string }>
-
-const graphs = new WeakMap<object, LifecycleGraph>()
-
-export function lifecycleGraph(definition: ValidLifecycleDefinition, fsm: boolean): LifecycleGraph {
-	const hit = graphs.get(definition)
-	if (hit) return hit
-	const graph = buildGraph(definition, fsm)
-	graphs.set(definition, graph)
-	return graph
-}
-
-function buildGraph(definition: ValidLifecycleDefinition, fsm: boolean): LifecycleGraph {
-	const count = getReachableStateCount(definition)
-	if (count > BigInt(LIFECYCLE_GRAPH_MAX_STATES))
-		return { status: 'incomplete', reason: 'states', message: `the model has ${count} reachable states, more than the ${LIFECYCLE_GRAPH_MAX_STATES} the integration checks examine` }
-	const states: (readonly string[])[] = []
-	const finals: boolean[] = []
-	const index = new Map<string, number>()
-	const identity = (keys: readonly string[]) => [...keys].sort().join('\n')
-	for (const snapshot of getReachableStates(definition)) {
-		const keys = snapshotStateKeys(snapshot, fsm)
-		index.set(identity(keys), states.length)
-		states.push(keys)
-		finals.push(isFinalState(definition, snapshot))
+/** bedrock 的分析沒有在上限內完成時，給訊息用的說明（可達狀態數、轉換數或工作量）。 */
+function incompleteReason(definition: ValidLifecycleDefinition, result: LifecycleAnalysisIncomplete): string {
+	switch (result.reason) {
+		case 'snapshots':
+			return `the model has ${getReachableStateCount(definition)} reachable states, more than the ${LIFECYCLE_ANALYSIS_LIMITS.maxSnapshots} the integration checks examine`
+		case 'transitions':
+			return `the model has more than ${LIFECYCLE_ANALYSIS_LIMITS.maxTransitions} reachable transitions, the most the integration checks examine`
+		default:
+			return `listing its reachable transitions used up the integration checks' work budget of ${LIFECYCLE_ANALYSIS_LIMITS.maxWork} (${result.reason})`
 	}
-	const transitions: GraphTransition[] = []
-	for (const { transition } of getReachableTransitions(definition)) {
-		if (transitions.length >= LIFECYCLE_GRAPH_MAX_TRANSITIONS)
-			return { status: 'incomplete', reason: 'transitions', message: `the model has more than ${LIFECYCLE_GRAPH_MAX_TRANSITIONS} reachable transitions, the most the integration checks examine` }
-		const source = index.get(identity(snapshotStateKeys(transition.source, fsm)))
-		const target = index.get(identity(snapshotStateKeys(transition.target, fsm)))
-		// merifold 的可達轉換只連到可達狀態；對不上就是這裡的狀態 key 和 merifold 不一致，寧可報錯也不要算錯。
-		if (source === undefined || target === undefined) throw new Error(`A reachable transition on ${transition.event} names a state outside the reachable states.`)
-		transitions.push({ source, event: transition.event, target })
-	}
-	return { status: 'complete', states, finals, transitions }
 }
 
 // ---- 檢查 ----
@@ -187,21 +175,25 @@ export function lintLifecycle(data: LifecycleData, definition: LifecycleDefiniti
 
 	const base = { singleOutcome, interruptOnly }
 	if (!definition.valid) return { findings, ...base }
-	const graph = lifecycleGraph(definition, fsm)
-	if (graph.status === 'incomplete') {
-		findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'lifecycle.check_incomplete', path: '/model', message: `The integration checks over reachable states (empty state machine, events a user can raise, folded view) did not run: ${graph.message} (11 §7.2, §7.4).` })
+	// 三種分析共用 bedrock 列舉一次的可達圖，所以一起完成或一起沒有完成（見檔頭「上限」）。
+	const changing = hasLifecycleStateChangingTransition(definition, ANALYSIS)
+	const finish = hasFinal(model) ? findLifecycleStatesUnableToFinish(definition, { events: freeEvents(data) }, ANALYSIS) : undefined
+	const folded = data.fold !== undefined && fold.resolved ? foldLifecycle(definition, foldSpec(data, fold.resolved), ANALYSIS) : undefined
+	const stopped = [changing, finish, folded].find(result => result?.status === 'incomplete') as LifecycleAnalysisIncomplete | undefined
+	if (stopped || changing.status === 'incomplete') {
+		findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'lifecycle.check_incomplete', path: '/model', message: `The integration checks over reachable states (empty state machine, events a user can raise, folded view) did not run: ${incompleteReason(definition, stopped!)} (11 §7.2, §7.4).` })
 		return { findings, ...base }
 	}
 
 	// 空的狀態機（11 §7.4，訊息照 D260）。
-	const empty = !graph.transitions.some(transition => transition.source !== transition.target)
+	const empty = !changing.found
 	if (empty)
 		findings.push({ level: 'advisory', kind: 'unfinished', code: 'lifecycle.empty_state_machine', path: '/model', message: 'No reachable transition changes the state: this is an empty state machine. It does not need a Lifecycle; write it as Rules (or a decision table) instead (11 §7.4, D260).' })
 
 	// 只用使用者無條件事件到不了 final（D296：只是資訊）。
 	let userCannotFinish: UserCannotFinish | undefined
-	if (hasFinal(model)) {
-		userCannotFinish = userOnlyFinish(data, graph)
+	if (finish?.status === 'complete') {
+		userCannotFinish = unableToFinish(data, fsm, Number(getReachableStateCount(definition)), finish.states)
 		if (userCannotFinish.stable.length > 0) {
 			const shown = userCannotFinish.stable.slice(0, STUCK_LIST_LIMIT).map(keys => `[${keys.join(' ')}]`).join(', ')
 			const more = userCannotFinish.stable.length > STUCK_LIST_LIMIT ? `, and ${userCannotFinish.stable.length - STUCK_LIST_LIMIT} more` : ''
@@ -211,8 +203,8 @@ export function lintLifecycle(data: LifecycleData, definition: LifecycleDefiniti
 
 	// 折疊的非決定性（11 §7.4；D276：只是資訊）。
 	let nondeterministic: readonly FoldNondeterminism[] | undefined
-	if (data.fold !== undefined && fold.resolved) {
-		nondeterministic = foldGraph(data, fold.resolved, graph).nondeterministic
+	if (folded?.status === 'complete') {
+		nondeterministic = folded.nondeterministic
 		listed(findings, nondeterministic.map(item => ({ level: 'advisory', kind: 'information', code: 'lifecycle.fold_nondeterministic', path: '/fold', message: `In the folded view${data.fold?.member === undefined ? '' : ` on ${data.fold.member}`}, the event ${item.event} from the coarse state ${item.source} leads to different coarse states (${item.targets.join(', ')}); the abstract view cannot tell them apart, so the difference needs its own coarse state or event (11 §7.4).` })))
 	}
 	return { findings, ...base, empty, ...(userCannotFinish ? { userCannotFinish } : {}), ...(nondeterministic ? { nondeterministic } : {}) }
@@ -272,35 +264,19 @@ function hasFinal(model: Record<string, unknown>): boolean {
 	return Object.values(isRecord(model.states) ? model.states : {}).some(state => isRecord(state) && state.type === 'final')
 }
 
-/** 只用使用者能無條件發動、而且改變狀態的轉換，從可達的 final 狀態反向找走得到的狀態；其餘是走不到 final 的。 */
-export function userOnlyFinish(data: LifecycleData, graph: Extract<LifecycleGraph, { status: 'complete' }>): UserCannotFinish {
-	const free = (event: string) => data.events?.[event]?.initiator === 'user' && data.events[event]!.condition !== true
-	const predecessors = new Map<number, number[]>()
-	for (const transition of graph.transitions) {
-		if (transition.source === transition.target || !free(transition.event)) continue
-		const list = predecessors.get(transition.target) ?? []
-		list.push(transition.source)
-		predecessors.set(transition.target, list)
-	}
-	const reaches = new Set<number>()
-	const queue: number[] = []
-	graph.finals.forEach((final, index) => {
-		if (final) {
-			reaches.add(index)
-			queue.push(index)
-		}
-	})
-	for (let head = 0; head < queue.length; head++) {
-		for (const previous of predecessors.get(queue[head]!) ?? []) {
-			if (!reaches.has(previous)) {
-				reaches.add(previous)
-				queue.push(previous)
-			}
-		}
-	}
-	const stuck = graph.states.filter((_, index) => !reaches.has(index))
-	const stable = stuck.filter(keys => !keys.some(key => data.states?.[key]?.transient === true))
-	return { reachable: graph.states.length, stuck: stuck.length, stable }
+/** 可以自由走的事件（D296）：發動者是 `user`、而且不是條件事件的公開事件。外殼沒寫發動者的事件不算。 */
+function freeEvents(data: LifecycleData): string[] {
+	return [...lifecycleNames(data.model).events].filter(event => data.events?.[event]?.initiator === 'user' && data.events[event]!.condition !== true)
+}
+
+/**
+ * bedrock 找到的走不到 final 的可達狀態（`stuck`，依可達狀態的順序）換成狀態 key；過渡步驟（任何一個 member 在外殼標成過渡步驟的
+ * 狀態）不列進 `stable`。
+ */
+function unableToFinish(data: LifecycleData, fsm: boolean, reachable: number, stuck: readonly unknown[]): UserCannotFinish {
+	const keys = stuck.map(snapshot => snapshotStateKeys(snapshot, fsm))
+	const stable = keys.filter(state => !state.some(key => data.states?.[key]?.transient === true))
+	return { reachable, stuck: keys.length, stable }
 }
 
 // ---- 折疊 ----
@@ -340,38 +316,10 @@ export function foldMerge(data: LifecycleData): Readonly<{ resolved?: ReadonlyMa
 	return { ...(cyclic ? {} : { resolved }), chains }
 }
 
-/** 狀態 key 投影到 `fold.member`（單一 FSM 是根的狀態），再換成粗狀態（`resolved` 是照鏈走到底的 merge）。 */
-function foldProjection(data: LifecycleData, resolved: ReadonlyMap<string, string>): (keys: readonly string[]) => string {
+/** 交給 bedrock 的折疊：`fold.member`（`.` 連接的 member 路徑）拆成 member 陣列，merge 是正規化之後的平坦對應。 */
+function foldSpec(data: LifecycleData, resolved: ReadonlyMap<string, string>): Readonly<{ member?: readonly string[]; merge: Readonly<Record<string, string>> }> {
 	const member = data.fold?.member
-	const prefix = member === undefined ? undefined : `${member}${LIFECYCLE_STATE_KEY_SEPARATOR}`
-	return (keys) => {
-		const key = prefix === undefined ? keys[0]! : keys.find(item => item.startsWith(prefix))!
-		const state = prefix === undefined ? key : key.slice(prefix.length)
-		return resolved.get(state) ?? state
-	}
-}
-
-function foldGraph(data: LifecycleData, resolved: ReadonlyMap<string, string>, graph: Extract<LifecycleGraph, { status: 'complete' }>): Readonly<{ initial: string; states: readonly string[]; edges: readonly FoldEdge[]; nondeterministic: readonly FoldNondeterminism[] }> {
-	const project = foldProjection(data, resolved)
-	const coarse = graph.states.map(project)
-	const edges = new Map<string, { source: string; target: string; events: Set<string> }>()
-	const outcomes = new Map<string, { source: string; event: string; targets: Set<string> }>()
-	for (const transition of graph.transitions) {
-		const source = coarse[transition.source]!
-		const target = coarse[transition.target]!
-		const edge = `${source}\n${target}`
-		if (!edges.has(edge)) edges.set(edge, { source, target, events: new Set() })
-		edges.get(edge)!.events.add(transition.event)
-		const outcome = `${source}\n${transition.event}`
-		if (!outcomes.has(outcome)) outcomes.set(outcome, { source, event: transition.event, targets: new Set() })
-		outcomes.get(outcome)!.targets.add(target)
-	}
-	return {
-		initial: coarse[0]!,
-		states: [...new Set(coarse)],
-		edges: [...edges.values()].map(edge => ({ source: edge.source, target: edge.target, events: [...edge.events].sort(compareCodeUnits) })),
-		nondeterministic: [...outcomes.values()].filter(item => item.targets.size > 1).map(item => ({ source: item.source, event: item.event, targets: [...item.targets].sort(compareCodeUnits) })),
-	}
+	return { ...(member === undefined ? {} : { member: member.split(LIFECYCLE_MEMBER_PATH_SEPARATOR) }), merge: Object.fromEntries(resolved) }
 }
 
 // ---- 檢視 ----
@@ -409,7 +357,7 @@ export type EnabledEventsTable = Readonly<{
 	status: 'complete' | 'truncated'
 	/** 全部的公開事件；一列沒有列出的事件在那個狀態不能發生。 */
 	events: readonly string[]
-	/** 可達狀態的總數；`truncated` 時只回傳前 {@link LIFECYCLE_ENABLED_MAX_ROWS} 列（依 merifold 的發現順序）。 */
+	/** 可達狀態的總數；`truncated` 時只回傳前 {@link LIFECYCLE_ENABLED_MAX_ROWS} 列（依 bedrock 列舉可達狀態的順序，第一列是初始狀態）。 */
 	total: number
 	rows: readonly Readonly<{ state: readonly string[]; final: boolean; transitions: readonly Readonly<{ event: string; target: readonly string[] }>[] }>[]
 }> | Unavailable
@@ -426,18 +374,16 @@ export type LifecycleViews = Readonly<{
 /** 一份 Lifecycle 的檢視（11 §7.5）。`data` 是編譯結果的 `data`；`definition` 是 `defineLifecycleModel` 的結果。名稱是編譯名稱，給人看之前要換成 `key`（`reads.ts`）。 */
 export function lifecycleViews(data: LifecycleData, definition: LifecycleDefinition, which: readonly LifecycleViewName[]): LifecycleViews {
 	const wanted = new Set(which)
-	const graph = (): Extract<LifecycleGraph, { status: 'complete' }> | Unavailable => {
-		if (!definition.valid) {
-			const invalid = definition.diagnostics.some(item => item.severity === 'error')
-			return { status: 'unavailable', reason: invalid ? 'invalid' : 'budget', message: invalid ? 'The model is not valid (11 §7.4).' : 'The Lifecycle model check did not finish within the check budget, so the reachable states are unknown (11 §7.2).' }
-		}
-		const found = lifecycleGraph(definition, data.model.kind === 'fsm')
-		return found.status === 'complete' ? found : { status: 'unavailable', reason: 'budget', message: `The reachable states were not listed: ${found.message} (11 §7.2).` }
+	/** 模型沒有完成檢查時的 `unavailable`；完成時是 genuine 的 definition。 */
+	const checked = (): ValidLifecycleDefinition | Unavailable => {
+		if (definition.valid) return definition
+		const invalid = definition.diagnostics.some(item => item.severity === 'error')
+		return { status: 'unavailable', reason: invalid ? 'invalid' : 'budget', message: invalid ? 'The model is not valid (11 §7.4).' : 'The Lifecycle model check did not finish within the check budget, so the reachable states are unknown (11 §7.2).' }
 	}
 	return {
 		...(wanted.has('diagrams') ? { diagrams: memberDiagrams(data) } : {}),
-		...(wanted.has('folded') ? { folded: foldedView(data, graph) } : {}),
-		...(wanted.has('enabled') ? { enabled: enabledTable(data, graph) } : {}),
+		...(wanted.has('folded') ? { folded: foldedView(data, checked) } : {}),
+		...(wanted.has('enabled') ? { enabled: enabledTable(data, checked) } : {}),
 	}
 }
 
@@ -461,13 +407,19 @@ function memberDiagrams(data: LifecycleData): Readonly<{ members: readonly Membe
 	}
 }
 
-function foldedView(data: LifecycleData, graph: () => Extract<LifecycleGraph, { status: 'complete' }> | Unavailable): FoldedView | null {
+/** bedrock 的分析沒有在上限內完成：檢視回報 `unavailable`。 */
+function unlisted(definition: ValidLifecycleDefinition, result: LifecycleAnalysisIncomplete): Unavailable {
+	return { status: 'unavailable', reason: 'budget', message: `The reachable states were not listed: ${incompleteReason(definition, result)} (11 §7.2).` }
+}
+
+function foldedView(data: LifecycleData, checked: () => ValidLifecycleDefinition | Unavailable): FoldedView | null {
 	if (data.fold === undefined) return null
 	const { resolved } = foldMerge(data)
 	if (!resolved) return { status: 'unavailable', reason: 'fold_cycle', message: 'fold.merge folds states into each other in a cycle, so there is no folded view (11 §7.2, D301).' }
-	const found = graph()
-	if (found.status === 'unavailable') return found
-	const folded = foldGraph(data, resolved, found)
+	const definition = checked()
+	if ('status' in definition) return definition
+	const folded = foldLifecycle(definition, foldSpec(data, resolved), ANALYSIS)
+	if (folded.status === 'incomplete') return unlisted(definition, folded)
 	const edges = folded.edges.flatMap(edge => edge.events.map(event => ({ source: edge.source, event, target: edge.target })))
 	return {
 		status: 'complete',
@@ -477,26 +429,29 @@ function foldedView(data: LifecycleData, graph: () => Extract<LifecycleGraph, { 
 		states: folded.states,
 		edges: folded.edges,
 		nondeterministic: folded.nondeterministic,
-		mermaid: mermaid(folded.initial, edges, [...new Set(found.states.map(foldProjection(data, resolved)).filter((_, index) => found.finals[index]))], false),
+		mermaid: mermaid(folded.initial, edges, folded.finals, false),
 	}
 }
 
-function enabledTable(data: LifecycleData, graph: () => Extract<LifecycleGraph, { status: 'complete' }> | Unavailable): EnabledEventsTable {
-	const found = graph()
-	if (found.status === 'unavailable') return found
-	const outgoing = new Map<number, { event: string; target: readonly string[] }[]>()
-	for (const transition of found.transitions) {
-		if (transition.source >= LIFECYCLE_ENABLED_MAX_ROWS) continue
-		const list = outgoing.get(transition.source) ?? []
-		list.push({ event: transition.event, target: found.states[transition.target]! })
-		outgoing.set(transition.source, list)
+function enabledTable(data: LifecycleData, checked: () => ValidLifecycleDefinition | Unavailable): EnabledEventsTable {
+	const definition = checked()
+	if ('status' in definition) return definition
+	const table = getLifecycleEnabledEventTable(definition, ANALYSIS)
+	if (table.status === 'incomplete') return unlisted(definition, table)
+	const fsm = data.model.kind === 'fsm'
+	// 同一個快照的狀態 key 共用同一個陣列（列和目標），記憶體和可達狀態數成正比。
+	const keys = new Map<unknown, readonly string[]>()
+	const keyOf = (snapshot: unknown) => {
+		let found = keys.get(snapshot)
+		if (!found) keys.set(snapshot, found = snapshotStateKeys(snapshot, fsm))
+		return found
 	}
-	const rows = found.states.slice(0, LIFECYCLE_ENABLED_MAX_ROWS).map((state, index) => ({
-		state,
-		final: found.finals[index]!,
-		transitions: (outgoing.get(index) ?? []).sort((left, right) => compareCodeUnits(left.event, right.event)),
+	const rows = table.rows.slice(0, LIFECYCLE_ENABLED_MAX_ROWS).map(row => ({
+		state: keyOf(row.snapshot),
+		final: row.final,
+		transitions: row.transitions.map(item => ({ event: item.event, target: keyOf(item.target) })).sort((left, right) => compareCodeUnits(left.event, right.event)),
 	}))
-	return { status: found.states.length > LIFECYCLE_ENABLED_MAX_ROWS ? 'truncated' : 'complete', events: [...lifecycleNames(data.model).events].sort(compareCodeUnits), total: found.states.length, rows }
+	return { status: table.rows.length > LIFECYCLE_ENABLED_MAX_ROWS ? 'truncated' : 'complete', events: [...lifecycleNames(data.model).events].sort(compareCodeUnits), total: table.rows.length, rows }
 }
 
 /** mermaid `stateDiagram-v2`：同一對狀態的事件合成一條邊；`selfLoops: false` 時不畫自我迴圈。 */

@@ -435,3 +435,22 @@ specdesk 用到的 26 個名稱裡有 14 個要改，分布在 9 個檔案：值
 - **使用者看得到的「merifold」字樣**：specdesk 的訊息（`merifold <CODE>: ...`、`merifold renameConfig refused ...`）、i18n 文字（「not a valid merifold model」）、MCP 和 HTTP 的工具說明都寫 merifold。這一輪照 D310 只改套件，沒有改這些文字；要不要改成 lifecycle 或 bedrock，是 UX 文字的決定，改了會讓比對訊息的測試跟著改。
 - **共用型別的 re-export**：`DeepReadonly` 從兩個 subpath 都 export 時，型別相同不會衝突；但 `.d.mts` 由兩份 tsdown 建置各自產生，同一個型別會出現在兩份宣告檔裡。只是型別，不影響執行；之後改成同一份建置時會合併。
 - **會推翻這份設計的證據**：如果 `bedrock/expression` 的 spike 顯示 decision 的 `Literal`、`Expression` 應該直接成為共用的 Expression，6.5 的前綴就只是過渡，會再改一次；如果 owner 決定公開 `bedrock/core`，5.1 和 5.5 的位置要改，命名規則不變。
+
+## 8. F-05：搬進 `bedrock/lifecycle` 的分析（D325、D344）
+
+11 §7.4「搬進 `bedrock/lifecycle`」〔推得：D325〕列的六項在 F-05 搬進 bedrock，specdesk 改用它們，specdesk 自己的可達圖列舉（`lifecycle-lint.ts` 的 `lifecycleGraph`）和上限（`LIFECYCLE_GRAPH_MAX_STATES`、`LIFECYCLE_GRAPH_MAX_TRANSITIONS`）刪掉，預算只剩 bedrock 一套。第 6 節的前綴規則照用：新的名稱都帶 `Lifecycle`，用通用的說法（member、狀態、事件集合、merge 表、事件序列），不提 SpecDesk。文件在 `packages/bedrock/docs/lifecycle/README.md` 的「可達圖上的分析」。
+
+| 11 §7.4 的一項 | 新的值 | 新的型別 | 模組 | specdesk 的呼叫端 |
+| --- | --- | --- | --- | --- |
+| 可用事件表 | `getLifecycleEnabledEventTable` | `LifecycleEnabledEventTable`、`LifecycleEnabledEventRow`、`LifecycleEnabledTransition` | `model-analysis.ts` | `lifecycle-lint.ts` 的 `enabled` 檢視（截斷到 1000 列、狀態 key 留在 specdesk） |
+| 有沒有改變狀態的可達轉換（空的狀態機） | `hasLifecycleStateChangingTransition` | `LifecycleStateChangeCheck` | `model-analysis.ts` | `lifecycle.empty_state_machine`（「改寫成 Rule」的訊息和種類留在 specdesk） |
+| 只用一組指定事件時走不到 final 的可達狀態 | `findLifecycleStatesUnableToFinish` | `LifecycleFinishQuery`、`LifecycleStatesUnableToFinish` | `model-analysis.ts` | `lifecycle.user_cannot_finish`（選出使用者能無條件發動的事件、排除過渡步驟、D296 的資訊歸屬留在 specdesk） |
+| 可達快照在某些 member 上的投影，可以限定某個事件可以發生 | `getLifecycleReachableProjections` | `LifecycleProjectionQuery`、`LifecycleReachableProjections` | `model-analysis.ts` | 還沒有：跨模型 guard 檢查（D263、D282）的組合是 P1-33，留在 specdesk |
+| 折疊（投影到一個 member、依 merge 表合併、非決定性） | `foldLifecycle` | `LifecycleFoldSpec`、`LifecycleFoldView`、`LifecycleFoldEdge`、`LifecycleFoldNondeterminism` | `model-fold.ts` | `lifecycle.fold_nondeterministic` 和 `folded` 檢視（fold 鏈的正規化、D301 的診斷、mermaid 留在 specdesk） |
+| 事件序列重放和第一個走不通的位置 | `replayLifecycleEvents` | `LifecycleReplay` | `model-replay.ts` | `event-path.ts` 的重放（D110 的引用解析、診斷種類、「經過檢查」留在 specdesk） |
+| 共用的上限 | — | `LifecycleAnalysisLimits`、`LifecycleAnalysisOptions`、`LifecycleAnalysisLimit`、`LifecycleAnalysisIncomplete` | `model-analysis.ts` | `lifecycle-lint.ts` 的 `LIFECYCLE_ANALYSIS_LIMITS`、`event-path.ts` 的 `EVENT_PATH_REPLAY_MAX_WORK` |
+
+- **規模**：lifecycle 的公開值從 24 個變成 30 個，型別多 17 個；沒有新的 diagnostic code（用完上限回傳 `{ status: 'incomplete', reason }`，`reason` 沿用 `BudgetLimit` 加上 `snapshots`、`transitions`，和測試計畫一樣）。
+- **預算**（2.3 節的 lifecycle 欄）：分析用同一個 `EngineBudget`，上限是 `maxWork`、`maxSnapshots`、`maxTransitions`，預設和測試計畫相同（10,000,000、50,000、250,000）。可達圖取自 `defineLifecycle` 已驗證的索引，只重新求值已驗證的邊，沒有第二個排程器；可達快照數超過 `maxSnapshots` 時不列舉。四種用可達圖的分析依 definition 和上限快取同一份圖。
+- **既有行為不變**（D310）：既有的 API、測試和 mutation 的範圍只多了三個模組，既有的測試內容沒有改。
+- **specdesk 看得到的差異**：lint 和檢視的輸出和改之前相同（`tests/lifecycle-analysis-outputs.test.ts` 在改之前產生的快照：四份 fixture、cross 模型、400 份隨機 Lifecycle）。「相同」指預算以內；預算邊界上有兩項行為變化（上限數值依 D250 在實作時決定）：(1) 整合層檢查多了工作量的上限 2,000 萬：之前在狀態和轉換上限以內就能完成的寬模型（例如 11 個獨立開關加 100 個共用開關，4,096 個狀態、約 4.9 萬條轉換），現在回報 `lifecycle.check_incomplete`，`enabled`、`folded` 檢視變成 `unavailable`；之前這類模型要跑約 6～71 秒（這幾個數字是 F-05 review 在開發機上量的）。(2) `eventPath` 的重放從「步數 × 最大的 macrostep」的估計改成 bedrock 實際扣的工作量：之前估計超過就回報 unknown，現在可能重放完成（walked），或在用完預算之前走不通而變成 blocked（已知矛盾）；實際也超過時要先走到用完才停；`event_path.replay_incomplete` 的訊息改成寫停在第幾步。

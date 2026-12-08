@@ -13,9 +13,7 @@ import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index
 import { withGitSession } from '../src/platform/git/isolated-git'
 import { applySemanticBatch, SemanticBatchError } from '../src/platform/semantic/batch'
 import { clearEventPathReplayCache, MAX_EVENT_PATH_EVENTS, replayEventPath, validateEventPathField, type EventPathReplayOptions } from '../src/platform/semantic/event-path'
-import { defineLifecycleModel } from '../src/platform/semantic/lifecycle-check'
 import type { LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
-import { lifecycleModelOf } from '../src/platform/semantic/lifecycle-model'
 import { checkedScenarioCells } from '../src/platform/semantic/index-contributors'
 import { createSemanticNode, deleteSemanticNode, readSemanticNode, updateSemanticNode, type SemanticInput } from '../src/platform/semantic/nodes'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
@@ -369,7 +367,7 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 		expect(replayEventPath({ lifecycleId, events: [missingEvent('open')] }, { deleted: false, data: lifecycle() })).toMatchObject({ status: 'unknown', reason: 'invalid', findings: [{ level: 'advisory', code: 'event_path.replay_incomplete' }] })
 	})
 
-	it('does not replay a path whose estimated work exceeds the replay budget, quickly, even though define() finished (11 §7.2)', { timeout: 60_000 }, async () => {
+	it('stops replaying a path when it uses up the replay budget, quickly, even though define() finished (11 §7.2)', { timeout: 60_000 }, async () => {
 		const { engine } = await setup()
 		const { ruleId } = await targets(engine)
 		// 很寬的合成：3000 個切換都收同一個公開事件；`define()` 在預算內完成，但一步要約 3 萬的工作量。
@@ -380,19 +378,27 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 		const started = performance.now()
 		const replay = (await readSemanticNodeById(engine, created.id)).view!.replay!
 		const validated = await validate(engine)
-		// 沒有預算時這兩次各要十幾秒（1000 步 × 每步約 10 ms）。
-		expect(performance.now() - started).toBeLessThan(5000)
+		// 沒有預算時這兩次各要十幾秒（1000 步 × 每步約 10 ms）；有預算時重放在用完 100 萬工作量時停下（3000 個 member 的模型在開發機上約
+		// 1.2 秒，CI 約慢 2.5 倍），validate 重用重放的快取。
+		expect(performance.now() - started).toBeLessThan(10_000)
 		expect(replay).toMatchObject({ status: 'unknown', reason: 'budget', checked: false, findings: [{ level: 'advisory', code: 'event_path.replay_incomplete', path: '/eventPath' }] })
-		expect(replay.findings[0]!.message).toContain('replay budget')
+		expect(replay.findings[0]!.message).toMatch(/used up the replay budget of 1000000 units of work after \d+ event\(s\)/u)
 		expect(pick(validated)).toEqual([['advisory', 'event_path.replay_incomplete', `semantic/scenarios/${created.id}.json`, '/eventPath']])
 		expect(checkedScenarioCells(await indexOf(engine))).toEqual([])
-		// 估計值是步數 ×（量到的最大 macrostep 工作量 + 葉子數）：同一個模型上短的路徑照樣重放。
+		// 預算是 bedrock 實際扣的工作量（F-05）：同一個模型上短的路徑照樣重放。
 		expect(replayModel(wideModel(3000), ['flip', 'flip', 'flip'])).toMatchObject({ status: 'walked', reached: expect.arrayContaining(['m0=on', 'm2999=on']) })
-		// 上限就在估計值上：剛好等於時重放，少一點就不重放。
-		const definition = defineLifecycleModel(lifecycleModelOf(elementsOf(lifecycle(wideModel(50))))!.compiled.config)
-		const perStep = (definition.valid ? definition.statistics.maxMacrostepWork : Number.NaN) + 50
-		expect(replayModel(wideModel(50), ['flip', 'flip'], { maxWork: 2 * perStep })).toMatchObject({ status: 'walked' })
-		expect(replayModel(wideModel(50), ['flip', 'flip'], { maxWork: 2 * perStep - 1 })).toMatchObject({ status: 'unknown', reason: 'budget' })
+		// 上限照實際的工作量：找出剛好夠的上限，少一單位就停在最後一步之前。
+		let [low, high] = [0, 1_000_000]
+		while (low < high) {
+			const middle = Math.floor((low + high) / 2)
+			if (replayModel(wideModel(50), ['flip', 'flip'], { maxWork: middle }).status === 'walked') high = middle
+			else low = middle + 1
+		}
+		expect(low).toBeGreaterThan(2 * 50)
+		expect(replayModel(wideModel(50), ['flip', 'flip'], { maxWork: low })).toMatchObject({ status: 'walked' })
+		const short = replayModel(wideModel(50), ['flip', 'flip'], { maxWork: low - 1 })
+		expect(short).toMatchObject({ status: 'unknown', reason: 'budget', checked: false })
+		expect(short.findings[0]!.message).toContain(`used up the replay budget of ${low - 1} units of work after 1 event(s)`)
 	})
 
 	it('caches replays by the compiled Config and events (11 §7.2)', () => {
