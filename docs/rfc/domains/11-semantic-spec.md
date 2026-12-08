@@ -38,6 +38,46 @@
 - **名詞**〔共識：D321〕：名詞是獨立的語意節點種類，一個名詞一個檔案；可以帶型別（D306 的欄位、型別、單位、範圍、精度、列舉），也可以只有文字定義。名詞不是需求，不進測試依據覆蓋和 UI 需求覆蓋（§6）；Rule 不再有 `definition` 欄位。
   - ~~名詞檔案的欄位、型別的寫法、要不要分組（例如歸在某個 Feature 底下）由 F-00 和 W-03 的設計定案〔待討論〕。~~ W-03 設計第二版的「詞彙表」（條目內嵌在一個資源裡）是在 D321 之前提出的草案，沒有採用。2026-12-08 照 F-00 設計提案 §2 定下欄位和分組，型別的寫法仍由 W-03 定：
   - **欄位**：`key`（英文識別名稱，小寫開頭的 camelCase，在名稱空間裡唯一）；`title`（一行，給人看的詞，statement 和步驟裡的引用顯示它）；`definition`（文字定義，必填，片段陣列，可以引用其他名詞或 Rule）〔共識：D340〕；選填的 `type`（D306 的欄位、型別、單位、範圍、精度、列舉），寫法照 `bedrock/expression` 的型別，由 W-03 的設計定案〔待討論〕；`notes`、`derivedFrom`。
+    - `key` 只用 ASCII 英文字母和數字，小寫字母開頭（`^[a-z][A-Za-z0-9]*# 11 語意規格
+
+[← 索引](../README.md)
+
+## 1. 定位〔共識：2026-11-18〕
+
+- 新工具直接內建語意規格，**重用 spec-tool 的模型**，不再依賴 spec-tool 套件。
+- 新工具完成後，spec-tool 標註為已併入並 archive。
+- ~~語意檔案保留 spec-tool 的 Markdown + frontmatter 和 Gherkin 格式~~：2026-11-19 改成和其他資源一樣用 pretty-printed JSON 儲存；Gherkin 透過 API 匯出，給需要 `.feature` 檔的測試工具使用；原本 Markdown 內文的備註改成 `notes` 欄位（D59）。
+
+## 2. 重用的模型〔共識：D165；沿用 spec-tool #65 Thread 4〕
+
+細節和證據見 [research/spec-tool.md](../research/spec-tool.md)。
+
+| 節點 | 欄位 | 存放（spec-tool 現況；新格式一律是 JSON，見 D59、[20](../cross-cutting/20-storage-identity.md) §2） |
+| --- | --- | --- |
+| Story | title、actor、goal、value | 自己的檔案 |
+| Feature | title、summary | 自己的檔案；~~Rule 內嵌在裡面~~ Rule 各自一個檔案（D321） |
+| Rule | statement；「不需要 UI」標示（D84，UI 模組的需求覆蓋用；多個 Partition 時的寫法見 D334）；~~領域定義標示 `definition`（D280）~~（D321 拿掉）；選填的 `constrains`（D336，原本只有 Clause 有） | ~~內嵌在 Feature~~ 自己的檔案，帶 `parent` 和 `rank`（D321） |
+| Scenario | title、~~Gherkin 步驟~~ `given`、`when`、`then` 三段步驟（D331，見下方「內部模型和 Gherkin 分開」）；引用的範例資料（D91） | ~~`.feature` 檔，一個檔案可以放多個~~ 自己的檔案（D59） |
+| ~~Contract~~ | ~~title、summary~~ | ~~自己的檔案；Clause 各自一個檔案（D321）~~（D336：Contract 拿掉，改寫成 Feature） |
+| ~~Clause~~ | ~~statement~~ | ~~自己的檔案，帶 `parent` 和 `rank`（D321）~~（D336：Clause 拿掉，改寫成 Rule） |
+| 名詞（D321） | ~~名稱、文字定義、選填的型別~~ `key`、`title`、`definition`、選填的 `type`（見下方「名詞」） | 自己的檔案 |
+| Lifecycle（D231） | 見 §7 | 自己的檔案 |
+
+- **只有 Feature 和 Rule**〔共識：D336〕：Rule 和 Clause 合併成一種節點，容器只有 Feature。Rule 可以帶選填的 `constrains`（Feature 或 Rule），表示除了所屬的 Feature 之外，這條 Rule 也約束這些地方；不能指向自己所屬的 Feature，有寫就不能是空的；沒有預設範圍。原本的 Contract 改寫成 Feature（介面 Feature 或共用政策 Feature，見下方「Contract 的使用時機」），Clause 改寫成 Rule。
+  - 讀法〔推得：D336〕：本章和其他各章在 D336 之前寫「Rule、Clause」的地方，讀成 Rule；寫「Feature、Contract」或「Feature 或 Contract」的地方，讀成 Feature。各章的規範段落已經逐一改寫，劃線的是原本的文字。
+
+- **每個 Rule、Clause 一個檔案**〔共識：D321〕：Rule、Clause 不再內嵌在 Feature、Contract 的檔案裡。每個節點一個檔案，帶所屬 Feature 或 Contract 的內部 ID（`parent`）和只在同一個 parent 內比較的排序鍵 `rank`；ID 就是檔名，節點的種類由 parent 決定；每個節點有自己的 revision，是衝突的單位（D176），刪除照 D58。Feature、Contract 的檔案只放自己的欄位，新增、刪除、搬移、重排 Rule 都不改到它們。D336 之後只有 Rule，`parent` 一律是 Feature〔共識：D336〕。
+  - ~~檔案的欄位、`rank` 的寫法和同值時的排序由基礎重構的設計（F-00）定案〔待討論〕。~~ 2026-12-08 照 [F-00 設計提案](../research/f00-foundation.md) §1 定下如下。
+  - **Rule 檔的欄位**〔推得：D321、D324、D336〕：`parent`、`rank`、`statement`（片段陣列，見 [21](../cross-cutting/21-relations.md) §2）、選填的 `constrains`、`uiNotNeeded`、`anchors`（§7.3）、`decisionTable` 和 `guards`（§8）、`notes`、`derivedFrom`；W-03 加上 `expression`。檔案裡沒有 `kind`，種類只有 Rule。
+  - **`rank`**〔推得：D321、D57〕：只在同一個 `parent` 底下比較；同值時依 ID 排序（UUIDv7 依建立時間遞增）。`rank` 和 ID 一樣由工具配發，呼叫端不寫：建立和搬移時只說位置（最前、最後、某條 Rule 之前或之後），工具算出夾在鄰居之間的鍵。兩個變更集在同一個位置各插一條 Rule，各自只寫新 Rule 的檔案，同步時不衝突，同值就依 ID 決定先後；兩個變更集重排同一條 Rule 改的是同一個檔案，照 D176 是衝突。鍵的字元集、長度上限和用完時重新配發的做法是實作細節（D54），見設計提案 §1.5。
+  - **`parent`**〔推得：D110、D321、D336〕：D336 之後節點的欄位不依賴容器的種類，`parent` 就是指向 Feature 的結構性引用，照 D110 處理：寫入時不檢查目標是否存在；目標不存在擋 merge；目標是別種資源是種類不對，同樣擋 merge（[21](../cross-cutting/21-relations.md) §4）。
+    - 照 D110 的結果：在已軟刪除的 Feature 底下建立或復原 Rule，寫入成功，這條 Rule 實際上算已刪除（下一條），merge 只警告，不擋〔推得：D58、D110〕。
+  - **實際上已刪除**〔推得：D58、D321〕：所屬的 Feature 軟刪除時，它的 Rule 也算已刪除（指向它們的引用照 D110 只警告，讀取和交接預設排除），Rule 的檔案不動；復原 Feature 時，沒有自己帶刪除標記的 Rule 跟著回來。這延續內嵌時「所在的資源已軟刪除就算已刪除」的規則。
+  - **`derivedFrom`**〔推得：D95、D321〕：Rule 是自己的資源，和其他資源一樣可以用 `derivedFrom` 指向主題（[21](../cross-cutting/21-relations.md) §3）。
+  - ~~Rule 和 Clause 要不要合併成一種節點，基礎重構期間用小型對照取得證據後由 owner 決定（§9 第 12 條）〔時機已定：D322〕。~~ 2026-12-08 由 D336 決定合併（上面「只有 Feature 和 Rule」）。
+- **名詞**〔共識：D321〕：名詞是獨立的語意節點種類，一個名詞一個檔案；可以帶型別（D306 的欄位、型別、單位、範圍、精度、列舉），也可以只有文字定義。名詞不是需求，不進測試依據覆蓋和 UI 需求覆蓋（§6）；Rule 不再有 `definition` 欄位。
+  - ~~名詞檔案的欄位、型別的寫法、要不要分組（例如歸在某個 Feature 底下）由 F-00 和 W-03 的設計定案〔待討論〕。~~ W-03 設計第二版的「詞彙表」（條目內嵌在一個資源裡）是在 D321 之前提出的草案，沒有採用。2026-12-08 照 F-00 設計提案 §2 定下欄位和分組，型別的寫法仍由 W-03 定：
+  - **欄位**：`key`（英文識別名稱，小寫開頭的 camelCase，在名稱空間裡唯一）；`title`（一行，給人看的詞，statement 和步驟裡的引用顯示它）；`definition`（文字定義，必填，片段陣列，可以引用其他名詞或 Rule）〔共識：D340〕；選填的 `type`（D306 的欄位、型別、單位、範圍、精度、列舉），），所以 D341 的 ASCII 小寫比較涵蓋所有寫得進去的名稱，全形字母、Kelvin 符號這類看起來像 ASCII 的字元繞不過重複的判斷；長度上限（64 字元）是實作的上限，不是規格〔推得：D340、D341〕。
   - **不分組**〔推得：D324〕：名詞檔案沒有 `parent` 或群組欄位。名稱空間是整個 Workspace，名詞本來就跨 Feature 共用；掛在一個 Feature 底下的分組被第二個 Feature 用到就失去意義，搬群組只改檔案不改意思，卻要核准。交接從引用找名詞，Workbench 依使用處分組。之後需要時加選填的分組欄位是相容的擴充。
   - 名詞的資料夾是 `semantic/nouns/`，分類 `semantic`〔推得：D243、D321〕。
   - 名詞的 digest 只排除 `notes` 和 `derivedFrom`，包括 `key`：名詞的 `key` 會變成由名詞產生的 JSON Schema 和 OpenAPI 的欄位名稱（D333），改它等於改資料契約〔共識：D340〕。名詞的任何修改都讓直接引用它的一方受影響（D147），型別的修改沿依賴遞移（D330）。
@@ -50,7 +90,11 @@
     - 名稱就是定義的 `key`；Lifecycle 元素的 `key` 不在這個名稱空間裡，它們的範圍在 Lifecycle 之內（§7.2）〔推得：D323、D324〕。
     - 重複的判斷用 ASCII 小寫比較，`orderId` 和 `orderID` 不能同時存在，避免只差大小寫、讀起來一樣的兩個名稱〔共識：D341〕。
     - 「新加的重複」指這次寫入新建、或改了 `key` 的定義和變更集裡另一個沒刪除的定義同名；變更集裡已經存在的重複（例如同步帶進來的）不擋其他寫入，也不擋只改其他欄位的寫入（比照 D255 的模式）〔推得：D255、D324〕。
+      - 只改 `key` 的大小寫（例如 `orderId` 改成 `orderID`）不算改了名稱：比較用的名稱沒變，不是新加的重複〔推得：D255、D341〕。
+      - 寫入時看的是整批寫入之後的狀態：同一批裡刪掉或改名舊的定義、再新建用這個名稱的定義可以寫入；同一批新建兩個只差大小寫的名稱，整批拒絕〔推得：D67、D324〕。
     - 已軟刪除的定義不佔名稱：引用存的是 ID，不會和新的同名定義混淆。復原一個名稱已經被沒刪除的定義用了的定義時，拒絕復原，要先改名；MCP 用名稱解析時只看沒刪除的定義〔共識：D341〕。
+      - 要先改名的是沒刪除的那個定義：已軟刪除的定義要先復原才能修改（D58）。同一批裡先改名、再復原可以寫入〔推得：D58、D341〕。
+      - MCP 用名稱解析時比對和重複的判斷相同（ASCII 小寫）。沒刪除的同名定義超過一個（同步帶進來、validate 會報 error 的重複）時拒絕並列出它們，不替呼叫端挑一個；只有已軟刪除的定義用這個名稱時回「找不到」，提示那些定義的 ID〔推得：D324、D341〕。
   - 公式、Predicate、例子表裡的引用存內部 ID，MCP 和顯示用名稱；名稱可以直接修改，不是「名稱就是契約」的識別（[20](../cross-cutting/20-storage-identity.md) §3）〔共識：D324〕。
     - ~~交給 `bedrock/expression`、`bedrock/decision` 的定義，名稱要不要也比照 D337 用 ID 衍生的名稱（讓抽樣的 seed，D328，和其他分析結果不受改名影響），由 W-03 的設計定案〔待討論〕；D337 只講 Lifecycle，F-00 設計提案 §3.5 的建議是比照。~~ 2026-12-08 依 D343：公式、Predicate、決策表編譯成 `bedrock/expression`、`bedrock/decision` 的輸入時，名稱照 D337 用定義 ID 衍生的名稱；編譯模式統一之後理由和 Lifecycle 相同：分析只看 digest 涵蓋的內容，改 `key` 不改變分析結果（包括抽樣的 seed，D328），診斷的名稱去掉前綴就是 ID，再對回定義〔推得：D337、D343〕。由名詞產生的 JSON Schema 和 OpenAPI 是匯出的資料契約，不是分析的輸入，欄位名稱照舊用名詞的 `key`（D340）〔推得：D333、D340〕。
     - 公式、Predicate、決策表、例子列這些內嵌的定義各有工具配發的 UUIDv7；同一個資源改寫時照 ID 保留，換到另一個資源就是新的 ID，所以同一個 ID 不會合法地出現在兩個檔案，出現時是 validate 的 error（20 §7 的 ID 唯一）〔推得：D57、D321〕。各自的欄位形狀由 W-03 定。
