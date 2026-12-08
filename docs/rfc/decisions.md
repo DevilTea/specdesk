@@ -441,6 +441,8 @@
 | D349 | FSM 的事件元素必須出現在某個狀態的 `on`，或某個 signal filter 的 `event`；否則寫入時（同一個資源的檢查）拒絕，診斷指向那個事件元素 | [11](domains/11-semantic-spec.md) |
 | D350 | 匯入舊格式時，同一台 FSM 被多個 member 使用，對每條 member 路徑的外殼逐一比較，沒寫的路徑當成 `{}`；任何路徑不同（包括有寫和沒寫）就回報 `lifecycle.import_conflict`，不自動拆開 FSM | [11](domains/11-semantic-spec.md) |
 | D351 | 補充 D337 的比對範圍：兩種命名的等價比對裡，衍生案例數比 compact 之前的數字（effects 和 global），每個效果案例的效果（最後事件、長度、Then）也要相同；compact 之後的數字只在四份 fixture 上比對（第 1 階段結束條件 3 的 52、40、160）。理由：compact 只拿掉路徑是另一個保留案例嚴格前綴的案例，不改變覆蓋的義務；同一個效果有多條等長的最短路徑時，選到哪一條由名稱順序決定（D337 已允許見證路徑不同），所以能併掉的數量會不同。有行為 error 的模型只比「無效」這個判定，回報哪一個錯誤、停下前列出的 warning 由探索順序決定，不比；預算邊界上，「行為 error」和「檢查沒有完成」可能因探索順序而不同。ID 命名下改 `key` 不改變任何輸出，這條不變；不改 bedrock | [11](domains/11-semantic-spec.md)、[plan/phase-1](../plan/phase-1.md) |
+| D352 | MCP 寫入 Lifecycle 的 key 檢視時，元素帶的 `id` 在這份 Lifecycle 裡找不到，只要是格式正確的小寫 UUIDv7、而且這份 Lifecycle 裡沒有其他元素使用，就當成這個元素的 ID（新元素用它，不另外配發）。理由：D230 衝突時把自己的版本寫回、或同一個變更集刪掉元素後帶原本的 ID 加回來，引用不會斷；ID 只要求在一份 Lifecycle 內不重複（D57、D323）。別種元素正在使用的 ID、同一次寫入重複明寫的 ID 照舊拒絕，格式不對照舊拒絕。取代 11 §7.2「不認得的 id 拒絕」的推得 | [11](domains/11-semantic-spec.md)、[plan/phase-1](../plan/phase-1.md) |
+| D353 | MCP 回應裡所有 Lifecycle 診斷的位置（寫入回應的建議性診斷、`get_semantic_node` 的檢查結果、搜尋的 `fields` 等）一律換成 key 檢視的名稱位置，和 Agent 寫入的格式一致；validate（看檔案、擋 merge 的那一層）和存放的資料維持元素格式的 ID 位置。取代 11 §7.2 診斷位置推得裡對 MCP 的部分 | [11](domains/11-semantic-spec.md)、[plan/phase-1](../plan/phase-1.md) |
 
 ## 既有、可以重用的決策
 
