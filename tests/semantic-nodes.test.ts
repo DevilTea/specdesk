@@ -268,6 +268,8 @@ describe('relation targets are checked at write time (11 §2, 21 §3–§4, D110
 			['rule constrains a story', createSemanticNode(engine, 'rule', rule(g.featureId, { constrains: [g.storyId] })), '/constrains/0', 'story'],
 			['rule constrains a scenario', createSemanticNode(engine, 'rule', rule(g.featureId, { constrains: [sc.id] })), '/constrains/0', 'scenario'],
 		]
+		// 每個嘗試一建立就開始跑，先接住拒絕，下面逐一檢查，不留下未處理的 rejection（時序不定，CI 上才出現）。
+		for (const [, attempt] of cases) attempt.catch(() => undefined)
 		for (const [label, attempt, path, kind] of cases) {
 			const error = await refusal(attempt)
 			expect(error.diagnostics, label).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path })])
@@ -334,6 +336,7 @@ describe('relation targets are checked at write time (11 §2, 21 §3–§4, D110
 			[createSemanticNode(engine, 'scenario', scenario([g.ruleId, g.featureId, g.ruleId])), '/demonstrates/2'],
 			[createSemanticNode(engine, 'rule', rule(g.otherFeatureId, { constrains: [g.ruleId, g.ruleId] })), '/constrains/1'],
 		]
+		for (const [attempt] of cases) attempt.catch(() => undefined)
 		for (const [attempt, path] of cases) {
 			const error = await refusal(attempt)
 			// 位置是呼叫端寫的位置（排序之前）：重複的是第二次出現的那一個。
