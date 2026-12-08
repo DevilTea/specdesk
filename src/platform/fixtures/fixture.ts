@@ -87,5 +87,5 @@ export const FIXTURE_COLLECTION: ResourceCollectionDefinition = Object.freeze({
 export const FIXTURE_INDEX_CONTRIBUTOR: IndexContributor = Object.freeze({
 	kind: FIXTURE_RESOURCE_KIND,
 	directory: FIXTURE_DIRECTORY,
-	extract: (resource: IndexedResource): ContributedResource => ({ diagnostics: validateFixtureData(resource.data), nodes: [], references: [] }),
+	extract: (resource: IndexedResource): ContributedResource => ({ diagnostics: validateFixtureData(resource.data), references: [] }),
 })

@@ -22,6 +22,7 @@ import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { semanticBatchSchema } from '../src/server/semantic-http'
 import { commitAll, git } from './support/git'
 import { withoutLifecycleChecks } from './support/lifecycle-checks'
+import { featureWithRules, softDelete } from './support/semantic'
 import { makeStorageProject } from './support/storage-project'
 
 // 驗收依據（P1-21，docs/plan/phase-1.md）：「改模型讓某條 `eventPath` 走不通時，那個 Scenario 出現診斷」。其他行為照 RFC：
@@ -127,11 +128,11 @@ async function updateModel(engine: FileNativePersistence, id: string, model: Mod
 	await applySemanticBatch(engine, { operations: [{ op: 'update', id, data: lifecycle(model) }], expectedRevisions: { [id]: stored.revision } })
 }
 
-/** 一個 Feature（兩條 Rule）、一個 Contract（一條 Clause）。 */
+/** 一個 Feature（兩條 Rule）、一個共用政策 Feature（一條 Rule，D336 之前是 Contract 和 Clause）。 */
 async function targets(engine: FileNativePersistence) {
-	const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '鎖住的門打不開' }, { statement: '關著的門可以開' }] })
-	const contract = await createSemanticNode(engine, 'contract', { title: 'CLI', summary: 'door CLI', constrains: [feature.id], clauses: [{ statement: 'CLI 回報門的狀態' }] })
-	return { featureId: feature.id, ruleId: feature.data.rules[0]!.id, otherRuleId: feature.data.rules[1]!.id, contractId: contract.id, clauseId: contract.data.clauses[0]!.id }
+	const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' }, [{ statement: '鎖住的門打不開' }, { statement: '關著的門可以開' }])
+	const policy = await featureWithRules(engine, { title: 'CLI', summary: 'door CLI' }, [{ statement: 'CLI 回報門的狀態', constrains: [feature.id] }])
+	return { featureId: feature.id, ruleId: feature.rules[0]!, otherRuleId: feature.rules[1]!, policyId: policy.id, policyRuleId: policy.rules[0]! }
 }
 
 describe('the eventPath format and write-time refusals (11 §2, §7.5)', () => {
@@ -185,15 +186,15 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 		const { engine, repo } = await setup()
 		const ids = await targets(engine)
 		const lifecycleId = await createLifecycle(engine)
-		const created = await createSemanticNode(engine, 'scenario', scenario([ids.ruleId, ids.clauseId, ids.featureId], { lifecycleId, events: ['open', 'lock', 'unlock', 'close'] }))
+		const created = await createSemanticNode(engine, 'scenario', scenario([ids.ruleId, ids.policyRuleId, ids.featureId], { lifecycleId, events: ['open', 'lock', 'unlock', 'close'] }))
 		const file = `semantic/scenarios/${created.id}.json`
 		expect(await validate(engine)).toEqual([])
 		const read = await readSemanticNodeById(engine, created.id)
 		expect(read.view!.replay).toEqual({ lifecycleId, status: 'walked', checked: true, reached: ['closed'], findings: [] })
-		// 「經過檢查」標在 Rule 和 Clause 的 Scenario 格；Feature 不是矩陣的列。
+		// 「經過檢查」標在 Rule 的 Scenario 格；Feature 不是矩陣的列。
 		expect(checkedScenarioCells(await indexOf(engine))).toEqual([
 			{ nodeId: ids.ruleId, nodeKind: 'rule', scenarioId: created.id, lifecycleId },
-			{ nodeId: ids.clauseId, nodeKind: 'clause', scenarioId: created.id, lifecycleId },
+			{ nodeId: ids.policyRuleId, nodeKind: 'rule', scenarioId: created.id, lifecycleId },
 		].sort((a, b) => a.nodeId < b.nodeId ? -1 : 1))
 		// 結構性引用進衍生索引（Impact 用），兩層解析由 contributor 做，不另外報 validation.target_missing。
 		expect((await indexOf(engine)).referencesTo(lifecycleId).map(item => [item.relation, item.category, item.source.id, item.path, item.resolvedBy])).toEqual([['eventPath.lifecycle', 'structural', created.id, '/eventPath/lifecycleId', 'contributor']])
@@ -365,20 +366,18 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 		expect(replayEventPath({ lifecycleId, events: [...events, 'flip'] }, { deleted: false, model })).toMatchObject({ status: 'walked', reached: expect.arrayContaining(['m0=on']) })
 	})
 
-	it('lists only live Rules and Clauses as checked cells (11 §6, D252)', async () => {
+	it('lists only live Rules as checked cells (11 §6, D58; 11 §2〔推得：D58、D321〕)', async () => {
 		const { engine } = await setup()
 		const ids = await targets(engine)
 		const lifecycleId = await createLifecycle(engine)
-		await createSemanticNode(engine, 'scenario', scenario([ids.ruleId, ids.otherRuleId, ids.contractId], { lifecycleId, events: ['open'] }))
+		await createSemanticNode(engine, 'scenario', scenario([ids.ruleId, ids.otherRuleId, ids.policyId], { lifecycleId, events: ['open'] }))
 		const cells = () => indexOf(engine).then(index => checkedScenarioCells(index).map(cell => cell.nodeId).sort())
 		expect(await cells()).toEqual([ids.ruleId, ids.otherRuleId].sort())
 		// 軟刪除一條 Rule：它的格子不列。
-		const feature = (await readSemanticNode(engine, 'feature', ids.featureId))!
-		expect((await updateSemanticNode(engine, 'feature', { id: ids.featureId, expectedRevision: feature.revision, data: { ...feature.data, rules: [{ id: ids.ruleId, deleted: true }, ...feature.data.rules.filter(rule => rule.id !== ids.ruleId)] } })).ok).toBe(true)
+		await softDelete(engine, 'rule', ids.ruleId)
 		expect(await cells()).toEqual([ids.otherRuleId])
-		// 整個 Feature 軟刪除：裡面的 Rule 都不列。
-		const current = (await readSemanticNode(engine, 'feature', ids.featureId))!
-		expect((await deleteSemanticNode(engine, 'feature', { id: ids.featureId, expectedRevision: current.revision })).ok).toBe(true)
+		// 整個 Feature 軟刪除：它的 Rule 實際上都算已刪除，不列。
+		await softDelete(engine, 'feature', ids.featureId)
 		expect(await cells()).toEqual([])
 	})
 

@@ -7,16 +7,17 @@ import { buildDerivedIndex, clearDerivedIndexCache, type DerivedIndex } from '..
 import { clearSnapshotDigestCache, engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { pinDigestOf } from '../src/platform/impact/semantic-diff'
 import type { Anchor } from '../src/platform/semantic/anchors'
-import { applySemanticBatch, SemanticBatchError, type SemanticOperation } from '../src/platform/semantic/batch'
+import { applySemanticBatch, type SemanticOperation } from '../src/platform/semantic/batch'
 import { anchorCell, clearCoverageCaches, computeCoverage, LIFECYCLE_ANALYSIS_ASSUMPTIONS, lifecycleFacts, lifecycleView, necessaryAssertionFailures, type CoverageDecision, type CoverageReport, type CoverageRow, type LifecycleView } from '../src/platform/semantic/coverage'
 import type { DecisionTable } from '../src/platform/semantic/decision-table'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { lifecycleDigest } from '../src/platform/semantic/lifecycle'
-import { createSemanticNode, readSemanticNode, updateSemanticNode } from '../src/platform/semantic/nodes'
+import { createSemanticNode } from '../src/platform/semantic/nodes'
 import { SemanticValidationError } from '../src/platform/semantic/schema'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { softDelete, updateRule } from './support/semantic'
 import { makeStorageProject } from './support/storage-project'
 
 // 驗收依據（P1-15，docs/plan/phase-1.md）：
@@ -31,10 +32,10 @@ import { makeStorageProject } from './support/storage-project'
 // - 11 §6 的表（D264）：Scenario `demonstrates`、通過檢查器的決策表、invariant 錨點、人在 review 接受的其他依據；「檢查通過」的三個
 //   條件（D279）：錨定處在衍生路徑上、Lifecycle 的檢查有完成、沒有未豁免的必要 assertion FAIL（只有標成必要的才算，D277）。
 // - D278：「接受為驗證依據」和豁免都是綁定 digest 的 Decision，內容改變就失效；Lifecycle 的豁免綁 `model` 的 digest，只改外殼不失效。
-// - D267、D280：`definition: true` 只在 Rule 上、只存 true，覆蓋排除它。
+// - D267、D280：`definition: true` 只在 Rule 上、只存 true，覆蓋排除它（F-02 改成名詞）。
 // - 11 §6：檢查標示的三種來源（重放成功、錨定的事件在衍生路徑上而且沒有 assertion FAIL、決策表通過檢查器），標示寫出實際檢查了什麼
 //   （D265）。追溯矩陣的欄位：Scenario 欄、Lifecycle 欄；決策表和其他依據標在列上。
-// - D252：已軟刪除的 Rule、Scenario 不算。
+// - D58：已軟刪除的 Rule、Scenario 不算；所屬的 Feature 已軟刪除的 Rule 實際上也算已刪除（11 §2〔推得：D58、D321〕），不算。
 
 const cleanup: string[] = []
 afterEach(async () => {
@@ -101,37 +102,29 @@ const steps = [{ keyword: 'when' as const, text: '開門' }, { keyword: 'then' a
 /** 一份涵蓋每一種依據和缺口的規格（tmp 代號 → ID）。 */
 async function fixture(engine: FileNativePersistence, model: Model = doorModel()): Promise<Record<string, string>> {
 	const L = 'tmp:door'
-	const rule = (alias: string, extra: Record<string, unknown> = {}) => ({ statement: alias.slice(4), alias, ...extra })
+	const rule = (alias: string, extra: Record<string, unknown> = {}, parent = 'tmp:f'): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent, statement: alias.slice(4), ...extra } })
 	const operations: SemanticOperation[] = [
 		{ op: 'create', kind: 'lifecycle', alias: L, data: lifecycle(model, '門', { unlock: { condition: true } }) },
-		{
-			op: 'create',
-			kind: 'feature',
-			alias: 'tmp:f',
-			data: {
-				title: '門禁',
-				summary: '門的行為',
-				rules: [
-					rule('tmp:invariantState', { anchors: [anchor(L, 'invariant', { state: 'locked' })] }),
-					rule('tmp:invariantEvent', { anchors: [anchor(L, 'invariant', { event: 'lock' })] }),
-					rule('tmp:invariantUnreachable', { anchors: [anchor(L, 'invariant', { state: 'broken' })] }),
-					rule('tmp:permission', { anchors: [anchor(L, 'permission', { event: 'lock' })] }),
-					rule('tmp:data', { anchors: [anchor(L, 'data', { event: 'open' })] }),
-					rule('tmp:condition', { anchors: [anchor(L, 'condition', { event: 'unlock' })] }),
-					rule('tmp:tableEmpty', { decisionTable: EMPTY }),
-					rule('tmp:scenario'),
-					rule('tmp:blockedScenario'),
-					rule('tmp:tablePasses', { decisionTable: PASSING }),
-					rule('tmp:tableGap', { decisionTable: WITH_GAP }),
-					rule('tmp:tableContradiction', { decisionTable: CONTRADICTORY }),
-					rule('tmp:tableOnLifecycle', { decisionTable: { conditions: [{ name: 'door', lifecycleId: L }], outputs: [{ name: 'allowed', domain: ['yes', 'no'] }], hitPolicy: 'unique', rules: [{ id: 'any', when: {}, then: { allowed: 'yes' } }] } }),
-					rule('tmp:definition', { definition: true }),
-					rule('tmp:several', { anchors: [anchor(L, 'invariant', { state: 'opened' }), anchor(L, 'permission', { event: 'close' })], decisionTable: PASSING }),
-					rule('tmp:nothing'),
-				],
-			},
-		},
-		{ op: 'create', kind: 'contract', alias: 'tmp:c', data: { title: '門的契約', summary: '關門', constrains: ['tmp:f'], clauses: [{ statement: 'clause', alias: 'tmp:clause', anchors: [anchor(L, 'invariant', { event: 'close' })] }] } },
+		{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門禁', summary: '門的行為' } },
+		rule('tmp:invariantState', { anchors: [anchor(L, 'invariant', { state: 'locked' })] }),
+		rule('tmp:invariantEvent', { anchors: [anchor(L, 'invariant', { event: 'lock' })] }),
+		rule('tmp:invariantUnreachable', { anchors: [anchor(L, 'invariant', { state: 'broken' })] }),
+		rule('tmp:permission', { anchors: [anchor(L, 'permission', { event: 'lock' })] }),
+		rule('tmp:data', { anchors: [anchor(L, 'data', { event: 'open' })] }),
+		rule('tmp:condition', { anchors: [anchor(L, 'condition', { event: 'unlock' })] }),
+		rule('tmp:tableEmpty', { decisionTable: EMPTY }),
+		rule('tmp:scenario'),
+		rule('tmp:blockedScenario'),
+		rule('tmp:tablePasses', { decisionTable: PASSING }),
+		rule('tmp:tableGap', { decisionTable: WITH_GAP }),
+		rule('tmp:tableContradiction', { decisionTable: CONTRADICTORY }),
+		rule('tmp:tableOnLifecycle', { decisionTable: { conditions: [{ name: 'door', lifecycleId: L }], outputs: [{ name: 'allowed', domain: ['yes', 'no'] }], hitPolicy: 'unique', rules: [{ id: 'any', when: {}, then: { allowed: 'yes' } }] } }),
+		rule('tmp:definition', { definition: true }),
+		rule('tmp:several', { anchors: [anchor(L, 'invariant', { state: 'opened' }), anchor(L, 'permission', { event: 'close' })], decisionTable: PASSING }),
+		rule('tmp:nothing'),
+		// 共用政策 Feature 的 Rule（D336：原本的 Clause 改寫成 Rule），用 constrains 連到門禁。
+		{ op: 'create', kind: 'feature', alias: 'tmp:c', data: { title: '門的政策', summary: '關門' } },
+		rule('tmp:clause', { anchors: [anchor(L, 'invariant', { event: 'close' })], constrains: ['tmp:f'] }, 'tmp:c'),
 		{ op: 'create', kind: 'scenario', alias: 'tmp:walks', data: { title: '開門再鎖上', steps, demonstrates: ['tmp:scenario', 'tmp:several', 'tmp:f'], eventPath: { lifecycleId: L, events: ['open', 'lock'] } } },
 		{ op: 'create', kind: 'scenario', alias: 'tmp:blocked', data: { title: '直接鎖上', steps, demonstrates: ['tmp:blockedScenario'], eventPath: { lifecycleId: L, events: ['lock'] } } },
 	]
@@ -160,7 +153,7 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 			expect(row.lifecycle.map(cell => cell.status)).toEqual(['derived_path_evidence'])
 			expect(row.evidence[0]!.assumptions).toEqual(LIFECYCLE_ANALYSIS_ASSUMPTIONS)
 		}
-		expect(rowOf(report, ids['tmp:clause']!).nodeKind).toBe('clause')
+		expect(rowOf(report, ids['tmp:clause']!)).toMatchObject({ nodeKind: 'rule', parent: ids['tmp:c'], file: `semantic/rules/${ids['tmp:clause']}.json` })
 		// 錨定的狀態不在衍生路徑上 → 不算。
 		expect(status('tmp:invariantUnreachable')).toBe('gap')
 		expect(rowOf(report, ids['tmp:invariantUnreachable']!).lifecycle.map(cell => cell.status)).toEqual(['not_on_derived_path'])
@@ -267,7 +260,8 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 		const engine = await setup()
 		const created = await applySemanticBatch(engine, { operations: [
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:ring', data: lifecycle(ringModel(12), '環') },
-			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '環', summary: '切換', rules: [{ statement: '切換之後', alias: 'tmp:r', anchors: [anchor('tmp:ring', 'invariant', { event: 'e0' }), anchor('tmp:ring', 'permission', { event: 'e1' })] }] } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '環', summary: '切換' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '切換之後', anchors: [anchor('tmp:ring', 'invariant', { event: 'e0' }), anchor('tmp:ring', 'permission', { event: 'e1' })] } },
 		] })
 		const row = rowOf(await computeCoverage(await indexOf(engine)), created.aliases['tmp:r']!)
 		expect(row.status).toBe('gap')
@@ -290,18 +284,21 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 		expect(rowOf(report, ids['tmp:scenario']!).scenarios).toEqual([{ scenarioId: ids['tmp:walks'] }])
 	})
 
-	it('leaves deleted Rules out and stops counting a deleted Scenario (D252)', async () => {
+	it('leaves deleted Rules and the Rules of a deleted Feature out, and stops counting a deleted Scenario (D58; 11 §2〔推得：D58、D321〕)', async () => {
 		const engine = await setup()
 		const ids = await fixture(engine)
 		const scenario = (await engine.collection('scenario').read(ids['tmp:walks']!))!
 		expect((await engine.collection('scenario').delete({ id: ids['tmp:walks']!, expectedRevision: scenario.revision })).ok).toBe(true)
-		const feature = (await readSemanticNode(engine, 'feature', ids['tmp:f']!))!
-		const rules = feature.data.rules.map(rule => rule.id === ids['tmp:nothing'] ? { id: rule.id, deleted: true as const } : rule)
-		expect((await updateSemanticNode(engine, 'feature', { id: feature.id, expectedRevision: feature.revision, data: { ...feature.data, rules } })).ok).toBe(true)
+		await softDelete(engine, 'rule', ids['tmp:nothing']!)
 		const report = await computeCoverage(await indexOf(engine))
 		expect(report.rows.some(row => row.nodeId === ids['tmp:nothing'])).toBe(false)
 		expect(rowOf(report, ids['tmp:scenario']!).status).toBe('gap')
 		expect(kinds(rowOf(report, ids['tmp:several']!))).toEqual(['decision_table', 'invariant_anchor'])
+		// 共用政策 Feature 軟刪除：它的 Rule 實際上算已刪除，不在覆蓋裡。
+		expect(report.rows.some(row => row.nodeId === ids['tmp:clause'])).toBe(true)
+		await softDelete(engine, 'feature', ids['tmp:c']!)
+		clearCoverageCaches()
+		expect((await computeCoverage(await indexOf(engine))).rows.some(row => row.nodeId === ids['tmp:clause'])).toBe(false)
 	})
 })
 
@@ -316,7 +313,7 @@ describe('domain definition Rules (D267, D280)', () => {
 		expect(rowOf(report, ids['tmp:nothing']!).definition).toBe(false)
 	})
 
-	it('stores definition only as true on a Rule, treats false as absent and refuses it on a Clause', async () => {
+	it('stores definition only as true on a Rule and treats false as absent', async () => {
 		const engine = await setup()
 		const refusal = async (promise: Promise<unknown>) => {
 			try {
@@ -328,26 +325,15 @@ describe('domain definition Rules (D267, D280)', () => {
 			}
 			throw new Error('expected a refusal')
 		}
-		expect(await refusal(createSemanticNode(engine, 'feature', { title: 'D', summary: 'd', rules: [{ statement: 'A', definition: 'yes' as never }] }))).toEqual([['semantic.invalid_value', '/rules/0/definition']])
-		const created = await createSemanticNode(engine, 'feature', { title: 'D', summary: 'd', rules: [{ statement: 'A', definition: true }, { statement: 'B', definition: false }] })
-		expect(created.data.rules.map(rule => rule.definition)).toEqual([true, undefined])
-		expect(await refusal(createSemanticNode(engine, 'contract', { title: 'C', summary: 'c', constrains: [created.id], clauses: [{ statement: 'X', definition: true } as never] }))).toEqual([['semantic.unknown_field', '/clauses/0/definition']])
-		expect(await refusal(createSemanticNode(engine, 'contract', { title: 'C', summary: 'c', constrains: [created.id], clauses: [{ statement: 'X', definition: false } as never] }))).toEqual([['semantic.unknown_field', '/clauses/0/definition']])
-	})
-
-	it('refuses to move a definition Rule into a Contract until the flag is cleared (a Clause has no definition field)', async () => {
-		const engine = await setup()
-		const feature = await createSemanticNode(engine, 'feature', { title: 'D', summary: 'd', rules: [{ statement: '詞彙', definition: true }] })
-		const contract = await createSemanticNode(engine, 'contract', { title: 'C', summary: 'c', constrains: [feature.id], clauses: [] })
-		const ruleId = feature.data.rules[0]!.id
-		try {
-			await applySemanticBatch(engine, { operations: [{ op: 'move', id: ruleId, to: contract.id }], expectedRevisions: { [feature.id]: feature.revision, [contract.id]: contract.revision } })
-			throw new Error('expected a refusal')
-		}
-		catch (error) {
-			if (!(error instanceof SemanticBatchError)) throw error
-			expect(error.diagnostics.map(item => item.code)).toEqual(['semantic.conversion_drops_field'])
-		}
+		const feature = await createSemanticNode(engine, 'feature', { title: 'D', summary: 'd' })
+		expect(await refusal(createSemanticNode(engine, 'rule', { parent: feature.id, statement: 'A', definition: 'yes' as never }))).toEqual([['semantic.invalid_value', '/definition']])
+		const flagged = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: 'A', definition: true })
+		const plain = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: 'B', definition: false })
+		expect([flagged.data.definition, plain.data.definition]).toEqual([true, undefined])
+		// D336 之後沒有 Clause：任何 Rule 都可以帶這個標示，搬到別的 Feature 照樣保留。
+		const other = await createSemanticNode(engine, 'feature', { title: 'E', summary: 'e' })
+		await applySemanticBatch(engine, { operations: [{ op: 'move', id: flagged.id, parent: other.id }], expectedRevisions: { [flagged.id]: flagged.revision } })
+		expect((await engine.collection('rule').read(flagged.id))!.data).toMatchObject({ parent: other.id, definition: true })
 	})
 })
 
@@ -372,9 +358,7 @@ describe('human-accepted evidence and waivers bound to a digest (D278)', () => {
 		expect(rowOf(await computeCoverage(index, { decisions: decisions({ id: 'd4', kind: 'accept_as_evidence', digest }) }), target).status).toBe('gap')
 
 		// 改了 Rule 的內容之後，同一筆 Decision 失效。
-		const feature = (await readSemanticNode(engine, 'feature', ids['tmp:f']!))!
-		const rules = feature.data.rules.map(rule => rule.id === target ? { ...rule, statement: '改過的內容' } : rule)
-		expect((await updateSemanticNode(engine, 'feature', { id: feature.id, expectedRevision: feature.revision, data: { ...feature.data, rules } })).ok).toBe(true)
+		await updateRule(engine, target, data => ({ ...data, statement: '改過的內容' }))
 		clearDerivedIndexCache()
 		const changed = await indexOf(engine)
 		expect(rowOf(await computeCoverage(changed, { decisions: decisions({ id: 'd1', kind: 'accept_as_evidence', digest }), nodeDigest: id => pinDigestOf(changed, PRODUCT_IMPACT_POLICY, id) }), target).status).toBe('gap')

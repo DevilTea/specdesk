@@ -134,13 +134,14 @@ describe('{{ref:<ID>}} in statements (21 §2, D243, D250)', () => {
 		expect(statementLabel(`${'字'.repeat(70)}{{ref:${id}}}${'字'.repeat(20)}`)).toBe(`${'字'.repeat(70)}…`)
 	})
 
-	it('refuses a malformed marker in a Rule or Clause statement, and parses no other field (11 §2, 21 §2)', () => {
-		const [featureId, ruleId, contractId, clauseId] = [newId(), newId(), newId(), newId()]
-		expect(validateSemanticData('feature', featureId, { title: '變更集', summary: '{{ref:x}}', rules: [{ id: ruleId, statement: '見 {{ref:x}}', notes: '{{ref:y}}' }] }))
-			.toEqual([expect.objectContaining({ code: 'semantic.invalid_text_ref', path: '/rules/0/statement' })])
-		expect(validateSemanticData('contract', contractId, { title: 'CLI', summary: 's', constrains: [featureId], clauses: [{ id: clauseId, statement: `{{ref:${ruleId}}}` }, { id: newId(), statement: '{{ref:' }] }))
-			.toEqual([expect.objectContaining({ code: 'semantic.invalid_text_ref', path: '/clauses/1/statement' })])
-		expect(validateSemanticData('scenario', newId(), { title: '{{ref:x}}', steps: [{ keyword: 'when', text: '{{ref:x}}' }, { keyword: 'then', text: 'ok' }], demonstrates: [ruleId] })).toEqual([])
-		expect(validateSemanticData('feature', featureId, { title: '變更集', summary: 's', rules: [{ id: ruleId, statement: `見 {{ref:${clauseId}}}` }] })).toEqual([])
+	it('refuses a malformed marker in a Rule statement, and parses no other field (11 §2, 21 §2)', () => {
+		const [featureId, ruleId, otherId] = [newId(), newId(), newId()]
+		expect(validateSemanticData('rule', { parent: featureId, rank: 'V', statement: '見 {{ref:x}}', notes: '{{ref:y}}' }))
+			.toEqual([expect.objectContaining({ code: 'semantic.invalid_text_ref', path: '/statement' })])
+		expect(validateSemanticData('rule', { parent: featureId, rank: 'V', statement: '{{ref:' }))
+			.toEqual([expect.objectContaining({ code: 'semantic.invalid_text_ref', path: '/statement' })])
+		expect(validateSemanticData('feature', { title: '變更集', summary: '{{ref:x}}' })).toEqual([])
+		expect(validateSemanticData('scenario', { title: '{{ref:x}}', steps: [{ keyword: 'when', text: '{{ref:x}}' }, { keyword: 'then', text: 'ok' }], demonstrates: [ruleId] })).toEqual([])
+		expect(validateSemanticData('rule', { parent: featureId, rank: 'V', statement: `見 {{ref:${otherId}}}` })).toEqual([])
 	})
 })

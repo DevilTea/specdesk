@@ -29,8 +29,6 @@ export type ImpactListedNode = Readonly<{
 	id: string
 	kind: string
 	file: string
-	/** 內嵌節點所在的資源。 */
-	owner?: string
 	/** 開的時候已經軟刪除（21 §5：已軟刪除的引用方照樣列出並標明）。 */
 	deleted: boolean
 	via: readonly ImpactVia[]
@@ -105,7 +103,7 @@ export function normalizeImpactThreadData(data: ImpactThreadData): ImpactThreadD
 	}
 }
 
-/** 寫進資料庫和歸檔檔案的 JSON（欄位依字母排序由寫入端處理；`owner`、`reopened`、`confirmation` 沒有時不寫）。 */
+/** 寫進資料庫和歸檔檔案的 JSON（欄位依字母排序由寫入端處理；`reopened`、`confirmation` 沒有時不寫）。 */
 export function impactThreadJson(data: ImpactThreadData): Record<string, unknown> {
 	return jsonAsIs(normalizeImpactThreadData(data))
 }
@@ -113,7 +111,7 @@ export function impactThreadJson(data: ImpactThreadData): Record<string, unknown
 function jsonAsIs(normalized: ImpactThreadData): Record<string, unknown> {
 	return {
 		category: normalized.category,
-		affected: normalized.affected.map(node => ({ id: node.id, kind: node.kind, file: node.file, ...(node.owner === undefined ? {} : { owner: node.owner }), deleted: node.deleted, via: node.via.map(item => ({ changed: item.changed, relation: item.relation, direction: item.direction })) })),
+		affected: normalized.affected.map(node => ({ id: node.id, kind: node.kind, file: node.file, deleted: node.deleted, via: node.via.map(item => ({ changed: item.changed, relation: item.relation, direction: item.direction })) })),
 		upstream: normalized.upstream.map(item => ({ id: item.id, kind: item.kind, category: item.category })),
 		...(normalized.reopened
 			? { reopened: { previous: normalized.reopened.previous.map(item => ({ thread: item.thread, base: item.base, head: item.head })), modified: normalized.reopened.modified.map(item => ({ id: item.id, kind: item.kind, category: item.category, status: item.status, before: item.before, after: item.after })) } }
@@ -182,7 +180,7 @@ export function parseImpactThreadData(value: unknown, path: string, issue: (path
 	if (affectedRaw.length === 0) fail(`${path}/affected`, 'lists at least one affected node.')
 	const affected: ImpactListedNode[] = affectedRaw.map((item, index) => {
 		const at = `${path}/affected/${index}`
-		const node = keys(item, at, ['id', 'kind', 'file', 'deleted', 'via'], ['owner'])
+		const node = keys(item, at, ['id', 'kind', 'file', 'deleted', 'via'])
 		if (!node) return { id: '', kind: '', file: '', deleted: false, via: [] }
 		if (typeof node.deleted !== 'boolean') fail(`${at}/deleted`, 'must be true or false.')
 		const via = list(node.via, `${at}/via`, IMPACT_VIA_MAX).map((entry, position) => {
@@ -196,7 +194,6 @@ export function parseImpactThreadData(value: unknown, path: string, issue: (path
 			id: text(node.id, `${at}/id`, 100),
 			kind: text(node.kind, `${at}/kind`, 64),
 			file: text(node.file, `${at}/file`, 1024),
-			...(node.owner === undefined ? {} : { owner: text(node.owner, `${at}/owner`, 100) }),
 			deleted: node.deleted === true,
 			via,
 		}

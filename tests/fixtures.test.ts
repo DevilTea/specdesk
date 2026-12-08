@@ -190,28 +190,29 @@ describe('Scenario references to example data (11 §2, 21 §2, §4, D91, D110, D
 			[[a, a], 'semantic.duplicate_relation', '/fixtures/1'],
 		]
 		for (const [value, code, path] of cases) {
-			expect(validateSemanticData('scenario', newId(), { ...scenario(), fixtures: value }), JSON.stringify(value)).toEqual([expect.objectContaining({ code, path })])
+			expect(validateSemanticData('scenario', { ...scenario(), fixtures: value }), JSON.stringify(value)).toEqual([expect.objectContaining({ code, path })])
 			const error = await refusal(createSemanticNode(engine, 'scenario', { ...scenario(), fixtures: value } as SemanticInput['scenario']))
 			expect(error).toBeInstanceOf(SemanticValidationError)
 		}
 		// 只有 Scenario 有這個欄位。
-		expect(validateSemanticData('story', newId(), { title: 't', actor: 'a', goal: 'g', value: 'v', motivates: [newId()], fixtures: [a] })).toEqual([expect.objectContaining({ code: 'semantic.unknown_field', path: '/fixtures' })])
+		expect(validateSemanticData('story', { title: 't', actor: 'a', goal: 'g', value: 'v', motivates: [newId()], fixtures: [a] })).toEqual([expect.objectContaining({ code: 'semantic.unknown_field', path: '/fixtures' })])
 	})
 
 	it('indexes a Scenario\'s fixtures as structural references, which validate clean while the datasets are live', async () => {
 		const { engine } = await setup()
-		const feature = await createSemanticNode(engine, 'feature', { title: '專案列表', summary: '列出專案', rules: [{ statement: '登入後列出專案' }] })
+		const feature = await createSemanticNode(engine, 'feature', { title: '專案列表', summary: '列出專案' })
+		const rule = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: '登入後列出專案' })
 		const fixture = await fixtures(engine).create({ name: '三個專案', value: [1, 2, 3] })
-		const created = await createSemanticNode(engine, 'scenario', scenario([fixture.id], [feature.data.rules[0]!.id]))
+		const created = await createSemanticNode(engine, 'scenario', scenario([fixture.id], [rule.id]))
 		const index = await indexOf(engine)
-		expect(index.resolve(fixture.id)).toEqual([expect.objectContaining({ kind: 'fixture', deleted: false, file: `fixtures/${fixture.id}.json`, embedded: false })])
+		expect(index.resolve(fixture.id)).toEqual([expect.objectContaining({ kind: 'fixture', deleted: false, file: `fixtures/${fixture.id}.json` })])
 		expect(index.referencesTo(fixture.id).map(item => [item.relation, item.category, item.source.id, item.path, item.allowed])).toEqual([['fixtures', 'structural', created.id, '/fixtures/0', ['fixture']]])
 		expect(await validateDerivedIndex(index)).toEqual([])
 	})
 
 	it('warns, without blocking the merge, when a Scenario refers to a soft-deleted dataset, and is clean again once it is restored (acceptance; D58, D110)', async () => {
 		const { engine } = await setup()
-		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [] })
+		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S' })
 		const fixture = await fixtures(engine).create({ name: 'x', value: 1 })
 		const created = await createSemanticNode(engine, 'scenario', scenario([fixture.id], [feature.id]))
 		const deleted = await fixtures(engine).delete({ id: fixture.id, expectedRevision: fixture.revision })
@@ -227,7 +228,7 @@ describe('Scenario references to example data (11 §2, 21 §2, §4, D91, D110, D
 
 	it('lets a write name a dataset that does not exist or is not example data, and reports it as an error that blocks the merge (D110, 21 §4)', async () => {
 		const { engine } = await setup()
-		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [] })
+		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S' })
 		const missing = newId()
 		const created = await createSemanticNode(engine, 'scenario', scenario([missing, feature.id], [feature.id]))
 		const diagnostics = await validate(engine)
@@ -240,7 +241,7 @@ describe('Scenario references to example data (11 §2, 21 §2, §4, D91, D110, D
 
 	it('only warns about a missing dataset while the Scenario itself is soft-deleted, and blocks again once it is restored (D257)', async () => {
 		const { engine } = await setup()
-		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [] })
+		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S' })
 		const missing = newId()
 		const created = await createSemanticNode(engine, 'scenario', scenario([missing], [feature.id]))
 		await deleteSemanticNode(engine, 'scenario', { id: created.id, expectedRevision: created.revision })
@@ -268,7 +269,7 @@ describe('Scenario references to example data (11 §2, 21 §2, §4, D91, D110, D
 		const { engine } = await setup()
 		const fixture = await fixtures(engine).create({ name: 'x', value: 1 })
 		const result = await applySemanticBatch(engine, { operations: [
-			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S', rules: [] } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
 			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { ...scenario(), demonstrates: ['tmp:f'], fixtures: [fixture.id, 'tmp:f'] } },
 		] })
 		const scenarioId = result.aliases['tmp:s']!
@@ -286,7 +287,7 @@ describe('Scenario references to example data (11 §2, 21 §2, §4, D91, D110, D
 		expect((relationAlias as SemanticBatchError).diagnostics[0]!.message).not.toContain('create_fixture')
 		// 範例資料的引用的訊息不說「relation」。
 		for (const value of [[fixture.id, fixture.id], Array.from({ length: 1001 }, () => newId()), ['x']]) {
-			const messages = validateSemanticData('scenario', newId(), { ...scenario(), fixtures: value }).map(item => item.message)
+			const messages = validateSemanticData('scenario', { ...scenario(), fixtures: value }).map(item => item.message)
 			expect(messages.length, JSON.stringify(value).slice(0, 40)).toBeGreaterThan(0)
 			for (const message of messages) expect(message).not.toMatch(/relation/iu)
 		}

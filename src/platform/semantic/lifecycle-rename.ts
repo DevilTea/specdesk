@@ -7,7 +7,7 @@ import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_NAME_PATTERN, LIFECYCLE_STAT
 /**
  * Lifecycle 的原子改名（P1-23；11 §7.6、20 §3、24 §1「通用的原子改名」，D57、D234、D250、D256）：member、狀態、事件名稱是保留名稱，
  * 錨點、決策表的條件、`eventPath` 都用它們，所以改名要在同一個交易裡更新所有引用。這個檔案是純函式：算出新的 Lifecycle 內容，以及
- * 舊名稱 → 新名稱的對照（{@link LifecycleRenameMap}），再用對照改寫 Rule、Clause、Scenario；讀檔、revision 和交易在 `batch.ts` 的
+ * 舊名稱 → 新名稱的對照（{@link LifecycleRenameMap}），再用對照改寫 Rule、Scenario（F-01 之後 Rule 是自己的檔案）；讀檔、revision 和交易在 `batch.ts` 的
  * `applyLifecycleRename`。
  *
  * **改模型**（11 §7.6，D234）：`renames` 原樣交給 merifold 0.2.0 的 `renameLifecycleConfig(config, renames)`。每一筆是
@@ -31,7 +31,7 @@ import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_NAME_PATTERN, LIFECYCLE_STAT
  *
  * **改寫的引用**（都以舊的模型解析；解析不到的引用原本就是 D110 的問題，原樣保留）：
  * - Lifecycle 的外殼：`events` 的 key、`states` 的 key（`<member 路徑>=<state>` 或狀態名稱）、`fold.member`、`fold.merge` 的 key 和值。
- * - Rule、Clause 的 `anchors[]`（`lifecycleId` 是這份 Lifecycle 的）：`event`、`state`。
+ * - Rule 的 `anchors[]`（`lifecycleId` 是這份 Lifecycle 的）：`event`、`state`。
  * - 決策表：引用這份 Lifecycle 的條件的 `member`，以及 `rules[].when`、`infeasible[].when` 裡那個條件的值（狀態名稱）；
  *   `guards[].event` 是同一個節點裡這份 Lifecycle 的 condition 錨點的事件時一起改（11 §7.3：guard 只寫事件名稱，屬於哪個 Lifecycle
  *   由同一條 Rule 的 condition 錨點決定；D274 保證同一個名稱不會同時指兩個 Lifecycle）。
@@ -228,7 +228,7 @@ function renameMap(model: unknown, renames: readonly LifecycleRename[], changes:
 }
 
 /**
- * 改寫一條 Rule 或 Clause 對這份 Lifecycle 的引用（錨點、決策表）。沒有任何改變時回傳 `undefined`，呼叫端就不寫這個節點。
+ * 改寫一條 Rule 對這份 Lifecycle 的引用（錨點、決策表）。沒有任何改變時回傳 `undefined`，呼叫端就不寫這個節點。
  */
 export function renameNodeReferences(node: Readonly<Record<string, unknown>>, lifecycleId: string, map: LifecycleRenameMap): Record<string, unknown> | undefined {
 	if (!map.changed) return undefined
@@ -306,17 +306,14 @@ function renameDecisionTable(table: Readonly<Record<string, unknown>>, lifecycle
 }
 
 /**
- * 一份 Feature、Contract、Scenario 的內容有沒有結構性地引用這份 Lifecycle（錨點、決策表條件、`eventPath`；包括已刪除的內嵌節點）。
- * 衝突中的資源兩邊的版本都用它判斷（D286〔推得〕）。
+ * 一份 Rule、Scenario 的內容有沒有結構性地引用這份 Lifecycle（錨點、決策表條件、`eventPath`）。衝突中的資源兩邊的版本都用它判斷
+ * （D286〔推得〕）。
  */
 export function referencesLifecycle(data: unknown, lifecycleId: string): boolean {
 	if (!isRecord(data)) return false
 	if (isRecord(data.eventPath) && data.eventPath.lifecycleId === lifecycleId) return true
-	const nodes = [...(Array.isArray(data.rules) ? data.rules : []), ...(Array.isArray(data.clauses) ? data.clauses : [])]
-	return nodes.some(node => isRecord(node) && (
-		(Array.isArray(node.anchors) && node.anchors.some(anchor => isRecord(anchor) && anchor.lifecycleId === lifecycleId))
-		|| (isRecord(node.decisionTable) && Array.isArray(node.decisionTable.conditions) && node.decisionTable.conditions.some(condition => isRecord(condition) && condition.lifecycleId === lifecycleId))
-	))
+	return (Array.isArray(data.anchors) && data.anchors.some(anchor => isRecord(anchor) && anchor.lifecycleId === lifecycleId))
+		|| (isRecord(data.decisionTable) && Array.isArray(data.decisionTable.conditions) && data.decisionTable.conditions.some(condition => isRecord(condition) && condition.lifecycleId === lifecycleId))
 }
 
 /** 改寫一個 Scenario 的 `eventPath`（指向這份 Lifecycle 時）。沒有任何改變時回傳 `undefined`。 */

@@ -395,21 +395,23 @@ describe('exporting derived Scenarios with the Gherkin export (11 §2, §7.5)', 
 		const created = await applySemanticBatch(engine, { operations: [
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data },
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:other', data: { ...door(), subject: { title: '另一扇門', summary: 'S' } } },
-			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: 'S', rules: [{ statement: '關著的門可以開', alias: 'tmp:r', anchors: [{ lifecycleId: 'tmp:l', event: 'open', kind: 'invariant' }] }, { statement: '之後刪掉', alias: 'tmp:gone', anchors: [{ lifecycleId: 'tmp:other', event: 'open', kind: 'invariant' }] }] } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: 'S' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '關著的門可以開', anchors: [{ lifecycleId: 'tmp:l', event: 'open', kind: 'invariant' }] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:gone', data: { parent: 'tmp:f', statement: '之後刪掉', anchors: [{ lifecycleId: 'tmp:other', event: 'open', kind: 'invariant' }] } },
 			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '開門', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: ['tmp:r'] } },
 		] })
 		const featureId = created.aliases['tmp:f']!
-		const feature = (await engine.collection('feature').read(featureId))!
-		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: created.aliases['tmp:gone']! }], expectedRevisions: { [featureId]: feature.revision } })
+		const goneId = created.aliases['tmp:gone']!
+		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: goneId }], expectedRevisions: { [goneId]: (await engine.collection('rule').read(goneId))!.revision } })
 		return { lifecycleId: created.aliases['tmp:l']!, otherId: created.aliases['tmp:other']!, featureId, ruleId: created.aliases['tmp:r']!, scenarioId: created.aliases['tmp:s']! }
 	}
 
 	it('adds one derived file per Lifecycle the scope anchors, after the hand-written file, only when asked (acceptance)', async () => {
 		const { engine } = await openEngine()
 		const { lifecycleId, featureId } = await spec(engine)
-		const plain = await exportGherkin(engine, { kind: 'feature', id: featureId })
+		const plain = await exportGherkin(engine, { id: featureId })
 		expect(plain.files.map(file => file.name)).toEqual([`${featureId}.feature`])
-		const both = await exportGherkin(engine, { kind: 'feature', id: featureId, derived: 'true' })
+		const both = await exportGherkin(engine, { id: featureId, derived: 'true' })
 		expect(both.files.map(file => file.name)).toEqual([`${featureId}.feature`, `${lifecycleId}.derived.feature`])
 		expect(both.files[0]).toEqual(plain.files[0])
 		expect(both.files[1]!.derived).toEqual({ lifecycleId, digest: expect.stringMatching(/^sha256:/u), coverage: 'effects', compact: false, status: 'complete', cases: 3 })
@@ -421,9 +423,9 @@ describe('exporting derived Scenarios with the Gherkin export (11 §2, §7.5)', 
 		expect(both.files[0]!.content).toContain('@spec:id:')
 		expect(both.files[0]!.content).not.toContain('@spec:lifecycle:')
 		// 覆蓋方式和 compact。
-		const compact = await exportGherkin(engine, { kind: 'feature', id: featureId, derived: true, compact: 'true' })
+		const compact = await exportGherkin(engine, { id: featureId, derived: true, compact: 'true' })
 		expect(compact.files[1]!.derived).toMatchObject({ compact: true, cases: 2 })
-		expect((await exportGherkin(engine, { kind: 'feature', id: featureId, derived: true, coverage: 'global' })).files[1]!.derived).toMatchObject({ coverage: 'global' })
+		expect((await exportGherkin(engine, { id: featureId, derived: true, coverage: 'global' })).files[1]!.derived).toMatchObject({ coverage: 'global' })
 		// 11 §7.5：不儲存。匯出前後 Workspace 裡沒有新的檔案。
 		expect(await engine.collection('scenario').ids()).toHaveLength(1)
 	})
@@ -432,39 +434,40 @@ describe('exporting derived Scenarios with the Gherkin export (11 §2, §7.5)', 
 		const { engine } = await openEngine()
 		const { featureId } = await spec(engine)
 		for (const input of [{ derived: 'yes' }, { derived: true, coverage: 'edges' }, { derived: true, compact: 'nope' }, { coverage: 'effects' }, { compact: true }, { derived: 'false', compact: 'false' }, { derived: ['true', 'true'] }]) {
-			const error = await refusal(exportGherkin(engine, { kind: 'feature', id: featureId, ...input }))
+			const error = await refusal(exportGherkin(engine, { id: featureId, ...input }))
 			expect(error.code, JSON.stringify(input)).toBe('gherkin.invalid_option')
 		}
-		expect((await exportGherkin(engine, { kind: 'feature', id: featureId, derived: 'false' })).files).toHaveLength(1)
+		expect((await exportGherkin(engine, { id: featureId, derived: 'false' })).files).toHaveLength(1)
 	})
 
 	it('finds the Lifecycles of the scope through anchors, decision table conditions and the exported Scenarios\' eventPath, skipping deleted Rules (18 §2.1 expansion)', async () => {
 		const { engine } = await openEngine()
 		const { lifecycleId, otherId, featureId, ruleId, scenarioId } = await spec(engine)
 		// 刪掉的 Rule 錨定的另一份 Lifecycle 不在範圍內。
-		expect((await exportGherkin(engine, { kind: 'feature', id: featureId, derived: true })).files.map(file => file.derived?.lifecycleId)).toEqual([undefined, lifecycleId])
+		expect((await exportGherkin(engine, { id: featureId, derived: true })).files.map(file => file.derived?.lifecycleId)).toEqual([undefined, lifecycleId])
 		// Scenario 的 eventPath。
 		const scenario = (await engine.collection('scenario').read(scenarioId))!
 		await applySemanticBatch(engine, { operations: [{ op: 'update', id: scenarioId, data: { title: '開門', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: [ruleId], eventPath: { lifecycleId: otherId, events: ['open'] } } }], expectedRevisions: { [scenarioId]: scenario.revision } })
-		expect((await exportGherkin(engine, { kind: 'feature', id: featureId, derived: true })).files.map(file => file.derived?.lifecycleId)).toEqual([undefined, ...[lifecycleId, otherId].sort()])
-		// 決策表的條件（Contract 的 Clause）。
+		expect((await exportGherkin(engine, { id: featureId, derived: true })).files.map(file => file.derived?.lifecycleId)).toEqual([undefined, ...[lifecycleId, otherId].sort()])
+		// 決策表的條件（另一個 Feature 的 Rule；D336 之前是 Contract 的 Clause）。
 		const third = await applySemanticBatch(engine, { operations: [
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:third', data: door() },
-			{ op: 'create', kind: 'contract', alias: 'tmp:c', data: { title: 'CLI', summary: 'S', constrains: [featureId], clauses: [{ statement: '門關著才能鎖', decisionTable: { conditions: [{ name: 'door', lifecycleId: 'tmp:third' }], outputs: [{ name: 'lockable', domain: ['yes', 'no'] }], hitPolicy: 'unique', rules: [{ id: 'closed', when: { door: 'closed' }, then: { lockable: 'yes' } }, { id: 'opened', when: { door: 'opened' }, then: { lockable: 'no' } }] } }] } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:c', data: { title: 'CLI', summary: 'S' } },
+			{ op: 'create', kind: 'rule', data: { parent: 'tmp:c', statement: '門關著才能鎖', constrains: [featureId], decisionTable: { conditions: [{ name: 'door', lifecycleId: 'tmp:third' }], outputs: [{ name: 'lockable', domain: ['yes', 'no'] }], hitPolicy: 'unique', rules: [{ id: 'closed', when: { door: 'closed' }, then: { lockable: 'yes' } }, { id: 'opened', when: { door: 'opened' }, then: { lockable: 'no' } }] } } },
 		] })
-		const contract = await exportGherkin(engine, { kind: 'contract', id: third.aliases['tmp:c']!, derived: true })
-		expect(contract.files.map(file => file.derived?.lifecycleId)).toEqual([undefined, third.aliases['tmp:third']])
+		const policy = await exportGherkin(engine, { id: third.aliases['tmp:c']!, derived: true })
+		expect(policy.files.map(file => file.derived?.lifecycleId)).toEqual([undefined, third.aliases['tmp:third']])
 		// 只看這次匯出的手寫 Scenario（D285）：範圍外的 Scenario、已刪除的 Scenario 的 eventPath 不算。
 		const fourthId = third.aliases['tmp:third']!
 		const outside = await applySemanticBatch(engine, { operations: [
-			{ op: 'create', kind: 'feature', alias: 'tmp:elsewhere', data: { title: '別的', summary: 'S', rules: [] } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:elsewhere', data: { title: '別的', summary: 'S' } },
 			{ op: 'create', kind: 'scenario', alias: 'tmp:out', data: { title: '範圍外', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: ['tmp:elsewhere'], eventPath: { lifecycleId: fourthId, events: ['open'] } } },
 			{ op: 'create', kind: 'scenario', alias: 'tmp:gone', data: { title: '刪掉的', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: [ruleId], eventPath: { lifecycleId: fourthId, events: ['open'] } } },
 		] })
 		const goneId = outside.aliases['tmp:gone']!
 		const gone = (await engine.collection('scenario').read(goneId))!
 		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: goneId }], expectedRevisions: { [goneId]: gone.revision } })
-		expect((await exportGherkin(engine, { kind: 'feature', id: featureId, derived: true })).files.map(file => file.derived?.lifecycleId)).toEqual([undefined, ...[lifecycleId, otherId].sort()])
+		expect((await exportGherkin(engine, { id: featureId, derived: true })).files.map(file => file.derived?.lifecycleId)).toEqual([undefined, ...[lifecycleId, otherId].sort()])
 	})
 
 	it('leaves out missing and deleted Lifecycles with a diagnostic, and refuses a Lifecycle changed into an invalid one outside specdesk (D110, D252)', async () => {
@@ -472,34 +475,34 @@ describe('exporting derived Scenarios with the Gherkin export (11 §2, §7.5)', 
 		const { lifecycleId, featureId } = await spec(engine)
 		const stored = (await engine.collection('lifecycle').read(lifecycleId))!
 		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: lifecycleId }], expectedRevisions: { [lifecycleId]: stored.revision } })
-		const deleted = await exportGherkin(engine, { kind: 'feature', id: featureId, derived: true })
+		const deleted = await exportGherkin(engine, { id: featureId, derived: true })
 		expect(deleted.files).toHaveLength(1)
 		expect(deleted.diagnostics).toEqual([{ code: 'gherkin.derived_skipped', path: `semantic/lifecycles/${lifecycleId}.json`, message: expect.stringContaining('deleted') }])
 
 		const file = join(root, 'semantic', 'lifecycles', `${lifecycleId}.json`)
 		await rm(file)
-		const missing = await exportGherkin(engine, { kind: 'feature', id: featureId, derived: true })
+		const missing = await exportGherkin(engine, { id: featureId, derived: true })
 		expect(missing.diagnostics).toEqual([{ code: 'gherkin.derived_skipped', path: `semantic/lifecycles/${lifecycleId}.json`, message: expect.stringContaining('does not exist') }])
 
 		// 繞過服務寫成不合法的模型：整個匯出拒絕，不產生少了 Scenario 的檔案。
 		const broken = door()
 		;(broken.model.states as Record<string, { on: Record<string, string> }>).opened!.on.close = 'nowhere'
 		await writeFile(file, resourceJsonBytes({ id: lifecycleId, ...broken }))
-		const error = await refusal(exportGherkin(engine, { kind: 'feature', id: featureId, derived: true }))
+		const error = await refusal(exportGherkin(engine, { id: featureId, derived: true }))
 		expect(error.code).toBe('gherkin.invalid_source')
 		expect(error.diagnostics[0]).toMatchObject({ code: 'lifecycle.model_invalid' })
 		// 外殼不合法也一樣。
 		await writeFile(file, resourceJsonBytes({ id: lifecycleId, ...door(), states: { nowhere: { narrative: 'x' } } }))
-		expect((await refusal(exportGherkin(engine, { kind: 'feature', id: featureId, derived: true }))).code).toBe('gherkin.invalid_source')
+		expect((await refusal(exportGherkin(engine, { id: featureId, derived: true }))).code).toBe('gherkin.invalid_source')
 		// 讀不懂的檔案只略過。
 		await writeFile(file, '{ not json')
-		expect((await exportGherkin(engine, { kind: 'feature', id: featureId, derived: true })).diagnostics).toEqual([expect.objectContaining({ code: 'gherkin.unreadable_source', path: `semantic/lifecycles/${lifecycleId}.json` })])
+		expect((await exportGherkin(engine, { id: featureId, derived: true })).diagnostics).toEqual([expect.objectContaining({ code: 'gherkin.unreadable_source', path: `semantic/lifecycles/${lifecycleId}.json` })])
 	})
 
 	it('writes no file when define() did not finish, and a truncated note when the cases are cut (11 §7.2, §7.5)', async () => {
 		const { engine } = await openEngine()
 		const { lifecycleId, featureId } = await spec(engine, ring(12))
-		const unavailable = await exportGherkin(engine, { kind: 'feature', id: featureId, derived: true })
+		const unavailable = await exportGherkin(engine, { id: featureId, derived: true })
 		expect(unavailable.files).toHaveLength(1)
 		expect(unavailable.diagnostics).toEqual([{ code: 'gherkin.derived_unavailable', path: `semantic/lifecycles/${lifecycleId}.json`, message: expect.stringContaining('check budget') }])
 	})
@@ -509,10 +512,10 @@ describe('exporting derived Scenarios with the Gherkin export (11 §2, §7.5)', 
 		const data = door()
 		data.events!.open = { title: 'sa a louvri pòt la' }
 		const { featureId } = await spec(engine, data)
-		const error = await refusal(exportGherkin(engine, { kind: 'feature', id: featureId, derived: true, language: 'ht' }))
+		const error = await refusal(exportGherkin(engine, { id: featureId, derived: true, language: 'ht' }))
 		expect(error.code).toBe('gherkin.ambiguous_step')
 		expect(error.diagnostics.map(item => item.path)).toEqual(['/events/open/title'])
-		expect((await exportGherkin(engine, { kind: 'feature', id: featureId, derived: true, language: 'en' })).files).toHaveLength(2)
+		expect((await exportGherkin(engine, { id: featureId, derived: true, language: 'en' })).files).toHaveLength(2)
 	})
 })
 

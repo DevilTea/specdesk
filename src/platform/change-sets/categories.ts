@@ -13,7 +13,8 @@ const RESOURCE_CATEGORIES: Readonly<Record<string, ContentCategory>> = Object.fr
 	workspace: 'config',
 	story: 'semantic',
 	feature: 'semantic',
-	contract: 'semantic',
+	// Rule 是自己的資源（D321），D336 之後沒有 Contract。
+	rule: 'semantic',
 	scenario: 'semantic',
 	// Lifecycle（P1-17）也屬於語意規格，不新增分類 ID（D243）。
 	lifecycle: 'semantic',

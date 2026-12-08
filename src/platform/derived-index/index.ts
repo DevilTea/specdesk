@@ -20,8 +20,9 @@ import type { AssetDigest, SnapshotEntry, WorkspaceSnapshot } from './snapshot'
  * 文字引用（P1-05 的 `{{ref}}`）、錨點（P1-18）、`eventPath`（P1-21）由所在集合的 contributor 多取出幾種引用。Asset
  * （`assets/<id>/`，20 §8）是儲存引擎固定的版面，不用登記：它的節點和中繼資料、內容的一致性在這裡處理。
  *
- * **節點**：資源本身和內嵌的節點（Rule、Clause）都是節點，以內部 ID 查。同一個 ID 可以有好幾個節點（D255 的重複），由驗證
- * 報出來。內嵌節點的 `deleted` 是「實際上已刪除」：自己帶刪除標記，或所在的資源已軟刪除（11 §2〔推得：D58、D255〕）。
+ * **節點**：每個資源（D321 之後 Rule 也是自己的資源）和每個 Asset 是一個節點，以內部 ID 查。同一個 ID 可以有好幾個節點（繞過服務
+ * 的檔案，20 §7 的「ID 唯一」），由驗證報出來。節點的 `deleted` 是「實際上已刪除」：自己帶刪除標記，或 contributor 給的 `parent`
+ * （Rule 所屬的 Feature）已軟刪除（11 §2〔推得：D58、D321〕）。
  *
  * **引用**：關聯（21 §3 的關係詞彙）和結構性引用（21 §2）都是一筆 {@link IndexedReference}，記來源節點、在來源檔案裡的位置
  * （JSON pointer）、關係名稱、目標 ID，以及允許的目標種類。目標的存在、種類和是否已軟刪除由驗證（`validate.ts`）照 D110
@@ -41,22 +42,18 @@ export type ValidationDiagnostic = Diagnostic & Readonly<{ level: ValidationLeve
 
 export type IndexedNode = Readonly<{
 	id: string
-	/** 節點種類：集合的種類（`story`、`feature`…）、內嵌節點的種類（`rule`、`clause`）或 `asset`。 */
+	/** 節點種類：集合的種類（`story`、`feature`、`rule`…）或 `asset`。 */
 	kind: string
-	/** 實際上已軟刪除（內嵌節點包括所在的資源已軟刪除）。 */
+	/** 實際上已軟刪除：自己帶刪除標記，或 `parent` 是允許的種類而且已軟刪除（Rule 所屬的 Feature，11 §2〔推得：D58、D321〕）。 */
 	deleted: boolean
 	/** 所在的檔案（Workspace 裡的相對路徑）。 */
 	file: string
-	/** 在檔案裡的位置：資源本身是 `''`，內嵌節點例如 `/rules/3`。 */
-	pointer: string
-	/** 內嵌在另一個資源裡（Rule、Clause）：11 §2「內嵌節點的 ID」的規則只看這種節點。 */
-	embedded: boolean
-	/** 內嵌節點所在的資源 ID。 */
-	owner?: string
+	/** contributor 給的上層資源 ID（Rule 的 `parent`）；沒有時不出現。 */
+	parent?: string
 }>
 
 export type IndexedReference = Readonly<{
-	/** 持有這個引用的節點（資源本身，或 Rule、Clause）。 */
+	/** 持有這個引用的節點（資源本身）。`deleted` 是實際上已刪除（{@link IndexedNode.deleted}）。 */
 	source: Readonly<{ id: string; kind: string; deleted: boolean }>
 	file: string
 	/** 在來源檔案裡的 JSON pointer，例如 `/demonstrates/0`。 */
@@ -71,14 +68,17 @@ export type IndexedReference = Readonly<{
 	resolvedBy?: 'generic' | 'contributor'
 }>
 
-/** contributor 從一個檔案取出的內容。節點和引用的 `file`、`deleted` 由索引補上。 */
+/** contributor 從一個檔案取出的內容。引用的 `file`、`source` 由索引補上（來源一律是這個資源）。 */
 export type ContributedResource = Readonly<{
 	/** 內容本身的檢查（schema；只有繞過服務的檔案才會有），一律是 `error`。位置相對於檔案。 */
 	diagnostics: readonly Diagnostic[]
-	/** 資源本身以外的節點（內嵌節點）。`deleted` 是自己的刪除標記，所在的資源已軟刪除時索引另外算進去。 */
-	nodes: readonly Readonly<{ id: string; kind: string; deleted: boolean; pointer: string }>[]
-	/** 引用；`source` 是節點 ID（資源本身或內嵌節點）。 */
-	references: readonly Readonly<Omit<IndexedReference, 'source' | 'file'> & { source: string }>[]
+	/** 引用。 */
+	references: readonly Readonly<Omit<IndexedReference, 'source' | 'file'>>[]
+	/**
+	 * 這個資源跟著哪個資源一起算已刪除（Rule 所屬的 Feature，11 §2〔推得：D58、D321〕）：`id` 解析到 `kinds` 裡的種類、而且已軟刪除時，
+	 * 這個資源實際上算已刪除。只看一層。引用本身另外放在 {@link references}（照 D110 檢查目標）。
+	 */
+	parent?: Readonly<{ id: string; kinds: readonly string[] }>
 }>
 
 /** 讀得懂的一個集合資源（檔案是 JSON 物件、`id` 和檔名相同、刪除標記合法）。 */
@@ -106,15 +106,18 @@ export type ValidationContext = Readonly<{
 export type IndexContributor = Readonly<{
 	kind: string
 	directory: string
-	/** 資源裡有內嵌節點（例如 Feature 的 Rule）：只看幾個資源的驗證（{@link validateResources}）要讀這種集合的全部檔案，才找得到內嵌節點。 */
-	embeds?: boolean
-	/** 從一個讀得懂的資源取出內嵌節點、引用和 schema 診斷（純函式）。內容不合法時盡量照樣取出，引用的目標只收 UUIDv7。 */
+	/**
+	 * 這種資源持有的引用會被 {@link checksReferrers} 的檢查讀（例如 Rule 的錨點）：只看幾個資源的驗證（`focused.ts`）寫到
+	 * `checksReferrers` 的資源時，要掃這種集合的全部檔案找出引用方（依內容戳記快取）。
+	 */
+	referrerSource?: boolean
+	/** 從一個讀得懂的資源取出引用、`parent` 和 schema 診斷（純函式）。內容不合法時盡量照樣取出，引用的目標只收 UUIDv7。 */
 	extract(resource: IndexedResource): ContributedResource
 	/** 需要整個索引的檢查（例如決策表引用的 Lifecycle）。 */
 	check?(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]>
 	/**
 	 * {@link check} 也讀引用這個資源的其他資源（例如 Lifecycle 的條件事件要有 Rule 的 condition 錨點，P1-18）。只看幾個資源的驗證
-	 * 寫到這種資源時，一起讀引用它的資源；引用方只能在 {@link embeds} 的集合裡（那些集合本來就整個讀過）。
+	 * 寫到這種資源時，一起讀引用它的資源；引用方只能在 {@link referrerSource} 的集合裡。
 	 */
 	checksReferrers?: boolean
 }>
@@ -159,7 +162,7 @@ export class DerivedIndex {
 
 	constructor(input: Readonly<{ nodes: readonly IndexedNode[]; references: readonly IndexedReference[]; resources: readonly IndexedResource[]; diagnostics: readonly ValidationDiagnostic[]; config: WorkspaceIndexConfig; bytes?: number; pendingAssetContent?: readonly PendingAssetContent[]; assets?: readonly IndexedAsset[] }>) {
 		const nodes = new Map<string, IndexedNode[]>()
-		for (const node of [...input.nodes].sort((a, b) => compareCodeUnits(a.file, b.file) || compareCodeUnits(a.pointer, b.pointer))) {
+		for (const node of [...input.nodes].sort((a, b) => compareCodeUnits(a.file, b.file))) {
 			const list = nodes.get(node.id)
 			if (list) list.push(node)
 			else nodes.set(node.id, [node])
@@ -220,8 +223,8 @@ function unreadable(file: string, reason: string): ValidationDiagnostic {
 /**
  * 繞過服務的內容的上限（21 §4〔推得：D250、22 §3〕：超過的檔案算讀不懂，驗證本身不崩潰、不耗盡記憶體）：
  *
- * - 一個集合資源或 `asset.json` 最多 {@link MAX_RESOURCE_BYTES}：服務寫出的最大的檔案是 1,000 條 Rule、每條帶決策表的 Feature，
- *   遠小於這個數字。
+ * - 一個集合資源或 `asset.json` 最多 {@link MAX_RESOURCE_BYTES}：服務寫出的最大的檔案（帶決策表的 Rule、Lifecycle）遠小於這個
+ *   數字。
  * - 一次建索引最多讀 {@link MAX_SNAPSHOT_JSON_BYTES} 的 JSON、{@link MAX_SNAPSHOT_ASSET_BYTES} 的 Asset 內容：超過時其餘的不讀，報一筆
  *   `validation.too_large`（fail closed）。
  * - 巢狀深度上限是 `MAX_JSON_DEPTH`（`src/domain/validation.ts`），解析之前先掃過文字。
@@ -339,6 +342,8 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 	const nodes: IndexedNode[] = []
 	const references: IndexedReference[] = []
 	const resources: IndexedResource[] = []
+	/** 檔案 → contributor 給的 `parent`（實際上已刪除用）。 */
+	const parents = new Map<string, Readonly<{ id: string; kinds: readonly string[] }>>()
 	const diagnostics: ValidationDiagnostic[] = []
 	const maxResource = config.limits?.resourceBytes ?? MAX_RESOURCE_BYTES
 	const budget = { remaining: config.limits?.snapshotBytes ?? MAX_SNAPSHOT_JSON_BYTES, read: 0, exceeded: false }
@@ -363,10 +368,10 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 			const id = name.slice(0, -'.json'.length)
 			if (!isUuidV7(id)) continue
 			const size = entry.size ?? 0
-			// 檔名就是 ID：讀不懂照樣算這個種類的資源（和寫入時的種類解析一致，`collections.ts`），內嵌節點當成不存在。
+			// 檔名就是 ID：讀不懂照樣算這個種類的資源（和寫入時的種類解析一致，`collections.ts`）。
 			if (size > maxResource || !take(size)) {
 				if (size > maxResource) diagnostics.push(unreadable(entry.path, `it is larger than ${maxResource} bytes`))
-				nodes.push({ id, kind: contributor.kind, deleted: false, file: entry.path, pointer: '', embedded: false })
+				nodes.push({ id, kind: contributor.kind, deleted: false, file: entry.path })
 				continue
 			}
 			files.push({ file: entry.path, id, size })
@@ -378,27 +383,20 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 				const decoded = bytes ? decodeResource(bytes, id) : 'the file could not be read'
 				if (typeof decoded === 'string') {
 					diagnostics.push(unreadable(file, decoded))
-					nodes.push({ id, kind: contributor.kind, deleted: false, file, pointer: '', embedded: false })
+					nodes.push({ id, kind: contributor.kind, deleted: false, file })
 					continue
 				}
 				const resource: IndexedResource = Object.freeze({ kind: contributor.kind, id, deleted: decoded.deleted, data: decoded.data, file })
 				resources.push(resource)
-				nodes.push({ id, kind: contributor.kind, deleted: decoded.deleted, file, pointer: '', embedded: false })
 				const extracted = contributor.extract(resource)
+				nodes.push({ id, kind: contributor.kind, deleted: decoded.deleted, file, ...(extracted.parent ? { parent: extracted.parent.id } : {}) })
+				if (extracted.parent) parents.set(file, extracted.parent)
 				for (const item of extracted.diagnostics) diagnostics.push({ ...item, level: 'error', file })
-				const states = new Map<string, Readonly<{ kind: string; deleted: boolean }>>([[id, { kind: contributor.kind, deleted: decoded.deleted }]])
-				for (const node of extracted.nodes) {
-					const deleted = node.deleted || decoded.deleted
-					nodes.push({ id: node.id, kind: node.kind, deleted, file, pointer: node.pointer, embedded: true, owner: id })
-					if (!states.has(node.id)) states.set(node.id, { kind: node.kind, deleted })
-				}
-				for (const reference of extracted.references) {
-					const source = states.get(reference.source) ?? states.get(id)!
-					references.push({ ...reference, source: { id: states.has(reference.source) ? reference.source : id, kind: source.kind, deleted: source.deleted }, file })
-				}
+				for (const reference of extracted.references) references.push({ ...reference, source: { id, kind: contributor.kind, deleted: decoded.deleted }, file })
 			}
 		}
 	}
+	const effective = effectivelyDeleted(nodes, parents)
 
 	await checkLayout(snapshot, config, diagnostics)
 	const assetBudget = { remaining: config.limits?.assetBytes ?? MAX_SNAPSHOT_ASSET_BYTES }
@@ -411,9 +409,31 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 		return true
 	}
 	const assets: IndexedAsset[] = []
-	const pendingAssetContent = await indexAssets(snapshot, nodes, diagnostics, take, takeAsset, maxResource, options, assets)
+	const pendingAssetContent = await indexAssets(snapshot, effective.nodes as IndexedNode[], diagnostics, take, takeAsset, maxResource, options, assets)
 	if (budget.exceeded) diagnostics.push({ level: 'error', code: 'validation.too_large', path: '/', message: `The Workspace has more than ${config.limits?.snapshotBytes ?? MAX_SNAPSHOT_JSON_BYTES} bytes of resource files, so some were not read or checked; the merge is blocked until it is smaller (21 §4).` })
-	return new DerivedIndex({ nodes, references, resources, diagnostics, config, bytes: budget.read, pendingAssetContent, assets })
+	return new DerivedIndex({ nodes: effective.nodes, references: effective.references(references), resources, diagnostics, config, bytes: budget.read, pendingAssetContent, assets })
+}
+
+/**
+ * 實際上已刪除（11 §2〔推得：D58、D321〕）：資源自己帶刪除標記，或 `parent` 解析到允許的種類、而且那個節點已軟刪除（只看一層；
+ * 同一個 ID 有好幾個節點時，任何一個符合就算）。節點和引用的來源都換成實際的狀態，D257 的降級和讀取的排除才一致。
+ */
+function effectivelyDeleted(nodes: readonly IndexedNode[], parents: ReadonlyMap<string, Readonly<{ id: string; kinds: readonly string[] }>>): Readonly<{ nodes: readonly IndexedNode[]; references: (list: readonly IndexedReference[]) => readonly IndexedReference[] }> {
+	if (parents.size === 0) return { nodes, references: list => list }
+	const byId = new Map<string, IndexedNode[]>()
+	for (const node of nodes) {
+		const list = byId.get(node.id)
+		if (list) list.push(node)
+		else byId.set(node.id, [node])
+	}
+	const deletedFiles = new Set<string>()
+	const result = nodes.map((node) => {
+		const parent = parents.get(node.file)
+		if (node.deleted || !parent || !(byId.get(parent.id) ?? []).some(item => item.deleted && parent.kinds.includes(item.kind))) return node
+		deletedFiles.add(node.file)
+		return { ...node, deleted: true }
+	})
+	return { nodes: result, references: list => list.map(reference => deletedFiles.has(reference.file) && !reference.source.deleted ? { ...reference, source: { ...reference.source, deleted: true } } : reference) }
 }
 
 /** 每批最多 {@link READ_BATCH_BYTES}（至少一個檔案）。 */
@@ -504,17 +524,17 @@ async function indexAssets(snapshot: WorkspaceSnapshot, nodes: IndexedNode[], di
 		const fail = (code: string, message: string, at = file) => diagnostics.push({ level: 'error', code, path: '/', file: at, node: id, message })
 		if (state.metadata === undefined) {
 			fail('asset.metadata_missing', `Asset ${id} has no ${ASSET_METADATA_FILENAME} (20 §8).`)
-			nodes.push({ id, kind: ASSET_RESOURCE_KIND, deleted: false, file, pointer: '', embedded: false })
+			nodes.push({ id, kind: ASSET_RESOURCE_KIND, deleted: false, file })
 			continue
 		}
 		const bytes = metadataFiles.get(file)
 		const decoded = (state.metadata.size ?? 0) > maxResource ? `it is larger than ${maxResource} bytes` : bytes ? decodeResource(bytes, id) : 'the file could not be read'
 		if (typeof decoded === 'string') {
 			fail('validation.unreadable_resource', `${file} cannot be read (${decoded}); it was changed outside specdesk.`)
-			nodes.push({ id, kind: ASSET_RESOURCE_KIND, deleted: false, file, pointer: '', embedded: false })
+			nodes.push({ id, kind: ASSET_RESOURCE_KIND, deleted: false, file })
 			continue
 		}
-		nodes.push({ id, kind: ASSET_RESOURCE_KIND, deleted: decoded.deleted, file, pointer: '', embedded: false })
+		nodes.push({ id, kind: ASSET_RESOURCE_KIND, deleted: decoded.deleted, file })
 		const metadata = validateAssetMetadata(decoded.data)
 		if (!metadata.ok) {
 			for (const item of metadata.diagnostics) diagnostics.push({ ...item, level: 'error', file, node: id })

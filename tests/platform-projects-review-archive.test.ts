@@ -66,7 +66,10 @@ async function seed(workspace: string): Promise<void> {
 	await mkdir(join(workspace, 'topics'), { recursive: true })
 	await writeFile(join(workspace, 'topics', `${TOPIC}.json`), resourceJsonBytes({ id: TOPIC, title: '收藏', status: 'active' }))
 	await mkdir(join(workspace, 'semantic', 'features'), { recursive: true })
-	await writeFile(join(workspace, 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏專案', summary: '收藏常用的專案', rules: [{ id: R0, statement: '收藏最多 50 個' }, { id: R1, statement: '收藏的順序可以調整' }] }))
+	await mkdir(join(workspace, 'semantic', 'rules'), { recursive: true })
+	await writeFile(join(workspace, 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏專案', summary: '收藏常用的專案' }))
+	await writeFile(join(workspace, 'semantic', 'rules', `${R0}.json`), resourceJsonBytes({ id: R0, parent: FEATURE, rank: 'V', statement: '收藏最多 50 個' }))
+	await writeFile(join(workspace, 'semantic', 'rules', `${R1}.json`), resourceJsonBytes({ id: R1, parent: FEATURE, rank: 'k', statement: '收藏的順序可以調整' }))
 }
 
 describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS * 2 }, (kind) => {

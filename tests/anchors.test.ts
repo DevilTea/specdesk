@@ -16,7 +16,7 @@ import { computeImpact } from '../src/platform/impact/impact'
 import { semanticDiff } from '../src/platform/impact/semantic-diff'
 import { ANCHOR_KINDS, anchorsOnLifecycle, isDerivableAnchor, lifecycleAnchorTable, MAX_ANCHORS, validateAnchorsField, validateGuardAnchors, type Anchor } from '../src/platform/semantic/anchors'
 import { applySemanticBatch, SemanticBatchError } from '../src/platform/semantic/batch'
-import { createSemanticNode, deleteSemanticNode, readSemanticNode, updateSemanticNode, type SemanticInput } from '../src/platform/semantic/nodes'
+import { createSemanticNode, readSemanticNode, type SemanticInput } from '../src/platform/semantic/nodes'
 import { SemanticValidationError } from '../src/platform/semantic/schema'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
@@ -24,6 +24,7 @@ import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { semanticBatchSchema } from '../src/server/semantic-http'
 import { commitAll, git } from './support/git'
 import { withoutLifecycleChecks } from './support/lifecycle-checks'
+import { featureWithRules, restore, ruleFile, softDelete, updateRule } from './support/semantic'
 import { makeStorageProject } from './support/storage-project'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 
@@ -34,7 +35,8 @@ import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 // - 11 §2：資源本身看得出來的錯誤寫入時拒絕；Lifecycle 的名稱不存在是 D110，不在寫入時拒絕。
 // - 21 §2、§4（D110、D257）：兩層解析；Lifecycle 存在、名稱不存在算「目標不存在」（擋 merge），Lifecycle 已軟刪除算「已軟刪除」（只警告，
 //   11 §7.4：裡面的名稱不存在也只算這個）；已軟刪除的來源只警告；結構性引用的目標種類不對擋 merge。
-// - 21 §5（D147、D243）：改了 Lifecycle，錨定它的 Rule、Clause 受影響，只改外殼的用語也算。
+// - 21 §5（D147、D243）：改了 Lifecycle，錨定它的 Rule 受影響，只改外殼的用語也算。
+// - F-01（D321）：每條 Rule 一個檔案，錨點的位置是 Rule 檔案裡的 `/anchors/<i>`；所屬的 Feature 軟刪除時 Rule 實際上算已刪除。
 // - 11 §8（D232、D235）：condition Rule 的錨點指向條件事件，決策表另外寫 `guards[]`。
 // - D241：條件事件沒有 condition Rule 是建議性診斷。24 §1：批次寫入的 `anchors[].lifecycleId` 可以寫暫時代號。
 // 兩種資料庫、變更集裡的寫入回應在 platform-projects-semantic.test.ts。
@@ -117,17 +119,13 @@ async function updateLifecycle(engine: FileNativePersistence, id: string, data: 
 	await applySemanticBatch(engine, { operations: [{ op: 'update', id, data }], expectedRevisions: { [id]: stored.revision } })
 }
 
-/** 一個 Feature 的 Rule 改寫錨點（其他 Rule 照舊）。 */
-async function setAnchors(engine: FileNativePersistence, featureId: string, ruleId: string, anchors: readonly Anchor[] | undefined): Promise<void> {
-	const stored = (await readSemanticNode(engine, 'feature', featureId))!
-	const rules = stored.data.rules.map((rule) => {
-		if (rule.id !== ruleId) return rule
-		const { anchors: _old, ...rest } = rule
+/** 改寫一條 Rule 的錨點。 */
+async function setAnchors(engine: FileNativePersistence, ruleId: string, anchors: readonly Anchor[] | undefined): Promise<void> {
+	await updateRule(engine, ruleId, (data) => {
+		const { anchors: _old, ...rest } = data
 		void _old
-		return anchors === undefined ? rest : { ...rest, anchors }
+		return anchors === undefined ? rest : { ...rest, anchors: anchors as unknown as JsonObject['anchors'] }
 	})
-	const result = await updateSemanticNode(engine, 'feature', { id: featureId, expectedRevision: stored.revision, data: { ...stored.data, rules } })
-	expect(result.ok).toBe(true)
 }
 
 const anchor = (lifecycleId: string, kind: Anchor['kind'], target: Readonly<{ event: string } | { state: string }>): Anchor => ({ lifecycleId, kind, ...target }) as Anchor
@@ -179,46 +177,45 @@ describe('the anchors format and write-time refusals (11 §2, §7.3)', () => {
 		])).toEqual([])
 	})
 
-	it('refuses a disallowed combination when a Rule or Clause is written, and does not refuse a missing Lifecycle or name (acceptance; D110)', async () => {
+	it('refuses a disallowed combination when a Rule is written, and does not refuse a missing Lifecycle or name (acceptance; D110)', async () => {
 		const { engine } = await setup()
-		const refused = await refusal(createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '刷卡成功才開門' }, { statement: '關著時沒有人能通過', anchors: [anchor(LIFECYCLE, 'condition', { state: 'closed' })] }] }), SemanticValidationError)
-		expect(codes(refused.diagnostics)).toEqual([['semantic.anchor_kind_target', '/rules/1/anchors/0/state']])
-		const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '刷卡成功才開門' }] })
-		const clause = await refusal(createSemanticNode(engine, 'contract', { title: 'CLI', summary: 'door CLI', constrains: [feature.id], clauses: [{ statement: 'CLI 回報門的狀態', anchors: [anchor(LIFECYCLE, 'permission', { state: 'opened' })] }] }), SemanticValidationError)
-		expect(codes(clause.diagnostics)).toEqual([['semantic.anchor_kind_target', '/clauses/0/anchors/0/state']])
-		// 單一 Rule 的批次操作也一樣（`create` rule、`update` rule）。
-		const ruleId = feature.data.rules[0]!.id
-		const batch = await refusal(applySemanticBatch(engine, { operations: [{ op: 'update', id: ruleId, owner: feature.id, data: { statement: '刷卡成功才開門', anchors: [anchor(LIFECYCLE, 'data', { state: 'opened' })] } }] }), SemanticBatchError)
+		const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' }, [{ statement: '刷卡成功才開門' }])
+		const refused = await refusal(createSemanticNode(engine, 'rule', { parent: feature.id, statement: '關著時沒有人能通過', anchors: [anchor(LIFECYCLE, 'condition', { state: 'closed' })] }), SemanticValidationError)
+		expect(codes(refused.diagnostics)).toEqual([['semantic.anchor_kind_target', '/anchors/0/state']])
+		// 批次操作也一樣（`create` rule、`update` rule）。
+		const ruleId = feature.rules[0]!
+		const created = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', data: { parent: feature.id, statement: '共用政策', anchors: [anchor(LIFECYCLE, 'permission', { state: 'opened' })] } }] }), SemanticBatchError)
+		expect(codes(created.diagnostics)).toEqual([['semantic.anchor_kind_target', '/operations/0/data/anchors/0/state']])
+		const batch = await refusal(applySemanticBatch(engine, { operations: [{ op: 'update', id: ruleId, data: { statement: '刷卡成功才開門', anchors: [anchor(LIFECYCLE, 'data', { state: 'opened' })] } }] }), SemanticBatchError)
 		expect(codes(batch.diagnostics)).toEqual([['semantic.anchor_kind_target', '/operations/0/data/anchors/0/state']])
 		// 不存在的 Lifecycle、不存在的名稱：寫得進去，由 validate 回報（D110）。
-		const created = await createSemanticNode(engine, 'contract', { title: 'CLI', summary: 'door CLI', constrains: [feature.id], clauses: [{ statement: 'CLI 回報門的狀態', anchors: [anchor(LIFECYCLE, 'invariant', { state: 'nowhere' }), anchor(LIFECYCLE, 'data', { event: 'teleport' })] }] })
-		expect((await readSemanticNode(engine, 'contract', created.id))!.data.clauses[0]!.anchors).toEqual([anchor(LIFECYCLE, 'invariant', { state: 'nowhere' }), anchor(LIFECYCLE, 'data', { event: 'teleport' })])
+		const written = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: 'CLI 回報門的狀態', anchors: [anchor(LIFECYCLE, 'invariant', { state: 'nowhere' }), anchor(LIFECYCLE, 'data', { event: 'teleport' })] })
+		expect((await readSemanticNode(engine, 'rule', written.id))!.data.anchors).toEqual([anchor(LIFECYCLE, 'invariant', { state: 'nowhere' }), anchor(LIFECYCLE, 'data', { event: 'teleport' })])
 		expect(pick(await validate(engine))).toEqual([
-			['error', 'anchor.lifecycle_missing', `semantic/contracts/${created.id}.json`, '/clauses/0/anchors/0/lifecycleId'],
-			['error', 'anchor.lifecycle_missing', `semantic/contracts/${created.id}.json`, '/clauses/0/anchors/1/lifecycleId'],
+			['error', 'anchor.lifecycle_missing', ruleFile(written.id), '/anchors/0/lifecycleId'],
+			['error', 'anchor.lifecycle_missing', ruleFile(written.id), '/anchors/1/lifecycleId'],
 		])
 	})
 
 	it('resolves tmp: aliases in anchors[].lifecycleId within the batch, even before the Lifecycle is created (24 §1)', async () => {
 		const { engine } = await setup()
 		const written = await applySemanticBatch(engine, { operations: [
-			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: '門的規則', rules: [{ statement: '刷卡的結果決定開不開門', alias: 'tmp:r', anchors: [{ lifecycleId: 'tmp:door', event: 'granted', kind: 'condition' }, { lifecycleId: 'tmp:door', event: 'denied', kind: 'condition' }] }] } },
-			{ op: 'create', kind: 'contract', alias: 'tmp:c', data: { title: 'CLI', summary: 'door CLI', constrains: ['tmp:f'], clauses: [{ statement: 'CLI 只在開著時回報可通過', alias: 'tmp:k', anchors: [{ lifecycleId: 'tmp:door', state: 'opened', kind: 'invariant' }] }] } },
-			{ op: 'create', kind: 'rule', owner: 'tmp:f', alias: 'tmp:r2', data: { statement: '只有住戶能開門', anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'permission' }] } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: '門的規則' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '刷卡的結果決定開不開門', anchors: [{ lifecycleId: 'tmp:door', event: 'granted', kind: 'condition' }, { lifecycleId: 'tmp:door', event: 'denied', kind: 'condition' }] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r2', data: { parent: 'tmp:f', statement: '只有住戶能開門', anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'permission' }] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:k', data: { parent: 'tmp:f', statement: 'CLI 只在開著時回報可通過', anchors: [{ lifecycleId: 'tmp:door', state: 'opened', kind: 'invariant' }] } },
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: lifecycle() },
 		] })
 		const doorId = written.aliases['tmp:door']!
-		const feature = (await readSemanticNode(engine, 'feature', written.aliases['tmp:f']!))!
-		expect(feature.data.rules.map(rule => rule.anchors)).toEqual([
-			[anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'denied' })],
-			[anchor(doorId, 'permission', { event: 'open' })],
-		])
-		expect((await readSemanticNode(engine, 'contract', written.aliases['tmp:c']!))!.data.clauses[0]!.anchors).toEqual([anchor(doorId, 'invariant', { state: 'opened' })])
+		const anchorsOf = async (alias: string) => (await readSemanticNode(engine, 'rule', written.aliases[alias]!))!.data.anchors
+		expect(await anchorsOf('tmp:r')).toEqual([anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'denied' })])
+		expect(await anchorsOf('tmp:r2')).toEqual([anchor(doorId, 'permission', { event: 'open' })])
+		expect(await anchorsOf('tmp:k')).toEqual([anchor(doorId, 'invariant', { state: 'opened' })])
 		expect(await validate(engine)).toEqual([])
-		const undefinedAlias = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'feature', data: { title: 'F', summary: 's', rules: [{ statement: 'r', anchors: [{ lifecycleId: 'tmp:nowhere', event: 'open', kind: 'data' }] }] } }] }), SemanticBatchError)
-		expect(codes(undefinedAlias.diagnostics)).toEqual([['semantic.alias_undefined', '/operations/0/data/rules/0/anchors/0/lifecycleId']])
+		const undefinedAlias = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', data: { parent: written.aliases['tmp:f'], statement: 'r', anchors: [{ lifecycleId: 'tmp:nowhere', event: 'open', kind: 'data' }] } }] }), SemanticBatchError)
+		expect(codes(undefinedAlias.diagnostics)).toEqual([['semantic.alias_undefined', '/operations/0/data/anchors/0/lifecycleId']])
 		// MCP 的輸入格式接受 anchors（data 是內容本身）。
-		expect(semanticBatchSchema.safeParse({ operations: [{ op: 'create', kind: 'rule', owner: 'tmp:f', data: { statement: 'r', anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'data' }] } }] }).success).toBe(true)
+		expect(semanticBatchSchema.safeParse({ operations: [{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: 'r', anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'data' }] } }] }).success).toBe(true)
 	})
 
 	it('requires a guard event to be the event of one of the Rule\'s condition anchors (11 §8; refused at write)', async () => {
@@ -243,13 +240,12 @@ describe('the anchors format and write-time refusals (11 §2, §7.3)', () => {
 		expect(validateGuardAnchors({ decisionTable: table('granted'), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' }), anchor(other, 'condition', { event: 'denied' }), anchor(other, 'data', { event: 'granted' })] })).toEqual([])
 
 		const { engine } = await setup()
-		const refused = await refusal(createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '有效的卡才開門', decisionTable: table('granted') }] }), SemanticValidationError)
-		expect(codes(refused.diagnostics)).toEqual([['semantic.decision_table_guard_unanchored', '/rules/0/decisionTable/guards/0/event']])
-		const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '有效的卡才開門', decisionTable: table('granted'), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' })] }] })
-		const clause = await refusal(createSemanticNode(engine, 'contract', { title: 'CLI', summary: 'door CLI', constrains: [feature.id], clauses: [{ statement: 'CLI 用卡片狀態決定', decisionTable: table('granted'), anchors: [anchor(LIFECYCLE, 'invariant', { event: 'granted' })] }] }), SemanticValidationError)
-		expect(codes(clause.diagnostics)).toEqual([['semantic.decision_table_guard_unanchored', '/clauses/0/decisionTable/guards/0/event']])
-		const twoLifecycles = await refusal(createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '有效的卡才開門', decisionTable: table('granted'), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' }), anchor(other, 'condition', { event: 'granted' })] }] }), SemanticValidationError)
-		expect(codes(twoLifecycles.diagnostics)).toEqual([['semantic.decision_table_guard_ambiguous', '/rules/0/decisionTable/guards/0/event']])
+		const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' })
+		const rule = (data: Partial<SemanticInput['rule']>) => createSemanticNode(engine, 'rule', { parent: feature.id, statement: '有效的卡才開門', ...data })
+		expect(codes((await refusal(rule({ decisionTable: table('granted') }), SemanticValidationError)).diagnostics)).toEqual([['semantic.decision_table_guard_unanchored', '/decisionTable/guards/0/event']])
+		await rule({ decisionTable: table('granted'), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' })] })
+		expect(codes((await refusal(rule({ decisionTable: table('granted'), anchors: [anchor(LIFECYCLE, 'invariant', { event: 'granted' })] }), SemanticValidationError)).diagnostics)).toEqual([['semantic.decision_table_guard_unanchored', '/decisionTable/guards/0/event']])
+		expect(codes((await refusal(rule({ decisionTable: table('granted'), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' }), anchor(other, 'condition', { event: 'granted' })] }), SemanticValidationError)).diagnostics)).toEqual([['semantic.decision_table_guard_ambiguous', '/decisionTable/guards/0/event']])
 	})
 })
 
@@ -257,34 +253,33 @@ describe('two-level resolution of anchors (21 §2, §4, D110, D257)', () => {
 	it('blocks the merge when the Lifecycle exists but the event does not, and lets a model change delete a referenced name with the write succeeding and the merge blocked (acceptance)', async () => {
 		const { engine, repo } = await setup()
 		const doorId = await createLifecycle(engine)
-		const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [
+		const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' }, [
 			{ statement: '刷卡的結果決定開不開門', anchors: [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'denied' })] },
 			{ statement: '只有住戶能關門；開著時一定亮綠燈', anchors: [anchor(doorId, 'permission', { event: 'close' }), anchor(doorId, 'invariant', { state: 'opened' })] },
-		] })
-		const [r0, r1] = feature.data.rules.map(rule => rule.id) as [string, string]
-		const file = `semantic/features/${feature.id}.json`
+		])
+		const [r0, r1] = feature.rules as [string, string]
 		expect(await validate(engine)).toEqual([])
 		const base = commit(repo, 'anchored')
 
 		// 事件名稱不存在：寫得進去（D110），validate 報「目標不存在」，擋 merge。
-		await setAnchors(engine, feature.id, r1, [anchor(doorId, 'permission', { event: 'slam' }), anchor(doorId, 'invariant', { state: 'opened' })])
+		await setAnchors(engine, r1, [anchor(doorId, 'permission', { event: 'slam' }), anchor(doorId, 'invariant', { state: 'opened' })])
 		const missing = await validate(engine)
-		expect(pick(missing)).toEqual([['error', 'anchor.event_missing', file, '/rules/1/anchors/0/event']])
+		expect(pick(missing)).toEqual([['error', 'anchor.event_missing', ruleFile(r1), '/anchors/0/event']])
 		expect(missing[0]).toMatchObject({ node: r1, target: doorId, message: expect.stringContaining('slam') })
 		expect(pick(blocksMerge(missing))).toEqual(pick(missing))
 		const named = commit(repo, 'a missing event')
 		const merge = await withGitSession({ kind: 'none' }, session => validateMergeResult(session, repo, { result: named, base, workspacePath: '.specdesk', config: PRODUCT_WORKSPACE_INDEX }))
-		expect(pick(blocksMerge(merge))).toEqual([['error', 'anchor.event_missing', file, '/rules/1/anchors/0/event']])
+		expect(pick(blocksMerge(merge))).toEqual([['error', 'anchor.event_missing', ruleFile(r1), '/anchors/0/event']])
 
 		// 刪掉還被引用的名稱：改模型拿掉 close（opened 變成終點）和 checking 的 denied（外殼一起改）。寫入成功、merge 被擋。
-		await setAnchors(engine, feature.id, r1, [anchor(doorId, 'permission', { event: 'close' }), anchor(doorId, 'invariant', { state: 'opened' })])
+		await setAnchors(engine, r1, [anchor(doorId, 'permission', { event: 'close' }), anchor(doorId, 'invariant', { state: 'opened' })])
 		expect(await validate(engine)).toEqual([])
 		const smaller = { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'checking' } }, checking: { on: { granted: 'opened' } }, opened: { type: 'final' } } }
 		await updateLifecycle(engine, doorId, lifecycle(smaller, { granted: { condition: true } }))
 		const deleted = await validate(engine)
 		expect(pick(deleted)).toEqual([
-			['error', 'anchor.event_missing', file, '/rules/0/anchors/1/event'],
-			['error', 'anchor.event_missing', file, '/rules/1/anchors/0/event'],
+			['error', 'anchor.event_missing', ruleFile(r0), '/anchors/1/event'],
+			['error', 'anchor.event_missing', ruleFile(r1), '/anchors/0/event'],
 		])
 		expect(deleted.map(item => item.node)).toEqual([r0, r1])
 		const result = commit(repo, 'drop close and denied')
@@ -296,7 +291,7 @@ describe('two-level resolution of anchors (21 §2, §4, D110, D257)', () => {
 		const { engine } = await setup()
 		const doorId = await createLifecycle(engine)
 		const nestedId = await createLifecycle(engine, lifecycle(nestedModel(), {}, '巢狀'))
-		const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '狀態上的規則', anchors: [
+		const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' }, [{ statement: '狀態上的規則', anchors: [
 			anchor(doorId, 'invariant', { state: 'opened' }),
 			anchor(doorId, 'invariant', { state: 'door=opened' }),
 			anchor(nestedId, 'invariant', { state: 'outer.inner=open' }),
@@ -307,19 +302,19 @@ describe('two-level resolution of anchors (21 §2, §4, D110, D257)', () => {
 			anchor(nestedId, 'invariant', { state: 'on' }),
 			anchor(nestedId, 'data', { event: 'knock' }),
 			anchor(nestedId, 'data', { event: 'flip' }),
-		] }] })
-		const file = `semantic/features/${feature.id}.json`
-		// 門的條件事件沒有 condition Rule 的建議性診斷在 Lifecycle 檔案上，這裡只看 Feature。
+		] }])
+		const file = ruleFile(feature.rules[0]!)
+		// 門的條件事件沒有 condition Rule 的建議性診斷在 Lifecycle 檔案上，這裡只看 Rule。
 		const found = (await validate(engine)).filter(item => item.file === file)
 		expect(pick(found)).toEqual([
-			['error', 'anchor.state_missing', file, '/rules/0/anchors/1/state'],
-			['error', 'anchor.state_missing', file, '/rules/0/anchors/4/state'],
-			['error', 'anchor.state_missing', file, '/rules/0/anchors/5/state'],
-			['error', 'anchor.state_missing', file, '/rules/0/anchors/6/state'],
-			['error', 'anchor.state_missing', file, '/rules/0/anchors/7/state'],
-			['error', 'anchor.event_missing', file, '/rules/0/anchors/9/event'],
+			['error', 'anchor.state_missing', file, '/anchors/1/state'],
+			['error', 'anchor.state_missing', file, '/anchors/4/state'],
+			['error', 'anchor.state_missing', file, '/anchors/5/state'],
+			['error', 'anchor.state_missing', file, '/anchors/6/state'],
+			['error', 'anchor.state_missing', file, '/anchors/7/state'],
+			['error', 'anchor.event_missing', file, '/anchors/9/event'],
 		])
-		const message = (index: number) => found.find(item => item.path === `/rules/0/anchors/${index}/${index === 9 ? 'event' : 'state'}`)!.message
+		const message = (index: number) => found.find(item => item.path === `/anchors/${index}/${index === 9 ? 'event' : 'state'}`)!.message
 		expect(message(1)).toContain('single FSM')
 		expect(message(4)).toContain('is a composition')
 		expect(message(5)).toContain('not a state of the member top')
@@ -331,9 +326,9 @@ describe('two-level resolution of anchors (21 §2, §4, D110, D257)', () => {
 	it('reports a condition anchor on an event that is not a condition event as an error that blocks merge (11 §7.3, 21 §4)', async () => {
 		const { engine } = await setup()
 		const doorId = await createLifecycle(engine)
-		const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '刷卡的結果', anchors: [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'denied' }), anchor(doorId, 'condition', { event: 'open' })] }] })
+		const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' }, [{ statement: '刷卡的結果', anchors: [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'denied' }), anchor(doorId, 'condition', { event: 'open' })] }])
 		const found = await validate(engine)
-		expect(pick(found)).toEqual([['error', 'anchor.not_condition_event', `semantic/features/${feature.id}.json`, '/rules/0/anchors/2/event']])
+		expect(pick(found)).toEqual([['error', 'anchor.not_condition_event', ruleFile(feature.rules[0]!), '/anchors/2/event']])
 		expect(blocksMerge(found)).toHaveLength(1)
 		// 外殼把 open 標成條件事件之後就通過（同時它也要有 condition Rule，這條就是）。
 		await updateLifecycle(engine, doorId, lifecycle(doorModel(), { ...CONDITIONS, open: { condition: true } }))
@@ -343,55 +338,54 @@ describe('two-level resolution of anchors (21 §2, §4, D110, D257)', () => {
 	it('only warns about a deleted Lifecycle, including the names it lacks, and treats an unreadable one as missing (D110, 11 §7.4)', async () => {
 		const { engine, root } = await setup()
 		const doorId = await createLifecycle(engine)
-		const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '刷卡的結果', anchors: [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'denied' }), anchor(doorId, 'invariant', { state: 'ajar' }), anchor(doorId, 'condition', { event: 'open' })] }] })
-		const file = `semantic/features/${feature.id}.json`
+		const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' }, [{ statement: '刷卡的結果', anchors: [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'denied' }), anchor(doorId, 'invariant', { state: 'ajar' }), anchor(doorId, 'condition', { event: 'open' })] }])
+		const file = ruleFile(feature.rules[0]!)
 		expect(pick(await validate(engine))).toEqual([
-			['error', 'anchor.state_missing', file, '/rules/0/anchors/2/state'],
-			['error', 'anchor.not_condition_event', file, '/rules/0/anchors/3/event'],
+			['error', 'anchor.state_missing', file, '/anchors/2/state'],
+			['error', 'anchor.not_condition_event', file, '/anchors/3/event'],
 		])
 		const stored = (await engine.collection('lifecycle').read(doorId))!
 		expect((await engine.collection('lifecycle').delete({ id: doorId, expectedRevision: stored.revision })).ok).toBe(true)
 		const deleted = await validate(engine)
-		expect(pick(deleted)).toEqual([0, 1, 2, 3].map(index => ['warning', 'anchor.lifecycle_deleted', file, `/rules/0/anchors/${index}/lifecycleId`]))
+		expect(pick(deleted)).toEqual([0, 1, 2, 3].map(index => ['warning', 'anchor.lifecycle_deleted', file, `/anchors/${index}/lifecycleId`]))
 		expect(blocksMerge(deleted)).toEqual([])
 		expect(deleted[2]!.message).toContain('has no state ajar')
 		expect(deleted[3]!.message).toContain('open is not a condition event')
 		// 讀不懂的 Lifecycle 檔案算不存在（D110），它自己另有 error。
 		await writeFile(join(root, 'semantic', 'lifecycles', `${doorId}.json`), '{ not json')
 		clearDerivedIndexCache()
-		expect(pick((await validate(engine)).filter(item => item.file === file))).toEqual([0, 1, 2, 3].map(index => ['error', 'anchor.lifecycle_missing', file, `/rules/0/anchors/${index}/lifecycleId`]))
+		expect(pick((await validate(engine)).filter(item => item.file === file))).toEqual([0, 1, 2, 3].map(index => ['error', 'anchor.lifecycle_missing', file, `/anchors/${index}/lifecycleId`]))
 	})
 
-	it('only warns about the anchors of a deleted Rule, or of a Rule in a deleted Feature, and blocks again once restored (D257)', async () => {
+	it('only warns about the anchors of a deleted Rule, or of a Rule in a deleted Feature, and blocks again once restored (D257; 11 §2〔推得：D58、D321〕)', async () => {
 		const { engine } = await setup()
-		const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '刷卡', anchors: [anchor(LIFECYCLE, 'data', { event: 'open' })] }, { statement: '其他' }] })
-		const ruleId = feature.data.rules[0]!.id
-		const file = `semantic/features/${feature.id}.json`
-		expect(pick(await validate(engine))).toEqual([['error', 'anchor.lifecycle_missing', file, '/rules/0/anchors/0/lifecycleId']])
-		const stored = (await readSemanticNode(engine, 'feature', feature.id))!
-		expect((await updateSemanticNode(engine, 'feature', { id: feature.id, expectedRevision: stored.revision, data: { ...stored.data, rules: [{ id: ruleId, deleted: true }, stored.data.rules[1]!] } })).ok).toBe(true)
-		// 已刪除的節點排在最後（D252）。
-		expect(pick(await validate(engine))).toEqual([['warning', 'anchor.lifecycle_missing', file, '/rules/1/anchors/0/lifecycleId']])
-		const deletedRule = (await readSemanticNode(engine, 'feature', feature.id, { includeDeletedNodes: true }))!
-		const restored = deletedRule.data.rules.map(rule => rule.id === ruleId ? { id: ruleId, statement: '刷卡', anchors: [anchor(LIFECYCLE, 'data', { event: 'open' })] } : rule)
-		expect((await updateSemanticNode(engine, 'feature', { id: feature.id, expectedRevision: deletedRule.revision, data: { ...deletedRule.data, rules: restored } })).ok).toBe(true)
-		expect(pick(await validate(engine))).toEqual([['error', 'anchor.lifecycle_missing', file, '/rules/1/anchors/0/lifecycleId']])
-		const current = (await readSemanticNode(engine, 'feature', feature.id))!
-		expect((await deleteSemanticNode(engine, 'feature', { id: feature.id, expectedRevision: current.revision })).ok).toBe(true)
-		expect(pick(await validate(engine))).toEqual([['warning', 'anchor.lifecycle_missing', file, '/rules/1/anchors/0/lifecycleId']])
+		const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' }, [{ statement: '刷卡', anchors: [anchor(LIFECYCLE, 'data', { event: 'open' })] }, { statement: '其他' }])
+		const ruleId = feature.rules[0]!
+		const file = ruleFile(ruleId)
+		expect(pick(await validate(engine))).toEqual([['error', 'anchor.lifecycle_missing', file, '/anchors/0/lifecycleId']])
+		await softDelete(engine, 'rule', ruleId)
+		expect(pick(await validate(engine))).toEqual([['warning', 'anchor.lifecycle_missing', file, '/anchors/0/lifecycleId']])
+		await restore(engine, 'rule', ruleId)
+		expect(pick(await validate(engine))).toEqual([['error', 'anchor.lifecycle_missing', file, '/anchors/0/lifecycleId']])
+		// 所屬的 Feature 軟刪除：Rule 實際上算已刪除，只警告（Rule 的 parent 指向已刪除的 Feature 也是警告）。
+		await softDelete(engine, 'feature', feature.id)
+		expect(pick((await validate(engine)).filter(item => item.code.startsWith('anchor.')))).toEqual([['warning', 'anchor.lifecycle_missing', file, '/anchors/0/lifecycleId']])
 	})
 
 	it('indexes anchors as structural references whose two-level resolution is the contributor\'s (21 §2)', async () => {
 		const { engine } = await setup()
 		const doorId = await createLifecycle(engine)
-		const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '刷卡的結果', anchors: [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'denied' })] }] })
-		const contract = await createSemanticNode(engine, 'contract', { title: 'CLI', summary: 'door CLI', constrains: [feature.id], clauses: [{ statement: 'CLI 回報', anchors: [anchor(doorId, 'invariant', { state: 'opened' })] }] })
-		// 依檔案（semantic/contracts 在 semantic/features 之前）、位置排序。
+		const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' }, [
+			{ statement: '刷卡的結果', anchors: [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'denied' })] },
+			{ statement: 'CLI 回報', anchors: [anchor(doorId, 'invariant', { state: 'opened' })] },
+		])
+		const [r0, r1] = feature.rules as [string, string]
+		// 依檔案（Rule 的 ID）、位置排序。
 		const references = (await indexOf(engine)).referencesTo(doorId).map(item => [item.relation, item.category, item.source.id, item.path, item.resolvedBy])
 		expect(references).toEqual([
-			['anchors.lifecycle', 'structural', contract.data.clauses[0]!.id, '/clauses/0/anchors/0/lifecycleId', 'contributor'],
-			['anchors.lifecycle', 'structural', feature.data.rules[0]!.id, '/rules/0/anchors/0/lifecycleId', 'contributor'],
-			['anchors.lifecycle', 'structural', feature.data.rules[0]!.id, '/rules/0/anchors/1/lifecycleId', 'contributor'],
+			['anchors.lifecycle', 'structural', r0, '/anchors/0/lifecycleId', 'contributor'],
+			['anchors.lifecycle', 'structural', r0, '/anchors/1/lifecycleId', 'contributor'],
+			['anchors.lifecycle', 'structural', r1, '/anchors/0/lifecycleId', 'contributor'],
 		])
 		// 兩層解析由 contributor 做：沒有另外的 validation.target_missing。
 		expect(await validate(engine)).toEqual([])
@@ -399,7 +393,7 @@ describe('two-level resolution of anchors (21 §2, §4, D110, D257)', () => {
 })
 
 describe('condition events without a condition Rule (11 §7.3, §7.4, D232, D241)', () => {
-	it('reports an advisory per condition event no live Rule or Clause anchors as condition, and never blocks', async () => {
+	it('reports an advisory per condition event no live Rule anchors as condition, and never blocks', async () => {
 		const { engine } = await setup()
 		const doorId = await createLifecycle(engine)
 		const lifecycleFile = `semantic/lifecycles/${doorId}.json`
@@ -412,34 +406,30 @@ describe('condition events without a condition Rule (11 §7.3, §7.4, D232, D241
 		expect(found[0]).toMatchObject({ node: doorId, kind: 'unfinished', message: expect.stringContaining('denied') })
 		expect(blocksMerge(found)).toEqual([])
 		// data 錨點不算 condition Rule。
-		const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '刷卡成功', anchors: [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'data', { event: 'denied' })] }, { statement: '刷卡失敗' }] })
+		const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' }, [{ statement: '刷卡成功', anchors: [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'data', { event: 'denied' })] }, { statement: '刷卡失敗' }])
 		expect(pick(await validate(engine))).toEqual([['advisory', 'lifecycle.condition_event_unanchored', lifecycleFile, '/events/denied/condition']])
-		// Clause 也可以是 condition Rule。
-		const contract = await createSemanticNode(engine, 'contract', { title: 'CLI', summary: 'door CLI', constrains: [feature.id], clauses: [{ statement: 'CLI 回報刷卡失敗', anchors: [anchor(doorId, 'condition', { event: 'denied' })] }] })
+		// 另一個 Feature（共用政策）的 Rule 也可以是 condition Rule。
+		const policy = await featureWithRules(engine, { title: 'CLI', summary: 'door CLI' }, [{ statement: 'CLI 回報刷卡失敗', anchors: [anchor(doorId, 'condition', { event: 'denied' })], constrains: [feature.id] }])
 		expect(await validate(engine)).toEqual([])
-		// 軟刪除錨定它的 Clause：不算。
-		const stored = (await readSemanticNode(engine, 'contract', contract.id))!
-		expect((await updateSemanticNode(engine, 'contract', { id: contract.id, expectedRevision: stored.revision, data: { ...stored.data, clauses: [{ id: stored.data.clauses[0]!.id, deleted: true }] } })).ok).toBe(true)
+		// 軟刪除錨定它的 Rule：不算。
+		await softDelete(engine, 'rule', policy.rules[0]!)
 		expect(pick(await validate(engine))).toEqual([['advisory', 'lifecycle.condition_event_unanchored', lifecycleFile, '/events/denied/condition']])
-		// 所在的 Contract 整個軟刪除（Clause 本身沒有刪除標記）：也不算。
-		const another = await createSemanticNode(engine, 'contract', { title: 'API', summary: 'door API', constrains: [feature.id], clauses: [{ statement: 'API 回報刷卡失敗', anchors: [anchor(doorId, 'condition', { event: 'denied' })] }] })
+		// 所屬的 Feature 整個軟刪除（Rule 本身沒有刪除標記）：也不算（11 §2〔推得：D58、D321〕）。
+		const another = await featureWithRules(engine, { title: 'API', summary: 'door API' }, [{ statement: 'API 回報刷卡失敗', anchors: [anchor(doorId, 'condition', { event: 'denied' })] }])
 		expect(await validate(engine)).toEqual([])
-		const anotherStored = (await readSemanticNode(engine, 'contract', another.id))!
-		expect((await deleteSemanticNode(engine, 'contract', { id: another.id, expectedRevision: anotherStored.revision })).ok).toBe(true)
+		await softDelete(engine, 'feature', another.id)
 		expect(pick((await validate(engine)).filter(item => item.file === lifecycleFile))).toEqual([['advisory', 'lifecycle.condition_event_unanchored', lifecycleFile, '/events/denied/condition']])
-		const anotherDeleted = (await engine.collection('contract').read(another.id))!
-		expect((await engine.collection('contract').restore({ id: another.id, expectedRevision: anotherDeleted.revision })).ok).toBe(true)
+		await restore(engine, 'feature', another.id)
 		expect(await validate(engine)).toEqual([])
-		const restored = (await readSemanticNode(engine, 'contract', another.id))!
-		expect((await deleteSemanticNode(engine, 'contract', { id: another.id, expectedRevision: restored.revision })).ok).toBe(true)
-		// 已軟刪除的 Lifecycle 不檢查（建議性診斷只看沒有刪除的內容，D252）；錨定它的 Rule 和已刪除的 Clause 照 D110 只警告。
+		await softDelete(engine, 'feature', another.id)
+		// 已軟刪除的 Lifecycle 不檢查（建議性診斷只看沒有刪除的內容）；錨定它的 Rule 照 D110 只警告。
 		const door = (await engine.collection('lifecycle').read(doorId))!
 		expect((await engine.collection('lifecycle').delete({ id: doorId, expectedRevision: door.revision })).ok).toBe(true)
-		expect(pick(await validate(engine)).map(row => [row[0], row[1], row[2]])).toEqual([
-			['warning', 'anchor.lifecycle_deleted', `semantic/contracts/${another.id}.json`],
-			['warning', 'anchor.lifecycle_deleted', `semantic/contracts/${contract.id}.json`],
-			['warning', 'anchor.lifecycle_deleted', `semantic/features/${feature.id}.json`],
-			['warning', 'anchor.lifecycle_deleted', `semantic/features/${feature.id}.json`],
+		expect(pick((await validate(engine)).filter(item => item.code.startsWith('anchor.'))).map(row => [row[0], row[1], row[2]])).toEqual([
+			['warning', 'anchor.lifecycle_deleted', ruleFile(another.rules[0]!)],
+			['warning', 'anchor.lifecycle_deleted', ruleFile(policy.rules[0]!)],
+			['warning', 'anchor.lifecycle_deleted', ruleFile(feature.rules[0]!)],
+			['warning', 'anchor.lifecycle_deleted', ruleFile(feature.rules[0]!)],
 		].sort((a, b) => a[2]! < b[2]! ? -1 : a[2]! > b[2]! ? 1 : 0))
 	})
 
@@ -447,9 +437,10 @@ describe('condition events without a condition Rule (11 §7.3, §7.4, D232, D241
 		const { engine } = await setup()
 		const doorId = await createLifecycle(engine)
 		const lifecycleFile = `semantic/lifecycles/${doorId}.json`
-		const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '刷卡成功', anchors: [anchor(doorId, 'condition', { event: 'granted' })] }] })
-		// 不相關的 Feature：不讀進索引的內容（只取節點）。
-		await createSemanticNode(engine, 'feature', { title: '窗', summary: '窗的規則', rules: [{ statement: '窗可以開' }] })
+		const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' }, [{ statement: '刷卡成功', anchors: [anchor(doorId, 'condition', { event: 'granted' })] }])
+		const ruleId = feature.rules[0]!
+		// 不相關的 Feature 和 Rule：只取節點、比對引用的目標。
+		await featureWithRules(engine, { title: '窗', summary: '窗的規則' }, [{ statement: '窗可以開' }])
 		const focused = async (files: readonly string[]) => withoutLifecycleChecks(await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, files)))
 		const full = await validate(engine)
 		const written = await focused([lifecycleFile])
@@ -458,14 +449,18 @@ describe('condition events without a condition Rule (11 §7.3, §7.4, D232, D241
 		// 第二次用快取（引用的目標也在快取裡），結果相同。
 		expect(await focused([lifecycleFile])).toEqual(written)
 		// 加上 denied 的 condition 錨點之後，寫 Lifecycle 的回應沒有診斷。
-		await setAnchors(engine, feature.id, feature.data.rules[0]!.id, [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'denied' })])
+		await setAnchors(engine, ruleId, [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'denied' })])
 		expect(await focused([lifecycleFile])).toEqual([])
 		expect(await validate(engine)).toEqual([])
-		// 寫 Feature 的回應只列 Feature 自己的診斷。
-		await setAnchors(engine, feature.id, feature.data.rules[0]!.id, [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'slam' })])
-		const featureFile = `semantic/features/${feature.id}.json`
-		expect(pick(await focused([featureFile]))).toEqual([['error', 'anchor.event_missing', featureFile, '/rules/0/anchors/1/event']])
-		expect(pick(await focused([featureFile, lifecycleFile]))).toEqual(pick((await validate(engine)).filter(item => item.file === featureFile || item.file === lifecycleFile)))
+		// 所屬的 Feature 軟刪除：錨定它的 Rule 實際上已刪除，不算 condition Rule（focused 也讀 Rule 的 parent）。
+		await softDelete(engine, 'feature', feature.id)
+		expect(pick(await focused([lifecycleFile]))).toEqual(pick((await validate(engine)).filter(item => item.file === lifecycleFile)))
+		expect((await focused([lifecycleFile])).map(item => item.code)).toEqual(['lifecycle.condition_event_unanchored', 'lifecycle.condition_event_unanchored'])
+		await restore(engine, 'feature', feature.id)
+		// 寫 Rule 的回應只列 Rule 自己的診斷。
+		await setAnchors(engine, ruleId, [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'slam' })])
+		expect(pick(await focused([ruleFile(ruleId)]))).toEqual([['error', 'anchor.event_missing', ruleFile(ruleId), '/anchors/1/event']])
+		expect(pick(await focused([ruleFile(ruleId), lifecycleFile]))).toEqual(pick((await validate(engine)).filter(item => item.file === ruleFile(ruleId) || item.file === lifecycleFile)))
 	})
 })
 
@@ -481,26 +476,26 @@ describe('Impact through anchors (21 §5, D147, D243)', { timeout: HEAVY_SERVER_
 		return { diff: diff.nodes, affected: computeImpact(head, changed, PRODUCT_IMPACT_POLICY, new Set(diff.nodes.map(node => node.id)), base) }
 	}
 
-	it('affects the Rules and Clauses anchored to a changed Lifecycle, also when only the envelope wording changes (acceptance)', async () => {
+	it('affects the Rules anchored to a changed Lifecycle, also when only the envelope wording changes (acceptance)', async () => {
 		const { engine, repo } = await setup()
 		const written = await applySemanticBatch(engine, { operations: [
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: lifecycle() },
-			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: '門的規則', rules: [
-				{ statement: '刷卡的結果', alias: 'tmp:r', anchors: [{ lifecycleId: 'tmp:door', event: 'granted', kind: 'condition' }, { lifecycleId: 'tmp:door', event: 'denied', kind: 'condition' }] },
-				{ statement: '不相關', alias: 'tmp:other' },
-			] } },
-			{ op: 'create', kind: 'contract', data: { title: 'CLI', summary: 'door CLI', constrains: ['tmp:f'], clauses: [{ statement: 'CLI 只在開著時回報可通過', alias: 'tmp:k', anchors: [{ lifecycleId: 'tmp:door', state: 'opened', kind: 'invariant' }] }] } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: '門的規則' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '刷卡的結果', anchors: [{ lifecycleId: 'tmp:door', event: 'granted', kind: 'condition' }, { lifecycleId: 'tmp:door', event: 'denied', kind: 'condition' }] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:other', data: { parent: 'tmp:f', statement: '不相關' } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:cli', data: { title: 'CLI', summary: 'door CLI' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:k', data: { parent: 'tmp:cli', statement: 'CLI 只在開著時回報可通過', constrains: ['tmp:f'], anchors: [{ lifecycleId: 'tmp:door', state: 'opened', kind: 'invariant' }] } },
 		] })
 		const doorId = written.aliases['tmp:door']!
 		const base = commit(repo, 'base')
-		// 只改外殼的用語（主體的 title）：21 §5 照 D147 只排除 notes，錨定的 Rule、Clause 仍然受影響。
+		// 只改外殼的用語（主體的 title）：21 §5 照 D147 只排除 notes，錨定的 Rule 仍然受影響。
 		await updateLifecycle(engine, doorId, lifecycle(doorModel(), CONDITIONS, '大門'))
 		const wording = commit(repo, 'rename the door')
 		const renamed = await compare(repo, base, wording)
 		expect(renamed.diff.map(node => [node.id, node.status, node.affectsReferrers])).toEqual([[doorId, 'modified', true]])
 		expect(renamed.affected.map(item => [item.id, item.kind, item.via.map(via => [via.relation, via.category, via.path])]).sort()).toEqual([
-			[written.aliases['tmp:k']!, 'clause', [['anchors.lifecycle', 'structural', '/clauses/0/anchors/0/lifecycleId']]],
-			[written.aliases['tmp:r']!, 'rule', [['anchors.lifecycle', 'structural', '/rules/0/anchors/0/lifecycleId'], ['anchors.lifecycle', 'structural', '/rules/0/anchors/1/lifecycleId']]],
+			[written.aliases['tmp:k']!, 'rule', [['anchors.lifecycle', 'structural', '/anchors/0/lifecycleId']]],
+			[written.aliases['tmp:r']!, 'rule', [['anchors.lifecycle', 'structural', '/anchors/0/lifecycleId'], ['anchors.lifecycle', 'structural', '/anchors/1/lifecycleId']]],
 		].sort())
 		// 改模型也一樣；不相關的 Rule 不受影響。
 		await updateLifecycle(engine, doorId, lifecycle({ ...doorModel(), initial: 'opened' }, CONDITIONS, '大門'))
@@ -511,12 +506,13 @@ describe('Impact through anchors (21 §5, D147, D243)', { timeout: HEAVY_SERVER_
 	it('treats the anchor list as a set: reordering anchors does not modify the Rule, adding or changing one does', async () => {
 		const { engine, repo, root } = await setup()
 		const doorId = await createLifecycle(engine)
-		const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '刷卡的結果', anchors: [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'denied' })] }] })
-		const scenario = await createSemanticNode(engine, 'scenario', { title: '刷卡', steps: [{ keyword: 'when', text: '刷卡' }, { keyword: 'then', text: '開門' }], demonstrates: [feature.data.rules[0]!.id] } as SemanticInput['scenario'])
-		const path = join(root, `semantic/features/${feature.id}.json`)
+		const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' }, [{ statement: '刷卡的結果', anchors: [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'denied' })] }])
+		const ruleId = feature.rules[0]!
+		const scenario = await createSemanticNode(engine, 'scenario', { title: '刷卡', steps: [{ keyword: 'when', text: '刷卡' }, { keyword: 'then', text: '開門' }], demonstrates: [ruleId] } as SemanticInput['scenario'])
+		const path = join(root, ruleFile(ruleId))
 		const rewrite = async (change: (anchors: Anchor[]) => Anchor[]) => {
-			const data = JSON.parse(await readFile(path, 'utf8')) as JsonObject & { rules: { anchors: Anchor[] }[] }
-			data.rules[0]!.anchors = change(data.rules[0]!.anchors)
+			const data = JSON.parse(await readFile(path, 'utf8')) as JsonObject & { anchors: Anchor[] }
+			data.anchors = change(data.anchors)
 			await writeFile(path, resourceJsonBytes(data))
 		}
 		const base = commit(repo, 'base')
@@ -525,7 +521,7 @@ describe('Impact through anchors (21 §5, D147, D243)', { timeout: HEAVY_SERVER_
 		expect((await compare(repo, base, reordered)).diff).toEqual([])
 		await rewrite(anchors => [...anchors, anchor(doorId, 'invariant', { state: 'opened' })])
 		const added = await compare(repo, reordered, commit(repo, 'add an anchor'))
-		expect(added.diff.map(node => [node.id, node.status])).toEqual([[feature.data.rules[0]!.id, 'modified']])
+		expect(added.diff.map(node => [node.id, node.status])).toEqual([[ruleId, 'modified']])
 		// Rule 改了：`demonstrates` 它的 Scenario 受影響（D147）。
 		expect(added.affected.map(item => item.id)).toEqual([scenario.id])
 	})
@@ -535,13 +531,13 @@ describe('anchor data for coverage, reading and handoff (P1-15, P1-22, P1-25 sea
 	it('lists the anchors on a Lifecycle by event and state, and tells which ones a derived path can demonstrate', async () => {
 		const { engine } = await setup()
 		const doorId = await createLifecycle(engine)
-		const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [
+		const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' }, [
 			{ statement: '刷卡的結果', anchors: [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'denied' })] },
 			{ statement: '只有住戶能開門；開門之後一定記錄', anchors: [anchor(doorId, 'permission', { event: 'open' }), anchor(doorId, 'invariant', { event: 'open' })] },
 			{ statement: '開著時一定亮綠燈', anchors: [anchor(doorId, 'invariant', { state: 'opened' })] },
 			{ statement: '刷卡帶卡號', anchors: [anchor(doorId, 'data', { event: 'open' })] },
-		] })
-		const [r0, r1, r2, r3] = feature.data.rules.map(rule => rule.id) as [string, string, string, string]
+		])
+		const [r0, r1, r2, r3] = feature.rules as [string, string, string, string]
 		const index = await indexOf(engine)
 		expect(lifecycleAnchorTable(index, doorId)).toEqual({
 			events: {
@@ -556,8 +552,7 @@ describe('anchor data for coverage, reading and handoff (P1-15, P1-22, P1-25 sea
 			[r1, 'permission', 'open'], [r1, 'invariant', 'open'], [r2, 'invariant', 'opened'],
 		])
 		// 已軟刪除的 Rule 照樣列在 anchorsOnLifecycle（標 deleted），不列在錨點對照。
-		const stored = (await readSemanticNode(engine, 'feature', feature.id))!
-		expect((await updateSemanticNode(engine, 'feature', { id: feature.id, expectedRevision: stored.revision, data: { ...stored.data, rules: [stored.data.rules[0]!, stored.data.rules[1]!, stored.data.rules[2]!, { id: r3, deleted: true }] } })).ok).toBe(true)
+		await softDelete(engine, 'rule', r3)
 		const after = await indexOf(engine)
 		expect(lifecycleAnchorTable(after, doorId).events.open).toEqual([{ nodeId: r1, nodeKind: 'rule', kind: 'permission' }, { nodeId: r1, nodeKind: 'rule', kind: 'invariant' }])
 		expect(anchorsOnLifecycle(after, doorId).filter(entry => entry.deleted).map(entry => entry.nodeId)).toEqual([r3])
@@ -569,7 +564,7 @@ describe('anchor data for coverage, reading and handoff (P1-15, P1-22, P1-25 sea
 		const protoId = await createLifecycle(engine, lifecycle(model, { constructor: { condition: true } }, '原型'))
 		const lifecycleFile = `semantic/lifecycles/${protoId}.json`
 		expect(pick(await validate(engine))).toEqual([['advisory', 'lifecycle.condition_event_unanchored', lifecycleFile, '/events/constructor/condition']])
-		const feature = await createSemanticNode(engine, 'feature', { title: '原型', summary: '名稱和 prototype 同名', rules: [
+		const feature = await featureWithRules(engine, { title: '原型', summary: '名稱和 prototype 同名' }, [
 			{ statement: '條件', anchors: [anchor(protoId, 'condition', { event: 'constructor' })], decisionTable: {
 				conditions: [{ name: 'ok', domain: ['yes', 'no'] }],
 				outputs: [{ name: 'go', domain: ['yes', 'no'] }],
@@ -578,10 +573,10 @@ describe('anchor data for coverage, reading and handoff (P1-15, P1-22, P1-25 sea
 				guards: [{ event: 'constructor', output: 'go', values: ['yes'] }],
 			} },
 			{ statement: '狀態和權限', anchors: [anchor(protoId, 'invariant', { state: 'toString' }), anchor(protoId, 'permission', { event: 'hasOwnProperty' }), anchor(protoId, 'condition', { event: 'hasOwnProperty' })] },
-		] })
-		const [r0, r1] = feature.data.rules.map(rule => rule.id) as [string, string]
+		])
+		const [r0, r1] = feature.rules as [string, string]
 		// hasOwnProperty 沒有標成條件事件；constructor 有。
-		expect(pick(await validate(engine))).toEqual([['error', 'anchor.not_condition_event', `semantic/features/${feature.id}.json`, '/rules/1/anchors/2/event']])
+		expect(pick(await validate(engine))).toEqual([['error', 'anchor.not_condition_event', ruleFile(r1), '/anchors/2/event']])
 		const table = lifecycleAnchorTable(await indexOf(engine), protoId)
 		expect(table.events.constructor).toEqual([{ nodeId: r0, nodeKind: 'rule', kind: 'condition' }])
 		expect(table.events.hasOwnProperty).toEqual([{ nodeId: r1, nodeKind: 'rule', kind: 'permission' }, { nodeId: r1, nodeKind: 'rule', kind: 'condition' }])

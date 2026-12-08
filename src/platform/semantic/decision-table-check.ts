@@ -1,4 +1,4 @@
-import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
+import { jsonPointer, type Diagnostic } from '../../domain/validation'
 import type { FileNativePersistence } from '../../persistence/file-native'
 import {
 	DECISION_TABLE_MAX_COMBINATIONS,
@@ -11,7 +11,6 @@ import {
 } from './decision-table'
 import { lifecycleDomainResolver } from './lifecycle-check'
 import { readSemanticNode } from './nodes'
-import { EMBEDDED_FIELDS } from './schema'
 
 /**
  * 決策表的檢查器（P1-20；11 §8，D235、D241、D250）。輸入是已經通過寫入檢查（`decision-table.ts`）的表格，在條件 domain 的
@@ -364,35 +363,24 @@ function count(combinations: readonly DecisionTableCombination[]): string {
 
 export type NodeDecisionTableReport = Readonly<{
 	nodeId: string
-	nodeKind: 'rule' | 'clause'
-	/** 位置相對於 Rule 或 Clause（`/decisionTable/...`）。 */
+	nodeKind: 'rule'
+	/** 位置相對於 Rule（`/decisionTable/...`）。 */
 	findings: readonly DecisionTableFinding[]
 	analysis?: DecisionTableAnalysis
 }>
 
 /**
- * 讀一個 Feature 或 Contract，檢查它的 Rule、Clause 裡的決策表（依節點分開回報，D247 的節點粒度）。不存在時是 `undefined`；
- * 已軟刪除的 Rule、Clause 預設不檢查（D252，和讀取一致）。檔案被繞過服務改壞時，那張表回報 `invalid`，不做分析。
- * 整個 Workspace 的檢查結果（包括 D110 的等級）在 `validate`（P1-04，`index-contributors.ts`）；這裡是讀單一節點時附上的結果。
+ * 讀一條 Rule，檢查它的決策表（D321 之後每條 Rule 一個檔案）。Rule 不存在時是 `undefined`，沒有決策表時是 `null`；已軟刪除的
+ * Rule 照樣檢查（讀單一節點一律讀得到）。檔案被繞過服務改壞時回報 `invalid`，不做分析。整個 Workspace 的檢查結果（包括 D110 的
+ * 等級、已刪除的 Rule 的降級）在 `validate`（P1-04，`index-contributors.ts`）；這裡是讀單一節點時附上的結果。
  */
-export async function readDecisionTableReports(engine: FileNativePersistence, kind: 'feature' | 'contract', id: string, options: Readonly<{ lifecycles?: LifecycleDomainResolver; includeDeletedNodes?: boolean }> = {}): Promise<readonly NodeDecisionTableReport[] | undefined> {
-	const node = await readSemanticNode(engine, kind, id, { includeDeletedNodes: options.includeDeletedNodes === true })
+export async function readDecisionTableReport(engine: FileNativePersistence, id: string, options: Readonly<{ lifecycles?: LifecycleDomainResolver }> = {}): Promise<NodeDecisionTableReport | null | undefined> {
+	const node = await readSemanticNode(engine, 'rule', id)
 	if (!node) return undefined
-	const field = EMBEDDED_FIELDS[kind]!
-	const nodeKind = kind === 'feature' ? 'rule' : 'clause'
-	const reports: NodeDecisionTableReport[] = []
-	// 同一個 Feature、Contract 的表格共用一個解析器，每個 Lifecycle 只讀一次（P1-17）。
-	const resolver = options.lifecycles ?? lifecycleDomainResolver(engine)
-	const items = (node.data as Record<string, unknown>)[field]
-	for (const item of Array.isArray(items) ? items : []) {
-		if (!isRecord(item) || typeof item.id !== 'string' || !Object.hasOwn(item, 'decisionTable')) continue
-		const invalid = validateDecisionTable(item.decisionTable, '/decisionTable')
-		if (invalid.length > 0) {
-			reports.push({ nodeId: item.id, nodeKind, findings: invalid.map(diagnostic => ({ ...diagnostic, level: 'invalid' as const })) })
-			continue
-		}
-		const check = await checkDecisionTable(item.decisionTable as DecisionTable, resolver, '/decisionTable')
-		reports.push({ nodeId: item.id, nodeKind, ...check })
-	}
-	return reports
+	if (!Object.hasOwn(node.data, 'decisionTable')) return null
+	const table = (node.data as Record<string, unknown>).decisionTable
+	const invalid = validateDecisionTable(table, '/decisionTable')
+	if (invalid.length > 0) return { nodeId: id, nodeKind: 'rule', findings: invalid.map(diagnostic => ({ ...diagnostic, level: 'invalid' as const })) }
+	const check = await checkDecisionTable(table as DecisionTable, options.lifecycles ?? lifecycleDomainResolver(engine), '/decisionTable')
+	return { nodeId: id, nodeKind: 'rule', ...check }
 }

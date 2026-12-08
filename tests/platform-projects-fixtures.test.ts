@@ -253,7 +253,7 @@ describe.each(TEST_DATABASE_KINDS)('example data in change sets on %s', { timeou
 		const opened = await h.service.open(h.projectId, { title: 'Scenario 引用範例資料' }, qa)
 		const fixture = await h.fixtures.create(h.projectId, opened.id, { name: '三個專案', value: [1, 2, 3] }, qa)
 		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
-			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '專案列表', summary: '列出專案', rules: [] } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '專案列表', summary: '列出專案' } },
 			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '列出專案', steps: [{ keyword: 'given', text: '有三個專案' }, { keyword: 'when', text: '打開列表' }, { keyword: 'then', text: '看到三個' }], demonstrates: ['tmp:f'], fixtures: [fixture.fixture.id] } },
 		] }, qa)
 		const scenarioId = written.aliases['tmp:s']!
@@ -315,7 +315,7 @@ describe.each(TEST_DATABASE_KINDS)('example data in change sets on %s', { timeou
 		const opened = await h.service.open(h.projectId, { title: '資料夾被改過' }, qa)
 		// Scenario 的 fixtures 寫了這一批的 Feature 的代號：寫入成功，回應的診斷說出呼叫端寫的代號和 21 §2。
 		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
-			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S', rules: [] } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
 			{ op: 'create', kind: 'scenario', data: { title: 'S', steps: [{ keyword: 'when', text: 'a' }, { keyword: 'then', text: 'b' }], demonstrates: ['tmp:f'], fixtures: ['tmp:f'] } },
 		] }, qa)
 		expect(written.validation).toEqual([expect.objectContaining({ level: 'error', code: 'validation.target_kind', path: '/fixtures/0', message: expect.stringMatching(/21 §2.*is tmp:f of this batch\.$/u) })])

@@ -25,14 +25,15 @@ const id = (n: number) => `019a0000-0000-7000-8000-${n.toString(16).padStart(12,
 /** 70 份不同的 Lifecycle（模型的 id 不同，digest 也不同），每份一條 invariant Rule；另外一條帶決策表的 Rule。 */
 function resources(): IndexedResource[] {
 	const list: IndexedResource[] = []
-	const rules: Record<string, unknown>[] = []
+	const feature = id(3000)
+	const rule = (n: number, data: Record<string, unknown>): IndexedResource => ({ kind: 'rule', id: id(n), deleted: false, data: { parent: feature, rank: 'V', ...data } as never, file: `semantic/rules/${id(n)}.json` })
 	for (let n = 1; n <= LIFECYCLES; n++) {
 		const model = { kind: 'fsm', id: `door${n}`, initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } }
 		list.push({ kind: 'lifecycle', id: id(n), deleted: false, data: { subject: { title: `門 ${n}`, summary: '開關' }, model }, file: `semantic/lifecycles/${id(n)}.json` })
-		rules.push({ id: id(1000 + n), statement: `門 ${n} 開著`, anchors: [{ lifecycleId: id(n), kind: 'invariant', state: 'opened' }] })
+		list.push(rule(1000 + n, { statement: `門 ${n} 開著`, anchors: [{ lifecycleId: id(n), kind: 'invariant', state: 'opened' }] }))
 	}
-	rules.push({ id: id(2000), statement: '角色', decisionTable: { conditions: [{ name: 'role', domain: ['admin', 'guest'] }], outputs: [{ name: 'allowed', domain: ['yes', 'no'] }], hitPolicy: 'unique', rules: [{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }, { id: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }] } })
-	list.push({ kind: 'feature', id: id(3000), deleted: false, data: { title: '門', summary: '很多門', rules } as never, file: `semantic/features/${id(3000)}.json` })
+	list.push(rule(2000, { statement: '角色', decisionTable: { conditions: [{ name: 'role', domain: ['admin', 'guest'] }], outputs: [{ name: 'allowed', domain: ['yes', 'no'] }], hitPolicy: 'unique', rules: [{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }, { id: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }] } }))
+	list.push({ kind: 'feature', id: feature, deleted: false, data: { title: '門', summary: '很多門' }, file: `semantic/features/${feature}.json` })
 	return list
 }
 const indexOf = () => new DerivedIndex({ nodes: [], references: [], resources: resources(), diagnostics: [], config: PRODUCT_WORKSPACE_INDEX })

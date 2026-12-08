@@ -5,11 +5,11 @@ import { MAX_SEMANTIC_BATCH_OPERATIONS, SEMANTIC_ALIAS_PATTERN } from '../platfo
 import { DERIVED_COVERAGES } from '../platform/semantic/derived-paths'
 import { DEFAULT_DERIVED_SCENARIOS_LIMIT, MAX_DERIVED_SCENARIOS_LIMIT } from '../platform/semantic/derived-scenarios'
 import { MAX_EVENT_PATH_EVENTS } from '../platform/semantic/event-path'
-import { exportGherkin, type GherkinScopeKind } from '../platform/semantic/gherkin'
+import { exportGherkin } from '../platform/semantic/gherkin'
 import { LIFECYCLE_NAME_PATTERN } from '../platform/semantic/lifecycle'
 import { LIFECYCLE_VIEW_NAMES } from '../platform/semantic/lifecycle-lint'
 import { LIFECYCLE_RENAME_KINDS, MAX_LIFECYCLE_RENAMES } from '../platform/semantic/lifecycle-rename'
-import { MAX_OUTLINE_LIMIT, MAX_SEARCH_LIMIT } from '../platform/semantic/reads'
+import { MAX_OUTLINE_LIMIT, MAX_SEARCH_LIMIT, OUTLINE_KINDS } from '../platform/semantic/reads'
 import { LIFECYCLE_RESOURCE_KIND, SEMANTIC_RESOURCE_KINDS } from '../platform/semantic/schema'
 import { projectQuery, routeParam, runProjectRoute } from './projects-http'
 import type { ChangeSetService } from './projects/change-sets'
@@ -26,10 +26,10 @@ import { getServerRuntime } from './runtime'
  * D122）就能讀，不是成員的人（包括沒有加進專案的平台管理員）得到 404。讀的是變更集 worktree 裡的內容（`ChangeSetService.read`）。
  *
  * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic[?kinds=story,feature&includeDeleted=true&cursor=…&limit=…]`：
- *   大綱，`{ entries, nextCursor? }`；每一筆帶 revision、標題、關係，Feature 和 Contract 帶 Rule、Clause 的 ID 和 statement。
- * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/nodes/:nodeId[?includeDeletedNodes=true]`：一個節點（資源或 Rule、
- *   Clause），`{ node, resource, diagnostics }`；`resource` 是所在的資源和它的 revision。
- * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/search?q=…[&kinds=rule,clause&limit=…]`：搜尋文字欄位，
+ *   大綱，`{ entries, nextCursor? }`；每一筆帶 revision、標題、關係，Feature 帶它的 Rule（ID、revision、statement，依 `rank` 再依 ID）。
+ * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/nodes/:nodeId[?includeDeletedRules=true]`：一個節點（Story、Feature、
+ *   Rule、Scenario、Lifecycle），`{ node, resource, diagnostics }`；`resource` 是它的資源和 revision；Feature 另外帶 `rules`。
+ * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/search?q=…[&kinds=rule&limit=…]`：搜尋文字欄位，
  *   `{ matches, truncated }`。
  * - 讀取都帶 `diagnostics`：讀不懂、所以略過的檔案（繞過服務的修改），不讓一個壞掉的檔案擋住整個讀取。
  * - Lifecycle（P1-17）：大綱的 `kinds` 和搜尋的 `kinds` 多了 `lifecycle`；用 ID 讀到的 Lifecycle 附上 `lifecycle`（digest 和 merifold
@@ -41,13 +41,13 @@ import { getServerRuntime } from './runtime'
  *
  * - `GET /api/projects/:slug/change-sets/:changeSetId/validation`：`{ diagnostics, summary: { errors, warnings, advisories }, mergeBlocked }`。
  *   每一筆診斷帶 `level`（`error` 擋 merge，D110；`warning` 是已軟刪除的目標，D58；`advisory` 不擋，D241）、`file`（Workspace 裡的
- *   路徑）和 `path`（檔案裡的 JSON pointer）。merge 時另外和目標分支比對內嵌節點 ID（11 §2）。
+ *   路徑）和 `path`（檔案裡的 JSON pointer）。merge 時另外和目標分支比對資源檔有沒有不見（21 §4，D321）。
  *
  * 語意 diff 和 Impact（P1-13；21 §5、24 §1，D147：變更集頁隨時可以查；MCP 的 `get_changes`、`get_impact` 呼叫同一個服務，
  * `src/server/projects/impact.ts`）：
  *
  * - `GET /api/projects/:slug/change-sets/:changeSetId/changes[?base=<commit>]`：`{ changeSet, base, head, nodes }`，每個有差別的節點
- *   （資源、Rule、Clause、Asset）一筆，帶 `status`、`affectsReferrers`、`notesChanged`、`movedFrom`、`reordered`。
+ *   （資源、Asset）一筆，帶 `status`、`affectsReferrers`、`notesChanged`、`movedFrom`、`reordered`。
  * - `GET /api/projects/:slug/change-sets/:changeSetId/impact[?base=<commit> | ?refs=<id>,<id>]`：`{ changeSet, base, head, sources,
  *   affected, unknownRefs }`；`affected` 每一筆帶分類、`changed`（這個變更集也改到它）和造成影響的引用（`via`）。`refs` 和 `base`
  *   擇一，兩個都給回 400 `malformed_payload`；`base` 不是這個專案裡的 commit 回 400 `change_set.invalid_base`。
@@ -57,8 +57,7 @@ import { getServerRuntime } from './runtime'
  * Gherkin 匯出（P1-06；11 §2「第 1 階段的最小匯出」、D59、D250）。從長期分支讀等交接（P1-16）需要從 Git 物件讀語意集合時一起做
  * （11 §2〔推得：D250〕）。
  *
- * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/features/:nodeId/gherkin[?language=<代碼>]`
- * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/contracts/:nodeId/gherkin[?language=<代碼>]`
+ * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/features/:nodeId/gherkin[?language=<代碼>]`（範圍是一個 Feature，D336）
  *
  * 回傳 `{ language, files: [{ name, content }], diagnostics }`（`diagnostics` 列出讀不懂、所以略過的檔案）：`name` 是 `<nodeId>.feature`，`content` 是檔案內容。`language` 預設 `en`，
  * 只接受 Gherkin 官方支援的語言代碼，其他值（包括重複的參數）回 400 `gherkin.unsupported_language`；這個檢查在讀變更集的權限
@@ -78,28 +77,34 @@ const defaults: HttpSemanticServices = { changeSets: () => getServerRuntime().ch
 
 const semanticOf = (services: HttpSemanticServices) => createSemanticService({ changeSets: services.changeSets })
 
-const SEMANTIC_NODE_KINDS = [...SEMANTIC_RESOURCE_KINDS, 'rule', 'clause', LIFECYCLE_RESOURCE_KIND] as const
-/** 大綱的種類：四種語意節點和 Lifecycle（P1-17）。 */
-const OUTLINE_KIND_VALUES = [...SEMANTIC_RESOURCE_KINDS, LIFECYCLE_RESOURCE_KIND] as const
+const SEMANTIC_NODE_KINDS = [...SEMANTIC_RESOURCE_KINDS, LIFECYCLE_RESOURCE_KIND] as const
+/** 大綱的種類：Story、Feature、Scenario 和 Lifecycle（P1-17）；Rule 列在 Feature 底下。 */
+const OUTLINE_KIND_VALUES = OUTLINE_KINDS
 
 const nodeId = z.string().min(1).max(100)
 const nodeRef = z.string().min(1).max(100).describe('An internal ID (lowercase UUIDv7) or a tmp: alias defined by a create in this batch.')
 const nodeRefs = z.array(nodeRef).max(1000)
 const alias = z.string().regex(SEMANTIC_ALIAS_PATTERN).describe('A temporary alias for the new node, such as tmp:feature1; other operations of this batch can use it wherever they write an internal ID.')
 const content = (description: string) => z.object({}).passthrough().describe(description)
-const embeddedOwner = nodeRef.optional().describe('Only when this Rule or Clause ID is in several Features or Contracts (a duplicate, D255): the one to act on.')
+/** Rule 的位置（11 §2「`rank`」、24 §1）：呼叫端不寫 `rank`，只說放在哪裡。 */
+const place = z.union([
+	z.object({ first: z.literal(true) }).strict(),
+	z.object({ last: z.literal(true) }).strict(),
+	z.object({ before: nodeRef }).strict(),
+	z.object({ after: nodeRef }).strict(),
+]).describe('Where the Rule goes among its Feature\'s Rules: { first: true }, { last: true } (default), { before: <Rule ID> } or { after: <Rule ID> } (a live Rule of the same Feature). The tool assigns the order key (rank); never write rank.')
 
 /** 讀一個節點（MCP `get_semantic_node`）。 */
 export const nodeQuerySchema = z.object({
-	id: nodeId.describe('The internal ID of a Story, Feature, Contract, Scenario, Rule, Clause or Lifecycle.'),
-	includeDeletedNodes: z.boolean().optional().describe('Also return the deleted Rules or Clauses of a Feature or Contract (D252).'),
+	id: nodeId.describe('The internal ID of a Story, Feature, Rule, Scenario or Lifecycle.'),
+	includeDeletedRules: z.boolean().optional().describe('For a Feature, also list its deleted Rules in rules (D58).'),
 	lifecycleViews: z.array(z.enum(LIFECYCLE_VIEW_NAMES)).min(1).max(LIFECYCLE_VIEW_NAMES.length).optional().describe('For a Lifecycle, the views to compute from its model (11 §7.5): diagrams (one state diagram per FSM member, with mermaid), folded (the abstract view by fold, with its nondeterminism; null without fold), enabled (the available events table: for each reachable state, the events that can happen and the state they lead to). Ignored for other nodes.'),
 }).strict()
 
 /** 大綱（MCP `get_semantic_outline`）。 */
 export const outlineQuerySchema = z.object({
 	kinds: z.array(z.enum(OUTLINE_KIND_VALUES)).min(1).max(OUTLINE_KIND_VALUES.length).optional(),
-	includeDeleted: z.boolean().optional().describe('Also list deleted resources and deleted Rules and Clauses (D58, D252).'),
+	includeDeleted: z.boolean().optional().describe('Also list deleted resources and deleted Rules (D58).'),
 	cursor: z.string().max(200).optional().describe('nextCursor of the previous page.'),
 	limit: z.number().int().min(1).max(MAX_OUTLINE_LIMIT).optional(),
 }).strict()
@@ -123,7 +128,7 @@ export const changesQuerySchema = z.object({ base: baseCommit.optional(), ...imp
 
 /** Impact（MCP `get_impact`）：`refs` 和 `base` 擇一（24 §1 的 `get_impact(refs | base)`）。 */
 export const impactQuerySchema = z.object({
-	refs: z.array(nodeId).min(1).max(200).optional().describe('Internal IDs to check before changing them: lists who references these nodes now, as if they changed. A Rule or Clause is its own node (D247): give the Rule ID, not its Feature.'),
+	refs: z.array(nodeId).min(1).max(200).optional().describe('Internal IDs to check before changing them: lists who references these nodes now, as if they changed. A Rule is its own node (D321): give the Rule ID, not its Feature.'),
 	base: baseCommit.optional(),
 	...impactPage,
 }).strict().refine(value => value.refs === undefined || value.base === undefined, { message: 'Give refs or base, not both.' })
@@ -138,35 +143,31 @@ export const semanticBatchSchema = z.object({
 			op: z.literal('create'),
 			kind: z.enum(SEMANTIC_NODE_KINDS),
 			alias: alias.optional(),
-			owner: nodeRef.optional().describe('For a new rule or clause: the Feature or Contract it is appended to.'),
-			data: content('The node\'s content without ids. Story { title, actor, goal, value, motivates[], notes? }; Feature { title, summary, rules[{ statement, uiNotNeeded?, definition? (true marks a domain definition Rule, left out of coverage, D280), anchors?, decisionTable?, notes?, alias? }], notes? }; Contract { title, summary, constrains[], clauses[{ statement, constrains?, anchors?, decisionTable?, notes?, alias? }], notes? }; Scenario { title, steps[{ keyword: given|when|then, text }], demonstrates[], eventPath?{ lifecycleId, events[<public event>] }, fixtures?[example dataset IDs], notes? }; Story, Feature, Contract, Scenario and lifecycle may also carry derivedFrom?[topic IDs] (the topics they come from, create_topic); rule { statement, uiNotNeeded?, definition?, anchors?, decisionTable?, notes? }; clause { statement, constrains?, anchors?, decisionTable?, notes? }. anchors[{ lifecycleId, event: <public event> or state: <state> or <member path>=<state>, kind: condition|data|permission|invariant }]: condition (on a condition event), data and permission anchor an event only, invariant an event or a state (11 §7.3). decisionTable { conditions[{ name, domain } or { name, lifecycleId, member? }], outputs[{ name, domain }], hitPolicy: unique|first|deny-overrides, deny?, rules[{ id, when, then }], guards?[{ event, output, values }] (each event is the event of one of the Rule\'s condition anchors), ... } (11 §8); a lifecycleId (also anchors[].lifecycleId and eventPath.lifecycleId) may be a tmp: alias. lifecycle { subject { title, summary }, model (a Lifecycle model, only fields the Lifecycle model reads; names in camelCase), events?{ <public event>: { title?, initiator?: user|service|environment, condition?: true, interrupt?: true (an interruption at any step, such as a crash; not an outcome of a transient step) } }, states?{ <member>=<state> or <state>: { narrative?, transient?: true } }, fold?{ member?, merge?{ <fine>: <coarse> } }, notes? } (11 §7.2).'),
+			place: place.optional().describe('Only for a rule: where it goes among its Feature\'s Rules (default last).'),
+			data: content('The node\'s content without ids. Story { title, actor, goal, value, motivates[], notes? }; Feature { title, summary, notes? } (its Rules are separate rule nodes); rule { parent (its Feature, may be a tmp: alias), statement, uiNotNeeded?, definition? (true marks a domain definition Rule, left out of coverage, D280), constrains?[other Features or Rules it also constrains, never its own Feature, D336], anchors?, decisionTable?, notes? } (never write rank: give place); Scenario { title, steps[{ keyword: given|when|then, text }], demonstrates[Rules or Features], eventPath?{ lifecycleId, events[<public event>] }, fixtures?[example dataset IDs], notes? }; every node may also carry derivedFrom?[topic IDs] (the topics it comes from, create_topic). anchors[{ lifecycleId, event: <public event> or state: <state> or <member path>=<state>, kind: condition|data|permission|invariant }]: condition (on a condition event), data and permission anchor an event only, invariant an event or a state (11 §7.3). decisionTable { conditions[{ name, domain } or { name, lifecycleId, member? }], outputs[{ name, domain }], hitPolicy: unique|first|deny-overrides, deny?, rules[{ id, when, then }], guards?[{ event, output, values }] (each event is the event of one of the Rule\'s condition anchors), ... } (11 §8); a lifecycleId (also anchors[].lifecycleId and eventPath.lifecycleId) may be a tmp: alias. lifecycle { subject { title, summary }, model (a Lifecycle model, only fields the Lifecycle model reads; names in camelCase), events?{ <public event>: { title?, initiator?: user|service|environment, condition?: true, interrupt?: true (an interruption at any step, such as a crash; not an outcome of a transient step) } }, states?{ <member>=<state> or <state>: { narrative?, transient?: true } }, fold?{ member?, merge?{ <fine>: <coarse> } }, notes? } (11 §7.2).'),
 		}).strict(),
 		z.object({
 			op: z.literal('update'),
 			id: nodeRef,
-			owner: embeddedOwner,
-			data: content('A Story, Feature, Contract, Scenario or Lifecycle: its whole content. Keep each existing Rule or Clause by writing its id; one without id is new; leaving out a live one is refused (delete it instead). A Rule or Clause: its whole content, without id.'),
+			data: content('The node\'s whole content, without id. A Rule keeps its parent and rank: leave them out or write them unchanged; change them with move.'),
 		}).strict(),
-		z.object({ op: z.literal('delete'), id: nodeRef, owner: embeddedOwner }).strict(),
-		z.object({ op: z.literal('restore'), id: nodeRef, owner: embeddedOwner }).strict(),
+		z.object({ op: z.literal('delete'), id: nodeRef }).strict(),
+		z.object({ op: z.literal('restore'), id: nodeRef }).strict(),
 		z.object({
 			op: z.literal('move'),
-			id: nodeRef.describe('The Rule or Clause to move; it keeps its ID.'),
-			owner: embeddedOwner,
-			to: nodeRef.describe('A Feature (the node becomes a Rule) or a Contract (it becomes a Clause).'),
-			constrains: nodeRefs.optional().describe('Rule becoming a Clause: its own constrains (Features or Rules); leave out to follow the Contract\'s scope.'),
-			dropConstrains: z.literal(true).optional().describe('Clause becoming a Rule: confirms that its own constrains are removed.'),
+			id: nodeRef.describe('The Rule to move; it keeps its ID.'),
+			parent: nodeRef.optional().describe('The Feature to move it into (default: its current Feature).'),
+			place: place.optional().describe('Where it goes among that Feature\'s Rules (default last when parent changes).'),
 		}).strict(),
 		z.object({
 			op: z.literal('relate'),
 			id: nodeRef,
-			owner: embeddedOwner,
 			relation: z.enum(['motivates', 'demonstrates', 'constrains', 'derivedFrom']),
 			add: nodeRefs.optional(),
 			remove: nodeRefs.optional(),
 		}).strict(),
 	])).min(1).max(MAX_SEMANTIC_BATCH_OPERATIONS),
-	expectedRevisions: z.record(z.string().max(100), z.string().max(200)).optional().describe('The revision you read of every existing resource this batch changes, keyed by resource ID (for a Rule or Clause, its Feature or Contract). Required; a conflicted resource needs the revision of the target version (D230).'),
+	expectedRevisions: z.record(z.string().max(100), z.string().max(200)).optional().describe('The revision you read of every existing resource this batch changes, keyed by resource ID (a Rule has its own revision). Required; a conflicted resource needs the revision of the target version (D230).'),
 }).strict()
 
 /**
@@ -189,8 +190,8 @@ export const contractRenameSchema = z.object({
 }).strict()
 
 /** 讀一個節點的選項（HTTP 和 MCP 共用）。 */
-export function nodeReadOptions(input: z.infer<typeof nodeQuerySchema>): Readonly<{ includeDeletedNodes?: true; lifecycleViews?: typeof input.lifecycleViews }> {
-	return { ...(input.includeDeletedNodes === true ? { includeDeletedNodes: true } : {}), ...(input.lifecycleViews ? { lifecycleViews: input.lifecycleViews } : {}) }
+export function nodeReadOptions(input: z.infer<typeof nodeQuerySchema>): Readonly<{ includeDeletedRules?: true; lifecycleViews?: typeof input.lifecycleViews }> {
+	return { ...(input.includeDeletedRules === true ? { includeDeletedRules: true } : {}), ...(input.lifecycleViews ? { lifecycleViews: input.lifecycleViews } : {}) }
 }
 
 function list(value: unknown): unknown {
@@ -214,7 +215,7 @@ export async function getSemanticOutlineForHttp(event: H3Event, services: HttpSe
 
 export async function getSemanticNodeForHttp(event: H3Event, services: HttpSemanticServices = defaults) {
 	const query = getQuery(event)
-	const parsed = projectQuery(event, nodeQuerySchema, { id: routeParam(event, 'nodeId'), includeDeletedNodes: flag(query.includeDeletedNodes), lifecycleViews: list(query.lifecycleViews) })
+	const parsed = projectQuery(event, nodeQuerySchema, { id: routeParam(event, 'nodeId'), includeDeletedRules: flag(query.includeDeletedRules), lifecycleViews: list(query.lifecycleViews) })
 	if (!parsed.ok) return parsed.response
 	return runProjectRoute(event, async actor => semanticOf(services).node(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), parsed.data.id, actor, nodeReadOptions(parsed.data)))
 }
@@ -247,10 +248,10 @@ export async function getChangeSetImpactForHttp(event: H3Event, services: HttpSe
 	return runProjectRoute(event, async actor => semanticOf(services).impact(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor, parsed.data))
 }
 
-export function exportGherkinForHttp(event: H3Event, kind: GherkinScopeKind, services: HttpSemanticServices = defaults) {
+export function exportGherkinForHttp(event: H3Event, services: HttpSemanticServices = defaults) {
 	const { language, derived, coverage, compact } = getQuery(event)
 	return runProjectRoute(event, async actor => services.changeSets().read(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor, reader =>
-		exportGherkin(reader, { kind, id: routeParam(event, 'nodeId'), language, derived, coverage, compact })))
+		exportGherkin(reader, { id: routeParam(event, 'nodeId'), language, derived, coverage, compact })))
 }
 
 // ---- 衍生的 Scenario（P1-22；24 §1 第 1 階段補充的工具，只有 MCP：`get_derived_scenarios`、`replay_event_path`） ----

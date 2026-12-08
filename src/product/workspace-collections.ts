@@ -8,7 +8,7 @@ import { TOPIC_COLLECTION } from '../platform/topics/topic'
  * 所以變更集的寫入、分類（`src/platform/change-sets/categories.ts`）和衝突的判斷都認得這些資源。每個集合的分類要在
  * `categories.ts` 登記，否則寫入一律拒絕。
  *
- * - 語意節點（P1-01）：`semantic/stories`、`features`、`contracts`、`scenarios`，分類 `semantic`。
+ * - 語意節點（P1-01、F-01）：`semantic/stories`、`features`、`rules`、`scenarios`，分類 `semantic`（D321：每條 Rule 一個檔案）。
  * - Lifecycle（P1-17）：`semantic/lifecycles`，分類 `semantic`（D243）。
  * - 範例資料（P1-08）：`fixtures`，分類 `fixture`（20 §2、22 §1.1、D91）。
  * - 主題（P1-09）：`topics`，分類 `topic`（20 §2、22 §1.1、D64）。

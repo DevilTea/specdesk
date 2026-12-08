@@ -62,8 +62,10 @@ beforeAll(async () => {
 	g0 = await createG0Project(services, { adminAccountId: admin.id, prepare: async (workTree) => {
 		await writeCurrentWorkspace(join(workTree, '.specdesk'))
 		await mkdir(join(workTree, '.specdesk', 'semantic', 'features'), { recursive: true })
+		await mkdir(join(workTree, '.specdesk', 'semantic', 'rules'), { recursive: true })
 		await mkdir(join(workTree, '.specdesk', 'semantic', 'scenarios'), { recursive: true })
-		await writeFile(join(workTree, '.specdesk', 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏', summary: '收藏專案', rules: [{ id: R0, statement: '收藏最多 50 個' }] }))
+		await writeFile(join(workTree, '.specdesk', 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏', summary: '收藏專案' }))
+		await writeFile(join(workTree, '.specdesk', 'semantic', 'rules', `${R0}.json`), resourceJsonBytes({ id: R0, parent: FEATURE, rank: 'V', statement: '收藏最多 50 個' }))
 		await writeFile(join(workTree, '.specdesk', 'semantic', 'scenarios', `${S0}.json`), resourceJsonBytes({ id: S0, title: '收藏到上限', steps: [{ keyword: 'when', text: '收藏' }, { keyword: 'then', text: '看到' }], demonstrates: [R0] }))
 	} })
 	// 專案管理、專案設定（merge）加上 PM（語意規格的撰寫、核准和定案）。
@@ -107,8 +109,8 @@ describe('impact confirmation threads over HTTP (P1-14)', () => {
 		const actor = { kind: 'account', accountId: adminId } as const
 		const semantic = createSemanticService({ changeSets: () => runtime.changeSets })
 		const editR0 = async (changeSetId: string, statement: string) => {
-			const feature = await semantic.node(g0.projectId, changeSetId, FEATURE, actor)
-			await semantic.write(g0.projectId, changeSetId, { operations: [{ op: 'update', id: R0, data: { statement } }], expectedRevisions: { [FEATURE]: feature.resource.revision } }, actor)
+			const rule = await semantic.node(g0.projectId, changeSetId, R0, actor)
+			await semantic.write(g0.projectId, changeSetId, { operations: [{ op: 'update', id: R0, data: { statement } }], expectedRevisions: { [R0]: rule.resource.revision } }, actor)
 		}
 		const changeSet = await runtime.changeSets.open(g0.projectId, { title: '收藏上限' }, actor)
 		await editR0(changeSet.id, '收藏最多 100 個')

@@ -2,10 +2,10 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import type { Diagnostic } from '../../domain/validation'
 
 /**
- * Rule、Clause 之間的文字引用（P1-05；21 §2〔共識：D243、D250、D258、D259〕，24 §1 的暫時代號）。
+ * Rule 之間的文字引用（P1-05；21 §2〔共識：D243、D250、D258、D259〕，24 §1 的暫時代號）。
  *
- * - statement 裡用 `{{ref:<內部 ID>}}` 標記引用另一條 Rule 或 Clause（D243）。寫入工具把標記解析出來，當成結構性引用存放和檢查：
- *   不是新的關係，只是內容的一部分（D95、D250）。只有 Rule、Clause 的 `statement` 會解析（21 §2 的表格），其他文字欄位（title、
+ * - statement 裡用 `{{ref:<內部 ID>}}` 標記引用另一條 Rule（D243）。寫入工具把標記解析出來，當成結構性引用存放和檢查：
+ *   不是新的關係，只是內容的一部分（D95、D250）。只有 Rule 的 `statement` 會解析（21 §2 的表格），其他文字欄位（title、
  *   summary、步驟文字、`notes`）裡的同樣寫法只是文字。
  * - **寫法**：沒有跳脫的 `{{ref:` 是標記的開頭，接到後面第一個 `}}` 為止；中間要是內部 ID（小寫的 UUIDv7，D57）。中間不是內部 ID、
  *   或沒有收尾的 `}}`，寫入時拒絕（`semantic.invalid_text_ref`，21 §2〔共識：D259〕：打錯的引用不能默默失去追蹤）。批次寫入的
@@ -20,8 +20,8 @@ import type { Diagnostic } from '../../domain/validation'
  *   另外把引用算進一批的目標總數（`batch.ts`）。讀取時解析每個目標的成本因此有上限。數字是實作的上限，不是規格。
  * - **讀取時的顯示**（D250、D258）：標記換成目標 statement 的第一行（截短、裡面的引用不再展開），目標已軟刪除時照樣顯示並加上標示，
  *   不存在時顯示 ID 並標成不存在。讀取回應的 `data.statement` 保留原文供寫回，顯示另外放（`reads.ts`）。
- * - **進衍生索引**（`index-contributors.ts`）：每條 Rule、Clause 對每個不同的目標一筆結構性引用（{@link TEXT_REF_RELATION}，
- *   位置是 `/<rules|clauses>/<i>/statement`），允許的目標種類是 Rule、Clause（{@link TEXT_REF_TARGET_KINDS}）。目標不存在擋
+ * - **進衍生索引**（`index-contributors.ts`）：每條 Rule 對每個不同的目標一筆結構性引用（{@link TEXT_REF_RELATION}，
+ *   位置是 `/statement`），允許的目標種類是 Rule（{@link TEXT_REF_TARGET_KINDS}）。目標不存在擋
  *   merge、已軟刪除只警告、種類不對擋 merge、來源已軟刪除時只警告，都由 `validate` 的一般規則處理（21 §4，D110、D257）。同一個目標
  *   在 statement 裡出現幾次、順序如何，都只是文字：statement 整段算進節點的 digest（P1-13），所以引用的順序不必另外當成集合登記。
  * - **Impact**：引用方受影響（21 §5〔推得：D147、D243〕），透過索引的反向查詢自動算進去，`workspace-impact.ts` 不用改。
@@ -30,8 +30,8 @@ import type { Diagnostic } from '../../domain/validation'
 /** 文字引用在衍生索引裡的名稱（結構性引用，21 §2）。 */
 export const TEXT_REF_RELATION = 'statement.ref'
 
-/** 文字引用允許的目標種類：Rule、Clause（21 §2〔共識：D250〕的表格）。 */
-export const TEXT_REF_TARGET_KINDS: readonly string[] = Object.freeze(['rule', 'clause'])
+/** 文字引用允許的目標種類：Rule（21 §2〔共識：D250〕的表格）。 */
+export const TEXT_REF_TARGET_KINDS: readonly string[] = Object.freeze(['rule'])
 
 /** 一段 statement 最多幾個不同的引用（見檔頭）。 */
 export const MAX_TEXT_REFS = 100
@@ -129,7 +129,7 @@ export function textRefIssues(text: string, path: string): readonly Diagnostic[]
 		issues.push({ code: 'semantic.invalid_text_ref', path, message: `"${quote(text, item.start, item.end)}" at character ${item.start} is not a valid reference: ${reason}. ${HINT}` })
 	}
 	const count = textRefIds(text).length
-	if (count > MAX_TEXT_REFS) issues.push({ code: 'semantic.too_many_text_refs', path, message: `This statement refers to ${count} different Rules or Clauses; a statement refers to at most ${MAX_TEXT_REFS}.` })
+	if (count > MAX_TEXT_REFS) issues.push({ code: 'semantic.too_many_text_refs', path, message: `This statement refers to ${count} different Rules; a statement refers to at most ${MAX_TEXT_REFS}.` })
 	return issues
 }
 
@@ -152,7 +152,7 @@ export function replaceTextRefAliases(text: string, resolve: (alias: string) => 
 
 // ---- 讀取時的顯示（21 §2〔共識：D250、D258〕） ----
 
-/** 引用目標的顯示內容：`label` 是 Rule、Clause statement 的第一行（{@link statementLabel}）；`deleted` 包括所在的資源已軟刪除。 */
+/** 引用目標的顯示內容：`label` 是 Rule statement 的第一行（{@link statementLabel}）；`deleted` 包括所屬的 Feature 已軟刪除。 */
 export type TextRefTarget = Readonly<{ kind: string; label: string; deleted: boolean }>
 
 /** 一個引用在讀取回應裡的樣子：`missing` 時目標不存在，`label` 是 ID、沒有 `kind`。 */

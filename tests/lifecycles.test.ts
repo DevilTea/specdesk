@@ -11,7 +11,7 @@ import type { FileNativePersistence } from '../src/persistence'
 import { categoryOfResource } from '../src/platform/change-sets/categories'
 import { applySemanticBatch, MAX_SEMANTIC_BATCH_LIFECYCLES, SemanticBatchError, type SemanticBatchInput } from '../src/platform/semantic/batch'
 import { LIFECYCLE_COLLECTION, lifecycleValidator } from '../src/platform/semantic/collections'
-import { readDecisionTableReports } from '../src/platform/semantic/decision-table-check'
+import { readDecisionTableReport } from '../src/platform/semantic/decision-table-check'
 import {
 	lifecycleDigest,
 	lifecycleNames,
@@ -479,7 +479,7 @@ describe('storing Lifecycles through the storage engine and the batch write (24 
 		expect(codes(batch.diagnostics)).toEqual([['lifecycle.model_invalid', '/operations/0/data/model/states/opened/on/close']])
 		const misnamed = door()
 		misnamed.events = { Open: {} }
-		const local = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'feature', data: { title: 'F', summary: 'S', rules: [] } }, { op: 'create', kind: 'lifecycle', data: misnamed }] }), SemanticBatchError)
+		const local = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'feature', data: { title: 'F', summary: 'S' } }, { op: 'create', kind: 'lifecycle', data: misnamed }] }), SemanticBatchError)
 		expect(codes(local.diagnostics)).toEqual([['lifecycle.unknown_event', '/operations/1/data/events/Open']])
 		// 儲存引擎本身也檢查（不經過批次寫入的寫入路徑）。
 		const titled = door()
@@ -504,19 +504,20 @@ describe('storing Lifecycles through the storage engine and the batch write (24 
 			rules: [{ id: 'open', when: { phase: 'open' }, then: { allowed: 'yes' } }, { id: 'rest', then: { allowed: 'no' } }],
 		}
 		const written = await applySemanticBatch(engine, { operations: [
-			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '變更集', summary: '寫入', rules: [{ statement: '開啟時才能寫', decisionTable: table }] } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '變更集', summary: '寫入' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '開啟時才能寫', decisionTable: table } },
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:cs', data: fixture('slice-a-pre-d218') },
 		] })
 		const id = written.aliases['tmp:cs']!
-		expect(written.operations[1]).toMatchObject({ op: 'create', kind: 'lifecycle', id })
-		expect(written.resources.map(item => [item.kind, item.action])).toEqual([['feature', 'create'], ['lifecycle', 'create']])
+		expect(written.operations[2]).toMatchObject({ op: 'create', kind: 'lifecycle', id })
+		expect(written.resources.map(item => [item.kind, item.action])).toEqual([['feature', 'create'], ['rule', 'create'], ['lifecycle', 'create']])
 		expect(written.diagnostics.map(item => [item.code, item.level, item.resource.id])).toEqual([['lifecycle.define_warning', 'advisory', id], ['lifecycle.assertion_failed', 'advisory', id], ['lifecycle.single_outcome_step', 'advisory', id], ['lifecycle.single_outcome_step', 'advisory', id], ['lifecycle.user_cannot_finish', 'advisory', id]])
-		const feature = (await engine.collection('feature').read(written.aliases['tmp:f']!))!
-		expect((feature.data.rules as { decisionTable: typeof table }[])[0]!.decisionTable.conditions[0]!.lifecycleId).toBe(id)
+		const rule = (await engine.collection('rule').read(written.aliases['tmp:r']!))!
+		expect((rule.data.decisionTable as typeof table).conditions[0]!.lifecycleId).toBe(id)
 		// 預設的解析器讀真的 Lifecycle：member 的狀態就是 domain，沒有目標不存在的診斷。
-		const reports = (await readDecisionTableReports(engine, 'feature', feature.id))!
-		expect(reports[0]!.findings.filter(item => item.level !== 'advisory')).toEqual([])
-		expect(reports[0]!.analysis).toBeDefined()
+		const report = (await readDecisionTableReport(engine, rule.id))!
+		expect(report.findings.filter(item => item.level !== 'advisory')).toEqual([])
+		expect(report.analysis).toBeDefined()
 	})
 
 	it('updates with the expected revision, refuses an update without it, and soft-deletes and restores a Lifecycle (D58)', async () => {
@@ -644,7 +645,7 @@ describe('reading Lifecycles (24 §1, D58)', () => {
 	it('reads a Lifecycle by ID with its digest and checks, lists it in the outline after the other kinds, and searches its wording', async () => {
 		const engine = await openEngine()
 		const written = await applySemanticBatch(engine, { operations: [
-			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門的規則', summary: 's', rules: [] } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門的規則', summary: 's' } },
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:a', data: fixture('slice-a-pre-d219') },
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:d', data: door() },
 		] })
@@ -721,19 +722,20 @@ describe('the Lifecycle domain resolver for decision tables (11 §8, 21 §2, D11
 		const engine = await openEngine()
 		const written = await applySemanticBatch(engine, { operations: [
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:d', data: door() },
-			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 's', rules: [{ statement: '只有關著的門能開', decisionTable: {
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 's' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '只有關著的門能開', decisionTable: {
 				conditions: [{ name: 'door', lifecycleId: 'tmp:d' }],
 				outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
 				hitPolicy: 'unique',
 				rules: [{ id: 'closed', when: { door: 'closed' }, then: { allowed: 'yes' } }, { id: 'ajar', when: { door: 'ajar' }, then: { allowed: 'no' } }],
-			} }] } },
+			} } },
 		] })
-		const featureId = written.aliases['tmp:f']!
+		const ruleId = written.aliases['tmp:r']!
 		const doorId = written.aliases['tmp:d']!
-		const findings = (await readDecisionTableReports(engine, 'feature', featureId))![0]!.findings
+		const findings = (await readDecisionTableReport(engine, ruleId))!.findings
 		expect(findings.filter(item => item.level === 'missing_target').map(item => [item.code, item.path])).toEqual([['decision_table.state_missing', '/decisionTable/rules/1/when/door']])
 		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: doorId }], expectedRevisions: { [doorId]: written.resources.find(item => item.id === doorId)!.revision } })
-		const after = (await readDecisionTableReports(engine, 'feature', featureId))![0]!.findings
+		const after = (await readDecisionTableReport(engine, ruleId))!.findings
 		// Lifecycle 已軟刪除時，不存在的狀態也只算「已軟刪除」（11 §7.4〔推得：D110〕）。
 		expect(after.map(item => [item.level, item.code])).toEqual(expect.arrayContaining([['deleted_target', 'decision_table.lifecycle_deleted'], ['deleted_target', 'decision_table.state_missing']]))
 		expect(after.filter(item => item.level === 'missing_target')).toEqual([])
@@ -743,16 +745,17 @@ describe('the Lifecycle domain resolver for decision tables (11 §8, 21 §2, D11
 		const engine = await openEngine()
 		const written = await applySemanticBatch(engine, { operations: [
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:n', data: nested() },
-			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 's', rules: [{ statement: '旗標', decisionTable: {
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 's' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '旗標', decisionTable: {
 				conditions: [{ name: 'flag', lifecycleId: 'tmp:n', member: 'outer.gone' }],
 				outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
 				hitPolicy: 'first',
 				rules: [{ id: 'all', then: { allowed: 'yes' } }],
-			} }] } },
+			} } },
 		] })
 		const nestedId = written.aliases['tmp:n']!
-		const featureId = written.aliases['tmp:f']!
-		const findings = async () => (await readDecisionTableReports(engine, 'feature', featureId))![0]!.findings.map(item => [item.level, item.code])
+		const ruleId = written.aliases['tmp:r']!
+		const findings = async () => (await readDecisionTableReport(engine, ruleId))!.findings.map(item => [item.level, item.code])
 		expect(await findings()).toEqual([['missing_target', 'decision_table.member_missing']])
 		expect(await lifecycleDomainResolver(engine)({ lifecycleId: nestedId, member: 'outer.gone' })).toEqual({ status: 'member_missing', deleted: false })
 		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: nestedId }], expectedRevisions: { [nestedId]: written.resources.find(item => item.id === nestedId)!.revision } })

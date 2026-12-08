@@ -68,7 +68,7 @@ async function validate(engine: FileNativePersistence): Promise<readonly Validat
 
 const pick = (list: readonly ValidationDiagnostic[]) => list.map(item => [item.level, item.code, item.file, item.path])
 
-const feature = (extra: Partial<SemanticInput['feature']> = {}): SemanticInput['feature'] => ({ title: '專案列表', summary: '列出專案', rules: [], ...extra })
+const feature = (extra: Partial<SemanticInput['feature']> = {}): SemanticInput['feature'] => ({ title: '專案列表', summary: '列出專案', ...extra })
 
 describe('topic resources (10 §2–§3, 20 §2, D64, D58)', () => {
 	it('stores a topic at topics/<tool-assigned id>.json with title, summary, draft user stories, links, Asset references and status, in the topic category (acceptance; 10 §2, D57, D130)', async () => {
@@ -150,13 +150,14 @@ describe('topic resources (10 §2–§3, 20 §2, D64, D58)', () => {
 })
 
 describe('derivedFrom from semantic nodes to topics (10 §4, 21 §3, D63, D110)', () => {
-	it('lets a Story, Feature, Contract and Scenario name their topics in derivedFrom, kept as a sorted set; not a Rule or Clause (21 §3: from a resource)', async () => {
+	it('lets a Story, Feature, Rule and Scenario name their topics in derivedFrom, kept as a sorted set (21 §3: from a resource; a Rule is one since D321)', async () => {
 		const { engine } = await setup()
 		const [a, b] = [(await topics(engine).create({ title: 'A', status: 'active' })).id, (await topics(engine).create({ title: 'B', status: 'archived' })).id]
 		const f = await createSemanticNode(engine, 'feature', feature({ derivedFrom: [b, a] }))
 		expect(f.data.derivedFrom).toEqual([a, b].sort())
 		const story = await createSemanticNode(engine, 'story', { title: '收藏', actor: 'PM', goal: '收藏專案', value: '快速打開', motivates: [f.id], derivedFrom: [a] })
-		await createSemanticNode(engine, 'contract', { title: 'CLI', summary: 'specdesk CLI', constrains: [f.id], clauses: [], derivedFrom: [a] })
+		const rule = await createSemanticNode(engine, 'rule', { parent: f.id, statement: '收藏的專案排在前面', derivedFrom: [b, a] })
+		expect(rule.data.derivedFrom).toEqual([a, b].sort())
 		await createSemanticNode(engine, 'scenario', { title: '收藏一個專案', steps: [{ keyword: 'when', text: '收藏' }, { keyword: 'then', text: '看到' }], demonstrates: [f.id], derivedFrom: [b] })
 		expect(await validate(engine)).toEqual([])
 		expect((await readSemanticNode(engine, 'story', story.id))!.data.derivedFrom).toEqual([a])
@@ -166,9 +167,8 @@ describe('derivedFrom from semantic nodes to topics (10 §4, 21 §3, D63, D110)'
 			[['not-an-id'], 'semantic.invalid_id', '/derivedFrom/0'],
 			[[a, a], 'semantic.duplicate_relation', '/derivedFrom/1'],
 		]
-		for (const [value, code, path] of cases) expect(validateSemanticData('feature', newId(), { ...feature(), derivedFrom: value }), JSON.stringify(value)).toEqual([expect.objectContaining({ code, path })])
-		// Rule 是內嵌節點，不是資源：沒有 derivedFrom。
-		expect(validateSemanticData('feature', newId(), { ...feature(), rules: [{ id: newId(), statement: 's', derivedFrom: [a] }] })).toEqual([expect.objectContaining({ code: 'semantic.unknown_field', path: '/rules/0/derivedFrom' })])
+		for (const [value, code, path] of cases) expect(validateSemanticData('feature', { ...feature(), derivedFrom: value }), JSON.stringify(value)).toEqual([expect.objectContaining({ code, path })])
+		for (const [value, code, path] of cases) expect(validateSemanticData('rule', { parent: f.id, rank: 'V', statement: 's', derivedFrom: value }), JSON.stringify(value)).toEqual([expect.objectContaining({ code, path })])
 	})
 
 	it('refuses on write a derivedFrom to an existing node that is not a topic; a missing topic blocks the merge and a deleted one only warns (11 §2, D250, D110)', async () => {
@@ -177,9 +177,9 @@ describe('derivedFrom from semantic nodes to topics (10 §4, 21 §3, D63, D110)'
 		const error = await refusal(createSemanticNode(engine, 'feature', feature({ derivedFrom: [other.id] })))
 		expect(error).toBeInstanceOf(SemanticValidationError)
 		expect((error as SemanticValidationError).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/derivedFrom/0', message: expect.stringContaining('derivedFrom from a feature cannot target a feature') })])
-		// Contract 自己的 derivedFrom：訊息說的是 contract，不是 clause。
-		const contractError = await refusal(createSemanticNode(engine, 'contract', { title: 'C', summary: 's', constrains: [other.id], clauses: [], derivedFrom: [other.id] }))
-		expect((contractError as SemanticValidationError).diagnostics).toEqual([expect.objectContaining({ message: expect.stringContaining('derivedFrom from a contract cannot target a feature') })])
+		// Rule 自己的 derivedFrom：訊息說的是 rule。
+		const ruleError = await refusal(createSemanticNode(engine, 'rule', { parent: other.id, statement: 's', derivedFrom: [other.id] }))
+		expect((ruleError as SemanticValidationError).diagnostics).toEqual([expect.objectContaining({ message: expect.stringContaining('derivedFrom from a rule cannot target a feature') })])
 
 		const missing = newId()
 		const dangling = await createSemanticNode(engine, 'feature', feature({ derivedFrom: [missing] }))
@@ -214,9 +214,11 @@ describe('derivedFrom from semantic nodes to topics (10 §4, 21 §3, D63, D110)'
 		const alias = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'feature', data: { ...feature(), derivedFrom: ['tmp:idea'] } }] }))
 		expect(alias).toBeInstanceOf(SemanticBatchError)
 		expect((alias as SemanticBatchError).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.alias_undefined', path: '/operations/0/data/derivedFrom/0', message: expect.stringContaining('create_topic') })])
-		// Rule 沒有 derivedFrom（只有資源有）。
-		const rule = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', owner: featureId, alias: 'tmp:r', data: { statement: 's' } }, { op: 'relate', id: 'tmp:r', relation: 'derivedFrom', add: [topic] }], expectedRevisions: { [featureId]: await revisionOf('feature', featureId) } }))
-		expect((rule as SemanticBatchError).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.invalid_relation' })])
+		// Rule 是自己的資源（D321），一樣可以用 relate 加上 derivedFrom（11 §2〔推得：D95、D321〕）。
+		const rule = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: featureId, statement: 's' } }] })
+		const ruleId = rule.aliases['tmp:r']!
+		await applySemanticBatch(engine, { operations: [{ op: 'relate', id: ruleId, relation: 'derivedFrom', add: [topic] }], expectedRevisions: { [ruleId]: (await readSemanticNode(engine, 'rule', ruleId))!.revision } })
+		expect((await readSemanticNode(engine, 'rule', ruleId))!.data.derivedFrom).toEqual([topic])
 	})
 })
 
