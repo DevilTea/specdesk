@@ -3,6 +3,7 @@ import { ASSET_RESOURCE_KIND } from '../../persistence/assets'
 import type { ResourceCollectionDefinition, ResourceLookup, ResourceValidator } from '../../persistence/file-native'
 import { validateLifecycleData } from './lifecycle'
 import { lifecycleModelRefusals, type LifecycleLimits } from './lifecycle-check'
+import { NAME_SOURCE_KINDS, newNameCollisions, restoredNameCollisions } from './names'
 import {
 	checkRelationKinds,
 	DERIVED_FROM_FIELD,
@@ -25,12 +26,16 @@ import {
  *
  * 這一層擋得住格式，擋不住「`rank` 是呼叫端自己挑的」：`rank` 由工具配發（11 §2）是 `nodes.ts`、`batch.ts` 做的，所以寫入語意節點的
  * 程式一律要經過它們，不能直接把呼叫端的內容交給儲存引擎。
+ *
+ * 名詞（F-02，`semantic/nouns`，分類 `semantic`；20 §2、11 §2〔推得：D243、D321〕）另外檢查名稱空間（`names.ts`）：寫入時拒絕新加的
+ * 重複名稱（D324），復原時拒絕和沒有刪除的定義撞名（D341，`validateRestore`）。
  */
 export const SEMANTIC_DIRECTORIES: Readonly<Record<SemanticResourceKind, string>> = Object.freeze({
 	story: 'semantic/stories',
 	feature: 'semantic/features',
 	rule: 'semantic/rules',
 	scenario: 'semantic/scenarios',
+	noun: 'semantic/nouns',
 })
 
 function validatorFor(kind: SemanticResourceKind): ResourceValidator {
@@ -41,10 +46,22 @@ function validatorFor(kind: SemanticResourceKind): ResourceValidator {
 		// Rule 的 `constrains` 不能指向自己：資源本身就看得出的錯，寫入時拒絕（11 §2〔推得：D336、D250〕）。
 		const self = kind === 'rule' && Array.isArray(data.constrains) ? data.constrains.flatMap((target, index) => target === id ? [{ code: 'semantic.constrains_self', path: jsonPointer('/constrains', index), message: `constrains names ${id}, the Rule itself; a Rule constrains other Features or Rules (D336).` }] : []) : []
 		if (self.length > 0) throw new SemanticValidationError(`The ${kind} is not valid: ${summary(self)}.`, self, resource)
+		// 名稱空間（D324、D341）：這次新加的名稱和另一個沒有刪除的定義同名時拒絕。
+		const names = await newNameCollisions(workspace, { kind, id, data, previous })
+		if (names.length > 0) throw new SemanticValidationError(`The ${kind}'s name is already used: ${summary(names)}.`, names, resource)
 		if (relationFields(kind, data).every(field => field.targets.length === 0)) return
 		const others = new WorkspaceIndex(workspace, id)
 		const kinds = await checkRelationKinds(kind, data, async target => target === id ? kind : await others.kindOf(target), previous)
 		if (kinds.length > 0) throw new SemanticValidationError(`The ${kind} has a relation to a target of the wrong kind: ${summary(kinds)}.`, kinds, resource)
+	}
+}
+
+/** 復原時的檢查：定義名稱的種類（名詞）復原時不能和沒有刪除的定義撞名（D341）。 */
+function restoreValidatorFor(kind: SemanticResourceKind): ResourceValidator | undefined {
+	if (!NAME_SOURCE_KINDS.includes(kind)) return undefined
+	return async ({ id, data, workspace }) => {
+		const names = await restoredNameCollisions(workspace, { kind, id, data })
+		if (names.length > 0) throw new SemanticValidationError(`The ${kind} cannot be restored: ${summary(names)}.`, names, { kind, id })
 	}
 }
 
@@ -77,7 +94,10 @@ class WorkspaceIndex {
 }
 
 export const SEMANTIC_COLLECTIONS: readonly ResourceCollectionDefinition[] = Object.freeze(
-	(Object.keys(SEMANTIC_DIRECTORIES) as SemanticResourceKind[]).map(kind => Object.freeze({ kind, directory: SEMANTIC_DIRECTORIES[kind], validate: validatorFor(kind) })),
+	(Object.keys(SEMANTIC_DIRECTORIES) as SemanticResourceKind[]).map((kind) => {
+		const validateRestore = restoreValidatorFor(kind)
+		return Object.freeze({ kind, directory: SEMANTIC_DIRECTORIES[kind], validate: validatorFor(kind), ...(validateRestore ? { validateRestore } : {}) })
+	}),
 )
 
 /** Lifecycle 的集合（P1-17，20 §2：`semantic/lifecycles/<id>.json`），分類也是 `semantic`（D243）。 */

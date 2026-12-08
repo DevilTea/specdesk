@@ -19,14 +19,16 @@ import { validateDerivedIndex } from './validate'
  *   `referrerSource` 集合（Rule）裡引用它的檔案也一起讀進索引。那些集合的每個檔案解析一次就依內容戳記（`SnapshotEntry.stamp`：Git 的
  *   blob OID、worktree 的大小、修改時間、ctime 和 inode）快取引用的目標和 `parent`，之後的寫入只重讀改過的檔案。ctime 不能用 utimes
  *   設回去，所以同樣大小、修改時間被設回原值的改寫也不會拿到舊的結果。
+ * - 寫到的資源定義了名稱（名詞的 `key`，F-02）時，`nameSource` 集合（名詞）的每個檔案同樣依內容戳記快取它定義的名稱，和寫到的資源
+ *   同名（比對用的名稱相同）的檔案一起讀進索引，`validation.name_duplicate` 才和整個 Workspace 的驗證相同。
  *
  * 不做的檢查：不符合版面的檔案、Asset 的一致性、和目標分支比對節點 ID（那些在 `validate` 和 merge 時做）。`too_large` 照列出的
  * 大小估算（Asset 的內容只看列出的大小）。
  */
 
-type CachedFile = Readonly<{ targets: readonly string[]; parent?: string }> | null
+type CachedFile = Readonly<{ targets: readonly string[]; parent?: string; names?: readonly string[] }> | null
 
-/** `referrerSource` 集合的檔案：路徑和內容戳記 → 引用的目標和 `parent`（讀不懂的是 `null`）。只放在記憶體，數量有上限。 */
+/** `referrerSource`、`nameSource` 集合的檔案：路徑和內容戳記 → 引用的目標、`parent` 和定義的名稱（比對用的形式；讀不懂的是 `null`）。只放在記憶體，數量有上限。 */
 const referrerCache = new Map<string, CachedFile>()
 const REFERRER_CACHE_LIMIT = 50_000
 
@@ -102,13 +104,15 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	}
 	// 這些檔案持有的引用的目標裡是資源檔的：照檔名找，一起讀（要知道種類和是否已軟刪除）。
 	const writtenContents = await snapshot.read(files)
-	// 寫到的資源裡，檢查要讀引用方的（`checksReferrers`）。
+	// 寫到的資源裡，檢查要讀引用方的（`checksReferrers`）；寫到的資源定義的名稱（比對用的形式）。
 	const watched = new Set<string>()
+	const writtenNames = new Set<string>()
 	const targetFiles = new Set<string>()
 	for (const file of files) {
 		const found = extract(file, writtenContents.get(file))
 		if (!found) continue
 		if (found.contributor.checksReferrers === true) watched.add(found.id)
+		for (const name of found.extracted.names ?? []) writtenNames.add(name.match)
 		if (found.extracted.parent) parents.add(found.extracted.parent.id)
 		for (const reference of found.extracted.references) {
 			for (const path of filesOf(reference.target)) {
@@ -125,9 +129,11 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	}
 
 	// `referrerSource` 集合的其他檔案：照戳記快取（沒有快取的才讀），記下引用的目標和 `parent`。只在寫到 `checksReferrers` 的資源時需要。
-	if (watched.size > 0) {
+	if (watched.size > 0 || writtenNames.size > 0) {
 		for (const [contributor, entries] of listings) {
-			if (!contributor.referrerSource) continue
+			const referrers = watched.size > 0 && contributor.referrerSource === true
+			const names = writtenNames.size > 0 && contributor.nameSource === true
+			if (!referrers && !names) continue
 			const parsed = new Map<string, CachedFile>()
 			const stale: { entry: SnapshotEntry; id: string; key: string }[] = []
 			for (const entry of entries) {
@@ -142,14 +148,17 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 				const contents = await snapshot.read(batch.map(item => item.entry.path))
 				for (const { entry, key } of batch) {
 					const found = extract(entry.path, contents.get(entry.path))
-					const value: CachedFile = found ? { targets: [...new Set(found.extracted.references.map(reference => reference.target))], ...(found.extracted.parent ? { parent: found.extracted.parent.id } : {}) } : null
+					const value: CachedFile = found ? { targets: [...new Set(found.extracted.references.map(reference => reference.target))], ...(found.extracted.parent ? { parent: found.extracted.parent.id } : {}), ...(found.extracted.names?.length ? { names: found.extracted.names.map(name => name.match) } : {}) } : null
 					if (entry.stamp !== undefined) remember(key, value)
 					parsed.set(entry.path, value)
 				}
 			}
-			// 引用寫到的 `checksReferrers` 資源的檔案一起讀進索引（例如錨定在寫到的 Lifecycle 上的 Rule）。
+			// 引用寫到的 `checksReferrers` 資源的檔案（例如錨定在寫到的 Lifecycle 上的 Rule）、和寫到的資源同名的定義一起讀進索引。
 			for (const [path, value] of parsed) {
-				if (!value?.targets.some(target => watched.has(target))) continue
+				if (!value) continue
+				const referrer = referrers && value.targets.some(target => watched.has(target))
+				const sameName = names && value.names?.some(name => writtenNames.has(name)) === true
+				if (!referrer && !sameName) continue
 				included.add(path)
 				if (value.parent !== undefined) parents.add(value.parent)
 			}
@@ -193,7 +202,7 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	}
 	for (const id of assetIds) extra.push({ id, kind: ASSET_RESOURCE_KIND, deleted: false, file: `${ASSET_DIRECTORY}/${id}/${ASSET_METADATA_FILENAME}` })
 
-	const index = new DerivedIndex({ nodes: [...[...core.nodes.values()].flat(), ...extra], references: core.references, resources: core.resources, diagnostics: core.diagnostics, config: core.config })
+	const index = new DerivedIndex({ nodes: [...[...core.nodes.values()].flat(), ...extra], references: core.references, resources: core.resources, diagnostics: core.diagnostics, config: core.config, names: [...core.names.values()].flat() })
 	const nodes = new Set([...index.nodes.values()].flat().filter(node => written.has(node.file)).map(node => node.id))
 	// 上層已軟刪除的警告每個上層一筆、位置是上層的檔案（`validate.ts`）：寫到的資源的上層的那一筆也列出，訊息改成只講這次寫到的資源
 	// （聚焦的索引只讀進寫到的檔案，數量不是那個上層底下的全部）。

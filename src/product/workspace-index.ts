@@ -7,7 +7,7 @@ import { TOPIC_INDEX_CONTRIBUTOR } from '../platform/topics/topic'
  * 產品的衍生索引和 `validate` 的設定（P1-04，`src/platform/derived-index/`）：每個登記在 `workspace-collections.ts`、會持有或
  * 成為引用目標的集合，在這裡登記一個 contributor。Asset 是固定的版面，不用登記。
  *
- * - 語意節點（P1-01、F-01）：`story`、`feature`、`rule`、`scenario`。
+ * - 語意節點（P1-01、F-01、F-02）：`story`、`feature`、`rule`、`scenario`、`noun`（名詞也進名稱索引，`validate` 報重複的名稱）。
  * - Lifecycle（P1-17）：`lifecycle`，另外在 `context.lifecycles` 提供決策表條件的 domain。
  * - 範例資料（P1-08）：`fixture`，被 Scenario 的 `fixtures` 引用（結構性引用，21 §2），自己不持有引用（D114）。集合目錄
  *   `fixtures/` 底下不符合版面的檔案照樣擋 merge（集合目錄一律檢查）。

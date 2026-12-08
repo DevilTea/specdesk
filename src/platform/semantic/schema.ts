@@ -18,7 +18,8 @@ import { textRefIssues } from './text-refs'
  * | --- | --- | --- |
  * | Story | `title`、`actor`、`goal`、`value`；`motivates`（Feature，至少一個） | 11 §2、spec-tool |
  * | Feature | `title`、`summary`（只放自己的欄位，沒有 Rule） | 11 §2、D321 |
- * | Rule | `parent`（Feature 的內部 ID）、`rank`（工具配發）、`statement`；`uiNotNeeded`（「不需要 UI」，只存 `true`）；`definition`（領域定義，只存 `true`，P1-15；F-02 拿掉）；選填的 `constrains`（Feature 或 Rule，有寫就至少一個、不能指向自己的 `parent`）、`anchors`（P1-18，`anchors.ts`）、`decisionTable`（P1-20，`decision-table.ts`） | 11 §2、§7.3、§8、D84、D280、D321、D336 |
+ * | Rule | `parent`（Feature 的內部 ID）、`rank`（工具配發）、`statement`；`uiNotNeeded`（「不需要 UI」，只存 `true`）；選填的 `constrains`（Feature 或 Rule，有寫就至少一個、不能指向自己的 `parent`）、`anchors`（P1-18，`anchors.ts`）、`decisionTable`（P1-20，`decision-table.ts`）。D321 拿掉領域定義的 `definition` 標示（F-02），寫了是不認得的欄位 | 11 §2、§7.3、§8、D84、D321、D336 |
+ * | 名詞 | `key`（小寫開頭的 camelCase，在 Workspace 的名稱空間裡唯一，`names.ts`）、`title`（一行）、`definition`（片段陣列，必填；F-02 只有文字片段）；選填的 `type` 留給 W-03d，寫了拒絕 | 11 §2「名詞」、D321、D340、D341 |
  * | Scenario | `title`；`steps[]`（`{ keyword, text }`，關鍵字不帶語言）；`demonstrates`（Rule、Feature，至少一個）；選填的 `eventPath`（`{ lifecycleId, events }`，P1-21，`event-path.ts`） | 11 §2、§7.5、D66、D336、spec-tool |
  *
  * - 每種節點都可以帶 `notes`（不屬於規格，D69）和 `derivedFrom`（指向主題，21 §3；Rule 是自己的資源，一樣可以帶，11 §2〔推得：D95、
@@ -43,8 +44,8 @@ import { textRefIssues } from './text-refs'
  * 目標存在但種類不在允許範圍內（{@link checkRelationKinds}）。目標不存在、已軟刪除只產生診斷，不擋寫入（D110），這裡不檢查。
  */
 
-/** 以檔案儲存的四種語意節點（D336 之後沒有 Contract、Clause），也是它們在儲存引擎裡的集合種類。 */
-export const SEMANTIC_RESOURCE_KINDS = Object.freeze(['story', 'feature', 'rule', 'scenario'] as const)
+/** 以檔案儲存的五種語意節點（D336 之後沒有 Contract、Clause；名詞是 D321 加上的種類，F-02），也是它們在儲存引擎裡的集合種類。 */
+export const SEMANTIC_RESOURCE_KINDS = Object.freeze(['story', 'feature', 'rule', 'scenario', 'noun'] as const)
 export type SemanticResourceKind = typeof SEMANTIC_RESOURCE_KINDS[number]
 
 export function isSemanticResourceKind(value: unknown): value is SemanticResourceKind {
@@ -53,13 +54,13 @@ export function isSemanticResourceKind(value: unknown): value is SemanticResourc
 
 /**
  * Lifecycle（P1-17，11 §7）：屬於語意規格分類（D243），在儲存引擎裡是另一個集合（`semantic/lifecycles`，20 §2），格式和檢查在
- * `lifecycle.ts`、`lifecycle-check.ts`。它不在 {@link SEMANTIC_RESOURCE_KINDS} 裡：那四種節點共用 `validateSemanticData` 和關係的
+ * `lifecycle.ts`、`lifecycle-check.ts`。它不在 {@link SEMANTIC_RESOURCE_KINDS} 裡：那五種節點共用 `validateSemanticData` 和關係的
  * 規則，Lifecycle 沒有關係，內容是 merifold 的 Config 加外殼。
  */
 export const LIFECYCLE_RESOURCE_KIND = 'lifecycle'
 export type LifecycleResourceKind = typeof LIFECYCLE_RESOURCE_KIND
 
-/** 語意規格分類裡以檔案儲存的資源：四種語意節點和 Lifecycle。 */
+/** 語意規格分類裡以檔案儲存的資源：五種語意節點和 Lifecycle。 */
 export type SemanticStoredKind = SemanticResourceKind | LifecycleResourceKind
 
 export function isSemanticStoredKind(value: unknown): value is SemanticStoredKind {
@@ -73,10 +74,13 @@ export type ScenarioStep = Readonly<{ keyword: StepKeyword; text: string }>
 
 export type StoryData = Readonly<{ title: string; actor: string; goal: string; value: string; motivates: readonly string[]; notes?: string; derivedFrom?: readonly string[] }>
 export type FeatureData = Readonly<{ title: string; summary: string; notes?: string; derivedFrom?: readonly string[] }>
-export type RuleData = Readonly<{ parent: string; rank: string; statement: string; uiNotNeeded?: true; definition?: true; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; notes?: string; derivedFrom?: readonly string[] }>
+export type RuleData = Readonly<{ parent: string; rank: string; statement: string; uiNotNeeded?: true; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; notes?: string; derivedFrom?: readonly string[] }>
 export type ScenarioData = Readonly<{ title: string; steps: readonly ScenarioStep[]; demonstrates: readonly string[]; eventPath?: EventPath; notes?: string; derivedFrom?: readonly string[]; fixtures?: readonly string[] }>
+/** 片段陣列的文字片段（21 §2〔推得：D324〕）。引用片段 `{ ref }` 在 F-03 加上。 */
+export type TextFragment = Readonly<{ text: string }>
+export type NounData = Readonly<{ key: string; title: string; definition: readonly TextFragment[]; notes?: string; derivedFrom?: readonly string[] }>
 
-export type SemanticData = Readonly<{ story: StoryData; feature: FeatureData; rule: RuleData; scenario: ScenarioData }>
+export type SemanticData = Readonly<{ story: StoryData; feature: FeatureData; rule: RuleData; scenario: ScenarioData; noun: NounData }>
 
 /** 關係（11 §2、21 §3）：三種語意關係加上記來源的 `derivedFrom`。 */
 export type SemanticRelation = 'motivates' | 'demonstrates' | 'constrains' | 'derivedFrom'
@@ -87,7 +91,7 @@ export const RULE_PARENT_FIELD = 'parent'
 export const RULE_PARENT_TARGET_KINDS: readonly string[] = Object.freeze(['feature'])
 
 /**
- * `derivedFrom`（P1-09；21 §3、D63）：語意節點的來源。四種資源（包括 Rule，11 §2〔推得：D95、D321〕）和 Lifecycle 都可以帶（21 §3
+ * `derivedFrom`（P1-09；21 §3、D63）：語意節點的來源。五種資源（包括 Rule、名詞，11 §2〔推得：D95、D321〕）和 Lifecycle 都可以帶（21 §3
  * 「資源 → 主題、草圖、View」，存在來源資源上；11 §7.3〔推得：D250〕）。Lifecycle 的格式在 `lifecycle.ts`。內部 ID 的列表，格式和
  * 其他關係相同（UUIDv7、不重複、有寫就至少一個），選填。目標種類目前只有主題（`topic`）：草圖和 View 在之後的階段，加上時在
  * {@link DERIVED_FROM_TARGET_KINDS} 補上。目標存在但不是主題時寫入拒絕（11 §2、D250）；不存在、已軟刪除只產生診斷（D110）。Impact
@@ -181,8 +185,11 @@ export function validateSemanticData(kind: SemanticResourceKind, data: unknown):
 			text(issues, data, '', 'summary')
 			break
 		case 'rule':
-			fields(issues, data, '', [RULE_PARENT_FIELD, 'rank', 'statement', 'uiNotNeeded', 'definition', 'constrains', 'anchors', 'decisionTable', 'notes', DERIVED_FROM_FIELD])
+			fields(issues, data, '', [RULE_PARENT_FIELD, 'rank', 'statement', 'uiNotNeeded', 'constrains', 'anchors', 'decisionTable', 'notes', DERIVED_FROM_FIELD])
 			rule(issues, data)
+			break
+		case 'noun':
+			noun(issues, data)
 			break
 		case 'scenario':
 			fields(issues, data, '', ['title', 'steps', 'demonstrates', 'eventPath', 'notes', SCENARIO_FIXTURES_FIELD, DERIVED_FROM_FIELD])
@@ -211,9 +218,6 @@ function rule(issues: Issues, data: Record<string, unknown>): void {
 	issues.list.push(...validateGuardAnchors(data, ''))
 	if (Object.hasOwn(data, 'uiNotNeeded') && data.uiNotNeeded !== true)
 		issues.add('semantic.invalid_value', '/uiNotNeeded', 'uiNotNeeded is stored only as true; leave it out when the Rule needs UI.')
-	// 領域定義的標示（D267、D280）：只存 `true`（F-02 拿掉這個欄位，改成名詞，D321）。
-	if (Object.hasOwn(data, 'definition') && data.definition !== true)
-		issues.add('semantic.invalid_value', '/definition', 'definition is stored only as true: it marks a domain definition Rule, which test-basis and UI requirement coverage leave out (D267, D280); leave it out otherwise.')
 	targets(issues, data, '', 'constrains', false)
 	// `constrains` 是「除了所屬的 Feature 之外」也約束的地方，不能指向自己的 Feature（11 §2〔共識：D336〕；寫入時拒絕〔推得：D336〕）。
 	if (isUuidV7(parent) && Array.isArray(data.constrains)) {
@@ -223,6 +227,77 @@ function rule(issues: Issues, data: Record<string, unknown>): void {
 	}
 	// statement 裡的 `{{ref:<內部 ID>}}`（P1-05，`text-refs.ts`）：標記本身寫錯時寫入拒絕（11 §2）。
 	if (typeof data.statement === 'string') issues.list.push(...textRefIssues(data.statement, '/statement'))
+}
+
+/** 名詞的 `key`（11 §2「名詞」〔共識：D340〕）：小寫開頭的 camelCase，只有 ASCII 英文字母和數字。 */
+export const NOUN_KEY_PATTERN = /^[a-z][A-Za-z0-9]*$/u
+/** `key` 最長幾個字元（實作的上限，不是規格；F-00 設計提案 §2.1）。 */
+export const MAX_NOUN_KEY_LENGTH = 64
+
+export function isNounKey(value: unknown): value is string {
+	return typeof value === 'string' && value.length <= MAX_NOUN_KEY_LENGTH && NOUN_KEY_PATTERN.test(value)
+}
+
+/** 名詞的欄位（`type` 另外處理：W-03d 之前寫了拒絕）。 */
+const NOUN_FIELDS: readonly string[] = Object.freeze(['key', 'title', 'definition', 'notes', DERIVED_FROM_FIELD])
+
+/**
+ * 名詞自己的欄位（F-02；11 §2「名詞」〔共識：D321、D340〕）：
+ * - `key`：小寫開頭的 camelCase（{@link NOUN_KEY_PATTERN}，最長 {@link MAX_NOUN_KEY_LENGTH} 字元）。在名稱空間裡唯一要看其他資源，
+ *   在 `names.ts` 和集合的寫入檢查（`collections.ts`）。
+ * - `title`：一行，必填。
+ * - `definition`：片段陣列，必填（{@link validateTextFragments}）。F-02 只接受文字片段，引用片段在 F-03 加上。
+ * - `type`：選填的型別，寫法由 W-03 定；W-03d 之前寫了拒絕（F-02 驗收 6）。
+ * - 沒有 `parent` 或分組欄位（11 §2「不分組」〔推得：D324〕）。
+ */
+function noun(issues: Issues, data: Record<string, unknown>): void {
+	for (const key of Object.keys(data)) {
+		if (key === 'type') issues.add('semantic.noun_type_not_supported', '/type', 'A noun\'s type (fields, types, units, ranges, precision, enumerations, D306) cannot be written yet: its form comes with W-03. Leave type out and describe the noun in definition (11 §2).')
+		else if (!NOUN_FIELDS.includes(key)) issues.add('semantic.unknown_field', jsonPointer('', key), `${key} is not a field of this node.`)
+	}
+	const key = data.key
+	if (key === undefined) issues.add('semantic.required', '/key', 'key is required: the noun\'s English identifier in camelCase, unique in the Workspace (11 §2).')
+	else if (!isNounKey(key)) issues.add('semantic.invalid_key', '/key', `key is camelCase starting with a lowercase letter, ASCII letters and digits only, at most ${MAX_NOUN_KEY_LENGTH} characters, for example orderId (11 §2, D340).`)
+	text(issues, data, '', 'title', true)
+	issues.list.push(...validateTextFragments(data.definition, '/definition', 'definition'))
+}
+
+/**
+ * 片段陣列（21 §2〔推得：D324〕）的格式：每個片段是只有一個欄位的物件。F-02 只有文字片段 `{ text: <字串> }`（名詞的 `definition`）；
+ * 引用片段 `{ ref }` 在 F-03 加上，現在寫了拒絕。至少要有一段去掉空白之後不是空的文字。正規化（相鄰的文字片段合併、空字串的片段
+ * 拿掉）在 `nodes.ts`。
+ */
+export function validateTextFragments(value: unknown, path: string, field: string): readonly Diagnostic[] {
+	const issues = new Issues()
+	if (value === undefined) {
+		issues.add('semantic.required', path, `${field} is required: a list of fragments such as [{ "text": "…" }].`)
+		return issues.list
+	}
+	if (!Array.isArray(value)) {
+		issues.add('semantic.invalid_value', path, `${field} is a list of fragments such as [{ "text": "…" }] (21 §2).`)
+		return issues.list
+	}
+	let wellFormed = true
+	let filled = false
+	for (const [index, fragment] of value.entries()) {
+		const at = jsonPointer(path, index)
+		if (isRecord(fragment) && Object.hasOwn(fragment, 'ref')) {
+			issues.add('semantic.fragment_ref_not_supported', at, `${field} takes only text fragments for now; references to Rules and nouns come with F-03. Write the text instead.`)
+			wellFormed = false
+		}
+		else if (!isRecord(fragment) || Object.keys(fragment).length !== 1 || typeof fragment.text !== 'string') {
+			issues.add('semantic.invalid_value', at, 'A fragment is { "text": <text> } (21 §2).')
+			wellFormed = false
+		}
+		else if (fragment.text.trim() !== '') filled = true
+	}
+	if (wellFormed && !filled) issues.add('semantic.required', path, `${field} cannot be empty: at least one text fragment has text other than spaces.`)
+	return issues.list
+}
+
+/** 一份內容裡片段陣列的文字（文字片段依序接起來；F-02 只有文字片段）。 */
+export function fragmentsText(value: unknown): string {
+	return Array.isArray(value) ? value.map(fragment => isRecord(fragment) && typeof fragment.text === 'string' ? fragment.text : '').join('') : ''
 }
 
 /** 一份（已經通過 {@link validateSemanticData} 的）節點內容裡的所有關係目標。 */
@@ -240,9 +315,10 @@ export function relationFields(kind: SemanticResourceKind, data: JsonObject): re
 			if (Object.hasOwn(data, 'constrains')) result.push({ path: '/constrains', relation: 'constrains', allowed: RELATION_TARGET_KINDS['rule.constrains'], targets: list(data.constrains) })
 			break
 		case 'feature':
+		case 'noun':
 			break
 	}
-	// 四種資源都可以帶 `derivedFrom`（P1-09）。
+	// 每種語意節點都可以帶 `derivedFrom`（P1-09；名詞也是，11 §2「名詞」）。
 	if (Object.hasOwn(data, DERIVED_FROM_FIELD)) result.push({ path: `/${DERIVED_FROM_FIELD}`, relation: DERIVED_FROM_FIELD, allowed: DERIVED_FROM_TARGET_KINDS, targets: list(data[DERIVED_FROM_FIELD]) })
 	return result
 }

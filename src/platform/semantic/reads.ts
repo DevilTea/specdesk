@@ -9,8 +9,10 @@ import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathRe
 import { defineLifecycleModel, readLifecycle, type LifecycleCheck, type LifecycleRead } from './lifecycle-check'
 import { lifecycleViews, type LifecycleViewName, type LifecycleViews } from './lifecycle-lint'
 import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './nodes'
+import { resolveName } from './names'
 import { compareRules } from './rule-rank'
 import {
+	fragmentsText,
 	LIFECYCLE_RESOURCE_KIND,
 	RULE_PARENT_FIELD,
 	SEMANTIC_RESOURCE_KINDS,
@@ -38,13 +40,16 @@ import { hasTextRefSyntax, renderTextRefs, statementLabel, textRefIds, type Text
  * - **Scenario 的 `eventPath`**（P1-21）：用 ID 讀到帶 `eventPath` 的 Scenario 時附上 `replay`（`event-path.ts` 的重放結果）。
  * - **`{{ref}}` 的顯示**（P1-05，21 §2〔共識：D250、D258、D259〕）：用 ID 讀到的 Rule statement 有 `{{ref:` 時附上 `statements`（顯示
  *   文字和引用清單），`data.statement` 保留原文供寫回。大綱和搜尋只回原文：它們是找節點用的，要看換好的文字時用 ID 讀。
+ * - **名詞**（F-02；24 §1「基礎重構之後的批次寫入」〔推得：D321〕的資源種類）：用 ID 讀得到；也可以用 `key` 讀（{@link readSemanticNodeByKey}，
+ *   24 §1「讀寫工具接受和回傳名稱」，只看沒有刪除的名詞，D341）。大綱在 Scenario 之後列出名詞（`key`、`title`）；搜尋也找 `key`、
+ *   `title` 和 `definition` 的文字（不分大小寫）。
  */
 
-/** 用 ID 讀得到的節點種類：四種語意節點和 Lifecycle。 */
+/** 用 ID 讀得到的節點種類：五種語意節點和 Lifecycle。 */
 export type SemanticReadKind = SemanticStoredKind
 
-/** 大綱依這個順序列出種類（Story、Feature、Scenario，再來是 Lifecycle）；Rule 列在所屬的 Feature 底下。 */
-export const OUTLINE_KINDS = Object.freeze(['story', 'feature', 'scenario', LIFECYCLE_RESOURCE_KIND] as const)
+/** 大綱依這個順序列出種類（Story、Feature、Scenario、名詞，再來是 Lifecycle）；Rule 列在所屬的 Feature 底下。 */
+export const OUTLINE_KINDS = Object.freeze(['story', 'feature', 'scenario', 'noun', LIFECYCLE_RESOURCE_KIND] as const)
 export type OutlineKind = typeof OUTLINE_KINDS[number]
 
 type StoredRead = Readonly<{ id: string; revision: ResourceRevision; deleted: boolean; data: JsonObject }>
@@ -94,7 +99,7 @@ export const MAX_SEARCH_LIMIT = 200
 export type SemanticResourceRef = Readonly<{ kind: SemanticStoredKind; id: string; revision: ResourceRevision; deleted: boolean; title: string }>
 
 /** Feature 底下的一條 Rule（讀 Feature 和大綱用）。`deleted` 是 Rule 自己的刪除標記。 */
-export type RuleSummary = Readonly<{ id: string; revision: ResourceRevision; rank: string; statement: string; deleted?: true; constrains?: readonly string[]; uiNotNeeded?: true; definition?: true }>
+export type RuleSummary = Readonly<{ id: string; revision: ResourceRevision; rank: string; statement: string; deleted?: true; constrains?: readonly string[]; uiNotNeeded?: true }>
 
 export type SemanticNodeView = Readonly<{
 	/** `deleted` 是實際上已刪除；Rule 因為所屬的 Feature 已軟刪除而算已刪除時另外帶 `parentDeleted`。 */
@@ -179,6 +184,28 @@ export async function readSemanticNodeById(source: SemanticSource, id: string, o
 	return { view: { ...found.view, statements: [{ node: id, path: '/statement', ...renderTextRefs(raw, resolve) }] }, diagnostics: skipped }
 }
 
+/**
+ * 用名稱讀一個定義（F-02 是名詞的 `key`；24 §1「讀寫工具接受和回傳名稱」〔共識：D323、D324〕）：只看沒有刪除的定義（D341），比對
+ * 不分大小寫（`names.ts`）。找不到時丟出 {@link SemanticReadError}（`semantic.node_not_found`；有已軟刪除的定義用這個名稱時，訊息
+ * 寫出它的 ID，要用 ID 讀或復原）；同名的沒有刪除的定義超過一個（同步帶進來的重複）時丟出 `semantic.name_ambiguous`，列出它們的 ID，
+ * 不替呼叫端挑一個。
+ */
+export async function readSemanticNodeByKey(source: SemanticSource, key: string, options: SemanticNodeReadOptions = {}): Promise<Readonly<{ view: SemanticNodeView; diagnostics: readonly Diagnostic[] }>> {
+	const unreadable: string[] = []
+	const resolved = await resolveName(source, key, unreadable)
+	const skipped = unreadable.map(id => ({ code: 'semantic.unreadable_resource', path: `${SEMANTIC_DIRECTORIES.noun}/${id}.json`, message: 'This file cannot be read, so it was left out when looking up the name; it was changed outside specdesk.' }))
+	if (resolved.status === 'ambiguous')
+		throw new SemanticReadError('semantic.name_ambiguous', `${key} is the name of more than one definition in this change set (${resolved.matches.map(item => `${item.kind} ${item.id} (${item.key})`).join(', ')}); names are unique ignoring case, and validate reports this as an error (D324, D341). Read them by ID, and rename all but one.`)
+	if (resolved.status === 'missing') {
+		const deleted = resolved.deleted.length > 0 ? ` Deleted definitions do not hold a name (D341); ${resolved.deleted.map(item => `the ${item.kind} ${item.id} (${item.key})`).join(', ')} ${resolved.deleted.length === 1 ? 'is' : 'are'} deleted: read by ID, or restore it.` : ''
+		const files = skipped.length > 0 ? ` ${skipped.length} file(s) could not be read and were skipped: ${skipped.map(item => item.path).join(', ')}.` : ''
+		throw new SemanticReadError('semantic.node_not_found', `${key} is not the name of a definition in this change set.${deleted}${files}`)
+	}
+	const found = await readSemanticNodeById(source, resolved.id, options)
+	if (!found.view) throw new SemanticReadError('semantic.node_not_found', `${key} is not the name of a definition in this change set.`)
+	return { view: found.view, diagnostics: [...skipped, ...found.diagnostics] }
+}
+
 /** 種類不對的目標最多讀幾個檔案來取 label（超過的用 ID）；只有繞過服務的檔案才可能超過（寫入時一段 statement 最多 100 個引用）。 */
 export const MAX_TEXT_REF_LABEL_READS = 200
 
@@ -259,7 +286,6 @@ function ruleSummary(read: SemanticNodeRead<'rule'>): RuleSummary {
 		...(read.deleted ? { deleted: true as const } : {}),
 		...(ids(data.constrains) ? { constrains: ids(data.constrains)! } : {}),
 		...(data.uiNotNeeded === true ? { uiNotNeeded: true as const } : {}),
-		...(data.definition === true ? { definition: true as const } : {}),
 	}
 }
 
@@ -312,6 +338,8 @@ export type OutlineEntry = Readonly<{
 	revision: ResourceRevision
 	deleted?: true
 	title: string
+	/** 名詞才有：它的 `key`（名稱空間裡的名稱，D340）。 */
+	key?: string
 	motivates?: readonly string[]
 	demonstrates?: readonly string[]
 	/** Feature 才有：它的 Rule，依 `rank` 再依 ID。 */
@@ -324,7 +352,7 @@ export type SemanticOutline = Readonly<{ entries: readonly OutlineEntry[]; nextC
 export type OutlineOptions = Readonly<{ kinds?: readonly OutlineKind[]; includeDeleted?: boolean; cursor?: string; limit?: number }>
 
 /**
- * 大綱：依種類（Story、Feature、Scenario、Lifecycle）再依 ID 排列，Rule 列在所屬的 Feature 底下（`rules`，依 `rank` 再依 ID）。`parent`
+ * 大綱：依種類（Story、Feature、Scenario、名詞、Lifecycle）再依 ID 排列，Rule 列在所屬的 Feature 底下（`rules`，依 `rank` 再依 ID）。`parent`
  * 不存在或不是 Feature 的 Rule 不在大綱裡（validate 會報 error，D110），用搜尋或 ID 讀得到。`cursor` 是上一頁的 `nextCursor`
  * （`<種類>:<ID>`），從它之後接著列；頁和頁之間不保證是同一個版本（每一筆都帶 revision，寫入時照樣比對）。
  */
@@ -383,6 +411,7 @@ function outlineEntry(kind: OutlineKind, read: StoredRead, rulesByParent: Readon
 		...(kind === 'story' ? { motivates: ids(data.motivates) ?? [] } : {}),
 		...(kind === 'scenario' ? { demonstrates: ids(data.demonstrates) ?? [] } : {}),
 		...(kind === 'feature' ? { rules: rulesByParent?.get(read.id) ?? [] } : {}),
+		...(kind === 'noun' && typeof data.key === 'string' ? { key: data.key } : {}),
 	}
 }
 
@@ -402,10 +431,10 @@ export type SemanticSearch = Readonly<{ matches: readonly SearchMatch[]; truncat
 export type SearchOptions = Readonly<{ query: string; kinds?: readonly SemanticReadKind[]; limit?: number }>
 
 /**
- * 在節點的文字欄位裡找子字串（不分大小寫）：title、summary、actor、goal、value、statement、步驟文字、notes；Lifecycle 是主體的
- * title、summary、事件的 title、狀態的敘述和 notes（`fields` 是 `/subject/title`、`/events/<事件>/title`、`/states/<key>/narrative`
- * 這類位置）。不列出實際上已軟刪除的資源（D58；Rule 包括所屬的 Feature 已軟刪除）。結果依種類（Story、Feature、Rule、Scenario、
- * Lifecycle）、ID 排列，超過 `limit` 時 `truncated`。
+ * 在節點的文字欄位裡找子字串（不分大小寫）：title、summary、actor、goal、value、statement、步驟文字、notes，名詞的 `key` 和
+ * `definition` 的文字（F-02）；Lifecycle 是主體的 title、summary、事件的 title、狀態的敘述和 notes（`fields` 是 `/subject/title`、
+ * `/events/<事件>/title`、`/states/<key>/narrative` 這類位置）。不列出實際上已軟刪除的資源（D58；Rule 包括所屬的 Feature 已軟刪除）。
+ * 結果依種類（Story、Feature、Rule、Scenario、名詞、Lifecycle）、ID 排列，超過 `limit` 時 `truncated`。
  */
 export async function searchSemanticNodes(source: SemanticSource, options: SearchOptions): Promise<SemanticSearch> {
 	const needle = options.query.toLowerCase()
@@ -429,12 +458,14 @@ export async function searchSemanticNodes(source: SemanticSource, options: Searc
 		for (const read of await readEach(source, kind, skipped)) {
 			if (read.deleted || (kind === 'rule' && deletedFeatures!.has(String(read.data[RULE_PARENT_FIELD])))) continue
 			const data = read.data as Record<string, unknown>
-			const fields = textFields(data, needle, ['title', 'summary', 'actor', 'goal', 'value', 'statement', 'notes'])
+			const fields = textFields(data, needle, ['key', 'title', 'summary', 'actor', 'goal', 'value', 'statement', 'notes'])
 			if (Array.isArray(data.steps)) {
 				for (const [index, step] of data.steps.entries()) {
 					if (isRecord(step) && typeof step.text === 'string' && step.text.toLowerCase().includes(needle)) fields.push(`/steps/${index}/text`)
 				}
 			}
+			// 名詞的 `definition`（片段陣列）：比對接起來的文字，符合時位置是整個欄位（跨片段的符合也找得到）。
+			if (kind === 'noun' && fragmentsText(data.definition).toLowerCase().includes(needle)) fields.push('/definition')
 			const resource = refOf(kind, read)
 			if (fields.length > 0 && !push({ kind, id: read.id, label: kind === 'rule' ? String(data.statement) : resource.title, fields, resource })) return { matches, truncated, diagnostics: skipped }
 		}
@@ -483,7 +514,7 @@ function refOf(kind: SemanticStoredKind, read: Readonly<{ id: string; revision: 
 
 /** 讀取的參數不對。 */
 export class SemanticReadError extends Error {
-	readonly code: 'semantic.invalid_cursor' | 'semantic.node_not_found' | 'semantic.unreadable_resource'
+	readonly code: 'semantic.invalid_cursor' | 'semantic.node_not_found' | 'semantic.unreadable_resource' | 'semantic.name_ambiguous'
 
 	constructor(code: SemanticReadError['code'], message: string) {
 		super(message)

@@ -19,6 +19,7 @@ import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
  * - 兩個方向都算的關係：`governedBy`（D147；API 契約在之後的階段）。
  * - 不會受影響的種類：主題（`topic`，P1-09）、草圖（`sketch`，之後的階段），D147：不是權威內容。
  * - 關係目標的清單是集合，只換順序不算修改（21 §5〔推得：D147、D247、D254〕）；結構性引用的清單要登記才算集合。
+ * - 名詞（F-02）沒有自己的規則：digest 只排除 `notes`、`derivedFrom`，包括 `key`，所以改 `key` 讓交接過期（D340）。
  * - 分類照 `categories.ts`；Asset 沒有分類（D154）。
  */
 export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({

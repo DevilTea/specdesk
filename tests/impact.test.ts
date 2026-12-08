@@ -561,6 +561,35 @@ describe('details of node digests (18 §2.1, D281, D321, D152)', { timeout: HEAV
 		}
 	})
 
+	// F-02 驗收 7（D340）：名詞的 digest 只排除 notes、derivedFrom；key 包含在內，改 key 讓交接過期（由名詞產生的 JSON Schema、OpenAPI 用它，D333）。
+	it('pins a noun by a digest without notes and derivedFrom only, so changing its key makes a handoff stale (F-02 acceptance 7; D340)', async () => {
+		const { engine, root, repo } = await setup()
+		const noun = await createSemanticNode(engine, 'noun', { key: 'orderId', title: '訂單編號', definition: [{ text: '訂單的識別碼。' }] })
+		const topic = await engine.collection('topic').create({ title: '想法', status: 'active' })
+		const file = `semantic/nouns/${noun.id}.json`
+		const pinOf = async (at: string) => pinDigests(await indexAt(repo, at), PRODUCT_IMPACT_POLICY).get(noun.id)
+		const base = await pinOf(commit(repo, 'base'))
+		expect(base).toMatch(/^sha256:[0-9a-f]{64}$/u)
+		await edit(root, file, data => ({ ...data, notes: '備註', derivedFrom: [topic.id] }))
+		expect(await pinOf(commit(repo, 'notes and derivedFrom'))).toBe(base)
+		for (const [label, change] of [
+			['key', (data: JsonObject) => ({ ...data, key: 'orderNumber' })],
+			['key letter case', (data: JsonObject) => ({ ...data, key: 'orderID' })],
+			['title', (data: JsonObject) => ({ ...data, title: '訂單號碼' })],
+			['definition', (data: JsonObject) => ({ ...data, definition: [{ text: '訂單的唯一識別碼。' }] })],
+		] as const) {
+			const before = git(repo, 'rev-parse', 'HEAD').trim()
+			await edit(root, file, change)
+			expect(await pinOf(commit(repo, label)), label).not.toBe(base)
+			git(repo, 'reset', '-q', '--hard', before)
+		}
+		// 名詞的修改照 D147 讓引用方受影響（F-02 還沒有引用名詞的地方；只改 notes 時不算修改）。
+		const start = git(repo, 'rev-parse', 'HEAD').trim()
+		await edit(root, file, data => ({ ...data, key: 'orderNumber' }))
+		const renamed = await compare(repo, start, commit(repo, 'rename'))
+		expect(summary(renamed.diff)).toEqual([[noun.id, 'modified', true]])
+	})
+
 	it('pins a Lifecycle by its model only, and every other node by the Impact digest (18 §2.1)', async () => {
 		const { engine, repo } = await setup()
 		const door = (title: string, initial = 'closed') => ({ subject: { title, summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial, states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } })

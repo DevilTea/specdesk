@@ -7,7 +7,7 @@ import { buildDerivedIndex, clearDerivedIndexCache, type DerivedIndex } from '..
 import { clearSnapshotDigestCache, engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { pinDigestOf } from '../src/platform/impact/semantic-diff'
 import type { Anchor } from '../src/platform/semantic/anchors'
-import { applySemanticBatch, type SemanticOperation } from '../src/platform/semantic/batch'
+import { applySemanticBatch, SemanticBatchError, type SemanticOperation } from '../src/platform/semantic/batch'
 import { anchorCell, clearCoverageCaches, computeCoverage, LIFECYCLE_ANALYSIS_ASSUMPTIONS, lifecycleFacts, lifecycleView, necessaryAssertionFailures, type CoverageDecision, type CoverageReport, type CoverageRow, type LifecycleView } from '../src/platform/semantic/coverage'
 import type { DecisionTable } from '../src/platform/semantic/decision-table'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
@@ -32,7 +32,7 @@ import { makeStorageProject } from './support/storage-project'
 // - 11 §6 的表（D264）：Scenario `demonstrates`、通過檢查器的決策表、invariant 錨點、人在 review 接受的其他依據；「檢查通過」的三個
 //   條件（D279）：錨定處在衍生路徑上、Lifecycle 的檢查有完成、沒有未豁免的必要 assertion FAIL（只有標成必要的才算，D277）。
 // - D278：「接受為驗證依據」和豁免都是綁定 digest 的 Decision，內容改變就失效；Lifecycle 的豁免綁 `model` 的 digest，只改外殼不失效。
-// - D267、D280：`definition: true` 只在 Rule 上、只存 true，覆蓋排除它（F-02 改成名詞）。
+// - D321（F-02 驗收 4）：名詞不是需求，不在覆蓋的單位裡；Rule 沒有 `definition` 欄位（D267、D280 的定義類 Rule 拿掉）。
 // - 11 §6：檢查標示的三種來源（重放成功、錨定的事件在衍生路徑上而且沒有 assertion FAIL、決策表通過檢查器），標示寫出實際檢查了什麼
 //   （D265）。追溯矩陣的欄位：Scenario 欄、Lifecycle 欄；決策表和其他依據標在列上。
 // - D58：已軟刪除的 Rule、Scenario 不算；所屬的 Feature 已軟刪除的 Rule 實際上也算已刪除（11 §2〔推得：D58、D321〕），不算。
@@ -119,7 +119,8 @@ async function fixture(engine: FileNativePersistence, model: Model = doorModel()
 		rule('tmp:tableGap', { decisionTable: WITH_GAP }),
 		rule('tmp:tableContradiction', { decisionTable: CONTRADICTORY }),
 		rule('tmp:tableOnLifecycle', { decisionTable: { conditions: [{ name: 'door', lifecycleId: L }], outputs: [{ name: 'allowed', domain: ['yes', 'no'] }], hitPolicy: 'unique', rules: [{ id: 'any', when: {}, then: { allowed: 'yes' } }] } }),
-		rule('tmp:definition', { definition: true }),
+		// 領域定義寫成名詞（D321），不是 Rule：不在覆蓋裡，也不需要排除的標示。
+		{ op: 'create', kind: 'noun', alias: 'tmp:definition', data: { key: 'door', title: '門', definition: [{ text: '可以開關、上鎖的出入口。' }] } },
 		rule('tmp:several', { anchors: [anchor(L, 'invariant', { state: 'opened' }), anchor(L, 'permission', { event: 'close' })], decisionTable: PASSING }),
 		rule('tmp:nothing'),
 		// 共用政策 Feature 的 Rule（D336：原本的 Clause 改寫成 Rule），用 constrains 連到門禁。
@@ -186,7 +187,7 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 		for (const evidence of several.evidence) expect(evidence.claim.length).toBeGreaterThan(0)
 
 		expect(report.columns).toEqual(['scenario', 'lifecycle'])
-		expect(report.summary).toEqual({ counted: 16, covered: 8, gaps: 8, excluded: 1 })
+		expect(report.summary).toEqual({ counted: 16, covered: 8, gaps: 8 })
 	})
 
 	it('reports a condition Rule without other evidence as a coverage gap, even when its event is on a derived path (acceptance 4)', async () => {
@@ -302,18 +303,22 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 	})
 })
 
-describe('domain definition Rules (D267, D280)', () => {
-	it('leaves a Rule marked definition: true out of coverage instead of reporting a gap', async () => {
+describe('nouns are not requirements (D321; F-02 acceptance 4)', () => {
+	it('leaves nouns out of coverage: no row, no gap and nothing to exclude', async () => {
 		const engine = await setup()
 		const ids = await fixture(engine)
 		const report = await computeCoverage(await indexOf(engine))
-		const row = rowOf(report, ids['tmp:definition']!)
-		expect(row).toMatchObject({ definition: true, status: 'excluded', evidence: [] })
-		expect(report.gaps.some(gap => gap.nodeId === row.nodeId)).toBe(false)
-		expect(rowOf(report, ids['tmp:nothing']!).definition).toBe(false)
+		const noun = ids['tmp:definition']!
+		expect(report.rows.some(row => row.nodeId === noun)).toBe(false)
+		expect(report.gaps.some(gap => gap.nodeId === noun)).toBe(false)
+		// 每一列都是 Rule；沒有「排除」的狀態，counted 就是列數。
+		expect(new Set(report.rows.map(row => row.nodeKind))).toEqual(new Set(['rule']))
+		expect(new Set(report.rows.map(row => row.status))).toEqual(new Set(['covered', 'gap']))
+		expect(report.summary.counted).toBe(report.rows.length)
+		expect(Object.keys(rowOf(report, ids['tmp:nothing']!))).not.toContain('definition')
 	})
 
-	it('stores definition only as true on a Rule and treats false as absent', async () => {
+	it('refuses definition on a Rule: the field is gone, true or false alike', async () => {
 		const engine = await setup()
 		const refusal = async (promise: Promise<unknown>) => {
 			try {
@@ -326,14 +331,12 @@ describe('domain definition Rules (D267, D280)', () => {
 			throw new Error('expected a refusal')
 		}
 		const feature = await createSemanticNode(engine, 'feature', { title: 'D', summary: 'd' })
-		expect(await refusal(createSemanticNode(engine, 'rule', { parent: feature.id, statement: 'A', definition: 'yes' as never }))).toEqual([['semantic.invalid_value', '/definition']])
-		const flagged = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: 'A', definition: true })
-		const plain = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: 'B', definition: false })
-		expect([flagged.data.definition, plain.data.definition]).toEqual([true, undefined])
-		// D336 之後沒有 Clause：任何 Rule 都可以帶這個標示，搬到別的 Feature 照樣保留。
-		const other = await createSemanticNode(engine, 'feature', { title: 'E', summary: 'e' })
-		await applySemanticBatch(engine, { operations: [{ op: 'move', id: flagged.id, parent: other.id }], expectedRevisions: { [flagged.id]: flagged.revision } })
-		expect((await engine.collection('rule').read(flagged.id))!.data).toMatchObject({ parent: other.id, definition: true })
+		for (const definition of [true, false, 'yes'])
+			expect(await refusal(createSemanticNode(engine, 'rule', { parent: feature.id, statement: 'A', definition } as never)), String(definition)).toEqual([['semantic.unknown_field', '/definition']])
+		const batch = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', data: { parent: feature.id, statement: 'A', definition: true } }] }).catch((error: unknown) => {
+			throw error instanceof SemanticBatchError ? new SemanticValidationError(error.message, error.diagnostics) : error
+		}))
+		expect(batch).toEqual([['semantic.unknown_field', '/operations/0/data/definition']])
 	})
 })
 

@@ -8,6 +8,7 @@ import {
 	SemanticValidationError,
 	validateSemanticData,
 	type SemanticData,
+	type TextFragment,
 	type SemanticResourceKind,
 } from './schema'
 
@@ -23,16 +24,18 @@ import {
  *   （讀到的內容原樣寫回可以），不同時拒絕（`semantic.position_changed`）。這裡的單一寫入只把新的 Rule 加在同一個 Feature 的最後；
  *   指定位置、搬移和重新配發排序鍵在批次寫入。
  * - **正規化**：關係目標依 ID 排序（目標是集合，順序沒有意義；spec-tool 也排序），所以同樣的內容寫出同樣的位元組；
- *   `uiNotNeeded: false`、`definition: false`（D280）等於沒有寫。重複的目標不合併，照 D250 拒絕。診斷的 `path` 一律對應呼叫端寫的位置：
- *   內容本身的檢查在排序之前做，儲存引擎回報的關係種類錯誤換回排序前的位置。
+ *   `uiNotNeeded: false` 等於沒有寫。重複的目標不合併，照 D250 拒絕。名詞的 `definition`（片段陣列）相鄰的文字片段合併、空字串的片段
+ *   拿掉（21 §2〔推得：D324〕）。診斷的 `path` 一律對應呼叫端寫的位置：內容本身的檢查在排序和合併之前做，儲存引擎回報的關係種類錯誤換回
+ *   排序前的位置。
  */
 
-/** 寫入的內容：和儲存的格式相同；Rule 不寫 `rank`、改寫時可以省略 `parent`，`uiNotNeeded`、`definition` 可以是 `false`。 */
+/** 寫入的內容：和儲存的格式相同；Rule 不寫 `rank`、改寫時可以省略 `parent`，`uiNotNeeded` 可以是 `false`。 */
 export type SemanticInput = Readonly<{
 	story: SemanticData['story']
 	feature: SemanticData['feature']
-	rule: Omit<SemanticData['rule'], 'parent' | 'rank' | 'uiNotNeeded' | 'definition'> & Readonly<{ parent?: string; rank?: string; uiNotNeeded?: boolean; definition?: boolean }>
+	rule: Omit<SemanticData['rule'], 'parent' | 'rank' | 'uiNotNeeded'> & Readonly<{ parent?: string; rank?: string; uiNotNeeded?: boolean }>
 	scenario: SemanticData['scenario']
+	noun: SemanticData['noun']
 }>
 
 /** 讀到的節點；`diagnostics` 是內容本身的檢查結果，只有繞過服務修改過的檔案才會不是空的。 */
@@ -197,10 +200,11 @@ function prepareWith(kind: SemanticResourceKind, input: unknown, current: Readon
 		const issues = rulePosition(data, input, current, options)
 		if (issues.length > 0) throw new SemanticValidationError('The Rule\'s position cannot be written as given.', issues)
 		if (data.uiNotNeeded === false) delete data.uiNotNeeded
-		if (data.definition === false) delete data.definition
 	}
 	const local = validateSemanticData(kind, data)
 	if (local.length > 0) throw new SemanticValidationError(`The ${kind} is not valid.`, local)
+	// 片段陣列的正規化（21 §2〔推得：D324〕）：檢查過之後才合併，診斷的位置照呼叫端寫的。
+	if (kind === 'noun') data.definition = normalizeFragments(data.definition as readonly TextFragment[])
 	// 關係目標排序，記下每個位置原本在哪裡。
 	const orders = new Map<string, readonly number[]>()
 	for (const relation of ['motivates', 'demonstrates', 'constrains', 'derivedFrom']) {
@@ -216,6 +220,18 @@ function prepareWith(kind: SemanticResourceKind, input: unknown, current: Readon
 		return order && match ? `${match[1]}/${order[Number(match[2])] ?? match[2]}` : path
 	}
 	return { data: data as JsonObject, remap }
+}
+
+/** 相鄰的文字片段合併、空字串的文字片段拿掉（21 §2〔推得：D324〕）。F-02 只有文字片段，合併之後一定只剩一段。 */
+export function normalizeFragments(fragments: readonly TextFragment[]): readonly TextFragment[] {
+	const result: TextFragment[] = []
+	for (const fragment of fragments) {
+		if (fragment.text === '') continue
+		const last = result.at(-1)
+		if (last) result[result.length - 1] = { text: last.text + fragment.text }
+		else result.push({ text: fragment.text })
+	}
+	return result
 }
 
 /**

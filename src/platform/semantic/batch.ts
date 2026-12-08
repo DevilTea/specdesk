@@ -32,7 +32,7 @@ import { replaceTextRefAliases, textRefCount } from './text-refs'
  * 一個操作，透過交易日誌一次套用（20 §7），崩潰後照日誌復原。任何一步失敗，包括儲存引擎的內容檢查和 revision 比對，整批都不寫入。
  *
  * **操作**（`op`；ID 的位置都可以寫同一批的暫時代號）：
- * - `create`：建立 Story、Feature、Rule、Scenario、Lifecycle（`data` 和儲存格式相同，不帶 `id`）。Rule 的 `data` 帶 `parent`（所屬的
+ * - `create`：建立 Story、Feature、Rule、Scenario、名詞（F-02）、Lifecycle（`data` 和儲存格式相同，不帶 `id`）。Rule 的 `data` 帶 `parent`（所屬的
  *   Feature），不寫 `rank`；`place` 說放在哪裡（`{ first: true }`、`{ last: true }`、`{ before: <Rule> }`、`{ after: <Rule> }`，預設
  *   最後），工具算出 `rank`（11 §2、24 §1）。Feature 的 `data` 不帶 Rule：要一次建立 Feature 和它的 Rule，就在同一批裡分別建立，用
  *   暫時代號連起來。
@@ -40,7 +40,7 @@ import { replaceTextRefAliases, textRefCount } from './text-refs'
  * - `delete`、`restore`：照 D58 軟刪除、復原（Rule 也是自己的資源，D321）。
  * - `move`：Rule 換 `parent`（搬到另一個 Feature）、換位置（`place`），或兩者都換；ID 不變，只寫這條 Rule 的檔案（11 §2〔推得：D321、
  *   D67〕）。換 `parent` 沒有給 `place` 時放在最後；只給 `parent` 而且就是目前的 Feature 時不動。
- * - `relate`：在 `motivates`（Story）、`demonstrates`（Scenario）、`constrains`（Rule，D336）、`derivedFrom`（四種資源和 Lifecycle，
+ * - `relate`：在 `motivates`（Story）、`demonstrates`（Scenario）、`constrains`（Rule，D336）、`derivedFrom`（五種資源和 Lifecycle，
  *   P1-09）加上或拿掉目標；加上已經有的目標、拿掉沒有的目標都拒絕。選填的 `constrains`、`derivedFrom` 拿掉最後一個目標時整個欄位拿掉。
  * - **位置**：`before`、`after` 要是同一個 Feature 底下沒有帶刪除標記的 Rule（搬移時是目的地的 Feature），不能是要搬的 Rule 本身；
  *   位置只看沒有帶刪除標記的 Rule。鄰居同值（兩個變更集並行插入之後）時，工具在同一個交易裡只重新配發那一段同值的 Rule（插入點
@@ -98,7 +98,7 @@ export const MAX_SEMANTIC_BATCH_LIFECYCLES = 20
 
 type Data = Readonly<Record<string, unknown>>
 
-/** 批次寫入操作的節點種類：四種語意節點和 Lifecycle（P1-17）。 */
+/** 批次寫入操作的節點種類：五種語意節點（F-02 加上名詞）和 Lifecycle（P1-17）。 */
 export type SemanticBatchKind = SemanticStoredKind
 
 /** Rule 的位置（11 §2「`rank`」、24 §1）：最前、最後、某條 Rule 之前或之後。 */
@@ -690,7 +690,7 @@ class Batch {
 		const working = await this.resolve(operation.id, `${at}/id`)
 		const kind = working.kind
 		const expected: Readonly<Partial<Record<SemanticBatchKind, SemanticRelation>>> = { story: 'motivates', scenario: 'demonstrates', rule: 'constrains' }
-		// `derivedFrom`（P1-09）：四種資源和 Lifecycle 都有（11 §7.3〔推得：D250〕、11 §2〔推得：D95、D321〕）。Lifecycle 只有這一種關係。
+		// `derivedFrom`（P1-09）：每種語意節點（包括名詞）和 Lifecycle 都有（11 §7.3〔推得：D250〕、11 §2〔推得：D95、D321〕）。Lifecycle 只有這一種關係。
 		const derivedFrom = operation.relation === DERIVED_FROM_FIELD
 		if (!derivedFrom && expected[kind] !== operation.relation)
 			throw invalid(`A ${kind} has no ${operation.relation}.`, [{ code: 'semantic.invalid_relation', path: `${at}/relation`, message: expected[kind] ? `A ${kind} has ${expected[kind]} and derivedFrom, not ${operation.relation} (11 §2).` : kind === LIFECYCLE_RESOURCE_KIND ? `A lifecycle has only derivedFrom, not ${operation.relation} (11 §7.3).` : `A ${kind} has only derivedFrom, not ${operation.relation} (11 §2).` }])
@@ -769,7 +769,7 @@ class Batch {
 				continue
 			}
 			const current = working?.base ?? (isUuidV7(id) ? (await this.loadResource(id))?.base : undefined)
-			if (!current) issues.push({ code: 'semantic.node_not_found', path: jsonPointer('/expectedRevisions', id), message: `${id} is not a Story, Feature, Rule, Scenario or Lifecycle in this change set; expectedRevisions is keyed by resource ID.` })
+			if (!current) issues.push({ code: 'semantic.node_not_found', path: jsonPointer('/expectedRevisions', id), message: `${id} is not a Story, Feature, Rule, Scenario, noun or Lifecycle in this change set; expectedRevisions is keyed by resource ID.` })
 			else if (current.revision !== revision) issues.push({ code: 'semantic.revision_conflict', path: jsonPointer('/expectedRevisions', id), message: `${id} changed since it was read; read it again.` })
 		}
 		if (issues.length > 0) {

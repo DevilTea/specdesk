@@ -10,6 +10,7 @@ import { checkDecisionTable, NO_LIFECYCLES, type DecisionTableFindingLevel, type
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
 import { validateLifecycleData } from './lifecycle'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
+import { definedNames, NAME_SOURCE_KINDS } from './names'
 import type { SemanticSource } from './nodes'
 import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, LIFECYCLE_RESOURCE_KIND, relationFields, RULE_PARENT_FIELD, RULE_PARENT_TARGET_KINDS, ruleParentOf, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
 import { TEXT_REF_RELATION, TEXT_REF_TARGET_KINDS, textRefIds } from './text-refs'
@@ -18,12 +19,13 @@ import { TEXT_REF_RELATION, TEXT_REF_TARGET_KINDS, textRefIds } from './text-ref
 const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_RESOURCE_KIND])
 
 /**
- * 語意節點的四個集合怎麼進衍生索引（P1-04、F-01；`src/platform/derived-index/index.ts`）：
+ * 語意節點的五個集合怎麼進衍生索引（P1-04、F-01、F-02；`src/platform/derived-index/index.ts`）：
  *
  * - **節點**：每個資源本身（D321 之後 Rule 是自己的資源，沒有內嵌節點）。Rule 的 `parent` 交給索引算實際上已刪除：所屬的 Feature
  *   軟刪除時 Rule 也算已刪除（11 §2〔推得：D58、D321〕）。
  * - **關聯**（21 §3）：Story 的 `motivates`、Scenario 的 `demonstrates`、Rule 的 `constrains`（D336），允許的目標種類照 `schema.ts` 的
- *   `RELATION_TARGET_KINDS`（11 §2）；四種資源的 `derivedFrom`（P1-09）。
+ *   `RELATION_TARGET_KINDS`（11 §2）；每種資源的 `derivedFrom`（P1-09）。
+ * - **名稱**（F-02）：名詞的 `key` 進名稱索引（`names.ts`；11 §2〔共識：D324、D341〕），`validate` 報沒有刪除的定義同名。
  * - **結構性引用**（21 §2）：Rule 的 `parent` → Feature（`parent`，照 D110 由驗證檢查：不存在、不是 Feature 擋 merge，已軟刪除只警告，
  *   21 §2〔推得：D321、D336〕）；Rule 的決策表條件 → Lifecycle（`decisionTable.lifecycle`）；Scenario 的 `eventPath` → Lifecycle
  *   （`eventPath.lifecycle`，P1-21）。Lifecycle 本身、member、狀態和事件名稱的兩層解析由這裡的檢查做（`resolvedBy: 'contributor'`），
@@ -89,7 +91,9 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			if (isUuidV7(target)) references.push({ path: `/${SCENARIO_FIXTURES_FIELD}/${index}`, relation: SCENARIO_FIXTURES_FIELD, category: 'structural', target, allowed: SCENARIO_FIXTURE_TARGET_KINDS })
 		}
 	}
-	return { diagnostics, references, ...(parent ? { parent } : {}) }
+	// 名詞的 `key`（F-02，名稱空間，D324、D341；`names.ts`）：衍生索引的名稱索引，`validate` 報重複。
+	const names = definedNames(kind, resource.id, data)
+	return { diagnostics, references, ...(parent ? { parent } : {}), ...(names.length > 0 ? { names } : {}) }
 }
 
 /** Rule 的檢查：決策表（P1-20）和錨點的兩層解析（P1-18；D110、D257）。 */
@@ -136,12 +140,13 @@ async function checkEventPath(resource: IndexedResource, index: DerivedIndex): P
 	return replay.findings.map(finding => ({ ...finding, file: resource.file, node: resource.id, target: replay.lifecycleId }))
 }
 
-/** 語意節點的四個集合（`story`、`feature`、`rule`、`scenario`）。 */
+/** 語意節點的五個集合（`story`、`feature`、`rule`、`scenario`、`noun`）。 */
 export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.freeze(SEMANTIC_RESOURCE_KINDS.map(kind => Object.freeze({
 	kind,
 	directory: SEMANTIC_DIRECTORIES[kind],
 	extract: (resource: IndexedResource) => extract(kind, resource),
 	...(kind === 'rule' ? { referrerSource: true, check: (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => checkRule(resource, index, context) } : {}),
+	...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
 	...(kind === 'scenario' ? { check: (resource: IndexedResource, index: DerivedIndex) => checkEventPath(resource, index) } : {}),
 })))
 

@@ -103,12 +103,13 @@ describe('semantic node storage (11 §2, 20 §2, D57, D59, D134, D321)', () => {
 		expect((await listSemanticNodes(engine, 'story')).map(item => item.id)).toEqual([storyId])
 	})
 
-	it('assigns the semantic category to every semantic collection, a Rule collection included (22 §1.1, D130, D321)', () => {
+	it('assigns the semantic category to every semantic collection, the Rule and noun collections included (22 §1.1, D130, D321; F-02 acceptance 1)', () => {
 		expect(SEMANTIC_COLLECTIONS.map(collection => [collection.kind, collection.directory, categoryOfResource(collection.kind)])).toEqual([
 			['story', 'semantic/stories', 'semantic'],
 			['feature', 'semantic/features', 'semantic'],
 			['rule', 'semantic/rules', 'semantic'],
 			['scenario', 'semantic/scenarios', 'semantic'],
+			['noun', 'semantic/nouns', 'semantic'],
 		])
 		// D336：Contract 和 Clause 拿掉，沒有對應的分類。
 		expect(categoryOfResource('contract')).toBeUndefined()
