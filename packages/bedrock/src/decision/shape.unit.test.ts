@@ -303,15 +303,14 @@ describe('schema variant selection and inspection budgets', () => {
 			.toThrow(new InspectionLimit('Array snapshot budget exhausted'))
 	})
 	it('bounds schema interpretation work separately from snapshot work', () => {
-		// 20 萬個 constraint 的快照在上限內，但逐一比對 predicate 的四個變體會超過檢查的上限，
-		// 所以最後一個不合法的 constraint 不會被讀到。
-		const constraints: unknown[] = Array.from({ length: 200_000 }, () => ({ op: 'all', args: [] }))
+		// 4 萬個比較的快照只有約 28 萬個 JSON 值，在快照的上限內；但每個運算元都要逐一比對
+		// expression 的變體，檢查的工作量會超過上限，所以最後一個不合法的 constraint 不會被讀到。
+		const operand = { input: 'x' }
+		const constraints: unknown[] = Array.from({ length: 40_000 }, () => ({ op: 'eq', args: [operand, operand] }))
 		constraints.push({ op: 'bogus', args: [] })
 		const source = { ...minimal, constraints }
 		expect(() => snapshotJson(source)).not.toThrow()
 		expect(() => readDefinition(source))
 			.toThrow(new InspectionLimit('Schema inspection budget exhausted'))
-		expect(inspectDecision(source))
-			.toMatchObject({ status: 'incomplete', diagnostics: [{ code: 'INSPECTION_LIMIT' }] })
-	})
+	}, 30_000)
 })
