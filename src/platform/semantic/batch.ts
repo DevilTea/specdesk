@@ -7,9 +7,8 @@ import { PersistenceError } from '../../persistence/errors'
 import type { BatchOperation, FileNativePersistence, StoredResource } from '../../persistence/file-native'
 import { SEMANTIC_DIRECTORIES } from './collections'
 import { lookalikeMessage, markerCount, parseFragmentString } from './fragments'
-import { lifecycleDigest, prepareLifecycleData } from './lifecycle'
+import { prepareLifecycleData } from './lifecycle'
 import { checkLifecycle } from './lifecycle-check'
-import { MAX_LIFECYCLE_RENAMES, referencesLifecycle, renameLifecycle, renameNodeReferences, renameScenarioReferences, type LifecycleRename } from './lifecycle-rename'
 import { isNameReference, NAME_SOURCE_KINDS, nameMatch, nameTableOf, overlayNameTable, resolveIn } from './names'
 import { FRAGMENT_FIELDS, prepareSemanticData, type SemanticPrepareOptions } from './nodes'
 import { compareRules, evenRanks, rankBetween, ranksBetween } from './rule-rank'
@@ -137,15 +136,7 @@ export type SemanticBatchInput = Readonly<{
 export type SemanticBatchOptions = Readonly<{
 	/** 變更集裡衝突中的語意資源的 ID（D230）。 */
 	conflicted?: ReadonlySet<string>
-	/**
-	 * 改名用（D286）：衝突中的語意資源在這個變更集那一邊（`oursCommit`）的版本有沒有引用要改名的 Lifecycle，以資源 ID 為 key。
-	 * 變更集服務從 Git 讀；沒有列出的當成沒有引用。
-	 */
-	conflictedOurs?: ReadonlyMap<string, ConflictedOursReference>
 }>
-
-/** 衝突中的資源在我方版本對 Lifecycle 的引用：有引用、讀不出來、沒有引用。 */
-export type ConflictedOursReference = 'references' | 'unreadable' | 'none'
 
 /** 一個操作作用到的節點。 */
 export type SemanticOperationResult = Readonly<{
@@ -181,8 +172,6 @@ export type SemanticBatchErrorCode =
 	| 'semantic.resource_deleted'
 	| 'semantic.revision_conflict'
 	| 'semantic.unreadable_resource'
-	| 'semantic.rename_conflicted'
-	| 'semantic.rename_backup_too_large'
 	| 'semantic.rank_conflicted'
 
 export const SEMANTIC_BATCH_ERROR_HTTP_STATUS: Readonly<Record<SemanticBatchErrorCode, number>> = Object.freeze({
@@ -192,8 +181,6 @@ export const SEMANTIC_BATCH_ERROR_HTTP_STATUS: Readonly<Record<SemanticBatchErro
 	'semantic.resource_deleted': 409,
 	'semantic.revision_conflict': 409,
 	'semantic.unreadable_resource': 409,
-	'semantic.rename_conflicted': 409,
-	'semantic.rename_backup_too_large': 409,
 	'semantic.rank_conflicted': 409,
 })
 
@@ -241,85 +228,6 @@ export const EXTRA_EXPECTED_REVISIONS = 100
 export function maxExpectedRevisions(count: number): number {
 	return count + EXTRA_EXPECTED_REVISIONS
 }
-
-/**
- * Lifecycle 的原子改名（P1-23；11 §7.6、20 §3、§7，24 §1「通用的原子改名」，D57、D230、D234、D250、D257、D286、D287；F-04b 會拿掉）：
- * 對照和改寫的規則在 `lifecycle-rename.ts`，這裡負責讀檔、revision 和交易，和批次寫入用同一套（`Batch`）：
- * - 先用 `renameConfig` 改 Lifecycle 的模型和外殼；失敗時整批拒絕（`semantic.invalid_batch`，診斷在 `/renames/<i>/…`），什麼都不寫。
- * - 再找出這個變更集裡所有引用這份 Lifecycle 的 Rule、Scenario，改寫錨點、決策表條件、`eventPath`。全部（Lifecycle 和每個改到的資源）
- *   變成儲存引擎的一次批次寫入，走交易日誌（20 §7：跨資源寫入例如原子改名），崩潰之後復原成改名之前或之後，不會留下一半的引用。
- * - **revision**：Lifecycle 是呼叫端要改的資源，要帶讀到的 revision（`expectedRevisions`，和批次寫入相同）。引用它的資源是照目前的
- *   內容機械地改寫，呼叫端不需要讀過，所以不要求 revision；交易裡讀到的 revision 照樣交給儲存引擎比對，中途被改過就整批拒絕。
- *   呼叫端也可以帶其他資源的 revision 當前提。
- * - **衝突中的資源**（D286）：Lifecycle 本身衝突中〔推得：D286〕，或任何一個衝突中的資源在目標版本或這個變更集的版本引用這份
- *   Lifecycle、或讀不出來〔推得：D286〕，整批拒絕（`semantic.rename_conflicted`），要人先解決衝突。不照 D230 用目標版本的 revision
- *   改寫：那樣會把衝突標成已解決、丟掉這個變更集自己的修改，改名不該代替人決定衝突怎麼解。
- * - **已軟刪除的引用方一起改寫**（D286）：已軟刪除的 Rule（包括所屬的 Feature 已軟刪除）和 Scenario 在同一個交易裡改名、保持刪除
- *   標記，復原之後仍然有效。這是「刪除時內容不變」的例外（D286）：改名是不改變意思的機械重構，作者的編輯照樣要先復原（D58）
- *   （儲存引擎的 `keepDeleted`）。回應的 `references` 把它們標成 `deleted`；`skipped` 只列讀不懂的檔案。
- * - **引用方的數量沒有上限**（D286）：改名必須原子，不能拆批；回應的 `referrerFiles` 是改寫到的檔案數。
- * - **改名紀錄**（D287）：回應帶改名前後的模型 digest；變更集服務把 Lifecycle ID、`renames`、兩個 digest 依序存進變更集的
- *   資料庫紀錄（`change_set_lifecycle_renames`），P1-24 依序套用到舊模型上再比較。
- * - **其他變更集**不在這次交易的範圍：它們之後 merge 或同步時，引用舊名稱的地方照 D110 是「目標不存在」，擋 merge。
- * - 已軟刪除的 Lifecycle 不能改名（`semantic.resource_deleted`，先復原）。
- */
-export type LifecycleRenameInput = Readonly<{
-	lifecycleId: string
-	renames: readonly LifecycleRename[]
-	expectedRevisions?: Readonly<Record<string, string>>
-}>
-
-/** 改寫到的引用方；`deleted`：本身已軟刪除，或 Rule 所屬的 Feature 已軟刪除（D286）。 */
-export type LifecycleRenameReference = Readonly<{ kind: 'rule' | 'scenario'; id: string; deleted?: true }>
-
-export type LifecycleRenameResult = Readonly<{
-	lifecycleId: string
-	/** merifold `renameConfig` 的 `changes`：模型裡每一處被改寫的 key 和值，`path` 是資源內容裡的 JSON pointer（`/model/...`）。 */
-	changes: LifecycleRenameOutcomeChanges
-	/** 這次改寫到的 Rule、Scenario。 */
-	references: readonly LifecycleRenameReference[]
-	/** 沒有改寫的檔案：讀不懂的 Rule、Scenario（不知道有沒有引用，裡面可能留著舊名稱）。 */
-	skipped: readonly LifecycleRenameSkipped[]
-	/** 這次改寫到的引用方檔案數（Rule、Scenario，不含 Lifecycle 本身）。 */
-	referrerFiles: number
-	/** 改名前後的模型 digest（18 §2.1）：改名紀錄（D287）的一部分。 */
-	digestBefore: string
-	digestAfter: string
-	/** 實際寫入的資源和寫入後的 revision。 */
-	resources: SemanticBatchResult['resources']
-	/** 改名之後的 Lifecycle 的建議性檢查結果（和批次寫入相同，D241）。 */
-	diagnostics: readonly SemanticBatchDiagnostic[]
-}>
-
-export type LifecycleRenameSkipped = Readonly<{ kind: 'rule' | 'scenario'; id: string; reason: 'unreadable' }>
-
-type LifecycleRenameOutcomeChanges = Extract<ReturnType<typeof renameLifecycle>, { ok: true }>['changes']
-
-/** 套用一次改名；整批成功才寫入。拒絕時丟出 {@link SemanticBatchError}。 */
-export async function applyLifecycleRename(engine: FileNativePersistence, input: LifecycleRenameInput, options: SemanticBatchOptions = {}): Promise<LifecycleRenameResult> {
-	if (input.renames.length === 0 || input.renames.length > MAX_LIFECYCLE_RENAMES)
-		throw invalid(`A rename has 1 to ${MAX_LIFECYCLE_RENAMES} entries.`, [{ code: 'semantic.batch_size', path: '/renames', message: `renames has 1 to ${MAX_LIFECYCLE_RENAMES} entries.` }])
-	const revisionKeys = Object.keys(input.expectedRevisions ?? {}).length
-	const maxRevisions = maxExpectedRevisions(MAX_SEMANTIC_BATCH_OPERATIONS)
-	if (revisionKeys > maxRevisions)
-		throw invalid('expectedRevisions names too many resources.', [{ code: 'semantic.too_many_revisions', path: '/expectedRevisions', message: `expectedRevisions has ${revisionKeys} entries; a rename takes at most ${maxRevisions}.` }])
-	const batch = new Batch(engine, () => engine.generateId(), new Map(), options.conflicted ?? new Set())
-	try {
-		const renamed = await batch.rename(input, options.conflicted ?? new Set(), options.conflictedOurs ?? new Map())
-		batch.checkLifecycleCount()
-		const writes = await batch.plan(input.expectedRevisions ?? {}, options.conflicted ?? new Set())
-		const resources = await batch.write(writes)
-		return { lifecycleId: input.lifecycleId, ...renamed, resources, diagnostics: batch.lifecycleDiagnostics() }
-	}
-	catch (error) {
-		// 改名只有一個「操作」：批次寫入共用的位置 `/operations/0` 換成請求的 `renames`（訊息裡另外寫了是哪個資源的哪個位置）。
-		if (!(error instanceof SemanticBatchError)) throw error
-		const remap = (path: string) => path === RENAME_OPERATION ? '/renames' : path.startsWith(`${RENAME_OPERATION}/`) ? `/renames${path.slice(RENAME_OPERATION.length)}` : path
-		throw new SemanticBatchError(error.code, error.message, error.diagnostics.map(item => ({ ...item, path: remap(item.path) })))
-	}
-}
-
-const RENAME_OPERATION = '/operations/0'
 
 const RELATION_KEYS = ['motivates', 'demonstrates', 'constrains'] as const
 
@@ -504,8 +412,8 @@ type Working = {
 	/** 改到它的操作位置。 */
 	readonly touched: number[]
 	/**
-	 * 工具機械地改寫（Lifecycle 改名的引用方、重新配發排序鍵的 Rule）。呼叫端沒有直接操作它（`explicit` 是 false）時不要求帶 revision
-	 * （衝突中的資源照樣要求，D230）；已軟刪除的照儲存引擎的 `keepDeleted` 寫入（D286）。
+	 * 工具機械地改寫（重新配發排序鍵的 Rule）。呼叫端沒有直接操作它（`explicit` 是 false）時不要求帶 revision（衝突中的資源照樣要求，
+	 * D230）。
 	 */
 	implicit: boolean
 	/** 呼叫端的操作改過它。 */
@@ -607,128 +515,6 @@ class Batch {
 		}
 	}
 
-	/**
-	 * 改名（P1-23，{@link applyLifecycleRename}）：改 Lifecycle，再改寫每個引用方；寫入在 `plan`、`write`。已軟刪除的引用方一起改寫
-	 * （D286）。衝突中的資源（D286）：Lifecycle 本身衝突中，或任何一個衝突中的資源在任一邊的版本引用這份 Lifecycle、或讀不出來，
-	 * 整批拒絕。`conflictedOurs` 是衝突中的資源在這個變更集那一邊的版本有沒有引用這份 Lifecycle（變更集服務從 Git 讀）。
-	 */
-	async rename(input: LifecycleRenameInput, conflicted: ReadonlySet<string>, conflictedOurs: ReadonlyMap<string, ConflictedOursReference>): Promise<Pick<LifecycleRenameResult, 'changes' | 'references' | 'skipped' | 'referrerFiles' | 'digestBefore' | 'digestAfter'>> {
-		const lifecycle = await this.resolve(input.lifecycleId, '/target/id')
-		if (lifecycle.kind !== LIFECYCLE_RESOURCE_KIND)
-			throw invalid('Only Lifecycle names are renamed here.', [{ code: 'semantic.invalid_target', path: '/target/id', message: `${input.lifecycleId} is a ${lifecycle.kind}; the contract names renamed here are a Lifecycle's members, states and events (20 §3).` }])
-		if (lifecycle.deleted)
-			throw new SemanticBatchError('semantic.resource_deleted', 'The Lifecycle is deleted.', [{ code: 'semantic.resource_deleted', path: '/target/id', message: `The Lifecycle ${lifecycle.id} is deleted; restore it first (write_semantic_nodes, op: restore).` }])
-		const digestBefore = lifecycleDigest(lifecycle.data.model)
-		const outcome = renameLifecycle(lifecycle.data, input.renames)
-		if (!outcome.ok) throw invalid('The Lifecycle rename refused the renames; nothing was written (11 §7.6).', outcome.diagnostics)
-		const { found, unreadable } = await this.referrers(lifecycle.id)
-		this.refuseConflicted(lifecycle, found, unreadable, conflicted, conflictedOurs)
-		this.commit(lifecycle, 0, this.prepare(0, LIFECYCLE_RESOURCE_KIND, outcome.data, lifecycle, {}, () => RENAME_OPERATION).data, undefined)
-		const digests = { digestBefore, digestAfter: lifecycleDigest(lifecycle.data.model) }
-		const references: LifecycleRenameReference[] = []
-		// 讀不懂的檔案不知道有沒有引用這份 Lifecycle，照樣列出：裡面可能留著舊名稱（validate 另外回報檔案本身的問題）。
-		const skipped: LifecycleRenameSkipped[] = unreadable.map(file => ({ ...file, reason: 'unreadable' as const }))
-		if (!outcome.map.changed) return { changes: outcome.changes, references, skipped, referrerFiles: 0, ...digests }
-		let referrerFiles = 0
-		for (const working of found) {
-			const kind = working.kind as 'rule' | 'scenario'
-			const next = kind === 'scenario' ? renameScenarioReferences(working.data, lifecycle.id, outcome.map) : renameNodeReferences(working.data, lifecycle.id, outcome.map)
-			if (!next) continue
-			const deleted = working.deleted || (kind === 'rule' && await this.parentDeleted(working))
-			this.withDeletedContext(deleted ? `${kind} ${working.id}` : undefined, () => this.commit(working, 0, this.prepare(0, kind, next, working, {}, () => RENAME_OPERATION).data, undefined, true))
-			referrerFiles += 1
-			references.push({ kind, id: working.id, ...(deleted ? { deleted: true as const } : {}) })
-		}
-		return { changes: outcome.changes, references, skipped, referrerFiles, ...digests }
-	}
-
-	/** Rule 所屬的 Feature 已軟刪除（Rule 實際上算已刪除，11 §2）。 */
-	private async parentDeleted(rule: Working): Promise<boolean> {
-		const parent = rule.data[RULE_PARENT_FIELD]
-		if (!isUuidV7(parent)) return false
-		const working = await this.loadResource(parent)
-		return working?.kind === 'feature' && working.deleted
-	}
-
-	/**
-	 * 改寫已軟刪除的引用方時的寫入錯誤補上說明（D286）：違反寫入規則的可能是已刪除的節點，作者看不到它，要先復原、修正、再刪除。
-	 */
-	private withDeletedContext(which: string | undefined, write: () => void): void {
-		try {
-			write()
-		}
-		catch (error) {
-			if (!(error instanceof SemanticBatchError) || which === undefined) throw error
-			throw new SemanticBatchError(error.code, error.message, error.diagnostics.map(item => ({ ...item, message: `${item.message} The rename also rewrites deleted nodes (${which}, D286), and this write rule applies to them too; restore the deleted node, fix it, delete it again, then rename.` })))
-		}
-	}
-
-	/**
-	 * D286：改名不代替人決定衝突怎麼解（衝突中的資源在 worktree 裡是目標分支的版本，改寫它會把衝突標成已解決、丟掉這個變更集自己的
-	 * 修改）。Lifecycle 本身衝突中、任何一個衝突中的資源在目標版本或這個變更集的版本引用這份 Lifecycle、或讀不出來時，整批拒絕
-	 * 〔推得：D286〕：只看要改寫的資源不夠，我方版本引用、目標版本沒有引用的資源，解決衝突之後會留下舊名稱。
-	 */
-	private refuseConflicted(lifecycle: Working, found: readonly Working[], unreadable: readonly Readonly<{ kind: string; id: string }>[], conflicted: ReadonlySet<string>, conflictedOurs: ReadonlyMap<string, ConflictedOursReference>): void {
-		// 以資源 ID 為 key：同一個資源兩邊的原因合成一筆診斷。
-		const reasons = new Map<string, { kind: string; why: string[] }>()
-		const add = (id: string, kind: string | undefined, reason: string) => {
-			const entry = reasons.get(id) ?? { kind: kind ?? 'resource', why: [] }
-			if (kind !== undefined) entry.kind = kind
-			entry.why.push(reason)
-			reasons.set(id, entry)
-		}
-		if (conflicted.has(lifecycle.id)) add(lifecycle.id, 'lifecycle', 'is the Lifecycle being renamed')
-		for (const working of found) {
-			if (conflicted.has(working.id) && referencesLifecycle(working.data, lifecycle.id)) add(working.id, working.kind, 'references the Lifecycle in the target branch\'s version')
-		}
-		for (const file of unreadable) {
-			if (conflicted.has(file.id)) add(file.id, file.kind, 'cannot be read in the target branch\'s version')
-		}
-		for (const [id, state] of conflictedOurs) {
-			if (state === 'references') add(id, undefined, 'references the Lifecycle in this change set\'s version')
-			else if (state === 'unreadable') add(id, undefined, 'cannot be read in this change set\'s version')
-		}
-		if (reasons.size === 0) return
-		throw new SemanticBatchError('semantic.rename_conflicted', 'The rename touches resources that conflict with the target branch; resolve those conflicts first. Nothing was written.', [...reasons].map(([id, { kind, why }]) => ({
-			code: 'semantic.rename_conflicted',
-			path: id === lifecycle.id ? '/target/id' : RENAME_OPERATION,
-			message: `The ${kind} ${id} conflicts with the target branch and ${why.join(' and ')}. A rename never resolves a conflict: resolve it first (accept the target version, or write your version on top of it with the target revision, D230), then rename (D286).`,
-		})))
-	}
-
-	/**
-	 * 可能引用這份 Lifecycle 的 Rule、Scenario（包括已軟刪除的）：內容裡出現這個 ID 的都算，實際有沒有引用由 `lifecycle-rename.ts`
-	 * 的改寫判斷。讀不懂的檔案略過；它們的引用照 D110 由 validate 回報。
-	 */
-	private async referrers(lifecycleId: string): Promise<Readonly<{ found: readonly Working[]; unreadable: readonly Readonly<{ kind: 'rule' | 'scenario'; id: string }>[] }>> {
-		const found: Working[] = []
-		const unreadable: { kind: 'rule' | 'scenario'; id: string }[] = []
-		await this.engine.withReadLock(async () => {
-			for (const kind of ['rule', 'scenario'] as const) {
-				const collection = this.engine.collection(kind)
-				for (const id of await collection.idsUnlocked()) {
-					const existing = this.resources.get(id)
-					if (existing) {
-						if (canonicalJsonStringify(existing.data).includes(lifecycleId)) found.push(existing)
-						continue
-					}
-					let stored: StoredResource | undefined
-					try { stored = await collection.readUnlocked(id) }
-					catch (error) {
-						if (!(error instanceof PersistenceError)) throw error
-						unreadable.push({ kind, id })
-						continue
-					}
-					if (!stored || !canonicalJsonStringify(stored.data).includes(lifecycleId)) continue
-					const working: Working = { kind, id, base: stored, data: stored.data, deleted: stored.deleted, touched: [], implicit: false, explicit: false }
-					this.resources.set(id, working)
-					found.push(working)
-				}
-			}
-		})
-		return { found, unreadable }
-	}
-
 	private async move(index: number, operation: Extract<SemanticOperation, { op: 'move' }>): Promise<SemanticOperationResult> {
 		const at = `/operations/${index}`
 		const found = await this.resolve(operation.id, `${at}/id`)
@@ -821,7 +607,7 @@ class Batch {
 			}
 			const operation: BatchOperation = working.lifecycle !== undefined
 				? { action: working.lifecycle, kind: working.kind, id: working.id, expectedRevision: base.revision }
-				: { action: 'update', kind: working.kind, id: working.id, expectedRevision: base.revision, data: working.data, ...(working.deleted && base.deleted && working.implicit && !working.explicit ? { keepDeleted: true as const } : {}) }
+				: { action: 'update', kind: working.kind, id: working.id, expectedRevision: base.revision, data: working.data }
 			writes.push({ working, operation })
 		}
 		// 沒有改到的資源也可以帶 revision，當作讀到的內容沒有變的前提。

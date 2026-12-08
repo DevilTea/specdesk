@@ -51,7 +51,6 @@ import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_NAME_PATTERN, LIFECYCLE_STAT
  *   證據」、permission 的「事件可達」）；那個事件、狀態在不在衍生路徑上由 `derived-paths.ts`（P1-22）算。
  * - P1-22 讀取工具的「錨點對照」、P1-25 交接的 `lifecycles[].anchors`（18 §2.1：每個轉換、狀態錨定的 Rule 和種類）：
  *   {@link lifecycleAnchorTable}。
- * - P1-23 改名：依 `renameConfig` 的 `changes` 改寫 `event`（`kind: 'event'`，最上層）和 `state`（member 路徑、狀態名稱）。
  * - P1-24 行為差異：`compareBehavior` 的結果裡落在有變化的事件、狀態上的錨點，從 {@link anchoredNodes} 找。
  * - P1-25 交接：`anchors[].lifecycleId` 是展開 Lifecycle 的來源（18 §2.1）。
  */

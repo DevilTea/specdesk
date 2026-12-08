@@ -16,7 +16,7 @@ import { inboxQuerySchema } from '../server/inbox-http'
 import type { ReviewService } from '../server/projects/reviews'
 import { listReviewThreadsSchema, openImpactThreadSchema, openReviewThreadSchema, replyReviewThreadSchema, reviewListQuery, reviewMessagePageSchema, reviewTransitionSchema } from '../server/reviews-http'
 import type { SemanticService } from '../server/projects/semantic'
-import { changesQuerySchema, contractRenameSchema, derivedScenariosQuerySchema, impactQuerySchema, mcpNodeQuerySchema, nodeReadOptions, outlineQuerySchema, replayEventsQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
+import { changesQuerySchema, derivedScenariosQuerySchema, impactQuerySchema, mcpNodeQuerySchema, nodeReadOptions, outlineQuerySchema, replayEventsQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
 import { configureSchema } from '../server/workspace-settings-http'
 
@@ -534,27 +534,6 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 			const { changeSetId: id, ...batch } = input
 			return services.semantic().write(context.projectId, id, batch, context.actor)
 		},
-	}),
-	// 通用的原子改名（P1-23；24 §1「通用的原子改名」：名稱就是契約的識別名稱透過原子改名修改，同時更新所有引用，D57；第 1 階段是
-	// Lifecycle 的 member、狀態和事件名稱，11 §7.6、20 §3）。
-	tool({
-		name: 'rename_contract_names',
-		title: 'Rename contract names and every reference to them',
-		description: [
-			'Atomically renames names that are contracts (20 §3) and rewrites every reference to them in the change set, in one transaction (semantic.write): all of it or nothing. In this phase the target is a Lifecycle: target { kind: lifecycle, id }, renames [{ kind: state|event|member|signal|observable, path?, from, to }].',
-			'The model is renamed by the Lifecycle rename (11 §7.6): path is the declaration in model (such as ["defs", "mergeAttempt"]; the top level when left out), so renaming a state of a declaration renames it for every member using it. Members, states of one declaration and public events are separate namespaces; renames apply at once, so names can be swapped. A collision, an unknown name or path, or an exhausted check budget refuses the whole rename.',
-			'Rewritten together: the Lifecycle envelope (events and states keys, fold), every anchor on it in Rules (event; state as <member path>=<state>), decision table conditions on it (member, and state values in rules[].when and infeasible[].when; guards[].event of the Rule\'s condition anchors), and Scenario eventPath events. Only top-level public events are referenced outside the model; renaming a member\'s own event changes the model only.',
-			'expectedRevisions: the revision you read of the Lifecycle. If the Lifecycle is conflicted, or any conflicted resource references the Lifecycle in either its target branch version or this change set\'s version, or cannot be read, the whole rename is refused (semantic.rename_conflicted): resolve those conflicts first, then rename; a rename never resolves a conflict. The whole rename is also refused when a rewritten Rule would break a write-time rule, for example semantic.duplicate_anchor (the Rule already has an anchor, unresolved until now, equal to the renamed one) or semantic.decision_table_guard_ambiguous (a guard event would then name condition anchors on two Lifecycles, D274); fix that node first. If it is a deleted node (the diagnostic says so), restore it, fix it, delete it again, then rename.',
-			'Deleted Rules and Scenarios (also the Rules of a deleted Feature) are rewritten too and stay deleted, so they are still valid when restored; references marks them deleted. Files that cannot be read are listed in skipped (reason unreadable) and may still hold old names. References in other change sets are not updated: they keep the old names, and a missing name blocks their merge (D110).',
-			'There is no limit on how many files one rename rewrites, because it cannot be split and stay atomic; while it runs, other reads and writes of this change set wait (about 20 ms per referrer file). Each rename is recorded in the change set (the Lifecycle, the renames, the model digests before and after) so that behavior comparison can apply it to the old model; the records travel in the change set\'s backup, so a rename that would make the backup too large to restore is refused (semantic.rename_backup_too_large): merge the change set first, or do further renames in another change set.',
-			'The response lists changes (each rewritten place in model), references (the Rules and Scenarios rewritten), referrerFiles (how many Rule and Scenario files were rewritten), skipped, digestBefore and digestAfter of the model, resources with their new revisions, diagnostics of the renamed Lifecycle, and validation of the written resources.',
-		].join(' '),
-		module: CORE_MODULE,
-		operation: 'content.write',
-		listing: 'semantic.write',
-		readOnly: false,
-		input: z.object({ changeSetId, ...contractRenameSchema.shape }).strict(),
-		run: async (input, context, services) => services.semantic().rename(context.projectId, input.changeSetId, { lifecycleId: input.target.id, renames: input.renames, ...(input.expectedRevisions ? { expectedRevisions: input.expectedRevisions } : {}) }, context.actor),
 	}),
 	// 範例資料（P1-08；24 §1「範例資料的寫入工具」：建立、修改、軟刪除，D91）。寫入的列出條件是 `fixture.write`（D122），讀取所有成員。
 	tool({

@@ -40,7 +40,7 @@ import { readSemanticNode } from './nodes'
  *
  * **接下來要接上的地方**：
  * - 真正的 {@link LifecycleDomainResolver} 是 Lifecycle 資源（P1-17）的 `lifecycleDomainResolver`（`lifecycle-check.ts`：合成的 member、
- *   單一 FSM 省略 member），{@link readDecisionTableReports} 預設用它；改名（P1-23）依 `renameConfig` 的 `changes` 改寫條件和 `when` 的值。
+ *   單一 FSM 省略 member），{@link readDecisionTableReports} 預設用它。
  * - 錨點（P1-18，`anchors.ts`）：`guards[].event` 要是同一條 Rule 的 condition 錨點的事件（寫入時拒絕，`validateGuardAnchors`），
  *   guard 的 Lifecycle 就是那個錨點的 Lifecycle；所以帶 guard 的決策表一定伴隨 condition 錨點，「條件事件沒有 condition Rule」
  *   的檢查只看錨點。

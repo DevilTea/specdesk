@@ -643,4 +643,13 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 			await db.schema.alterTable('review_threads').addColumn('impact', 'text').execute()
 		},
 	},
+	{
+		version: 19,
+		name: 'drop-change-set-lifecycle-renames',
+		// 拿掉 Lifecycle 改名的紀錄（F-04b；D323 取代 D286、D287、D299）：Lifecycle 的元素帶內部 ID，引用方存 ID，改名只改元素的
+		// `key`，不需要改名紀錄。版本 17 的 migration 已經發布，照這份清單的規則不改不刪，另外加這一個刪表；表格沒有其他表格引用它。
+		up: async (db) => {
+			await db.schema.dropTable('change_set_lifecycle_renames').execute()
+		},
+	},
 ])

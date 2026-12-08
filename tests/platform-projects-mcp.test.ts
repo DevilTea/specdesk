@@ -804,40 +804,6 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		}
 	})
 
-	// P1-23（24 §1「通用的原子改名」、11 §7.6）：Agent 透過 MCP 改 Lifecycle 的名稱，引用一起改；只列給有 `semantic.write` 的 token。
-	it('lets an Agent rename a Lifecycle state through MCP with the anchors following, and hides the tool without semantic.write (P1-23)', async () => {
-		const pm = await member(ready, ['pm'])
-		const writer = await createToken(ready.slug, pm.headers, { permissions: ['semantic.write'] })
-		const reader = await createToken(ready.slug, adminHeaders, { permissions: ['config.write'] })
-		const client = await connect(ready.slug, writer.secret)
-		const readerClient = await connect(ready.slug, reader.secret)
-		try {
-			expect(await toolNames(client)).toContain('rename_contract_names')
-			expect(await toolNames(readerClient)).not.toContain('rename_contract_names')
-			const changeSetId = (await tool(client, 'open_change_set', { title: '改名' })).body.changeSet.id as string
-			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [
-				{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: { subject: { title: '門', summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } }, states: { closed: { narrative: '門關著' } } } },
-				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: '門的規則' } },
-				{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '關著的門擋風', anchors: [{ lifecycleId: 'tmp:door', state: 'closed', kind: 'invariant' }] } },
-			] })
-			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false })
-			const lifecycleId = written.body.aliases['tmp:door'] as string
-			const revision = (await tool(client, 'get_semantic_node', { changeSetId, id: lifecycleId })).body.resource.revision as string
-			const renames = [{ kind: 'state', from: 'closed', to: 'shut' }]
-			expect(await tool(client, 'rename_contract_names', { changeSetId, target: { kind: 'lifecycle', id: lifecycleId }, renames })).toMatchObject({ isError: true, body: { code: 'semantic.revision_conflict', diagnostics: [{ code: 'semantic.expected_revision_required' }] } })
-			const renamed = await tool(client, 'rename_contract_names', { changeSetId, target: { kind: 'lifecycle', id: lifecycleId }, renames, expectedRevisions: { [lifecycleId]: revision } })
-			expect(renamed, JSON.stringify(renamed.body)).toMatchObject({ isError: false, body: { written: true, changeSet: { writeSequence: 2 }, references: [{ kind: 'rule', id: written.body.aliases['tmp:r'] }], skipped: [], validation: [] } })
-			expect((await tool(client, 'get_semantic_node', { changeSetId, id: written.body.aliases['tmp:r'] })).body.node.data.anchors).toEqual([{ lifecycleId, state: 'shut', kind: 'invariant' }])
-			expect((await tool(client, 'get_semantic_node', { changeSetId, id: lifecycleId })).body.node.data.states).toEqual({ shut: { narrative: '門關著' } })
-			expect(await tool(readerClient, 'rename_contract_names', { changeSetId, target: { kind: 'lifecycle', id: lifecycleId }, renames: [{ kind: 'state', from: 'shut', to: 'closed' }], expectedRevisions: {} })).toMatchObject({ isError: true, body: { code: 'auth.scope_denied', requiredKeys: ['semantic.write'] } })
-			await tool(client, 'abandon_change_set', { changeSetId })
-		}
-		finally {
-			await client.close()
-			await readerClient.close()
-		}
-	})
-
 	// P1-22（24 §1「衍生的 Scenario」、11 §7.5、D122）：所有成員都能用；依 Lifecycle 和覆蓋方式回傳衍生的 Scenario 和測試路徑，不寫入
 	// 任何資源；在模型上重放一串事件。規則在 derived-paths.test.ts。
 	it('derives Scenarios and test paths from a Lifecycle and replays events on it through MCP, writing nothing (P1-22)', async () => {
