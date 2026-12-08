@@ -10,7 +10,7 @@ import { clearSnapshotDigestCache, engineSnapshot } from '../src/platform/derive
 import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { pinDigestOf } from '../src/platform/impact/semantic-diff'
 import { applySemanticBatch, SemanticBatchError } from '../src/platform/semantic/batch'
-import { readDerivedScenarios } from '../src/platform/semantic/derived-scenarios'
+import { readDerivedScenarios, replayLifecycleEvents } from '../src/platform/semantic/derived-scenarios'
 import { lifecycleElementsDigest, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 import { lifecycleFromKeyView, lifecycleKeyView } from '../src/platform/semantic/lifecycle-key-view'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
@@ -153,6 +153,49 @@ describe('the key view and whole replacement (11 §7.2, D323, D342)', () => {
 		expect(pushes.sort()).toEqual(before.sort())
 		expect(data).toEqual(cross)
 	})
+
+	// review（F-04b）：同一個 `id` 明確寫在兩個元素上時，以前後蓋前、元素靜默消失。第二個元素拒絕（元素 ID 不重複，11 §7.2；D342）。
+	it('refuses the same explicit id on two elements, pointing at the second, instead of silently dropping one (11 §7.2, D342)', () => {
+		const pair = elementsOf({
+			subject: { title: '兩扇門', summary: 's' },
+			model: { kind: 'composition', id: 'pair', members: { left: 'leaf', right: 'other' }, events: { push: [{ member: 'left', event: 'push' }, { member: 'right', event: 'push' }] }, defs: {
+				leaf: { kind: 'fsm', id: 'leaf', initial: 'off', states: { off: { on: { push: 'on' } }, on: {} } },
+				other: { kind: 'fsm', id: 'other', initial: 'off', states: { off: { on: { push: 'on' } }, on: {} } },
+			} },
+		} as never)
+		/** 照轉換走訪的順序（機器，再依欄位走元素），兩個位置裡後面的那個。 */
+		const order = (view: View): string[] => Object.entries(view.machines).flatMap(([machineKey, machine]) => [`/machines/${machineKey}`, ...['states', 'members', 'events'].flatMap(field => Object.keys((machine as Record<string, Record<string, unknown> | undefined>)[field] ?? {}).map(key => `/machines/${machineKey}/${field}/${key}`))])
+		const second = (view: View, a: string, b: string) => order(view).indexOf(a) < order(view).indexOf(b) ? b : a
+		const duplicates = (view: View, base: LifecycleElements) => codes(refusalSync(() => lifecycleFromKeyView(view, base, issued().newId))).filter(([code]) => code === 'lifecycle.duplicate_id')
+		const cases: [string, LifecycleElements, (view: View) => [string, string]][] = [
+			['two events of one FSM', doc, (view) => {
+				view.machines.door!.events.knock!.id = view.machines.door!.events.close!.id
+				return ['/machines/door/events/knock', '/machines/door/events/close']
+			}],
+			['two states of one FSM', doc, (view) => {
+				view.machines.door!.states.opened!.id = view.machines.door!.states.closed!.id
+				return ['/machines/door/states/opened', '/machines/door/states/closed']
+			}],
+			['states of two machines', pair, (view) => {
+				view.machines.other!.states.on!.id = view.machines.leaf!.states.off!.id
+				return ['/machines/other/states/on', '/machines/leaf/states/off']
+			}],
+			['two members of one composition', pair, (view) => {
+				const members = (view.machines.pair as unknown as { members: Record<string, { id: string }> }).members
+				members.right!.id = members.left!.id
+				return ['/machines/pair/members/right', '/machines/pair/members/left']
+			}],
+			['two machines', pair, (view) => {
+				view.machines.other!.id = view.machines.leaf!.id
+				return ['/machines/other', '/machines/leaf']
+			}],
+		]
+		for (const [name, base, mutate] of cases) {
+			const view = structuredClone(lifecycleKeyView(base)) as unknown as View
+			const [a, b] = mutate(view)
+			expect(duplicates(view, base), name).toEqual([['lifecycle.duplicate_id', second(view, a, b)]])
+		}
+	})
 })
 
 function refusalSync(run: () => unknown): SemanticValidationError {
@@ -204,7 +247,7 @@ describe('renaming a key through the batch (D323, D337, D338, D348)', () => {
 		expect(pinDigestOf(await indexOf(engine), PRODUCT_IMPACT_POLICY, doorId)).toBe(pinBefore)
 		// 引用方讀到新的 key。
 		const rule = (await readSemanticNodeById(engine, ruleId)).view!.node.data
-		expect(rule.anchors).toMatchObject([{ event: { id: ids.event('open'), key: 'unlock' } }, { state: { id: ids.state('opened').state, key: 'ajar' }, display: 'ajar' }])
+		expect(rule.anchors).toMatchObject([{ event: { id: ids.event('open'), key: 'unlock' }, display: 'unlock' }, { state: { id: ids.state('opened').state, key: 'ajar' }, display: 'ajar' }])
 		expect(withoutLifecycleChecks(await validateDerivedIndex(await indexOf(engine)))).toEqual([])
 	})
 })
@@ -226,6 +269,8 @@ describe('key references across Lifecycles in a batch (11 §8, D274 removed by D
 		// 只錨定一份 Lifecycle：key 分得出來。
 		const one = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: f, statement: '前門', anchors: [anchors[0]], decisionTable: table('granted') } }] })
 		expect((await engine.collection('rule').read(one.aliases['tmp:r']!))!.data.decisionTable).toMatchObject({ guards: [{ event: await grantedOf(a) }] })
+		// 讀取時 guard 的事件帶 `{ id, key }`（D342）。
+		expect((await readSemanticNodeById(engine, one.aliases['tmp:r']!)).view!.node.data.decisionTable).toMatchObject({ guards: [{ event: { id: await grantedOf(a), key: 'granted' } }] })
 		// 兩份都有 granted：寫 key 分不出來，拒絕；寫 ID 就收（D274 的拒絕拿掉）。
 		const ambiguous = await refusal(() => applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', data: { parent: f, statement: '兩扇門', anchors, decisionTable: table('granted') } }] }), SemanticBatchError)
 		expect(codes(ambiguous)).toEqual([['semantic.lifecycle_ref_ambiguous', '/operations/0/data/decisionTable/guards/0/event']])
@@ -259,5 +304,105 @@ describe('content in another format (D112, D162)', () => {
 			['error', 'semantic.required', '/machines'],
 		]))
 		expect(blocksMerge(found).length).toBeGreaterThan(0)
+	})
+})
+
+/** 兩台不同的 FSM 有同名的狀態：member 路徑解析錯了，狀態也會換到另一台機器的 ID。 */
+const PAIR = {
+	subject: { title: '兩扇門', summary: 's' },
+	model: { kind: 'composition', id: 'pair', members: { left: 'leaf', right: 'other' }, events: { push: [{ member: 'left', event: 'push' }, { member: 'right', event: 'push' }] }, defs: {
+		leaf: { kind: 'fsm', id: 'leaf', initial: 'off', states: { off: { on: { push: 'on' } }, on: {} } },
+		other: { kind: 'fsm', id: 'other', initial: 'off', states: { off: { on: { push: 'on' } }, on: {} } },
+	} },
+} as const
+
+const stripIds = (value: unknown): unknown => Array.isArray(value)
+	? value.map(stripIds)
+	: value !== null && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([field]) => field !== 'id').map(([field, item]) => [field, stripIds(item)])) : value
+
+describe('resolving key references found in review (F-04b)', () => {
+	async function withPair() {
+		const { engine } = await setup()
+		const written = await applySemanticBatch(engine, { operations: [
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:pair', data: keyViewOf(PAIR as never) },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: 's' } },
+		] })
+		const pairId = written.aliases['tmp:pair']!
+		const stored = (await engine.collection('lifecycle').read(pairId))!.data as unknown as LifecycleElements
+		return { engine, pairId, featureId: written.aliases['tmp:f']!, ids: lifecycleIds(stored) }
+	}
+
+	it('resolves each member key of a path to that member, not to the first one', async () => {
+		const { engine, pairId, featureId, ids } = await withPair()
+		const right = ids.state('on', ['right'])
+		expect(right.state).not.toBe(ids.state('on', ['left']).state)
+		const written = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: featureId, statement: '右邊開著', anchors: [{ lifecycleId: pairId, member: ['right'], state: 'on', kind: 'invariant' }] } }] })
+		expect((await engine.collection('rule').read(written.aliases['tmp:r']!))!.data.anchors).toEqual([{ lifecycleId: pairId, state: right.state, member: right.member, kind: 'invariant' }])
+	})
+
+	it('names the member key it could not resolve when the Lifecycle cannot be read, and reports a UUID that is not a lowercase UUIDv7 as an invalid ID', async () => {
+		const { engine, featureId, ids } = await withPair()
+		const missing = '019a0000-0000-7000-8000-00000000dead'
+		const unresolved = await refusal(() => applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', data: { parent: featureId, statement: 'r', anchors: [{ lifecycleId: missing, member: ['right'], state: ids.state('on', ['right']).state, kind: 'invariant' }] } }] }), SemanticBatchError)
+		expect(unresolved.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.lifecycle_ref_unresolved', path: '/operations/0/data/anchors/0/member', message: expect.stringMatching(/^"right" does not resolve/u) })])
+		// 大寫的 UUIDv7、UUIDv4：不是 key，也不是元素 ID。
+		for (const event of [ids.event('push').toUpperCase(), '3b241101-e2bb-4255-8caf-4136c566a962']) {
+			const error = await refusal(() => applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', data: { parent: featureId, statement: 'r', anchors: [{ lifecycleId: missing, event, kind: 'data' }] } }] }), SemanticBatchError)
+			expect(codes(error), event).toEqual([['semantic.invalid_id', '/operations/0/data/anchors/0/event']])
+		}
+	})
+
+	it('maps the second whole replacement of one Lifecycle in a batch against the first one, not the stored version (D342)', async () => {
+		const { engine } = await setup()
+		const written = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(DOOR as never) }] })
+		const doorId = written.aliases['tmp:door']!
+		const stored = (await engine.collection('lifecycle').read(doorId))!
+		const open = lifecycleIds(stored.data as unknown as LifecycleElements).event('open')
+		const view = (await readSemanticNodeById(engine, doorId)).view!.node.data as unknown as View
+		const machine = view.machines.door!
+		machine.events = Object.fromEntries(Object.entries(machine.events).map(([key, event]) => [key === 'open' ? 'unlock' : key, event]))
+		machine.states.closed!.on = { unlock: 'opened', knock: 'closed' }
+		// 第二次寫的是不帶 id 的 key 檢視：unlock 要對到第一次改名之後的同一個事件。
+		const second = { ...stripIds(view) as object, subject: { title: '大門', summary: '開、關、敲門' } }
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: view as never }, { op: 'update', id: doorId, data: second as never }], expectedRevisions: { [doorId]: stored.revision } })
+		const after = (await engine.collection('lifecycle').read(doorId))!.data as unknown as LifecycleElements
+		expect(after.subject.title).toBe('大門')
+		expect(lifecycleIds(after).event('unlock')).toBe(open)
+	})
+})
+
+describe('replay output order (D337, D351)', () => {
+	/** 兩個 member 共用一台切換；resetA 只在 a 開著時能發生。 */
+	const DUO = {
+		subject: { title: '兩個開關', summary: 's' },
+		model: { kind: 'composition', id: 'duo', members: { a: 'sw', b: 'sw' }, events: { flipA: [{ member: 'a', event: 'flip' }], flipB: [{ member: 'b', event: 'flip' }], resetA: [{ member: 'a', event: 'reset' }] }, defs: {
+			sw: { kind: 'fsm', id: 'sw', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off', reset: 'off' } } } },
+		} },
+	} as const
+
+	it('orders reached states, blocked states and enabled events by element ID, so renaming keys does not reorder them', async () => {
+		const { engine } = await setup()
+		const duoId = (await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:duo', data: keyViewOf(DUO as never) }] })).aliases['tmp:duo']!
+		const replay = (events: string[]) => replayLifecycleEvents(engine, { lifecycleId: duoId, events })
+		const stored = (await engine.collection('lifecycle').read(duoId))!
+		const ids = lifecycleIds(stored.data as unknown as LifecycleElements)
+		const before = { walked: await replay(['flipA']), blocked: await replay(['resetA']) }
+		expect(before.walked.reached).toHaveLength(2)
+		expect(before.blocked.blocked!.enabled).toHaveLength(2)
+		// 改名讓 key 的順序和 ID 的順序相反：ID 排在前面的叫 zz…，後面的叫 aa…。
+		const members = [{ key: 'a', id: ids.member(['a'])[0]! }, { key: 'b', id: ids.member(['b'])[0]! }].sort((left, right) => left.id < right.id ? -1 : 1)
+		const memberName = new Map([[members[0]!.key, 'zzMember'], [members[1]!.key, 'aaMember']])
+		const enabled = before.blocked.blocked!.enabled
+		const eventName = new Map([[enabled[0]!.key!, 'zzEvent'], [enabled[1]!.key!, 'aaEvent']])
+		const view = (await readSemanticNodeById(engine, duoId)).view!.node.data as unknown as { machines: { duo: { members: Record<string, unknown>; events: Record<string, { dispatch: { member: string; event: string }[] }> } } }
+		const duo = view.machines.duo
+		duo.members = Object.fromEntries(Object.entries(duo.members).map(([key, member]) => [memberName.get(key) ?? key, member]))
+		duo.events = Object.fromEntries(Object.entries(duo.events).map(([key, event]) => [eventName.get(key) ?? key, { ...event, dispatch: event.dispatch.map(item => ({ ...item, member: memberName.get(item.member) ?? item.member })) }]))
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id: duoId, data: view as never }], expectedRevisions: { [duoId]: stored.revision } })
+		const renamed = (text: string) => text.replace(/^[a-z]+(?==)/u, member => memberName.get(member) ?? member)
+		const after = { walked: await replay([eventName.get('flipA') ?? 'flipA']), blocked: await replay([eventName.get('resetA') ?? 'resetA']) }
+		expect(after.walked.reached).toEqual(before.walked.reached!.map(renamed))
+		expect(after.blocked.blocked!.at).toEqual(before.blocked.blocked!.at.map(renamed))
+		expect(after.blocked.blocked!.enabled.map(event => event.id)).toEqual(enabled.map(event => event.id))
 	})
 })

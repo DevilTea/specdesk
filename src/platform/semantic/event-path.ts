@@ -215,15 +215,18 @@ export function replayEventPath(eventPath: EventPath, lifecycle: EventPathLifecy
 			return { ...base, ...deleted, status: 'blocked', blocked, findings }
 		}
 		case 'walked':
-			return { ...base, ...deleted, status: 'walked', checked: !lifecycle.deleted && !scenarioDeleted, reached: walk.reached.map(model.displayCompiledState).sort(compareText), findings }
+			return { ...base, ...deleted, status: 'walked', checked: !lifecycle.deleted && !scenarioDeleted, reached: [...walk.reached].sort(compareText).map(model.displayCompiledState), findings }
 	}
 }
 
-/** 重放結果（編譯名稱）換成輸出：事件是 `{ id, key }`，狀態是顯示用的路徑字串。 */
+/**
+ * 重放結果（編譯名稱）換成輸出：事件是 `{ id, key }`，狀態是顯示用的路徑字串。先後照編譯名稱（元素 ID 衍生）排序，不照 `key`：改 `key` 不改變
+ * 輸出的順序（D337、D351「ID 命名下改 `key` 不改變任何輸出」）。
+ */
 function displayBlocked(model: LifecycleModel, blocked: Readonly<{ step: number; event: string; at: readonly string[]; enabled: readonly string[] }>): NonNullable<EventPathReplay['blocked']> {
 	const ref = (name: string) => elementRef(model, lifecycleElementIdOfName(name) ?? name)
-	const enabled = blocked.enabled.map(ref).sort((left, right) => compareText(left.key ?? left.id, right.key ?? right.id))
-	return { step: blocked.step, event: ref(blocked.event), at: blocked.at.map(model.displayCompiledState).sort(compareText), enabled }
+	const enabled = [...blocked.enabled].sort(compareText).map(ref)
+	return { step: blocked.step, event: ref(blocked.event), at: [...blocked.at].sort(compareText).map(model.displayCompiledState), enabled }
 }
 
 function compareText(left: string, right: string): number {

@@ -631,3 +631,43 @@ describe('the derived-Scenarios read and event replay (24 §1)', () => {
 		expect((await refusal(replayLifecycleEvents(engine, { lifecycleId: generateUuidV7(), events: ['open'] }))).code).toBe('gherkin.node_not_found')
 	})
 })
+
+describe('narratives of a state machine used on several member paths (11 §7.2〔推得：D323〕)', () => {
+	const toggle = { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } }
+	const narratives = (paths: readonly string[]) => Object.fromEntries(paths.flatMap(path => [[`${path}=off`, { narrative: '關著' }], [`${path}=on`, { narrative: '開著' }]]))
+	/** 匯入之後替 member 加上 title（舊格式沒有 member 的 title）。 */
+	function titled(data: Data, titles: Readonly<Record<string, string>>): LifecycleModel {
+		const doc = structuredClone(elementsOf(data as never)) as unknown as { machines: Record<string, { kind: string; members?: Record<string, { key: string; title?: string }> }> }
+		for (const machine of Object.values(doc.machines)) for (const member of Object.values(machine.members ?? {})) if (titles[member.key]) member.title = titles[member.key]
+		return lifecycleModelOf(doc as unknown as LifecycleElements)!
+	}
+	const stepTexts = (model: LifecycleModel) => new Set(derivedScenarios('0193b2c4-1111-7000-8000-000000000001', model, pathsOf(model)).scenarios.flatMap(scenario => scenario.steps.filter(step => step.keyword !== 'when').map(step => step.text)))
+
+	it('prefixes the member title when one FSM is used by two members', () => {
+		const model = titled({
+			subject: { title: '兩段', summary: 's' },
+			model: { kind: 'composition', id: 'pair', defs: { toggle }, members: { first: 'toggle', second: 'toggle' }, events: { flipFirst: [{ member: 'first', event: 'flip' }], flipSecond: [{ member: 'second', event: 'flip' }] } },
+			events: { flipFirst: { title: '切第一段' }, flipSecond: { title: '切第二段' } },
+			states: narratives(['first', 'second']),
+		}, { first: '第一段', second: '第二段' })
+		const texts = stepTexts(model)
+		expect(texts).toEqual(new Set(['第一段：關著', '第一段：開著', '第二段：關著', '第二段：開著']))
+	})
+
+	it('counts member paths, not direct uses: an FSM used once inside a composition that two members use gets the whole path as its prefix', () => {
+		const model = titled({
+			subject: { title: '兩組', summary: 's' },
+			model: {
+				kind: 'composition',
+				id: 'groups',
+				defs: { toggle, group: { kind: 'composition', id: 'group', members: { inner: 'toggle' }, events: { flip: [{ member: 'inner', event: 'flip' }] } } },
+				members: { a: 'group', b: 'group' },
+				events: { flipA: [{ member: 'a', event: 'flip' }], flipB: [{ member: 'b', event: 'flip' }] },
+			},
+			events: { flipA: { title: '切 A 組' }, flipB: { title: '切 B 組' } },
+			states: narratives(['a.inner', 'b.inner']),
+		}, { a: 'A 組', b: 'B 組', inner: '開關' })
+		// 只看最內層的 member（inner 只被使用一次）會讓兩組的步驟都是「開著」，分不出來。
+		expect(stepTexts(model)).toEqual(new Set(['A 組／開關：關著', 'A 組／開關：開著', 'B 組／開關：關著', 'B 組／開關：開著']))
+	})
+})

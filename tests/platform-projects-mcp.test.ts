@@ -860,7 +860,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: ['open', 'close'] })).toMatchObject({ isError: false, body: { lifecycle: { id: lifecycleId }, status: 'walked', reached: ['closed'], findings: [] } })
 			// 事件寫 key 或元素 ID 都可以；輸出的事件帶 `{ id, key }`（D342）。
 			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: [ev('open'), 'close'] })).toMatchObject({ isError: false, body: { status: 'walked', reached: ['closed'] } })
-			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: ['close'] })).toMatchObject({ isError: false, body: { status: 'blocked', blocked: { step: 0, event: ref('close'), at: ['closed'], enabled: [ref('knock'), ref('open')] } } })
+			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: ['close'] })).toMatchObject({ isError: false, body: { status: 'blocked', blocked: { step: 0, event: ref('close'), at: ['closed'], enabled: expect.arrayContaining([ref('knock'), ref('open')]) } } })
 			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: ['x'.repeat(201)] })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: [] })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 			// 11 §7.5：不儲存，讀取不產生寫入。

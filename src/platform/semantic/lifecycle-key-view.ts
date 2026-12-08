@@ -191,12 +191,22 @@ export function lifecycleFromKeyView(input: unknown, existing: LifecycleElements
 		}
 	}
 	const keyOfId = new Map<string, string>()
+	/** 這次轉換已經用掉的 ID → 第一個用它的元素的位置：同一個 `id` 明確寫在兩個元素上時，第二個拒絕（元素 ID 不重複，11 §7.2）。 */
+	const used = new Map<string, string>()
 	/** 決定一個元素的 ID（D342）。 */
 	const assign = (value: unknown, key: string, at: string, kind: LifecycleElementKind, byKey: ReadonlyMap<string, string> | undefined): string => {
 		if (isRecord(value) && value.id !== undefined) {
 			const id = value.id
+			// 種類對、但已經被前面的元素用掉：重複（種類不對時照下面報不認得的 ID，比較好懂）。
+			if (typeof id === 'string' && old.kinds.get(id) === kind && used.has(id)) {
+				issues.push({ code: 'lifecycle.duplicate_id', path: at, message: `This ${kind} names the ID ${id}, which ${used.get(id)} already names in the same write; element IDs are unique in a Lifecycle (11 §7.2), so each element keeps its own id (D342).` })
+				const fresh = newId()
+				keyOfId.set(fresh, key)
+				return fresh
+			}
 			if (typeof id === 'string' && old.kinds.get(id) === kind) {
 				keyOfId.set(id, key)
+				used.set(id, at)
 				return id
 			}
 			issues.push({
@@ -220,6 +230,7 @@ export function lifecycleFromKeyView(input: unknown, existing: LifecycleElements
 				return fresh
 			}
 			keyOfId.set(matched, key)
+			used.set(matched, at)
 			return matched
 		}
 		const fresh = newId()

@@ -122,9 +122,17 @@ function written(value: unknown): unknown {
 	return value
 }
 
+/** 看起來是 UUID 的字串（任何版本、大小寫）：不是 `key`（`key` 是 camelCase），不是小寫 UUIDv7 時由內容檢查報 `semantic.invalid_id`。 */
+const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
+
 /** 寫的是 `key`（要換成 ID）的字串。 */
 function isKey(value: unknown): value is string {
-	return typeof value === 'string' && !isUuidV7(value)
+	return typeof value === 'string' && !isUuidV7(value) && !UUID_LIKE.test(value)
+}
+
+/** member 路徑裡第一個寫成 `key` 的值（診斷用）。 */
+function firstKey(member: readonly unknown[] | undefined): string {
+	return String(member?.map(written).find(isKey) ?? '')
 }
 
 function publicEventByKey(model: LifecycleModel, key: string): string | undefined {
@@ -225,7 +233,7 @@ export async function resolveLifecycleRefsInput(kind: string, data: Readonly<Rec
 					if (member) anchor.member = member.map(written)
 				}
 				else {
-					const model = await modelFor(anchor.lifecycleId, jsonPointer(itemAt, isKey(state) ? 'state' : 'member'), String(isKey(state) ? state : 'member'))
+					const model = await modelFor(anchor.lifecycleId, jsonPointer(itemAt, isKey(state) ? 'state' : 'member'), isKey(state) ? state : firstKey(member))
 					if (model) {
 						const path = resolveMemberPath(model, member ?? [])
 						if (path.problem) unresolved(jsonPointer(jsonPointer(itemAt, 'member'), path.problem.index), String(written(member![path.problem.index])), path.problem.message)
@@ -260,7 +268,7 @@ export async function resolveLifecycleRefsInput(kind: string, data: Readonly<Rec
 				const needsMember = member?.some(item => isKey(written(item))) ?? false
 				const model = typeof raw.lifecycleId === 'string' && isUuidV7(raw.lifecycleId) ? await lifecycleOf(raw.lifecycleId) : undefined
 				let machine: string | undefined
-				if (needsMember && !model) unresolved(jsonPointer(jsonPointer(jsonPointer(tableAt, 'conditions'), index), 'member'), 'member', `the Lifecycle ${String(raw.lifecycleId)} does not exist in this change set after this batch, or its content cannot be read.`)
+				if (needsMember && !model) unresolved(jsonPointer(jsonPointer(jsonPointer(tableAt, 'conditions'), index), 'member'), firstKey(member), `the Lifecycle ${String(raw.lifecycleId)} does not exist in this change set after this batch, or its content cannot be read.`)
 				else if (model) {
 					const path = resolveMemberPath(model, member ?? [])
 					if (path.problem && needsMember) unresolved(jsonPointer(jsonPointer(jsonPointer(jsonPointer(tableAt, 'conditions'), index), 'member'), path.problem.index), String(written(member![path.problem.index])), path.problem.message)

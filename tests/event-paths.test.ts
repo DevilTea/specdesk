@@ -249,7 +249,8 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 		// 建議性診斷（D241〔推得〕）不擋 merge。
 		expect(blocksMerge(broken)).toEqual([])
 		const replay = (await readSemanticNodeById(engine, created.id)).view!.replay!
-		expect(replay).toMatchObject({ status: 'blocked', checked: false, blocked: { step: 0, event: { key: 'open' }, at: ['opened'], enabled: [{ key: 'close' }, { key: 'lock' }] } })
+		expect(replay).toMatchObject({ status: 'blocked', checked: false, blocked: { step: 0, event: { key: 'open' }, at: ['opened'], enabled: expect.arrayContaining([expect.objectContaining({ key: 'close' }), expect.objectContaining({ key: 'lock' })]) } })
+		expect(replay.blocked!.enabled).toHaveLength(2)
 		expect(checkedScenarioCells(await indexOf(engine))).toEqual([])
 
 		// 走到一半才走不通：鎖住之後不能 close。
@@ -278,15 +279,19 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 		const { ruleId } = await targets(engine)
 		const lifecycleId = await createLifecycle(engine, nestedModel())
 		const walked = await createSemanticNode(engine, 'scenario', scenario([ruleId], { lifecycleId, events: ev(lifecycleId, ['knock', 'switch']) }))
-		expect((await readSemanticNodeById(engine, walked.id)).view!.replay).toEqual({ lifecycleId, status: 'walked', checked: true, reached: ['outer.inner=open', 'top=on'], findings: [] })
+		// 先後照元素 ID（D351：改 key 不改變輸出），這裡只比內容。
+		const walkedReplay = (await readSemanticNodeById(engine, walked.id)).view!.replay!
+		expect({ ...walkedReplay, reached: [...walkedReplay.reached!].sort() }).toEqual({ lifecycleId, status: 'walked', checked: true, reached: ['outer.inner=open', 'top=on'], findings: [] })
 		const internal = await createSemanticNode(engine, 'scenario', scenario([ruleId], { lifecycleId, events: ev(lifecycleId, ['knock', 'flip']) }))
 		expect(pick(await validate(engine))).toEqual([['error', 'event_path.event_missing', `semantic/scenarios/${internal.id}.json`, '/eventPath/events/1']])
 		expect((await validate(engine))[0]!.message).toContain('member events cannot')
-		expect(replayModel(nestedModel(), ['switch', 'switch', 'knock', 'knock', 'knock'])).toMatchObject({ status: 'walked', reached: ['outer.inner=open', 'top=off'] })
+		expect([...replayModel(nestedModel(), ['switch', 'switch', 'knock', 'knock', 'knock']).reached!].sort()).toEqual(['outer.inner=open', 'top=off'])
 		// 走不通時的狀態也用 member 路徑：門閂打開之後就不能再敲。
 		const latch = nestedModel() as { defs: Record<string, unknown> }
 		latch.defs.gate = { kind: 'fsm', id: 'gate', initial: 'shut', states: { shut: { on: { knock: 'open' } }, open: { type: 'final' } } }
-		expect(replayModel(latch, ['knock', 'knock'])).toMatchObject({ status: 'blocked', blocked: { step: 1, event: { key: 'knock' }, at: ['outer.inner=open', 'top=off'], enabled: [{ key: 'switch' }] } })
+		const latched = replayModel(latch, ['knock', 'knock'])
+		expect(latched).toMatchObject({ status: 'blocked', blocked: { step: 1, event: { key: 'knock' }, enabled: [{ key: 'switch' }] } })
+		expect([...latched.blocked!.at].sort()).toEqual(['outer.inner=open', 'top=off'])
 	})
 
 	it('reports a missing Lifecycle as missing (blocks merge) and a deleted one only as a warning; a deleted Lifecycle does not mark checked (D110, 11 §7.4)', async () => {

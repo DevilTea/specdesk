@@ -310,7 +310,8 @@ export type DerivedScenario = Readonly<{ pathId: string; tags: readonly string[]
  * `lifecycleId` 和事件 ID 序列的摘要，`lifecycle-path-tag.ts`），不帶 `@spec:id:`。
  * - title 是 en 的 title；同一個事件有好幾個案例時加上「(k/n)」〔共識：D284〕。
  * - 同一台 FSM 被好幾個 member 使用時，狀態的敘述共用，前面加上 member 的 title（沒有 title 時用 `key`），例如「第二段：已完成」
- *   （11 §7.2〔推得：D323〕）。
+ *   （11 §7.2〔推得：D323〕）。「好幾個」照 member 路徑算：一台 FSM 只被一個合成使用、那個合成又被兩個 member 使用時，FSM 也出現在兩條
+ *   路徑上；前綴寫整條 member 路徑的 title，以「／」連接（例如「第一段／審核：已完成」），只看最內層的 member 會分不出來〔推得：D323〕。
  * - 沒有事件 title 或狀態敘述時（整合層的診斷，11 §7.4），步驟用元素的 `key` 代替（狀態寫成 D256 的路徑），記進 `missing`。
  * `paths` 是在 ID 名稱模式編譯的 Config 上算的（D337），名稱是編譯名稱。
  */
@@ -318,7 +319,7 @@ export function derivedScenarios(lifecycleId: string, model: LifecycleModel, pat
 	const missingEvents = new Set<string>()
 	const missingStates = new Set<string>()
 	const data = model.compiled.data
-	const shared = sharedMachines(model)
+	const pathCounts = memberPathCounts(model)
 	const eventText = (event: string) => {
 		const title = data.events?.[event]?.title?.trim()
 		if (title) return title
@@ -333,11 +334,10 @@ export function derivedScenarios(lifecycleId: string, model: LifecycleModel, pat
 			missingStates.add(shown)
 			return shown
 		}
-		const leaf = model.leafOfCompiledKey(key)
-		const member = leaf?.member?.at(-1)
-		const machine = member === undefined ? undefined : memberElement(model, member)
-		if (!machine || !shared.has(machine.machine)) return narrative
-		return `${machine.title?.trim() || machine.key}：${narrative}`
+		const member = model.leafOfCompiledKey(key)?.member
+		const leaf = member?.at(-1) === undefined ? undefined : memberElement(model, member.at(-1)!)
+		if (!leaf || (pathCounts.get(leaf.machine) ?? 0) < 2) return narrative
+		return `${member!.map(id => memberElement(model, id)).map(item => item?.title?.trim() || item?.key || '').join('／')}：${narrative}`
 	}
 	const eventSource = (event: string) => model.compiled.locateDataPointer(jsonPointer(jsonPointer('/events', event), 'title')).pointer
 	const stateSource = (key: string) => model.compiled.locateDataPointer(jsonPointer(jsonPointer('/states', key), 'narrative')).pointer
@@ -366,14 +366,29 @@ export function derivedScenarios(lifecycleId: string, model: LifecycleModel, pat
 	return { scenarios, missing: { events: [...missingEvents].sort(compareCodeUnits), states: [...missingStates].sort(compareCodeUnits) } }
 }
 
-/** 被兩個以上的 member 使用的機器（元素 ID）。 */
-function sharedMachines(model: LifecycleModel): ReadonlySet<string> {
-	const uses = new Map<string, number>()
-	for (const machine of Object.values(model.doc.machines)) {
-		if (machine.kind !== 'composition') continue
-		for (const member of Object.values(machine.members)) uses.set(member.machine, (uses.get(member.machine) ?? 0) + 1)
+/**
+ * 每台機器出現在幾條 member 路徑上（從根往下數；只需要分出 0、1、2 以上，所以數到 2 為止）。合成之間是沒有循環的圖（11 §7.2 的檢查），
+ * 先排出拓撲順序再往下加，重用很多層也不會展開成指數個路徑。
+ */
+function memberPathCounts(model: LifecycleModel): ReadonlyMap<string, number> {
+	const order: string[] = []
+	const seen = new Set<string>()
+	const visit = (machineId: string) => {
+		if (seen.has(machineId)) return
+		seen.add(machineId)
+		const machine = model.doc.machines[machineId]
+		if (machine?.kind === 'composition') for (const member of Object.values(machine.members)) visit(member.machine)
+		order.push(machineId)
 	}
-	return new Set([...uses].filter(([, count]) => count > 1).map(([id]) => id))
+	visit(model.doc.root)
+	const counts = new Map<string, number>([[model.doc.root, 1]])
+	for (const machineId of order.reverse()) {
+		const machine = model.doc.machines[machineId]
+		if (machine?.kind !== 'composition') continue
+		const here = counts.get(machineId) ?? 0
+		for (const member of Object.values(machine.members)) counts.set(member.machine, Math.min(2, (counts.get(member.machine) ?? 0) + here))
+	}
+	return counts
 }
 
 function memberElement(model: LifecycleModel, member: string): Readonly<{ key: string; machine: string; title?: string }> | undefined {
