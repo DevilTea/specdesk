@@ -378,8 +378,9 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 		const started = performance.now()
 		const replay = (await readSemanticNodeById(engine, created.id)).view!.replay!
 		const validated = await validate(engine)
-		// 沒有預算時這兩次各要十幾秒（1000 步 × 每步約 10 ms）。
-		expect(performance.now() - started).toBeLessThan(5000)
+		// 沒有預算時這兩次各要十幾秒（1000 步 × 每步約 10 ms）；有預算時重放在用完 100 萬工作量時停下（3000 個 member 的模型在開發機上約
+		// 1.2 秒，CI 約慢 2.5 倍），validate 重用重放的快取。
+		expect(performance.now() - started).toBeLessThan(10_000)
 		expect(replay).toMatchObject({ status: 'unknown', reason: 'budget', checked: false, findings: [{ level: 'advisory', code: 'event_path.replay_incomplete', path: '/eventPath' }] })
 		expect(replay.findings[0]!.message).toMatch(/used up the replay budget of 1000000 units of work after \d+ event\(s\)/u)
 		expect(pick(validated)).toEqual([['advisory', 'event_path.replay_incomplete', `semantic/scenarios/${created.id}.json`, '/eventPath']])

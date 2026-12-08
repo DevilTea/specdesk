@@ -52,10 +52,11 @@ import { elementRef, lifecycleModelOf, type LifecycleElementRef, type LifecycleM
  * - `defineLifecycle()` 用 P1-17 的上限（依 digest 快取，同一份模型只跑一次）。
  * - 重放本身：bedrock 的 `replayLifecycleEvents` 每一步扣共用的預算（在已驗證的索引裡找 snapshot，加上那條邊的 macrostep，上限是模型
  *   驗證時量到的最大值），用完時停下來回報停在第幾步。很寬的合成（例如幾千個 member 都收同一個公開事件）`defineLifecycle()` 在預算內
- *   完成，但一步就要幾萬的工作量，1000 步會跑幾十秒；上限 {@link EVENT_PATH_REPLAY_MAX_WORK} 讓它在約 0.1 秒內停下，回 `unknown`
- *   （`reason: 'budget'`）。工作量是確定的計數，同一份資料在任何機器上得到同樣的結果。F-05 之前這裡先估「步數 × 最大的 macrostep」再
- *   決定重放不重放，預算現在只剩 bedrock 一套（11 §7.4〔推得：D325〕）：實際走到的邊比最大的便宜時，估計值超過、實際沒有超過的路徑
- *   現在會重放完成。
+ *   完成，但一步就要幾萬的工作量，1000 步會跑幾十秒；上限 {@link EVENT_PATH_REPLAY_MAX_WORK} 讓它在用完時停下，回 `unknown`（`reason:
+ *   'budget'`）。一般的模型用完上限約 0.1 秒；3000 個 member 的模型每一步要在索引裡找一個很大的快照，開發機上約 1.2 秒。工作量是
+ *   確定的計數，同一份資料在任何機器上得到同樣的結果。F-05 之前這裡先估「步數 × 最大的 macrostep」再決定重放不重放，預算現在只剩
+ *   bedrock 一套（11 §7.4〔推得：D325〕）：實際走到的邊比最大的便宜時，估計值超過、實際沒有超過的路徑現在會重放完成；估計值超過、
+ *   實際也超過的路徑會先走到用完上限才停，所以比之前慢。
  * - 結果依（編譯出的 Config 的 digest、事件序列）快取最近的 {@link REPLAY_CACHE_SIZE} 筆：`validate` 和讀取反覆重放同一條路徑時不重算；
  *   改 `key` 不改變 Config（D337），照樣命中。
  *
@@ -75,8 +76,8 @@ export const MAX_EVENT_PATH_EVENTS = 1000
 export type EventPath = Readonly<{ lifecycleId: string; events: readonly string[] }>
 
 /**
- * 重放一條 `eventPath` 的工作量上限（bedrock 的計數，見上方「預算」）。開發機上約 0.1 秒，和 `defineLifecycle()` 的上限同一個量級
- * （`lifecycle-check.ts`）；實作的上限，不是規格。
+ * 重放一條 `eventPath` 的工作量上限（bedrock 的計數，見上方「預算」）。一般的模型在開發機上約 0.1 秒，和 `defineLifecycle()` 的上限
+ * 同一個量級（`lifecycle-check.ts`）；實作的上限，不是規格。
  */
 export const EVENT_PATH_REPLAY_MAX_WORK = 1_000_000
 
