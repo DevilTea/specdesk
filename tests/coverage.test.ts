@@ -332,7 +332,7 @@ describe('nouns are not requirements (D321; F-02 acceptance 4)', () => {
 		}
 		const feature = await createSemanticNode(engine, 'feature', { title: 'D', summary: 'd' })
 		for (const definition of [true, false, 'yes'])
-			expect(await refusal(createSemanticNode(engine, 'rule', { parent: feature.id, statement: 'A', definition } as never)), String(definition)).toEqual([['semantic.unknown_field', '/definition']])
+			expect(await refusal(createSemanticNode(engine, 'rule', { parent: feature.id, statement: [{ text: 'A' }], definition } as never)), String(definition)).toEqual([['semantic.unknown_field', '/definition']])
 		const batch = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', data: { parent: feature.id, statement: 'A', definition: true } }] }).catch((error: unknown) => {
 			throw error instanceof SemanticBatchError ? new SemanticValidationError(error.message, error.diagnostics) : error
 		}))
@@ -361,7 +361,7 @@ describe('human-accepted evidence and waivers bound to a digest (D278)', () => {
 		expect(rowOf(await computeCoverage(index, { decisions: decisions({ id: 'd4', kind: 'accept_as_evidence', digest }) }), target).status).toBe('gap')
 
 		// 改了 Rule 的內容之後，同一筆 Decision 失效。
-		await updateRule(engine, target, data => ({ ...data, statement: '改過的內容' }))
+		await updateRule(engine, target, data => ({ ...data, statement: [{ text: '改過的內容' }] }))
 		clearDerivedIndexCache()
 		const changed = await indexOf(engine)
 		expect(rowOf(await computeCoverage(changed, { decisions: decisions({ id: 'd1', kind: 'accept_as_evidence', digest }), nodeDigest: id => pinDigestOf(changed, PRODUCT_IMPACT_POLICY, id) }), target).status).toBe('gap')

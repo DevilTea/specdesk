@@ -110,7 +110,7 @@ describe('a noun is its own file (F-02 acceptance 1; 11 §2, 20 §2, D321, D340)
 		expect(await validate(engine)).toEqual([])
 	})
 
-	it('refuses content that is not a noun: missing or extra fields, a multi-line title, an empty definition, fragments that are not text', async () => {
+	it('refuses content that is not a noun: missing or extra fields, a multi-line title, an empty definition, malformed fragments', async () => {
 		const { engine } = await setup()
 		const cases: readonly (readonly [string, Record<string, unknown>, readonly (readonly [string, string])[]])[] = [
 			['missing fields', {}, [['semantic.required', '/key'], ['semantic.required', '/title'], ['semantic.required', '/definition']]],
@@ -121,7 +121,7 @@ describe('a noun is its own file (F-02 acceptance 1; 11 §2, 20 §2, D321, D340)
 			['an empty definition', noun('coupon', { definition: [] }), [['semantic.required', '/definition']]],
 			['a definition of spaces', noun('coupon', { definition: [{ text: '  ' }, { text: '' }] }), [['semantic.required', '/definition']]],
 			['a fragment with two fields', noun('coupon', { definition: [{ text: 'a', extra: 1 }] }), [['semantic.invalid_value', '/definition/0']]],
-			['a reference fragment (F-03)', noun('coupon', { definition: [{ text: '不超過' }, { ref: newId() }] }), [['semantic.fragment_ref_not_supported', '/definition/1']]],
+			['a reference that is not an internal ID', noun('coupon', { definition: [{ text: '不超過' }, { ref: 'limit' }] }), [['semantic.invalid_id', '/definition/1/ref']]],
 		]
 		for (const [label, data, expected] of cases) expect(await refusal(createSemanticNode(engine, 'noun', data as never)), label).toEqual(expected)
 		expect(await engine.collection('noun').ids()).toEqual([])

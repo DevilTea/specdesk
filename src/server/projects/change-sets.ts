@@ -274,7 +274,7 @@ export type RemoteBackup = Readonly<{
 	source: Readonly<{ branch: string; commit: string }> | null
 }>
 
-/** {@link ChangeSetReader.snapshot} 交給 `run` 的來源：集合資源，加上 Asset 的 ID 和中繼資料（P1-05 的 `{{ref}}` 顯示）。 */
+/** {@link ChangeSetReader.snapshot} 交給 `run` 的來源：集合資源，加上 Asset 的 ID 和中繼資料（片段陣列的顯示，F-03）。 */
 export type ChangeSetSnapshotSource = Pick<ChangeSetReader, 'collection'> & Readonly<{
 	assets: Readonly<{ ids: () => Promise<readonly string[]>; read: FileNativePersistence['assets']['read'] }>
 }>
@@ -313,7 +313,7 @@ function readerOf(engine: FileNativePersistence): ChangeSetReader {
 					const collection = engine.collection(kind)
 					return Object.freeze({ read: (id: string) => collection.readUnlocked(id), list: (options?: Readonly<{ includeDeleted?: boolean }>) => collection.listUnlocked(options), ids: () => collection.idsUnlocked(), stamps: () => collection.stampsUnlocked() })
 				},
-				// Asset 的 ID 和中繼資料（`{{ref}}` 的顯示認出指向 Asset 的引用，P1-05）。
+				// Asset 的 ID 和中繼資料（片段陣列的顯示認出指向 Asset 的引用，F-03）。
 				assets: Object.freeze({ ids: () => engine.assets.idsUnlocked(), read: (id: string) => engine.assets.readInLock(id) }),
 			}))
 		}),

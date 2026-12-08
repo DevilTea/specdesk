@@ -68,8 +68,8 @@ async function seed(workspace: string): Promise<void> {
 	await mkdir(join(workspace, 'semantic', 'features'), { recursive: true })
 	await mkdir(join(workspace, 'semantic', 'rules'), { recursive: true })
 	await writeFile(join(workspace, 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏專案', summary: '收藏常用的專案' }))
-	await writeFile(join(workspace, 'semantic', 'rules', `${R0}.json`), resourceJsonBytes({ id: R0, parent: FEATURE, rank: 'a2', statement: '收藏最多 50 個' }))
-	await writeFile(join(workspace, 'semantic', 'rules', `${R1}.json`), resourceJsonBytes({ id: R1, parent: FEATURE, rank: 'a4', statement: '收藏的順序可以調整' }))
+	await writeFile(join(workspace, 'semantic', 'rules', `${R0}.json`), resourceJsonBytes({ id: R0, parent: FEATURE, rank: 'a2', statement: [{ text: '收藏最多 50 個' }] }))
+	await writeFile(join(workspace, 'semantic', 'rules', `${R1}.json`), resourceJsonBytes({ id: R1, parent: FEATURE, rank: 'a4', statement: [{ text: '收藏的順序可以調整' }] }))
 }
 
 describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, (kind) => {
@@ -672,7 +672,7 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		const h = await harness({ prepare: async (workspace) => {
 			// 已軟刪除的那一份是 Feature 的檔案；沒有刪除的那一份是 Rule 的檔案。
 			await writeFile(join(workspace, 'semantic', 'features', `${duplicate}.json`), resourceJsonBytes({ id: duplicate, title: '舊的', summary: '舊的', deleted: true }))
-			await writeFile(join(workspace, 'semantic', 'rules', `${duplicate}.json`), resourceJsonBytes({ id: duplicate, parent: FEATURE, rank: 'a8', statement: '新的說法' }))
+			await writeFile(join(workspace, 'semantic', 'rules', `${duplicate}.json`), resourceJsonBytes({ id: duplicate, parent: FEATURE, rank: 'a8', statement: [{ text: '新的說法' }] }))
 		} })
 		const pm = await h.member('pm')
 		const opened = await h.reviews.open(h.projectId, { anchor: { node: duplicate }, at: { branch: 'main' }, body: '哪一個？' }, pm)

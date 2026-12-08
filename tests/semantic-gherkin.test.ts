@@ -56,11 +56,11 @@ const SIX_STEPS = steps(['given', '已登入'], ['given', '有一個變更集'],
 
 /** 一個 Feature（兩條 Rule，第二條之後刪掉）、另一個 Feature、一個共用政策 Feature（一條 constrains 第一個 Feature 的 Rule），和各種範圍內外的 Scenario。 */
 async function fixture(engine: FileNativePersistence) {
-	const feature = await featureWithRules(engine, { title: '變更集', summary: '開、寫、merge' }, [{ statement: '標題必填' }, { statement: '之後刪掉' }])
+	const feature = await featureWithRules(engine, { title: '變更集', summary: '開、寫、merge' }, [{ statement: [{ text: '標題必填' }] }, { statement: [{ text: '之後刪掉' }] }])
 	const [kept, removed] = feature.rules as [string, string]
-	const other = await featureWithRules(engine, { title: '其他', summary: 'S' }, [{ statement: '別的 Rule' }])
+	const other = await featureWithRules(engine, { title: '其他', summary: 'S' }, [{ statement: [{ text: '別的 Rule' }] }])
 	const otherRule = other.rules[0]!
-	const policy = await featureWithRules(engine, { title: 'CLI', summary: 'specdesk CLI' }, [{ statement: 'CLI 回傳 JSON', constrains: [feature.id] }])
+	const policy = await featureWithRules(engine, { title: 'CLI', summary: 'specdesk CLI' }, [{ statement: [{ text: 'CLI 回傳 JSON' }], constrains: [feature.id] }])
 	const policyRule = policy.rules[0]!
 	const scenario = (title: string, demonstrates: readonly string[], list: ScenarioStep[] = steps(['when', '做一件事'], ['then', '看到結果'])) => createSemanticNode(engine, 'scenario', { title, steps: list, demonstrates })
 	const onFeature = await scenario('Feature 本身', [feature.id], SIX_STEPS)
@@ -311,11 +311,11 @@ describe('Gherkin export from content changed outside specdesk', () => {
 
 	it('refuses the whole export when a live Rule of the scope is not valid', async () => {
 		const ruleId = generateUuidV7()
-		const broken = stored(ruleId, { parent: featureId, rank: 'a2', statement: '' })
+		const broken = stored(ruleId, { parent: featureId, rank: 'a2', statement: [{ text: '' }] })
 		const error = await refusal(exportGherkin(source([], undefined, { rule: [broken] }), { id: featureId }))
 		expect(error).toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'semantic.required', path: '/statement' })] })
 		// 已刪除的 Rule、別的 Feature 的 Rule 不在範圍內，不擋匯出。
-		expect((await exportGherkin(source([], undefined, { rule: [stored(ruleId, { parent: featureId, rank: 'a2', statement: '' }, true), stored(generateUuidV7(), { parent: generateUuidV7(), rank: 'a2', statement: '' })] }), { id: featureId })).files).toHaveLength(1)
+		expect((await exportGherkin(source([], undefined, { rule: [stored(ruleId, { parent: featureId, rank: 'a2', statement: [{ text: '' }] }, true), stored(generateUuidV7(), { parent: generateUuidV7(), rank: 'a2', statement: [{ text: '' }] })] }), { id: featureId })).files).toHaveLength(1)
 	})
 
 	it('refuses the export when the scope itself is not valid or cannot be read, or a collection cannot be listed', async () => {

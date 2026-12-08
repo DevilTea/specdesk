@@ -17,7 +17,7 @@ import type { AssetDigest, SnapshotEntry, WorkspaceSnapshot } from './snapshot'
  *
  * **可以插拔**：每種集合登記一個 {@link IndexContributor}（目錄、怎麼從一個檔案取出節點和引用、需要整個索引的檢查）。目前是
  * 語意節點的四個集合（`src/platform/semantic/index-contributors.ts`）；Lifecycle（P1-17）、主題（P1-09）等新的集合各自登記，
- * 文字引用（P1-05 的 `{{ref}}`）、錨點（P1-18）、`eventPath`（P1-21）由所在集合的 contributor 多取出幾種引用。Asset
+ * 片段陣列的引用（F-03）、錨點（P1-18）、`eventPath`（P1-21）由所在集合的 contributor 多取出幾種引用。Asset
  * （`assets/<id>/`，20 §8）是儲存引擎固定的版面，不用登記：它的節點和中繼資料、內容的一致性在這裡處理。
  *
  * **節點**：每個資源（D321 之後 Rule 也是自己的資源）和每個 Asset 是一個節點，以內部 ID 查。同一個 ID 可以有好幾個節點（繞過服務

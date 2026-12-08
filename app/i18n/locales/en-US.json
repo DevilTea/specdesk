@@ -511,8 +511,11 @@
       "invalid_alias": "A temporary alias is not valid, or it names a node that keeps its ID.",
       "alias_duplicate": "The same temporary alias is defined more than once in the batch.",
       "alias_undefined": "The batch uses a temporary alias it does not define.",
-      "invalid_text_ref": "A reference in a statement is not written correctly: it must name an internal ID and be closed, and lookalike spellings are not allowed.",
-      "too_many_text_refs": "A statement refers to more Rules than allowed.",
+      "too_many_refs": "This text refers to more Rules and nouns than allowed.",
+      "ref_key_unresolved": "A reference names a key that no live noun uses. Check the spelling, create the noun first, or refer to it by internal ID.",
+      "ref_key_ambiguous": "A reference names a key that more than one live noun uses, so it is unclear which one is meant. Refer by internal ID, or rename the duplicates.",
+      "text_looks_like_ref": "Part of this text looks like a reference but is not written as one, so it was kept as text. Fix it to make it a reference; if it is meant as text, there is nothing to do.",
+      "text_looks_like_id": "This text contains what looks like an internal ID. If it names a Rule or a noun, make it a reference so that changing or deleting the target is tracked.",
       "invalid_move": "Only Rules can be moved.",
       "invalid_target": "Only the names of a Lifecycle can be renamed here.",
       "rename_conflicted": "The rename would change content that conflicts with the target branch. Resolve those conflicts first, then rename.",
@@ -562,8 +565,7 @@
       "name_duplicate": "Another noun that is not deleted already uses this name (letter case does not count). Pick another name; to restore a deleted noun, rename the noun that uses its name first.",
       "name_ambiguous": "This name belongs to more than one noun that is not deleted, so it is unclear which one is meant. Read it by ID and rename the duplicates.",
       "noun_type_not_supported": "A noun type cannot be written yet. Leave the type out and describe the noun in its definition.",
-      "invalid_key": "A noun key is camelCase starting with a lowercase letter, with English letters and digits only.",
-      "fragment_ref_not_supported": "Only text can go here for now; references to Rules and nouns are not supported yet."
+      "invalid_key": "A noun key is camelCase starting with a lowercase letter, with English letters and digits only."
     },
     "gherkin": {
       "unsupported_language": "The keyword language is not an official Gherkin language code (for example en or zh-TW).",

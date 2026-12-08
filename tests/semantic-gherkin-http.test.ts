@@ -107,9 +107,9 @@ async function changeSetWithSpec() {
 		categories: ['semantic'],
 		run: async (engine) => {
 			const feature = await createSemanticNode(engine, 'feature', { title: '變更集', summary: 'S' })
-			const rule = (await createSemanticNode(engine, 'rule', { parent: feature.id, statement: '標題必填' })).id
+			const rule = (await createSemanticNode(engine, 'rule', { parent: feature.id, statement: [{ text: '標題必填' }] })).id
 			const policy = await createSemanticNode(engine, 'feature', { title: 'CLI', summary: 'S' })
-			const policyRule = (await createSemanticNode(engine, 'rule', { parent: policy.id, statement: '輸出 JSON', constrains: [feature.id] })).id
+			const policyRule = (await createSemanticNode(engine, 'rule', { parent: policy.id, statement: [{ text: '輸出 JSON' }], constrains: [feature.id] })).id
 			const onRule = await createSemanticNode(engine, 'scenario', { title: '沒有標題', steps: [{ keyword: 'given', text: '已登入' }, { keyword: 'when', text: '開變更集' }, { keyword: 'then', text: '被拒絕' }, { keyword: 'then', text: '看到原因' }], demonstrates: [rule] })
 			const onPolicyRule = await createSemanticNode(engine, 'scenario', { title: '執行 CLI', steps: [{ keyword: 'when', text: '執行' }, { keyword: 'then', text: '輸出 JSON' }], demonstrates: [policyRule] })
 			return { feature: feature.id, rule, policy: policy.id, policyRule, onRule: onRule.id, onPolicyRule: onPolicyRule.id }

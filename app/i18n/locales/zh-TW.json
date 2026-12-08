@@ -511,8 +511,11 @@
       "invalid_alias": "暫時代號的格式不正確，或是指向了保留原本 ID 的節點。",
       "alias_duplicate": "同一批裡重複定義了同一個暫時代號。",
       "alias_undefined": "這一批用了沒有定義的暫時代號。",
-      "invalid_text_ref": "規則內文裡的引用寫法不正確：要寫內部 ID、要有收尾，也不能用看起來很像的寫法。",
-      "too_many_text_refs": "規則內文引用的規則超過上限。",
+      "too_many_refs": "一段文字引用的規則和名詞超過上限。",
+      "ref_key_unresolved": "引用寫的名稱不是任何一個沒有刪除的名詞的 key。請確認拼字、先建立名詞，或改用內部 ID。",
+      "ref_key_ambiguous": "引用寫的名稱同時是好幾個沒有刪除的名詞的 key，分不出指的是哪一個。請改用內部 ID，或把重複的改名。",
+      "text_looks_like_ref": "這段文字裡有看起來像引用、但寫法不對的地方，已經照文字存。要引用就照正確的寫法改；本來就是文字的話不用處理。",
+      "text_looks_like_id": "這段文字裡有看起來像內部 ID 的字串。如果它指的是規則或名詞，請改成引用，目標改了或刪了才追蹤得到。",
       "invalid_move": "只有規則可以搬移。",
       "invalid_target": "這裡只能改 Lifecycle 的名稱。",
       "rename_conflicted": "改名會改到和目標分支衝突中的內容。請先解決這些衝突，再改名。",
@@ -562,8 +565,7 @@
       "name_duplicate": "這個名稱已經被另一個沒有刪除的名詞用了（大小寫不同也算同名）。請換一個名稱；要復原已刪除的名詞，先把正在用這個名稱的名詞改名。",
       "name_ambiguous": "這個名稱同時是好幾個沒有刪除的名詞的名稱，分不出指的是哪一個。請用 ID 讀，並把重複的改名。",
       "noun_type_not_supported": "名詞的型別還不能寫，請先拿掉型別，用定義描述這個名詞。",
-      "invalid_key": "名詞的 key 要用小寫字母開頭的 camelCase，只能有英文字母和數字。",
-      "fragment_ref_not_supported": "這裡目前只能寫文字，還不能引用規則或名詞。"
+      "invalid_key": "名詞的 key 要用小寫字母開頭的 camelCase，只能有英文字母和數字。"
     },
     "gherkin": {
       "unsupported_language": "關鍵字語言不是 Gherkin 官方支援的語言代碼（例如 en、zh-TW）。",

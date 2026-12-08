@@ -58,11 +58,11 @@ async function setup() {
  */
 async function graph(engine: FileNativePersistence) {
 	const f = await createSemanticNode(engine, 'feature', feature())
-	const r0 = (await createSemanticNode(engine, 'rule', { parent: f.id, statement: '標題必填' })).id
-	const r1 = (await createSemanticNode(engine, 'rule', { parent: f.id, statement: '標題不超過 200 字' })).id
+	const r0 = (await createSemanticNode(engine, 'rule', { parent: f.id, statement: [{ text: '標題必填' }] })).id
+	const r1 = (await createSemanticNode(engine, 'rule', { parent: f.id, statement: [{ text: '標題不超過 200 字' }] })).id
 	const p = await createSemanticNode(engine, 'feature', feature('共用政策'))
-	const k = (await createSemanticNode(engine, 'rule', { parent: p.id, statement: 'CLI 回傳 JSON', constrains: [r0] })).id
-	const kf = (await createSemanticNode(engine, 'rule', { parent: p.id, statement: '所有命令都有 --help', constrains: [f.id] })).id
+	const k = (await createSemanticNode(engine, 'rule', { parent: p.id, statement: [{ text: 'CLI 回傳 JSON' }], constrains: [r0] })).id
+	const kf = (await createSemanticNode(engine, 'rule', { parent: p.id, statement: [{ text: '所有命令都有 --help' }], constrains: [f.id] })).id
 	const s = await createSemanticNode(engine, 'story', { title: '撰寫規格', actor: 'PM', goal: '寫下需求', value: '共同的依據', motivates: [f.id] })
 	const s0 = await createSemanticNode(engine, 'scenario', scenario([r0], 's0'))
 	const s1 = await createSemanticNode(engine, 'scenario', scenario([r1], 's1'))
@@ -116,7 +116,7 @@ describe('semantic diff and impact at node level (21 §5, D147, D321)', { timeou
 		const { engine, root, repo } = await setup()
 		const ids = await graph(engine)
 		const base = commit(repo, 'base')
-		await editRule(root, ids.r0, data => ({ ...data, statement: '標題必填，不能只有空白' }))
+		await editRule(root, ids.r0, data => ({ ...data, statement: [{ text: '標題必填，不能只有空白' }] }))
 		const head = commit(repo, 'change r0')
 		const { diff, affected, affectedIds } = await compare(repo, base, head)
 		// 只有 r0 改了（它自己的檔案）：Feature 和 r1 不算。
@@ -163,7 +163,7 @@ describe('semantic diff and impact at node level (21 §5, D147, D321)', { timeou
 		for (const node of diff) expect(node, node.id).toMatchObject({ status: 'unchanged', affectsReferrers: false, notesChanged: true })
 		expect(affected).toEqual([])
 		// notes 加上其他修改：照樣受影響，也標出 notes 改了。
-		await editRule(root, ids.r1, data => ({ ...data, statement: '改了', notes: '又改了備註' }))
+		await editRule(root, ids.r1, data => ({ ...data, statement: [{ text: '改了' }], notes: '又改了備註' }))
 		const again = await compare(repo, base, commit(repo, 'notes and statement'))
 		expect(again.diff.find(node => node.id === ids.r1)).toMatchObject({ status: 'modified', notesChanged: true })
 		expect(again.affectedIds).toEqual([ids.s1])
@@ -216,7 +216,7 @@ describe('semantic diff and impact at node level (21 §5, D147, D321)', { timeou
 	it('marks only the Rule the caller moved as reordered, not the tied neighbour the tool rewrote or the neighbour it passed (review F1; D254, D321)', async () => {
 		const { engine, repo, root } = await setup()
 		const f = await createSemanticNode(engine, 'feature', feature('排序'))
-		const create = async (statement: string) => (await createSemanticNode(engine, 'rule', { parent: f.id, statement })).id
+		const create = async (statement: string) => (await createSemanticNode(engine, 'rule', { parent: f.id, statement: [{ text: statement }] })).id
 		const rankOf = async (id: string) => (await engine.collection('rule').read(id))!.data.rank as string
 		const revisionOf = async (id: string) => (await engine.collection('rule').read(id))!.revision
 		const order = async () => (await rulesOfFeature(engine, f.id))
@@ -237,7 +237,7 @@ describe('semantic diff and impact at node level (21 §5, D147, D321)', { timeou
 		expect(first.diff.find(node => node.id === a)).toBeUndefined()
 		// 情境 B：p、q 同值，m 在前面；把 m 搬到 p、q 中間。m 一定算重排，被越過的 p 不算。
 		const g = await createSemanticNode(engine, 'feature', feature('排序二'))
-		const createIn = async (statement: string) => (await createSemanticNode(engine, 'rule', { parent: g.id, statement })).id
+		const createIn = async (statement: string) => (await createSemanticNode(engine, 'rule', { parent: g.id, statement: [{ text: statement }] })).id
 		const m = await createIn('M')
 		const [p, q] = [await createIn('P'), await createIn('Q')].sort()
 		await editRule(root, m, data => ({ ...data, rank: 'a1' }))
@@ -316,7 +316,7 @@ describe('semantic diff and impact at node level (21 §5, D147, D321)', { timeou
 		expect(first.diff).toEqual([expect.objectContaining({ id: ids.r0, status: 'unchanged', affectsReferrers: false, sourceChanged: true })])
 		expect(first.affected).toEqual([])
 		// derivedFrom 加上其他修改：照樣受影響。
-		await editRule(root, ids.r0, data => ({ ...data, statement: '改了' }))
+		await editRule(root, ids.r0, data => ({ ...data, statement: [{ text: '改了' }] }))
 		expect((await compare(repo, gained, commit(repo, 'and a statement'))).affectedIds).toEqual(sorted([ids.s0, ids.k]))
 	})
 
@@ -348,7 +348,7 @@ describe('semantic diff and impact at node level (21 §5, D147, D321)', { timeou
 		const fromWorktree = nodeDigests(await engine.withReadLock(() => buildDerivedIndex(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX)), PRODUCT_IMPACT_POLICY)
 		expect(fromWorktree).toEqual(fromGit)
 		expect(fromGit.get(ids.r0)!.digest).toMatch(/^sha256:[0-9a-f]{64}$/u)
-		await editRule(root, ids.r0, data => ({ ...data, statement: '改了' }))
+		await editRule(root, ids.r0, data => ({ ...data, statement: [{ text: '改了' }] }))
 		const after = nodeDigests(await indexAt(repo, commit(repo, 'change r0')), PRODUCT_IMPACT_POLICY)
 		expect(after.get(ids.r0)!.digest).not.toBe(fromGit.get(ids.r0)!.digest)
 		expect(after.get(ids.r1)!.digest).toBe(fromGit.get(ids.r1)!.digest)
@@ -468,7 +468,7 @@ describe('impact through other references (21 §5, D147, D154, D243)', { timeout
 		await writeRaw(root, `notes/${noteId}.json`, { id: noteId, derivedFrom: [topicId], governedBy: [ids.r1], text: 'a' })
 		const base = commit(repo, 'base')
 		// 改 r0、主題本身（Story、r1 和 note 的 derivedFrom 指向它）和主題引用的 Asset。
-		await editRule(root, ids.r0, data => ({ ...data, statement: '改了' }))
+		await editRule(root, ids.r0, data => ({ ...data, statement: [{ text: '改了' }] }))
 		await edit(root, `topics/${topicId}.json`, data => ({ ...data, title: '想法（改）', status: 'archived' }))
 		await engine.assets.replace({ id: asset.id, expectedRevision: (await engine.assets.read(asset.id))!.revision, mediaType: 'image/png', content: Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 2]) })
 		const first = await compare(repo, base, commit(repo, 'change r0, the topic and its Asset'), config)
@@ -476,7 +476,7 @@ describe('impact through other references (21 §5, D147, D154, D243)', { timeout
 		expect(sorted(first.diff.map(node => node.id))).toEqual(sorted([ids.r0, topicId, asset.id]))
 		expect(first.affectedIds).toEqual(sorted([ids.s0, ids.k]))
 		// governedBy 兩個方向：改 r1，note 受影響（它引用 r1）；改 note，r1 也受影響（被改的一方的 governedBy 目標）。
-		await editRule(root, ids.r1, data => ({ ...data, statement: '改了' }))
+		await editRule(root, ids.r1, data => ({ ...data, statement: [{ text: '改了' }] }))
 		const second = await compare(repo, base, commit(repo, 'change r1'), config)
 		expect(second.affected.find(item => item.id === noteId)).toMatchObject({ via: [{ changed: ids.r1, relation: 'governedBy', direction: 'referrer' }] })
 		const before = git(repo, 'rev-parse', 'HEAD').trim()
@@ -505,7 +505,7 @@ describe('impact through other references (21 §5, D147, D154, D243)', { timeout
 		const { engine, root, repo } = await setup()
 		const ids = await graph(engine)
 		const base = commit(repo, 'base')
-		await editRule(root, ids.r0, data => ({ ...data, statement: '改了' }))
+		await editRule(root, ids.r0, data => ({ ...data, statement: [{ text: '改了' }] }))
 		await edit(root, `semantic/scenarios/${ids.s0}.json`, data => ({ ...data, notes: '只改備註' }))
 		const { affected } = await compare(repo, base, commit(repo, 'change r0, notes of s0'))
 		expect(affected.find(item => item.id === ids.s0)).toMatchObject({ changed: true })
@@ -550,7 +550,7 @@ describe('details of node digests (18 §2.1, D281, D321, D152)', { timeout: HEAV
 		await editRule(root, ids.r1, data => ({ ...data, notes: '備註', derivedFrom: [topic.id], rank: 'a9', parent: ids.policyId }))
 		expect(await pinOf(commit(repo, 'notes, derivedFrom, rank and parent'))).toBe(base)
 		for (const [label, change] of [
-			['statement', (data: JsonObject) => ({ ...data, statement: '改了' })],
+			['statement', (data: JsonObject) => ({ ...data, statement: [{ text: '改了' }] })],
 			['uiNotNeeded', (data: JsonObject) => ({ ...data, uiNotNeeded: true })],
 			['constrains', (data: JsonObject) => ({ ...data, constrains: [ids.featureId] })],
 		] as const) {
@@ -625,10 +625,10 @@ describe('details of node digests (18 §2.1, D281, D321, D152)', { timeout: HEAV
 		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: r1 }], expectedRevisions: { [r1]: (await engine.collection('rule').read(r1))!.revision } })
 		// 同一個 ID 在兩個集合裡（繞過服務）；一個整個已軟刪除的 Feature 和它的 Rule。
 		const [duplicate, deletedFeature, ruleOfDeleted] = [newId(), newId(), newId()]
-		await writeRaw(root, `semantic/rules/${duplicate}.json`, { id: duplicate, parent: written.aliases['tmp:f'], rank: 'a8', statement: '一份' })
+		await writeRaw(root, `semantic/rules/${duplicate}.json`, { id: duplicate, parent: written.aliases['tmp:f'], rank: 'a8', statement: [{ text: '一份' }] })
 		await writeRaw(root, `semantic/stories/${duplicate}.json`, { id: duplicate, title: 'S', actor: 'A', goal: 'G', value: 'V', motivates: [written.aliases['tmp:f']] })
 		await writeRaw(root, `semantic/features/${deletedFeature}.json`, { id: deletedFeature, title: 'H', summary: 's', deleted: true })
-		await writeRaw(root, `semantic/rules/${ruleOfDeleted}.json`, { id: ruleOfDeleted, parent: deletedFeature, rank: 'a2', statement: '跟著刪除' })
+		await writeRaw(root, `semantic/rules/${ruleOfDeleted}.json`, { id: ruleOfDeleted, parent: deletedFeature, rank: 'a2', statement: [{ text: '跟著刪除' }] })
 		const index = await indexAt(repo, commit(repo, 'nodes of every kind'))
 		const pins = pinDigests(index, PRODUCT_IMPACT_POLICY)
 		expect([...index.nodes.keys()]).toEqual(expect.arrayContaining([written.aliases['tmp:door']!, written.aliases['tmp:f']!, written.aliases['tmp:r0']!, r1, duplicate, deletedFeature, ruleOfDeleted]))
@@ -644,7 +644,7 @@ describe('details of node digests (18 §2.1, D281, D321, D152)', { timeout: HEAV
 		const at = async (base: string, head: string) => ({ base: await indexAt(repo, base), head: await indexAt(repo, head) })
 		const b0 = commit(repo, 'target b0')
 		const edits = {
-			r0: (statement: string) => editRule(root, ids.r0, data => ({ ...data, statement })),
+			r0: (statement: string) => editRule(root, ids.r0, data => ({ ...data, statement: [{ text: statement }] })),
 			sf: (title: string) => edit(root, `semantic/scenarios/${ids.sf}.json`, data => ({ ...data, title })),
 			story: (title: string) => edit(root, `semantic/stories/${ids.storyId}.json`, data => ({ ...data, title })),
 		}
@@ -669,35 +669,64 @@ describe('details of node digests (18 §2.1, D281, D321, D152)', { timeout: HEAV
 	})
 })
 
-// P1-05 的驗收：「被引用的 Rule 改了，引用它的 Rule 出現在 Impact 裡」（21 §5〔推得：D147、D243〕：改了 Rule，在 statement 裡引用它的
-// Rule 受影響）。只有引用那條 Rule 的一方受影響。
-describe('{{ref}} text references in impact (P1-05; 21 §5, D147, D243)', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, () => {
-	it('affects the Rules whose statements name a changed Rule, and nobody for a change to another Rule (acceptance)', async () => {
+// F-03 (6)（docs/plan/phase-1.md）：「被引用的 Rule、名詞改了，引用方在 Impact（D147）」。引用方是 statement 引用它的 Rule，以及
+// definition 引用它的名詞（21 §2「F 之後的結構性引用」）；只改 notes 不算（D147）。
+describe('fragment references in impact (F-03; 21 §5, D147, D324, D340)', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, () => {
+	const noun = (key: string, definition: SemanticInput['noun']['definition'] = [{ text: `${key} 的定義` }]): SemanticInput['noun'] => ({ key, title: key, definition })
+	const editNoun = (root: string, id: string, change: (data: JsonObject) => JsonObject) => edit(root, `semantic/nouns/${id}.json`, change)
+
+	it('affects the Rules and nouns that refer to a changed Rule, and nobody for a change to another Rule (acceptance 6)', async () => {
 		const { engine, root, repo } = await setup()
 		const ids = await graph(engine)
 		const referring = await createSemanticNode(engine, 'feature', feature('引用方'))
-		const referringRule = (await createSemanticNode(engine, 'rule', { parent: referring.id, statement: `依 {{ref:${ids.r0}}}，兩次 {{ref:${ids.r0}}}` })).id
-		const plainRule = (await createSemanticNode(engine, 'rule', { parent: referring.id, statement: '不引用' })).id
-		const policyRule = (await createSemanticNode(engine, 'rule', { parent: ids.policyId, statement: `見 {{ref:${ids.r0}}}` })).id
+		const referringRule = (await createSemanticNode(engine, 'rule', { parent: referring.id, statement: [{ text: '依 ' }, { ref: ids.r0 }, { text: '，兩次 ' }, { ref: ids.r0 }] })).id
+		const plainRule = (await createSemanticNode(engine, 'rule', { parent: referring.id, statement: [{ text: '不引用' }] })).id
+		const referringNoun = (await createSemanticNode(engine, 'noun', noun('title', [{ text: '標題，規則見 ' }, { ref: ids.r0 }]))).id
 		const base = commit(repo, 'base')
-		await editRule(root, ids.r0, data => ({ ...data, statement: '標題必填，不能只有空白' }))
+		await editRule(root, ids.r0, data => ({ ...data, statement: [{ text: '標題必填，不能只有空白' }] }))
 		const { affected, affectedIds } = await compare(repo, base, commit(repo, 'change r0'))
-		expect(affectedIds).toEqual(sorted([ids.s0, ids.k, referringRule, policyRule]))
-		expect(affected.find(item => item.id === referringRule)).toMatchObject({ kind: 'rule', file: `semantic/rules/${referringRule}.json`, category: 'semantic', via: [{ changed: ids.r0, relation: 'statement.ref', category: 'structural', path: '/statement', direction: 'referrer' }] })
+		expect(affectedIds).toEqual(sorted([ids.s0, ids.k, referringRule, referringNoun]))
+		expect(affected.find(item => item.id === referringRule)).toMatchObject({ kind: 'rule', file: `semantic/rules/${referringRule}.json`, category: 'semantic', via: [{ changed: ids.r0, relation: 'statement.ref', category: 'structural', path: '/statement/1/ref', direction: 'referrer' }] })
+		expect(affected.find(item => item.id === referringNoun)).toMatchObject({ kind: 'noun', via: [{ changed: ids.r0, relation: 'definition.ref', path: '/definition/1/ref', direction: 'referrer' }] })
 		expect(affectedIds).not.toContain(plainRule)
-		// 改 r1：沒有 statement 引用它，只有 s1 受影響。
-		await editRule(root, ids.r1, data => ({ ...data, statement: '改了' }))
+		// 改 r1：沒有片段引用它，只有 s1 受影響。
+		await editRule(root, ids.r1, data => ({ ...data, statement: [{ text: '改了' }] }))
 		const before = git(repo, 'rev-parse', 'HEAD').trim()
 		expect((await compare(repo, before, commit(repo, 'change r1'))).affectedIds).toEqual([ids.s1])
 	})
 
-	it('counts adding, removing or moving a reference in a statement as a change to the referring Rule (the statement is text)', async () => {
+	it('affects the Rules and nouns that refer to a changed noun: its key, title or definition, but not its notes (acceptance 6; D147, D340)', async () => {
+		const { engine, root, repo } = await setup()
+		const ids = await graph(engine)
+		const coupon = (await createSemanticNode(engine, 'noun', noun('coupon'))).id
+		const ruleId = (await createSemanticNode(engine, 'rule', { parent: ids.featureId, statement: [{ ref: coupon }, { text: ' 不能重複使用' }] })).id
+		const amount = (await createSemanticNode(engine, 'noun', noun('amount', [{ ref: coupon }, { text: ' 折抵的金額' }]))).id
+		let at = commit(repo, 'base')
+		for (const [what, change] of [
+			['key', (data: JsonObject) => ({ ...data, key: 'voucher' })],
+			['title', (data: JsonObject) => ({ ...data, title: '折價券' })],
+			['definition', (data: JsonObject) => ({ ...data, definition: [{ text: '可以折抵的券' }] })],
+		] as const) {
+			await editNoun(root, coupon, change)
+			const next = commit(repo, `change ${what}`)
+			expect((await compare(repo, at, next)).affectedIds, what).toEqual(sorted([ruleId, amount]))
+			at = next
+		}
+		await editNoun(root, coupon, data => ({ ...data, notes: '只是備註' }))
+		const notesOnly = commit(repo, 'notes only')
+		expect((await compare(repo, at, notesOnly)).affectedIds).toEqual([])
+		// 名詞的引用方改了，不讓它引用的名詞受影響（引用存在來源上，21 §1）。
+		await editNoun(root, amount, data => ({ ...data, definition: [{ text: '改寫的定義，還是引用 ' }, { ref: coupon }] }) as JsonObject)
+		expect((await compare(repo, notesOnly, commit(repo, 'change amount'))).affectedIds).toEqual([])
+	})
+
+	it('counts adding, removing or reordering a reference as a change to the referring Rule', async () => {
 		const { engine, root, repo } = await setup()
 		const ids = await graph(engine)
 		const referring = await createSemanticNode(engine, 'feature', feature('引用方'))
-		const ruleId = (await createSemanticNode(engine, 'rule', { parent: referring.id, statement: `先 {{ref:${ids.r0}}} 再 {{ref:${ids.r1}}}` })).id
+		const ruleId = (await createSemanticNode(engine, 'rule', { parent: referring.id, statement: [{ text: '先 ' }, { ref: ids.r0 }, { text: ' 再 ' }, { ref: ids.r1 }] })).id
 		const base = commit(repo, 'base')
-		await editRule(root, ruleId, data => ({ ...data, statement: `先 {{ref:${ids.r1}}} 再 {{ref:${ids.r0}}}` }))
+		await editRule(root, ruleId, data => ({ ...data, statement: [{ text: '先 ' }, { ref: ids.r1 }, { text: ' 再 ' }, { ref: ids.r0 }] }) as JsonObject)
 		const swapped = await compare(repo, base, commit(repo, 'swap the references'))
 		expect(summary(swapped.diff)).toEqual([[ruleId, 'modified', true]])
 		// 引用方自己改了，不讓它引用的 Rule 受影響（引用存在來源上，21 §1）。

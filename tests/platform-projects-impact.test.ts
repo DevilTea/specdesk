@@ -169,7 +169,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic diff and impact of change sets on %
 			await writeFile(join(workspace, path), resourceJsonBytes(value))
 		}
 		const ranks: Record<string, string> = { [ids.r0]: 'a2', [ids.r1]: 'a4' }
-		const writeRule = (workspace: string, id: string, statement: string) => write(workspace, `semantic/rules/${id}.json`, { id, parent: ids.featureId, rank: ranks[id]!, statement })
+		const writeRule = (workspace: string, id: string, statement: string) => write(workspace, `semantic/rules/${id}.json`, { id, parent: ids.featureId, rank: ranks[id]!, statement: [{ text: statement }] })
 		const scenarioFile = (id: string, demonstrates: string) => ({ id, title: `示範 ${demonstrates.slice(-4)}`, steps: [{ keyword: 'when', text: '開' }, { keyword: 'then', text: '看到' }], demonstrates: [demonstrates] })
 		return {
 			ids,
@@ -359,34 +359,60 @@ describe.each(TEST_DATABASE_KINDS)('semantic diff and impact of change sets on %
 		expect(await h.semantic.impact(h.projectId, opened.id, pm)).toMatchObject({ sources: [{ id: assetId, kind: 'asset' }], affected: [] })
 	})
 
-	// P1-05 的驗收（docs/plan/phase-1.md）：「引用到不存在的 Rule 時 merge 被擋；被引用的 Rule 改了，引用它的 Rule 出現在 Impact 裡」
-	// （21 §2、§4、§5，D110、D243、D250）；同一批用 `{{ref:tmp:…}}`（24 §1）。規則本身在 derived-index.test.ts、impact.test.ts。
-	it('lists the Rule whose statement names a changed Rule in the Impact, and blocks the merge on a reference to a missing Rule (acceptance; P1-05)', async () => {
-		const ids = { featureId: generateUuidV7(), r0: generateUuidV7(), r1: generateUuidV7() }
+	// F-03 的驗收（docs/plan/phase-1.md）：「(2) 不存在擋 merge」「(3) MCP 接受含 `{{ref:}}` 的字串（ID、`tmp:` 代號、名詞 `key`）」
+	// 「(6) 被引用的 Rule、名詞改了，引用方在 Impact（D147）」，走變更集服務（MCP 的寫入工具呼叫同一個服務）。規則本身在
+	// derived-index.test.ts、impact.test.ts、semantic-fragments.test.ts。
+	it('lists the Rule whose statement names a changed Rule or noun in the Impact, and blocks the merge on a reference to a missing node (acceptance; F-03)', async () => {
+		const ids = { featureId: generateUuidV7(), r0: generateUuidV7(), r1: generateUuidV7(), coupon: generateUuidV7() }
 		const h = await harness(async (workspace) => {
 			await mkdir(join(workspace, 'semantic', 'features'), { recursive: true })
 			await mkdir(join(workspace, 'semantic', 'rules'), { recursive: true })
+			await mkdir(join(workspace, 'semantic', 'nouns'), { recursive: true })
 			await writeFile(join(workspace, 'semantic', 'features', `${ids.featureId}.json`), resourceJsonBytes({ id: ids.featureId, title: '變更集', summary: '開、寫、merge' }))
-			await writeFile(join(workspace, 'semantic', 'rules', `${ids.r0}.json`), resourceJsonBytes({ id: ids.r0, parent: ids.featureId, rank: 'a2', statement: '標題必填' }))
-			await writeFile(join(workspace, 'semantic', 'rules', `${ids.r1}.json`), resourceJsonBytes({ id: ids.r1, parent: ids.featureId, rank: 'a4', statement: `標題的規則見 {{ref:${ids.r0}}}` }))
+			await writeFile(join(workspace, 'semantic', 'nouns', `${ids.coupon}.json`), resourceJsonBytes({ id: ids.coupon, key: 'coupon', title: '折價券', definition: [{ text: '可以折抵的券' }] }))
+			await writeFile(join(workspace, 'semantic', 'rules', `${ids.r0}.json`), resourceJsonBytes({ id: ids.r0, parent: ids.featureId, rank: 'a2', statement: [{ text: '標題必填' }] }))
+			await writeFile(join(workspace, 'semantic', 'rules', `${ids.r1}.json`), resourceJsonBytes({ id: ids.r1, parent: ids.featureId, rank: 'a4', statement: [{ text: '標題的規則見 ' }, { ref: ids.r0 }, { text: '，' }, { ref: ids.coupon }, { text: ' 另計' }] }))
 		})
 		const pm = await h.member('pm')
 		const opened = await h.service.open(h.projectId, { title: '文字引用' }, pm)
 		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: ids.r0, data: { statement: '標題必填，不能只有空白' } }], expectedRevisions: { [ids.r0]: await revisionOf(h, opened.id, ids.r0, pm) } }, pm)
 		const impact = await h.semantic.impact(h.projectId, opened.id, pm)
-		expect(impact.affected).toEqual([expect.objectContaining({ id: ids.r1, kind: 'rule', category: 'semantic', via: [expect.objectContaining({ changed: ids.r0, relation: 'statement.ref', category: 'structural', path: '/statement' })] })])
+		expect(impact.affected).toEqual([expect.objectContaining({ id: ids.r1, kind: 'rule', category: 'semantic', via: [expect.objectContaining({ changed: ids.r0, relation: 'statement.ref', category: 'structural', path: '/statement/1/ref' })] })])
+		// 改名詞（用 key 讀到的那一個）：引用它的 Rule 也在 Impact。
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: ids.coupon, data: { key: 'coupon', title: '優惠券', definition: [{ text: '可以折抵的券' }] } }], expectedRevisions: { [ids.coupon]: await revisionOf(h, opened.id, ids.coupon, pm) } }, pm)
+		expect((await h.semantic.impact(h.projectId, opened.id, pm)).affected).toEqual([expect.objectContaining({ id: ids.r1, via: expect.arrayContaining([expect.objectContaining({ changed: ids.coupon, relation: 'statement.ref', path: '/statement/3/ref' })]) })])
 		expect((await h.semantic.validate(h.projectId, opened.id, pm)).mergeBlocked).toBe(false)
-		// 同一批新建的 Rule 用暫時代號互相引用，寫進檔案的是 ID；另一條引用不存在的 Rule：寫入成功，回應附上 error，merge 被擋（D110）。
+		// 同一批新建的 Rule 用暫時代號互相引用、用 key 引用名詞，寫進檔案的是 ID；另一條引用不存在的 Rule：寫入成功，回應附上 error，
+		// merge 被擋（D110）。
 		const missing = generateUuidV7()
 		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
-			{ op: 'create', kind: 'rule', alias: 'tmp:new', data: { parent: ids.featureId, statement: `依 {{ref:${ids.r1}}}` } },
-			{ op: 'create', kind: 'rule', alias: 'tmp:see', data: { parent: ids.featureId, statement: '見 {{ref:tmp:new}} 和 {{ref:' + missing + '}}' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:new', data: { parent: ids.featureId, statement: `依 {{ref:${ids.r1}}} 和 {{ref:Coupon}}` } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:see', data: { parent: ids.featureId, statement: `見 {{ref:tmp:new}} 和 {{ref:${missing}}}` } },
 		] }, pm)
 		const created = written.aliases['tmp:new']!
-		expect(written.validation.map(item => [item.level, item.code, item.node, item.path, item.target])).toEqual([['error', 'validation.target_missing', written.aliases['tmp:see'], '/statement', missing]])
-		expect((await h.semantic.node(h.projectId, opened.id, written.aliases['tmp:see']!, pm)).node.data).toMatchObject({ statement: `見 {{ref:${created}}} 和 {{ref:${missing}}}` })
+		expect(written.validation.map(item => [item.level, item.code, item.node, item.path, item.target])).toEqual([['error', 'validation.target_missing', written.aliases['tmp:see'], '/statement/3/ref', missing]])
+		expect((await h.semantic.node(h.projectId, opened.id, created, pm)).node).toMatchObject({ data: { statement: [{ text: '依 ' }, { ref: ids.r1, kind: 'rule', display: '標題的規則見 …，優惠券 另計' }, { text: ' 和 ' }, { ref: ids.coupon, kind: 'noun', key: 'coupon', display: '優惠券' }] }, statementText: '依 標題的規則見 …，優惠券 另計 和 優惠券' })
+		expect((await h.semantic.node(h.projectId, opened.id, written.aliases['tmp:see']!, pm)).node.data).toMatchObject({ statement: [{ text: '見 ' }, { ref: created }, { text: ' 和 ' }, { ref: missing, display: missing, status: 'missing' }] })
 		const report = await h.semantic.validate(h.projectId, opened.id, pm)
 		expect(report).toMatchObject({ mergeBlocked: true, summary: { errors: 1 } })
 		expect(report.diagnostics.map(item => [item.level, item.code, item.target])).toEqual([['error', 'validation.target_missing', missing]])
+	})
+
+	// F-03 (3)、(5)：近似但不合法的標記照文字存、回應附提示（D342）；像 UUID 的文字帶提示、不擋寫入（D324）。兩者都不擋 merge。
+	it('answers hints for lookalike markers and ID-like text in the write response, and neither blocks the write or the merge (acceptance 3, 5; D324, D342)', async () => {
+		const ids = { featureId: generateUuidV7() }
+		const h = await harness(async (workspace) => {
+			await mkdir(join(workspace, 'semantic', 'features'), { recursive: true })
+			await writeFile(join(workspace, 'semantic', 'features', `${ids.featureId}.json`), resourceJsonBytes({ id: ids.featureId, title: '變更集', summary: '開、寫、merge' }))
+		})
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '提示' }, pm)
+		const pasted = generateUuidV7()
+		const written = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: ids.featureId, statement: `照 ${pasted} 的規則，見 {{REF:${pasted}}}` } }] }, pm)
+		const ruleId = written.aliases['tmp:r']!
+		expect(written.diagnostics.map(item => [item.level, item.kind, item.code, item.path, item.resource.id])).toEqual([['advisory', 'information', 'semantic.text_looks_like_ref', '/operations/0/data/statement', ruleId]])
+		expect(written.validation.map(item => [item.level, item.kind, item.code, item.node, item.path])).toEqual([['advisory', 'information', 'semantic.text_looks_like_id', ruleId, '/statement/0/text']])
+		expect((await h.semantic.node(h.projectId, opened.id, ruleId, pm)).node.data.statement).toEqual([{ text: `照 ${pasted} 的規則，見 {{REF:${pasted}}}` }])
+		expect((await h.semantic.validate(h.projectId, opened.id, pm)).mergeBlocked).toBe(false)
 	})
 })

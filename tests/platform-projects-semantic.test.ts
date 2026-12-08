@@ -174,7 +174,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 	}
 
 	/** 在 worktree 寫一條 Rule 的檔案（`semantic/rules/<id>.json`，D321）。 */
-	async function writeRuleFile(workTree: string, rule: Readonly<{ id: string; parent: string; rank: string; statement: string } & Record<string, unknown>>): Promise<void> {
+	async function writeRuleFile(workTree: string, rule: Readonly<{ id: string; parent: string; rank: string; statement: unknown } & Record<string, unknown>>): Promise<void> {
 		await mkdir(join(workTree, '.specdesk', 'semantic', 'rules'), { recursive: true })
 		await writeFile(join(workTree, '.specdesk', 'semantic', 'rules', `${rule.id}.json`), resourceJsonBytes(rule))
 	}
@@ -198,7 +198,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 			categories: ['semantic'],
 			run: async (engine) => {
 				const feature = await createSemanticNode(engine, 'feature', { title: '變更集', summary: '開、寫、merge' })
-				const rule = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: '標題必填' })
+				const rule = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: [{ text: '標題必填' }] })
 				await createSemanticNode(engine, 'story', { title: '撰寫規格', actor: 'PM', goal: '寫下需求', value: '共同的依據', motivates: [feature.id] })
 				await createSemanticNode(engine, 'scenario', { title: '開變更集', steps: [{ keyword: 'when', text: '開一個變更集' }, { keyword: 'then', text: '看到它' }], demonstrates: [rule.id] })
 				return feature.id
@@ -275,7 +275,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const featureId = written.aliases['tmp:f']!
 		const ruleId = written.aliases['tmp:r']!
 		const node = await h.semantic.node(h.projectId, opened.id, ruleId, pm)
-		expect(node).toMatchObject({ node: { kind: 'rule', data: { parent: featureId, statement: '標題必填' } }, resource: { kind: 'rule', id: ruleId } })
+		expect(node).toMatchObject({ node: { kind: 'rule', data: { parent: featureId, statement: [{ text: '標題必填' }] } }, resource: { kind: 'rule', id: ruleId } })
 		const feature = await h.semantic.node(h.projectId, opened.id, featureId, pm)
 		const refused = await refusal(h.semantic.write(h.projectId, opened.id, { operations: [
 			{ op: 'create', kind: 'rule', data: { parent: featureId, statement: '標題不超過 200 字' } },
@@ -313,18 +313,18 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const ruleId = generateUuidV7()
 		const h = await harness({ prepare: async (workTree) => {
 			await writeFeatureFile(workTree, featureId)
-			await writeRuleFile(workTree, { id: ruleId, parent: featureId, rank: 'a2', statement: '原本' })
+			await writeRuleFile(workTree, { id: ruleId, parent: featureId, rank: 'a2', statement: [{ text: '原本' }] })
 		} })
 		const pm = await h.member('pm')
 		const opened = await h.service.open(h.projectId, { title: '衝突' }, pm)
 		const base = await h.semantic.node(h.projectId, opened.id, ruleId, pm)
 		const ours = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: ruleId, data: { statement: '我方' } }], expectedRevisions: { [ruleId]: base.resource.revision } }, pm)
-		await pushToRemote(h.remote, workTree => writeRuleFile(workTree, { id: ruleId, parent: featureId, rank: 'a2', statement: '目標分支改了' }))
+		await pushToRemote(h.remote, workTree => writeRuleFile(workTree, { id: ruleId, parent: featureId, rank: 'a2', statement: [{ text: '目標分支改了' }] }))
 		await h.fetcher.fetchNow(h.projectId)
 		const conflicted = await h.service.get(h.projectId, opened.id, pm)
 		expect(conflicted.conflicts).toEqual([{ path: `semantic/rules/${ruleId}.json`, kind: 'rule', key: ruleId }])
 		const target = await h.semantic.node(h.projectId, opened.id, ruleId, pm)
-		expect(target.node.data).toMatchObject({ statement: '目標分支改了' })
+		expect(target.node.data).toMatchObject({ statement: [{ text: '目標分支改了' }] })
 		const oursRevision = ours.resources[0]!.revision
 		for (const expectedRevisions of [{}, { [ruleId]: oursRevision }]) {
 			const refused = await refusal(h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: ruleId, data: { statement: '我方' } }], expectedRevisions }, pm))
@@ -333,7 +333,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		expect(await h.service.get(h.projectId, opened.id, pm)).toMatchObject({ writeSequence: conflicted.writeSequence, conflicts: [{ key: ruleId }] })
 		const resolved = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: ruleId, data: { statement: '我方' } }], expectedRevisions: { [ruleId]: target.resource.revision } }, pm)
 		expect(resolved).toMatchObject({ written: true, changeSet: { writeSequence: conflicted.writeSequence + 1, conflicts: [] } })
-		expect((await h.semantic.node(h.projectId, opened.id, ruleId, pm)).node.data).toMatchObject({ parent: featureId, statement: '我方' })
+		expect((await h.semantic.node(h.projectId, opened.id, ruleId, pm)).node.data).toMatchObject({ parent: featureId, statement: [{ text: '我方' }] })
 	})
 
 	// F-01 驗收 (2)：Rule 各自是一個檔案，兩邊改同一個 Feature 的不同 Rule、或各新增一條，同步不衝突；改同一條才衝突（D176、D321）。
@@ -343,8 +343,8 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const [x, y] = [generateUuidV7(), generateUuidV7()].sort()
 		const h = await harness({ prepare: async (workTree) => {
 			await writeFeatureFile(workTree, featureId)
-			await writeRuleFile(workTree, { id: x!, parent: featureId, rank: 'a2', statement: 'X' })
-			await writeRuleFile(workTree, { id: y!, parent: featureId, rank: 'a4', statement: 'Y' })
+			await writeRuleFile(workTree, { id: x!, parent: featureId, rank: 'a2', statement: [{ text: 'X' }] })
+			await writeRuleFile(workTree, { id: y!, parent: featureId, rank: 'a4', statement: [{ text: 'Y' }] })
 		} })
 		const pm = await h.member('pm')
 		const opened = await h.service.open(h.projectId, { title: '改 X、加一條' }, pm)
@@ -357,8 +357,8 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		// 另一邊改 Y、在同一個 Feature 加一條、改 Feature 自己的標題：都是別的檔案。
 		const theirsNew = generateUuidV7()
 		await pushToRemote(h.remote, async (workTree) => {
-			await writeRuleFile(workTree, { id: y!, parent: featureId, rank: 'a4', statement: '對方改 Y' })
-			await writeRuleFile(workTree, { id: theirsNew, parent: featureId, rank: 'a8', statement: '對方加的' })
+			await writeRuleFile(workTree, { id: y!, parent: featureId, rank: 'a4', statement: [{ text: '對方改 Y' }] })
+			await writeRuleFile(workTree, { id: theirsNew, parent: featureId, rank: 'a8', statement: [{ text: '對方加的' }] })
 			await writeFeatureFile(workTree, featureId, '對方改了標題')
 		})
 		await h.fetcher.fetchNow(h.projectId)
@@ -370,7 +370,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		expect(feature.rules).toHaveLength(4)
 
 		// 兩邊改同一條 Rule：只有那個 Rule 的檔案衝突。
-		await pushToRemote(h.remote, workTree => writeRuleFile(workTree, { id: x!, parent: featureId, rank: 'a2', statement: '對方也改 X' }))
+		await pushToRemote(h.remote, workTree => writeRuleFile(workTree, { id: x!, parent: featureId, rank: 'a2', statement: [{ text: '對方也改 X' }] }))
 		await h.fetcher.fetchNow(h.projectId)
 		expect((await h.service.get(h.projectId, opened.id, pm)).conflicts).toEqual([{ path: `semantic/rules/${x}.json`, kind: 'rule', key: x }])
 	}, 60_000)
@@ -381,8 +381,8 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const [first, last] = [generateUuidV7(), generateUuidV7()]
 		const h = await harness({ prepare: async (workTree) => {
 			await writeFeatureFile(workTree, featureId)
-			await writeRuleFile(workTree, { id: first, parent: featureId, rank: 'a2', statement: '第一條' })
-			await writeRuleFile(workTree, { id: last, parent: featureId, rank: 'a4', statement: '最後一條' })
+			await writeRuleFile(workTree, { id: first, parent: featureId, rank: 'a2', statement: [{ text: '第一條' }] })
+			await writeRuleFile(workTree, { id: last, parent: featureId, rank: 'a4', statement: [{ text: '最後一條' }] })
 		} })
 		const pm = await h.member('pm')
 		const a = await h.service.open(h.projectId, { title: 'A' }, pm)
@@ -463,14 +463,14 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const h = await harness({ prepare: async (workTree) => {
 			await writeFeatureFile(workTree, featureId)
 			// A、B 同值（兩個變更集並行插入之後的狀態）。
-			await writeRuleFile(workTree, { id: a!, parent: featureId, rank: 'a2', statement: 'A' })
-			await writeRuleFile(workTree, { id: b!, parent: featureId, rank: 'a2', statement: 'B 原本' })
+			await writeRuleFile(workTree, { id: a!, parent: featureId, rank: 'a2', statement: [{ text: 'A' }] })
+			await writeRuleFile(workTree, { id: b!, parent: featureId, rank: 'a2', statement: [{ text: 'B 原本' }] })
 		} })
 		const pm = await h.member('pm')
 		const opened = await h.service.open(h.projectId, { title: '衝突中的兄弟' }, pm)
 		const bBase = await h.semantic.node(h.projectId, opened.id, b!, pm)
 		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: b!, data: { statement: '我方改 B（重要）' } }], expectedRevisions: { [b!]: bBase.resource.revision } }, pm)
-		await pushToRemote(h.remote, workTree => writeRuleFile(workTree, { id: b!, parent: featureId, rank: 'a2', statement: '對方改 B' }))
+		await pushToRemote(h.remote, workTree => writeRuleFile(workTree, { id: b!, parent: featureId, rank: 'a2', statement: [{ text: '對方改 B' }] }))
 		await h.fetcher.fetchNow(h.projectId)
 		const conflicted = await h.service.get(h.projectId, opened.id, pm)
 		expect(conflicted.conflicts).toEqual([{ path: `semantic/rules/${b}.json`, kind: 'rule', key: b }])
@@ -483,13 +483,13 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		}
 		// 衝突照舊，沒有新的寫入；我方的版本還在衝突的 ours 那一邊，worktree 裡是目標版本。
 		expect(await h.service.get(h.projectId, opened.id, pm)).toMatchObject({ writeSequence: conflicted.writeSequence, conflicts: [{ key: b }] })
-		expect((await h.semantic.node(h.projectId, opened.id, b!, pm)).node.data).toMatchObject({ statement: '對方改 B', rank: 'a2' })
+		expect((await h.semantic.node(h.projectId, opened.id, b!, pm)).node.data).toMatchObject({ statement: [{ text: '對方改 B' }], rank: 'a2' })
 		// 人先解決衝突（在目標版本上寫回我方的內容），之後插入照常。
 		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: b!, data: { statement: '我方改 B（重要）' } }], expectedRevisions: { [b!]: target.resource.revision } }, pm)
 		const placed = await h.semantic.write(h.projectId, opened.id, { operations: [op] }, pm)
 		expect(placed).toMatchObject({ written: true, changeSet: { conflicts: [] } })
 		expect((await h.semantic.node(h.projectId, opened.id, featureId, pm)).rules!.map(rule => rule.id)).toEqual([a, placed.aliases['tmp:m'], b])
-		expect((await h.semantic.node(h.projectId, opened.id, b!, pm)).node.data).toMatchObject({ statement: '我方改 B（重要）' })
+		expect((await h.semantic.node(h.projectId, opened.id, b!, pm)).node.data).toMatchObject({ statement: [{ text: '我方改 B（重要）' }] })
 	}, 60_000)
 
 	// PR #123 review 第 2 點：同值時只重新配發插入點旁邊那一段，不相干的 Rule 的檔案不動，另一邊改它時同步不衝突。
@@ -499,15 +499,15 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const p = generateUuidV7()
 		const h = await harness({ prepare: async (workTree) => {
 			await writeFeatureFile(workTree, featureId)
-			await writeRuleFile(workTree, { id: p, parent: featureId, rank: 'a0', statement: 'P（不相干）' })
-			await writeRuleFile(workTree, { id: a!, parent: featureId, rank: 'a2', statement: 'A' })
-			await writeRuleFile(workTree, { id: b!, parent: featureId, rank: 'a2', statement: 'B' })
+			await writeRuleFile(workTree, { id: p, parent: featureId, rank: 'a0', statement: [{ text: 'P（不相干）' }] })
+			await writeRuleFile(workTree, { id: a!, parent: featureId, rank: 'a2', statement: [{ text: 'A' }] })
+			await writeRuleFile(workTree, { id: b!, parent: featureId, rank: 'a2', statement: [{ text: 'B' }] })
 		} })
 		const pm = await h.member('pm')
 		const opened = await h.service.open(h.projectId, { title: '打破同值' }, pm)
 		const written = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:m', place: { after: a! }, data: { parent: featureId, statement: '中間' } }] }, pm)
 		expect(written.resources.map(item => item.id).sort()).toEqual([written.aliases['tmp:m']!, b!].sort())
-		await pushToRemote(h.remote, workTree => writeRuleFile(workTree, { id: p, parent: featureId, rank: 'a0', statement: '對方改 P' }))
+		await pushToRemote(h.remote, workTree => writeRuleFile(workTree, { id: p, parent: featureId, rank: 'a0', statement: [{ text: '對方改 P' }] }))
 		await h.fetcher.fetchNow(h.projectId)
 		expect((await h.service.get(h.projectId, opened.id, pm)).conflicts).toEqual([])
 		expect((await h.semantic.node(h.projectId, opened.id, featureId, pm)).rules!.map(rule => rule.id)).toEqual([p, a, written.aliases['tmp:m'], b])
@@ -771,7 +771,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const lifecycleId = generateUuidV7()
 		const featureId = generateUuidV7()
 		const ruleId = generateUuidV7()
-		const writeRule = (workTree: string, statement: string) => writeRuleFile(workTree, { id: ruleId, parent: featureId, rank: 'a2', ...doorRule(lifecycleId), statement })
+		const writeRule = (workTree: string, statement: string) => writeRuleFile(workTree, { id: ruleId, parent: featureId, rank: 'a2', ...doorRule(lifecycleId), statement: [{ text: statement }] })
 		const h = await harness({ prepare: async (workTree) => {
 			await mkdir(join(workTree, '.specdesk', 'semantic', 'lifecycles'), { recursive: true })
 			await writeFile(join(workTree, '.specdesk', 'semantic', 'lifecycles', `${lifecycleId}.json`), resourceJsonBytes({ id: lifecycleId, ...doorLifecycle() }))
@@ -800,7 +800,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: ruleId, data: { ...(target.node.data as Record<string, unknown>), statement: '我方' } }], expectedRevisions: { [ruleId]: target.resource.revision } }, pm)
 		const renamed = await h.semantic.rename(h.projectId, opened.id, { ...input, expectedRevisions: { [lifecycleId]: lifecycleRevision } }, pm)
 		expect(renamed).toMatchObject({ written: true, changeSet: { conflicts: [] } })
-		expect((await h.semantic.node(h.projectId, opened.id, ruleId, pm)).node.data).toMatchObject({ statement: '我方', anchors: [{ event: 'granted' }, { event: 'denied' }, { state: 'shut' }] })
+		expect((await h.semantic.node(h.projectId, opened.id, ruleId, pm)).node.data).toMatchObject({ statement: [{ text: '我方' }], anchors: [{ event: 'granted' }, { event: 'denied' }, { state: 'shut' }] })
 	}, 60_000)
 
 	it('records every rename in the change set, in order with the model digests, keeps no record of a refused rename, and keeps them after the change set closes (P1-23, D287, D73)', async () => {
@@ -875,7 +875,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const lifecycleId = generateUuidV7()
 		const featureId = generateUuidV7()
 		const ruleId = generateUuidV7()
-		const writeRule = (workTree: string, statement: string) => writeRuleFile(workTree, { id: ruleId, parent: featureId, rank: 'a2', statement })
+		const writeRule = (workTree: string, statement: string) => writeRuleFile(workTree, { id: ruleId, parent: featureId, rank: 'a2', statement: [{ text: statement }] })
 		const h = await harness({ prepare: async (workTree) => {
 			await mkdir(join(workTree, '.specdesk', 'semantic', 'lifecycles'), { recursive: true })
 			await writeFile(join(workTree, '.specdesk', 'semantic', 'lifecycles', `${lifecycleId}.json`), resourceJsonBytes({ id: lifecycleId, ...doorLifecycle() }))

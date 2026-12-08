@@ -1,25 +1,22 @@
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
-import { ASSET_RESOURCE_KIND } from '../../persistence/assets'
 import { PersistenceError } from '../../persistence/errors'
-import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
+import { FragmentDisplay } from './fragment-display'
 import { defineLifecycleModel, readLifecycle, type LifecycleCheck, type LifecycleRead } from './lifecycle-check'
 import { lifecycleViews, type LifecycleViewName, type LifecycleViews } from './lifecycle-lint'
 import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './nodes'
 import { resolveName } from './names'
 import { compareRules } from './rule-rank'
 import {
-	fragmentsText,
 	LIFECYCLE_RESOURCE_KIND,
 	RULE_PARENT_FIELD,
 	SEMANTIC_RESOURCE_KINDS,
 	type SemanticResourceKind,
 	type SemanticStoredKind,
 } from './schema'
-import { hasTextRefSyntax, renderTextRefs, statementLabel, textRefIds, type TextRefRendering, type TextRefTarget } from './text-refs'
 
 /**
  * 語意節點的聚焦讀取（P1-03、F-01；24 §1「另外提供幾個聚焦的讀取工具」，D67）：讀單一節點、大綱、搜尋。MCP 的讀取工具和 Workbench
@@ -38,8 +35,11 @@ import { hasTextRefSyntax, renderTextRefs, statementLabel, textRefIds, type Text
  *   的檢查結果：`define()` 的 warning、assertion 的結果、「檢查沒有完成」）；大綱在三種節點之後列出 Lifecycle（`kind: 'lifecycle'`，
  *   title 是主體的 title）；搜尋也找主體的 title、summary、事件的 title、狀態的敘述和 notes。
  * - **Scenario 的 `eventPath`**（P1-21）：用 ID 讀到帶 `eventPath` 的 Scenario 時附上 `replay`（`event-path.ts` 的重放結果）。
- * - **`{{ref}}` 的顯示**（P1-05，21 §2〔共識：D250、D258、D259〕）：用 ID 讀到的 Rule statement 有 `{{ref:` 時附上 `statements`（顯示
- *   文字和引用清單），`data.statement` 保留原文供寫回。大綱和搜尋只回原文：它們是找節點用的，要看換好的文字時用 ID 讀。
+ * - **片段陣列的顯示**（F-03；21 §2「顯示」「大綱和搜尋」〔推得：D258、D324〕，`fragment-display.ts`）：用 ID 讀到的 Rule、名詞，
+ *   `data.statement`、`data.definition` 的引用片段另外帶 `kind`、`key`、`display`、`status`（寫回時忽略），節點另外帶顯示字串
+ *   `statementText`、`definitionText`。大綱（Feature 底下的 Rule）、讀 Feature 時的 `rules` 和搜尋回傳顯示字串，不回傳片段陣列；
+ *   搜尋比對顯示字串，所以文字片段和引用目標的顯示文字都比對得到（D324 修訂 D272）。Rule 的 title（`resource.title`）是它被引用時
+ *   的顯示文字：顯示字串的第一行，截短。顯示只在讀取時算，不存檔。
  * - **名詞**（F-02；24 §1「基礎重構之後的批次寫入」〔推得：D321〕的資源種類）：用 ID 讀得到；也可以用 `key` 讀（{@link readSemanticNodeByKey}，
  *   24 §1「讀寫工具接受和回傳名稱」，只看沒有刪除的名詞，D341）。大綱在 Scenario 之後列出名詞（`key`、`title`）；搜尋也找 `key`、
  *   `title` 和 `definition` 的文字（不分大小寫）。
@@ -102,8 +102,11 @@ export type SemanticResourceRef = Readonly<{ kind: SemanticStoredKind; id: strin
 export type RuleSummary = Readonly<{ id: string; revision: ResourceRevision; rank: string; statement: string; deleted?: true; constrains?: readonly string[]; uiNotNeeded?: true }>
 
 export type SemanticNodeView = Readonly<{
-	/** `deleted` 是實際上已刪除；Rule 因為所屬的 Feature 已軟刪除而算已刪除時另外帶 `parentDeleted`。 */
-	node: Readonly<{ kind: SemanticReadKind; id: string; deleted: boolean; parentDeleted?: true; data: JsonObject }>
+	/**
+	 * `deleted` 是實際上已刪除；Rule 因為所屬的 Feature 已軟刪除而算已刪除時另外帶 `parentDeleted`。Rule 帶 `statementText`、名詞帶
+	 * `definitionText`（片段陣列的顯示字串，F-03）；`data` 裡的引用片段帶顯示用的輸出欄位，原樣寫回時忽略。
+	 */
+	node: Readonly<{ kind: SemanticReadKind; id: string; deleted: boolean; parentDeleted?: true; data: JsonObject; statementText?: string; definitionText?: string }>
 	resource: SemanticResourceRef
 	/** 內容本身的檢查結果（只有繞過服務修改過的檔案才會有）；透過服務讀時也附上找的時候略過的、讀不懂的檔案（`semantic.unreadable_resource`）。 */
 	diagnostics: readonly Diagnostic[]
@@ -122,15 +125,7 @@ export type SemanticNodeView = Readonly<{
 	 * 是否標「經過檢查」（`checked`）。
 	 */
 	replay?: EventPathReplay
-	/**
-	 * Rule 的 statement 裡有 `{{ref:` 時才有（P1-05，21 §2〔共識：D250、D258、D259〕，`text-refs.ts`）：statement 的顯示文字（標記換成
-	 * 目標 statement 的第一行，已刪除、不存在的加上標示，跳脫的 `\{{ref:` 換成字面文字）和它的引用（id、kind、label、deleted、missing）。
-	 * `path` 相對於 `node.data`。`node.data.statement` 保留原文，寫回時用它。
-	 */
-	statements?: readonly StatementDisplay[]
 }>
-
-export type StatementDisplay = Readonly<{ node: string; path: string } & TextRefRendering>
 
 /**
  * Scenario 的 `eventPath` 在這個來源上的重放；Lifecycle 的檔案讀不懂時算不存在（D110）。已軟刪除的 Scenario 照 D257 降級、
@@ -175,13 +170,7 @@ export type SemanticNodeReadOptions = Readonly<{ includeDeletedRules?: boolean; 
  * {@link SemanticReadError}（`semantic.unreadable_resource`）。
  */
 export async function readSemanticNodeById(source: SemanticSource, id: string, options: SemanticNodeReadOptions = {}): Promise<Readonly<{ view?: SemanticNodeView; diagnostics: readonly Diagnostic[] }>> {
-	const found = await findNodeById(source, id, options)
-	if (!found.view || found.view.node.kind !== 'rule') return found
-	const raw = found.view.node.data.statement
-	if (typeof raw !== 'string' || !hasTextRefSyntax(raw)) return found
-	const skipped = [...found.diagnostics]
-	const resolve = await textRefTargets(source, textRefIds(raw), skipped)
-	return { view: { ...found.view, statements: [{ node: id, path: '/statement', ...renderTextRefs(raw, resolve) }] }, diagnostics: skipped }
+	return findNodeById(source, id, options)
 }
 
 /**
@@ -206,83 +195,14 @@ export async function readSemanticNodeByKey(source: SemanticSource, key: string,
 	return { view: found.view, diagnostics: [...skipped, ...found.diagnostics] }
 }
 
-/** 種類不對的目標最多讀幾個檔案來取 label（超過的用 ID）；只有繞過服務的檔案才可能超過（寫入時一段 statement 最多 100 個引用）。 */
-export const MAX_TEXT_REF_LABEL_READS = 200
-
-/**
- * 引用目標的顯示內容（D258）：
- * - Rule 用 statement 的第一行，`deleted` 包括所屬的 Feature 已軟刪除。檔案在、但讀不懂時 label 用 ID（不是「不存在」），檔案記進
- *   `skipped`（`semantic.unreadable_resource`），每個檔案只記一次；Rule 讀得懂、但它的 Feature 讀不懂時，Feature 的檔案也記進去。
- * - 種類不對的目標（validate 會報 error）：每個集合（語意節點、Lifecycle、範例資料）和 Asset 各列一次 ID，認出種類，label 是資源的
- *   title（Lifecycle 是主體的 title，範例資料、Asset 是名稱），沒有或讀不懂時用 ID。這樣解析不到的 ID 不必逐一讀檔。
- */
-async function textRefTargets(source: SemanticSource, ids: readonly string[], skipped: Diagnostic[]): Promise<(id: string) => TextRefTarget | undefined> {
-	const targets = new Map<string, TextRefTarget>()
-	const remaining = new Set(ids)
-	if (remaining.size === 0) return () => undefined
-	const rules = new Set(await source.collection('rule').ids())
-	for (const id of [...remaining]) {
-		if (!rules.has(id)) continue
-		remaining.delete(id)
-		let read: StoredRead | undefined
-		try { read = await source.collection('rule').read(id) }
-		catch (error) {
-			if (!(error instanceof PersistenceError)) throw error
-			const path = `${SEMANTIC_DIRECTORIES.rule}/${id}.json`
-			if (!skipped.some(item => item.path === path)) skipped.push(unreadableFile(path, error))
-			targets.set(id, { kind: 'rule', label: id, deleted: false })
-			continue
-		}
-		if (read) targets.set(id, { kind: 'rule', label: statementLabel(typeof read.data.statement === 'string' ? read.data.statement : ''), deleted: read.deleted || await parentDeleted(source, read.data, skipped) })
-	}
-	if (remaining.size === 0) return id => targets.get(id)
-	const hits: { id: string; kind: string }[] = []
-	for (const kind of [...SEMANTIC_RESOURCE_KINDS.filter(kind => kind !== 'rule'), LIFECYCLE_RESOURCE_KIND, FIXTURE_RESOURCE_KIND]) {
-		for (const id of await source.collection(kind).ids()) {
-			if (remaining.delete(id)) hits.push({ id, kind })
-		}
-	}
-	if (source.assets && remaining.size > 0) {
-		for (const id of await source.assets.ids()) {
-			if (remaining.delete(id)) hits.push({ id, kind: ASSET_RESOURCE_KIND })
-		}
-	}
-	for (const [index, { id, kind }] of hits.entries()) {
-		let target: TextRefTarget = { kind, label: id, deleted: false }
-		if (index < MAX_TEXT_REF_LABEL_READS) {
-			try {
-				if (kind === ASSET_RESOURCE_KIND) {
-					const asset = await source.assets!.read(id)
-					if (asset) target = { kind, label: asset.metadata.name || id, deleted: asset.deleted }
-				}
-				else {
-					const read = await source.collection(kind).read(id)
-					if (read) target = { kind, label: labelOf(kind, read.data) || id, deleted: read.deleted }
-				}
-			}
-			catch (error) {
-				if (!(error instanceof PersistenceError)) throw error
-			}
-		}
-		targets.set(id, target)
-	}
-	return id => targets.get(id)
-}
-
-/** 種類不對的目標的 label：語意節點的 title、Lifecycle 主體的 title、範例資料的名稱。 */
-function labelOf(kind: string, data: JsonObject): string {
-	if (kind === FIXTURE_RESOURCE_KIND) return typeof data.name === 'string' ? data.name : ''
-	return titleOf(kind as SemanticStoredKind, data)
-}
-
-function ruleSummary(read: SemanticNodeRead<'rule'>): RuleSummary {
+function ruleSummary(read: SemanticNodeRead<'rule'>, display: FragmentDisplay): RuleSummary {
 	const data = read.data as Record<string, unknown>
 	const ids = (value: unknown): readonly string[] | undefined => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined
 	return {
 		id: read.id,
 		revision: read.revision,
 		rank: typeof data.rank === 'string' ? data.rank : '',
-		statement: typeof data.statement === 'string' ? data.statement : '',
+		statement: display.show(data.statement).text,
 		...(read.deleted ? { deleted: true as const } : {}),
 		...(ids(data.constrains) ? { constrains: ids(data.constrains)! } : {}),
 		...(data.uiNotNeeded === true ? { uiNotNeeded: true as const } : {}),
@@ -303,11 +223,17 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		const replay = kind === 'scenario' ? await scenarioReplay(source, read.data, read.deleted) : undefined
 		// 讀 Rule 時讀不懂的 Feature 檔案、讀 Feature 時讀不懂的 Rule 檔案（可能屬於它）記進 `skipped`。
 		const viaParent = kind === 'rule' && !read.deleted && await parentDeleted(source, read.data, skipped)
-		const rules = kind === 'feature' ? groupRules(await readEach(source, 'rule', skipped), options.includeDeletedRules === true).get(id) ?? [] : undefined
+		const display = new FragmentDisplay(source, skipped)
+		const featureRules = kind === 'feature' ? (await readEach(source, 'rule', skipped)).filter(rule => rule.data[RULE_PARENT_FIELD] === id) : []
+		const field = kind === 'rule' ? 'statement' : kind === 'noun' ? 'definition' : undefined
+		await display.load([...(field ? [read.data[field]] : []), ...featureRules.map(rule => rule.data.statement)])
+		const rules = kind === 'feature' ? groupRules(featureRules, options.includeDeletedRules === true, display).get(id) ?? [] : undefined
+		const shown = field ? display.show(read.data[field]) : undefined
+		const data = field && shown ? { ...read.data, [field]: shown.fragments } as JsonObject : read.data
 		return {
 			view: {
-				node: { kind, id, deleted: read.deleted || viaParent, ...(viaParent ? { parentDeleted: true as const } : {}), data: read.data },
-				resource: refOf(kind, read),
+				node: { kind, id, deleted: read.deleted || viaParent, ...(viaParent ? { parentDeleted: true as const } : {}), data, ...(shown ? { [`${field}Text`]: shown.text } : {}) },
+				resource: refOf(kind, read, display),
 				diagnostics: read.diagnostics,
 				...(rules ? { rules } : {}),
 				...(replay ? { replay } : {}),
@@ -367,7 +293,15 @@ export async function semanticOutline(source: SemanticSource, options: OutlineOp
 	for (const kind of kinds) {
 		if (after && OUTLINE_KINDS.indexOf(kind) < OUTLINE_KINDS.indexOf(after.kind)) continue
 		const reads = kind === LIFECYCLE_RESOURCE_KIND ? await readLifecycles(source, { includeDeleted }, skipped) : (await readEach(source, kind, skipped)).filter(read => includeDeleted || !read.deleted)
-		if (kind === 'feature') rulesByParent ??= groupRules(await readEach(source, 'rule', skipped), includeDeleted)
+		if (kind === 'feature' && !rulesByParent) {
+			// Feature 底下的 Rule 列出 statement 的顯示字串（21 §2「大綱和搜尋」〔推得：D324〕）。
+			const rules = await readEach(source, 'rule', skipped)
+			const display = new FragmentDisplay(source, skipped)
+			display.prime('rule', rules)
+			display.prime('feature', reads)
+			await display.load(rules.filter(rule => includeDeleted || !rule.deleted).map(rule => rule.data.statement))
+			rulesByParent = groupRules(rules, includeDeleted, display)
+		}
 		for (const read of reads) {
 			if (after && kind === after.kind && read.id <= after.id) continue
 			if (entries.length === limit) return { entries, nextCursor: `${entries.at(-1)!.kind}:${entries.at(-1)!.id}`, diagnostics: skipped }
@@ -377,8 +311,8 @@ export async function semanticOutline(source: SemanticSource, options: OutlineOp
 	return { entries, diagnostics: skipped }
 }
 
-/** Rule 依 `parent` 分組，每組依 `rank` 再依 ID 排序；`includeDeleted` 時包括帶刪除標記的 Rule。 */
-function groupRules(rules: readonly SemanticNodeRead<'rule'>[], includeDeleted: boolean): ReadonlyMap<string, readonly RuleSummary[]> {
+/** Rule 依 `parent` 分組，每組依 `rank` 再依 ID 排序；`includeDeleted` 時包括帶刪除標記的 Rule。statement 是顯示字串（要先 `load`）。 */
+function groupRules(rules: readonly SemanticNodeRead<'rule'>[], includeDeleted: boolean, display: FragmentDisplay): ReadonlyMap<string, readonly RuleSummary[]> {
 	const groups = new Map<string, SemanticNodeRead<'rule'>[]>()
 	for (const rule of rules) {
 		const parent = rule.data[RULE_PARENT_FIELD]
@@ -387,7 +321,7 @@ function groupRules(rules: readonly SemanticNodeRead<'rule'>[], includeDeleted: 
 		if (list) list.push(rule)
 		else groups.set(parent, [rule])
 	}
-	return new Map([...groups].map(([parent, list]) => [parent, list.sort((a, b) => compareRules({ id: a.id, rank: a.data.rank }, { id: b.id, rank: b.data.rank })).map(ruleSummary)]))
+	return new Map([...groups].map(([parent, list]) => [parent, list.sort((a, b) => compareRules({ id: a.id, rank: a.data.rank }, { id: b.id, rank: b.data.rank })).map(rule => ruleSummary(rule, display))]))
 }
 
 /** 游標格式不對時丟出 {@link SemanticReadError}。 */
@@ -418,7 +352,7 @@ function outlineEntry(kind: OutlineKind, read: StoredRead, rulesByParent: Readon
 export type SearchMatch = Readonly<{
 	kind: SemanticReadKind
 	id: string
-	/** 資源的 title（Lifecycle 是主體的 title），或 Rule 的 statement。 */
+	/** 資源的 title（Lifecycle 是主體的 title），或 Rule statement 的顯示字串。 */
 	label: string
 	/** 符合的欄位（JSON pointer，相對於節點）。 */
 	fields: readonly string[]
@@ -431,8 +365,8 @@ export type SemanticSearch = Readonly<{ matches: readonly SearchMatch[]; truncat
 export type SearchOptions = Readonly<{ query: string; kinds?: readonly SemanticReadKind[]; limit?: number }>
 
 /**
- * 在節點的文字欄位裡找子字串（不分大小寫）：title、summary、actor、goal、value、statement、步驟文字、notes，名詞的 `key` 和
- * `definition` 的文字（F-02）；Lifecycle 是主體的 title、summary、事件的 title、狀態的敘述和 notes（`fields` 是 `/subject/title`、
+ * 在節點的文字欄位裡找子字串（不分大小寫）：title、summary、actor、goal、value、步驟文字、notes，名詞的 `key`（F-02）；Rule 的
+ * statement 和名詞的 `definition` 比對顯示字串，文字片段和引用目標的顯示文字都算（F-03，21 §2〔推得：D324〕）；Lifecycle 是主體的 title、summary、事件的 title、狀態的敘述和 notes（`fields` 是 `/subject/title`、
  * `/events/<事件>/title`、`/states/<key>/narrative` 這類位置）。不列出實際上已軟刪除的資源（D58；Rule 包括所屬的 Feature 已軟刪除）。
  * 結果依種類（Story、Feature、Rule、Scenario、名詞、Lifecycle）、ID 排列，超過 `limit` 時 `truncated`。
  */
@@ -452,22 +386,34 @@ export async function searchSemanticNodes(source: SemanticSource, options: Searc
 		return true
 	}
 	let deletedFeatures: ReadonlySet<string> | undefined
+	const display = new FragmentDisplay(source, skipped)
+	const reads = new Map<SemanticResourceKind, readonly SemanticNodeRead<SemanticResourceKind>[]>()
+	for (const kind of SEMANTIC_RESOURCE_KINDS) {
+		if (wanted(kind) || (kind === 'feature' && wanted('rule'))) reads.set(kind, await readEach(source, kind, skipped))
+	}
+	// 顯示要用的 Rule、名詞、Feature 已經讀過的放進快取，再讀引用的目標（F-03）。
+	display.prime('rule', reads.get('rule') ?? [])
+	display.prime('noun', reads.get('noun') ?? [])
+	display.prime('feature', reads.get('feature') ?? [])
+	await display.load([...(reads.get('rule') ?? []).map(read => read.data.statement), ...(reads.get('noun') ?? []).map(read => read.data.definition)])
 	for (const kind of SEMANTIC_RESOURCE_KINDS) {
 		if (!wanted(kind)) continue
-		if (kind === 'rule') deletedFeatures ??= new Set((await readEach(source, 'feature', skipped)).filter(read => read.deleted).map(read => read.id))
-		for (const read of await readEach(source, kind, skipped)) {
+		if (kind === 'rule') deletedFeatures ??= new Set((reads.get('feature') ?? []).filter(read => read.deleted).map(read => read.id))
+		for (const read of reads.get(kind) ?? []) {
 			if (read.deleted || (kind === 'rule' && deletedFeatures!.has(String(read.data[RULE_PARENT_FIELD])))) continue
 			const data = read.data as Record<string, unknown>
-			const fields = textFields(data, needle, ['key', 'title', 'summary', 'actor', 'goal', 'value', 'statement', 'notes'])
+			const fields = textFields(data, needle, ['key', 'title', 'summary', 'actor', 'goal', 'value', 'notes'])
+			const statementText = kind === 'rule' ? display.show(data.statement).text : undefined
+			if (statementText?.toLowerCase().includes(needle)) fields.push('/statement')
 			if (Array.isArray(data.steps)) {
 				for (const [index, step] of data.steps.entries()) {
 					if (isRecord(step) && typeof step.text === 'string' && step.text.toLowerCase().includes(needle)) fields.push(`/steps/${index}/text`)
 				}
 			}
-			// 名詞的 `definition`（片段陣列）：比對接起來的文字，符合時位置是整個欄位（跨片段的符合也找得到）。
-			if (kind === 'noun' && fragmentsText(data.definition).toLowerCase().includes(needle)) fields.push('/definition')
-			const resource = refOf(kind, read)
-			if (fields.length > 0 && !push({ kind, id: read.id, label: kind === 'rule' ? String(data.statement) : resource.title, fields, resource })) return { matches, truncated, diagnostics: skipped }
+			// 名詞的 `definition`（片段陣列）：比對顯示字串，符合時位置是整個欄位（跨片段的符合也找得到）。
+			if (kind === 'noun' && display.show(data.definition).text.toLowerCase().includes(needle)) fields.push('/definition')
+			const resource = refOf(kind, read, display)
+			if (fields.length > 0 && !push({ kind, id: read.id, label: statementText ?? resource.title, fields, resource })) return { matches, truncated, diagnostics: skipped }
 		}
 	}
 	if (wanted(LIFECYCLE_RESOURCE_KIND)) {
@@ -497,9 +443,12 @@ function lifecycleTextFields(data: JsonObject, needle: string): string[] {
 	return fields
 }
 
-/** 資源的 title：語意節點的 `title`（Rule 沒有 title，用 statement 的第一行），Lifecycle 的 `subject.title`。 */
-function titleOf(kind: SemanticStoredKind, data: JsonObject): string {
-	if (kind === 'rule') return typeof data.statement === 'string' ? statementLabel(data.statement) : ''
+/**
+ * 資源的 title：語意節點的 `title`（Rule 沒有 title，用它被引用時的顯示文字：statement 顯示字串的第一行，D258；`display` 要先 `load`
+ * 它的 statement），Lifecycle 的 `subject.title`。
+ */
+function titleOf(kind: SemanticStoredKind, data: JsonObject, display?: FragmentDisplay): string {
+	if (kind === 'rule') return display ? display.ruleTitle(data) : ''
 	const holder = kind === LIFECYCLE_RESOURCE_KIND ? data.subject : data
 	return isRecord(holder) && typeof holder.title === 'string' ? holder.title : ''
 }
@@ -508,8 +457,8 @@ function textFields(value: Readonly<Record<string, unknown>>, needle: string, ke
 	return keys.filter(key => typeof value[key] === 'string' && (value[key] as string).toLowerCase().includes(needle)).map(key => `/${key}`)
 }
 
-function refOf(kind: SemanticStoredKind, read: Readonly<{ id: string; revision: ResourceRevision; deleted: boolean; data: JsonObject }>): SemanticResourceRef {
-	return { kind, id: read.id, revision: read.revision, deleted: read.deleted, title: titleOf(kind, read.data) }
+function refOf(kind: SemanticStoredKind, read: Readonly<{ id: string; revision: ResourceRevision; deleted: boolean; data: JsonObject }>, display?: FragmentDisplay): SemanticResourceRef {
+	return { kind, id: read.id, revision: read.revision, deleted: read.deleted, title: titleOf(kind, read.data, display) }
 }
 
 /** 讀取的參數不對。 */
