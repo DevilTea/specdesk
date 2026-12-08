@@ -57,7 +57,7 @@ import { defineLifecycleModel } from './lifecycle-check'
  *
  * **「經過檢查」**（11 §6〔共識：D250〕；11 §7.5〔推得：D110、D250〕）：`checked` 是重放 `walked`、Lifecycle 沒有軟刪除，而且
  * Scenario 本身沒有軟刪除。已軟刪除的 Lifecycle 照樣重放（和決策表照樣用已刪除 Lifecycle 的 domain 一致），但不標「經過檢查」。
- * 逐條 Rule、Clause 的標示從衍生索引算（`index-contributors.ts` 的 `checkedScenarioCells`，給 P1-15）。
+ * 逐條 Rule 的標示從衍生索引算（`index-contributors.ts` 的 `checkedScenarioCells`，給 P1-15）。
  *
  * **接下來的工作項目接上的地方**：
  * - P1-15 覆蓋計算、P1-26 追溯矩陣：`checkedScenarioCells`。「經過檢查」不改變覆蓋算不算通過（11 §6）。
@@ -91,7 +91,7 @@ export type EventPathReplay = Readonly<{
 	status: EventPathReplayStatus
 	/** Lifecycle 已軟刪除（D110：只警告；照樣重放，但不標「經過檢查」）。Lifecycle 不存在時沒有這個欄位。 */
 	lifecycleDeleted?: true
-	/** 重放成功、Lifecycle 和 Scenario 都沒有軟刪除：它 `demonstrates` 的 Rule、Clause 的 Scenario 格標「經過檢查」（11 §6、§7.5）。 */
+	/** 重放成功、Lifecycle 和 Scenario 都沒有軟刪除：它 `demonstrates` 的 Rule 的 Scenario 格標「經過檢查」（11 §6、§7.5）。 */
 	checked: boolean
 	/** `walked`：走到的狀態 key（D256）。 */
 	reached?: readonly string[]

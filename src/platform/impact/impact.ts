@@ -6,8 +6,8 @@ import type { ImpactPolicy } from './semantic-diff'
  *
  * **誰算受影響**（D147）：引用被改節點的一方，關聯（21 §3）和結構性引用（21 §2）都算。
  *
- * - 以節點為單位（D247）：引用 Rule 的一方只在那條 Rule 改了時受影響；引用 Feature 本身的一方只在 Feature 自己的欄位改了時受影響
- *   （改過的節點由語意 diff 決定，`semantic-diff.ts`）。受影響的也是節點：Clause 的 `constrains` 讓那個 Clause 受影響，不是整個 Contract。
+ * - 以節點為單位（D321 之後就是資源）：引用 Rule 的一方只在那條 Rule 改了時受影響；引用 Feature 本身的一方只在 Feature 自己的欄位
+ *   改了時受影響（改過的節點由語意 diff 決定，`semantic-diff.ts`）。
  * - 兩個方向都算的關係（`governedBy`）：被改的節點持有這種引用時，目標也受影響（「Rule 改了，後端也要知道」）；這次拿掉的、或持有它的
  *   節點整個不見了的，原本的目標也受影響（給 `base` 時從 base 的索引找，21 §5〔推得：D147〕）。
  * - 不算：`derivedFrom`（只記來源）；主題、草圖不會受影響（不是權威內容）。被改的節點本身不列為受影響（它在 diff 裡）。
@@ -38,15 +38,13 @@ export type ImpactVia = Readonly<{
 export type AffectedNode = Readonly<{
 	id: string
 	kind: string
-	embedded: boolean
-	owner?: string
 	file: string
-	/** 內容分類（影響確認串依分類開，27 §3.1）；內嵌節點用所在資源的種類算。 */
+	/** 內容分類（影響確認串依分類開，27 §3.1）。 */
 	category: string | null
-	/** 已軟刪除（內嵌節點包括所在的資源已軟刪除）。 */
+	/** 實際上已軟刪除（Rule 包括所屬的 Feature 已軟刪除）。 */
 	deleted: boolean
 	/**
-	 * 這個節點自己也在這個變更集裡改過（D149：「這個變更集也改到它」，以節點為單位，D247）：照核准規則，只改 notes、順序或位置也算
+	 * 這個節點自己也在這個變更集裡改過（D149：「這個變更集也改到它」）：照核准規則，只改 notes、順序或位置也算
 	 * （21 §5〔推得〕）。由呼叫端給（語意 diff 列出的所有節點）。
 	 */
 	changed: boolean
@@ -64,8 +62,7 @@ function compareCodeUnits(a: string, b: string): number {
  */
 export function computeImpact(head: DerivedIndex, sources: Iterable<string>, policy: ImpactPolicy, changed: ReadonlySet<string> = new Set(), base?: DerivedIndex): readonly AffectedNode[] {
 	const affected = new Map<string, { node: IndexedNode; via: ImpactVia[] }>()
-	const kindOf = (id: string) => (head.resolve(id).find(node => !node.embedded) ?? head.resolve(id)[0])?.kind
-	const counts = (node: IndexedNode) => !policy.unaffectedKinds.includes(node.kind) && !(node.owner !== undefined && policy.unaffectedKinds.includes(kindOf(node.owner) ?? ''))
+	const counts = (node: IndexedNode) => !policy.unaffectedKinds.includes(node.kind)
 	const add = (node: IndexedNode, via: ImpactVia) => {
 		const entry = affected.get(node.id)
 		if (entry) entry.via.push(via)
@@ -85,7 +82,7 @@ export function computeImpact(head: DerivedIndex, sources: Iterable<string>, pol
 		const dropped = (base?.referencesFrom(source) ?? []).filter(reference => policy.bidirectionalRelations.includes(reference.relation) && !held.some(item => item.relation === reference.relation && item.target === reference.target))
 		for (const [reference, previous] of [...held.map(item => [item, false] as const), ...dropped.map(item => [item, true] as const)]) {
 			if (reference.target === source) continue
-			const node = head.resolve(reference.target).find(item => !item.embedded) ?? head.resolve(reference.target)[0]
+			const node = head.resolve(reference.target)[0]
 			// 目標不存在時沒有東西受影響（引用本身是驗證的 error，D110）。
 			if (!node || !counts(node)) continue
 			add(node, { changed: source, relation: reference.relation, category: reference.category, file: reference.file, path: reference.path, direction: 'target', ...(previous ? { removed: true as const } : {}) })
@@ -95,10 +92,8 @@ export function computeImpact(head: DerivedIndex, sources: Iterable<string>, pol
 		.map(({ node, via }) => Object.freeze({
 			id: node.id,
 			kind: node.kind,
-			embedded: node.embedded,
-			...(node.owner === undefined ? {} : { owner: node.owner }),
 			file: node.file,
-			category: policy.categoryOf(node.owner === undefined ? node.kind : kindOf(node.owner) ?? node.kind),
+			category: policy.categoryOf(node.kind),
 			deleted: node.deleted,
 			changed: changed.has(node.id),
 			via: via.sort((a, b) => compareCodeUnits(a.changed, b.changed) || compareCodeUnits(a.file, b.file) || compareCodeUnits(a.path, b.path)),

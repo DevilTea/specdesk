@@ -11,7 +11,7 @@ import {
 	analyzeDecisionTable,
 	checkDecisionTable,
 	NO_LIFECYCLES,
-	readDecisionTableReports,
+	readDecisionTableReport,
 	type DecisionTableCombination,
 	type LifecycleDomainResolver,
 } from '../src/platform/semantic/decision-table-check'
@@ -363,7 +363,7 @@ describe('spike tables as fixtures (exit condition 3)', () => {
 	})
 })
 
-describe('decision tables on stored Rules and Clauses (P1-01 write and read paths)', () => {
+describe('decision tables on stored Rules (P1-01 write and read paths)', () => {
 	const cleanup: string[] = []
 	afterEach(async () => {
 		await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
@@ -387,64 +387,66 @@ describe('decision tables on stored Rules and Clauses (P1-01 write and read path
 
 	const gapTable = small([{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }])
 
-	it('stores a decision table on a Rule and a Clause, keeps the statement required, and reports advisory findings without refusing the write', async () => {
+	it('stores a decision table on a Rule, keeps the statement required, and reports advisory findings without refusing the write', async () => {
 		const engine = await openEngine()
-		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [{ statement: '只有管理者可以操作', decisionTable: gapTable }, { statement: '沒有表的 Rule' }] })
-		expect((await readSemanticNode(engine, 'feature', feature.id))!).toMatchObject({ diagnostics: [], data: { rules: [{ decisionTable: gapTable }, { statement: '沒有表的 Rule' }] } })
-		const reports = (await readDecisionTableReports(engine, 'feature', feature.id))!
-		expect(reports.map(report => [report.nodeId, report.nodeKind])).toEqual([[feature.data.rules[0]!.id, 'rule']])
-		expect(reports[0]!.findings.map(item => [item.level, item.code, item.path])).toEqual(Array.from({ length: 4 }, () => ['advisory', 'decision_table.gap', '/decisionTable/rules']))
+		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S' })
+		const withTable = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: '只有管理者可以操作', decisionTable: gapTable })
+		const plain = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: '沒有表的 Rule' })
+		expect((await readSemanticNode(engine, 'rule', withTable.id))!).toMatchObject({ diagnostics: [], data: { decisionTable: gapTable } })
+		const report = (await readDecisionTableReport(engine, withTable.id))!
+		expect([report.nodeId, report.nodeKind]).toEqual([withTable.id, 'rule'])
+		expect(report.findings.map(item => [item.level, item.code, item.path])).toEqual(Array.from({ length: 4 }, () => ['advisory', 'decision_table.gap', '/decisionTable/rules']))
+		expect(await readDecisionTableReport(engine, plain.id)).toBeNull()
+		expect(await readDecisionTableReport(engine, feature.id)).toBeUndefined()
 		// statement 照樣必填（11 §8）。
-		expect(codes((await refusal(createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [{ decisionTable: gapTable } as never] }))).diagnostics)).toEqual([['semantic.required', '/rules/0/statement']])
-
-		const contract = await createSemanticNode(engine, 'contract', { title: 'C', summary: 'S', constrains: [feature.id], clauses: [{ statement: 'CLI 依角色拒絕', decisionTable: { ...gapTable, rules: [...gapTable.rules, { id: 'rest', when: { role: ['member', 'guest'] }, then: { allowed: 'no' } }] } }] })
-		const clauseReports = (await readDecisionTableReports(engine, 'contract', contract.id))!
-		expect(clauseReports).toEqual([expect.objectContaining({ nodeId: contract.data.clauses[0]!.id, nodeKind: 'clause', findings: [] })])
-		expect(await readDecisionTableReports(engine, 'feature', contract.id)).toBeUndefined()
+		expect(codes((await refusal(createSemanticNode(engine, 'rule', { parent: feature.id, decisionTable: gapTable } as never))).diagnostics)).toEqual([['semantic.required', '/statement']])
+		const complete = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: 'CLI 依角色拒絕', decisionTable: { ...gapTable, rules: [...gapTable.rules, { id: 'rest', when: { role: ['member', 'guest'] }, then: { allowed: 'no' } }] } })
+		expect(await readDecisionTableReport(engine, complete.id)).toEqual(expect.objectContaining({ nodeId: complete.id, nodeKind: 'rule', findings: [] }))
 	})
 
 	it('refuses an inconsistent table through the service and directly through the storage engine, at the caller\'s path', async () => {
 		const engine = await openEngine()
+		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S' })
 		const broken = small([{ id: 'r1', when: { role: 'owner' }, then: { allowed: 'yes' } }])
-		expect(codes((await refusal(createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [{ statement: 'A' }, { statement: 'B', decisionTable: broken }] }))).diagnostics)).toEqual([['semantic.decision_table_value_outside_domain', '/rules/1/decisionTable/rules/0/when/role']])
-		const created = await createSemanticNode(engine, 'contract', { title: 'C', summary: 'S', constrains: [(await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [] })).id], clauses: [{ statement: 'A' }] })
-		const updated = await refusal(updateSemanticNode(engine, 'contract', { id: created.id, expectedRevision: created.revision, data: { title: 'C', summary: 'S', constrains: created.data.constrains, clauses: [{ id: created.data.clauses[0]!.id, statement: 'A', decisionTable: { ...gapTable, hitPolicy: 'deny-overrides' } }] } }))
-		expect(codes(updated.diagnostics)).toEqual([['semantic.decision_table_missing_deny', '/clauses/0/decisionTable/deny']])
+		expect(codes((await refusal(createSemanticNode(engine, 'rule', { parent: feature.id, statement: 'B', decisionTable: broken }))).diagnostics)).toEqual([['semantic.decision_table_value_outside_domain', '/decisionTable/rules/0/when/role']])
+		const created = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: 'A' })
+		const updated = await refusal(updateSemanticNode(engine, 'rule', { id: created.id, expectedRevision: created.revision, data: { statement: 'A', decisionTable: { ...gapTable, hitPolicy: 'deny-overrides' } } }))
+		expect(codes(updated.diagnostics)).toEqual([['semantic.decision_table_missing_deny', '/decisionTable/deny']])
 		const duplicated = { ...gapTable, rules: [...gapTable.rules, gapTable.rules[0]!] } as unknown as JsonObject
-		const direct = await refusal(engine.collection('feature').create({ title: 'F', summary: 'S', rules: [{ id: '019ae000-0000-7000-8000-0000000000aa', statement: 'A', decisionTable: duplicated }] }))
-		expect(codes(direct.diagnostics)).toEqual([['semantic.decision_table_duplicate_rule_id', '/rules/0/decisionTable/rules/1/id']])
+		const direct = await refusal(engine.collection('rule').create({ parent: feature.id, rank: 'a2', statement: 'A', decisionTable: duplicated }))
+		expect(codes(direct.diagnostics)).toEqual([['semantic.decision_table_duplicate_rule_id', '/decisionTable/rules/1/id']])
 	})
 
 	it('writes a table that names a missing Lifecycle state (D110) and reports it on read with the given resolver', async () => {
 		const engine = await openEngine()
 		const table: DecisionTable = { conditions: [{ name: 'setup', lifecycleId: LIFECYCLE, member: 'setup' }], outputs: [{ name: 'allowed', domain: ['yes', 'no'] }], hitPolicy: 'first', rules: [{ id: 'normal', when: { setup: 'normal' }, then: { allowed: 'yes' } }, { id: 'typo', when: { setup: 'nromal' }, then: { allowed: 'no' } }] }
-		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [{ statement: '正常狀態才能寫', decisionTable: table }] })
-		// 還沒有 Lifecycle 資源（P1-17）：預設的解析一律不存在。
-		expect((await readDecisionTableReports(engine, 'feature', feature.id))![0]!.findings.map(item => [item.level, item.code, item.path])).toEqual([['missing_target', 'decision_table.lifecycle_missing', '/decisionTable/conditions/0']])
-		const reports = (await readDecisionTableReports(engine, 'feature', feature.id, { lifecycles: stubLifecycles(LIFECYCLE, { setup: ['configuring', 'normal'] }) }))!
-		expect(reports[0]!.findings.map(item => [item.level, item.code, item.path])).toEqual([
+		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S' })
+		const rule = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: '正常狀態才能寫', decisionTable: table })
+		// 沒有這份 Lifecycle：預設的解析一律不存在。
+		expect((await readDecisionTableReport(engine, rule.id))!.findings.map(item => [item.level, item.code, item.path])).toEqual([['missing_target', 'decision_table.lifecycle_missing', '/decisionTable/conditions/0']])
+		const report = (await readDecisionTableReport(engine, rule.id, { lifecycles: stubLifecycles(LIFECYCLE, { setup: ['configuring', 'normal'] }) }))!
+		expect(report.findings.map(item => [item.level, item.code, item.path])).toEqual([
 			['missing_target', 'decision_table.state_missing', '/decisionTable/rules/1/when/setup'],
 			['advisory', 'decision_table.gap', '/decisionTable/rules'],
 			['advisory', 'decision_table.unreachable_rule', '/decisionTable/rules/1'],
 		])
 	})
 
-	it('skips deleted Rules by default and reports a table broken outside the service as invalid', async () => {
+	it('reads a deleted Rule\'s table by its ID, and reports a table broken outside the service as invalid', async () => {
 		const engine = await openEngine()
-		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [{ statement: 'A', decisionTable: gapTable }, { statement: 'B' }] })
-		const [a, b] = feature.data.rules
-		const deleted = await updateSemanticNode(engine, 'feature', { id: feature.id, expectedRevision: feature.revision, data: { title: 'F', summary: 'S', rules: [{ id: a!.id, deleted: true }, { id: b!.id, statement: 'B' }] } })
+		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S' })
+		const rule = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: 'A', decisionTable: gapTable })
+		const deleted = await engine.collection('rule').delete({ id: rule.id, expectedRevision: rule.revision })
 		if (!deleted.ok) throw new Error('unexpected conflict')
-		expect(await readDecisionTableReports(engine, 'feature', feature.id)).toEqual([])
-		expect((await readDecisionTableReports(engine, 'feature', feature.id, { includeDeletedNodes: true }))!.map(report => report.nodeId)).toEqual([a!.id])
+		expect((await readDecisionTableReport(engine, rule.id))!.nodeId).toBe(rule.id)
 
 		const { writeFile } = await import('node:fs/promises')
-		const other = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [{ statement: 'A', decisionTable: gapTable }] })
-		const path = join(engine.worktreeRoot, '.specdesk', 'semantic', 'features', `${other.id}.json`)
-		const stored = JSON.parse(readFileSync(path, 'utf8')) as { rules: { decisionTable: { hitPolicy: string } }[] }
-		stored.rules[0]!.decisionTable.hitPolicy = 'collect'
+		const other = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: 'A', decisionTable: gapTable })
+		const path = join(engine.worktreeRoot, '.specdesk', 'semantic', 'rules', `${other.id}.json`)
+		const stored = JSON.parse(readFileSync(path, 'utf8')) as { decisionTable: { hitPolicy: string } }
+		stored.decisionTable.hitPolicy = 'collect'
 		await writeFile(path, `${JSON.stringify(stored)}\n`)
-		expect((await readDecisionTableReports(engine, 'feature', other.id))![0]!.findings.map(item => [item.level, item.code, item.path])).toEqual([['invalid', 'semantic.invalid_value', '/decisionTable/hitPolicy']])
+		expect((await readDecisionTableReport(engine, other.id))!.findings.map(item => [item.level, item.code, item.path])).toEqual([['invalid', 'semantic.invalid_value', '/decisionTable/hitPolicy']])
 	})
 })
 

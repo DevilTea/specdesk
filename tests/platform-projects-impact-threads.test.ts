@@ -64,7 +64,7 @@ const CLI: ProjectActor = { kind: 'cli', label: 'test' }
 const HEAVY_TEST_MS = 60_000
 type Account = Extract<ProjectActor, { kind: 'account' }>
 
-/** 遠端一開始就有的 Feature（Rule R0、R1），Scenario S0 demonstrates R0、S1 demonstrates R1。 */
+/** 遠端一開始就有的 Feature（Rule R0、R1，每條 Rule 一個檔案，D321），Scenario S0 demonstrates R0、S1 demonstrates R1。 */
 const FEATURE = '01936b3e-7d2a-7c4e-8f00-0000000000c1'
 const R0 = '01936b3e-7d2a-7c4e-8f00-0000000000c2'
 const R1 = '01936b3e-7d2a-7c4e-8f00-0000000000c3'
@@ -84,8 +84,15 @@ const SF = '01936b3e-7d2a-7c4e-8f00-0000000000ce'
 const TOPIC = '01936b3e-7d2a-7c4e-8f00-0000000000cf'
 /** Scenario SFE demonstrates FEATURE2 本身（改 Feature 自己的欄位時受影響，D247）。 */
 const SFE = '01936b3e-7d2a-7c4e-8f00-0000000000d0'
-const FEATURE2_RULES = [{ id: A, statement: '只能分享給成員' }, { id: B, statement: '分享連結七天後失效' }, { id: C, statement: '分享的人可以撤回' }, { id: D, statement: '分享的收藏照範例資料顯示' }]
-const FEATURE_OF: Readonly<Record<string, string>> = { [R0]: FEATURE, [R1]: FEATURE, [A]: FEATURE2, [B]: FEATURE2, [C]: FEATURE2, [D]: FEATURE2 }
+/** 每條 Rule 的檔案內容（`parent`、`rank`，D321）。 */
+const RULES = [
+	{ id: R0, parent: FEATURE, rank: 'a2', statement: '收藏最多 50 個' },
+	{ id: R1, parent: FEATURE, rank: 'a4', statement: '收藏的順序可以調整' },
+	{ id: A, parent: FEATURE2, rank: 'a0', statement: '只能分享給成員' },
+	{ id: B, parent: FEATURE2, rank: 'a1', statement: '分享連結七天後失效' },
+	{ id: C, parent: FEATURE2, rank: 'a2', statement: '分享的人可以撤回' },
+	{ id: D, parent: FEATURE2, rank: 'a3', statement: '分享的收藏照範例資料顯示' },
+]
 const RELEASE = 'release/1.0'
 /** Git flow 的分支設定（23 §5.1）：合併變更集的情境用。 */
 const GIT_FLOW = {
@@ -99,9 +106,11 @@ const GIT_FLOW = {
 /** 另外 `extra` 個 demonstrates R1 的 Scenario（清單拆成好幾串的情境）。 */
 async function seed(workspace: string, extra = 0): Promise<void> {
 	await mkdir(join(workspace, 'semantic', 'features'), { recursive: true })
+	await mkdir(join(workspace, 'semantic', 'rules'), { recursive: true })
 	await mkdir(join(workspace, 'semantic', 'scenarios'), { recursive: true })
-	await writeFile(join(workspace, 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏專案', summary: '收藏常用的專案', rules: [{ id: R0, statement: '收藏最多 50 個' }, { id: R1, statement: '收藏的順序可以調整' }] }))
-	await writeFile(join(workspace, 'semantic', 'features', `${FEATURE2}.json`), resourceJsonBytes({ id: FEATURE2, title: '分享收藏', summary: '把收藏分享給別人', rules: FEATURE2_RULES }))
+	await writeFile(join(workspace, 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏專案', summary: '收藏常用的專案' }))
+	await writeFile(join(workspace, 'semantic', 'features', `${FEATURE2}.json`), resourceJsonBytes({ id: FEATURE2, title: '分享收藏', summary: '把收藏分享給別人' }))
+	for (const rule of RULES) await writeFile(join(workspace, 'semantic', 'rules', `${rule.id}.json`), resourceJsonBytes(rule))
 	for (const [id, rules] of [[S0, [R0]], [S1, [R1]], [SAB, [A, B]], [SC, [C]]] as const)
 		await writeFile(join(workspace, 'semantic', 'scenarios', `${id}.json`), resourceJsonBytes({ id, title: `示範 ${id.slice(-2)}`, steps: [{ keyword: 'when', text: '收藏' }, { keyword: 'then', text: '看到' }], demonstrates: [...rules] }))
 	await writeFile(join(workspace, 'semantic', 'scenarios', `${SFE}.json`), resourceJsonBytes({ id: SFE, title: '示範分享', steps: [{ keyword: 'when', text: '分享' }, { keyword: 'then', text: '看到' }], demonstrates: [FEATURE2] }))
@@ -345,9 +354,8 @@ describe.each(TEST_DATABASE_KINDS)('impact confirmation threads on %s (P1-14)', 
 		const semantic = createSemanticService({ changeSets: () => service })
 		/** 改一條 Rule（`extra` 蓋在新的內容上，例如只改 notes）。 */
 		const editRule = async (changeSetId: string, ruleId: string, statement: string, actor: ProjectActor, extra: Readonly<Record<string, unknown>> = {}) => {
-			const featureId = FEATURE_OF[ruleId]!
-			const feature = await semantic.node(g0.projectId, changeSetId, featureId, actor)
-			return semantic.write(g0.projectId, changeSetId, { operations: [{ op: 'update', id: ruleId, data: { statement, ...extra } }], expectedRevisions: { [featureId]: feature.resource.revision } }, actor)
+			const rule = await semantic.node(g0.projectId, changeSetId, ruleId, actor)
+			return semantic.write(g0.projectId, changeSetId, { operations: [{ op: 'update', id: ruleId, data: { statement, ...extra } }], expectedRevisions: { [ruleId]: rule.resource.revision } }, actor)
 		}
 		/** 改一個 Scenario 的標題（下游在同一個變更集裡調整，D151）。 */
 		const editScenario = async (changeSetId: string, id: string, title: string, actor: ProjectActor) => {
@@ -371,9 +379,9 @@ describe.each(TEST_DATABASE_KINDS)('impact confirmation threads on %s (P1-14)', 
 			const work = remote.workTree
 			git(work, 'fetch', '-q', 'origin')
 			git(work, 'checkout', '-q', '-B', `local-${branch}`, `origin/${branch}`)
-			const path = join(work, '.specdesk', 'semantic', 'features', `${FEATURE_OF[ruleId]!}.json`)
-			const value = JSON.parse(git(work, 'show', `HEAD:.specdesk/semantic/features/${FEATURE_OF[ruleId]!}.json`)) as { rules: { id: string; statement: string }[] }
-			return writeFile(path, resourceJsonBytes({ ...value, rules: value.rules.map(rule => rule.id === ruleId ? { ...rule, statement } : rule) })).then(() => {
+			const path = join(work, '.specdesk', 'semantic', 'rules', `${ruleId}.json`)
+			const value = JSON.parse(git(work, 'show', `HEAD:.specdesk/semantic/rules/${ruleId}.json`)) as Record<string, unknown>
+			return writeFile(path, resourceJsonBytes({ ...value, statement })).then(() => {
 				git(work, 'add', '-A')
 				git(work, 'commit', '-q', '-m', 'external change')
 				git(work, 'push', '-q', 'origin', `HEAD:refs/heads/${branch}`)
@@ -662,30 +670,53 @@ describe.each(TEST_DATABASE_KINDS)('impact confirmation threads on %s (P1-14)', 
 		expect(await h.approveAndMerge(mergeChangeSet.id, reviewer, pmRole)).toMatchObject({ changeSet: { state: 'merged' } })
 	}, HEAVY_TEST_MS)
 
-	it('keeps a confirmation after an order-only or derivedFrom-only change of its upstream (D275, D254, D271)', async () => {
+	it('keeps a confirmation after an order-only, move-only or derivedFrom-only change of its upstream (D275, D254, D271; F-01 acceptance 4)', async () => {
 		const h = await harness()
 		const pm = await h.member('pm')
 		const reviewer = await h.member('pm')
 		const changeSet = await h.service.open(h.projectId, { title: '收藏和分享' }, pm)
 		await h.editRule(changeSet.id, R0, '收藏最多 100 個', pm)
 		// 改 FEATURE2 自己的欄位：demonstrates 它的 SFE 受影響（D247）。
-		const feature2 = { title: '分享收藏', summary: '把收藏分享給成員', rules: FEATURE2_RULES }
+		const feature2 = { title: '分享收藏', summary: '把收藏分享給成員' }
 		const before = await h.semantic.node(h.projectId, changeSet.id, FEATURE2, pm)
 		await h.semantic.write(h.projectId, changeSet.id, { operations: [{ op: 'update', id: FEATURE2, data: feature2 }], expectedRevisions: { [FEATURE2]: before.resource.revision } }, pm)
 		const first = await h.reviews.openImpact(h.projectId, changeSet.id, { category: 'semantic', body: 'R0 和分享的摘要改了' }, pm)
 		expect(first.thread.impact?.affected.map(node => node.id).sort()).toEqual([S0, SFE].sort())
 		await h.reviews.resolve(h.projectId, first.thread.id, { writeSequence: await h.writeSequenceOf(changeSet.id) }, reviewer)
-		// 只調整 Rule 的順序（D254）：同一批裡把 R0 搬出去再搬回來，R0 排到 R1 後面，內容不變。
-		const feature = await h.semantic.node(h.projectId, changeSet.id, FEATURE, pm)
-		const other = await h.semantic.node(h.projectId, changeSet.id, FEATURE2, pm)
-		await h.semantic.write(h.projectId, changeSet.id, { operations: [{ op: 'move', id: R0, to: FEATURE2 }, { op: 'move', id: R0, to: FEATURE }], expectedRevisions: { [FEATURE]: feature.resource.revision, [FEATURE2]: other.resource.revision } }, pm)
-		expect(((await h.semantic.node(h.projectId, changeSet.id, FEATURE, pm)).node.data as unknown as { rules: readonly { id: string }[] }).rules.map(rule => rule.id)).toEqual([R1, R0])
+		// 把 R0 搬到另一個 Feature（只改 `parent`，D321），再搬回來排到 R1 後面（只改 `rank`，D254）：內容不變，確認不重開（D152）。
+		const revisionOf = async (id: string) => (await h.semantic.node(h.projectId, changeSet.id, id, pm)).resource.revision
+		await h.semantic.write(h.projectId, changeSet.id, { operations: [{ op: 'move', id: R0, parent: FEATURE2 }], expectedRevisions: { [R0]: await revisionOf(R0) } }, pm)
+		expect((await h.semantic.node(h.projectId, changeSet.id, FEATURE2, pm)).rules!.map(rule => rule.id)).toEqual([A, B, C, D, R0])
+		expect((await h.reviews.list(h.projectId, pm, { changeSetId: changeSet.id })).threads.map(thread => thread.id)).toEqual([first.thread.id])
+		await h.semantic.write(h.projectId, changeSet.id, { operations: [{ op: 'move', id: R0, parent: FEATURE, place: { after: R1 } }], expectedRevisions: { [R0]: await revisionOf(R0) } }, pm)
+		expect((await h.semantic.node(h.projectId, changeSet.id, FEATURE, pm)).rules!.map(rule => rule.id)).toEqual([R1, R0])
 		// 只改 FEATURE2 的 `derivedFrom`（D271）。
 		const current = await h.semantic.node(h.projectId, changeSet.id, FEATURE2, pm)
 		await h.semantic.write(h.projectId, changeSet.id, { operations: [{ op: 'update', id: FEATURE2, data: { ...feature2, derivedFrom: [TOPIC] } }], expectedRevisions: { [FEATURE2]: current.resource.revision } }, pm)
 		expect((await h.reviews.list(h.projectId, pm, { changeSetId: changeSet.id })).threads.map(thread => thread.id)).toEqual([first.thread.id])
 		expect((await h.reviews.impactConfirmations(h.projectId, changeSet.id, pm)).resources.map(item => [item.id, item.status]).sort()).toEqual([[S0, 'confirmed'], [SFE, 'confirmed']].sort())
 		expect(await h.reviews.impactMergeDiagnostics(h.projectId, changeSet.id)).toEqual([])
+	})
+
+	// F-01 驗收 (4)：只改 `rank`、搬到另一個 Feature 的變更集沒有受影響的一方要確認，但它仍然是 `semantic` 分類的修改，要核准才能
+	// merge（D149、D254、D321，21 §5 的推得）。
+	it('lists nothing to confirm for a change set that only reorders and moves Rules, and still needs its approval to merge (F-01 acceptance 4; D149, D254, D321)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const reviewer = await h.member('pm')
+		const pmRole = await h.roleId('pm')
+		const changeSet = await h.service.open(h.projectId, { title: '重排和搬移' }, pm)
+		const revisionOf = async (id: string) => (await h.semantic.node(h.projectId, changeSet.id, id, pm)).resource.revision
+		await h.semantic.write(h.projectId, changeSet.id, { operations: [{ op: 'move', id: R1, place: { first: true } }, { op: 'move', id: C, parent: FEATURE }], expectedRevisions: { [R1]: await revisionOf(R1), [C]: await revisionOf(C) } }, pm)
+		expect((await h.semantic.node(h.projectId, changeSet.id, FEATURE, pm)).rules!.map(rule => rule.id)).toEqual([R1, R0, C])
+		await h.service.markReady(h.projectId, changeSet.id, pm)
+		expect((await h.reviews.impactConfirmations(h.projectId, changeSet.id, pm)).resources).toEqual([])
+		expect(await h.reviews.impactMergeDiagnostics(h.projectId, changeSet.id)).toEqual([])
+		expect(await h.approvals.status(h.projectId, changeSet.id, pm)).toMatchObject({ changedCategories: ['semantic'], satisfied: false })
+		const blocked = await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin))
+		expect(blocked).toMatchObject({ code: 'merge.restrictions' })
+		expect(blocked.diagnostics?.some(item => item.code.startsWith('merge.impact'))).toBe(false)
+		expect(await h.approveAndMerge(changeSet.id, reviewer, pmRole)).toMatchObject({ changeSet: { state: 'merged' } })
 	})
 
 	it('fails closed when the confirmation commit cannot be read, or a resolved thread holds no confirmation (27 §3.1 derived; review rulings 5)', async () => {
@@ -889,8 +920,9 @@ describe.each(TEST_DATABASE_KINDS)('impact confirmation threads on %s (P1-14)', 
 		const first = await h.reviews.openImpact(h.projectId, mergeChangeSet.id, { category: 'semantic', body: '外部改了範例資料' }, pm)
 		expect(first.thread.impact?.affected.map(node => [node.id, node.via.map(via => via.changed)])).toEqual([[SF, [FX]]])
 		await h.reviews.resolve(h.projectId, first.thread.id, { writeSequence: await h.writeSequenceOf(mergeChangeSet.id) }, reviewer)
-		// 在合併變更集裡改 A：FEATURE2 這個檔案被重新撰寫，裡面和目標分支不同的 D 也成了上游，SF × D 沒有列在任何清單上。
-		await h.editRule(mergeChangeSet.id, A, '只能分享給專案成員', pm)
+		// 在合併變更集裡重新撰寫 D 的檔案（只加 notes）：D 和目標分支不同（release 上改過），重新撰寫之後成了上游，SF × D 沒有列在
+		// 任何清單上（22 §3）。
+		await h.editRule(mergeChangeSet.id, D, '分享的收藏照範例資料排序', pm, { notes: '補充說明' })
 		expect(h.reconciles.at(-1)).toBe('full')
 		const threads = (await h.reviews.list(h.projectId, pm, { changeSetId: mergeChangeSet.id })).threads
 		expect(threads.map(thread => [thread.state, thread.impact?.affected.map(node => [node.id, node.via.map(via => via.changed)])])).toEqual([

@@ -113,12 +113,15 @@ describe('server route table', () => {
 		expect(table.filter(item => (item.route.endsWith('/changes') || item.route.endsWith('/impact')) && item.method !== 'get')).toEqual([])
 	})
 
-	it('serves the Gherkin export of a Feature or a Contract in a change set (P1-06)', async () => {
-		const hit = await nitroLikeApp(await routeTable())
+	it('serves the Gherkin export of a Feature in a change set, and no Contract export (P1-06, D336)', async () => {
+		const table = await routeTable()
+		const hit = await nitroLikeApp(table)
 		const id = '01936b3e-7d2a-7c4e-8f00-000000000001'
 		const node = '01936b3e-7d2a-7c4e-8f00-000000000002'
 		expect(await hit('GET', `/api/projects/p/change-sets/${id}/semantic/features/${node}/gherkin`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/semantic/features/[nodeId]/gherkin.get.ts')
-		expect(await hit('GET', `/api/projects/p/change-sets/${id}/semantic/contracts/${node}/gherkin`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/semantic/contracts/[nodeId]/gherkin.get.ts')
+		// D336：Contract 拿掉，匯出以 Feature 為範圍；contracts 的路徑沒有自己的路由，落到通用的 404 處理。
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/semantic/contracts/${node}/gherkin`)).toBe('api/[...].ts')
+		expect(table.some(item => item.route.includes('/semantic/contracts/'))).toBe(false)
 		expect(await hit('GET', `/api/projects/p/change-sets/${id}`)).toBe('api/projects/[slug]/change-sets/[changeSetId].get.ts')
 	})
 

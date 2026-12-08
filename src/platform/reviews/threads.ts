@@ -4,7 +4,7 @@
  *
  * - **四種狀態**（27 §2，D165）：`open`、`ready`、`resolved`、`dismissed`。`resolved`、`dismissed` 是定案的狀態，之後不再改變
  *   （P1-11 歸檔，見 `archive-format.ts`；修改和撤回只在等待時間內，D75）。
- * - **錨點**（27 §3，D153）：第 1 階段有 `{ node }`（語意節點，內嵌的 Rule、Clause 以節點本身為單位，D247）、`{ topicId }`、
+ * - **錨點**（27 §3，D153）：第 1 階段有 `{ node }`（語意節點，Rule 以自己為單位，D247、D321）、`{ topicId }`、
  *   `{ changeSetId }`（D77）、`{ resourceId }`（上面沒有專用寫法的資源，D76）。錨點一律用內部 ID（D57、D73）。
  *   `{viewId, widgetId}`、`{apiId, operationId}`、`{dictionaryId, key}`、`{scope: "workspace"}` 跟著各自的領域在之後的階段加。
  * - **種類**：一般的留言串（`review`）和 P1-14 的影響確認串（`impact`，27 §3.1，D148、D149、D151、D152）。影響確認串一律錨定在

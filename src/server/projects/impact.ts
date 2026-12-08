@@ -14,11 +14,12 @@ import type { ChangeSetComparison, ChangeSetService, ChangeSetView } from './cha
  * - **比較什麼**：變更集的 head 和 base（目標分支同步到的 commit，24 §1「預設比較變更集和目標分支」）；`base` 可以指定專案 clone 裡
  *   的另一個 commit，單純比較兩份內容（包括同步帶進來的目標分支修改）。D152 的「自上次確認以來」不用 `base`，用 `since`（{@link SincePoint}）：
  *   只看這個變更集自己的修改。全部從 Git 物件讀（`ChangeSetService.compareIndexes`）。
- * - **`changed`**（D149「這個變更集也改到它」）：受影響的節點和 base 比有任何差別就算，包括只改 notes、順序或位置（21 §5〔推得〕）。
+ * - **`changed`**（D149「這個變更集也改到它」）：受影響的節點和 base 比有任何差別就算，包括只改 notes 或搬到另一個 Feature（21 §5
+ *   〔推得〕）；只有順序（`rank`）改了不算：`rank` 是工具機械地配發的（包括重新配發），不代表作者看過它（21 §5〔共識：D346〕）。
  * - **衝突中的資源**：worktree 裡衝突中的資源是目標分支的版本（D230），還沒解決之前這個變更集對它的修改不在 head 裡，所以不在 diff
  *   和 Impact 裡；回應帶 `conflicts`，提醒解決之後再查一次。
  * - **`refs`**（24 §1 的 `get_impact(refs)`）：改上游之前先查（skill 教 Agent 這麼做，D147）。把這些節點當成被改的節點，列出 head 裡
- *   引用它們的一方；不在 head 裡的 ID 列在 `unknownRefs`。以節點為單位（D247）：要查 Rule 就給 Rule 的 ID。
+ *   引用它們的一方；不在 head 裡的 ID 列在 `unknownRefs`。以節點為單位（D321 之後 Rule 是自己的資源）：要查 Rule 就給 Rule 的 ID。
  * - **分頁**（24 §1：考慮上下文大小和分頁）：和語意大綱一樣用 `limit`（預設 {@link DEFAULT_IMPACT_LIMIT}、最多
  *   {@link MAX_IMPACT_LIMIT}）和 `cursor`（上一頁的 `nextCursor`）。`get_changes` 分頁的是 `nodes`，`get_impact` 分頁的是 `affected`，
  *   兩者都依檔案、ID 排序，`cursor` 是最後一筆的 `<檔案>#<ID>`，帶總數（`total`、`totalAffected`）。`get_impact` 的 `sources` 不分頁，
@@ -47,7 +48,7 @@ export type ChangeSetChanges = Readonly<{
 }>
 
 /** Impact 的出發點：改過的節點（或 `refs` 給的節點，`status: 'given'`）。 */
-export type ImpactSource = Readonly<{ id: string; kind: string; embedded: boolean; owner?: string; file: string; status: NodeChangeStatus | 'given' }>
+export type ImpactSource = Readonly<{ id: string; kind: string; file: string; status: NodeChangeStatus | 'given' }>
 
 export type ChangeSetImpact = Readonly<{
 	changeSet: ImpactChangeSet
@@ -107,7 +108,7 @@ function page<Item extends Readonly<{ file: string; id: string }>>(items: readon
 
 /**
  * 要列出的 diff：一般是 base 和 head 之間；給 `since` 時是那個時間點以來這個變更集自己的修改（D152）。`since` 不列還沒解決的衝突資源
- * （和它的 Rule、Clause）：worktree 裡是目標分支的版本（D230），看起來像這個變更集改了它，其實是還沒決定。回應的 `changeSet.conflicts`
+ * ：worktree 裡是目標分支的版本（D230），看起來像這個變更集改了它，其實是還沒決定。回應的 `changeSet.conflicts`
  * 列出它們，P1-14 等衝突解決之後再判斷（解決時寫回確認時的內容就不算修改）。一般的比較本來就看不到它們（head 和 base 相同）。
  * P1-14 的影響確認串用同一個判斷（D275：只改順序、只改 `derivedFrom` 都不算修改）。
  */
@@ -116,11 +117,16 @@ export function comparisonDiff(comparison: ChangeSetComparison): SemanticDiff {
 	const own = ownChangesSince({ base: comparison.since.base.index, head: comparison.since.head.index }, { base: comparison.base.index, head: comparison.head.index }, PRODUCT_IMPACT_POLICY)
 	const files = new Set(comparison.changeSet.conflicts.map(conflict => conflict.path))
 	const keys = new Set(comparison.changeSet.conflicts.map(conflict => conflict.key))
-	return { nodes: own.nodes.filter(node => !files.has(node.file) && !keys.has(node.id) && !(node.owner !== undefined && keys.has(node.owner))) }
+	return { nodes: own.nodes.filter(node => !files.has(node.file) && !keys.has(node.id)) }
 }
 
 /** 整個變更集的 Impact（不分頁），和 {@link ImpactService.impact} 不帶 `refs`、`since` 時的結果相同。 */
 export type FullImpact = Readonly<{ sources: readonly ImpactSource[]; affected: readonly AffectedNode[]; changed: ReadonlySet<string> }>
+
+/** D149「這個變更集也改到它」的節點：diff 裡除了只改順序（`rank`）以外的都算（見檔頭）。 */
+export function changedByChangeSet(diff: readonly NodeChange[]): ReadonlySet<string> {
+	return new Set(diff.filter(node => !(node.status === 'unchanged' && !node.notesChanged && node.sourceChanged !== true && node.movedFrom === undefined)).map(node => node.id))
+}
 
 /**
  * 變更集（base 到 head）的 Impact，不分頁（P1-14 的影響確認串和 merge 前的檢查用，22 §3、27 §3.1）。`files` 給了時只把這些檔案裡的
@@ -129,8 +135,8 @@ export type FullImpact = Readonly<{ sources: readonly ImpactSource[]; affected: 
 export function fullImpact(comparison: ChangeSetComparison, files?: ReadonlySet<string>): FullImpact {
 	const head = comparison.head.index
 	const diff = semanticDiff(comparison.base.index, head, PRODUCT_IMPACT_POLICY).nodes.filter(node => files === undefined || files.has(node.file))
-	const changed = new Set(diff.map(node => node.id))
-	const sources = diff.filter(node => node.affectsReferrers).map(node => ({ id: node.id, kind: node.kind, embedded: node.embedded, ...(node.owner === undefined ? {} : { owner: node.owner }), file: node.file, status: node.status }))
+	const changed = changedByChangeSet(diff)
+	const sources = diff.filter(node => node.affectsReferrers).map(node => ({ id: node.id, kind: node.kind, file: node.file, status: node.status }))
 	return { sources, affected: computeImpact(head, sources.map(source => source.id), PRODUCT_IMPACT_POLICY, changed, comparison.base.index), changed }
 }
 
@@ -154,19 +160,19 @@ export function createImpactService(options: Readonly<{ changeSets: () => Change
 			const comparison = await compare(idOrSlug, changeSetId, actor, query)
 			const head = comparison.head.index
 			const diff = diffOf(comparison)
-			// D149「這個變更集也改到它」照核准規則：和 base 比，只改 notes、順序或位置也算（21 §5〔推得〕）。
-			const changed = new Set(semanticDiff(comparison.base.index, head, PRODUCT_IMPACT_POLICY).nodes.map(node => node.id))
+			// D149「這個變更集也改到它」照核准規則：和 base 比，只改 notes 或位置也算，只改順序不算（21 §5〔推得〕，見檔頭）。
+			const changed = changedByChangeSet(semanticDiff(comparison.base.index, head, PRODUCT_IMPACT_POLICY).nodes)
 			let sources: readonly ImpactSource[]
 			let unknownRefs: readonly string[] = []
 			if (query.refs !== undefined) {
 				const refs = [...new Set(query.refs)]
 				sources = refs.flatMap((id) => {
-					const node = head.resolve(id).find(item => !item.embedded) ?? head.resolve(id)[0]
-					return node ? [{ id, kind: node.kind, embedded: node.embedded, ...(node.owner === undefined ? {} : { owner: node.owner }), file: node.file, status: 'given' as const }] : []
+					const node = head.resolve(id)[0]
+					return node ? [{ id, kind: node.kind, file: node.file, status: 'given' as const }] : []
 				})
 				unknownRefs = refs.filter(id => !sources.some(source => source.id === id))
 			}
-			else sources = diff.nodes.filter(node => node.affectsReferrers).map(node => ({ id: node.id, kind: node.kind, embedded: node.embedded, ...(node.owner === undefined ? {} : { owner: node.owner }), file: node.file, status: node.status }))
+			else sources = diff.nodes.filter(node => node.affectsReferrers).map(node => ({ id: node.id, kind: node.kind, file: node.file, status: node.status }))
 			// 這次拿掉的 governedBy：和比較的起點（base，或給 `since` 時那個時間點的 head）比。
 			const previous = query.refs !== undefined ? undefined : comparison.since?.head.index ?? comparison.base.index
 			const affected = computeImpact(head, sources.map(source => source.id), PRODUCT_IMPACT_POLICY, changed, previous)

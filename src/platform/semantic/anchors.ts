@@ -4,9 +4,9 @@ import type { DerivedIndex, IndexedResource, ValidationDiagnostic, ValidationLev
 import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_NAME_PATTERN, LIFECYCLE_STATE_KEY_SEPARATOR, MAX_LIFECYCLE_MEMBER_PATH_DEPTH, lifecycleNames, resolveLifecycleStateKey, type LifecycleNames } from './lifecycle'
 
 /**
- * Rule、Clause 的錨點（P1-18；11 §7.3、§7.4、§8，21 §2、§4、§5，D95、D110、D231、D232、D235、D241、D242、D248、D250、D256、D257）。
+ * Rule 的錨點（P1-18；11 §7.3、§7.4、§8，21 §2、§4、§5，D95、D110、D231、D232、D235、D241、D242、D248、D250、D256、D257）。
  *
- * **格式**（Rule、Clause 選填，11 §7.3「寫法」；檔案是內部格式，D54）：`anchors: [{ lifecycleId, event, kind }
+ * **格式**（Rule 選填，11 §7.3「寫法」；檔案是內部格式，D54）：`anchors: [{ lifecycleId, event, kind }
  * | { lifecycleId, state, kind }, …]`。
  * - `lifecycleId` 是 Lifecycle 的內部 ID（批次寫入可以寫同一批的 `tmp:` 代號，24 §1）。
  * - `event` 是公開事件名稱（合成的 `events` 裡的名稱；單一 FSM 的轉換事件）；member 內部的事件不能錨定。
@@ -39,10 +39,10 @@ import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_NAME_PATTERN, LIFECYCLE_STAT
  *   回報 error 擋 merge」〔推得：D110、D250〕。
  * - Lifecycle 已軟刪除 → `anchor.lifecycle_deleted`（`warning`：只警告）；裡面的名稱不存在、事件不是條件事件也只算「已軟刪除」
  *   （11 §7.4〔推得：D110〕），訊息裡列出來。
- * - Rule、Clause 本身已軟刪除（或所在的 Feature、Contract 已軟刪除）時，`error` 降成 `warning`（21 §4〔共識：D257〕〔推得：D257〕）。
+ * - Rule 本身已軟刪除（或所屬的 Feature 已軟刪除）時，`error` 降成 `warning`（21 §4〔共識：D257〕〔推得：D257〕）。
  *
  * **條件事件沒有 condition Rule**（11 §7.3「每個條件事件都要連到一條 condition Rule」、§7.4，D232），{@link conditionEventFindings}：
- * 沒有軟刪除的 Lifecycle 裡，外殼標成條件事件的每個公開事件，要有至少一條沒有軟刪除的 Rule 或 Clause 用 `condition` 錨定它；沒有的
+ * 沒有軟刪除的 Lifecycle 裡，外殼標成條件事件的每個公開事件，要有至少一條沒有軟刪除的 Rule 用 `condition` 錨定它；沒有的
  * 產生 `lifecycle.condition_event_unanchored`。照 D241 是建議性診斷（`advisory`）：不擋寫入和 merge，在交接範圍內列進
  * `readiness.advisory`（18 §2.1）。帶 `guards[]` 的決策表一定伴隨同一個事件的 condition 錨點（上面的寫入檢查），所以不另外算。
  *
@@ -70,7 +70,7 @@ export const ANCHOR_TARGETS: Readonly<Record<AnchorKind, readonly AnchorTargetTy
 
 export type Anchor = Readonly<{ lifecycleId: string; kind: AnchorKind } & ({ event: string; state?: never } | { state: string; event?: never })>
 
-/** 一條 Rule、Clause 最多幾個錨點（實作的上限，和關係目標的上限相同的量級；不是規格）。 */
+/** 一條 Rule 最多幾個錨點（實作的上限，和關係目標的上限相同的量級；不是規格）。 */
 export const MAX_ANCHORS = 1000
 
 /** 結構性引用的名稱（衍生索引、Impact）。 */
@@ -96,7 +96,7 @@ function anchorKey(anchor: Readonly<Record<string, unknown>>): string {
 }
 
 /**
- * Rule、Clause 選填的 `anchors` 的格式（寫入時拒絕的錯誤，11 §2、§7.3）。`holder` 是 Rule 或 Clause 的內容，`path` 是它的位置。
+ * Rule 選填的 `anchors` 的格式（寫入時拒絕的錯誤，11 §2、§7.3）。`holder` 是 Rule 的內容，`path` 是它的位置。
  * 沒有寫 `anchors` 時沒有診斷。
  */
 export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, path = ''): readonly Diagnostic[] {
@@ -105,7 +105,7 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 	const list = holder.anchors
 	if (!Array.isArray(list)) return [{ code: 'semantic.invalid_value', path: at, message: 'anchors is a list of { lifecycleId, event, kind } or { lifecycleId, state, kind } (11 §7.3).' }]
 	if (list.length === 0) return [{ code: 'semantic.required', path: at, message: 'anchors needs at least one anchor; leave it out instead.' }]
-	if (list.length > MAX_ANCHORS) return [{ code: 'semantic.too_many_anchors', path: at, message: `anchors has ${list.length} entries; a Rule or Clause has at most ${MAX_ANCHORS}.` }]
+	if (list.length > MAX_ANCHORS) return [{ code: 'semantic.too_many_anchors', path: at, message: `anchors has ${list.length} entries; a Rule has at most ${MAX_ANCHORS}.` }]
 	const issues: Diagnostic[] = []
 	const seen = new Set<string>()
 	for (const [index, item] of list.entries()) {
@@ -153,7 +153,7 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 	return issues
 }
 
-/** 一條 Rule、Clause 的 condition 錨點：事件名稱 → 錨定的 Lifecycle ID（格式不合法的筆略過；用 `Map`，事件名稱可以是 `constructor` 這類名稱）。 */
+/** 一條 Rule 的 condition 錨點：事件名稱 → 錨定的 Lifecycle ID（格式不合法的筆略過；用 `Map`，事件名稱可以是 `constructor` 這類名稱）。 */
 function conditionAnchorEvents(anchors: unknown): ReadonlyMap<string, ReadonlySet<string>> {
 	const events = new Map<string, Set<string>>()
 	for (const item of Array.isArray(anchors) ? anchors : []) {
@@ -166,8 +166,8 @@ function conditionAnchorEvents(anchors: unknown): ReadonlyMap<string, ReadonlySe
 }
 
 /**
- * 決策表的 `guards[].event` 要是同一條 Rule、Clause 的 condition 錨點的事件（11 §8；寫入時拒絕〔推得：11 §2、§8〕）。`holder` 是
- * Rule 或 Clause 的內容。決策表本身的格式在 `decision-table.ts` 檢查，這裡只看格式上像 guard 的筆。
+ * 決策表的 `guards[].event` 要是同一條 Rule 的 condition 錨點的事件（11 §8；寫入時拒絕〔推得：11 §2、§8〕）。`holder` 是
+ * Rule 的內容。決策表本身的格式在 `decision-table.ts` 檢查，這裡只看格式上像 guard 的筆。
  * - 沒有對應的 condition 錨點 → `semantic.decision_table_guard_unanchored`。
  * - 同一個事件名稱有兩個以上 Lifecycle 的 condition 錨點 → `semantic.decision_table_guard_ambiguous`：guard 只寫事件名稱，分不出指的是
  *   哪一個 Lifecycle 的條件事件；同一個節點本身的不一致，和沒有錨點同樣在寫入時拒絕〔推得：11 §2、§8〕。
@@ -261,9 +261,9 @@ function targetProblem(anchor: Anchor, data: JsonObject): Readonly<{ code: strin
 }
 
 export type AnchorResolveOptions = Readonly<{
-	/** Rule、Clause 內容裡 `anchors` 的位置（預設 `/anchors`）。 */
+	/** Rule 內容裡 `anchors` 的位置（預設 `/anchors`）。 */
 	at?: string
-	/** Rule、Clause 本身（或所在的資源）已軟刪除：`error` 降成 `warning`（D257）。 */
+	/** Rule 實際上已軟刪除（本身或所屬的 Feature）：`error` 降成 `warning`（D257）。 */
 	sourceDeleted?: boolean
 }>
 
@@ -289,16 +289,14 @@ export function resolveAnchors(anchors: readonly Anchor[], lifecycleOf: (id: str
 
 // ---- 衍生索引 ----
 
-/** 一個錨點和持有它的 Rule、Clause（{@link anchoredNodes}）。 */
+/** 一個錨點和持有它的 Rule（{@link anchoredNodes}）。 */
 export type AnchoredNode = Readonly<{
 	nodeId: string
-	nodeKind: 'rule' | 'clause'
-	/** 所在的 Feature、Contract。 */
-	owner: string
+	nodeKind: 'rule'
 	file: string
-	/** 錨點在檔案裡的位置（`/rules/2/anchors/0`）。 */
+	/** 錨點在 Rule 檔案裡的位置（`/anchors/0`）。 */
 	path: string
-	/** Rule、Clause 實際上已軟刪除（自己的刪除標記，或所在的資源已軟刪除）。 */
+	/** Rule 實際上已軟刪除（自己的刪除標記，或所屬的 Feature 已軟刪除，11 §2〔推得：D58、D321〕）。 */
 	deleted: boolean
 	anchor: Anchor
 }>
@@ -306,7 +304,7 @@ export type AnchoredNode = Readonly<{
 const anchoredCache = new WeakMap<DerivedIndex, ReadonlyMap<string, readonly AnchoredNode[]>>()
 
 /**
- * 衍生索引裡所有的錨點，依 Lifecycle ID 分組（包括已軟刪除的 Rule、Clause，標 `deleted`；格式不合法的錨點不列）。每份索引算一次。
+ * 衍生索引裡所有的錨點，依 Lifecycle ID 分組（包括已軟刪除的 Rule，標 `deleted`；格式不合法的錨點不列）。每份索引算一次。
  * 依檔案、位置排序。
  */
 export function anchoredNodes(index: DerivedIndex): ReadonlyMap<string, readonly AnchoredNode[]> {
@@ -314,23 +312,25 @@ export function anchoredNodes(index: DerivedIndex): ReadonlyMap<string, readonly
 	if (found) return found
 	const map = new Map<string, AnchoredNode[]>()
 	for (const resource of index.resources) {
-		const field = resource.kind === 'feature' ? 'rules' : resource.kind === 'contract' ? 'clauses' : undefined
-		if (!field || !Array.isArray(resource.data[field])) continue
-		for (const [position, item] of (resource.data[field] as unknown[]).entries()) {
-			if (!isRecord(item) || !isUuidV7(item.id)) continue
-			for (const [index, anchor] of anchorsOf(item).entries()) {
-				const entry: AnchoredNode = { nodeId: item.id, nodeKind: field === 'rules' ? 'rule' : 'clause', owner: resource.id, file: resource.file, path: `/${field}/${position}/anchors/${index}`, deleted: resource.deleted || item.deleted === true, anchor }
-				const list = map.get(anchor.lifecycleId)
-				if (list) list.push(entry)
-				else map.set(anchor.lifecycleId, [entry])
-			}
+		if (resource.kind !== 'rule' || !isUuidV7(resource.id)) continue
+		const deleted = resourceDeleted(index, resource)
+		for (const [position, anchor] of anchorsOf(resource.data).entries()) {
+			const entry: AnchoredNode = { nodeId: resource.id, nodeKind: 'rule', file: resource.file, path: `/anchors/${position}`, deleted, anchor }
+			const list = map.get(anchor.lifecycleId)
+			if (list) list.push(entry)
+			else map.set(anchor.lifecycleId, [entry])
 		}
 	}
 	anchoredCache.set(index, found = map)
 	return found
 }
 
-/** 錨定在一個 Lifecycle 上的 Rule、Clause（包括已軟刪除的）。 */
+/** 資源實際上已軟刪除（衍生索引的節點狀態：Rule 包括所屬的 Feature 已軟刪除，11 §2〔推得：D58、D321〕）。 */
+export function resourceDeleted(index: DerivedIndex, resource: IndexedResource): boolean {
+	return resource.deleted || index.resolve(resource.id).some(node => node.file === resource.file && node.deleted)
+}
+
+/** 錨定在一個 Lifecycle 上的 Rule（包括已軟刪除的）。 */
 export function anchorsOnLifecycle(index: DerivedIndex, lifecycleId: string): readonly AnchoredNode[] {
 	return anchoredNodes(index).get(lifecycleId) ?? []
 }
@@ -344,11 +344,11 @@ export function isDerivableAnchor(anchor: Anchor): boolean {
 	return typeof anchor.event === 'string' ? anchor.kind === 'permission' || anchor.kind === 'invariant' : anchor.kind === 'invariant'
 }
 
-export type LifecycleAnchorEntry = Readonly<{ nodeId: string; nodeKind: 'rule' | 'clause'; kind: AnchorKind }>
+export type LifecycleAnchorEntry = Readonly<{ nodeId: string; nodeKind: 'rule'; kind: AnchorKind }>
 
 /**
  * 一個 Lifecycle 的錨點對照（18 §2.1 的 `anchors: { [event|state]: ruleRef[] }`、24 §1 讀取工具的「錨點對照」）：每個事件、狀態錨定的
- * Rule、Clause 和種類。只列沒有軟刪除的 Rule、Clause（讀取、交接預設排除已刪除的節點，D252）；key 依字典序，每個 key 底下依檔案、
+ * Rule 和種類。只列沒有軟刪除的 Rule（讀取、交接預設排除已刪除的節點）；key 依字典序，每個 key 底下依檔案、
  * 位置排列。名稱解析不到的錨點照樣列出（D110 的診斷另外報）。
  *
  * 事件、狀態名稱可以是 `constructor`、`toString` 這類 `Object.prototype` 上也有的名稱（camelCase、merifold 也接受），所以先用 `Map`
@@ -384,24 +384,17 @@ function indexedLifecycle(index: DerivedIndex, id: string): AnchorLifecycle {
 }
 
 /**
- * 一個 Feature、Contract 裡每條 Rule、Clause 的錨點在這份索引上的 D110 診斷（`validate` 用，`index-contributors.ts`）。格式不合法的
- * 已經在 schema 診斷裡，不重複解析。
+ * 一條 Rule 的錨點在這份索引上的 D110 診斷（`validate` 用，`index-contributors.ts`）。格式不合法的已經在 schema 診斷裡，不重複解析。
+ * Rule 實際上已軟刪除時 `error` 降成 `warning`（D257）。
  */
-export function anchorFindingsIn(resource: IndexedResource, field: 'rules' | 'clauses', index: DerivedIndex): readonly ValidationDiagnostic[] {
-	const list = resource.data[field]
-	if (!Array.isArray(list)) return []
-	const found: ValidationDiagnostic[] = []
-	for (const [position, item] of list.entries()) {
-		if (!isRecord(item)) continue
-		const anchors = anchorsOf(item)
-		if (anchors.length === 0) continue
-		const findings = resolveAnchors(anchors, id => indexedLifecycle(index, id), { at: `/${field}/${position}/anchors`, sourceDeleted: resource.deleted || item.deleted === true })
-		for (const finding of findings) {
-			const anchor = anchors[Number(finding.path.split('/')[4])]
-			found.push({ ...finding, file: resource.file, ...(typeof item.id === 'string' ? { node: item.id } : {}), ...(anchor ? { target: anchor.lifecycleId } : {}) })
-		}
-	}
-	return found
+export function anchorFindingsIn(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
+	const anchors = anchorsOf(resource.data)
+	if (anchors.length === 0) return []
+	const findings = resolveAnchors(anchors, id => indexedLifecycle(index, id), { sourceDeleted: resourceDeleted(index, resource) })
+	return findings.map((finding) => {
+		const anchor = anchors[Number(finding.path.split('/')[2])]
+		return { ...finding, file: resource.file, node: resource.id, ...(anchor ? { target: anchor.lifecycleId } : {}) }
+	})
 }
 
 /**
@@ -426,7 +419,7 @@ export function conditionEventFindings(resource: IndexedResource, index: Derived
 			path: jsonPointer(jsonPointer('/events', event), 'condition'),
 			file: resource.file,
 			node: resource.id,
-			message: `The condition event ${event} has no condition Rule: anchor a Rule or Clause to it with { lifecycleId: "${resource.id}", event: "${event}", kind: "condition" } (11 §7.3, D232).`,
+			message: `The condition event ${event} has no condition Rule: anchor a Rule to it with { lifecycleId: "${resource.id}", event: "${event}", kind: "condition" } (11 §7.3, D232).`,
 		})
 	}
 	return found

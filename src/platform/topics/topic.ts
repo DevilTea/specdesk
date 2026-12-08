@@ -181,9 +181,8 @@ export const TOPIC_INDEX_CONTRIBUTOR: IndexContributor = Object.freeze({
 	directory: TOPIC_DIRECTORY,
 	extract: (resource: IndexedResource): ContributedResource => ({
 		diagnostics: validateTopicData(resource.data),
-		nodes: [],
 		references: topicAssetRefs(resource.data).flatMap((target, index) => isUuidV7(target)
-			? [{ source: resource.id, path: `/${TOPIC_REFERENCES_FIELD}/${index}`, relation: TOPIC_REFERENCES_RELATION, category: 'structural' as const, target, allowed: REFERENCE_TARGET_KINDS }]
+			? [{ path: `/${TOPIC_REFERENCES_FIELD}/${index}`, relation: TOPIC_REFERENCES_RELATION, category: 'structural' as const, target, allowed: REFERENCE_TARGET_KINDS }]
 			: []),
 	}),
 })

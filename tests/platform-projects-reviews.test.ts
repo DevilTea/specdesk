@@ -66,7 +66,10 @@ async function seed(workspace: string): Promise<void> {
 	await mkdir(join(workspace, 'topics'), { recursive: true })
 	await writeFile(join(workspace, 'topics', `${TOPIC}.json`), resourceJsonBytes({ id: TOPIC, title: '收藏', status: 'active' }))
 	await mkdir(join(workspace, 'semantic', 'features'), { recursive: true })
-	await writeFile(join(workspace, 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏專案', summary: '收藏常用的專案', rules: [{ id: R0, statement: '收藏最多 50 個' }, { id: R1, statement: '收藏的順序可以調整' }] }))
+	await mkdir(join(workspace, 'semantic', 'rules'), { recursive: true })
+	await writeFile(join(workspace, 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏專案', summary: '收藏常用的專案' }))
+	await writeFile(join(workspace, 'semantic', 'rules', `${R0}.json`), resourceJsonBytes({ id: R0, parent: FEATURE, rank: 'a2', statement: '收藏最多 50 個' }))
+	await writeFile(join(workspace, 'semantic', 'rules', `${R1}.json`), resourceJsonBytes({ id: R1, parent: FEATURE, rank: 'a4', statement: '收藏的順序可以調整' }))
 }
 
 describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, (kind) => {
@@ -464,8 +467,8 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		const pm = await h.member('pm')
 		const qa = await h.member('qa')
 		const opened = await h.service.open(h.projectId, { title: '改 Rule 加一張圖' }, pm)
-		const feature = await h.semantic.node(h.projectId, opened.id, FEATURE, pm)
-		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: R0, data: { statement: '收藏最多 100 個' } }], expectedRevisions: { [FEATURE]: feature.resource.revision } }, pm)
+		const rule = await h.semantic.node(h.projectId, opened.id, R0, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: R0, data: { statement: '收藏最多 100 個' } }], expectedRevisions: { [R0]: rule.resource.revision } }, pm)
 		const thread = await h.reviews.open(h.projectId, { anchor: { changeSetId: opened.id }, body: '上限的理由？' }, pm)
 		await h.assets.upload(h.projectId, opened.id, { name: 'sketch.png', mediaType: 'image/png', contentBase64: PNG.toString('base64') }, pm)
 		// QA 有 test.finalize、fixture.finalize，沒有 semantic.finalize：加了 Asset 也不能 dismiss。
@@ -505,8 +508,8 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R0, topicId: TOPIC }, at, body: 'x' }, pm))).toMatchObject({ code: 'review.invalid_input' })
 		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R0 }, at, body: '   ' }, pm))).toMatchObject({ code: 'review.invalid_input' })
 		// 軟刪除的 Rule 仍然解析得到（D58），記成 `deleted`。
-		const feature = await h.semantic.node(h.projectId, opened.id, FEATURE, pm)
-		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'delete', id: R1 }], expectedRevisions: { [FEATURE]: feature.resource.revision } }, pm)
+		const rule = await h.semantic.node(h.projectId, opened.id, R1, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'delete', id: R1 }], expectedRevisions: { [R1]: rule.resource.revision } }, pm)
 		const onDeleted = await h.reviews.open(h.projectId, { anchor: { node: R1 }, at, body: '為什麼刪掉' }, pm)
 		expect(onDeleted.thread.anchorKind).toBe('rule')
 		expect(onDeleted.message.seen).toMatchObject({ anchor: 'deleted' })
@@ -529,8 +532,8 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		const first = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { changeSetId: opened.id }, body: '上限太低' }, pm)
 		expect(first.message.seen).toEqual({ changeSetId: opened.id, branch: null, commit: before.head.commit, writeSequence: 0, anchor: 'present', digest: pinDigests(before.head.index, PRODUCT_IMPACT_POLICY).get(R0) })
 		// 改了 Rule 之後的回覆看到新的 digest；main 上還是舊的。
-		const feature = await h.semantic.node(h.projectId, opened.id, FEATURE, pm)
-		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: R0, data: { statement: '收藏最多 100 個' } }], expectedRevisions: { [FEATURE]: feature.resource.revision } }, pm)
+		const rule = await h.semantic.node(h.projectId, opened.id, R0, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: R0, data: { statement: '收藏最多 100 個' } }], expectedRevisions: { [R0]: rule.resource.revision } }, pm)
 		const after = await h.service.compareIndexes(h.projectId, opened.id, pm, PRODUCT_WORKSPACE_INDEX)
 		const reply = await h.reviews.reply(h.projectId, first.thread.id, { body: '改成 100 了', at: { changeSetId: opened.id } }, pm)
 		expect(reply.message.seen).toMatchObject({ changeSetId: opened.id, commit: after.head.commit, writeSequence: 1, anchor: 'present' })
@@ -663,14 +666,13 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		expect(await refusal(h.reviews.get(h.projectId, opened.thread.id, pm, { cursor: 'x' }))).toMatchObject({ code: 'review.invalid_input' })
 	})
 
-	it('anchors a duplicated Rule ID on its copy that is not deleted (D255, like P1-05)', async () => {
-		const older = '01936b3e-7d2a-7c4e-8f00-0000000000a0'
-		const newer = '01936b3e-7d2a-7c4e-8f00-0000000000c0'
+	// 每條 Rule 一個檔案之後（D321），同一個 ID 只會因為繞過服務的檔案出現在兩個集合裡（validate 報 `validation.duplicate_id`）。
+	it('anchors a duplicated ID on its copy that is not deleted (20 §7, like P1-05)', async () => {
 		const duplicate = '01936b3e-7d2a-7c4e-8f00-0000000000c1'
 		const h = await harness({ prepare: async (workspace) => {
-			// 已軟刪除的那一份在排序較前的檔案裡。
-			await writeFile(join(workspace, 'semantic', 'features', `${older}.json`), resourceJsonBytes({ id: older, title: '舊的', summary: '舊的', rules: [{ id: duplicate, statement: '舊的說法', deleted: true }] }))
-			await writeFile(join(workspace, 'semantic', 'features', `${newer}.json`), resourceJsonBytes({ id: newer, title: '新的', summary: '新的', rules: [{ id: duplicate, statement: '新的說法' }] }))
+			// 已軟刪除的那一份是 Feature 的檔案；沒有刪除的那一份是 Rule 的檔案。
+			await writeFile(join(workspace, 'semantic', 'features', `${duplicate}.json`), resourceJsonBytes({ id: duplicate, title: '舊的', summary: '舊的', deleted: true }))
+			await writeFile(join(workspace, 'semantic', 'rules', `${duplicate}.json`), resourceJsonBytes({ id: duplicate, parent: FEATURE, rank: 'a8', statement: '新的說法' }))
 		} })
 		const pm = await h.member('pm')
 		const opened = await h.reviews.open(h.projectId, { anchor: { node: duplicate }, at: { branch: 'main' }, body: '哪一個？' }, pm)

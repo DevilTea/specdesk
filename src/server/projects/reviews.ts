@@ -59,8 +59,8 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  * 加上留言的人看的是哪個版本（`at`）：
  * - `{ changeSetId }`：開啟中的變更集的 head（寫入序號一起記下）；
  * - `{ branch }`：長期分支（Workspace 設定的 `branches.longLived`，以專案預設分支上的版本為準，D166）在服務最近一次 fetch 的位置。
- * 錨點必須在那個版本解析得到（軟刪除的也算，D58）：`{ node }` 是語意節點（Story、Feature、Contract、Scenario、Lifecycle，或內嵌的
- * Rule、Clause 本身，D247）；`{ topicId }` 是主題；`{ resourceId }` 是上面沒有專用寫法的資源（範例資料、Asset、Workspace 設定等，
+ * 錨點必須在那個版本解析得到（軟刪除的也算，D58）：`{ node }` 是語意節點（Story、Feature、Rule、Scenario、Lifecycle；D321 之後
+ * Rule 是自己的資源）；`{ topicId }` 是主題；`{ resourceId }` 是上面沒有專用寫法的資源（範例資料、Asset、Workspace 設定等，
  * 27 §3〔推得：D76〕），語意節點和主題要用自己的寫法。錨定在 `{ changeSetId }` 上時版本就是那個開啟中的變更集（`at` 不寫，或寫同
  * 一個變更集）。
  *
@@ -171,7 +171,7 @@ export const DEFAULT_REVIEW_LIST_LIMIT = 100
 export const MAX_REVIEW_LIST_LIMIT = 500
 
 /** 錨點 `{ node }` 接受的種類（語意節點；Lifecycle 也屬於語意規格，D243）。 */
-const NODE_KINDS: readonly string[] = Object.freeze([...SEMANTIC_RESOURCE_KINDS, 'rule', 'clause', LIFECYCLE_RESOURCE_KIND])
+const NODE_KINDS: readonly string[] = Object.freeze([...SEMANTIC_RESOURCE_KINDS, LIFECYCLE_RESOURCE_KIND])
 
 /** 留言的人看的版本。 */
 export type ReviewAt = Readonly<{ changeSetId: string }> | Readonly<{ branch: string }>
@@ -290,7 +290,6 @@ export type ImpactConfirmationResource = Readonly<{
 	id: string
 	kind: string
 	file: string
-	owner?: string
 	category: string | null
 	deleted: boolean
 	/** 這個變更集也改到它（D149，照核准規則）：不需要確認也能 merge。 */
@@ -808,13 +807,13 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 	}
 
 	/**
-	 * 錨點在這個版本的節點（語意節點、主題或資源）；種類不合這種錨點時是 undefined。同一個 ID 有好幾份時（D255 的重複，merge 前的驗證
+	 * 錨點在這個版本的節點（語意節點、主題或資源）；種類不合這種錨點時是 undefined。同一個 ID 有好幾份時（繞過服務的檔案，merge 前的驗證
 	 * 會擋）優先取沒有軟刪除的那一份，和 P1-05 的文字引用一樣。
 	 */
 	function anchorNode(index: DerivedIndex, kind: Exclude<ReviewAnchorKind, 'change_set'>, id: string): IndexedNode | undefined {
 		const matches = (node: IndexedNode) => kind === 'node'
 			? NODE_KINDS.includes(node.kind)
-			: kind === 'topic' ? node.kind === TOPIC_RESOURCE_KIND : !node.embedded && !NODE_KINDS.includes(node.kind) && node.kind !== TOPIC_RESOURCE_KIND
+			: kind === 'topic' ? node.kind === TOPIC_RESOURCE_KIND : !NODE_KINDS.includes(node.kind) && node.kind !== TOPIC_RESOURCE_KIND
 		const nodes = index.resolve(id).filter(matches)
 		return nodes.find(node => !node.deleted) ?? nodes[0]
 	}
@@ -1235,17 +1234,16 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 	function listedOf(node: AffectedNode): ImpactListedNode {
 		const via = new Map<string, ImpactListedNode['via'][number]>()
 		for (const item of node.via) via.set(`${item.changed}\u0000${item.relation}\u0000${item.direction}`, { changed: item.changed, relation: item.relation, direction: item.direction })
-		return { id: node.id, kind: node.kind, file: node.file, ...(node.owner === undefined ? {} : { owner: node.owner }), deleted: node.deleted, via: [...via.values()] }
+		return { id: node.id, kind: node.kind, file: node.file, deleted: node.deleted, via: [...via.values()] }
 	}
 
-	/** 上游節點的種類和分類（內嵌節點用所在資源的種類算；head 沒有時看 base）。 */
+	/** 上游節點的種類和分類（head 沒有時看 base）。 */
 	function upstreamFor(now: ImpactNow, ids: readonly string[]): readonly ImpactUpstream[] {
 		return ids.map((id) => {
 			for (const index of [now.comparison.head.index, now.comparison.base.index]) {
-				const found = index.resolve(id).find(item => !item.embedded) ?? index.resolve(id)[0]
+				const found = index.resolve(id)[0]
 				if (!found) continue
-				const ownerKind = found.owner === undefined ? found.kind : (index.resolve(found.owner).find(item => !item.embedded)?.kind ?? found.kind)
-				return { id, kind: found.kind, category: policy.categoryOf(ownerKind) }
+				return { id, kind: found.kind, category: policy.categoryOf(found.kind) }
 			}
 			return { id, kind: 'unknown', category: null }
 		})
@@ -1798,7 +1796,6 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 						id: item.node.id,
 						kind: item.node.kind,
 						file: item.node.file,
-						...(item.node.owner === undefined ? {} : { owner: item.node.owner }),
 						category: item.node.category,
 						deleted: item.node.deleted,
 						changed: item.node.changed,

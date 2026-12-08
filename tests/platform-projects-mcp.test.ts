@@ -644,7 +644,8 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			const changeSetId = (await tool(client, 'open_change_set', { title: '語意規格' })).body.changeSet.id as string
 			const steps = [{ keyword: 'when', text: '送出表單' }, { keyword: 'then', text: '看到結果' }]
 			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [
-				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '表單', summary: '送出表單', rules: [{ statement: '標題必填', alias: 'tmp:r' }] } },
+				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '表單', summary: '送出表單' } },
+				{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '標題必填' } },
 				{ op: 'create', kind: 'scenario', data: { title: '送出', steps, demonstrates: ['tmp:r'] } },
 			] })
 			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true, changeSet: { writeSequence: 1 }, aliases: { 'tmp:f': expect.any(String), 'tmp:r': expect.any(String) } } })
@@ -653,9 +654,9 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			const ruleId = written.body.aliases['tmp:r'] as string
 
 			const outline = await tool(client, 'get_semantic_outline', { changeSetId, kinds: ['feature'] })
-			expect(outline.body.entries).toEqual([expect.objectContaining({ id: featureId, title: '表單', rules: [{ id: ruleId, kind: 'rule', statement: '標題必填' }] })])
+			expect(outline.body.entries).toEqual([expect.objectContaining({ id: featureId, title: '表單', rules: [{ id: ruleId, revision: expect.any(String), rank: expect.any(String), statement: '標題必填' }] })])
 			const node = await tool(readerClient, 'get_semantic_node', { changeSetId, id: ruleId })
-			expect(node).toMatchObject({ isError: false, body: { node: { kind: 'rule', id: ruleId, data: { statement: '標題必填' } }, resource: { kind: 'feature', id: featureId } } })
+			expect(node).toMatchObject({ isError: false, body: { node: { kind: 'rule', id: ruleId, data: { parent: featureId, statement: '標題必填' } }, resource: { kind: 'rule', id: ruleId } } })
 			expect((await tool(client, 'search_semantic_nodes', { changeSetId, query: '送出' })).body.matches.map((match: Json) => match.kind)).toEqual(['feature', 'scenario'])
 
 			// Workbench 的 HTTP 讀取：同一個服務、同一份內容；沒有寫入的路由（D9）。
@@ -669,12 +670,17 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 
 			// 移動 Rule 到新的 Feature（同一批用代號），ID 不變；沒帶 expectedRevisions 時整批拒絕。
 			const move = [
-				{ op: 'create', kind: 'feature', alias: 'tmp:g', data: { title: '另一個', summary: 'g', rules: [] } },
-				{ op: 'move', id: ruleId, to: 'tmp:g' },
+				{ op: 'create', kind: 'feature', alias: 'tmp:g', data: { title: '另一個', summary: 'g' } },
+				{ op: 'move', id: ruleId, parent: 'tmp:g' },
 			]
 			expect(await tool(client, 'write_semantic_nodes', { changeSetId, operations: move })).toMatchObject({ isError: true, body: { code: 'semantic.revision_conflict', diagnostics: [{ code: 'semantic.expected_revision_required' }] } })
-			const moved = await tool(client, 'write_semantic_nodes', { changeSetId, operations: move, expectedRevisions: { [featureId]: node.body.resource.revision } })
-			expect(moved, JSON.stringify(moved.body)).toMatchObject({ isError: false, body: { written: true, changeSet: { writeSequence: 2 }, operations: [{ op: 'create' }, { op: 'move', kind: 'rule', id: ruleId, owner: { id: moved.body.aliases['tmp:g'] } }] } })
+			// F-01 驗收 (6)：批次寫入沒有 `owner` 參數，也不接受呼叫端寫的 `rank`（位置用 `place`，24 §1 的推得）；輸入檢查就拒絕。
+			expect(await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'create', kind: 'rule', owner: featureId, data: { statement: '舊的寫法' } }] })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'move', id: ruleId, to: featureId }] })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'create', kind: 'rule', data: { parent: featureId, rank: 'a2', statement: '自己寫 rank' } }] })).toMatchObject({ isError: true, body: { code: 'semantic.invalid_node', diagnostics: [{ code: 'semantic.rank_assigned_by_tool', path: '/operations/0/data/rank' }] } })
+			const moved = await tool(client, 'write_semantic_nodes', { changeSetId, operations: move, expectedRevisions: { [ruleId]: node.body.resource.revision } })
+			expect(moved, JSON.stringify(moved.body)).toMatchObject({ isError: false, body: { written: true, changeSet: { writeSequence: 2 }, operations: [{ op: 'create' }, { op: 'move', kind: 'rule', id: ruleId }] } })
+			expect((await tool(client, 'get_semantic_node', { changeSetId, id: ruleId })).body.node.data).toMatchObject({ parent: moved.body.aliases['tmp:g'] })
 			// 代號沒有定義：整批拒絕；超過上限的批次在輸入檢查就拒絕。
 			expect(await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'relate', id: 'tmp:nowhere', relation: 'motivates', add: [featureId] }] })).toMatchObject({ isError: true, body: { code: 'semantic.invalid_batch', diagnostics: [{ code: 'semantic.alias_undefined', path: '/operations/0/id' }] } })
 			const many = Array.from({ length: 201 }, () => ({ op: 'delete', id: featureId }))
@@ -715,7 +721,8 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			const changeSetId = (await tool(client, 'open_change_set', { title: 'Impact' })).body.changeSet.id as string
 			const steps = [{ keyword: 'when', text: '送出' }, { keyword: 'then', text: '看到' }]
 			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [
-				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '表單', summary: '送出表單', rules: [{ statement: '標題必填', alias: 'tmp:r' }] } },
+				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '表單', summary: '送出表單' } },
+				{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '標題必填' } },
 				{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '送出', steps, demonstrates: ['tmp:r'] } },
 			] })
 			const [featureId, ruleId, scenarioId] = (['tmp:f', 'tmp:r', 'tmp:s'] as const).map(alias => written.body.aliases[alias] as string)
@@ -774,7 +781,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 
 			const steps = [{ keyword: 'given', text: '有三個專案' }, { keyword: 'when', text: '打開列表' }, { keyword: 'then', text: '看到三個' }]
 			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [
-				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '專案列表', summary: '列出專案', rules: [] } },
+				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '專案列表', summary: '列出專案' } },
 				{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '列出', steps, demonstrates: ['tmp:f'], fixtures: [fixtureId] } },
 			] })
 			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true, validation: [] } })
@@ -810,7 +817,8 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			const changeSetId = (await tool(client, 'open_change_set', { title: '改名' })).body.changeSet.id as string
 			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [
 				{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: { subject: { title: '門', summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } }, states: { closed: { narrative: '門關著' } } } },
-				{ op: 'create', kind: 'feature', data: { title: '門', summary: '門的規則', rules: [{ statement: '關著的門擋風', alias: 'tmp:r', anchors: [{ lifecycleId: 'tmp:door', state: 'closed', kind: 'invariant' }] }] } },
+				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: '門的規則' } },
+				{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '關著的門擋風', anchors: [{ lifecycleId: 'tmp:door', state: 'closed', kind: 'invariant' }] } },
 			] })
 			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false })
 			const lifecycleId = written.body.aliases['tmp:door'] as string
@@ -911,7 +919,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(await tool(semanticClient, 'create_topic', { changeSetId, title: 'x' })).toMatchObject({ isError: true, body: { code: 'auth.scope_denied', requiredKeys: ['topic.write'] } })
 
 			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [
-				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '收藏', summary: '收藏專案', rules: [], derivedFrom: [topicId] } },
+				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '收藏', summary: '收藏專案', derivedFrom: [topicId] } },
 			] })
 			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true, validation: [] } })
 			const featureId = written.body.aliases['tmp:f'] as string

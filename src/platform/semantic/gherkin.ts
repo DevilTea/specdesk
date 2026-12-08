@@ -9,17 +9,17 @@ import { DERIVED_COVERAGES, deriveLifecyclePaths, type DerivedCoverage, type Der
 import { eventPathOf } from './event-path'
 import { DEFAULT_GHERKIN_LANGUAGE, GHERKIN_KEYWORDS, isGherkinLanguage, type GherkinKeywords } from './gherkin-keywords'
 import { validateLifecycleData, type LifecycleData } from './lifecycle'
-import { embeddedNodes, LIFECYCLE_RESOURCE_KIND, validateSemanticData, type ScenarioData, type ScenarioStep, type SemanticResourceKind, type StepKeyword } from './schema'
+import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, validateSemanticData, type ScenarioData, type ScenarioStep, type SemanticResourceKind, type StepKeyword } from './schema'
 
 /**
- * Gherkin 的最小匯出（P1-06；11 §2「第 1 階段的最小匯出」，D59、D66、D250、D252）。
+ * Gherkin 的最小匯出（P1-06、F-01；11 §2「第 1 階段的最小匯出」，D59、D66、D250、D336）。
  *
- * - 範圍是一個 Feature 或一個 Contract，產生一個 `.feature` 檔；`Feature:` 標頭用 Feature 或 Contract 的 title。
- * - 內容是 `demonstrates` 範圍內的手寫 Scenario：範圍是 Feature 本身和它沒有刪除的 Rule，或 Contract 本身和它沒有刪除的
- *   Clause（D252：匯出預設排除已刪除的節點）。只指向已刪除的 Rule、Clause 的 Scenario 不在範圍內；已軟刪除的 Scenario 不列出。
+ * - 範圍是一個 Feature（D336 之後沒有 Contract），產生一個 `.feature` 檔；`Feature:` 標頭用 Feature 的 title。
+ * - 內容是 `demonstrates` 範圍內的手寫 Scenario：範圍是 Feature 本身和它沒有刪除的 Rule（`parent` 是這個 Feature 的 Rule，D321；
+ *   匯出預設排除已刪除的節點）。只指向已刪除的 Rule 的 Scenario 不在範圍內；已軟刪除的 Scenario 不列出。
  * - 每個 Scenario 前面是 `@spec:id:<id>`，接著每個 `demonstrates` 目標一個 `@spec:demonstrates:<id>`，依 ID 排序；只有這兩種
- *   tag，寫法和 spec-tool 相同（`src/v1/scenario.ts` 的 `renderMetadata`）。已軟刪除的目標（Feature、Contract 和它們裡面的
- *   Rule、Clause）不列；範圍以外、沒有刪除的目標照列（11 §2〔推得：D252〕），不存在的目標也照列（之後由 validate 標出）。
+ *   tag，寫法和 spec-tool 相同（`src/v1/scenario.ts` 的 `renderMetadata`）。已軟刪除的目標（Feature 和實際上已刪除的 Rule：自己帶
+ *   刪除標記，或所屬的 Feature 已軟刪除）不列；範圍以外、沒有刪除的目標照列（11 §2〔推得：D252〕），不存在的目標也照列（之後由 validate 標出）。
  * - 版面照 spec-tool 產生的檔案：標頭後面直接接第一個 Scenario，Scenario 之間空一行；tag 和 `Scenario:` 縮排 2 格、步驟縮排
  *   4 格，結尾有換行。Scenario 依 ID（UUIDv7，建立的順序）排序，同樣的內容一律產生同樣的位元組。
  * - 關鍵字語言是參數，預設英文，只接受 Gherkin 官方支援的語言代碼（`gherkin-keywords.ts`）；英文以外的檔案第一行是
@@ -31,19 +31,19 @@ import { embeddedNodes, LIFECYCLE_RESOURCE_KIND, validateSemanticData, type Scen
  *   `Lè sa a `）拒絕匯出（`gherkin.ambiguous_step`，帶步驟的位置），不產生讀回來意思不同的檔案（{@link ambiguousSteps}）。
  *
  * 步驟順序在寫入時就檢查（D250），正常情況下匯出不會遇到不合法的內容。繞過服務修改的檔案：
- * - 範圍本身（Feature、Contract）讀不懂或不合法，或範圍內的 Scenario 讀得懂但不合法：整個匯出拒絕（`gherkin.invalid_source`），
+ * - 範圍本身（Feature 和它的 Rule）讀不懂或不合法，或範圍內的 Scenario 讀得懂但不合法：整個匯出拒絕（`gherkin.invalid_source`），
  *   給測試工具的檔案不會少了 Scenario；
- * - 讀不懂的 Scenario、Feature、Contract 檔案不擋匯出（一個壞掉的檔案不擋其他資源，D110），但列在回應的 `diagnostics`
+ * - 讀不懂的 Scenario、Feature、Rule 檔案不擋匯出（一個壞掉的檔案不擋其他資源，D110），但列在回應的 `diagnostics`
  *   （`gherkin.unreadable_source`），不默默略過。
  *
- * Feature、Contract 的 title 只能一行，寫入時就拒絕多行（D253），所以 `Feature:` 標頭一定是一行；繞過服務改成多行的檔案
+ * Feature 的 title 只能一行，寫入時就拒絕多行（D253），所以 `Feature:` 標頭一定是一行；繞過服務改成多行的檔案
  * 照上面的規則不通過內容檢查，回 `gherkin.invalid_source`。
  *
  * 長期分支上的內容等交接（P1-16）需要讀 Git 物件時一起做（11 §2〔推得：D250〕），第 1 階段只從變更集讀。
  *
  * **模型衍生的 Scenario**（P1-22；11 §2「由參數另外要求，輸出成另一個檔案」、§7.5，D231、D250）：`derived` 為 true 時，在手寫
  * Scenario 的檔案之後，範圍牽涉的每個 Lifecycle 各加一個檔案 `<Lifecycle ID>.derived.feature`（{@link renderDerivedFeatureFile}）。
- * - 範圍牽涉的 Lifecycle（照 18 §2.1 交接的展開規則〔共識：D285〕）：範圍內沒有刪除的 Rule、Clause 的錨點和
+ * - 範圍牽涉的 Lifecycle（照 18 §2.1 交接的展開規則〔共識：D285〕）：範圍內沒有刪除的 Rule 的錨點和
  *   決策表條件引用的 Lifecycle，加上這次匯出的手寫 Scenario 的 `eventPath` 引用的 Lifecycle；依 ID 排序。
  * - 不存在、已軟刪除（D252）的 Lifecycle 不輸出，列在 `diagnostics`（`gherkin.derived_skipped`）；讀不懂的檔案照上面的規則列
  *   `gherkin.unreadable_source`。外殼或模型不合法（繞過服務的修改）時整個匯出拒絕（`gherkin.invalid_source`），和手寫 Scenario
@@ -54,7 +54,6 @@ import { embeddedNodes, LIFECYCLE_RESOURCE_KIND, validateSemanticData, type Scen
  * - 步驟寫出來會被讀成另一個關鍵字時，和手寫 Scenario 一樣拒絕（`gherkin.ambiguous_step`）。
  */
 
-export type GherkinScopeKind = 'feature' | 'contract'
 
 /** 匯出要讀的內容：變更集的唯讀檢視（`ChangeSetReader`）或儲存引擎都符合。 */
 export type GherkinSource = Readonly<{
@@ -84,7 +83,7 @@ export type GherkinExport = Readonly<{
 	files: readonly GherkinFile[]
 	/**
 	 * 讀不懂、所以略過的檔案（`gherkin.unreadable_source`，`path` 是 Workspace 裡的路徑）：裡面的 Scenario 可能屬於這個範圍，
-	 * 讀不懂的 Feature、Contract 裡可能有已刪除的目標。明確列出來，不默默少掉。衍生的 Scenario 另外有 `gherkin.derived_*`：
+	 * 讀不懂的 Feature、Rule 可能是已刪除的目標。明確列出來，不默默少掉。衍生的 Scenario 另外有 `gherkin.derived_*`：
 	 * 沒有輸出的 Lifecycle、截斷、步驟文字退回識別名稱。
 	 */
 	diagnostics: readonly Diagnostic[]
@@ -113,10 +112,8 @@ export class GherkinExportError extends Error {
 	}
 }
 
-const SCOPE_LABEL: Readonly<Record<GherkinScopeKind, string>> = Object.freeze({ feature: 'Feature', contract: 'Contract' })
-
 export type GherkinExportInput = Readonly<{
-	kind: GherkinScopeKind
+	/** 範圍的 Feature。 */
 	id: string
 	language?: unknown
 	/** 也輸出模型衍生的 Scenario（P1-22）：`true` 或 `'true'`；`false`、`'false'` 或省略時不輸出。 */
@@ -157,30 +154,36 @@ export function gherkinLanguage(value: unknown): string {
 }
 
 /**
- * 匯出一個 Feature 或 Contract 範圍內的手寫 Scenario；`derived` 時另外輸出範圍牽涉的 Lifecycle 衍生的 Scenario。`language` 不是
+ * 匯出一個 Feature 範圍內的手寫 Scenario；`derived` 時另外輸出範圍牽涉的 Lifecycle 衍生的 Scenario。`language` 不是
  * 官方的語言代碼時丟出 `gherkin.unsupported_language`，衍生的參數不對時丟出 `gherkin.invalid_option`。
  */
 export async function exportGherkin(source: GherkinSource, input: GherkinExportInput): Promise<GherkinExport> {
 	const language = gherkinLanguage(input.language)
 	const derived = derivedRequest(input)
-	const label = SCOPE_LABEL[input.kind]
-	const notFound = () => new GherkinExportError('gherkin.node_not_found', `No ${label} ${input.id} in this change set.`)
+	const notFound = () => new GherkinExportError('gherkin.node_not_found', `No Feature ${input.id} in this change set.`)
 	if (!isUuidV7(input.id)) throw notFound()
-	const owner = await readable(() => source.collection(input.kind).read(input.id))
+	const owner = await readable(() => source.collection('feature').read(input.id))
 	if (!owner) throw notFound()
-	if (owner.deleted) throw new GherkinExportError('gherkin.node_deleted', `The ${label} ${input.id} is deleted; deleted nodes are not exported (D252).`)
-	const ownerIssues = validateSemanticData(input.kind, owner.id, owner.data)
-	if (ownerIssues.length > 0) throw invalidSource([{ kind: input.kind, id: owner.id, issues: ownerIssues }])
+	if (owner.deleted) throw new GherkinExportError('gherkin.node_deleted', `The Feature ${input.id} is deleted; deleted nodes are not exported (D252).`)
+	const ownerIssues = validateSemanticData('feature', owner.data)
+	if (ownerIssues.length > 0) throw invalidSource([{ kind: 'feature', id: owner.id, issues: ownerIssues }])
 	const title = (owner.data.title as string).trim()
-	const scope = new Set([owner.id, ...embeddedNodes(input.kind, owner.data).filter(node => !node.deleted).map(node => node.id)])
 	const skipped: Diagnostic[] = []
-	const scenarios: (ScenarioData & Readonly<{ id: string }>)[] = []
+	const rules = await readEach(source, 'rule', skipped)
+	const own = rules.filter(rule => !rule.deleted && rule.data[RULE_PARENT_FIELD] === owner.id).sort((left, right) => compareCodeUnits(left.id, right.id))
 	const broken: Readonly<{ kind: string; id: string; issues: readonly Diagnostic[] }>[] = []
+	for (const rule of own) {
+		const issues = validateSemanticData('rule', rule.data)
+		if (issues.length > 0) broken.push({ kind: 'rule', id: rule.id, issues })
+	}
+	if (broken.length > 0) throw invalidSource(broken)
+	const scope = new Set([owner.id, ...own.map(rule => rule.id)])
+	const scenarios: (ScenarioData & Readonly<{ id: string }>)[] = []
 	for (const stored of await readEach(source, 'scenario', skipped)) {
 		if (stored.deleted) continue
 		const targets = Array.isArray(stored.data.demonstrates) ? stored.data.demonstrates : []
 		if (!targets.some(target => typeof target === 'string' && scope.has(target))) continue
-		const issues = validateSemanticData('scenario', stored.id, stored.data)
+		const issues = validateSemanticData('scenario', stored.data)
 		if (issues.length > 0) broken.push({ kind: 'scenario', id: stored.id, issues })
 		else scenarios.push({ id: stored.id, ...(stored.data as unknown as ScenarioData) })
 	}
@@ -190,23 +193,21 @@ export async function exportGherkin(source: GherkinSource, input: GherkinExportI
 	if (ambiguous.length > 0)
 		throw new GherkinExportError('gherkin.ambiguous_step', `Some steps would read back as a different keyword in ${language} (the step text starts with the rest of a longer keyword), so the file would not mean what the Scenarios say.`, ambiguous)
 	// tag 不列已軟刪除的目標（11 §2〔推得：D252〕）；範圍外、沒有刪除的目標和不存在的目標照列。
-	const deleted = await deletedTargets(source, skipped)
+	const deleted = await deletedTargets(source, rules, skipped)
 	scenarios.sort((left, right) => compareCodeUnits(left.id, right.id))
 	const tagged = scenarios.map(scenario => ({ ...scenario, demonstrates: scenario.demonstrates.filter(target => !deleted.has(target)) }))
 	const files: GherkinFile[] = [{ name: `${owner.id}.feature`, content: renderFeatureFile(title, tagged, language) }]
-	if (derived) files.push(...await derivedFiles(source, scopeLifecycles(input.kind, owner.data, scenarios), derived, language, skipped))
+	if (derived) files.push(...await derivedFiles(source, scopeLifecycles(own.map(rule => rule.data), scenarios), derived, language, skipped))
 	return { language, files, diagnostics: skipped }
 }
 
 /**
- * 範圍牽涉的 Lifecycle（照 18 §2.1 交接的展開規則，D285）：範圍內沒有刪除的 Rule、Clause 的錨點和決策表條件，加上
+ * 範圍牽涉的 Lifecycle（照 18 §2.1 交接的展開規則，D285）：範圍內沒有刪除的 Rule 的錨點和決策表條件，加上
  * 這次匯出的手寫 Scenario 的 `eventPath`。依 ID 排序。
  */
-function scopeLifecycles(kind: GherkinScopeKind, owner: Readonly<Record<string, unknown>>, scenarios: readonly ScenarioData[]): readonly string[] {
+function scopeLifecycles(rules: readonly Readonly<Record<string, unknown>>[], scenarios: readonly ScenarioData[]): readonly string[] {
 	const ids = new Set<string>()
-	const nodes = owner[kind === 'feature' ? 'rules' : 'clauses']
-	for (const node of Array.isArray(nodes) ? nodes as readonly Readonly<Record<string, unknown>>[] : []) {
-		if (node.deleted === true) continue
+	for (const node of rules) {
 		for (const anchor of anchorsOf(node)) ids.add(anchor.lifecycleId)
 		const table = node.decisionTable as DecisionTable | undefined
 		for (const condition of table?.conditions ?? []) if (isLifecycleCondition(condition)) ids.add(condition.lifecycleId)
@@ -409,16 +410,14 @@ async function readEach(source: GherkinSource, kind: SemanticResourceKind, skipp
 	return result
 }
 
-/** 已軟刪除的 Feature、Contract，和它們裡面的 Rule、Clause；沒有刪除的 Feature、Contract 裡已刪除的 Rule、Clause（D58、D252）。 */
-async function deletedTargets(source: GherkinSource, skipped: Diagnostic[]): Promise<ReadonlySet<string>> {
+/** 已軟刪除的 Feature 和實際上已刪除的 Rule（自己帶刪除標記，或所屬的 Feature 已軟刪除，11 §2〔推得：D58、D321〕）。 */
+async function deletedTargets(source: GherkinSource, rules: readonly StoredResource[], skipped: Diagnostic[]): Promise<ReadonlySet<string>> {
 	const deleted = new Set<string>()
-	for (const kind of ['feature', 'contract'] as const) {
-		for (const stored of await readEach(source, kind, skipped)) {
-			if (stored.deleted) deleted.add(stored.id)
-			for (const node of embeddedNodes(kind, stored.data)) {
-				if (stored.deleted || node.deleted) deleted.add(node.id)
-			}
-		}
+	for (const stored of await readEach(source, 'feature', skipped)) {
+		if (stored.deleted) deleted.add(stored.id)
+	}
+	for (const rule of rules) {
+		if (rule.deleted || deleted.has(String(rule.data[RULE_PARENT_FIELD]))) deleted.add(rule.id)
 	}
 	return deleted
 }

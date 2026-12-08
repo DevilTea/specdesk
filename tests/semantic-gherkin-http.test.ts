@@ -12,7 +12,6 @@ import signInRoute from '../server/api/auth/sign-in.post'
 import tokensPostRoute from '../server/api/projects/[slug]/tokens.post'
 import changeSetsPostRoute from '../server/api/projects/[slug]/change-sets.post'
 import abandonRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/abandon.post'
-import contractGherkinRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/semantic/contracts/[nodeId]/gherkin.get'
 import featureGherkinRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/semantic/features/[nodeId]/gherkin.get'
 import { generateUuidV7 } from '../src/domain/uuid-v7'
 import { resourceJsonBytes } from '../src/persistence/file-native'
@@ -33,7 +32,7 @@ import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { currentManifest } from './support/workspace-layout'
 
 // 驗收依據（P1-06，docs/plan/phase-1.md）：「匯出結果能被 `@cucumber/gherkin` 解析；tag 的寫法和 spec-tool 相同；關鍵字語言可以
-// 切換」，經過 HTTP。11 §2「第 1 階段的最小匯出」（D250）：透過 API 匯出，範圍是一個 Feature 或一個 Contract；24 §1（D250）：
+// 切換」，經過 HTTP。11 §2「第 1 階段的最小匯出」（D250、D336）：透過 API 匯出，範圍是一個 Feature（沒有 Contract）；24 §1（D250）：
 // 不另外提供 MCP 工具。讀取的權限照讀變更集（D122：所有成員都能讀；29 §3、22 §1.2：session cookie 或那個專案的 Bearer token；
 // 不是成員的人得到 404，不能拿參數探測）。匯出本身的行為在 semantic-gherkin.test.ts。
 
@@ -80,7 +79,6 @@ beforeAll(async () => {
 	router.post('/api/projects/:slug/change-sets', changeSetsPostRoute)
 	router.post('/api/projects/:slug/change-sets/:changeSetId/abandon', abandonRoute)
 	router.get('/api/projects/:slug/change-sets/:changeSetId/semantic/features/:nodeId/gherkin', featureGherkinRoute)
-	router.get('/api/projects/:slug/change-sets/:changeSetId/semantic/contracts/:nodeId/gherkin', contractGherkinRoute)
 	app.use(router)
 	server = createServer(toNodeListener(app))
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -100,7 +98,7 @@ afterAll(async () => {
 	await database.dispose()
 })
 
-/** 開一個變更集，寫一個 Feature（一條 Rule）、一個 Contract 和兩個 Scenario。寫入不經過 HTTP（P1-03 的 MCP 寫入工具還沒有）。 */
+/** 開一個變更集，寫一個 Feature（一條 Rule）、一個政策 Feature（一條 constrains 第一個 Feature 的 Rule）和兩個 Scenario。寫入不經過 HTTP。 */
 async function changeSetWithSpec() {
 	const opened = await call('POST', `/api/projects/${g0.slug}/change-sets`, adminHeaders, { title: '語意規格' })
 	expect(opened.status).toBe(201)
@@ -108,12 +106,13 @@ async function changeSetWithSpec() {
 	const written = await getServerRuntime().changeSets.write(g0.projectId, id, { kind: 'account', accountId: adminId }, {
 		categories: ['semantic'],
 		run: async (engine) => {
-			const feature = await createSemanticNode(engine, 'feature', { title: '變更集', summary: 'S', rules: [{ statement: '標題必填' }] })
-			const rule = feature.data.rules[0]!.id
-			const contract = await createSemanticNode(engine, 'contract', { title: 'CLI', summary: 'S', constrains: [feature.id], clauses: [{ statement: '輸出 JSON' }] })
+			const feature = await createSemanticNode(engine, 'feature', { title: '變更集', summary: 'S' })
+			const rule = (await createSemanticNode(engine, 'rule', { parent: feature.id, statement: '標題必填' })).id
+			const policy = await createSemanticNode(engine, 'feature', { title: 'CLI', summary: 'S' })
+			const policyRule = (await createSemanticNode(engine, 'rule', { parent: policy.id, statement: '輸出 JSON', constrains: [feature.id] })).id
 			const onRule = await createSemanticNode(engine, 'scenario', { title: '沒有標題', steps: [{ keyword: 'given', text: '已登入' }, { keyword: 'when', text: '開變更集' }, { keyword: 'then', text: '被拒絕' }, { keyword: 'then', text: '看到原因' }], demonstrates: [rule] })
-			const onClause = await createSemanticNode(engine, 'scenario', { title: '執行 CLI', steps: [{ keyword: 'when', text: '執行' }, { keyword: 'then', text: '輸出 JSON' }], demonstrates: [contract.data.clauses[0]!.id] })
-			return { feature: feature.id, rule, contract: contract.id, onRule: onRule.id, onClause: onClause.id }
+			const onPolicyRule = await createSemanticNode(engine, 'scenario', { title: '執行 CLI', steps: [{ keyword: 'when', text: '執行' }, { keyword: 'then', text: '輸出 JSON' }], demonstrates: [policyRule] })
+			return { feature: feature.id, rule, policy: policy.id, policyRule, onRule: onRule.id, onPolicyRule: onPolicyRule.id }
 		},
 	})
 	expect(written.written).toBe(true)
@@ -125,7 +124,7 @@ function parse(content: string) {
 }
 
 describe('Gherkin export over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, () => {
-	it('exports a Feature or a Contract of a change set as one .feature file in the chosen keyword language (acceptance; 11 §2, D250)', async () => {
+	it('exports a Feature of a change set as one .feature file in the chosen keyword language (acceptance; 11 §2, D250, D336)', async () => {
 		const spec = await changeSetWithSpec()
 		const base = `/api/projects/${g0.slug}/change-sets/${spec.id}/semantic`
 		const english = await call('GET', `${base}/features/${spec.feature}/gherkin`, adminHeaders)
@@ -149,11 +148,12 @@ describe('Gherkin export over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS },
 		expect(chinese.body.files[0].content).toMatch(/^# language: zh-TW\n功能: 變更集\n/u)
 		expect(parse(chinese.body.files[0].content).feature?.children[0]?.scenario?.steps.map(step => step.keyword)).toEqual(['假如', '當', '那麼', '而且'])
 
-		const contract = await call('GET', `${base}/contracts/${spec.contract}/gherkin?language=de`, adminHeaders)
-		expect(contract).toMatchObject({ status: 200, body: { language: 'de', files: [{ name: `${spec.contract}.feature` }] } })
-		const document = parse(contract.body.files[0].content)
+		// 共用政策的 Feature 一樣用 features 路由匯出（D336 之後沒有 Contract 的路由）。
+		const policy = await call('GET', `${base}/features/${spec.policy}/gherkin?language=de`, adminHeaders)
+		expect(policy).toMatchObject({ status: 200, body: { language: 'de', files: [{ name: `${spec.policy}.feature` }] } })
+		const document = parse(policy.body.files[0].content)
 		expect(document.feature?.name).toBe('CLI')
-		expect(document.feature?.children.map(child => child.scenario?.tags.map(tag => tag.name))).toEqual([[`@spec:id:${spec.onClause}`, expect.stringMatching(/^@spec:demonstrates:/u)]])
+		expect(document.feature?.children.map(child => child.scenario?.tags.map(tag => tag.name))).toEqual([[`@spec:id:${spec.onPolicyRule}`, `@spec:demonstrates:${spec.policyRule}`]])
 	})
 
 	// P1-22（11 §2、§7.5）：模型衍生的 Scenario 由參數另外要求，輸出成另一個檔案；參數不對時在權限檢查之後回 400。規則在 derived-paths.test.ts。
@@ -170,7 +170,8 @@ describe('Gherkin export over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS },
 			categories: ['semantic'],
 			run: async engine => (await applySemanticBatch(engine, { operations: [
 				{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: door },
-				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: 'S', rules: [{ statement: '關著的門可以開', anchors: [{ lifecycleId: 'tmp:l', event: 'open', kind: 'invariant' }] }] } },
+				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: 'S' } },
+				{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '關著的門可以開', anchors: [{ lifecycleId: 'tmp:l', event: 'open', kind: 'invariant' }] } },
 			] })).aliases,
 		})
 		const lifecycleId = written.result['tmp:l']!
@@ -211,7 +212,6 @@ describe('Gherkin export over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS },
 		expect(await call('GET', `${base}/features/${spec.feature}/gherkin?language=zh-tw`, adminHeaders)).toMatchObject({ status: 400, body: { code: 'gherkin.unsupported_language' } })
 		expect(await call('GET', `${base}/features/${spec.feature}/gherkin?language=en&language=fr`, adminHeaders)).toMatchObject({ status: 400, body: { code: 'gherkin.unsupported_language' } })
 		expect(await call('GET', `${base}/features/${generateUuidV7()}/gherkin`, adminHeaders)).toMatchObject({ status: 404, body: { status: 'not_found', code: 'gherkin.node_not_found' } })
-		expect(await call('GET', `${base}/contracts/${spec.feature}/gherkin`, adminHeaders)).toMatchObject({ status: 404, body: { code: 'gherkin.node_not_found' } })
 		expect(await call('GET', `${base}/features/${spec.rule}/gherkin`, adminHeaders)).toMatchObject({ status: 404, body: { code: 'gherkin.node_not_found' } })
 		expect((await call('GET', `/api/projects/${g0.slug}/change-sets/${generateUuidV7()}/semantic/features/${spec.feature}/gherkin`, adminHeaders)).status).toBe(404)
 	})

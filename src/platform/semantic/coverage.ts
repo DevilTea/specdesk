@@ -1,26 +1,26 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
-import { anchorsOf, isDerivableAnchor, type Anchor, type AnchorKind } from './anchors'
+import { anchorsOf, isDerivableAnchor, resourceDeleted, type Anchor, type AnchorKind } from './anchors'
 import { validateDecisionTable, type DecisionTable } from './decision-table'
 import { checkDecisionTable, type DecisionTableAnalysis, type LifecycleDomainResolver } from './decision-table-check'
 import { deriveLifecyclePaths, type DerivedPathOptions, type DerivedPathsStatus } from './derived-paths'
 import { checkedScenarioCells, indexLifecycleResolver } from './index-contributors'
 import { lifecycleDigest, validateLifecycleData } from './lifecycle'
 import { assertionKey, checkLifecycle, type LifecycleCheck } from './lifecycle-check'
-import { LIFECYCLE_RESOURCE_KIND } from './schema'
+import { LIFECYCLE_RESOURCE_KIND, ruleParentOf } from './schema'
 
 /**
  * 測試依據覆蓋和追溯矩陣（P1-15；11 §6、§7.4、§7.5，18 §2.1，01 §3 的 G2 表，D84、D90、D142、D250、D264、D265、D267、D276、D278、
  * D279、D280）。追溯矩陣（P1-26）和 G2 的 `readiness`（P1-16）都用 {@link computeCoverage} 的同一份結果（11 §6「和 D84 的需求覆蓋、
  * 測試依據覆蓋用同一份計算」），不另外算。
  *
- * **列**：衍生索引裡每條沒有軟刪除的 Rule、Clause 一列（所在的 Feature、Contract 也沒有軟刪除；讀取和交接預設排除已刪除的節點，D252）。
+ * **列**：衍生索引裡每條實際上沒有軟刪除的 Rule 一列（所屬的 Feature 也沒有軟刪除，11 §2〔推得：D58、D321〕；讀取和交接預設排除已刪除的節點）。
  * 同一個 ID 出現在兩個檔案時（D255，validate 本來就擋 merge）只列一次，用依檔案排序的第一份。依檔案、位置排序。
  *
  * **驗證依據**（11 §6 的表〔共識：D264〕）：每一列至少要有一個被接受的驗證依據，列出全部的依據和種類（{@link CoverageEvidence}）：
- * - `scenario`：有沒有軟刪除的 Scenario 直接 `demonstrates` 這條 Rule、Clause（D84）。`demonstrates` Feature 或 Contract 不展開到它的
- *   Rule、Clause（和 11 §7.5 的檢查標示相同）。這是宣告的關係，和 Scenario 的 `eventPath` 能不能重放無關。
+ * - `scenario`：有沒有軟刪除的 Scenario 直接 `demonstrates` 這條 Rule（D84）。`demonstrates` Feature 不展開到它的
+ *   Rule（和 11 §7.5 的檢查標示相同）。這是宣告的關係，和 Scenario 的 `eventPath` 能不能重放無關。
  * - `decision_table`：它的決策表通過檢查器（§8），見下方「通過檢查器」。
  * - `invariant_anchor`：錨定在事件或狀態上的 invariant 錨點，同時滿足 D279 的三個條件：錨定的事件或狀態出現在衍生路徑上（11 §7.5，
  *   依事件效果的覆蓋，`derived-paths.ts`）；那份 Lifecycle 的檢查有完成（`checkLifecycle` 的 `status: 'complete'`，不是檢查沒有完成）；
@@ -133,13 +133,12 @@ export type CoverageRowStatus = 'covered' | 'gap' | 'excluded'
 
 export type CoverageRow = Readonly<{
 	nodeId: string
-	nodeKind: 'rule' | 'clause'
-	/** 所在的 Feature、Contract。 */
-	owner: Readonly<{ kind: 'feature' | 'contract'; id: string }>
+	nodeKind: 'rule'
+	/** 所屬的 Feature（`parent`，D321）。 */
+	parent: string
+	/** Rule 的檔案（D321 之後每條 Rule 一個檔案）。 */
 	file: string
-	/** 節點在檔案裡的位置（`/rules/2`）。 */
-	path: string
-	/** 標成領域定義（D280，只有 Rule）。 */
+	/** 標成領域定義（D280）。 */
 	definition: boolean
 	/** `covered`：至少一個依據；`gap`：沒有依據（覆蓋缺口）；`excluded`：領域定義，不算進覆蓋。 */
 	status: CoverageRowStatus
@@ -158,9 +157,8 @@ export type CoverageGap = Readonly<{
 	category: 'coverage_gap'
 	code: 'coverage.no_evidence'
 	nodeId: string
-	nodeKind: 'rule' | 'clause'
+	nodeKind: 'rule'
 	file: string
-	path: string
 	blocking: boolean
 	message: string
 }>
@@ -176,7 +174,7 @@ export type CoverageReport = Readonly<{
 /** D278 的 Decision（綁定節點當時的 digest）：`accept_as_evidence` 是「接受為驗證依據」，`waive` 是「豁免」。 */
 export type CoverageDecision = Readonly<{ id: string; kind: 'accept_as_evidence' | 'waive'; digest: string }>
 
-/** 一個節點（Rule、Clause 或 Lifecycle）上記錄的 Decision。呼叫端先載入，這裡同步查。 */
+/** 一個節點（Rule 或 Lifecycle）上記錄的 Decision。呼叫端先載入，這裡同步查。 */
 export type CoverageDecisionSource = (nodeId: string) => readonly CoverageDecision[]
 
 /** 還沒有 Decision 的種類（P1-11 之前、P1-16 之前）：一律沒有。 */
@@ -187,7 +185,7 @@ export type CoverageOptions = Readonly<{
 	gapsBlock?: boolean
 	/** D278 的 Decision；預設 {@link NO_COVERAGE_DECISIONS}。 */
 	decisions?: CoverageDecisionSource
-	/** Rule、Clause 目前的 digest（交接 pin 的 digest，D247），比對「接受為驗證依據」綁定的 digest；沒有給時這種 Decision 一律不算。 */
+	/** Rule 目前的 digest（交接 pin 的 digest，D247），比對「接受為驗證依據」綁定的 digest；沒有給時這種 Decision 一律不算。 */
 	nodeDigest?: (nodeId: string) => string | undefined
 }>
 
@@ -322,7 +320,7 @@ export function anchorCell(anchor: Anchor, view: LifecycleView | undefined): Rea
 // ---- 決策表 ----
 
 /**
- * 決策表通過檢查器（見檔頭「通過檢查器」）時回傳主張，否則 `undefined`。`table` 是 Rule、Clause 的 `decisionTable`（可能是繞過服務的
+ * 決策表通過檢查器（見檔頭「通過檢查器」）時回傳主張，否則 `undefined`。`table` 是 Rule 的 `decisionTable`（可能是繞過服務的
  * 不合法內容）。
  */
 export async function passingDecisionTableClaim(table: unknown, resolve: LifecycleDomainResolver): Promise<string | undefined> {
@@ -401,55 +399,50 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 	const rows: CoverageRow[] = []
 	const seen = new Set<string>()
 	for (const resource of index.resources) {
-		const field = resource.kind === 'feature' ? 'rules' : resource.kind === 'contract' ? 'clauses' : undefined
-		if (!field || resource.deleted || !Array.isArray(resource.data[field])) continue
-		for (const [position, item] of (resource.data[field] as unknown[]).entries()) {
-			if (!isRecord(item) || !isUuidV7(item.id) || item.deleted === true || seen.has(item.id)) continue
-			seen.add(item.id)
-			const nodeId = item.id
-			const nodeKind = field === 'rules' ? 'rule' : 'clause'
-			const evidence: CoverageEvidence[] = []
-			const marks: CoverageCheckMark[] = []
+		if (resource.kind !== 'rule' || !isUuidV7(resource.id) || resourceDeleted(index, resource) || seen.has(resource.id)) continue
+		seen.add(resource.id)
+		const item = resource.data
+		const nodeId = resource.id
+		const evidence: CoverageEvidence[] = []
+		const marks: CoverageCheckMark[] = []
 
-			const scenarios = scenarioCells(index, nodeId, replayed)
-			for (const cell of scenarios) evidence.push({ kind: 'scenario', scenarioId: cell.scenarioId, claim: SCENARIO_CLAIM, assumptions: [] })
+		const scenarios = scenarioCells(index, nodeId, replayed)
+		for (const cell of scenarios) evidence.push({ kind: 'scenario', scenarioId: cell.scenarioId, claim: SCENARIO_CLAIM, assumptions: [] })
 
-			if (Object.hasOwn(item, 'decisionTable')) {
-				const claim = await tableClaim(`${resource.file}\0${position}`, item.decisionTable)
-				if (claim !== undefined) {
-					evidence.push({ kind: 'decision_table', claim, assumptions: [] })
-					marks.push({ source: 'decision_table_checker', claim })
-				}
+		if (Object.hasOwn(item, 'decisionTable')) {
+			const claim = await tableClaim(resource.file, item.decisionTable)
+			if (claim !== undefined) {
+				evidence.push({ kind: 'decision_table', claim, assumptions: [] })
+				marks.push({ source: 'decision_table_checker', claim })
 			}
-
-			const lifecycle: CoverageLifecycleCell[] = []
-			for (const anchor of anchorsOf(item)) {
-				const result = anchorCell(anchor, viewOf(anchor.lifecycleId))
-				lifecycle.push(result.cell)
-				if (result.evidence) evidence.push(result.evidence)
-			}
-
-			const digest = options.nodeDigest?.(nodeId)
-			for (const decision of decisions(nodeId)) {
-				if (decision.kind === 'accept_as_evidence' && digest !== undefined && decision.digest === digest)
-					evidence.push({ kind: 'accepted', decisionId: decision.id, claim: ACCEPTED_CLAIM(decision.id), assumptions: [] })
-			}
-
-			const definition = nodeKind === 'rule' && item.definition === true
-			rows.push({
-				nodeId,
-				nodeKind,
-				owner: { kind: resource.kind as 'feature' | 'contract', id: resource.id },
-				file: resource.file,
-				path: `/${field}/${position}`,
-				definition,
-				status: definition ? 'excluded' : evidence.length > 0 ? 'covered' : 'gap',
-				evidence,
-				scenarios,
-				lifecycle,
-				marks,
-			})
 		}
+
+		const lifecycle: CoverageLifecycleCell[] = []
+		for (const anchor of anchorsOf(item)) {
+			const result = anchorCell(anchor, viewOf(anchor.lifecycleId))
+			lifecycle.push(result.cell)
+			if (result.evidence) evidence.push(result.evidence)
+		}
+
+		const digest = options.nodeDigest?.(nodeId)
+		for (const decision of decisions(nodeId)) {
+			if (decision.kind === 'accept_as_evidence' && digest !== undefined && decision.digest === digest)
+				evidence.push({ kind: 'accepted', decisionId: decision.id, claim: ACCEPTED_CLAIM(decision.id), assumptions: [] })
+		}
+
+		const definition = item.definition === true
+		rows.push({
+			nodeId,
+			nodeKind: 'rule',
+			parent: ruleParentOf(item) ?? '',
+			file: resource.file,
+			definition,
+			status: definition ? 'excluded' : evidence.length > 0 ? 'covered' : 'gap',
+			evidence,
+			scenarios,
+			lifecycle,
+			marks,
+		})
 	}
 	const blocking = options.gapsBlock === true
 	const gaps: CoverageGap[] = rows.filter(row => row.status === 'gap').map(row => ({
@@ -458,9 +451,8 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		nodeId: row.nodeId,
 		nodeKind: row.nodeKind,
 		file: row.file,
-		path: row.path,
 		blocking,
-		message: `The ${row.nodeKind === 'rule' ? 'Rule' : 'Clause'} ${row.nodeId} has no accepted verification evidence: no Scenario demonstrates it, it has no decision table that passes the checker, no invariant anchor gives derived-path evidence, and no Decision accepts other evidence (11 §6, D264).${row.lifecycle.some(cell => cell.status === 'event_reachable') ? ' Its permission anchor only shows that the event is reachable, which is not evidence.' : ''}`,
+		message: `The Rule ${row.nodeId} has no accepted verification evidence: no Scenario demonstrates it, it has no decision table that passes the checker, no invariant anchor gives derived-path evidence, and no Decision accepts other evidence (11 §6, D264).${row.lifecycle.some(cell => cell.status === 'event_reachable') ? ' Its permission anchor only shows that the event is reachable, which is not evidence.' : ''}`,
 	}))
 	const excluded = rows.filter(row => row.status === 'excluded').length
 	return {

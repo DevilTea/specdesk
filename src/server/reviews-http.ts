@@ -50,7 +50,7 @@ import { getServerRuntime } from './runtime'
 const id = z.string().min(1).max(100)
 
 export const reviewAnchorSchema = z.union([
-	z.object({ node: id.describe('The internal ID of a semantic node: a Story, Feature, Contract, Scenario or Lifecycle, or a Rule or Clause itself (not the Feature or Contract it sits in, D247).') }).strict(),
+	z.object({ node: id.describe('The internal ID of a semantic node: a Story, Feature, Rule, Scenario or Lifecycle (a Rule by its own ID, not its Feature, D321).') }).strict(),
 	z.object({ topicId: id.describe('The internal ID of a topic (open questions about it, D65).') }).strict(),
 	z.object({ changeSetId: id.describe('The ID of an open change set: a comment on the change set as a whole (D77).') }).strict(),
 	z.object({ resourceId: id.describe('The internal ID of a resource with no dedicated anchor, such as an example dataset or an Asset.') }).strict(),

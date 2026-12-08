@@ -78,11 +78,6 @@ export type ResourceLookup = Readonly<{
 	/** 一個集合裡所有資源的 ID（依 ID 排序，包括已軟刪除的）；只看檔名，不讀內容。 */
 	ids(kind: string): Promise<readonly string[]>
 	/**
-	 * 讀一個資源在這次寫入**之前**存著的版本（不看同一批的內容）；這一批新建的資源是 `undefined`。給要分辨「這次新加的」和
-	 * 「原本就在的」內容檢查用（例如搬到另一個檔案的語意節點，原本的關係不算新加，11 §2）。
-	 */
-	stored(kind: string, id: string): Promise<StoredResource | undefined>
-	/**
 	 * 這個 ID 是不是 Asset（`assets/<id>/asset.json` 存在，包括已軟刪除的和同一批前面算好的）。給關係目標的種類檢查用：指向 Asset 的
 	 * 關係也要能判斷種類不對（11 §2）。
 	 */
@@ -689,7 +684,6 @@ export class FileNativePersistence {
 			kinds: Object.freeze([...this.collections.keys()]),
 			read: (kind: string, id: string) => this.collection(kind).readUnlocked(id, pending),
 			ids: (kind: string) => this.collection(kind).idsUnlocked(pending),
-			stored: (kind: string, id: string) => this.collection(kind).readUnlocked(id),
 			isAsset: async (id: string) => {
 				if (!isUuidV7(id)) return false
 				const path = `${ASSET_DIRECTORY}/${id}/${ASSET_METADATA_FILENAME}`
@@ -715,13 +709,12 @@ export class FileNativePersistence {
 
 	/**
 	 * 批次寫入的內容檢查共用的查詢：整批算好之後內容不再改變，每個資源和每個集合的 ID 一批只讀一次。沒有這一層時，每個操作的
-	 * 檢查都要重新讀過其他資源（例如語意節點的內嵌 ID 要掃過所有 Feature 和 Contract，`collections.ts`），一批 100 個操作在幾百個
+	 * 檢查都要重新讀過其他資源（例如關係目標的種類要列出每個集合的 ID，`collections.ts`），一批 100 個操作在幾百個
 	 * 檔案上要好幾秒（P1-03 量過）。讀到的內容是共用的，檢查只能讀、不能改。
 	 */
 	private cachedLookupUnlocked(pending: ReadonlyMap<string, Buffer>): ResourceLookup {
 		const inner = this.lookupUnlocked(pending)
 		const reads = new Map<string, Promise<StoredResource | undefined>>()
-		const stored = new Map<string, Promise<StoredResource | undefined>>()
 		const ids = new Map<string, Promise<readonly string[]>>()
 		const assets = new Map<string, Promise<boolean>>()
 		const memo = <T>(cache: Map<string, Promise<T>>, key: string, load: () => Promise<T>): Promise<T> => {
@@ -733,7 +726,6 @@ export class FileNativePersistence {
 			kinds: inner.kinds,
 			read: (kind: string, id: string) => memo(reads, `${kind}\0${id}`, () => inner.read(kind, id)),
 			ids: (kind: string) => memo(ids, kind, () => inner.ids(kind)),
-			stored: (kind: string, id: string) => memo(stored, `${kind}\0${id}`, () => inner.stored(kind, id)),
 			isAsset: (id: string) => memo(assets, id, () => inner.isAsset(id)),
 		})
 	}

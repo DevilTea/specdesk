@@ -181,7 +181,7 @@ export interface ReviewThreadsTable {
 	kind: string
 	/** 錨點的寫法（27 §3）：`node`、`topic`、`change_set`、`resource`。 */
 	anchor_kind: string
-	/** 錨點的內部 ID（D57、D73）：語意節點（內嵌的 Rule、Clause 是節點本身，D247）、主題、變更集或資源的 ID。 */
+	/** 錨點的內部 ID（D57、D73）：語意節點（Rule 是自己的資源，D321）、主題、變更集或資源的 ID。 */
 	anchor_id: string
 	/** 開的時候解析到的種類（例如 `rule`、`feature`、`topic`、`fixture`、`asset`；變更集是 `change-set`）：定案權限照它的分類判斷（22 §1.1、D167）。 */
 	anchor_node_kind: string
