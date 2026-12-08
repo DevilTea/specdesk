@@ -302,8 +302,10 @@
 
 - ~~能力的歸屬照 D234：上表 merifold 那幾列和原子改名、新增 member 時的比較對齊、依事件效果選的測試覆蓋在 merifold；其餘在 specdesk 的整合層，用 merifold 的公開 API 實作〔推得：D234〕。跨模型的 guard 檢查也用 merifold 的公開 API 做，由 specdesk 負責〔共識：D263〕。~~ 2026-12-07 由 D325 修訂成下一條。
 - **能力的歸屬依內聚判斷**〔共識：D325〕：和 specdesk 概念無關的通用分析放進 bedrock，共用套件內部的探索和預算；錨點、驗證依據、readiness、覆蓋和診斷種類的歸屬留在 specdesk。搬進 bedrock 的程式要達到 bedrock 的 coverage 和 mutation 門檻。
+  - **bedrock 的職責邊界**〔共識：D344〕：內聚之外還要通過這個判準：一個能力要用 SpecDesk 的詞彙才說得清楚，就留在 specdesk；能寫成通用、參數化的 API（例如「只用指定的事件集合能不能到達 final」，而不是「只用使用者事件」），才可以放進 bedrock（[26](../cross-cutting/26-packaging-migration.md) §9.1）。
   - ~~哪些既有的整合層檢查要搬進 `bedrock/lifecycle`，由 F-00 列出（決定審查 B2 舉的例子是折疊和細化的檢查、和事件發動者有關的可達性、在可達快照上評估 guard）〔待討論〕。~~ 2026-12-08 照 F-00 設計提案 §6 列出如下。
   - **搬進 `bedrock/lifecycle`**〔推得：D325〕：折疊（投影到一個 member、依 merge 表合併狀態，鏈遞移合併、循環時沒有結果，找出非決定性）；只用一組指定事件時走不到 final 的可達狀態；有沒有改變狀態的可達轉換（空的狀態機）；事件序列重放和第一個走不通的位置；可達快照在某些 member 上的投影，可以限定某個事件可以發生（跨模型 guard 檢查的通用部分，D263）；可用事件表。specdesk 自己的可達圖列舉和上限刪掉，預算只剩 bedrock 一套。
+    - 這六項的輸入都是 bedrock 本身的概念（member、狀態、事件集合、merge 表、事件序列），能寫成參數化的通用 API，通過 D344 的判準；API 名稱、診斷和文件照通用的說法寫，不提 SpecDesk：例如空的狀態機只回報「沒有改變狀態的可達轉換」，「應該改寫成 Rule」的診斷留在 specdesk；指定哪些事件（使用者能無條件發動的事件）由 specdesk 選〔推得：D344〕。
   - **留在 specdesk**〔推得：D325〕：缺用語、過渡步驟只有一種結果、只有中斷事件離開（欄位是 specdesk 的）；條件事件沒有 condition Rule（錨點）；選出「使用者能無條件發動的事件」、排除過渡步驟、D296 的資訊歸屬；跨模型 guard 檢查的組合（guard、條件事件、D282 的假設說明，D307）；衍生 Scenario 的文字和 mermaid；編譯器；四種診斷的歸屬。測試計畫照舊在 bedrock。
   - 細化檢查（D250 第 1 階段不做）、比較時隱藏事件、數量不固定的主體（D250 時機已定）不在這份清單裡〔推得：D250〕。
 - 不做 data-aware 的 model checking〔共識：D263〕。
