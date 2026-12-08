@@ -60,7 +60,7 @@ async function setup() {
 
 const story = (motivates: readonly string[]): SemanticInput['story'] => ({ title: '撰寫規格', actor: 'PM', goal: '寫下需求', value: '有共同的依據', motivates })
 const feature = (title = '變更集'): SemanticInput['feature'] => ({ title, summary: '開、寫、merge' })
-const scenario = (demonstrates: readonly string[]): SemanticInput['scenario'] => ({ title: '開一個變更集', when: [{ text: [{ text: '開' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates })
+const scenario = (demonstrates: readonly string[]): SemanticInput['scenario'] => ({ title: '開一個變更集', given: [], when: [{ text: [{ text: '開' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates })
 
 /** 一個 Feature（兩條 Rule）、一個共用政策 Feature（一條 Rule 用 constrains 指向第一條 Rule）、一個 Story、一個 Scenario。 */
 async function graph(engine: FileNativePersistence) {
