@@ -47,7 +47,7 @@ import { getServerRuntime } from './runtime'
  * `src/server/projects/impact.ts`）：
  *
  * - `GET /api/projects/:slug/change-sets/:changeSetId/changes[?base=<commit>]`：`{ changeSet, base, head, nodes }`，每個有差別的節點
- *   （資源、Asset）一筆，帶 `status`、`affectsReferrers`、`notesChanged`、`movedFrom`、`reordered`。
+ *   （資源、Asset）一筆，帶 `status`、`affectsReferrers`、`notesChanged`、`movedFrom`、`reordered`（從 base 的順序變成 head 的順序最少要搬的 Rule，是推定：同一個結果有不同搬法時只列一組；工具重新配發但順序沒變的不列）。
  * - `GET /api/projects/:slug/change-sets/:changeSetId/impact[?base=<commit> | ?refs=<id>,<id>]`：`{ changeSet, base, head, sources,
  *   affected, unknownRefs }`；`affected` 每一筆帶分類、`changed`（這個變更集也改到它）和造成影響的引用（`via`）。`refs` 和 `base`
  *   擇一，兩個都給回 400 `malformed_payload`；`base` 不是這個專案裡的 commit 回 400 `change_set.invalid_base`。

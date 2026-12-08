@@ -44,6 +44,11 @@ describe('Rule order keys (11 §2, D321)', () => {
 		expect(rankBetween('a4', 'a2')).toBeUndefined()
 		expect(rankBetween('a00', undefined)).toBeUndefined()
 		expect(rankBetween('z'.repeat(MAX_RANK_LENGTH), undefined)).toBeUndefined()
+		// 最小整數的前一個：遞減會得到不能當鍵的 `A` 加 26 個 0，不回傳它（review F2）。
+		const almostSmallest = `A${'0'.repeat(25)}1`
+		expect(isRank(almostSmallest)).toBe(true)
+		expect(rankBetween(undefined, almostSmallest)).toBeUndefined()
+		expect(ranksBetween(undefined, almostSmallest, 2)).toBeUndefined()
 	})
 
 	it('keeps keys short when Rules keep being added at the end or at the start (review 6)', () => {

@@ -156,7 +156,8 @@ async function parentDeleted(source: SemanticSource, data: JsonObject, skipped?:
 	try { return (await source.collection('feature').read(parent))?.deleted === true }
 	catch (error) {
 		if (!(error instanceof PersistenceError)) throw error
-		skipped?.push(unreadableFile(`${SEMANTIC_DIRECTORIES.feature}/${parent}.json`, error))
+		const path = `${SEMANTIC_DIRECTORIES.feature}/${parent}.json`
+		if (skipped && !skipped.some(item => item.path === path)) skipped.push(unreadableFile(path, error))
 		return false
 	}
 }
@@ -184,7 +185,7 @@ export const MAX_TEXT_REF_LABEL_READS = 200
 /**
  * 引用目標的顯示內容（D258）：
  * - Rule 用 statement 的第一行，`deleted` 包括所屬的 Feature 已軟刪除。檔案在、但讀不懂時 label 用 ID（不是「不存在」），檔案記進
- *   `skipped`（`semantic.unreadable_resource`），每個檔案只記一次。
+ *   `skipped`（`semantic.unreadable_resource`），每個檔案只記一次；Rule 讀得懂、但它的 Feature 讀不懂時，Feature 的檔案也記進去。
  * - 種類不對的目標（validate 會報 error）：每個集合（語意節點、Lifecycle、範例資料）和 Asset 各列一次 ID，認出種類，label 是資源的
  *   title（Lifecycle 是主體的 title，範例資料、Asset 是名稱），沒有或讀不懂時用 ID。這樣解析不到的 ID 不必逐一讀檔。
  */
@@ -205,7 +206,7 @@ async function textRefTargets(source: SemanticSource, ids: readonly string[], sk
 			targets.set(id, { kind: 'rule', label: id, deleted: false })
 			continue
 		}
-		if (read) targets.set(id, { kind: 'rule', label: statementLabel(typeof read.data.statement === 'string' ? read.data.statement : ''), deleted: read.deleted || await parentDeleted(source, read.data) })
+		if (read) targets.set(id, { kind: 'rule', label: statementLabel(typeof read.data.statement === 'string' ? read.data.statement : ''), deleted: read.deleted || await parentDeleted(source, read.data, skipped) })
 	}
 	if (remaining.size === 0) return id => targets.get(id)
 	const hits: { id: string; kind: string }[] = []

@@ -26,7 +26,7 @@ import type { DerivedIndex, IndexedNode, IndexedResource } from '../derived-inde
  *   另外記一份雜湊，diff 標成 `sourceChanged`。檔案改了照樣要核准（核准看檔案，不看 digest）。
  * - 位置欄位（{@link ImpactPolicy.positionFields}，產品是 Rule 的 `parent`、`rank`）不算進 digest：只改 `rank` 不讓引用方受影響
  *   （D254、D321），搬到另一個 Feature 只改 `parent`，內容不變，照樣不算修改（21 §5〔推得：D147、D247、D321〕）。diff 另外標出
- *   `movedFrom`（原本的 `parent`）和 `reordered`（自己的 `rank` 改了，而且和同一個 `parent` 底下兩邊都在的兄弟的相對順序改了；只改鍵、順序沒變不列）。Feature 不因為 Rule 的新增、刪除、搬移而改變
+ *   `movedFrom`（原本的 `parent`）和 `reordered`（從 base 的順序變成 head 的順序最少要搬的那幾條，見 {@link relativelyReordered}；只改鍵、順序沒變不列）。Feature 不因為 Rule 的新增、刪除、搬移而改變
  *   （21 §5）。
  * - 關係目標的清單是集合（21 §5〔推得：D147、D247、D254〕）：算 digest 之前先排序，只換順序不算修改。關聯（`motivates`、
  *   `demonstrates`、`constrains`）一律如此；結構性引用的清單要在 {@link ImpactPolicy.unorderedStructuralRelations} 登記（例如範例
@@ -264,7 +264,7 @@ export type NodeChange = Readonly<{
 	movedFrom?: string
 	/** 同一個 ID 的種類改了（繞過服務的檔案；merge 會擋，21 §4）：原本的種類。 */
 	previousKind?: string
-	/** 同一個 `parent` 底下和兩邊都在的兄弟的相對順序改了（D254、D321：只改 `rank` 不影響引用方；只改鍵、順序沒變不算）。 */
+	/** 從 base 的順序變成 head 的順序最少要搬的 Rule 之一（推定，見 `relativelyReordered`；D254、D321：只改 `rank` 不影響引用方）。 */
 	reordered: boolean
 	digests: Readonly<{ base: string | null; head: string | null }>
 }>
@@ -283,9 +283,10 @@ function compareOrder(a: Readonly<{ id: string; order?: string }>, b: Readonly<{
 }
 
 /**
- * 重排了的節點（`reordered`）：自己的排序鍵改了，而且和同一個 `parent` 底下、兩邊都在的兄弟之間的先後和 base 不同。只改排序鍵、
- * 相對順序沒變（例如工具重新配發同值的一段）不算；鍵沒改、只因為別的 Rule 移動而先後不同的也不算；兄弟的新增、刪除、搬入搬出本身也
- * 不讓其他節點算重排（D254、D321）。
+ * 重排了的節點（`reordered`）：最少要搬幾條 Rule，才能從 base 的順序變成 head 的順序（D254、D321）。同一個 `parent` 底下、兩邊都在的
+ * 兄弟，照 head 的順序排出它們在 base 的位置，取最長的遞增子序列（LIS）當作「沒有動」的一群，其他的就是被搬的。長度相同的子序列有好幾個
+ * 時，優先留下排序鍵沒改的 Rule，所以工具重新配發但相對順序沒變的同值鄰居不算重排，被搬的是鍵改了的那條。這是推定：同一個結果可能有
+ * 不同的搬法（例如兩條互換），只列出其中一組最少的。兄弟的新增、刪除、搬入搬出本身不讓其他節點算重排；搬到另一個 Feature 是 `movedFrom`。
  */
 function relativelyReordered(before: ReadonlyMap<string, NodeState>, after: ReadonlyMap<string, NodeState>): ReadonlySet<string> {
 	const groups = (states: ReadonlyMap<string, NodeState>) => {
@@ -303,19 +304,38 @@ function relativelyReordered(before: ReadonlyMap<string, NodeState>, after: Read
 	const reordered = new Set<string>()
 	const oldGroups = groups(before)
 	for (const [parent, list] of groups(after)) {
-		const oldList = oldGroups.get(parent) ?? []
-		const oldPosition = new Map([...oldList].sort(compareOrder).map((state, index) => [state.id, index]))
-		const newOrder = [...list].sort(compareOrder)
-		// 只比較兩邊都在這個 parent 底下的兄弟：base 的位置在 head 的順序裡不是遞增的地方就是相對順序變了。
-		const common = newOrder.filter(state => oldPosition.has(state.id))
-		for (const [index, state] of common.entries()) {
-			if (before.get(state.id)!.order === state.order) continue
-			const position = oldPosition.get(state.id)!
-			const changed = common.some((other, otherIndex) => otherIndex !== index && (otherIndex < index) !== (oldPosition.get(other.id)! < position))
-			if (changed) reordered.add(state.id)
-		}
+		const oldPosition = new Map([...(oldGroups.get(parent) ?? [])].sort(compareOrder).map((state, index) => [state.id, index]))
+		const common = [...list].sort(compareOrder).filter(state => oldPosition.has(state.id))
+		for (const id of movedByLis(common.map(state => ({ id: state.id, position: oldPosition.get(state.id)!, keyChanged: before.get(state.id)!.order !== state.order })))) reordered.add(id)
 	}
 	return reordered
+}
+
+/**
+ * head 順序裡的每一項（`position` 是它在 base 的位置）：不在加權 LIS 裡的就是被搬的。權重是「項數優先，再來是鍵沒改的項數」，所以
+ * 先求最少的被搬集合，同樣少時留下鍵沒改的。O(n²)，一個 Feature 的 Rule 數量用得起。
+ */
+function movedByLis(items: readonly Readonly<{ id: string; position: number; keyChanged: boolean }>[]): readonly string[] {
+	const count = items.length
+	if (count < 2) return []
+	const weight = (item: typeof items[number]) => (count + 1) + (item.keyChanged ? 0 : 1)
+	const best: number[] = []
+	const previous: number[] = []
+	for (let index = 0; index < count; index += 1) {
+		best[index] = weight(items[index]!)
+		previous[index] = -1
+		for (let earlier = 0; earlier < index; earlier += 1) {
+			if (items[earlier]!.position < items[index]!.position && best[earlier]! + weight(items[index]!) > best[index]!) {
+				best[index] = best[earlier]! + weight(items[index]!)
+				previous[index] = earlier
+			}
+		}
+	}
+	let end = 0
+	for (let index = 1; index < count; index += 1) if (best[index]! > best[end]!) end = index
+	const kept = new Set<number>()
+	for (let index = end; index >= 0; index = previous[index]!) kept.add(index)
+	return items.filter((_, index) => !kept.has(index)).map(item => item.id)
 }
 
 /** base 和 head 兩份索引的語意 diff（見檔頭）。 */

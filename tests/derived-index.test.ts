@@ -526,7 +526,8 @@ describe('diagnostics of the resources a write changed (24 §1)', () => {
 		const files = [`semantic/rules/${written.id}.json`]
 		const focused = await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, files))
 		expect(pick(focused)).toEqual([['warning', 'validation.target_deleted', `semantic/features/${ids.featureId}.json`, '/']])
-		expect(focused[0]!.message).toContain(`1 Rule counts as deleted too (${written.id})`)
+		// 訊息只講這次寫到的 Rule，不寫成 Feature 底下的總數（review F4）。
+		expect(focused[0]!.message).toContain(`so the Rule written here counts as deleted too (${written.id})`)
 		// 整個 Workspace 的那一筆列出這個 Feature 全部的 Rule。
 		const whole = (await validate(engine)).find(item => item.code === 'validation.target_deleted' && item.node === ids.featureId)!
 		expect(whole.message).toContain('3 Rules count as deleted')

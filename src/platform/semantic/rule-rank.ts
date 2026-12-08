@@ -170,7 +170,8 @@ function keysBetween(before: string | undefined, after: string | undefined, coun
 function capped(run: () => string[]): string[] | undefined {
 	try {
 		const keys = run()
-		return keys.every(key => key.length <= MAX_RANK_LENGTH) ? keys : undefined
+		// 算出來的鍵超過長度上限，或是不合法（例如剛好是最小的整數 `A000…0`）時，交給呼叫端重新配發。
+		return keys.every(key => key.length <= MAX_RANK_LENGTH && isRank(key)) ? keys : undefined
 	}
 	catch (error) {
 		if (error instanceof RankError) return undefined

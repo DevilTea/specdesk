@@ -15,7 +15,7 @@ import type { ChangeSetComparison, ChangeSetService, ChangeSetView } from './cha
  *   的另一個 commit，單純比較兩份內容（包括同步帶進來的目標分支修改）。D152 的「自上次確認以來」不用 `base`，用 `since`（{@link SincePoint}）：
  *   只看這個變更集自己的修改。全部從 Git 物件讀（`ChangeSetService.compareIndexes`）。
  * - **`changed`**（D149「這個變更集也改到它」）：受影響的節點和 base 比有任何差別就算，包括只改 notes 或搬到另一個 Feature（21 §5
- *   〔推得〕）；只有順序（`rank`）改了不算：`rank` 是工具機械地配發的（包括重新配發），不代表作者看過它（21 §5〔推得：D254、D321〕）。
+ *   〔推得〕）；只有順序（`rank`）改了不算：`rank` 是工具機械地配發的（包括重新配發），不代表作者看過它（21 §5〔共識：D346〕）。
  * - **衝突中的資源**：worktree 裡衝突中的資源是目標分支的版本（D230），還沒解決之前這個變更集對它的修改不在 head 裡，所以不在 diff
  *   和 Impact 裡；回應帶 `conflicts`，提醒解決之後再查一次。
  * - **`refs`**（24 §1 的 `get_impact(refs)`）：改上游之前先查（skill 教 Agent 這麼做，D147）。把這些節點當成被改的節點，列出 head 裡

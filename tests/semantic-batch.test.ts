@@ -802,6 +802,17 @@ describe('{{ref}} text references in a batch (P1-05; 24 §1, D250, 11 §2)', () 
 		expect((await readSemanticNodeById(engine, written.aliases['tmp:clean']!)).diagnostics).toEqual([])
 	})
 
+	it('lists the Feature file of a readable referenced Rule when that file cannot be read, once (review nit)', async () => {
+		const { engine, root } = await openEngine()
+		const g = await graph(engine)
+		const written = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: g.a.id, statement: `見 {{ref:${g.b1}}} 和 {{ref:${g.b1}}}` } }]))
+		await writeFile(join(root, 'semantic', 'features', `${g.b.id}.json`), '{ not json')
+		const read = await readSemanticNodeById(engine, written.aliases['tmp:r']!)
+		// b1 讀得懂，照常顯示；它的 Feature 讀不懂，判斷不了是否實際上已刪除，檔案列進 diagnostics。
+		expect(read.view!.statements![0]!.references).toEqual([{ id: g.b1, kind: 'rule', label: 'B1', deleted: false, missing: false }])
+		expect(read.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.unreadable_resource', `semantic/features/${g.b.id}.json`]])
+	})
+
 	it('resolves missing targets without reading other files one by one, and refuses too many references per statement and per batch', async () => {
 		const { engine, root } = await openEngine()
 		const g = await graph(engine)

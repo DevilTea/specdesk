@@ -195,9 +195,20 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 
 	const index = new DerivedIndex({ nodes: [...[...core.nodes.values()].flat(), ...extra], references: core.references, resources: core.resources, diagnostics: core.diagnostics, config: core.config })
 	const nodes = new Set([...index.nodes.values()].flat().filter(node => written.has(node.file)).map(node => node.id))
-	// 上層已軟刪除的警告每個上層一筆、位置是上層的檔案（`validate.ts`）：寫到的資源的上層的那一筆也列出（只算這次讀進來的資源）。
-	const containers = new Set(index.references.filter(reference => reference.container && written.has(reference.file)).map(reference => reference.target))
-	const found = (await validateDerivedIndex(index)).filter(item => (item.file !== undefined && written.has(item.file)) || (item.code === 'validation.duplicate_id' && item.node !== undefined && nodes.has(item.node)) || (item.code === 'validation.target_deleted' && item.node !== undefined && containers.has(item.node)))
+	// 上層已軟刪除的警告每個上層一筆、位置是上層的檔案（`validate.ts`）：寫到的資源的上層的那一筆也列出，訊息改成只講這次寫到的資源
+	// （聚焦的索引只讀進寫到的檔案，數量不是那個上層底下的全部）。
+	const containers = new Map<string, string[]>()
+	for (const reference of index.references) {
+		if (reference.container && written.has(reference.file)) containers.set(reference.target, [...(containers.get(reference.target) ?? []), reference.source.id])
+	}
+	const found = (await validateDerivedIndex(index)).flatMap((item) => {
+		if (item.code === 'validation.target_deleted' && item.node !== undefined && containers.has(item.node) && !(item.file !== undefined && written.has(item.file))) {
+			const ids = [...new Set(containers.get(item.node))].sort()
+			const container = index.resolve(item.node).find(node => node.deleted)
+			return [{ ...item, message: `The ${container?.kind ?? 'resource'} ${item.node} is deleted, so ${ids.length === 1 ? 'the Rule' : `the ${ids.length} Rules`} written here count${ids.length === 1 ? 's' : ''} as deleted too (${ids.join(', ')}); references to ${ids.length === 1 ? 'it' : 'them'} only warn. Restore the ${container?.kind ?? 'resource'} to bring ${ids.length === 1 ? 'it' : 'them'} back (D58, D110, 11 §2).` }]
+		}
+		return (item.file !== undefined && written.has(item.file)) || (item.code === 'validation.duplicate_id' && item.node !== undefined && nodes.has(item.node)) ? [item] : []
+	})
 	if (jsonBytes > (config.limits?.snapshotBytes ?? MAX_SNAPSHOT_JSON_BYTES) || assetBytes > (config.limits?.assetBytes ?? MAX_SNAPSHOT_ASSET_BYTES))
 		found.push({ level: 'error', code: 'validation.too_large', path: '/', message: 'The Workspace has more resource or Asset bytes than one validation reads, so some were not read or checked; the merge is blocked until it is smaller (21 §4).' })
 	return found

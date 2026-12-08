@@ -13,7 +13,7 @@ import { withGitSession } from '../src/platform/git/isolated-git'
 import { computeImpact } from '../src/platform/impact/impact'
 import { nodeDigests, ownChangesSince, pinDigestOf, pinDigests, semanticDiff, type ImpactPolicy, type NodeChange } from '../src/platform/impact/semantic-diff'
 import { applySemanticBatch } from '../src/platform/semantic/batch'
-import { createSemanticNode, type SemanticInput } from '../src/platform/semantic/nodes'
+import { createSemanticNode, rulesOf, type SemanticInput } from '../src/platform/semantic/nodes'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
@@ -87,6 +87,11 @@ async function compare(repo: string, from: string, to: string, config: Workspace
 	const changed = new Set(diff.nodes.filter(node => node.affectsReferrers).map(node => node.id))
 	const affected = computeImpact(head, changed, policy, new Set(diff.nodes.map(node => node.id)), base)
 	return { diff: diff.nodes, affected, affectedIds: affected.map(item => item.id).sort(), head }
+}
+
+/** 一個 Feature 的 Rule ID，依 rank 再依 ID。 */
+async function rulesOfFeature(engine: FileNativePersistence, featureId: string): Promise<readonly string[]> {
+	return (await rulesOf(engine, featureId)).map(rule => rule.id)
 }
 
 /** 繞過服務改一個檔案（測試精確控制內容；diff 只讀 Git tree）。 */
@@ -177,8 +182,8 @@ describe('semantic diff and impact at node level (21 §5, D147, D321)', { timeou
 	})
 
 	// review 第 2 點：`reordered` 是相對順序改了；工具重新配發同值的一段時，鍵改了但相對順序沒變的 Rule 不列在 diff 裡。
-	// review 第 9 點（21 §5〔推得：D254、D321〕）：只改順序不算 D149 的「這個變更集也改到它」；notes、搬移照算。
-	it('lists only Rules whose relative order changed, not tied Rules whose keys the tool reassigned, and does not count an order-only change for D149 (D254, D321)', async () => {
+	// D346（21 §5）：只改順序不算 D149 的「這個變更集也改到它」；notes、搬移照算。
+	it('lists only Rules whose relative order changed, not tied Rules whose keys the tool reassigned, and does not count an order-only change for D149 (D254, D321, D346)', async () => {
 		const { engine, repo, root } = await setup()
 		const ids = await graph(engine)
 		// r1 和 r0 同值（並行插入之後的狀態）。
@@ -204,6 +209,47 @@ describe('semantic diff and impact at node level (21 §5, D147, D321)', { timeou
 		await applySemanticBatch(engine, { operations: [{ op: 'move', id: ids.k, parent: ids.featureId }], expectedRevisions: { [ids.k]: (await engine.collection('rule').read(ids.k))!.revision } })
 		const later = await compare(repo, reorderBase, commit(repo, 'notes and move'))
 		expect(changedByChangeSet(later.diff)).toEqual(new Set([ids.r0, ids.k]))
+	})
+
+	// review F1：`reordered` 是最少的被搬集合（LIS），不是逐對比較。情境 A：搬進同值的一段時被工具改寫的鄰居不算重排；情境 B：使用者搬的
+	// 那一條一定算重排，不會變成只顯示被越過的鄰居。
+	it('marks only the Rule the caller moved as reordered, not the tied neighbour the tool rewrote or the neighbour it passed (review F1; D254, D321)', async () => {
+		const { engine, repo, root } = await setup()
+		const f = await createSemanticNode(engine, 'feature', feature('排序'))
+		const create = async (statement: string) => (await createSemanticNode(engine, 'rule', { parent: f.id, statement })).id
+		const rankOf = async (id: string) => (await engine.collection('rule').read(id))!.data.rank as string
+		const revisionOf = async (id: string) => (await engine.collection('rule').read(id))!.revision
+		const order = async () => (await rulesOfFeature(engine, f.id))
+		// 情境 A：a、b 同值，c 在後面；把 c 搬到 a、b 中間。
+		const [a, b] = [await create('A'), await create('B')].sort()
+		const c = await create('C')
+		await editRule(root, b!, data => ({ ...data, rank: 'a2' }))
+		await editRule(root, a!, data => ({ ...data, rank: 'a2' }))
+		await editRule(root, c, data => ({ ...data, rank: 'a4' }))
+		const base = commit(repo, 'tied a and b')
+		const moved = await applySemanticBatch(engine, { operations: [{ op: 'move', id: c, place: { after: a! } }], expectedRevisions: { [c]: await revisionOf(c) } })
+		expect(await order()).toEqual([a, c, b])
+		// 改寫 c 沒有越過的那一邊（a），被越過的 b 鍵不變。
+		expect(moved.resources.map(item => item.id).sort()).toEqual([a!, c].sort())
+		expect(await rankOf(b!)).toBe('a2')
+		const first = await compare(repo, base, commit(repo, 'move c between a and b'))
+		expect(first.diff.filter(node => node.reordered).map(node => node.id)).toEqual([c])
+		expect(first.diff.find(node => node.id === a)).toBeUndefined()
+		// 情境 B：p、q 同值，m 在前面；把 m 搬到 p、q 中間。m 一定算重排，被越過的 p 不算。
+		const g = await createSemanticNode(engine, 'feature', feature('排序二'))
+		const createIn = async (statement: string) => (await createSemanticNode(engine, 'rule', { parent: g.id, statement })).id
+		const m = await createIn('M')
+		const [p, q] = [await createIn('P'), await createIn('Q')].sort()
+		await editRule(root, m, data => ({ ...data, rank: 'a1' }))
+		await editRule(root, p!, data => ({ ...data, rank: 'a2' }))
+		await editRule(root, q!, data => ({ ...data, rank: 'a2' }))
+		const baseB = commit(repo, 'tied p and q')
+		const movedB = await applySemanticBatch(engine, { operations: [{ op: 'move', id: m, place: { after: p! } }], expectedRevisions: { [m]: await revisionOf(m) } })
+		expect(await rulesOfFeature(engine, g.id)).toEqual([p, m, q])
+		expect(movedB.resources.map(item => item.id).sort()).toEqual([m, q!].sort())
+		expect(await rankOf(m)).not.toBe('a1')
+		const second = await compare(repo, baseB, commit(repo, 'move m between p and q'))
+		expect(second.diff.filter(node => node.reordered).map(node => node.id)).toEqual([m])
 	})
 
 	it('keeps a Rule moved to another Feature as the same unchanged node: its referrers are not affected (F-01 acceptance 4; 21 §5〔推得：D147、D247、D321〕)', async () => {

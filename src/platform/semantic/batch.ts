@@ -454,8 +454,12 @@ type Working = {
  * 鄰居同值時要改的那一段（11 §2「`rank`」，設計提案 §1.5）：插入點前後的鄰居同值，只重新配發同值那一段裡插入點前面或後面的 Rule
  * （取比較少的那一邊，一樣多時取後面），新的鍵夾在那一段的上一個、下一個不同的鍵之間；其他 Rule 的檔案不動。做不到（鄰居不同值、
  * 鍵不合法或超過長度上限）時是 undefined，由呼叫端整個 Feature 重新配發。
+ *
+ * 搬移時（`moving` 是那條 Rule 原本的位置）改寫它沒有越過的那一邊：原本在這一段後面就改前面那一邊，原本在前面就改後面那一邊。被越過
+ * 的鄰居鍵不變，diff 才推定成「搬的是這條 Rule」，不是被改寫的鄰居（`semantic-diff.ts` 的 `reordered`）。`avoid` 是它原本的鍵，新的
+ * 鍵不用它。
  */
-function tieReassignment(siblings: readonly Readonly<{ id: string; rank: string | undefined }>[], position: number): Readonly<{ rank: string; changes: readonly Readonly<{ id: string; from: string | undefined; to: string }>[] }> | undefined {
+function tieReassignment(siblings: readonly Readonly<{ id: string; rank: string | undefined }>[], position: number, avoid: string | undefined, moving?: Readonly<{ id: string; rank: string }>): Readonly<{ rank: string; changes: readonly Readonly<{ id: string; from: string | undefined; to: string }>[] }> | undefined {
 	const tied = siblings[position - 1]?.rank
 	if (tied === undefined || siblings[position]?.rank !== tied) return undefined
 	let start = position - 1
@@ -465,14 +469,28 @@ function tieReassignment(siblings: readonly Readonly<{ id: string; rank: string 
 	const before = siblings.slice(start, position)
 	const after = siblings.slice(position, end + 1)
 	const reassignAfter = () => {
-		const ranks = ranksBetween(tied, siblings[end + 1]?.rank, after.length + 1)
+		const ranks = avoiding(avoid, extra => ranksBetween(tied, siblings[end + 1]?.rank, after.length + 1 + extra))
 		return ranks && { rank: ranks[0]!, changes: after.map((sibling, order) => ({ id: sibling.id, from: sibling.rank, to: ranks[order + 1]! })) }
 	}
 	const reassignBefore = () => {
-		const ranks = ranksBetween(siblings[start - 1]?.rank, tied, before.length + 1)
+		const ranks = avoiding(avoid, extra => ranksBetween(siblings[start - 1]?.rank, tied, before.length + 1 + extra))
 		return ranks && { rank: ranks[before.length]!, changes: before.map((sibling, order) => ({ id: sibling.id, from: sibling.rank, to: ranks[order]! })) }
 	}
-	return after.length <= before.length ? reassignAfter() ?? reassignBefore() : reassignBefore() ?? reassignAfter()
+	const run = siblings.slice(start, end + 1)
+	const prefer = moving === undefined
+		? (after.length <= before.length ? 'after' : 'before')
+		: run.every(sibling => compareRules(moving, sibling) > 0) ? 'before' : run.every(sibling => compareRules(moving, sibling) < 0) ? 'after' : (after.length <= before.length ? 'after' : 'before')
+	return prefer === 'after' ? reassignAfter() ?? reassignBefore() : reassignBefore() ?? reassignAfter()
+}
+
+/**
+ * 重新配發的鍵不要用到 `avoid`（搬移的那條 Rule 原本的鍵）：搬過去的 Rule 拿回自己原本的鍵時，diff 看不出它動了，反而把被改寫的鄰居推定成
+ * 重排（`semantic-diff.ts` 的 `reordered`）。多要一個鍵、去掉和 `avoid` 相同的那一個。
+ */
+function avoiding(avoid: string | undefined, generate: (extra: number) => readonly string[] | undefined): readonly string[] | undefined {
+	const exact = generate(0)
+	if (!exact || avoid === undefined || !exact.includes(avoid)) return exact
+	return generate(1)?.filter(key => key !== avoid)
 }
 
 class Batch {
@@ -833,8 +851,11 @@ class Batch {
 		if (rank !== undefined) return rank
 		// 重新配發：鄰居同值（並行插入之後）時只改那一段同值的 Rule（最少的檔案，減少和其他變更集的假衝突）；鍵用完或鄰居的鍵不合法時
 		// 整個 Feature 重新配發（11 §2；設計提案 §1.5）。
-		const plan = tieReassignment(siblings, position) ?? (() => {
-			const ranks = evenRanks(siblings.length + 1)
+		// 搬移時那條 Rule 原本的鍵（建立時沒有）：重新配發不要讓它拿回同一個鍵。
+		const current = this.resources.get(moving)?.data.rank
+		const avoid = typeof current === 'string' ? current : undefined
+		const plan = tieReassignment(siblings, position, avoid, avoid === undefined ? undefined : { id: moving, rank: avoid }) ?? (() => {
+			const ranks = avoiding(avoid, extra => evenRanks(siblings.length + 1 + extra))!
 			return { rank: ranks[position]!, changes: siblings.map((sibling, order) => ({ id: sibling.id, from: sibling.rank, to: ranks[order < position ? order : order + 1]! })) }
 		})()
 		const rewrites: { working: Working; rank: string }[] = []
