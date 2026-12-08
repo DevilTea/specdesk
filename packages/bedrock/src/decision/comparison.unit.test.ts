@@ -365,3 +365,36 @@ describe('comparison proof failure boundaries', () => {
 			.toEqual([{ kind: 'input-added', verdict: 'absent' }])
 	})
 })
+
+describe('comparison interface and finite search contracts', () => {
+	const x = eq(inp('x'), b(true))
+	it('rejects an added input even when every original input still matches', () => {
+		const before = handle(constant(b(true), { inputs: { x: bool } }))
+		const after = handle(constant(b(true), { inputs: { x: bool, y: bool } }))
+		expect(compareDecisions(before, after))
+			.toEqual({ status: 'incompatible', complete: false, results: [], diagnostics: [{ code: 'COMPARISON_INPUT_DOMAIN', severity: 'error', path: ['inputs'], message: 'Declared input names and domains must match' }] })
+	})
+	it('reports every behavioral question as absent when comparing a handle with itself', () => {
+		const same = handle(constant(inp('x'), { inputs: { x: bool } }))
+		expect(compareDecisions(same, same))
+			.toEqual({
+				status: 'equivalent',
+				complete: true,
+				results: [{ kind: 'input-removed', verdict: 'absent' }, { kind: 'input-added', verdict: 'absent' }, { kind: 'output-changed', verdict: 'absent' }],
+				diagnostics: [],
+			})
+	})
+	it('treats inputs rejected by both root contracts as equal observations', () => {
+		const a = handle(constant(b(true), { inputs: { x: bool }, constraints: [x] }))
+		const z = handle(constant(inp('x'), { inputs: { x: bool }, constraints: [x] }))
+		expect(compareFinite(getStructure(a)!, getStructure(z)!))
+			.toEqual([{ kind: 'input-removed', verdict: 'absent' }, { kind: 'input-added', verdict: 'absent' }, { kind: 'output-changed', verdict: 'absent' }])
+	})
+	it('keeps searching for a requested difference after finding an unrequested one', () => {
+		// x = false 先找到 input-removed（沒有要求），x = true 才是要求的 output-changed。
+		const a = handle(constant(b(false), { inputs: { x: bool } }))
+		const z = handle(constant(b(true), { inputs: { x: bool }, constraints: [x] }))
+		expect(compareFinite(getStructure(a)!, getStructure(z)!, ['output-changed']))
+			.toMatchObject([{ kind: 'output-changed', verdict: 'present', witness: { inputs: { x: b(true) } } }])
+	})
+})

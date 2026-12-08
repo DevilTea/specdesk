@@ -31,6 +31,9 @@ describe('draft definition schema', () => {
 		{ ...minimal, nodes: { a: { kind: 'result', value: { type: 'integer', value: '1.0' } } } },
 		{ ...minimal, nodes: { a: { kind: 'result', value: { type: 'number', value: '1\n' } } } },
 		{ ...minimal, nodes: { a: { kind: 'result', value: { input: 'x', binding: 'y' } } } },
+		{ ...minimal, nodes: { a: { kind: 'result', value: { type: 'boolean', value: 'true' } } } },
+		{ ...minimal, nodes: { a: { kind: 'result', value: { type: 'enum', value: 1 } } } },
+		{ ...minimal, output: { type: 'enum', values: [1] } },
 	])('rejects malformed shape %#', (definition) => {
 		expect(validate(definition))
 			.toBe(false)

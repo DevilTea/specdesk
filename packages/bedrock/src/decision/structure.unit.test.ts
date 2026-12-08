@@ -554,3 +554,89 @@ describe('resolved expression domains', () => {
 		}
 	})
 })
+
+describe('nested type diagnostic locations', () => {
+	const located = (definition: unknown): [string, readonly (string | number)[]][] => inspectDecision(definition)
+		.diagnostics
+		.map(diagnostic => [diagnostic.code, diagnostic.path])
+	const scalarField = (of: DecisionExpression = { input: 'x' }): DecisionExpression => ({ field: 'a', of })
+	it('locates projections on scalars inside predicate operands, membership subjects and nested projections', () => {
+		const root = decision(bool(true), {
+			inputs: { x: { type: 'integer' } },
+			nodes: {
+				check: {
+					kind: 'branch',
+					cases: [
+						{ condition: { op: 'gt', args: [scalarField(), integer('1')] }, then: 'return' },
+						{ condition: { op: 'lt', args: [integer('1'), scalarField()] }, then: 'return' },
+						{ condition: { op: 'in', args: [scalarField(), [integer('1')]] }, then: 'return' },
+						{ condition: eq({ field: 'b', of: scalarField() }, integer('1')), then: 'return' },
+					],
+					fallback: 'return',
+				},
+				return: { kind: 'result', value: bool(true) },
+			},
+			entry: 'check',
+		})
+		const condition = (index: number) => ['nodes', 'check', 'cases', index, 'condition']
+		// 外層的投影沒有可推論的基底型別，所以不另外回報。
+		expect(located(root))
+			.toEqual([
+				['FIELD_OF_SCALAR', [...condition(0), 'args', 0]],
+				['FIELD_OF_SCALAR', [...condition(1), 'args', 1]],
+				['FIELD_OF_SCALAR', [...condition(2), 'args', 0]],
+				['FIELD_OF_SCALAR', [...condition(3), 'args', 0, 'of']],
+			])
+	})
+	it('reports each binding diagnostic once at the binding declaration, even when reached through another binding first', () => {
+		const root = decision({ binding: 'outer' }, {
+			inputs: { x: { type: 'integer' } },
+			// outer 宣告在前面，深度優先走訪時會先經過 inner。
+			bindings: { outer: { binding: 'inner' }, inner: { field: 'a', of: { input: 'x' } } },
+		})
+		expect(located(root))
+			.toEqual([['FIELD_OF_SCALAR', ['bindings', 'inner']]])
+	})
+	it('locates unresolved record fields and does not add projection errors for an unresolved base', () => {
+		const record = decision({ record: { f: { input: 'missing' } } }, { output: { type: 'record', fields: { f: { type: 'integer' } } } })
+		expect(located(record))
+			.toEqual([['INPUT_NOT_FOUND', ['nodes', 'return', 'value', 'record', 'f']]])
+		expect(located(decision(scalarField({ input: 'missing' }))))
+			.toEqual([['INPUT_NOT_FOUND', ['nodes', 'return', 'value', 'of']]])
+	})
+	it('does not type result references outside assertions in bindings, constraints or branch conditions', () => {
+		const output: DecisionOutputDomain = { type: 'record', fields: { f: { type: 'integer' } } }
+		const root = decision({ record: { f: integer('1') } }, {
+			output,
+			bindings: { escaped: { result: true } },
+			constraints: [eq({ result: true }, integer('1')), eq({ binding: 'escaped' }, integer('1'))],
+			nodes: {
+				check: { kind: 'branch', cases: [{ condition: eq({ result: true }, integer('1')), then: 'return' }], fallback: 'return' },
+				return: { kind: 'result', value: { record: { f: integer('1') } } },
+			},
+			entry: 'check',
+		})
+		// 如果 result 在這些位置被推論成 output 的 record 型別，還會多出和整數比較的型別錯誤。
+		expect(located(root))
+			.toEqual([
+				['RESULT_OUTSIDE_ASSERTION', ['bindings', 'escaped']],
+				['RESULT_OUTSIDE_ASSERTION', ['constraints', 0, 'args', 0]],
+				['RESULT_OUTSIDE_ASSERTION', ['nodes', 'check', 'cases', 0, 'condition', 'args', 0]],
+			])
+	})
+	it('distinguishes scalar kind mismatches from scalar/record mismatches and omits absent obligation fields', () => {
+		expect(inspectDecision(decision(integer('1'))).diagnostics)
+			.toEqual([{ code: 'TYPE_INCOMPATIBLE', severity: 'error', path: ['nodes', 'return', 'value'], message: 'Value domain is incompatible with the required domain' }])
+		expect(inspectDecision(decision({ record: {} })).diagnostics)
+			.toEqual([{ code: 'TYPE_INCOMPATIBLE', severity: 'error', path: ['nodes', 'return', 'value'], message: 'Scalar and record domains are incompatible' }])
+		const narrowing = inspectDecision(decision({ input: 'n' }, { inputs: { n: { type: 'number' } }, output: { type: 'integer' } }))
+		if (narrowing.status !== 'structurally-valid')
+			throw new Error('fixture failed')
+		// 純量的義務沒有 field；不能出現值是 undefined 的 field。
+		expect(narrowing.obligations)
+			.toEqual([{ path: ['nodes', 'return', 'value'], actual: { type: 'number' }, expected: { type: 'integer' }, kind: 'integrality' }])
+		expect(Object.keys(narrowing.obligations[0]!)
+			.sort())
+			.toEqual(['actual', 'expected', 'kind', 'path'])
+	})
+})

@@ -2,10 +2,11 @@ import type { DecisionDefinition } from './index'
 import { describe, expect, it, vi } from 'vitest'
 import * as comparison from './comparison'
 import * as definition from './definition'
+import { EvaluationBudget } from './finite-inputs'
 import * as finite from './flatten-finite'
 import * as symbolic from './flatten-symbolic'
 import { defineDecision, flattenDecision, optimizeDecision } from './index'
-import { verifyTransformationCandidate } from './transformation-common'
+import { assertionBindings, verifyTransformationCandidate } from './transformation-common'
 
 const source: DecisionDefinition = {
 	inputs: {},
@@ -78,5 +79,24 @@ describe('transformation admission gate', () => {
 			finiteMock.mockRestore()
 			symbolicMock.mockRestore()
 		}
+	})
+})
+
+describe('assertion binding retention', () => {
+	it('keeps only referenced bindings, even when a record literal has a field named binding', () => {
+		const flag = { type: 'boolean' } as const
+		const original = valid({
+			...source,
+			inputs: { x: flag },
+			bindings: { kept: { input: 'x' }, unused: { input: 'x' } },
+			assertions: {
+				a: { kind: 'forall', assert: { op: 'eq', args: [{ field: 'binding', of: { record: { binding: { binding: 'kept' } } } }, { type: 'boolean', value: true }] } },
+			},
+		})
+		const bindings = assertionBindings(definition.getStructure(original)!, new EvaluationBudget())
+		expect(Object.keys(bindings!))
+			.toEqual(['kept'])
+		expect(bindings)
+			.toEqual({ kept: { input: 'x' } })
 	})
 })

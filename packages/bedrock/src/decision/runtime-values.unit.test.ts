@@ -76,4 +76,13 @@ describe('runtime domain boundaries', () => {
 		expect(checkOutput(record({}), { type: 'record', fields: {} }))
 			.toBeUndefined()
 	})
+	it('does not accept a numeric literal whose spelling matches an enum member', () => {
+		const digits: DecisionScalarDomain = { type: 'enum', values: ['1', 'a'] }
+		expect(belongs(i('1'), digits))
+			.toBe(false)
+		expect(belongs(e('1'), digits))
+			.toBe(true)
+		expect(checkInputs({ x: i('1') }, { x: digits }))
+			.toEqual({ violation: { path: ['x'], message: 'Input is not a valid member of the declared domain' } })
+	})
 })
