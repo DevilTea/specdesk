@@ -479,3 +479,87 @@ it('matches an independent priority-table oracle for generated composed exact-ou
 		}
 	}), { numRuns: 16, seed: 20261207 })
 }, 30000)
+
+describe('symbolic occurrences inside predicates', () => {
+	const domain = { type: 'enum', values: ['a', 'b', 'none'] } as const
+	const e = (value: string): DecisionLiteral => ({ type: 'enum', value })
+	const x = { input: 'x' } as const
+	const leaf: DecisionDefinition = { inputs: { x: domain }, output: domain, entry: 'out', nodes: { out: { kind: 'result', value: x } } }
+	const callLeaf = { op: 'call', decision: 'leaf', args: { x } } as const
+	const gate: DecisionDefinition = {
+		inputs: { x: domain },
+		output: domain,
+		defs: { leaf },
+		entry: 'choose',
+		nodes: {
+			choose: { kind: 'branch', cases: [{ condition: { op: 'eq', args: [callLeaf, e('a')] }, then: 'hit' }], fallback: 'miss' },
+			hit: { kind: 'result', value: e('a') },
+			miss: { kind: 'result', value: e('none') },
+		},
+	}
+	// x = b 走第一個 case；x = a 時 gate 回傳 a，x = none 時直接符合，兩者都走第二個 case。
+	const source: DecisionDefinition = {
+		inputs: { x: domain },
+		output: domain,
+		defs: { leaf, gate },
+		constraints: [{ op: 'eq', args: [callLeaf, callLeaf] }],
+		entry: 'test',
+		nodes: {
+			test: { kind: 'branch', cases: [
+				{ condition: { op: 'all', args: [{ op: 'eq', args: [e('b'), callLeaf] }] }, then: 'yes' },
+				{ condition: { op: 'in', args: [x, [e('none'), { op: 'call', decision: 'gate', args: { x } }]] }, then: 'yes' },
+			], fallback: 'no' },
+			yes: { kind: 'result', value: { field: 'v', of: { record: { v: e('b') } } } },
+			no: { kind: 'result', value: x },
+		},
+	}
+	function flattened() {
+		const original = valid(source)
+		const flat = flattenSymbolic(getStructure(original)!, original)
+		if (flat.status !== 'complete')
+			throw new Error(JSON.stringify(flat))
+		return { original, flat }
+	}
+	it('records exact invocation paths for calls in conjunctions, comparison operands, membership choices and callee branches', () => {
+		const { flat } = flattened()
+		const test = ['nodes', 'test', 'cases'] as const
+		const gateCall = [...test, 1, 'condition', 'args', 1, 1]
+		const entry = flat.provenance.nodes[flat.data.definition.entry]!.map(id => flat.provenance.sources[id])
+		expect(entry)
+			.toEqual([
+				{ path: ['nodes', 'test'], invocationPath: [] },
+				{ path: ['defs', 'leaf', 'nodes', 'out'], invocationPath: [[...test, 0, 'condition', 'args', 0, 'args', 1]] },
+				{ path: ['defs', 'gate', 'nodes', 'choose'], invocationPath: [gateCall] },
+				{ path: ['defs', 'gate', 'defs', 'leaf', 'nodes', 'out'], invocationPath: [gateCall, ['defs', 'gate', 'nodes', 'choose', 'cases', 0, 'condition', 'args', 0]] },
+				{ path: ['defs', 'gate', 'nodes', 'hit'], invocationPath: [gateCall] },
+				{ path: ['defs', 'gate', 'nodes', 'miss'], invocationPath: [gateCall] },
+			])
+	})
+	it('does not record root constraint calls as node provenance and resolves record literal projections', () => {
+		const { original, flat } = flattened()
+		// 每個來源都至少屬於一個節點；root constraint 裡的 call 不是任何節點的來源。
+		const referenced = new Set(Object.values(flat.provenance.nodes)
+			.flat())
+		expect([...referenced].sort((left, right) => left - right))
+			.toEqual(flat.provenance.sources.map((_, index) => index))
+		expect(flat.provenance.sources.some(source => source.invocationPath.some(call => call[0] === 'constraints')))
+			.toBe(false)
+		// record literal 的欄位投影直接換成欄位的值。
+		expect(JSON.stringify(flat.data.definition.nodes)).not.toContain('"field"')
+		for (const value of ['a', 'b', 'none']) {
+			for (const data of [original, flat.data]) {
+				expect(evaluateDecision(data, { x: e(value) }))
+					.toMatchObject({ success: true, output: e('b') })
+			}
+		}
+	})
+	it('explains unsupported assertions and the first exhausted size check', () => {
+		const original = valid(graph)
+		const structure = getStructure(original)!
+		expect(flattenSymbolic(structure, original, undefined, 1))
+			.toEqual({ status: 'incomplete', reason: 'Symbolic expansion size exceeded' })
+		const nested = valid({ ...graph, defs: { child: { ...child, assertions: { a: { kind: 'forall', assert: { op: 'all', args: [] } } } } } })
+		expect(flattenSymbolic(getStructure(nested)!, nested))
+			.toEqual({ status: 'unsupported', reason: 'Assertions require composition' })
+	})
+})

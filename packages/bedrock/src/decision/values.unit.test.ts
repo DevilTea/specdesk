@@ -65,4 +65,21 @@ describe('exact numeric model', () => {
 				.toBe(x < y ? -1 : x > y ? 1 : 0)
 		}), { numRuns: 5000, seed: 20261206 })
 	})
+	it('names malformed literals and mixed kinds distinctly', () => {
+		expect(() => parseNumeric(n('1.')))
+			.toThrow(new TypeError('Invalid numeric literal'))
+		// 數值和非數值比較時是種類不相容，不是把布林值當成不合法的數字。
+		expect(() => equalValues(i('1'), { type: 'boolean', value: true }))
+			.toThrow(new TypeError('Incompatible value kinds'))
+		expect(() => equalValues({ type: 'enum', value: '1' }, n('1')))
+			.toThrow(new TypeError('Incompatible value kinds'))
+	})
+	it('normalizes every spelling of zero to the same canonical decimal', () => {
+		for (const zero of [i('0'), i('-0'), n('0.000'), n('-0.0')]) {
+			expect(parseNumeric(zero))
+				.toEqual({ sign: 0, digits: '0', scale: 0 })
+		}
+		expect(parseNumeric(n('-12.3400')))
+			.toEqual({ sign: -1, digits: '1234', scale: 2 })
+	})
 })

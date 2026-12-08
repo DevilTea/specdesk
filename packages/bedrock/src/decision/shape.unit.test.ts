@@ -266,3 +266,52 @@ describe('actionable schema failure reasons', () => {
 		}
 	})
 })
+
+describe('schema variant selection and inspection budgets', () => {
+	const result = (value: unknown) => ({ ...minimal, nodes: { a: { kind: 'result', value } } })
+	it('checks every array item and every variant, including null values', () => {
+		const fixtures = [
+			// 第一個 constraint 合法；錯誤在第二個。
+			[{ ...minimal, constraints: [{ op: 'all', args: [] }, { op: 'bogus', args: [] }] }, ['constraints', 1, 'op'], 'Unexpected enum member'],
+			[result(null), ['nodes', 'a', 'value'], 'Expected an object'],
+		] as const
+		for (const [source, path, message] of fixtures) {
+			expect(validate(source))
+				.toBe(false)
+			expect(readDefinition(source))
+				.toEqual({ diagnostic: { code: 'SCHEMA_INVALID', severity: 'error', path, message } })
+		}
+	})
+	it('prefers the deepest error among undiscriminated variants, but never over a discriminated variant', () => {
+		// 沒有任何變體的 const 判別欄位相符：採用最深的錯誤，也就是 record 變體裡的欄位，
+		// 而不是第一個變體（literal）在 value 這一層缺少 type 的錯誤。
+		expect(readDefinition(result({ record: { a: { input: 5 } } })))
+			.toEqual({ diagnostic: { code: 'SCHEMA_INVALID', severity: 'error', path: ['nodes', 'a', 'value', 'record', 'a', 'type'], message: 'Missing required property' } })
+		// op: 'call' 選中 call 變體；即使 record 變體的錯誤更深，也回報 call 變體的錯誤。
+		expect(readDefinition(result({ record: { a: { input: 5 } }, op: 'call', decision: 'd', args: {} })))
+			.toEqual({ diagnostic: { code: 'SCHEMA_INVALID', severity: 'error', path: ['nodes', 'a', 'value', 'record'], message: 'Unexpected property' } })
+	})
+	it('names exhausted snapshot budgets', () => {
+		let nested: unknown = null
+		for (let index = 0; index < 257; index++)
+			nested = { child: nested }
+		expect(() => snapshotJson(nested))
+			.toThrow(new InspectionLimit('JSON snapshot budget exhausted'))
+		const excessive: unknown[] = []
+		excessive.length = 2_000_000
+		expect(() => snapshotJson({ excessive }))
+			.toThrow(new InspectionLimit('Array snapshot budget exhausted'))
+	})
+	it('bounds schema interpretation work separately from snapshot work', () => {
+		// 20 萬個 constraint 的快照在上限內，但逐一比對 predicate 的四個變體會超過檢查的上限，
+		// 所以最後一個不合法的 constraint 不會被讀到。
+		const constraints: unknown[] = Array.from({ length: 200_000 }, () => ({ op: 'all', args: [] }))
+		constraints.push({ op: 'bogus', args: [] })
+		const source = { ...minimal, constraints }
+		expect(() => snapshotJson(source)).not.toThrow()
+		expect(() => readDefinition(source))
+			.toThrow(new InspectionLimit('Schema inspection budget exhausted'))
+		expect(inspectDecision(source))
+			.toMatchObject({ status: 'incomplete', diagnostics: [{ code: 'INSPECTION_LIMIT' }] })
+	})
+})

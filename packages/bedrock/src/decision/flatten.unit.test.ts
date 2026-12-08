@@ -24,6 +24,11 @@ describe('flattenDefinition public contract', () => {
 		expect(flattenDecision({ ...graph } as ValidatedDecisionDefinition))
 			.toMatchObject({ status: 'invalid' })
 	})
+	it('explains a forged snapshot', () => {
+		const graph = valid({ inputs: {}, output: { type: 'boolean' }, entry: 'end', nodes: { end: { kind: 'result', value: b(true) } } })
+		expect(flattenDecision({ ...graph } as ValidatedDecisionDefinition))
+			.toEqual({ status: 'invalid', reason: 'Flattening requires a validated definition' })
+	})
 	it('uses symbolic specialization for numeric inputs and preserves lexical shadowing, projections and root constraints', () => {
 		const domain = { type: 'number' } as const
 		const identity: DecisionDefinition = { inputs: { x: domain }, output: domain, entry: 'end', nodes: { end: { kind: 'result', value: { input: 'x' } } } }

@@ -367,3 +367,26 @@ describe('finite and symbolic analysis differential', () => {
 		}
 	})
 })
+
+describe('finite and symbolic admission diagnostics', () => {
+	it('report identical diagnostics, including messages, paths and witnesses', () => {
+		// 這些例子的失敗輸入都只有 x = false，兩種證明找到的 witness 必定相同。
+		const fault = decision(call, { defs: { child } })
+		const definitions = [
+			{ ...fault, constraints: [{ op: 'any', args: [] }] },
+			fault,
+			decision(b(true), { defs: { child }, constraints: [eq(call, b(true))] }),
+			decision(b(true), { defs: { child }, constraints: [eq(call, b(true)), { op: 'any', args: [] }] }),
+		] satisfies DecisionDefinition[]
+		for (const definition of definitions) {
+			const structure = resolved(definition)
+			const symbolic = verify(structure)
+			expect(symbolic.valid)
+				.toBe(false)
+			expect(verifyFinite(structure))
+				.toEqual(symbolic)
+		}
+		expect(verifyFinite(resolved(definitions[0]!)).diagnostics)
+			.toEqual([{ code: 'INPUT_DOMAIN_EMPTY', severity: 'error', path: ['constraints'], message: 'No raw input satisfies the input contract' }])
+	})
+})

@@ -2,7 +2,8 @@ import type { DecisionAnalysisQuery, DecisionAnalysisTarget, ValidatedDecisionDe
 import type { DecisionDefinition, DecisionDiagnosticCode, DecisionExpression, DecisionLiteral, DecisionPredicate } from './types'
 import fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
-import { analyzeInternal } from './analysis'
+import { analyzeFiniteTarget, analyzeInternal } from './analysis'
+import { getStructure } from './definition'
 import * as evaluation from './evaluation'
 import { analyzeDecision, defineDecision, evaluateDecision, traceDecision } from './index'
 import * as solver from './solver'
@@ -624,4 +625,124 @@ it('rejects existing but ineligible authored paths for each query kind', () => {
 		expect(report.results.at(-1)?.verdict)
 			.toBe(kind === 'shadowing' ? 'shadowed' : kind === 'assertion' ? 'violated' : 'reachable')
 	}
+})
+
+describe('analysis target occurrences', () => {
+	const identity = decision(input('x'), { inputs: { x: { type: 'boolean' } } })
+	const composed = handle(decision(bool(true), {
+		inputs: { x: { type: 'boolean' } },
+		defs: { identity },
+		bindings: { cached: call('identity', { x: input('x') }) },
+		entry: 'check',
+		nodes: {
+			check: { kind: 'branch', cases: [{ condition: xTrue, then: 'viaBinding' }], fallback: 'direct' },
+			viaBinding: { kind: 'result', value: { binding: 'cached' } },
+			direct: { kind: 'result', value: call('identity', { x: input('x') }) },
+			0: { kind: 'result', value: bool(true) },
+		},
+	}))
+	const reached = (inputs: Record<string, DecisionLiteral>, output: DecisionLiteral, terminal: DecisionAnalysisTarget) => ({ verdict: 'reachable', witness: { inputs, output, terminal } })
+	it('follows call occurrences through result nodes and bindings and replays first binding evaluations', () => {
+		const viaNode = target(['defs', 'identity', 'nodes', 'result'], [['nodes', 'direct', 'value']])
+		const viaBinding = target(['defs', 'identity', 'nodes', 'result'], [['bindings', 'cached']])
+		const report = analyzeDecision(composed, { kind: 'reachability', targets: [viaNode, viaBinding, target(['bindings', 'cached'])] })
+		expect(report.status)
+			.toBe('complete')
+		expect(report.results)
+			.toMatchObject([
+				reached({ x: bool(false) }, bool(false), target(['nodes', 'direct'])),
+				reached({ x: bool(true) }, bool(true), target(['nodes', 'viaBinding'])),
+				reached({ x: bool(true) }, bool(true), target(['nodes', 'viaBinding'])),
+			])
+	})
+	it('rejects mistyped path parts, malformed invocation entries, non-call occurrences and nested result values', () => {
+		const invalid = [
+			// 節點名稱是字串 '0'，數字 0 不是同一個 key。
+			target(['nodes', 0]),
+			target(['defs', 'identity', 'nodes', 'result'], [42 as never]),
+			target(['defs', 'identity', 'nodes', 'result'], [['nodes', '0', 'value']]),
+			target(['nodes', '0', 'value']),
+		]
+		const report = analyzeDecision(composed, { kind: 'reachability', targets: [...invalid, target(['nodes', '0'])] })
+		expect(report.results)
+			.toEqual([
+				...invalid.map(item => ({ target: item, kind: 'reachability', verdict: 'query-error', diagnostic: { code: 'QUERY_INVALID', severity: 'error', message: 'Invalid analysis target', path: [] } })),
+				{ target: target(['nodes', '0']), kind: 'reachability', verdict: 'unreachable' },
+			])
+	})
+})
+
+describe('assertion faults without applicability', () => {
+	// guarded 只接受 x = true，而且永遠回傳 false，所以 when 永遠不成立，但 x = false 時 when 的求值失敗。
+	const guarded = decision(bool(false), { inputs: { x: { type: 'boolean' } }, constraints: [xTrue] })
+	const definition = handle(decision(bool(true), {
+		inputs: { x: { type: 'boolean' } },
+		defs: { guarded },
+		assertions: { a: { kind: 'forall', when: eq(call('guarded', { x: input('x') }), bool(true)), assert: { op: 'all', args: [] } } },
+	}))
+	const assertion = target(['assertions', 'a'])
+	const expected = {
+		target: assertion,
+		kind: 'assertion',
+		verdict: 'invalid',
+		vacuous: 'unknown',
+		witness: { inputs: { x: bool(false) }, output: bool(true), terminal: target(['nodes', 'result']) },
+		diagnostic: { code: 'INPUT_CONSTRAINT', path: ['defs', 'guarded', 'constraints', 0] },
+	}
+	it('keeps vacuity unknown when the only feasible evaluation faults, and still reports a complete analysis', () => {
+		const report = analyzeDecision(definition, { kind: 'assertion', targets: [assertion] })
+		expect(report.status)
+			.toBe('complete')
+		expect(report.results)
+			.toMatchObject([expected])
+	})
+	it('agrees with the exhaustive finite analysis', () => {
+		expect(analyzeFiniteTarget(getStructure(definition)!, 'assertion', assertion))
+			.toMatchObject(expected)
+	})
+})
+
+describe('shadowing counterfactuals', () => {
+	const integer = (value: string): DecisionLiteral => ({ type: 'integer', value })
+	it('evaluates the counterfactual only at the targeted branch node', () => {
+		// 第二個 branch 節點只有一個 case；如果在它身上也套用目標的 case 編號，就會讀到不存在的 case。
+		const definition = handle(decision(bool(true), {
+			inputs: { x: { type: 'integer' } },
+			entry: 'first',
+			nodes: {
+				first: { kind: 'branch', cases: [
+					{ condition: { op: 'gte', args: [input('x'), integer('0')] }, then: 'second' },
+					{ condition: { op: 'gte', args: [input('x'), integer('1')] }, then: 'second' },
+				], fallback: 'second' },
+				second: { kind: 'branch', cases: [{ condition: eq(input('x'), integer('5')), then: 'result' }], fallback: 'result' },
+				result: { kind: 'result', value: bool(true) },
+			},
+		}))
+		const shadowed = target(['nodes', 'first', 'cases', 1, 'then'])
+		const report = analyzeDecision(definition, { kind: 'shadowing', targets: [shadowed] })
+		expect(report)
+			.toMatchObject({ status: 'complete', results: [{ verdict: 'shadowed', witness: { output: bool(true) } }] })
+	})
+	it('contains a counterfactual fault without failing the actual evaluation', () => {
+		const guarded = decision(bool(true), { inputs: { x: { type: 'boolean' } }, constraints: [xTrue] })
+		const definition = handle(decision(bool(true), {
+			inputs: { x: { type: 'boolean' } },
+			defs: { guarded },
+			entry: 'check',
+			nodes: {
+				check: { kind: 'branch', cases: [
+					{ condition: xFalse, then: 'result' },
+					{ condition: eq(call('guarded', { x: input('x') }), bool(true)), then: 'result' },
+				], fallback: 'result' },
+				result: { kind: 'result', value: bool(true) },
+			},
+		}))
+		const replay = evaluation.replayCounterfactual(getStructure(definition)!, { x: bool(false) }, target(['nodes', 'check', 'cases', 1, 'then']))
+		expect(replay.result)
+			.toEqual({ success: true, output: bool(true), terminal: target(['nodes', 'result']) })
+		// 反事實的求值失敗時沒有判定結果，不能留下值是 undefined 的 matches。
+		expect(replay).not.toHaveProperty('matches')
+		expect(evaluation.replayCounterfactual(getStructure(definition)!, { x: bool(true) }, target(['nodes', 'check', 'cases', 1, 'then'])))
+			.toEqual({ result: { success: true, output: bool(true), terminal: target(['nodes', 'result']) }, matches: true })
+	})
 })

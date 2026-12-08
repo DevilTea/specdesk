@@ -88,6 +88,14 @@ describe('conservative optimization', () => {
 		expect(optimizeDecision({ ...composed } as ValidatedDecisionDefinition))
 			.toMatchObject({ status: 'invalid' })
 	})
+	it('explains why composition and forged handles are not optimized', () => {
+		const d: DecisionDefinition = { inputs: {}, output: bool, entry: 'end', nodes: { end: { kind: 'result', value: b(true) } } }
+		const composed = valid({ ...d, defs: { child: d } })
+		expect(optimizeDecision(composed))
+			.toEqual({ status: 'unsupported', reason: 'Optimize a call-free definition; flatten composition first' })
+		expect(optimizeDecision({ ...composed } as ValidatedDecisionDefinition))
+			.toEqual({ status: 'invalid', reason: 'Optimization requires a validated definition' })
+	})
 	it('preserves independent truth tables on generated DAGs and never increases node count', () => {
 		const rule = fc.record({ condition: fc.constantFrom('x', 'y', 'true', 'false'), then: fc.nat(7), fallback: fc.nat(7) })
 		fc.assert(fc.property(fc.array(rule, { minLength: 5, maxLength: 5 }), (rules) => {

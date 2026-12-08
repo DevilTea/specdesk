@@ -497,4 +497,59 @@ describe('bounded replay cost', () => {
 		expect(evaluateInternal(operand, { x: long }, new EvaluationBudget(1000)))
 			.toMatchObject({ success: true, output: bool(true) })
 	})
+	it('charges every boolean literal and boolean operand', () => {
+		const comparisons = Array.from({ length: 100 }, () => eq(bool(true), bool(true)))
+		const structure = resolved(decision(bool(true), { constraints: comparisons }))
+		// 100 個比較各有兩個 literal 和兩個運算元，每個至少計 1 單位。
+		expect(() => evaluateInternal(structure, {}, new EvaluationBudget(200)))
+			.toThrow(EvaluationLimit)
+		expect(evaluateInternal(structure, {}, new EvaluationBudget(100_000)))
+			.toMatchObject({ success: true, output: bool(true) })
+	})
+})
+
+describe('evaluation contract details', () => {
+	const flag = { x: { type: 'boolean' } } as const
+	const xTrue = eq({ input: 'x' }, bool(true))
+	it('reports the offending input path for root domain violations', () => {
+		const structure = resolved(decision({ input: 'x' }, { inputs: flag }))
+		expect(evaluateInternal(structure, { x: integer('1') }))
+			.toEqual({ success: false, diagnostics: [{
+				code: 'INPUT_DOMAIN',
+				severity: 'error',
+				path: ['inputs', 'x'],
+				message: 'Input is not a valid member of the declared domain',
+				details: { invocationPath: [], phase: 'input', rootPhase: 'input', inputPath: ['x'] },
+			}] })
+	})
+	it('ends only the invocations that are still active when a later call fails', () => {
+		const structure = resolved(decision(bool(true), {
+			inputs: flag,
+			defs: { done: decision(bool(true), { inputs: flag }), guarded: decision(bool(true), { inputs: flag, constraints: [xTrue] }) },
+			entry: 'check',
+			nodes: {
+				check: { kind: 'branch', cases: [{ condition: eq(call('done', { x: { input: 'x' } }), bool(true)), then: 'finish' }], fallback: 'finish' },
+				finish: { kind: 'result', value: call('guarded', { x: { input: 'x' } }) },
+			},
+		}))
+		const trace = traceInternal(structure, { x: bool(false) })
+		expect(trace.result.success)
+			.toBe(false)
+		expect(trace.events.filter(event => event.kind === 'invocation-end'))
+			.toEqual([
+				{ kind: 'invocation-end', path: ['defs', 'done'], invocationPath: [['nodes', 'check', 'cases', 0, 'condition', 'args', 0]], success: true },
+				{ kind: 'invocation-end', path: ['defs', 'guarded'], invocationPath: [['nodes', 'finish', 'value']], success: false },
+				{ kind: 'invocation-end', path: [], invocationPath: [], success: false },
+			])
+	})
+	it('names the violated trace limit and structural invariant precisely', () => {
+		const structure = resolved(decision())
+		expect(() => traceInternal(structure, {}, -1))
+			.toThrow('traceLimit must be a nonnegative safe integer')
+		const invalid = resolveStructure(decision({ input: 'missing' }))
+		if ('diagnostic' in invalid)
+			throw new Error('unexpected shape failure')
+		expect(() => evaluateInternal(invalid.structure, {}))
+			.toThrow('Verdifold evaluation invariant: unchecked structurally invalid definition')
+	})
 })

@@ -236,3 +236,19 @@ describe('finite materialization and fault boundaries', () => {
 		}
 	})
 })
+
+describe('finite flattening reasons', () => {
+	it('explains unsupported and exhausted candidates', () => {
+		const d = graph()
+		const nested = valid({ ...d, defs: { child: { ...child, assertions: { test: { kind: 'forall', assert: { op: 'all', args: [] } } } } } })
+		expect(flattenFinite(getStructure(nested)!, nested))
+			.toEqual({ status: 'unsupported', reason: 'Assertions require composition' })
+		const numeric = valid({ ...d, inputs: { flag: bool, allowed: bool, x: { type: 'number' } } })
+		expect(flattenFinite(getStructure(numeric)!, numeric))
+			.toEqual({ status: 'unsupported', reason: 'Finite root domain is not exhaustible' })
+		// 上限小到第一次計費就超過：在累積的過程中停下來，而不是等到最後的總量檢查。
+		const original = valid(d)
+		expect(flattenFinite(getStructure(original)!, original, undefined, 1))
+			.toEqual({ status: 'incomplete', reason: 'Flattened candidate size exceeded' })
+	})
+})

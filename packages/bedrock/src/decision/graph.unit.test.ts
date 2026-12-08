@@ -98,6 +98,31 @@ describe('graph and structural paths', () => {
 	})
 })
 
+describe('effective condition table', () => {
+	it('shares the always condition and does not wrap it in conjunctions', () => {
+		const report = getDecisionPaths(handle())
+		expect(report.conditions)
+			.toEqual([
+				{ kind: 'always' },
+				{ kind: 'predicate', path: ['nodes', 'branch', 'cases', 0, 'condition'] },
+				{ kind: 'not', operand: 1 },
+				{ kind: 'predicate', path: ['nodes', 'branch', 'cases', 1, 'condition'] },
+				{ kind: 'all', operands: [2, 3] },
+				{ kind: 'not', operand: 3 },
+				{ kind: 'all', operands: [2, 5] },
+			])
+		expect(report.paths.map(path => path.condition))
+			.toEqual([1, 4, 6])
+	})
+	it('names malformed option records separately from malformed fields', () => {
+		const validated = handle()
+		expect(getDecisionPaths(validated, null as never).diagnostics)
+			.toEqual([{ code: 'QUERY_INVALID', severity: 'error', path: [], message: 'Invalid path options' }])
+		expect(getDecisionPaths(validated, { maxPaths: -1 }).diagnostics)
+			.toEqual([{ code: 'QUERY_INVALID', severity: 'error', path: [], message: 'Invalid scope or path limit' }])
+	})
+})
+
 describe('public path option validation', () => {
 	it('rejects null, non-record options and runtime-invalid fields instead of treating them as defaults', () => {
 		const validated = handle()
