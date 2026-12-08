@@ -5,6 +5,7 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { BatchOperation, FileNativePersistence, StoredResource } from '../../persistence/file-native'
+import { SEMANTIC_DIRECTORIES } from './collections'
 import { lookalikeMessage, markerCount, parseFragmentString } from './fragments'
 import { lifecycleDigest, prepareLifecycleData } from './lifecycle'
 import { checkLifecycle } from './lifecycle-check'
@@ -20,6 +21,7 @@ import {
 	SEMANTIC_RESOURCE_KINDS,
 	SemanticValidationError,
 	type SemanticRelation,
+	type SemanticResourceKind,
 	type SemanticStoredKind,
 } from './schema'
 
@@ -74,7 +76,11 @@ import {
  *   建立或改名的名詞也算），用變更集的名稱表（`names.ts` 的 `nameTableOf`，一批只建一次，再疊上這一批改到的名詞）換成 ID；只解析沒有
  *   刪除的名詞（D341）。找不到（包括只有已刪除的名詞用這個名稱）或同名的超過一個時整批拒絕（`semantic.ref_key_unresolved`、
  *   `semantic.ref_key_ambiguous`），和沒有定義的代號一樣：引用不能默默失去追蹤，也不替呼叫端挑一個。套用期間 `key` 先換成這一批
- *   配發的暫時 ID，解析之後換掉，寫進檔案的一律是名詞的內部 ID。
+ *   配發的暫時 ID，解析之後換掉，寫進檔案的一律是名詞的內部 ID。有讀不懂的名詞檔時（繞過服務的修改）不知道它用了什麼名稱，整批拒絕
+ *   （`semantic.unreadable_resource`），不默默解析到另一個名詞。
+ * - **名稱表在讀鎖裡建**，不在儲存引擎寫入的獨占鎖裡：正確性依賴同一個變更集的寫入由變更集服務的 `locks.run(id)` 串行化
+ *   （`src/server/projects/change-sets.ts`）。即使有並行的寫入，引用存的是名詞的 ID，名詞之後改名或刪除都不會讓它指錯；結果和某個先後順序
+ *   的串行執行相同（只有並行加上的同名可能漏判，由 validate 報 `validation.name_duplicate`）。
  * - 字串沒有跳脫；近似但不合法的標記照文字存，回應的 `diagnostics` 附上提示（`semantic.text_looks_like_ref`，建議性、資訊，不擋寫入）。
  *
  * **不擋寫入的**（D110）：關係和結構性引用（包括 `parent`）的目標不存在、已軟刪除。這一批裡的其他問題照 11 §2、D250 在寫入時拒絕。
@@ -869,6 +875,11 @@ class Batch {
 		if (keys.size === 0) return
 		const disk = await this.engine.withReadLock(() => nameTableOf(this.engine.lookupUnlocked()))
 		const table = overlayNameTable(disk, [...this.resources.values()].filter(working => NAME_SOURCE_KINDS.includes(working.kind)))
+		// 讀不懂的名詞檔（只有繞過服務才會有）可能用了同一個名稱：解析到另一個名詞就是默默挑了一個，所以這時整批拒絕，列出那些檔案。
+		if (table.unreadable.length > 0) {
+			const files = table.unreadable.map(item => `${SEMANTIC_DIRECTORIES[item.kind as SemanticResourceKind] ?? item.kind}/${item.id}.json`)
+			throw invalid('A reference names a noun key, but some noun files cannot be read; nothing was written.', [...keys.values()].flatMap(entry => entry.paths.map(path => ({ code: 'semantic.unreadable_resource', path, message: `{{ref:${entry.key}}} cannot be resolved for sure: ${files.length} noun file(s) cannot be read and might use the same name (${files.join(', ')}); they were changed outside specdesk. Fix those files, or refer by internal ID ({{ref:<id>}}).` }))))
+		}
 		const issues: Diagnostic[] = []
 		const ids = new Map<string, string>()
 		for (const entry of keys.values()) {

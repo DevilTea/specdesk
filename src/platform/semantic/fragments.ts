@@ -192,7 +192,7 @@ function quote(text: string, start: number, end: number): string {
  *
  * - `{{ref:<X>}}` 是標記：`<X>` 是內部 ID、`tmp:` 代號或名詞的 `key` 時換成待解析的引用（解析和找不到時的拒絕在 `batch.ts`）。
  * - **沒有跳脫**：反斜線沒有特別意思。要寫字面的 `{{ref:`，就送片段陣列。
- * - **近似但不合法的寫法照文字存**，記進 `lookalikes`（回應附上提示，不拒絕）：`{{ref:` 之後不是三種目標之一（例如 `{{ref:Order}}`、
+ * - **近似但不合法的寫法照文字存**，記進 `lookalikes`（回應附上提示，不拒絕）：`{{ref:` 之後不是三種目標之一（例如 `{{ref:Order-1}}`、
  *   `{{ref:}}`、全形的英文字母），沒有收尾的 `}}`，以及大小寫不同（`{{REF:`）、中間有空白或零寬字元（`{{ ref:`）、全形的冒號或大括號
  *   的開頭〔推得：D342〕。
  * - 巢狀的寫法（`{{ref:{{ref:<ID>}}}}`）：目標裡不能有大括號，所以裡面那個是標記，外面多出來的 `{{ref:` 和 `}}` 是文字，並附提示。
@@ -208,7 +208,7 @@ export function parseFragmentString(text: string, syntax: Readonly<{ isAlias: (v
 		const content = match[1]!
 		const target: StringRef | undefined = UUID_V7_PATTERN.test(content) ? { type: 'id', id: content } : content.startsWith('tmp:') ? (syntax.isAlias(content) ? { type: 'alias', alias: content } : undefined) : syntax.isKey(content) ? { type: 'key', key: content } : undefined
 		if (!target) {
-			lookalikes.push({ start: match.index, quote: quote(text, match.index, match.index + match[0].length), reason: 'what it names is not an internal ID (a lowercase UUIDv7), a tmp: alias or a noun key (camelCase)' })
+			lookalikes.push({ start: match.index, quote: quote(text, match.index, match.index + match[0].length), reason: 'what it names is not an internal ID (a lowercase UUIDv7), a tmp: alias or a noun key (ASCII letters and digits starting with a letter)' })
 			accepted.add(match.index)
 			continue
 		}

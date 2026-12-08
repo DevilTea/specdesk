@@ -296,6 +296,58 @@ describe('fragments in the batch write (acceptance 1, 3, 3a, 5; 24 §1, D342)', 
 		await expect(createSemanticNode(engine, 'rule', { parent: g.featureId, statement: '見 {{ref:x}}' } as never)).rejects.toBeInstanceOf(SemanticValidationError)
 		await expect(engine.collection('noun').create({ key: 'raw', title: '原始', definition: '文字' })).rejects.toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.invalid_value', path: '/definition' })] })
 	})
+
+	// review：同一批的刪除也算「整批之後」（D341：已刪除的名詞不佔名稱）。
+	it('refuses a key that names a noun this batch deletes (D341)', async () => {
+		const { engine } = await setup()
+		const g = await graph(engine)
+		const refused = await refusal(applySemanticBatch(engine, batch([
+			{ op: 'delete', id: g.coupon },
+			{ op: 'create', kind: 'rule', data: { parent: g.featureId, statement: '用 {{ref:coupon}}' } },
+		], await revisions(engine, g.coupon))))
+		expect(refused.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.ref_key_unresolved', path: '/operations/1/data/statement', message: expect.stringContaining(g.coupon) })])
+		expect((await readSemanticNode(engine, 'noun', g.coupon))!.deleted).toBe(false)
+	})
+
+	it('refuses a key while a noun file cannot be read, rather than picking another noun (it may use the same name)', async () => {
+		const { engine, root } = await setup()
+		const g = await graph(engine)
+		const broken = newId()
+		await writeFile(join(root, 'semantic', 'nouns', `${broken}.json`), '{ not json')
+		const refused = await refusal(applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', data: { parent: g.featureId, statement: '用 {{ref:coupon}}' } }])))
+		expect(refused.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.unreadable_resource', path: '/operations/0/data/statement', message: expect.stringContaining(`semantic/nouns/${broken}.json`) })])
+		// 用 ID 引用照樣寫得進去。
+		await applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', data: { parent: g.featureId, statement: `用 {{ref:${g.coupon}}}` } }]))
+	})
+
+	it('reports a repeated undefined alias once per text, and gives each hint the resource of its own operation', async () => {
+		const { engine } = await setup()
+		const g = await graph(engine)
+		const refused = await refusal(applySemanticBatch(engine, batch([{ op: 'update', id: g.r1, data: { statement: '{{ref:tmp:x}} 和 {{ref:tmp:x}}、{{ref:tmp:y}}' } }], await revisions(engine, g.r1))))
+		expect(refused.diagnostics.map(item => [item.code, item.message.split(' ')[0]])).toEqual([['semantic.alias_undefined', 'tmp:x'], ['semantic.alias_undefined', 'tmp:y']])
+		const written = await applySemanticBatch(engine, batch([
+			{ op: 'create', kind: 'rule', alias: 'tmp:clean', data: { parent: g.featureId, statement: '沒有提示' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:hinted', data: { parent: g.featureId, statement: '見 {{REF:x}}' } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:noun', data: { key: 'hinted', title: '提示', definition: '見 {{ ref:coupon}}' } },
+		]))
+		expect(written.diagnostics.map(item => [item.path, item.resource])).toEqual([
+			['/operations/1/data/statement', { kind: 'rule', id: written.aliases['tmp:hinted'] }],
+			['/operations/2/data/definition', { kind: 'noun', id: written.aliases['tmp:noun'] }],
+		])
+	})
+
+	it('resolves an alias and a key at their longest allowed length (64 characters after tmp:, a 64-character key)', async () => {
+		const { engine } = await setup()
+		const g = await graph(engine)
+		const alias = `tmp:${'a'.repeat(64)}`
+		const key = `k${'x'.repeat(63)}`
+		const written = await applySemanticBatch(engine, batch([
+			{ op: 'create', kind: 'noun', alias, data: { key, title: '最長的名稱', definition: '最長' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: g.featureId, statement: `見 {{ref:${alias}}} 和 {{ref:${key.toUpperCase()}}}` } },
+		]))
+		expect((await readSemanticNode(engine, 'rule', written.aliases['tmp:r']!))!.data.statement).toEqual([{ text: '見 ' }, { ref: written.aliases[alias] }, { text: ' 和 ' }, { ref: written.aliases[alias] }])
+		expect(written.diagnostics).toEqual([])
+	})
 })
 
 describe('reading fragments (acceptance 4; 21 §2, D258, D324)', () => {
@@ -368,5 +420,51 @@ describe('reading fragments (acceptance 4; 21 §2, D258, D324)', () => {
 		// 跨文字片段和引用的比對也找得到；只比對引用方自己的顯示，不在被引用的名詞那一筆重複列出。
 		expect((await searchSemanticNodes(engine, { query: '一張折價' })).matches.map(match => match.id)).toEqual([id])
 		expect((await searchSemanticNodes(engine, { query: 'coupon' })).matches.map(match => [match.kind, match.id])).toEqual([['noun', g.coupon]])
+	})
+
+	// review：種類不對的目標認出種類、顯示自己的 title（Lifecycle 是主體的 title，範例資料、Asset 是名稱），已軟刪除的帶 status。
+	it('shows a wrong-kind target by its kind and name: Lifecycle, example data, Asset, Scenario (21 §2〔推得：D258〕)', async () => {
+		const { engine } = await setup()
+		const g = await graph(engine)
+		const lifecycle = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: { subject: { title: '門', summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } } }]))
+		const doorId = lifecycle.aliases['tmp:door']!
+		const fixture = await engine.collection('fixture').create({ name: '三個專案', value: [1, 2, 3] })
+		const asset = await engine.assets.create({ name: 'logo.png', mediaType: 'image/png', content: Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]) })
+		const scenario = await createSemanticNode(engine, 'scenario', { title: '結帳一次', steps: [{ keyword: 'when', text: '結帳' }, { keyword: 'then', text: '付款' }], demonstrates: [g.r1] })
+		const written = await applySemanticBatch(engine, batch([
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: g.featureId, statement: `見 {{ref:${doorId}}} {{ref:${fixture.id}}} {{ref:${asset.id}}} {{ref:${scenario.id}}}` } },
+			{ op: 'delete', id: scenario.id },
+		], await revisions(engine, scenario.id)))
+		const view = (await readSemanticNodeById(engine, written.aliases['tmp:r']!)).view!
+		expect((view.node.data.statement as JsonObject[]).filter(fragment => 'ref' in fragment)).toEqual([
+			{ ref: doorId, kind: 'lifecycle', display: '門' },
+			{ ref: fixture.id, kind: 'fixture', display: '三個專案' },
+			{ ref: asset.id, kind: 'asset', display: 'logo.png' },
+			{ ref: scenario.id, kind: 'scenario', display: '結帳一次', status: 'deleted' },
+		])
+	})
+
+	// review：讀不懂的目標不是「不存在」：顯示 ID，檔案記進 diagnostics，每個檔案只記一次；可以讀的 Rule 的 Feature 讀不懂時也記。
+	it('shows an unreadable target by its ID rather than as missing, and lists the file once; a readable Rule with an unreadable Feature lists that file (D258)', async () => {
+		const { engine, root } = await setup()
+		const g = await graph(engine)
+		const other = await createSemanticNode(engine, 'feature', { title: '其他', summary: '其他' })
+		const otherRule = await createSemanticNode(engine, 'rule', { parent: other.id, statement: [{ text: '其他的規則' }] })
+		const written = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: g.featureId, statement: `見 {{ref:${g.r2}}}、再見 {{ref:${g.r2}}}、{{ref:coupon}} 和 {{ref:${otherRule.id}}}` } }]))
+		await writeFile(join(root, 'semantic', 'rules', `${g.r2}.json`), '{ not json')
+		await writeFile(join(root, 'semantic', 'nouns', `${g.coupon}.json`), '{ not json')
+		await writeFile(join(root, 'semantic', 'features', `${other.id}.json`), '{ not json')
+		const read = await readSemanticNodeById(engine, written.aliases['tmp:r']!)
+		expect((read.view!.node.data.statement as JsonObject[]).filter(fragment => 'ref' in fragment)).toEqual([
+			{ ref: g.r2, kind: 'rule', display: g.r2 },
+			{ ref: g.r2, kind: 'rule', display: g.r2 },
+			{ ref: g.coupon, kind: 'noun', display: g.coupon },
+			{ ref: otherRule.id, kind: 'rule', display: '其他的規則' },
+		])
+		expect(read.diagnostics.map(item => [item.code, item.path]).sort()).toEqual([
+			['semantic.unreadable_resource', `semantic/features/${other.id}.json`],
+			['semantic.unreadable_resource', `semantic/nouns/${g.coupon}.json`],
+			['semantic.unreadable_resource', `semantic/rules/${g.r2}.json`],
+		].sort())
 	})
 })

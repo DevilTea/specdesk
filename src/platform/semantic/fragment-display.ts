@@ -36,6 +36,8 @@ export class FragmentDisplay {
 	private readonly features = new Map<string, boolean>()
 	/** 不是 Rule、名詞的目標的種類和顯示（列過其他集合之後才有）。 */
 	private readonly others = new Map<string, RefDisplay>()
+	/** 算過的 Rule 顯示文字（依 ID）：同一條 Rule 被引用很多次時只算一次。 */
+	private readonly titles = new Map<string, string>()
 
 	constructor(private readonly source: SemanticSource, private readonly skipped: Diagnostic[]) {}
 
@@ -86,7 +88,9 @@ export class FragmentDisplay {
 		if (rule === null) return { kind: 'rule', display: id }
 		if (rule) {
 			const deleted = rule.deleted || this.features.get(String(rule.data[RULE_PARENT_FIELD])) === true
-			return { kind: 'rule', display: this.ruleTitle(rule.data), ...(deleted ? { status: 'deleted' as const } : {}) }
+			let display = this.titles.get(id)
+			if (display === undefined) this.titles.set(id, display = this.ruleTitle(rule.data))
+			return { kind: 'rule', display, ...(deleted ? { status: 'deleted' as const } : {}) }
 		}
 		const noun = this.nouns.get(id)
 		if (noun === null) return { kind: 'noun', display: id }

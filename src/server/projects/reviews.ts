@@ -808,7 +808,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 
 	/**
 	 * 錨點在這個版本的節點（語意節點、主題或資源）；種類不合這種錨點時是 undefined。同一個 ID 有好幾份時（繞過服務的檔案，merge 前的驗證
-	 * 會擋）優先取沒有軟刪除的那一份，和 P1-05 的文字引用一樣。
+	 * 會擋）優先取沒有軟刪除的那一份。
 	 */
 	function anchorNode(index: DerivedIndex, kind: Exclude<ReviewAnchorKind, 'change_set'>, id: string): IndexedNode | undefined {
 		const matches = (node: IndexedNode) => kind === 'node'
