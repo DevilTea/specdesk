@@ -1,4 +1,4 @@
-import { getEnabledEvents, getInitialState, transition, type LifecycleSnapshot, type ValidLifecycleDefinition } from 'bedrock/lifecycle'
+import { replayLifecycleEvents, type ValidLifecycleDefinition } from 'bedrock/lifecycle'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
@@ -35,12 +35,12 @@ import { elementRef, lifecycleModelOf, type LifecycleElementRef, type LifecycleM
  * （`index-contributors.ts`）拿到的是同一份結果。
  *
  * **重放**（11 §7.5：從模型的初始狀態開始重放，走不通時產生診斷），{@link replayEventPath}：事件都解析得到時，在 ID 名稱模式編譯的
- * Config（D337）、帶預算、快取的 `defineLifecycleModel`（P1-17）的 genuine definition 上，從 `getInitialState` 開始逐步呼叫 bedrock 的
- * `transition()`。結果：
+ * Config（D337）、帶預算、快取的 `defineLifecycleModel`（P1-17）的 genuine definition 上，用 bedrock 的 `replayLifecycleEvents` 從初始
+ * 狀態逐步重放（11 §7.4「搬進 `bedrock/lifecycle`」〔推得：D325〕）。D110 的引用解析、診斷的種類和「經過檢查」留在這裡。結果：
  * - `walked`：每一步都走得通，`reached` 是走到的狀態（顯示用的路徑字串：根是 FSM 時是狀態的 `key`，合成是 `<member 路徑>=<state>`，
  *   巢狀合成以 `.` 連接各層，D256）。
  * - `blocked`：第 `step` 步（從 0 開始）的事件在當時的狀態不能發生；附上當時的狀態和能發生的事件（`{ id, key }`）→ `event_path.blocked`。
- * - `unknown`：重放沒有做或沒有做完。`defineLifecycle()` 超過檢查預算、或重放本身會超過 {@link EVENT_PATH_REPLAY_MAX_WORK}（`reason:
+ * - `unknown`：重放沒有做或沒有做完。`defineLifecycle()` 超過檢查預算、或重放用完 {@link EVENT_PATH_REPLAY_MAX_WORK} 的工作量（`reason:
  *   'budget'`，11 §7.2「檢查沒有完成」），或模型本身無效（`'invalid'`，只會出現在繞過服務的檔案，Lifecycle 自己另有 error）→
  *   `event_path.replay_incomplete`。
  * - `unresolved`：有事件解析不到（上面的 D110 診斷），沒有重放。Lifecycle 的內容不合法（繞過服務的修改）時是 `unknown`（`reason: 'invalid'`）。
@@ -50,12 +50,12 @@ import { elementRef, lifecycleModelOf, type LifecycleElementRef, type LifecycleM
  *
  * **預算**（11 §7.2：`defineLifecycle()`、`verifyLifecycleAssertions` 和整合層檢查都帶上限）：
  * - `defineLifecycle()` 用 P1-17 的上限（依 digest 快取，同一份模型只跑一次）。
- * - 重放本身：merifold 的 `transition()` 不接受上限，一步的成本是那條邊的 macrostep（上限是模型驗證時量到的最大值
- *   `statistics.maxMacrostepWork`，merifold 重算已驗證的邊時也用它當上限），加上在已驗證的索引裡找 snapshot（和 snapshot 的
- *   葉子數成正比）。很寬的合成（例如幾千個 member 都收同一個公開事件）`defineLifecycle()` 在預算內完成，但一步就要幾萬的工作量，1000 步
- *   會跑幾十秒。所以重放之前先估：步數 ×（`maxMacrostepWork` + 初始 snapshot 的葉子數），超過
- *   {@link EVENT_PATH_REPLAY_MAX_WORK} 就不重放，回 `unknown`（`reason: 'budget'`）。估計值是確定的計數，同一份資料在任何機器上
- *   得到同樣的結果；它是上限的估計，不是實際的工作量（實際走到的邊可能比最大的便宜）。
+ * - 重放本身：bedrock 的 `replayLifecycleEvents` 每一步扣共用的預算（在已驗證的索引裡找 snapshot，加上那條邊的 macrostep，上限是模型
+ *   驗證時量到的最大值），用完時停下來回報停在第幾步。很寬的合成（例如幾千個 member 都收同一個公開事件）`defineLifecycle()` 在預算內
+ *   完成，但一步就要幾萬的工作量，1000 步會跑幾十秒；上限 {@link EVENT_PATH_REPLAY_MAX_WORK} 讓它在約 0.1 秒內停下，回 `unknown`
+ *   （`reason: 'budget'`）。工作量是確定的計數，同一份資料在任何機器上得到同樣的結果。F-05 之前這裡先估「步數 × 最大的 macrostep」再
+ *   決定重放不重放，預算現在只剩 bedrock 一套（11 §7.4〔推得：D325〕）：實際走到的邊比最大的便宜時，估計值超過、實際沒有超過的路徑
+ *   現在會重放完成。
  * - 結果依（編譯出的 Config 的 digest、事件序列）快取最近的 {@link REPLAY_CACHE_SIZE} 筆：`validate` 和讀取反覆重放同一條路徑時不重算；
  *   改 `key` 不改變 Config（D337），照樣命中。
  *
@@ -75,7 +75,7 @@ export const MAX_EVENT_PATH_EVENTS = 1000
 export type EventPath = Readonly<{ lifecycleId: string; events: readonly string[] }>
 
 /**
- * 重放一條 `eventPath` 的工作量上限（估計值，見上方「預算」）。開發機上約 0.1–0.4 秒，和 `defineLifecycle()` 的上限同一個量級
+ * 重放一條 `eventPath` 的工作量上限（bedrock 的計數，見上方「預算」）。開發機上約 0.1 秒，和 `defineLifecycle()` 的上限同一個量級
  * （`lifecycle-check.ts`）；實作的上限，不是規格。
  */
 export const EVENT_PATH_REPLAY_MAX_WORK = 1_000_000
@@ -160,7 +160,7 @@ export type EventPathReplayOptions = Readonly<{
 type Walk =
 	| Readonly<{ status: 'walked'; reached: readonly string[] }>
 	| Readonly<{ status: 'blocked'; blocked: Readonly<{ step: number; event: string; at: readonly string[]; enabled: readonly string[] }> }>
-	| Readonly<{ status: 'unknown'; reason: 'budget' | 'invalid'; estimate?: number }>
+	| Readonly<{ status: 'unknown'; reason: 'budget' | 'invalid'; step?: number }>
 
 const walks = new Map<string, Walk>()
 
@@ -204,9 +204,9 @@ export function replayEventPath(eventPath: EventPath, lifecycle: EventPathLifecy
 		case 'unknown':
 			add('advisory', 'event_path.replay_incomplete', at, walk.reason === 'invalid'
 				? `The model of the Lifecycle ${lifecycleId} is not valid, so this eventPath was not replayed (11 §7.4).`
-				: walk.estimate === undefined
+				: walk.step === undefined
 					? `The Lifecycle ${lifecycleId} was not fully checked within the check budget, so this eventPath was not replayed (11 §7.2, D241).`
-					: `Replaying ${events.length} event(s) on the Lifecycle ${lifecycleId} could take up to ${walk.estimate} units of work, more than the replay budget of ${options.maxWork ?? EVENT_PATH_REPLAY_MAX_WORK}, so this eventPath was not replayed; shorten it or make the model narrower (11 §7.2, D241).`)
+					: `Replaying ${events.length} event(s) on the Lifecycle ${lifecycleId} used up the replay budget of ${options.maxWork ?? EVENT_PATH_REPLAY_MAX_WORK} units of work after ${walk.step} event(s), so this eventPath was not fully replayed; shorten it or make the model narrower (11 §7.2, D241).`)
 			return { ...base, ...deleted, status: 'unknown', reason: walk.reason, findings }
 		case 'blocked': {
 			const blocked = displayBlocked(model, walk.blocked)
@@ -248,26 +248,19 @@ function walkCached(model: unknown, events: readonly string[], maxWork: number):
 	return result
 }
 
-/** 從初始狀態逐步重放（事件都已經解析得到，名稱是編譯名稱）；先估工作量，超過上限就不重放（見上方「預算」）。 */
+/** 用 bedrock 的 `replayLifecycleEvents` 從初始狀態逐步重放（事件都已經解析得到，名稱是編譯名稱），工作量上限是 `maxWork`（見上方「預算」）。 */
 function walk(model: unknown, events: readonly string[], maxWork: number): Walk {
 	const definition = defineLifecycleModel(model)
 	if (!definition.valid) return { status: 'unknown', reason: definition.diagnostics.some(item => item.severity === 'error') ? 'invalid' : 'budget' }
-	let snapshot: LifecycleSnapshot = getInitialState(definition)
-	const estimate = events.length * (definition.statistics.maxMacrostepWork + leafCount(snapshot))
-	if (estimate > maxWork) return { status: 'unknown', reason: 'budget', estimate }
-	for (const [step, event] of events.entries()) {
-		const result = transition(definition, snapshot, event)
-		if (!result) return { status: 'blocked', blocked: { step, event, at: stateKeys(definition, snapshot), enabled: [...getEnabledEvents(definition, snapshot)].sort() } }
-		snapshot = result.transition.target
+	const replay = replayLifecycleEvents(definition, events, { analysis: { maxWork } })
+	switch (replay.status) {
+		case 'walked':
+			return { status: 'walked', reached: stateKeys(definition, replay.snapshot) }
+		case 'blocked':
+			return { status: 'blocked', blocked: { step: replay.step, event: replay.event, at: stateKeys(definition, replay.snapshot), enabled: [...replay.enabled].sort() } }
+		case 'incomplete':
+			return { status: 'unknown', reason: 'budget', step: replay.step }
 	}
-	return { status: 'walked', reached: stateKeys(definition, snapshot) }
-}
-
-/** snapshot 的葉子數（每個 FSM member 一個）。 */
-function leafCount(snapshot: LifecycleSnapshot): number {
-	let count = 0
-	for (const value of Object.values(snapshot)) count += typeof value === 'string' ? 1 : leafCount(value)
-	return count
 }
 
 /** 測試用：清掉重放結果的快取。 */
@@ -276,10 +269,10 @@ export function clearEventPathReplayCache(): void {
 }
 
 /**
- * merifold 的 snapshot 換成 specdesk 的狀態 key（11 §7.2、D256）：單一 FSM 的 snapshot 是 `{ <根的 id>: <state> }`，換成狀態名稱；
+ * bedrock 的 snapshot 換成 specdesk 的狀態 key（11 §7.2、D256）：單一 FSM 的 snapshot 是 `{ <根的 id>: <state> }`，換成狀態名稱；
  * 合成是 member → 狀態或下一層合成，換成 `<member 路徑>=<state>`，巢狀以 `.` 連接各層 member 名稱。寫法共用 `lifecycle.ts` 的
  * {@link snapshotStateKeys}。
  */
-function stateKeys(definition: ValidLifecycleDefinition, snapshot: LifecycleSnapshot): readonly string[] {
+function stateKeys(definition: ValidLifecycleDefinition, snapshot: unknown): readonly string[] {
 	return snapshotStateKeys(snapshot, (definition.data as Readonly<{ kind?: unknown }>).kind === 'fsm')
 }
