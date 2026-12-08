@@ -13,6 +13,7 @@ import { lifecycleKeyViewPath } from './lifecycle-key-view'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { lifecyclePathTag } from './lifecycle-path-tag'
 import { FragmentDisplay } from './fragment-display'
+import type { Fragment } from './fragments'
 import { fragmentSlots, LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_SECTIONS, validateSemanticData, type ScenarioData, type ScenarioSection, type SemanticResourceKind } from './schema'
 
 /**
@@ -32,9 +33,10 @@ import { fragmentSlots, LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_SEC
  *   讀進來時才接受 And、But）。沒有前提時不寫 Given。不會產生 But。
  * - **步驟的文字**（F-06）：片段陣列照讀取的顯示（`fragment-display.ts`，D258）接成一行：文字片段原樣，名詞的引用換成名詞的 `title`。
  *   名詞已軟刪除時照樣用它的 `title`（已刪除的目標只警告，D110）；不存在時寫 ID，和不存在的 `demonstrates` 目標照列一樣由 validate
- *   標出；種類不對時是它的顯示文字（11 §2〔推得：D110、D250、D258〕）。讀不懂的名詞檔寫 ID，列在 `diagnostics`
- *   （`gherkin.unreadable_source`）。接起來的步驟不是一行時（繞過服務改成多行的名詞 `title`）整個匯出拒絕（`gherkin.invalid_source`），
- *   不產生讀回來不同的檔案（11 §2「一行」〔推得：D165、D331〕）。
+ *   標出；種類不對時是它的顯示文字（11 §2〔推得：D110、D250、D258〕）。讀不懂的名詞檔寫 ID，照 P1-06 讀不懂的檔案的處理列在
+ *   `diagnostics`（`gherkin.unreadable_source`）。接起來的步驟不是一行時（引用目標的顯示文字有換行：步驟引用了 title 可以多行的
+ *   Story 這種種類不對的目標，或繞過服務改成多行的名詞 `title`）整個匯出拒絕（`gherkin.invalid_source`），和範圍內的 Scenario 不合法
+ *   一樣，不產生讀回來不同的檔案（11 §2「一行」〔推得：D165、D250、D331〕）。
  * - title 和步驟文字去掉前後的空白（parser 讀的時候也會去掉），所以匯出的檔案讀回來的文字和寫出去的相同。
  * - 步驟寫出來會被讀成另一個更長的關鍵字時（例如 `ht` 的 When `Lè ` 接上以 `sa a ` 開頭的文字，會讀成 Then 的
  *   `Lè sa a `）拒絕匯出（`gherkin.ambiguous_step`，帶步驟的位置），不產生讀回來意思不同的檔案（{@link ambiguousSteps}）。
@@ -232,15 +234,27 @@ async function renderScenarioSteps(source: GherkinSource, scenarios: readonly (S
 	}
 	const multiline: Diagnostic[] = []
 	const rendered = scenarios.map((scenario) => {
-		// 繞過服務的檔案可以沒有 `given`（省略和空陣列的意思相同，內容檢查照樣通過）。
-		const steps = SCENARIO_SECTIONS.flatMap(section => (scenario[section] ?? []).map((step, index) => ({ keyword: section, text: display.show(step.text).text, path: `/${section}/${index}/text` })))
-		for (const step of steps) {
-			if (LINE_BREAK.test(step.text)) multiline.push({ code: 'semantic.invalid_value', path: step.path, message: `scenario ${scenario.id}: this step is more than one line once its noun references are filled in; a noun title it refers to has a line break (changed outside specdesk?). Run validate (11 §2).` })
-		}
+		const steps = SCENARIO_SECTIONS.flatMap(section => scenario[section].map((step, index) => {
+			const rendered = { keyword: section, text: display.show(step.text).text, path: `/${section}/${index}/text` }
+			if (LINE_BREAK.test(rendered.text)) multiline.push({ code: 'semantic.invalid_value', path: rendered.path, message: `scenario ${scenario.id}: ${multilineReason(step.text, display)} Run validate (11 §2).` })
+			return rendered
+		}))
 		return { id: scenario.id, title: scenario.title, demonstrates: scenario.demonstrates, steps }
 	})
 	if (multiline.length > 0) throw new GherkinExportError('gherkin.invalid_source', 'Some steps would not be a single line, so the file would not read back as written; run validate.', multiline)
 	return rendered
+}
+
+/**
+ * 接起來不是一行的原因：文字片段在寫入時就不能有換行，所以是引用目標的顯示文字有換行。目標是名詞時 title 被繞過服務改成多行；
+ * 目標不是名詞（例如 title 可以多行的 Story）時是種類不對，validate 報 error（11 §2「一行」〔推得：D165、D250、D331〕）。
+ */
+function multilineReason(fragments: readonly Fragment[], display: FragmentDisplay): string {
+	const culprits = fragments.flatMap(fragment => 'ref' in fragment ? [{ id: fragment.ref, shown: display.resolve(fragment.ref) }] : []).filter(item => LINE_BREAK.test(item.shown.display))
+	const named = [...new Map(culprits.map(item => [item.id, item])).values()]
+	if (named.length === 0) return 'this step has a line break in its text (changed outside specdesk?).'
+	const parts = named.map(item => item.shown.kind === 'noun' ? `the noun ${item.id}, whose title has a line break (changed outside specdesk?)` : `the ${item.shown.kind ?? 'node'} ${item.id}, whose display text has a line break; a step refers only to nouns, so validate reports this reference as an error`)
+	return `this step is more than one line once its references are filled in: it refers to ${parts.join(', and ')}.`
 }
 
 /**

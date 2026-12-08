@@ -32,8 +32,8 @@ import { validateFragments, type Fragment } from './fragments'
  *   （11 §2、D253；spec-tool 的 `Scenario:` 行）。
  * - **Scenario 的三段步驟**（F-06；11 §2「內部模型和 Gherkin 分開」〔推得：D331〕）：`given`、`when`、`then` 三個步驟陣列就是
  *   Gherkin 的 `Given* → When+ → Then+`，寫不出不合法的順序，所以沒有關鍵字欄位，也不檢查順序；`when`、`then` 是空的照樣拒絕。
- *   段落的名稱不帶語言（D66），And 是匯出（`gherkin.ts`）的呈現。寫入時可以省略 `given`，存的時候補成空陣列（`nodes.ts`），
- *   所以同樣的內容存成同樣的位元組。D331 之前的 `steps[]`（`{ keyword, text }`）不再是欄位，寫了拒絕；繞過服務留下的舊格式檔案
+ *   段落的名稱不帶語言（D66），And 是匯出（`gherkin.ts`）的呈現。寫入時可以省略 `given`，檢查之前補成空陣列（`nodes.ts`），
+ *   所以存檔一定有三段、同樣的內容存成同樣的位元組；少了 `given` 的存檔（繞過服務）是 error（11 §2〔推得：D331〕）。D331 之前的 `steps[]`（`{ keyword, text }`）不再是欄位，寫了拒絕；繞過服務留下的舊格式檔案
  *   是不合法的內容（validate 的 error，擋 merge），不轉換（D112、D162，F-00 設計提案 §8）。
  * - **步驟的文字是片段陣列**（F-06；11 §2〔推得：D324、D331〕，21 §2）：和 statement 同一種片段陣列（`fragments.ts`），但引用只能
  *   指向名詞（{@link STEP_REF_TARGET_KINDS}；目標的種類照 D110 由 validate 檢查，寫入時不檢查）。每一步匯出後是一行（11 §2「一行」的定義
@@ -389,31 +389,36 @@ function scenarioFields(issues: Issues, value: Record<string, unknown>): void {
 }
 
 /**
- * Scenario 的一段步驟（F-06；11 §2〔推得：D331〕）：步驟陣列，`when`、`then` 至少一步，`given` 可以是空的或省略；每一步只有 `text`，
+ * Scenario 的一段步驟（F-06；11 §2〔推得：D331〕）：步驟陣列，`when`、`then` 至少一步，`given` 可以是空的（存檔一定有三段；寫入時
+ * 省略的 `given` 在 `nodes.ts` 先補成空陣列）；每一步只有 `text`，
  * 是只能引用名詞、只有一行的片段陣列（`fragments.ts` 的 {@link validateFragments}）。
  */
 function steps(issues: Issues, value: Record<string, unknown>, section: ScenarioSection): void {
 	const list = value[section]
 	const at = `/${section}`
 	if (list === undefined) {
-		if (section !== 'given') issues.add('semantic.required', at, `${section} is required: a list of at least one step, each { text: <fragments> } (11 §2).`)
+		// 寫入時省略的 `given` 在這之前已經補成空陣列（`nodes.ts`），所以這裡只會遇到繞過服務、少了 `given` 的存檔（11 §2〔推得：D331〕）。
+		issues.add('semantic.required', at, section === 'given' ? 'given is required in a stored Scenario: a list of steps, empty when there are none (a write may leave it out, and it is stored as []) (11 §2).' : `${section} is required: a list of at least one step, each { text: <fragments> } (11 §2).`)
 		return
 	}
 	if (!Array.isArray(list)) {
-		issues.add('semantic.invalid_value', at, `${section} is a list of steps, each { text: <fragments> } (11 §2).`)
+		issues.add('semantic.invalid_value', at, `${section} is a list of steps, each { text: <fragments> } (11 §2).${typeof list === 'string' ? STEP_TEXT_HINT : ''}`)
 		return
 	}
 	if (list.length === 0 && section !== 'given') issues.add('semantic.required', at, `${section} needs at least one step: Gherkin is Given* → When+ → Then+ (11 §2).`)
 	for (const [index, step] of list.entries()) {
 		const path = jsonPointer(at, index)
 		if (!isRecord(step)) {
-			issues.add('semantic.invalid_value', path, 'A step is an object { text: <fragments> } (11 §2).')
+			issues.add('semantic.invalid_value', path, `A step is an object { text: <fragments> } (11 §2).${typeof step === 'string' ? STEP_TEXT_HINT : ''}`)
 			continue
 		}
 		fields(issues, step, path, ['text'])
 		issues.list.push(...validateFragments(step.text, jsonPointer(path, 'text'), 'text', STEP_FRAGMENTS))
 	}
 }
+
+/** 步驟寫成字串時的提示：字串只在批次寫入的輸入邊界換成片段（和 `validateFragments` 對字串的提示相同，D324、D342）。 */
+const STEP_TEXT_HINT = ' A step written as text with {{ref:…}} is accepted only by the batch write tool (write_semantic_nodes), which turns it into { text: <fragments> }; stored content is always fragments (D324).'
 
 /** 步驟的片段陣列：只能引用名詞、只有一行、值的佔位留給 W-03f（11 §2〔推得：D165、D324、D331〕）。 */
 const STEP_FRAGMENTS = Object.freeze({ refTargets: 'a noun', singleLine: true, rejectValuePlaceholder: true })

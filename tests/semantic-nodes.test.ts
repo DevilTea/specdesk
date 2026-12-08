@@ -145,7 +145,7 @@ describe('semantic node storage (11 §2, 20 §2, D57, D59, D134, D321)', () => {
 			['semantic.required', '/rank'],
 		])
 		// D331 之前的 `steps` 不再是欄位，直接寫進集合也一樣拒絕（F-06）。
-		expect((await refusal(engine.collection('scenario').create({ title: 'S', steps: [{ keyword: 'then', text: 'x' }, { keyword: 'when', text: 'y' }], demonstrates: [missingId()] }))).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.unknown_field', '/steps'], ['semantic.required', '/when'], ['semantic.required', '/then']])
+		expect((await refusal(engine.collection('scenario').create({ title: 'S', steps: [{ keyword: 'then', text: 'x' }, { keyword: 'when', text: 'y' }], demonstrates: [missingId()] }))).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.unknown_field', '/steps'], ['semantic.required', '/given'], ['semantic.required', '/when'], ['semantic.required', '/then']])
 		expect(await engine.collection('rule').list({ includeDeleted: true })).toEqual([])
 		expect(await engine.collection('scenario').list({ includeDeleted: true })).toEqual([])
 	})
@@ -231,6 +231,15 @@ describe('Scenario steps are three sections: given, when, then (F-06 acceptance 
 		const bytes = await Promise.all(ids.slice(0, 2).map(id => readFile(join(root, 'semantic', 'scenarios', `${id}.json`), 'utf8')))
 		expect(bytes[0]!.replace(ids[0]!, '')).toBe(bytes[1]!.replace(ids[1]!, ''))
 		expect((await readSemanticNode(engine, 'scenario', ids[1]!))!.data.given).toEqual([])
+		// 存放格式只有一種寫法：直接寫進集合（不經過補 `given` 的服務）時，少了 `given` 是不合法的內容（11 §2〔推得：D331〕）。
+		const bare = { title: 'S', when: [step('丙')], then: [step('戊')], demonstrates: [target] }
+		expect((await refusal(engine.collection('scenario').create(bare))).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.required', '/given']])
+		// 直接寫入不收字串的步驟，訊息指向接受字串的批次寫入工具（和 `{ text: '…' }` 的提示相同，D324、D342）。
+		for (const [extra, path] of [[{ when: ['a'] }, '/when/0'], [{ then: 'b' }, '/then'], [{ when: [{ text: 'a' }] }, '/when/0/text']] as const) {
+			const [diagnostic] = (await refusal(createSemanticNode(engine, 'scenario', { ...scenario([target]), ...extra } as never))).diagnostics
+			expect(diagnostic, path).toMatchObject({ code: 'semantic.invalid_value', path })
+			expect(diagnostic!.message, path).toContain('write_semantic_nodes')
+		}
 		expect((await readSemanticNode(engine, 'scenario', ids[2]!))!.data).toMatchObject({ given: [step('甲'), step('乙')], when: [step('丙'), step('丁')], then: [step('戊'), step('己')] })
 		const refused: readonly [Partial<SemanticInput['scenario']> | Record<string, unknown>, readonly (readonly [string, string])[]][] = [
 			[{ when: [] }, [['semantic.required', '/when']]],

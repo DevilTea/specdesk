@@ -16,7 +16,7 @@ import { SemanticValidationError } from '../src/platform/semantic/schema'
 import { SEMANTIC_ALIAS_PATTERN } from '../src/platform/semantic/batch'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { keyViewOf } from './support/lifecycle-elements'
-import { makeStorageProject } from './support/storage-project'
+import { listFiles, makeStorageProject } from './support/storage-project'
 
 // 驗收依據（F-03，docs/plan/phase-1.md）：
 // (1) 儲存的是片段陣列，寫入時正規化，沒有任何標記（D324）。
@@ -504,6 +504,38 @@ describe('Scenario step fragments (F-06)', () => {
 		// 沒有定義的代號也一樣。
 		const alias = await refusal(applySemanticBatch(engine, batch([{ op: 'create', kind: 'scenario', data: { title: 'S', when: [{ text: '用 {{ref:tmp:nope}}' }], then: ['看到'], demonstrates: [g.featureId] } }])))
 		expect(alias.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.alias_undefined', '/operations/0/data/when/0/text']])
+	})
+
+	it('counts step references toward the batch target limit (24 §1; the limit of P1-03)', async () => {
+		const { engine, root } = await setup()
+		const g = await graph(engine)
+		const before = await listFiles(root)
+		// 101 個 Scenario，每個一步 100 個引用：10100 個，超過一批 10000 個的上限；不算步驟的引用時這一批會寫進去。
+		const operations: SemanticOperation[] = Array.from({ length: 101 }, (_, index) => ({ op: 'create', kind: 'scenario', data: {
+			title: `S${index}`,
+			when: [{ text: [{ text: '用' }, ...Array.from({ length: 100 }, () => ({ ref: newId() }))] }],
+			then: ['看到'],
+			demonstrates: [g.featureId],
+		} }))
+		const error = await refusal(applySemanticBatch(engine, batch(operations)))
+		expect(error.diagnostics.map(item => item.code)).toEqual(['semantic.batch_too_large'])
+		expect(await listFiles(root)).toEqual(before)
+		// 寫成字串的步驟也算（字串裡不同的 {{ref:}}）。
+		const asText = operations.map(operation => operation.op === 'create' ? { ...operation, data: { ...operation.data, when: [`用 ${Array.from({ length: 100 }, () => `{{ref:${newId()}}}`).join(' ')}`] } } : operation)
+		expect((await refusal(applySemanticBatch(engine, batch(asText)))).diagnostics.map(item => item.code)).toEqual(['semantic.batch_too_large'])
+	})
+
+	it('keeps {{value:…}} in step text as text and answers a hint: value placeholders are not supported yet (W-03f; like lookalikes, D342)', async () => {
+		const { engine, root } = await setup()
+		const g = await graph(engine)
+		const written = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 'S', given: ['小計 {{value:subtotal}} 元'], when: [{ text: '輸入 {{ Value : x}}' }], then: ['看到 {{ref:coupon}}'], demonstrates: [g.featureId] } }]))
+		const id = written.aliases['tmp:s']!
+		expect(await stored(root, `semantic/scenarios/${id}.json`)).toMatchObject({ given: [{ text: [{ text: '小計 {{value:subtotal}} 元' }] }], when: [{ text: [{ text: '輸入 {{ Value : x}}' }] }] })
+		expect(written.diagnostics.map(item => [item.code, item.level, item.path])).toEqual([
+			['semantic.text_looks_like_ref', 'advisory', '/operations/0/data/given/0'],
+			['semantic.text_looks_like_ref', 'advisory', '/operations/0/data/when/0/text'],
+		])
+		expect(written.diagnostics[0]!.message).toContain('value placeholder')
 	})
 
 	it('refuses a value placeholder fragment in a step, directly and through the batch write (acceptance 2; W-03f)', async () => {

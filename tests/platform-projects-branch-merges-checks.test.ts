@@ -35,7 +35,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		const scenarioId = generateUuidV7()
 		const featureId = generateUuidV7()
 		const missing = generateUuidV7()
-		const scenario = (target: string) => resourceJsonBytes({ id: scenarioId, title: '送出', when: [{ text: [{ text: '送出' }] }], then: [{ text: [{ text: '看到結果' }] }], demonstrates: [target] })
+		const scenario = (target: string) => resourceJsonBytes({ id: scenarioId, title: '送出', given: [], when: [{ text: [{ text: '送出' }] }], then: [{ text: [{ text: '看到結果' }] }], demonstrates: [target] })
 		pushTo(h.remote, 'main', (workTree) => {
 			mkdirSync(join(workTree, '.specdesk/semantic/scenarios'), { recursive: true })
 			mkdirSync(join(workTree, '.specdesk/semantic/features'), { recursive: true })

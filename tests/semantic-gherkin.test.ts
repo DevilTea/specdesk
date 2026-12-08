@@ -264,7 +264,7 @@ describe('Gherkin export from content changed outside specdesk', () => {
 	const featureId = generateUuidV7()
 	type Entry = StoredResource | Readonly<{ id: string; unreadable: true }>
 	const stored = (id: string, data: Record<string, unknown>, deleted = false): StoredResource => ({ id, revision: 'r' as StoredResource['revision'], deleted, data: data as StoredResource['data'] })
-	const scenario = (id: string, data: Record<string, unknown> = {}) => stored(id, { title: 'S', when: [{ text: [{ text: 'a' }] }], then: [{ text: [{ text: 'b' }] }], demonstrates: [featureId], ...data })
+	const scenario = (id: string, data: Record<string, unknown> = {}) => stored(id, { title: 'S', given: [], when: [{ text: [{ text: 'a' }] }], then: [{ text: [{ text: 'b' }] }], demonstrates: [featureId], ...data })
 	const unreadable = (id: string): Entry => ({ id, unreadable: true })
 	/** 一個假的資料來源：`ids` 照給的順序列出，讀到 `unreadable` 時丟出儲存引擎的錯誤。 */
 	const source = (scenarios: readonly Entry[], feature: StoredResource = stored(featureId, { title: 'F', summary: 'S' }), others: Readonly<Record<string, readonly Entry[]>> = {}): GherkinSource => {
@@ -308,7 +308,7 @@ describe('Gherkin export from content changed outside specdesk', () => {
 		const old = generateUuidV7()
 		const error = await refusal(exportGherkin(source([stored(old, { title: 'S', steps: [{ keyword: 'when', text: 'a' }, { keyword: 'then', text: 'b' }], demonstrates: [featureId] })]), { id: featureId }))
 		expect(error).toMatchObject({ code: 'gherkin.invalid_source' })
-		expect(error.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.unknown_field', '/steps'], ['semantic.required', '/when'], ['semantic.required', '/then']])
+		expect(error.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.unknown_field', '/steps'], ['semantic.required', '/given'], ['semantic.required', '/when'], ['semantic.required', '/then']])
 	})
 
 	it('skips an unreadable Scenario, Feature or Rule file and lists it in the diagnostics, exporting the rest (D110, P1-02 C6)', async () => {
@@ -359,6 +359,7 @@ describe('Gherkin export from content changed outside specdesk', () => {
 		const error = await refusal(exportGherkin(source([withRef(good)], undefined, { noun: [twoLines] }), { id: featureId }))
 		expect(error).toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'semantic.invalid_value', path: '/given/0/text' })] })
 		expect(error.diagnostics[0]!.message).toContain(good)
+		expect(error.diagnostics[0]!.message).toContain(`the noun ${noun}, whose title has a line break`)
 	})
 })
 
@@ -437,6 +438,20 @@ describe('Gherkin export of Scenario steps with noun references (F-06)', () => {
 		const content = (await exportGherkin(engine, { id: s.feature.id })).files[0]!.content
 		expect(content).toContain(`  @spec:id:${dangling.id}\n  @spec:demonstrates:${s.feature.id}\n  Scenario: 懸空\n    When 用了${missing}\n`)
 		expect(parse(content).pickles).toHaveLength(3)
+	})
+
+	it('refuses the export when a step refers to a Story whose title spans two lines, naming the Story (11 §2「一行」〔推得：D165、D250、D331〕)', async () => {
+		// Story 的 title 沒有一行的限制，步驟引用 Story 是種類不對（D110：寫入成功、validate 擋 merge），透過服務就寫得出來。
+		const engine = await openEngine()
+		const s = await shop(engine)
+		const story = await createSemanticNode(engine, 'story', { title: '顧客\n結帳', actor: '顧客', goal: '結帳', value: '拿到商品', motivates: [s.feature.id] })
+		const referring = await createSemanticNode(engine, 'scenario', { title: '引用 Story', when: [{ text: [{ text: '照' }, { ref: story.id }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [s.feature.id] })
+		const error = await refusal(exportGherkin(engine, { id: s.feature.id }))
+		expect(error).toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'semantic.invalid_value', path: '/when/0/text' })] })
+		const message = error.diagnostics[0]!.message
+		expect(message).toContain(referring.id)
+		expect(message).toContain(`the story ${story.id}, whose display text has a line break`)
+		expect(message).not.toContain('noun title')
 	})
 
 	it('checks the step as written out, noun title included, against the longer keywords of the language', async () => {

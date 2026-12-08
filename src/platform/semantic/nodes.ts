@@ -208,12 +208,12 @@ function prepareWith(kind: SemanticResourceKind, input: unknown, current: Readon
 	}
 	// 片段陣列（F-03、F-06，`fragments.ts`）：讀取時加在引用片段上的輸出欄位忽略（21 §2：讀到的內容可以原樣寫回）。
 	Object.assign(data, mapFragmentSlots(kind, data, stripOutputFields))
+	// 寫入時省略的 `given` 等於空陣列（11 §2〔推得：D331〕）：在檢查之前補上，存檔一定有三段，省略和寫空陣列存成同樣的位元組。
+	if (kind === 'scenario' && !Object.hasOwn(data, 'given')) data.given = []
 	const local = validateSemanticData(kind, data)
 	if (local.length > 0) throw new SemanticValidationError(`The ${kind} is not valid.`, local)
 	// 片段陣列的正規化（21 §2〔推得：D324〕）：檢查過之後才合併，片段的位置不變，診斷的位置照呼叫端寫的。
 	Object.assign(data, mapFragmentSlots(kind, data, value => normalizeFragments(value as readonly Fragment[])))
-	// Scenario 沒有前提時 `given` 存成空陣列（11 §2〔推得：D331〕：存的是三段），省略和寫空陣列存成同樣的位元組。
-	if (kind === 'scenario' && !Object.hasOwn(data, 'given')) data.given = []
 	// 關係目標排序，記下每個位置原本在哪裡。
 	const orders = new Map<string, readonly number[]>()
 	for (const relation of ['motivates', 'demonstrates', 'constrains', 'derivedFrom']) {

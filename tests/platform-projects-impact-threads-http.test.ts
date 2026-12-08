@@ -66,7 +66,7 @@ beforeAll(async () => {
 		await mkdir(join(workTree, '.specdesk', 'semantic', 'scenarios'), { recursive: true })
 		await writeFile(join(workTree, '.specdesk', 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏', summary: '收藏專案' }))
 		await writeFile(join(workTree, '.specdesk', 'semantic', 'rules', `${R0}.json`), resourceJsonBytes({ id: R0, parent: FEATURE, rank: 'a2', statement: [{ text: '收藏最多 50 個' }] }))
-		await writeFile(join(workTree, '.specdesk', 'semantic', 'scenarios', `${S0}.json`), resourceJsonBytes({ id: S0, title: '收藏到上限', when: [{ text: [{ text: '收藏' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [R0] }))
+		await writeFile(join(workTree, '.specdesk', 'semantic', 'scenarios', `${S0}.json`), resourceJsonBytes({ id: S0, title: '收藏到上限', given: [], when: [{ text: [{ text: '收藏' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [R0] }))
 	} })
 	// 專案管理、專案設定（merge）加上 PM（語意規格的撰寫、核准和定案）。
 	const roles = await services.projects.listRoles(g0.projectId, CLI)

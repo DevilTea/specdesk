@@ -273,6 +273,13 @@ function countTargets(operations: readonly SemanticOperation[]): number {
  */
 const FRAGMENT_INPUT_FIELDS: readonly string[] = Object.freeze(['statement', 'definition'])
 
+/**
+ * 步驟字串裡看起來像值的佔位的地方（F-06）：值的佔位是例子表的片段，留給 W-03f，現在沒有字串寫法，所以這裡只認出 `{{value:` 這種開頭
+ * （不分大小寫、可以夾空白）來提示，不定義語法。
+ */
+const VALUE_LIKE = /\{\{\s*value\s*:/iu
+const VALUE_LIKE_MESSAGE = 'This step text contains what looks like a value placeholder ({{value:…), so it was kept as text. Value placeholders (filled from a row of an examples table) are not supported yet: they come with examples tables (W-03). Write the value itself, or refer to the noun with {{ref:<noun key>}}. This does not block anything.'
+
 /** 字串寫法的語法：`tmp:` 代號和名詞的 `key`（`fragments.ts` 的 `parseFragmentString`）。 */
 const FRAGMENT_SYNTAX = Object.freeze({ isAlias: (value: string) => SEMANTIC_ALIAS_PATTERN.test(value), isKey: isNameReference })
 
@@ -386,8 +393,12 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 			if (!Array.isArray(list)) continue
 			copy[section] = list.map((step, at) => {
 				const where = `${path}/${section}/${at}`
+				const textAt = typeof step === 'string' ? where : `${where}/text`
+				const written = typeof step === 'string' ? step : isRecord(step) ? step.text : undefined
+				// 值的佔位還沒有字串寫法（W-03f）：看起來像 `{{value:` 的文字照文字存，附一則提示，不拒絕（比照近似標記，D342）。
+				if (typeof written === 'string' && VALUE_LIKE.test(written)) hints.push({ index, path: textAt, message: VALUE_LIKE_MESSAGE })
 				if (typeof step === 'string') return { text: fragments(step, where, index) }
-				return isRecord(step) && Object.hasOwn(step, 'text') ? { ...step, text: fragments(step.text, `${where}/text`, index) } : step
+				return isRecord(step) && Object.hasOwn(step, 'text') ? { ...step, text: fragments(step.text, textAt, index) } : step
 			})
 		}
 		if (Object.hasOwn(copy, 'anchors')) copy.anchors = anchors(copy.anchors, `${path}/anchors`)

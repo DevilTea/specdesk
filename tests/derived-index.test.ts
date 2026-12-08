@@ -317,6 +317,7 @@ describe('validate (21 §4, D110, D58, 20 §7)', () => {
 			['error', 'semantic.invalid_value', `semantic/rules/${ids.otherRuleId}.json`, '/rank'],
 			['error', 'semantic.unknown_field', `semantic/rules/${ids.otherRuleId}.json`, '/kind'],
 			['error', 'semantic.unknown_field', `semantic/scenarios/${ids.scenarioId}.json`, '/steps'],
+			['error', 'semantic.required', `semantic/scenarios/${ids.scenarioId}.json`, '/given'],
 			['error', 'semantic.required', `semantic/scenarios/${ids.scenarioId}.json`, '/then'],
 			['error', 'semantic.required', `semantic/scenarios/${ids.scenarioId}.json`, '/when'],
 			['error', 'validation.unreadable_resource', `semantic/stories/${broken}.json`, '/'],
@@ -932,6 +933,16 @@ describe('Scenario step references in validate (F-06; 11 §2, 21 §2, §4, D110,
 		// 引用方的 Scenario 軟刪除時，不存在的目標只警告（D257）。
 		await softDelete(engine, 'scenario', toMissing.id)
 		expect((await validate(engine)).find(item => item.node === toMissing.id)).toMatchObject({ level: 'warning', code: 'validation.target_missing' })
+	})
+
+	it('reports a stored Scenario without given as an error: the stored format always has the three sections (11 §2〔推得：D331〕)', async () => {
+		const { engine, root } = await setup()
+		const ids = await graph(engine)
+		const bare = newId()
+		await writeRaw(root, `semantic/scenarios/${bare}.json`, { id: bare, title: 'S', when: [{ text: [{ text: '做' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [ids.featureId] })
+		const diagnostics = await validate(engine)
+		expect(pick(diagnostics)).toEqual([['error', 'semantic.required', `semantic/scenarios/${bare}.json`, '/given']])
+		expect(blocksMerge(diagnostics)).toHaveLength(1)
 	})
 
 	it('hints at step text that looks like an internal ID without blocking anything (D324)', async () => {
