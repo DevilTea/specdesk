@@ -21,7 +21,9 @@ import {
 	type SemanticOutline,
 	type SemanticSearch,
 } from '../../platform/semantic/reads'
-import { isSemanticStoredKind } from '../../platform/semantic/schema'
+import { lifecycleKeyViewPath } from '../../platform/semantic/lifecycle-key-view'
+import { lifecycleModelOf } from '../../platform/semantic/lifecycle-model'
+import { isSemanticStoredKind, LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
 import type { ChangeSetOverlap } from './change-set-overlaps'
 import type { ChangeSetService, ChangeSetView } from './change-sets'
 import { createImpactService, type ImpactService } from './impact'
@@ -72,9 +74,32 @@ function withAliases(diagnostics: readonly ValidationDiagnostic[], aliases: Read
 }
 
 /**
+ * 寫入回應裡的 `validation`：Lifecycle 檔案上的項目，位置換成 key 檢視的名稱位置（D353：MCP 和 HTTP 的回應一律用名稱位置，同一個回應不混兩種
+ * 座標〔推得：D353〕）；key 檢視轉不出來（內容不合法）時維持檔案裡的位置。獨立的 validate（看檔案、擋 merge）維持元素 ID 位置。
+ */
+async function withKeyViewPaths(engine: FileNativePersistence, validation: readonly ValidationDiagnostic[]): Promise<readonly ValidationDiagnostic[]> {
+	const places = new Map<string, ((path: string) => string) | undefined>()
+	const result: ValidationDiagnostic[] = []
+	for (const item of validation) {
+		const id = item.file?.startsWith(`${LIFECYCLE_DIRECTORY}/`) ? item.file.slice(LIFECYCLE_DIRECTORY.length + 1, -'.json'.length) : undefined
+		if (id === undefined) {
+			result.push(item)
+			continue
+		}
+		if (!places.has(id)) {
+			const doc = lifecycleModelOf((await engine.collection(LIFECYCLE_RESOURCE_KIND).read(id).catch(() => undefined))?.data)?.doc
+			places.set(id, doc ? lifecycleKeyViewPath(doc) : undefined)
+		}
+		const place = places.get(id)
+		result.push(place ? { ...item, path: place(item.path) } : item)
+	}
+	return result
+}
+
+/**
  * 每一筆 Lifecycle 的檢查結果在寫入回應裡只出現一次（24 §1：其他檢查結果附在回應的診斷裡）：已經在批次寫入的 `diagnostics`
  * （`checkLifecycle`）裡的同一筆（同一份 Lifecycle、診斷碼、位置），不再列在 `validation`（P1-19 review）。`validation` 只留
- * 其他的驗證結果，例如引用和「條件事件沒有 condition Rule」。
+ * 其他的驗證結果，例如引用和「條件事件沒有 condition Rule」。兩邊都已經是名稱位置（D353，{@link withKeyViewPaths}）。
  */
 function withoutBatchDiagnostics(validation: readonly ValidationDiagnostic[], diagnostics: SemanticBatchResult['diagnostics']): readonly ValidationDiagnostic[] {
 	const reported = new Set(diagnostics.map(item => `${item.resource.id}\0${item.code}\0${item.path}`))
@@ -109,7 +134,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 				})
 				// 在變更集的鎖裡讀（還沒有別的寫入），整批寫入已經提交。
 				const validation = await writtenDiagnostics(engine, result.resources.map(resource => `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`))
-				return { ...result, validation: withAliases(withoutBatchDiagnostics(validation, result.diagnostics), result.aliases) }
+				return { ...result, validation: withAliases(withoutBatchDiagnostics(await withKeyViewPaths(engine, validation), result.diagnostics), result.aliases) }
 			},
 		})
 		return { ...outcome.result, written: outcome.written, changeSet: outcome.changeSet, overlaps: await options.changeSets().overlaps(projectId, changeSetId) }

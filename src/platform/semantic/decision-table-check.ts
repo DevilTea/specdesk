@@ -39,8 +39,8 @@ import { readSemanticNode } from './nodes'
  * （`decision_table.check_incomplete`，照 11 §7.2 檢查預算的做法；寫入時只算得到表格本身的 domain）。
  *
  * **接下來要接上的地方**：
- * - 真正的 {@link LifecycleDomainResolver} 是 Lifecycle 資源（P1-17）的 `lifecycleDomainResolver`（`lifecycle-check.ts`：合成的 member、
- *   單一 FSM 省略 member），{@link readDecisionTableReports} 預設用它。
+ * - 真正的 {@link LifecycleDomainResolver} 是 Lifecycle 資源（P1-17）的 `lifecycleDomainResolver`（`lifecycle-check.ts`：member 路徑是
+ *   member ID 陣列，根是 FSM 時省略；domain 是狀態元素的 ID，F-04b、D323），{@link readDecisionTableReport} 預設用它。
  * - 錨點（P1-18，`anchors.ts`）：`guards[].event` 要是同一條 Rule 的 condition 錨點的事件（寫入時拒絕，`validateGuardAnchors`），
  *   guard 的 Lifecycle 就是那個錨點的 Lifecycle；所以帶 guard 的決策表一定伴隨 condition 錨點，「條件事件沒有 condition Rule」
  *   的檢查只看錨點。
@@ -53,14 +53,17 @@ import { readSemanticNode } from './nodes'
 export type DecisionTableFindingLevel = 'invalid' | 'missing_target' | 'deleted_target' | 'advisory'
 export type DecisionTableFinding = Diagnostic & Readonly<{ level: DecisionTableFindingLevel }>
 
-/** 條件引用的 Lifecycle（單一 FSM 時沒有 `member`）。 */
-export type LifecycleConditionRef = Readonly<{ lifecycleId: string; member?: string }>
-/** 解析的結果：找到時是那個 member 目前的全部狀態；Lifecycle 不存在或 member 不存在（21 §2 的兩層解析）。 */
+/** 條件引用的 Lifecycle：`member` 是 member 路徑（member ID 陣列，根是 FSM 時沒有，11 §7.2）。 */
+export type LifecycleConditionRef = Readonly<{ lifecycleId: string; member?: readonly string[] }>
+/**
+ * 解析的結果：找到時是那個 member 目前的全部狀態（狀態元素 ID，`label` 給訊息顯示狀態的 `key`）；Lifecycle 不存在或 member 不存在
+ * （21 §2 的兩層解析，`member` 是顯示用的 member 路徑）。
+ */
 export type LifecycleDomainResolution =
-	| Readonly<{ status: 'found'; deleted: boolean; states: readonly string[] }>
+	| Readonly<{ status: 'found'; deleted: boolean; states: readonly string[]; label?: (state: string) => string }>
 	| Readonly<{ status: 'lifecycle_missing' }>
 	/** `deleted`：Lifecycle 已軟刪除；這時 member、狀態不存在也只算「已軟刪除」（11 §7.4〔推得：D110〕）。 */
-	| Readonly<{ status: 'member_missing'; deleted?: boolean }>
+	| Readonly<{ status: 'member_missing'; deleted?: boolean; member?: string }>
 export type LifecycleDomainResolver = (ref: LifecycleConditionRef) => LifecycleDomainResolution | Promise<LifecycleDomainResolution>
 
 /** 一律不存在的解析（沒有 Lifecycle 可以讀時，例如只檢查表格本身的單元測試）。 */
@@ -267,6 +270,8 @@ export async function checkDecisionTable(table: DecisionTable, resolve: Lifecycl
 	const add = (level: DecisionTableFindingLevel, code: string, path: string, message: string) => findings.push({ level, code, path, message })
 	const domains = new Map<string, readonly string[]>()
 	const deletedConditions = new Set<string>()
+	/** 引用 Lifecycle 的條件的值怎麼顯示（狀態的 `key`）。 */
+	const labels = new Map<string, (state: string) => string>()
 	let resolved = true
 	for (const [index, condition] of table.conditions.entries()) {
 		const path = jsonPointer(jsonPointer(at, 'conditions'), index)
@@ -282,13 +287,13 @@ export async function checkDecisionTable(table: DecisionTable, resolve: Lifecycl
 		}
 		else if (result.status === 'member_missing' && result.deleted === true) {
 			// 已軟刪除的 Lifecycle 裡找不到 member：整個 Lifecycle 已經刪除，只算「已軟刪除」（11 §7.4〔推得：D110〕）。
-			add('deleted_target', 'decision_table.lifecycle_deleted', path, `The condition ${condition.name} names the Lifecycle ${condition.lifecycleId}, which is deleted${condition.member === undefined ? '' : ` (and has no member ${condition.member})`} (D110).`)
+			add('deleted_target', 'decision_table.lifecycle_deleted', path, `The condition ${condition.name} names the Lifecycle ${condition.lifecycleId}, which is deleted${condition.member === undefined ? '' : ` (and has no member ${result.member ?? condition.member.join('.')})`} (D110).`)
 			resolved = false
 		}
 		else if (result.status === 'member_missing') {
 			add('missing_target', 'decision_table.member_missing', path, condition.member === undefined
-				? `The condition ${condition.name} names the Lifecycle ${condition.lifecycleId} without a member, but that Lifecycle has members; name one (11 §8, D110).`
-				: `The condition ${condition.name} names the member ${condition.member}, which the Lifecycle ${condition.lifecycleId} does not have (D110).`)
+				? `The condition ${condition.name} names the Lifecycle ${condition.lifecycleId} without a member path, but that Lifecycle's root is a composition; name the member path down to an FSM (11 §8, D110).`
+				: `The condition ${condition.name} names the member path ${result.member ?? condition.member.join('.')}, which does not lead to an FSM of the Lifecycle ${condition.lifecycleId} (D110).`)
 			resolved = false
 		}
 		else {
@@ -297,6 +302,7 @@ export async function checkDecisionTable(table: DecisionTable, resolve: Lifecycl
 				deletedConditions.add(condition.name)
 			}
 			domains.set(condition.name, result.states)
+			if (result.label) labels.set(condition.name, result.label)
 		}
 	}
 	// `when` 裡引用 Lifecycle 的值要是那個 member 目前的狀態；不是的算目標不存在（21 §2、D110）。Lifecycle 已軟刪除時只算「已軟刪除」
@@ -309,7 +315,7 @@ export async function checkDecisionTable(table: DecisionTable, resolve: Lifecycl
 			const level = deletedConditions.has(name) ? 'deleted_target' : 'missing_target'
 			for (const [index, value] of (typeof entry === 'string' ? [entry] : entry).entries()) {
 				if (!domain.includes(value))
-					add(level, 'decision_table.state_missing', typeof entry === 'string' ? jsonPointer(path, name) : jsonPointer(jsonPointer(path, name), index), `${value} is not a state of the Lifecycle that the condition ${name} names (D110).`)
+					add(level, 'decision_table.state_missing', typeof entry === 'string' ? jsonPointer(path, name) : jsonPointer(jsonPointer(path, name), index), `${labels.get(name)?.(value) ?? value} is not a state of the FSM that the condition ${name} names (D110).`)
 			}
 		}
 	}
@@ -322,12 +328,14 @@ export async function checkDecisionTable(table: DecisionTable, resolve: Lifecycl
 		return { findings }
 	}
 	const analysis = analyzeDecisionTable(table, domains)
-	findings.push(...analysisFindings(table, analysis, at))
+	findings.push(...analysisFindings(table, analysis, at, (name, value) => labels.get(name)?.(value) ?? value))
 	return { findings, analysis }
 }
 
 /** 把分析結果轉成 D241 的建議性診斷；同一種類超過 {@link DECISION_TABLE_FINDING_LIST_LIMIT} 筆時，其餘合成一筆。 */
-export function analysisFindings(table: DecisionTable, analysis: DecisionTableAnalysis, at = ''): readonly DecisionTableFinding[] {
+export function analysisFindings(table: DecisionTable, analysis: DecisionTableAnalysis, at = '', label: (condition: string, value: string) => string = (_, value) => value): readonly DecisionTableFinding[] {
+	const describe = (combination: DecisionTableCombination) => describeCombination(combination, label)
+	const count = (combinations: readonly DecisionTableCombination[]) => countCombinations(combinations, label)
 	const findings: DecisionTableFinding[] = []
 	const ruleIndex = new Map(table.rules.map((rule, index) => [rule.id, index]))
 	const rulePath = (id: string) => jsonPointer(jsonPointer(at, 'rules'), ruleIndex.get(id)!)
@@ -349,13 +357,14 @@ export function analysisFindings(table: DecisionTable, analysis: DecisionTableAn
 	return findings
 }
 
-function describe(combination: DecisionTableCombination): string {
-	const parts = Object.entries(combination).map(([name, value]) => `${name}=${value}`)
+/** 一個組合的顯示：引用 Lifecycle 的條件的值（狀態元素 ID）換成狀態的 `key`。 */
+function describeCombination(combination: DecisionTableCombination, label: (condition: string, value: string) => string): string {
+	const parts = Object.entries(combination).map(([name, value]) => `${name}=${label(name, value)}`)
 	return parts.length > 0 ? parts.join(', ') : 'the only combination'
 }
 
-function count(combinations: readonly DecisionTableCombination[]): string {
-	const shown = combinations.slice(0, 3).map(describe).join('; ')
+function countCombinations(combinations: readonly DecisionTableCombination[], label: (condition: string, value: string) => string): string {
+	const shown = combinations.slice(0, 3).map(item => describeCombination(item, label)).join('; ')
 	return combinations.length > 3 ? `${combinations.length} combinations (${shown}; …)` : shown
 }
 

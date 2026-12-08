@@ -15,6 +15,7 @@ import { readSemanticNodeById, searchSemanticNodes, semanticOutline } from '../s
 import { SemanticValidationError } from '../src/platform/semantic/schema'
 import { SEMANTIC_ALIAS_PATTERN } from '../src/platform/semantic/batch'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
+import { keyViewOf } from './support/lifecycle-elements'
 import { makeStorageProject } from './support/storage-project'
 
 // 驗收依據（F-03，docs/plan/phase-1.md）：
@@ -426,7 +427,7 @@ describe('reading fragments (acceptance 4; 21 §2, D258, D324)', () => {
 	it('shows a wrong-kind target by its kind and name: Lifecycle, example data, Asset, Scenario (21 §2〔推得：D258〕)', async () => {
 		const { engine } = await setup()
 		const g = await graph(engine)
-		const lifecycle = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: { subject: { title: '門', summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } } }]))
+		const lifecycle = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf({ subject: { title: '門', summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } }) }]))
 		const doorId = lifecycle.aliases['tmp:door']!
 		const fixture = await engine.collection('fixture').create({ name: '三個專案', value: [1, 2, 3] })
 		const asset = await engine.assets.create({ name: 'logo.png', mediaType: 'image/png', content: Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]) })

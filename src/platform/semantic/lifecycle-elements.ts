@@ -8,7 +8,8 @@ import { DERIVED_FROM_FIELD, validateDerivedFromField } from './schema'
 
 /**
  * Lifecycle 的元素格式（F-04a；11 §7.2，D323、D337、D339、D342）：specdesk 自己的格式，分析時由 `lifecycle-compile.ts` 編譯成
- * `bedrock/lifecycle` 的 Config。這一版只是 specdesk 的內部模組，儲存仍是舊格式（`lifecycle.ts`），切換儲存是 F-04b。
+ * `bedrock/lifecycle` 的 Config。存放的 `semantic/lifecycles/<id>.json` 就是這個格式（F-04b）；MCP 讀寫的是同一個形狀的 key 檢視
+ * （`lifecycle-key-view.ts`）。
  *
  * **檔案結構**（11 §7.2〔推得：D323、D54〕，欄位照 F-00 設計提案 §4.1、§4.2）：
  *

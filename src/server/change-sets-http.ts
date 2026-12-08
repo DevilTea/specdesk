@@ -2,6 +2,8 @@ import { getQuery, type H3Event } from 'h3'
 import { z } from 'zod'
 
 import { CHANGE_SET_STATES, type ChangeSetState } from '../platform/change-sets/store'
+import { lifecycleKeyViewOfFile } from '../platform/semantic/lifecycle-key-view'
+import { LIFECYCLE_RESOURCE_KIND } from '../platform/semantic/schema'
 import { projectPayload, routeParam, runProjectRoute } from './projects-http'
 import { APPROVAL_ROLES_MAX, type ApprovalService } from './projects/approvals'
 import { TITLE_MAX_LENGTH, type ChangeSetService } from './projects/change-sets'
@@ -103,7 +105,17 @@ export async function retargetChangeSetForHttp(event: H3Event, services: HttpCha
 }
 
 export function changeSetConflictsForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
-	return runProjectRoute(event, async actor => ({ conflicts: await services.changeSets().conflicts(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor) }))
+	return runProjectRoute(event, async actor => ({ conflicts: withLifecycleKeyViews(await services.changeSets().conflicts(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor)) }))
+}
+
+/**
+ * 衝突的 Lifecycle 兩個版本另外附上 key 檢視（`keyView`，D352、D353）：`content` 是存放的元素格式，批次寫入收的是 key 檢視；把自己的
+ * 版本寫回時直接把 `ours.keyView` 整份寫回（帶 `id`，引用不會斷）。讀不懂、不合法或不存在時是 `null`。其他種類原樣。
+ */
+export function withLifecycleKeyViews<T extends Readonly<{ kind: string; ours: Readonly<{ content: string | null }>; theirs: Readonly<{ content: string | null }> }>>(conflicts: readonly T[]): readonly T[] {
+	return conflicts.map(conflict => conflict.kind !== LIFECYCLE_RESOURCE_KIND
+		? conflict
+		: { ...conflict, ours: { ...conflict.ours, keyView: lifecycleKeyViewOfFile(conflict.ours.content) }, theirs: { ...conflict.theirs, keyView: lifecycleKeyViewOfFile(conflict.theirs.content) } })
 }
 
 export const acceptTargetSchema = z.object({ path: z.string().max(1000) }).strict()

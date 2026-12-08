@@ -8,7 +8,10 @@ import { isLifecycleCondition, type DecisionTable } from './decision-table'
 import { DERIVED_COVERAGES, deriveLifecyclePaths, type DerivedCoverage, type DerivedPaths, type DerivedPathsStatus } from './derived-paths'
 import { eventPathOf } from './event-path'
 import { DEFAULT_GHERKIN_LANGUAGE, GHERKIN_KEYWORDS, isGherkinLanguage, type GherkinKeywords } from './gherkin-keywords'
-import { validateLifecycleData, type LifecycleData } from './lifecycle'
+import { lifecycleElementIdOfName, validateLifecycleElements } from './lifecycle-elements'
+import { lifecycleKeyViewPath } from './lifecycle-key-view'
+import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
+import { lifecyclePathTag } from './lifecycle-path-tag'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, validateSemanticData, type ScenarioData, type ScenarioStep, type SemanticResourceKind, type StepKeyword } from './schema'
 
 /**
@@ -46,7 +49,7 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, validateSemanticData, type 
  * - 範圍牽涉的 Lifecycle（照 18 §2.1 交接的展開規則〔共識：D285〕）：範圍內沒有刪除的 Rule 的錨點和
  *   決策表條件引用的 Lifecycle，加上這次匯出的手寫 Scenario 的 `eventPath` 引用的 Lifecycle；依 ID 排序。
  * - 不存在、已軟刪除（D252）的 Lifecycle 不輸出，列在 `diagnostics`（`gherkin.derived_skipped`）；讀不懂的檔案照上面的規則列
- *   `gherkin.unreadable_source`。外殼或模型不合法（繞過服務的修改）時整個匯出拒絕（`gherkin.invalid_source`），和手寫 Scenario
+ *   `gherkin.unreadable_source`。內容不合法（繞過服務的修改）時整個匯出拒絕（`gherkin.invalid_source`），和手寫 Scenario
  *   一樣不產生少了 Scenario 的檔案。
  * - `define()` 沒有完成時沒有路徑（`gherkin.derived_unavailable`，不輸出檔案）；案例數或檢查預算超過上限時輸出已經衍生的案例，
  *   檔案裡和 `diagnostics` 都標明截斷（`gherkin.derived_truncated`，11 §7.5）。
@@ -272,14 +275,16 @@ export type DerivedLifecycleRender =
 		diagnostics: readonly Diagnostic[]
 	}>
 
-/** 衍生一個 Lifecycle 的路徑並寫成 Gherkin（外殼的 title 和敘述當步驟文字，11 §7.5）。 */
+/**
+ * 衍生一個 Lifecycle 的路徑並寫成 Gherkin（公開事件的 title 和狀態的敘述當步驟文字，11 §7.5）。`data` 是存放的元素格式；路徑在 ID 名稱
+ * 模式編譯的 Config 上算（D337），改 `key` 不改變路徑和 `@spec:path:`（D338）。
+ */
 export function renderDerivedLifecycle(lifecycleId: string, data: unknown, request: NonNullable<DerivedRequest>, language: string): DerivedLifecycleRender {
-	const issues = validateLifecycleData(data)
-	if (issues.length > 0) return { kind: 'invalid', issues }
-	const lifecycle = data as LifecycleData
-	const paths = deriveLifecyclePaths(lifecycle.model, request)
+	const model = lifecycleModelOf(data)
+	if (!model) return { kind: 'invalid', issues: validateLifecycleElements(data) }
+	const paths = deriveLifecyclePaths(model.compiled.config, request)
 	if (paths.status === 'unavailable' && paths.reason === 'invalid')
-		return { kind: 'invalid', issues: paths.findings.map(item => ({ code: 'lifecycle.model_invalid', path: item.path, message: item.message })) }
+		return { kind: 'invalid', issues: paths.findings.map(item => ({ code: 'lifecycle.model_invalid', path: lifecycleKeyViewPath(model.doc)(model.compiled.locateDataPointer(item.path).pointer), message: item.message })) }
 	const diagnostics: Diagnostic[] = []
 	if (paths.status === 'unavailable') {
 		diagnostics.push({ code: 'gherkin.derived_unavailable', path: '', message: `The Lifecycle ${lifecycleId} has no derived Scenarios: ${paths.findings[0]?.message ?? 'its model was not checked.'}` })
@@ -287,43 +292,56 @@ export function renderDerivedLifecycle(lifecycleId: string, data: unknown, reque
 	}
 	if (paths.status === 'truncated')
 		diagnostics.push({ code: 'gherkin.derived_truncated', path: '', message: `The derived Scenarios of the Lifecycle ${lifecycleId} are truncated: ${paths.findings[0]?.message ?? ''}` })
-	const { content, ambiguous, missing } = renderDerivedFeatureFile(lifecycleId, lifecycle, paths, language)
+	const { content, ambiguous, missing } = renderDerivedFeatureFile(lifecycleId, model, paths, language)
 	if (missing.events.length > 0 || missing.states.length > 0)
-		diagnostics.push({ code: 'gherkin.derived_text_missing', path: '', message: `Some steps of the derived Scenarios of the Lifecycle ${lifecycleId} use the identifier because the envelope has no text for it (11 §7.4): ${[...missing.events.map(event => `event ${event} (title)`), ...missing.states.map(state => `state ${state} (narrative)`)].join(', ')}.` })
+		diagnostics.push({ code: 'gherkin.derived_text_missing', path: '', message: `Some steps of the derived Scenarios of the Lifecycle ${lifecycleId} use the key because the Lifecycle has no text for it (11 §7.4): ${[...missing.events.map(event => `event ${event} (title)`), ...missing.states.map(state => `state ${state} (narrative)`)].join(', ')}.` })
 	const file: GherkinFile = { name: `${lifecycleId}.derived.feature`, content, derived: { lifecycleId, digest: paths.digest, coverage: paths.coverage, compact: paths.compact, status: paths.status, cases: paths.paths.length } }
 	return { kind: 'rendered', paths, file, ambiguous, diagnostics }
 }
 
 /**
- * 一條衍生路徑寫成的 Scenario（語言無關）：tag、title 和步驟。`sources` 和 `steps` 一一對應，是每一步的文字在 Lifecycle 內容裡的來源
- * （`/events/<事件>/title` 或 `/states/<狀態 key>/narrative`，JSON pointer）。
+ * 一條衍生路徑寫成的 Scenario（語言無關）：tag、title 和步驟。`pathId` 是 `@spec:path:` 的摘要（D338、D348）。`sources` 和 `steps` 一一
+ * 對應，是每一步的文字在存放格式裡的來源（公開事件元素的 `title`、狀態元素的 `narrative`，JSON pointer）。
  */
 export type DerivedScenario = Readonly<{ pathId: string; tags: readonly string[]; title: string; steps: readonly ScenarioStep[]; sources: readonly string[] }>
 
 /**
  * 衍生路徑對應的 Scenario（11 §7.5〔共識：D250〕）：Given 是 e1…e(n-1) 走到的狀態的敘述，When 是 en 的 title，Then 是 en 改變的
- * 那些狀態的敘述（自我迴圈見 `derived-paths.ts`）。tag 是 `@spec:lifecycle:<Lifecycle ID>` 和 `@spec:path:<事件序列>`，不帶
- * `@spec:id:`。
+ * 那些狀態的敘述（自我迴圈見 `derived-paths.ts`）。tag 是 `@spec:lifecycle:<Lifecycle ID>` 和 `@spec:path:<摘要>`（D338、D348：
+ * `lifecycleId` 和事件 ID 序列的摘要，`lifecycle-path-tag.ts`），不帶 `@spec:id:`。
  * - title 是 en 的 title；同一個事件有好幾個案例時加上「(k/n)」〔共識：D284〕。
- * - 外殼沒有事件 title 或狀態敘述時（整合層的診斷，11 §7.4），步驟用識別名稱代替，記進 `missing`。
+ * - 同一台 FSM 被好幾個 member 使用時，狀態的敘述共用，前面加上 member 的 title（沒有 title 時用 `key`），例如「第二段：已完成」
+ *   （11 §7.2〔推得：D323〕）。「好幾個」照 member 路徑算：一台 FSM 只被一個合成使用、那個合成又被兩個 member 使用時，FSM 也出現在兩條
+ *   路徑上；前綴寫整條 member 路徑的 title，以「／」連接（例如「第一段／審核：已完成」），只看最內層的 member 會分不出來〔推得：D323〕。
+ * - 沒有事件 title 或狀態敘述時（整合層的診斷，11 §7.4），步驟用元素的 `key` 代替（狀態寫成 D256 的路徑），記進 `missing`。
+ * `paths` 是在 ID 名稱模式編譯的 Config 上算的（D337），名稱是編譯名稱。
  */
-export function derivedScenarios(lifecycleId: string, lifecycle: LifecycleData, paths: DerivedPaths): Readonly<{ scenarios: readonly DerivedScenario[]; missing: Readonly<{ events: readonly string[]; states: readonly string[] }> }> {
+export function derivedScenarios(lifecycleId: string, model: LifecycleModel, paths: DerivedPaths): Readonly<{ scenarios: readonly DerivedScenario[]; missing: Readonly<{ events: readonly string[]; states: readonly string[] }> }> {
 	const missingEvents = new Set<string>()
 	const missingStates = new Set<string>()
+	const data = model.compiled.data
+	const pathCounts = memberPathCounts(model)
 	const eventText = (event: string) => {
-		const title = lifecycle.events?.[event]?.title?.trim()
+		const title = data.events?.[event]?.title?.trim()
 		if (title) return title
-		missingEvents.add(event)
-		return event
+		const shown = model.displayName(event)
+		missingEvents.add(shown)
+		return shown
 	}
 	const stateText = (key: string) => {
-		const narrative = lifecycle.states?.[key]?.narrative?.trim()
-		if (narrative) return narrative
-		missingStates.add(key)
-		return key
+		const narrative = data.states?.[key]?.narrative?.trim()
+		if (!narrative) {
+			const shown = model.displayCompiledState(key)
+			missingStates.add(shown)
+			return shown
+		}
+		const member = model.leafOfCompiledKey(key)?.member
+		const leaf = member?.at(-1) === undefined ? undefined : memberElement(model, member.at(-1)!)
+		if (!leaf || (pathCounts.get(leaf.machine) ?? 0) < 2) return narrative
+		return `${member!.map(id => memberElement(model, id)).map(item => item?.title?.trim() || item?.key || '').join('／')}：${narrative}`
 	}
-	const eventSource = (event: string) => jsonPointer(jsonPointer('/events', event), 'title')
-	const stateSource = (key: string) => jsonPointer(jsonPointer('/states', key), 'narrative')
+	const eventSource = (event: string) => model.compiled.locateDataPointer(jsonPointer(jsonPointer('/events', event), 'title')).pointer
+	const stateSource = (key: string) => model.compiled.locateDataPointer(jsonPointer(jsonPointer('/states', key), 'narrative')).pointer
 	const counts = new Map<string, number>()
 	for (const path of paths.paths) counts.set(path.events.at(-1)!, (counts.get(path.events.at(-1)!) ?? 0) + 1)
 	const seen = new Map<string, number>()
@@ -333,9 +351,10 @@ export function derivedScenarios(lifecycleId: string, lifecycle: LifecycleData, 
 		seen.set(last, index)
 		const total = counts.get(last)!
 		const when = eventText(last)
+		const tag = lifecyclePathTag(lifecycleId, path.events.map(event => lifecycleElementIdOfName(event) ?? event))
 		return {
-			pathId: path.id,
-			tags: [`@spec:lifecycle:${lifecycleId}`, `@spec:path:${path.id}`],
+			pathId: tag,
+			tags: [`@spec:lifecycle:${lifecycleId}`, `@spec:path:${tag}`],
 			title: total > 1 ? `${when} (${index}/${total})` : when,
 			steps: [
 				...path.given.map(key => ({ keyword: 'given' as const, text: stateText(key) })),
@@ -349,20 +368,55 @@ export function derivedScenarios(lifecycleId: string, lifecycle: LifecycleData, 
 }
 
 /**
+ * 每台機器出現在幾條 member 路徑上（從根往下數；只需要分出 0、1、2 以上，所以數到 2 為止）。合成之間是沒有循環的圖（11 §7.2 的檢查），
+ * 先排出拓撲順序再往下加，重用很多層也不會展開成指數個路徑。
+ */
+function memberPathCounts(model: LifecycleModel): ReadonlyMap<string, number> {
+	const order: string[] = []
+	const seen = new Set<string>()
+	const visit = (machineId: string) => {
+		if (seen.has(machineId)) return
+		seen.add(machineId)
+		const machine = model.doc.machines[machineId]
+		if (machine?.kind === 'composition') for (const member of Object.values(machine.members)) visit(member.machine)
+		order.push(machineId)
+	}
+	visit(model.doc.root)
+	const counts = new Map<string, number>([[model.doc.root, 1]])
+	for (const machineId of order.reverse()) {
+		const machine = model.doc.machines[machineId]
+		if (machine?.kind !== 'composition') continue
+		const here = counts.get(machineId) ?? 0
+		for (const member of Object.values(machine.members)) counts.set(member.machine, Math.min(2, (counts.get(member.machine) ?? 0) + here))
+	}
+	return counts
+}
+
+function memberElement(model: LifecycleModel, member: string): Readonly<{ key: string; machine: string; title?: string }> | undefined {
+	for (const machine of Object.values(model.doc.machines)) {
+		if (machine.kind === 'composition' && machine.members[member]) return machine.members[member]
+	}
+	return undefined
+}
+
+/**
  * 衍生 Scenario 的 `.feature` 檔（P1-22）：版面和手寫 Scenario 的檔案相同（{@link renderFeatureFile}），`Feature:` 標頭用 Lifecycle
  * 主體的 title（一行，D253）。截斷時標頭下面多一行註解，讓只拿到檔案的測試工具也看得到。`ambiguous` 是寫出來會被讀成另一個關鍵字
- * 的步驟文字，每個來源一筆：`path` 指向 Lifecycle 外殼裡要改寫的事件 title 或狀態敘述，訊息寫出 Lifecycle 和一條用到它的路徑。
+ * 的步驟文字，每個來源一筆：`path` 指向要改寫的事件 title 或狀態敘述，寫成 key 檢視的名稱位置（D353），訊息寫出 Lifecycle 和一條用到它的路徑。
  */
-export function renderDerivedFeatureFile(lifecycleId: string, lifecycle: LifecycleData, paths: DerivedPaths, language: string): Readonly<{ content: string; ambiguous: readonly Diagnostic[]; missing: Readonly<{ events: readonly string[]; states: readonly string[] }> }> {
+export function renderDerivedFeatureFile(lifecycleId: string, model: LifecycleModel, paths: DerivedPaths, language: string): Readonly<{ content: string; ambiguous: readonly Diagnostic[]; missing: Readonly<{ events: readonly string[]; states: readonly string[] }> }> {
 	const keywords: GherkinKeywords = GHERKIN_KEYWORDS[language]!
-	const { scenarios, missing } = derivedScenarios(lifecycleId, lifecycle, paths)
+	const { scenarios, missing } = derivedScenarios(lifecycleId, model, paths)
 	const ambiguousBySource = new Map<string, Diagnostic>()
+	const place = lifecycleKeyViewPath(model.doc)
 	for (const scenario of scenarios) {
 		for (const index of ambiguousSteps(scenario.steps, keywords)) {
 			const source = scenario.sources[index]!
 			if (ambiguousBySource.has(source)) continue
 			const what = source.endsWith('/title') ? 'event title' : 'state narrative'
-			ambiguousBySource.set(source, { code: 'gherkin.ambiguous_step', path: source, message: `Lifecycle ${lifecycleId} (${LIFECYCLE_DIRECTORY}/${lifecycleId}.json): written in ${language}, the ${what} "${scenario.steps[index]!.text}" at ${source} reads back as a different keyword in derived steps (for example on the path ${scenario.pathId}); reword it in the Lifecycle or export in another language.` })
+			const on = scenario.pathId
+			const at = place(source)
+			ambiguousBySource.set(source, { code: 'gherkin.ambiguous_step', path: at, message: `Lifecycle ${lifecycleId} (${LIFECYCLE_DIRECTORY}/${lifecycleId}.json): written in ${language}, the ${what} "${scenario.steps[index]!.text}" at ${at} reads back as a different keyword in derived steps (for example on the path @spec:path:${on}); reword it in the Lifecycle or export in another language.` })
 		}
 	}
 	const ambiguous = [...ambiguousBySource.values()]
@@ -373,7 +427,7 @@ export function renderDerivedFeatureFile(lifecycleId: string, lifecycle: Lifecyc
 		`  ${keywords.scenario}: ${scenario.title}`,
 		...renderSteps(scenario.steps, keywords),
 	].join('\n'))
-	const content = `${[...header, `${keywords.feature}: ${lifecycle.subject.title.trim()}`, ...notice, blocks.join('\n\n')].filter(part => part !== '').join('\n')}\n`
+	const content = `${[...header, `${keywords.feature}: ${model.doc.subject.title.trim()}`, ...notice, blocks.join('\n\n')].filter(part => part !== '').join('\n')}\n`
 	return { content, ambiguous, missing }
 }
 

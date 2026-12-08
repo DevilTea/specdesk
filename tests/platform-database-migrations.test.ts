@@ -106,6 +106,28 @@ describe.each(TEST_DATABASE_KINDS)('schema migrations on %s', (kind) => {
 		expect(await readSchemaState(database)).toEqual(before)
 	})
 
+	// F-04b（D323）：版本 19 刪掉 Lifecycle 的改名紀錄表；表裡有資料也照樣刪，再跑一次不做事。
+	it('drops the Lifecycle rename table at version 19 even when it holds a record, and does nothing when run again (F-04b)', async () => {
+		await fresh()
+		const upTo18 = PLATFORM_MIGRATIONS.filter(migration => migration.version <= 18)
+		expect(upTo18).toHaveLength(18)
+		await migrateToLatest(database, upTo18)
+		await sql`insert into projects (id, slug, name, phase, created_at, updated_at) values ('p1', 'p1', 'P', 'ready', 1, 1)`.execute(database.db)
+		await sql`insert into change_sets (id, project_id, title, target_branch, base_commit, head_commit, state, draft, write_sequence, target_generation, sync_count, created_by_name, created_via, created_at, updated_at) values ('c1', 'p1', 'T', 'main', 'a', 'a', 'open', 0, 1, 0, 0, 'n', 'web', 1, 1)`.execute(database.db)
+		await sql`insert into change_set_lifecycle_renames (change_set_id, position, write_sequence, lifecycle_id, renames, digest_before, digest_after, recorded_at) values ('c1', 0, 1, 'l1', '[]', 'sha256:a', 'sha256:b', 1)`.execute(database.db)
+		expect(await tableExists(database, 'change_set_lifecycle_renames')).toBe(true)
+		const result = await migrateToLatest(database, PLATFORM_MIGRATIONS)
+		expect(result.applied).toContain(19)
+		expect(PLATFORM_MIGRATIONS.find(migration => migration.version === 19)?.name).toBe('drop-change-set-lifecycle-renames')
+		expect(await tableExists(database, 'change_set_lifecycle_renames')).toBe(false)
+		// 其他資料不受影響。
+		expect(Number((await sql<{ count: number | string }>`select count(*) as count from change_sets`.execute(database.db)).rows[0]!.count)).toBe(1)
+		const before = await readSchemaState(database)
+		expect(await migrateToLatest(database, PLATFORM_MIGRATIONS)).toEqual({ from: BASE, to: BASE, applied: [] })
+		expect(await readSchemaState(database)).toEqual(before)
+		expect(await tableExists(database, 'change_set_lifecycle_renames')).toBe(false)
+	})
+
 	it('applies only the migrations an older database is missing, in order', async () => {
 		await fresh()
 		const order: string[] = []

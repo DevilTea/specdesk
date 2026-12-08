@@ -7,8 +7,11 @@ import { PersistenceError } from '../../persistence/errors'
 import type { BatchOperation, FileNativePersistence, StoredResource } from '../../persistence/file-native'
 import { SEMANTIC_DIRECTORIES } from './collections'
 import { lookalikeMessage, markerCount, parseFragmentString } from './fragments'
-import { prepareLifecycleData } from './lifecycle'
 import { checkLifecycle } from './lifecycle-check'
+import { validateLifecycleElements, type LifecycleElements } from './lifecycle-elements'
+import { lifecycleFromKeyView, lifecycleKeyViewPath, type KeyViewConversion } from './lifecycle-key-view'
+import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
+import { resolveLifecycleRefsInput } from './lifecycle-refs'
 import { isNameReference, NAME_SOURCE_KINDS, nameMatch, nameTableOf, overlayNameTable, resolveIn } from './names'
 import { FRAGMENT_FIELDS, prepareSemanticData, type SemanticPrepareOptions } from './nodes'
 import { compareRules, evenRanks, rankBetween, ranksBetween } from './rule-rank'
@@ -34,7 +37,7 @@ import {
  * 一個操作，透過交易日誌一次套用（20 §7），崩潰後照日誌復原。任何一步失敗，包括儲存引擎的內容檢查和 revision 比對，整批都不寫入。
  *
  * **操作**（`op`；ID 的位置都可以寫同一批的暫時代號）：
- * - `create`：建立 Story、Feature、Rule、Scenario、名詞（F-02）、Lifecycle（`data` 和儲存格式相同，不帶 `id`）。Rule 的 `data` 帶 `parent`（所屬的
+ * - `create`：建立 Story、Feature、Rule、Scenario、名詞（F-02）、Lifecycle（`data` 不帶 `id`；Lifecycle 的 `data` 是 key 檢視，見下面）。Rule 的 `data` 帶 `parent`（所屬的
  *   Feature），不寫 `rank`；`place` 說放在哪裡（`{ first: true }`、`{ last: true }`、`{ before: <Rule> }`、`{ after: <Rule> }`，預設
  *   最後），工具算出 `rank`（11 §2、24 §1）。Feature 的 `data` 不帶 Rule：要一次建立 Feature 和它的 Rule，就在同一批裡分別建立，用
  *   暫時代號連起來。
@@ -84,11 +87,17 @@ import {
  *
  * **不擋寫入的**（D110）：關係和結構性引用（包括 `parent`）的目標不存在、已軟刪除。這一批裡的其他問題照 11 §2、D250 在寫入時拒絕。
  *
- * **Lifecycle**（P1-17；24 §1 第 1 階段補充：「操作種類加上 Lifecycle 的建立、修改、軟刪除」）：`create` 的 `kind: 'lifecycle'`
- * （`data` 是 `lifecycle.ts` 的格式，可以帶 `alias`，同一批的決策表條件用代號寫 `lifecycleId`）、`update`（整份內容取代）、
+ * **Lifecycle**（P1-17、F-04b；24 §1 第 1 階段補充：「操作種類加上 Lifecycle 的建立、修改、軟刪除」）：`create` 的 `kind: 'lifecycle'`
+ * （`data` 是 key 檢視，`lifecycle-key-view.ts`；可以帶 `alias`，同一批的錨點、決策表條件、`eventPath` 用代號寫 `lifecycleId`）、`update`
+ * （整份取代，元素照 D342 對應：有 `id` 依 `id`，沒有 `id` 依同範圍同 `key`，找不到的 `key` 是新元素，既有元素沒出現就是移除）、
  * `delete`、`restore`；`move` 不適用，`relate` 只有 `derivedFrom`（P1-09）。內容檢查的錯誤和 `define()` 的 error 讓整批失敗（`semantic.invalid_node`，位置是
  * `/operations/<i>/data/...`）；`define()` 的 warning、assertion FAIL 和「檢查沒有完成」不擋寫入，附在回應的 `diagnostics`
  * （D241，11 §7.4）。一批裡建立或改寫的每一份 Lifecycle 都附上，內容和原本相同、沒有產生寫入時也附上。
+ * - **先換 Lifecycle，再換引用**（F-04b，11 §7.3〔推得：D323〕）：套用操作之前，先依序把這一批的 Lifecycle 的 key 檢視換成元素格式
+ *   （每份 Lifecycle 照這一批裡前一個版本或磁碟上的版本對應 ID），得到這一批套用之後的每份 Lifecycle；再把 Rule 的錨點、決策表的
+ *   Lifecycle 條件和 guard、Scenario 的 `eventPath` 裡寫成 `key`（或 `{ id, key }`）的引用換成元素 ID（`lifecycle-refs.ts`）。解析不到的
+ *   `key` 整批拒絕（`semantic.lifecycle_ref_unresolved`、`semantic.lifecycle_ref_ambiguous`）；寫 ID 的引用原樣存，目標不存在照 D110 由
+ *   validate 報。之後的檢查和儲存只看 ID。
  */
 
 /** 暫時代號的格式（24 §1、D250）。 */
@@ -154,7 +163,7 @@ export type SemanticBatchResult = Readonly<{
 	resources: readonly Readonly<{ kind: SemanticStoredKind; id: string; action: BatchOperation['action']; revision: ResourceRevision }>[]
 	/**
 	 * 不擋寫入的檢查結果（D241）：這一批建立或改寫的 Lifecycle 的 `define()` warning、assertion FAIL、「檢查沒有完成」
-	 * （`lifecycle-check.ts`）。`path` 是資源內容裡的位置（`/model/...`），`resource` 是哪一份。
+	 * （`lifecycle-check.ts`）。`path` 是 key 檢視裡的名稱位置（`/machines/<機器 key>/...`，D353），`resource` 是哪一份。
 	 */
 	diagnostics: readonly SemanticBatchDiagnostic[]
 }>
@@ -212,7 +221,9 @@ export async function applySemanticBatch(engine: FileNativePersistence, input: S
 	const resolved = resolveAliases(input.operations, generateId)
 	const batch = new Batch(engine, generateId, new Map([...resolved.aliases].map(([alias, id]) => [id, alias])), options.conflicted ?? new Set())
 	const results: SemanticOperationResult[] = []
-	for (const [index, operation] of resolved.operations.entries()) results.push(await batch.apply(index, operation, resolved.assigned.get(index)))
+	await batch.prepareLifecycles(resolved.operations, resolved.assigned)
+	const operations = await batch.resolveLifecycleRefs(resolved.operations, resolved.assigned)
+	for (const [index, operation] of operations.entries()) results.push(await batch.apply(index, operation, resolved.assigned.get(index)))
 	await batch.resolveKeys(resolved.keys)
 	batch.checkLifecycleCount()
 	const writes = await batch.plan(input.expectedRevisions ?? {}, options.conflicted ?? new Set())
@@ -467,6 +478,10 @@ function avoiding(avoid: string | undefined, generate: (extra: number) => readon
 
 class Batch {
 	private readonly resources = new Map<string, Working>()
+	/** 這一批 Lifecycle 的建立、整份取代換成的元素格式（以操作的位置為 key）。 */
+	private readonly lifecycleInputs = new Map<number, KeyViewConversion>()
+	/** 這一批套用之後的 Lifecycle（建立、改寫過的；以 ID 為 key）。 */
+	private readonly batchLifecycles = new Map<string, LifecycleElements>()
 	/** 磁碟上所有讀得懂的 Rule（包括已軟刪除的），算位置時才讀，一批最多讀一次。 */
 	private diskRules: ReadonlyMap<string, StoredResource> | undefined
 
@@ -640,12 +655,16 @@ class Batch {
 			if (!(error instanceof SemanticValidationError)) throw error
 			const working = error.resource && this.resources.get(error.resource.id)
 			const last = working?.touched.at(-1)
+			// Lifecycle 的內容檢查寫的是檔案裡的元素 ID 位置：回應裡換成 key 檢視的名稱位置（D353）。
+			const place = working?.kind === LIFECYCLE_RESOURCE_KIND && validateLifecycleElements(working.data).length === 0 ? lifecycleKeyViewPath(working.data as unknown as LifecycleElements) : undefined
+			const named = (text: string) => place ? text.replaceAll(/\/machines\/[^\s,;)."]+/gu, pointer => place(pointer)) : text
 			const diagnostics = error.diagnostics.map((item) => {
 				if (!working || last === undefined) return item
-				if (working.lastFull) return { ...item, path: `/operations/${working.lastFull.index}/data${working.lastFull.mapPath(item.path)}` }
-				return { ...item, path: `/operations/${last}`, message: `${item.message} (${working.kind} ${working.id} at ${item.path || '/'})` }
+				if (working.lastFull) return { ...item, path: `/operations/${working.lastFull.index}/data${working.lastFull.mapPath(item.path)}`, message: named(item.message) }
+				// 最後一次改到它的不是整份取代（例如 `relate`）：位置指向那個操作，訊息帶上資源裡的位置。
+				return { ...item, path: `/operations/${last}`, message: `${named(item.message)} (${working.kind} ${working.id} at ${(place ? place(item.path) : item.path) || '/'})` }
 			})
-			throw new SemanticBatchError('semantic.invalid_node', `${error.message} Nothing was written.`, diagnostics)
+			throw new SemanticBatchError('semantic.invalid_node', `${named(error.message)} Nothing was written.`, diagnostics)
 		}
 		if (!result.ok) {
 			throw new SemanticBatchError('semantic.revision_conflict', 'A resource changed while the batch was being written; nothing was written. Read it again.', result.conflicts.map(conflict => ({ code: 'semantic.revision_conflict', path: jsonPointer('/expectedRevisions', conflict.id), message: `${conflict.id} changed while the batch was being written; read it again.` })))
@@ -690,6 +709,85 @@ class Batch {
 		}
 	}
 
+	/**
+	 * 這一批的 Lifecycle 的建立和整份取代，依序把 key 檢視換成元素格式（見檔頭「先換 Lifecycle，再換引用」）。整份取代照這一批裡前一個版本、
+	 * 沒有就照磁碟上的版本對應元素 ID（D342）；磁碟上的內容不合法（繞過服務的修改）時沒有可以對應的元素，全部是新元素。key 檢視不合法時
+	 * 整批拒絕（`semantic.invalid_node`，位置是請求裡的位置）。
+	 */
+	async prepareLifecycles(operations: readonly SemanticOperation[], assigned: ReadonlyMap<number, string>): Promise<void> {
+		for (const [index, operation] of operations.entries()) {
+			let existing: LifecycleElements | undefined
+			let target: string | undefined
+			if (operation.op === 'create' && operation.kind === LIFECYCLE_RESOURCE_KIND) target = assigned.get(index)
+			else if (operation.op === 'update' && typeof operation.id === 'string' && isUuidV7(operation.id)) {
+				target = operation.id
+				if (this.batchLifecycles.has(target)) existing = this.batchLifecycles.get(target)
+				else {
+					const working = await this.loadResource(target)
+					if (working?.kind !== LIFECYCLE_RESOURCE_KIND) continue
+					existing = lifecycleModelOf(working.data)?.doc
+				}
+			}
+			else continue
+			let conversion: KeyViewConversion
+			try { conversion = lifecycleFromKeyView(operation.data, existing, this.generateId) }
+			catch (error) {
+				if (!(error instanceof SemanticValidationError)) throw error
+				throw new SemanticBatchError('semantic.invalid_node', `Operation ${index} is refused: ${error.message} Nothing was written.`, error.diagnostics.map(item => ({ ...item, path: `/operations/${index}/data${item.path}` })))
+			}
+			this.lifecycleInputs.set(index, conversion)
+			if (target !== undefined) this.batchLifecycles.set(target, conversion.data)
+		}
+	}
+
+	/**
+	 * Rule、Scenario 的建立和整份取代裡，寫成 `key` 的 Lifecycle 引用換成元素 ID（見檔頭）：Lifecycle 是這一批套用之後的版本，沒有改到的
+	 * 讀磁碟上的。解析不到時整批拒絕。
+	 */
+	async resolveLifecycleRefs(operations: readonly SemanticOperation[], assigned: ReadonlyMap<number, string>): Promise<readonly SemanticOperation[]> {
+		const issues: Diagnostic[] = []
+		const createdKinds = new Map<string, SemanticBatchKind>()
+		for (const [index, operation] of operations.entries()) {
+			const id = assigned.get(index)
+			if (operation.op === 'create' && id !== undefined) createdKinds.set(id, operation.kind)
+		}
+		const models = new Map<string, LifecycleModel | undefined>()
+		const lifecycleOf = async (id: string): Promise<LifecycleModel | undefined> => {
+			if (!models.has(id)) {
+				const doc = this.batchLifecycles.get(id)
+				let model: LifecycleModel | undefined
+				if (doc) model = lifecycleModelOf(doc)
+				else if (!createdKinds.has(id)) {
+					const working = await this.loadResource(id).catch((error: unknown) => {
+						if (error instanceof SemanticBatchError && error.code === 'semantic.unreadable_resource') return undefined
+						throw error
+					})
+					model = working?.kind === LIFECYCLE_RESOURCE_KIND ? lifecycleModelOf(working.data) : undefined
+				}
+				models.set(id, model)
+			}
+			return models.get(id)
+		}
+		const result: SemanticOperation[] = []
+		for (const [index, operation] of operations.entries()) {
+			if (operation.op !== 'create' && operation.op !== 'update') {
+				result.push(operation)
+				continue
+			}
+			let kind: SemanticBatchKind | undefined
+			if (operation.op === 'create') kind = operation.kind
+			else if (typeof operation.id === 'string' && isUuidV7(operation.id)) kind = createdKinds.get(operation.id) ?? (await this.loadResource(operation.id))?.kind
+			if (kind !== 'rule' && kind !== 'scenario') {
+				result.push(operation)
+				continue
+			}
+			const data = await resolveLifecycleRefsInput(kind, operation.data, `/operations/${index}/data`, lifecycleOf, issues)
+			result.push({ ...operation, data })
+		}
+		if (issues.length > 0) throw invalid('A Lifecycle reference written as a key does not resolve; nothing was written.', issues)
+		return result
+	}
+
 	/** 這一批改到的 Lifecycle 不超過 {@link MAX_SEMANTIC_BATCH_LIFECYCLES} 份；在交給儲存引擎（跑 `define()`）之前檢查。 */
 	checkLifecycleCount(): void {
 		const touched = [...this.resources.values()].filter(working => working.kind === LIFECYCLE_RESOURCE_KIND && working.touched.length > 0)
@@ -705,7 +803,10 @@ class Batch {
 		const result: SemanticBatchDiagnostic[] = []
 		for (const working of this.resources.values()) {
 			if (working.kind !== LIFECYCLE_RESOURCE_KIND || working.touched.length === 0 || working.lifecycle !== undefined) continue
-			for (const finding of checkLifecycle(working.data).findings) result.push({ ...finding, resource: { kind: LIFECYCLE_RESOURCE_KIND, id: working.id } })
+			// 位置換成 key 檢視的名稱位置（D353）：回應給寫入 key 檢視的一方。
+			const doc = lifecycleModelOf(working.data)?.doc
+			const place = doc ? lifecycleKeyViewPath(doc) : (path: string) => path
+			for (const finding of checkLifecycle(working.data).findings) result.push({ ...finding, path: place(finding.path), resource: { kind: LIFECYCLE_RESOURCE_KIND, id: working.id } })
 		}
 		return result
 	}
@@ -861,8 +962,15 @@ class Batch {
 
 	private prepare(index: number, kind: SemanticStoredKind, input: unknown, current: Working | undefined, options: SemanticPrepareOptions, map: (path: string) => string): ReturnType<typeof prepareSemanticData> {
 		try {
-			// Lifecycle 沒有關係，內容原樣寫入（`lifecycle.ts`）；`define()` 由儲存引擎的內容檢查跑。
-			if (kind === LIFECYCLE_RESOURCE_KIND) return prepareLifecycleData(input)
+			// Lifecycle：建立、整份取代用事先換好的元素格式（{@link Batch.prepareLifecycles}），診斷的位置換回 key 檢視；其他操作（`relate` 的
+			// `derivedFrom`）改的是存放的元素格式。`define()` 由儲存引擎的內容檢查跑。
+			if (kind === LIFECYCLE_RESOURCE_KIND) {
+				const converted = this.lifecycleInputs.get(index)
+				if (converted) return { data: converted.data as unknown as JsonObject, mapPath: converted.mapPath }
+				const local = validateLifecycleElements(input)
+				if (local.length > 0) throw new SemanticValidationError('The lifecycle is not valid.', local)
+				return { data: input as JsonObject, mapPath: (path: string) => path }
+			}
 			return prepareSemanticData(kind, input, current && { id: current.id, data: current.data }, options)
 		}
 		catch (error) {

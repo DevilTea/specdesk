@@ -23,8 +23,8 @@ import { defineLifecycleModel } from './lifecycle-check'
  *   Then 是空的，但 Scenario 至少要有一個 Then（11 §2 的步驟順序）；這時改列收到 en 的 member 的狀態（merifold 事件效果的
  *   定義也包括收到事件、狀態沒變的 member；單一 FSM 是根的狀態）〔共識：D284〕。
  * - `steps`：每一步的事件和前後的狀態 key，給覆蓋計算（P1-15：錨定的事件或狀態有沒有出現在衍生路徑上）和交接（P1-25）。
- * - `id`：穩定的路徑識別，事件名稱以 `.` 連接（11 §7.5：`@spec:path:<事件序列>`，路徑相同就是同一個案例）。事件名稱只有英文字母
- *   和數字（11 §7.2），所以 `.` 不會和名稱混淆，也不含 Gherkin tag 不能有的空白。
+ * - `id`：這次算出來的路徑在模組內的識別，事件的編譯名稱以 `.` 連接（編譯名稱只有英文字母和數字，`.` 不會和名稱混淆）。給人和產品測試
+ *   追溯的穩定識別是 `@spec:path:` 的摘要（D338、D348：`lifecycleId` 和事件 ID 序列，`lifecycle-path-tag.ts`），由 `gherkin.ts` 算，不是這個 `id`。
  *
  * **上限**（11 §7.5「衍生的案例數量有上限，超過時截斷並附上診斷；數值在實作時決定」；11 §7.2 的檢查預算）：
  * - 案例數上限 {@link DERIVED_MAX_CASES}，用 merifold 的 `maxCases`。merifold 算的是 `compact` 之前產生的候選案例，`global` 還包括
@@ -73,7 +73,7 @@ export type DerivedPathOptions = Readonly<{
 export type DerivedStep = Readonly<{ event: string; source: readonly string[]; target: readonly string[] }>
 
 export type DerivedPath = Readonly<{
-	/** 穩定的路徑識別：事件名稱以 `.` 連接（`@spec:path:<id>`）。 */
+	/** 模組內的路徑識別：事件的編譯名稱以 `.` 連接。`@spec:path:` 是另外算的摘要（D348，`lifecycle-path-tag.ts`）。 */
 	id: string
 	events: readonly string[]
 	/** e1…e(n-1) 走到的狀態 key（n = 1 時是初始狀態）。 */
@@ -222,7 +222,7 @@ function truncationMessage(coverage: DerivedCoverage, compact: boolean, reason: 
 	return `The case limit of ${maxCases} applies before compaction: the ${coverage} coverage needs more than ${maxCases} candidate cases, so derivation stopped there and ${listed} remain after compaction; the full compacted set was not computed (11 §7.5).`
 }
 
-/** 穩定的路徑識別（11 §7.5 的 `@spec:path:<事件序列>`）：事件名稱以 `.` 連接。 */
+/** 模組內的路徑識別：事件的編譯名稱以 `.` 連接（`@spec:path:` 是 D348 的摘要，見 `lifecycle-path-tag.ts`）。 */
 export function derivedPathId(events: readonly string[]): string {
 	return events.join('.')
 }

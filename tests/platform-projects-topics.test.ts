@@ -34,6 +34,7 @@ import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
+import { keyViewOf } from './support/lifecycle-elements'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -252,7 +253,7 @@ describe.each(TEST_DATABASE_KINDS)('topics in change sets on %s (P1-09)', { time
 		const written = await h.semantic.write(h.projectId, next.id, { operations: [
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '收藏', summary: '收藏專案', derivedFrom: [created.topic.id] } },
 			// Lifecycle 也可以帶 derivedFrom（11 §7.3〔推得：D250〕）。
-			{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: { subject: { title: '收藏', summary: '收藏、取消' }, model: { kind: 'fsm', id: 'favorite', initial: 'off', states: { off: { on: { add: 'on' } }, on: { on: { remove: 'off' } } } }, derivedFrom: [created.topic.id] } },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: { ...keyViewOf({ subject: { title: '收藏', summary: '收藏、取消' }, model: { kind: 'fsm', id: 'favorite', initial: 'off', states: { off: { on: { add: 'on' } }, on: { on: { remove: 'off' } } } } }), derivedFrom: [created.topic.id] } },
 		] }, pm)
 		expect(written.validation).toEqual([])
 		const featureId = written.aliases['tmp:f']!

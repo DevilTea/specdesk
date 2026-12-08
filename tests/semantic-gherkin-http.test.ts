@@ -18,6 +18,8 @@ import { resourceJsonBytes } from '../src/persistence/file-native'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { applySemanticBatch } from '../src/platform/semantic/batch'
+import type { LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
+import { lifecyclePathTag } from '../src/platform/semantic/lifecycle-path-tag'
 import { createSemanticNode } from '../src/platform/semantic/nodes'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
@@ -28,6 +30,7 @@ import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src
 import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { createG0Project, type G0Project } from './support/g0'
+import { keyViewOf, lifecycleIds } from './support/lifecycle-elements'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { currentManifest } from './support/workspace-layout'
 
@@ -168,35 +171,46 @@ describe('Gherkin export over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS },
 		}
 		const written = await getServerRuntime().changeSets.write(g0.projectId, changeSetId, { kind: 'account', accountId: adminId }, {
 			categories: ['semantic'],
-			run: async engine => (await applySemanticBatch(engine, { operations: [
-				{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: door },
+			run: async engine => {
+				const { aliases } = await applySemanticBatch(engine, { operations: [
+				{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: keyViewOf(door) },
 				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: 'S' } },
 				{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '關著的門可以開', anchors: [{ lifecycleId: 'tmp:l', event: 'open', kind: 'invariant' }] } },
-			] })).aliases,
+			] })
+				const ids = lifecycleIds((await engine.collection('lifecycle').read(aliases['tmp:l']!))!.data as unknown as LifecycleElements)
+				return { ...aliases, 'event:open': ids.event('open'), 'event:close': ids.event('close') } as Record<string, string>
+			},
 		})
 		const lifecycleId = written.result['tmp:l']!
+		// @spec:path: 由 Lifecycle ID 和事件的元素 ID 算出（D348），改事件的 key 不變。
+		const [openClose, open] = [lifecyclePathTag(lifecycleId, [written.result['event:open']!, written.result['event:close']!]), lifecyclePathTag(lifecycleId, [written.result['event:open']!])]
 		const path = `/api/projects/${g0.slug}/change-sets/${changeSetId}/semantic/features/${written.result['tmp:f']!}/gherkin`
 		const exported = await call('GET', `${path}?derived=true&language=zh-TW`, adminHeaders)
 		expect(exported).toMatchObject({ status: 200, body: { language: 'zh-TW', diagnostics: [], files: [{ name: `${written.result['tmp:f']}.feature` }, { name: `${lifecycleId}.derived.feature`, derived: { lifecycleId, coverage: 'effects', compact: false, status: 'complete', cases: 2 } }] } })
-		expect(exported.body.files[1].content).toBe([
-			'# language: zh-TW',
-			'功能: 門',
-			`  @spec:lifecycle:${lifecycleId}`,
-			'  @spec:path:open.close',
-			'  劇本: 關門',
-			'    假如門是開的',
-			'    當關門',
-			'    那麼門是關的',
-			'',
-			`  @spec:lifecycle:${lifecycleId}`,
-			'  @spec:path:open',
-			'  劇本: 開門',
-			'    假如門是關的',
-			'    當開門',
-			'    那麼門是開的',
-			'',
-		].join('\n'))
-		expect(parse(exported.body.files[1].content).feature?.children.map(child => child.scenario?.tags.map(tag => tag.name))).toEqual([[`@spec:lifecycle:${lifecycleId}`, '@spec:path:open.close'], [`@spec:lifecycle:${lifecycleId}`, '@spec:path:open']])
+		// 劇本的先後跟著衍生路徑在 ID 名稱上的順序（D337），元素 ID 是隨機的，所以逐段比對、不比先後。
+		const content: string = exported.body.files[1].content
+		expect(content.startsWith('# language: zh-TW\n功能: 門\n')).toBe(true)
+		expect(content.slice('# language: zh-TW\n功能: 門\n'.length).split(/\n(?= {2}@spec:lifecycle:)/u).sort()).toEqual([
+			[
+				`  @spec:lifecycle:${lifecycleId}`,
+				`  @spec:path:${openClose}`,
+				'  劇本: 關門',
+				'    假如門是開的',
+				'    當關門',
+				'    那麼門是關的',
+				'',
+			].join('\n'),
+			[
+				`  @spec:lifecycle:${lifecycleId}`,
+				`  @spec:path:${open}`,
+				'  劇本: 開門',
+				'    假如門是關的',
+				'    當開門',
+				'    那麼門是開的',
+				'',
+			].join('\n'),
+		].sort())
+		expect(parse(content).feature?.children.map(child => child.scenario?.tags.map(tag => tag.name)).sort()).toEqual([[`@spec:lifecycle:${lifecycleId}`, `@spec:path:${openClose}`], [`@spec:lifecycle:${lifecycleId}`, `@spec:path:${open}`]].sort())
 		expect((await call('GET', `${path}?derived=true&compact=true`, adminHeaders)).body.files[1].derived).toMatchObject({ compact: true, cases: 1 })
 		expect((await call('GET', path, adminHeaders)).body.files).toHaveLength(1)
 		for (const query of ['derived=maybe', 'coverage=effects', 'derived=true&coverage=edges', 'derived=true&derived=true'])

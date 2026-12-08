@@ -5,7 +5,9 @@ import type { StoredResource } from '../../persistence/file-native'
 import type { DerivedCoverage, DerivedPath, DerivedPathsStatus } from './derived-paths'
 import { replayEventPath, type EventPathReplay } from './event-path'
 import { ambiguousDerived, derivedRequest, derivedScenarios, gherkinLanguage, GherkinExportError, renderDerivedLifecycle, type GherkinFile, type GherkinSource } from './gherkin'
-import { lifecycleDigest, type LifecycleData } from './lifecycle'
+import { lifecycleElementIdOfName } from './lifecycle-elements'
+import { lifecycleKeyViewPath } from './lifecycle-key-view'
+import { elementRef, lifecycleModelOf, type LifecycleElementRef } from './lifecycle-model'
 import { LIFECYCLE_RESOURCE_KIND } from './schema'
 
 /**
@@ -15,10 +17,13 @@ import { LIFECYCLE_RESOURCE_KIND } from './schema'
  * 這個工具，所以回應也帶衍生的 `.feature` 檔內容。
  *
  * - Lifecycle 不存在（包括 ID 的格式不對）→ `gherkin.node_not_found`（404）；已軟刪除的照樣讀，帶 `deleted: true`（和用 ID 讀節點
- *   相同）。檔案讀不懂、外殼或模型不合法（繞過服務的修改）→ `gherkin.invalid_source`。
+ *   相同）。檔案讀不懂、元素格式或模型不合法（繞過服務的修改）→ `gherkin.invalid_source`。
  * - 衍生：路徑、截斷和主張照 `derived-paths.ts`，Gherkin 照 `gherkin.ts` 的 {@link renderDerivedLifecycle}。
  * - 重放：`event-path.ts` 的 {@link replayEventPath}，和 Scenario 的 `eventPath` 同一套規則和預算；這裡不是 Scenario，所以沒有
- *   「經過檢查」（`checked`）。事件名稱的格式由輸入的 schema 檢查（`semantic-http.ts`）。
+ *   「經過檢查」（`checked`）。事件可以寫元素 ID 或 `key`（11 §7.3〔推得：D323〕），`key` 在這份 Lifecycle 的公開事件裡換成 ID，找不到的
+ *   照樣交給重放，回報 `event_path.event_missing`。
+ * - 輸出（11 §7.3〔推得：D323〕）：事件是 `{ id, key }`，狀態是顯示用的路徑字串（`outer.inner=state`）。`id` 是 `@spec:path:` 的摘要
+ *   （D338、D348），改 `key` 不變。
  * - 回應大小（24 §1 的設計原則：考慮上下文大小和分頁）：`scenarios` 分頁（`limit`，預設 {@link DEFAULT_DERIVED_SCENARIOS_LIMIT}、
  *   最多 {@link MAX_DERIVED_SCENARIOS_LIMIT}；`cursor` 是上一頁的 `nextCursor`，綁定模型的 digest，模型改了就要從第一頁重來）。
  *   `.feature` 檔可能很大（試作最大的模型用 `global` 約 600 KB），`includeFile: false` 時不附。
@@ -30,14 +35,14 @@ export const MAX_DERIVED_SCENARIOS_LIMIT = 1000
 export type DerivedScenariosInput = Readonly<{ lifecycleId: string; coverage?: unknown; compact?: unknown; language?: unknown; includeFile?: boolean; cursor?: string; limit?: number }>
 
 export type DerivedScenarioView = Readonly<{
-	/** 穩定的路徑識別（`@spec:path:<id>`）。 */
+	/** 穩定的路徑識別：`@spec:path:` 的摘要（D338、D348）。 */
 	id: string
 	tags: readonly string[]
 	title: string
-	events: readonly string[]
-	/** Given 的狀態 key（e1…e(n-1) 走到的狀態）。 */
+	events: readonly LifecycleElementRef[]
+	/** Given 的狀態（e1…e(n-1) 走到的狀態，顯示用的路徑字串）。 */
 	given: readonly string[]
-	/** Then 的狀態 key。 */
+	/** Then 的狀態（顯示用的路徑字串）。 */
 	then: readonly string[]
 }>
 
@@ -83,15 +88,18 @@ export async function readDerivedScenarios(source: GherkinSource, input: Derived
 	if (rendered.kind === 'invalid')
 		throw new GherkinExportError('gherkin.invalid_source', `The Lifecycle ${stored.id} is not valid (changed outside specdesk?), so no Scenarios can be derived from it; run validate.`, rendered.issues)
 	if (rendered.ambiguous.length > 0) throw ambiguousDerived(language, rendered.ambiguous)
-	const lifecycle = stored.data as unknown as LifecycleData
+	const model = lifecycleModelOf(stored.data)!
 	const { paths } = rendered
-	const titles = new Map(derivedScenarios(stored.id, lifecycle, paths).scenarios.map(scenario => [scenario.pathId, scenario]))
+	const scenarios = derivedScenarios(stored.id, model, paths).scenarios
 	const limit = Math.min(Math.max(input.limit ?? DEFAULT_DERIVED_SCENARIOS_LIMIT, 1), MAX_DERIVED_SCENARIOS_LIMIT)
 	const offset = pageOffset(input.cursor, paths.digest, paths.paths.length)
 	const next = offset + limit < paths.paths.length ? `${offset + limit}.${cursorTag(paths.digest)}` : undefined
-	const view = (path: DerivedPath): DerivedScenarioView => ({ id: path.id, tags: titles.get(path.id)!.tags, title: titles.get(path.id)!.title, events: path.events, given: path.given, then: path.then })
+	const view = (path: DerivedPath, index: number): DerivedScenarioView => {
+		const scenario = scenarios[offset + index]!
+		return { id: scenario.pathId, tags: scenario.tags, title: scenario.title, events: path.events.map(event => elementRef(model, lifecycleElementIdOfName(event) ?? event)), given: path.given.map(model.displayCompiledState), then: path.then.map(model.displayCompiledState) }
+	}
 	return {
-		lifecycle: { id: stored.id, title: lifecycle.subject.title, deleted: stored.deleted, digest: lifecycleDigest(lifecycle.model) },
+		lifecycle: { id: stored.id, title: model.doc.subject.title, deleted: stored.deleted, digest: model.digest },
 		language,
 		coverage: paths.coverage,
 		compact: paths.compact,
@@ -103,7 +111,8 @@ export async function readDerivedScenarios(source: GherkinSource, input: Derived
 		...(next === undefined ? {} : { nextCursor: next }),
 		file: input.includeFile === false ? null : rendered.file ?? null,
 		// 截斷和沒有路徑已經在 `derived.*` 裡，`gherkin.*` 只多了步驟文字退回識別名稱。
-		diagnostics: [...paths.findings.map(item => ({ code: item.code, path: item.path, message: item.message })), ...rendered.diagnostics.filter(item => item.code === 'gherkin.derived_text_missing')],
+		// `derived.*` 的位置是編譯結果裡的位置（例如 `/model`）：對回元素，再寫成 key 檢視的名稱位置（D353）。
+		diagnostics: [...paths.findings.map(item => ({ code: item.code, path: lifecycleKeyViewPath(model.doc)(model.compiled.locateDataPointer(item.path).pointer), message: item.message })), ...rendered.diagnostics.filter(item => item.code === 'gherkin.derived_text_missing')],
 	}
 }
 
@@ -123,15 +132,17 @@ function pageOffset(cursor: string | undefined, digest: string, total: number): 
 
 export type EventReplayInput = Readonly<{ lifecycleId: string; events: readonly string[] }>
 
-export type EventReplayView = Readonly<{ lifecycle: Readonly<{ id: string; deleted: boolean; digest: string }> }> & Omit<EventPathReplay, 'checked' | 'lifecycleId' | 'lifecycleDeleted'>
+export type EventReplayView = Readonly<{ lifecycle: Readonly<{ id: string; deleted: boolean; digest: string | null }> }> & Omit<EventPathReplay, 'checked' | 'lifecycleId' | 'lifecycleDeleted'>
 
 /** 在 Lifecycle 的模型上從初始狀態重放一串事件（24 §1「在模型上重放一條 `eventPath`」）。 */
 export async function replayLifecycleEvents(source: GherkinSource, input: EventReplayInput): Promise<EventReplayView> {
 	const stored = await readLifecycleResource(source, input.lifecycleId)
-	const model = (stored.data as Readonly<{ model?: unknown }>).model
-	const replay = replayEventPath({ lifecycleId: stored.id, events: input.events }, { deleted: stored.deleted, model }, { at: '' })
+	const model = lifecycleModelOf(stored.data)
+	const byKey = new Map([...model?.publicEvents ?? []].map(([id, event]) => [event.key, id]))
+	const events = input.events.map(event => byKey.get(event) ?? event)
+	const replay = replayEventPath({ lifecycleId: stored.id, events }, { deleted: stored.deleted, data: stored.data }, { at: '' })
 	return {
-		lifecycle: { id: stored.id, deleted: stored.deleted, digest: lifecycleDigest(model ?? null) },
+		lifecycle: { id: stored.id, deleted: stored.deleted, digest: model?.digest ?? null },
 		status: replay.status,
 		...(replay.reached ? { reached: replay.reached } : {}),
 		...(replay.blocked ? { blocked: replay.blocked } : {}),

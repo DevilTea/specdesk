@@ -24,6 +24,8 @@ import { applySemanticBatch } from '../src/platform/semantic/batch'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { commitAll, git } from './support/git'
+import { keyViewOf, lifecycleIds } from './support/lifecycle-elements'
+import type { LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { makeStorageProject, NOTES } from './support/storage-project'
 
@@ -322,14 +324,16 @@ describe('validate (21 §4, D110, D58, 20 §7)', () => {
 
 describe('decision tables in validate (11 §8, D110, D241)', () => {
 	const LIFECYCLE = newId()
+	// member 路徑和狀態存元素 ID（D323）。
+	const [SETUP, DRAFT, READY] = ['019a0000-0000-7000-8000-0000000005e7', '019a0000-0000-7000-8000-00000000d4af', '019a0000-0000-7000-8000-000000004ead']
 	const table = (extra: Partial<DecisionTable> = {}): DecisionTable => ({
-		conditions: [{ name: 'phase', lifecycleId: LIFECYCLE, member: 'setup' }, { name: 'role', domain: ['admin', 'member'] }],
+		conditions: [{ name: 'phase', lifecycleId: LIFECYCLE, member: [SETUP] }, { name: 'role', domain: ['admin', 'member'] }],
 		outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
 		hitPolicy: 'unique',
 		rules: [{ id: 'r1', when: { role: 'admin' }, then: { allowed: 'yes' } }],
 		...extra,
 	} as DecisionTable)
-	const lifecycles = (deleted: boolean): LifecycleDomainResolver => ref => ref.lifecycleId === LIFECYCLE && ref.member === 'setup' ? { status: 'found', deleted, states: ['draft', 'ready'] } : { status: 'lifecycle_missing' }
+	const lifecycles = (deleted: boolean): LifecycleDomainResolver => ref => ref.lifecycleId === LIFECYCLE && ref.member?.length === 1 && ref.member[0] === SETUP ? { status: 'found', deleted, states: [DRAFT, READY] } : { status: 'lifecycle_missing' }
 
 	it('blocks on a missing Lifecycle, warns on a deleted one, and never blocks on advisory findings', async () => {
 		const { engine } = await setup()
@@ -365,17 +369,20 @@ describe('decision tables against real Lifecycles (P1-17; 11 §8, D110, D256)', 
 		subject: { title: '門', summary: '開和關' },
 		model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } },
 	})
-	const doorTable = (lifecycleId: string, state: string): DecisionTable => ({
+	const doorTableOf = (lifecycleId: string, state: string, opened: string): DecisionTable => ({
 		conditions: [{ name: 'door', lifecycleId }],
 		outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
 		hitPolicy: 'unique',
-		rules: [{ id: 'r1', when: { door: state }, then: { allowed: 'yes' } }, { id: 'r2', when: { door: 'opened' }, then: { allowed: 'no' } }],
+		rules: [{ id: 'r1', when: { door: state }, then: { allowed: 'yes' } }, { id: 'r2', when: { door: opened }, then: { allowed: 'no' } }],
 	} as DecisionTable)
 
 	it('resolves a Lifecycle in the Workspace: an existing state passes, a missing state blocks (also at merge), a deleted Lifecycle only warns', async () => {
 		const { engine, repo } = await setup()
-		const created = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door() }] })
+		const created = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(door()) }] })
 		const lifecycleId = created.aliases['tmp:door']!
+		const stateIds = lifecycleIds((await engine.collection('lifecycle').read(lifecycleId))!.data as unknown as LifecycleElements)
+		// 決策表存狀態的元素 ID；不存在的狀態寫一個不存在的 ID（D110）。
+		const doorTable = (id: string, state: string) => doorTableOf(id, state === 'ajar' ? '019a0000-0000-7000-8000-0000000000a1' : stateIds.state(state).state, stateIds.state('opened').state)
 		const index = await indexOf(engine)
 		expect(index.resolve(lifecycleId)).toEqual([expect.objectContaining({ kind: 'lifecycle', file: `semantic/lifecycles/${lifecycleId}.json` })])
 		const r = await ruleIn(engine, '開著的門', { decisionTable: doorTable(lifecycleId, 'closed') })
@@ -536,21 +543,22 @@ describe('diagnostics of the resources a write changed (24 §1)', () => {
 	// P1-04 review：引用方的快取照內容戳記。同樣大小、修改時間被設回原值的改寫（同一個 inode）也要重新解析，否則拿到舊的引用。
 	it('reparses a Rule rewritten in place with the same size and modification time when a written Lifecycle reads its referrers', async () => {
 		const { engine, root } = await setup()
-		const created = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: { subject: { title: '門', summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } }, events: { open: { condition: true } } } }] })
+		const created = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf({ subject: { title: '門', summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } }, events: { open: { condition: true } } }) }] })
 		const lifecycleId = created.aliases['tmp:door']!
+		const open = lifecycleIds((await engine.collection('lifecycle').read(lifecycleId))!.data as unknown as LifecycleElements).event('open')
 		const other = newId()
 		const f = await createSemanticNode(engine, 'feature', feature())
 		const ruleId = newId()
 		const path = join(root, `semantic/rules/${ruleId}.json`)
 		const fixed = new Date('2026-01-01T00:00:00Z')
-		await writeRaw(root, `semantic/rules/${ruleId}.json`, { id: ruleId, parent: f.id, rank: 'a2', statement: [{ text: 'r' }], anchors: [{ lifecycleId, event: 'open', kind: 'condition' }] })
+		await writeRaw(root, `semantic/rules/${ruleId}.json`, { id: ruleId, parent: f.id, rank: 'a2', statement: [{ text: 'r' }], anchors: [{ lifecycleId, event: open, kind: 'condition' }] })
 		await utimes(path, fixed, fixed)
 		const files = [`semantic/lifecycles/${lifecycleId}.json`]
 		const unanchored = async () => (await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, files))).filter(item => item.code === 'lifecycle.condition_event_unanchored')
 		clearFocusedCache()
 		expect(await unanchored()).toEqual([])
 		// 改寫成指向另一份 Lifecycle（同樣長度的 ID），把修改時間設回原值。
-		await writeFile(path, resourceJsonBytes({ id: ruleId, parent: f.id, rank: 'a2', statement: [{ text: 'r' }], anchors: [{ lifecycleId: other, event: 'open', kind: 'condition' }] }))
+		await writeFile(path, resourceJsonBytes({ id: ruleId, parent: f.id, rank: 'a2', statement: [{ text: 'r' }], anchors: [{ lifecycleId: other, event: open, kind: 'condition' }] }))
 		await utimes(path, fixed, fixed)
 		expect((await unanchored()).map(item => item.code)).toEqual(['lifecycle.condition_event_unanchored'])
 	})

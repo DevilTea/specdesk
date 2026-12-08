@@ -35,7 +35,7 @@ import type { DerivedIndex, IndexedNode, IndexedResource } from '../derived-inde
  *   名稱〔推得：D147、D154〕。
  * - 同一個 ID 有好幾個節點時（繞過服務的檔案，20 §7），digest 是每一份的 digest 排序後再雜湊；驗證本來就擋 merge。
  * - 交接的 pin（`pinned.resources` 每個節點一筆，18 §2.1、D321）用 {@link pinDigests}：Rule 和其他資源用這裡的 digest（Rule 的 digest
- *   不含 `notes`、`derivedFrom`、`rank`、`parent`，18 §2.1〔推得：D281、D254、D321〕）；Lifecycle 例外，用 18 §2.1 只算 `model` 的 digest（{@link ImpactPolicy.pinDigestOf}），所以只改外殼的說明會讓引用方受影響
+ *   不含 `notes`、`derivedFrom`、`rank`、`parent`，18 §2.1〔推得：D281、D254、D321〕）；Lifecycle 例外，用 18 §2.1 行為投影的 digest（{@link ImpactPolicy.pinDigestOf}，D323、D339），所以只改說明或 `key` 會讓引用方受影響
  *   （D147 只排除 notes），但不會讓交接過期（21 §5〔推得〕）。
  * - 每份索引的結果快取起來（{@link nodeDigests}；索引照 Git tree 快取，所以同一個 base 不重算）。
  *
@@ -77,7 +77,7 @@ export type ImpactPolicy = Readonly<{
 	 */
 	unorderedStructuralRelations?: readonly string[]
 	/**
-	 * 交接 pin 用的 digest 和 Impact 不同的種類（Lifecycle：只算 `model`，18 §2.1）：回傳 undefined 時用 Impact 的 digest。`data` 是資源的
+	 * 交接 pin 用的 digest 和 Impact 不同的種類（Lifecycle：行為投影的 digest，18 §2.1、D323）：回傳 undefined 時用 Impact 的 digest。`data` 是資源的
 	 * 內容（不含 `id`、刪除標記）。
 	 */
 	pinDigestOf?: (kind: string, data: JsonObject) => string | undefined
@@ -199,7 +199,7 @@ const digestCache = new WeakMap<DerivedIndex, Map<ImpactPolicy, ReadonlyMap<stri
 
 /**
  * 交接 pin 用的節點 digest（18 §2.1、D321）：Rule 和其他資源用 {@link nodeDigests} 的 digest；{@link ImpactPolicy.pinDigestOf} 給了
- * 值的種類（Lifecycle：只算 `model`）用它。讀不懂的資源用 Impact 的 digest（「讀不懂」的標記）。
+ * 值的種類（Lifecycle：行為投影的 digest）用它。讀不懂的資源用 Impact 的 digest（「讀不懂」的標記）。
  */
 export function pinDigests(index: DerivedIndex, policy: ImpactPolicy): ReadonlyMap<string, string> {
 	const resources = new Map(index.resources.map(resource => [resource.id, resource]))

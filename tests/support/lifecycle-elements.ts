@@ -8,7 +8,8 @@ import { createUuidV7Generator } from '../../src/domain/uuid-v7'
 import { clearDerivedPathsCache, deriveLifecyclePaths } from '../../src/platform/semantic/derived-paths'
 import { LIFECYCLE_ASSERTION_LIMITS, LIFECYCLE_DEFINE_LIMITS } from '../../src/platform/semantic/lifecycle-check'
 import type { CompiledLifecycle, LifecycleElementLeaf } from '../../src/platform/semantic/lifecycle-compile'
-import type { LifecycleElements } from '../../src/platform/semantic/lifecycle-elements'
+import type { LifecycleCompositionElement, LifecycleElements, LifecycleFsmElement } from '../../src/platform/semantic/lifecycle-elements'
+import { lifecycleKeyView } from '../../src/platform/semantic/lifecycle-key-view'
 import { importLegacyLifecycle, type LegacyLifecycleInput } from '../../src/platform/semantic/lifecycle-import'
 import { lintLifecycle } from '../../src/platform/semantic/lifecycle-lint'
 
@@ -135,5 +136,61 @@ export function analyzeCompiled(compiled: CompiledLifecycle) {
 		lintDetails,
 		/** 依事件效果的衍生路徑（編譯名稱），改 `key` 不變的比較用。 */
 		paths: effects.paths.map(path => path.events),
+	}
+}
+
+// ---- F-04b：測試裡內嵌的 Lifecycle ----
+
+/** 舊格式（Config 加外殼）換成存放的元素格式（固定 ID）：測試裡內嵌的 Lifecycle 照舊用好讀的 Config 寫，再用匯入器轉換。 */
+export function elementsOf(legacy: LegacyLifecycleInput, seed = 0): LifecycleElements {
+	const result = importLegacyLifecycle(legacy, { newId: fixedIds(seed) })
+	if (!result.ok) throw new Error(JSON.stringify(result.diagnostics.slice(0, 3)))
+	return result.value
+}
+
+/** 拿掉 key 檢視裡每個元素的 `id`（新建 Lifecycle 時批次寫入的 `data`）。 */
+export function withoutIds(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(withoutIds)
+	if (value === null || typeof value !== 'object') return value
+	return Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'id').map(([key, item]) => [key, withoutIds(item)]))
+}
+
+/** 舊格式換成批次寫入用的 key 檢視（不帶 `id`）。 */
+export function keyViewOf(legacy: LegacyLifecycleInput): Record<string, unknown> {
+	return withoutIds(lifecycleKeyView(elementsOf(legacy))) as Record<string, unknown>
+}
+
+/**
+ * 依 `key` 查元素 ID：`event` 是根的公開事件，`state` 是狀態（合成時寫 member 的 key 路徑，回傳 `{ state, member }`），`member` 是 member 路徑，
+ * `machine` 是機器，`assertion` 是 assertion（預設在根上）。
+ */
+export function lifecycleIds(doc: LifecycleElements) {
+	const root = doc.machines[doc.root]!
+	const find = (map: Readonly<Record<string, { key: string }>> | undefined, key: string, what: string): string => {
+		const found = Object.entries(map ?? {}).find(([, item]) => item.key === key)?.[0]
+		if (found === undefined) throw new Error(`no ${what} ${key}`)
+		return found
+	}
+	const member = (keys: readonly string[]): { ids: string[]; machine: string } => {
+		let machine = doc.root
+		const ids: string[] = []
+		for (const key of keys) {
+			const composition = doc.machines[machine] as LifecycleCompositionElement
+			const id = find(composition.members, key, 'member')
+			ids.push(id)
+			machine = composition.members[id]!.machine
+		}
+		return { ids, machine }
+	}
+	return {
+		machine: (key: string) => find(doc.machines, key, 'machine'),
+		event: (key: string) => find(root.events, key, 'event'),
+		member: (keys: readonly string[]) => member(keys).ids,
+		state: (key: string, memberKeys?: readonly string[]): { state: string; member?: string[] } => {
+			if (memberKeys === undefined) return { state: find((root as LifecycleFsmElement).states, key, 'state') }
+			const path = member(memberKeys)
+			return { state: find((doc.machines[path.machine] as LifecycleFsmElement).states, key, 'state'), member: path.ids }
+		},
+		assertion: (key: string, machineKey?: string) => find(doc.machines[machineKey === undefined ? doc.root : find(doc.machines, machineKey, 'machine')]!.assertions, key, 'assertion'),
 	}
 }
