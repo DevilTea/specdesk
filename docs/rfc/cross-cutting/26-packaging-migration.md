@@ -102,6 +102,7 @@
 - **Merifold 表達 lifecycle**〔共識：D305〕：哪些狀態、事件和轉換是合法的。不為了資料契約把 FSM 擴張成資料運算引擎。
 - **Verdifold 表達 decision**〔共識：D305〕：依條件選出結果。保留既有的 First Match 和可分析性要求；已經採用的精確數值語意在搬遷時不改。
 - ~~**Verdifold 和 specdesk 決策表的關係**〔待討論〕：specdesk 的決策表（D235、D262，[11](../domains/11-semantic-spec.md) §8）由 P1-20 在 specdesk 裡實作。D305 只定兩個套件的分工，沒有決定 specdesk 的決策表要不要改用 Verdifold、共用其中一部分，或維持各自獨立；在決定之前，11 §8 的規則照舊。待回答的問題：~~ 2026-12-07 由 D326 決定：`bedrock/decision` 是唯一的決策模型，新增決策表的格式，specdesk 存這個格式，取代 11 §8 的格式和 P1-20 的檢查器；三種 hit policy 是 bedrock 決策表的原生語意；檢查用方塊代數；這修訂 D305 的「Verdifold 和 specdesk 決策表的關係沒有決定」，decision 除了 First Match 也承載決策表〔共識：D326〕。決策表的格式改變是 Workspace 的 schema 改變，版本照 D332〔共識：D332〕。
+  - 2026-12-08 由 D343 修訂「specdesk 存這個格式」：specdesk 存自己的決策表格式（規則 ID、理由、條件用 ID 引用名詞、公式和 Lifecycle 元素），分析時編譯成 `bedrock/decision` 的決策表格式，診斷對回元素的 ID；`bedrock/decision` 仍是唯一的決策語意和檢查引擎。公式和 Predicate 同樣存 SpecDesk 的格式，編譯成 `bedrock/expression` 的輸入。所以 bedrock 的格式演進不等於 Workspace 的 schema 改變，SpecDesk 格式改變才是〔共識：D343〕。
   - ~~決策表的三種 hit policy（unique、first、deny-overrides）和 Verdifold 的 First Match 怎麼對應。~~
   - ~~決策表的檢查（完整性、矛盾和重疊、到不了的規則、D263 的跨模型檢查）和 Verdifold 的可分析性要求有多少重疊。~~
   - ~~如果改用或共用，決策表的格式（11 §8）是不是 Workspace 的 schema 改變，比照 D250 對 merifold Config 的處理。~~
@@ -226,7 +227,7 @@
   - merifold 是否需要依賴這個套件。依 D307，merifold 只引用名稱，預設不需要。
   - ~~共用格式要有自己的版本號；格式改變等於 Workspace 的 schema 改變，比照 D250 對 merifold Config 的處理。~~ 由 D312 確認：格式本身要有版本號，改變等於 Workspace 的 schema 改變（§8.1「格式的版本」）〔共識：D312〕。版本號的位置由 D332 定下：在 bedrock 的格式和 Workspace 的 `schemaVersion`，物件本身不帶〔共識：D332〕。
   - ~~SpecDesk 的決策表（P1-20）是否改用共用格式。照 D112，第一次公開發佈前可以調整，但要排工作項目。~~
-    - ~~D312 定了方向：數值區間的檢查交給 `bedrock/decision` 的 solver；格式要不要整個改用 decision 的 wire 格式仍待討論（§6.2）。~~ 由 D326 回答：改用 `bedrock/decision` 的決策表格式（§6.2）〔共識：D326〕。
+    - ~~D312 定了方向：數值區間的檢查交給 `bedrock/decision` 的 solver；格式要不要整個改用 decision 的 wire 格式仍待討論（§6.2）。~~ 由 D326 回答：改用 `bedrock/decision` 的決策表格式（§6.2）〔共識：D326〕。2026-12-08 由 D343 修訂：存 SpecDesk 的格式，分析時編譯成 `bedrock/decision` 的決策表格式（§6.2）〔共識：D343〕。
 
 ## 9. bedrock〔共識：見各條〕
 

@@ -52,7 +52,7 @@
     - 「新加的重複」指這次寫入新建、或改了 `key` 的定義和變更集裡另一個沒刪除的定義同名；變更集裡已經存在的重複（例如同步帶進來的）不擋其他寫入，也不擋只改其他欄位的寫入（比照 D255 的模式）〔推得：D255、D324〕。
     - 已軟刪除的定義不佔名稱：引用存的是 ID，不會和新的同名定義混淆。復原一個名稱已經被沒刪除的定義用了的定義時，拒絕復原，要先改名；MCP 用名稱解析時只看沒刪除的定義〔共識：D341〕。
   - 公式、Predicate、例子表裡的引用存內部 ID，MCP 和顯示用名稱；名稱可以直接修改，不是「名稱就是契約」的識別（[20](../cross-cutting/20-storage-identity.md) §3）〔共識：D324〕。
-    - 交給 `bedrock/expression`、`bedrock/decision` 的定義，名稱要不要也比照 D337 用 ID 衍生的名稱（讓抽樣的 seed，D328，和其他分析結果不受改名影響），由 W-03 的設計定案〔待討論〕；D337 只講 Lifecycle，F-00 設計提案 §3.5 的建議是比照。
+    - ~~交給 `bedrock/expression`、`bedrock/decision` 的定義，名稱要不要也比照 D337 用 ID 衍生的名稱（讓抽樣的 seed，D328，和其他分析結果不受改名影響），由 W-03 的設計定案〔待討論〕；D337 只講 Lifecycle，F-00 設計提案 §3.5 的建議是比照。~~ 2026-12-08 依 D343：公式、Predicate、決策表編譯成 `bedrock/expression`、`bedrock/decision` 的輸入時，名稱照 D337 用定義 ID 衍生的名稱；編譯模式統一之後理由和 Lifecycle 相同：分析只看 digest 涵蓋的內容，改 `key` 不改變分析結果（包括抽樣的 seed，D328），診斷的名稱去掉前綴就是 ID，再對回定義〔推得：D337、D343〕。由名詞產生的 JSON Schema 和 OpenAPI 是匯出的資料契約，不是分析的輸入，欄位名稱照舊用名詞的 `key`（D340）〔推得：D333、D340〕。
     - 公式、Predicate、決策表、例子列這些內嵌的定義各有工具配發的 UUIDv7；同一個資源改寫時照 ID 保留，換到另一個資源就是新的 ID，所以同一個 ID 不會合法地出現在兩個檔案，出現時是 validate 的 error（20 §7 的 ID 唯一）〔推得：D57、D321〕。各自的欄位形狀由 W-03 定。
   - 格式的版本：bedrock 的格式各有版本號；Workspace 只存 `schemaVersion`，對應寫在 schema 政策；物件本身不帶版本〔共識：D332〕。
   - 公式、Predicate 的欄位形狀~~、引用的寫法、已軟刪除的定義佔不佔名稱~~，由 W-03 的設計定案〔待討論〕；W-03 設計第二版 §2.1、§2.3 的形狀是草案。引用的寫法（存 ID，見 [21](../cross-cutting/21-relations.md) §2）和已軟刪除的定義不佔名稱（上面）在 2026-12-08 照 F-00 設計提案 §2.3、§3.5 定下。
@@ -66,7 +66,7 @@
   - Rule 的 `constrains` 指向自己的 `parent`（同一個資源本身就看得出來）〔推得：D336〕；
   - 錨點的種類和目標的組合不允許（§7.3）；
   - 決策表本身不一致：`when` 用了不在自己 domain 裡的值、引用不存在的條件或輸出、domain 是空的、規則 ID 重複、deny-overrides 沒有指定 deny 值、`guards[]` 引用不存在的輸出或不在輸出 domain 裡的值（§8）。
-    - 決策表改用 `bedrock/decision` 的格式（D326），寫入時拒絕的清單照新格式改寫，由 W-03 的設計定案〔待討論〕。
+    - ~~決策表改用 `bedrock/decision` 的格式（D326），寫入時拒絕的清單照新格式改寫，由 W-03 的設計定案〔待討論〕。~~ 2026-12-08 由 D343 修訂：決策表存 SpecDesk 自己的格式，分析時才編譯成 `bedrock/decision` 的格式〔共識：D343〕；寫入時拒絕的清單照 SpecDesk 的決策表格式改寫，由 W-03 的設計定案〔待討論〕。
   - 例外：引用 Lifecycle 的條件或錨點用了不存在的名稱，牽涉另一個資源，算目標不存在，照 D110 處理，不在寫入時拒絕。D323 之後引用存元素的內部 ID，同樣照 D110〔推得：D110、D323〕。
   - **例子的輸入超出名詞宣告的範圍**〔共識：D314〕：是例子寫錯，在寫入或驗證時拒絕，照這一條的原則判斷是哪一種。和「公式在輸入都在範圍內時算出超出範圍的結果」不同，後者是已知矛盾（§7.4）。
     - ~~照這一條的原則，例子和它引用的名詞在同一個資源裡時寫入拒絕，在不同資源時是 validate 的錯誤；但例子表存在哪個資源（Scenario、Rule 或別的地方）D312 沒有寫明，validate 的錯誤擋不擋 merge 也沒有寫明，要在實作的工作項目裡提出。~~ 2026-12-07 由 D318 回答：例子表是 Scenario 的結構化形式，名詞在別的資源（定義類 Rule；D321 之後是名詞節點），所以例子的輸入超出名詞宣告的範圍是 validate 的錯誤，比照 D110 擋 merge，不在寫入時拒絕〔共識：D318〕。
@@ -216,7 +216,7 @@
 
 ### 7.2 內容
 
-- **specdesk 自己的格式**〔共識：D323〕：2026-12-07 起 Lifecycle 不原樣存放 `bedrock/lifecycle` 的 Config。member、狀態、事件、assertion 各是一個元素，帶內部 ID 和英文識別名稱 `key`；說明、發動者、條件事件、過渡步驟、中斷（D300）和必要標示寫在同一個元素上，每個元素只寫一次；轉換、合成、折疊用元素的 ID 引用。分析時編譯成 `bedrock/lifecycle` 的 Config，分析結果和原樣存放時相同（D310）。
+- **specdesk 自己的格式**〔共識：D323〕：2026-12-07 起 Lifecycle 不原樣存放 `bedrock/lifecycle` 的 Config。member、狀態、事件、assertion 各是一個元素，帶內部 ID 和英文識別名稱 `key`；說明、發動者、條件事件、過渡步驟、中斷（D300）和必要標示寫在同一個元素上，每個元素只寫一次；轉換、合成、折疊用元素的 ID 引用。分析時編譯成 `bedrock/lifecycle` 的 Config，分析結果和原樣存放時相同（D310）。決策表、公式和 Predicate 也用同一個模式：存 SpecDesk 的格式、分析時編譯成 bedrock 的輸入、診斷對回元素的 ID〔共識：D343〕。
   - **編譯名稱和「相同」的意思**〔共識：D337〕：編譯時名稱一律用元素 ID 衍生的名稱（`x` 加上 ID 去掉連字號的 32 位十六進位），分析只看 digest 涵蓋的內容，改 `key` 不改變任何分析結果；以 `key` 為名稱的 Config 只用在給人看的 Config 檢視和等價性測試。上一句的「相同」指判定、數量、可達狀態、覆蓋的義務相同（可達狀態數、可用事件表、衍生案例數、每一條 assertion 的結果、`define()` 的診斷、整合層 lint 標出的項目），同樣長度的見證路徑可以和舊格式不同（試作 slice A 的三份模型各有 10 條）。
     - bedrock 回傳的名稱（快照、事件、診斷的 `path`）去掉 `x` 就是元素 ID，再對到元素的位置和 `key`、title 顯示；診斷訊息裡的名稱換成 `key`〔推得：D337〕。
   - digest 以行為的投影計算（結構和 ID），不含說明和 `key`，所以只改說明不會讓交接過期，也不讓 Lifecycle 矛盾的豁免失效（[18](18-handoff.md) §2.1）〔共識：D323〕。
@@ -400,13 +400,16 @@
 ## 8. 決策表〔共識：D250〕
 
 - Rule~~ 和 Clause~~ 可以選擇用決策表當內文：條件有有限的 domain，可以引用 Lifecycle 的成員狀態；輸出有 domain；hit policy 只有 unique、first、deny-overrides〔共識：D235〕。2026-12-07 由 D326 修訂：格式和檢查改由 `bedrock/decision` 承載，三種 hit policy 的意思不變（下一條）。
-- **`bedrock/decision` 是唯一的決策模型**〔共識：D326〕：`bedrock/decision` 新增決策表的格式（規則 ID、三種 hit policy、不可能的組合和理由），Rule~~、Clause~~ 存這個格式，取代下面 D250 的格式和 P1-20 的檢查器。
+- **`bedrock/decision` 是唯一的決策模型**〔共識：D326〕：`bedrock/decision` 新增決策表的格式（規則 ID、三種 hit policy、不可能的組合和理由），Rule~~、Clause~~ 存這個格式（2026-12-08 由 D343 修訂，見下一條），取代下面 D250 的格式和 P1-20 的檢查器。
+  - **存 SpecDesk 的格式、分析時編譯**〔共識：D343〕：Rule 存 SpecDesk 自己的決策表格式（規則 ID、理由、條件用 ID 引用名詞、公式、Predicate 和 Lifecycle 元素），分析時編譯成 `bedrock/decision` 的決策表格式，診斷對回規則和條件的 ID；`bedrock/decision` 仍是唯一的決策語意和檢查引擎。和 Lifecycle（§7.2）、公式和 Predicate（§2）是同一個模式；bedrock 的格式演進不等於 Workspace 的 schema 改變。
+    - 編譯名稱照 D337 用 ID 衍生的名稱（§2）〔推得：D337、D343〕。
+    - 編譯器放在 bedrock 還是 specdesk，照 D325 依內聚判斷，由 W-03 的設計定案〔待討論〕。
   - unique、first、deny-overrides 是 bedrock 決策表的原生語意，維持三種，意思照下面「重疊和矛盾照 hit policy 的意思判斷」〔共識：D326〕。
   - 完整性、重疊、矛盾用方塊代數精確計算，結果是區域、完整列出，不列舉組合；solver 只當交叉驗證和後援〔共識：D326〕。
   - Rule 的決策內容是一張表，不是 decision 的圖；跨 Rule 的決策組合之後再開（[backlog](../backlog.md) §11）〔共識：D326〕。
   - 純量型別統一放在 bedrock 內部的 core，decision 原生支援 decimal 和 money；既有 `number`、`integer` 的語意不變〔共識：D326〕。
   - 決策表要有名稱，放進 Workspace 的名稱空間（§2「名詞、公式和 Predicate」）〔共識：D324〕。
-  - 格式的欄位和 JSON 形狀、儲存格和區間的寫法、條件引用名詞或公式的寫法~~（是否照 D324 存內部 ID，由 F-00 和 W-03 決定）~~、guard 留在 specdesk 的寫法、預算和上限的數值，由 W-03 的設計定案〔待討論〕；W-03 設計第二版 §2.4 的形狀是草案。
+  - 格式（D343 之後指 SpecDesk 的決策表格式和它的編譯規則）的欄位和 JSON 形狀、儲存格和區間的寫法、條件引用名詞或公式的寫法~~（是否照 D324 存內部 ID，由 F-00 和 W-03 決定）~~、guard 留在 specdesk 的寫法、預算和上限的數值，由 W-03 的設計定案〔待討論〕；W-03 設計第二版 §2.4 的形狀是草案。
     - 條件引用名詞、公式、Predicate 時存定義的內部 ID，引用 Lifecycle 時存 `lifecycleId` 和 member 路徑（§7.2），MCP 寫名稱和 `key`；guard 的事件存事件元素的 ID（2026-12-08 照 F-00 設計提案 §3.5）〔推得：D323、D324〕。
 - **格式**〔共識：D250〕（2026-12-07 由 D326 取代，表格保留作歷史紀錄）：
 
@@ -432,17 +435,17 @@
   - ~~條件 domain 的笛卡兒積超過上限時拒絕寫入，上限在實作時決定〔共識：D250〕。寫入時只算表格自己寫的 domain；引用 Lifecycle 的條件的 domain 屬於另一個資源，讀取時加上它超過上限，就回報「檢查沒有完成」的建議性診斷，不做分析〔推得：D250、§7.2〕。~~
     - 2026-12-07 D326 之後不列舉組合，笛卡兒積的上限由方塊代數的預算取代；預算、上限和超過時的處理由 W-03 的設計定案〔待討論〕。
   - ~~也算表格本身不一致〔推得：D250〕：`then` 的值不在輸出 domain 裡、規則沒有決定每個輸出、`infeasible[]` 的 `when` 超出 domain 或沒寫 `why`、`deny` 出現在 deny-overrides 以外、名稱或 domain 的值重複、`when` 是空陣列、沒有任何輸出。~~
-    - D326 之後寫入時拒絕的清單照 bedrock 的決策表格式改寫，見 §2〔待討論〕。
+    - ~~D326 之後寫入時拒絕的清單照 bedrock 的決策表格式改寫，見 §2〔待討論〕。~~ 2026-12-08 依 D343：照 SpecDesk 的決策表格式改寫，見 §2〔待討論〕。
 - ~~**數值條件寫成區間**〔共識：D312〕：決策表的數值條件寫成區間。完整性、重疊和缺口：每個條件獨立的區間用區間掃描；多個輸入互相組合時用 `bedrock/decision` 的 solver。沒有數值條件的表照舊用上面的有限 domain 和笛卡兒積上限（D235）。~~
   - 2026-12-07 由 D326 修訂：數值條件仍寫成區間（D312），檢查改用方塊代數，沒有數值條件的表也一樣〔共識：D326〕。
   - ~~用 solver 檢查時，unique、first、deny-overrides 三種 hit policy 怎麼對應，W-03 設計時決定，開工前提出設計給 owner 確認〔時機已定：D318〕。~~
     - 由 D326 回答：三種 hit policy 是 bedrock 決策表的原生語意，solver 只當交叉驗證和後援〔共識：D326〕。
   - 開始使用 `bedrock/decision` 之前，先完成 D315 的條件式工作（[26](../cross-cutting/26-packaging-migration.md) §9.3）〔共識：D315〕。
   - ~~決策表的格式要不要整個改用 decision 的 wire 格式，仍待討論（§9 第 16 條）〔待討論〕。~~
-    - 由 D326 回答：改用 `bedrock/decision` 的決策表格式〔共識：D326〕。
+    - 由 D326 回答：改用 `bedrock/decision` 的決策表格式〔共識：D326〕。2026-12-08 由 D343 修訂：存 SpecDesk 的格式，分析時編譯成 `bedrock/decision` 的決策表格式〔共識：D343〕。
 - **和 Lifecycle 的連結**：D232 的 condition Rule 也接受決策表，用指定的輸出值當條件事件的 guard，並檢查「發生」和「不發生」都有規則產生〔共識：D235〕。
   - 寫法〔共識：D250〕：condition Rule 的錨點指向條件事件，決策表另外寫 `guards[]`：`{ event, output, values }`。檢查器確認每個條件事件至少有一個組合產生它，也至少有一個組合不產生它。
-    - `event` 在 D323 之後存事件元素的 ID；`guards` 在 D326 的格式裡的寫法由 W-03 的設計定案〔待討論〕。
+    - `event` 在 D323 之後存事件元素的 ID；`guards` 在 SpecDesk 的決策表格式（D343）裡的寫法由 W-03 的設計定案〔待討論〕。
 - **Gherkin**〔共識：D250〕：決策表的列不自動轉成 Scenario。§2 的 Gherkin 限制（沿用 spec-tool）不支援表格和 Outline；每一列是一個條件組合，不是有步驟的情境，展開成 Scenario 只會產生大量重複的步驟。交接和 MCP 直接提供表格本身。
 
 ## 9. 問題紀錄
@@ -462,4 +465,4 @@
 13. invariant 錨點要不要連到 merifold 的 assertion〔時機已定：D261〕：dogfood 之後決定；在那之前照 §6 描述成衍生路徑的證據。
 14. ~~要不要有專用的領域定義資源~~：要，領域定義寫成名詞節點，拿掉 Rule 的 `definition` 欄位（D321，§2）。原本照 D267 在 dogfood 之後決定。
 15. 資源模型要不要調整〔時機已定：D270〕：暫時維持；dogfood 期間收集統計，dogfood 之後重新評估（見 [26](../cross-cutting/26-packaging-migration.md) §3）。2026-12-07 的例外：新增名詞節點、Rule 和 Clause 各自一個檔案（D321），Rule 和 Clause 合併與否改在基礎重構期間決定（D322）；2026-12-08 決定合併（D336）。
-16. ~~Verdifold 和決策表的關係~~：2026-12-07 由 D326 決定：`bedrock/decision` 是唯一的決策模型，新增決策表的格式，§8 改存這個格式，三種 hit policy 是原生語意，檢查用方塊代數。原本的紀錄：D305 定了 merifold 和 verdifold 的分工，但沒有決定 §8 的決策表要不要改用 Verdifold；在決定之前 §8 照舊（見 [26](../cross-cutting/26-packaging-migration.md) §6.2）。決策表要不要改用 D307 的新共用格式，同樣待討論（26 §8.2）。2026-12-07 依 D312 定了方向：數值區間的檢查交給 `bedrock/decision` 的 solver（§8「數值條件寫成區間」）；格式要不要整個改用 decision 的 wire 格式仍待討論。
+16. ~~Verdifold 和決策表的關係~~：2026-12-07 由 D326 決定：`bedrock/decision` 是唯一的決策模型，新增決策表的格式，§8 改存這個格式，三種 hit policy 是原生語意，檢查用方塊代數。原本的紀錄：D305 定了 merifold 和 verdifold 的分工，但沒有決定 §8 的決策表要不要改用 Verdifold；在決定之前 §8 照舊（見 [26](../cross-cutting/26-packaging-migration.md) §6.2）。決策表要不要改用 D307 的新共用格式，同樣待討論（26 §8.2）。2026-12-07 依 D312 定了方向：數值區間的檢查交給 `bedrock/decision` 的 solver（§8「數值條件寫成區間」）；格式要不要整個改用 decision 的 wire 格式仍待討論。2026-12-08 由 D343 修訂：§8 存 SpecDesk 的格式，分析時編譯成 bedrock 的決策表格式。
