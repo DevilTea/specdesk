@@ -39,7 +39,7 @@ export function analysisLimitsOf(options: LifecycleAnalysisOptions): LifecycleAn
 	return Object.freeze(limits)
 }
 
-export class AnalysisLimit extends Error {
+export class ReachableAnalysisLimit extends Error {
 	constructor(readonly reason: LifecycleAnalysisLimit) {
 		super('Lifecycle analysis budget exhausted.')
 	}
@@ -51,7 +51,7 @@ export function incomplete(reason: LifecycleAnalysisLimit): LifecycleAnalysisInc
 
 /** 把共用預算或分析上限用完的例外換成 incomplete；其他例外照樣丟出。 */
 export function incompleteOf(error: unknown): LifecycleAnalysisIncomplete {
-	if (error instanceof AnalysisLimit)
+	if (error instanceof ReachableAnalysisLimit)
 		return incomplete(error.reason)
 	if (error instanceof EngineBudgetExceeded)
 		return incomplete(error.limit)
@@ -62,7 +62,7 @@ export function incompleteOf(error: unknown): LifecycleAnalysisIncomplete {
 export function reevaluateEdge(v: VerifiedModel, snapshot: LifecycleSnapshot, event: string, budget: EngineBudget): TransitionResult {
 	const outcome = evaluateTransition(v.model, snapshot, event, budget.macrostep(v.maxMacrostepWork))
 	if (outcome.status === 'incomplete')
-		throw new AnalysisLimit(outcome.limit)
+		throw new ReachableAnalysisLimit(outcome.limit)
 	if (outcome.status !== 'success')
 		throw new Error('Previously verified edge failed.')
 	return outcome.result
@@ -120,7 +120,7 @@ function buildGraph(v: VerifiedModel, limits: LifecycleAnalysisLimits): Reachabl
 		for (const [source, entry] of states.entries()) {
 			for (const event of entry.enabled) {
 				if (edges.length >= limits.maxTransitions)
-					throw new AnalysisLimit('transitions')
+					throw new ReachableAnalysisLimit('transitions')
 				const result = reevaluateEdge(v, entry.snapshot, event, budget)
 				const target = index.get(snapshotKey(result.transition.target, budget))
 				if (target === undefined)

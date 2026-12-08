@@ -300,7 +300,7 @@ const plan = generateTestPlan(definition, {
 
 外部的 runner 必須把真正的應用程式重設到等價的初始狀況，把模型事件綁到 UI、API 或環境的動作，等應用程式明確表示就緒，再在每一步比較實際的觀察。可用事件是集合（比較前先正規化順序），公開 signal 保留順序和次數。不可用的 UI 動作可以用觀察它是否 disabled 來測，不必強制送出；只回報實際測過的觀察。錯誤、取消、缺少的觀察和逾時都要當成不完整或失敗的證據。保存具體的重播路徑和預期、實際的結果。不要把預期的資料當成實際的觀察。只有比對成功的執行證據才算進實際的覆蓋。
 
-完整的邊計畫不能驗證所有的歷史、交錯、隱藏的資料、時序或並行。
+完整的邊計畫不能驗證所有的歷史、交錯、隱藏的資料、時序或並行。額外明確寫出的序列、PBT、E2E 和實際的 adapter 整合仍然互補。即使 assertion 失敗，也可以拿產生的計畫來診斷；規格核准流程應該另外要求合適的 assertion 報告。Core 不包含 runner、瀏覽器相依、不受信任成品的解析器或持久化機制。
 
 ## 可達圖上的分析
 
@@ -333,7 +333,7 @@ foldLifecycle(definition, { member: ['payment'], merge: { retrying: 'pending' } 
 - **順序**：可達快照照已驗證索引的廣度優先發現順序（第一個是初始快照），和 `getReachableStates` 相同。
 - **上限**：`options.analysis` 有 `maxWork`、`maxSnapshots`、`maxTransitions`，預設 10,000,000、50,000、250,000，覆寫值必須是非負的安全整數。可達快照數超過 `maxSnapshots` 時不列舉，直接回報；`maxTransitions` 是重新求值的轉換數，重放時是步數；work 是共用的 `EngineBudget`，求值每條邊用模型驗證時量到的 macrostep 上限。用完時回傳 `{ status: 'incomplete', reason }`（`reason` 是 `snapshots`、`transitions`、`work`、`depth` 或 `macrostep`），不附部分的結果；重放另外回報停在第幾步。incomplete 不是模型有問題的證據。
 - **共用的可達圖**：`getLifecycleEnabledEventTable`、`hasLifecycleStateChangingTransition`、`findLifecycleStatesUnableToFinish`、`foldLifecycle` 用同一份可達圖，依 definition 和上限快取，同一組上限只列舉一次，所以這幾種分析一起完成或一起沒有完成。投影只讀已驗證的可達快照，不求值轉換；重放只走給定的事件，不列舉可達圖。
-- 這些分析只看模型的結構和可達性，不含資料、次數和時間；要把哪些事件交給分析、怎麼解讀結果，由呼叫端決定。額外明確寫出的序列、PBT、E2E 和實際的 adapter 整合仍然互補。即使 assertion 失敗，也可以拿產生的計畫來診斷；規格核准流程應該另外要求合適的 assertion 報告。Core 不包含 runner、瀏覽器相依、不受信任成品的解析器或持久化機制。
+- 這些分析只看模型的結構和可達性，不含資料、次數和時間；要把哪些事件交給分析、怎麼解讀結果，由呼叫端決定。
 
 ## 行為差異和影響分析
 

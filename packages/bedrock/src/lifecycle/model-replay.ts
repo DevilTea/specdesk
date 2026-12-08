@@ -1,7 +1,7 @@
 import type { LifecycleAnalysisIncomplete, LifecycleAnalysisOptions } from './model-analysis'
 import type { ValidLifecycleDefinition } from './model-definition'
 import type { LifecycleSnapshot } from './model-engine'
-import { AnalysisLimit, analysisLimitsOf, incompleteOf, reevaluateEdge } from './model-analysis'
+import { analysisLimitsOf, incompleteOf, ReachableAnalysisLimit, reevaluateEdge } from './model-analysis'
 import { EngineBudget } from './model-budget'
 import { getVerifiedModel } from './model-definition'
 
@@ -46,7 +46,7 @@ export function replayLifecycleEvents(definition: ValidLifecycleDefinition, even
 			if (!entry.enabled.includes(event))
 				return Object.freeze({ status: 'blocked', step, event, snapshot: entry.snapshot, enabled: entry.enabled })
 			if (step >= limits.maxTransitions)
-				throw new AnalysisLimit('transitions')
+				throw new ReachableAnalysisLimit('transitions')
 			snapshot = reevaluateEdge(v, entry.snapshot, event, budget).transition.target
 		}
 		return Object.freeze({ status: 'walked', snapshot })

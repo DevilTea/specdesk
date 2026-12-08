@@ -77,8 +77,9 @@ import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_STATE_KEY_SEPARATOR, lifecyc
  * 整合層檢查交給 bedrock 分析的上限（11 §7.2）：可達狀態和轉換和 `defineLifecycle()` 的 `maxSnapshots`、`maxTransitions` 同一個量級
  * （F-05 之前 specdesk 自己列舉時的上限，數值不變）。工作量是 bedrock 的計數，F-05 之前沒有這個上限，所以要大到讓狀態和轉換的上限
  * 先起作用：列舉可達圖要重新求值每一條轉換，試作最大的模型（cross，372 個狀態、1193 條轉換）用了約 9.6 萬；分解計算的寬模型一條轉換
- * 要幾十單位，13 個互不相干的開關（8,192 個狀態、106,496 條轉換）全部列出要約 590 萬、開發機上約 0.8 秒。上限 2000 萬約 2.7 秒，
- * 擋住 member 很多、一條轉換很貴的模型；F-05 之前這種模型照樣列舉，時間沒有上限。
+ * 要幾十單位，13 個互不相干的開關（8,192 個狀態、106,496 條轉換）全部列出要約 590 萬、開發機上約 0.8 秒。用完 2000 萬要多久和
+ * 模型的寬度有關：快照的 member 越多，每一單位工作量背後的快照比對越貴。F-05 review 在開發機上量到，11 個獨立開關加 100 個共用開關約
+ * 2.4 秒，10 個加 3000 個約 5.2 秒，CI 可能更慢。這個上限擋住 member 很多、一條轉換很貴的模型；F-05 之前這種模型照樣列舉，時間沒有上限。
  */
 export const LIFECYCLE_ANALYSIS_LIMITS: Readonly<LifecycleAnalysisLimits> = Object.freeze({ maxWork: 20_000_000, maxSnapshots: 20_000, maxTransitions: 100_000 })
 const ANALYSIS = Object.freeze({ analysis: LIFECYCLE_ANALYSIS_LIMITS })
