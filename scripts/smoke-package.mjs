@@ -110,7 +110,8 @@ try {
 		const source = await readFile(join(installDirectory, 'node_modules', 'specdesk', '.output', 'server', file), 'utf8')
 		if (/(?:from\s*|import\s*\(\s*|require\s*\(\s*)['"](?:bedrock|@deviltea\/)/u.test(source))
 			throw new Error(`Packed server chunk ${file} still imports bedrock from node_modules.`)
-		if (source.includes('UNREACHABLE_SNAPSHOT')) inlinedLifecycle = true
+		// bedrock 的 definition 檢查的錯誤訊息只在 bedrock 裡（F-05 之後 specdesk 不再用 `transition` 這類快照查詢，之前的標記 `UNREACHABLE_SNAPSHOT` 會被 tree-shake 掉）。
+		if (source.includes('Expected a valid definition produced by define().')) inlinedLifecycle = true
 	}
 	if (!inlinedLifecycle)
 		throw new Error('Packed server output does not contain the inlined bedrock/lifecycle code.')

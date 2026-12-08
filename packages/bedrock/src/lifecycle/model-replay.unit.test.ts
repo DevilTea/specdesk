@@ -95,7 +95,7 @@ describe('replayLifecycleEvents', () => {
 
 	it('charges the shared work budget for every step and reports the step where it ran out', () => {
 		const definition = valid(wide(50))
-		const events = Array.from({ length: 10 })
+		const events = Array.from<string>({ length: 10 })
 			.fill('flip')
 		const enough = minimalWork(maxWork => replayLifecycleEvents(definition, events, { analysis: { maxWork } }).status === 'walked')
 		// 每一步都要付 50 個 member 的 macrostep，十步遠超過一步的量。
@@ -124,7 +124,7 @@ describe('replayLifecycleEvents', () => {
 
 	it('stops a long replay on a wide model quickly instead of walking it', () => {
 		const definition = valid(wide(1000))
-		const events = Array.from({ length: 1000 })
+		const events = Array.from<string>({ length: 1000 })
 			.fill('flip')
 		const started = performance.now()
 		expect(replayLifecycleEvents(definition, events, { analysis: { maxWork: 300_000 } }))

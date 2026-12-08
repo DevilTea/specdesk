@@ -62,7 +62,7 @@ bedrock 不發布，specdesk 的 tarball 不能再依賴 registry（npm 上還�
 
 所以採用「改成 devDependency」：root `package.json` 的 `"bedrock": "workspace:*"` 放在 `devDependencies`。`pnpm pack` 會把它改寫成 `"bedrock": "0.0.0"` 留在 devDependencies，安裝 specdesk 時不會裝 devDependencies。沒有採用 `bundledDependencies`：執行時用不到，打包進去只會多帶一份沒人載入的程式。
 
-驗證（`scripts/smoke-package.mjs`）：只裝 specdesk 的 tarball，不另外裝 bedrock，也不碰 registry；檢查打包出來的 manifest 在 `dependencies`、`optionalDependencies`、`peerDependencies`、`bundledDependencies` 裡沒有 `bedrock` 或 `@deviltea/*`，安裝結果的 `package-lock.json` 沒有這些套件，伺服器的 `.mjs` 沒有 import 它們，而且含有 inline 的 lifecycle 程式（`UNREACHABLE_SNAPSHOT`）；之後 CLI 和伺服器的檢查都在這個沒有 bedrock 的安裝裡跑。容器映像（`Dockerfile`）同樣：建置時從原始碼建置 bedrock，`--prod` 安裝不會裝它，三個階段分別檢查打包的 specdesk 不依賴它、執行時的 `node_modules` 沒有 `bedrock` 和 `@deviltea`。
+驗證（`scripts/smoke-package.mjs`）：只裝 specdesk 的 tarball，不另外裝 bedrock，也不碰 registry；檢查打包出來的 manifest 在 `dependencies`、`optionalDependencies`、`peerDependencies`、`bundledDependencies` 裡沒有 `bedrock` 或 `@deviltea/*`，安裝結果的 `package-lock.json` 沒有這些套件，伺服器的 `.mjs` 沒有 import 它們，而且含有 inline 的 lifecycle 程式（bedrock 的 definition 檢查的錯誤訊息；F-05 之前用 `UNREACHABLE_SNAPSHOT`，specdesk 不再用快照查詢之後它被 tree-shake 掉）；之後 CLI 和伺服器的檢查都在這個沒有 bedrock 的安裝裡跑。容器映像（`Dockerfile`）同樣：建置時從原始碼建置 bedrock，`--prod` 安裝不會裝它，三個階段分別檢查打包的 specdesk 不依賴它、執行時的 `node_modules` 沒有 `bedrock` 和 `@deviltea`。
 
 `tests/lifecycles.test.ts` 原本檢查 merifold 的版本是 0.2.0（版本代表 Config 的格式）。bedrock 的版本是 0.0.0，改成釘住 `bedrock/lifecycle/schema.json` 的 sha256（`3abcec2c…070d`，和 npm 上 `@deviltea/merifold@0.2.0` 的 `schema.json` 逐 byte 相同）；schema 一改就要照 D250 處理。
 
@@ -430,3 +430,26 @@ catalog 的 specifier 和 labs 相同（只搬用到的項目）。直接相依�
 - decision 這次照設定檔的 concurrency 4 跑（遷移時用 10）。差的 1 個 mutant 在 timeout 和 survived 之間換邊，killed 數相同；timeout 對負載和平行度敏感，這個差異是預期內的。不算 timeout 時，兩次都是 4845／5410 ＝ 89.56%，離門檻的距離沒有改善，遷移時的提醒照舊。
 - decision 的 14 個 errors 照舊都在 `schema.ts`（Stryker 不計入分數）。
 - expression 不是 mutation 的 target（owner 指定 lifecycle、decision 兩個）。
+
+## F-05 的驗證紀錄
+
+2026-12-08 在分支 `feat/f05-bedrock-capabilities`、本機（Linux，12 核，Node 24.20.0）實際執行的結果。F-05 把 11 §7.4 列的六項分析搬進 `bedrock/lifecycle`（`model-analysis.ts`、`model-fold.ts`、`model-replay.ts`），API 和 specdesk 的改用見 [bedrock-inventory.md](bedrock-inventory.md) 第 8 節。
+
+| 檢查 | 結果 |
+| --- | --- |
+| bedrock `test`（含 coverage） | 46 個檔案、722 個測試通過（既有的 682 個測試內容沒有改）；新模組 `model-analysis.ts`、`model-fold.ts`、`model-replay.ts` 的 statements／branches／functions／lines 都是 100% |
+| specdesk 改前改後的輸出 | `tests/lifecycle-analysis-outputs.test.ts` 的快照在改程式之前的 commit 產生（四份 fixture、cross 模型的完整輸出，400 份固定 seed 的隨機 Lifecycle 的 SHA-256），改用 bedrock 之後不改內容照樣通過；故意弄壞 bedrock 的折疊和反向找 final 時，這個測試和既有的 lint 測試共 7 個失敗 |
+
+### Mutation testing（F-05）
+
+都是完整、非 incremental 的執行，concurrency 照設定檔（4），`stryker.lifecycle.config.json` 的 `mutate` 加上三個新模組。
+
+| 執行 | 分數 | mutant | killed | timeout | survived | no coverage | 新模組（analysis／fold／replay） | 時間 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 搬移後（`a9cdc0ea`、`c9119a82` 的 bedrock） | 91.32% | 5265 | 4771 | 37 | 434 | 23 | 96.31%／100%／96.97% | 18 分 12 秒 |
+| 補測試後（`1f6d3ddc`） | 91.47% | 5265 | 4779 | 37 | 428 | 21 | 99.54%／100%／100% | 17 分 44 秒 |
+| 參考：F-05 之前（D311 之後） | 90.92% | 4935 | 4453 | 34 | 427 | 21 | — | 16 分 49 秒 |
+
+- 第一次在新模組存活的 9 個 mutant：每個快照、每一步扣的 1 單位（拿掉之後工作量少算），內部錯誤被當成上限用完，已驗證的邊求值失敗、走到索引外的快照（兩個防禦性的檢查沒有測試走到），可達圖的 `status` 字串，`AnalysisLimit` 的訊息。前五類補了測試（預算的確切計數、用 spy 讓求值器回傳不該有的結果），`status` 改成只有 `complete` 才往下算。
+- 剩下的 1 個是 `AnalysisLimit` 的錯誤訊息改成空字串：這個例外只在分析內部轉成 incomplete，訊息不會出現在任何結果裡，是等價的 mutant。
+- 既有模組的存活數和 F-05 之前相同（428 減掉新模組的 1 個是 427）。
