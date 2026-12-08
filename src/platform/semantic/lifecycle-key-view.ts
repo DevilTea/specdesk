@@ -180,6 +180,8 @@ export function lifecycleKeyView(doc: LifecycleElements): JsonObject {
 type ExistingIndex = Readonly<{
 	/** 既有元素 ID → 種類。 */
 	kinds: ReadonlyMap<string, LifecycleElementKind>
+	/** 既有元素 ID → `key`。 */
+	keys: ReadonlyMap<string, string>
 	/** 既有機器的 `key` → ID。 */
 	machines: ReadonlyMap<string, string>
 	/** 既有機器 ID → 那台機器裡某一種元素的 `key` → ID。 */
@@ -188,10 +190,12 @@ type ExistingIndex = Readonly<{
 
 function indexExisting(doc: LifecycleElements | undefined): ExistingIndex {
 	const kinds = new Map<string, LifecycleElementKind>()
+	const keys = new Map<string, string>()
 	const machines = new Map<string, string>()
 	const children = new Map<string, Map<ChildField, Map<string, string>>>()
 	for (const [id, machine] of Object.entries(doc?.machines ?? {})) {
 		kinds.set(id, 'machine')
+		keys.set(id, machine.key)
 		machines.set(machine.key, id)
 		const byField = new Map<ChildField, Map<string, string>>()
 		for (const field of Object.keys(CHILD_KINDS) as ChildField[]) {
@@ -200,14 +204,17 @@ function indexExisting(doc: LifecycleElements | undefined): ExistingIndex {
 			if (isRecord(map)) {
 				for (const [childId, child] of Object.entries(map)) {
 					kinds.set(childId, CHILD_KINDS[field])
-					if (isRecord(child) && typeof child.key === 'string') byKey.set(child.key, childId)
+					if (isRecord(child) && typeof child.key === 'string') {
+						byKey.set(child.key, childId)
+						keys.set(childId, child.key)
+					}
 				}
 			}
 			byField.set(field, byKey)
 		}
 		children.set(id, byField)
 	}
-	return { kinds, machines, children }
+	return { kinds, keys, machines, children }
 }
 
 /**
@@ -219,17 +226,24 @@ export function lifecycleFromKeyView(input: unknown, existing: LifecycleElements
 	if (!isRecord(input)) throw new SemanticValidationError('The lifecycle is not valid.', [{ code: 'semantic.invalid_value', path: '', message: 'A Lifecycle is a JSON object (the key view: machines keyed by key, each element with its id, 11 §7.2).' }])
 	const old = indexExisting(existing)
 	// 先收集所有明確寫出的 `id`：照 `key` 沿用的 ID 如果也被明確指定給別的元素，就是 D342 字面上的重複。
+	// 同一個 `id` 明確寫在好幾個元素上時，保留它的是「既有的那個」（存放版本裡就是這個 ID、同種同 `key`），其他的拒絕；都不是既有的
+	// 時保留第一個（照走訪順序）。`explicit` 是每個明寫的 ID 由誰保留。
 	const explicit = new Map<string, string>()
+	const heldByExisting = new Set<string>()
 	const machinesInput = isRecord(input.machines) ? input.machines : undefined
-	const noteExplicit = (value: unknown, at: string) => {
-		if (isRecord(value) && typeof value.id === 'string' && !explicit.has(value.id)) explicit.set(value.id, at)
+	const noteExplicit = (value: unknown, at: string, key: string, kind: LifecycleElementKind) => {
+		if (!isRecord(value) || typeof value.id !== 'string') return
+		const existing = old.kinds.get(value.id) === kind && old.keys.get(value.id) === key
+		if (explicit.has(value.id) && (!existing || heldByExisting.has(value.id))) return
+		explicit.set(value.id, at)
+		if (existing) heldByExisting.add(value.id)
 	}
 	for (const [machineKey, machine] of Object.entries(machinesInput ?? {})) {
 		const at = jsonPointer('/machines', machineKey)
-		noteExplicit(machine, at)
+		noteExplicit(machine, at, machineKey, 'machine')
 		if (!isRecord(machine)) continue
 		for (const field of Object.keys(CHILD_KINDS) as ChildField[]) {
-			if (isRecord(machine[field])) for (const [childKey, child] of Object.entries(machine[field])) noteExplicit(child, jsonPointer(jsonPointer(at, field), childKey))
+			if (isRecord(machine[field])) for (const [childKey, child] of Object.entries(machine[field])) noteExplicit(child, jsonPointer(jsonPointer(at, field), childKey), childKey, CHILD_KINDS[field])
 		}
 	}
 	const keyOfId = new Map<string, string>()
@@ -250,7 +264,9 @@ export function lifecycleFromKeyView(input: unknown, existing: LifecycleElements
 			// 或同一次寫入已經有元素明寫或沿用它，就是重複（元素 ID 在一份 Lifecycle 裡不重複，D57、D323）。
 			const owner = old.kinds.get(id)
 			if (owner !== undefined && owner !== kind) return refuse('lifecycle.duplicate_id', jsonPointer(at, 'id'), `${id} is the ID of an existing ${owner} of this Lifecycle, so this ${kind} cannot take it; element IDs are unique in a Lifecycle (D352, 11 §7.2).`)
-			if (used.has(id)) return refuse('lifecycle.duplicate_id', at, `This ${kind} names the ID ${id}, which ${used.get(id)} already names in the same write; element IDs are unique in a Lifecycle (11 §7.2), so each element keeps its own id (D342, D352).`)
+			const holder = explicit.get(id)
+			if (holder !== undefined && holder !== at) return refuse('lifecycle.duplicate_id', at, `This ${kind} names the ID ${id}, which ${holder} also names in the same write; element IDs are unique in a Lifecycle (11 §7.2), so each element keeps its own id (D342, D352).`)
+			if (used.has(id)) return refuse('lifecycle.duplicate_id', at, `This ${kind} names the ID ${id}, which ${used.get(id)} already takes in the same write; element IDs are unique in a Lifecycle (11 §7.2), so each element keeps its own id (D342, D352).`)
 			keyOfId.set(id, key)
 			used.set(id, at)
 			return id

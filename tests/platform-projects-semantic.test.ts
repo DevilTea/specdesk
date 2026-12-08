@@ -718,10 +718,12 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		] }, pm)
 		const lifecycleId = written.aliases['tmp:door']!
 		const featureId = written.aliases['tmp:f']!
-		// 寫到的 Lifecycle 的條件事件 denied 沒有 condition Rule：建議性診斷，不擋；位置是存放格式裡的元素。
+		// 寫到的 Lifecycle 的條件事件 denied 沒有 condition Rule：建議性診斷，不擋。寫入回應的位置是 key 檢視的名稱位置（D353），
+		// 獨立的 validate 維持元素 ID 位置。
 		const stored = (await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)).node.data as { root: string; machines: Record<string, { id: string; events: Record<string, { id: string }> }> }
 		const root = stored.machines[stored.root]!
-		expect(written.validation.map(item => [item.level, item.code, item.path])).toEqual([['advisory', 'lifecycle.condition_event_unanchored', `/machines/${root.id}/events/${root.events.denied!.id}/condition`]])
+		expect(written.validation.map(item => [item.level, item.code, item.path])).toEqual([['advisory', 'lifecycle.condition_event_unanchored', '/machines/door/events/denied/condition']])
+		expect((await h.semantic.validate(h.projectId, opened.id, pm)).diagnostics.filter(item => item.code === 'lifecycle.condition_event_unanchored').map(item => item.path)).toEqual([`/machines/${root.id}/events/${root.events.denied!.id}/condition`])
 		expect(await h.semantic.node(h.projectId, opened.id, written.aliases['tmp:r']!, pm)).toMatchObject({ node: { data: { anchors: [{ lifecycleId, event: { id: root.events.granted!.id, key: 'granted' }, kind: 'condition' }] } } })
 
 		// condition 錨定在狀態上：寫入時整批拒絕。

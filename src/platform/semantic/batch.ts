@@ -655,12 +655,16 @@ class Batch {
 			if (!(error instanceof SemanticValidationError)) throw error
 			const working = error.resource && this.resources.get(error.resource.id)
 			const last = working?.touched.at(-1)
+			// Lifecycle 的內容檢查寫的是檔案裡的元素 ID 位置：回應裡換成 key 檢視的名稱位置（D353）。
+			const place = working?.kind === LIFECYCLE_RESOURCE_KIND && validateLifecycleElements(working.data).length === 0 ? lifecycleKeyViewPath(working.data as unknown as LifecycleElements) : undefined
+			const named = (text: string) => place ? text.replaceAll(/\/machines\/[^\s,;)."]+/gu, pointer => place(pointer)) : text
 			const diagnostics = error.diagnostics.map((item) => {
 				if (!working || last === undefined) return item
-				if (working.lastFull) return { ...item, path: `/operations/${working.lastFull.index}/data${working.lastFull.mapPath(item.path)}` }
-				return { ...item, path: `/operations/${last}`, message: `${item.message} (${working.kind} ${working.id} at ${item.path || '/'})` }
+				if (working.lastFull) return { ...item, path: `/operations/${working.lastFull.index}/data${working.lastFull.mapPath(item.path)}`, message: named(item.message) }
+				// 最後一次改到它的不是整份取代（例如 `relate`）：位置指向那個操作，訊息帶上資源裡的位置。
+				return { ...item, path: `/operations/${last}`, message: `${named(item.message)} (${working.kind} ${working.id} at ${(place ? place(item.path) : item.path) || '/'})` }
 			})
-			throw new SemanticBatchError('semantic.invalid_node', `${error.message} Nothing was written.`, diagnostics)
+			throw new SemanticBatchError('semantic.invalid_node', `${named(error.message)} Nothing was written.`, diagnostics)
 		}
 		if (!result.ok) {
 			throw new SemanticBatchError('semantic.revision_conflict', 'A resource changed while the batch was being written; nothing was written. Read it again.', result.conflicts.map(conflict => ({ code: 'semantic.revision_conflict', path: jsonPointer('/expectedRevisions', conflict.id), message: `${conflict.id} changed while the batch was being written; read it again.` })))

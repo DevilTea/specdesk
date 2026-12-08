@@ -284,7 +284,7 @@ export function renderDerivedLifecycle(lifecycleId: string, data: unknown, reque
 	if (!model) return { kind: 'invalid', issues: validateLifecycleElements(data) }
 	const paths = deriveLifecyclePaths(model.compiled.config, request)
 	if (paths.status === 'unavailable' && paths.reason === 'invalid')
-		return { kind: 'invalid', issues: paths.findings.map(item => ({ code: 'lifecycle.model_invalid', path: model.compiled.locateDataPointer(item.path).pointer, message: item.message })) }
+		return { kind: 'invalid', issues: paths.findings.map(item => ({ code: 'lifecycle.model_invalid', path: lifecycleKeyViewPath(model.doc)(model.compiled.locateDataPointer(item.path).pointer), message: item.message })) }
 	const diagnostics: Diagnostic[] = []
 	if (paths.status === 'unavailable') {
 		diagnostics.push({ code: 'gherkin.derived_unavailable', path: '', message: `The Lifecycle ${lifecycleId} has no derived Scenarios: ${paths.findings[0]?.message ?? 'its model was not checked.'}` })

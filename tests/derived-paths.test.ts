@@ -17,10 +17,11 @@ import { clearEventPathReplayCache } from '../src/platform/semantic/event-path'
 import { derivedScenarios, exportGherkin, GherkinExportError, renderDerivedFeatureFile } from '../src/platform/semantic/gherkin'
 import { defineLifecycleModel } from '../src/platform/semantic/lifecycle-check'
 import { lifecycleElementIdOfName, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
+import { lifecycleKeyView } from '../src/platform/semantic/lifecycle-key-view'
 import { lifecycleModelOf, type LifecycleModel } from '../src/platform/semantic/lifecycle-model'
 import { lifecyclePathTag } from '../src/platform/semantic/lifecycle-path-tag'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
-import { elementsOf, keyViewOf, lifecycleIds } from './support/lifecycle-elements'
+import { elementsOf, importCrossModel, keyViewOf, lifecycleIds, withoutIds } from './support/lifecycle-elements'
 import { makeStorageProject } from './support/storage-project'
 
 // 驗收依據（P1-22，docs/plan/phase-1.md；結束條件 3）：「依事件效果的覆蓋對 slice A 的最終模型產生 52 個案例，加上 `compact` 是 40 個
@@ -671,4 +672,21 @@ describe('narratives of a state machine used on several member paths (11 §7.2�
 		// 只看最內層的 member（inner 只被使用一次）會讓兩組的步驟都是「開著」，分不出來。
 		expect(stepTexts(model)).toEqual(new Set(['A 組／開關：關著', 'A 組／開關：開著', 'B 組／開關：關著', 'B 組／開關：開著']))
 	})
+})
+
+describe('derived-Scenario diagnostics name the root machine in the key view (D353)', () => {
+	it('points truncated and unavailable derivations at the root machine by its key, not at the old /model', async () => {
+		const { engine } = await openEngine()
+		const crossDoc = importCrossModel()
+		const created = await applySemanticBatch(engine, { operations: [
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:cross', data: withoutIds(lifecycleKeyView(crossDoc)) as never },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:ring', data: keyViewOf(ring(12) as never) },
+		] })
+		const truncated = await readDerivedScenarios(engine, { lifecycleId: created.aliases['tmp:cross']!, coverage: 'global', includeFile: false, limit: 1 })
+		expect(truncated.status).toBe('truncated')
+		expect(truncated.diagnostics.filter(item => item.code === 'derived.truncated').map(item => item.path)).toEqual([`/machines/${crossDoc.machines[crossDoc.root]!.key}`])
+		const unavailable = await readDerivedScenarios(engine, { lifecycleId: created.aliases['tmp:ring']!, includeFile: false })
+		expect(unavailable.status).toBe('unavailable')
+		expect(unavailable.diagnostics.filter(item => item.code === 'derived.unavailable').map(item => item.path)).toEqual(['/machines/ring'])
+	}, 60_000)
 })

@@ -6,6 +6,7 @@ import type { DerivedCoverage, DerivedPath, DerivedPathsStatus } from './derived
 import { replayEventPath, type EventPathReplay } from './event-path'
 import { ambiguousDerived, derivedRequest, derivedScenarios, gherkinLanguage, GherkinExportError, renderDerivedLifecycle, type GherkinFile, type GherkinSource } from './gherkin'
 import { lifecycleElementIdOfName } from './lifecycle-elements'
+import { lifecycleKeyViewPath } from './lifecycle-key-view'
 import { elementRef, lifecycleModelOf, type LifecycleElementRef } from './lifecycle-model'
 import { LIFECYCLE_RESOURCE_KIND } from './schema'
 
@@ -110,7 +111,8 @@ export async function readDerivedScenarios(source: GherkinSource, input: Derived
 		...(next === undefined ? {} : { nextCursor: next }),
 		file: input.includeFile === false ? null : rendered.file ?? null,
 		// 截斷和沒有路徑已經在 `derived.*` 裡，`gherkin.*` 只多了步驟文字退回識別名稱。
-		diagnostics: [...paths.findings.map(item => ({ code: item.code, path: item.path, message: item.message })), ...rendered.diagnostics.filter(item => item.code === 'gherkin.derived_text_missing')],
+		// `derived.*` 的位置是編譯結果裡的位置（例如 `/model`）：對回元素，再寫成 key 檢視的名稱位置（D353）。
+		diagnostics: [...paths.findings.map(item => ({ code: item.code, path: lifecycleKeyViewPath(model.doc)(model.compiled.locateDataPointer(item.path).pointer), message: item.message })), ...rendered.diagnostics.filter(item => item.code === 'gherkin.derived_text_missing')],
 	}
 }
 

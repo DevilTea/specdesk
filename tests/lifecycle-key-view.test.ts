@@ -11,6 +11,7 @@ import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index
 import { pinDigestOf } from '../src/platform/impact/semantic-diff'
 import { applySemanticBatch, SemanticBatchError } from '../src/platform/semantic/batch'
 import { readDerivedScenarios, replayLifecycleEvents } from '../src/platform/semantic/derived-scenarios'
+import { GherkinExportError } from '../src/platform/semantic/gherkin'
 import { lifecycleElementsDigest, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 import { lifecycleFromKeyView, lifecycleKeyView } from '../src/platform/semantic/lifecycle-key-view'
 import { readSemanticNodeById, searchSemanticNodes } from '../src/platform/semantic/reads'
@@ -169,7 +170,7 @@ describe('the key view and whole replacement (11 §7.2, D323, D342)', () => {
 	})
 
 	// review（F-04b）：同一個 `id` 明確寫在兩個元素上時，以前後蓋前、元素靜默消失。第二個元素拒絕（元素 ID 不重複，11 §7.2；D342）。
-	it('refuses the same explicit id on two elements, pointing at the second, instead of silently dropping one (11 §7.2, D342)', () => {
+	it('refuses the same explicit id on two elements, pointing at the one that is not the existing element (the later one when both are new), instead of silently dropping one (11 §7.2, D342)', () => {
 		const pair = elementsOf({
 			subject: { title: '兩扇門', summary: 's' },
 			model: { kind: 'composition', id: 'pair', members: { left: 'leaf', right: 'other' }, events: { push: [{ member: 'left', event: 'push' }, { member: 'right', event: 'push' }] }, defs: {
@@ -204,11 +205,25 @@ describe('the key view and whole replacement (11 §7.2, D323, D342)', () => {
 				return ['/machines/other', '/machines/leaf']
 			}],
 		]
+		// 每個案例都是把一個既有元素的 id 抄到另一個元素上：拒絕的是抄來的那個（a），不是原本的那個（b），不論誰先出現。
 		for (const [name, base, mutate] of cases) {
 			const view = structuredClone(lifecycleKeyView(base)) as unknown as View
-			const [a, b] = mutate(view)
-			expect(duplicates(view, base), name).toEqual([['lifecycle.duplicate_id', second(view, a, b)]])
+			const [a] = mutate(view)
+			expect(duplicates(view, base), name).toEqual([['lifecycle.duplicate_id', a]])
 		}
+		// 抄來的元素排在原本的前面：照樣指向抄來的 knock，不是 close。
+		const reordered = viewOf(doc)
+		const events = reordered.machines.door!.events
+		reordered.machines.door!.events = { open: events.open!, knock: { ...events.knock!, id: events.close!.id }, close: events.close! }
+		expect(order(reordered).indexOf('/machines/door/events/knock')).toBeLessThan(order(reordered).indexOf('/machines/door/events/close'))
+		expect(duplicates(reordered, doc)).toEqual([['lifecycle.duplicate_id', '/machines/door/events/knock']])
+		// 兩個都是新的元素（同一個新 ID）：照出現的順序，第二個拒絕。
+		const fresh = viewOf(doc)
+		const shared = '019a0000-0000-7000-8000-0000000000fe'
+		fresh.machines.door!.events = { ...fresh.machines.door!.events, slam: { title: '甩門', id: shared }, bang: { title: '撞門', id: shared } }
+		fresh.machines.door!.states.opened!.on = { close: 'closed', slam: 'closed', bang: 'closed' }
+		expect(duplicates(fresh, doc)).toEqual([['lifecycle.duplicate_id', second(fresh, '/machines/door/events/slam', '/machines/door/events/bang')]])
+		expect(second(fresh, '/machines/door/events/slam', '/machines/door/events/bang')).toBe('/machines/door/events/bang')
 	})
 })
 
@@ -484,5 +499,28 @@ describe('diagnostic paths in responses name keys (D353)', () => {
 		const renamed = await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: view as never }], expectedRevisions: { [doorId]: stored.revision } })
 		expect(wording(renamed.diagnostics)).toEqual([['lifecycle.event_wording_missing', '/machines/door/events/rap'], ['lifecycle.state_wording_missing', '/machines/door/states/opened']])
 		expect(wording((await readSemanticNodeById(engine, doorId)).view!.lifecycle!.findings)).toEqual(wording(renamed.diagnostics))
+	})
+})
+
+describe('fallback diagnostic paths of a stored Lifecycle the model check rejects (D353)', () => {
+	it('names keys in the derived-Scenarios refusal and in a relate refusal, for a file changed outside specdesk', async () => {
+		const { engine, root } = await setup()
+		const doc = elementsOf(PAIR as never)
+		// 空的 finalMembers 格式上合法、bedrock 拒絕：只會出現在繞過服務的檔案。
+		const bad = structuredClone(doc) as unknown as { machines: Record<string, Record<string, unknown>> }
+		bad.machines[doc.root]!.finalMembers = []
+		const id = '019a0000-0000-7000-8000-00000000c0de'
+		await mkdir(join(root, 'semantic/lifecycles'), { recursive: true })
+		await writeFile(join(root, `semantic/lifecycles/${id}.json`), resourceJsonBytes({ id, ...bad }))
+		const derived = await refusal(() => readDerivedScenarios(engine, { lifecycleId: id }), GherkinExportError)
+		expect(derived.code).toBe('gherkin.invalid_source')
+		expect(derived.diagnostics.map(item => [item.code, item.path])).toEqual([['lifecycle.model_invalid', '/machines/pair']])
+		// relate 不是整份取代：位置指向那個操作，訊息裡的資源位置寫成名稱位置。
+		const topic = await engine.collection('topic').create({ title: '想法', status: 'active' })
+		const stored = (await engine.collection('lifecycle').read(id))!
+		const related = await refusal(() => applySemanticBatch(engine, { operations: [{ op: 'relate', id, relation: 'derivedFrom', add: [topic.id] }], expectedRevisions: { [id]: stored.revision } }), SemanticBatchError)
+		expect(related.diagnostics).toEqual([expect.objectContaining({ code: 'lifecycle.model_invalid', path: '/operations/0', message: expect.stringContaining(`(lifecycle ${id} at /machines/pair/finalMembers)`) })])
+		expect(related.message).toContain('/machines/pair/finalMembers')
+		expect(related.message).not.toContain(doc.root)
 	})
 })
