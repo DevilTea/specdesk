@@ -453,3 +453,42 @@ catalog 的 specifier 和 labs 相同（只搬用到的項目）。直接相依�
 - 第一次在新模組存活的 9 個 mutant：每個快照、每一步扣的 1 單位（拿掉之後工作量少算），內部錯誤被當成上限用完，已驗證的邊求值失敗、走到索引外的快照（兩個防禦性的檢查沒有測試走到），可達圖的 `status` 字串，`ReachableAnalysisLimit`（F-05 review 前叫 `AnalysisLimit`）的訊息。前五類補了測試（預算的確切計數、用 spy 讓求值器回傳不該有的結果），`status` 改成只有 `complete` 才往下算。
 - 剩下的 1 個是 `ReachableAnalysisLimit` 的錯誤訊息改成空字串：這個例外只在分析內部轉成 incomplete，訊息不會出現在任何結果裡，是等價的 mutant。
 - 既有模組的存活數和 F-05 之前相同（428 減掉新模組的 1 個是 427）。
+
+## W-03a 的驗證紀錄
+
+2026-12-08 在分支 `test/w03a-decision-mutation`、本機（Linux，12 核，Node 24.20.0）實際執行的結果。W-03a 只補 `bedrock/decision` 的測試，讓不算 timeout 的 mutation 分數也達到 90%（D315）。正式程式、`stryker.decision.config.json` 和 vitest 設定都沒有改。
+
+| 檢查 | 結果 |
+| --- | --- |
+| `dist/decision` 改前改後 | 在 `87cd8711` 和補完測試之後各 build 一次，`index.mjs`（`6e53d102…a9834`）和 `index.d.mts`（`210cd5ed…a49d`）逐位元相同；兩份 sha256 清單本身的雜湊都是 `b120225a7a3031744d9f9207dafb8b25751ce57b5887051bc0a52acf673dfb1a` |
+| decision 的測試 | 282 個增加到 321 個，都放在原本模組旁邊的 `*.unit.test.ts`；既有測試的內容沒有改，只在 `schema.unit.test.ts` 的不合法清單加了 3 筆資料 |
+
+### Mutation testing（W-03a）
+
+都是完整、非 incremental 的執行，concurrency 照設定檔（4），每次先刪掉 `reports/mutation` 和 `.stryker-tmp`。mutant 總數 5424，其中 14 個 errors 都在 `schema.ts`，不計入分數，所以分母是 5410。
+
+| 執行 | 算 timeout 的分數 | 不算 timeout 的分數 | killed | timeout | survived | no coverage | errors | 時間 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 補測試前（`87cd8711`） | 90.52% | 89.56% | 4845 | 52 | 475 | 38 | 14 | 67 分 54 秒 |
+| 補測試後（`e77a2dec`） | 92.33% | 91.39% | 4944 | 51 | 385 | 30 | 14 | 75 分 41 秒 |
+
+- 補測試前的結果和 D311 之後那次（4845／52／475／38／14）完全相同。
+- 補測試後的執行在 `e77a2dec`。之後的 `07e3dc6a` 只在同一個測試補回一個 `inspectDecision` 的斷言，走的是已經被 killed 的路徑，所以沒有重跑；理論上只會讓 killed 變多。
+- 變成 killed 的 99 個 mutant 來自 92 個 survived、6 個 no coverage 和 1 個 timeout（`lowering.ts` 的 `count === 0` 改成 `true`；這次由既有的測試在逾時之前偵測到，timeout 和 killed 之間的換邊和負載、執行順序有關，不是新測試的效果）；另外 2 個原本 no coverage 的變成 survived。新測試涵蓋的行為：
+  - 分析目標的驗證：數字和字串的路徑片段不能混用、`invocationPath` 的項目不是路徑或指向不是 call 的位置時是 `query-error`、經過結果節點和 binding 的 call 都能當成目標、第一次求值的 binding 可以重放。
+  - assertion 只有在求值失敗時才可行：結果是 `invalid`、`vacuous` 維持 `unknown`、報告是 `complete`，有限窮舉的結果相同。
+  - 反事實只在目標所在的 branch 節點求值；反事實求值失敗時實際的求值照樣成功，而且不留下 `matches`。
+  - 比較：多一個輸入就是介面不相容、同一個 handle 比較時三個問題都是 `absent`、兩邊 root contract 都拒絕的輸入算相同的觀察、有限搜尋找到沒有要求的差異之後繼續找要求的差異。
+  - 型別診斷的位置：predicate 的左右運算元、`in` 的主詞、巢狀投影、record 欄位、binding 宣告；result 在 assertion 以外不推論型別；經過另一個 binding 先走到的 binding 只回報一次；純量的義務沒有 `field`。
+  - schema：陣列的每一項都檢查、`null` 不會讓變體判別出錯、沒有判別欄位時採用最深的錯誤、有判別欄位時不被更深的錯誤取代、schema 解讀有自己的工作量上限；布林 literal 的值必須是布林、enum 的值必須是字串。
+  - 求值：INPUT_DOMAIN 附上 `inputPath`、後面的 call 失敗時只結束仍在執行的 invocation、每個布林 literal 和運算元都計費、`traceLimit` 和結構不合法時的訊息。
+  - 攤平：predicate 裡的 call（`all` 的參數、比較的右邊、`in` 的選項、被呼叫端的 branch 條件）的 `invocationPath`、root constraint 的 call 不當成節點的來源、record literal 的欄位投影直接換成值、assertion 用到的 binding（record 欄位名稱剛好是 `binding` 時也不誤判）。
+  - 其他：十進位的錯誤訊息和零的正規形式、`getDecisionPaths` 的 condition 表和選項錯誤訊息、enum 值域不接受拼法相同的數字、有限和符號兩種證明的診斷完全相同，以及攤平和最佳化的原因字串。
+- 剩下的 385 個 survived 和 30 個 no coverage 分成下面幾類。`lowering.ts`（68 個）、`numeric-theory.ts`（30 個）、`solver.ts`（22 個）只抽樣看過，沒有逐一證明等價；其他檔案的存活者逐一看過。
+  - 資源計數（約 120 個）：拿掉 `budget.tick()`、成本 ±1、上限從 `>` 改成 `>=`。結果只有在工作量剛好落在上限時才會不同；要殺掉只能把確切的計數寫進測試，等於測私有的成本模型，所以不補。
+  - 防禦性的 invariant（約 15 個，多數是 no coverage）：`own()`、`scalar()`、`Lowering invariant`、`unresolved call` 這類檢查，已驗證的 definition 走不到。
+  - 前提已經保證的條件：例如 `sameScalar` 只在兩邊型別相同時檢查 enum，所以 `||` 改成 `&&` 沒有差別；比較的兩個輸出值域相同，record 和純量的判斷改寫沒有差別；`read()` 已經擋掉經過原始值的路徑，selector 的部分條件因此多餘；可選串連（`?.`）在值必定存在的位置。
+  - 只影響效能：快取、`visited`、提早 `break`、多算一次 trace、對所有 unknown 都先試有限備援。
+  - 啟發式和 witness 的選擇：`finite-theory.ts` 的排序、solver 的變數順序。換了之後 witness 可能不同，但仍然滿足條件，契約沒有規定是哪一個。
+  - 化簡：`lowering.ts` 的 `and`／`or` 化簡、`left === right` 的 `eq` 化簡，在 solver 這一層等價。
+- 51 個 timeout 幾乎都是改掉迴圈的前進條件（拿掉 `stack.pop()`、清空 `while` 的內容、`i--` 改成 `i++`）或停用預算（`Budget.tick` 的 `-=` 改成 `+=`），讓同步的程式進入無窮迴圈或沒有上限的計算。Vitest 的逾時中斷不了同一個執行緒裡的同步迴圈，不改正式程式就沒辦法用有界的測試讓它們變成 killed。
