@@ -223,6 +223,7 @@
     - digest 包含元素上的旗標（事件的發動者、條件事件、中斷，狀態的過渡步驟，assertion 的必要標示：凡是會改變檢查結果的旗標都算行為）和 `fold`，只排除說明（`title`、狀態的敘述、主體的 title 和 summary）、`key`、`notes` 和 `derivedFrom`；改發動者或過渡步驟會讓交接過期、讓豁免失效。D250 曾把過渡步驟列為說明（下面劃掉的「文字只放外殼」），由 D339 修訂〔共識：D339〕。
   - assertion 的必要或探索性必填（`necessary: true` 或 `false`），沒有預設值，缺少時寫入拒絕〔共識：D323〕。
   - D300 的中斷事件、D301 的 fold 鏈照原本的語意搬進新格式〔推得：D300、D301、D323〕。
+    - fold 的鏈式合併（遞移、循環時沒有結果）是 SpecDesk 撰寫格式的語意：specdesk 的編譯器先把 fold 正規化成平坦的分割（每個細狀態對到一個粗狀態），鏈和循環在這一步處理（循環時不產生折疊檢視，照 D301 回報）；`bedrock/lifecycle` 只接收平坦的 merge 對應〔推得：D343、D344〕。
   - ~~元素的欄位和 JSON 形狀、合成重用同一個 def 時的引用路徑、`key` 不重複的範圍是否沿用下面「名稱」的三種、編譯器放在 bedrock 還是 specdesk（照 D325 的內聚準則），由 F-00 定案〔待討論〕。~~ 2026-12-08 照 [F-00 設計提案](../research/f00-foundation.md) §4 定下：
   - **檔案結構**〔推得：D323、D54〕：`subject`、`root`（根機器的元素 ID）、`machines`（以元素 ID 為 key，所有 FSM 和合成的宣告都攤平在這裡）、選填的 `fold`、`notes`、`derivedFrom`。Config 的 `defs` 只是詞法範圍；元素用 ID 引用，不需要詞法範圍，編譯時其他機器都放進根的 `defs`。元素的完整欄位和例子見設計提案 §4.2、§4.13。
   - **元素**〔推得：D323〕：機器（FSM 或合成）、member、狀態、事件、signal、observable、assertion 各有工具配發的 UUIDv7 和 `key`；route 沒有自己的 ID。FSM 的初始狀態寫在 FSM 上；說明和旗標（`title`、發動者、條件事件、中斷）只寫在根的公開事件上，因為錨點只能指向公開事件、衍生 Gherkin 只用公開事件的 title（§7.3、§7.5），寫在 member 內部的事件上時拒絕寫入。同一台 FSM 被好幾個 member 使用時，狀態的敘述共用，顯示和衍生 Gherkin 前面加上 member 的 title。
@@ -304,9 +305,10 @@
 - **能力的歸屬依內聚判斷**〔共識：D325〕：和 specdesk 概念無關的通用分析放進 bedrock，共用套件內部的探索和預算；錨點、驗證依據、readiness、覆蓋和診斷種類的歸屬留在 specdesk。搬進 bedrock 的程式要達到 bedrock 的 coverage 和 mutation 門檻。
   - **bedrock 的職責邊界**〔共識：D344〕：內聚之外還要通過這個判準：一個能力要用 SpecDesk 的詞彙才說得清楚，就留在 specdesk；能寫成通用、參數化的 API（例如「只用指定的事件集合能不能到達 final」，而不是「只用使用者事件」），才可以放進 bedrock（[26](../cross-cutting/26-packaging-migration.md) §9.1）。
   - ~~哪些既有的整合層檢查要搬進 `bedrock/lifecycle`，由 F-00 列出（決定審查 B2 舉的例子是折疊和細化的檢查、和事件發動者有關的可達性、在可達快照上評估 guard）〔待討論〕。~~ 2026-12-08 照 F-00 設計提案 §6 列出如下。
-  - **搬進 `bedrock/lifecycle`**〔推得：D325〕：折疊（投影到一個 member、依 merge 表合併狀態，鏈遞移合併、循環時沒有結果，找出非決定性）；只用一組指定事件時走不到 final 的可達狀態；有沒有改變狀態的可達轉換（空的狀態機）；事件序列重放和第一個走不通的位置；可達快照在某些 member 上的投影，可以限定某個事件可以發生（跨模型 guard 檢查的通用部分，D263）；可用事件表。specdesk 自己的可達圖列舉和上限刪掉，預算只剩 bedrock 一套。
+  - **搬進 `bedrock/lifecycle`**〔推得：D325〕：折疊（投影到一個 member、依 merge 表合併狀態，~~鏈遞移合併、循環時沒有結果，~~找出非決定性）；只用一組指定事件時走不到 final 的可達狀態；有沒有改變狀態的可達轉換（空的狀態機）；事件序列重放和第一個走不通的位置；可達快照在某些 member 上的投影，可以限定某個事件可以發生（跨模型 guard 檢查的通用部分，D263）；可用事件表。specdesk 自己的可達圖列舉和上限刪掉，預算只剩 bedrock 一套。
     - 這六項的輸入都是 bedrock 本身的概念（member、狀態、事件集合、merge 表、事件序列），能寫成參數化的通用 API，通過 D344 的判準；API 名稱、診斷和文件照通用的說法寫，不提 SpecDesk：例如空的狀態機只回報「沒有改變狀態的可達轉換」，「應該改寫成 Rule」的診斷留在 specdesk；指定哪些事件（使用者能無條件發動的事件）由 specdesk 選〔推得：D344〕。
-  - **留在 specdesk**〔推得：D325〕：缺用語、過渡步驟只有一種結果、只有中斷事件離開（欄位是 specdesk 的）；條件事件沒有 condition Rule（錨點）；選出「使用者能無條件發動的事件」、排除過渡步驟、D296 的資訊歸屬；跨模型 guard 檢查的組合（guard、條件事件、D282 的假設說明，D307）；衍生 Scenario 的文字和 mermaid；編譯器；四種診斷的歸屬。測試計畫照舊在 bedrock。
+    - 折疊只接收平坦的 merge 對應；D301 的鏈式合併和循環的判斷是 SpecDesk 撰寫格式的語意，由 specdesk 的編譯器先正規化（§7.2），所以從上面那一項劃掉〔推得：D343、D344〕。
+  - **留在 specdesk**〔推得：D325〕：fold 鏈的正規化（D301，〔推得：D343、D344〕）；缺用語、過渡步驟只有一種結果、只有中斷事件離開（欄位是 specdesk 的）；條件事件沒有 condition Rule（錨點）；選出「使用者能無條件發動的事件」、排除過渡步驟、D296 的資訊歸屬；跨模型 guard 檢查的組合（guard、條件事件、D282 的假設說明，D307）；衍生 Scenario 的文字和 mermaid；編譯器；四種診斷的歸屬。測試計畫照舊在 bedrock。
   - 細化檢查（D250 第 1 階段不做）、比較時隱藏事件、數量不固定的主體（D250 時機已定）不在這份清單裡〔推得：D250〕。
 - 不做 data-aware 的 model checking〔共識：D263〕。
 - ~~上表的「診斷」在寫入和 merge 時都只是診斷，在交接範圍內列進 `readiness.advisory`~~：2026-12-03 依 D265 改成下面的四種診斷（修訂 D241）。`define()` 的 error 擋寫入；目標不存在照 D110〔共識：D241〕。
@@ -357,7 +359,7 @@
 
 ### 7.5 衍生物
 
-- **檢視**〔共識：D250〕：每個 member 一張狀態圖；依 `fold` 算出的抽象圖；可用事件表（狀態 × 事件，每格是能不能發生、會到哪裡）。這些都從模型計算，不另外存。
+- **檢視**〔共識：D250〕：每個 member 一張狀態圖；依 `fold` 算出的抽象圖（fold 先由 specdesk 的編譯器正規化成平坦的分割，再交給 `bedrock/lifecycle`，§7.2〔推得：D343、D344〕）；可用事件表（狀態 × 事件，每格是能不能發生、會到哪裡）。這些都從模型計算，不另外存。
 - 「狀態 × 操作」這類表屬於 Lifecycle 的權威範圍，只當 Lifecycle 的呈現或撰寫方式〔共識：D235〕。不要求每格都有答案，沒有答案的格子是診斷〔共識：D241〕。
   - 例外：權限類的「狀態 × 操作」表可以寫成決策表，這時決策表是權威，不用 Lifecycle 的自我迴圈表達；順序仍然以 Lifecycle 為準（§8）〔共識：D262〕。
 - **Gherkin 和測試路徑**：從模型的路徑衍生〔共識：D231〕。
@@ -402,8 +404,8 @@
 ## 8. 決策表〔共識：D250〕
 
 - Rule~~ 和 Clause~~ 可以選擇用決策表當內文：條件有有限的 domain，可以引用 Lifecycle 的成員狀態；輸出有 domain；hit policy 只有 unique、first、deny-overrides〔共識：D235〕。2026-12-07 由 D326 修訂：格式和檢查改由 `bedrock/decision` 承載，三種 hit policy 的意思不變（下一條）。
-- **`bedrock/decision` 是唯一的決策模型**〔共識：D326〕：`bedrock/decision` 新增決策表的格式（規則 ID、三種 hit policy、不可能的組合和理由），Rule~~、Clause~~ 存這個格式（2026-12-08 由 D343 修訂，見下一條），取代下面 D250 的格式和 P1-20 的檢查器。
-  - **存 SpecDesk 的格式、分析時編譯**〔共識：D343〕：Rule 存 SpecDesk 自己的決策表格式（規則 ID、理由、條件用 ID 引用名詞、公式、Predicate 和 Lifecycle 元素），分析時編譯成 `bedrock/decision` 的決策表格式，診斷對回規則和條件的 ID；`bedrock/decision` 仍是唯一的決策語意和檢查引擎。和 Lifecycle（§7.2）、公式和 Predicate（§2）是同一個模式；bedrock 的格式演進不等於 Workspace 的 schema 改變。
+- **`bedrock/decision` 是唯一的決策模型**〔共識：D326〕：`bedrock/decision` 新增決策表的格式（規則 ID、三種 hit policy、不可能的組合~~和理由~~；理由 2026-12-08 由 D344 修訂，見下一條），Rule~~、Clause~~ 存這個格式（2026-12-08 由 D343 修訂，見下一條），取代下面 D250 的格式和 P1-20 的檢查器。
+  - **存 SpecDesk 的格式、分析時編譯**〔共識：D343〕：Rule 存 SpecDesk 自己的決策表格式（規則 ID、理由、條件用 ID 引用名詞、公式、Predicate 和 Lifecycle 元素），分析時編譯成 `bedrock/decision` 的決策表格式，診斷對回規則和條件的 ID；`bedrock/decision` 的格式不帶理由文字，只收不可能的組合，理由（包括不可能的組合的理由）留在 SpecDesk 的格式〔共識：D344〕；`bedrock/decision` 仍是唯一的決策語意和檢查引擎。和 Lifecycle（§7.2）、公式和 Predicate（§2）是同一個模式；bedrock 的格式演進不等於 Workspace 的 schema 改變。
     - 編譯名稱照 D337 用 ID 衍生的名稱（§2）〔推得：D337、D343〕。
     - 編譯器放在 bedrock 還是 specdesk，照 D325 依內聚判斷，由 W-03 的設計定案〔待討論〕。
   - unique、first、deny-overrides 是 bedrock 決策表的原生語意，維持三種，意思照下面「重疊和矛盾照 hit policy 的意思判斷」〔共識：D326〕。
