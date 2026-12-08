@@ -60,7 +60,7 @@ async function setup() {
 
 const story = (motivates: readonly string[]): SemanticInput['story'] => ({ title: '撰寫規格', actor: 'PM', goal: '寫下需求', value: '有共同的依據', motivates })
 const feature = (title = '變更集'): SemanticInput['feature'] => ({ title, summary: '開、寫、merge' })
-const scenario = (demonstrates: readonly string[]): SemanticInput['scenario'] => ({ title: '開一個變更集', steps: [{ keyword: 'when', text: '開' }, { keyword: 'then', text: '看到' }], demonstrates })
+const scenario = (demonstrates: readonly string[]): SemanticInput['scenario'] => ({ title: '開一個變更集', given: [], when: [{ text: [{ text: '開' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates })
 
 /** 一個 Feature（兩條 Rule）、一個共用政策 Feature（一條 Rule 用 constrains 指向第一條 Rule）、一個 Story、一個 Scenario。 */
 async function graph(engine: FileNativePersistence) {
@@ -303,7 +303,8 @@ describe('validate (21 §4, D110, D58, 20 §7)', () => {
 	it('reports files that bypassed the service: invalid content, unreadable JSON and a wrong id, without hiding the rest', async () => {
 		const { engine, root } = await setup()
 		const ids = await graph(engine)
-		await writeRaw(root, `semantic/scenarios/${ids.scenarioId}.json`, { ...scenario([ids.ruleId]), steps: [{ keyword: 'then', text: '先看到' }, { keyword: 'when', text: '再開' }], id: ids.scenarioId })
+		// D331 之前的步驟格式（`steps` 帶關鍵字）：不轉換，是不合法的內容（F-06；F-00 設計提案 §8）。
+		await writeRaw(root, `semantic/scenarios/${ids.scenarioId}.json`, { title: '開一個變更集', steps: [{ keyword: 'when', text: '再開' }, { keyword: 'then', text: '先看到' }], demonstrates: [ids.ruleId], id: ids.scenarioId })
 		const broken = newId()
 		await writeFile(join(root, `semantic/stories/${broken}.json`), '{ not json')
 		const renamed = newId()
@@ -315,7 +316,10 @@ describe('validate (21 §4, D110, D58, 20 §7)', () => {
 		expect(pick(await validate(engine))).toEqual([
 			['error', 'semantic.invalid_value', `semantic/rules/${ids.otherRuleId}.json`, '/rank'],
 			['error', 'semantic.unknown_field', `semantic/rules/${ids.otherRuleId}.json`, '/kind'],
-			['error', 'semantic.step_order', `semantic/scenarios/${ids.scenarioId}.json`, '/steps'],
+			['error', 'semantic.unknown_field', `semantic/scenarios/${ids.scenarioId}.json`, '/steps'],
+			['error', 'semantic.required', `semantic/scenarios/${ids.scenarioId}.json`, '/given'],
+			['error', 'semantic.required', `semantic/scenarios/${ids.scenarioId}.json`, '/then'],
+			['error', 'semantic.required', `semantic/scenarios/${ids.scenarioId}.json`, '/when'],
 			['error', 'validation.unreadable_resource', `semantic/stories/${broken}.json`, '/'],
 			['error', 'validation.unreadable_resource', `semantic/stories/${renamed}.json`, '/'],
 		].sort((a, b) => String(a[2]).localeCompare(String(b[2])) || String(a[3]).localeCompare(String(b[3]))))
@@ -887,5 +891,67 @@ describe('fragment references in validate (F-03; 21 §2, §4, D110, D257, D324, 
 		])
 		await softDelete(engine, 'rule', hinted.id)
 		expect((await validate(engine)).map(item => item.node)).toEqual([hintedNoun.id])
+	})
+})
+
+// F-06 驗收 (2)：步驟片段是文字和名詞引用。21 §2「F 之後的結構性引用」：Scenario 步驟的引用 → 名詞，一般規則（不存在、種類不對擋
+// merge，已軟刪除只警告，D110、D257）；11 §2「步驟只能引用名詞，不能引用 Rule」〔推得：D324、D331〕。
+describe('Scenario step references in validate (F-06; 11 §2, 21 §2, §4, D110, D257, D324, D331)', () => {
+	const noun = (key: string): SemanticInput['noun'] => ({ key, title: key, definition: [{ text: `${key} 的定義` }] })
+	const steps = (given: SemanticInput['scenario']['when'], then: SemanticInput['scenario']['when'] = [{ text: [{ text: '看到' }] }]) => ({ given, when: [{ text: [{ text: '做' }] }], then })
+
+	it('indexes each noun a Scenario\'s steps name once, at its first fragment, and passes when the nouns exist', async () => {
+		const { engine } = await setup()
+		const ids = await graph(engine)
+		const coupon = await createSemanticNode(engine, 'noun', noun('coupon'))
+		const amount = await createSemanticNode(engine, 'noun', noun('amount'))
+		const created = await createSemanticNode(engine, 'scenario', { title: 'S', ...steps([{ text: [{ text: '有' }, { ref: coupon.id }] }, { text: [{ ref: amount.id }, { text: ' 和 ' }, { ref: coupon.id }] }], [{ text: [{ text: '看到' }, { ref: amount.id }] }]), demonstrates: [ids.featureId] })
+		const index = await indexOf(engine)
+		expect(index.referencesFrom(created.id).filter(item => item.relation === 'step.ref').map(item => [item.category, item.target, item.path, item.allowed])).toEqual([
+			['structural', coupon.id, '/given/0/text/1/ref', ['noun']],
+			['structural', amount.id, '/given/1/text/0/ref', ['noun']],
+		])
+		expect(await validate(engine)).toEqual([])
+	})
+
+	it('writes a step reference to a Rule, a missing node or a deleted noun; the first two block the merge, the last only warns', async () => {
+		const { engine } = await setup()
+		const ids = await graph(engine)
+		const missing = newId()
+		const gone = await createSemanticNode(engine, 'noun', noun('gone'))
+		const toRule = await createSemanticNode(engine, 'scenario', { title: '引用 Rule', ...steps([{ text: [{ text: '照' }, { ref: ids.ruleId }] }]), demonstrates: [ids.featureId] })
+		const toMissing = await createSemanticNode(engine, 'scenario', { title: '引用不存在的', ...steps([], [{ text: [{ text: '看到' }, { ref: missing }] }]), demonstrates: [ids.featureId] })
+		const toGone = await createSemanticNode(engine, 'scenario', { title: '引用刪掉的名詞', ...steps([{ text: [{ text: '有' }, { ref: gone.id }] }]), demonstrates: [ids.featureId] })
+		expect((await deleteSemanticNode(engine, 'noun', { id: gone.id, expectedRevision: gone.revision })).ok).toBe(true)
+		const diagnostics = await validate(engine)
+		expect(diagnostics.map(item => [item.level, item.code, item.node, item.path, item.target]).sort()).toEqual([
+			['error', 'validation.target_kind', toRule.id, '/given/0/text/1/ref', ids.ruleId],
+			['error', 'validation.target_missing', toMissing.id, '/then/0/text/1/ref', missing],
+			['warning', 'validation.target_deleted', toGone.id, '/given/0/text/1/ref', gone.id],
+		].sort())
+		expect(pick(blocksMerge(diagnostics)).map(item => item[2]).sort()).toEqual([`semantic/scenarios/${toMissing.id}.json`, `semantic/scenarios/${toRule.id}.json`].sort())
+		// 引用方的 Scenario 軟刪除時，不存在的目標只警告（D257）。
+		await softDelete(engine, 'scenario', toMissing.id)
+		expect((await validate(engine)).find(item => item.node === toMissing.id)).toMatchObject({ level: 'warning', code: 'validation.target_missing' })
+	})
+
+	it('reports a stored Scenario without given as an error: the stored format always has the three sections (11 §2〔推得：D331〕)', async () => {
+		const { engine, root } = await setup()
+		const ids = await graph(engine)
+		const bare = newId()
+		await writeRaw(root, `semantic/scenarios/${bare}.json`, { id: bare, title: 'S', when: [{ text: [{ text: '做' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [ids.featureId] })
+		const diagnostics = await validate(engine)
+		expect(pick(diagnostics)).toEqual([['error', 'semantic.required', `semantic/scenarios/${bare}.json`, '/given']])
+		expect(blocksMerge(diagnostics)).toHaveLength(1)
+	})
+
+	it('hints at step text that looks like an internal ID without blocking anything (D324)', async () => {
+		const { engine } = await setup()
+		const ids = await graph(engine)
+		const hinted = await createSemanticNode(engine, 'scenario', { title: 'S', ...steps([], [{ text: [{ text: `看到 ${ids.ruleId}` }] }]), demonstrates: [ids.featureId] })
+		const diagnostics = await validate(engine)
+		expect(diagnostics.map(item => [item.level, item.kind, item.code, item.node, item.path])).toEqual([['advisory', 'information', 'semantic.text_looks_like_id', hinted.id, '/then/0/text/0/text']])
+		await softDelete(engine, 'scenario', hinted.id)
+		expect(await validate(engine)).toEqual([])
 	})
 })

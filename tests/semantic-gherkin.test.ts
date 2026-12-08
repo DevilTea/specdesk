@@ -4,10 +4,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { generateUuidV7 } from '../src/domain/uuid-v7'
 import { PersistenceError, type FileNativePersistence, type StoredResource } from '../src/persistence'
-import { ambiguousSteps, exportGherkin, GherkinExportError, renderFeatureFile, type GherkinSource } from '../src/platform/semantic/gherkin'
+import { ambiguousSteps, exportGherkin, GherkinExportError, renderFeatureFile, type GherkinSource, type RenderedStep } from '../src/platform/semantic/gherkin'
 import { GHERKIN_KEYWORDS, type GherkinKeywords } from '../src/platform/semantic/gherkin-keywords'
 import { createSemanticNode, deleteSemanticNode } from '../src/platform/semantic/nodes'
-import type { ScenarioStep } from '../src/platform/semantic/schema'
+import type { ScenarioData, ScenarioSection } from '../src/platform/semantic/schema'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { featureWithRules, softDelete } from './support/semantic'
 import { makeStorageProject } from './support/storage-project'
@@ -51,7 +51,15 @@ async function refusal(promise: Promise<unknown>): Promise<GherkinExportError> {
 	throw new Error('expected a GherkinExportError')
 }
 
-const steps = (...list: readonly [ScenarioStep['keyword'], string][]): ScenarioStep[] => list.map(([keyword, text]) => ({ keyword, text }))
+/** 照段落和文字列出的步驟，換成 Scenario 的三段（F-06；11 §2〔推得：D331〕）。 */
+type Sections = Pick<ScenarioData, 'given' | 'when' | 'then'>
+const steps = (...list: readonly [ScenarioSection, string][]): Sections => {
+	const result: Record<ScenarioSection, { text: { text: string }[] }[]> = { given: [], when: [], then: [] }
+	for (const [section, text] of list) result[section].push({ text: [{ text }] })
+	return result
+}
+/** 已經接成文字的步驟（`ambiguousSteps`、`renderFeatureFile` 的輸入）。 */
+const rendered = (...list: readonly [ScenarioSection, string][]): RenderedStep[] => list.map(([keyword, text]) => ({ keyword, text }))
 const SIX_STEPS = steps(['given', '已登入'], ['given', '有一個變更集'], ['when', '標成可以審查'], ['then', '狀態是可以審查'], ['then', '審查人收到通知'])
 
 /** 一個 Feature（兩條 Rule，第二條之後刪掉）、另一個 Feature、一個共用政策 Feature（一條 constrains 第一個 Feature 的 Rule），和各種範圍內外的 Scenario。 */
@@ -62,7 +70,7 @@ async function fixture(engine: FileNativePersistence) {
 	const otherRule = other.rules[0]!
 	const policy = await featureWithRules(engine, { title: 'CLI', summary: 'specdesk CLI' }, [{ statement: [{ text: 'CLI 回傳 JSON' }], constrains: [feature.id] }])
 	const policyRule = policy.rules[0]!
-	const scenario = (title: string, demonstrates: readonly string[], list: ScenarioStep[] = steps(['when', '做一件事'], ['then', '看到結果'])) => createSemanticNode(engine, 'scenario', { title, steps: list, demonstrates })
+	const scenario = (title: string, demonstrates: readonly string[], list: Sections = steps(['when', '做一件事'], ['then', '看到結果'])) => createSemanticNode(engine, 'scenario', { title, ...list, demonstrates })
 	const onFeature = await scenario('Feature 本身', [feature.id], SIX_STEPS)
 	const onRule = await scenario('Rule 和別的 Feature 的 Rule', [otherRule, kept])
 	const elsewhere = await scenario('只有別的 Feature', [other.id])
@@ -138,7 +146,7 @@ describe('Gherkin export (P1-06)', () => {
 	it('exports the Feature scope only: a policy Rule that constrains it is in its own Feature\'s file, and there is no Contract scope (11 §2, D336)', async () => {
 		const engine = await openEngine()
 		const f = await fixture(engine)
-		const both = await createSemanticNode(engine, 'scenario', { title: '政策和它的 Rule', steps: steps(['when', '執行 CLI'], ['then', '輸出 JSON']), demonstrates: [f.policy.id, f.policyRule] })
+		const both = await createSemanticNode(engine, 'scenario', { title: '政策和它的 Rule', ...steps(['when', '執行 CLI'], ['then', '輸出 JSON']), demonstrates: [f.policy.id, f.policyRule] })
 		const exported = await exportGherkin(engine, { id: f.policy.id })
 		expect(exported.files[0]!.name).toBe(`${f.policy.id}.feature`)
 		const { document } = parse(exported.files[0]!.content)
@@ -189,7 +197,7 @@ describe('Gherkin export (P1-06)', () => {
 		const empty = await exportGherkin(engine, { id: lonely.id })
 		expect(empty.files[0]!.content).toBe('Feature: 沒有 Scenario\n')
 		expect(parse(empty.files[0]!.content).document.feature?.name).toBe('沒有 Scenario')
-		await createSemanticNode(engine, 'scenario', { title: ' 前後有空白 ', steps: steps(['when', '  做  '], ['then', '結果 ']), demonstrates: [lonely.id] })
+		await createSemanticNode(engine, 'scenario', { title: ' 前後有空白 ', ...steps(['when', '  做  '], ['then', '結果 ']), demonstrates: [lonely.id] })
 		const content = (await exportGherkin(engine, { id: lonely.id, language: 'ja' })).files[0]!.content
 		expect(content).toContain('  シナリオ: 前後有空白\n    もし做\n    ならば結果\n')
 		expect(parse(content).pickles[0]!.steps.map(step => step.text)).toEqual(['做', '結果'])
@@ -215,7 +223,7 @@ describe('Gherkin export of tags, ambiguous steps and content changed outside sp
 		const f = await fixture(engine)
 		const policyRule = f.policyRule
 		const otherRule = f.otherRule
-		const mixed = await createSemanticNode(engine, 'scenario', { title: '各種目標', steps: steps(['when', 'a'], ['then', 'b']), demonstrates: [f.feature.id, f.removed, f.other.id, otherRule, policyRule] })
+		const mixed = await createSemanticNode(engine, 'scenario', { title: '各種目標', ...steps(['when', 'a'], ['then', 'b']), demonstrates: [f.feature.id, f.removed, f.other.id, otherRule, policyRule] })
 		const other = (await engine.collection('feature').read(f.other.id))!
 		expect((await deleteSemanticNode(engine, 'feature', { id: f.other.id, expectedRevision: other.revision })).ok).toBe(true)
 		const exported = await exportGherkin(engine, { id: f.feature.id })
@@ -230,25 +238,25 @@ describe('Gherkin export of tags, ambiguous steps and content changed outside sp
 	it('refuses a step that would read back as a longer keyword of another type, with the step\'s position (ht When "Lè " + "sa a …" reads as Then "Lè sa a ")', async () => {
 		const engine = await openEngine()
 		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S' })
-		const risky = await createSemanticNode(engine, 'scenario', { title: 'S', steps: steps(['given', 'x'], ['when', 'sa a fèt'], ['then', 'y']), demonstrates: [feature.id] })
+		const risky = await createSemanticNode(engine, 'scenario', { title: 'S', ...steps(['given', 'x'], ['when', 'sa a fèt'], ['then', 'y']), demonstrates: [feature.id] })
 		// 沒有這個檢查時，parser 會把 When 讀成 Then、文字少了開頭（證明這個檢查是必要的）。
-		const unguarded = renderFeatureFile('F', [{ id: risky.id, ...risky.data }], 'ht')
+		const unguarded = renderFeatureFile('F', [{ id: risky.id, title: 'S', demonstrates: [feature.id], steps: rendered(['given', 'x'], ['when', 'sa a fèt'], ['then', 'y']) }], 'ht')
 		expect(parse(unguarded).pickles[0]!.steps.map(step => [step.type, step.text])).toEqual([['Context', 'x'], ['Outcome', 'fèt'], ['Outcome', 'y']])
 		const error = await refusal(exportGherkin(engine, { id: feature.id, language: 'ht' }))
-		expect(error).toMatchObject({ code: 'gherkin.ambiguous_step', diagnostics: [expect.objectContaining({ code: 'gherkin.ambiguous_step', path: '/steps/1/text' })] })
+		expect(error).toMatchObject({ code: 'gherkin.ambiguous_step', diagnostics: [expect.objectContaining({ code: 'gherkin.ambiguous_step', path: '/when/0/text' })] })
 		expect(error.diagnostics[0]!.message).toContain(risky.id)
 		// 其他語言照常匯出；同一個語言裡文字不是這樣開頭的步驟也照常。
 		expect((await exportGherkin(engine, { id: feature.id, language: 'fr' })).files).toHaveLength(1)
-		expect(ambiguousSteps(steps(['when', 'fèt sa a'], ['then', 'y']), GHERKIN_KEYWORDS.ht!)).toEqual([])
+		expect(ambiguousSteps(rendered(['when', 'fèt sa a'], ['then', 'y']), GHERKIN_KEYWORDS.ht!)).toEqual([])
 	})
 
 	it('checks every rendered step type, And included, against the longer keywords of the language', () => {
 		const keywords: GherkinKeywords = { feature: 'F', scenario: 'S', given: 'G ', when: 'W ', then: 'T ', and: 'A ', longer: { and: ['A b '], given: ['G x '] } }
 		// 第二個 Given 寫成 And，「A b c」會被讀成更長的「A b 」；第一個 Given 是「G y」，沒有問題。
-		expect(ambiguousSteps(steps(['given', 'y'], ['given', 'b c'], ['when', 'b c'], ['then', 'z']), keywords)).toEqual([1])
-		expect(ambiguousSteps(steps(['given', 'x 1'], ['when', 'w'], ['then', 'z']), keywords)).toEqual([0])
+		expect(ambiguousSteps(rendered(['given', 'y'], ['given', 'b c'], ['when', 'b c'], ['then', 'z']), keywords)).toEqual([1])
+		expect(ambiguousSteps(rendered(['given', 'x 1'], ['when', 'w'], ['then', 'z']), keywords)).toEqual([0])
 		// 步驟文字前後的空白照匯出時去掉之後判斷。
-		expect(ambiguousSteps(steps(['given', '  x 1'], ['when', 'w'], ['then', 'z']), keywords)).toEqual([0])
+		expect(ambiguousSteps(rendered(['given', '  x 1'], ['when', 'w'], ['then', 'z']), keywords)).toEqual([0])
 	})
 })
 
@@ -256,7 +264,7 @@ describe('Gherkin export from content changed outside specdesk', () => {
 	const featureId = generateUuidV7()
 	type Entry = StoredResource | Readonly<{ id: string; unreadable: true }>
 	const stored = (id: string, data: Record<string, unknown>, deleted = false): StoredResource => ({ id, revision: 'r' as StoredResource['revision'], deleted, data: data as StoredResource['data'] })
-	const scenario = (id: string, data: Record<string, unknown> = {}) => stored(id, { title: 'S', steps: [{ keyword: 'when', text: 'a' }, { keyword: 'then', text: 'b' }], demonstrates: [featureId], ...data })
+	const scenario = (id: string, data: Record<string, unknown> = {}) => stored(id, { title: 'S', given: [], when: [{ text: [{ text: 'a' }] }], then: [{ text: [{ text: 'b' }] }], demonstrates: [featureId], ...data })
 	const unreadable = (id: string): Entry => ({ id, unreadable: true })
 	/** 一個假的資料來源：`ids` 照給的順序列出，讀到 `unreadable` 時丟出儲存引擎的錯誤。 */
 	const source = (scenarios: readonly Entry[], feature: StoredResource = stored(featureId, { title: 'F', summary: 'S' }), others: Readonly<Record<string, readonly Entry[]>> = {}): GherkinSource => {
@@ -286,13 +294,21 @@ describe('Gherkin export from content changed outside specdesk', () => {
 		const broken = generateUuidV7()
 		const outside = generateUuidV7()
 		const error = await refusal(exportGherkin(source([
-			scenario(broken, { steps: [{ keyword: 'then', text: 'b' }, { keyword: 'when', text: 'a' }] }),
-			scenario(outside, { steps: 'nope', demonstrates: [generateUuidV7()] }),
+			scenario(broken, { then: [] }),
+			scenario(outside, { when: 'nope', demonstrates: [generateUuidV7()] }),
 		]), { id: featureId }))
 		expect(error.code).toBe('gherkin.invalid_source')
-		expect(error.diagnostics.map(item => [item.code, item.message.startsWith(`scenario ${broken}:`)])).toEqual([['semantic.step_order', true]])
+		expect(error.diagnostics.map(item => [item.code, item.path, item.message.startsWith(`scenario ${broken}:`)])).toEqual([['semantic.required', '/then', true]])
 		// 範圍外的不合法 Scenario 不影響匯出。
-		expect((await exportGherkin(source([scenario(outside, { steps: 'nope', demonstrates: [generateUuidV7()] })]), { id: featureId })).files[0]!.content).toBe('Feature: F\n')
+		expect((await exportGherkin(source([scenario(outside, { when: 'nope', demonstrates: [generateUuidV7()] })]), { id: featureId })).files[0]!.content).toBe('Feature: F\n')
+	})
+
+	it('refuses a Scenario file still in the format before D331 (steps with keywords) instead of converting it (F-06; D112, D162)', async () => {
+		// F-00 設計提案 §8：舊格式的檔案是不合法的內容，validate 報 error、匯出拒絕，不轉換。
+		const old = generateUuidV7()
+		const error = await refusal(exportGherkin(source([stored(old, { title: 'S', steps: [{ keyword: 'when', text: 'a' }, { keyword: 'then', text: 'b' }], demonstrates: [featureId] })]), { id: featureId }))
+		expect(error).toMatchObject({ code: 'gherkin.invalid_source' })
+		expect(error.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.unknown_field', '/steps'], ['semantic.required', '/given'], ['semantic.required', '/when'], ['semantic.required', '/then']])
 	})
 
 	it('skips an unreadable Scenario, Feature or Rule file and lists it in the diagnostics, exporting the rest (D110, P1-02 C6)', async () => {
@@ -329,5 +345,123 @@ describe('Gherkin export from content changed outside specdesk', () => {
 		expect(await refusal(exportGherkin(ownerUnreadable, { id: featureId }))).toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'persistence.invalid_resource' })] })
 		const unlisted: GherkinSource = { collection: kind => ({ ids: async () => { throw new PersistenceError('persistence.invalid_resource', 'cannot list') }, read: async id => (kind === 'feature' && id === featureId ? stored(featureId, { title: 'F', summary: 'S' }) : undefined) }) }
 		expect(await refusal(exportGherkin(unlisted, { id: featureId }))).toMatchObject({ code: 'gherkin.invalid_source' })
+	})
+
+	it('writes the ID for a noun file that cannot be read and lists it in the diagnostics; refuses a step that would span two lines', async () => {
+		const noun = generateUuidV7()
+		const withRef = (id: string) => scenario(id, { given: [{ text: [{ text: '有一張' }, { ref: noun }] }] })
+		const good = generateUuidV7()
+		const exported = await exportGherkin(source([withRef(good)], undefined, { noun: [unreadable(noun)] }), { id: featureId })
+		expect(exported.files[0]!.content).toContain(`    Given 有一張${noun}\n`)
+		expect(exported.diagnostics.map(item => [item.code, item.path])).toEqual([['gherkin.unreadable_source', `semantic/nouns/${noun}.json`]])
+		// 寫入時名詞的 title 只能一行（11 §2「名詞」）；繞過服務改成多行時，接起來的步驟不是一行，整個匯出拒絕（11 §2「一行」）。
+		const twoLines = stored(noun, { key: 'coupon', title: '折價\n券', definition: [{ text: 'D' }] })
+		const error = await refusal(exportGherkin(source([withRef(good)], undefined, { noun: [twoLines] }), { id: featureId }))
+		expect(error).toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'semantic.invalid_value', path: '/given/0/text' })] })
+		expect(error.diagnostics[0]!.message).toContain(good)
+		expect(error.diagnostics[0]!.message).toContain(`the noun ${noun}, whose title has a line break`)
+	})
+})
+
+// F-06 驗收 (2)–(4)：步驟片段的文字和名詞引用，匯出時每一段第一步用那一段的關鍵字、其餘用 And，`@cucumber/gherkin` 解析得了，tag 照
+// D250，語言照 D66；步驟和 title 匯出後是一行（11 §2）。名詞引用換成名詞的 title（11 §2「步驟文字是片段陣列」〔推得：D324、D331〕），
+// 已刪除、不存在的名詞照 11 §2 的推得（D110、D250、D258）。
+describe('Gherkin export of Scenario steps with noun references (F-06)', () => {
+	async function shop(engine: FileNativePersistence) {
+		const feature = await featureWithRules(engine, { title: '結帳', summary: 'S' }, [{ statement: [{ text: '折價券不能超過小計' }] }])
+		const coupon = await createSemanticNode(engine, 'noun', { key: 'coupon', title: '折價券', definition: [{ text: '結帳時折抵的券' }] })
+		const subtotal = await createSemanticNode(engine, 'noun', { key: 'subtotal', title: '小計', definition: [{ text: '折抵之前的金額' }] })
+		const blocked = await createSemanticNode(engine, 'scenario', {
+			title: '折價券超過小計時不能結帳',
+			given: [
+				{ text: [{ text: '購物車' }, { ref: subtotal.id }, { text: ' 100 元，' }, { ref: coupon.id }, { text: ' 300 元' }] },
+				{ text: [{ text: '顧客已登入' }] },
+			],
+			when: [{ text: [{ text: '顧客結帳' }] }],
+			then: [{ text: [{ text: '結帳被擋下' }] }, { text: [{ ref: coupon.id }, { text: '留在購物車' }] }],
+			demonstrates: [feature.rules[0]!, feature.id],
+		})
+		const noGiven = await createSemanticNode(engine, 'scenario', { title: '沒有前提', when: [{ text: [{ text: '顧客打開購物車' }] }, { text: [{ text: '顧客按結帳' }] }], then: [{ text: [{ text: '看到' }, { ref: subtotal.id }] }], demonstrates: [feature.id] })
+		return { feature, coupon, subtotal, blocked, noGiven }
+	}
+
+	it('starts each section with its keyword and continues with And, fills in noun titles, and the parser reads it back (acceptance 3, 4)', async () => {
+		const engine = await openEngine()
+		const s = await shop(engine)
+		const exported = await exportGherkin(engine, { id: s.feature.id })
+		expect(exported.diagnostics).toEqual([])
+		expect(exported.files[0]!.content).toBe([
+			'Feature: 結帳',
+			`  @spec:id:${s.blocked.id}`,
+			...[s.feature.rules[0]!, s.feature.id].sort().map(id => `  @spec:demonstrates:${id}`),
+			'  Scenario: 折價券超過小計時不能結帳',
+			'    Given 購物車小計 100 元，折價券 300 元',
+			'    And 顧客已登入',
+			'    When 顧客結帳',
+			'    Then 結帳被擋下',
+			'    And 折價券留在購物車',
+			'',
+			`  @spec:id:${s.noGiven.id}`,
+			`  @spec:demonstrates:${s.feature.id}`,
+			'  Scenario: 沒有前提',
+			'    When 顧客打開購物車',
+			'    And 顧客按結帳',
+			'    Then 看到小計',
+			'',
+		].join('\n'))
+		const { document, pickles } = parse(exported.files[0]!.content)
+		expect(pickles.map(pickle => pickle.steps.map(step => [step.type, step.text]))).toEqual([
+			[['Context', '購物車小計 100 元，折價券 300 元'], ['Context', '顧客已登入'], ['Action', '顧客結帳'], ['Outcome', '結帳被擋下'], ['Outcome', '折價券留在購物車']],
+			[['Action', '顧客打開購物車'], ['Action', '顧客按結帳'], ['Outcome', '看到小計']],
+		])
+		expect(document.feature!.children.map(child => child.scenario!.steps.map(step => step.keyword))).toEqual([['Given ', 'And ', 'When ', 'Then ', 'And '], ['When ', 'And ', 'Then ']])
+		// 關鍵字語言照 D66，每一段的第一步是那一段的關鍵字。
+		for (const [language, keywords] of Object.entries(GHERKIN_KEYWORDS)) {
+			const parsed = parse((await exportGherkin(engine, { id: s.feature.id, language })).files[0]!.content)
+			expect(parsed.pickles.map(pickle => pickle.steps.map(step => [step.type, step.text])), language).toEqual(pickles.map(pickle => pickle.steps.map(step => [step.type, step.text])))
+			expect(parsed.document.feature!.children[1]!.scenario!.steps.map(step => step.keyword), language).toEqual([keywords.when, keywords.and, keywords.then])
+		}
+	})
+
+	it('follows the noun: a changed title shows in the next export, a deleted noun keeps its title, a missing one shows its ID (11 §2〔推得：D110、D250、D258〕)', async () => {
+		const engine = await openEngine()
+		const s = await shop(engine)
+		const current = (await engine.collection('noun').read(s.coupon.id))!
+		expect((await engine.collection('noun').update({ id: s.coupon.id, expectedRevision: current.revision, data: { ...current.data, title: '優惠券' } })).ok).toBe(true)
+		const renamed = (await exportGherkin(engine, { id: s.feature.id })).files[0]!.content
+		expect(renamed).toContain('    Given 購物車小計 100 元，優惠券 300 元\n')
+		expect(renamed).toContain('    And 優惠券留在購物車\n')
+		await softDelete(engine, 'noun', s.coupon.id)
+		expect((await exportGherkin(engine, { id: s.feature.id })).files[0]!.content).toContain('    And 優惠券留在購物車\n')
+		const missing = generateUuidV7()
+		const dangling = await createSemanticNode(engine, 'scenario', { title: '懸空', when: [{ text: [{ text: '用了' }, { ref: missing }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [s.feature.id] })
+		const content = (await exportGherkin(engine, { id: s.feature.id })).files[0]!.content
+		expect(content).toContain(`  @spec:id:${dangling.id}\n  @spec:demonstrates:${s.feature.id}\n  Scenario: 懸空\n    When 用了${missing}\n`)
+		expect(parse(content).pickles).toHaveLength(3)
+	})
+
+	it('refuses the export when a step refers to a Story whose title spans two lines, naming the Story (11 §2「一行」〔推得：D165、D250、D331〕)', async () => {
+		// Story 的 title 沒有一行的限制，步驟引用 Story 是種類不對（D110：寫入成功、validate 擋 merge），透過服務就寫得出來。
+		const engine = await openEngine()
+		const s = await shop(engine)
+		const story = await createSemanticNode(engine, 'story', { title: '顧客\n結帳', actor: '顧客', goal: '結帳', value: '拿到商品', motivates: [s.feature.id] })
+		const referring = await createSemanticNode(engine, 'scenario', { title: '引用 Story', when: [{ text: [{ text: '照' }, { ref: story.id }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [s.feature.id] })
+		const error = await refusal(exportGherkin(engine, { id: s.feature.id }))
+		expect(error).toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'semantic.invalid_value', path: '/when/0/text' })] })
+		const message = error.diagnostics[0]!.message
+		expect(message).toContain(referring.id)
+		expect(message).toContain(`the story ${story.id}, whose display text has a line break`)
+		expect(message).not.toContain('noun title')
+	})
+
+	it('checks the step as written out, noun title included, against the longer keywords of the language', async () => {
+		const engine = await openEngine()
+		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S' })
+		// ht 的 When 是「Lè 」；名詞的 title 以「sa a」開頭時，接起來的「Lè sa a …」會讀成 Then。
+		const noun = await createSemanticNode(engine, 'noun', { key: 'thing', title: 'sa a', definition: [{ text: 'D' }] })
+		const scenario = await createSemanticNode(engine, 'scenario', { title: 'S', when: [{ text: [{ ref: noun.id }, { text: ' fèt' }] }], then: [{ text: [{ text: 'y' }] }], demonstrates: [feature.id] })
+		const error = await refusal(exportGherkin(engine, { id: feature.id, language: 'ht' }))
+		expect(error).toMatchObject({ code: 'gherkin.ambiguous_step', diagnostics: [expect.objectContaining({ path: '/when/0/text' })] })
+		expect(error.diagnostics[0]!.message).toContain(scenario.id)
 	})
 })

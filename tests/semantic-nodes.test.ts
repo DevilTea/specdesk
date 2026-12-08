@@ -18,16 +18,17 @@ import {
 	updateSemanticNode,
 	type SemanticInput,
 } from '../src/platform/semantic/nodes'
-import { isValidStepOrder, SemanticValidationError, type StepKeyword } from '../src/platform/semantic/schema'
+import { SemanticValidationError } from '../src/platform/semantic/schema'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { makeStorageProject, NOTES } from './support/storage-project'
 
-// 驗收依據（P1-01、F-01，docs/plan/phase-1.md）：「步驟順序不合法、關係目標種類不對、重複關係在寫入時拒絕（D250）；寫入照 revision CAS；
+// 驗收依據（P1-01、F-01、F-06，docs/plan/phase-1.md）：「~~步驟順序不合法~~（F-06 (1)：D331 之後是三段步驟，`when`、`then` 至少一步）、
+// 關係目標種類不對、重複關係在寫入時拒絕（D250）；寫入照 revision CAS；
 // 寫到語意節點的變更集算 `semantic` 分類」；F-01 (1)「每條 Rule 一個檔案，檔名是 ID，帶 `parent`、`rank`；Feature 檔案沒有 Rule（D321）」、
 // (8)「Rule 可以帶 `derivedFrom`」、(10)「沒有 Contract 和 Clause；`constrains` 在 Rule 上，指向 Feature 或 Rule，不能指向自己的 `parent`；
 // `demonstrates` 指向 Rule、Feature（D336）」。變更集那一點在 platform-projects-semantic.test.ts。其他行為照 RFC：
 // - 11 §2（D165、D321、D336）：Story、Feature、Rule、Scenario 四種節點和欄位；關係和允許的目標種類（motivates Story → Feature；
-//   demonstrates Scenario → Rule、Feature；constrains Rule → Feature、Rule）；Gherkin 步驟 `Given* → When+ → Then+`、每一步一行。
+//   demonstrates Scenario → Rule、Feature；constrains Rule → Feature、Rule）；Scenario 的 `given`、`when`、`then` 三段步驟（D331）、每一步一行。
 // - D66：步驟關鍵字不帶語言。D69：每個節點都有不屬於規格的 `notes`。D84：Rule 的「不需要 UI」。
 // - D110、D250：目標不存在、已軟刪除不擋寫入；目標存在但種類不對、同一個關係重複在寫入時拒絕。Rule 的 `parent` 照 D110 不在寫入時檢查。
 // - 20 §2、§3、D57、D134：每個節點一個檔案、ID 由工具配發，呼叫端不能指定；`rank` 也由工具配發（11 §2〔推得：D321、D57〕）。D58：軟刪除。
@@ -60,8 +61,8 @@ async function refusal(promise: Promise<unknown>): Promise<SemanticValidationErr
 const story = (motivates: readonly string[], extra: Partial<SemanticInput['story']> = {}): SemanticInput['story'] => ({ title: '撰寫規格', actor: 'PM', goal: '寫下需求', value: '團隊有共同的依據', motivates, ...extra })
 const feature = (extra: Partial<SemanticInput['feature']> = {}): SemanticInput['feature'] => ({ title: '變更集', summary: '開、寫、merge', ...extra })
 const rule = (parent: string, extra: Partial<SemanticInput['rule']> = {}): SemanticInput['rule'] => ({ parent, statement: [{ text: '標題必填' }], ...extra })
-const steps = (...keywords: StepKeyword[]): SemanticInput['scenario']['steps'] => keywords.map((keyword, index) => ({ keyword, text: `第 ${index + 1} 步` }))
-const scenario = (demonstrates: readonly string[], extra: Partial<SemanticInput['scenario']> = {}): SemanticInput['scenario'] => ({ title: '開一個變更集', steps: steps('given', 'when', 'then'), demonstrates, ...extra })
+const step = (text: string) => ({ text: [{ text }] })
+const scenario = (demonstrates: readonly string[], extra: Partial<SemanticInput['scenario']> = {}): SemanticInput['scenario'] => ({ title: '開一個變更集', given: [step('第 1 步')], when: [step('第 2 步')], then: [step('第 3 步')], demonstrates, ...extra })
 
 /** 兩個 Feature（第一個有兩條 Rule）和一個 Story，當關係的目標。 */
 async function graph(engine: FileNativePersistence) {
@@ -99,7 +100,7 @@ describe('semantic node storage (11 §2, 20 §2, D57, D59, D134, D321)', () => {
 		expect((await rulesOf(engine, featureId)).map(item => item.id)).toEqual([ruleId, otherRuleId])
 		// 步驟以 JSON 儲存，關鍵字不帶語言（D66）；關係目標依 ID 排序，同樣的內容寫出同樣的位元組。
 		const read = await readSemanticNode(engine, 'scenario', created.id)
-		expect(read).toMatchObject({ kind: 'scenario', deleted: false, diagnostics: [], data: { steps: [{ keyword: 'given', text: '第 1 步' }, { keyword: 'when', text: '第 2 步' }, { keyword: 'then', text: '第 3 步' }], demonstrates: [featureId, ruleId].sort() } })
+		expect(read).toMatchObject({ kind: 'scenario', deleted: false, diagnostics: [], data: { given: [{ text: [{ text: '第 1 步' }] }], when: [{ text: [{ text: '第 2 步' }] }], then: [{ text: [{ text: '第 3 步' }] }], demonstrates: [featureId, ruleId].sort() } })
 		expect((await listSemanticNodes(engine, 'story')).map(item => item.id)).toEqual([storyId])
 	})
 
@@ -143,7 +144,8 @@ describe('semantic node storage (11 §2, 20 §2, D57, D59, D134, D321)', () => {
 			['semantic.required', '/parent'],
 			['semantic.required', '/rank'],
 		])
-		expect((await refusal(engine.collection('scenario').create({ title: 'S', steps: [{ keyword: 'then', text: 'x' }, { keyword: 'when', text: 'y' }], demonstrates: [missingId()] }))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.step_order' })])
+		// D331 之前的 `steps` 不再是欄位，直接寫進集合也一樣拒絕（F-06）。
+		expect((await refusal(engine.collection('scenario').create({ title: 'S', steps: [{ keyword: 'then', text: 'x' }, { keyword: 'when', text: 'y' }], demonstrates: [missingId()] }))).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.unknown_field', '/steps'], ['semantic.required', '/given'], ['semantic.required', '/when'], ['semantic.required', '/then']])
 		expect(await engine.collection('rule').list({ includeDeleted: true })).toEqual([])
 		expect(await engine.collection('scenario').list({ includeDeleted: true })).toEqual([])
 	})
@@ -161,11 +163,13 @@ describe('semantic node storage (11 §2, 20 §2, D57, D59, D134, D321)', () => {
 			['rule with empty constrains', createSemanticNode(engine, 'rule', rule(target, { constrains: [] })), [['semantic.required', '/constrains']]],
 			['rule with a kind field (11 §2: no kind in the file)', createSemanticNode(engine, 'rule', { ...rule(target), kind: 'clause' } as never), [['semantic.unknown_field', '/kind']]],
 			['scenario without demonstrates', createSemanticNode(engine, 'scenario', scenario([])), [['semantic.required', '/demonstrates']]],
-			['scenario with a two-line step', createSemanticNode(engine, 'scenario', scenario([target], { steps: [{ keyword: 'when', text: 'a\nb' }, { keyword: 'then', text: 'c' }] })), [['semantic.invalid_value', '/steps/0/text']]],
+			['scenario with a two-line step', createSemanticNode(engine, 'scenario', scenario([target], { when: [{ text: [{ text: 'a\nb' }] }], then: [{ text: [{ text: 'c' }] }] })), [['semantic.invalid_value', '/when/0/text/0/text']]],
 			['scenario with a two-line title', createSemanticNode(engine, 'scenario', scenario([target], { title: 'a\r\nb' })), [['semantic.invalid_value', '/title']]],
-			['scenario step with an English keyword', createSemanticNode(engine, 'scenario', scenario([target], { steps: [{ keyword: 'When' as never, text: 'a' }, { keyword: 'then', text: 'b' }] })), [['semantic.invalid_value', '/steps/0/keyword']]],
-			['scenario step with a Chinese keyword', createSemanticNode(engine, 'scenario', scenario([target], { steps: [{ keyword: '當' as never, text: 'a' }, { keyword: 'then', text: 'b' }] })), [['semantic.invalid_value', '/steps/0/keyword']]],
-			['scenario step with an And keyword', createSemanticNode(engine, 'scenario', scenario([target], { steps: [{ keyword: 'when', text: 'a' }, { keyword: 'and' as never, text: 'b' }, { keyword: 'then', text: 'c' }] })), [['semantic.invalid_value', '/steps/1/keyword']]],
+			// D331：步驟存在三段裡，沒有關鍵字欄位（11 §2〔推得：D331〕）。
+			['scenario step with a keyword field', createSemanticNode(engine, 'scenario', scenario([target], { when: [{ keyword: 'when', text: [{ text: 'a' }] } as never] })), [['semantic.unknown_field', '/when/0/keyword']]],
+			['scenario step written as plain text (only the batch write takes text)', createSemanticNode(engine, 'scenario', scenario([target], { then: [{ text: 'b' } as never] })), [['semantic.invalid_value', '/then/0/text']]],
+			['scenario step that is not an object', createSemanticNode(engine, 'scenario', scenario([target], { then: ['b' as never] })), [['semantic.invalid_value', '/then/0']]],
+			['scenario with the old steps list', createSemanticNode(engine, 'scenario', { title: 'S', steps: [{ keyword: 'when', text: 'a' }, { keyword: 'then', text: 'b' }], demonstrates: [target] } as never), [['semantic.unknown_field', '/steps'], ['semantic.required', '/when'], ['semantic.required', '/then']]],
 			['relation target that is not a UUIDv7', createSemanticNode(engine, 'story', story(['FEATURE-1'])), [['semantic.invalid_id', '/motivates/0']]],
 			['notes that are not text', createSemanticNode(engine, 'rule', rule(target, { notes: 3 as never })), [['semantic.invalid_value', '/notes']]],
 			['uiNotNeeded that is not a boolean', createSemanticNode(engine, 'rule', rule(target, { uiNotNeeded: 'yes' as never })), [['semantic.invalid_value', '/uiNotNeeded']]],
@@ -206,28 +210,56 @@ describe('semantic node storage (11 §2, 20 §2, D57, D59, D134, D321)', () => {
 	})
 })
 
-describe('Gherkin step order is refused at write time (11 §2, D250)', () => {
-	it('accepts Given* → When+ → Then+ and refuses every other order', async () => {
-		const { engine } = await openEngine()
+describe('Scenario steps are three sections: given, when, then (F-06 acceptance 1; 11 §2, D331)', () => {
+	// D331 之後 Gherkin 的 Given* → When+ → Then+ 就是三段的結構（11 §2〔推得：D331〕）：寫不出不合法的順序，所以沒有順序檢查；
+	// `when`、`then` 是空的照樣拒絕（11 §2「寫入時就拒絕的錯誤」）。
+	it('stores given, when and then, given possibly empty or left out, and has no keyword field or order check', async () => {
+		const { engine, root } = await openEngine()
 		const target = missingId()
-		const valid: StepKeyword[][] = [['when', 'then'], ['given', 'when', 'then'], ['given', 'given', 'when', 'when', 'then', 'then']]
-		const invalid: StepKeyword[][] = [[], ['given'], ['when'], ['then'], ['given', 'when'], ['given', 'then'], ['then', 'when'], ['when', 'given', 'then'], ['given', 'when', 'then', 'given'], ['when', 'then', 'when', 'then'], ['given', 'then', 'when', 'then']]
-		for (const keywords of valid) {
-			expect(isValidStepOrder(keywords), keywords.join(',')).toBe(true)
-			await createSemanticNode(engine, 'scenario', scenario([target], { steps: steps(...keywords) }))
+		const accepted: Partial<SemanticInput['scenario']>[] = [
+			{ given: [] },
+			{ given: undefined },
+			{ given: [step('甲'), step('乙')], when: [step('丙'), step('丁')], then: [step('戊'), step('己')] },
+		]
+		const ids: string[] = []
+		for (const extra of accepted) {
+			const data: Record<string, unknown> = { ...scenario([target]), ...extra }
+			if (extra.given === undefined && 'given' in extra) delete data.given
+			ids.push((await createSemanticNode(engine, 'scenario', data as SemanticInput['scenario'])).id)
 		}
-		for (const keywords of invalid) {
-			expect(isValidStepOrder(keywords), keywords.join(',')).toBe(false)
-			const error = await refusal(createSemanticNode(engine, 'scenario', scenario([target], { steps: steps(...keywords) })))
-			expect(error.diagnostics, keywords.join(',')).toEqual([expect.objectContaining({ code: 'semantic.step_order', path: '/steps' })])
+		// 省略的 `given` 存成空陣列：和寫空陣列存成同樣的位元組。
+		const bytes = await Promise.all(ids.slice(0, 2).map(id => readFile(join(root, 'semantic', 'scenarios', `${id}.json`), 'utf8')))
+		expect(bytes[0]!.replace(ids[0]!, '')).toBe(bytes[1]!.replace(ids[1]!, ''))
+		expect((await readSemanticNode(engine, 'scenario', ids[1]!))!.data.given).toEqual([])
+		// 存放格式只有一種寫法：直接寫進集合（不經過補 `given` 的服務）時，少了 `given` 是不合法的內容（11 §2〔推得：D331〕）。
+		const bare = { title: 'S', when: [step('丙')], then: [step('戊')], demonstrates: [target] }
+		expect((await refusal(engine.collection('scenario').create(bare))).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.required', '/given']])
+		// 直接寫入不收字串的步驟，訊息指向接受字串的批次寫入工具（和 `{ text: '…' }` 的提示相同，D324、D342）。
+		for (const [extra, path] of [[{ when: ['a'] }, '/when/0'], [{ then: 'b' }, '/then'], [{ when: [{ text: 'a' }] }, '/when/0/text']] as const) {
+			const [diagnostic] = (await refusal(createSemanticNode(engine, 'scenario', { ...scenario([target]), ...extra } as never))).diagnostics
+			expect(diagnostic, path).toMatchObject({ code: 'semantic.invalid_value', path })
+			expect(diagnostic!.message, path).toContain('write_semantic_nodes')
 		}
-		expect(await listSemanticNodes(engine, 'scenario')).toHaveLength(valid.length)
+		expect((await readSemanticNode(engine, 'scenario', ids[2]!))!.data).toMatchObject({ given: [step('甲'), step('乙')], when: [step('丙'), step('丁')], then: [step('戊'), step('己')] })
+		const refused: readonly [Partial<SemanticInput['scenario']> | Record<string, unknown>, readonly (readonly [string, string])[]][] = [
+			[{ when: [] }, [['semantic.required', '/when']]],
+			[{ then: [] }, [['semantic.required', '/then']]],
+			[{ when: undefined, then: undefined }, [['semantic.required', '/when'], ['semantic.required', '/then']]],
+			[{ given: step('甲') }, [['semantic.invalid_value', '/given']]],
+		]
+		for (const [extra, expected] of refused) {
+			const data: Record<string, unknown> = { ...scenario([target]), ...extra }
+			for (const [key, value] of Object.entries(extra)) if (value === undefined) delete data[key]
+			const error = await refusal(createSemanticNode(engine, 'scenario', data as SemanticInput['scenario']))
+			expect(error.diagnostics.map(item => [item.code, item.path]), JSON.stringify(extra)).toEqual(expected)
+		}
+		expect(await listSemanticNodes(engine, 'scenario')).toHaveLength(accepted.length)
 	})
 
-	it('refuses an update that breaks the order and leaves the stored Scenario as it was', async () => {
+	it('refuses an update that empties when and leaves the stored Scenario as it was', async () => {
 		const { engine } = await openEngine()
 		const created = await createSemanticNode(engine, 'scenario', scenario([missingId()]))
-		await refusal(updateSemanticNode(engine, 'scenario', { id: created.id, expectedRevision: created.revision, data: scenario(created.data.demonstrates, { steps: steps('then', 'when') }) }))
+		await refusal(updateSemanticNode(engine, 'scenario', { id: created.id, expectedRevision: created.revision, data: scenario(created.data.demonstrates, { when: [] }) }))
 		expect((await readSemanticNode(engine, 'scenario', created.id))!.revision).toBe(created.revision)
 	})
 })
@@ -431,7 +463,7 @@ describe('semantic writes follow revision CAS (20 §7, D134)', () => {
 		const created = await createSemanticNode(engine, 'scenario', scenario([missingId()]))
 		const updated = await updateSemanticNode(engine, 'scenario', { id: created.id, expectedRevision: created.revision, data: scenario(created.data.demonstrates, { title: '第二版' }) })
 		if (!updated.ok) throw new Error('unexpected conflict')
-		const invalid = { title: '', steps: [{ keyword: 'then', text: 'x' }], demonstrates: [] }
+		const invalid = { title: '', when: [], then: [{ text: [{ text: 'x' }] }], demonstrates: [] }
 		expect(await engine.collection('scenario').update({ id: created.id, expectedRevision: created.revision, data: invalid })).toEqual({ ok: false, conflict: { code: 'revision_conflict', currentRevision: updated.revision } })
 		expect(await updateSemanticNode(engine, 'scenario', { id: created.id, expectedRevision: created.revision, data: invalid as never })).toEqual({ ok: false, conflict: { code: 'revision_conflict', currentRevision: updated.revision } })
 	})
@@ -508,7 +540,9 @@ describe('titles and step text are a single line (11 §2, D165, D253)', () => {
 			const label = JSON.stringify(line)
 			expect((await refusal(createSemanticNode(engine, 'feature', feature({ title: `第一行${line}第二行` })))).diagnostics, label).toEqual(at('/title'))
 			expect((await refusal(createSemanticNode(engine, 'scenario', scenario([f.id], { title: `A${line}B` })))).diagnostics, label).toEqual(at('/title'))
-			expect((await refusal(createSemanticNode(engine, 'scenario', scenario([f.id], { steps: [{ keyword: 'when', text: `a${line}b` }, { keyword: 'then', text: 'c' }] })))).diagnostics, label).toEqual(at('/steps/0/text'))
+			expect((await refusal(createSemanticNode(engine, 'scenario', scenario([f.id], { when: [{ text: [{ text: `a${line}b` }] }], then: [{ text: [{ text: 'c' }] }] })))).diagnostics, label).toEqual(at('/when/0/text/0/text'))
+			// 每一段、每一個文字片段都檢查（F-06 驗收 4；11 §2「一行」〔推得：D165、D331〕）。
+			expect((await refusal(createSemanticNode(engine, 'scenario', scenario([f.id], { given: [{ text: [{ text: 'a' }, { ref: missingId() }, { text: `${line}b` }] }] })))).diagnostics, label).toEqual(at('/given/0/text/2/text'))
 		}
 		// summary、statement 和 notes 可以有好幾行。
 		const multi = await createSemanticNode(engine, 'feature', { title: 'F', summary: '一\n二' })

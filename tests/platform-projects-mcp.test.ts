@@ -644,11 +644,11 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(readerTools).not.toContain('write_semantic_nodes')
 
 			const changeSetId = (await tool(client, 'open_change_set', { title: '語意規格' })).body.changeSet.id as string
-			const steps = [{ keyword: 'when', text: '送出表單' }, { keyword: 'then', text: '看到結果' }]
+			const steps = { when: [{ text: [{ text: '送出表單' }] }], then: [{ text: [{ text: '看到結果' }] }] }
 			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [
 				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '表單', summary: '送出表單' } },
 				{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '標題必填' } },
-				{ op: 'create', kind: 'scenario', data: { title: '送出', steps, demonstrates: ['tmp:r'] } },
+				{ op: 'create', kind: 'scenario', data: { title: '送出', ...steps, demonstrates: ['tmp:r'] } },
 			] })
 			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true, changeSet: { writeSequence: 1 }, aliases: { 'tmp:f': expect.any(String), 'tmp:r': expect.any(String) } } })
 			expect(written.body.validation).toEqual([])
@@ -696,7 +696,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			// P1-04（D110）：目標不存在的引用照樣寫得進去；validate 回報 error（merge 會被擋），MCP 和 HTTP 是同一份結果。
 			expect((await tool(readerClient, 'validate_change_set', { changeSetId })).body).toEqual({ diagnostics: [], summary: { errors: 0, warnings: 0, advisories: 0 }, mergeBlocked: false })
 			const missing = generateUuidV7()
-			const dangling = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '懸空', steps, demonstrates: [missing] } }] })
+			const dangling = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '懸空', ...steps, demonstrates: [missing] } }] })
 			// 24 §1：寫入成功，其他檢查結果附在回應的診斷裡（只看這一批寫到的資源）。
 			expect(dangling, JSON.stringify(dangling.body)).toMatchObject({ isError: false, body: { written: true, validation: [{ level: 'error', code: 'validation.target_missing', target: missing, path: '/demonstrates/0' }] } })
 			const validation = await tool(readerClient, 'validate_change_set', { changeSetId })
@@ -721,11 +721,11 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		try {
 			expect(await toolNames(readerClient)).toEqual(expect.arrayContaining(['get_changes', 'get_impact']))
 			const changeSetId = (await tool(client, 'open_change_set', { title: 'Impact' })).body.changeSet.id as string
-			const steps = [{ keyword: 'when', text: '送出' }, { keyword: 'then', text: '看到' }]
+			const steps = { when: [{ text: [{ text: '送出' }] }], then: [{ text: [{ text: '看到' }] }] }
 			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [
 				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '表單', summary: '送出表單' } },
 				{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '標題必填' } },
-				{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '送出', steps, demonstrates: ['tmp:r'] } },
+				{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '送出', ...steps, demonstrates: ['tmp:r'] } },
 			] })
 			const [featureId, ruleId, scenarioId] = (['tmp:f', 'tmp:r', 'tmp:s'] as const).map(alias => written.body.aliases[alias] as string)
 
@@ -781,10 +781,10 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(await tool(client, 'create_fixture', { changeSetId, name: 'x', value: 1, partitionId: generateUuidV7() })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 			expect(await tool(semanticClient, 'create_fixture', { changeSetId, name: 'x', value: 1 })).toMatchObject({ isError: true, body: { code: 'auth.scope_denied', requiredKeys: ['fixture.write'] } })
 
-			const steps = [{ keyword: 'given', text: '有三個專案' }, { keyword: 'when', text: '打開列表' }, { keyword: 'then', text: '看到三個' }]
+			const steps = { given: [{ text: [{ text: '有三個專案' }] }], when: [{ text: [{ text: '打開列表' }] }], then: [{ text: [{ text: '看到三個' }] }] }
 			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [
 				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '專案列表', summary: '列出專案' } },
-				{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '列出', steps, demonstrates: ['tmp:f'], fixtures: [fixtureId] } },
+				{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '列出', ...steps, demonstrates: ['tmp:f'], fixtures: [fixtureId] } },
 			] })
 			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true, validation: [] } })
 			const scenarioId = written.body.aliases['tmp:s'] as string

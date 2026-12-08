@@ -5,6 +5,7 @@ import type { FileNativePersistence, ResourceWriteResult, StoredResource } from 
 import { normalizeFragments, stripOutputFields, type Fragment } from './fragments'
 import { compareRules, rankBetween } from './rule-rank'
 import {
+	mapFragmentSlots,
 	RULE_PARENT_FIELD,
 	SemanticValidationError,
 	validateSemanticData,
@@ -24,7 +25,8 @@ import {
  *   （讀到的內容原樣寫回可以），不同時拒絕（`semantic.position_changed`）。這裡的單一寫入只把新的 Rule 加在同一個 Feature 的最後；
  *   指定位置、搬移和重新配發排序鍵在批次寫入。
  * - **正規化**：關係目標依 ID 排序（目標是集合，順序沒有意義；spec-tool 也排序），所以同樣的內容寫出同樣的位元組；
- *   `uiNotNeeded: false` 等於沒有寫。重複的目標不合併，照 D250 拒絕。片段陣列（Rule 的 `statement`、名詞的 `definition`，F-03）相鄰的
+ *   `uiNotNeeded: false` 等於沒有寫，Scenario 省略的 `given` 存成空陣列。重複的目標不合併，照 D250 拒絕。片段陣列（Rule 的
+ *   `statement`、名詞的 `definition`，F-03；Scenario 每一步的 `text`，F-06）相鄰的
  *   文字片段合併、空字串的片段拿掉，引用片段上讀取的輸出欄位忽略（21 §2〔推得：D258、D324〕）。這裡只收片段陣列：字串加上
  *   `{{ref:…}}` 的寫法只在 MCP 批次寫入的輸入邊界轉換（`batch.ts`，D342）。診斷的 `path` 一律對應呼叫端寫的位置：內容本身的檢查在排序和合併之前做，儲存引擎回報的關係種類錯誤換回
  *   排序前的位置。
@@ -35,7 +37,7 @@ export type SemanticInput = Readonly<{
 	story: SemanticData['story']
 	feature: SemanticData['feature']
 	rule: Omit<SemanticData['rule'], 'parent' | 'rank' | 'uiNotNeeded'> & Readonly<{ parent?: string; rank?: string; uiNotNeeded?: boolean }>
-	scenario: SemanticData['scenario']
+	scenario: Omit<SemanticData['scenario'], 'given'> & Readonly<{ given?: SemanticData['scenario']['given'] }>
 	noun: SemanticData['noun']
 }>
 
@@ -204,13 +206,14 @@ function prepareWith(kind: SemanticResourceKind, input: unknown, current: Readon
 		if (issues.length > 0) throw new SemanticValidationError('The Rule\'s position cannot be written as given.', issues)
 		if (data.uiNotNeeded === false) delete data.uiNotNeeded
 	}
-	// 片段陣列（F-03，`fragments.ts`）：讀取時加在引用片段上的輸出欄位忽略（21 §2：讀到的內容可以原樣寫回）。
-	const fragmentField = FRAGMENT_FIELDS[kind]
-	if (fragmentField !== undefined && Object.hasOwn(data, fragmentField)) data[fragmentField] = stripOutputFields(data[fragmentField])
+	// 片段陣列（F-03、F-06，`fragments.ts`）：讀取時加在引用片段上的輸出欄位忽略（21 §2：讀到的內容可以原樣寫回）。
+	Object.assign(data, mapFragmentSlots(kind, data, stripOutputFields))
+	// 寫入時省略的 `given` 等於空陣列（11 §2〔推得：D331〕）：在檢查之前補上，存檔一定有三段，省略和寫空陣列存成同樣的位元組。
+	if (kind === 'scenario' && !Object.hasOwn(data, 'given')) data.given = []
 	const local = validateSemanticData(kind, data)
 	if (local.length > 0) throw new SemanticValidationError(`The ${kind} is not valid.`, local)
 	// 片段陣列的正規化（21 §2〔推得：D324〕）：檢查過之後才合併，片段的位置不變，診斷的位置照呼叫端寫的。
-	if (fragmentField !== undefined) data[fragmentField] = normalizeFragments(data[fragmentField] as readonly Fragment[])
+	Object.assign(data, mapFragmentSlots(kind, data, value => normalizeFragments(value as readonly Fragment[])))
 	// 關係目標排序，記下每個位置原本在哪裡。
 	const orders = new Map<string, readonly number[]>()
 	for (const relation of ['motivates', 'demonstrates', 'constrains', 'derivedFrom']) {
@@ -227,9 +230,6 @@ function prepareWith(kind: SemanticResourceKind, input: unknown, current: Readon
 	}
 	return { data: data as JsonObject, remap }
 }
-
-/** 存片段陣列的欄位（F-03；11 §2、21 §2）：Rule 的 `statement`、名詞的 `definition`。 */
-export const FRAGMENT_FIELDS: Readonly<Partial<Record<SemanticResourceKind, string>>> = Object.freeze({ rule: 'statement', noun: 'definition' })
 
 /**
  * Rule 的 `parent`、`rank`（檔頭「Rule 的位置」）：工具給的值優先；改寫時沒有給就沿用目前的值。呼叫端在內容裡寫的值要和最後的值

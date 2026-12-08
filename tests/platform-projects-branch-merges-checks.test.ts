@@ -35,7 +35,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		const scenarioId = generateUuidV7()
 		const featureId = generateUuidV7()
 		const missing = generateUuidV7()
-		const scenario = (target: string) => resourceJsonBytes({ id: scenarioId, title: '送出', steps: [{ keyword: 'when', text: '送出' }, { keyword: 'then', text: '看到結果' }], demonstrates: [target] })
+		const scenario = (target: string) => resourceJsonBytes({ id: scenarioId, title: '送出', given: [], when: [{ text: [{ text: '送出' }] }], then: [{ text: [{ text: '看到結果' }] }], demonstrates: [target] })
 		pushTo(h.remote, 'main', (workTree) => {
 			mkdirSync(join(workTree, '.specdesk/semantic/scenarios'), { recursive: true })
 			mkdirSync(join(workTree, '.specdesk/semantic/features'), { recursive: true })
@@ -113,7 +113,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		git(h.remote.workTree, 'fetch', '-q', 'origin')
 		git(h.remote.workTree, 'push', '-q', '--force', 'origin', `origin/main:refs/heads/${RELEASE}`)
 		pushTo(h.remote, 'main', workTree => rmSync(join(workTree, file)), 'delete the Rule on main outside specdesk')
-		await semanticOn(h, RELEASE, async () => ({ operations: [{ op: 'create', kind: 'scenario', data: { title: '送出', steps: [{ keyword: 'when', text: '送出' }, { keyword: 'then', text: '看到結果' }], demonstrates: [ruleId] } }] }))
+		await semanticOn(h, RELEASE, async () => ({ operations: [{ op: 'create', kind: 'scenario', data: { title: '送出', when: [{ text: [{ text: '送出' }] }], then: [{ text: [{ text: '看到結果' }] }], demonstrates: [ruleId] } }] }))
 		const before = remoteHead(h.remote, 'main')
 		const refused = await refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)) as BranchMergeError
 		expect(refused.diagnostics).toEqual([

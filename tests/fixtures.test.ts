@@ -45,7 +45,7 @@ async function setup() {
 
 const scenario = (fixtures?: readonly string[], demonstrates: readonly string[] = [newId()]): SemanticInput['scenario'] => ({
 	title: '登入後看到專案列表',
-	steps: [{ keyword: 'given', text: '有三個專案' }, { keyword: 'when', text: '登入' }, { keyword: 'then', text: '看到三個專案' }],
+	given: [{ text: [{ text: '有三個專案' }] }], when: [{ text: [{ text: '登入' }] }], then: [{ text: [{ text: '看到三個專案' }] }],
 	demonstrates,
 	...(fixtures ? { fixtures } : {}),
 })

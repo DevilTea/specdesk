@@ -50,7 +50,7 @@ async function refusal(promise: Promise<unknown>): Promise<SemanticBatchError> {
 /** 用 ID 讀一個節點，只取找到的那一個（讀取略過的檔案另外測）。 */
 const nodeById = async (engine: FileNativePersistence, id: string) => (await readSemanticNodeById(engine, id)).view
 
-const steps = [{ keyword: 'when' as const, text: '送出' }, { keyword: 'then' as const, text: '看到結果' }]
+const steps = { when: [{ text: [{ text: '送出' }] }], then: [{ text: [{ text: '看到結果' }] }] }
 const missingId = () => createUuidV7Generator()()
 
 /** Feature A（兩條 Rule）、Feature B（一條 Rule）。 */
@@ -87,7 +87,7 @@ describe('semantic batch writes (P1-03; 24 §1, D67, D250)', () => {
 		const { engine, root } = await openEngine()
 		const result = await applySemanticBatch(engine, batch([
 			// Scenario 寫在前面：代號在交易一開始就配發，關係的目標可以是後面才建立的節點。
-			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '送出表單', steps, demonstrates: ['tmp:rule-title', 'tmp:f'] } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '送出表單', ...steps, demonstrates: ['tmp:rule-title', 'tmp:f'] } },
 			// Rule 的 parent 也可以寫在 Feature 建立之前（24 §1：代號可以寫在任何寫內部 ID 的地方）。
 			{ op: 'create', kind: 'rule', alias: 'tmp:rule-title', data: { parent: 'tmp:f', statement: '標題必填' } },
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '表單', summary: '送出表單' } },
@@ -146,9 +146,9 @@ describe('semantic batch writes (P1-03; 24 §1, D67, D250)', () => {
 		const step = await refusal(applySemanticBatch(engine, batch([
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
 			{ op: 'update', id: g.a1, data: { statement: '改過' } },
-			{ op: 'create', kind: 'scenario', data: { title: 'S', steps: [{ keyword: 'then', text: 'x' }, { keyword: 'when', text: 'y' }], demonstrates: ['tmp:f'] } },
+			{ op: 'create', kind: 'scenario', data: { title: 'S', when: ['y'], then: [], demonstrates: ['tmp:f'] } },
 		], await revisionsOf(engine, g.a1))))
-		expect(step).toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'semantic.step_order', path: '/operations/2/data/steps' })] })
+		expect(step).toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'semantic.required', path: '/operations/2/data/then' })] })
 		// 種類不對是儲存引擎在寫入時檢查的（跨資源）：同樣整批不寫。
 		const kind = await refusal(applySemanticBatch(engine, batch([
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
@@ -162,7 +162,7 @@ describe('semantic batch writes (P1-03; 24 §1, D67, D250)', () => {
 	it('checks a forward alias reference against the whole batch: a relation to a node created later of the wrong kind is refused', async () => {
 		const { engine } = await openEngine()
 		const refused = await refusal(applySemanticBatch(engine, batch([
-			{ op: 'create', kind: 'scenario', data: { title: 'S', steps, demonstrates: ['tmp:story'] } },
+			{ op: 'create', kind: 'scenario', data: { title: 'S', ...steps, demonstrates: ['tmp:story'] } },
 			{ op: 'create', kind: 'story', alias: 'tmp:story', data: { title: 'T', actor: 'A', goal: 'G', value: 'V', motivates: [missingId()] } },
 		])))
 		expect(refused.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/operations/0/data/demonstrates/0' })])
@@ -368,7 +368,7 @@ describe('the position of a Rule: place, move and rank (11 §2, 24 §1, D321)', 
 	it('moves only live Rules, and refuses a place that is the Rule itself or a move with nothing to do', async () => {
 		const { engine } = await openEngine()
 		const g = await graph(engine)
-		const s = await createSemanticNode(engine, 'scenario', { title: 'S', steps, demonstrates: [g.a1] })
+		const s = await createSemanticNode(engine, 'scenario', { title: 'S', ...steps, demonstrates: [g.a1] })
 		const revisions = await revisionsOf(engine, g.a1)
 		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'move', id: g.a.id, parent: g.b.id }])))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.invalid_move' })] })
 		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'move', id: s.id, parent: g.b.id }])))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.invalid_move' })] })
@@ -541,7 +541,7 @@ describe('crash recovery (20 §7)', () => {
 		})
 		await applySemanticBatch(crashing, batch([
 			{ op: 'move', id: g.a2, parent: g.b.id },
-			{ op: 'create', kind: 'scenario', data: { title: 'S', steps, demonstrates: [g.a2] } },
+			{ op: 'create', kind: 'scenario', data: { title: 'S', ...steps, demonstrates: [g.a2] } },
 		], await revisionsOf(engine, g.a2))).catch(() => undefined)
 		await image.restore()
 		const reopened = project.open(project.repo, { collections: PRODUCT_RESOURCE_COLLECTIONS })

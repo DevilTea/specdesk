@@ -45,7 +45,7 @@ afterEach(async () => {
 const newId = createUuidV7Generator()
 
 const feature = (title = '變更集'): SemanticInput['feature'] => ({ title, summary: '開、寫、merge' })
-const scenario = (demonstrates: readonly string[], title = '開一個變更集'): SemanticInput['scenario'] => ({ title, steps: [{ keyword: 'when', text: '開' }, { keyword: 'then', text: '看到' }], demonstrates })
+const scenario = (demonstrates: readonly string[], title = '開一個變更集'): SemanticInput['scenario'] => ({ title, when: [{ text: [{ text: '開' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates })
 
 async function setup() {
 	const project = await makeStorageProject(cleanup)
@@ -722,6 +722,35 @@ describe('fragment references in impact (F-03; 21 §5, D147, D324, D340)', { tim
 		// 名詞的引用方改了，不讓它引用的名詞受影響（引用存在來源上，21 §1）。
 		await editNoun(root, amount, data => ({ ...data, definition: [{ text: '改寫的定義，還是引用 ' }, { ref: coupon }] }) as JsonObject)
 		expect((await compare(repo, notesOnly, commit(repo, 'change amount'))).affectedIds).toEqual([])
+	})
+
+	it('affects the Scenarios whose steps refer to a changed noun, and nobody for its notes (F-06 acceptance 5; D147, 21 §2)', async () => {
+		const { engine, root, repo } = await setup()
+		const ids = await graph(engine)
+		const coupon = (await createSemanticNode(engine, 'noun', noun('coupon'))).id
+		const other = (await createSemanticNode(engine, 'noun', noun('other'))).id
+		// 同一個名詞在好幾步、好幾段出現，Scenario 只列一次，位置是第一次出現的片段。
+		const referring = (await createSemanticNode(engine, 'scenario', { title: '用折價券結帳', given: [{ text: [{ text: '有一張' }, { ref: coupon }] }], when: [{ text: [{ text: '結帳' }] }], then: [{ text: [{ ref: coupon }, { text: '用掉了' }] }], demonstrates: [ids.featureId] })).id
+		const unrelated = (await createSemanticNode(engine, 'scenario', { title: '用別的', when: [{ text: [{ text: '用' }, { ref: other }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [ids.featureId] })).id
+		let at = commit(repo, 'base')
+		for (const [what, change] of [
+			['key', (data: JsonObject) => ({ ...data, key: 'voucher' })],
+			['title', (data: JsonObject) => ({ ...data, title: '折價券' })],
+			['definition', (data: JsonObject) => ({ ...data, definition: [{ text: '可以折抵的券' }] })],
+		] as const) {
+			await editNoun(root, coupon, change)
+			const next = commit(repo, `change ${what}`)
+			const { affected, affectedIds } = await compare(repo, at, next)
+			expect(affectedIds, what).toEqual([referring])
+			expect(affected[0], what).toMatchObject({ kind: 'scenario', file: `semantic/scenarios/${referring}.json`, via: [{ changed: coupon, relation: 'step.ref', category: 'structural', path: '/given/0/text/1/ref', direction: 'referrer' }] })
+			at = next
+		}
+		await editNoun(root, coupon, data => ({ ...data, notes: '只是備註' }))
+		expect((await compare(repo, at, commit(repo, 'notes only'))).affectedIds).toEqual([])
+		// 另一個名詞改了，只有引用它的 Scenario 受影響。
+		await editNoun(root, other, data => ({ ...data, title: '別的' }))
+		const before = git(repo, 'rev-parse', 'HEAD').trim()
+		expect((await compare(repo, before, commit(repo, 'change other'))).affectedIds).toEqual([unrelated])
 	})
 
 	it('counts adding, removing or reordering a reference as a change to the referring Rule', async () => {

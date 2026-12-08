@@ -254,7 +254,7 @@ describe.each(TEST_DATABASE_KINDS)('example data in change sets on %s', { timeou
 		const fixture = await h.fixtures.create(h.projectId, opened.id, { name: '三個專案', value: [1, 2, 3] }, qa)
 		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '專案列表', summary: '列出專案' } },
-			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '列出專案', steps: [{ keyword: 'given', text: '有三個專案' }, { keyword: 'when', text: '打開列表' }, { keyword: 'then', text: '看到三個' }], demonstrates: ['tmp:f'], fixtures: [fixture.fixture.id] } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '列出專案', given: [{ text: [{ text: '有三個專案' }] }], when: [{ text: [{ text: '打開列表' }] }], then: [{ text: [{ text: '看到三個' }] }], demonstrates: ['tmp:f'], fixtures: [fixture.fixture.id] } },
 		] }, qa)
 		const scenarioId = written.aliases['tmp:s']!
 		expect(written.validation).toEqual([])
@@ -269,7 +269,7 @@ describe.each(TEST_DATABASE_KINDS)('example data in change sets on %s', { timeou
 		const rewritten = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: scenarioId, data: { ...node.node.data, title: '列出所有專案' } }], expectedRevisions: { [scenarioId]: node.resource.revision } }, qa)
 		expect(rewritten.validation.map(item => [item.level, item.code, item.path])).toEqual([['warning', 'validation.target_deleted', '/fixtures/0']])
 		// 引用不存在的範例資料：寫入成功，merge 被擋（D110）。
-		const missing = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'create', kind: 'scenario', data: { title: '另一個', steps: [{ keyword: 'when', text: 'a' }, { keyword: 'then', text: 'b' }], demonstrates: [written.aliases['tmp:f']!], fixtures: [generateUuidV7()] } }] }, qa)
+		const missing = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'create', kind: 'scenario', data: { title: '另一個', when: [{ text: [{ text: 'a' }] }], then: [{ text: [{ text: 'b' }] }], demonstrates: [written.aliases['tmp:f']!], fixtures: [generateUuidV7()] } }] }, qa)
 		expect(missing.validation.map(item => [item.level, item.code])).toEqual([['error', 'validation.target_missing']])
 		expect((await h.semantic.validate(h.projectId, opened.id, qa)).mergeBlocked).toBe(true)
 	})
@@ -316,7 +316,7 @@ describe.each(TEST_DATABASE_KINDS)('example data in change sets on %s', { timeou
 		// Scenario 的 fixtures 寫了這一批的 Feature 的代號：寫入成功，回應的診斷說出呼叫端寫的代號和 21 §2。
 		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
-			{ op: 'create', kind: 'scenario', data: { title: 'S', steps: [{ keyword: 'when', text: 'a' }, { keyword: 'then', text: 'b' }], demonstrates: ['tmp:f'], fixtures: ['tmp:f'] } },
+			{ op: 'create', kind: 'scenario', data: { title: 'S', when: [{ text: [{ text: 'a' }] }], then: [{ text: [{ text: 'b' }] }], demonstrates: ['tmp:f'], fixtures: ['tmp:f'] } },
 		] }, qa)
 		expect(written.validation).toEqual([expect.objectContaining({ level: 'error', code: 'validation.target_kind', path: '/fixtures/0', message: expect.stringMatching(/21 §2.*is tmp:f of this batch\.$/u) })])
 

@@ -100,7 +100,7 @@ const CONTRADICTORY = ROLE_TABLE([{ id: 'admin', when: { role: 'admin' }, then: 
 /** 什麼都沒說的表：每個組合都宣告成不可能，沒有規則（0 個可能的組合，沒有缺口也沒有矛盾）。 */
 const EMPTY = { ...ROLE_TABLE([]), infeasible: [{ when: {}, why: '還沒決定' }] } as DecisionTable
 
-const steps = [{ keyword: 'when' as const, text: '開門' }, { keyword: 'then' as const, text: '門是開的' }]
+const steps = { when: [{ text: [{ text: '開門' }] }], then: [{ text: [{ text: '門是開的' }] }] }
 
 /** 一份涵蓋每一種依據和缺口的規格（tmp 代號 → ID）。 */
 async function fixture(engine: FileNativePersistence, model: Model = doorModel()): Promise<Record<string, string>> {
@@ -129,8 +129,8 @@ async function fixture(engine: FileNativePersistence, model: Model = doorModel()
 		// 共用政策 Feature 的 Rule（D336：原本的 Clause 改寫成 Rule），用 constrains 連到門禁。
 		{ op: 'create', kind: 'feature', alias: 'tmp:c', data: { title: '門的政策', summary: '關門' } },
 		rule('tmp:clause', { anchors: [anchor(L, 'invariant', { event: 'close' })], constrains: ['tmp:f'] }, 'tmp:c'),
-		{ op: 'create', kind: 'scenario', alias: 'tmp:walks', data: { title: '開門再鎖上', steps, demonstrates: ['tmp:scenario', 'tmp:several', 'tmp:f'], eventPath: { lifecycleId: L, events: ['open', 'lock'] } } },
-		{ op: 'create', kind: 'scenario', alias: 'tmp:blocked', data: { title: '直接鎖上', steps, demonstrates: ['tmp:blockedScenario'], eventPath: { lifecycleId: L, events: ['lock'] } } },
+		{ op: 'create', kind: 'scenario', alias: 'tmp:walks', data: { title: '開門再鎖上', ...steps, demonstrates: ['tmp:scenario', 'tmp:several', 'tmp:f'], eventPath: { lifecycleId: L, events: ['open', 'lock'] } } },
+		{ op: 'create', kind: 'scenario', alias: 'tmp:blocked', data: { title: '直接鎖上', ...steps, demonstrates: ['tmp:blockedScenario'], eventPath: { lifecycleId: L, events: ['lock'] } } },
 	]
 	return (await applySemanticBatch(engine, { operations })).aliases
 }

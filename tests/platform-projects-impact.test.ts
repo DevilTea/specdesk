@@ -170,7 +170,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic diff and impact of change sets on %
 		}
 		const ranks: Record<string, string> = { [ids.r0]: 'a2', [ids.r1]: 'a4' }
 		const writeRule = (workspace: string, id: string, statement: string) => write(workspace, `semantic/rules/${id}.json`, { id, parent: ids.featureId, rank: ranks[id]!, statement: [{ text: statement }] })
-		const scenarioFile = (id: string, demonstrates: string) => ({ id, title: `示範 ${demonstrates.slice(-4)}`, steps: [{ keyword: 'when', text: '開' }, { keyword: 'then', text: '看到' }], demonstrates: [demonstrates] })
+		const scenarioFile = (id: string, demonstrates: string) => ({ id, title: `示範 ${demonstrates.slice(-4)}`, given: [], when: [{ text: [{ text: '開' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [demonstrates] })
 		return {
 			ids,
 			writeRule,
@@ -282,7 +282,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic diff and impact of change sets on %
 		// 目標分支改了 sf 的標題（別的檔案，沒有衝突），同步進來。
 		await pushToRemote(h.remote, async (workspace) => {
 			const path = join(workspace, 'semantic', 'scenarios', `${s.ids.sf}.json`)
-			await writeFile(path, resourceJsonBytes({ id: s.ids.sf, title: '目標分支改了標題', steps: [{ keyword: 'when', text: '開' }, { keyword: 'then', text: '看到' }], demonstrates: [s.ids.featureId] }))
+			await writeFile(path, resourceJsonBytes({ id: s.ids.sf, title: '目標分支改了標題', given: [], when: [{ text: [{ text: '開' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [s.ids.featureId] }))
 		})
 		await h.fetcher.fetchNow(h.projectId)
 		const synced = await h.service.get(h.projectId, opened.id, pm)

@@ -15,9 +15,12 @@ import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './
 import { resolveName } from './names'
 import { compareRules } from './rule-rank'
 import {
+	fragmentSlots,
 	LIFECYCLE_RESOURCE_KIND,
+	mapFragmentSlots,
 	RULE_PARENT_FIELD,
 	SEMANTIC_RESOURCE_KINDS,
+	type ScenarioSection,
 	type SemanticResourceKind,
 	type SemanticStoredKind,
 } from './schema'
@@ -47,7 +50,8 @@ import {
  *   `data.statement`、`data.definition` 的引用片段另外帶 `kind`、`key`、`display`、`status`（寫回時忽略），節點另外帶顯示字串
  *   `statementText`、`definitionText`。大綱（Feature 底下的 Rule）、讀 Feature 時的 `rules` 和搜尋回傳顯示字串，不回傳片段陣列；
  *   搜尋比對顯示字串，所以文字片段和引用目標的顯示文字都比對得到（D324 修訂 D272）。Rule 的 title（`resource.title`）是它被引用時
- *   的顯示文字：顯示字串的第一行，截短。顯示只在讀取時算，不存檔。
+ *   的顯示文字：顯示字串的第一行，截短。顯示只在讀取時算，不存檔。Scenario 的步驟（F-06）一樣：用 ID 讀到的 Scenario，每一步 `text`
+ *   的引用片段帶顯示欄位，節點另外帶 `stepsText`（依段落的顯示字串）；搜尋比對每一步的顯示字串，位置是那一步的 `text`。
  * - **名詞**（F-02；24 §1「基礎重構之後的批次寫入」〔推得：D321〕的資源種類）：用 ID 讀得到；也可以用 `key` 讀（{@link readSemanticNodeByKey}，
  *   24 §1「讀寫工具接受和回傳名稱」，只看沒有刪除的名詞，D341）。大綱在 Scenario 之後列出名詞（`key`、`title`）；搜尋也找 `key`、
  *   `title` 和 `definition` 的文字（不分大小寫）。
@@ -107,6 +111,18 @@ export const MAX_SEARCH_LIMIT = 200
 export type SemanticResourceRef = Readonly<{ kind: SemanticStoredKind; id: string; revision: ResourceRevision; deleted: boolean; title: string }>
 
 /** Feature 底下的一條 Rule（讀 Feature 和大綱用）。`deleted` 是 Rule 自己的刪除標記。 */
+/** Scenario 每一步的顯示字串（F-06），依段落、照步驟的順序；格式不對的步驟（繞過服務的檔案）是空字串。 */
+export type ScenarioStepsText = Readonly<Record<ScenarioSection, readonly string[]>>
+
+/** Scenario 每一步的顯示字串（要先 `load` 它的步驟）。 */
+function scenarioStepsText(data: JsonObject, display: FragmentDisplay): ScenarioStepsText {
+	const section = (name: ScenarioSection) => {
+		const list = data[name]
+		return Array.isArray(list) ? list.map(step => isRecord(step) ? display.show(step.text).text : '') : []
+	}
+	return { given: section('given'), when: section('when'), then: section('then') }
+}
+
 export type RuleSummary = Readonly<{ id: string; revision: ResourceRevision; rank: string; statement: string; deleted?: true; constrains?: readonly string[]; uiNotNeeded?: true }>
 
 export type SemanticNodeView = Readonly<{
@@ -114,7 +130,7 @@ export type SemanticNodeView = Readonly<{
 	 * `deleted` 是實際上已刪除；Rule 因為所屬的 Feature 已軟刪除而算已刪除時另外帶 `parentDeleted`。Rule 帶 `statementText`、名詞帶
 	 * `definitionText`（片段陣列的顯示字串，F-03）；`data` 裡的引用片段帶顯示用的輸出欄位，原樣寫回時忽略。
 	 */
-	node: Readonly<{ kind: SemanticReadKind; id: string; deleted: boolean; parentDeleted?: true; data: JsonObject; statementText?: string; definitionText?: string }>
+	node: Readonly<{ kind: SemanticReadKind; id: string; deleted: boolean; parentDeleted?: true; data: JsonObject; statementText?: string; definitionText?: string; stepsText?: ScenarioStepsText }>
 	resource: SemanticResourceRef
 	/** 內容本身的檢查結果（只有繞過服務修改過的檔案才會有）；透過服務讀時也附上找的時候略過的、讀不懂的檔案（`semantic.unreadable_resource`）。 */
 	diagnostics: readonly Diagnostic[]
@@ -234,13 +250,16 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		const display = new FragmentDisplay(source, skipped)
 		const featureRules = kind === 'feature' ? (await readEach(source, 'rule', skipped)).filter(rule => rule.data[RULE_PARENT_FIELD] === id) : []
 		const field = kind === 'rule' ? 'statement' : kind === 'noun' ? 'definition' : undefined
-		await display.load([...(field ? [read.data[field]] : []), ...featureRules.map(rule => rule.data.statement)])
+		await display.load([...fragmentSlots(kind, read.data).map(slot => slot.value), ...featureRules.map(rule => rule.data.statement)])
 		const rules = kind === 'feature' ? groupRules(featureRules, options.includeDeletedRules === true, display).get(id) ?? [] : undefined
 		const shown = field ? display.show(read.data[field]) : undefined
-		const data = await decorateLifecycleRefs(kind, field && shown ? { ...read.data, [field]: shown.fragments } as JsonObject : read.data, lifecycleModels(source))
+		// 片段陣列換成帶顯示欄位的片段（F-03、F-06）；Scenario 另外帶每一步的顯示字串（`stepsText`，依段落）。
+		const decorated = mapFragmentSlots(kind, read.data, value => display.show(value).fragments) as JsonObject
+		const stepsText = kind === 'scenario' ? scenarioStepsText(read.data, display) : undefined
+		const data = await decorateLifecycleRefs(kind, decorated, lifecycleModels(source))
 		return {
 			view: {
-				node: { kind, id, deleted: read.deleted || viaParent, ...(viaParent ? { parentDeleted: true as const } : {}), data, ...(shown ? { [`${field}Text`]: shown.text } : {}) },
+				node: { kind, id, deleted: read.deleted || viaParent, ...(viaParent ? { parentDeleted: true as const } : {}), data, ...(shown ? { [`${field}Text`]: shown.text } : {}), ...(stepsText ? { stepsText } : {}) },
 				resource: refOf(kind, read, display),
 				diagnostics: read.diagnostics,
 				...(rules ? { rules } : {}),
@@ -448,7 +467,7 @@ export async function searchSemanticNodes(source: SemanticSource, options: Searc
 	display.prime('rule', reads.get('rule') ?? [])
 	display.prime('noun', reads.get('noun') ?? [])
 	display.prime('feature', reads.get('feature') ?? [])
-	await display.load([...(reads.get('rule') ?? []).map(read => read.data.statement), ...(reads.get('noun') ?? []).map(read => read.data.definition)])
+	await display.load([...(reads.get('rule') ?? []).map(read => read.data.statement), ...(reads.get('noun') ?? []).map(read => read.data.definition), ...(reads.get('scenario') ?? []).filter(read => !read.deleted).flatMap(read => fragmentSlots('scenario', read.data).map(slot => slot.value))])
 	for (const kind of SEMANTIC_RESOURCE_KINDS) {
 		if (!wanted(kind)) continue
 		if (kind === 'rule') deletedFeatures ??= new Set((reads.get('feature') ?? []).filter(read => read.deleted).map(read => read.id))
@@ -458,9 +477,10 @@ export async function searchSemanticNodes(source: SemanticSource, options: Searc
 			const fields = textFields(data, needle, ['key', 'title', 'summary', 'actor', 'goal', 'value', 'notes'])
 			const statementText = kind === 'rule' ? display.show(data.statement).text : undefined
 			if (statementText?.toLowerCase().includes(needle)) fields.push('/statement')
-			if (Array.isArray(data.steps)) {
-				for (const [index, step] of data.steps.entries()) {
-					if (isRecord(step) && typeof step.text === 'string' && step.text.toLowerCase().includes(needle)) fields.push(`/steps/${index}/text`)
+			// Scenario 的步驟（片段陣列，F-06）：和 statement 一樣比對顯示字串，位置是那一步的 `text`。
+			if (kind === 'scenario') {
+				for (const slot of fragmentSlots(kind, data)) {
+					if (display.show(slot.value).text.toLowerCase().includes(needle)) fields.push(slot.path)
 				}
 			}
 			// 名詞的 `definition`（片段陣列）：比對顯示字串，符合時位置是整個欄位（跨片段的符合也找得到）。

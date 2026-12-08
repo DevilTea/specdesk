@@ -13,13 +13,16 @@ import { lifecycleFromKeyView, lifecycleKeyViewPath, type KeyViewConversion } fr
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { resolveLifecycleRefsInput } from './lifecycle-refs'
 import { isNameReference, NAME_SOURCE_KINDS, nameMatch, nameTableOf, overlayNameTable, resolveIn } from './names'
-import { FRAGMENT_FIELDS, prepareSemanticData, type SemanticPrepareOptions } from './nodes'
+import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
 import { compareRules, evenRanks, rankBetween, ranksBetween } from './rule-rank'
 import {
 	DERIVED_FROM_FIELD,
+	fragmentSlots,
 	LIFECYCLE_RESOURCE_KIND,
+	mapFragmentSlots,
 	RULE_PARENT_FIELD,
 	SCENARIO_FIXTURES_FIELD,
+	SCENARIO_SECTIONS,
 	SEMANTIC_RESOURCE_KINDS,
 	SemanticValidationError,
 	type SemanticRelation,
@@ -71,7 +74,8 @@ import {
  * `expectedRevisions` 最多 {@link maxExpectedRevisions}。
  *
  * **片段陣列的字串寫法**（F-03；21 §2「MCP 的字串寫法」〔共識：D342〕，24 §1）：Rule 的 `statement`、名詞的 `definition` 可以寫片段陣列，
- * 也可以寫字串，字串在這裡換成片段（`fragments.ts` 的 `parseFragmentString`），之後的檢查和儲存只看片段（D324）。
+ * 也可以寫字串，字串在這裡換成片段（`fragments.ts` 的 `parseFragmentString`），之後的檢查和儲存只看片段（D324）。Scenario 的步驟
+ * （F-06）一樣：一步可以寫成字串，或 `{ text: <字串或片段陣列> }`（11 §2〔推得：D342〕）。
  * - `{{ref:<X>}}` 的 `<X>` 是內部 ID、這一批的 `tmp:` 代號或名詞的 `key`。代號照上面的規則；片段陣列的 `ref` 也可以寫代號，但不能寫
  *   `key`（片段的 `ref` 是內部 ID，21 §2）。
  * - **`key` 的解析**〔推得：D250、D324、D341、D342〕：整批套用之後（和寫入時的名稱檢查一樣看整批之後的狀態，不論操作的先後，同一批
@@ -252,18 +256,29 @@ function countTargets(operations: readonly SemanticOperation[]): number {
 		for (const key of RELATION_KEYS) total += length(operation.data[key])
 		total += length(operation.data[SCENARIO_FIXTURES_FIELD])
 		total += length(operation.data[DERIVED_FROM_FIELD])
-		// 片段陣列的引用（F-03）：字串裡不同的 `{{ref:…}}`，或片段陣列裡的引用片段。
-		for (const field of FRAGMENT_INPUT_FIELDS) {
-			const value = operation.data[field]
-			if (typeof value === 'string') total += markerCount(value)
-			else if (Array.isArray(value)) total += value.filter(fragment => isRecord(fragment) && Object.hasOwn(fragment, 'ref')).length
+		// 片段陣列的引用（F-03、F-06）：字串裡不同的 `{{ref:…}}`，或片段陣列裡的引用片段；Scenario 的步驟每一步各算。
+		const refCount = (value: unknown) => typeof value === 'string' ? markerCount(value) : Array.isArray(value) ? value.filter(fragment => isRecord(fragment) && Object.hasOwn(fragment, 'ref')).length : 0
+		for (const field of FRAGMENT_INPUT_FIELDS) total += refCount(operation.data[field])
+		for (const section of SCENARIO_SECTIONS) {
+			const list = operation.data[section]
+			if (Array.isArray(list)) for (const step of list) total += refCount(isRecord(step) ? step.text : step)
 		}
 	}
 	return total
 }
 
-/** 存片段陣列、接受字串寫法的欄位（Rule 的 `statement`、名詞的 `definition`；欄位名稱只屬於一種節點，其他種類寫了由內容檢查拒絕）。 */
-const FRAGMENT_INPUT_FIELDS: readonly string[] = Object.freeze([...new Set(Object.values(FRAGMENT_FIELDS))])
+/**
+ * 存片段陣列、接受字串寫法的欄位（Rule 的 `statement`、名詞的 `definition`）；Scenario 的步驟在 {@link SCENARIO_SECTIONS} 的每一步。
+ * 欄位名稱只屬於一種節點（`update` 的種類要讀了才知道，所以照欄位名稱轉換），其他種類寫了由內容檢查拒絕。
+ */
+const FRAGMENT_INPUT_FIELDS: readonly string[] = Object.freeze(['statement', 'definition'])
+
+/**
+ * 步驟字串裡看起來像值的佔位的地方（F-06）：值的佔位是例子表的片段，留給 W-03f，現在沒有字串寫法，所以這裡只認出 `{{value:` 這種開頭
+ * （不分大小寫、可以夾空白）來提示，不定義語法。
+ */
+const VALUE_LIKE = /\{\{\s*value\s*:/iu
+const VALUE_LIKE_MESSAGE = 'This step text contains what looks like a value placeholder ({{value:…), so it was kept as text. Value placeholders (filled from a row of an examples table) are not supported yet: they come with examples tables (W-03). Write the value itself, or refer to the noun with {{ref:<noun key>}}. This does not block anything.'
 
 /** 字串寫法的語法：`tmp:` 代號和名詞的 `key`（`fragments.ts` 的 `parseFragmentString`）。 */
 const FRAGMENT_SYNTAX = Object.freeze({ isAlias: (value: string) => SEMANTIC_ALIAS_PATTERN.test(value), isKey: isNameReference })
@@ -370,6 +385,21 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		if (Object.hasOwn(copy, 'decisionTable')) copy.decisionTable = table(copy.decisionTable, `${path}/decisionTable`)
 		for (const field of FRAGMENT_INPUT_FIELDS) {
 			if (Object.hasOwn(copy, field)) copy[field] = fragments(copy[field], `${path}/${field}`, index)
+		}
+		// Scenario 的步驟（F-06；11 §2、24 §1〔推得：D342〕）：一步可以寫成字串（就是它的 `text`），`text` 也可以寫字串，都照上面的
+		// 字串寫法換成片段陣列。不是陣列的段落、其他形狀的步驟照原樣，由內容檢查拒絕。
+		for (const section of SCENARIO_SECTIONS) {
+			const list = copy[section]
+			if (!Array.isArray(list)) continue
+			copy[section] = list.map((step, at) => {
+				const where = `${path}/${section}/${at}`
+				const textAt = typeof step === 'string' ? where : `${where}/text`
+				const written = typeof step === 'string' ? step : isRecord(step) ? step.text : undefined
+				// 值的佔位還沒有字串寫法（W-03f）：看起來像 `{{value:` 的文字照文字存，附一則提示，不拒絕（比照近似標記，D342）。
+				if (typeof written === 'string' && VALUE_LIKE.test(written)) hints.push({ index, path: textAt, message: VALUE_LIKE_MESSAGE })
+				if (typeof step === 'string') return { text: fragments(step, where, index) }
+				return isRecord(step) && Object.hasOwn(step, 'text') ? { ...step, text: fragments(step.text, textAt, index) } : step
+			})
 		}
 		if (Object.hasOwn(copy, 'anchors')) copy.anchors = anchors(copy.anchors, `${path}/anchors`)
 		// Scenario 的 `eventPath.lifecycleId`（P1-21、11 §7.5；24 §1 列出的寫內部 ID 的位置之一）。
@@ -701,11 +731,12 @@ class Batch {
 		}
 		if (issues.length > 0) throw invalid('A reference names a noun key that does not resolve; nothing was written.', issues)
 		const swap = (fragment: unknown) => isRecord(fragment) && typeof fragment.ref === 'string' && ids.has(fragment.ref) ? { ref: ids.get(fragment.ref)! } : fragment
+		const placeholders = (value: unknown) => Array.isArray(value) && value.some(fragment => swap(fragment) !== fragment)
 		for (const working of this.resources.values()) {
-			const field = working.kind === LIFECYCLE_RESOURCE_KIND ? undefined : FRAGMENT_FIELDS[working.kind]
-			const value = field === undefined ? undefined : working.data[field]
-			if (!Array.isArray(value) || !value.some(fragment => swap(fragment) !== fragment)) continue
-			working.data = { ...working.data, [field!]: value.map(swap) } as JsonObject
+			if (working.kind === LIFECYCLE_RESOURCE_KIND) continue
+			const kind = working.kind
+			if (!fragmentSlots(kind, working.data).some(slot => placeholders(slot.value))) continue
+			working.data = mapFragmentSlots(kind, working.data, value => placeholders(value) ? (value as unknown[]).map(swap) : value) as JsonObject
 		}
 	}
 

@@ -506,7 +506,6 @@
       "id_assigned_by_caller": "IDs for new nodes are assigned by specdesk; leave them out.",
       "duplicate_relation": "A relation names the same target more than once.",
       "relation_target_kind": "A relation points to a node of a kind it cannot target.",
-      "step_order": "Scenario steps go Given (optional), then When, then Then.",
       "batch_size": "A batch has 1 to 200 operations; split larger work into several batches.",
       "invalid_alias": "A temporary alias is not valid, or it names a node that keeps its ID.",
       "alias_duplicate": "The same temporary alias is defined more than once in the batch.",
@@ -563,6 +562,7 @@
       "name_duplicate": "Another noun that is not deleted already uses this name (letter case does not count). Pick another name; to restore a deleted noun, rename the noun that uses its name first.",
       "name_ambiguous": "This name belongs to more than one noun that is not deleted, so it is unclear which one is meant. Read it by ID and rename the duplicates.",
       "noun_type_not_supported": "A noun type cannot be written yet. Leave the type out and describe the noun in its definition.",
+      "step_value_not_supported": "A step cannot hold a value from an examples table yet. Write the step as text and noun references.",
       "invalid_key": "A noun key is camelCase starting with a lowercase letter, with English letters and digits only."
     },
     "gherkin": {
