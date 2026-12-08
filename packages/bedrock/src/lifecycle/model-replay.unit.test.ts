@@ -114,6 +114,14 @@ describe('replayLifecycleEvents', () => {
 			.toBe(true)
 	})
 
+	it('charges one unit per step on top of finding the snapshot', () => {
+		// 第一步：扣 1，加上在索引裡找初始快照（key 的兩個節點）；close 在那裡不能發生。
+		expect(replayLifecycleEvents(door, ['close'], { analysis: { maxWork: 3 } }))
+			.toMatchObject({ status: 'blocked', step: 0 })
+		expect(replayLifecycleEvents(door, ['close'], { analysis: { maxWork: 2 } }))
+			.toEqual({ status: 'incomplete', reason: 'work', step: 0 })
+	})
+
 	it('stops a long replay on a wide model quickly instead of walking it', () => {
 		const definition = valid(wide(1000))
 		const events = Array.from({ length: 1000 })

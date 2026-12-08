@@ -65,7 +65,7 @@ export function foldLifecycle(definition: ValidLifecycleDefinition, spec: Lifecy
 			throw new RangeError(`Fold merge is not flat: ${JSON.stringify(coarse)} is itself merged.`)
 	}
 	const graph = reachableGraph(definition, analysisLimitsOf(options))
-	if (graph.status === 'incomplete')
+	if (graph.status !== 'complete')
 		return graph
 	const coarseOf = (state: string) => Object.hasOwn(merge, state) ? merge[state]! : state
 	const coarse = graph.states.map(entry => coarseOf(reader.read(entry.snapshot)))

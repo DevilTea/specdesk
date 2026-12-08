@@ -7,9 +7,9 @@ import { findLifecycleStatesUnableToFinish, foldLifecycle, getLifecycleEnabledEv
 import { defineLifecycle, defineWithStrategy } from './model-definition'
 import { getEnabledEvents, getInitialState, getReachableStateCount, getReachableStates, getReachableTransitions, isFinalState, transition } from './model-graph'
 
-// 可達圖上的分析（11 §7.4 搬進 bedrock/lifecycle 的六項）：每一項都和只用既有公開 API（getReachableStates、getReachableTransitions、
-// getEnabledEvents、isFinalState、transition）寫的參考做法比對，參考做法用不同的演算法（例如往前找，而不是反向找），在明確和分解
-// 兩種可達索引上各比一次。
+// 可達圖上的分析（可用事件表、改變狀態的轉換、限定事件的可完成性、投影、折疊、重放）：每一項都和只用既有公開 API
+// （getReachableStates、getReachableTransitions、getEnabledEvents、isFinalState、transition）寫的參考做法比對，參考做法用不同的
+// 演算法（例如往前找，而不是反向找），在明確和分解兩種可達索引上各比一次。
 
 function valid(config: LifecycleConfig, strategy: 'auto' | 'explicit' | 'factorized' = 'auto'): ValidLifecycleDefinition {
 	const definition = defineWithStrategy(config, {}, strategy)
@@ -402,6 +402,15 @@ describe('analysis limits', () => {
 			.toEqual({ status: 'incomplete', reason: 'work' })
 		expect(getLifecycleReachableProjections(workflow, { members: [[], []] }, { analysis: { maxWork: 4 * 3 } }).status)
 			.toBe('complete')
+	})
+
+	it('charges one unit per reachable snapshot on top of reading its key', () => {
+		// 一個快照：列舉扣 1，加上快照 key 的兩個節點（根和狀態）。
+		const still = valid({ kind: 'fsm', id: 'still', initial: 'a', states: { a: { type: 'final' } } })
+		expect(getLifecycleEnabledEventTable(still, { analysis: { maxWork: 3 } }).status)
+			.toBe('complete')
+		expect(getLifecycleEnabledEventTable(still, { analysis: { maxWork: 2 } }))
+			.toEqual({ status: 'incomplete', reason: 'work' })
 	})
 
 	it('keeps a separate result for each set of limits on the same definition', () => {

@@ -201,7 +201,7 @@ export type LifecycleEnabledEventTable
 /** 可用事件表：每個可達快照一列（照可達快照的列舉順序，第一列是初始快照），列出可以發生的根事件和走到的快照。 */
 export function getLifecycleEnabledEventTable(definition: ValidLifecycleDefinition, options: LifecycleAnalysisOptions = {}): LifecycleEnabledEventTable {
 	const graph = reachableGraph(definition, analysisLimitsOf(options))
-	if (graph.status === 'incomplete')
+	if (graph.status !== 'complete')
 		return graph
 	const transitions = graph.states.map((): LifecycleEnabledTransition[] => [])
 	for (const edge of graph.edges)
@@ -217,7 +217,7 @@ export type LifecycleStateChangeCheck
 /** 有沒有任何可達的轉換讓根快照改變（`found: false` 表示每個可達的轉換都回到原來的快照，或根本沒有可達的轉換）。 */
 export function hasLifecycleStateChangingTransition(definition: ValidLifecycleDefinition, options: LifecycleAnalysisOptions = {}): LifecycleStateChangeCheck {
 	const graph = reachableGraph(definition, analysisLimitsOf(options))
-	if (graph.status === 'incomplete')
+	if (graph.status !== 'complete')
 		return graph
 	return Object.freeze({ status: 'complete', found: graph.edges.some(edge => edge.source !== edge.target) })
 }
@@ -238,7 +238,7 @@ export type LifecycleStatesUnableToFinish
 export function findLifecycleStatesUnableToFinish(definition: ValidLifecycleDefinition, query: LifecycleFinishQuery, options: LifecycleAnalysisOptions = {}): LifecycleStatesUnableToFinish {
 	const allowed = rootEvents(getVerifiedModel(definition), query.events, 'events')
 	const graph = reachableGraph(definition, analysisLimitsOf(options))
-	if (graph.status === 'incomplete')
+	if (graph.status !== 'complete')
 		return graph
 	const predecessors = graph.states.map((): number[] => [])
 	for (const edge of graph.edges) {
