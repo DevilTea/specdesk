@@ -1,3 +1,4 @@
+import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
 import {
 	validateLifecycleElements,
@@ -14,8 +15,9 @@ import { SemanticValidationError } from './schema'
  * **讀取**（{@link lifecycleKeyView}）：存放格式換成 key 檢視，每個元素帶 `id`〔推得：D323〕。
  *
  * **寫入是整份取代**（{@link lifecycleFromKeyView}，D342）：
- * - 元素帶 `id` 就是那個既有的元素（可以改 `key`，這就是改名）。`id` 要是這份 Lifecycle 既有的、同一種元素的 ID；工具配發 ID（D134），
- *   不是既有元素的 `id` 拒絕（`lifecycle.unknown_element_id`）〔推得：D342、D134〕。
+ * - 元素帶 `id` 就是那個既有的元素（可以改 `key`，這就是改名）。這份 Lifecycle 裡找不到的 `id`，只要是小寫 UUIDv7、沒有別的元素使用，
+ *   就當成這個元素的 ID（新元素用它，不另外配發），例如 D230 衝突時把自己的版本寫回、刪掉的元素帶原本的 ID 加回來，引用不會斷（D352）。
+ *   別種的既有元素正在用的 ID、同一次寫入裡重複的 ID 拒絕（`lifecycle.duplicate_id`），格式不對拒絕（`lifecycle.invalid_id`）。
  * - 沒有 `id` 時沿用同一個範圍裡同 `key` 的既有元素的 ID；範圍照 11 §7.2「`key` 的範圍」：機器在整份 Lifecycle 內，member、狀態、事件、
  *   signal、observable、assertion 在同一台機器內（機器先對應，再在對應到的既有機器裡找）。找不到的 `key` 是新元素，工具配發 ID；既有
  *   元素沒出現就是移除（引用照 11 §7.3「名稱被刪掉時」）。
@@ -39,8 +41,8 @@ const CHILD_KINDS: Readonly<Record<ChildField, LifecycleElementKind>> = Object.f
 
 // ---- 讀取 ----
 
-/** 存放的元素格式換成 key 檢視（內容要先通過 `validateLifecycleElements`）。 */
-export function lifecycleKeyView(doc: LifecycleElements): JsonObject {
+/** 每個元素 ID 的 `key`。 */
+function keysOf(doc: LifecycleElements): Map<string, string> {
 	const keys = new Map<string, string>()
 	for (const [id, machine] of Object.entries(doc.machines)) {
 		keys.set(id, machine.key)
@@ -49,6 +51,46 @@ export function lifecycleKeyView(doc: LifecycleElements): JsonObject {
 			if (isRecord(map)) for (const [childId, child] of Object.entries(map)) if (isRecord(child) && typeof child.key === 'string') keys.set(childId, child.key)
 		}
 	}
+	return keys
+}
+
+/** 元素格式的 JSON pointer 換成 key 檢視的位置：元素 ID 的那一段換成 `key`；key 檢視沒有 `key` 欄位，指向它的位置改指元素本身。 */
+function keyViewPath(keyOf: (segment: string) => string | undefined, path: string): string {
+	if (path === '' || !path.startsWith('/')) return path
+	const segments = path.slice(1).split('/').map(segment => segment.replaceAll('~1', '/').replaceAll('~0', '~'))
+	const mapped = segments.map(segment => keyOf(segment) ?? segment)
+	if (mapped.length >= 3 && mapped.at(-1) === 'key' && keyOf(segments.at(-2)!) !== undefined) mapped.pop()
+	return mapped.reduce((pointer, segment) => jsonPointer(pointer, segment), '')
+}
+
+/**
+ * 存放格式（元素格式）裡的位置換成 key 檢視的位置（D353）：MCP 和 HTTP 回應裡 Lifecycle 的診斷位置（寫入回應的建議性診斷、讀取的檢查結果、
+ * 搜尋的 `fields`、衍生 Gherkin 的診斷）都寫成 key 檢視的名稱位置，和 Agent 寫入的格式一致。validate 和存放的資料維持元素格式。
+ */
+export function lifecycleKeyViewPath(doc: LifecycleElements): (path: string) => string {
+	const keys = keysOf(doc)
+	return path => keyViewPath(segment => keys.get(segment), path)
+}
+
+/**
+ * Lifecycle 檔案的文字內容（例如變更集衝突的兩個版本，23 §4）換成 key 檢視：拿掉引擎管理的 `id`、`deleted`，內容合法時回傳 key 檢視，
+ * 讀不懂或不合法時是 `null`。D352 之後把自己的版本寫回就是把這份 key 檢視（帶 `id`）整份寫回，引用不會斷。
+ */
+export function lifecycleKeyViewOfFile(content: string | null): JsonObject | null {
+	if (content === null) return null
+	let parsed: unknown
+	try { parsed = JSON.parse(content) }
+	catch { return null }
+	if (!isRecord(parsed)) return null
+	const data: Record<string, unknown> = { ...parsed }
+	delete data.id
+	delete data.deleted
+	return validateLifecycleElements(data).length === 0 ? lifecycleKeyView(data as unknown as LifecycleElements) : null
+}
+
+/** 存放的元素格式換成 key 檢視（內容要先通過 `validateLifecycleElements`）。 */
+export function lifecycleKeyView(doc: LifecycleElements): JsonObject {
+	const keys = keysOf(doc)
 	const key = (id: unknown): JsonValue => typeof id === 'string' ? keys.get(id) ?? id : id as JsonValue
 	const predicate = (value: LifecyclePredicate): JsonObject => {
 		const out: JsonObject = {}
@@ -197,28 +239,21 @@ export function lifecycleFromKeyView(input: unknown, existing: LifecycleElements
 	const assign = (value: unknown, key: string, at: string, kind: LifecycleElementKind, byKey: ReadonlyMap<string, string> | undefined): string => {
 		if (isRecord(value) && value.id !== undefined) {
 			const id = value.id
-			// 種類對、但已經被前面的元素用掉：重複（種類不對時照下面報不認得的 ID，比較好懂）。
-			if (typeof id === 'string' && old.kinds.get(id) === kind && used.has(id)) {
-				issues.push({ code: 'lifecycle.duplicate_id', path: at, message: `This ${kind} names the ID ${id}, which ${used.get(id)} already names in the same write; element IDs are unique in a Lifecycle (11 §7.2), so each element keeps its own id (D342).` })
+			const refuse = (code: string, path: string, message: string): string => {
+				issues.push({ code, path, message })
 				const fresh = newId()
 				keyOfId.set(fresh, key)
 				return fresh
 			}
-			if (typeof id === 'string' && old.kinds.get(id) === kind) {
-				keyOfId.set(id, key)
-				used.set(id, at)
-				return id
-			}
-			issues.push({
-				code: 'lifecycle.unknown_element_id',
-				path: jsonPointer(at, 'id'),
-				message: typeof id === 'string' && old.kinds.has(id)
-					? `${id} is the ID of an existing ${old.kinds.get(id)}, not a ${kind}; an id names the existing element of the same kind (D342).`
-					: `${JSON.stringify(id)} is not the ID of an existing ${kind} of this Lifecycle; the tool assigns IDs to new elements (D134), so leave id out for a new element (D342).`,
-			})
-			const fresh = newId()
-			keyOfId.set(fresh, key)
-			return fresh
+			if (typeof id !== 'string' || !isUuidV7(id)) return refuse('lifecycle.invalid_id', jsonPointer(at, 'id'), `${JSON.stringify(id)} is not an element ID: element IDs are lowercase UUIDv7 (11 §7.2); leave id out to have the tool assign one (D134).`)
+			// D352：不認得的 ID 只要格式正確、這份 Lifecycle 裡沒有別的元素使用，就是這個元素的 ID（新元素用它）。別種的既有元素正在用、
+			// 或同一次寫入已經有元素明寫或沿用它，就是重複（元素 ID 在一份 Lifecycle 裡不重複，D57、D323）。
+			const owner = old.kinds.get(id)
+			if (owner !== undefined && owner !== kind) return refuse('lifecycle.duplicate_id', jsonPointer(at, 'id'), `${id} is the ID of an existing ${owner} of this Lifecycle, so this ${kind} cannot take it; element IDs are unique in a Lifecycle (D352, 11 §7.2).`)
+			if (used.has(id)) return refuse('lifecycle.duplicate_id', at, `This ${kind} names the ID ${id}, which ${used.get(id)} already names in the same write; element IDs are unique in a Lifecycle (11 §7.2), so each element keeps its own id (D342, D352).`)
+			keyOfId.set(id, key)
+			used.set(id, at)
+			return id
 		}
 		const matched = byKey?.get(key)
 		if (matched !== undefined) {
@@ -387,14 +422,7 @@ export function lifecycleFromKeyView(input: unknown, existing: LifecycleElements
 		else if (field === 'fold' && isRecord(value)) data.fold = convertFold(value, input.root, machineIds, planById, machineOfMember)
 		else data[field] = value as JsonValue
 	}
-	const mapPath = (path: string): string => {
-		if (path === '') return path
-		const segments = path.slice(1).split('/').map(segment => segment.replaceAll('~1', '/').replaceAll('~0', '~'))
-		const mapped = segments.map(segment => keyOfId.get(segment) ?? segment)
-		// key 檢視沒有 `key` 欄位：`key` 的診斷指向元素本身（屬性名稱）。
-		if (mapped.length >= 3 && mapped.at(-1) === 'key' && segments.at(-2) !== undefined && keyOfId.has(segments.at(-2)!)) mapped.pop()
-		return mapped.reduce((pointer, segment) => jsonPointer(pointer, segment), '')
-	}
+	const mapPath = (path: string): string => keyViewPath(segment => keyOfId.get(segment), path)
 	issues.push(...validateLifecycleElements(data).map(item => ({ ...item, path: mapPath(item.path) })))
 	if (issues.length > 0) throw new SemanticValidationError('The lifecycle is not valid.', dedupe(issues))
 	return { data: data as unknown as LifecycleElements, mapPath }

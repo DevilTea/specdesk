@@ -9,6 +9,7 @@ import { DERIVED_COVERAGES, deriveLifecyclePaths, type DerivedCoverage, type Der
 import { eventPathOf } from './event-path'
 import { DEFAULT_GHERKIN_LANGUAGE, GHERKIN_KEYWORDS, isGherkinLanguage, type GherkinKeywords } from './gherkin-keywords'
 import { lifecycleElementIdOfName, validateLifecycleElements } from './lifecycle-elements'
+import { lifecycleKeyViewPath } from './lifecycle-key-view'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { lifecyclePathTag } from './lifecycle-path-tag'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, validateSemanticData, type ScenarioData, type ScenarioStep, type SemanticResourceKind, type StepKeyword } from './schema'
@@ -401,19 +402,21 @@ function memberElement(model: LifecycleModel, member: string): Readonly<{ key: s
 /**
  * 衍生 Scenario 的 `.feature` 檔（P1-22）：版面和手寫 Scenario 的檔案相同（{@link renderFeatureFile}），`Feature:` 標頭用 Lifecycle
  * 主體的 title（一行，D253）。截斷時標頭下面多一行註解，讓只拿到檔案的測試工具也看得到。`ambiguous` 是寫出來會被讀成另一個關鍵字
- * 的步驟文字，每個來源一筆：`path` 指向存放格式裡要改寫的事件 title 或狀態敘述，訊息寫出 Lifecycle 和一條用到它的路徑。
+ * 的步驟文字，每個來源一筆：`path` 指向要改寫的事件 title 或狀態敘述，寫成 key 檢視的名稱位置（D353），訊息寫出 Lifecycle 和一條用到它的路徑。
  */
 export function renderDerivedFeatureFile(lifecycleId: string, model: LifecycleModel, paths: DerivedPaths, language: string): Readonly<{ content: string; ambiguous: readonly Diagnostic[]; missing: Readonly<{ events: readonly string[]; states: readonly string[] }> }> {
 	const keywords: GherkinKeywords = GHERKIN_KEYWORDS[language]!
 	const { scenarios, missing } = derivedScenarios(lifecycleId, model, paths)
 	const ambiguousBySource = new Map<string, Diagnostic>()
+	const place = lifecycleKeyViewPath(model.doc)
 	for (const scenario of scenarios) {
 		for (const index of ambiguousSteps(scenario.steps, keywords)) {
 			const source = scenario.sources[index]!
 			if (ambiguousBySource.has(source)) continue
 			const what = source.endsWith('/title') ? 'event title' : 'state narrative'
 			const on = scenario.pathId
-			ambiguousBySource.set(source, { code: 'gherkin.ambiguous_step', path: source, message: `Lifecycle ${lifecycleId} (${LIFECYCLE_DIRECTORY}/${lifecycleId}.json): written in ${language}, the ${what} "${scenario.steps[index]!.text}" at ${source} reads back as a different keyword in derived steps (for example on the path @spec:path:${on}); reword it in the Lifecycle or export in another language.` })
+			const at = place(source)
+			ambiguousBySource.set(source, { code: 'gherkin.ambiguous_step', path: at, message: `Lifecycle ${lifecycleId} (${LIFECYCLE_DIRECTORY}/${lifecycleId}.json): written in ${language}, the ${what} "${scenario.steps[index]!.text}" at ${at} reads back as a different keyword in derived steps (for example on the path @spec:path:${on}); reword it in the Lifecycle or export in another language.` })
 		}
 	}
 	const ambiguous = [...ambiguousBySource.values()]

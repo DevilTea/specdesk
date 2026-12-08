@@ -417,9 +417,9 @@ describe('reading Lifecycles (24 §1, D58)', () => {
 		expect(search.matches.map(match => [match.kind, match.label])).toEqual([['feature', '門的規則'], ['lifecycle', '門']])
 		const doorId = written.aliases['tmp:d']!
 		const stored = (await engine.collection('lifecycle').read(doorId))!.data as unknown as LifecycleElements
-		const ids = lifecycleIds(stored)
-		const root = `/machines/${stored.root}`
-		expect([...search.matches[1]!.fields].sort()).toEqual(['/subject/title', `${root}/events/${ids.event('close')}/title`, `${root}/events/${ids.event('open')}/title`, `${root}/states/${ids.state('closed').state}/narrative`, `${root}/states/${ids.state('opened').state}/narrative`].sort())
+		// 搜尋的 fields 是 key 檢視的名稱位置（D353）。
+		const root = `/machines/${stored.machines[stored.root]!.key}`
+		expect([...search.matches[1]!.fields].sort()).toEqual(['/subject/title', `${root}/events/close/title`, `${root}/events/open/title`, `${root}/states/closed/narrative`, `${root}/states/opened/narrative`].sort())
 		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: doorId }], expectedRevisions: { [doorId]: written.resources[2]!.revision } })
 		expect((await semanticOutline(engine, { kinds: ['lifecycle'] })).entries.map(entry => entry.id)).toEqual([id])
 		expect((await searchSemanticNodes(engine, { query: '門', kinds: ['lifecycle'] })).matches).toEqual([])

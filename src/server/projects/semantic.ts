@@ -21,7 +21,9 @@ import {
 	type SemanticOutline,
 	type SemanticSearch,
 } from '../../platform/semantic/reads'
-import { isSemanticStoredKind } from '../../platform/semantic/schema'
+import { lifecycleKeyViewPath } from '../../platform/semantic/lifecycle-key-view'
+import { lifecycleModelOf } from '../../platform/semantic/lifecycle-model'
+import { isSemanticStoredKind, LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
 import type { ChangeSetOverlap } from './change-set-overlaps'
 import type { ChangeSetService, ChangeSetView } from './change-sets'
 import { createImpactService, type ImpactService } from './impact'
@@ -74,11 +76,18 @@ function withAliases(diagnostics: readonly ValidationDiagnostic[], aliases: Read
 /**
  * 每一筆 Lifecycle 的檢查結果在寫入回應裡只出現一次（24 §1：其他檢查結果附在回應的診斷裡）：已經在批次寫入的 `diagnostics`
  * （`checkLifecycle`）裡的同一筆（同一份 Lifecycle、診斷碼、位置），不再列在 `validation`（P1-19 review）。`validation` 只留
- * 其他的驗證結果，例如引用和「條件事件沒有 condition Rule」。
+ * 其他的驗證結果，例如引用和「條件事件沒有 condition Rule」。批次寫入的 `diagnostics` 是 key 檢視的名稱位置（D353），`validation` 是檔案裡的
+ * 元素 ID 位置，比對前把 `validation` 的位置也換成名稱位置（只為了比對，留下的照樣是元素 ID 位置）。
  */
-function withoutBatchDiagnostics(validation: readonly ValidationDiagnostic[], diagnostics: SemanticBatchResult['diagnostics']): readonly ValidationDiagnostic[] {
+async function withoutBatchDiagnostics(engine: FileNativePersistence, validation: readonly ValidationDiagnostic[], diagnostics: SemanticBatchResult['diagnostics']): Promise<readonly ValidationDiagnostic[]> {
 	const reported = new Set(diagnostics.map(item => `${item.resource.id}\0${item.code}\0${item.path}`))
-	return reported.size === 0 ? validation : validation.filter(item => !reported.has(`${item.node ?? ''}\0${item.code}\0${item.path}`))
+	if (reported.size === 0) return validation
+	const places = new Map<string, (path: string) => string>()
+	for (const id of new Set(diagnostics.filter(item => item.resource.kind === LIFECYCLE_RESOURCE_KIND).map(item => item.resource.id))) {
+		const doc = lifecycleModelOf((await engine.collection(LIFECYCLE_RESOURCE_KIND).read(id))?.data)?.doc
+		if (doc) places.set(id, lifecycleKeyViewPath(doc))
+	}
+	return validation.filter(item => !reported.has(`${item.node ?? ''}\0${item.code}\0${places.get(item.node ?? '')?.(item.path) ?? item.path}`))
 }
 
 export type SemanticService = Readonly<{
@@ -109,7 +118,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 				})
 				// 在變更集的鎖裡讀（還沒有別的寫入），整批寫入已經提交。
 				const validation = await writtenDiagnostics(engine, result.resources.map(resource => `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`))
-				return { ...result, validation: withAliases(withoutBatchDiagnostics(validation, result.diagnostics), result.aliases) }
+				return { ...result, validation: withAliases(await withoutBatchDiagnostics(engine, validation, result.diagnostics), result.aliases) }
 			},
 		})
 		return { ...outcome.result, written: outcome.written, changeSet: outcome.changeSet, overlaps: await options.changeSets().overlaps(projectId, changeSetId) }

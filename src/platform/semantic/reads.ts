@@ -7,7 +7,7 @@ import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathRe
 import { FragmentDisplay } from './fragment-display'
 import { defineLifecycleModel, readLifecycle, type LifecycleCheck, type LifecycleRead } from './lifecycle-check'
 import { compileLifecycle } from './lifecycle-compile'
-import { lifecycleKeyView } from './lifecycle-key-view'
+import { lifecycleKeyView, lifecycleKeyViewPath } from './lifecycle-key-view'
 import { lifecycleViews, type LifecycleViewName, type LifecycleViews } from './lifecycle-lint'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { decorateLifecycleRefs, type LifecycleModelSource } from './lifecycle-refs'
@@ -257,12 +257,15 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 	}
 	if (lifecycle) {
 		// 內容本身不合法（繞過服務的修改）時，和其他節點一樣列在 `diagnostics`；建議性診斷只在 `lifecycle.findings`。
-		const invalid = lifecycle.check.findings.filter(item => item.level === 'invalid').map(item => ({ code: item.code, path: item.path, message: item.message }))
 		const model = lifecycleModelOf(lifecycle.data)
+		// 檢查結果的位置換成 key 檢視的名稱位置（D353）；內容不合法時沒有 key 檢視，維持檔案裡的位置。
+		const place = model ? lifecycleKeyViewPath(model.doc) : (path: string) => path
+		const check = { ...lifecycle.check, findings: lifecycle.check.findings.map(item => ({ ...item, path: place(item.path) })) }
+		const invalid = check.findings.filter(item => item.level === 'invalid').map(item => ({ code: item.code, path: item.path, message: item.message }))
 		const views = model && options.lifecycleViews !== undefined && options.lifecycleViews.length > 0 && lifecycle.check.status !== 'invalid'
 			? keyedViews(model, options.lifecycleViews)
 			: undefined
-		return { view: { node: { kind: LIFECYCLE_RESOURCE_KIND, id, deleted: lifecycle.deleted, data: model ? lifecycleKeyView(model.doc) : lifecycle.data }, resource: refOf(LIFECYCLE_RESOURCE_KIND, lifecycle), diagnostics: invalid, lifecycle: lifecycle.check, ...(views ? { lifecycleViews: views } : {}) }, diagnostics: skipped }
+		return { view: { node: { kind: LIFECYCLE_RESOURCE_KIND, id, deleted: lifecycle.deleted, data: model ? lifecycleKeyView(model.doc) : lifecycle.data }, resource: refOf(LIFECYCLE_RESOURCE_KIND, lifecycle), diagnostics: invalid, lifecycle: check, ...(views ? { lifecycleViews: views } : {}) }, diagnostics: skipped }
 	}
 	return { diagnostics: skipped }
 }
@@ -416,8 +419,8 @@ export type SearchOptions = Readonly<{ query: string; kinds?: readonly SemanticR
 
 /**
  * 在節點的文字欄位裡找子字串（不分大小寫）：title、summary、actor、goal、value、步驟文字、notes，名詞的 `key`（F-02）；Rule 的
- * statement 和名詞的 `definition` 比對顯示字串，文字片段和引用目標的顯示文字都算（F-03，21 §2〔推得：D324〕）；Lifecycle 是主體的 title、summary、事件的 title、狀態的敘述和 notes（`fields` 是 `/subject/title`、
- * `/events/<事件>/title`、`/states/<key>/narrative` 這類位置）。不列出實際上已軟刪除的資源（D58；Rule 包括所屬的 Feature 已軟刪除）。
+ * statement 和名詞的 `definition` 比對顯示字串，文字片段和引用目標的顯示文字都算（F-03，21 §2〔推得：D324〕）；Lifecycle 是主體的 title、summary、元素的 title、狀態的敘述和 notes（`fields` 是 key 檢視的名稱位置，
+ * 例如 `/subject/title`、`/machines/<機器 key>/events/<事件 key>/title`，D353）。不列出實際上已軟刪除的資源（D58；Rule 包括所屬的 Feature 已軟刪除）。
  * 結果依種類（Story、Feature、Rule、Scenario、名詞、Lifecycle）、ID 排列，超過 `limit` 時 `truncated`。
  */
 export async function searchSemanticNodes(source: SemanticSource, options: SearchOptions): Promise<SemanticSearch> {
@@ -476,7 +479,7 @@ export async function searchSemanticNodes(source: SemanticSource, options: Searc
 	return { matches, truncated, diagnostics: skipped }
 }
 
-/** Lifecycle 裡符合的文字欄位（存放格式裡的位置）：主體的 title、summary，各元素的 title、狀態的敘述，notes。 */
+/** Lifecycle 裡符合的文字欄位（key 檢視裡的名稱位置，D353；內容不合法時是檔案裡的位置）：主體的 title、summary，各元素的 title、狀態的敘述，notes。 */
 function lifecycleTextFields(data: JsonObject, needle: string): string[] {
 	const fields: string[] = []
 	const hit = (value: unknown) => typeof value === 'string' && value.toLowerCase().includes(needle)
@@ -485,12 +488,13 @@ function lifecycleTextFields(data: JsonObject, needle: string): string[] {
 	}
 	for (const [machineId, machine] of Object.entries(isRecord(data.machines) ? data.machines : {})) {
 		if (!isRecord(machine)) continue
-		const at = jsonPointer('/machines', machineId)
+		const keyOf = (id: string, element: Record<string, unknown>) => typeof element.key === 'string' ? element.key : id
+		const at = jsonPointer('/machines', keyOf(machineId, machine))
 		if (hit(machine.title)) fields.push(jsonPointer(at, 'title'))
 		for (const field of ['members', 'events', 'observables', 'assertions', 'states']) {
 			for (const [id, element] of Object.entries(isRecord(machine[field]) ? machine[field] : {})) {
 				if (!isRecord(element)) continue
-				for (const text of ['title', 'narrative']) if (hit(element[text])) fields.push(jsonPointer(jsonPointer(jsonPointer(at, field), id), text))
+				for (const text of ['title', 'narrative']) if (hit(element[text])) fields.push(jsonPointer(jsonPointer(jsonPointer(at, field), keyOf(id, element)), text))
 			}
 		}
 	}

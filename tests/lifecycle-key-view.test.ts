@@ -13,7 +13,7 @@ import { applySemanticBatch, SemanticBatchError } from '../src/platform/semantic
 import { readDerivedScenarios, replayLifecycleEvents } from '../src/platform/semantic/derived-scenarios'
 import { lifecycleElementsDigest, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 import { lifecycleFromKeyView, lifecycleKeyView } from '../src/platform/semantic/lifecycle-key-view'
-import { readSemanticNodeById } from '../src/platform/semantic/reads'
+import { readSemanticNodeById, searchSemanticNodes } from '../src/platform/semantic/reads'
 import { SemanticValidationError } from '../src/platform/semantic/schema'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
@@ -115,14 +115,28 @@ describe('the key view and whole replacement (11 §7.2, D323, D342)', () => {
 		expect(lifecycleElementsDigest(data)).toBe(lifecycleElementsDigest(doc))
 	})
 
-	it('refuses an id that is not an existing element of the same kind, and a rename together with a new element under the old key (D342, D134, D57)', () => {
+	it('takes an unknown lowercase UUIDv7 id as the element\'s ID (D352), and refuses an id another element uses, a malformed id, and a rename together with a new element under the old key (D342, D57)', () => {
+		// 這份 Lifecycle 找不到的 ID：格式正確、沒有別的元素使用，就是這個元素的 ID；元素裡引用它的地方跟著。
 		const unknown = viewOf(doc)
-		unknown.machines.door!.events.close!.id = '019a0000-0000-7000-8000-0000000000ff'
-		expect(codes(refusalSync(() => lifecycleFromKeyView(unknown, doc, issued().newId)))).toEqual([['lifecycle.unknown_element_id', '/machines/door/events/close/id']])
-		// 狀態的 ID 寫在事件上：種類不同也是不認得的 ID。
+		const chosen = '019a0000-0000-7000-8000-0000000000ff'
+		unknown.machines.door!.events.close!.id = chosen
+		const { newId, list } = issued()
+		const taken = lifecycleFromKeyView(unknown, doc, newId).data
+		expect(lifecycleIds(taken).event('close')).toBe(chosen)
+		expect((taken.machines[doc.root] as unknown as { states: Record<string, { on?: Record<string, string> }> }).states[ids.state('opened').state]!.on).toEqual({ [chosen]: ids.state('closed').state })
+		expect(list).toEqual([])
+		// 新的 Lifecycle 也一樣：寫了 id 的元素用它。
+		expect(lifecycleIds(lifecycleFromKeyView(viewOf(doc), undefined, issued().newId).data).event('close')).toBe(ids.event('close'))
+		// 別種元素正在使用的 ID（狀態 closed 的 ID 寫在事件上）：撞 ID，拒絕。
 		const wrongKind = viewOf(doc)
 		wrongKind.machines.door!.events.close!.id = ids.state('closed').state
-		expect(codes(refusalSync(() => lifecycleFromKeyView(wrongKind, doc, issued().newId)))).toEqual([['lifecycle.unknown_element_id', '/machines/door/events/close/id']])
+		expect(codes(refusalSync(() => lifecycleFromKeyView(wrongKind, doc, issued().newId)))).toEqual([['lifecycle.duplicate_id', '/machines/door/events/close/id']])
+		// 格式不對（不是小寫 UUIDv7）。
+		for (const id of [chosen.toUpperCase(), '3b241101-e2bb-4255-8caf-4136c566a962', 'close', 7]) {
+			const malformed = viewOf(doc)
+			malformed.machines.door!.events.close!.id = id as string
+			expect(codes(refusalSync(() => lifecycleFromKeyView(malformed, doc, issued().newId))), String(id)).toEqual([['lifecycle.invalid_id', '/machines/door/events/close/id']])
+		}
 		// open 用 id 改名成 unlock，又新增一個沒有 id 的 open：兩個元素會是同一個 ID。
 		const reused = viewOf(doc)
 		const open = reused.machines.door!.events.open!
@@ -404,5 +418,71 @@ describe('replay output order (D337, D351)', () => {
 		expect(after.walked.reached).toEqual(before.walked.reached!.map(renamed))
 		expect(after.blocked.blocked!.at).toEqual(before.blocked.blocked!.at.map(renamed))
 		expect(after.blocked.blocked!.enabled.map(event => event.id)).toEqual(enabled.map(event => event.id))
+	})
+})
+
+describe('adding an element back with its old id (D352)', () => {
+	it('restores the references when an element removed in a change set comes back with its original id', async () => {
+		const { engine } = await setup()
+		const written = await applySemanticBatch(engine, { operations: [
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(DOOR as never) },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: 's' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '敲門不開', anchors: [{ lifecycleId: 'tmp:door', event: 'knock', kind: 'invariant' }] } },
+		] })
+		const doorId = written.aliases['tmp:door']!
+		const revision = async () => (await engine.collection('lifecycle').read(doorId))!.revision
+		const original = (await readSemanticNodeById(engine, doorId)).view!.node.data as unknown as View
+		const knock = original.machines.door!.events.knock!
+		// 拿掉 knock：寫入成功，錨定它的 Rule 變成目標不存在（D110）。
+		const without = structuredClone(original)
+		delete without.machines.door!.events.knock
+		without.machines.door!.states.closed!.on = { open: 'opened' }
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: without as never }], expectedRevisions: { [doorId]: await revision() } })
+		const pick = async () => (await validateDerivedIndex(await indexOf(engine))).filter(item => item.code.startsWith('anchor.')).map(item => [item.code, item.path])
+		expect(await pick()).toEqual([['anchor.event_missing', '/anchors/0/event']])
+		// 帶原本的 id 加回來：同一個 ID，引用恢復。
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: original as never }], expectedRevisions: { [doorId]: await revision() } })
+		const after = (await engine.collection('lifecycle').read(doorId))!.data as unknown as LifecycleElements
+		expect(lifecycleIds(after).event('knock')).toBe(knock.id)
+		expect(await pick()).toEqual([])
+	})
+})
+
+describe('diagnostic paths in responses name keys (D353)', () => {
+	/** 公開事件 knock 沒有發動者、狀態 opened 沒有敘述：兩筆建議性診斷。 */
+	const WORDING = { ...DOOR, events: { open: { title: '開門', initiator: 'user', condition: true }, close: { title: '關門', initiator: 'user' }, knock: { title: '敲門' } }, states: { closed: { narrative: '門是關的' } } }
+	const wording = (list: readonly { code: string; path: string }[]) => list.filter(item => item.code === 'lifecycle.event_wording_missing' || item.code === 'lifecycle.state_wording_missing').map(item => [item.code, item.path]).sort()
+
+	it('writes key-view paths in write responses, reads and search, follows a renamed key, and keeps element-ID paths in validate', async () => {
+		const { engine } = await setup()
+		const written = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(WORDING as never) }] })
+		const doorId = written.aliases['tmp:door']!
+		const stored = (await engine.collection('lifecycle').read(doorId))!
+		const doc = stored.data as unknown as LifecycleElements
+		const ids = lifecycleIds(doc)
+		// 寫入回應的建議性診斷：key 檢視的名稱位置。
+		expect(wording(written.diagnostics)).toEqual([['lifecycle.event_wording_missing', '/machines/door/events/knock'], ['lifecycle.state_wording_missing', '/machines/door/states/opened']])
+		// 同一份內容寫得不合法時的拒絕也是名稱位置。
+		const broken = keyViewOf(WORDING as never) as unknown as View
+		broken.machines.door!.states.opened!.on = { close: 'closed', slam: 'closed' }
+		const refused = await refusal(() => applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: broken as never }], expectedRevisions: { [doorId]: stored.revision } }), SemanticBatchError)
+		expect(codes(refused).map(([, path]) => path)).toEqual(['/operations/0/data/machines/door/states/opened/on/slam'])
+		// 用 ID 讀：檢查結果是名稱位置。
+		const read = (await readSemanticNodeById(engine, doorId)).view!
+		expect(wording(read.lifecycle!.findings)).toEqual(wording(written.diagnostics))
+		// 搜尋的 fields：名稱位置。
+		const found = await searchSemanticNodes(engine, { query: '敲門', kinds: ['lifecycle'] })
+		expect(found.matches.find(match => match.id === doorId)!.fields).toEqual(['/subject/summary', '/machines/door/events/knock/title'])
+		// validate 看檔案：維持元素 ID 的位置。
+		const validated = (await validateDerivedIndex(await indexOf(engine))).filter(item => item.file === `semantic/lifecycles/${doorId}.json`)
+		expect(wording(validated)).toEqual([['lifecycle.event_wording_missing', `/machines/${doc.root}/events/${ids.event('knock')}`], ['lifecycle.state_wording_missing', `/machines/${doc.root}/states/${ids.state('opened').state}`]].sort())
+
+		// 改 key：位置跟著新名稱。
+		const view = read.node.data as unknown as View
+		view.machines.door!.events = Object.fromEntries(Object.entries(view.machines.door!.events).map(([key, event]) => [key === 'knock' ? 'rap' : key, event]))
+		view.machines.door!.states.closed!.on = { open: 'opened', rap: 'closed' }
+		const renamed = await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: view as never }], expectedRevisions: { [doorId]: stored.revision } })
+		expect(wording(renamed.diagnostics)).toEqual([['lifecycle.event_wording_missing', '/machines/door/events/rap'], ['lifecycle.state_wording_missing', '/machines/door/states/opened']])
+		expect(wording((await readSemanticNodeById(engine, doorId)).view!.lifecycle!.findings)).toEqual(wording(renamed.diagnostics))
 	})
 })

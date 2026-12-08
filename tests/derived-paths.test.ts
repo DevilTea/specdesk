@@ -403,14 +403,15 @@ describe('derived Scenarios in Gherkin (11 §7.5)', () => {
 		const ids = lifecycleIds(model.doc)
 		const root = `/machines/${model.doc.root}`
 		const { ambiguous } = render('0193b2c4-1111-7000-8000-000000000001', model, pathsOf(model), 'ht')
-		// 位置是存放格式裡那個公開事件的 title。
-		expect(ambiguous.map(item => [item.code, item.path])).toEqual([['gherkin.ambiguous_step', `${root}/events/${ids.event('open')}/title`]])
+		// 位置是那個公開事件的 title，寫成 key 檢視的名稱位置（D353）。
+		expect(ambiguous.map(item => [item.code, item.path])).toEqual([['gherkin.ambiguous_step', '/machines/door/events/open/title']])
+		expect(ambiguous[0]!.message).toContain('at /machines/door/events/open/title')
 		expect(ambiguous[0]!.message).toContain('Lifecycle 0193b2c4-1111-7000-8000-000000000001 (semantic/lifecycles/0193b2c4-1111-7000-8000-000000000001.json)')
 		// 每個來源只有一筆：slice A 的 changeTargetClean 有 4 個案例，title 只回報一次。
 		const slice = sliceA()
 		slice.events!.changeTargetClean = { title: 'sa a chanje sib la' }
 		const sliceModel = modelOf(slice)
-		expect(render('0193b2c4-1111-7000-8000-000000000001', sliceModel, pathsOf(sliceModel), 'ht').ambiguous.map(item => item.path)).toEqual([`/machines/${sliceModel.doc.root}/events/${lifecycleIds(sliceModel.doc).event('changeTargetClean')}/title`])
+		expect(render('0193b2c4-1111-7000-8000-000000000001', sliceModel, pathsOf(sliceModel), 'ht').ambiguous.map(item => item.path)).toEqual([`/machines/${sliceModel.doc.machines[sliceModel.doc.root]!.key}/events/changeTargetClean/title`])
 		// 每一步文字的來源：Given、Then 是狀態敘述，When 是事件 title（目前只有 ht 的 When 會被讀成別的關鍵字，所以狀態敘述用來源對照驗證）。
 		const plain = modelOf(door())
 		const open = derivedScenarios('0193b2c4-1111-7000-8000-000000000001', plain, pathsOf(plain)).scenarios.find(item => item.title === '開門')!
@@ -548,7 +549,7 @@ describe('exporting derived Scenarios with the Gherkin export (11 §2, §7.5)', 
 		const error = await refusal(exportGherkin(engine, { id: featureId, derived: true, language: 'ht' }))
 		expect(error.code).toBe('gherkin.ambiguous_step')
 		const stored = (await engine.collection('lifecycle').read(lifecycleId))!.data as unknown as LifecycleElements
-		expect(error.diagnostics.map(item => item.path)).toEqual([`/machines/${stored.root}/events/${lifecycleIds(stored).event('open')}/title`])
+		expect(error.diagnostics.map(item => item.path)).toEqual([`/machines/${stored.machines[stored.root]!.key}/events/open/title`])
 		expect((await exportGherkin(engine, { id: featureId, derived: true, language: 'en' })).files).toHaveLength(2)
 	})
 })

@@ -9,7 +9,7 @@ import { SEMANTIC_DIRECTORIES } from './collections'
 import { lookalikeMessage, markerCount, parseFragmentString } from './fragments'
 import { checkLifecycle } from './lifecycle-check'
 import { validateLifecycleElements, type LifecycleElements } from './lifecycle-elements'
-import { lifecycleFromKeyView, type KeyViewConversion } from './lifecycle-key-view'
+import { lifecycleFromKeyView, lifecycleKeyViewPath, type KeyViewConversion } from './lifecycle-key-view'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { resolveLifecycleRefsInput } from './lifecycle-refs'
 import { isNameReference, NAME_SOURCE_KINDS, nameMatch, nameTableOf, overlayNameTable, resolveIn } from './names'
@@ -163,7 +163,7 @@ export type SemanticBatchResult = Readonly<{
 	resources: readonly Readonly<{ kind: SemanticStoredKind; id: string; action: BatchOperation['action']; revision: ResourceRevision }>[]
 	/**
 	 * 不擋寫入的檢查結果（D241）：這一批建立或改寫的 Lifecycle 的 `define()` warning、assertion FAIL、「檢查沒有完成」
-	 * （`lifecycle-check.ts`）。`path` 是存放的元素格式裡的位置（`/machines/<機器 ID>/...`），`resource` 是哪一份。
+	 * （`lifecycle-check.ts`）。`path` 是 key 檢視裡的名稱位置（`/machines/<機器 key>/...`，D353），`resource` 是哪一份。
 	 */
 	diagnostics: readonly SemanticBatchDiagnostic[]
 }>
@@ -799,7 +799,10 @@ class Batch {
 		const result: SemanticBatchDiagnostic[] = []
 		for (const working of this.resources.values()) {
 			if (working.kind !== LIFECYCLE_RESOURCE_KIND || working.touched.length === 0 || working.lifecycle !== undefined) continue
-			for (const finding of checkLifecycle(working.data).findings) result.push({ ...finding, resource: { kind: LIFECYCLE_RESOURCE_KIND, id: working.id } })
+			// 位置換成 key 檢視的名稱位置（D353）：回應給寫入 key 檢視的一方。
+			const doc = lifecycleModelOf(working.data)?.doc
+			const place = doc ? lifecycleKeyViewPath(doc) : (path: string) => path
+			for (const finding of checkLifecycle(working.data).findings) result.push({ ...finding, path: place(finding.path), resource: { kind: LIFECYCLE_RESOURCE_KIND, id: working.id } })
 		}
 		return result
 	}

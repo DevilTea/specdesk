@@ -20,6 +20,7 @@ import { createSemanticNode } from '../src/platform/semantic/nodes'
 import { rankBetween } from '../src/platform/semantic/rule-rank'
 import { SemanticBatchError } from '../src/platform/semantic/batch'
 import { SemanticValidationError } from '../src/platform/semantic/schema'
+import { withLifecycleKeyViews } from '../src/server/change-sets-http'
 import { createApprovalService } from '../src/server/projects/approvals'
 import { createChangeSetService } from '../src/server/projects/change-sets'
 import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
@@ -617,6 +618,50 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		expect(await h.service.get(h.projectId, opened.id, pm)).toMatchObject({ writeSequence: conflicted.writeSequence, conflicts: [{ key: lifecycleId }] })
 		const resolved = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: keyViewOf(door('我方')) }], expectedRevisions: { [lifecycleId]: target.resource.revision } }, pm)
 		expect(resolved).toMatchObject({ written: true, changeSet: { writeSequence: conflicted.writeSequence + 1, conflicts: [] } })
+	})
+
+	// D352：衝突時把自己的版本寫回。目標分支拿掉了我方 Rule 錨定的事件；衝突的我方版本附上 key 檢視（帶元素 ID），整份寫回之後
+	// 事件用原本的 ID 回來，錨點恢復。
+	it('writes back our version of a conflicted Lifecycle from its key view, keeping the element IDs so the Rule anchors resolve again (D352, D230)', async () => {
+		const lifecycleId = generateUuidV7()
+		const base = elementsOf({ subject: { title: '原本', summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } } as never)
+		const root = base.machines[base.root] as unknown as { events: Record<string, { key: string }>; states: Record<string, { key: string; on?: Record<string, string> }> }
+		const closeId = Object.entries(root.events).find(([, event]) => event.key === 'close')![0]
+		// 目標分支：拿掉 close（opened 不再有出口）。
+		const target = structuredClone(base) as unknown as { subject: { title: string; summary: string }; machines: Record<string, typeof root> }
+		target.subject.title = '目標分支'
+		delete target.machines[base.root]!.events[closeId]
+		for (const state of Object.values(target.machines[base.root]!.states)) if (state.on && closeId in state.on) delete state.on
+		const writeLifecycle = async (workTree: string, data: object) => {
+			await mkdir(join(workTree, '.specdesk', 'semantic', 'lifecycles'), { recursive: true })
+			await writeFile(join(workTree, '.specdesk', 'semantic', 'lifecycles', `${lifecycleId}.json`), resourceJsonBytes({ id: lifecycleId, ...data }))
+		}
+		const h = await harness({ prepare: workTree => writeLifecycle(workTree, base) })
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '寫回我方' }, pm)
+		const read = await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)
+		const mine = { ...read.node.data as object, subject: { title: '我方', summary: '開和關' } }
+		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'update', id: lifecycleId, data: mine },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: 's' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '只有住戶能關門', anchors: [{ lifecycleId, event: 'close', kind: 'permission' }] } },
+		], expectedRevisions: { [lifecycleId]: read.resource.revision } }, pm)
+		const ruleFile = `semantic/rules/${written.aliases['tmp:r']}.json`
+		await pushToRemote(h.remote, workTree => writeLifecycle(workTree, target))
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await h.service.get(h.projectId, opened.id, pm)).conflicts).toEqual([{ path: `semantic/lifecycles/${lifecycleId}.json`, kind: 'lifecycle', key: lifecycleId }])
+		const anchorProblems = async () => (await h.semantic.validate(h.projectId, opened.id, pm)).diagnostics.filter(item => item.code.startsWith('anchor.')).map(item => [item.code, item.file])
+		expect(await anchorProblems()).toEqual([['anchor.event_missing', ruleFile]])
+		// 衝突工具（get_change_set_conflicts）的我方版本附上 key 檢視，可以直接整份寫回。
+		const [conflict] = withLifecycleKeyViews(await h.service.conflicts(h.projectId, opened.id, pm)) as unknown as { ours: { keyView: { subject: { title: string }; machines: { door: { events: Record<string, { id: string }> } } } }; theirs: { keyView: object } }[]
+		expect(conflict!.ours.keyView.subject.title).toBe('我方')
+		expect(conflict!.ours.keyView.machines.door.events.close!.id).toBe(closeId)
+		expect(conflict!.theirs.keyView).toMatchObject({ subject: { title: '目標分支' } })
+		const current = await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)
+		const resolved = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: conflict!.ours.keyView }], expectedRevisions: { [lifecycleId]: current.resource.revision } }, pm)
+		expect(resolved).toMatchObject({ written: true, changeSet: { conflicts: [] } })
+		expect(((await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)).node.data as { machines: { door: { events: Record<string, { id: string }> } } }).machines.door.events.close!.id).toBe(closeId)
+		expect(await anchorProblems()).toEqual([])
 	})
 
 	// P1-21：Scenario 的 `eventPath` 在變更集裡用同一批的暫時代號引用 Lifecycle（24 §1）；讀取附上重放結果，改模型讓路徑走不通時
