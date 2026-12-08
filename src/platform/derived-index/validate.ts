@@ -8,6 +8,7 @@ import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel }
  * | `validation.unreadable_resource` | error | 檔案讀不懂（不是 UTF-8 JSON 物件、`id` 不是檔名、刪除標記不對、不是一般檔案） | 22 §3 的 schema、23 §4 第 4 點 |
  * | 各集合的 schema 診斷（例如 `semantic.*`、`decision_table.*` 的表格不一致、`asset.*`） | error | 繞過服務的內容不合法；Asset 的中繼資料和內容不一致 | 22 §3 的 schema、20 §8〔推得：D249〕 |
  * | `validation.duplicate_id` | error | 同一個內部 ID 出現在兩個以上的地方（繞過服務的檔案，例如同一個 ID 在兩個集合裡） | 20 §7「ID 唯一」 |
+ * | `validation.name_duplicate` | error | 兩個以上沒有刪除的定義（F-02 是名詞的 `key`）同名，比對用 ASCII 小寫；每個定義各一筆，位置是它的名稱。例如兩個變更集各自新增同名的名詞，先後 merge 和同步 | 11 §2〔共識：D324、D341〕 |
  * | `validation.off_layout_file` | error | 語意資料夾（`semantic/` 和登記的集合目錄）、`assets/` 底下不符合版面的檔案 | 21 §4〔推得：D250、22 §3〕 |
  * | `validation.target_missing` | error | 引用的目標解析不到任何節點 | 21 §4、D110 |
  * | `validation.target_missing`、`validation.target_kind`、決策表的 `missing_target`、`anchor.*` 的 error | warning | 持有引用的來源節點本身已軟刪除；來源復原之後照 error 那一列 | 21 §4〔共識：D257〕、〔推得：D257〕 |
@@ -63,6 +64,17 @@ export async function validateDerivedIndex(index: DerivedIndex): Promise<readonl
 		for (const node of nodes) {
 			const others = nodes.filter(other => other !== node).map(describe)
 			found.push({ level: 'error', code: 'validation.duplicate_id', path: '/', file: node.file, node: id, message: `${id} is also the ID of ${others.join(', ')}; an internal ID belongs to one resource (20 §7).` })
+		}
+	}
+
+	// 名稱空間（11 §2〔共識：D324、D341〕）：沒有刪除的定義同名（ASCII 小寫比較）時，每個定義各報一筆，位置是它的名稱。已軟刪除的定義
+	// 不佔名稱。兩個變更集各自加的同名在這裡擋 merge（兩個檔案沒有 Git 衝突，只有驗證抓得到）。
+	for (const entries of index.names.values()) {
+		const live = entries.filter(entry => !entry.deleted)
+		if (new Set(live.map(entry => entry.id)).size < 2) continue
+		for (const entry of live) {
+			const others = live.filter(other => other.id !== entry.id).map(other => `${other.kind} ${other.id} (${other.key}, ${other.file})`)
+			found.push({ level: 'error', code: 'validation.name_duplicate', path: entry.path, file: entry.file, node: entry.id, message: `The name ${entry.key} of the ${entry.kind} ${entry.id} is also the name of ${others.join(', ')}; names in the Workspace are unique ignoring case (D324, D341). Rename one of them before merging.` })
 		}
 	}
 

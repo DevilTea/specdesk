@@ -197,3 +197,22 @@ describe('the MCP handler and the server runtime', () => {
 		finally { await rm(home, { recursive: true, force: true }) }
 	})
 })
+
+// F-02 驗收 3（D341）、24 §1「讀寫工具接受和回傳名稱」：get_semantic_node 用 id 或名詞的 key 擇一；用 key 時交給名稱的讀取（只看沒有刪除
+// 的名詞，同名超過一個時拒絕，見 platform-projects-semantic.test.ts、semantic-nouns.test.ts）。
+describe('reading a noun by key (F-02 acceptance 3; 24 §1, D341)', () => {
+	it('takes id or key, not both and not neither, and reads by key through the name lookup', async () => {
+		const definition = MCP_TOOLS.find(item => item.name === 'get_semantic_node')!
+		const changeSetId = '0193f1a0-0000-7000-8000-000000000001'
+		const nodeId = '0193f1a0-0000-7000-8000-000000000002'
+		expect(definition.input.safeParse({ changeSetId }).success).toBe(false)
+		expect(definition.input.safeParse({ changeSetId, id: nodeId, key: 'orderId' }).success).toBe(false)
+		expect(definition.input.safeParse({ changeSetId, key: 'orderId' }).success).toBe(true)
+		expect(definition.input.safeParse({ changeSetId, id: nodeId }).success).toBe(true)
+		const calls: unknown[][] = []
+		const fake = { semantic: () => ({ node: async (...args: unknown[]) => calls.push(['node', ...args]), nodeByKey: async (...args: unknown[]) => calls.push(['nodeByKey', ...args]) }) } as unknown as McpServices
+		await definition.run(definition.input.parse({ changeSetId, key: 'orderId' }) as never, context(), fake)
+		await definition.run(definition.input.parse({ changeSetId, id: nodeId }) as never, context(), fake)
+		expect(calls.map(call => [call[0], call[2], call[3]])).toEqual([['nodeByKey', changeSetId, 'orderId'], ['node', changeSetId, nodeId]])
+	})
+})

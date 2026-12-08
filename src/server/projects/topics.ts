@@ -246,7 +246,7 @@ export function createTopicService(options: Readonly<{ changeSets: () => ChangeS
 			if (!stored) throw new TopicError('topic.not_found', `No topic ${JSON.stringify(topicId)} in this change set.`)
 			const derivedBy: TopicRead['derivedBy'][number][] = []
 			const diagnostics: Diagnostic[] = []
-			// 四種語意資源和 Lifecycle 都可以帶 derivedFrom（11 §7.3〔推得：D250〕）。這裡直接讀這幾個集合，不用衍生索引的 `referencesTo`：
+			// 每種語意資源（包括名詞）和 Lifecycle 都可以帶 derivedFrom（11 §7.3〔推得：D250〕）。這裡直接讀這幾個集合，不用衍生索引的 `referencesTo`：
 			// 變更集的 worktree 快照沒有 tree OID，索引不能快取，每次建索引要讀整個 Workspace 加上算 Asset 內容的雜湊，比只讀語意集合更貴。
 			const holders: readonly (readonly [SemanticStoredKind, string])[] = [...SEMANTIC_RESOURCE_KINDS.map(kind => [kind, SEMANTIC_DIRECTORIES[kind]] as const), [LIFECYCLE_RESOURCE_KIND, LIFECYCLE_DIRECTORY]]
 			for (const [kind, directory] of holders) {

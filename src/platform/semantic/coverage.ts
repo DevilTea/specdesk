@@ -11,8 +11,8 @@ import { assertionKey, checkLifecycle, type LifecycleCheck } from './lifecycle-c
 import { LIFECYCLE_RESOURCE_KIND, ruleParentOf } from './schema'
 
 /**
- * 測試依據覆蓋和追溯矩陣（P1-15；11 §6、§7.4、§7.5，18 §2.1，01 §3 的 G2 表，D84、D90、D142、D250、D264、D265、D267、D276、D278、
- * D279、D280）。追溯矩陣（P1-26）和 G2 的 `readiness`（P1-16）都用 {@link computeCoverage} 的同一份結果（11 §6「和 D84 的需求覆蓋、
+ * 測試依據覆蓋和追溯矩陣（P1-15；11 §6、§7.4、§7.5，18 §2.1，01 §3 的 G2 表，D84、D90、D142、D250、D264、D265、D276、D278、
+ * D279、D321）。追溯矩陣（P1-26）和 G2 的 `readiness`（P1-16）都用 {@link computeCoverage} 的同一份結果（11 §6「和 D84 的需求覆蓋、
  * 測試依據覆蓋用同一份計算」），不另外算。
  *
  * **列**：衍生索引裡每條實際上沒有軟刪除的 Rule 一列（所屬的 Feature 也沒有軟刪除，11 §2〔推得：D58、D321〕；讀取和交接預設排除已刪除的節點）。
@@ -31,7 +31,8 @@ import { LIFECYCLE_RESOURCE_KIND, ruleParentOf } from './schema'
  *   追溯矩陣的一欄（01 §3：「測試案例模組啟用時也算入測試案例」）。
  * - permission 錨點不算覆蓋：錨定的事件出現在衍生路徑上時，Lifecycle 欄顯示「事件可達」（`event_reachable`），不是依據（D264）。
  *   condition、data 錨點只列在 Lifecycle 欄，不是依據。
- * - 標成領域定義（`definition: true`，只有 Rule 有）的 Rule 不算進覆蓋：狀態是 `excluded`，不是缺口（D267、D280）。依據照樣列出。
+ * - 名詞（F-02）不是需求，不在覆蓋的單位裡：列只有 Rule，名詞本來就不會出現，也不需要排除的標示（11 §6〔共識：D321〕）。D267、D280 的
+ *   定義類 Rule 和 `excluded` 狀態拿掉了。
  *
  * **D279 的細節**〔推得〕：
  * - 錨點所在的 Lifecycle 已軟刪除時不算依據（和 11 §7.5「重放的檢查標示只在 Lifecycle 沒有軟刪除時標上」一致；錨點本身照 D110 只
@@ -63,9 +64,9 @@ import { LIFECYCLE_RESOURCE_KIND, ruleParentOf } from './schema'
  * 這條 Rule 的錨點，invariant 錨點標「衍生路徑的證據」、permission 錨點標「事件可達」。決策表和「其他」兩種依據沒有對應的欄，標在
  * Rule 本身那一列（`evidence`、`marks`）。`realizes`（UI）、`governedBy`（API）、`verifies`（測試案例）的欄屬於之後階段的模組，
  * 沒有啟用的模組不顯示欄位（D46），所以第 1 階段的欄位是 {@link TRACEABILITY_COLUMNS}。UI 需求覆蓋（D84，UI 模組）也在之後的階段，
- * 領域定義的 Rule 照 D280 同樣要排除（`definition` 已經在每一列）。
+ * 單位同樣是 Rule，名詞不在裡面（D321）。
  *
- * **覆蓋缺口**（D265、D276 的第四種診斷）：沒有依據、也不是領域定義的列，各產生一筆 {@link CoverageGap}。是否阻擋 G2 由 Workspace
+ * **覆蓋缺口**（D265、D276 的第四種診斷）：沒有依據的列，各產生一筆 {@link CoverageGap}。是否阻擋 G2 由 Workspace
  * 設定決定，預設不擋（D90、11 §7.4）；Workspace 設定還沒有這個欄位，呼叫端用 {@link CoverageOptions.gapsBlock} 傳入，預設 `false`。
  * G2 的閘門本身在第 6 階段（D265），第 1 階段由 P1-16 的 `readiness` 呈現。
  *
@@ -129,7 +130,7 @@ export type CoverageAnchorStatus =
 
 export type CoverageLifecycleCell = Readonly<{ lifecycleId: string; kind: AnchorKind; event?: string; state?: string; status: CoverageAnchorStatus; mark?: CoverageCheckMark }>
 
-export type CoverageRowStatus = 'covered' | 'gap' | 'excluded'
+export type CoverageRowStatus = 'covered' | 'gap'
 
 export type CoverageRow = Readonly<{
 	nodeId: string
@@ -138,9 +139,7 @@ export type CoverageRow = Readonly<{
 	parent: string
 	/** Rule 的檔案（D321 之後每條 Rule 一個檔案）。 */
 	file: string
-	/** 標成領域定義（D280）。 */
-	definition: boolean
-	/** `covered`：至少一個依據；`gap`：沒有依據（覆蓋缺口）；`excluded`：領域定義，不算進覆蓋。 */
+	/** `covered`：至少一個依據；`gap`：沒有依據（覆蓋缺口）。 */
 	status: CoverageRowStatus
 	/** 被接受的驗證依據，依 Scenario、決策表、invariant 錨點、其他的順序。 */
 	evidence: readonly CoverageEvidence[]
@@ -166,8 +165,8 @@ export type CoverageGap = Readonly<{
 export type CoverageReport = Readonly<{
 	columns: typeof TRACEABILITY_COLUMNS
 	rows: readonly CoverageRow[]
-	/** `counted` 是算進覆蓋的列（不含領域定義）。 */
-	summary: Readonly<{ counted: number; covered: number; gaps: number; excluded: number }>
+	/** `counted` 是算進覆蓋的列（每條實際上沒有軟刪除的 Rule）。 */
+	summary: Readonly<{ counted: number; covered: number; gaps: number }>
 	gaps: readonly CoverageGap[]
 }>
 
@@ -430,14 +429,12 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 				evidence.push({ kind: 'accepted', decisionId: decision.id, claim: ACCEPTED_CLAIM(decision.id), assumptions: [] })
 		}
 
-		const definition = item.definition === true
 		rows.push({
 			nodeId,
 			nodeKind: 'rule',
 			parent: ruleParentOf(item) ?? '',
 			file: resource.file,
-			definition,
-			status: definition ? 'excluded' : evidence.length > 0 ? 'covered' : 'gap',
+			status: evidence.length > 0 ? 'covered' : 'gap',
 			evidence,
 			scenarios,
 			lifecycle,
@@ -454,11 +451,10 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		blocking,
 		message: `The Rule ${row.nodeId} has no accepted verification evidence: no Scenario demonstrates it, it has no decision table that passes the checker, no invariant anchor gives derived-path evidence, and no Decision accepts other evidence (11 §6, D264).${row.lifecycle.some(cell => cell.status === 'event_reachable') ? ' Its permission anchor only shows that the event is reachable, which is not evidence.' : ''}`,
 	}))
-	const excluded = rows.filter(row => row.status === 'excluded').length
 	return {
 		columns: TRACEABILITY_COLUMNS,
 		rows,
-		summary: { counted: rows.length - excluded, covered: rows.filter(row => row.status === 'covered').length, gaps: gaps.length, excluded },
+		summary: { counted: rows.length, covered: rows.filter(row => row.status === 'covered').length, gaps: gaps.length },
 		gaps,
 	}
 }

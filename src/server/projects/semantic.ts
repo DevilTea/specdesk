@@ -11,6 +11,7 @@ import { referencesLifecycle } from '../../platform/semantic/lifecycle-rename'
 import { readDerivedScenarios, replayLifecycleEvents, type DerivedScenariosInput, type DerivedScenariosView, type EventReplayInput, type EventReplayView } from '../../platform/semantic/derived-scenarios'
 import {
 	readSemanticNodeById,
+	readSemanticNodeByKey,
 	searchSemanticNodes,
 	semanticOutline,
 	SemanticReadError,
@@ -98,6 +99,8 @@ export type SemanticService = Readonly<{
 	/** Lifecycle 名稱的原子改名（P1-23，24 §1「通用的原子改名」）。 */
 	rename(projectId: string, changeSetId: string, input: LifecycleRenameInput, actor: ProjectActor): Promise<SemanticRenameOutcome>
 	node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, options?: SemanticNodeReadOptions): Promise<SemanticNodeView>
+	/** 用名稱讀一個定義（F-02：名詞的 `key`；只看沒有刪除的定義，D341）。 */
+	nodeByKey(idOrSlug: string, changeSetId: string, key: string, actor: ProjectActor, options?: SemanticNodeReadOptions): Promise<SemanticNodeView>
 	outline(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: OutlineOptions): Promise<SemanticOutline>
 	search(idOrSlug: string, changeSetId: string, actor: ProjectActor, options: SearchOptions): Promise<SemanticSearch>
 	validate(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<WorkspaceValidationReport>
@@ -197,10 +200,17 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		return found.diagnostics.length > 0 ? { ...found.view, diagnostics: [...found.view.diagnostics, ...found.diagnostics] } : found.view
 	}
 
+	/** 用名稱讀一個定義（F-02 是名詞的 `key`；24 §1、D341：只看沒有刪除的定義，同名超過一個時不替呼叫端挑）。 */
+	async function nodeByKey(idOrSlug: string, changeSetId: string, key: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
+		const found = await options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => readSemanticNodeByKey(source, key, readOptions)))
+		return found.diagnostics.length > 0 ? { ...found.view, diagnostics: [...found.view.diagnostics, ...found.diagnostics] } : found.view
+	}
+
 	return Object.freeze({
 		write,
 		rename,
 		node,
+		nodeByKey,
 		// 好幾個集合的讀取在同一把共用鎖裡（`snapshot`），並行的搬移不會讓同一個節點出現兩次或找不到。
 		outline: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: OutlineOptions = {}) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => semanticOutline(source, readOptions))),
 		search: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: SearchOptions) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => searchSemanticNodes(source, readOptions))),

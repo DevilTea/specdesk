@@ -78,7 +78,7 @@ const defaults: HttpSemanticServices = { changeSets: () => getServerRuntime().ch
 const semanticOf = (services: HttpSemanticServices) => createSemanticService({ changeSets: services.changeSets })
 
 const SEMANTIC_NODE_KINDS = [...SEMANTIC_RESOURCE_KINDS, LIFECYCLE_RESOURCE_KIND] as const
-/** 大綱的種類：Story、Feature、Scenario 和 Lifecycle（P1-17）；Rule 列在 Feature 底下。 */
+/** 大綱的種類：Story、Feature、Scenario、名詞（F-02）和 Lifecycle（P1-17）；Rule 列在 Feature 底下。 */
 const OUTLINE_KIND_VALUES = OUTLINE_KINDS
 
 const nodeId = z.string().min(1).max(100)
@@ -94,11 +94,21 @@ const place = z.union([
 	z.object({ after: nodeRef }).strict(),
 ]).describe('Where the Rule goes among its Feature\'s Rules: { first: true }, { last: true } (default), { before: <Rule ID> } or { after: <Rule ID> } (a live Rule of the same Feature). The tool assigns the order key (rank); never write rank.')
 
-/** 讀一個節點（MCP `get_semantic_node`）。 */
+/** 讀一個節點（HTTP 的 `semantic/nodes/:nodeId`；MCP `get_semantic_node` 另外接受 `key`，{@link mcpNodeQuerySchema}）。 */
 export const nodeQuerySchema = z.object({
-	id: nodeId.describe('The internal ID of a Story, Feature, Rule, Scenario or Lifecycle.'),
+	id: nodeId.describe('The internal ID of a Story, Feature, Rule, Scenario, noun or Lifecycle.'),
 	includeDeletedRules: z.boolean().optional().describe('For a Feature, also list its deleted Rules in rules (D58).'),
 	lifecycleViews: z.array(z.enum(LIFECYCLE_VIEW_NAMES)).min(1).max(LIFECYCLE_VIEW_NAMES.length).optional().describe('For a Lifecycle, the views to compute from its model (11 §7.5): diagrams (one state diagram per FSM member, with mermaid), folded (the abstract view by fold, with its nondeterminism; null without fold), enabled (the available events table: for each reachable state, the events that can happen and the state they lead to). Ignored for other nodes.'),
+}).strict()
+
+/**
+ * MCP `get_semantic_node` 的輸入：`id` 或名稱擇一（24 §1「讀寫工具接受和回傳名稱」〔共識：D323、D324〕；F-02 的名稱是名詞的 `key`，只看
+ * 沒有刪除的名詞，D341）。
+ */
+export const mcpNodeQuerySchema = z.object({
+	...nodeQuerySchema.shape,
+	id: nodeId.optional().describe('The internal ID of a Story, Feature, Rule, Scenario, noun or Lifecycle. Give id or key.'),
+	key: z.string().min(1).max(100).optional().describe('Instead of id: the key of a noun (case-insensitive, like the namespace; D341). Only nouns that are not deleted have a name.'),
 }).strict()
 
 /** 大綱（MCP `get_semantic_outline`）。 */
@@ -111,7 +121,7 @@ export const outlineQuerySchema = z.object({
 
 /** 搜尋（MCP `search_semantic_nodes`）。 */
 export const searchQuerySchema = z.object({
-	query: z.string().min(1).max(200).describe('Text to find, case-insensitive, in titles, summaries, statements, step texts, Lifecycle event titles and state narratives, and notes.'),
+	query: z.string().min(1).max(200).describe('Text to find, case-insensitive, in titles, summaries, statements, step texts, noun keys and definitions, Lifecycle event titles and state narratives, and notes.'),
 	kinds: z.array(z.enum(SEMANTIC_NODE_KINDS)).min(1).max(SEMANTIC_NODE_KINDS.length).optional(),
 	limit: z.number().int().min(1).max(MAX_SEARCH_LIMIT).optional(),
 }).strict()
@@ -144,7 +154,7 @@ export const semanticBatchSchema = z.object({
 			kind: z.enum(SEMANTIC_NODE_KINDS),
 			alias: alias.optional(),
 			place: place.optional().describe('Only for a rule: where it goes among its Feature\'s Rules (default last).'),
-			data: content('The node\'s content without ids. Story { title, actor, goal, value, motivates[], notes? }; Feature { title, summary, notes? } (its Rules are separate rule nodes); rule { parent (its Feature, may be a tmp: alias), statement, uiNotNeeded?, definition? (true marks a domain definition Rule, left out of coverage, D280), constrains?[other Features or Rules it also constrains, never its own Feature, D336], anchors?, decisionTable?, notes? } (never write rank: give place); Scenario { title, steps[{ keyword: given|when|then, text }], demonstrates[Rules or Features], eventPath?{ lifecycleId, events[<public event>] }, fixtures?[example dataset IDs], notes? }; every node may also carry derivedFrom?[topic IDs] (the topics it comes from, create_topic). anchors[{ lifecycleId, event: <public event> or state: <state> or <member path>=<state>, kind: condition|data|permission|invariant }]: condition (on a condition event), data and permission anchor an event only, invariant an event or a state (11 §7.3). decisionTable { conditions[{ name, domain } or { name, lifecycleId, member? }], outputs[{ name, domain }], hitPolicy: unique|first|deny-overrides, deny?, rules[{ id, when, then }], guards?[{ event, output, values }] (each event is the event of one of the Rule\'s condition anchors), ... } (11 §8); a lifecycleId (also anchors[].lifecycleId and eventPath.lifecycleId) may be a tmp: alias. lifecycle { subject { title, summary }, model (a Lifecycle model, only fields the Lifecycle model reads; names in camelCase), events?{ <public event>: { title?, initiator?: user|service|environment, condition?: true, interrupt?: true (an interruption at any step, such as a crash; not an outcome of a transient step) } }, states?{ <member>=<state> or <state>: { narrative?, transient?: true } }, fold?{ member?, merge?{ <fine>: <coarse> } }, notes? } (11 §7.2).'),
+			data: content('The node\'s content without ids. Story { title, actor, goal, value, motivates[], notes? }; Feature { title, summary, notes? } (its Rules are separate rule nodes); rule { parent (its Feature, may be a tmp: alias), statement, uiNotNeeded?, constrains?[other Features or Rules it also constrains, never its own Feature, D336], anchors?, decisionTable?, notes? } (never write rank: give place); Scenario { title, steps[{ keyword: given|when|then, text }], demonstrates[Rules or Features], eventPath?{ lifecycleId, events[<public event>] }, fixtures?[example dataset IDs], notes? }; noun { key (camelCase starting with a lowercase letter, unique in the Workspace ignoring case: a new or renamed key that another live noun already uses is refused, D324, D341), title (one line), definition[{ text }] (text fragments for now; references come later), notes? } (a domain definition is a noun, not a Rule, D321; type is not written yet, W-03); every node may also carry derivedFrom?[topic IDs] (the topics it comes from, create_topic). anchors[{ lifecycleId, event: <public event> or state: <state> or <member path>=<state>, kind: condition|data|permission|invariant }]: condition (on a condition event), data and permission anchor an event only, invariant an event or a state (11 §7.3). decisionTable { conditions[{ name, domain } or { name, lifecycleId, member? }], outputs[{ name, domain }], hitPolicy: unique|first|deny-overrides, deny?, rules[{ id, when, then }], guards?[{ event, output, values }] (each event is the event of one of the Rule\'s condition anchors), ... } (11 §8); a lifecycleId (also anchors[].lifecycleId and eventPath.lifecycleId) may be a tmp: alias. lifecycle { subject { title, summary }, model (a Lifecycle model, only fields the Lifecycle model reads; names in camelCase), events?{ <public event>: { title?, initiator?: user|service|environment, condition?: true, interrupt?: true (an interruption at any step, such as a crash; not an outcome of a transient step) } }, states?{ <member>=<state> or <state>: { narrative?, transient?: true } }, fold?{ member?, merge?{ <fine>: <coarse> } }, notes? } (11 §7.2).'),
 		}).strict(),
 		z.object({
 			op: z.literal('update'),
@@ -190,7 +200,7 @@ export const contractRenameSchema = z.object({
 }).strict()
 
 /** 讀一個節點的選項（HTTP 和 MCP 共用）。 */
-export function nodeReadOptions(input: z.infer<typeof nodeQuerySchema>): Readonly<{ includeDeletedRules?: true; lifecycleViews?: typeof input.lifecycleViews }> {
+export function nodeReadOptions(input: Pick<z.infer<typeof nodeQuerySchema>, 'includeDeletedRules' | 'lifecycleViews'>): Readonly<{ includeDeletedRules?: true; lifecycleViews?: typeof input.lifecycleViews }> {
 	return { ...(input.includeDeletedRules === true ? { includeDeletedRules: true } : {}), ...(input.lifecycleViews ? { lifecycleViews: input.lifecycleViews } : {}) }
 }
 

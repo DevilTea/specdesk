@@ -174,6 +174,34 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(remoteHead(h.remote)).toBe(merged.commit)
 	}, GIT_HEAVY_MS)
 
+	// F-02 驗收 2（D324、D341）：兩個變更集各自新增只差大小寫的名詞，先後到了目標分支（這裡直接 push 第二個，兩個檔案沒有 Git 衝突）。
+	// merge 的結果有兩個沒刪除的同名名詞，validate 報 error，merge 被擋；把其中一個軟刪除之後（已刪除的不佔名稱），merge 成功。
+	it('blocks a merge whose result has two live nouns of the same name ignoring case, and lets it through once one is deleted (F-02 acceptance 2; D324, D341)', async () => {
+		const [first, second] = [generateUuidV7(), generateUuidV7()].sort() as [string, string]
+		const nounFile = (id: string, key: string, extra: Record<string, unknown> = {}) => resourceJsonBytes({ id, key, title: key, definition: [{ text: `${key} 的定義` }], ...extra })
+		const h = await harness({ prepare: async (workTree) => {
+			await WORKSPACE(workTree)
+			await mkdir(join(workTree, '.specdesk/semantic/nouns'), { recursive: true })
+			await writeFile(join(workTree, `.specdesk/semantic/nouns/${first}.json`), nounFile(first, 'orderId'))
+			await writeFile(join(workTree, `.specdesk/semantic/nouns/${second}.json`), nounFile(second, 'orderID'))
+		} })
+		const before = remoteHead(h.remote)
+		const changeSet = await approvedChangeSet(h)
+		const blocked = await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)) as MergeError
+		expect(blocked.code).toBe('merge.restrictions')
+		expect(blocked.diagnostics).toEqual([
+			expect.objectContaining({ code: 'merge.invalid_result', path: '/' }),
+			expect.objectContaining({ code: 'validation.name_duplicate', level: 'error', file: `semantic/nouns/${first}.json`, path: '/key', node: first }),
+			expect.objectContaining({ code: 'validation.name_duplicate', level: 'error', file: `semantic/nouns/${second}.json`, path: '/key', node: second }),
+		])
+		expect(remoteHead(h.remote)).toBe(before)
+		pushToRemote(h.remote, (workTree) => {
+			writeFileSync(join(workTree, `.specdesk/semantic/nouns/${second}.json`), nounFile(second, 'orderID', { deleted: true }))
+		}, { message: 'delete one of them outside specdesk' })
+		const merged = await h.merges.merge(h.projectId, changeSet.id, h.admin)
+		expect(merged).toMatchObject({ recovered: false, changeSet: { state: 'merged' } })
+	}, GIT_HEAVY_MS)
+
 	// P1-04（21 §4〔推得：D250、22 §3〕）：merge 結果讀不到（例如 git 逾時）時 fail closed，不當成通過。
 	it('blocks the merge when the result cannot be read for validation (P1-04; fail closed)', async () => {
 		const failing = { kind: 'note', directory: 'notes', extract: () => ({ diagnostics: [], nodes: [], references: [] }), check: async () => { throw new SnapshotReadError('git timed out') } }

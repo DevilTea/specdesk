@@ -101,7 +101,7 @@ export function projectErrorReply(error: unknown): ProjectErrorReply | undefined
 		return { status, body: { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: error.diagnostics } }
 	}
 	if (error instanceof SemanticReadError) {
-		const status = error.code === 'semantic.node_not_found' ? 404 : error.code === 'semantic.unreadable_resource' ? 409 : 400
+		const status = error.code === 'semantic.node_not_found' ? 404 : error.code === 'semantic.unreadable_resource' || error.code === 'semantic.name_ambiguous' ? 409 : 400
 		return { status, body: { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] } }
 	}
 	if (error instanceof GherkinExportError) {

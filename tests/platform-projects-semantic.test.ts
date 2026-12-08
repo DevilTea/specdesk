@@ -412,6 +412,49 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		}
 	}, 60_000)
 
+	// F-02 驗收 2、3（D324、D341）：兩個變更集各自新增只差大小寫的名詞，各自寫入都成功（各在自己的變更集裡唯一）；一邊先到目標分支、另一邊
+	// 同步之後沒有 Git 衝突（兩個檔案），validate 報 error 擋 merge；名稱的讀取不替呼叫端挑一個；改名之後解除。
+	it('lets two change sets each add a noun of the same name ignoring case, then blocks the merge of the second by validate until one is renamed (F-02 acceptance 2, 3; D324, D341)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const a = await h.service.open(h.projectId, { title: 'A' }, pm)
+		const b = await h.service.open(h.projectId, { title: 'B' }, pm)
+		const add = async (changeSetId: string, key: string) => {
+			const written = await h.semantic.write(h.projectId, changeSetId, { operations: [{ op: 'create', kind: 'noun', alias: 'tmp:n', data: { key, title: key, definition: [{ text: `${key} 的定義` }] } }] }, pm)
+			expect(written).toMatchObject({ written: true, validation: [] })
+			return written.aliases['tmp:n']!
+		}
+		const fromA = await add(a.id, 'orderId')
+		const fromB = await add(b.id, 'orderID')
+		expect((await h.semantic.validate(h.projectId, b.id, pm)).mergeBlocked).toBe(false)
+		// A 的新檔案到了目標分支（模擬 A 先 merge），B 同步。
+		const nounFile = (changeSetId: string, id: string) => join(projectDataLayout(h.home, h.projectId).worktrees, changeSetId, '.specdesk', 'semantic', 'nouns', `${id}.json`)
+		const bytesA = readFileSync(nounFile(a.id, fromA))
+		await pushToRemote(h.remote, async (workTree) => {
+			await mkdir(join(workTree, '.specdesk', 'semantic', 'nouns'), { recursive: true })
+			await writeFile(join(workTree, '.specdesk', 'semantic', 'nouns', `${fromA}.json`), bytesA)
+		})
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await h.service.get(h.projectId, b.id, pm)).conflicts).toEqual([])
+		const report = await h.semantic.validate(h.projectId, b.id, pm)
+		expect(report.mergeBlocked).toBe(true)
+		expect(report.diagnostics.filter(item => item.code === 'validation.name_duplicate').map(item => [item.level, item.node]).sort()).toEqual([['error', fromA], ['error', fromB]].sort())
+		// A 只有自己的名詞，沒有重複。
+		expect((await h.semantic.validate(h.projectId, a.id, pm)).mergeBlocked).toBe(false)
+		// B 裡用名稱讀：兩個沒刪除的同名名詞，不替呼叫端挑一個。
+		expect(await refusal(h.semantic.nodeByKey(h.projectId, b.id, 'orderId', pm))).toMatchObject({ code: 'semantic.name_ambiguous' })
+		expect((await h.semantic.nodeByKey(h.projectId, a.id, 'ORDERID', pm)).node).toMatchObject({ kind: 'noun', id: fromA })
+		// B 再加一個同名的照樣拒絕；改自己的名詞的標題照常寫入，回應的驗證列出既有的重複。
+		expect(await refusal(h.semantic.write(h.projectId, b.id, { operations: [{ op: 'create', kind: 'noun', data: { key: 'orderid', title: 'x', definition: [{ text: 'x' }] } }] }, pm))).toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'semantic.name_duplicate', path: '/operations/0/data/key' })] })
+		const read = await h.semantic.node(h.projectId, b.id, fromB, pm)
+		const retitled = await h.semantic.write(h.projectId, b.id, { operations: [{ op: 'update', id: fromB, data: { ...read.node.data, title: '訂單 ID' } }], expectedRevisions: { [fromB]: read.resource.revision } }, pm)
+		expect(retitled.validation.map(item => [item.code, item.node])).toEqual([['validation.name_duplicate', fromB]])
+		// 改名之後 merge 不再被擋。
+		const current = await h.semantic.node(h.projectId, b.id, fromB, pm)
+		await h.semantic.write(h.projectId, b.id, { operations: [{ op: 'update', id: fromB, data: { ...current.node.data, key: 'orderNumber' } }], expectedRevisions: { [fromB]: current.resource.revision } }, pm)
+		expect((await h.semantic.validate(h.projectId, b.id, pm)).mergeBlocked).toBe(false)
+	}, 60_000)
+
 	// PR #123 review 第 1 點（D230、D286）：插在兩條同值的 Rule 中間要重新配發另一條 Rule 的鍵，那條 Rule 衝突中時整批拒絕，帶目標版本的
 	// revision 也一樣；修正前帶了 revision 就寫入成功，衝突被當成已解決，我方對它的修改不見。
 	it('refuses to reassign the order key of a conflicted Rule, even with the target revision, so the conflict and our edit stay (review 1; D230, D286)', async () => {

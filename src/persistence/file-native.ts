@@ -60,6 +60,11 @@ export type ResourceCollectionDefinition = Readonly<{
 	 * 寫入之後的狀態（見 {@link FileNativePersistence.writeBatch}）。
 	 */
 	validate?: ResourceValidator
+	/**
+	 * 復原前的檢查（選用）：內容沒有改變，但復原會讓資源重新算數，可能和其他資源衝突（例如名詞的名稱，11 §2〔共識：D341〕）。執行時機和
+	 * 錯誤的處理和 {@link validate} 相同；`data` 是要復原的內容，沒有 `previous`。
+	 */
+	validateRestore?: ResourceValidator
 }>
 
 /**
@@ -81,7 +86,13 @@ export type ResourceLookup = Readonly<{
 	 * 這個 ID 是不是 Asset（`assets/<id>/asset.json` 存在，包括已軟刪除的和同一批前面算好的）。給關係目標的種類檢查用：指向 Asset 的
 	 * 關係也要能判斷種類不對（11 §2）。
 	 */
+
 	isAsset(id: string): Promise<boolean>
+	/**
+	 * 一個集合裡每個資源檔的內容戳記（選用）：同一批裡算好的內容是它的 revision，磁碟上的檔案是 device、inode、大小、修改時間和 ctime。
+	 * 戳記相同就是同一份內容，檢查可以依戳記快取解析的結果，不必每次讀全部檔案（例如名稱空間，`src/platform/semantic/names.ts`）。
+	 */
+	stamps?(kind: string): Promise<ReadonlyMap<string, string>>
 }>
 
 export type FileNativePersistenceOptions = Readonly<{
@@ -656,6 +667,8 @@ export class FileNativePersistence {
 				results.push({ kind: operation.kind, id: planned.id, revision: revisionForBytes(planned.bytes) })
 				if (operation.action === 'create' || operation.action === 'update')
 					checks.push(lookup => collection.validateUnlocked(planned.id, operation.data, pending, lookup, planned.previousData))
+				else if (operation.action === 'restore' && planned.previousData)
+					checks.push(lookup => collection.validateRestoreUnlocked(planned.id, planned.previousData!, pending, lookup))
 			}
 			if (conflicts.length > 0) return { ok: false, conflicts }
 			const lookup = this.cachedLookupUnlocked(pending)
@@ -684,6 +697,7 @@ export class FileNativePersistence {
 			kinds: Object.freeze([...this.collections.keys()]),
 			read: (kind: string, id: string) => this.collection(kind).readUnlocked(id, pending),
 			ids: (kind: string) => this.collection(kind).idsUnlocked(pending),
+			stamps: (kind: string) => this.collection(kind).stampsUnlocked(pending),
 			isAsset: async (id: string) => {
 				if (!isUuidV7(id)) return false
 				const path = `${ASSET_DIRECTORY}/${id}/${ASSET_METADATA_FILENAME}`
@@ -717,6 +731,7 @@ export class FileNativePersistence {
 		const reads = new Map<string, Promise<StoredResource | undefined>>()
 		const ids = new Map<string, Promise<readonly string[]>>()
 		const assets = new Map<string, Promise<boolean>>()
+		const stamps = new Map<string, Promise<ReadonlyMap<string, string>>>()
 		const memo = <T>(cache: Map<string, Promise<T>>, key: string, load: () => Promise<T>): Promise<T> => {
 			let found = cache.get(key)
 			if (!found) cache.set(key, found = load())
@@ -726,6 +741,7 @@ export class FileNativePersistence {
 			kinds: inner.kinds,
 			read: (kind: string, id: string) => memo(reads, `${kind}\0${id}`, () => inner.read(kind, id)),
 			ids: (kind: string) => memo(ids, kind, () => inner.ids(kind)),
+			stamps: (kind: string) => memo(stamps, kind, () => inner.stamps!(kind)),
 			isAsset: (id: string) => memo(assets, id, () => inner.isAsset(id)),
 		})
 	}
@@ -1143,11 +1159,13 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 	readonly kind: string
 	readonly directory: string
 	private readonly validate?: ResourceValidator
+	private readonly validateRestore?: ResourceValidator
 
 	constructor(private readonly persistence: FileNativePersistence, definition: ResourceCollectionDefinition) {
 		this.kind = definition.kind
 		this.directory = definition.directory
 		this.validate = definition.validate
+		this.validateRestore = definition.validateRestore
 	}
 
 	/** 建立新資源，ID 由引擎配發（呼叫端不能指定，D134）。 */
@@ -1188,6 +1206,45 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 			await this.persistence.assertWritableUnlocked()
 			return this.idsUnlocked()
 		})
+	}
+
+	/** 每個資源檔的內容戳記（{@link ResourceLookup.stamps}），不讀內容。 */
+	async stamps(): Promise<ReadonlyMap<string, string>> {
+		return this.persistence.withReadLock(async () => {
+			await this.persistence.assertWritableUnlocked()
+			return this.stampsUnlocked()
+		})
+	}
+
+	/**
+	 * {@link stamps} 的本體（呼叫端持有鎖）：`pending` 裡的路徑用內容的 revision（`pending:<revision>`），磁碟上的一般檔案用 device、
+	 * inode、大小、修改時間和 ctime（ctime 每次寫入都會變，不能用 utimes 設回去）。資料夾和祖先不能是符號連結（`listDirectoryUnlocked`），
+	 * 只看一般檔案；拿不到戳記的檔案不列，呼叫端照常讀它。
+	 */
+	async stampsUnlocked(pending: ReadonlyMap<string, Buffer> = new Map()): Promise<ReadonlyMap<string, string>> {
+		const result = new Map<string, string>()
+		const prefix = `${this.directory}/`
+		for (const [path, bytes] of pending) {
+			const name = path.startsWith(prefix) ? path.slice(prefix.length) : ''
+			if (name.includes('/') || !name.endsWith('.json')) continue
+			const id = name.slice(0, -'.json'.length)
+			if (isUuidV7(id)) result.set(id, `pending:${revisionForBytes(bytes)}`)
+		}
+		const entries = await this.persistence.listDirectoryUnlocked(this.directory) ?? []
+		const directory = resolveWorkspacePath(this.persistence.root, this.directory)
+		for (const entry of entries) {
+			if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+			const id = entry.name.slice(0, -'.json'.length)
+			if (!isUuidV7(id) || result.has(id)) continue
+			try {
+				const stat = await fs.lstat(join(directory, entry.name), { bigint: true })
+				if (stat.isFile()) result.set(id, `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`)
+			}
+			catch (error) {
+				if (!isNotFound(error)) throw error
+			}
+		}
+		return result
 	}
 
 	/** {@link read} 的本體（呼叫端持有鎖）；`pending` 裡有的路徑以它為準（批次寫入裡還沒寫入的內容）。 */
@@ -1288,11 +1345,20 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 			case 'delete':
 				if (current.deleted) throw resourceDeleted(path)
 				return write(current.data, true)
-			case 'restore':
+			case 'restore': {
 				if (!current.deleted)
 					throw new PersistenceError('persistence.resource_not_deleted', `Resource ${path} is not deleted.`)
-				return write(current.data, false)
+				const planned = write(current.data, false)
+				if (validate) await this.validateRestoreUnlocked(operation.id, current.data, pending)
+				return planned
+			}
 		}
+	}
+
+	/** 照登記的 `validateRestore` 檢查要復原的資源（呼叫端持有獨占鎖）。 */
+	async validateRestoreUnlocked(id: string, data: JsonObject, pending: ReadonlyMap<string, Buffer>, lookup?: ResourceLookup): Promise<void> {
+		if (!this.validateRestore) return
+		await this.validateRestore({ id, data, workspace: lookup ?? this.persistence.lookupUnlocked(pending) })
 	}
 
 	/** 照登記的 `validate` 檢查內容（呼叫端持有獨占鎖）；呼叫前 `encode` 已經確認 `data` 是 JSON object。 */

@@ -16,6 +16,8 @@ const RESOURCE_CATEGORIES: Readonly<Record<string, ContentCategory>> = Object.fr
 	// Rule 是自己的資源（D321），D336 之後沒有 Contract。
 	rule: 'semantic',
 	scenario: 'semantic',
+	// 名詞（F-02，`semantic/nouns/<id>.json`）也屬於語意規格（11 §2〔推得：D243、D321〕）。
+	noun: 'semantic',
 	// Lifecycle（P1-17）也屬於語意規格，不新增分類 ID（D243）。
 	lifecycle: 'semantic',
 	// 範例資料（P1-08，`fixtures/<id>.json`）：分類 `fixture`（22 §1.1、D130）。
