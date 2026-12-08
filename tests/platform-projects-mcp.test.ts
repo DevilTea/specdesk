@@ -656,7 +656,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			const outline = await tool(client, 'get_semantic_outline', { changeSetId, kinds: ['feature'] })
 			expect(outline.body.entries).toEqual([expect.objectContaining({ id: featureId, title: '表單', rules: [{ id: ruleId, revision: expect.any(String), rank: expect.any(String), statement: '標題必填' }] })])
 			const node = await tool(readerClient, 'get_semantic_node', { changeSetId, id: ruleId })
-			expect(node).toMatchObject({ isError: false, body: { node: { kind: 'rule', id: ruleId, data: { parent: featureId, statement: '標題必填' } }, resource: { kind: 'rule', id: ruleId } } })
+			expect(node).toMatchObject({ isError: false, body: { node: { kind: 'rule', id: ruleId, data: { parent: featureId, statement: [{ text: '標題必填' }] } }, resource: { kind: 'rule', id: ruleId } } })
 			expect((await tool(client, 'search_semantic_nodes', { changeSetId, query: '送出' })).body.matches.map((match: Json) => match.kind)).toEqual(['feature', 'scenario'])
 
 			// Workbench 的 HTTP 讀取：同一個服務、同一份內容；沒有寫入的路由（D9）。

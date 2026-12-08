@@ -1,13 +1,16 @@
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { canonicalJsonStringify } from '../../domain/canonical-json'
+import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { BatchOperation, FileNativePersistence, StoredResource } from '../../persistence/file-native'
+import { lookalikeMessage, markerCount, parseFragmentString } from './fragments'
 import { lifecycleDigest, prepareLifecycleData } from './lifecycle'
-import { checkLifecycle, type LifecycleFinding } from './lifecycle-check'
+import { checkLifecycle } from './lifecycle-check'
 import { MAX_LIFECYCLE_RENAMES, referencesLifecycle, renameLifecycle, renameNodeReferences, renameScenarioReferences, type LifecycleRename } from './lifecycle-rename'
-import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
+import { isNameReference, NAME_SOURCE_KINDS, nameMatch, nameTableOf, overlayNameTable, resolveIn } from './names'
+import { FRAGMENT_FIELDS, prepareSemanticData, type SemanticPrepareOptions } from './nodes'
 import { compareRules, evenRanks, rankBetween, ranksBetween } from './rule-rank'
 import {
 	DERIVED_FROM_FIELD,
@@ -16,11 +19,9 @@ import {
 	SCENARIO_FIXTURES_FIELD,
 	SEMANTIC_RESOURCE_KINDS,
 	SemanticValidationError,
-	type LifecycleResourceKind,
 	type SemanticRelation,
 	type SemanticStoredKind,
 } from './schema'
-import { replaceTextRefAliases, textRefCount } from './text-refs'
 
 /**
  * 語意節點的批次寫入（P1-03、F-01；24 §1「語意節點的批次寫入工具」「基礎重構之後的批次寫入」，D67、D250、D321、D336；11 §2「搬移和
@@ -50,13 +51,13 @@ import { replaceTextRefAliases, textRefCount } from './text-refs'
  * - `parent` 是結構性引用，照 D110 不在寫入時檢查（11 §2〔推得：D110、D321〕）：不存在或不是 Feature 時寫入成功，validate 報 error 擋
  *   merge；在已軟刪除的 Feature 底下建立、搬入或復原 Rule，寫入成功，Rule 實際上算已刪除，merge 只警告。
  * - **上限**：一批最多 {@link MAX_SEMANTIC_BATCH_OPERATIONS} 個操作、{@link MAX_SEMANTIC_BATCH_TARGETS} 個關係目標（包括範例資料的引用和
- *   statement 裡不同的 `{{ref:…}}`）、{@link MAX_SEMANTIC_BATCH_LIFECYCLES} 份 Lifecycle，`expectedRevisions` 最多是操作數再加 100；
+ *   片段陣列的引用）、{@link MAX_SEMANTIC_BATCH_LIFECYCLES} 份 Lifecycle，`expectedRevisions` 最多是操作數再加 100；
  *   單一關係最多 1000 個目標（`schema.ts`）。
  *
  * **暫時代號**（24 §1、D250）：`tmp:` 開頭，例如 `tmp:feature1`。交易一開始先替每個代號配發 ID（D134），再把所有寫內部 ID
  * 的位置（操作的 `id`、搬移的 `parent`、`place` 的 `before`、`after`、`relate` 的 `add`、`remove`，`data` 裡的關係、Rule 的 `parent`、
- * 決策表條件的 `lifecycleId`、`anchors[].lifecycleId`、Scenario 的 `eventPath.lifecycleId`、`fixtures`、`derivedFrom`、statement 裡的
- * `{{ref:tmp:…}}`）換成 ID，所以代號可以寫在定義它的操作之前（關係的目標、`parent`、`lifecycleId`）；直接操作一個節點（`update`、`move`
+ * 決策表條件的 `lifecycleId`、`anchors[].lifecycleId`、Scenario 的 `eventPath.lifecycleId`、`fixtures`、`derivedFrom`、片段陣列的
+ * 引用片段和字串裡的 `{{ref:tmp:…}}`）換成 ID，所以代號可以寫在定義它的操作之前（關係的目標、`parent`、`lifecycleId`）；直接操作一個節點（`update`、`move`
  * 的 `id`、`place` 的鄰居等）時，它要在這一步之前已經建立。代號重複、用了沒有定義的代號時整批拒絕；在建立它的操作之前就直接操作它，回
  * `semantic.alias_used_before_create`。真正的 ID 一律是 UUIDv7，不會和 `tmp:` 代號混淆。回應附上代號 → ID 的對照表。
  *
@@ -64,6 +65,17 @@ import { replaceTextRefAliases, textRefCount } from './text-refs'
  * 沒帶或不是目前的 revision 都拒絕（`ExpectedRevisionMutation`、spec-tool）。衝突中的資源在 worktree 裡是目標分支的版本，所以照樣要帶
  * 它的 revision，帶我方的舊 revision 拒絕並標出衝突（D230）。也可以帶沒有改到的資源，當作「讀到的內容沒有變」的前提；
  * `expectedRevisions` 最多 {@link maxExpectedRevisions}。
+ *
+ * **片段陣列的字串寫法**（F-03；21 §2「MCP 的字串寫法」〔共識：D342〕，24 §1）：Rule 的 `statement`、名詞的 `definition` 可以寫片段陣列，
+ * 也可以寫字串，字串在這裡換成片段（`fragments.ts` 的 `parseFragmentString`），之後的檢查和儲存只看片段（D324）。
+ * - `{{ref:<X>}}` 的 `<X>` 是內部 ID、這一批的 `tmp:` 代號或名詞的 `key`。代號照上面的規則；片段陣列的 `ref` 也可以寫代號，但不能寫
+ *   `key`（片段的 `ref` 是內部 ID，21 §2）。
+ * - **`key` 的解析**〔推得：D250、D324、D341、D342〕：整批套用之後（和寫入時的名稱檢查一樣看整批之後的狀態，不論操作的先後，同一批
+ *   建立或改名的名詞也算），用變更集的名稱表（`names.ts` 的 `nameTableOf`，一批只建一次，再疊上這一批改到的名詞）換成 ID；只解析沒有
+ *   刪除的名詞（D341）。找不到（包括只有已刪除的名詞用這個名稱）或同名的超過一個時整批拒絕（`semantic.ref_key_unresolved`、
+ *   `semantic.ref_key_ambiguous`），和沒有定義的代號一樣：引用不能默默失去追蹤，也不替呼叫端挑一個。套用期間 `key` 先換成這一批
+ *   配發的暫時 ID，解析之後換掉，寫進檔案的一律是名詞的內部 ID。
+ * - 字串沒有跳脫；近似但不合法的標記照文字存，回應的 `diagnostics` 附上提示（`semantic.text_looks_like_ref`，建議性、資訊，不擋寫入）。
  *
  * **不擋寫入的**（D110）：關係和結構性引用（包括 `parent`）的目標不存在、已軟刪除。這一批裡的其他問題照 11 §2、D250 在寫入時拒絕。
  *
@@ -150,7 +162,11 @@ export type SemanticBatchResult = Readonly<{
 	diagnostics: readonly SemanticBatchDiagnostic[]
 }>
 
-export type SemanticBatchDiagnostic = LifecycleFinding & Readonly<{ resource: Readonly<{ kind: LifecycleResourceKind; id: string }> }>
+/**
+ * 不擋寫入的檢查結果：Lifecycle 的檢查（`lifecycle-check.ts`，`level` 是 `invalid` 或 `advisory`），以及片段陣列字串裡近似但不合法的
+ * 標記（`semantic.text_looks_like_ref`，`path` 是請求裡的位置，D342）。`resource` 是哪一個資源。
+ */
+export type SemanticBatchDiagnostic = Diagnostic & Readonly<{ level: 'invalid' | 'advisory'; kind?: DiagnosticKind; assertion?: string; resource: Readonly<{ kind: SemanticStoredKind; id: string }> }>
 
 export type SemanticBatchErrorCode =
 	| 'semantic.invalid_batch'
@@ -194,7 +210,7 @@ export async function applySemanticBatch(engine: FileNativePersistence, input: S
 		throw invalid(`A batch has 1 to ${MAX_SEMANTIC_BATCH_OPERATIONS} operations.`, [{ code: 'semantic.batch_size', path: '/operations', message: `A batch has 1 to ${MAX_SEMANTIC_BATCH_OPERATIONS} operations; split larger work into several batches.` }])
 	const targets = countTargets(input.operations)
 	if (targets > MAX_SEMANTIC_BATCH_TARGETS)
-		throw invalid('The batch names too many relation targets, example data references and statement references.', [{ code: 'semantic.batch_too_large', path: '/operations', message: `The batch names ${targets} relation targets, example data references and statement references ({{ref:…}}); a batch has at most ${MAX_SEMANTIC_BATCH_TARGETS}. Split it into several batches.` }])
+		throw invalid('The batch names too many relation targets, example data references and fragment references.', [{ code: 'semantic.batch_too_large', path: '/operations', message: `The batch names ${targets} relation targets, example data references and fragment references; a batch has at most ${MAX_SEMANTIC_BATCH_TARGETS}. Split it into several batches.` }])
 	const revisionKeys = Object.keys(input.expectedRevisions ?? {}).length
 	const maxRevisions = maxExpectedRevisions(input.operations.length)
 	if (revisionKeys > maxRevisions)
@@ -204,10 +220,12 @@ export async function applySemanticBatch(engine: FileNativePersistence, input: S
 	const batch = new Batch(engine, generateId, new Map([...resolved.aliases].map(([alias, id]) => [id, alias])), options.conflicted ?? new Set())
 	const results: SemanticOperationResult[] = []
 	for (const [index, operation] of resolved.operations.entries()) results.push(await batch.apply(index, operation, resolved.assigned.get(index)))
+	await batch.resolveKeys(resolved.keys)
 	batch.checkLifecycleCount()
 	const writes = await batch.plan(input.expectedRevisions ?? {}, options.conflicted ?? new Set())
 	const resources = await batch.write(writes)
-	return { aliases: Object.fromEntries(resolved.aliases), operations: results, resources, diagnostics: batch.lifecycleDiagnostics() }
+	const hints = resolved.hints.map((hint): SemanticBatchDiagnostic => ({ code: 'semantic.text_looks_like_ref', path: hint.path, message: hint.message, level: 'advisory', kind: 'information', resource: { kind: results[hint.index]!.kind, id: results[hint.index]!.id } }))
+	return { aliases: Object.fromEntries(resolved.aliases), operations: results, resources, diagnostics: [...hints, ...batch.lifecycleDiagnostics()] }
 }
 
 /** `expectedRevisions` 裡沒有改到、只當前提的資源最多幾個（另外加上每個操作改到的資源）。 */
@@ -309,19 +327,38 @@ function countTargets(operations: readonly SemanticOperation[]): number {
 		for (const key of RELATION_KEYS) total += length(operation.data[key])
 		total += length(operation.data[SCENARIO_FIXTURES_FIELD])
 		total += length(operation.data[DERIVED_FROM_FIELD])
-		// statement 裡不同的 `{{ref:…}}`（P1-05，`text-refs.ts`）。
-		if (typeof operation.data.statement === 'string') total += textRefCount(operation.data.statement)
+		// 片段陣列的引用（F-03）：字串裡不同的 `{{ref:…}}`，或片段陣列裡的引用片段。
+		for (const field of FRAGMENT_INPUT_FIELDS) {
+			const value = operation.data[field]
+			if (typeof value === 'string') total += markerCount(value)
+			else if (Array.isArray(value)) total += value.filter(fragment => isRecord(fragment) && Object.hasOwn(fragment, 'ref')).length
+		}
 	}
 	return total
 }
 
+/** 存片段陣列、接受字串寫法的欄位（Rule 的 `statement`、名詞的 `definition`；欄位名稱只屬於一種節點，其他種類寫了由內容檢查拒絕）。 */
+const FRAGMENT_INPUT_FIELDS: readonly string[] = Object.freeze([...new Set(Object.values(FRAGMENT_FIELDS))])
+
+/** 字串寫法的語法：`tmp:` 代號和名詞的 `key`（`fragments.ts` 的 `parseFragmentString`）。 */
+const FRAGMENT_SYNTAX = Object.freeze({ isAlias: (value: string) => SEMANTIC_ALIAS_PATTERN.test(value), isKey: isNameReference })
+
 // ---- 暫時代號 ----
+
+/** 字串裡用 `key` 寫的引用（F-03）：比對用的名稱 → 寫的 `key`、套用期間的暫時 ID、出現的位置。 */
+type KeyReference = Readonly<{ key: string; placeholder: string; paths: string[] }>
+
+/** 近似但不合法的標記（照文字存，回應附提示）：哪一個操作、請求裡的位置。 */
+type InputHint = Readonly<{ index: number; path: string; message: string }>
 
 type Resolved = Readonly<{
 	operations: readonly SemanticOperation[]
 	aliases: ReadonlyMap<string, string>
 	/** 操作的 `alias` 配發的 ID（以操作的位置為 key）。 */
 	assigned: ReadonlyMap<number, string>
+	/** 字串裡用名詞 `key` 寫的引用，整批套用之後解析（{@link Batch.resolveKeys}）。 */
+	keys: ReadonlyMap<string, KeyReference>
+	hints: readonly InputHint[]
 }>
 
 /** 先替每個代號配發 ID，再把所有寫 ID 的位置換成 ID（24 §1：交易裡先配發 ID、再換掉代號）。 */
@@ -353,15 +390,34 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		return id ?? value
 	}
 	const refs = (value: unknown, path: string, undefinedMessage?: (alias: unknown) => string): unknown => Array.isArray(value) ? value.map((item, index) => ref(item, `${path}/${index}`, undefinedMessage?.(item))) : value
-	// Rule 的 statement 裡的 `{{ref:tmp:…}}`（P1-05，24 §1 列出的寫內部 ID 的位置之一，`text-refs.ts`）。
-	// 沒有定義的代號照 `ref` 記下錯誤、整批拒絕；同一段 statement 裡重複的同一個代號只報一次。
-	const statement = (value: unknown, path: string): unknown => {
+	// 片段陣列（F-03；Rule 的 statement、名詞的 definition）：字串換成片段（21 §2「MCP 的字串寫法」，D342），引用片段裡的代號換成 ID
+	// （24 §1 列出的寫內部 ID 的位置之一）。沒有定義的代號照 `ref` 記下錯誤、整批拒絕；同一段字串裡重複的同一個代號只報一次。名詞的
+	// `key` 先換成暫時 ID，整批套用之後才解析（{@link Batch.resolveKeys}）。
+	const keys = new Map<string, KeyReference>()
+	const hints: InputHint[] = []
+	const fragments = (value: unknown, path: string, index: number): unknown => {
+		if (Array.isArray(value)) {
+			return value.map((fragment, at) => isRecord(fragment) && typeof fragment.ref === 'string' && fragment.ref.startsWith(ALIAS_PREFIX) ? { ...fragment, ref: ref(fragment.ref, `${path}/${at}/ref`) } : fragment)
+		}
 		if (typeof value !== 'string') return value
+		const parsed = parseFragmentString(value, FRAGMENT_SYNTAX)
+		for (const item of parsed.lookalikes) hints.push({ index, path, message: lookalikeMessage(item) })
 		const reported = new Set<string>()
-		return replaceTextRefAliases(value, (alias) => {
-			if (!reported.has(alias)) ref(alias, path)
-			reported.add(alias)
-			return aliases.get(alias)
+		return parsed.pieces.map((piece) => {
+			if ('text' in piece) return { text: piece.text }
+			const target = piece.pending
+			if (target.type === 'id') return { ref: target.id }
+			if (target.type === 'alias') {
+				const id = aliases.get(target.alias)
+				if (id === undefined && !reported.has(target.alias)) ref(target.alias, path)
+				reported.add(target.alias)
+				return { ref: id ?? target.alias }
+			}
+			const match = nameMatch(target.key)
+			let entry = keys.get(match)
+			if (!entry) keys.set(match, entry = { key: target.key, placeholder: generateId(), paths: [] })
+			if (!entry.paths.includes(path)) entry.paths.push(path)
+			return { ref: entry.placeholder }
 		})
 	}
 	// 決策表條件引用 Lifecycle 的 `lifecycleId`（P1-20、11 §8；24 §1 列出的寫內部 ID 的位置之一）。
@@ -373,7 +429,7 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 	const anchors = (value: unknown, path: string): unknown => Array.isArray(value)
 		? value.map((anchor, index) => isRecord(anchor) && Object.hasOwn(anchor, 'lifecycleId') ? { ...anchor, lifecycleId: ref(anchor.lifecycleId, `${path}/${index}/lifecycleId`) } : anchor)
 		: value
-	const data = (value: Data, path: string): Data => {
+	const data = (value: Data, path: string, index: number): Data => {
 		const copy: Record<string, unknown> = { ...value }
 		for (const key of RELATION_KEYS) {
 			if (Object.hasOwn(copy, key)) copy[key] = refs(copy[key], `${path}/${key}`)
@@ -387,7 +443,9 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		// 種類不對在寫入時拒絕；沒有定義的代號說明要先用 create_topic。
 		if (Object.hasOwn(copy, DERIVED_FROM_FIELD)) copy[DERIVED_FROM_FIELD] = refs(copy[DERIVED_FROM_FIELD], `${path}/${DERIVED_FROM_FIELD}`, alias => `${String(alias)} is not defined in this batch. Topics are not created by this tool: create the topic first with create_topic and put its ID in derivedFrom (24 §1).`)
 		if (Object.hasOwn(copy, 'decisionTable')) copy.decisionTable = table(copy.decisionTable, `${path}/decisionTable`)
-		if (Object.hasOwn(copy, 'statement')) copy.statement = statement(copy.statement, `${path}/statement`)
+		for (const field of FRAGMENT_INPUT_FIELDS) {
+			if (Object.hasOwn(copy, field)) copy[field] = fragments(copy[field], `${path}/${field}`, index)
+		}
 		if (Object.hasOwn(copy, 'anchors')) copy.anchors = anchors(copy.anchors, `${path}/anchors`)
 		// Scenario 的 `eventPath.lifecycleId`（P1-21、11 §7.5；24 §1 列出的寫內部 ID 的位置之一）。
 		if (isRecord(copy.eventPath) && Object.hasOwn(copy.eventPath, 'lifecycleId')) copy.eventPath = { ...copy.eventPath, lifecycleId: ref(copy.eventPath.lifecycleId, `${path}/eventPath/lifecycleId`) }
@@ -405,9 +463,9 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		const at = `/operations/${index}`
 		switch (operation.op) {
 			case 'create':
-				return { ...operation, ...place(operation.place, `${at}/place`), data: data(operation.data, `${at}/data`) }
+				return { ...operation, ...place(operation.place, `${at}/place`), data: data(operation.data, `${at}/data`, index) }
 			case 'update':
-				return { ...operation, id: ref(operation.id, `${at}/id`) as string, data: data(operation.data, `${at}/data`) }
+				return { ...operation, id: ref(operation.id, `${at}/id`) as string, data: data(operation.data, `${at}/data`, index) }
 			case 'delete':
 			case 'restore':
 				return { ...operation, id: ref(operation.id, `${at}/id`) as string }
@@ -423,7 +481,7 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		}
 	})
 	if (issues.length > 0) throw invalid('The batch uses temporary aliases incorrectly; nothing was written.', issues)
-	return { operations: result, aliases, assigned }
+	return { operations: result, aliases, assigned, keys, hints }
 }
 
 // ---- 套用 ----
@@ -801,6 +859,38 @@ class Batch {
 			throw new SemanticBatchError('semantic.revision_conflict', 'A resource changed while the batch was being written; nothing was written. Read it again.', result.conflicts.map(conflict => ({ code: 'semantic.revision_conflict', path: jsonPointer('/expectedRevisions', conflict.id), message: `${conflict.id} changed while the batch was being written; read it again.` })))
 		}
 		return result.results.map((item, index) => ({ kind: item.kind as SemanticStoredKind, id: item.id, action: writes[index]!.operation.action, revision: item.revision }))
+	}
+
+	/**
+	 * 字串裡用名詞 `key` 寫的引用（F-03，見檔頭「片段陣列的字串寫法」）：整批套用之後，在變更集的名稱表上疊上這一批改到的名詞，只解析
+	 * 沒有刪除的名詞（D341）；找不到、同名的超過一個或不是名詞時整批拒絕。解析到的 ID 換掉套用期間的暫時 ID。
+	 */
+	async resolveKeys(keys: ReadonlyMap<string, KeyReference>): Promise<void> {
+		if (keys.size === 0) return
+		const disk = await this.engine.withReadLock(() => nameTableOf(this.engine.lookupUnlocked()))
+		const table = overlayNameTable(disk, [...this.resources.values()].filter(working => NAME_SOURCE_KINDS.includes(working.kind)))
+		const issues: Diagnostic[] = []
+		const ids = new Map<string, string>()
+		for (const entry of keys.values()) {
+			const found = resolveIn(table, entry.key)
+			if (found.status === 'found' && found.kind === 'noun') {
+				ids.set(entry.placeholder, found.id)
+				continue
+			}
+			for (const path of entry.paths) {
+				if (found.status === 'ambiguous') issues.push({ code: 'semantic.ref_key_ambiguous', path, message: `{{ref:${entry.key}}} names more than one live noun (${found.matches.map(item => `${item.id} (${item.key})`).join(', ')}); names are unique ignoring case and validate reports this as an error (D324, D341). Refer by internal ID ({{ref:<id>}}), or rename all but one first.` })
+				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `{{ref:${entry.key}}} names the ${found.kind} ${found.id}; a reference by name in text names a noun. Refer to the Rule that defines it instead (21 §2).` })
+				else issues.push({ code: 'semantic.ref_key_unresolved', path, message: `{{ref:${entry.key}}} is not the key of a live noun in this change set after this batch.${found.deleted.length > 0 ? ` A deleted noun holds no name (D341): ${found.deleted.map(item => `${item.id} (${item.key})`).join(', ')} ${found.deleted.length === 1 ? 'is' : 'are'} deleted; restore it, or refer to it by internal ID.` : ' Create the noun (in this batch or before), or check the spelling (keys are camelCase, compared ignoring case).'}` })
+			}
+		}
+		if (issues.length > 0) throw invalid('A reference names a noun key that does not resolve; nothing was written.', issues)
+		const swap = (fragment: unknown) => isRecord(fragment) && typeof fragment.ref === 'string' && ids.has(fragment.ref) ? { ref: ids.get(fragment.ref)! } : fragment
+		for (const working of this.resources.values()) {
+			const field = working.kind === LIFECYCLE_RESOURCE_KIND ? undefined : FRAGMENT_FIELDS[working.kind]
+			const value = field === undefined ? undefined : working.data[field]
+			if (!Array.isArray(value) || !value.some(fragment => swap(fragment) !== fragment)) continue
+			working.data = { ...working.data, [field!]: value.map(swap) } as JsonObject
+		}
 	}
 
 	/** 這一批改到的 Lifecycle 不超過 {@link MAX_SEMANTIC_BATCH_LIFECYCLES} 份；在交給儲存引擎（跑 `define()`）之前檢查。 */

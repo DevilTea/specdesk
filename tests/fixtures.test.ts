@@ -201,7 +201,7 @@ describe('Scenario references to example data (11 §2, 21 §2, §4, D91, D110, D
 	it('indexes a Scenario\'s fixtures as structural references, which validate clean while the datasets are live', async () => {
 		const { engine } = await setup()
 		const feature = await createSemanticNode(engine, 'feature', { title: '專案列表', summary: '列出專案' })
-		const rule = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: '登入後列出專案' })
+		const rule = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: [{ text: '登入後列出專案' }] })
 		const fixture = await fixtures(engine).create({ name: '三個專案', value: [1, 2, 3] })
 		const created = await createSemanticNode(engine, 'scenario', scenario([fixture.id], [rule.id]))
 		const index = await indexOf(engine)

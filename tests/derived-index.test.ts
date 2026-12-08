@@ -63,19 +63,19 @@ const scenario = (demonstrates: readonly string[]): SemanticInput['scenario'] =>
 /** 一個 Feature（兩條 Rule）、一個共用政策 Feature（一條 Rule 用 constrains 指向第一條 Rule）、一個 Story、一個 Scenario。 */
 async function graph(engine: FileNativePersistence) {
 	const f = await createSemanticNode(engine, 'feature', feature())
-	const rule = await createSemanticNode(engine, 'rule', { parent: f.id, statement: '標題必填' })
-	const other = await createSemanticNode(engine, 'rule', { parent: f.id, statement: '標題不超過 200 字' })
+	const rule = await createSemanticNode(engine, 'rule', { parent: f.id, statement: [{ text: '標題必填' }] })
+	const other = await createSemanticNode(engine, 'rule', { parent: f.id, statement: [{ text: '標題不超過 200 字' }] })
 	const policy = await createSemanticNode(engine, 'feature', feature('共用政策'))
-	const policyRule = await createSemanticNode(engine, 'rule', { parent: policy.id, statement: 'CLI 回傳 JSON', constrains: [rule.id] })
+	const policyRule = await createSemanticNode(engine, 'rule', { parent: policy.id, statement: [{ text: 'CLI 回傳 JSON' }], constrains: [rule.id] })
 	const s = await createSemanticNode(engine, 'story', story([f.id]))
 	const sc = await createSemanticNode(engine, 'scenario', scenario([rule.id, f.id]))
 	return { featureId: f.id, ruleId: rule.id, otherRuleId: other.id, policyId: policy.id, policyRuleId: policyRule.id, storyId: s.id, scenarioId: sc.id }
 }
 
 /** 一條 Rule（只寫給定的欄位，parent 預設是一個新的 Feature）。 */
-async function ruleIn(engine: FileNativePersistence, statement: string, extra: Partial<SemanticInput['rule']> = {}) {
+async function ruleIn(engine: FileNativePersistence, statement: string | SemanticInput['rule']['statement'], extra: Partial<SemanticInput['rule']> = {}) {
 	const parent = extra.parent ?? (await createSemanticNode(engine, 'feature', feature())).id
-	return createSemanticNode(engine, 'rule', { parent, statement, ...extra })
+	return createSemanticNode(engine, 'rule', { parent, statement: typeof statement === 'string' ? [{ text: statement }] : statement, ...extra })
 }
 
 async function softDelete(engine: FileNativePersistence, kind: 'story' | 'feature' | 'rule' | 'scenario', id: string) {
@@ -201,7 +201,7 @@ describe('validate (21 §4, D110, D58, 20 §7)', () => {
 		expect((await validate(engine)).filter(item => item.code === 'validation.target_kind').map(item => item.level)).toEqual(['warning'])
 		// 已刪除的 Feature 裡的 Rule 一樣算已刪除的來源（它的 constrains 指向不存在的目標，11 §2〔推得：D58、D321〕）。
 		const policy = await createSemanticNode(engine, 'feature', feature('政策'))
-		await createSemanticNode(engine, 'rule', { parent: policy.id, statement: 'x', constrains: [missing] })
+		await createSemanticNode(engine, 'rule', { parent: policy.id, statement: [{ text: 'x' }], constrains: [missing] })
 		expect((await validate(engine)).filter(item => item.level === 'error').map(item => item.code)).toEqual(['validation.target_missing'])
 		await softDelete(engine, 'feature', policy.id)
 		expect((await validate(engine)).every(item => item.level === 'warning')).toBe(true)
@@ -238,7 +238,7 @@ describe('validate (21 §4, D110, D58, 20 §7)', () => {
 		const { engine } = await setup()
 		const ids = await graph(engine)
 		const other = await createSemanticNode(engine, 'feature', feature('另一個'))
-		const otherRule = (await createSemanticNode(engine, 'rule', { parent: other.id, statement: '另一條' })).id
+		const otherRule = (await createSemanticNode(engine, 'rule', { parent: other.id, statement: [{ text: '另一條' }] })).id
 		await createSemanticNode(engine, 'scenario', scenario([otherRule]))
 		await softDelete(engine, 'rule', ids.ruleId)
 		await softDelete(engine, 'feature', other.id)
@@ -256,11 +256,11 @@ describe('validate (21 §4, D110, D58, 20 §7)', () => {
 	it('blocks the merge when a Rule\'s parent does not exist or is not a Feature, and only warns under a deleted Feature, once per Feature (F-01 acceptance 5; 11 §2〔推得：D110、D321〕)', async () => {
 		const { engine } = await setup()
 		const ids = await graph(engine)
-		const orphan = await createSemanticNode(engine, 'rule', { parent: newId(), statement: '沒有 Feature' })
-		const misplaced = await createSemanticNode(engine, 'rule', { parent: ids.storyId, statement: '掛在 Story 底下' })
+		const orphan = await createSemanticNode(engine, 'rule', { parent: newId(), statement: [{ text: '沒有 Feature' }] })
+		const misplaced = await createSemanticNode(engine, 'rule', { parent: ids.storyId, statement: [{ text: '掛在 Story 底下' }] })
 		const deletedParent = await createSemanticNode(engine, 'feature', feature('會被刪掉'))
-		const underDeleted = await createSemanticNode(engine, 'rule', { parent: deletedParent.id, statement: '已刪除的 Feature 底下' })
-		const alsoUnder = await createSemanticNode(engine, 'rule', { parent: deletedParent.id, statement: '同一個 Feature 底下的第二條' })
+		const underDeleted = await createSemanticNode(engine, 'rule', { parent: deletedParent.id, statement: [{ text: '已刪除的 Feature 底下' }] })
+		const alsoUnder = await createSemanticNode(engine, 'rule', { parent: deletedParent.id, statement: [{ text: '同一個 Feature 底下的第二條' }] })
 		await softDelete(engine, 'feature', deletedParent.id)
 		const diagnostics = await validate(engine)
 		// 已刪除的 Feature 底下的 Rule：每個 Feature 一筆警告，位置是 Feature 的檔案，列出 Rule 的數量和 ID（review 第 8 點）。
@@ -352,7 +352,7 @@ describe('decision tables in validate (11 §8, D110, D241)', () => {
 		expect((await validate(engine)).map(item => [item.level, item.code])).toEqual([['warning', 'decision_table.lifecycle_missing']])
 		expect(await validate(engine, { ...PRODUCT_WORKSPACE_INDEX, context: { lifecycles: () => lifecycles(false) } })).toEqual([])
 		const f = await createSemanticNode(engine, 'feature', feature())
-		await createSemanticNode(engine, 'rule', { parent: f.id, statement: '另一張', decisionTable: table() })
+		await createSemanticNode(engine, 'rule', { parent: f.id, statement: [{ text: '另一張' }], decisionTable: table() })
 		await softDelete(engine, 'feature', f.id)
 		// 已刪除 Feature 的 Rule：決策表只警告；它的 parent 指向已刪除的 Feature 也是警告（D110）。
 		expect((await validate(engine)).map(item => [item.level, item.code]).sort()).toEqual([['warning', 'decision_table.lifecycle_missing'], ['warning', 'decision_table.lifecycle_missing'], ['warning', 'validation.target_deleted']])
@@ -493,8 +493,8 @@ describe('diagnostics of the resources a write changed (24 §1)', () => {
 		const ids = await graph(engine)
 		const asset = await engine.assets.create({ name: 'a.png', mediaType: 'image/png', content: Buffer.from([0x89, 0x50, 0x4E, 0x47]) })
 		// 繞過服務：一條 Rule 用了 Asset 的 ID，另一條用了 Story 的 ID（沒有被引用的 Story）。
-		await writeRaw(root, `semantic/rules/${asset.id}.json`, { id: asset.id, parent: ids.featureId, rank: 'a5', statement: 'r' })
-		await writeRaw(root, `semantic/rules/${ids.storyId}.json`, { id: ids.storyId, parent: ids.featureId, rank: 'a6', statement: 'r' })
+		await writeRaw(root, `semantic/rules/${asset.id}.json`, { id: asset.id, parent: ids.featureId, rank: 'a5', statement: [{ text: 'r' }] })
+		await writeRaw(root, `semantic/rules/${ids.storyId}.json`, { id: ids.storyId, parent: ids.featureId, rank: 'a6', statement: [{ text: 'r' }] })
 		const files = [`semantic/rules/${asset.id}.json`, `semantic/rules/${ids.storyId}.json`]
 		const full = await validate(engine)
 		clearFocusedCache()
@@ -522,7 +522,7 @@ describe('diagnostics of the resources a write changed (24 §1)', () => {
 		const { engine } = await setup()
 		const ids = await graph(engine)
 		await softDelete(engine, 'feature', ids.featureId)
-		const written = await createSemanticNode(engine, 'rule', { parent: ids.featureId, statement: '已刪除的 Feature 底下新建的' })
+		const written = await createSemanticNode(engine, 'rule', { parent: ids.featureId, statement: [{ text: '已刪除的 Feature 底下新建的' }] })
 		const files = [`semantic/rules/${written.id}.json`]
 		const focused = await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, files))
 		expect(pick(focused)).toEqual([['warning', 'validation.target_deleted', `semantic/features/${ids.featureId}.json`, '/']])
@@ -543,14 +543,14 @@ describe('diagnostics of the resources a write changed (24 §1)', () => {
 		const ruleId = newId()
 		const path = join(root, `semantic/rules/${ruleId}.json`)
 		const fixed = new Date('2026-01-01T00:00:00Z')
-		await writeRaw(root, `semantic/rules/${ruleId}.json`, { id: ruleId, parent: f.id, rank: 'a2', statement: 'r', anchors: [{ lifecycleId, event: 'open', kind: 'condition' }] })
+		await writeRaw(root, `semantic/rules/${ruleId}.json`, { id: ruleId, parent: f.id, rank: 'a2', statement: [{ text: 'r' }], anchors: [{ lifecycleId, event: 'open', kind: 'condition' }] })
 		await utimes(path, fixed, fixed)
 		const files = [`semantic/lifecycles/${lifecycleId}.json`]
 		const unanchored = async () => (await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, files))).filter(item => item.code === 'lifecycle.condition_event_unanchored')
 		clearFocusedCache()
 		expect(await unanchored()).toEqual([])
 		// 改寫成指向另一份 Lifecycle（同樣長度的 ID），把修改時間設回原值。
-		await writeFile(path, resourceJsonBytes({ id: ruleId, parent: f.id, rank: 'a2', statement: 'r', anchors: [{ lifecycleId: other, event: 'open', kind: 'condition' }] }))
+		await writeFile(path, resourceJsonBytes({ id: ruleId, parent: f.id, rank: 'a2', statement: [{ text: 'r' }], anchors: [{ lifecycleId: other, event: 'open', kind: 'condition' }] }))
 		await utimes(path, fixed, fixed)
 		expect((await unanchored()).map(item => item.code)).toEqual(['lifecycle.condition_event_unanchored'])
 	})
@@ -563,7 +563,7 @@ describe('diagnostics of the resources a write changed (24 §1)', () => {
 			const id = newId()
 			const rules = [newId(), newId(), newId()]
 			await writeRaw(root, `semantic/features/${id}.json`, { id, title: `F${index}`, summary: 's' })
-			for (const [position, rule] of rules.entries()) await writeRaw(root, `semantic/rules/${rule}.json`, { id: rule, parent: id, rank: ['a2', 'a3', 'a4'][position]!, statement: 'r' })
+			for (const [position, rule] of rules.entries()) await writeRaw(root, `semantic/rules/${rule}.json`, { id: rule, parent: id, rank: ['a2', 'a3', 'a4'][position]!, statement: [{ text: 'r' }] })
 			features.push({ id, rules })
 		}
 		const stories: string[] = []
@@ -580,7 +580,7 @@ describe('diagnostics of the resources a write changed (24 §1)', () => {
 		const written = await createSemanticNode(engine, 'scenario', scenario([features[0]!.rules[1]!, features[1]!.id, missing]))
 		// 繞過服務、和 Story 同一個 ID 的 Rule 檔：重複。
 		const duplicate = stories[7]!
-		await writeRaw(root, `semantic/rules/${duplicate}.json`, { id: duplicate, parent: features[2]!.id, rank: 'a8', statement: 'r' })
+		await writeRaw(root, `semantic/rules/${duplicate}.json`, { id: duplicate, parent: features[2]!.id, rank: 'a8', statement: [{ text: 'r' }] })
 		// 繞過服務、指向一個 Story 的 Scenario：目標是不讀內容的集合，照檔名找到它，報種類不對（不是目標不存在）。
 		const wrongKind = newId()
 		await writeRaw(root, `semantic/scenarios/${wrongKind}.json`, { ...scenario([stories[5]!]), id: wrongKind })
@@ -755,66 +755,129 @@ describe('limits and failures of bypassing content (21 §4: fail closed, never c
 	})
 })
 
-// P1-05（21 §2〔共識：D243、D250〕、§4）：Rule 的 statement 裡的 `{{ref:<ID>}}` 是結構性引用，目標是 Rule（D336 之後沒有 Clause）；
-// 驗收：「引用到不存在的 Rule 時 merge 被擋」。
-describe('{{ref}} text references in validate (P1-05; 21 §2, §4, D110, D257)', () => {
-	it('indexes each referenced Rule once per statement, and passes when the targets exist', async () => {
+// F-03 (2)、(3a)、(5)（docs/plan/phase-1.md）：「引用目標是 Rule、名詞；種類不對、不存在擋 merge，已刪除只警告（D110，21 §2〔推得：
+// D280、D321、D324〕）」「名詞的 `definition` 可以引用其他名詞和 Rule（D340）」「像 UUID 的文字帶提示、不擋寫入（D324）」。來源已軟刪除時
+// 照 D257 只警告；儲存的文字片段裡的 `{{ref:` 只是文字（D324）。
+describe('fragment references in validate (F-03; 21 §2, §4, D110, D257, D324, D340)', () => {
+	const noun = (key: string, definition: SemanticInput['noun']['definition'] = [{ text: `${key} 的定義` }]): SemanticInput['noun'] => ({ key, title: key, definition })
+
+	it('indexes each target once per field at its first fragment, from a Rule statement and a noun definition, and passes when the targets exist (D324, D340)', async () => {
 		const { engine } = await setup()
 		const ids = await graph(engine)
-		const referring = await ruleIn(engine, `見 {{ref:${ids.ruleId}}} 和 {{ref:${ids.policyRuleId}}}，再見 {{ref:${ids.ruleId}}}`)
+		const coupon = await createSemanticNode(engine, 'noun', noun('coupon'))
+		const referring = await ruleIn(engine, [{ text: '見 ' }, { ref: ids.ruleId }, { text: ' 和 ' }, { ref: coupon.id }, { text: '，再見 ' }, { ref: ids.ruleId }])
+		const amount = await createSemanticNode(engine, 'noun', noun('amount', [{ text: '' }, { ref: coupon.id }, { text: ' 的金額，依 ' }, { ref: ids.ruleId }]))
 		const index = await indexOf(engine)
-		expect(index.referencesFrom(referring.id).filter(item => item.relation === 'statement.ref').map(item => [item.relation, item.category, item.target, item.path, item.allowed])).toEqual([
-			['statement.ref', 'structural', ids.ruleId, '/statement', ['rule']],
-			['statement.ref', 'structural', ids.policyRuleId, '/statement', ['rule']],
+		const refs = (id: string) => index.referencesFrom(id).filter(item => item.relation.endsWith('.ref')).map(item => [item.relation, item.category, item.target, item.path, item.allowed])
+		expect(refs(referring.id)).toEqual([
+			['statement.ref', 'structural', ids.ruleId, '/statement/1/ref', ['rule', 'noun']],
+			['statement.ref', 'structural', coupon.id, '/statement/3/ref', ['rule', 'noun']],
 		])
-		expect(index.referencesTo(ids.ruleId).filter(item => item.relation === 'statement.ref').map(item => [item.source.id, item.source.kind])).toEqual([[referring.id, 'rule']])
+		// 寫入時正規化：開頭的空字串文字片段拿掉，位置是存起來的位置。
+		expect(refs(amount.id)).toEqual([
+			['definition.ref', 'structural', coupon.id, '/definition/0/ref', ['rule', 'noun']],
+			['definition.ref', 'structural', ids.ruleId, '/definition/2/ref', ['rule', 'noun']],
+		])
+		expect(index.referencesTo(coupon.id).map(item => [item.source.id, item.source.kind, item.relation]).sort()).toEqual([[amount.id, 'noun', 'definition.ref'], [referring.id, 'rule', 'statement.ref']].sort())
 		expect(await validateDerivedIndex(index)).toEqual([])
 	})
 
-	it('writes a reference to a missing Rule and blocks the merge; a deleted target only warns; a wrong kind blocks (acceptance; D110, 21 §4〔推得：D110、D250〕)', async () => {
+	it('writes references to missing and wrong-kind targets and blocks the merge; deleted Rules and nouns only warn (acceptance 2; D110, 21 §4)', async () => {
 		const { engine } = await setup()
 		const ids = await graph(engine)
 		const missing = newId()
-		const created = await ruleIn(engine, `見 {{ref:${missing}}}`)
+		const created = await ruleIn(engine, [{ text: '見 ' }, { ref: missing }])
 		const file = `semantic/rules/${created.id}.json`
 		const diagnostics = await validate(engine)
-		expect(pick(diagnostics)).toEqual([['error', 'validation.target_missing', file, '/statement']])
+		expect(pick(diagnostics)).toEqual([['error', 'validation.target_missing', file, '/statement/1/ref']])
 		expect(diagnostics[0]).toMatchObject({ node: created.id, target: missing })
 		expect(blocksMerge(diagnostics)).toHaveLength(1)
-		// 指向 Feature、Scenario、Story（不是 Rule）：寫入成功，validate 回報種類不對、擋 merge。
-		const wrong = await ruleIn(engine, `{{ref:${ids.featureId}}} {{ref:${ids.scenarioId}}} {{ref:${ids.storyId}}}`)
-		const kinds = (await validate(engine)).filter(item => item.file === `semantic/rules/${wrong.id}.json`)
-		expect(kinds.map(item => [item.level, item.code, item.path]).sort()).toEqual([0, 1, 2].map(() => ['error', 'validation.target_kind', '/statement']))
-		expect(kinds.map(item => item.target).sort()).toEqual([ids.featureId, ids.scenarioId, ids.storyId].sort())
-		// 目標已軟刪除（所屬的 Feature 已軟刪除）：只警告。
+		// 指向 Feature、Scenario、Story（不是 Rule、名詞）：寫入成功，validate 回報種類不對、擋 merge。名詞的 definition 也一樣。
+		const wrong = await ruleIn(engine, [{ text: '見' }, { ref: ids.featureId }, { text: ' ' }, { ref: ids.scenarioId }, { text: ' ' }, { ref: ids.storyId }])
+		const wrongNoun = await createSemanticNode(engine, 'noun', noun('wrong', [{ text: '見 ' }, { ref: ids.featureId }]))
+		const kinds = (await validate(engine)).filter(item => item.file === `semantic/rules/${wrong.id}.json` || item.file === `semantic/nouns/${wrongNoun.id}.json`)
+		expect(kinds.map(item => [item.level, item.code, item.path, item.target]).sort()).toEqual([
+			['error', 'validation.target_kind', '/statement/1/ref', ids.featureId],
+			['error', 'validation.target_kind', '/statement/3/ref', ids.scenarioId],
+			['error', 'validation.target_kind', '/statement/5/ref', ids.storyId],
+			['error', 'validation.target_kind', '/definition/1/ref', ids.featureId],
+		].sort())
+		// 目標已軟刪除：Rule 所屬的 Feature 已軟刪除、名詞自己軟刪除，都只警告。
 		const third = await createSemanticNode(engine, 'feature', feature('會被刪掉'))
-		const deletedRule = (await createSemanticNode(engine, 'rule', { parent: third.id, statement: '會被刪掉' })).id
-		const pointing = await ruleIn(engine, `見 {{ref:${deletedRule}}}`)
+		const deletedRule = (await createSemanticNode(engine, 'rule', { parent: third.id, statement: [{ text: '會被刪掉' }] })).id
+		const gone = await createSemanticNode(engine, 'noun', noun('gone'))
+		const pointing = await ruleIn(engine, [{ text: '見 ' }, { ref: deletedRule }, { text: ' 和 ' }, { ref: gone.id }])
 		await softDelete(engine, 'feature', third.id)
+		expect((await deleteSemanticNode(engine, 'noun', { id: gone.id, expectedRevision: gone.revision })).ok).toBe(true)
+		expect((await validate(engine)).filter(item => item.file === `semantic/rules/${pointing.id}.json`).map(item => [item.level, item.code, item.target]).sort()).toEqual([['warning', 'validation.target_deleted', deletedRule], ['warning', 'validation.target_deleted', gone.id]].sort())
+		// 復原名詞之後警告消失（引用被刪除後復原）。
+		const current = (await readSemanticNode(engine, 'noun', gone.id))!
+		expect((await engine.collection('noun').restore({ id: gone.id, expectedRevision: current.revision })).ok).toBe(true)
 		expect((await validate(engine)).filter(item => item.file === `semantic/rules/${pointing.id}.json`).map(item => [item.level, item.code, item.target])).toEqual([['warning', 'validation.target_deleted', deletedRule]])
 	})
 
-	it('only warns about a missing target while the referring Rule is soft-deleted, and blocks again once it is restored (D257)', async () => {
+	it('only warns about a missing target while the referring Rule or noun is soft-deleted, and blocks again once it is restored (D257)', async () => {
 		const { engine } = await setup()
 		const missing = newId()
-		const created = await ruleIn(engine, `見 {{ref:${missing}}}`)
+		const created = await ruleIn(engine, [{ text: '見 ' }, { ref: missing }])
+		const defining = await createSemanticNode(engine, 'noun', noun('orphan', [{ text: '見 ' }, { ref: missing }]))
 		await softDelete(engine, 'rule', created.id)
+		expect((await deleteSemanticNode(engine, 'noun', { id: defining.id, expectedRevision: defining.revision })).ok).toBe(true)
 		const whileDeleted = await validate(engine)
-		expect(whileDeleted.map(item => [item.level, item.code, item.target])).toEqual([['warning', 'validation.target_missing', missing]])
+		expect(whileDeleted.map(item => [item.level, item.code, item.target])).toEqual([['warning', 'validation.target_missing', missing], ['warning', 'validation.target_missing', missing]])
 		expect(blocksMerge(whileDeleted)).toEqual([])
 		const current = (await readSemanticNode(engine, 'rule', created.id))!
 		expect((await engine.collection('rule').restore({ id: created.id, expectedRevision: current.revision })).ok).toBe(true)
-		expect(pick(blocksMerge(await validate(engine)))).toEqual([['error', 'validation.target_missing', `semantic/rules/${created.id}.json`, '/statement']])
+		expect(pick(blocksMerge(await validate(engine)))).toEqual([['error', 'validation.target_missing', `semantic/rules/${created.id}.json`, '/statement/1/ref']])
 	})
 
-	it('refuses a malformed marker on write and reports one that bypassed the service as an error (11 §2, 22 §3)', async () => {
+	it('allows a Rule or a noun to refer to itself (nothing in 21 §2 forbids it)', async () => {
+		const { engine } = await setup()
+		const f = await createSemanticNode(engine, 'feature', feature())
+		const written = await applySemanticBatch(engine, { operations: [
+			{ op: 'create', kind: 'rule', alias: 'tmp:self', data: { parent: f.id, statement: '見本條 {{ref:tmp:self}}' } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:n', data: { key: 'loop', title: '迴圈', definition: '本身是 {{ref:loop}}' } },
+		] })
+		const index = await indexOf(engine)
+		expect(index.referencesFrom(written.aliases['tmp:self']!).filter(item => item.relation === 'statement.ref').map(item => item.target)).toEqual([written.aliases['tmp:self']])
+		expect(index.referencesFrom(written.aliases['tmp:n']!).filter(item => item.relation === 'definition.ref').map(item => item.target)).toEqual([written.aliases['tmp:n']])
+		expect(await validate(engine)).toEqual([])
+	})
+
+	it('reports a statement that bypassed the service as a string or with a malformed fragment, and treats {{ref: inside a stored text fragment as text (11 §2, 22 §3, D324)', async () => {
 		const { engine, root } = await setup()
 		const f = await createSemanticNode(engine, 'feature', feature())
-		await expect(createSemanticNode(engine, 'rule', { parent: f.id, statement: '見 {{ref:tmp:r1}}' })).rejects.toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'semantic.invalid_text_ref', path: '/statement' })] })
-		const ruleId = newId()
-		await writeRaw(root, `semantic/rules/${ruleId}.json`, { id: ruleId, parent: f.id, rank: 'a2', statement: '見 {{ref:not-an-id}}' })
+		const asString = newId()
+		const malformed = newId()
+		const literal = newId()
+		await writeRaw(root, `semantic/rules/${asString}.json`, { id: asString, parent: f.id, rank: 'a2', statement: `見 {{ref:${f.id}}}` })
+		await writeRaw(root, `semantic/rules/${malformed}.json`, { id: malformed, parent: f.id, rank: 'a4', statement: [{ text: '見 ' }, { ref: 'not-an-id' }, { text: 'x', ref: f.id }] })
+		await writeRaw(root, `semantic/rules/${literal}.json`, { id: literal, parent: f.id, rank: 'a6', statement: [{ text: `字面的 {{ref:${f.id}}}` }] })
 		const diagnostics = await validate(engine)
-		expect(pick(diagnostics)).toEqual([['error', 'semantic.invalid_text_ref', `semantic/rules/${ruleId}.json`, '/statement']])
-		expect((await indexOf(engine)).referencesFrom(ruleId).map(item => item.relation)).toEqual(['parent'])
+		expect(pick(diagnostics.filter(item => item.level === 'error'))).toEqual([
+			['error', 'semantic.invalid_value', `semantic/rules/${asString}.json`, '/statement'],
+			['error', 'semantic.invalid_id', `semantic/rules/${malformed}.json`, '/statement/1/ref'],
+			['error', 'semantic.invalid_value', `semantic/rules/${malformed}.json`, '/statement/2'],
+		])
+		const index = await indexOf(engine)
+		for (const id of [asString, malformed, literal]) expect(index.referencesFrom(id).map(item => item.relation)).toEqual(['parent'])
+	})
+
+	it('hints at text that looks like an internal ID without blocking anything, and not for a deleted node (acceptance 5; D324)', async () => {
+		const { engine } = await setup()
+		const ids = await graph(engine)
+		const upper = ids.ruleId.toUpperCase()
+		const typo = `${ids.ruleId.slice(0, -1)}x`.replace(/x$/u, '0')
+		const hinted = await ruleIn(engine, [{ text: `照 ${ids.ruleId} 和 ${upper}` }, { ref: ids.otherRuleId }, { text: `，還有 ${typo}` }])
+		const hintedNoun = await createSemanticNode(engine, 'noun', noun('legacy', [{ text: `舊的 ID 是 550e8400-e29b-41d4-a716-446655440000` }]))
+		const diagnostics = await validate(engine)
+		expect(blocksMerge(diagnostics)).toEqual([])
+		expect(diagnostics.map(item => [item.level, item.kind, item.code, item.node, item.path])).toEqual([
+			['advisory', 'information', 'semantic.text_looks_like_id', hintedNoun.id, '/definition/0/text'],
+			['advisory', 'information', 'semantic.text_looks_like_id', hinted.id, '/statement/0/text'],
+			['advisory', 'information', 'semantic.text_looks_like_id', hinted.id, '/statement/2/text'],
+		])
+		await softDelete(engine, 'rule', hinted.id)
+		expect((await validate(engine)).map(item => item.node)).toEqual([hintedNoun.id])
 	})
 })

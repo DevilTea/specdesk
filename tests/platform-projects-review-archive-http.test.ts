@@ -63,7 +63,7 @@ beforeAll(async () => {
 		await mkdir(join(workTree, '.specdesk', 'semantic', 'features'), { recursive: true })
 		await mkdir(join(workTree, '.specdesk', 'semantic', 'rules'), { recursive: true })
 		await writeFile(join(workTree, '.specdesk', 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏', summary: '收藏專案' }))
-		await writeFile(join(workTree, '.specdesk', 'semantic', 'rules', `${R0}.json`), resourceJsonBytes({ id: R0, parent: FEATURE, rank: 'a2', statement: '收藏最多 50 個' }))
+		await writeFile(join(workTree, '.specdesk', 'semantic', 'rules', `${R0}.json`), resourceJsonBytes({ id: R0, parent: FEATURE, rank: 'a2', statement: [{ text: '收藏最多 50 個' }] }))
 	} })
 	// 專案管理加上 PM（語意規格的定案權限）。
 	const roles = await services.projects.listRoles(g0.projectId, CLI)

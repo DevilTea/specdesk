@@ -130,8 +130,8 @@ async function updateModel(engine: FileNativePersistence, id: string, model: Mod
 
 /** 一個 Feature（兩條 Rule）、一個共用政策 Feature（一條 Rule，D336 之前是 Contract 和 Clause）。 */
 async function targets(engine: FileNativePersistence) {
-	const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' }, [{ statement: '鎖住的門打不開' }, { statement: '關著的門可以開' }])
-	const policy = await featureWithRules(engine, { title: 'CLI', summary: 'door CLI' }, [{ statement: 'CLI 回報門的狀態', constrains: [feature.id] }])
+	const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' }, [{ statement: [{ text: '鎖住的門打不開' }] }, { statement: [{ text: '關著的門可以開' }] }])
+	const policy = await featureWithRules(engine, { title: 'CLI', summary: 'door CLI' }, [{ statement: [{ text: 'CLI 回報門的狀態' }], constrains: [feature.id] }])
 	return { featureId: feature.id, ruleId: feature.rules[0]!, otherRuleId: feature.rules[1]!, policyId: policy.id, policyRuleId: policy.rules[0]! }
 }
 

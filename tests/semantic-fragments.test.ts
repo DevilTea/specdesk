@@ -1,0 +1,372 @@
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { createUuidV7Generator } from '../src/domain/uuid-v7'
+import type { JsonObject } from '../src/domain/validation'
+import type { FileNativePersistence } from '../src/persistence'
+import { resourceJsonBytes } from '../src/persistence/file-native'
+import { applySemanticBatch, SemanticBatchError, type SemanticBatchInput, type SemanticOperation } from '../src/platform/semantic/batch'
+import { idLikeTextHints, MAX_FRAGMENT_REFS, normalizeFragments, parseFragmentString, REF_LABEL_LENGTH, ruleLabel, stripOutputFields, validateFragments } from '../src/platform/semantic/fragments'
+import { clearNameCache, isNameReference } from '../src/platform/semantic/names'
+import { createSemanticNode, readSemanticNode, updateSemanticNode } from '../src/platform/semantic/nodes'
+import { readSemanticNodeById, searchSemanticNodes, semanticOutline } from '../src/platform/semantic/reads'
+import { SemanticValidationError } from '../src/platform/semantic/schema'
+import { SEMANTIC_ALIAS_PATTERN } from '../src/platform/semantic/batch'
+import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
+import { makeStorageProject } from './support/storage-project'
+
+// 驗收依據（F-03，docs/plan/phase-1.md）：
+// (1) 儲存的是片段陣列，寫入時正規化，沒有任何標記（D324）。
+// (3) MCP 接受片段陣列和含 `{{ref:}}` 的字串（ID、`tmp:` 代號、名詞 `key`），沒有跳脫；近似但不合法的標記照文字存、回應附提示（D324、D342）。
+// (3a) 名詞的 `definition` 可以引用其他名詞和 Rule（D340）。
+// (4) 讀取回傳片段和顯示字串，顯示照 D258；大綱、搜尋回傳顯示字串，搜尋比對引用目標的顯示文字（D324 修訂 D272）。
+// (5) 像 UUID 的文字帶提示、不擋寫入（D324）。
+// (2) 的 validate 和 (6) 的 Impact 在 derived-index.test.ts、impact.test.ts；走變更集服務的在 platform-projects-impact.test.ts。
+// 其他規則照 RFC：21 §2「片段的形狀」（一個欄位的物件、相鄰文字合併、空字串拿掉、至少一段文字、最多 100 個不同的引用）、「顯示」
+// （Rule 是目標 statement 顯示字串的第一行，截短，裡面的 Rule 引用顯示成「…」、名詞照樣顯示 title；名詞是 title；輸出欄位 kind、key、
+// display、status，原樣送回時忽略）；24 §1（暫時代號、沒有定義的代號整批拒絕）；D341（只解析沒刪除的名詞）。
+
+const cleanup: string[] = []
+afterEach(async () => {
+	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
+	clearNameCache()
+	vi.restoreAllMocks()
+})
+
+async function setup() {
+	const project = await makeStorageProject(cleanup)
+	const engine = project.open(project.repo, { collections: PRODUCT_RESOURCE_COLLECTIONS })
+	return { engine, root: join(project.repo, '.specdesk') }
+}
+
+const newId = createUuidV7Generator()
+const syntax = { isAlias: (value: string) => SEMANTIC_ALIAS_PATTERN.test(value), isKey: isNameReference }
+
+async function refusal(promise: Promise<unknown>): Promise<SemanticBatchError> {
+	try {
+		await promise
+	}
+	catch (error) {
+		if (error instanceof SemanticBatchError) return error
+		throw error
+	}
+	throw new Error('expected a SemanticBatchError')
+}
+
+const batch = (operations: readonly SemanticOperation[], expectedRevisions?: Record<string, string>): SemanticBatchInput => ({ operations, ...(expectedRevisions ? { expectedRevisions } : {}) })
+
+/** 一個 Feature、兩條 Rule、一個名詞 coupon（title 折價券金額）。 */
+async function graph(engine: FileNativePersistence) {
+	const f = await createSemanticNode(engine, 'feature', { title: '結帳', summary: '付款' })
+	const r1 = await createSemanticNode(engine, 'rule', { parent: f.id, statement: [{ text: '總額不能是負數' }] })
+	const r2 = await createSemanticNode(engine, 'rule', { parent: f.id, statement: [{ text: '運費另計' }] })
+	const coupon = await createSemanticNode(engine, 'noun', { key: 'coupon', title: '折價券金額', definition: [{ text: '結帳時折抵的金額' }] })
+	return { featureId: f.id, r1: r1.id, r2: r2.id, coupon: coupon.id }
+}
+
+async function revisions(engine: FileNativePersistence, ...ids: string[]): Promise<Record<string, string>> {
+	const result: Record<string, string> = {}
+	for (const id of ids) result[id] = (await readSemanticNodeById(engine, id)).view!.resource.revision
+	return result
+}
+
+const stored = async (root: string, path: string) => JSON.parse(await readFile(join(root, path), 'utf8')) as JsonObject
+
+describe('the fragment format (21 §2〔推得：D324〕)', () => {
+	it('takes one-field text and ref fragments, needs some text, and refuses other shapes (acceptance 1)', () => {
+		const ref = newId()
+		expect(validateFragments([{ text: '見 ' }, { ref }], '/statement', 'statement')).toEqual([])
+		const codes = (value: unknown) => validateFragments(value, '/statement', 'statement').map(item => [item.code, item.path])
+		expect(codes(undefined)).toEqual([['semantic.required', '/statement']])
+		expect(codes('見 {{ref:x}}')).toEqual([['semantic.invalid_value', '/statement']])
+		expect(codes([])).toEqual([['semantic.required', '/statement']])
+		expect(codes([{ ref }, { text: '  \n' }, { ref }])).toEqual([['semantic.required', '/statement']])
+		expect(codes([{ text: 'a', ref }, { text: 1 }, { ref: ref.toUpperCase() }, { ref: 'coupon' }, { value: 'x' }, 'text', null])).toEqual([
+			['semantic.invalid_value', '/statement/0'],
+			['semantic.invalid_value', '/statement/1/text'],
+			['semantic.invalid_id', '/statement/2/ref'],
+			['semantic.invalid_id', '/statement/3/ref'],
+			['semantic.invalid_value', '/statement/4'],
+			['semantic.invalid_value', '/statement/5'],
+			['semantic.invalid_value', '/statement/6'],
+		])
+	})
+
+	it('allows at most 100 different references, counting a repeated target once', () => {
+		const refs = Array.from({ length: MAX_FRAGMENT_REFS }, () => ({ ref: newId() }))
+		expect(validateFragments([{ text: '見' }, ...refs, ...refs], '/statement', 'statement')).toEqual([])
+		expect(validateFragments([{ text: '見' }, ...refs, { ref: newId() }], '/statement', 'statement').map(item => item.code)).toEqual(['semantic.too_many_refs'])
+	})
+
+	it('merges adjacent text, drops empty text and keeps references in place; output fields on references are dropped (acceptance 1)', () => {
+		const ref = newId()
+		expect(normalizeFragments([{ text: '' }, { text: '見' }, { text: ' ' }, { ref }, { ref }, { text: '' }, { text: '。' }, { text: '' }])).toEqual([{ text: '見 ' }, { ref }, { ref }, { text: '。' }])
+		expect(stripOutputFields([{ text: 'a' }, { ref, kind: 'rule', key: 'x', display: 'X', status: 'deleted' }, { ref, extra: 1 }])).toEqual([{ text: 'a' }, { ref }, { ref, extra: 1 }])
+	})
+})
+
+describe('parsing text sent to the MCP batch write (21 §2〔共識：D342〕)', () => {
+	const id = newId()
+	const pieces = (text: string) => parseFragmentString(text, syntax).pieces
+	const lookalikes = (text: string) => parseFragmentString(text, syntax).lookalikes.map(item => [item.start, item.quote])
+
+	it('turns {{ref:<ID>}}, {{ref:tmp:<alias>}} and {{ref:<noun key>}} into references, with adjacent markers as adjacent references', () => {
+		expect(pieces(`見 {{ref:${id}}}、{{ref:tmp:r1}}{{ref:coupon}}。`)).toEqual([
+			{ text: '見 ' },
+			{ pending: { type: 'id', id } },
+			{ text: '、' },
+			{ pending: { type: 'alias', alias: 'tmp:r1' } },
+			{ pending: { type: 'key', key: 'coupon' } },
+			{ text: '。' },
+		])
+		expect(parseFragmentString('沒有標記的文字', syntax)).toEqual({ pieces: [{ text: '沒有標記的文字' }], lookalikes: [] })
+	})
+
+	it('has no escape: a backslash is text, and the marker after it is still a reference', () => {
+		expect(pieces(`\\{{ref:${id}}}`)).toEqual([{ text: '\\' }, { pending: { type: 'id', id } }])
+	})
+
+	it('keeps lookalikes as text and reports each: other cases, spaces, zero-width or full-width characters, a bad target, no closing braces (D342)', () => {
+		const zeroWidth = `{${String.fromCharCode(0x200B)}{ref:${id}}}`
+		for (const text of [`{{REF:${id}}}`, `{{ ref:${id}}}`, `{{ref：${id}}}`, `｛｛ref:${id}｝｝`, zeroWidth, '{{ref:order-id}}', '{{ref:}}', '{{ref:order id}}', `{{ref:${id.toUpperCase()}}}`, '{{ref:ｃoupon}}', '{{ref:tmp:}}', `見 {{ref:${id}`]) {
+			const parsed = parseFragmentString(text, syntax)
+			expect(parsed.pieces, text).toEqual([{ text }])
+			expect(parsed.lookalikes, text).toHaveLength(1)
+		}
+		expect(lookalikes(`前文 {{ref:${id}`)).toEqual([[3, `{{ref:${id}`]])
+	})
+
+	it('takes the inner marker of a nested one and reports the outer remains (no braces inside a marker)', () => {
+		const parsed = parseFragmentString(`{{ref:{{ref:${id}}}}}`, syntax)
+		expect(parsed.pieces).toEqual([{ text: '{{ref:' }, { pending: { type: 'id', id } }, { text: '}}' }])
+		expect(parsed.lookalikes.map(item => item.start)).toEqual([0])
+	})
+
+	it('keeps text byte for byte, without Unicode normalization', () => {
+		const decomposed = 'Café {{ref:coupon}} café'
+		expect(pieces(decomposed)).toEqual([{ text: 'Café ' }, { pending: { type: 'key', key: 'coupon' } }, { text: ' café' }])
+	})
+
+	it('parses a long text full of broken markers in linear time', () => {
+		const text = `${'{{ref:'.repeat(50_000)}${'x'.repeat(200_000)}{{ref:${id}}}`
+		const started = performance.now()
+		const parsed = parseFragmentString(text, syntax)
+		expect(performance.now() - started).toBeLessThan(2000)
+		expect(parsed.pieces.at(-1)).toEqual({ pending: { type: 'id', id } })
+		expect(parsed.lookalikes).toHaveLength(50_000)
+	})
+})
+
+describe('display text (21 §2〔推得：D258、D324〕)', () => {
+	const kinds = new Map<string, string>()
+	const noun = newId()
+	const rule = newId()
+	kinds.set(noun, 'noun').set(rule, 'rule')
+	const label = (statement: unknown) => ruleLabel(statement, id => kinds.get(id), id => id === noun ? '折價券' : id)
+
+	it('shows the first line of the target statement, a nested Rule as …, a nested noun by its title', () => {
+		expect(label([{ text: '  \n使用 ' }, { ref: noun }, { text: ' 時見 ' }, { ref: rule }, { text: '\n第二行' }])).toBe('使用 折價券 時見 …')
+		expect(label([{ ref: noun }, { text: ' 的上限' }])).toBe('折價券 的上限')
+	})
+
+	it(`cuts the line at ${REF_LABEL_LENGTH} grapheme clusters, never inside one`, () => {
+		const family = '👨‍👩‍👧'
+		expect(label([{ text: family.repeat(REF_LABEL_LENGTH) }])).toBe(family.repeat(REF_LABEL_LENGTH))
+		expect(label([{ text: family.repeat(REF_LABEL_LENGTH + 1) }])).toBe(`${family.repeat(REF_LABEL_LENGTH)}…`)
+		expect(label([{ text: 'é'.repeat(REF_LABEL_LENGTH + 5) }])).toBe(`${'é'.repeat(REF_LABEL_LENGTH)}…`)
+	})
+
+	it('hints at text that looks like an internal ID, whatever its case or version (acceptance 5)', () => {
+		const id = newId()
+		expect(idLikeTextHints([{ text: `見 ${id}` }, { ref: id }, { text: '550E8400-E29B-41D4-A716-446655440000' }, { text: '沒有' }], '/statement').map(item => [item.code, item.path])).toEqual([
+			['semantic.text_looks_like_id', '/statement/0/text'],
+			['semantic.text_looks_like_id', '/statement/2/text'],
+		])
+	})
+})
+
+describe('fragments in the batch write (acceptance 1, 3, 3a, 5; 24 §1, D342)', () => {
+	it('stores a statement written as text with {{ref:}} as normalized fragments with internal IDs and no markers (acceptance 1, 3)', async () => {
+		const { engine, root } = await setup()
+		const g = await graph(engine)
+		const written = await applySemanticBatch(engine, batch([
+			// 代號和名詞 key 都可以寫在建立它的操作之前（整批套用之後才解析）。
+			{ op: 'create', kind: 'rule', alias: 'tmp:early', data: { parent: g.featureId, statement: `依 {{ref:tmp:late}} 和 {{ref:COUPON}}，再見 {{ref:${g.r1}}}{{ref:fee}}` } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:late', data: { parent: g.featureId, statement: [{ text: '' }, { text: '用 ' }, { ref: 'tmp:early' }, { text: '' }, { text: ' 的結果' }] } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:fee', data: { key: 'fee', title: '運費', definition: '依 {{ref:tmp:late}} 算出的 {{ref:coupon}} 以外的費用' } },
+		]))
+		const { 'tmp:early': early, 'tmp:late': late, 'tmp:fee': fee } = written.aliases as Record<string, string>
+		const earlyFile = await stored(root, `semantic/rules/${early}.json`)
+		expect(earlyFile.statement).toEqual([{ text: '依 ' }, { ref: late }, { text: ' 和 ' }, { ref: g.coupon }, { text: '，再見 ' }, { ref: g.r1 }, { ref: fee }])
+		expect((await stored(root, `semantic/rules/${late}.json`)).statement).toEqual([{ text: '用 ' }, { ref: early }, { text: ' 的結果' }])
+		// (3a) 名詞的 definition 引用 Rule 和名詞。
+		expect((await stored(root, `semantic/nouns/${fee}.json`)).definition).toEqual([{ text: '依 ' }, { ref: late }, { text: ' 算出的 ' }, { ref: g.coupon }, { text: ' 以外的費用' }])
+		for (const id of [early, late]) expect(JSON.stringify(await stored(root, `semantic/rules/${id}.json`))).not.toContain('{{ref:')
+		expect(written.diagnostics).toEqual([])
+	})
+
+	it('builds the name table once per batch, however many keys it resolves', async () => {
+		const { engine } = await setup()
+		const g = await graph(engine)
+		const lookups = vi.spyOn(engine, 'lookupUnlocked')
+		await applySemanticBatch(engine, batch(Array.from({ length: 20 }, (_, index) => ({ op: 'create' as const, kind: 'rule' as const, data: { parent: g.featureId, statement: `第 ${index} 條：{{ref:coupon}} 和 {{ref:Coupon}}` } }))))
+		expect(lookups.mock.calls.filter(call => call.length === 0)).toHaveLength(1)
+	})
+
+	it('resolves a key against the batch result: a noun created or renamed in the batch counts, a deleted noun does not (D341)', async () => {
+		const { engine } = await setup()
+		const g = await graph(engine)
+		const renamed = await refusal(applySemanticBatch(engine, batch([
+			{ op: 'create', kind: 'rule', data: { parent: g.featureId, statement: '用 {{ref:coupon}}' } },
+			{ op: 'update', id: g.coupon, data: { key: 'voucher', title: '折價券金額', definition: [{ text: '結帳時折抵的金額' }] } },
+		], await revisions(engine, g.coupon))))
+		expect(renamed.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.ref_key_unresolved', '/operations/0/data/statement']])
+		const viaNewName = await applySemanticBatch(engine, batch([
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: g.featureId, statement: '用 {{ref:voucher}}' } },
+			{ op: 'update', id: g.coupon, data: { key: 'voucher', title: '折價券金額', definition: [{ text: '結帳時折抵的金額' }] } },
+		], await revisions(engine, g.coupon)))
+		expect((await readSemanticNode(engine, 'rule', viaNewName.aliases['tmp:r']!))!.data.statement).toEqual([{ text: '用 ' }, { ref: g.coupon }])
+		// 已刪除的名詞不佔名稱（D341）：用它的 key 寫的引用拒絕，訊息寫出它的 ID。
+		await applySemanticBatch(engine, batch([{ op: 'delete', id: g.coupon }], await revisions(engine, g.coupon)))
+		const deleted = await refusal(applySemanticBatch(engine, batch([{ op: 'create', kind: 'noun', data: { key: 'total', title: '總額', definition: '扣掉 {{ref:voucher}} 之後' } }])))
+		expect(deleted.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.ref_key_unresolved', path: '/operations/0/data/definition', message: expect.stringContaining(g.coupon) })])
+		// 用 ID 引用已刪除的名詞照樣寫得進去（D110：validate 只警告）。
+		await applySemanticBatch(engine, batch([{ op: 'create', kind: 'noun', data: { key: 'total', title: '總額', definition: `扣掉 {{ref:${g.coupon}}} 之後` } }]))
+	})
+
+	it('refuses the whole batch for a key that no live noun or more than one live noun uses, an undefined alias, or a key in a fragment ref; nothing is written', async () => {
+		const { engine, root } = await setup()
+		const g = await graph(engine)
+		// 同名的另一個名詞（例如兩個變更集各加一個，同步之後）。
+		const twin = newId()
+		await mkdir(join(root, 'semantic', 'nouns'), { recursive: true })
+		await writeFile(join(root, 'semantic', 'nouns', `${twin}.json`), resourceJsonBytes({ id: twin, key: 'coupoN', title: '另一個', definition: [{ text: '同名' }] }))
+		const before = await revisions(engine, g.r1)
+		const refused = await refusal(applySemanticBatch(engine, batch([
+			{ op: 'update', id: g.r1, data: { statement: '用 {{ref:coupon}}、{{ref:nothing}} 和 {{ref:tmp:nowhere}}' } },
+			{ op: 'create', kind: 'rule', data: { parent: g.featureId, statement: [{ text: '見 ' }, { ref: 'coupon' }] } },
+		], before)))
+		expect(refused.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.alias_undefined', '/operations/0/data/statement']])
+		const keys = await refusal(applySemanticBatch(engine, batch([{ op: 'update', id: g.r1, data: { statement: '用 {{ref:coupon}} 和 {{ref:nothing}}，再用 {{ref:coupon}}' } }], before)))
+		expect(keys.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.ref_key_ambiguous', '/operations/0/data/statement'], ['semantic.ref_key_unresolved', '/operations/0/data/statement']])
+		expect(keys.diagnostics[0]!.message).toContain(twin)
+		const keyInFragment = await refusal(applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', data: { parent: g.featureId, statement: [{ text: '見 ' }, { ref: 'coupon' }] } }])))
+		expect(keyInFragment.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.invalid_id', '/operations/0/data/statement/1/ref']])
+		expect(await revisions(engine, g.r1)).toEqual(before)
+	})
+
+	it('keeps lookalike markers as text and answers a hint for each, without refusing (acceptance 3; D342)', async () => {
+		const { engine, root } = await setup()
+		const g = await graph(engine)
+		const text = `見 {{REF:${g.r1}}}、{{ ref:coupon}}、{{ref:order-id}}、\\{{ref:${g.r2}}} 和 {{ref:${g.r1}`
+		const written = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: g.featureId, statement: text } }]))
+		const id = written.aliases['tmp:r']!
+		expect((await stored(root, `semantic/rules/${id}.json`)).statement).toEqual([{ text: `見 {{REF:${g.r1}}}、{{ ref:coupon}}、{{ref:order-id}}、\\` }, { ref: g.r2 }, { text: ` 和 {{ref:${g.r1}` }])
+		expect(written.diagnostics.map(item => [item.code, item.level, item.kind, item.path, item.resource])).toEqual(Array.from({ length: 4 }, () => ['semantic.text_looks_like_ref', 'advisory', 'information', '/operations/0/data/statement', { kind: 'rule', id }]))
+		// 片段陣列裡的 `{{ref:` 是字面文字：不解析，也沒有提示。
+		const literal = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', alias: 'tmp:l', data: { parent: g.featureId, statement: [{ text: `字面的 {{ref:${g.r1}}}` }] } }]))
+		expect(literal.diagnostics).toEqual([])
+		expect((await readSemanticNode(engine, 'rule', literal.aliases['tmp:l']!))!.data.statement).toEqual([{ text: `字面的 {{ref:${g.r1}}}` }])
+	})
+
+	it('counts references toward the batch limit and refuses more than 100 different ones in a statement', async () => {
+		const { engine } = await setup()
+		const g = await graph(engine)
+		const many = (count: number) => `見${Array.from({ length: count }, () => ` {{ref:${newId()}}}`).join('')}`
+		const tooMany = await refusal(applySemanticBatch(engine, batch([{ op: 'update', id: g.r1, data: { statement: many(101) } }], await revisions(engine, g.r1))))
+		expect(tooMany.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.too_many_refs', path: '/operations/0/data/statement' })])
+		const tooLarge = await refusal(applySemanticBatch(engine, batch(Array.from({ length: 101 }, () => ({ op: 'create' as const, kind: 'rule' as const, data: { parent: g.featureId, statement: many(100) } })))))
+		expect(tooLarge.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.batch_too_large' })])
+	})
+
+	it('writes a reference to a conflicted node without touching it or asking for its revision (D230)', async () => {
+		const { engine } = await setup()
+		const g = await graph(engine)
+		const before = await revisions(engine, g.r2)
+		const written = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: g.featureId, statement: `見 {{ref:${g.r2}}}` } }]), { conflicted: new Set([g.r2]) })
+		expect(written.resources.map(item => item.id)).toEqual([written.aliases['tmp:r']])
+		expect(await revisions(engine, g.r2)).toEqual(before)
+	})
+
+	it('accepts only fragments on the direct write path: text with markers is parsed at the MCP boundary only (D324)', async () => {
+		const { engine } = await setup()
+		const g = await graph(engine)
+		await expect(createSemanticNode(engine, 'rule', { parent: g.featureId, statement: '見 {{ref:x}}' } as never)).rejects.toBeInstanceOf(SemanticValidationError)
+		await expect(engine.collection('noun').create({ key: 'raw', title: '原始', definition: '文字' })).rejects.toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.invalid_value', path: '/definition' })] })
+	})
+})
+
+describe('reading fragments (acceptance 4; 21 §2, D258, D324)', () => {
+	it('returns fragments with kind, key, display and status, and the display text; deleted and missing targets are flagged', async () => {
+		const { engine } = await setup()
+		const g = await graph(engine)
+		const missing = newId()
+		const gone = await createSemanticNode(engine, 'feature', { title: '舊的', summary: '會被刪掉' })
+		const goneRule = await createSemanticNode(engine, 'rule', { parent: gone.id, statement: [{ text: '舊規則' }] })
+		const written = await applySemanticBatch(engine, batch([
+			{ op: 'update', id: g.r2, data: { statement: '運費依 {{ref:coupon}} 調整，見 {{ref:tmp:inner}}\n第二行不顯示' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:inner', data: { parent: g.featureId, statement: '內層' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: g.featureId, statement: `見 {{ref:${g.r2}}}、{{ref:coupon}}、{{ref:${goneRule.id}}}、{{ref:${missing}}}、{{ref:${g.featureId}}}` } },
+			{ op: 'delete', id: gone.id },
+		], await revisions(engine, g.r2, gone.id)))
+		const id = written.aliases['tmp:r']!
+		const view = (await readSemanticNodeById(engine, id)).view!
+		expect(view.node.data.statement).toEqual([
+			{ text: '見 ' },
+			{ ref: g.r2, kind: 'rule', display: '運費依 折價券金額 調整，見 …' },
+			{ text: '、' },
+			{ ref: g.coupon, kind: 'noun', key: 'coupon', display: '折價券金額' },
+			{ text: '、' },
+			{ ref: goneRule.id, kind: 'rule', display: '舊規則', status: 'deleted' },
+			{ text: '、' },
+			{ ref: missing, display: missing, status: 'missing' },
+			{ text: '、' },
+			{ ref: g.featureId, kind: 'feature', display: '結帳' },
+		])
+		expect(view.node.statementText).toBe(`見 運費依 折價券金額 調整，見 …、折價券金額、舊規則、${missing}、結帳`)
+		// Rule 自己的 title 是它被引用時的顯示文字（D258）：裡面的 Rule 和名詞以外的引用不展開，顯示成「…」。
+		expect(view.resource.title).toBe('見 …、折價券金額、…、…、…')
+	})
+
+	it('computes the display on read only: it follows a changed target and is never stored', async () => {
+		const { engine, root } = await setup()
+		const g = await graph(engine)
+		const written = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'noun', alias: 'tmp:n', data: { key: 'total', title: '總額', definition: '扣掉 {{ref:coupon}} 之後，依 {{ref:' + g.r1 + '}}' } }]))
+		const id = written.aliases['tmp:n']!
+		expect((await readSemanticNodeById(engine, id)).view!.node.definitionText).toBe('扣掉 折價券金額 之後，依 總額不能是負數')
+		await updateSemanticNode(engine, 'noun', { id: g.coupon, expectedRevision: (await readSemanticNode(engine, 'noun', g.coupon))!.revision, data: { key: 'coupon', title: '優惠券', definition: [{ text: '結帳時折抵的金額' }] } })
+		await updateSemanticNode(engine, 'rule', { id: g.r1, expectedRevision: (await readSemanticNode(engine, 'rule', g.r1))!.revision, data: { statement: [{ text: '總額至少是 0' }] } })
+		expect((await readSemanticNodeById(engine, id)).view!.node.definitionText).toBe('扣掉 優惠券 之後，依 總額至少是 0')
+		const file = JSON.stringify(await stored(root, `semantic/nouns/${id}.json`))
+		expect(file).not.toContain('display')
+		expect(file).not.toContain('優惠券')
+	})
+
+	it('writes back what it read unchanged: the output fields are ignored and nothing is written', async () => {
+		const { engine } = await setup()
+		const g = await graph(engine)
+		const written = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: g.featureId, statement: `見 {{ref:${g.r1}}} 和 {{ref:coupon}}` } }]))
+		const id = written.aliases['tmp:r']!
+		const view = (await readSemanticNodeById(engine, id)).view!
+		const tampered = { ...view.node.data, statement: (view.node.data.statement as JsonObject[]).map(fragment => 'ref' in fragment ? { ...fragment, display: '改過的顯示', kind: 'feature', status: 'missing' } : fragment) }
+		const again = await applySemanticBatch(engine, batch([{ op: 'update', id, data: tampered }], { [id]: view.resource.revision }))
+		expect(again.resources).toEqual([])
+		expect((await readSemanticNodeById(engine, id)).view!.resource.revision).toBe(view.resource.revision)
+	})
+
+	it('returns display text in the outline and search, and finds a Rule by the display text of a target it refers to (D324 revising D272)', async () => {
+		const { engine } = await setup()
+		const g = await graph(engine)
+		const written = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: g.featureId, statement: '每筆訂單最多用一張{{ref:coupon}}' } }]))
+		const id = written.aliases['tmp:r']!
+		const outline = await semanticOutline(engine, { kinds: ['feature'] })
+		expect(outline.entries[0]!.rules!.find(rule => rule.id === id)!.statement).toBe('每筆訂單最多用一張折價券金額')
+		const found = await searchSemanticNodes(engine, { query: '折價券', kinds: ['rule'] })
+		expect(found.matches).toEqual([expect.objectContaining({ id, label: '每筆訂單最多用一張折價券金額', fields: ['/statement'] })])
+		// 跨文字片段和引用的比對也找得到；只比對引用方自己的顯示，不在被引用的名詞那一筆重複列出。
+		expect((await searchSemanticNodes(engine, { query: '一張折價' })).matches.map(match => match.id)).toEqual([id])
+		expect((await searchSemanticNodes(engine, { query: 'coupon' })).matches.map(match => [match.kind, match.id])).toEqual([['noun', g.coupon]])
+	})
+})

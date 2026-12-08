@@ -156,7 +156,7 @@ describe('derivedFrom from semantic nodes to topics (10 §4, 21 §3, D63, D110)'
 		const f = await createSemanticNode(engine, 'feature', feature({ derivedFrom: [b, a] }))
 		expect(f.data.derivedFrom).toEqual([a, b].sort())
 		const story = await createSemanticNode(engine, 'story', { title: '收藏', actor: 'PM', goal: '收藏專案', value: '快速打開', motivates: [f.id], derivedFrom: [a] })
-		const rule = await createSemanticNode(engine, 'rule', { parent: f.id, statement: '收藏的專案排在前面', derivedFrom: [b, a] })
+		const rule = await createSemanticNode(engine, 'rule', { parent: f.id, statement: [{ text: '收藏的專案排在前面' }], derivedFrom: [b, a] })
 		expect(rule.data.derivedFrom).toEqual([a, b].sort())
 		await createSemanticNode(engine, 'scenario', { title: '收藏一個專案', steps: [{ keyword: 'when', text: '收藏' }, { keyword: 'then', text: '看到' }], demonstrates: [f.id], derivedFrom: [b] })
 		expect(await validate(engine)).toEqual([])
@@ -168,7 +168,7 @@ describe('derivedFrom from semantic nodes to topics (10 §4, 21 §3, D63, D110)'
 			[[a, a], 'semantic.duplicate_relation', '/derivedFrom/1'],
 		]
 		for (const [value, code, path] of cases) expect(validateSemanticData('feature', { ...feature(), derivedFrom: value }), JSON.stringify(value)).toEqual([expect.objectContaining({ code, path })])
-		for (const [value, code, path] of cases) expect(validateSemanticData('rule', { parent: f.id, rank: 'a2', statement: 's', derivedFrom: value }), JSON.stringify(value)).toEqual([expect.objectContaining({ code, path })])
+		for (const [value, code, path] of cases) expect(validateSemanticData('rule', { parent: f.id, rank: 'a2', statement: [{ text: 's' }], derivedFrom: value }), JSON.stringify(value)).toEqual([expect.objectContaining({ code, path })])
 	})
 
 	it('refuses on write a derivedFrom to an existing node that is not a topic; a missing topic blocks the merge and a deleted one only warns (11 §2, D250, D110)', async () => {
@@ -178,7 +178,7 @@ describe('derivedFrom from semantic nodes to topics (10 §4, 21 §3, D63, D110)'
 		expect(error).toBeInstanceOf(SemanticValidationError)
 		expect((error as SemanticValidationError).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/derivedFrom/0', message: expect.stringContaining('derivedFrom from a feature cannot target a feature') })])
 		// Rule 自己的 derivedFrom：訊息說的是 rule。
-		const ruleError = await refusal(createSemanticNode(engine, 'rule', { parent: other.id, statement: 's', derivedFrom: [other.id] }))
+		const ruleError = await refusal(createSemanticNode(engine, 'rule', { parent: other.id, statement: [{ text: 's' }], derivedFrom: [other.id] }))
 		expect((ruleError as SemanticValidationError).diagnostics).toEqual([expect.objectContaining({ message: expect.stringContaining('derivedFrom from a rule cannot target a feature') })])
 
 		const missing = newId()

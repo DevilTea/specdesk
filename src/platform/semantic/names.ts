@@ -3,7 +3,7 @@ import { PersistenceError } from '../../persistence/errors'
 import type { ResourceLookup, StoredResource } from '../../persistence/file-native'
 import type { ContributedName } from '../derived-index/index'
 import type { SemanticSource } from './nodes'
-import { isNounKey } from './schema'
+import { isNounKey, MAX_NOUN_KEY_LENGTH } from './schema'
 
 /**
  * Workspace 的名稱空間（F-02；11 §2「名詞、公式和 Predicate」〔共識：D324、D341〕〔推得：D255、D324〕）。
@@ -25,8 +25,9 @@ import { isNounKey } from './schema'
  * - **兩個變更集各自加的重複**由 `validate` 報 error 擋 merge（`src/platform/derived-index/validate.ts` 的 `validation.name_duplicate`）。
  * - 這裡的檢查只拒絕，從不改寫任何資源：重複由人改名解決，工具不代替人決定留哪一個。
  * - **名稱表**（{@link NameTable}）：一次寫入（批次寫入是整批）或一次讀取建一張，每個資源檔解析出的名稱依內容戳記快取
- *   （`ResourceLookup.stamps`，比照 `focused.ts` 的引用方快取），之後只重讀改過的檔案。F-03 在寫入時解析 `{{ref:key}}` 時要用同一張表
- *   （{@link nameTableOf}），不要每個引用各建一次。
+ *   （`ResourceLookup.stamps`，比照 `focused.ts` 的引用方快取），之後只重讀改過的檔案。批次寫入解析字串裡的 `{{ref:<key>}}`（F-03，
+ *   `batch.ts` 的 `resolveKeys`）時一批建一張（{@link nameTableOf}），再疊上這一批改到的名詞（{@link overlayNameTable}），不是每個引用
+ *   各建一次。
  */
 
 /** 定義名稱的一種資源：它的種類，以及它跟著哪個上層一起算已刪除（沒有上層時不寫）。 */
@@ -39,6 +40,14 @@ export const NAME_SOURCE_KINDS: readonly string[] = Object.freeze(NAME_SOURCES.m
 /** 比對用的名稱：ASCII 小寫（D341）。只轉 A–Z，其他字元不動。 */
 export function nameMatch(key: string): string {
 	return key.replace(/[A-Z]/gu, letter => letter.toLowerCase())
+}
+
+/**
+ * 引用名稱的寫法（F-03：MCP 字串裡的 `{{ref:<key>}}`，`batch.ts`）：ASCII 英文字母開頭、只有英文字母和數字，最長和 `key` 相同。比對不分
+ * 大小寫（D341），所以 `{{ref:Coupon}}` 和 `{{ref:coupon}}` 指同一個名詞；寫法和內部 ID（有連字號）、`tmp:` 代號（有冒號）不重疊。
+ */
+export function isNameReference(value: string): boolean {
+	return value.length <= MAX_NOUN_KEY_LENGTH && /^[A-Za-z][A-Za-z0-9]*$/u.test(value)
 }
 
 /** 一份內容定義的名稱（`key` 格式不對的不算：那是內容本身的錯誤，由 schema 診斷擋）。 */
@@ -156,6 +165,29 @@ export function nameTableOf(lookup: ResourceLookup): Promise<NameTable> {
 	let found = tables.get(lookup)
 	if (!found) tables.set(lookup, found = buildNameTable(lookup))
 	return found
+}
+
+/**
+ * 在名稱表上疊上一批還沒寫進磁碟的資源（F-03：批次寫入在整批套用之後解析 `{{ref:<key>}}`，`batch.ts`）：這些資源在表裡原本的名稱
+ * 拿掉，換成它們現在的內容定義的名稱；`deleted` 是資源自己的刪除標記（F-02 的名詞沒有上層；W-03d 加上帶上層的定義時，這裡也要照
+ * {@link NameSource.parent} 算實際上已刪除）。
+ */
+export function overlayNameTable(table: NameTable, resources: readonly Readonly<{ kind: string; id: string; data: unknown; deleted: boolean }>[]): NameTable {
+	if (resources.length === 0) return table
+	const replaced = new Set(resources.map(resource => resource.id))
+	const added = new Map<string, NameEntry[]>()
+	for (const resource of resources) {
+		for (const name of definedNames(resource.kind, resource.id, resource.data)) {
+			const entry: NameEntry = { id: name.id, kind: name.kind, key: name.key, resource: resource.id, deleted: resource.deleted }
+			const list = added.get(name.match)
+			if (list) list.push(entry)
+			else added.set(name.match, [entry])
+		}
+	}
+	return Object.freeze({
+		get: (match: string) => [...table.get(match).filter(entry => !replaced.has(entry.resource)), ...(added.get(match) ?? [])],
+		unreadable: table.unreadable.filter(item => !replaced.has(item.id)),
+	})
 }
 
 /** 讀取來源的名稱表（讀取時一次建一張；有內容戳記時依戳記快取）。 */

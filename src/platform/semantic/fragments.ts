@@ -1,0 +1,324 @@
+import { isUuidV7, UUID_V7_PATTERN } from '../../domain/uuid-v7'
+import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
+
+/**
+ * 片段陣列（F-03；21 §2「statement 存成片段陣列」〔共識：D324〕、「片段的形狀」「引用目標」「顯示」〔推得：D258、D280、D321、D324〕、
+ * 「MCP 的字串寫法」〔共識：D342〕）。Rule 的 `statement` 和名詞的 `definition` 都用這種格式（11 §2〔共識：D340〕）。
+ *
+ * - **形狀**：每個片段是只有一個欄位的物件，`{ text: <字串> }` 或 `{ ref: <內部 ID> }`。儲存的格式裡沒有任何標記：文字片段裡的
+ *   `{{ref:` 只是文字（D324），所以沒有跳脫，也沒有近似標記的規則（D259、D273 不再適用）。
+ * - **寫入時正規化**（{@link normalizeFragments}）：相鄰的文字片段合併、空字串的文字片段拿掉；至少要有一段去掉空白後不是空的文字；
+ *   一段最多 {@link MAX_FRAGMENT_REFS} 個不同的引用（{@link validateFragments}）。同一個目標可以出現多次，順序就是句子的順序。
+ * - **引用目標**：Rule 和名詞（{@link FRAGMENT_REF_TARGET_KINDS}）。目標不存在、種類不對擋 merge，已軟刪除只警告，都是 `validate`
+ *   的一般規則（21 §4，D110、D257）；寫入時不檢查目標（D110）。
+ * - **讀取的輸出**：引用片段另外帶 `kind`、`key`（名詞）、`display`、`status`（`missing`、`deleted`）（{@link displayFragments}）；
+ *   原樣送回時這些欄位被忽略（{@link stripOutputFields}），所以讀到的內容可以直接寫回。
+ * - **MCP 的字串寫法**（{@link parseFragmentString}）：只在批次寫入的輸入邊界（`batch.ts`）把字串換成片段，不進儲存格式。
+ * - **像內部 ID 的文字**（{@link idLikeTextHints}）：文字片段裡出現像 UUID 的字串時產生提示，不擋寫入（D324）。
+ */
+
+export type TextFragment = Readonly<{ text: string }>
+export type RefFragment = Readonly<{ ref: string }>
+export type Fragment = TextFragment | RefFragment
+
+/** 引用片段允許的目標種類（21 §2〔推得：D280、D321、D324〕）。 */
+export const FRAGMENT_REF_TARGET_KINDS: readonly string[] = Object.freeze(['rule', 'noun'])
+
+/** 衍生索引裡的結構性引用名稱（21 §2）：Rule 的 statement、名詞的 definition。 */
+export const STATEMENT_REF_RELATION = 'statement.ref'
+export const DEFINITION_REF_RELATION = 'definition.ref'
+
+/** 一段片段陣列最多幾個不同的引用（21 §2〔推得：D324〕；實作的上限，沿用 P1-05）。 */
+export const MAX_FRAGMENT_REFS = 100
+
+/** 讀取時加在引用片段上的輸出欄位；寫入時忽略（21 §2〔推得：D258、D324〕）。 */
+export const FRAGMENT_OUTPUT_FIELDS: readonly string[] = Object.freeze(['kind', 'key', 'display', 'status'])
+
+const EXAMPLE = '[{ "text": "…" }, { "ref": "<internal ID>" }]'
+
+/**
+ * 片段陣列的格式（儲存的格式，也是寫入時的檢查；`stripOutputFields` 已經拿掉讀取的輸出欄位）：`path` 是欄位的 JSON pointer，`field`
+ * 是欄位名稱（訊息用）。
+ */
+export function validateFragments(value: unknown, path: string, field: string): readonly Diagnostic[] {
+	const issues: Diagnostic[] = []
+	if (value === undefined) return [{ code: 'semantic.required', path, message: `${field} is required: a list of fragments such as ${EXAMPLE} (21 §2).` }]
+	if (!Array.isArray(value)) {
+		const hint = typeof value === 'string' ? ' Text with {{ref:…}} is accepted only by the batch write tool (write_semantic_nodes), which turns it into fragments; stored content is always fragments (D324).' : ''
+		return [{ code: 'semantic.invalid_value', path, message: `${field} is a list of fragments such as ${EXAMPLE} (21 §2).${hint}` }]
+	}
+	let wellFormed = true
+	let filled = false
+	const refs = new Set<string>()
+	for (const [index, fragment] of value.entries()) {
+		const at = jsonPointer(path, index)
+		if (!isRecord(fragment) || Object.keys(fragment).length !== 1) {
+			issues.push({ code: 'semantic.invalid_value', path: at, message: 'A fragment is an object with one field: { "text": <text> } or { "ref": <internal ID> } (21 §2).' })
+			wellFormed = false
+		}
+		else if (Object.hasOwn(fragment, 'text')) {
+			if (typeof fragment.text !== 'string') {
+				issues.push({ code: 'semantic.invalid_value', path: jsonPointer(at, 'text'), message: 'text is a string.' })
+				wellFormed = false
+			}
+			else if (fragment.text.trim() !== '') filled = true
+		}
+		else if (Object.hasOwn(fragment, 'ref')) {
+			if (!isUuidV7(fragment.ref)) {
+				issues.push({ code: 'semantic.invalid_id', path: jsonPointer(at, 'ref'), message: 'ref is the internal ID (a lowercase UUIDv7, D57) of a Rule or a noun; to refer to a noun by its key, send the statement as text with {{ref:<key>}} (24 §1).' })
+				wellFormed = false
+			}
+			else refs.add(fragment.ref)
+		}
+		else {
+			issues.push({ code: 'semantic.invalid_value', path: at, message: `A fragment is { "text": <text> } or { "ref": <internal ID> }; ${Object.keys(fragment)[0]} is not a fragment field (21 §2).` })
+			wellFormed = false
+		}
+	}
+	if (wellFormed && !filled) issues.push({ code: 'semantic.required', path, message: `${field} needs text: at least one text fragment has text other than spaces; references alone are not a sentence (21 §2).` })
+	if (refs.size > MAX_FRAGMENT_REFS) issues.push({ code: 'semantic.too_many_refs', path, message: `${field} refers to ${refs.size} different nodes; it refers to at most ${MAX_FRAGMENT_REFS}.` })
+	return issues
+}
+
+/**
+ * 寫入的輸入裡，引用片段帶的讀取輸出欄位（{@link FRAGMENT_OUTPUT_FIELDS}）拿掉（21 §2：原樣送回時這些欄位被忽略）。不是陣列、不是
+ * 引用片段的照原樣，由 {@link validateFragments} 檢查。
+ */
+export function stripOutputFields(value: unknown): unknown {
+	if (!Array.isArray(value)) return value
+	return value.map((fragment) => {
+		if (!isRecord(fragment) || !Object.hasOwn(fragment, 'ref')) return fragment
+		const copy: Record<string, unknown> = { ...fragment }
+		for (const field of FRAGMENT_OUTPUT_FIELDS) delete copy[field]
+		return copy
+	})
+}
+
+/** 相鄰的文字片段合併、空字串的文字片段拿掉（21 §2〔推得：D324〕）；引用片段照原樣。 */
+export function normalizeFragments(fragments: readonly Fragment[]): readonly Fragment[] {
+	const result: Fragment[] = []
+	for (const fragment of fragments) {
+		if ('ref' in fragment) {
+			result.push({ ref: fragment.ref })
+			continue
+		}
+		if (fragment.text === '') continue
+		const last = result.at(-1)
+		if (last && 'text' in last) result[result.length - 1] = { text: last.text + fragment.text }
+		else result.push({ text: fragment.text })
+	}
+	return result
+}
+
+/**
+ * 一段片段陣列裡每個不同的引用目標和它第一次出現的位置。格式不對的片段（不是內部 ID、多了欄位）略過：格式錯誤已經在 schema 診斷裡，
+ * 不另外當成引用檢查。
+ */
+export function fragmentRefs(value: unknown): readonly Readonly<{ id: string; index: number }>[] {
+	if (!Array.isArray(value)) return []
+	const seen = new Set<string>()
+	const result: { id: string; index: number }[] = []
+	for (const [index, fragment] of value.entries()) {
+		if (!isRecord(fragment) || Object.keys(fragment).length !== 1 || !isUuidV7(fragment.ref) || seen.has(fragment.ref)) continue
+		seen.add(fragment.ref)
+		result.push({ id: fragment.ref, index })
+	}
+	return result
+}
+
+/** 片段陣列的文字片段接起來（引用不算；搜尋和提示用）。 */
+export function fragmentsPlainText(value: unknown): string {
+	return Array.isArray(value) ? value.map(fragment => isRecord(fragment) && typeof fragment.text === 'string' ? fragment.text : '').join('') : ''
+}
+
+// ---- 像內部 ID 的文字（21 §2〔共識：D324〕） ----
+
+/** 像 UUID 的字串：8-4-4-4-12 個十六進位數字，不分大小寫和版本（打錯一兩個字的內部 ID 也算）。 */
+const UUID_LIKE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu
+
+/**
+ * 文字片段裡像內部 ID 的字串（D324：產生提示，不擋寫入）：每個文字片段一筆，`path` 是那個片段的 `text`。提醒把它改成引用片段，讓
+ * 目標刪掉或改掉時有人知道（21 §2 的背景：dogfood 規格裡 statement 直接寫 UUID 的引用沒有被解析）。
+ */
+export function idLikeTextHints(value: unknown, path: string): readonly Diagnostic[] {
+	if (!Array.isArray(value)) return []
+	const hints: Diagnostic[] = []
+	for (const [index, fragment] of value.entries()) {
+		if (!isRecord(fragment) || typeof fragment.text !== 'string') continue
+		const found = fragment.text.match(UUID_LIKE)
+		if (!found) continue
+		const shown = found.slice(0, 3).join(', ') + (found.length > 3 ? `, and ${found.length - 3} more` : '')
+		hints.push({ code: 'semantic.text_looks_like_id', path: jsonPointer(jsonPointer(path, index), 'text'), message: `This text contains what looks like an internal ID (${shown}). If it names a Rule or a noun, write it as a reference ({ "ref": <ID> }, or {{ref:<ID>}} in text sent to write_semantic_nodes) so that changing or deleting the target is tracked (D324). This does not block anything.` })
+	}
+	return hints
+}
+
+// ---- MCP 的字串寫法（21 §2〔共識：D342〕〔推得：D250、D341、D342〕） ----
+
+/** 字串裡一個合法標記的目標：內部 ID、同一批的暫時代號，或名詞的 `key`。三種寫法的語法互不重疊。 */
+export type StringRef = Readonly<{ type: 'id'; id: string }> | Readonly<{ type: 'alias'; alias: string }> | Readonly<{ type: 'key'; key: string }>
+
+/** 解析後的一段：文字，或待解析的引用。 */
+export type ParsedPiece = Readonly<{ text: string }> | Readonly<{ pending: StringRef }>
+
+/** 看起來像標記、但不合法的地方（照文字存，回應附提示）：`start` 是 UTF-16 的位置，`quote` 是原文的開頭。 */
+export type LookalikeMarker = Readonly<{ start: number; quote: string; reason: string }>
+
+export type ParsedFragmentString = Readonly<{ pieces: readonly ParsedPiece[]; lookalikes: readonly LookalikeMarker[] }>
+
+/**
+ * 合法標記的語法：`{{ref:` 接著目標、再接 `}}`，目標裡沒有大括號、最多 {@link MAX_MARKER_CONTENT} 個字元。目標是內部 ID（小寫的
+ * UUIDv7）、`tmp:` 代號（`batch.ts` 的 `SEMANTIC_ALIAS_PATTERN`）或名詞的 `key`（`schema.ts` 的 `NOUN_KEY_PATTERN`），三者的語法互不
+ * 重疊。限制長度讓解析是線性的：每個 `{{ref:` 最多往後看固定的字元數。
+ */
+const MAX_MARKER_CONTENT = 128
+const MARKER = new RegExp(`\\{\\{ref:([^{}]{0,${MAX_MARKER_CONTENT}})\\}\\}`, 'gu')
+
+const chars = (...codes: number[]) => codes.map(code => String.fromCharCode(code)).join('')
+/** 很像標記時夾在中間也算的字元：空白（包括全形空白）和零寬、不可見的格式字元。 */
+const SEPARATORS = `\\s${chars(0xAD, 0x180E, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0xFEFF)}`
+const LIKE = (set: string) => `[${set}][${SEPARATORS}]*`
+/** `{{ref:` 和很像它的寫法：大括號（含全形）、`ref`（不分大小寫、含全形）、冒號（含全形和小型的冒號），中間可以夾空白和零寬字元。 */
+const OPEN_LIKE = new RegExp(`${LIKE(`{${chars(0xFF5B)}`)}${LIKE(`{${chars(0xFF5B)}`)}${LIKE(`rR${chars(0xFF52, 0xFF32)}`)}${LIKE(`eE${chars(0xFF45, 0xFF25)}`)}${LIKE(`fF${chars(0xFF46, 0xFF26)}`)}[:${chars(0xFF1A, 0xFE13, 0xFE55)}]`, 'gu')
+
+const MAX_QUOTED = 60
+function quote(text: string, start: number, end: number): string {
+	const raw = text.slice(start, Math.min(end, start + MAX_QUOTED + 1))
+	return raw.length > MAX_QUOTED ? `${raw.slice(0, MAX_QUOTED)}…` : raw
+}
+
+/**
+ * 把 MCP 送來的字串換成片段（D342）。`isAlias`、`isKey` 是 `tmp:` 代號和名詞 `key` 的語法（呼叫端給，避免這裡依賴 `batch.ts`）。
+ *
+ * - `{{ref:<X>}}` 是標記：`<X>` 是內部 ID、`tmp:` 代號或名詞的 `key` 時換成待解析的引用（解析和找不到時的拒絕在 `batch.ts`）。
+ * - **沒有跳脫**：反斜線沒有特別意思。要寫字面的 `{{ref:`，就送片段陣列。
+ * - **近似但不合法的寫法照文字存**，記進 `lookalikes`（回應附上提示，不拒絕）：`{{ref:` 之後不是三種目標之一（例如 `{{ref:Order}}`、
+ *   `{{ref:}}`、全形的英文字母），沒有收尾的 `}}`，以及大小寫不同（`{{REF:`）、中間有空白或零寬字元（`{{ ref:`）、全形的冒號或大括號
+ *   的開頭〔推得：D342〕。
+ * - 巢狀的寫法（`{{ref:{{ref:<ID>}}}}`）：目標裡不能有大括號，所以裡面那個是標記，外面多出來的 `{{ref:` 和 `}}` 是文字，並附提示。
+ * - 文字照原樣，不做 Unicode 正規化；相鄰的標記是相鄰的引用片段。
+ */
+export function parseFragmentString(text: string, syntax: Readonly<{ isAlias: (value: string) => boolean; isKey: (value: string) => boolean }>): ParsedFragmentString {
+	const pieces: ParsedPiece[] = []
+	const lookalikes: LookalikeMarker[] = []
+	const accepted = new Set<number>()
+	let from = 0
+	const marker = new RegExp(MARKER.source, MARKER.flags)
+	for (let match = marker.exec(text); match; match = marker.exec(text)) {
+		const content = match[1]!
+		const target: StringRef | undefined = UUID_V7_PATTERN.test(content) ? { type: 'id', id: content } : content.startsWith('tmp:') ? (syntax.isAlias(content) ? { type: 'alias', alias: content } : undefined) : syntax.isKey(content) ? { type: 'key', key: content } : undefined
+		if (!target) {
+			lookalikes.push({ start: match.index, quote: quote(text, match.index, match.index + match[0].length), reason: 'what it names is not an internal ID (a lowercase UUIDv7), a tmp: alias or a noun key (camelCase)' })
+			accepted.add(match.index)
+			continue
+		}
+		if (match.index > from) pieces.push({ text: text.slice(from, match.index) })
+		pieces.push({ pending: target })
+		accepted.add(match.index)
+		from = match.index + match[0].length
+	}
+	if (from < text.length) pieces.push({ text: text.slice(from) })
+	const opener = new RegExp(OPEN_LIKE.source, OPEN_LIKE.flags)
+	for (let match = opener.exec(text); match; match = opener.exec(text)) {
+		if (accepted.has(match.index)) continue
+		const reason = match[0] === '{{ref:' ? 'it has no closing }} right after an internal ID, a tmp: alias or a noun key' : 'it is not written {{ref: exactly (lowercase, half-width, nothing in between)'
+		lookalikes.push({ start: match.index, quote: quote(text, match.index, match.index + match[0].length + 40), reason })
+	}
+	lookalikes.sort((left, right) => left.start - right.start)
+	return { pieces, lookalikes }
+}
+
+/** 一段字串裡不同的合法標記有幾個（批次寫入的目標總數上限用；和 {@link parseFragmentString} 同一個語法）。 */
+export function markerCount(text: string): number {
+	const found = new Set<string>()
+	const marker = new RegExp(MARKER.source, MARKER.flags)
+	for (let match = marker.exec(text); match; match = marker.exec(text)) found.add(match[1]!)
+	return found.size
+}
+
+/** 近似標記的提示訊息（回應的診斷；D342）。 */
+export function lookalikeMessage(item: LookalikeMarker): string {
+	return `"${item.quote}" at character ${item.start} looks like a reference but is not one (${item.reason}), so it was kept as text. A reference in text is {{ref:<internal ID>}}, {{ref:tmp:<alias>}} or {{ref:<noun key>}}; to keep {{ref: as literal text, send fragments instead (D342).`
+}
+
+// ---- 讀取時的顯示（21 §2〔推得：D258、D324〕） ----
+
+/** 引用的狀態旗標（21 §2〔推得：D258〕）：Workbench 翻成「不存在」「已刪除」。 */
+export type RefStatus = 'missing' | 'deleted'
+
+/**
+ * 引用目標的顯示內容：`kind` 是目標的種類（不存在時沒有），`key` 是名詞的 `key`，`display` 是顯示文字，`status` 是旗標（正常時沒有）。
+ */
+export type RefDisplay = Readonly<{ kind?: string; key?: string; display: string; status?: RefStatus }>
+
+/** 讀取輸出的引用片段：`ref` 加上 {@link RefDisplay}。 */
+export type DisplayedRefFragment = RefFragment & RefDisplay
+export type DisplayedFragment = TextFragment | DisplayedRefFragment
+
+/**
+ * 片段陣列的顯示（D258）：文字照原樣，引用換成目標的顯示文字；回傳顯示字串和帶輸出欄位的片段。顯示字串不帶狀態的字樣，狀態在片段
+ * 的 `status`（21 §2〔推得：D258〕：API 回傳旗標，由 Workbench 翻譯）。格式不對的片段（繞過服務的檔案）略過。
+ */
+export function displayFragments(value: unknown, resolve: (id: string) => RefDisplay): Readonly<{ text: string; fragments: readonly DisplayedFragment[] }> {
+	if (!Array.isArray(value)) return { text: '', fragments: [] }
+	let text = ''
+	const fragments: DisplayedFragment[] = []
+	for (const fragment of value) {
+		if (!isRecord(fragment)) continue
+		if (typeof fragment.text === 'string') {
+			text += fragment.text
+			fragments.push({ text: fragment.text })
+		}
+		else if (typeof fragment.ref === 'string') {
+			const shown = resolve(fragment.ref)
+			text += shown.display
+			fragments.push({ ref: fragment.ref, ...shown })
+		}
+	}
+	return { text, fragments }
+}
+
+/** 顯示文字的第一行最多幾個字（字素叢集）；超過時截短並加上 `…`。實作的數值，不是規格（D258）。 */
+export const REF_LABEL_LENGTH = 80
+
+const LINE_BREAK = /[\n\v\f\r\u0085\u2028\u2029]/u
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+/**
+ * Rule 被引用時的顯示文字（D258）：目標 statement 顯示字串的第一行，去掉前後空白，超過 {@link REF_LABEL_LENGTH} 個字素叢集時截短。
+ * 裡面的 Rule 引用不再展開，顯示成「…」；名詞引用照樣顯示 `title`（`nounTitle`，不存在時是 ID）。只算到第一行或長度上限為止，
+ * 不讀用不到的名詞。
+ */
+export function ruleLabel(statement: unknown, refKind: (id: string) => string | undefined, nounTitle: (id: string) => string): string {
+	if (!Array.isArray(statement)) return ''
+	let buffer = ''
+	for (const fragment of statement) {
+		if (!isRecord(fragment)) continue
+		if (typeof fragment.text === 'string') buffer += fragment.text
+		else if (typeof fragment.ref === 'string') buffer += refKind(fragment.ref) === 'noun' ? nounTitle(fragment.ref) : '…'
+		const start = buffer.search(/\S/u)
+		if (start < 0) continue
+		const rest = buffer.slice(start)
+		const broken = LINE_BREAK.exec(rest)
+		if (broken) return truncate(rest.slice(0, broken.index))
+		if (graphemeCount(rest) > REF_LABEL_LENGTH) return truncate(rest)
+	}
+	return truncate(buffer)
+}
+
+function graphemeCount(text: string): number {
+	const segments = graphemes.segment(text)[Symbol.iterator]()
+	let count = 0
+	while (count <= REF_LABEL_LENGTH && !segments.next().done) count += 1
+	return count
+}
+
+function truncate(text: string): string {
+	const trimmed = text.trim()
+	let count = 0
+	for (const segment of graphemes.segment(trimmed)) {
+		if (count === REF_LABEL_LENGTH) return `${trimmed.slice(0, segment.index).trimEnd()}…`
+		count += 1
+	}
+	return trimmed
+}

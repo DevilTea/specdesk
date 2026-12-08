@@ -15,7 +15,7 @@ import type { ImpactPolicy } from './semantic-diff'
  *   照核准規則處理。已軟刪除的引用方照樣列出，標 `deleted`，由影響確認（P1-14）決定怎麼呈現。
  *
  * 第 1 階段的來源到目前為止是 `motivates`、`demonstrates`、`constrains` 三種關聯和決策表條件 → Lifecycle 的結構性引用；之後的
- * 引用（P1-05 的 `{{ref}}`、P1-18 的錨點、P1-21 的 `eventPath`、範例資料、P1-09 的 `derivedFrom`）由各自的 contributor 加進索引，
+ * 引用（F-03 片段陣列的引用、P1-18 的錨點、P1-21 的 `eventPath`、範例資料、P1-09 的 `derivedFrom`）由各自的 contributor 加進索引，
  * 這裡不用改：只看索引裡的引用和 {@link ImpactPolicy}。Lifecycle 的行為差異（P1-24）附加在 Impact 上，不縮小範圍（D243）。
  *
  * 成本：每個被改的節點查一次反向索引（O(被改的節點數 × 每個節點的引用數)），索引本身照 Git tree 快取。

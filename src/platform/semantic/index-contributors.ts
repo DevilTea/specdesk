@@ -13,7 +13,7 @@ import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from 
 import { definedNames, NAME_SOURCE_KINDS } from './names'
 import type { SemanticSource } from './nodes'
 import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, LIFECYCLE_RESOURCE_KIND, relationFields, RULE_PARENT_FIELD, RULE_PARENT_TARGET_KINDS, ruleParentOf, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
-import { TEXT_REF_RELATION, TEXT_REF_TARGET_KINDS, textRefIds } from './text-refs'
+import { DEFINITION_REF_RELATION, FRAGMENT_REF_TARGET_KINDS, fragmentRefs, idLikeTextHints, STATEMENT_REF_RELATION } from './fragments'
 
 /** Scenario 的 `fixtures` 允許的目標種類：範例資料（P1-08）。 */
 const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_RESOURCE_KIND])
@@ -30,7 +30,8 @@ const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_
  *   21 §2〔推得：D321、D336〕）；Rule 的決策表條件 → Lifecycle（`decisionTable.lifecycle`）；Scenario 的 `eventPath` → Lifecycle
  *   （`eventPath.lifecycle`，P1-21）。Lifecycle 本身、member、狀態和事件名稱的兩層解析由這裡的檢查做（`resolvedBy: 'contributor'`），
  *   驗證不另外報目標不存在。Scenario 的 `fixtures` → 範例資料（P1-08，D91），允許的種類是 `fixture`，由驗證照 D110、D257 檢查。
- *   Rule 的 statement 裡的 `{{ref:<ID>}}` → Rule（P1-05，`statement.ref`，`text-refs.ts`），由驗證照 D110、D257 檢查。
+ *   Rule 的 statement、名詞的 `definition` 的引用片段 → Rule、名詞（F-03，`statement.ref`、`definition.ref`，`fragments.ts`），由驗證照
+ *   D110、D257 檢查；文字片段裡像內部 ID 的字串是建議性診斷（`semantic.text_looks_like_id`，D324）。
  * - **錨點**（P1-18，`anchors.ts`）：Rule 的 `anchors` → Lifecycle（`anchors.lifecycle`，結構性引用），兩層解析和 D257 的降級在 Rule
  *   的檢查裡；Lifecycle 的檢查列出沒有 condition Rule 的條件事件（D232，建議性診斷），它要讀引用它的 Rule，所以 Lifecycle 的
  *   contributor 標 `checksReferrers`、Rule 的標 `referrerSource`。
@@ -68,12 +69,10 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 					references.push({ path: `/decisionTable/conditions/${index}/lifecycleId`, relation: 'decisionTable.lifecycle', category: 'structural', target: condition.lifecycleId, resolvedBy: 'contributor' })
 			}
 		}
-		// statement 裡的 `{{ref:<內部 ID>}}`（P1-05，21 §2〔共識：D243、D250〕，`text-refs.ts`）：每個不同的目標一筆結構性引用，目標的
-		// 存在、種類和軟刪除由 validate 照 D110、D257 判斷。
-		if (typeof data.statement === 'string') {
-			for (const target of textRefIds(data.statement))
-				references.push({ path: '/statement', relation: TEXT_REF_RELATION, category: 'structural', target, allowed: TEXT_REF_TARGET_KINDS })
-		}
+		// statement 的引用片段（F-03，21 §2〔共識：D324〕，`fragments.ts`）：每個不同的目標一筆結構性引用，位置是第一次出現的片段，
+		// 目標的存在、種類和軟刪除由 validate 照 D110、D257 判斷。
+		for (const { id: target, index } of fragmentRefs(data.statement))
+			references.push({ path: `/statement/${index}/ref`, relation: STATEMENT_REF_RELATION, category: 'structural', target, allowed: FRAGMENT_REF_TARGET_KINDS })
 		// `anchors` → Lifecycle（P1-18，21 §2）：Lifecycle 本身和事件、狀態名稱的兩層解析在 `anchors.ts` 的 `anchorFindingsIn`。
 		if (Array.isArray(data.anchors)) {
 			for (const [index, anchor] of data.anchors.entries()) {
@@ -90,6 +89,11 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 		for (const [index, target] of scenarioFixtureRefs(data).entries()) {
 			if (isUuidV7(target)) references.push({ path: `/${SCENARIO_FIXTURES_FIELD}/${index}`, relation: SCENARIO_FIXTURES_FIELD, category: 'structural', target, allowed: SCENARIO_FIXTURE_TARGET_KINDS })
 		}
+	}
+	if (kind === 'noun') {
+		// 名詞 `definition` 的引用片段 → Rule、名詞（F-03，21 §2〔推得：D324〕、D340）：和 statement 相同的一般規則。
+		for (const { id: target, index } of fragmentRefs(data.definition))
+			references.push({ path: `/definition/${index}/ref`, relation: DEFINITION_REF_RELATION, category: 'structural', target, allowed: FRAGMENT_REF_TARGET_KINDS })
 	}
 	// 名詞的 `key`（F-02，名稱空間，D324、D341；`names.ts`）：衍生索引的名稱索引，`validate` 報重複。
 	const names = definedNames(kind, resource.id, data)
@@ -112,7 +116,17 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 		}
 	}
 	found.push(...anchorFindingsIn(resource, index))
+	found.push(...idLikeFindings(resource, index, 'statement'))
 	return found
+}
+
+/**
+ * 文字片段裡像內部 ID 的字串（F-03，`fragments.ts`；21 §2〔共識：D324〕）：建議性診斷，種類是資訊（不屬於 D276 的四種），不擋 merge。
+ * 實際上已刪除的資源不列（和其他建議性診斷一致）。
+ */
+function idLikeFindings(resource: IndexedResource, index: DerivedIndex, field: string): readonly ValidationDiagnostic[] {
+	if (resourceDeleted(index, resource)) return []
+	return idLikeTextHints(resource.data[field], `/${field}`).map(hint => ({ ...hint, level: 'advisory' as const, kind: 'information' as const, file: resource.file, node: resource.id }))
 }
 /** 索引裡的 Lifecycle（讀不懂的檔案不在 `resources` 裡，算不存在，D110）。每份索引建一次。 */
 function indexedLifecycle(index: DerivedIndex, id: string): EventPathLifecycle {
@@ -147,6 +161,7 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 	extract: (resource: IndexedResource) => extract(kind, resource),
 	...(kind === 'rule' ? { referrerSource: true, check: (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => checkRule(resource, index, context) } : {}),
 	...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
+	...(kind === 'noun' ? { check: async (resource: IndexedResource, index: DerivedIndex) => idLikeFindings(resource, index, 'definition') } : {}),
 	...(kind === 'scenario' ? { check: (resource: IndexedResource, index: DerivedIndex) => checkEventPath(resource, index) } : {}),
 })))
 

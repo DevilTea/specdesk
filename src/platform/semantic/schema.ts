@@ -4,7 +4,7 @@ import { validateAnchorsField, validateGuardAnchors, type Anchor } from './ancho
 import { validateDecisionTableField, type DecisionTable } from './decision-table'
 import { validateEventPathField, type EventPath } from './event-path'
 import { isRank, MAX_RANK_LENGTH } from './rule-rank'
-import { textRefIssues } from './text-refs'
+import { validateFragments, type Fragment } from './fragments'
 
 /**
  * 語意節點的內容格式和寫入時的檢查（P1-01、F-01；11 §2–§4，D59、D66、D69、D84、D153、D165、D250、D321、D336）。
@@ -18,8 +18,8 @@ import { textRefIssues } from './text-refs'
  * | --- | --- | --- |
  * | Story | `title`、`actor`、`goal`、`value`；`motivates`（Feature，至少一個） | 11 §2、spec-tool |
  * | Feature | `title`、`summary`（只放自己的欄位，沒有 Rule） | 11 §2、D321 |
- * | Rule | `parent`（Feature 的內部 ID）、`rank`（工具配發）、`statement`；`uiNotNeeded`（「不需要 UI」，只存 `true`）；選填的 `constrains`（Feature 或 Rule，有寫就至少一個、不能指向自己的 `parent`）、`anchors`（P1-18，`anchors.ts`）、`decisionTable`（P1-20，`decision-table.ts`）。D321 拿掉領域定義的 `definition` 標示（F-02），寫了是不認得的欄位 | 11 §2、§7.3、§8、D84、D321、D336 |
- * | 名詞 | `key`（小寫開頭的 camelCase，在 Workspace 的名稱空間裡唯一，`names.ts`）、`title`（一行）、`definition`（片段陣列，必填；F-02 只有文字片段）；選填的 `type` 留給 W-03d，寫了拒絕 | 11 §2「名詞」、D321、D340、D341 |
+ * | Rule | `parent`（Feature 的內部 ID）、`rank`（工具配發）、`statement`（片段陣列，F-03，`fragments.ts`）；`uiNotNeeded`（「不需要 UI」，只存 `true`）；選填的 `constrains`（Feature 或 Rule，有寫就至少一個、不能指向自己的 `parent`）、`anchors`（P1-18，`anchors.ts`）、`decisionTable`（P1-20，`decision-table.ts`）。D321 拿掉領域定義的 `definition` 標示（F-02），寫了是不認得的欄位 | 11 §2、§7.3、§8、D84、D321、D336 |
+ * | 名詞 | `key`（小寫開頭的 camelCase，在 Workspace 的名稱空間裡唯一，`names.ts`）、`title`（一行）、`definition`（片段陣列，必填，可以引用 Rule 和名詞，D340）；選填的 `type` 留給 W-03d，寫了拒絕 | 11 §2「名詞」、D321、D340、D341 |
  * | Scenario | `title`；`steps[]`（`{ keyword, text }`，關鍵字不帶語言）；`demonstrates`（Rule、Feature，至少一個）；選填的 `eventPath`（`{ lifecycleId, events }`，P1-21，`event-path.ts`） | 11 §2、§7.5、D66、D336、spec-tool |
  *
  * - 每種節點都可以帶 `notes`（不屬於規格，D69）和 `derivedFrom`（指向主題，21 §3；Rule 是自己的資源，一樣可以帶，11 §2〔推得：D95、
@@ -36,8 +36,9 @@ import { textRefIssues } from './text-refs'
  * - Scenario 選填的 `fixtures`（P1-08）：引用的範例資料（11 §2 的表格、D91），內部 ID 的列表，是結構性引用，不是關係（21 §2）。
  *   格式和關係目標相同（UUIDv7、不重複、有寫就至少一個），順序照寫入的保留。目標不存在、已軟刪除、不是範例資料都牽涉其他資源，
  *   照 D110 只產生診斷（`validate`），寫入時不檢查。
- * - Rule 的 `statement` 裡的 `{{ref:<內部 ID>}}`（P1-05，21 §2）：寫法和解析在 `text-refs.ts`。標記本身寫錯（中間不是
- *   UUIDv7、沒有收尾）寫入時拒絕（`semantic.invalid_text_ref`）；目標不存在、已軟刪除、種類不對牽涉其他資源，照 D110 只產生診斷。
+ * - Rule 的 `statement` 和名詞的 `definition` 是片段陣列（F-03，21 §2〔共識：D324〕，`fragments.ts`）：文字片段和引用片段
+ *   `{ ref: <內部 ID> }`，儲存的格式裡沒有標記。片段本身的格式錯誤寫入時拒絕；引用的目標不存在、已軟刪除、種類不對牽涉其他資源，
+ *   照 D110 只產生診斷（`validate`）。字串加上 `{{ref:…}}` 的寫法只在批次寫入的輸入邊界轉換（`batch.ts`，D342）。
  *
  * **寫入時就拒絕**（11 §2、D250：資源本身看得出來、和其他資源無關的錯誤）：上面的格式錯誤、步驟順序不是
  * `Given* → When+ → Then+`、同一個關係重複同一個目標、Rule 的 `constrains` 指向自己的 `parent`（11 §2〔推得：D336〕），以及關係的
@@ -74,11 +75,9 @@ export type ScenarioStep = Readonly<{ keyword: StepKeyword; text: string }>
 
 export type StoryData = Readonly<{ title: string; actor: string; goal: string; value: string; motivates: readonly string[]; notes?: string; derivedFrom?: readonly string[] }>
 export type FeatureData = Readonly<{ title: string; summary: string; notes?: string; derivedFrom?: readonly string[] }>
-export type RuleData = Readonly<{ parent: string; rank: string; statement: string; uiNotNeeded?: true; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; notes?: string; derivedFrom?: readonly string[] }>
+export type RuleData = Readonly<{ parent: string; rank: string; statement: readonly Fragment[]; uiNotNeeded?: true; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; notes?: string; derivedFrom?: readonly string[] }>
 export type ScenarioData = Readonly<{ title: string; steps: readonly ScenarioStep[]; demonstrates: readonly string[]; eventPath?: EventPath; notes?: string; derivedFrom?: readonly string[]; fixtures?: readonly string[] }>
-/** 片段陣列的文字片段（21 §2〔推得：D324〕）。引用片段 `{ ref }` 在 F-03 加上。 */
-export type TextFragment = Readonly<{ text: string }>
-export type NounData = Readonly<{ key: string; title: string; definition: readonly TextFragment[]; notes?: string; derivedFrom?: readonly string[] }>
+export type NounData = Readonly<{ key: string; title: string; definition: readonly Fragment[]; notes?: string; derivedFrom?: readonly string[] }>
 
 export type SemanticData = Readonly<{ story: StoryData; feature: FeatureData; rule: RuleData; scenario: ScenarioData; noun: NounData }>
 
@@ -212,7 +211,7 @@ function rule(issues: Issues, data: Record<string, unknown>): void {
 	else if (!isUuidV7(parent)) issues.add('semantic.invalid_id', `/${RULE_PARENT_FIELD}`, 'parent is the lowercase UUIDv7 internal ID of a Feature (D57, D321).')
 	if (data.rank === undefined) issues.add('semantic.required', '/rank', 'rank is required; the tool assigns it from the position (11 §2).')
 	else if (!isRank(data.rank)) issues.add('semantic.invalid_value', '/rank', `rank is an order key of 1 to ${MAX_RANK_LENGTH} characters of 0-9, A-Z and a-z (an integer part, then a fraction not ending in 0); the tool assigns it (11 §2).`)
-	text(issues, data, '', 'statement')
+	issues.list.push(...validateFragments(data.statement, '/statement', 'statement'))
 	issues.list.push(...validateAnchorsField(data, ''))
 	issues.list.push(...validateDecisionTableField(data, ''))
 	issues.list.push(...validateGuardAnchors(data, ''))
@@ -225,8 +224,6 @@ function rule(issues: Issues, data: Record<string, unknown>): void {
 			if (target === parent) issues.add('semantic.constrains_own_parent', jsonPointer('/constrains', index), `constrains names ${parent}, the Rule's own Feature; a Rule already constrains its Feature, so constrains lists only the other Features or Rules it also constrains (D336).`)
 		}
 	}
-	// statement 裡的 `{{ref:<內部 ID>}}`（P1-05，`text-refs.ts`）：標記本身寫錯時寫入拒絕（11 §2）。
-	if (typeof data.statement === 'string') issues.list.push(...textRefIssues(data.statement, '/statement'))
 }
 
 /** 名詞的 `key`（11 §2「名詞」〔共識：D340〕）：小寫開頭的 camelCase，只有 ASCII 英文字母和數字。 */
@@ -246,7 +243,7 @@ const NOUN_FIELDS: readonly string[] = Object.freeze(['key', 'title', 'definitio
  * - `key`：小寫開頭的 camelCase（{@link NOUN_KEY_PATTERN}，最長 {@link MAX_NOUN_KEY_LENGTH} 字元）。在名稱空間裡唯一要看其他資源，
  *   在 `names.ts` 和集合的寫入檢查（`collections.ts`）。
  * - `title`：一行，必填。
- * - `definition`：片段陣列，必填（{@link validateTextFragments}）。F-02 只接受文字片段，引用片段在 F-03 加上。
+ * - `definition`：片段陣列，必填（`fragments.ts` 的 `validateFragments`）；可以引用其他名詞和 Rule（D340）。
  * - `type`：選填的型別，寫法由 W-03 定；W-03d 之前寫了拒絕（F-02 驗收 6）。
  * - 沒有 `parent` 或分組欄位（11 §2「不分組」〔推得：D324〕）。
  */
@@ -259,45 +256,7 @@ function noun(issues: Issues, data: Record<string, unknown>): void {
 	if (key === undefined) issues.add('semantic.required', '/key', 'key is required: the noun\'s English identifier in camelCase, unique in the Workspace (11 §2).')
 	else if (!isNounKey(key)) issues.add('semantic.invalid_key', '/key', `key is camelCase starting with a lowercase letter, ASCII letters and digits only, at most ${MAX_NOUN_KEY_LENGTH} characters, for example orderId (11 §2, D340).`)
 	text(issues, data, '', 'title', true)
-	issues.list.push(...validateTextFragments(data.definition, '/definition', 'definition'))
-}
-
-/**
- * 片段陣列（21 §2〔推得：D324〕）的格式：每個片段是只有一個欄位的物件。F-02 只有文字片段 `{ text: <字串> }`（名詞的 `definition`）；
- * 引用片段 `{ ref }` 在 F-03 加上，現在寫了拒絕。至少要有一段去掉空白之後不是空的文字。正規化（相鄰的文字片段合併、空字串的片段
- * 拿掉）在 `nodes.ts`。
- */
-export function validateTextFragments(value: unknown, path: string, field: string): readonly Diagnostic[] {
-	const issues = new Issues()
-	if (value === undefined) {
-		issues.add('semantic.required', path, `${field} is required: a list of fragments such as [{ "text": "…" }].`)
-		return issues.list
-	}
-	if (!Array.isArray(value)) {
-		issues.add('semantic.invalid_value', path, `${field} is a list of fragments such as [{ "text": "…" }] (21 §2).`)
-		return issues.list
-	}
-	let wellFormed = true
-	let filled = false
-	for (const [index, fragment] of value.entries()) {
-		const at = jsonPointer(path, index)
-		if (isRecord(fragment) && Object.hasOwn(fragment, 'ref')) {
-			issues.add('semantic.fragment_ref_not_supported', at, `${field} takes only text fragments for now; references to Rules and nouns come with F-03. Write the text instead.`)
-			wellFormed = false
-		}
-		else if (!isRecord(fragment) || Object.keys(fragment).length !== 1 || typeof fragment.text !== 'string') {
-			issues.add('semantic.invalid_value', at, 'A fragment is { "text": <text> } (21 §2).')
-			wellFormed = false
-		}
-		else if (fragment.text.trim() !== '') filled = true
-	}
-	if (wellFormed && !filled) issues.add('semantic.required', path, `${field} cannot be empty: at least one text fragment has text other than spaces.`)
-	return issues.list
-}
-
-/** 一份內容裡片段陣列的文字（文字片段依序接起來；F-02 只有文字片段）。 */
-export function fragmentsText(value: unknown): string {
-	return Array.isArray(value) ? value.map(fragment => isRecord(fragment) && typeof fragment.text === 'string' ? fragment.text : '').join('') : ''
+	issues.list.push(...validateFragments(data.definition, '/definition', 'definition'))
 }
 
 /** 一份（已經通過 {@link validateSemanticData} 的）節點內容裡的所有關係目標。 */
