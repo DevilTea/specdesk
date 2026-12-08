@@ -1,0 +1,135 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { defineLifecycle, getReachableStateCount, getReachableStates, getReachableTransitions, verifyLifecycleAssertions } from 'bedrock/lifecycle'
+
+import { canonicalJsonStringify } from '../../src/domain/canonical-json'
+import { createUuidV7Generator } from '../../src/domain/uuid-v7'
+import { clearDerivedPathsCache, deriveLifecyclePaths } from '../../src/platform/semantic/derived-paths'
+import { LIFECYCLE_ASSERTION_LIMITS, LIFECYCLE_DEFINE_LIMITS } from '../../src/platform/semantic/lifecycle-check'
+import type { CompiledLifecycle, LifecycleElementLeaf } from '../../src/platform/semantic/lifecycle-compile'
+import type { LifecycleElements } from '../../src/platform/semantic/lifecycle-elements'
+import { importLegacyLifecycle, type LegacyLifecycleInput } from '../../src/platform/semantic/lifecycle-import'
+import { lintLifecycle } from '../../src/platform/semantic/lifecycle-lint'
+
+/** 四份舊格式 fixture（11 §7.2 劃掉的格式，結束條件 3）。 */
+export const LEGACY_LIFECYCLE_FIXTURES = Object.freeze(['slice-a-final', 'slice-a-pre-d218', 'slice-a-pre-d219', 'slice-c-forced-empty'] as const)
+
+export function readLegacyFixture(name: string): LegacyLifecycleInput & { model: Record<string, unknown> } {
+	return JSON.parse(readFileSync(join(import.meta.dirname, '..', 'fixtures', 'lifecycles', `${name}.json`), 'utf8')).data
+}
+
+/** 固定的 UUIDv7 產生器：同樣的呼叫順序一定得到同樣的 ID。 */
+export function fixedIds(seed = 0): () => string {
+	return createUuidV7Generator({ now: () => 1_765_000_000_000 + seed, random: bytes => bytes.fill(seed % 256) })
+}
+
+export function importFixture(name: string, seed = 0): LifecycleElements {
+	const result = importLegacyLifecycle(readLegacyFixture(name), { newId: fixedIds(seed) })
+	if (!result.ok) throw new Error(`${name}: ${JSON.stringify(result.diagnostics)}`)
+	return result.value
+}
+
+const CROSS_MODEL = join(import.meta.dirname, '..', '..', 'docs', 'research', '2026-12-02-spikes', 'spike-lifecycle', 'cross', 'project-with-change-set.model.json')
+
+/**
+ * 試作最大的模型（`spike-lifecycle/cross/project-with-change-set.model.json`，專案 × 變更集，可達狀態 372）轉成元素格式。它是試作
+ * 的格式：Config 上的 `title`、`transient` 拿掉，不符合 camelCase 的名稱（`project.archive`、`allow_read`）機械地改成 camelCase
+ * （`projectArchive`、`allowRead`），再用匯入器轉換。
+ */
+export function importCrossModel(): LifecycleElements {
+	const camel = (name: string) => /^[a-z][A-Za-z0-9]*$/u.test(name) ? name : name.replaceAll(/[._]([a-zA-Z0-9])/gu, (_, letter: string) => letter.toUpperCase())
+	const clean = (value: unknown, parentKey?: string): unknown => {
+		if (Array.isArray(value)) return value.map(item => clean(item))
+		if (typeof value === 'string') return parentKey === 'kind' ? value : camel(value)
+		if (value === null || typeof value !== 'object') return value
+		return Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'title' && key !== 'transient').map(([key, item]) => [camel(key), clean(item, key)]))
+	}
+	const model = clean(JSON.parse(readFileSync(CROSS_MODEL, 'utf8')))
+	const result = importLegacyLifecycle({ subject: { title: '專案和變更集', summary: '試作最大的模型。' }, model }, { newId: fixedIds() })
+	if (!result.ok) throw new Error(JSON.stringify(result.diagnostics.slice(0, 3)))
+	return result.value
+}
+
+/** 拿掉物件的幾個欄位（比較時排除不在比較範圍內的項目）。 */
+export function omit(value: object, fields: readonly string[]): Record<string, unknown> {
+	return Object.fromEntries(Object.entries(value).filter(([field]) => !fields.includes(field)))
+}
+
+const BEHAVIORAL_ERRORS: ReadonlySet<string> = new Set(['ROUTE_EVENT_UNAVAILABLE', 'INPUT_CONFLICT', 'NONTERMINATING_MACROSTEP'])
+const canonical = (value: unknown) => canonicalJsonStringify(value)
+const sortCanonical = <T>(items: readonly T[]): T[] => [...items].sort((left, right) => canonical(left) < canonical(right) ? -1 : canonical(left) > canonical(right) ? 1 : 0)
+const leafText = (leaves: readonly LifecycleElementLeaf[]) => leaves.map(leaf => `${leaf.member.join('.')}=${leaf.state}`).join(' ')
+
+/**
+ * 一份編譯結果的分析，全部對回元素（D337 的比較項目）：`define()` 的診斷（碼、等級、位置、訊息，dead end 的快照）、可達狀態數、
+ * 可用事件表（每個可達狀態 × 事件 → 目標）、衍生案例數（依事件效果、加上 compact、全部可達邊加上 compact）、依事件效果的
+ * 每個案例的最後事件、長度和 Then、每一條 assertion 的結果、整合層 lint 標出的項目。見證路徑本身不比（D337）。
+ */
+export function analyzeCompiled(compiled: CompiledLifecycle) {
+	clearDerivedPathsCache()
+	const definition = defineLifecycle(compiled.config, { validation: LIFECYCLE_DEFINE_LIMITS })
+	// 行為的 error（探索可達狀態時遇到的失敗）：bedrock 照順序探索宣告和可達狀態，遇到第一個失敗就停，後面的宣告不再檢查。順序
+	// 和名稱的排序有關，所以有好幾個失敗時回報哪一個、停下來之前已經列出哪些 warning，都會隨名稱改變（和見證路徑同一類，D337）。
+	// 這種模型寫入時就被拒絕（11 §7.4）；名稱無關的是「有行為的 error、模型無效」這個判定，只比這一點。
+	const behavioral = definition.diagnostics.some(item => BEHAVIORAL_ERRORS.has(item.code))
+	const diagnostics = behavioral ? [{ code: 'behavioral', severity: 'error' }] : sortCanonical(definition.diagnostics.map((item) => {
+		const location = compiled.locateConfigPath(item.path)
+		return {
+			code: item.code,
+			severity: item.severity,
+			location,
+			message: compiled.message(item.message),
+			...(item.snapshot === undefined ? {} : { snapshot: leafText(compiled.snapshot(item.snapshot, location.machine)) }),
+		}
+	}))
+	const lint = lintLifecycle(compiled.data, definition)
+	const lintItems = sortCanonical(lint.findings.map(item => ({ code: item.code, kind: item.kind, location: compiled.locateDataPointer(item.path) })))
+	const root = compiled.data.model.id as string
+	const rootId = compiled.resolve('machine', undefined, root)!
+	const stateKey = (key: string) => compiled.locateDataPointer(`/states/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`)
+	const foldState = (name: string) => stateKey(compiled.data.fold?.member === undefined ? name : `${compiled.data.fold.member}=${name}`)
+	const lintDetails = {
+		singleOutcome: sortCanonical(lint.singleOutcome.map(step => ({ step: stateKey(step.key), at: compiled.locateDataPointer(step.path) }))),
+		interruptOnly: sortCanonical(lint.interruptOnly.map(step => ({ step: stateKey(step.key), at: compiled.locateDataPointer(step.path) }))),
+		empty: lint.empty,
+		stuck: lint.userCannotFinish === undefined
+			? undefined
+			: { reachable: lint.userCannotFinish.reachable, stuck: lint.userCannotFinish.stuck, stable: sortCanonical(lint.userCannotFinish.stable.map(keys => sortCanonical(keys.map(stateKey)))) },
+		nondeterministic: lint.nondeterministic && sortCanonical(lint.nondeterministic.map(item => ({ source: foldState(item.source), event: compiled.resolve('event', rootId, item.event), targets: sortCanonical(item.targets.map(foldState)) }))),
+	}
+	if (!definition.valid) return { valid: false as const, diagnostics, lintItems, lintDetails }
+	const rows = new Map<string, string[]>()
+	for (const snapshot of getReachableStates(definition)) rows.set(leafText(compiled.snapshot(snapshot)), [])
+	for (const { transition } of getReachableTransitions(definition)) {
+		rows.get(leafText(compiled.snapshot(transition.source)))!.push(`${compiled.resolve('event', rootId, transition.event)} -> ${leafText(compiled.snapshot(transition.target))}`)
+	}
+	const enabledTable = Object.fromEntries([...rows].map(([state, events]) => [state, events.sort()]).sort(([left], [right]) => left! < right! ? -1 : 1))
+	const assertions = Object.fromEntries(verifyLifecycleAssertions(definition, { analysis: LIFECYCLE_ASSERTION_LIMITS }).results.map(result => [compiled.locateConfigPath(result.path).element!, result.status]).sort(([left], [right]) => left! < right! ? -1 : 1))
+	const effects = deriveLifecyclePaths(compiled.config, { coverage: 'effects' })
+	const effectCases = sortCanonical(effects.paths.map(path => ({ last: compiled.resolve('event', rootId, path.events.at(-1)!), length: path.events.length, then: sortCanonical(path.then.map(stateKey)) })))
+	return {
+		valid: true as const,
+		diagnostics,
+		reachable: String(getReachableStateCount(definition)),
+		enabledTable,
+		assertions,
+		cases: {
+			effects: effects.paths.length,
+			global: deriveLifecyclePaths(compiled.config, { coverage: 'global' }).paths.length,
+		},
+		/**
+		 * 加上 compact 的案例數。compact 合併案例時看路徑之間的前綴關係，見證路徑換了，合併的結果就可能不同，所以這兩個數字
+		 * 不一定和名稱無關（隨機模型找得到反例）；只在 fixture 上比對（結束條件 3 的 40、160）。
+		 */
+		compactCases: {
+			effects: deriveLifecyclePaths(compiled.config, { coverage: 'effects', compact: true }).paths.length,
+			global: deriveLifecyclePaths(compiled.config, { coverage: 'global', compact: true }).paths.length,
+		},
+		effectCases,
+		lintItems,
+		lintDetails,
+		/** 依事件效果的衍生路徑（編譯名稱），改 `key` 不變的比較用。 */
+		paths: effects.paths.map(path => path.events),
+	}
+}
