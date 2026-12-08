@@ -1,4 +1,4 @@
-import type { Diagnostic } from '../../domain/validation'
+import { jsonPointer, type Diagnostic } from '../../domain/validation'
 import { ASSET_RESOURCE_KIND } from '../../persistence/assets'
 import type { ResourceCollectionDefinition, ResourceLookup, ResourceValidator } from '../../persistence/file-native'
 import { validateLifecycleData } from './lifecycle'
@@ -38,6 +38,9 @@ function validatorFor(kind: SemanticResourceKind): ResourceValidator {
 		const resource = { kind, id }
 		const local = validateSemanticData(kind, data)
 		if (local.length > 0) throw new SemanticValidationError(`The ${kind} is not valid: ${summary(local)}.`, local, resource)
+		// Rule 的 `constrains` 不能指向自己：資源本身就看得出的錯，寫入時拒絕（11 §2〔推得：D336、D250〕）。
+		const self = kind === 'rule' && Array.isArray(data.constrains) ? data.constrains.flatMap((target, index) => target === id ? [{ code: 'semantic.constrains_self', path: jsonPointer('/constrains', index), message: `constrains names ${id}, the Rule itself; a Rule constrains other Features or Rules (D336).` }] : []) : []
+		if (self.length > 0) throw new SemanticValidationError(`The ${kind} is not valid: ${summary(self)}.`, self, resource)
 		if (relationFields(kind, data).every(field => field.targets.length === 0)) return
 		const others = new WorkspaceIndex(workspace, id)
 		const kinds = await checkRelationKinds(kind, data, async target => target === id ? kind : await others.kindOf(target), previous)

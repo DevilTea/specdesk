@@ -413,7 +413,7 @@ describe('decision tables on stored Rules (P1-01 write and read paths)', () => {
 		const updated = await refusal(updateSemanticNode(engine, 'rule', { id: created.id, expectedRevision: created.revision, data: { statement: 'A', decisionTable: { ...gapTable, hitPolicy: 'deny-overrides' } } }))
 		expect(codes(updated.diagnostics)).toEqual([['semantic.decision_table_missing_deny', '/decisionTable/deny']])
 		const duplicated = { ...gapTable, rules: [...gapTable.rules, gapTable.rules[0]!] } as unknown as JsonObject
-		const direct = await refusal(engine.collection('rule').create({ parent: feature.id, rank: 'V', statement: 'A', decisionTable: duplicated }))
+		const direct = await refusal(engine.collection('rule').create({ parent: feature.id, rank: 'a2', statement: 'A', decisionTable: duplicated }))
 		expect(codes(direct.diagnostics)).toEqual([['semantic.decision_table_duplicate_rule_id', '/decisionTable/rules/1/id']])
 	})
 

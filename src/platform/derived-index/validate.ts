@@ -12,7 +12,7 @@ import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel }
  * | `validation.target_missing` | error | 引用的目標解析不到任何節點 | 21 §4、D110 |
  * | `validation.target_missing`、`validation.target_kind`、決策表的 `missing_target`、`anchor.*` 的 error | warning | 持有引用的來源節點本身已軟刪除；來源復原之後照 error 那一列 | 21 §4〔共識：D257〕、〔推得：D257〕 |
  * | `validation.target_kind` | error | 目標存在、但種類不在這個關係或結構性引用允許的範圍（例如 Rule 的 `parent` 不是 Feature，或繞過服務的修改） | 21 §4〔推得：D110、D250〕（20 §7「關係合法」、22 §3「圖完整性」）、11 §2〔推得：D110、D321〕；寫入時只拒絕新加的關係（11 §2） |
- * | `validation.target_deleted` | warning | 目標存在、但已軟刪除（Rule 包括所屬的 Feature 已軟刪除；Rule 的 `parent` 指向已軟刪除的 Feature 也是這一條） | 21 §4、D58、D110、11 §2〔推得：D58、D110〕 |
+ * | `validation.target_deleted` | warning | 目標存在、但已軟刪除（Rule 包括所屬的 Feature 已軟刪除）。Rule 的 `parent` 指向已軟刪除的 Feature 時，每個 Feature 合併成一筆（位置是 Feature 的檔案，列出 Rule 的數量和 ID），不每條 Rule 各報一筆：這些警告每次 merge 都會出現 | 21 §4、D58、D110、11 §2〔推得：D58、D110〕 |
  * | 決策表的 `missing_target`（`decision_table.lifecycle_missing`、`member_missing`、`state_missing`） | error | 條件引用的 Lifecycle、member 或狀態不存在 | 11 §8、D110、D241 |
  * | 決策表的 `deleted_target`（`decision_table.lifecycle_deleted`） | warning | 條件引用的 Lifecycle 已軟刪除 | 11 §8、D110 |
  * | 決策表的 `advisory`（缺口、重疊、矛盾…） | advisory | 檢查器的建議性診斷，不擋 merge | 11 §8、D241 |
@@ -45,6 +45,9 @@ function sortDiagnostics(list: readonly ValidationDiagnostic[]): readonly Valida
 	return [...list].sort((a, b) => compareCodeUnits(a.file ?? '', b.file ?? '') || compareCodeUnits(a.path, b.path) || compareCodeUnits(a.code, b.code) || compareCodeUnits(a.node ?? '', b.node ?? '') || compareCodeUnits(a.message, b.message))
 }
 
+/** 上層已軟刪除的那一筆警告最多列幾個 ID。 */
+const MAX_LISTED_CONTAINED = 20
+
 function describe(node: IndexedNode): string {
 	return `${node.kind} ${node.file}`
 }
@@ -63,7 +66,8 @@ export async function validateDerivedIndex(index: DerivedIndex): Promise<readonl
 		}
 	}
 
-	// 引用的目標（21 §4、D110）。
+	// 引用的目標（21 §4、D110）。上層已軟刪除的資源依上層分組，最後每個上層報一筆。
+	const deletedContainers = new Map<string, string[]>()
 	for (const reference of index.references) {
 		if (reference.resolvedBy === 'contributor') continue
 		const targets = index.resolve(reference.target)
@@ -81,8 +85,16 @@ export async function validateDerivedIndex(index: DerivedIndex): Promise<readonl
 			found.push({ level: reference.source.deleted ? 'warning' : 'error', code: 'validation.target_kind', ...at, message: `${reference.relation} from a ${reference.source.kind} names ${reference.target}, a ${[...new Set(targets.map(target => target.kind))].join(' and ')}; it targets ${reference.allowed.join(', ')} (${reference.category === 'structural' ? '21 §2: a structural reference' : '21 §3, 11 §2'}).` })
 			continue
 		}
-		if (targets.every(target => target.deleted))
-			found.push({ level: 'warning', code: 'validation.target_deleted', ...at, message: `${reference.relation} names ${reference.target}, which is deleted (D58, D110).` })
+		if (targets.every(target => target.deleted)) {
+			if (reference.container) deletedContainers.set(reference.target, [...(deletedContainers.get(reference.target) ?? []), reference.source.id])
+			else found.push({ level: 'warning', code: 'validation.target_deleted', ...at, message: `${reference.relation} names ${reference.target}, which is deleted (D58, D110).` })
+		}
+	}
+	for (const [id, sources] of deletedContainers) {
+		const container = index.resolve(id).find(node => node.deleted)!
+		const listed = [...new Set(sources)].sort()
+		const shown = listed.slice(0, MAX_LISTED_CONTAINED)
+		found.push({ level: 'warning', code: 'validation.target_deleted', file: container.file, path: '/', node: id, target: id, message: `The ${container.kind} ${id} is deleted, so its ${listed.length} ${listed.length === 1 ? 'Rule counts' : 'Rules count'} as deleted too (${shown.join(', ')}${listed.length > shown.length ? `, and ${listed.length - shown.length} more` : ''}); references to them only warn. Restore the ${container.kind} to bring them back, or delete them too (D58, D110, 11 §2).` })
 	}
 
 	for (const contributor of index.config.contributors) {

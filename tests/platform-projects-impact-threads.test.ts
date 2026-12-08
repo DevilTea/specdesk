@@ -86,12 +86,12 @@ const TOPIC = '01936b3e-7d2a-7c4e-8f00-0000000000cf'
 const SFE = '01936b3e-7d2a-7c4e-8f00-0000000000d0'
 /** 每條 Rule 的檔案內容（`parent`、`rank`，D321）。 */
 const RULES = [
-	{ id: R0, parent: FEATURE, rank: 'V', statement: '收藏最多 50 個' },
-	{ id: R1, parent: FEATURE, rank: 'k', statement: '收藏的順序可以調整' },
-	{ id: A, parent: FEATURE2, rank: 'F', statement: '只能分享給成員' },
-	{ id: B, parent: FEATURE2, rank: 'N', statement: '分享連結七天後失效' },
-	{ id: C, parent: FEATURE2, rank: 'V', statement: '分享的人可以撤回' },
-	{ id: D, parent: FEATURE2, rank: 'd', statement: '分享的收藏照範例資料顯示' },
+	{ id: R0, parent: FEATURE, rank: 'a2', statement: '收藏最多 50 個' },
+	{ id: R1, parent: FEATURE, rank: 'a4', statement: '收藏的順序可以調整' },
+	{ id: A, parent: FEATURE2, rank: 'a0', statement: '只能分享給成員' },
+	{ id: B, parent: FEATURE2, rank: 'a1', statement: '分享連結七天後失效' },
+	{ id: C, parent: FEATURE2, rank: 'a2', statement: '分享的人可以撤回' },
+	{ id: D, parent: FEATURE2, rank: 'a3', statement: '分享的收藏照範例資料顯示' },
 ]
 const RELEASE = 'release/1.0'
 /** Git flow 的分支設定（23 §5.1）：合併變更集的情境用。 */

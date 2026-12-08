@@ -17,6 +17,7 @@ import { createSemanticNode, type SemanticInput } from '../src/platform/semantic
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { changedByChangeSet } from '../src/server/projects/impact'
 import { commitAll, git } from './support/git'
 import { makeStorageProject, NOTES } from './support/storage-project'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
@@ -173,6 +174,36 @@ describe('semantic diff and impact at node level (21 §5, D147, D321)', { timeou
 		expect(diff).toEqual([expect.objectContaining({ id: ids.r1, status: 'unchanged', affectsReferrers: false, reordered: true, notesChanged: false })])
 		expect(diff[0]).not.toHaveProperty('movedFrom')
 		expect(affected).toEqual([])
+	})
+
+	// review 第 2 點：`reordered` 是相對順序改了；工具重新配發同值的一段時，鍵改了但相對順序沒變的 Rule 不列在 diff 裡。
+	// review 第 9 點（21 §5〔推得：D254、D321〕）：只改順序不算 D149 的「這個變更集也改到它」；notes、搬移照算。
+	it('lists only Rules whose relative order changed, not tied Rules whose keys the tool reassigned, and does not count an order-only change for D149 (D254, D321)', async () => {
+		const { engine, repo, root } = await setup()
+		const ids = await graph(engine)
+		// r1 和 r0 同值（並行插入之後的狀態）。
+		const r0Rank = (await engine.collection('rule').read(ids.r0))!.data.rank as string
+		await editRule(root, ids.r1, data => ({ ...data, rank: r0Rank }))
+		const base = commit(repo, 'tied')
+		const [first, second] = [ids.r0, ids.r1].sort()
+		const inserted = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:m', place: { after: first! }, data: { parent: ids.featureId, statement: '中間' } }] })
+		const middle = inserted.aliases['tmp:m']!
+		expect(inserted.resources.map(item => item.id).sort()).toEqual([middle, second!].sort())
+		const reorderBase = commit(repo, 'insert between tied Rules')
+		const { diff, affected } = await compare(repo, base, reorderBase)
+		// second 的鍵改了，但它還是在 first 後面：不列。只列新增的那一條。
+		expect(diff.map(node => [node.id, node.status])).toEqual([[middle, 'added']])
+		expect(affected).toEqual([])
+		// 真的重排（r1 改到最前面）：只有鍵改了、而且先後變了的 r1 算重排；r0 的鍵沒變，不算。
+		await applySemanticBatch(engine, { operations: [{ op: 'move', id: second!, place: { first: true } }], expectedRevisions: { [second!]: (await engine.collection('rule').read(second!))!.revision } })
+		const reordered = await compare(repo, reorderBase, commit(repo, 'reorder'))
+		expect(reordered.diff.map(node => [node.id, node.reordered])).toEqual([[second, true]])
+		expect(changedByChangeSet(reordered.diff)).toEqual(new Set())
+		// 只改 notes、搬到另一個 Feature 照算「改到它」。
+		await editRule(root, ids.r0, data => ({ ...data, notes: '備註' }))
+		await applySemanticBatch(engine, { operations: [{ op: 'move', id: ids.k, parent: ids.featureId }], expectedRevisions: { [ids.k]: (await engine.collection('rule').read(ids.k))!.revision } })
+		const later = await compare(repo, reorderBase, commit(repo, 'notes and move'))
+		expect(changedByChangeSet(later.diff)).toEqual(new Set([ids.r0, ids.k]))
 	})
 
 	it('keeps a Rule moved to another Feature as the same unchanged node: its referrers are not affected (F-01 acceptance 4; 21 §5〔推得：D147、D247、D321〕)', async () => {
@@ -470,7 +501,7 @@ describe('details of node digests (18 §2.1, D281, D321, D152)', { timeout: HEAV
 		const topic = await engine.collection('topic').create({ title: '想法', status: 'active' })
 		const pinOf = async (at: string) => pinDigests(await indexAt(repo, at), PRODUCT_IMPACT_POLICY).get(ids.r1)
 		const base = await pinOf(commit(repo, 'base'))
-		await editRule(root, ids.r1, data => ({ ...data, notes: '備註', derivedFrom: [topic.id], rank: 'zz', parent: ids.policyId }))
+		await editRule(root, ids.r1, data => ({ ...data, notes: '備註', derivedFrom: [topic.id], rank: 'a9', parent: ids.policyId }))
 		expect(await pinOf(commit(repo, 'notes, derivedFrom, rank and parent'))).toBe(base)
 		for (const [label, change] of [
 			['statement', (data: JsonObject) => ({ ...data, statement: '改了' })],
@@ -519,10 +550,10 @@ describe('details of node digests (18 §2.1, D281, D321, D152)', { timeout: HEAV
 		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: r1 }], expectedRevisions: { [r1]: (await engine.collection('rule').read(r1))!.revision } })
 		// 同一個 ID 在兩個集合裡（繞過服務）；一個整個已軟刪除的 Feature 和它的 Rule。
 		const [duplicate, deletedFeature, ruleOfDeleted] = [newId(), newId(), newId()]
-		await writeRaw(root, `semantic/rules/${duplicate}.json`, { id: duplicate, parent: written.aliases['tmp:f'], rank: 'z', statement: '一份' })
+		await writeRaw(root, `semantic/rules/${duplicate}.json`, { id: duplicate, parent: written.aliases['tmp:f'], rank: 'a8', statement: '一份' })
 		await writeRaw(root, `semantic/stories/${duplicate}.json`, { id: duplicate, title: 'S', actor: 'A', goal: 'G', value: 'V', motivates: [written.aliases['tmp:f']] })
 		await writeRaw(root, `semantic/features/${deletedFeature}.json`, { id: deletedFeature, title: 'H', summary: 's', deleted: true })
-		await writeRaw(root, `semantic/rules/${ruleOfDeleted}.json`, { id: ruleOfDeleted, parent: deletedFeature, rank: 'V', statement: '跟著刪除' })
+		await writeRaw(root, `semantic/rules/${ruleOfDeleted}.json`, { id: ruleOfDeleted, parent: deletedFeature, rank: 'a2', statement: '跟著刪除' })
 		const index = await indexAt(repo, commit(repo, 'nodes of every kind'))
 		const pins = pinDigests(index, PRODUCT_IMPACT_POLICY)
 		expect([...index.nodes.keys()]).toEqual(expect.arrayContaining([written.aliases['tmp:door']!, written.aliases['tmp:f']!, written.aliases['tmp:r0']!, r1, duplicate, deletedFeature, ruleOfDeleted]))

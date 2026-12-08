@@ -26,7 +26,7 @@ const id = (n: number) => `019a0000-0000-7000-8000-${n.toString(16).padStart(12,
 function resources(): IndexedResource[] {
 	const list: IndexedResource[] = []
 	const feature = id(3000)
-	const rule = (n: number, data: Record<string, unknown>): IndexedResource => ({ kind: 'rule', id: id(n), deleted: false, data: { parent: feature, rank: 'V', ...data } as never, file: `semantic/rules/${id(n)}.json` })
+	const rule = (n: number, data: Record<string, unknown>): IndexedResource => ({ kind: 'rule', id: id(n), deleted: false, data: { parent: feature, rank: 'a2', ...data } as never, file: `semantic/rules/${id(n)}.json` })
 	for (let n = 1; n <= LIFECYCLES; n++) {
 		const model = { kind: 'fsm', id: `door${n}`, initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } }
 		list.push({ kind: 'lifecycle', id: id(n), deleted: false, data: { subject: { title: `門 ${n}`, summary: '開關' }, model }, file: `semantic/lifecycles/${id(n)}.json` })

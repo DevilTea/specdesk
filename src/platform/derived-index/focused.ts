@@ -195,7 +195,9 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 
 	const index = new DerivedIndex({ nodes: [...[...core.nodes.values()].flat(), ...extra], references: core.references, resources: core.resources, diagnostics: core.diagnostics, config: core.config })
 	const nodes = new Set([...index.nodes.values()].flat().filter(node => written.has(node.file)).map(node => node.id))
-	const found = (await validateDerivedIndex(index)).filter(item => (item.file !== undefined && written.has(item.file)) || (item.code === 'validation.duplicate_id' && item.node !== undefined && nodes.has(item.node)))
+	// 上層已軟刪除的警告每個上層一筆、位置是上層的檔案（`validate.ts`）：寫到的資源的上層的那一筆也列出（只算這次讀進來的資源）。
+	const containers = new Set(index.references.filter(reference => reference.container && written.has(reference.file)).map(reference => reference.target))
+	const found = (await validateDerivedIndex(index)).filter(item => (item.file !== undefined && written.has(item.file)) || (item.code === 'validation.duplicate_id' && item.node !== undefined && nodes.has(item.node)) || (item.code === 'validation.target_deleted' && item.node !== undefined && containers.has(item.node)))
 	if (jsonBytes > (config.limits?.snapshotBytes ?? MAX_SNAPSHOT_JSON_BYTES) || assetBytes > (config.limits?.assetBytes ?? MAX_SNAPSHOT_ASSET_BYTES))
 		found.push({ level: 'error', code: 'validation.too_large', path: '/', message: 'The Workspace has more resource or Asset bytes than one validation reads, so some were not read or checked; the merge is blocked until it is smaller (21 §4).' })
 	return found

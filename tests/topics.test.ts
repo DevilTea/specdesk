@@ -168,7 +168,7 @@ describe('derivedFrom from semantic nodes to topics (10 §4, 21 §3, D63, D110)'
 			[[a, a], 'semantic.duplicate_relation', '/derivedFrom/1'],
 		]
 		for (const [value, code, path] of cases) expect(validateSemanticData('feature', { ...feature(), derivedFrom: value }), JSON.stringify(value)).toEqual([expect.objectContaining({ code, path })])
-		for (const [value, code, path] of cases) expect(validateSemanticData('rule', { parent: f.id, rank: 'V', statement: 's', derivedFrom: value }), JSON.stringify(value)).toEqual([expect.objectContaining({ code, path })])
+		for (const [value, code, path] of cases) expect(validateSemanticData('rule', { parent: f.id, rank: 'a2', statement: 's', derivedFrom: value }), JSON.stringify(value)).toEqual([expect.objectContaining({ code, path })])
 	})
 
 	it('refuses on write a derivedFrom to an existing node that is not a topic; a missing topic blocks the merge and a deleted one only warns (11 §2, D250, D110)', async () => {

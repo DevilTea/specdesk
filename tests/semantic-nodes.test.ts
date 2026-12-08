@@ -127,14 +127,14 @@ describe('semantic node storage (11 §2, 20 §2, D57, D59, D134, D321)', () => {
 		expect(omitted.data).toEqual({ parent: f.id, rank: r.data.rank, statement: '標題必填（改過）' })
 		const same = await updateSemanticNode(engine, 'rule', { id: r.id, expectedRevision: omitted.revision, data: omitted.data })
 		expect(same).toMatchObject({ ok: true, revision: omitted.revision })
-		const moved = await refusal(updateSemanticNode(engine, 'rule', { id: r.id, expectedRevision: omitted.revision, data: { ...omitted.data, parent: other.id, rank: 'z' } }))
+		const moved = await refusal(updateSemanticNode(engine, 'rule', { id: r.id, expectedRevision: omitted.revision, data: { ...omitted.data, parent: other.id, rank: 'a8' } }))
 		expect(moved.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.position_changed', '/parent'], ['semantic.position_changed', '/rank']])
 	})
 
 	it('validates every write through the storage engine, not only the service functions (11 §2, D250)', async () => {
 		const { engine } = await openEngine()
 		// 直接用儲存引擎寫：rank 不合法、parent 不是 UUIDv7、步驟順序不對都拒絕。
-		expect((await refusal(engine.collection('rule').create({ parent: 'feature-1', rank: 'a0', statement: 'A' }))).diagnostics.map(item => [item.code, item.path])).toEqual([
+		expect((await refusal(engine.collection('rule').create({ parent: 'feature-1', rank: 'a00', statement: 'A' }))).diagnostics.map(item => [item.code, item.path])).toEqual([
 			['semantic.invalid_id', '/parent'],
 			['semantic.invalid_value', '/rank'],
 		])
@@ -250,7 +250,7 @@ describe('relation targets are checked at write time (11 §2, 21 §3–§4, D110
 		const current = (await readSemanticNode(engine, 'rule', g.ruleId))!
 		expect((await refusal(updateSemanticNode(engine, 'rule', { id: g.ruleId, expectedRevision: current.revision, data: { statement: 'X', constrains: [g.featureId] } }))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.constrains_own_parent', path: '/constrains/0' })])
 		// 直接用儲存引擎寫也一樣（內容本身就看得出來）。
-		expect((await refusal(engine.collection('rule').create({ parent: g.featureId, rank: 'V', statement: 'X', constrains: [g.featureId] }))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.constrains_own_parent' })])
+		expect((await refusal(engine.collection('rule').create({ parent: g.featureId, rank: 'a2', statement: 'X', constrains: [g.featureId] }))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.constrains_own_parent' })])
 	})
 
 	it('refuses a target that exists but has a kind the relation does not allow', async () => {

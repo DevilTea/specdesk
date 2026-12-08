@@ -311,11 +311,11 @@ describe('Gherkin export from content changed outside specdesk', () => {
 
 	it('refuses the whole export when a live Rule of the scope is not valid', async () => {
 		const ruleId = generateUuidV7()
-		const broken = stored(ruleId, { parent: featureId, rank: 'V', statement: '' })
+		const broken = stored(ruleId, { parent: featureId, rank: 'a2', statement: '' })
 		const error = await refusal(exportGherkin(source([], undefined, { rule: [broken] }), { id: featureId }))
 		expect(error).toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'semantic.required', path: '/statement' })] })
 		// 已刪除的 Rule、別的 Feature 的 Rule 不在範圍內，不擋匯出。
-		expect((await exportGherkin(source([], undefined, { rule: [stored(ruleId, { parent: featureId, rank: 'V', statement: '' }, true), stored(generateUuidV7(), { parent: generateUuidV7(), rank: 'V', statement: '' })] }), { id: featureId })).files).toHaveLength(1)
+		expect((await exportGherkin(source([], undefined, { rule: [stored(ruleId, { parent: featureId, rank: 'a2', statement: '' }, true), stored(generateUuidV7(), { parent: generateUuidV7(), rank: 'a2', statement: '' })] }), { id: featureId })).files).toHaveLength(1)
 	})
 
 	it('refuses the export when the scope itself is not valid or cannot be read, or a collection cannot be listed', async () => {

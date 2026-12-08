@@ -8,7 +8,7 @@ import { lifecycleDigest, prepareLifecycleData } from './lifecycle'
 import { checkLifecycle, type LifecycleFinding } from './lifecycle-check'
 import { MAX_LIFECYCLE_RENAMES, referencesLifecycle, renameLifecycle, renameNodeReferences, renameScenarioReferences, type LifecycleRename } from './lifecycle-rename'
 import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
-import { compareRules, evenRanks, rankBetween } from './rule-rank'
+import { compareRules, evenRanks, rankBetween, ranksBetween } from './rule-rank'
 import {
 	DERIVED_FROM_FIELD,
 	LIFECYCLE_RESOURCE_KIND,
@@ -43,9 +43,10 @@ import { replaceTextRefAliases, textRefCount } from './text-refs'
  * - `relate`：在 `motivates`（Story）、`demonstrates`（Scenario）、`constrains`（Rule，D336）、`derivedFrom`（四種資源和 Lifecycle，
  *   P1-09）加上或拿掉目標；加上已經有的目標、拿掉沒有的目標都拒絕。選填的 `constrains`、`derivedFrom` 拿掉最後一個目標時整個欄位拿掉。
  * - **位置**：`before`、`after` 要是同一個 Feature 底下沒有帶刪除標記的 Rule（搬移時是目的地的 Feature），不能是要搬的 Rule 本身；
- *   位置只看沒有帶刪除標記的 Rule。鄰居同值（兩個變更集並行插入之後）或排序鍵用完時，工具在同一個交易裡把那個 Feature 底下沒有帶
- *   刪除標記的 Rule 重新配發等距的鍵（`rule-rank.ts`）：只改 `rank`，不算修改（D254、D321），呼叫端不需要帶它們的 revision；它們之中
- *   有衝突中的資源時整批拒絕（D230：先解決衝突）。
+ *   位置只看沒有帶刪除標記的 Rule。鄰居同值（兩個變更集並行插入之後）時，工具在同一個交易裡只重新配發那一段同值的 Rule（插入點
+ *   前面或後面比較少的那一邊）；排序鍵用完時才把那個 Feature 底下沒有帶刪除標記的 Rule 全部重新配發（`rule-rank.ts`）。這只改
+ *   `rank`，不算修改（D254、D321），呼叫端不需要帶它們的 revision。要改寫的 Rule 衝突中時整批拒絕（`semantic.rank_conflicted`，帶不帶
+ *   revision 都一樣：工具不代替人解決衝突〔推得：D230、D286〕）；要改寫的 Rule 在同一批裡被刪除或復原時也整批拒絕。
  * - `parent` 是結構性引用，照 D110 不在寫入時檢查（11 §2〔推得：D110、D321〕）：不存在或不是 Feature 時寫入成功，validate 報 error 擋
  *   merge；在已軟刪除的 Feature 底下建立、搬入或復原 Rule，寫入成功，Rule 實際上算已刪除，merge 只警告。
  * - **上限**：一批最多 {@link MAX_SEMANTIC_BATCH_OPERATIONS} 個操作、{@link MAX_SEMANTIC_BATCH_TARGETS} 個關係目標（包括範例資料的引用和
@@ -160,6 +161,7 @@ export type SemanticBatchErrorCode =
 	| 'semantic.unreadable_resource'
 	| 'semantic.rename_conflicted'
 	| 'semantic.rename_backup_too_large'
+	| 'semantic.rank_conflicted'
 
 export const SEMANTIC_BATCH_ERROR_HTTP_STATUS: Readonly<Record<SemanticBatchErrorCode, number>> = Object.freeze({
 	'semantic.invalid_batch': 400,
@@ -170,6 +172,7 @@ export const SEMANTIC_BATCH_ERROR_HTTP_STATUS: Readonly<Record<SemanticBatchErro
 	'semantic.unreadable_resource': 409,
 	'semantic.rename_conflicted': 409,
 	'semantic.rename_backup_too_large': 409,
+	'semantic.rank_conflicted': 409,
 })
 
 /** 整批拒絕：`diagnostics` 的位置對應請求（`/operations/<i>/…`、`/expectedRevisions/<id>`）。 */
@@ -198,7 +201,7 @@ export async function applySemanticBatch(engine: FileNativePersistence, input: S
 		throw invalid('expectedRevisions names too many resources.', [{ code: 'semantic.too_many_revisions', path: '/expectedRevisions', message: `expectedRevisions has ${revisionKeys} entries; a batch of ${input.operations.length} operations takes at most ${maxRevisions} (one per operation for the resource it changes, plus ${EXTRA_EXPECTED_REVISIONS} unchanged ones as preconditions).` }])
 	const generateId = () => engine.generateId()
 	const resolved = resolveAliases(input.operations, generateId)
-	const batch = new Batch(engine, generateId, new Map([...resolved.aliases].map(([alias, id]) => [id, alias])))
+	const batch = new Batch(engine, generateId, new Map([...resolved.aliases].map(([alias, id]) => [id, alias])), options.conflicted ?? new Set())
 	const results: SemanticOperationResult[] = []
 	for (const [index, operation] of resolved.operations.entries()) results.push(await batch.apply(index, operation, resolved.assigned.get(index)))
 	batch.checkLifecycleCount()
@@ -276,7 +279,7 @@ export async function applyLifecycleRename(engine: FileNativePersistence, input:
 	const maxRevisions = maxExpectedRevisions(MAX_SEMANTIC_BATCH_OPERATIONS)
 	if (revisionKeys > maxRevisions)
 		throw invalid('expectedRevisions names too many resources.', [{ code: 'semantic.too_many_revisions', path: '/expectedRevisions', message: `expectedRevisions has ${revisionKeys} entries; a rename takes at most ${maxRevisions}.` }])
-	const batch = new Batch(engine, () => engine.generateId(), new Map())
+	const batch = new Batch(engine, () => engine.generateId(), new Map(), options.conflicted ?? new Set())
 	try {
 		const renamed = await batch.rename(input, options.conflicted ?? new Set(), options.conflictedOurs ?? new Map())
 		batch.checkLifecycleCount()
@@ -447,13 +450,41 @@ type Working = {
 	lastFull?: Readonly<{ index: number; mapPath: (path: string) => string }>
 }
 
+/**
+ * 鄰居同值時要改的那一段（11 §2「`rank`」，設計提案 §1.5）：插入點前後的鄰居同值，只重新配發同值那一段裡插入點前面或後面的 Rule
+ * （取比較少的那一邊，一樣多時取後面），新的鍵夾在那一段的上一個、下一個不同的鍵之間；其他 Rule 的檔案不動。做不到（鄰居不同值、
+ * 鍵不合法或超過長度上限）時是 undefined，由呼叫端整個 Feature 重新配發。
+ */
+function tieReassignment(siblings: readonly Readonly<{ id: string; rank: string | undefined }>[], position: number): Readonly<{ rank: string; changes: readonly Readonly<{ id: string; from: string | undefined; to: string }>[] }> | undefined {
+	const tied = siblings[position - 1]?.rank
+	if (tied === undefined || siblings[position]?.rank !== tied) return undefined
+	let start = position - 1
+	while (start > 0 && siblings[start - 1]!.rank === tied) start -= 1
+	let end = position
+	while (end < siblings.length - 1 && siblings[end + 1]!.rank === tied) end += 1
+	const before = siblings.slice(start, position)
+	const after = siblings.slice(position, end + 1)
+	const reassignAfter = () => {
+		const ranks = ranksBetween(tied, siblings[end + 1]?.rank, after.length + 1)
+		return ranks && { rank: ranks[0]!, changes: after.map((sibling, order) => ({ id: sibling.id, from: sibling.rank, to: ranks[order + 1]! })) }
+	}
+	const reassignBefore = () => {
+		const ranks = ranksBetween(siblings[start - 1]?.rank, tied, before.length + 1)
+		return ranks && { rank: ranks[before.length]!, changes: before.map((sibling, order) => ({ id: sibling.id, from: sibling.rank, to: ranks[order]! })) }
+	}
+	return after.length <= before.length ? reassignAfter() ?? reassignBefore() : reassignBefore() ?? reassignAfter()
+}
+
 class Batch {
 	private readonly resources = new Map<string, Working>()
 	/** 磁碟上所有讀得懂的 Rule（包括已軟刪除的），算位置時才讀，一批最多讀一次。 */
 	private diskRules: ReadonlyMap<string, StoredResource> | undefined
 
-	/** `aliasOf`：暫時代號配發的 ID → 代號，讓「在建立之前就操作」得到明確的錯誤。 */
-	constructor(private readonly engine: FileNativePersistence, private readonly generateId: () => string, private readonly aliasOf: ReadonlyMap<string, string>) {}
+	/**
+	 * `aliasOf`：暫時代號配發的 ID → 代號，讓「在建立之前就操作」得到明確的錯誤。`conflicted`：和目標分支衝突中的資源（D230），工具機械地
+	 * 改寫（重新配發排序鍵）碰到它們時整批拒絕。
+	 */
+	constructor(private readonly engine: FileNativePersistence, private readonly generateId: () => string, private readonly aliasOf: ReadonlyMap<string, string>, private readonly conflicted: ReadonlySet<string>) {}
 
 	async apply(index: number, operation: SemanticOperation, aliasId: string | undefined): Promise<SemanticOperationResult> {
 		const at = `/operations/${index}`
@@ -800,18 +831,28 @@ class Batch {
 		}
 		const rank = rankBetween(siblings[position - 1]?.rank, siblings[position]?.rank)
 		if (rank !== undefined) return rank
-		// 重新配發：同值的鄰居（並行插入之後）或鍵用完（11 §2；設計提案 §1.5）。
-		const ranks = evenRanks(siblings.length + 1)
-		for (const [order, sibling] of siblings.entries()) {
-			const next = ranks[order < position ? order : order + 1]!
-			if (next === sibling.rank) continue
-			const working = this.resources.get(sibling.id) ?? await this.loadResource(sibling.id)
+		// 重新配發：鄰居同值（並行插入之後）時只改那一段同值的 Rule（最少的檔案，減少和其他變更集的假衝突）；鍵用完或鄰居的鍵不合法時
+		// 整個 Feature 重新配發（11 §2；設計提案 §1.5）。
+		const plan = tieReassignment(siblings, position) ?? (() => {
+			const ranks = evenRanks(siblings.length + 1)
+			return { rank: ranks[position]!, changes: siblings.map((sibling, order) => ({ id: sibling.id, from: sibling.rank, to: ranks[order < position ? order : order + 1]! })) }
+		})()
+		const rewrites: { working: Working; rank: string }[] = []
+		for (const change of plan.changes) {
+			if (change.to === change.from) continue
+			const working = this.resources.get(change.id) ?? await this.loadResource(change.id)
 			if (!working) continue
+			// D230、D286：衝突中的資源在 worktree 裡是目標分支的版本；工具改寫它會讓衝突被當成已解決、丟掉這個變更集自己的修改。工具不代替人
+			// 決定衝突怎麼解，所以整批拒絕，帶不帶 revision 都一樣〔推得：D230、D286〕。
+			if (this.conflicted.has(working.id))
+				throw new SemanticBatchError('semantic.rank_conflicted', 'Placing this Rule needs new order keys for a Rule that conflicts with the target branch; resolve that conflict first. Nothing was written.', [{ code: 'semantic.rank_conflicted', path: `/operations/${index}`, message: `Placing this Rule needs new order keys for other Rules of the Feature ${parent} (its neighbours have the same key), including ${working.id}, which conflicts with the target branch. specdesk never resolves a conflict for you: resolve it first (accept the target version, or write your version on top of it with the target revision, D230), then place the Rule (D286).` }])
 			if (working.lifecycle !== undefined)
-				throw invalid('The order keys need reassigning, which changes a Rule restored in this batch.', [{ code: 'semantic.batch_conflicting_operations', path: `/operations/${index}`, message: `Placing this Rule reassigns the order keys of the Feature's Rules, including ${working.id}, which is restored earlier in this batch; place it in another batch (11 §2).` }])
-			this.commit(working, index, this.prepare(index, 'rule', working.data, working, { rank: next }, () => `/operations/${index}`).data, undefined, true)
+				throw invalid('The order keys need reassigning, which changes a Rule deleted or restored in this batch.', [{ code: 'semantic.batch_conflicting_operations', path: `/operations/${index}`, message: `Placing this Rule reassigns the order keys of other Rules of the Feature, including ${working.id}, which is ${working.lifecycle === 'delete' ? 'deleted' : 'restored'} earlier in this batch; place it in another batch (11 §2).` }])
+			rewrites.push({ working, rank: change.to })
 		}
-		return ranks[position]!
+		for (const { working, rank: next } of rewrites)
+			this.commit(working, index, this.prepare(index, 'rule', working.data, working, { rank: next }, () => `/operations/${index}`).data, undefined, true)
+		return plan.rank
 	}
 
 	/** 同一個 Feature 底下沒有帶刪除標記的 Rule（這一批的版本優先），不含 `excluding`，依 `rank` 再依 ID 排序。 */

@@ -173,8 +173,9 @@ export async function readSemanticNodeById(source: SemanticSource, id: string, o
 	if (!found.view || found.view.node.kind !== 'rule') return found
 	const raw = found.view.node.data.statement
 	if (typeof raw !== 'string' || !hasTextRefSyntax(raw)) return found
-	const resolve = await textRefTargets(source, textRefIds(raw))
-	return { view: { ...found.view, statements: [{ node: id, path: '/statement', ...renderTextRefs(raw, resolve) }] }, diagnostics: found.diagnostics }
+	const skipped = [...found.diagnostics]
+	const resolve = await textRefTargets(source, textRefIds(raw), skipped)
+	return { view: { ...found.view, statements: [{ node: id, path: '/statement', ...renderTextRefs(raw, resolve) }] }, diagnostics: skipped }
 }
 
 /** 種類不對的目標最多讀幾個檔案來取 label（超過的用 ID）；只有繞過服務的檔案才可能超過（寫入時一段 statement 最多 100 個引用）。 */
@@ -182,11 +183,12 @@ export const MAX_TEXT_REF_LABEL_READS = 200
 
 /**
  * 引用目標的顯示內容（D258）：
- * - Rule 用 statement 的第一行，`deleted` 包括所屬的 Feature 已軟刪除。讀不懂的檔案算不存在。
+ * - Rule 用 statement 的第一行，`deleted` 包括所屬的 Feature 已軟刪除。檔案在、但讀不懂時 label 用 ID（不是「不存在」），檔案記進
+ *   `skipped`（`semantic.unreadable_resource`），每個檔案只記一次。
  * - 種類不對的目標（validate 會報 error）：每個集合（語意節點、Lifecycle、範例資料）和 Asset 各列一次 ID，認出種類，label 是資源的
  *   title（Lifecycle 是主體的 title，範例資料、Asset 是名稱），沒有或讀不懂時用 ID。這樣解析不到的 ID 不必逐一讀檔。
  */
-async function textRefTargets(source: SemanticSource, ids: readonly string[]): Promise<(id: string) => TextRefTarget | undefined> {
+async function textRefTargets(source: SemanticSource, ids: readonly string[], skipped: Diagnostic[]): Promise<(id: string) => TextRefTarget | undefined> {
 	const targets = new Map<string, TextRefTarget>()
 	const remaining = new Set(ids)
 	if (remaining.size === 0) return () => undefined
@@ -198,6 +200,9 @@ async function textRefTargets(source: SemanticSource, ids: readonly string[]): P
 		try { read = await source.collection('rule').read(id) }
 		catch (error) {
 			if (!(error instanceof PersistenceError)) throw error
+			const path = `${SEMANTIC_DIRECTORIES.rule}/${id}.json`
+			if (!skipped.some(item => item.path === path)) skipped.push(unreadableFile(path, error))
+			targets.set(id, { kind: 'rule', label: id, deleted: false })
 			continue
 		}
 		if (read) targets.set(id, { kind: 'rule', label: statementLabel(typeof read.data.statement === 'string' ? read.data.statement : ''), deleted: read.deleted || await parentDeleted(source, read.data) })

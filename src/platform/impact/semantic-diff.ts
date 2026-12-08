@@ -26,7 +26,7 @@ import type { DerivedIndex, IndexedNode, IndexedResource } from '../derived-inde
  *   另外記一份雜湊，diff 標成 `sourceChanged`。檔案改了照樣要核准（核准看檔案，不看 digest）。
  * - 位置欄位（{@link ImpactPolicy.positionFields}，產品是 Rule 的 `parent`、`rank`）不算進 digest：只改 `rank` 不讓引用方受影響
  *   （D254、D321），搬到另一個 Feature 只改 `parent`，內容不變，照樣不算修改（21 §5〔推得：D147、D247、D321〕）。diff 另外標出
- *   `movedFrom`（原本的 `parent`）和 `reordered`（同一個 `parent` 底下 `rank` 改了）。Feature 不因為 Rule 的新增、刪除、搬移而改變
+ *   `movedFrom`（原本的 `parent`）和 `reordered`（自己的 `rank` 改了，而且和同一個 `parent` 底下兩邊都在的兄弟的相對順序改了；只改鍵、順序沒變不列）。Feature 不因為 Rule 的新增、刪除、搬移而改變
  *   （21 §5）。
  * - 關係目標的清單是集合（21 §5〔推得：D147、D247、D254〕）：算 digest 之前先排序，只換順序不算修改。關聯（`motivates`、
  *   `demonstrates`、`constrains`）一律如此；結構性引用的清單要在 {@link ImpactPolicy.unorderedStructuralRelations} 登記（例如範例
@@ -56,7 +56,7 @@ import type { DerivedIndex, IndexedNode, IndexedResource } from '../derived-inde
 export type ImpactPolicy = Readonly<{
 	/**
 	 * 資源種類 → 位置欄位（不算進 digest，D254、D321）：`parent` 是在哪個上層資源（改了是搬移，diff 標 `movedFrom`），`order` 是同一個
-	 * 上層裡的排序鍵（改了是重排，diff 標 `reordered`）。
+	 * 上層裡的排序鍵（和兄弟的相對順序改了是重排，diff 標 `reordered`）。
 	 */
 	positionFields: Readonly<Partial<Record<string, Readonly<{ parent: string; order: string }>>>>
 	/** 每個節點都不算進 digest 的欄位（D147 的 `notes`）。 */
@@ -264,7 +264,7 @@ export type NodeChange = Readonly<{
 	movedFrom?: string
 	/** 同一個 ID 的種類改了（繞過服務的檔案；merge 會擋，21 §4）：原本的種類。 */
 	previousKind?: string
-	/** 同一個 `parent` 底下的排序鍵改了（D254、D321：只改 `rank` 不影響引用方）。 */
+	/** 同一個 `parent` 底下和兩邊都在的兄弟的相對順序改了（D254、D321：只改 `rank` 不影響引用方；只改鍵、順序沒變不算）。 */
 	reordered: boolean
 	digests: Readonly<{ base: string | null; head: string | null }>
 }>
@@ -275,10 +275,54 @@ function compareCodeUnits(a: string, b: string): number {
 	return a < b ? -1 : a > b ? 1 : 0
 }
 
+/** 位置的順序：排序鍵再依 ID（和 `rule-rank.ts` 的 `compareRules` 相同的規則；鍵的格式這裡不檢查）。 */
+function compareOrder(a: Readonly<{ id: string; order?: string }>, b: Readonly<{ id: string; order?: string }>): number {
+	if (a.order !== undefined && b.order !== undefined) return compareCodeUnits(a.order, b.order) || compareCodeUnits(a.id, b.id)
+	if (a.order !== b.order) return a.order === undefined ? 1 : -1
+	return compareCodeUnits(a.id, b.id)
+}
+
+/**
+ * 重排了的節點（`reordered`）：自己的排序鍵改了，而且和同一個 `parent` 底下、兩邊都在的兄弟之間的先後和 base 不同。只改排序鍵、
+ * 相對順序沒變（例如工具重新配發同值的一段）不算；鍵沒改、只因為別的 Rule 移動而先後不同的也不算；兄弟的新增、刪除、搬入搬出本身也
+ * 不讓其他節點算重排（D254、D321）。
+ */
+function relativelyReordered(before: ReadonlyMap<string, NodeState>, after: ReadonlyMap<string, NodeState>): ReadonlySet<string> {
+	const groups = (states: ReadonlyMap<string, NodeState>) => {
+		const result = new Map<string, NodeState[]>()
+		for (const state of states.values()) {
+			if (state.parent === undefined) continue
+			const other = (states === before ? after : before).get(state.id)
+			if (other?.parent !== state.parent) continue
+			const list = result.get(state.parent)
+			if (list) list.push(state)
+			else result.set(state.parent, [state])
+		}
+		return result
+	}
+	const reordered = new Set<string>()
+	const oldGroups = groups(before)
+	for (const [parent, list] of groups(after)) {
+		const oldList = oldGroups.get(parent) ?? []
+		const oldPosition = new Map([...oldList].sort(compareOrder).map((state, index) => [state.id, index]))
+		const newOrder = [...list].sort(compareOrder)
+		// 只比較兩邊都在這個 parent 底下的兄弟：base 的位置在 head 的順序裡不是遞增的地方就是相對順序變了。
+		const common = newOrder.filter(state => oldPosition.has(state.id))
+		for (const [index, state] of common.entries()) {
+			if (before.get(state.id)!.order === state.order) continue
+			const position = oldPosition.get(state.id)!
+			const changed = common.some((other, otherIndex) => otherIndex !== index && (otherIndex < index) !== (oldPosition.get(other.id)! < position))
+			if (changed) reordered.add(state.id)
+		}
+	}
+	return reordered
+}
+
 /** base 和 head 兩份索引的語意 diff（見檔頭）。 */
 export function semanticDiff(base: DerivedIndex, head: DerivedIndex, policy: ImpactPolicy): SemanticDiff {
 	const before = nodeDigests(base, policy)
 	const after = nodeDigests(head, policy)
+	const reorderedIds = relativelyReordered(before, after)
 	const changes: NodeChange[] = []
 	for (const id of new Set([...before.keys(), ...after.keys()])) {
 		const old = before.get(id)
@@ -293,7 +337,7 @@ export function semanticDiff(base: DerivedIndex, head: DerivedIndex, policy: Imp
 		const sourceChanged = old !== undefined && now !== undefined && old.sourceDigest !== now.sourceDigest
 		const movedFrom = old !== undefined && now !== undefined && old.parent !== undefined && now.parent !== undefined && old.parent !== now.parent ? old.parent : undefined
 		const previousKind = old && now && old.kind !== now.kind ? old.kind : undefined
-		const reordered = old !== undefined && now !== undefined && movedFrom === undefined && old.order !== now.order
+		const reordered = movedFrom === undefined && reorderedIds.has(id)
 		if (status === 'unchanged' && !notesChanged && !sourceChanged && movedFrom === undefined && !reordered) continue
 		changes.push(Object.freeze({
 			id,

@@ -379,26 +379,38 @@ describe('the position of a Rule: place, move and rank (11 §2, 24 §1, D321)', 
 		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'update', id: g.a1, data: { parent: g.b.id, statement: 'A1' } }], revisions)))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.position_changed', path: '/operations/0/data/parent' })] })
 	})
 
-	it('keeps the order of Rules with equal rank by ID, and reassigns the keys of the Feature\'s live Rules when there is no room (11 §2〔推得：D321〕)', async () => {
+	it('keeps the order of Rules with equal rank by ID, and reassigns only the tied run on the shorter side of the place, leaving the other Rules\' files alone (11 §2〔推得：D321〕; review 2)', async () => {
 		const { engine, root } = await openEngine()
 		const g = await graph(engine)
 		// 兩個變更集在同一個位置各插一條之後的狀態（同值、ID 決定先後）：直接在磁碟上做出來。
 		const rank = (await readSemanticNode(engine, 'rule', g.a2))!.data.rank
-		const twin = (await applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', data: { parent: g.a.id, statement: 'A2 的雙胞胎' } }]))).operations[0]!.id
-		const path = join(root, 'semantic', 'rules', `${twin}.json`)
-		const stored = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
-		await writeFile(path, `${JSON.stringify({ ...stored, rank }, null, 2)}\n`)
+		const tie = async (statement: string) => {
+			const id = (await applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', data: { parent: g.a.id, statement } }]))).operations[0]!.id
+			const path = join(root, 'semantic', 'rules', `${id}.json`)
+			await writeFile(path, `${JSON.stringify({ ...JSON.parse(await readFile(path, 'utf8')) as object, rank }, null, 2)}\n`)
+			return id
+		}
+		const twin = await tie('A2 的雙胞胎')
 		expect(g.a2 < twin).toBe(true)
 		expect(await order(engine, g.a.id)).toEqual([g.a1, g.a2, twin])
-		// 插在兩條同值的 Rule 中間：沒有夾得進去的鍵，這個 Feature 的 Rule 一起重新配發（只改 rank），不需要它們的 revision。
+		// 插在兩條同值的 Rule 中間：沒有夾得進去的鍵，只重新配發插入點後面那一段（twin），a1、a2 的檔案不動，也不需要 twin 的 revision。
 		const placed = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', alias: 'tmp:middle', place: { after: g.a2 }, data: { parent: g.a.id, statement: '中間' } }]))
 		const middle = placed.aliases['tmp:middle']!
 		expect(await order(engine, g.a.id)).toEqual([g.a1, g.a2, middle, twin])
-		const ranks = await Promise.all([g.a1, g.a2, middle, twin].map(async id => (await readSemanticNode(engine, 'rule', id))!.data.rank))
-		expect(new Set(ranks).size).toBe(4)
-		expect(placed.resources.map(item => item.id).sort()).toEqual([g.a1, g.a2, middle, twin].sort())
+		expect(placed.resources.map(item => item.id).sort()).toEqual([middle, twin].sort())
+		const rankOf = async (id: string) => (await readSemanticNode(engine, 'rule', id))!.data.rank
+		expect(await rankOf(g.a2)).toBe(rank)
+		expect(new Set(await Promise.all([g.a1, g.a2, middle, twin].map(rankOf))).size).toBe(4)
 		// 重新配發只改 rank，其他內容不變。
-		expect((await readSemanticNode(engine, 'rule', g.a2))!.data).toMatchObject({ statement: 'A2', notes: '備註' })
+		expect((await readSemanticNode(engine, 'rule', twin))!.data).toMatchObject({ statement: 'A2 的雙胞胎' })
+		// 三條同值、插在第一條後面：前面那一邊只有一條，只改它。
+		const [x, y] = [await tie('X'), await tie('Y')]
+		const run = (await order(engine, g.a.id)).filter(id => [g.a2, x, y].includes(id))
+		expect(run).toEqual([g.a2, x, y].sort())
+		expect((await rulesOf(engine, g.a.id)).filter(rule => run.includes(rule.id)).every(rule => rule.data.rank === rank)).toBe(true)
+		const second = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', alias: 'tmp:n', place: { after: run[0]! }, data: { parent: g.a.id, statement: 'N' } }]))
+		expect(second.resources.map(item => item.id).sort()).toEqual([second.aliases['tmp:n']!, run[0]!].sort())
+		expect((await order(engine, g.a.id)).filter(id => [...run, second.aliases['tmp:n']].includes(id))).toEqual([run[0], second.aliases['tmp:n'], run[1], run[2]])
 	})
 
 	it('reassigns the keys when the key after the last Rule would be longer than the cap (設計提案 §1.5)', async () => {
@@ -414,21 +426,25 @@ describe('the position of a Rule: place, move and rank (11 §2, 24 §1, D321)', 
 		expect(rules[0]!.data.rank).not.toBe('z'.repeat(MAX_RANK_LENGTH))
 	})
 
-	it('refuses to reassign keys over a Rule restored in the same batch, and asks for the target revision of a conflicted sibling (D230)', async () => {
+	it('refuses to reassign the key of a Rule restored in the same batch, or of a conflicted Rule even with its target revision (D230, D286; review 1)', async () => {
 		const { engine, root } = await openEngine()
 		const g = await graph(engine)
 		const rank = (await readSemanticNode(engine, 'rule', g.a2))!.data.rank
 		const twin = (await applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', data: { parent: g.a.id, statement: '雙胞胎' } }]))).operations[0]!.id
 		const path = join(root, 'semantic', 'rules', `${twin}.json`)
 		await writeFile(path, `${JSON.stringify({ ...JSON.parse(await readFile(path, 'utf8')) as object, rank }, null, 2)}\n`)
-		await applySemanticBatch(engine, batch([{ op: 'delete', id: g.a1 }], await revisionsOf(engine, g.a1)))
-		const restoring = await refusal(applySemanticBatch(engine, batch([
-			{ op: 'restore', id: g.a1 },
-			{ op: 'create', kind: 'rule', place: { after: g.a2 }, data: { parent: g.a.id, statement: '中間' } },
-		], await revisionsOf(engine, g.a1))))
+		const place = { op: 'create' as const, kind: 'rule' as const, place: { after: g.a2 }, data: { parent: g.a.id, statement: '中間' } }
+		// 衝突中的 twin 要重新配發：整批拒絕，帶不帶它（目標版本）的 revision 都一樣，工具不代替人解決衝突（D230、D286）。
+		for (const revisions of [{}, await revisionsOf(engine, twin)]) {
+			const conflicted = await refusal(applySemanticBatch(engine, batch([place], revisions), { conflicted: new Set([twin]) }))
+			expect(conflicted, JSON.stringify(revisions)).toMatchObject({ code: 'semantic.rank_conflicted', diagnostics: [expect.objectContaining({ code: 'semantic.rank_conflicted', path: '/operations/0', message: expect.stringContaining(twin) })] })
+		}
+		// 衝突中、但不必重新配發的 Rule（a1）不擋。
+		expect((await applySemanticBatch(engine, batch([{ ...place, place: { after: g.a1 } }]), { conflicted: new Set([g.a1]) })).resources).toHaveLength(1)
+		// 要重新配發的 Rule 在同一批裡復原：整批拒絕。
+		await applySemanticBatch(engine, batch([{ op: 'delete', id: twin }], await revisionsOf(engine, twin)))
+		const restoring = await refusal(applySemanticBatch(engine, batch([{ op: 'restore', id: twin }, place], await revisionsOf(engine, twin))))
 		expect(restoring.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.batch_conflicting_operations', path: '/operations/1' })])
-		const conflicted = await refusal(applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', place: { after: g.a2 }, data: { parent: g.a.id, statement: '中間' } }]), { conflicted: new Set([twin]) }))
-		expect(conflicted.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.conflict_revision_required' })])
 	})
 })
 
@@ -456,11 +472,14 @@ describe('relation edits (11 §2, D110, D250, D336)', () => {
 		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'relate', id: g.a.id, relation: 'constrains', add: [g.b.id] }], await revisionsOf(engine, g.a.id))))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.invalid_relation' })] })
 	})
 
-	it('moving a Rule into the Feature it constrains is refused, because constrains cannot name its own parent', async () => {
+	it('moving a Rule into the Feature it constrains is refused, because constrains cannot name its own parent, nor the Rule itself', async () => {
 		const { engine } = await openEngine()
 		const g = await graph(engine)
 		await applySemanticBatch(engine, batch([{ op: 'relate', id: g.a1, relation: 'constrains', add: [g.b.id] }], await revisionsOf(engine, g.a1)))
 		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'move', id: g.a1, parent: g.b.id }], await revisionsOf(engine, g.a1))))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.constrains_own_parent' })] })
+		// review 第 4 點：constrains 也不能指向 Rule 自己（11 §2〔推得：D336、D250〕）。
+		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'relate', id: g.a1, relation: 'constrains', add: [g.a1] }], await revisionsOf(engine, g.a1))))).toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'semantic.constrains_self' })] })
+		expect((await readSemanticNode(engine, 'rule', g.a1))!.data.constrains).toEqual([g.b.id])
 	})
 })
 
@@ -761,12 +780,34 @@ describe('{{ref}} text references in a batch (P1-05; 24 §1, D250, 11 §2)', () 
 		])
 	})
 
+	// review 第 3 點：被引用的 Rule 檔讀不懂時不算「不存在」：label 用 ID，檔案記進 diagnostics，同一個檔案只記一次；和這次讀取無關的
+	// 讀不懂的檔案不列。
+	it('shows an unreadable referenced Rule by its ID rather than as missing, and lists its file once (D258, P1-03)', async () => {
+		const { engine, root } = await openEngine()
+		const g = await graph(engine)
+		const missing = missingId()
+		const written = await applySemanticBatch(engine, batch([
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: g.a.id, statement: `見 {{ref:${g.b1}}}、再見 {{ref:${g.b1}}} 和 {{ref:${missing}}}` } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:clean', data: { parent: g.a.id, statement: `見 {{ref:${g.a2}}}` } },
+		]))
+		await writeFile(join(root, 'semantic', 'rules', `${g.b1}.json`), '{ not json')
+		await writeFile(join(root, 'semantic', 'features', `${missingId()}.json`), '{')
+		const read = await readSemanticNodeById(engine, written.aliases['tmp:r']!)
+		expect(read.view!.statements![0]!.references).toEqual([
+			{ id: g.b1, kind: 'rule', label: g.b1, deleted: false, missing: false },
+			{ id: missing, label: missing, deleted: false, missing: true },
+		])
+		expect(read.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.unreadable_resource', `semantic/rules/${g.b1}.json`]])
+		// 引用都解析得到的 Rule：讀不懂的檔案和這次讀取無關，不列。
+		expect((await readSemanticNodeById(engine, written.aliases['tmp:clean']!)).diagnostics).toEqual([])
+	})
+
 	it('resolves missing targets without reading other files one by one, and refuses too many references per statement and per batch', async () => {
 		const { engine, root } = await openEngine()
 		const g = await graph(engine)
 		// 繞過服務：一條 Rule 有 100 個解析不到的引用。
 		const ruleId = missingId()
-		await writeFile(join(root, 'semantic', 'rules', `${ruleId}.json`), `${JSON.stringify({ id: ruleId, parent: g.a.id, rank: 'z', statement: Array.from({ length: 100 }, () => `{{ref:${missingId()}}}`).join(' ') })}\n`)
+		await writeFile(join(root, 'semantic', 'rules', `${ruleId}.json`), `${JSON.stringify({ id: ruleId, parent: g.a.id, rank: 'a8', statement: Array.from({ length: 100 }, () => `{{ref:${missingId()}}}`).join(' ') })}\n`)
 		let reads = 0
 		const counted = {
 			collection: (kind: string) => {

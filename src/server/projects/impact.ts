@@ -14,7 +14,8 @@ import type { ChangeSetComparison, ChangeSetService, ChangeSetView } from './cha
  * - **比較什麼**：變更集的 head 和 base（目標分支同步到的 commit，24 §1「預設比較變更集和目標分支」）；`base` 可以指定專案 clone 裡
  *   的另一個 commit，單純比較兩份內容（包括同步帶進來的目標分支修改）。D152 的「自上次確認以來」不用 `base`，用 `since`（{@link SincePoint}）：
  *   只看這個變更集自己的修改。全部從 Git 物件讀（`ChangeSetService.compareIndexes`）。
- * - **`changed`**（D149「這個變更集也改到它」）：受影響的節點和 base 比有任何差別就算，包括只改 notes、順序或位置（21 §5〔推得〕）。
+ * - **`changed`**（D149「這個變更集也改到它」）：受影響的節點和 base 比有任何差別就算，包括只改 notes 或搬到另一個 Feature（21 §5
+ *   〔推得〕）；只有順序（`rank`）改了不算：`rank` 是工具機械地配發的（包括重新配發），不代表作者看過它（21 §5〔推得：D254、D321〕）。
  * - **衝突中的資源**：worktree 裡衝突中的資源是目標分支的版本（D230），還沒解決之前這個變更集對它的修改不在 head 裡，所以不在 diff
  *   和 Impact 裡；回應帶 `conflicts`，提醒解決之後再查一次。
  * - **`refs`**（24 §1 的 `get_impact(refs)`）：改上游之前先查（skill 教 Agent 這麼做，D147）。把這些節點當成被改的節點，列出 head 裡
@@ -122,6 +123,11 @@ export function comparisonDiff(comparison: ChangeSetComparison): SemanticDiff {
 /** 整個變更集的 Impact（不分頁），和 {@link ImpactService.impact} 不帶 `refs`、`since` 時的結果相同。 */
 export type FullImpact = Readonly<{ sources: readonly ImpactSource[]; affected: readonly AffectedNode[]; changed: ReadonlySet<string> }>
 
+/** D149「這個變更集也改到它」的節點：diff 裡除了只改順序（`rank`）以外的都算（見檔頭）。 */
+export function changedByChangeSet(diff: readonly NodeChange[]): ReadonlySet<string> {
+	return new Set(diff.filter(node => !(node.status === 'unchanged' && !node.notesChanged && node.sourceChanged !== true && node.movedFrom === undefined)).map(node => node.id))
+}
+
 /**
  * 變更集（base 到 head）的 Impact，不分頁（P1-14 的影響確認串和 merge 前的檢查用，22 §3、27 §3.1）。`files` 給了時只把這些檔案裡的
  * 節點當成被改的（合併變更集只看重新撰寫的資源，22 §3），「這個變更集也改到它」也只算這些檔案裡的節點。
@@ -129,7 +135,7 @@ export type FullImpact = Readonly<{ sources: readonly ImpactSource[]; affected: 
 export function fullImpact(comparison: ChangeSetComparison, files?: ReadonlySet<string>): FullImpact {
 	const head = comparison.head.index
 	const diff = semanticDiff(comparison.base.index, head, PRODUCT_IMPACT_POLICY).nodes.filter(node => files === undefined || files.has(node.file))
-	const changed = new Set(diff.map(node => node.id))
+	const changed = changedByChangeSet(diff)
 	const sources = diff.filter(node => node.affectsReferrers).map(node => ({ id: node.id, kind: node.kind, file: node.file, status: node.status }))
 	return { sources, affected: computeImpact(head, sources.map(source => source.id), PRODUCT_IMPACT_POLICY, changed, comparison.base.index), changed }
 }
@@ -154,8 +160,8 @@ export function createImpactService(options: Readonly<{ changeSets: () => Change
 			const comparison = await compare(idOrSlug, changeSetId, actor, query)
 			const head = comparison.head.index
 			const diff = diffOf(comparison)
-			// D149「這個變更集也改到它」照核准規則：和 base 比，只改 notes、順序或位置也算（21 §5〔推得〕）。
-			const changed = new Set(semanticDiff(comparison.base.index, head, PRODUCT_IMPACT_POLICY).nodes.map(node => node.id))
+			// D149「這個變更集也改到它」照核准規則：和 base 比，只改 notes 或位置也算，只改順序不算（21 §5〔推得〕，見檔頭）。
+			const changed = changedByChangeSet(semanticDiff(comparison.base.index, head, PRODUCT_IMPACT_POLICY).nodes)
 			let sources: readonly ImpactSource[]
 			let unknownRefs: readonly string[] = []
 			if (query.refs !== undefined) {

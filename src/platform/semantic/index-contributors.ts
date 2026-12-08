@@ -57,7 +57,7 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 		// Rule 的 `parent` → Feature（21 §2〔推得：D321、D336〕）。
 		const id = ruleParentOf(data)
 		if (id !== undefined) {
-			references.push({ path: `/${RULE_PARENT_FIELD}`, relation: RULE_PARENT_FIELD, category: 'structural', target: id, allowed: RULE_PARENT_TARGET_KINDS })
+			references.push({ path: `/${RULE_PARENT_FIELD}`, relation: RULE_PARENT_FIELD, category: 'structural', target: id, allowed: RULE_PARENT_TARGET_KINDS, container: true })
 			parent = { id, kinds: RULE_PARENT_TARGET_KINDS }
 		}
 		if (isRecord(data.decisionTable) && Array.isArray(data.decisionTable.conditions)) {

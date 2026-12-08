@@ -168,7 +168,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic diff and impact of change sets on %
 			await mkdir(join(workspace, path, '..'), { recursive: true })
 			await writeFile(join(workspace, path), resourceJsonBytes(value))
 		}
-		const ranks: Record<string, string> = { [ids.r0]: 'V', [ids.r1]: 'k' }
+		const ranks: Record<string, string> = { [ids.r0]: 'a2', [ids.r1]: 'a4' }
 		const writeRule = (workspace: string, id: string, statement: string) => write(workspace, `semantic/rules/${id}.json`, { id, parent: ids.featureId, rank: ranks[id]!, statement })
 		const scenarioFile = (id: string, demonstrates: string) => ({ id, title: `示範 ${demonstrates.slice(-4)}`, steps: [{ keyword: 'when', text: '開' }, { keyword: 'then', text: '看到' }], demonstrates: [demonstrates] })
 		return {
@@ -367,8 +367,8 @@ describe.each(TEST_DATABASE_KINDS)('semantic diff and impact of change sets on %
 			await mkdir(join(workspace, 'semantic', 'features'), { recursive: true })
 			await mkdir(join(workspace, 'semantic', 'rules'), { recursive: true })
 			await writeFile(join(workspace, 'semantic', 'features', `${ids.featureId}.json`), resourceJsonBytes({ id: ids.featureId, title: '變更集', summary: '開、寫、merge' }))
-			await writeFile(join(workspace, 'semantic', 'rules', `${ids.r0}.json`), resourceJsonBytes({ id: ids.r0, parent: ids.featureId, rank: 'V', statement: '標題必填' }))
-			await writeFile(join(workspace, 'semantic', 'rules', `${ids.r1}.json`), resourceJsonBytes({ id: ids.r1, parent: ids.featureId, rank: 'k', statement: `標題的規則見 {{ref:${ids.r0}}}` }))
+			await writeFile(join(workspace, 'semantic', 'rules', `${ids.r0}.json`), resourceJsonBytes({ id: ids.r0, parent: ids.featureId, rank: 'a2', statement: '標題必填' }))
+			await writeFile(join(workspace, 'semantic', 'rules', `${ids.r1}.json`), resourceJsonBytes({ id: ids.r1, parent: ids.featureId, rank: 'a4', statement: `標題的規則見 {{ref:${ids.r0}}}` }))
 		})
 		const pm = await h.member('pm')
 		const opened = await h.service.open(h.projectId, { title: '文字引用' }, pm)

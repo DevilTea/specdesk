@@ -556,7 +556,9 @@
       "rank_assigned_by_tool": "規則的順序由 specdesk 依位置配發，不要自己填順序鍵。",
       "rank_exhausted": "這個功能底下規則的順序鍵需要重新配發，請改用批次寫入新增規則。",
       "position_changed": "規則所屬的功能和順序只能用搬移修改，不能在改寫內容時修改。",
-      "constrains_own_parent": "規則的約束對象不能是它所屬的功能，它本來就約束這個功能。"
+      "constrains_own_parent": "規則的約束對象不能是它所屬的功能，它本來就約束這個功能。",
+      "constrains_self": "規則的約束對象不能是它自己。",
+      "rank_conflicted": "放這條規則需要重新配發另一條規則的順序鍵，但那條規則和目標分支衝突中。請先解決衝突，再放這條規則。"
     },
     "gherkin": {
       "unsupported_language": "關鍵字語言不是 Gherkin 官方支援的語言代碼（例如 en、zh-TW）。",

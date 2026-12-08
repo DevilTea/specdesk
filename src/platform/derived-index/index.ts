@@ -66,6 +66,8 @@ export type IndexedReference = Readonly<{
 	allowed?: readonly string[]
 	/** `generic`（預設）：驗證照 D110 檢查目標；`contributor`：所在集合自己的檢查做兩層解析（21 §2），驗證不重複報。 */
 	resolvedBy?: 'generic' | 'contributor'
+	/** 這個引用是資源的上層（Rule 的 `parent`）：上層已軟刪除時，驗證每個上層合併成一筆警告，不每個資源各報一筆。 */
+	container?: true
 }>
 
 /** contributor 從一個檔案取出的內容。引用的 `file`、`source` 由索引補上（來源一律是這個資源）。 */

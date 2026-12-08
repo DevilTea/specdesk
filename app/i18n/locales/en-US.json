@@ -556,7 +556,9 @@
       "rank_assigned_by_tool": "The order of a Rule is assigned by specdesk from its place; leave rank out.",
       "rank_exhausted": "The order keys of this Feature's Rules need to be reassigned; add the Rule with a batch write.",
       "position_changed": "A Rule's Feature and order change only by moving it, not by an update.",
-      "constrains_own_parent": "A Rule's constrains cannot name its own Feature; it already constrains that Feature."
+      "constrains_own_parent": "A Rule's constrains cannot name its own Feature; it already constrains that Feature.",
+      "constrains_self": "A Rule's constrains cannot name the Rule itself.",
+      "rank_conflicted": "Placing this Rule needs new order keys for a Rule that conflicts with the target branch. Resolve that conflict first, then place the Rule."
     },
     "gherkin": {
       "unsupported_language": "The keyword language is not an official Gherkin language code (for example en or zh-TW).",
