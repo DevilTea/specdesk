@@ -558,7 +558,12 @@
       "position_changed": "A Rule's Feature and order change only by moving it, not by an update.",
       "constrains_own_parent": "A Rule's constrains cannot name its own Feature; it already constrains that Feature.",
       "constrains_self": "A Rule's constrains cannot name the Rule itself.",
-      "rank_conflicted": "Placing this Rule needs new order keys for a Rule that conflicts with the target branch. Resolve that conflict first, then place the Rule."
+      "rank_conflicted": "Placing this Rule needs new order keys for a Rule that conflicts with the target branch. Resolve that conflict first, then place the Rule.",
+      "name_duplicate": "Another noun that is not deleted already uses this name (letter case does not count). Pick another name; to restore a deleted noun, rename the noun that uses its name first.",
+      "name_ambiguous": "This name belongs to more than one noun that is not deleted, so it is unclear which one is meant. Read it by ID and rename the duplicates.",
+      "noun_type_not_supported": "A noun type cannot be written yet. Leave the type out and describe the noun in its definition.",
+      "invalid_key": "A noun key is camelCase starting with a lowercase letter, with English letters and digits only.",
+      "fragment_ref_not_supported": "Only text can go here for now; references to Rules and nouns are not supported yet."
     },
     "gherkin": {
       "unsupported_language": "The keyword language is not an official Gherkin language code (for example en or zh-TW).",
@@ -635,6 +640,7 @@
     "validation": {
       "unreadable_resource": "A Workspace file cannot be read; it was changed outside specdesk.",
       "duplicate_id": "The same internal ID is in two places. Remove one copy.",
+      "name_duplicate": "Two nouns that are not deleted have the same name (letter case does not count). Rename one of them before merging.",
       "target_missing": "The reference names a target that does not exist. Fix or remove it before merging.",
       "target_kind": "The reference names a target of a kind this relation does not allow.",
       "target_deleted": "The reference names a deleted target.",
