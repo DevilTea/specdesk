@@ -230,6 +230,52 @@ describe('soft delete (D58)', () => {
 		await expect(notes.restore({ id: removed.id, expectedRevision: (await notes.read(removed.id))!.revision })).rejects.toMatchObject({ code: 'persistence.resource_not_deleted' })
 	})
 
+	// F-02（D341）：復原不改內容，但集合可以登記 `validateRestore`（例如名詞復原時不能撞名）。hook 丟錯時單一復原和批次復原都什麼都不寫；
+	// 沒登記 hook 的集合照常復原，也不跑內容檢查（`validate`）。
+	it('runs a collection\'s restore check before a single or batch restore and writes nothing when it refuses; collections without one restore as before', async () => {
+		const project = await makeProject()
+		const seen: string[] = []
+		let refuse = true
+		const guarded = { kind: 'guarded', directory: 'guarded', validate: () => { seen.push('validate') }, validateRestore: ({ id, data }: { id: string; data: Record<string, unknown> }) => {
+			seen.push(`restore ${String(data.title)} ${id.length}`)
+			if (refuse) throw new Error('refused restore')
+		} }
+		const engine = project.open(project.repo, { collections: [guarded, { kind: 'note', directory: 'notes' }] })
+		const guardedItems = engine.collection('guarded')
+		const created = await guardedItems.create({ title: 'g' })
+		const deleted = await guardedItems.delete({ id: created.id, expectedRevision: created.revision })
+		if (!deleted.ok) throw new Error('expected the delete to succeed')
+		const path = join(project.repo, '.specdesk', 'guarded', `${created.id}.json`)
+		const before = await readFile(path, 'utf8')
+		seen.length = 0
+		await expect(guardedItems.restore({ id: created.id, expectedRevision: deleted.revision })).rejects.toThrow('refused restore')
+		await expect(engine.writeBatch([{ action: 'restore', kind: 'guarded', id: created.id, expectedRevision: deleted.revision }])).rejects.toThrow('refused restore')
+		expect(await readFile(path, 'utf8')).toBe(before)
+		// 只跑復原的檢查，不跑內容檢查；`data` 是要復原的內容。
+		expect(seen).toEqual(['restore g 36', 'restore g 36'])
+		refuse = false
+		expect((await engine.writeBatch([{ action: 'restore', kind: 'guarded', id: created.id, expectedRevision: deleted.revision }])).ok).toBe(true)
+		expect((await guardedItems.read(created.id))?.deleted).toBe(false)
+		// 沒登記 hook 的集合照常復原。
+		const notes = engine.collection('note')
+		const note = await notes.create({ title: 'n' })
+		const noteDeleted = await notes.delete({ id: note.id, expectedRevision: note.revision })
+		if (!noteDeleted.ok) throw new Error('expected the delete to succeed')
+		expect((await notes.restore({ id: note.id, expectedRevision: noteDeleted.revision })).ok).toBe(true)
+	})
+
+	// 名稱空間依內容戳記快取（F-02）：同一批裡算好的內容用 revision，磁碟上的檔案用 device、inode、大小、修改時間和 ctime；內容改了戳記就變。
+	it('gives each resource file a content stamp that changes with its content', async () => {
+		const project = await makeProject()
+		const notes = project.open(project.repo).collection('note')
+		const created = await notes.create({ title: 'abcd' })
+		const first = (await notes.stamps()).get(created.id)
+		expect(first).toMatch(/^\d+:\d+:\d+:\d+:\d+$/u)
+		expect((await notes.stamps()).get(created.id)).toBe(first)
+		await notes.update({ id: created.id, expectedRevision: created.revision, data: { title: 'wxyz' } })
+		expect((await notes.stamps()).get(created.id)).not.toBe(first)
+	})
+
 	it('rejects a delete with a stale revision', async () => {
 		const project = await makeProject()
 		const notes = project.open(project.repo).collection('note')

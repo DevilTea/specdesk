@@ -89,6 +89,8 @@ export type SemanticSource = Readonly<{
 		list(options?: Readonly<{ includeDeleted?: boolean }>): Promise<readonly StoredResource[]>
 		/** 資源 ID，不讀內容：逐一讀、讀不懂的檔案只略過那一個（{@link list} 遇到讀不懂的檔案整個失敗）。 */
 		ids(): Promise<readonly string[]>
+		/** 每個資源檔的內容戳記（選用；名稱空間依它快取，`names.ts`）。 */
+		stamps?(): Promise<ReadonlyMap<string, string>>
 	}>
 	/** Asset 的 ID 和中繼資料（選用；`{{ref}}` 的顯示用來認出指向 Asset 的引用，P1-05）。 */
 	assets?: Readonly<{

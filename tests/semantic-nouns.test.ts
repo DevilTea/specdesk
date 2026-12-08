@@ -14,7 +14,7 @@ import { buildDerivedIndex, clearDerivedIndexCache, type ValidationDiagnostic } 
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { applySemanticBatch, SemanticBatchError, type SemanticOperation } from '../src/platform/semantic/batch'
-import { nameMatch, resolveName } from '../src/platform/semantic/names'
+import { buildNameTable, clearNameCache, nameMatch, resolveIn, resolveName } from '../src/platform/semantic/names'
 import { createSemanticNode, deleteSemanticNode, readSemanticNode, updateSemanticNode } from '../src/platform/semantic/nodes'
 import { readSemanticNodeById, readSemanticNodeByKey, searchSemanticNodes, semanticOutline, SemanticReadError } from '../src/platform/semantic/reads'
 import { SemanticValidationError } from '../src/platform/semantic/schema'
@@ -340,6 +340,38 @@ describe('the batch write and the reads take nouns (F-02 acceptance 5; 24 §1)',
 		// 已刪除的名詞不在搜尋結果裡（D58）。
 		expect(await search('legacyCode')).toEqual([])
 		expect((await searchSemanticNodes(engine, { query: '金額', kinds: ['feature'] })).matches).toEqual([])
+	})
+})
+
+// PR #124 review：名稱表依內容戳記快取，而且和衍生索引一樣用「實際上已刪除」（上層已軟刪除的定義不佔名稱）。F-02 只有名詞、名詞沒有
+// 上層，所以上層的部分用帶上層的定義（W-03d 的 Rule 的形狀）測。
+describe('the name table (PR #124 review; D341, 11 §2〔推得：D58、D321〕)', () => {
+	it('rereads a noun file whose content changed, even with the same size, and reuses the rest', async () => {
+		const { engine, root } = await setup()
+		const created = await createSemanticNode(engine, 'noun', noun('abcd'))
+		const table = async () => engine.withReadLock(async () => buildNameTable(engine.lookupUnlocked()))
+		expect(resolveIn(await table(), 'abcd')).toMatchObject({ status: 'found', id: created.id })
+		// 繞過服務改成同樣長度的另一個 key：戳記換了，名稱表跟著換。
+		await writeRaw(root, created.id, noun('wxyz'))
+		expect(resolveIn(await table(), 'abcd')).toEqual({ status: 'missing', deleted: [] })
+		expect(resolveIn(await table(), 'wxyz')).toMatchObject({ status: 'found', id: created.id })
+		// 清掉快取重建的結果相同。
+		clearNameCache()
+		expect(resolveIn(await table(), 'wxyz')).toMatchObject({ status: 'found', id: created.id })
+	})
+
+	it('counts a definition whose parent is deleted as deleted, the same as the derived index', async () => {
+		const { engine } = await setup()
+		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'f' })
+		const noun1 = await createSemanticNode(engine, 'noun', noun('orderId'))
+		// 帶上層的定義：把名詞當成掛在 Feature 底下（只在這個測試裡），用 notes 存上層的 ID。
+		const withParent = [{ kind: 'noun', parent: (data: JsonObject) => typeof data.notes === 'string' ? { id: data.notes, kinds: ['feature'] } : undefined }]
+		const updated = await updateSemanticNode(engine, 'noun', { id: noun1.id, expectedRevision: noun1.revision, data: { ...noun('orderId'), notes: feature.id } })
+		expect(updated.ok).toBe(true)
+		const table = async () => engine.withReadLock(async () => buildNameTable(engine.lookupUnlocked(), withParent))
+		expect(resolveIn(await table(), 'orderId')).toMatchObject({ status: 'found' })
+		expect((await deleteSemanticNode(engine, 'feature', { id: feature.id, expectedRevision: feature.revision })).ok).toBe(true)
+		expect(resolveIn(await table(), 'orderId')).toEqual({ status: 'missing', deleted: [{ kind: 'noun', id: noun1.id, key: 'orderId' }] })
 	})
 })
 

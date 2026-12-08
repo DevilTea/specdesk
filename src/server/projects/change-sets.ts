@@ -286,7 +286,7 @@ export type ChangeSetReader = Readonly<{
 	assets: Readonly<{ read: FileNativePersistence['assets']['read']; readContent: FileNativePersistence['assets']['readContent']; list: FileNativePersistence['assets']['list'] }>
 	inspectWorkspace: FileNativePersistence['inspectWorkspace']
 	classifyResourcePath: FileNativePersistence['classifyResourcePath']
-	collection(kind: string): Readonly<{ read: (id: string) => ReturnType<ReturnType<FileNativePersistence['collection']>['read']>; list: (options?: Readonly<{ includeDeleted?: boolean }>) => ReturnType<ReturnType<FileNativePersistence['collection']>['list']>; ids: () => ReturnType<ReturnType<FileNativePersistence['collection']>['ids']> }>
+	collection(kind: string): Readonly<{ read: (id: string) => ReturnType<ReturnType<FileNativePersistence['collection']>['read']>; list: (options?: Readonly<{ includeDeleted?: boolean }>) => ReturnType<ReturnType<FileNativePersistence['collection']>['list']>; ids: () => ReturnType<ReturnType<FileNativePersistence['collection']>['ids']>; stamps: () => Promise<ReadonlyMap<string, string>> }>
 	/**
 	 * 在同一把共用鎖裡讀好幾個集合資源：交給 `run` 的 `collection()` 讀到的是同一個時間點的內容，並行的寫入（例如搬移內嵌節點）
 	 * 不會讓兩次讀取看到不一樣的版本（P1-03 的大綱、搜尋、用 ID 找節點）。`run` 裡不能再用外面的 `collection()`。
@@ -304,14 +304,14 @@ function readerOf(engine: FileNativePersistence): ChangeSetReader {
 		classifyResourcePath: engine.classifyResourcePath.bind(engine),
 		collection: (kind: string) => {
 			const collection = engine.collection(kind)
-			return Object.freeze({ read: (id: string) => collection.read(id), list: (options?: Readonly<{ includeDeleted?: boolean }>) => collection.list(options), ids: () => collection.ids() })
+			return Object.freeze({ read: (id: string) => collection.read(id), list: (options?: Readonly<{ includeDeleted?: boolean }>) => collection.list(options), ids: () => collection.ids(), stamps: () => collection.stamps() })
 		},
 		snapshot: <T>(run: (source: ChangeSetSnapshotSource) => Promise<T>) => engine.withReadLock(async () => {
 			await engine.assertWritableUnlocked()
 			return run(Object.freeze({
 				collection: (kind: string) => {
 					const collection = engine.collection(kind)
-					return Object.freeze({ read: (id: string) => collection.readUnlocked(id), list: (options?: Readonly<{ includeDeleted?: boolean }>) => collection.listUnlocked(options), ids: () => collection.idsUnlocked() })
+					return Object.freeze({ read: (id: string) => collection.readUnlocked(id), list: (options?: Readonly<{ includeDeleted?: boolean }>) => collection.listUnlocked(options), ids: () => collection.idsUnlocked(), stamps: () => collection.stampsUnlocked() })
 				},
 				// Asset 的 ID 和中繼資料（`{{ref}}` 的顯示認出指向 Asset 的引用，P1-05）。
 				assets: Object.freeze({ ids: () => engine.assets.idsUnlocked(), read: (id: string) => engine.assets.readInLock(id) }),

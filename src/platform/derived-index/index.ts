@@ -135,7 +135,8 @@ export type IndexContributor = Readonly<{
 	checksReferrers?: boolean
 	/**
 	 * 這種資源會定義名稱（{@link ContributedResource.names}，例如名詞，F-02）：只看幾個資源的驗證寫到定義名稱的資源時，要掃這種集合的
-	 * 全部檔案找出同名的定義（依內容戳記快取），重複的診斷才和整個 Workspace 的驗證相同。
+	 * 全部檔案找出同名的定義（依內容戳記快取），重複的診斷才和整個 Workspace 的驗證相同。名稱算不算數看定義所在的資源實際上是否已刪除
+	 * （{@link IndexedNode.deleted}，包括 `parent` 已軟刪除）；寫入時的檢查（`src/platform/semantic/names.ts`）用同一個語意。
 	 */
 	nameSource?: boolean
 }>
