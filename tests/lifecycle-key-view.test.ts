@@ -245,7 +245,7 @@ describe('renaming a key through the batch (D323, D337, D338, D348)', () => {
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(DOOR as never) },
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: 's' } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '有卡才開', anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'condition' }, { lifecycleId: 'tmp:door', state: 'opened', kind: 'invariant' }] } },
-			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '開了再關', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: ['tmp:r'], eventPath: { lifecycleId: 'tmp:door', events: ['open', 'close'] } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '開了再關', when: [{ text: [{ text: '開門' }] }], then: [{ text: [{ text: '門是開的' }] }], demonstrates: ['tmp:r'], eventPath: { lifecycleId: 'tmp:door', events: ['open', 'close'] } } },
 		] })
 		const [doorId, ruleId, scenarioId] = [written.aliases['tmp:door']!, written.aliases['tmp:r']!, written.aliases['tmp:s']!]
 		const stored = (await engine.collection('lifecycle').read(doorId))!

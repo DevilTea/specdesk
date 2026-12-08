@@ -159,7 +159,7 @@ describe('derivedFrom from semantic nodes to topics (10 §4, 21 §3, D63, D110)'
 		const story = await createSemanticNode(engine, 'story', { title: '收藏', actor: 'PM', goal: '收藏專案', value: '快速打開', motivates: [f.id], derivedFrom: [a] })
 		const rule = await createSemanticNode(engine, 'rule', { parent: f.id, statement: [{ text: '收藏的專案排在前面' }], derivedFrom: [b, a] })
 		expect(rule.data.derivedFrom).toEqual([a, b].sort())
-		await createSemanticNode(engine, 'scenario', { title: '收藏一個專案', steps: [{ keyword: 'when', text: '收藏' }, { keyword: 'then', text: '看到' }], demonstrates: [f.id], derivedFrom: [b] })
+		await createSemanticNode(engine, 'scenario', { title: '收藏一個專案', when: [{ text: [{ text: '收藏' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [f.id], derivedFrom: [b] })
 		expect(await validate(engine)).toEqual([])
 		expect((await readSemanticNode(engine, 'story', story.id))!.data.derivedFrom).toEqual([a])
 		const cases: readonly [unknown, string, string][] = [

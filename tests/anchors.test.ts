@@ -567,7 +567,7 @@ describe('Impact through anchors (21 §5, D147, D243)', { timeout: HEAVY_SERVER_
 		const doorId = await createLifecycle(engine)
 		const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' }, [{ statement: [{ text: '刷卡的結果' }], anchors: [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'condition', { event: 'denied' })] }])
 		const ruleId = feature.rules[0]!
-		const scenario = await createSemanticNode(engine, 'scenario', { title: '刷卡', steps: [{ keyword: 'when', text: '刷卡' }, { keyword: 'then', text: '開門' }], demonstrates: [ruleId] } as SemanticInput['scenario'])
+		const scenario = await createSemanticNode(engine, 'scenario', { title: '刷卡', when: [{ text: [{ text: '刷卡' }] }], then: [{ text: [{ text: '開門' }] }], demonstrates: [ruleId] } as SemanticInput['scenario'])
 		const path = join(root, ruleFile(ruleId))
 		const rewrite = async (change: (anchors: Anchor[]) => Anchor[]) => {
 			const data = JSON.parse(await readFile(path, 'utf8')) as JsonObject & { anchors: Anchor[] }

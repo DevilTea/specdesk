@@ -148,7 +148,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		const featureId = generateUuidV7()
 		const scenarioId = generateUuidV7()
 		const missing = generateUuidV7()
-		const scenarioFile = (demonstrates: string) => ({ id: scenarioId, title: '送出', steps: [{ keyword: 'when', text: '送出' }, { keyword: 'then', text: '看到結果' }], demonstrates: [demonstrates] })
+		const scenarioFile = (demonstrates: string) => ({ id: scenarioId, title: '送出', when: [{ text: [{ text: '送出' }] }], then: [{ text: [{ text: '看到結果' }] }], demonstrates: [demonstrates] })
 		const h = await harness({ prepare: async (workTree) => {
 			await WORKSPACE(workTree)
 			await mkdir(join(workTree, '.specdesk/semantic/scenarios'), { recursive: true })

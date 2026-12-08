@@ -112,16 +112,16 @@ async function seed(workspace: string, extra = 0): Promise<void> {
 	await writeFile(join(workspace, 'semantic', 'features', `${FEATURE2}.json`), resourceJsonBytes({ id: FEATURE2, title: '分享收藏', summary: '把收藏分享給別人' }))
 	for (const rule of RULES) await writeFile(join(workspace, 'semantic', 'rules', `${rule.id}.json`), resourceJsonBytes(rule))
 	for (const [id, rules] of [[S0, [R0]], [S1, [R1]], [SAB, [A, B]], [SC, [C]]] as const)
-		await writeFile(join(workspace, 'semantic', 'scenarios', `${id}.json`), resourceJsonBytes({ id, title: `示範 ${id.slice(-2)}`, steps: [{ keyword: 'when', text: '收藏' }, { keyword: 'then', text: '看到' }], demonstrates: [...rules] }))
-	await writeFile(join(workspace, 'semantic', 'scenarios', `${SFE}.json`), resourceJsonBytes({ id: SFE, title: '示範分享', steps: [{ keyword: 'when', text: '分享' }, { keyword: 'then', text: '看到' }], demonstrates: [FEATURE2] }))
-	await writeFile(join(workspace, 'semantic', 'scenarios', `${SF}.json`), resourceJsonBytes({ id: SF, title: '示範範例資料', steps: [{ keyword: 'when', text: '分享' }, { keyword: 'then', text: '看到' }], demonstrates: [D], fixtures: [FX] }))
+		await writeFile(join(workspace, 'semantic', 'scenarios', `${id}.json`), resourceJsonBytes({ id, title: `示範 ${id.slice(-2)}`, when: [{ text: [{ text: '收藏' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [...rules] }))
+	await writeFile(join(workspace, 'semantic', 'scenarios', `${SFE}.json`), resourceJsonBytes({ id: SFE, title: '示範分享', when: [{ text: [{ text: '分享' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [FEATURE2] }))
+	await writeFile(join(workspace, 'semantic', 'scenarios', `${SF}.json`), resourceJsonBytes({ id: SF, title: '示範範例資料', when: [{ text: [{ text: '分享' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [D], fixtures: [FX] }))
 	await mkdir(join(workspace, 'fixtures'), { recursive: true })
 	await writeFile(join(workspace, 'fixtures', `${FX}.json`), resourceJsonBytes({ id: FX, name: '三個收藏', value: [1, 2, 3] }))
 	await mkdir(join(workspace, 'topics'), { recursive: true })
 	await writeFile(join(workspace, 'topics', `${TOPIC}.json`), resourceJsonBytes({ id: TOPIC, title: '收藏', status: 'active' }))
 	for (let index = 0; index < extra; index++) {
 		const id = `01936b3e-7d2a-7c4e-8f00-${(0x100000 + index).toString(16).padStart(12, '0')}`
-		await writeFile(join(workspace, 'semantic', 'scenarios', `${id}.json`), resourceJsonBytes({ id, title: `順序 ${index}`, steps: [{ keyword: 'when', text: '拖曳' }, { keyword: 'then', text: '看到' }], demonstrates: [R1] }))
+		await writeFile(join(workspace, 'semantic', 'scenarios', `${id}.json`), resourceJsonBytes({ id, title: `順序 ${index}`, when: [{ text: [{ text: '拖曳' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [R1] }))
 	}
 }
 

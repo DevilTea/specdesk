@@ -12,8 +12,8 @@ import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from 
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
 import type { SemanticSource } from './nodes'
-import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, LIFECYCLE_RESOURCE_KIND, relationFields, RULE_PARENT_FIELD, RULE_PARENT_TARGET_KINDS, ruleParentOf, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
-import { DEFINITION_REF_RELATION, FRAGMENT_REF_TARGET_KINDS, fragmentRefs, idLikeTextHints, STATEMENT_REF_RELATION } from './fragments'
+import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, fragmentSlots, LIFECYCLE_RESOURCE_KIND, relationFields, RULE_PARENT_FIELD, RULE_PARENT_TARGET_KINDS, ruleParentOf, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, STEP_REF_TARGET_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
+import { DEFINITION_REF_RELATION, FRAGMENT_REF_TARGET_KINDS, fragmentRefs, idLikeTextHints, STATEMENT_REF_RELATION, STEP_REF_RELATION } from './fragments'
 
 /** Scenario 的 `fixtures` 允許的目標種類：範例資料（P1-08）。 */
 const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_RESOURCE_KIND])
@@ -30,8 +30,9 @@ const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_
  *   21 §2〔推得：D321、D336〕）；Rule 的決策表條件 → Lifecycle（`decisionTable.lifecycle`）；Scenario 的 `eventPath` → Lifecycle
  *   （`eventPath.lifecycle`，P1-21）。Lifecycle 本身和裡面的元素（member、狀態、事件，存元素 ID，D323）的兩層解析由這裡的檢查做（`resolvedBy: 'contributor'`），
  *   驗證不另外報目標不存在。Scenario 的 `fixtures` → 範例資料（P1-08，D91），允許的種類是 `fixture`，由驗證照 D110、D257 檢查。
- *   Rule 的 statement、名詞的 `definition` 的引用片段 → Rule、名詞（F-03，`statement.ref`、`definition.ref`，`fragments.ts`），由驗證照
- *   D110、D257 檢查；文字片段裡像內部 ID 的字串是建議性診斷（`semantic.text_looks_like_id`，D324）。
+ *   Rule 的 statement、名詞的 `definition` 的引用片段 → Rule、名詞（F-03，`statement.ref`、`definition.ref`，`fragments.ts`），Scenario
+ *   步驟的引用片段 → 名詞（F-06，`step.ref`），由驗證照 D110、D257 檢查；文字片段裡像內部 ID 的字串是建議性診斷
+ *   （`semantic.text_looks_like_id`，D324）。
  * - **錨點**（P1-18，`anchors.ts`）：Rule 的 `anchors` → Lifecycle（`anchors.lifecycle`，結構性引用），兩層解析和 D257 的降級在 Rule
  *   的檢查裡；Lifecycle 的檢查列出沒有 condition Rule 的條件事件（D232，建議性診斷），它要讀引用它的 Rule，所以 Lifecycle 的
  *   contributor 標 `checksReferrers`、Rule 的標 `referrerSource`。
@@ -89,6 +90,16 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 		for (const [index, target] of scenarioFixtureRefs(data).entries()) {
 			if (isUuidV7(target)) references.push({ path: `/${SCENARIO_FIXTURES_FIELD}/${index}`, relation: SCENARIO_FIXTURES_FIELD, category: 'structural', target, allowed: SCENARIO_FIXTURE_TARGET_KINDS })
 		}
+		// 步驟的引用片段 → 名詞（F-06，21 §2〔推得：D321、D323、D324、D336〕的「Scenario 步驟的引用」，一般規則）：整個 Scenario 每個不同的
+		// 目標一筆，位置是第一次出現的片段（和 statement 一樣）。名詞改了引用它的 Scenario 在 Impact（D147）就是靠這一筆。
+		const seen = new Set<string>()
+		for (const slot of fragmentSlots('scenario', data)) {
+			for (const { id: target, index } of fragmentRefs(slot.value)) {
+				if (seen.has(target)) continue
+				seen.add(target)
+				references.push({ path: `${slot.path}/${index}/ref`, relation: STEP_REF_RELATION, category: 'structural', target, allowed: STEP_REF_TARGET_KINDS })
+			}
+		}
 	}
 	if (kind === 'noun') {
 		// 名詞 `definition` 的引用片段 → Rule、名詞（F-03，21 §2〔推得：D324〕、D340）：和 statement 相同的一般規則。
@@ -116,7 +127,7 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 		}
 	}
 	found.push(...anchorFindingsIn(resource, index))
-	found.push(...idLikeFindings(resource, index, 'statement'))
+	found.push(...idLikeFindings(resource, index, 'rule'))
 	return found
 }
 
@@ -124,9 +135,9 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
  * 文字片段裡像內部 ID 的字串（F-03，`fragments.ts`；21 §2〔共識：D324〕）：建議性診斷，種類是資訊（不屬於 D276 的四種），不擋 merge。
  * 實際上已刪除的資源不列（和其他建議性診斷一致）。
  */
-function idLikeFindings(resource: IndexedResource, index: DerivedIndex, field: string): readonly ValidationDiagnostic[] {
+function idLikeFindings(resource: IndexedResource, index: DerivedIndex, kind: SemanticResourceKind): readonly ValidationDiagnostic[] {
 	if (resourceDeleted(index, resource)) return []
-	return idLikeTextHints(resource.data[field], `/${field}`).map(hint => ({ ...hint, level: 'advisory' as const, kind: 'information' as const, file: resource.file, node: resource.id }))
+	return fragmentSlots(kind, resource.data).flatMap(slot => idLikeTextHints(slot.value, slot.path)).map(hint => ({ ...hint, level: 'advisory' as const, kind: 'information' as const, file: resource.file, node: resource.id }))
 }
 /** 索引裡的 Lifecycle（讀不懂的檔案不在 `resources` 裡，算不存在，D110）。每份索引建一次。 */
 function indexedLifecycle(index: DerivedIndex, id: string): EventPathLifecycle {
@@ -161,8 +172,8 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 	extract: (resource: IndexedResource) => extract(kind, resource),
 	...(kind === 'rule' ? { referrerSource: true, check: (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => checkRule(resource, index, context) } : {}),
 	...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
-	...(kind === 'noun' ? { check: async (resource: IndexedResource, index: DerivedIndex) => idLikeFindings(resource, index, 'definition') } : {}),
-	...(kind === 'scenario' ? { check: (resource: IndexedResource, index: DerivedIndex) => checkEventPath(resource, index) } : {}),
+	...(kind === 'noun' ? { check: async (resource: IndexedResource, index: DerivedIndex) => idLikeFindings(resource, index, 'noun') } : {}),
+	...(kind === 'scenario' ? { check: async (resource: IndexedResource, index: DerivedIndex) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario')] } : {}),
 })))
 
 /**

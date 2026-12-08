@@ -8,7 +8,7 @@ import type { JsonObject } from '../src/domain/validation'
 import type { FileNativePersistence } from '../src/persistence'
 import { resourceJsonBytes } from '../src/persistence/file-native'
 import { applySemanticBatch, SemanticBatchError, type SemanticBatchInput, type SemanticOperation } from '../src/platform/semantic/batch'
-import { idLikeTextHints, MAX_FRAGMENT_REFS, normalizeFragments, parseFragmentString, REF_LABEL_LENGTH, ruleLabel, stripOutputFields, validateFragments } from '../src/platform/semantic/fragments'
+import { idLikeTextHints, MAX_FRAGMENT_REFS, normalizeFragments, parseFragmentString, REF_LABEL_LENGTH, ruleLabel, stripOutputFields, validateFragments, type Fragment } from '../src/platform/semantic/fragments'
 import { clearNameCache, isNameReference } from '../src/platform/semantic/names'
 import { createSemanticNode, readSemanticNode, updateSemanticNode } from '../src/platform/semantic/nodes'
 import { readSemanticNodeById, searchSemanticNodes, semanticOutline } from '../src/platform/semantic/reads'
@@ -431,7 +431,7 @@ describe('reading fragments (acceptance 4; 21 §2, D258, D324)', () => {
 		const doorId = lifecycle.aliases['tmp:door']!
 		const fixture = await engine.collection('fixture').create({ name: '三個專案', value: [1, 2, 3] })
 		const asset = await engine.assets.create({ name: 'logo.png', mediaType: 'image/png', content: Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]) })
-		const scenario = await createSemanticNode(engine, 'scenario', { title: '結帳一次', steps: [{ keyword: 'when', text: '結帳' }, { keyword: 'then', text: '付款' }], demonstrates: [g.r1] })
+		const scenario = await createSemanticNode(engine, 'scenario', { title: '結帳一次', when: [{ text: [{ text: '結帳' }] }], then: [{ text: [{ text: '付款' }] }], demonstrates: [g.r1] })
 		const written = await applySemanticBatch(engine, batch([
 			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: g.featureId, statement: `見 {{ref:${doorId}}} {{ref:${fixture.id}}} {{ref:${asset.id}}} {{ref:${scenario.id}}}` } },
 			{ op: 'delete', id: scenario.id },
@@ -467,5 +467,78 @@ describe('reading fragments (acceptance 4; 21 §2, D258, D324)', () => {
 			['semantic.unreadable_resource', `semantic/nouns/${g.coupon}.json`],
 			['semantic.unreadable_resource', `semantic/rules/${g.r2}.json`],
 		].sort())
+	})
+})
+
+// F-06 驗收 (2)：步驟片段是文字和名詞引用，值的佔位片段寫了拒絕（留給 W-03f）。步驟用和 statement 同一套片段陣列（21 §2「名詞的
+// definition 用同一種片段陣列……Scenario 的步驟也是片段陣列，但只能引用名詞」），MCP 可以把步驟寫成字串（11 §2、24 §1〔共識：D342〕），
+// 讀取回傳片段和顯示字串（21 §2「顯示」）。
+describe('Scenario step fragments (F-06)', () => {
+	const step = (...text: Fragment[]) => ({ text })
+
+	it('stores step text written as text with {{ref:}} or as fragments through the batch write, normalized like a statement (acceptance 2; D342)', async () => {
+		const { engine, root } = await setup()
+		const g = await graph(engine)
+		const written = await applySemanticBatch(engine, batch([
+			{ op: 'create', kind: 'noun', alias: 'tmp:fee', data: { key: 'fee', title: '運費', definition: '寄送的費用' } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: {
+				title: '用折價券結帳',
+				given: ['有一張 {{ref:coupon}}', { text: `小計 {{ref:${g.coupon}}} 以上` }],
+				when: [{ text: [{ text: '結帳' }, { text: '' }, { text: '，付' }, { ref: 'tmp:fee' }] }],
+				then: ['看到 {{REF:coupon}}'],
+				demonstrates: [g.featureId],
+			} },
+		]))
+		const id = written.aliases['tmp:s']!
+		const fee = written.aliases['tmp:fee']!
+		expect(await stored(root, `semantic/scenarios/${id}.json`)).toMatchObject({
+			given: [{ text: [{ text: '有一張 ' }, { ref: g.coupon }] }, { text: [{ text: '小計 ' }, { ref: g.coupon }, { text: ' 以上' }] }],
+			when: [{ text: [{ text: '結帳，付' }, { ref: fee }] }],
+			then: [{ text: [{ text: '看到 {{REF:coupon}}' }] }],
+		})
+		// 近似的標記照文字存，回應附提示，位置是那一步（D342）。
+		expect(written.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.text_looks_like_ref', '/operations/1/data/then/0']])
+		// 找不到的 key 整批拒絕（21 §2〔推得：D250、D324、D341、D342〕）。
+		const unresolved = await refusal(applySemanticBatch(engine, batch([{ op: 'create', kind: 'scenario', data: { title: 'S', when: ['用 {{ref:voucher}}'], then: ['看到'], demonstrates: [g.featureId] } }])))
+		expect(unresolved.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.ref_key_unresolved', '/operations/0/data/when/0']])
+		// 沒有定義的代號也一樣。
+		const alias = await refusal(applySemanticBatch(engine, batch([{ op: 'create', kind: 'scenario', data: { title: 'S', when: [{ text: '用 {{ref:tmp:nope}}' }], then: ['看到'], demonstrates: [g.featureId] } }])))
+		expect(alias.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.alias_undefined', '/operations/0/data/when/0/text']])
+	})
+
+	it('refuses a value placeholder fragment in a step, directly and through the batch write (acceptance 2; W-03f)', async () => {
+		const { engine } = await setup()
+		const g = await graph(engine)
+		for (const placeholder of [{ value: g.coupon }, { value: g.coupon, output: 'amount' }]) {
+			const error = await createSemanticNode(engine, 'scenario', { title: 'S', when: [step({ text: '輸入 ' }, placeholder as never)], then: [step({ text: '看到' })], demonstrates: [g.featureId] }).then(() => undefined, (caught: unknown) => caught)
+			expect(error).toBeInstanceOf(SemanticValidationError)
+			expect((error as SemanticValidationError).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.step_value_not_supported', '/when/0/text/1']])
+		}
+		const batched = await refusal(applySemanticBatch(engine, batch([{ op: 'create', kind: 'scenario', data: { title: 'S', when: ['輸入'], then: [{ text: [{ text: '看到 ' }, { value: g.coupon }] }], demonstrates: [g.featureId] } }])))
+		expect(batched.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.step_value_not_supported', '/operations/0/data/then/0/text/1']])
+		// statement、definition 沒有值的佔位：照一般的「不是片段的欄位」拒絕。
+		const statement = await createSemanticNode(engine, 'rule', { parent: g.featureId, statement: [{ text: 'A' }, { value: g.coupon } as never] }).then(() => undefined, (caught: unknown) => caught)
+		expect((statement as SemanticValidationError).diagnostics.map(item => item.code)).toEqual(['semantic.invalid_value'])
+	})
+
+	it('reads steps with display fields and stepsText, takes them back as read, and finds them by the display text (21 §2, D258)', async () => {
+		const { engine, root } = await setup()
+		const g = await graph(engine)
+		const missing = newId()
+		const created = await createSemanticNode(engine, 'scenario', { title: '結帳', given: [step({ text: '有一張' }, { ref: g.coupon })], when: [step({ text: '結帳' })], then: [step({ text: '扣掉' }, { ref: g.coupon }), step({ text: '找不到 ' }, { ref: missing })], demonstrates: [g.featureId] })
+		const before = await readFile(join(root, 'semantic', 'scenarios', `${created.id}.json`), 'utf8')
+		const read = await readSemanticNodeById(engine, created.id)
+		const node = read.view!.node
+		expect(node.data.given).toEqual([{ text: [{ text: '有一張' }, { ref: g.coupon, kind: 'noun', key: 'coupon', display: '折價券金額' }] }])
+		expect((node.data.then as JsonObject[])[1]).toEqual({ text: [{ text: '找不到 ' }, { ref: missing, display: missing, status: 'missing' }] })
+		expect(node.stepsText).toEqual({ given: ['有一張折價券金額'], when: ['結帳'], then: ['扣掉折價券金額', `找不到 ${missing}`] })
+		// 原樣寫回：輸出欄位忽略，檔案不變。
+		const { title, given, when, then, demonstrates } = node.data
+		await applySemanticBatch(engine, batch([{ op: 'update', id: created.id, data: { title, given, when, then, demonstrates } }], await revisions(engine, created.id)))
+		expect(await readFile(join(root, 'semantic', 'scenarios', `${created.id}.json`), 'utf8')).toBe(before)
+		// 搜尋比對顯示字串：名詞的 title 只在引用目標上，照樣找得到，位置是那一步的 text。
+		const found = await searchSemanticNodes(engine, { query: '扣掉折價券' })
+		expect(found.matches.map(item => [item.kind, item.id, item.fields])).toEqual([['scenario', created.id, ['/then/0/text']]])
+		expect((await searchSemanticNodes(engine, { query: '金額', kinds: ['scenario'] })).matches.map(item => item.fields)).toEqual([['/given/0/text', '/then/0/text']])
 	})
 })

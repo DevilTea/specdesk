@@ -20,7 +20,7 @@ import { validateFragments, type Fragment } from './fragments'
  * | Feature | `title`、`summary`（只放自己的欄位，沒有 Rule） | 11 §2、D321 |
  * | Rule | `parent`（Feature 的內部 ID）、`rank`（工具配發）、`statement`（片段陣列，F-03，`fragments.ts`）；`uiNotNeeded`（「不需要 UI」，只存 `true`）；選填的 `constrains`（Feature 或 Rule，有寫就至少一個、不能指向自己的 `parent`）、`anchors`（P1-18，`anchors.ts`）、`decisionTable`（P1-20，`decision-table.ts`）。D321 拿掉領域定義的 `definition` 標示（F-02），寫了是不認得的欄位 | 11 §2、§7.3、§8、D84、D321、D336 |
  * | 名詞 | `key`（小寫開頭的 camelCase，在 Workspace 的名稱空間裡唯一，`names.ts`）、`title`（一行）、`definition`（片段陣列，必填，可以引用 Rule 和名詞，D340）；選填的 `type` 留給 W-03d，寫了拒絕 | 11 §2「名詞」、D321、D340、D341 |
- * | Scenario | `title`；`steps[]`（`{ keyword, text }`，關鍵字不帶語言）；`demonstrates`（Rule、Feature，至少一個）；選填的 `eventPath`（`{ lifecycleId, events }`，P1-21，`event-path.ts`） | 11 §2、§7.5、D66、D336、spec-tool |
+ * | Scenario | `title`；三段步驟 `given`（可以是空的）、`when`、`then`（各至少一步），每一步是 `{ text: <片段陣列> }`（F-06）；`demonstrates`（Rule、Feature，至少一個）；選填的 `eventPath`（`{ lifecycleId, events }`，P1-21，`event-path.ts`） | 11 §2、§7.5、D66、D331、D336、spec-tool |
  *
  * - 每種節點都可以帶 `notes`（不屬於規格，D69）和 `derivedFrom`（指向主題，21 §3；Rule 是自己的資源，一樣可以帶，11 §2〔推得：D95、
  *   D321〕）。語意節點沒有狀態欄位（11 §4、D153）。`id` 和 `deleted` 由儲存引擎管理，檔名就是 `id`。
@@ -28,10 +28,17 @@ import { validateFragments, type Fragment } from './fragments'
  *   它的 Rule 實際上也算已刪除，Rule 的檔案不動（11 §2〔推得：D58、D321〕）；這要看另一個資源，所以在衍生索引和讀取時算，不在這裡。
  * - `parent` 是指向 Feature 的結構性引用（21 §2〔推得：D321、D336〕），照 D110 處理：這裡只檢查格式；目標不存在、不是 Feature 擋
  *   merge，已軟刪除只警告（`validate`）。
- * - 文字欄位必填、去掉空白後不能是空的（spec-tool）。Feature、Scenario 的 title 和步驟文字只能有一行，不含任何換行字元（包括 U+2028、U+2029）
+ * - 文字欄位必填、去掉空白後不能是空的（spec-tool）。Feature、Scenario 的 title 只能有一行，不含任何換行字元（包括 U+2028、U+2029）
  *   （11 §2、D253；spec-tool 的 `Scenario:` 行）。
- * - 步驟關鍵字只有 `given`、`when`、`then`（D66）：spec-tool 的 And、But 讀進來時就換成前一步的種類，儲存的也只有這三種；
- *   要寫成 And 是匯出（P1-06）的呈現。
+ * - **Scenario 的三段步驟**（F-06；11 §2「內部模型和 Gherkin 分開」〔推得：D331〕）：`given`、`when`、`then` 三個步驟陣列就是
+ *   Gherkin 的 `Given* → When+ → Then+`，寫不出不合法的順序，所以沒有關鍵字欄位，也不檢查順序；`when`、`then` 是空的照樣拒絕。
+ *   段落的名稱不帶語言（D66），And 是匯出（`gherkin.ts`）的呈現。寫入時可以省略 `given`，存的時候補成空陣列（`nodes.ts`），
+ *   所以同樣的內容存成同樣的位元組。D331 之前的 `steps[]`（`{ keyword, text }`）不再是欄位，寫了拒絕；繞過服務留下的舊格式檔案
+ *   是不合法的內容（validate 的 error，擋 merge），不轉換（D112、D162，F-00 設計提案 §8）。
+ * - **步驟的文字是片段陣列**（F-06；11 §2〔推得：D324、D331〕，21 §2）：和 statement 同一種片段陣列（`fragments.ts`），但引用只能
+ *   指向名詞（{@link STEP_REF_TARGET_KINDS}；目標的種類照 D110 由 validate 檢查，寫入時不檢查）。每一步匯出後是一行（11 §2「一行」的定義
+ *   〔推得：D165、D331〕）：文字片段不能有換行字元，名詞的 `title` 本來就是一行。值的佔位片段（匯出時換成例子列的值）留給 W-03f，寫了
+ *   拒絕（`semantic.step_value_not_supported`）。
  * - 驗證是嚴格的：不認得的欄位不通過。
  * - Scenario 選填的 `fixtures`（P1-08）：引用的範例資料（11 §2 的表格、D91），內部 ID 的列表，是結構性引用，不是關係（21 §2）。
  *   格式和關係目標相同（UUIDv7、不重複、有寫就至少一個），順序照寫入的保留。目標不存在、已軟刪除、不是範例資料都牽涉其他資源，
@@ -40,8 +47,8 @@ import { validateFragments, type Fragment } from './fragments'
  *   `{ ref: <內部 ID> }`，儲存的格式裡沒有標記。片段本身的格式錯誤寫入時拒絕；引用的目標不存在、已軟刪除、種類不對牽涉其他資源，
  *   照 D110 只產生診斷（`validate`）。字串加上 `{{ref:…}}` 的寫法只在批次寫入的輸入邊界轉換（`batch.ts`，D342）。
  *
- * **寫入時就拒絕**（11 §2、D250：資源本身看得出來、和其他資源無關的錯誤）：上面的格式錯誤、步驟順序不是
- * `Given* → When+ → Then+`、同一個關係重複同一個目標、Rule 的 `constrains` 指向自己的 `parent`（11 §2〔推得：D336〕），以及關係的
+ * **寫入時就拒絕**（11 §2、D250：資源本身看得出來、和其他資源無關的錯誤）：上面的格式錯誤（包括 Scenario 的 `when`、`then` 是空的、
+ * 步驟有換行字元）、同一個關係重複同一個目標、Rule 的 `constrains` 指向自己的 `parent`（11 §2〔推得：D336〕），以及關係的
  * 目標存在但種類不在允許範圍內（{@link checkRelationKinds}）。目標不存在、已軟刪除只產生診斷，不擋寫入（D110），這裡不檢查。
  */
 
@@ -68,15 +75,17 @@ export function isSemanticStoredKind(value: unknown): value is SemanticStoredKin
 	return value === LIFECYCLE_RESOURCE_KIND || isSemanticResourceKind(value)
 }
 
-export const STEP_KEYWORDS = Object.freeze(['given', 'when', 'then'] as const)
-export type StepKeyword = typeof STEP_KEYWORDS[number]
+/** Scenario 的三段步驟（11 §2〔推得：D331〕）：段落的名稱就是匯出時的關鍵字種類，不帶語言（D66）。 */
+export const SCENARIO_SECTIONS = Object.freeze(['given', 'when', 'then'] as const)
+export type ScenarioSection = typeof SCENARIO_SECTIONS[number]
 
-export type ScenarioStep = Readonly<{ keyword: StepKeyword; text: string }>
+/** 一步：文字是片段陣列（F-06），物件留給之後可能加的欄位（F-00 設計提案 §5.1）。 */
+export type ScenarioStep = Readonly<{ text: readonly Fragment[] }>
 
 export type StoryData = Readonly<{ title: string; actor: string; goal: string; value: string; motivates: readonly string[]; notes?: string; derivedFrom?: readonly string[] }>
 export type FeatureData = Readonly<{ title: string; summary: string; notes?: string; derivedFrom?: readonly string[] }>
 export type RuleData = Readonly<{ parent: string; rank: string; statement: readonly Fragment[]; uiNotNeeded?: true; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; notes?: string; derivedFrom?: readonly string[] }>
-export type ScenarioData = Readonly<{ title: string; steps: readonly ScenarioStep[]; demonstrates: readonly string[]; eventPath?: EventPath; notes?: string; derivedFrom?: readonly string[]; fixtures?: readonly string[] }>
+export type ScenarioData = Readonly<{ title: string; given: readonly ScenarioStep[]; when: readonly ScenarioStep[]; then: readonly ScenarioStep[]; demonstrates: readonly string[]; eventPath?: EventPath; notes?: string; derivedFrom?: readonly string[]; fixtures?: readonly string[] }>
 export type NounData = Readonly<{ key: string; title: string; definition: readonly Fragment[]; notes?: string; derivedFrom?: readonly string[] }>
 
 export type SemanticData = Readonly<{ story: StoryData; feature: FeatureData; rule: RuleData; scenario: ScenarioData; noun: NounData }>
@@ -163,7 +172,7 @@ class Issues {
 }
 
 /**
- * 檢查一份節點內容本身（不讀其他資源）：格式、步驟順序、重複的關係、Rule 的 `constrains` 不指向自己的 `parent`。回傳的診斷是空的就
+ * 檢查一份節點內容本身（不讀其他資源）：格式、Scenario 的三段步驟、重複的關係、Rule 的 `constrains` 不指向自己的 `parent`。回傳的診斷是空的就
  * 通過。
  */
 export function validateSemanticData(kind: SemanticResourceKind, data: unknown): readonly Diagnostic[] {
@@ -191,9 +200,9 @@ export function validateSemanticData(kind: SemanticResourceKind, data: unknown):
 			noun(issues, data)
 			break
 		case 'scenario':
-			fields(issues, data, '', ['title', 'steps', 'demonstrates', 'eventPath', 'notes', SCENARIO_FIXTURES_FIELD, DERIVED_FROM_FIELD])
+			scenarioFields(issues, data)
 			text(issues, data, '', 'title', true)
-			steps(issues, data)
+			for (const section of SCENARIO_SECTIONS) steps(issues, data, section)
 			targets(issues, data, '', 'demonstrates', true)
 			issues.list.push(...validateEventPathField(data))
 			targets(issues, data, '', SCENARIO_FIXTURES_FIELD, false, FIXTURE_REFERENCES)
@@ -317,21 +326,6 @@ export async function checkRelationKinds(kind: SemanticResourceKind, data: JsonO
 	return issues.list
 }
 
-/** 步驟順序是否為 `Given* → When+ → Then+`（11 §2，spec-tool）。 */
-export function isValidStepOrder(keywords: readonly StepKeyword[]): boolean {
-	let phase = 0
-	let whens = 0
-	let thens = 0
-	for (const keyword of keywords) {
-		const next = STEP_KEYWORDS.indexOf(keyword)
-		if (next < phase) return false
-		phase = next
-		if (keyword === 'when') whens += 1
-		if (keyword === 'then') thens += 1
-	}
-	return whens > 0 && thens > 0
-}
-
 // ---- 內部的檢查 ----
 
 function fields(issues: Issues, value: Record<string, unknown>, path: string, allowed: readonly string[]): void {
@@ -384,33 +378,83 @@ function targets(issues: Issues, value: Record<string, unknown>, path: string, f
 	}
 }
 
-function steps(issues: Issues, value: Record<string, unknown>): void {
-	const list = value.steps
+/** Scenario 的欄位（D331 之前的 `steps` 另外說明，不只是「不認得的欄位」）。 */
+const SCENARIO_FIELDS: readonly string[] = Object.freeze(['title', ...SCENARIO_SECTIONS, 'demonstrates', 'eventPath', 'notes', SCENARIO_FIXTURES_FIELD, DERIVED_FROM_FIELD])
+
+function scenarioFields(issues: Issues, value: Record<string, unknown>): void {
+	for (const key of Object.keys(value)) {
+		if (key === 'steps') issues.add('semantic.unknown_field', '/steps', 'steps is not a field of a Scenario: its steps are three lists, given (may be empty), when and then (at least one step each), each step { text: <fragments> }; there is no keyword field (11 §2, D331).')
+		else if (!SCENARIO_FIELDS.includes(key)) issues.add('semantic.unknown_field', jsonPointer('', key), `${key} is not a field of this node.`)
+	}
+}
+
+/**
+ * Scenario 的一段步驟（F-06；11 §2〔推得：D331〕）：步驟陣列，`when`、`then` 至少一步，`given` 可以是空的或省略；每一步只有 `text`，
+ * 是只能引用名詞、只有一行的片段陣列（`fragments.ts` 的 {@link validateFragments}）。
+ */
+function steps(issues: Issues, value: Record<string, unknown>, section: ScenarioSection): void {
+	const list = value[section]
+	const at = `/${section}`
 	if (list === undefined) {
-		issues.add('semantic.required', '/steps', 'steps is required.')
+		if (section !== 'given') issues.add('semantic.required', at, `${section} is required: a list of at least one step, each { text: <fragments> } (11 §2).`)
 		return
 	}
 	if (!Array.isArray(list)) {
-		issues.add('semantic.invalid_value', '/steps', 'steps is a list.')
+		issues.add('semantic.invalid_value', at, `${section} is a list of steps, each { text: <fragments> } (11 §2).`)
 		return
 	}
-	const keywords: StepKeyword[] = []
-	let wellFormed = true
+	if (list.length === 0 && section !== 'given') issues.add('semantic.required', at, `${section} needs at least one step: Gherkin is Given* → When+ → Then+ (11 §2).`)
 	for (const [index, step] of list.entries()) {
-		const path = jsonPointer('/steps', index)
+		const path = jsonPointer(at, index)
 		if (!isRecord(step)) {
-			issues.add('semantic.invalid_value', path, 'A step is an object with keyword and text.')
-			wellFormed = false
+			issues.add('semantic.invalid_value', path, 'A step is an object { text: <fragments> } (11 §2).')
 			continue
 		}
-		fields(issues, step, path, ['keyword', 'text'])
-		if (!(STEP_KEYWORDS as readonly unknown[]).includes(step.keyword)) {
-			issues.add('semantic.invalid_value', jsonPointer(path, 'keyword'), `keyword is one of ${STEP_KEYWORDS.join(', ')}, without a language (D66).`)
-			wellFormed = false
-		}
-		else keywords.push(step.keyword as StepKeyword)
-		text(issues, step, path, 'text', true)
+		fields(issues, step, path, ['text'])
+		issues.list.push(...validateFragments(step.text, jsonPointer(path, 'text'), 'text', STEP_FRAGMENTS))
 	}
-	if (wellFormed && !isValidStepOrder(keywords))
-		issues.add('semantic.step_order', '/steps', 'Steps go Given* → When+ → Then+: any givens first, then at least one when, then at least one then (11 §2).')
+}
+
+/** 步驟的片段陣列：只能引用名詞、只有一行、值的佔位留給 W-03f（11 §2〔推得：D165、D324、D331〕）。 */
+const STEP_FRAGMENTS = Object.freeze({ refTargets: 'a noun', singleLine: true, rejectValuePlaceholder: true })
+
+/** Scenario 步驟的引用片段允許的目標種類（11 §2〔推得：D324、D331〕：步驟寫的是情境，只能綁到名詞）。 */
+export const STEP_REF_TARGET_KINDS: readonly string[] = Object.freeze(['noun'])
+
+/**
+ * 一份節點內容裡存片段陣列的位置（F-03、F-06）：Rule 的 `statement`、名詞的 `definition`、Scenario 每一步的 `text`（照 `given`、`when`、
+ * `then` 和步驟的順序）。內容的形狀不對的地方（不是陣列的段落、不是物件的步驟）略過，格式錯誤另外在 {@link validateSemanticData}。
+ */
+export function fragmentSlots(kind: SemanticResourceKind, data: Readonly<Record<string, unknown>>): readonly Readonly<{ path: string; value: unknown }>[] {
+	if (kind === 'rule') return Object.hasOwn(data, 'statement') ? [{ path: '/statement', value: data.statement }] : []
+	if (kind === 'noun') return Object.hasOwn(data, 'definition') ? [{ path: '/definition', value: data.definition }] : []
+	if (kind !== 'scenario') return []
+	const slots: { path: string; value: unknown }[] = []
+	for (const section of SCENARIO_SECTIONS) {
+		const list = data[section]
+		if (!Array.isArray(list)) continue
+		for (const [index, step] of list.entries()) {
+			if (isRecord(step) && Object.hasOwn(step, 'text')) slots.push({ path: `/${section}/${index}/text`, value: step.text })
+		}
+	}
+	return slots
+}
+
+/**
+ * 換掉一份節點內容裡每一段片段陣列（{@link fragmentSlots} 的位置），回傳新的內容（不改原本的物件）。
+ */
+export function mapFragmentSlots(kind: SemanticResourceKind, data: Readonly<Record<string, unknown>>, map: (value: unknown, path: string) => unknown): Record<string, unknown> {
+	const copy: Record<string, unknown> = { ...data }
+	if (kind === 'rule' || kind === 'noun') {
+		const field = kind === 'rule' ? 'statement' : 'definition'
+		if (Object.hasOwn(copy, field)) copy[field] = map(copy[field], `/${field}`)
+		return copy
+	}
+	if (kind !== 'scenario') return copy
+	for (const section of SCENARIO_SECTIONS) {
+		const list = copy[section]
+		if (!Array.isArray(list)) continue
+		copy[section] = list.map((step, index) => isRecord(step) && Object.hasOwn(step, 'text') ? { ...step, text: map(step.text, `/${section}/${index}/text`) } : step)
+	}
+	return copy
 }

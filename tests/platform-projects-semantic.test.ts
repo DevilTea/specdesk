@@ -202,7 +202,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 				const feature = await createSemanticNode(engine, 'feature', { title: '變更集', summary: '開、寫、merge' })
 				const rule = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: [{ text: '標題必填' }] })
 				await createSemanticNode(engine, 'story', { title: '撰寫規格', actor: 'PM', goal: '寫下需求', value: '共同的依據', motivates: [feature.id] })
-				await createSemanticNode(engine, 'scenario', { title: '開變更集', steps: [{ keyword: 'when', text: '開一個變更集' }, { keyword: 'then', text: '看到它' }], demonstrates: [rule.id] })
+				await createSemanticNode(engine, 'scenario', { title: '開變更集', when: [{ text: [{ text: '開一個變更集' }] }], then: [{ text: [{ text: '看到它' }] }], demonstrates: [rule.id] })
 				return feature.id
 			},
 		})
@@ -243,16 +243,16 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 	it('rolls back a change-set write whose semantic content is refused (11 §2, D250)', async () => {
 		const h = await harness()
 		const pm = await h.member('pm')
-		const opened = await h.service.open(h.projectId, { title: '步驟順序不對' }, pm)
+		const opened = await h.service.open(h.projectId, { title: '沒有結果的步驟' }, pm)
 		const error = await refusal(h.service.write(h.projectId, opened.id, pm, {
 			categories: ['semantic'],
 			run: async (engine) => {
 				await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S' })
-				await createSemanticNode(engine, 'scenario', { title: 'S', steps: [{ keyword: 'then', text: 'a' }, { keyword: 'when', text: 'b' }], demonstrates: [generateUuidV7()] })
+				await createSemanticNode(engine, 'scenario', { title: 'S', when: [{ text: [{ text: 'b' }] }], then: [], demonstrates: [generateUuidV7()] })
 			},
 		}))
 		expect(error).toBeInstanceOf(SemanticValidationError)
-		expect((error as SemanticValidationError).diagnostics.map(item => item.code)).toContain('semantic.step_order')
+		expect((error as SemanticValidationError).diagnostics.map(item => [item.code, item.path])).toContainEqual(['semantic.required', '/then'])
 		const detail = await h.service.get(h.projectId, opened.id, pm)
 		expect(detail).toMatchObject({ writeSequence: 0, changedPaths: [], authors: [] })
 	})
@@ -265,7 +265,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '變更集', summary: '開、寫、merge' } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '標題必填' } },
 			{ op: 'create', kind: 'story', data: { title: '撰寫規格', actor: 'PM', goal: '寫下需求', value: '共同的依據', motivates: ['tmp:f'] } },
-			{ op: 'create', kind: 'scenario', data: { title: '開變更集', steps: [{ keyword: 'when', text: '開一個變更集' }, { keyword: 'then', text: '看到它' }], demonstrates: ['tmp:r'] } },
+			{ op: 'create', kind: 'scenario', data: { title: '開變更集', when: [{ text: [{ text: '開一個變更集' }] }], then: [{ text: [{ text: '看到它' }] }], demonstrates: ['tmp:r'] } },
 		] }, pm)
 		expect(written).toMatchObject({ written: true, changeSet: { writeSequence: 1 }, overlaps: [], aliases: { 'tmp:f': expect.any(String), 'tmp:r': expect.any(String) } })
 		expect(written.resources).toHaveLength(4)
@@ -677,7 +677,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: '門的規則' } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '關著的門可以開' } },
-			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '開門', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: ['tmp:r'], eventPath: { lifecycleId: 'tmp:door', events: ['open', 'close'] } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '開門', when: [{ text: [{ text: '開門' }] }], then: [{ text: [{ text: '門是開的' }] }], demonstrates: ['tmp:r'], eventPath: { lifecycleId: 'tmp:door', events: ['open', 'close'] } } },
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(door('closed')) },
 		] }, pm)
 		const scenarioId = written.aliases['tmp:s']!
@@ -694,7 +694,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 
 		// 寫入時解析不到的事件 key：整批拒絕（F-04b）。不存在的事件 ID：寫得進去，寫入的回應和 validate 都報 D110 的 error。
 		const scenarioRevision = (await h.semantic.node(h.projectId, opened.id, scenarioId, pm)).resource.revision
-		const slam = (events: unknown[]) => ({ op: 'update' as const, id: scenarioId, data: { title: '開門', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: [written.aliases['tmp:r']!], eventPath: { lifecycleId, events } } })
+		const slam = (events: unknown[]) => ({ op: 'update' as const, id: scenarioId, data: { title: '開門', when: [{ text: [{ text: '開門' }] }], then: [{ text: [{ text: '門是開的' }] }], demonstrates: [written.aliases['tmp:r']!], eventPath: { lifecycleId, events } } })
 		const unresolved = await refusal(h.semantic.write(h.projectId, opened.id, { operations: [slam(['close', 'slam'])], expectedRevisions: { [scenarioId]: scenarioRevision } }, pm))
 		expect(unresolved).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.lifecycle_ref_unresolved', path: '/operations/0/data/eventPath/events/1' })] })
 		const missing = await h.semantic.write(h.projectId, opened.id, { operations: [slam(['close', generateUuidV7()])], expectedRevisions: { [scenarioId]: scenarioRevision } }, pm)

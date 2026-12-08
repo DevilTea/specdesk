@@ -3,7 +3,8 @@ import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
 
 /**
  * 片段陣列（F-03；21 §2「statement 存成片段陣列」〔共識：D324〕、「片段的形狀」「引用目標」「顯示」〔推得：D258、D280、D321、D324〕、
- * 「MCP 的字串寫法」〔共識：D342〕）。Rule 的 `statement` 和名詞的 `definition` 都用這種格式（11 §2〔共識：D340〕）。
+ * 「MCP 的字串寫法」〔共識：D342〕）。Rule 的 `statement` 和名詞的 `definition` 都用這種格式（11 §2〔共識：D340〕）；Scenario 每一步的
+ * `text` 也是（F-06，11 §2〔推得：D324、D331〕），差別在 {@link FragmentRules}：只能引用名詞、只有一行、值的佔位留給 W-03f。
  *
  * - **形狀**：每個片段是只有一個欄位的物件，`{ text: <字串> }` 或 `{ ref: <內部 ID> }`。儲存的格式裡沒有任何標記：文字片段裡的
  *   `{{ref:` 只是文字（D324），所以沒有跳脫，也沒有近似標記的規則（D259、D273 不再適用）。
@@ -24,9 +25,10 @@ export type Fragment = TextFragment | RefFragment
 /** 引用片段允許的目標種類（21 §2〔推得：D280、D321、D324〕）。 */
 export const FRAGMENT_REF_TARGET_KINDS: readonly string[] = Object.freeze(['rule', 'noun'])
 
-/** 衍生索引裡的結構性引用名稱（21 §2）：Rule 的 statement、名詞的 definition。 */
+/** 衍生索引裡的結構性引用名稱（21 §2）：Rule 的 statement、名詞的 definition、Scenario 的步驟（F-06）。 */
 export const STATEMENT_REF_RELATION = 'statement.ref'
 export const DEFINITION_REF_RELATION = 'definition.ref'
+export const STEP_REF_RELATION = 'step.ref'
 
 /** 一段片段陣列最多幾個不同的引用（21 §2〔推得：D324〕；實作的上限，沿用 P1-05）。 */
 export const MAX_FRAGMENT_REFS = 100
@@ -37,11 +39,22 @@ export const FRAGMENT_OUTPUT_FIELDS: readonly string[] = Object.freeze(['kind', 
 const EXAMPLE = '[{ "text": "…" }, { "ref": "<internal ID>" }]'
 
 /**
+ * 片段陣列放在哪裡的差別（F-06）：`refTargets` 是訊息裡引用目標的說法；`singleLine` 時文字片段不能有換行字元（Scenario 的步驟匯出後
+ * 是一行，11 §2〔推得：D165、D331〕）；`rejectValuePlaceholder` 時帶 `value` 欄位的片段（例子表的值佔位）回
+ * `semantic.step_value_not_supported`（留給 W-03f）。
+ */
+export type FragmentRules = Readonly<{ refTargets?: string; singleLine?: boolean; rejectValuePlaceholder?: boolean }>
+
+/** 換行字元（11 §2「一行」的定義：LF、VT、FF、CR、NEL、U+2028、U+2029）。 */
+const LINE_BREAK_CHARACTER = /[\n\v\f\r\u0085\u2028\u2029]/u
+
+/**
  * 片段陣列的格式（儲存的格式，也是寫入時的檢查；`stripOutputFields` 已經拿掉讀取的輸出欄位）：`path` 是欄位的 JSON pointer，`field`
  * 是欄位名稱（訊息用）。
  */
-export function validateFragments(value: unknown, path: string, field: string): readonly Diagnostic[] {
+export function validateFragments(value: unknown, path: string, field: string, rules: FragmentRules = {}): readonly Diagnostic[] {
 	const issues: Diagnostic[] = []
+	const targets = rules.refTargets ?? 'a Rule or a noun'
 	if (value === undefined) return [{ code: 'semantic.required', path, message: `${field} is required: a list of fragments such as ${EXAMPLE} (21 §2).` }]
 	if (!Array.isArray(value)) {
 		const hint = typeof value === 'string' ? ' Text with {{ref:…}} is accepted only by the batch write tool (write_semantic_nodes), which turns it into fragments; stored content is always fragments (D324).' : ''
@@ -52,7 +65,11 @@ export function validateFragments(value: unknown, path: string, field: string): 
 	const refs = new Set<string>()
 	for (const [index, fragment] of value.entries()) {
 		const at = jsonPointer(path, index)
-		if (!isRecord(fragment) || Object.keys(fragment).length !== 1) {
+		if (rules.rejectValuePlaceholder && isRecord(fragment) && Object.hasOwn(fragment, 'value')) {
+			issues.push({ code: 'semantic.step_value_not_supported', path: at, message: 'A value placeholder (a fragment filled from a row of an examples table) cannot be written yet: it comes with examples tables (W-03). A step holds text fragments and noun references, { "text": <text> } or { "ref": <noun ID> } (11 §2).' })
+			wellFormed = false
+		}
+		else if (!isRecord(fragment) || Object.keys(fragment).length !== 1) {
 			issues.push({ code: 'semantic.invalid_value', path: at, message: 'A fragment is an object with one field: { "text": <text> } or { "ref": <internal ID> } (21 §2).' })
 			wellFormed = false
 		}
@@ -61,11 +78,14 @@ export function validateFragments(value: unknown, path: string, field: string): 
 				issues.push({ code: 'semantic.invalid_value', path: jsonPointer(at, 'text'), message: 'text is a string.' })
 				wellFormed = false
 			}
-			else if (fragment.text.trim() !== '') filled = true
+			else {
+				if (fragment.text.trim() !== '') filled = true
+				if (rules.singleLine && LINE_BREAK_CHARACTER.test(fragment.text)) issues.push({ code: 'semantic.invalid_value', path: jsonPointer(at, 'text'), message: `${field} is a single line: a text fragment has no line break (11 §2).` })
+			}
 		}
 		else if (Object.hasOwn(fragment, 'ref')) {
 			if (!isUuidV7(fragment.ref)) {
-				issues.push({ code: 'semantic.invalid_id', path: jsonPointer(at, 'ref'), message: 'ref is the internal ID (a lowercase UUIDv7, D57) of a Rule or a noun; to refer to a noun by its key, send the statement as text with {{ref:<key>}} (24 §1).' })
+				issues.push({ code: 'semantic.invalid_id', path: jsonPointer(at, 'ref'), message: `ref is the internal ID (a lowercase UUIDv7, D57) of ${targets}; to refer to a noun by its key, send the text with {{ref:<key>}} to write_semantic_nodes (24 §1).` })
 				wellFormed = false
 			}
 			else refs.add(fragment.ref)

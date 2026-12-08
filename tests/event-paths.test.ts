@@ -140,8 +140,8 @@ function wideModel(size: number): Model {
 	return { kind: 'composition', id: 'wide', defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members, events: { flip: Object.keys(members).map(member => ({ member, event: 'flip' })) } }
 }
 
-const steps: SemanticInput['scenario']['steps'] = [{ keyword: 'when', text: '開門再關門' }, { keyword: 'then', text: '門是關的' }]
-const scenario = (demonstrates: readonly string[], eventPath?: unknown) => ({ title: '開門再關門', steps, demonstrates, ...(eventPath === undefined ? {} : { eventPath }) }) as SemanticInput['scenario']
+const steps = { when: [{ text: [{ text: '開門再關門' }] }], then: [{ text: [{ text: '門是關的' }] }] }
+const scenario = (demonstrates: readonly string[], eventPath?: unknown) => ({ title: '開門再關門', ...steps, demonstrates, ...(eventPath === undefined ? {} : { eventPath }) }) as SemanticInput['scenario']
 
 async function remember(engine: FileNativePersistence, id: string): Promise<void> {
 	docs.set(id, (await engine.collection('lifecycle').read(id))!.data as unknown as LifecycleElements)

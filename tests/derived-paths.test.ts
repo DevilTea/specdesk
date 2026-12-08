@@ -430,7 +430,7 @@ describe('exporting derived Scenarios with the Gherkin export (11 §2, §7.5)', 
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: 'S' } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '關著的門可以開', anchors: [{ lifecycleId: 'tmp:l', event: anchored, kind: 'invariant' }] } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:gone', data: { parent: 'tmp:f', statement: '之後刪掉', anchors: [{ lifecycleId: 'tmp:other', event: 'open', kind: 'invariant' }] } },
-			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '開門', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: ['tmp:r'] } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '開門', when: [{ text: [{ text: '開門' }] }], then: [{ text: [{ text: '門是開的' }] }], demonstrates: ['tmp:r'] } },
 		] })
 		const featureId = created.aliases['tmp:f']!
 		const goneId = created.aliases['tmp:gone']!
@@ -482,7 +482,7 @@ describe('exporting derived Scenarios with the Gherkin export (11 §2, §7.5)', 
 		expect((await exportGherkin(engine, { id: featureId, derived: true })).files.map(file => file.derived?.lifecycleId)).toEqual([undefined, lifecycleId])
 		// Scenario 的 eventPath。
 		const scenario = (await engine.collection('scenario').read(scenarioId))!
-		await applySemanticBatch(engine, { operations: [{ op: 'update', id: scenarioId, data: { title: '開門', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: [ruleId], eventPath: { lifecycleId: otherId, events: ['open'] } } }], expectedRevisions: { [scenarioId]: scenario.revision } })
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id: scenarioId, data: { title: '開門', when: [{ text: [{ text: '開門' }] }], then: [{ text: [{ text: '門是開的' }] }], demonstrates: [ruleId], eventPath: { lifecycleId: otherId, events: ['open'] } } }], expectedRevisions: { [scenarioId]: scenario.revision } })
 		expect((await exportGherkin(engine, { id: featureId, derived: true })).files.map(file => file.derived?.lifecycleId)).toEqual([undefined, ...[lifecycleId, otherId].sort()])
 		// 決策表的條件（另一個 Feature 的 Rule；D336 之前是 Contract 的 Clause）。
 		const third = await applySemanticBatch(engine, { operations: [
@@ -496,8 +496,8 @@ describe('exporting derived Scenarios with the Gherkin export (11 §2, §7.5)', 
 		const fourthId = third.aliases['tmp:third']!
 		const outside = await applySemanticBatch(engine, { operations: [
 			{ op: 'create', kind: 'feature', alias: 'tmp:elsewhere', data: { title: '別的', summary: 'S' } },
-			{ op: 'create', kind: 'scenario', alias: 'tmp:out', data: { title: '範圍外', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: ['tmp:elsewhere'], eventPath: { lifecycleId: fourthId, events: ['open'] } } },
-			{ op: 'create', kind: 'scenario', alias: 'tmp:gone', data: { title: '刪掉的', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: [ruleId], eventPath: { lifecycleId: fourthId, events: ['open'] } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:out', data: { title: '範圍外', when: [{ text: [{ text: '開門' }] }], then: [{ text: [{ text: '門是開的' }] }], demonstrates: ['tmp:elsewhere'], eventPath: { lifecycleId: fourthId, events: ['open'] } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:gone', data: { title: '刪掉的', when: [{ text: [{ text: '開門' }] }], then: [{ text: [{ text: '門是開的' }] }], demonstrates: [ruleId], eventPath: { lifecycleId: fourthId, events: ['open'] } } },
 		] })
 		const goneId = outside.aliases['tmp:gone']!
 		const gone = (await engine.collection('scenario').read(goneId))!

@@ -12,7 +12,8 @@ import { lifecycleElementIdOfName, validateLifecycleElements } from './lifecycle
 import { lifecycleKeyViewPath } from './lifecycle-key-view'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { lifecyclePathTag } from './lifecycle-path-tag'
-import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, validateSemanticData, type ScenarioData, type ScenarioStep, type SemanticResourceKind, type StepKeyword } from './schema'
+import { FragmentDisplay } from './fragment-display'
+import { fragmentSlots, LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_SECTIONS, validateSemanticData, type ScenarioData, type ScenarioSection, type SemanticResourceKind } from './schema'
 
 /**
  * Gherkin 的最小匯出（P1-06、F-01；11 §2「第 1 階段的最小匯出」，D59、D66、D250、D336）。
@@ -26,14 +27,19 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, validateSemanticData, type 
  * - 版面照 spec-tool 產生的檔案：標頭後面直接接第一個 Scenario，Scenario 之間空一行；tag 和 `Scenario:` 縮排 2 格、步驟縮排
  *   4 格，結尾有換行。Scenario 依 ID（UUIDv7，建立的順序）排序，同樣的內容一律產生同樣的位元組。
  * - 關鍵字語言是參數，預設英文，只接受 Gherkin 官方支援的語言代碼（`gherkin-keywords.ts`）；英文以外的檔案第一行是
- *   `# language: <代碼>`（{@link renderFeatureFile}）。儲存的步驟關鍵字只有 `given`、
- *   `when`、`then`（D66）；連續同一種類的步驟從第二步起寫成 And（11 §2：And、But 是匯出時的呈現；spec-tool 匯出時每一步都寫
- *   自己的關鍵字，讀進來時才接受 And、But）。儲存的內容沒有 But，所以不會產生 But。
+ *   `# language: <代碼>`（{@link renderFeatureFile}）。Scenario 的步驟存在 `given`、`when`、`then` 三段（11 §2〔推得：D331〕），段落
+ *   不帶語言（D66）：每一段的第一步用那一段的關鍵字，其餘用 And（11 §2〔推得：D66、D331〕；spec-tool 匯出時每一步都寫自己的關鍵字，
+ *   讀進來時才接受 And、But）。沒有前提時不寫 Given。不會產生 But。
+ * - **步驟的文字**（F-06）：片段陣列照讀取的顯示（`fragment-display.ts`，D258）接成一行：文字片段原樣，名詞的引用換成名詞的 `title`。
+ *   名詞已軟刪除時照樣用它的 `title`（已刪除的目標只警告，D110）；不存在時寫 ID，和不存在的 `demonstrates` 目標照列一樣由 validate
+ *   標出；種類不對時是它的顯示文字（11 §2〔推得：D110、D250、D258〕）。讀不懂的名詞檔寫 ID，列在 `diagnostics`
+ *   （`gherkin.unreadable_source`）。接起來的步驟不是一行時（繞過服務改成多行的名詞 `title`）整個匯出拒絕（`gherkin.invalid_source`），
+ *   不產生讀回來不同的檔案（11 §2「一行」〔推得：D165、D331〕）。
  * - title 和步驟文字去掉前後的空白（parser 讀的時候也會去掉），所以匯出的檔案讀回來的文字和寫出去的相同。
  * - 步驟寫出來會被讀成另一個更長的關鍵字時（例如 `ht` 的 When `Lè ` 接上以 `sa a ` 開頭的文字，會讀成 Then 的
  *   `Lè sa a `）拒絕匯出（`gherkin.ambiguous_step`，帶步驟的位置），不產生讀回來意思不同的檔案（{@link ambiguousSteps}）。
  *
- * 步驟順序在寫入時就檢查（D250），正常情況下匯出不會遇到不合法的內容。繞過服務修改的檔案：
+ * 步驟的三段在結構上就是合法的順序（D331），正常情況下匯出不會遇到不合法的內容。繞過服務修改的檔案：
  * - 範圍本身（Feature 和它的 Rule）讀不懂或不合法，或範圍內的 Scenario 讀得懂但不合法：整個匯出拒絕（`gherkin.invalid_source`），
  *   給測試工具的檔案不會少了 Scenario；
  * - 讀不懂的 Scenario、Feature、Rule 檔案不擋匯出（一個壞掉的檔案不擋其他資源，D110），但列在回應的 `diagnostics`
@@ -191,17 +197,50 @@ export async function exportGherkin(source: GherkinSource, input: GherkinExportI
 		else scenarios.push({ id: stored.id, ...(stored.data as unknown as ScenarioData) })
 	}
 	if (broken.length > 0) throw invalidSource(broken)
+	const rendered = await renderScenarioSteps(source, scenarios, skipped)
 	const keywords = GHERKIN_KEYWORDS[language]!
-	const ambiguous = scenarios.flatMap(scenario => ambiguousSteps(scenario.steps, keywords).map(index => ({ code: 'gherkin.ambiguous_step', path: `/steps/${index}/text`, message: `scenario ${scenario.id}: written in ${language}, this step reads back as a different keyword; reword its start or export in another language.` })))
+	const ambiguous = rendered.flatMap(scenario => ambiguousSteps(scenario.steps, keywords).map(index => ({ code: 'gherkin.ambiguous_step', path: scenario.steps[index]!.path, message: `scenario ${scenario.id}: written in ${language}, this step reads back as a different keyword; reword its start or export in another language.` })))
 	if (ambiguous.length > 0)
 		throw new GherkinExportError('gherkin.ambiguous_step', `Some steps would read back as a different keyword in ${language} (the step text starts with the rest of a longer keyword), so the file would not mean what the Scenarios say.`, ambiguous)
 	// tag 不列已軟刪除的目標（11 §2〔推得：D252〕）；範圍外、沒有刪除的目標和不存在的目標照列。
 	const deleted = await deletedTargets(source, rules, skipped)
-	scenarios.sort((left, right) => compareCodeUnits(left.id, right.id))
-	const tagged = scenarios.map(scenario => ({ ...scenario, demonstrates: scenario.demonstrates.filter(target => !deleted.has(target)) }))
+	rendered.sort((left, right) => compareCodeUnits(left.id, right.id))
+	const tagged = rendered.map(scenario => ({ ...scenario, demonstrates: scenario.demonstrates.filter(target => !deleted.has(target)) }))
 	const files: GherkinFile[] = [{ name: `${owner.id}.feature`, content: renderFeatureFile(title, tagged, language) }]
 	if (derived) files.push(...await derivedFiles(source, scopeLifecycles(own.map(rule => rule.data), scenarios), derived, language, skipped))
 	return { language, files, diagnostics: skipped }
+}
+
+/** 匯出的一步：段落（匯出時的關鍵字種類）和接成一行之前的文字；手寫 Scenario 另外帶它在 Scenario 裡的位置。 */
+export type RenderedStep = Readonly<{ keyword: ScenarioSection; text: string }>
+
+/** 準備寫成 Gherkin 的手寫 Scenario：步驟照 `given`、`when`、`then` 排好、文字已經接好（{@link renderScenarioSteps}）。 */
+export type RenderedScenario = Readonly<{ id: string; title: string; demonstrates: readonly string[]; steps: readonly (RenderedStep & Readonly<{ path: string }>)[] }>
+
+const LINE_BREAK = /[\n\v\f\r\u0085\u2028\u2029]/u
+
+/**
+ * 手寫 Scenario 的步驟接成文字（見檔頭「步驟的文字」）：引用的名詞一次讀完（`FragmentDisplay`），讀不懂的檔案記進 `skipped`
+ * （`gherkin.unreadable_source`）。接起來不是一行的步驟讓整個匯出拒絕（`gherkin.invalid_source`）。
+ */
+async function renderScenarioSteps(source: GherkinSource, scenarios: readonly (ScenarioData & Readonly<{ id: string }>)[], skipped: Diagnostic[]): Promise<RenderedScenario[]> {
+	const unreadable: Diagnostic[] = []
+	const display = new FragmentDisplay(source, unreadable)
+	await display.load(scenarios.flatMap(scenario => fragmentSlots('scenario', scenario).map(slot => slot.value)))
+	for (const item of unreadable) {
+		if (!skipped.some(entry => entry.path === item.path)) skipped.push({ code: 'gherkin.unreadable_source', path: item.path, message: 'This file cannot be read, so the steps that refer to it show its ID instead of its title; it was changed outside specdesk.' })
+	}
+	const multiline: Diagnostic[] = []
+	const rendered = scenarios.map((scenario) => {
+		// 繞過服務的檔案可以沒有 `given`（省略和空陣列的意思相同，內容檢查照樣通過）。
+		const steps = SCENARIO_SECTIONS.flatMap(section => (scenario[section] ?? []).map((step, index) => ({ keyword: section, text: display.show(step.text).text, path: `/${section}/${index}/text` })))
+		for (const step of steps) {
+			if (LINE_BREAK.test(step.text)) multiline.push({ code: 'semantic.invalid_value', path: step.path, message: `scenario ${scenario.id}: this step is more than one line once its noun references are filled in; a noun title it refers to has a line break (changed outside specdesk?). Run validate (11 §2).` })
+		}
+		return { id: scenario.id, title: scenario.title, demonstrates: scenario.demonstrates, steps }
+	})
+	if (multiline.length > 0) throw new GherkinExportError('gherkin.invalid_source', 'Some steps would not be a single line, so the file would not read back as written; run validate.', multiline)
+	return rendered
 }
 
 /**
@@ -303,7 +342,7 @@ export function renderDerivedLifecycle(lifecycleId: string, data: unknown, reque
  * 一條衍生路徑寫成的 Scenario（語言無關）：tag、title 和步驟。`pathId` 是 `@spec:path:` 的摘要（D338、D348）。`sources` 和 `steps` 一一
  * 對應，是每一步的文字在存放格式裡的來源（公開事件元素的 `title`、狀態元素的 `narrative`，JSON pointer）。
  */
-export type DerivedScenario = Readonly<{ pathId: string; tags: readonly string[]; title: string; steps: readonly ScenarioStep[]; sources: readonly string[] }>
+export type DerivedScenario = Readonly<{ pathId: string; tags: readonly string[]; title: string; steps: readonly RenderedStep[]; sources: readonly string[] }>
 
 /**
  * 衍生路徑對應的 Scenario（11 §7.5〔共識：D250〕）：Given 是 e1…e(n-1) 走到的狀態的敘述，When 是 en 的 title，Then 是 en 改變的
@@ -435,9 +474,9 @@ export function renderDerivedFeatureFile(lifecycleId: string, model: LifecycleMo
  * 寫出來會被讀成別的關鍵字的步驟位置：關鍵字加上步驟文字開頭剛好是另一個更長的步驟關鍵字（`GherkinKeywords.longer`）時，
  * parser 用最長的關鍵字比對，步驟種類和文字都會變。
  */
-export function ambiguousSteps(steps: ScenarioData['steps'], keywords: GherkinKeywords): readonly number[] {
+export function ambiguousSteps(steps: readonly RenderedStep[], keywords: GherkinKeywords): readonly number[] {
 	const result: number[] = []
-	let previous: StepKeyword | undefined
+	let previous: ScenarioSection | undefined
 	steps.forEach((step, index) => {
 		const type = step.keyword === previous ? 'and' : step.keyword
 		previous = step.keyword
@@ -480,7 +519,7 @@ async function deletedTargets(source: GherkinSource, rules: readonly StoredResou
  * 產生 `.feature` 檔的內容（Scenario 已經排好順序、內容已經檢查過）。英文以外的語言第一行是 `# language: <代碼>`：Gherkin
  * 的 parser 和測試工具照這一行選關鍵字的語言，沒有這一行就當成英文。英文不寫這一行（parser 的預設，也和 spec-tool 相同）。
  */
-export function renderFeatureFile(title: string, scenarios: readonly (ScenarioData & Readonly<{ id: string }>)[], language: string): string {
+export function renderFeatureFile(title: string, scenarios: readonly Readonly<{ id: string; title: string; demonstrates: readonly string[]; steps: readonly RenderedStep[] }>[], language: string): string {
 	const keywords: GherkinKeywords = GHERKIN_KEYWORDS[language]!
 	const header = language === DEFAULT_GHERKIN_LANGUAGE ? [] : [`# language: ${language}`]
 	const blocks = scenarios.map(scenario => [
@@ -492,8 +531,8 @@ export function renderFeatureFile(title: string, scenarios: readonly (ScenarioDa
 	return `${[...header, `${keywords.feature}: ${title.trim()}`, blocks.join('\n\n')].filter(part => part !== '').join('\n')}\n`
 }
 
-function renderSteps(steps: ScenarioData['steps'], keywords: GherkinKeywords): string[] {
-	let previous: StepKeyword | undefined
+function renderSteps(steps: readonly RenderedStep[], keywords: GherkinKeywords): string[] {
+	let previous: ScenarioSection | undefined
 	return steps.map((step) => {
 		const keyword = step.keyword === previous ? keywords.and : keywords[step.keyword]
 		previous = step.keyword

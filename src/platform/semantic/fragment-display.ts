@@ -3,6 +3,7 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { ASSET_RESOURCE_KIND } from '../../persistence/assets'
 import { PersistenceError } from '../../persistence/errors'
+import type { StoredResource } from '../../persistence/file-native'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { SEMANTIC_DIRECTORIES } from './collections'
 import { displayFragments, fragmentRefs, ruleLabel, type DisplayedFragment, type RefDisplay } from './fragments'
@@ -25,6 +26,12 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SEMANTIC_RESOURCE_KINDS } f
 
 type StoredRead = Readonly<{ id: string; revision: ResourceRevision; deleted: boolean; data: JsonObject }>
 
+/** 顯示要讀的內容：讀取的來源（`SemanticSource`）或 Gherkin 匯出的來源都符合（只用到逐一讀和列 ID）。 */
+export type FragmentDisplaySource = Readonly<{
+	collection(kind: string): Readonly<{ read(id: string): Promise<StoredResource | undefined>; ids(): Promise<readonly string[]> }>
+	assets?: SemanticSource['assets']
+}>
+
 /** 種類不對的目標最多讀幾個檔案來取 title（超過的顯示 ID）；只有繞過服務的檔案才可能超過（寫入時一段最多 100 個引用）。 */
 export const MAX_OTHER_TARGET_READS = 200
 
@@ -39,7 +46,7 @@ export class FragmentDisplay {
 	/** 算過的 Rule 顯示文字（依 ID）：同一條 Rule 被引用很多次時只算一次。 */
 	private readonly titles = new Map<string, string>()
 
-	constructor(private readonly source: SemanticSource, private readonly skipped: Diagnostic[]) {}
+	constructor(private readonly source: FragmentDisplaySource, private readonly skipped: Diagnostic[]) {}
 
 	/** 已經讀過的資源放進快取（大綱、搜尋本來就讀了全部的 Rule、名詞），不再讀一次。 */
 	prime(kind: 'rule' | 'noun' | 'feature', reads: readonly StoredRead[]): void {
