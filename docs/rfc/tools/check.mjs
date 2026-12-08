@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // RFC 文件檢查：狀態標記、問題紀錄、決定編號、相對連結。
 // 用法：node docs/rfc/tools/check.mjs [--list 草案,待討論]
-// 規則見 README.md 的「狀態標記」。
+// 規則見 README.md 的「狀態標記」；另外檢查標題結構（一個 H1、H2 編號不重複，headings.mjs）。
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+import { headingProblems } from './headings.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const STATUSES = ['共識', '推得', '已接受', '實作', '背景', '未來', '草案', '待討論', '推論', '時機已定']
@@ -90,6 +92,11 @@ for (const f of designFiles) {
       err(f, i, '這一節標「見各條」，但這一條沒有狀態標記')
     }
   })
+}
+
+// 標題結構：一個 H1、H2 編號不重複（headings.mjs）
+for (const f of allFiles) {
+  for (const problem of headingProblems(fs.readFileSync(f, 'utf8'))) err(f, problem.line, problem.message)
 }
 
 // 相對連結
