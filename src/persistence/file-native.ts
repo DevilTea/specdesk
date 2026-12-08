@@ -167,11 +167,7 @@ export type ResourceWriteResult =
  */
 export type BatchOperation =
 	| Readonly<{ action: 'create'; kind: string; data: JsonObject; id?: string }>
-	/**
-	 * `keepDeleted`：改寫已軟刪除資源的內容、保持刪除標記，資源要是已刪除的。只給 Lifecycle 的原子改名用（P1-23，D286：
-	 * 已刪除的引用方一起改寫，復原後仍然有效）；作者的編輯照樣要先復原（D58）。
-	 */
-	| Readonly<{ action: 'update'; kind: string; id: string; expectedRevision: ResourceRevision; data: JsonObject; keepDeleted?: true }>
+	| Readonly<{ action: 'update'; kind: string; id: string; expectedRevision: ResourceRevision; data: JsonObject }>
 	| Readonly<{ action: 'delete' | 'restore'; kind: string; id: string; expectedRevision: ResourceRevision }>
 
 export type BatchResult =
@@ -1334,11 +1330,8 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 		const write = (data: unknown, deleted: boolean): PlannedWrite => ({ ok: true, id: operation.id, path, bytes: this.encode(operation.id, data, deleted, path), previous: currentBytes, previousData: current.data })
 		switch (operation.action) {
 			case 'update': {
-				const keepDeleted = operation.keepDeleted === true
-				if (current.deleted && !keepDeleted) throw resourceDeleted(path)
-				if (!current.deleted && keepDeleted)
-					throw new PersistenceError('persistence.resource_not_deleted', `Resource ${path} is not deleted.`)
-				const planned = write(operation.data, keepDeleted)
+				if (current.deleted) throw resourceDeleted(path)
+				const planned = write(operation.data, false)
 				if (validate) await this.validateUnlocked(operation.id, operation.data, pending, undefined, current.data)
 				return planned
 			}

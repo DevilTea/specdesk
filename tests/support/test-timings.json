@@ -43,7 +43,6 @@
 			"tests/instance-guard-server.test.ts": 5627,
 			"tests/instance-header.test.ts": 45,
 			"tests/lifecycle-lint.test.ts": 536,
-			"tests/lifecycle-rename.test.ts": 6225,
 			"tests/lifecycles.test.ts": 2611,
 			"tests/log-redaction-startup.test.ts": 11,
 			"tests/loopback-guard.test.ts": 667,

@@ -62,7 +62,6 @@ import { defineLifecycleModel } from './lifecycle-check'
  * **接下來的工作項目接上的地方**：
  * - P1-15 覆蓋計算、P1-26 追溯矩陣：`checkedScenarioCells`。「經過檢查」不改變覆蓋算不算通過（11 §6）。
  * - P1-22 的 MCP 讀取工具（24 §1「在模型上重放一條 `eventPath`，回傳走到的狀態或走不通的位置」）：直接呼叫 {@link replayEventPath}。
- * - P1-23 改名：依 `renameLifecycleConfig` 的 `changes` 改寫 `events` 裡的事件名稱（`kind: 'event'`、最上層）。
  * - P1-25 交接：`eventPath.lifecycleId` 是展開 Lifecycle 的來源。
  */
 

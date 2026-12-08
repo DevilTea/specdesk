@@ -31,7 +31,6 @@ export interface PlatformSchema {
 	change_set_approvals: ChangeSetApprovalsTable
 	change_set_approval_roles: ChangeSetApprovalRolesTable
 	change_set_external_commits: ChangeSetExternalCommitsTable
-	change_set_lifecycle_renames: ChangeSetLifecycleRenamesTable
 	branch_merges: BranchMergesTable
 	workspace_last_valid_settings: WorkspaceLastValidSettingsTable
 	review_threads: ReviewThreadsTable
@@ -284,22 +283,6 @@ export interface WorkspaceLastValidSettingsTable {
 	/** 驗證過的整份設定（`WorkspaceSettings`），JSON 字串。 */
 	settings: string
 	/** 第一次讀到這個 commit 上的有效設定的時間（Unix 毫秒）；同一個 commit 再讀到不更新。 */
-	recorded_at: number
-}
-
-/**
- * Lifecycle 原子改名的紀錄（P1-23，D287）：一個變更集裡的改名依 `position`（從 0 起）排列。`write_sequence` 是記下這次改名的
- * 寫入之後的寫入序號；`renames` 是 JSON 陣列，就是交給 merifold `renameConfig` 的 `{ kind, path?, from, to }`；`digest_before`、
- * `digest_after` 是改名前後的模型 digest（`sha256:<hex>`，18 §2.1）。`recorded_at` 是毫秒。
- */
-export interface ChangeSetLifecycleRenamesTable {
-	change_set_id: string
-	position: number
-	write_sequence: number
-	lifecycle_id: string
-	renames: string
-	digest_before: string
-	digest_after: string
 	recorded_at: number
 }
 

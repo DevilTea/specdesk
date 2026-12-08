@@ -105,7 +105,7 @@ const cache = new Map<string, Cached>()
 /**
  * 同一份 `model` 物件的結果（P1-17 review）：批次寫入交給儲存引擎的內容物件，就是內容檢查拿到的物件，所以寫入時的 `defineLifecycle()`
  * 結果在同一批的回應（`batch.ts` 的 `lifecycleDiagnostics`）直接沿用，不受 {@link CACHE_SIZE} 的淘汰影響。WeakMap 不留住物件。
- * 物件可能在檢查之後被就地修改（例如之後的改名改寫 Config），所以每一筆記下當時的 digest，拿出來時重算比對，不一致就重新檢查；
+ * 物件可能在檢查之後被就地修改，所以每一筆記下當時的 digest，拿出來時重算比對，不一致就重新檢查；
  * 算 digest 的成本比 `defineLifecycle()` 小得多。
  */
 const byModel = new WeakMap<object, Readonly<{ digest: string; entry: Cached }>>()

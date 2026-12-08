@@ -54,7 +54,6 @@ import { DERIVED_FROM_FIELD, SemanticValidationError, validateDerivedFromField }
  *   非決定性和其他 lint 在 `lifecycle-lint.ts`，member 的列舉用 {@link lifecycleMemberDeclarations}。
  * - P1-21 `eventPath`：在 `defineLifecycleModel` 的 definition 上用 merifold 的 `transition()` 重放。
  * - P1-22 衍生 Gherkin：`generateTestPlan(definition, { coverage: { kind: 'effects' } })` 加上外殼的 title 和敘述。
- * - P1-23 改名：`renameConfig` 回傳的 `changes` 對應到外殼的 `events` key、`states` key（`<member>=<state>`）和 `fold` 的名稱。
  */
 
 /** merifold 0.2.0 在 Config（FSM 和合成）上解讀的欄位（`schema.json` 的 `definitions.fsm`、`definitions.composition`）。 */
