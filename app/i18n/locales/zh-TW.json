@@ -623,7 +623,21 @@
       "empty_state_machine": "沒有任何轉換會改變狀態。這不需要 Lifecycle，請改寫成規則或決策表。",
       "user_cannot_finish": "只用使用者隨時能發動的事件，有些狀態走不到結束。這只是資訊。",
       "fold_nondeterministic": "折疊後的圖裡，同一個狀態的同一個事件會到不同的狀態。這只是資訊。",
-      "more_findings": "同一種診斷還有更多筆沒有列出。"
+      "more_findings": "同一種診斷還有更多筆沒有列出。",
+      "invalid_id": "Lifecycle 的元素 ID 格式不對，要用工具配發的 ID。",
+      "duplicate_id": "Lifecycle 裡有兩個元素用了同一個 ID。",
+      "duplicate_key": "同一個範圍裡有兩個同種類的元素用了同一個 key。",
+      "unknown_machine": "member 用了 Lifecycle 裡沒有的機器。",
+      "root_is_member": "member 用了根機器；根機器不能當 member。",
+      "unused_event": "FSM 的事件沒有用在任何轉換或訊號的篩選條件上。請拿掉它，或把它用上。",
+      "root_fsm_extra_machine": "根是 FSM，Lifecycle 不能有其他機器。",
+      "wording_not_public": "標題或旗標寫在不是根機器公開事件的事件上。",
+      "unknown_signal": "Lifecycle 引用了機器裡沒有的訊號。",
+      "unknown_observable": "Lifecycle 引用了機器裡沒有的觀察條件。",
+      "machine_cycle": "member 的機器互相引用，形成循環。",
+      "import_unresolved": "舊格式的 Lifecycle 引用了模型裡沒有的名稱，沒辦法轉換。",
+      "import_unsupported": "舊格式的 Lifecycle 用了新格式放不下的寫法，沒辦法轉換。",
+      "import_conflict": "舊格式的 Lifecycle 對共用的狀態在不同 member 寫了不同的說明，沒辦法轉換。"
     },
     "event_path": {
       "lifecycle_missing": "情境的事件序列引用的 Lifecycle 不存在。",

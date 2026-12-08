@@ -92,6 +92,7 @@
 		"bedrock": "workspace:*",
 		"eslint": "10.6.0",
 		"eslint-plugin-vue": "10.11.1",
+		"fast-check": "4.11.0",
 		"globals": "17.3.0",
 		"jsonc-eslint-parser": "3.3.0",
 		"playwright": "1.63.0",
