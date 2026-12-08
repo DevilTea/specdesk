@@ -10,6 +10,7 @@
 - `model-assertion-config.ts` 驗證宣告式 assertion 的結構和詞法引用；`model-assertions.ts` 用獨立的分析帳本，在真正、已驗證的宣告上檢查具名的義務。未來狀態的義務使用反向排名和精確的獨立群組延遲；要維持強的有限終止語意和有界的 witness 重播。絕對不要把 assertion 當成 runtime 的 guard 強制執行，也不要略過真正 definition 的檢查。
 - `model-predicates.ts` 共用快照和邊的求值、具名的布林 observable、同一次查詢內的 memoization 和相依分析。observable 宣告只引用直接子層的 export，查詢不進入 runtime 的排程。
 - `model-test-plan.ts` 用已驗證的圖和求值器，產生有界的根全域計畫，或獨立群組加上選定 pair 的計畫。絕對不要把計畫的代表覆蓋和實際的執行證據混為一談；外部的 runner 和 binding 留在 Core 之外。
+- `model-analysis.ts` 在已驗證的可達索引上做根可達圖的分析（可用事件表、有沒有改變狀態的轉換、只用一組事件時走不到 final 的快照、member 投影），共用 `EngineBudget` 和 `LifecycleAnalysisLimits`；可達圖依 definition 和上限快取，只重新求值已驗證的邊，不另外排程探索。`model-fold.ts` 在同一份可達圖上折疊，`model-replay.ts` 帶預算重放事件序列。用完上限回報 incomplete，不附部分結果；這些 API 只用通用的說法（member、狀態、事件集合、merge 表、事件序列），不放呼叫端的分類或診斷。
 - `model-diff.ts` 在有限的 work 內比較對齊的根觀察、詞法 assertion 的結果，以及真正的先前計畫的預期。要維持兩邊相依分割的聯集、最短的 witness，以及明確的 incomplete 和 unaligned 狀態。絕對不要宣稱實作等價，也不要重用外部的執行證據。
 - `model-budget.ts` 提供共用的 work 和 depth 上限；`model-diagnostics.ts` 定義穩定的診斷代碼。
 - `model-engine.ts` 是唯一的純 macrostep 求值器。`model-graph.ts` 提供已驗證圖的查詢，`model-runtime.ts` 管理執行、observer 和生命週期，`model-types.ts` 推導給使用端的型別。編譯後的模型和 registry 是私有的。

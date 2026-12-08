@@ -4,7 +4,7 @@ SpecDesk 共用的語意規格基礎套件。依 D310，原本兩個獨立的套
 
 | subpath | 內容 | 原本的套件 | 文件 |
 | --- | --- | --- | --- |
-| `bedrock/lifecycle` | 有限行為規格：狀態機、composition、驗證、assertion、測試計畫、行為比較、改名 | `@deviltea/merifold`（根進入點） | [docs/lifecycle/README.md](docs/lifecycle/README.md) |
+| `bedrock/lifecycle` | 有限行為規格：狀態機、composition、驗證、assertion、測試計畫、可達圖上的分析（可用事件表、折疊、限定事件的可完成性、投影、重放）、行為比較、改名 | `@deviltea/merifold`（根進入點） | [docs/lifecycle/README.md](docs/lifecycle/README.md) |
 | `bedrock/lifecycle/vue` | lifecycle 加上 Vue adapter（`useLifecycleRuntime`）；`vue` 是選用的 peer | `@deviltea/merifold/vue` | 同上 |
 | `bedrock/lifecycle/schema.json` | lifecycle Config 的 draft-07 JSON Schema | `@deviltea/merifold/schema.json` | 同上 |
 | `bedrock/decision` | 可以驗證的決策圖 | `@deviltea/verdifold` | [docs/decision/README.md](docs/decision/README.md) |

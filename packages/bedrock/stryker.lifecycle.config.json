@@ -14,6 +14,9 @@
 		"src/lifecycle/model-definition.ts",
 		"src/lifecycle/model-factorization.ts",
 		"src/lifecycle/model-graph.ts",
+		"src/lifecycle/model-analysis.ts",
+		"src/lifecycle/model-fold.ts",
+		"src/lifecycle/model-replay.ts",
 		"src/lifecycle/model-runtime.ts",
 		"src/lifecycle/model-diagnostics.ts",
 		"src/lifecycle/vue/index.ts"

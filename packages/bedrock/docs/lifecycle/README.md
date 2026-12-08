@@ -300,7 +300,40 @@ const plan = generateTestPlan(definition, {
 
 外部的 runner 必須把真正的應用程式重設到等價的初始狀況，把模型事件綁到 UI、API 或環境的動作，等應用程式明確表示就緒，再在每一步比較實際的觀察。可用事件是集合（比較前先正規化順序），公開 signal 保留順序和次數。不可用的 UI 動作可以用觀察它是否 disabled 來測，不必強制送出；只回報實際測過的觀察。錯誤、取消、缺少的觀察和逾時都要當成不完整或失敗的證據。保存具體的重播路徑和預期、實際的結果。不要把預期的資料當成實際的觀察。只有比對成功的執行證據才算進實際的覆蓋。
 
-完整的邊計畫不能驗證所有的歷史、交錯、隱藏的資料、時序或並行。額外明確寫出的序列、PBT、E2E 和實際的 adapter 整合仍然互補。即使 assertion 失敗，也可以拿產生的計畫來診斷；規格核准流程應該另外要求合適的 assertion 報告。Core 不包含 runner、瀏覽器相依、不受信任成品的解析器或持久化機制。
+完整的邊計畫不能驗證所有的歷史、交錯、隱藏的資料、時序或並行。
+
+## 可達圖上的分析
+
+下面幾個函式在真正、已驗證的 definition 上分析根的可達圖，都是純函式，不修改 runtime，也不呼叫 observer。
+
+| 函式 | 結果 |
+| --- | --- |
+| `getLifecycleEnabledEventTable(definition, options?)` | 可用事件表：每個可達快照一列，有 `final` 和可以發生的根事件、走到的快照（照事件名稱的順序；沒有列出的事件在那裡不能發生） |
+| `hasLifecycleStateChangingTransition(definition, options?)` | `found`：有沒有可達的轉換讓根快照改變；每個可達的轉換都回到原來的快照、或根本沒有可達的轉換時是 false |
+| `findLifecycleStatesUnableToFinish(definition, { events }, options?)` | 只用 `events` 裡的根事件時，走不到 final 快照的可達快照；從可達的 final 快照沿著只用這些事件的轉換反向找。沒有可達的 final 快照時，每個可達快照都在結果裡 |
+| `foldLifecycle(definition, { member?, merge? }, options?)` | 折疊：把可達圖投影到一台 FSM member，依 `merge` 把細狀態換成粗狀態；回傳粗狀態的初始狀態、狀態、final、邊（同一對粗狀態的事件合在一起，包括自我迴圈）和非決定性 |
+| `getLifecycleReachableProjections(definition, { members, whenEnabled? }, options?)` | 可達快照在指定 FSM member 上的投影，去掉重複；有 `whenEnabled` 時只看那個根事件可以發生的快照 |
+| `replayLifecycleEvents(definition, events, options?)` | 從初始快照依序送出根事件：全部走得通時是 `walked` 和走到的快照；第一個走不通的位置是 `blocked`，附上當時的快照和可以發生的根事件 |
+
+```ts
+import { assertValidLifecycle, defineLifecycle, findLifecycleStatesUnableToFinish, foldLifecycle } from 'bedrock/lifecycle'
+
+const definition = defineLifecycle(config)
+assertValidLifecycle(definition)
+
+// 只靠 submit 和 approve，有哪些可達快照走不到 final？
+findLifecycleStatesUnableToFinish(definition, { events: ['submit', 'approve'] })
+// 只看 payment 這個 member，把 retrying 併進 pending。
+foldLifecycle(definition, { member: ['payment'], merge: { retrying: 'pending' } })
+```
+
+- **member 路徑**是從根往下的直接 member key 陣列，要剛好停在一台 FSM 上；根是 FSM 時寫空的陣列（`foldLifecycle` 的 `member` 可以不寫）。路徑不存在、停在 composition 上都丟 `RangeError`；型別不對丟 `TypeError`。
+- **事件**：`findLifecycleStatesUnableToFinish` 的 `events` 和 `whenEnabled` 要是根事件的名稱，否則丟 `RangeError`。`replayLifecycleEvents` 接受任何字串：不是根事件的名稱和當時不能發生的事件一樣算走不通，和 `transition()` 一致。
+- **折疊**：`merge` 是細狀態對粗狀態，兩邊都要是那台 FSM 宣告的狀態，沒有列出的狀態就是自己。對應只套用一次，所以要是平坦的：粗狀態不能再被併進別的狀態（寫成自己除外），鏈要先由呼叫端整理好，否則丟 `RangeError`。非決定性是同一個粗狀態、同一個根事件，在可達的轉換上走到不只一個粗狀態，留在原來的粗狀態也算一個。粗狀態和邊照第一次出現的可達快照、轉換的順序；事件和非決定性的目標照名稱排序。
+- **順序**：可達快照照已驗證索引的廣度優先發現順序（第一個是初始快照），和 `getReachableStates` 相同。
+- **上限**：`options.analysis` 有 `maxWork`、`maxSnapshots`、`maxTransitions`，預設 10,000,000、50,000、250,000，覆寫值必須是非負的安全整數。可達快照數超過 `maxSnapshots` 時不列舉，直接回報；`maxTransitions` 是重新求值的轉換數，重放時是步數；work 是共用的 `EngineBudget`，求值每條邊用模型驗證時量到的 macrostep 上限。用完時回傳 `{ status: 'incomplete', reason }`（`reason` 是 `snapshots`、`transitions`、`work`、`depth` 或 `macrostep`），不附部分的結果；重放另外回報停在第幾步。incomplete 不是模型有問題的證據。
+- **共用的可達圖**：`getLifecycleEnabledEventTable`、`hasLifecycleStateChangingTransition`、`findLifecycleStatesUnableToFinish`、`foldLifecycle` 用同一份可達圖，依 definition 和上限快取，同一組上限只列舉一次，所以這幾種分析一起完成或一起沒有完成。投影只讀已驗證的可達快照，不求值轉換；重放只走給定的事件，不列舉可達圖。
+- 這些分析只看模型的結構和可達性，不含資料、次數和時間；要把哪些事件交給分析、怎麼解讀結果，由呼叫端決定。額外明確寫出的序列、PBT、E2E 和實際的 adapter 整合仍然互補。即使 assertion 失敗，也可以拿產生的計畫來診斷；規格核准流程應該另外要求合適的 assertion 報告。Core 不包含 runner、瀏覽器相依、不受信任成品的解析器或持久化機制。
 
 ## 行為差異和影響分析
 
