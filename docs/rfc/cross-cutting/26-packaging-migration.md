@@ -173,6 +173,7 @@
 
 1. ~~Verdifold 和 specdesk 決策表（D235、D262、P1-20）的關係，見 §6.2。~~ 由 D326 回答，見 §6.2〔共識：D326〕。
 2. D263 的跨模型 guard 檢查在可達快照上評估決策表的 guard，而且不做 data-aware 的 model checking。如果之後 guard 能引用 Predicate 或 Expression，這條界線要怎麼維持？
+   - D345 在 W-03 之後安排 spike，研究 Lifecycle 的有限資料變數和 guard 抽象（決策表條件當布林狀態一起探索）；結果可能修訂 D263，要 owner 確認，在那之前 D263 照舊〔共識：D345〕。
 3. D232 的「模型管順序，Rule 管條件」：Operation Contract 的 precondition 和 condition Rule 是同一件事，還是兩層？Merifold 的事件引用契約時，條件的權威在 Rule 還是契約？
 4. ~~語意規格已經有 Contract 節點（D260，[11](../domains/11-semantic-spec.md) §2），範圍是 OpenAPI 表達不了的外部契約和跨 Feature 的義務。Operation Contract 和它是不是同一個概念，名稱會不會混淆？~~ 2026-12-08 起語意規格沒有 Contract 節點（D336），名稱不會混淆；Operation Contract 本身仍在 backlog §11。
 5. ~~Solver 回報的「未完成」，和 D265 的四種診斷（特別是「未完成」和「檢查沒有完成」）怎麼對應？~~ 由 D312 回答：solver 不支援的證明歸到「檢查沒有完成」；公式求不出值、跨層缺口歸到「未完成」（§8.1 第 5 題）〔共識：D312〕。
@@ -196,6 +197,8 @@
   2. 例子求值一致。
   3. 抽樣性質：只能標成「抽樣通過」。
   4. 證明：只限 solver 處理得了的片段；處理不了時~~回報未完成~~回報「檢查沒有完成」，不放寬〔推得：D312〕。
+     - **證明能處理的片段擴大**〔共識：D345〕：W-03 加上三種證明能力：從名詞的範圍和型別算出公式、Predicate 值域的區間分析（sound，可能證不出、不會證錯）；線性算術（加減、乘以常數、比較）的判定程序；list 宣告了長度上限時，把 sum、篩選展開成固定長度的線性式。非線性（變數相乘等）和沒有長度上限的 list 仍回報「檢查沒有完成」。這三種是通用能力，照 D344 可以放進 bedrock，公開 API 不提 SpecDesk。演算法、API 和放在哪個 subpath 由 W-03 的設計定案〔待討論〕。
+     - **例子的強度**〔共識：D345〕：W-03 加上規格的 mutation 測試和例子列的來源標示，見 [11](../domains/11-semantic-spec.md) §6、§7.4；兩者都不改變上面四層的定義。
 - **審查和交接**〔共識：D306〕：審查時從結構產生文字，和 statement 並排比對；交接的每一項證據都帶層級。
 - ~~**具體格式和語法**〔待討論〕：名詞、公式、區間、例子表的格式和儲存位置，以及上面的檢查和既有的診斷、驗證依據怎麼對應，由 spike 決定。~~ 2026-12-07 由 D312 回答儲存位置、匯出、區間的檢查方式和診斷的對應（見下面「spike 的結論」）〔共識：D312〕。
   - 欄位層級的具體語法（JSON 的形狀、例子表的欄位、invariant 錨點怎麼引用 Predicate）在實作的工作項目裡提出，由 owner 確認〔待討論〕。2026-12-07 owner 決定了 W-03 設計的問題（D320–D335）；具體語法由基礎重構的設計（F-00）和 W-03 的設計提出〔待討論〕。F-00 的部分（語意節點的檔案、名詞、以 ID 引用、Lifecycle 的元素格式、Scenario 的三段）2026-12-08 定下，見 D336–D342 和 [11](../domains/11-semantic-spec.md)、[21](21-relations.md) 標「推得」的段落；例子表、公式、決策表的格式和 invariant 錨點的 `predicate` 欄位仍由 W-03 的設計提出。
@@ -207,6 +210,7 @@
   4. ~~invariant 寫成 Predicate，和 D261（invariant 和 assertion 的連結延到 dogfood 之後）、D279（invariant 錨點算驗證依據的條件）的關係。~~ 由 D312 回答：invariant 錨點可以連到一個 Predicate；這時 D279 的「Lifecycle 的檢查有完成」換成「Predicate 在例子表上都成立，而且沒有已知矛盾」，顯示時照 D265 寫明實際的層級；和 Lifecycle assertion 的直接連結仍照 D261 延到 dogfood 之後〔共識：D312〕。
   5. ~~一致性檢查和四層證據，怎麼對應 D264 的驗證依據種類，以及 D265、D276 的四種診斷歸屬（例如已知矛盾會擋 G2）？「抽樣通過」是新的顯示類別。~~ 由 D312 回答：例子和公式、決策表、Lifecycle 不一致是已知矛盾；公式求不出值是未完成；solver 不支援的證明是檢查沒有完成；跨層缺口是未完成；「抽樣通過」不是 D264 的驗證依據種類，要算依據時由人在 review 接受；證據層級和依據種類分開標示〔共識：D312〕。公式在輸入都在範圍內時算出超出範圍的結果，是已知矛盾（D314）〔共識：D314〕。細節見 [11](../domains/11-semantic-spec.md) §7.4。
   6. 名詞和資料需不需要實體、關係和 aggregate 邊界？和 OpenAPI schema（16 章）、範例資料 schema（19 §4）怎麼共用？由 D313 回答：現在不擴充；單一 aggregate 內用 record 的 list 加上 sum、篩選和 Predicate，跨 aggregate 的檢查由組合層逐張切成 aggregate 求值；名詞是資料形狀的唯一來源，OpenAPI 的 component schema 和範例資料的 schema 由名詞產生資料形狀的部分，API 和範例資料各自的額外設定放在引用名詞的那一層；等 dogfood 出現「跨 aggregate、又必須在規格裡寫明」的 invariant 時再加上 `ref` 和 `forall`〔共識：D313〕。
+     - D345 在 W-03 之後安排 spike，研究跨 aggregate 的 `ref`、`forall` 和外層引用；結果可能把 D313 的時機提前，要 owner 確認，在那之前 D313 照舊〔共識：D345〕。
      - 和 16 章、19 §4 的分工由 D317 調和：HTTP 介面的路徑、參數、狀態碼、序列化等細節仍以 OpenAPI 為準；領域資料的 component schema 由名詞產生、不手改；範例資料的 schema 引用名詞或由名詞產生的 schema〔共識：D317〕。
 - ~~**格式的版本**〔共識：D312〕：名詞、公式、Predicate、例子表和區間的格式本身要有版本號，改變等於 Workspace 的 schema 改變，比照 D250（§8.2）。~~ 2026-12-07 由 D332 定下位置：bedrock 的格式各有版本號；Workspace 只存 `schemaVersion`，對應寫在 schema 政策；物件本身不帶版本〔共識：D332〕。
 - ~~**實作還沒授權**〔推得：D306、D312〕：D312–D314 定的是格式和規則；實作排進哪個階段、什麼順序，由 owner 另外授權（[plan/phase-1](../../plan/phase-1.md)「之後的工作」）。~~ 2026-12-07 授權：排在恢復第 1 階段之前，先做基礎重構再做 W-03〔共識：D320〕。
