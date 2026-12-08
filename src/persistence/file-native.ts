@@ -60,6 +60,11 @@ export type ResourceCollectionDefinition = Readonly<{
 	 * 寫入之後的狀態（見 {@link FileNativePersistence.writeBatch}）。
 	 */
 	validate?: ResourceValidator
+	/**
+	 * 復原前的檢查（選用）：內容沒有改變，但復原會讓資源重新算數，可能和其他資源衝突（例如名詞的名稱，11 §2〔共識：D341〕）。執行時機和
+	 * 錯誤的處理和 {@link validate} 相同；`data` 是要復原的內容，沒有 `previous`。
+	 */
+	validateRestore?: ResourceValidator
 }>
 
 /**
@@ -656,6 +661,8 @@ export class FileNativePersistence {
 				results.push({ kind: operation.kind, id: planned.id, revision: revisionForBytes(planned.bytes) })
 				if (operation.action === 'create' || operation.action === 'update')
 					checks.push(lookup => collection.validateUnlocked(planned.id, operation.data, pending, lookup, planned.previousData))
+				else if (operation.action === 'restore' && planned.previousData)
+					checks.push(lookup => collection.validateRestoreUnlocked(planned.id, planned.previousData!, pending, lookup))
 			}
 			if (conflicts.length > 0) return { ok: false, conflicts }
 			const lookup = this.cachedLookupUnlocked(pending)
@@ -1143,11 +1150,13 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 	readonly kind: string
 	readonly directory: string
 	private readonly validate?: ResourceValidator
+	private readonly validateRestore?: ResourceValidator
 
 	constructor(private readonly persistence: FileNativePersistence, definition: ResourceCollectionDefinition) {
 		this.kind = definition.kind
 		this.directory = definition.directory
 		this.validate = definition.validate
+		this.validateRestore = definition.validateRestore
 	}
 
 	/** 建立新資源，ID 由引擎配發（呼叫端不能指定，D134）。 */
@@ -1288,11 +1297,20 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 			case 'delete':
 				if (current.deleted) throw resourceDeleted(path)
 				return write(current.data, true)
-			case 'restore':
+			case 'restore': {
 				if (!current.deleted)
 					throw new PersistenceError('persistence.resource_not_deleted', `Resource ${path} is not deleted.`)
-				return write(current.data, false)
+				const planned = write(current.data, false)
+				if (validate) await this.validateRestoreUnlocked(operation.id, current.data, pending)
+				return planned
+			}
 		}
+	}
+
+	/** 照登記的 `validateRestore` 檢查要復原的資源（呼叫端持有獨占鎖）。 */
+	async validateRestoreUnlocked(id: string, data: JsonObject, pending: ReadonlyMap<string, Buffer>, lookup?: ResourceLookup): Promise<void> {
+		if (!this.validateRestore) return
+		await this.validateRestore({ id, data, workspace: lookup ?? this.persistence.lookupUnlocked(pending) })
 	}
 
 	/** 照登記的 `validate` 檢查內容（呼叫端持有獨占鎖）；呼叫前 `encode` 已經確認 `data` 是 JSON object。 */
