@@ -48,7 +48,24 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
 
     - 帶 ID 的內嵌元素（Lifecycle 的機器、member、狀態、事件、signal、observable、assertion；W-03 的公式、Predicate、決策表、例子列）都是衍生索引的節點，記下所在的資源，所以 D110 的「目標不存在、已軟刪除」對它們用一般規則判斷：元素不在了就是不存在，所在的資源軟刪除了就是已刪除〔推得：D110、D323〕。
     - 引用其他資源裡的公式、Predicate、決策表只存定義的 ID，由索引找出它在哪個資源；引用 Lifecycle 的內部元素照下方的兩層解析存 `lifecycleId` 加上元素 ID，因為 Lifecycle 是自成一體的模型〔推得：D250、D324〕。
-  - 完整的來源 → 目標表、存放位置和解析方式由 W-03 的設計定案〔待討論〕；W-03 設計第二版 §4.1 是草案。
+  - ~~完整的來源 → 目標表、存放位置和解析方式由 W-03 的設計定案〔待討論〕；W-03 設計第二版 §4.1 是草案。~~ 2026-12-09 照 [W-03 設計第三版](../research/w03-design-v3.md) §4.1 定下〔推得：D95、D110、D324、D333、D358〕：上表之外，W-03 加上這些結構性引用。
+
+    | 來源 → 目標 | 存放位置 | 解析 |
+    | --- | --- | --- |
+    | 運算式的 `noun`、`formula`、`predicate`、`sum.list` → 名詞、公式、Predicate | Rule | 一般規則；種類不對是 error |
+    | 運算式的 `field`、enum 字面值 → 名詞的欄位、enum 值（D358） | Rule | 兩層：名詞，加上裡面的元素 |
+    | 公式和決策表輸出的 `type: { noun }` → 名詞 | Rule | 一般規則；不是純量名詞是 error |
+    | 決策表輸入欄的 `source` → 名詞、公式、Predicate | Rule | 一般規則；list 名詞是 error |
+    | 決策表輸入欄的 `source` → Lifecycle 的 member | Rule | 兩層（和現在的條件相同） |
+    | 決策表的儲存格 → enum 值、Lifecycle 的狀態 | Rule | 兩層 |
+    | invariant 錨點的 `predicate` → Predicate | Rule | 一般規則 |
+    | 作者撰寫的性質的引用 → 名詞、公式、Predicate | Rule | 一般規則 |
+    | 例子表的欄 → 名詞、公式、Predicate、決策表的輸出、Lifecycle 的 member | Scenario | 一般規則；輸出和 member 是兩層 |
+    | 例子列的值 → enum 值、名詞的欄位、範例資料 | Scenario（列） | 兩層；範例資料是一般規則，它的名詞和欄的名詞不同是 error |
+    | 步驟的值佔位 → 例子表的欄 | Scenario | 同一個資源，寫入時檢查（[11](../domains/11-semantic-spec.md) §2） |
+    | 範例資料的 `noun` → 名詞 | 範例資料 | 一般規則 |
+
+    - 帶 ID 的內嵌元素（公式、Predicate、決策表和它的輸出、名詞的欄位和 enum 值、例子表的欄和列）都是衍生索引的節點，記下所在的資源；元素不在了就是不存在，所在的資源軟刪除了就是已刪除〔推得：D110、D323〕。例子列拿掉就是刪除，不留刪除標記（D356）。
 
 - **Rule~~、Clause~~ 之間的文字引用**：
   - 現況〔背景〕：前一份評估在 dogfood 規格裡數到約 40 處 statement 直接寫另一條 Rule 的 UUID。這些引用沒有被解析，目標刪掉或軟刪除時沒有人知道，Impact 也算不到。
@@ -137,7 +154,10 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
   - Lifecycle 在交接 `pinned.resources` 用 [18](../domains/18-handoff.md) §2.1 只算 `model` 的 digest（D323 之後是行為投影的 digest〔推得：D281、D323〕）；Impact 照 D147 看整個檔案（只排除 notes 和 `derivedFrom`，D271），所以只改說明會讓引用方受影響，但不會讓交接過期（D323 之後說明寫在元素上，不在外殼〔推得：D147、D323〕）。
 - **事先知道**〔共識：D147〕：變更集撰寫期間，Workbench 的變更集頁和 MCP 都能隨時查詢目前的 Impact。skill 教 Agent 改上游前先查 Impact，再決定一起修改下游，或開影響確認串（見 [27](27-review.md) §3.1）。
 - **納入 Design System 的變更**〔共識：D95〕：例如新版本刪掉一個 widget，列出用到它的 View（從 IR 計算，見 [13](../domains/13-design-system.md) §6）。切換 Design System 版本時，指定它的 Partition 底下所有正式 View 都算受影響，因為從 manifest 看不出哪個 widget 的實作改了（D161）。Partition 指定 Design System 和字典是結構性引用，照 D147 一樣算受影響：切換 Design System 版本或修改字典時，指定它的 Partition 算受影響，開 `config` 分類的影響確認串（D172）。結構性引用也一起納入，例如刪掉一份範例資料時，列出引用它的 Scenario 和 Variant。
-- **值的語意改變沿依賴遞移**〔共識：D330〕：擴充 D147：名詞的型別、公式或 Predicate 的運算式和型別、決策表的規則改變時，依賴它的公式、Predicate、決策表、例子列和持有它們的節點都受影響；只改說明文字照 D147 只算直接引用；只改 `notes`、順序、`derivedFrom` 照舊不算。依賴圖怎麼算、例子列以列還是 Scenario 為單位，由 W-03 的設計定案〔待討論〕。
+- **值的語意改變沿依賴遞移**〔共識：D330〕：擴充 D147：名詞的型別、公式或 Predicate 的運算式和型別、決策表的規則改變時，依賴它的公式、Predicate、決策表、例子列和持有它們的節點都受影響；只改說明文字照 D147 只算直接引用；只改 `notes`、順序、`derivedFrom` 照舊不算。~~依賴圖怎麼算、例子列以列還是 Scenario 為單位，由 W-03 的設計定案〔待討論〕。~~ 2026-12-09 定下：
+  - **依賴圖**〔推得：D330、D359〕：節點是名詞、公式、Predicate、決策表、例子列；邊來自編譯後的依賴（`getExpressionDependencies`）、決策表輸入欄的來源和輸出的名詞型別、例子表的欄、invariant 錨點的 Predicate、作者撰寫的性質的引用。整個 Workspace 一張圖，從衍生索引算，可以重建。值的語意改變包括：名詞的 `type`（包括單位）；公式或 Predicate 的運算式和型別；決策表的欄、輸出、規則、不可能的組合、hit policy、guard。只改 `key`、`title`、statement、理由是說明文字。
+  - **以例子列為單位**〔共識：D357〕：Impact 列出受影響的列和它的 Scenario；D149、D152 以列判斷，這個變更集也改到的列算改到，同一個 Scenario 裡其他受影響的列照常要開影響確認串；交接的 `pinned.resources` 每一列一筆 digest；Review 可以錨定在列上；Scenario 本身的 digest 不含 `examples.rows`，含欄的清單。
+  - 決策表的修改另外附 `compareDecisionTables` 的行為差異，只是附加資訊，不縮小受影響的範圍〔推得：D243、D326〕。
 - **第 1 階段新增的引用怎麼算**〔推得：D147、D243〕：引用方受影響。改了 Rule，在 statement 裡引用它的 Rule~~、Clause~~ 受影響；改了 Lifecycle，錨定到它的 Rule~~、Clause~~ 受影響；改了名詞，在 statement、`definition` 或步驟裡引用它的一方受影響〔推得：D147、D324〕。
   - 決策表的條件和 Scenario 的 `eventPath` 也是結構性引用（§2），照同一個原則：改了 Lifecycle，引用它的決策表所在的 Rule~~、Clause~~，以及帶它 `eventPath` 的 Scenario 也受影響〔共識：D250〕。
 - ~~**內嵌節點的粒度**〔共識：D247〕：Rule 內嵌在 Feature、Clause 內嵌在 Contract（[11](../domains/11-semantic-spec.md) §2），revision 是整個檔案一個。Impact、D149 的「這個變更集也改到它」、D152 的「上游又被修改」、Review 的錨點和交接的 pin 都以節點（Rule、Clause）為單位：比對檔案裡每個節點的內容，只有引用到改過的那個節點（或引用 Feature、Contract 本身，而它自己的欄位改了）的一方受影響；`pinned.resources` 除了檔案的 revision，另外記每個節點的 digest。~~ 2026-12-07 由 D321 修訂：每個 Rule、Clause 一個檔案，節點粒度就是資源粒度，`pinned.resources` 每個節點一筆〔共識：D321〕。
