@@ -171,6 +171,28 @@ describe('assessDecisionTableMutants', () => {
 			.toMatchObject({ outputs: { fee: integer('0') } })
 	})
 
+	it('looks past the first matching rule under first: a later rule with the same outputs makes the mutant equivalent', () => {
+		const table = define({
+			inputs: { x: { type: 'integer' } },
+			outputs: { y: { type: 'enum', values: ['A', 'B'] } },
+			hitPolicy: 'first',
+			rules: [
+				{ id: 'low', when: { x: { lt: '10' } }, then: { y: 'A' } },
+				{ id: 'small', when: { x: { lt: '20' } }, then: { y: 'A' } },
+				{ id: 'rest', then: { y: 'B' } },
+			],
+		}).data
+		// lt 9：x = 9 改由 small 決定，仍然是 A；lt 11：x = 10 本來就由 small 決定。只有 small 的 mutant 改變結果。
+		const result = assessDecisionTableMutants(table, [])
+		expect(result.success && result.results.map(item => [item.mutant.rule, item.mutant.change, item.verdict]))
+			.toEqual([
+				['low', 'decrease', 'equivalent'],
+				['low', 'increase', 'equivalent'],
+				['small', 'decrease', 'survived'],
+				['small', 'increase', 'survived'],
+			])
+	})
+
 	it('treats mutants that change no possible input as equivalent, including with excluded regions', () => {
 		const table = define({
 			inputs: { x: { type: 'integer', min: '0', max: '10' } },

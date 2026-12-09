@@ -642,3 +642,36 @@ bedrock 不能引用 specdesk 的檔案（D344），所以把兩張表轉寫成 
   - 決定結果的快取（只影響速度）、重新丟出非預期例外的條件、位元遮罩陣列的長度；
   - 輸出值 key 裡數值的標記、enum 型別 key 的標籤、solver 裡 `lte` 的字串（換成空字串之後仍然當成不嚴格的比較）、mutant 產生時跳過 boolean 欄（boolean 的條件沒有端點）。
 - 第一次只對新模組跑的分數是 92.09%（存活 107 個）。多半是多餘的判斷產生的等價 mutant（first 的 label 本來就只有一位、solver 的常數不看型別、unique 不需要另外的矛盾 formula），改成直接的寫法；另外補上分組的順序、輸出依數學上的值比較、decimal 欄的 mutant、solver 後援保留欄的範圍、只有矛盾 unknown 的 incomplete 等測試，之後是 96.47%（算 timeout 97.02%）。
+
+### review 之後的修正（W-03c2）
+
+照獨立 review 的意見修改（`93d71546`）：
+
+| 問題 | 修改 | 修正前失敗的測試 |
+| --- | --- | --- |
+| 計算量只算欄數：很多段的聯集是兩層迴圈，很大的 enum 遮罩用 `toString(36)` 建 key | 每一格照大小計（數值欄是兩邊的區間數，enum 欄每 1,024 個值一單位）；聯集的交集改成一次走完的線性做法；合併時遮罩換成編號 | `table-analysis.unit.test.ts` 的「charges unions of many points」（修正前在 2,000 單位內就算完）；`table-budget.slow.unit.test.ts` 的 300 × 300 個點（修正前 55.5 秒）、300,000 值的 enum 30 + 30 條規則（修正前 10.4 秒，上限 5 秒） |
+| 比較兩兩配對所有的方塊 | 先依結果分組、每組合併方塊，只拿結果不同的組取交集，每一次交集都計入預算 | 3 個 enum 欄各 44 個值、和自己比較（修正前 123 秒） |
+| mutant 的判斷沒有整體預算、每個都重新 define 和完整比較 | 共用一份預算，用完之後沒被抓到的是 `unknown`；原表的可能的值域只算一次；每個 mutant 只看新舊條件的對稱差（用原本的規則切割、記下每一條命中的規則，mutant 的結果把那一位反過來），不重新 define；mutant 只產生到上限為止 | 級距表和隨機表各 200 個 mutant（修正前 20.3 秒，上限 10 秒）；300 × 300 個點的表的 mutant（修正前 21 秒，候選有 180,000 個） |
+| 輸出區域只看單一值：同一個輸入上兩條規則給 A、B 時，A、B 的區域都是空的 | 依決定結果的規則在那個輸出上給出的值的集合分組；11 §8 的〔推得〕改寫成「集合 ⊆ values 算產生、沒有交集算不產生」，和 P1-20 在任意 `values` 下相同 | 「lists the inputs where the deciding rules give several values」；oracle 改成依集合比較 |
+| 開閉互換和 ±格點的 mutant 重複 | 同一條規則、同一欄改完之後涵蓋的值（格點上、欄的範圍裡的閉區間）相同的只留第一個 | 「keeping one of each meaning」（修正前 15 個，修正後 11 個） |
+| 測試向量的欄名、輸出名稱不檢查 | 缺 `inputs`、少欄、多欄、輸出名稱不存在是 `QUERY_INVALID` | 「rejects invalid vectors and options」 |
+| mutant define 失敗時用 `!` 假設成功 | mutant 不再重新 define：直接換掉那條規則編譯後的條件（`compileWhen`），用 `matchCompiled` 判斷向量 | （沒有失敗路徑可以測） |
+
+「修正前失敗」是把實作換回 `e7b3a715`、跑修正後新加的測試得到的結果（測試檔照新的版本）。
+
+- 時間（2026-12-10 本機）：300 × 300 個點的表分析 0.6 秒（incomplete）、比較 0.35 秒、200 個 mutant 0.09 秒；300,000 值的 enum 20 + 20 條規則 0.44 秒、30 + 30 條規則 0.93 秒；3 × 44 的表和自己比較 1.2 秒。完整的數字見[決策表的分析](../../packages/bedrock/docs/decision/table-analysis.md)的「量測」。
+- 決策圖和決策表改前改後重跑：1,954 份定義、51,764 項，0 項不同；決策表 define、match 15,029 項，0 項不同（match 抽出 `matchCompiled`，行為不變）。
+- coverage：decision 99.24%（lines），新檔案 98.8%–100%。
+
+完整、非 incremental 的 decision mutation（`93d71546`）：
+
+| 執行 | 算 timeout 的分數 | 不算 timeout 的分數 | killed | timeout | survived | no coverage | errors | 時間 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| decision（`93d71546`） | 93.76% | 92.99% | 7478 | 62 | 472 | 30 | 16 | 126 分 25 秒 |
+
+- mutant 8,058 個。新模組 1,426 個：killed 1,377、timeout 8、survived 41，不算 timeout 96.56%。既有模組（含 `table-define.ts` 757 個、survived 10，`table.ts` 144 個全部 killed）和上一次相同：survived 431、no coverage 30、errors 16。
+- 新模組存活的 41 個，39 個是等價的：bigint 和 undefined 的比較、區間排序和線性交集裡相等時先走哪一邊、合併方塊的 key 字串和迴圈條件、空區域的 key、預算的預設欄位、決定結果的快取、預算用完之後是否再試一次（再試也會立刻用完）、重新丟出非預期例外、遮罩陣列的長度、輸出值 key 的標記、solver 的 `lte` 字串、跳過 boolean 欄。
+- 另外 2 個不是等價的，跑完之後補上測試（這次的分數沒有包括）：
+  - mutant 判斷時 first 下不記完整的命中規則（`refine(..., true)` 改成 `false`）：隨機測試剛好沒有產生「後面的規則輸出相同」的情形。補上「looks past the first matching rule under first」。
+  - 輸出值集合的 key 拿掉分隔字串：要 13 個以上的值才會撞（`{v1, v2}` 和 `{v12}`）。補上「keeps value sets apart even when their positions read the same without separators」。
+  - 兩個測試都確認過：把那一處改回 mutant 的寫法時失敗。

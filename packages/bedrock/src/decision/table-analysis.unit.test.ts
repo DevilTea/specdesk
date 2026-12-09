@@ -311,6 +311,22 @@ describe('output regions by value set', () => {
 			])
 	})
 
+	it('keeps value sets apart even when their positions read the same without separators ({v1, v2} and {v12})', () => {
+		const values = Array.from({ length: 13 }, (_, index) => `v${index}`)
+		const analysis = analyze({
+			inputs: { x: { type: 'integer', min: '0', max: '20' } },
+			outputs: { o: { type: 'enum', values } },
+			hitPolicy: 'unique',
+			rules: [
+				...values.map((value, index) => ({ id: `r${index}`, when: { x: String(index + 1) }, then: { o: value } })),
+				{ id: 'clash', when: { x: '2' }, then: { o: 'v2' } },
+			],
+		})
+		expect(analysis.outputs.o!.filter(entry => entry.values.some(item => ['v1', 'v2', 'v12'].includes(item.value as string)))
+			.map(entry => [entry.values.map(item => item.value), entry.region]))
+			.toEqual([[['v1', 'v2'], [{ x: '2' }]], [['v2'], [{ x: '3' }]], [['v12'], [{ x: '13' }]]])
+	})
+
 	it('lets a caller tell, for any set of values, where they always occur, never occur or are undetermined', () => {
 		const analysis = analyze({ ...TABLE, rules: [...TABLE.rules, { id: 'r4', when: { x: false }, then: { o: 'A' } }], hitPolicy: 'first' })
 		const classify = (wanted: readonly string[]): Record<string, number> => {
