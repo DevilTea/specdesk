@@ -118,6 +118,11 @@ describe('exact decimal arithmetic', () => {
 			.toBe('0.3333')
 		expect(format(divide(exact('1.000'), exact('0.1'), 0, 'down'), 0))
 			.toBe('10')
+		// 除得盡時不捨入，任何模式都一樣。
+		for (const mode of ['half-up', 'half-even', 'down', 'up', 'floor', 'ceiling'] as const) {
+			expect([format(divide(exact('6'), exact('3'), 0, mode), 0), format(divide(exact('-6'), exact('3'), 0, mode), 0), format(rescale(exact('2.50'), 1, mode), 1)], mode)
+				.toEqual(['2', '-2', '2.5'])
+		}
 	})
 
 	it('refuses to divide by zero', () => {

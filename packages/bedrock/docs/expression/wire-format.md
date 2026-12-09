@@ -1,0 +1,88 @@
+# Expression 的 wire format
+
+> **格式版本 1**（`EXPRESSION_FORMAT_VERSION`）。實驗性：轉正之前形狀還會調整，每次調整都會改這份文件和版本號。
+
+`defineExpression` 接受的定義是純 JSON 資料。呼叫端的編譯器以這個版本為目標，物件本身不帶版本號；格式改變時版本號加一。
+
+## 定義
+
+```text
+{
+  "nouns": { "<名稱>": { "type": <型別>, "description": "選填" } },
+  "formulas": { "<名稱>": { "type": <純量型別>, "expression": <運算式>, "description": "選填" } },
+  "predicates": { "<名稱>": { "predicate": <Predicate>, "description": "選填" } }
+}
+```
+
+- 名詞、公式和 Predicate 共用同一個名稱空間；名稱是小寫開頭的 camelCase（`^[a-z][A-Za-z0-9]*$`）。
+- 不認得的欄位一律拒絕。資料要是純 JSON：沒有循環、沒有 accessor、陣列沒有空洞。
+
+## 型別
+
+純量型別的種類是 bedrock 共用的那一套，`bedrock/decision` 的值域也用同樣的種類：
+
+| 型別 | 欄位 | 值 |
+| --- | --- | --- |
+| `{ "type": "boolean" }` | | `true`、`false` |
+| `{ "type": "integer" }` | `min`、`max`、`unit` 選填 | 整數 |
+| `{ "type": "decimal", "scale": s }` | `min`、`max`、`unit` 選填 | 最多 `s` 位小數，也就是 `10^-s` 的格點上的值 |
+| `{ "type": "money", "currency": "TWD", "scale": s }` | `min`、`max`、`unit` 選填 | 帶幣別的金額，格點和 decimal 相同 |
+| `{ "type": "enum", "values": [...] }` | | `values` 裡的一個字串 |
+| `{ "type": "list", "fields": { "<key>": <純量型別> } }` | `maxItems` 選填 | 欄位齊全的物件陣列 |
+
+- `scale` 是 0 到 18 的整數；`currency` 是三個大寫英文字母。
+- `min`、`max` 是十進位字串（integer 不能有小數），要在型別的格點上，`min` 不能大於 `max`。
+- enum 的值是不重複、不空的一行字串（不含 LF、VT、FF、CR、NEL、U+2028、U+2029），例如 `IN_PROGRESS`、`in progress`。
+- list 的欄位以 key 識別，key 的寫法和名稱相同。
+
+### 單位
+
+`integer`、`decimal`、`money` 可以帶 `unit`：單位名稱 → 非零整數指數的物件，例如公斤是 `{ "kg": 1 }`，每公斤是 `{ "kg": -1 }`。
+
+- 單位名稱由作者自訂，每個名稱是獨立的基本單位，沒有隱含的換算：`kg` 和 `g` 是兩個不相干的單位。
+- 名稱不空、分大小寫、要是 Unicode NFC；不能有空白、`*`、`/`、`^` 和括號（`()`、`[]`、`{}`），也不能是 `1`。
+- 指數 0 不寫；無量綱不寫 `unit`，所以同一個單位只有一種寫法。空物件、指數 0、非 NFC 的名稱都拒絕（`UNIT_INVALID`）。
+- 幣別不是單位：每公斤的運費是 `{ "type": "money", "currency": "TWD", "scale": 0, "unit": { "kg": -1 } }`。
+
+`normalizeExpressionUnit` 把其他寫法轉成上面的正規形式：接受物件（指數 0 的項目拿掉、名稱做 NFC、同名合併），也接受字串。字串用 `*` 相乘、`^` 寫指數，最多一個 `/`，`/` 後面都是分母，例如 `kg*m/s^2`、`1/kg`；`1` 是無量綱。`formatExpressionUnit` 寫出正規的字串：名稱依碼位排序，正指數在分子，負指數寫成正的放在 `/` 後面，指數 1 不寫，沒有分子時寫 `1`。兩者互轉後相同。
+
+## 運算式
+
+| 形狀 | 說明 |
+| --- | --- |
+| `{ "literal": <字面值> }` | 字面值，見下面 |
+| `{ "noun": "<名稱>" }` | 純量名詞的值 |
+| `{ "formula": "<名稱>" }` | 公式的值 |
+| `{ "field": "<key>" }` | 只能在 `sum` 的 `of` 和 `where` 裡：目前這一筆明細的欄位 |
+| `{ "op": "add" \| "sub", "args": [a, b] }` | 加減 |
+| `{ "op": "mul", "args": [a, b], "scale"?, "rounding"? }` | 乘；給了 `scale` 就要給 `rounding` |
+| `{ "op": "div", "args": [a, b], "scale", "rounding" }` | 除；一定要給 `scale` 和 `rounding` |
+| `{ "op": "round", "arg": a, "scale", "rounding" }` | 捨入到 `scale` 位 |
+| `{ "op": "min" \| "max", "args": [a, ...] }` | 至少一個運算元 |
+| `{ "op": "if", "condition": <Predicate>, "then": a, "else": b }` | 條件 |
+| `{ "op": "sum", "list": "<list 名詞>", "of": a, "where"?: <Predicate> }` | 加總，不能巢狀 |
+
+- `rounding` 是 `half-up`、`half-even`、`down`、`up`、`floor`、`ceiling`。
+- 字面值：`{ "type": "boolean", "value": true }`、`{ "type": "integer", "value": "3", "unit"? }`、`{ "type": "decimal", "value": "0.05", "unit"? }`、`{ "type": "money", "currency": "TWD", "value": "1000", "unit"? }`、`{ "type": "enum", "value": "PAID" }`。數值是十進位字串（`-?(0|[1-9]\d*)(\.\d+)?`，integer 沒有小數），不用指數、加號或空白。
+
+## Predicate
+
+| 形狀 | 說明 |
+| --- | --- |
+| `{ "op": "eq" \| "neq" \| "gt" \| "gte" \| "lt" \| "lte", "args": [a, b] }` | 比較 |
+| `{ "op": "in", "args": [a, [b, ...]] }` | 等於其中一個；至少一個選項 |
+| `{ "op": "all" \| "any", "args": [p, ...] }` | 至少一個 Predicate |
+| `{ "op": "not", "args": [p] }` | 否定 |
+| `{ "predicate": "<名稱>" }` | 引用別的 Predicate；不能在 `sum` 裡 |
+
+## 型別規則
+
+- 加減、比較、`min`、`max`、`if` 的兩支、`in` 的選項要同類、同幣別、同單位。不同幣別是 `CURRENCY_MISMATCH`，不同單位是 `UNIT_MISMATCH`。
+- 乘除把單位的指數相加減，抵銷後是無量綱；`round`、`sum` 保留單位。換算寫成帶單位的字面值，例如公克換公斤是 `÷ 1000 g/kg`（`{ "literal": { "type": "decimal", "value": "1000", "unit": { "g": 1, "kg": -1 } } }`）。和帶單位的值加減、比較的字面值也要帶同樣的單位，`0` 也一樣。
+- 幣別：金額乘金額、數值除以金額是 `TYPE_MISMATCH`；同幣別的金額相除時幣別抵銷，單位照乘除另外計算。
+- 公式宣告的型別要放得下推得的型別：同類、同幣別、同單位，小數位數不超過宣告（超過要明確 `round`），宣告 `integer` 時結果必須是整數。
+- 單位只是型別檢查：同一份定義去掉所有 `unit` 之後，求值的結果逐項相同。
+
+## 值
+
+`evaluateExpression` 的輸入和 `expressionValueSchema` 產生的 JSON Schema 描述同一種寫法：數值是十進位字串，小數最多是型別的 `scale` 位（可以有結尾的零，`-0` 等於 `0`），要在 `min`、`max` 之間；單位和幣別由型別決定，值不另外寫；enum 是 `values` 裡的字串；list 是欄位齊全、沒有多餘欄位的物件陣列。JSON Schema 把格點和範圍寫成 `pattern`，帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）。

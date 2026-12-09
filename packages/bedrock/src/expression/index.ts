@@ -1,6 +1,18 @@
-// bedrock/expression：有型別的名詞、Formula 和 Predicate（D306、D307、D310）。實驗性 API，形狀會依訂單付款 spike 的
-// 結果調整；specdesk app 還沒有使用。
+// bedrock/expression：有型別的名詞、Formula 和 Predicate（D306、D307、D310）。實驗性 API，wire format 見
+// docs/expression/wire-format.md。
+export type { UnitParseResult as ExpressionUnitParseResult } from '../core/unit'
+export { formatUnit as formatExpressionUnit, parseUnit as normalizeExpressionUnit } from '../core/unit'
 export type { DefineExpressionResult, ValidatedExpressionDefinition } from './definition'
-export { DEFAULT_EXPRESSION_LIMITS, defineExpression, getExpressionDependencies } from './definition'
+export { defineExpression, getExpressionComparisons, getExpressionDependencies } from './definition'
 export { evaluateExpression, proveExpression } from './evaluation'
-export type { DeepReadonly, ExpressionComparisonOperator, ExpressionDefinition, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionDiagnosticCode, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFormula, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionLimits, ExpressionLiteral, ExpressionNode, ExpressionNoun, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionRoundingMode, ExpressionScalarType, ExpressionValueType, SourcePath } from './types'
+export type { ExpressionJsonSchema, ExpressionValueSchemaResult } from './schema'
+export { expressionValueSchema } from './schema'
+export type { ExpressionShapeKind, ExpressionShapeResult } from './shape'
+export { checkExpressionShape, DEFAULT_EXPRESSION_LIMITS } from './shape'
+export type { DeepReadonly, ExpressionComparisonOperator, ExpressionComparisonRecord, ExpressionComparisonSite, ExpressionDefinition, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionDiagnosticCode, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFormula, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionLimits, ExpressionLiteral, ExpressionNode, ExpressionNoun, ExpressionNumericRefinement, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionRoundingMode, ExpressionScalarType, ExpressionUnit, ExpressionValueType, SourcePath } from './types'
+
+/**
+ * wire format 的版本（D366）：`defineExpression` 接受的定義格式。格式改變時版本加一；呼叫端的編譯器以這個版本為目標，
+ * 物件本身不帶版本。
+ */
+export const EXPRESSION_FORMAT_VERSION = 1
