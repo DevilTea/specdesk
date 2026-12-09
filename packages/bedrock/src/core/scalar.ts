@@ -17,6 +17,12 @@ export interface MoneyScalarType { type: 'money', currency: string, scale: numbe
 export interface EnumScalarType { type: 'enum', values: readonly string[] }
 
 export type NumericScalarType = IntegerScalarType | DecimalScalarType | MoneyScalarType
+
+/** 數值型別可以加上的範圍：十進位字串，依數學上的值判斷，要在型別的格點上；沒寫的一邊延伸到無限大。 */
+export interface ScalarRange {
+	min?: string
+	max?: string
+}
 export type ScalarType = BooleanScalarType | NumericScalarType | EnumScalarType
 
 export function isCurrency(value: unknown): value is string {

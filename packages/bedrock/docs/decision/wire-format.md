@@ -1,5 +1,7 @@
 # R0 wire format（已接受）
 
+> **格式版本 1**（`DECISION_FORMAT_VERSION`）。這個版本號涵蓋 `bedrock/decision` 接受的兩種格式：這份文件的決策圖和 [決策表](table-format.md)。物件本身不帶版本號；任何一種格式改變時版本號加一。
+
 R0 的語意已經接受；這份文件記錄接受的具體 JSON 寫法。schema 只處理結構，不處理圖的引用、範圍、契約或語意上的合法性。
 
 - 封閉的帶標籤字面值：boolean、integer、number 和 enum 用 `{type,value}`。數值是字串；integer 接受帶正負號的十進位數字，number 另外接受非空的小數部分。除了零本身之外不能有前導零，不能有指數、加號、空白或結尾的小數點。負零和十進位結尾的零依數學上的值比較。序列化保留原本的寫法。

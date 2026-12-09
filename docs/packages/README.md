@@ -556,3 +556,44 @@ PR review 之後只改測試，沒有重跑完整 mutation。每一項都在本�
 - BigInt oracle 的視窗改用公式裡最粗的格點步長（原本只看變數自己的步長，review 找到 `integral(x, 0) ∧ 0.2 < x` 的反例）。
 - JSON Schema 和範圍端點檢查位數上限；比較的位置依文件順序；D344 的掃描涵蓋整個套件，既有的 SpecDesk 字樣列在 `format.unit.test.ts` 的 `KNOWN_MENTIONS`，只能變少。
 - `.github/workflows/mutation-packages.yml` 另外用 `packages/scripts/mutation-score.mjs` 檢查不算 timeout 的分數 ≥ 90。
+
+## W-03c1 的驗證紀錄
+
+2026-12-09 在分支 `feat/w03c1-decision-tables`、本機（Linux，12 核，Node 24.20.0）實際執行的結果。
+
+| 檢查 | 結果 |
+| --- | --- |
+| 決策圖改前改後（驗收第 5 點） | 用 `1626ce7e`（main）和這個分支各 build 一次 `dist/decision`，對 1,954 份定義逐項比較 `inspectDecision`、`defineDecision`，以及合法的 1,449 份的 `evaluateDecision`、`traceDecision`（每份 12 組輸入）、3 種 `getDecisionGraph`、`getDecisionPaths`、`analyzeDecision`（reachability、shadowing、assertion）、`compareDecisions`、`flattenDecision`、`optimizeDecision`，加上 `decisionSchema`，一共 51,764 項，結果的 JSON 全部相同。定義來自既有 decision 測試執行時傳給 `defineDecision` 的 1,354 份（暫時插樁收集，不在 commit 裡）和 600 份隨機產生的定義。對照組：把分支 build 的一個錯誤訊息改掉，比較找到 3,362 項不同 |
+| schema 預算 | 決策圖的 schema 和 `checkShape` 沒有改；`schema-budget.slow.unit.test.ts`（52,627 個字面值合法、52,628 個用完預算）照樣通過 |
+| 決策表和暴力 oracle | `table-oracle.unit.test.ts`：150 張隨機表，每張列舉全部輸入（至少 1,000 組），命中的規則、決定的那組規則、狀態、輸出和不可能的組合都和 oracle 相同 |
+| coverage | 每個模組都 ≥ 90%（core 100%、decision 99.31%、expression 99.67%、lifecycle 99.02%，statements）；`table.ts`、`table-define.ts` 100% |
+
+### Mutation testing（W-03c1）
+
+完整、非 incremental 的執行，concurrency 照設定檔（4）。分數的分母不含 errors。
+
+| 執行 | 算 timeout 的分數 | 不算 timeout 的分數 | killed | timeout | survived | no coverage | errors | 時間 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| decision（`222d8696`） | 93.00% | 92.25% | 6020 | 49 | 427 | 30 | 17 | 99 分 26 秒 |
+
+- mutant 從 W-03b1 的 5731 個增加到 6543 個（新程式 812 個）。既有模組的結果和 W-03b1 最後一次（`07e33d0c`）逐項相同：killed 5213、timeout 49、survived 422、no coverage 30、errors 17。
+- 新程式（`table.ts`、`table-define.ts`）807 個 killed、5 個 survived：4 個是選填欄位清單的 `[]` 換成 `["Stryker was here"]`（等價），1 個是 money 型別的檢查鏈 `&&` 改成 `||`，只在型別已經回報錯誤時影響要不要繼續檢查。
+- 第一次只對新程式跑的分數是 89.86%：錯誤訊息沒有測試、編譯和檢查混在一起產生等價的 mutant。改成先檢查再編譯、拿掉多餘的判斷、斷言每個 diagnostic 的 message 之後是 98.40%。
+
+### review 之後的修正（W-03c1）
+
+照 owner 的 D371（落在不可能的組合裡的輸入是值域之外）和獨立 review 的意見修改（`33ad663a`）：enum 的成員檢查改用集合、define 加上工作量上限、oracle 的產生器補上 money 輸出、指向其他輸出的 deny、`-0` 和 number 的字面值、不可能的組合。
+
+| 執行 | 算 timeout 的分數 | 不算 timeout 的分數 | killed | timeout | survived | no coverage | errors | 時間 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| decision（`33ad663a`） | 92.99% | 92.25% | 6079 | 49 | 432 | 30 | 17 | 99 分 12 秒 |
+
+- 新程式 876 個 mutant，866 個 killed、10 個 survived。存活的有這幾類：
+  - enum 集合的快取（每次重建集合結果相同，只有速度不同；計時測試在 `*.slow.unit.test.ts`，不在 mutation 範圍）；
+  - 工作量計算裡 `+ 1` 改成 `- 1` 這類只改變數量、不改變結果的 mutant；
+  - 選填欄位清單的 `[]`；
+  - money 型別檢查鏈的 `&&`；
+  - 重新丟出非預期例外的條件。
+- 既有模組的結果和 W-03b1 最後一次逐項相同（killed 5213、timeout 49、survived 422、no coverage 30、errors 17）。
+- 決策圖改前改後的比較重跑一次：1,954 份定義、51,764 項，0 項不同。
+- 大 enum：300,000 個值、一格列出全部的值，修正前 define 要 59.05 秒，修正後不到 1 秒（`table-budget.slow.unit.test.ts`）。

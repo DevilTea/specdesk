@@ -1,7 +1,7 @@
 // bedrock/expression 的序列化型別（D306、D307、D310；實驗性 API）。
 // 名詞（有型別的定義）、公式（Formula）和判斷（Predicate）共用同一套 Expression：Predicate 是回傳 Boolean 的 Expression。
 import type { DiagnosticBase } from '../core/diagnostic'
-import type { BooleanScalarType, DecimalScalarType, EnumScalarType, IntegerScalarType, MoneyScalarType } from '../core/scalar'
+import type { BooleanScalarType, DecimalScalarType, EnumScalarType, IntegerScalarType, MoneyScalarType, ScalarRange } from '../core/scalar'
 import type { SourcePath } from '../core/types'
 import type { Unit } from '../core/unit'
 
@@ -16,10 +16,8 @@ export type ExpressionRoundingMode = 'half-up' | 'half-even' | 'down' | 'up' | '
  */
 export type ExpressionUnit = Unit
 
-/** 數值型別在 core 的純量型別上加的欄位：範圍（十進位字串）和單位。 */
-export interface ExpressionNumericRefinement {
-	min?: string
-	max?: string
+/** 數值型別在 core 的純量型別上加的欄位：core 的範圍（十進位字串）和單位。 */
+export interface ExpressionNumericRefinement extends ScalarRange {
 	unit?: ExpressionUnit
 }
 

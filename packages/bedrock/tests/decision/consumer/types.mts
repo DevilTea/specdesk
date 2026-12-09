@@ -1,6 +1,6 @@
 /* eslint-disable import/no-duplicates -- a separate negative import verifies a removed name */
-import type { DecisionAnalysisReport, DecisionComparisonReport, DecisionDefinition, FlattenReport, OptimizationReport, ValidatedDecisionDefinition } from 'bedrock/decision'
-import { analyzeDecision, compareDecisions, defineDecision, evaluateDecision, flattenDecision, getDecisionGraph, getDecisionPaths, inspectDecision, optimizeDecision, traceDecision } from 'bedrock/decision'
+import type { DecisionAnalysisReport, DecisionComparisonReport, DecisionDefinition, DecisionTable, DecisionTableMatchResult, DefineDecisionTableResult, FlattenReport, OptimizationReport, ValidatedDecisionDefinition, ValidatedDecisionTable } from 'bedrock/decision'
+import { analyzeDecision, compareDecisions, DECISION_FORMAT_VERSION, defineDecision, defineDecisionTable, evaluateDecision, flattenDecision, getDecisionGraph, getDecisionPaths, inspectDecision, matchDecisionTable, optimizeDecision, traceDecision } from 'bedrock/decision'
 // @ts-expect-error D311 renamed createDefinition to defineDecision; the old name is not exported
 import { createDefinition } from 'bedrock/decision'
 
@@ -50,3 +50,23 @@ compareDecisions(definition, forged)
 flattenDecision(definition)
 // @ts-expect-error Raw definitions cannot be optimized.
 optimizeDecision(definition)
+
+const table = {
+	inputs: { total: { type: 'money', currency: 'TWD', scale: 0, min: '0' } },
+	outputs: { band: { type: 'enum', values: ['low', 'high'] } },
+	hitPolicy: 'unique',
+	rules: [{ id: 'low', when: { total: { lt: '1000' } }, then: { band: 'low' } }],
+} satisfies DecisionTable
+const tableChecked: DefineDecisionTableResult = defineDecisionTable(table)
+if (tableChecked.valid) {
+	const tableHandle: ValidatedDecisionTable = tableChecked.data
+	// @ts-expect-error A defined table snapshot cannot be mutated.
+	tableHandle.table.hitPolicy = 'first'
+	const matched: DecisionTableMatchResult = matchDecisionTable(tableHandle, { total: { type: 'money', currency: 'TWD', value: '1' } })
+	if (matched.success && matched.status === 'decided')
+		void matched.outputs.band
+}
+// @ts-expect-error Raw tables must not be matched.
+matchDecisionTable(table, {})
+const version: number = DECISION_FORMAT_VERSION
+void version
