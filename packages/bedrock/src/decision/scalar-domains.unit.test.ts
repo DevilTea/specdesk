@@ -4,7 +4,7 @@ import Ajv2020 from 'ajv/dist/2020.js'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { fromUnits } from '../core/lattice'
-import { analyzeDecision, decisionSchema, defineDecision, evaluateDecision, inspectDecision } from './index'
+import { analyzeDecision, compareDecisions, decisionSchema, defineDecision, evaluateDecision, inspectDecision } from './index'
 import { belongs, checkInputs } from './runtime-values'
 import { solve } from './solver'
 
@@ -398,5 +398,56 @@ describe('decimal definitions against their integer-unit rewrite', () => {
 					.toEqual(b.success ? b.output : b.diagnostics.map(item => item.code))
 			}
 		}), { numRuns: 120, seed: 20261209 })
+	})
+})
+
+describe('comparison and verification with decimal and money domains', () => {
+	it('compares definitions only when their decimal and money domains match exactly', () => {
+		const threshold = (domain: DecisionScalarDomain, value: DecisionLiteral): DecisionDefinition => ({
+			inputs: { x: domain },
+			output: domain,
+			entry: 'check',
+			nodes: { check: { kind: 'branch', cases: [{ condition: compare('gte', input('x'), value), then: 'same' }], fallback: 'same' }, same: { kind: 'result', value: input('x') } },
+		})
+		const status = (a: DecisionDefinition, b: DecisionDefinition) => compareDecisions(valid(a), valid(b)).status
+		expect(status(threshold(decimal(2), d('1')), threshold(decimal(2), d('2'))))
+			.toBe('equivalent')
+		expect(status(threshold(money(0), m('1')), threshold(money(0), m('5'))))
+			.toBe('equivalent')
+		expect(status(threshold(decimal(2), d('1')), threshold(decimal(1), d('1'))))
+			.toBe('incompatible')
+		expect(status(threshold(money(0), m('1')), threshold(money(1), m('1'))))
+			.toBe('incompatible')
+		expect(status(threshold(money(0), m('1')), threshold(money(0, 'USD'), m('1', 'USD'))))
+			.toBe('incompatible')
+		expect(status(threshold(decimal(0), d('1')), threshold({ type: 'integer' }, i('1'))))
+			.toBe('incompatible')
+		// 同一個值域、不同的輸出：找到格點上的見證。
+		expect(compareDecisions(valid(identity(money(2))), valid({ ...identity(money(2)), nodes: { end: { kind: 'result', value: m('0') } } })))
+			.toMatchObject({ status: 'different' })
+	})
+
+	it('finds money outputs that fall between the output lattice points', () => {
+		expect(codes(identity(money(2), money(0))))
+			.toEqual(['DECISION_NOT_TOTAL'])
+		expect(codes(identity(money(0), money(2))))
+			.toEqual([])
+	})
+
+	it('merges lattice requirements of equal values: the coarser lattice wins, the finer exclusion wins', () => {
+		const x = { variable: 0 }
+		const y = { variable: 1 }
+		const sat = (formula: Formula) => solve({ variables: [decimal(1), decimal(2)], formula })
+		// x = y 而且 y > 0.05：兩個都要在 0.1 的格點上，最小是 0.1。
+		expect(sat({ op: 'and', args: [{ op: 'eq', left: x, right: y }, { op: 'lt', left: d('0.05'), right: y }] }))
+			.toEqual({ status: 'sat', witness: [d('0.1'), d('0.1')] })
+		// y 不在 0.1 的格點上、也不在整數上，而且 y ≥ 0：最小是 0.01。
+		expect(sat({ op: 'and', args: [{ op: 'not', arg: { op: 'integral', term: y, scale: 1 } }, { op: 'not', arg: { op: 'integral', term: y, scale: 0 } }, { op: 'lte', left: d('0'), right: y }] }))
+			.toMatchObject({ status: 'sat', witness: [{}, d('0.01')] })
+		// y 從 0.1 開始、不在 0.1 的格點上：下一格是 0.11，不會退回 0.09。
+		expect(sat({ op: 'and', args: [{ op: 'not', arg: { op: 'integral', term: y, scale: 1 } }, { op: 'lte', left: d('0.1'), right: y }] }))
+			.toMatchObject({ status: 'sat', witness: [{}, d('0.11')] })
+		expect(sat({ op: 'and', args: [{ op: 'eq', left: x, right: y }, { op: 'not', arg: { op: 'integral', term: y, scale: 1 } }] }))
+			.toEqual({ status: 'unsat' })
 	})
 })
