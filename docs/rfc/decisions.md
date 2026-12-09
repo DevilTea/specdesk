@@ -446,7 +446,7 @@
 
 ## 2026-12-09（owner 確認 W-03 設計第三版的問題和確認項）
 
-背景：[W-03 設計第三版](research/w03-design-v3.md)整理了 RFC 裡留給 W-03 設計的 31 處〔待討論〕，推不出來的選擇列成九個問題（Q1–Q9）和四個確認項（C1–C4）。owner 在對話中選了每一題的建議選項，只有 Q6（單位）選了量綱分析，沒有選建議的「只支援幣別」，並補充了單位的規則。設計第三版的推得照這些決定寫進各章（W-03r）。
+背景：[W-03 設計第三版](research/w03-design-v3.md)整理了 RFC 裡留給 W-03 設計的 31 處〔待討論〕，推不出來的選擇列成九個問題（Q1–Q9）和四個確認項（C1–C4）。owner 在對話中選了每一題的建議選項，只有 Q6（單位）選了量綱分析，沒有選建議的「只支援幣別」，並補充了單位的規則。設計第三版的推得照這些決定寫進各章（W-03r）。量綱分析帶出的 MCP 單位寫法，owner 同一天另外回答（D367）。
 
 | # | 決定 | 章節 |
 | --- | --- | --- |
@@ -463,6 +463,7 @@
 | D364 | W-03 的拆分和順序（C2）：W-03r → W-03b1 → W-03c1 → W-03c2 → W-03d → W-03e → W-03f → W-03g1 → W-03h1 → W-03b2 → W-03b3 → W-03g2 → W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j，照單線規則一次一個 PR；交接的核心（W-03h1）只需要 W-03g1，排在證明和 PBT 之前，讓證明和 PBT 的 API 在格式被實際用過之後才定。移動：多節點豁免從 W-03g 移到 W-03h2（Decision 的種類原本就隨 P1-16 加上）；範例資料以名詞當型別從 W-03f 移到 W-03d；唯讀的試算工具從 W-03g 移到 W-03d（決策表在 W-03e、例子列在 W-03f 才加進試算和遞移的 Impact）；決策表的 mutant 放在 W-03c2，W-03b3 只做 expression 的部分。新增 W-03r（確認紀錄的文件 PR，比照 F-00r） | [plan/phase-1](../plan/phase-1.md) |
 | D365 | 第 1 階段結束條件 3 的兩張決策表（`project-state-ops.json`、`git-failure.json`）照 SpecDesk 的決策表格式改寫（C3）：表格自己寫的 domain 改成名詞（`projectOperation`、`gitOperation`、`gitSignal`），輸出直接寫 enum 型別，規則 ID 改成 `key`（例如 `read@configuring` 改成 `readConfiguring`、`R1-nonff` 改成 `r1NonFastForward`），原本的 `source` 文字搬到規則的 `why`。改寫後缺口、矛盾、到不了的規則和 guard 的結果要和改寫前一致（涵蓋的組合相同）。理由：決策表的輸入欄一律指向定義（11 §8〔共識：D343〕「條件用 ID 引用名詞、公式、Predicate 和 Lifecycle 元素」），沒有表格自己寫的 domain | [11](domains/11-semantic-spec.md)、[plan/phase-1](../plan/phase-1.md) |
 | D366 | 修訂 D332（C4）：schema 政策裡 `schemaVersion` 對應的是 SpecDesk 的結構化內文格式（決策表、公式、Predicate、例子表、Lifecycle 元素）；`bedrock/expression`、`bedrock/decision` 的格式各自匯出版本號，是編譯器的目標，bedrock 的格式改了只改編譯器，不是 Workspace 的 schema 改變。物件本身不帶版本照舊；第一次公開發佈前 `schemaVersion` 維持 1（D112）。理由：D343 之後 Workspace 存 SpecDesk 自己的格式，而且 D343 寫明「bedrock 的格式演進不等於 Workspace 的 schema 改變」，和 D332 的「每個 `schemaVersion` 對應哪一版 bedrock 格式」衝突 | [11](domains/11-semantic-spec.md)、[26](cross-cutting/26-packaging-migration.md)、[28](cross-cutting/28-release-snapshot.md) |
+| D367 | MCP 的單位寫法（D359 的開放項目，選設計第三版 Q6 的 (a)）：MCP 的輸入接受物件（`{ "kg": -1 }`），也接受字串（`"1/kg"`、`"kg*m/s^2"`）；字串用 `*` 相乘、`^` 寫指數，最多一個 `/`，`/` 後面都是分母。輸出用正規形式，分子、分母各依碼位排序；money 顯示成幣別在前（`TWD/kg`）。單位名稱不能有空白、`*`、`/`、`^` 和括號。存放的形式照舊是物件（D359）。理由：讀起來和平常寫單位的方式相同，Agent 寫起來比物件短；存放只有一種寫法，字串只在輸入和輸出的邊界轉換（和 D324 的片段陣列相同的做法） | [11](domains/11-semantic-spec.md)、[plan/phase-1](../plan/phase-1.md) |
 
 ## 既有、可以重用的決策
 
