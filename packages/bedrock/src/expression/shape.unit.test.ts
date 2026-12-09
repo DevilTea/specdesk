@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { defineExpression } from './definition'
 import { checkExpressionShape } from './shape'
 
-// 只檢查形狀的入口：不讀引用和型別（W-03b1 驗收第 5 點）。
+// 只檢查形狀的入口：不讀引用和型別\uFF08W-03b1 驗收第 5 點\uFF09。
 function codes(input: unknown, kind?: Parameters<typeof checkExpressionShape>[1]) {
 	const result = checkExpressionShape(input, kind)
 	return result.valid ? [] : result.diagnostics.map(item => [item.code, item.path])

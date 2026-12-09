@@ -18,7 +18,8 @@ R0 的語意已經接受；這份文件記錄接受的具體 JSON 寫法。schem
 
 - 值域：`{type:'decimal',scale}`、`{type:'money',currency,scale}`。`scale` 是 0 到 18 的整數，`currency` 是三個大寫英文字母。值是 `10^-scale` 的整數倍，也就是格點上的值；money 另外帶幣別。
 - 字面值：`{type:'decimal',value}`、`{type:'money',currency,value}`，`value` 的文法和 number 相同。
-- 成員資格依數學上的值判斷：decimal 值域接受 integer、number、decimal 字面值裡落在格點上的值（`"1.50"` 屬於 scale 1）；money 值域只接受同幣別、落在格點上的 money 字面值。integer 和 number 值域不接受 money。
+- 成員資格依數學上的值判斷（D369）：decimal 值域接受 integer、number、decimal 字面值裡落在格點上的值（`"1.50"` 屬於 scale 1）；money 值域只接受同幣別、落在格點上的 money 字面值。integer 和 number 值域不接受 money。
+- 輸出的型別照值域（D369）：decimal 值域收到 integer 或 number 的值時，輸出寫成 `{type:'decimal'}`，值的寫法照舊；既有的值域照原樣回傳。
 - 幣別：money 和其他數值（包括不同幣別的 money）不能比較、不能流進對方的值域（呼叫的引數、結果、record 欄位），在定義時以 `CURRENCY_MISMATCH` 拒絕。不帶幣別的數值之間照舊可以比較。
 - 格點上的推理：solver 只在格點上找值，例如 scale 0 的 `x > 999` 和 `x < 1000` 沒有解，scale 2 時有解（`999.01`）。值流進格點更粗的值域時（例如 scale 2 的輸入當成 scale 1 的輸出），structure 檢查記下 `lattice` 的 narrowing obligation（integer 值域照舊是 `integrality`），強制驗證找得到見證時回報 `DECISION_NOT_TOTAL`。
 - 單位不進 decision：值域只有格點和幣別，單位的檢查在 `bedrock/expression`。

@@ -2,7 +2,7 @@ import type { DeepReadonly, SourcePath } from '../core/types'
 import type { Unit } from '../core/unit'
 import type { ExpressionComparisonSite, ExpressionDefinition, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionFormula, ExpressionLimits, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { divideUnits, formatUnit, multiplyUnits, sameUnit } from '../core/unit'
-import { writtenScale } from './arithmetic'
+import { exact } from './arithmetic'
 import { diagnostic, readLimits, readShape } from './shape'
 
 /** 靜態型別：數值統一成 number，帶整數旗標、小數位數、幣別和單位（沒有單位是無量綱）。 */
@@ -30,7 +30,7 @@ export interface CompiledExpression {
 	readonly dependencies: ExpressionDependencies
 	/** 公式和 Predicate 依「被引用的先」排好的順序（`formula:<名稱>`、`predicate:<名稱>`）。 */
 	readonly order: readonly string[]
-	/** 每個比較的位置，依 path 排序。 */
+	/** 每個比較的位置，依文件順序排序。 */
 	readonly comparisons: readonly ExpressionComparisonSite[]
 }
 
@@ -114,7 +114,7 @@ function literalType(literal: ExpressionLiteral): StaticType {
 		case 'enum':
 			return { kind: 'enum', values: [literal.value] }
 		default:
-			return withUnit({ kind: 'number', integer: literal.type === 'integer', scale: writtenScale(literal.value), ...(literal.type === 'money' ? { currency: literal.currency } : {}) }, literal.unit)
+			return withUnit({ kind: 'number', integer: literal.type === 'integer', scale: exact(literal.value).scale, ...(literal.type === 'money' ? { currency: literal.currency } : {}) }, literal.unit)
 	}
 }
 
@@ -469,7 +469,19 @@ function referenceOrder(definition: ExpressionDefinition): { order: readonly str
 	return { order, blocked: [...remaining].sort(), cyclic }
 }
 
-const pathKey = (path: SourcePath): string => JSON.stringify(path)
+/**
+ * 依文件順序比較兩個 path：逐段比較，索引照數字大小（`args` 的 2 在 10 前面），名稱照字串；前綴排在前面。同一個位置
+ * 的段落一定同型別（同一個物件的 key 或同一個陣列的索引），不會數字和字串互比。
+ */
+function documentOrder(a: SourcePath, b: SourcePath): number {
+	for (let index = 0; index < Math.min(a.length, b.length); index++) {
+		const x = a[index]!
+		const y = b[index]!
+		if (x !== y)
+			return typeof x === 'number' ? x - (y as number) : x < y ? -1 : 1
+	}
+	return a.length - b.length
+}
 
 /**
  * 檢查名詞、公式和 Predicate 的形狀、引用、型別、幣別和單位，成功時回傳不可變的 handle。錯誤全部列出；超過上限時回傳
@@ -501,7 +513,7 @@ export function defineExpression(input: unknown, options: { limits?: Partial<Exp
 	if (issues.length)
 		return { valid: false, diagnostics: issues }
 	const comparisons = Object.freeze(context.comparisons
-		.sort((a, b) => pathKey(a.path) < pathKey(b.path) ? -1 : 1)
+		.sort((a, b) => documentOrder(a.path, b.path))
 		.map(site => Object.freeze({ ...site, path: Object.freeze([...site.path]) })))
 	const handle = Object.freeze({ definition }) as unknown as ValidatedExpressionDefinition
 	handles.set(handle, Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: dependencies(context, order), order, comparisons }))
@@ -514,7 +526,7 @@ export function getExpressionDependencies(handle: ValidatedExpressionDefinition)
 }
 
 /**
- * 每個比較的位置（`eq`、`neq`、`gt`、`gte`、`lt`、`lte`），依 path 排序；邊界覆蓋用。數值比較附上兩邊較細的 scale。
+ * 每個比較的位置（`eq`、`neq`、`gt`、`gte`、`lt`、`lte`），依文件順序（path 逐段比較，索引照數字大小）排序；邊界覆蓋用。數值比較附上兩邊較細的 scale。
  */
 export function getExpressionComparisons(handle: ValidatedExpressionDefinition): readonly ExpressionComparisonSite[] | undefined {
 	return getCompiled(handle)?.comparisons

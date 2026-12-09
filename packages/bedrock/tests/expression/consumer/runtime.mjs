@@ -4,7 +4,7 @@ function assert(condition, message) {
 	if (!condition)
 		throw new Error(message)
 }
-const expected = ['DEFAULT_EXPRESSION_LIMITS', 'EXPRESSION_FORMAT_VERSION', 'checkExpressionShape', 'defineExpression', 'evaluateExpression', 'expressionValueSchema', 'formatExpressionUnit', 'getExpressionComparisons', 'getExpressionDependencies', 'normalizeExpressionUnit', 'proveExpression']
+const expected = ['DEFAULT_EXPRESSION_LIMITS', 'EXPRESSION_FORMAT_VERSION', 'canonicalExpressionDecimal', 'checkExpressionShape', 'defineExpression', 'evaluateExpression', 'expressionValueSchema', 'formatExpressionUnit', 'getExpressionComparisons', 'getExpressionDependencies', 'normalizeExpressionUnit', 'proveExpression']
 assert(JSON.stringify(Object.keys(api)
 	.sort()) === JSON.stringify(expected), `Unexpected public exports: ${Object.keys(api)}`)
 const money = value => ({ literal: { type: 'money', currency: 'TWD', value } })

@@ -8,13 +8,22 @@ export type UnitParseResult
 	= | { readonly ok: true, readonly unit?: Unit }
 		| { readonly ok: false, readonly message: string }
 
-// 名稱不能有空白（包括換行和 NEL）、運算子 `*` `/` `^` 和括號；名稱也不能是 `1`（`1/kg` 的 `1` 是空的分子）。
+// 名稱不能讀成文法、數字或別的名稱（D367、D370）：
+// - 不能有空白（包括換行和 NEL）、運算子 `*` `/` `^` 和括號，NFKC 之後也不能有（例如全形的括號）；
+// - 不能有看不見的字元（Unicode 類別 Cf）和常見的運算子相似字（∕ ⁄ × ÷ · ⋅）；
+// - 不能像數字：開頭不能是數字（任何 Nd）、`+`、`-`、`.`。`1/kg` 的 `1` 因此不會是名稱。
+// Cf 和 Nd 要 u 旗標，用字串建 RegExp：Stryker 對 regex 字面值產生的 mutant 在 u 模式下可能不合法，整個檔案就無法載入。
 const forbidden = /[\s\u0085*/^()[\]{}]/u
+// eslint-disable-next-line prefer-regex-literals -- 理由見上面：避免 Stryker 產生不合法的 u 模式 regex。
+const invisible = new RegExp('\\p{Cf}', 'u')
+const lookalikes = /[\u2215\u2044\u00D7\u00F7\u00B7\u22C5]/
+// eslint-disable-next-line prefer-regex-literals -- 同上。
+const numberLike = new RegExp('^[\\p{Nd}+\\-.]', 'u')
 const exponentText = /^-?[1-9]\d*$/u
 
 /** 單位名稱是否合法（不檢查 NFC；存放的名稱另外要求已經是 NFC）。 */
 export function isUnitName(name: string): boolean {
-	return name.length > 0 && name !== '1' && !forbidden.test(name)
+	return name.length > 0 && !forbidden.test(name) && !forbidden.test(name.normalize('NFKC')) && !invisible.test(name) && !lookalikes.test(name) && !numberLike.test(name)
 }
 
 function byCodePoint(a: string, b: string): number {

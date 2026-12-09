@@ -3,10 +3,10 @@ import type { SourcePath } from '../core/types'
 import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { ExpressionComparisonRecord, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionItemResult, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionScalarType } from './types'
-import { intervalContains } from '../core/lattice'
-import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract, writtenScale } from './arithmetic'
+import { intervalContains, onLattice } from '../core/lattice'
+import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
-import { INTEGER, NUMBER } from './shape'
+import { digitCount, NUMBER } from './shape'
 
 type Value
 	= | { kind: 'number', value: Exact }
@@ -43,17 +43,17 @@ function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath,
 		case 'enum':
 			return typeof raw === 'string' && type.values.includes(raw) ? { kind: 'enum', value: raw } : diagnostic('INPUT_INVALID', path, `Expected one of ${type.values.join(', ')}`)
 		default: {
-			const integer = type.type === 'integer'
-			if (typeof raw !== 'string' || !(integer ? INTEGER : NUMBER).test(raw))
+			// 依數學上的值判斷是否在格點上（D369）：scale 2 的 `"1.250"` 和 `"1.25"` 相同，integer 也接受 `"2.0"`。
+			if (typeof raw !== 'string' || !NUMBER.test(raw))
 				return diagnostic('INPUT_INVALID', path, 'Expected a decimal string')
-			if (raw.replace(/[-.]/g, '').length > maxDigits)
+			if (digitCount(raw) > maxDigits)
 				return diagnostic('EVALUATION_LIMIT', path, `A value has more than ${maxDigits} digits`, 'incomplete')
 			const scale = type.type === 'integer' ? 0 : type.scale
-			if (writtenScale(raw) > scale)
+			if (!onLattice(raw, scale))
 				return diagnostic('INPUT_INVALID', path, `Expected at most ${scale} fraction digits`)
 			if (!intervalContains(rangeOf(type), raw))
 				return diagnostic('INPUT_OUT_OF_RANGE', path, `Expected a value from ${type.min ?? '-∞'} to ${type.max ?? '∞'}`)
-			return { kind: 'number', value: exact(raw, integer) }
+			return { kind: 'number', value: exact(raw) }
 		}
 	}
 }

@@ -25,15 +25,14 @@ describe('type shapes', () => {
 		[{ type: 'integer', scale: 0 }, 'SHAPE_INVALID [] Invalid integer type'],
 		[{ type: 'integer', min: 'a' }, 'NUMBER_INVALID ["min"] Expected a decimal string'],
 		[{ type: 'integer', max: 1 }, 'NUMBER_INVALID ["max"] Expected a decimal string'],
-		[{ type: 'integer', min: '0.5' }, 'NUMBER_INVALID ["min"] Expected a decimal string'],
+		[{ type: 'integer', min: '0.5' }, 'SCALE_MISMATCH ["min"] The bound has more fraction digits than the scale'],
 		[{ type: 'integer', min: '2', max: '1' }, 'RANGE_INVALID [] min is greater than max'],
 		[{ type: 'decimal' }, 'SHAPE_INVALID [] Invalid decimal type'],
 		[{ type: 'decimal', scale: 19 }, 'SHAPE_INVALID ["scale"] Expected an integer scale from 0 to 18'],
 		[{ type: 'decimal', scale: 1, min: '0.05' }, 'SCALE_MISMATCH ["min"] The bound has more fraction digits than the scale'],
 		[{ type: 'decimal', scale: 1, max: '0.05' }, 'SCALE_MISMATCH ["max"] The bound has more fraction digits than the scale'],
-		// 前一項不合法時不再檢查下一項。
-		[{ type: 'decimal', scale: 1, min: 'x', max: '0.55' }, 'NUMBER_INVALID ["min"] Expected a decimal string'],
-		[{ type: 'decimal', scale: 1, min: '2', max: '1.55' }, 'RANGE_INVALID [] min is greater than max'],
+		// 兩端不合法時不再比較大小。
+		[{ type: 'decimal', scale: 1, min: '2', max: '1.55' }, 'SCALE_MISMATCH ["max"] The bound has more fraction digits than the scale'],
 		[{ type: 'decimal', scale: 99, min: 'x' }, 'SHAPE_INVALID ["scale"] Expected an integer scale from 0 to 18'],
 		[{ type: 'decimal', scale: 1, min: '0.15', unit: {} }, 'SCALE_MISMATCH ["min"] The bound has more fraction digits than the scale'],
 		[{ type: 'money', currency: 'TWD' }, 'SHAPE_INVALID [] Invalid money type'],
@@ -53,10 +52,27 @@ describe('type shapes', () => {
 		[{ type: 'list', fields: { a: { type: 'boolean' } }, maxItems: 1.5 }, 'SHAPE_INVALID [] Expected a list with fields and an optional maxItems'],
 		[{ type: 'list', fields: { a: { type: 'boolean' } }, extra: 1 }, 'SHAPE_INVALID [] Expected a list with fields and an optional maxItems'],
 		[{ type: 'list' }, 'SHAPE_INVALID [] Expected a list with fields and an optional maxItems'],
+		[{ type: 'enum', values: [' '] }, 'SHAPE_INVALID [] Invalid enum type'],
 		[{ type: 'text' }, 'SHAPE_INVALID [] Invalid text type'],
 	])('rejects the type %j', (input, expected) => {
 		expect(shape(input, 'type'))
 			.toEqual([expected])
+	})
+
+	it('checks both bounds before comparing them', () => {
+		expect(shape({ type: 'decimal', scale: 1, min: 'x', max: '0.55' }, 'type'))
+			.toEqual(['NUMBER_INVALID ["min"] Expected a decimal string', 'SCALE_MISMATCH ["max"] The bound has more fraction digits than the scale'])
+		// 依數學上的值判斷（D369）：寫了結尾的零也在格點上。
+		for (const input of [{ type: 'decimal', scale: 1, min: '0.50', max: '1.000' }, { type: 'integer', min: '-5.0', max: '7.00' }, { type: 'money', currency: 'TWD', scale: 0, max: '100.0' }]) {
+			expect(shape(input, 'type'), JSON.stringify(input))
+				.toBe('valid')
+		}
+		expect(shape({ type: 'integer', max: '9'.repeat(4) }, 'type', { maxDigits: 3 }))
+			.toEqual(['DEFINITION_LIMIT [] The definition exceeds its node or depth limit (incomplete)'])
+		expect(shape({ type: 'integer', min: '-999.0' }, 'type', { maxDigits: 3 }))
+			.toEqual(['DEFINITION_LIMIT [] The definition exceeds its node or depth limit (incomplete)'])
+		expect(shape({ type: 'integer', min: '-999' }, 'type', { maxDigits: 3 }))
+			.toBe('valid')
 	})
 
 	it('accepts the boundaries of each rule', () => {
@@ -458,7 +474,7 @@ describe('evaluation diagnostics', () => {
 	}
 
 	it('reports every input problem with its path and message', () => {
-		expect(run(inputsDefinition, { flag: 'yes', level: 'c', count: '1.0', rate: '1.25', price: '-1', lines: 'x', extra: 1 }))
+		expect(run(inputsDefinition, { flag: 'yes', level: 'c', count: '1e1', rate: '1.25', price: '-1', lines: 'x', extra: 1 }))
 			.toEqual([
 				'INPUT_UNEXPECTED ["extra"] Unknown noun "extra"',
 				'INPUT_INVALID ["flag"] Expected a boolean',
@@ -491,6 +507,11 @@ describe('evaluation diagnostics', () => {
 			expect(run(inputsDefinition, raw))
 				.toEqual(['INPUT_INVALID [] Expected an object of noun values'])
 		}
+		// 依數學上的值判斷（D369）：結尾多寫的零不影響是否在格點上。
+		expect(run(inputsDefinition, { count: '2.0', rate: '1.20', price: '9.990' }))
+			.toEqual({ formulas: {}, predicates: {} })
+		expect(run(inputsDefinition, { count: '2.5', rate: '1.25' }))
+			.toEqual(['INPUT_INVALID ["count"] Expected at most 0 fraction digits', 'INPUT_INVALID ["rate"] Expected at most 1 fraction digits'])
 		// 範圍的兩端都是閉的。
 		expect(run(inputsDefinition, { flag: true, level: 'a', count: '-5', rate: '9.5', price: '100', lines: [] }))
 			.toEqual({ formulas: {}, predicates: {} })

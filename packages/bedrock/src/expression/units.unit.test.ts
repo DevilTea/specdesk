@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { defineExpression } from './definition'
 import { evaluateExpression } from './evaluation'
 
-// 數值型別帶量綱（D359，11 §2）：單位的指數是型別的一部分，只做型別檢查，值照舊是精確的十進位。
+// 數值型別帶量綱\uFF08D359，11 §2\uFF09：單位的指數是型別的一部分，只做型別檢查，值照舊是精確的十進位。
 const nouns = {
 	parcelWeight: { type: { type: 'decimal', scale: 3, unit: { kg: 1 } } },
 	packagingWeight: { type: { type: 'decimal', scale: 0, unit: { g: 1 } } },
@@ -32,7 +32,7 @@ function predicate(value: unknown): string[] {
 
 describe('unit type checking', () => {
 	it('multiplies and divides units by adding and subtracting exponents', () => {
-		// 公斤 × 每公斤的運費：單位抵銷，結果是 TWD。
+		// 公斤 \u00D7 每公斤的運費：單位抵銷，結果是 TWD。
 		expect(formula({ type: 'money', currency: 'TWD', scale: 3 }, { op: 'mul', args: [noun('parcelWeight'), noun('feePerKg')] }))
 			.toEqual([])
 		expect(formula({ type: 'decimal', scale: 2, unit: { m: 1, s: -1 } }, { op: 'div', args: [noun('distance'), noun('duration')], scale: 2, rounding: 'half-even' }))
@@ -75,7 +75,7 @@ describe('unit type checking', () => {
 			.toEqual([])
 	})
 
-	it('has no implicit conversion: kg + g is rejected, ÷ 1000 g/kg gives kg', () => {
+	it('has no implicit conversion: kg + g is rejected, \u00F7 1000 g/kg gives kg', () => {
 		const kgType = { type: 'decimal', scale: 3, unit: kg }
 		expect(formula(kgType, { op: 'add', args: [noun('parcelWeight'), noun('packagingWeight')] }))
 			.toEqual(['UNIT_MISMATCH'])
@@ -140,7 +140,7 @@ describe('unit type checking', () => {
 
 	it('rejects malformed units on types and literals', () => {
 		const typeWith = (unit: unknown, type = 'decimal') => defineExpression({ nouns: { x: { type: { type, scale: 0, ...(type === 'money' ? { currency: 'TWD' } : {}), unit } } } })
-		for (const unit of [{}, { kg: 0 }, { kg: 1.5 }, { 1: 1 }, { 'k g': 1 }, { é: 1 }, 'kg', [], null]) {
+		for (const unit of [{}, { kg: 0 }, { kg: 1.5 }, { 1: 1 }, { 'k g': 1 }, { e\u0301: 1 }, 'kg', [], null]) {
 			expect(typeWith(unit), JSON.stringify(unit))
 				.toMatchObject({ valid: false, diagnostics: [{ code: 'UNIT_INVALID', path: ['nouns', 'x', 'type', 'unit'] }] })
 		}
@@ -165,7 +165,7 @@ describe('unit type checking', () => {
 	})
 })
 
-// 同一份定義去掉單位後，求值的結果逐項相同：單位只是型別檢查（D359 第 5 點）。
+// 同一份定義去掉單位後，求值的結果逐項相同：單位只是型別檢查\uFF08D359 第 5 點\uFF09。
 function strip(value: unknown): unknown {
 	if (Array.isArray(value))
 		return value.map(strip)
@@ -183,7 +183,7 @@ describe('units do not change values', () => {
 		c: { type: { type: 'decimal', scale: 0, unit: { s: 1 } } },
 		d: { type: { type: 'integer' } },
 	}
-	// 依型別產生運算式：單位是 kg^i·s^j，每個節點照目標單位挑子節點（乘除把目標拆成兩個單位），所以產生的定義大多合法；
+	// 依型別產生運算式：單位是 kg^i\u00B7s^j，每個節點照目標單位挑子節點\uFF08乘除把目標拆成兩個單位\uFF09，所以產生的定義大多合法；
 	// 偶爾故意換掉一個葉子的單位，讓不合法的定義也出現。用 seed 建樹，結果是決定性的。
 	function generate(seed: number): ExpressionPredicate {
 		let state = seed >>> 0
@@ -231,7 +231,7 @@ describe('units do not change values', () => {
 			const definition = { nouns: leafNouns, predicates: { p: { predicate: predicateNode } } }
 			const withUnits = defineExpression(definition)
 			const withoutUnits = defineExpression(strip(definition))
-			// 去掉單位不會讓定義變得不合法；帶單位時不合法的（UNIT_MISMATCH 等）略過。
+			// 去掉單位不會讓定義變得不合法；帶單位時不合法的\uFF08UNIT_MISMATCH 等\uFF09略過。
 			expect(withoutUnits.valid || !withUnits.valid)
 				.toBe(true)
 			if (!withUnits.valid || !withoutUnits.valid)

@@ -3,7 +3,7 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { divideUnits, formatUnit, invertUnit, isUnitName, multiplyUnits, parseUnit, sameUnit, storedUnitProblem } from './unit'
 
-// 單位的代數、正規化和格式化（D359、D367，11 §2）。
+// 單位的代數、正規化和格式化\uFF08D359、D367，11 §2\uFF09。
 function unit(input: unknown): Unit | undefined {
 	const result = parseUnit(input)
 	if (!result.ok)
@@ -14,7 +14,7 @@ const rejected = (input: unknown): boolean => !parseUnit(input).ok
 
 describe('unit names', () => {
 	it('accepts author-defined names and rejects the reserved characters and 1', () => {
-		for (const name of ['kg', 'g', '箱', '件', '點數', 'Mm', 'mm', 'm²', 'TWD', 'a-b', 'a.b', 'é']) {
+		for (const name of ['kg', 'g', '箱', '件', '點數', 'Mm', 'mm', 'm²', 'TWD', 'a-b', 'a.b', 'é', 'kg2', 'k-1']) {
 			expect(isUnitName(name), name)
 				.toBe(true)
 		}
@@ -22,8 +22,41 @@ describe('unit names', () => {
 			expect(isUnitName(name), JSON.stringify(name))
 				.toBe(false)
 		}
-		expect(isUnitName('10'))
-			.toBe(true)
+	})
+
+	it('rejects names that read as grammar, numbers or other names (D370)', () => {
+		const cases: [string, string][] = [
+			['k\u200Bg', 'zero width space (Cf)'],
+			['\u2060kg', 'word joiner (Cf)'],
+			['kg\u00AD', 'soft hyphen (Cf)'],
+			['k\uFF0Ag', 'fullwidth asterisk, NFKC *'],
+			['k\uFF0Fg', 'fullwidth solidus, NFKC /'],
+			['k\uFF3Eg', 'fullwidth circumflex, NFKC ^'],
+			['\uFF08kg\uFF09', 'fullwidth parentheses, NFKC ()'],
+			['k\uFF3Bg', 'fullwidth bracket, NFKC ['],
+			['k\uFE5Bg', 'small curly bracket, NFKC {'],
+			['k\u2215g', 'division slash'],
+			['k\u2044g', 'fraction slash'],
+			['k\u00D7g', 'multiplication sign'],
+			['k\u00F7g', 'division sign'],
+			['k\u00B7g', 'middle dot'],
+			['k\u22C5g', 'dot operator'],
+			['10', 'starts with a digit'],
+			['2kg', 'starts with a digit'],
+			['\u0661kg', 'starts with an Arabic-Indic digit (Nd)'],
+			['\uFF11kg', 'starts with a fullwidth digit (Nd)'],
+			['+kg', 'starts with +'],
+			['-kg', 'starts with -'],
+			['.kg', 'starts with .'],
+		]
+		for (const [name, why] of cases) {
+			expect(isUnitName(name), why)
+				.toBe(false)
+		}
+		expect(parseUnit('k\u00D7g*s'))
+			.toEqual({ ok: false, message: 'Invalid unit factor "k\u00D7g"' })
+		expect(storedUnitProblem({ '2kg': 1 }))
+			.toBe('Invalid unit name "2kg"')
 	})
 })
 
@@ -47,7 +80,7 @@ describe('parseUnit', () => {
 			.toEqual({ kg: -1 })
 		expect(unit('kg^3/kg'))
 			.toEqual({ kg: 2 })
-		// 分大小寫：mm（毫米）和 Mm（百萬米）是不同的單位。
+		// 分大小寫：mm\uFF08毫米\uFF09和 Mm\uFF08百萬米\uFF09是不同的單位。
 		expect(unit('mm/Mm'))
 			.toEqual({ Mm: -1, mm: 1 })
 	})
@@ -66,12 +99,12 @@ describe('parseUnit', () => {
 			.toEqual({ kg: -1 })
 		expect(unit({ s: -2, kg: 1, m: 0 }))
 			.toEqual({ kg: 1, s: -2 })
-		// 分解寫法的 é（e + U+0301）和組合好的 é 是同一個單位，指數合併。
-		expect(unit({ é: 1, é: 1 }))
+		// 分解寫法的 é\uFF08e + U+0301\uFF09和組合好的 é 是同一個單位，指數合併。
+		expect(unit({ e\u0301: 1, é: 1 }))
 			.toEqual({ é: 2 })
-		expect(unit('é*é'))
+		expect(unit('e\u0301*é'))
 			.toEqual({ é: 2 })
-		expect(Object.keys(unit({ é: 1 })!))
+		expect(Object.keys(unit({ e\u0301: 1 })!))
 			.toEqual(['é'])
 		expect(Object.isFrozen(unit({ kg: 1 })))
 			.toBe(true)
@@ -105,7 +138,7 @@ describe('parseUnit', () => {
 	})
 
 	it('rejects malformed objects and other values', () => {
-		for (const input of [{ 1: 1 }, { 'k g': 1 }, { kg: 1.5 }, { kg: '1' }, { kg: Number.NaN }, { kg: 2 ** 53 }, { é: 2 ** 52, é: 2 ** 52 }, [], null, 1, true, undefined]) {
+		for (const input of [{ 1: 1 }, { 'k g': 1 }, { kg: 1.5 }, { kg: '1' }, { kg: Number.NaN }, { kg: 2 ** 53 }, { e\u0301: 2 ** 52, é: 2 ** 52 }, [], null, 1, true, undefined]) {
 			expect(rejected(input), JSON.stringify(input))
 				.toBe(true)
 		}
@@ -124,7 +157,7 @@ describe('parseUnit', () => {
 			['kg^9007199254740991*kg', 'Unit exponent is too large'],
 			[{ 'k g': 1 }, 'Invalid unit name "k g"'],
 			[{ kg: 0.5 }, 'Exponents are integers: "kg"'],
-			[{ é: 2 ** 52, é: 2 ** 52 }, 'Unit exponent is too large'],
+			[{ e\u0301: 2 ** 52, é: 2 ** 52 }, 'Unit exponent is too large'],
 		]
 		for (const [input, message] of cases) {
 			expect(parseUnit(input), JSON.stringify(input))
@@ -163,12 +196,12 @@ describe('formatUnit', () => {
 
 	it('sorts names by code point, not by UTF-16 code unit', () => {
 		// U+FFFD 的碼位小於 U+1F600，但 UTF-16 的代理對 0xD83D 小於 0xFFFD。
-		expect(formatUnit({ '\u{1F600}': 1, '�': 1 }))
-			.toBe('�*\u{1F600}')
+		expect(formatUnit({ '\u{1F600}': 1, '\uFFFD': 1 }))
+			.toBe('\uFFFD*\u{1F600}')
 		expect(formatUnit({ ab: 1, a: 1, B: 1 }))
 			.toBe('B*a*ab')
-		expect(Object.keys(unit({ '\u{1F600}': 1, '�': 1, 'a\u{1F600}': 1, 'a': 1 })!))
-			.toEqual(['a', 'a\u{1F600}', '�', '\u{1F600}'])
+		expect(Object.keys(unit({ '\u{1F600}': 1, '\uFFFD': 1, 'a\u{1F600}': 1, 'a': 1 })!))
+			.toEqual(['a', 'a\u{1F600}', '\uFFFD', '\u{1F600}'])
 	})
 })
 
@@ -192,14 +225,14 @@ describe('storedUnitProblem', () => {
 			.toBe('Exponents are nonzero integers: "kg"')
 		expect(storedUnitProblem({ 1: 1 }))
 			.toBe('Invalid unit name "1"')
-		expect(storedUnitProblem({ é: 1 }))
-			.toBe('Invalid unit name "é"')
+		expect(storedUnitProblem({ e\u0301: 1 }))
+			.toBe('Invalid unit name "e\u0301"')
 	})
 })
 
 // 性質測試：單位代數是交換、結合的，相消後是無量綱；物件和字串互轉後相同。
 const names = fc.oneof(
-	fc.constantFrom('kg', 'g', 'm', 's', 'Mm', 'mm', '箱', '件', '點數', 'é', '�', '\u{1F600}', 'TWD2'),
+	fc.constantFrom('kg', 'g', 'm', 's', 'Mm', 'mm', '箱', '件', '點數', 'é', '\uFFFD', '\u{1F600}', 'TWD2'),
 	fc.string({ minLength: 1, maxLength: 4 })
 		.filter(name => isUnitName(name) && name.normalize('NFC') === name),
 )

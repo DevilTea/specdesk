@@ -3,7 +3,7 @@ import type { EvaluationBudget } from './finite-inputs'
 import type { ResolvedStructure } from './structure'
 import type { DecisionDiagnostic, DecisionDiagnosticCode, DecisionExpression, DecisionLiteral, DecisionPredicate, SourcePath } from './types'
 import { predicateSteps } from './predicate'
-import { checkInputs, checkOutput } from './runtime-values'
+import { checkInputs, checkOutput, conformOutput } from './runtime-values'
 import { InspectionLimit, InvalidJson, snapshotJson } from './shape'
 
 type Scope = ResolvedStructure['root']
@@ -204,15 +204,16 @@ function execute(structure: ResolvedStructure, raw: unknown, options: EngineOpti
 			const path = [...scope.path, 'nodes', nodeName]
 			emit(frame, path, { kind: 'node-entered' })
 			if (node.kind === 'result') {
-				const value = yield* request(expression(frame, node.value, [...path, 'value']))
+				const raw = yield* request(expression(frame, node.value, [...path, 'value']))
 				if (budget) {
 					const output = scope.definition.output
 					for (const domain of output.type === 'record' ? Object.values(output.fields) : [output])
 						budget.tick(domain.type === 'enum' ? domain.values.length + 1 : 1)
 				}
-				const violation = checkOutput(value, scope.definition.output)
+				const violation = checkOutput(raw, scope.definition.output)
 				if (violation)
 					fault(frame, 'OUTPUT_DOMAIN', [...path, 'value'], violation.message, { outputPath: violation.path })
+				const value = conformOutput(raw, scope.definition.output)
 				emit(frame, path, { kind: 'result-produced', value })
 				const requested = options.assertion
 				if (requested && JSON.stringify(requested.target.invocationPath) === JSON.stringify(frame.invocationPath) && JSON.stringify(requested.target.path.slice(0, -2)) === JSON.stringify(scope.path)) {

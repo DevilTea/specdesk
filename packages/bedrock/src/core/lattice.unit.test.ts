@@ -1,10 +1,10 @@
 import type { Interval } from './lattice'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { ceilUnits, compareDecimal, floorUnits, fromUnits, intersectIntervals, intervalContains, latticeRange, onLattice, toUnits } from './lattice'
-import { currencyOf, isCurrency, isScale, isSingleLine, latticeScale, MAX_SCALE } from './scalar'
+import { canonicalDecimal, ceilUnits, compareDecimal, floorUnits, fromUnits, intersectIntervals, intervalContains, latticeRange, onLattice, toUnits } from './lattice'
+import { currencyOf, isCurrency, isEnumValue, isScale, latticeScale, MAX_SCALE } from './scalar'
 
-// 格點和區間（D326 第 5 點）：和 BigInt 的整數單位 oracle 比較。
+// 格點和區間\uFF08D326 第 5 點\uFF09：和 BigInt 的整數單位 oracle 比較。
 /** 隨機的十進位數：整數 n / 10^scale，寫成字串時可以帶結尾的零。 */
 const decimals = fc.record({ n: fc.bigInt({ min: -5000n, max: 5000n }), scale: fc.integer({ min: 0, max: 4 }), padding: fc.integer({ min: 0, max: 2 }) })
 	.map(({ n, scale, padding }) => ({ n, scale, text: fromUnits(n * 10n ** BigInt(padding), scale + padding) }))
@@ -59,7 +59,7 @@ describe('lattice points', () => {
 			.toBe(0n)
 		expect(ceilUnits('3', 0))
 			.toBe(3n)
-		// 值剛好在格點上（位數等於 scale）時不捨入，負數也一樣。
+		// 值剛好在格點上\uFF08位數等於 scale\uFF09時不捨入，負數也一樣。
 		expect([floorUnits('-1.25', 2), ceilUnits('-1.25', 2), floorUnits('-7', 0), ceilUnits('7', 0)])
 			.toEqual([-125n, -125n, -7n, 7n])
 	})
@@ -80,6 +80,20 @@ describe('lattice points', () => {
 				expect(toUnits(fromUnits(floor, s), s))
 					.toBe(floor)
 			}
+		}))
+	})
+
+	it('writes the canonical form of a decimal (D369)', () => {
+		expect(['1.250', '1.25', '-0.0', '0', '-0', '10.00', '-3.10', '7'].map(canonicalDecimal))
+			.toEqual(['1.25', '1.25', '0', '0', '0', '10', '-3.1', '7'])
+		fc.assert(fc.property(decimals, ({ n, scale, text }) => {
+			const canonical = canonicalDecimal(text)
+			expect(compareDecimal(canonical, text))
+				.toBe(0)
+			expect(canonical)
+				.not.toMatch(/\.\d*0$|^-0$|\.$/)
+			expect(canonicalDecimal(fromUnits(n, scale)))
+				.toBe(canonical)
 		}))
 	})
 
@@ -169,9 +183,9 @@ describe('scalar types', () => {
 			.toEqual([0, 3, 2])
 		expect([currencyOf({ type: 'integer' }), currencyOf({ type: 'decimal', scale: 1 }), currencyOf({ type: 'money', currency: 'TWD', scale: 2 })])
 			.toEqual([undefined, undefined, 'TWD'])
-		expect(['IN_PROGRESS', 'in progress', '處理中', '1'].every(isSingleLine))
+		expect(['IN_PROGRESS', 'in progress', '處理中', '1', ' padded '].every(isEnumValue))
 			.toBe(true)
-		expect(['', 'a\nb', 'a\rb', 'a\vb', 'a\fb', 'a\u0085b', 'a\u2028b', 'a\u2029b', 1, null].some(isSingleLine))
+		expect(['', ' ', '\t\u3000', 'a\nb', 'a\rb', 'a\vb', 'a\fb', 'a\u0085b', 'a\u2028b', 'a\u2029b', 1, null].some(isEnumValue))
 			.toBe(false)
 	})
 })

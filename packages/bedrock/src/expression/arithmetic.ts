@@ -20,12 +20,6 @@ export function exact(value: string, integer = false): Exact {
 	return { n: BigInt(parsed.sign) * BigInt(parsed.digits), scale: parsed.scale }
 }
 
-/** 寫出來的小數位數（`"0.50"` 是 2），型別檢查用；和 `exact` 正規化後的 scale 不同。 */
-export function writtenScale(value: string): number {
-	const point = value.indexOf('.')
-	return point < 0 ? 0 : value.length - point - 1
-}
-
 function align(a: Exact, b: Exact): [bigint, bigint, number] {
 	const scale = Math.max(a.scale, b.scale)
 	return [a.n * power(scale - a.scale), b.n * power(scale - b.scale), scale]

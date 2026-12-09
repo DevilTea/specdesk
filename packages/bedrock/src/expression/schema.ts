@@ -1,10 +1,10 @@
 // 由名詞的型別產生值的 JSON Schema（draft 2020-12，D313、D317、D333）。值的寫法和 `evaluateExpression` 的輸入相同：
 // 數值是十進位字串，enum 是傳輸值，list 是欄位齊全的物件陣列。數值的格點和範圍寫成 pattern，所以標準的驗證器就能
 // 擋下格點之間和範圍外的值；帶單位的數值另外加 `x-bedrock-unit` 標註，值是正規的單位字串（D359、D367）。
-import type { ExpressionDiagnostic, ExpressionScalarType, ExpressionValueType } from './types'
+import type { ExpressionDiagnostic, ExpressionLimits, ExpressionScalarType, ExpressionValueType } from './types'
 import { toUnits } from '../core/lattice'
 import { formatUnit } from '../core/unit'
-import { DEFAULT_EXPRESSION_LIMITS, readShape } from './shape'
+import { readLimits, readShape } from './shape'
 
 export type ExpressionJsonSchema = Readonly<Record<string, unknown>>
 
@@ -68,9 +68,12 @@ function integers(low: bigint, high?: bigint): string[] {
 	return result
 }
 
-/** 小數部分：剛好 scale 位的 token 序列；結尾的 token 都接受 0 時可以省略（`.5` 等於 `.50`），全部接受 0 時可以沒有小數。 */
+/**
+ * 小數部分：剛好 scale 位的 token 序列；結尾的 token 都接受 0 時可以省略（`.5` 等於 `.50`），全部接受 0 時可以沒有小數。
+ * 最後可以再接任意個 0（D369：`1.2500` 和 `1.25` 是同一個值）。
+ */
 function fraction(tokens: readonly string[]): string {
-	let tail = ''
+	let tail = '0*'
 	for (let index = tokens.length - 1; index > 0; index--) {
 		tail = tokens.slice(index)
 			.every(acceptsZero)
@@ -81,10 +84,12 @@ function fraction(tokens: readonly string[]): string {
 	return tokens.every(acceptsZero) ? `(?:${body})?` : body
 }
 
-/** 非負的整數單位 `[low, high]` 在 scale 的格點上寫成十進位字串的所有寫法（小數最多 scale 位，可以有結尾的零）。 */
+/** 非負的整數單位 `[low, high]` 在 scale 的格點上寫成十進位字串的所有寫法：值在格點上就接受，可以有任意個結尾的零（D369）。 */
 function magnitudes(low: bigint, high: bigint | undefined, scale: number): string[] {
-	if (scale === 0)
-		return integers(low, high)
+	if (scale === 0) {
+		return [`(?:${integers(low, high)
+			.join('|')})(?:\\.0+)?`]
+	}
 	const base = 10n ** BigInt(scale)
 	const pad = (units: bigint): string => String(units)
 		.padStart(scale, '0')
@@ -97,7 +102,7 @@ function magnitudes(low: bigint, high: bigint | undefined, scale: number): strin
 	const result = join([String(first)], fractions(low % base, base - 1n))
 	const last = high === undefined ? undefined : high / base
 	if (last === undefined || first + 1n <= last - 1n)
-		result.push(...join(integers(first + 1n, last === undefined ? undefined : last - 1n), [`(?:\\.\\d{1,${scale}})?`]))
+		result.push(...join(integers(first + 1n, last === undefined ? undefined : last - 1n), [`(?:\\.\\d{1,${scale}}0*)?`]))
 	if (last !== undefined)
 		result.push(...join([String(last)], fractions(0n, high! % base)))
 	return result
@@ -105,9 +110,10 @@ function magnitudes(low: bigint, high: bigint | undefined, scale: number): strin
 
 /**
  * 十進位字串的 pattern：值在 scale 的格點上、在整數單位的閉區間 `[min, max]` 裡（省略的一端沒有界）。負數寫 `-` 加上
- * 絕對值；0 在範圍裡時 `-0` 也接受，和求值時的輸入文法相同。
+ * 絕對值；0 在範圍裡時 `-0` 也接受，和求值時的輸入文法相同。位數（不算正負號和小數點）超過 maxDigits 的寫法不接受，
+ * 和求值時的上限一致。
  */
-export function decimalPattern(scale: number, min?: bigint, max?: bigint): string {
+export function decimalPattern(scale: number, maxDigits: number, min?: bigint, max?: bigint): string {
 	const alternatives: string[] = []
 	if (max === undefined || max >= 0n)
 		alternatives.push(...magnitudes(min !== undefined && min > 0n ? min : 0n, max, scale))
@@ -115,10 +121,10 @@ export function decimalPattern(scale: number, min?: bigint, max?: bigint): strin
 		alternatives.push(`-(?:${magnitudes(max !== undefined && max < 0n ? -max : 0n, min === undefined ? undefined : -min, scale)
 			.join('|')})`)
 	}
-	return `^(?:${alternatives.join('|')})$`
+	return `^(?!(?:\\D*\\d){${maxDigits + 1}})(?:${alternatives.join('|')})$`
 }
 
-function scalarSchema(type: ExpressionScalarType): ExpressionJsonSchema {
+function scalarSchema(type: ExpressionScalarType, maxDigits: number): ExpressionJsonSchema {
 	switch (type.type) {
 		case 'boolean':
 			return { type: 'boolean' }
@@ -129,7 +135,7 @@ function scalarSchema(type: ExpressionScalarType): ExpressionJsonSchema {
 			// 範圍已經由形狀檢查確定在格點上。
 			const min = type.min === undefined ? undefined : toUnits(type.min, scale)
 			const max = type.max === undefined ? undefined : toUnits(type.max, scale)
-			return { type: 'string', pattern: decimalPattern(scale, min, max), ...(type.unit ? { 'x-bedrock-unit': formatUnit(type.unit) } : {}) }
+			return { type: 'string', pattern: decimalPattern(scale, maxDigits, min, max), ...(type.unit ? { 'x-bedrock-unit': formatUnit(type.unit) } : {}) }
 		}
 	}
 }
@@ -147,17 +153,18 @@ function freeze<T>(value: T): T {
  * 名詞的型別產生值的 JSON Schema（draft 2020-12，不帶 `$schema`，可以直接放進 OpenAPI 3.1 的 component）。型別不合法時
  * 回傳形狀檢查的 diagnostics。
  */
-export function expressionValueSchema(type: unknown): ExpressionValueSchemaResult {
-	const read = readShape(type, 'type', DEFAULT_EXPRESSION_LIMITS)
+export function expressionValueSchema(type: unknown, options: { limits?: Partial<ExpressionLimits> } = {}): ExpressionValueSchemaResult {
+	const limits = readLimits(options.limits)
+	const read = readShape(type, 'type', limits)
 	if (!('data' in read))
 		return { valid: false, diagnostics: read.diagnostics }
 	const value = read.data as ExpressionValueType
 	if (value.type !== 'list')
-		return { valid: true, schema: freeze(scalarSchema(value)) }
+		return { valid: true, schema: freeze(scalarSchema(value, limits.maxDigits)) }
 	const keys = Object.keys(value.fields)
 	return { valid: true, schema: freeze({
 		type: 'array',
-		items: { type: 'object', properties: Object.fromEntries(keys.map(key => [key, scalarSchema(value.fields[key]!)])), required: keys, additionalProperties: false },
+		items: { type: 'object', properties: Object.fromEntries(keys.map(key => [key, scalarSchema(value.fields[key]!, limits.maxDigits)])), required: keys, additionalProperties: false },
 		...(value.maxItems === undefined ? {} : { maxItems: value.maxItems }),
 	}) }
 }

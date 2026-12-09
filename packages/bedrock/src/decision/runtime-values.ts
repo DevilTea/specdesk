@@ -1,4 +1,4 @@
-import type { DecisionInputs, DecisionValue } from './evaluation-types'
+import type { DecisionInputs, DecisionRecordValue, DecisionValue } from './evaluation-types'
 import type { DecisionLiteral, DecisionNumericLiteral, DecisionOutputDomain, DecisionScalarDomain, SourcePath } from './types'
 import { integerPattern, isIntegral, isNumeric, numberPattern } from '../core/decimal'
 import { onLattice } from '../core/lattice'
@@ -57,6 +57,22 @@ export function checkInputs(raw: unknown, domains: Readonly<Record<string, Decis
 			return { violation: { path: [name], message: 'Unexpected input' } }
 	}
 	return { inputs: raw as DecisionInputs }
+}
+function conformScalar(value: DecisionLiteral, domain: DecisionScalarDomain): DecisionLiteral {
+	return domain.type === 'decimal' && value.type !== 'decimal' ? { type: 'decimal', value: value.value as string } : value
+}
+/**
+ * 輸出的型別照值域（D369）：decimal 值域收到 integer 或 number 的值時，輸出寫成 decimal，值的寫法照舊。既有的值域
+ * （boolean、integer、number、enum）原樣回傳，結果不變（D310）；money 值域只收 money，本來就相同。
+ */
+export function conformOutput(value: DecisionValue, domain: DecisionOutputDomain): DecisionValue {
+	if (domain.type !== 'record')
+		return conformScalar(value as DecisionLiteral, domain)
+	const record = value as DecisionRecordValue
+	const fields = Object.entries(record.fields)
+	if (!fields.some(([name, field]) => conformScalar(field, domain.fields[name]!) !== field))
+		return value
+	return Object.freeze({ type: 'record', fields: Object.freeze(Object.fromEntries(fields.map(([name, field]) => [name, conformScalar(field, domain.fields[name]!)]))) })
 }
 export function checkOutput(value: DecisionValue, domain: DecisionOutputDomain): ValueViolation | undefined {
 	if (domain.type !== 'record')

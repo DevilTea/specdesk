@@ -10,6 +10,15 @@ function rational(value: string): { n: bigint, scale: number } {
 	return { n: BigInt(parsed.sign) * BigInt(parsed.digits), scale: parsed.scale }
 }
 
+/**
+ * 十進位字串的正規形式（D369）：去掉小數部分結尾的零，全部是零時連小數點一起去掉，`-0` 寫成 `0`。和 decision 的 solver
+ * 產生的見證是同一種寫法，例如 `"1.250"` 是 `"1.25"`、`"-0.0"` 是 `"0"`。
+ */
+export function canonicalDecimal(value: string): string {
+	const { n, scale } = rational(value)
+	return fromUnits(n, scale)
+}
+
 /** 值在 scale 的格點上時，回傳它的整數單位；不在格點上時回傳 undefined。 */
 export function toUnits(value: string, scale: number): bigint | undefined {
 	const { n, scale: own } = rational(value)

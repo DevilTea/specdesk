@@ -25,14 +25,14 @@
 | --- | --- | --- |
 | `{ "type": "boolean" }` | | `true`、`false` |
 | `{ "type": "integer" }` | `min`、`max`、`unit` 選填 | 整數 |
-| `{ "type": "decimal", "scale": s }` | `min`、`max`、`unit` 選填 | 最多 `s` 位小數，也就是 `10^-s` 的格點上的值 |
+| `{ "type": "decimal", "scale": s }` | `min`、`max`、`unit` 選填 | `10^-s` 的格點上的值（去掉結尾的零之後最多 `s` 位小數） |
 | `{ "type": "money", "currency": "TWD", "scale": s }` | `min`、`max`、`unit` 選填 | 帶幣別的金額，格點和 decimal 相同 |
 | `{ "type": "enum", "values": [...] }` | | `values` 裡的一個字串 |
 | `{ "type": "list", "fields": { "<key>": <純量型別> } }` | `maxItems` 選填 | 欄位齊全的物件陣列 |
 
 - `scale` 是 0 到 18 的整數；`currency` 是三個大寫英文字母。
-- `min`、`max` 是十進位字串（integer 不能有小數），要在型別的格點上，`min` 不能大於 `max`。
-- enum 的值是不重複、不空的一行字串（不含 LF、VT、FF、CR、NEL、U+2028、U+2029），例如 `IN_PROGRESS`、`in progress`。
+- `min`、`max` 是十進位字串，依數學上的值判斷：要在型別的格點上（`"0.50"` 在 scale 1 的格點上，integer 的 `"5.0"` 也可以），位數不超過 `maxDigits`（否則是 `DEFINITION_LIMIT`），`min` 不能大於 `max`。
+- enum 的值是不重複的一行字串（不含 LF、VT、FF、CR、NEL、U+2028、U+2029），去掉前後的空白之後不能是空的，例如 `IN_PROGRESS`、`in progress`。
 - list 的欄位以 key 識別，key 的寫法和名稱相同。
 
 ### 單位
@@ -40,7 +40,10 @@
 `integer`、`decimal`、`money` 可以帶 `unit`：單位名稱 → 非零整數指數的物件，例如公斤是 `{ "kg": 1 }`，每公斤是 `{ "kg": -1 }`。
 
 - 單位名稱由作者自訂，每個名稱是獨立的基本單位，沒有隱含的換算：`kg` 和 `g` 是兩個不相干的單位。
-- 名稱不空、分大小寫、要是 Unicode NFC；不能有空白、`*`、`/`、`^` 和括號（`()`、`[]`、`{}`），也不能是 `1`。
+- 名稱不空、分大小寫、要是 Unicode NFC；不能讀成文法、數字或別的名稱：
+  - 不能有空白、`*`、`/`、`^` 和括號（`()`、`[]`、`{}`），NFKC 之後也不能有（例如全形的括號）；
+  - 不能有看不見的字元（Unicode 類別 Cf）和運算子相似字 ∕ ⁄ × ÷ · ⋅；
+  - 開頭不能是數字（任何 Nd）、`+`、`-`、`.`，所以也不能是 `1`。
 - 指數 0 不寫；無量綱不寫 `unit`，所以同一個單位只有一種寫法。空物件、指數 0、非 NFC 的名稱都拒絕（`UNIT_INVALID`）。
 - 幣別不是單位：每公斤的運費是 `{ "type": "money", "currency": "TWD", "scale": 0, "unit": { "kg": -1 } }`。
 
@@ -85,4 +88,8 @@
 
 ## 值
 
-`evaluateExpression` 的輸入和 `expressionValueSchema` 產生的 JSON Schema 描述同一種寫法：數值是十進位字串，小數最多是型別的 `scale` 位（可以有結尾的零，`-0` 等於 `0`），要在 `min`、`max` 之間；單位和幣別由型別決定，值不另外寫；enum 是 `values` 裡的字串；list 是欄位齊全、沒有多餘欄位的物件陣列。JSON Schema 把格點和範圍寫成 `pattern`，帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）。
+`evaluateExpression` 的輸入和 `expressionValueSchema` 產生的 JSON Schema 描述同一種寫法：數值是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 時 `"1.250"` 和 `"1.25"` 是同一個值，`"1.255"` 不在格點上；integer 也接受 `"2.0"`；`-0` 等於 `0`），位數不超過 `maxDigits`，要在 `min`、`max` 之間；單位和幣別由型別決定，值不另外寫；enum 是 `values` 裡的字串；list 是欄位齊全、沒有多餘欄位的物件陣列。JSON Schema 把格點和範圍寫成 `pattern`，帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）。
+
+### 正規形式
+
+值的正規形式（`canonicalExpressionDecimal`）：去掉小數部分結尾的零，全部是零時連小數點一起去掉，`-0` 寫成 `0`，例如 `"1.250"` 是 `"1.25"`。這和 `bedrock/decision` 的 solver 產生的見證是同一種寫法。存放值的一方在寫入時轉成這個形式，同一個值只有一種寫法；`defineExpression` 和 `evaluateExpression` 依數學上的值判斷，不要求輸入已經是正規形式。

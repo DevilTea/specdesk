@@ -1,3 +1,4 @@
+export { canonicalDecimal as canonicalExpressionDecimal } from '../core/lattice'
 // bedrock/expression：有型別的名詞、Formula 和 Predicate（D306、D307、D310）。實驗性 API，wire format 見
 // docs/expression/wire-format.md。
 export type { UnitParseResult as ExpressionUnitParseResult } from '../core/unit'

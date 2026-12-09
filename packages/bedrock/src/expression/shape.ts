@@ -2,9 +2,10 @@
 // （幣別、單位、scale 是否相容），所以呼叫端可以在引用的目標還不在同一份資料裡時先檢查一個片段。
 import type { SourcePath } from '../core/types'
 import type { ExpressionDiagnostic, ExpressionDiagnosticCode, ExpressionLimits } from './types'
-import { isCurrency, isScale, isSingleLine, MAX_SCALE } from '../core/scalar'
+import { onLattice } from '../core/lattice'
+import { isCurrency, isEnumValue, isScale, MAX_SCALE } from '../core/scalar'
 import { storedUnitProblem } from '../core/unit'
-import { compare, exact, writtenScale } from './arithmetic'
+import { compare, exact } from './arithmetic'
 
 /** 預設上限（實驗性，數值之後依 spike 調整）。 */
 export const DEFAULT_EXPRESSION_LIMITS: Readonly<ExpressionLimits> = Object.freeze({ maxNodes: 10_000, maxDepth: 64, maxWork: 1_000_000, maxListItems: 10_000, maxDigits: 1_000 })
@@ -104,23 +105,30 @@ function unit(owner: Data, path: SourcePath, context: Context): boolean {
 	return problem === undefined || fail(context, 'UNIT_INVALID', [...path, 'unit'], problem)
 }
 
-function range(value: Data, path: SourcePath, context: Context, integer: boolean): boolean {
+/** 範圍的兩端（D369）：依數學上的值判斷，`"0.50"` 和 `"0.5"` 相同；要落在型別的格點上（integer 是 0），位數不超過上限。 */
+function range(value: Data, path: SourcePath, context: Context, lattice: number): boolean {
 	let ok = true
 	for (const bound of ['min', 'max'] as const) {
 		const text = value[bound]
-		if (text !== undefined && (typeof text !== 'string' || !(integer ? INTEGER : NUMBER).test(text)))
+		if (text === undefined)
+			continue
+		if (typeof text !== 'string' || !NUMBER.test(text)) {
 			ok = fail(context, 'NUMBER_INVALID', [...path, bound], 'Expected a decimal string')
+			continue
+		}
+		if (digitCount(text) > context.limits.maxDigits)
+			throw new Limit('definition')
+		if (!onLattice(text, lattice))
+			ok = fail(context, 'SCALE_MISMATCH', [...path, bound], 'The bound has more fraction digits than the scale')
 	}
 	if (ok && typeof value.min === 'string' && typeof value.max === 'string' && compare(exact(value.min), exact(value.max)) > 0)
 		ok = fail(context, 'RANGE_INVALID', path, 'min is greater than max')
-	if (ok && typeof value.scale === 'number') {
-		for (const bound of ['min', 'max'] as const) {
-			const text = value[bound]
-			if (typeof text === 'string' && writtenScale(text) > value.scale)
-				ok = fail(context, 'SCALE_MISMATCH', [...path, bound], 'The bound has more fraction digits than the scale')
-		}
-	}
 	return ok
+}
+
+/** 數值的位數（不算正負號和小數點）。 */
+export function digitCount(value: string): number {
+	return value.replace(/[-.]/g, '').length
 }
 
 function scale(value: Data, path: SourcePath, context: Context): boolean {
@@ -137,21 +145,21 @@ function scalarType(value: unknown, path: SourcePath, context: Context): boolean
 			break
 		case 'integer':
 			if (keys(value, ['type'], ['min', 'max', 'unit']))
-				return range(value, path, context, true) && unit(value, path, context)
+				return range(value, path, context, 0) && unit(value, path, context)
 			break
 		case 'decimal':
 			if (keys(value, ['type', 'scale'], ['min', 'max', 'unit']))
-				return scale(value, path, context) && range(value, path, context, false) && unit(value, path, context)
+				return scale(value, path, context) && range(value, path, context, value.scale as number) && unit(value, path, context)
 			break
 		case 'money':
 			if (keys(value, ['type', 'currency', 'scale'], ['min', 'max', 'unit'])) {
 				if (!isCurrency(value.currency))
 					return fail(context, 'SHAPE_INVALID', [...path, 'currency'], 'Expected an ISO 4217 style currency code such as TWD')
-				return scale(value, path, context) && range(value, path, context, false) && unit(value, path, context)
+				return scale(value, path, context) && range(value, path, context, value.scale as number) && unit(value, path, context)
 			}
 			break
 		case 'enum':
-			if (keys(value, ['type', 'values'], []) && Array.isArray(value.values) && value.values.length > 0 && value.values.every(isSingleLine) && new Set(value.values).size === value.values.length)
+			if (keys(value, ['type', 'values'], []) && Array.isArray(value.values) && value.values.length > 0 && value.values.every(isEnumValue) && new Set(value.values).size === value.values.length)
 				return true
 			break
 	}
@@ -179,7 +187,7 @@ function literal(value: unknown, path: SourcePath, context: Context): boolean {
 				return true
 			break
 		case 'enum':
-			if (keys(value, ['type', 'value'], []) && isSingleLine(value.value))
+			if (keys(value, ['type', 'value'], []) && isEnumValue(value.value))
 				return true
 			break
 		case 'integer':
@@ -191,7 +199,7 @@ function literal(value: unknown, path: SourcePath, context: Context): boolean {
 				return fail(context, 'NUMBER_INVALID', [...path, 'value'], 'Expected a decimal string')
 			if (value.type === 'money' && !isCurrency(value.currency))
 				break
-			if (value.value.replace(/[-.]/g, '').length > context.limits.maxDigits)
+			if (digitCount(value.value) > context.limits.maxDigits)
 				throw new Limit('definition')
 			return unit(value, path, context)
 		}

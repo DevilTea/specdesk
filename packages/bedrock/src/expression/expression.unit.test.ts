@@ -88,6 +88,8 @@ describe('defineExpression', () => {
 		expect(codes({ nouns: { a: { type: { type: 'integer', min: '5', max: '1' } } } }))
 			.toEqual([['RANGE_INVALID', ['nouns', 'a', 'type']]])
 		expect(codes({ nouns: { a: { type: { type: 'integer', min: '1.5' } } } }))
+			.toEqual([['SCALE_MISMATCH', ['nouns', 'a', 'type', 'min']]])
+		expect(codes({ nouns: { a: { type: { type: 'integer', min: 'one' } } } }))
 			.toEqual([['NUMBER_INVALID', ['nouns', 'a', 'type', 'min']]])
 		expect(codes({ nouns: { a: { type: { type: 'decimal', scale: 1, max: '1.25' } } } }))
 			.toEqual([['SCALE_MISMATCH', ['nouns', 'a', 'type', 'max']]])

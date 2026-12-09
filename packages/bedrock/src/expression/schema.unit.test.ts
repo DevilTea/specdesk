@@ -47,25 +47,26 @@ describe('expressionValueSchema', () => {
 
 	it('accepts lattice values inside the range and rejects the rest', () => {
 		const money = validator({ type: 'money', currency: 'TWD', scale: 2, min: '0', max: '1000' })
-		for (const value of ['0', '-0', '0.5', '0.50', '999.99', '1000', '1000.0', '1000.00', '12']) {
+		// 依數學上的值判斷（D369）：格點上的值可以有任意個結尾的零。
+		for (const value of ['0', '-0', '0.5', '0.50', '0.500', '999.99', '999.990', '1000', '1000.0', '1000.00', '1000.0000', '12', '-0.000']) {
 			expect(money(value), value)
 				.toBe(true)
 		}
-		for (const value of ['1000.01', '-0.01', '0.505', '.5', '1.', '01', '+1', '1e3', '', 5, null]) {
+		for (const value of ['1000.01', '1000.010', '-0.01', '0.505', '0.5050', '.5', '1.', '01', '+1', '1e3', '', 5, null]) {
 			expect(money(value), String(value))
 				.toBe(false)
 		}
 		const integer = validator({ type: 'integer', min: '-5', max: '120' })
-		for (const value of ['-5', '0', '-0', '9', '10', '99', '100', '120']) {
+		for (const value of ['-5', '0', '-0', '9', '10', '99', '100', '120', '1.0', '-5.00', '120.000']) {
 			expect(integer(value), value)
 				.toBe(true)
 		}
-		for (const value of ['-6', '121', '1.0', '1000', '-10', 'a']) {
+		for (const value of ['-6', '121', '1.5', '1.05', '120.0001', '1000', '-10', 'a']) {
 			expect(integer(value), value)
 				.toBe(false)
 		}
 		const open = validator({ type: 'decimal', scale: 1 })
-		for (const value of ['123456789012345678901234567890.5', '-3', '0.0']) {
+		for (const value of ['123456789012345678901234567890.5', '-3', '0.0', '0.50']) {
 			expect(open(value), value)
 				.toBe(true)
 		}
@@ -88,6 +89,24 @@ describe('expressionValueSchema', () => {
 		const nested = schemaOf({ type: 'list', maxItems: 3, fields: { a: { type: 'enum', values: ['x'] } } }) as { maxItems: number, items: { properties: { a: { enum: string[] } }, required: string[] } }
 		expect([nested.maxItems, Object.isFrozen(nested.items), Object.isFrozen(nested.items.properties.a), Object.isFrozen(nested.items.properties.a.enum), Object.isFrozen(nested.items.required)])
 			.toEqual([3, true, true, true, true])
+	})
+
+	it('rejects values over the digit limit exactly like evaluation, and bounds over the limit at definition time', () => {
+		const type = { type: 'decimal', scale: 1 } as const
+		const schema = expressionValueSchema(type, { limits: { maxDigits: 4 } })
+		const validate = ajv.compile((schema as { schema: object }).schema)
+		const definition = defineExpression({ nouns: { x: { type } }, predicates: { p: { predicate: { op: 'eq', args: [{ noun: 'x' }, { noun: 'x' }] } } } }, { limits: { maxDigits: 4 } })
+		for (const value of ['123.4', '-1234', '12.30', '1.000', '12345', '1234.0', '-0.0000']) {
+			expect(validate(value), value)
+				.toBe(definition.valid && evaluateExpression(definition.data, { x: value }).success)
+		}
+		expect(['123.4', '12.30', '12345'].map(value => validate(value)))
+			.toEqual([true, true, false])
+		// 範圍的端點超過位數上限時，在形狀檢查就停下來，不會產生很大的 pattern。
+		expect(expressionValueSchema({ type: 'decimal', scale: 18, max: '9'.repeat(1001) }))
+			.toEqual({ valid: false, diagnostics: [{ code: 'DEFINITION_LIMIT', severity: 'incomplete', path: [], message: 'The definition exceeds its node or depth limit' }] })
+		expect(expressionValueSchema({ type: 'integer', min: '-1234' }, { limits: { maxDigits: 4 } }).valid)
+			.toBe(true)
 	})
 
 	it('returns shape diagnostics for an invalid type', () => {
@@ -136,32 +155,33 @@ describe('decimal patterns against the evaluation input check', () => {
 
 	// 產生的 pattern 會進到匯出的 JSON Schema，寫法也要穩定：同一個型別每次產生同一個字串。
 	const fixedCases: [number, bigint | undefined, bigint | undefined, string][] = [
-		[0, 12n, 17n, '^(?:1[2-7])$'],
-		[0, undefined, undefined, '^(?:\\d|[1-9]\\d{1,}|-(?:\\d|[1-9]\\d{1,}))$'],
-		[0, 0n, undefined, '^(?:\\d|[1-9]\\d{1,}|-(?:0))$'],
-		[0, undefined, -7n, '^(?:-(?:[7-9]|[1-9]\\d{1,}))$'],
-		[0, -3n, 0n, '^(?:0|-(?:[0-3]))$'],
-		[1, 105n, 109n, '^(?:(?:10)\\.[5-9])$'],
-		[2, -250n, 1003n, '^(?:(?:0)(?:\\.\\d(?:\\d)?)?|(?:[1-9])(?:\\.\\d{1,2})?|(?:10)(?:\\.0(?:[0-3])?)?|-(?:(?:0)(?:\\.\\d(?:\\d)?)?|(?:1)(?:\\.\\d{1,2})?|(?:2)(?:\\.[0-4](?:\\d)?)?|(?:2)\\.5(?:0)?))$'],
-		[1, 0n, 0n, '^(?:(?:0)(?:\\.0)?|-(?:(?:0)(?:\\.0)?))$'],
+		[0, 12n, 17n, '^(?!(?:\\D*\\d){1001})(?:(?:1[2-7])(?:\\.0+)?)$'],
+		[0, undefined, undefined, '^(?!(?:\\D*\\d){1001})(?:(?:\\d|[1-9]\\d{1,})(?:\\.0+)?|-(?:(?:\\d|[1-9]\\d{1,})(?:\\.0+)?))$'],
+		[0, 0n, undefined, '^(?!(?:\\D*\\d){1001})(?:(?:\\d|[1-9]\\d{1,})(?:\\.0+)?|-(?:(?:0)(?:\\.0+)?))$'],
+		[0, undefined, -7n, '^(?!(?:\\D*\\d){1001})(?:-(?:(?:[7-9]|[1-9]\\d{1,})(?:\\.0+)?))$'],
+		[0, -3n, 0n, '^(?!(?:\\D*\\d){1001})(?:(?:0)(?:\\.0+)?|-(?:(?:[0-3])(?:\\.0+)?))$'],
+		[1, 105n, 109n, '^(?!(?:\\D*\\d){1001})(?:(?:10)\\.[5-9]0*)$'],
+		[2, -250n, 1003n, '^(?!(?:\\D*\\d){1001})(?:(?:0)(?:\\.\\d(?:\\d0*)?)?|(?:[1-9])(?:\\.\\d{1,2}0*)?|(?:10)(?:\\.0(?:[0-3]0*)?)?|-(?:(?:0)(?:\\.\\d(?:\\d0*)?)?|(?:1)(?:\\.\\d{1,2}0*)?|(?:2)(?:\\.[0-4](?:\\d0*)?)?|(?:2)\\.5(?:00*)?))$'],
+		[1, 0n, 0n, '^(?!(?:\\D*\\d){1001})(?:(?:0)(?:\\.00*)?|-(?:(?:0)(?:\\.00*)?))$'],
 	]
 
 	it.each(fixedCases)('writes a stable pattern for scale %i from %s to %s', (scale, min, max, expected) => {
-		expect(decimalPattern(scale, min, max))
+		expect(decimalPattern(scale, 1000, min, max))
 			.toBe(expected)
 	})
 
 	it.each(fixedCases)('matches exactly the lattice values in range for scale %i from %s to %s', (scale, min, max) => {
 		// 在端點附近的視窗裡列舉每個整數單位和它的各種寫法，和整數單位的 oracle 比較。
-		const pattern = new RegExp(decimalPattern(scale, min, max), 'u')
+		const pattern = new RegExp(decimalPattern(scale, 1000, min, max), 'u')
 		const anchors = [min ?? -40n, max ?? 40n, 0n]
 		for (const anchor of anchors) {
 			for (let units = anchor - 40n; units <= anchor + 40n; units++) {
 				const inside = (min === undefined || units >= min) && (max === undefined || units <= max)
 				const written = fromUnits(units, scale)
-				for (const value of [written, fromUnits(units * 10n, scale + 1), units === 0n ? `-${written}` : written]) {
+				// 結尾多寫零（D369）和 -0 都是同一個值。
+				for (const value of [written, fromUnits(units * 10n, scale + 1), fromUnits(units * 1000n, scale + 3), units === 0n ? `-${written}` : written]) {
 					expect(pattern.test(value), `${value} in ${min}..${max}`)
-						.toBe(inside && value.split('.')[1]?.length !== scale + 1)
+						.toBe(inside)
 				}
 				// 格點之間的值一律不接受。
 				expect(pattern.test(`${fromUnits(units * 10n + 5n, scale + 1)}`))
@@ -177,23 +197,29 @@ describe('decimal patterns against the evaluation input check', () => {
 	it('builds the pattern from integer units on the lattice', () => {
 		const matches = (pattern: string, value: string) => new RegExp(pattern, 'u')
 			.test(value)
-		const pattern = decimalPattern(2, 105n, 2003n)
-		expect(['1.05', '1.1', '9.99', '10', '19.99', '20', '20.03', '20.0'].every(value => matches(pattern, value)))
+		const pattern = decimalPattern(2, 1000, 105n, 2003n)
+		expect(['1.05', '1.1', '9.99', '10', '19.99', '20', '20.03', '20.0', '1.050', '20.030'].every(value => matches(pattern, value)))
 			.toBe(true)
-		expect(['1.04', '1.0', '1', '20.04', '20.1', '21', '-1.05', '1.050', '20.030'].some(value => matches(pattern, value)))
+		expect(['1.04', '1.0', '1', '20.04', '20.1', '21', '-1.05', '1.051', '20.0301'].some(value => matches(pattern, value)))
 			.toBe(false)
-		const negative = decimalPattern(1, -25n, -3n)
-		expect(['-2.5', '-0.3', '-1', '-1.0', '-2'].every(value => matches(negative, value)))
+		const negative = decimalPattern(1, 1000, -25n, -3n)
+		expect(['-2.5', '-0.3', '-1', '-1.0', '-2', '-2.50'].every(value => matches(negative, value)))
 			.toBe(true)
-		expect(['-0.2', '-2.6', '0', '-0', '0.3', '-2.50'].some(value => matches(negative, value)))
+		expect(['-0.2', '-2.6', '0', '-0', '0.3', '-2.51'].some(value => matches(negative, value)))
 			.toBe(false)
 		// 沒有界的範圍：任何格點上的值。
-		const any = decimalPattern(0)
-		expect(['0', '-0', '7', '-123456789', '10'].every(value => matches(any, value)))
+		const any = decimalPattern(0, 1000)
+		expect(['0', '-0', '7', '-123456789', '10', '1.0', '7.000'].every(value => matches(any, value)))
 			.toBe(true)
-		expect(['1.0', '00', '-'].some(value => matches(any, value)))
+		expect(['1.5', '00', '-', '1.', '1.00001'].some(value => matches(any, value)))
 			.toBe(false)
 		expect(toUnits('20.03', 2))
 			.toBe(2003n)
+		// 位數上限：不算正負號和小數點，最多 maxDigits 位，和求值時相同。
+		const short = decimalPattern(2, 5)
+		expect(['123.45', '-12345', '1.2000', '0.0000'].map(value => matches(short, value)))
+			.toEqual([true, true, true, true])
+		expect(['123.450', '123456', '-0.00000'].some(value => matches(short, value)))
+			.toBe(false)
 	})
 })

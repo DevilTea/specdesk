@@ -41,7 +41,7 @@ export function currencyOf(type: NumericScalarType): string | undefined {
 // 不用 u 旗標：Stryker 的 regex mutant 會產生 `\V` 這種在 u 模式下不合法的跳脫字元，整個檔案就無法載入。
 const lineBreak = /[\n\v\f\r\u0085\u2028\u2029]/
 
-/** 一行、不空的字串。enum 的值用這個規則（任意的傳輸值，例如 `IN_PROGRESS`）。 */
-export function isSingleLine(value: unknown): value is string {
-	return typeof value === 'string' && value.length > 0 && !lineBreak.test(value)
+/** enum 的值（D358、D370）：任意的傳輸值（例如 `IN_PROGRESS`），一行，去掉前後的空白之後不是空的。 */
+export function isEnumValue(value: unknown): value is string {
+	return typeof value === 'string' && value.trim().length > 0 && !lineBreak.test(value)
 }
