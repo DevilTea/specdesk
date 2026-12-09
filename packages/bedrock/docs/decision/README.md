@@ -169,6 +169,14 @@ if (checked.valid) {
 
 格式、hit policy 的語意和 match 的結果見[決策表的格式](table-format.md)。
 
+define 之後可以用方塊代數分析整張表，結果是完整列出的區域，不列舉組合：
+
+- `analyzeDecisionTable`：缺口、重疊、矛盾、到不了和不會生效的規則、每條規則和每個輸出值的區域；可以另外排除一些區域。超過預算時缺口和矛盾改用 solver 判斷並附見證。
+- `compareDecisionTables`：兩張表在相同的輸入值域上結果不同的區域（輸出改變、新增或失去覆蓋等）。
+- `generateDecisionTableMutants`、`assessDecisionTableMutants`：只改一處數值端點的 mutant，和它們被一組測試向量抓到、存活或等價的判斷。
+
+結果的形狀、預算和量測見[決策表的分析、比較和 mutant](table-analysis.md)。
+
 ## 行為比較
 
 比較兩個另外驗證、宣告的輸入和輸出值域相同的 definition。報告區分被移除的

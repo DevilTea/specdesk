@@ -25,6 +25,11 @@ export type DefineDecisionTableResult
 
 const handles = new WeakMap<ValidatedDecisionTable, CompiledTable>()
 
+/** define 編譯好的表；不是 define 產生的 handle 時是 undefined（給分析、比較和 mutant 用，不公開）。 */
+export function compiledTable(definition: ValidatedDecisionTable): CompiledTable | undefined {
+	return handles.get(definition)
+}
+
 function diagnostic(code: DecisionDiagnosticCode, path: DecisionDiagnostic['path'], message: string): DecisionDiagnostic {
 	return { code, severity: 'error', path, message }
 }

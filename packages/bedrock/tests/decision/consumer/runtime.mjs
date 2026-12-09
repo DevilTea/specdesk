@@ -7,7 +7,7 @@ function assert(condition, message) {
 function literal(value) {
 	return { type: 'boolean', value }
 }
-const expected = ['DECISION_FORMAT_VERSION', 'analyzeDecision', 'compareDecisions', 'decisionSchema', 'defineDecision', 'defineDecisionTable', 'evaluateDecision', 'flattenDecision', 'getDecisionGraph', 'getDecisionPaths', 'inspectDecision', 'matchDecisionTable', 'optimizeDecision', 'traceDecision']
+const expected = ['DECISION_FORMAT_VERSION', 'analyzeDecision', 'analyzeDecisionTable', 'assessDecisionTableMutants', 'compareDecisionTables', 'compareDecisions', 'decisionSchema', 'defineDecision', 'defineDecisionTable', 'evaluateDecision', 'flattenDecision', 'generateDecisionTableMutants', 'getDecisionGraph', 'getDecisionPaths', 'inspectDecision', 'matchDecisionTable', 'optimizeDecision', 'traceDecision']
 assert(JSON.stringify(Object.keys(api)
 	.sort()) === JSON.stringify(expected), 'Unexpected public exports')
 const definition = {
@@ -65,6 +65,10 @@ assert(table.valid && api.DECISION_FORMAT_VERSION === 1, 'Decision table define 
 assert(api.matchDecisionTable(table.data, { total: { type: 'money', currency: 'TWD', value: '999' } }).status === 'contradiction', 'Decision table match failed')
 assert(api.matchDecisionTable(table.data, { total: { type: 'money', currency: 'TWD', value: '1000' } }).outputs?.band.value === 'high', 'Decision table output failed')
 assert(!api.matchDecisionTable({ ...table.data }, {}).success, 'Forged table handle accepted')
+const tableAnalysis = api.analyzeDecisionTable(table.data)
+assert(tableAnalysis.status === 'complete' && JSON.stringify(tableAnalysis.contradictions) === JSON.stringify([{ rules: ['low', 'high'], region: [{ total: { gte: '900', lte: '999' } }] }]), 'Decision table analysis failed')
+assert(api.compareDecisionTables(table.data, table.data).differences.length === 0, 'Decision table comparison failed')
+assert(api.assessDecisionTableMutants(table.data, []).results.length === api.generateDecisionTableMutants(table.data).mutants.length, 'Decision table mutants failed')
 if (typeof document !== 'undefined')
 	document.body.textContent = 'VERDIFOLD_CONSUMER_PASS'
 else

@@ -2,7 +2,7 @@
 
 > **格式版本 1**（`DECISION_FORMAT_VERSION`）。這個版本號涵蓋 `bedrock/decision` 接受的兩種格式：決策表（這份文件）和 First Match 的決策圖（[wire-format.md](wire-format.md)）。物件本身不帶版本號；任何一種格式改變時版本號加一，並更新對應的文件。
 
-決策表把條件寫成表格：每一列是一條規則，條件成立時給出每個輸出的值。`defineDecisionTable` 檢查格式並回傳 handle，`matchDecisionTable` 對一組輸入回傳命中的規則、狀態和輸出。決策表和決策圖是兩種獨立的格式，共用同一套純量型別、十進位和格點；決策圖的格式和行為不受影響。
+決策表把條件寫成表格：每一列是一條規則，條件成立時給出每個輸出的值。`defineDecisionTable` 檢查格式並回傳 handle，`matchDecisionTable` 對一組輸入回傳命中的規則、狀態和輸出。分析整張表、比較兩張表和 mutant 見[決策表的分析、比較和 mutant](table-analysis.md)。決策表和決策圖是兩種獨立的格式，共用同一套純量型別、十進位和格點；決策圖的格式和行為不受影響。
 
 ## 表格
 

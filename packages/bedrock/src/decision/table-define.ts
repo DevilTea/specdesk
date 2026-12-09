@@ -421,3 +421,22 @@ export function compileTable(value: unknown, maxWork = MAX_CHECK_WORK): { table:
 	}
 	return check.diagnostics.length ? { diagnostics: check.diagnostics } : { table: compile(value as DecisionTable) }
 }
+
+/**
+ * 檢查並編譯分析時額外排除的區域：JSON 快照的陣列，每一項的寫法和規則的 `when` 相同，path 是 `["exclude", <索引>, ...]`。
+ * `maxWork` 只給測試調整。
+ */
+export function compileExclusions(value: unknown, inputs: Readonly<Record<string, DecisionTableType>>, maxWork = MAX_CHECK_WORK): { regions: readonly CompiledWhen[] } | { diagnostics: readonly DecisionDiagnostic[] } | { limit: string } {
+	if (!Array.isArray(value))
+		return { diagnostics: [{ code: 'SCHEMA_INVALID', severity: 'error', path: ['exclude'], message: 'Expected an array' }] }
+	const check = new Checker(maxWork)
+	try {
+		value.forEach((entry, index) => check.when(entry, inputs, ['exclude', index]))
+	}
+	catch (error) {
+		if (error instanceof TableCheckLimit)
+			return { limit: error.message }
+		throw error
+	}
+	return check.diagnostics.length ? { diagnostics: check.diagnostics } : { regions: value.map(entry => compileWhen(entry as DecisionTableWhen, inputs)) }
+}
