@@ -46,7 +46,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
     | `anchors`、決策表的 Lifecycle 條件、`eventPath` → Lifecycle 和裡面的元素 | Rule、Scenario | 兩層解析：存 `lifecycleId` 加上元素 ID（狀態另外加 member 路徑，[11](../domains/11-semantic-spec.md) §7.2） |
     | `guards[].event` → 事件元素 | Rule | 寫入時檢查要是同一條 Rule 的 condition 錨點的事件（[11](../domains/11-semantic-spec.md) §7.3）；D274 的同名歧義不再存在（D323） |
 
-    - 帶 ID 的內嵌元素（Lifecycle 的機器、member、狀態、事件、signal、observable、assertion；W-03 的公式、Predicate、決策表、例子列）都是衍生索引的節點，記下所在的資源，所以 D110 的「目標不存在、已軟刪除」對它們用一般規則判斷：元素不在了就是不存在，所在的資源軟刪除了就是已刪除〔推得：D110、D323〕。
+    - 帶 ID 的內嵌元素（Lifecycle 的機器、member、狀態、事件、signal、observable、assertion；W-03 的公式、Predicate、決策表和它的輸出、名詞的欄位和 enum 值、例子表的欄和列）都是衍生索引的節點，記下所在的資源，所以 D110 的「目標不存在、已軟刪除」對它們用一般規則判斷：元素不在了就是不存在，所在的資源軟刪除了就是已刪除〔推得：D110、D323〕。
     - 引用其他資源裡的公式、Predicate、決策表只存定義的 ID，由索引找出它在哪個資源；引用 Lifecycle 的內部元素照下方的兩層解析存 `lifecycleId` 加上元素 ID，因為 Lifecycle 是自成一體的模型〔推得：D250、D324〕。
   - ~~完整的來源 → 目標表、存放位置和解析方式由 W-03 的設計定案〔待討論〕；W-03 設計第二版 §4.1 是草案。~~ 2026-12-09 照 [W-03 設計第三版](../research/w03-design-v3.md) §4.1 定下〔推得：D95、D110、D324、D333、D358〕：上表之外，W-03 加上這些結構性引用。
 
@@ -65,7 +65,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
     | 步驟的值佔位 → 例子表的欄 | Scenario | 同一個資源，寫入時檢查（[11](../domains/11-semantic-spec.md) §2） |
     | 範例資料的 `noun` → 名詞 | 範例資料 | 一般規則 |
 
-    - 帶 ID 的內嵌元素（公式、Predicate、決策表和它的輸出、名詞的欄位和 enum 值、例子表的欄和列）都是衍生索引的節點，記下所在的資源；元素不在了就是不存在，所在的資源軟刪除了就是已刪除〔推得：D110、D323〕。例子列拿掉就是刪除，不留刪除標記（D356）。
+    - 下表的內嵌元素照上面「帶 ID 的內嵌元素」的規則判斷不存在和已刪除；例子列拿掉就是刪除，不留刪除標記〔推得：D110、D356〕。
 
 - **Rule~~、Clause~~ 之間的文字引用**：
   - 現況〔背景〕：前一份評估在 dogfood 規格裡數到約 40 處 statement 直接寫另一條 Rule 的 UUID。這些引用沒有被解析，目標刪掉或軟刪除時沒有人知道，Impact 也算不到。

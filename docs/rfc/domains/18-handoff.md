@@ -55,11 +55,12 @@ ImplementationContext
   - Rule 的 digest 不含 `notes`、`derivedFrom`、`rank` 和 `parent`，所以重排和搬到另一個 Feature 都不讓這條 Rule 過期；Rule 搬進或搬出範圍內的 Feature，要比對展開的節點清單才看得出來，交接的設計要處理這一點〔推得：D281、D254、D321〕。
     - 2026-12-09：`pinned` 另外記展開後的節點清單，讀取時節點清單不同也標成過期〔推得：D254、D281、D321〕。
   - 例子列以列為單位：`pinned.resources` 每一列一筆 digest，只有改到的列讓交接過期；Scenario 本身的 digest 不含 `examples.rows`〔共識：D357〕。
-- **展開**：展開規則第 1 步之後，從範圍內的節點沿第 1 階段新增的結構性引用（[21](../cross-cutting/21-relations.md) §2）再走一步，不遞迴：
+- **展開**：展開規則第 1 步之後，從範圍內的節點沿第 1 階段新增的結構性引用（[21](../cross-cutting/21-relations.md) §2）再走一步，不遞迴；W-03 的定義例外，沿依賴遞移展開（2026-12-09，D362，見下面）：
   - 範圍內的 Rule~~、Clause~~ 有錨點，或決策表的條件引用 Lifecycle 時，加上那個 Lifecycle（整份，不切片）。~~Clause 和 Rule 一樣。~~
   - 範圍內的 Scenario 帶 `eventPath` 時，加上那個 Lifecycle。
     - 例子表的狀態欄（[11](11-semantic-spec.md) §2，D354）引用的 Lifecycle 照同樣的理由加進來：結構性引用指向 Lifecycle〔推得：D250、D354〕。
   - 2026-12-09 由 D362 修訂：W-03 的定義（名詞、公式、Predicate、決策表）沿依賴遞移展開，見下面「結構化內文的交接內容」；Lifecycle 和 statement 引用的展開照這一條〔共識：D362〕。
+    - 範圍內 Scenario 步驟裡的名詞引用片段算範圍內的節點引用名詞，照 D362 展開那個名詞：D362 只把 statement 的引用留在「只列參照」，步驟不是 statement。名詞 `definition` 裡的文字引用不是值的依賴（不在 21 §5 的依賴圖裡），照 statement 的規則只列參照〔推得：D330、D362〕。
   - Rule~~、Clause~~ 文字裡 ~~`{{ref:…}}`~~ 引用片段（D324）的目標只列出參照（ref、title、uri），不展開它的內容，也不從它再往下展開；Developer Agent 需要時透過 `uri` 讀取。
   - 範圍也可以直接是一個 Lifecycle，這時從錨定在它上面的 Rule~~、Clause~~ 開始，照第 1 步展開到它們的 Feature~~、Contract~~。
 - **輸出**：`ImplementationContext` 新增一個欄位：
@@ -92,7 +93,7 @@ ImplementationContext
     readiness.blocking[]、advisory[]: + finding { code, node, path }, waiver?
     ```
 
-  - **證據層級**〔推得：D264、D265、D306、D312〕：每一項證據帶 `kind`（D264 的種類）、`level`（`structure`、`examples`、`sampled`、`proved`）、`claim`、`assumptions`。決策表通過檢查器的層級是 `proved`（方塊代數在格點上精確）；invariant 錨點連到 Predicate 時是 `examples`（[11](11-semantic-spec.md) §6）。公式本身沒有依據的種類，證明和抽樣的結果只是層級的顯示。
+  - **證據層級**〔推得：D264、D265、D306、D312、D368〕：每一項證據帶 `kind`（D264 的種類）、`level`（`structure`、`examples`、`sampled`、`proved`）、`claim`、`assumptions`。決策表通過檢查器的層級是 `proved`（方塊代數在格點上精確）；invariant 錨點連到 Predicate 時是 `examples`，錨點寫了 `assume` 而且抽樣沒有反例時是 `sampled`（[11](11-semantic-spec.md) §6，D368）。公式本身沒有依據的種類，證明和抽樣的結果只是層級的顯示。
   - **假設說明**加上三條〔推得：D263、D265、D312、D355〕：決策表的欄各自獨立取值，不推論公式之間的關聯（可能多報缺口，不會漏報）；「抽樣通過」不是證明；例子的值在整條事件序列上視為不變。
   - 「結構化內容是權威」的說明擴大到公式、Predicate、決策表和例子表〔推得：D261、D312〕。
 - **假設說明**〔共識：D263〕：每一項 Lifecycle 分析結果都附上固定的假設說明：條件事件是環境的自由選擇；不含資料；不算次數，也沒有時間。
