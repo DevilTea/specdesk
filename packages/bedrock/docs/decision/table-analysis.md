@@ -70,20 +70,20 @@ analyzeDecisionTable(table: ValidatedDecisionTable, options?: { exclude?: Decisi
 
 ### 量測
 
-2026-12-09，本機（Linux，12 核，Node 24.20.0），`pnpm --filter bedrock run benchmark:decision-table`，每項取三次的中位數：
+2026-12-10，本機（Linux，12 核，Node 24.20.0），`pnpm --filter bedrock run benchmark:decision-table`，每項取三次的中位數：
 
 | 表 | 規則 | 狀態 | 方塊數 | 時間 |
 | --- | --- | --- | --- | --- |
-| 狀態 × 操作（`fixtures/decision/tables/project-state-operations.json`），unique | 64 | complete | 141 | 1.9 ms |
-| 同上，deny-overrides | 64 | complete | 141 | 1.4 ms |
-| git 失敗的處理（`fixtures/decision/tables/git-failure.json`） | 12 | complete | 20 | 0.1 ms |
-| 同上，拿掉後來加的兩條規則 | 10 | complete | 18 | 0.1 ms |
-| 級距表：一個 decimal 欄分成 1,000 段 | 1,000 | complete | 1,143 | 29 ms |
-| 權限矩陣：三個 enum 欄（50 × 20 × 10），每條規則一格 | 1,000 | complete | 1,701 | 33 ms |
-| 隨機：3 個沒有界的 integer 欄、2 個 enum 欄，first | 1,000 | complete | 1,345 | 37 ms |
-| 同上，unique | 1,000 | fallback | 106,278 | 494 ms |
-| 同上，deny-overrides | 1,000 | fallback | 100,689 | 379 ms |
-| 隨機：2 個 integer 欄、1 個 enum 欄，unique | 100 | complete | 8,367 | 214 ms |
+| 狀態 × 操作（`fixtures/decision/tables/project-state-operations.json`），unique | 64 | complete | 141 | 1.7 ms |
+| 同上，deny-overrides | 64 | complete | 141 | 1.2 ms |
+| git 失敗的處理（`fixtures/decision/tables/git-failure.json`） | 12 | complete | 17 | 0.1 ms |
+| 同上，拿掉後來加的兩條規則 | 10 | complete | 16 | 0.1 ms |
+| 級距表：一個 decimal 欄分成 1,000 段 | 1,000 | complete | 1,143 | 31 ms |
+| 權限矩陣：三個 enum 欄（50 × 20 × 10），每條規則一格 | 1,000 | complete | 1,701 | 34 ms |
+| 隨機：3 個沒有界的 integer 欄、2 個 enum 欄，first | 1,000 | complete | 1,345 | 41 ms |
+| 同上，unique | 1,000 | fallback | 106,278 | 563 ms |
+| 同上，deny-overrides | 1,000 | fallback | 100,689 | 454 ms |
+| 隨機：2 個 integer 欄、1 個 enum 欄，unique | 100 | complete | 8,367 | 237 ms |
 
 依實際規格寫的表（狀態 × 操作、級距、矩陣）都在預算內完成；超過預算的是隨機產生、條件互相重疊的大表，unique 和 deny-overrides 下每一組命中的規則都要切成自己的方塊，first 只切到第一條命中的規則，所以小得多。
 

@@ -597,3 +597,48 @@ PR review 之後只改測試，沒有重跑完整 mutation。每一項都在本�
 - 既有模組的結果和 W-03b1 最後一次逐項相同（killed 5213、timeout 49、survived 422、no coverage 30、errors 17）。
 - 決策圖改前改後的比較重跑一次：1,954 份定義、51,764 項，0 項不同。
 - 大 enum：300,000 個值、一格列出全部的值，修正前 define 要 59.05 秒，修正後不到 1 秒（`table-budget.slow.unit.test.ts`）。
+
+## W-03c2 的驗證紀錄
+
+2026-12-09 到 12-10 在分支 `feat/w03c2-box-analysis`、本機（Linux，12 核，Node 24.20.0）實際執行的結果。
+
+| 檢查 | 結果 |
+| --- | --- |
+| 決策圖改前改後（D305、D310） | 用 `54972fe0`（main）和這個分支各 build 一次 `dist/decision`，照 W-03c1 的做法對同一批 1,954 份定義（既有測試收集的 1,354 份和 600 份隨機產生的）比較 51,764 項，結果的 JSON 全部相同。對照組：把分支 build 的一個錯誤訊息改掉，比較找到 3,362 項不同 |
+| 決策表的 define、match 改前改後 | 同樣兩份 build，1,500 張隨機產生的表（包括寫錯的）比較 define 的結果，以及合法的表的每一組輸入和缺欄時的 match，一共 15,029 項，0 項不同；對照組（改兩個錯誤訊息）74 項不同 |
+| 分析和暴力 oracle（驗收第 5 點） | `table-analysis-oracle.unit.test.ts`：200 張小的有限值域上的隨機表，加上隨機的排除區域，每一項的區域展開成輸入的集合都和 oracle 相同，區域裡的方塊互不相交，見證用 match 得到同樣的狀態 |
+| 沒有界的數值欄（驗收第 5 點的性質） | 120 張拿掉 `min`、`max` 的隨機表，在每個儲存格和每個區域的端點和前後一格取樣（至少 5,000 點，涵蓋每一段）：缺口和各規則決定的區域互斥、聯集等於可能的值域，每一點命中、決定的規則和矛盾都和 oracle 相同 |
+| 轉成 First Match 圖（驗收第 5 點） | 150 張隨機表（一半沒有界）轉成決策圖，`analyzeDecision` 的 reachability 判斷缺口和矛盾存不存在，和方塊代數、強制改用 solver 的結果都相同；solver 的見證用 match 得到同樣的狀態、不落在排除的區域。決策圖的強制驗證用完自己預算的少數幾筆不比較（測試要求少於 15 筆） |
+| 比較和 mutant 對暴力 oracle | `table-compare.unit.test.ts`：60 張隨機表各和它的 mutant、換 hit policy、規則反過來、少一條規則、拿掉不可能的組合的版本比較，結果不同的輸入剛好落在一個差異的方塊裡、兩邊的結果相同，六種差異都出現。`table-mutants.unit.test.ts`：80 張隨機表，抓到、等價、存活的判斷和 oracle 一致，存活的見證真的分辨得出兩張表 |
+| 結束條件 3 的兩張表 | 轉寫成 bedrock 格式的 fixture（見下面）之後，結果和 specdesk 測試記錄的 P1-20 檢查器、試作的結果相同：狀態 × 操作表 unique 下可能的組合 170、缺口 19、重疊 29、矛盾 48，deny-overrides 下缺口 19、沒有重疊和矛盾；git 失敗表加上後來的兩條規則之前缺 push × staleLease、refLocked，之後只剩 R8、R9 的矛盾，`projectEvent` 的區域是 credentialsFailed 8 組、none 9 組（和 P1-20 的 guard 結果 occurs 8、absent 9 相同） |
+| 改壞實作 | 17 種改法，每一種都有測試失敗：complement 少減一格、相鄰的區間不合併、規則的區間不裁到欄的範圍、切割時漏掉後面的欄、deny-overrides 不看 deny 規則、重疊不限 unique、輸出值的區域只算決定的輸入、不可能的組合不從值域拿掉、solver 的「至少兩組」寫成「至少一組」、solver 不排除不可能的組合、solver 不寫數值的範圍、新增和失去覆蓋對調、比較不檢查 enum 的值的集合、mutant 的開閉互換寫錯、比較不完整也算等價、不一致的向量也拿來抓 mutant、方塊數不檢查 |
+| benchmark（驗收第 8 點） | `pnpm --filter bedrock run benchmark:decision-table`，數字見 [決策表的分析](../../packages/bedrock/docs/decision/table-analysis.md)的「量測」：兩張實際的表 141 和 17 個方塊、2 ms 以內；1,000 條規則的級距表、權限矩陣、隨機 first 表都在預算內完成（31 到 41 ms）；隨機產生、條件互相重疊的 1,000 條規則 unique、deny-overrides 表超過 100,000 個方塊，0.6 秒內改用 solver 回答 |
+| 大 enum | 300,000 個值的 enum 欄，分析和比較不到 1 秒（`table-budget.slow.unit.test.ts`） |
+
+### 結束條件 3 的兩張表的 fixture
+
+bedrock 不能引用 specdesk 的檔案（D344），所以把兩張表轉寫成 bedrock 決策表格式的中性 fixture，放在 `packages/bedrock/fixtures/decision/tables/`：
+
+| fixture | 來源 | 轉寫 |
+| --- | --- | --- |
+| `project-state-operations.json` | `tests/fixtures/decision-tables/project-state-ops.json`（P1-20 的格式） | 條件改成 `inputs`：`op` 照原本的 domain 寫成 enum；引用 Lifecycle 的 `setup`、`cred`、`arch` 用測試 stub 的 `lifecycleStates` 寫成 enum。輸出 `allowed` 寫成 enum。規則 ID 不變；不可能的組合拿掉 `why`，ID 寫成 `infeasible1`。deny-overrides 的變體在測試裡加上原本的 `deny`（`allowed` 是 `no`） |
+| `git-failure.json` | `tests/fixtures/decision-tables/git-failure.json` | 條件 `gitOp`、`signal` 和輸出 `projectEvent`、`action` 照原本的 domain 寫成 enum；規則 ID 不變；拿掉不可能的組合的 `why`；`guards` 不進 bedrock（D344）。「拿掉後來的兩條規則」的變體在測試裡拿掉 `d237RuleIds` 列的 `R1b-stale-lease`、`R1c-ref-locked` |
+
+轉寫只改寫法，涵蓋的組合不變。W-03e 照 D365 改寫 specdesk 的兩張表之後，編譯出來的 bedrock 表（名稱是 ID 衍生的名稱）和這兩份 fixture 的結果應該相同。
+
+### Mutation testing（W-03c2）
+
+完整、非 incremental 的執行，concurrency 照設定檔（4）。分數的分母不含 errors。
+
+| 執行 | 算 timeout 的分數 | 不算 timeout 的分數 | killed | timeout | survived | no coverage | errors | 時間 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| decision（`6e6cec74`） | 93.74% | 92.95% | 7335 | 62 | 464 | 30 | 16 | 124 分 0 秒 |
+
+- mutant 從 W-03c1 的 6,607 個增加到 7,907 個。新模組（`table-box.ts`、`table-analysis.ts`、`table-compare.ts`、`table-mutants.ts`、`table-solver.ts`）1,276 個：killed 1,236、timeout 7、survived 33，不算 timeout 96.87%。`table-define.ts`（加上排除區域的檢查）757 個、survived 10，和 W-03c1 相同的那幾類；`table.ts` 全部 killed。
+- 其他既有模組：killed 6,099、timeout 55、survived 431、no coverage 30、errors 16；和 W-03c1 的差別（timeout 多 6、errors 少 1）是插樁之後的計時差異，存活的 mutant 沒有增加。
+- 新模組存活的 33 個都是等價的 mutant：
+  - bigint 和 undefined 比較一定是 false，`>` 換成 `>=`、排序比較子裡相等的分支、合併區間時多餘的 `undefined` 判斷，結果都一樣；
+  - 方塊的 key 和合併迴圈：key 裡的分隔字串、空欄位的寫法，以及合併迴圈多跑一輪或少一個提早結束的條件；
+  - 決定結果的快取（只影響速度）、重新丟出非預期例外的條件、位元遮罩陣列的長度；
+  - 輸出值 key 裡數值的標記、enum 型別 key 的標籤、solver 裡 `lte` 的字串（換成空字串之後仍然當成不嚴格的比較）、mutant 產生時跳過 boolean 欄（boolean 的條件沒有端點）。
+- 第一次只對新模組跑的分數是 92.09%（存活 107 個）。多半是多餘的判斷產生的等價 mutant（first 的 label 本來就只有一位、solver 的常數不看型別、unique 不需要另外的矛盾 formula），改成直接的寫法；另外補上分組的順序、輸出依數學上的值比較、decimal 欄的 mutant、solver 後援保留欄的範圍、只有矛盾 unknown 的 incomplete 等測試，之後是 96.47%（算 timeout 97.02%）。
