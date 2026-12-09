@@ -7,7 +7,7 @@ function assert(condition, message) {
 function literal(value) {
 	return { type: 'boolean', value }
 }
-const expected = ['analyzeDecision', 'compareDecisions', 'decisionSchema', 'defineDecision', 'evaluateDecision', 'flattenDecision', 'getDecisionGraph', 'getDecisionPaths', 'inspectDecision', 'optimizeDecision', 'traceDecision']
+const expected = ['DECISION_FORMAT_VERSION', 'analyzeDecision', 'compareDecisions', 'decisionSchema', 'defineDecision', 'defineDecisionTable', 'evaluateDecision', 'flattenDecision', 'getDecisionGraph', 'getDecisionPaths', 'inspectDecision', 'matchDecisionTable', 'optimizeDecision', 'traceDecision']
 assert(JSON.stringify(Object.keys(api)
 	.sort()) === JSON.stringify(expected), 'Unexpected public exports')
 const definition = {
@@ -55,6 +55,16 @@ assert(flat.status === 'complete' && api.compareDecisions(handle, flat.data).sta
 const optimized = api.optimizeDecision(handle)
 assert(optimized.status === 'complete' && api.compareDecisions(handle, optimized.data).status === 'equivalent', 'Optimization failed')
 assert(comparison.status === 'equivalent' && comparison.complete, 'Comparison failed')
+const table = api.defineDecisionTable({
+	inputs: { total: { type: 'money', currency: 'TWD', scale: 0, min: '0' } },
+	outputs: { band: { type: 'enum', values: ['low', 'high'] } },
+	hitPolicy: 'unique',
+	rules: [{ id: 'low', when: { total: { lt: '1000' } }, then: { band: 'low' } }, { id: 'high', when: { total: { gte: '900' } }, then: { band: 'high' } }],
+})
+assert(table.valid && api.DECISION_FORMAT_VERSION === 1, 'Decision table define failed')
+assert(api.matchDecisionTable(table.data, { total: { type: 'money', currency: 'TWD', value: '999' } }).status === 'contradiction', 'Decision table match failed')
+assert(api.matchDecisionTable(table.data, { total: { type: 'money', currency: 'TWD', value: '1000' } }).outputs?.band.value === 'high', 'Decision table output failed')
+assert(!api.matchDecisionTable({ ...table.data }, {}).success, 'Forged table handle accepted')
 if (typeof document !== 'undefined')
 	document.body.textContent = 'VERDIFOLD_CONSUMER_PASS'
 else

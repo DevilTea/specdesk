@@ -128,6 +128,9 @@ if (checked.valid) {
 | `compareDecisions` | 證明接受集合和輸出行為等價，或回傳附 witness 的有方向差異 |
 | `flattenDecision` | 產生另外驗證、沒有 call 的 definition，附上貢獻來源 |
 | `optimizeDecision` | 保守地改寫沒有 call 的圖，回傳驗證過的快照和節點數 |
+| `defineDecisionTable` | 檢查決策表的格式，取得不可變、受信任的 handle；缺口和矛盾不影響結果 |
+| `matchDecisionTable` | 對一組輸入回傳命中的規則、依 hit policy 決定的狀態（決定、缺口、矛盾）和輸出 |
+| `DECISION_FORMAT_VERSION` | 決策圖和決策表的格式版本，目前是 1 |
 
 建立時會區分不合法的 definition 和沒有驗證的 definition
 （例如資源用完）。兩者都不能透過公開 API 求值。
@@ -137,6 +140,34 @@ valid 的 definition 表示強制驗證確認了合法輸入值域非空，而�
 
 分析可能回傳 unknown 的判定，路徑和 trace 報告在碰到資源上限時可能不完整。
 不要把不完整的證明解讀成目標不可達、assertion 成立或決策失敗。
+
+## 決策表
+
+除了決策圖，decision 也接受決策表：每一列是一條規則，hit policy 是 `unique`、`first` 或 `deny-overrides`，可以宣告不可能的組合。輸入和輸出用和 `bedrock/expression` 相同的純量型別（boolean、integer、decimal、money、enum），數值條件寫成格點上的區間。
+
+```ts
+import type { DecisionTable } from 'bedrock/decision'
+import { defineDecisionTable, matchDecisionTable } from 'bedrock/decision'
+
+const shipping = {
+	inputs: { weight: { type: 'decimal', scale: 1, min: '0' } },
+	outputs: { fee: { type: 'integer' } },
+	hitPolicy: 'unique',
+	rules: [
+		{ id: 'light', when: { weight: { lte: '5' } }, then: { fee: '60' } },
+		{ id: 'heavy', when: { weight: { gt: '5' } }, then: { fee: '120' } },
+	],
+} satisfies DecisionTable
+
+const checked = defineDecisionTable(shipping)
+if (checked.valid) {
+	matchDecisionTable(checked.data, { weight: { type: 'decimal', value: '5.1' } })
+	// { success: true, status: 'decided', matched: ['heavy'], deciding: ['heavy'], infeasible: [],
+	//   outputs: { fee: { type: 'integer', value: '120' } } }
+}
+```
+
+格式、hit policy 的語意和 match 的結果見[決策表的格式](table-format.md)。
 
 ## 行為比較
 
