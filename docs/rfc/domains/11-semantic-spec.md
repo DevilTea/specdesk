@@ -544,6 +544,15 @@
     - 編譯名稱照 D337 用 ID 衍生的名稱（§2）〔推得：D337、D343〕。
     - ~~編譯器放在 bedrock 還是 specdesk，照 D325 依內聚判斷，由 W-03 的設計定案〔待討論〕。~~ 決策表和 expression 的編譯器都放在 specdesk：編譯器讀的是 SpecDesk 的格式（節點和定義的 ID、Lifecycle 元素、理由、guard），要用 SpecDesk 的詞彙才說得清楚，和 Lifecycle 的編譯器同樣的理由（§7.2）。編譯的結果是完全具體的 bedrock 輸入：名詞的型別內嵌、Predicate 欄是 boolean、公式欄是公式宣告的型別、Lifecycle 欄是以狀態 ID 衍生名稱為值的 enum，所以 bedrock 的決策表格式不需要外部的值域〔推得：D325、D343、D344〕。
   - unique、first、deny-overrides 是 bedrock 決策表的原生語意，維持三種，意思照下面「重疊和矛盾照 hit policy 的意思判斷」〔共識：D326〕。
+  - **`bedrock/decision` 的決策表和 match**（W-03c1；格式和結果的寫法見 `packages/bedrock/docs/decision/table-format.md`）：
+    - 輸入落在宣告的不可能的組合裡是值域之外的輸入：match 和超出範圍的值一樣回傳 `INPUT_DOMAIN`，列出落在哪些不可能的組合，不依規則算狀態。例如宣告「訪客 × 金卡」不可能時，訪客、金卡是值域之外，不是缺口；SpecDesk 這一側在 W-03f 呈現成「例子和宣告的不可能的組合衝突」〔共識：D371〕。
+    - unique 下命中多條規則、輸出全部相同時是「決定」：這是重疊，不是矛盾（下面「重疊和矛盾照 hit policy 的意思判斷」；P1-20 的檢查器同樣處理），重疊由分析列出〔推得：D235、D326〕。
+    - deny-overrides 的「一致」比較全部的輸出：決定時要回傳一組輸出，那組規則任何一個輸出不同就沒有單一的答案。deny 規則是 `then[deny.output]` 的值在 `deny.values` 裡的規則，依數學上的值比較〔推得：D235、D326、D369〕。
+    - 數值欄的型別可以有 `min`、`max`（編譯時名詞的型別內嵌，沒寫的一邊延伸到無限大），輸入超出範圍是 `INPUT_DOMAIN`〔推得：D326、D343〕。
+    - 儲存格寫範圍外的值時 define 照樣通過，那個條件只是永遠不成立（上面 validate 的 error 對儲存格不含範圍）；`then` 和 `deny.values` 的值超出輸出型別的範圍是錯誤（值不合型別）〔推得：D241、D250〕。
+    - 決策表沒有單位：每一欄只和自己比較，數值的單位就是來源的單位，由編譯器處理〔推得：D359〕。
+    - match 的輸出寫成正規形式〔推得：D369〕。
+    - define 拒絕的項目照上面 SpecDesk 格式的寫入時拒絕和 validate 清單，所以通過 SpecDesk 檢查的表編譯之後一定 define 得過〔推得：D250、D343〕。
   - 完整性、重疊、矛盾用方塊代數精確計算，結果是區域、完整列出，不列舉組合；solver 只當交叉驗證和後援〔共識：D326〕。
   - Rule 的決策內容是一張表，不是 decision 的圖；跨 Rule 的決策組合之後再開（[backlog](../backlog.md) §11）〔共識：D326〕。
   - 純量型別統一放在 bedrock 內部的 core，decision 原生支援 decimal 和 money；既有 `number`、`integer` 的語意不變〔共識：D326〕。
