@@ -242,6 +242,50 @@ describe('budget', () => {
 			.toThrow(BoxLimit)
 	})
 
+	it('charges for the size of each cell: the ranges on both sides and one unit per 1,024 enum values (review of W-03c2)', () => {
+		const values = Array.from({ length: 5_000 }, (_, index) => `v${index}`)
+		const columns = tableColumns(compiled({ inputs: { level: { type: 'enum', values }, flag: { type: 'boolean' }, n: { type: 'integer' } }, outputs: { ok: { type: 'boolean' } }, hitPolicy: 'unique', rules: [] }))
+		const budget = new BoxBudget({ maxBoxes: 100, maxWork: 1_000 }, columns)
+		expect([budget.cost(0, 1n), budget.cost(1, 1n), budget.cost(2, [r(0n, 1n), r(3n, 4n)], [r(0n, 9n)]), budget.cost(2, [r(0n, 1n)])])
+			.toEqual([5, 1, 3, 1])
+		expect(new BoxBudget({ maxBoxes: 1, maxWork: 1 })
+			.cost(0, 1n))
+			.toBe(1)
+		// 交集照兩邊的區間數計：3 + 1 = 4 單位。
+		const many: Box = [[r(0n, 1n), r(3n, 4n), r(6n, 7n)]]
+		const one: Box = [[r(0n, 10n)]]
+		expect(intersectBox(many, one, new BoxBudget({ maxBoxes: 10, maxWork: 4 })))
+			.toEqual([[r(0n, 1n), r(3n, 4n), r(6n, 7n)]])
+		expect(() => intersectBox(many, one, new BoxBudget({ maxBoxes: 10, maxWork: 3 })))
+			.toThrow(BoxLimit)
+		// 切割：交集 4、差集 2 × 4、組出一塊 1。
+		expect(splitBox(one, many, new BoxBudget({ maxBoxes: 10, maxWork: 13 })).outside)
+			.toEqual([[[r(2n, 2n), r(5n, 5n), r(8n, 10n)]]])
+		expect(() => splitBox(one, many, new BoxBudget({ maxBoxes: 10, maxWork: 12 })))
+			.toThrow(BoxLimit)
+		// 很大的 enum：遮罩運算一次 5 單位。
+		const wide: Box = [1n, 1n, [r(0n, 0n)]]
+		expect(() => intersectBox(wide, wide, new BoxBudget({ maxBoxes: 10, maxWork: 6 }, columns)))
+			.toThrow(BoxLimit)
+		expect(intersectBox(wide, wide, new BoxBudget({ maxBoxes: 10, maxWork: 8 }, columns)))
+			.toEqual(wide)
+		// 合併：每一輪每個方塊的每一格照大小計（2 欄 × 2 塊 × 3 單位），聯集再計一次（1）。
+		const pair: Box[] = [[[r(0n, 1n), r(3n, 4n)], 1n], [[r(0n, 1n), r(3n, 4n)], 2n]]
+		expect(coalesce(pair, new BoxBudget({ maxBoxes: 10, maxWork: 13 })))
+			.toEqual([[[r(0n, 1n), r(3n, 4n)], 3n]])
+		expect(() => coalesce(pair, new BoxBudget({ maxBoxes: 10, maxWork: 12 })))
+			.toThrow(BoxLimit)
+	})
+
+	it('intersects long unions in one pass and keeps them normalized', () => {
+		const evens: Box = [Array.from({ length: 50 }, (_, index) => r(BigInt(index * 4), BigInt(index * 4 + 1)))]
+		const window: Box = [[r(undefined, 5n), r(9n, 18n), r(190n, undefined)]]
+		expect(intersectBox(evens, window, unlimited()))
+			.toEqual([[r(0n, 1n), r(4n, 5n), r(9n, 9n), r(12n, 13n), r(16n, 17n), r(192n, 193n), r(196n, 197n)]])
+		expect(intersectBox(window, evens, unlimited()))
+			.toEqual([[r(0n, 1n), r(4n, 5n), r(9n, 9n), r(12n, 13n), r(16n, 17n), r(192n, 193n), r(196n, 197n)]])
+	})
+
 	it('tidies a region only while the budget lasts and otherwise returns it unchanged', () => {
 		const region: Box[] = [[0b01n], [0b10n]]
 		expect(tidy(region, unlimited()))

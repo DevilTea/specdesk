@@ -55,8 +55,8 @@ describe('exact on the lattice', () => {
 			const analysis = analyze(band(type, { lt: '1000' }, { gte: '1000' }))
 			expect([analysis.gaps, analysis.gap], JSON.stringify(type))
 				.toEqual([[], { exists: false }])
-			expect(analysis.outputs.band!.map(entry => [entry.value.value, entry.region]))
-				.toEqual([['low', [{ x: { lte: '999' } }]], ['high', [{ x: { gte: '1000' } }]]])
+			expect(analysis.outputs.band!.map(entry => [entry.values.map(item => item.value), entry.region]))
+				.toEqual([[['low'], [{ x: { lte: '999' } }]], [['high'], [{ x: { gte: '1000' } }]]])
 		}
 	})
 
@@ -115,13 +115,13 @@ describe('the analysis under each hit policy', () => {
 				ineffective: [],
 				outputs: {
 					allowed: [
-						{ value: { type: 'boolean', value: false }, region: [{ matches: false }, { matches: true, method: 'cashOnDelivery', total: { gte: '20001' } }] },
-						{ value: { type: 'boolean', value: true }, region: [{ matches: true, method: 'card' }, { matches: true, method: 'cashOnDelivery', total: { lte: '20000' } }] },
+						{ values: [{ type: 'boolean', value: false }], region: [{ matches: false }, { matches: true, method: 'cashOnDelivery', total: { gte: '20001' } }] },
+						{ values: [{ type: 'boolean', value: true }], region: [{ matches: true, method: 'card' }, { matches: true, method: 'cashOnDelivery', total: { lte: '20000' } }] },
 					],
 					reason: [
-						{ value: { type: 'enum', value: 'amountMismatch' }, region: [{ matches: false }] },
-						{ value: { type: 'enum', value: 'cashOnDeliveryLimit' }, region: [{ matches: true, method: 'cashOnDelivery', total: { gte: '20001' } }] },
-						{ value: { type: 'enum', value: 'none' }, region: [{ matches: true, method: 'card' }, { matches: true, method: 'cashOnDelivery', total: { lte: '20000' } }] },
+						{ values: [{ type: 'enum', value: 'amountMismatch' }], region: [{ matches: false }] },
+						{ values: [{ type: 'enum', value: 'cashOnDeliveryLimit' }], region: [{ matches: true, method: 'cashOnDelivery', total: { gte: '20001' } }] },
+						{ values: [{ type: 'enum', value: 'none' }], region: [{ matches: true, method: 'card' }, { matches: true, method: 'cashOnDelivery', total: { lte: '20000' } }] },
 					],
 				},
 			})
@@ -146,13 +146,20 @@ describe('the analysis under each hit policy', () => {
 			])
 		expect(analysis.contradiction)
 			.toEqual({ exists: true, witness: { matches: { type: 'boolean', value: false }, method: { type: 'enum', value: 'cashOnDelivery' }, total: { type: 'money', currency: 'TWD', value: '20001' } } })
-		// mismatch 和 codLimit 在 allowed 上一致（都是 false），所以那個矛盾的區域算進 allowed = false；reason 不一致，不算。
-		expect(analysis.outputs.allowed!.map(entry => [entry.value.value, entry.region]))
-			.toEqual([[false, [{ matches: false }]], [true, [{ matches: true, total: { lte: '100' } }, { matches: true, method: 'card', total: { gte: '101' } }, { matches: true, method: 'cashOnDelivery', total: { gte: '101', lte: '20000' } }]]])
-		expect(analysis.outputs.reason!.map(entry => [entry.value.value, entry.region]))
+		// 輸出的區域依決定結果的規則在那個輸出上給出的值的集合分組：mismatch 和 codLimit 的 allowed 都是 false，所以那裡
+		// 是 {false}；reason 不同，是 {amountMismatch, cashOnDeliveryLimit}。集合照值第一次出現的順序排列。
+		expect(analysis.outputs.allowed!.map(entry => [entry.values.map(item => item.value), entry.region]))
 			.toEqual([
-				['amountMismatch', [{ matches: false, method: 'card' }, { matches: false, method: 'cashOnDelivery', total: { lte: '20000' } }]],
-				['none', [{ matches: true, total: { lte: '100' } }, { matches: true, method: 'card', total: { gte: '101' } }, { matches: true, method: 'cashOnDelivery', total: { gte: '101', lte: '20000' } }]],
+				[[false], [{ matches: false }]],
+				[[false, true], [{ matches: true, method: 'cashOnDelivery', total: { gte: '20001' } }]],
+				[[true], [{ matches: true, total: { lte: '100' } }, { matches: true, method: 'card', total: { gte: '101' } }, { matches: true, method: 'cashOnDelivery', total: { gte: '101', lte: '20000' } }]],
+			])
+		expect(analysis.outputs.reason!.map(entry => [entry.values.map(item => item.value), entry.region]))
+			.toEqual([
+				[['amountMismatch'], [{ matches: false, method: 'card' }, { matches: false, method: 'cashOnDelivery', total: { lte: '20000' } }]],
+				[['amountMismatch', 'cashOnDeliveryLimit'], [{ matches: false, method: 'cashOnDelivery', total: { gte: '20001' } }]],
+				[['cashOnDeliveryLimit', 'none'], [{ matches: true, method: 'cashOnDelivery', total: { gte: '20001' } }]],
+				[['none'], [{ matches: true, total: { lte: '100' } }, { matches: true, method: 'card', total: { gte: '101' } }, { matches: true, method: 'cashOnDelivery', total: { gte: '101', lte: '20000' } }]],
 			])
 		expect(analysis.rules.map(rule => rule.decides.length))
 			.toEqual([1, 1, 1, 1])
@@ -187,11 +194,12 @@ describe('the analysis under each hit policy', () => {
 			.toEqual(['adminLocked'])
 		expect(analysis.rules.find(rule => rule.id === 'members')!.decides)
 			.toEqual([{ role: 'admin', locked: false }])
-		expect(analysis.outputs.access!.map(entry => [entry.value.value, entry.region]))
+		expect(analysis.outputs.access!.map(entry => [entry.values.map(item => item.value), entry.region]))
 			.toEqual([
-				['allow', [{ role: 'admin', locked: false }]],
-				['deny', [{ role: ['member', 'admin'], locked: true }]],
-				['block', [{ role: 'member', locked: false }]],
+				[['allow'], [{ role: 'admin', locked: false }]],
+				[['deny'], [{ role: ['member', 'admin'], locked: true }]],
+				[['deny', 'block'], [{ role: 'guest', locked: true }]],
+				[['block'], [{ role: 'member', locked: false }]],
 			])
 		// 只有一條 deny 規則命中時，其他規則不影響結果。
 		expect(matchDecisionTable(define(table).data, { role: { type: 'enum', value: 'admin' }, locked: { type: 'boolean', value: true } }))
@@ -280,6 +288,50 @@ describe('the possible domain', () => {
 	})
 })
 
+describe('output regions by value set', () => {
+	// 兩條規則在同一個輸入上給不同的值時，那個輸入的值的集合是兩個值：用「集合 ⊆ 指定的值」判斷某個值是否一定出現時，
+	// A、B 都算；只看單一值的區域會以為 A、B 永遠不出現。
+	const TABLE = {
+		inputs: { x: { type: 'boolean' } },
+		outputs: { o: { type: 'enum', values: ['A', 'B', 'C'] } },
+		hitPolicy: 'unique',
+		rules: [
+			{ id: 'r1', when: { x: true }, then: { o: 'A' } },
+			{ id: 'r2', when: { x: true }, then: { o: 'B' } },
+			{ id: 'r3', when: { x: false }, then: { o: 'C' } },
+		],
+	}
+
+	it('lists the inputs where the deciding rules give several values under that set', () => {
+		const analysis = analyze(TABLE)
+		expect(analysis.outputs.o)
+			.toEqual([
+				{ values: [{ type: 'enum', value: 'A' }, { type: 'enum', value: 'B' }], region: [{ x: true }] },
+				{ values: [{ type: 'enum', value: 'C' }], region: [{ x: false }] },
+			])
+	})
+
+	it('lets a caller tell, for any set of values, where they always occur, never occur or are undetermined', () => {
+		const analysis = analyze({ ...TABLE, rules: [...TABLE.rules, { id: 'r4', when: { x: false }, then: { o: 'A' } }], hitPolicy: 'first' })
+		const classify = (wanted: readonly string[]): Record<string, number> => {
+			const counts: Record<string, number> = { occurs: 0, absent: 0, undetermined: 0 }
+			for (const entry of analysis.outputs.o!) {
+				const values = entry.values.map(item => item.value as string)
+				const kind = values.every(value => wanted.includes(value)) ? 'occurs' : values.some(value => wanted.includes(value)) ? 'undetermined' : 'absent'
+				counts[kind]! += entry.region.length
+			}
+			return counts
+		}
+		// first：x = true 由 r1 決定（A），x = false 由 r3 決定（C）。
+		expect(classify(['A', 'B']))
+			.toEqual({ occurs: 1, absent: 1, undetermined: 0 })
+		const unique = analyze(TABLE)
+		const sets = unique.outputs.o!.map(entry => entry.values.map(item => item.value))
+		expect(sets)
+			.toEqual([['A', 'B'], ['C']])
+	})
+})
+
 describe('ordering', () => {
 	it('lists groups in rule order: by the first differing rule, shorter groups first', () => {
 		const analysis = analyze({
@@ -319,8 +371,8 @@ describe('numeric cells', () => {
 			.toEqual([{ x: ['1', { gte: '6', lte: '8' }] }])
 		expect(analysis.unreachable)
 			.toEqual(['empty'])
-		expect(analysis.outputs.y!.map(entry => entry.value))
-			.toEqual([{ type: 'integer', value: '1' }, { type: 'integer', value: '3' }])
+		expect(analysis.outputs.y!.map(entry => entry.values))
+			.toEqual([[{ type: 'integer', value: '1' }], [{ type: 'integer', value: '3' }]])
 	})
 })
 
@@ -356,9 +408,11 @@ describe('the tables from exit condition 3', () => {
 			.toEqual([[], [], [], []])
 		expect(full.contradictions)
 			.toEqual([{ rules: ['R8-transient', 'R9-push-unknown'], region: [{ gitOp: 'push', signal: 'transientNetwork' }] }])
-		// guard 只看 projectEvent：R8、R9 的矛盾在 projectEvent 上一致（none），所以算「不發生」。
-		expect(full.outputs.projectEvent!.map(entry => [entry.value.value, size(git, entry.region)]))
-			.toEqual([['none', 9], ['credentialsFailed', 8]])
+		// 只看 projectEvent 時，R8、R9 的矛盾在這個輸出上一致（都是 none），所以落在 {none}；action 上不一致，是兩個值的集合。
+		expect(full.outputs.projectEvent!.map(entry => [entry.values.map(item => item.value), size(git, entry.region)]))
+			.toEqual([[['none'], 9], [['credentialsFailed'], 8]])
+		expect(full.outputs.action!.find(entry => entry.values.length > 1))
+			.toEqual({ values: [{ type: 'enum', value: 'logAndRetry' }, { type: 'enum', value: 'resultUnknown' }], region: [{ gitOp: 'push', signal: 'transientNetwork' }] })
 		expect(size(git, full.possible))
 			.toBe(17)
 	})
@@ -414,6 +468,20 @@ describe('budget and solver fallback', () => {
 		const closed = define({ ...TABLE, rules: [{ id: 'all', then: { out: 'p' } }] })
 		expect(analyzeTable(compiledTable(closed.data)!, [], limits({ maxWork: 0 })))
 			.toEqual({ success: true, status: 'fallback', boxes: 0, gap: { exists: false }, contradiction: { exists: false } })
+	})
+
+	it('charges unions of many points by their size, so they run out of work instead of running long (review of W-03c2)', () => {
+		const points = define({
+			inputs: { n: { type: 'integer' } },
+			outputs: { o: { type: 'boolean' } },
+			hitPolicy: 'unique',
+			rules: Array.from({ length: 10 }, (_, rule) => ({ id: `r${rule}`, when: { n: Array.from({ length: 20 }, (_, point) => String(point * 10 + rule)) }, then: { o: true } })),
+		})
+		const compiled = compiledTable(points.data)!
+		expect(analyzeTable(compiled, [], limits({ maxWork: 2_000 })))
+			.toMatchObject({ status: 'fallback', gap: { exists: true }, contradiction: { exists: false } })
+		expect(analyzeTable(compiled, [], limits({ maxWork: 200_000 })))
+			.toMatchObject({ status: 'complete', gaps: [{ n: [{ lte: '-1' }, { gte: '200' }] }] })
 	})
 
 	it('uses the documented default limits', () => {

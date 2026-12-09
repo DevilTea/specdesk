@@ -19,18 +19,34 @@ export type Column
 /** 方塊代數的預算用完：工作集的方塊數或計算量超過上限。 */
 export class BoxLimit extends Error {}
 
-/** 方塊代數的預算：工作集最多幾個方塊、最多做多少單位的計算（每個方塊的每一欄算一單位）。 */
+/**
+ * 方塊代數的預算：工作集最多幾個方塊、最多做多少單位的計算。計算量照實際的工作計：數值欄的一次運算是兩邊的區間數，
+ * boolean、enum 欄的一次運算是遮罩的大小（每 1,024 個值多算一單位），組出一個方塊是欄數。
+ */
 export interface BoxLimits {
 	readonly maxBoxes: number
 	readonly maxWork: number
 }
 
+/** 每 1,024 個值多算一單位：很大的 enum 的遮罩運算和建 key 都和遮罩的大小成正比。 */
+const MASK_BITS_PER_UNIT = 1024
+
 export class BoxBudget {
 	/** 工作集出現過最多的方塊數。 */
 	peak = 0
 	private work = 0
+	private readonly weights: readonly number[]
 
-	constructor(readonly limits: BoxLimits) {}
+	constructor(readonly limits: BoxLimits, columns: readonly Column[] = []) {
+		this.weights = columns.map(column => column.kind === 'finite' ? 1 + Math.floor(column.values.length / MASK_BITS_PER_UNIT) : 1)
+	}
+
+	/** 一欄的一次運算：數值欄是兩邊的區間數，boolean、enum 欄是遮罩的大小。 */
+	cost(index: number, a: CellSet, b?: CellSet): number {
+		if (typeof a === 'bigint')
+			return this.weights[index] ?? 1
+		return a.length + ((b as NumericSet | undefined)?.length ?? 0)
+	}
 
 	tick(amount: number): void {
 		this.work += amount
@@ -86,17 +102,29 @@ export function normalizeRanges(ranges: readonly UnitRange[]): NumericSet {
 	return result
 }
 
+/** 上界 a 比 b 小（undefined 是正無限大）。 */
+function endsBefore(a: bigint | undefined, b: bigint | undefined): boolean {
+	return a !== undefined && (b === undefined || a < b)
+}
+
+/** 兩個正規形式的交集：照下界的順序同時走兩邊，線性時間；結果仍是正規形式。 */
 function intersectRanges(a: NumericSet, b: NumericSet): NumericSet {
 	const result: UnitRange[] = []
-	for (const x of a) {
-		for (const y of b) {
-			const min = maxLower(x.min, y.min)
-			const max = minUpper(x.max, y.max)
-			if (!emptyRange(min, max))
-				result.push({ min, max })
-		}
+	let i = 0
+	let j = 0
+	while (i < a.length && j < b.length) {
+		const x = a[i]!
+		const y = b[j]!
+		const min = maxLower(x.min, y.min)
+		const max = minUpper(x.max, y.max)
+		if (!emptyRange(min, max))
+			result.push({ min, max })
+		// 先結束的那一段不會再和另一邊後面的區間相交。
+		if (endsBefore(x.max, y.max))
+			i++
+		else
+			j++
 	}
-	// 兩邊都是正規形式，依序取交集的結果已經照下界排序、互不相交也不相鄰。
 	return result
 }
 
@@ -139,9 +167,9 @@ export function sameCell(a: CellSet, b: CellSet): boolean {
 
 /** 兩個方塊的交集；空的時候是 undefined。 */
 export function intersectBox(a: Box, b: Box, budget: BoxBudget): Box | undefined {
-	budget.tick(a.length)
 	const result: CellSet[] = []
 	for (let index = 0; index < a.length; index++) {
+		budget.tick(budget.cost(index, a[index]!, b[index]!))
 		const cell = intersectCell(a[index]!, b[index]!)
 		if (emptyCell(cell))
 			return undefined
@@ -158,12 +186,15 @@ export function splitBox(a: Box, b: Box, budget: BoxBudget): { inside: Box | und
 	const inside = intersectBox(a, b, budget)
 	if (!inside)
 		return { inside, outside: [a] }
-	budget.tick(a.length)
 	const outside: Box[] = []
 	for (let index = 0; index < a.length; index++) {
+		// 差集是補集加上交集，兩次都和兩邊的區間數成正比；組出一塊是欄數。
+		budget.tick(2 * budget.cost(index, a[index]!, b[index]!))
 		const rest = subtractCell(a[index]!, b[index]!)
-		if (!emptyCell(rest))
+		if (!emptyCell(rest)) {
+			budget.tick(a.length)
 			outside.push([...inside.slice(0, index), rest, ...a.slice(index + 1)])
+		}
 	}
 	return { inside, outside }
 }
@@ -187,11 +218,21 @@ export function intersectRegion(region: readonly Box[], box: Box, budget: BoxBud
 	return result
 }
 
-function cellKey(cell: CellSet): string {
-	return typeof cell === 'bigint'
-		? cell.toString(36)
-		: cell.map(range => `${range.min ?? ''}:${range.max ?? ''}`)
+/** 合併時用的 key：遮罩換成這次合併裡的編號（不把很大的 bigint 轉成字串），區間寫成端點。 */
+function keyer(): (cell: CellSet) => string {
+	const ids = new Map<bigint, number>()
+	return (cell) => {
+		if (typeof cell !== 'bigint') {
+			return cell.map(range => `${range.min ?? ''}:${range.max ?? ''}`)
 				.join(',')
+		}
+		let id = ids.get(cell)
+		if (id === undefined) {
+			id = ids.size
+			ids.set(cell, id)
+		}
+		return `#${id}`
+	}
 }
 
 function unionCell(a: CellSet, b: CellSet): CellSet {
@@ -205,17 +246,21 @@ function unionCell(a: CellSet, b: CellSet): CellSet {
 export function coalesce(region: readonly Box[], budget: BoxBudget): Box[] {
 	let current = [...region]
 	const width = current[0]?.length ?? 0
+	const cellKey = keyer()
 	let changed = current.length > 1
 	while (changed) {
 		changed = false
 		for (let column = 0; column < width && current.length > 1; column++) {
 			const groups = new Map<string, Box>()
 			for (const box of current) {
-				budget.tick(width)
-				const key = box.map((cell, index) => index === column ? '' : cellKey(cell))
+				const key = box.map((cell, index) => {
+					budget.tick(budget.cost(index, cell))
+					return index === column ? '' : cellKey(cell)
+				})
 					.join('|')
 				const found = groups.get(key)
 				if (found) {
+					budget.tick(budget.cost(column, found[column]!, box[column]!))
 					groups.set(key, [...found.slice(0, column), unionCell(found[column]!, box[column]!), ...found.slice(column + 1)])
 					changed = true
 				}

@@ -127,9 +127,12 @@ export interface DecisionTableRuleRegions {
 	decides: DecisionTableRegion
 }
 
-/** 一個輸出值的區域：決定結果的那組規則在這個輸出上都給這個值的可能輸入。 */
+/**
+ * 一個輸出的一組值和它的區域：決定結果的那組規則在這個輸出上給出的值剛好是 `values` 的可能輸入。決定的輸入只有一個值；
+ * 矛盾的輸入可能有多個值（在這個輸出上一致時仍然是一個）。`values` 照規則裡第一次出現的順序。
+ */
 export interface DecisionTableOutputRegion {
-	value: DecisionLiteral
+	values: readonly DecisionLiteral[]
 	region: DecisionTableRegion
 }
 
@@ -165,7 +168,7 @@ export type DecisionTableAnalysis
 		contradictions: readonly DecisionTableRuleGroup[]
 		/** 有命中的可能輸入，但從來不在決定結果的那組規則裡的規則。 */
 		ineffective: readonly string[]
-		/** 輸出名稱 → 有區域的值，照規則裡第一次出現的順序。 */
+		/** 輸出名稱 → 有區域的值的集合，依值在規則裡第一次出現的順序排列。缺口不在裡面。 */
 		outputs: Readonly<Record<string, readonly DecisionTableOutputRegion[]>>
 	})
 	| (AnalysisCommon & {

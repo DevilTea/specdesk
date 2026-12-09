@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { tableArbitrary, whenArbitrary } from '../../tests/decision/oracles/table-generators'
 import { allInputs, oracleMatch, valueKey, whenHolds } from '../../tests/decision/oracles/table-oracle'
 import { assessDecisionTableMutants, defineDecisionTable, generateDecisionTableMutants, matchDecisionTable } from './index'
+import { compiledTable } from './table'
 import { DEFAULT_TABLE_LIMITS } from './table-analysis'
 import { assessMutants, DEFAULT_MUTANT_LIMIT } from './table-mutants'
 
@@ -37,7 +38,7 @@ const TABLE = {
 }
 
 describe('generateDecisionTableMutants', () => {
-	it('moves each numeric endpoint one lattice step down and up and toggles open and closed, one change per mutant', () => {
+	it('moves each numeric endpoint one lattice step down and up and toggles open and closed, one change per mutant, keeping one of each meaning', () => {
 		const result = generateDecisionTableMutants(define(TABLE).data)
 		if (!result.success)
 			throw new Error('generation failed')
@@ -47,30 +48,28 @@ describe('generateDecisionTableMutants', () => {
 			.toEqual([
 				['big', ['rules', 0, 'when', 'total', 'gt'], 'decrease', { bound: 'gt', value: '1000.50' }, { bound: 'gt', value: '1000.49' }],
 				['big', ['rules', 0, 'when', 'total', 'gt'], 'increase', { bound: 'gt', value: '1000.50' }, { bound: 'gt', value: '1000.51' }],
-				['big', ['rules', 0, 'when', 'total', 'gt'], 'toggle', { bound: 'gt', value: '1000.50' }, { bound: 'gte', value: '1000.50' }],
+				// gte 1000.50 和 gt 1000.49 在格點上相同，開閉互換的那一個不另外列。
 				['some', ['rules', 1, 'when', 'count', 0], 'decrease', { bound: 'value', value: '3' }, { bound: 'value', value: '2' }],
 				['some', ['rules', 1, 'when', 'count', 0], 'increase', { bound: 'value', value: '3' }, { bound: 'value', value: '4' }],
 				['some', ['rules', 1, 'when', 'count', 1, 'gte'], 'decrease', { bound: 'gte', value: '10' }, { bound: 'gte', value: '9' }],
 				['some', ['rules', 1, 'when', 'count', 1, 'gte'], 'increase', { bound: 'gte', value: '10' }, { bound: 'gte', value: '11' }],
-				['some', ['rules', 1, 'when', 'count', 1, 'gte'], 'toggle', { bound: 'gte', value: '10' }, { bound: 'gt', value: '10' }],
 				['some', ['rules', 1, 'when', 'count', 1, 'lt'], 'decrease', { bound: 'lt', value: '20' }, { bound: 'lt', value: '19' }],
 				['some', ['rules', 1, 'when', 'count', 1, 'lt'], 'increase', { bound: 'lt', value: '20' }, { bound: 'lt', value: '21' }],
-				['some', ['rules', 1, 'when', 'count', 1, 'lt'], 'toggle', { bound: 'lt', value: '20' }, { bound: 'lte', value: '20' }],
 				// 下界大於上界的改法不產生：gte 5 不能往上，lte 5 不能往下。
 				['point', ['rules', 2, 'when', 'count', 'gte'], 'decrease', { bound: 'gte', value: '5' }, { bound: 'gte', value: '4' }],
 				['point', ['rules', 2, 'when', 'count', 'gte'], 'toggle', { bound: 'gte', value: '5' }, { bound: 'gt', value: '5' }],
 				['point', ['rules', 2, 'when', 'count', 'lte'], 'increase', { bound: 'lte', value: '5' }, { bound: 'lte', value: '6' }],
-				['point', ['rules', 2, 'when', 'count', 'lte'], 'toggle', { bound: 'lte', value: '5' }, { bound: 'lt', value: '5' }],
+				// lt 5 和上面的 gt 5 一樣讓條件變空，不另外列。
 			])
-		const [first, , third] = result.mutants
+		const [first] = result.mutants
 		expect(first!.table)
 			.toEqual({ ...TABLE, rules: [{ ...TABLE.rules[0], when: { total: { gt: '1000.49' }, member: true, tier: 'a' } }, ...TABLE.rules.slice(1)] })
-		expect(third!.table.rules[0]!.when)
-			.toEqual({ total: { gte: '1000.50' }, member: true, tier: 'a' })
-		expect(result.mutants[3]!.table.rules[1]!.when)
+		expect(result.mutants[2]!.table.rules[1]!.when)
 			.toEqual({ count: ['2', { gte: '10', lt: '20' }] })
-		expect(result.mutants[8]!.table.rules[1]!.when)
+		expect(result.mutants[6]!.table.rules[1]!.when)
 			.toEqual({ count: ['3', { gte: '10', lt: '19' }] })
+		expect(result.mutants[9]!.table.rules[2]!.when)
+			.toEqual({ count: { gt: '5', lte: '5' } })
 		for (const mutant of result.mutants) {
 			expect(defineDecisionTable(mutant.table).valid)
 				.toBe(true)
@@ -83,9 +82,9 @@ describe('generateDecisionTableMutants', () => {
 		const data = define(TABLE).data
 		expect(generateDecisionTableMutants(data, { limit: 2 }))
 			.toMatchObject({ success: true, truncated: true, mutants: [{ change: 'decrease' }, { change: 'increase' }] })
-		expect(generateDecisionTableMutants(data, { limit: 15 }))
+		expect(generateDecisionTableMutants(data, { limit: 11 }))
 			.toMatchObject({ success: true, truncated: false })
-		expect(generateDecisionTableMutants(data, { limit: 14 }))
+		expect(generateDecisionTableMutants(data, { limit: 10 }))
 			.toMatchObject({ success: true, truncated: true })
 		expect(generateDecisionTableMutants(data, { limit: 0 }))
 			.toEqual({ success: true, mutants: [], truncated: true })
@@ -142,19 +141,15 @@ describe('assessDecisionTableMutants', () => {
 			.toEqual([
 				['rules/0/when/total/gt', 'decrease', 'survived', undefined],
 				['rules/0/when/total/gt', 'increase', 'killed', 1],
-				['rules/0/when/total/gt', 'toggle', 'survived', undefined],
 				['rules/1/when/count/0', 'decrease', 'killed', 2],
 				['rules/1/when/count/0', 'increase', 'killed', 2],
 				['rules/1/when/count/1/gte', 'decrease', 'survived', undefined],
 				['rules/1/when/count/1/gte', 'increase', 'survived', undefined],
-				['rules/1/when/count/1/gte', 'toggle', 'survived', undefined],
 				['rules/1/when/count/1/lt', 'decrease', 'survived', undefined],
 				['rules/1/when/count/1/lt', 'increase', 'survived', undefined],
-				['rules/1/when/count/1/lt', 'toggle', 'survived', undefined],
 				['rules/2/when/count/gte', 'decrease', 'survived', undefined],
 				['rules/2/when/count/gte', 'toggle', 'survived', undefined],
 				['rules/2/when/count/lte', 'increase', 'survived', undefined],
-				['rules/2/when/count/lte', 'toggle', 'survived', undefined],
 			])
 		const survivor = result.results[0]!
 		expect(survivor)
@@ -189,15 +184,15 @@ describe('assessDecisionTableMutants', () => {
 		}).data
 		const result = assessDecisionTableMutants(table, [])
 		expect(result.success && result.results.map(item => item.verdict))
-			.toEqual(['equivalent', 'equivalent', 'equivalent', 'survived', 'survived', 'survived', 'survived', 'survived', 'survived'])
+			.toEqual(['equivalent', 'survived', 'survived', 'survived', 'survived'])
 		const excluded = assessDecisionTableMutants(table, [], { exclude: [{ x: { gte: '3', lte: '6' } }] })
 		expect(excluded.success && excluded.results.map(item => item.verdict))
-			.toEqual(['equivalent', 'equivalent', 'equivalent', 'equivalent', 'equivalent', 'equivalent', 'equivalent', 'equivalent', 'equivalent'])
+			.toEqual(['equivalent', 'equivalent', 'equivalent', 'equivalent', 'equivalent'])
 		expect(assessDecisionTableMutants(table, [], { limit: 1 }))
 			.toMatchObject({ success: true, status: 'complete', truncated: true, results: [{ verdict: 'equivalent' }] })
-		expect(assessDecisionTableMutants(table, [], { limit: 9 }))
+		expect(assessDecisionTableMutants(table, [], { limit: 5 }))
 			.toMatchObject({ success: true, status: 'complete', truncated: false })
-		expect(assessDecisionTableMutants(table, [], { limit: 8 }))
+		expect(assessDecisionTableMutants(table, [], { limit: 4 }))
 			.toMatchObject({ success: true, truncated: true })
 	})
 
@@ -213,27 +208,47 @@ describe('assessDecisionTableMutants', () => {
 			const result = assessDecisionTableMutants(table, vectors)
 			return result.success && result.results.map(item => item.verdict === 'killed' ? item.vector : item.verdict)
 		}
-		// 9 在 lt 10 和改過的 lt 9 之間：只有往下的 mutant 會被抓到。
+		// 9 在 lt 10 和改過的 lt 9 之間：只有往下的 mutant 會被抓到。lte 10 和 lt 11 相同，只列一個。
 		expect(verdicts([{ inputs: x('9'), outputs: { rate: { type: 'number', value: '0.50' } } }]))
-			.toEqual([0, 'survived', 'survived'])
+			.toEqual([0, 'survived'])
 		expect(verdicts([{ inputs: x('9'), outputs: { rate: { type: 'decimal', value: '0.5' }, price: money('10.0'), label: { type: 'enum', value: 'l' } } }]))
-			.toEqual([0, 'survived', 'survived'])
+			.toEqual([0, 'survived'])
 		expect(verdicts([{ inputs: x('10'), outputs: { rate: integer('1') } }]))
-			.toEqual(['survived', 0, 0])
-		// 和原本的表不一致的向量（值不同、種類不同、幣別不同、沒有這個輸出、輸入不在值域裡）不能抓 mutant。
-		for (const outputs of [{ rate: integer('2') }, { rate: { type: 'enum', value: '0.5' } }, { price: { type: 'money', currency: 'USD', value: '10' } }, { price: integer('10') }, { label: { type: 'boolean', value: true } }, { label: { type: 'enum', value: 'h' } }, { other: integer('1') }] as const) {
+			.toEqual(['survived', 0])
+		// 和原本的表不一致的向量（值不同、種類不同、幣別不同、輸入不在值域裡）不能抓 mutant。
+		for (const outputs of [{ rate: integer('2') }, { rate: { type: 'enum', value: '0.5' } }, { price: { type: 'money', currency: 'USD', value: '10' } }, { price: integer('10') }, { label: { type: 'boolean', value: true } }, { label: { type: 'enum', value: 'h' } }] as const) {
 			expect(verdicts([{ inputs: x('9'), outputs: outputs as never }]), JSON.stringify(outputs))
-				.toEqual(['survived', 'survived', 'survived'])
+				.toEqual(['survived', 'survived'])
 		}
 		expect(verdicts([{ inputs: { x: { type: 'boolean', value: true } }, outputs: {} }]))
-			.toEqual(['survived', 'survived', 'survived'])
+			.toEqual(['survived', 'survived'])
 		// 沒寫輸出的向量只要求決定：lt 9 的 mutant 在 9 也決定（high），抓不到。
 		expect(verdicts([{ inputs: x('9'), outputs: {} }]))
-			.toEqual(['survived', 'survived', 'survived'])
+			.toEqual(['survived', 'survived'])
+	})
+
+	it('shares one budget across all mutants: after it runs out, the mutants no vector kills are unknown (review of W-03c2)', () => {
+		const compiled = compiledTable(data)!
+		const runs = Array.from({ length: 400 }, (_, index) => assessMutants(compiled, [vector('1000.51', '0', true, 'a', '0')], [], 11, { ...DEFAULT_TABLE_LIMITS, maxWork: index * 5 }))
+		const partial = runs.find(run => run.success && run.results.some(item => item.verdict === 'survived') && run.results.some(item => item.verdict === 'unknown'))
+		expect(partial)
+			.toMatchObject({ success: true, status: 'incomplete' })
+		if (!partial?.success)
+			return
+		const verdicts = partial.results.map(item => item.verdict)
+		const firstUnknown = verdicts.indexOf('unknown')
+		// 用完之後，向量抓得到的照樣是 killed，其他都是 unknown。
+		expect(verdicts.slice(firstUnknown)
+			.every(verdict => verdict === 'unknown' || verdict === 'killed'))
+			.toBe(true)
+		expect(verdicts.slice(0, firstUnknown))
+			.toContain('survived')
+		expect(assessMutants(compiled, [vector('1000.51', '0', true, 'a', '0')], [], 11))
+			.toMatchObject({ status: 'complete' })
 	})
 
 	it('reports unknown when the comparison runs out and no vector kills the mutant', () => {
-		const result = assessMutants(data, [vector('1000.51', '0', true, 'a', '0')], [], 3, { ...DEFAULT_TABLE_LIMITS, maxWork: 0 })
+		const result = assessMutants(compiledTable(data)!, [vector('1000.51', '0', true, 'a', '0')], [], 3, { ...DEFAULT_TABLE_LIMITS, maxWork: 0 })
 		expect(result)
 			.toMatchObject({ success: true, status: 'incomplete', truncated: true, results: [{ verdict: 'unknown' }, { verdict: 'killed', vector: 0 }, { verdict: 'unknown' }] })
 	})
@@ -247,19 +262,27 @@ describe('assessDecisionTableMutants', () => {
 		bad([null], [0], 'Expected a test vector with inputs and outputs')
 		bad(['x'], [0], 'Expected a test vector with inputs and outputs')
 		bad([[]], [0], 'Expected a test vector with inputs and outputs')
-		bad([{ inputs: {}, outputs: {}, why: 'x' }], [0], 'Expected a test vector with inputs and outputs')
-		bad([{ inputs: {} }], [0, 'outputs'], 'Expected an object of output literals')
-		bad([{ inputs: {}, outputs: null }], [0, 'outputs'], 'Expected an object of output literals')
-		bad([{ inputs: {}, outputs: [] }], [0, 'outputs'], 'Expected an object of output literals')
+		const inputs = vector('1', '0', true, 'a', '0').inputs
+		bad([{ inputs, outputs: {}, why: 'x' }], [0], 'Expected a test vector with inputs and outputs')
+		bad([{ outputs: {} }], [0, 'inputs'], 'Expected an object of input literals')
+		bad([{ inputs: [], outputs: {} }], [0, 'inputs'], 'Expected an object of input literals')
+		bad([{ inputs: { ...inputs, size: integer('1') }, outputs: {} }], [0, 'inputs', 'size'], 'The column is not an input of the table')
+		const { count: _count, ...partial } = inputs
+		bad([{ inputs: partial, outputs: {} }], [0, 'inputs', 'count'], 'Missing input column')
+		bad([{ inputs }], [0, 'outputs'], 'Expected an object of output literals')
+		bad([{ inputs, outputs: null }], [0, 'outputs'], 'Expected an object of output literals')
+		bad([{ inputs, outputs: [] }], [0, 'outputs'], 'Expected an object of output literals')
+		bad([{ inputs, outputs: { price: integer('1') } }], [0, 'outputs', 'price'], 'The key is not an output of the table')
 		for (const literal of [null, 'x', { type: 'boolean', value: 'true' }, { type: 'enum', value: 1 }, { type: 'integer', value: 1 }, { type: 'number', value: '1e3' }, { type: 'decimal', value: '.5' }, { type: 'money', currency: 'twd', value: '1' }, { type: 'money', currency: 'TWD', value: 1 }, { type: 'money', currency: 'TWD', value: '1.' }, { type: 'record', value: {} }])
-			bad([{ inputs: {}, outputs: { fee: integer('1') } }, { inputs: {}, outputs: { fee: literal } }], [1, 'outputs', 'fee'], 'Expected an output literal')
+			bad([{ inputs, outputs: { fee: integer('1') } }, { inputs, outputs: { fee: literal } }], [1, 'outputs', 'fee'], 'Expected an output literal')
 		expect(assessDecisionTableMutants(data, [], { limit: -1 }))
 			.toMatchObject({ success: false, diagnostics: [{ code: 'QUERY_INVALID', path: ['limit'] }] })
 		expect(assessDecisionTableMutants(data, [], { exclude: [{ size: 1 }] } as never))
 			.toMatchObject({ success: false, diagnostics: [{ code: 'INPUT_NOT_FOUND' }] })
 		expect(assessDecisionTableMutants({ ...data } as never, []))
 			.toMatchObject({ success: false, diagnostics: [{ code: 'DEFINITION_NOT_VALIDATED' }] })
-		expect(assessDecisionTableMutants(data, [{ inputs: {}, outputs: { fee: { type: 'money', currency: 'TWD', value: '1' } } }]))
+		// 值不在值域裡（種類不對、超出範圍）不是錯誤。
+		expect(assessDecisionTableMutants(data, [{ inputs: { ...inputs, total: integer('-5'), tier: { type: 'enum', value: 'z' } }, outputs: { fee: { type: 'money', currency: 'TWD', value: '1' } } }]))
 			.toMatchObject({ success: true })
 	})
 })

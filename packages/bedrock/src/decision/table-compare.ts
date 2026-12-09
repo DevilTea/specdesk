@@ -1,6 +1,6 @@
 import type { ValidatedDecisionTable } from './table'
 // 兩張決策表的行為比較：在相同的輸入值域上，列出結果不同的區域（輸出改變、新增或失去覆蓋、矛盾出現或消失、值域改變）。
-// 每張表先切成結果相同的方塊，再兩兩取交集，所以結果是完整列出的區域。
+// 每張表先切成結果相同的方塊、依結果分組，再只拿結果不同的兩組取交集，所以結果是完整列出的區域。
 import type { Box, Column } from './table-box'
 import type { CompiledTable, CompiledWhen } from './table-define'
 import type { DecisionTable, DecisionTableAnalysisOptions, DecisionTableComparison, DecisionTableDifference, DecisionTableDifferenceKind, DecisionTableOutcome, DecisionTableType } from './table-types'
@@ -38,6 +38,21 @@ function outcomePieces(table: CompiledTable, columns: readonly Column[], exclusi
 		pieces.push({ box: piece.box, key: outcomeKey(value, outputNames), outcome: value })
 	}
 	return pieces
+}
+
+/** 依結果分組，每一組合併方塊（預算用完時照原樣）。 */
+function byOutcome(pieces: readonly OutcomePiece[], budget: BoxBudget): Map<string, { outcome: DecisionTableOutcome, boxes: Box[] }> {
+	const groups = new Map<string, { outcome: DecisionTableOutcome, boxes: Box[] }>()
+	for (const piece of pieces) {
+		const group = groups.get(piece.key)
+		if (group)
+			group.boxes.push(piece.box)
+		else
+			groups.set(piece.key, { outcome: piece.outcome, boxes: [piece.box] })
+	}
+	for (const group of groups.values())
+		group.boxes = tidy(group.boxes, budget)
+	return groups
 }
 
 function differenceKind(before: DecisionTableOutcome['status'], after: DecisionTableOutcome['status']): DecisionTableDifferenceKind {
@@ -97,32 +112,35 @@ export function compareTables(before: CompiledTable, after: CompiledTable, exclu
 	return { success: true, status, boxes: budget.peak, differences }
 }
 
-/** 結果不同的方塊，依兩邊的結果分組，照找到的順序。 */
+/** 結果不同的方塊，依兩邊的結果分組：照之前的表的結果出現的順序，再照之後的表的。 */
 export function differenceGroups(before: CompiledTable, after: CompiledTable, exclusions: readonly CompiledWhen[], limits = DEFAULT_TABLE_LIMITS): ComparedTables {
 	// 兩張表都用 before 的欄：enum 的值的順序可以不同，位元遮罩照 before 的順序。
 	const columns = tableColumns(before)
 	const outputNames = Object.keys(before.table.outputs)
-	const budget = new BoxBudget(limits)
-	const groups = new Map<string, DifferenceGroup>()
+	const budget = new BoxBudget(limits, columns)
+	const groups: DifferenceGroup[] = []
 	let status: 'complete' | 'incomplete' = 'complete'
 	try {
-		const left = outcomePieces(before, columns, exclusions, outputNames, budget)
-		const right = outcomePieces(after, columns, exclusions, outputNames, budget)
+		const left = byOutcome(outcomePieces(before, columns, exclusions, outputNames, budget), budget)
+		const right = byOutcome(outcomePieces(after, columns, exclusions, outputNames, budget), budget)
 		let held = 0
-		for (const a of left) {
-			for (const b of right) {
-				if (a.key === b.key)
+		// 結果相同的兩組不用比；只有結果不同的兩組才逐一取交集，每一次交集都計入預算。
+		for (const [leftKey, a] of left) {
+			for (const [rightKey, b] of right) {
+				if (leftKey === rightKey)
 					continue
-				const box = intersectBox(a.box, b.box, budget)
-				if (!box)
-					continue
-				budget.hold(++held)
-				const key = JSON.stringify([a.key, b.key])
-				const group = groups.get(key)
-				if (group)
-					group.boxes.push(box)
-				else
-					groups.set(key, { before: a.outcome, after: b.outcome, boxes: [box] })
+				const boxes: Box[] = []
+				for (const x of a.boxes) {
+					for (const y of b.boxes) {
+						const box = intersectBox(x, y, budget)
+						if (box) {
+							budget.hold(++held)
+							boxes.push(box)
+						}
+					}
+				}
+				if (boxes.length)
+					groups.push({ before: a.outcome, after: b.outcome, boxes })
 			}
 		}
 	}
@@ -131,7 +149,7 @@ export function differenceGroups(before: CompiledTable, after: CompiledTable, ex
 			throw error
 		status = 'incomplete'
 	}
-	return { status, budget, columns, groups: [...groups.values()] }
+	return { status, budget, columns, groups }
 }
 
 /** 兩張表能不能比較：輸入欄的名稱和值域相同、輸出的名稱相同。 */

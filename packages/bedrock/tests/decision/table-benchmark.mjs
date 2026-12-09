@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import process from 'node:process'
-import { analyzeDecisionTable, compareDecisionTables, defineDecisionTable } from 'bedrock/decision'
+import { analyzeDecisionTable, assessDecisionTableMutants, compareDecisionTables, defineDecisionTable } from 'bedrock/decision'
 
 const fixture = name => JSON.parse(readFileSync(new URL(`../../fixtures/decision/tables/${name}.json`, import.meta.url), 'utf8'))
 
@@ -126,3 +126,54 @@ for (const policy of ['first', 'unique', 'deny-overrides']) {
 	measure(`synthetic 200 rules, 3 integer + 2 enum, ${policy}`, synthetic({ rules: 200, numeric: 3, enums: 2, values: 10, policy }))
 	measure(`synthetic 100 rules, 2 integer + 1 enum, ${policy}`, synthetic({ rules: 100, numeric: 2, enums: 1, values: 10, policy }))
 }
+
+/** 比較（和自己）和 mutant 的判斷（沒有向量、預設 200 個）的時間。 */
+function others(label, table) {
+	const data = define(table)
+	const run = (fn) => {
+		fn()
+		const start = performance.now()
+		const result = fn()
+		return { result, ms: Number((performance.now() - start).toFixed(1)) }
+	}
+	const comparison = run(() => compareDecisionTables(data, data))
+	const assessment = run(() => assessDecisionTableMutants(data, []))
+	const verdicts = {}
+	for (const item of assessment.result.results)
+		verdicts[item.verdict] = (verdicts[item.verdict] ?? 0) + 1
+	process.stdout.write(`${JSON.stringify({ label, compare: { status: comparison.result.status, boxes: comparison.result.boxes, ms: comparison.ms }, mutants: { status: assessment.result.status, count: assessment.result.results.length, verdicts, ms: assessment.ms } })}\n`)
+}
+others('tiers 1000', tiers(1000))
+others('matrix 50×20×10, 1000 rules', matrix([50, 20, 10], 1000))
+others('synthetic 100 rules, 2 integer + 1 enum, unique', synthetic({ rules: 100, numeric: 2, enums: 1, values: 10, policy: 'unique' }))
+
+// review 的情境（W-03c2）：很多段的聯集、很大的 enum、比較很多方塊的表。
+const points = {
+	inputs: { n: { type: 'integer' } },
+	outputs: { o: { type: 'boolean' } },
+	hitPolicy: 'unique',
+	rules: Array.from({ length: 300 }, (_, rule) => ({ id: `r${rule}`, when: { n: Array.from({ length: 300 }, (_, point) => String(point * 300 + rule)) }, then: { o: true } })),
+}
+measure('300 rules, each a union of 300 points', points)
+others('300 rules, each a union of 300 points', points)
+const values = Array.from({ length: 300_000 }, (_, index) => `v${index}`)
+for (const size of [20, 30]) {
+	measure(`enum with 300,000 values, ${size} + ${size} rules`, {
+		inputs: { e: { type: 'enum', values }, n: { type: 'integer' } },
+		outputs: { o: { type: 'integer' } },
+		hitPolicy: 'unique',
+		rules: [
+			...Array.from({ length: size }, (_, index) => ({ id: `n${index}`, when: { n: String(index) }, then: { o: '1' } })),
+			...Array.from({ length: size }, (_, index) => ({ id: `e${index}`, when: { e: `v${299_999 - index}` }, then: { o: '2' } })),
+		],
+	})
+}
+const v44 = Array.from({ length: 44 }, (_, index) => `v${index}`)
+const cube = {
+	inputs: { a: { type: 'enum', values: v44 }, b: { type: 'enum', values: v44 }, c: { type: 'enum', values: v44 } },
+	outputs: { o: { type: 'boolean' } },
+	hitPolicy: 'unique',
+	rules: ['a', 'b', 'c'].flatMap(column => v44.map(value => ({ id: `${column}${value}`, when: { [column]: value }, then: { o: true } }))),
+}
+measure('3 enum columns of 44 values, 132 rules', cube)
+others('3 enum columns of 44 values, 132 rules', cube)

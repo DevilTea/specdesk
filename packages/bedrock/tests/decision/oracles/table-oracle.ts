@@ -145,6 +145,12 @@ export function valueKey(type: DecisionTableType, value: DecisionTableValue): st
 	return typeof value === 'string' && type.type !== 'enum' ? shortest(scaled(value), SCALE) : JSON.stringify(value)
 }
 
+/** 一組輸出值的 key：不重複、排序之後連接，和順序無關。 */
+export function valueSetKey(keys: readonly string[]): string {
+	return [...new Set(keys)].sort()
+		.join('|')
+}
+
 /** 分析的暴力版本：列舉每一組輸入，每一項都是輸入 key 的集合。 */
 export interface OracleAnalysis {
 	possible: Set<string>
@@ -156,7 +162,7 @@ export interface OracleAnalysis {
 	decides: Map<string, Set<string>>
 	unreachable: string[]
 	ineffective: string[]
-	/** 輸出名稱 → 值的 key → 輸入。 */
+	/** 輸出名稱 → 值的集合的 key（valueSetKey）→ 輸入。缺口的輸入不在裡面。 */
 	outputs: Map<string, Map<string, Set<string>>>
 }
 
@@ -170,7 +176,8 @@ function add<K>(map: Map<K, Set<string>>, key: K, value: string): void {
 
 /**
  * 照 docs/decision/table-analysis.md 的語意，在有限的值域上逐一算出分析的每一項。可能的值域是全部的輸入扣掉不可能的組合和
- * `exclude`；重疊只在 unique 下、決定結果的規則超過一條而且輸出相同；輸出值的區域是決定結果的規則在那個輸出上都給同一個值。
+ * `exclude`；重疊只在 unique 下、決定結果的規則超過一條而且輸出相同；輸出值的區域依決定結果的規則在那個輸出上給出的
+ * 值的集合分組。
  */
 export function oracleAnalyze(table: DecisionTable, exclude: readonly Readonly<Record<string, DecisionTableCell>>[] = []): OracleAnalysis {
 	const result: OracleAnalysis = { possible: new Set(), gaps: new Set(), overlaps: new Map(), contradictions: new Map(), matches: new Map(), decides: new Map(), unreachable: [], ineffective: [], outputs: new Map() }
@@ -197,12 +204,9 @@ export function oracleAnalyze(table: DecisionTable, exclude: readonly Readonly<R
 			add(result.overlaps, group, key)
 		const deciding = table.rules.filter(rule => outcome.deciding.includes(rule.id))
 		for (const [name, type] of Object.entries(table.outputs)) {
-			const first = valueKey(type, deciding[0]!.then[name]!)
-			if (deciding.every(rule => valueKey(type, rule.then[name]!) === first)) {
-				if (!result.outputs.has(name))
-					result.outputs.set(name, new Map())
-				add(result.outputs.get(name)!, first, key)
-			}
+			if (!result.outputs.has(name))
+				result.outputs.set(name, new Map())
+			add(result.outputs.get(name)!, valueSetKey(deciding.map(rule => valueKey(type, rule.then[name]!))), key)
 		}
 	}
 	result.unreachable = table.rules.filter(rule => !result.matches.has(rule.id))

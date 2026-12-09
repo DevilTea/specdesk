@@ -5,7 +5,7 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { tableArbitrary, whenArbitrary } from '../../tests/decision/oracles/table-generators'
 import { contradictionGraph, gapGraph } from '../../tests/decision/oracles/table-graph'
-import { allInputs, inputKey, oracleAnalyze, oracleMatch, SCALE, scaled, shortest, valueKey, whenHolds } from '../../tests/decision/oracles/table-oracle'
+import { allInputs, inputKey, oracleAnalyze, oracleMatch, SCALE, scaled, shortest, valueKey, valueSetKey, whenHolds } from '../../tests/decision/oracles/table-oracle'
 import { analyzeDecision, analyzeDecisionTable, defineDecision, defineDecisionTable, matchDecisionTable } from './index'
 import { compiledTable } from './table'
 import { analyzeTable, DEFAULT_TABLE_LIMITS } from './table-analysis'
@@ -96,11 +96,15 @@ describe('analyzeDecisionTable against the brute-force oracle', () => {
 				.toEqual([oracle.unreachable, oracle.ineffective])
 			for (const [name, type] of Object.entries(table.outputs)) {
 				const listed = analysis.outputs[name]!
-				expect(Object.fromEntries(listed.map(entry => [valueKey(type, entry.value.value), set(entry.region)])), context)
+				expect(Object.fromEntries(listed.map(entry => [valueSetKey(entry.values.map(item => valueKey(type, item.value))), set(entry.region)])), context)
 					.toEqual(Object.fromEntries([...(oracle.outputs.get(name) ?? [])].map(([key, value]) => [key, sorted(value)])))
 				for (const entry of listed) {
-					expect(entry.value, context)
-						.toMatchObject(type.type === 'money' ? { type: 'money', currency: type.currency } : { type: type.type })
+					for (const value of entry.values) {
+						expect(value, context)
+							.toMatchObject(type.type === 'money' ? { type: 'money', currency: type.currency } : { type: type.type })
+					}
+					if (entry.values.length > 1)
+						seen.add('several output values')
 					expect(entry.region.length)
 						.toBeGreaterThan(0)
 				}
@@ -125,7 +129,7 @@ describe('analyzeDecisionTable against the brute-force oracle', () => {
 			if (analysis.ineffective.length)
 				seen.add(`${table.hitPolicy}:ineffective`)
 		}), { numRuns: 200, seed: 20261209 })
-		for (const item of ['contradictions:ordered', 'unique:overlaps', 'unique:contradictions', 'deny-overrides:contradictions', 'first:ineffective', 'deny-overrides:ineffective', 'unreachable', 'excluded']) {
+		for (const item of ['several output values', 'contradictions:ordered', 'unique:overlaps', 'unique:contradictions', 'deny-overrides:contradictions', 'first:ineffective', 'deny-overrides:ineffective', 'unreachable', 'excluded']) {
 			expect(seen, item)
 				.toContain(item)
 		}

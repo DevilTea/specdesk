@@ -54,7 +54,7 @@ export function possibleRegion(prepared: PreparedTable, budget: BoxBudget): Box[
 	return tidy(region, budget)
 }
 
-/** 分割後的一塊：`label` 是命中的規則（第 i 位是第 i 條規則）。first 下只記到第一條命中的規則。 */
+/** 分割後的一塊：`label` 是命中的規則（第 i 位是第 i 條規則）。first 下除非要求完整，只記到第一條命中的規則。 */
 export interface Piece {
 	readonly box: Box
 	readonly label: bigint
@@ -62,9 +62,10 @@ export interface Piece {
 
 /**
  * 依規則逐一切割可能的值域，每一塊命中的規則都相同。first 下已經有規則命中的塊不再切割：後面的規則不影響結果。
+ * `full` 時 first 也記下每一條命中的規則（mutant 的比較要知道後面的規則）。
  */
-export function refine(prepared: PreparedTable, possible: readonly Box[], budget: BoxBudget): Piece[] {
-	const first = prepared.table.table.hitPolicy === 'first'
+export function refine(prepared: PreparedTable, possible: readonly Box[], budget: BoxBudget, full = false): Piece[] {
+	const first = !full && prepared.table.table.hitPolicy === 'first'
 	let pieces: Piece[] = possible.map(box => ({ box, label: 0n }))
 	for (const [index, rule] of prepared.rules.entries()) {
 		if (!rule)
@@ -96,9 +97,8 @@ export interface Decision {
 
 /** 依 hit policy 從命中的規則選出決定結果的那組規則（docs/decision/table-format.md 的「hit policy 和 match 的結果」）。 */
 export function decide(prepared: PreparedTable, label: bigint): Decision {
-	// first 下 refine 只記到第一條命中的規則，所以 label 就是決定結果的那條規則。只有 deny-overrides 的表有 deny 規則
-	// （denyMask 不是 0）。
-	const deciding = maskIndexes(label & prepared.denyMask || label)
+	// first 取最低的一位（第一條命中的規則）；只有 deny-overrides 的表有 deny 規則（denyMask 不是 0）。
+	const deciding = maskIndexes(prepared.table.table.hitPolicy === 'first' ? label & -label : label & prepared.denyMask || label)
 	const rules = prepared.table.rules
 	if (!deciding.length)
 		return { deciding, status: 'gap' }
@@ -142,8 +142,8 @@ function existence(columns: readonly Column[], boxes: readonly Box[] | undefined
 	return boxes?.length ? { exists: true, witness: boxPoint(columns, boxes[0]!) } : { exists: false }
 }
 
-/** 一組規則的索引寫成依順序的 key，排序用。 */
-function groupOrder(a: readonly number[], b: readonly number[]): number {
+/** 一組索引的順序：第一個不同的索引小的在前，前面都相同時短的在前。 */
+export function groupOrder(a: readonly number[], b: readonly number[]): number {
 	for (let index = 0; index < Math.min(a.length, b.length); index++) {
 		if (a[index] !== b[index])
 			return a[index]! - b[index]!
@@ -158,17 +158,17 @@ function complete(prepared: PreparedTable, possible: readonly Box[], matches: re
 	const decides: Box[][] = table.rules.map(() => [])
 	const groups = new Map<bigint, { deciding: readonly number[], kind: 'overlap' | 'contradiction', boxes: Box[] }>()
 	const outputNames = Object.keys(table.table.outputs)
-	// 輸出名稱 → 值的 key → 值和區域，照規則裡第一次出現的順序。
-	const outputs = new Map(outputNames.map(name => [name, new Map<string, { value: DecisionLiteral, boxes: Box[] }>()]))
+	// 每個輸出的值照規則裡第一次出現的順序編號；輸出名稱 → 值的集合（編號用逗號連接）→ 值和區域。
+	const order = new Map(outputNames.map(name => [name, new Map<string, { position: number, value: DecisionLiteral }>()]))
 	for (const rule of table.rules) {
 		for (const name of outputNames) {
-			const value = rule.outputs[name]!
-			const values = outputs.get(name)!
-			const key = literalKey(value)
+			const values = order.get(name)!
+			const key = literalKey(rule.outputs[name]!)
 			if (!values.has(key))
-				values.set(key, { value, boxes: [] })
+				values.set(key, { position: values.size, value: rule.outputs[name]! })
 		}
 	}
+	const outputs = new Map(outputNames.map(name => [name, new Map<string, { positions: readonly number[], values: readonly DecisionLiteral[], boxes: Box[] }>()]))
 	for (const piece of pieces) {
 		const { deciding, status } = decision(piece.label)
 		if (status === 'gap') {
@@ -185,11 +185,19 @@ function complete(prepared: PreparedTable, possible: readonly Box[], matches: re
 			else
 				groups.set(key, { deciding, kind: status === 'contradiction' ? 'contradiction' : 'overlap', boxes: [piece.box] })
 		}
-		// 輸出值的區域只看那個輸出：決定結果的那組規則在這個輸出上都給同一個值才算（矛盾的區域也可能在某個輸出上一致）。
+		// 輸出值的區域只看那個輸出：依決定結果的那組規則在這個輸出上給出的值的集合分組。
 		for (const name of outputNames) {
-			const key = literalKey(table.rules[deciding[0]!]!.outputs[name]!)
-			if (deciding.every(index => literalKey(table.rules[index]!.outputs[name]!) === key))
-				outputs.get(name)!.get(key)!.boxes.push(piece.box)
+			const values = order.get(name)!
+			const found = [...new Set(deciding.map(index => values.get(literalKey(table.rules[index]!.outputs[name]!))!))]
+				.sort((a, b) => a.position - b.position)
+			const key = found.map(entry => entry.position)
+				.join(',')
+			const entries = outputs.get(name)!
+			const entry = entries.get(key)
+			if (entry)
+				entry.boxes.push(piece.box)
+			else
+				entries.set(key, { positions: found.map(item => item.position), values: found.map(item => item.value), boxes: [piece.box] })
 		}
 	}
 	const sorted = [...groups.values()].sort((a, b) => groupOrder(a.deciding, b.deciding))
@@ -212,8 +220,8 @@ function complete(prepared: PreparedTable, possible: readonly Box[], matches: re
 		ineffective: table.rules.filter((_, index) => matches[index]!.length && !decides[index]!.length)
 			.map(rule => rule.id),
 		outputs: Object.fromEntries(outputNames.map(name => [name, [...outputs.get(name)!.values()]
-			.filter(entry => entry.boxes.length)
-			.map((entry): DecisionTableOutputRegion => ({ value: entry.value, region: region(columns, entry.boxes, budget) }))])),
+			.sort((a, b) => groupOrder(a.positions, b.positions))
+			.map((entry): DecisionTableOutputRegion => ({ values: entry.values, region: region(columns, entry.boxes, budget) }))])),
 	}
 }
 
@@ -221,7 +229,7 @@ function complete(prepared: PreparedTable, possible: readonly Box[], matches: re
 export function analyzeTable(table: CompiledTable, exclusions: readonly CompiledWhen[], limits: TableLimits = DEFAULT_TABLE_LIMITS): DecisionTableAnalysis {
 	const prepared = prepareTable(table, exclusions)
 	const { columns } = prepared
-	const budget = new BoxBudget(limits)
+	const budget = new BoxBudget(limits, columns)
 	let possible: Box[] | undefined
 	let matches: Box[][] | undefined
 	try {

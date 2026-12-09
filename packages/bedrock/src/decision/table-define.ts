@@ -370,7 +370,7 @@ function compileCondition(condition: DecisionTableCondition, type: DecisionTable
 	return range.empty ? [] : [{ min: range.min, max: range.max }]
 }
 
-function compileWhen(when: DecisionTableWhen | undefined, inputs: Types): CompiledWhen {
+export function compileWhen(when: DecisionTableWhen | undefined, inputs: Types): CompiledWhen {
 	return new Map(Object.entries(when ?? {})
 		.map(([name, cell]: [string, DecisionTableCell]) => {
 			const type = inputs[name]!
