@@ -72,4 +72,16 @@ describe('comparison positions', () => {
 		expect(evaluateExpression(valid(), inputs, { comparisons: false }))
 			.not.toHaveProperty('comparisons')
 	})
+
+	it('lists comparisons in document order, with indices compared as numbers', () => {
+		// 12 個比較：字串排序會變成 0、1、10、11、2……，文件順序是 0 到 11；包在 if 條件裡的比較排在外層的比較之後。
+		const comparisons = Array.from({ length: 12 }, (_, index) => ({ op: 'gt', args: [{ noun: 'rate' }, { literal: { type: 'decimal', value: String(index) } }] }))
+		const nested = { op: 'eq', args: [{ op: 'if', condition: { op: 'lt', args: [{ noun: 'rate' }, { literal: { type: 'decimal', value: '1' } }] }, then: { noun: 'rate' }, else: { noun: 'rate' } }, { noun: 'rate' }] }
+		const result = defineExpression({ nouns: { rate: { type: { type: 'decimal', scale: 3 } } }, predicates: { all: { predicate: { op: 'all', args: [...comparisons, nested] } } } })
+		if (!result.valid)
+			throw new Error(JSON.stringify(result.diagnostics))
+		expect(getExpressionComparisons(result.data)!.map(site => site.path.slice(4)
+			.join('.')))
+			.toEqual([...Array.from({ length: 12 }, (_, index) => String(index)), '12', '12.args.0.condition'])
+	})
 })

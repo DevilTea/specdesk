@@ -255,8 +255,8 @@ describe('lattice reasoning', () => {
 })
 
 // BigInt 整數單位的 oracle（D326 第 5 點）：值都換成 scale 2 的整數單位（值 × 100），在有界的視窗裡暴力列舉每個變數
-// 自己格點上的值。視窗是常數的範圍往外各加兩倍的「所有變數步長的總和」再加一個最大步長：有解時一定有一組解落在裡面
-// （每個變數最多只需要比相鄰的值多走一步）。
+// 自己格點上的值。令 S 是公式裡最粗的格點步長（變數的值域和 integral 原子都算）：整除只看值除以 S 的餘數，所以在所有常數
+// 之外，n 個變數只要 n 個 S 的空間就能排出任何順序和餘數。視窗因此是常數的範圍往外各加 (n + 1) × S。
 const COMMON = 2
 function unitsOf(literal: DecisionLiteral): bigint {
 	const [whole = '', fraction = ''] = (literal.value as string).replace('-', '')
@@ -280,9 +280,21 @@ function holds(formula: Formula, values: readonly bigint[]): boolean {
 		}
 	}
 }
+function latticeScales(formula: Formula): number[] {
+	if (typeof formula === 'boolean')
+		return []
+	switch (formula.op) {
+		case 'and':
+		case 'or': return formula.args.flatMap(latticeScales)
+		case 'not': return latticeScales(formula.arg)
+		case 'integral': return [formula.scale ?? 0]
+		default: return []
+	}
+}
 function bruteForce(scales: readonly number[], constants: readonly bigint[], formula: Formula): boolean {
 	const steps = scales.map(scale => 10n ** BigInt(COMMON - scale))
-	const slack = 2n * steps.reduce((sum, step) => sum + step, 0n) + steps.reduce((max, step) => step > max ? step : max, 0n)
+	const coarsest = 10n ** BigInt(COMMON - Math.min(...scales, ...latticeScales(formula)))
+	const slack = BigInt(scales.length + 1) * coarsest
 	const low = constants.reduce((min, value) => value < min ? value : min, 0n) - slack
 	const high = constants.reduce((max, value) => value > max ? value : max, 0n) + slack
 	const values: bigint[] = []
@@ -303,11 +315,12 @@ function bruteForce(scales: readonly number[], constants: readonly bigint[], for
 
 describe('solver on decimal and money lattices against a BigInt integer-unit oracle', () => {
 	it('agrees on satisfiability and every witness lies on its lattice and satisfies the formula', () => {
-		const scale = fc.constantFrom(0, 1, 2)
+		// scale 0（步長 1）會讓視窗大到列舉不完；scale 0 的格點由下面固定的例子和其他測試涵蓋。常數都在 ±0.2 以內。
+		const scale = fc.constantFrom(1, 2)
 		const problem = fc.record({
 			scales: fc.array(scale, { minLength: 1, maxLength: 2 }),
-			constants: fc.array(fc.record({ units: fc.integer({ min: -20, max: 20 }), scale: fc.constantFrom(1, 2) }), { minLength: 1, maxLength: 3 }),
-			atoms: fc.array(fc.record({ kind: fc.constantFrom('eq', 'lt', 'lte', 'lattice'), left: fc.nat(), right: fc.nat(), scale: fc.option(scale, { nil: undefined }), positive: fc.boolean() }), { minLength: 1, maxLength: 6 }),
+			constants: fc.array(fc.oneof(fc.record({ units: fc.integer({ min: -20, max: 20 }), scale: fc.constant(2) }), fc.record({ units: fc.integer({ min: -2, max: 2 }), scale: fc.constant(1) })), { minLength: 1, maxLength: 3 }),
+			atoms: fc.array(fc.record({ kind: fc.constantFrom('eq', 'lt', 'lte', 'lattice'), left: fc.nat(), right: fc.nat(), scale, positive: fc.boolean() }), { minLength: 1, maxLength: 6 }),
 		})
 		fc.assert(fc.property(problem, ({ scales, constants, atoms }) => {
 			const variables: DecisionScalarDomain[] = scales.map((value, index) => index % 2 ? money(value) : decimal(value))
@@ -317,7 +330,7 @@ describe('solver on decimal and money lattices against a BigInt integer-unit ora
 				op: 'and',
 				args: atoms.map(({ kind, left, right, scale, positive }) => {
 					const atom: Formula = kind === 'lattice'
-						? { op: 'integral', term: terms[left % terms.length]!, ...(scale === undefined ? {} : { scale }) }
+						? { op: 'integral', term: terms[left % terms.length]!, scale }
 						: { op: kind, left: terms[left % terms.length]!, right: terms[right % terms.length]! }
 					return positive ? atom : { op: 'not', arg: atom }
 				}),
@@ -334,6 +347,17 @@ describe('solver on decimal and money lattices against a BigInt integer-unit ora
 					.toBe(true)
 			}
 		}), { numRuns: 300, seed: 20261209 })
+	})
+
+	it('sizes the oracle window by the coarsest lattice in the formula, not only by the variables', () => {
+		// review 找到的反例：x 是 decimal(2)，又要求 x 是整數而且 x > 0.2；最小的解 1 離常數 0.2 有 0.8。
+		const formula: Formula = { op: 'and', args: [{ op: 'integral', term: { variable: 0 }, scale: 0 }, { op: 'lt', left: d('0.2'), right: { variable: 0 } }] }
+		expect(solve({ variables: [decimal(2)], formula }))
+			.toEqual({ status: 'sat', witness: [d('1')] })
+		expect(bruteForce([2], [20n], formula))
+			.toBe(true)
+		expect(bruteForce([2], [20n], { op: 'and', args: [formula, { op: 'lt', left: { variable: 0 }, right: d('1') }] }))
+			.toBe(false)
 	})
 })
 
@@ -449,5 +473,35 @@ describe('comparison and verification with decimal and money domains', () => {
 			.toMatchObject({ status: 'sat', witness: [{}, d('0.11')] })
 		expect(sat({ op: 'and', args: [{ op: 'eq', left: x, right: y }, { op: 'not', arg: { op: 'integral', term: y, scale: 1 } }] }))
 			.toEqual({ status: 'unsat' })
+	})
+})
+
+describe('compatibility of pre-existing definitions (D310)', () => {
+	it('spends exactly the same schema budget on definitions that use only pre-existing types', () => {
+		// main（17e047c9）在 52,627 個 integer 字面值時還是 structurally-valid，52,628 個時用完預算。decimal、money 的變體不能
+		// 讓這個門檻變小（review 量到加上變體之後是 45,451）。
+		const definition = (count: number): DecisionDefinition => ({ inputs: { x: { type: 'integer' } }, output: { type: 'boolean' }, entry: 'a', constraints: [{ op: 'in', args: [input('x'), Array.from({ length: count }, (_, index) => i(String(index)))] }], nodes: { a: { kind: 'result', value: { type: 'boolean', value: true } } } })
+		expect(inspectDecision(definition(52_627)).status)
+			.toBe('structurally-valid')
+		expect(inspectDecision(definition(52_628)))
+			.toMatchObject({ status: 'incomplete', diagnostics: [{ code: 'INSPECTION_LIMIT' }] })
+	}, 30_000)
+
+	it('keeps the type of the decimal domain on outputs and leaves pre-existing domains untouched (D369)', () => {
+		const constant = (output: DecisionDefinition['output'], value: DecisionExpression) => evaluateDecision(valid({ inputs: {}, output, entry: 'end', nodes: { end: { kind: 'result', value } } }), {})
+		expect(constant(decimal(2), i('1')))
+			.toMatchObject({ success: true, output: { type: 'decimal', value: '1' } })
+		expect(constant(decimal(2), n('1.50')))
+			.toMatchObject({ success: true, output: { type: 'decimal', value: '1.50' } })
+		expect(constant(decimal(2), d('0.5')))
+			.toMatchObject({ success: true, output: { type: 'decimal', value: '0.5' } })
+		expect(constant({ type: 'record', fields: { a: decimal(1), b: { type: 'number' } } }, { record: { a: i('2'), b: i('3') } }))
+			.toMatchObject({ success: true, output: { type: 'record', fields: { a: { type: 'decimal', value: '2' }, b: { type: 'integer', value: '3' } } } })
+		expect(constant({ type: 'number' }, i('1')))
+			.toMatchObject({ success: true, output: { type: 'integer', value: '1' } })
+		expect(constant({ type: 'integer' }, n('2.0')))
+			.toMatchObject({ success: true, output: { type: 'number', value: '2.0' } })
+		expect(constant({ type: 'record', fields: { a: { type: 'number' } } }, { record: { a: i('3') } }))
+			.toMatchObject({ success: true, output: { type: 'record', fields: { a: { type: 'integer', value: '3' } } } })
 	})
 })

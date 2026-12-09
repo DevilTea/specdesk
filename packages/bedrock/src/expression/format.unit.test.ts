@@ -4,10 +4,40 @@ import * as expression from './index'
 
 const root = new URL('../../', import.meta.url)
 const read = (path: string): string => readFileSync(new URL(path, root), 'utf8')
-function files(directory: string, suffix: string): string[] {
-	return readdirSync(new URL(directory, root))
-		.filter(name => name.endsWith(suffix) && !name.endsWith('.unit.test.ts'))
-		.map(name => `${directory}${name}`)
+/** 目錄底下（遞迴）除了測試以外的檔案，路徑相對於套件根目錄。 */
+function files(directory: string): string[] {
+	return readdirSync(new URL(directory, root), { recursive: true, withFileTypes: true })
+		.filter(entry => entry.isFile() && !entry.name.endsWith('.unit.test.ts'))
+		.map(entry => `${entry.parentPath.slice(new URL(root).pathname.length)}/${entry.name}`)
+}
+
+// D344 之前寫的 SpecDesk 字樣（檔案 → 出現次數）。之後由清理的工作項目拿掉；這份清單只能變少，新的文字不能加進來。
+// package.json 的 4 次裡有 3 次是 repository 的網址（github.com/DevilTea/specdesk），只有 description 是要清掉的。
+const KNOWN_MENTIONS: Readonly<Record<string, number>> = {
+	'README.md': 3,
+	'docs/decision/README.md': 12,
+	'docs/decision/m7-finite-verification.md': 5,
+	'docs/decision/m8-comparison.md': 1,
+	'docs/decision/m9-flattening-exploration.md': 3,
+	'docs/decision/m9-flattening.md': 1,
+	'docs/decision/maintainer-handoff.md': 8,
+	'docs/decision/r0-spec.md': 1,
+	'docs/decision/r0.5-proposal.md': 1,
+	'docs/decision/specdesk-integration.md': 5,
+	'docs/decision/specdesk-readiness.md': 6,
+	'docs/lifecycle/README.md': 5,
+	'docs/lifecycle/migration/tiny-state-machine-composition.md': 2,
+	'docs/lifecycle/verification/merifold-effects-coverage.md': 5,
+	'docs/lifecycle/verification/merifold-projected-alignment.md': 3,
+	'docs/lifecycle/verification/merifold-rename.md': 4,
+	'docs/lifecycle/verification/merifold-specdesk-lifecycle-evaluation.md': 12,
+	'docs/lifecycle/verification/tiny-state-machine-assertions.md': 2,
+	'docs/lifecycle/verification/tiny-state-machine-behavioral-diff.md': 2,
+	'docs/lifecycle/verification/tiny-state-machine-factorization.md': 4,
+	'docs/lifecycle/verification/tiny-state-machine-future-observables.md': 2,
+	'docs/lifecycle/verification/tiny-state-machine-test-plans.md': 2,
+	'fixtures/decision/specdesk/README.md': 1,
+	'package.json': 4,
 }
 
 describe('format version and wire format document', () => {
@@ -37,8 +67,17 @@ describe('package boundary', () => {
 			.toEqual([])
 	})
 
-	it('does not mention the application in the public API, the core or the documents of expression (D344)', () => {
-		for (const path of [...files('src/expression/', '.ts'), ...files('src/core/', '.ts'), ...files('docs/expression/', '.md')])
-			expect(read(path), path).not.toMatch(/spec-?desk/iu)
+	it('does not mention the application in the public API, the code or the documents (D344)', () => {
+		const paths = [...files('src'), ...files('docs'), ...files('fixtures'), 'README.md', 'package.json']
+		for (const path of paths) {
+			const count = read(path)
+				.match(/spec-?desk/giu)?.length ?? 0
+			expect(count, path)
+				.toBeLessThanOrEqual(KNOWN_MENTIONS[path] ?? 0)
+		}
+		for (const path of ['src/expression/index.ts', 'src/decision/index.ts', 'docs/expression/README.md', 'docs/expression/wire-format.md', 'docs/decision/wire-format.md']) {
+			expect(paths)
+				.toContain(path)
+		}
 	})
 })

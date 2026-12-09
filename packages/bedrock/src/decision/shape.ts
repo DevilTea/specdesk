@@ -93,6 +93,12 @@ function matchesDiscriminator(schema: Shape, value: unknown): boolean {
 		)
 }
 
+const EXTENSION_TYPES: ReadonlySet<unknown> = new Set(['decimal', 'money'])
+function skipsExtension(alternative: Shape, value: unknown): boolean {
+	const type = alternative.properties?.type?.const
+	return EXTENSION_TYPES.has(type) && (typeof value !== 'object' || value === null || (value as Record<string, unknown>).type !== type)
+}
+
 function checkShape(schema: Shape, value: unknown, path: SourcePath, budget: { remaining: number }): ShapeError | undefined {
 	if (--budget.remaining < 0)
 		throw new InspectionLimit('Schema inspection budget exhausted')
@@ -104,6 +110,10 @@ function checkShape(schema: Shape, value: unknown, path: SourcePath, budget: { r
 		let best: ShapeError | undefined
 		let bestMatches = false
 		for (const alternative of schema.oneOf) {
+			// decimal、money 的變體只在 type 相同時檢查，不花預算：它們對其他值一定不符合，而且最先失敗的變體排在前面、
+			// 錯誤又在最淺的層，不會被選成最佳的錯誤；只用既有型別的定義因此花的預算和加上這些變體之前完全相同（D310）。
+			if (skipsExtension(alternative, value))
+				continue
 			const result = checkShape(alternative, value, path, budget)
 			if (!result) {
 				matches++
