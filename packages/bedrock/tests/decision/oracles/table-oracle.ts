@@ -1,4 +1,4 @@
-// 決策表的暴力 oracle：在有限的值域上列舉每一組輸入，直接照 11 §8 的 hit policy 語意算出結果。
+// 決策表的暴力 oracle：在有限的值域上列舉每一組輸入，直接照 docs/decision/table-format.md 的語意算出結果。
 // 刻意不用 src 的任何程式（十進位、格點、編譯後的表），數值一律換成 10^-SCALE 的整數比較。
 import type { DecisionTable, DecisionTableCell, DecisionTableCondition, DecisionTableType, DecisionTableValue } from '../../../src/decision/table-types'
 
@@ -86,20 +86,27 @@ function sameValue(type: DecisionTableType, a: DecisionTableValue, b: DecisionTa
 	return type.type === 'boolean' || type.type === 'enum' ? a === b : scaled(a as string) === scaled(b as string)
 }
 
+/** 輸入落在不可能的組合裡：在值域之外，不依規則回答（D371）。 */
+export interface OracleOutside {
+	status: 'infeasible'
+	infeasible: string[]
+}
+
 export interface OracleResult {
 	status: 'decided' | 'gap' | 'contradiction'
 	matched: string[]
 	deciding: string[]
-	infeasible: string[]
 	/** 決定時的輸出：輸出名稱 → 最短的十進位字串或原值。 */
 	outputs?: Record<string, DecisionTableValue>
 }
 
-/** 照 11 §8：unique 命中多條、輸出不同是矛盾；first 只看第一條；deny-overrides 只看決定結果的那組（有 deny 時是 deny 規則）。 */
-export function oracleMatch(table: DecisionTable, inputs: Record<string, DecisionTableValue>): OracleResult {
-	const matched = table.rules.filter(rule => whenHolds(table, rule.when, inputs))
+/** unique 命中多條、輸出不同是矛盾；first 只看第一條；deny-overrides 只看決定結果的那組（有 deny 時是 deny 規則）。 */
+export function oracleMatch(table: DecisionTable, inputs: Record<string, DecisionTableValue>): OracleResult | OracleOutside {
 	const infeasible = (table.infeasible ?? []).filter(entry => whenHolds(table, entry.when, inputs))
 		.map(entry => entry.id)
+	if (infeasible.length)
+		return { status: 'infeasible', infeasible }
+	const matched = table.rules.filter(rule => whenHolds(table, rule.when, inputs))
 	let deciding = matched
 	if (table.hitPolicy === 'first') {
 		deciding = matched.slice(0, 1)
@@ -110,7 +117,7 @@ export function oracleMatch(table: DecisionTable, inputs: Record<string, Decisio
 		if (denying.length)
 			deciding = denying
 	}
-	const base = { matched: matched.map(rule => rule.id), deciding: deciding.map(rule => rule.id), infeasible }
+	const base = { matched: matched.map(rule => rule.id), deciding: deciding.map(rule => rule.id) }
 	if (!deciding.length)
 		return { ...base, status: 'gap' }
 	const outputs = Object.entries(table.outputs)

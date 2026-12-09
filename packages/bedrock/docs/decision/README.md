@@ -162,7 +162,7 @@ const shipping = {
 const checked = defineDecisionTable(shipping)
 if (checked.valid) {
 	matchDecisionTable(checked.data, { weight: { type: 'decimal', value: '5.1' } })
-	// { success: true, status: 'decided', matched: ['heavy'], deciding: ['heavy'], infeasible: [],
+	// { success: true, status: 'decided', matched: ['heavy'], deciding: ['heavy'],
 	//   outputs: { fee: { type: 'integer', value: '120' } } }
 }
 ```

@@ -1,4 +1,4 @@
-// 格點和區間（D326 第 5 點、26 §8.1）：scale s 的格點是 10^-s 的整數倍。值換成整數單位（bigint，值 × 10^s）之後，
+// 格點和區間（D326 第 5 點）：scale s 的格點是 10^-s 的整數倍。值換成整數單位（bigint，值 × 10^s）之後，
 // 格點上的推理都是整數運算，不經過 JS number。
 import { parseNumeric } from './decimal'
 

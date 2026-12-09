@@ -2,8 +2,10 @@ import type { DecisionTable, DecisionTableMatchResult } from './table-types'
 import type { DecisionDiagnostic, DecisionLiteral } from './types'
 import { describe, expect, it } from 'vitest'
 import { defineDecisionTable, matchDecisionTable } from './index'
+import { snapshotJson } from './shape'
+import { compileTable } from './table-define'
 
-// 決策表的格式、define 和 match（D326 第 1、3 點，D241，D344 第 4 點，11 §8）。
+// 決策表的格式、define 和 match（D326 第 1、3 點，D241，D344 第 4 點，D371；語意見 docs/decision/table-format.md）。
 const b = (value: boolean): DecisionLiteral => ({ type: 'boolean', value })
 const e = (value: string): DecisionLiteral => ({ type: 'enum', value })
 const i = (value: string): DecisionLiteral => ({ type: 'integer', value })
@@ -219,7 +221,7 @@ describe('defineDecisionTable', () => {
 			.toBe(false)
 	})
 
-	it('checks condition cells against the column type (11 §8)', () => {
+	it('checks condition cells against the column type', () => {
 		const inputs = {
 			flag: { type: 'boolean' },
 			color: { type: 'enum', values: ['red', 'green'] },
@@ -259,7 +261,7 @@ describe('defineDecisionTable', () => {
 			.toEqual([['CELL_INVALID', ['rules', 0, 'when', 'count', 1]], ['CELL_INVALID', ['rules', 0, 'when', 'count', 3, 'lte']]])
 		expect(problems({ inputs, outputs: { y: { type: 'boolean' } }, hitPolicy: 'unique', rules: [], infeasible: [{ id: 'x', when: { color: 'blue' } }, { id: 'y' }] }))
 			.toEqual([['CELL_INVALID', ['infeasible', 0, 'when', 'color']], ['SCHEMA_INVALID', ['infeasible', 1, 'when']]])
-		// 範圍外的值、空的區間和結尾的零都可以寫：它們只是不會成立（D369；11 §8 的 validate 清單不含範圍）。
+		// 範圍外的值、空的區間和結尾的零都可以寫：它們只是不會成立（D369；格式文件的 define 錯誤不含範圍）。
 		expect(defineDecisionTable({ inputs, outputs: { y: { type: 'boolean' } }, hitPolicy: 'unique', rules: [{ id: 'r', when: { count: ['11', { lt: '0' }, { gte: '3', lt: '3' }, { gt: '3', lt: '4' }], price: '1.250', flag: [true, false], color: ['red'] }, then: { y: true } }] }))
 			.toMatchObject({ valid: true, diagnostics: [] })
 	})
@@ -358,6 +360,43 @@ describe('defineDecisionTable', () => {
 			.toEqual([['SCHEMA_INVALID', ['inputs', 'm', 'scale']], ['SCHEMA_INVALID', ['inputs', 'e', 'values']], ['DOMAIN_INVALID', ['inputs', 'd', 'scale']], ['DOMAIN_INVALID', ['outputs', 'y', 'min']]])
 	})
 
+	it('returns unverified when the check work budget runs out', () => {
+		// 一個 10,000,001 位的數字在快照裡只是一個節點，但每個字元都算工作量，在解析之前就用完預算。
+		const huge = '1'.padEnd(10_000_001, '0')
+		expect(defineDecisionTable({ inputs: { x: { type: 'integer' } }, outputs: { y: { type: 'boolean' } }, hitPolicy: 'unique', rules: [{ id: 'r', when: { x: huge }, then: { y: true } }] }))
+			.toEqual({ valid: false, status: 'unverified', diagnostics: [{ code: 'INSPECTION_LIMIT', severity: 'error', path: [], message: 'Decision table inspection exceeded its resource limit' }] })
+		// 字串的長度算進工作量：1,000 個 9 個字元的 enum 值超過 5,000 單位。
+		const values = Array.from({ length: 1_000 }, (_, index) => `value${String(index)
+			.padStart(4, '0')}`)
+		const table = snapshotJson({ inputs: { x: { type: 'enum', values } }, outputs: { y: { type: 'enum', values } }, hitPolicy: 'unique', rules: [{ id: 'r', when: { x: values }, then: { y: values[0] } }] })
+		expect(compileTable(table, 5_000))
+			.toEqual({ limit: 'Decision table inspection exceeded its resource limit' })
+		expect(compileTable(table, 20_000))
+			.toEqual({ limit: 'Decision table inspection exceeded its resource limit' })
+		expect(compileTable(table, 40_000))
+			.toHaveProperty('table')
+	})
+
+	it('counts one unit for each node and each character of the strings it checks', () => {
+		const limit = { limit: 'Decision table inspection exceeded its resource limit' }
+		// 根物件 5 單位（4 個欄位加一）、兩個型別各 2 單位，一共 9。
+		const tiny = snapshotJson({ inputs: { x: { type: 'boolean' } }, outputs: { y: { type: 'boolean' } }, hitPolicy: 'unique', rules: [] })
+		expect(compileTable(tiny, 9))
+			.toHaveProperty('table')
+		expect(compileTable(tiny, 8))
+			.toEqual(limit)
+		// 一個 2,001 個字元的字串出現在 ID、輸出的值、區間的端點或範圍裡，都會用完 1,000 單位；換成短的字串就不會。
+		const long = '1'.padEnd(2_001, '0')
+		const table = (id: string, then: string, bound: string, min: string) => snapshotJson({ inputs: { x: { type: 'integer', min } }, outputs: { y: { type: 'integer' } }, hitPolicy: 'unique', rules: [{ id, when: { x: { gte: bound } }, then: { y: then } }] })
+		expect(compileTable(table('r', '1', '1', '0'), 1_000))
+			.toHaveProperty('table')
+		const cases: [string, string, string, string][] = [[long, '1', '1', '0'], ['r', long, '1', '0'], ['r', '1', long, '0'], ['r', '1', '1', long]]
+		for (const args of cases) {
+			expect(compileTable(table(...args), 1_000))
+				.toEqual(limit)
+		}
+	})
+
 	it('reports JSON problems and the inspection limit', () => {
 		const cyclic: Record<string, unknown> = { ...payment }
 		cyclic.self = cyclic
@@ -369,7 +408,7 @@ describe('defineDecisionTable', () => {
 })
 
 describe('matchDecisionTable', () => {
-	it('returns the matched rules, the deciding rules and the outputs under first (11 §8)', () => {
+	it('returns the matched rules, the deciding rules and the outputs under first', () => {
 		const at = (matches: boolean, method: string, total: string) => summary(match(payment, { matches: b(matches), method: e(method), total: m(total) }))
 		expect(at(true, 'card', '50000'))
 			.toEqual({ status: 'decided', matched: ['accept'], deciding: ['accept'], outputs: { allowed: b(true), reason: e('none') } })
@@ -395,7 +434,7 @@ describe('matchDecisionTable', () => {
 		],
 	} satisfies DecisionTable
 
-	it('decides under unique only when every matched rule gives the same outputs (11 §8)', () => {
+	it('decides under unique only when every matched rule gives the same outputs', () => {
 		const at = (score: string) => summary(match(grades, { score: i(score) }))
 		expect(at('59'))
 			.toEqual({ status: 'decided', matched: ['fail'], deciding: ['fail'], outputs: { grade: e('fail'), note: i('0') } })
@@ -410,7 +449,7 @@ describe('matchDecisionTable', () => {
 			.toEqual({ status: 'decided', matched: ['merit'], deciding: ['merit'], outputs: { grade: e('merit'), note: i('2') } })
 	})
 
-	it('looks only at the matched deny rules under deny-overrides, and at all matched rules when none denies (11 §8)', () => {
+	it('looks only at the matched deny rules under deny-overrides, and at all matched rules when none denies', () => {
 		const access = {
 			inputs: { role: { type: 'enum', values: ['guest', 'member', 'admin'] }, locked: { type: 'boolean' } },
 			outputs: { decision: { type: 'enum', values: ['permit', 'deny', 'block'] }, reason: { type: 'enum', values: ['none', 'locked', 'guest'] } },
@@ -497,14 +536,32 @@ describe('matchDecisionTable', () => {
 			.toMatchObject({ status: 'decided', outputs: { fee: m('10.5', 'USD'), rate: d('0'), count: i('-5'), level: e('b'), ok: b(false) } })
 	})
 
-	it('reports the infeasible combinations an input falls in without changing the status', () => {
-		const table = { ...payment, infeasible: [{ id: 'freeCod', when: { method: 'cashOnDelivery', total: '0' } }, { id: 'zero', when: { total: '0' } }] }
-		expect(match(table, { matches: b(true), method: e('cashOnDelivery'), total: m('0') }))
-			.toEqual({ success: true, status: 'decided', matched: ['accept'], deciding: ['accept'], infeasible: ['freeCod', 'zero'], outputs: { allowed: b(true), reason: e('none') } })
-		expect(match({ ...table, rules: [] }, { matches: b(true), method: e('card'), total: m('0') }))
-			.toEqual({ success: true, status: 'gap', matched: [], deciding: [], infeasible: ['zero'] })
-		expect(match(table, { matches: b(true), method: e('card'), total: m('1') }).infeasible)
-			.toEqual([])
+	it('rejects an input inside a declared infeasible combination as outside the domain, naming the combinations (D371)', () => {
+		const members = {
+			inputs: { role: { type: 'enum', values: ['guest', 'member'] }, level: { type: 'enum', values: ['none', 'silver', 'gold'] } },
+			outputs: { discount: { type: 'integer' } },
+			hitPolicy: 'unique',
+			rules: [{ id: 'gold', when: { level: 'gold' }, then: { discount: '10' } }, { id: 'guest', when: { role: 'guest', level: 'none' }, then: { discount: '0' } }],
+			infeasible: [{ id: 'guestGold', when: { role: 'guest', level: 'gold' } }, { id: 'guestLevel', when: { role: 'guest', level: ['silver', 'gold'] } }],
+		} satisfies DecisionTable
+		const handle = define(members)
+		expect(matchDecisionTable(handle, { role: e('guest'), level: e('gold') }))
+			.toEqual({ success: false, diagnostics: [{ code: 'INPUT_DOMAIN', severity: 'error', path: ['inputs'], message: 'Input falls in a declared infeasible combination', related: [['infeasible', 0], ['infeasible', 1]], details: { infeasible: ['guestGold', 'guestLevel'] } }] })
+		// 沒有規則處理的組合也一樣：在值域之外，不是缺口。
+		expect(matchDecisionTable(handle, { role: e('guest'), level: e('silver') }))
+			.toMatchObject({ success: false, diagnostics: [{ code: 'INPUT_DOMAIN', related: [['infeasible', 1]], details: { infeasible: ['guestLevel'] } }] })
+		expect(summary(match(members, { role: e('member'), level: e('gold') })))
+			.toEqual({ status: 'decided', matched: ['gold'], deciding: ['gold'], outputs: { discount: i('10') } })
+		expect(summary(match(members, { role: e('member'), level: e('silver') })))
+			.toEqual({ status: 'gap', matched: [], deciding: [] })
+		// 數值的不可能的組合也在格點上判斷；範圍檢查先於不可能的組合。
+		const zero = { ...payment, infeasible: [{ id: 'zero', when: { total: { lt: '1' } } }] }
+		expect(matchDecisionTable(define(zero), { matches: b(true), method: e('card'), total: m('0') }))
+			.toMatchObject({ success: false, diagnostics: [{ code: 'INPUT_DOMAIN', details: { infeasible: ['zero'] } }] })
+		expect(matchDecisionTable(define(zero), { matches: b(true), method: e('card'), total: m('-1') }))
+			.toMatchObject({ success: false, diagnostics: [{ code: 'INPUT_DOMAIN', path: ['inputs', 'total'], message: 'Input is outside the declared range' }] })
+		expect(match(zero, { matches: b(true), method: e('card'), total: m('1') }).status)
+			.toBe('decided')
 	})
 
 	it('rejects inputs outside the columns, the types and the ranges', () => {

@@ -1,5 +1,5 @@
 // 決策表的 define 和 match（D326 第 1、3 點）。define 只檢查表格本身，有缺口、矛盾的表照樣得到 handle（D241）；match 對一組
-// 輸入回傳命中的規則、依 hit policy 決定的狀態和輸出（11 §8）。
+// 輸入回傳命中的規則、依 hit policy 決定的狀態和輸出。語意見 docs/decision/table-format.md。
 import type { DeepReadonly } from '../core/types'
 import type { InspectionLimit } from './shape'
 import type { CompiledCell, CompiledRule, CompiledTable, CompiledWhen } from './table-define'
@@ -44,6 +44,8 @@ export function defineDecisionTable(input: unknown): DefineDecisionTableResult {
 		return { valid: false, status: 'unverified', diagnostics: [diagnostic('INSPECTION_LIMIT', [], (error as InspectionLimit).message)] }
 	}
 	const result = compileTable(copy)
+	if ('limit' in result)
+		return { valid: false, status: 'unverified', diagnostics: [diagnostic('INSPECTION_LIMIT', [], result.limit)] }
 	if ('diagnostics' in result)
 		return { valid: false, status: 'invalid', diagnostics: result.diagnostics }
 	const data = Object.freeze({ table: result.table.table }) as ValidatedDecisionTable
@@ -65,7 +67,7 @@ function matches(when: CompiledWhen, inputs: Readonly<Record<string, DecisionLit
 	return true
 }
 
-/** 依 hit policy 決定結果的那組規則（11 §8〔推得：D235〕）。 */
+/** 依 hit policy 決定結果的那組規則（docs/decision/table-format.md 的「hit policy 和 match 的結果」）。 */
 function decidingRules(table: CompiledTable, matched: readonly CompiledRule[]): readonly CompiledRule[] {
 	switch (table.table.hitPolicy) {
 		case 'first':
@@ -81,7 +83,7 @@ function decidingRules(table: CompiledTable, matched: readonly CompiledRule[]): 
 
 /**
  * 對一組輸入求決策表的結果。輸入的寫法和 `evaluateDecision` 相同（`{ type, value }` 的字面值），每一欄都要有值、值要在欄的
- * 型別和範圍裡，否則回傳 `INPUT_DOMAIN`。
+ * 型別和範圍裡，也不能落在宣告的不可能的組合裡（值域之外，D371），否則回傳 `INPUT_DOMAIN`。
  */
 export function matchDecisionTable(definition: ValidatedDecisionTable, inputs: unknown): DecisionTableMatchResult {
 	const table = handles.get(definition)
@@ -105,15 +107,24 @@ export function matchDecisionTable(definition: ValidatedDecisionTable, inputs: u
 			return { success: false, diagnostics: [diagnostic('INPUT_DOMAIN', ['inputs', name], 'Input is outside the declared range')] }
 		units.set(name, value)
 	}
+	// 落在不可能的組合裡的輸入在值域之外，和超出範圍一樣不依規則回答（D371）。
+	const infeasible = table.infeasible.flatMap((entry, index) => matches(entry.when, checked.inputs, units) ? [{ id: entry.id, index }] : [])
+	if (infeasible.length) {
+		return { success: false, diagnostics: [{
+			code: 'INPUT_DOMAIN',
+			severity: 'error',
+			path: ['inputs'],
+			message: 'Input falls in a declared infeasible combination',
+			related: infeasible.map(entry => ['infeasible', entry.index]),
+			details: { infeasible: infeasible.map(entry => entry.id) },
+		}] }
+	}
 	const matched = table.rules.filter(rule => matches(rule.when, checked.inputs, units))
-	const infeasible = table.infeasible.filter(entry => matches(entry.when, checked.inputs, units))
-		.map(entry => entry.id)
 	const deciding = decidingRules(table, matched)
 	const common = {
 		success: true,
 		matched: matched.map(rule => rule.id),
 		deciding: deciding.map(rule => rule.id),
-		infeasible,
 	} as const
 	if (!deciding.length)
 		return { ...common, status: 'gap' }

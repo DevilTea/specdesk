@@ -6,7 +6,8 @@ import { allInputs, columnValues, oracleMatch, SCALE, scaled, shortest } from '.
 import { defineDecisionTable, matchDecisionTable } from './index'
 
 // match 和暴力 oracle（tests/decision/oracles/table-oracle.ts）比較：隨機產生小的有限值域上的決策表，列舉每一組輸入，
-// 命中的規則、決定的那組規則、狀態、輸出和落在哪些不可能的組合都要相同（W-03c1 驗收第 4 點）。
+// 命中的規則、決定的那組規則、狀態和輸出都要相同；落在不可能的組合裡的輸入兩邊都要回答「值域之外」，列出同樣的組合（D371）。
+// （W-03c1 驗收第 4 點）
 
 const COLUMN_TYPES: readonly DecisionTableType[] = [
 	{ type: 'boolean' },
@@ -20,6 +21,7 @@ const OUTPUT_TYPES: readonly DecisionTableType[] = [
 	{ type: 'enum', values: ['permit', 'deny', 'review'] },
 	{ type: 'integer', min: '0', max: '2' },
 	{ type: 'decimal', scale: 2, min: '0', max: '0.03' },
+	{ type: 'money', currency: 'USD', scale: 1, min: '-0.1', max: '0.1' },
 ]
 
 /** 欄的值域再往外多一格，產生範圍外（永遠不成立）的條件。 */
@@ -57,9 +59,9 @@ function cellArbitrary(type: DecisionTableType): fc.Arbitrary<DecisionTableCell>
 	return fc.oneof(conditionArbitrary(type), fc.array(conditionArbitrary(type), { minLength: 1, maxLength: 3 }))
 }
 
-function whenArbitrary(inputs: Readonly<Record<string, DecisionTableType>>): fc.Arbitrary<Record<string, DecisionTableCell>> {
+function whenArbitrary(inputs: Readonly<Record<string, DecisionTableType>>, minLength = 0): fc.Arbitrary<Record<string, DecisionTableCell>> {
 	const names = Object.keys(inputs)
-	return fc.subarray(names)
+	return fc.subarray(names, { minLength })
 		.chain(chosen => fc.tuple(...chosen.map(name => cellArbitrary(inputs[name]!)))
 			.map(cells => Object.fromEntries(chosen.map((name, index) => [name, cells[index]!]))))
 }
@@ -77,8 +79,9 @@ const tableArbitrary: fc.Arbitrary<DecisionTable> = fc.record({
 	columns: fc.uniqueArray(fc.nat(COLUMN_TYPES.length - 1), { minLength: 1, maxLength: 3 }),
 	outputs: fc.uniqueArray(fc.nat(OUTPUT_TYPES.length - 1), { minLength: 1, maxLength: 2 }),
 	hitPolicy: fc.constantFrom('unique', 'first', 'deny-overrides') as fc.Arbitrary<DecisionTable['hitPolicy']>,
+	denyOutput: fc.nat(1),
 })
-	.chain(({ columns, outputs: outputIndexes, hitPolicy }) => {
+	.chain(({ columns, outputs: outputIndexes, hitPolicy, denyOutput }) => {
 		// 名稱不用來源的意思，和編譯器產生的名稱一樣只是識別字。
 		const inputs = Object.fromEntries(columns.map(index => [`c${index}`, COLUMN_TYPES[index]!]))
 		const outputs = Object.fromEntries(outputIndexes.map(index => [`o${index}`, OUTPUT_TYPES[index]!]))
@@ -86,12 +89,14 @@ const tableArbitrary: fc.Arbitrary<DecisionTable> = fc.record({
 		const then = fc.tuple(...outputNames.map(name => outputValue(outputs[name]!)))
 			.map(values => Object.fromEntries(outputNames.map((name, index) => [name, values[index]!])))
 		const rule = fc.record({ when: fc.option(whenArbitrary(inputs), { nil: undefined }), then })
-		// deny 的值也可能有結尾的零，和規則的輸出依值比較（D369）。
-		const deny = fc.tuple(fc.subarray(columnValues(outputs[outputNames[0]!]!)), fc.nat(1))
-			.map(([values, zeros]) => ({ output: outputNames[0]!, values: values.map(value => typeof value === 'string' && /^-?\d/u.test(value) ? spelled(value, zeros) : value) }))
+		// deny 可以指向任何一個輸出；值也可能有結尾的零，和規則的輸出依值比較（D369）。
+		const denyName = outputNames[denyOutput % outputNames.length]!
+		const deny = fc.tuple(fc.subarray(columnValues(outputs[denyName]!)), fc.nat(1))
+			.map(([values, zeros]) => ({ output: denyName, values: values.map(value => typeof value === 'string' && /^-?\d/u.test(value) ? spelled(value, zeros) : value) }))
 		return fc.record({
 			rules: fc.array(rule, { maxLength: 6 }),
-			infeasible: fc.array(whenArbitrary(inputs), { maxLength: 2 }),
+			// 至少限制一欄，免得整個值域都是不可能的組合，規則永遠用不到。
+			infeasible: fc.array(whenArbitrary(inputs, 1), { maxLength: 2 }),
 			deny,
 		})
 			.map(({ rules, infeasible, deny: denyValue }): DecisionTable => ({
@@ -104,14 +109,22 @@ const tableArbitrary: fc.Arbitrary<DecisionTable> = fc.record({
 			}))
 	})
 
-/** match 的輸入字面值；數值有時加上結尾的零，decimal 的整數值有時寫成 integer。 */
+/** 數值的另一種寫法：結尾的零，0 有時寫成 `-0`（D369）。 */
+function numeric(value: string, variant: number): string {
+	return spelled(value === '0' && variant % 2 ? '-0' : value, variant % 3)
+}
+
+/** match 的輸入字面值；integer、decimal 欄有時用 number 的字面值，decimal 的整數值有時寫成 integer。 */
 function literal(type: DecisionTableType, value: DecisionTableValue, variant: number): DecisionLiteral {
 	switch (type.type) {
 		case 'boolean': return { type: 'boolean', value: value as boolean }
 		case 'enum': return { type: 'enum', value: value as string }
-		case 'integer': return { type: 'integer', value: value as string }
-		case 'decimal': return !(value as string).includes('.') && variant % 2 ? { type: 'integer', value: value as string } : { type: 'decimal', value: spelled(value as string, variant % 3) }
-		case 'money': return { type: 'money', currency: type.currency, value: spelled(value as string, variant % 3) }
+		case 'integer': return variant % 4 === 1 ? { type: 'number', value: numeric(value as string, variant) } : { type: 'integer', value: value === '0' && variant % 2 ? '-0' : value as string }
+		case 'decimal':
+			if (variant % 4 === 1)
+				return { type: 'number', value: numeric(value as string, variant) }
+			return !(value as string).includes('.') && variant % 4 === 3 ? { type: 'integer', value: value as string } : { type: 'decimal', value: numeric(value as string, variant) }
+		case 'money': return { type: 'money', currency: type.currency, value: numeric(value as string, variant) }
 	}
 }
 
@@ -123,7 +136,8 @@ function plainOutputs(outputs: Readonly<Record<string, DecisionLiteral>>): Recor
 describe('matchDecisionTable against the brute-force oracle', () => {
 	it('agrees on every input of random tables over small finite domains', () => {
 		let inputsChecked = 0
-		fc.assert(fc.property(tableArbitrary, fc.nat(5), (table, variant) => {
+		const seen = new Set<string>()
+		fc.assert(fc.property(tableArbitrary, fc.nat(11), (table, variant) => {
 			const defined = defineDecisionTable(table)
 			expect(defined.diagnostics)
 				.toEqual([])
@@ -134,40 +148,69 @@ describe('matchDecisionTable against the brute-force oracle', () => {
 					.map(([name, value]) => [name, literal(table.inputs[name]!, value, variant)]))
 				const actual = matchDecisionTable(defined.data, raw)
 				const expected = oracleMatch(table, inputs)
+				seen.add(Object.values(raw)
+					.map(item => item.type === 'number'
+						? 'number'
+						: String(item.value)
+							.startsWith('-0')
+							? '-0'
+							: '')
+					.join(' '))
+				inputsChecked++
+				if (expected.status === 'infeasible') {
+					expect(actual, JSON.stringify({ table, inputs }))
+						.toMatchObject({ success: false, diagnostics: [{ code: 'INPUT_DOMAIN', details: { infeasible: expected.infeasible } }] })
+					continue
+				}
 				if (!actual.success)
 					throw new Error(JSON.stringify(actual.diagnostics))
 				const { outputs, ...rest } = expected
-				expect({ status: actual.status, matched: actual.matched, deciding: actual.deciding, infeasible: actual.infeasible }, JSON.stringify({ table, inputs }))
+				expect({ status: actual.status, matched: actual.matched, deciding: actual.deciding }, JSON.stringify({ table, inputs }))
 					.toEqual(rest)
 				if (actual.status === 'decided') {
 					expect(plainOutputs(actual.outputs))
 						.toEqual(outputs)
 					for (const [name, item] of Object.entries(actual.outputs)) {
-						expect(item.type)
-							.toBe(table.outputs[name]!.type)
+						const type = table.outputs[name]!
+						expect(item)
+							.toMatchObject(type.type === 'money' ? { type: 'money', currency: type.currency } : { type: type.type })
 					}
 				}
-				inputsChecked++
 			}
 		}), { numRuns: 150, seed: 20261209 })
 		expect(inputsChecked)
 			.toBeGreaterThan(1000)
+		// 樣本裡有 number 的字面值和 -0 的寫法。
+		expect([...seen].join(' '))
+			.toMatch(/number/u)
+		expect([...seen].join(' '))
+			.toMatch(/-0/u)
 	})
 
-	it('produces every status and every hit policy in the generated sample', () => {
+	it('produces every status, every hit policy, money outputs and deny on a later output in the generated sample', () => {
 		const seen = new Set<string>()
 		fc.assert(fc.property(tableArbitrary, (table) => {
 			const defined = defineDecisionTable(table)
 			if (!defined.valid)
 				return
+			if (Object.values(table.outputs)
+				.some(type => type.type === 'money')) {
+				seen.add('money output')
+			}
+			if (table.deny && table.deny.output !== Object.keys(table.outputs)[0])
+				seen.add('deny on a later output')
 			for (const inputs of allInputs(table))
 				seen.add(`${table.hitPolicy}:${oracleMatch(table, inputs).status}`)
 		}), { numRuns: 150, seed: 20261209 })
 		for (const policy of ['unique', 'first', 'deny-overrides']) {
-			for (const status of ['decided', 'gap', ...(policy === 'first' ? [] : ['contradiction'])]) {
+			for (const status of ['decided', 'gap', 'infeasible', ...(policy === 'first' ? [] : ['contradiction'])]) {
 				expect(seen, `${policy}:${status}`)
 					.toContain(`${policy}:${status}`)
 			}
 		}
+		expect(seen)
+			.toContain('money output')
+		expect(seen)
+			.toContain('deny on a later output')
 	})
 })

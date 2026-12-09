@@ -39,7 +39,6 @@ describe('decision format version and documents', () => {
 				status: 'decided',
 				matched: ['mismatch', 'codLimit', 'accept'],
 				deciding: ['mismatch'],
-				infeasible: [],
 				outputs: { allowed: { type: 'boolean', value: false }, reason: { type: 'enum', value: 'amountMismatch' } },
 			})
 	})
@@ -58,6 +57,6 @@ describe('decision format version and documents', () => {
 			.toContain(`rules: [\n\t\t{ id: 'light', when: { weight: { lte: '5' } }, then: { fee: '60' } },\n\t\t{ id: 'heavy', when: { weight: { gt: '5' } }, then: { fee: '120' } },\n\t],`)
 		const defined = decision.defineDecisionTable(shipping)
 		expect(defined.valid && decision.matchDecisionTable(defined.data, { weight: { type: 'decimal', value: '5.1' } }))
-			.toEqual({ success: true, status: 'decided', matched: ['heavy'], deciding: ['heavy'], infeasible: [], outputs: { fee: { type: 'integer', value: '120' } } })
+			.toEqual({ success: true, status: 'decided', matched: ['heavy'], deciding: ['heavy'], outputs: { fee: { type: 'integer', value: '120' } } })
 	})
 })

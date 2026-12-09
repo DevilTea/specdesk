@@ -49,6 +49,7 @@ export interface CompiledTable {
 
 type Data = Readonly<Record<string, unknown>>
 type NumericType = Extract<DecisionTableType, { type: 'integer' | 'decimal' | 'money' }>
+type EnumType = Extract<DecisionTableType, { type: 'enum' }>
 type Types = Readonly<Record<string, DecisionTableType>>
 
 function isRecord(value: unknown): value is Data {
@@ -71,12 +72,23 @@ function rangeOf(type: NumericType): UnitRange {
 	return { min: bound(type.min, scaleOf(type)), max: bound(type.max, scaleOf(type)) }
 }
 
+const enumSets = new WeakMap<EnumType, ReadonlySet<unknown>>()
+/** enum 的值的集合：成員檢查不隨值的數量變慢，很大的 enum 也是線性時間。 */
+function inEnum(type: EnumType, value: unknown): boolean {
+	let values = enumSets.get(type)
+	if (!values) {
+		values = new Set(type.values)
+		enumSets.set(type, values)
+	}
+	return values.has(value)
+}
+
 /** 一個值是不是型別的成員（包括範圍和格點）；是的話回傳正規形式的字面值（D369）。 */
 function member(value: unknown, type: DecisionTableType): DecisionLiteral | undefined {
 	if (type.type === 'boolean')
 		return typeof value === 'boolean' ? { type: 'boolean', value } : undefined
 	if (type.type === 'enum')
-		return type.values.includes(value as string) ? { type: 'enum', value: value as string } : undefined
+		return inEnum(type, value) ? { type: 'enum', value: value as string } : undefined
 	if (!onLattice(value, scaleOf(type)) || !withinRange(toUnits(value, scaleOf(type))!, rangeOf(type)))
 		return undefined
 	const canonical = canonicalDecimal(value)
@@ -91,9 +103,28 @@ function side(value: Data, open: string, closed: string): { key: string, value: 
 	return (Object.hasOwn(value, open) && Object.hasOwn(value, closed)) || typeof value[key] !== 'string' ? null : { key, value: value[key] as string }
 }
 
+/** 檢查的工作量用完。 */
+class TableCheckLimit extends Error {}
+/** 檢查的工作量上限：每個節點和字串的每個字元算一單位。 */
+export const MAX_CHECK_WORK = 10_000_000
+/** 一個 JSON 值的工作量：字串是長度加一，其他是一。 */
+function cost(value: unknown): number {
+	return typeof value === 'string' ? value.length + 1 : 1
+}
+
 class Checker {
 	readonly diagnostics: DecisionDiagnostic[] = []
 	private readonly ids = new Map<string, SourcePath>()
+	private work = 0
+
+	constructor(private readonly maxWork: number) {}
+
+	/** 花掉工作量；用完時丟出 TableCheckLimit，define 回報檢查沒有完成。 */
+	tick(amount: number): void {
+		this.work += amount
+		if (this.work > this.maxWork)
+			throw new TableCheckLimit('Decision table inspection exceeded its resource limit')
+	}
 
 	fail(code: DecisionDiagnosticCode, path: SourcePath, message: string, related?: SourcePath): false {
 		this.diagnostics.push({ code, severity: 'error', path, message, ...(related ? { related: [related] } : {}) })
@@ -105,6 +136,7 @@ class Checker {
 		if (!isRecord(value))
 			return this.fail('SCHEMA_INVALID', path, 'Expected an object')
 		const before = this.diagnostics.length
+		this.tick(Object.keys(value).length + 1)
 		for (const key of required) {
 			if (!Object.hasOwn(value, key))
 				this.fail('SCHEMA_INVALID', [...path, key], 'Missing required property')
@@ -117,6 +149,7 @@ class Checker {
 	}
 
 	range(value: Data, path: SourcePath, scale: number): boolean {
+		this.tick(cost(value.min) + cost(value.max))
 		const bad = ['min', 'max'].filter(key => Object.hasOwn(value, key) && !onLattice(value[key], scale))
 		for (const key of bad)
 			this.fail('DOMAIN_INVALID', [...path, key], 'Expected a decimal string on the lattice of the type')
@@ -146,7 +179,7 @@ class Checker {
 					&& this.scale(value, path) && this.range(value, path, value.scale as number)
 			case 'enum':
 				return this.keys(value, path, ['type', 'values'], [])
-					&& ((Array.isArray(value.values) && value.values.length > 0 && value.values.every(isEnumValue) && new Set(value.values).size === value.values.length)
+					&& ((Array.isArray(value.values) && this.ticked(value.values) && value.values.length > 0 && value.values.every(isEnumValue) && new Set(value.values).size === value.values.length)
 						|| this.fail('DOMAIN_INVALID', [...path, 'values'], 'Expected distinct, non-blank, single-line enum values'))
 			default:
 				return this.fail('SCHEMA_INVALID', [...path, 'type'], 'Unknown type')
@@ -164,9 +197,16 @@ class Checker {
 		return valid.every(Boolean) ? value as Types : undefined
 	}
 
+	/** 陣列的每一項都花掉工作量；回傳 true，方便串在條件裡。 */
+	ticked(values: readonly unknown[]): true {
+		this.tick(values.reduce<number>((total, item) => total + cost(item), 1))
+		return true
+	}
+
 	interval(value: unknown, type: DecisionTableType, path: SourcePath): void {
 		if (!this.keys(value, path, [], ['gt', 'gte', 'lt', 'lte']))
 			return
+		this.ticked(Object.values(value))
 		const lower = side(value, 'gt', 'gte')
 		const upper = side(value, 'lt', 'lte')
 		if (lower === null || upper === null || (!lower && !upper))
@@ -181,6 +221,7 @@ class Checker {
 	}
 
 	condition(value: unknown, type: DecisionTableType, path: SourcePath): void {
+		this.tick(cost(value))
 		if (typeof value === 'boolean') {
 			if (type.type !== 'boolean')
 				this.fail('CELL_INVALID', path, 'A boolean condition needs a boolean column')
@@ -188,7 +229,7 @@ class Checker {
 		else if (typeof value === 'string') {
 			if (type.type === 'boolean')
 				this.fail('CELL_INVALID', path, 'A boolean column takes true or false')
-			else if (type.type === 'enum' && !type.values.includes(value))
+			else if (type.type === 'enum' && !inEnum(type, value))
 				this.fail('CELL_INVALID', path, 'The value is not one of the enum values')
 			else if (isNumericType(type) && !onLattice(value, scaleOf(type)))
 				this.fail('CELL_INVALID', path, 'Expected a decimal string on the lattice of the column')
@@ -225,6 +266,7 @@ class Checker {
 	}
 
 	id(value: Data, path: SourcePath): void {
+		this.tick(cost(value.id))
 		if (typeof value.id !== 'string' || !value.id)
 			return void this.fail('SCHEMA_INVALID', [...path, 'id'], 'Expected a non-empty string')
 		const first = this.ids.get(value.id)
@@ -234,6 +276,7 @@ class Checker {
 	}
 
 	value(value: unknown, outputs: Types, name: string, path: SourcePath): void {
+		this.tick(cost(value))
 		if (!member(value, outputs[name]!))
 			this.fail('OUTPUT_DOMAIN', path, 'The value is not a member of the output type')
 	}
@@ -362,9 +405,19 @@ function compile(table: DecisionTable): CompiledTable {
 	}
 }
 
-/** 檢查已經是 JSON 快照的決策表；全部合法時回傳編譯後的表，否則回傳全部的 diagnostics。 */
-export function compileTable(value: unknown): { table: CompiledTable } | { diagnostics: readonly DecisionDiagnostic[] } {
-	const check = new Checker()
-	check.table(value)
+/**
+ * 檢查已經是 JSON 快照的決策表；全部合法時回傳編譯後的表，否則回傳全部的 diagnostics，工作量用完時回傳 `limit`。
+ * `maxWork` 只給測試調整。
+ */
+export function compileTable(value: unknown, maxWork = MAX_CHECK_WORK): { table: CompiledTable } | { diagnostics: readonly DecisionDiagnostic[] } | { limit: string } {
+	const check = new Checker(maxWork)
+	try {
+		check.table(value)
+	}
+	catch (error) {
+		if (error instanceof TableCheckLimit)
+			return { limit: error.message }
+		throw error
+	}
 	return check.diagnostics.length ? { diagnostics: check.diagnostics } : { table: compile(value as DecisionTable) }
 }

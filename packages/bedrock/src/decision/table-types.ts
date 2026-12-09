@@ -40,7 +40,7 @@ export interface DecisionTableRule {
 	then: Readonly<Record<string, DecisionTableValue>>
 }
 
-/** 不可能的組合：不帶理由（D344 第 4 點）。 */
+/** 不可能的組合：不帶理由（D344 第 4 點）。落在這裡的輸入在值域之外，match 回傳 `INPUT_DOMAIN`（D371）。 */
 export interface DecisionTableInfeasible {
 	id: string
 	when: DecisionTableWhen
@@ -87,8 +87,6 @@ interface MatchCommon {
 	matched: readonly string[]
 	/** 依 hit policy 決定結果的那組規則 ID，照規則的順序。 */
 	deciding: readonly string[]
-	/** 輸入落在哪些不可能的組合（ID，照宣告的順序）。不影響 `status`，由呼叫端解讀。 */
-	infeasible: readonly string[]
 }
 
 export type DecisionTableMatchResult

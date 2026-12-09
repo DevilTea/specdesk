@@ -20,7 +20,7 @@
 - `inputs`、`outputs` 各至少一個，名稱是不空的字串。名稱只是識別字，表格不帶說明文字。
 - `deny` 只有 `deny-overrides` 要寫，而且一定要寫；其他 hit policy 寫了是錯誤。
 - `rules` 的順序有意義（`first` 依這個順序）。可以是空的陣列。
-- `infeasible` 選填，宣告不可能的組合；只有 ID 和條件，不帶理由。
+- `infeasible` 選填，宣告不可能的組合；只有 ID 和條件，不帶理由。落在不可能的組合裡的輸入在值域之外，見下面「hit policy 和 match 的結果」。
 - 規則和不可能的組合共用一個 ID 的集合，同一張表裡不能重複。
 - 不認得的欄位一律拒絕，包括規則和不可能的組合上的說明或理由欄位。資料要是純 JSON：沒有循環、沒有 accessor、陣列沒有空洞。
 
@@ -93,13 +93,21 @@ deny 規則是 `then[deny.output]` 的值在 `deny.values` 裡的規則（依數
   "status": "decided" | "gap" | "contradiction",
   "matched": ["<規則 ID>", ...],
   "deciding": ["<規則 ID>", ...],
-  "infeasible": ["<ID>", ...],
   "outputs": { "<輸出名稱>": <字面值>, ... }
 }
 ```
 
-- `infeasible` 列出輸入落在哪些不可能的組合，照宣告的順序。它不改變 `status`，怎麼解讀由呼叫端決定。
-- 輸入的寫法和 `evaluateDecision` 相同：每一欄一個 `{ type, value }` 的字面值。integer 和 decimal 欄依數學上的值接受 integer、number、decimal 的字面值；money 欄只接受同幣別的 money 字面值。缺欄、多欄、值不在型別或範圍裡時回傳 `{ success: false }` 和 `INPUT_DOMAIN`。
+輸入的寫法和 `evaluateDecision` 相同：每一欄一個 `{ type, value }` 的字面值。integer 和 decimal 欄依數學上的值接受 integer、number、decimal 的字面值；money 欄只接受同幣別的 money 字面值。
+
+輸入不在值域裡時不依規則回答，回傳 `{ "success": false, "diagnostics": [...] }`，code 是 `INPUT_DOMAIN`。依序檢查：
+
+| 情形 | `path` | 另外的欄位 |
+| --- | --- | --- |
+| 缺欄、多欄、值的種類或幣別不對、不在 enum 的值裡、不在格點上 | `["inputs", "<欄名>"]`（不是物件時是 `["inputs"]`） | |
+| 數值超出欄的 `min`、`max` | `["inputs", "<欄名>"]` | |
+| 落在一個或多個宣告的不可能的組合裡 | `["inputs"]` | `related` 是那些組合在表格裡的位置（`["infeasible", <索引>]`），`details.infeasible` 是它們的 ID，都照宣告的順序 |
+
+不可能的組合是值域的一部分：宣告了就表示這種輸入不會出現，所以落在裡面的輸入和超出範圍的值一樣在值域之外，不是缺口。例如會員等級表宣告「訪客 × 金卡」不可能時，用訪客、金卡去求這張表會得到 `INPUT_DOMAIN`，不會得到 `gap`。
 
 ## define 的結果
 
@@ -107,7 +115,7 @@ deny 規則是 `then[deny.output]` 的值在 `deny.values` 裡的規則（依數
 | --- | --- |
 | `valid` | 表格本身一致。缺口、重疊和矛盾不影響 define，有這些情形的表照樣得到 handle |
 | `invalid` | 格式不對，diagnostics 列出每一個問題 |
-| `unverified` | 資料大到檢查的工作量用完（`INSPECTION_LIMIT`） |
+| `unverified` | 資料大到檢查的工作量用完（`INSPECTION_LIMIT`）。快照最多 1,000,000 個節點；檢查時每個節點和字串的每個字元算一單位，最多 10,000,000 單位 |
 
 define 的 diagnostic code：
 
