@@ -1,5 +1,5 @@
 # packages/bedrock 的 mutation testing（Stryker，從 deviltea-labs 的 mutation.yml 搬來，見 docs/packages/README.md）。
-# 只能從 Actions 頁面手動執行；一般 CI 不跑。lifecycle（原 merifold）和 decision（原 verdifold）各有一份 Stryker
+# 只能從 Actions 頁面手動執行；一般 CI 不跑。lifecycle（原 merifold）、decision（原 verdifold）和 expression（D325）各有一份 Stryker
 # 設定（packages/bedrock/stryker.<target>.config.json），門檻是各自的 thresholds.break（90）：分數低於門檻時 Stryker
 # 以非 0 結束，這個 job 失敗。gate 指的是完整、非 incremental 的執行。
 name: Mutation testing (packages)
@@ -11,11 +11,12 @@ on:
         description: bedrock module to mutate
         type: choice
         required: true
-        default: both
+        default: all
         options:
-          - both
+          - all
           - lifecycle
           - decision
+          - expression
 
 permissions:
   contents: read
@@ -30,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(inputs.target == 'both' && '["lifecycle","decision"]' || format('["{0}"]', inputs.target)) }}
+        target: ${{ fromJSON(inputs.target == 'all' && '["lifecycle","decision","expression"]' || format('["{0}"]', inputs.target)) }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
