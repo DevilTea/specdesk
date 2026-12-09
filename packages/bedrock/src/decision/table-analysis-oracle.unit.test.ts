@@ -72,6 +72,15 @@ describe('analyzeDecisionTable against the brute-force oracle', () => {
 			for (const [kind, groups, expected] of [['overlaps', analysis.overlaps, oracle.overlaps], ['contradictions', analysis.contradictions, oracle.contradictions]] as const) {
 				expect(Object.fromEntries(groups.map(group => [group.rules.join(','), set(group.region)])), `${kind} ${context}`)
 					.toEqual(Object.fromEntries([...expected].map(([key, value]) => [key, sorted(value)])))
+				// 分組照規則的順序：第一個不同的規則在前的先列，前面都相同時短的先列。
+				const order = groups.map(group => group.rules.map(id => table.rules.findIndex(rule => rule.id === id)))
+				expect(order, context)
+					.toEqual(order.toSorted((a, b) => {
+						const index = a.findIndex((value, position) => value !== b[position])
+						return index < 0 ? a.length - b.length : index >= b.length ? 1 : a[index]! - b[index]!
+					}))
+				if (order.length > 1)
+					seen.add(`${kind}:ordered`)
 				if (groups.length)
 					seen.add(`${table.hitPolicy}:${kind}`)
 			}
@@ -116,7 +125,7 @@ describe('analyzeDecisionTable against the brute-force oracle', () => {
 			if (analysis.ineffective.length)
 				seen.add(`${table.hitPolicy}:ineffective`)
 		}), { numRuns: 200, seed: 20261209 })
-		for (const item of ['unique:overlaps', 'unique:contradictions', 'deny-overrides:contradictions', 'first:ineffective', 'deny-overrides:ineffective', 'unreachable', 'excluded']) {
+		for (const item of ['contradictions:ordered', 'unique:overlaps', 'unique:contradictions', 'deny-overrides:contradictions', 'first:ineffective', 'deny-overrides:ineffective', 'unreachable', 'excluded']) {
 			expect(seen, item)
 				.toContain(item)
 		}

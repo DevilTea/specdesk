@@ -49,14 +49,15 @@ export class BoxBudget {
 
 // 以下的 lo、hi 是 undefined 時代表沒有界（負無限大、正無限大）。
 
+// bigint 和 undefined 比較一定是 false，所以沒有界的一端不另外判斷（和 table-define 的 withinRange 相同）。
 function maxLower(a: bigint | undefined, b: bigint | undefined): bigint | undefined {
-	return a === undefined ? b : b === undefined ? a : a > b ? a : b
+	return b === undefined || a! > b ? a : b
 }
 function minUpper(a: bigint | undefined, b: bigint | undefined): bigint | undefined {
-	return a === undefined ? b : b === undefined ? a : a < b ? a : b
+	return b === undefined || a! < b ? a : b
 }
 function emptyRange(min: bigint | undefined, max: bigint | undefined): boolean {
-	return min !== undefined && max !== undefined && min > max
+	return min! > max!
 }
 /** 依下界排序（沒有下界的排最前面）。 */
 function byLower(a: UnitRange, b: UnitRange): number {
@@ -95,8 +96,8 @@ function intersectRanges(a: NumericSet, b: NumericSet): NumericSet {
 				result.push({ min, max })
 		}
 	}
-	// 兩邊都是正規形式，交集的區間互不相交；排序之後仍是正規形式，相鄰的不會出現（交集的端點來自原本的區間）。
-	return result.sort(byLower)
+	// 兩邊都是正規形式，依序取交集的結果已經照下界排序、互不相交也不相鄰。
+	return result
 }
 
 /** b 在整條數線上的補集。 */
@@ -302,12 +303,13 @@ function decimalText(units: bigint, scale: number): string {
 /** 一段區間寫成條件；和欄的範圍相同的那一邊不寫（區域本來就在欄的範圍裡）。 */
 function rangeCondition(range: UnitRange, column: Extract<Column, { kind: 'numeric' }>): DecisionTableCondition {
 	const { scale } = column
-	if (range.min !== undefined && range.min === range.max)
-		return decimalText(range.min, scale)
+	// 兩端都沒有界的區間就是整欄，已經不寫；區間在欄的範圍裡，所以沒有界的一端和欄的那一端相同。
+	if (range.min === range.max)
+		return decimalText(range.min!, scale)
 	const bounds = column.full[0]!
 	return {
-		...(range.min === undefined || range.min === bounds.min ? {} : { gte: decimalText(range.min, scale) }),
-		...(range.max === undefined || range.max === bounds.max ? {} : { lte: decimalText(range.max, scale) }),
+		...(range.min === bounds.min ? {} : { gte: decimalText(range.min!, scale) }),
+		...(range.max === bounds.max ? {} : { lte: decimalText(range.max!, scale) }),
 	}
 }
 

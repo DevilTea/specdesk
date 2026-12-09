@@ -32,8 +32,8 @@ function variable(column: Column): DecisionScalarDomain {
 
 function constant(column: Column, units: bigint): DecisionLiteral {
 	const value = canonicalDecimal(fromUnits(units, (column as { scale: number }).scale))
-	const type = column.type
-	return type.type === 'money' ? { type: 'money', currency: type.currency, value } : { type: type.type as 'integer' | 'decimal', value }
+	// solver 的數值理論只看常數的值；變數的值域另外帶格點和幣別。
+	return { type: 'number', value }
 }
 
 function cellFormula(column: Column, term: Term, cell: Box[number]): Formula {
@@ -117,15 +117,16 @@ export function solveGap(source: SolverTable, maxWork: number): DecisionTableExi
 	return answer(source, and(possible(source), ...source.rules.map(box => not(boxFormula(source.columns, box)))), maxWork)
 }
 
-/** 有沒有矛盾：unique 是命中的規則裡有兩種輸出；deny-overrides 是命中的 deny 規則有兩種輸出，或沒有 deny 規則命中而其他規則有兩種輸出；first 沒有矛盾。 */
+/**
+ * 有沒有矛盾：命中的 deny 規則有兩種輸出，或沒有 deny 規則命中而其他規則有兩種輸出；unique 沒有 deny 規則，所以就是命中的
+ * 規則有兩種輸出。first 沒有矛盾。
+ */
 export function solveContradiction(source: SolverTable, maxWork: number): DecisionTableExistence {
 	const { table, columns } = source
 	if (table.table.hitPolicy === 'first')
 		return { exists: false }
 	const formulas = source.rules.map(box => boxFormula(columns, box))
 	const keys = table.rules.map(rule => rule.outputKey)
-	if (table.table.hitPolicy === 'unique')
-		return answer(source, and(possible(source), atLeastTwo(groups(formulas, keys))), maxWork)
 	const denying = table.rules.map(rule => rule.denies)
 	const pick = (wanted: boolean): [Formula[], string[]] => [formulas.filter((_, index) => denying[index] === wanted), keys.filter((_, index) => denying[index] === wanted)]
 	const [denyFormulas, denyKeys] = pick(true)

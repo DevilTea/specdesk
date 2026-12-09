@@ -7,6 +7,7 @@ import type { Box, BoxLimits, Column } from './table-box'
 import type { CompiledTable, CompiledWhen } from './table-define'
 import type { DecisionTableAnalysis, DecisionTableAnalysisOptions, DecisionTableExistence, DecisionTableOutcome, DecisionTableOutputRegion, DecisionTableRegion, DecisionTableRuleGroup } from './table-types'
 import type { DecisionDiagnostic, DecisionLiteral } from './types'
+import { canonicalDecimal } from '../core/lattice'
 import { InvalidJson, snapshotJson } from './shape'
 import { compiledTable } from './table'
 import { BoxBudget, BoxLimit, boxPoint, boxWhen, fullBox, intersectRegion, maskIndexes, splitBox, subtractRegion, tableColumns, tidy, whenBox } from './table-box'
@@ -95,12 +96,9 @@ export interface Decision {
 
 /** 依 hit policy 從命中的規則選出決定結果的那組規則（docs/decision/table-format.md 的「hit policy 和 match 的結果」）。 */
 export function decide(prepared: PreparedTable, label: bigint): Decision {
-	let chosen = label
-	if (prepared.table.table.hitPolicy === 'first')
-		chosen = label & -label
-	else if (prepared.table.table.hitPolicy === 'deny-overrides' && (label & prepared.denyMask))
-		chosen = label & prepared.denyMask
-	const deciding = maskIndexes(chosen)
+	// first 下 refine 只記到第一條命中的規則，所以 label 就是決定結果的那條規則。只有 deny-overrides 的表有 deny 規則
+	// （denyMask 不是 0）。
+	const deciding = maskIndexes(label & prepared.denyMask || label)
 	const rules = prepared.table.rules
 	if (!deciding.length)
 		return { deciding, status: 'gap' }
@@ -126,9 +124,13 @@ export function decider(prepared: PreparedTable): (label: bigint) => Decision {
 	}
 }
 
-/** 輸出值的比較用的 key：數值依數學上的值（字面值已經是正規形式），money 另外比幣別。 */
+/**
+ * 輸出值的比較用的 key：boolean、enum 比種類和值；數值依數學上的值，integer、number、decimal 之間可以比較，money 另外比幣別。
+ */
 export function literalKey(literal: DecisionLiteral): string {
-	return JSON.stringify(literal.type === 'money' ? ['money', literal.currency, literal.value] : [literal.type === 'boolean' || literal.type === 'enum' ? literal.type : 'number', literal.value])
+	if (literal.type === 'boolean' || literal.type === 'enum')
+		return JSON.stringify([literal.type, literal.value])
+	return JSON.stringify([literal.type === 'money' ? literal.currency : '', canonicalDecimal(literal.value)])
 }
 
 function region(columns: readonly Column[], boxes: readonly Box[], budget: BoxBudget): DecisionTableRegion {
@@ -168,7 +170,6 @@ function complete(prepared: PreparedTable, possible: readonly Box[], matches: re
 		}
 	}
 	for (const piece of pieces) {
-		budget.tick(1)
 		const { deciding, status } = decision(piece.label)
 		if (status === 'gap') {
 			gaps.push(piece.box)

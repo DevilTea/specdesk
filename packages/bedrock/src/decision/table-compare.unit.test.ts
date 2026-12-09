@@ -123,9 +123,24 @@ describe('compareDecisionTables', () => {
 			expect(compare({ ...BASE, rules: [] }, { ...BASE, outputs, rules: [] }), JSON.stringify(outputs))
 				.toEqual(outputDomain)
 		}
-		// 輸出的型別可以不同，值依數學上的值比較。
+		// 輸出的型別可以不同，值依數學上的值比較；money 另外比幣別，enum 的字串不等於同樣寫法的數值。
 		expect(compare(BASE, { ...BASE, outputs: { ...BASE.outputs, fee: { type: 'decimal', scale: 2 } } }))
 			.toMatchObject({ success: true, differences: [] })
+		const fees = (fee: object): object => ({ ...BASE, outputs: { ...BASE.outputs, fee }, rules: BASE.rules.map(rule => ({ ...rule, then: { ...rule.then, fee: '5' } })) })
+		const changed = (before: object, after: object): unknown => {
+			const result = compare(fees(before), fees(after))
+			return result.success && result.differences.map(item => item.kind)
+		}
+		expect(changed({ type: 'money', currency: 'TWD', scale: 0 }, { type: 'money', currency: 'TWD', scale: 2 }))
+			.toEqual([])
+		expect(changed({ type: 'money', currency: 'TWD', scale: 0 }, { type: 'money', currency: 'USD', scale: 0 }))
+			.toEqual(['output-changed'])
+		expect(changed({ type: 'money', currency: 'TWD', scale: 0 }, { type: 'integer' }))
+			.toEqual(['output-changed'])
+		expect(changed({ type: 'enum', values: ['5'] }, { type: 'integer' }))
+			.toEqual(['output-changed'])
+		expect(changed({ type: 'enum', values: ['5'] }, { type: 'enum', values: ['6', '5'] }))
+			.toEqual([])
 	})
 
 	it('rejects handles that define did not create and invalid options', () => {

@@ -47,6 +47,10 @@ describe('ranges', () => {
 			.toEqual([r(undefined, 1n), r(3n, 3n)])
 		expect(normalizeRanges([r(1n, 9n), r(2n, 3n)]))
 			.toEqual([r(1n, 9n)])
+		expect(normalizeRanges([r(5n, undefined), r(7n, 9n)]))
+			.toEqual([r(5n, undefined)])
+		expect(normalizeRanges([r(7n, 9n), r(5n, 6n)]))
+			.toEqual([r(5n, 9n)])
 	})
 })
 
@@ -169,6 +173,15 @@ describe('box operations', () => {
 		], unlimited())
 		expect(merged)
 			.toEqual([[0b11n, 0b011n, [r(0n, 9n)]], [0b11n, 0b100n, [r(20n, 30n)]]])
+		// 有兩欄不同的方塊不能合併；不同欄的 key 不會連在一起而撞在一起（1 和 37 的 36 進位是 "1" 和 "11"）。
+		const apart: Box[] = [[[r(0n, 1n)], [r(0n, 1n)]], [[r(5n, 6n)], [r(7n, 8n)]]]
+		expect(coalesce(apart, unlimited()))
+			.toEqual(apart)
+		const keys: Box[] = [[1n, 37n, [r(0n, 0n)]], [37n, 1n, [r(1n, 1n)]]]
+		expect(coalesce(keys, unlimited()))
+			.toEqual(keys)
+		expect(coalesce([[[r(0n, 1n), r(5n, 5n)], 1n], [[r(0n, 1n), r(6n, 6n)], 2n]], unlimited()))
+			.toEqual([[[r(0n, 1n), r(5n, 5n)], 1n], [[r(0n, 1n), r(6n, 6n)], 2n]])
 		expect(coalesce([], unlimited()))
 			.toEqual([])
 		expect(coalesce([A], unlimited()))
@@ -188,6 +201,10 @@ describe('box operations', () => {
 			.toBe(false)
 		expect(sameCell([r(1n, 2n)], [r(1n, 2n), r(4n, 5n)]))
 			.toBe(false)
+		expect(sameCell([r(1n, 2n), r(4n, 5n)], [r(1n, 2n), r(4n, 6n)]))
+			.toBe(false)
+		expect(sameCell([r(1n, 2n), r(4n, 5n)], [r(1n, 2n), r(4n, 5n)]))
+			.toBe(true)
 	})
 })
 

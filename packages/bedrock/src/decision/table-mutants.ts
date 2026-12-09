@@ -9,7 +9,7 @@ import { numberPattern } from '../core/decimal'
 import { canonicalDecimal, compareDecimal, fromUnits, toUnits } from '../core/lattice'
 import { isCurrency } from '../core/scalar'
 import { compiledTable, defineDecisionTable, matchDecisionTable } from './table'
-import { DEFAULT_TABLE_LIMITS, notValidated, readOptions } from './table-analysis'
+import { DEFAULT_TABLE_LIMITS, literalKey, notValidated, readOptions } from './table-analysis'
 import { boxPoint } from './table-box'
 import { differenceGroups } from './table-compare'
 
@@ -75,7 +75,7 @@ export function tableMutants(table: DecisionTable): DecisionTableMutant[] {
 	for (const [ruleIndex, rule] of table.rules.entries()) {
 		for (const [name, cell] of Object.entries(rule.when ?? {})) {
 			const type = table.inputs[name]!
-			if (type.type !== 'integer' && type.type !== 'decimal' && type.type !== 'money')
+			if (type.type === 'boolean' || type.type === 'enum')
 				continue
 			const scale = type.type === 'integer' ? 0 : type.scale
 			const items = Array.isArray(cell) ? cell as readonly DecisionTableCondition[] : [cell as DecisionTableCondition]
@@ -117,36 +117,25 @@ export function generateDecisionTableMutants(definition: ValidatedDecisionTable,
 	return { success: true, mutants: all.slice(0, limit), truncated: all.length > limit }
 }
 
+const NUMERIC_LITERALS: ReadonlySet<unknown> = new Set(['integer', 'number', 'decimal'])
+
 function validLiteral(value: unknown): value is DecisionLiteral {
-	if (typeof value !== 'object' || value === null)
-		return false
-	const literal = value as Record<string, unknown>
+	// 不是物件的值包成物件之後沒有 type，一律不合法。
+	const literal = new Object(value) as Record<string, unknown>
+	const decimal = typeof literal.value === 'string' && numberRegex.test(literal.value)
 	switch (literal.type) {
 		case 'boolean': return typeof literal.value === 'boolean'
 		case 'enum': return typeof literal.value === 'string'
-		case 'integer':
-		case 'number':
-		case 'decimal': return typeof literal.value === 'string' && numberRegex.test(literal.value)
-		case 'money': return isCurrency(literal.currency) && typeof literal.value === 'string' && numberRegex.test(literal.value)
-		default: return false
+		case 'money': return isCurrency(literal.currency) && decimal
+		default: return NUMERIC_LITERALS.has(literal.type) && decimal
 	}
-}
-
-/** 輸出依數學上的值比較：integer、number、decimal 之間比較數值，money 另外比幣別。 */
-function sameOutput(actual: DecisionLiteral, expected: DecisionLiteral): boolean {
-	const numeric = (literal: DecisionLiteral): boolean => literal.type === 'integer' || literal.type === 'number' || literal.type === 'decimal'
-	if (numeric(actual) || numeric(expected))
-		return numeric(actual) && numeric(expected) && compareDecimal(actual.value as string, expected.value as string) === 0
-	if (actual.type === 'money' || expected.type === 'money')
-		return actual.type === 'money' && expected.type === 'money' && actual.currency === expected.currency && compareDecimal(actual.value, expected.value) === 0
-	return actual.type === expected.type && actual.value === expected.value
 }
 
 /** 向量在表上一致：match 決定結果，而且向量寫的每一個輸出都相同。 */
 function consistent(definition: ValidatedDecisionTable, vector: DecisionTableVector): boolean {
 	const result = matchDecisionTable(definition, vector.inputs)
 	return result.success && result.status === 'decided' && Object.entries(vector.outputs)
-		.every(([name, expected]) => Object.hasOwn(result.outputs, name) && sameOutput(result.outputs[name]!, expected))
+		.every(([name, expected]) => Object.hasOwn(result.outputs, name) && literalKey(result.outputs[name]!) === literalKey(expected))
 }
 
 function readVectors(vectors: unknown): readonly DecisionTableVector[] | { success: false, diagnostics: readonly DecisionDiagnostic[] } {
@@ -154,15 +143,15 @@ function readVectors(vectors: unknown): readonly DecisionTableVector[] | { succe
 	if (!Array.isArray(vectors))
 		return bad([], 'Expected an array of test vectors')
 	for (const [index, vector] of vectors.entries()) {
-		const record = vector as Record<string, unknown>
-		if (typeof vector !== 'object' || vector === null || Array.isArray(vector) || Object.keys(record)
+		const record = new Object(vector) as Record<string, unknown>
+		if (record !== vector || Array.isArray(vector) || Object.keys(record)
 			.some(key => key !== 'inputs' && key !== 'outputs')) {
 			return bad([index], 'Expected a test vector with inputs and outputs')
 		}
 		const outputs = record.outputs
-		if (typeof outputs !== 'object' || outputs === null || Array.isArray(outputs))
+		if (Object(outputs) !== outputs || Array.isArray(outputs))
 			return bad([index, 'outputs'], 'Expected an object of output literals')
-		const invalid = Object.entries(outputs)
+		const invalid = Object.entries(outputs as Record<string, unknown>)
 			.find(([, literal]) => !validLiteral(literal))
 		if (invalid)
 			return bad([index, 'outputs', invalid[0]], 'Expected an output literal')

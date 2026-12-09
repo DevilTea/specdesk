@@ -100,6 +100,9 @@ describe('generateDecisionTableMutants', () => {
 			.toMatchObject({ success: true, truncated: true })
 		expect(generateDecisionTableMutants(define({ ...TABLE, rules: [{ id: 'flags', when: { member: true, tier: ['a', 'b'] }, then: { fee: '1' } }] }).data))
 			.toEqual({ success: true, mutants: [], truncated: false })
+		const decimal = generateDecisionTableMutants(define({ inputs: { rate: { type: 'decimal', scale: 3 } }, outputs: { ok: { type: 'boolean' } }, hitPolicy: 'unique', rules: [{ id: 'r', when: { rate: '0.5' }, then: { ok: true } }] }).data)
+		expect(decimal.success && decimal.mutants.map(mutant => mutant.after.value))
+			.toEqual(['0.499', '0.501'])
 	})
 
 	it('rejects invalid options and handles that define did not create', () => {
@@ -192,6 +195,10 @@ describe('assessDecisionTableMutants', () => {
 			.toEqual(['equivalent', 'equivalent', 'equivalent', 'equivalent', 'equivalent', 'equivalent', 'equivalent', 'equivalent', 'equivalent'])
 		expect(assessDecisionTableMutants(table, [], { limit: 1 }))
 			.toMatchObject({ success: true, status: 'complete', truncated: true, results: [{ verdict: 'equivalent' }] })
+		expect(assessDecisionTableMutants(table, [], { limit: 9 }))
+			.toMatchObject({ success: true, status: 'complete', truncated: false })
+		expect(assessDecisionTableMutants(table, [], { limit: 8 }))
+			.toMatchObject({ success: true, truncated: true })
 	})
 
 	it('compares expected outputs by mathematical value, accepts partial outputs and ignores vectors outside the domain', () => {

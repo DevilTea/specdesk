@@ -280,6 +280,27 @@ describe('the possible domain', () => {
 	})
 })
 
+describe('ordering', () => {
+	it('lists groups in rule order: by the first differing rule, shorter groups first', () => {
+		const analysis = analyze({
+			inputs: { x: { type: 'integer', min: '0', max: '9' }, flag: { type: 'boolean' } },
+			outputs: { y: { type: 'integer' } },
+			hitPolicy: 'unique',
+			rules: [
+				{ id: 'a', when: { x: { lte: '5' } }, then: { y: '1' } },
+				{ id: 'b', when: { x: { lte: '7' } }, then: { y: '2' } },
+				{ id: 'c', when: { x: { lte: '2' } }, then: { y: '3' } },
+				{ id: 'd', when: { x: { gte: '7' }, flag: true }, then: { y: '2' } },
+			],
+			infeasible: [{ id: 'none', when: { x: '0', flag: false } }],
+		})
+		expect(analysis.contradictions.map(group => group.rules))
+			.toEqual([['a', 'b'], ['a', 'b', 'c']])
+		expect(analysis.overlaps.map(group => group.rules))
+			.toEqual([['b', 'd']])
+	})
+})
+
 describe('numeric cells', () => {
 	it('handles unions, single values, empty intervals and values outside the column range', () => {
 		const analysis = analyze({
@@ -395,10 +416,49 @@ describe('budget and solver fallback', () => {
 			.toEqual({ success: true, status: 'fallback', boxes: 0, gap: { exists: false }, contradiction: { exists: false } })
 	})
 
+	it('uses the documented default limits', () => {
+		expect(DEFAULT_TABLE_LIMITS)
+			.toEqual({ maxBoxes: 100_000, maxWork: 20_000_000, maxSolverWork: 2_000_000 })
+	})
+
+	it('keeps the column bounds and lists unreachable rules in the fallback', () => {
+		// x 只到 10：solver 要記得範圍，否則會在 11 找到缺口。
+		const bounded = define({
+			inputs: { x: { type: 'integer', min: '0', max: '10' }, kind: { type: 'enum', values: ['a', 'b'] } },
+			outputs: { out: { type: 'boolean' } },
+			hitPolicy: 'unique',
+			rules: [
+				{ id: 'low', when: { x: { lte: '4' } }, then: { out: true } },
+				{ id: 'high', when: { x: { gte: '5', lte: '10' }, kind: ['a', 'b'] }, then: { out: false } },
+				{ id: 'beyond', when: { x: { gt: '10' } }, then: { out: true } },
+				{ id: 'below', when: { x: { lt: '0' } }, then: { out: true } },
+			],
+		})
+		const compiled = compiledTable(bounded.data)!
+		expect(analyzeTable(compiled, [], limits({ maxWork: 0 })))
+			.toMatchObject({ status: 'fallback', gap: { exists: false }, contradiction: { exists: false } })
+		const later = Array.from({ length: 20 }, (_, index) => analyzeTable(compiled, [], limits({ maxBoxes: index + 1 })))
+			.find(item => item.success && item.status !== 'complete' && item.rules)
+		expect(later)
+			.toMatchObject({ status: 'fallback', unreachable: ['beyond', 'below'] })
+	})
+
 	it('reports incomplete when the solver runs out too, still listing the regions it has', () => {
 		const result = analyzeTable(table, [], limits({ maxBoxes: 1, maxSolverWork: 0 }))
 		expect(result)
 			.toMatchObject({ success: true, status: 'incomplete', gap: { exists: 'unknown' }, contradiction: { exists: 'unknown' } })
+		// 缺口很快就找得到、矛盾要比較多的計算時（500 單位夠找缺口、不夠找矛盾），只有矛盾是 unknown，仍然是 incomplete。
+		const slow = define({
+			inputs: { x: { type: 'integer' } },
+			outputs: { out: { type: 'enum', values: ['p', 'q'] } },
+			hitPolicy: 'unique',
+			rules: [
+				...Array.from({ length: 8 }, (_, index) => ({ id: `n${index}`, when: { x: { gte: String(index * 10), lte: String(index * 10 + 5) } }, then: { out: 'p' } })),
+				{ id: 'clash', when: { x: '75' }, then: { out: 'q' } },
+			],
+		})
+		expect(analyzeTable(compiledTable(slow.data)!, [], limits({ maxBoxes: 1, maxSolverWork: 500 })))
+			.toMatchObject({ status: 'incomplete', gap: { exists: true }, contradiction: { exists: 'unknown' } })
 		const first = define({ ...TABLE, hitPolicy: 'first' })
 		expect(analyzeTable(compiledTable(first.data)!, [], limits({ maxBoxes: 1, maxSolverWork: 0 })))
 			.toMatchObject({ status: 'incomplete', gap: { exists: 'unknown' }, contradiction: { exists: false } })

@@ -5,7 +5,7 @@ import type { Box, Column } from './table-box'
 import type { CompiledTable, CompiledWhen } from './table-define'
 import type { DecisionTable, DecisionTableAnalysisOptions, DecisionTableComparison, DecisionTableDifference, DecisionTableDifferenceKind, DecisionTableOutcome, DecisionTableType } from './table-types'
 import type { DecisionDiagnostic } from './types'
-import { compareDecimal } from '../core/lattice'
+import { canonicalDecimal } from '../core/lattice'
 import { compiledTable } from './table'
 import { decider, DEFAULT_TABLE_LIMITS, literalKey, notValidated, outcome, possibleRegion, prepareTable, readOptions, refine } from './table-analysis'
 import { BoxBudget, BoxLimit, boxWhen, fullBox, intersectBox, subtractRegion, tableColumns, tidy } from './table-box'
@@ -29,7 +29,10 @@ function outcomePieces(table: CompiledTable, columns: readonly Column[], exclusi
 	for (const box of possible)
 		outside = subtractRegion(outside, box, budget)
 	const decision = decider(prepared)
-	const pieces: OutcomePiece[] = outside.map(box => ({ box, key: 'outside', outcome: { status: 'outside' } }))
+	const pieces: OutcomePiece[] = outside.map((box) => {
+		const value: DecisionTableOutcome = { status: 'outside' }
+		return { box, key: outcomeKey(value, outputNames), outcome: value }
+	})
 	for (const piece of refine(prepared, possible, budget)) {
 		const value = outcome(prepared, decision(piece.label))
 		pieces.push({ box: piece.box, key: outcomeKey(value, outputNames), outcome: value })
@@ -48,23 +51,18 @@ function differenceKind(before: DecisionTableOutcome['status'], after: DecisionT
 	return after === 'contradiction' ? 'contradiction-added' : 'contradiction-removed'
 }
 
-function sameBound(a: string | undefined, b: string | undefined): boolean {
-	return a === undefined || b === undefined ? a === b : compareDecimal(a, b) === 0
-}
-
 /** 兩個欄的型別描述同一個值域：數值的種類、格點、幣別和範圍相同，enum 的值的集合相同（順序可以不同）。 */
 function sameType(a: DecisionTableType, b: DecisionTableType): boolean {
-	if (a.type !== b.type)
-		return false
-	if (a.type === 'enum') {
-		const values = new Set(a.values)
-		return a.values.length === (b as typeof a).values.length && (b as typeof a).values.every(value => values.has(value))
-	}
-	if (a.type === 'boolean')
-		return true
-	const other = b as typeof a
-	return (a.type === 'integer' || (a.scale === (other as typeof a & { scale: number }).scale && (a.type !== 'money' || a.currency === (other as typeof a).currency)))
-		&& sameBound(a.min, other.min) && sameBound(a.max, other.max)
+	return typeKey(a) === typeKey(b)
+}
+
+/** 型別描述的值域：enum 的值排序之後的集合；數值的種類、scale、幣別和範圍的正規形式。 */
+function typeKey(type: DecisionTableType): string {
+	if (type.type === 'enum')
+		return JSON.stringify(['enum', [...type.values].sort()])
+	const fields = type as Partial<Record<'scale' | 'currency' | 'min' | 'max', string | number>>
+	const bound = (value: string | number | undefined): string | null => value === undefined ? null : canonicalDecimal(value as string)
+	return JSON.stringify([type.type, fields.scale ?? null, fields.currency ?? null, bound(fields.min), bound(fields.max)])
 }
 
 function failure(code: DecisionDiagnostic['code'], path: DecisionDiagnostic['path'], message: string): DecisionTableComparison {
