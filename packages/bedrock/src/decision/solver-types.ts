@@ -3,7 +3,8 @@ import type { DecisionLiteral, DecisionScalarDomain } from './types'
 export type Term = DecisionLiteral | { variable: number }
 export type Atom
 	= | { op: 'eq' | 'lt' | 'lte', left: Term, right: Term }
-		| { op: 'integral', term: Term }
+		/** 值是 `10^-scale` 的整數倍（decimal、money 的格點）；沒有 scale 時是整數。 */
+		| { op: 'integral', term: Term, scale?: number }
 		| { op: 'member', term: Term, values: readonly string[] }
 export type Formula = boolean | Atom | { op: 'and' | 'or', args: readonly Formula[] } | { op: 'not', arg: Formula }
 export interface SolverQuery {

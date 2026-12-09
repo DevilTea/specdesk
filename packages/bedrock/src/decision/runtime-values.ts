@@ -1,6 +1,8 @@
 import type { DecisionInputs, DecisionValue } from './evaluation-types'
-import type { DecisionLiteral, DecisionOutputDomain, DecisionScalarDomain, SourcePath } from './types'
+import type { DecisionLiteral, DecisionNumericLiteral, DecisionOutputDomain, DecisionScalarDomain, SourcePath } from './types'
 import { integerPattern, isIntegral, isNumeric, numberPattern } from '../core/decimal'
+import { onLattice } from '../core/lattice'
+import { isCurrency } from '../core/scalar'
 
 const integerRegex = new RegExp(integerPattern)
 const numberRegex = new RegExp(numberPattern)
@@ -12,22 +14,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 function isLiteral(value: unknown): value is DecisionLiteral {
-	if (!isRecord(value) || Object.keys(value).length !== 2 || !Object.hasOwn(value, 'type') || !Object.hasOwn(value, 'value'))
+	// money 多一個 currency 欄位；其他字面值剛好是 type 和 value 兩個欄位。
+	const money = isRecord(value) && value.type === 'money'
+	if (!isRecord(value) || Object.keys(value).length !== (money ? 3 : 2) || !Object.hasOwn(value, 'type') || !Object.hasOwn(value, 'value'))
 		return false
 	switch (value.type) {
 		case 'boolean': return typeof value.value === 'boolean'
 		case 'enum': return typeof value.value === 'string'
 		case 'integer': return typeof value.value === 'string' && integerRegex.test(value.value)
-		case 'number': return typeof value.value === 'string' && numberRegex.test(value.value)
+		case 'number':
+		case 'decimal': return typeof value.value === 'string' && numberRegex.test(value.value)
+		case 'money': return isCurrency(value.currency) && typeof value.value === 'string' && numberRegex.test(value.value)
 		default: return false
 	}
+}
+/** 不帶幣別的數值（integer、number、decimal）。money 只屬於同幣別的 money 值域。 */
+function plain(value: DecisionLiteral): value is Exclude<DecisionNumericLiteral, { type: 'money' }> {
+	return isNumeric(value) && value.type !== 'money'
 }
 export function belongs(value: DecisionLiteral, domain: DecisionScalarDomain): boolean {
 	switch (domain.type) {
 		case 'boolean': return value.type === 'boolean'
 		case 'enum': return value.type === 'enum' && domain.values.includes(value.value)
-		case 'number': return isNumeric(value)
-		case 'integer': return isNumeric(value) && isIntegral(value)
+		case 'number': return plain(value)
+		case 'integer': return plain(value) && isIntegral(value)
+		case 'decimal': return plain(value) && onLattice(value.value, domain.scale)
+		case 'money': return value.type === 'money' && value.currency === domain.currency && onLattice(value.value, domain.scale)
 	}
 }
 export function checkInputs(raw: unknown, domains: Readonly<Record<string, DecisionScalarDomain>>): { inputs: DecisionInputs } | { violation: ValueViolation } {

@@ -21,7 +21,8 @@ export interface NarrowingObligation {
 	field?: string
 	actual: DecisionScalarDomain
 	expected: DecisionScalarDomain
-	kind: 'integrality' | 'enum-membership'
+	/** `lattice`：值要落在 decimal 或 money 值域的格點上（`integrality` 是 integer 值域的同一件事）。 */
+	kind: 'integrality' | 'lattice' | 'enum-membership'
 }
 export type DecisionInspectionResult
 	= | { status: 'structurally-valid', diagnostics: readonly DecisionDiagnostic[], graphs: DecisionInspectionGraphs, obligations: readonly NarrowingObligation[] }

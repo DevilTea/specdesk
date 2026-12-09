@@ -1,9 +1,13 @@
 // bedrock 共用的精確十進位（D311）：原本是 decision 的 values.ts，decision 和 expression 共用同一份，語意逐字保留。
 
-/** 十進位字串和它的文法：integer 只接受整數，number 可以有小數。值不經過 JS number。 */
+/**
+ * 十進位字串和它的文法：integer 只接受整數，number、decimal 和 money 可以有小數。值不經過 JS number。money 另外帶幣別，
+ * 幣別不影響數值的比較（不同幣別的值在定義時就被拒絕，D326 第 5 點）。
+ */
 export interface DecimalLiteral {
-	readonly type: 'integer' | 'number'
+	readonly type: 'integer' | 'number' | 'decimal' | 'money'
 	readonly value: string
+	readonly currency?: string
 }
 type Literal = DecimalLiteral | { readonly type: 'boolean', readonly value: boolean } | { readonly type: 'enum', readonly value: string }
 
@@ -71,7 +75,7 @@ export function isIntegral(value: DecimalLiteral): boolean {
 }
 
 export function isNumeric(value: Literal): value is DecimalLiteral {
-	return value.type === 'integer' || value.type === 'number'
+	return value.type === 'integer' || value.type === 'number' || value.type === 'decimal' || value.type === 'money'
 }
 
 export function equalValues(a: Literal, b: Literal): boolean {

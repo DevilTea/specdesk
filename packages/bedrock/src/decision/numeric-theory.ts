@@ -5,6 +5,10 @@ import { parseNumeric } from '../core/decimal'
 export interface NumericNode {
 	constant?: DecisionNumericLiteral
 	membership: 'integer' | 'noninteger' | 'any'
+	/** 值要在 `10^-lattice` 的格點上（decimal、money）。`integer` 等於 lattice 0。 */
+	lattice?: number
+	/** 值不能在 `10^-offLattice` 的格點上。`noninteger` 等於 offLattice 0。 */
+	offLattice?: number
 }
 export interface OrderEdge { from: number, to: number, strict: boolean }
 interface Point { base: bigint, offset: number }
@@ -109,7 +113,11 @@ export function solveNumeric(nodes: readonly NumericNode[], edges: readonly Orde
 		budget.tick(node.constant.value.length + 1)
 		return parseNumeric(node.constant)
 	})
-	const scale = constants.reduce((max, item) => Math.max(max, item?.scale ?? 0), 0)
+	// 共同的 scale 也要細到每個格點要求，格點的步長才是整數單位。
+	// integer 等於 lattice 0（0 一定是最粗的），noninteger 等於 offLattice 0（和 offLattice 取較細的）。
+	const on = nodes.map(node => node.membership === 'integer' ? 0 : node.lattice)
+	const off = nodes.map(node => node.membership === 'noninteger' ? Math.max(0, node.offLattice ?? 0) : node.offLattice)
+	const scale = [...constants.map(item => item?.scale), ...on, ...off].reduce<number>((max, item) => Math.max(max, item ?? 0), 0)
 	// Cost is charged before allocating powers of ten or widening coefficients.
 	budget.tick((scale + 1) * (nodes.length + 1))
 	const unit = 10n ** BigInt(scale)
@@ -132,13 +140,17 @@ export function solveNumeric(nodes: readonly NumericNode[], edges: readonly Orde
 			if (compare(next, lower) > 0)
 				lower = next
 		}
-		let integral = false
-		let nonintegral = false
+		// 同一個等價類裡：要求的格點取最粗的（scale 最小），排除的格點取最細的（scale 最大）。
+		let required: number | undefined
+		let excluded: number | undefined
 		let fixed: bigint | undefined
 		for (const node of members) {
-			const membership = nodes[node]!.membership
-			integral ||= membership === 'integer'
-			nonintegral ||= membership === 'noninteger'
+			const own = on[node]
+			const not = off[node]
+			if (own !== undefined)
+				required = Math.min(required ?? own, own)
+			if (not !== undefined)
+				excluded = Math.max(excluded ?? not, not)
 			const constant = exact[node]
 			if (constant !== undefined) {
 				if (fixed !== undefined && fixed !== constant)
@@ -146,20 +158,25 @@ export function solveNumeric(nodes: readonly NumericNode[], edges: readonly Orde
 				fixed = constant
 			}
 		}
-		if (integral && nonintegral)
+		// 格點 s 包含在格點 t 裡（s ≤ t）：要在 s 上又不能在 t 上，無解。
+		if (required !== undefined && excluded !== undefined && excluded >= required)
 			return undefined
+		const step = (latticeScale: number): bigint => 10n ** BigInt(scale - latticeScale)
+		const isOn = (base: bigint, latticeScale: number | undefined): boolean => latticeScale !== undefined && base % step(latticeScale) === 0n
 		if (fixed !== undefined) {
 			const point = { base: fixed, offset: 0 }
-			const isInteger = fixed % unit === 0n
-			if (compare(point, lower) < 0 || (integral && !isInteger) || (nonintegral && isInteger))
+			if (compare(point, lower) < 0 || (required !== undefined && !isOn(fixed, required)) || isOn(fixed, excluded))
 				return undefined
 			assignment.push(point)
 		}
-		else if (integral) {
-			const floor = floorDiv(lower.base, unit) * unit
-			assignment.push({ base: floor === lower.base && lower.offset === 0 ? floor : floor + unit, offset: 0 })
+		else if (required !== undefined) {
+			// 不小於下界的最小格點；碰到要排除的格點時再往上一格（required 比 excluded 細，所以下一格一定不在排除的格點上）。
+			const size = step(required)
+			const floor = floorDiv(lower.base, size) * size
+			const first = floor === lower.base && lower.offset === 0 ? floor : floor + size
+			assignment.push({ base: isOn(first, excluded) ? first + size : first, offset: 0 })
 		}
-		else if (nonintegral && lower.base % unit === 0n && lower.offset === 0) {
+		else if (isOn(lower.base, excluded) && lower.offset === 0) {
 			assignment.push({ base: lower.base, offset: 1 })
 		}
 		else {
@@ -170,10 +187,10 @@ export function solveNumeric(nodes: readonly NumericNode[], edges: readonly Orde
 	// any distinct base values or integer boundaries at the common scale.
 	const extraScale = String(groups.length + 1).length + 1
 	const multiplier = 10n ** BigInt(extraScale)
-	return nodes.map((node, index) => {
+	return nodes.map((_node, index) => {
 		budget.tick(scale + extraScale + 1)
 		const point = assignment[ids[index]!]!
 		const value = decimalString(point.base * multiplier + BigInt(point.offset), scale + extraScale)
-		return { type: node.membership === 'integer' ? 'integer' : 'number', value }
+		return { type: on[index] === 0 ? 'integer' : 'number', value }
 	})
 }

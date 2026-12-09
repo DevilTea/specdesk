@@ -1,7 +1,7 @@
 import type { FiniteEdge, FiniteValue } from './finite-theory'
 import type { NumericNode, OrderEdge } from './numeric-theory'
 import type { Atom, Formula, SignedAtom, SolverQuery, SolverResult, Term } from './solver-types'
-import type { DecisionLiteral } from './types'
+import type { DecisionLiteral, DecisionNumericLiteral, DecisionScalarDomain } from './types'
 import { solveFinite } from './finite-theory'
 import { solveNumeric } from './numeric-theory'
 import { Budget, SolverLimit } from './solver-types'
@@ -12,9 +12,16 @@ interface Goal { formula: Formula, positive: boolean, next?: Goal }
 interface Constraint { value: SignedAtom, next?: Constraint }
 interface State { goals?: Goal, constraints?: Constraint, seen?: ReadonlyMap<Exclude<Formula, boolean>, boolean> }
 const isNumeric = (sort: Sort): boolean => sort === 'numeric'
+const numericType = (type: string): boolean => type === 'number' || type === 'integer' || type === 'decimal' || type === 'money'
 function sortOf(term: Term, query: SolverQuery): Sort {
 	const type = 'variable' in term ? query.variables[term.variable]!.type : term.type
-	return type === 'number' || type === 'integer' ? 'numeric' : type
+	return numericType(type) ? 'numeric' : type as Sort
+}
+/** 數值變數的見證寫成它值域的字面值：decimal 帶 type，money 另外帶幣別。 */
+function numericWitness(domain: DecisionScalarDomain, value: string): DecisionLiteral {
+	if (domain.type === 'money')
+		return { type: 'money', currency: domain.currency, value }
+	return { type: domain.type as 'integer' | 'number' | 'decimal', value }
 }
 function addGoal(state: State, formula: Formula, positive: boolean): State {
 	return { ...state, goals: { formula, positive, ...(state.goals ? { next: state.goals } : {}) } }
@@ -34,6 +41,11 @@ function theory(query: SolverQuery, list: Constraint | undefined, budget: Budget
 			const index = numeric.push({ membership: domain.type === 'integer' ? 'integer' : 'any' }) - 1
 			return { sort: 'numeric', index }
 		}
+		if (domain.type === 'decimal' || domain.type === 'money') {
+			// 輸入的值域就是格點：solver 不會找到格點之間的值（D326 第 5 點）。
+			const index = numeric.push({ membership: 'any', lattice: domain.scale }) - 1
+			return { sort: 'numeric', index }
+		}
 		const values = domain.type === 'boolean' ? [false, true] : [...(domain.type === 'enum' ? domain.values : [])]
 		budget.tick(values.length)
 		return { sort: domain.type, index: finite.push(values) - 1 }
@@ -46,9 +58,9 @@ function theory(query: SolverQuery, list: Constraint | undefined, budget: Budget
 		if (cached)
 			return cached
 		budget.tick(typeof term.value === 'string' ? term.value.length + 1 : 1)
-		const result: Ref = term.type === 'number' || term.type === 'integer'
-			? { sort: 'numeric', index: numeric.push({ membership: 'any', constant: term }) - 1 }
-			: { sort: term.type, index: finite.push([term.value]) - 1 }
+		const result: Ref = numericType(term.type)
+			? { sort: 'numeric', index: numeric.push({ membership: 'any', constant: term as DecisionNumericLiteral }) - 1 }
+			: { sort: term.type as Sort, index: finite.push([term.value]) - 1 }
 		constants.set(key, result)
 		return result
 	}
@@ -60,10 +72,20 @@ function theory(query: SolverQuery, list: Constraint | undefined, budget: Budget
 			if (target.sort !== 'numeric')
 				throw new TypeError('Integrality requires numeric term')
 			const node = numeric[target.index]!
-			const membership = positive ? 'integer' : 'noninteger'
-			if (node.membership !== 'any' && node.membership !== membership)
-				return undefined
-			node.membership = membership
+			const scale = atom.scale
+			if (scale === undefined) {
+				const membership = positive ? 'integer' : 'noninteger'
+				if (node.membership !== 'any' && node.membership !== membership)
+					return undefined
+				node.membership = membership
+			}
+			// decimal、money 的格點：肯定時取最粗的格點要求，否定時取最細的排除；兩者衝突由 solveNumeric 判斷。
+			else if (positive) {
+				node.lattice = Math.min(node.lattice ?? scale, scale)
+			}
+			else {
+				node.offLattice = Math.max(node.offLattice ?? scale, scale)
+			}
 		}
 		else if (atom.op === 'member') {
 			const target = ref(atom.term)
@@ -105,7 +127,7 @@ function theory(query: SolverQuery, list: Constraint | undefined, budget: Budget
 	if (!f)
 		return undefined
 	return refs.map((ref, index) => ref.sort === 'numeric'
-		? { type: query.variables[index]!.type as 'integer' | 'number', value: n[ref.index]!.value }
+		? numericWitness(query.variables[index]!, n[ref.index]!.value)
 		: ref.sort === 'boolean' ? { type: 'boolean', value: f[ref.index] as boolean } : { type: 'enum', value: f[ref.index] as string })
 }
 

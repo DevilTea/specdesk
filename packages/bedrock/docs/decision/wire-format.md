@@ -11,3 +11,14 @@ R0 的語意已經接受；這份文件記錄接受的具體 JSON 寫法。schem
 - M1 的 schema 可能接受語意上不合法的運算式（例如在節點裡引用 result、不相容的比較或沒有宣告的識別名稱）。M2 拒絕結構錯誤，M4 證明語意義務。公開的求值需要 createDefinition 產生的已驗證 definition。
 
 代表性的範例：`fixtures/order-discount.ts`（經過 typecheck，也經過 schema 驗證）。2026-12-06（Asia/Taipei）接受。
+
+## decimal 和 money（D326 第 5 點）
+
+純量型別和 `bedrock/expression` 共用套件內部 core 的那一套；decision 在上面的 R0 寫法之外原生支援 decimal 和 money，既有 `integer`、`number` 的語意不變。
+
+- 值域：`{type:'decimal',scale}`、`{type:'money',currency,scale}`。`scale` 是 0 到 18 的整數，`currency` 是三個大寫英文字母。值是 `10^-scale` 的整數倍，也就是格點上的值；money 另外帶幣別。
+- 字面值：`{type:'decimal',value}`、`{type:'money',currency,value}`，`value` 的文法和 number 相同。
+- 成員資格依數學上的值判斷：decimal 值域接受 integer、number、decimal 字面值裡落在格點上的值（`"1.50"` 屬於 scale 1）；money 值域只接受同幣別、落在格點上的 money 字面值。integer 和 number 值域不接受 money。
+- 幣別：money 和其他數值（包括不同幣別的 money）不能比較、不能流進對方的值域（呼叫的引數、結果、record 欄位），在定義時以 `CURRENCY_MISMATCH` 拒絕。不帶幣別的數值之間照舊可以比較。
+- 格點上的推理：solver 只在格點上找值，例如 scale 0 的 `x > 999` 和 `x < 1000` 沒有解，scale 2 時有解（`999.01`）。值流進格點更粗的值域時（例如 scale 2 的輸入當成 scale 1 的輸出），structure 檢查記下 `lattice` 的 narrowing obligation（integer 值域照舊是 `integrality`），強制驗證找得到見證時回報 `DECISION_NOT_TOTAL`。
+- 單位不進 decision：值域只有格點和幣別，單位的檢查在 `bedrock/expression`。
