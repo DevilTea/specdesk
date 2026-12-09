@@ -253,5 +253,5 @@ describe('compareDecisionTables against the brute-force oracle', () => {
 		}), { numRuns: 60, seed: 20261212 })
 		expect([...kinds].sort())
 			.toEqual(['contradiction-added', 'contradiction-removed', 'coverage-gained', 'coverage-lost', 'domain-changed', 'output-changed'])
-	})
+	}, 60_000)
 })

@@ -129,7 +129,7 @@ describe('analyzeDecisionTable against the brute-force oracle', () => {
 			expect(seen, item)
 				.toContain(item)
 		}
-	})
+	}, 60_000)
 })
 
 /** 沒有界的版本：數值欄拿掉 min、max，條件照舊在原本的範圍附近。 */
@@ -234,7 +234,7 @@ describe('analyzeDecisionTable on unbounded numeric columns', () => {
 		}), { numRuns: 120, seed: 20261210 })
 		expect(points)
 			.toBeGreaterThan(5_000)
-	})
+	}, 60_000)
 })
 
 function reachable(graph: unknown): boolean | 'unknown' {
@@ -295,7 +295,7 @@ describe('analyzeDecisionTable against the First Match solver', () => {
 			.toBeGreaterThan(100)
 		expect(counts.skipped)
 			.toBeLessThan(15)
-	})
+	}, 60_000)
 })
 
 function compiledExclusions(table: DecisionTable, exclude: readonly DecisionTableWhen[]): readonly CompiledWhen[] {

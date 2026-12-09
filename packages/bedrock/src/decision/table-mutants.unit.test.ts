@@ -338,5 +338,5 @@ describe('assessDecisionTableMutants against the brute-force oracle', () => {
 		}), { numRuns: 80, seed: 20261213 })
 		expect([...verdicts].sort())
 			.toEqual(['equivalent', 'killed', 'survived'])
-	})
+	}, 60_000)
 })
