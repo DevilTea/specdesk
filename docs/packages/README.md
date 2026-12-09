@@ -579,3 +579,21 @@ PR review 之後只改測試，沒有重跑完整 mutation。每一項都在本�
 - mutant 從 W-03b1 的 5731 個增加到 6543 個（新程式 812 個）。既有模組的結果和 W-03b1 最後一次（`07e33d0c`）逐項相同：killed 5213、timeout 49、survived 422、no coverage 30、errors 17。
 - 新程式（`table.ts`、`table-define.ts`）807 個 killed、5 個 survived：4 個是選填欄位清單的 `[]` 換成 `["Stryker was here"]`（等價），1 個是 money 型別的檢查鏈 `&&` 改成 `||`，只在型別已經回報錯誤時影響要不要繼續檢查。
 - 第一次只對新程式跑的分數是 89.86%：錯誤訊息沒有測試、編譯和檢查混在一起產生等價的 mutant。改成先檢查再編譯、拿掉多餘的判斷、斷言每個 diagnostic 的 message 之後是 98.40%。
+
+### review 之後的修正（W-03c1）
+
+照 owner 的 D371（落在不可能的組合裡的輸入是值域之外）和獨立 review 的意見修改（`33ad663a`）：enum 的成員檢查改用集合、define 加上工作量上限、oracle 的產生器補上 money 輸出、指向其他輸出的 deny、`-0` 和 number 的字面值、不可能的組合。
+
+| 執行 | 算 timeout 的分數 | 不算 timeout 的分數 | killed | timeout | survived | no coverage | errors | 時間 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| decision（`33ad663a`） | 92.99% | 92.25% | 6079 | 49 | 432 | 30 | 17 | 99 分 12 秒 |
+
+- 新程式 876 個 mutant，866 個 killed、10 個 survived。存活的有這幾類：
+  - enum 集合的快取（每次重建集合結果相同，只有速度不同；計時測試在 `*.slow.unit.test.ts`，不在 mutation 範圍）；
+  - 工作量計算裡 `+ 1` 改成 `- 1` 這類只改變數量、不改變結果的 mutant；
+  - 選填欄位清單的 `[]`；
+  - money 型別檢查鏈的 `&&`；
+  - 重新丟出非預期例外的條件。
+- 既有模組的結果和 W-03b1 最後一次逐項相同（killed 5213、timeout 49、survived 422、no coverage 30、errors 17）。
+- 決策圖改前改後的比較重跑一次：1,954 份定義、51,764 項，0 項不同。
+- 大 enum：300,000 個值、一格列出全部的值，修正前 define 要 59.05 秒，修正後不到 1 秒（`table-budget.slow.unit.test.ts`）。
