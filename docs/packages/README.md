@@ -540,3 +540,19 @@ PR review 之後只改測試，沒有重跑完整 mutation。每一項都在本�
 
 - expression 是新的 target（D325）：mutate `src/expression` 和 core 的 `lattice.ts`、`scalar.ts`、`unit.ts`。剩下的存活者大多是等價的 mutant：內部例外的訊息（`DivisionByZero`、`Limit` 不會出現在公開結果）、JSON Schema pattern 的寫法換成語意相同的 regex、`keys()` 的選填欄位清單多一個名稱、只影響遞迴深度的求值前置順序（本機的 Vitest 會用完呼叫堆疊而失敗，Stryker 的 runner 不會）、回報錯誤之後的回傳值，以及走不到的 0 邊界（例如 `< 0n` 改成 `<= 0n`，0 在那裡不可能出現）。
 - decision 的存活者在既有模組的分類和 W-03a 相同；新程式的存活者主要是走不到的條件（例如不是 money 的值域讀不到 `currency`，所以 `type.type === 'money'` 改成 `true` 沒有差別）。
+
+### review 之後的修正（W-03b1）
+
+獨立 review 之後照 owner 的 D369、D370 和 review 的意見修改，兩個 target 都重跑完整的 mutation。
+
+| 執行 | 算 timeout 的分數 | 不算 timeout 的分數 | killed | timeout | survived | no coverage | errors | 時間 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| decision（`07e33d0c`） | 92.09% | 91.23% | 5213 | 49 | 422 | 30 | 17 | 93 分 5 秒 |
+| expression（`edefcefe`，之後的 commit 沒有改 expression） | 94.91% | 94.45% | 3082 | 15 | 165 | 1 | 1 | 8 分 57 秒 |
+
+- D369：expression 的輸入、範圍端點和字面值依數學上的值判斷，JSON Schema 接受格點上的值的結尾零；decision 的 decimal 輸出值域把 integer、number 的值寫成 decimal。既有的值域原樣回傳。改前改後的比較重跑一次：1,068 份定義（這次收集到 665 份測試定義）、33,136 項，0 項不同。
+- D370：單位名稱和 enum 值的字元規則。
+- decision schema 的預算：decimal、money 的變體只在 `type` 相同時檢查，只用既有型別的定義花的預算和 main 相同。回歸測試 `schema-budget.slow.unit.test.ts` 固定 main 的門檻（52,627 個字面值合法、52,628 個用完預算），修正前是 45,451 個就用完；插樁後一次要幾十秒，所以 decision 的 mutation 設定排除 `*.slow.unit.test.ts`。
+- BigInt oracle 的視窗改用公式裡最粗的格點步長（原本只看變數自己的步長，review 找到 `integral(x, 0) ∧ 0.2 < x` 的反例）。
+- JSON Schema 和範圍端點檢查位數上限；比較的位置依文件順序；D344 的掃描涵蓋整個套件，既有的 SpecDesk 字樣列在 `format.unit.test.ts` 的 `KNOWN_MENTIONS`，只能變少。
+- `.github/workflows/mutation-packages.yml` 另外用 `packages/scripts/mutation-score.mjs` 檢查不算 timeout 的分數 ≥ 90。
