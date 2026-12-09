@@ -5,7 +5,8 @@ import { configDefaults, defineConfig } from 'vitest/config'
 export default defineConfig({
 	test: {
 		// 套件裡的 mutation sandbox 有複製並插樁過的測試，不要跑到。
-		exclude: [...configDefaults.exclude, '**/.stryker-tmp/**'],
+		// *.slow.unit.test.ts 插樁後太慢（見檔案開頭的說明），不放進 mutation，一般的測試照常跑。
+		exclude: [...configDefaults.exclude, '**/.stryker-tmp/**', '**/*.slow.unit.test.ts'],
 		include: ['src/decision/**/*.unit.test.ts'],
 		coverage: {
 			enabled: true,

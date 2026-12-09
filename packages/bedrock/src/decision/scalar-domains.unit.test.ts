@@ -477,16 +477,6 @@ describe('comparison and verification with decimal and money domains', () => {
 })
 
 describe('compatibility of pre-existing definitions (D310)', () => {
-	it('spends exactly the same schema budget on definitions that use only pre-existing types', () => {
-		// main（17e047c9）在 52,627 個 integer 字面值時還是 structurally-valid，52,628 個時用完預算。decimal、money 的變體不能
-		// 讓這個門檻變小（review 量到加上變體之後是 45,451）。
-		const definition = (count: number): DecisionDefinition => ({ inputs: { x: { type: 'integer' } }, output: { type: 'boolean' }, entry: 'a', constraints: [{ op: 'in', args: [input('x'), Array.from({ length: count }, (_, index) => i(String(index)))] }], nodes: { a: { kind: 'result', value: { type: 'boolean', value: true } } } })
-		expect(inspectDecision(definition(52_627)).status)
-			.toBe('structurally-valid')
-		expect(inspectDecision(definition(52_628)))
-			.toMatchObject({ status: 'incomplete', diagnostics: [{ code: 'INSPECTION_LIMIT' }] })
-	}, 30_000)
-
 	it('keeps the type of the decimal domain on outputs and leaves pre-existing domains untouched (D369)', () => {
 		const constant = (output: DecisionDefinition['output'], value: DecisionExpression) => evaluateDecision(valid({ inputs: {}, output, entry: 'end', nodes: { end: { kind: 'result', value } } }), {})
 		expect(constant(decimal(2), i('1')))
