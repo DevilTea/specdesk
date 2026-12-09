@@ -104,7 +104,7 @@ owner 在 2026-12-07 採用盤點（[bedrock-inventory.md](bedrock-inventory.md)
 - **`bedrock/expression`（實驗性）**：有型別的名詞、Formula 和 Predicate，精確十進位求值、依賴圖和上限；不接 solver，證明一律回報檢查沒有完成。API 見 [packages/bedrock/docs/expression/README.md](../../packages/bedrock/docs/expression/README.md)。specdesk app 沒有使用，Workspace 的格式不變。
 - **十進位搬到 core**：`src/decision/values.ts` 用 `git mv` 搬成 `src/core/decimal.ts`（`git log --follow` 追得到 verdifold R0），型別換成 core 自己的 `DecimalLiteral`（和 `DecisionNumericLiteral` 同一種形狀），函式本體不變；expression 的算術（`src/expression/arithmetic.ts`）用它解析和比較。decision 的 Stryker mutate 加上 `src/core/decimal.ts`。搬移後 `dist/decision/index.mjs` 去掉來源路徑註解之後，頂層的宣告區塊（158 個）完全相同，只差 `isIntegral`、`isNumeric` 等函式宣告的先後（函式宣告會提升，不影響行為）。
 - **建置**：三份 tsdown 建置分開輸出（`dist/lifecycle`、`dist/decision`、`dist/expression`）。core 目前只有型別和十進位的純函式，decision 和 expression 的 bundle 各帶一份，沒有 class、WeakMap 或 symbol，不會有身分分裂，所以沒有改成同一份建置；之後 core 放進有身分的執行時程式時要改。
-- **mutation**：expression 不是 mutation 的 target（照 owner 指定的兩個 target：lifecycle、decision）。
+- **mutation**：~~expression 不是 mutation 的 target（照 owner 指定的兩個 target：lifecycle、decision）。~~ W-03b1 起 expression 是 mutation 的第三個 target（D325）：`stryker.expression.config.json` mutate `src/expression` 和 core 的格點、純量型別、單位（`src/core/lattice.ts`、`scalar.ts`、`unit.ts`），跑 expression 和 core 的測試；門檻和 concurrency 和另外兩個 target 相同。
 - **spike**：[docs/research/2026-12-07-order-payment-spike/](../research/2026-12-07-order-payment-spike/README.md)，結論都是提案〔待討論〕。
 
 ## 來源
@@ -213,6 +213,7 @@ pnpm packages:check                 # build、lint、typecheck、test（coverage
 pnpm packages:lint
 pnpm packages:mutation:lifecycle    # 完整的 Stryker 執行（約 15 分鐘）
 pnpm packages:mutation:decision
+pnpm packages:mutation:expression
 pnpm --filter specdesk-packages run typecheck:bedrock
 pnpm --filter bedrock test
 pnpm --filter specdesk-packages run test:packages   # 打包後在 workspace 外安裝、匯入和執行
@@ -221,7 +222,7 @@ pnpm --filter specdesk-packages run test:packages   # 打包後在 workspace 外
 - workspace 的每個專案（root 的 specdesk、`packages/`、`packages/bedrock`）各有自己的 `pnpm-lock.yaml`（`pnpm-workspace.yaml` 的 `sharedWorkspaceLockfile: false`）。共用一份 lockfile 時，套件工具帶進來的 vite 8.4.1、rolldown 1.3.4、Babel 8 等版本會被 pnpm 拿去解析 specdesk 的 peer dependency，改變 app 的相依套件；分開之後 specdesk 的 lockfile 除了 `bedrock` 的 `link:packages/bedrock` 以外沒有變。
 - specdesk 用 `"bedrock": "workspace:*"`（devDependency）。`pnpm run build:packages`（`scripts/build.mjs --packages-only`）建置 specdesk 依賴的 workspace 套件（`pnpm --filter "specdesk^..."`，不寫死名稱）；`build` 先建置套件再建置 Nuxt，`dev`、`typecheck` 只在套件的產物比原始碼舊時重建；`test`、`test:*`、`smoke:*` 沿用和原始碼一致的建置（build stamp，見 README 的 Checks），`prepack` 一律完整建置。
 - 打包 specdesk 一律用 `pnpm pack`（`scripts/smoke-package.mjs`、`Dockerfile`）：`npm pack` 不會改寫 `workspace:` 協定。
-- 套件的 lint、mutation 和打包後的使用端檢查要透過 `packages/` 的工具專案執行：pnpm 執行套件的 script 時只把套件自己和 repo root 的 `node_modules/.bin` 放進 `PATH`，`stryker`、`publint`、`eslint 10.15` 在 `packages/node_modules`。直接在 `packages/bedrock` 執行 `pnpm exec stryker` 會找不到；改用 `pnpm packages:mutation:<lifecycle|decision>`。`packages/scripts/verify-tarball.mjs` 執行使用端檢查時會把 `packages/node_modules/.bin` 加進 `PATH`，所以 CI 直接用 `node` 執行它也可以。直接執行 bedrock 的 `typecheck` script 時，pnpm 先找到 repo root 的 `tsc`（specdesk 的 TypeScript）；所以 `packages:check` 和 CI 改用工具專案的 `typecheck:bedrock`，呼叫 `packages/node_modules` 的 `tsc`。
+- 套件的 lint、mutation 和打包後的使用端檢查要透過 `packages/` 的工具專案執行：pnpm 執行套件的 script 時只把套件自己和 repo root 的 `node_modules/.bin` 放進 `PATH`，`stryker`、`publint`、`eslint 10.15` 在 `packages/node_modules`。直接在 `packages/bedrock` 執行 `pnpm exec stryker` 會找不到；改用 `pnpm packages:mutation:<lifecycle|decision|expression>`。`packages/scripts/verify-tarball.mjs` 執行使用端檢查時會把 `packages/node_modules/.bin` 加進 `PATH`，所以 CI 直接用 `node` 執行它也可以。直接執行 bedrock 的 `typecheck` script 時，pnpm 先找到 repo root 的 `tsc`（specdesk 的 TypeScript）；所以 `packages:check` 和 CI 改用工具專案的 `typecheck:bedrock`，呼叫 `packages/node_modules` 的 `tsc`。
 - decision 的 `tests/decision/oracles/generate.ts` 和 `z3_oracle.py` 需要 Python 和 z3，只在開發時產生 oracle 用，不在任何 script 或 CI 裡。specdesk 不需要 Python。
 
 ### 相依套件版本和 labs 的差異
@@ -243,7 +244,7 @@ catalog 的 specifier 和 labs 相同（只搬用到的項目）。直接相依�
 - `packages`：bedrock ×（Node 24、22）。安裝一律用 Node 24（specdesk 的 engines 只接受 Node 24），之後換成矩陣的 Node 版本；Node 22 的矩陣關掉 `engine-strict`，否則 pnpm 會因為 root 的 engines 拒絕執行 script。接著執行 lint（只在 Node 24）、typecheck（經過 `specdesk-packages`）、build、test（含 coverage 門檻）、`pnpm pack` 再用 `packages/scripts/verify-tarball.mjs` 在 workspace 外安裝、匯入和執行。
 - `packages-tooling`：`packages/` 裡 bedrock 以外的檔案的 lint。發布工具的 typecheck 和 unit test 跟著工具一起移除。
 
-`.github/workflows/mutation-packages.yml`：只能手動執行（`workflow_dispatch`，選 lifecycle、decision 或兩者），報告上傳成 `bedrock-<target>-mutation-report`。
+`.github/workflows/mutation-packages.yml`：只能手動執行（`workflow_dispatch`，選 lifecycle、decision、expression 或全部 `all`），報告上傳成 `bedrock-<target>-mutation-report`。
 
 ## 發布
 
@@ -514,3 +515,28 @@ PR review 之後只改測試，沒有重跑完整 mutation。每一項都在本�
   - 零的 `digits`（1 個；`values.unit.test.ts` 改成斷言各種零的寫法彼此 `compareNumeric` 為 0、`equalValues` 為 true）。
 - 快照預算的兩個訊息改成透過 `evaluateDecision` 傳入過深或過大的輸入，斷言公開的 `INPUT_INSPECTION_LIMIT` 訊息；改壞任一個訊息時這個測試照樣失敗。
 - 調整後的估計：killed 4944 − 5 + 8 ＝ 4947。不算 timeout 的分數是 4947／5410 ＝ 91.44%，算 timeout 的分數是（4947 ＋ 51）／5410 ＝ 92.39%。只算拿掉的 5 個、不算新增的 8 個時，分別是 4939／5410 ＝ 91.29% 和 4990／5410 ＝ 92.24%，都 ≥ 90%。
+
+## W-03b1 的驗證紀錄
+
+2026-12-09 在分支 `feat/w03b1-core-scalars`、本機（Linux，12 核，Node 24.20.0）實際執行的結果。
+
+| 檢查 | 結果 |
+| --- | --- |
+| decision 改前改後（驗收第 1 點） | 用 `17e047c9`（main）和這個分支各 build 一次 `dist/decision`，對 1,063 份定義逐項比較 `inspectDecision`、`defineDecision`，以及合法的 982 份的 `getDecisionGraph`、`getDecisionPaths`、`evaluateDecision`、`traceDecision`（每份 12 組輸入）、`analyzeDecision`（reachability、shadowing、assertion）、`compareDecisions`（和自己、和介面相同的另一份）、`flattenDecision`、`optimizeDecision`，一共 33,446 項，結果的 JSON 全部相同。定義來自 `fixtures/decision`（3 份）、既有 decision 測試執行時傳給 `defineDecision` 的 660 份（暫時在 `defineDecision` 插樁收集，不在 commit 裡），和 400 份隨機產生的定義 |
+| decision 的測試 | 既有 23 個測試檔的內容沒有改；新增 `scalar-domains.unit.test.ts`（28 個測試，含和 BigInt 整數單位 oracle、改寫成整數單位的定義比較的性質測試） |
+| coverage | 每個模組都 ≥ 90%（core 100%、decision 99.15%、expression 99.66%、lifecycle 99.02%，statements） |
+
+### Mutation testing（W-03b1）
+
+都是完整、非 incremental 的執行，concurrency 照設定檔（4）。分數的分母不含 errors（schema 的 enum 變體和 TypeScript 型別錯誤）。
+
+| 執行 | 算 timeout 的分數 | 不算 timeout 的分數 | killed | timeout | survived | no coverage | errors | 時間 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| decision（`f1c5bfb1`） | 91.86% | 90.98% | 5152 | 50 | 415 | 46 | 17 | 98 分 23 秒 |
+| decision（`452c4084`，補測試之後） | 92.28% | 91.42% | 5177 | 49 | 407 | 30 | 17 | 87 分 57 秒 |
+| expression（`85d3603b`） | 94.80% | 94.25% | 3063 | 18 | 168 | 1 | 1 | 9 分 57 秒 |
+
+- decision 的 mutant 從 W-03a 的 5424 個增加到 5680 個（新程式 256 個）；W-03a 補測試後不算 timeout 的分數是 91.39%。`f1c5bfb1` 那次執行顯示 `compareDecisions` 比較 decimal、money 值域的程式沒有測試涵蓋（comparison.ts 的 17 個 no coverage），`452c4084` 補上比較、money 輸出的強制驗證和格點合併的測試（killed 多 25 個、no coverage 少 16 個）。
+
+- expression 是新的 target（D325）：mutate `src/expression` 和 core 的 `lattice.ts`、`scalar.ts`、`unit.ts`。剩下的存活者大多是等價的 mutant：內部例外的訊息（`DivisionByZero`、`Limit` 不會出現在公開結果）、JSON Schema pattern 的寫法換成語意相同的 regex、`keys()` 的選填欄位清單多一個名稱、只影響遞迴深度的求值前置順序（本機的 Vitest 會用完呼叫堆疊而失敗，Stryker 的 runner 不會）、回報錯誤之後的回傳值，以及走不到的 0 邊界（例如 `< 0n` 改成 `<= 0n`，0 在那裡不可能出現）。
+- decision 的存活者在既有模組的分類和 W-03a 相同；新程式的存活者主要是走不到的條件（例如不是 money 的值域讀不到 `currency`，所以 `type.type === 'money'` 改成 `true` 沒有差別）。
