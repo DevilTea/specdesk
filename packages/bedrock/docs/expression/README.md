@@ -1,8 +1,8 @@
 # Expression（`bedrock/expression`）
 
-> **實驗性 API。** 形狀會依訂單付款 spike（`docs/research/2026-12-07-order-payment-spike/`）的結果調整；specdesk app 還沒有使用，也沒有寫進 Workspace 的格式。
+> **實驗性 API。** 形狀還會調整；定義的格式見 [wire-format.md](wire-format.md)（格式版本 1）。
 
-有型別的名詞、公式（Formula）和判斷（Predicate）共用同一套 Expression（D306、D307）：Predicate 是回傳 Boolean 的 Expression，公式只定義一次，其他地方用名稱引用。數值是精確十進位，不經過 JS `number`；十進位的解析和比較和 `bedrock/decision` 共用 `src/core/decimal.ts`。
+有型別的名詞、公式（Formula）和判斷（Predicate）共用同一套 Expression（D306、D307）：Predicate 是回傳 Boolean 的 Expression，公式只定義一次，其他地方用名稱引用。數值是精確十進位，不經過 JS `number`；十進位、純量型別、格點和單位的規則和 `bedrock/decision` 共用套件內部的 `src/core`。
 
 ## 定義
 
@@ -13,7 +13,7 @@ const money = (value: string) => ({ literal: { type: 'money', currency: 'TWD', v
 
 const checked = defineExpression({
 	nouns: {
-		items: { type: { type: 'list', item: { unitPrice: { type: 'money', currency: 'TWD', scale: 0, min: '0' }, quantity: { type: 'integer', min: '1' } } } },
+		items: { type: { type: 'list', fields: { unitPrice: { type: 'money', currency: 'TWD', scale: 0, min: '0' }, quantity: { type: 'integer', min: '1' } } } },
 		coupon: { type: { type: 'money', currency: 'TWD', scale: 0, min: '0' } },
 		paymentAmount: { type: { type: 'money', currency: 'TWD', scale: 0 } },
 	},
@@ -29,7 +29,8 @@ const checked = defineExpression({
 })
 ```
 
-- **名詞的型別**：`boolean`、`integer`、`decimal`（帶 `scale`）、`money`（帶 `currency` 和 `scale`）、`enum`，以及明細這種 record 的 `list`（`item` 是欄位的型別，可以有 `maxItems`）。數值型別可以有 `min`、`max`（十進位字串）。
+- **名詞的型別**：`boolean`、`integer`、`decimal`（帶 `scale`）、`money`（帶 `currency` 和 `scale`）、`enum`（不重複的一行字串，去掉前後的空白之後不是空的），以及明細這種 record 的 `list`（`fields` 以欄位的 key 識別，可以有 `maxItems`）。數值型別可以有 `min`、`max`（十進位字串）和 `unit`。
+- **單位**：`unit` 是單位名稱 → 非零整數指數的物件，例如公斤是 `{ "kg": 1 }`、每公斤是 `{ "kg": -1 }`。單位名稱由作者自訂，沒有隱含的換算。細節見 [wire-format.md](wire-format.md#單位)。
 - **Expression**：字面值、`{ noun }`、`{ formula }`、只能在 `sum` 裡用的 `{ field }`；`add`、`sub`；`mul`、`div`（`div` 一定要給 `scale` 和 `rounding`，`mul` 給了 `scale` 就要給 `rounding`）；`round`；`min`、`max`；`if`（`condition` 是 Predicate）；`sum`（對 list 名詞加總，可以有 `where` 篩選，不能巢狀）。
 - **捨入方式**：`half-up`、`half-even`、`down`、`up`、`floor`、`ceiling`。
 - **Predicate**：和 `bedrock/decision` 的 Predicate 同一種形狀（`eq`、`neq`、`gt`、`gte`、`lt`、`lte`、`in`、`all`、`any`、`not`），運算元是 Expression；另外可以用 `{ predicate: <名稱> }` 引用別的 Predicate。
@@ -37,18 +38,43 @@ const checked = defineExpression({
 
 ## 寫入時的檢查
 
-`defineExpression(input, { limits? })` 檢查形狀、引用、循環、型別和單位，錯誤全部列出（`valid: false`），成功時回傳不可變的 handle：
+`defineExpression(input, { limits? })` 先檢查形狀，再檢查引用、循環、型別、幣別和單位，錯誤全部列出（`valid: false`），成功時回傳不可變的 handle：
 
 - 不同幣別不能相加、比較；金額乘金額、數值除以金額是型別錯誤。
-- 公式宣告的型別要放得下推得的型別：同類、同幣別，小數位數不超過宣告（超過要明確 `round`），宣告 `integer` 時結果必須是整數。
-- 超過上限（節點數、深度、字面值的位數）是 `DEFINITION_LIMIT`，severity 是 `incomplete`，不代表定義有錯。
+- 加減、比較、`min`、`max`、`if` 的兩支、`in` 的選項要同單位，不同時是 `UNIT_MISMATCH`；乘除把指數相加減，`round`、`sum` 保留單位。
+- 公式宣告的型別要放得下推得的型別：同類、同幣別、同單位，小數位數不超過宣告（超過要明確 `round`），宣告 `integer` 時結果必須是整數。
+- 超過上限（節點數、深度、字面值和範圍端點的位數）是 `DEFINITION_LIMIT`，severity 是 `incomplete`，不代表定義有錯。
 - 公式和 Predicate 之間的引用依「被引用的先」排序後才推型別，引用鏈再長也不會越疊越深，只受節點總數限制；在循環上的每個公式或 Predicate 各報一次 `REFERENCE_CYCLE`。
 
 diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `ExpressionDiagnosticCode`；`ExpressionDiagnostic` 延伸 core 的 `DiagnosticBase`，severity 是 `error` 或 `incomplete`。
 
+### 只檢查形狀
+
+`checkExpressionShape(input, kind?, { limits? })` 只檢查形狀，不讀引用和型別：JSON 相容、欄位齊全、數值和單位的文法、名稱、捨入的寫法、`field` 和巢狀 `sum` 的位置。`kind` 是 `definition`（預設）、`type`、`expression` 或 `predicate`，可以只檢查一個片段；引用的名詞、公式和 Predicate 不必存在，幣別、單位和 scale 的相容性要等 `defineExpression`。
+
 ## 求值
 
-`evaluateExpression(handle, inputs, { formulas?, predicates? })`：數值輸入是十進位字串（money 的幣別由名詞的型別決定），list 是物件陣列。輸入錯誤時整體失敗；個別公式求不出值（`DIVISION_BY_ZERO`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）時那一項是 `failed`，其他照算。結果的數值寫成宣告的 scale（例如 money scale 0 是 `"1080"`）。只要求部分公式時，只需要它們依賴的名詞。
+`evaluateExpression(handle, inputs, { formulas?, predicates?, comparisons? })`：數值輸入是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 的 `"1.250"` 和 `"1.25"` 相同；money 的幣別和單位由名詞的型別決定），list 是物件陣列。輸入錯誤時整體失敗；個別公式求不出值（`DIVISION_BY_ZERO`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）時那一項是 `failed`，其他照算。結果的數值寫成宣告的 scale（例如 money scale 0 是 `"1080"`）。只要求部分公式時，只需要它們依賴的名詞。單位只是型別檢查，不影響求出的值。
+
+## 比較的位置和比較兩邊的值
+
+邊界覆蓋要知道每個比較在哪裡、兩邊的值是多少：
+
+- `getExpressionComparisons(handle)` 依文件順序（path 逐段比較，索引照數字大小）列出每個 `eq`、`neq`、`gt`、`gte`、`lt`、`lte`：運算元的種類（`number`、`boolean`、`enum`）、數值比較兩邊較細的 `scale`（`10^-scale` 是兩邊的差翻轉的間距），以及比較是否在 `sum` 裡、每一筆明細各求一次（`perItem`）。
+- `evaluateExpression(..., { comparisons: true })` 另外回傳 `comparisons`：這次求值實際算到的每個比較，依求值的順序列出兩邊的值和結果。數值是精確的十進位字串（去掉結尾的零），`sum` 裡的比較另外帶明細的索引 `item`。短路沒有算到的比較不列出。
+
+## 由型別產生 JSON Schema
+
+`expressionValueSchema(type, { limits? })` 由名詞的型別產生值的 JSON Schema（draft 2020-12，不帶 `$schema`，可以放進 OpenAPI 3.1 的 component）。值的寫法和 `evaluateExpression` 的輸入相同：數值是十進位字串，格點和範圍寫成 `pattern`，所以標準的驗證器就會擋下格點之間、範圍外和位數超過 `maxDigits` 的值，格點上的值可以有結尾的零；enum 是 `enum`；list 是 `array`，項目是欄位齊全、沒有多餘欄位的 `object`。帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）；嚴格模式的驗證器要先允許這個關鍵字（例如 Ajv 的 `addKeyword('x-bedrock-unit')`）。型別不合法時回傳形狀檢查的 diagnostics。
+
+## 單位的正規化和格式化
+
+- `normalizeExpressionUnit(input)`：物件或字串轉成正規的存放形式，回傳 `{ ok: true, unit? }`（無量綱時沒有 `unit`）或 `{ ok: false, message }`。字串用 `*` 相乘、`^` 寫指數，最多一個 `/`。
+- `formatExpressionUnit(unit)`：正規的字串，名稱依碼位排序，負指數放到 `/` 後面，沒有分子時寫 `1`。
+
+## 數值的正規形式
+
+`canonicalExpressionDecimal(value)`：十進位字串的正規形式（D369），去掉小數部分結尾的零，`-0` 寫成 `0`，例如 `"1.250"` 是 `"1.25"`。存放值的一方在寫入時用它，同一個值只有一種寫法；比較和格點的判斷都依數學上的值，不需要先轉換。
 
 ## 依賴圖
 
@@ -56,7 +82,11 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 ## 證明
 
-`proveExpression(handle, predicate)` 一律回傳 `status: 'incomplete'` 和 `PROOF_UNSUPPORTED`：這個模組沒有接 solver。D306 的第 4 層證據只限 solver 處理得了的片段，處理不了時回報未完成、不放寬；能證明的部分交給 `bedrock/decision`。
+`proveExpression(handle, predicate)` 一律回傳 `status: 'incomplete'` 和 `PROOF_UNSUPPORTED`：這個模組還沒有接證明的程序。D306 的第 4 層證據只限處理得了的片段，處理不了時回報未完成、不放寬。
+
+## 格式版本
+
+`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 1。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
 
 ## 上限
 

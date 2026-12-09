@@ -78,6 +78,8 @@ function member(value: Value, domain: DecisionOutputDomain): Formula {
 		return belongs(term, domain)
 	if (domain.type === 'integer')
 		return { op: 'integral', term }
+	if (domain.type === 'decimal' || domain.type === 'money')
+		return { op: 'integral', term, scale: domain.scale }
 	if (domain.type === 'enum')
 		return { op: 'member', term, values: domain.values }
 	return true
@@ -158,7 +160,8 @@ export function lowerDefinition(structure: ResolvedStructure, maxWork = 100_000,
 			return { fields: new Map(Object.entries(domain.fields)
 				.map(([name, field]) => [name, scalar(freshOutput(field))])) }
 		}
-		return fresh(domain.type === 'enum' ? { type: 'enum', values: universe } : domain.type === 'integer' ? { type: 'number' } : domain)
+		// 輸出的格點（integer、decimal、money）由 member 檢查，不放進變數的值域，否則違反格點的輸出不會被找到。
+		return fresh(domain.type === 'enum' ? { type: 'enum', values: universe } : domain.type === 'integer' || domain.type === 'decimal' || domain.type === 'money' ? { type: 'number' } : domain)
 	}
 	function invoke(scope: Scope, inputs: ReadonlyMap<string, Term>, invocationPath: readonly SourcePath[], active: Activation, relations = auxiliary): Invocation {
 		budget.tick()

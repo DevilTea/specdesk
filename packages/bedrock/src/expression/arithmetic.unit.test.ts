@@ -1,6 +1,12 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract, writtenScale } from './arithmetic'
+import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
+
+/** 寫出來的小數位數（`"0.50"` 是 2）。 */
+function writtenScale(value: string): number {
+	const point = value.indexOf('.')
+	return point < 0 ? 0 : value.length - point - 1
+}
 
 const decimal = fc.tuple(fc.bigInt({ min: -(10n ** 30n), max: 10n ** 30n }), fc.integer({ min: 0, max: 12 }))
 	.map(([n, scale]) => ({ n, scale }))
@@ -53,10 +59,6 @@ describe('exact decimal arithmetic', () => {
 			.toThrow(TypeError)
 		expect(() => exact('01'))
 			.toThrow(TypeError)
-		expect(writtenScale('0.50'))
-			.toBe(2)
-		expect(writtenScale('80'))
-			.toBe(0)
 	})
 
 	it('round-trips any value through format and exact', () => {
@@ -118,6 +120,11 @@ describe('exact decimal arithmetic', () => {
 			.toBe('0.3333')
 		expect(format(divide(exact('1.000'), exact('0.1'), 0, 'down'), 0))
 			.toBe('10')
+		// 除得盡時不捨入，任何模式都一樣。
+		for (const mode of ['half-up', 'half-even', 'down', 'up', 'floor', 'ceiling'] as const) {
+			expect([format(divide(exact('6'), exact('3'), 0, mode), 0), format(divide(exact('-6'), exact('3'), 0, mode), 0), format(rescale(exact('2.50'), 1, mode), 1)], mode)
+				.toEqual(['2', '-2', '2.5'])
+		}
 	})
 
 	it('refuses to divide by zero', () => {

@@ -1,5 +1,6 @@
 // 序列化 definition 的 wire 型別。語意上的合法性由之後的里程碑確立。
 import type { DiagnosticBase } from '../core/diagnostic'
+import type { DecimalScalarType, EnumScalarType, MoneyScalarType } from '../core/scalar'
 import type { SourcePath } from '../core/types'
 
 export type { SourcePath } from '../core/types'
@@ -14,6 +15,7 @@ export type DecisionDiagnosticCode
 		| 'COMPARISON_LIMIT'
 		| 'COMPARISON_MISMATCH'
 		| 'COMPARISON_OUTPUT_DOMAIN'
+		| 'CURRENCY_MISMATCH'
 		| 'CONTROL_FLOW_CYCLE'
 		| 'DECISION_CYCLE'
 		| 'DECISION_NOT_FOUND'
@@ -53,11 +55,21 @@ export interface DecisionDiagnostic extends DiagnosticBase<DecisionDiagnosticCod
 }
 export interface IntegerLiteral { type: 'integer', value: string }
 export interface NumberLiteral { type: 'number', value: string }
-export type DecisionNumericLiteral = IntegerLiteral | NumberLiteral
+/** decimal 值域的值（D326 第 5 點）：十進位字串，值要在值域的格點上。 */
+export interface DecimalLiteral { type: 'decimal', value: string }
+/** money 值域的值：十進位字串加上幣別，幣別要和值域相同。 */
+export interface MoneyLiteral { type: 'money', currency: string, value: string }
+export type DecisionNumericLiteral = IntegerLiteral | NumberLiteral | DecimalLiteral | MoneyLiteral
 export type DecisionLiteral = DecisionNumericLiteral | { type: 'boolean', value: boolean } | { type: 'enum', value: string }
+/**
+ * 輸入和輸出的值域。boolean、integer、decimal、money 和 enum 是 core 的純量型別（D326 第 5 點），`number` 是 decision
+ * 既有的任意十進位數，語意不變（D310）。decimal 和 money 在 `10^-scale` 的格點上推理，money 另外帶幣別。
+ */
 export type DecisionScalarDomain
 	= | { type: 'boolean' | 'integer' | 'number' }
-		| { type: 'enum', values: readonly string[] }
+		| DecimalScalarType
+		| MoneyScalarType
+		| EnumScalarType
 export type DecisionOutputDomain = DecisionScalarDomain | { type: 'record', fields: Readonly<Record<string, DecisionScalarDomain>> }
 export type DecisionExpression
 	= | DecisionLiteral

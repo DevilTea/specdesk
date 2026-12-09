@@ -1,7 +1,9 @@
 // bedrock/expression 的序列化型別（D306、D307、D310；實驗性 API）。
 // 名詞（有型別的定義）、公式（Formula）和判斷（Predicate）共用同一套 Expression：Predicate 是回傳 Boolean 的 Expression。
 import type { DiagnosticBase } from '../core/diagnostic'
+import type { BooleanScalarType, DecimalScalarType, EnumScalarType, IntegerScalarType, MoneyScalarType } from '../core/scalar'
 import type { SourcePath } from '../core/types'
+import type { Unit } from '../core/unit'
 
 export type { DeepReadonly, SourcePath } from '../core/types'
 
@@ -9,33 +11,48 @@ export type { DeepReadonly, SourcePath } from '../core/types'
 export type ExpressionRoundingMode = 'half-up' | 'half-even' | 'down' | 'up' | 'floor' | 'ceiling'
 
 /**
- * 純量的型別。數值的範圍和值都用十進位字串，求值時是精確十進位，不經過 JS number。
+ * 單位（量綱）：作者自訂的單位名稱 → 非零整數指數，例如每公斤是 `{ "kg": -1 }`（D359）。每個名稱是獨立的基本單位，
+ * 沒有隱含的換算；名稱分大小寫、要是 NFC，不能有空白、`*`、`/`、`^` 和括號，也不能是 `1`。無量綱不寫單位。
+ */
+export type ExpressionUnit = Unit
+
+/** 數值型別在 core 的純量型別上加的欄位：範圍（十進位字串）和單位。 */
+export interface ExpressionNumericRefinement {
+	min?: string
+	max?: string
+	unit?: ExpressionUnit
+}
+
+/**
+ * 純量的型別，種類是 core 的那一套（D326 第 5 點）。數值的範圍和值都用十進位字串，求值時是精確十進位，不經過 JS number。
  * - `integer`：整數。
  * - `decimal`：最多 `scale` 位小數的十進位數。
- * - `money`：帶幣別的金額，最多 `scale` 位小數；不同幣別不能相加、比較。
+ * - `money`：帶幣別的金額，最多 `scale` 位小數；不同幣別不能相加、比較。幣別不是單位，`unit` 另外計算。
+ * - `enum`：`values` 是不重複、不空的一行字串（API 實際送的傳輸值，例如 `IN_PROGRESS`）。
  */
 export type ExpressionScalarType
-	= | { type: 'boolean' }
-		| { type: 'integer', min?: string, max?: string }
-		| { type: 'decimal', scale: number, min?: string, max?: string }
-		| { type: 'money', currency: string, scale: number, min?: string, max?: string }
-		| { type: 'enum', values: readonly string[] }
+	= | BooleanScalarType
+		| (IntegerScalarType & ExpressionNumericRefinement)
+		| (DecimalScalarType & ExpressionNumericRefinement)
+		| (MoneyScalarType & ExpressionNumericRefinement)
+		| EnumScalarType
 
-/** 名詞的型別：純量，或明細這種 record 的 list。 */
+/** 名詞的型別：純量，或明細這種 record 的 list（`fields` 以欄位的 key 識別，key 是小寫開頭的 camelCase）。 */
 export type ExpressionValueType
 	= | ExpressionScalarType
-		| { type: 'list', item: Readonly<Record<string, ExpressionScalarType>>, maxItems?: number }
+		| { type: 'list', fields: Readonly<Record<string, ExpressionScalarType>>, maxItems?: number }
 
 export interface ExpressionNoun {
 	type: ExpressionValueType
 	description?: string
 }
 
+/** 字面值；帶單位的數值和帶單位的值加減、比較時，字面值也要帶同樣的單位（包括 `0`）。 */
 export type ExpressionLiteral
 	= | { type: 'boolean', value: boolean }
-		| { type: 'integer', value: string }
-		| { type: 'decimal', value: string }
-		| { type: 'money', currency: string, value: string }
+		| { type: 'integer', value: string, unit?: ExpressionUnit }
+		| { type: 'decimal', value: string, unit?: ExpressionUnit }
+		| { type: 'money', currency: string, value: string, unit?: ExpressionUnit }
 		| { type: 'enum', value: string }
 
 export type ExpressionNode
@@ -85,6 +102,7 @@ export type ExpressionDiagnosticCode
 		| 'NAME_INVALID'
 		| 'NUMBER_INVALID'
 		| 'RANGE_INVALID'
+		| 'UNIT_INVALID'
 		| 'UNKNOWN_NOUN'
 		| 'UNKNOWN_FORMULA'
 		| 'UNKNOWN_PREDICATE'
@@ -94,6 +112,7 @@ export type ExpressionDiagnosticCode
 		| 'REFERENCE_CYCLE'
 		| 'TYPE_MISMATCH'
 		| 'CURRENCY_MISMATCH'
+		| 'UNIT_MISMATCH'
 		| 'SCALE_MISMATCH'
 		| 'ROUNDING_REQUIRED'
 		| 'DEFINITION_LIMIT'
@@ -116,11 +135,13 @@ export interface ExpressionDiagnostic extends DiagnosticBase<ExpressionDiagnosti
 	related?: readonly SourcePath[]
 }
 
-/** 輸入：數值用十進位字串（money 的幣別由名詞的型別決定），boolean 用 boolean，enum 用字串，list 用物件陣列。 */
+/**
+ * 輸入：數值用十進位字串（money 的幣別和單位由名詞的型別決定），boolean 用 boolean，enum 用字串，list 用物件陣列。
+ */
 export type ExpressionInputValue = string | boolean | readonly Readonly<Record<string, string | boolean>>[]
 export type ExpressionInputs = Readonly<Record<string, ExpressionInputValue>>
 
-/** 公式的結果：數值寫成宣告的 scale 的十進位字串（例如 money scale 2 是 `"1080.00"`）。 */
+/** 公式的結果：數值寫成宣告的 scale 的十進位字串（例如 money scale 2 是 `"1080.00"`）；單位見公式宣告的型別。 */
 export type ExpressionOutputValue
 	= | { type: 'boolean', value: boolean }
 		| { type: 'integer', value: string }
@@ -132,13 +153,40 @@ export type ExpressionItemResult<T>
 	= | { status: 'value', value: T }
 		| { status: 'failed', diagnostic: ExpressionDiagnostic }
 
+/**
+ * 比較的位置（邊界覆蓋用）：公式和 Predicate 裡每一個 `eq`、`neq`、`gt`、`gte`、`lt`、`lte`。`scale` 是數值比較兩邊
+ * 靜態 scale 較細的一個，`10^-scale` 是兩邊的差翻轉的間距；`perItem` 表示比較在 `sum` 裡，每一筆明細各求一次。
+ */
+export interface ExpressionComparisonSite {
+	path: SourcePath
+	operator: ExpressionComparisonOperator
+	operand: 'number' | 'boolean' | 'enum'
+	scale?: number
+	perItem: boolean
+}
+
+/**
+ * 一次求值裡實際算到的一個比較和它兩邊的值：數值是精確的十進位字串（去掉結尾的零），enum 是字串，boolean 是 boolean。
+ * `item` 是 `sum` 裡那一筆明細的索引。
+ */
+export interface ExpressionComparisonRecord {
+	path: SourcePath
+	operator: ExpressionComparisonOperator
+	left: string | boolean
+	right: string | boolean
+	result: boolean
+	item?: number
+}
+
 export type ExpressionEvaluationResult
-	= | { success: true, formulas: Readonly<Record<string, ExpressionItemResult<ExpressionOutputValue>>>, predicates: Readonly<Record<string, ExpressionItemResult<boolean>>> }
+	= | { success: true, formulas: Readonly<Record<string, ExpressionItemResult<ExpressionOutputValue>>>, predicates: Readonly<Record<string, ExpressionItemResult<boolean>>>, comparisons?: readonly ExpressionComparisonRecord[] }
 		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
 
 export interface ExpressionEvaluationRequest {
 	formulas?: readonly string[]
 	predicates?: readonly string[]
+	/** true 時結果另外列出求值時算到的每個比較和兩邊的值（`comparisons`）。 */
+	comparisons?: boolean
 }
 
 /** 每個公式或 Predicate 依賴的名詞和公式（直接的和遞移的），以及反過來誰依賴它（給 Impact 用）。 */

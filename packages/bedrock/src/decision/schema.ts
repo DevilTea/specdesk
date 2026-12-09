@@ -1,4 +1,5 @@
 import { integerPattern, numberPattern } from '../core/decimal'
+import { currencyPattern, MAX_SCALE } from '../core/scalar'
 
 type Schema = Readonly<Record<string, unknown>>
 const ref = (name: string): Schema => ({ $ref: `#/$defs/${name}` })
@@ -31,6 +32,9 @@ const predicate = ref('predicate')
 const scalarDomain = ref('scalarDomain')
 const domain = (type: string): Schema => object({ type: literal(type) })
 const typed = (type: string, value: Schema): Schema => object({ type: literal(type), value })
+// scale 用列舉的整數表示：內建的 schema 直譯器（shape.ts）只支援 enum，不支援 minimum、maximum。
+const scale: Schema = { enum: Array.from({ length: MAX_SCALE + 1 }, (_, index) => index) }
+const currency: Schema = { type: 'string', pattern: currencyPattern }
 const defFields = {
 	inputs: map(scalarDomain),
 	constraints: array(predicate),
@@ -60,6 +64,8 @@ export const decisionSchema = freeze({
 			domain('boolean'),
 			domain('integer'),
 			domain('number'),
+			object({ type: literal('decimal'), scale }),
+			object({ type: literal('money'), currency, scale }),
 			object({ type: literal('enum'), values: { ...array(str), minItems: 1, uniqueItems: true } }),
 		),
 		outputDomain: oneOf(scalarDomain, object({ type: literal('record'), fields: map(scalarDomain) })),
@@ -67,6 +73,8 @@ export const decisionSchema = freeze({
 			typed('boolean', boolean),
 			typed('integer', { type: 'string', pattern: integerPattern }),
 			typed('number', { type: 'string', pattern: numberPattern }),
+			typed('decimal', { type: 'string', pattern: numberPattern }),
+			object({ type: literal('money'), currency, value: { type: 'string', pattern: numberPattern } }),
 			typed('enum', str),
 		),
 		expression: oneOf(

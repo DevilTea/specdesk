@@ -49,6 +49,10 @@ function summarize(results: readonly DecisionComparisonCheck[]): DecisionCompari
 function sameScalar(a: DecisionScalarDomain, b: DecisionScalarDomain): boolean {
 	if (a.type !== b.type)
 		return false
+	if (a.type === 'money' && b.type === 'money')
+		return a.scale === b.scale && a.currency === b.currency
+	if (a.type === 'decimal' && b.type === 'decimal')
+		return a.scale === b.scale
 	if (a.type !== 'enum' || b.type !== 'enum')
 		return true
 	const values = new Set(b.values)

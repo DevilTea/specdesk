@@ -1,15 +1,19 @@
+import type { Interval } from '../core/lattice'
 import type { SourcePath } from '../core/types'
 import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
-import type { ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionItemResult, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionScalarType } from './types'
-import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract, writtenScale } from './arithmetic'
+import type { ExpressionComparisonRecord, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionItemResult, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionScalarType } from './types'
+import { intervalContains, onLattice } from '../core/lattice'
+import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
+import { digitCount, NUMBER } from './shape'
 
 type Value
-	= | { kind: 'number', value: Exact, currency?: string }
+	= | { kind: 'number', value: Exact }
 		| { kind: 'boolean', value: boolean }
 		| { kind: 'enum', value: string }
-type Item = Readonly<Record<string, Value>>
+/** sum 裡的一筆明細：欄位的值和它在 list 裡的索引。 */
+interface Item { readonly values: Readonly<Record<string, Value>>, readonly index: number }
 type Inputs = ReadonlyMap<string, Value | readonly Item[]>
 
 class Failure extends Error {
@@ -18,8 +22,19 @@ class Failure extends Error {
 	}
 }
 
-const INTEGER = /^-?(?:0|[1-9]\d*)$/u
-const NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u
+/** 型別宣告的範圍寫成閉區間；沒有寫的一端是無界。 */
+function rangeOf(type: { readonly min?: string, readonly max?: string }): Interval {
+	return {
+		...(type.min === undefined ? {} : { lower: { value: type.min, inclusive: true } }),
+		...(type.max === undefined ? {} : { upper: { value: type.max, inclusive: true } }),
+	}
+}
+
+/** 精確值寫成十進位字串，去掉結尾的零（比較兩邊的值用）。 */
+function plain(value: Exact): string {
+	const text = format(value, value.scale)
+	return text.includes('.') ? text.replace(/\.?0+$/, '') : text
+}
 
 function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath, maxDigits: number): Value | ExpressionDiagnostic {
 	switch (type.type) {
@@ -28,18 +43,17 @@ function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath,
 		case 'enum':
 			return typeof raw === 'string' && type.values.includes(raw) ? { kind: 'enum', value: raw } : diagnostic('INPUT_INVALID', path, `Expected one of ${type.values.join(', ')}`)
 		default: {
-			const integer = type.type === 'integer'
-			if (typeof raw !== 'string' || !(integer ? INTEGER : NUMBER).test(raw))
+			// 依數學上的值判斷是否在格點上（D369）：scale 2 的 `"1.250"` 和 `"1.25"` 相同，integer 也接受 `"2.0"`。
+			if (typeof raw !== 'string' || !NUMBER.test(raw))
 				return diagnostic('INPUT_INVALID', path, 'Expected a decimal string')
-			if (raw.replace(/[-.]/g, '').length > maxDigits)
+			if (digitCount(raw) > maxDigits)
 				return diagnostic('EVALUATION_LIMIT', path, `A value has more than ${maxDigits} digits`, 'incomplete')
 			const scale = type.type === 'integer' ? 0 : type.scale
-			if (writtenScale(raw) > scale)
+			if (!onLattice(raw, scale))
 				return diagnostic('INPUT_INVALID', path, `Expected at most ${scale} fraction digits`)
-			const value = exact(raw, integer)
-			if ((type.min !== undefined && compare(value, exact(type.min)) < 0) || (type.max !== undefined && compare(value, exact(type.max)) > 0))
+			if (!intervalContains(rangeOf(type), raw))
 				return diagnostic('INPUT_OUT_OF_RANGE', path, `Expected a value from ${type.min ?? '-∞'} to ${type.max ?? '∞'}`)
-			return { kind: 'number', value, ...(type.type === 'money' ? { currency: type.currency } : {}) }
+			return { kind: 'number', value: exact(raw) }
 		}
 	}
 }
@@ -87,10 +101,10 @@ function readInputs(compiled: CompiledExpression, raw: unknown, needed: Readonly
 			}
 			const fields: Record<string, Value> = {}
 			for (const key of Object.keys(entry)) {
-				if (!Object.hasOwn(listType.item, key))
+				if (!Object.hasOwn(listType.fields, key))
 					issues.push(diagnostic('INPUT_UNEXPECTED', [name, index, key], `Unknown field ${JSON.stringify(key)}`))
 			}
-			for (const [field, type] of Object.entries(listType.item)) {
+			for (const [field, type] of Object.entries(listType.fields)) {
 				if (!Object.hasOwn(entry, field)) {
 					issues.push(diagnostic('INPUT_MISSING', [name, index, field], `Missing field ${field}`))
 					continue
@@ -101,7 +115,7 @@ function readInputs(compiled: CompiledExpression, raw: unknown, needed: Readonly
 				else
 					fields[field] = read
 			}
-			items.push(fields)
+			items.push({ values: fields, index })
 		}
 		inputs.set(name, items)
 	}
@@ -113,6 +127,8 @@ interface Evaluator {
 	readonly inputs: Inputs
 	readonly formulas: Map<string, Value | Failure>
 	readonly predicates: Map<string, boolean | Failure>
+	/** 有要求時記下算到的每個比較。 */
+	readonly comparisons?: ExpressionComparisonRecord[]
 	work: number
 }
 
@@ -145,8 +161,6 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 				return { kind: 'boolean', value: literal.value }
 			case 'enum':
 				return { kind: 'enum', value: literal.value }
-			case 'money':
-				return { kind: 'number', value: exact(literal.value), currency: literal.currency }
 			default:
 				return { kind: 'number', value: exact(literal.value, literal.type === 'integer') }
 		}
@@ -156,13 +170,13 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 	if ('formula' in node)
 		return formulaValue(node.formula, state)
 	if ('field' in node)
-		return item![node.field]!
+		return item!.values[node.field]!
 	switch (node.op) {
 		case 'add':
 		case 'sub': {
 			const a = number(evaluateNode(node.args[0], [...path, 'args', 0], state, item))
 			const b = number(evaluateNode(node.args[1], [...path, 'args', 1], state, item))
-			return { kind: 'number', value: bounded(node.op === 'add' ? add(a.value, b.value) : subtract(a.value, b.value), path, state), ...(a.currency ? { currency: a.currency } : {}) }
+			return { kind: 'number', value: bounded(node.op === 'add' ? add(a.value, b.value) : subtract(a.value, b.value), path, state) }
 		}
 		case 'mul':
 		case 'div': {
@@ -170,11 +184,10 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			const b = number(evaluateNode(node.args[1], [...path, 'args', 1], state, item))
 			if (node.op === 'mul') {
 				const product = bounded(multiply(a.value, b.value), path, state)
-				const currency = a.currency ?? b.currency
-				return { kind: 'number', value: node.scale === undefined ? product : rescale(product, node.scale, node.rounding!), ...(currency ? { currency } : {}) }
+				return { kind: 'number', value: node.scale === undefined ? product : rescale(product, node.scale, node.rounding!) }
 			}
 			try {
-				return { kind: 'number', value: bounded(divide(a.value, b.value, node.scale!, node.rounding!), path, state), ...(a.currency && !b.currency ? { currency: a.currency } : {}) }
+				return { kind: 'number', value: bounded(divide(a.value, b.value, node.scale!, node.rounding!), path, state) }
 			}
 			catch (error) {
 				if (error instanceof DivisionByZero)
@@ -184,7 +197,7 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 		}
 		case 'round': {
 			const a = number(evaluateNode(node.arg, [...path, 'arg'], state, item))
-			return { kind: 'number', value: bounded(rescale(a.value, node.scale, node.rounding), path, state), ...(a.currency ? { currency: a.currency } : {}) }
+			return { kind: 'number', value: bounded(rescale(a.value, node.scale, node.rounding), path, state) }
 		}
 		case 'min':
 		case 'max': {
@@ -210,11 +223,8 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 				const value = number(evaluateNode(node.of, [...path, 'of'], state, entry))
 				total = total ? { ...total, value: bounded(add(total.value, value.value), path, state) } : value
 			}
-			if (total)
-				return total
-			// 空的總和是 0，幣別照定義時推得的型別。
-			const type = state.compiled.sumTypes.get(node)
-			return { kind: 'number', value: { n: 0n, scale: 0 }, ...(type?.kind === 'number' && type.currency ? { currency: type.currency } : {}) }
+			// 空的總和是 0。
+			return total ?? { kind: 'number', value: { n: 0n, scale: 0 } }
 		}
 	}
 }
@@ -243,14 +253,24 @@ function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, sta
 		default: {
 			const a = evaluateNode(predicate.args[0], [...path, 'args', 0], state, item)
 			const b = evaluateNode(predicate.args[1], [...path, 'args', 1], state, item)
-			if (predicate.op === 'eq')
-				return equal(a, b)
-			if (predicate.op === 'neq')
-				return !equal(a, b)
-			const order = compare(number(a).value, number(b).value)
-			return predicate.op === 'gt' ? order > 0 : predicate.op === 'gte' ? order >= 0 : predicate.op === 'lt' ? order < 0 : order <= 0
+			const result = comparison(predicate.op, a, b)
+			state.comparisons?.push({ path, operator: predicate.op, left: shown(a), right: shown(b), result, ...(item ? { item: item.index } : {}) })
+			return result
 		}
 	}
+}
+
+function comparison(operator: ExpressionComparisonRecord['operator'], a: Value, b: Value): boolean {
+	if (operator === 'eq')
+		return equal(a, b)
+	if (operator === 'neq')
+		return !equal(a, b)
+	const order = compare(number(a).value, number(b).value)
+	return operator === 'gt' ? order > 0 : operator === 'gte' ? order >= 0 : operator === 'lt' ? order < 0 : order <= 0
+}
+
+function shown(value: Value): string | boolean {
+	return value.kind === 'number' ? plain(value.value) : value.value
 }
 
 function formulaValue(name: string, state: Evaluator): Value {
@@ -263,7 +283,7 @@ function formulaValue(name: string, state: Evaluator): Value {
 	try {
 		const value = evaluateNode(formula.expression, ['formulas', name, 'expression'], state)
 		const type = formula.type
-		if (value.kind === 'number' && type.type !== 'boolean' && type.type !== 'enum' && ((type.min !== undefined && compare(value.value, exact(type.min)) < 0) || (type.max !== undefined && compare(value.value, exact(type.max)) > 0)))
+		if (value.kind === 'number' && type.type !== 'boolean' && type.type !== 'enum' && !intervalContains(rangeOf(type), plain(value.value)))
 			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], `${name} is outside ${type.min ?? '-∞'}..${type.max ?? '∞'}`))
 		state.formulas.set(name, value)
 		return value
@@ -345,7 +365,8 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 	const read = readInputs(compiled, inputs, needed)
 	if (!(read instanceof Map))
 		return { success: false, diagnostics: read as readonly ExpressionDiagnostic[] }
-	const state: Evaluator = { compiled, inputs: read, formulas: new Map(), predicates: new Map(), work: 0 }
+	const comparisons: ExpressionComparisonRecord[] = []
+	const state: Evaluator = { compiled, inputs: read, formulas: new Map(), predicates: new Map(), work: 0, ...(request.comparisons ? { comparisons } : {}) }
 	// 先照「被引用的先」的順序算好要用到的公式和 Predicate，之後的引用都是快取，遞迴不會沿著引用鏈變深。
 	const pending = new Set<string>()
 	for (const name of formulas) {
@@ -370,7 +391,7 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 	const predicateResults: Record<string, ExpressionItemResult<boolean>> = Object.create(null)
 	for (const name of predicates)
 		predicateResults[name] = item(() => predicateValue(name, state))
-	return { success: true, formulas: formulaResults, predicates: predicateResults }
+	return { success: true, formulas: formulaResults, predicates: predicateResults, ...(request.comparisons ? { comparisons } : {}) }
 }
 
 /**

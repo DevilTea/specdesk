@@ -28,6 +28,9 @@ const definition = {
 	},
 }
 assert(api.inspectDecision(definition).status === 'structurally-valid', 'Inspect failed')
+const price = { inputs: { x: { type: 'money', currency: 'TWD', scale: 0 } }, output: { type: 'boolean' }, entry: 'end', nodes: { end: { kind: 'result', value: literal(true) } }, constraints: [{ op: 'gt', args: [{ input: 'x' }, { type: 'money', currency: 'TWD', value: '999' }] }, { op: 'lt', args: [{ input: 'x' }, { type: 'money', currency: 'TWD', value: '1000' }] }] }
+assert(api.defineDecision(price).diagnostics[0]?.code === 'INPUT_DOMAIN_EMPTY', 'Lattice reasoning failed')
+assert(api.defineDecision({ ...price, constraints: [{ op: 'gt', args: [{ input: 'x' }, { type: 'money', currency: 'USD', value: '1' }] }] }).diagnostics[0]?.code === 'CURRENCY_MISMATCH', 'Currency check failed')
 const checked = api.defineDecision(definition)
 assert(checked.valid && checked.status === 'valid', 'Validate failed')
 const handle = checked.data

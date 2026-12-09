@@ -20,6 +20,11 @@ evaluateExpression(definition, {})
 // @ts-expect-error Creating a structurally identical handle is forbidden.
 const forged: ValidatedExpressionDefinition = { definition }
 void forged
+const withUnits = { nouns: { weight: { type: { type: 'decimal', scale: 3, unit: { kg: 1 } } } } } satisfies ExpressionDefinition
+void withUnits
+// @ts-expect-error Units belong to numeric types only.
+const flagWithUnit: ExpressionDefinition = { nouns: { flag: { type: { type: 'boolean', unit: { kg: 1 } } } } }
+void flagWithUnit
 // @ts-expect-error Unknown rounding modes are rejected by the types.
 const bad: ExpressionDefinition = { nouns: {}, formulas: { f: { type: { type: 'integer' }, expression: { op: 'round', arg: { literal: { type: 'integer', value: '1' } }, scale: 0, rounding: 'sideways' } } } }
 void bad

@@ -1,5 +1,6 @@
 import type { DecisionGraphEdge, DecisionGraphVertex, DecisionInspectionGraphs, DecisionInspectionResult, NarrowingObligation } from './inspection-types'
-import type { DecisionDefinition, DecisionDiagnostic, DecisionDiagnosticCode, DecisionExpression, DecisionOutputDomain, DecisionPredicate, DecisionScalarDomain, SourcePath } from './types'
+import type { DecisionDefinition, DecisionDiagnostic, DecisionDiagnosticCode, DecisionExpression, DecisionLiteral, DecisionOutputDomain, DecisionPredicate, DecisionScalarDomain, SourcePath } from './types'
+import { parseNumeric } from '../core/decimal'
 import { InspectionLimit, readDefinition } from './shape'
 
 interface Graph { vertices: DecisionGraphVertex[], edges: DecisionGraphEdge[] }
@@ -31,7 +32,25 @@ const graph = (): Graph => ({ vertices: [], edges: [] })
 function own<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
 	return record && Object.hasOwn(record, key) ? record[key] : undefined
 }
-const numeric = (type: DecisionOutputDomain): boolean => type.type === 'integer' || type.type === 'number'
+const numeric = (type: DecisionOutputDomain): boolean => type.type === 'integer' || type.type === 'number' || type.type === 'decimal' || type.type === 'money'
+/** 數值的幣別：money 是它的幣別，其他數值沒有幣別。不同幣別（包括 money 和不帶幣別的數值）不能比較或互相流動。 */
+const currency = (type: DecisionOutputDomain): string | undefined => type.type === 'money' ? type.currency : undefined
+/**
+ * 已知值一定在上面的格點：integer 是 0，decimal、money 是 scale，`number` 沒有已知的格點。值流進格點更粗的值域時，
+ * 要證明它落在那個格點上（narrowing obligation）。
+ */
+function lattice(type: DecisionScalarDomain): number | undefined {
+	return type.type === 'integer' ? 0 : type.type === 'decimal' || type.type === 'money' ? type.scale : undefined
+}
+/** 字面值的值域：decimal、money 字面值的格點是它去掉結尾零之後的小數位數。 */
+function literalDomain(literal: DecisionLiteral): DecisionScalarDomain {
+	switch (literal.type) {
+		case 'enum': return { type: 'enum', values: [literal.value] }
+		case 'decimal': return { type: 'decimal', scale: parseNumeric(literal).scale }
+		case 'money': return { type: 'money', currency: literal.currency, scale: parseNumeric(literal).scale }
+		default: return { type: literal.type }
+	}
+}
 
 /** 迭代式的 DFS 回報 back edge，並算出相依優先的順序。 */
 function dependencyOrder(vertices: readonly DecisionGraphVertex[], edges: readonly DecisionGraphEdge[], onCycle: (edge: DecisionGraphEdge, cycle: SourcePath[]) => void): string[] {
@@ -257,6 +276,14 @@ export function resolveStructure(input: unknown): StructureResult {
 			if (actual.values.some(value => !expected.values.includes(value)))
 				obligations.push({ ...context, kind: 'enum-membership' })
 		}
+		else if (numeric(actual) && numeric(expected) && (actual.type === 'decimal' || actual.type === 'money' || expected.type === 'decimal' || expected.type === 'money')) {
+			const actualLattice = lattice(actual)
+			const expectedLattice = lattice(expected)
+			if (currency(actual) !== currency(expected))
+				addDiagnostic('CURRENCY_MISMATCH', path, 'Values of different currencies are incompatible')
+			else if (expectedLattice !== undefined && (actualLattice === undefined || actualLattice > expectedLattice))
+				obligations.push({ ...context, kind: expected.type === 'integer' ? 'integrality' : 'lattice' })
+		}
 		else if (actual.type !== expected.type && !(actual.type === 'integer' && expected.type === 'number')) {
 			addDiagnostic('TYPE_INCOMPATIBLE', path, 'Value domain is incompatible with the required domain')
 		}
@@ -287,7 +314,7 @@ export function resolveStructure(input: unknown): StructureResult {
 	function infer(expression: DecisionExpression, path: SourcePath, ctx: Context): DecisionOutputDomain | undefined {
 		let domain: DecisionOutputDomain | undefined
 		if ('type' in expression) {
-			domain = expression.type === 'enum' ? { type: 'enum', values: [expression.value] } : { type: expression.type }
+			domain = literalDomain(expression)
 		}
 		else if ('input' in expression) {
 			domain = own(ctx.scope.definition.inputs, expression.input)
@@ -345,6 +372,8 @@ export function resolveStructure(input: unknown): StructureResult {
 			return
 		if (ordered ? !numeric(left) || !numeric(right) : left.type === 'record' || right.type === 'record' || (left.type !== right.type && !(numeric(left) && numeric(right))))
 			addDiagnostic('PREDICATE_TYPE_INCOMPATIBLE', path, 'Predicate operand domains are incompatible')
+		else if (currency(left) !== currency(right))
+			addDiagnostic('CURRENCY_MISMATCH', path, 'Values of different currencies cannot be compared')
 	}
 	function typePredicate(predicate: DecisionPredicate, path: SourcePath, ctx: Context): void {
 		switch (predicate.op) {

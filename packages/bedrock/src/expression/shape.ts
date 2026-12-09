@@ -1,0 +1,377 @@
+// 只檢查形狀：JSON 相容、欄位齊全、文法和名稱合法。不解析引用（名詞、公式、Predicate、欄位的名稱是否存在），也不推型別
+// （幣別、單位、scale 是否相容），所以呼叫端可以在引用的目標還不在同一份資料裡時先檢查一個片段。
+import type { SourcePath } from '../core/types'
+import type { ExpressionDiagnostic, ExpressionDiagnosticCode, ExpressionLimits } from './types'
+import { onLattice } from '../core/lattice'
+import { isCurrency, isEnumValue, isScale, MAX_SCALE } from '../core/scalar'
+import { storedUnitProblem } from '../core/unit'
+import { compare, exact } from './arithmetic'
+
+/** 預設上限（實驗性，數值之後依 spike 調整）。 */
+export const DEFAULT_EXPRESSION_LIMITS: Readonly<ExpressionLimits> = Object.freeze({ maxNodes: 10_000, maxDepth: 64, maxWork: 1_000_000, maxListItems: 10_000, maxDigits: 1_000 })
+
+export const NAME = /^[a-z][A-Za-z0-9]*$/u
+export const INTEGER = /^-?(?:0|[1-9]\d*)$/u
+export const NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u
+const ROUNDING = new Set(['half-up', 'half-even', 'down', 'up', 'floor', 'ceiling'])
+const COMPARISONS = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte'])
+
+export function diagnostic(code: ExpressionDiagnosticCode, path: SourcePath, message: string, severity: ExpressionDiagnostic['severity'] = 'error'): ExpressionDiagnostic {
+	return { code, severity, path, message }
+}
+
+export function readLimits(options: Partial<ExpressionLimits> | undefined): Readonly<ExpressionLimits> {
+	const limits = { ...DEFAULT_EXPRESSION_LIMITS, ...options }
+	for (const key of Object.keys(DEFAULT_EXPRESSION_LIMITS) as (keyof ExpressionLimits)[]) {
+		if (!Number.isSafeInteger(limits[key]) || limits[key] < 0)
+			throw new RangeError(`Invalid expression limit: ${key}.`)
+	}
+	return Object.freeze(limits)
+}
+
+class Limit extends Error {}
+type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json }
+
+/** 只接受和 JSON 相容的純資料，複製並凍結；節點數有上限。 */
+function snapshot(value: unknown, path: SourcePath, issues: ExpressionDiagnostic[], budget: { remaining: number }, ancestors = new Set<object>()): Json | undefined {
+	if (--budget.remaining < 0)
+		throw new Limit('snapshot')
+	if (value === null || typeof value === 'string' || typeof value === 'boolean')
+		return value
+	if (typeof value === 'number' && Number.isFinite(value))
+		return value
+	if (typeof value !== 'object' || ancestors.has(value)) {
+		issues.push(diagnostic('JSON_INVALID', path, 'Expected plain, acyclic JSON data'))
+		return undefined
+	}
+	const prototype: unknown = Object.getPrototypeOf(value)
+	ancestors.add(value)
+	try {
+		if (Array.isArray(value)) {
+			if (prototype !== Array.prototype || Reflect.ownKeys(value).length !== value.length + 1) {
+				issues.push(diagnostic('JSON_INVALID', path, 'Expected a dense JSON array'))
+				return undefined
+			}
+			return Object.freeze(value.map((item, index) => snapshot(item, [...path, index], issues, budget, ancestors) ?? null))
+		}
+		if (prototype !== Object.prototype && prototype !== null) {
+			issues.push(diagnostic('JSON_INVALID', path, 'Expected a plain JSON object'))
+			return undefined
+		}
+		const result: Record<string, Json> = Object.create(null)
+		for (const key of Reflect.ownKeys(value)) {
+			const descriptor = Object.getOwnPropertyDescriptor(value, key)!
+			if (typeof key !== 'string' || !descriptor.enumerable || !Object.hasOwn(descriptor, 'value')) {
+				issues.push(diagnostic('JSON_INVALID', [...path, String(key)], 'Expected an enumerable data property with a string key'))
+				continue
+			}
+			result[key] = snapshot(descriptor.value, [...path, key], issues, budget, ancestors) ?? null
+		}
+		return Object.freeze(result)
+	}
+	finally {
+		ancestors.delete(value)
+	}
+}
+
+type Data = Readonly<Record<string, unknown>>
+export function record(value: unknown): value is Data {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function keys(value: Data, required: readonly string[], optional: readonly string[]): boolean {
+	return required.every(key => Object.hasOwn(value, key)) && Object.keys(value)
+		.every(key => required.includes(key) || optional.includes(key))
+}
+
+interface Context {
+	readonly issues: ExpressionDiagnostic[]
+	readonly limits: Readonly<ExpressionLimits>
+	nodes: number
+}
+
+/** 每一個子項目都檢查（錯誤全部列出），全部合法才是 true。 */
+function every(results: readonly boolean[]): boolean {
+	return results.every(Boolean)
+}
+
+function fail(context: Context, code: ExpressionDiagnosticCode, path: SourcePath, message: string): false {
+	context.issues.push(diagnostic(code, path, message))
+	return false
+}
+
+function unit(owner: Data, path: SourcePath, context: Context): boolean {
+	const problem = owner.unit === undefined ? undefined : storedUnitProblem(owner.unit)
+	return problem === undefined || fail(context, 'UNIT_INVALID', [...path, 'unit'], problem)
+}
+
+/** 範圍的兩端（D369）：依數學上的值判斷，`"0.50"` 和 `"0.5"` 相同；要落在型別的格點上（integer 是 0），位數不超過上限。 */
+function range(value: Data, path: SourcePath, context: Context, lattice: number): boolean {
+	let ok = true
+	for (const bound of ['min', 'max'] as const) {
+		const text = value[bound]
+		if (text === undefined)
+			continue
+		if (typeof text !== 'string' || !NUMBER.test(text)) {
+			ok = fail(context, 'NUMBER_INVALID', [...path, bound], 'Expected a decimal string')
+			continue
+		}
+		if (digitCount(text) > context.limits.maxDigits)
+			throw new Limit('definition')
+		if (!onLattice(text, lattice))
+			ok = fail(context, 'SCALE_MISMATCH', [...path, bound], 'The bound has more fraction digits than the scale')
+	}
+	if (ok && typeof value.min === 'string' && typeof value.max === 'string' && compare(exact(value.min), exact(value.max)) > 0)
+		ok = fail(context, 'RANGE_INVALID', path, 'min is greater than max')
+	return ok
+}
+
+/** 數值的位數（不算正負號和小數點）。 */
+export function digitCount(value: string): number {
+	return value.replace(/[-.]/g, '').length
+}
+
+function scale(value: Data, path: SourcePath, context: Context): boolean {
+	return isScale(value.scale) || fail(context, 'SHAPE_INVALID', [...path, 'scale'], `Expected an integer scale from 0 to ${MAX_SCALE}`)
+}
+
+function scalarType(value: unknown, path: SourcePath, context: Context): boolean {
+	if (!record(value) || typeof value.type !== 'string')
+		return fail(context, 'SHAPE_INVALID', path, 'Expected a type')
+	switch (value.type) {
+		case 'boolean':
+			if (keys(value, ['type'], []))
+				return true
+			break
+		case 'integer':
+			if (keys(value, ['type'], ['min', 'max', 'unit']))
+				return range(value, path, context, 0) && unit(value, path, context)
+			break
+		case 'decimal':
+			if (keys(value, ['type', 'scale'], ['min', 'max', 'unit']))
+				return scale(value, path, context) && range(value, path, context, value.scale as number) && unit(value, path, context)
+			break
+		case 'money':
+			if (keys(value, ['type', 'currency', 'scale'], ['min', 'max', 'unit'])) {
+				if (!isCurrency(value.currency))
+					return fail(context, 'SHAPE_INVALID', [...path, 'currency'], 'Expected an ISO 4217 style currency code such as TWD')
+				return scale(value, path, context) && range(value, path, context, value.scale as number) && unit(value, path, context)
+			}
+			break
+		case 'enum':
+			if (keys(value, ['type', 'values'], []) && Array.isArray(value.values) && value.values.length > 0 && value.values.every(isEnumValue) && new Set(value.values).size === value.values.length)
+				return true
+			break
+	}
+	return fail(context, 'SHAPE_INVALID', path, `Invalid ${value.type} type`)
+}
+
+function valueType(value: unknown, path: SourcePath, context: Context): boolean {
+	if (!record(value) || value.type !== 'list')
+		return scalarType(value, path, context)
+	if (!keys(value, ['type', 'fields'], ['maxItems']) || !record(value.fields) || Object.keys(value.fields).length === 0 || (value.maxItems !== undefined && (!Number.isSafeInteger(value.maxItems) || (value.maxItems as number) < 0)))
+		return fail(context, 'SHAPE_INVALID', path, 'Expected a list with fields and an optional maxItems')
+	return every(Object.entries(value.fields)
+		.map(([field, type]) => every([
+			NAME.test(field) || fail(context, 'NAME_INVALID', [...path, 'fields', field], 'Field keys are camelCase identifiers'),
+			scalarType(type, [...path, 'fields', field], context),
+		])))
+}
+
+function literal(value: unknown, path: SourcePath, context: Context): boolean {
+	if (!record(value) || typeof value.type !== 'string')
+		return fail(context, 'SHAPE_INVALID', path, 'Expected a literal')
+	switch (value.type) {
+		case 'boolean':
+			if (keys(value, ['type', 'value'], []) && typeof value.value === 'boolean')
+				return true
+			break
+		case 'enum':
+			if (keys(value, ['type', 'value'], []) && isEnumValue(value.value))
+				return true
+			break
+		case 'integer':
+		case 'decimal':
+		case 'money': {
+			if (!keys(value, value.type === 'money' ? ['type', 'currency', 'value'] : ['type', 'value'], ['unit']))
+				break
+			if (typeof value.value !== 'string' || !(value.type === 'integer' ? INTEGER : NUMBER).test(value.value))
+				return fail(context, 'NUMBER_INVALID', [...path, 'value'], 'Expected a decimal string')
+			if (value.type === 'money' && !isCurrency(value.currency))
+				break
+			if (digitCount(value.value) > context.limits.maxDigits)
+				throw new Limit('definition')
+			return unit(value, path, context)
+		}
+	}
+	return fail(context, 'SHAPE_INVALID', path, `Invalid ${value.type} literal`)
+}
+
+function enter(context: Context, depth: number): void {
+	if (++context.nodes > context.limits.maxNodes || depth > context.limits.maxDepth)
+		throw new Limit('definition')
+}
+
+function rounding(node: Data, path: SourcePath, context: Context, required: boolean): boolean {
+	const hasScale = node.scale !== undefined
+	const hasRounding = node.rounding !== undefined
+	if (hasScale && !isScale(node.scale))
+		return fail(context, 'SHAPE_INVALID', [...path, 'scale'], `Expected an integer scale from 0 to ${MAX_SCALE}`)
+	if (hasRounding && !ROUNDING.has(node.rounding as string))
+		return fail(context, 'SHAPE_INVALID', [...path, 'rounding'], 'Unknown rounding mode')
+	if ((required || hasScale || hasRounding) && !(hasScale && hasRounding))
+		return fail(context, 'ROUNDING_REQUIRED', path, 'Give both scale and rounding')
+	return true
+}
+
+function pair(value: Data): value is Data & { args: readonly [unknown, unknown] } {
+	return keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length === 2
+}
+
+function node(value: unknown, path: SourcePath, context: Context, depth: number, inSum: boolean): boolean {
+	enter(context, depth)
+	if (!record(value))
+		return fail(context, 'SHAPE_INVALID', path, 'Expected an expression')
+	const child = (item: unknown, key: string | number, ...rest: (string | number)[]): boolean => node(item, [...path, key, ...rest], context, depth + 1, inSum)
+	if (Object.hasOwn(value, 'literal'))
+		return keys(value, ['literal'], []) ? literal(value.literal, [...path, 'literal'], context) : fail(context, 'SHAPE_INVALID', path, 'Unexpected fields next to literal')
+	for (const reference of ['noun', 'formula', 'field'] as const) {
+		if (!Object.hasOwn(value, reference))
+			continue
+		if (!keys(value, [reference], []) || typeof value[reference] !== 'string')
+			return fail(context, 'SHAPE_INVALID', path, `Expected { ${reference}: <name> }`)
+		return reference !== 'field' || inSum || fail(context, 'FIELD_OUTSIDE_LIST', path, 'field is only allowed inside sum')
+	}
+	switch (value.op) {
+		case 'add':
+		case 'sub':
+			if (pair(value))
+				return every(value.args.map((arg, index) => child(arg, 'args', index)))
+			break
+		case 'mul':
+		case 'div':
+			if (keys(value, ['op', 'args'], ['scale', 'rounding']) && Array.isArray(value.args) && value.args.length === 2)
+				return every([rounding(value, path, context, value.op === 'div'), ...value.args.map((arg, index) => child(arg, 'args', index))])
+			break
+		case 'round':
+			if (keys(value, ['op', 'arg', 'scale', 'rounding'], []))
+				return every([rounding(value, path, context, true), child(value.arg, 'arg')])
+			break
+		case 'min':
+		case 'max':
+			if (keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length > 0)
+				return every(value.args.map((arg, index) => child(arg, 'args', index)))
+			break
+		case 'if':
+			if (keys(value, ['op', 'condition', 'then', 'else'], []))
+				return every([predicate(value.condition, [...path, 'condition'], context, depth + 1, inSum), child(value.then, 'then'), child(value.else, 'else')])
+			break
+		case 'sum':
+			if (keys(value, ['op', 'list', 'of'], ['where']) && typeof value.list === 'string') {
+				if (inSum)
+					return fail(context, 'NESTED_SUM', path, 'sum cannot be nested inside another sum')
+				return every([
+					value.where === undefined || predicate(value.where, [...path, 'where'], context, depth + 1, true),
+					node(value.of, [...path, 'of'], context, depth + 1, true),
+				])
+			}
+			break
+	}
+	return fail(context, 'SHAPE_INVALID', path, 'Unknown or malformed expression')
+}
+
+function predicate(value: unknown, path: SourcePath, context: Context, depth: number, inSum: boolean): boolean {
+	enter(context, depth)
+	if (!record(value))
+		return fail(context, 'SHAPE_INVALID', path, 'Expected a predicate')
+	const expression = (item: unknown, ...rest: (string | number)[]): boolean => node(item, [...path, ...rest], context, depth + 1, inSum)
+	if (Object.hasOwn(value, 'predicate')) {
+		if (!keys(value, ['predicate'], []) || typeof value.predicate !== 'string')
+			return fail(context, 'SHAPE_INVALID', path, 'Expected { predicate: <name> }')
+		return !inSum || fail(context, 'FIELD_OUTSIDE_LIST', path, 'A named predicate cannot be used inside sum')
+	}
+	const op = value.op
+	if (typeof op === 'string' && COMPARISONS.has(op) && pair(value))
+		return every(value.args.map((arg, index) => expression(arg, 'args', index)))
+	if (op === 'in' && pair(value) && Array.isArray(value.args[1]) && value.args[1].length > 0)
+		return every([expression(value.args[0], 'args', 0), ...(value.args[1] as unknown[]).map((option, index) => expression(option, 'args', 1, index))])
+	if ((op === 'all' || op === 'any') && keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length > 0)
+		return every(value.args.map((arg, index) => predicate(arg, [...path, 'args', index], context, depth + 1, inSum)))
+	if (op === 'not' && keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length === 1)
+		return predicate(value.args[0], [...path, 'args', 0], context, depth + 1, inSum)
+	return fail(context, 'SHAPE_INVALID', path, 'Unknown or malformed predicate')
+}
+
+function described(value: unknown, required: readonly string[]): value is Data {
+	return record(value) && keys(value, required, ['description']) && (value.description === undefined || typeof value.description === 'string')
+}
+
+function definition(value: unknown, context: Context): boolean {
+	if (!record(value) || !keys(value, ['nouns'], ['formulas', 'predicates']) || !record(value.nouns) || (value.formulas !== undefined && !record(value.formulas)) || (value.predicates !== undefined && !record(value.predicates)))
+		return fail(context, 'SHAPE_INVALID', [], 'Expected { nouns, formulas?, predicates? }')
+	const names = new Map<string, string>()
+	let ok = true
+	for (const section of ['nouns', 'formulas', 'predicates'] as const) {
+		for (const name of Object.keys((value[section] ?? {}) as Data)) {
+			if (!NAME.test(name))
+				ok = fail(context, 'NAME_INVALID', [section, name], 'Names are camelCase identifiers')
+			else if (names.has(name))
+				ok = fail(context, 'NAME_INVALID', [section, name], `${name} is already used in ${names.get(name)}; nouns, formulas and predicates share one namespace`)
+			names.set(name, section)
+		}
+	}
+	for (const [name, noun] of Object.entries(value.nouns)) {
+		ok = (described(noun, ['type']) ? valueType(noun.type, ['nouns', name, 'type'], context) : fail(context, 'SHAPE_INVALID', ['nouns', name], 'Expected { type, description? }')) && ok
+	}
+	for (const [name, formula] of Object.entries((value.formulas ?? {}) as Data)) {
+		ok = (described(formula, ['type', 'expression'])
+			? every([scalarType(formula.type, ['formulas', name, 'type'], context), node(formula.expression, ['formulas', name, 'expression'], context, 1, false)])
+			: fail(context, 'SHAPE_INVALID', ['formulas', name], 'Expected { type, expression, description? }')) && ok
+	}
+	for (const [name, entry] of Object.entries((value.predicates ?? {}) as Data)) {
+		ok = (described(entry, ['predicate'])
+			? predicate(entry.predicate, ['predicates', name, 'predicate'], context, 1, false)
+			: fail(context, 'SHAPE_INVALID', ['predicates', name], 'Expected { predicate, description? }')) && ok
+	}
+	return ok
+}
+
+/** 只檢查形狀時的目標：整份定義、名詞的型別、運算式或 Predicate。 */
+export type ExpressionShapeKind = 'definition' | 'type' | 'expression' | 'predicate'
+
+export type ExpressionShapeResult
+	= | { valid: true, diagnostics: readonly ExpressionDiagnostic[] }
+		| { valid: false, diagnostics: readonly ExpressionDiagnostic[] }
+
+/** 內部用：複製、凍結並檢查形狀，成功時回傳凍結的資料。 */
+export function readShape(input: unknown, kind: ExpressionShapeKind, limits: Readonly<ExpressionLimits>): { data: unknown } | { diagnostics: readonly ExpressionDiagnostic[] } {
+	const issues: ExpressionDiagnostic[] = []
+	const context: Context = { issues, limits, nodes: 0 }
+	try {
+		const data = snapshot(input, [], issues, { remaining: limits.maxNodes * 8 })
+		if (issues.length)
+			return { diagnostics: issues }
+		const valid = kind === 'definition'
+			? definition(data, context)
+			: kind === 'type'
+				? valueType(data, [], context)
+				: kind === 'expression'
+					? node(data, [], context, 1, false)
+					: predicate(data, [], context, 1, false)
+		return valid ? { data } : { diagnostics: issues }
+	}
+	catch (error) {
+		if (error instanceof Limit)
+			return { diagnostics: [diagnostic('DEFINITION_LIMIT', [], error.message === 'snapshot' ? 'The definition exceeds its size limit' : 'The definition exceeds its node or depth limit', 'incomplete')] }
+		throw error
+	}
+}
+
+/**
+ * 只檢查形狀，不讀引用和型別：JSON 相容、欄位齊全、數值和單位的文法、名稱、捨入的寫法、`field` 和巢狀 `sum` 的位置。
+ * 引用的名詞、公式、Predicate 和欄位不必存在；幣別、單位、scale 的相容性要等 `defineExpression`。
+ */
+export function checkExpressionShape(input: unknown, kind: ExpressionShapeKind = 'definition', options: { limits?: Partial<ExpressionLimits> } = {}): ExpressionShapeResult {
+	const read = readShape(input, kind, readLimits(options.limits))
+	return 'data' in read ? { valid: true, diagnostics: [] } : { valid: false, diagnostics: read.diagnostics }
+}

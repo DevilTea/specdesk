@@ -1,15 +1,16 @@
 import type { ExpressionDefinition, ExpressionNode } from './types'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_EXPRESSION_LIMITS, defineExpression, getExpressionDependencies } from './definition'
+import { defineExpression, getExpressionDependencies } from './definition'
 import { evaluateExpression, proveExpression } from './evaluation'
+import { DEFAULT_EXPRESSION_LIMITS } from './shape'
 
 const money = (value: string): ExpressionNode => ({ literal: { type: 'money', currency: 'TWD', value } })
 
 /** 訂單付款的公式（26 §7.3）：總額只定義一次，付款檢查引用同一個總額。 */
 const order: ExpressionDefinition = {
 	nouns: {
-		items: { type: { type: 'list', item: { unitPrice: { type: 'money', currency: 'TWD', scale: 0, min: '0' }, quantity: { type: 'integer', min: '1' } }, maxItems: 100 } },
+		items: { type: { type: 'list', fields: { unitPrice: { type: 'money', currency: 'TWD', scale: 0, min: '0' }, quantity: { type: 'integer', min: '1' } }, maxItems: 100 } },
 		coupon: { type: { type: 'money', currency: 'TWD', scale: 0, min: '0' } },
 		paymentAmount: { type: { type: 'money', currency: 'TWD', scale: 0, min: '0' } },
 		paymentMethod: { type: { type: 'enum', values: ['card', 'cashOnDelivery'] } },
@@ -87,15 +88,17 @@ describe('defineExpression', () => {
 		expect(codes({ nouns: { a: { type: { type: 'integer', min: '5', max: '1' } } } }))
 			.toEqual([['RANGE_INVALID', ['nouns', 'a', 'type']]])
 		expect(codes({ nouns: { a: { type: { type: 'integer', min: '1.5' } } } }))
+			.toEqual([['SCALE_MISMATCH', ['nouns', 'a', 'type', 'min']]])
+		expect(codes({ nouns: { a: { type: { type: 'integer', min: 'one' } } } }))
 			.toEqual([['NUMBER_INVALID', ['nouns', 'a', 'type', 'min']]])
 		expect(codes({ nouns: { a: { type: { type: 'decimal', scale: 1, max: '1.25' } } } }))
 			.toEqual([['SCALE_MISMATCH', ['nouns', 'a', 'type', 'max']]])
 		expect(codes({ nouns: { a: { type: { type: 'enum', values: ['x', 'x'] } } } }))
 			.toEqual([['SHAPE_INVALID', ['nouns', 'a', 'type']]])
-		expect(codes({ nouns: { a: { type: { type: 'list', item: {} } } } }))
+		expect(codes({ nouns: { a: { type: { type: 'list', fields: {} } } } }))
 			.toEqual([['SHAPE_INVALID', ['nouns', 'a', 'type']]])
-		expect(codes({ nouns: { a: { type: { type: 'list', item: { Bad: { type: 'boolean' } } } } } }))
-			.toEqual([['NAME_INVALID', ['nouns', 'a', 'type', 'item', 'Bad']]])
+		expect(codes({ nouns: { a: { type: { type: 'list', fields: { Bad: { type: 'boolean' } } } } } }))
+			.toEqual([['NAME_INVALID', ['nouns', 'a', 'type', 'fields', 'Bad']]])
 		expect(codes({ nouns: { a: 1 } }))
 			.toEqual([['SHAPE_INVALID', ['nouns', 'a']]])
 		expect(codes({ nouns: { a: { type: 'boolean' } } }))
@@ -112,7 +115,7 @@ describe('defineExpression', () => {
 	})
 
 	it('checks references, cycles and where fields may appear', () => {
-		const nouns = { n: { type: { type: 'integer' } }, list: { type: { type: 'list', item: { x: { type: 'integer' } } } } }
+		const nouns = { n: { type: { type: 'integer' } }, list: { type: { type: 'list', fields: { x: { type: 'integer' } } } } }
 		const formula = (expression: unknown) => ({ nouns, formulas: { f: { type: { type: 'integer' }, expression } } })
 		expect(codes(formula({ noun: 'missing' })))
 			.toEqual([['UNKNOWN_NOUN', ['formulas', 'f', 'expression']]])
@@ -131,7 +134,7 @@ describe('defineExpression', () => {
 		expect(codes(formula({ op: 'sum', list: 'list', of: { op: 'sum', list: 'list', of: { field: 'x' } } })))
 			.toEqual([['NESTED_SUM', ['formulas', 'f', 'expression', 'of']]])
 		expect(codes(formula({ op: 'sum', list: 'list', of: { field: 'x' }, where: { predicate: 'p' } })))
-			.toEqual([['UNKNOWN_PREDICATE', ['formulas', 'f', 'expression', 'where']]])
+			.toEqual([['FIELD_OUTSIDE_LIST', ['formulas', 'f', 'expression', 'where']]])
 		expect(codes({ nouns, formulas: { f: { type: { type: 'integer' }, expression: { op: 'sum', list: 'list', of: { field: 'x' }, where: { predicate: 'p' } } } }, predicates: { p: { predicate: { op: 'eq', args: [{ noun: 'n' }, { noun: 'n' }] } } } }))
 			.toEqual([['FIELD_OUTSIDE_LIST', ['formulas', 'f', 'expression', 'where']]])
 		expect(codes({ nouns, formulas: { a: { type: { type: 'integer' }, expression: { formula: 'b' } }, b: { type: { type: 'integer' }, expression: { formula: 'a' } } } })
@@ -224,7 +227,7 @@ describe('defineExpression', () => {
 			.toEqual(['NUMBER_INVALID'])
 		expect(formula(twd, { literal: { type: 'money', currency: 'tw', value: '1' } }))
 			.toEqual(['SHAPE_INVALID'])
-		expect(formula(twd, { literal: { type: 'enum', value: 'Bad' } }))
+		expect(formula(twd, { literal: { type: 'enum', value: 'a\nb' } }))
 			.toEqual(['SHAPE_INVALID'])
 		expect(formula(twd, { literal: 1 }))
 			.toEqual(['SHAPE_INVALID'])
@@ -380,7 +383,7 @@ describe('evaluateExpression', () => {
 	it('sums with a filter, rounds and compares enums', () => {
 		const definition = valid({
 			nouns: {
-				lines: { type: { type: 'list', item: { amount: { type: 'money', currency: 'USD', scale: 2 }, kind: { type: 'enum', values: ['refund', 'charge'] }, taxable: { type: 'boolean' } } } },
+				lines: { type: { type: 'list', fields: { amount: { type: 'money', currency: 'USD', scale: 2 }, kind: { type: 'enum', values: ['refund', 'charge'] }, taxable: { type: 'boolean' } } } },
 				rate: { type: { type: 'decimal', scale: 3 } },
 			},
 			formulas: {
