@@ -35,6 +35,7 @@
 - specdesk 只寫入目前格式的 Workspace；遇到舊格式的分支，先提示執行升級。
 - **時機**〔共識：D112〕：升級機制在第一次公開發佈之前完成；在那之前 schemaVersion 維持 1，格式改變時，specdesk 自己的規格由 Agent 或一次性的腳本調整（D162，見 [26](26-packaging-migration.md) §2、§3）。
 - **格式版本的來源**〔共識：D332〕：bedrock 的格式（例如決策表）各有版本號，由套件匯出；Workspace 只存 `schemaVersion`，每個 `schemaVersion` 對應哪一版 bedrock 格式寫在 specdesk 的 schema 政策；bedrock 的格式改變就是 `schemaVersion` 改變；物件本身不帶版本。
+  - 2026-12-09 由 D366 修訂：D343 之後 Workspace 存 SpecDesk 自己的格式，`schemaVersion` 對應的是 SpecDesk 的結構化內文格式（決策表、公式、Predicate、例子表、Lifecycle 元素）；bedrock 的格式各自匯出版本號，是編譯器的目標，bedrock 的格式改了只改編譯器，不是 `schemaVersion` 改變〔共識：D366〕。
 - 這和 uiux「沒有 migration、直接重置」不同：uiux 只有自己在 dogfood，specdesk 是給團隊用的產品，schema 升級時不能讓現有的 Workspace 失效。
 
 ## 5. 大小、API 和 CI 範本〔共識：D98〕
