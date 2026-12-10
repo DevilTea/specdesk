@@ -8,6 +8,9 @@ import type { BatchOperation, FileNativePersistence, StoredResource } from '../.
 import { SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableElements, decisionTableWhySlots, mapDecisionTableWhy } from './decision-table'
 import { convertDecisionTables, type DecisionTableConversion, type LifecycleModelLookup } from './decision-table-key-view'
+import { EXAMPLES_FIELD, examplesElements } from './examples'
+import type { ExampleLifecycleLookup } from './examples-columns'
+import { convertExamples, resolveStepValues, type ExamplesConversion } from './examples-key-view'
 import { inlineEnumValues } from './expression-format'
 import { convertExpressions, type TakenIds } from './expression-key-view'
 import { ExpressionWorld, type WorldResource } from './expression-world'
@@ -112,6 +115,11 @@ import {
  * enum 寫傳輸值、Lifecycle 的 member 和狀態寫 `key`），和公式、Predicate 一樣等整批套用之後才換成存放的形式（欄可以讀同一批的公式和
  * Predicate，Lifecycle 是這一批套用之後的版本）；Lifecycle 欄的 `lifecycleId` 可以寫代號，規則和不可能的組合的 `why` 可以寫字串（照片段陣列
  * 的字串寫法）。解析不到或有歧義時整批拒絕（`semantic.decision_table_ref_unresolved`、`semantic.decision_table_ref_ambiguous`）。
+ *
+ * **例子表和值的佔位**（W-03f；11 §2「例子表」「值的佔位」，`examples-key-view.ts`）：Scenario 的 `examples` 是 key 檢視（欄寫來源的名稱、`values`、
+ * `expect` 以欄的顯示名稱為 key、enum 寫傳輸值、list 的欄位寫 `key`、狀態寫 `key`），步驟的字串可以寫 `{{value:<欄的顯示名稱或欄 ID>}}`。兩者都等整批
+ * 套用之後才換成存放的形式（欄可以讀同一批的公式、Predicate 和決策表）；狀態欄的 `lifecycleId` 可以寫代號。列的 ID 照 D356（帶回 ID、沒有 ID 時依
+ * `title` 沿用）。解析不到或有歧義時整批拒絕（`semantic.examples_ref_unresolved`、`semantic.examples_ref_ambiguous`、`semantic.step_value_invalid`）。
  */
 
 /** 暫時代號的格式（24 §1、D250）。 */
@@ -285,15 +293,10 @@ function countTargets(operations: readonly SemanticOperation[]): number {
  */
 const FRAGMENT_INPUT_FIELDS: readonly string[] = Object.freeze(['statement', 'definition'])
 
-/**
- * 步驟字串裡看起來像值的佔位的地方（F-06）：值的佔位是例子表的片段，留給 W-03f，現在沒有字串寫法，所以這裡只認出 `{{value:` 這種開頭
- * （不分大小寫、可以夾空白）來提示，不定義語法。
- */
-const VALUE_LIKE = /\{\{\s*value\s*:/iu
-const VALUE_LIKE_MESSAGE = 'This step text contains what looks like a value placeholder ({{value:…), so it was kept as text. Value placeholders (filled from a row of an examples table) are not supported yet: they come with examples tables (W-03). Write the value itself, or refer to the noun with {{ref:<noun key>}}. This does not block anything.'
-
 /** 字串寫法的語法：`tmp:` 代號和名詞的 `key`（`fragments.ts` 的 `parseFragmentString`）。 */
 const FRAGMENT_SYNTAX = Object.freeze({ isAlias: (value: string) => SEMANTIC_ALIAS_PATTERN.test(value), isKey: isNameReference })
+/** Scenario 的步驟另外接受值的佔位 `{{value:<欄>}}`（W-03f）。 */
+const STEP_SYNTAX = Object.freeze({ ...FRAGMENT_SYNTAX, valueMarkers: true })
 
 // ---- 暫時代號 ----
 
@@ -347,16 +350,18 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 	// `key` 先換成暫時 ID，整批套用之後才解析（{@link Batch.resolveKeys}）。
 	const keys = new Map<string, KeyReference>()
 	const hints: InputHint[] = []
-	const fragments = (value: unknown, path: string, index: number): unknown => {
+	const fragments = (value: unknown, path: string, index: number, step = false): unknown => {
 		if (Array.isArray(value)) {
 			return value.map((fragment, at) => isRecord(fragment) && typeof fragment.ref === 'string' && fragment.ref.startsWith(ALIAS_PREFIX) ? { ...fragment, ref: ref(fragment.ref, `${path}/${at}/ref`) } : fragment)
 		}
 		if (typeof value !== 'string') return value
-		const parsed = parseFragmentString(value, FRAGMENT_SYNTAX)
+		const parsed = parseFragmentString(value, step ? STEP_SYNTAX : FRAGMENT_SYNTAX)
 		for (const item of parsed.lookalikes) hints.push({ index, path, message: lookalikeMessage(item) })
 		const reported = new Set<string>()
 		return parsed.pieces.map((piece) => {
 			if ('text' in piece) return { text: piece.text }
+			// 值的佔位（W-03f）：名稱先原樣放著，例子表換成存放的形式之後才換成欄 ID（{@link Batch.resolveExpressions}）。
+			if ('valueName' in piece) return { value: piece.valueName }
 			const target = piece.pending
 			if (target.type === 'id') return { ref: target.id }
 			if (target.type === 'alias') {
@@ -416,14 +421,21 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 			copy[section] = list.map((step, at) => {
 				const where = `${path}/${section}/${at}`
 				const textAt = typeof step === 'string' ? where : `${where}/text`
-				const written = typeof step === 'string' ? step : isRecord(step) ? step.text : undefined
-				// 值的佔位還沒有字串寫法（W-03f）：看起來像 `{{value:` 的文字照文字存，附一則提示，不拒絕（比照近似標記，D342）。
-				if (typeof written === 'string' && VALUE_LIKE.test(written)) hints.push({ index, path: textAt, message: VALUE_LIKE_MESSAGE })
-				if (typeof step === 'string') return { text: fragments(step, where, index) }
-				return isRecord(step) && Object.hasOwn(step, 'text') ? { ...step, text: fragments(step.text, textAt, index) } : step
+				if (typeof step === 'string') return { text: fragments(step, where, index, true) }
+				return isRecord(step) && Object.hasOwn(step, 'text') ? { ...step, text: fragments(step.text, textAt, index, true) } : step
 			})
 		}
 		if (Object.hasOwn(copy, 'anchors')) copy.anchors = anchors(copy.anchors, `${path}/anchors`)
+		// 例子表的狀態欄的 `lifecycleId`（W-03f，D354；和決策表的 Lifecycle 欄一樣可以寫代號）。
+		if (isRecord(copy[EXAMPLES_FIELD]) && Array.isArray((copy[EXAMPLES_FIELD] as Record<string, unknown>).inputs)) {
+			const examples = copy[EXAMPLES_FIELD] as Record<string, unknown>
+			copy[EXAMPLES_FIELD] = { ...examples, inputs: (examples.inputs as unknown[]).map((column, at) => {
+				if (!isRecord(column)) return column
+				if (Object.hasOwn(column, 'lifecycleId')) return { ...column, lifecycleId: ref(column.lifecycleId, `${path}/${EXAMPLES_FIELD}/inputs/${at}/lifecycleId`) }
+				if (isRecord(column.source) && Object.hasOwn(column.source, 'lifecycleId')) return { ...column, source: { ...column.source, lifecycleId: ref(column.source.lifecycleId, `${path}/${EXAMPLES_FIELD}/inputs/${at}/source/lifecycleId`) } }
+				return column
+			}) }
+		}
 		// Scenario 的 `eventPath.lifecycleId`（P1-21、11 §7.5；24 §1 列出的寫內部 ID 的位置之一）。
 		if (isRecord(copy.eventPath) && Object.hasOwn(copy.eventPath, 'lifecycleId')) copy.eventPath = { ...copy.eventPath, lifecycleId: ref(copy.eventPath.lifecycleId, `${path}/eventPath/lifecycleId`) }
 		return copy
@@ -540,6 +552,11 @@ class Batch {
 	private readonly pendingExpressions = new Map<string, { index: number; input: unknown; existing: unknown }>()
 	/** 這一批 Rule 的 `decisionTable`（key 檢視），整批套用之後才換成存放的形式（{@link resolveExpressions}）。 */
 	private readonly pendingTables = new Map<string, { index: number; input: unknown; existing: unknown }>()
+	/**
+	 * 這一批 Scenario 的 `examples`（key 檢視）和步驟（值的佔位可能寫名稱），整批套用之後才換成存放的形式（{@link resolveExpressions}，W-03f）。
+	 * `steps` 是這個操作寫的三段步驟（代號已經換好）。
+	 */
+	private readonly pendingExamples = new Map<string, { index: number; input: unknown; hasExamples: boolean; existing: unknown; steps: Record<string, unknown> }>()
 
 	/**
 	 * `aliasOf`：暫時代號配發的 ID → 代號，讓「在建立之前就操作」得到明確的錯誤。`conflicted`：和目標分支衝突中的資源（D230），工具機械地
@@ -768,6 +785,12 @@ class Batch {
 		}
 		// 還沒換成存放形式的決策表（W-03e）的理由。
 		for (const item of this.pendingTables.values()) item.input = mapDecisionTableWhy(item.input, value => placeholders(value) ? (value as unknown[]).map(swap) : value)
+		// 還沒放回去的 Scenario 步驟（W-03f）。
+		for (const item of this.pendingExamples.values()) {
+			for (const [section, list] of Object.entries(item.steps)) {
+				if (Array.isArray(list)) item.steps[section] = list.map(step => isRecord(step) && placeholders(step.text) ? { ...step, text: (step.text as unknown[]).map(swap) } : step)
+			}
+		}
 	}
 
 	/**
@@ -890,6 +913,7 @@ class Batch {
 	 *   {@link resolveExpressions} 再換成存放的形式、放回去、檢查整份內容。
 	 */
 	private keyViews(index: number, kind: SemanticBatchKind, id: string, input: Data, working: Working | undefined): Data {
+		if (kind === 'scenario') return this.scenarioKeyViews(index, id, input, working)
 		if (kind === 'noun' && isRecord(input) && Object.hasOwn(input, 'type')) {
 			const converted = nounTypeFromKeyView(input.type, working?.data.type, this.generateId)
 			if (converted.issues.length > 0) throw new SemanticBatchError('semantic.invalid_node', `Operation ${index} is refused: the noun type is not valid. Nothing was written.`, converted.issues.map(item => ({ ...item, path: `/operations/${index}/data${item.path}` })))
@@ -911,11 +935,45 @@ class Batch {
 	}
 
 	/**
+	 * Scenario 的 `examples` 和步驟的值佔位（W-03f）：例子表的欄要讀整批套用之後的名詞、公式、Predicate 和決策表，所以先拿掉 `examples`、值的佔位暫時換成
+	 * 空的文字片段（位置不變，其他欄位的診斷位置照舊），讓 `prepare` 檢查其他欄位；{@link resolveExpressions} 再換成存放的形式、放回去、檢查整份內容。
+	 */
+	private scenarioKeyViews(index: number, id: string, input: Data, working: Working | undefined): Data {
+		if (!isRecord(input)) {
+			this.pendingExamples.delete(id)
+			return input
+		}
+		const hasExamples = Object.hasOwn(input, EXAMPLES_FIELD)
+		const placeholder = (fragment: unknown) => isRecord(fragment) && Object.hasOwn(fragment, 'value')
+		const hasValues = SCENARIO_SECTIONS.some(section => Array.isArray(input[section]) && (input[section] as unknown[]).some(step => isRecord(step) && Array.isArray(step.text) && step.text.some(placeholder)))
+		if (!hasExamples && !hasValues) {
+			this.pendingExamples.delete(id)
+			return input
+		}
+		const steps: Record<string, unknown> = {}
+		const interim: Record<string, unknown> = { ...input }
+		delete interim[EXAMPLES_FIELD]
+		for (const section of SCENARIO_SECTIONS) {
+			const list = input[section]
+			if (!Array.isArray(list)) continue
+			steps[section] = list
+			interim[section] = list.map(step => isRecord(step) && Array.isArray(step.text) ? { ...step, text: step.text.map(fragment => placeholder(fragment) ? { text: '' } : fragment) } : step)
+		}
+		this.pendingExamples.set(id, { index, input: input[EXAMPLES_FIELD], hasExamples, existing: this.pendingExamples.get(id)?.existing ?? working?.data[EXAMPLES_FIELD], steps })
+		return interim
+	}
+
+	/**
 	 * 這一批 Rule 的 `expression`（key 檢視）換成存放的形式（`expression-key-view.ts`）：名稱在整批套用之後的 Workspace 上解析，引用存 ID；
 	 * 換好之後放回 Rule、照 `prepareSemanticData` 檢查整份內容（包括閉包在這條 Rule 裡的型別檢查）。解析不到、或內容不合法時整批拒絕，
 	 * 位置是 key 檢視裡的位置。
 	 */
 	async resolveExpressions(): Promise<void> {
+		await this.resolveRuleContent()
+		await this.resolveExamples()
+	}
+
+	private async resolveRuleContent(): Promise<void> {
 		if (this.pendingExpressions.size === 0 && this.pendingTables.size === 0) return
 		const world = new ExpressionWorld(await this.worldResources())
 		const taken = await this.takenIds(world)
@@ -996,6 +1054,76 @@ class Batch {
 	}
 
 	/**
+	 * 這一批 Scenario 的 `examples`（key 檢視）換成存放的形式，步驟裡用名稱寫的值佔位換成欄 ID（W-03f，`examples-key-view.ts`）：名稱在整批套用之後的
+	 * Workspace 上解析（公式、Predicate 和決策表已經換好）。換好之後放回 Scenario、照 `prepareSemanticData` 檢查整份內容。解析不到、或內容不合法時整批
+	 * 拒絕，位置是請求裡的位置。
+	 */
+	private async resolveExamples(): Promise<void> {
+		if (this.pendingExamples.size === 0) return
+		const world = new ExpressionWorld(await this.worldResources())
+		const taken = await this.takenIds(world)
+		const pending = [...this.pendingExamples.entries()].filter(([, item]) => item.hasExamples)
+		const lifecycles = await this.exampleLifecycles(pending.map(([, item]) => item.input))
+		const conversions = new Map<string, ExamplesConversion>()
+		const converted = convertExamples(pending.map(([scenario, item]) => ({ scenario, input: item.input, existing: item.existing, path: `/operations/${item.index}/data/${EXAMPLES_FIELD}` })), world, lifecycles, this.generateId, taken)
+		const issues = converted.flatMap(conversion => conversion.issues)
+		for (const [position, conversion] of converted.entries()) conversions.set(pending[position]![0], conversion)
+		const updates: { working: Working; index: number; data: Record<string, unknown> }[] = []
+		for (const [scenario, item] of this.pendingExamples) {
+			const working = this.resources.get(scenario)
+			if (!working) continue
+			const conversion = conversions.get(scenario)
+			const column = conversion?.column ?? ((name: string) => ({ problem: `${JSON.stringify(name)} is not a column: this Scenario has no examples table.` }))
+			const steps = resolveStepValues(item.steps, SCENARIO_SECTIONS, column, `/operations/${item.index}/data`)
+			issues.push(...steps.issues)
+			const data: Record<string, unknown> = { ...working.data, ...steps.steps }
+			if (item.hasExamples && conversion?.examples !== undefined) data[EXAMPLES_FIELD] = conversion.examples
+			updates.push({ working, index: item.index, data })
+		}
+		if (issues.length > 0) throw invalidNode('An examples table or value placeholder of the batch cannot be written as given; nothing was written.', issues)
+		for (const { working, index, data } of updates) {
+			const base = `/operations/${index}/data`
+			let prepared: ReturnType<typeof prepareSemanticData>
+			try { prepared = prepareSemanticData('scenario', data, working.base ? { id: working.id, data: working.base.data } : undefined) }
+			catch (error) {
+				if (!(error instanceof SemanticValidationError)) throw error
+				throw invalidNode(`Operation ${index} is refused: ${error.message} Nothing was written.`, error.diagnostics.map(diagnostic => ({ ...diagnostic, path: `${base}${diagnostic.path}` })))
+			}
+			working.data = prepared.data
+			if (working.lastFull?.index === index) working.lastFull = { index, mapPath: path => path }
+		}
+	}
+
+	/** 例子表的狀態欄讀到的 Lifecycle（這一批的版本優先，其他讀磁碟），同步查詢用；`inputs` 是這一批的 `examples` 輸入。 */
+	private async exampleLifecycles(inputs: readonly unknown[]): Promise<ExampleLifecycleLookup> {
+		const ids = new Set<string>()
+		for (const input of inputs) {
+			if (!isRecord(input) || !Array.isArray(input.inputs)) continue
+			for (const column of input.inputs) {
+				const source = isRecord(column) && isRecord(column.source) ? column.source : column
+				if (isRecord(source) && typeof source.lifecycleId === 'string' && isUuidV7(source.lifecycleId)) ids.add(source.lifecycleId)
+			}
+		}
+		const found = new Map<string, Readonly<{ deleted: boolean; model?: LifecycleModel }>>()
+		for (const id of ids) {
+			const doc = this.batchLifecycles.get(id)
+			if (doc) {
+				const model = lifecycleModelOf(doc)
+				found.set(id, { deleted: this.resources.get(id)?.deleted ?? false, ...(model ? { model } : {}) })
+				continue
+			}
+			const working = await this.loadResource(id).catch((error: unknown) => {
+				if (error instanceof SemanticBatchError && error.code === 'semantic.unreadable_resource') return undefined
+				throw error
+			})
+			if (working?.kind !== LIFECYCLE_RESOURCE_KIND) continue
+			const model = lifecycleModelOf(working.data)
+			found.set(id, { deleted: working.deleted, ...(model ? { model } : {}) })
+		}
+		return id => found.get(id)
+	}
+
+	/**
 	 * 明寫的公式、Predicate 的 `id` 被誰用了（11 §2〔推得：D352、D356〕：唯一範圍是整個 Workspace）：每個集合的資源（包括這一批新建的）、名詞的
 	 * 欄位和 enum 值、公式直接寫的 enum 值，以及別條 Rule 的公式和 Predicate（這一批要改寫 `expression` 的 Rule 不算，它們自己的元素由
 	 * `convertExpressions` 對照）。
@@ -1017,7 +1145,32 @@ class Batch {
 			// 決策表和它的輸出（W-03e）：唯一範圍是整個 Workspace（11 §2〔推得：D57、D352、D356〕）。
 			if (!this.pendingTables.has(rule.id)) for (const element of decisionTableElements(rule.data.decisionTable)) taken.set(element.id, `the ${element.kind} ${element.id} of the Rule ${rule.id}`)
 		}
+		// 例子表的欄和列（W-03f）：列的唯一範圍是整個 Workspace（D356）；這一批要改寫例子表的 Scenario 自己的元素由 `convertExamples` 對照。
+		for (const scenario of await this.scenarioResources()) {
+			if (this.pendingExamples.has(scenario.id)) continue
+			for (const element of examplesElements(scenario.data[EXAMPLES_FIELD])) taken.set(element.id, `${element.kind === 'exampleRow' ? 'a row' : 'a column'} of the Scenario ${scenario.id}`)
+		}
 		return id => taken.get(id)
+	}
+
+	/** 整批套用之後的 Scenario（這一批的版本優先），給例子列的 ID 用。 */
+	private async scenarioResources(): Promise<readonly Readonly<{ id: string; data: JsonObject }>[]> {
+		const found: { id: string; data: JsonObject }[] = []
+		for (const working of this.resources.values()) if (working.kind === 'scenario') found.push({ id: working.id, data: working.data })
+		await this.engine.withReadLock(async () => {
+			const collection = this.engine.collection('scenario')
+			for (const id of await collection.idsUnlocked()) {
+				if (this.resources.has(id)) continue
+				try {
+					const stored = await collection.readUnlocked(id)
+					if (stored) found.push({ id, data: stored.data })
+				}
+				catch (error) {
+					if (!(error instanceof PersistenceError)) throw error
+				}
+			}
+		})
+		return found
 	}
 
 	/** 整批套用之後的名詞、Rule 和 Feature（這一批的版本優先），給公式和 Predicate 的名稱解析用。 */

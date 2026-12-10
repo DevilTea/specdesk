@@ -80,8 +80,8 @@ export class FragmentDisplay {
 	}
 
 	/** 一段片段陣列的顯示字串和帶輸出欄位的片段（要先 {@link load}）。 */
-	show(value: unknown): Readonly<{ text: string; fragments: readonly DisplayedFragment[] }> {
-		return displayFragments(value, id => this.resolve(id))
+	show(value: unknown, valueText?: (column: string) => string): Readonly<{ text: string; fragments: readonly DisplayedFragment[] }> {
+		return displayFragments(value, id => this.resolve(id), valueText)
 	}
 
 	/** Rule 自己的 title（被引用時的顯示文字，D258；要先 {@link load} 它的 statement）。 */

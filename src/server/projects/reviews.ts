@@ -34,6 +34,7 @@ import {
 	type ReviewThreadState,
 	type SeenAnchor,
 } from '../../platform/reviews/threads'
+import { exampleRowsIn } from '../../platform/semantic/examples'
 import { LIFECYCLE_RESOURCE_KIND, SEMANTIC_RESOURCE_KINDS } from '../../platform/semantic/schema'
 import { TOPIC_RESOURCE_KIND } from '../../platform/topics/topic'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
@@ -516,7 +517,7 @@ export function archivedThreadView(thread: ArchivedThread, deletions: Deletions,
 	return Object.freeze({
 		id: thread.id,
 		kind: thread.kind,
-		anchor: anchorOf(thread.anchorKind, thread.anchorId),
+		anchor: anchorOf(thread.anchorKind, thread.anchorId, thread.anchorRow),
 		anchorKind: thread.anchorNodeKind,
 		state: thread.state,
 		blocking: thread.blocking,
@@ -563,7 +564,7 @@ export function reviewThreadView(record: ReviewThreadRecord, extra: Readonly<{ d
 	return Object.freeze({
 		id: record.id,
 		kind: record.kind,
-		anchor: anchorOf(record.anchorKind, record.anchorId),
+		anchor: anchorOf(record.anchorKind, record.anchorId, record.anchorRow),
 		anchorKind: record.anchorNodeKind,
 		state: record.state,
 		blocking: record.blocking,
@@ -614,10 +615,15 @@ function requireId(raw: unknown, what: string): string {
 	return raw
 }
 
-/** 錨點的寫法（27 §3）：剛好一個欄位。 */
-function normalizeAnchor(raw: unknown): Readonly<{ kind: ReviewAnchorKind; id: string }> {
-	if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw invalid('anchor is one of { node }, { topicId }, { changeSetId } or { resourceId } (27 §3).')
-	const entries = Object.entries(raw as Record<string, unknown>)
+/** 錨點的寫法（27 §3）：剛好一個欄位；例子表的列是 `{ node: <Scenario ID>, row: <列 ID> }`（W-03f，27 §3〔推得：D155、D329、D357〕）。 */
+function normalizeAnchor(raw: unknown): Readonly<{ kind: ReviewAnchorKind; id: string; row?: string }> {
+	if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw invalid('anchor is one of { node }, { node, row }, { topicId }, { changeSetId } or { resourceId } (27 §3).')
+	const record = raw as Record<string, unknown>
+	if (Object.hasOwn(record, 'row')) {
+		if (Object.keys(record).length !== 2 || !Object.hasOwn(record, 'node')) throw invalid('anchor.row goes only with node: { node: <Scenario ID>, row: <row ID> } names a row of the Scenario\'s examples table (27 §3, D357).')
+		return { kind: 'node', id: requireId(record.node, 'anchor.node'), row: requireId(record.row, 'anchor.row') }
+	}
+	const entries = Object.entries(record)
 	const fields: Readonly<Record<string, ReviewAnchorKind>> = { node: 'node', topicId: 'topic', changeSetId: 'change_set', resourceId: 'resource' }
 	if (entries.length !== 1 || !Object.hasOwn(fields, entries[0]![0])) throw invalid('anchor is one of { node }, { topicId }, { changeSetId } or { resourceId } (27 §3), with exactly one field.')
 	const [field, value] = entries[0]!
@@ -818,13 +824,27 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		return nodes.find(node => !node.deleted) ?? nodes[0]
 	}
 
-	/** 錨點在這個版本的狀態和 digest（D58、D247）。 */
-	function seenOf(version: Version, kind: ReviewAnchorKind, id: string): ReviewSeen {
+	/**
+	 * 錨點在這個版本的狀態和 digest（D58、D247）。例子表的列（W-03f，`row`）：Scenario 裡有那一列時跟著 Scenario 的刪除狀態、digest 是列的 digest（D357）；
+	 * 拿掉的列就是刪除，不留刪除標記，所以是 `missing`（27 §3〔共識：D356〕：比照軟刪除歸檔）。
+	 */
+	function seenOf(version: Version, kind: ReviewAnchorKind, id: string, row?: string | null): ReviewSeen {
 		const base = { changeSetId: version.changeSetId, branch: version.branch, commit: version.commit, writeSequence: version.writeSequence }
 		if (kind === 'change_set') return { ...base, anchor: null, digest: null }
 		const node = anchorNode(version.index, kind, id)
 		if (!node) return { ...base, anchor: 'missing', digest: null }
+		if (row !== undefined && row !== null) {
+			if (!rowOf(version.index, node, row)) return { ...base, anchor: 'missing', digest: null }
+			return { ...base, anchor: node.deleted ? 'deleted' : 'present', digest: pinDigestOf(version.index, policy, row) ?? null }
+		}
 		return { ...base, anchor: node.deleted ? 'deleted' : 'present', digest: pinDigestOf(version.index, policy, id) ?? null }
+	}
+
+	/** 這個 Scenario 在這個版本裡有沒有這一列（W-03f）。 */
+	function rowOf(index: DerivedIndex, node: IndexedNode, row: string): boolean {
+		if (node.kind !== 'scenario') return false
+		const data = index.resources.find(resource => resource.file === node.file)?.data
+		return data !== undefined && exampleRowsIn(data).some(item => item.id === row)
 	}
 
 	/** 錨點解析不到時的說明：指出應該用哪一種寫法。 */
@@ -1039,10 +1059,10 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 	/** 狀態或阻擋性改變時的版本：有寫 `at` 就照它；錨定在開啟中的變更集上時是那個變更集；其他不記。 */
 	async function optionalSeen(projectId: string, thread: ReviewThreadRecord, rawAt: unknown): Promise<ReviewSeen | null> {
 		const at = normalizeAt(rawAt)
-		if (at) return seenOf(await versionAt(projectId, at), thread.anchorKind, thread.anchorId)
+		if (at) return seenOf(await versionAt(projectId, at), thread.anchorKind, thread.anchorId, thread.anchorRow)
 		if (thread.anchorKind === 'change_set') {
 			const record = await (await options.changeSets()).get(projectId, thread.anchorId)
-			if (record?.state === 'open') return seenOf(await changeSetVersion(projectId, thread.anchorId), thread.anchorKind, thread.anchorId)
+			if (record?.state === 'open') return seenOf(await changeSetVersion(projectId, thread.anchorId), thread.anchorKind, thread.anchorId, thread.anchorRow)
 		}
 		return null
 	}
@@ -1234,7 +1254,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 	function listedOf(node: AffectedNode): ImpactListedNode {
 		const via = new Map<string, ImpactListedNode['via'][number]>()
 		for (const item of node.via) via.set(`${item.changed}\u0000${item.relation}\u0000${item.direction}`, { changed: item.changed, relation: item.relation, direction: item.direction })
-		return { id: node.id, kind: node.kind, file: node.file, deleted: node.deleted, via: [...via.values()] }
+		return { id: node.id, kind: node.kind, file: node.file, deleted: node.deleted, ...(node.holder === undefined ? {} : { holder: node.holder }), via: [...via.values()] }
 	}
 
 	/** 上游節點的種類和分類（head 沒有時看 base）。 */
@@ -1357,7 +1377,8 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			const comparison = await options.changeSetService().compareIndexesHeld(projectId, changeSetId, config, { base: previousHead })
 			const changed = semanticDiff(comparison.base.index, comparison.head.index, policy).nodes.filter(node => node.affectsReferrers).map(node => node.id)
 			if (changed.length === 0) return false
-			const listed = new Set(threads.flatMap(thread => thread.impact.affected.map(node => node.id)))
+			// 例子列（W-03f，D357）也列持有它的 Scenario：列的值的引用存在 Scenario 上，引用它的修改從 Scenario 找得到。
+			const listed = new Set(threads.flatMap(thread => thread.impact.affected.flatMap(node => node.holder === undefined ? [node.id] : [node.id, node.holder])))
 			const causes = new Set(threads.flatMap(thread => [...thread.impact.affected.flatMap(node => node.via.map(via => via.changed)), ...thread.impact.upstream.map(item => item.id), ...(thread.impact.reopened?.modified ?? []).map(item => item.id)]))
 			const indexes = [comparison.base.index, comparison.head.index]
 			return changed.some(id => causes.has(id) || listed.has(id)
@@ -1400,7 +1421,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				&& (query.cursor === undefined || thread.id > query.cursor)
 				&& (states === undefined || states.includes(thread.state))
 				&& (query.changeSetId === undefined || thread.changeSetId === query.changeSetId)
-				&& (anchor === undefined || (thread.anchorKind === anchor.kind && thread.anchorId === anchor.id))
+				&& (anchor === undefined || (thread.anchorKind === anchor.kind && thread.anchorId === anchor.id && (thread.anchorRow ?? null) === (anchor.row ?? null)))
 				&& (query.blocking === undefined || thread.blocking === query.blocking)
 				// 已經歸檔的留言串本身不會退回；它還沒寫進 Git 的刪除標記可能有（D290）。
 				&& (query.archiveHeld === undefined || (tombstonesHeld(pendingOf(thread.id)).length > 0) === query.archiveHeld))
@@ -1605,12 +1626,16 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				if (anchor.kind !== 'change_set') {
 					const node = anchorNode(version.index, anchor.kind, anchor.id)
 					if (!node) throw anchorMissing(version.index, anchor.kind, anchor.id)
+					// 例子表的列（W-03f，27 §3、D357）：先找到 Scenario，再找列。
+					if (anchor.row !== undefined && !rowOf(version.index, node, anchor.row))
+						throw new ReviewError('review.anchor_not_found', node.kind === 'scenario' ? `The Scenario ${anchor.id} has no row ${anchor.row} in its examples table in the version you read (27 §3, D357).` : `${anchor.id} is a ${node.kind}; only a Scenario has rows (27 §3, D357).`)
 					anchorNodeKind = node.kind
 				}
 				return (await options.reviews()).open({
 					projectId,
 					anchorKind: anchor.kind,
 					anchorId: anchor.id,
+					...(anchor.row === undefined ? {} : { anchorRow: anchor.row }),
 					anchorNodeKind,
 					blocking,
 					// 屬於哪個變更集（D126）：錨定的變更集，或開的時候看的變更集；在長期分支上開的不屬於任何變更集。
@@ -1618,7 +1643,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 					openedBranch: version.branch,
 					opener: authorOf(who),
 					body,
-					seen: seenOf(version, anchor.kind, anchor.id),
+					seen: seenOf(version, anchor.kind, anchor.id, anchor.row),
 					mentions,
 				})
 			}

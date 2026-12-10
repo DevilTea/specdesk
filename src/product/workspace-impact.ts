@@ -2,6 +2,7 @@ import { categoryOfResource } from '../platform/change-sets/categories'
 import type { ImpactPolicy } from '../platform/impact/semantic-diff'
 import type { JsonObject } from '../domain/validation'
 import { ANCHOR_RELATION } from '../platform/semantic/anchors'
+import { exampleRowIdAt, exampleRowIndexOf, exampleRowsIn, withoutExampleRows } from '../platform/semantic/examples'
 import { expressionDependents } from '../platform/semantic/expression-impact'
 import { lifecycleElementsDigest } from '../platform/semantic/lifecycle-elements'
 import { DERIVED_FROM_FIELD, LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } from '../platform/semantic/schema'
@@ -27,6 +28,9 @@ import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
  * - 公式和 Predicate（W-03d）：引用 Rule 裡的公式、Predicate 或名詞裡的欄位、enum 值的一方，在那個 Rule 或名詞改了時受影響（D147，節點粒度
  *   是資源）；值的語意改變另外沿依賴遞移（D330，`expression-impact.ts`）。範例資料的 `noun` 是結構性引用：名詞改了，以它當型別的範例資料
  *   受影響（19 §4〔推得：D147、D330、D333〕），影響確認串的分類是 `fixture`。
+ * - 例子列（W-03f；21 §5「以例子列為單位」〔共識：D357〕）：每一列是自己的節點（種類 `exampleRow`，持有它的是 Scenario），Scenario 本身的 digest 不含
+ *   `examples.rows`、含欄的清單。所以 diff、D149（這個變更集也改到的列）、D152 和交接的 pin 以列為單位；列的值引用的範例資料、enum 值改了，受影響的是
+ *   那一列；值的語意改變沿依賴遞移到列（`expression-impact.ts`）。列的分類和 Scenario 相同（`semantic`）。
  * - 分類照 `categories.ts`；Asset 沒有分類（D154）。
  */
 export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
@@ -37,11 +41,24 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 	sourceFields: Object.freeze([DERIVED_FROM_FIELD]),
 	bidirectionalRelations: Object.freeze(['governedBy']),
 	unaffectedKinds: Object.freeze(['topic', 'sketch']),
-	categoryOf: (kind: string) => categoryOfResource(kind) ?? null,
+	categoryOf: (kind: string) => categoryOfResource(kind === EXAMPLE_ROW_KIND ? 'scenario' : kind) ?? null,
 	// 目標清單是集合的結構性引用（關聯一律是，不必列）：Scenario 引用範例資料的 `fixtures`（P1-08，D91）；Rule 的
 	// `anchors`（P1-18，11 §7.3：一條 Rule 可以錨定多個事件，順序沒有意義，和 `fixtures` 一樣只換順序不算修改）；主題的參考資料（P1-09）。
 	unorderedStructuralRelations: Object.freeze([SCENARIO_FIXTURES_FIELD, ANCHOR_RELATION, TOPIC_REFERENCES_RELATION]),
 	// 交接的 pin：Lifecycle 是行為投影的 digest（18 §2.1，D323、D339），其他種類用 Impact 的 digest。
 	pinDigestOf: (kind: string, data: JsonObject) => kind === LIFECYCLE_RESOURCE_KIND ? lifecycleElementsDigest(data) : undefined,
 	dependents: expressionDependents,
+	embeddedNodes: (kind: string, data: JsonObject) => kind === 'scenario' ? exampleRowsIn(data).map(row => ({ id: row.id, kind: EXAMPLE_ROW_KIND, content: row.content })) : [],
+	digestContent: (kind: string, content: Readonly<Record<string, unknown>>) => kind === 'scenario' ? withoutExampleRows(content) : content,
+	referrerUnit: (index, reference) => {
+		if (reference.source.kind !== 'scenario') return undefined
+		const at = exampleRowIndexOf(reference.path)
+		if (at === undefined) return undefined
+		const data = index.resources.find(resource => resource.file === reference.file)?.data
+		const row = data ? exampleRowIdAt(data, at) : undefined
+		return row === undefined ? undefined : { id: row, kind: EXAMPLE_ROW_KIND, holder: reference.source.id }
+	},
 })
+
+/** 例子列在 Impact、diff 和影響確認串裡的種類（W-03f，D357）。 */
+export const EXAMPLE_ROW_KIND = 'exampleRow'

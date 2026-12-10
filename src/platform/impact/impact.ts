@@ -1,5 +1,5 @@
 import type { DerivedIndex, IndexedNode, IndexedReference } from '../derived-index/index'
-import type { ImpactPolicy } from './semantic-diff'
+import type { EmbeddedUnit, ImpactPolicy } from './semantic-diff'
 
 /**
  * Change Impact（P1-13；21 §5，D95、D147、D165、D247）：從改過的節點出發，沿衍生索引（P1-04）的反向查詢列出受影響的另一端。
@@ -48,6 +48,8 @@ export type AffectedNode = Readonly<{
 	 * （21 §5〔推得〕）。由呼叫端給（語意 diff 列出的所有節點）。
 	 */
 	changed: boolean
+	/** 例子列（W-03f，21 §5〔共識：D357〕）：持有它的 Scenario；Impact 以列為單位，列出受影響的列和它的 Scenario。 */
+	holder?: string
 	via: readonly ImpactVia[]
 }>
 
@@ -61,9 +63,11 @@ function compareCodeUnits(a: string, b: string): number {
  * 節點，依檔案、ID 排序；每一筆列出所有造成影響的引用（依被改的節點、檔案、位置排序）。
  */
 export function computeImpact(head: DerivedIndex, sources: Iterable<string>, policy: ImpactPolicy, changed: ReadonlySet<string> = new Set(), base?: DerivedIndex): readonly AffectedNode[] {
-	const affected = new Map<string, { node: IndexedNode; via: ImpactVia[] }>()
+	const affected = new Map<string, { node: IndexedNode & Readonly<{ holder?: string }>; via: ImpactVia[] }>()
 	const counts = (node: IndexedNode) => !policy.unaffectedKinds.includes(node.kind)
-	const add = (node: IndexedNode, via: ImpactVia) => {
+	/** 內嵌元素的節點（例子列，D357）：種類、檔案和刪除狀態跟著持有它的資源。 */
+	const unitNode = (holder: IndexedNode, unit: EmbeddedUnit): IndexedNode & Readonly<{ holder: string }> => ({ id: unit.id, kind: unit.kind, deleted: holder.deleted, file: holder.file, holder: unit.holder })
+	const add = (node: IndexedNode & Readonly<{ holder?: string }>, via: ImpactVia) => {
 		const entry = affected.get(node.id)
 		if (entry) entry.via.push(via)
 		else affected.set(node.id, { node, via: [via] })
@@ -77,7 +81,9 @@ export function computeImpact(head: DerivedIndex, sources: Iterable<string>, pol
 			if (policy.excludedRelations.includes(reference.relation) || reference.source.id === source) continue
 			const node = head.resolve(reference.source.id).find(item => item.file === reference.file)
 			if (!node || !counts(node)) continue
-			add(node, { changed: source, relation: reference.relation, category: reference.category, file: reference.file, path: reference.path, direction: 'referrer' })
+			// 引用存在例子列裡時（列的值引用範例資料），受影響的是那一列（D357）。
+			const unit = policy.referrerUnit?.(head, reference)
+			add(unit ? unitNode(node, unit) : node, { changed: source, relation: reference.relation, category: reference.category, file: reference.file, path: reference.path, direction: 'referrer' })
 		}
 		// 兩個方向都算的關係：head 裡被改的節點持有的，加上 base 裡持有、這次被拿掉的（或持有它的節點整個不見了），原本的目標也要知道
 		// （21 §5〔推得：D147〕）。
@@ -94,8 +100,9 @@ export function computeImpact(head: DerivedIndex, sources: Iterable<string>, pol
 	// 值的語意改變沿依賴遞移（21 §5〔共識：D330〕）：產品的規則在 policy（W-03d 的公式和 Predicate）。
 	for (const extra of policy.dependents?.(head, base, sourceIds) ?? []) {
 		if (extra.affected === extra.changed) continue
-		const node = head.resolve(extra.affected).find(item => item.file === extra.file)
-		if (!node || !counts(node)) continue
+		const holder = head.resolve(extra.unit?.holder ?? extra.affected).find(item => item.file === extra.file)
+		if (!holder || !counts(holder)) continue
+		const node = extra.unit ? unitNode(holder, extra.unit) : holder
 		// 已經因為同一個被改的資源直接受影響的一方，不再另外列遞移的理由。
 		const entry = affected.get(node.id)
 		if (entry?.via.some(via => via.changed === extra.changed && (via.relation !== extra.relation || via.path === extra.path))) continue
@@ -109,6 +116,7 @@ export function computeImpact(head: DerivedIndex, sources: Iterable<string>, pol
 			category: policy.categoryOf(node.kind),
 			deleted: node.deleted,
 			changed: changed.has(node.id),
+			...(node.holder === undefined ? {} : { holder: node.holder }),
 			via: via.sort((a, b) => compareCodeUnits(a.changed, b.changed) || compareCodeUnits(a.file, b.file) || compareCodeUnits(a.path, b.path)),
 		}))
 		.sort((a, b) => compareCodeUnits(a.file, b.file) || compareCodeUnits(a.id, b.id))

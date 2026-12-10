@@ -75,6 +75,8 @@ export type ArchivedThread = Readonly<{
 	kind: string
 	anchorKind: ReviewAnchorKind
 	anchorId: string
+	/** 錨定在例子表的列上時的列 ID（W-03f，27 §3、D357：`anchor` 寫 `{ node, row }`）；其他留言串沒有這個欄位。 */
+	anchorRow?: string
 	anchorNodeKind: string
 	state: ReviewThreadState
 	blocking: boolean
@@ -175,7 +177,7 @@ export function threadFile(thread: ArchivedThread): ArchiveFile {
 			format: ARCHIVE_FORMAT,
 			id: thread.id,
 			kind: thread.kind,
-			anchor: { [anchorField(thread.anchorKind)]: thread.anchorId },
+			anchor: { [anchorField(thread.anchorKind)]: thread.anchorId, ...(thread.anchorRow === undefined ? {} : { row: thread.anchorRow }) },
 			anchorKind: thread.anchorNodeKind,
 			state: thread.state,
 			blocking: thread.blocking,
@@ -403,9 +405,15 @@ function parseThread(value: unknown, expectedId: string, check: Checker): Archiv
 	const kind = check.text(record.kind, '/kind', 64)
 	let anchorKind: ReviewAnchorKind | undefined
 	let anchorId: string | undefined
-	const anchor = check.keys(record.anchor, '/anchor', [], ['node', 'topicId', 'changeSetId', 'resourceId'])
+	let anchorRow: string | undefined
+	const anchor = check.keys(record.anchor, '/anchor', [], ['node', 'topicId', 'changeSetId', 'resourceId', 'row'])
 	if (anchor) {
-		const entries = Object.entries(anchor)
+		// 例子表的列（W-03f，27 §3、D357）：`{ node, row }`。
+		if (Object.hasOwn(anchor, 'row')) {
+			if (!Object.hasOwn(anchor, 'node')) check.issue('/anchor/row', 'goes only with node (a row of a Scenario\'s examples table).')
+			else anchorRow = check.uuid(anchor.row, '/anchor/row')
+		}
+		const entries = Object.entries(anchor).filter(([field]) => field !== 'row')
 		if (entries.length !== 1) check.issue('/anchor', 'has exactly one of node, topicId, changeSetId or resourceId.')
 		else {
 			anchorKind = anchorKindOfField(entries[0]![0])
@@ -464,7 +472,7 @@ function parseThread(value: unknown, expectedId: string, check: Checker): Archiv
 	if (check.found.length > 0 || kind === undefined || anchorKind === undefined || anchorId === undefined || anchorNodeKind === undefined || state === undefined || blocking === undefined || changeSetId === undefined || openedBranch === undefined || !openedBy || openedBy.accountId === undefined || openedBy.agent === undefined || openedBy.via === undefined || messageCount === undefined || !createdAt || !updatedAt || !closedAt || closedBy === undefined || decision === undefined)
 		return undefined
 	if (!(REVIEW_ANCHOR_KINDS as readonly string[]).includes(anchorKind)) return undefined
-	return { format: ARCHIVE_FORMAT, id: expectedId, kind, anchorKind, anchorId, anchorNodeKind, state, blocking, changeSetId, openedBranch, openedBy: { accountId: openedBy.accountId, agent: openedBy.agent, via: openedBy.via }, messageCount, createdAt, updatedAt, closedAt, closedBy, decision, ...(impact ? { impact } : {}) }
+	return { format: ARCHIVE_FORMAT, id: expectedId, kind, anchorKind, anchorId, ...(anchorRow === undefined ? {} : { anchorRow }), anchorNodeKind, state, blocking, changeSetId, openedBranch, openedBy: { accountId: openedBy.accountId, agent: openedBy.agent, via: openedBy.via }, messageCount, createdAt, updatedAt, closedAt, closedBy, decision, ...(impact ? { impact } : {}) }
 }
 
 function parseMessage(value: unknown, thread: string, position: number, check: Checker): ArchivedMessage | undefined {

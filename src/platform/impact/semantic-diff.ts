@@ -89,8 +89,22 @@ export type ImpactPolicy = Readonly<{
 	 * 值的語意改變沿依賴遞移（21 §5〔共識：D330〕，W-03d）：被改的資源（`base` 是比較的基準，沒有時是改之前先查）讓哪些資源遞移地受影響。
 	 * 回傳受影響的資源、造成影響的被改資源和位置；直接引用的一方照常由反向查詢列出。
 	 */
-	dependents?: (head: DerivedIndex, base: DerivedIndex | undefined, sources: ReadonlySet<string>) => readonly Readonly<{ affected: string; file: string; path: string; changed: string; relation: string }>[]
+	dependents?: (head: DerivedIndex, base: DerivedIndex | undefined, sources: ReadonlySet<string>) => readonly Readonly<{ affected: string; file: string; path: string; changed: string; relation: string; unit?: EmbeddedUnit }>[]
+	/**
+	 * 資源裡另外當成節點比對的內嵌元素（W-03f：Scenario 的例子列，21 §5〔共識：D357〕）：每一個是自己的節點（`holder` 是持有它的資源），有自己的 digest，
+	 * 在 diff、D149、D152 和交接的 pin 裡以它為單位。`digestContent` 拿掉資源 digest 裡屬於這些元素的部分（Scenario 的 digest 不含 `examples.rows`）。
+	 */
+	embeddedNodes?: (kind: string, data: JsonObject) => readonly Readonly<{ id: string; kind: string; content: unknown }>[]
+	digestContent?: (kind: string, content: Readonly<Record<string, unknown>>) => Readonly<Record<string, unknown>>
+	/**
+	 * 引用存在內嵌元素裡時，受影響的是那個元素（W-03f：例子列的值引用範例資料、enum 值，21 §5〔共識：D357〕「Impact 列出受影響的列和它的 Scenario」）。
+	 * 回傳 undefined 時受影響的是持有引用的資源。
+	 */
+	referrerUnit?: (index: DerivedIndex, reference: Readonly<{ file: string; path: string; source: Readonly<{ id: string; kind: string }> }>) => EmbeddedUnit | undefined
 }>
+
+/** 當成節點的內嵌元素（W-03f 的例子列）：自己的 ID、種類和持有它的資源。 */
+export type EmbeddedUnit = Readonly<{ id: string; kind: string; holder: string }>
 
 /** 一個節點在一份索引裡的狀態。 */
 export type NodeState = Readonly<{
@@ -110,6 +124,8 @@ export type NodeState = Readonly<{
 	sourceDigest: string
 	/** 同一個 ID 有好幾個節點（繞過服務的檔案）。 */
 	duplicate: boolean
+	/** 內嵌元素的節點（{@link ImpactPolicy.embeddedNodes}）：持有它的資源。 */
+	holder?: string
 }>
 
 function sha256(text: string): string {
@@ -176,7 +192,7 @@ function stateOf(node: IndexedNode, content: Readonly<Record<string, unknown>> |
 	const parent = position && typeof content[position.parent] === 'string' ? content[position.parent] as string : undefined
 	const order = position && typeof content[position.order] === 'string' ? content[position.order] as string : undefined
 	const sourceFields = policy.sourceFields ?? []
-	const sorted = sortLists(content, lists)
+	const sorted = sortLists(policy.digestContent ? policy.digestContent(node.kind, content) : content, lists)
 	return {
 		...base,
 		...(parent === undefined ? {} : { parent }),
@@ -244,6 +260,26 @@ function computeDigests(index: DerivedIndex, policy: ImpactPolicy): ReadonlyMap<
 			? { ...first, duplicate: false }
 			: { ...first, digest: sha256(states.map(state => state.digest).sort().join('\n')), notesDigest: sha256(states.map(state => state.notesDigest).sort().join('\n')), sourceDigest: sha256(states.map(state => state.sourceDigest).sort().join('\n')), duplicate: true })
 	}
+	// 內嵌元素的節點（W-03f 的例子列，D357）：種類、持有它的資源、資源實際的刪除狀態和元素本身的內容。持有的資源換了（列 ID 帶到另一個 Scenario）也算修改。
+	if (policy.embeddedNodes) {
+		const embedded = new Map<string, NodeState[]>()
+		for (const [id, nodes] of index.nodes) {
+			for (const node of nodes) {
+				const data = byFile.get(node.file)?.data
+				if (!data || node.kind === ASSET_RESOURCE_KIND) continue
+				for (const item of policy.embeddedNodes(node.kind, data)) {
+					const digest = sha256(canonicalJsonStringify({ kind: item.kind, holder: id, deleted: node.deleted, content: item.content }))
+					const state: NodeState = { id: item.id, kind: item.kind, file: node.file, deleted: node.deleted, holder: id, digest, notesDigest: sha256(''), sourceDigest: sha256(''), duplicate: false }
+					embedded.set(item.id, [...(embedded.get(item.id) ?? []), state])
+				}
+			}
+		}
+		for (const [id, states] of embedded) {
+			if (result.has(id)) continue
+			const first = states[0]!
+			result.set(id, states.length === 1 ? first : { ...first, digest: sha256(states.map(state => state.digest).sort().join('\n')), duplicate: true })
+		}
+	}
 	return result
 }
 
@@ -269,6 +305,8 @@ export type NodeChange = Readonly<{
 	movedFrom?: string
 	/** 同一個 ID 的種類改了（繞過服務的檔案；merge 會擋，21 §4）：原本的種類。 */
 	previousKind?: string
+	/** 內嵌元素的節點（W-03f 的例子列，D357）：持有它的資源（head 的；`removed` 是 base 的）。 */
+	holder?: string
 	/** 從 base 的順序變成 head 的順序最少要搬的 Rule 之一（推定，見 `relativelyReordered`；D254、D321：只改 `rank` 不影響引用方）。 */
 	reordered: boolean
 	digests: Readonly<{ base: string | null; head: string | null }>
@@ -376,6 +414,7 @@ export function semanticDiff(base: DerivedIndex, head: DerivedIndex, policy: Imp
 			...(sourceChanged ? { sourceChanged: true as const } : {}),
 			...(movedFrom === undefined ? {} : { movedFrom }),
 			...(previousKind === undefined ? {} : { previousKind }),
+			...(shown.holder === undefined ? {} : { holder: shown.holder }),
 			reordered,
 			digests: { base: old?.digest ?? null, head: now?.digest ?? null },
 		}))

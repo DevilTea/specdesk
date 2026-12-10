@@ -553,7 +553,6 @@
       "rank_conflicted": "放這條規則需要重新配發另一條規則的順序鍵，但那條規則和目標分支衝突中。請先解決衝突，再放這條規則。",
       "name_duplicate": "這個名稱已經被另一個沒有刪除的定義（名詞、公式、Predicate 或決策表）用了（大小寫不同也算同名）。請換一個名稱；要復原已刪除的定義，先把正在用這個名稱的定義改名。",
       "name_ambiguous": "這個名稱同時是好幾個沒有刪除的定義的名稱，分不出指的是哪一個。請用 ID 讀，並把重複的改名。",
-      "step_value_not_supported": "情境的步驟還不能放例子表的值，請用文字和名詞的引用寫這一步。",
       "invalid_key": "名詞的 key 要用小寫字母開頭的 camelCase，只能有英文字母和數字。",
       "noun_type_invalid": "名詞的型別不正確，請檢查種類、範圍、小數位數、單位、欄位和列舉值。",
       "element_id_duplicate": "同一個元素 ID 出現在兩個地方，merge 前要讓其中一個換新的 ID。",
@@ -561,7 +560,12 @@
       "expression_properties_not_supported": "自訂的性質還不能寫，請先拿掉。",
       "expression_ref_unresolved": "公式或 Predicate 裡的名稱對不到沒有刪除的定義。請檢查名稱，或先建立那個定義。",
       "expression_ref_ambiguous": "公式或 Predicate 裡的名稱對到好幾個定義。請改寫 ID，或把重複的改名。",
-      "invalid_query": "用這個名稱找不到要的公式、Predicate、決策表或名詞。"
+      "invalid_query": "用這個名稱找不到要的公式、Predicate、決策表或名詞。",
+      "examples_invalid": "例子表的內容不正確：請檢查欄、列、列的來源、標題和值，以及同一份 Lifecycle 沒有同時用在事件路徑和狀態欄。",
+      "examples_too_large": "例子表的欄或列超過上限，請拆成幾個情境。",
+      "examples_ref_unresolved": "例子表裡的名稱或值對不到欄、名詞、公式、Predicate、決策表的輸出、列舉值或 Lifecycle 的元素。請檢查拼字，或改寫 ID。",
+      "examples_ref_ambiguous": "例子表裡的名稱對到好幾個定義或欄。請改寫 ID，或把重複的改名。",
+      "step_value_invalid": "步驟裡的值佔位對不到這個情境例子表的欄，或指向有列沒寫的預期欄。"
     },
     "gherkin": {
       "unsupported_language": "關鍵字語言不是 Gherkin 官方支援的語言代碼（例如 en、zh-TW）。",
@@ -718,6 +722,26 @@
       "unreadable": "這個主題在 specdesk 之外被改過，讀不懂。",
       "unreadable_folder": "有資料夾在 specdesk 之外被改過，裡面的檔案都沒有讀取。",
       "unreadable_resource": "有檔案在 specdesk 之外被改過、讀不懂，已經略過。"
+    },
+    "example": {
+      "column_missing": "例子表的欄讀的東西不存在。",
+      "column_kind": "例子表的欄讀的東西種類不對，例如沒有型別的名詞。",
+      "column_deleted": "例子表的欄讀的東西已刪除。",
+      "lifecycle_missing": "狀態欄讀的 Lifecycle 不存在。",
+      "member_missing": "狀態欄讀的成員不在 Lifecycle 裡。",
+      "lifecycle_deleted": "狀態欄讀的 Lifecycle 已刪除。",
+      "state_missing": "列寫的狀態不是狀態欄那個成員的狀態。",
+      "value_invalid": "列裡的值和欄不合：型別或小數位數不對、用了別的名詞的列舉值，或清單的欄位不對。",
+      "input_out_of_range": "列裡的輸入超出名詞宣告的範圍，例子寫錯了。",
+      "fixture_type": "列用的範例資料不是這個欄的名詞的資料。",
+      "mismatch": "列的預期值和公式、Predicate、決策表或 Lifecycle 得到的不同。",
+      "infeasible": "列落在決策表宣告為不可能的組合裡。",
+      "not_evaluable": "列的預期值算不出來，例如需要的輸入不是表裡的欄。",
+      "decision_gap": "決策表沒有規則處理這一列的組合。",
+      "evaluation_incomplete": "這一列的求值用完預算，沒有檢查完。"
+    },
+    "formula": {
+      "result_out_of_range": "輸入都在宣告的範圍內時，公式算出超出宣告範圍的結果。"
     }
   },
   "diagnosticFallback": {
@@ -760,7 +784,9 @@
     "expression": "公式或 Predicate 有問題。",
     "validation": "驗證發現問題。",
     "fixture": "無法變更範例資料。",
-    "topic": "無法變更主題。"
+    "topic": "無法變更主題。",
+    "example": "情境的例子表有問題。",
+    "formula": "公式有問題。"
   },
   "projects": {
     "title": "專案",

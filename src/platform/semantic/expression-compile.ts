@@ -294,41 +294,58 @@ export type EvaluationOutcome =
  * 十進位字串、list 的欄位用 `key`、enum 用傳輸值，D333、D358）；結果以定義 ID 為 key。閉包有解析不到的引用、或定義本身有錯時回傳診斷。
  */
 export function evaluateDefinitions(world: ExpressionWorld, ids: readonly string[], inputs: Readonly<Record<string, unknown>>, options: Readonly<{ comparisons?: boolean; limits?: CompileLimits }> = {}): EvaluationOutcome {
+	const prepared = prepareEvaluation(world, ids, options)
+	return prepared.ok ? prepared.evaluate(inputs) : prepared
+}
+
+/**
+ * 編譯一次、對很多組輸入求值（例子表的每一列，W-03f）：{@link evaluateDefinitions} 拆成編譯和求值兩步，結果相同。`nouns` 是閉包裡的名詞（求值要給的
+ * 輸入）。閉包有解析不到的引用、或定義本身有錯時回傳診斷。
+ */
+export type PreparedEvaluation =
+	| Readonly<{ ok: true; nouns: ReadonlySet<string>; evaluate: (inputs: Readonly<Record<string, unknown>>) => EvaluationOutcome }>
+	| Readonly<{ ok: false; diagnostics: readonly Diagnostic[] }>
+
+export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[], options: Readonly<{ comparisons?: boolean; limits?: CompileLimits }> = {}): PreparedEvaluation {
 	const closure = closureOf(world, ids)
 	if (closure.problems.length > 0) return { ok: false, diagnostics: closure.problems.map(problem => ({ code: 'expression.reference_unresolved', path: problem.reference.path, message: `The ${problem.reference.kind} reference ${problem.reference.target} in ${problem.reference.definition} does not resolve (${problem.reason}); fix it before evaluating.` })) }
 	const compiled = compileDefinitions(world, closure, options.limits)
 	if (!compiled.result.valid) return { ok: false, diagnostics: compiled.result.diagnostics.map(diagnostic => ({ code: `expression.${diagnostic.code.toLowerCase()}`, path: compiled.locate(diagnostic.path)?.pointer ?? '', message: compiledNamesToIds(diagnostic.message) })) }
-	const issues: Diagnostic[] = []
-	const converted: Record<string, unknown> = {}
-	for (const [nounId, value] of Object.entries(inputs)) {
-		const noun = world.noun(nounId)
-		if (!noun?.type || !closure.nouns.has(nounId)) {
-			issues.push({ code: 'expression.input_unexpected', path: `/${nounId}`, message: `${nounId} is not a noun these formulas and predicates read.` })
-			continue
-		}
-		converted[lifecycleCompiledName(nounId)] = inputValue(noun.type, value)
-	}
-	if (issues.length > 0) return { ok: false, diagnostics: issues }
+	const data = compiled.result.data
 	const formulas = ids.filter(id => world.definition(id)?.kind === 'formula').map(lifecycleCompiledName)
 	const predicates = ids.filter(id => world.definition(id)?.kind === 'predicate').map(lifecycleCompiledName)
-	const evaluated = evaluateExpression(compiled.result.data, converted, { formulas, predicates, ...(options.comparisons ? { comparisons: true } : {}) })
-	if (!evaluated.success) return { ok: false, diagnostics: evaluated.diagnostics.map(diagnostic => inputDiagnostic(world, diagnostic)) }
-	const results = new Map<string, EvaluationValue>()
-	for (const [name, item] of Object.entries(evaluated.formulas)) {
-		const id = lifecycleElementIdOfName(name)!
-		const type = formulaScalarType(world, world.definition(id)!.element.formula!)!
-		if (item.status === 'failed') results.set(id, { status: 'failed', code: item.diagnostic.code, message: compiledNamesToIds(item.diagnostic.message) })
-		else results.set(id, outputValue(world, type, item.value))
+	const evaluate = (inputs: Readonly<Record<string, unknown>>): EvaluationOutcome => {
+		const issues: Diagnostic[] = []
+		const converted: Record<string, unknown> = {}
+		for (const [nounId, value] of Object.entries(inputs)) {
+			const noun = world.noun(nounId)
+			if (!noun?.type || !closure.nouns.has(nounId)) {
+				issues.push({ code: 'expression.input_unexpected', path: `/${nounId}`, message: `${nounId} is not a noun these formulas and predicates read.` })
+				continue
+			}
+			converted[lifecycleCompiledName(nounId)] = inputValue(noun.type, value)
+		}
+		if (issues.length > 0) return { ok: false, diagnostics: issues }
+		const evaluated = evaluateExpression(data, converted, { formulas, predicates, ...(options.comparisons ? { comparisons: true } : {}) })
+		if (!evaluated.success) return { ok: false, diagnostics: evaluated.diagnostics.map(diagnostic => inputDiagnostic(world, diagnostic)) }
+		const results = new Map<string, EvaluationValue>()
+		for (const [name, item] of Object.entries(evaluated.formulas)) {
+			const id = lifecycleElementIdOfName(name)!
+			const type = formulaScalarType(world, world.definition(id)!.element.formula!)!
+			if (item.status === 'failed') results.set(id, { status: 'failed', code: item.diagnostic.code, message: compiledNamesToIds(item.diagnostic.message) })
+			else results.set(id, outputValue(world, type, item.value))
+		}
+		for (const [name, item] of Object.entries(evaluated.predicates)) {
+			const id = lifecycleElementIdOfName(name)!
+			results.set(id, item.status === 'failed' ? { status: 'failed', code: item.diagnostic.code, message: compiledNamesToIds(item.diagnostic.message) } : { status: 'value', type: 'boolean', value: item.value })
+		}
+		const comparisons = options.comparisons ? (evaluated.comparisons ?? []).map((record: ExpressionComparisonRecord) => {
+			const place = compiled.locate(record.path)
+			return { definition: place?.definition ?? '', rule: place?.id ?? '', path: place?.pointer ?? '', operator: record.operator, left: enumBack(world, record.left), right: enumBack(world, record.right), result: record.result, ...(record.item === undefined ? {} : { item: record.item }) }
+		}) : undefined
+		return { ok: true, results, ...(comparisons ? { comparisons } : {}) }
 	}
-	for (const [name, item] of Object.entries(evaluated.predicates)) {
-		const id = lifecycleElementIdOfName(name)!
-		results.set(id, item.status === 'failed' ? { status: 'failed', code: item.diagnostic.code, message: compiledNamesToIds(item.diagnostic.message) } : { status: 'value', type: 'boolean', value: item.value })
-	}
-	const comparisons = options.comparisons ? (evaluated.comparisons ?? []).map((record: ExpressionComparisonRecord) => {
-		const place = compiled.locate(record.path)
-		return { definition: place?.definition ?? '', rule: place?.id ?? '', path: place?.pointer ?? '', operator: record.operator, left: enumBack(world, record.left), right: enumBack(world, record.right), result: record.result, ...(record.item === undefined ? {} : { item: record.item }) }
-	}) : undefined
-	return { ok: true, results, ...(comparisons ? { comparisons } : {}) }
+	return { ok: true, nouns: closure.nouns, evaluate }
 }
 
 /** 輸入的值換成編譯後的寫法：list 的欄位 `key` 換成欄位 ID 衍生的名稱，enum 的傳輸值換成 enum 值 ID 衍生的名稱；其他照原樣交給 bedrock 檢查。 */

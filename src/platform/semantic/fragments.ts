@@ -4,7 +4,7 @@ import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
 /**
  * 片段陣列（F-03；21 §2「statement 存成片段陣列」〔共識：D324〕、「片段的形狀」「引用目標」「顯示」〔推得：D258、D280、D321、D324〕、
  * 「MCP 的字串寫法」〔共識：D342〕）。Rule 的 `statement` 和名詞的 `definition` 都用這種格式（11 §2〔共識：D340〕）；Scenario 每一步的
- * `text` 也是（F-06，11 §2〔推得：D324、D331〕），差別在 {@link FragmentRules}：只能引用名詞、只有一行、值的佔位留給 W-03f。
+ * `text` 也是（F-06，11 §2〔推得：D324、D331〕），差別在 {@link FragmentRules}：只能引用名詞、只有一行、可以有值的佔位（W-03f）。
  *
  * - **形狀**：每個片段是只有一個欄位的物件，`{ text: <字串> }` 或 `{ ref: <內部 ID> }`。儲存的格式裡沒有任何標記：文字片段裡的
  *   `{{ref:` 只是文字（D324），所以沒有跳脫，也沒有近似標記的規則（D259、D273 不再適用）。
@@ -20,7 +20,9 @@ import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
 
 export type TextFragment = Readonly<{ text: string }>
 export type RefFragment = Readonly<{ ref: string }>
-export type Fragment = TextFragment | RefFragment
+/** 值的佔位（W-03f；11 §2「值的佔位」〔推得：D250、D328〕）：只在 Scenario 的步驟裡，指向這個 Scenario 例子表的欄，匯出時換成那一列的值。 */
+export type ValueFragment = Readonly<{ value: string }>
+export type Fragment = TextFragment | RefFragment | ValueFragment
 
 /** 引用片段允許的目標種類（21 §2〔推得：D280、D321、D324〕）。 */
 export const FRAGMENT_REF_TARGET_KINDS: readonly string[] = Object.freeze(['rule', 'noun'])
@@ -39,11 +41,11 @@ export const FRAGMENT_OUTPUT_FIELDS: readonly string[] = Object.freeze(['kind', 
 const EXAMPLE = '[{ "text": "…" }, { "ref": "<internal ID>" }]'
 
 /**
- * 片段陣列放在哪裡的差別（F-06）：`refTargets` 是訊息裡引用目標的說法；`singleLine` 時文字片段不能有換行字元（Scenario 的步驟匯出後
- * 是一行，11 §2〔推得：D165、D331〕）；`rejectValuePlaceholder` 時帶 `value` 欄位的片段（例子表的值佔位）回
- * `semantic.step_value_not_supported`（留給 W-03f）。
+ * 片段陣列放在哪裡的差別（F-06、W-03f）：`refTargets` 是訊息裡引用目標的說法；`singleLine` 時文字片段不能有換行字元（Scenario 的步驟匯出後
+ * 是一行，11 §2〔推得：D165、D331〕）；`valuePlaceholders` 時接受值的佔位 `{ value: <欄 ID> }`（Scenario 的步驟，11 §2「值的佔位」；指向的欄
+ * 存不存在要看例子表，在 `examples.ts` 的 `validateStepValues`）。F-06 的 `semantic.step_value_not_supported` 拿掉。
  */
-export type FragmentRules = Readonly<{ refTargets?: string; singleLine?: boolean; rejectValuePlaceholder?: boolean }>
+export type FragmentRules = Readonly<{ refTargets?: string; singleLine?: boolean; valuePlaceholders?: boolean }>
 
 /** 換行字元（11 §2「一行」的定義：LF、VT、FF、CR、NEL、U+2028、U+2029）。 */
 const LINE_BREAK_CHARACTER = /[\n\v\f\r\u0085\u2028\u2029]/u
@@ -65,13 +67,19 @@ export function validateFragments(value: unknown, path: string, field: string, r
 	const refs = new Set<string>()
 	for (const [index, fragment] of value.entries()) {
 		const at = jsonPointer(path, index)
-		if (rules.rejectValuePlaceholder && isRecord(fragment) && Object.hasOwn(fragment, 'value')) {
-			issues.push({ code: 'semantic.step_value_not_supported', path: at, message: 'A value placeholder (a fragment filled from a row of an examples table) cannot be written yet: it comes with examples tables (W-03). A step holds text fragments and noun references, { "text": <text> } or { "ref": <noun ID> } (11 §2).' })
+		if (!isRecord(fragment) || Object.keys(fragment).length !== 1) {
+			issues.push({ code: 'semantic.invalid_value', path: at, message: `A fragment is an object with one field: { "text": <text> } or { "ref": <internal ID> }${rules.valuePlaceholders ? ', or { "value": <examples column ID> }' : ''} (21 §2).` })
 			wellFormed = false
 		}
-		else if (!isRecord(fragment) || Object.keys(fragment).length !== 1) {
-			issues.push({ code: 'semantic.invalid_value', path: at, message: 'A fragment is an object with one field: { "text": <text> } or { "ref": <internal ID> } (21 §2).' })
-			wellFormed = false
+		else if (Object.hasOwn(fragment, 'value')) {
+			if (!rules.valuePlaceholders) {
+				issues.push({ code: 'semantic.invalid_value', path: at, message: 'A value placeholder ({ "value": <column ID> }) is filled from a row of an examples table, so only a Scenario\'s steps have one (11 §2).' })
+				wellFormed = false
+			}
+			else if (!isUuidV7(fragment.value)) {
+				issues.push({ code: 'semantic.invalid_id', path: jsonPointer(at, 'value'), message: 'value is the ID (a lowercase UUIDv7) of a column of this Scenario\'s examples table; to name a column by its name, send the text with {{value:<column name>}} to write_semantic_nodes (11 §2).' })
+				wellFormed = false
+			}
 		}
 		else if (Object.hasOwn(fragment, 'text')) {
 			if (typeof fragment.text !== 'string') {
@@ -91,7 +99,7 @@ export function validateFragments(value: unknown, path: string, field: string, r
 			else refs.add(fragment.ref)
 		}
 		else {
-			issues.push({ code: 'semantic.invalid_value', path: at, message: `A fragment is { "text": <text> } or { "ref": <internal ID> }; ${Object.keys(fragment)[0]} is not a fragment field (21 §2).` })
+			issues.push({ code: 'semantic.invalid_value', path: at, message: `A fragment is { "text": <text> } or { "ref": <internal ID> }${rules.valuePlaceholders ? ', or { "value": <examples column ID> }' : ''}; ${Object.keys(fragment)[0]} is not a fragment field (21 §2).` })
 			wellFormed = false
 		}
 	}
@@ -120,6 +128,10 @@ export function normalizeFragments(fragments: readonly Fragment[]): readonly Fra
 	for (const fragment of fragments) {
 		if ('ref' in fragment) {
 			result.push({ ref: fragment.ref })
+			continue
+		}
+		if ('value' in fragment) {
+			result.push({ value: fragment.value })
 			continue
 		}
 		if (fragment.text === '') continue
@@ -178,8 +190,8 @@ export function idLikeTextHints(value: unknown, path: string): readonly Diagnost
 /** 字串裡一個合法標記的目標：內部 ID、同一批的暫時代號，或名詞的 `key`。三種寫法的語法互不重疊。 */
 export type StringRef = Readonly<{ type: 'id'; id: string }> | Readonly<{ type: 'alias'; alias: string }> | Readonly<{ type: 'key'; key: string }>
 
-/** 解析後的一段：文字，或待解析的引用。 */
-export type ParsedPiece = Readonly<{ text: string }> | Readonly<{ pending: StringRef }>
+/** 解析後的一段：文字、待解析的引用，或值的佔位（W-03f：`name` 是欄的名稱或欄 ID，例子表換成存放的形式之後才解析）。 */
+export type ParsedPiece = Readonly<{ text: string }> | Readonly<{ pending: StringRef }> | Readonly<{ valueName: string }>
 
 /** 看起來像標記、但不合法的地方（照文字存，回應附提示）：`start` 是 UTF-16 的位置，`quote` 是原文的開頭。 */
 export type LookalikeMarker = Readonly<{ start: number; quote: string; reason: string }>
@@ -218,14 +230,26 @@ function quote(text: string, start: number, end: number): string {
  * - 巢狀的寫法（`{{ref:{{ref:<ID>}}}}`）：目標裡不能有大括號，所以裡面那個是標記，外面多出來的 `{{ref:` 和 `}}` 是文字，並附提示。
  * - 文字照原樣，不做 Unicode 正規化；相鄰的標記是相鄰的引用片段。
  */
-export function parseFragmentString(text: string, syntax: Readonly<{ isAlias: (value: string) => boolean; isKey: (value: string) => boolean }>): ParsedFragmentString {
+export function parseFragmentString(text: string, syntax: Readonly<{ isAlias: (value: string) => boolean; isKey: (value: string) => boolean; valueMarkers?: boolean }>): ParsedFragmentString {
 	const pieces: ParsedPiece[] = []
 	const lookalikes: LookalikeMarker[] = []
 	const accepted = new Set<number>()
 	let from = 0
-	const marker = new RegExp(MARKER.source, MARKER.flags)
+	const marker = new RegExp(syntax.valueMarkers ? ANY_MARKER.source : MARKER.source, 'gu')
 	for (let match = marker.exec(text); match; match = marker.exec(text)) {
-		const content = match[1]!
+		const content = syntax.valueMarkers ? match[2]! : match[1]!
+		if (syntax.valueMarkers && match[1] === 'value') {
+			// 值的佔位（W-03f）：欄的名稱（名詞、公式、Predicate 的名稱，`<表>.<輸出>`，或 member 的 `key` 路徑）或欄 ID。
+			accepted.add(match.index)
+			if (!UUID_V7_PATTERN.test(content) && !VALUE_NAME.test(content)) {
+				lookalikes.push({ start: match.index, quote: quote(text, match.index, match.index + match[0].length), reason: 'what it names is not a column name (a name, table.output or a member key path) or a column ID' })
+				continue
+			}
+			if (match.index > from) pieces.push({ text: text.slice(from, match.index) })
+			pieces.push({ valueName: content })
+			from = match.index + match[0].length
+			continue
+		}
 		const target: StringRef | undefined = UUID_V7_PATTERN.test(content) ? { type: 'id', id: content } : content.startsWith('tmp:') ? (syntax.isAlias(content) ? { type: 'alias', alias: content } : undefined) : syntax.isKey(content) ? { type: 'key', key: content } : undefined
 		if (!target) {
 			lookalikes.push({ start: match.index, quote: quote(text, match.index, match.index + match[0].length), reason: 'what it names is not an internal ID (a lowercase UUIDv7), a tmp: alias or a noun key (ASCII letters and digits starting with a letter)' })
@@ -244,9 +268,23 @@ export function parseFragmentString(text: string, syntax: Readonly<{ isAlias: (v
 		const reason = match[0] === '{{ref:' ? 'it has no closing }} right after an internal ID, a tmp: alias or a noun key' : 'it is not written {{ref: exactly (lowercase, half-width, nothing in between)'
 		lookalikes.push({ start: match.index, quote: quote(text, match.index, match.index + match[0].length + 40), reason })
 	}
+	if (syntax.valueMarkers) {
+		const valueOpener = new RegExp(VALUE_OPEN_LIKE.source, VALUE_OPEN_LIKE.flags)
+		for (let match = valueOpener.exec(text); match; match = valueOpener.exec(text)) {
+			if (accepted.has(match.index)) continue
+			lookalikes.push({ start: match.index, quote: quote(text, match.index, match.index + match[0].length + 40), reason: match[0] === '{{value:' ? 'it has no closing }} right after a column name or a column ID' : 'it is not written {{value: exactly (lowercase, nothing in between)' })
+		}
+	}
 	lookalikes.sort((left, right) => left.start - right.start)
 	return { pieces, lookalikes }
 }
+
+/** `{{ref:…}}` 和 `{{value:…}}`（W-03f，只有 Scenario 的步驟）一起掃，兩種標記照出現的順序換成片段。 */
+const ANY_MARKER = new RegExp(`\\{\\{(ref|value):([^{}]{0,${MAX_MARKER_CONTENT}})\\}\\}`, 'gu')
+/** 值的佔位的欄名稱：名稱，或以 `.` 連接的名稱（`<表>.<輸出>`、member 的 `key` 路徑）。 */
+const VALUE_NAME = /^[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)*$/u
+/** 很像 `{{value:` 的寫法：大小寫不同、中間有空白。 */
+const VALUE_OPEN_LIKE = /\{\s*\{\s*value\s*:/giu
 
 /** 一段字串裡不同的合法標記有幾個（批次寫入的目標總數上限用；和 {@link parseFragmentString} 同一個語法）。 */
 export function markerCount(text: string): number {
@@ -273,13 +311,14 @@ export type RefDisplay = Readonly<{ kind?: string; key?: string; display: string
 
 /** 讀取輸出的引用片段：`ref` 加上 {@link RefDisplay}。 */
 export type DisplayedRefFragment = RefFragment & RefDisplay
-export type DisplayedFragment = TextFragment | DisplayedRefFragment
+export type DisplayedFragment = TextFragment | DisplayedRefFragment | ValueFragment
 
 /**
  * 片段陣列的顯示（D258）：文字照原樣，引用換成目標的顯示文字；回傳顯示字串和帶輸出欄位的片段。顯示字串不帶狀態的字樣，狀態在片段
- * 的 `status`（21 §2〔推得：D258〕：API 回傳旗標，由 Workbench 翻譯）。格式不對的片段（繞過服務的檔案）略過。
+ * 的 `status`（21 §2〔推得：D258〕：API 回傳旗標，由 Workbench 翻譯）。格式不對的片段（繞過服務的檔案）略過。值的佔位（W-03f）在顯示字串裡
+ * 寫成 `valueText` 給的文字（預設 `{{value:<欄 ID>}}`；讀取給欄的名稱，Gherkin 匯出給這一列的值），片段照存放的原樣。
  */
-export function displayFragments(value: unknown, resolve: (id: string) => RefDisplay): Readonly<{ text: string; fragments: readonly DisplayedFragment[] }> {
+export function displayFragments(value: unknown, resolve: (id: string) => RefDisplay, valueText: (column: string) => string = column => `{{value:${column}}}`): Readonly<{ text: string; fragments: readonly DisplayedFragment[] }> {
 	if (!Array.isArray(value)) return { text: '', fragments: [] }
 	let text = ''
 	const fragments: DisplayedFragment[] = []
@@ -293,6 +332,10 @@ export function displayFragments(value: unknown, resolve: (id: string) => RefDis
 			const shown = resolve(fragment.ref)
 			text += shown.display
 			fragments.push({ ref: fragment.ref, ...shown })
+		}
+		else if (typeof fragment.value === 'string') {
+			text += valueText(fragment.value)
+			fragments.push({ value: fragment.value })
 		}
 	}
 	return { text, fragments }

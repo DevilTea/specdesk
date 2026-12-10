@@ -1,0 +1,210 @@
+import { isUuidV7 } from '../../domain/uuid-v7'
+import { isRecord } from '../../domain/validation'
+import type { ValueType } from './decision-table'
+import { exampleColumnKind, exampleColumnTarget, type ExampleColumnKind, type StoredExpectSource, type StoredInputSource } from './examples'
+import { formulaScalarType } from './expression-compile'
+import type { ExpressionWorld, WorldDecisionTable } from './expression-world'
+import { lifecycleColumnDisplay } from './lifecycle-check'
+import type { LifecycleModel } from './lifecycle-model'
+import type { StoredListType, StoredNounType, StoredScalarType } from './noun-type'
+
+/**
+ * 例子表的欄怎麼對到其他資源（W-03f；11 §2「例子表」，`examples.ts`）：欄的顯示名稱、型別，以及值在存放的寫法（存 ID）和 key 檢視的寫法（傳輸值、
+ * 欄位的 `key`、狀態的 `key`）之間的轉換。批次寫入的 key 檢視、讀取、validate、一致性檢查和 Gherkin 匯出共用。
+ *
+ * - **顯示名稱**（設計第三版 §10：實作細節）：名詞、公式、Predicate 是定義的 `key`；決策表的輸出是 `<表的 key>.<輸出的 key>`（設計第三版 §2.4 的
+ *   `paymentDecision.allowed`）；狀態欄是 member 的 `key` 路徑，根是 FSM 時是根機器的 `key`（和決策表的 Lifecycle 欄相同）。
+ * - **型別**：名詞的型別（純量或 list）、公式宣告的型別、Predicate 是 boolean、輸出的型別（直接寫的純量型別或 `{ noun }`），狀態欄是那台 FSM 的狀態。
+ */
+
+/** 讀 Lifecycle 的模型（同步；呼叫端先載入）。`deleted` 是 Lifecycle 已軟刪除。 */
+export type ExampleLifecycleLookup = (id: string) => Readonly<{ deleted: boolean; model?: LifecycleModel }> | undefined
+
+/** 欄看得到的型別：純量（含狀態）或 list 名詞。 */
+export type ExampleValueType = ValueType | StoredListType
+
+/** 一個決策表的輸出：持有它的表、輸出本身（存放的內容）和看得到的型別。 */
+export type WorldOutput = Readonly<{ id: string; key: string; table: WorldDecisionTable; type?: StoredScalarType }>
+
+const outputMaps = new WeakMap<ExpressionWorld, ReadonlyMap<string, WorldOutput>>()
+
+/** 這個 Workspace 裡全部的決策表輸出（依輸出 ID；同一個 ID 有好幾份時取第一份）。 */
+export function worldOutputs(world: ExpressionWorld): ReadonlyMap<string, WorldOutput> {
+	let found = outputMaps.get(world)
+	if (found) return found
+	const map = new Map<string, WorldOutput>()
+	for (const table of world.decisionTables()) {
+		for (const output of Array.isArray(table.table.outputs) ? table.table.outputs : []) {
+			if (!isRecord(output) || !isUuidV7(output.id) || typeof output.key !== 'string' || map.has(output.id)) continue
+			const type = outputType(output.type, world)
+			map.set(output.id, { id: output.id, key: output.key, table, ...(type ? { type } : {}) })
+		}
+	}
+	outputMaps.set(world, found = map)
+	return found
+}
+
+function outputType(type: unknown, world: ExpressionWorld): StoredScalarType | undefined {
+	if (!isRecord(type)) return undefined
+	if (Object.hasOwn(type, 'noun')) {
+		const noun = typeof type.noun === 'string' ? world.noun(type.noun) : undefined
+		return noun?.type && noun.type.type !== 'list' ? noun.type : undefined
+	}
+	return type.type === 'list' ? undefined : type as unknown as StoredScalarType
+}
+
+/** 一個欄解析好的樣子。`resolved` 是來源解析得到（顯示名稱是名稱，不是 ID）；`type` 解析不到時沒有。 */
+export type ExampleColumnInfo = Readonly<{
+	kind: ExampleColumnKind
+	target: string
+	display: string
+	resolved: boolean
+	type?: ExampleValueType
+	/** 狀態欄：Lifecycle 的模型、member 路徑和那台 FSM。 */
+	model?: LifecycleModel
+	member?: readonly string[]
+	machine?: string
+	/** 預期欄是決策表的輸出時：那個輸出。 */
+	output?: WorldOutput
+}>
+
+/** 欄的顯示名稱和型別（讀取和寫入用同一個函式，讀到的顯示名稱寫回時對到同一個欄）。 */
+export function exampleColumnInfo(source: StoredInputSource | StoredExpectSource, world: ExpressionWorld, lifecycles: ExampleLifecycleLookup): ExampleColumnInfo {
+	const kind = exampleColumnKind(source)
+	const target = exampleColumnTarget(source)
+	const base = { kind, target }
+	switch (kind) {
+		case 'lifecycle': {
+			const member = (source as Readonly<{ member?: readonly string[] }>).member
+			const model = lifecycles(target)?.model
+			const machine = model?.memberMachine(member)
+			if (!model || !machine?.ok) return { ...base, display: target, resolved: false, ...(member ? { member } : {}) }
+			return { ...base, display: lifecycleColumnDisplay(model, member), resolved: true, type: { type: 'states', states: model.statesOf(machine.machine) }, model, machine: machine.machine, ...(member ? { member } : {}) }
+		}
+		case 'noun': {
+			const noun = world.noun(target)
+			const key = world.keyOf(target)
+			return { ...base, display: noun && key !== undefined ? key : target, resolved: noun !== undefined && key !== undefined, ...(noun?.type ? { type: noun.type } : {}) }
+		}
+		case 'output': {
+			const output = worldOutputs(world).get(target)
+			if (!output) return { ...base, display: target, resolved: false }
+			return { ...base, display: `${output.table.key}.${output.key}`, resolved: true, output, ...(output.type ? { type: output.type } : {}) }
+		}
+		default: {
+			const definition = world.definition(target)
+			if (!definition || definition.kind !== kind) return { ...base, display: target, resolved: false }
+			const type: StoredScalarType | undefined = kind === 'predicate' ? { type: 'boolean' } : formulaScalarType(world, definition.element.formula!)
+			return { ...base, display: definition.element.key, resolved: true, ...(type ? { type } : {}) }
+		}
+	}
+}
+
+// ---- 值的轉換 ----
+
+function scalarToKey(value: unknown, type: StoredScalarType | ValueType | undefined, info?: ExampleColumnInfo): unknown {
+	if (typeof value !== 'string' || !isUuidV7(value) || !type) return value
+	if (type.type === 'enum') {
+		const found = type.values.find(item => item.id === value)
+		const back = found ? type.values.find(item => item.value === found.value) : undefined
+		return found && back?.id === value && !isUuidV7(found.value) ? found.value : value
+	}
+	if (type.type === 'states' && info?.model) {
+		const key = info.model.keyOf(value)
+		if (key === undefined || !type.states.includes(value) || isUuidV7(key)) return value
+		const machine = info.machine === undefined ? undefined : info.model.doc.machines[info.machine]
+		const states = machine?.kind === 'fsm' ? Object.entries(machine.states).filter(([, state]) => state.key === key) : []
+		return states.length === 1 && states[0]![0] === value ? key : value
+	}
+	return value
+}
+
+/**
+ * 存放的值換成 key 檢視的寫法（讀取用）：enum 值寫傳輸值、list 的欄位寫 `key`、狀態寫 `key`；只在原樣寫回會換回同一個 ID 時才換，否則寫 ID。
+ * `{ fixture }`、boolean、數值照原樣。
+ */
+export function storedToKeyValue(value: unknown, info: ExampleColumnInfo | undefined): unknown {
+	const type = info?.type
+	if (!type) return value
+	if (type.type === 'list') {
+		if (!Array.isArray(value)) return value
+		return value.map((item) => {
+			if (!isRecord(item)) return item
+			const out: Record<string, unknown> = {}
+			for (const [field, entry] of Object.entries(item)) {
+				const found = type.fields.find(candidate => candidate.id === field)
+				const name = found && type.fields.filter(candidate => candidate.key.toLowerCase() === found.key.toLowerCase()).length === 1 && !Object.hasOwn(out, found.key) ? found.key : field
+				out[name] = scalarToKey(entry, found?.type)
+			}
+			return out
+		})
+	}
+	return scalarToKey(value, type, info)
+}
+
+/** 一個傳輸值或狀態 `key` 換成 ID；找不到時回報。ID、boolean、數值照原樣。 */
+function scalarToStored(value: unknown, type: StoredScalarType | ValueType | undefined, info?: ExampleColumnInfo): Readonly<{ value: unknown; problem?: string }> {
+	if (typeof value !== 'string' || isUuidV7(value) || !type) return { value }
+	if (type.type === 'enum') {
+		const found = type.values.find(item => item.value === value)
+		return found ? { value: found.id } : { value, problem: `${JSON.stringify(value)} is not a value of the enum (${type.values.map(item => item.value).join(', ')}); write one of those values, or the enum value's ID (D358).` }
+	}
+	if (type.type === 'states' && info?.model) {
+		const machine = info.machine === undefined ? undefined : info.model.doc.machines[info.machine]
+		const found = machine?.kind === 'fsm' ? Object.entries(machine.states).filter(([, state]) => state.key === value) : []
+		return found.length === 1 ? { value: found[0]![0] } : { value, problem: `${JSON.stringify(value)} is not the key of a state of the member ${info.display}; write the state's key or element ID (D354).` }
+	}
+	return { value }
+}
+
+/**
+ * key 檢視的值換成存放的寫法（批次寫入用）：enum 寫傳輸值或 ID，list 的欄位以 `key`（比對不分大小寫，D374）或欄位 ID 為 key，狀態寫 `key` 或 ID。
+ * `{ fixture }`、boolean、數值照原樣交給寫入時的檢查。解析不到的回報在 `problems`（相對於這個值的 JSON pointer 片段）。
+ */
+export function keyToStoredValue(value: unknown, info: ExampleColumnInfo | undefined): Readonly<{ value: unknown; problems: readonly Readonly<{ at: readonly (string | number)[]; message: string }>[] }> {
+	const type = info?.type
+	if (!type) return { value, problems: [] }
+	if (type.type === 'list') {
+		if (!Array.isArray(value)) return { value, problems: [] }
+		const problems: { at: (string | number)[]; message: string }[] = []
+		const items = value.map((item, index) => {
+			if (!isRecord(item)) return item
+			const out: Record<string, unknown> = {}
+			for (const [name, entry] of Object.entries(item)) {
+				const field = type.fields.find(candidate => candidate.id === name) ?? type.fields.find(candidate => candidate.key.toLowerCase() === name.toLowerCase())
+				if (!field) {
+					problems.push({ at: [index, name], message: `${JSON.stringify(name)} is not a field of the noun ${info!.display} (${type.fields.map(candidate => candidate.key).join(', ')}); write a field key or field ID (D358).` })
+					out[name] = entry
+					continue
+				}
+				const converted = scalarToStored(entry, field.type)
+				if (converted.problem) problems.push({ at: [index, name], message: converted.problem })
+				out[field.id] = converted.value
+			}
+			return out
+		})
+		return { value: items, problems }
+	}
+	if (isRecord(value)) return { value, problems: [] }
+	const converted = scalarToStored(value, type, info)
+	return { value: converted.value, problems: converted.problem ? [{ at: [], message: converted.problem }] : [] }
+}
+
+/** 存放的值換成由名詞產生的 JSON Schema 的寫法（求值用）：list 的欄位用 `key`、enum 用傳輸值（D333、D358）。型別對不上的部分照原樣。 */
+export function storedToSchemaValue(value: unknown, type: StoredNounType): unknown {
+	const scalar = (entry: unknown, scalarType: StoredScalarType | undefined) => {
+		if (scalarType?.type !== 'enum' || typeof entry !== 'string') return entry
+		return scalarType.values.find(item => item.id === entry)?.value ?? entry
+	}
+	if (type.type !== 'list') return scalar(value, type)
+	if (!Array.isArray(value)) return value
+	return value.map((item) => {
+		if (!isRecord(item)) return item
+		const out: Record<string, unknown> = {}
+		for (const [field, entry] of Object.entries(item)) {
+			const found = type.fields.find(candidate => candidate.id === field)
+			out[found?.key ?? field] = scalar(entry, found?.type)
+		}
+		return out
+	})
+}

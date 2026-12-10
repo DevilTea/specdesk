@@ -1,0 +1,496 @@
+import { matchDecisionTable } from 'bedrock/decision'
+
+import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
+import { isUuidV7 } from '../../domain/uuid-v7'
+import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
+import { compareDecimals, isDecimalString, localDefinitionTypes, validateDecisionTable, valueProblem, type StoredDecisionTable, type StoredValue } from './decision-table'
+import { compileForCheck, uncompiledReason, type DecisionTableCheck, type LifecycleDomainResolver } from './decision-table-check'
+import { compiledName, idOf, literalFor, storedValue } from './decision-table-compile'
+import { replaySnapshot, eventPathOf } from './event-path'
+import { examplesOf, type ExampleRowSource, type StoredExampleColumn, type StoredExamples, type StoredExpectSource, type StoredInputSource } from './examples'
+import { exampleColumnInfo, storedToSchemaValue, worldOutputs, type ExampleColumnInfo, type ExampleLifecycleLookup } from './examples-columns'
+import { prepareEvaluation, type EvaluationValue, type PreparedEvaluation } from './expression-compile'
+import type { ExpressionWorld, WorldDecisionTable } from './expression-world'
+import type { LifecycleStateRef } from './lifecycle-model'
+import { compiledNamesToIds, type StoredScalarType } from './noun-type'
+
+/**
+ * 例子表的 validate 和一致性檢查（W-03f；11 §2「例子表」、§7.4「各診斷的歸屬」〔共識：D276、D312、D314、D327、D371〕〔推得：D276、D312、D314〕，
+ * 設計第三版 §3.1、§3.7、§3.9，D110、D257、D318、D333、D345 第 5 點、D354、D356）。
+ *
+ * **validate**（牽涉其他資源，照 D110：error 擋 merge、warning 只警告；Scenario 已軟刪除時 error 降成 warning，D257）：
+ *
+ * | 診斷 | 等級 | 什麼時候 |
+ * | --- | --- | --- |
+ * | `example.column_missing` | error | 欄的來源不存在 |
+ * | `example.column_kind` | error | 種類不對：輸入欄指向的不是名詞、名詞沒有型別；預期欄指向的不是那一種定義或輸出 |
+ * | `example.column_deleted` | warning | 來源已軟刪除（公式、Predicate、輸出是所在的 Rule 實際上已刪除） |
+ * | `example.lifecycle_missing`、`example.member_missing` | error（Lifecycle 已軟刪除時 member 不存在是 warning） | 狀態欄的 Lifecycle、member 不存在 |
+ * | `example.lifecycle_deleted` | warning | 狀態欄的 Lifecycle 已軟刪除 |
+ * | `example.state_missing` | error（Lifecycle 已軟刪除時 warning） | 狀態欄的值不是那台 FSM 的狀態 |
+ * | `example.value_invalid` | error | 值的型別或 scale 不對、enum 值不屬於那個名詞、list 的欄位不對（預期欄也檢查型別，不檢查範圍） |
+ * | `example.input_out_of_range` | error | 輸入超出名詞的範圍（D314、D318；list 超過 `maxItems` 也算） |
+ * | `example.fixture_type` | error | 範例資料的名詞不是這個欄的名詞（D333；範例資料不存在、已刪除是 validate 的一般規則） |
+ *
+ * **一致性檢查**（D241 的建議性診斷，`level: 'advisory'`，帶 D265 的 `kind`；Scenario 已軟刪除、或例子表有 error 時不做）：每一列照設計第三版 §3.1——
+ * 綁定輸入（範例資料換成值、狀態欄的狀態）、編譯（預期欄的定義和決策表的欄用到的定義，名稱用 ID 衍生的名稱）、求值（公式和 Predicate；決策表用 bedrock
+ * 的 match，Lifecycle 欄的值來自狀態欄，或 `eventPath` 重放到那一刻的快照）、重放（路徑上每個有 guard 的條件事件，用那一刻的快照和這一列的值求那張表，
+ * 決策要產生這個事件）、比對：
+ *
+ * | 診斷 | 種類 | 什麼時候 |
+ * | --- | --- | --- |
+ * | `example.mismatch` | 已知矛盾 | 預期和算出的值不同（`layer` 是 `formula`、`predicate`、`decision`）；決策產生的條件事件和 Scenario 的路徑不同（`layer: 'lifecycle'`） |
+ * | `example.infeasible` | 已知矛盾 | 這一列落在決策表宣告的不可能的組合裡（D371：不可能的組合是值域之外，不是「沒有規則」） |
+ * | `formula.result_out_of_range` | 已知矛盾 | 輸入都在範圍內時公式算出超出宣告範圍的結果（D314） |
+ * | `example.not_evaluable` | 未完成 | 預期求不出值：缺輸入（閉包裡的名詞不是這個表的輸入欄）、除以 0、決策表的 Lifecycle 欄沒有狀態、這一列落在決策表的矛盾裡 |
+ * | `example.decision_gap` | 未完成 | 這一列的條件組合沒有規則處理 |
+ * | `example.evaluation_incomplete` | 檢查沒有完成 | 求值或決策表的檢查用完預算 |
+ *
+ * - 已知矛盾附上這一列的 `source` 和提示（D345 第 5 點、D356）：`requirement` 提示先檢查公式或需求本身，`derived` 提示先檢查例子；不判定誰對，歸屬不變。
+ * - 位置是列的 JSON pointer（預期欄是 `/examples/rows/<n>/expect/<欄 ID>`），另外帶 `example.row`（列 ID）、`column`、`layer`；改 `key` 不改變。
+ */
+
+export type ExampleFindingLayer = 'formula' | 'predicate' | 'decision' | 'lifecycle'
+
+/** 一致性檢查的附加資訊：哪一列、哪個欄、哪一層，以及列的來源和提示（D345 第 5 點、D356）。 */
+export type ExampleFindingDetail = Readonly<{ row: string; column?: string; layer?: ExampleFindingLayer; event?: string; source?: ExampleRowSource; hint?: string }>
+
+export type ExamplesFinding = Diagnostic & Readonly<{ level: 'error' | 'warning' | 'advisory'; kind?: DiagnosticKind; target?: string; example?: ExampleFindingDetail }>
+
+/** 範例資料（validate 只需要它的名詞和值；不存在時是 undefined，由一般規則報）。 */
+export type ExampleFixture = Readonly<{ deleted: boolean; noun?: string; value: unknown }>
+
+export type ExamplesContext = Readonly<{
+	world: ExpressionWorld
+	lifecycles: ExampleLifecycleLookup
+	/** 決策表的 Lifecycle 欄的解析（和決策表的檢查相同）。 */
+	lifecycleDomains: LifecycleDomainResolver
+	fixture: (id: string) => ExampleFixture | undefined
+	/** 其他種類的資源（種類不對的訊息用）：不是名詞、定義、輸出、Lifecycle 時的種類。 */
+	kindOf?: (id: string) => string | undefined
+	/** 編譯好的決策表（呼叫端可以依表 ID 快取）；沒給時每次編譯。 */
+	compiledTable?: (tableId: string) => Promise<DecisionTableCheck>
+}>
+
+/** 列的來源的提示（D345 第 5 點、11 §6〔推得：D345、D356〕）。 */
+export function exampleSourceHint(source: ExampleRowSource): string {
+	return source === 'requirement'
+		? 'The row\'s expected values come from the requirements (source: requirement): check the formula or the requirement first.'
+		: 'The row\'s expected values were derived (source: derived): check the example first.'
+}
+
+/** 一張表編譯成可以 match 的樣子（validate 通過、引用都解析得到）；沒有時是編譯不出來的原因。 */
+export async function compileTableForExamples(table: WorldDecisionTable, world: ExpressionWorld, lifecycles: LifecycleDomainResolver): Promise<DecisionTableCheck> {
+	const rule = world.rule(table.rule)
+	if (!rule || validateDecisionTable(table.table, '', localDefinitionTypes(rule.data.expression)).length > 0)
+		return { findings: [{ level: 'invalid', code: 'decision_table.not_valid', path: '/decisionTable', message: 'The decision table is not valid (changed outside specdesk?); validate reports why.' }] }
+	return compileForCheck(table.table as unknown as StoredDecisionTable, { world, lifecycles, rule: table.rule }, '/decisionTable')
+}
+
+/** 一個 Scenario 的例子表的 validate 和一致性檢查（見檔頭）。`scenarioDeleted` 是 Scenario 本身已軟刪除。 */
+export async function checkExamples(data: JsonObject, scenarioDeleted: boolean, context: ExamplesContext): Promise<readonly ExamplesFinding[]> {
+	const examples = examplesOf(data)
+	if (!examples) return []
+	const findings: ExamplesFinding[] = []
+	const add = (level: 'error' | 'warning', code: string, path: string, message: string, target?: string) => findings.push({ level: scenarioDeleted && level === 'error' ? 'warning' : level, code, path, message, ...(target ? { target } : {}) })
+	const world = context.world
+	const columns = new Map<string, Readonly<{ column: StoredExampleColumn; info: ExampleColumnInfo; field: 'inputs' | 'expects'; path: string; usable: boolean }>>()
+	for (const field of ['inputs', 'expects'] as const) {
+		for (const [index, column] of examples[field].entries()) {
+			const path = `/examples/${field}/${index}/source`
+			const info = exampleColumnInfo(column.source as StoredInputSource | StoredExpectSource, world, context.lifecycles)
+			const usable = resolveColumn(column as StoredExampleColumn, info, path, context, add)
+			columns.set(column.id, { column, info, field, path, usable })
+		}
+	}
+	// 值的型別、範圍、範例資料和狀態（validate 的 error）。
+	for (const [rowIndex, row] of examples.rows.entries()) {
+		for (const [columnId, value] of Object.entries(row.values)) {
+			const entry = columns.get(columnId)
+			if (!entry?.usable) continue
+			checkInputValue(value, entry.info, `/examples/rows/${rowIndex}/values/${jsonPointer('', columnId).slice(1)}`, context, add)
+		}
+		for (const [columnId, value] of Object.entries(row.expect)) {
+			const entry = columns.get(columnId)
+			const type = entry?.usable ? entry.info.type : undefined
+			if (!type || type.type === 'list') continue
+			const problem = valueProblem(value, type, false)
+			if (problem) add('error', 'example.value_invalid', `/examples/rows/${rowIndex}/expect/${jsonPointer('', columnId).slice(1)}`, `${problem}; the expected column ${entry!.info.display} has that type (11 §2, D110).`)
+		}
+	}
+	if (scenarioDeleted || findings.some(finding => finding.level === 'error') || [...columns.values()].some(entry => !entry.usable)) return findings
+	findings.push(...await consistency(data, examples, columns, context))
+	return findings
+}
+
+/** 欄的兩層解析（見檔頭的表）；回傳這個欄能不能用來求值。 */
+function resolveColumn(column: StoredExampleColumn, info: ExampleColumnInfo, path: string, context: ExamplesContext, add: (level: 'error' | 'warning', code: string, path: string, message: string, target?: string) => void): boolean {
+	const world = context.world
+	const target = info.target
+	const kindName = (id: string): string | undefined => {
+		if (world.noun(id)) return 'noun'
+		const definition = world.definition(id)
+		if (definition) return definition.kind
+		if (world.decisionTable(id)) return 'decision table'
+		if (worldOutputs(world).has(id)) return 'decision table output'
+		if (context.lifecycles(id)) return 'Lifecycle'
+		return context.kindOf?.(id)
+	}
+	const wrongKind = (expected: string) => {
+		const actual = kindName(target)
+		if (actual === undefined) add('error', 'example.column_missing', path, `The column reads ${target}, which does not exist (D110).`, target)
+		else add('error', 'example.column_kind', path, `The column reads ${target}, which is a ${actual}, not ${expected} (11 §2, D110).`, target)
+		return false
+	}
+	switch (info.kind) {
+		case 'noun': {
+			const noun = world.noun(target)
+			if (!noun) return wrongKind('a noun')
+			if (!noun.type) {
+				add('error', 'example.column_kind', path, `The column reads the noun ${target}, which has no type; an input column reads a noun with a type, because only a typed noun has values to give (11 §2, D110).`, target)
+				return false
+			}
+			if (noun.deleted) add('warning', 'example.column_deleted', path, `The column reads the noun ${target}, which is deleted (D110).`, target)
+			return true
+		}
+		case 'formula':
+		case 'predicate': {
+			const definition = world.definition(target)
+			if (!definition || definition.kind !== info.kind) return wrongKind(`a ${info.kind}`)
+			if (!info.type) return false
+			if (definition.deleted) add('warning', 'example.column_deleted', path, `The column reads the ${info.kind} ${target} of the Rule ${definition.rule}, which is deleted (D110).`, target)
+			return true
+		}
+		case 'output': {
+			if (!info.output) return wrongKind('a decision table output')
+			if (!info.type) return false
+			if (info.output.table.deleted) add('warning', 'example.column_deleted', path, `The column reads the output ${target} of the decision table of the Rule ${info.output.table.rule}, which is deleted (D110).`, target)
+			return true
+		}
+		case 'lifecycle': {
+			const lifecycle = context.lifecycles(target)
+			if (!lifecycle) {
+				add('error', 'example.lifecycle_missing', path, `The state column reads the Lifecycle ${target}, which does not exist (D110).`, target)
+				return false
+			}
+			if (lifecycle.deleted) add('warning', 'example.lifecycle_deleted', path, `The state column reads the Lifecycle ${target}, which is deleted (D110).`, target)
+			if (!lifecycle.model) return false
+			const machine = lifecycle.model.memberMachine(info.member)
+			if (!machine.ok) {
+				add(lifecycle.deleted ? 'warning' : 'error', 'example.member_missing', path, `The state column's member path does not resolve in the Lifecycle ${target}: ${machine.reason} (D110).`, target)
+				return false
+			}
+			return true
+		}
+	}
+}
+
+/** 一個輸入值的型別、範圍、範例資料和狀態。 */
+function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, context: ExamplesContext, add: (level: 'error' | 'warning', code: string, path: string, message: string, target?: string) => void): void {
+	const type = info.type
+	if (!type) return
+	if (type.type === 'states') {
+		if (typeof value === 'string' && !type.states.includes(value)) add(context.lifecycles(info.target)?.deleted ? 'warning' : 'error', 'example.state_missing', path, `${info.model?.keyOf(value) ?? value} is not a state of the FSM that the state column ${info.display} reads (D110).`, value)
+		return
+	}
+	if (isRecord(value) && typeof value.fixture === 'string') {
+		const fixture = context.fixture(value.fixture)
+		if (fixture && fixture.noun !== info.target) add('error', 'example.fixture_type', `${path}/fixture`, `The example data ${value.fixture} ${fixture.noun === undefined ? 'has no noun' : `is typed by the noun ${fixture.noun}`}, not by the column's noun ${info.display} (${info.target}); a row uses example data of the column's noun (D333, 19 §4).`, value.fixture)
+		return
+	}
+	const describe = `the column ${info.display} reads the noun ${info.target}`
+	if (type.type === 'list') {
+		if (!Array.isArray(value)) {
+			add('error', 'example.value_invalid', path, `The noun is a list: write a list of items keyed by field; ${describe} (11 §2, D110).`)
+			return
+		}
+		if (type.maxItems !== undefined && value.length > type.maxItems) add('error', 'example.input_out_of_range', path, `The list has ${value.length} items, more than the noun's maxItems ${type.maxItems}; ${describe} (D314, D318).`)
+		for (const [index, item] of value.entries()) {
+			const itemAt = jsonPointer(path, index)
+			if (!isRecord(item)) {
+				add('error', 'example.value_invalid', itemAt, `A list item is an object keyed by field; ${describe} (11 §2, D110).`)
+				continue
+			}
+			for (const field of Object.keys(item)) if (!type.fields.some(candidate => candidate.id === field)) add('error', 'example.value_invalid', jsonPointer(itemAt, field), `${field} is not a field of the noun ${info.display} (D358, D110).`)
+			for (const field of type.fields) {
+				if (!Object.hasOwn(item, field.id)) {
+					add('error', 'example.value_invalid', itemAt, `The item has no value for the field ${field.key}; every item gives every field (D358, D110).`)
+					continue
+				}
+				scalar(item[field.id], field.type, jsonPointer(itemAt, field.id), `the field ${field.key} of the noun ${info.display}`)
+			}
+		}
+		return
+	}
+	scalar(value, type as StoredScalarType, path, describe)
+
+	function scalar(entry: unknown, scalarType: StoredScalarType, at: string, what: string) {
+		const problem = valueProblem(entry, scalarType, false)
+		if (problem) {
+			add('error', 'example.value_invalid', at, `${problem}; ${what} (11 §2, D110).`)
+			return
+		}
+		const range = valueProblem(entry, scalarType, true)
+		if (range) add('error', 'example.input_out_of_range', at, `${range}: the input is outside the range the noun declares, so the example is written wrong; ${what} (D314, D318).`)
+	}
+}
+
+// ---- 一致性檢查 ----
+
+type ColumnEntry = Readonly<{ column: StoredExampleColumn; info: ExampleColumnInfo; field: 'inputs' | 'expects'; path: string; usable: boolean }>
+
+/** 一張決策表對一列的結果。 */
+type TableOutcome =
+	| Readonly<{ status: 'decided'; outputs: ReadonlyMap<string, StoredValue> }>
+	| Readonly<{ status: 'gap' }>
+	| Readonly<{ status: 'contradiction' }>
+	| Readonly<{ status: 'infeasible'; combinations: readonly string[] }>
+	| Readonly<{ status: 'missing'; reason: string }>
+	| Readonly<{ status: 'failed'; reason: string; incomplete?: true; outOfRange?: Readonly<{ definition: string; message: string }> }>
+
+const stateKey = (lifecycleId: string, member: readonly string[] | undefined) => `${lifecycleId}\u0000${member?.join('.') ?? ''}`
+
+async function consistency(data: JsonObject, examples: StoredExamples, columns: ReadonlyMap<string, ColumnEntry>, context: ExamplesContext): Promise<readonly ExamplesFinding[]> {
+	const world = context.world
+	const findings: ExamplesFinding[] = []
+	const nounColumns = new Map<string, string>()
+	const stateColumns = new Map<string, string>()
+	for (const [id, entry] of columns) {
+		if (entry.field !== 'inputs') continue
+		if (entry.info.kind === 'noun') nounColumns.set(entry.info.target, id)
+		else stateColumns.set(stateKey(entry.info.target, entry.info.member), id)
+	}
+	// 決策表編譯一次（呼叫端可以跨 Scenario 快取）。
+	const tables = new Map<string, Promise<DecisionTableCheck>>()
+	const compiled = (table: WorldDecisionTable) => {
+		let found = tables.get(table.id)
+		if (!found) tables.set(table.id, found = context.compiledTable ? context.compiledTable(table.id) : compileTableForExamples(table, world, context.lifecycleDomains))
+		return found
+	}
+	// 公式和 Predicate 各自編譯一次（一個定義的錯誤不影響其他定義）。
+	const prepared = new Map<string, PreparedEvaluation>()
+	const preparedOf = (id: string) => {
+		let found = prepared.get(id)
+		if (!found) prepared.set(id, found = prepareEvaluation(world, [id]))
+		return found
+	}
+
+	// `eventPath`：重放的快照（路徑走完、每個有 guard 的條件事件發生之前）。
+	const eventPath = eventPathOf(data)
+	const pathModel = eventPath ? context.lifecycles(eventPath.lifecycleId)?.model : undefined
+	const snapshots = new Map<number, readonly LifecycleStateRef[] | undefined>()
+	const snapshotAt = (count: number): readonly LifecycleStateRef[] | undefined => {
+		if (!eventPath || !pathModel) return undefined
+		if (!snapshots.has(count)) {
+			const replay = replaySnapshot(pathModel, eventPath.events.slice(0, count))
+			snapshots.set(count, replay.status === 'walked' ? replay.states : undefined)
+		}
+		return snapshots.get(count)
+	}
+	const guardSteps = eventPath && pathModel ? guardsOnPath(eventPath.lifecycleId, eventPath.events, world) : []
+
+	for (const [rowIndex, row] of examples.rows.entries()) {
+		const rowAt = `/examples/rows/${rowIndex}`
+		const detail = (extra: Partial<ExampleFindingDetail> = {}): ExampleFindingDetail => ({ row: row.id, source: row.source, ...extra })
+		const report = (kind: DiagnosticKind, code: string, path: string, message: string, extra: Partial<ExampleFindingDetail> = {}) => {
+			const contradiction = kind === 'knownContradiction'
+			const full = contradiction ? { ...detail(extra), hint: exampleSourceHint(row.source) } : detail(extra)
+			findings.push({ level: 'advisory', kind, code, path, message: contradiction ? `${message} ${full.hint}` : message, example: full })
+		}
+		// 1. 綁定輸入。
+		const inputs = new Map<string, unknown>()
+		for (const [nounId, columnId] of nounColumns) {
+			const value = row.values[columnId]
+			const noun = world.noun(nounId)
+			if (!noun?.type) continue
+			inputs.set(nounId, isRecord(value) && typeof value.fixture === 'string' ? context.fixture(value.fixture)?.value : storedToSchemaValue(value, noun.type))
+		}
+		const rowStates = new Map<string, string>()
+		for (const [key, columnId] of stateColumns) {
+			const value = row.values[columnId]
+			if (typeof value === 'string') rowStates.set(key, value)
+		}
+		// 2–3. 編譯、求值（依需要，每個定義算一次）。
+		const values = new Map<string, Readonly<{ value?: EvaluationValue; missing?: readonly string[]; failed?: string }>>()
+		const evaluate = (id: string) => {
+			const hit = values.get(id)
+			if (hit) return hit
+			const ready = preparedOf(id)
+			let result: Readonly<{ value?: EvaluationValue; missing?: readonly string[]; failed?: string }>
+			if (!ready.ok) result = { failed: `it does not compile (${ready.diagnostics.map(item => item.message).join('; ')}); validate reports why` }
+			else {
+				const missing = [...ready.nouns].filter(noun => !inputs.has(noun) || inputs.get(noun) === undefined)
+				if (missing.length > 0) result = { missing }
+				else {
+					const outcome = ready.evaluate(Object.fromEntries([...ready.nouns].map(noun => [noun, inputs.get(noun)])))
+					result = outcome.ok ? { value: outcome.results.get(id)! } : { failed: outcome.diagnostics.map(item => item.message).join('; ') }
+				}
+			}
+			values.set(id, result)
+			return result
+		}
+		const nounNames = (ids: readonly string[]) => ids.map(id => world.keyOf(id) ?? id).join(', ')
+		/** 一張表對這一列（`snapshot` 是 `eventPath` 那份 Lifecycle 在那一刻的快照）。 */
+		const decide = async (table: WorldDecisionTable, snapshot: readonly LifecycleStateRef[] | undefined): Promise<TableOutcome> => {
+			const check = await compiled(table)
+			if (!check.compiled) {
+				const reason = uncompiledReason(check.findings)
+				return { status: 'failed', reason: `the decision table ${table.key} cannot be evaluated (${reason.message})`, ...(reason.code === 'decision_table.check_incomplete' ? { incomplete: true as const } : {}) }
+			}
+			const sources = new Map(check.compiled.table.inputs.map(column => [column.id, column.source]))
+			const literals: Record<string, unknown> = {}
+			const missing: string[] = []
+			for (const column of check.compiled.columns) {
+				let value: unknown
+				if (column.kind === 'noun') value = inputs.get(column.target)
+				else if (column.kind === 'lifecycle') {
+					const member = (sources.get(column.id) as Readonly<{ member?: readonly string[] }> | undefined)?.member
+					if (eventPath && column.target === eventPath.lifecycleId) value = snapshot?.find(state => sameMember(state.member, member))?.state
+					else value = rowStates.get(stateKey(column.target, member))
+				}
+				else {
+					const result = evaluate(column.target)
+					if (result.value?.status === 'failed') {
+						if (result.value.code === 'RESULT_OUT_OF_RANGE') return { status: 'failed', reason: result.value.message, outOfRange: { definition: column.target, message: result.value.message } }
+						return { status: 'failed', reason: `the ${column.kind} ${column.display} that the column reads fails (${result.value.code}: ${result.value.message})`, ...(result.value.code === 'EVALUATION_LIMIT' ? { incomplete: true as const } : {}) }
+					}
+					if (result.failed !== undefined) return { status: 'failed', reason: `the ${column.kind} ${column.display} that the column reads ${result.failed}` }
+					if (result.missing) {
+						missing.push(`${column.display} (needs ${nounNames(result.missing)})`)
+						continue
+					}
+					value = result.value?.status === 'value' ? result.value.value : undefined
+				}
+				if (value === undefined) {
+					missing.push(column.kind === 'lifecycle' ? `${column.display} (a state: the row has no state column for it${eventPath && column.target === eventPath.lifecycleId ? ', and the eventPath was not walked' : ''})` : column.display)
+					continue
+				}
+				if (column.type.type === 'enum' && typeof value === 'string' && !isUuidV7(value)) value = column.type.values.find(item => item.value === value)?.id ?? value
+				literals[compiledName(column.id)] = literalFor(column.type, value as StoredValue) ?? { type: column.type.type === 'states' ? 'enum' : column.type.type, value }
+			}
+			if (missing.length > 0) return { status: 'missing', reason: `the decision table ${table.key} reads ${missing.join(', ')}, which this row does not give` }
+			const matched = matchDecisionTable(check.compiled.handle, literals as never)
+			if (!matched.success) {
+				const infeasible = matched.diagnostics.flatMap(item => Array.isArray(item.details?.infeasible) ? item.details.infeasible as string[] : [])
+				if (infeasible.length > 0) return { status: 'infeasible', combinations: infeasible }
+				return { status: 'failed', reason: `the decision table ${table.key} refuses the values (${matched.diagnostics.map(item => compiledNamesToIds(item.message)).join('; ')})` }
+			}
+			if (matched.status !== 'decided') return { status: matched.status }
+			return { status: 'decided', outputs: new Map(Object.entries(matched.outputs).map(([name, literal]) => [idOf(name), storedValue(literal as Readonly<{ type: string; value: string | boolean }>)])) }
+		}
+		/** 決策表沒有決定時的回報（預期欄和路徑上的 guard 共用）。 */
+		const undecided = (outcome: Exclude<TableOutcome, { status: 'decided' }>, table: WorldDecisionTable, path: string, what: string, extra: Partial<ExampleFindingDetail>) => {
+			switch (outcome.status) {
+				case 'gap': return report('unfinished', 'example.decision_gap', path, `No rule of the decision table ${table.key} handles this row's combination, so ${what} has no answer (D312 point 5).`, extra)
+				case 'infeasible': return report('knownContradiction', 'example.infeasible', path, `This row falls in a combination the decision table ${table.key} declares infeasible (${outcome.combinations.join(', ')}), so the example and the declaration conflict: an infeasible combination is outside the table's domain, not a gap (D371).`, extra)
+				case 'contradiction': return report('unfinished', 'example.not_evaluable', path, `The rules of the decision table ${table.key} that match this row disagree (the table's contradiction is reported on the table), so ${what} has no single answer.`, extra)
+				case 'missing': return report('unfinished', 'example.not_evaluable', path, `${what} cannot be computed: ${outcome.reason}.`, extra)
+				case 'failed':
+					if (outcome.outOfRange) return report('knownContradiction', 'formula.result_out_of_range', path, `With this row's inputs, all within their declared ranges, ${outcome.outOfRange.definition} computes a result outside its declared range (${outcome.outOfRange.message}) (D314).`, extra)
+					return report(outcome.incomplete ? 'checkIncomplete' : 'unfinished', outcome.incomplete ? 'example.evaluation_incomplete' : 'example.not_evaluable', path, `${what} cannot be computed: ${outcome.reason}.`, extra)
+			}
+		}
+
+		// 4. 路徑上有 guard 的條件事件：用那一刻的快照和這一列的值求那張表，決策要產生這個事件（11 §7.4 的推得）。
+		for (const step of guardSteps) {
+			const snapshot = snapshotAt(step.index)
+			if (!snapshot) continue
+			const extra: Partial<ExampleFindingDetail> = { layer: 'lifecycle', event: step.event }
+			const eventName = pathModel?.eventKey(step.event) ?? step.event
+			const outcome = await decide(step.table, snapshot)
+			if (outcome.status !== 'decided') {
+				undecided(outcome, step.table, rowAt, `whether the decision table ${step.table.key} produces ${eventName} (step ${step.index} of the eventPath)`, extra)
+				continue
+			}
+			const produced = outcome.outputs.get(step.guard.output)
+			if (produced === undefined || !step.guard.values.some(value => sameStored(value, produced))) {
+				report('knownContradiction', 'example.mismatch', rowAt, `The eventPath takes ${eventName} at step ${step.index}, but with this row's values and the state there the decision table ${step.table.key} decides ${step.output} = ${label(world, produced)}, which does not produce ${eventName} (it needs ${step.guard.values.map(value => label(world, value)).join(' or ')}).`, extra)
+			}
+		}
+
+		// 5. 預期欄：比對。
+		const finalSnapshot = eventPath ? snapshotAt(eventPath.events.length) : undefined
+		for (const [columnId, expected] of Object.entries(row.expect)) {
+			const entry = columns.get(columnId)!
+			const at = `${rowAt}/expect/${jsonPointer('', columnId).slice(1)}`
+			const kind = entry.info.kind
+			if (kind === 'output') {
+				const output = entry.info.output!
+				const extra: Partial<ExampleFindingDetail> = { column: columnId, layer: 'decision' }
+				const outcome = await decide(output.table, finalSnapshot)
+				if (outcome.status !== 'decided') {
+					undecided(outcome, output.table, at, `the expected ${entry.info.display}`, extra)
+					continue
+				}
+				const actual = outcome.outputs.get(output.id)
+				if (actual === undefined || !sameStored(expected, actual))
+					report('knownContradiction', 'example.mismatch', at, `${entry.info.display}: the row expects ${label(world, expected)}, the decision table decides ${label(world, actual)}.`, extra)
+				continue
+			}
+			const layer: ExampleFindingLayer = kind === 'predicate' ? 'predicate' : 'formula'
+			const extra: Partial<ExampleFindingDetail> = { column: columnId, layer }
+			const result = evaluate(entry.info.target)
+			if (result.missing) {
+				report('unfinished', 'example.not_evaluable', at, `The expected ${entry.info.display} cannot be computed: it reads ${nounNames(result.missing)}, which ${result.missing.length === 1 ? 'is' : 'are'} not an input column of this examples table (D312 point 5).`, extra)
+				continue
+			}
+			if (result.failed !== undefined) {
+				report('unfinished', 'example.not_evaluable', at, `The expected ${entry.info.display} cannot be computed: ${result.failed}.`, extra)
+				continue
+			}
+			const value = result.value!
+			if (value.status === 'failed') {
+				if (value.code === 'RESULT_OUT_OF_RANGE') report('knownContradiction', 'formula.result_out_of_range', at, `With this row's inputs, all within their declared ranges, ${entry.info.display} computes a result outside its declared range (${value.message}) (D314).`, extra)
+				else if (value.code === 'EVALUATION_LIMIT') report('checkIncomplete', 'example.evaluation_incomplete', at, `Computing ${entry.info.display} for this row used up the evaluation budget (${value.message}), so it was not checked.`, extra)
+				else report('unfinished', 'example.not_evaluable', at, `The expected ${entry.info.display} cannot be computed with this row's inputs (${value.code}: ${value.message}) (D312 point 5).`, extra)
+				continue
+			}
+			if (!sameComputed(world, expected, value))
+				report('knownContradiction', 'example.mismatch', at, `${entry.info.display}: the row expects ${label(world, expected)}, the ${kind} computes ${String(value.value)}.`, extra)
+		}
+	}
+	return findings
+}
+
+/** 路徑上每個有 guard 的條件事件：guard 所在的表、輸出和值（實際上已刪除的 Rule 不算）。 */
+function guardsOnPath(lifecycleId: string, events: readonly string[], world: ExpressionWorld): readonly Readonly<{ index: number; event: string; table: WorldDecisionTable; guard: Readonly<{ output: string; values: readonly StoredValue[] }>; output: string }>[] {
+	const byEvent = new Map<string, { table: WorldDecisionTable; guard: { output: string; values: readonly StoredValue[] }; output: string }[]>()
+	for (const rule of world.rules()) {
+		if (world.ruleDeleted(rule.id)) continue
+		const table = world.decisionTableOf(rule.id)
+		const guards = table && Array.isArray(table.table.guards) ? table.table.guards : []
+		const anchors = (Array.isArray(rule.data.anchors) ? rule.data.anchors : []).filter((anchor): anchor is Record<string, unknown> & JsonObject => isRecord(anchor))
+		for (const guard of guards) {
+			if (!isRecord(guard) || typeof guard.event !== 'string' || typeof guard.output !== 'string' || !Array.isArray(guard.values)) continue
+			if (!anchors.some(anchor => anchor.kind === 'condition' && anchor.lifecycleId === lifecycleId && anchor.event === guard.event)) continue
+			const output = Array.isArray(table!.table.outputs) ? table!.table.outputs.find(item => isRecord(item) && item.id === guard.output) : undefined
+			const list = byEvent.get(guard.event) ?? []
+			list.push({ table: table!, guard: { output: guard.output, values: guard.values as StoredValue[] }, output: isRecord(output) && typeof output.key === 'string' ? output.key : guard.output })
+			byEvent.set(guard.event, list)
+		}
+	}
+	return events.flatMap((event, index) => (byEvent.get(event) ?? []).map(item => ({ index, event, ...item })))
+}
+
+function sameMember(left: readonly string[] | undefined, right: readonly string[] | undefined): boolean {
+	return (left ?? []).join('.') === (right ?? []).join('.')
+}
+
+/** 兩個存放的值相同（數值依數學上的值，D369）。 */
+function sameStored(left: unknown, right: unknown): boolean {
+	if (isDecimalString(left) && isDecimalString(right)) return compareDecimals(left, right) === 0
+	return left === right
+}
+
+/** 存放的預期值和算出的值相同：enum 的預期存 ID，算出的是傳輸值；數值依數學上的值。 */
+function sameComputed(world: ExpressionWorld, expected: unknown, value: Extract<EvaluationValue, { status: 'value' }>): boolean {
+	if (typeof expected === 'string' && isUuidV7(expected)) return world.enumValue(expected)?.value === value.value
+	return sameStored(expected, value.value)
+}
+
+/** 值的顯示：enum 值和狀態寫傳輸值或 `key`。 */
+function label(world: ExpressionWorld, value: unknown): string {
+	if (value === undefined) return '(nothing)'
+	if (typeof value === 'string' && isUuidV7(value)) return world.enumValue(value)?.value ?? value
+	return String(value)
+}
