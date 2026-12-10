@@ -9,8 +9,9 @@ import { diagnostic, readLimits, readShape } from './shape'
 export type StaticType
 	= | { kind: 'boolean' }
 		| { kind: 'number', integer: boolean, scale: number, currency?: string, unit?: Unit }
-		| { kind: 'enum', values: readonly string[] }
+		| { kind: 'enum', values: readonly string[], literal?: true }
 type NumberType = Extract<StaticType, { kind: 'number' }>
+type EnumType = Extract<StaticType, { kind: 'enum' }>
 
 declare const validatedBrand: unique symbol
 /** 驗證過的 definition 的 handle；只有 `defineExpression` 能產生。 */
@@ -112,7 +113,7 @@ function literalType(literal: ExpressionLiteral): StaticType {
 		case 'boolean':
 			return { kind: 'boolean' }
 		case 'enum':
-			return { kind: 'enum', values: [literal.value] }
+			return { kind: 'enum', values: [literal.value], literal: true }
 		default:
 			return withUnit({ kind: 'number', integer: literal.type === 'integer', scale: exact(literal.value).scale, ...(literal.type === 'money' ? { currency: literal.currency } : {}) }, literal.unit)
 	}
@@ -130,8 +131,12 @@ function merge(a: StaticType, b: StaticType, path: SourcePath, context: Context)
 			return undefined
 		return withUnit({ kind: 'number', integer: a.integer && b.integer, scale: Math.max(a.scale, b.scale), ...(a.currency ? { currency: a.currency } : {}) }, a.unit)
 	}
-	if (a.kind === 'enum' && b.kind === 'enum')
-		return { kind: 'enum', values: [...new Set([...a.values, ...b.values])] }
+	if (a.kind === 'enum' && b.kind === 'enum') {
+		// if 的兩支：兩個字面值（或字面值和 enum）合起來是值的聯集，由宣告的型別檢查；兩個 enum 型別沒有共同的值時是型別錯誤。
+		if (!a.literal && !b.literal && !overlapping(a, b, path, context))
+			return undefined
+		return { kind: 'enum', values: [...new Set([...a.values, ...b.values])], ...(a.literal && b.literal ? { literal: true } : {}) }
+	}
 	if (a.kind === 'boolean' && b.kind === 'boolean')
 		return a
 	context.issues.push(diagnostic('TYPE_MISMATCH', path, `Cannot combine ${describe(a)} with ${describe(b)}`))
@@ -251,9 +256,19 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 	}
 }
 
+/** 兩個 enum 型別的值有沒有交集：沒有交集時比較的結果永遠相同，是型別錯誤（enum 字面值的型別就是它自己那一個值）。 */
+function overlapping(a: EnumType, b: EnumType, path: SourcePath, context: Context): boolean {
+	if (a.values.some(value => b.values.includes(value)))
+		return true
+	context.issues.push(diagnostic('TYPE_MISMATCH', path, `No value of enum {${a.values.join(', ')}} is a value of enum {${b.values.join(', ')}}`))
+	return false
+}
+
 function comparable(a: StaticType, b: StaticType, ordered: boolean, path: SourcePath, context: Context): boolean {
 	if (a.kind === 'number' && b.kind === 'number')
 		return sameDimension(a, b, path, context)
+	if (!ordered && a.kind === 'enum' && b.kind === 'enum')
+		return overlapping(a, b, path, context)
 	if (!ordered && a.kind === b.kind)
 		return true
 	context.issues.push(diagnostic('TYPE_MISMATCH', path, ordered ? `Cannot order ${describe(a)} and ${describe(b)}` : `Cannot compare ${describe(a)} with ${describe(b)}`))
