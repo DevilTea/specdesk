@@ -82,6 +82,8 @@ describe('the MCP tool catalog (P0-17)', () => {
 		expect(toolListed(byName('write_semantic_nodes'), context({ permissions: ['semantic.write'] }))).toBe(true)
 		expect(toolListed(byName('write_semantic_nodes'), context({ permissions: ['config.write', 'ui.write'] }))).toBe(false)
 		for (const name of ['get_semantic_outline', 'get_semantic_node', 'search_semantic_nodes', 'validate_change_set']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
+		// 查名稱和試算（W-03d；D328 第 3 點：不寫入）：所有成員都看得到。
+		for (const name of ['find_semantic_names', 'evaluate_expressions']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
 		// Lifecycle 的改名只改元素的 `key`（D323），沒有原子改名的工具（F-04b 拿掉 `rename_contract_names`）。
 		expect(MCP_TOOLS.some(item => item.name === 'rename_contract_names')).toBe(false)
 		// 語意 diff 和 Impact（P1-13）：所有成員都能查（D147：撰寫期間隨時可以查；D122）。

@@ -68,6 +68,8 @@ export type IndexedReference = Readonly<{
 	resolvedBy?: 'generic' | 'contributor'
 	/** 這個引用是資源的上層（Rule 的 `parent`）：上層已軟刪除時，驗證每個上層合併成一筆警告，不每個資源各報一筆。 */
 	container?: true
+	/** 目標是內嵌元素（公式、Predicate、欄位、enum 值，W-03d）：只看幾個資源的驗證要從 `elementSource` 集合找持有它的檔案。 */
+	element?: true
 }>
 
 /** contributor 從一個檔案取出的內容。引用的 `file`、`source` 由索引補上（來源一律是這個資源）。 */
@@ -86,7 +88,19 @@ export type ContributedResource = Readonly<{
 	 * ID（名詞是資源本身，內嵌的定義是自己的 ID），`match` 是比對用的形式（ASCII 小寫，D341），`path` 是名稱在檔案裡的位置。
 	 */
 	names?: readonly ContributedName[]
+	/**
+	 * 這個資源裡帶 ID 的內嵌元素（W-03d：Rule 的公式、Predicate 和公式直接寫的 enum 值，名詞的欄位和 enum 值；21 §2〔推得：D110、D323〕）。
+	 * 它們是衍生索引的節點，記下所在的資源：引用它們的一方照一般規則判斷目標不存在（元素不在了）和已刪除（所在的資源實際上已刪除），
+	 * 同一個元素 ID 出現在兩個檔案時 validate 報 error（11 §2〔推得：D57、D321〕）。
+	 */
+	elements?: readonly ContributedElement[]
 }>
+
+/** 一個內嵌元素（{@link ContributedResource.elements}）：元素 ID、種類（`formula`、`predicate`、`nounField`、`enumValue`）和在檔案裡的位置。 */
+export type ContributedElement = Readonly<{ id: string; kind: string; path: string }>
+
+/** 索引裡的一個內嵌元素：所在的資源、檔案，和實際上是否已刪除（所在的資源實際上已刪除）。 */
+export type IndexedElement = ContributedElement & Readonly<{ file: string; holder: Readonly<{ id: string; kind: string }>; deleted: boolean }>
 
 /** 一個定義的名稱（{@link ContributedResource.names}）。 */
 export type ContributedName = Readonly<{ id: string; kind: string; key: string; match: string; path: string }>
@@ -139,6 +153,11 @@ export type IndexContributor = Readonly<{
 	 * （{@link IndexedNode.deleted}，包括 `parent` 已軟刪除）；寫入時的檢查（`src/platform/semantic/names.ts`）用同一個語意。
 	 */
 	nameSource?: boolean
+	/**
+	 * 這種資源帶內嵌元素（{@link ContributedResource.elements}，例如 Rule 的公式、名詞的欄位，W-03d）：只看幾個資源的驗證寫到引用內嵌元素、
+	 * 或自己帶元素的資源時，要掃這種集合的全部檔案找出持有那些元素的檔案和同一個元素 ID 的檔案（依內容戳記快取）。
+	 */
+	elementSource?: boolean
 }>
 
 /**
@@ -181,10 +200,14 @@ export class DerivedIndex {
 	 * 的，依檔案、位置排序）。沒有刪除的定義在同一個名稱下超過一個時，`validate` 報 `validation.name_duplicate`。
 	 */
 	readonly names: ReadonlyMap<string, readonly IndexedName[]>
+	/** 內嵌元素：元素 ID → 元素（同一個 ID 在好幾個地方時有好幾筆，依檔案、位置排序）。 */
+	readonly elements: ReadonlyMap<string, readonly IndexedElement[]>
 	private readonly byTarget: ReadonlyMap<string, readonly IndexedReference[]>
 	private readonly bySource: ReadonlyMap<string, readonly IndexedReference[]>
 
-	constructor(input: Readonly<{ nodes: readonly IndexedNode[]; references: readonly IndexedReference[]; resources: readonly IndexedResource[]; diagnostics: readonly ValidationDiagnostic[]; config: WorkspaceIndexConfig; bytes?: number; pendingAssetContent?: readonly PendingAssetContent[]; assets?: readonly IndexedAsset[]; names?: readonly IndexedName[] }>) {
+	private readonly byHolder: ReadonlyMap<string, readonly IndexedElement[]>
+
+	constructor(input: Readonly<{ nodes: readonly IndexedNode[]; references: readonly IndexedReference[]; resources: readonly IndexedResource[]; diagnostics: readonly ValidationDiagnostic[]; config: WorkspaceIndexConfig; bytes?: number; pendingAssetContent?: readonly PendingAssetContent[]; assets?: readonly IndexedAsset[]; names?: readonly IndexedName[]; elements?: readonly IndexedElement[] }>) {
 		const nodes = new Map<string, IndexedNode[]>()
 		for (const node of [...input.nodes].sort((a, b) => compareCodeUnits(a.file, b.file))) {
 			const list = nodes.get(node.id)
@@ -206,6 +229,18 @@ export class DerivedIndex {
 			else names.set(name.match, [name])
 		}
 		this.names = names
+		const elements = new Map<string, IndexedElement[]>()
+		const byHolder = new Map<string, IndexedElement[]>()
+		for (const element of [...input.elements ?? []].sort((a, b) => compareCodeUnits(a.file, b.file) || compareCodeUnits(a.path, b.path))) {
+			const list = elements.get(element.id)
+			if (list) list.push(element)
+			else elements.set(element.id, [element])
+			const held = byHolder.get(element.holder.id)
+			if (held) held.push(element)
+			else byHolder.set(element.holder.id, [element])
+		}
+		this.elements = elements
+		this.byHolder = byHolder
 		const group =(key: (reference: IndexedReference) => string) => {
 			const map = new Map<string, IndexedReference[]>()
 			for (const reference of this.references) {
@@ -224,6 +259,21 @@ export class DerivedIndex {
 		return this.nodes.get(id) ?? []
 	}
 
+	/**
+	 * 引用的目標：這個 ID 的節點，沒有時是同 ID 的內嵌元素（換成節點的形狀：種類是元素的種類，檔案和刪除狀態是所在的資源的，21 §2
+	 * 〔推得：D110、D323〕）。驗證照它判斷目標存在、種類和已刪除。
+	 */
+	resolveTarget(id: string): readonly IndexedNode[] {
+		const nodes = this.nodes.get(id)
+		if (nodes) return nodes
+		return (this.elements.get(id) ?? []).map(element => ({ id, kind: element.kind, deleted: element.deleted, file: element.file }))
+	}
+
+	/** 一個資源裡的內嵌元素（依位置）。 */
+	elementsIn(resourceId: string): readonly IndexedElement[] {
+		return this.byHolder.get(resourceId) ?? []
+	}
+
 	/** 反向查詢：引用這個 ID 的引用（Impact、未被引用的 Asset 從這裡查）。 */
 	referencesTo(id: string): readonly IndexedReference[] {
 		return this.byTarget.get(id) ?? []
@@ -238,7 +288,7 @@ export class DerivedIndex {
 	withAssetContent(digests: ReadonlyMap<string, AssetDigest>): DerivedIndex {
 		const diagnostics = [...this.diagnostics]
 		for (const pending of this.pendingAssetContent) diagnostics.push(...assetContentDiagnostics(pending, digests.get(pending.file)))
-		return new DerivedIndex({ nodes: [...this.nodes.values()].flat(), references: this.references, resources: this.resources, diagnostics, config: this.config, bytes: this.bytes, assets: [...this.assets.values()], names: [...this.names.values()].flat() })
+		return new DerivedIndex({ nodes: [...this.nodes.values()].flat(), references: this.references, resources: this.resources, diagnostics, config: this.config, bytes: this.bytes, assets: [...this.assets.values()], names: [...this.names.values()].flat(), elements: [...this.elements.values()].flat() })
 	}
 
 	/** 可以比對的形式（排序過的節點和引用）：同樣的 Workspace 建出同樣的結果。 */
@@ -375,6 +425,8 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 	const resources: IndexedResource[] = []
 	/** 定義的名稱（`deleted` 在算出實際上已刪除之後補上）。 */
 	const names: Omit<IndexedName, 'deleted'>[] = []
+	/** 內嵌元素（`deleted` 同上）。 */
+	const elements: Omit<IndexedElement, 'deleted'>[] = []
 	/** 檔案 → contributor 給的 `parent`（實際上已刪除用）。 */
 	const parents = new Map<string, Readonly<{ id: string; kinds: readonly string[] }>>()
 	const diagnostics: ValidationDiagnostic[] = []
@@ -427,6 +479,7 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 				for (const item of extracted.diagnostics) diagnostics.push({ ...item, level: 'error', file })
 				for (const reference of extracted.references) references.push({ ...reference, source: { id, kind: contributor.kind, deleted: decoded.deleted }, file })
 				for (const name of extracted.names ?? []) names.push({ ...name, file, source: { id, kind: contributor.kind } })
+				for (const element of extracted.elements ?? []) elements.push({ ...element, file, holder: { id, kind: contributor.kind } })
 			}
 		}
 	}
@@ -446,7 +499,7 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 	const assets: IndexedAsset[] = []
 	const pendingAssetContent = await indexAssets(snapshot, effective.nodes as IndexedNode[], diagnostics, take, takeAsset, maxResource, options, assets)
 	if (budget.exceeded) diagnostics.push({ level: 'error', code: 'validation.too_large', path: '/', message: `The Workspace has more than ${config.limits?.snapshotBytes ?? MAX_SNAPSHOT_JSON_BYTES} bytes of resource files, so some were not read or checked; the merge is blocked until it is smaller (21 §4).` })
-	return new DerivedIndex({ nodes: effective.nodes, references: effective.references(references), resources, diagnostics, config, bytes: budget.read, pendingAssetContent, assets, names: names.map(name => ({ ...name, deleted: deletedFiles.has(name.file) })) })
+	return new DerivedIndex({ nodes: effective.nodes, references: effective.references(references), resources, diagnostics, config, bytes: budget.read, pendingAssetContent, assets, names: names.map(name => ({ ...name, deleted: deletedFiles.has(name.file) })), elements: elements.map(element => ({ ...element, deleted: deletedFiles.has(element.file) })) })
 }
 
 /**

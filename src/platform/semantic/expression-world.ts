@@ -1,0 +1,173 @@
+import { isUuidV7 } from '../../domain/uuid-v7'
+import { isRecord, type JsonObject } from '../../domain/validation'
+import { PersistenceError } from '../../persistence/errors'
+import { inlineEnumValues, ruleDefinitions, type DefinitionKind, type RuleDefinition } from './expression-format'
+import { definedNames, nameMatch, resolveIn, type NameEntry, type NameResolution, type NameTable } from './names'
+import { nounTypeElements, validateNounType, type StoredNounType } from './noun-type'
+import type { SemanticSource } from './nodes'
+import { RULE_PARENT_FIELD } from './schema'
+
+/**
+ * 公式和 Predicate 看到的 Workspace（W-03d）：名詞、Rule（和它們的公式、Predicate）、Feature 的刪除狀態，以 ID 查。編譯器
+ * （`expression-compile.ts`）、validate、試算、讀取和批次寫入的 key 檢視都從這裡解析引用，所以「實際上已刪除」只有一份：資源自己帶
+ * 刪除標記，或 Rule 所屬的 Feature 已軟刪除（11 §2〔推得：D58、D321〕；名稱空間的寫入檢查和 validate 用同一個語意，`names.ts`）。
+ *
+ * 來源可以是衍生索引的資源（validate）、讀取來源（MCP 的讀取和試算），或批次寫入整批套用之後的版本。同一個 ID 有好幾份時（繞過服務的
+ * 檔案，validate 報 `validation.duplicate_id`、`semantic.element_id_duplicate`），查詢取第一份（依來源給的順序）。
+ */
+
+export type WorldResource = Readonly<{ kind: string; id: string; deleted: boolean; data: JsonObject; file?: string }>
+
+/** 一個名詞。`deleted` 是自己的刪除標記；`type` 是通過檢查的型別（沒有、或不合法時沒有）。 */
+export type WorldNoun = Readonly<{ id: string; data: JsonObject; deleted: boolean; type?: StoredNounType; file?: string }>
+
+/** 一個公式或 Predicate：所在的 Rule、它在 Rule 裡的內容，以及實際上是否已刪除（Rule 實際上已刪除）。 */
+export type WorldDefinition = Readonly<{ kind: DefinitionKind; id: string; rule: string; element: RuleDefinition; deleted: boolean; file?: string }>
+
+/** 一個 enum 值：持有它的名詞或公式（直接寫的 enum），以及它的傳輸值。 */
+export type WorldEnumValue = Readonly<{ id: string; value: string; holder: Readonly<{ kind: 'noun' | 'formula'; id: string }>; field?: string }>
+
+export class ExpressionWorld {
+	private readonly nounMap = new Map<string, WorldNoun>()
+	private readonly ruleMap = new Map<string, WorldResource>()
+	private readonly featureDeleted = new Map<string, boolean>()
+	private readonly definitionMap = new Map<string, WorldDefinition>()
+	private readonly enumMap = new Map<string, WorldEnumValue>()
+	private table?: NameTable
+
+	constructor(resources: Iterable<WorldResource>) {
+		const rules: WorldResource[] = []
+		for (const resource of resources) {
+			if (resource.kind === 'noun' && !this.nounMap.has(resource.id)) {
+				const type = resource.data.type
+				const valid = type !== undefined && validateNounType(type).length === 0
+				this.nounMap.set(resource.id, { id: resource.id, data: resource.data, deleted: resource.deleted, ...(valid ? { type: type as unknown as StoredNounType } : {}), ...(resource.file ? { file: resource.file } : {}) })
+				for (const element of valid ? nounTypeElements(type) : []) {
+					if (element.kind === 'enumValue' && element.value !== undefined && !this.enumMap.has(element.id))
+						this.enumMap.set(element.id, { id: element.id, value: element.value, holder: { kind: 'noun', id: resource.id }, ...(element.field ? { field: element.field } : {}) })
+				}
+			}
+			else if (resource.kind === 'rule' && !this.ruleMap.has(resource.id)) {
+				this.ruleMap.set(resource.id, resource)
+				rules.push(resource)
+			}
+			else if (resource.kind === 'feature' && !this.featureDeleted.has(resource.id)) this.featureDeleted.set(resource.id, resource.deleted)
+		}
+		for (const rule of rules) {
+			const deleted = this.ruleDeleted(rule.id)
+			for (const element of ruleDefinitions(rule.data.expression)) {
+				if (!this.definitionMap.has(element.id)) this.definitionMap.set(element.id, { kind: element.kind, id: element.id, rule: rule.id, element, deleted, ...(rule.file ? { file: rule.file } : {}) })
+			}
+			for (const item of inlineEnumValues(rule.data.expression)) {
+				if (!this.enumMap.has(item.id)) this.enumMap.set(item.id, { id: item.id, value: item.value, holder: { kind: 'formula', id: item.definition } })
+			}
+		}
+	}
+
+	/** Rule 實際上是否已刪除：自己帶刪除標記，或所屬的 Feature 已軟刪除（11 §2〔推得：D58、D321〕）。不在這個來源裡的 Rule 是 false。 */
+	ruleDeleted(id: string): boolean {
+		const rule = this.ruleMap.get(id)
+		if (!rule) return false
+		if (rule.deleted) return true
+		const parent = rule.data[RULE_PARENT_FIELD]
+		return typeof parent === 'string' && this.featureDeleted.get(parent) === true
+	}
+
+	noun(id: string): WorldNoun | undefined {
+		return this.nounMap.get(id)
+	}
+
+	rule(id: string): WorldResource | undefined {
+		return this.ruleMap.get(id)
+	}
+
+	definition(id: string): WorldDefinition | undefined {
+		return this.definitionMap.get(id)
+	}
+
+	enumValue(id: string): WorldEnumValue | undefined {
+		return this.enumMap.get(id)
+	}
+
+	nouns(): readonly WorldNoun[] {
+		return [...this.nounMap.values()]
+	}
+
+	rules(): readonly WorldResource[] {
+		return [...this.ruleMap.values()]
+	}
+
+	definitions(): readonly WorldDefinition[] {
+		return [...this.definitionMap.values()]
+	}
+
+	/** 一條 Rule 的定義（依種類、ID）。 */
+	definitionsOf(ruleId: string): readonly WorldDefinition[] {
+		const rule = this.ruleMap.get(ruleId)
+		return rule ? ruleDefinitions(rule.data.expression).map(element => this.definitionMap.get(element.id)!).filter(item => item.rule === ruleId) : []
+	}
+
+	/** 一個定義或名詞的名稱（`key`）。 */
+	keyOf(id: string): string | undefined {
+		const noun = this.nounMap.get(id)
+		if (noun) return typeof noun.data.key === 'string' ? noun.data.key : undefined
+		return this.definitionMap.get(id)?.element.key
+	}
+
+	/** 這個來源的名稱表（名稱空間的規則和 `names.ts` 相同：ASCII 小寫比對，實際上已刪除的定義不佔名稱，D341）。 */
+	nameTable(): NameTable {
+		if (this.table) return this.table
+		const byMatch = new Map<string, NameEntry[]>()
+		const add = (kind: string, id: string, data: JsonObject, deleted: boolean) => {
+			for (const name of definedNames(kind, id, data)) {
+				const list = byMatch.get(name.match) ?? []
+				list.push({ id: name.id, kind: name.kind, key: name.key, resource: id, deleted })
+				byMatch.set(name.match, list)
+			}
+		}
+		for (const noun of this.nounMap.values()) add('noun', noun.id, noun.data, noun.deleted)
+		for (const rule of this.ruleMap.values()) add('rule', rule.id, rule.data, this.ruleDeleted(rule.id))
+		const ids = new Map<string, NameEntry>()
+		for (const list of byMatch.values()) for (const entry of list) if (!ids.has(entry.id)) ids.set(entry.id, entry)
+		this.table = Object.freeze({ get: (match: string) => byMatch.get(match) ?? [], byId: (id: string) => ids.get(id), unreadable: [] })
+		return this.table
+	}
+
+	/** 用名稱找定義（只看沒有刪除的，D341）。 */
+	resolveName(key: string): NameResolution {
+		return resolveIn(this.nameTable(), key)
+	}
+
+	/** 比對用的名稱（ASCII 小寫）有沒有沒刪除的定義。 */
+	hasLiveName(key: string): boolean {
+		return this.nameTable().get(nameMatch(key)).some(entry => !entry.deleted)
+	}
+}
+
+/**
+ * 從讀取來源建一份 Workspace（MCP 的讀取和試算）：讀全部的名詞、Rule 和 Feature；讀不懂的檔案略過，記進 `skipped`（Workspace 裡的
+ * 路徑），由 validate 報（D110）。
+ */
+export async function worldFromSource(source: SemanticSource, skipped: string[] = []): Promise<ExpressionWorld> {
+	const resources: WorldResource[] = []
+	const directories: Readonly<Record<string, string>> = { noun: 'semantic/nouns', rule: 'semantic/rules', feature: 'semantic/features' }
+	for (const kind of ['noun', 'rule', 'feature']) {
+		const collection = source.collection(kind)
+		for (const id of await collection.ids()) {
+			try {
+				const stored = await collection.read(id)
+				if (stored && isRecord(stored.data)) resources.push({ kind, id, deleted: stored.deleted, data: stored.data as JsonObject, file: `${directories[kind]}/${id}.json` })
+			}
+			catch (error) {
+				if (!(error instanceof PersistenceError)) throw error
+				skipped.push(`${directories[kind]}/${id}.json`)
+			}
+		}
+	}
+	return new ExpressionWorld(resources)
+}
+
+/** `id` 是不是格式正確的內部 ID。 */
+export function isElementId(value: unknown): value is string {
+	return isUuidV7(value)
+}

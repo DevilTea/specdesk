@@ -22,11 +22,15 @@ import { validateDerivedIndex } from './validate'
  * - 寫到的資源定義了名稱（名詞的 `key`，F-02）時，`nameSource` 集合（名詞）的每個檔案同樣依內容戳記快取它定義的名稱，和寫到的資源
  *   同名（比對用的名稱相同）的檔案一起讀進索引，`validation.name_duplicate` 才和整個 Workspace 的驗證相同。
  *
+ * - 寫到的資源引用內嵌元素（公式、Predicate、名詞的欄位和 enum 值，W-03d），或自己帶內嵌元素時，`elementSource` 集合（Rule、名詞）的
+ *   每個檔案同樣依內容戳記快取它的元素 ID 和引用的目標：持有被引用元素的檔案、和寫到的資源有同一個元素 ID 的檔案一起讀進索引，再沿這些
+ *   檔案的引用往下讀（公式的閉包），公式的組合錯誤和 `semantic.element_id_duplicate` 才和整個 Workspace 的驗證相同。
+ *
  * 不做的檢查：不符合版面的檔案、Asset 的一致性、和目標分支比對節點 ID（那些在 `validate` 和 merge 時做）。`too_large` 照列出的
  * 大小估算（Asset 的內容只看列出的大小）。
  */
 
-type CachedFile = Readonly<{ targets: readonly string[]; parent?: string; names?: readonly string[] }> | null
+type CachedFile = Readonly<{ targets: readonly string[]; parent?: string; names?: readonly string[]; elements?: readonly string[]; elementTargets?: readonly string[] }> | null
 
 /** `referrerSource`、`nameSource` 集合的檔案：路徑和內容戳記 → 引用的目標、`parent` 和定義的名稱（比對用的形式；讀不懂的是 `null`）。只放在記憶體，數量有上限。 */
 const referrerCache = new Map<string, CachedFile>()
@@ -108,11 +112,16 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	const watched = new Set<string>()
 	const writtenNames = new Set<string>()
 	const targetFiles = new Set<string>()
+	/** 寫到的資源（和之後沿閉包讀進來的檔案）引用的目標、寫到的資源的元素 ID（W-03d）。 */
+	const referenced = new Set<string>()
+	const writtenElements = new Set<string>()
 	for (const file of files) {
 		const found = extract(file, writtenContents.get(file))
 		if (!found) continue
 		if (found.contributor.checksReferrers === true) watched.add(found.id)
 		for (const name of found.extracted.names ?? []) writtenNames.add(name.match)
+		for (const element of found.extracted.elements ?? []) writtenElements.add(element.id)
+		for (const reference of found.extracted.references) if (reference.element === true) referenced.add(reference.target)
 		if (found.extracted.parent) parents.add(found.extracted.parent.id)
 		for (const reference of found.extracted.references) {
 			for (const path of filesOf(reference.target)) {
@@ -128,40 +137,78 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 		if (found?.extracted.parent) parents.add(found.extracted.parent.id)
 	}
 
-	// `referrerSource` 集合的其他檔案：照戳記快取（沒有快取的才讀），記下引用的目標和 `parent`。只在寫到 `checksReferrers` 的資源時需要。
+	/** 一個集合的檔案照戳記快取解析（沒有快取的才讀）：引用的目標、`parent`、定義的名稱和內嵌元素。 */
+	const parseCollection = async (contributor: IndexContributor, entries: readonly SnapshotEntry[]): Promise<ReadonlyMap<string, CachedFile>> => {
+		const parsed = new Map<string, CachedFile>()
+		const stale: { entry: SnapshotEntry; id: string; key: string }[] = []
+		for (const entry of entries) {
+			const id = resourceId(entry, contributor.directory)
+			if (id === undefined || written.has(entry.path) || (entry.size ?? 0) > maxResource) continue
+			const key = `${entry.path}\0${entry.stamp ?? ''}`
+			if (entry.stamp !== undefined && referrerCache.has(key)) parsed.set(entry.path, referrerCache.get(key)!)
+			else stale.push({ entry, id, key })
+		}
+		for (let start = 0; start < stale.length; start += 500) {
+			const batch = stale.slice(start, start + 500)
+			const contents = await snapshot.read(batch.map(item => item.entry.path))
+			for (const { entry, key } of batch) {
+				const found = extract(entry.path, contents.get(entry.path))
+				const value: CachedFile = found ? { targets: [...new Set(found.extracted.references.map(reference => reference.target))], ...(found.extracted.parent ? { parent: found.extracted.parent.id } : {}), ...(found.extracted.names?.length ? { names: found.extracted.names.map(name => name.match) } : {}), ...(found.extracted.elements?.length ? { elements: [...new Set(found.extracted.elements.map(element => element.id))] } : {}), ...(found.extracted.references.some(reference => reference.element === true) ? { elementTargets: [...new Set(found.extracted.references.filter(reference => reference.element === true).map(reference => reference.target))] } : {}) } : null
+				if (entry.stamp !== undefined) remember(key, value)
+				parsed.set(entry.path, value)
+			}
+		}
+		return parsed
+	}
+
+	// `referrerSource` 集合的其他檔案：只在寫到 `checksReferrers` 的資源時需要。
 	if (watched.size > 0 || writtenNames.size > 0) {
 		for (const [contributor, entries] of listings) {
 			const referrers = watched.size > 0 && contributor.referrerSource === true
 			const names = writtenNames.size > 0 && contributor.nameSource === true
 			if (!referrers && !names) continue
-			const parsed = new Map<string, CachedFile>()
-			const stale: { entry: SnapshotEntry; id: string; key: string }[] = []
-			for (const entry of entries) {
-				const id = resourceId(entry, contributor.directory)
-				if (id === undefined || included.has(entry.path) || (entry.size ?? 0) > maxResource) continue
-				const key = `${entry.path}\0${entry.stamp ?? ''}`
-				if (entry.stamp !== undefined && referrerCache.has(key)) parsed.set(entry.path, referrerCache.get(key)!)
-				else stale.push({ entry, id, key })
-			}
-			for (let start = 0; start < stale.length; start += 500) {
-				const batch = stale.slice(start, start + 500)
-				const contents = await snapshot.read(batch.map(item => item.entry.path))
-				for (const { entry, key } of batch) {
-					const found = extract(entry.path, contents.get(entry.path))
-					const value: CachedFile = found ? { targets: [...new Set(found.extracted.references.map(reference => reference.target))], ...(found.extracted.parent ? { parent: found.extracted.parent.id } : {}), ...(found.extracted.names?.length ? { names: found.extracted.names.map(name => name.match) } : {}) } : null
-					if (entry.stamp !== undefined) remember(key, value)
-					parsed.set(entry.path, value)
-				}
-			}
+			const parsed = await parseCollection(contributor, entries)
 			// 引用寫到的 `checksReferrers` 資源的檔案（例如錨定在寫到的 Lifecycle 上的 Rule）、和寫到的資源同名的定義一起讀進索引。
 			for (const [path, value] of parsed) {
-				if (!value) continue
+				if (!value || included.has(path)) continue
 				const referrer = referrers && value.targets.some(target => watched.has(target))
 				const sameName = names && value.names?.some(name => writtenNames.has(name)) === true
 				if (!referrer && !sameName) continue
 				included.add(path)
 				if (value.parent !== undefined) parents.add(value.parent)
 			}
+		}
+	}
+
+	// 內嵌元素（W-03d）：寫到的資源引用的目標不是資源檔（公式、Predicate、欄位、enum 值），或寫到的資源自己帶元素時，找出持有那些元素的檔案、
+	// 和寫到的資源有同一個元素 ID 的檔案，再沿讀進來的檔案的引用往下讀（公式的閉包）。
+	if (referenced.size > 0 || writtenElements.size > 0) {
+		const cached = new Map<string, CachedFile>()
+		const holders = new Map<string, string[]>()
+		for (const [contributor, entries] of listings) {
+			if (contributor.elementSource !== true) continue
+			for (const [path, value] of await parseCollection(contributor, entries)) {
+				cached.set(path, value)
+				for (const element of value?.elements ?? []) holders.set(element, [...(holders.get(element) ?? []), path])
+			}
+		}
+		const queue = [...referenced]
+		const visited = new Set<string>()
+		const take = (path: string) => {
+			if (included.has(path) && !cached.has(path)) return
+			if (visited.has(path)) return
+			visited.add(path)
+			included.add(path)
+			const value = cached.get(path)
+			if (value?.parent !== undefined) parents.add(value.parent)
+			// 公式的閉包：沿元素引用往下讀；名詞等資源檔的目標照上面的規則已經讀進來（被讀進來的檔案自己的一般引用不必再往下讀）。
+			for (const target of value?.elementTargets ?? []) queue.push(target)
+			for (const target of value?.targets ?? []) if (!(value?.elementTargets ?? []).includes(target)) for (const file of filesOf(target)) included.add(file)
+		}
+		for (const id of writtenElements) for (const path of holders.get(id) ?? []) take(path)
+		while (queue.length > 0) {
+			const target = queue.shift()!
+			for (const path of [...filesOf(target), ...(holders.get(target) ?? [])]) take(path)
 		}
 	}
 	for (const parent of parents) {
@@ -202,7 +249,7 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	}
 	for (const id of assetIds) extra.push({ id, kind: ASSET_RESOURCE_KIND, deleted: false, file: `${ASSET_DIRECTORY}/${id}/${ASSET_METADATA_FILENAME}` })
 
-	const index = new DerivedIndex({ nodes: [...[...core.nodes.values()].flat(), ...extra], references: core.references, resources: core.resources, diagnostics: core.diagnostics, config: core.config, names: [...core.names.values()].flat() })
+	const index = new DerivedIndex({ nodes: [...[...core.nodes.values()].flat(), ...extra], references: core.references, resources: core.resources, diagnostics: core.diagnostics, config: core.config, names: [...core.names.values()].flat(), elements: [...core.elements.values()].flat() })
 	const nodes = new Set([...index.nodes.values()].flat().filter(node => written.has(node.file)).map(node => node.id))
 	// 上層已軟刪除的警告每個上層一筆、位置是上層的檔案（`validate.ts`）：寫到的資源的上層的那一筆也列出，訊息改成只講這次寫到的資源
 	// （聚焦的索引只讀進寫到的檔案，數量不是那個上層底下的全部）。

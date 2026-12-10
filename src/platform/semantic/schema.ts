@@ -3,6 +3,9 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
 import { validateAnchorsField, validateGuardAnchors, type Anchor } from './anchors'
 import { validateDecisionTableField, type DecisionTable } from './decision-table'
 import { validateEventPathField, type EventPath } from './event-path'
+import { localExpressionIssues } from './expression-compile'
+import { validateRuleExpression, type StoredRuleExpression } from './expression-format'
+import { validateNounType, type StoredNounType } from './noun-type'
 import { isRank, MAX_RANK_LENGTH } from './rule-rank'
 import { validateFragments, type Fragment } from './fragments'
 
@@ -18,8 +21,8 @@ import { validateFragments, type Fragment } from './fragments'
  * | --- | --- | --- |
  * | Story | `title`、`actor`、`goal`、`value`；`motivates`（Feature，至少一個） | 11 §2、spec-tool |
  * | Feature | `title`、`summary`（只放自己的欄位，沒有 Rule） | 11 §2、D321 |
- * | Rule | `parent`（Feature 的內部 ID）、`rank`（工具配發）、`statement`（片段陣列，F-03，`fragments.ts`）；`uiNotNeeded`（「不需要 UI」，只存 `true`）；選填的 `constrains`（Feature 或 Rule，有寫就至少一個、不能指向自己的 `parent`）、`anchors`（P1-18，`anchors.ts`）、`decisionTable`（P1-20，`decision-table.ts`）。D321 拿掉領域定義的 `definition` 標示（F-02），寫了是不認得的欄位 | 11 §2、§7.3、§8、D84、D321、D336 |
- * | 名詞 | `key`（小寫開頭的 camelCase，在 Workspace 的名稱空間裡唯一，`names.ts`）、`title`（一行）、`definition`（片段陣列，必填，可以引用 Rule 和名詞，D340）；選填的 `type` 留給 W-03d，寫了拒絕 | 11 §2「名詞」、D321、D340、D341 |
+ * | Rule | `parent`（Feature 的內部 ID）、`rank`（工具配發）、`statement`（片段陣列，F-03，`fragments.ts`）；`uiNotNeeded`（「不需要 UI」，只存 `true`）；選填的 `constrains`（Feature 或 Rule，有寫就至少一個、不能指向自己的 `parent`）、`anchors`（P1-18，`anchors.ts`）、`decisionTable`（P1-20，`decision-table.ts`）、`expression`（公式和 Predicate，W-03d，`expression-format.ts`）。D321 拿掉領域定義的 `definition` 標示（F-02），寫了是不認得的欄位 | 11 §2、§7.3、§8、D84、D321、D336 |
+ * | 名詞 | `key`（小寫開頭的 camelCase，在 Workspace 的名稱空間裡唯一，`names.ts`）、`title`（一行）、`definition`（片段陣列，必填，可以引用 Rule 和名詞，D340）；選填的 `type`（W-03d，`noun-type.ts`） | 11 §2「名詞」、D321、D340、D341、D358、D359 |
  * | Scenario | `title`；三段步驟 `given`（可以是空的）、`when`、`then`（各至少一步），每一步是 `{ text: <片段陣列> }`（F-06）；`demonstrates`（Rule、Feature，至少一個）；選填的 `eventPath`（`{ lifecycleId, events }`，P1-21，`event-path.ts`） | 11 §2、§7.5、D66、D331、D336、spec-tool |
  *
  * - 每種節點都可以帶 `notes`（不屬於規格，D69）和 `derivedFrom`（指向主題，21 §3；Rule 是自己的資源，一樣可以帶，11 §2〔推得：D95、
@@ -84,9 +87,9 @@ export type ScenarioStep = Readonly<{ text: readonly Fragment[] }>
 
 export type StoryData = Readonly<{ title: string; actor: string; goal: string; value: string; motivates: readonly string[]; notes?: string; derivedFrom?: readonly string[] }>
 export type FeatureData = Readonly<{ title: string; summary: string; notes?: string; derivedFrom?: readonly string[] }>
-export type RuleData = Readonly<{ parent: string; rank: string; statement: readonly Fragment[]; uiNotNeeded?: true; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; notes?: string; derivedFrom?: readonly string[] }>
+export type RuleData = Readonly<{ parent: string; rank: string; statement: readonly Fragment[]; uiNotNeeded?: true; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; expression?: StoredRuleExpression; notes?: string; derivedFrom?: readonly string[] }>
 export type ScenarioData = Readonly<{ title: string; given: readonly ScenarioStep[]; when: readonly ScenarioStep[]; then: readonly ScenarioStep[]; demonstrates: readonly string[]; eventPath?: EventPath; notes?: string; derivedFrom?: readonly string[]; fixtures?: readonly string[] }>
-export type NounData = Readonly<{ key: string; title: string; definition: readonly Fragment[]; notes?: string; derivedFrom?: readonly string[] }>
+export type NounData = Readonly<{ key: string; title: string; definition: readonly Fragment[]; type?: StoredNounType; notes?: string; derivedFrom?: readonly string[] }>
 
 export type SemanticData = Readonly<{ story: StoryData; feature: FeatureData; rule: RuleData; scenario: ScenarioData; noun: NounData }>
 
@@ -175,7 +178,7 @@ class Issues {
  * 檢查一份節點內容本身（不讀其他資源）：格式、Scenario 的三段步驟、重複的關係、Rule 的 `constrains` 不指向自己的 `parent`。回傳的診斷是空的就
  * 通過。
  */
-export function validateSemanticData(kind: SemanticResourceKind, data: unknown): readonly Diagnostic[] {
+export function validateSemanticData(kind: SemanticResourceKind, data: unknown, options: SemanticValidationOptions = {}): readonly Diagnostic[] {
 	const issues = new Issues()
 	if (!isRecord(data)) {
 		issues.add('semantic.invalid_value', '', 'A semantic node is a JSON object.')
@@ -193,8 +196,8 @@ export function validateSemanticData(kind: SemanticResourceKind, data: unknown):
 			text(issues, data, '', 'summary')
 			break
 		case 'rule':
-			fields(issues, data, '', [RULE_PARENT_FIELD, 'rank', 'statement', 'uiNotNeeded', 'constrains', 'anchors', 'decisionTable', 'notes', DERIVED_FROM_FIELD])
-			rule(issues, data)
+			fields(issues, data, '', [RULE_PARENT_FIELD, 'rank', 'statement', 'uiNotNeeded', 'constrains', 'anchors', 'decisionTable', RULE_EXPRESSION_FIELD, 'notes', DERIVED_FROM_FIELD])
+			rule(issues, data, options)
 			break
 		case 'noun':
 			noun(issues, data)
@@ -213,8 +216,17 @@ export function validateSemanticData(kind: SemanticResourceKind, data: unknown):
 	return issues.list
 }
 
+/** Rule 的公式和 Predicate（W-03d，`expression-format.ts`）。 */
+export const RULE_EXPRESSION_FIELD = 'expression'
+
+/**
+ * 內容檢查的選項：`id` 是資源的 ID（Rule 的公式和 Predicate 閉包在同一條 Rule 裡時的型別檢查要用它把診斷對回 Rule，W-03d）；沒給時用
+ * 一個固定的 ID，診斷的位置不受影響。
+ */
+export type SemanticValidationOptions = Readonly<{ id?: string }>
+
 /** Rule 自己的欄位（F-01；11 §2「Rule 檔的欄位」〔推得：D321、D324、D336〕）。 */
-function rule(issues: Issues, data: Record<string, unknown>): void {
+function rule(issues: Issues, data: Record<string, unknown>, options: SemanticValidationOptions): void {
 	const parent = data[RULE_PARENT_FIELD]
 	if (parent === undefined) issues.add('semantic.required', `/${RULE_PARENT_FIELD}`, 'parent is required: the internal ID of the Feature the Rule belongs to (D321).')
 	else if (!isUuidV7(parent)) issues.add('semantic.invalid_id', `/${RULE_PARENT_FIELD}`, 'parent is the lowercase UUIDv7 internal ID of a Feature (D57, D321).')
@@ -226,6 +238,13 @@ function rule(issues: Issues, data: Record<string, unknown>): void {
 	issues.list.push(...validateGuardAnchors(data, ''))
 	if (Object.hasOwn(data, 'uiNotNeeded') && data.uiNotNeeded !== true)
 		issues.add('semantic.invalid_value', '/uiNotNeeded', 'uiNotNeeded is stored only as true; leave it out when the Rule needs UI.')
+	// 公式和 Predicate（W-03d；11 §2〔推得：D250〕）：格式通過之後，閉包都在這條 Rule 裡的定義照樣編譯，型別、幣別、單位、scale 和循環錯誤
+	// 寫入拒絕（`expression-compile.ts`）。
+	if (Object.hasOwn(data, RULE_EXPRESSION_FIELD)) {
+		const shape = validateRuleExpression(data[RULE_EXPRESSION_FIELD], `/${RULE_EXPRESSION_FIELD}`)
+		issues.list.push(...shape)
+		if (shape.length === 0) issues.list.push(...localExpressionIssues(options.id ?? LOCAL_RULE_ID, data as JsonObject))
+	}
 	targets(issues, data, '', 'constrains', false)
 	// `constrains` 是「除了所屬的 Feature 之外」也約束的地方，不能指向自己的 Feature（11 §2〔共識：D336〕；寫入時拒絕〔推得：D336〕）。
 	if (isUuidV7(parent) && Array.isArray(data.constrains)) {
@@ -244,8 +263,11 @@ export function isNounKey(value: unknown): value is string {
 	return typeof value === 'string' && value.length <= MAX_NOUN_KEY_LENGTH && NOUN_KEY_PATTERN.test(value)
 }
 
-/** 名詞的欄位（`type` 另外處理：W-03d 之前寫了拒絕）。 */
-const NOUN_FIELDS: readonly string[] = Object.freeze(['key', 'title', 'definition', 'notes', DERIVED_FROM_FIELD])
+/** 名詞的欄位。 */
+const NOUN_FIELDS: readonly string[] = Object.freeze(['key', 'title', 'definition', 'type', 'notes', DERIVED_FROM_FIELD])
+
+/** 沒給資源 ID 時，閉包在同一條 Rule 裡的型別檢查用的 ID（只用來把診斷對回同一份內容）。 */
+const LOCAL_RULE_ID = '00000000-0000-7000-8000-000000000000'
 
 /**
  * 名詞自己的欄位（F-02；11 §2「名詞」〔共識：D321、D340〕）：
@@ -253,14 +275,15 @@ const NOUN_FIELDS: readonly string[] = Object.freeze(['key', 'title', 'definitio
  *   在 `names.ts` 和集合的寫入檢查（`collections.ts`）。
  * - `title`：一行，必填。
  * - `definition`：片段陣列，必填（`fragments.ts` 的 `validateFragments`）；可以引用其他名詞和 Rule（D340）。
- * - `type`：選填的型別，寫法由 W-03 定；W-03d 之前寫了拒絕（F-02 驗收 6）。
+ * - `type`：選填的型別（W-03d；11 §2「`type` 的寫法」，`noun-type.ts`）：寫入時檢查形狀、範圍、格點、元素 ID 和單位（F-02 的
+ *   `semantic.noun_type_not_supported` 拿掉）。
  * - 沒有 `parent` 或分組欄位（11 §2「不分組」〔推得：D324〕）。
  */
 function noun(issues: Issues, data: Record<string, unknown>): void {
 	for (const key of Object.keys(data)) {
-		if (key === 'type') issues.add('semantic.noun_type_not_supported', '/type', 'A noun\'s type (fields, types, units, ranges, precision, enumerations, D306) cannot be written yet: its form comes with W-03. Leave type out and describe the noun in definition (11 §2).')
-		else if (!NOUN_FIELDS.includes(key)) issues.add('semantic.unknown_field', jsonPointer('', key), `${key} is not a field of this node.`)
+		if (!NOUN_FIELDS.includes(key)) issues.add('semantic.unknown_field', jsonPointer('', key), `${key} is not a field of this node.`)
 	}
+	if (Object.hasOwn(data, 'type')) issues.list.push(...validateNounType(data.type, '/type'))
 	const key = data.key
 	if (key === undefined) issues.add('semantic.required', '/key', 'key is required: the noun\'s English identifier in camelCase, unique in the Workspace (11 §2).')
 	else if (!isNounKey(key)) issues.add('semantic.invalid_key', '/key', `key is camelCase starting with a lowercase letter, ASCII letters and digits only, at most ${MAX_NOUN_KEY_LENGTH} characters, for example orderId (11 §2, D340).`)

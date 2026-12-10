@@ -85,6 +85,11 @@ export type ImpactPolicy = Readonly<{
 	 * 只記來源、不算修改的欄位（D271 的 `derivedFrom`）：不算進 digest，另外記雜湊（`sourceDigest`），diff 標成 `sourceChanged`。
 	 */
 	sourceFields?: readonly string[]
+	/**
+	 * 值的語意改變沿依賴遞移（21 §5〔共識：D330〕，W-03d）：被改的資源（`base` 是比較的基準，沒有時是改之前先查）讓哪些資源遞移地受影響。
+	 * 回傳受影響的資源、造成影響的被改資源和位置；直接引用的一方照常由反向查詢列出。
+	 */
+	dependents?: (head: DerivedIndex, base: DerivedIndex | undefined, sources: ReadonlySet<string>) => readonly Readonly<{ affected: string; file: string; path: string; changed: string; relation: string }>[]
 }>
 
 /** 一個節點在一份索引裡的狀態。 */

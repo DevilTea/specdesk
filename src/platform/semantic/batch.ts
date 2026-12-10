@@ -6,6 +6,9 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
 import { PersistenceError } from '../../persistence/errors'
 import type { BatchOperation, FileNativePersistence, StoredResource } from '../../persistence/file-native'
 import { SEMANTIC_DIRECTORIES } from './collections'
+import { inlineEnumValues } from './expression-format'
+import { convertExpressions, type TakenIds } from './expression-key-view'
+import { ExpressionWorld, type WorldResource } from './expression-world'
 import { lookalikeMessage, markerCount, parseFragmentString } from './fragments'
 import { checkLifecycle } from './lifecycle-check'
 import { validateLifecycleElements, type LifecycleElements } from './lifecycle-elements'
@@ -14,6 +17,7 @@ import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { resolveLifecycleRefsInput } from './lifecycle-refs'
 import { isNameReference, NAME_SOURCE_KINDS, nameMatch, nameTableOf, overlayNameTable, resolveIn } from './names'
 import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
+import { nounTypeElements, nounTypeFromKeyView } from './noun-type'
 import { compareRules, evenRanks, rankBetween, ranksBetween } from './rule-rank'
 import {
 	DERIVED_FROM_FIELD,
@@ -229,6 +233,7 @@ export async function applySemanticBatch(engine: FileNativePersistence, input: S
 	const operations = await batch.resolveLifecycleRefs(resolved.operations, resolved.assigned)
 	for (const [index, operation] of operations.entries()) results.push(await batch.apply(index, operation, resolved.assigned.get(index)))
 	await batch.resolveKeys(resolved.keys)
+	await batch.resolveExpressions()
 	batch.checkLifecycleCount()
 	const writes = await batch.plan(input.expectedRevisions ?? {}, options.conflicted ?? new Set())
 	const resources = await batch.write(writes)
@@ -514,6 +519,8 @@ class Batch {
 	private readonly batchLifecycles = new Map<string, LifecycleElements>()
 	/** 磁碟上所有讀得懂的 Rule（包括已軟刪除的），算位置時才讀，一批最多讀一次。 */
 	private diskRules: ReadonlyMap<string, StoredResource> | undefined
+	/** 這一批 Rule 的 `expression`（key 檢視），整批套用之後才換成存放的形式（{@link resolveExpressions}）。 */
+	private readonly pendingExpressions = new Map<string, { index: number; input: unknown; existing: unknown }>()
 
 	/**
 	 * `aliasOf`：暫時代號配發的 ID → 代號，讓「在建立之前就操作」得到明確的錯誤。`conflicted`：和目標分支衝突中的資源（D230），工具機械地
@@ -531,19 +538,21 @@ class Batch {
 				if (Object.hasOwn(operation.data, 'id'))
 					throw invalid('id cannot be written in a new node.', [{ code: 'semantic.id_assigned_by_caller', path: `${at}/data/id`, message: 'The tool assigns the ID (D134); name the new node with the operation\'s alias instead.' }])
 				let options: SemanticPrepareOptions = {}
+				const data = this.keyViews(index, operation.kind, id, operation.data, undefined)
 				if (operation.kind === 'rule' && !Object.hasOwn(operation.data, 'rank')) {
 					const parent = operation.data[RULE_PARENT_FIELD]
 					// `parent` 寫錯時讓內容檢查報出來（這裡先給一個排序鍵，診斷才不會多一條「rank 是必填」）。
 					options = { rank: isUuidV7(parent) ? await this.rankAt(index, parent, operation.place ?? { last: true }, id, `${at}/place`) : rankBetween(undefined, undefined)! }
 				}
-				const prepared = this.prepare(index, operation.kind, operation.data, undefined, options, path => `${at}/data${path}`)
+				const prepared = this.prepare(index, operation.kind, data, undefined, options, path => `${at}/data${path}`)
 				const working: Working = { kind: operation.kind, id, data: prepared.data, deleted: false, touched: [index], implicit: false, explicit: true, lastFull: { index, mapPath: prepared.mapPath } }
 				this.resources.set(id, working)
 				return { index, op: 'create', kind: operation.kind, id }
 			}
 			case 'update': {
 				const working = this.editable(await this.resolve(operation.id, `${at}/id`), index)
-				const prepared = this.prepare(index, working.kind, operation.data, working, {}, path => `${at}/data${path}`)
+				const data = this.keyViews(index, working.kind, working.id, operation.data, working)
+				const prepared = this.prepare(index, working.kind, data, working, {}, path => `${at}/data${path}`)
 				this.commit(working, index, prepared.data, { index, mapPath: prepared.mapPath })
 				return { index, op: 'update', kind: working.kind, id: working.id }
 			}
@@ -709,7 +718,7 @@ class Batch {
 	async resolveKeys(keys: ReadonlyMap<string, KeyReference>): Promise<void> {
 		if (keys.size === 0) return
 		const disk = await this.engine.withReadLock(() => nameTableOf(this.engine.lookupUnlocked()))
-		const table = overlayNameTable(disk, [...this.resources.values()].filter(working => NAME_SOURCE_KINDS.includes(working.kind)))
+		const table = overlayNameTable(disk, await this.nameOverlay())
 		// 讀不懂的名詞檔（只有繞過服務才會有）可能用了同一個名稱：解析到另一個名詞就是默默挑了一個，所以這時整批拒絕，列出那些檔案。
 		if (table.unreadable.length > 0) {
 			const files = table.unreadable.map(item => `${SEMANTIC_DIRECTORIES[item.kind as SemanticResourceKind] ?? item.kind}/${item.id}.json`)
@@ -738,6 +747,39 @@ class Batch {
 			if (!fragmentSlots(kind, working.data).some(slot => placeholders(slot.value))) continue
 			working.data = mapFragmentSlots(kind, working.data, value => placeholders(value) ? (value as unknown[]).map(swap) : value) as JsonObject
 		}
+	}
+
+	/**
+	 * 疊在名稱表上的這一批的資源（{@link resolveKeys}）：定義名稱的資源（名詞、Rule），`deleted` 是實際上已刪除（Rule 所屬的 Feature 已軟刪除
+	 * 也算，Feature 是這一批的版本優先，和寫入檢查、validate 相同，D341）。這一批改了刪除狀態的 Feature，它底下沒有在這一批裡的 Rule 也疊上。
+	 */
+	private async nameOverlay(): Promise<readonly Readonly<{ kind: string; id: string; data: unknown; deleted: boolean }>[]> {
+		const featureDeleted = async (id: unknown): Promise<boolean> => {
+			if (typeof id !== 'string' || !isUuidV7(id)) return false
+			const working = this.resources.get(id)
+			if (working) return working.kind === 'feature' && working.deleted
+			try { return (await this.engine.collection('feature').read(id))?.deleted === true }
+			catch (error) {
+				if (error instanceof PersistenceError) return false
+				throw error
+			}
+		}
+		const overlay: { kind: string; id: string; data: unknown; deleted: boolean }[] = []
+		for (const working of this.resources.values()) {
+			if (!NAME_SOURCE_KINDS.includes(working.kind)) continue
+			overlay.push({ kind: working.kind, id: working.id, data: working.data, deleted: working.deleted || (working.kind === 'rule' && await featureDeleted(working.data[RULE_PARENT_FIELD])) })
+		}
+		const changedFeatures = [...this.resources.values()].filter(working => working.kind === 'feature' && working.lifecycle !== undefined)
+		if (changedFeatures.length > 0) {
+			this.diskRules ??= await this.readDiskRules()
+			for (const [id, stored] of this.diskRules) {
+				if (this.resources.has(id)) continue
+				const parent = stored.data[RULE_PARENT_FIELD]
+				if (!changedFeatures.some(feature => feature.id === parent)) continue
+				overlay.push({ kind: 'rule', id, data: stored.data, deleted: stored.deleted || await featureDeleted(parent) })
+			}
+		}
+		return overlay
 	}
 
 	/**
@@ -817,6 +859,105 @@ class Batch {
 		}
 		if (issues.length > 0) throw invalid('A Lifecycle reference written as a key does not resolve; nothing was written.', issues)
 		return result
+	}
+
+	/**
+	 * 名詞的 `type`、Rule 的 `expression` 的 key 檢視（W-03d，11 §2「MCP 的 key 檢視」〔推得：D323、D324、D342、D358、D367〕）：
+	 * - 名詞的 `type` 在這裡就換成存放的形式（`noun-type.ts`）：元素照 `id`、同 `key`、同 `value` 對應目前的版本（這一批前面的版本或磁碟上的
+	 *   版本），`unit` 的字串和物件換成正規的物件。
+	 * - Rule 的 `expression` 引用寫名稱，要等整批套用之後才解析（和 `{{ref:<key>}}` 相同）：這裡先拿掉、記下來，`prepare` 檢查其他欄位，
+	 *   {@link resolveExpressions} 再換成存放的形式、放回去、檢查整份內容。
+	 */
+	private keyViews(index: number, kind: SemanticBatchKind, id: string, input: Data, working: Working | undefined): Data {
+		if (kind === 'noun' && isRecord(input) && Object.hasOwn(input, 'type')) {
+			const converted = nounTypeFromKeyView(input.type, working?.data.type, this.generateId)
+			if (converted.issues.length > 0) throw new SemanticBatchError('semantic.invalid_node', `Operation ${index} is refused: the noun type is not valid. Nothing was written.`, converted.issues.map(item => ({ ...item, path: `/operations/${index}/data${item.path}` })))
+			return { ...input, type: converted.type }
+		}
+		if (kind !== 'rule') return input
+		if (!isRecord(input) || !Object.hasOwn(input, 'expression')) {
+			this.pendingExpressions.delete(id)
+			return input
+		}
+		const { expression, ...rest } = input
+		this.pendingExpressions.set(id, { index, input: expression, existing: this.pendingExpressions.get(id)?.existing ?? working?.data.expression })
+		return rest
+	}
+
+	/**
+	 * 這一批 Rule 的 `expression`（key 檢視）換成存放的形式（`expression-key-view.ts`）：名稱在整批套用之後的 Workspace 上解析，引用存 ID；
+	 * 換好之後放回 Rule、照 `prepareSemanticData` 檢查整份內容（包括閉包在這條 Rule 裡的型別檢查）。解析不到、或內容不合法時整批拒絕，
+	 * 位置是 key 檢視裡的位置。
+	 */
+	async resolveExpressions(): Promise<void> {
+		if (this.pendingExpressions.size === 0) return
+		const world = new ExpressionWorld(await this.worldResources())
+		const pending = [...this.pendingExpressions.entries()]
+		const conversions = convertExpressions(pending.map(([rule, item]) => ({ rule, input: item.input, existing: item.existing, path: `/operations/${item.index}/data/expression` })), world, this.generateId, await this.takenIds(world))
+		const issues = conversions.flatMap(conversion => conversion.issues)
+		if (issues.length > 0) throw invalidNode('A formula or predicate of the batch cannot be written as given; nothing was written.', issues)
+		for (const [position, conversion] of conversions.entries()) {
+			const [rule, item] = pending[position]!
+			const working = this.resources.get(rule)
+			if (!working || conversion.expression === undefined) continue
+			const base = `/operations/${item.index}/data`
+			const keyPath = (path: string) => conversion.keyPath(`${base}${path}`).slice(base.length)
+			let prepared: ReturnType<typeof prepareSemanticData>
+			try { prepared = prepareSemanticData('rule', { ...working.data, expression: conversion.expression }, { id: working.id, data: working.data }) }
+			catch (error) {
+				if (!(error instanceof SemanticValidationError)) throw error
+				throw invalidNode(`Operation ${item.index} is refused: ${error.message} Nothing was written.`, error.diagnostics.map(diagnostic => ({ ...diagnostic, path: `${base}${keyPath(diagnostic.path)}` })))
+			}
+			working.data = prepared.data
+			const last = working.lastFull
+			if (last?.index === item.index) working.lastFull = { index: last.index, mapPath: path => keyPath(last.mapPath(path)) }
+		}
+	}
+
+	/**
+	 * 明寫的公式、Predicate 的 `id` 被誰用了（11 §2〔推得：D352、D356〕：唯一範圍是整個 Workspace）：每個集合的資源（包括這一批新建的）、名詞的
+	 * 欄位和 enum 值、公式直接寫的 enum 值，以及別條 Rule 的公式和 Predicate（這一批要改寫 `expression` 的 Rule 不算，它們自己的元素由
+	 * `convertExpressions` 對照）。
+	 */
+	private async takenIds(world: ExpressionWorld): Promise<TakenIds> {
+		const taken = new Map<string, string>()
+		await this.engine.withReadLock(async () => {
+			const lookup = this.engine.lookupUnlocked()
+			for (const kind of lookup.kinds) for (const id of await lookup.ids(kind)) taken.set(id, `the ${kind} ${id}`)
+		})
+		for (const working of this.resources.values()) taken.set(working.id, `the ${working.kind} ${working.id}`)
+		for (const noun of world.nouns()) for (const element of nounTypeElements(noun.type)) taken.set(element.id, `${element.kind === 'field' ? 'a field' : 'an enum value'} of the noun ${noun.id}`)
+		for (const definition of world.definitions()) {
+			if (this.pendingExpressions.has(definition.rule)) continue
+			taken.set(definition.id, `the ${definition.kind} ${definition.element.key} of the Rule ${definition.rule}`)
+		}
+		for (const rule of world.rules()) {
+			if (this.pendingExpressions.has(rule.id)) continue
+			for (const value of inlineEnumValues(rule.data.expression)) taken.set(value.id, `an enum value of the formula ${value.definition}`)
+		}
+		return id => taken.get(id)
+	}
+
+	/** 整批套用之後的名詞、Rule 和 Feature（這一批的版本優先），給公式和 Predicate 的名稱解析用。 */
+	private async worldResources(): Promise<readonly WorldResource[]> {
+		const resources: WorldResource[] = []
+		for (const working of this.resources.values()) if (working.kind === 'noun' || working.kind === 'rule' || working.kind === 'feature') resources.push({ kind: working.kind, id: working.id, deleted: working.deleted, data: working.data })
+		await this.engine.withReadLock(async () => {
+			for (const kind of ['noun', 'rule', 'feature'] as const) {
+				const collection = this.engine.collection(kind)
+				for (const id of await collection.idsUnlocked()) {
+					if (this.resources.has(id)) continue
+					try {
+						const stored = await collection.readUnlocked(id)
+						if (stored) resources.push({ kind, id, deleted: stored.deleted, data: stored.data })
+					}
+					catch (error) {
+						if (!(error instanceof PersistenceError)) throw error
+					}
+				}
+			}
+		})
+		return resources
 	}
 
 	/** 這一批改到的 Lifecycle 不超過 {@link MAX_SEMANTIC_BATCH_LIFECYCLES} 份；在交給儲存引擎（跑 `define()`）之前檢查。 */
@@ -1026,4 +1167,8 @@ class Batch {
 
 function invalid(message: string, diagnostics: readonly Diagnostic[]): SemanticBatchError {
 	return new SemanticBatchError('semantic.invalid_batch', message, diagnostics)
+}
+
+function invalidNode(message: string, diagnostics: readonly Diagnostic[]): SemanticBatchError {
+	return new SemanticBatchError('semantic.invalid_node', message, diagnostics)
 }

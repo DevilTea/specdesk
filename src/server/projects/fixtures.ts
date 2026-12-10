@@ -3,7 +3,8 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import type { Diagnostic, JsonObject, JsonValue } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { FileNativePersistence, StoredResource } from '../../persistence/file-native'
-import { FIXTURE_DIRECTORY, FIXTURE_RESOURCE_KIND, FixtureValidationError } from '../../platform/fixtures/fixture'
+import { FIXTURE_DIRECTORY, FIXTURE_NOUN_FIELD, FIXTURE_RESOURCE_KIND, FixtureValidationError } from '../../platform/fixtures/fixture'
+import { nameTableOf, resolveIn, resolveName } from '../../platform/semantic/names'
 import type { ProjectActor } from '../../platform/projects/service'
 import { SEMANTIC_DIRECTORIES } from '../../platform/semantic/collections'
 import { scenarioFixtureRefs } from '../../platform/semantic/schema'
@@ -19,6 +20,9 @@ import type { ChangeSetReader, ChangeSetService, ChangeSetView, WriteContext } f
  * - **內容檢查**在儲存引擎的集合裡（`src/platform/fixtures/fixture.ts`），不通過時整次寫入不算，回 `fixture.invalid` 和每一項診斷。
  * - **修改**：`name`、`value` 至少帶一個，沒帶的沿用目前的內容；修改、軟刪除、復原都要帶讀到的 `expectedRevision`。D230：衝突中的
  *   範例資料在 worktree 裡是目標分支的版本，沒帶或帶我方的舊 revision 都回衝突的說明。
+ * - **以名詞當型別**（W-03d，19 §4〔推得：D324、D333〕）：`noun` 寫名詞的 `key`（不分大小寫，只看沒有刪除的名詞，D341）或內部 ID，存 ID；
+ *   名稱找不到、同名的超過一個或不是名詞時拒絕（`fixture.invalid_input`）。修改時 `noun: null` 拿掉型別。值符不符合名詞是 validate 的 error，
+ *   不在寫入時檢查（D333）。
  * - **讀取**：所有成員都能讀（D122）。列表不含 `value`（可能很大），已軟刪除的預設不列出（D58）；讀一份時附上 `value` 和引用它的
  *   Scenario（D142：範例資料顯示 JSON 和被誰引用；已軟刪除的 Scenario 不列）。
  */
@@ -59,7 +63,8 @@ export type FixtureView = Readonly<{ id: string; name: string; revision: string;
 
 /** 讀一份範例資料：內容和引用它的 Scenario。 */
 export type FixtureRead = Readonly<{
-	fixture: FixtureView & Readonly<{ value: JsonValue }>
+	/** `noun` 是它當型別的名詞（W-03d）：ID，和名稱寫回會解析回同一個名詞時的 `key`（不存在、已刪除、同名的有好幾個時沒有 `key`）。 */
+	fixture: FixtureView & Readonly<{ value: JsonValue; noun?: Readonly<{ id: string; key?: string }> }>
 	/** 引用它的 Scenario（沒有軟刪除的），`path` 是 Scenario 檔案裡的 JSON pointer。 */
 	referencedBy: readonly Readonly<{ kind: 'scenario'; id: string; file: string; path: string }>[]
 	/** 找引用時略過的、讀不懂的 Scenario 檔案（`path` 是 Workspace 裡的路徑）。 */
@@ -68,7 +73,7 @@ export type FixtureRead = Readonly<{
 
 export type FixtureWriteOutcome = Readonly<{ written: boolean; changeSet: ChangeSetView; fixture: FixtureView }>
 
-export type FixtureCreateInput = Readonly<{ name?: unknown; value?: unknown }>
+export type FixtureCreateInput = Readonly<{ name?: unknown; value?: unknown; noun?: unknown }>
 export type FixtureUpdateInput = FixtureCreateInput & Readonly<{ expectedRevision?: unknown }>
 export type FixtureRevisionInput = Readonly<{ expectedRevision?: unknown }>
 
@@ -85,12 +90,24 @@ function viewOf(stored: StoredResource): FixtureView {
 	return Object.freeze({ id: stored.id, name: typeof stored.data.name === 'string' ? stored.data.name : '', revision: stored.revision, deleted: stored.deleted })
 }
 
-/** 呼叫端寫了的欄位（`undefined` 當成沒寫，JSON 本來就沒有 `undefined`）。 */
+/** 呼叫端寫了的欄位（`undefined` 當成沒寫，JSON 本來就沒有 `undefined`）；`noun` 另外解析（{@link nounId}）。 */
 function content(input: FixtureCreateInput): JsonObject {
 	return {
 		...(input.name !== undefined ? { name: input.name as JsonValue } : {}),
 		...(input.value !== undefined ? { value: input.value as JsonValue } : {}),
 	}
+}
+
+/** `noun` 的寫法（名詞的 `key` 或內部 ID）換成名詞 ID；名稱解析只看沒有刪除的名詞（D341），找不到、有歧義或不是名詞時拒絕。 */
+async function nounId(engine: FileNativePersistence, raw: unknown): Promise<string> {
+	if (typeof raw !== 'string' || raw === '') throw new FixtureError('fixture.invalid_input', 'noun is the key or the internal ID of the noun this example data is typed by (19 §4).')
+	if (isUuidV7(raw)) return raw
+	const table = await engine.withReadLock(() => nameTableOf(engine.lookupUnlocked()))
+	const found = resolveIn(table, raw)
+	if (found.status === 'found' && found.kind === 'noun') return found.id
+	if (found.status === 'ambiguous') throw new FixtureError('fixture.invalid_input', `${raw} names more than one live definition (${found.matches.map(item => `${item.kind} ${item.id}`).join(', ')}); write the noun's ID (D324, D341).`)
+	if (found.status === 'found') throw new FixtureError('fixture.invalid_input', `${raw} names the ${found.kind} ${found.id}; example data is typed by a noun (19 §4).`)
+	throw new FixtureError('fixture.invalid_input', `${raw} is not the key of a live noun in this change set${found.deleted.length > 0 ? ` (deleted: ${found.deleted.map(item => item.id).join(', ')}; a deleted noun holds no name, D341)` : ''}.`)
 }
 
 function inConflict(id: string, context: WriteContext): boolean {
@@ -154,7 +171,8 @@ export function createFixtureService(options: Readonly<{ changeSets: () => Chang
 
 	async function create(idOrSlug: string, changeSetId: string, input: FixtureCreateInput, actor: ProjectActor): Promise<FixtureWriteOutcome> {
 		return write(idOrSlug, changeSetId, actor, '(new)', async (engine) => {
-			const { id } = await engine.collection(FIXTURE_RESOURCE_KIND).create(content(input))
+			const data = { ...content(input), ...(input.noun !== undefined && input.noun !== null ? { [FIXTURE_NOUN_FIELD]: await nounId(engine, input.noun) } : {}) }
+			const { id } = await engine.collection(FIXTURE_RESOURCE_KIND).create(data)
 			return readStored(engine, id)
 		})
 	}
@@ -164,9 +182,12 @@ export function createFixtureService(options: Readonly<{ changeSets: () => Chang
 			const id = requireId(fixtureId)
 			const expectedRevision = requireRevision(input.expectedRevision, id, context)
 			const changes = content(input)
-			if (Object.keys(changes).length === 0) throw new FixtureError('fixture.invalid_input', 'Pass name, value or both; what is left out stays as it is.')
+			if (Object.keys(changes).length === 0 && input.noun === undefined) throw new FixtureError('fixture.invalid_input', 'Pass name, value, noun or several of them; what is left out stays as it is.')
 			const current = await readStored(engine, id)
-			const result = await engine.collection(FIXTURE_RESOURCE_KIND).update({ id, expectedRevision, data: { ...current.data, ...changes } })
+			const data: JsonObject = { ...current.data, ...changes }
+			if (input.noun === null) delete data[FIXTURE_NOUN_FIELD]
+			else if (input.noun !== undefined) data[FIXTURE_NOUN_FIELD] = await nounId(engine, input.noun)
+			const result = await engine.collection(FIXTURE_RESOURCE_KIND).update({ id, expectedRevision, data })
 			if (!result.ok) throw conflict(id, context)
 			return readStored(engine, id)
 		})
@@ -233,7 +254,22 @@ export function createFixtureService(options: Readonly<{ changeSets: () => Chang
 					if (target === fixtureId) referencedBy.push({ kind: 'scenario', id, file, path: `/fixtures/${index}` })
 				}
 			}
-			return { fixture: { ...viewOf(stored), value: stored.data.value ?? null }, referencedBy, diagnostics }
+			const typedBy = typeof stored.data[FIXTURE_NOUN_FIELD] === 'string' ? stored.data[FIXTURE_NOUN_FIELD] : undefined
+			let nounKey: string | undefined
+			if (typedBy !== undefined) {
+				try {
+					const noun = await source.collection('noun').read(typedBy)
+					// 名稱寫回時會解析回同一個名詞才給 `key`（已刪除、同名的有好幾個時不給，11 §2〔推得：D324、D341〕）。
+					if (noun && typeof noun.data.key === 'string') {
+						const resolved = await resolveName(source, noun.data.key)
+						if (resolved.status === 'found' && resolved.id === typedBy) nounKey = noun.data.key
+					}
+				}
+				catch (error) {
+					if (!(error instanceof PersistenceError)) throw error
+				}
+			}
+			return { fixture: { ...viewOf(stored), value: stored.data.value ?? null, ...(typedBy !== undefined ? { noun: { id: typedBy, ...(nounKey ? { key: nounKey } : {}) } } : {}) }, referencedBy, diagnostics }
 		}))
 	}
 

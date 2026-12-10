@@ -2,21 +2,22 @@ import type { Diagnostic, JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { ResourceLookup, StoredResource } from '../../persistence/file-native'
 import type { ContributedName } from '../derived-index/index'
+import { ruleDefinitions } from './expression-format'
 import type { SemanticSource } from './nodes'
-import { isNounKey, MAX_NOUN_KEY_LENGTH } from './schema'
+import { isNounKey, MAX_NOUN_KEY_LENGTH, RULE_PARENT_FIELD } from './schema'
 
 /**
  * Workspace 的名稱空間（F-02；11 §2「名詞、公式和 Predicate」〔共識：D324、D341〕〔推得：D255、D324〕）。
  *
- * - **範圍**：整個 Workspace 一個名稱空間。F-02 只有名詞的 `key`；W-03d 加上公式、Predicate、決策表的名稱，在 {@link NAME_SOURCES}
- *   登記持有它們的資源（內嵌的定義用自己的 ID），這裡的檢查、衍生索引的名稱索引和 `validate` 不用改。Lifecycle 元素的 `key`、Feature 的
- *   title 不在裡面（11 §2〔推得：D323、D324〕）。
+ * - **範圍**：整個 Workspace 一個名稱空間：名詞的 `key`（F-02），以及 Rule 的公式和 Predicate 的 `key`（W-03d；內嵌的定義用自己的元素 ID，
+ *   {@link definedNames}）。決策表的名稱在 W-03e 加上。Lifecycle 元素的 `key`、Feature 的 title 不在裡面（11 §2〔推得：D323、D324〕）。
  * - **比對**：`key` 照寫的大小寫存，重複的判斷用 ASCII 小寫（{@link nameMatch}，D341）。`key` 只能是 ASCII 英文字母和數字
  *   （`schema.ts`），所以不會有 Unicode 大小寫轉換的差異（例如 Kelvin 符號）。
  * - **已軟刪除的定義不佔名稱**（D341）：寫入時的檢查、`validate` 和名稱的解析都只看沒有刪除的定義，而且三處都用「實際上已刪除」：資源
  *   自己帶刪除標記，或 {@link NameSource.parent} 指向的上層已軟刪除（和衍生索引的 `IndexedNode.deleted` 相同，11 §2〔推得：D58、D321〕）。
- *   F-02 的名詞沒有上層；W-03d 把名稱放到 Rule 上之後，Feature 的復原、Rule 從已刪除的 Feature 搬出來，也會讓名稱重新算數，那兩條寫入
- *   路徑也要經過 D341 的撞名檢查（docs/plan/phase-1.md 的 W-03d 驗收）。
+ *   名詞沒有上層；Rule 的上層是所屬的 Feature。Feature 的復原（{@link restoredFeatureNameCollisions}）、Rule 從已刪除的 Feature 搬出來
+ *   （{@link newNameCollisions}：改寫前實際上已刪除、改寫後不是時，全部名稱都算新加的）也會讓名稱重新算數，兩條寫入路徑都經過 D341 的撞名
+ *   檢查（docs/plan/phase-1.md 的 W-03d 驗收第 3 點）。
  * - **寫入時拒絕新加的重複**（D324；〔推得：D255、D324〕）：這次寫入新加進來的名稱（新建，或比對用的名稱改了）和變更集裡另一個沒有
  *   刪除的定義同名時拒絕（`semantic.name_duplicate`），看的是整批寫入之後的狀態（同一批的其他操作，不論前後）。變更集裡已經存在的
  *   重複（例如同步帶進來的）不擋其他寫入，也不擋只改其他欄位、或只改大小寫的寫入：它們沒有新加名稱。
@@ -33,8 +34,14 @@ import { isNounKey, MAX_NOUN_KEY_LENGTH } from './schema'
 /** 定義名稱的一種資源：它的種類，以及它跟著哪個上層一起算已刪除（沒有上層時不寫）。 */
 export type NameSource = Readonly<{ kind: string; parent?: (data: JsonObject) => Readonly<{ id: string; kinds: readonly string[] }> | undefined }>
 
-/** 定義名稱的語意節點種類（F-02 只有名詞；W-03d 加上持有公式、Predicate、決策表的 Rule，上層是 Feature）。 */
-export const NAME_SOURCES: readonly NameSource[] = Object.freeze([Object.freeze({ kind: 'noun' })])
+/** Rule 的上層：所屬的 Feature（11 §2〔推得：D58、D321〕）。 */
+function ruleParent(data: JsonObject): Readonly<{ id: string; kinds: readonly string[] }> | undefined {
+	const parent = data[RULE_PARENT_FIELD]
+	return typeof parent === 'string' ? { id: parent, kinds: ['feature'] } : undefined
+}
+
+/** 定義名稱的語意節點種類：名詞（F-02），以及持有公式、Predicate 的 Rule（W-03d，上層是 Feature）。 */
+export const NAME_SOURCES: readonly NameSource[] = Object.freeze([Object.freeze({ kind: 'noun' }), Object.freeze({ kind: 'rule', parent: ruleParent })])
 export const NAME_SOURCE_KINDS: readonly string[] = Object.freeze(NAME_SOURCES.map(source => source.kind))
 
 /** 比對用的名稱：ASCII 小寫（D341）。只轉 A–Z，其他字元不動。 */
@@ -50,9 +57,14 @@ export function isNameReference(value: string): boolean {
 	return value.length <= MAX_NOUN_KEY_LENGTH && /^[A-Za-z][A-Za-z0-9]*$/u.test(value)
 }
 
-/** 一份內容定義的名稱（`key` 格式不對的不算：那是內容本身的錯誤，由 schema 診斷擋）。 */
+/**
+ * 一份內容定義的名稱（`key` 格式不對的不算：那是內容本身的錯誤，由 schema 診斷擋）：名詞是它自己的 `key`；Rule 是公式和 Predicate 的 `key`，
+ * `id` 是元素 ID、`kind` 是 `formula`、`predicate`。
+ */
 export function definedNames(kind: string, id: string, data: unknown): readonly ContributedName[] {
-	if (kind !== 'noun' || typeof data !== 'object' || data === null) return []
+	if (typeof data !== 'object' || data === null) return []
+	if (kind === 'rule') return ruleDefinitions((data as Readonly<Record<string, unknown>>).expression).filter(item => isNounKey(item.key)).map(item => ({ id: item.id, kind: item.kind, key: item.key, match: nameMatch(item.key), path: `${item.path}/key` }))
+	if (kind !== 'noun') return []
 	const key = (data as Readonly<Record<string, unknown>>).key
 	return isNounKey(key) ? [{ id, kind, key, match: nameMatch(key), path: '/key' }] : []
 }
@@ -63,6 +75,8 @@ export type NameEntry = Readonly<{ id: string; kind: string; key: string; resour
 /** 一次寫入或讀取看到的名稱空間：比對用的名稱 → 定義（包括實際上已刪除的）。`unreadable` 是讀不懂、略過的資源檔。 */
 export type NameTable = Readonly<{
 	get(match: string): readonly NameEntry[]
+	/** 用定義 ID 找（包括實際上已刪除的）；同一個 ID 有好幾份時取第一份。 */
+	byId(id: string): NameEntry | undefined
 	unreadable: readonly Readonly<{ kind: string; id: string }>[]
 }>
 
@@ -155,7 +169,9 @@ export async function buildNameTable(reader: NameReader, sources: readonly NameS
 			}
 		}
 	}
-	return Object.freeze({ get: (match: string) => byMatch.get(match) ?? [], unreadable })
+	const ids = new Map<string, NameEntry>()
+	for (const list of byMatch.values()) for (const entry of list) if (!ids.has(entry.id)) ids.set(entry.id, entry)
+	return Object.freeze({ get: (match: string) => byMatch.get(match) ?? [], byId: (id: string) => ids.get(id), unreadable })
 }
 
 /** 一次寫入（批次寫入是整批，共用同一份 {@link ResourceLookup}）的名稱表，只建一次。 */
@@ -169,8 +185,8 @@ export function nameTableOf(lookup: ResourceLookup): Promise<NameTable> {
 
 /**
  * 在名稱表上疊上一批還沒寫進磁碟的資源（F-03：批次寫入在整批套用之後解析 `{{ref:<key>}}`，`batch.ts`）：這些資源在表裡原本的名稱
- * 拿掉，換成它們現在的內容定義的名稱；`deleted` 是資源自己的刪除標記（F-02 的名詞沒有上層；W-03d 加上帶上層的定義時，這裡也要照
- * {@link NameSource.parent} 算實際上已刪除）。
+ * 拿掉，換成它們現在的內容定義的名稱；`deleted` 是實際上已刪除（呼叫端照 {@link NameSource.parent} 算：Rule 所屬的 Feature 已軟刪除時也算，
+ * 寫入檢查、validate 和名稱解析用同一個語意）。上層在這一批裡改了刪除狀態時，表裡那個上層的其他 Rule 也要疊上（呼叫端給）。
  */
 export function overlayNameTable(table: NameTable, resources: readonly Readonly<{ kind: string; id: string; data: unknown; deleted: boolean }>[]): NameTable {
 	if (resources.length === 0) return table
@@ -184,8 +200,14 @@ export function overlayNameTable(table: NameTable, resources: readonly Readonly<
 			else added.set(name.match, [entry])
 		}
 	}
+	const addedIds = new Map<string, NameEntry>()
+	for (const list of added.values()) for (const entry of list) if (!addedIds.has(entry.id)) addedIds.set(entry.id, entry)
 	return Object.freeze({
 		get: (match: string) => [...table.get(match).filter(entry => !replaced.has(entry.resource)), ...(added.get(match) ?? [])],
+		byId: (id: string) => addedIds.get(id) ?? (() => {
+			const entry = table.byId(id)
+			return entry && !replaced.has(entry.resource) ? entry : undefined
+		})(),
 		unreadable: table.unreadable.filter(item => !replaced.has(item.id)),
 	})
 }
@@ -219,15 +241,17 @@ async function effectivelyDeleted(lookup: ResourceLookup, kind: string, data: Js
 
 /**
  * 寫入時的名稱檢查（集合的 `validate`，`collections.ts`）：這次寫入新加進來、和另一個沒有刪除的定義同名的名稱，每個一筆診斷。
- * 寫入的資源本身實際上已刪除時（工具機械地改寫已刪除的資源，或上層已軟刪除）不檢查：已刪除的定義不佔名稱。
+ * 寫入的資源本身實際上已刪除時（工具機械地改寫已刪除的資源，或上層已軟刪除）不檢查：已刪除的定義不佔名稱。改寫前實際上已刪除、改寫後
+ * 不是時（Rule 從已軟刪除的 Feature 搬到沒有刪除的 Feature），它的名稱重新算數，全部都算新加的（D341；W-03d 驗收第 3 點）。
  */
 export async function newNameCollisions(lookup: ResourceLookup, input: Readonly<{ kind: string; id: string; data: unknown; previous?: unknown }>): Promise<readonly Diagnostic[]> {
 	const names = definedNames(input.kind, input.id, input.data)
 	if (names.length === 0) return []
-	const before = new Set(definedNames(input.kind, input.id, input.previous).map(name => `${name.id}\0${name.match}`))
+	const self = await lookup.read(input.kind, input.id)
+	const revived = input.previous !== undefined && await effectivelyDeleted(lookup, input.kind, input.previous as JsonObject, false)
+	const before = new Set(revived ? [] : definedNames(input.kind, input.id, input.previous).map(name => `${name.id}\0${name.match}`))
 	const added = names.filter(name => !before.has(`${name.id}\0${name.match}`))
 	if (added.length === 0) return []
-	const self = await lookup.read(input.kind, input.id)
 	if (await effectivelyDeleted(lookup, input.kind, input.data as JsonObject, self?.deleted === true)) return []
 	const table = await nameTableOf(lookup)
 	const issues: Diagnostic[] = []
@@ -257,13 +281,40 @@ export async function restoredNameCollisions(lookup: ResourceLookup, input: Read
 	return issues
 }
 
+/**
+ * Feature 復原時的名稱檢查（Feature 集合的 `validateRestore`，`collections.ts`）：它底下沒有自己帶刪除標記的 Rule 跟著回來（11 §2
+ * 〔推得：D58、D321〕），那些 Rule 的公式和 Predicate 的名稱重新算數；和另一個沒有刪除的定義同名時拒絕復原（D341；W-03d 驗收第 3 點）。
+ * 一起回來的兩條 Rule 彼此同名也拒絕。
+ */
+export async function restoredFeatureNameCollisions(lookup: ResourceLookup, featureId: string): Promise<readonly Diagnostic[]> {
+	if (!lookup.kinds.includes('rule')) return []
+	const table = await nameTableOf(lookup)
+	const issues: Diagnostic[] = []
+	for (const id of await lookup.ids('rule')) {
+		let stored: StoredResource | undefined
+		try { stored = await lookup.read('rule', id) }
+		catch (error) {
+			if (error instanceof PersistenceError) continue
+			throw error
+		}
+		if (!stored || stored.deleted || stored.data[RULE_PARENT_FIELD] !== featureId) continue
+		for (const name of definedNames('rule', id, stored.data)) {
+			const others = table.get(name.match).filter(other => other.id !== name.id && !other.deleted)
+			if (others.length === 0) continue
+			issues.push({ code: 'semantic.name_duplicate', path: '', message: `Restoring the feature ${featureId} brings back its Rule ${id}, whose ${name.kind} ${name.id} is named ${name.key}, which ${describe(others)} uses now; a deleted definition does not hold its name. Rename ${others.length === 1 ? 'that one' : 'those'} first (or keep the Feature deleted), then restore (D341).` })
+		}
+	}
+	return issues
+}
+
 function describe(others: readonly NameEntry[]): string {
 	return others.map(other => `the ${other.kind} ${other.id} (${other.key})`).join(', ')
 }
 
 /** 名稱解析的結果（{@link resolveName}）。 */
 export type NameResolution =
-	| Readonly<{ status: 'found'; kind: string; id: string; key: string }>
+	/** `resource` 是持有定義的資源（名詞是自己，公式和 Predicate 是 Rule）。 */
+	| Readonly<{ status: 'found'; kind: string; id: string; key: string; resource: string }>
 	/** 同名的沒有刪除的定義超過一個（同步帶進來的重複，validate 會報 error）：不替呼叫端挑一個。 */
 	| Readonly<{ status: 'ambiguous'; matches: readonly Readonly<{ kind: string; id: string; key: string }>[] }>
 	/** 沒有沒刪除的定義用這個名稱；`deleted` 是用這個名稱的實際上已刪除的定義（只給提示，不會解析到它們）。 */
@@ -273,9 +324,9 @@ export type NameResolution =
 export function resolveIn(table: NameTable, key: string): NameResolution {
 	const entries = table.get(nameMatch(key))
 	const pick = (entry: NameEntry) => ({ kind: entry.kind, id: entry.id, key: entry.key })
-	const live = entries.filter(entry => !entry.deleted).map(pick)
-	if (live.length === 1) return { status: 'found', ...live[0]! }
-	if (live.length > 1) return { status: 'ambiguous', matches: live }
+	const live = entries.filter(entry => !entry.deleted)
+	if (live.length === 1) return { status: 'found', ...pick(live[0]!), resource: live[0]!.resource }
+	if (live.length > 1) return { status: 'ambiguous', matches: live.map(pick) }
 	return { status: 'missing', deleted: entries.filter(entry => entry.deleted).map(pick) }
 }
 
@@ -284,8 +335,8 @@ export function resolveIn(table: NameTable, key: string): NameResolution {
  * 11 §2〔推得：D324、D341〕）。同名的沒有刪除的定義超過一個時回 `ambiguous`，不替呼叫端挑。讀不懂的檔案略過，記進 `skipped`。
  * 要解析好幾個名稱時，先建一張表（{@link sourceNameTable}）再用 {@link resolveIn}。
  */
-export async function resolveName(source: SemanticSource, key: string, skipped: string[] = []): Promise<NameResolution> {
+export async function resolveName(source: SemanticSource, key: string, skipped: Readonly<{ kind: string; id: string }>[] = []): Promise<NameResolution> {
 	const table = await sourceNameTable(source)
-	for (const item of table.unreadable) skipped.push(item.id)
+	for (const item of table.unreadable) skipped.push(item)
 	return resolveIn(table, key)
 }

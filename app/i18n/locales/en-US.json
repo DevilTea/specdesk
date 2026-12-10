@@ -559,11 +559,17 @@
       "constrains_own_parent": "A Rule's constrains cannot name its own Feature; it already constrains that Feature.",
       "constrains_self": "A Rule's constrains cannot name the Rule itself.",
       "rank_conflicted": "Placing this Rule needs new order keys for a Rule that conflicts with the target branch. Resolve that conflict first, then place the Rule.",
-      "name_duplicate": "Another noun that is not deleted already uses this name (letter case does not count). Pick another name; to restore a deleted noun, rename the noun that uses its name first.",
-      "name_ambiguous": "This name belongs to more than one noun that is not deleted, so it is unclear which one is meant. Read it by ID and rename the duplicates.",
-      "noun_type_not_supported": "A noun type cannot be written yet. Leave the type out and describe the noun in its definition.",
+      "name_duplicate": "Another definition that is not deleted (a noun, formula or predicate) already uses this name (letter case does not count). Pick another name; to restore a deleted definition, rename the one that uses its name first.",
+      "name_ambiguous": "This name belongs to more than one definition that is not deleted, so it is unclear which one is meant. Read it by ID and rename the duplicates.",
       "step_value_not_supported": "A step cannot hold a value from an examples table yet. Write the step as text and noun references.",
-      "invalid_key": "A noun key is camelCase starting with a lowercase letter, with English letters and digits only."
+      "invalid_key": "A noun key is camelCase starting with a lowercase letter, with English letters and digits only.",
+      "noun_type_invalid": "The noun type is not valid: check its kind, range, scale, unit, fields and enum values.",
+      "element_id_duplicate": "The same element ID is in two places. Give one of them a new ID before merging.",
+      "expression_invalid": "A formula or predicate is not valid: check its shape, types, currencies, units and references.",
+      "expression_properties_not_supported": "Authored properties cannot be written yet. Leave properties out.",
+      "expression_ref_unresolved": "A name in a formula or predicate does not match a definition that is not deleted. Check the name, or create the definition first.",
+      "expression_ref_ambiguous": "A name in a formula or predicate matches more than one definition. Write its ID, or rename the duplicates.",
+      "invalid_query": "The formulas, predicates or nouns asked for cannot be found by that name."
     },
     "gherkin": {
       "unsupported_language": "The keyword language is not an official Gherkin language code (for example en or zh-TW).",
@@ -650,10 +656,19 @@
       "state_missing": "An anchor names a state or member that the Lifecycle does not have.",
       "not_condition_event": "A condition anchor names an event that is not marked as a condition event."
     },
+    "expression": {
+      "reference_kind": "A formula or predicate refers to something of the wrong kind, such as a noun without a type or a list where a single value is needed.",
+      "reference_missing": "A formula or predicate refers to a field or enum value that does not exist.",
+      "reference_deleted": "A formula or predicate refers to something that is deleted.",
+      "limit": "A formula or predicate is too large to check, so it was not checked.",
+      "composition_invalid": "Formulas, predicates and nouns do not fit together: their types, currencies, units or scales differ, or they refer to each other in a cycle.",
+      "reference_unresolved": "A formula or predicate has a reference that cannot be resolved, so it cannot be computed.",
+      "input_unexpected": "A value was given for a noun that these formulas and predicates do not read."
+    },
     "validation": {
       "unreadable_resource": "A Workspace file cannot be read; it was changed outside specdesk.",
       "duplicate_id": "The same internal ID is in two places. Remove one copy.",
-      "name_duplicate": "Two nouns that are not deleted have the same name (letter case does not count). Rename one of them before merging.",
+      "name_duplicate": "Two definitions that are not deleted (nouns, formulas or predicates) have the same name (letter case does not count). Rename one of them before merging.",
       "target_missing": "The reference names a target that does not exist. Fix or remove it before merging.",
       "target_kind": "The reference names a target of a kind this relation does not allow.",
       "target_deleted": "The reference names a deleted target.",
@@ -665,7 +680,7 @@
     "fixture": {
       "deleted": "This example dataset is deleted. Restore it first.",
       "invalid": "The example dataset is not valid; nothing was written.",
-      "invalid_input": "Pass the revision you read before the change, and the name, the value or both.",
+      "invalid_input": "Pass the revision you read before the change, and the name, the value, the noun or several of them.",
       "invalid_name": "The name of example data must be one line of 1 to 200 characters, without leading or trailing spaces.",
       "invalid_value": "The value of example data must be JSON.",
       "not_deleted": "This example dataset is not deleted.",
@@ -674,9 +689,12 @@
       "revision_conflict": "This example dataset changed after you read it. Reload and try again.",
       "too_deep": "The value of example data nests too deeply.",
       "too_large": "The example data would be stored as too large a file; deeply nested values grow most, so make it smaller or flatter.",
-      "unknown_field": "Example data has only a name and a value; it belongs to no Partition.",
+      "unknown_field": "Example data has only a name, a value and a noun; it belongs to no Partition.",
       "unreadable": "This example dataset was changed outside specdesk and cannot be read.",
-      "unreadable_resource": "A file was changed outside specdesk and cannot be read, so it was left out."
+      "unreadable_resource": "A file was changed outside specdesk and cannot be read, so it was left out.",
+      "invalid_noun": "The noun of example data is the internal ID of a noun.",
+      "noun_kind": "Example data is typed by a noun that has no type.",
+      "value_mismatch": "The value of example data does not fit its noun."
     },
     "topic": {
       "deleted": "This topic is deleted. Restore it first.",
@@ -737,6 +755,7 @@
     "derived": "There is a problem with the test paths derived from a Lifecycle.",
     "coverage": "Test-basis coverage has a gap.",
     "anchor": "There is a problem with an anchor.",
+    "expression": "There is a problem with a formula or predicate.",
     "validation": "Validation found a problem.",
     "fixture": "The example data could not be changed.",
     "topic": "The topic could not be changed."

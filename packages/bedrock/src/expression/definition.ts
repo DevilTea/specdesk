@@ -9,8 +9,10 @@ import { diagnostic, readLimits, readShape } from './shape'
 export type StaticType
 	= | { kind: 'boolean' }
 		| { kind: 'number', integer: boolean, scale: number, currency?: string, unit?: Unit }
-		| { kind: 'enum', values: readonly string[] }
+		/** `branches`：`if` 合起來的 enum 時，每一支（巢狀的 `if` 展開）的值；比較時每一支分別和另一邊檢查。 */
+		| { kind: 'enum', values: readonly string[], branches?: readonly (readonly string[])[] }
 type NumberType = Extract<StaticType, { kind: 'number' }>
+type EnumType = Extract<StaticType, { kind: 'enum' }>
 
 declare const validatedBrand: unique symbol
 /** 驗證過的 definition 的 handle；只有 `defineExpression` 能產生。 */
@@ -130,8 +132,10 @@ function merge(a: StaticType, b: StaticType, path: SourcePath, context: Context)
 			return undefined
 		return withUnit({ kind: 'number', integer: a.integer && b.integer, scale: Math.max(a.scale, b.scale), ...(a.currency ? { currency: a.currency } : {}) }, a.unit)
 	}
-	if (a.kind === 'enum' && b.kind === 'enum')
-		return { kind: 'enum', values: [...new Set([...a.values, ...b.values])] }
+	if (a.kind === 'enum' && b.kind === 'enum') {
+		// if 的兩支一律取聯集，不在 if 報錯（由公式宣告的型別檢查）；記下每一支，比較時每一支分別和另一邊檢查。
+		return { kind: 'enum', values: [...new Set([...a.values, ...b.values])], branches: [...branchesOf(a), ...branchesOf(b)] }
+	}
 	if (a.kind === 'boolean' && b.kind === 'boolean')
 		return a
 	context.issues.push(diagnostic('TYPE_MISMATCH', path, `Cannot combine ${describe(a)} with ${describe(b)}`))
@@ -251,9 +255,35 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 	}
 }
 
+/** 一個 enum 型別的每一支：`if` 合起來的是它記下的每一支，其他的是它自己。 */
+function branchesOf(type: EnumType): readonly (readonly string[])[] {
+	return type.branches ?? [type.values]
+}
+
+/**
+ * enum 的比較（`eq`、`neq`、`in` 的每個選項）：兩邊的值要有交集，沒有交集時比較的結果永遠相同，是型別錯誤（enum 字面值的型別就是它那一個
+ * 值）。一邊是 `if` 時，每一支分別和另一邊檢查（巢狀的 `if` 已經展開）。
+ */
+function overlapping(a: EnumType, b: EnumType, path: SourcePath, context: Context): boolean {
+	const disjoint = (values: readonly string[], other: readonly string[]) => !values.some(value => other.includes(value))
+	// 兩邊都不是 if 時就是兩邊比；是 if 的一邊逐支和另一邊（整個）比。
+	const failures = (a.branches || !b.branches ? branchesOf(a) : [])
+		.filter(values => disjoint(values, b.values))
+		.map(values => [values, b.values] as const)
+	if (b.branches) {
+		failures.push(...b.branches.filter(values => disjoint(values, a.values))
+			.map(values => [values, a.values] as const))
+	}
+	for (const [values, other] of failures)
+		context.issues.push(diagnostic('TYPE_MISMATCH', path, `No value of enum {${values.join(', ')}} is a value of enum {${other.join(', ')}}`))
+	return failures.length === 0
+}
+
 function comparable(a: StaticType, b: StaticType, ordered: boolean, path: SourcePath, context: Context): boolean {
 	if (a.kind === 'number' && b.kind === 'number')
 		return sameDimension(a, b, path, context)
+	if (!ordered && a.kind === 'enum' && b.kind === 'enum')
+		return overlapping(a, b, path, context)
 	if (!ordered && a.kind === b.kind)
 		return true
 	context.issues.push(diagnostic('TYPE_MISMATCH', path, ordered ? `Cannot order ${describe(a)} and ${describe(b)}` : `Cannot compare ${describe(a)} with ${describe(b)}`))

@@ -70,7 +70,10 @@ export function computeImpact(head: DerivedIndex, sources: Iterable<string>, pol
 	}
 	const sourceIds = new Set(sources)
 	for (const source of sourceIds) {
-		for (const reference of head.referencesTo(source)) {
+		// 引用這個資源本身、或它裡面的內嵌元素（公式、Predicate、名詞的欄位和 enum 值，W-03d：節點粒度是資源，D147、D321）的一方。
+		const targets = [source, ...head.elementsIn(source).map(element => element.id), ...(base?.elementsIn(source) ?? []).map(element => element.id)]
+		const references = [...new Set(targets)].flatMap(target => head.referencesTo(target))
+		for (const reference of references) {
 			if (policy.excludedRelations.includes(reference.relation) || reference.source.id === source) continue
 			const node = head.resolve(reference.source.id).find(item => item.file === reference.file)
 			if (!node || !counts(node)) continue
@@ -87,6 +90,16 @@ export function computeImpact(head: DerivedIndex, sources: Iterable<string>, pol
 			if (!node || !counts(node)) continue
 			add(node, { changed: source, relation: reference.relation, category: reference.category, file: reference.file, path: reference.path, direction: 'target', ...(previous ? { removed: true as const } : {}) })
 		}
+	}
+	// 值的語意改變沿依賴遞移（21 §5〔共識：D330〕）：產品的規則在 policy（W-03d 的公式和 Predicate）。
+	for (const extra of policy.dependents?.(head, base, sourceIds) ?? []) {
+		if (extra.affected === extra.changed) continue
+		const node = head.resolve(extra.affected).find(item => item.file === extra.file)
+		if (!node || !counts(node)) continue
+		// 已經因為同一個被改的資源直接受影響的一方，不再另外列遞移的理由。
+		const entry = affected.get(node.id)
+		if (entry?.via.some(via => via.changed === extra.changed && (via.relation !== extra.relation || via.path === extra.path))) continue
+		add(node, { changed: extra.changed, relation: extra.relation, category: 'structural', file: extra.file, path: extra.path, direction: 'referrer' })
 	}
 	return [...affected.values()]
 		.map(({ node, via }) => Object.freeze({

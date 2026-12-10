@@ -8,6 +8,8 @@ import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from '../../platform/semant
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import { applySemanticBatch, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
 import { readDerivedScenarios, replayLifecycleEvents, type DerivedScenariosInput, type DerivedScenariosView, type EventReplayInput, type EventReplayView } from '../../platform/semantic/derived-scenarios'
+import { evaluateInIndex, listNames, type EvaluationInput, type EvaluationView, type NameKind, type NameListing } from '../../platform/semantic/expression-reads'
+import { ruleDefinitions } from '../../platform/semantic/expression-format'
 import {
 	readSemanticNodeById,
 	readSemanticNodeByKey,
@@ -43,6 +45,8 @@ import { createWorkspaceValidationService, type WorkspaceValidationReport } from
  *   （`focused.ts` 的 `validateResources`：它們的 schema、持有的引用、決策表、牽涉到它們的重複 ID），放在 `validation`。例如目標
  *   不存在的引用照樣寫得進去，回應裡就有 `validation.target_missing`。這個檢查失敗時只記 log，不讓已經成功的寫入失敗。
  * - **語意 diff 和 Impact**（P1-13；24 §1 的 `get_changes`、`get_impact`）：`impact.ts`，變更集的 head 和 base 從 Git 物件讀。
+ * - **查名稱和試算**（W-03d；設計第三版 §5，D328 第 3 點、D341）：在變更集的衍生索引上列出名稱空間裡的定義、對給定的名詞值算公式和
+ *   Predicate（`expression-reads.ts`），都不寫入；所有成員都能讀。
  * - **衍生的 Scenario**（P1-22；24 §1）：一個 Lifecycle 衍生的 Scenario 和測試路徑、在模型上重放一串事件，都不寫入任何資源
  *   （`derived-scenarios.ts`）；所有成員都能讀。
  */
@@ -80,7 +84,17 @@ function withAliases(diagnostics: readonly ValidationDiagnostic[], aliases: Read
 async function withKeyViewPaths(engine: FileNativePersistence, validation: readonly ValidationDiagnostic[]): Promise<readonly ValidationDiagnostic[]> {
 	const places = new Map<string, ((path: string) => string) | undefined>()
 	const result: ValidationDiagnostic[] = []
+	const ruleKeys = new Map<string, ReadonlyMap<string, string>>()
 	for (const item of validation) {
+		// Rule 的公式和 Predicate（W-03d）：`/expression/<formulas|predicates>/<元素 ID>` 換成 key 檢視的 `key`，和寫入的格式一致。
+		const ruleId = item.file?.startsWith(`${SEMANTIC_DIRECTORIES.rule}/`) && item.path.startsWith('/expression/') ? item.file.slice(SEMANTIC_DIRECTORIES.rule.length + 1, -'.json'.length) : undefined
+		if (ruleId !== undefined) {
+			if (!ruleKeys.has(ruleId)) ruleKeys.set(ruleId, new Map(ruleDefinitions((await engine.collection('rule').read(ruleId).catch(() => undefined))?.data.expression).map(definition => [definition.id, definition.key])))
+			const segments = item.path.split('/')
+			const key = segments[3] === undefined ? undefined : ruleKeys.get(ruleId)!.get(segments[3])
+			result.push(key === undefined ? item : { ...item, path: [...segments.slice(0, 3), key, ...segments.slice(4)].join('/') })
+			continue
+		}
 		const id = item.file?.startsWith(`${LIFECYCLE_DIRECTORY}/`) ? item.file.slice(LIFECYCLE_DIRECTORY.length + 1, -'.json'.length) : undefined
 		if (id === undefined) {
 			result.push(item)
@@ -122,6 +136,10 @@ export type SemanticService = Readonly<{
 	derivedScenarios(idOrSlug: string, changeSetId: string, actor: ProjectActor, input: DerivedScenariosInput): Promise<DerivedScenariosView>
 	/** 在 Lifecycle 的模型上重放一串事件（P1-22，24 §1「衍生的 Scenario」）。 */
 	replayEvents(idOrSlug: string, changeSetId: string, actor: ProjectActor, input: EventReplayInput): Promise<EventReplayView>
+	/** 查名稱（W-03d）：名稱空間裡沒有刪除的定義。 */
+	names(idOrSlug: string, changeSetId: string, actor: ProjectActor, input?: Readonly<{ prefix?: string; kinds?: readonly NameKind[]; limit?: number }>): Promise<NameListing>
+	/** 試算（W-03d，D328 第 3 點）：不寫入。 */
+	evaluate(idOrSlug: string, changeSetId: string, actor: ProjectActor, input: EvaluationInput): Promise<EvaluationView>
 }>
 
 export function createSemanticService(options: Readonly<{ changeSets: () => ChangeSetService }>): SemanticService {
@@ -180,5 +198,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		...createImpactService({ changeSets: options.changeSets }),
 		derivedScenarios: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input: DerivedScenariosInput) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => readDerivedScenarios(reader, input)),
 		replayEvents: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input: EventReplayInput) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => replayLifecycleEvents(reader, input)),
+		names: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input = {}) => options.changeSets().read(idOrSlug, changeSetId, actor, async reader => listNames(await reader.derivedIndex(PRODUCT_WORKSPACE_INDEX), input)),
+		evaluate: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input: EvaluationInput) => options.changeSets().read(idOrSlug, changeSetId, actor, async reader => evaluateInIndex(await reader.derivedIndex(PRODUCT_WORKSPACE_INDEX), input)),
 	})
 }

@@ -16,7 +16,7 @@ import { inboxQuerySchema } from '../server/inbox-http'
 import type { ReviewService } from '../server/projects/reviews'
 import { listReviewThreadsSchema, openImpactThreadSchema, openReviewThreadSchema, replyReviewThreadSchema, reviewListQuery, reviewMessagePageSchema, reviewTransitionSchema } from '../server/reviews-http'
 import type { SemanticService } from '../server/projects/semantic'
-import { changesQuerySchema, derivedScenariosQuerySchema, impactQuerySchema, mcpNodeQuerySchema, nodeReadOptions, outlineQuerySchema, replayEventsQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
+import { changesQuerySchema, derivedScenariosQuerySchema, evaluateQuerySchema, impactQuerySchema, mcpNodeQuerySchema, namesQuerySchema, nodeReadOptions, outlineQuerySchema, replayEventsQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
 import { configureSchema } from '../server/workspace-settings-http'
 
@@ -93,6 +93,7 @@ const changeSetId = z.string().min(1).max(100).describe('The change set ID (D223
 const fixtureId = z.string().min(1).max(100).describe('The internal ID of an example dataset.')
 const fixtureName = z.string().max(1000).describe('The display name: one line, 1–200 characters.')
 const fixtureValue = z.unknown().describe('The dataset itself: any JSON value. The stored file (indented JSON) is at most 2 MiB, so deeply nested values hold less.')
+const fixtureNoun = z.string().min(1).max(200).describe('The noun this example data is typed by: its key (case-insensitive, live nouns only) or internal ID. value then follows the JSON Schema made from the noun (numbers as decimal strings, list fields by key, enum values by value); a value that does not fit is a validate error that blocks the merge (19 §4, D333).')
 // 和 Asset 一樣在 schema 裡是選填，由服務判斷：衝突中沒帶時回 D230 的說明（`src/server/projects/fixtures.ts`）。
 const expectedRevision = z.string().max(200).optional().describe('The revision read before the change (list_fixtures or get_fixture); always required, and while the example dataset is conflicted it must be the revision of the target version (D230).')
 // 主題（P1-09）：內容的規則由服務檢查（`src/platform/topics/topic.ts`），這裡只限型別和列表的長度。
@@ -442,6 +443,35 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 			return services.semantic().search(context.projectId, id, context.actor, options)
 		},
 	}),
+	// 公式、Predicate 和名詞的型別（W-03d；設計第三版 §5：查名稱、試算，D328 第 3 點、D341）。
+	tool({
+		name: 'find_semantic_names',
+		title: 'List names in the Workspace namespace',
+		description: 'Lists the names in the Workspace namespace of a change set (11 §2, D324): nouns, formulas and predicates that are not deleted (a deleted definition holds no name, D341), filtered by prefix (case-insensitive) and kinds. Each name has its kind, id, holder (the noun itself, or the Rule that holds the formula or predicate), title, type (a summary such as integer, decimal(2), money TWD(0), enum(3), list(2 fields)), currency and unit (the normal unit text such as 1/kg, never the currency) when it has them, and referencedBy (how many other resources refer to it, a noun counting references to its fields and enum values). Sorted by name; total counts all matches.',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, ...namesQuerySchema.shape }).strict(),
+		run: async (input, context, services) => {
+			const { changeSetId: id, ...options } = input
+			return services.semantic().names(context.projectId, id, context.actor, options)
+		},
+	}),
+	tool({
+		name: 'evaluate_expressions',
+		title: 'Compute formulas and predicates on given values',
+		description: 'Computes formulas and predicates of a change set (by name or ID) on values you give for the nouns they read; nothing is written (D328). Values are written like the JSON Schema made from the noun: numbers as decimal strings without units or currency (they come from the noun type), enum values by value, a list as objects keyed by field key. Each result has the value (decimal string, boolean or enum value), its type, currency and unit (normal unit text, never the currency), or failed with a code (for example DIVISION_BY_ZERO or RESULT_OUT_OF_RANGE). comparisons: true also lists each comparison computed and its two sides. When a formula or predicate does not compile or a value does not fit, results is empty and diagnostics says why. Expected values in examples come from the requirements: use this to check a formula, never to fill in an expected value (claim repeats this).',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, ...evaluateQuerySchema.shape }).strict(),
+		run: async (input, context, services) => {
+			const { changeSetId: id, ...query } = input
+			return services.semantic().evaluate(context.projectId, id, context.actor, query)
+		},
+	}),
 	tool({
 		name: 'validate_change_set',
 		title: 'Validate the content of a change set',
@@ -518,11 +548,13 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 				'A Scenario may name the example data its steps use in fixtures: [ids of example datasets] (create_fixture); a missing one blocks the merge, a deleted one only warns.',
 			'Any node (Story, Feature, Rule, Scenario, noun, Lifecycle) may name the topics it comes from in derivedFrom: [topic ids] (create_topic; D63); derivedFrom never makes anything affected in get_impact, and changing only it is no change (D147, D271).',
 			'Every Rule is its own node with parent (its Feature) and an order among its Feature\'s Rules that the tool keeps as rank; a Feature holds only its own fields (D321). A Rule may have constrains: the other Features or Rules it also constrains besides its own Feature (never its own Feature, D336).',
-			'A domain definition is a noun { key, title, definition }, its own node (D321, D340); its definition may refer to Rules and other nouns like a statement: its key is a camelCase name unique in the whole Workspace ignoring case (orderId and orderID cannot both exist, D341); a deleted noun holds no name, and restoring one whose key a live noun now uses is refused until that noun is renamed. Two change sets that each add the same name both write, and validate then reports validation.name_duplicate, which blocks the merge (D324). A noun has no type yet (W-03).',
+			'A domain definition is a noun { key, title, definition }, its own node (D321, D340); its definition may refer to Rules and other nouns like a statement: its key is a camelCase name unique in the whole Workspace ignoring case (orderId and orderID cannot both exist, D341); a deleted noun holds no name, and restoring one whose key a live noun now uses is refused until that noun is renamed. Two change sets that each add the same name both write, and validate then reports validation.name_duplicate, which blocks the merge (D324).',
+			'A noun may have a type (11 §2): { type: boolean } | { type: integer, min?, max?, unit? } | { type: decimal, scale, min?, max?, unit? } | { type: money, currency, scale, min?, max?, unit? } | { type: enum, values: ["IN_PROGRESS", …] or [{ value, title? }] } | { type: list, fields: [{ key, title?, type }], maxItems? }. min and max are decimal strings on the scale\'s grid. unit (integer, decimal, money only) is an object of unit names to nonzero integer exponents ({ "kg": -1 }) or text ("1/kg", "kg*m/s^2": * multiplies, ^ gives the exponent, at most one /, everything after it is the denominator); names are your own (kg, g, 箱), case-sensitive, no spaces, *, /, ^ or brackets; there is no conversion between names (D359, D367). Currency stays in currency, never in unit. Fields and enum values are elements with an id the tool assigns: on update an element keeps its id by id, else by the same key (field) or value (enum value) (D342, D358).',
+			'A Rule may hold formulas and predicates in expression (11 §2, D324): { formulas: { <key>: { title?, type: <a scalar type as above> | { noun: <noun name> }, expression } }, predicates: { <key>: { title?, predicate } } }. Expressions follow bedrock/expression: { literal: { type, value, currency?, unit? } }, { noun: <name> }, { formula: <name> }, { op: add|sub|mul|div|round|min|max|if|sum, … }; predicates { op: eq|neq|gt|gte|lt|lte|in|all|any|not, args } or { predicate: <name> }; inside a sum, { field: <field key> } of its list noun; an enum literal by value. References are written by name (case-insensitive, live definitions after the whole batch) or ID and stored as IDs, so renaming a key never breaks them. Formula and predicate keys are names in the Workspace namespace like noun keys. Units must match for add, sub, comparisons, min, max, if branches and in options (UNIT_MISMATCH); mul and div combine them; convert with a literal that carries a unit (÷ 1000 g/kg). A type, currency, unit, scale or cycle error whose definitions all sit in this Rule refuses the write; one that involves other resources is a validate error that blocks the merge.',
 			'op: create { kind: story|feature|rule|scenario|noun|lifecycle, data, alias?, place? } (a rule: data.parent is its Feature, place says where it goes: { first: true }, { last: true } (default), { before: <Rule> } or { after: <Rule> } of the same Feature; never write rank); update { id, data } (its whole content; a Rule keeps parent and rank, which only move changes); delete / restore { id } (soft, D58; the Rules of a deleted Feature count as deleted and come back when it is restored); move { id, parent?, place? } (a Rule into another Feature and/or another place, keeping its ID; only the Rule changes); relate { id, relation: motivates|demonstrates|constrains|derivedFrom, add?, remove? } (removing the last derivedFrom or constrains target removes the field). To create a Feature with its Rules, create the Feature with an alias and each Rule with that alias as parent in the same batch.',
 			'IDs are assigned by the tool: give a create an alias such as "tmp:f1" and use it anywhere this batch writes an ID (parent, relations, place, statement references, lifecycleId); the response maps aliases to IDs. A duplicate or undefined alias refuses the whole batch.',
 			'A Rule statement and a noun definition are fragments [{ text: "…" }, { ref: <Rule or noun ID or tmp: alias> }] (stored with internal IDs only, D324), or text: {{ref:<internal ID>}}, {{ref:tmp:<alias>}} or {{ref:<noun key>}} in text becomes a reference. A noun key is matched ignoring case against the live nouns after the whole batch (a noun this batch creates or renames counts; a deleted noun has no name, D341); a key no live noun uses, or that two live nouns share, refuses the whole batch like an undefined alias. Text has no escape: to keep {{ref: as literal text, send fragments. A lookalike ({{REF:, {{ ref:, full-width characters, {{ref:Order-1}}, no closing }}) is kept as text and diagnostics answers semantic.text_looks_like_ref; text that looks like an internal ID gets semantic.text_looks_like_id in validation. Neither blocks. Adjacent text fragments are merged and empty ones dropped; at least one fragment has text; at most 100 different references per statement, counted toward the batch target limit. A missing or wrong-kind target (anything but a Rule or a noun) blocks the merge, a deleted one only warns, and the referrer is affected when the target changes (get_impact).',
-			'A Scenario has three lists of steps, given (may be empty or left out), when and then (at least one step each); there is no keyword field and no order to get wrong, and the export writes the first step of each list with its keyword and the rest with And (11 §2, D331). A step is { text: <fragments> } like a statement but referring only to nouns, or text with {{ref:…}} given as the step itself or as its text: "given": ["a cart with a {{ref:coupon}}"]. A step is one line (no line breaks); a reference to a Rule or anything but a noun blocks the merge; the Scenario is affected when a noun it names changes. A value placeholder ({ value }) is not accepted yet (W-03).',
+			'A Scenario has three lists of steps, given (may be empty or left out), when and then (at least one step each); there is no keyword field and no order to get wrong, and the export writes the first step of each list with its keyword and the rest with And (11 §2, D331). A step is { text: <fragments> } like a statement but referring only to nouns, or text with {{ref:…}} given as the step itself or as its text: "given": ["a cart with a {{ref:coupon}}"]. A step is one line (no line breaks); a reference to a Rule or anything but a noun blocks the merge; the Scenario is affected when a noun it names changes. A value placeholder ({ value }) is not accepted yet (W-03f).',
 			'expectedRevisions: the revision you read (get_semantic_outline, get_semantic_node) of every existing resource the batch changes, keyed by resource ID (a Rule has its own revision). Rules whose order keys the tool reassigns to make room (only the tied neighbours next to the place) are written without a revision; if one of them conflicts with the target branch, the whole batch is refused with semantic.rank_conflicted, with or without its revision: resolve that conflict first (D230, D286). A conflicted resource needs the revision of the target version (D230).',
 			'Refused on write: malformed content (including a Scenario without a when or then step, a step with a line break, or the old steps list with keywords), a noun key that this write adds (new, or changed beyond letter case) while another live noun uses it (semantic.name_duplicate; a duplicate already in the change set does not block other writes), a relation naming the same target twice, a Rule whose constrains names its own Feature or the Rule itself, a place that is not a live Rule of the same Feature, or a relation this write adds to a target of the wrong kind (11 §2); for a Lifecycle, a key view that is malformed or names elements it lacks, keys that are not camelCase, an id that is not a lowercase UUIDv7 or that another element already uses (D352), wording or flags on events other than the root\'s public events, an assertion without necessary, an FSM event no transition or signal uses (D349), or a model the Lifecycle model check rejects (11 §7.2); a Lifecycle reference written as a key that does not resolve (semantic.lifecycle_ref_unresolved, or semantic.lifecycle_ref_ambiguous for a guard key that names condition events on two Lifecycles: write the ID). Lifecycle model warnings, failed assertions and checks that ran out of budget are returned in diagnostics and do not block the write; their paths name keys in the key view, like the data you write (D353). A target that does not exist or is deleted is allowed, including a Rule\'s parent (a missing parent or one that is not a Feature blocks the merge; a Rule created in or restored into a deleted Feature counts as deleted and only warns): validation in the response lists the problems of the resources this batch wrote (same levels as validate_change_set), and a missing target blocks the merge (D110). Limits: 200 operations, 10000 relation targets and 20 Lifecycles per batch, 1000 targets per relation.',
 		].join(' '),
@@ -551,7 +583,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'get_fixture',
 		title: 'Read one example dataset',
-		description: 'Returns one example dataset with its value and revision (a deleted one too, with deleted: true), and referencedBy: the Scenarios that name it in fixtures.',
+		description: 'Returns one example dataset with its value and revision (a deleted one too, with deleted: true), noun (the noun it is typed by: id and key) when it has one, and referencedBy: the Scenarios that name it in fixtures.',
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
@@ -562,25 +594,25 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'create_fixture',
 		title: 'Create an example dataset',
-		description: 'Creates an example dataset in a change set (fixture.write): a display name (one line, 1–200 characters) and value, the data itself as any JSON value (stored as indented JSON of at most 2 MiB). The tool assigns the id; a Scenario refers to it with fixtures: [id] (write_semantic_nodes). Example data belongs to no Partition and does not refer to other example data.',
+		description: 'Creates an example dataset in a change set (fixture.write): a display name (one line, 1–200 characters) and value, the data itself as any JSON value (stored as indented JSON of at most 2 MiB). noun (optional) types it by a noun with a type: value is then checked against the noun by validate (not on write). The tool assigns the id; a Scenario refers to it with fixtures: [id] (write_semantic_nodes). Example data belongs to no Partition and does not refer to other example data.',
 		module: CORE_MODULE,
 		operation: 'content.write',
 		listing: 'fixture.write',
 		readOnly: false,
-		input: z.object({ changeSetId, name: fixtureName, value: fixtureValue }).strict(),
-		run: async (input, context, services) => services.fixtures().create(context.projectId, input.changeSetId, { name: input.name, value: input.value }, context.actor),
+		input: z.object({ changeSetId, name: fixtureName, value: fixtureValue, noun: fixtureNoun.optional() }).strict(),
+		run: async (input, context, services) => services.fixtures().create(context.projectId, input.changeSetId, { name: input.name, value: input.value, ...(input.noun !== undefined ? { noun: input.noun } : {}) }, context.actor),
 	}),
 	tool({
 		name: 'update_fixture',
 		title: 'Change an example dataset',
-		description: 'Changes the name, the value or both of an example dataset, keeping its id; what is left out stays. Pass expectedRevision from list_fixtures or get_fixture; while it is conflicted in the change set it must be the revision of the target version (D230).',
+		description: 'Changes the name, the value, the noun or several of them of an example dataset, keeping its id; what is left out stays, and noun: null removes the noun. Pass expectedRevision from list_fixtures or get_fixture; while it is conflicted in the change set it must be the revision of the target version (D230).',
 		module: CORE_MODULE,
 		operation: 'content.write',
 		listing: 'fixture.write',
 		readOnly: false,
 		idempotent: true,
-		input: z.object({ changeSetId, fixtureId, expectedRevision, name: fixtureName.optional(), value: fixtureValue }).strict(),
-		run: async (input, context, services) => services.fixtures().update(context.projectId, input.changeSetId, input.fixtureId, { expectedRevision: input.expectedRevision, name: input.name, value: input.value }, context.actor),
+		input: z.object({ changeSetId, fixtureId, expectedRevision, name: fixtureName.optional(), value: fixtureValue, noun: fixtureNoun.nullable().optional() }).strict(),
+		run: async (input, context, services) => services.fixtures().update(context.projectId, input.changeSetId, input.fixtureId, { expectedRevision: input.expectedRevision, name: input.name, value: input.value, ...(input.noun !== undefined ? { noun: input.noun } : {}) }, context.actor),
 	}),
 	tool({
 		name: 'delete_fixture',

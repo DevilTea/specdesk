@@ -661,3 +661,67 @@ describe('evaluation diagnostics', () => {
 			.toEqual({ formulas: {}, predicates: { last: true } })
 	}, 30_000)
 })
+
+describe('enum comparisons', () => {
+	// D375：enum 字面值的型別是它那一個值；eq、neq、in 的每個選項兩邊是 enum 時值要有交集，否則比較的結果永遠相同。比較的一邊是 if 時
+	// 每一支分別和另一邊檢查；if 本身的兩支取聯集，由宣告的型別檢查。
+	const nouns = { status: { type: { type: 'enum', values: ['open', 'closed'] } }, color: { type: { type: 'enum', values: ['red'] } }, size: { type: { type: 'enum', values: ['open', 'big'] } }, flag: { type: { type: 'boolean' } } }
+	const lit = (value: string) => ({ literal: { type: 'enum', value } })
+	const predicate = (body: unknown) => define({ nouns, predicates: { p: { predicate: body } } })
+	const formula = (type: unknown, expression: unknown) => define({ nouns, formulas: { f: { type, expression } } })
+	const yes = { op: 'eq', args: [noun('flag'), { literal: { type: 'boolean', value: true } }] }
+	it.each([
+		[eq(noun('status'), lit('red')), 'TYPE_MISMATCH ["predicates","p","predicate"] No value of enum {open, closed} is a value of enum {red}'],
+		[eq(lit('red'), noun('status')), 'TYPE_MISMATCH ["predicates","p","predicate"] No value of enum {red} is a value of enum {open, closed}'],
+		[{ op: 'neq', args: [noun('status'), noun('color')] }, 'TYPE_MISMATCH ["predicates","p","predicate"] No value of enum {open, closed} is a value of enum {red}'],
+		[{ op: 'in', args: [noun('status'), [lit('open'), lit('red')]] }, 'TYPE_MISMATCH ["predicates","p","predicate","args",1,1] No value of enum {open, closed} is a value of enum {red}'],
+		[eq(lit('a'), lit('b')), 'TYPE_MISMATCH ["predicates","p","predicate"] No value of enum {a} is a value of enum {b}'],
+	])('refuses %j', (body, expected) => {
+		expect(predicate(body))
+			.toEqual([expected])
+	})
+	it('accepts enums that share a value and literals of the enum', () => {
+		expect(predicate(eq(noun('status'), lit('open'))))
+			.toBe('valid')
+		expect(predicate(eq(noun('status'), noun('size'))))
+			.toBe('valid')
+		expect(predicate({ op: 'in', args: [lit('closed'), [noun('status')]] }))
+			.toBe('valid')
+	})
+	it('unites the branches of an if and leaves the check to the declared type', () => {
+		expect(formula({ type: 'enum', values: ['a', 'b'] }, { op: 'if', condition: yes, then: lit('a'), else: lit('b') }))
+			.toBe('valid')
+		expect(formula({ type: 'enum', values: ['open', 'closed', 'red'] }, { op: 'if', condition: yes, then: noun('status'), else: lit('red') }))
+			.toBe('valid')
+		// 兩個沒有共同值的 enum 也取聯集，宣告的型別是聯集時可以（D375）。
+		expect(formula({ type: 'enum', values: ['open', 'closed', 'red'] }, { op: 'if', condition: yes, then: noun('status'), else: noun('color') }))
+			.toBe('valid')
+		expect(formula({ type: 'enum', values: ['open', 'closed'] }, { op: 'if', condition: yes, then: noun('status'), else: noun('color') }))
+			.toEqual(['TYPE_MISMATCH ["formulas","f"] Values not in the declared enum: red'])
+	})
+	it('checks each branch of an if on one side of a comparison against the other side, nested ifs included', () => {
+		// 訂單狀態 = (if 急件 then 訂單狀態 else 顏色.紅)：紅那一支和訂單狀態沒有交集（D375 的例子）。
+		expect(predicate(eq({ op: 'if', condition: yes, then: noun('status'), else: lit('red') }, noun('status'))))
+			.toEqual(['TYPE_MISMATCH ["predicates","p","predicate"] No value of enum {red} is a value of enum {open, closed}'])
+		expect(predicate(eq(noun('status'), { op: 'if', condition: yes, then: noun('status'), else: lit('red') })))
+			.toEqual(['TYPE_MISMATCH ["predicates","p","predicate"] No value of enum {red} is a value of enum {open, closed}'])
+		expect(predicate(eq(noun('color'), { op: 'if', condition: yes, then: lit('a'), else: lit('b') })))
+			.toEqual(['TYPE_MISMATCH ["predicates","p","predicate"] No value of enum {a} is a value of enum {red}', 'TYPE_MISMATCH ["predicates","p","predicate"] No value of enum {b} is a value of enum {red}'])
+		const nested = { op: 'if', condition: yes, then: { op: 'if', condition: yes, then: noun('status'), else: lit('red') }, else: lit('open') }
+		expect(predicate({ op: 'in', args: [noun('size'), [nested]] }))
+			.toEqual(['TYPE_MISMATCH ["predicates","p","predicate","args",1,0] No value of enum {red} is a value of enum {open, big}'])
+		// 每一支都和另一邊有交集：可以。
+		expect(predicate(eq({ op: 'if', condition: yes, then: noun('status'), else: lit('big') }, noun('size'))))
+			.toBe('valid')
+		expect(predicate(eq({ op: 'if', condition: yes, then: noun('status'), else: noun('color') }, { op: 'if', condition: yes, then: noun('status'), else: noun('color') })))
+			.toBe('valid')
+	})
+	it('gives an if over two enums that share a value the united type', () => {
+		const result = defineExpression({ nouns, formulas: { f: { type: { type: 'enum', values: ['open', 'closed', 'big'] }, expression: { op: 'if', condition: yes, then: noun('status'), else: noun('size') } } }, predicates: { p: { predicate: eq({ formula: 'f' }, lit('big')) } } })
+		expect(result.valid)
+			.toBe(true)
+		// 推得出型別，Predicate 的比較才記得到。
+		expect(getExpressionComparisons((result as { data: Parameters<typeof getExpressionComparisons>[0] }).data)!.map(site => site.path))
+			.toEqual([['formulas', 'f', 'expression', 'condition'], ['predicates', 'p', 'predicate']])
+	})
+})

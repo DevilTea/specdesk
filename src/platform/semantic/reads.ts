@@ -4,6 +4,9 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue
 import { PersistenceError } from '../../persistence/errors'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
+import { ruleExpressionKeyView } from './expression-key-view'
+import { nounView, ruleDefinitionViews, type DefinitionView, type NounView } from './expression-reads'
+import { ExpressionWorld, worldFromSource } from './expression-world'
 import { FragmentDisplay } from './fragment-display'
 import { defineLifecycleModel, readLifecycle, type LifecycleCheck, type LifecycleRead } from './lifecycle-check'
 import { compileLifecycle } from './lifecycle-compile'
@@ -13,6 +16,7 @@ import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { decorateLifecycleRefs, type LifecycleModelSource } from './lifecycle-refs'
 import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './nodes'
 import { resolveName } from './names'
+import { nounTypeKeyView } from './noun-type'
 import { compareRules } from './rule-rank'
 import {
 	fragmentSlots,
@@ -52,6 +56,10 @@ import {
  *   搜尋比對顯示字串，所以文字片段和引用目標的顯示文字都比對得到（D324 修訂 D272）。Rule 的 title（`resource.title`）是它被引用時
  *   的顯示文字：顯示字串的第一行，截短。顯示只在讀取時算，不存檔。Scenario 的步驟（F-06）一樣：用 ID 讀到的 Scenario，每一步 `text`
  *   的引用片段帶顯示欄位，節點另外帶 `stepsText`（依段落的顯示字串）；搜尋比對每一步的顯示字串，位置是那一步的 `text`。
+ * - **公式、Predicate 和名詞的型別**（W-03d；11 §2「MCP 的 key 檢視」〔推得：D323、D324、D342、D358、D367〕，D306）：用 ID 讀到的 Rule，
+ *   `data.expression` 是 key 檢視（以 `key` 為 key、`id` 放在裡面、引用寫名稱，`expression-key-view.ts`），另外帶 `definitions`：每個公式和
+ *   Predicate 的依賴、由結構產生的文字和型別（`expression-reads.ts`）。名詞的 `data.type` 的 `unit` 寫正規字串（不含幣別），另外帶 `noun`：
+ *   型別摘要和由名詞產生的 JSON Schema。原樣寫回時得到同樣的存放內容。
  * - **名詞**（F-02；24 §1「基礎重構之後的批次寫入」〔推得：D321〕的資源種類）：用 ID 讀得到；也可以用 `key` 讀（{@link readSemanticNodeByKey}，
  *   24 §1「讀寫工具接受和回傳名稱」，只看沒有刪除的名詞，D341）。大綱在 Scenario 之後列出名詞（`key`、`title`）；搜尋也找 `key`、
  *   `title` 和 `definition` 的文字（不分大小寫）。
@@ -143,6 +151,10 @@ export type SemanticNodeView = Readonly<{
 	 * 抽象圖、可用事件表。元素格式或模型本身不合法（繞過服務的檔案）時不算。
 	 */
 	lifecycleViews?: LifecycleViews
+	/** Rule 才有、而且有 `expression` 時才有（W-03d）：每個公式和 Predicate 的依賴、由結構產生的文字和型別。 */
+	definitions?: readonly DefinitionView[]
+	/** 有型別的名詞才有（W-03d）：型別摘要、幣別、單位字串和由名詞產生的 JSON Schema。 */
+	noun?: NounView
 	/**
 	 * 帶 `eventPath` 的 Scenario 才有（P1-21，`event-path.ts`）：在目前的 Lifecycle 上從初始狀態重放的結果（走到的狀態、走不通的
 	 * 位置或沒有重放的原因）、診斷（`findings`，位置是 `/eventPath/...`，等級和 `validate` 相同，已軟刪除的 Scenario 照 D257），以及
@@ -204,9 +216,9 @@ export async function readSemanticNodeById(source: SemanticSource, id: string, o
  * 不替呼叫端挑一個。
  */
 export async function readSemanticNodeByKey(source: SemanticSource, key: string, options: SemanticNodeReadOptions = {}): Promise<Readonly<{ view: SemanticNodeView; diagnostics: readonly Diagnostic[] }>> {
-	const unreadable: string[] = []
+	const unreadable: Readonly<{ kind: string; id: string }>[] = []
 	const resolved = await resolveName(source, key, unreadable)
-	const skipped = unreadable.map(id => ({ code: 'semantic.unreadable_resource', path: `${SEMANTIC_DIRECTORIES.noun}/${id}.json`, message: 'This file cannot be read, so it was left out when looking up the name; it was changed outside specdesk.' }))
+	const skipped = unreadable.map(item => ({ code: 'semantic.unreadable_resource', path: `${SEMANTIC_DIRECTORIES[item.kind as SemanticResourceKind] ?? item.kind}/${item.id}.json`, message: 'This file cannot be read, so it was left out when looking up the name; it was changed outside specdesk.' }))
 	if (resolved.status === 'ambiguous')
 		throw new SemanticReadError('semantic.name_ambiguous', `${key} is the name of more than one definition in this change set (${resolved.matches.map(item => `${item.kind} ${item.id} (${item.key})`).join(', ')}); names are unique ignoring case, and validate reports this as an error (D324, D341). Read them by ID, and rename all but one.`)
 	if (resolved.status === 'missing') {
@@ -214,7 +226,8 @@ export async function readSemanticNodeByKey(source: SemanticSource, key: string,
 		const files = skipped.length > 0 ? ` ${skipped.length} file(s) could not be read and were skipped: ${skipped.map(item => item.path).join(', ')}.` : ''
 		throw new SemanticReadError('semantic.node_not_found', `${key} is not the name of a definition in this change set.${deleted}${files}`)
 	}
-	const found = await readSemanticNodeById(source, resolved.id, options)
+	// 公式和 Predicate 的名稱讀到持有它的 Rule（W-03d）。
+	const found = await readSemanticNodeById(source, resolved.resource, options)
 	if (!found.view) throw new SemanticReadError('semantic.node_not_found', `${key} is not the name of a definition in this change set.`)
 	return { view: found.view, diagnostics: [...skipped, ...found.diagnostics] }
 }
@@ -256,14 +269,30 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		// 片段陣列換成帶顯示欄位的片段（F-03、F-06）；Scenario 另外帶每一步的顯示字串（`stepsText`，依段落）。
 		const decorated = mapFragmentSlots(kind, read.data, value => display.show(value).fragments) as JsonObject
 		const stepsText = kind === 'scenario' ? scenarioStepsText(read.data, display) : undefined
-		const data = await decorateLifecycleRefs(kind, decorated, lifecycleModels(source))
+		const data = await decorateLifecycleRefs(kind, decorated, lifecycleModels(source)) as Record<string, unknown>
+		// 公式和 Predicate、名詞的型別（W-03d）：key 檢視，以及依賴、由結構產生的文字和 JSON Schema。
+		let definitions: readonly DefinitionView[] | undefined
+		let typed: NounView | undefined
+		if (kind === 'rule' && Object.hasOwn(read.data, 'expression')) {
+			const unreadable: string[] = []
+			const world = await worldFromSource(source, unreadable)
+			for (const path of unreadable) if (!skipped.some(item => item.path === path)) skipped.push({ code: 'semantic.unreadable_resource', path, message: 'This file cannot be read, so it was left out when resolving the formulas and predicates; it was changed outside specdesk.' })
+			data.expression = ruleExpressionKeyView(read.data.expression, world)
+			definitions = ruleDefinitionViews(world, id)
+		}
+		if (kind === 'noun' && Object.hasOwn(read.data, 'type')) {
+			data.type = nounTypeKeyView(read.data.type)
+			typed = nounView(new ExpressionWorld([{ kind: 'noun', id, deleted: read.deleted, data: read.data }]), id)
+		}
 		return {
 			view: {
-				node: { kind, id, deleted: read.deleted || viaParent, ...(viaParent ? { parentDeleted: true as const } : {}), data, ...(shown ? { [`${field}Text`]: shown.text } : {}), ...(stepsText ? { stepsText } : {}) },
+				node: { kind, id, deleted: read.deleted || viaParent, ...(viaParent ? { parentDeleted: true as const } : {}), data: data as JsonObject, ...(shown ? { [`${field}Text`]: shown.text } : {}), ...(stepsText ? { stepsText } : {}) },
 				resource: refOf(kind, read, display),
 				diagnostics: read.diagnostics,
 				...(rules ? { rules } : {}),
 				...(replay ? { replay } : {}),
+				...(definitions ? { definitions } : {}),
+				...(typed ? { noun: typed } : {}),
 			},
 			diagnostics: skipped,
 		}
@@ -542,7 +571,7 @@ function refOf(kind: SemanticStoredKind, read: Readonly<{ id: string; revision: 
 
 /** 讀取的參數不對。 */
 export class SemanticReadError extends Error {
-	readonly code: 'semantic.invalid_cursor' | 'semantic.node_not_found' | 'semantic.unreadable_resource' | 'semantic.name_ambiguous'
+	readonly code: 'semantic.invalid_cursor' | 'semantic.node_not_found' | 'semantic.unreadable_resource' | 'semantic.name_ambiguous' | 'semantic.invalid_query'
 
 	constructor(code: SemanticReadError['code'], message: string) {
 		super(message)

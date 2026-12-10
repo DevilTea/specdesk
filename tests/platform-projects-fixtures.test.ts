@@ -274,6 +274,35 @@ describe.each(TEST_DATABASE_KINDS)('example data in change sets on %s', { timeou
 		expect((await h.semantic.validate(h.projectId, opened.id, qa)).mergeBlocked).toBe(true)
 	})
 
+	it('types example data by a noun written by key, checks the value in validate, and lists names and evaluates formulas through the service (W-03d acceptance 8, 9; 19 §4, D328, D333)', async () => {
+		const h = await harness()
+		const qa = await h.member('qa')
+		const opened = await h.service.open(h.projectId, { title: '名詞的型別' }, qa)
+		await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'create', kind: 'noun', data: { key: 'lineItems', title: '明細', definition: '明細。', type: { type: 'list', fields: [{ key: 'price', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' } }, { key: 'qty', type: { type: 'integer', min: '1' } }] } } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '訂單', summary: '訂單' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '小計', expression: { formulas: { total: { type: { type: 'money', currency: 'TWD', scale: 0 }, expression: { op: 'sum', list: 'LineItems', of: { op: 'mul', args: [{ field: 'price' }, { field: 'qty' }] } } } } } } },
+		] }, qa)
+		// noun 寫名稱（不分大小寫），存 ID；讀取帶 id 和 key。
+		const good = await h.fixtures.create(h.projectId, opened.id, { name: '兩筆明細', noun: 'lineitems', value: [{ price: '100', qty: '2' }, { price: '5', qty: '1' }] }, qa)
+		const read = await h.fixtures.get(h.projectId, opened.id, good.fixture.id, qa)
+		expect(read.fixture.noun).toMatchObject({ key: 'lineItems' })
+		await expect(h.fixtures.create(h.projectId, opened.id, { name: 'x', noun: 'total', value: 1 }, qa)).rejects.toMatchObject({ code: 'fixture.invalid_input' })
+		await expect(h.fixtures.create(h.projectId, opened.id, { name: 'x', noun: 'missing', value: 1 }, qa)).rejects.toMatchObject({ code: 'fixture.invalid_input' })
+		// 值不符合名詞：寫入成功（不在寫入時檢查，D333），validate 報 error、擋 merge；拿掉 noun 之後就不檢查。
+		const bad = await h.fixtures.create(h.projectId, opened.id, { name: '錯的明細', noun: 'lineItems', value: [{ price: '1.5', qty: '1' }] }, qa)
+		const report = await h.semantic.validate(h.projectId, opened.id, qa)
+		expect(report.diagnostics.map(item => [item.level, item.code, item.file, item.path])).toEqual([['error', 'fixture.value_mismatch', `fixtures/${bad.fixture.id}.json`, '/value/0/price']])
+		expect(report.mergeBlocked).toBe(true)
+		await h.fixtures.update(h.projectId, opened.id, bad.fixture.id, { expectedRevision: bad.fixture.revision, noun: null }, qa)
+		expect((await h.semantic.validate(h.projectId, opened.id, qa)).mergeBlocked).toBe(false)
+		// 查名稱和試算（不寫入）。
+		const names = await h.semantic.names(h.projectId, opened.id, qa, { prefix: 'LINE' })
+		expect(names.names.map(item => [item.name, item.kind, item.referencedBy])).toEqual([['lineItems', 'noun', 2]])
+		const evaluated = await h.semantic.evaluate(h.projectId, opened.id, qa, { definitions: ['total'], inputs: { lineItems: [{ price: '100', qty: '2' }] } })
+		expect(evaluated.results).toEqual([expect.objectContaining({ name: 'total', status: 'value', value: '200', currency: 'TWD' })])
+	})
+
 	// D230（23 §4 第 1 點）：衝突中的範例資料要帶目標分支版本的 revision；接受目標版本也要 `fixture.write`。
 	it('refuses a write to a conflicted dataset without the target version\'s revision or with the change set\'s old one; the target revision resolves it (D230)', async () => {
 		const h = await harness({ prepare: workspace => seed(workspace, '原本') })

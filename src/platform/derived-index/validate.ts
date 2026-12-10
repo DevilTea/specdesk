@@ -8,6 +8,7 @@ import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel }
  * | `validation.unreadable_resource` | error | 檔案讀不懂（不是 UTF-8 JSON 物件、`id` 不是檔名、刪除標記不對、不是一般檔案） | 22 §3 的 schema、23 §4 第 4 點 |
  * | 各集合的 schema 診斷（例如 `semantic.*`、`decision_table.*` 的表格不一致、`asset.*`） | error | 繞過服務的內容不合法；Asset 的中繼資料和內容不一致 | 22 §3 的 schema、20 §8〔推得：D249〕 |
  * | `validation.duplicate_id` | error | 同一個內部 ID 出現在兩個以上的地方（繞過服務的檔案，例如同一個 ID 在兩個集合裡） | 20 §7「ID 唯一」 |
+ * | `semantic.element_id_duplicate` | error | 同一個內嵌元素 ID（公式、Predicate、名詞的欄位和 enum 值，W-03d）出現在兩個以上的檔案，或和資源的 ID 相同 | 11 §2〔推得：D57、D321〕、20 §7 |
  * | `validation.name_duplicate` | error | 兩個以上沒有刪除的定義（F-02 是名詞的 `key`）同名，比對用 ASCII 小寫；每個定義各一筆，位置是它的名稱。例如兩個變更集各自新增同名的名詞，先後 merge 和同步 | 11 §2〔共識：D324、D341〕 |
  * | `validation.off_layout_file` | error | 語意資料夾（`semantic/` 和登記的集合目錄）、`assets/` 底下不符合版面的檔案 | 21 §4〔推得：D250、22 §3〕 |
  * | `validation.target_missing` | error | 引用的目標解析不到任何節點 | 21 §4、D110 |
@@ -79,11 +80,23 @@ export async function validateDerivedIndex(index: DerivedIndex): Promise<readonl
 		}
 	}
 
+	// 內嵌元素的 ID 唯一（11 §2〔推得：D57、D321〕、20 §7）：同一個元素 ID 出現在兩個以上的檔案（例如兩個變更集各自把同一個 ID 帶進不同的
+	// Rule），或和某個資源的 ID 相同，每一份各報一筆。同一個檔案裡的重複是那個檔案的 schema 錯誤。
+	for (const [id, elements] of index.elements) {
+		const nodes = index.resolve(id)
+		const files = new Set(elements.map(element => element.file))
+		if (files.size < 2 && nodes.length === 0) continue
+		for (const element of elements) {
+			const others = [...elements.filter(other => other.file !== element.file).map(other => `the ${other.kind} in ${other.file}`), ...nodes.map(describe)]
+			found.push({ level: 'error', code: 'semantic.element_id_duplicate', path: element.path, file: element.file, node: id, message: `${id} is also the ID of ${[...new Set(others)].join(', ')}; an element ID belongs to one element (11 §2, 20 §7). Give one of them a new ID (leave its id out when writing).` })
+		}
+	}
+
 	// 引用的目標（21 §4、D110）。上層已軟刪除的資源依上層分組，最後每個上層報一筆。
 	const deletedContainers = new Map<string, string[]>()
 	for (const reference of index.references) {
 		if (reference.resolvedBy === 'contributor') continue
-		const targets = index.resolve(reference.target)
+		const targets = index.resolveTarget(reference.target)
 		const at = { file: reference.file, path: reference.path, node: reference.source.id, target: reference.target }
 		if (targets.length === 0) {
 			// 來源本身已軟刪除時只警告，來源復原之後照 D110 擋 merge（21 §4〔共識：D257〕）。
