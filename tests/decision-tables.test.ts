@@ -27,7 +27,9 @@ import { analysisFindings, checkDecisionTable, readDecisionTableReport, soloCont
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { brief, expressionWorkspace, refusal, stored, validate, write } from './support/expressions'
-import { checkRuleTable } from './support/decision-tables'
+import { checkRuleTable, projectLifecycle } from './support/decision-tables'
+import { keyViewOf, lifecycleIds } from './support/lifecycle-elements'
+import type { LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 
 // 驗收依據（W-03e，docs/plan/phase-1.md 的 W-03e 列；11 §8「SpecDesk 的決策表格式」「`bedrock/decision` 的決策表和 match」「檢查」，11 §2 的名稱空間）：
 // (1) SpecDesk 的決策表格式取代 P1-20 的格式；那一節的寫入時拒絕和 validate 清單（D343、D358）。
@@ -117,9 +119,9 @@ describe('the SpecDesk decision table format and write-time refusals (W-03e acce
 		expect(codes(validateDecisionTable(storedTable({ id: IDS.role }), ''))).toEqual([['semantic.decision_table_invalid', '/inputs/0/id']])
 		expect(codes(validateDecisionTable(storedTable({ key: 'Access' }), ''))).toEqual([['semantic.decision_table_invalid', '/key']])
 		const outputs = storedTable().outputs as JsonObject[]
-		expect(codes(validateDecisionTable(storedTable({ outputs: [outputs[0], { ...outputs[1], key: 'Allowed' }] }), ''))).toEqual([['semantic.decision_table_invalid', '/outputs/1/key']])
+		expect(codes(validateDecisionTable(storedTable({ outputs: [outputs[0], { ...outputs[1], key: 'aLLOWED' }] }), ''))).toEqual([['semantic.decision_table_invalid', '/outputs/1/key']])
 		const rules = storedTable().rules as JsonObject[]
-		expect(codes(validateDecisionTable(storedTable({ rules: [rules[0], { ...rules[1], key: 'FIRST' }] }), ''))).toEqual([['semantic.decision_table_invalid', '/rules/1/key']])
+		expect(codes(validateDecisionTable(storedTable({ rules: [rules[0], { ...rules[1], key: 'fIRST' }] }), ''))).toEqual([['semantic.decision_table_invalid', '/rules/1/key']])
 	})
 
 	it('refuses a source that is not one of the four kinds, two columns on the same source, and references that are not IDs', () => {
@@ -302,6 +304,44 @@ describe('the decision table key view on write (W-03e acceptance 1, 6; 11 §2, �
 		const door = (await import('./support/lifecycle-elements')).keyViewOf({ subject: { title: '門', summary: '開關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: {} } } } as never)
 		const shadow = await refusal(tableRule(engine, accessTable([], { inputs: ['role', 'door', { lifecycleId: 'tmp:door' }] }), {}, [...NOUNS, { op: 'create', kind: 'noun', data: noun('door', { type: 'boolean' }) }, { op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door }]))
 		expect(shadow).toEqual([["semantic.decision_table_invalid", `/operations/${NOUNS.length + 2}/data/decisionTable/inputs/1`]])
+	})
+
+	it('refuses two columns shown by the same name only when a column is written by name; columns written by ID may share one, and a later collision reads back and writes back unchanged (D377)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const setup = await write(engine, [...NOUNS, { op: 'create', kind: 'noun', alias: 'tmp:stage', data: noun('stage', { type: 'boolean' }) }, { op: 'create', kind: 'lifecycle', alias: 'tmp:project', data: keyViewOf(projectLifecycle()) }])
+		const [feature, stage, project] = [setup.aliases['tmp:f']!, setup.aliases['tmp:stage']!, setup.aliases['tmp:project']!]
+		const member = lifecycleIds((await stored(engine, 'lifecycle', project)) as unknown as LifecycleElements).member(['setup'])
+		const table = (key: string, inputs: unknown[]) => ({ key, inputs, outputs: [{ key: 'ready', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'any', then: { ready: true } }] })
+		// 名詞 setup 用名稱寫，和 Lifecycle 的 member setup 欄同一個顯示名稱（ASCII 小寫比較）：拒絕。
+		await write(engine, [{ op: 'update', id: stage, data: noun('sETUP', { type: 'boolean' }) }], { [stage]: (await engine.collection('noun').read(stage))!.revision })
+		expect(await refusal(write(engine, [{ op: 'create', kind: 'rule', data: { parent: feature, statement: 'R', decisionTable: table('byName', ['sETUP', { lifecycleId: project, member: ['setup'] }]) } }]))).toEqual([['semantic.decision_table_invalid', '/operations/0/data/decisionTable/inputs/0'], ['semantic.decision_table_invalid', '/operations/0/data/decisionTable/inputs/1']])
+		// 兩欄都用 ID 寫：存檔用 ID 沒有歧義，可以寫入。
+		await write(engine, [{ op: 'create', kind: 'rule', data: { parent: feature, statement: 'R', decisionTable: table('byId', [{ noun: stage }, { lifecycleId: project, member }]) } }])
+		// 寫的時候沒有撞名，之後名詞改名才撞：讀出的 key 檢視改寫 ID，原樣寫回存檔逐字相同。
+		await write(engine, [{ op: 'update', id: stage, data: noun('stage', { type: 'boolean' }) }], { [stage]: (await engine.collection('noun').read(stage))!.revision })
+		const rule = (await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: feature, statement: 'R', decisionTable: table('later', ['stage', { lifecycleId: project, member: ['setup'] }]) } }])).aliases['tmp:r']!
+		await write(engine, [{ op: 'update', id: stage, data: noun('setup', { type: 'boolean' }) }], { [stage]: (await engine.collection('noun').read(stage))!.revision })
+		const before = await stored(engine, 'rule', rule)
+		const view = (await readSemanticNodeById(engine, rule)).view!.node.data as JsonObject
+		expect((view.decisionTable as { inputs: { source: unknown }[] }).inputs.map(column => column.source)).toEqual([{ noun: stage }, { lifecycleId: project, member }])
+		await write(engine, [{ op: 'update', id: rule, data: view }], { [rule]: (await engine.collection('rule').read(rule))!.revision })
+		expect(await stored(engine, 'rule', rule)).toEqual(before)
+	})
+
+	it('treats output and rule keys that differ only in letter case as the same key: duplicates are refused, a case-only change keeps the ID (D378)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const base = `/operations/${NOUNS.length}/data/decisionTable`
+		// 兩個輸出只差大小寫：`then` 的 key 也分不出是哪一個（第二個輸出沒有值），重複的 key 被拒絕。
+		expect(await refusal(tableRule(engine, accessTable([{ key: 'all', then: { allowed: true, aLLOWED: true } }], { outputs: [{ key: 'allowed', type: { type: 'boolean' } }, { key: 'aLLOWED', type: { type: 'boolean' } }] })))).toContainEqual(['semantic.decision_table_invalid', `${base}/outputs/1/key`])
+		expect(await refusal(tableRule(engine, accessTable([{ key: 'admin', when: { role: 'admin' }, then: { allowed: true } }, { key: 'aDMIN', then: { allowed: false } }], { hitPolicy: 'first' })))).toEqual([['semantic.decision_table_invalid', `${base}/rules/1/key`]])
+		const id = await tableRule(engine, accessTable([{ key: 'admin', when: { role: 'admin' }, then: { allowed: true } }, { key: 'rest', then: { allowed: false } }], { hitPolicy: 'first' }))
+		const before = (await stored(engine, 'rule', id)).decisionTable as unknown as StoredDecisionTable
+		// 整份取代、不帶 id：只改大小寫的輸出和規則沿用原本的 ID（改名）。
+		const renamed = accessTable([{ key: 'aDMIN', when: { role: 'admin' }, then: { aLLOWED: true } }, { key: 'rEST', then: { aLLOWED: false } }], { hitPolicy: 'first', outputs: [{ key: 'aLLOWED', type: { type: 'boolean' } }] })
+		await write(engine, [{ op: 'update', id, data: { parent: (await stored(engine, 'rule', id)).parent, statement: '依角色和狀態決定。', decisionTable: renamed } }], { [id]: (await engine.collection('rule').read(id))!.revision })
+		const after = (await stored(engine, 'rule', id)).decisionTable as unknown as StoredDecisionTable
+		expect(after.outputs.map(output => [output.id, output.key])).toEqual([[before.outputs[0]!.id, 'aLLOWED']])
+		expect(after.rules.map(rule => [rule.id, rule.key])).toEqual([[before.rules[0]!.id, 'aDMIN'], [before.rules[1]!.id, 'rEST']])
 	})
 
 	it('puts the table key in the Workspace namespace: a noun with the same name ignoring case is refused, and so is the table key of another Rule', async () => {
