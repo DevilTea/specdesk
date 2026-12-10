@@ -12,10 +12,17 @@ import {
 	DECISION_TABLE_MAX_INFEASIBLE,
 	DECISION_TABLE_MAX_INPUTS,
 	DECISION_TABLE_MAX_OUTPUTS,
+	DECISION_TABLE_MAX_NODES,
 	DECISION_TABLE_MAX_RULES,
+	DECISION_TABLE_MAX_WORK,
+	DECISION_TABLE_WORST_TYPES,
+	decisionTableSize,
 	validateDecisionTable,
 	type StoredDecisionTable,
+	type ValueType,
 } from '../src/platform/semantic/decision-table'
+import { compileDecisionTable } from '../src/platform/semantic/decision-table-compile'
+import { defineDecisionTable } from 'bedrock/decision'
 import { analysisFindings, checkDecisionTable, readDecisionTableReport, soloContext, type CompiledDecisionTable, type DecisionTableAnalysisView } from '../src/platform/semantic/decision-table-check'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
@@ -184,6 +191,75 @@ describe('the SpecDesk decision table format and write-time refusals (W-03e acce
 		])
 	})
 
+	it('limits the whole table so that every table that passes compiles and defines, even with the largest column and output types (11 §8〔推得：D250、D343〕)', () => {
+		const many = <T>(count: number, make: (index: number) => T): T[] => Array.from({ length: count }, (_, index) => make(index))
+		const enumType = (count: number): ValueType => ({ type: 'enum', values: many(count, index => ({ id: newId(), value: `v${index}` })) as never })
+		/** 64 個 enum 欄、64 個 enum 輸出（每個 1,000 個值，最壞的型別）、1,000 條規則，每條規則寫滿輸出；`cells` 決定每格寫什麼。 */
+		const build = (cells: (rule: number, column: number, type: ValueType) => unknown) => {
+			const columns = many(DECISION_TABLE_MAX_INPUTS, () => newId()).map(id => ({ id, type: enumType(1_000) }))
+			const outputs = many(DECISION_TABLE_MAX_OUTPUTS, () => newId()).map(id => ({ id, type: enumType(1_000) }))
+			const value = (type: ValueType, index: number) => (type as unknown as { values: { id: string }[] }).values[index % 1_000]!.id
+			const table = {
+				id: newId(),
+				key: 'huge',
+				inputs: columns.map(column => ({ id: column.id, source: { noun: newId() } })),
+				outputs: outputs.map((output, index) => ({ id: output.id, key: `o${index}`, type: { noun: newId() } })),
+				hitPolicy: 'first',
+				rules: many(DECISION_TABLE_MAX_RULES, () => newId()).map((id, rule) => {
+					const when: Record<string, unknown> = {}
+					for (const [index, column] of columns.entries()) {
+						const cell = cells(rule, index, column.type)
+						if (cell !== undefined) when[column.id] = cell
+					}
+					return { id, key: `r${rule}`, when, then: Object.fromEntries(outputs.map(output => [output.id, value(output.type, rule)])) }
+				}),
+			}
+			return { table, columns, outputs, value }
+		}
+		const define = (built: ReturnType<typeof build>) => defineDecisionTable(compileDecisionTable(built.table as unknown as StoredDecisionTable, built.columns, built.outputs))
+		// review 的反例：64 欄 × 1,000 條規則 × 每格 5 個值的聯集。bedrock 檢查的工作量用完，以前寫得進去、validate 報成編譯器的錯誤。
+		const five = build((rule, column, type) => many(5, index => (type as unknown as { values: { id: string }[] }).values[(rule + index) % 1_000]!.id))
+		expect(define(five)).toMatchObject({ valid: false, status: 'unverified' })
+		expect(codes(validateDecisionTable(five.table, ''))).toEqual([['semantic.decision_table_too_large', '']])
+		// 上限邊界上的表：每格寫 2 個值的聯集，一格一格加，加到再加一個值就超過工作量的上限。
+		let budget = DECISION_TABLE_MAX_WORK - decisionTableSize(build(() => undefined).table).work
+		const filled = build((rule, column, type) => {
+			const count = Math.min(2, Math.floor(budget / 34))
+			if (count === 0) return undefined
+			budget -= count * 34
+			return many(count, index => (type as unknown as { values: { id: string }[] }).values[(rule + index) % 1_000]!.id)
+		})
+		const size = decisionTableSize(filled.table)
+		expect(size.work).toBeLessThanOrEqual(DECISION_TABLE_MAX_WORK)
+		expect(size.work + 34).toBeGreaterThan(DECISION_TABLE_MAX_WORK)
+		expect(validateDecisionTable(filled.table, '')).toEqual([])
+		// 和最壞的型別加起來仍然在 bedrock 的上限以內：define 成功。
+		expect(DECISION_TABLE_MAX_WORK + DECISION_TABLE_WORST_TYPES.work).toBeLessThan(10_000_000)
+		expect(define(filled)).toMatchObject({ valid: true })
+		// 再加一個值就寫入拒絕。
+		const cell = filled.table.rules[0]!.when[filled.columns[0]!.id] as string[]
+		cell.push(filled.value(filled.columns[0]!.type, 500))
+		expect(codes(validateDecisionTable(filled.table, ''))).toEqual([['semantic.decision_table_too_large', '']])
+		// 值的個數的上限：boolean 欄的長聯集（工作量很小、值很多）。
+		const booleans = many(DECISION_TABLE_MAX_INPUTS, () => newId()).map(id => ({ id, type: { type: 'boolean' } as ValueType }))
+		const outputs = many(DECISION_TABLE_MAX_OUTPUTS, () => newId()).map(id => ({ id, type: enumType(1_000) }))
+		const wide = (perCell: number) => ({
+			id: newId(),
+			key: 'wide',
+			inputs: booleans.map(column => ({ id: column.id, source: { noun: newId() } })),
+			outputs: outputs.map((output, index) => ({ id: output.id, key: `o${index}`, type: { noun: newId() } })),
+			hitPolicy: 'first',
+			rules: many(DECISION_TABLE_MAX_RULES, () => newId()).map((id, rule) => ({ id, key: `r${rule}`, when: Object.fromEntries(booleans.map(column => [column.id, many(perCell, index => index % 2 === 0)])), then: Object.fromEntries(outputs.map(output => [output.id, (output.type as unknown as { values: { id: string }[] }).values[0]!.id])) })),
+		})
+		const nodesAt = (perCell: number) => decisionTableSize(wide(perCell)).nodes
+		let perCell = 1
+		while (nodesAt(perCell + 1) <= DECISION_TABLE_MAX_NODES) perCell += 1
+		const dense = wide(perCell)
+		expect(validateDecisionTable(dense, '')).toEqual([])
+		expect(defineDecisionTable(compileDecisionTable(dense as unknown as StoredDecisionTable, booleans, outputs))).toMatchObject({ valid: true })
+		expect(codes(validateDecisionTable(wide(perCell + 1), ''))).toEqual([['semantic.decision_table_too_large', '']])
+	}, 120_000)
+
 	it('refuses more columns, outputs, guards, rules or infeasible entries than the limits and accepts exactly the limits; there is no combination limit (D326)', () => {
 		const many = (count: number, make: (index: number) => unknown) => Array.from({ length: count }, (_, index) => make(index))
 		const columns = (count: number) => many(count, () => ({ id: newId(), source: { noun: newId() } }))
@@ -347,9 +423,17 @@ describe('the checker on bedrock (W-03e acceptance 3, 5; 11 §8, D235, D326)', (
 			{ key: 'guest', when: { role: 'guest' }, then: { verdict: 'deny' } },
 			{ key: 'everyone', then: { verdict: 'allow' } },
 		])
-		expect((await checkRuleTable(engine, never)).findings.map(item => item.code)).toEqual(['decision_table.contradiction', 'decision_table.guard_never_occurs'])
+		const neverFindings = (await checkRuleTable(engine, never)).findings
+		expect(neverFindings.map(item => item.code)).toEqual(['decision_table.contradiction', 'decision_table.guard_never_occurs'])
+		// 訊息照實際的條件：沒有「確定產生」的區域；意見不一的輸入（{allow, deny}）兩邊都不算。
+		expect(neverFindings[1]!.message).toMatch(/^No input surely produces the conditional event .*inputs where the deciding rules disagree count on neither side/u)
 		const always = await gate('always', [{ key: 'everyone', then: { verdict: 'deny' } }])
-		expect((await checkRuleTable(engine, always)).findings.map(item => item.code)).toEqual(['decision_table.guard_always_occurs'])
+		const alwaysFindings = (await checkRuleTable(engine, always)).findings
+		expect(alwaysFindings.map(item => item.code)).toEqual(['decision_table.guard_always_occurs'])
+		expect(alwaysFindings[0]!.message).toMatch(/^No input surely leaves out the conditional event /u)
+		// 只有 {deny} 和 {allow, deny}（意見不一）：沒有「確定不產生」的區域，也是 guard_always_occurs，雖然不是每個輸入都產生。
+		const mostly = await gate('mostly', [{ key: 'everyone', then: { verdict: 'deny' } }, { key: 'open', when: { status: 'open' }, then: { verdict: 'allow' } }])
+		expect((await checkRuleTable(engine, mostly)).findings.map(item => item.code)).toEqual(['decision_table.contradiction', 'decision_table.guard_always_occurs'])
 	})
 
 	it('reports what the box algebra did not check when the analysis falls back to the solver or runs out of budget (11 §7.4, §8〔推得：D312、D326〕)', () => {
@@ -408,6 +492,16 @@ describe('validate: references across resources (W-03e acceptance 1; 11 §8「va
 		await write(engine, [{ op: 'delete', id: roleId.noun }], { [roleId.noun]: (await engine.collection('noun').read(roleId.noun))!.revision })
 		const deleted = brief(await validate(engine), ['decision_table.source'])
 		expect(deleted).toEqual([['warning', 'decision_table.source_deleted', file, '/decisionTable/inputs/0/source/noun']])
+	})
+
+	it('keeps a formula from naming an enum value of a decision table output: the reference is missing (D358, 21 §2)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const table = await tableRule(engine, accessTable([{ key: 'all', then: { allowed: true, reason: 'ok' } }], { outputs: [{ key: 'allowed', type: { type: 'boolean' } }, { key: 'reason', type: { type: 'enum', values: ['ok', 'denied'] } }] }))
+		const ok = (((await stored(engine, 'rule', table)).decisionTable as unknown as StoredDecisionTable).outputs[1]!.type as unknown as { values: { id: string }[] }).values[0]!.id
+		const feature = ((await stored(engine, 'rule', table)).parent as string)
+		const formula = (await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:x', data: { parent: feature, statement: '理由', expression: { formulas: { reasonCopy: { type: { type: 'enum', values: ['ok', 'denied'] }, expression: { literal: { type: 'enum', value: ok } } } } } } }])).aliases['tmp:x']!
+		const formulaId = Object.keys(((await stored(engine, 'rule', formula)).expression as { formulas: Record<string, unknown> }).formulas)[0]!
+		expect(brief(await validate(engine), ['expression.'])).toEqual([['error', 'expression.reference_missing', `semantic/rules/${formula}.json`, `/expression/formulas/${formulaId}/expression/literal/value`]])
 	})
 
 	it('reports a missing noun, a list noun, a noun without a type and a missing Lifecycle, and reads a table broken outside the service as invalid', async () => {

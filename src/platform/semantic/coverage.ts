@@ -45,8 +45,8 @@ import { LIFECYCLE_RESOURCE_KIND, ruleParentOf } from './schema'
  *   豁免涵蓋這個 digest 的全部必要 assertion FAIL；依據靠豁免成立時，主張寫出那個 Decision（D265）。
  *
  * **通過檢查器**（11 §6 的檢查標示：「決策表通過檢查器，沒有缺口和矛盾」；W-03e 改用 `bedrock/decision` 的結果，D264、D326）：表格本身合法；
- * 欄的來源、輸出的名詞、Lifecycle、member、狀態都解析得到，而且沒有軟刪除（`decision-table-check.ts` 沒有 error 和 warning，11 §6：所在的
- * Lifecycle 已軟刪除時不算依據）；bedrock 判斷沒有缺口、沒有矛盾（依 hit policy）：方塊代數算完（`complete`），或超過預算改由 solver 判斷
+ * 欄的來源、輸出的名詞、Lifecycle、member、狀態都解析得到（有 error 時沒有分析結果），而且 Lifecycle 沒有軟刪除（11 §6：所在的 Lifecycle
+ * 已軟刪除時不算依據；名詞、公式、Predicate 已軟刪除只是 warning，照樣看分析的結果）；bedrock 判斷沒有缺口、沒有矛盾（依 hit policy）：方塊代數算完（`complete`），或超過預算改由 solver 判斷
  * （`fallback`，solver 在格點上精確，11 §8〔推得：D312、D326〕）；solver 也超過預算（`incomplete`）時不知道，不算；可能的值域不是空的
  * （0 個可能的組合的表不算，11 §6〔推得：D264、D276〕）。重疊、到不了或不會生效的規則、guard 的檢查不影響（11 §6 只列缺口和矛盾）。缺口是
  * 全部宣告的狀態的組合；只算可達的組合（D263）在 P1-33。
@@ -329,7 +329,9 @@ export async function passingDecisionTableClaim(table: unknown, expression: unkn
 	if (validateDecisionTable(table, '', localDefinitionTypes(expression)).length > 0) return undefined
 	const stored = table as StoredDecisionTable
 	const check = await checkDecisionTable(stored, context)
-	if (!check.analysis || check.findings.some(finding => finding.level !== 'advisory')) return undefined
+	// 錨點或決策表所在的 Lifecycle 已軟刪除時不算驗證依據（11 §6〔推得：D264、D257〕）；其他 warning（例如讀的名詞已軟刪除）照樣算，「通過檢查器」
+	// 只看缺口和矛盾。引用解析不到、有 error 時沒有分析結果，自然不算。
+	if (!check.analysis || check.findings.some(finding => finding.code === 'decision_table.lifecycle_deleted')) return undefined
 	return passesDecisionTableChecker(check.analysis) ? decisionTableClaim(check.analysis, stored.hitPolicy) : undefined
 }
 

@@ -17,7 +17,8 @@ import { indexLifecycleResolver, indexWorld } from './index-contributors'
  * - 欄或輸出不同（加減欄、來源的 enum 值或範圍改了）時 bedrock 不比較（`COMPARISON_INPUT_DOMAIN`、`COMPARISON_OUTPUT_DOMAIN`），列成
  *   `not_comparable`；其中一邊編譯不出來（新加、拿掉、有錯）時列成 `unavailable`。超過預算時 `incomplete`，差異只列出已經找到的。
  * - 區域和值照 head 的名稱顯示（欄的顯示名稱、enum 的傳輸值、狀態的 `key`），另外附上以 ID 寫的區域。
- * - 每次最多比較 {@link MAX_BEHAVIOR_TABLES} 張表（實作的上限：每張比較最壞約一秒），其餘列在 `truncated`。
+ * - 編譯出的 bedrock 表前後完全相同時不比較（行為一定相同），也不算進上限；真的改了的表每次最多比較 {@link MAX_BEHAVIOR_TABLES} 張
+ *   （實作的上限：每張比較最壞約一秒），其餘列在 `truncated`。
  */
 
 export const MAX_BEHAVIOR_TABLES = 50
@@ -74,6 +75,8 @@ export async function decisionTableBehavior(base: DerivedIndex, head: DerivedInd
 			changes.push({ rule: ruleId, file, table, status: 'unavailable', differences: [], reason: `${before.compiled ? '' : `before: ${before.reason ?? 'no decision table'}`}${!before.compiled && !after.compiled ? '; ' : ''}${after.compiled ? '' : `after: ${after.reason ?? 'no decision table'}`}` })
 			continue
 		}
+		// 編譯出的 bedrock 表完全相同：行為一定相同，不比較，也不算進比較的上限（只因為引用而受影響、內容沒變的表）。
+		if (canonicalJsonStringify(before.compiled.bedrock as never) === canonicalJsonStringify(after.compiled.bedrock as never)) continue
 		if (compared >= MAX_BEHAVIOR_TABLES) {
 			truncated.push(ruleId)
 			continue

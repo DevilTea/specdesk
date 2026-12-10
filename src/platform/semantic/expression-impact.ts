@@ -101,7 +101,8 @@ export function directDependencies(world: ExpressionWorld, definition: WorldDefi
 		}
 		else if (reference.kind === 'enumValue') {
 			const holder = world.enumValue(reference.target)?.holder
-			if (holder && holder.id !== definition.id) found.add(holder.id)
+			// 決策表輸出的 enum 值不是公式能引用的 enum（`expression-compile.ts` 報引用不存在），不算依賴。
+			if (holder && holder.kind !== 'decisionTable' && holder.id !== definition.id) found.add(holder.id)
 		}
 		else found.add(reference.target)
 	}

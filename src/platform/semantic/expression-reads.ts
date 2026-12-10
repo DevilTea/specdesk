@@ -195,13 +195,26 @@ export async function evaluateInIndex(index: DerivedIndex, input: EvaluationInpu
 		const compiled = compiledTable.compiled
 		if (!compiled) {
 			const problem = compiledTable.findings.find(finding => finding.level === 'error' || finding.level === 'invalid')
-			results.push({ ...head, status: 'failed', code: problem?.code ?? 'decision_table.not_compiled', message: problem?.message ?? 'The decision table does not compile; validate reports why.' })
+			results.push(problem ? { ...head, status: 'failed', code: problem.code, message: problem.message } : { ...head, status: 'failed', code: 'decision_table.not_compiled', message: 'The decision table does not compile; validate reports why.' })
+			continue
+		}
+		// Lifecycle 欄的狀態：key 是欄的 ID，或欄的顯示名稱（ASCII 小寫比對，和其他名稱一致）；對到兩個以上的欄、或兩個 key 對到同一欄時拒絕，
+		// 不替呼叫端挑一個。
+		const states = new Map<string, string>()
+		const ambiguous: string[] = []
+		for (const [key, written] of Object.entries(input.states ?? {})) {
+			const matches = compiled.columns.filter(column => column.kind === 'lifecycle' && (column.id === key || nameMatch(column.display) === nameMatch(key)))
+			if (matches.length > 1 || (matches.length === 1 && states.has(matches[0]!.id))) ambiguous.push(key)
+			else if (matches.length === 1) states.set(matches[0]!.id, written)
+		}
+		if (ambiguous.length > 0) {
+			results.push({ ...head, status: 'failed', code: 'decision_table.input_ambiguous', message: `In states, ${ambiguous.map(key => JSON.stringify(key)).join(', ')} ${ambiguous.length === 1 ? 'names' : 'name'} more than one Lifecycle column, or a column another key already names (names compare ignoring case); key the state by the column ID.` })
 			continue
 		}
 		const literals: Record<string, unknown> = {}
 		const missing: string[] = []
 		for (const column of compiled.columns) {
-			const value = columnInput(column, world, inputs, input.states ?? {}, columnValues.ok ? columnValues.results : new Map())
+			const value = columnInput(column, world, inputs, states, columnValues.ok ? columnValues.results : new Map())
 			if (value === undefined) missing.push(column.display)
 			else literals[compiledName(column.id)] = value
 		}
@@ -229,14 +242,14 @@ export async function evaluateInIndex(index: DerivedIndex, input: EvaluationInpu
 }
 
 /** 一個欄的 match 輸入（`bedrock/decision` 的字面值）；沒有給值時是 undefined。 */
-function columnInput(column: ResolvedColumn, world: ExpressionWorld, inputs: Readonly<Record<string, unknown>>, states: Readonly<Record<string, string>>, computed: ReadonlyMap<string, EvaluationValue>): unknown {
+function columnInput(column: ResolvedColumn, world: ExpressionWorld, inputs: Readonly<Record<string, unknown>>, states: ReadonlyMap<string, string>, computed: ReadonlyMap<string, EvaluationValue>): unknown {
 	let value: unknown
 	if (column.kind === 'noun') {
 		if (!Object.hasOwn(inputs, column.target)) return undefined
 		value = inputs[column.target]
 	}
 	else if (column.kind === 'lifecycle') {
-		const written = Object.hasOwn(states, column.id) ? states[column.id] : Object.entries(states).find(([key]) => key.toLowerCase() === column.display.toLowerCase())?.[1]
+		const written = states.get(column.id)
 		if (written === undefined || column.type.type !== 'states') return undefined
 		value = column.type.states.includes(written) ? written : column.type.states.find(state => column.label(state) === written) ?? written
 	}

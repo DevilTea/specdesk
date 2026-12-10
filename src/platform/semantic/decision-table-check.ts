@@ -195,6 +195,11 @@ export async function compileForCheck(table: StoredDecisionTable, context: Decis
 
 	const bedrock = compileDecisionTable(table, columns, outputs)
 	const defined = defineDecisionTable(bedrock)
+	// 工作量用完（型別比寫入時的最壞情形還大，例如狀態非常多的 Lifecycle 欄）：檢查沒有完成，不是編譯器的錯誤（11 §7.4）。
+	if (!defined.valid && defined.status === 'unverified') {
+		add('advisory', 'decision_table.check_incomplete', at, `The compiled decision table is too large for the checker (${defined.diagnostics.map(item => compiledNamesToIds(item.message)).join('; ')}), so it was not checked (11 §7.4, §8).`)
+		return { findings }
+	}
 	if (!defined.valid) {
 		for (const diagnostic of defined.diagnostics) add('error', 'decision_table.compile_failed', at, `The compiled decision table was refused (${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)}); this is a bug in the compiler, the table passed the checks that should make it valid (11 §8).`)
 		return { findings }
@@ -371,8 +376,8 @@ export function analysisFindings(compiled: CompiledDecisionTable, analysis: Deci
 		limited('decision_table.ineffective_rule', analysis.ineffective!, id => ({ path: rulePath(id), message: `The rule ${ruleKey.get(id) ?? id} matches inputs but never decides the result under the ${table.hitPolicy} hit policy (11 §8).` }))
 		for (const guard of analysis.guards!) {
 			const path = jsonPointer(jsonPointer(at, 'guards'), guard.index)
-			if (guard.occurs.length === 0) advisory('decision_table.guard_never_occurs', path, `No input produces the conditional event ${guard.event}; the table must have inputs where it happens and where it does not (11 §8, D235).`)
-			if (guard.absent.length === 0) advisory('decision_table.guard_always_occurs', path, `Every decided input produces the conditional event ${guard.event}; the table must have inputs where it happens and where it does not (11 §8, D235).`)
+			if (guard.occurs.length === 0) advisory('decision_table.guard_never_occurs', path, `No input surely produces the conditional event ${guard.event}: no region of the output gives only guard values (inputs where the deciding rules disagree count on neither side); the table must have inputs where it happens and where it does not (11 §8, D235).`)
+			if (guard.absent.length === 0) advisory('decision_table.guard_always_occurs', path, `No input surely leaves out the conditional event ${guard.event}: no region of the output gives only values outside the guard values (inputs where the deciding rules disagree count on neither side); the table must have inputs where it happens and where it does not (11 §8, D235).`)
 		}
 	}
 	else {

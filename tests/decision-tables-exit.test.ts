@@ -81,7 +81,9 @@ describe('exit condition 3 tables rewritten per D365 give the P1-20 results (W-0
 	it('project state × operation, deny-overrides: the same gaps, no contradictions', async () => {
 		const { engine } = await expressionWorkspace(cleanup)
 		const ids = await writeExitTables(engine, { project: table => ({ ...table, hitPolicy: 'deny-overrides', deny: projectFixture().deny! }) })
-		const actual = await asBaseline(engine, ids.projectRule, await checkRuleTable(engine, ids.projectRule), PROJECT_NAMES, projectFixture().ruleKeys)
+		const check = await checkRuleTable(engine, ids.projectRule)
+		expect(check.findings.filter(item => item.level !== 'advisory')).toEqual([])
+		const actual = await asBaseline(engine, ids.projectRule, check, PROJECT_NAMES, projectFixture().ruleKeys)
 		expectSame(actual, baseline().projectDenyOverrides)
 	})
 
@@ -100,7 +102,9 @@ describe('exit condition 3 tables rewritten per D365 give the P1-20 results (W-0
 		const { engine } = await expressionWorkspace(cleanup)
 		const d237 = new Set(gitFixture().d237RuleKeys)
 		const ids = await writeExitTables(engine, { git: table => ({ ...table, rules: (table.rules as JsonObject[]).filter(rule => !d237.has(rule.key as string)) }) })
-		const actual = await asBaseline(engine, ids.gitRule, await checkRuleTable(engine, ids.gitRule), GIT_NAMES, gitFixture().ruleKeys)
+		const check = await checkRuleTable(engine, ids.gitRule)
+		expect(check.findings.filter(item => item.level !== 'advisory')).toEqual([])
+		const actual = await asBaseline(engine, ids.gitRule, check, GIT_NAMES, gitFixture().ruleKeys)
 		expect(comboSet(actual.gaps)).toEqual(comboSet([{ gitOp: 'push', signal: 'staleLease' }, { gitOp: 'push', signal: 'refLocked' }] as Combination[]))
 		expectSame(actual, baseline().gitFailureWithoutD237)
 	})

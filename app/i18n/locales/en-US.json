@@ -589,8 +589,8 @@
       "contradiction": "The deciding rules give different outputs for the same inputs.",
       "unreachable_rule": "This rule matches no possible input.",
       "ineffective_rule": "This rule never decides the result under the table's hit policy.",
-      "guard_never_occurs": "No input produces this conditional event.",
-      "guard_always_occurs": "Every decided input produces this conditional event; the table needs a case where it does not happen.",
+      "guard_never_occurs": "No input surely produces this conditional event; inputs where the deciding rules disagree count on neither side.",
+      "guard_always_occurs": "No input surely leaves out this conditional event; the table needs a case where it surely does not happen. Inputs where the deciding rules disagree count on neither side.",
       "lifecycle_missing": "A column reads a Lifecycle that does not exist.",
       "member_missing": "A column reads a member the Lifecycle does not have, or names no member of a Lifecycle that has members.",
       "lifecycle_deleted": "A column reads a Lifecycle that has been deleted.",
@@ -604,7 +604,9 @@
       "check_incomplete": "The decision table is too large for a complete check; part of it was not checked.",
       "not_valid": "The decision table is not valid, so it cannot be evaluated.",
       "input_missing": "Give a value for every column of the decision table to evaluate it.",
-      "more_findings": "There are more findings of this kind than are listed."
+      "more_findings": "There are more findings of this kind than are listed.",
+      "not_compiled": "The decision table does not compile, so it cannot be evaluated; validate says why.",
+      "input_ambiguous": "A state given for evaluation names more than one Lifecycle column; give it by the column ID."
     },
     "lifecycle": {
       "model_invalid": "The Lifecycle model is not valid; the model check rejected it.",

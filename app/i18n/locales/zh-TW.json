@@ -589,8 +589,8 @@
       "contradiction": "決定結果的規則對同樣的輸入給出不同的輸出。",
       "unreachable_rule": "這條規則不會命中任何可能的輸入。",
       "ineffective_rule": "在這張表的命中方式下，這條規則從來不會決定結果。",
-      "guard_never_occurs": "沒有任何輸入會產生這個條件事件。",
-      "guard_always_occurs": "每個有結果的輸入都會產生這個條件事件；表格要有它不發生的情況。",
+      "guard_never_occurs": "沒有任何輸入確定會產生這個條件事件；決定結果的規則意見不一的輸入兩邊都不算。",
+      "guard_always_occurs": "沒有任何輸入確定不會產生這個條件事件，表格要有它確定不發生的情況；決定結果的規則意見不一的輸入兩邊都不算。",
       "lifecycle_missing": "欄引用的 Lifecycle 不存在。",
       "member_missing": "欄引用的 member 不在 Lifecycle 裡，或 Lifecycle 有多個 member、欄卻沒有指定是哪一個。",
       "lifecycle_deleted": "欄引用的 Lifecycle 已經刪除。",
@@ -604,7 +604,9 @@
       "check_incomplete": "決策表太大，沒辦法完整檢查，有一部分沒有檢查。",
       "not_valid": "決策表的內容不正確，沒辦法試算。",
       "input_missing": "試算決策表要給每一欄一個值。",
-      "more_findings": "同一種問題還有更多筆沒有列出。"
+      "more_findings": "同一種問題還有更多筆沒有列出。",
+      "not_compiled": "決策表沒辦法編譯，所以沒辦法試算；原因請看驗證結果。",
+      "input_ambiguous": "試算給的狀態對到不只一個 Lifecycle 欄，請用欄的 ID 指定。"
     },
     "lifecycle": {
       "model_invalid": "Lifecycle 的模型無效，模型檢查拒絕了它。",

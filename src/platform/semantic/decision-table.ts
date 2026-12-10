@@ -5,7 +5,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
 import { ruleDefinitions } from './expression-format'
 import { validateFragments } from './fragments'
 import { memberPathProblem } from './lifecycle'
-import { NOUN_TYPE_INVALID, validateNounType, type StoredScalarType } from './noun-type'
+import { MAX_ENUM_VALUES, NOUN_TYPE_INVALID, validateNounType, type StoredScalarType } from './noun-type'
 
 /**
  * Rule 的 `decisionTable`：SpecDesk 的決策表格式（W-03e；11 §8「SpecDesk 的決策表格式」〔推得：D306、D313、D324、D326、D343、D344、
@@ -406,7 +406,94 @@ export function validateDecisionTable(value: unknown, at: string, local: Readonl
 			if (!isUuidV7(item.event)) add(jsonPointer(path, 'event'), `${JSON.stringify(item.event)} is not an element ID: a guard names the conditional event by its element ID (D323); write_semantic_nodes also takes the event key and stores the ID.`)
 		}
 	}
+	// 整張表的大小（11 §8〔推得：D250、D343〕「通過 SpecDesk 檢查的表編譯之後一定 define 得過」）：見 {@link decisionTableSize}。
+	if (issues.length === 0) {
+		const size = decisionTableSize(value)
+		if (size.work > DECISION_TABLE_MAX_WORK || size.nodes > DECISION_TABLE_MAX_NODES)
+			add(at, `The decision table is too large to check: its rules, infeasible combinations and cells come to ${size.work} units of work and ${size.nodes} JSON values once compiled, and a table has at most ${DECISION_TABLE_MAX_WORK} and ${DECISION_TABLE_MAX_NODES} (11 §8). Split the table, or write fewer or shorter conditions.`, DECISION_TABLE_TOO_LARGE)
+	}
 	return issues
+}
+
+/**
+ * 整張表的大小上限（實作的上限，數值是實作細節）：讓 11 §8〔推得：D250、D343〕「通過 SpecDesk 檢查的表編譯之後一定 define 得過」成立。
+ * `bedrock/decision` 的 define 有兩個上限：JSON 快照最多 1,000,000 個值，檢查的工作量最多 10,000,000 單位（每個節點和字串的每個字元算一單位，
+ * `MAX_CHECK_WORK`）。表的大小由兩部分組成：
+ * - **規則、不可能的組合、`deny`**（{@link decisionTableSize}，照 bedrock 的計法算編譯後的工作量和值的個數：ID 衍生的名稱是 33 個字元、
+ *   數值字串照長度）：上限是工作量 {@link DECISION_TABLE_MAX_WORK}、值 {@link DECISION_TABLE_MAX_NODES}。
+ * - **欄和輸出的型別**：來自別的資源，寫入時看不到；最壞是 64 欄加 64 個輸出、每個都是 {@link MAX_ENUM_VALUES} 個值的 enum，工作量
+ *   128 ×（3 + 1 + 1,000 × 34）約 4,352,512、值約 128,512。
+ * 兩部分加起來在 bedrock 的上限以內（測試 `tests/decision-tables.test.ts` 用上限邊界上的表和最壞的型別確認）。型別超過最壞情形時（例如狀態
+ * 非常多的 Lifecycle 欄），define 回報檢查沒有完成（`decision-table-check.ts` 的 `decision_table.check_incomplete`）。
+ */
+export const DECISION_TABLE_MAX_WORK = 5_000_000
+export const DECISION_TABLE_MAX_NODES = 500_000
+/** ID 衍生的名稱（`x` 加上 32 個十六進位字元）在 bedrock 的計法裡的工作量：長度加一。 */
+const COMPILED_NAME_COST = 34
+/** 欄和輸出的型別最壞的工作量和值的個數（64 欄加 64 個輸出，每個都是 {@link MAX_ENUM_VALUES} 個值的 enum；見上）。 */
+export const DECISION_TABLE_WORST_TYPES = Object.freeze({ work: (DECISION_TABLE_MAX_INPUTS + DECISION_TABLE_MAX_OUTPUTS) * (3 + 1 + MAX_ENUM_VALUES * COMPILED_NAME_COST), nodes: (DECISION_TABLE_MAX_INPUTS + DECISION_TABLE_MAX_OUTPUTS) * (4 + MAX_ENUM_VALUES) })
+
+/** 一個單一的值在編譯後的工作量：元素 ID 換成 ID 衍生的名稱，其他字串照長度加一，boolean 是一。 */
+function atomCost(value: unknown): number {
+	if (isUuidV7(value)) return COMPILED_NAME_COST
+	return typeof value === 'string' ? value.length + 1 : 1
+}
+
+/** 一個 `when` 的工作量和值的個數（照 bedrock 的 `when`、`condition`、`interval`）。 */
+function whenSize(when: unknown): Readonly<{ work: number; nodes: number }> {
+	let work = 0
+	let nodes = 1
+	if (!isRecord(when)) return { work, nodes }
+	for (const cell of Object.values(when)) {
+		if (Array.isArray(cell)) nodes += 1
+		for (const condition of Array.isArray(cell) ? cell : [cell]) {
+			if (isRecord(condition)) {
+				const bounds = Object.values(condition)
+				work += 1 + (bounds.length + 1) + 1 + bounds.reduce<number>((total, bound) => total + atomCost(bound), 0)
+				nodes += 1 + bounds.length
+			}
+			else {
+				work += atomCost(condition)
+				nodes += 1
+			}
+		}
+	}
+	return { work, nodes }
+}
+
+/**
+ * 表的規則、不可能的組合和 `deny` 編譯成 bedrock 的決策表之後，define 花的工作量和 JSON 值的個數（照 `bedrock/decision` 的計法，型別另外算，
+ * 見 {@link DECISION_TABLE_MAX_WORK}）。給已經通過形狀檢查的表用。
+ */
+export function decisionTableSize(table: Readonly<Record<string, unknown>>): Readonly<{ work: number; nodes: number }> {
+	let work = 0
+	let nodes = 0
+	for (const rule of Array.isArray(table.rules) ? table.rules : []) {
+		if (!isRecord(rule)) continue
+		// 規則物件（欄位的個數加一）、ID、`then` 的每個值。
+		work += 4 + COMPILED_NAME_COST
+		nodes += 3
+		if (Object.hasOwn(rule, 'when')) {
+			const size = whenSize(rule.when)
+			work += size.work
+			nodes += size.nodes
+		}
+		for (const value of isRecord(rule.then) ? Object.values(rule.then) : []) {
+			work += atomCost(value)
+			nodes += 1
+		}
+	}
+	for (const item of Array.isArray(table.infeasible) ? table.infeasible : []) {
+		if (!isRecord(item)) continue
+		const size = whenSize(item.when)
+		work += 3 + COMPILED_NAME_COST + size.work
+		nodes += 2 + size.nodes
+	}
+	if (isRecord(table.deny) && Array.isArray(table.deny.values)) {
+		work += 3 + COMPILED_NAME_COST + table.deny.values.reduce<number>((total, value) => total + atomCost(value), 0)
+		nodes += 3 + table.deny.values.length
+	}
+	return { work, nodes }
 }
 
 /** 一個 `when`：key 是這張表的欄；每一格的條件寫法正確（Lifecycle 欄只能寫狀態 ID）；欄的型別看得出來時合型別。 */
