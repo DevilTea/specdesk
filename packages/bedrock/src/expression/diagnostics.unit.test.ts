@@ -698,4 +698,22 @@ describe('enum comparisons', () => {
 		expect(predicate(eq(noun('color'), { op: 'if', condition: yes, then: lit('a'), else: lit('b') })))
 			.toEqual(['TYPE_MISMATCH ["predicates","p","predicate"] No value of enum {red} is a value of enum {a, b}'])
 	})
+	it('keeps two united literals a literal and a literal united with an enum an enum, for an outer if', () => {
+		// 內層兩支都是字面值：合起來還是字面值，外層和 color 合起來是聯集，沒有錯誤。
+		const inner = { op: 'if', condition: yes, then: lit('a'), else: lit('b') }
+		expect(formula({ type: 'enum', values: ['a', 'b', 'red'] }, { op: 'if', condition: yes, then: inner, else: noun('color') }))
+			.toBe('valid')
+		// 內層有一支是 enum：合起來是 enum，外層和沒有共同值的 color 合起來是型別錯誤。
+		const mixed = { op: 'if', condition: yes, then: lit('a'), else: noun('status') }
+		expect(formula({ type: 'enum', values: ['a', 'open', 'closed', 'red'] }, { op: 'if', condition: yes, then: mixed, else: noun('color') }))
+			.toEqual(['TYPE_MISMATCH ["formulas","f","expression"] No value of enum {a, open, closed} is a value of enum {red}'])
+	})
+	it('gives an if over two enums that share a value the united type', () => {
+		const result = defineExpression({ nouns, formulas: { f: { type: { type: 'enum', values: ['open', 'closed', 'big'] }, expression: { op: 'if', condition: yes, then: noun('status'), else: noun('size') } } }, predicates: { p: { predicate: eq({ formula: 'f' }, lit('big')) } } })
+		expect(result.valid)
+			.toBe(true)
+		// 推得出型別，Predicate 的比較才記得到。
+		expect(getExpressionComparisons((result as { data: Parameters<typeof getExpressionComparisons>[0] }).data)!.map(site => site.path))
+			.toEqual([['formulas', 'f', 'expression', 'condition'], ['predicates', 'p', 'predicate']])
+	})
 })
