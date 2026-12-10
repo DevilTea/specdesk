@@ -1,0 +1,1553 @@
+{
+	"$comment": "P1-20 的檢查器（decision-table-check.ts 的笛卡兒積檢查，W-03e 改寫之前的 9288286d）對結束條件 3 的兩張表的結果，W-03e 驗收第 4 點的 baseline。組合以 P1-20 的條件名稱和值寫；guard 的 occurs、absent、undetermined 是每個組合各自跑一次 P1-20 的檢查器得到的判斷。產生方式：W-03e 的分支在改寫之前執行一次性的腳本，之後不再重新產生。",
+	"gitFailure": {
+		"hitPolicy": "unique",
+		"combinations": {
+			"total": 22,
+			"infeasible": 5,
+			"feasible": 17
+		},
+		"gaps": [],
+		"overlaps": [],
+		"contradictions": [
+			{
+				"rules": [
+					"R8-transient",
+					"R9-push-unknown"
+				],
+				"combinations": [
+					{
+						"gitOp": "push",
+						"signal": "transientNetwork"
+					}
+				]
+			}
+		],
+		"unreachable": [],
+		"ineffective": [],
+		"guards": [
+			{
+				"event": "credentialsFailed",
+				"output": "projectEvent",
+				"values": [
+					"credentialsFailed"
+				],
+				"counts": {
+					"occurs": 8,
+					"absent": 9,
+					"undetermined": 0
+				},
+				"occurs": [
+					{
+						"gitOp": "fetch",
+						"signal": "authRejected"
+					},
+					{
+						"gitOp": "fetch",
+						"signal": "repoNotFound"
+					},
+					{
+						"gitOp": "fetch",
+						"signal": "hostKeyChanged"
+					},
+					{
+						"gitOp": "fetch",
+						"signal": "credDecryptFailed"
+					},
+					{
+						"gitOp": "push",
+						"signal": "authRejected"
+					},
+					{
+						"gitOp": "push",
+						"signal": "repoNotFound"
+					},
+					{
+						"gitOp": "push",
+						"signal": "hostKeyChanged"
+					},
+					{
+						"gitOp": "push",
+						"signal": "credDecryptFailed"
+					}
+				],
+				"absent": [
+					{
+						"gitOp": "fetch",
+						"signal": "transientNetwork"
+					},
+					{
+						"gitOp": "fetch",
+						"signal": "localOwnership"
+					},
+					{
+						"gitOp": "push",
+						"signal": "nonFastForward"
+					},
+					{
+						"gitOp": "push",
+						"signal": "staleLease"
+					},
+					{
+						"gitOp": "push",
+						"signal": "refLocked"
+					},
+					{
+						"gitOp": "push",
+						"signal": "protectedBranch"
+					},
+					{
+						"gitOp": "push",
+						"signal": "authOkNoWrite"
+					},
+					{
+						"gitOp": "push",
+						"signal": "transientNetwork"
+					},
+					{
+						"gitOp": "push",
+						"signal": "localOwnership"
+					}
+				],
+				"undetermined": []
+			}
+		]
+	},
+	"gitFailureWithoutD237": {
+		"hitPolicy": "unique",
+		"combinations": {
+			"total": 22,
+			"infeasible": 5,
+			"feasible": 17
+		},
+		"gaps": [
+			{
+				"gitOp": "push",
+				"signal": "staleLease"
+			},
+			{
+				"gitOp": "push",
+				"signal": "refLocked"
+			}
+		],
+		"overlaps": [],
+		"contradictions": [
+			{
+				"rules": [
+					"R8-transient",
+					"R9-push-unknown"
+				],
+				"combinations": [
+					{
+						"gitOp": "push",
+						"signal": "transientNetwork"
+					}
+				]
+			}
+		],
+		"unreachable": [],
+		"ineffective": [],
+		"guards": [
+			{
+				"event": "credentialsFailed",
+				"output": "projectEvent",
+				"values": [
+					"credentialsFailed"
+				],
+				"counts": {
+					"occurs": 8,
+					"absent": 7,
+					"undetermined": 0
+				},
+				"occurs": [
+					{
+						"gitOp": "fetch",
+						"signal": "authRejected"
+					},
+					{
+						"gitOp": "fetch",
+						"signal": "repoNotFound"
+					},
+					{
+						"gitOp": "fetch",
+						"signal": "hostKeyChanged"
+					},
+					{
+						"gitOp": "fetch",
+						"signal": "credDecryptFailed"
+					},
+					{
+						"gitOp": "push",
+						"signal": "authRejected"
+					},
+					{
+						"gitOp": "push",
+						"signal": "repoNotFound"
+					},
+					{
+						"gitOp": "push",
+						"signal": "hostKeyChanged"
+					},
+					{
+						"gitOp": "push",
+						"signal": "credDecryptFailed"
+					}
+				],
+				"absent": [
+					{
+						"gitOp": "fetch",
+						"signal": "transientNetwork"
+					},
+					{
+						"gitOp": "fetch",
+						"signal": "localOwnership"
+					},
+					{
+						"gitOp": "push",
+						"signal": "nonFastForward"
+					},
+					{
+						"gitOp": "push",
+						"signal": "protectedBranch"
+					},
+					{
+						"gitOp": "push",
+						"signal": "authOkNoWrite"
+					},
+					{
+						"gitOp": "push",
+						"signal": "transientNetwork"
+					},
+					{
+						"gitOp": "push",
+						"signal": "localOwnership"
+					}
+				],
+				"undetermined": []
+			}
+		]
+	},
+	"projectUnique": {
+		"hitPolicy": "unique",
+		"combinations": {
+			"total": 204,
+			"infeasible": 34,
+			"feasible": 170
+		},
+		"gaps": [
+			{
+				"op": "read",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "comment",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "finalizeThread",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "createBranch",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "createBranch",
+				"setup": "uninitialized",
+				"cred": "failed",
+				"arch": "active"
+			},
+			{
+				"op": "createReleaseTag",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "createReleaseTag",
+				"setup": "uninitialized",
+				"cred": "failed",
+				"arch": "active"
+			},
+			{
+				"op": "readHandoff",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "deliverHandoff",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "deliverHandoff",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "archived"
+			},
+			{
+				"op": "deliverHandoff",
+				"setup": "uninitialized",
+				"cred": "failed",
+				"arch": "active"
+			},
+			{
+				"op": "deliverHandoff",
+				"setup": "uninitialized",
+				"cred": "failed",
+				"arch": "archived"
+			},
+			{
+				"op": "grantAccess",
+				"setup": "configuring",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "grantAccess",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "grantAccess",
+				"setup": "uninitialized",
+				"cred": "failed",
+				"arch": "active"
+			},
+			{
+				"op": "reduceAccess",
+				"setup": "configuring",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "reduceAccess",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "reduceAccess",
+				"setup": "uninitialized",
+				"cred": "failed",
+				"arch": "active"
+			},
+			{
+				"op": "changeG0Settings",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			}
+		],
+		"overlaps": [
+			{
+				"rules": [
+					"read@failed",
+					"read@archived"
+				],
+				"combinations": [
+					{
+						"op": "read",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"read@normal",
+					"read@archived"
+				],
+				"combinations": [
+					{
+						"op": "read",
+						"setup": "normal",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"read@normal",
+					"read@failed"
+				],
+				"combinations": [
+					{
+						"op": "read",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"read@normal",
+					"read@failed",
+					"read@archived"
+				],
+				"combinations": [
+					{
+						"op": "read",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"writeContent@configuring",
+					"writeContent@archived"
+				],
+				"combinations": [
+					{
+						"op": "writeContent",
+						"setup": "configuring",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"writeContent@uninitialized",
+					"writeContent@archived"
+				],
+				"combinations": [
+					{
+						"op": "writeContent",
+						"setup": "uninitialized",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"writeContent@uninitialized",
+					"writeContent@failed"
+				],
+				"combinations": [
+					{
+						"op": "writeContent",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"writeContent@uninitialized",
+					"writeContent@failed",
+					"writeContent@archived"
+				],
+				"combinations": [
+					{
+						"op": "writeContent",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"writeWorkspaceConfig@configuring",
+					"writeWorkspaceConfig@archived"
+				],
+				"combinations": [
+					{
+						"op": "writeWorkspaceConfig",
+						"setup": "configuring",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"comment@configuring",
+					"comment@archived"
+				],
+				"combinations": [
+					{
+						"op": "comment",
+						"setup": "configuring",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"comment@failed",
+					"comment@archived"
+				],
+				"combinations": [
+					{
+						"op": "comment",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"approve@configuring",
+					"approve@archived"
+				],
+				"combinations": [
+					{
+						"op": "approve",
+						"setup": "configuring",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"finalizeThread@configuring",
+					"finalizeThread@archived"
+				],
+				"combinations": [
+					{
+						"op": "finalizeThread",
+						"setup": "configuring",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"finalizeThread@failed",
+					"finalizeThread@archived"
+				],
+				"combinations": [
+					{
+						"op": "finalizeThread",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"mergeChangeSet@configuring",
+					"mergeChangeSet@archived"
+				],
+				"combinations": [
+					{
+						"op": "mergeChangeSet",
+						"setup": "configuring",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"branchMerge@configuring",
+					"branchMerge@archived"
+				],
+				"combinations": [
+					{
+						"op": "branchMerge",
+						"setup": "configuring",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"branchMerge@uninitialized",
+					"branchMerge@archived"
+				],
+				"combinations": [
+					{
+						"op": "branchMerge",
+						"setup": "uninitialized",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"branchMerge@uninitialized",
+					"branchMerge@failed"
+				],
+				"combinations": [
+					{
+						"op": "branchMerge",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"branchMerge@uninitialized",
+					"branchMerge@failed",
+					"branchMerge@archived"
+				],
+				"combinations": [
+					{
+						"op": "branchMerge",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"createBranch@configuring",
+					"createBranch@archived"
+				],
+				"combinations": [
+					{
+						"op": "createBranch",
+						"setup": "configuring",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"createReleaseTag@configuring",
+					"createReleaseTag@archived"
+				],
+				"combinations": [
+					{
+						"op": "createReleaseTag",
+						"setup": "configuring",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"readHandoff@failed",
+					"readHandoff@archived"
+				],
+				"combinations": [
+					{
+						"op": "readHandoff",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"readHandoff@normal",
+					"readHandoff@archived"
+				],
+				"combinations": [
+					{
+						"op": "readHandoff",
+						"setup": "normal",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"readHandoff@normal",
+					"readHandoff@failed"
+				],
+				"combinations": [
+					{
+						"op": "readHandoff",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"readHandoff@normal",
+					"readHandoff@failed",
+					"readHandoff@archived"
+				],
+				"combinations": [
+					{
+						"op": "readHandoff",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"reduceAccess@normal",
+					"reduceAccess@archived"
+				],
+				"combinations": [
+					{
+						"op": "reduceAccess",
+						"setup": "normal",
+						"cred": "valid",
+						"arch": "archived"
+					},
+					{
+						"op": "reduceAccess",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"changeG0Settings@normal",
+					"changeG0Settings@failed"
+				],
+				"combinations": [
+					{
+						"op": "changeG0Settings",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"periodicFetch@configuring",
+					"periodicFetch@archived"
+				],
+				"combinations": [
+					{
+						"op": "periodicFetch",
+						"setup": "configuring",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			}
+		],
+		"contradictions": [
+			{
+				"rules": [
+					"read@configuring",
+					"read@archived"
+				],
+				"combinations": [
+					{
+						"op": "read",
+						"setup": "configuring",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"writeContent@normal",
+					"writeContent@archived"
+				],
+				"combinations": [
+					{
+						"op": "writeContent",
+						"setup": "normal",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"writeContent@normal",
+					"writeContent@failed"
+				],
+				"combinations": [
+					{
+						"op": "writeContent",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"writeContent@normal",
+					"writeContent@failed",
+					"writeContent@archived"
+				],
+				"combinations": [
+					{
+						"op": "writeContent",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"writeWorkspaceConfig@uninitialized",
+					"writeWorkspaceConfig@archived"
+				],
+				"combinations": [
+					{
+						"op": "writeWorkspaceConfig",
+						"setup": "uninitialized",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"writeWorkspaceConfig@uninitialized",
+					"writeWorkspaceConfig@failed"
+				],
+				"combinations": [
+					{
+						"op": "writeWorkspaceConfig",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"writeWorkspaceConfig@uninitialized",
+					"writeWorkspaceConfig@failed",
+					"writeWorkspaceConfig@archived"
+				],
+				"combinations": [
+					{
+						"op": "writeWorkspaceConfig",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"writeWorkspaceConfig@normal",
+					"writeWorkspaceConfig@archived"
+				],
+				"combinations": [
+					{
+						"op": "writeWorkspaceConfig",
+						"setup": "normal",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"writeWorkspaceConfig@normal",
+					"writeWorkspaceConfig@failed"
+				],
+				"combinations": [
+					{
+						"op": "writeWorkspaceConfig",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"writeWorkspaceConfig@normal",
+					"writeWorkspaceConfig@failed",
+					"writeWorkspaceConfig@archived"
+				],
+				"combinations": [
+					{
+						"op": "writeWorkspaceConfig",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"comment@normal",
+					"comment@archived"
+				],
+				"combinations": [
+					{
+						"op": "comment",
+						"setup": "normal",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"comment@normal",
+					"comment@failed"
+				],
+				"combinations": [
+					{
+						"op": "comment",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"comment@normal",
+					"comment@failed",
+					"comment@archived"
+				],
+				"combinations": [
+					{
+						"op": "comment",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"approve@uninitialized",
+					"approve@archived"
+				],
+				"combinations": [
+					{
+						"op": "approve",
+						"setup": "uninitialized",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"approve@uninitialized",
+					"approve@failed"
+				],
+				"combinations": [
+					{
+						"op": "approve",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"approve@uninitialized",
+					"approve@failed",
+					"approve@archived"
+				],
+				"combinations": [
+					{
+						"op": "approve",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"approve@normal",
+					"approve@archived"
+				],
+				"combinations": [
+					{
+						"op": "approve",
+						"setup": "normal",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"approve@normal",
+					"approve@failed"
+				],
+				"combinations": [
+					{
+						"op": "approve",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"approve@normal",
+					"approve@failed",
+					"approve@archived"
+				],
+				"combinations": [
+					{
+						"op": "approve",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"finalizeThread@normal",
+					"finalizeThread@archived"
+				],
+				"combinations": [
+					{
+						"op": "finalizeThread",
+						"setup": "normal",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"finalizeThread@normal",
+					"finalizeThread@failed"
+				],
+				"combinations": [
+					{
+						"op": "finalizeThread",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"finalizeThread@normal",
+					"finalizeThread@failed",
+					"finalizeThread@archived"
+				],
+				"combinations": [
+					{
+						"op": "finalizeThread",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"mergeChangeSet@uninitialized",
+					"mergeChangeSet@archived"
+				],
+				"combinations": [
+					{
+						"op": "mergeChangeSet",
+						"setup": "uninitialized",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"mergeChangeSet@uninitialized",
+					"mergeChangeSet@failed"
+				],
+				"combinations": [
+					{
+						"op": "mergeChangeSet",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"mergeChangeSet@uninitialized",
+					"mergeChangeSet@failed",
+					"mergeChangeSet@archived"
+				],
+				"combinations": [
+					{
+						"op": "mergeChangeSet",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"mergeChangeSet@normal",
+					"mergeChangeSet@archived"
+				],
+				"combinations": [
+					{
+						"op": "mergeChangeSet",
+						"setup": "normal",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"mergeChangeSet@normal",
+					"mergeChangeSet@failed"
+				],
+				"combinations": [
+					{
+						"op": "mergeChangeSet",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"mergeChangeSet@normal",
+					"mergeChangeSet@failed",
+					"mergeChangeSet@archived"
+				],
+				"combinations": [
+					{
+						"op": "mergeChangeSet",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"branchMerge@normal",
+					"branchMerge@archived"
+				],
+				"combinations": [
+					{
+						"op": "branchMerge",
+						"setup": "normal",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"branchMerge@normal",
+					"branchMerge@failed"
+				],
+				"combinations": [
+					{
+						"op": "branchMerge",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"branchMerge@normal",
+					"branchMerge@failed",
+					"branchMerge@archived"
+				],
+				"combinations": [
+					{
+						"op": "branchMerge",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"createBranch@normal",
+					"createBranch@archived"
+				],
+				"combinations": [
+					{
+						"op": "createBranch",
+						"setup": "normal",
+						"cred": "valid",
+						"arch": "archived"
+					},
+					{
+						"op": "createBranch",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"createReleaseTag@normal",
+					"createReleaseTag@archived"
+				],
+				"combinations": [
+					{
+						"op": "createReleaseTag",
+						"setup": "normal",
+						"cred": "valid",
+						"arch": "archived"
+					},
+					{
+						"op": "createReleaseTag",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"readHandoff@configuring",
+					"readHandoff@archived"
+				],
+				"combinations": [
+					{
+						"op": "readHandoff",
+						"setup": "configuring",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"grantAccess@normal",
+					"grantAccess@archived"
+				],
+				"combinations": [
+					{
+						"op": "grantAccess",
+						"setup": "normal",
+						"cred": "valid",
+						"arch": "archived"
+					},
+					{
+						"op": "grantAccess",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"changeG0Settings@configuring",
+					"changeG0Settings@archived"
+				],
+				"combinations": [
+					{
+						"op": "changeG0Settings",
+						"setup": "configuring",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"changeG0Settings@failed",
+					"changeG0Settings@archived"
+				],
+				"combinations": [
+					{
+						"op": "changeG0Settings",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"changeG0Settings@normal",
+					"changeG0Settings@archived"
+				],
+				"combinations": [
+					{
+						"op": "changeG0Settings",
+						"setup": "normal",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"changeG0Settings@normal",
+					"changeG0Settings@failed",
+					"changeG0Settings@archived"
+				],
+				"combinations": [
+					{
+						"op": "changeG0Settings",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"periodicFetch@uninitialized",
+					"periodicFetch@archived"
+				],
+				"combinations": [
+					{
+						"op": "periodicFetch",
+						"setup": "uninitialized",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"periodicFetch@uninitialized",
+					"periodicFetch@failed"
+				],
+				"combinations": [
+					{
+						"op": "periodicFetch",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"periodicFetch@uninitialized",
+					"periodicFetch@failed",
+					"periodicFetch@archived"
+				],
+				"combinations": [
+					{
+						"op": "periodicFetch",
+						"setup": "uninitialized",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"periodicFetch@normal",
+					"periodicFetch@archived"
+				],
+				"combinations": [
+					{
+						"op": "periodicFetch",
+						"setup": "normal",
+						"cred": "valid",
+						"arch": "archived"
+					}
+				]
+			},
+			{
+				"rules": [
+					"periodicFetch@normal",
+					"periodicFetch@failed"
+				],
+				"combinations": [
+					{
+						"op": "periodicFetch",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "active"
+					}
+				]
+			},
+			{
+				"rules": [
+					"periodicFetch@normal",
+					"periodicFetch@failed",
+					"periodicFetch@archived"
+				],
+				"combinations": [
+					{
+						"op": "periodicFetch",
+						"setup": "normal",
+						"cred": "failed",
+						"arch": "archived"
+					}
+				]
+			}
+		],
+		"unreachable": [],
+		"ineffective": [],
+		"guards": []
+	},
+	"projectDenyOverrides": {
+		"hitPolicy": "deny-overrides",
+		"combinations": {
+			"total": 204,
+			"infeasible": 34,
+			"feasible": 170
+		},
+		"gaps": [
+			{
+				"op": "read",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "comment",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "finalizeThread",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "createBranch",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "createBranch",
+				"setup": "uninitialized",
+				"cred": "failed",
+				"arch": "active"
+			},
+			{
+				"op": "createReleaseTag",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "createReleaseTag",
+				"setup": "uninitialized",
+				"cred": "failed",
+				"arch": "active"
+			},
+			{
+				"op": "readHandoff",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "deliverHandoff",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "deliverHandoff",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "archived"
+			},
+			{
+				"op": "deliverHandoff",
+				"setup": "uninitialized",
+				"cred": "failed",
+				"arch": "active"
+			},
+			{
+				"op": "deliverHandoff",
+				"setup": "uninitialized",
+				"cred": "failed",
+				"arch": "archived"
+			},
+			{
+				"op": "grantAccess",
+				"setup": "configuring",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "grantAccess",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "grantAccess",
+				"setup": "uninitialized",
+				"cred": "failed",
+				"arch": "active"
+			},
+			{
+				"op": "reduceAccess",
+				"setup": "configuring",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "reduceAccess",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			},
+			{
+				"op": "reduceAccess",
+				"setup": "uninitialized",
+				"cred": "failed",
+				"arch": "active"
+			},
+			{
+				"op": "changeG0Settings",
+				"setup": "uninitialized",
+				"cred": "valid",
+				"arch": "active"
+			}
+		],
+		"overlaps": [],
+		"contradictions": [],
+		"unreachable": [],
+		"ineffective": [],
+		"guards": []
+	}
+}
