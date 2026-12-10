@@ -190,9 +190,10 @@ describe('field keys are unique in a noun ignoring case (D374)', () => {
 		await write(engine, [{ op: 'create', kind: 'noun', data: noun('state', { type: 'enum', values: ['OPEN', 'open'] }) }])
 		// 繞過服務帶進來的只差大小寫的欄位（例如兩個變更集各加一個）：validate 報 error，擋 merge。
 		const bypass = newId()
-		await writeFile(join(root, 'semantic', 'nouns', `${bypass}.json`), resourceJsonBytes({ id: bypass, ...noun('rows', { type: 'list', fields: [{ id: newId(), ...field('qty') }, { id: newId(), ...field('QTY'.toLowerCase().replace('q', 'Q')) }] }), definition: [{ text: 'rows' }] }))
-		expect((await validate(engine)).filter(item => item.file === `semantic/nouns/${bypass}.json`).map(item => [item.level, item.code, item.path])).toEqual([['error', 'semantic.noun_type_invalid', '/type/fields/1/key']])
-		expect(createSemanticNode).toBeTypeOf('function')
+		await writeFile(join(root, 'semantic', 'nouns', `${bypass}.json`), resourceJsonBytes({ id: bypass, ...noun('rows', { type: 'list', fields: [{ id: newId(), ...field('qty') }, { id: newId(), ...field('qTY') }] }), definition: [{ text: 'rows' }] }))
+		const found = (await validate(engine)).filter(item => item.file === `semantic/nouns/${bypass}.json`)
+		expect(found.map(item => [item.level, item.code, item.path])).toEqual([['error', 'semantic.noun_type_invalid', '/type/fields/1/key']])
+		expect(found[0]!.message).toContain('ignoring letter case')
 	})
 })
 
@@ -247,5 +248,69 @@ describe('a very deep expression is refused, not a crash (N1)', () => {
 		for (let i = 0; i < 20000; i++) expression = { op: 'round', arg: expression, scale: 0, rounding: 'half-up' }
 		expect(await refusal(write(engine, [{ op: 'create', kind: 'rule', data: { parent: base.aliases['tmp:f']!, statement: 'R', expression: { formulas: { deep: { type: { type: 'integer' }, expression } } } } }]))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/formulas/deep/expression']])
 		expect(await refusal(createSemanticNode(engine, 'rule', { parent: base.aliases['tmp:f']!, statement: [{ text: 'R' }], expression: { formulas: { [newId()]: { key: 'deep', type: { type: 'integer' }, expression } } } } as never))).toEqual([['semantic.expression_invalid', expect.stringMatching(/\/expression$/u)]])
+	})
+})
+
+describe('second review round (PR #136)', () => {
+	const one = { literal: { type: 'integer', value: '1' } }
+
+	it('reads references to two definitions of the Rule that share a name ignoring case as IDs, so renaming one does not re-point a reference (P1)', async () => {
+		const { engine, root } = await expressionWorkspace(cleanup)
+		const base = await write(engine, [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } }])
+		const [rule, x, y, p] = [newId(), newId(), newId(), newId()]
+		await mkdir(join(root, 'semantic', 'rules'), { recursive: true })
+		await writeFile(join(root, 'semantic', 'rules', `${rule}.json`), resourceJsonBytes({ id: rule, parent: base.aliases['tmp:f']!, rank: 'a5', statement: [{ text: 'R' }], expression: {
+			formulas: { [x]: { key: 'fee', type: { type: 'integer' }, expression: one }, [y]: { key: 'Fee', type: { type: 'integer' }, expression: one } },
+			predicates: { [p]: { key: 'usesY', predicate: { op: 'gt', args: [{ formula: y }, one] } } },
+		} }))
+		const view = (await readSemanticNodeById(engine, rule)).view!.node.data as { expression: { formulas: Record<string, JsonObject>; predicates: Record<string, { predicate: JsonObject }> } }
+		expect(view.expression.predicates.usesY!.predicate).toEqual({ op: 'gt', args: [{ formula: y }, one] })
+		// 照 validate 的提示把 Fee 改名，其他照讀到的寫回：引用還是 Fee 那一個。
+		await write(engine, [{ op: 'update', id: rule, data: { ...view, expression: { ...view.expression, formulas: { fee: view.expression.formulas.fee!, feeB: view.expression.formulas.Fee! } } } }], { [rule]: await revisionOf(engine, 'rule', rule) })
+		const after = (await stored(engine, 'rule', rule)).expression as { predicates: Record<string, { predicate: { args: [{ formula: string }] } }> }
+		expect(after.predicates[p]!.predicate.args[0].formula).toBe(y)
+	})
+
+	it('refuses a written formula id that is an inline enum value of another Rule written in the same batch, as it does alone (P2)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const base = await write(engine, [
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r2', data: { parent: 'tmp:f', statement: 'R2', expression: { formulas: { level: { type: { type: 'enum', values: ['low', 'high'] }, expression: lit('low') } } } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r1', data: { parent: 'tmp:f', statement: 'R1', expression: { formulas: { a: { type: { type: 'integer' }, expression: one } } } } },
+		])
+		const [f, r1, r2] = [base.aliases['tmp:f']!, base.aliases['tmp:r1']!, base.aliases['tmp:r2']!]
+		const enumId = Object.values(((await stored(engine, 'rule', r2)).expression as { formulas: Record<string, { type: { values: { id: string }[] } }> }).formulas)[0]!.type.values[0]!.id
+		const r1Data = { parent: f, statement: 'R1', expression: { formulas: { b: { id: enumId, type: { type: 'integer' }, expression: one } } } }
+		expect(await refusal(write(engine, [{ op: 'update', id: r1, data: r1Data }], { [r1]: await revisionOf(engine, 'rule', r1) }))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/formulas/b/id']])
+		const view2 = (await readSemanticNodeById(engine, r2)).view!.node.data
+		expect(await refusal(write(engine, [{ op: 'update', id: r2, data: view2 }, { op: 'update', id: r1, data: r1Data }], { [r1]: await revisionOf(engine, 'rule', r1), [r2]: await revisionOf(engine, 'rule', r2) }))).toEqual([['semantic.expression_invalid', '/operations/1/data/expression/formulas/b/id']])
+	})
+
+	it('checks each branch of an if in a comparison against the other side, and unites the branches of an if in a formula (P4; D375)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const base = await write(engine, [
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:s', data: noun('orderStatus', { type: 'enum', values: ['a', 'b'] }) },
+			{ op: 'create', kind: 'noun', alias: 'tmp:c', data: noun('color', { type: 'enum', values: ['red'] }) },
+			{ op: 'create', kind: 'noun', alias: 'tmp:flag', data: noun('flag', { type: 'boolean' }) },
+		])
+		const f = base.aliases['tmp:f']!
+		const red = ((await stored(engine, 'noun', base.aliases['tmp:c']!)).type as { values: { id: string }[] }).values[0]!.id
+		const cond = { op: 'eq', args: [{ noun: 'flag' }, { literal: { type: 'boolean', value: true } }] }
+		const rule = (alias: string, expression: unknown) => write(engine, [{ op: 'create', kind: 'rule', alias, data: { parent: f, statement: 'R', expression } }])
+		// (a) 用 ID 寫顏色.紅：用到別的資源，validate 報 TYPE_MISMATCH；用傳輸值寫：key 檢視依另一邊的訂單狀態找，寫入時就拒絕。
+		const byId = await rule('tmp:a', { predicates: { odd: { predicate: { op: 'eq', args: [{ op: 'if', condition: cond, then: { noun: 'orderStatus' }, else: lit(red) }, { noun: 'orderStatus' }] } } } })
+		expect(await refusal(rule('tmp:t', { predicates: { odd2: { predicate: { op: 'eq', args: [{ op: 'if', condition: cond, then: { noun: 'orderStatus' }, else: lit('red') }, { noun: 'orderStatus' }] } } } }))).toEqual([['semantic.expression_ref_unresolved', '/operations/0/data/expression/predicates/odd2/predicate/args/0/else/literal/value']])
+		// 閉包都在同一條 Rule 裡的同一種錯誤：寫入拒絕。
+		const local = await refusalOf(rule('tmp:l', {
+			formulas: { lvl: { type: { type: 'enum', values: ['x', 'y'] }, expression: lit('x') }, other: { type: { type: 'enum', values: ['z'] }, expression: lit('z') } },
+			predicates: { mixed: { predicate: { op: 'eq', args: [{ op: 'if', condition: { op: 'eq', args: [{ formula: 'lvl' }, lit('x')] }, then: { formula: 'lvl' }, else: { formula: 'other' } }, { formula: 'lvl' }] } } },
+		}))
+		expect(local.map(item => [item.code, item.message.split(':')[0]])).toEqual([['semantic.expression_invalid', 'TYPE_MISMATCH']])
+		// (b) if 的兩支一律取聯集，不在 if 報錯，由公式宣告的型別檢查：SpecDesk 裡直接寫的 enum 的值是公式自己的元素，宣告不出兩個名詞的
+		// 聯集，所以錯誤是「不在宣告的 enum 裡」，不是 if 的兩支沒有交集（宣告型別是聯集時可以，見 bedrock 的 diagnostics.unit.test.ts）。
+		const union = await rule('tmp:u', { formulas: { either: { type: { noun: 'orderStatus' }, expression: { op: 'if', condition: cond, then: { noun: 'orderStatus' }, else: { noun: 'color' } } } } })
+		const found = (await validate(engine)).filter(item => item.code === 'expression.composition_invalid').map(item => [item.file, item.message.split(':')[0], item.message.includes('Values not in the declared enum')])
+		expect(found.sort()).toEqual([[`semantic/rules/${byId.aliases['tmp:a']}.json`, 'TYPE_MISMATCH', false], [`semantic/rules/${union.aliases['tmp:u']}.json`, 'TYPE_MISMATCH', true]].sort())
 	})
 })

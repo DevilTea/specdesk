@@ -77,7 +77,11 @@ function enumLiterals(root: unknown, kind: DefinitionKind, base: string, declare
 			const type = list === undefined ? undefined : lookup.noun(list)
 			return type?.type === 'list' ? enumValues((type as StoredListType).fields.find(field => field.id === value.field)?.type) : undefined
 		}
-		if (value.op === 'if') return staticEnum(value.then, list) ?? staticEnum(value.else, list)
+		// `if` 的兩支取聯集（D375）：看得出的那幾支的值合起來。
+		if (value.op === 'if') {
+			const branches = [staticEnum(value.then, list), staticEnum(value.else, list)].filter((item): item is readonly EnumValue[] => item !== undefined)
+			return branches.length === 0 ? undefined : branches.flat()
+		}
 		return undefined
 	}
 	const node = (value: unknown, at: string, list: string | undefined, expected: readonly EnumValue[] | undefined): void => {
@@ -242,6 +246,20 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			declaredTypes.set(entry.id, isRecord(converted.type) ? converted.type as unknown as StoredScalarType : undefined)
 		}
 	}
+	// 這一批的公式直接寫的 enum 值（換好之後的 ID）也是 Workspace 裡的元素：明寫的公式、Predicate `id` 不能佔用它們，和單獨寫時由
+	// `taken` 擋下的結果一致（review P2）。
+	const inlineOwners = new Map<string, string>()
+	for (const [owner, converted] of convertedTypes) {
+		const values = isRecord(converted.type) && Array.isArray(converted.type.values) ? converted.type.values : []
+		for (const value of values) if (isRecord(value) && typeof value.id === 'string') inlineOwners.set(value.id, `an enum value of the formula ${owner}`)
+	}
+	for (const item of pending) {
+		if (!isRecord(item.input)) continue
+		for (const entry of assigned.get(item.rule)!) {
+			const occupant = typeof entry.value.id === 'string' && entry.value.id === entry.id ? inlineOwners.get(entry.id) : undefined
+			if (occupant !== undefined) issuesOf.get(item.rule)!.push({ code: 'semantic.expression_invalid', path: jsonPointer(entry.at, 'id'), message: `${entry.id} is already the ID of ${occupant}; formula and predicate IDs are unique in the Workspace, so a written id must not belong to another resource or element (11 §2, D352, D356).` })
+		}
+	}
 	const base = worldLookup(world)
 	const lookup: TypeLookup = {
 		noun: base.noun,
@@ -375,6 +393,7 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 				if (typeof value !== 'string' || isUuidV7(value)) continue
 				const ids = enumIdsOf(value, literal, () => fallback ??= fallbackEnumValues(converted, entry.kind, declared, lookup))
 				if (ids.length === 1) literal.literal.value = ids[0]
+				else if (literal.expected && ids.length > 1) issues.push({ code: 'semantic.expression_ref_ambiguous', path: literal.path, message: `${JSON.stringify(value)} is a value of more than one enum it is compared with (${ids.join(', ')}); write the enum value's ID (D358).` })
 				else if (literal.expected) issues.push({ code: 'semantic.expression_ref_unresolved', path: literal.path, message: `${JSON.stringify(value)} is not a value of the enum it is compared with (${literal.expected.map(item => item.value).join(', ')}); write one of those values, or the enum value's ID (D358).` })
 				else issues.push({ code: ids.length === 0 ? 'semantic.expression_ref_unresolved' : 'semantic.expression_ref_ambiguous', path: literal.path, message: ids.length === 0 ? `${JSON.stringify(value)} is not a value of an enum this ${entry.kind} uses (its declared type, the nouns and formulas it reads); write a value of that enum, or the enum value's ID (D358).` : `${JSON.stringify(value)} is a value of more than one enum this ${entry.kind} uses (${ids.join(', ')}); write the enum value's ID (D358).` })
 			}
@@ -397,16 +416,19 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorld): JsonValue {
 	if (!isRecord(expression)) return expression as JsonValue
 	const definitions = ruleDefinitions(expression)
-	const own = new Map(definitions.map(definition => [nameMatch(definition.key), definition.id]))
+	// 這條 Rule 自己的定義依比對用的名稱分組：同一個名稱對到兩個以上（繞過服務帶進來的重複）時，寫回解析不到唯一一個，一律寫 ID。
+	const own = new Map<string, string[]>()
+	for (const definition of definitions) own.set(nameMatch(definition.key), [...(own.get(nameMatch(definition.key)) ?? []), definition.id])
 	const lookup = worldLookup(world)
 	/** 名稱寫回會不會解析回這個 ID：沒刪除、唯一、種類對、沒有被這條 Rule 自己的同名定義遮住（寫入時先找同一條 Rule）。 */
 	const name = (id: string, kinds: readonly string[]): string => {
 		const key = world.keyOf(id)
 		if (key === undefined) return id
-		const shadow = own.get(nameMatch(key))
-		if (shadow !== undefined && shadow !== id) return id
+		const mine = own.get(nameMatch(key))
+		if (mine !== undefined && (mine.length > 1 || mine[0] !== id)) return id
+		const shadow = mine?.[0]
 		// 這條 Rule 自己的定義：寫回時先找同一條 Rule，一定解析回它。
-		if (shadow === id) return key
+		if (shadow === id) return kinds.includes(world.definition(id)?.kind ?? '') ? key : id
 		const found = world.resolveName(key)
 		return found.status === 'found' && found.id === id && kinds.includes(found.kind) ? key : id
 	}

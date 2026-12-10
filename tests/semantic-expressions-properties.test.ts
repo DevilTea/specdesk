@@ -226,7 +226,9 @@ describe('renaming keys never changes an analysis result (W-03d acceptance 6; D3
 						if (definition.rule !== resource.id) continue
 						const element = ((data.expression as Record<string, Record<string, { key: string }>>)[definition.section]!)[definition.id]!
 						const wanted = definitionKeys[index]!
-						element.key = used.has(wanted) ? `${wanted}${index}` : wanted
+						// 同一條 Rule 裡可以有只差大小寫的同名定義（繞過服務帶進來的重複，review P1）。
+						const variant = `${wanted[0]}${wanted.slice(1).toUpperCase()}`
+						element.key = !used.has(wanted) ? wanted : !used.has(variant) ? variant : `${wanted}${index}`
 						used.add(element.key)
 					}
 				}
