@@ -6,7 +6,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { canonicalJsonStringify } from '../src/domain/canonical-json'
 import type { JsonObject } from '../src/domain/validation'
 import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
-import { definitionDependencies, evaluateDefinitions, localExpressionIssues, ruleCompositionFindings } from '../src/platform/semantic/expression-compile'
+import { getExpressionDependencies } from 'bedrock/expression'
+
+import { closureOf, compileDefinitions, definitionDependencies, evaluateDefinitions, localExpressionIssues, ruleCompositionFindings } from '../src/platform/semantic/expression-compile'
+import { directDependencies } from '../src/platform/semantic/expression-impact'
+import { lifecycleCompiledName } from '../src/platform/semantic/lifecycle-elements'
 import { ExpressionWorld, type WorldResource } from '../src/platform/semantic/expression-world'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { brief, expressionWorkspace, indexOf, ORDER_NOUNS, ORDER_RULES, revisionOf, validate, write } from './support/expressions'
@@ -129,5 +133,22 @@ describe('renaming keys never changes an analysis result (W-03d acceptance 6; D3
 			await write(engine, [{ op: 'update', id, data: { ...data, key: `renamed${alias.slice(4, 5).toUpperCase()}${alias.slice(5)}` } }], { [id]: await revisionOf(engine, 'noun', id) })
 		}
 		expect(await expressionFindings()).toEqual(before)
+	})
+
+	it('takes the dependency graph from the stored references, the same as bedrock getExpressionDependencies on the compiled definitions (21 §5〔推得：D330〕)', async () => {
+		const { resources } = await corpus()
+		const world = new ExpressionWorld(resources)
+		const valid = world.definitions().filter(definition => compileDefinitions(world, closureOf(world, [definition.id])).result.valid)
+		expect(valid.length).toBeGreaterThan(3)
+		for (const definition of valid) {
+			const compiled = compileDefinitions(world, closureOf(world, [definition.id]))
+			if (!compiled.result.valid) continue
+			const name = lifecycleCompiledName(definition.id)
+			const entry = getExpressionDependencies(compiled.result.data)![definition.kind === 'formula' ? 'formulas' : 'predicates'][name]!
+			const direct = [...entry.nouns, ...entry.formulas, ...entry.predicates].sort()
+			const transitive = [...entry.transitiveNouns, ...entry.transitiveFormulas, ...entry.transitivePredicates].sort()
+			expect(directDependencies(world, definition).map(lifecycleCompiledName).sort(), definition.element.key).toEqual(direct)
+			expect(definitionDependencies(world, definition.id).transitive.map(item => lifecycleCompiledName(item.id)).sort(), definition.element.key).toEqual(transitive)
+		}
 	})
 })

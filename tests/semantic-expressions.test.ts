@@ -100,7 +100,7 @@ describe('a noun type (W-03d acceptance 1; 11 §2, D358, D359, D367, D369, D370)
 		const { engine } = await expressionWorkspace(cleanup)
 		const cases: readonly (readonly [string, unknown, string])[] = [
 			['an unknown field', { type: 'integer', precision: 2 }, '/type/precision'],
-			['a unit on a boolean', { type: 'boolean', unit: 'kg' }, '/type/unit'],
+			['a unit on a boolean', { type: 'boolean', unit: { kg: 1 } }, '/type/unit'],
 			['a unit on an enum', { type: 'enum', values: ['a'], unit: { kg: 1 } }, '/type/unit'],
 			['min above max', { type: 'integer', min: '5', max: '1' }, '/type'],
 			['a bound off the scale grid', { type: 'decimal', scale: 1, min: '0.55' }, '/type/min'],
@@ -424,6 +424,11 @@ describe('transitive Impact of formulas and predicates (W-03d acceptance 7; 21 �
 		// 只改說明（名詞的 title）：只有直接引用的一方。
 		const wording = await impactOf(engine, async () => write(engine, [{ op: 'update', id: coupon, data: { ...noun('coupon', { type: 'money', currency: 'TWD', scale: 0, min: '0', max: '5000', unit: 'kg' }), title: '折價券' } }], { [coupon]: await revisionOf(engine, 'noun', coupon) }))
 		expect(wording.map(item => item.id)).toEqual([ids['tmp:subtotal']])
+		// list 欄位的 title 也是說明文字（D358：引用存 ID）：只有直接引用 items 的一方。
+		const items = ids['tmp:items']!
+		const itemsData = (await readSemanticNodeById(engine, items)).view!.node.data as { type: { fields: JsonObject[] } }
+		const fieldTitle = await impactOf(engine, async () => write(engine, [{ op: 'update', id: items, data: { ...itemsData, type: { ...itemsData.type, fields: itemsData.type.fields.map(field => ({ ...field, title: `${String(field.title)}（改）` })) } } }], { [items]: await revisionOf(engine, 'noun', items) }))
+		expect(fieldTitle.map(item => item.id)).toEqual([ids['tmp:subtotal']])
 	})
 
 	it('treats a formula title change as wording (direct referrers only) and a formula expression change as a value change that reaches the Rules depending on it', async () => {
