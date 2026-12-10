@@ -1,6 +1,6 @@
 import type { Box } from './table-box'
 import type { CompiledTable } from './table-define'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { BoxBudget, BoxLimit, boxPoint, boxWhen, coalesce, fullBox, intersectBox, intersectRegion, maskIndexes, normalizeRanges, sameCell, splitBox, subtractRegion, tableColumns, tidy, whenBox } from './table-box'
 import { compileTable } from './table-define'
 
@@ -275,6 +275,20 @@ describe('budget', () => {
 			.toEqual([[[r(0n, 1n), r(3n, 4n)], 3n]])
 		expect(() => coalesce(pair, new BoxBudget({ maxBoxes: 10, maxWork: 12 })))
 			.toThrow(BoxLimit)
+	})
+
+	it('merges boxes without turning enum masks into long strings (review of W-03c2)', () => {
+		const spy = vi.spyOn(BigInt.prototype, 'toString')
+		try {
+			const merged = coalesce([[1n << 5_000n, [r(0n, 1n)]], [1n << 5_000n, [r(2n, 3n)]], [1n, [r(5n, 5n)]]], unlimited())
+			expect(merged)
+				.toEqual([[1n << 5_000n, [r(0n, 3n)]], [1n, [r(5n, 5n)]]])
+			expect(spy.mock.calls)
+				.toEqual([])
+		}
+		finally {
+			spy.mockRestore()
+		}
 	})
 
 	it('intersects long unions in one pass and keeps them normalized', () => {

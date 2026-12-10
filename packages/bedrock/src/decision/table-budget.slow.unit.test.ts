@@ -98,22 +98,23 @@ describe('budgets that follow the actual work', () => {
 			.toBeLessThan(10_000)
 	}, 120_000)
 
-	it('charges for the size of large enum masks and does not turn them into strings (before the fix: 28.9 s in the review)', () => {
+	it('charges for the size of large enum masks and does not turn them into strings (40 + 40 rules; before the fix: see the record)', () => {
 		const values = Array.from({ length: 300_000 }, (_, index) => `v${index}`)
 		const data = defined({
 			inputs: { e: { type: 'enum', values }, n: { type: 'integer' } },
 			outputs: { o: { type: 'integer' } },
 			hitPolicy: 'unique',
 			rules: [
-				...Array.from({ length: 30 }, (_, index) => ({ id: `n${index}`, when: { n: String(index) }, then: { o: '1' } })),
-				...Array.from({ length: 30 }, (_, index) => ({ id: `e${index}`, when: { e: `v${299_999 - index}` }, then: { o: '2' } })),
+				...Array.from({ length: 40 }, (_, index) => ({ id: `n${index}`, when: { n: String(index) }, then: { o: '1' } })),
+				...Array.from({ length: 40 }, (_, index) => ({ id: `e${index}`, when: { e: `v${299_999 - index}` }, then: { o: '2' } })),
 			],
 		})
 		const analysis = timed(() => analyzeDecisionTable(data))
 		expect(analysis.result)
 			.toMatchObject({ success: true, gap: { exists: true }, contradiction: { exists: true } })
+		// 本機修正後約 2 秒；CI 的 coverage 插樁會慢好幾倍，所以上限留得寬。
 		expect(analysis.elapsed)
-			.toBeLessThan(5_000)
+			.toBeLessThan(20_000)
 	}, 120_000)
 
 	it('compares only groups with different outcomes (before the fix: 108 s)', () => {

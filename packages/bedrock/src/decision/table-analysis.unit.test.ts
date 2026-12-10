@@ -500,6 +500,23 @@ describe('budget and solver fallback', () => {
 			.toMatchObject({ status: 'complete', gaps: [{ n: [{ lte: '-1' }, { gte: '200' }] }] })
 	})
 
+	it('charges large enum masks by their size, so the same table runs out of work sooner (review of W-03c2)', () => {
+		const table = (size: number): ReturnType<typeof define> => define({
+			inputs: { e: { type: 'enum', values: Array.from({ length: size }, (_, index) => `v${index}`) }, n: { type: 'integer' } },
+			outputs: { o: { type: 'integer' } },
+			hitPolicy: 'unique',
+			rules: [
+				...Array.from({ length: 5 }, (_, index) => ({ id: `n${index}`, when: { n: String(index) }, then: { o: '1' } })),
+				...Array.from({ length: 5 }, (_, index) => ({ id: `e${index}`, when: { e: `v${index}` }, then: { o: '2' } })),
+			],
+		})
+		// 同樣的形狀：16 個值的 enum 在 1,000 單位內算完，16,384 個值的遮罩一次 17 單位，超過預算。
+		expect(analyzeTable(compiledTable(table(16).data)!, [], limits({ maxWork: 1_000 })))
+			.toMatchObject({ status: 'complete' })
+		expect(analyzeTable(compiledTable(table(16_384).data)!, [], limits({ maxWork: 1_000 })))
+			.toMatchObject({ status: 'fallback', gap: { exists: true }, contradiction: { exists: true } })
+	})
+
 	it('uses the documented default limits', () => {
 		expect(DEFAULT_TABLE_LIMITS)
 			.toEqual({ maxBoxes: 100_000, maxWork: 20_000_000, maxSolverWork: 2_000_000 })

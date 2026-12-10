@@ -649,7 +649,7 @@ bedrock 不能引用 specdesk 的檔案（D344），所以把兩張表轉寫成 
 
 | 問題 | 修改 | 修正前失敗的測試 |
 | --- | --- | --- |
-| 計算量只算欄數：很多段的聯集是兩層迴圈，很大的 enum 遮罩用 `toString(36)` 建 key | 每一格照大小計（數值欄是兩邊的區間數，enum 欄每 1,024 個值一單位）；聯集的交集改成一次走完的線性做法；合併時遮罩換成編號 | `table-analysis.unit.test.ts` 的「charges unions of many points」（修正前在 2,000 單位內就算完）；`table-budget.slow.unit.test.ts` 的 300 × 300 個點（修正前 55.5 秒）、300,000 值的 enum 30 + 30 條規則（修正前 10.4 秒，上限 5 秒） |
+| 計算量只算欄數：很多段的聯集是兩層迴圈，很大的 enum 遮罩用 `toString(36)` 建 key | 每一格照大小計（數值欄是兩邊的區間數，enum 欄每 1,024 個值一單位）；聯集的交集改成一次走完的線性做法；合併時遮罩換成編號 | `table-analysis.unit.test.ts` 的「charges unions of many points」（修正前在 2,000 單位內就算完）；`table-budget.slow.unit.test.ts` 的 300 × 300 個點（修正前 55.5 秒）、「charges large enum masks by their size」（修正前同樣的預算內就算完）和「merges boxes without turning enum masks into long strings」（修正前合併時呼叫 `toString(36)`） |
 | 比較兩兩配對所有的方塊 | 先依結果分組、每組合併方塊，只拿結果不同的組取交集，每一次交集都計入預算 | 3 個 enum 欄各 44 個值、和自己比較（修正前 123 秒） |
 | mutant 的判斷沒有整體預算、每個都重新 define 和完整比較 | 共用一份預算，用完之後沒被抓到的是 `unknown`；原表的可能的值域只算一次；每個 mutant 只看新舊條件的對稱差（用原本的規則切割、記下每一條命中的規則，mutant 的結果把那一位反過來），不重新 define；mutant 只產生到上限為止 | 級距表和隨機表各 200 個 mutant（修正前 20.3 秒，上限 10 秒）；300 × 300 個點的表的 mutant（修正前 21 秒，候選有 180,000 個） |
 | 輸出區域只看單一值：同一個輸入上兩條規則給 A、B 時，A、B 的區域都是空的 | 依決定結果的規則在那個輸出上給出的值的集合分組；11 §8 的〔推得〕改寫成「集合 ⊆ values 算產生、沒有交集算不產生」，和 P1-20 在任意 `values` 下相同 | 「lists the inputs where the deciding rules give several values」；oracle 改成依集合比較 |
@@ -690,4 +690,5 @@ bedrock 不能引用 specdesk 的檔案（D344），所以把兩張表轉寫成 
 | 改壞的確認 | 改回整個值 ±格點：3 個測試失敗；拿掉「和原本相同的不產生」：2 個測試失敗 |
 | `table-mutants.ts` 的 mutation（只 mutate 這個檔案） | 不算 timeout 98.66%（killed 368、survived 5、timeout 0、no coverage 0）。存活的 5 個都是等價的：空區域的 key、預算用完之後是否再試一次（再試也會立刻用完，3 個）、重新丟出非預期例外 |
 | 其他 | `pnpm packages:check`、`pnpm typecheck`、`node docs/rfc/tools/check.mjs` 都 exit 0 |
+- CI 的修正：`cc13819e` 的 Node 22 job 在「300,000 值的 enum，30 + 30 條規則」的計時測試超過 5 秒（5.7 秒，coverage 插樁之後）。牆鐘時間的上限在不同機器上不穩，也證明不了修正前會失敗（本機修正前 10.4 秒，換成 40 + 40 條規則也只要 19 秒）。所以這個計時測試改成 40 + 40 條規則、上限 20 秒，只當成不會退化成幾十秒的保險；修正前會失敗的證據改由兩個不靠時間的測試提供：「charges large enum masks by their size」（16,384 個值的遮罩一次 17 單位，同樣的表在 1,000 單位內算不完；修正前算完）和「merges boxes without turning enum masks into long strings」（合併方塊時不呼叫 bigint 的 `toString`；修正前呼叫 5 次 `toString(36)`）。
 
