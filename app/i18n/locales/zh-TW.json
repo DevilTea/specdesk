@@ -559,17 +559,17 @@
       "constrains_own_parent": "規則的約束對象不能是它所屬的功能，它本來就約束這個功能。",
       "constrains_self": "規則的約束對象不能是它自己。",
       "rank_conflicted": "放這條規則需要重新配發另一條規則的順序鍵，但那條規則和目標分支衝突中。請先解決衝突，再放這條規則。",
-      "name_duplicate": "這個名稱已經被另一個沒有刪除的定義（名詞、公式或 判斷式）用了（大小寫不同也算同名）。請換一個名稱；要復原已刪除的定義，先把正在用這個名稱的定義改名。",
+      "name_duplicate": "這個名稱已經被另一個沒有刪除的定義（名詞、公式或 Predicate）用了（大小寫不同也算同名）。請換一個名稱；要復原已刪除的定義，先把正在用這個名稱的定義改名。",
       "name_ambiguous": "這個名稱同時是好幾個沒有刪除的定義的名稱，分不出指的是哪一個。請用 ID 讀，並把重複的改名。",
       "step_value_not_supported": "情境的步驟還不能放例子表的值，請用文字和名詞的引用寫這一步。",
       "invalid_key": "名詞的 key 要用小寫字母開頭的 camelCase，只能有英文字母和數字。",
       "noun_type_invalid": "名詞的型別不正確，請檢查種類、範圍、小數位數、單位、欄位和列舉值。",
       "element_id_duplicate": "同一個元素 ID 出現在兩個地方，merge 前要讓其中一個換新的 ID。",
-      "expression_invalid": "公式或 判斷式 不正確，請檢查形狀、型別、幣別、單位和引用。",
+      "expression_invalid": "公式或 Predicate 不正確，請檢查形狀、型別、幣別、單位和引用。",
       "expression_properties_not_supported": "自訂的性質還不能寫，請先拿掉。",
-      "expression_ref_unresolved": "公式或 判斷式 裡的名稱對不到沒有刪除的定義。請檢查名稱，或先建立那個定義。",
-      "expression_ref_ambiguous": "公式或 判斷式 裡的名稱對到好幾個定義。請改寫 ID，或把重複的改名。",
-      "invalid_query": "用這個名稱找不到要的公式、判斷式 或名詞。"
+      "expression_ref_unresolved": "公式或 Predicate 裡的名稱對不到沒有刪除的定義。請檢查名稱，或先建立那個定義。",
+      "expression_ref_ambiguous": "公式或 Predicate 裡的名稱對到好幾個定義。請改寫 ID，或把重複的改名。",
+      "invalid_query": "用這個名稱找不到要的公式、Predicate 或名詞。"
     },
     "gherkin": {
       "unsupported_language": "關鍵字語言不是 Gherkin 官方支援的語言代碼（例如 en、zh-TW）。",
@@ -657,18 +657,18 @@
       "not_condition_event": "條件錨點指向的事件沒有標成條件事件。"
     },
     "expression": {
-      "reference_kind": "公式或 判斷式 引用的東西種類不對，例如沒有型別的名詞，或需要單一值的地方用了清單。",
-      "reference_missing": "公式或 判斷式 引用的欄位或列舉值不存在。",
-      "reference_deleted": "公式或 判斷式 引用的東西已刪除。",
-      "limit": "公式或 判斷式 太大，檢查沒有完成。",
-      "composition_invalid": "公式、判斷式 和名詞組合起來不相容：型別、幣別、單位或小數位數不同，或互相引用成循環。",
-      "reference_unresolved": "公式或 判斷式 有解析不到的引用，算不出來。",
-      "input_unexpected": "給了這些公式和 判斷式 沒有用到的名詞的值。"
+      "reference_kind": "公式或 Predicate 引用的東西種類不對，例如沒有型別的名詞，或需要單一值的地方用了清單。",
+      "reference_missing": "公式或 Predicate 引用的欄位或列舉值不存在。",
+      "reference_deleted": "公式或 Predicate 引用的東西已刪除。",
+      "limit": "公式或 Predicate 太大，檢查沒有完成。",
+      "composition_invalid": "公式、Predicate 和名詞組合起來不相容：型別、幣別、單位或小數位數不同，或互相引用成循環。",
+      "reference_unresolved": "公式或 Predicate 有解析不到的引用，算不出來。",
+      "input_unexpected": "給了這些公式和 Predicate 沒有用到的名詞的值。"
     },
     "validation": {
       "unreadable_resource": "有 Workspace 檔案讀不懂，它是在 specdesk 之外改的。",
       "duplicate_id": "同一個內部 ID 出現在兩個地方，請拿掉其中一份。",
-      "name_duplicate": "有兩個沒有刪除的定義（名詞、公式或 判斷式）同名（大小寫不同也算），merge 前要把其中一個改名。",
+      "name_duplicate": "有兩個沒有刪除的定義（名詞、公式或 Predicate）同名（大小寫不同也算），merge 前要把其中一個改名。",
       "target_missing": "引用的目標不存在，merge 前要修正或拿掉這個引用。",
       "target_kind": "引用的目標種類不在這個關係允許的範圍裡。",
       "target_deleted": "引用的目標已經刪除。",
@@ -755,7 +755,7 @@
     "derived": "從 Lifecycle 衍生的測試路徑有問題。",
     "coverage": "測試依據覆蓋有缺口。",
     "anchor": "錨點有問題。",
-    "expression": "公式或 判斷式 有問題。",
+    "expression": "公式或 Predicate 有問題。",
     "validation": "驗證發現問題。",
     "fixture": "無法變更範例資料。",
     "topic": "無法變更主題。"

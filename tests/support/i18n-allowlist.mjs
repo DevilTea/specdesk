@@ -25,6 +25,8 @@ export const GLOSSARY_NOUNS = [
 	'Component',
 	// specdesk 的 RFC 照用英文的資源名稱（11 §7、D243）：「生命週期」保留給語意節點本身的狀態，所以 Lifecycle 不翻譯。
 	'Lifecycle',
+	// RFC 的公式和 Predicate 照用英文（11 §2、D306）：「判斷式」不是 RFC 的用詞，Workbench 的文案和 RFC 一致（PR #136 review）。
+	'Predicate',
 ]
 
 /** Other English words a zh-TW string may carry, each a name or a literal rather than prose. */
