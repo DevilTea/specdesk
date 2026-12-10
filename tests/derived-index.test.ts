@@ -16,7 +16,6 @@ import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index
 import { withGitSession, type GitSession } from '../src/platform/git/isolated-git'
 import { PersistenceError } from '../src/persistence/errors'
 import { MERGE_DIAGNOSTIC_LIST_LIMIT, workspaceValidationDiagnostics } from '../src/server/projects/workspace-validation'
-import type { DecisionTable } from '../src/platform/semantic/decision-table'
 import type { LifecycleDomainResolver } from '../src/platform/semantic/decision-table-check'
 import { SEMANTIC_INDEX_CONTRIBUTORS } from '../src/platform/semantic/index-contributors'
 import { createSemanticNode, deleteSemanticNode, readSemanticNode, updateSemanticNode, type SemanticInput } from '../src/platform/semantic/nodes'
@@ -330,37 +329,47 @@ describe('decision tables in validate (11 §8, D110, D241)', () => {
 	const LIFECYCLE = newId()
 	// member 路徑和狀態存元素 ID（D323）。
 	const [SETUP, DRAFT, READY] = ['019a0000-0000-7000-8000-0000000005e7', '019a0000-0000-7000-8000-00000000d4af', '019a0000-0000-7000-8000-000000004ead']
-	const table = (extra: Partial<DecisionTable> = {}): DecisionTable => ({
-		conditions: [{ name: 'phase', lifecycleId: LIFECYCLE, member: [SETUP] }, { name: 'role', domain: ['admin', 'member'] }],
-		outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
-		hitPolicy: 'unique',
-		rules: [{ id: 'r1', when: { role: 'admin' }, then: { allowed: 'yes' } }],
-		...extra,
-	} as DecisionTable)
+	// W-03e 的格式：Lifecycle 欄加上同一條 Rule 的 Predicate 欄（不需要其他資源）。每次呼叫的元素 ID 和名稱都不同（名稱空間、元素 ID 唯一）。
+	let tables = 0
+	const table = (): Record<string, unknown> => {
+		tables += 1
+		const [predicate, phase, admin, allowed, yes, no] = [newId(), newId(), newId(), newId(), newId(), newId()]
+		return {
+			expression: { predicates: { [predicate]: { key: `isAdmin${tables}`, predicate: { op: 'eq', args: [{ literal: { type: 'integer', value: '1' } }, { literal: { type: 'integer', value: '2' } }] } } } },
+			decisionTable: {
+				id: newId(),
+				key: `phaseTable${tables}`,
+				inputs: [{ id: phase, source: { lifecycleId: LIFECYCLE, member: [SETUP] } }, { id: admin, source: { predicate } }],
+				outputs: [{ id: allowed, key: 'allowed', type: { type: 'enum', values: [{ id: yes, value: 'yes' }, { id: no, value: 'no' }] } }],
+				hitPolicy: 'unique',
+				rules: [{ id: newId(), key: 'r1', when: { [admin]: true }, then: { [allowed]: yes } }],
+			},
+		}
+	}
 	const lifecycles = (deleted: boolean): LifecycleDomainResolver => ref => ref.lifecycleId === LIFECYCLE && ref.member?.length === 1 && ref.member[0] === SETUP ? { status: 'found', deleted, states: [DRAFT, READY] } : { status: 'lifecycle_missing' }
 
 	it('blocks on a missing Lifecycle, warns on a deleted one, and never blocks on advisory findings', async () => {
 		const { engine } = await setup()
-		const r = await ruleIn(engine, '誰可以改', { decisionTable: table() })
+		const r = await ruleIn(engine, '誰可以改', table() as never)
 		const file = `semantic/rules/${r.id}.json`
 		const index = await indexOf(engine)
-		expect(index.referencesTo(LIFECYCLE).map(item => [item.relation, item.category, item.source.kind, item.path])).toEqual([['decisionTable.lifecycle', 'structural', 'rule', '/decisionTable/conditions/0/lifecycleId']])
+		expect(index.referencesTo(LIFECYCLE).map(item => [item.relation, item.category, item.source.kind, item.path])).toEqual([['decisionTable.lifecycle', 'structural', 'rule', '/decisionTable/inputs/0/source/lifecycleId']])
 		// 沒有這份 Lifecycle：目標不存在，只報決策表自己的一筆（兩層解析），不另外報 validation.target_missing。
-		expect(pick(await validate(engine))).toEqual([['error', 'decision_table.lifecycle_missing', file, '/decisionTable/conditions/0']])
+		expect(pick(await validate(engine))).toEqual([['error', 'decision_table.lifecycle_missing', file, '/decisionTable/inputs/0/source/lifecycleId']])
 		const deleted = await validate(engine, { ...PRODUCT_WORKSPACE_INDEX, context: { lifecycles: () => lifecycles(true) } })
-		expect(pick(deleted.filter(item => item.level !== 'advisory'))).toEqual([['warning', 'decision_table.lifecycle_deleted', file, '/decisionTable/conditions/0']])
+		expect(pick(deleted.filter(item => item.level !== 'advisory'))).toEqual([['warning', 'decision_table.lifecycle_deleted', file, '/decisionTable/inputs/0/source/lifecycleId']])
 		expect(deleted.filter(item => item.level === 'advisory').map(item => item.code)).toContain('decision_table.gap')
 		expect(blocksMerge(deleted)).toEqual([])
 	})
 
 	it('drops advisory findings of a deleted Rule, or of a Rule in a deleted Feature, and only warns about its missing Lifecycle (D257)', async () => {
 		const { engine } = await setup()
-		const r = await ruleIn(engine, '誰可以改', { decisionTable: table() })
+		const r = await ruleIn(engine, '誰可以改', table() as never)
 		await softDelete(engine, 'rule', r.id)
 		expect((await validate(engine)).map(item => [item.level, item.code])).toEqual([['warning', 'decision_table.lifecycle_missing']])
 		expect(await validate(engine, { ...PRODUCT_WORKSPACE_INDEX, context: { lifecycles: () => lifecycles(false) } })).toEqual([])
 		const f = await createSemanticNode(engine, 'feature', feature())
-		await createSemanticNode(engine, 'rule', { parent: f.id, statement: [{ text: '另一張' }], decisionTable: table() })
+		await createSemanticNode(engine, 'rule', { parent: f.id, statement: [{ text: '另一張' }], ...table() } as never)
 		await softDelete(engine, 'feature', f.id)
 		// 已刪除 Feature 的 Rule：決策表只警告；它的 parent 指向已刪除的 Feature 也是警告（D110）。
 		expect((await validate(engine)).map(item => [item.level, item.code]).sort()).toEqual([['warning', 'decision_table.lifecycle_missing'], ['warning', 'decision_table.lifecycle_missing'], ['warning', 'validation.target_deleted']])
@@ -373,12 +382,16 @@ describe('decision tables against real Lifecycles (P1-17; 11 §8, D110, D256)', 
 		subject: { title: '門', summary: '開和關' },
 		model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } },
 	})
-	const doorTableOf = (lifecycleId: string, state: string, opened: string): DecisionTable => ({
-		conditions: [{ name: 'door', lifecycleId }],
-		outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
+	// W-03e 的格式：Lifecycle 欄存狀態的元素 ID。
+	const [DOOR, TABLE, ALLOWED, YES, NO, R1, R2] = [newId(), newId(), newId(), newId(), newId(), newId(), newId()]
+	const doorTableOf = (lifecycleId: string, state: string, opened: string): Record<string, unknown> => ({
+		id: TABLE,
+		key: 'openDoor',
+		inputs: [{ id: DOOR, source: { lifecycleId } }],
+		outputs: [{ id: ALLOWED, key: 'allowed', type: { type: 'enum', values: [{ id: YES, value: 'yes' }, { id: NO, value: 'no' }] } }],
 		hitPolicy: 'unique',
-		rules: [{ id: 'r1', when: { door: state }, then: { allowed: 'yes' } }, { id: 'r2', when: { door: opened }, then: { allowed: 'no' } }],
-	} as DecisionTable)
+		rules: [{ id: R1, key: 'r1', when: { [DOOR]: state }, then: { [ALLOWED]: YES } }, { id: R2, key: 'r2', when: { [DOOR]: opened }, then: { [ALLOWED]: NO } }],
+	})
 
 	it('resolves a Lifecycle in the Workspace: an existing state passes, a missing state blocks (also at merge), a deleted Lifecycle only warns', async () => {
 		const { engine, repo } = await setup()
@@ -389,23 +402,23 @@ describe('decision tables against real Lifecycles (P1-17; 11 §8, D110, D256)', 
 		const doorTable = (id: string, state: string) => doorTableOf(id, state === 'ajar' ? '019a0000-0000-7000-8000-0000000000a1' : stateIds.state(state).state, stateIds.state('opened').state)
 		const index = await indexOf(engine)
 		expect(index.resolve(lifecycleId)).toEqual([expect.objectContaining({ kind: 'lifecycle', file: `semantic/lifecycles/${lifecycleId}.json` })])
-		const r = await ruleIn(engine, '開著的門', { decisionTable: doorTable(lifecycleId, 'closed') })
+		const r = await ruleIn(engine, '開著的門', { decisionTable: doorTable(lifecycleId, 'closed') } as never)
 		expect(await validate(engine)).toEqual([])
 		const base = commit(repo, 'a table on the door')
 		// 不存在的狀態：目標不存在（D110），worktree 和 merge 都擋。
 		const current = (await readSemanticNode(engine, 'rule', r.id))!
-		expect((await updateSemanticNode(engine, 'rule', { id: r.id, expectedRevision: current.revision, data: { ...current.data, decisionTable: doorTable(lifecycleId, 'ajar') } })).ok).toBe(true)
+		expect((await updateSemanticNode(engine, 'rule', { id: r.id, expectedRevision: current.revision, data: { ...current.data, decisionTable: doorTable(lifecycleId, 'ajar') as never } })).ok).toBe(true)
 		const file = `semantic/rules/${r.id}.json`
-		expect(pick(blocksMerge(await validate(engine)))).toEqual([['error', 'decision_table.state_missing', file, '/decisionTable/rules/0/when/door']])
+		expect(pick(blocksMerge(await validate(engine)))).toEqual([['error', 'decision_table.state_missing', file, `/decisionTable/rules/0/when/${DOOR}`]])
 		const broken = commit(repo, 'a state the door does not have')
 		const merge = await withGitSession({ kind: 'none' }, session => validateMergeResult(session, repo, { result: broken, base, workspacePath: '.specdesk', config: PRODUCT_WORKSPACE_INDEX }))
-		expect(pick(blocksMerge(merge))).toEqual([['error', 'decision_table.state_missing', file, '/decisionTable/rules/0/when/door']])
+		expect(pick(blocksMerge(merge))).toEqual([['error', 'decision_table.state_missing', file, `/decisionTable/rules/0/when/${DOOR}`]])
 		// 已軟刪除的 Lifecycle：只警告。
 		const fixed = (await readSemanticNode(engine, 'rule', r.id))!
-		expect((await updateSemanticNode(engine, 'rule', { id: r.id, expectedRevision: fixed.revision, data: { ...fixed.data, decisionTable: doorTable(lifecycleId, 'closed') } })).ok).toBe(true)
+		expect((await updateSemanticNode(engine, 'rule', { id: r.id, expectedRevision: fixed.revision, data: { ...fixed.data, decisionTable: doorTable(lifecycleId, 'closed') as never } })).ok).toBe(true)
 		const stored = (await engine.collection('lifecycle').read(lifecycleId))!
 		expect((await engine.collection('lifecycle').delete({ id: lifecycleId, expectedRevision: stored.revision })).ok).toBe(true)
-		expect(pick(await validate(engine))).toEqual([['warning', 'decision_table.lifecycle_deleted', file, '/decisionTable/conditions/0']])
+		expect(pick(await validate(engine))).toEqual([['warning', 'decision_table.lifecycle_deleted', file, '/decisionTable/inputs/0/source/lifecycleId']])
 	})
 })
 

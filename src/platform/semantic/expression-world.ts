@@ -24,8 +24,11 @@ export type WorldNoun = Readonly<{ id: string; data: JsonObject; deleted: boolea
 /** 一個公式或 Predicate：所在的 Rule、它在 Rule 裡的內容，以及實際上是否已刪除（Rule 實際上已刪除）。 */
 export type WorldDefinition = Readonly<{ kind: DefinitionKind; id: string; rule: string; element: RuleDefinition; deleted: boolean; file?: string }>
 
+/** 一張決策表（W-03e）：所在的 Rule、存放的內容（格式正確與否都收，用的一方自己檢查），以及實際上是否已刪除。 */
+export type WorldDecisionTable = Readonly<{ id: string; key: string; rule: string; table: JsonObject; deleted: boolean; file?: string }>
+
 /** 一個 enum 值：持有它的名詞或公式（直接寫的 enum），以及它的傳輸值。 */
-export type WorldEnumValue = Readonly<{ id: string; value: string; holder: Readonly<{ kind: 'noun' | 'formula'; id: string }>; field?: string }>
+export type WorldEnumValue = Readonly<{ id: string; value: string; holder: Readonly<{ kind: 'noun' | 'formula' | 'decisionTable'; id: string }>; field?: string }>
 
 export class ExpressionWorld {
 	private readonly nounMap = new Map<string, WorldNoun>()
@@ -33,6 +36,7 @@ export class ExpressionWorld {
 	private readonly featureDeleted = new Map<string, boolean>()
 	private readonly definitionMap = new Map<string, WorldDefinition>()
 	private readonly enumMap = new Map<string, WorldEnumValue>()
+	private readonly tableMap = new Map<string, WorldDecisionTable>()
 	private table?: NameTable
 
 	constructor(resources: Iterable<WorldResource>) {
@@ -60,6 +64,15 @@ export class ExpressionWorld {
 			}
 			for (const item of inlineEnumValues(rule.data.expression)) {
 				if (!this.enumMap.has(item.id)) this.enumMap.set(item.id, { id: item.id, value: item.value, holder: { kind: 'formula', id: item.definition } })
+			}
+			const table = rule.data.decisionTable
+			if (isRecord(table) && isUuidV7(table.id) && typeof table.key === 'string' && !this.tableMap.has(table.id)) {
+				this.tableMap.set(table.id, { id: table.id, key: table.key, rule: rule.id, table: table as JsonObject, deleted, ...(rule.file ? { file: rule.file } : {}) })
+				// 輸出直接寫的 enum 的值（D358）也是 enum 值，持有它的是決策表。
+				for (const output of Array.isArray(table.outputs) ? table.outputs : []) {
+					const values = isRecord(output) && isRecord(output.type) && output.type.type === 'enum' && Array.isArray(output.type.values) ? output.type.values : []
+					for (const value of values) if (isRecord(value) && isUuidV7(value.id) && typeof value.value === 'string' && !this.enumMap.has(value.id)) this.enumMap.set(value.id, { id: value.id, value: value.value, holder: { kind: 'decisionTable', id: table.id } })
+				}
 			}
 		}
 	}
@@ -101,6 +114,21 @@ export class ExpressionWorld {
 		return [...this.definitionMap.values()]
 	}
 
+	decisionTable(id: string): WorldDecisionTable | undefined {
+		return this.tableMap.get(id)
+	}
+
+	decisionTables(): readonly WorldDecisionTable[] {
+		return [...this.tableMap.values()]
+	}
+
+	/** 一條 Rule 的決策表（同一個 ID 有好幾份時是第一份）。 */
+	decisionTableOf(ruleId: string): WorldDecisionTable | undefined {
+		const table = this.ruleMap.get(ruleId)?.data.decisionTable
+		const found = isRecord(table) && typeof table.id === 'string' ? this.tableMap.get(table.id) : undefined
+		return found?.rule === ruleId ? found : undefined
+	}
+
 	/** 一條 Rule 的定義（依種類、ID）。 */
 	definitionsOf(ruleId: string): readonly WorldDefinition[] {
 		const rule = this.ruleMap.get(ruleId)
@@ -111,7 +139,7 @@ export class ExpressionWorld {
 	keyOf(id: string): string | undefined {
 		const noun = this.nounMap.get(id)
 		if (noun) return typeof noun.data.key === 'string' ? noun.data.key : undefined
-		return this.definitionMap.get(id)?.element.key
+		return this.definitionMap.get(id)?.element.key ?? this.tableMap.get(id)?.key
 	}
 
 	/** 這個來源的名稱表（名稱空間的規則和 `names.ts` 相同：ASCII 小寫比對，實際上已刪除的定義不佔名稱，D341）。 */

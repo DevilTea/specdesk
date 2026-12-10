@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { createUuidV7Generator } from '../src/domain/uuid-v7'
 import { DerivedIndex, type IndexedResource } from '../src/platform/derived-index/index'
 import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/coverage'
 import { checkDecisionTable } from '../src/platform/semantic/decision-table-check'
 import { checkLifecycle } from '../src/platform/semantic/lifecycle-check'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { localTableData } from './support/decision-tables'
 import { elementsOf, lifecycleIds } from './support/lifecycle-elements'
 
 // 覆蓋計算的快取（P1-15 review）：追溯矩陣和 `readiness` 反覆在同一份索引上算覆蓋，不重跑決策表的檢查器和 Lifecycle 的檢查；
@@ -34,7 +36,9 @@ function resources(): IndexedResource[] {
 		list.push({ kind: 'lifecycle', id: id(n), deleted: false, data: data as never, file: `semantic/lifecycles/${id(n)}.json` })
 		list.push(rule(1000 + n, { statement: [{ text: `門 ${n} 開著` }], anchors: [{ lifecycleId: id(n), kind: 'invariant', state: lifecycleIds(data).state('opened').state }] }))
 	}
-	list.push(rule(2000, { statement: [{ text: '角色' }], decisionTable: { conditions: [{ name: 'role', domain: ['admin', 'guest'] }], outputs: [{ name: 'allowed', domain: ['yes', 'no'] }], hitPolicy: 'unique', rules: [{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }, { id: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }] } }))
+	// 決策表（W-03e 的格式）：只讀同一條 Rule 的 Predicate、沒有缺口和矛盾，通過檢查器。
+	const table = localTableData(createUuidV7Generator())
+	list.push(rule(2000, { statement: [{ text: '角色' }], expression: table.expression, decisionTable: table.decisionTable }))
 	list.push({ kind: 'feature', id: feature, deleted: false, data: { title: '門', summary: '很多門' }, file: `semantic/features/${feature}.json` })
 	return list
 }

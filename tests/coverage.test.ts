@@ -9,7 +9,6 @@ import { pinDigestOf } from '../src/platform/impact/semantic-diff'
 import type { Anchor } from '../src/platform/semantic/anchors'
 import { applySemanticBatch, SemanticBatchError, type SemanticOperation } from '../src/platform/semantic/batch'
 import { anchorCell, clearCoverageCaches, computeCoverage, LIFECYCLE_ANALYSIS_ASSUMPTIONS, lifecycleFacts, lifecycleView, necessaryAssertionFailures, type CoverageDecision, type CoverageReport, type CoverageRow, type LifecycleView } from '../src/platform/semantic/coverage'
-import type { DecisionTable } from '../src/platform/semantic/decision-table'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { lifecycleCompiledName, lifecycleElementIdOfName, lifecycleElementsDigest, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 import { lifecycleModelOf } from '../src/platform/semantic/lifecycle-model'
@@ -88,17 +87,21 @@ function ringModel(size: number): Model {
 const lifecycle = (model: Model = doorModel(), title = '門', events?: Record<string, unknown>) => ({ subject: { title, summary: '開、關、鎖' }, model, ...(events ? { events } : {}) })
 const anchor = (lifecycleId: string, kind: Anchor['kind'], target: Readonly<{ event: string } | { state: string }>): Anchor => ({ lifecycleId, kind, ...target }) as Anchor
 
-const ROLE_TABLE = (rules: DecisionTable['rules']): DecisionTable => ({
-	conditions: [{ name: 'role', domain: ['admin', 'guest'] }],
-	outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
+/** 角色（名詞 role：admin、guest）× 允許的表（W-03e 的 key 檢視）；每張表的名稱不同（名稱空間，D324）。 */
+let roleTables = 0
+const ROLE_TABLE = (rules: Record<string, unknown>[]): Record<string, unknown> => ({
+	key: `roleTable${roleTables += 1}`,
+	inputs: ['role'],
+	outputs: [{ key: 'allowed', type: { type: 'enum', values: ['yes', 'no'] } }],
 	hitPolicy: 'unique',
 	rules,
 })
-const PASSING = ROLE_TABLE([{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }, { id: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }])
-const WITH_GAP = ROLE_TABLE([{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }])
-const CONTRADICTORY = ROLE_TABLE([{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }, { id: 'adminNo', when: { role: 'admin' }, then: { allowed: 'no' } }, { id: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }])
+const PASSING = () => ROLE_TABLE([{ key: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }, { key: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }])
+const WITH_GAP = () => ROLE_TABLE([{ key: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }])
+const CONTRADICTORY = () => ROLE_TABLE([{ key: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }, { key: 'adminNo', when: { role: 'admin' }, then: { allowed: 'no' } }, { key: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }])
 /** 什麼都沒說的表：每個組合都宣告成不可能，沒有規則（0 個可能的組合，沒有缺口也沒有矛盾）。 */
-const EMPTY = { ...ROLE_TABLE([]), infeasible: [{ when: {}, why: '還沒決定' }] } as DecisionTable
+const EMPTY = () => ({ ...ROLE_TABLE([]), infeasible: [{ when: {}, why: '還沒決定' }] })
+const ROLE_NOUN = { op: 'create' as const, kind: 'noun' as const, data: { key: 'role', title: '角色', definition: [{ text: '使用者的角色。' }], type: { type: 'enum', values: ['admin', 'guest'] } } }
 
 const steps = { when: [{ text: [{ text: '開門' }] }], then: [{ text: [{ text: '門是開的' }] }] }
 
@@ -109,22 +112,23 @@ async function fixture(engine: FileNativePersistence, model: Model = doorModel()
 	const operations: SemanticOperation[] = [
 		{ op: 'create', kind: 'lifecycle', alias: L, data: keyViewOf(lifecycle(model, '門', { unlock: { condition: true } })) },
 		{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門禁', summary: '門的行為' } },
+		ROLE_NOUN,
 		rule('tmp:invariantState', { anchors: [anchor(L, 'invariant', { state: 'locked' })] }),
 		rule('tmp:invariantEvent', { anchors: [anchor(L, 'invariant', { event: 'lock' })] }),
 		rule('tmp:invariantUnreachable', { anchors: [anchor(L, 'invariant', { state: 'broken' })] }),
 		rule('tmp:permission', { anchors: [anchor(L, 'permission', { event: 'lock' })] }),
 		rule('tmp:data', { anchors: [anchor(L, 'data', { event: 'open' })] }),
 		rule('tmp:condition', { anchors: [anchor(L, 'condition', { event: 'unlock' })] }),
-		rule('tmp:tableEmpty', { decisionTable: EMPTY }),
+		rule('tmp:tableEmpty', { decisionTable: EMPTY() }),
 		rule('tmp:scenario'),
 		rule('tmp:blockedScenario'),
-		rule('tmp:tablePasses', { decisionTable: PASSING }),
-		rule('tmp:tableGap', { decisionTable: WITH_GAP }),
-		rule('tmp:tableContradiction', { decisionTable: CONTRADICTORY }),
-		rule('tmp:tableOnLifecycle', { decisionTable: { conditions: [{ name: 'door', lifecycleId: L }], outputs: [{ name: 'allowed', domain: ['yes', 'no'] }], hitPolicy: 'unique', rules: [{ id: 'any', when: {}, then: { allowed: 'yes' } }] } }),
+		rule('tmp:tablePasses', { decisionTable: PASSING() }),
+		rule('tmp:tableGap', { decisionTable: WITH_GAP() }),
+		rule('tmp:tableContradiction', { decisionTable: CONTRADICTORY() }),
+		rule('tmp:tableOnLifecycle', { decisionTable: { key: 'doorTable', inputs: [{ lifecycleId: L }], outputs: [{ key: 'allowed', type: { type: 'enum', values: ['yes', 'no'] } }], hitPolicy: 'unique', rules: [{ key: 'any', when: {}, then: { allowed: 'yes' } }] } }),
 		// 領域定義寫成名詞（D321），不是 Rule：不在覆蓋裡，也不需要排除的標示。
 		{ op: 'create', kind: 'noun', alias: 'tmp:definition', data: { key: 'door', title: '門', definition: [{ text: '可以開關、上鎖的出入口。' }] } },
-		rule('tmp:several', { anchors: [anchor(L, 'invariant', { state: 'opened' }), anchor(L, 'permission', { event: 'close' })], decisionTable: PASSING }),
+		rule('tmp:several', { anchors: [anchor(L, 'invariant', { state: 'opened' }), anchor(L, 'permission', { event: 'close' })], decisionTable: PASSING() }),
 		rule('tmp:nothing'),
 		// 共用政策 Feature 的 Rule（D336：原本的 Clause 改寫成 Rule），用 constrains 連到門禁。
 		{ op: 'create', kind: 'feature', alias: 'tmp:c', data: { title: '門的政策', summary: '關門' } },
@@ -243,7 +247,7 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 		expect(rowOf(report, ids['tmp:invariantState']!).lifecycle[0]!.mark).toBeUndefined()
 
 		// 決策表通過檢查器：標在列上，寫出檢查了幾個組合。
-		expect(rowOf(report, ids['tmp:tablePasses']!).marks).toEqual([{ source: 'decision_table_checker', claim: expect.stringMatching(/examined all 2 feasible combination\(s\).*unique hit policy.*none is contradictory/u) }])
+		expect(rowOf(report, ids['tmp:tablePasses']!).marks).toEqual([{ source: 'decision_table_checker', claim: expect.stringMatching(/found no gap and no contradiction under the unique hit policy: every possible input is answered/u) }])
 		expect(rowOf(report, ids['tmp:tableGap']!).marks).toEqual([])
 		// 標示裡沒有籠統的「checked」。
 		const claims = report.rows.flatMap(row => [...row.marks, ...row.scenarios.flatMap(cell => cell.mark ?? []), ...row.lifecycle.flatMap(cell => cell.mark ?? [])].map(mark => mark.claim))

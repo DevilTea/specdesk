@@ -283,7 +283,15 @@ describe('renaming a key through the batch (D323, D337, D338, D348)', () => {
 
 describe('key references across Lifecycles in a batch (11 §8, D274 removed by D323)', () => {
 	const gate = (title: string) => keyViewOf({ subject: { title, summary: 's' }, model: { kind: 'fsm', id: 'gate', initial: 'shut', states: { shut: { on: { granted: 'open', denied: 'shut' } }, open: {} } }, events: { granted: { condition: true }, denied: { condition: true } } } as never)
-	const table = (event: string) => ({ conditions: [{ name: 'card', domain: ['valid', 'invalid'] }], outputs: [{ name: 'result', domain: ['granted', 'denied'] }], hitPolicy: 'first', rules: [{ id: 'ok', when: { card: 'valid' }, then: { result: 'granted' } }, { id: 'no', then: { result: 'denied' } }], guards: [{ event, output: 'result', values: ['granted'] }] })
+	// W-03e 的 key 檢視：欄讀同一條 Rule 的 Predicate（每條 Rule 的名稱不同，名稱空間）。
+	let rules = 0
+	const ruleData = (event: string, extra: Record<string, unknown> = {}) => {
+		rules += 1
+		return {
+			expression: { predicates: { [`cardValid${rules}`]: { predicate: { op: 'eq', args: [{ literal: { type: 'integer', value: '1' } }, { literal: { type: 'integer', value: '1' } }] } } } },
+			decisionTable: { key: `gate${rules}`, inputs: [`cardValid${rules}`], outputs: [{ key: 'result', type: { type: 'enum', values: ['granted', 'denied'] } }], hitPolicy: 'first', rules: [{ key: 'ok', when: { [`cardValid${rules}`]: true }, then: { result: 'granted' } }, { key: 'no', then: { result: 'denied' } }], guards: [{ event, output: 'result', values: ['granted'] }], ...extra },
+		}
+	}
 
 	it('accepts the same guard event name on two Lifecycles written as IDs, and refuses the key only when it cannot tell which Lifecycle is meant', async () => {
 		const { engine } = await setup()
@@ -296,14 +304,14 @@ describe('key references across Lifecycles in a batch (11 §8, D274 removed by D
 		const grantedOf = async (id: string) => lifecycleIds((await engine.collection('lifecycle').read(id))!.data as unknown as LifecycleElements).event('granted')
 		const anchors = [{ lifecycleId: a, event: 'granted', kind: 'condition' }, { lifecycleId: b, event: 'granted', kind: 'condition' }]
 		// 只錨定一份 Lifecycle：key 分得出來。
-		const one = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: f, statement: '前門', anchors: [anchors[0]], decisionTable: table('granted') } }] })
+		const one = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: f, statement: '前門', anchors: [anchors[0]], ...ruleData('granted') } }] })
 		expect((await engine.collection('rule').read(one.aliases['tmp:r']!))!.data.decisionTable).toMatchObject({ guards: [{ event: await grantedOf(a) }] })
-		// 讀取時 guard 的事件帶 `{ id, key }`（D342）。
-		expect((await readSemanticNodeById(engine, one.aliases['tmp:r']!)).view!.node.data.decisionTable).toMatchObject({ guards: [{ event: { id: await grantedOf(a), key: 'granted' } }] })
+		// 讀取的 key 檢視：guard 的事件寫 `key`（只錨定一份，寫回解析回同一個 ID，W-03e）。
+		expect((await readSemanticNodeById(engine, one.aliases['tmp:r']!)).view!.node.data.decisionTable).toMatchObject({ guards: [{ event: 'granted' }] })
 		// 兩份都有 granted：寫 key 分不出來，拒絕；寫 ID 就收（D274 的拒絕拿掉）。
-		const ambiguous = await refusal(() => applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', data: { parent: f, statement: '兩扇門', anchors, decisionTable: table('granted') } }] }), SemanticBatchError)
-		expect(codes(ambiguous)).toEqual([['semantic.lifecycle_ref_ambiguous', '/operations/0/data/decisionTable/guards/0/event']])
-		const both = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:both', data: { parent: f, statement: '兩扇門', anchors, decisionTable: { ...table(await grantedOf(b)), guards: [{ event: await grantedOf(a), output: 'result', values: ['granted'] }, { event: await grantedOf(b), output: 'result', values: ['denied'] }] } } }] })
+		const ambiguous = await refusal(() => applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', data: { parent: f, statement: '兩扇門', anchors, ...ruleData('granted') } }] }), SemanticBatchError)
+		expect(codes(ambiguous)).toEqual([['semantic.decision_table_ref_ambiguous', '/operations/0/data/decisionTable/guards/0/event']])
+		const both = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', alias: 'tmp:both', data: { parent: f, statement: '兩扇門', anchors, ...ruleData(await grantedOf(b), { guards: [{ event: await grantedOf(a), output: 'result', values: ['granted'] }, { event: await grantedOf(b), output: 'result', values: ['denied'] }] }) } }] })
 		expect(both.aliases['tmp:both']).toBeDefined()
 	})
 

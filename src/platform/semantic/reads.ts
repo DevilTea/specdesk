@@ -4,6 +4,8 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue
 import { PersistenceError } from '../../persistence/errors'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
+import { decisionTableReferences } from './decision-table'
+import { decisionTableKeyView, type LifecycleModelLookup } from './decision-table-key-view'
 import { ruleExpressionKeyView } from './expression-key-view'
 import { nounView, ruleDefinitionViews, type DefinitionView, type NounView } from './expression-reads'
 import { ExpressionWorld, worldFromSource } from './expression-world'
@@ -47,8 +49,11 @@ import {
  *   `lifecycle-check.ts` 的檢查結果，位置是存放格式裡的 JSON pointer）；檢視裡的名稱換成 `key`，另外可以要 `config`：以 `key` 為名稱編譯
  *   的 Config（給人看，D337）。內容不合法（繞過服務的修改）時 `data` 是存放的原樣。大綱在三種節點之後列出 Lifecycle（`kind: 'lifecycle'`，
  *   title 是主體的 title）；搜尋也找主體的 title、summary、機器、member、事件、observable、assertion 的 title、狀態的敘述和 notes。
- * - **Lifecycle 的引用**（F-04b；11 §7.3〔推得：D323〕）：Rule 的錨點、決策表的 Lifecycle 條件和 guard、Scenario 的 `eventPath` 存元素 ID，
- *   讀取時換成 `{ id, key }`，錨點另外帶顯示用的路徑字串（`lifecycle-refs.ts` 的 `decorateLifecycleRefs`）；原樣寫回時批次寫入取 `id`。
+ * - **Lifecycle 的引用**（F-04b；11 §7.3〔推得：D323〕）：Rule 的錨點、Scenario 的 `eventPath` 存元素 ID，讀取時換成 `{ id, key }`，錨點另外帶
+ *   顯示用的路徑字串（`lifecycle-refs.ts` 的 `decorateLifecycleRefs`）；原樣寫回時批次寫入取 `id`。
+ * - **決策表**（W-03e；11 §8，`decision-table-key-view.ts`）：用 ID 讀到的 Rule，`data.decisionTable` 是 key 檢視：欄寫來源的名稱、`when` 以欄的
+ *   顯示名稱為 key、enum 寫傳輸值、Lifecycle 的 member 和狀態寫 `key`、輸出和規則帶 `id`；只在原樣寫回會解析回同一個 ID 時寫名稱，否則寫 ID，
+ *   所以原樣寫回時得到同樣的存放內容。
  * - **Scenario 的 `eventPath`**（P1-21）：用 ID 讀到帶 `eventPath` 的 Scenario 時附上 `replay`（`event-path.ts` 的重放結果）。
  * - **片段陣列的顯示**（F-03；21 §2「顯示」「大綱和搜尋」〔推得：D258、D324〕，`fragment-display.ts`）：用 ID 讀到的 Rule、名詞，
  *   `data.statement`、`data.definition` 的引用片段另外帶 `kind`、`key`、`display`、`status`（寫回時忽略），節點另外帶顯示字串
@@ -273,12 +278,16 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		// 公式和 Predicate、名詞的型別（W-03d）：key 檢視，以及依賴、由結構產生的文字和 JSON Schema。
 		let definitions: readonly DefinitionView[] | undefined
 		let typed: NounView | undefined
-		if (kind === 'rule' && Object.hasOwn(read.data, 'expression')) {
+		if (kind === 'rule' && (Object.hasOwn(read.data, 'expression') || Object.hasOwn(read.data, 'decisionTable'))) {
 			const unreadable: string[] = []
 			const world = await worldFromSource(source, unreadable)
-			for (const path of unreadable) if (!skipped.some(item => item.path === path)) skipped.push({ code: 'semantic.unreadable_resource', path, message: 'This file cannot be read, so it was left out when resolving the formulas and predicates; it was changed outside specdesk.' })
-			data.expression = ruleExpressionKeyView(read.data.expression, world)
-			definitions = ruleDefinitionViews(world, id)
+			for (const path of unreadable) if (!skipped.some(item => item.path === path)) skipped.push({ code: 'semantic.unreadable_resource', path, message: 'This file cannot be read, so it was left out when resolving the formulas, predicates and decision table; it was changed outside specdesk.' })
+			if (Object.hasOwn(read.data, 'expression')) {
+				data.expression = ruleExpressionKeyView(read.data.expression, world)
+				definitions = ruleDefinitionViews(world, id)
+			}
+			// 決策表的 key 檢視（W-03e，`decision-table-key-view.ts`）：欄、值和輸出寫名稱，原樣寫回時存檔逐字相同。
+			if (Object.hasOwn(read.data, 'decisionTable')) data.decisionTable = decisionTableKeyView(read.data.decisionTable, world, await loadedLifecycles(source, read.data), id, read.data.anchors)
 		}
 		if (kind === 'noun' && Object.hasOwn(read.data, 'type')) {
 			data.type = nounTypeKeyView(read.data.type)
@@ -316,6 +325,17 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		return { view: { node: { kind: LIFECYCLE_RESOURCE_KIND, id, deleted: lifecycle.deleted, data: model ? lifecycleKeyView(model.doc) : lifecycle.data }, resource: refOf(LIFECYCLE_RESOURCE_KIND, lifecycle), diagnostics: invalid, lifecycle: check, ...(views ? { lifecycleViews: views } : {}) }, diagnostics: skipped }
 	}
 	return { diagnostics: skipped }
+}
+
+/** 決策表的 key 檢視要的 Lifecycle（Lifecycle 欄和 condition 錨點的），先讀好、同步查詢。 */
+async function loadedLifecycles(source: SemanticSource, data: JsonObject): Promise<LifecycleModelLookup> {
+	const ids = new Set<string>()
+	for (const reference of decisionTableReferences(data.decisionTable)) if (reference.kind === 'lifecycle') ids.add(reference.target)
+	if (Array.isArray(data.anchors)) for (const anchor of data.anchors) if (isRecord(anchor) && typeof anchor.lifecycleId === 'string') ids.add(anchor.lifecycleId)
+	const models = lifecycleModels(source)
+	const loaded = new Map<string, LifecycleModel | undefined>()
+	for (const id of ids) loaded.set(id, await models(id))
+	return id => loaded.get(id)
 }
 
 /** 讀 Lifecycle 的模型（給引用換成 `{ id, key }`）：不存在、讀不懂或內容不合法時是 `undefined`；同一次讀取裡每份只讀一次。 */

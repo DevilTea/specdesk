@@ -1,6 +1,7 @@
 import { computeImpact, type AffectedNode } from '../../platform/impact/impact'
 import { ownChangesSince, semanticDiff, type NodeChange, type NodeChangeStatus, type SemanticDiff } from '../../platform/impact/semantic-diff'
 import type { ProjectActor } from '../../platform/projects/service'
+import { decisionTableBehavior, type DecisionTableBehavior } from '../../platform/semantic/decision-table-impact'
 import { SemanticReadError } from '../../platform/semantic/reads'
 import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
@@ -25,6 +26,7 @@ import type { ChangeSetComparison, ChangeSetService, ChangeSetView } from './cha
  *   兩者都依檔案、ID 排序，`cursor` 是最後一筆的 `<檔案>#<ID>`，帶總數（`total`、`totalAffected`）。`get_impact` 的 `sources` 不分頁，
  *   最多列 {@link MAX_IMPACT_LIMIT} 筆，`totalSources` 是總數（完整的清單用 `get_changes` 分頁讀）。每一頁都重新比較，頁與頁之間有寫入時
  *   照新的內容接著列。
+ * - **決策表的行為差異**（W-03e，`decision-table-impact.ts`）：和比較的起點比，附在 `decisionTables`，不縮小 `affected`（21 §5〔推得：D243、D326〕）。
  */
 
 export const DEFAULT_IMPACT_LIMIT = 100
@@ -66,6 +68,11 @@ export type ChangeSetImpact = Readonly<{
 	nextCursor?: string
 	/** `refs` 裡不在 head 的 ID。 */
 	unknownRefs: readonly string[]
+	/**
+	 * 決策表的行為差異（W-03e；21 §5〔推得：D243、D326〕）：出發點和受影響的 Rule 裡，決策表前後結果不同的輸入區域。只是附加資訊，不縮小
+	 * `affected`。給 `refs` 時沒有比較的基準，沒有這個欄位。
+	 */
+	decisionTables?: DecisionTableBehavior
 }>
 
 export type PageQuery = Readonly<{ cursor?: string; limit?: number }>
@@ -177,6 +184,8 @@ export function createImpactService(options: Readonly<{ changeSets: () => Change
 			const previous = query.refs !== undefined ? undefined : comparison.since?.head.index ?? comparison.base.index
 			const affected = computeImpact(head, sources.map(source => source.id), PRODUCT_IMPACT_POLICY, changed, previous)
 			const shown = page(affected, query)
+			const ruleIds = [...sources.filter(source => source.kind === 'rule').map(source => source.id), ...affected.filter(node => node.kind === 'rule').map(node => node.id)]
+			const behavior = previous ? await decisionTableBehavior(previous, head, ruleIds) : undefined
 			return {
 				changeSet: changeSetOf(comparison),
 				base: query.refs !== undefined ? null : comparison.base.commit,
@@ -188,6 +197,7 @@ export function createImpactService(options: Readonly<{ changeSets: () => Change
 				totalAffected: affected.length,
 				...(shown.nextCursor === undefined ? {} : { nextCursor: shown.nextCursor }),
 				unknownRefs,
+				...(behavior ? { decisionTables: behavior } : {}),
 			}
 		},
 	})

@@ -1,21 +1,43 @@
 {
-	"$comment": "來源：docs/research/2026-12-02-spikes/spike-rules/dt/git-failure.table.json，轉成 11 §8 的格式：拿掉 id、title、groupGapsBy 和規則的 source；加上 D237 的兩條規則（R1b-stale-lease、R1c-ref-locked，試作故意沒寫）；試作裡 guard-demo.mjs 的連結改寫成 guards[]（Lifecycle project 的條件事件 credentialsFailed，D232）。",
-	"d237RuleIds": [
-		"R1b-stale-lease",
-		"R1c-ref-locked"
+	"$comment": "結束條件 3 的「fetch／push 失敗的分類」表（來源：docs/research/2026-12-02-spikes/spike-rules/dt/git-failure.table.json，加上試作故意沒寫的 D237 兩條規則），照 D365 改寫成 SpecDesk 的決策表格式（11 §8，W-03e）的 key 檢視：表格自己寫的 domain gitOp、signal 改成名詞 gitOperation、gitSignal；輸出 projectEvent、action 直接寫 enum 型別；規則 ID 改成 key（ruleKeys 是對照），試作的 source 搬到 why（D237 的兩條寫 D237）。guards 指向 Lifecycle project 的條件事件 credentialsFailed，Rule 另外要有那個事件的 condition 錨點（anchors）。改寫前的格式和 P1-20 檢查器的結果在 p1-20-baseline.json。",
+	"ruleKeys": {
+		"R1-nonff": "r1NonFastForward",
+		"R1b-stale-lease": "r1bStaleLease",
+		"R1c-ref-locked": "r1cRefLocked",
+		"R2-protected": "r2Protected",
+		"R3-nowrite": "r3NoWrite",
+		"R4-auth": "r4Auth",
+		"R5-404": "r5NotFound",
+		"R6-hostkey": "r6HostKey",
+		"R7-decrypt": "r7Decrypt",
+		"R8-transient": "r8Transient",
+		"R9-push-unknown": "r9PushUnknown",
+		"R10-owner": "r10Owner"
+	},
+	"d237RuleKeys": [
+		"r1bStaleLease",
+		"r1cRefLocked"
 	],
-	"table": {
-		"conditions": [
-			{
-				"name": "gitOp",
-				"domain": [
+	"nouns": [
+		{
+			"key": "gitOperation",
+			"title": "Git 操作",
+			"definition": "專案對遠端執行的 Git 操作。",
+			"type": {
+				"type": "enum",
+				"values": [
 					"fetch",
 					"push"
 				]
-			},
-			{
-				"name": "signal",
-				"domain": [
+			}
+		},
+		{
+			"key": "gitSignal",
+			"title": "Git 失敗訊號",
+			"definition": "fetch 或 push 失敗時分類出的訊號（D183、D202、D227）。",
+			"type": {
+				"type": "enum",
+				"values": [
 					"nonFastForward",
 					"staleLease",
 					"refLocked",
@@ -29,33 +51,54 @@
 					"localOwnership"
 				]
 			}
+		}
+	],
+	"anchors": [
+		{
+			"lifecycleId": "tmp:project",
+			"event": "credentialsFailed",
+			"kind": "condition"
+		}
+	],
+	"decisionTable": {
+		"key": "gitFailureHandling",
+		"title": "fetch／push 失敗的分類（D183、D202、D227）",
+		"inputs": [
+			"gitOperation",
+			"gitSignal"
 		],
 		"outputs": [
 			{
-				"name": "projectEvent",
-				"domain": [
-					"credentialsFailed",
-					"none"
-				]
+				"key": "projectEvent",
+				"type": {
+					"type": "enum",
+					"values": [
+						"credentialsFailed",
+						"none"
+					]
+				}
 			},
 			{
-				"name": "action",
-				"domain": [
-					"retryFromSync",
-					"stopWithDiagnostic",
-					"suspendWrites",
-					"logAndRetry",
-					"resultUnknown",
-					"logAndFlag"
-				]
+				"key": "action",
+				"type": {
+					"type": "enum",
+					"values": [
+						"retryFromSync",
+						"stopWithDiagnostic",
+						"suspendWrites",
+						"logAndRetry",
+						"resultUnknown",
+						"logAndFlag"
+					]
+				}
 			}
 		],
 		"hitPolicy": "unique",
 		"infeasible": [
 			{
 				"when": {
-					"gitOp": "fetch",
-					"signal": [
+					"gitOperation": "fetch",
+					"gitSignal": [
 						"nonFastForward",
 						"staleLease",
 						"refLocked",
@@ -68,130 +111,142 @@
 		],
 		"rules": [
 			{
-				"id": "R1-nonff",
+				"key": "r1NonFastForward",
 				"when": {
-					"gitOp": "push",
-					"signal": "nonFastForward"
+					"gitOperation": "push",
+					"gitSignal": "nonFastForward"
 				},
 				"then": {
 					"projectEvent": "none",
 					"action": "retryFromSync"
-				}
+				},
+				"why": "23 §5 第 2.5 點（D183）：重新 fetch、從步驟 2 再做，有次數上限"
 			},
 			{
-				"id": "R1b-stale-lease",
+				"key": "r1bStaleLease",
 				"when": {
-					"gitOp": "push",
-					"signal": "staleLease"
+					"gitOperation": "push",
+					"gitSignal": "staleLease"
 				},
 				"then": {
 					"projectEvent": "none",
 					"action": "retryFromSync"
-				}
+				},
+				"why": "D237：push 被拒時，租約過時和 ref 被鎖住都算暫時性的拒絕，和 non-fast-forward 一樣重新 fetch、同步後重試，共用次數上限（23 §5 第 5 點）"
 			},
 			{
-				"id": "R1c-ref-locked",
+				"key": "r1cRefLocked",
 				"when": {
-					"gitOp": "push",
-					"signal": "refLocked"
+					"gitOperation": "push",
+					"gitSignal": "refLocked"
 				},
 				"then": {
 					"projectEvent": "none",
 					"action": "retryFromSync"
-				}
+				},
+				"why": "D237：push 被拒時，租約過時和 ref 被鎖住都算暫時性的拒絕，和 non-fast-forward 一樣重新 fetch、同步後重試，共用次數上限（23 §5 第 5 點）"
 			},
 			{
-				"id": "R2-protected",
+				"key": "r2Protected",
 				"when": {
-					"gitOp": "push",
-					"signal": "protectedBranch"
+					"gitOperation": "push",
+					"gitSignal": "protectedBranch"
 				},
 				"then": {
 					"projectEvent": "none",
 					"action": "stopWithDiagnostic"
-				}
+				},
+				"why": "D183：權限或分支保護造成的拒絕，停止、回傳診斷、不重試"
 			},
 			{
-				"id": "R3-nowrite",
+				"key": "r3NoWrite",
 				"when": {
-					"gitOp": "push",
-					"signal": "authOkNoWrite"
+					"gitOperation": "push",
+					"gitSignal": "authOkNoWrite"
 				},
 				"then": {
 					"projectEvent": "none",
 					"action": "stopWithDiagnostic"
-				}
+				},
+				"why": "D227：認證通過但沒有寫入權限，算 D183 的權限拒絕，專案不進入認證失效"
 			},
 			{
-				"id": "R4-auth",
+				"key": "r4Auth",
 				"when": {
-					"signal": "authRejected"
+					"gitSignal": "authRejected"
 				},
 				"then": {
 					"projectEvent": "credentialsFailed",
 					"action": "suspendWrites"
-				}
+				},
+				"why": "D119；23 §7：fetch 或 push 因為認證失敗"
 			},
 			{
-				"id": "R5-404",
+				"key": "r5NotFound",
 				"when": {
-					"signal": "repoNotFound"
+					"gitSignal": "repoNotFound"
 				},
 				"then": {
 					"projectEvent": "credentialsFailed",
 					"action": "suspendWrites"
-				}
+				},
+				"why": "D202：已經 clone 的專案找不到 repo 也算認證失效"
 			},
 			{
-				"id": "R6-hostkey",
+				"key": "r6HostKey",
 				"when": {
-					"signal": "hostKeyChanged"
+					"gitSignal": "hostKeyChanged"
 				},
 				"then": {
 					"projectEvent": "credentialsFailed",
 					"action": "suspendWrites"
-				}
+				},
+				"why": "D201、D202：主機金鑰改變時停止連線、進入認證失效"
 			},
 			{
-				"id": "R7-decrypt",
+				"key": "r7Decrypt",
 				"when": {
-					"signal": "credDecryptFailed"
+					"gitSignal": "credDecryptFailed"
 				},
 				"then": {
 					"projectEvent": "credentialsFailed",
 					"action": "suspendWrites"
-				}
+				},
+				"why": "23 §7〔推得：D119、D187〕：資料庫裡的認證解不開"
 			},
 			{
-				"id": "R8-transient",
+				"key": "r8Transient",
 				"when": {
-					"signal": "transientNetwork"
+					"gitSignal": "transientNetwork"
 				},
 				"then": {
 					"projectEvent": "none",
 					"action": "logAndRetry"
-				}
+				},
+				"why": "D202：網路斷線這類暫時性錯誤只記錄、繼續重試"
 			},
 			{
-				"id": "R9-push-unknown",
+				"key": "r9PushUnknown",
 				"when": {
-					"gitOp": "push",
-					"signal": "transientNetwork"
+					"gitOperation": "push",
+					"gitSignal": "transientNetwork"
 				},
 				"then": {
 					"projectEvent": "none",
 					"action": "resultUnknown"
-				}
+				},
+				"why": "23 §5 第 5 點〔推得：D183〕：push 有沒有落地以遠端是否含有記下的 commit 為準，目標分支還是 base 時結果不明、紀錄保留、重按 merge 再推同一個 commit（推論：連線中斷落在這一條）"
 			},
 			{
-				"id": "R10-owner",
+				"key": "r10Owner",
 				"when": {
-					"signal": "localOwnership"
+					"gitSignal": "localOwnership"
 				},
 				"then": {
 					"projectEvent": "none",
 					"action": "logAndFlag"
-				}
+				},
+				"why": "D215：dubious ownership 當成本機設定錯誤，只記錄並標出，不重新 clone"
 			}
 		],
 		"guards": [

@@ -1,7 +1,7 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { validateAnchorsField, validateGuardAnchors, type Anchor } from './anchors'
-import { validateDecisionTableField, type DecisionTable } from './decision-table'
+import { decisionTableWhySlots, mapDecisionTableWhy, validateDecisionTableField, type StoredDecisionTable } from './decision-table'
 import { validateEventPathField, type EventPath } from './event-path'
 import { localExpressionIssues } from './expression-compile'
 import { validateRuleExpression, type StoredRuleExpression } from './expression-format'
@@ -21,7 +21,7 @@ import { validateFragments, type Fragment } from './fragments'
  * | --- | --- | --- |
  * | Story | `title`、`actor`、`goal`、`value`；`motivates`（Feature，至少一個） | 11 §2、spec-tool |
  * | Feature | `title`、`summary`（只放自己的欄位，沒有 Rule） | 11 §2、D321 |
- * | Rule | `parent`（Feature 的內部 ID）、`rank`（工具配發）、`statement`（片段陣列，F-03，`fragments.ts`）；`uiNotNeeded`（「不需要 UI」，只存 `true`）；選填的 `constrains`（Feature 或 Rule，有寫就至少一個、不能指向自己的 `parent`）、`anchors`（P1-18，`anchors.ts`）、`decisionTable`（P1-20，`decision-table.ts`）、`expression`（公式和 Predicate，W-03d，`expression-format.ts`）。D321 拿掉領域定義的 `definition` 標示（F-02），寫了是不認得的欄位 | 11 §2、§7.3、§8、D84、D321、D336 |
+ * | Rule | `parent`（Feature 的內部 ID）、`rank`（工具配發）、`statement`（片段陣列，F-03，`fragments.ts`）；`uiNotNeeded`（「不需要 UI」，只存 `true`）；選填的 `constrains`（Feature 或 Rule，有寫就至少一個、不能指向自己的 `parent`）、`anchors`（P1-18，`anchors.ts`）、`decisionTable`（W-03e 的 SpecDesk 決策表格式，`decision-table.ts`）、`expression`（公式和 Predicate，W-03d，`expression-format.ts`）。D321 拿掉領域定義的 `definition` 標示（F-02），寫了是不認得的欄位 | 11 §2、§7.3、§8、D84、D321、D336 |
  * | 名詞 | `key`（小寫開頭的 camelCase，在 Workspace 的名稱空間裡唯一，`names.ts`）、`title`（一行）、`definition`（片段陣列，必填，可以引用 Rule 和名詞，D340）；選填的 `type`（W-03d，`noun-type.ts`） | 11 §2「名詞」、D321、D340、D341、D358、D359 |
  * | Scenario | `title`；三段步驟 `given`（可以是空的）、`when`、`then`（各至少一步），每一步是 `{ text: <片段陣列> }`（F-06）；`demonstrates`（Rule、Feature，至少一個）；選填的 `eventPath`（`{ lifecycleId, events }`，P1-21，`event-path.ts`） | 11 §2、§7.5、D66、D331、D336、spec-tool |
  *
@@ -87,7 +87,7 @@ export type ScenarioStep = Readonly<{ text: readonly Fragment[] }>
 
 export type StoryData = Readonly<{ title: string; actor: string; goal: string; value: string; motivates: readonly string[]; notes?: string; derivedFrom?: readonly string[] }>
 export type FeatureData = Readonly<{ title: string; summary: string; notes?: string; derivedFrom?: readonly string[] }>
-export type RuleData = Readonly<{ parent: string; rank: string; statement: readonly Fragment[]; uiNotNeeded?: true; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; expression?: StoredRuleExpression; notes?: string; derivedFrom?: readonly string[] }>
+export type RuleData = Readonly<{ parent: string; rank: string; statement: readonly Fragment[]; uiNotNeeded?: true; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: StoredDecisionTable; expression?: StoredRuleExpression; notes?: string; derivedFrom?: readonly string[] }>
 export type ScenarioData = Readonly<{ title: string; given: readonly ScenarioStep[]; when: readonly ScenarioStep[]; then: readonly ScenarioStep[]; demonstrates: readonly string[]; eventPath?: EventPath; notes?: string; derivedFrom?: readonly string[]; fixtures?: readonly string[] }>
 export type NounData = Readonly<{ key: string; title: string; definition: readonly Fragment[]; type?: StoredNounType; notes?: string; derivedFrom?: readonly string[] }>
 
@@ -454,7 +454,8 @@ export const STEP_REF_TARGET_KINDS: readonly string[] = Object.freeze(['noun'])
  * `then` 和步驟的順序）。內容的形狀不對的地方（不是陣列的段落、不是物件的步驟）略過，格式錯誤另外在 {@link validateSemanticData}。
  */
 export function fragmentSlots(kind: SemanticResourceKind, data: Readonly<Record<string, unknown>>): readonly Readonly<{ path: string; value: unknown }>[] {
-	if (kind === 'rule') return Object.hasOwn(data, 'statement') ? [{ path: '/statement', value: data.statement }] : []
+	// Rule：statement，以及決策表的規則和不可能的組合的理由（W-03e，11 §8：`why` 是片段陣列）。
+	if (kind === 'rule') return [...(Object.hasOwn(data, 'statement') ? [{ path: '/statement', value: data.statement }] : []), ...decisionTableWhySlots(data.decisionTable)]
 	if (kind === 'noun') return Object.hasOwn(data, 'definition') ? [{ path: '/definition', value: data.definition }] : []
 	if (kind !== 'scenario') return []
 	const slots: { path: string; value: unknown }[] = []
@@ -476,6 +477,7 @@ export function mapFragmentSlots(kind: SemanticResourceKind, data: Readonly<Reco
 	if (kind === 'rule' || kind === 'noun') {
 		const field = kind === 'rule' ? 'statement' : 'definition'
 		if (Object.hasOwn(copy, field)) copy[field] = map(copy[field], `/${field}`)
+		if (kind === 'rule' && Object.hasOwn(copy, 'decisionTable')) copy.decisionTable = mapDecisionTableWhy(copy.decisionTable, map)
 		return copy
 	}
 	if (kind !== 'scenario') return copy

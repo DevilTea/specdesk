@@ -5,8 +5,8 @@ import type { ResourceRevision } from '../../application/dto/revisions'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { anchorFindingsIn, ANCHOR_RELATION, conditionEventFindings, resourceDeleted } from './anchors'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
-import { validateDecisionTable, type DecisionTable } from './decision-table'
-import { checkDecisionTable, NO_LIFECYCLES, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
+import { decisionTableElements, decisionTableReferences, decisionTableWhySlots, localDefinitionTypes, validateDecisionTable, type DecisionTableReference, type StoredDecisionTable } from './decision-table'
+import { checkDecisionTable, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
 import { ruleCompositionFindings, worldResources } from './expression-compile'
 import { expressionReferences, inlineEnumValues, ruleDefinitions, type ExpressionReference } from './expression-format'
@@ -31,7 +31,9 @@ const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_
  *   `RELATION_TARGET_KINDS`（11 §2）；每種資源的 `derivedFrom`（P1-09）。
  * - **名稱**（F-02）：名詞的 `key` 進名稱索引（`names.ts`；11 §2〔共識：D324、D341〕），`validate` 報沒有刪除的定義同名。
  * - **結構性引用**（21 §2）：Rule 的 `parent` → Feature（`parent`，照 D110 由驗證檢查：不存在、不是 Feature 擋 merge，已軟刪除只警告，
- *   21 §2〔推得：D321、D336〕）；Rule 的決策表條件 → Lifecycle（`decisionTable.lifecycle`）；Scenario 的 `eventPath` → Lifecycle
+ *   21 §2〔推得：D321、D336〕）；Rule 的決策表（W-03e）：欄的來源 → 名詞、公式、Predicate、Lifecycle，輸出的 `{ noun }` → 名詞，理由的引用片段 →
+ *   Rule、名詞（{@link DECISION_TABLE_REF_RELATIONS}；來源的存在、種類和軟刪除由決策表的檢查報，`resolvedBy: 'contributor'`），表和裡面帶 ID 的
+ *   元素是內嵌元素；Scenario 的 `eventPath` → Lifecycle
  *   （`eventPath.lifecycle`，P1-21）。Lifecycle 本身和裡面的元素（member、狀態、事件，存元素 ID，D323）的兩層解析由這裡的檢查做（`resolvedBy: 'contributor'`），
  *   驗證不另外報目標不存在。Scenario 的 `fixtures` → 範例資料（P1-08，D91），允許的種類是 `fixture`，由驗證照 D110、D257 檢查。
  *   Rule 的 statement、名詞的 `definition` 的引用片段 → Rule、名詞（F-03，`statement.ref`、`definition.ref`，`fragments.ts`），Scenario
@@ -44,12 +46,22 @@ const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_
  *   {@link checkedScenarioCells} 給出「經過檢查」的格子。
  * - **schema**：`validateSemanticData`（寫入時的同一份檢查），只有繞過服務的檔案才會有；內容不合法時引用照樣盡量取出，只收 UUIDv7
  *   的目標（不合法的 ID 已經在 schema 診斷裡）。
- * - **檢查**：決策表的檢查器（`decision-table-check.ts`），等級對應 D110、D241：`missing_target` → error，`deleted_target` →
- *   warning，`advisory` → advisory；實際上已軟刪除的 Rule 只留 D110 的兩種（建議性診斷和讀取一樣排除已刪除的節點），而且
- *   `missing_target` 降成 warning（21 §4〔共識：D257〕）。表格本身不合法的已經在 schema 診斷裡，不重複分析。
+ * - **檢查**：決策表的檢查（`decision-table-check.ts`，W-03e 改用 `bedrock/decision`），等級照 D110、D241：`error`、`warning`、`advisory`；
+ *   實際上已軟刪除的 Rule 不列建議性診斷（和讀取一樣排除已刪除的節點），error 降成 warning（21 §4〔共識：D257〕、D376）。表格本身不合法的
+ *   已經在 schema 診斷裡，不重複分析。
  */
 
-const LEVELS: Readonly<Record<DecisionTableFindingLevel, ValidationLevel>> = Object.freeze({ invalid: 'error', missing_target: 'error', deleted_target: 'warning', advisory: 'advisory' })
+const LEVELS: Readonly<Record<DecisionTableFindingLevel, ValidationLevel>> = Object.freeze({ invalid: 'error', error: 'error', warning: 'warning', advisory: 'advisory' })
+
+/** 決策表的引用在衍生索引裡的關係名稱（W-03e；21 §2 的 W-03 結構性引用表）。 */
+export const DECISION_TABLE_REF_RELATIONS: Readonly<Record<DecisionTableReference['kind'] | 'why', string>> = Object.freeze({
+	noun: 'decisionTable.noun',
+	formula: 'decisionTable.formula',
+	predicate: 'decisionTable.predicate',
+	lifecycle: 'decisionTable.lifecycle',
+	typeNoun: 'decisionTable.typeNoun',
+	why: 'decisionTable.why',
+})
 
 /** 公式和 Predicate 的引用在衍生索引裡的關係名稱（W-03d；21 §2 的 W-03 結構性引用表）。 */
 export const EXPRESSION_REF_RELATIONS: Readonly<Record<ExpressionReference['kind'], string>> = Object.freeze({
@@ -87,12 +99,19 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			references.push({ path: `/${RULE_PARENT_FIELD}`, relation: RULE_PARENT_FIELD, category: 'structural', target: id, allowed: RULE_PARENT_TARGET_KINDS, container: true })
 			parent = { id, kinds: RULE_PARENT_TARGET_KINDS }
 		}
-		if (isRecord(data.decisionTable) && Array.isArray(data.decisionTable.conditions)) {
-			for (const [index, condition] of data.decisionTable.conditions.entries()) {
-				if (isRecord(condition) && isUuidV7(condition.lifecycleId))
-					references.push({ path: `/decisionTable/conditions/${index}/lifecycleId`, relation: 'decisionTable.lifecycle', category: 'structural', target: condition.lifecycleId, resolvedBy: 'contributor' })
+		// 決策表（W-03e，11 §8；21 §2 的 W-03 結構性引用表）：欄的來源、輸出的 `{ noun }` 是結構性引用，存在、種類和軟刪除由決策表的檢查報
+		// （兩層解析和 D257 的降級在 {@link checkRule}）；理由的引用片段和 statement 相同，由 validate 照 D110、D257 檢查。
+		for (const reference of decisionTableReferences(data.decisionTable))
+			references.push({ path: reference.path, relation: DECISION_TABLE_REF_RELATIONS[reference.kind], category: 'structural', target: reference.target, resolvedBy: 'contributor', ...(reference.kind === 'formula' || reference.kind === 'predicate' ? { element: true as const } : {}) })
+		for (const slot of decisionTableWhySlots(data.decisionTable)) {
+			const seen = new Set<string>()
+			for (const { id: target, index } of fragmentRefs(slot.value)) {
+				if (seen.has(target)) continue
+				seen.add(target)
+				references.push({ path: `${slot.path}/${index}/ref`, relation: DECISION_TABLE_REF_RELATIONS.why, category: 'structural', target, allowed: FRAGMENT_REF_TARGET_KINDS })
 			}
 		}
+		for (const element of decisionTableElements(data.decisionTable)) elements.push({ id: element.id, kind: element.kind, path: `/decisionTable${element.path.slice(0, -'/id'.length) || ''}` })
 		// 公式和 Predicate（W-03d）：引用存 ID（D324），每個引用一筆結構性引用；公式、Predicate 和直接寫的 enum 值是內嵌元素。
 		for (const reference of expressionReferences(data.expression)) {
 			const allowed = EXPRESSION_REF_TARGET_KINDS[reference.kind]
@@ -156,14 +175,14 @@ const worlds = new WeakMap<DerivedIndex, ExpressionWorld>()
 async function checkRule(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
 	const found: ValidationDiagnostic[] = []
 	const deleted = resourceDeleted(index, resource)
-	// 表格本身不合法的已經在 schema 診斷裡（`validateSemanticData`）。
-	if (Object.hasOwn(resource.data, 'decisionTable') && validateDecisionTable(resource.data.decisionTable, '/decisionTable').length === 0) {
-		const checked = await checkDecisionTable(resource.data.decisionTable as unknown as DecisionTable, context.lifecycles?.(index) ?? NO_LIFECYCLES, '/decisionTable')
+	// 表格本身不合法的已經在 schema 診斷裡（`validateSemanticData`）。同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份（和公式一樣）。
+	if (Object.hasOwn(resource.data, 'decisionTable') && validateDecisionTable(resource.data.decisionTable, '/decisionTable', localDefinitionTypes(resource.data.expression)).length === 0 && indexWorld(index).rule(resource.id)?.file === resource.file) {
+		const checked = await checkDecisionTable(resource.data.decisionTable as unknown as StoredDecisionTable, { world: indexWorld(index), lifecycles: context.lifecycles?.(index) ?? indexLifecycleResolver(index), rule: resource.id }, '/decisionTable')
 		for (const finding of checked.findings) {
 			if (deleted && finding.level === 'advisory') continue
 			const { level, ...diagnostic } = finding
-			// 已軟刪除的 Rule 持有的引用指向不存在的目標只警告（21 §4〔共識：D257〕，結構性引用同樣適用）。
-			const mapped = deleted && level === 'missing_target' ? 'warning' : LEVELS[level]
+			// 已軟刪除的 Rule 上的錯誤只警告（21 §4〔共識：D257〕、D376）。
+			const mapped = deleted && (level === 'error' || level === 'invalid') ? 'warning' : LEVELS[level]
 			found.push({ ...diagnostic, level: mapped, file: resource.file, node: resource.id })
 		}
 	}

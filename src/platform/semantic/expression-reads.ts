@@ -3,11 +3,16 @@ import { formatExpressionUnit } from 'bedrock/expression'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import type { Diagnostic, JsonObject } from '../../domain/validation'
 import type { DerivedIndex } from '../derived-index/index'
-import { definitionDependencies, definitionText, evaluateDefinitions, formulaScalarType, typeSummary, type DefinitionDependencies, type EvaluationValue } from './expression-compile'
+import { matchDecisionTable } from 'bedrock/decision'
+
+import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable, type StoredValue } from './decision-table'
+import { compileForCheck, type ResolvedColumn } from './decision-table-check'
+import { compiledName, idOf, literalFor, storedValue } from './decision-table-compile'
+import { closureOf, definitionDependencies, definitionText, evaluateDefinitions, formulaScalarType, typeSummary, type DefinitionDependencies, type EvaluationValue } from './expression-compile'
 import type { ExpressionWorld } from './expression-world'
-import { indexWorld } from './index-contributors'
+import { indexLifecycleResolver, indexWorld } from './index-contributors'
 import { nameMatch } from './names'
-import { nounJsonSchema, type StoredScalarType } from './noun-type'
+import { compiledNamesToIds, nounJsonSchema, type StoredScalarType } from './noun-type'
 import { SemanticReadError } from './reads'
 
 /**
@@ -58,7 +63,7 @@ export function nounView(world: ExpressionWorld, nounId: string): NounView | und
 
 export const DEFAULT_NAMES_LIMIT = 100
 export const MAX_NAMES_LIMIT = 500
-export const NAME_KINDS = Object.freeze(['noun', 'formula', 'predicate'] as const)
+export const NAME_KINDS = Object.freeze(['noun', 'formula', 'predicate', 'decisionTable'] as const)
 export type NameKind = typeof NAME_KINDS[number]
 
 export type NameListing = Readonly<{
@@ -89,6 +94,12 @@ export function listNames(index: DerivedIndex, options: Readonly<{ prefix?: stri
 		const type = definition.element.formula ? typeInfo(formulaScalarType(world, definition.element.formula)) : { type: 'boolean' }
 		found.push({ name: definition.element.key, kind: definition.kind, id: definition.id, holder: { kind: 'rule', id: definition.rule }, ...(definition.element.title ? { title: definition.element.title } : {}), ...type, referencedBy: referrers(definition.id, definition.rule) })
 	}
+	// 決策表（W-03e，D324 第 4 點）：型別寫欄和輸出的個數。
+	for (const table of world.decisionTables()) {
+		if (!kinds.has('decisionTable') || table.deleted || !nameMatch(table.key).startsWith(prefix)) continue
+		const count = (field: string) => Array.isArray(table.table[field]) ? (table.table[field] as unknown[]).length : 0
+		found.push({ name: table.key, kind: 'decisionTable', id: table.id, holder: { kind: 'rule', id: table.rule }, ...(typeof table.table.title === 'string' ? { title: table.table.title } : {}), type: `decision table (${count('inputs')} inputs, ${count('outputs')} outputs, ${count('rules')} rules)`, referencedBy: referrers(table.id, table.rule) })
+	}
 	found.sort((a, b) => nameMatch(a.name) < nameMatch(b.name) ? -1 : nameMatch(a.name) > nameMatch(b.name) ? 1 : a.id < b.id ? -1 : 1)
 	const limit = Math.min(Math.max(options.limit ?? DEFAULT_NAMES_LIMIT, 1), MAX_NAMES_LIMIT)
 	return { names: found.slice(0, limit), total: found.length, truncated: found.length > limit }
@@ -97,15 +108,22 @@ export function listNames(index: DerivedIndex, options: Readonly<{ prefix?: stri
 // ---- 試算 ----
 
 export type EvaluationInput = Readonly<{
-	/** 要算的公式和 Predicate：名稱（不分大小寫）或 ID。 */
+	/** 要算的公式、Predicate 和決策表：名稱（不分大小寫）或 ID。 */
 	definitions: readonly string[]
 	/** 名詞的值：名詞的名稱或 ID → 值（照由名詞產生的 JSON Schema 寫）。 */
 	inputs: Readonly<Record<string, unknown>>
+	/** 決策表的 Lifecycle 欄的狀態：欄的顯示名稱（member 的 `key` 路徑）或欄的 ID → 狀態的 `key` 或 ID（W-03e）。 */
+	states?: Readonly<Record<string, string>>
 	comparisons?: boolean
 }>
 
+/** 試算一張決策表的結果（W-03e）：狀態、命中和決定結果的規則（`key`）、輸出（以輸出的 `key` 為 key，enum 寫傳輸值），或求不出的原因。 */
+export type DecisionEvaluation =
+	| Readonly<{ status: 'decided' | 'gap' | 'contradiction'; matched: readonly string[]; deciding: readonly string[]; outputs?: Readonly<Record<string, string | boolean>> }>
+	| Readonly<{ status: 'failed'; code: string; message: string }>
+
 export type EvaluationView = Readonly<{
-	results: readonly (Readonly<{ name: string; kind: 'formula' | 'predicate'; id: string; rule: string }> & EvaluationValue)[]
+	results: readonly ((Readonly<{ name: string; kind: 'formula' | 'predicate'; id: string; rule: string }> & EvaluationValue) | (Readonly<{ name: string; kind: 'decisionTable'; id: string; rule: string }> & DecisionEvaluation))[]
 	comparisons?: readonly unknown[]
 	diagnostics: readonly Diagnostic[]
 	claim: string
@@ -119,12 +137,12 @@ export const EVALUATION_CLAIM = 'Values computed from the current formulas and p
  * （D341）；找不到、同名的超過一個或種類不對時拒絕（`semantic.invalid_query`）。定義有錯、或輸入不合法時 `results` 是空的，原因在
  * `diagnostics`。
  */
-export function evaluateInIndex(index: DerivedIndex, input: EvaluationInput): EvaluationView {
+export async function evaluateInIndex(index: DerivedIndex, input: EvaluationInput): Promise<EvaluationView> {
 	const world = indexWorld(index)
 	const resolve = (name: string, kinds: readonly string[], what: string): string => {
 		if (isUuidV7(name)) {
-			const ok = kinds.includes('noun') ? world.noun(name) !== undefined : world.definition(name) !== undefined && kinds.includes(world.definition(name)!.kind)
-			if (!ok) throw new SemanticReadError('semantic.invalid_query', `${name} is not ${what} in this change set.`)
+			const kind = world.noun(name) ? 'noun' : world.definition(name)?.kind ?? (world.decisionTable(name) ? 'decisionTable' : undefined)
+			if (kind === undefined || !kinds.includes(kind)) throw new SemanticReadError('semantic.invalid_query', `${name} is not ${what} in this change set.`)
 			return name
 		}
 		const found = world.resolveName(name)
@@ -133,14 +151,101 @@ export function evaluateInIndex(index: DerivedIndex, input: EvaluationInput): Ev
 		if (found.status === 'found') throw new SemanticReadError('semantic.invalid_query', `${name} names the ${found.kind} ${found.id}, not ${what}.`)
 		throw new SemanticReadError('semantic.invalid_query', `${name} is not the name of ${what} in this change set (only definitions that are not deleted have a name, D341).`)
 	}
-	const ids = [...new Set(input.definitions.map(name => resolve(name, ['formula', 'predicate'], 'a formula or predicate')))]
+	const requested = [...new Set(input.definitions.map(name => resolve(name, ['formula', 'predicate', 'decisionTable'], 'a formula, predicate or decision table')))]
+	const ids = requested.filter(id => world.definition(id) !== undefined)
+	const tableIds = requested.filter(id => world.decisionTable(id) !== undefined)
 	const inputs: Record<string, unknown> = {}
 	for (const [name, value] of Object.entries(input.inputs)) inputs[resolve(name, ['noun'], 'a noun')] = value
-	const outcome = evaluateDefinitions(world, ids, inputs, { comparisons: input.comparisons === true })
+	// 決策表（W-03e）：編譯好的表，以及欄的來源裡的公式和 Predicate（用同樣的名詞值算）。
+	const tables: { id: string; outcome: Awaited<ReturnType<typeof compileForCheck>> }[] = []
+	for (const id of tableIds) {
+		const table = world.decisionTable(id)!
+		const rule = world.rule(table.rule)!
+		if (validateDecisionTable(table.table, '', localDefinitionTypes(rule.data.expression)).length > 0) tables.push({ id, outcome: { findings: [{ level: 'invalid', code: 'decision_table.not_valid', path: '/decisionTable', message: 'The decision table is not valid (changed outside specdesk?); validate reports why.' }] } })
+		else tables.push({ id, outcome: await compileForCheck(table.table as unknown as StoredDecisionTable, { world, lifecycles: indexLifecycleResolver(index), rule: table.rule }, '/decisionTable') })
+	}
+	const columnDefinitions = new Set<string>()
+	const nounColumns = new Set<string>()
+	for (const { outcome } of tables) {
+		for (const column of outcome.compiled?.columns ?? []) {
+			if (column.kind === 'formula' || column.kind === 'predicate') columnDefinitions.add(column.target)
+			if (column.kind === 'noun') nounColumns.add(column.target)
+		}
+	}
+	// 試算要的名詞：公式和 Predicate 的閉包，加上決策表直接讀的名詞；其他名詞是多給的，照 W-03d 拒絕。
+	if (tableIds.length > 0) {
+		const allowed = new Set([...closureOf(world, [...ids, ...columnDefinitions]).nouns, ...nounColumns])
+		const extra = Object.keys(inputs).filter(id => !allowed.has(id))
+		if (extra.length > 0) return { results: [], diagnostics: extra.map(id => ({ code: 'expression.input_unexpected', path: `/${id}`, message: `${id} is not a noun these formulas, predicates and decision tables read.` })), claim: EVALUATION_CLAIM }
+	}
+	const pick = (definitions: readonly string[]) => {
+		const nouns = closureOf(world, definitions).nouns
+		return tableIds.length === 0 ? inputs : Object.fromEntries(Object.entries(inputs).filter(([id]) => nouns.has(id)))
+	}
+	const outcome = ids.length > 0 ? evaluateDefinitions(world, ids, pick(ids), { comparisons: input.comparisons === true }) : { ok: true as const, results: new Map<string, EvaluationValue>() }
 	if (!outcome.ok) return { results: [], diagnostics: outcome.diagnostics, claim: EVALUATION_CLAIM }
-	const results = ids.map((id) => {
+	const columnValues = columnDefinitions.size > 0 ? evaluateDefinitions(world, [...columnDefinitions], pick([...columnDefinitions])) : { ok: true as const, results: new Map<string, EvaluationValue>() }
+	const results: EvaluationView['results'][number][] = ids.map((id) => {
 		const definition = world.definition(id)!
 		return { name: definition.element.key, kind: definition.kind, id, rule: definition.rule, ...outcome.results.get(id)! }
 	})
-	return { results, ...(outcome.comparisons ? { comparisons: outcome.comparisons } : {}), diagnostics: [], claim: EVALUATION_CLAIM }
+	for (const { id, outcome: compiledTable } of tables) {
+		const table = world.decisionTable(id)!
+		const head = { name: table.key, kind: 'decisionTable' as const, id, rule: table.rule }
+		const compiled = compiledTable.compiled
+		if (!compiled) {
+			const problem = compiledTable.findings.find(finding => finding.level === 'error' || finding.level === 'invalid')
+			results.push({ ...head, status: 'failed', code: problem?.code ?? 'decision_table.not_compiled', message: problem?.message ?? 'The decision table does not compile; validate reports why.' })
+			continue
+		}
+		const literals: Record<string, unknown> = {}
+		const missing: string[] = []
+		for (const column of compiled.columns) {
+			const value = columnInput(column, world, inputs, input.states ?? {}, columnValues.ok ? columnValues.results : new Map())
+			if (value === undefined) missing.push(column.display)
+			else literals[compiledName(column.id)] = value
+		}
+		if (!columnValues.ok && columnDefinitions.size > 0 && missing.length > 0) {
+			results.push({ ...head, status: 'failed', code: 'decision_table.input_missing', message: `The formulas or predicates the table reads cannot be computed: ${columnValues.diagnostics.map(item => item.message).join('; ')}` })
+			continue
+		}
+		if (missing.length > 0) {
+			results.push({ ...head, status: 'failed', code: 'decision_table.input_missing', message: `Give a value for every column: ${missing.join(', ')} ${missing.length === 1 ? 'has' : 'have'} none (nouns in inputs, Lifecycle columns in states; formula and predicate columns are computed from inputs).` })
+			continue
+		}
+		const matched = matchDecisionTable(compiled.handle, literals)
+		if (!matched.success) {
+			results.push({ ...head, status: 'failed', code: matched.diagnostics[0]?.code ?? 'INPUT_DOMAIN', message: matched.diagnostics.map(item => compiledNamesToIds(item.message)).join('; ') })
+			continue
+		}
+		const keyOf = new Map(compiled.table.rules.map(rule => [rule.id, rule.key]))
+		const outputs = matched.status === 'decided' ? Object.fromEntries(compiled.outputs.map((output) => {
+			const value = storedValue(matched.outputs[compiledName(output.id)]!)
+			return [output.key, typeof value === 'string' && output.type.type === 'enum' ? output.label(value) : value]
+		})) : undefined
+		results.push({ ...head, status: matched.status, matched: matched.matched.map(rule => keyOf.get(idOf(rule)) ?? idOf(rule)), deciding: matched.deciding.map(rule => keyOf.get(idOf(rule)) ?? idOf(rule)), ...(outputs ? { outputs } : {}) })
+	}
+	return { results, ...(outcome.ok && 'comparisons' in outcome && outcome.comparisons ? { comparisons: outcome.comparisons } : {}), diagnostics: [], claim: EVALUATION_CLAIM }
+}
+
+/** 一個欄的 match 輸入（`bedrock/decision` 的字面值）；沒有給值時是 undefined。 */
+function columnInput(column: ResolvedColumn, world: ExpressionWorld, inputs: Readonly<Record<string, unknown>>, states: Readonly<Record<string, string>>, computed: ReadonlyMap<string, EvaluationValue>): unknown {
+	let value: unknown
+	if (column.kind === 'noun') {
+		if (!Object.hasOwn(inputs, column.target)) return undefined
+		value = inputs[column.target]
+	}
+	else if (column.kind === 'lifecycle') {
+		const written = Object.hasOwn(states, column.id) ? states[column.id] : Object.entries(states).find(([key]) => key.toLowerCase() === column.display.toLowerCase())?.[1]
+		if (written === undefined || column.type.type !== 'states') return undefined
+		value = column.type.states.includes(written) ? written : column.type.states.find(state => column.label(state) === written) ?? written
+	}
+	else {
+		const result = computed.get(column.target)
+		if (result?.status !== 'value') return undefined
+		value = result.value
+	}
+	// enum 的傳輸值換成 enum 值的 ID；其他照給的寫法交給 bedrock 檢查。
+	if (column.type.type === 'enum' && typeof value === 'string' && !isUuidV7(value)) value = column.type.values.find(item => item.value === value)?.id ?? value
+	return literalFor(column.type, value as StoredValue) ?? { type: column.type.type === 'states' ? 'enum' : column.type.type, value }
 }

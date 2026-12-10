@@ -1,20 +1,70 @@
 {
-	"$comment": "來源：docs/research/2026-12-02-spikes/spike-rules/dt/project-state-ops.table.json，轉成 11 §8 的格式：引用 Lifecycle project 的三個條件改寫成 { name, lifecycleId, member }、拿掉 domain（domain 由 Lifecycle 解析，測試用 lifecycleStates 當 stub）；拿掉 id、title、groupGapsBy、規則的 source、infeasible 的 derivedFrom；denyOutput、denyValues 改寫成 deny（只在測試切成 deny-overrides 時使用）。",
-	"lifecycleId": "019ae000-0000-7000-8000-000000000001",
-	"lifecycleStates": {
-		"setup": [
-			"configuring",
-			"uninitialized",
-			"normal"
-		],
-		"cred": [
-			"valid",
-			"failed"
-		],
-		"arch": [
-			"active",
-			"archived"
-		]
+	"$comment": "結束條件 3 的「專案狀態 × 操作」表（來源：docs/research/2026-12-02-spikes/spike-rules/dt/project-state-ops.table.json），照 D365 改寫成 SpecDesk 的決策表格式（11 §8，W-03e）的 key 檢視：表格自己寫的 domain `op` 改成名詞 projectOperation；引用 Lifecycle project 的三個條件改成 Lifecycle 欄（lifecycle 是測試用的 Lifecycle project，三個 member 的狀態和 P1-20 測試的 lifecycleStates 相同）；規則 ID 改成 key（ruleKeys 是對照），試作的 source 搬到 why；不可能的組合的 why 照舊。deny 只在測試切成 deny-overrides 時使用。改寫前的格式和 P1-20 檢查器的結果在 p1-20-baseline.json。",
+	"ruleKeys": {
+		"read@configuring": "readConfiguring",
+		"read@normal": "readNormal",
+		"read@failed": "readFailed",
+		"read@archived": "readArchived",
+		"writeContent@configuring": "writeContentConfiguring",
+		"writeContent@uninitialized": "writeContentUninitialized",
+		"writeContent@normal": "writeContentNormal",
+		"writeContent@failed": "writeContentFailed",
+		"writeContent@archived": "writeContentArchived",
+		"writeWorkspaceConfig@configuring": "writeWorkspaceConfigConfiguring",
+		"writeWorkspaceConfig@uninitialized": "writeWorkspaceConfigUninitialized",
+		"writeWorkspaceConfig@normal": "writeWorkspaceConfigNormal",
+		"writeWorkspaceConfig@failed": "writeWorkspaceConfigFailed",
+		"writeWorkspaceConfig@archived": "writeWorkspaceConfigArchived",
+		"comment@configuring": "commentConfiguring",
+		"comment@normal": "commentNormal",
+		"comment@failed": "commentFailed",
+		"comment@archived": "commentArchived",
+		"approve@configuring": "approveConfiguring",
+		"approve@uninitialized": "approveUninitialized",
+		"approve@normal": "approveNormal",
+		"approve@failed": "approveFailed",
+		"approve@archived": "approveArchived",
+		"finalizeThread@configuring": "finalizeThreadConfiguring",
+		"finalizeThread@normal": "finalizeThreadNormal",
+		"finalizeThread@failed": "finalizeThreadFailed",
+		"finalizeThread@archived": "finalizeThreadArchived",
+		"mergeChangeSet@configuring": "mergeChangeSetConfiguring",
+		"mergeChangeSet@uninitialized": "mergeChangeSetUninitialized",
+		"mergeChangeSet@normal": "mergeChangeSetNormal",
+		"mergeChangeSet@failed": "mergeChangeSetFailed",
+		"mergeChangeSet@archived": "mergeChangeSetArchived",
+		"branchMerge@configuring": "branchMergeConfiguring",
+		"branchMerge@uninitialized": "branchMergeUninitialized",
+		"branchMerge@normal": "branchMergeNormal",
+		"branchMerge@failed": "branchMergeFailed",
+		"branchMerge@archived": "branchMergeArchived",
+		"createBranch@configuring": "createBranchConfiguring",
+		"createBranch@normal": "createBranchNormal",
+		"createBranch@archived": "createBranchArchived",
+		"createReleaseTag@configuring": "createReleaseTagConfiguring",
+		"createReleaseTag@normal": "createReleaseTagNormal",
+		"createReleaseTag@archived": "createReleaseTagArchived",
+		"readHandoff@configuring": "readHandoffConfiguring",
+		"readHandoff@normal": "readHandoffNormal",
+		"readHandoff@failed": "readHandoffFailed",
+		"readHandoff@archived": "readHandoffArchived",
+		"deliverHandoff@configuring": "deliverHandoffConfiguring",
+		"deliverHandoff@normal": "deliverHandoffNormal",
+		"grantAccess@normal": "grantAccessNormal",
+		"grantAccess@archived": "grantAccessArchived",
+		"reduceAccess@normal": "reduceAccessNormal",
+		"reduceAccess@archived": "reduceAccessArchived",
+		"changeG0Settings@configuring": "changeG0SettingsConfiguring",
+		"changeG0Settings@normal": "changeG0SettingsNormal",
+		"changeG0Settings@failed": "changeG0SettingsFailed",
+		"changeG0Settings@archived": "changeG0SettingsArchived",
+		"periodicFetch@configuring": "periodicFetchConfiguring",
+		"periodicFetch@uninitialized": "periodicFetchUninitialized",
+		"periodicFetch@normal": "periodicFetchNormal",
+		"periodicFetch@failed": "periodicFetchFailed",
+		"periodicFetch@archived": "periodicFetchArchived",
+		"archive@active": "archiveActive",
+		"archive@archived": "archiveArchived"
 	},
 	"deny": {
 		"output": "allowed",
@@ -22,11 +72,14 @@
 			"no"
 		]
 	},
-	"table": {
-		"conditions": [
-			{
-				"name": "op",
-				"domain": [
+	"nouns": [
+		{
+			"key": "projectOperation",
+			"title": "專案操作",
+			"definition": "對專案執行的操作（狀態 × 操作表用，29 §8）。",
+			"type": {
+				"type": "enum",
+				"values": [
 					"read",
 					"writeContent",
 					"writeWorkspaceConfig",
@@ -45,30 +98,43 @@
 					"periodicFetch",
 					"archive"
 				]
+			}
+		}
+	],
+	"decisionTable": {
+		"key": "projectStateOperations",
+		"title": "專案狀態 × 操作（29 §8、D197）",
+		"inputs": [
+			"projectOperation",
+			{
+				"lifecycleId": "tmp:project",
+				"member": [
+					"setup"
+				]
 			},
 			{
-				"name": "setup",
-				"lifecycleId": "019ae000-0000-7000-8000-000000000001",
-				"member": "setup"
+				"lifecycleId": "tmp:project",
+				"member": [
+					"cred"
+				]
 			},
 			{
-				"name": "cred",
-				"lifecycleId": "019ae000-0000-7000-8000-000000000001",
-				"member": "cred"
-			},
-			{
-				"name": "arch",
-				"lifecycleId": "019ae000-0000-7000-8000-000000000001",
-				"member": "arch"
+				"lifecycleId": "tmp:project",
+				"member": [
+					"arch"
+				]
 			}
 		],
 		"outputs": [
 			{
-				"name": "allowed",
-				"domain": [
-					"yes",
-					"no"
-				]
+				"key": "allowed",
+				"type": {
+					"type": "enum",
+					"values": [
+						"yes",
+						"no"
+					]
+				}
 			}
 		],
 		"hitPolicy": "unique",
@@ -83,644 +149,708 @@
 		],
 		"rules": [
 			{
-				"id": "read@configuring",
+				"key": "readConfiguring",
 				"when": {
-					"op": "read",
+					"projectOperation": "read",
 					"setup": "configuring"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §6、§8（D181）"
 			},
 			{
-				"id": "read@normal",
+				"key": "readNormal",
 				"when": {
-					"op": "read",
+					"projectOperation": "read",
 					"setup": "normal"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8「正常：全部」（D181）"
 			},
 			{
-				"id": "read@failed",
+				"key": "readFailed",
 				"when": {
-					"op": "read",
+					"projectOperation": "read",
 					"cred": "failed"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8（D119、D181、D202）"
 			},
 			{
-				"id": "read@archived",
+				"key": "readArchived",
 				"when": {
-					"op": "read",
+					"projectOperation": "read",
 					"arch": "archived"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §7（D136）"
 			},
 			{
-				"id": "writeContent@configuring",
+				"key": "writeContentConfiguring",
 				"when": {
-					"op": "writeContent",
+					"projectOperation": "writeContent",
 					"setup": "configuring"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §6、§8（D181）"
 			},
 			{
-				"id": "writeContent@uninitialized",
+				"key": "writeContentUninitialized",
 				"when": {
-					"op": "writeContent",
+					"projectOperation": "writeContent",
 					"setup": "uninitialized"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §8（D181）"
 			},
 			{
-				"id": "writeContent@normal",
+				"key": "writeContentNormal",
 				"when": {
-					"op": "writeContent",
+					"projectOperation": "writeContent",
 					"setup": "normal"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8「正常：全部」（D181）"
 			},
 			{
-				"id": "writeContent@failed",
+				"key": "writeContentFailed",
 				"when": {
-					"op": "writeContent",
+					"projectOperation": "writeContent",
 					"cred": "failed"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §8（D119、D181、D202）"
 			},
 			{
-				"id": "writeContent@archived",
+				"key": "writeContentArchived",
 				"when": {
-					"op": "writeContent",
+					"projectOperation": "writeContent",
 					"arch": "archived"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §7（D136）"
 			},
 			{
-				"id": "writeWorkspaceConfig@configuring",
+				"key": "writeWorkspaceConfigConfiguring",
 				"when": {
-					"op": "writeWorkspaceConfig",
+					"projectOperation": "writeWorkspaceConfig",
 					"setup": "configuring"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §6、§8（D181）"
 			},
 			{
-				"id": "writeWorkspaceConfig@uninitialized",
+				"key": "writeWorkspaceConfigUninitialized",
 				"when": {
-					"op": "writeWorkspaceConfig",
+					"projectOperation": "writeWorkspaceConfig",
 					"setup": "uninitialized"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8（D181）"
 			},
 			{
-				"id": "writeWorkspaceConfig@normal",
+				"key": "writeWorkspaceConfigNormal",
 				"when": {
-					"op": "writeWorkspaceConfig",
+					"projectOperation": "writeWorkspaceConfig",
 					"setup": "normal"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8「正常：全部」（D181）"
 			},
 			{
-				"id": "writeWorkspaceConfig@failed",
+				"key": "writeWorkspaceConfigFailed",
 				"when": {
-					"op": "writeWorkspaceConfig",
+					"projectOperation": "writeWorkspaceConfig",
 					"cred": "failed"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §8（D119、D181、D202）"
 			},
 			{
-				"id": "writeWorkspaceConfig@archived",
+				"key": "writeWorkspaceConfigArchived",
 				"when": {
-					"op": "writeWorkspaceConfig",
+					"projectOperation": "writeWorkspaceConfig",
 					"arch": "archived"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §7（D136）"
 			},
 			{
-				"id": "comment@configuring",
+				"key": "commentConfiguring",
 				"when": {
-					"op": "comment",
+					"projectOperation": "comment",
 					"setup": "configuring"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §6、§8（D181）"
 			},
 			{
-				"id": "comment@normal",
+				"key": "commentNormal",
 				"when": {
-					"op": "comment",
+					"projectOperation": "comment",
 					"setup": "normal"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8「正常：全部」（D181）"
 			},
 			{
-				"id": "comment@failed",
+				"key": "commentFailed",
 				"when": {
-					"op": "comment",
+					"projectOperation": "comment",
 					"cred": "failed"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §8（D119、D181、D202）；D197"
 			},
 			{
-				"id": "comment@archived",
+				"key": "commentArchived",
 				"when": {
-					"op": "comment",
+					"projectOperation": "comment",
 					"arch": "archived"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §7（D136）"
 			},
 			{
-				"id": "approve@configuring",
+				"key": "approveConfiguring",
 				"when": {
-					"op": "approve",
+					"projectOperation": "approve",
 					"setup": "configuring"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §6、§8（D181）"
 			},
 			{
-				"id": "approve@uninitialized",
+				"key": "approveUninitialized",
 				"when": {
-					"op": "approve",
+					"projectOperation": "approve",
 					"setup": "uninitialized"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8（D181）"
 			},
 			{
-				"id": "approve@normal",
+				"key": "approveNormal",
 				"when": {
-					"op": "approve",
+					"projectOperation": "approve",
 					"setup": "normal"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8「正常：全部」（D181）"
 			},
 			{
-				"id": "approve@failed",
+				"key": "approveFailed",
 				"when": {
-					"op": "approve",
+					"projectOperation": "approve",
 					"cred": "failed"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §8（D119、D181、D202）；D197"
 			},
 			{
-				"id": "approve@archived",
+				"key": "approveArchived",
 				"when": {
-					"op": "approve",
+					"projectOperation": "approve",
 					"arch": "archived"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §7（D136）"
 			},
 			{
-				"id": "finalizeThread@configuring",
+				"key": "finalizeThreadConfiguring",
 				"when": {
-					"op": "finalizeThread",
+					"projectOperation": "finalizeThread",
 					"setup": "configuring"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §6、§8（D181）"
 			},
 			{
-				"id": "finalizeThread@normal",
+				"key": "finalizeThreadNormal",
 				"when": {
-					"op": "finalizeThread",
+					"projectOperation": "finalizeThread",
 					"setup": "normal"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8「正常：全部」（D181）"
 			},
 			{
-				"id": "finalizeThread@failed",
+				"key": "finalizeThreadFailed",
 				"when": {
-					"op": "finalizeThread",
+					"projectOperation": "finalizeThread",
 					"cred": "failed"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §8（D119、D181、D202）；D197"
 			},
 			{
-				"id": "finalizeThread@archived",
+				"key": "finalizeThreadArchived",
 				"when": {
-					"op": "finalizeThread",
+					"projectOperation": "finalizeThread",
 					"arch": "archived"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §7（D136）"
 			},
 			{
-				"id": "mergeChangeSet@configuring",
+				"key": "mergeChangeSetConfiguring",
 				"when": {
-					"op": "mergeChangeSet",
+					"projectOperation": "mergeChangeSet",
 					"setup": "configuring"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §6、§8（D181）"
 			},
 			{
-				"id": "mergeChangeSet@uninitialized",
+				"key": "mergeChangeSetUninitialized",
 				"when": {
-					"op": "mergeChangeSet",
+					"projectOperation": "mergeChangeSet",
 					"setup": "uninitialized"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8（D181）"
 			},
 			{
-				"id": "mergeChangeSet@normal",
+				"key": "mergeChangeSetNormal",
 				"when": {
-					"op": "mergeChangeSet",
+					"projectOperation": "mergeChangeSet",
 					"setup": "normal"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8「正常：全部」（D181）"
 			},
 			{
-				"id": "mergeChangeSet@failed",
+				"key": "mergeChangeSetFailed",
 				"when": {
-					"op": "mergeChangeSet",
+					"projectOperation": "mergeChangeSet",
 					"cred": "failed"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §8（D119、D181、D202）"
 			},
 			{
-				"id": "mergeChangeSet@archived",
+				"key": "mergeChangeSetArchived",
 				"when": {
-					"op": "mergeChangeSet",
+					"projectOperation": "mergeChangeSet",
 					"arch": "archived"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §7（D136）"
 			},
 			{
-				"id": "branchMerge@configuring",
+				"key": "branchMergeConfiguring",
 				"when": {
-					"op": "branchMerge",
+					"projectOperation": "branchMerge",
 					"setup": "configuring"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §6、§8（D181）"
 			},
 			{
-				"id": "branchMerge@uninitialized",
+				"key": "branchMergeUninitialized",
 				"when": {
-					"op": "branchMerge",
+					"projectOperation": "branchMerge",
 					"setup": "uninitialized"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §8（D181）；23 §2〔推得：D83〕"
 			},
 			{
-				"id": "branchMerge@normal",
+				"key": "branchMergeNormal",
 				"when": {
-					"op": "branchMerge",
+					"projectOperation": "branchMerge",
 					"setup": "normal"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8「正常：全部」（D181）"
 			},
 			{
-				"id": "branchMerge@failed",
+				"key": "branchMergeFailed",
 				"when": {
-					"op": "branchMerge",
+					"projectOperation": "branchMerge",
 					"cred": "failed"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §8（D119、D181、D202）"
 			},
 			{
-				"id": "branchMerge@archived",
+				"key": "branchMergeArchived",
 				"when": {
-					"op": "branchMerge",
+					"projectOperation": "branchMerge",
 					"arch": "archived"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §7（D136）"
 			},
 			{
-				"id": "createBranch@configuring",
+				"key": "createBranchConfiguring",
 				"when": {
-					"op": "createBranch",
+					"projectOperation": "createBranch",
 					"setup": "configuring"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §6、§8（D181）"
 			},
 			{
-				"id": "createBranch@normal",
+				"key": "createBranchNormal",
 				"when": {
-					"op": "createBranch",
+					"projectOperation": "createBranch",
 					"setup": "normal"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8「正常：全部」（D181）"
 			},
 			{
-				"id": "createBranch@archived",
+				"key": "createBranchArchived",
 				"when": {
-					"op": "createBranch",
+					"projectOperation": "createBranch",
 					"arch": "archived"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §7（D136）"
 			},
 			{
-				"id": "createReleaseTag@configuring",
+				"key": "createReleaseTagConfiguring",
 				"when": {
-					"op": "createReleaseTag",
+					"projectOperation": "createReleaseTag",
 					"setup": "configuring"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §6、§8（D181）"
 			},
 			{
-				"id": "createReleaseTag@normal",
+				"key": "createReleaseTagNormal",
 				"when": {
-					"op": "createReleaseTag",
+					"projectOperation": "createReleaseTag",
 					"setup": "normal"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8「正常：全部」（D181）"
 			},
 			{
-				"id": "createReleaseTag@archived",
+				"key": "createReleaseTagArchived",
 				"when": {
-					"op": "createReleaseTag",
+					"projectOperation": "createReleaseTag",
 					"arch": "archived"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §7（D136）"
 			},
 			{
-				"id": "readHandoff@configuring",
+				"key": "readHandoffConfiguring",
 				"when": {
-					"op": "readHandoff",
+					"projectOperation": "readHandoff",
 					"setup": "configuring"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §6、§8（D181）"
 			},
 			{
-				"id": "readHandoff@normal",
+				"key": "readHandoffNormal",
 				"when": {
-					"op": "readHandoff",
+					"projectOperation": "readHandoff",
 					"setup": "normal"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8「正常：全部」（D181）"
 			},
 			{
-				"id": "readHandoff@failed",
+				"key": "readHandoffFailed",
 				"when": {
-					"op": "readHandoff",
+					"projectOperation": "readHandoff",
 					"cred": "failed"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8（D119、D181、D202）"
 			},
 			{
-				"id": "readHandoff@archived",
+				"key": "readHandoffArchived",
 				"when": {
-					"op": "readHandoff",
+					"projectOperation": "readHandoff",
 					"arch": "archived"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §7（D136）"
 			},
 			{
-				"id": "deliverHandoff@configuring",
+				"key": "deliverHandoffConfiguring",
 				"when": {
-					"op": "deliverHandoff",
+					"projectOperation": "deliverHandoff",
 					"setup": "configuring"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §6、§8（D181）"
 			},
 			{
-				"id": "deliverHandoff@normal",
+				"key": "deliverHandoffNormal",
 				"when": {
-					"op": "deliverHandoff",
+					"projectOperation": "deliverHandoff",
 					"setup": "normal"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8「正常：全部」（D181）"
 			},
 			{
-				"id": "grantAccess@normal",
+				"key": "grantAccessNormal",
 				"when": {
-					"op": "grantAccess",
+					"projectOperation": "grantAccess",
 					"setup": "normal"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8「正常：全部」（D181）"
 			},
 			{
-				"id": "grantAccess@archived",
+				"key": "grantAccessArchived",
 				"when": {
-					"op": "grantAccess",
+					"projectOperation": "grantAccess",
 					"arch": "archived"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §7（D136）；D197"
 			},
 			{
-				"id": "reduceAccess@normal",
+				"key": "reduceAccessNormal",
 				"when": {
-					"op": "reduceAccess",
+					"projectOperation": "reduceAccess",
 					"setup": "normal"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8「正常：全部」（D181）"
 			},
 			{
-				"id": "reduceAccess@archived",
+				"key": "reduceAccessArchived",
 				"when": {
-					"op": "reduceAccess",
+					"projectOperation": "reduceAccess",
 					"arch": "archived"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §7（D136）；D197"
 			},
 			{
-				"id": "changeG0Settings@configuring",
+				"key": "changeG0SettingsConfiguring",
 				"when": {
-					"op": "changeG0Settings",
+					"projectOperation": "changeG0Settings",
 					"setup": "configuring"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §6、§8（D181）"
 			},
 			{
-				"id": "changeG0Settings@normal",
+				"key": "changeG0SettingsNormal",
 				"when": {
-					"op": "changeG0Settings",
+					"projectOperation": "changeG0Settings",
 					"setup": "normal"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8「正常：全部」（D181）"
 			},
 			{
-				"id": "changeG0Settings@failed",
+				"key": "changeG0SettingsFailed",
 				"when": {
-					"op": "changeG0Settings",
+					"projectOperation": "changeG0Settings",
 					"cred": "failed"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8（D119、D181、D202）"
 			},
 			{
-				"id": "changeG0Settings@archived",
+				"key": "changeG0SettingsArchived",
 				"when": {
-					"op": "changeG0Settings",
+					"projectOperation": "changeG0Settings",
 					"arch": "archived"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §7（D136）；D197"
 			},
 			{
-				"id": "periodicFetch@configuring",
+				"key": "periodicFetchConfiguring",
 				"when": {
-					"op": "periodicFetch",
+					"projectOperation": "periodicFetch",
 					"setup": "configuring"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §6、§8（D181）"
 			},
 			{
-				"id": "periodicFetch@uninitialized",
+				"key": "periodicFetchUninitialized",
 				"when": {
-					"op": "periodicFetch",
+					"projectOperation": "periodicFetch",
 					"setup": "uninitialized"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8（D181）"
 			},
 			{
-				"id": "periodicFetch@normal",
+				"key": "periodicFetchNormal",
 				"when": {
-					"op": "periodicFetch",
+					"projectOperation": "periodicFetch",
 					"setup": "normal"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §8「正常：全部」（D181）"
 			},
 			{
-				"id": "periodicFetch@failed",
+				"key": "periodicFetchFailed",
 				"when": {
-					"op": "periodicFetch",
+					"projectOperation": "periodicFetch",
 					"cred": "failed"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §8（D119、D181、D202）；29 §8〔推得：D119、D181〕"
 			},
 			{
-				"id": "periodicFetch@archived",
+				"key": "periodicFetchArchived",
 				"when": {
-					"op": "periodicFetch",
+					"projectOperation": "periodicFetch",
 					"arch": "archived"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "29 §7（D136）"
 			},
 			{
-				"id": "archive@active",
+				"key": "archiveActive",
 				"when": {
-					"op": "archive",
+					"projectOperation": "archive",
 					"arch": "active"
 				},
 				"then": {
 					"allowed": "yes"
-				}
+				},
+				"why": "29 §7（D136）；設定中也可以（D197）；認證失效時歸檔 merge 失敗也照常完成（D185）"
 			},
 			{
-				"id": "archive@archived",
+				"key": "archiveArchived",
 				"when": {
-					"op": "archive",
+					"projectOperation": "archive",
 					"arch": "archived"
 				},
 				"then": {
 					"allowed": "no"
-				}
+				},
+				"why": "已經封存（推論：沒有意義）"
 			}
 		]
 	}

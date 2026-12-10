@@ -488,7 +488,7 @@ describe('exporting derived Scenarios with the Gherkin export (11 §2, §7.5)', 
 		const third = await applySemanticBatch(engine, { operations: [
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:third', data: keyViewOf(door() as never) },
 			{ op: 'create', kind: 'feature', alias: 'tmp:c', data: { title: 'CLI', summary: 'S' } },
-			{ op: 'create', kind: 'rule', data: { parent: 'tmp:c', statement: '門關著才能鎖', constrains: [featureId], decisionTable: { conditions: [{ name: 'door', lifecycleId: 'tmp:third' }], outputs: [{ name: 'lockable', domain: ['yes', 'no'] }], hitPolicy: 'unique', rules: [{ id: 'closed', when: { door: 'closed' }, then: { lockable: 'yes' } }, { id: 'opened', when: { door: 'opened' }, then: { lockable: 'no' } }] } } },
+			{ op: 'create', kind: 'rule', data: { parent: 'tmp:c', statement: '門關著才能鎖', constrains: [featureId], decisionTable: { key: 'lockable', inputs: [{ lifecycleId: 'tmp:third' }], outputs: [{ key: 'lockable', type: { type: 'enum', values: ['yes', 'no'] } }], hitPolicy: 'unique', rules: [{ key: 'closed', when: { door: 'closed' }, then: { lockable: 'yes' } }, { key: 'opened', when: { door: 'opened' }, then: { lockable: 'no' } }] } } },
 		] })
 		const policy = await exportGherkin(engine, { id: third.aliases['tmp:c']!, derived: true })
 		expect(policy.files.map(file => file.derived?.lifecycleId)).toEqual([undefined, third.aliases['tmp:third']])
