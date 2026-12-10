@@ -168,6 +168,10 @@ describe('enum comparisons are type checked (S1; 11 §2, bedrock/expression)', (
 		const c = await rule('tmp:c', { same: { predicate: { op: 'eq', args: [{ noun: 'color' }, { noun: 'orderStatus' }] } } })
 		const found = (await validate(engine)).filter(item => item.code === 'expression.composition_invalid').map(item => [item.level, item.file, item.message.split(':')[0]])
 		expect(found.sort()).toEqual([['error', `semantic/rules/${a.aliases['tmp:a']}.json`, 'TYPE_MISMATCH'], ['error', `semantic/rules/${c.aliases['tmp:c']}.json`, 'TYPE_MISMATCH']].sort())
+		// 字面值不是另一邊 enum 的值：讀取寫 ID（寫傳輸值的話寫回會被拒絕），原樣寫回存檔不變（S2）。
+		const { before, after, view } = await writeBack(engine, a.aliases['tmp:a']!)
+		expect(canonicalJsonStringify(after)).toBe(canonicalJsonStringify(before))
+		expect((view.expression as { predicates: { isC: { predicate: JsonObject } } }).predicates.isC.predicate).toEqual({ op: 'eq', args: [{ noun: 'orderStatus' }, lit(colorC)] })
 	})
 })
 
@@ -228,6 +232,10 @@ describe('transitive Impact for field keys, enum values and a deleted Feature (N
 		const g = ids['tmp:g']!
 		const deleted = await impactOf(engine, async () => write(engine, [{ op: 'delete', id: g }], { [g]: await revisionOf(engine, 'feature', g) }))
 		expect(deleted.find(item => item.id === ids['tmp:big'])?.via.map(via => via.relation)).toContain('expression.dependency')
+		// 改之前先查（get_impact(refs)）只給 Feature：它底下 Rule 的定義是起點，依賴它們的 Rule 都列出來。
+		const head = await indexOf(engine)
+		const before = computeImpact(head, [g], PRODUCT_IMPACT_POLICY)
+		expect(before.filter(item => item.via.some(via => via.relation === 'expression.dependency')).map(item => item.id).sort()).toEqual([ids['tmp:double'], ids['tmp:big']].sort())
 	})
 })
 
