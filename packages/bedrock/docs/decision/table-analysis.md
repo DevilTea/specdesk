@@ -219,10 +219,10 @@ assessDecisionTableMutants(table: ValidatedDecisionTable, vectors: DecisionTable
 
 | 改的地方 | 改法 |
 | --- | --- |
-| 單一的值 `"x"` | 往下一個格點（`decrease`）、往上一個格點（`increase`） |
+| 單一的值 `"v"` | 當成閉區間 v～v：下端往下一個格點（`decrease`，改成 `{ "gte": v−格點, "lte": v }`）、上端往上一個格點（`increase`，改成 `{ "gte": v, "lte": v+格點 }`）；往內移會變空，不產生 |
 | 區間的一邊 `gt`、`gte`、`lt`、`lte` | 往下、往上一個格點，開閉互換（`toggle`：`gt` ↔ `gte`、`lt` ↔ `lte`） |
 
-改了之後下界大於上界的不產生，所以每個 mutant 都 define 得過。不可能的組合、boolean 和 enum 的儲存格不改。在格點上 `gt v` 和 `gte v+格點` 相同，開閉互換常和某個 ±格點的改法一樣：同一條規則、同一欄改完之後涵蓋的值（換成格點上、欄的範圍裡的閉區間比較）相同的 mutant 只留第一個，例如 integer 欄的 `lt 50` 往上一格的 `lt 51` 和開閉互換的 `lte 50` 只留 `lt 51`。每個 mutant 帶 `rule`、`path`（例如 `["rules", 1, "when", "count", 0]`，區間多一層 `gt` 這類 key）、`change`、`before`、`after`（`{ bound, value }`，單一的值的 `bound` 是 `value`）和改過的 `table`。最多 `limit` 個（預設 200），還有更多時 `truncated` 是 `true`。
+改了之後下界大於上界的不產生，所以每個 mutant 都 define 得過。不可能的組合、boolean 和 enum 的儲存格不改：mutant 量的是例子對規則的強度，改不可能的組合會讓例子落進值域之外。例如「件數 = 3」產生「件數 2～3」「件數 3～4」，不產生「件數 = 2」「件數 = 4」。在格點上 `gt v` 和 `gte v+格點` 相同，開閉互換常和某個 ±格點的改法一樣：同一條規則、同一欄改完之後涵蓋的值（換成格點上、欄的範圍裡的閉區間比較）相同的 mutant 只留第一個，例如 integer 欄的 `lt 50` 往上一格的 `lt 51` 和開閉互換的 `lte 50` 只留 `lt 51`。改完之後和原本的儲存格涵蓋的值相同的也不產生，例如單一的值是欄的 `min` 時往下的那一個（v−格點～v 裁到欄的範圍之後就是 v），或區間的端點在欄的範圍外時。每個 mutant 帶 `rule`、`path`（例如 `["rules", 1, "when", "count", 0]`，區間多一層 `gt` 這類 key）、`change`、`before`、`after`（`{ bound, value }`：單一的值的 `before.bound` 是 `value`，`after` 是移動的那一端，往下是 `gte`、往上是 `lte`）和改過的 `table`。最多 `limit` 個（預設 200），還有更多時 `truncated` 是 `true`。
 
 **判斷**：測試向量是 `{ inputs, outputs }`，`inputs` 的寫法和 match 相同，`outputs` 可以只寫一部分的輸出。向量在一張表上**一致**，是 match 決定結果、而且寫出的每個輸出依數學上的值相同。
 

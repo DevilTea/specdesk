@@ -675,3 +675,19 @@ bedrock 不能引用 specdesk 的檔案（D344），所以把兩張表轉寫成 
   - mutant 判斷時 first 下不記完整的命中規則（`refine(..., true)` 改成 `false`）：隨機測試剛好沒有產生「後面的規則輸出相同」的情形。補上「looks past the first matching rule under first」。
   - 輸出值集合的 key 拿掉分隔字串：要 13 個以上的值才會撞（`{v1, v2}` 和 `{v12}`）。補上「keeps value sets apart even when their positions read the same without separators」。
   - 兩個測試都確認過：把那一處改回 mutant 的寫法時失敗。
+
+### owner 決定之後的修正（W-03c2，D372、D373）
+
+2026-12-10 owner 在 W-03c2 的 review 確認兩點，記成 D372、D373，寫進 11 §6「微調的種類」：
+
+- D372：mutant 不改不可能的組合，只改規則的儲存格。實作原本就是這樣，沒有改。
+- D373：單一的值 v 當成閉區間 v～v 套用端點 ±格點，只產生 v−格點～v 和 v～v+格點。實作原本是整個值 ±格點（產生 v−格點、v+格點），改成只移一端：`decrease` 改成 `{ gte: v−格點, lte: v }`，`after` 是 `{ bound: 'gte' }`；`increase` 改成 `{ gte: v, lte: v+格點 }`，`after` 是 `{ bound: 'lte' }`。
+- 同時：改完之後和原本的儲存格涵蓋的值相同的 mutant 不產生（v 是欄的 `min` 時往下的那一個、端點在欄的範圍外的區間）。原本會產生、再被判成等價。去重照舊。
+
+| 檢查 | 結果 |
+| --- | --- |
+| 測試 | 「treats a single value v as v～v and moves only one end」：件數 = 3（欄 1～10）只產生 2～3 和 3～4；件數 3 的向量兩個都抓不到，件數 2、4 各抓到一個；v 是 `min`、`max` 時往外的那一個不產生；decimal scale 3 的 0.5 產生 0.499～0.5 和 0.5～0.501。既有測試照新的寫法改（例子表的 `3` 現在是 `2～3`、`3～4`，件數 3 的向量不再抓到） |
+| 改壞的確認 | 改回整個值 ±格點：3 個測試失敗；拿掉「和原本相同的不產生」：2 個測試失敗 |
+| `table-mutants.ts` 的 mutation（只 mutate 這個檔案） | 不算 timeout 98.66%（killed 368、survived 5、timeout 0、no coverage 0）。存活的 5 個都是等價的：空區域的 key、預算用完之後是否再試一次（再試也會立刻用完，3 個）、重新丟出非預期例外 |
+| 其他 | `pnpm packages:check`、`pnpm typecheck`、`node docs/rfc/tools/check.mjs` 都 exit 0 |
+

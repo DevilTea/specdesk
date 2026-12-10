@@ -41,14 +41,19 @@ interface Change {
 	readonly condition: DecisionTableCondition
 }
 
-/** 一個條件的每一種改法：單一的值往下、往上一格；區間的每一邊往下、往上一格和開閉互換。 */
+/**
+ * 一個條件的每一種改法：區間的每一邊往下、往上一格和開閉互換。單一的值 v 當成閉區間 v～v（D373）：往內移會變空，所以只有
+ * 下端往下一格（v−格點～v）和上端往上一格（v～v+格點）。
+ */
 function changes(condition: DecisionTableCondition, scale: number, path: readonly (string | number)[]): Change[] {
 	// 數值欄的條件是十進位字串或區間（define 已經檢查）。
 	if (typeof condition === 'string') {
-		return (['decrease', 'increase'] as const).map((change) => {
-			const after = shift(condition, scale, change === 'decrease' ? -1n : 1n)
-			return { path, change, before: { bound: 'value', value: condition }, after: { bound: 'value', value: after }, condition: after }
-		})
+		const lower = shift(condition, scale, -1n)
+		const upper = shift(condition, scale, 1n)
+		return [
+			{ path, change: 'decrease', before: { bound: 'value', value: condition }, after: { bound: 'gte', value: lower }, condition: { gte: lower, lte: condition } },
+			{ path, change: 'increase', before: { bound: 'value', value: condition }, after: { bound: 'lte', value: upper }, condition: { gte: condition, lte: upper } },
+		]
 	}
 	const result: Change[] = []
 	const interval = condition as DecisionTableInterval
@@ -79,8 +84,9 @@ function cellKey(table: CompiledTable, columns: readonly Column[], name: string,
 }
 
 /**
- * 照規則、欄、聯集裡的條件的順序產生 mutant。在格點上 `gt v` 和 `gte v+格點` 相同，所以開閉互換常和某個 ±格點
- * 的 mutant 一樣：同一條規則、同一欄改完之後涵蓋的值（格點上、欄的範圍裡）相同的 mutant 只留第一個。
+ * 照規則、欄、聯集裡的條件的順序產生 mutant（只改規則的儲存格，不改不可能的組合，D372）。在格點上 `gt v` 和
+ * `gte v+格點` 相同，所以開閉互換常和某個 ±格點的 mutant 一樣：同一條規則、同一欄改完之後涵蓋的值（格點上、欄的範圍裡）
+ * 相同的 mutant 只留第一個；和原本的儲存格相同的（例如單一的值是欄的 `min` 時往下的那一個）不產生。
  */
 function* candidates(compiled: CompiledTable): Generator<DecisionTableMutant> {
 	const table = compiled.table
@@ -93,6 +99,8 @@ function* candidates(compiled: CompiledTable): Generator<DecisionTableMutant> {
 				continue
 			const scale = type.type === 'integer' ? 0 : type.scale
 			const items = Array.isArray(cell) ? cell as readonly DecisionTableCondition[] : [cell as DecisionTableCondition]
+			// 和原本的儲存格涵蓋的值相同的改法不改變任何可能的輸入。
+			seen.add(`${ruleIndex}|${name}|${cellKey(compiled, columns, name, cell)}`)
 			for (const [position, condition] of items.entries()) {
 				const path = ['rules', ruleIndex, 'when', name, ...(Array.isArray(cell) ? [position] : [])]
 				for (const item of changes(condition, scale, path)) {

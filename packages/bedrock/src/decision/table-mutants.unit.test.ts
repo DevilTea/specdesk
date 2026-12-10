@@ -49,8 +49,9 @@ describe('generateDecisionTableMutants', () => {
 				['big', ['rules', 0, 'when', 'total', 'gt'], 'decrease', { bound: 'gt', value: '1000.50' }, { bound: 'gt', value: '1000.49' }],
 				['big', ['rules', 0, 'when', 'total', 'gt'], 'increase', { bound: 'gt', value: '1000.50' }, { bound: 'gt', value: '1000.51' }],
 				// gte 1000.50 和 gt 1000.49 在格點上相同，開閉互換的那一個不另外列。
-				['some', ['rules', 1, 'when', 'count', 0], 'decrease', { bound: 'value', value: '3' }, { bound: 'value', value: '2' }],
-				['some', ['rules', 1, 'when', 'count', 0], 'increase', { bound: 'value', value: '3' }, { bound: 'value', value: '4' }],
+				// 單一的值 3 當成 3～3：只移一端（D373）。
+				['some', ['rules', 1, 'when', 'count', 0], 'decrease', { bound: 'value', value: '3' }, { bound: 'gte', value: '2' }],
+				['some', ['rules', 1, 'when', 'count', 0], 'increase', { bound: 'value', value: '3' }, { bound: 'lte', value: '4' }],
 				['some', ['rules', 1, 'when', 'count', 1, 'gte'], 'decrease', { bound: 'gte', value: '10' }, { bound: 'gte', value: '9' }],
 				['some', ['rules', 1, 'when', 'count', 1, 'gte'], 'increase', { bound: 'gte', value: '10' }, { bound: 'gte', value: '11' }],
 				['some', ['rules', 1, 'when', 'count', 1, 'lt'], 'decrease', { bound: 'lt', value: '20' }, { bound: 'lt', value: '19' }],
@@ -65,7 +66,9 @@ describe('generateDecisionTableMutants', () => {
 		expect(first!.table)
 			.toEqual({ ...TABLE, rules: [{ ...TABLE.rules[0], when: { total: { gt: '1000.49' }, member: true, tier: 'a' } }, ...TABLE.rules.slice(1)] })
 		expect(result.mutants[2]!.table.rules[1]!.when)
-			.toEqual({ count: ['2', { gte: '10', lt: '20' }] })
+			.toEqual({ count: [{ gte: '2', lte: '3' }, { gte: '10', lt: '20' }] })
+		expect(result.mutants[3]!.table.rules[1]!.when)
+			.toEqual({ count: [{ gte: '3', lte: '4' }, { gte: '10', lt: '20' }] })
 		expect(result.mutants[6]!.table.rules[1]!.when)
 			.toEqual({ count: ['3', { gte: '10', lt: '19' }] })
 		expect(result.mutants[9]!.table.rules[2]!.when)
@@ -76,6 +79,46 @@ describe('generateDecisionTableMutants', () => {
 			expect(mutant.table.infeasible)
 				.toEqual(TABLE.infeasible)
 		}
+	})
+
+	it('treats a single value v as v～v and moves only one end, never producing the neighbouring single values (D373)', () => {
+		// 件數 = 3 → 免運：產生 件數 2～3、件數 3～4，不產生 件數 = 2、件數 = 4。
+		const shipping = define({
+			inputs: { count: { type: 'integer', min: '1', max: '10' } },
+			outputs: { free: { type: 'boolean' } },
+			hitPolicy: 'first',
+			rules: [{ id: 'three', when: { count: '3' }, then: { free: true } }, { id: 'rest', then: { free: false } }],
+		})
+		const result = generateDecisionTableMutants(shipping.data)
+		expect(result.success && result.mutants.map(mutant => [mutant.change, mutant.after, mutant.table.rules[0]!.when]))
+			.toEqual([
+				['decrease', { bound: 'gte', value: '2' }, { count: { gte: '2', lte: '3' } }],
+				['increase', { bound: 'lte', value: '4' }, { count: { gte: '3', lte: '4' } }],
+			])
+		// 只有一端外面的例子才分辨得出來：件數 2 抓到往下的，件數 4 抓到往上的，件數 3 兩個都抓不到。
+		const count = (value: string, free: boolean): DecisionTableVector => ({ inputs: { count: { type: 'integer', value } }, outputs: { free: { type: 'boolean', value: free } } })
+		const verdicts = (vectors: readonly DecisionTableVector[]): unknown => {
+			const assessment = assessDecisionTableMutants(shipping.data, vectors)
+			return assessment.success && assessment.results.map(item => item.verdict)
+		}
+		expect(verdicts([count('3', true)]))
+			.toEqual(['survived', 'survived'])
+		expect(verdicts([count('2', false), count('4', false)]))
+			.toEqual(['killed', 'killed'])
+		// v 是欄的 min（或 max）時，往外移一格裁到欄的範圍之後和原本相同，不產生。
+		const edges = define({
+			inputs: { count: { type: 'integer', min: '1', max: '10' } },
+			outputs: { free: { type: 'boolean' } },
+			hitPolicy: 'first',
+			rules: [{ id: 'one', when: { count: '1' }, then: { free: true } }, { id: 'ten', when: { count: '10' }, then: { free: true } }, { id: 'rest', then: { free: false } }],
+		})
+		const edge = generateDecisionTableMutants(edges.data)
+		expect(edge.success && edge.mutants.map(mutant => [mutant.rule, mutant.change, mutant.after]))
+			.toEqual([['one', 'increase', { bound: 'lte', value: '2' }], ['ten', 'decrease', { bound: 'gte', value: '9' }]])
+		// decimal 的格點：0.5 在 scale 3 是 0.499～0.5 和 0.5～0.501。
+		const decimal = generateDecisionTableMutants(define({ inputs: { rate: { type: 'decimal', scale: 3 } }, outputs: { ok: { type: 'boolean' } }, hitPolicy: 'unique', rules: [{ id: 'r', when: { rate: '0.5' }, then: { ok: true } }] }).data)
+		expect(decimal.success && decimal.mutants.map(mutant => mutant.table.rules[0]!.when))
+			.toEqual([{ rate: { gte: '0.499', lte: '0.5' } }, { rate: { gte: '0.5', lte: '0.501' } }])
 	})
 
 	it('stops at the limit and says whether more mutants exist', () => {
@@ -141,8 +184,9 @@ describe('assessDecisionTableMutants', () => {
 			.toEqual([
 				['rules/0/when/total/gt', 'decrease', 'survived', undefined],
 				['rules/0/when/total/gt', 'increase', 'killed', 1],
-				['rules/1/when/count/0', 'decrease', 'killed', 2],
-				['rules/1/when/count/0', 'increase', 'killed', 2],
+				// 2～3、3～4 都還包含 3，件數 3 的向量抓不到。
+				['rules/1/when/count/0', 'decrease', 'survived', undefined],
+				['rules/1/when/count/0', 'increase', 'survived', undefined],
 				['rules/1/when/count/1/gte', 'decrease', 'survived', undefined],
 				['rules/1/when/count/1/gte', 'increase', 'survived', undefined],
 				['rules/1/when/count/1/lt', 'decrease', 'survived', undefined],
@@ -206,15 +250,18 @@ describe('assessDecisionTableMutants', () => {
 		}).data
 		const result = assessDecisionTableMutants(table, [])
 		expect(result.success && result.results.map(item => item.verdict))
-			.toEqual(['equivalent', 'survived', 'survived', 'survived', 'survived'])
+			.toEqual(['survived', 'survived', 'survived', 'survived'])
+		// beyond 的端點在欄的範圍外，改了也和原本相同，不產生 mutant。
+		expect(result.success && result.results.map(item => item.mutant.rule))
+			.toEqual(['low', 'low', 'rest', 'rest'])
 		const excluded = assessDecisionTableMutants(table, [], { exclude: [{ x: { gte: '3', lte: '6' } }] })
 		expect(excluded.success && excluded.results.map(item => item.verdict))
-			.toEqual(['equivalent', 'equivalent', 'equivalent', 'equivalent', 'equivalent'])
-		expect(assessDecisionTableMutants(table, [], { limit: 1 }))
+			.toEqual(['equivalent', 'equivalent', 'equivalent', 'equivalent'])
+		expect(assessDecisionTableMutants(table, [], { limit: 1, exclude: [{ x: { gte: '3', lte: '6' } }] }))
 			.toMatchObject({ success: true, status: 'complete', truncated: true, results: [{ verdict: 'equivalent' }] })
-		expect(assessDecisionTableMutants(table, [], { limit: 5 }))
-			.toMatchObject({ success: true, status: 'complete', truncated: false })
 		expect(assessDecisionTableMutants(table, [], { limit: 4 }))
+			.toMatchObject({ success: true, status: 'complete', truncated: false })
+		expect(assessDecisionTableMutants(table, [], { limit: 3 }))
 			.toMatchObject({ success: true, truncated: true })
 	})
 

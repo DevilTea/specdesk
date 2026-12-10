@@ -212,7 +212,10 @@ export interface DecisionTableBound {
 	value: string
 }
 
-/** 決策表的 mutant：只改一處數值儲存格，端點往下或往上一個格點（`decrease`、`increase`），或開閉互換（`toggle`）。 */
+/**
+ * 決策表的 mutant：只改一處規則的數值儲存格，端點往下或往上一個格點（`decrease`、`increase`），或開閉互換（`toggle`）。
+ * 單一的值 v 當成 v～v：`decrease` 是 v−格點～v（`after.bound` 是 `gte`），`increase` 是 v～v+格點（`after.bound` 是 `lte`）。
+ */
 export interface DecisionTableMutant {
 	rule: string
 	/** 被改的位置，例如 `["rules", 1, "when", "total", "gt"]`；聯集裡的條件多一層索引，單一的值沒有最後的 bound。 */
