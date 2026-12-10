@@ -354,7 +354,7 @@ class Checker {
 
 // 以下只處理檢查過的表，所以不再判斷形狀和值。
 
-function compileCondition(condition: DecisionTableCondition, type: DecisionTableType): UnitRange[] {
+export function compileCondition(condition: DecisionTableCondition, type: DecisionTableType): UnitRange[] {
 	const scale = scaleOf(type as NumericType)
 	if (typeof condition === 'string') {
 		const units = toUnits(condition, scale)

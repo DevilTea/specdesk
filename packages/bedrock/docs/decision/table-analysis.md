@@ -70,7 +70,7 @@ analyzeDecisionTable(table: ValidatedDecisionTable, options?: { exclude?: Decisi
 
 計算量照實際的工作計：數值欄的一次交集或差集是兩邊的區間數（區間的聯集照下界的順序同時走兩邊，線性時間），boolean、enum 欄的一次運算是 1 加上每 1,024 個值一單位（遮罩的大小），組出一個方塊是欄數，合併方塊時每一格同樣照區間數或遮罩的大小計。所以很多段的聯集、很大的 enum 都會照比例用掉預算，不會在預算內花上幾十秒。
 
-比較（`compareDecisionTables`）和 mutant 的判斷（`assessDecisionTableMutants`）用同樣的上限：比較的兩張表共用一份；mutant 的判斷是全部的 mutant 共用一份，用完之後還沒被向量抓到的 mutant 都是 `unknown`。
+比較（`compareDecisionTables`）和 mutant 的判斷（`assessDecisionTableMutants`）用同樣的上限：比較的兩張表共用一份；mutant 的判斷是全部的 mutant 和全部的向量共用一份（向量在原本的表上 match 一次算規則數，每個 mutant 對每個向量的檢查算 1 單位，必要時加上命中規則的數量），用完之後還沒被向量抓到的 mutant 都是 `unknown`。
 
 數值是實作細節，依下面的量測決定：在預算內完成的表都在 1 秒以內，用完預算的情形也在幾秒內回答（改用 solver、`incomplete` 或 `unknown`）。
 
@@ -97,7 +97,7 @@ analyzeDecisionTable(table: ValidatedDecisionTable, options?: { exclude?: Decisi
 
 | 表 | 比較 | mutant 的判斷 |
 | --- | --- | --- |
-| 級距表 1,000 段 | complete，64 ms | 200 個（equivalent 1、survived 199），28 ms |
+| 級距表 1,000 段 | complete，60 ms | 200 個（都是 survived），24 ms |
 | 權限矩陣 1,000 條規則 | complete，61 ms | 沒有數值欄，0 個 |
 | 隨機：2 個 integer 欄、1 個 enum 欄，unique，100 條規則 | complete，122 ms | 200 個（都是 equivalent），103 ms |
 
@@ -105,10 +105,18 @@ review 找到的三種情形（修正前預算只算欄數、聯集的交集是�
 
 | 情形 | 修正前 | 修正後 |
 | --- | --- | --- |
-| 1 個沒有界的 integer 欄，300 條規則，每條是 300 個點的聯集 | 分析 62 秒（complete）、比較 125 秒、200 個 mutant 21 秒 | 分析 0.6 秒（incomplete：缺口 unknown，沒有矛盾）、比較 0.35 秒（incomplete）、mutant 0.09 秒（survived 107、unknown 93） |
+| 1 個沒有界的 integer 欄，300 條規則，每條是 300 個點的聯集 | 分析 62 秒（complete）、比較 125 秒、200 個 mutant 21 秒 | 分析 0.6 秒（incomplete：缺口 unknown，沒有矛盾）、比較 0.35 秒（incomplete）、mutant 0.09 秒（complete：survived 1、equivalent 199） |
 | 300,000 個值的 enum 欄加一個 integer 欄，20 + 20 條規則 | 13.4 秒（其中 12.9 秒把遮罩轉成字串） | 0.44 秒（complete，441 個方塊） |
 | 同上，30 + 30 條規則 | 28.9 秒 | 0.93 秒（complete，961 個方塊） |
 | 3 個 enum 欄各 44 個值，132 條規則，輸出都相同，和自己比較 | 108 秒 | 1.2 秒（complete，沒有差異） |
+
+第二輪 review 找到的兩種情形（去重對每個候選重新整理整格、向量的檢查不計預算）：
+
+| 情形 | 修正前（`9b693b14`） | 修正後 |
+| --- | --- | --- |
+| 一格是 K 個相鄰的點，產生和判斷 mutant | K = 1,000／2,000／4,000／8,000：0.49／1.9／7.6／31.2 秒，只有 2 個 mutant | 產生 3～9 ms、判斷 20～96 ms（到上限 200 個，被其他點蓋住的是 equivalent） |
+| 一格是 K 個互相重疊的區間，產生 mutant | K = 2,000／4,000：20.7／83.5 秒 | 5／10 ms |
+| 1,000 段的級距表，向量在每段中間，200 個 mutant | 500／2,000 個向量：2.8／11.3 秒 | 0.11／0.24 秒 |
 
 修正前的數字是 review 和本機在修正前的版本上量到的；修正後是 2026-12-10 本機的 benchmark。
 
@@ -222,7 +230,7 @@ assessDecisionTableMutants(table: ValidatedDecisionTable, vectors: DecisionTable
 | 單一的值 `"v"` | 當成閉區間 v～v：下端往下一個格點（`decrease`，改成 `{ "gte": v−格點, "lte": v }`）、上端往上一個格點（`increase`，改成 `{ "gte": v, "lte": v+格點 }`）；往內移會變空，不產生 |
 | 區間的一邊 `gt`、`gte`、`lt`、`lte` | 往下、往上一個格點，開閉互換（`toggle`：`gt` ↔ `gte`、`lt` ↔ `lte`） |
 
-改了之後下界大於上界的不產生，所以每個 mutant 都 define 得過。不可能的組合、boolean 和 enum 的儲存格不改：mutant 量的是例子對規則的強度，改不可能的組合會讓例子落進值域之外。例如「件數 = 3」產生「件數 2～3」「件數 3～4」，不產生「件數 = 2」「件數 = 4」。在格點上 `gt v` 和 `gte v+格點` 相同，開閉互換常和某個 ±格點的改法一樣：同一條規則、同一欄改完之後涵蓋的值（換成格點上、欄的範圍裡的閉區間比較）相同的 mutant 只留第一個，例如 integer 欄的 `lt 50` 往上一格的 `lt 51` 和開閉互換的 `lte 50` 只留 `lt 51`。改完之後和原本的儲存格涵蓋的值相同的也不產生，例如單一的值是欄的 `min` 時往下的那一個（v−格點～v 裁到欄的範圍之後就是 v），或區間的端點在欄的範圍外時。每個 mutant 帶 `rule`、`path`（例如 `["rules", 1, "when", "count", 0]`，區間多一層 `gt` 這類 key）、`change`、`before`、`after`（`{ bound, value }`：單一的值的 `before.bound` 是 `value`，`after` 是移動的那一端，往下是 `gte`、往上是 `lte`）和改過的 `table`。最多 `limit` 個（預設 200），還有更多時 `truncated` 是 `true`。
+改了之後下界大於上界的不產生，所以每個 mutant 都 define 得過。不可能的組合、boolean 和 enum 的儲存格不改：mutant 量的是例子對規則的強度，改不可能的組合會讓例子落進值域之外。例如「件數 = 3」產生「件數 2～3」「件數 3～4」，不產生「件數 = 2」「件數 = 4」。在格點上 `gt v` 和 `gte v+格點` 相同，開閉互換常和某個 ±格點的改法一樣。去重只看被改的那一個條件：把它換成格點上、欄的範圍裡的閉區間，同一條規則、同一欄、同一個條件相同的 mutant 只留第一個，例如 integer 欄的 `lt 50` 往上一格的 `lt 51` 和開閉互換的 `lte 50` 只留 `lt 51`；和原本那個條件相同的不產生，例如單一的值是欄的 `min` 時往下的那一個（v−格點～v 裁到欄的範圍之後就是 v），或區間的端點在欄的範圍外時。聯集裡被其他條件蓋住、改了也不影響結果的 mutant 照樣產生，判斷時是 `equivalent`。每個候選只花常數時間，產生 mutant 的工作量和表格裡數值條件的個數成正比（define 已經限制表格的大小），而且只產生到上限為止。每個 mutant 帶 `rule`、`path`（例如 `["rules", 1, "when", "count", 0]`，區間多一層 `gt` 這類 key）、`change`、`before`、`after`（`{ bound, value }`：單一的值的 `before.bound` 是 `value`，`after` 是移動的那一端，往下是 `gte`、往上是 `lte`）和改過的 `table`。最多 `limit` 個（預設 200），還有更多時 `truncated` 是 `true`。
 
 **判斷**：測試向量是 `{ inputs, outputs }`，`inputs` 的寫法和 match 相同，`outputs` 可以只寫一部分的輸出。向量在一張表上**一致**，是 match 決定結果、而且寫出的每個輸出依數學上的值相同。
 
@@ -235,4 +243,4 @@ assessDecisionTableMutants(table: ValidatedDecisionTable, vectors: DecisionTable
 
 向量的寫法錯誤是 `QUERY_INVALID`，path 是 `["vectors", <索引>, ...]`：不是 `{ inputs, outputs }`、`inputs` 少了某一欄或有表格沒有的欄、`outputs` 有表格沒有的輸出、輸出不是字面值。值不在欄的值域裡（種類不對、超出範圍、不在 enum 的值裡）不是錯誤，只是那個向量在任何表上都不一致。
 
-判斷一個 mutant 時只看新舊條件的對稱差：mutant 只改一條規則，其他輸入的結果不會變。原本的表的可能的值域只算一次，所有的 mutant 共用。
+判斷分兩步，共用同一份預算：先對全部的 mutant 做向量的檢查，再對沒被抓到的做比較。向量在原本的表上各 match 一次、記下完整的命中規則；檢查一個 mutant 時只重新算被改的那一個條件是否命中（第一次用到那一格時花那一格的大小），命中與否變了才用只差一條規則的命中規則重新判斷。比較只看新舊條件的對稱差：mutant 只改一條規則，其他輸入的結果不會變；原本的表的可能的值域只算一次，所有的 mutant 共用；整理 mutant 的那一格照格子的大小計入預算。向量的檢查途中用完預算時，全部沒被抓到的 mutant 都是 `unknown`。

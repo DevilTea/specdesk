@@ -98,7 +98,19 @@ export interface Decision {
 /** 依 hit policy 從命中的規則選出決定結果的那組規則（docs/decision/table-format.md 的「hit policy 和 match 的結果」）。 */
 export function decide(prepared: PreparedTable, label: bigint): Decision {
 	// first 取最低的一位（第一條命中的規則）；只有 deny-overrides 的表有 deny 規則（denyMask 不是 0）。
-	const deciding = maskIndexes(prepared.table.table.hitPolicy === 'first' ? label & -label : label & prepared.denyMask || label)
+	return withStatus(prepared, maskIndexes(prepared.table.table.hitPolicy === 'first' ? label & -label : label & prepared.denyMask || label))
+}
+
+/** 同一個判斷，命中的規則寫成照順序的索引（mutant 判斷向量時只差一條規則，不必組成位元遮罩）。 */
+export function decideMatched(prepared: PreparedTable, matched: readonly number[]): Decision {
+	const rules = prepared.table.rules
+	if (prepared.table.table.hitPolicy === 'first')
+		return withStatus(prepared, matched.slice(0, 1))
+	const denying = matched.filter(index => rules[index]!.denies)
+	return withStatus(prepared, denying.length ? denying : matched)
+}
+
+function withStatus(prepared: PreparedTable, deciding: readonly number[]): Decision {
 	const rules = prepared.table.rules
 	if (!deciding.length)
 		return { deciding, status: 'gap' }

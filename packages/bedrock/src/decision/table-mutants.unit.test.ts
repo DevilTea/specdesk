@@ -1,7 +1,7 @@
 import type { DecisionTable, DecisionTableValue, DecisionTableVector, DecisionTableWhen } from './table-types'
 import type { DecisionLiteral } from './types'
 import fc from 'fast-check'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { tableArbitrary, whenArbitrary } from '../../tests/decision/oracles/table-generators'
 import { allInputs, oracleMatch, valueKey, whenHolds } from '../../tests/decision/oracles/table-oracle'
 import { assessDecisionTableMutants, defineDecisionTable, generateDecisionTableMutants, matchDecisionTable } from './index'
@@ -296,6 +296,78 @@ describe('assessDecisionTableMutants', () => {
 			.toEqual(['survived', 'survived'])
 	})
 
+	it('dedupes each candidate by its own condition, without sorting the whole cell again (second review of W-03c2)', () => {
+		// 一格裡有 2,000 個相鄰的點或互相重疊的區間：每個候選只看被改的那一個條件，不重新整理整格。
+		const cells: unknown[][] = [
+			Array.from({ length: 2_000 }, (_, index) => String(index)),
+			Array.from({ length: 2_000 }, (_, index) => ({ gte: String(index), lte: String(index + 10) })),
+		]
+		for (const cell of cells) {
+			const data = define({ inputs: { n: { type: 'integer' } }, outputs: { o: { type: 'boolean' } }, hitPolicy: 'unique', rules: [{ id: 'r', when: { n: cell }, then: { o: true } }] }).data
+			const spy = vi.spyOn(Array.prototype, 'sort')
+			let result: ReturnType<typeof generateDecisionTableMutants>
+			let sorts: number
+			try {
+				result = generateDecisionTableMutants(data)
+				// mockRestore 會清掉呼叫紀錄，先記下來。
+				sorts = spy.mock.calls.length
+			}
+			finally {
+				spy.mockRestore()
+			}
+			expect(sorts)
+				.toBe(0)
+			// 被其他條件蓋住的 mutant 照樣產生（判斷時是 equivalent），所以到上限為止。
+			expect(result)
+				.toMatchObject({ success: true, truncated: true })
+		}
+	})
+
+	it('charges the size of the changed cell to the shared budget when it judges a mutant (second review of W-03c2)', () => {
+		const data = define({ inputs: { n: { type: 'integer' } }, outputs: { o: { type: 'boolean' } }, hitPolicy: 'unique', rules: [{ id: 'r', when: { n: Array.from({ length: 2_000 }, (_, index) => String(index)) }, then: { o: true } }] }).data
+		const compiled = compiledTable(data)!
+		// 每個 mutant 整理那一格要花格子的大小，20 個就超過 50,000 單位。
+		expect(assessMutants(compiled, [], [], 20, { ...DEFAULT_TABLE_LIMITS, maxWork: 50_000 }))
+			.toMatchObject({ success: true, status: 'incomplete' })
+		expect(assessMutants(compiled, [], [], 20))
+			.toMatchObject({ success: true, status: 'complete' })
+	})
+
+	it('checks the vectors against one changed rule each and charges them to the budget (second review of W-03c2)', () => {
+		const tiers = define({
+			inputs: { n: { type: 'integer', min: '0' } },
+			outputs: { o: { type: 'integer' } },
+			hitPolicy: 'unique',
+			rules: Array.from({ length: 100 }, (_, index) => ({ id: `t${index}`, when: { n: index === 99 ? { gte: String(index * 10) } : { gte: String(index * 10), lt: String(index * 10 + 10) } }, then: { o: String(index % 7) } })),
+		}).data
+		const compiled = compiledTable(tiers)!
+		const vectors = Array.from({ length: 300 }, (_, index) => ({ inputs: { n: integer(String((index % 100) * 10 + 5)) }, outputs: { o: integer(String((index % 100) % 7)) } }))
+		// 向量都在每段中間、抓不到 mutant。沒有向量時剛好夠用的預算，加上 300 個向量的檢查就不夠了：向量的檢查也計入預算。
+		const complete = (maxWork: number): boolean => {
+			const result = assessMutants(compiled, [], [], 20, { ...DEFAULT_TABLE_LIMITS, maxWork })
+			return result.success && result.status === 'complete'
+		}
+		const enough = Array.from({ length: 200 }, (_, index) => index * 250)
+			.find(complete)!
+		expect(enough)
+			.toBeGreaterThan(0)
+		expect(assessMutants(compiled, vectors, [], 20, { ...DEFAULT_TABLE_LIMITS, maxWork: enough }))
+			.toMatchObject({ success: true, status: 'incomplete' })
+		expect(assessMutants(compiled, vectors, [], 20))
+			.toMatchObject({ success: true, status: 'complete' })
+		// 段的邊界上的向量照樣抓得到：只重新算被改的那一條規則。
+		const edges = [{ inputs: { n: integer('10') }, outputs: { o: integer('1') } }, { inputs: { n: integer('9') }, outputs: { o: integer('0') } }]
+		const killed = assessMutants(compiled, edges, [], 4)
+		expect(killed.success && killed.results.map(item => [item.mutant.change, item.mutant.path.at(-1), item.verdict, 'vector' in item ? item.vector : undefined]))
+			.toEqual([
+				// t0 的 gte 0 是欄的 min：往下一格和原本相同、開閉互換和往上一格相同，都不產生。
+				['increase', 'gte', 'survived', undefined],
+				['decrease', 'lt', 'killed', 1],
+				['increase', 'lt', 'killed', 0],
+				['decrease', 'gte', 'killed', 1],
+			])
+	})
+
 	it('shares one budget across all mutants: after it runs out, the mutants no vector kills are unknown (review of W-03c2)', () => {
 		const compiled = compiledTable(data)!
 		const runs = Array.from({ length: 400 }, (_, index) => assessMutants(compiled, [vector('1000.51', '0', true, 'a', '0')], [], 11, { ...DEFAULT_TABLE_LIMITS, maxWork: index * 5 }))
@@ -316,10 +388,17 @@ describe('assessDecisionTableMutants', () => {
 			.toMatchObject({ status: 'complete' })
 	})
 
-	it('reports unknown when the comparison runs out and no vector kills the mutant', () => {
-		const result = assessMutants(compiledTable(data)!, [vector('1000.51', '0', true, 'a', '0')], [], 3, { ...DEFAULT_TABLE_LIMITS, maxWork: 0 })
-		expect(result)
-			.toMatchObject({ success: true, status: 'incomplete', truncated: true, results: [{ verdict: 'unknown' }, { verdict: 'killed', vector: 0 }, { verdict: 'unknown' }] })
+	it('reports unknown when the budget runs out, counting the vector checks too', () => {
+		const compiled = compiledTable(data)!
+		const vectors = [vector('1000.51', '0', true, 'a', '0')]
+		// 向量的檢查也計入預算：一單位都沒有時全部是 unknown。
+		expect(assessMutants(compiled, vectors, [], 3, { ...DEFAULT_TABLE_LIMITS, maxWork: 0 }))
+			.toMatchObject({ success: true, status: 'incomplete', truncated: true, results: [{ verdict: 'unknown' }, { verdict: 'unknown' }, { verdict: 'unknown' }] })
+		// 夠做向量的檢查、不夠比較時：向量抓得到的是 killed，其他是 unknown。
+		const partial = Array.from({ length: 200 }, (_, index) => assessMutants(compiled, vectors, [], 3, { ...DEFAULT_TABLE_LIMITS, maxWork: index }))
+			.find(result => result.success && result.results.some(item => item.verdict === 'killed'))
+		expect(partial)
+			.toMatchObject({ success: true, status: 'incomplete', results: [{ verdict: 'unknown' }, { verdict: 'killed', vector: 0 }, { verdict: 'unknown' }] })
 	})
 
 	it('rejects invalid vectors and options', () => {

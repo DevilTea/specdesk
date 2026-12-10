@@ -692,3 +692,17 @@ bedrock 不能引用 specdesk 的檔案（D344），所以把兩張表轉寫成 
 | 其他 | `pnpm packages:check`、`pnpm typecheck`、`node docs/rfc/tools/check.mjs` 都 exit 0 |
 - CI 的修正：`cc13819e` 的 Node 22 job 在「300,000 值的 enum，30 + 30 條規則」的計時測試超過 5 秒（5.7 秒，coverage 插樁之後）。牆鐘時間的上限在不同機器上不穩，也證明不了修正前會失敗（本機修正前 10.4 秒，換成 40 + 40 條規則也只要 19 秒）。所以這個計時測試改成 40 + 40 條規則、上限 20 秒，只當成不會退化成幾十秒的保險；修正前會失敗的證據改由兩個不靠時間的測試提供：「charges large enum masks by their size」（16,384 個值的遮罩一次 17 單位，同樣的表在 1,000 單位內算不完；修正前算完）和「merges boxes without turning enum masks into long strings」（合併方塊時不呼叫 bigint 的 `toString`；修正前呼叫 5 次 `toString(36)`）。
 
+### 第二輪 review 之後的修正（W-03c2）
+
+| 問題 | 修改 | 修正前（`9b693b14`）失敗的測試 |
+| --- | --- | --- |
+| mutant 去重對每個候選重新編譯、整理整格（一格 K 個條件是 O(K² log K)），被跳過的候選不算進上限，也不經過預算 | 去重只看被改的那一個條件：換成格點上、欄的範圍裡的閉區間，同一條規則、同一欄、同一個條件相同的只留第一個，和原本那個條件相同的不產生；每個候選常數時間。被聯集裡其他條件蓋住的 mutant 照樣產生、判斷時是 equivalent（去重是實作細節，RFC 不用改）。判斷時整理 mutant 的那一格照格子的大小計入預算 | 「dedupes each candidate by its own condition」：2,000 個相鄰的點和 2,000 個重疊的區間產生 mutant 時呼叫 `Array.prototype.sort` 的次數（修正前 4,001 次，修正後 0 次）；「charges the size of the changed cell」：同一張表在 50,000 單位內判斷不完（修正前判斷完） |
+| 向量的檢查是 mutant × 向量 × 規則，不計預算 | 向量在原本的表上各 match 一次、記下命中規則；每個 mutant 只重新算被改的那一個條件是否命中（每個向量對每一格的快取），命中與否變了才用只差一條規則的命中規則重新判斷（`decideMatched`，和 `decide` 同樣的判斷）；先對全部的 mutant 做向量的檢查再做比較，兩步共用同一份預算 | 「checks the vectors against one changed rule each」：沒有向量時剛好夠用的預算，加上 300 個向量就不夠（修正前向量的檢查不計預算，照樣完成）；同一個測試也檢查段的邊界上的向量照樣抓得到 |
+| 計時測試的餘裕 | 上限放寬：10 秒的改成 30 秒，大 enum 的 20 秒改成 60 秒；修正前會失敗的證據都在不靠時間的測試 | |
+
+- 時間（review 的重現情境，2026-12-10 本機）：一格 K 個相鄰的點，K = 1,000／2,000／4,000／8,000 產生 mutant 從 0.49／1.9／7.6／31.2 秒降到 3～9 ms，判斷 20～96 ms；K 個重疊的區間 K = 2,000／4,000 從 20.7／83.5 秒降到 5／10 ms；1,000 段的級距表、200 個 mutant，500／2,000 個向量從 2.8／11.3 秒降到 0.11／0.24 秒。
+- `vi.spyOn` 的 `mockRestore` 會清掉呼叫紀錄：第一次寫的計數測試在還原之後才讀，修正前也通過；改成還原之前先記下來之後，修正前失敗（4,001 次）。
+- `table-mutants.ts` 的 mutation（只 mutate 這個檔案）：不算 timeout 95.93%（killed 471、survived 20、timeout 0、no coverage 0）。存活的 20 個：區間裁切的 `>`／`>=`（2）、條件 key 的字串（4）、快取（4）、預算的單位數（6：拿掉或加減某一步的計數，總量仍然超過測試的上限）、命中與否沒變時跳過重新判斷（1：不跳過結果相同）、用完預算之後是否再試一次和重新丟出非預期例外（3）。都不改變判斷的結果。
+- 決策表 define、match 改前改後重跑：15,029 項，0 項不同（`table.ts` 沒有改）。
+- `pnpm packages:check`（1,117 tests）、`pnpm typecheck`、`node docs/rfc/tools/check.mjs` 都 exit 0。
+

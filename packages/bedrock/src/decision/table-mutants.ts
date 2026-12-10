@@ -3,17 +3,17 @@ import type { ValidatedDecisionTable } from './table'
 // 判斷每個 mutant 有沒有被抓到。至少有一個向量在原本的表上一致、在 mutant 上不一致就算抓到；比較證明每個可能的輸入
 // 結果都不變的 mutant 是等價的，不算存活。
 import type { PreparedTable } from './table-analysis'
-import type { Box, Column, NumericSet } from './table-box'
-import type { CompiledTable, CompiledWhen } from './table-define'
-import type { DecisionTable, DecisionTableAnalysisOptions, DecisionTableBound, DecisionTableCell, DecisionTableCondition, DecisionTableInterval, DecisionTableMutant, DecisionTableMutantAssessment, DecisionTableMutantOptions, DecisionTableMutants, DecisionTableMutantVerdict, DecisionTableOutcome, DecisionTableVector } from './table-types'
+import type { Box } from './table-box'
+import type { CompiledCell, CompiledTable, CompiledWhen, UnitRange } from './table-define'
+import type { DecisionTable, DecisionTableAnalysisOptions, DecisionTableBound, DecisionTableCondition, DecisionTableInterval, DecisionTableMutant, DecisionTableMutantAssessment, DecisionTableMutantOptions, DecisionTableMutants, DecisionTableMutantVerdict, DecisionTableOutcome, DecisionTableValue, DecisionTableVector } from './table-types'
 import type { DecisionDiagnostic, DecisionLiteral } from './types'
 import { numberPattern } from '../core/decimal'
 import { canonicalDecimal, compareDecimal, fromUnits, toUnits } from '../core/lattice'
 import { isCurrency } from '../core/scalar'
 import { compiledTable, matchCompiled } from './table'
-import { decide, DEFAULT_TABLE_LIMITS, literalKey, notValidated, outcome, possibleRegion, prepareTable, readOptions, refine } from './table-analysis'
-import { BoxBudget, BoxLimit, boxPoint, intersectRegion, subtractRegion, tableColumns, whenBox } from './table-box'
-import { compileWhen } from './table-define'
+import { decide, decideMatched, DEFAULT_TABLE_LIMITS, literalKey, notValidated, outcome, possibleRegion, prepareTable, readOptions, refine } from './table-analysis'
+import { BoxBudget, BoxLimit, boxPoint, intersectRegion, subtractRegion, whenBox } from './table-box'
+import { compileCondition, withinRange } from './table-define'
 
 /** 預設最多產生幾個 mutant（實作細節）。 */
 export const DEFAULT_MUTANT_LIMIT = 200
@@ -76,41 +76,59 @@ function changes(condition: DecisionTableCondition, scale: number, path: readonl
 	return result
 }
 
-/** 改過的條件在格點上、欄的範圍裡涵蓋的值，寫成 key：語意相同的 mutant 有相同的 key。 */
-function cellKey(table: CompiledTable, columns: readonly Column[], name: string, cell: DecisionTableCell): string {
-	const box = whenBox(columns, compileWhen({ [name]: cell }, table.table.inputs))
-	const ranges = box?.[columns.findIndex(column => column.name === name)] as NumericSet | undefined
-	return JSON.stringify((ranges ?? []).map(range => [String(range.min), String(range.max)]))
+/** 一個 mutant 和產生它的位置：第幾條規則、哪一欄、聯集裡第幾個條件，以及改過的條件在格點上的閉區間（空的是 undefined）。 */
+interface Candidate {
+	readonly mutant: DecisionTableMutant
+	readonly ruleIndex: number
+	readonly name: string
+	readonly position: number
+	readonly condition: UnitRange | undefined
+}
+
+function clipLower(a: bigint | undefined, b: bigint | undefined): bigint | undefined {
+	return b === undefined || a! > b ? a : b
+}
+function clipUpper(a: bigint | undefined, b: bigint | undefined): bigint | undefined {
+	return b === undefined || a! < b ? a : b
+}
+
+/** 一個條件在格點上、欄的範圍裡涵蓋的值，寫成 key（空的時候是 `empty`）；只看這一個條件，常數時間。 */
+function conditionKey(range: UnitRange | undefined, column: UnitRange): string {
+	if (!range)
+		return 'empty'
+	const min = clipLower(range.min, column.min)
+	const max = clipUpper(range.max, column.max)
+	return min! > max! ? 'empty' : `${min ?? ''}:${max ?? ''}`
 }
 
 /**
- * 照規則、欄、聯集裡的條件的順序產生 mutant（只改規則的儲存格，不改不可能的組合，D372）。在格點上 `gt v` 和
- * `gte v+格點` 相同，所以開閉互換常和某個 ±格點的 mutant 一樣：同一條規則、同一欄改完之後涵蓋的值（格點上、欄的範圍裡）
- * 相同的 mutant 只留第一個；和原本的儲存格相同的（例如單一的值是欄的 `min` 時往下的那一個）不產生。
+ * 照規則、欄、聯集裡的條件的順序產生 mutant（只改規則的儲存格，不改不可能的組合，D372）。去重只看被改的那一個條件，
+ * 每個候選是常數時間：在格點上 `gt v` 和 `gte v+格點` 相同，所以把改過的條件換成格點上、欄的範圍裡的閉區間，同一條規則、
+ * 同一欄、同一個條件相同的只留第一個；和原本那個條件相同的（例如單一的值是欄的 `min` 時往下的那一個）不產生。聯集裡
+ * 被其他條件蓋住、改了也不影響的 mutant 照樣產生，由判斷回報 `equivalent`。
  */
-function* candidates(compiled: CompiledTable): Generator<DecisionTableMutant> {
+function* candidates(compiled: CompiledTable): Generator<Candidate> {
 	const table = compiled.table
-	const columns = tableColumns(compiled)
-	const seen = new Set<string>()
 	for (const [ruleIndex, rule] of table.rules.entries()) {
 		for (const [name, cell] of Object.entries(rule.when ?? {})) {
 			const type = table.inputs[name]!
 			if (type.type === 'boolean' || type.type === 'enum')
 				continue
 			const scale = type.type === 'integer' ? 0 : type.scale
+			const column = compiled.numeric.get(name)!.range
 			const items = Array.isArray(cell) ? cell as readonly DecisionTableCondition[] : [cell as DecisionTableCondition]
-			// 和原本的儲存格涵蓋的值相同的改法不改變任何可能的輸入。
-			seen.add(`${ruleIndex}|${name}|${cellKey(compiled, columns, name, cell)}`)
 			for (const [position, condition] of items.entries()) {
 				const path = ['rules', ruleIndex, 'when', name, ...(Array.isArray(cell) ? [position] : [])]
+				const seen = new Set([conditionKey(compileCondition(condition, type)[0], column)])
 				for (const item of changes(condition, scale, path)) {
-					const replaced = Array.isArray(cell) ? items.map((other, index) => index === position ? item.condition : other) : item.condition
-					const key = `${ruleIndex}|${name}|${cellKey(compiled, columns, name, replaced)}`
+					const range = compileCondition(item.condition, type)[0]
+					const key = conditionKey(range, column)
 					if (seen.has(key))
 						continue
 					seen.add(key)
+					const replaced = Array.isArray(cell) ? items.map((other, index) => index === position ? item.condition : other) : item.condition
 					const rules = table.rules.map((other, index) => index === ruleIndex ? { ...other, when: { ...other.when, [name]: replaced } } : other)
-					yield { rule: rule.id, path: item.path, change: item.change, before: item.before, after: item.after, table: { ...table, rules } }
+					yield { mutant: { rule: rule.id, path: item.path, change: item.change, before: item.before, after: item.after, table: { ...table, rules } }, ruleIndex, name, position, condition: range }
 				}
 			}
 		}
@@ -118,14 +136,20 @@ function* candidates(compiled: CompiledTable): Generator<DecisionTableMutant> {
 }
 
 /** 最多 `limit` 個 mutant；只產生到知道還有沒有更多為止，很大的表不會先產生全部。 */
-export function tableMutants(compiled: CompiledTable, limit: number): { mutants: DecisionTableMutant[], truncated: boolean } {
-	const mutants: DecisionTableMutant[] = []
-	for (const mutant of candidates(compiled)) {
-		if (mutants.length === limit)
-			return { mutants, truncated: true }
-		mutants.push(mutant)
+function limitedCandidates(compiled: CompiledTable, limit: number): { candidates: Candidate[], truncated: boolean } {
+	const found: Candidate[] = []
+	for (const candidate of candidates(compiled)) {
+		if (found.length === limit)
+			return { candidates: found, truncated: true }
+		found.push(candidate)
 	}
-	return { mutants, truncated: false }
+	return { candidates: found, truncated: false }
+}
+
+/** 最多 `limit` 個 mutant 和還有沒有更多。 */
+export function tableMutants(compiled: CompiledTable, limit: number): { mutants: DecisionTableMutant[], truncated: boolean } {
+	const { candidates: found, truncated } = limitedCandidates(compiled, limit)
+	return { mutants: found.map(candidate => candidate.mutant), truncated }
 }
 
 function readLimit(options: Readonly<Record<string, unknown>>): number | { success: false, diagnostics: readonly DecisionDiagnostic[] } {
@@ -165,13 +189,6 @@ function validLiteral(value: unknown): value is DecisionLiteral {
 		case 'money': return isCurrency(literal.currency) && decimal
 		default: return NUMERIC_LITERALS.has(literal.type) && decimal
 	}
-}
-
-/** 向量在表上一致：match 決定結果，而且向量寫的每一個輸出都相同。 */
-function consistent(table: CompiledTable, vector: DecisionTableVector): boolean {
-	const result = matchCompiled(table, vector.inputs)
-	return result.success && result.status === 'decided' && Object.entries(vector.outputs)
-		.every(([name, expected]) => literalKey(result.outputs[name]!) === literalKey(expected))
 }
 
 function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -261,37 +278,159 @@ function firstDifference(prepared: PreparedTable, possible: readonly Box[], rule
 	return undefined
 }
 
+/** 一個向量在原本的表上的結果：命中的規則（照順序的索引）、每一欄的值（數值欄是整數單位）、在原本的表上是否一致。 */
+interface VectorMatch {
+	readonly matched: readonly number[]
+	readonly values: ReadonlyMap<string, DecisionTableValue | bigint>
+	readonly vector: DecisionTableVector
+	readonly consistent: boolean
+}
+
+function cellHolds(cell: CompiledCell, value: DecisionTableValue | bigint): boolean {
+	return 'values' in cell ? cell.values.has(value as DecisionTableValue) : cell.ranges.some(range => withinRange(value as bigint, range))
+}
+
+/** 向量在原本的表上 match 一次，記下完整的命中規則；不在值域裡（含不可能的組合）的向量在任何 mutant 上都不一致，是 undefined。 */
+function vectorMatch(prepared: PreparedTable, vector: DecisionTableVector): VectorMatch | undefined {
+	const table = prepared.table
+	const result = matchCompiled(table, vector.inputs)
+	if (!result.success)
+		return undefined
+	const index = new Map(table.rules.map((rule, position) => [rule.id, position]))
+	const matched = result.matched.map(id => index.get(id)!)
+	const values = new Map(Object.entries(vector.inputs)
+		.map(([name, literal]) => {
+			const numeric = table.numeric.get(name)
+			return [name, numeric ? toUnits(literal.value as string, numeric.scale)! : literal.value]
+		}))
+	return { matched, values, vector, consistent: agrees(prepared, matched, vector) }
+}
+
+/** 一組命中的規則在這個向量寫的輸出上一致：決定結果，而且每一個寫出的輸出都相同。 */
+function agrees(prepared: PreparedTable, matched: readonly number[], vector: DecisionTableVector): boolean {
+	const decision = decideMatched(prepared, matched)
+	if (decision.status !== 'decided')
+		return false
+	const outputs = prepared.table.rules[decision.deciding[0]!]!.outputs
+	return Object.entries(vector.outputs)
+		.every(([name, expected]) => literalKey(outputs[name]!) === literalKey(expected))
+}
+
+/**
+ * 判斷 mutant 時，一個向量對第 r 條規則的快取：其他欄是否都成立，以及被改的那一格每個條件是否成立。第一次用到時花
+ * 那一條規則的大小，之後每個 mutant 只看被改的那一個條件。
+ */
+interface RuleCache {
+	readonly others: boolean
+	readonly holds: readonly boolean[]
+	readonly count: number
+}
+
 /** `limits` 只給測試調整。 */
 export function assessMutants(table: CompiledTable, vectors: readonly DecisionTableVector[], exclusions: readonly CompiledWhen[], limit: number, limits = DEFAULT_TABLE_LIMITS): DecisionTableMutantAssessment {
 	const prepared = prepareTable(table, exclusions)
 	const budget = new BoxBudget(limits, prepared.columns)
-	const before = vectors.map(vector => consistent(table, vector))
-	const { mutants, truncated } = tableMutants(table, limit)
+	const { candidates: found, truncated } = limitedCandidates(table, limit)
+	let matches: (VectorMatch | undefined)[] | undefined
+	const caches = new Map<string, RuleCache>()
+	// 原本的表每一格的每個條件編譯後的區間（空的是 undefined），mutant 只換掉其中一個。
+	const conditions = new Map<string, readonly (UnitRange | undefined)[]>()
 	let possible: Box[] | undefined
 	let exhausted = false
-	const results = mutants
-		.map(({ table: changed, ...mutant }) => {
-			// mutant 只改一條規則的條件：直接換掉那條規則編譯後的條件，不重新 define 整張表。
-			const ruleIndex = mutant.path[1] as number
-			const when = compileWhen(changed.rules[ruleIndex]!.when, table.table.inputs)
-			const compiled: CompiledTable = { ...table, rules: table.rules.map((rule, index) => index === ruleIndex ? { ...rule, when } : rule) }
-			const vector = vectors.findIndex((item, index) => before[index] && !consistent(compiled, item))
-			let verdict: DecisionTableMutantVerdict = { verdict: 'unknown' }
-			if (vector >= 0) {
-				verdict = { verdict: 'killed', vector }
+
+	function ruleCache(vectorIndex: number, match: VectorMatch, candidate: Candidate, ranges: readonly (UnitRange | undefined)[]): RuleCache {
+		const key = `${vectorIndex}|${candidate.ruleIndex}|${candidate.name}`
+		let cache = caches.get(key)
+		if (!cache) {
+			const rule = table.rules[candidate.ruleIndex]!
+			budget.tick(rule.when.size + ranges.length)
+			const holds = ranges.map(range => range !== undefined && withinRange(match.values.get(candidate.name) as bigint, range))
+			cache = {
+				others: [...rule.when].every(([name, cell]) => name === candidate.name || cellHolds(cell, match.values.get(name)!)),
+				holds,
+				count: holds.filter(Boolean).length,
 			}
-			else if (!exhausted) {
-				try {
-					possible ??= possibleRegion(prepared, budget)
-					verdict = firstDifference(prepared, possible, ruleIndex, whenBox(prepared.columns, when), budget) ?? { verdict: 'equivalent' }
-				}
-				catch (error) {
-					if (!(error instanceof BoxLimit))
-						throw error
-					exhausted = true
-				}
-			}
-			return { ...verdict, mutant }
+			caches.set(key, cache)
+		}
+		return cache
+	}
+
+	/** 第一個在原本的表上一致、在 mutant 上不一致的向量；每個向量只重新算被改的那一個條件。 */
+	function killer(candidate: Candidate, ranges: readonly (UnitRange | undefined)[]): number {
+		const rule = candidate.ruleIndex
+		for (const [index, match] of matches!.entries()) {
+			// 在原本的表上就不一致的向量不能用來抓 mutant。
+			if (!match?.consistent)
+				continue
+			budget.tick(1)
+			const cache = ruleCache(index, match, candidate, ranges)
+			const others = cache.count - Number(cache.holds[candidate.position])
+			const changed = candidate.condition !== undefined && withinRange(match.values.get(candidate.name) as bigint, candidate.condition)
+			const hits = cache.others && (others > 0 || changed)
+			// 第 r 條規則命中與否沒變時結果也沒變；變了才用新的命中規則（只差這一條）重新判斷。
+			if (hits === match.matched.includes(rule))
+				continue
+			budget.tick(match.matched.length + 1)
+			const matched = hits ? [...match.matched, rule].sort((a, b) => a - b) : match.matched.filter(item => item !== rule)
+			if (!agrees(prepared, matched, match.vector))
+				return index
+		}
+		return -1
+	}
+
+	/** 原本那一格每個條件編譯後的區間（空的是 undefined）；第一次用到時花那一格的大小。 */
+	function cellRanges(candidate: Candidate): readonly (UnitRange | undefined)[] {
+		const key = `${candidate.ruleIndex}|${candidate.name}`
+		let ranges = conditions.get(key)
+		if (!ranges) {
+			const cell = table.table.rules[candidate.ruleIndex]!.when![candidate.name]!
+			const items = Array.isArray(cell) ? cell as readonly DecisionTableCondition[] : [cell as DecisionTableCondition]
+			budget.tick(items.length)
+			ranges = items.map(item => compileCondition(item, table.table.inputs[candidate.name]!)[0])
+			conditions.set(key, ranges)
+		}
+		return ranges
+	}
+
+	/** 在預算內跑 step；預算用完時記下來，之後的 step 都不跑。 */
+	function attempt<T>(step: () => T): T | undefined {
+		if (exhausted)
+			return undefined
+		try {
+			return step()
+		}
+		catch (error) {
+			if (!(error instanceof BoxLimit))
+				throw error
+			exhausted = true
+			return undefined
+		}
+	}
+
+	// 先對全部的 mutant 做向量的檢查（便宜），再對沒被抓到的做比較；兩步共用同一份預算。
+	const verdicts: (DecisionTableMutantVerdict | undefined)[] = found.map(candidate => attempt(() => {
+		// 向量在原本的表上各 match 一次（每個向量算規則數）。
+		matches ??= vectors.map((vector) => {
+			budget.tick(table.rules.length)
+			return vectorMatch(prepared, vector)
 		})
+		const vector = killer(candidate, cellRanges(candidate))
+		return vector >= 0 ? { verdict: 'killed', vector } : undefined
+	}))
+	const results = found.map((candidate, index) => {
+		const { table: _changed, ...mutant } = candidate.mutant
+		// 向量的檢查途中用完預算時 exhausted 已經是 true，這裡全部是 unknown：可能有向量抓得到。
+		const verdict = verdicts[index] ?? attempt((): DecisionTableMutantVerdict => {
+			const ranges = cellRanges(candidate)
+			// mutant 的那一格：原本的條件換掉一個；整理成方塊和格子的大小成正比。
+			budget.tick(2 * ranges.length)
+			const when = new Map(table.rules[candidate.ruleIndex]!.when)
+			when.set(candidate.name, { ranges: ranges.map((range, position) => position === candidate.position ? candidate.condition : range)
+				.filter((range): range is UnitRange => range !== undefined) })
+			possible ??= possibleRegion(prepared, budget)
+			return firstDifference(prepared, possible, candidate.ruleIndex, whenBox(prepared.columns, when), budget) ?? { verdict: 'equivalent' }
+		}) ?? { verdict: 'unknown' as const }
+		return { ...verdict, mutant }
+	})
 	return { success: true, status: results.some(result => result.verdict === 'unknown') ? 'incomplete' : 'complete', truncated, results }
 }
