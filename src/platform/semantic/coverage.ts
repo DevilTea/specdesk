@@ -1,10 +1,10 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { anchorsOf, isDerivableAnchor, resourceDeleted, type Anchor, type AnchorKind } from './anchors'
-import { validateDecisionTable, type DecisionTable } from './decision-table'
-import { checkDecisionTable, type DecisionTableAnalysis, type LifecycleDomainResolver } from './decision-table-check'
+import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable } from './decision-table'
+import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableContext } from './decision-table-check'
 import { deriveLifecyclePaths, type DerivedPathOptions, type DerivedPathsStatus } from './derived-paths'
-import { checkedScenarioCells, indexLifecycleResolver } from './index-contributors'
+import { checkedScenarioCells, indexLifecycleResolver, indexWorld } from './index-contributors'
 import { lifecycleDigest } from './lifecycle'
 import { assertionKey, checkLifecycle, type LifecycleCheck } from './lifecycle-check'
 import { lifecycleCompiledName } from './lifecycle-elements'
@@ -44,11 +44,12 @@ import { LIFECYCLE_RESOURCE_KIND, ruleParentOf } from './schema'
  * - 豁免（D278）是 Lifecycle 上的 Decision，種類是「豁免」，綁定行為投影的 digest（18 §2.1，D323、D339）：只改說明或 `key` 不會讓豁免失效。一份
  *   豁免涵蓋這個 digest 的全部必要 assertion FAIL；依據靠豁免成立時，主張寫出那個 Decision（D265）。
  *
- * **通過檢查器**（11 §6 的檢查標示：「決策表通過檢查器，沒有缺口和矛盾」）：表格本身合法；引用的 Lifecycle、member、狀態都解析得到，
- * 而且 Lifecycle 沒有軟刪除（`decision-table-check.ts` 沒有 `invalid`、`missing_target`、`deleted_target`）；組合數在檢查的上限內，有
- * 分析結果（不是檢查沒有完成）；分析沒有缺口，也沒有矛盾（依 hit policy）；至少有一個可能的組合（0 個可能的組合、沒有任何規則決定結果的
- * 表不算）。重疊、到不了或不會生效的規則、guard 的檢查不影響（11 §6
- * 只列缺口和矛盾）。第 1 階段的缺口是全部宣告的狀態的組合；只算可達的組合（D263）在 P1-33。
+ * **通過檢查器**（11 §6 的檢查標示：「決策表通過檢查器，沒有缺口和矛盾」；W-03e 改用 `bedrock/decision` 的結果，D264、D326）：表格本身合法；
+ * 欄的來源、輸出的名詞、Lifecycle、member、狀態都解析得到（有 error 時沒有分析結果），而且 Lifecycle 沒有軟刪除（11 §6：所在的 Lifecycle
+ * 已軟刪除時不算依據；名詞、公式、Predicate 已軟刪除只是 warning，照樣看分析的結果）；bedrock 判斷沒有缺口、沒有矛盾（依 hit policy）：方塊代數算完（`complete`），或超過預算改由 solver 判斷
+ * （`fallback`，solver 在格點上精確，11 §8〔推得：D312、D326〕）；solver 也超過預算（`incomplete`）時不知道，不算；可能的值域不是空的
+ * （0 個可能的組合的表不算，11 §6〔推得：D264、D276〕）。重疊、到不了或不會生效的規則、guard 的檢查不影響（11 §6 只列缺口和矛盾）。缺口是
+ * 全部宣告的狀態的組合；只算可達的組合（D263）在 P1-33。
  *
  * **檢查標示**（11 §6〔共識：D250、D265〕；{@link CoverageCheckMark}）：和依據分開，標示本身不改變覆蓋算不算通過。每個標示的 `claim`
  * 寫出實際檢查了什麼，不寫籠統的「經過檢查」。三種來源：
@@ -324,25 +325,31 @@ export function anchorCell(anchor: Anchor, view: LifecycleView | undefined): Rea
  * 決策表通過檢查器（見檔頭「通過檢查器」）時回傳主張，否則 `undefined`。`table` 是 Rule 的 `decisionTable`（可能是繞過服務的
  * 不合法內容）。
  */
-export async function passingDecisionTableClaim(table: unknown, resolve: LifecycleDomainResolver): Promise<string | undefined> {
-	if (validateDecisionTable(table, '').length > 0) return undefined
-	const check = await checkDecisionTable(table as DecisionTable, resolve)
-	if (!check.analysis || check.findings.some(finding => finding.level !== 'advisory')) return undefined
-	return passes(check.analysis) ? decisionTableClaim(check.analysis) : undefined
+export async function passingDecisionTableClaim(table: unknown, expression: unknown, context: DecisionTableContext): Promise<string | undefined> {
+	if (validateDecisionTable(table, '', localDefinitionTypes(expression)).length > 0) return undefined
+	const stored = table as StoredDecisionTable
+	const check = await checkDecisionTable(stored, context)
+	// 錨點或決策表所在的 Lifecycle 已軟刪除時不算驗證依據（11 §6〔推得：D264、D257〕）；其他 warning（例如讀的名詞已軟刪除）照樣算，「通過檢查器」
+	// 只看缺口和矛盾。引用解析不到、有 error 時沒有分析結果，自然不算。
+	if (!check.analysis || check.findings.some(finding => finding.code === 'decision_table.lifecycle_deleted')) return undefined
+	return passesDecisionTableChecker(check.analysis) ? decisionTableClaim(check.analysis, stored.hitPolicy) : undefined
 }
 
 /**
- * 沒有缺口、沒有矛盾，而且至少有一個可能的組合由規則決定〔推得：D264，PR #111 review〕：可能的組合是 0 個（例如全部宣告成不可能）、
- * 或沒有任何規則決定結果的表什麼都沒說，不算依據。沒有缺口時每個可能的組合都有規則回答，所以「至少一個組合由規則決定」等於「可能的
- * 組合不是 0 個」。
+ * 沒有缺口、沒有矛盾，而且可能的值域不是空的〔推得：D264，PR #111 review〕：可能的組合是 0 個（例如全部宣告成不可能）的表什麼都沒說，不算
+ * 依據。沒有缺口時每個可能的輸入都有規則回答。`incomplete` 時缺口或矛盾不知道，不算。
  */
-function passes(analysis: DecisionTableAnalysis): boolean {
-	return analysis.combinations.feasible > 0 && analysis.gaps.length === 0 && analysis.contradictions.length === 0
+export function passesDecisionTableChecker(analysis: DecisionTableAnalysisView): boolean {
+	return analysis.status !== 'incomplete' && analysis.gap.exists === false && analysis.contradiction.exists === false && analysis.possible !== undefined && analysis.possible.length > 0
 }
 
-function decisionTableClaim(analysis: DecisionTableAnalysis): string {
-	const { feasible, infeasible } = analysis.combinations
-	return `The decision table checker examined all ${feasible} feasible combination(s)${infeasible > 0 ? ` (${infeasible} declared infeasible)` : ''} of the declared condition values under the ${analysis.hitPolicy} hit policy: each is answered and none is contradictory (11 §8).`
+/** 依據的假設（設計第三版 §3.10）：欄各自獨立取值。 */
+export const DECISION_TABLE_ASSUMPTIONS: readonly string[] = Object.freeze([
+	'Each column takes its values independently: no relation between formulas or Lifecycle members is inferred, so gaps may be over-reported but none is missed.',
+])
+
+function decisionTableClaim(analysis: DecisionTableAnalysisView, hitPolicy: string): string {
+	return `The decision table checker (exact box algebra over the declared input domains${analysis.status === 'fallback' ? ', with the solver deciding gaps and contradictions because the table exceeds the box budget' : ''}) found no gap and no contradiction under the ${hitPolicy} hit policy: every possible input is answered (11 §8).`
 }
 
 // ---- 計算 ----
@@ -379,7 +386,7 @@ function indexCacheOf(index: DerivedIndex): IndexCache {
 /** 計算整份衍生索引的測試依據覆蓋和追溯矩陣（見檔頭）。 */
 export async function computeCoverage(index: DerivedIndex, options: CoverageOptions = {}): Promise<CoverageReport> {
 	const decisions = options.decisions ?? NO_COVERAGE_DECISIONS
-	const resolver = indexLifecycleResolver(index)
+	const tableContext: DecisionTableContext = { world: indexWorld(index), lifecycles: indexLifecycleResolver(index) }
 	const cache = indexCacheOf(index)
 	const views = new Map<string, LifecycleView | undefined>()
 	const viewOf = (id: string): LifecycleView | undefined => {
@@ -391,9 +398,9 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		}
 		return views.get(id)
 	}
-	const tableClaim = (key: string, table: unknown): Promise<string | undefined> => {
+	const tableClaim = (key: string, table: unknown, expression: unknown, rule: string): Promise<string | undefined> => {
 		let found = cache.tables.get(key)
-		if (!found) cache.tables.set(key, found = passingDecisionTableClaim(table, resolver))
+		if (!found) cache.tables.set(key, found = passingDecisionTableClaim(table, expression, { ...tableContext, rule }))
 		return found
 	}
 	const replayed = cache.replayed
@@ -411,9 +418,9 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		for (const cell of scenarios) evidence.push({ kind: 'scenario', scenarioId: cell.scenarioId, claim: SCENARIO_CLAIM, assumptions: [] })
 
 		if (Object.hasOwn(item, 'decisionTable')) {
-			const claim = await tableClaim(resource.file, item.decisionTable)
+			const claim = await tableClaim(resource.file, item.decisionTable, item.expression, resource.id)
 			if (claim !== undefined) {
-				evidence.push({ kind: 'decision_table', claim, assumptions: [] })
+				evidence.push({ kind: 'decision_table', claim, assumptions: DECISION_TABLE_ASSUMPTIONS })
 				marks.push({ source: 'decision_table_checker', claim })
 			}
 		}

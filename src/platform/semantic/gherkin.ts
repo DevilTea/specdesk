@@ -4,7 +4,7 @@ import { PersistenceError } from '../../persistence/errors'
 import type { StoredResource } from '../../persistence/file-native'
 import { anchorsOf } from './anchors'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
-import { isLifecycleCondition, type DecisionTable } from './decision-table'
+import { decisionTableReferences } from './decision-table'
 import { DERIVED_COVERAGES, deriveLifecyclePaths, type DerivedCoverage, type DerivedPaths, type DerivedPathsStatus } from './derived-paths'
 import { eventPathOf } from './event-path'
 import { DEFAULT_GHERKIN_LANGUAGE, GHERKIN_KEYWORDS, isGherkinLanguage, type GherkinKeywords } from './gherkin-keywords'
@@ -258,15 +258,14 @@ function multilineReason(fragments: readonly Fragment[], display: FragmentDispla
 }
 
 /**
- * 範圍牽涉的 Lifecycle（照 18 §2.1 交接的展開規則，D285）：範圍內沒有刪除的 Rule 的錨點和決策表條件，加上
+ * 範圍牽涉的 Lifecycle（照 18 §2.1 交接的展開規則，D285）：範圍內沒有刪除的 Rule 的錨點和決策表的 Lifecycle 欄，加上
  * 這次匯出的手寫 Scenario 的 `eventPath`。依 ID 排序。
  */
 function scopeLifecycles(rules: readonly Readonly<Record<string, unknown>>[], scenarios: readonly ScenarioData[]): readonly string[] {
 	const ids = new Set<string>()
 	for (const node of rules) {
 		for (const anchor of anchorsOf(node)) ids.add(anchor.lifecycleId)
-		const table = node.decisionTable as DecisionTable | undefined
-		for (const condition of table?.conditions ?? []) if (isLifecycleCondition(condition)) ids.add(condition.lifecycleId)
+		for (const reference of decisionTableReferences(node.decisionTable)) if (reference.kind === 'lifecycle') ids.add(reference.target)
 	}
 	for (const scenario of scenarios) {
 		const path = eventPathOf(scenario)

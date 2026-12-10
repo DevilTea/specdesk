@@ -6,6 +6,8 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
 import { PersistenceError } from '../../persistence/errors'
 import type { BatchOperation, FileNativePersistence, StoredResource } from '../../persistence/file-native'
 import { SEMANTIC_DIRECTORIES } from './collections'
+import { decisionTableElements, decisionTableWhySlots, mapDecisionTableWhy } from './decision-table'
+import { convertDecisionTables, type DecisionTableConversion, type LifecycleModelLookup } from './decision-table-key-view'
 import { inlineEnumValues } from './expression-format'
 import { convertExpressions, type TakenIds } from './expression-key-view'
 import { ExpressionWorld, type WorldResource } from './expression-world'
@@ -102,10 +104,14 @@ import {
  * `/operations/<i>/data/...`）；`define()` 的 warning、assertion FAIL 和「檢查沒有完成」不擋寫入，附在回應的 `diagnostics`
  * （D241，11 §7.4）。一批裡建立或改寫的每一份 Lifecycle 都附上，內容和原本相同、沒有產生寫入時也附上。
  * - **先換 Lifecycle，再換引用**（F-04b，11 §7.3〔推得：D323〕）：套用操作之前，先依序把這一批的 Lifecycle 的 key 檢視換成元素格式
- *   （每份 Lifecycle 照這一批裡前一個版本或磁碟上的版本對應 ID），得到這一批套用之後的每份 Lifecycle；再把 Rule 的錨點、決策表的
- *   Lifecycle 條件和 guard、Scenario 的 `eventPath` 裡寫成 `key`（或 `{ id, key }`）的引用換成元素 ID（`lifecycle-refs.ts`）。解析不到的
- *   `key` 整批拒絕（`semantic.lifecycle_ref_unresolved`、`semantic.lifecycle_ref_ambiguous`）；寫 ID 的引用原樣存，目標不存在照 D110 由
- *   validate 報。之後的檢查和儲存只看 ID。
+ *   （每份 Lifecycle 照這一批裡前一個版本或磁碟上的版本對應 ID），得到這一批套用之後的每份 Lifecycle；再把 Rule 的錨點、Scenario 的
+ *   `eventPath` 裡寫成 `key`（或 `{ id, key }`）的引用換成元素 ID（`lifecycle-refs.ts`）。解析不到的 `key` 整批拒絕
+ *   （`semantic.lifecycle_ref_unresolved`）；寫 ID 的引用原樣存，目標不存在照 D110 由 validate 報。之後的檢查和儲存只看 ID。
+ *
+ * **決策表**（W-03e；11 §8，`decision-table-key-view.ts`）：Rule 的 `decisionTable` 是 key 檢視（欄寫來源的名稱、`when` 以欄的顯示名稱為 key、
+ * enum 寫傳輸值、Lifecycle 的 member 和狀態寫 `key`），和公式、Predicate 一樣等整批套用之後才換成存放的形式（欄可以讀同一批的公式和
+ * Predicate，Lifecycle 是這一批套用之後的版本）；Lifecycle 欄的 `lifecycleId` 可以寫代號，規則和不可能的組合的 `why` 可以寫字串（照片段陣列
+ * 的字串寫法）。解析不到或有歧義時整批拒絕（`semantic.decision_table_ref_unresolved`、`semantic.decision_table_ref_ambiguous`）。
  */
 
 /** 暫時代號的格式（24 §1、D250）。 */
@@ -264,6 +270,7 @@ function countTargets(operations: readonly SemanticOperation[]): number {
 		// 片段陣列的引用（F-03、F-06）：字串裡不同的 `{{ref:…}}`，或片段陣列裡的引用片段；Scenario 的步驟每一步各算。
 		const refCount = (value: unknown) => typeof value === 'string' ? markerCount(value) : Array.isArray(value) ? value.filter(fragment => isRecord(fragment) && Object.hasOwn(fragment, 'ref')).length : 0
 		for (const field of FRAGMENT_INPUT_FIELDS) total += refCount(operation.data[field])
+		for (const slot of decisionTableWhySlots(operation.data.decisionTable)) total += refCount(slot.value)
 		for (const section of SCENARIO_SECTIONS) {
 			const list = operation.data[section]
 			if (Array.isArray(list)) for (const step of list) total += refCount(isRecord(step) ? step.text : step)
@@ -365,10 +372,20 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 			return { ref: entry.placeholder }
 		})
 	}
-	// 決策表條件引用 Lifecycle 的 `lifecycleId`（P1-20、11 §8；24 §1 列出的寫內部 ID 的位置之一）。
-	const table = (value: unknown, path: string): unknown => {
-		if (!isRecord(value) || !Array.isArray(value.conditions)) return value
-		return { ...value, conditions: value.conditions.map((condition, index) => isRecord(condition) && Object.hasOwn(condition, 'lifecycleId') ? { ...condition, lifecycleId: ref(condition.lifecycleId, `${path}/conditions/${index}/lifecycleId`) } : condition) }
+	// 決策表（W-03e，11 §8）：Lifecycle 欄的 `lifecycleId`（24 §1 列出的寫內部 ID 的位置之一），可以直接寫在欄上或寫在 `source` 裡；
+	// 規則和不可能的組合的 `why` 是片段陣列，字串照上面的寫法換成片段。
+	const table = (value: unknown, path: string, index: number): unknown => {
+		if (!isRecord(value)) return value
+		const copy: Record<string, unknown> = { ...value }
+		if (Array.isArray(value.inputs)) {
+			copy.inputs = value.inputs.map((column, at) => {
+				if (!isRecord(column)) return column
+				if (Object.hasOwn(column, 'lifecycleId')) return { ...column, lifecycleId: ref(column.lifecycleId, `${path}/inputs/${at}/lifecycleId`) }
+				if (isRecord(column.source) && Object.hasOwn(column.source, 'lifecycleId')) return { ...column, source: { ...column.source, lifecycleId: ref(column.source.lifecycleId, `${path}/inputs/${at}/source/lifecycleId`) } }
+				return column
+			})
+		}
+		return mapDecisionTableWhy(copy, (why, whyPath) => fragments(why, `${path}${whyPath.slice('/decisionTable'.length)}`, index))
 	}
 	// Rule 的 `anchors[].lifecycleId`（P1-18、11 §7.3；24 §1 列出的寫內部 ID 的位置之一）。
 	const anchors = (value: unknown, path: string): unknown => Array.isArray(value)
@@ -387,7 +404,7 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		// 語意節點的來源主題（P1-09，D63）。主題不在這個工具建立（和範例資料一樣有自己的工具，24 §1），代號只會換成這一批的語意節點，
 		// 種類不對在寫入時拒絕；沒有定義的代號說明要先用 create_topic。
 		if (Object.hasOwn(copy, DERIVED_FROM_FIELD)) copy[DERIVED_FROM_FIELD] = refs(copy[DERIVED_FROM_FIELD], `${path}/${DERIVED_FROM_FIELD}`, alias => `${String(alias)} is not defined in this batch. Topics are not created by this tool: create the topic first with create_topic and put its ID in derivedFrom (24 §1).`)
-		if (Object.hasOwn(copy, 'decisionTable')) copy.decisionTable = table(copy.decisionTable, `${path}/decisionTable`)
+		if (Object.hasOwn(copy, 'decisionTable')) copy.decisionTable = table(copy.decisionTable, `${path}/decisionTable`, index)
 		for (const field of FRAGMENT_INPUT_FIELDS) {
 			if (Object.hasOwn(copy, field)) copy[field] = fragments(copy[field], `${path}/${field}`, index)
 		}
@@ -521,6 +538,8 @@ class Batch {
 	private diskRules: ReadonlyMap<string, StoredResource> | undefined
 	/** 這一批 Rule 的 `expression`（key 檢視），整批套用之後才換成存放的形式（{@link resolveExpressions}）。 */
 	private readonly pendingExpressions = new Map<string, { index: number; input: unknown; existing: unknown }>()
+	/** 這一批 Rule 的 `decisionTable`（key 檢視），整批套用之後才換成存放的形式（{@link resolveExpressions}）。 */
+	private readonly pendingTables = new Map<string, { index: number; input: unknown; existing: unknown }>()
 
 	/**
 	 * `aliasOf`：暫時代號配發的 ID → 代號，讓「在建立之前就操作」得到明確的錯誤。`conflicted`：和目標分支衝突中的資源（D230），工具機械地
@@ -747,6 +766,8 @@ class Batch {
 			if (!fragmentSlots(kind, working.data).some(slot => placeholders(slot.value))) continue
 			working.data = mapFragmentSlots(kind, working.data, value => placeholders(value) ? (value as unknown[]).map(swap) : value) as JsonObject
 		}
+		// 還沒換成存放形式的決策表（W-03e）的理由。
+		for (const item of this.pendingTables.values()) item.input = mapDecisionTableWhy(item.input, value => placeholders(value) ? (value as unknown[]).map(swap) : value)
 	}
 
 	/**
@@ -875,12 +896,17 @@ class Batch {
 			return { ...input, type: converted.type }
 		}
 		if (kind !== 'rule') return input
-		if (!isRecord(input) || !Object.hasOwn(input, 'expression')) {
+		if (!isRecord(input)) {
 			this.pendingExpressions.delete(id)
+			this.pendingTables.delete(id)
 			return input
 		}
-		const { expression, ...rest } = input
-		this.pendingExpressions.set(id, { index, input: expression, existing: this.pendingExpressions.get(id)?.existing ?? working?.data.expression })
+		const { expression, decisionTable, ...rest } = input
+		if (Object.hasOwn(input, 'expression')) this.pendingExpressions.set(id, { index, input: expression, existing: this.pendingExpressions.get(id)?.existing ?? working?.data.expression })
+		else this.pendingExpressions.delete(id)
+		// 決策表的 key 檢視（W-03e，`decision-table-key-view.ts`）：欄的名稱、enum 的傳輸值和公式、Predicate 一樣等整批套用之後才解析。
+		if (Object.hasOwn(input, 'decisionTable')) this.pendingTables.set(id, { index, input: decisionTable, existing: this.pendingTables.get(id)?.existing ?? working?.data.decisionTable })
+		else this.pendingTables.delete(id)
 		return rest
 	}
 
@@ -890,28 +916,83 @@ class Batch {
 	 * 位置是 key 檢視裡的位置。
 	 */
 	async resolveExpressions(): Promise<void> {
-		if (this.pendingExpressions.size === 0) return
+		if (this.pendingExpressions.size === 0 && this.pendingTables.size === 0) return
 		const world = new ExpressionWorld(await this.worldResources())
+		const taken = await this.takenIds(world)
 		const pending = [...this.pendingExpressions.entries()]
-		const conversions = convertExpressions(pending.map(([rule, item]) => ({ rule, input: item.input, existing: item.existing, path: `/operations/${item.index}/data/expression` })), world, this.generateId, await this.takenIds(world))
+		const conversions = convertExpressions(pending.map(([rule, item]) => ({ rule, input: item.input, existing: item.existing, path: `/operations/${item.index}/data/expression` })), world, this.generateId, taken)
 		const issues = conversions.flatMap(conversion => conversion.issues)
 		if (issues.length > 0) throw invalidNode('A formula or predicate of the batch cannot be written as given; nothing was written.', issues)
-		for (const [position, conversion] of conversions.entries()) {
-			const [rule, item] = pending[position]!
+		const expressions = new Map(conversions.map((conversion, position) => [pending[position]![0], { conversion, index: pending[position]![1].index }]))
+		// 決策表（W-03e）：欄可以讀這一批換好的公式和 Predicate，所以在換好的版本上解析。
+		const tables = new Map<string, { conversion: DecisionTableConversion; index: number }>()
+		if (this.pendingTables.size > 0) {
+			const converted = new Map([...expressions].map(([rule, entry]) => [rule, entry.conversion.expression]))
+			const resources = (await this.worldResources()).map(resource => resource.kind === 'rule' && converted.get(resource.id) !== undefined ? { ...resource, data: { ...resource.data, expression: converted.get(resource.id)! } } : resource)
+			const tableWorld = new ExpressionWorld(resources)
+			const lifecycles = await this.lifecycleModels([...this.pendingTables.values()].map(item => item.input))
+			const tablePending = [...this.pendingTables.entries()]
+			const tableConversions = convertDecisionTables(tablePending.map(([rule, item]) => ({ rule, input: item.input, existing: item.existing, path: `/operations/${item.index}/data/decisionTable`, anchors: this.resources.get(rule)?.data.anchors })), tableWorld, lifecycles, this.generateId, taken)
+			const tableIssues = tableConversions.flatMap(conversion => conversion.issues)
+			if (tableIssues.length > 0) throw invalidNode('A decision table of the batch cannot be written as given; nothing was written.', tableIssues)
+			for (const [position, conversion] of tableConversions.entries()) tables.set(tablePending[position]![0], { conversion, index: tablePending[position]![1].index })
+		}
+		for (const rule of new Set([...expressions.keys(), ...tables.keys()])) {
 			const working = this.resources.get(rule)
-			if (!working || conversion.expression === undefined) continue
-			const base = `/operations/${item.index}/data`
-			const keyPath = (path: string) => conversion.keyPath(`${base}${path}`).slice(base.length)
+			const expression = expressions.get(rule)
+			const table = tables.get(rule)
+			if (!working || (expression?.conversion.expression === undefined && table?.conversion.table === undefined)) continue
+			const index = Math.max(expression?.index ?? -1, table?.index ?? -1)
+			const base = `/operations/${index}/data`
+			const keyPath = (path: string) => {
+				let mapped = `${base}${path}`
+				if (expression) mapped = expression.conversion.keyPath(mapped)
+				if (table) mapped = table.conversion.keyPath(mapped)
+				return mapped.slice(base.length)
+			}
+			const data = { ...working.data, ...(expression?.conversion.expression === undefined ? {} : { expression: expression.conversion.expression }), ...(table?.conversion.table === undefined ? {} : { decisionTable: table.conversion.table as JsonObject }) }
 			let prepared: ReturnType<typeof prepareSemanticData>
-			try { prepared = prepareSemanticData('rule', { ...working.data, expression: conversion.expression }, { id: working.id, data: working.data }) }
+			try { prepared = prepareSemanticData('rule', data, { id: working.id, data: working.data }) }
 			catch (error) {
 				if (!(error instanceof SemanticValidationError)) throw error
-				throw invalidNode(`Operation ${item.index} is refused: ${error.message} Nothing was written.`, error.diagnostics.map(diagnostic => ({ ...diagnostic, path: `${base}${keyPath(diagnostic.path)}` })))
+				throw invalidNode(`Operation ${index} is refused: ${error.message} Nothing was written.`, error.diagnostics.map(diagnostic => ({ ...diagnostic, path: `${base}${keyPath(diagnostic.path)}` })))
 			}
 			working.data = prepared.data
 			const last = working.lastFull
-			if (last?.index === item.index) working.lastFull = { index: last.index, mapPath: path => keyPath(last.mapPath(path)) }
+			if (last?.index === index) working.lastFull = { index: last.index, mapPath: path => keyPath(last.mapPath(path)) }
 		}
+	}
+
+	/** 決策表的 key 檢視讀到的 Lifecycle（這一批的版本優先，其他讀磁碟），同步查詢用；`inputs` 是這一批的 `decisionTable` 輸入。 */
+	private async lifecycleModels(inputs: readonly unknown[]): Promise<LifecycleModelLookup> {
+		const ids = new Set<string>()
+		for (const input of inputs) {
+			if (!isRecord(input) || !Array.isArray(input.inputs)) continue
+			for (const column of input.inputs) {
+				const source = isRecord(column) && isRecord(column.source) ? column.source : column
+				if (isRecord(source) && typeof source.lifecycleId === 'string' && isUuidV7(source.lifecycleId)) ids.add(source.lifecycleId)
+			}
+		}
+		// guard 的事件在 condition 錨點的 Lifecycle 裡找。
+		for (const rule of this.pendingTables.keys()) {
+			const anchors = this.resources.get(rule)?.data.anchors
+			if (Array.isArray(anchors)) for (const anchor of anchors) if (isRecord(anchor) && typeof anchor.lifecycleId === 'string' && isUuidV7(anchor.lifecycleId)) ids.add(anchor.lifecycleId)
+		}
+		const models = new Map<string, LifecycleModel | undefined>()
+		for (const id of ids) {
+			const doc = this.batchLifecycles.get(id)
+			let model: LifecycleModel | undefined
+			if (doc) model = lifecycleModelOf(doc)
+			else {
+				const working = await this.loadResource(id).catch((error: unknown) => {
+					if (error instanceof SemanticBatchError && error.code === 'semantic.unreadable_resource') return undefined
+					throw error
+				})
+				model = working?.kind === LIFECYCLE_RESOURCE_KIND ? lifecycleModelOf(working.data) : undefined
+			}
+			models.set(id, model)
+		}
+		return id => models.get(id)
 	}
 
 	/**
@@ -932,8 +1013,9 @@ class Batch {
 			taken.set(definition.id, `the ${definition.kind} ${definition.element.key} of the Rule ${definition.rule}`)
 		}
 		for (const rule of world.rules()) {
-			if (this.pendingExpressions.has(rule.id)) continue
-			for (const value of inlineEnumValues(rule.data.expression)) taken.set(value.id, `an enum value of the formula ${value.definition}`)
+			if (!this.pendingExpressions.has(rule.id)) for (const value of inlineEnumValues(rule.data.expression)) taken.set(value.id, `an enum value of the formula ${value.definition}`)
+			// 決策表和它的輸出（W-03e）：唯一範圍是整個 Workspace（11 §2〔推得：D57、D352、D356〕）。
+			if (!this.pendingTables.has(rule.id)) for (const element of decisionTableElements(rule.data.decisionTable)) taken.set(element.id, `the ${element.kind} ${element.id} of the Rule ${rule.id}`)
 		}
 		return id => taken.get(id)
 	}

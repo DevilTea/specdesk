@@ -1,0 +1,103 @@
+{
+	"$comment": "測試用的 Lifecycle project：試作 Lifecycle project 的三個 member（setup、cred、arch），狀態和 P1-20 測試的 lifecycleStates 相同；轉換只是讓每個狀態可達。credentialsFailed 是條件事件（git 失敗分類表的 guard，D232）。格式是 tests/support/lifecycle-elements.ts 的 keyViewOf 收的舊輸入格式。",
+	"subject": {
+		"title": "專案",
+		"summary": "專案的設定、認證和封存狀態。"
+	},
+	"model": {
+		"kind": "composition",
+		"id": "project",
+		"members": {
+			"setup": "setupMachine",
+			"cred": "credMachine",
+			"arch": "archMachine"
+		},
+		"events": {
+			"initialize": [
+				{
+					"member": "setup",
+					"event": "initialize"
+				}
+			],
+			"cloned": [
+				{
+					"member": "setup",
+					"event": "cloned"
+				}
+			],
+			"credentialsFailed": [
+				{
+					"member": "cred",
+					"event": "credentialsFailed"
+				}
+			],
+			"credentialsFixed": [
+				{
+					"member": "cred",
+					"event": "credentialsFixed"
+				}
+			],
+			"archive": [
+				{
+					"member": "arch",
+					"event": "archive"
+				}
+			]
+		},
+		"defs": {
+			"setupMachine": {
+				"kind": "fsm",
+				"id": "setupMachine",
+				"initial": "configuring",
+				"states": {
+					"configuring": {
+						"on": {
+							"initialize": "uninitialized"
+						}
+					},
+					"uninitialized": {
+						"on": {
+							"cloned": "normal"
+						}
+					},
+					"normal": {}
+				}
+			},
+			"credMachine": {
+				"kind": "fsm",
+				"id": "credMachine",
+				"initial": "valid",
+				"states": {
+					"valid": {
+						"on": {
+							"credentialsFailed": "failed"
+						}
+					},
+					"failed": {
+						"on": {
+							"credentialsFixed": "valid"
+						}
+					}
+				}
+			},
+			"archMachine": {
+				"kind": "fsm",
+				"id": "archMachine",
+				"initial": "active",
+				"states": {
+					"active": {
+						"on": {
+							"archive": "archived"
+						}
+					},
+					"archived": {}
+				}
+			}
+		}
+	},
+	"events": {
+		"credentialsFailed": {
+			"condition": true
+		}
+	}
+}

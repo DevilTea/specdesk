@@ -470,7 +470,7 @@ describe('names, trial evaluation and reads (W-03d acceptance 8; D328, D306, D34
 		expect(listNames(index, { kinds: ['formula'] }).names.map(item => item.name)).toEqual(['discounted', 'perKg', 'shipping', 'subtotal', 'weightFee'])
 		expect(listNames(index, { prefix: 'coupon' }).names[0]).toMatchObject({ name: 'coupon', referencedBy: 1 })
 		// 試算：不寫入；單位寫正規字串、不含幣別（D367）；回應帶「預期值要從需求寫」的提醒（D328 第 3 點）。
-		const evaluated = evaluateInIndex(index, { definitions: ['weightFee', 'perKg', 'shipping', 'freeShipping'], inputs: { parcelWeight: '2.5', feePerKg: '30', items: [{ unitPrice: '999', quantity: '1' }], coupon: '0' }, comparisons: true })
+		const evaluated = await evaluateInIndex(index, { definitions: ['weightFee', 'perKg', 'shipping', 'freeShipping'], inputs: { parcelWeight: '2.5', feePerKg: '30', items: [{ unitPrice: '999', quantity: '1' }], coupon: '0' }, comparisons: true })
 		expect(evaluated.results.map(item => [item.name, item.status, 'value' in item ? item.value : undefined, 'unit' in item ? item.unit : undefined, 'currency' in item ? item.currency : undefined])).toEqual([
 			['weightFee', 'value', '75', undefined, 'TWD'],
 			['perKg', 'value', '30', '1/kg', 'TWD'],
@@ -480,7 +480,7 @@ describe('names, trial evaluation and reads (W-03d acceptance 8; D328, D306, D34
 		expect(evaluated.claim).toBe(EVALUATION_CLAIM)
 		expect(evaluated.comparisons).toEqual([expect.objectContaining({ operator: 'gte', left: '999', right: '1000', result: false })])
 		// 輸入不合法：結果是空的，原因在診斷裡（位置是名詞 ID 和欄位的 key）。
-		const invalid = evaluateInIndex(index, { definitions: ['subtotal'], inputs: { items: [{ unitPrice: '1.5', quantity: '1' }] } })
+		const invalid = await evaluateInIndex(index, { definitions: ['subtotal'], inputs: { items: [{ unitPrice: '1.5', quantity: '1' }] } })
 		expect(invalid.results).toEqual([])
 		expect(invalid.diagnostics.map(item => item.path)).toEqual([`/${ids['tmp:items']}/0/unitPrice`])
 		// 讀取 Rule：每個公式的依賴和由結構產生的文字；帶單位的字面值顯示幣別在前（TWD/kg 只在顯示和文字裡）。

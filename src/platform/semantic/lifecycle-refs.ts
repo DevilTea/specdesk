@@ -10,17 +10,15 @@ import { elementRef, type LifecycleModel } from './lifecycle-model'
  * | --- | --- | --- | --- |
  * | Rule `anchors[].event` | 公開事件的元素 ID | `key`、ID 或 `{ id, key }` | `{ id, key }`，錨點另外帶 `display` |
  * | Rule `anchors[].state`、`member` | 狀態 ID、member ID 陣列 | 同上（每一層各自） | 同上 |
- * | 決策表 Lifecycle 條件的 `member` | member ID 陣列 | 同上 | 同上 |
- * | 決策表 `rules[].when`、`infeasible[].when` 裡 Lifecycle 條件的值 | 狀態 ID | 同上 | 同上 |
- * | 決策表 `guards[].event` | 事件 ID | 同上；`key` 在這條 Rule 的 condition 錨點的事件裡找 | 同上 |
- * | Scenario `eventPath.events` | 公開事件的元素 ID | 同上 | 同上 |
+ *  * | Scenario `eventPath.events` | 公開事件的元素 ID | 同上 | 同上 |
  *
  * - **輸入**（{@link resolveLifecycleRefsInput}）：`{ id, key }` 物件裡 `id` 優先，`key` 只是參考（讀回來、改了名再原樣送回時不會出錯，
  *   11 §7.3）；ID（UUIDv7）原樣存（目標不存在照 D110 由 validate 報）；其他字串是 `key`，在這一批套用之後的 Lifecycle 裡換成 ID
  *   （`batch.ts` 先換好整批的 Lifecycle，再換引用）。`key` 解析不到（Lifecycle 不存在或讀不懂、沒有這個 `key`）時整批拒絕
- *   （`semantic.lifecycle_ref_unresolved`），和沒有定義的代號一樣：引用不能默默失去追蹤〔推得：D323、D342〕。guard 的 `key` 對到這條 Rule
- *   兩份以上的 Lifecycle 的 condition 錨點事件時分不出是哪一個，拒絕（`semantic.lifecycle_ref_ambiguous`），請寫 ID；這只是輸入的寫法，
- *   存的是 ID，D274 的寫入拒絕已經拿掉（D323）。錨點的 `display` 是讀取時的輸出欄位，寫回時忽略。
+ *   （`semantic.lifecycle_ref_unresolved`），和沒有定義的代號一樣：引用不能默默失去追蹤〔推得：D323、D342〕。錨點的 `display` 是讀取時的
+ *   輸出欄位，寫回時忽略。
+ * - 決策表裡的 Lifecycle 引用（Lifecycle 欄的 member、儲存格的狀態、guard 的事件）在決策表的 key 檢視裡換（W-03e，`decision-table-key-view.ts`，
+ *   用這裡的 {@link resolveMemberPath}、{@link resolveStateIn}）。
  * - **輸出**（{@link decorateLifecycleRefs}）：每個位置換成 `{ id, key }`（解析不到時只有 `id`），錨點加上顯示用的路徑字串 `display`
  *   （事件是 `key`，狀態是 D256 的 `outer.inner=state`）。
  */
@@ -66,55 +64,13 @@ export async function decorateLifecycleRefs(kind: string, data: JsonObject, life
 		}
 		out.anchors = anchors
 	}
-	const table = data.decisionTable
-	if (isRecord(table)) {
-		const lifecycleConditions = new Map<string, LifecycleModel | undefined>()
-		const decorated: Record<string, JsonValue> = { ...table as Record<string, JsonValue> }
-		if (Array.isArray(table.conditions)) {
-			const conditions: JsonValue[] = []
-			for (const condition of table.conditions) {
-				if (!isRecord(condition) || typeof condition.lifecycleId !== 'string') {
-					conditions.push(condition as JsonValue)
-					continue
-				}
-				const model = await modelOf(condition.lifecycleId)
-				if (typeof condition.name === 'string') lifecycleConditions.set(condition.name, model)
-				conditions.push(Array.isArray(condition.member) ? { ...condition, member: condition.member.map(id => typeof id === 'string' ? elementRef(model, id) : id as JsonValue) } as JsonObject : condition as JsonObject)
-			}
-			decorated.conditions = conditions
-		}
-		const when = (value: unknown): JsonValue => {
-			if (!isRecord(value)) return value as JsonValue
-			return Object.fromEntries(Object.entries(value).map(([name, entry]) => {
-				if (!lifecycleConditions.has(name)) return [name, entry as JsonValue]
-				const model = lifecycleConditions.get(name)
-				const one = (item: unknown) => typeof item === 'string' ? elementRef(model, item) : item as JsonValue
-				return [name, Array.isArray(entry) ? entry.map(one) : one(entry)]
-			}))
-		}
-		if (Array.isArray(table.rules)) decorated.rules = table.rules.map(rule => isRecord(rule) && rule.when !== undefined ? { ...rule as Record<string, JsonValue>, when: when(rule.when) } : rule as JsonValue)
-		if (Array.isArray(table.infeasible)) decorated.infeasible = table.infeasible.map(item => isRecord(item) ? { ...item as Record<string, JsonValue>, when: when(item.when) } : item as JsonValue)
-		if (Array.isArray(table.guards)) {
-			// guard 的事件屬於這條 Rule 的 condition 錨點的 Lifecycle（11 §8）。
-			const guardModel = async (event: string) => {
-				for (const anchor of Array.isArray(data.anchors) ? data.anchors : []) {
-					if (isRecord(anchor) && anchor.kind === 'condition' && anchor.event === event) return modelOf(anchor.lifecycleId)
-				}
-				return undefined
-			}
-			const guards: JsonValue[] = []
-			for (const guard of table.guards) guards.push(isRecord(guard) && typeof guard.event === 'string' ? { ...guard as Record<string, JsonValue>, event: elementRef(await guardModel(guard.event), guard.event) } : guard as JsonValue)
-			decorated.guards = guards
-		}
-		out.decisionTable = decorated
-	}
 	return out as JsonObject
 }
 
 // ---- 輸入 ----
 
 /** 輸入的一個位置：`{ id, key }` 取 `id`（沒有 `id` 時取 `key`），字串原樣；其他值原樣（由內容檢查報錯）。 */
-function written(value: unknown): unknown {
+export function written(value: unknown): unknown {
 	if (isRecord(value) && Object.keys(value).every(field => field === 'id' || field === 'key')) {
 		if (typeof value.id === 'string') return value.id
 		if (typeof value.key === 'string') return value.key
@@ -126,7 +82,7 @@ function written(value: unknown): unknown {
 const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 
 /** 寫的是 `key`（要換成 ID）的字串。 */
-function isKey(value: unknown): value is string {
+export function isKey(value: unknown): value is string {
 	return typeof value === 'string' && !isUuidV7(value) && !UUID_LIKE.test(value)
 }
 
@@ -141,7 +97,7 @@ function publicEventByKey(model: LifecycleModel, key: string): string | undefine
 }
 
 /** member 路徑（每一層可以是 `key` 或 ID）從根往下換成 ID；回傳路徑和指到的機器，解析不到的那一層回報。 */
-function resolveMemberPath(model: LifecycleModel, member: readonly unknown[]): Readonly<{ ids: unknown[]; machine?: string; problem?: Readonly<{ index: number; message: string }> }> {
+export function resolveMemberPath(model: LifecycleModel, member: readonly unknown[]): Readonly<{ ids: unknown[]; machine?: string; problem?: Readonly<{ index: number; message: string }> }> {
 	let machine: string | undefined = model.doc.root
 	const ids: unknown[] = []
 	for (const [index, raw] of member.entries()) {
@@ -166,7 +122,7 @@ function resolveMemberPath(model: LifecycleModel, member: readonly unknown[]): R
 }
 
 /** 狀態（`key` 或 ID）在 member 路徑指到的 FSM 裡換成 ID。 */
-function resolveStateIn(model: LifecycleModel, machine: string | undefined, value: unknown): Readonly<{ id?: unknown; problem?: string }> {
+export function resolveStateIn(model: LifecycleModel, machine: string | undefined, value: unknown): Readonly<{ id?: unknown; problem?: string }> {
 	if (!isKey(value)) return { id: value }
 	const fsm = machine === undefined ? undefined : model.doc.machines[machine]
 	if (!fsm || fsm.kind !== 'fsm') return { problem: `${value} cannot be resolved: the member path does not lead to an FSM (11 §7.2).` }
@@ -249,92 +205,6 @@ export async function resolveLifecycleRefsInput(kind: string, data: Readonly<Rec
 			anchors.push(anchor)
 		}
 		out.anchors = anchors
-	}
-	const table = data.decisionTable
-	if (isRecord(table)) {
-		const tableAt = jsonPointer(at, 'decisionTable')
-		const next: Record<string, unknown> = { ...table }
-		/** Lifecycle 條件：名稱 → 模型和 member 路徑指到的 FSM。 */
-		const conditions = new Map<string, Readonly<{ model?: LifecycleModel; machine?: string; lifecycleId: unknown }>>()
-		if (Array.isArray(table.conditions)) {
-			const list: unknown[] = []
-			for (const [index, raw] of table.conditions.entries()) {
-				if (!isRecord(raw) || !Object.hasOwn(raw, 'lifecycleId')) {
-					list.push(raw)
-					continue
-				}
-				const condition: Record<string, unknown> = { ...raw }
-				const member = Array.isArray(raw.member) ? raw.member : undefined
-				const needsMember = member?.some(item => isKey(written(item))) ?? false
-				const model = typeof raw.lifecycleId === 'string' && isUuidV7(raw.lifecycleId) ? await lifecycleOf(raw.lifecycleId) : undefined
-				let machine: string | undefined
-				if (needsMember && !model) unresolved(jsonPointer(jsonPointer(jsonPointer(tableAt, 'conditions'), index), 'member'), firstKey(member), `the Lifecycle ${String(raw.lifecycleId)} does not exist in this change set after this batch, or its content cannot be read.`)
-				else if (model) {
-					const path = resolveMemberPath(model, member ?? [])
-					if (path.problem && needsMember) unresolved(jsonPointer(jsonPointer(jsonPointer(jsonPointer(tableAt, 'conditions'), index), 'member'), path.problem.index), String(written(member![path.problem.index])), path.problem.message)
-					else {
-						if (member) condition.member = path.ids
-						machine = path.machine
-					}
-				}
-				else if (member) condition.member = member.map(written)
-				if (typeof raw.name === 'string') conditions.set(raw.name, { ...(model ? { model } : {}), ...(machine ? { machine } : {}), lifecycleId: raw.lifecycleId })
-				list.push(condition)
-			}
-			next.conditions = list
-		}
-		const when = (value: unknown, path: string): unknown => {
-			if (!isRecord(value)) return value
-			return Object.fromEntries(Object.entries(value).map(([name, entry]) => {
-				const condition = conditions.get(name)
-				if (!condition) return [name, entry]
-				const one = (item: unknown, itemAt: string) => {
-					const raw = written(item)
-					if (!isKey(raw)) return raw
-					if (!condition.model) {
-						unresolved(itemAt, raw, `the Lifecycle ${String(condition.lifecycleId)} does not exist in this change set after this batch, or its content cannot be read.`)
-						return raw
-					}
-					const resolved = resolveStateIn(condition.model, condition.machine, raw)
-					if (resolved.problem) unresolved(itemAt, raw, resolved.problem)
-					return resolved.id ?? raw
-				}
-				return [name, Array.isArray(entry) ? entry.map((item, index) => one(item, jsonPointer(jsonPointer(path, name), index))) : one(entry, jsonPointer(path, name))]
-			}))
-		}
-		if (Array.isArray(table.rules)) next.rules = table.rules.map((rule, index) => isRecord(rule) && rule.when !== undefined ? { ...rule, when: when(rule.when, jsonPointer(jsonPointer(jsonPointer(tableAt, 'rules'), index), 'when')) } : rule)
-		if (Array.isArray(table.infeasible)) next.infeasible = table.infeasible.map((item, index) => isRecord(item) ? { ...item, when: when(item.when, jsonPointer(jsonPointer(jsonPointer(tableAt, 'infeasible'), index), 'when')) } : item)
-		if (Array.isArray(table.guards)) {
-			const anchors = Array.isArray(out.anchors) ? out.anchors : []
-			const guards: unknown[] = []
-			for (const [index, raw] of table.guards.entries()) {
-				if (!isRecord(raw)) {
-					guards.push(raw)
-					continue
-				}
-				const value = written(raw.event)
-				if (!isKey(value)) {
-					guards.push({ ...raw, event: value })
-					continue
-				}
-				// guard 的事件是這條 Rule 的 condition 錨點的事件（11 §8）：`key` 在那些錨點的事件裡找。
-				const itemAt = jsonPointer(jsonPointer(jsonPointer(tableAt, 'guards'), index), 'event')
-				const candidates = new Map<string, string>()
-				for (const anchor of anchors) {
-					if (!isRecord(anchor) || anchor.kind !== 'condition' || typeof anchor.event !== 'string' || typeof anchor.lifecycleId !== 'string') continue
-					const model = await lifecycleOf(anchor.lifecycleId)
-					if (model?.eventKey(anchor.event) === value) candidates.set(anchor.event, anchor.lifecycleId)
-				}
-				if (candidates.size === 1) guards.push({ ...raw, event: [...candidates.keys()][0] })
-				else {
-					if (candidates.size === 0) unresolved(itemAt, value, 'it is not the key of an event this Rule anchors as a condition (anchors[] with kind condition); a guard produces one of those events (11 §8).')
-					else issues.push({ code: 'semantic.lifecycle_ref_ambiguous', path: itemAt, message: `${JSON.stringify(value)} is the key of condition-anchored events on ${candidates.size} Lifecycles (${[...new Set(candidates.values())].sort().join(', ')}), so the guard cannot tell which one it means; write the event's element ID (11 §8, D323).` })
-					guards.push({ ...raw, event: value })
-				}
-			}
-			next.guards = guards
-		}
-		out.decisionTable = next
 	}
 	return out
 }

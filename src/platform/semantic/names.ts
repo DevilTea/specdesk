@@ -1,4 +1,5 @@
-import type { Diagnostic, JsonObject } from '../../domain/validation'
+import { isUuidV7 } from '../../domain/uuid-v7'
+import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { ResourceLookup, StoredResource } from '../../persistence/file-native'
 import type { ContributedName } from '../derived-index/index'
@@ -10,7 +11,7 @@ import { isNounKey, MAX_NOUN_KEY_LENGTH, RULE_PARENT_FIELD } from './schema'
  * Workspace 的名稱空間（F-02；11 §2「名詞、公式和 Predicate」〔共識：D324、D341〕〔推得：D255、D324〕）。
  *
  * - **範圍**：整個 Workspace 一個名稱空間：名詞的 `key`（F-02），以及 Rule 的公式和 Predicate 的 `key`（W-03d；內嵌的定義用自己的元素 ID，
- *   {@link definedNames}）。決策表的名稱在 W-03e 加上。Lifecycle 元素的 `key`、Feature 的 title 不在裡面（11 §2〔推得：D323、D324〕）。
+ *   {@link definedNames}）；決策表的 `key`（W-03e，D324 第 4 點）。Lifecycle 元素的 `key`、Feature 的 title 不在裡面（11 §2〔推得：D323、D324〕）。
  * - **比對**：`key` 照寫的大小寫存，重複的判斷用 ASCII 小寫（{@link nameMatch}，D341）。`key` 只能是 ASCII 英文字母和數字
  *   （`schema.ts`），所以不會有 Unicode 大小寫轉換的差異（例如 Kelvin 符號）。
  * - **已軟刪除的定義不佔名稱**（D341）：寫入時的檢查、`validate` 和名稱的解析都只看沒有刪除的定義，而且三處都用「實際上已刪除」：資源
@@ -58,12 +59,19 @@ export function isNameReference(value: string): boolean {
 }
 
 /**
- * 一份內容定義的名稱（`key` 格式不對的不算：那是內容本身的錯誤，由 schema 診斷擋）：名詞是它自己的 `key`；Rule 是公式和 Predicate 的 `key`，
- * `id` 是元素 ID、`kind` 是 `formula`、`predicate`。
+ * 一份內容定義的名稱（`key` 格式不對的不算：那是內容本身的錯誤，由 schema 診斷擋）：名詞是它自己的 `key`；Rule 是公式、Predicate 和決策表的
+ * `key`，`id` 是元素 ID、`kind` 是 `formula`、`predicate`、`decisionTable`。
  */
 export function definedNames(kind: string, id: string, data: unknown): readonly ContributedName[] {
 	if (typeof data !== 'object' || data === null) return []
-	if (kind === 'rule') return ruleDefinitions((data as Readonly<Record<string, unknown>>).expression).filter(item => isNounKey(item.key)).map(item => ({ id: item.id, kind: item.kind, key: item.key, match: nameMatch(item.key), path: `${item.path}/key` }))
+	if (kind === 'rule') {
+		const record = data as Readonly<Record<string, unknown>>
+		const names: ContributedName[] = ruleDefinitions(record.expression).filter(item => isNounKey(item.key)).map(item => ({ id: item.id, kind: item.kind, key: item.key, match: nameMatch(item.key), path: `${item.path}/key` }))
+		// 決策表的名稱（W-03e，11 §8〔共識：D324〕）：表的 `key`，`id` 是表的元素 ID。
+		const table = record.decisionTable
+		if (isRecord(table) && isUuidV7(table.id) && isNounKey(table.key)) names.push({ id: table.id, kind: 'decisionTable', key: table.key, match: nameMatch(table.key), path: '/decisionTable/key' })
+		return names
+	}
 	if (kind !== 'noun') return []
 	const key = (data as Readonly<Record<string, unknown>>).key
 	return isNounKey(key) ? [{ id, kind, key, match: nameMatch(key), path: '/key' }] : []

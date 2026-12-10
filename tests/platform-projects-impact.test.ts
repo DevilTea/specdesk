@@ -398,6 +398,34 @@ describe.each(TEST_DATABASE_KINDS)('semantic diff and impact of change sets on %
 		expect(report.diagnostics.map(item => [item.level, item.code, item.target])).toEqual([['error', 'validation.target_missing', missing]])
 	})
 
+	// W-03e 驗收第 8 點（21 §5〔推得：D243、D326〕）：get_impact 附上決策表的行為差異（`decisionTables`），不縮小 affected；給 refs 時沒有比較的基準，
+	// 沒有這個欄位。
+	it('attaches the behavior difference of a changed decision table to the impact, and leaves it out for refs (W-03e acceptance 8)', async () => {
+		const ids = { featureId: generateUuidV7(), rule: generateUuidV7(), scenario: generateUuidV7(), role: generateUuidV7(), admin: generateUuidV7(), guest: generateUuidV7(), table: generateUuidV7(), column: generateUuidV7(), allowed: generateUuidV7(), r1: generateUuidV7(), r2: generateUuidV7() }
+		const write = async (workspace: string, path: string, value: unknown) => {
+			await mkdir(join(workspace, path, '..'), { recursive: true })
+			await writeFile(join(workspace, path), resourceJsonBytes(value))
+		}
+		const h = await harness(async (workspace) => {
+			await write(workspace, `semantic/features/${ids.featureId}.json`, { id: ids.featureId, title: '存取', summary: 'S' })
+			await write(workspace, `semantic/nouns/${ids.role}.json`, { id: ids.role, key: 'role', title: '角色', definition: [{ text: '使用者的角色' }], type: { type: 'enum', values: [{ id: ids.admin, value: 'admin' }, { id: ids.guest, value: 'guest' }] } })
+			await write(workspace, `semantic/rules/${ids.rule}.json`, { id: ids.rule, parent: ids.featureId, rank: 'a2', statement: [{ text: '管理者可以' }], decisionTable: {
+				id: ids.table, key: 'access', inputs: [{ id: ids.column, source: { noun: ids.role } }], outputs: [{ id: ids.allowed, key: 'allowed', type: { type: 'boolean' } }], hitPolicy: 'unique',
+				rules: [{ id: ids.r1, key: 'admin', when: { [ids.column]: ids.admin }, then: { [ids.allowed]: true } }, { id: ids.r2, key: 'guest', when: { [ids.column]: ids.guest }, then: { [ids.allowed]: false } }],
+			} })
+			await write(workspace, `semantic/scenarios/${ids.scenario}.json`, { id: ids.scenario, title: '管理者', given: [], when: [{ text: [{ text: '開' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [ids.rule] })
+		})
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '訪客也可以' }, pm)
+		const read = await h.semantic.node(h.projectId, opened.id, ids.rule, pm)
+		const table = read.node.data.decisionTable as { rules: { key: string; then: Record<string, unknown> }[] }
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: ids.rule, data: { ...read.node.data, decisionTable: { ...table, rules: table.rules.map(rule => rule.key === 'guest' ? { ...rule, then: { allowed: true } } : rule) } } }], expectedRevisions: { [ids.rule]: read.resource.revision } }, pm)
+		const impact = await h.semantic.impact(h.projectId, opened.id, pm)
+		expect(impact.affected.map(item => item.id)).toEqual([ids.scenario])
+		expect(impact.decisionTables).toEqual({ truncated: [], changes: [expect.objectContaining({ rule: ids.rule, table: ids.table, status: 'complete', differences: [expect.objectContaining({ kind: 'output-changed', shown: ['role=guest'], before: expect.objectContaining({ shown: 'allowed=false' }), after: expect.objectContaining({ shown: 'allowed=true' }) })] })] })
+		expect(Object.hasOwn(await h.semantic.impact(h.projectId, opened.id, pm, { refs: [ids.rule] }), 'decisionTables')).toBe(false)
+	})
+
 	// F-03 (3)、(5)：近似但不合法的標記照文字存、回應附提示（D342）；像 UUID 的文字帶提示、不擋寫入（D324）。兩者都不擋 merge。
 	it('answers hints for lookalike markers and ID-like text in the write response, and neither blocks the write or the merge (acceptance 3, 5; D324, D342)', async () => {
 		const ids = { featureId: generateUuidV7() }

@@ -105,9 +105,12 @@ export function closureOf(world: ExpressionWorld, roots: Iterable<string>): Clos
 					if (list?.type?.type === 'list' && !list.type.fields.some(field => field.id === reference.target)) problems.push({ reference, reason: 'fieldMissing' })
 					break
 				}
-				case 'enumValue':
-					if (!world.enumValue(reference.target)) problems.push({ reference, reason: 'missing' })
+				case 'enumValue': {
+					// 決策表輸出直接寫的 enum 值（W-03e）也在 enum 值的表裡，但公式和 Predicate 不能引用它：只算名詞和公式的 enum 值。
+					const value = world.enumValue(reference.target)
+					if (!value || value.holder.kind === 'decisionTable') problems.push({ reference, reason: 'missing' })
 					break
+				}
 			}
 		}
 	}

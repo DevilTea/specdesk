@@ -657,17 +657,18 @@ describe('decision tables in a batch (P1-20)', () => {
 		const { engine } = await openEngine()
 		const g = await graph(engine)
 		const table = (lifecycleId: string) => ({
-			conditions: [{ name: 'phase', lifecycleId }],
-			outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
+			key: `phaseTable${lifecycleId.replaceAll(/[^a-z]/gu, '')}`,
+			inputs: [{ lifecycleId }],
+			outputs: [{ key: 'allowed', type: { type: 'enum', values: ['yes', 'no'] } }],
 			hitPolicy: 'first',
-			rules: [{ id: 'r1', then: { allowed: 'no' } }],
+			rules: [{ key: 'r1', then: { allowed: 'no' } }],
 		})
 		// 用另一個建立操作的代號代替 Lifecycle，確認換成 ID 之後才檢查格式。
 		const written = await applySemanticBatch(engine, batch([
 			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: g.b.id, statement: 'R', decisionTable: table('tmp:later') } },
 			{ op: 'create', kind: 'feature', alias: 'tmp:later', data: { title: 'L', summary: 'l' } },
 		]))
-		expect((await readSemanticNode(engine, 'rule', written.aliases['tmp:r']!))!.data.decisionTable).toMatchObject({ conditions: [{ name: 'phase', lifecycleId: written.aliases['tmp:later'] }] })
-		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'update', id: g.b1, data: { statement: 'B1', decisionTable: table('tmp:nowhere') } }], await revisionsOf(engine, g.b1))))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.alias_undefined', path: '/operations/0/data/decisionTable/conditions/0/lifecycleId' })] })
+		expect((await readSemanticNode(engine, 'rule', written.aliases['tmp:r']!))!.data.decisionTable).toMatchObject({ inputs: [{ source: { lifecycleId: written.aliases['tmp:later'] } }] })
+		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'update', id: g.b1, data: { statement: 'B1', decisionTable: table('tmp:nowhere') } }], await revisionsOf(engine, g.b1))))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.alias_undefined', path: '/operations/0/data/decisionTable/inputs/0/lifecycleId' })] })
 	})
 })

@@ -1,664 +1,580 @@
-import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
-import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { createUuidV7Generator } from '../src/domain/uuid-v7'
 import type { JsonObject } from '../src/domain/validation'
-import type { FileNativePersistence } from '../src/persistence'
-import { DECISION_TABLE_MAX_COMBINATIONS, validateDecisionTable, type DecisionTable, type DecisionTableWhen } from '../src/platform/semantic/decision-table'
+import { clearFocusedCache } from '../src/platform/derived-index/focused'
+import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
+import { blocksMerge } from '../src/platform/derived-index/validate'
 import {
-	analyzeDecisionTable,
-	checkDecisionTable,
-	NO_LIFECYCLES,
-	readDecisionTableReport,
-	type DecisionTableCombination,
-	type LifecycleDomainResolver,
-} from '../src/platform/semantic/decision-table-check'
-import { createSemanticNode, readSemanticNode, updateSemanticNode } from '../src/platform/semantic/nodes'
-import { SemanticValidationError } from '../src/platform/semantic/schema'
-import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
-import { makeStorageProject, NOTES } from './support/storage-project'
+	DECISION_TABLE_MAX_GUARDS,
+	DECISION_TABLE_MAX_INFEASIBLE,
+	DECISION_TABLE_MAX_INPUTS,
+	DECISION_TABLE_MAX_OUTPUTS,
+	DECISION_TABLE_MAX_NODES,
+	DECISION_TABLE_MAX_RULES,
+	DECISION_TABLE_MAX_WORK,
+	DECISION_TABLE_WORST_TYPES,
+	decisionTableSize,
+	validateDecisionTable,
+	type StoredDecisionTable,
+	type ValueType,
+} from '../src/platform/semantic/decision-table'
+import { compileDecisionTable } from '../src/platform/semantic/decision-table-compile'
+import { defineDecisionTable } from 'bedrock/decision'
+import { analysisFindings, checkDecisionTable, readDecisionTableReport, soloContext, type CompiledDecisionTable, type DecisionTableAnalysisView } from '../src/platform/semantic/decision-table-check'
+import { clearNameCache } from '../src/platform/semantic/names'
+import { readSemanticNodeById } from '../src/platform/semantic/reads'
+import { brief, expressionWorkspace, indexOf, refusal, refusalOf, stored, validate, write } from './support/expressions'
+import { directDependencies } from '../src/platform/semantic/expression-impact'
+import { indexWorld } from '../src/platform/semantic/index-contributors'
+import { checkRuleTable, projectLifecycle } from './support/decision-tables'
+import { keyViewOf, lifecycleIds } from './support/lifecycle-elements'
+import type { LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 
-// 驗收依據（P1-20，docs/plan/phase-1.md）：「結束條件 3 的決策表兩點；引用不存在的 Lifecycle 狀態照 D110；三種 hit policy 各有測試；
-// 超過上限的表拒絕寫入」。行為照 RFC：
-// - 11 §2（D250）寫入時拒絕表格本身的不一致：`when` 不在 domain 裡、引用不存在的條件或輸出、domain 是空的、規則 ID 重複、
-//   deny-overrides 沒有指定 deny 值、`guards[]` 引用不存在的輸出或不在輸出 domain 裡的值；引用 Lifecycle 的名稱不存在照 D110。
-// - 11 §8（D235、D241、D250）：格式；statement 照樣必填；完整性（宣告不可能的除外）、矛盾和重疊、到不了的規則、在這個 hit policy
-//   下不會生效的規則都是診斷，不擋寫入；笛卡兒積超過上限拒絕寫入；condition Rule 的 `guards[]`，發生和不發生都要有組合。
-// - 21 §2（D250）：引用 Lifecycle 的兩層解析，Lifecycle 存在但名稱不存在算目標不存在，Lifecycle 已軟刪除算已軟刪除。
-// - 結束條件 3：試作的兩張表（docs/research/2026-12-02-spikes/spike-rules/dt/）轉成 11 §8 的格式當 fixture，結果和試作的紀錄
-//   （`out/dt-*.json`）一致；git 失敗分類表拿掉 D237 的規則時找出 push 的 staleLease、refLocked 兩個缺口。
+// 驗收依據（W-03e，docs/plan/phase-1.md 的 W-03e 列；11 §8「SpecDesk 的決策表格式」「`bedrock/decision` 的決策表和 match」「檢查」，11 §2 的名稱空間）：
+// (1) SpecDesk 的決策表格式取代 P1-20 的格式；那一節的寫入時拒絕和 validate 清單（D343、D358）。
+// (2) 編譯成完全具體的 bedrock 決策表，名稱用 ID 衍生的名稱（性質測試在 decision-tables-properties.test.ts）。
+// (3) 檢查改用 bedrock（方塊代數），P1-20 的笛卡兒積檢查和組合數上限刪除（D326）：沒有界的數值欄、格點上的缺口。
+// (5) guard：每個條件事件至少一個區域產生、一個區域不產生，集合 ⊆ values 算產生、沒有交集算不產生，其他兩邊都不算（D235、D232）。
+// (6) 決策表的 `key` 進名稱空間（D324 第 4 點）。
+// (9) 數值欄的來源帶單位時，儲存格照來源的單位，不另外寫（D359）。
+// 結束條件 3 的兩張表（第 4 點）在 decision-tables-exit.test.ts；覆蓋、Impact、試算（第 7、8 點）在 decision-tables-impact.test.ts。
 
-const SPIKE_OUT = join(import.meta.dirname, '..', 'docs', 'research', '2026-12-02-spikes', 'spike-rules', 'out')
-const FIXTURES = join(import.meta.dirname, 'fixtures', 'decision-tables')
-const json = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) as T
+const cleanup: string[] = []
+afterEach(async () => {
+	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
+	clearDerivedIndexCache()
+	clearFocusedCache()
+	clearNameCache()
+})
 
-type GitFixture = { d237RuleIds: string[]; table: DecisionTable }
-type ProjectFixture = { lifecycleId: string; lifecycleStates: Record<string, string[]>; deny: { output: string; values: string[] }; table: DecisionTable }
-type SpikeResult = { total: number; infeasible: number; feasible: number; gaps: DecisionTableCombination[]; overlaps: { combo: string }[]; conflicts: { combo: string; rules: string[] }[]; unreachable: string[]; neverEffective: string[] }
+const newId = createUuidV7Generator()
+const noun = (key: string, type?: unknown) => ({ key, title: `${key} 的名稱`, definition: `${key} 的定義。`, ...(type === undefined ? {} : { type }) })
+const codes = (list: readonly { code: string; path: string }[]) => list.map(item => [item.code, item.path])
 
-const LIFECYCLE = '019ae000-0000-7000-8000-000000000002'
+/** 一個小 Workspace：角色、狀態、金額（TWD，最少 0）、重量（公斤，scale 2）、急件（boolean）。 */
+const NOUNS = [
+	{ op: 'create' as const, kind: 'noun' as const, data: noun('role', { type: 'enum', values: ['admin', 'member', 'guest'] }) },
+	{ op: 'create' as const, kind: 'noun' as const, data: noun('status', { type: 'enum', values: ['open', 'closed'] }) },
+	{ op: 'create' as const, kind: 'noun' as const, data: noun('amount', { type: 'money', currency: 'TWD', scale: 0, min: '0' }) },
+	{ op: 'create' as const, kind: 'noun' as const, data: noun('weight', { type: 'decimal', scale: 2, unit: 'kg' }) },
+	{ op: 'create' as const, kind: 'noun' as const, data: noun('urgent', { type: 'boolean' }) },
+	{ op: 'create' as const, kind: 'feature' as const, alias: 'tmp:f', data: { title: '存取', summary: '誰能做什麼。' } },
+]
 
-/**
- * 決策表引用 Lifecycle 的地方存元素 ID（member 路徑、狀態、guard 的事件，D323）。測試裡用名稱寫，{@link sid} 換成依名稱固定的 ID，
- * {@link named} 把結果裡的 ID 換回名稱比較。
- */
-const NAMES = new Map<string, string>()
-function sid(name: string): string {
-	const id = `019ae000-0000-7000-8000-${createHash('sha256').update(name).digest('hex').slice(0, 12)}`
-	NAMES.set(id, name)
-	return id
+/** 寫一條帶決策表（key 檢視）的 Rule；回傳 Rule 的 ID。 */
+async function tableRule(engine: Parameters<typeof write>[0], decisionTable: JsonObject, extra: JsonObject = {}, operations: Parameters<typeof write>[1] = NOUNS): Promise<string> {
+	const result = await write(engine, [...operations, { op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '依角色和狀態決定。', decisionTable, ...extra } }])
+	return result.aliases['tmp:r']!
 }
-function named<T>(value: T): T {
-	if (typeof value === 'string') return (NAMES.get(value) ?? value) as T
-	if (Array.isArray(value)) return value.map(named) as T
-	if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, named(item)])) as T
-	return value
-}
 
-/** 名稱寫的表（Lifecycle 條件的 `member` 寫成 `a.b`）換成存放的形狀：member 路徑、Lifecycle 條件的值和 guard 的事件換成 ID。 */
-function withIds(table: unknown): DecisionTable {
-	const source = table as DecisionTable & { conditions: (DecisionTable['conditions'][number] & { member?: string | string[] })[] }
-	const lifecycleNames = new Set(source.conditions.filter(condition => 'lifecycleId' in condition).map(condition => condition.name))
-	const when = (value: DecisionTableWhen | undefined) => value && Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, lifecycleNames.has(name) ? (Array.isArray(entry) ? entry.map(sid) : sid(entry as string)) : entry]))
+const accessTable = (rules: JsonObject[], extra: JsonObject = {}): JsonObject => ({
+	key: 'access',
+	inputs: ['role', 'status'],
+	outputs: [{ key: 'allowed', type: { type: 'boolean' } }],
+	hitPolicy: 'unique',
+	rules,
+	...extra,
+})
+
+// ---- 一張存放格式的小表（不經過批次寫入），給寫入時拒絕的單元測試用 ----
+
+const IDS = { table: newId(), role: newId(), status: newId(), allowed: newId(), reason: newId(), yes: newId(), no: newId(), r1: newId(), r2: newId(), i1: newId(), roleNoun: newId(), statusNoun: newId(), event: newId(), lifecycle: newId(), predicate: newId(), formula: newId() }
+function storedTable(patch: Partial<Record<keyof StoredDecisionTable, unknown>> = {}): Record<string, unknown> {
 	return {
-		...source,
-		conditions: source.conditions.map(condition => 'lifecycleId' in condition && typeof condition.member === 'string' ? { ...condition, member: String(condition.member).split('.').map(sid) } : condition) as DecisionTable['conditions'],
-		...(source.infeasible ? { infeasible: source.infeasible.map(item => ({ ...item, when: when(item.when)! })) } : {}),
-		rules: source.rules.map(rule => rule.when === undefined ? rule : { ...rule, when: when(rule.when) }),
-		...(source.guards ? { guards: source.guards.map(guard => ({ ...guard, event: sid(guard.event) })) } : {}),
+		id: IDS.table,
+		key: 'access',
+		inputs: [{ id: IDS.role, source: { noun: IDS.roleNoun } }, { id: IDS.status, source: { noun: IDS.statusNoun } }],
+		outputs: [{ id: IDS.allowed, key: 'allowed', type: { type: 'boolean' } }, { id: IDS.reason, key: 'reason', type: { type: 'enum', values: [{ id: IDS.yes, value: 'ok' }, { id: IDS.no, value: 'denied' }] } }],
+		hitPolicy: 'first',
+		rules: [{ id: IDS.r1, key: 'first', when: { [IDS.role]: newIdLike(1) }, then: { [IDS.allowed]: true, [IDS.reason]: IDS.yes }, why: [{ text: '管理者可以' }] }, { id: IDS.r2, key: 'rest', then: { [IDS.allowed]: false, [IDS.reason]: IDS.no } }],
+		infeasible: [{ id: IDS.i1, when: { [IDS.status]: newIdLike(2) }, why: [{ text: '不會發生' }] }],
+		...patch,
 	}
 }
-
-/** 一張小表：兩個條件、一個輸出。 */
-function small(rules: DecisionTable['rules'], extra: Partial<DecisionTable> = {}): DecisionTable {
-	return {
-		conditions: [{ name: 'role', domain: ['admin', 'member', 'guest'] }, { name: 'state', domain: ['open', 'closed'] }],
-		outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
-		hitPolicy: 'unique',
-		rules,
-		...extra,
-	}
+/** 固定的 UUIDv7（enum 值、狀態的 ID）。 */
+function newIdLike(n: number): string {
+	return `019ae000-0000-7000-8000-${String(n).padStart(12, '0')}`
 }
 
-/** 測試用的 Lifecycle 解析：`states` 是每個 member 路徑（名稱以 `.` 連接）的狀態名稱；`deleted` 時是已軟刪除。domain 是狀態的 ID。 */
-function stubLifecycles(lifecycleId: string, states: Record<string, readonly string[]>, deleted = false): LifecycleDomainResolver {
-	return (ref) => {
-		if (ref.lifecycleId !== lifecycleId) return { status: 'lifecycle_missing' }
-		const found = ref.member === undefined ? undefined : states[ref.member.map(id => NAMES.get(id) ?? id).join('.')]
-		return found ? { status: 'found', deleted, states: found.map(sid), label: (id: string) => NAMES.get(id) ?? id } : { status: 'member_missing' }
-	}
-}
+describe('the SpecDesk decision table format and write-time refusals (W-03e acceptance 1; 11 §8, D343, D358)', () => {
+	it('accepts a well-formed stored table', () => {
+		expect(validateDecisionTable(storedTable(), '')).toEqual([])
+	})
 
-const codes = (diagnostics: readonly { code: string; path: string }[]) => diagnostics.map(item => [item.code, item.path])
+	it('refuses unknown fields, missing required fields and empty inputs or outputs', () => {
+		expect(codes(validateDecisionTable({ ...storedTable(), domain: [] }, ''))).toEqual([['semantic.decision_table_invalid', '/domain']])
+		for (const field of ['id', 'key', 'inputs', 'outputs', 'hitPolicy', 'rules']) {
+			const table = storedTable()
+			delete table[field]
+			const found = codes(validateDecisionTable(table, ''))
+			expect(found).toContainEqual(['semantic.decision_table_invalid', `/${field}`])
+		}
+		expect(codes(validateDecisionTable(storedTable({ inputs: [], rules: [], infeasible: [] }), ''))).toEqual([['semantic.decision_table_invalid', '/inputs']])
+		expect(codes(validateDecisionTable(storedTable({ outputs: [], rules: [] }), ''))).toEqual([['semantic.decision_table_invalid', '/outputs']])
+	})
 
-describe('decision table format and write-time refusals (11 §2, §8, D250)', () => {
-	it('accepts a well-formed table, including Lifecycle conditions whose values it cannot check yet', () => {
-		expect(validateDecisionTable(small([{ id: 'r1', when: { role: 'admin' }, then: { allowed: 'yes' } }, { id: 'r2', then: { allowed: 'no' } }], {
-			hitPolicy: 'first',
-			infeasible: [{ when: { role: 'guest', state: 'closed' }, why: '訪客看不到關閉的項目' }],
-			guards: [{ event: sid('accessDenied'), output: 'allowed', values: ['no'] }],
-		}), '')).toEqual([])
-		const lifecycleTable = withIds({
-			conditions: [{ name: 'phase', lifecycleId: LIFECYCLE, member: 'setup' }, { name: 'single', lifecycleId: LIFECYCLE }],
-			outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
-			hitPolicy: 'deny-overrides',
-			deny: { output: 'allowed', values: ['no'] },
-			rules: [{ id: 'r1', when: { phase: ['anything', 'goes'], single: 'idle' }, then: { allowed: 'no' } }],
+	it('refuses malformed and duplicate element IDs, malformed keys and duplicate output or rule keys ignoring case', () => {
+		expect(codes(validateDecisionTable(storedTable({ inputs: [{ id: 'col', source: { noun: IDS.roleNoun } }] , rules: [], infeasible: [] }), ''))).toEqual([['semantic.decision_table_invalid', '/inputs/0/id']])
+		expect(codes(validateDecisionTable(storedTable({ id: IDS.role }), ''))).toEqual([['semantic.decision_table_invalid', '/inputs/0/id']])
+		expect(codes(validateDecisionTable(storedTable({ key: 'Access' }), ''))).toEqual([['semantic.decision_table_invalid', '/key']])
+		const outputs = storedTable().outputs as JsonObject[]
+		expect(codes(validateDecisionTable(storedTable({ outputs: [outputs[0], { ...outputs[1], key: 'aLLOWED' }] }), ''))).toEqual([['semantic.decision_table_invalid', '/outputs/1/key']])
+		const rules = storedTable().rules as JsonObject[]
+		expect(codes(validateDecisionTable(storedTable({ rules: [rules[0], { ...rules[1], key: 'fIRST' }] }), ''))).toEqual([['semantic.decision_table_invalid', '/rules/1/key']])
+	})
+
+	it('refuses a source that is not one of the four kinds, two columns on the same source, and references that are not IDs', () => {
+		expect(codes(validateDecisionTable(storedTable({ inputs: [{ id: IDS.role, source: { domain: ['a'] } }, { id: IDS.status, source: { noun: IDS.statusNoun } }], rules: [], infeasible: [] }), ''))).toEqual([['semantic.decision_table_invalid', '/inputs/0/source']])
+		expect(codes(validateDecisionTable(storedTable({ inputs: [{ id: IDS.role, source: { noun: IDS.roleNoun } }, { id: IDS.status, source: { noun: IDS.roleNoun } }], rules: [], infeasible: [] }), ''))).toEqual([['semantic.decision_table_invalid', '/inputs/1/source']])
+		expect(codes(validateDecisionTable(storedTable({ inputs: [{ id: IDS.role, source: { noun: 'role' } }], rules: [], infeasible: [] }), ''))).toEqual([['semantic.decision_table_invalid', '/inputs/0/source/noun']])
+		// Lifecycle 欄：member 路徑是 member ID，儲存格只能寫狀態 ID（D323）。
+		const lifecycle = [{ id: IDS.role, source: { lifecycleId: IDS.lifecycle, member: ['setup'] } }]
+		expect(codes(validateDecisionTable(storedTable({ inputs: lifecycle, rules: [], infeasible: [] }), ''))).toEqual([['semantic.decision_table_invalid', '/inputs/0/source/member']])
+		expect(codes(validateDecisionTable(storedTable({ inputs: [{ id: IDS.role, source: { lifecycleId: IDS.lifecycle } }], rules: [{ id: IDS.r1, key: 'a', when: { [IDS.role]: 'configuring' }, then: { [IDS.allowed]: true, [IDS.reason]: IDS.yes } }], infeasible: [] }), ''))).toEqual([['semantic.decision_table_invalid', '/rules/0/when/' + IDS.role]])
+	})
+
+	it('refuses when keys that are not columns, then keys that are not outputs or that leave an output out, and an empty infeasible why', () => {
+		const when = storedTable({ rules: [{ id: IDS.r1, key: 'a', when: { [newIdLike(9)]: true }, then: { [IDS.allowed]: true, [IDS.reason]: IDS.yes, [newIdLike(8)]: true } }, { id: IDS.r2, key: 'b', then: { [IDS.allowed]: false } }] })
+		expect(codes(validateDecisionTable(when, ''))).toEqual([
+			['semantic.decision_table_invalid', `/rules/0/when/${newIdLike(9)}`],
+			['semantic.decision_table_invalid', `/rules/0/then/${newIdLike(8)}`],
+			['semantic.decision_table_invalid', `/rules/1/then/${IDS.reason}`],
+		])
+		expect(codes(validateDecisionTable(storedTable({ infeasible: [{ id: IDS.i1, when: {}, why: [] }] }), '')).map(([code, path]) => [code!.startsWith('semantic.') ? 'refused' : code, path])).toEqual([['refused', '/infeasible/0/why']])
+		expect(codes(validateDecisionTable(storedTable({ infeasible: [{ id: IDS.i1, when: {} }] }), ''))).toEqual([['semantic.required', '/infeasible/0/why']])
+	})
+
+	it('refuses wrong intervals: two lower or two upper bounds, no bound, a lower bound above the upper bound, an empty union, a nested union', () => {
+		const cell = (value: unknown) => codes(validateDecisionTable(storedTable({ rules: [{ id: IDS.r1, key: 'a', when: { [IDS.role]: value }, then: { [IDS.allowed]: true, [IDS.reason]: IDS.yes } }], infeasible: [] }), ''))
+		const at = `/rules/0/when/${IDS.role}`
+		expect(cell({ gt: '1', gte: '2' })).toEqual([['semantic.decision_table_invalid', at]])
+		expect(cell({ lt: '1', lte: '2' })).toEqual([['semantic.decision_table_invalid', at]])
+		expect(cell({})).toEqual([['semantic.decision_table_invalid', at]])
+		expect(cell({ gte: '10', lt: '9.5' })).toEqual([['semantic.decision_table_invalid', at]])
+		expect(cell([])).toEqual([['semantic.decision_table_invalid', at]])
+		expect(cell([['1']])).toEqual([['semantic.decision_table_invalid', `${at}/0`]])
+		expect(cell({ gte: 'ten' })).toEqual([['semantic.decision_table_invalid', `${at}/gte`]])
+		// 空的區間（下界等於上界、開區間）和範圍外的值可以寫：那個條件只是永遠不成立（11 §8）。
+		expect(cell({ gte: '3', lt: '3' })).toEqual([])
+		expect(cell(['1.50', { gt: '-5' }])).toEqual([])
+	})
+
+	it('refuses a wrong hit policy, deny-overrides without deny, deny on another policy, and deny or guards naming an output the table does not have', () => {
+		expect(codes(validateDecisionTable(storedTable({ hitPolicy: 'collect' }), ''))).toEqual([['semantic.decision_table_invalid', '/hitPolicy']])
+		expect(codes(validateDecisionTable(storedTable({ hitPolicy: 'deny-overrides' }), ''))).toEqual([['semantic.decision_table_invalid', '/deny']])
+		expect(codes(validateDecisionTable(storedTable({ deny: { output: IDS.allowed, values: [false] } }), ''))).toEqual([['semantic.decision_table_invalid', '/deny']])
+		expect(codes(validateDecisionTable(storedTable({ hitPolicy: 'deny-overrides', deny: { output: newIdLike(5), values: [false] } }), ''))).toEqual([['semantic.decision_table_invalid', '/deny/output']])
+		expect(codes(validateDecisionTable(storedTable({ guards: [{ event: 'denied', output: newIdLike(5), values: [true] }] }), ''))).toEqual([
+			['semantic.decision_table_invalid', '/guards/0/output'],
+			['semantic.decision_table_invalid', '/guards/0/event'],
+		])
+		expect(codes(validateDecisionTable(storedTable({ guards: [{ event: IDS.event, output: IDS.allowed, values: [] }] }), ''))).toEqual([['semantic.decision_table_invalid', '/guards/0/values']])
+	})
+
+	it('refuses values that do not fit a type visible in the Rule: inline output types, and columns on a predicate or formula of the same Rule', () => {
+		expect(codes(validateDecisionTable(storedTable({ rules: [{ id: IDS.r1, key: 'a', then: { [IDS.allowed]: 'yes', [IDS.reason]: newIdLike(7) } }] }), ''))).toEqual([
+			['semantic.decision_table_invalid', `/rules/0/then/${IDS.allowed}`],
+			['semantic.decision_table_invalid', `/rules/0/then/${IDS.reason}`],
+		])
+		// 數值輸出：值在型別的格點和範圍裡（11 §8〔推得：D241、D250〕）。
+		const numeric = storedTable({ outputs: [{ id: IDS.allowed, key: 'fee', type: { type: 'integer', min: '0', max: '100' } }], rules: [{ id: IDS.r1, key: 'a', then: { [IDS.allowed]: '101' } }, { id: IDS.r2, key: 'b', then: { [IDS.allowed]: '1.5' } }], hitPolicy: 'deny-overrides', deny: { output: IDS.allowed, values: ['-1'] }, guards: [{ event: IDS.event, output: IDS.allowed, values: ['100.0'] }] })
+		expect(codes(validateDecisionTable(numeric, ''))).toEqual([
+			['semantic.decision_table_invalid', '/deny/values/0'],
+			['semantic.decision_table_invalid', `/rules/0/then/${IDS.allowed}`],
+			['semantic.decision_table_invalid', `/rules/1/then/${IDS.allowed}`],
+		])
+		const local = new Map([[IDS.predicate, { type: 'boolean' as const }], [IDS.formula, { type: 'decimal' as const, scale: 1 }]])
+		const columns = [{ id: IDS.role, source: { predicate: IDS.predicate } }, { id: IDS.status, source: { formula: IDS.formula } }]
+		expect(codes(validateDecisionTable(storedTable({ inputs: columns, rules: [{ id: IDS.r1, key: 'a', when: { [IDS.role]: '1', [IDS.status]: [{ gte: '0.25' }, true] }, then: { [IDS.allowed]: true, [IDS.reason]: IDS.yes } }], infeasible: [] }), '', local))).toEqual([
+			['semantic.decision_table_invalid', `/rules/0/when/${IDS.role}`],
+			['semantic.decision_table_invalid', `/rules/0/when/${IDS.status}/0/gte`],
+			['semantic.decision_table_invalid', `/rules/0/when/${IDS.status}/1`],
+		])
+	})
+
+	it('limits the whole table so that every table that passes compiles and defines, even with the largest column and output types (11 §8〔推得：D250、D343〕)', () => {
+		const many = <T>(count: number, make: (index: number) => T): T[] => Array.from({ length: count }, (_, index) => make(index))
+		const enumType = (count: number): ValueType => ({ type: 'enum', values: many(count, index => ({ id: newId(), value: `v${index}` })) as never })
+		/** 64 個 enum 欄、64 個 enum 輸出（每個 1,000 個值，最壞的型別）、1,000 條規則，每條規則寫滿輸出；`cells` 決定每格寫什麼。 */
+		const build = (cells: (rule: number, column: number, type: ValueType) => unknown) => {
+			const columns = many(DECISION_TABLE_MAX_INPUTS, () => newId()).map(id => ({ id, type: enumType(1_000) }))
+			const outputs = many(DECISION_TABLE_MAX_OUTPUTS, () => newId()).map(id => ({ id, type: enumType(1_000) }))
+			const value = (type: ValueType, index: number) => (type as unknown as { values: { id: string }[] }).values[index % 1_000]!.id
+			const table = {
+				id: newId(),
+				key: 'huge',
+				inputs: columns.map(column => ({ id: column.id, source: { noun: newId() } })),
+				outputs: outputs.map((output, index) => ({ id: output.id, key: `o${index}`, type: { noun: newId() } })),
+				hitPolicy: 'first',
+				rules: many(DECISION_TABLE_MAX_RULES, () => newId()).map((id, rule) => {
+					const when: Record<string, unknown> = {}
+					for (const [index, column] of columns.entries()) {
+						const cell = cells(rule, index, column.type)
+						if (cell !== undefined) when[column.id] = cell
+					}
+					return { id, key: `r${rule}`, when, then: Object.fromEntries(outputs.map(output => [output.id, value(output.type, rule)])) }
+				}),
+			}
+			return { table, columns, outputs, value }
+		}
+		const define = (built: ReturnType<typeof build>) => defineDecisionTable(compileDecisionTable(built.table as unknown as StoredDecisionTable, built.columns, built.outputs))
+		// review 的反例：64 欄 × 1,000 條規則 × 每格 5 個值的聯集。bedrock 檢查的工作量用完，以前寫得進去、validate 報成編譯器的錯誤。
+		const five = build((rule, column, type) => many(5, index => (type as unknown as { values: { id: string }[] }).values[(rule + index) % 1_000]!.id))
+		expect(define(five)).toMatchObject({ valid: false, status: 'unverified' })
+		expect(codes(validateDecisionTable(five.table, ''))).toEqual([['semantic.decision_table_too_large', '']])
+		// 上限邊界上的表：每格寫 2 個值的聯集，一格一格加，加到再加一個值就超過工作量的上限。
+		let budget = DECISION_TABLE_MAX_WORK - decisionTableSize(build(() => undefined).table).work
+		const filled = build((rule, column, type) => {
+			const count = Math.min(2, Math.floor(budget / 34))
+			if (count === 0) return undefined
+			budget -= count * 34
+			return many(count, index => (type as unknown as { values: { id: string }[] }).values[(rule + index) % 1_000]!.id)
 		})
-		expect(validateDecisionTable(lifecycleTable, '')).toEqual([])
-		// 引用 Lifecycle 的地方存元素 ID（D323）：名稱、不是 ID 陣列的 member 路徑在寫入時拒絕；是不是那台 FSM 的狀態照 D110 寫入時不查。
-		expect(codes(validateDecisionTable({ ...lifecycleTable, conditions: [{ name: 'phase', lifecycleId: LIFECYCLE, member: 'setup' }, { name: 'single', lifecycleId: LIFECYCLE }], rules: [{ id: 'r1', when: { phase: ['anything'], single: 'idle' }, then: { allowed: 'no' } }] } as unknown as DecisionTable, ''))).toEqual([
-			['semantic.invalid_value', '/conditions/0/member'],
-			['semantic.invalid_id', '/rules/0/when/phase/0'],
-			['semantic.invalid_id', '/rules/0/when/single'],
-		])
-		expect(codes(validateDecisionTable(small([{ id: 'r', then: { allowed: 'no' } }], { guards: [{ event: 'accessDenied', output: 'allowed', values: ['no'] }] }), ''))).toEqual([['semantic.invalid_id', '/guards/0/event']])
-	})
-
-	it('refuses when-values outside the domain, unknown conditions and outputs, empty domains, duplicate rule IDs', () => {
-		expect(codes(validateDecisionTable(small([
-			{ id: 'r1', when: { role: 'owner', state: ['open', 'archived'] }, then: { allowed: 'maybe' } },
-			{ id: 'r1', when: { colour: 'red' }, then: { allowed: 'yes', reason: 'x' } },
-		], { infeasible: [{ when: { state: 'gone' }, why: 'x' }] }), ''))).toEqual([
-			['semantic.decision_table_value_outside_domain', '/infeasible/0/when/state'],
-			['semantic.decision_table_value_outside_domain', '/rules/0/when/role'],
-			['semantic.decision_table_value_outside_domain', '/rules/0/when/state/1'],
-			['semantic.decision_table_value_outside_domain', '/rules/0/then/allowed'],
-			['semantic.decision_table_duplicate_rule_id', '/rules/1/id'],
-			['semantic.decision_table_unknown_condition', '/rules/1/when/colour'],
-			['semantic.decision_table_unknown_output', '/rules/1/then/reason'],
-		])
-		expect(codes(validateDecisionTable({ conditions: [{ name: 'a', domain: [] }], outputs: [{ name: 'o', domain: [] }], hitPolicy: 'unique', rules: [] }, ''))).toEqual([
-			['semantic.decision_table_empty_domain', '/conditions/0/domain'],
-			['semantic.decision_table_empty_domain', '/outputs/0/domain'],
-		])
-		// 每條規則決定每個輸出；名稱、domain 的值不重複。
-		expect(codes(validateDecisionTable({
-			conditions: [{ name: 'a', domain: ['x', 'x'] }, { name: 'a', domain: ['y'] }],
-			outputs: [{ name: 'o', domain: ['1'] }, { name: 'p', domain: ['2'] }],
-			hitPolicy: 'unique',
-			rules: [{ id: 'r1', then: { o: '1' } }],
-		}, ''))).toEqual([
-			['semantic.decision_table_duplicate_value', '/conditions/0/domain/1'],
-			['semantic.decision_table_duplicate_name', '/conditions/1/name'],
-			['semantic.decision_table_missing_output', '/rules/0/then/p'],
-		])
-	})
-
-	it('refuses deny-overrides without deny values, and deny on another hit policy', () => {
-		expect(codes(validateDecisionTable(small([], { hitPolicy: 'deny-overrides' }), ''))).toEqual([['semantic.decision_table_missing_deny', '/deny']])
-		expect(codes(validateDecisionTable(small([], { hitPolicy: 'deny-overrides', deny: { output: 'verdict', values: ['no'] } }), ''))).toEqual([['semantic.decision_table_unknown_output', '/deny/output']])
-		expect(codes(validateDecisionTable(small([], { hitPolicy: 'deny-overrides', deny: { output: 'allowed', values: ['never'] } }), ''))).toEqual([['semantic.decision_table_value_outside_domain', '/deny/values/0']])
-		expect(codes(validateDecisionTable(small([], { hitPolicy: 'first', deny: { output: 'allowed', values: ['no'] } }), ''))).toEqual([['semantic.invalid_value', '/deny']])
-		expect(codes(validateDecisionTable(small([], { hitPolicy: 'collect' as never }), ''))).toEqual([['semantic.invalid_value', '/hitPolicy']])
-	})
-
-	it('refuses guards that name a missing output or a value outside its domain', () => {
-		expect(codes(validateDecisionTable(small([], { guards: [{ event: sid('denied'), output: 'verdict', values: ['no'] }, { event: sid('denied'), output: 'allowed', values: ['no', 'never'] }, { event: '', output: 'allowed', values: [] }] }), ''))).toEqual([
-			['semantic.decision_table_guard_unknown_output', '/guards/0/output'],
-			['semantic.decision_table_guard_value_outside_domain', '/guards/1/values/1'],
-			['semantic.required', '/guards/2/values'],
-			['semantic.required', '/guards/2/event'],
-		])
-	})
-
-	it('refuses a table whose own conditions make more combinations than the cap; Lifecycle conditions do not count at write time', () => {
-		const values = (count: number) => Array.from({ length: count }, (_, index) => `v${index}`)
-		const at = (first: number, second: number) => ({ conditions: [{ name: 'a', domain: values(first) }, { name: 'b', domain: values(second) }], outputs: [{ name: 'o', domain: ['x'] }], hitPolicy: 'first', rules: [{ id: 'r', then: { o: 'x' } }] })
-		expect(DECISION_TABLE_MAX_COMBINATIONS).toBe(10_000)
-		expect(validateDecisionTable(at(100, 100), '')).toEqual([])
-		expect(codes(validateDecisionTable(at(101, 100), ''))).toEqual([['semantic.decision_table_too_large', '/conditions']])
-		const withLifecycle = { ...at(100, 100), conditions: [...at(100, 100).conditions, { name: 'phase', lifecycleId: LIFECYCLE, member: [sid('setup')] }] }
-		expect(validateDecisionTable(withLifecycle, '')).toEqual([])
-	})
-
-	it('refuses malformed parts: unknown fields, a domain on a Lifecycle condition, a bad lifecycleId, empty value lists, missing why', () => {
-		expect(codes(validateDecisionTable({
-			conditions: [{ name: 'phase', lifecycleId: 'project', domain: ['a'] }],
-			outputs: [{ name: 'o', domain: ['x'] }],
-			hitPolicy: 'unique',
-			infeasible: [{ when: {} }],
-			rules: [{ id: 'r', when: { phase: [] }, then: { o: 'x' }, source: '23 §5' }],
-			title: 'x',
-		}, '/rules/0/decisionTable'))).toEqual([
-			['semantic.unknown_field', '/rules/0/decisionTable/title'],
-			['semantic.unknown_field', '/rules/0/decisionTable/conditions/0/domain'],
-			['semantic.invalid_id', '/rules/0/decisionTable/conditions/0/lifecycleId'],
-			['semantic.required', '/rules/0/decisionTable/infeasible/0/why'],
-			['semantic.unknown_field', '/rules/0/decisionTable/rules/0/source'],
-			['semantic.invalid_value', '/rules/0/decisionTable/rules/0/when/phase'],
-		])
-	})
-})
-
-describe('decision table checker: hit policies (11 §8, D235, D241)', () => {
-	const analyze = (table: DecisionTable) => analyzeDecisionTable(table, new Map(table.conditions.map(condition => [condition.name, 'domain' in condition ? condition.domain : []])))
-
-	it('unique: reports gaps, consistent overlaps, contradictions and rules that match only infeasible combinations', () => {
-		const result = analyze(small([
-			{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } },
-			{ id: 'open', when: { state: 'open' }, then: { allowed: 'yes' } },
-			{ id: 'member-closed', when: { role: 'member', state: 'closed' }, then: { allowed: 'no' } },
-			{ id: 'admin-closed', when: { role: 'admin', state: 'closed' }, then: { allowed: 'no' } },
-			{ id: 'guest-closed', when: { role: 'guest', state: 'closed' }, then: { allowed: 'no' } },
-		], { infeasible: [{ when: { role: 'guest', state: 'closed' }, why: '訪客看不到關閉的項目' }] }))
-		expect(result.combinations).toEqual({ total: 6, infeasible: 1, feasible: 5 })
-		expect(result.gaps).toEqual([])
-		expect(result.overlaps).toEqual([{ rules: ['admin', 'open'], combinations: [{ role: 'admin', state: 'open' }] }])
-		expect(result.contradictions).toEqual([{ rules: ['admin', 'admin-closed'], combinations: [{ role: 'admin', state: 'closed' }] }])
-		expect(result.unreachable).toEqual(['guest-closed'])
-		expect(result.ineffective).toEqual([])
-		// 拿掉 member-closed：member × closed 沒有答案。
-		expect(analyze(small([{ id: 'open', when: { state: 'open' }, then: { allowed: 'yes' } }, { id: 'admin', when: { role: 'admin' }, then: { allowed: 'no' } }])).gaps).toEqual([{ role: 'member', state: 'closed' }, { role: 'guest', state: 'closed' }])
-	})
-
-	it('first: overlaps are how the policy works; a rule always behind earlier ones never takes effect', () => {
-		const result = analyze(small([
-			{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } },
-			{ id: 'closed', when: { state: 'closed' }, then: { allowed: 'no' } },
-			{ id: 'admin-closed', when: { role: 'admin', state: 'closed' }, then: { allowed: 'no' } },
-			{ id: 'fallback', then: { allowed: 'yes' } },
-		], { hitPolicy: 'first' }))
-		expect(result.gaps).toEqual([])
-		expect(result.overlaps).toEqual([])
-		expect(result.contradictions).toEqual([])
-		expect(result.unreachable).toEqual([])
-		expect(result.ineffective).toEqual(['admin-closed'])
-		// 同一張表在 unique 下：矛盾、重疊都列出來，也沒有不會生效的規則（命中的規則都決定結果）。
-		const unique = analyze(small([
-			{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } },
-			{ id: 'closed', when: { state: 'closed' }, then: { allowed: 'no' } },
-		]))
-		expect(unique.contradictions).toEqual([{ rules: ['admin', 'closed'], combinations: [{ role: 'admin', state: 'closed' }] }])
-		expect(unique.gaps).toEqual([{ role: 'member', state: 'open' }, { role: 'guest', state: 'open' }])
-		expect(unique.ineffective).toEqual([])
-	})
-
-	it('deny-overrides: deny rules win without a contradiction; disagreeing deny rules contradict; overridden rules never take effect', () => {
-		const table: DecisionTable = {
-			conditions: [{ name: 'role', domain: ['admin', 'member'] }, { name: 'state', domain: ['open', 'closed', 'archived'] }],
-			outputs: [{ name: 'allowed', domain: ['yes', 'no'] }, { name: 'reason', domain: ['ok', 'closed', 'archived'] }],
-			hitPolicy: 'deny-overrides',
-			deny: { output: 'allowed', values: ['no'] },
-			rules: [
-				{ id: 'everyone', then: { allowed: 'yes', reason: 'ok' } },
-				{ id: 'closed', when: { state: ['closed', 'archived'] }, then: { allowed: 'no', reason: 'closed' } },
-				{ id: 'archived', when: { state: 'archived' }, then: { allowed: 'no', reason: 'archived' } },
-				{ id: 'admin-archived', when: { role: 'admin', state: 'archived' }, then: { allowed: 'yes', reason: 'ok' } },
-			],
-		}
-		const result = analyze(table)
-		expect(result.gaps).toEqual([])
-		expect(result.overlaps).toEqual([])
-		// closed、archived 兩條 deny 規則在 archived 的理由不同；everyone 被 deny 蓋過不算矛盾。
-		expect(result.contradictions).toEqual([{ rules: ['closed', 'archived'], combinations: [{ role: 'admin', state: 'archived' }, { role: 'member', state: 'archived' }] }])
-		expect(result.ineffective).toEqual(['admin-archived'])
-		expect(result.unreachable).toEqual([])
-	})
-
-	it('turns the analysis into advisory findings with paths under the table, and caps long lists', async () => {
-		const check = await checkDecisionTable(small([
-			{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } },
-			{ id: 'admin-again', when: { role: 'admin', state: 'open' }, then: { allowed: 'yes' } },
-			{ id: 'admin-closed', when: { role: 'admin', state: 'closed' }, then: { allowed: 'no' } },
-		], { infeasible: [{ when: { role: 'guest' }, why: '訪客不能操作' }] }), NO_LIFECYCLES, '/decisionTable')
-		expect(check.findings.map(item => [item.level, item.code, item.path])).toEqual([
-			['advisory', 'decision_table.gap', '/decisionTable/rules'],
-			['advisory', 'decision_table.gap', '/decisionTable/rules'],
-			['advisory', 'decision_table.overlap', '/decisionTable/rules/0'],
-			['advisory', 'decision_table.contradiction', '/decisionTable/rules/0'],
-		])
-		expect(check.findings[0]!.message).toContain('role=member, state=open')
-		const wide = small([], { conditions: [{ name: 'a', domain: Array.from({ length: 150 }, (_, index) => `v${index}`) }] })
-		const findings = (await checkDecisionTable(wide)).findings
-		expect(findings.filter(item => item.code === 'decision_table.gap')).toHaveLength(100)
-		expect(findings.at(-1)).toMatchObject({ code: 'decision_table.more_findings', message: expect.stringContaining('50 more decision_table.gap') })
-	})
-})
-
-describe('condition Rule guards (11 §8, D232, D235)', () => {
-	const guarded = (rules: DecisionTable['rules'], hitPolicy: DecisionTable['hitPolicy'] = 'first') => small(rules, { hitPolicy, guards: [{ event: 'accessDenied', output: 'allowed', values: ['no'] }] })
-
-	it('passes when some combination produces the conditional event and some does not', async () => {
-		const check = await checkDecisionTable(guarded([{ id: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }, { id: 'rest', then: { allowed: 'yes' } }]))
-		expect(check.analysis!.guards).toEqual([{ index: 0, event: 'accessDenied', occurs: 2, absent: 4, undetermined: 0 }])
-		expect(check.findings).toEqual([])
-	})
-
-	it('reports an event that never happens and one that always happens', async () => {
-		expect(codes((await checkDecisionTable(guarded([{ id: 'all', then: { allowed: 'yes' } }]))).findings)).toEqual([['decision_table.guard_never_occurs', '/guards/0']])
-		expect(codes((await checkDecisionTable(guarded([{ id: 'all', then: { allowed: 'no' } }]))).findings)).toEqual([['decision_table.guard_always_occurs', '/guards/0']])
-	})
-
-	it('counts neither side for gaps and for combinations where the deciding rules disagree', async () => {
-		const check = await checkDecisionTable(guarded([
-			{ id: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } },
-			{ id: 'open', when: { state: 'open' }, then: { allowed: 'yes' } },
-		], 'unique'))
-		// guest × open：兩條規則矛盾，不算發生也不算不發生；member、admin × closed 是缺口。
-		expect(check.analysis!.guards).toEqual([{ index: 0, event: 'accessDenied', occurs: 1, absent: 2, undetermined: 1 }])
-		expect(check.findings.filter(item => item.code.startsWith('decision_table.guard'))).toEqual([])
-	})
-})
-
-describe('conditions that name a Lifecycle (11 §2, §8, 21 §2, D110)', () => {
-	const table: DecisionTable = withIds({
-		conditions: [{ name: 'op', domain: ['read', 'write'] }, { name: 'setup', lifecycleId: LIFECYCLE, member: 'setup' }],
-		outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
-		hitPolicy: 'unique',
-		infeasible: [{ when: { setup: 'gone' }, why: '已經沒有這個狀態' }],
-		rules: [
-			{ id: 'read', when: { op: 'read' }, then: { allowed: 'yes' } },
-			{ id: 'write-normal', when: { op: 'write', setup: ['normal', 'renamed'] }, then: { allowed: 'yes' } },
-		],
-	})
-
-	it('takes the domain from the Lifecycle member and reports names that do not exist as missing targets', async () => {
-		const check = await checkDecisionTable(table, stubLifecycles(LIFECYCLE, { setup: ['configuring', 'normal'] }))
-		expect(check.findings.map(item => [item.level, item.code, item.path])).toEqual([
-			['missing_target', 'decision_table.state_missing', '/infeasible/0/when/setup'],
-			['missing_target', 'decision_table.state_missing', '/rules/1/when/setup/1'],
-			['advisory', 'decision_table.gap', '/rules'],
-		])
-		expect(named(check.analysis!.gaps)).toEqual([{ op: 'write', setup: 'configuring' }])
-		// 訊息裡的狀態顯示 key（解析器的 label）。
-		expect(check.findings.find(item => item.code === 'decision_table.gap')!.message).toContain('setup=configuring')
-	})
-
-	it('reports a missing Lifecycle or member as a missing target and skips the analysis; a deleted Lifecycle only warns', async () => {
-		// Lifecycle 不存在和 member 不存在各有自己的代碼，等級一樣是 missing_target（D110；P1-04 review）。
-		for (const [resolve, code] of [[NO_LIFECYCLES, 'decision_table.lifecycle_missing'], [stubLifecycles(LIFECYCLE, { other: ['a'] }), 'decision_table.member_missing']] as const) {
-			const check = await checkDecisionTable(table, resolve)
-			expect(check.findings.map(item => [item.level, item.code, item.path])).toEqual([['missing_target', code, '/conditions/1']])
-			expect(check.analysis).toBeUndefined()
-		}
-		const deleted = await checkDecisionTable(table, stubLifecycles(LIFECYCLE, { setup: ['configuring', 'normal', 'renamed', 'gone'] }, true))
-		expect(deleted.findings.map(item => [item.level, item.code])).toEqual([['deleted_target', 'decision_table.lifecycle_deleted'], ['advisory', 'decision_table.gap']])
-		expect(deleted.analysis!.combinations).toEqual({ total: 8, infeasible: 2, feasible: 6 })
-	})
-
-	it('reports "check not done" when the Lifecycle states push the combinations over the cap', async () => {
-		const wide: DecisionTable = { ...table, conditions: [{ name: 'op', domain: Array.from({ length: 5_001 }, (_, index) => `op${index}`) }, table.conditions[1]!], infeasible: [], rules: [{ id: 'r', then: { allowed: 'yes' } }] }
-		expect(validateDecisionTable(wide, '')).toEqual([])
-		const check = await checkDecisionTable(wide, stubLifecycles(LIFECYCLE, { setup: ['configuring', 'normal'] }))
-		expect(check.findings.map(item => [item.level, item.code, item.path])).toEqual([['advisory', 'decision_table.check_incomplete', '/conditions']])
-		expect(check.analysis).toBeUndefined()
-	})
-})
-
-describe('spike tables as fixtures (exit condition 3)', () => {
-	it('git failure table: without the D237 rules the checker finds the push staleLease and refLocked gaps, as the spike recorded', async () => {
-		const raw = json<GitFixture>(join(FIXTURES, 'git-failure.json'))
-		const fixture = { ...raw, table: withIds(raw.table) }
-		expect(validateDecisionTable(fixture.table, '')).toEqual([])
-		const spike = json<SpikeResult>(join(SPIKE_OUT, 'dt-git-failure.json'))
-		const withoutD237: DecisionTable = { ...fixture.table, rules: fixture.table.rules.filter(rule => !fixture.d237RuleIds.includes(rule.id)) }
-		const before = (await checkDecisionTable(withoutD237)).analysis!
-		expect(before.combinations).toEqual({ total: spike.total, infeasible: spike.infeasible, feasible: spike.feasible })
-		expect(before.gaps).toEqual(spike.gaps)
-		expect(before.gaps).toEqual([{ gitOp: 'push', signal: 'staleLease' }, { gitOp: 'push', signal: 'refLocked' }])
-		expect(before.contradictions.flatMap(group => group.combinations.map(combination => [combination, group.rules]))).toEqual(spike.conflicts.map(conflict => [
-			Object.fromEntries(conflict.combo.split(' ').map(part => part.split('='))),
-			conflict.rules.map(rule => rule.split('→')[0]),
-		]))
-		expect([before.overlaps, before.unreachable, before.ineffective]).toEqual([spike.overlaps, spike.unreachable, spike.neverEffective])
-		// 加上 D237 的規則：沒有缺口，只剩試作就有的 R8、R9 矛盾。
-		const full = await checkDecisionTable(fixture.table)
-		expect(full.analysis!.gaps).toEqual([])
-		expect(codes(full.findings)).toEqual([['decision_table.contradiction', '/rules/9']])
-		// 當成條件事件 credentialsFailed 的 condition Rule：發生和不發生都有組合。
-		expect(named(full.analysis!.guards)).toEqual([{ index: 0, event: 'credentialsFailed', occurs: 8, absent: 9, undetermined: 0 }])
-	})
-
-	it('project state × operation table: the unanswered combinations match the spike under unique and deny-overrides', async () => {
-		const raw = json<ProjectFixture>(join(FIXTURES, 'project-state-ops.json'))
-		const fixture = { ...raw, table: withIds(raw.table) }
-		expect(validateDecisionTable(fixture.table, '')).toEqual([])
-		const resolve = stubLifecycles(fixture.lifecycleId, fixture.lifecycleStates)
-		const unique = (await checkDecisionTable(fixture.table, resolve)).analysis!
-		const spikeUnique = json<SpikeResult>(join(SPIKE_OUT, 'dt-project-unique.json'))
-		expect(unique.combinations).toEqual({ total: spikeUnique.total, infeasible: spikeUnique.infeasible, feasible: spikeUnique.feasible })
-		expect(named(unique.gaps)).toEqual(spikeUnique.gaps)
-		expect(unique.gaps).toHaveLength(19)
-		expect(unique.overlaps.flatMap(group => group.combinations)).toHaveLength(spikeUnique.overlaps.length)
-		expect(unique.contradictions.flatMap(group => group.combinations)).toHaveLength(spikeUnique.conflicts.length)
-		expect([unique.unreachable, unique.ineffective]).toEqual([spikeUnique.unreachable, spikeUnique.neverEffective])
-
-		const denyTable: DecisionTable = { ...fixture.table, hitPolicy: 'deny-overrides', deny: fixture.deny }
-		expect(validateDecisionTable(denyTable, '')).toEqual([])
-		const deny = (await checkDecisionTable(denyTable, resolve)).analysis!
-		const spikeDeny = json<SpikeResult>(join(SPIKE_OUT, 'dt-project-deny-overrides.json'))
-		expect(named(deny.gaps)).toEqual(spikeDeny.gaps)
-		expect([deny.unreachable, deny.ineffective]).toEqual([spikeDeny.unreachable, spikeDeny.neverEffective])
-		// 只有一個輸出：deny 規則一律勝出，沒有矛盾，重疊也不是 deny-overrides 的問題。
-		expect([deny.contradictions, deny.overlaps]).toEqual([[], []])
-	})
-
-	it('project table: a state the Lifecycle no longer has leaves missing targets (spike guard-demo; with IDs a rename keeps the ID, D323)', async () => {
-		const raw = json<ProjectFixture>(join(FIXTURES, 'project-state-ops.json'))
-		const fixture = { ...raw, table: withIds(raw.table) }
-		const renamed = stubLifecycles(fixture.lifecycleId, { ...fixture.lifecycleStates, cred: ['valid', 'credentialFailed'] })
-		const findings = (await checkDecisionTable(fixture.table, renamed)).findings.filter(item => item.level === 'missing_target')
-		// 試作記錄規則裡有 11 處；infeasible 裡的 cred=failed 也是同一個名稱。
-		expect(findings.filter(item => item.path.startsWith('/rules/'))).toHaveLength(11)
-		expect(findings.filter(item => item.path.startsWith('/infeasible/')).map(item => item.path)).toEqual(['/infeasible/0/when/cred'])
-	})
-})
-
-describe('decision tables on stored Rules (P1-01 write and read paths)', () => {
-	const cleanup: string[] = []
-	afterEach(async () => {
-		await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
-	})
-
-	async function openEngine(): Promise<FileNativePersistence> {
-		const project = await makeStorageProject(cleanup)
-		return project.open(project.repo, { collections: [...PRODUCT_RESOURCE_COLLECTIONS, NOTES] })
-	}
-
-	async function refusal(promise: Promise<unknown>): Promise<SemanticValidationError> {
-		try {
-			await promise
-		}
-		catch (error) {
-			if (error instanceof SemanticValidationError) return error
-			throw error
-		}
-		throw new Error('expected a SemanticValidationError')
-	}
-
-	const gapTable = small([{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }])
-
-	it('stores a decision table on a Rule, keeps the statement required, and reports advisory findings without refusing the write', async () => {
-		const engine = await openEngine()
-		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S' })
-		const withTable = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: [{ text: '只有管理者可以操作' }], decisionTable: gapTable })
-		const plain = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: [{ text: '沒有表的 Rule' }] })
-		expect((await readSemanticNode(engine, 'rule', withTable.id))!).toMatchObject({ diagnostics: [], data: { decisionTable: gapTable } })
-		const report = (await readDecisionTableReport(engine, withTable.id))!
-		expect([report.nodeId, report.nodeKind]).toEqual([withTable.id, 'rule'])
-		expect(report.findings.map(item => [item.level, item.code, item.path])).toEqual(Array.from({ length: 4 }, () => ['advisory', 'decision_table.gap', '/decisionTable/rules']))
-		expect(await readDecisionTableReport(engine, plain.id)).toBeNull()
-		expect(await readDecisionTableReport(engine, feature.id)).toBeUndefined()
-		// statement 照樣必填（11 §8）。
-		expect(codes((await refusal(createSemanticNode(engine, 'rule', { parent: feature.id, decisionTable: gapTable } as never))).diagnostics)).toEqual([['semantic.required', '/statement']])
-		const complete = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: [{ text: 'CLI 依角色拒絕' }], decisionTable: { ...gapTable, rules: [...gapTable.rules, { id: 'rest', when: { role: ['member', 'guest'] }, then: { allowed: 'no' } }] } })
-		expect(await readDecisionTableReport(engine, complete.id)).toEqual(expect.objectContaining({ nodeId: complete.id, nodeKind: 'rule', findings: [] }))
-	})
-
-	it('refuses an inconsistent table through the service and directly through the storage engine, at the caller\'s path', async () => {
-		const engine = await openEngine()
-		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S' })
-		const broken = small([{ id: 'r1', when: { role: 'owner' }, then: { allowed: 'yes' } }])
-		expect(codes((await refusal(createSemanticNode(engine, 'rule', { parent: feature.id, statement: [{ text: 'B' }], decisionTable: broken }))).diagnostics)).toEqual([['semantic.decision_table_value_outside_domain', '/decisionTable/rules/0/when/role']])
-		const created = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: [{ text: 'A' }] })
-		const updated = await refusal(updateSemanticNode(engine, 'rule', { id: created.id, expectedRevision: created.revision, data: { statement: [{ text: 'A' }], decisionTable: { ...gapTable, hitPolicy: 'deny-overrides' } } }))
-		expect(codes(updated.diagnostics)).toEqual([['semantic.decision_table_missing_deny', '/decisionTable/deny']])
-		const duplicated = { ...gapTable, rules: [...gapTable.rules, gapTable.rules[0]!] } as unknown as JsonObject
-		const direct = await refusal(engine.collection('rule').create({ parent: feature.id, rank: 'a2', statement: [{ text: 'A' }], decisionTable: duplicated }))
-		expect(codes(direct.diagnostics)).toEqual([['semantic.decision_table_duplicate_rule_id', '/decisionTable/rules/1/id']])
-	})
-
-	it('writes a table that names a missing Lifecycle state (D110) and reports it on read with the given resolver', async () => {
-		const engine = await openEngine()
-		const table: DecisionTable = withIds({ conditions: [{ name: 'setup', lifecycleId: LIFECYCLE, member: 'setup' }], outputs: [{ name: 'allowed', domain: ['yes', 'no'] }], hitPolicy: 'first', rules: [{ id: 'normal', when: { setup: 'normal' }, then: { allowed: 'yes' } }, { id: 'typo', when: { setup: 'nromal' }, then: { allowed: 'no' } }] })
-		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S' })
-		const rule = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: [{ text: '正常狀態才能寫' }], decisionTable: table })
-		// 沒有這份 Lifecycle：預設的解析一律不存在。
-		expect((await readDecisionTableReport(engine, rule.id))!.findings.map(item => [item.level, item.code, item.path])).toEqual([['missing_target', 'decision_table.lifecycle_missing', '/decisionTable/conditions/0']])
-		const report = (await readDecisionTableReport(engine, rule.id, { lifecycles: stubLifecycles(LIFECYCLE, { setup: ['configuring', 'normal'] }) }))!
-		expect(report.findings.map(item => [item.level, item.code, item.path])).toEqual([
-			['missing_target', 'decision_table.state_missing', '/decisionTable/rules/1/when/setup'],
-			['advisory', 'decision_table.gap', '/decisionTable/rules'],
-			['advisory', 'decision_table.unreachable_rule', '/decisionTable/rules/1'],
-		])
-	})
-
-	it('reads a deleted Rule\'s table by its ID, and reports a table broken outside the service as invalid', async () => {
-		const engine = await openEngine()
-		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S' })
-		const rule = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: [{ text: 'A' }], decisionTable: gapTable })
-		const deleted = await engine.collection('rule').delete({ id: rule.id, expectedRevision: rule.revision })
-		if (!deleted.ok) throw new Error('unexpected conflict')
-		expect((await readDecisionTableReport(engine, rule.id))!.nodeId).toBe(rule.id)
-
-		const { writeFile } = await import('node:fs/promises')
-		const other = await createSemanticNode(engine, 'rule', { parent: feature.id, statement: [{ text: 'A' }], decisionTable: gapTable })
-		const path = join(engine.worktreeRoot, '.specdesk', 'semantic', 'rules', `${other.id}.json`)
-		const stored = JSON.parse(readFileSync(path, 'utf8')) as { decisionTable: { hitPolicy: string } }
-		stored.decisionTable.hitPolicy = 'collect'
-		await writeFile(path, `${JSON.stringify(stored)}\n`)
-		expect((await readDecisionTableReport(engine, other.id))!.findings.map(item => [item.level, item.code, item.path])).toEqual([['invalid', 'semantic.invalid_value', '/decisionTable/hitPolicy']])
-	})
-})
-
-describe('decision table size limits and checker budget (11 §8)', () => {
-	const range = (count: number, make: (index: number) => string) => Array.from({ length: count }, (_, index) => make(index))
-
-	/** 每個上限全滿的表：64 個條件（13 個二值、51 個單值，8,192 個組合）、64 個輸出、1,000 條規則、1,000 個不可能的組合、64 個 guard。 */
-	function maxTable(hitPolicy: DecisionTable['hitPolicy']): DecisionTable {
-		const binary = range(13, index => `b${index}`)
-		const single = range(51, index => `s${index}`)
-		const outputs = range(64, index => `o${index}`)
-		return {
-			conditions: [...binary.map(name => ({ name, domain: ['0', '1'] })), ...single.map(name => ({ name, domain: ['only'] }))],
-			outputs: outputs.map(name => ({ name, domain: ['x', 'y'] })),
-			hitPolicy,
-			...(hitPolicy === 'deny-overrides' ? { deny: { output: 'o0', values: ['y'] } } : {}),
-			// 每個不可能的組合把 13 個二值條件寫死成一個不同的組合。
-			infeasible: range(1_000, String).map((_, index) => ({ when: Object.fromEntries(binary.map((name, bit) => [name, String((index >> bit) & 1)])), why: '測試' })),
-			// 每條規則寫滿 64 個條件，只限制一個二值條件，所以每個組合命中大約一半的規則。
-			rules: range(1_000, index => `r${index}`).map((id, index) => ({
-				id,
-				when: { ...Object.fromEntries(single.map(name => [name, 'only'])), [binary[index % 13]!]: String(index % 2) },
-				then: Object.fromEntries(outputs.map((name, output) => [name, (index + output) % 2 === 0 ? 'x' : 'y'])),
-			})),
-			guards: outputs.map(output => ({ event: sid(`event${output}`), output, values: ['x'] })),
-		}
-	}
-
-	it('refuses more conditions, outputs, rules, infeasible entries or guards than the limits, and accepts exactly the limits', () => {
-		for (const hitPolicy of ['unique', 'first', 'deny-overrides'] as const) expect(validateDecisionTable(maxTable(hitPolicy), '')).toEqual([])
-		const table = maxTable('first')
-		const over = (patch: Partial<DecisionTable>) => codes(validateDecisionTable({ ...table, ...patch }, ''))
-		expect(over({ conditions: [...table.conditions, { name: 'extra', domain: ['only'] }] })).toEqual([['semantic.decision_table_too_large', '/conditions']])
-		expect(over({ outputs: [...table.outputs, { name: 'extra', domain: ['x'] }], rules: table.rules.map(rule => ({ ...rule, then: { ...rule.then, extra: 'x' } })) })).toEqual([['semantic.decision_table_too_large', '/outputs']])
-		expect(over({ rules: [...table.rules, { id: 'extra', then: table.rules[0]!.then }] })).toEqual([['semantic.decision_table_too_large', '/rules']])
-		expect(over({ infeasible: [...table.infeasible!, table.infeasible![0]!] })).toEqual([['semantic.decision_table_too_large', '/infeasible']])
-		expect(over({ guards: [...table.guards!, table.guards![0]!] })).toEqual([['semantic.decision_table_too_large', '/guards']])
-	})
-
-	it('refuses thousands of single-value conditions, and still enumerates them iteratively (no stack overflow) if a file has them', () => {
-		const conditions = range(5_000, index => `c${index}`).map(name => ({ name, domain: ['only'] }))
-		const table: DecisionTable = { conditions, outputs: [{ name: 'o', domain: ['x'] }], hitPolicy: 'first', rules: [{ id: 'r', when: { c4999: 'only' }, then: { o: 'x' } }] }
-		expect(codes(validateDecisionTable(table, ''))).toEqual([['semantic.decision_table_too_large', '/conditions']])
-		const analysis = analyzeDecisionTable(table, new Map(conditions.map(condition => [condition.name, condition.domain])))
-		expect([analysis.combinations, analysis.gaps, analysis.unreachable]).toEqual([{ total: 1, infeasible: 0, feasible: 1 }, [], []])
-	})
-
-	it('says "more than" the combination limit instead of printing the product', async () => {
-		const huge = range(64, index => `c${index}`).map(name => ({ name, domain: range(10_000, value => `v${value}`) }))
-		const refused = validateDecisionTable({ conditions: huge, outputs: [{ name: 'o', domain: ['x'] }], hitPolicy: 'first', rules: [] }, '')
-		expect(refused.map(item => [item.code, item.message])).toEqual([['semantic.decision_table_too_large', expect.stringContaining('more than 10000 combinations')]])
-		expect(refused[0]!.message).not.toMatch(/Infinity|e\+/)
-		const lifecycle: DecisionTable = { conditions: [{ name: 'a', domain: ['x', 'y'] }, { name: 'phase', lifecycleId: LIFECYCLE }], outputs: [{ name: 'o', domain: ['x'] }], hitPolicy: 'first', rules: [] }
-		const check = await checkDecisionTable(lifecycle, () => ({ status: 'found', deleted: false, states: range(6_000, value => `s${value}`) }))
-		expect(check.findings.map(item => [item.code, item.message])).toEqual([['decision_table.check_incomplete', expect.stringContaining('more than the 10000 combinations')]])
-	})
-
-	it('analyses a table at every limit within the budget under each hit policy', async () => {
-		for (const hitPolicy of ['unique', 'first', 'deny-overrides'] as const) {
-			const table = maxTable(hitPolicy)
-			const started = performance.now()
-			const check = await checkDecisionTable(table)
-			const elapsed = performance.now() - started
-			expect(check.analysis!.combinations).toEqual({ total: 8_192, infeasible: 1_000, feasible: 7_192 })
-			expect(check.analysis!.guards).toHaveLength(64)
-			// 寬鬆的上限：本機約一秒內完成，CI 和平行測試留足空間。
-			expect(elapsed).toBeLessThan(20_000)
-		}
+		const size = decisionTableSize(filled.table)
+		expect(size.work).toBeLessThanOrEqual(DECISION_TABLE_MAX_WORK)
+		expect(size.work + 34).toBeGreaterThan(DECISION_TABLE_MAX_WORK)
+		expect(validateDecisionTable(filled.table, '')).toEqual([])
+		// 和最壞的型別加起來仍然在 bedrock 的上限以內：define 成功。
+		expect(DECISION_TABLE_MAX_WORK + DECISION_TABLE_WORST_TYPES.work).toBeLessThan(10_000_000)
+		expect(define(filled)).toMatchObject({ valid: true })
+		// 再加一個值就寫入拒絕。
+		const cell = filled.table.rules[0]!.when[filled.columns[0]!.id] as string[]
+		cell.push(filled.value(filled.columns[0]!.type, 500))
+		expect(codes(validateDecisionTable(filled.table, ''))).toEqual([['semantic.decision_table_too_large', '']])
+		// 值的個數的上限：boolean 欄的長聯集（工作量很小、值很多）。
+		const booleans = many(DECISION_TABLE_MAX_INPUTS, () => newId()).map(id => ({ id, type: { type: 'boolean' } as ValueType }))
+		const outputs = many(DECISION_TABLE_MAX_OUTPUTS, () => newId()).map(id => ({ id, type: enumType(1_000) }))
+		const wide = (perCell: number) => ({
+			id: newId(),
+			key: 'wide',
+			inputs: booleans.map(column => ({ id: column.id, source: { noun: newId() } })),
+			outputs: outputs.map((output, index) => ({ id: output.id, key: `o${index}`, type: { noun: newId() } })),
+			hitPolicy: 'first',
+			rules: many(DECISION_TABLE_MAX_RULES, () => newId()).map((id, rule) => ({ id, key: `r${rule}`, when: Object.fromEntries(booleans.map(column => [column.id, many(perCell, index => index % 2 === 0)])), then: Object.fromEntries(outputs.map(output => [output.id, (output.type as unknown as { values: { id: string }[] }).values[0]!.id])) })),
+		})
+		const nodesAt = (perCell: number) => decisionTableSize(wide(perCell)).nodes
+		let perCell = 1
+		while (nodesAt(perCell + 1) <= DECISION_TABLE_MAX_NODES) perCell += 1
+		const dense = wide(perCell)
+		expect(validateDecisionTable(dense, '')).toEqual([])
+		expect(defineDecisionTable(compileDecisionTable(dense as unknown as StoredDecisionTable, booleans, outputs))).toMatchObject({ valid: true })
+		expect(codes(validateDecisionTable(wide(perCell + 1), ''))).toEqual([['semantic.decision_table_too_large', '']])
 	}, 120_000)
 
-	it('caps the listed unreachable and ineffective rules like the other kinds', async () => {
-		const rules = [{ id: 'all', then: { allowed: 'yes' } }, ...range(150, index => `never${index}`).map(id => ({ id, when: { role: 'guest', state: 'closed' }, then: { allowed: 'no' } }))]
-		const unreachable = (await checkDecisionTable(small(rules, { hitPolicy: 'first', infeasible: [{ when: { role: 'guest', state: 'closed' }, why: '不可能' }] }))).findings
-		expect(unreachable.filter(item => item.code === 'decision_table.unreachable_rule')).toHaveLength(100)
-		expect(unreachable.at(-1)).toMatchObject({ code: 'decision_table.more_findings', message: expect.stringContaining('50 more decision_table.unreachable_rule') })
-		const ineffective = (await checkDecisionTable(small(rules, { hitPolicy: 'first' }))).findings
-		expect(ineffective.filter(item => item.code === 'decision_table.ineffective_rule')).toHaveLength(100)
-		expect(ineffective.at(-1)).toMatchObject({ code: 'decision_table.more_findings', message: expect.stringContaining('50 more decision_table.ineffective_rule') })
+	it('refuses more columns, outputs, guards, rules or infeasible entries than the limits and accepts exactly the limits; there is no combination limit (D326)', () => {
+		const many = (count: number, make: (index: number) => unknown) => Array.from({ length: count }, (_, index) => make(index))
+		const columns = (count: number) => many(count, () => ({ id: newId(), source: { noun: newId() } }))
+		const rule = (index: number) => ({ id: newId(), key: `r${index}`, then: { [IDS.allowed]: true, [IDS.reason]: IDS.yes } })
+		const exact = storedTable({ inputs: columns(DECISION_TABLE_MAX_INPUTS), rules: many(DECISION_TABLE_MAX_RULES, rule), infeasible: many(DECISION_TABLE_MAX_INFEASIBLE, () => ({ id: newId(), when: {}, why: [{ text: '測試' }] })), guards: many(DECISION_TABLE_MAX_GUARDS, () => ({ event: IDS.event, output: IDS.allowed, values: [true] })) })
+		expect(validateDecisionTable(exact, '')).toEqual([])
+		expect(codes(validateDecisionTable({ ...exact, inputs: columns(DECISION_TABLE_MAX_INPUTS + 1) }, ''))).toEqual([['semantic.decision_table_too_large', '/inputs']])
+		expect(codes(validateDecisionTable({ ...exact, rules: many(DECISION_TABLE_MAX_RULES + 1, rule) }, ''))).toEqual([['semantic.decision_table_too_large', '/rules']])
+		expect(codes(validateDecisionTable({ ...exact, infeasible: many(DECISION_TABLE_MAX_INFEASIBLE + 1, () => ({ id: newId(), when: {}, why: [{ text: 'x' }] })) }, ''))).toEqual([['semantic.decision_table_too_large', '/infeasible']])
+		expect(codes(validateDecisionTable({ ...exact, guards: many(DECISION_TABLE_MAX_GUARDS + 1, () => ({ event: IDS.event, output: IDS.allowed, values: [true] })) }, ''))).toEqual([['semantic.decision_table_too_large', '/guards']])
+		const outputs = many(DECISION_TABLE_MAX_OUTPUTS + 1, index => ({ id: newId(), key: `o${index}`, type: { type: 'boolean' } }))
+		expect(codes(validateDecisionTable(storedTable({ outputs, rules: [] }), ''))).toEqual([['semantic.decision_table_too_large', '/outputs']])
 	})
 })
 
-describe('decision table checker agrees with a direct reference implementation', () => {
-	/** 逐條規則、逐個組合直接判斷的參考實作（照模組註解的定義），用來對照位元遮罩的做法。 */
-	function reference(table: DecisionTable) {
-		const conditions = table.conditions as readonly { name: string; domain: readonly string[] }[]
-		const matches = (when: DecisionTableWhen | undefined, combination: Record<string, string>) => Object.entries(when ?? {}).every(([name, entry]) => typeof entry === 'string' ? entry === combination[name] : entry.includes(combination[name]!))
-		const combinations = conditions.reduce<Record<string, string>[]>((list, condition) => list.flatMap(prefix => condition.domain.map(value => ({ ...prefix, [condition.name]: value }))), [{}])
-		const outputs = table.outputs.map(output => output.name)
-		const same = (a: DecisionTable['rules'][number], b: DecisionTable['rules'][number]) => outputs.every(name => a.then[name] === b.then[name])
-		const hits = new Map(table.rules.map(rule => [rule.id, 0]))
-		const effective = new Map(table.rules.map(rule => [rule.id, 0]))
-		const guards = (table.guards ?? []).map(() => ({ occurs: 0, absent: 0, undetermined: 0 }))
-		const gaps: Record<string, string>[] = []
-		let overlaps = 0
-		let contradictions = 0
-		let infeasible = 0
-		for (const combination of combinations) {
-			if ((table.infeasible ?? []).some(item => matches(item.when, combination))) {
-				infeasible += 1
-				continue
-			}
-			const hit = table.rules.filter(rule => matches(rule.when, combination))
-			for (const rule of hit) hits.set(rule.id, hits.get(rule.id)! + 1)
-			if (hit.length === 0) {
-				gaps.push(combination)
-				continue
-			}
-			let chosen = hit
-			if (table.hitPolicy === 'first') chosen = [hit[0]!]
-			if (table.hitPolicy === 'deny-overrides') {
-				const denying = hit.filter(rule => table.deny!.values.includes(rule.then[table.deny!.output]!))
-				if (denying.length > 0) chosen = denying
-			}
-			if (chosen.length > 1 && chosen.some(rule => !same(rule, chosen[0]!))) contradictions += 1
-			else if (chosen.length > 1 && table.hitPolicy === 'unique') overlaps += 1
-			for (const rule of chosen) effective.set(rule.id, effective.get(rule.id)! + 1)
-			for (const [index, guard] of (table.guards ?? []).entries()) {
-				const produced = chosen.filter(rule => guard.values.includes(rule.then[guard.output]!)).length
-				if (produced === chosen.length) guards[index]!.occurs += 1
-				else if (produced === 0) guards[index]!.absent += 1
-				else guards[index]!.undetermined += 1
-			}
-		}
-		return {
-			infeasible,
-			gaps,
-			overlaps,
-			contradictions,
-			unreachable: table.rules.filter(rule => hits.get(rule.id) === 0).map(rule => rule.id),
-			ineffective: table.rules.filter(rule => hits.get(rule.id)! > 0 && effective.get(rule.id) === 0).map(rule => rule.id),
-			guards,
-		}
-	}
+describe('the decision table key view on write (W-03e acceptance 1, 6; 11 §2, §8, D324, D342, D358)', () => {
+	it('stores sources and cells by ID, keeps keys and why, and refuses the P1-20 shape', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const id = await tableRule(engine, accessTable([{ key: 'admin', when: { role: 'admin' }, then: { allowed: true }, why: '管理者一律可以' }, { key: 'rest', when: { role: ['member', 'guest'] }, then: { allowed: false } }]))
+		const table = (await stored(engine, 'rule', id)).decisionTable as unknown as StoredDecisionTable
+		expect(table.key).toBe('access')
+		expect(table.inputs.map(column => Object.keys(column.source))).toEqual([['noun'], ['noun']])
+		expect(table.rules[0]!.why).toEqual([{ text: '管理者一律可以' }])
+		expect(Object.keys(table.rules[0]!.when!)).toEqual([table.inputs[0]!.id])
+		// P1-20 的格式（conditions、domain、規則 ID 不是 UUID）在寫入時拒絕（D112：第一次公開發佈前不提供轉換）。
+		const old = await refusal(tableRule(engine, { conditions: [{ name: 'role', domain: ['a'] }], outputs: [{ name: 'o', domain: ['x'] }], hitPolicy: 'unique', rules: [{ id: 'r1', then: { o: 'x' } }] } as JsonObject, {}, [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F2', summary: 'S' } }]))
+		expect(old.length).toBeGreaterThan(0)
+		expect(old.every(([code]) => code.startsWith('semantic.decision_table_'))).toBe(true)
+	})
 
-	it('matches on random tables under all three hit policies', () => {
-		let seed = 20_261_203
+	it('refuses names that do not resolve, a source that is a decision table, an enum value the column does not have, and two columns with the same display name', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const base = `/operations/${NOUNS.length}/data/decisionTable`
+		expect(await refusal(tableRule(engine, accessTable([], { inputs: ['role', 'nobody'] })))).toEqual([['semantic.decision_table_ref_unresolved', `${base}/inputs/1`]])
+		expect(await refusal(tableRule(engine, accessTable([{ key: 'a', when: { role: 'owner' }, then: { allowed: true } }])))).toEqual([['semantic.decision_table_ref_unresolved', `${base}/rules/0/when/role`]])
+		expect(await refusal(tableRule(engine, accessTable([{ key: 'a', when: { colour: 'red' }, then: { allowed: true } }])))).toEqual([['semantic.decision_table_ref_unresolved', `${base}/rules/0/when/colour`]])
+		expect(await refusal(tableRule(engine, accessTable([{ key: 'a', then: { verdict: true } }])))).toEqual([['semantic.decision_table_ref_unresolved', `${base}/rules/0/then/verdict`]])
+		// 同一個顯示名稱：名詞 door 和 Lifecycle door 的根 FSM 欄（顯示根機器的 key）讀起來一樣（11 §8 的寫入時拒絕）。名稱空間只有名詞、公式、
+		// Predicate 和決策表，所以撞名只會發生在 Lifecycle 欄。
+		const door = (await import('./support/lifecycle-elements')).keyViewOf({ subject: { title: '門', summary: '開關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: {} } } } as never)
+		const shadow = await refusal(tableRule(engine, accessTable([], { inputs: ['role', 'door', { lifecycleId: 'tmp:door' }] }), {}, [...NOUNS, { op: 'create', kind: 'noun', data: noun('door', { type: 'boolean' }) }, { op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door }]))
+		expect(shadow).toEqual([["semantic.decision_table_invalid", `/operations/${NOUNS.length + 2}/data/decisionTable/inputs/1`]])
+	})
+
+	it('refuses two columns shown by the same name only when a column is written by name; columns written by ID may share one, and a later collision reads back and writes back unchanged (D377)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const setup = await write(engine, [...NOUNS, { op: 'create', kind: 'noun', alias: 'tmp:stage', data: noun('stage', { type: 'boolean' }) }, { op: 'create', kind: 'lifecycle', alias: 'tmp:project', data: keyViewOf(projectLifecycle()) }])
+		const [feature, stage, project] = [setup.aliases['tmp:f']!, setup.aliases['tmp:stage']!, setup.aliases['tmp:project']!]
+		const member = lifecycleIds((await stored(engine, 'lifecycle', project)) as unknown as LifecycleElements).member(['setup'])
+		const table = (key: string, inputs: unknown[]) => ({ key, inputs, outputs: [{ key: 'ready', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'any', then: { ready: true } }] })
+		// 名詞 setup 用名稱寫，和 Lifecycle 的 member setup 欄同一個顯示名稱（ASCII 小寫比較）：拒絕。
+		await write(engine, [{ op: 'update', id: stage, data: noun('sETUP', { type: 'boolean' }) }], { [stage]: (await engine.collection('noun').read(stage))!.revision })
+		expect(await refusal(write(engine, [{ op: 'create', kind: 'rule', data: { parent: feature, statement: 'R', decisionTable: table('byName', ['sETUP', { lifecycleId: project, member: ['setup'] }]) } }]))).toEqual([['semantic.decision_table_invalid', '/operations/0/data/decisionTable/inputs/0'], ['semantic.decision_table_invalid', '/operations/0/data/decisionTable/inputs/1']])
+		// 兩欄都用 ID 寫：存檔用 ID 沒有歧義，可以寫入。
+		await write(engine, [{ op: 'create', kind: 'rule', data: { parent: feature, statement: 'R', decisionTable: table('byId', [{ noun: stage }, { lifecycleId: project, member }]) } }])
+		// 這時用那個顯示名稱寫 `when` 分不出是哪一欄：拒絕，提示改寫欄的 ID（不再建議寫顯示名稱）。
+		const shared = await refusalOf(write(engine, [{ op: 'create', kind: 'rule', data: { parent: feature, statement: 'R', decisionTable: { ...table('sharedName', [{ noun: stage }, { lifecycleId: project, member }]), rules: [{ key: 'any', when: { setup: true }, then: { ready: true } }] } } }]))
+		expect(shared.map(item => [item.code, item.path])).toEqual([['semantic.decision_table_ref_unresolved', '/operations/0/data/decisionTable/rules/0/when/setup']])
+		expect(shared[0]!.message).toMatch(/is the display name of 2 columns .*write the column's ID as the when key \(D377\)/u)
+		expect(shared[0]!.message).not.toContain('display name (its source')
+		// 寫的時候沒有撞名，之後名詞改名才撞：讀出的 key 檢視改寫 ID，原樣寫回存檔逐字相同。
+		await write(engine, [{ op: 'update', id: stage, data: noun('stage', { type: 'boolean' }) }], { [stage]: (await engine.collection('noun').read(stage))!.revision })
+		const rule = (await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: feature, statement: 'R', decisionTable: table('later', ['stage', { lifecycleId: project, member: ['setup'] }]) } }])).aliases['tmp:r']!
+		await write(engine, [{ op: 'update', id: stage, data: noun('setup', { type: 'boolean' }) }], { [stage]: (await engine.collection('noun').read(stage))!.revision })
+		const before = await stored(engine, 'rule', rule)
+		const view = (await readSemanticNodeById(engine, rule)).view!.node.data as JsonObject
+		expect((view.decisionTable as { inputs: { source: unknown }[] }).inputs.map(column => column.source)).toEqual([{ noun: stage }, { lifecycleId: project, member }])
+		await write(engine, [{ op: 'update', id: rule, data: view }], { [rule]: (await engine.collection('rule').read(rule))!.revision })
+		expect(await stored(engine, 'rule', rule)).toEqual(before)
+	})
+
+	it('treats output and rule keys that differ only in letter case as the same key: duplicates are refused, a case-only change keeps the ID (D378)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const base = `/operations/${NOUNS.length}/data/decisionTable`
+		// 兩個輸出只差大小寫：`then` 的 key 也分不出是哪一個（第二個輸出沒有值），重複的 key 被拒絕。
+		expect(await refusal(tableRule(engine, accessTable([{ key: 'all', then: { allowed: true, aLLOWED: true } }], { outputs: [{ key: 'allowed', type: { type: 'boolean' } }, { key: 'aLLOWED', type: { type: 'boolean' } }] })))).toContainEqual(['semantic.decision_table_invalid', `${base}/outputs/1/key`])
+		expect(await refusal(tableRule(engine, accessTable([{ key: 'admin', when: { role: 'admin' }, then: { allowed: true } }, { key: 'aDMIN', then: { allowed: false } }], { hitPolicy: 'first' })))).toEqual([['semantic.decision_table_invalid', `${base}/rules/1/key`]])
+		const id = await tableRule(engine, accessTable([{ key: 'admin', when: { role: 'admin' }, then: { allowed: true } }, { key: 'rest', then: { allowed: false } }], { hitPolicy: 'first' }))
+		const before = (await stored(engine, 'rule', id)).decisionTable as unknown as StoredDecisionTable
+		// 整份取代、不帶 id：只改大小寫的輸出和規則沿用原本的 ID（改名）。
+		const renamed = accessTable([{ key: 'aDMIN', when: { role: 'admin' }, then: { aLLOWED: true } }, { key: 'rEST', then: { aLLOWED: false } }], { hitPolicy: 'first', outputs: [{ key: 'aLLOWED', type: { type: 'boolean' } }] })
+		await write(engine, [{ op: 'update', id, data: { parent: (await stored(engine, 'rule', id)).parent, statement: '依角色和狀態決定。', decisionTable: renamed } }], { [id]: (await engine.collection('rule').read(id))!.revision })
+		const after = (await stored(engine, 'rule', id)).decisionTable as unknown as StoredDecisionTable
+		expect(after.outputs.map(output => [output.id, output.key])).toEqual([[before.outputs[0]!.id, 'aLLOWED']])
+		expect(after.rules.map(rule => [rule.id, rule.key])).toEqual([[before.rules[0]!.id, 'aDMIN'], [before.rules[1]!.id, 'rEST']])
+	})
+
+	it('puts the table key in the Workspace namespace: a noun with the same name ignoring case is refused, and so is the table key of another Rule', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		await tableRule(engine, accessTable([{ key: 'all', then: { allowed: true } }]))
+		const clash = await refusal(write(engine, [{ op: 'create', kind: 'noun', data: noun('aCCESS') }]))
+		expect(clash).toEqual([['semantic.name_duplicate', '/operations/0/data/key']])
+		const feature = (await write(engine, [{ op: 'create', kind: 'feature', alias: 'tmp:g', data: { title: 'G', summary: 'S' } }])).aliases['tmp:g']!
+		const second = await refusal(write(engine, [{ op: 'create', kind: 'rule', data: { parent: feature, statement: '另一張', decisionTable: accessTable([{ key: 'all', then: { allowed: false } }]) } }]))
+		expect(second).toEqual([['semantic.name_duplicate', '/operations/0/data/decisionTable/key']])
+	})
+
+	it('writes cells of a numeric column in the source noun\'s unit, without writing the unit (D359)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const id = await tableRule(engine, { key: 'shippingClass', inputs: ['weight'], outputs: [{ key: 'heavy', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'light', when: { weight: { lt: '20.00' } }, then: { heavy: false } }, { key: 'heavy', when: { weight: { gte: '20' } }, then: { heavy: true } }] })
+		const table = (await stored(engine, 'rule', id)).decisionTable as unknown as StoredDecisionTable
+		// 數值寫成正規形式（D369），不帶單位。
+		expect(table.rules.map(rule => Object.values(rule.when!)[0])).toEqual([{ lt: '20' }, { gte: '20' }])
+		expect(JSON.stringify(table)).not.toContain('kg')
+		const check = await checkRuleTable(engine, id)
+		expect(check.findings).toEqual([])
+		// 編譯給 bedrock 的欄是來源的型別去掉單位（11 §8〔推得：D359〕）。
+		expect(Object.values(check.compiled!.bedrock.inputs)).toEqual([{ type: 'decimal', scale: 2 }])
+		// 寫了單位的儲存格不是數值：拒絕。
+		expect(await refusal(tableRule(engine, { key: 'other', inputs: ['weight'], outputs: [{ key: 'heavy', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'kg', when: { weight: '20 kg' }, then: { heavy: true } }] }, {}, [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F2', summary: 'S' } }]))).toEqual([['semantic.decision_table_invalid', '/operations/1/data/decisionTable/rules/0/when/weight']])
+	})
+})
+
+describe('the checker on bedrock (W-03e acceptance 3, 5; 11 §8, D235, D326)', () => {
+	it('unique: gaps, consistent overlaps, contradictions and rules that only match infeasible inputs, as regions', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const id = await tableRule(engine, accessTable([
+			{ key: 'admin', when: { role: 'admin' }, then: { allowed: true } },
+			{ key: 'open', when: { status: 'open' }, then: { allowed: true } },
+			{ key: 'adminClosed', when: { role: 'admin', status: 'closed' }, then: { allowed: false } },
+			{ key: 'guestClosed', when: { role: 'guest', status: 'closed' }, then: { allowed: false } },
+		], { infeasible: [{ when: { role: 'guest', status: 'closed' }, why: '訪客看不到關閉的項目' }] }))
+		const check = await checkRuleTable(engine, id)
+		expect(check.findings.map(item => [item.code, item.path])).toEqual([
+			['decision_table.gap', '/decisionTable/rules'],
+			['decision_table.overlap', '/decisionTable/rules/0'],
+			['decision_table.contradiction', '/decisionTable/rules/0'],
+			['decision_table.unreachable_rule', '/decisionTable/rules/3'],
+		])
+		expect(check.findings[0]!.message).toBe('No rule answers role=member, status=closed (11 §8).')
+		expect(check.findings[1]!.message).toContain('admin, open all answer role=admin, status=open')
+		expect(check.findings[2]!.message).toContain('admin, adminClosed give different outputs for role=admin, status=closed under the unique hit policy')
+	})
+
+	it('first: overlaps are how the policy works; a rule always behind earlier ones never takes effect', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const id = await tableRule(engine, accessTable([
+			{ key: 'admin', when: { role: 'admin' }, then: { allowed: true } },
+			{ key: 'closed', when: { status: 'closed' }, then: { allowed: false } },
+			{ key: 'adminClosed', when: { role: 'admin', status: 'closed' }, then: { allowed: false } },
+			{ key: 'fallback', then: { allowed: true } },
+		], { hitPolicy: 'first' }))
+		expect((await checkRuleTable(engine, id)).findings.map(item => [item.code, item.path])).toEqual([['decision_table.ineffective_rule', '/decisionTable/rules/2']])
+	})
+
+	it('deny-overrides: deny rules win without a contradiction; disagreeing deny rules contradict; overridden rules never take effect', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const id = await tableRule(engine, {
+			key: 'access',
+			inputs: ['role', 'status'],
+			outputs: [{ key: 'allowed', type: { type: 'boolean' } }, { key: 'reason', type: { type: 'enum', values: ['ok', 'closed', 'admin'] } }],
+			hitPolicy: 'deny-overrides',
+			deny: { output: 'allowed', values: [false] },
+			rules: [
+				{ key: 'everyone', then: { allowed: true, reason: 'ok' } },
+				{ key: 'closed', when: { status: 'closed' }, then: { allowed: false, reason: 'closed' } },
+				{ key: 'adminClosed', when: { role: 'admin', status: 'closed' }, then: { allowed: false, reason: 'admin' } },
+				{ key: 'adminOpen', when: { role: 'admin', status: 'open' }, then: { allowed: true, reason: 'admin' } },
+			],
+		})
+		const check = await checkRuleTable(engine, id)
+		// closed、adminClosed 兩條 deny 規則在 admin × closed 的理由不同；everyone 在 closed 被 deny 蓋過，不算矛盾。admin × open 沒有 deny 規則，
+		// everyone 和 adminOpen 一起決定，理由不同：也是矛盾。不會生效的規則沒有（everyone 在 open 決定結果）。
+		expect(check.findings.map(item => [item.code, item.path])).toEqual([['decision_table.contradiction', '/decisionTable/rules/0'], ['decision_table.contradiction', '/decisionTable/rules/1']])
+		expect(check.findings[0]!.message).toContain('everyone, adminOpen give different outputs for role=admin, status=open under the deny-overrides hit policy')
+		expect(check.findings[1]!.message).toContain('closed, adminClosed give different outputs for role=admin, status=closed under the deny-overrides hit policy')
+		// 只有 deny 規則的表：everyone 被蓋過的組合沒有別的地方決定時，everyone 不會生效。
+		const overridden = await tableRule(engine, { key: 'onlyDeny', inputs: ['status'], outputs: [{ key: 'allowed', type: { type: 'boolean' } }], hitPolicy: 'deny-overrides', deny: { output: 'allowed', values: [false] }, rules: [{ key: 'everyone', when: { status: 'closed' }, then: { allowed: true } }, { key: 'closed', when: { status: 'closed' }, then: { allowed: false } }, { key: 'open', when: { status: 'open' }, then: { allowed: true } }] }, {}, [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F2', summary: 'S' } }])
+		expect((await checkRuleTable(engine, overridden)).findings.map(item => [item.code, item.path])).toEqual([['decision_table.ineffective_rule', '/decisionTable/rules/0']])
+	})
+
+	it('is exact on the lattice and needs no bound: scale 0 lt 1000 and gte 1000 leave no gap, scale 2 lte 999 and gte 1000 do', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const integer = await tableRule(engine, { key: 'tier', inputs: ['amount'], outputs: [{ key: 'band', type: { type: 'enum', values: ['low', 'high'] } }], hitPolicy: 'unique', rules: [{ key: 'low', when: { amount: { lt: '1000' } }, then: { band: 'low' } }, { key: 'high', when: { amount: { gte: '1000' } }, then: { band: 'high' } }] })
+		expect((await checkRuleTable(engine, integer)).findings).toEqual([])
+		const decimal = await tableRule(engine, { key: 'weightBand', inputs: ['weight'], outputs: [{ key: 'band', type: { type: 'enum', values: ['low', 'high'] } }], hitPolicy: 'unique', rules: [{ key: 'low', when: { weight: { lte: '999' } }, then: { band: 'low' } }, { key: 'high', when: { weight: { gte: '1000' } }, then: { band: 'high' } }] }, {}, [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F2', summary: 'S' } }])
+		const found = (await checkRuleTable(engine, decimal)).findings
+		expect(found.map(item => [item.code, item.message])).toEqual([['decision_table.gap', 'No rule answers weight in [999.01, 999.99] (11 §8).']])
+		// 沒有下界的 decimal 欄（沒有 min）：負的重量也要有答案。amount 有 min 0，所以 lt 1000 已經涵蓋到底。
+	})
+
+	it('guards: produced where the output values are inside values, not produced where they share none, neither where they partly do (11 §8〔推得：D250、D263、D365〕)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const door = (await import('./support/lifecycle-elements')).keyViewOf({ subject: { title: '門', summary: '開關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { denied: 'closed', open: 'opened' } }, opened: {} } }, events: { denied: { condition: true } } } as never)
+		const setup = await write(engine, [...NOUNS, { op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door }])
+		const feature = setup.aliases['tmp:f']!
+		const anchors = [{ lifecycleId: setup.aliases['tmp:door']!, event: 'denied', kind: 'condition' }]
+		const gate = async (key: string, rules: JsonObject[]) => (await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: feature, statement: '門口的判斷。', anchors, decisionTable: { key, inputs: ['role', 'status'], outputs: [{ key: 'verdict', type: { type: 'enum', values: ['allow', 'deny', 'review'] } }], hitPolicy: 'unique', rules, guards: [{ event: 'denied', output: 'verdict', values: ['deny'] }] } } }])).aliases['tmp:r']!
+		// guest × open：兩條規則給 deny 和 allow（{allow, deny} 只有一部分在 values 裡），兩邊都不算；member × closed 是缺口。
+		const mixed = await gate('mixed', [
+			{ key: 'guest', when: { role: 'guest' }, then: { verdict: 'deny' } },
+			{ key: 'open', when: { status: 'open' }, then: { verdict: 'allow' } },
+			{ key: 'adminClosed', when: { role: 'admin', status: 'closed' }, then: { verdict: 'review' } },
+		])
+		const check = await checkRuleTable(engine, mixed)
+		expect(check.findings.filter(item => item.code.startsWith('decision_table.guard'))).toEqual([])
+		const guard = check.analysis!.guards![0]!
+		const columns = check.compiled!.columns
+		const describe = (region: typeof guard.occurs) => region.map(box => columns.filter(column => Object.hasOwn(box, column.id)).map(column => `${column.display}=${[box[column.id]].flat().map(value => column.label(value as string)).join('|')}`).join(',')).sort()
+		expect(describe(guard.occurs)).toEqual(['role=guest,status=closed'])
+		expect(describe(guard.absent)).toEqual(['role=admin,status=closed', 'role=admin|member,status=open'])
+		// 只剩 {allow, deny} 和 {allow}：沒有產生的區域。
+		const never = await gate('never', [
+			{ key: 'guest', when: { role: 'guest' }, then: { verdict: 'deny' } },
+			{ key: 'everyone', then: { verdict: 'allow' } },
+		])
+		const neverFindings = (await checkRuleTable(engine, never)).findings
+		expect(neverFindings.map(item => item.code)).toEqual(['decision_table.contradiction', 'decision_table.guard_never_occurs'])
+		// 訊息照實際的條件：沒有「確定產生」的區域；意見不一的輸入（{allow, deny}）兩邊都不算。
+		expect(neverFindings[1]!.message).toMatch(/^No input surely produces the conditional event .*inputs where the deciding rules disagree, and inputs in a gap where no rule decides, count on neither side/u)
+		const always = await gate('always', [{ key: 'everyone', then: { verdict: 'deny' } }])
+		const alwaysFindings = (await checkRuleTable(engine, always)).findings
+		expect(alwaysFindings.map(item => item.code)).toEqual(['decision_table.guard_always_occurs'])
+		expect(alwaysFindings[0]!.message).toMatch(/^No input surely leaves out the conditional event /u)
+		// 只有 {deny} 和 {allow, deny}（意見不一）：沒有「確定不產生」的區域，也是 guard_always_occurs，雖然不是每個輸入都產生。
+		const mostly = await gate('mostly', [{ key: 'everyone', then: { verdict: 'deny' } }, { key: 'open', when: { status: 'open' }, then: { verdict: 'allow' } }])
+		expect((await checkRuleTable(engine, mostly)).findings.map(item => item.code)).toEqual(['decision_table.contradiction', 'decision_table.guard_always_occurs'])
+	})
+
+	it('reports what the box algebra did not check when the analysis falls back to the solver or runs out of budget (11 §7.4, §8〔推得：D312、D326〕)', () => {
+		const table = storedTable({ guards: [{ event: IDS.event, output: IDS.allowed, values: [true] }] }) as unknown as StoredDecisionTable
+		const compiled = { table, columns: [{ id: IDS.role, kind: 'noun', target: IDS.roleNoun, display: 'role', type: { type: 'enum', values: [{ id: newIdLike(1), value: 'admin' }] }, deleted: false, label: (value: unknown) => value === newIdLike(1) ? 'admin' : String(value) }], outputs: [] } as unknown as CompiledDecisionTable
+		const fallback: DecisionTableAnalysisView = { status: 'fallback', boxes: 100_001, gap: { exists: true, witness: { [IDS.role]: newIdLike(1) } }, contradiction: { exists: false }, unreachable: [IDS.r2] }
+		expect(analysisFindings(compiled, fallback, '/decisionTable').map(item => [item.code, item.path])).toEqual([
+			['decision_table.gap', '/decisionTable/rules'],
+			['decision_table.unreachable_rule', '/decisionTable/rules/1'],
+			['decision_table.check_incomplete', '/decisionTable'],
+		])
+		expect(analysisFindings(compiled, fallback)[0]!.message).toContain('No rule answers role=admin; the table is too large to list every gap, this is one witness')
+		expect(analysisFindings(compiled, fallback).at(-1)!.message).toContain('the solver decided whether it has gaps and contradictions; overlapping rules, ineffective rules, the guards were not checked')
+		const incomplete: DecisionTableAnalysisView = { status: 'incomplete', boxes: 100_001, gap: { exists: 'unknown' }, contradiction: { exists: true, witness: { [IDS.role]: newIdLike(1) } } }
+		expect(analysisFindings(compiled, incomplete).map(item => item.code)).toEqual(['decision_table.contradiction', 'decision_table.check_incomplete'])
+		expect(analysisFindings(compiled, incomplete).at(-1)!.message).toContain('it is unknown whether it has a gap')
+	})
+
+	it('falls back to the solver on a real table over the box budget and reports what was not checked', async () => {
+		// 隨機、互相重疊的 unique 表超過方塊代數的預算（bedrock 的 benchmark），bedrock 改用 solver 判斷缺口和矛盾。
+		const ruleId = newId()
+		const columns = ['a', 'b', 'c'].map(name => ({ id: newId(), source: { noun: newIdLike(name.charCodeAt(0)) } }))
+		let seed = 7
 		const random = (limit: number) => {
 			seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0
 			return (seed >>> 8) % limit
 		}
-		const pick = <T>(items: readonly T[]) => items[random(items.length)]!
-		for (let round = 0; round < 400; round++) {
-			const conditions = Array.from({ length: random(4) }, (_, index) => ({ name: `c${index}`, domain: Array.from({ length: 1 + random(3) }, (_, value) => `v${value}`) }))
-			const outputs = Array.from({ length: 1 + random(2) }, (_, index) => ({ name: `o${index}`, domain: ['x', 'y', 'z'] }))
-			const when = () => Object.fromEntries(conditions.filter(() => random(2) === 0).map(condition => [condition.name, random(3) === 0 ? [...new Set([condition.domain[0]!, ...condition.domain.filter(() => random(2) === 0)])] : pick(condition.domain)]))
-			const hitPolicy = pick(['unique', 'first', 'deny-overrides'] as const)
-			const table: DecisionTable = {
-				conditions,
-				outputs,
-				hitPolicy,
-				...(hitPolicy === 'deny-overrides' ? { deny: { output: 'o0', values: ['z'] } } : {}),
-				infeasible: Array.from({ length: random(2) }, () => ({ when: when(), why: '測試' })),
-				// 規則數有時跨過 32，涵蓋遮罩的第二個字。
-				rules: Array.from({ length: random(3) === 0 ? 33 + random(8) : random(6) }, (_, index) => ({ id: `r${index}`, when: when(), then: Object.fromEntries(outputs.map(output => [output.name, pick(output.domain)])) })),
-				guards: Array.from({ length: random(3) }, () => ({ event: sid('e'), output: pick(outputs).name, values: ['x', 'z'].slice(0, 1 + random(2)) })),
-			}
-			expect(validateDecisionTable(table, '')).toEqual([])
-			const actual = analyzeDecisionTable(table, new Map(conditions.map(condition => [condition.name, condition.domain])))
-			expect({
-				infeasible: actual.combinations.infeasible,
-				gaps: actual.gaps,
-				overlaps: actual.overlaps.reduce((sum, group) => sum + group.combinations.length, 0),
-				contradictions: actual.contradictions.reduce((sum, group) => sum + group.combinations.length, 0),
-				unreachable: actual.unreachable,
-				ineffective: actual.ineffective,
-				guards: actual.guards.map(({ occurs, absent, undetermined }) => ({ occurs, absent, undetermined })),
-			}).toEqual(reference(table))
-		}
+		const output = newId()
+		const rules = Array.from({ length: 1_000 }, (_, index) => ({ id: newId(), key: `r${index}`, when: Object.fromEntries(columns.map(column => [column.id, { gte: String(random(1_000)), lte: String(1_000 + random(1_000)) }])), then: { [output]: String(random(3)) } }))
+		const table = { id: newId(), key: 'wide', inputs: columns, outputs: [{ id: output, key: 'o', type: { type: 'integer' } }], hitPolicy: 'unique', rules } as unknown as StoredDecisionTable
+		const nouns = columns.map(column => ({ kind: 'noun', id: (column.source as { noun: string }).noun, deleted: false, data: { key: `n${column.id.slice(-4)}`, type: { type: 'integer' } } }))
+		const { ExpressionWorld } = await import('../src/platform/semantic/expression-world')
+		const world = new ExpressionWorld([...nouns, { kind: 'rule', id: ruleId, deleted: false, data: { decisionTable: table } }] as never)
+		const check = await checkDecisionTable(table, { world, lifecycles: soloContext(ruleId, {}).lifecycles })
+		expect(['fallback', 'incomplete']).toContain(check.analysis!.status)
+		expect(check.analysis!.boxes).toBeGreaterThan(100_000)
+		// 已經算完的部分照列（到不了的規則），沒有算完的寫成「檢查沒有完成」。
+		expect(check.findings.map(item => item.code)).toContain('decision_table.check_incomplete')
+		if (check.analysis!.gap.exists === true) expect(check.findings.map(item => item.code)).toContain('decision_table.gap')
+	}, 60_000)
+})
+
+describe('validate: references across resources (W-03e acceptance 1; 11 §8「validate 的 error」, D110, D257)', () => {
+	it('blocks the merge on a missing or wrong-kind source and a cell outside the source enum; a deleted source only warns', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const id = await tableRule(engine, accessTable([{ key: 'admin', when: { role: 'admin' }, then: { allowed: true } }, { key: 'rest', when: { role: ['member', 'guest'] }, then: { allowed: false } }]))
+		expect(brief(await validate(engine), ['decision_table.'])).toEqual([])
+		const roleId = ((await stored(engine, 'rule', id)).decisionTable as unknown as StoredDecisionTable).inputs[0]!.source as { noun: string }
+		const file = `semantic/rules/${id}.json`
+		// 名詞 role 拿掉 guest：儲存格裡的 guest 不在來源的 enum 裡。
+		const nounData = await stored(engine, 'noun', roleId.noun)
+		const values = (nounData.type as { values: JsonObject[] }).values
+		await write(engine, [{ op: 'update', id: roleId.noun, data: { ...noun('role'), type: { type: 'enum', values: values.slice(0, 2) } } }], { [roleId.noun]: (await engine.collection('noun').read(roleId.noun))!.revision })
+		expect(brief(blocksMerge(await validate(engine)), ['decision_table.'])).toEqual([['error', 'decision_table.cell_type', file, `/decisionTable/rules/1/when/${((await stored(engine, 'rule', id)).decisionTable as unknown as StoredDecisionTable).inputs[0]!.id}/1`]])
+		// 名詞軟刪除：只警告，照樣分析。
+		await write(engine, [{ op: 'delete', id: roleId.noun }], { [roleId.noun]: (await engine.collection('noun').read(roleId.noun))!.revision })
+		const deleted = brief(await validate(engine), ['decision_table.source'])
+		expect(deleted).toEqual([['warning', 'decision_table.source_deleted', file, '/decisionTable/inputs/0/source/noun']])
+	})
+
+	it('keeps a formula from naming an enum value of a decision table output: the reference is missing (D358, 21 §2)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const table = await tableRule(engine, accessTable([{ key: 'all', then: { allowed: true, reason: 'ok' } }], { outputs: [{ key: 'allowed', type: { type: 'boolean' } }, { key: 'reason', type: { type: 'enum', values: ['ok', 'denied'] } }] }))
+		const ok = (((await stored(engine, 'rule', table)).decisionTable as unknown as StoredDecisionTable).outputs[1]!.type as unknown as { values: { id: string }[] }).values[0]!.id
+		const feature = ((await stored(engine, 'rule', table)).parent as string)
+		const formula = (await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:x', data: { parent: feature, statement: '理由', expression: { formulas: { reasonCopy: { type: { type: 'enum', values: ['ok', 'denied'] }, expression: { literal: { type: 'enum', value: ok } } } } } } }])).aliases['tmp:x']!
+		const formulaId = Object.keys(((await stored(engine, 'rule', formula)).expression as { formulas: Record<string, unknown> }).formulas)[0]!
+		expect(brief(await validate(engine), ['expression.'])).toEqual([['error', 'expression.reference_missing', `semantic/rules/${formula}.json`, `/expression/formulas/${formulaId}/expression/literal/value`]])
+		// 依賴圖也不算：公式不依賴那張決策表（21 §5 的遞移 Impact 不會因為表改了而波及這個公式）。
+		const world = indexWorld(await indexOf(engine))
+		const tableId = ((await stored(engine, 'rule', table)).decisionTable as unknown as StoredDecisionTable).id
+		expect(directDependencies(world, world.definition(formulaId)!)).not.toContain(tableId)
+		expect(directDependencies(world, world.definition(formulaId)!)).toEqual([])
+	})
+
+	it('reports a missing noun, a list noun, a noun without a type and a missing Lifecycle, and reads a table broken outside the service as invalid', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const missing = newId()
+		const id = await tableRule(engine, accessTable([{ key: 'all', then: { allowed: true } }], { inputs: [{ noun: missing }, 'status'] }))
+		expect(brief(await validate(engine), ['decision_table.'])).toEqual([['error', 'decision_table.source_missing', `semantic/rules/${id}.json`, '/decisionTable/inputs/0/source/noun']])
+		const report = await readDecisionTableReport(engine, id)
+		expect(report!.findings.map(item => [item.level, item.code])).toEqual([['error', 'decision_table.source_missing']])
+		expect(report!.analysis).toBeUndefined()
+	})
+})
+
+describe('reading a Rule returns the decision table key view (W-03e; 11 §2「讀取的 key 檢視」)', () => {
+	it('writes names, display names, enum values and keys, and IDs where a name would not resolve back', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const id = await tableRule(engine, accessTable([{ key: 'admin', when: { role: 'admin' }, then: { allowed: true }, why: '管理者' }, { key: 'rest', when: { role: ['member', 'guest'] }, then: { allowed: false } }]))
+		const read = await readSemanticNodeById(engine, id)
+		const view = read.view!.node.data.decisionTable as JsonObject
+		expect((view.inputs as JsonObject[]).map(column => column.source)).toEqual(['role', 'status'])
+		expect((view.rules as JsonObject[]).map(rule => rule.when)).toEqual([{ role: 'admin' }, { role: ['member', 'guest'] }])
+		expect((view.rules as JsonObject[])[0]).toMatchObject({ key: 'admin', then: { allowed: true }, why: [{ text: '管理者' }] })
 	})
 })

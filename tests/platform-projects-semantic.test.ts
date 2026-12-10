@@ -555,10 +555,11 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:cs', data: lifecycle },
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '變更集', summary: '寫入' } },
 			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '開啟時才能寫', decisionTable: {
-				conditions: [{ name: 'phase', lifecycleId: 'tmp:cs', member: ['lifecycle'] }],
-				outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
+				key: 'canWrite',
+				inputs: [{ lifecycleId: 'tmp:cs', member: ['lifecycle'] }],
+				outputs: [{ key: 'allowed', type: { type: 'enum', values: ['yes', 'no'] } }],
 				hitPolicy: 'first',
-				rules: [{ id: 'open', when: { phase: 'open' }, then: { allowed: 'yes' } }, { id: 'rest', then: { allowed: 'no' } }],
+				rules: [{ key: 'open', when: { lifecycle: 'open' }, then: { allowed: 'yes' } }, { key: 'rest', then: { allowed: 'no' } }],
 			} } },
 		] }, pm)
 		const id = written.aliases['tmp:cs']!

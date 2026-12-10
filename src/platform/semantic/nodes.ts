@@ -2,6 +2,7 @@ import type { ResourceRevision } from '../../application/dto/revisions'
 import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { FileNativePersistence, ResourceWriteResult, StoredResource } from '../../persistence/file-native'
+import { normalizeDecisionTable, type StoredDecisionTable } from './decision-table'
 import { normalizeRuleExpression, type StoredRuleExpression } from './expression-format'
 import { normalizeFragments, stripOutputFields, type Fragment } from './fragments'
 import { normalizeStoredNounType, type StoredNounType } from './noun-type'
@@ -219,6 +220,7 @@ function prepareWith(kind: SemanticResourceKind, input: unknown, current: Readon
 	// 數值寫成正規形式（D369）：名詞型別的範圍、公式型別的範圍和字面值（W-03d）。
 	if (kind === 'noun' && isRecord(data.type)) data.type = normalizeStoredNounType(data.type as unknown as StoredNounType) as unknown as JsonObject
 	if (kind === 'rule' && isRecord(data.expression)) data.expression = normalizeRuleExpression(data.expression as unknown as StoredRuleExpression)
+	if (kind === 'rule' && isRecord(data.decisionTable)) data.decisionTable = normalizeDecisionTable(data.decisionTable as unknown as StoredDecisionTable)
 	// 關係目標排序，記下每個位置原本在哪裡。
 	const orders = new Map<string, readonly number[]>()
 	for (const relation of ['motivates', 'demonstrates', 'constrains', 'derivedFrom']) {

@@ -12,12 +12,12 @@ import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel }
  * | `validation.name_duplicate` | error | 兩個以上沒有刪除的定義（F-02 是名詞的 `key`）同名，比對用 ASCII 小寫；每個定義各一筆，位置是它的名稱。例如兩個變更集各自新增同名的名詞，先後 merge 和同步 | 11 §2〔共識：D324、D341〕 |
  * | `validation.off_layout_file` | error | 語意資料夾（`semantic/` 和登記的集合目錄）、`assets/` 底下不符合版面的檔案 | 21 §4〔推得：D250、22 §3〕 |
  * | `validation.target_missing` | error | 引用的目標解析不到任何節點 | 21 §4、D110 |
- * | `validation.target_missing`、`validation.target_kind`、決策表的 `missing_target`、`anchor.*` 的 error | warning | 持有引用的來源節點本身已軟刪除；來源復原之後照 error 那一列 | 21 §4〔共識：D257〕、〔推得：D257〕 |
+ * | `validation.target_missing`、`validation.target_kind`、決策表的 error、`anchor.*` 的 error | warning | 持有引用的來源節點本身已軟刪除；來源復原之後照 error 那一列 | 21 §4〔共識：D257〕、〔推得：D257〕 |
  * | `validation.target_kind` | error | 目標存在、但種類不在這個關係或結構性引用允許的範圍（例如 Rule 的 `parent` 不是 Feature，或繞過服務的修改） | 21 §4〔推得：D110、D250〕（20 §7「關係合法」、22 §3「圖完整性」）、11 §2〔推得：D110、D321〕；寫入時只拒絕新加的關係（11 §2） |
  * | `validation.target_deleted` | warning | 目標存在、但已軟刪除（Rule 包括所屬的 Feature 已軟刪除）。Rule 的 `parent` 指向已軟刪除的 Feature 時，每個 Feature 合併成一筆（位置是 Feature 的檔案，列出 Rule 的數量和 ID），不每條 Rule 各報一筆：這些警告每次 merge 都會出現 | 21 §4、D58、D110、11 §2〔推得：D58、D110〕 |
- * | 決策表的 `missing_target`（`decision_table.lifecycle_missing`、`member_missing`、`state_missing`） | error | 條件引用的 Lifecycle、member 或狀態不存在 | 11 §8、D110、D241 |
- * | 決策表的 `deleted_target`（`decision_table.lifecycle_deleted`） | warning | 條件引用的 Lifecycle 已軟刪除 | 11 §8、D110 |
- * | 決策表的 `advisory`（缺口、重疊、矛盾…） | advisory | 檢查器的建議性診斷，不擋 merge | 11 §8、D241 |
+ * | 決策表的 error（`decision_table.source_missing`、`source_kind`、`lifecycle_missing`、`member_missing`、`state_missing`、`cell_type`、`value_type`） | error | 欄的來源、輸出的名詞、Lifecycle、member 或狀態不存在、種類不對，儲存格或輸出的值不合來源的型別（W-03e） | 11 §8「validate 的 error」、D110、D241 |
+ * | 決策表的 warning（`decision_table.source_deleted`、`lifecycle_deleted`） | warning | 來源或 Lifecycle 已軟刪除；實際上已刪除的 Rule 上的 error 也降成 warning | 11 §8、D110、D257、D376 |
+ * | 決策表的 `advisory`（缺口、重疊、矛盾…） | advisory | bedrock 分析的建議性診斷，不擋 merge | 11 §8、D241、D326 |
  * | `event_path.lifecycle_missing`、`event_path.event_missing` | error | Scenario 的 `eventPath` 引用的 Lifecycle 或公開事件不存在 | 11 §7.5、21 §2、D110 |
  * | `event_path.lifecycle_deleted` | warning | `eventPath` 引用的 Lifecycle 已軟刪除 | 21 §4、D110 |
  * | `event_path.blocked`、`event_path.replay_incomplete` | advisory | `eventPath` 從初始狀態重放走不通，或超過檢查預算沒有重放 | 11 §7.5〔推得：D241〕 |

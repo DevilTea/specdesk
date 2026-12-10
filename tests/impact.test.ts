@@ -365,10 +365,11 @@ describe('impact through other references (21 §5, D147, D154, D243)', { timeout
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(door('門')) },
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 's' } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '開著才能通過', decisionTable: {
-				conditions: [{ name: 'door', lifecycleId: 'tmp:door' }],
-				outputs: [{ name: 'pass', domain: ['yes', 'no'] }],
+				key: 'doorPass',
+				inputs: [{ lifecycleId: 'tmp:door' }],
+				outputs: [{ key: 'pass', type: { type: 'enum', values: ['yes', 'no'] } }],
 				hitPolicy: 'first',
-				rules: [{ id: 'open', when: { door: 'opened' }, then: { pass: 'yes' } }, { id: 'rest', then: { pass: 'no' } }],
+				rules: [{ key: 'open', when: { door: 'opened' }, then: { pass: 'yes' } }, { key: 'rest', then: { pass: 'no' } }],
 			} } },
 			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '不相關' } },
 		] })
@@ -377,7 +378,7 @@ describe('impact through other references (21 §5, D147, D154, D243)', { timeout
 		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: keyViewOf(door('大門')) }], expectedRevisions: { [doorId]: (await engine.collection('lifecycle').read(doorId))!.revision } })
 		const { diff, affected } = await compare(repo, base, commit(repo, 'rename the door'))
 		expect(summary(diff)).toEqual([[doorId, 'modified', true]])
-		expect(affected).toEqual([expect.objectContaining({ id: written.aliases['tmp:r']!, kind: 'rule', via: [expect.objectContaining({ relation: 'decisionTable.lifecycle', category: 'structural', path: '/decisionTable/conditions/0/lifecycleId' })] })])
+		expect(affected).toEqual([expect.objectContaining({ id: written.aliases['tmp:r']!, kind: 'rule', via: [expect.objectContaining({ relation: 'decisionTable.lifecycle', category: 'structural', path: '/decisionTable/inputs/0/source/lifecycleId' })] })])
 	})
 
 	it('does not count a change of only derivedFrom on a Feature or Lifecycle as a modification; other edits still affect referrers (D271)', async () => {

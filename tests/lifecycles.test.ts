@@ -317,11 +317,13 @@ describe('storing Lifecycles through the batch write: the key view (24 §1, 11 �
 
 	it('creates a Lifecycle with an alias that a decision table in the same batch names by member and state keys, and resolves the member\'s states (24 §1, 11 §8)', async () => {
 		const engine = await openEngine()
+		// W-03e 的 key 檢視：Lifecycle 欄寫 member 的 key，`when` 以欄的顯示名稱（member 的 key 路徑）為 key、寫狀態的 key。
 		const table = {
-			conditions: [{ name: 'phase', lifecycleId: 'tmp:cs', member: ['lifecycle'] }],
-			outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
+			key: 'canWrite',
+			inputs: [{ lifecycleId: 'tmp:cs', member: ['lifecycle'] }],
+			outputs: [{ key: 'allowed', type: { type: 'enum', values: ['yes', 'no'] } }],
 			hitPolicy: 'first',
-			rules: [{ id: 'open', when: { phase: 'open' }, then: { allowed: 'yes' } }, { id: 'rest', then: { allowed: 'no' } }],
+			rules: [{ key: 'open', when: { lifecycle: 'open' }, then: { allowed: 'yes' } }, { key: 'rest', then: { allowed: 'no' } }],
 		}
 		const written = await applySemanticBatch(engine, { operations: [
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '變更集', summary: '寫入' } },
@@ -333,10 +335,10 @@ describe('storing Lifecycles through the batch write: the key view (24 §1, 11 �
 		expect(written.diagnostics.map(item => [item.code, item.level, item.resource.id])).toEqual([['lifecycle.define_warning', 'advisory', id], ['lifecycle.assertion_failed', 'advisory', id], ['lifecycle.single_outcome_step', 'advisory', id], ['lifecycle.single_outcome_step', 'advisory', id], ['lifecycle.user_cannot_finish', 'advisory', id]])
 		const lifecycle = (await engine.collection('lifecycle').read(id))!.data as unknown as LifecycleElements
 		const rule = (await engine.collection('rule').read(written.aliases['tmp:r']!))!
-		const stored = rule.data.decisionTable as { conditions: { lifecycleId: string; member: string[] }[]; rules: { when?: Record<string, string> }[] }
+		const stored = rule.data.decisionTable as { inputs: { id: string; source: { lifecycleId: string; member: string[] } }[]; rules: { when?: Record<string, string> }[] }
 		const ids = lifecycleIds(lifecycle)
-		expect(stored.conditions[0]).toMatchObject({ lifecycleId: id, member: ids.member(['lifecycle']) })
-		expect(stored.rules[0]!.when).toEqual({ phase: ids.state('open', ['lifecycle']).state })
+		expect(stored.inputs[0]!.source).toEqual({ lifecycleId: id, member: ids.member(['lifecycle']) })
+		expect(stored.rules[0]!.when).toEqual({ [stored.inputs[0]!.id]: ids.state('open', ['lifecycle']).state })
 		const report = (await readDecisionTableReport(engine, rule.id))!
 		expect(report.findings.filter(item => item.level !== 'advisory')).toEqual([])
 		expect(report.analysis).toBeDefined()
@@ -485,21 +487,23 @@ describe('the Lifecycle domain resolver for decision tables (11 §8, 21 §2, D11
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:d', data: keyViewOf(DOOR) },
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 's' } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '只有關著的門能開', decisionTable: {
-				conditions: [{ name: 'door', lifecycleId: 'tmp:d' }],
-				outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
+				key: 'openDoor',
+				inputs: [{ lifecycleId: 'tmp:d' }],
+				outputs: [{ key: 'allowed', type: { type: 'enum', values: ['yes', 'no'] } }],
 				hitPolicy: 'unique',
 				// 不存在的狀態寫 ID（寫 key 會在寫入時解析不到）：照 D110 寫入成功。
-				rules: [{ id: 'closed', when: { door: 'closed' }, then: { allowed: 'yes' } }, { id: 'ajar', when: { door: '019ae000-0000-7000-8000-00000000aaaa' }, then: { allowed: 'no' } }],
+				rules: [{ key: 'closed', when: { door: 'closed' }, then: { allowed: 'yes' } }, { key: 'ajar', when: { door: '019ae000-0000-7000-8000-00000000aaaa' }, then: { allowed: 'no' } }],
 			} } },
 		] })
 		const ruleId = written.aliases['tmp:r']!
 		const doorId = written.aliases['tmp:d']!
 		const findings = (await readDecisionTableReport(engine, ruleId))!.findings
-		expect(findings.filter(item => item.level === 'missing_target').map(item => [item.code, item.path])).toEqual([['decision_table.state_missing', '/decisionTable/rules/1/when/door']])
+		const column = ((await engine.collection('rule').read(ruleId))!.data.decisionTable as { inputs: { id: string }[] }).inputs[0]!.id
+		expect(findings.filter(item => item.level === 'error').map(item => [item.code, item.path])).toEqual([['decision_table.state_missing', `/decisionTable/rules/1/when/${column}`]])
 		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: doorId }], expectedRevisions: { [doorId]: written.resources.find(item => item.id === doorId)!.revision } })
 		const after = (await readDecisionTableReport(engine, ruleId))!.findings
-		expect(after.map(item => [item.level, item.code])).toEqual(expect.arrayContaining([['deleted_target', 'decision_table.lifecycle_deleted'], ['deleted_target', 'decision_table.state_missing']]))
-		expect(after.filter(item => item.level === 'missing_target')).toEqual([])
+		expect(after.map(item => [item.level, item.code])).toEqual(expect.arrayContaining([['warning', 'decision_table.lifecycle_deleted'], ['warning', 'decision_table.state_missing']]))
+		expect(after.filter(item => item.level === 'error')).toEqual([])
 	})
 
 	it('refuses a key that does not resolve in the batch, before writing anything (11 §7.3〔推得：D323〕)', async () => {
@@ -508,13 +512,14 @@ describe('the Lifecycle domain resolver for decision tables (11 §8, 21 §2, D11
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:d', data: keyViewOf(DOOR) },
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 's' } },
 			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '只有關著的門能開', decisionTable: {
-				conditions: [{ name: 'door', lifecycleId: 'tmp:d' }],
-				outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
+				key: 'openDoor',
+				inputs: [{ lifecycleId: 'tmp:d' }],
+				outputs: [{ key: 'allowed', type: { type: 'enum', values: ['yes', 'no'] } }],
 				hitPolicy: 'unique',
-				rules: [{ id: 'ajar', when: { door: 'ajar' }, then: { allowed: 'no' } }],
+				rules: [{ key: 'ajar', when: { door: 'ajar' }, then: { allowed: 'no' } }],
 			} } },
 		] }), SemanticBatchError)
-		expect(codes(refused.diagnostics)).toEqual([['semantic.lifecycle_ref_unresolved', '/operations/2/data/decisionTable/rules/0/when/door']])
+		expect(codes(refused.diagnostics)).toEqual([['semantic.decision_table_ref_unresolved', '/operations/2/data/decisionTable/rules/0/when/door']])
 		expect(await engine.collection('lifecycle').ids()).toEqual([])
 	})
 })

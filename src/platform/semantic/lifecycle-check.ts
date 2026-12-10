@@ -276,6 +276,14 @@ export async function readLifecycle(source: SemanticSource, id: string, limits?:
  *   「已軟刪除」（11 §7.4 的表〔推得：D110〕）。
  * 同一個解析器裡每個 Lifecycle 只讀一次。
  */
+/**
+ * 決策表的 Lifecycle 欄的顯示名稱（11 §8「欄沒有自己的 `key`，顯示用來源的名稱」，實作細節）：member 的 `key` 路徑（`outer.inner`），根是 FSM 時是
+ * 根機器的 `key`。
+ */
+export function lifecycleColumnDisplay(model: LifecycleModel, member: readonly string[] | undefined): string {
+	return member === undefined || member.length === 0 ? model.doc.machines[model.doc.root]?.key ?? model.doc.root : model.displayMember(member)
+}
+
 export function lifecycleDomainResolver(source: SemanticSource): LifecycleDomainResolver {
 	const seen = new Map<string, Promise<Readonly<{ deleted: boolean; model: LifecycleModel }> | undefined>>()
 	const load = (id: string) => {
@@ -302,6 +310,6 @@ export function lifecycleDomainResolver(source: SemanticSource): LifecycleDomain
 		const { model } = lifecycle
 		const machine = model.memberMachine(ref.member)
 		if (!machine.ok) return { status: 'member_missing', deleted: lifecycle.deleted, member: ref.member === undefined ? undefined : model.displayMember(ref.member) }
-		return { status: 'found', deleted: lifecycle.deleted, states: model.statesOf(machine.machine), label: (state: string) => model.keyOf(state) ?? state }
+		return { status: 'found', deleted: lifecycle.deleted, states: model.statesOf(machine.machine), label: (state: string) => model.keyOf(state) ?? state, display: lifecycleColumnDisplay(model, ref.member) }
 	}
 }

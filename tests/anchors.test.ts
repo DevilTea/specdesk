@@ -24,6 +24,8 @@ import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collectio
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { semanticBatchSchema } from '../src/server/semantic-http'
+import { createUuidV7Generator } from '../src/domain/uuid-v7'
+import { localTableData } from './support/decision-tables'
 import { commitAll, git } from './support/git'
 import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { keyViewOf } from './support/lifecycle-elements'
@@ -275,13 +277,10 @@ describe('the anchors format and write-time refusals (11 §2, §7.3)', () => {
 
 	it('requires a guard event to be the event of one of the Rule\'s condition anchors (11 §8; refused at write)', async () => {
 		const granted = missingId('granted')
-		const table = (event: string) => ({
-			conditions: [{ name: 'card', domain: ['valid', 'expired'] }],
-			outputs: [{ name: 'result', domain: ['granted', 'denied'] }],
-			hitPolicy: 'first' as const,
-			rules: [{ id: 'ok', when: { card: 'valid' }, then: { result: 'granted' } }, { id: 'no', then: { result: 'denied' } }],
-			guards: [{ event, output: 'result', values: ['granted'] }],
-		})
+		const ids = createUuidV7Generator()
+		// 決策表本身照 W-03e 的格式（只讀同一條 Rule 的 Predicate），guard 寫成 `{ event, output, values }`。
+		const tableData = (event: string) => localTableData(ids, ['granted', 'denied'], [{ event }])
+		const table = (event: string) => tableData(event).decisionTable as JsonObject & { guards: JsonObject[] }
 		expect(validateGuardAnchors({ decisionTable: table(granted), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' })] })).toEqual([])
 		expect(validateGuardAnchors({ decisionTable: { ...table(granted), guards: undefined } })).toEqual([])
 		expect(codes(validateGuardAnchors({ decisionTable: table(granted) }))).toEqual([['semantic.decision_table_guard_unanchored', '/decisionTable/guards/0/event']])
@@ -292,15 +291,19 @@ describe('the anchors format and write-time refusals (11 §2, §7.3)', () => {
 		const other = '019a0000-0000-7000-8000-000000000002'
 		const otherGranted = { lifecycleId: other, kind: 'condition' as const, event: missingId('other granted') }
 		expect(validateGuardAnchors({ decisionTable: table(granted), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' }), otherGranted] })).toEqual([])
-		expect(validateGuardAnchors({ decisionTable: { ...table(granted), guards: [...table(granted).guards, { event: otherGranted.event, output: 'result', values: ['denied'] }] }, anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' }), otherGranted] })).toEqual([])
+		expect(validateGuardAnchors({ decisionTable: { ...table(granted), guards: [...table(granted).guards, { ...table(granted).guards[0], event: otherGranted.event }] }, anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' }), otherGranted] })).toEqual([])
 
 		const { engine } = await setup()
 		const feature = await featureWithRules(engine, { title: '門', summary: '門的規則' })
 		const rule = (data: Partial<SemanticInput['rule']>) => createSemanticNode(engine, 'rule', { parent: feature.id, statement: [{ text: '有效的卡才開門' }], ...data })
-		expect(codes((await refusal(rule({ decisionTable: table(granted) }), SemanticValidationError)).diagnostics)).toEqual([['semantic.decision_table_guard_unanchored', '/decisionTable/guards/0/event']])
-		await rule({ decisionTable: table(granted), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' })] })
-		expect(codes((await refusal(rule({ decisionTable: table(granted), anchors: [anchor(LIFECYCLE, 'invariant', { event: 'granted' })] }), SemanticValidationError)).diagnostics)).toEqual([['semantic.decision_table_guard_unanchored', '/decisionTable/guards/0/event']])
-		await rule({ decisionTable: table(granted), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' }), otherGranted] })
+		const tableFields = (event: string) => {
+			const data = tableData(event)
+			return { expression: data.expression, decisionTable: data.decisionTable } as unknown as Partial<SemanticInput['rule']>
+		}
+		expect(codes((await refusal(rule(tableFields(granted)), SemanticValidationError)).diagnostics)).toEqual([['semantic.decision_table_guard_unanchored', '/decisionTable/guards/0/event']])
+		await rule({ ...tableFields(granted), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' })] })
+		expect(codes((await refusal(rule({ ...tableFields(granted), anchors: [anchor(LIFECYCLE, 'invariant', { event: 'granted' })] }), SemanticValidationError)).diagnostics)).toEqual([['semantic.decision_table_guard_unanchored', '/decisionTable/guards/0/event']])
+		await rule({ ...tableFields(granted), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' }), otherGranted] })
 	})
 })
 
@@ -627,13 +630,10 @@ describe('anchor data for coverage, reading and handoff (P1-15, P1-22, P1-25 sea
 		const constructorId = anchor(protoId, 'data', { event: 'constructor' }).event!
 		expect(pick(await validate(engine))).toEqual([['advisory', 'lifecycle.condition_event_unanchored', lifecycleFile, `/machines/${docs.get(protoId)!.root}/events/${constructorId}/condition`]])
 		const feature = await featureWithRules(engine, { title: '原型', summary: '名稱和 prototype 同名' }, [
-			{ statement: [{ text: '條件' }], anchors: [anchor(protoId, 'condition', { event: 'constructor' })], decisionTable: {
-				conditions: [{ name: 'ok', domain: ['yes', 'no'] }],
-				outputs: [{ name: 'go', domain: ['yes', 'no'] }],
-				hitPolicy: 'first',
-				rules: [{ id: 'yes', when: { ok: 'yes' }, then: { go: 'yes' } }, { id: 'no', then: { go: 'no' } }],
-				guards: [{ event: constructorId, output: 'go', values: ['yes'] }],
-			} },
+			{ statement: [{ text: '條件' }], anchors: [anchor(protoId, 'condition', { event: 'constructor' })], ...(() => {
+				const data = localTableData(createUuidV7Generator(), ['yes', 'no'], [{ event: constructorId }])
+				return { expression: data.expression, decisionTable: data.decisionTable } as Record<string, unknown>
+			})() } as never,
 			{ statement: [{ text: '狀態和權限' }], anchors: [anchor(protoId, 'invariant', { state: 'toString' }), anchor(protoId, 'permission', { event: 'hasOwnProperty' }), anchor(protoId, 'condition', { event: 'hasOwnProperty' })] },
 		])
 		const [r0, r1] = feature.rules as [string, string]
