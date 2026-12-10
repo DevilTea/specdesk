@@ -5,6 +5,7 @@ import { MAX_SEMANTIC_BATCH_OPERATIONS, SEMANTIC_ALIAS_PATTERN } from '../platfo
 import { DERIVED_COVERAGES } from '../platform/semantic/derived-paths'
 import { DEFAULT_DERIVED_SCENARIOS_LIMIT, MAX_DERIVED_SCENARIOS_LIMIT } from '../platform/semantic/derived-scenarios'
 import { MAX_EVENT_PATH_EVENTS } from '../platform/semantic/event-path'
+import { DEFAULT_NAMES_LIMIT, MAX_NAMES_LIMIT, NAME_KINDS } from '../platform/semantic/expression-reads'
 import { exportGherkin } from '../platform/semantic/gherkin'
 import { LIFECYCLE_VIEW_NAMES } from '../platform/semantic/lifecycle-lint'
 import { MAX_OUTLINE_LIMIT, MAX_SEARCH_LIMIT, OUTLINE_KINDS } from '../platform/semantic/reads'
@@ -106,7 +107,21 @@ export const nodeQuerySchema = z.object({
 export const mcpNodeQuerySchema = z.object({
 	...nodeQuerySchema.shape,
 	id: nodeId.optional().describe('The internal ID of a Story, Feature, Rule, Scenario, noun or Lifecycle. Give id or key.'),
-	key: z.string().min(1).max(100).optional().describe('Instead of id: the key of a noun (case-insensitive, like the namespace; D341). Only nouns that are not deleted have a name.'),
+	key: z.string().min(1).max(100).optional().describe('Instead of id: a name in the Workspace namespace (case-insensitive; D341): the key of a noun, or of a formula or predicate, which reads the Rule that holds it. Only definitions that are not deleted have a name.'),
+}).strict()
+
+/** 查名稱（MCP `find_semantic_names`，W-03d）。 */
+export const namesQuerySchema = z.object({
+	prefix: z.string().max(64).optional().describe('Only names that start with this text (case-insensitive, like the namespace; D341).'),
+	kinds: z.array(z.enum(NAME_KINDS)).min(1).max(NAME_KINDS.length).optional().describe('Only these kinds of definition.'),
+	limit: z.number().int().min(1).max(MAX_NAMES_LIMIT).optional().describe(`Names to list (default ${DEFAULT_NAMES_LIMIT}).`),
+}).strict()
+
+/** 試算（MCP `evaluate_expressions`，W-03d，D328 第 3 點）。 */
+export const evaluateQuerySchema = z.object({
+	definitions: z.array(z.string().min(1).max(100)).min(1).max(100).describe('The formulas and predicates to compute: names (case-insensitive) or IDs.'),
+	inputs: z.record(z.string().min(1).max(100), z.unknown()).describe('Values of the nouns they read, keyed by noun name or ID, written like the JSON Schema made from the noun: numbers as decimal strings ("1080", "12.50"; no units or currency, they come from the noun type), booleans, enum values by value, a list as objects with field keys.'),
+	comparisons: z.boolean().optional().describe('Also list every comparison that was computed and the values on both sides (boundaries, 11 §6).'),
 }).strict()
 
 /** 大綱（MCP `get_semantic_outline`）。 */

@@ -2,6 +2,7 @@ import { categoryOfResource } from '../platform/change-sets/categories'
 import type { ImpactPolicy } from '../platform/impact/semantic-diff'
 import type { JsonObject } from '../domain/validation'
 import { ANCHOR_RELATION } from '../platform/semantic/anchors'
+import { expressionDependents } from '../platform/semantic/expression-impact'
 import { lifecycleElementsDigest } from '../platform/semantic/lifecycle-elements'
 import { DERIVED_FROM_FIELD, LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } from '../platform/semantic/schema'
 import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
@@ -23,6 +24,9 @@ import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
  * - Lifecycle（F-04b）：Impact 照 21 §5 看整個檔案（只排除 `notes`、`derivedFrom`），所以改元素的 `key`、說明或旗標都讓錨定它的 Rule、
  *   引用它的 Scenario 受影響（D147：其他任何修改都算）；交接的 pin 是行為投影的 digest（18 §2.1，D323、D339），只改 `key` 和說明時
  *   交接不過期，改旗標、結構、ID 時過期。
+ * - 公式和 Predicate（W-03d）：引用 Rule 裡的公式、Predicate 或名詞裡的欄位、enum 值的一方，在那個 Rule 或名詞改了時受影響（D147，節點粒度
+ *   是資源）；值的語意改變另外沿依賴遞移（D330，`expression-impact.ts`）。範例資料的 `noun` 是結構性引用：名詞改了，以它當型別的範例資料
+ *   受影響（19 §4〔推得：D147、D330、D333〕），影響確認串的分類是 `fixture`。
  * - 分類照 `categories.ts`；Asset 沒有分類（D154）。
  */
 export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
@@ -39,4 +43,5 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 	unorderedStructuralRelations: Object.freeze([SCENARIO_FIXTURES_FIELD, ANCHOR_RELATION, TOPIC_REFERENCES_RELATION]),
 	// 交接的 pin：Lifecycle 是行為投影的 digest（18 §2.1，D323、D339），其他種類用 Impact 的 digest。
 	pinDigestOf: (kind: string, data: JsonObject) => kind === LIFECYCLE_RESOURCE_KIND ? lifecycleElementsDigest(data) : undefined,
+	dependents: expressionDependents,
 })

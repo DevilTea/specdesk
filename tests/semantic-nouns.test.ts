@@ -27,7 +27,7 @@ import { makeStorageProject } from './support/storage-project'
 // (2) `key` 是 camelCase，比對不分大小寫；新加的重複寫入時拒絕；兩個變更集各加同名，validate 報 error 擋 merge（D324、D341，比照 D255）。
 // (3) 已刪除的名詞不佔名稱，復原時撞名拒絕；MCP 用名稱解析時只看沒刪除的名詞（D341）。
 // (5) 批次寫入、讀取、大綱、搜尋支援名詞（24 §1 的推得）。
-// (6) 名詞的 `type` 寫了拒絕（留給 W-03d）。
+// (6) 名詞的 `type` 寫了拒絕（留給 W-03d）；W-03d 之後改成接受，驗收在 semantic-expressions.test.ts。
 // (4) 在 coverage.test.ts；(7) 在 impact.test.ts；兩個變更集經過同步和 merge 的部分、MCP 的工具在 platform-projects-semantic.test.ts、
 // mcp-tools.test.ts。
 // 其他行為照 RFC：
@@ -281,17 +281,18 @@ describe('deleted nouns hold no name (F-02 acceptance 3; D341)', () => {
 	})
 })
 
-describe('a noun type is not written yet (F-02 acceptance 6; left to W-03d)', () => {
-	it('refuses type on create, update and in a batch, and validate flags a file that has one', async () => {
+describe('a noun type is written since W-03d (F-02 acceptance 6 is replaced by W-03d acceptance 1; semantic.noun_type_not_supported is gone)', () => {
+	it('takes type on create, update and in a batch, and validate accepts a file that has one', async () => {
 		const { engine, root } = await setup()
-		const typed = noun('paymentMethod', { type: { type: 'enum', values: ['card', 'cashOnDelivery'] } })
-		expect(await refusal(createSemanticNode(engine, 'noun', typed as never))).toEqual([['semantic.noun_type_not_supported', '/type']])
-		const plain = await createSemanticNode(engine, 'noun', noun('paymentMethod'))
-		expect(await refusal(updateSemanticNode(engine, 'noun', { id: plain.id, expectedRevision: plain.revision, data: typed as never }))).toEqual([['semantic.noun_type_not_supported', '/type']])
-		expect(await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'noun', data: { ...typed, key: 'other' } }] }))).toEqual([['semantic.noun_type_not_supported', '/operations/0/data/type']])
+		const typed = noun('paymentMethod', { type: { type: 'enum', values: [{ id: newId(), value: 'card' }, { id: newId(), value: 'cashOnDelivery' }] } })
+		const created = await createSemanticNode(engine, 'noun', typed as never)
+		expect(created.data).toMatchObject({ type: { type: 'enum' } })
+		const plain = await createSemanticNode(engine, 'noun', noun('shippingMethod'))
+		expect((await updateSemanticNode(engine, 'noun', { id: plain.id, expectedRevision: plain.revision, data: { ...typed, key: 'shippingMethod' } as never })).ok).toBe(true)
+		await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'noun', data: { ...noun('other'), type: { type: 'enum', values: ['card', 'cashOnDelivery'] } } }] })
 		const bypass = newId()
-		await writeRaw(root, bypass, { ...typed, key: 'shippingMethod' })
-		expect((await validate(engine)).filter(item => item.file === nounFile(bypass)).map(item => [item.level, item.code, item.path])).toEqual([['error', 'semantic.noun_type_not_supported', '/type']])
+		await writeRaw(root, bypass, { ...typed, key: 'deliveryMethod' })
+		expect((await validate(engine)).filter(item => item.code.startsWith('semantic.noun_type'))).toEqual([])
 	})
 })
 

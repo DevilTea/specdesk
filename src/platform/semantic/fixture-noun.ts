@@ -1,0 +1,39 @@
+import { defineExpression, evaluateExpression } from 'bedrock/expression'
+
+import { isUuidV7 } from '../../domain/uuid-v7'
+import { jsonPointer, type Diagnostic, type JsonValue } from '../../domain/validation'
+import type { DerivedIndex, IndexedResource, ValidationDiagnostic } from '../derived-index/index'
+import { FIXTURE_NOUN_FIELD } from '../fixtures/fixture'
+import { indexWorld } from './index-contributors'
+import { toBedrockType, type StoredNounType } from './noun-type'
+
+/**
+ * 範例資料的值符不符合它的名詞（W-03d；19 §4〔共識：D333〕〔推得：D110、D333、D358〕）：值照由名詞產生的 JSON Schema 寫（數值是十進位字串、
+ * 依數學上的值判斷格點和範圍，list 的欄位用 `key`、enum 用傳輸值 `value`）。檢查用 `bedrock/expression` 對同一個型別的輸入檢查（和 JSON
+ * Schema 描述同一種寫法，`docs/expression/wire-format.md` 的「值」）：名詞的型別以 `key` 命名換成 bedrock 的型別，值當成那個名詞的輸入。
+ *
+ * - 值不符合：`fixture.value_mismatch`，error，擋 merge。
+ * - 名詞沒有型別（只有文字定義）：`fixture.noun_kind`，error：範例資料要以有型別的名詞當型別。
+ * - 名詞不存在、不是名詞、已刪除：validate 的一般規則（`fixture.noun` 的結構性引用，D110）。
+ * - 範例資料本身實際上已刪除時，error 降成 warning（21 §4〔共識：D257〕）。
+ */
+export function fixtureValueIssues(type: StoredNounType, value: unknown): readonly Diagnostic[] {
+	const name = 'value'
+	const defined = defineExpression({ nouns: { [name]: { type: toBedrockType(type, 'key') } } })
+	if (!defined.valid) return [{ code: 'fixture.noun_kind', path: `/${FIXTURE_NOUN_FIELD}`, message: 'The noun\'s type cannot be checked (it is not valid); fix the noun first (19 §4).' }]
+	const result = evaluateExpression(defined.data, { [name]: value }, { formulas: [], predicates: [] })
+	if (result.success) return []
+	return result.diagnostics.map(diagnostic => ({ code: 'fixture.value_mismatch', path: diagnostic.path.slice(1).reduce<string>((at, segment) => jsonPointer(at, segment), '/value'), message: `${diagnostic.code}: ${diagnostic.message}. The value follows the JSON Schema made from the noun: numbers as decimal strings, list fields by key, enum values by value (19 §4, D333, D358).` }))
+}
+
+/** 衍生索引上的檢查（產品設定給範例資料的 contributor 用）。 */
+export async function fixtureNounFindings(resource: IndexedResource, index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
+	const nounId = resource.data[FIXTURE_NOUN_FIELD]
+	if (!isUuidV7(nounId)) return []
+	const noun = indexWorld(index).noun(nounId)
+	if (!noun) return []
+	const level = resource.deleted ? 'warning' as const : 'error' as const
+	const at = { file: resource.file, node: resource.id, target: nounId }
+	if (!noun.type) return [{ level, code: 'fixture.noun_kind', path: `/${FIXTURE_NOUN_FIELD}`, ...at, message: `The noun ${nounId} has no type; example data is typed by a noun with a type (19 §4, D333).` }]
+	return fixtureValueIssues(noun.type, resource.data.value as JsonValue).map(issue => ({ ...issue, level, ...at }))
+}

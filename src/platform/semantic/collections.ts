@@ -3,7 +3,7 @@ import { ASSET_RESOURCE_KIND } from '../../persistence/assets'
 import type { ResourceCollectionDefinition, ResourceLookup, ResourceValidator } from '../../persistence/file-native'
 import { lifecycleModelRefusals, type LifecycleLimits } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
-import { NAME_SOURCE_KINDS, newNameCollisions, restoredNameCollisions } from './names'
+import { NAME_SOURCE_KINDS, newNameCollisions, restoredFeatureNameCollisions, restoredNameCollisions } from './names'
 import {
 	checkRelationKinds,
 	DERIVED_FROM_FIELD,
@@ -27,8 +27,9 @@ import {
  * 這一層擋得住格式，擋不住「`rank` 是呼叫端自己挑的」：`rank` 由工具配發（11 §2）是 `nodes.ts`、`batch.ts` 做的，所以寫入語意節點的
  * 程式一律要經過它們，不能直接把呼叫端的內容交給儲存引擎。
  *
- * 名詞（F-02，`semantic/nouns`，分類 `semantic`；20 §2、11 §2〔推得：D243、D321〕）另外檢查名稱空間（`names.ts`）：寫入時拒絕新加的
- * 重複名稱（D324），復原時拒絕和沒有刪除的定義撞名（D341，`validateRestore`）。
+ * 名詞（F-02，`semantic/nouns`，分類 `semantic`；20 §2、11 §2〔推得：D243、D321〕）和 Rule 的公式、Predicate（W-03d）另外檢查名稱空間
+ * （`names.ts`）：寫入時拒絕新加的重複名稱（D324；Rule 從已刪除的 Feature 搬出來也算新加），復原時拒絕和沒有刪除的定義撞名（D341，
+ * `validateRestore`；Feature 的復原也檢查它底下跟著回來的 Rule）。
  */
 export const SEMANTIC_DIRECTORIES: Readonly<Record<SemanticResourceKind, string>> = Object.freeze({
 	story: 'semantic/stories',
@@ -56,8 +57,17 @@ function validatorFor(kind: SemanticResourceKind): ResourceValidator {
 	}
 }
 
-/** 復原時的檢查：定義名稱的種類（名詞）復原時不能和沒有刪除的定義撞名（D341）。 */
+/**
+ * 復原時的檢查：定義名稱的種類（名詞、持有公式和 Predicate 的 Rule）復原時不能和沒有刪除的定義撞名（D341）。Feature 復原時，它底下
+ * 跟著回來的 Rule 的名稱也一樣（W-03d 驗收第 3 點）。
+ */
 function restoreValidatorFor(kind: SemanticResourceKind): ResourceValidator | undefined {
+	if (kind === 'feature') {
+		return async ({ id, workspace }) => {
+			const names = await restoredFeatureNameCollisions(workspace, id)
+			if (names.length > 0) throw new SemanticValidationError(`The feature cannot be restored: ${summary(names)}.`, names, { kind, id })
+		}
+	}
 	if (!NAME_SOURCE_KINDS.includes(kind)) return undefined
 	return async ({ id, data, workspace }) => {
 		const names = await restoredNameCollisions(workspace, { kind, id, data })

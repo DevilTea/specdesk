@@ -2,7 +2,9 @@ import type { ResourceRevision } from '../../application/dto/revisions'
 import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { FileNativePersistence, ResourceWriteResult, StoredResource } from '../../persistence/file-native'
+import { normalizeRuleExpression, type StoredRuleExpression } from './expression-format'
 import { normalizeFragments, stripOutputFields, type Fragment } from './fragments'
+import { normalizeStoredNounType, type StoredNounType } from './noun-type'
 import { compareRules, rankBetween } from './rule-rank'
 import {
 	mapFragmentSlots,
@@ -214,6 +216,9 @@ function prepareWith(kind: SemanticResourceKind, input: unknown, current: Readon
 	if (local.length > 0) throw new SemanticValidationError(`The ${kind} is not valid.`, local)
 	// 片段陣列的正規化（21 §2〔推得：D324〕）：檢查過之後才合併，片段的位置不變，診斷的位置照呼叫端寫的。
 	Object.assign(data, mapFragmentSlots(kind, data, value => normalizeFragments(value as readonly Fragment[])))
+	// 數值寫成正規形式（D369）：名詞型別的範圍、公式型別的範圍和字面值（W-03d）。
+	if (kind === 'noun' && isRecord(data.type)) data.type = normalizeStoredNounType(data.type as unknown as StoredNounType) as unknown as JsonObject
+	if (kind === 'rule' && isRecord(data.expression)) data.expression = normalizeRuleExpression(data.expression as unknown as StoredRuleExpression)
 	// 關係目標排序，記下每個位置原本在哪裡。
 	const orders = new Map<string, readonly number[]>()
 	for (const relation of ['motivates', 'demonstrates', 'constrains', 'derivedFrom']) {

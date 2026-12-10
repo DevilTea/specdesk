@@ -8,6 +8,10 @@ import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { validateDecisionTable, type DecisionTable } from './decision-table'
 import { checkDecisionTable, NO_LIFECYCLES, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
+import { ruleCompositionFindings, worldResources } from './expression-compile'
+import { expressionReferences, inlineEnumValues, ruleDefinitions, type ExpressionReference } from './expression-format'
+import { ExpressionWorld } from './expression-world'
+import { nounTypeElements } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
@@ -47,9 +51,28 @@ const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_
 
 const LEVELS: Readonly<Record<DecisionTableFindingLevel, ValidationLevel>> = Object.freeze({ invalid: 'error', missing_target: 'error', deleted_target: 'warning', advisory: 'advisory' })
 
+/** 公式和 Predicate 的引用在衍生索引裡的關係名稱（W-03d；21 §2 的 W-03 結構性引用表）。 */
+export const EXPRESSION_REF_RELATIONS: Readonly<Record<ExpressionReference['kind'], string>> = Object.freeze({
+	noun: 'expression.noun',
+	list: 'expression.list',
+	typeNoun: 'expression.typeNoun',
+	formula: 'expression.formula',
+	predicate: 'expression.predicate',
+	field: 'expression.field',
+	enumValue: 'expression.enumValue',
+})
+
+/**
+ * 運算式的引用允許的目標種類（21 §2〔推得：D95、D110、D324、D333、D358〕）：`noun`、`sum` 的 `list`、公式型別的 `{ noun }` → 名詞；
+ * `formula` → 公式；`predicate` → Predicate，照一般規則（不存在擋 merge、種類不對擋 merge、已刪除只警告）。`{ field }`、enum 字面值是兩層
+ * 解析（名詞，加上裡面的元素），由 Rule 的檢查做（`expression-compile.ts` 的 `ruleCompositionFindings`）。
+ */
+const EXPRESSION_REF_TARGET_KINDS: Readonly<Partial<Record<ExpressionReference['kind'], readonly string[]>>> = Object.freeze({ noun: ['noun'], list: ['noun'], typeNoun: ['noun'], formula: ['formula'], predicate: ['predicate'] })
+
 function extract(kind: SemanticResourceKind, resource: IndexedResource): ContributedResource {
 	const data = resource.data
-	const diagnostics = validateSemanticData(kind, data)
+	const diagnostics = validateSemanticData(kind, data, { id: resource.id })
+	const elements: { id: string; kind: string; path: string }[] = []
 	const references: ContributedResource['references'][number][] = []
 	for (const relation of relationFields(kind, data)) {
 		for (const [index, target] of relation.targets.entries()) {
@@ -70,6 +93,14 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 					references.push({ path: `/decisionTable/conditions/${index}/lifecycleId`, relation: 'decisionTable.lifecycle', category: 'structural', target: condition.lifecycleId, resolvedBy: 'contributor' })
 			}
 		}
+		// 公式和 Predicate（W-03d）：引用存 ID（D324），每個引用一筆結構性引用；公式、Predicate 和直接寫的 enum 值是內嵌元素。
+		for (const reference of expressionReferences(data.expression)) {
+			const allowed = EXPRESSION_REF_TARGET_KINDS[reference.kind]
+			const element = reference.kind === 'formula' || reference.kind === 'predicate' || reference.kind === 'field' || reference.kind === 'enumValue'
+			references.push({ path: reference.path, relation: EXPRESSION_REF_RELATIONS[reference.kind], category: 'structural', target: reference.target, ...(allowed ? { allowed } : { resolvedBy: 'contributor' as const }), ...(element ? { element: true as const } : {}) })
+		}
+		for (const definition of ruleDefinitions(data.expression)) elements.push({ id: definition.id, kind: definition.kind, path: definition.path })
+		for (const value of inlineEnumValues(data.expression)) elements.push({ id: value.id, kind: 'enumValue', path: value.path })
 		// statement 的引用片段（F-03，21 §2〔共識：D324〕，`fragments.ts`）：每個不同的目標一筆結構性引用，位置是第一次出現的片段，
 		// 目標的存在、種類和軟刪除由 validate 照 D110、D257 判斷。
 		for (const { id: target, index } of fragmentRefs(data.statement))
@@ -105,11 +136,21 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 		// 名詞 `definition` 的引用片段 → Rule、名詞（F-03，21 §2〔推得：D324〕、D340）：和 statement 相同的一般規則。
 		for (const { id: target, index } of fragmentRefs(data.definition))
 			references.push({ path: `/definition/${index}/ref`, relation: DEFINITION_REF_RELATION, category: 'structural', target, allowed: FRAGMENT_REF_TARGET_KINDS })
+		// 名詞型別的欄位和 enum 值（W-03d，D358）：內嵌元素。
+		for (const element of nounTypeElements(data.type)) elements.push({ id: element.id, kind: element.kind === 'field' ? 'nounField' : 'enumValue', path: element.path })
 	}
 	// 名詞的 `key`（F-02，名稱空間，D324、D341；`names.ts`）：衍生索引的名稱索引，`validate` 報重複。
 	const names = definedNames(kind, resource.id, data)
-	return { diagnostics, references, ...(parent ? { parent } : {}), ...(names.length > 0 ? { names } : {}) }
+	return { diagnostics, references, ...(parent ? { parent } : {}), ...(names.length > 0 ? { names } : {}), ...(elements.length > 0 ? { elements } : {}) }
 }
+
+/** 一份索引的公式和 Predicate 看到的 Workspace（每份索引建一次）。 */
+export function indexWorld(index: DerivedIndex): ExpressionWorld {
+	let world = worlds.get(index)
+	if (!world) worlds.set(index, world = new ExpressionWorld(worldResources(index.resources)))
+	return world
+}
+const worlds = new WeakMap<DerivedIndex, ExpressionWorld>()
 
 /** Rule 的檢查：決策表（P1-20）和錨點的兩層解析（P1-18；D110、D257）。 */
 async function checkRule(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
@@ -128,7 +169,17 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 	}
 	found.push(...anchorFindingsIn(resource, index))
 	found.push(...idLikeFindings(resource, index, 'rule'))
+	// 公式和 Predicate（W-03d）：兩層的引用、種類，以及閉包用到別的資源時的組合錯誤（21 §4、D110、D359）。內容本身不合法的已經在 schema
+	// 診斷裡；同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份。
+	if (Object.hasOwn(resource.data, 'expression') && diagnosticsFree(resource) && indexWorld(index).rule(resource.id)?.file === resource.file) {
+		for (const finding of ruleCompositionFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
+	}
 	return found
+}
+
+/** 一份 Rule 的 `expression` 本身通過寫入時的檢查（繞過服務的檔案不分析，schema 診斷已經報了）。 */
+function diagnosticsFree(resource: IndexedResource): boolean {
+	return !validateSemanticData('rule', resource.data, { id: resource.id }).some(item => item.path.startsWith('/expression'))
 }
 
 /**
@@ -172,6 +223,7 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 	extract: (resource: IndexedResource) => extract(kind, resource),
 	...(kind === 'rule' ? { referrerSource: true, check: (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => checkRule(resource, index, context) } : {}),
 	...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
+	...(kind === 'rule' || kind === 'noun' ? { elementSource: true } : {}),
 	...(kind === 'noun' ? { check: async (resource: IndexedResource, index: DerivedIndex) => idLikeFindings(resource, index, 'noun') } : {}),
 	...(kind === 'scenario' ? { check: async (resource: IndexedResource, index: DerivedIndex) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario')] } : {}),
 })))
