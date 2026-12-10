@@ -43,6 +43,7 @@
     - 型別的種類〔推得：D306、D326〕：`boolean`、`integer`、`decimal`（`scale`）、`money`（`currency`、`scale`）、`enum`，以及 record 的 `list`（`fields`，`maxItems` 選填）；數值可以有 `min`、`max`（十進位字串）。純量型別和 `bedrock/expression` 共用 core 的那一套。
     - **欄位和 enum 值**〔共識：D358〕：list 的欄位 `{ id, key, title?, type }`、enum 的值 `{ id, value, title? }` 都是帶工具配發 UUIDv7 的元素，引用存 ID，改名只改名詞。欄位的 `key` 和名詞的 `key` 寫法相同；enum 值只有一個傳輸值 `value`，任意不空的一行字串（例如 `IN_PROGRESS`），MCP、儲存格的 key 檢視和 JSON Schema 都用它。
       - MCP 的 key 檢視寫欄位的 `key` 和 enum 的 `value`，enum 的值可以只寫字串；整份取代時元素依 `id` 對應，沒有 `id` 時沿用同一個名詞裡同 `key`（欄位）或同 `value`（enum 值）的元素的 ID〔推得：D342、D358〕。
+        - 欄位的 `key` 用 ASCII 小寫比對：`orderId` 改成 `orderID` 沿用同一個欄位的 ID，是改名；enum 的 `value` 是資料，分大小寫比對〔共識：D374〕。
       - 欄位的 `key` 和 enum 的 `value` 是由名詞產生的 JSON Schema 和範例資料用的資料契約，所以名詞的 digest 包含它們〔推得：D340、D358〕。
       - enum 的值去掉前後的空白之後不能是空的，和文字片段的規則一致〔共識：D370〕。
     - **數值的值和正規形式**〔共識：D369〕：`integer`、`decimal`、`money` 的值（範圍的端點、字面值、例子列和決策表的儲存格、範例資料）依數學上的值判斷是否在型別的格點上：scale 2 的 `"1.250"` 和 `"1.25"` 是同一個值，都接受；`"1.255"` 不在格點上，拒絕。寫入時轉成正規形式：去掉小數部分結尾的零，全部是零時連小數點一起去掉，`-0` 寫成 `0`；這是 `bedrock/decision` 的 solver 產生見證的寫法，decision 既有的行為不變（D310）。`bedrock/expression` 的輸入和由型別產生的 JSON Schema 照同樣的規則，格點上的值可以有任意個結尾的零。
@@ -54,6 +55,7 @@
       - 幣別照舊是 money 的 `currency`，不放進 `unit`；money 現有的規則不變：不同幣別不能相加或比較、money 乘 money 不合法、同幣別相除時幣別抵銷，`unit` 照乘除的規則另外計算〔推得：D359、D367〕：D359 的例子把 `feePerKg` 寫成幣別 TWD 加上單位 kg⁻¹，D367 的 `unit` 字串也不含幣別，幣別和單位是兩件事；money 本身的規則照 D326。
         - money 和不帶幣別的數值相加、比較或流進對方的位置，也是不同幣別（`CURRENCY_MISMATCH`），expression 和 decision 相同〔推得：D326、D359〕：只有一套純量型別，「不同幣別不能相加或比較」裡不帶幣別也是一種幣別。
       - 其他運算〔推得：D359〕：`if` 的兩支、`in` 的選項要同單位；`round` 和 `sum` 保留單位；公式宣告的型別要和推出的單位相同；名詞的 `min`、`max` 是名詞自己的單位。boolean、enum 寫了 `unit` 是寫入拒絕。
+    - **enum 的比較**〔推得：D306、D358〕：`eq`、`neq`、`in` 的選項兩邊是 enum 時，值要有交集；enum 字面值的型別就是它那一個值，所以字面值要是另一邊 enum 的值，兩個不同的 enum 名詞（值是不同的元素）互相比較是型別錯誤。`if` 的兩支是兩個 enum 型別時一樣；有一支是字面值時合起來是值的聯集，由公式宣告的型別檢查。理由：沒有交集時比較的結果永遠相同，是寫錯，和數值的「同類、同幣別、同單位」是同一種型別檢查；這條是通用的型別規則，放在 `bedrock/expression`（D344）。錯誤的歸屬和其他型別錯誤相同：閉包都在同一條 Rule 裡時寫入拒絕，用到別的資源時是 validate 的 error。
       - 單位名稱〔推得：D359、D367〕：不空、一行。比較時分大小寫：SI 的 `mm`（毫米）和 `Mm`（百萬米）是不同的單位，轉成小寫會把它們當成同一個。寫入時做 Unicode NFC 正規化，讓看起來一樣、只是組合方式不同的名稱不會分成兩個單位。正規化之後寫法不同就是不同的單位，混用時是 `UNIT_MISMATCH`，不會默默換算。
         - 名稱不能讀成文法、數字或別的名稱〔共識：D370〕：不能有看不見的字元（Unicode 類別 Cf）、NFKC 之後含 `*`、`/`、`^` 或括號的字元、運算子相似字 ∕ U+2215、⁄ U+2044、× U+00D7、÷ U+00F7、· U+00B7、⋅ U+22C5；開頭不能是數字（任何 Unicode Nd）、`+`、`-`、`.`。
         - 「括號」指 `()`、`[]`、`{}` 三種，連同 NFKC 之後變成它們的字元（例如全形括號）〔推得：D367、D370〕：三種都是常見的分組文法。
@@ -74,9 +76,12 @@
         - `bedrock/expression` 的格式只收正規的存放形式（不空的物件、名稱是 NFC、指數非零），其他寫法先經過它的正規化〔推得：D359、D366〕：存放的形式只有一種寫法，bedrock 的格式是編譯器的目標，編譯器送進去的就是存放的形式。
       - 由名詞產生的 JSON Schema 裡，數值寫成十進位字串，格點、範圍和位數上限寫成 `pattern`〔推得：D313、D333、D318、D369〕：範例資料以名詞當型別，例子列可以引用範例資料，例子列的值是十進位字串（上面「例子表」），兩邊要是同一種寫法；JSON 的 number 會失去精確度。這一條只涵蓋範例資料和 expression 的輸入；OpenAPI component schema 裡數值的表示法跟著第 4 階段的 API 模組決定（D333 第 2 點）。
     - **寫入時拒絕**〔推得：D250、D358〕：型別的形狀不對；`min` 大於 `max`；範圍不在 `scale` 的格點上；enum 沒有值；欄位的 `key` 或 enum 的 `value` 在同一個名詞裡重複；元素 ID 重複或格式不對。F-02 的 `semantic.noun_type_not_supported` 拿掉。
+      - 欄位的 `key` 重複不分大小寫（ASCII 小寫比較，`orderId` 和 `orderID` 不能同時是欄位）；enum 的 `value` 分大小寫（`OPEN` 和 `open` 是兩個值）。兩個變更集各自加的只差大小寫的欄位，validate 照同一條規則報 error〔共識：D374〕。
   - **不分組**〔推得：D324〕：名詞檔案沒有 `parent` 或群組欄位。名稱空間是整個 Workspace，名詞本來就跨 Feature 共用；掛在一個 Feature 底下的分組被第二個 Feature 用到就失去意義，搬群組只改檔案不改意思，卻要核准。交接從引用找名詞，Workbench 依使用處分組。之後需要時加選填的分組欄位是相容的擴充。
   - 名詞的資料夾是 `semantic/nouns/`，分類 `semantic`〔推得：D243、D321〕。
   - 名詞的 digest 只排除 `notes` 和 `derivedFrom`，包括 `key`：名詞的 `key` 會變成由名詞產生的 JSON Schema 和 OpenAPI 的欄位名稱（D333），改它等於改資料契約〔共識：D340〕。名詞的任何修改都讓直接引用它的一方受影響（D147），型別的修改沿依賴遞移（D330）。
+    - 遞移時「型別的修改」的範圍〔推得：D147、D330、D358〕：欄位的 `key` 和 enum 的 `value` 是型別的一部分（資料形狀和傳輸值，範例資料和由名詞產生的 JSON Schema 用它們），改了沿依賴遞移；欄位和 enum 值的 `title` 是說明文字，只讓直接引用的一方受影響。定義實際的刪除狀態改變也是值的改變：Feature 軟刪除或復原時，它底下 Rule 的公式和 Predicate 都是遞移的起點〔推得：D58、D321、D330〕。
+    - 公式引用沒有型別的名詞、範例資料以沒有型別的名詞當型別，是目標種類不對的 validate error（只有有型別的名詞有值可以算或比對）〔推得：D110、D333、[21](../cross-cutting/21-relations.md) §4〕。
 - Rule~~ 和 Clause~~ 可以選擇用決策表當內文，D232 的 condition Rule 也接受決策表〔共識：D235〕；權限類的「狀態 × 操作」表也可以寫成決策表〔共識：D262〕；細節見 §8。
 - **結構化內容是權威**〔共識：D261〕：Rule~~、Clause~~ 有結構化內容（決策表）或受 Lifecycle 約束時，結構化內容是權威，statement 是摘要；兩者不一致是 review finding（[21](../cross-cutting/21-relations.md) §4 的語意一致性），交接寫明這條規則（[18](18-handoff.md) §2.1）。
   - 也就是說，決策表涵蓋的條件以決策表為準，順序以 Lifecycle 為準（D232）〔推得：D232、D261〕。
@@ -104,7 +109,9 @@
   - ~~公式、Predicate 的欄位形狀、引用的寫法、已軟刪除的定義佔不佔名稱，由 W-03 的設計定案〔待討論〕；W-03 設計第二版 §2.1、§2.3 的形狀是草案。~~ 引用的寫法（存 ID，見 [21](../cross-cutting/21-relations.md) §2）和已軟刪除的定義不佔名稱（上面）在 2026-12-08 照 F-00 設計提案 §2.3、§3.5 定下；欄位形狀在 2026-12-09 照 [W-03 設計第三版](../research/w03-design-v3.md) §2.2 定下：
     - **公式和 Predicate**〔推得：D57、D321、D324、D343〕：Rule 的選填欄位 `expression` 有 `formulas`、`predicates`，以元素 ID 為 key；公式是 `{ key, title?, type, expression }`，Predicate 是 `{ key, title?, predicate }`。運算式的形狀照 `bedrock/expression` 的 `ExpressionNode`、`ExpressionPredicate`，引用改成 ID：`{ noun }`、`{ formula }`、`{ predicate }`、`sum` 的 `list`；`{ field }` 和 enum 字面值存欄位和 enum 值的 ID（D358）。`title` 選填、公式的 `type` 可以寫 `{ noun }` 沿用純量名詞的型別、一條 Rule 可以有多個公式，是實作細節。
     - MCP 的 key 檢視以名稱為 key、引用寫名稱，`id` 放在元素裡〔推得：D323、D324〕。
+      - 讀取的 key 檢視只在名稱原樣寫回會解析回同一個 ID 時寫名稱；目標已刪除、不存在、同名的沒刪除的定義有好幾個、種類對不上、或被這條 Rule 自己的同名定義遮住時直接寫 ID（寫入本來就接受 ID）。enum 字面值、公式型別的 `{ noun }`、範例資料的 `noun` 同理。理由：寫入時名稱只解析到沒刪除、唯一的定義（D341），讀到的名稱如果解析到另一個定義，原樣寫回就會默默把引用換掉，違反引用存 ID、名稱不是契約（D324）〔推得：D324、D341〕。
     - **寫入時拒絕**〔推得：D250〕：形狀不對；元素的 `key` 在這條 Rule 裡重複；引用的格式不是 ID；閉包都在這條 Rule 裡時的型別、幣別、單位、scale 和循環錯誤。閉包用到別的資源時，同樣的錯誤是 validate 的 error（D110、[21](../cross-cutting/21-relations.md) §4）。
+      - 實際上已刪除的 Rule（自己帶刪除標記或所屬的 Feature 已軟刪除）上的組合錯誤只警告，復原之後照 error 檢查〔推得：D257〕。
     - 作者撰寫的性質也放在 `expression` 裡（`properties`），格式見 §6「公式的 property-based testing」〔共識：D361〕。
   - 結構化內容是權威、statement 是摘要的規則同樣適用〔推得：D261、D312〕。
   - 名詞是資料形狀的唯一來源；現在不擴充實體、關係和 aggregate 邊界，細節見 [26](../cross-cutting/26-packaging-migration.md) §8.1 第 6 題〔共識：D313〕。W-03 之後的 spike 研究跨 aggregate 的 `ref`、`forall` 和外層引用，結果可能修訂 D313 的時機，要 owner 確認〔共識：D345〕。
