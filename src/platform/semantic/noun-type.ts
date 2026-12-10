@@ -19,7 +19,7 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  * | `list` | `fields`：`{ id, key, title?, type }` 的陣列（`type` 是上面的純量型別），至少一個；`maxItems` 選填 |
  *
  * - **欄位和 enum 值是帶 ID 的元素**（D358）：工具配發的 UUIDv7，引用存 ID（公式的 `{ field }`、enum 字面值），改名只改名詞。欄位的
- *   `key` 和名詞的 `key` 寫法相同；enum 只有一個傳輸值 `value`，任意不空的一行字串，去掉前後空白之後不能是空的（D370）。元素 ID 在這個
+ *   `key` 和名詞的 `key` 寫法相同，同一個名詞裡的重複不分大小寫（D374）；enum 只有一個傳輸值 `value`，任意不空的一行字串，去掉前後空白之後不能是空的（D370）。元素 ID 在這個
  *   名詞裡唯一（11 §2：欄位和 enum 值的唯一範圍是持有它的名詞；跨檔案的重複由 validate 報）。
  * - **單位**（D359、D367）：`integer`、`decimal`、`money` 選填的 `unit`，存成單位名稱 → 非零整數指數的物件，是正規的形式：不空、名稱是
  *   NFC、指數非零（`bedrock/expression` 的正規化，D366：bedrock 的格式只收存放的形式）。無量綱不寫 `unit`。boolean、enum 寫了 `unit`
@@ -33,7 +33,7 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  *
  * **MCP 的 key 檢視**（{@link nounTypeFromKeyView}、{@link nounTypeKeyView}；11 §2〔推得：D342、D358、D367〕）：
  * - 欄位寫 `key`，enum 的值可以只寫字串；`unit` 接受物件（`{ "kg": -1 }`）或字串（`"1/kg"`、`"kg*m/s^2"`），輸出寫正規字串（不含幣別）。
- * - 整份取代時元素依 `id` 對應；沒有 `id` 時沿用同一個名詞裡同 `key`（欄位）或同 `value`（同一個 enum 的值）的元素的 ID；找不到時工具
+ * - 整份取代時元素依 `id` 對應；沒有 `id` 時沿用同一個名詞裡同 `key`（欄位，ASCII 小寫比對，D374）或同 `value`（同一個 enum 的值，分大小寫）的元素的 ID；找不到時工具
  *   配發。明寫的 `id` 在這個名詞裡找不到時，只要是格式正確的小寫 UUIDv7、這個名詞裡沒有別的元素使用，就當成這個元素的 ID（D352 的規則，
  *   11 §2〔推得：D57、D352、D356〕）。同一次寫入重複明寫、或照 `key`、`value` 沿用的 ID 又被別的元素明寫時拒絕。
  * - 字串的文法不對、單位名稱不合法、指數不是非零整數時拒絕（11 §2〔推得：D250、D367〕）。
@@ -69,6 +69,11 @@ export const NOUN_TYPE_INVALID = 'semantic.noun_type_invalid'
 
 /** 一個名詞的元素：欄位、enum 值（list 欄位裡的 enum 值也是），以及它在存放形式裡的位置。 */
 export type NounTypeElement = Readonly<{ id: string; kind: 'field' | 'enumValue'; path: string; key?: string; value?: string; field?: string }>
+
+/** 比對用的欄位 `key`：ASCII 小寫（D374，和名稱空間的 D341 相同）。enum 的 `value` 是資料，分大小寫。 */
+export function asciiLower(key: string): string {
+	return key.replace(/[A-Z]/gu, letter => letter.toLowerCase())
+}
 
 export function isFieldKey(value: unknown): value is string {
 	return typeof value === 'string' && value.length <= MAX_FIELD_KEY_LENGTH && FIELD_KEY_PATTERN.test(value)
@@ -124,8 +129,8 @@ export function validateNounType(value: unknown, path = '/type'): readonly Diagn
 				for (const key of Object.keys(field)) if (!['id', 'key', 'title', 'type'].includes(key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, key), message: `${key} is not a field of a list field; it has id, key, title and type (11 §2).` })
 				claim(field.id, at)
 				if (!isFieldKey(field.key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'key'), message: `key is camelCase starting with a lowercase letter, ASCII letters and digits only, at most ${MAX_FIELD_KEY_LENGTH} characters, like a noun key (D358).` })
-				else if (keys.has(field.key)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'key'), message: `The key ${field.key} is also the key of field ${keys.get(field.key)}; field keys are unique in a noun (11 §2).` })
-				else keys.set(field.key, index)
+				else if (keys.has(asciiLower(field.key))) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'key'), message: `The key ${field.key} is also the key of field ${keys.get(asciiLower(field.key))}, ignoring letter case; field keys are unique in a noun ignoring case, so orderId and orderID cannot both be fields (11 §2, D374).` })
+				else keys.set(asciiLower(field.key), index)
 				title(field, at, issues)
 				if (isRecord(field.type) && field.type.type === 'list') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(jsonPointer(at, 'type'), 'type'), message: 'A list field has a scalar type: boolean, integer, decimal, money or enum (11 §2).' })
 				else scalar(field.type, jsonPointer(at, 'type'), issues, claim)
@@ -386,13 +391,14 @@ export function nounTypeFromKeyView(input: unknown, existing: unknown, newId: ()
 		return copy
 	}
 	if (fieldsInput) {
-		const previous = new Map(old.filter(element => element.kind === 'field' && element.key !== undefined).map(element => [element.key!, element.id]))
+		// 沒有 `id` 的欄位依 ASCII 小寫比對沿用同一個欄位的 ID：只改大小寫是改名（D374）。
+		const previous = new Map(old.filter(element => element.kind === 'field' && element.key !== undefined).map(element => [asciiLower(element.key!), element.id]))
 		const fields = fieldsInput.map((field, index) => {
 			const at = jsonPointer(jsonPointer(path, 'fields'), index)
 			if (!isRecord(field)) return field
 			const { id: _id, ...rest } = field
 			void _id
-			const id = assign(field, at, 'field', typeof field.key === 'string' ? previous.get(field.key) : undefined)
+			const id = assign(field, at, 'field', typeof field.key === 'string' ? previous.get(asciiLower(field.key)) : undefined)
 			return { id, ...rest, ...(Object.hasOwn(field, 'type') ? { type: scalarOf(field.type, jsonPointer(at, 'type'), id) } : {}) }
 		})
 		return { type: { ...input, fields }, issues }

@@ -7,6 +7,7 @@ import { closureOf } from './expression-compile'
 import { walkNode, walkPredicate, type ExpressionReference } from './expression-format'
 import type { ExpressionWorld, WorldDefinition } from './expression-world'
 import { indexWorld } from './index-contributors'
+import { RULE_PARENT_FIELD } from './schema'
 
 /**
  * 公式和 Predicate 的遞移 Impact（W-03d；21 §5「值的語意改變沿依賴遞移」〔共識：D330〕〔推得：D330、D359〕，D147）。
@@ -14,8 +15,8 @@ import { indexWorld } from './index-contributors'
  * - **依賴圖**：節點是名詞、公式、Predicate（決策表和例子列在 W-03e、W-03f 加上）；邊是運算式的引用：`noun`、`formula`、`predicate`、`sum`
  *   的 `list`、公式型別的 `{ noun }`、`{ field }` 所在的 list 名詞、enum 字面值所屬的名詞或公式。這就是編譯後 `getExpressionDependencies`
  *   的直接依賴（測試比對），從存放的格式算，所以有錯、編譯不過的定義照樣算得出 Impact。整個 Workspace 一張圖，從衍生索引算。
- * - **值的語意改變**（{@link valueDigest}）：名詞的 `type`（包括單位；不含元素的 `title`、欄位的 `key`：引用存 ID，改它們不改變任何定義的值）；
- *   公式的 `type` 和運算式；Predicate 的運算式；定義出現、消失，或實際的刪除狀態改變。只改 `key`、`title`、statement 是說明文字，不在這裡：
+ * - **值的語意改變**（{@link valueDigest}）：名詞的 `type`（包括單位、欄位的 `key`、enum 的 `value`；不含元素的 `title`，那是說明文字）；
+ *   公式的 `type` 和運算式；Predicate 的運算式；定義出現、消失，或實際的刪除狀態改變（Feature 軟刪除、復原時，它底下 Rule 的定義也算）。只改 `key`、`title`、statement 是說明文字，不在這裡：
  *   那照 D147 只讓直接引用的一方受影響（`impact.ts` 的反向查詢，包括引用這個資源裡的內嵌元素的一方）。
  * - 值的語意改變的定義往依賴它的定義遞移，每個被波及的定義所在的 Rule 都受影響（`relation` 是 {@link EXPRESSION_DEPENDENCY_RELATION}，
  *   `path` 是被波及的定義在 Rule 裡的位置）。沒有 base 時（`get_impact(refs)`：改之前先查）把給的資源裡的定義全部當成值的語意改變。
@@ -29,14 +30,16 @@ function sha256(value: unknown): string {
 	return createHash('sha256').update(canonicalJsonStringify(value ?? null)).digest('hex')
 }
 
-/** 名詞型別裡和值無關的部分拿掉：元素的 `title`、欄位的 `key`（D358：引用存 ID）。 */
+/**
+ * 名詞型別裡和值無關的部分拿掉：元素的 `title` 是說明文字（D147）。欄位的 `key` 和 enum 的 `value` 是型別的一部分（資料形狀和傳輸值，
+ * 範例資料和由名詞產生的 JSON Schema 用它們，D358），改了算值的改變（11 §2〔推得：D147、D330、D358〕）。
+ */
 function typeValue(type: unknown): unknown {
 	if (Array.isArray(type)) return type.map(typeValue)
 	if (!isRecord(type)) return type
 	const copy: Record<string, unknown> = {}
 	for (const [key, item] of Object.entries(type)) {
 		if (key === 'title') continue
-		if (key === 'key' && typeof type.id === 'string') continue
 		copy[key] = typeValue(item)
 	}
 	return copy
@@ -87,7 +90,11 @@ function changedValues(head: ExpressionWorld, base: ExpressionWorld | undefined,
 	}
 	for (const source of sources) {
 		if (head.noun(source) || base?.noun(source)) consider(source, source)
-		for (const world of base ? [head, base] : [head]) for (const definition of world.definitionsOf(source)) consider(definition.id, source)
+		for (const world of base ? [head, base] : [head]) {
+			for (const definition of world.definitionsOf(source)) consider(definition.id, source)
+			// Feature 軟刪除或復原：它底下 Rule 的公式和 Predicate 實際的刪除狀態改變（11 §2〔推得：D58、D321〕）。
+			for (const rule of world.rules()) if (rule.data[RULE_PARENT_FIELD] === source) for (const definition of world.definitionsOf(rule.id)) consider(definition.id, source)
+		}
 	}
 	return seeds
 }

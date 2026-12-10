@@ -6,7 +6,8 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
 import { PersistenceError } from '../../persistence/errors'
 import type { BatchOperation, FileNativePersistence, StoredResource } from '../../persistence/file-native'
 import { SEMANTIC_DIRECTORIES } from './collections'
-import { convertExpressions } from './expression-key-view'
+import { inlineEnumValues } from './expression-format'
+import { convertExpressions, type TakenIds } from './expression-key-view'
 import { ExpressionWorld, type WorldResource } from './expression-world'
 import { lookalikeMessage, markerCount, parseFragmentString } from './fragments'
 import { checkLifecycle } from './lifecycle-check'
@@ -16,7 +17,7 @@ import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { resolveLifecycleRefsInput } from './lifecycle-refs'
 import { isNameReference, NAME_SOURCE_KINDS, nameMatch, nameTableOf, overlayNameTable, resolveIn } from './names'
 import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
-import { nounTypeFromKeyView } from './noun-type'
+import { nounTypeElements, nounTypeFromKeyView } from './noun-type'
 import { compareRules, evenRanks, rankBetween, ranksBetween } from './rule-rank'
 import {
 	DERIVED_FROM_FIELD,
@@ -892,7 +893,7 @@ class Batch {
 		if (this.pendingExpressions.size === 0) return
 		const world = new ExpressionWorld(await this.worldResources())
 		const pending = [...this.pendingExpressions.entries()]
-		const conversions = convertExpressions(pending.map(([rule, item]) => ({ rule, input: item.input, existing: item.existing, path: `/operations/${item.index}/data/expression` })), world, this.generateId)
+		const conversions = convertExpressions(pending.map(([rule, item]) => ({ rule, input: item.input, existing: item.existing, path: `/operations/${item.index}/data/expression` })), world, this.generateId, await this.takenIds(world))
 		const issues = conversions.flatMap(conversion => conversion.issues)
 		if (issues.length > 0) throw invalidNode('A formula or predicate of the batch cannot be written as given; nothing was written.', issues)
 		for (const [position, conversion] of conversions.entries()) {
@@ -911,6 +912,30 @@ class Batch {
 			const last = working.lastFull
 			if (last?.index === item.index) working.lastFull = { index: last.index, mapPath: path => keyPath(last.mapPath(path)) }
 		}
+	}
+
+	/**
+	 * 明寫的公式、Predicate 的 `id` 被誰用了（11 §2〔推得：D352、D356〕：唯一範圍是整個 Workspace）：每個集合的資源（包括這一批新建的）、名詞的
+	 * 欄位和 enum 值、公式直接寫的 enum 值，以及別條 Rule 的公式和 Predicate（這一批要改寫 `expression` 的 Rule 不算，它們自己的元素由
+	 * `convertExpressions` 對照）。
+	 */
+	private async takenIds(world: ExpressionWorld): Promise<TakenIds> {
+		const taken = new Map<string, string>()
+		await this.engine.withReadLock(async () => {
+			const lookup = this.engine.lookupUnlocked()
+			for (const kind of lookup.kinds) for (const id of await lookup.ids(kind)) taken.set(id, `the ${kind} ${id}`)
+		})
+		for (const working of this.resources.values()) taken.set(working.id, `the ${working.kind} ${working.id}`)
+		for (const noun of world.nouns()) for (const element of nounTypeElements(noun.type)) taken.set(element.id, `${element.kind === 'field' ? 'a field' : 'an enum value'} of the noun ${noun.id}`)
+		for (const definition of world.definitions()) {
+			if (this.pendingExpressions.has(definition.rule)) continue
+			taken.set(definition.id, `the ${definition.kind} ${definition.element.key} of the Rule ${definition.rule}`)
+		}
+		for (const rule of world.rules()) {
+			if (this.pendingExpressions.has(rule.id)) continue
+			for (const value of inlineEnumValues(rule.data.expression)) taken.set(value.id, `an enum value of the formula ${value.definition}`)
+		}
+		return id => taken.get(id)
 	}
 
 	/** 整批套用之後的名詞、Rule 和 Feature（這一批的版本優先），給公式和 Predicate 的名稱解析用。 */

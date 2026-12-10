@@ -4,7 +4,7 @@ import type { Diagnostic, JsonObject, JsonValue } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { FileNativePersistence, StoredResource } from '../../persistence/file-native'
 import { FIXTURE_DIRECTORY, FIXTURE_NOUN_FIELD, FIXTURE_RESOURCE_KIND, FixtureValidationError } from '../../platform/fixtures/fixture'
-import { nameTableOf, resolveIn } from '../../platform/semantic/names'
+import { nameTableOf, resolveIn, resolveName } from '../../platform/semantic/names'
 import type { ProjectActor } from '../../platform/projects/service'
 import { SEMANTIC_DIRECTORIES } from '../../platform/semantic/collections'
 import { scenarioFixtureRefs } from '../../platform/semantic/schema'
@@ -63,7 +63,7 @@ export type FixtureView = Readonly<{ id: string; name: string; revision: string;
 
 /** 讀一份範例資料：內容和引用它的 Scenario。 */
 export type FixtureRead = Readonly<{
-	/** `noun` 是它當型別的名詞（W-03d）：ID 和讀的當下的 `key`（名詞不存在時沒有 `key`）。 */
+	/** `noun` 是它當型別的名詞（W-03d）：ID，和名稱寫回會解析回同一個名詞時的 `key`（不存在、已刪除、同名的有好幾個時沒有 `key`）。 */
 	fixture: FixtureView & Readonly<{ value: JsonValue; noun?: Readonly<{ id: string; key?: string }> }>
 	/** 引用它的 Scenario（沒有軟刪除的），`path` 是 Scenario 檔案裡的 JSON pointer。 */
 	referencedBy: readonly Readonly<{ kind: 'scenario'; id: string; file: string; path: string }>[]
@@ -259,7 +259,11 @@ export function createFixtureService(options: Readonly<{ changeSets: () => Chang
 			if (typedBy !== undefined) {
 				try {
 					const noun = await source.collection('noun').read(typedBy)
-					if (noun && typeof noun.data.key === 'string') nounKey = noun.data.key
+					// 名稱寫回時會解析回同一個名詞才給 `key`（已刪除、同名的有好幾個時不給，11 §2〔推得：D324、D341〕）。
+					if (noun && typeof noun.data.key === 'string') {
+						const resolved = await resolveName(source, noun.data.key)
+						if (resolved.status === 'found' && resolved.id === typedBy) nounKey = noun.data.key
+					}
 				}
 				catch (error) {
 					if (!(error instanceof PersistenceError)) throw error

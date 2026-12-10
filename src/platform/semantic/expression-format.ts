@@ -1,7 +1,7 @@
 import { canonicalExpressionDecimal, checkExpressionShape } from 'bedrock/expression'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
-import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
+import { isRecord, jsonPointer, jsonValueNestingExceeds, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { compiledNamesToIds, NOUN_TYPE_INVALID, storedUnitIssue, validateNounType, type StoredScalarType } from './noun-type'
 
@@ -39,6 +39,17 @@ export type DefinitionKind = 'formula' | 'predicate'
 
 /** 寫入時拒絕的診斷碼（設計第三版 §3.9）。 */
 export const EXPRESSION_INVALID = 'semantic.expression_invalid'
+
+/**
+ * 一個運算式或 Predicate 的 JSON 最多幾層巢狀：Rule 檔整份最多 `MAX_JSON_DEPTH`（64）層，運算式在檔案的第 5 層（`expression`、`formulas`、
+ * 元素、`expression`），留一點餘裕。轉換和檢查都是遞迴的，先用不遞迴的方式量深度，太深的直接拒絕，不會用完堆疊（實作的上限）。
+ */
+export const MAX_EXPRESSION_JSON_DEPTH = 56
+
+/** 運算式太深（{@link MAX_EXPRESSION_JSON_DEPTH}）時的診斷。 */
+export function expressionTooDeep(path: string): Diagnostic {
+	return { code: EXPRESSION_INVALID, path, message: `The expression nests deeper than ${MAX_EXPRESSION_JSON_DEPTH} JSON levels; split it into several formulas (11 §2).` }
+}
 
 /** 一條 Rule 最多幾個公式和 Predicate（實作的上限，不是規格）。 */
 export const MAX_RULE_DEFINITIONS = 200
@@ -241,6 +252,11 @@ export function validateRuleExpression(value: unknown, path = '/expression'): re
 			if (Object.hasOwn(element, 'title') && (typeof element.title !== 'string' || element.title.trim() === '' || LINE_BREAK.test(element.title)))
 				issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(elementAt, 'title'), message: 'title is one line of text that is not empty; leave it out when there is none.' })
 			const context: WalkContext = { definition: id, references: [], issues }
+			const body = kind === 'formula' ? element.expression : element.predicate
+			if (jsonValueNestingExceeds(body, MAX_EXPRESSION_JSON_DEPTH)) {
+				issues.push(expressionTooDeep(jsonPointer(elementAt, kind === 'formula' ? 'expression' : 'predicate')))
+				continue
+			}
 			if (kind === 'formula') {
 				formulaType(element.type, jsonPointer(elementAt, 'type'), issues, claim)
 				if (!Object.hasOwn(element, 'expression')) issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(elementAt, 'expression'), message: 'expression is required: the formula\'s expression (11 §2).' })
