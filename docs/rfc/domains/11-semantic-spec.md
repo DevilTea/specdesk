@@ -579,7 +579,7 @@
     - **guard**〔推得：D323、D343、D344〕：留在決策表裡，`guards: [{ event: <事件 ID>, output: <輸出 ID>, values }]`；`event` 要是同一條 Rule 的 condition 錨點的事件（§7.3）。guard 指向 Lifecycle 的條件事件，是不進 bedrock 的 SpecDesk 引用；specdesk 用 bedrock 回傳的輸出值區域判斷 guard。
     - **寫入時拒絕**〔推得：D250、D326〕：不認得的欄位；缺 `id`、`key`、`inputs`、`outputs`、`hitPolicy`、`rules`；`inputs` 或 `outputs` 是空的；元素 ID 格式不對或重複；`key` 寫法不對，輸出或規則的 `key` 重複；`source` 不是四種之一，兩個欄同一個來源，~~兩個欄同一個顯示名稱~~ 用名稱寫的欄和別的欄顯示名稱相同（ASCII 小寫比較）〔共識：D377〕；`when` 的 key 不是這張表的欄，`then` 的 key 不是輸出或少了某個輸出，`infeasible[].why` 是空的；區間寫錯（同一邊寫了兩個、兩邊都沒寫、下界大於上界、空陣列）；hit policy 不是三種之一，deny-overrides 沒有 `deny` 或其他 policy 寫了 `deny`，`deny.output` 不是輸出；guard 的事件 ID 格式不對、不是這條 Rule 的 condition 錨點的事件，`output` 不是輸出；型別在這條 Rule 裡看得出來時，值不合型別；欄、輸出、guard 各超過 64 個，規則、不可能的組合各超過 1,000 筆。組合數的上限拿掉：方塊代數不列舉組合。
       - 兩個欄都用 ID 寫時顯示名稱可以相同；讀取時顯示名稱撞在一起的欄，key 檢視的來源和 `when` 改寫 ID，讀出原樣寫回照樣成功（§2）。存檔用 ID 沒有歧義，事後才出現的撞名（名詞改名、同步帶進來的同名名詞）不另外出診斷〔共識：D377〕。
-      - **整張表的大小上限**〔推得：D250、D343〕：上面的「通過 SpecDesk 檢查的表編譯之後一定 define 得過」要成立，寫入時另外限制整張表編譯之後的大小（規則、不可能的組合、`deny` 的工作量和 JSON 值的個數，照 `bedrock/decision` 的計法），並替欄和輸出的型別預留最壞的情形（64 欄加 64 個輸出、每個都是最多值的 enum）。型別超過預留的最壞情形時（例如狀態非常多的 Lifecycle 欄）define 用完工作量，是檢查沒有完成（`decision_table.check_incomplete`，§7.4）。上限的數值是實作細節。
+      - **整張表的大小上限**〔推得：D250、D343〕：上面的「通過 SpecDesk 檢查的表編譯之後一定 define 得過」要成立，寫入時另外限制整張表編譯之後的大小（規則、不可能的組合、`deny` 的工作量和 JSON 值的個數，照 `bedrock/decision` 的計法），並替欄和輸出的型別預留最壞的情形（64 欄加 64 個輸出、每個都是最多值的 enum）。型別超過預留的最壞情形時（例如狀態非常多的 Lifecycle 欄）define 可能用完工作量；用完時是檢查沒有完成（`decision_table.check_incomplete`，§7.4）。上限的數值是實作細節。
     - **validate 的 error**〔推得：D110、D257〕：欄或輸出型別的來源不存在、種類不對（list 名詞、不是純量）；Lifecycle、member、狀態不存在；儲存格的值不在來源的 enum 或狀態裡，數值欄寫了非數值，非數值欄寫了區間，端點或單一值不在格點上。來源已刪除只警告。
 - **格式**〔共識：D250〕（2026-12-07 由 D326 取代，表格保留作歷史紀錄）：
 
