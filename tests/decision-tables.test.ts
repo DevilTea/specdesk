@@ -26,7 +26,9 @@ import { defineDecisionTable } from 'bedrock/decision'
 import { analysisFindings, checkDecisionTable, readDecisionTableReport, soloContext, type CompiledDecisionTable, type DecisionTableAnalysisView } from '../src/platform/semantic/decision-table-check'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
-import { brief, expressionWorkspace, refusal, stored, validate, write } from './support/expressions'
+import { brief, expressionWorkspace, indexOf, refusal, refusalOf, stored, validate, write } from './support/expressions'
+import { directDependencies } from '../src/platform/semantic/expression-impact'
+import { indexWorld } from '../src/platform/semantic/index-contributors'
 import { checkRuleTable, projectLifecycle } from './support/decision-tables'
 import { keyViewOf, lifecycleIds } from './support/lifecycle-elements'
 import type { LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
@@ -317,6 +319,11 @@ describe('the decision table key view on write (W-03e acceptance 1, 6; 11 §2, �
 		expect(await refusal(write(engine, [{ op: 'create', kind: 'rule', data: { parent: feature, statement: 'R', decisionTable: table('byName', ['sETUP', { lifecycleId: project, member: ['setup'] }]) } }]))).toEqual([['semantic.decision_table_invalid', '/operations/0/data/decisionTable/inputs/0'], ['semantic.decision_table_invalid', '/operations/0/data/decisionTable/inputs/1']])
 		// 兩欄都用 ID 寫：存檔用 ID 沒有歧義，可以寫入。
 		await write(engine, [{ op: 'create', kind: 'rule', data: { parent: feature, statement: 'R', decisionTable: table('byId', [{ noun: stage }, { lifecycleId: project, member }]) } }])
+		// 這時用那個顯示名稱寫 `when` 分不出是哪一欄：拒絕，提示改寫欄的 ID（不再建議寫顯示名稱）。
+		const shared = await refusalOf(write(engine, [{ op: 'create', kind: 'rule', data: { parent: feature, statement: 'R', decisionTable: { ...table('sharedName', [{ noun: stage }, { lifecycleId: project, member }]), rules: [{ key: 'any', when: { setup: true }, then: { ready: true } }] } } }]))
+		expect(shared.map(item => [item.code, item.path])).toEqual([['semantic.decision_table_ref_unresolved', '/operations/0/data/decisionTable/rules/0/when/setup']])
+		expect(shared[0]!.message).toMatch(/is the display name of 2 columns .*write the column's ID as the when key \(D377\)/u)
+		expect(shared[0]!.message).not.toContain('display name (its source')
 		// 寫的時候沒有撞名，之後名詞改名才撞：讀出的 key 檢視改寫 ID，原樣寫回存檔逐字相同。
 		await write(engine, [{ op: 'update', id: stage, data: noun('stage', { type: 'boolean' }) }], { [stage]: (await engine.collection('noun').read(stage))!.revision })
 		const rule = (await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: feature, statement: 'R', decisionTable: table('later', ['stage', { lifecycleId: project, member: ['setup'] }]) } }])).aliases['tmp:r']!
@@ -466,7 +473,7 @@ describe('the checker on bedrock (W-03e acceptance 3, 5; 11 §8, D235, D326)', (
 		const neverFindings = (await checkRuleTable(engine, never)).findings
 		expect(neverFindings.map(item => item.code)).toEqual(['decision_table.contradiction', 'decision_table.guard_never_occurs'])
 		// 訊息照實際的條件：沒有「確定產生」的區域；意見不一的輸入（{allow, deny}）兩邊都不算。
-		expect(neverFindings[1]!.message).toMatch(/^No input surely produces the conditional event .*inputs where the deciding rules disagree count on neither side/u)
+		expect(neverFindings[1]!.message).toMatch(/^No input surely produces the conditional event .*inputs where the deciding rules disagree, and inputs in a gap where no rule decides, count on neither side/u)
 		const always = await gate('always', [{ key: 'everyone', then: { verdict: 'deny' } }])
 		const alwaysFindings = (await checkRuleTable(engine, always)).findings
 		expect(alwaysFindings.map(item => item.code)).toEqual(['decision_table.guard_always_occurs'])
@@ -542,6 +549,11 @@ describe('validate: references across resources (W-03e acceptance 1; 11 §8「va
 		const formula = (await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:x', data: { parent: feature, statement: '理由', expression: { formulas: { reasonCopy: { type: { type: 'enum', values: ['ok', 'denied'] }, expression: { literal: { type: 'enum', value: ok } } } } } } }])).aliases['tmp:x']!
 		const formulaId = Object.keys(((await stored(engine, 'rule', formula)).expression as { formulas: Record<string, unknown> }).formulas)[0]!
 		expect(brief(await validate(engine), ['expression.'])).toEqual([['error', 'expression.reference_missing', `semantic/rules/${formula}.json`, `/expression/formulas/${formulaId}/expression/literal/value`]])
+		// 依賴圖也不算：公式不依賴那張決策表（21 §5 的遞移 Impact 不會因為表改了而波及這個公式）。
+		const world = indexWorld(await indexOf(engine))
+		const tableId = ((await stored(engine, 'rule', table)).decisionTable as unknown as StoredDecisionTable).id
+		expect(directDependencies(world, world.definition(formulaId)!)).not.toContain(tableId)
+		expect(directDependencies(world, world.definition(formulaId)!)).toEqual([])
 	})
 
 	it('reports a missing noun, a list noun, a noun without a type and a missing Lifecycle, and reads a table broken outside the service as invalid', async () => {

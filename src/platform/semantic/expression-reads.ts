@@ -6,7 +6,7 @@ import type { DerivedIndex } from '../derived-index/index'
 import { matchDecisionTable } from 'bedrock/decision'
 
 import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable, type StoredValue } from './decision-table'
-import { compileForCheck, type ResolvedColumn } from './decision-table-check'
+import { compileForCheck, uncompiledReason, type ResolvedColumn } from './decision-table-check'
 import { compiledName, idOf, literalFor, storedValue } from './decision-table-compile'
 import { closureOf, definitionDependencies, definitionText, evaluateDefinitions, formulaScalarType, typeSummary, type DefinitionDependencies, type EvaluationValue } from './expression-compile'
 import type { ExpressionWorld } from './expression-world'
@@ -194,8 +194,8 @@ export async function evaluateInIndex(index: DerivedIndex, input: EvaluationInpu
 		const head = { name: table.key, kind: 'decisionTable' as const, id, rule: table.rule }
 		const compiled = compiledTable.compiled
 		if (!compiled) {
-			const problem = compiledTable.findings.find(finding => finding.level === 'error' || finding.level === 'invalid')
-			results.push(problem ? { ...head, status: 'failed', code: problem.code, message: problem.message } : { ...head, status: 'failed', code: 'decision_table.not_compiled', message: 'The decision table does not compile; validate reports why.' })
+			// 表太大、檢查沒有完成時回 `decision_table.check_incomplete`，不說「編譯不出來」。
+			results.push({ ...head, status: 'failed', ...uncompiledReason(compiledTable.findings) })
 			continue
 		}
 		// Lifecycle 欄的狀態：key 是欄的 ID，或欄的顯示名稱（ASCII 小寫比對，和其他名稱一致）；對到兩個以上的欄、或兩個 key 對到同一欄時拒絕，

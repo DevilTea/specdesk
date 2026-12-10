@@ -3,7 +3,7 @@ import { compareDecisionTables, type DecisionTableOutcome } from 'bedrock/decisi
 import { canonicalJsonStringify } from '../../domain/canonical-json'
 import type { DerivedIndex } from '../derived-index/index'
 import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable, type StoredValue } from './decision-table'
-import { compileForCheck, describeBox, type CompiledDecisionTable } from './decision-table-check'
+import { compileForCheck, describeBox, uncompiledReason, type CompiledDecisionTable } from './decision-table-check'
 import { compiledName, storedRegion, storedValue } from './decision-table-compile'
 import { indexLifecycleResolver, indexWorld } from './index-contributors'
 
@@ -54,7 +54,7 @@ async function compiledIn(index: DerivedIndex, ruleId: string): Promise<Readonly
 	if (validateDecisionTable(table, '', localDefinitionTypes(rule.data.expression)).length > 0) return { ...(rule.file ? { file: rule.file } : {}), reason: 'the decision table is not valid', raw: table }
 	const stored = table as unknown as StoredDecisionTable
 	const check = await compileForCheck(stored, { world, lifecycles: indexLifecycleResolver(index), rule: ruleId })
-	if (!check.compiled) return { ...(rule.file ? { file: rule.file } : {}), table: stored.id, reason: check.findings.find(finding => finding.level === 'error')?.message ?? 'the decision table does not compile', raw: table }
+	if (!check.compiled) return { ...(rule.file ? { file: rule.file } : {}), table: stored.id, reason: uncompiledReason(check.findings).message, raw: table }
 	return { compiled: check.compiled, ...(rule.file ? { file: rule.file } : {}), table: stored.id }
 }
 

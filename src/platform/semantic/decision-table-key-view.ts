@@ -269,7 +269,10 @@ export function convertDecisionTables(pending: readonly PendingDecisionTable[], 
 			for (const [key, cell] of Object.entries(raw)) {
 				const column = columnFor(key)
 				if (!column) {
-					unresolved(jsonPointer(path, key), `${JSON.stringify(key)} is not a column of this table: write the column's display name (its source's name; a Lifecycle member's key path) or its ID (11 §8).`)
+					const shared = byDisplay.get(asciiLower(key))
+					unresolved(jsonPointer(path, key), shared && shared.length > 1
+						? `${JSON.stringify(key)} is the display name of ${shared.length} columns of this table (${shared.map(index => columns[index]!.id).join(', ')}), so it cannot tell which one; write the column's ID as the when key (D377).`
+						: `${JSON.stringify(key)} is not a column of this table: write the column's display name (its source's name; a Lifecycle member's key path) or its ID (11 §8).`)
 					out[key] = cell
 					continue
 				}
