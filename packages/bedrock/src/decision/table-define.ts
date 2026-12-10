@@ -354,7 +354,7 @@ class Checker {
 
 // 以下只處理檢查過的表，所以不再判斷形狀和值。
 
-function compileCondition(condition: DecisionTableCondition, type: DecisionTableType): UnitRange[] {
+export function compileCondition(condition: DecisionTableCondition, type: DecisionTableType): UnitRange[] {
 	const scale = scaleOf(type as NumericType)
 	if (typeof condition === 'string') {
 		const units = toUnits(condition, scale)
@@ -370,7 +370,7 @@ function compileCondition(condition: DecisionTableCondition, type: DecisionTable
 	return range.empty ? [] : [{ min: range.min, max: range.max }]
 }
 
-function compileWhen(when: DecisionTableWhen | undefined, inputs: Types): CompiledWhen {
+export function compileWhen(when: DecisionTableWhen | undefined, inputs: Types): CompiledWhen {
 	return new Map(Object.entries(when ?? {})
 		.map(([name, cell]: [string, DecisionTableCell]) => {
 			const type = inputs[name]!
@@ -420,4 +420,23 @@ export function compileTable(value: unknown, maxWork = MAX_CHECK_WORK): { table:
 		throw error
 	}
 	return check.diagnostics.length ? { diagnostics: check.diagnostics } : { table: compile(value as DecisionTable) }
+}
+
+/**
+ * 檢查並編譯分析時額外排除的區域：JSON 快照的陣列，每一項的寫法和規則的 `when` 相同，path 是 `["exclude", <索引>, ...]`。
+ * `maxWork` 只給測試調整。
+ */
+export function compileExclusions(value: unknown, inputs: Readonly<Record<string, DecisionTableType>>, maxWork = MAX_CHECK_WORK): { regions: readonly CompiledWhen[] } | { diagnostics: readonly DecisionDiagnostic[] } | { limit: string } {
+	if (!Array.isArray(value))
+		return { diagnostics: [{ code: 'SCHEMA_INVALID', severity: 'error', path: ['exclude'], message: 'Expected an array' }] }
+	const check = new Checker(maxWork)
+	try {
+		value.forEach((entry, index) => check.when(entry, inputs, ['exclude', index]))
+	}
+	catch (error) {
+		if (error instanceof TableCheckLimit)
+			return { limit: error.message }
+		throw error
+	}
+	return check.diagnostics.length ? { diagnostics: check.diagnostics } : { regions: value.map(entry => compileWhen(entry as DecisionTableWhen, inputs)) }
 }

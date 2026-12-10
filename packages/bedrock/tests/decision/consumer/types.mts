@@ -1,6 +1,6 @@
 /* eslint-disable import/no-duplicates -- a separate negative import verifies a removed name */
-import type { DecisionAnalysisReport, DecisionComparisonReport, DecisionDefinition, DecisionTable, DecisionTableMatchResult, DefineDecisionTableResult, FlattenReport, OptimizationReport, ValidatedDecisionDefinition, ValidatedDecisionTable } from 'bedrock/decision'
-import { analyzeDecision, compareDecisions, DECISION_FORMAT_VERSION, defineDecision, defineDecisionTable, evaluateDecision, flattenDecision, getDecisionGraph, getDecisionPaths, inspectDecision, matchDecisionTable, optimizeDecision, traceDecision } from 'bedrock/decision'
+import type { DecisionAnalysisReport, DecisionComparisonReport, DecisionDefinition, DecisionTable, DecisionTableAnalysis, DecisionTableComparison, DecisionTableMatchResult, DecisionTableMutantAssessment, DecisionTableMutants, DefineDecisionTableResult, FlattenReport, OptimizationReport, ValidatedDecisionDefinition, ValidatedDecisionTable } from 'bedrock/decision'
+import { analyzeDecision, analyzeDecisionTable, assessDecisionTableMutants, compareDecisions, compareDecisionTables, DECISION_FORMAT_VERSION, defineDecision, defineDecisionTable, evaluateDecision, flattenDecision, generateDecisionTableMutants, getDecisionGraph, getDecisionPaths, inspectDecision, matchDecisionTable, optimizeDecision, traceDecision } from 'bedrock/decision'
 // @ts-expect-error D311 renamed createDefinition to defineDecision; the old name is not exported
 import { createDefinition } from 'bedrock/decision'
 
@@ -65,7 +65,16 @@ if (tableChecked.valid) {
 	const matched: DecisionTableMatchResult = matchDecisionTable(tableHandle, { total: { type: 'money', currency: 'TWD', value: '1' } })
 	if (matched.success && matched.status === 'decided')
 		void matched.outputs.band
+	const analysis: DecisionTableAnalysis = analyzeDecisionTable(tableHandle, { exclude: [{ total: { lt: '10' } }] })
+	if (analysis.success && analysis.status === 'complete')
+		void analysis.outputs.band?.[0]?.region
+	const comparison: DecisionTableComparison = compareDecisionTables(tableHandle, tableHandle)
+	const mutants: DecisionTableMutants = generateDecisionTableMutants(tableHandle, { limit: 10 })
+	const assessment: DecisionTableMutantAssessment = assessDecisionTableMutants(tableHandle, [{ inputs: { total: { type: 'money', currency: 'TWD', value: '1' } }, outputs: { band: { type: 'enum', value: 'low' } } }])
+	void [comparison, mutants, assessment]
 }
+// @ts-expect-error Raw tables must not be analyzed.
+analyzeDecisionTable(table)
 // @ts-expect-error Raw tables must not be matched.
 matchDecisionTable(table, {})
 const version: number = DECISION_FORMAT_VERSION

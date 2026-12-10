@@ -1,0 +1,191 @@
+{
+	"inputs": {
+		"gitOp": {
+			"type": "enum",
+			"values": [
+				"fetch",
+				"push"
+			]
+		},
+		"signal": {
+			"type": "enum",
+			"values": [
+				"nonFastForward",
+				"staleLease",
+				"refLocked",
+				"protectedBranch",
+				"authOkNoWrite",
+				"authRejected",
+				"repoNotFound",
+				"hostKeyChanged",
+				"credDecryptFailed",
+				"transientNetwork",
+				"localOwnership"
+			]
+		}
+	},
+	"outputs": {
+		"projectEvent": {
+			"type": "enum",
+			"values": [
+				"credentialsFailed",
+				"none"
+			]
+		},
+		"action": {
+			"type": "enum",
+			"values": [
+				"retryFromSync",
+				"stopWithDiagnostic",
+				"suspendWrites",
+				"logAndRetry",
+				"resultUnknown",
+				"logAndFlag"
+			]
+		}
+	},
+	"hitPolicy": "unique",
+	"rules": [
+		{
+			"id": "R1-nonff",
+			"when": {
+				"gitOp": "push",
+				"signal": "nonFastForward"
+			},
+			"then": {
+				"projectEvent": "none",
+				"action": "retryFromSync"
+			}
+		},
+		{
+			"id": "R1b-stale-lease",
+			"when": {
+				"gitOp": "push",
+				"signal": "staleLease"
+			},
+			"then": {
+				"projectEvent": "none",
+				"action": "retryFromSync"
+			}
+		},
+		{
+			"id": "R1c-ref-locked",
+			"when": {
+				"gitOp": "push",
+				"signal": "refLocked"
+			},
+			"then": {
+				"projectEvent": "none",
+				"action": "retryFromSync"
+			}
+		},
+		{
+			"id": "R2-protected",
+			"when": {
+				"gitOp": "push",
+				"signal": "protectedBranch"
+			},
+			"then": {
+				"projectEvent": "none",
+				"action": "stopWithDiagnostic"
+			}
+		},
+		{
+			"id": "R3-nowrite",
+			"when": {
+				"gitOp": "push",
+				"signal": "authOkNoWrite"
+			},
+			"then": {
+				"projectEvent": "none",
+				"action": "stopWithDiagnostic"
+			}
+		},
+		{
+			"id": "R4-auth",
+			"when": {
+				"signal": "authRejected"
+			},
+			"then": {
+				"projectEvent": "credentialsFailed",
+				"action": "suspendWrites"
+			}
+		},
+		{
+			"id": "R5-404",
+			"when": {
+				"signal": "repoNotFound"
+			},
+			"then": {
+				"projectEvent": "credentialsFailed",
+				"action": "suspendWrites"
+			}
+		},
+		{
+			"id": "R6-hostkey",
+			"when": {
+				"signal": "hostKeyChanged"
+			},
+			"then": {
+				"projectEvent": "credentialsFailed",
+				"action": "suspendWrites"
+			}
+		},
+		{
+			"id": "R7-decrypt",
+			"when": {
+				"signal": "credDecryptFailed"
+			},
+			"then": {
+				"projectEvent": "credentialsFailed",
+				"action": "suspendWrites"
+			}
+		},
+		{
+			"id": "R8-transient",
+			"when": {
+				"signal": "transientNetwork"
+			},
+			"then": {
+				"projectEvent": "none",
+				"action": "logAndRetry"
+			}
+		},
+		{
+			"id": "R9-push-unknown",
+			"when": {
+				"gitOp": "push",
+				"signal": "transientNetwork"
+			},
+			"then": {
+				"projectEvent": "none",
+				"action": "resultUnknown"
+			}
+		},
+		{
+			"id": "R10-owner",
+			"when": {
+				"signal": "localOwnership"
+			},
+			"then": {
+				"projectEvent": "none",
+				"action": "logAndFlag"
+			}
+		}
+	],
+	"infeasible": [
+		{
+			"id": "infeasible1",
+			"when": {
+				"gitOp": "fetch",
+				"signal": [
+					"nonFastForward",
+					"staleLease",
+					"refLocked",
+					"protectedBranch",
+					"authOkNoWrite"
+				]
+			}
+		}
+	]
+}

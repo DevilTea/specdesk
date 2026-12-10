@@ -59,4 +59,22 @@ describe('decision format version and documents', () => {
 		expect(defined.valid && decision.matchDecisionTable(defined.data, { weight: { type: 'decimal', value: '5.1' } }))
 			.toEqual({ success: true, status: 'decided', matched: ['heavy'], deciding: ['heavy'], outputs: { fee: { type: 'integer', value: '120' } } })
 	})
+
+	it('gives the analysis and the comparison the analysis document claims for its example (W-03c2)', () => {
+		const document = read('docs/decision/table-analysis.md')
+		const blocks = [...document.matchAll(/```json\n([\s\S]+?)\n```/gu)].map(match => JSON.parse(match[1]!) as unknown)
+		const [table, analysis, differences] = blocks as [Record<string, unknown> & { rules: unknown[] }, unknown, unknown]
+		const defined = decision.defineDecisionTable(table)
+		if (!defined.valid)
+			throw new Error(JSON.stringify(defined.diagnostics))
+		expect(decision.analyzeDecisionTable(defined.data))
+			.toEqual(analysis)
+		const after = decision.defineDecisionTable({ ...table, rules: [table.rules[0], { id: 'heavy', when: { weight: { gt: '5' } }, then: { fee: '120' } }] })
+		if (!after.valid)
+			throw new Error(JSON.stringify(after.diagnostics))
+		expect(decision.compareDecisionTables(defined.data, after.data))
+			.toEqual({ success: true, status: 'complete', boxes: 5, differences })
+		expect(document)
+			.toContain('把 `heavy` 改成 `gt 5`、拿掉 `farHeavy` 之後比較')
+	})
 })

@@ -25,6 +25,11 @@ export type DefineDecisionTableResult
 
 const handles = new WeakMap<ValidatedDecisionTable, CompiledTable>()
 
+/** define 編譯好的表；不是 define 產生的 handle 時是 undefined（給分析、比較和 mutant 用，不公開）。 */
+export function compiledTable(definition: ValidatedDecisionTable): CompiledTable | undefined {
+	return handles.get(definition)
+}
+
 function diagnostic(code: DecisionDiagnosticCode, path: DecisionDiagnostic['path'], message: string): DecisionDiagnostic {
 	return { code, severity: 'error', path, message }
 }
@@ -89,6 +94,11 @@ export function matchDecisionTable(definition: ValidatedDecisionTable, inputs: u
 	const table = handles.get(definition)
 	if (!table)
 		return { success: false, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Matching requires a validated decision table')] }
+	return matchCompiled(table, inputs)
+}
+
+/** 對編譯好的表求結果（mutant 的判斷直接用改過一條規則的編譯結果，不重新 define）。 */
+export function matchCompiled(table: CompiledTable, inputs: unknown): DecisionTableMatchResult {
 	let snapshot: unknown
 	try {
 		snapshot = snapshotJson(inputs)
