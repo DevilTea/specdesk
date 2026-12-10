@@ -313,4 +313,18 @@ describe('second review round (PR #136)', () => {
 		const found = (await validate(engine)).filter(item => item.code === 'expression.composition_invalid').map(item => [item.file, item.message.split(':')[0], item.message.includes('Values not in the declared enum')])
 		expect(found.sort()).toEqual([[`semantic/rules/${byId.aliases['tmp:a']}.json`, 'TYPE_MISMATCH', false], [`semantic/rules/${union.aliases['tmp:u']}.json`, 'TYPE_MISMATCH', true]].sort())
 	})
+
+	it('reads a reference to a definition of the Rule of another kind (written outside specdesk) as its ID, so it writes back unchanged', async () => {
+		const { engine, root } = await expressionWorkspace(cleanup)
+		const base = await write(engine, [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } }])
+		const [rule, f, p] = [newId(), newId(), newId()]
+		await mkdir(join(root, 'semantic', 'rules'), { recursive: true })
+		await writeFile(join(root, 'semantic', 'rules', `${rule}.json`), resourceJsonBytes({ id: rule, parent: base.aliases['tmp:f']!, rank: 'a5', statement: [{ text: 'R' }], expression: {
+			formulas: { [f]: { key: 'total', type: { type: 'integer' }, expression: { op: 'add', args: [{ formula: p }, one] } } },
+			predicates: { [p]: { key: 'ready', predicate: { op: 'eq', args: [one, one] } } },
+		} }))
+		const { before, after, view } = await writeBack(engine, rule)
+		expect(canonicalJsonStringify(after)).toBe(canonicalJsonStringify(before))
+		expect((view.expression as { formulas: { total: { expression: { args: JsonObject[] } } } }).formulas.total.expression.args[0]).toEqual({ formula: p })
+	})
 })
