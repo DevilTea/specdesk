@@ -525,29 +525,32 @@ describe('Scenario step fragments (F-06)', () => {
 		expect((await refusal(applySemanticBatch(engine, batch(asText)))).diagnostics.map(item => item.code)).toEqual(['semantic.batch_too_large'])
 	})
 
-	it('keeps {{value:…}} in step text as text and answers a hint: value placeholders are not supported yet (W-03f; like lookalikes, D342)', async () => {
+	it('reads {{value:…}} in step text as a value placeholder, which needs the Scenario\'s examples table; lookalikes stay text with a hint (W-03f, 11 §2; like ref lookalikes, D342)', async () => {
 		const { engine, root } = await setup()
 		const g = await graph(engine)
-		const written = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 'S', given: ['小計 {{value:subtotal}} 元'], when: [{ text: '輸入 {{ Value : x}}' }], then: ['看到 {{ref:coupon}}'], demonstrates: [g.featureId] } }]))
+		// `semantic.step_value_not_supported` 拿掉（W-03f 驗收第 2 點）：`{{value:…}}` 是值的佔位，這個 Scenario 沒有例子表，所以拒絕。
+		const refused = await refusal(applySemanticBatch(engine, batch([{ op: 'create', kind: 'scenario', data: { title: 'S', given: ['小計 {{value:subtotal}} 元'], when: ['結帳'], then: ['看到'], demonstrates: [g.featureId] } }])))
+		expect(refused.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.step_value_invalid', '/operations/0/data/given/0/text']])
+		expect(refused.diagnostics[0]!.message).toContain('no examples table')
+		const written = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 'S', given: ['小計 {{ Value : x}} 元'], when: [{ text: '輸入 {{value:not a name}}' }], then: ['看到 {{ref:coupon}}'], demonstrates: [g.featureId] } }]))
 		const id = written.aliases['tmp:s']!
-		expect(await stored(root, `semantic/scenarios/${id}.json`)).toMatchObject({ given: [{ text: [{ text: '小計 {{value:subtotal}} 元' }] }], when: [{ text: [{ text: '輸入 {{ Value : x}}' }] }] })
+		expect(await stored(root, `semantic/scenarios/${id}.json`)).toMatchObject({ given: [{ text: [{ text: '小計 {{ Value : x}} 元' }] }], when: [{ text: [{ text: '輸入 {{value:not a name}}' }] }] })
 		expect(written.diagnostics.map(item => [item.code, item.level, item.path])).toEqual([
 			['semantic.text_looks_like_ref', 'advisory', '/operations/0/data/given/0'],
 			['semantic.text_looks_like_ref', 'advisory', '/operations/0/data/when/0/text'],
 		])
-		expect(written.diagnostics[0]!.message).toContain('value placeholder')
 	})
 
-	it('refuses a value placeholder fragment in a step, directly and through the batch write (acceptance 2; W-03f)', async () => {
+	it('takes a value placeholder fragment only in a Scenario step, and only for a column of its examples table (acceptance 2; W-03f)', async () => {
 		const { engine } = await setup()
 		const g = await graph(engine)
-		for (const placeholder of [{ value: g.coupon }, { value: g.coupon, output: 'amount' }]) {
-			const error = await createSemanticNode(engine, 'scenario', { title: 'S', when: [step({ text: '輸入 ' }, placeholder as never)], then: [step({ text: '看到' })], demonstrates: [g.featureId] }).then(() => undefined, (caught: unknown) => caught)
-			expect(error).toBeInstanceOf(SemanticValidationError)
-			expect((error as SemanticValidationError).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.step_value_not_supported', '/when/0/text/1']])
-		}
+		const error = await createSemanticNode(engine, 'scenario', { title: 'S', when: [step({ text: '輸入 ' }, { value: g.coupon } as never)], then: [step({ text: '看到' })], demonstrates: [g.featureId] }).then(() => undefined, (caught: unknown) => caught)
+		expect(error).toBeInstanceOf(SemanticValidationError)
+		expect((error as SemanticValidationError).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.step_value_invalid', '/when/0/text/1/value']])
+		const extra = await createSemanticNode(engine, 'scenario', { title: 'S', when: [step({ text: '輸入 ' }, { value: g.coupon, output: 'amount' } as never)], then: [step({ text: '看到' })], demonstrates: [g.featureId] }).then(() => undefined, (caught: unknown) => caught)
+		expect((extra as SemanticValidationError).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.invalid_value', '/when/0/text/1']])
 		const batched = await refusal(applySemanticBatch(engine, batch([{ op: 'create', kind: 'scenario', data: { title: 'S', when: ['輸入'], then: [{ text: [{ text: '看到 ' }, { value: g.coupon }] }], demonstrates: [g.featureId] } }])))
-		expect(batched.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.step_value_not_supported', '/operations/0/data/then/0/text/1']])
+		expect(batched.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.step_value_invalid', '/operations/0/data/then/0/text/1/value']])
 		// statement、definition 沒有值的佔位：照一般的「不是片段的欄位」拒絕。
 		const statement = await createSemanticNode(engine, 'rule', { parent: g.featureId, statement: [{ text: 'A' }, { value: g.coupon } as never] }).then(() => undefined, (caught: unknown) => caught)
 		expect((statement as SemanticValidationError).diagnostics.map(item => item.code)).toEqual(['semantic.invalid_value'])

@@ -170,6 +170,33 @@ describe('review archive files (P1-11)', () => {
 		]) expect(bad(value), JSON.stringify(value).slice(0, 120)).toBe(false)
 	})
 
+	// W-03f（27 §3〔推得：D155、D329、D357〕、§4：歸檔格式照現在的規則，第一次公開發佈前維持 1）：錨定在例子表的列上的留言串寫 `{ node, row }`；影響確認串的
+	// 清單上的列帶持有它的 Scenario（「Scenario 加列」）。
+	it('archives a thread anchored on an examples table row as { node, row }, and impact listings of rows with their Scenario (W-03f, D357)', () => {
+		const row = '01936b3e-7d2a-7c4e-8f00-0000000000c9'
+		const onRow = thread({ anchorId: 'scenario-1', anchorNodeKind: 'scenario', anchorRow: row })
+		const file = threadFile(onRow)
+		expect(JSON.parse(file.bytes.toString('utf8')).anchor).toEqual({ node: 'scenario-1', row })
+		const parsed = validateArchiveFile(file.path, file.bytes)
+		expect(parsed.ok && parsed.file.kind === 'thread' ? parsed.file.thread : undefined).toEqual(onRow)
+		// 沒有列的錨點照舊只有一個欄位；row 只能跟 node、要是 UUIDv7。
+		expect(JSON.parse(threadFile(thread()).bytes.toString('utf8')).anchor).toEqual({ node: 'rule-1' })
+		const good = JSON.parse(file.bytes.toString('utf8')) as Record<string, unknown>
+		for (const anchor of [{ topicId: 'topic-1', row }, { node: 'scenario-1', row: 'not-a-uuid' }, { row }])
+			expect(validateArchiveFile(file.path, archiveBytes({ ...good, anchor })).ok, JSON.stringify(anchor)).toBe(false)
+		const commit = 'c'.repeat(40)
+		const impact = {
+			category: 'semantic',
+			affected: [{ id: row, kind: 'exampleRow', file: 'semantic/scenarios/scenario-1.json', deleted: false, holder: 'scenario-1', via: [{ changed: 'rule-1', relation: 'examples.dependency', direction: 'referrer' as const }] }],
+			upstream: [{ id: 'rule-1', kind: 'rule', category: 'semantic' }],
+			confirmation: { base: commit, head: commit, writeSequence: 3, targetGeneration: 0, adjusted: [], unaffected: [row], causes: [{ node: row, upstream: ['rule-1'] }] },
+		}
+		const impactThread = thread({ kind: 'impact', anchorKind: 'change_set', anchorId: TOMBSTONE, anchorNodeKind: 'change-set', changeSetId: TOMBSTONE, openedBranch: null, decision: null, impact })
+		const impactFile = threadFile(impactThread)
+		const back = validateArchiveFile(impactFile.path, impactFile.bytes)
+		expect(back.ok && back.file.kind === 'thread' ? back.file.thread.impact : undefined).toEqual(impact)
+	})
+
 	it('packs files into commits under the limit in order (D99)', () => {
 		const entry = (path: string, size: number) => ({ path, oid: path, size })
 		const groups = packArchiveCommits([
