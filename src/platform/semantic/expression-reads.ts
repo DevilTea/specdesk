@@ -10,7 +10,8 @@ import { compileForCheck, uncompiledReason, type ResolvedColumn } from './decisi
 import { compiledName, idOf, literalFor, storedValue } from './decision-table-compile'
 import { closureOf, definitionDependencies, definitionText, evaluateDefinitions, formulaScalarType, typeSummary, type DefinitionDependencies, type EvaluationValue } from './expression-compile'
 import type { ExpressionWorld } from './expression-world'
-import { indexLifecycleResolver, indexWorld } from './index-contributors'
+import { exampleRowResults, type ExampleRowResult } from './examples-check'
+import { indexExamplesContext, indexLifecycleResolver, indexWorld } from './index-contributors'
 import { nameMatch } from './names'
 import { compiledNamesToIds, nounJsonSchema, type StoredScalarType } from './noun-type'
 import { SemanticReadError } from './reads'
@@ -108,10 +109,12 @@ export function listNames(index: DerivedIndex, options: Readonly<{ prefix?: stri
 // ---- 試算 ----
 
 export type EvaluationInput = Readonly<{
-	/** 要算的公式、Predicate 和決策表：名稱（不分大小寫）或 ID。 */
-	definitions: readonly string[]
+	/** 要算的公式、Predicate 和決策表：名稱（不分大小寫）或 ID。只算 Scenario 的例子列時可以省略。 */
+	definitions?: readonly string[]
 	/** 名詞的值：名詞的名稱或 ID → 值（照由名詞產生的 JSON Schema 寫）。 */
-	inputs: Readonly<Record<string, unknown>>
+	inputs?: Readonly<Record<string, unknown>>
+	/** 也算這個 Scenario 的例子表的每一列（W-03f，D364）：Scenario 的 ID。 */
+	scenario?: string
 	/** 決策表的 Lifecycle 欄的狀態：欄的顯示名稱（member 的 `key` 路徑）或欄的 ID → 狀態的 `key` 或 ID（W-03e）。 */
 	states?: Readonly<Record<string, string>>
 	comparisons?: boolean
@@ -123,6 +126,8 @@ export type DecisionEvaluation =
 	| Readonly<{ status: 'failed'; code: string; message: string }>
 
 export type EvaluationView = Readonly<{
+	/** 給了 `scenario` 時：每一列的求值結果（和 validate 的一致性檢查同一份判斷，`examples-check.ts`）；例子表有 validate 的 error 時沒有 `rows`。 */
+	scenario?: Readonly<{ id: string; rows?: readonly ExampleRowResult[] }>
 	results: readonly ((Readonly<{ name: string; kind: 'formula' | 'predicate'; id: string; rule: string }> & EvaluationValue) | (Readonly<{ name: string; kind: 'decisionTable'; id: string; rule: string }> & DecisionEvaluation))[]
 	comparisons?: readonly unknown[]
 	diagnostics: readonly Diagnostic[]
@@ -138,6 +143,20 @@ export const EVALUATION_CLAIM = 'Values computed from the current formulas and p
  * `diagnostics`。
  */
 export async function evaluateInIndex(index: DerivedIndex, input: EvaluationInput): Promise<EvaluationView> {
+	// 例子列（W-03f，D364：例子列加進試算）：照 validate 的一致性檢查算每一列，結果和讀 Scenario 時附上的相同。
+	if ((input.definitions?.length ?? 0) === 0 && input.scenario === undefined) throw new SemanticReadError('semantic.invalid_query', 'Give definitions to compute, a scenario whose examples table to compute, or both.')
+	let scenario: EvaluationView['scenario']
+	if (input.scenario !== undefined) {
+		const resource = isUuidV7(input.scenario) ? index.resources.find(item => item.kind === 'scenario' && item.id === input.scenario) : undefined
+		if (!resource) throw new SemanticReadError('semantic.invalid_query', `${input.scenario} is not a Scenario in this change set; give the Scenario's ID.`)
+		const rows = await exampleRowResults(resource.data, resource.deleted, indexExamplesContext(index))
+		scenario = { id: resource.id, ...(rows ? { rows } : {}) }
+	}
+	const view = await evaluateDefinitionsInIndex(index, { ...input, definitions: input.definitions ?? [], inputs: input.inputs ?? {} })
+	return scenario ? { scenario, ...view } : view
+}
+
+async function evaluateDefinitionsInIndex(index: DerivedIndex, input: EvaluationInput & Readonly<{ definitions: readonly string[]; inputs: Readonly<Record<string, unknown>> }>): Promise<EvaluationView> {
 	const world = indexWorld(index)
 	const resolve = (name: string, kinds: readonly string[], what: string): string => {
 		if (isUuidV7(name)) {

@@ -62,8 +62,9 @@ function modelOf(lifecycles: ExampleLifecycleLookup, id: string): LifecycleModel
  * `newId` 配發元素 ID；`taken` 回答明寫的列 `id` 是不是別的資源或元素正在用。
  */
 export function convertExamples(pending: readonly PendingExamples[], world: ExpressionWorld, lifecycles: ExampleLifecycleLookup, newId: () => string, taken: TakenIds = () => undefined): readonly ExamplesConversion[] {
-	const claimedInBatch = new Map<string, string>()
-	return pending.map((item): ExamplesConversion => {
+	/** 每個 Scenario 換好之後的列 ID 和位置（整批換完再一起檢查，結果不取決於操作的順序）。 */
+	const finalRows: { scenario: string; id: string; path: string; issues: Diagnostic[] }[] = []
+	const conversions = pending.map((item): ExamplesConversion => {
 		const issues: Diagnostic[] = []
 		const unresolved = (path: string, message: string) => issues.push({ code: UNRESOLVED, path, message })
 		const input = item.input
@@ -246,7 +247,10 @@ export function convertExamples(pending: readonly PendingExamples[], world: Expr
 		// ---- 列 ----
 		const existingRows = Array.isArray(existing?.rows) ? existing.rows.filter(isRecord) : []
 		const ownRowIds = new Set(existingRows.map(row => String(row.id)))
-		const usedRowIds = new Set<string>()
+		const keptByTitle = new Set<string>()
+		// 明寫的 ID 優先（D356 第 1 點）：先收集，依 title 沿用時不能用已經明寫在別列的 ID，兩種列的順序結果相同。
+		const explicit = new Map<string, number>()
+		if (Array.isArray(input.rows)) for (const [index, raw] of input.rows.entries()) if (isRecord(raw) && typeof raw.id === 'string' && isUuidV7(raw.id) && !explicit.has(raw.id)) explicit.set(raw.id, index)
 		if (Array.isArray(input.rows)) {
 			out.rows = input.rows.map((raw, index) => {
 				const path = jsonPointer(jsonPointer(at, 'rows'), index)
@@ -255,16 +259,25 @@ export function convertExamples(pending: readonly PendingExamples[], world: Expr
 				if (raw.id !== undefined) {
 					id = raw.id
 					if (typeof raw.id === 'string' && isUuidV7(raw.id) && !ownRowIds.has(raw.id)) {
-						const occupant = taken(raw.id) ?? claimedInBatch.get(raw.id)
+						const occupant = taken(raw.id)
 						if (occupant !== undefined) issues.push({ code: EXAMPLES_INVALID, path: jsonPointer(path, 'id'), message: `${raw.id} is already the ID of ${occupant}; a row's ID is unique in the Workspace, so a written id must be this Scenario's row or an ID nothing else uses (D356).` })
 					}
-					if (typeof raw.id === 'string' && isUuidV7(raw.id)) claimedInBatch.set(raw.id, `a row of the Scenario ${item.scenario}`)
 				}
 				else {
-					const previous = typeof raw.title === 'string' ? existingRows.find(row => row.title === raw.title && !usedRowIds.has(String(row.id))) : undefined
-					id = typeof previous?.id === 'string' ? previous.id : newId()
+					// 明寫佔用的 ID 不從候選裡拿掉，才會在兩種列的順序都報出撞名；依 title 已經沿用過的不再沿用。
+					const previous = typeof raw.title === 'string' ? existingRows.find(row => row.title === raw.title && !keptByTitle.has(String(row.id))) : undefined
+					const kept = typeof previous?.id === 'string' ? previous.id : undefined
+					if (kept !== undefined && explicit.has(kept)) {
+						// 依 title 沿用的 ID 又被另一列明寫：同一次寫入裡沿用的 ID 和明寫的 ID 撞在一起，拒絕（比照 11 §2「同一次寫入重複明寫」）。
+						issues.push({ code: EXAMPLES_INVALID, path, message: `This row has no id, so it would keep the ID ${kept} of the row titled ${JSON.stringify(raw.title)} by its title, but the row at ${jsonPointer(jsonPointer(at, 'rows'), explicit.get(kept)!)} writes that ID explicitly; a rewrite keeps a row's ID by title only when no other row writes it (D356). Give this row its own id, or drop the explicit one.` })
+						id = newId()
+					}
+					else {
+						id = kept ?? newId()
+						if (kept !== undefined) keptByTitle.add(kept)
+					}
 				}
-				usedRowIds.add(String(id))
+				if (typeof id === 'string' && isUuidV7(id)) finalRows.push({ scenario: item.scenario, id, path: raw.id !== undefined ? jsonPointer(path, 'id') : path, issues })
 				const row: Record<string, unknown> = { ...raw, id }
 				if (Object.hasOwn(raw, 'values')) row.values = cells(raw.values, jsonPointer(path, 'values'), 'inputs')
 				if (Object.hasOwn(raw, 'expect')) row.expect = cells(raw.expect, jsonPointer(path, 'expect'), 'expects')
@@ -285,6 +298,19 @@ export function convertExamples(pending: readonly PendingExamples[], world: Expr
 		}
 		return { scenario: item.scenario, examples: ordered, issues, column }
 	})
+	// 整批的最終列 ID 不能重複（D356：列 ID 的唯一範圍是整個 Workspace）：同一批裡兩個 Scenario 拿到同一個 ID（明寫或依 title 沿用）時，每一處都拒絕，不取決於
+	// 操作的順序。同一批裡 A 拿掉、B 帶走的 ID 只出現一次，可以寫入（搬移）。不在這一批的 Scenario 的列由 `taken` 檢查。
+	const byId = new Map<string, typeof finalRows>()
+	for (const entry of finalRows) byId.set(entry.id, [...(byId.get(entry.id) ?? []), entry])
+	for (const [id, entries] of byId) {
+		const scenarios = new Set(entries.map(entry => entry.scenario))
+		if (scenarios.size < 2) continue
+		for (const entry of entries) {
+			const others = [...scenarios].filter(scenario => scenario !== entry.scenario)
+			entry.issues.push({ code: EXAMPLES_INVALID, path: entry.path, message: `${id} is also the ID of a row of the Scenario ${others.join(', ')} after this batch; a row's ID is unique in the Workspace, so two Scenarios cannot both hold it (D356). Leave it in one of them.` })
+		}
+	}
+	return conversions
 }
 
 /**

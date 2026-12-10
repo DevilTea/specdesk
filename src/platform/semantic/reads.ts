@@ -8,12 +8,13 @@ import { decisionTableReferences } from './decision-table'
 import { decisionTableKeyView, type LifecycleModelLookup } from './decision-table-key-view'
 import { EXAMPLES_FIELD } from './examples'
 import type { ExampleLifecycleLookup } from './examples-columns'
+import { exampleRowResults, type ExampleFixture, type ExampleRowResult } from './examples-check'
 import { examplesColumnInfos, examplesColumnNames, examplesKeyView } from './examples-key-view'
 import { ruleExpressionKeyView } from './expression-key-view'
 import { nounView, ruleDefinitionViews, type DefinitionView, type NounView } from './expression-reads'
 import { ExpressionWorld, worldFromSource } from './expression-world'
 import { FragmentDisplay } from './fragment-display'
-import { defineLifecycleModel, readLifecycle, type LifecycleCheck, type LifecycleRead } from './lifecycle-check'
+import { defineLifecycleModel, lifecycleDomainResolver, readLifecycle, type LifecycleCheck, type LifecycleRead } from './lifecycle-check'
 import { compileLifecycle } from './lifecycle-compile'
 import { lifecycleKeyView, lifecycleKeyViewPath } from './lifecycle-key-view'
 import { lifecycleViews, type LifecycleViewName, type LifecycleViews } from './lifecycle-lint'
@@ -169,6 +170,11 @@ export type SemanticNodeView = Readonly<{
 	 * 是否標「經過檢查」（`checked`）。
 	 */
 	replay?: EventPathReplay
+	/**
+	 * 有例子表的 Scenario 才有（W-03f；24 §1「Scenario 附上每一列的求值結果、位置」）：每一列的求值結果，和 validate 的一致性檢查同一份判斷
+	 * （`examples-check.ts`）。例子表有 validate 的 error 或 Scenario 已刪除時沒有 `rows`。
+	 */
+	examples?: Readonly<{ rows?: readonly ExampleRowResult[] }>
 }>
 
 /**
@@ -280,11 +286,14 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		// 例子表的 key 檢視（W-03f，`examples-key-view.ts`）：欄、`values` 和 `expect` 的 key、值寫名稱，原樣寫回時存檔逐字相同；步驟的顯示字串裡值的佔位寫
 		// 欄的名稱。
 		let valueText: ((column: string) => string) | undefined
+		let exampleResults: SemanticNodeView['examples']
 		if (kind === 'scenario' && Object.hasOwn(read.data, EXAMPLES_FIELD)) {
 			const unreadable: string[] = []
 			const world = await worldFromSource(source, unreadable)
 			for (const path of unreadable) if (!skipped.some(item => item.path === path)) skipped.push({ code: 'semantic.unreadable_resource', path, message: 'This file cannot be read, so it was left out when resolving the examples table; it was changed outside specdesk.' })
 			const lifecycles = await exampleLifecycles(source, read.data)
+			const rows = await exampleRowResults(read.data, read.deleted, { world, lifecycles, lifecycleDomains: lifecycleDomainResolver(source), fixture: await exampleFixtures(source, read.data) })
+			exampleResults = rows ? { rows } : {}
 			data[EXAMPLES_FIELD] = examplesKeyView(read.data[EXAMPLES_FIELD], world, lifecycles)
 			const names = examplesColumnNames(read.data[EXAMPLES_FIELD], examplesColumnInfos(read.data[EXAMPLES_FIELD], world, lifecycles))
 			valueText = column => `{{value:${names.get(column) ?? column}}}`
@@ -315,6 +324,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 				diagnostics: read.diagnostics,
 				...(rules ? { rules } : {}),
 				...(replay ? { replay } : {}),
+				...(exampleResults ? { examples: exampleResults } : {}),
 				...(definitions ? { definitions } : {}),
 				...(typed ? { noun: typed } : {}),
 			},
@@ -342,12 +352,34 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 	return { diagnostics: skipped }
 }
 
-/** 例子表的狀態欄要的 Lifecycle（W-03f），先讀好、同步查詢；讀不懂的檔案算不存在。 */
+/** 例子表的範例資料（W-03f），先讀好、同步查詢；讀不懂的檔案算不存在。 */
+async function exampleFixtures(source: SemanticSource, data: JsonObject): Promise<(id: string) => ExampleFixture | undefined> {
+	const loaded = new Map<string, ExampleFixture>()
+	const examples = data[EXAMPLES_FIELD]
+	const rows = isRecord(examples) && Array.isArray(examples.rows) ? examples.rows : []
+	for (const row of rows) {
+		for (const value of isRecord(row) && isRecord(row.values) ? Object.values(row.values) : []) {
+			const id = isRecord(value) ? value.fixture : undefined
+			if (typeof id !== 'string' || !isUuidV7(id) || loaded.has(id)) continue
+			try {
+				const stored = await source.collection('fixture').read(id)
+				if (stored) loaded.set(id, { deleted: stored.deleted, value: stored.data.value, ...(typeof stored.data.noun === 'string' ? { noun: stored.data.noun } : {}) })
+			}
+			catch (error) {
+				if (!(error instanceof PersistenceError)) throw error
+			}
+		}
+	}
+	return id => loaded.get(id)
+}
+
+/** 例子表的狀態欄和 `eventPath` 要的 Lifecycle（W-03f），先讀好、同步查詢；讀不懂的檔案算不存在。 */
 async function exampleLifecycles(source: SemanticSource, data: JsonObject): Promise<ExampleLifecycleLookup> {
 	const loaded = new Map<string, Readonly<{ deleted: boolean; model?: LifecycleModel }>>()
 	const examples = data[EXAMPLES_FIELD]
 	const inputs = isRecord(examples) && Array.isArray(examples.inputs) ? examples.inputs : []
-	for (const column of inputs) {
+	const eventPath = isRecord(data.eventPath) ? data.eventPath.lifecycleId : undefined
+	for (const column of [...inputs, { source: { lifecycleId: eventPath } }]) {
 		const id = isRecord(column) && isRecord(column.source) ? column.source.lifecycleId : undefined
 		if (typeof id !== 'string' || !isUuidV7(id) || loaded.has(id)) continue
 		try {

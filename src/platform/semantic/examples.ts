@@ -361,8 +361,11 @@ export function examplesElements(value: unknown): readonly ExamplesElement[] {
 	return found
 }
 
-/** 例子表指向其他資源的引用（衍生索引用），位置相對於 Scenario。 */
-export type ExamplesReference = Readonly<{ path: string; kind: ExampleColumnKind | 'fixture'; target: string }>
+/**
+ * 例子表指向其他資源的引用（衍生索引用），位置相對於 Scenario。列的值裡的 enum 值和 list 的欄位也是（21 §2「例子列的值 → enum 值、名詞的欄位」，兩層，參照方是
+ * 那一列）：只改 enum 值或欄位時受影響的是用到它的列（D357）。狀態欄的狀態由 Lifecycle 的引用涵蓋。
+ */
+export type ExamplesReference = Readonly<{ path: string; kind: ExampleColumnKind | 'fixture' | 'enumValue' | 'field'; target: string }>
 
 export function examplesReferences(value: unknown): readonly ExamplesReference[] {
 	if (!isRecord(value)) return []
@@ -378,11 +381,29 @@ export function examplesReferences(value: unknown): readonly ExamplesReference[]
 			}
 		}
 	}
+	const stateColumns = new Set(Array.isArray(value.inputs) ? value.inputs.flatMap(column => isRecord(column) && isRecord(column.source) && Object.hasOwn(column.source, 'lifecycleId') && typeof column.id === 'string' ? [column.id] : []) : [])
 	if (Array.isArray(value.rows)) {
 		for (const [index, row] of value.rows.entries()) {
-			if (!isRecord(row) || !isRecord(row.values)) continue
-			for (const [column, entry] of Object.entries(row.values)) {
-				if (isRecord(entry) && isUuidV7(entry.fixture)) found.push({ path: `/${EXAMPLES_FIELD}/rows/${index}/values/${jsonPointer('', column).slice(1)}/fixture`, kind: 'fixture', target: entry.fixture })
+			if (!isRecord(row)) continue
+			for (const field of ['values', 'expect'] as const) {
+				const cells = row[field]
+				if (!isRecord(cells)) continue
+				for (const [column, entry] of Object.entries(cells)) {
+					const at = `/${EXAMPLES_FIELD}/rows/${index}/${field}/${jsonPointer('', column).slice(1)}`
+					if (stateColumns.has(column)) continue
+					if (isRecord(entry) && isUuidV7(entry.fixture)) found.push({ path: `${at}/fixture`, kind: 'fixture', target: entry.fixture })
+					else if (isUuidV7(entry)) found.push({ path: at, kind: 'enumValue', target: entry })
+					else if (Array.isArray(entry)) {
+						for (const [position, item] of entry.entries()) {
+							if (!isRecord(item)) continue
+							for (const [key, atom] of Object.entries(item)) {
+								const itemAt = `${at}/${position}/${jsonPointer('', key).slice(1)}`
+								if (isUuidV7(key)) found.push({ path: itemAt, kind: 'field', target: key })
+								if (isUuidV7(atom)) found.push({ path: itemAt, kind: 'enumValue', target: atom })
+							}
+						}
+					}
+				}
 			}
 		}
 	}

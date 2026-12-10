@@ -9,7 +9,7 @@ import { decisionTableElements, decisionTableReferences, decisionTableWhySlots, 
 import { checkDecisionTable, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
 import { EXAMPLES_FIELD, examplesElements, examplesReferences, type ExamplesReference } from './examples'
-import { checkExamples, compileTableForExamples, type ExampleFixture } from './examples-check'
+import { checkExamples, compileTableForExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleFixture, type ExamplesContext } from './examples-check'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { lifecycleModelOf } from './lifecycle-model'
 import { ruleCompositionFindings, worldResources } from './expression-compile'
@@ -75,6 +75,8 @@ export const EXAMPLES_REF_RELATIONS: Readonly<Record<ExamplesReference['kind'], 
 	output: 'examples.output',
 	lifecycle: 'examples.lifecycle',
 	fixture: 'examples.fixture',
+	enumValue: 'examples.enumValue',
+	field: 'examples.field',
 })
 
 /** 公式和 Predicate 的引用在衍生索引裡的關係名稱（W-03d；21 §2 的 W-03 結構性引用表）。 */
@@ -157,7 +159,7 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 		// 例子表（W-03f；21 §2 的 W-03 結構性引用表）：欄 → 名詞、公式、Predicate、決策表的輸出、Lifecycle（兩層解析和種類由例子表的檢查報，
 		// `resolvedBy: 'contributor'`）；列的值 → 範例資料（一般規則）。欄和列是內嵌元素（列的唯一範圍是整個 Workspace，D356）。
 		for (const reference of examplesReferences(data[EXAMPLES_FIELD])) {
-			const element = reference.kind === 'formula' || reference.kind === 'predicate' || reference.kind === 'output'
+			const element = reference.kind === 'formula' || reference.kind === 'predicate' || reference.kind === 'output' || reference.kind === 'enumValue' || reference.kind === 'field'
 			references.push({ path: reference.path, relation: EXAMPLES_REF_RELATIONS[reference.kind], category: 'structural', target: reference.target, ...(reference.kind === 'fixture' ? { allowed: SCENARIO_FIXTURE_TARGET_KINDS } : { resolvedBy: 'contributor' as const }), ...(element ? { element: true as const } : {}) })
 		}
 		for (const element of examplesElements(data[EXAMPLES_FIELD])) elements.push({ id: element.id, kind: element.kind, path: element.path })
@@ -262,14 +264,30 @@ async function checkEventPath(resource: IndexedResource, index: DerivedIndex): P
  */
 async function checkScenarioExamples(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
 	if (!Object.hasOwn(resource.data, EXAMPLES_FIELD)) return []
+	const found = await checkExamples(resource.data, resource.deleted, indexExamplesContext(index, context))
+	return found.map(finding => ({ ...finding, file: resource.file, node: resource.id }))
+}
+
+/**
+ * 例子表的檢查在一份索引上看到的 Workspace（validate 和試算共用）：名詞、定義和決策表（編譯結果依表 ID 快取）、Lifecycle、範例資料，以及一次 validate 共用的
+ * 求值預算（設計第三版 §3.11）。
+ */
+export function indexExamplesContext(index: DerivedIndex, context: ValidationContext = {}): ExamplesContext {
 	const world = indexWorld(index)
 	const lifecycleDomains = context.lifecycles?.(index) ?? indexLifecycleResolver(index)
-	const found = await checkExamples(resource.data, resource.deleted, {
+	// 一次 validate 共用一份預算（`context.run`）；試算、讀取沒有 `run`，每次一份。
+	let budget = context.run ? budgets.get(context.run) : undefined
+	if (!budget) {
+		budget = { remaining: EXAMPLES_VALIDATE_BUDGET }
+		if (context.run) budgets.set(context.run, budget)
+	}
+	return {
 		world,
 		lifecycles: indexExampleLifecycles(index),
 		lifecycleDomains,
 		fixture: id => indexFixtures(index).get(id),
 		kindOf: id => index.resolve(id)[0]?.kind,
+		budget,
 		compiledTable: (tableId) => {
 			let cache = compiledTables.get(index)
 			if (!cache) compiledTables.set(index, cache = new Map())
@@ -277,9 +295,9 @@ async function checkScenarioExamples(resource: IndexedResource, index: DerivedIn
 			if (!compiled) cache.set(tableId, compiled = compileTableForExamples(world.decisionTable(tableId)!, world, lifecycleDomains))
 			return compiled
 		},
-	})
-	return found.map(finding => ({ ...finding, file: resource.file, node: resource.id }))
+	}
 }
+const budgets = new WeakMap<object, { remaining: number }>()
 const compiledTables = new WeakMap<DerivedIndex, Map<string, ReturnType<typeof compileTableForExamples>>>()
 
 /** 索引裡的範例資料（例子列的 `{ fixture }`）：名詞和值。每份索引建一次。 */

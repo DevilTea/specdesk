@@ -29,8 +29,9 @@ import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
  *   是資源）；值的語意改變另外沿依賴遞移（D330，`expression-impact.ts`）。範例資料的 `noun` 是結構性引用：名詞改了，以它當型別的範例資料
  *   受影響（19 §4〔推得：D147、D330、D333〕），影響確認串的分類是 `fixture`。
  * - 例子列（W-03f；21 §5「以例子列為單位」〔共識：D357〕）：每一列是自己的節點（種類 `exampleRow`，持有它的是 Scenario），Scenario 本身的 digest 不含
- *   `examples.rows`、含欄的清單。所以 diff、D149（這個變更集也改到的列）、D152 和交接的 pin 以列為單位；列的值引用的範例資料、enum 值改了，受影響的是
- *   那一列；值的語意改變沿依賴遞移到列（`expression-impact.ts`）。列的分類和 Scenario 相同（`semantic`）。
+ *   `examples.rows`、含欄的清單。所以 diff、D149（這個變更集也改到的列）、D152 和交接的 pin 以列為單位；列的值引用的範例資料、enum 值、名詞的欄位
+ *   （衍生索引的 `examples.fixture`、`examples.enumValue`、`examples.field`，21 §2）改了，受影響的是那一列（`referrerUnit`）；值的語意改變沿依賴遞移到列
+ *   （`expression-impact.ts`）。列的分類和 Scenario 相同（`semantic`）。
  * - 分類照 `categories.ts`；Asset 沒有分類（D154）。
  */
 export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({

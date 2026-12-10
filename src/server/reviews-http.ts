@@ -111,7 +111,7 @@ export const listReviewThreadsSchema = z.object({
 	changeSetId: id.optional().describe('Only the threads of this change set (anchored on it, or opened on its version; D126).'),
 	anchorKind: z.enum(ANCHOR_KINDS).optional(),
 	anchorId: id.optional(),
-	anchorRow: id.optional().describe('With anchorKind node and a Scenario ID: only the threads on this row of its examples table (D357); without it, only the threads on the node itself.'),
+	anchorRow: id.optional().describe('With anchorKind node and a Scenario ID: only the threads on this row of its examples table (D357); without it, all threads of the node, those on its rows included.'),
 	blocking: z.boolean().optional(),
 	archiveHeld: z.boolean().optional().describe('true: only the threads the archive held back, with archive.held saying why (D290); false: only the others.'),
 	cursor: z.string().max(100).optional().describe('nextCursor of the previous page.'),

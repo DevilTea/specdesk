@@ -1421,7 +1421,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				&& (query.cursor === undefined || thread.id > query.cursor)
 				&& (states === undefined || states.includes(thread.state))
 				&& (query.changeSetId === undefined || thread.changeSetId === query.changeSetId)
-				&& (anchor === undefined || (thread.anchorKind === anchor.kind && thread.anchorId === anchor.id && (thread.anchorRow ?? null) === (anchor.row ?? null)))
+				&& (anchor === undefined || (thread.anchorKind === anchor.kind && thread.anchorId === anchor.id && (anchor.row === undefined || thread.anchorRow === anchor.row)))
 				&& (query.blocking === undefined || thread.blocking === query.blocking)
 				// 已經歸檔的留言串本身不會退回；它還沒寫進 Git 的刪除標記可能有（D290）。
 				&& (query.archiveHeld === undefined || (tombstonesHeld(pendingOf(thread.id)).length > 0) === query.archiveHeld))

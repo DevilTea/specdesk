@@ -5,7 +5,9 @@ import { isRecord, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex } from '../derived-index/index'
 import { decisionTableReferences } from './decision-table'
 import { EXAMPLES_FIELD, examplesOf, exampleColumnKind, exampleColumnTarget, type StoredExamples } from './examples'
+import { guardsOnPath } from './examples-check'
 import { worldOutputs } from './examples-columns'
+import { eventPathOf, type EventPath } from './event-path'
 import { closureOf } from './expression-compile'
 import { walkNode, walkPredicate, type ExpressionReference } from './expression-format'
 import type { ExpressionWorld, WorldDefinition } from './expression-world'
@@ -25,7 +27,7 @@ import { RULE_PARENT_FIELD } from './schema'
  *   組合（ID、`when`）和 guard（不含 `key`、`title`、理由，11 §2〔推得：D147、D330〕、設計第三版 §4.2）；定義出現、消失，或實際的刪除狀態改變（Feature 軟刪除、復原時，它底下 Rule 的定義也算）。只改 `key`、`title`、statement 是說明文字，不在這裡：
  *   那照 D147 只讓直接引用的一方受影響（`impact.ts` 的反向查詢，包括引用這個資源裡的內嵌元素的一方）。
  * - **例子列**（W-03f；21 §5「依賴圖」〔推得：D330、D359〕、「以例子列為單位」〔共識：D357〕）：一列依賴它的 Scenario 例子表的欄的來源：輸入欄的名詞、預期欄的
- *   公式、Predicate，以及輸出所在的決策表（決策表的值包括輸出的型別）。來源的值的語意改變（或沿依賴被波及）時，受影響的是那一列（`unit` 帶列 ID 和它的
+ *   公式、Predicate，以及輸出所在的決策表（決策表的值包括輸出的型別）；`eventPath` 經過有 guard 的條件事件時，加上那條 condition Rule 的決策表。來源的值的語意改變（或沿依賴被波及）時，受影響的是那一列（`unit` 帶列 ID 和它的
  *   Scenario），relation 是 {@link EXAMPLES_DEPENDENCY_RELATION}。狀態欄的 Lifecycle 不在依賴圖裡，改了照 D147 讓持有引用的 Scenario 受影響。
  * - 值的語意改變的定義往依賴它的定義遞移，每個被波及的定義所在的 Rule 都受影響（`relation` 是 {@link EXPRESSION_DEPENDENCY_RELATION}，
  *   `path` 是被波及的定義在 Rule 裡的位置）。沒有 base 時（`get_impact(refs)`：改之前先查）把給的資源裡的定義全部當成值的語意改變。
@@ -181,9 +183,13 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 	return result
 }
 
-/** 一列直接依賴的名詞、定義和決策表（見檔頭「例子列」）。 */
-export function exampleRowDependencies(examples: StoredExamples, world: ExpressionWorld): readonly string[] {
+/**
+ * 一列直接依賴的名詞、定義和決策表（見檔頭「例子列」）。`eventPath` 經過有 guard 的條件事件時，列的結果也依賴那條 condition Rule 的決策表（一致性檢查用那張表
+ * 判斷決策有沒有產生事件，`examples-check.ts`），所以那張表也是依賴：Impact 不能比一致性檢查的依賴小〔推得：D330、D357〕。
+ */
+export function exampleRowDependencies(examples: StoredExamples, world: ExpressionWorld, eventPath?: EventPath): readonly string[] {
 	const found = new Set<string>()
+	if (eventPath) for (const step of guardsOnPath(eventPath.lifecycleId, eventPath.events, world)) found.add(step.table.id)
 	for (const column of [...examples.inputs, ...examples.expects]) {
 		const kind = exampleColumnKind(column.source)
 		const target = exampleColumnTarget(column.source)
@@ -204,7 +210,7 @@ function exampleRowDependents(head: DerivedIndex, world: ExpressionWorld, change
 		if (resource.kind !== 'scenario' || !Object.hasOwn(resource.data, EXAMPLES_FIELD)) continue
 		const examples = examplesOf(resource.data)
 		if (!examples) continue
-		const source = exampleRowDependencies(examples, world).map(changedBy).find(item => item !== undefined)
+		const source = exampleRowDependencies(examples, world, eventPathOf(resource.data)).map(changedBy).find(item => item !== undefined)
 		if (source === undefined) continue
 		for (const [index, row] of examples.rows.entries()) result.push({ affected: row.id, file: resource.file, path: `/${EXAMPLES_FIELD}/rows/${index}`, changed: source, relation: EXAMPLES_DEPENDENCY_RELATION, unit: { id: row.id, kind: 'exampleRow', holder: resource.id } })
 	}

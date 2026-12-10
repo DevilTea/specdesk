@@ -547,10 +547,10 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: scenario, row: R1 }, at, body: 'x' }, pm))).toMatchObject({ code: 'review.anchor_not_found' })
 		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R0, row: rows[0] }, at, body: 'x' }, pm))).toMatchObject({ code: 'review.anchor_not_found' })
 		expect(await refusal(h.reviews.open(h.projectId, { anchor: { topicId: TOPIC, row: rows[0] }, at, body: 'x' }, pm))).toMatchObject({ code: 'review.invalid_input' })
-		// 列表：給了列只列那一列的留言串；只給 Scenario 時只列錨定在 Scenario 本身的。
+		// 列表：給了列只列那一列的留言串；只給 Scenario 時是這個節點的留言串，包括它的列上的。
 		const onScenario = await h.reviews.open(h.projectId, { anchor: { node: scenario }, at, body: '整個情境' }, pm)
 		expect((await h.reviews.list(h.projectId, pm, { anchor: { node: scenario, row: rows[0] } })).threads.map(thread => thread.id)).toEqual([onRow.thread.id])
-		expect((await h.reviews.list(h.projectId, pm, { anchor: { node: scenario } })).threads.map(thread => thread.id)).toEqual([onScenario.thread.id])
+		expect((await h.reviews.list(h.projectId, pm, { anchor: { node: scenario } })).threads.map(thread => thread.id).sort()).toEqual([onRow.thread.id, onScenario.thread.id].sort())
 		// 拿掉那一列（整份取代、依 title 對應）：之後的訊息看到 missing。
 		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: scenario, data: { title: '收藏', when: ['收藏一個專案'], then: ['收藏成功'], demonstrates: [R0], examples: { inputs: ['favoriteCount'], expects: [], rows: [{ title: 'B', source: 'requirement', values: { favoriteCount: '49' }, expect: {} }] } } }], expectedRevisions: { [scenario]: node.resource.revision } }, pm)
 		const reply = await h.reviews.reply(h.projectId, onRow.thread.id, { body: '那一列拿掉了', at }, pm)

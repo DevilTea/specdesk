@@ -310,9 +310,16 @@ async function renderScenarioSteps(source: GherkinSource, scenarios: readonly (S
 		if (!skipped.some(entry => entry.path === item.path)) skipped.push({ code: 'gherkin.unreadable_source', path: item.path, message: 'This file cannot be read, so the steps that refer to it show its ID instead of its title; it was changed outside specdesk.' })
 	}
 	const multiline: Diagnostic[] = []
-	const render = (scenario: ScenarioData & Readonly<{ id: string }>, valueText?: (column: string) => string) => SCENARIO_SECTIONS.flatMap(section => scenario[section].map((step, index) => {
+	const render = (scenario: ScenarioData & Readonly<{ id: string }>, valueText?: (column: string) => string, row?: string) => SCENARIO_SECTIONS.flatMap(section => scenario[section].map((step, index) => {
 		const rendered = { keyword: section, text: display.show(step.text, valueText).text, path: `/${section}/${index}/text` }
-		if (LINE_BREAK.test(rendered.text)) multiline.push({ code: 'semantic.invalid_value', path: rendered.path, message: `scenario ${scenario.id}: ${multilineReason(step.text, display)} Run validate (11 §2).` })
+		if (LINE_BREAK.test(rendered.text)) {
+			// 例子列的值（只有範例資料的字串可能有換行字元，例如 U+2028）：指出是哪一列、哪個欄的值，不說成步驟的文字（W-03f）。
+			const culprits = valueText ? step.text.flatMap(fragment => 'value' in fragment && LINE_BREAK.test(valueText(fragment.value)) ? [fragment.value] : []) : []
+			const reason = culprits.length > 0
+				? `in the row ${row}, the value of the column ${[...new Set(culprits)].join(', ')} has a line break (a string in the example data it uses, changed or written with a line break), so the step would not be one line; fix that example data.`
+				: `${multilineReason(step.text, display)} Run validate (11 §2).`
+			multiline.push({ code: 'semantic.invalid_value', path: rendered.path, message: `scenario ${scenario.id}: ${reason}` })
+		}
 		return rendered
 	}))
 	const rendered = scenarios.flatMap((scenario): RenderedScenario[] => {
@@ -322,7 +329,7 @@ async function renderScenarioSteps(source: GherkinSource, scenarios: readonly (S
 		const total = examples.rows.length
 		return examples.rows.map((row, index) => {
 			const cell = (column: string) => Object.hasOwn(row.values, column) ? row.values[column] : row.expect[column]
-			const steps = render(scenario, column => exampleText(scenario.id, column, cell(column)))
+			const steps = render(scenario, column => exampleText(scenario.id, column, cell(column)), row.id)
 			return { id: row.id, examples: scenario.id, title: `${scenario.title.trim()}（${row.title?.trim() ?? `${index + 1}/${total}`}）`, demonstrates: scenario.demonstrates, steps }
 		})
 	})

@@ -1,4 +1,4 @@
-import { readFile, rm } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { AstBuilder, compile, GherkinClassicTokenMatcher, Parser } from '@cucumber/gherkin'
@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createUuidV7Generator } from '../src/domain/uuid-v7'
 import type { JsonObject } from '../src/domain/validation'
 import type { FileNativePersistence } from '../src/persistence'
+import { resourceJsonBytes } from '../src/persistence/file-native'
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
@@ -16,7 +17,10 @@ import { computeImpact } from '../src/platform/impact/impact'
 import { ownChangesSince, pinDigests, semanticDiff } from '../src/platform/impact/semantic-diff'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { EXAMPLES_MAX_COLUMNS, EXAMPLES_MAX_ROWS, validateExamplesField } from '../src/platform/semantic/examples'
+import { checkExamples } from '../src/platform/semantic/examples-check'
+import { evaluateInIndex } from '../src/platform/semantic/expression-reads'
 import { exportGherkin } from '../src/platform/semantic/gherkin'
+import { indexExamplesContext } from '../src/platform/semantic/index-contributors'
 import type { LegacyLifecycleInput } from '../src/platform/semantic/lifecycle-import'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
@@ -170,10 +174,10 @@ describe('examples table format and row identity (W-03f acceptance 1; 11 §2, D3
 		expect(await refusal(write(engine, [update([row({ id: 'not-an-id' })])], { [id]: await revisionOf(engine, 'scenario', id) }))).toEqual([['semantic.examples_invalid', '/operations/0/data/examples/rows/0/id']])
 		await write(engine, [update([row({ id: first[0]!.id, title: '折扣後 999' }), row({ id: fresh })])], { [id]: await revisionOf(engine, 'scenario', id) })
 		expect(examplesOf(await stored(engine, 'scenario', id)).rows.map(item => item.id)).toEqual([first[0]!.id, fresh])
-		// 同一批裡兩個 Scenario 明寫同一個新 ID：拒絕。
+		// 同一批裡兩個 Scenario 明寫同一個新 ID：兩處都拒絕（不取決於操作的順序）。
 		const twice = newId()
 		const otherId = ids['tmp:other']!
-		expect((await refusal(write(engine, [update([row({ id: twice })]), { op: 'update', id: otherId, data: { title: '運費', when: ['顧客結帳'], then: ['看到運費'], demonstrates: [ids['tmp:shipping']!], examples: shippingExamples([row({ id: twice })]) } }], { [id]: await revisionOf(engine, 'scenario', id), [otherId]: await revisionOf(engine, 'scenario', otherId) }))).map(item => item[0])).toEqual(['semantic.examples_invalid'])
+		expect((await refusal(write(engine, [update([row({ id: twice })]), { op: 'update', id: otherId, data: { title: '運費', when: ['顧客結帳'], then: ['看到運費'], demonstrates: [ids['tmp:shipping']!], examples: shippingExamples([row({ id: twice })]) } }], { [id]: await revisionOf(engine, 'scenario', id), [otherId]: await revisionOf(engine, 'scenario', otherId) })))).toEqual([['semantic.examples_invalid', '/operations/0/data/examples/rows/0/id'], ['semantic.examples_invalid', '/operations/1/data/examples/rows/0/id']])
 	})
 
 	it('requires source on every row, with no default (D356)', async () => {
@@ -514,13 +518,16 @@ describe('Impact by row (W-03f acceptance 8; 21 §5, D149, D152, D330, D357)', (
 		expect(rowsAffected.map(node => [node.id, node.holder, node.category, node.via.map(via => via.relation)])).toEqual(rows.map(row => [row.id, id, 'semantic', ['examples.dependency']]))
 		// 例子表的欄直接引用公式：Scenario 本身也受影響（D147）。
 		expect(affected.some(node => node.id === id)).toBe(true)
-		// 只改名詞的 title（說明文字）：直接引用它的 Scenario 受影響，列不受影響（D147、D330）。
+		// 只改名詞的 title（說明文字）：不沿依賴遞移（D330），只有直接引用的一方受影響（D147）：欄引用名詞的 Scenario，以及值寫了這個名詞的 enum 值的列
+		// （`examples.enumValue`，21 §2「例子列的值 → enum 值」）；沒有用到這個名詞的列（tmp:s）不受影響。
 		const methodId = ids['tmp:paymentMethod']!
 		const noun = await stored(engine, 'noun', methodId)
 		const base2 = await indexOf(engine)
 		await write(engine, [{ op: 'update', id: methodId, data: { ...noun, title: '付款的方式' } }], { [methodId]: await revisionOf(engine, 'noun', methodId) })
 		const wording = computeImpact(await indexOf(engine), [methodId], PRODUCT_IMPACT_POLICY, new Set(), base2)
-		expect(wording.filter(node => node.id === ids['tmp:q'] || node.holder === ids['tmp:q']).map(node => [node.kind, node.id])).toEqual([['scenario', ids['tmp:q']]])
+		const qRow = examplesOf(await stored(engine, 'scenario', ids['tmp:q']!)).rows[0]!.id
+		expect(wording.filter(node => node.id === ids['tmp:q'] || node.holder === ids['tmp:q']).map(node => [node.kind, node.id, node.via.map(via => via.relation)]).sort()).toEqual([['exampleRow', qRow, ['examples.enumValue']], ['scenario', ids['tmp:q'], ['examples.noun']]].sort())
+		expect(wording.some(node => node.holder === id)).toBe(false)
 	})
 
 	it('makes the row affected when the example data it uses changes (D147 at row granularity, D357)', async () => {
@@ -530,5 +537,190 @@ describe('Impact by row (W-03f acceptance 8; 21 §5, D149, D152, D330, D357)', (
 		const rows = examplesOf(await stored(engine, 'scenario', result.aliases['tmp:f']!)).rows
 		const affected = computeImpact(await indexOf(engine), [fixture.id], PRODUCT_IMPACT_POLICY)
 		expect(affected.map(node => [node.kind, node.id, node.holder])).toEqual([[EXAMPLE_ROW_KIND, rows[1]!.id, result.aliases['tmp:f']]])
+	})
+})
+
+// ---- 獨立 review 之後的修正（W-03f 第一批） ----
+
+/** 根是合成的 Lifecycle：member `pay`（unpaid → paid），給 member 路徑的狀態欄用。 */
+const ORDER_FLOW: LegacyLifecycleInput = {
+	subject: { title: '訂單流程', summary: '訂單的付款段。' },
+	model: { kind: 'composition', id: 'orderFlow', members: { pay: 'payMachine' }, events: { pay: [{ member: 'pay', event: 'pay' }] }, defs: { payMachine: { kind: 'fsm', id: 'payMachine', initial: 'unpaid', states: { unpaid: { on: { pay: 'paid' } }, paid: {} } } } },
+}
+
+describe('row IDs across one batch do not depend on the order of the operations (D356; review fix 1, 2)', () => {
+	const two = () => workspace([scenario({ title: 'A', examples: shippingExamples([{ title: 'x', source: 'requirement', values: { items: [], coupon: '0' }, expect: {} }]) }, 'tmp:a'), scenario({ title: 'B', examples: shippingExamples([{ title: 'y', source: 'requirement', values: { items: [], coupon: '0' }, expect: {} }]) }, 'tmp:b')])
+	const row = (extra: JsonObject = {}) => ({ source: 'requirement', values: { items: [], coupon: '0' }, expect: {}, ...extra })
+	const update = (id: string, rows: readonly JsonObject[]) => ({ op: 'update' as const, id, data: { title: 'S', when: ['w'], then: ['t'], demonstrates: ['tmp:shipping'], examples: shippingExamples(rows) } })
+
+	it('refuses two Scenarios holding the same row ID after the batch, in either order, explicit or kept by title; a move between them is fine', async () => {
+		const { engine, ids, later } = await two()
+		const a = ids['tmp:a']!
+		const b = ids['tmp:b']!
+		const x = examplesOf(await stored(engine, 'scenario', a)).rows[0]!.id
+		const revisions = async () => ({ [a]: await revisionOf(engine, 'scenario', a), [b]: await revisionOf(engine, 'scenario', b) })
+		const codes = (list: readonly (readonly [string, string])[]) => list.map(item => item[0])
+		// P1：B 先明寫 A 的列 ID，A 再照舊明寫；P1b：順序反過來；P2：A 依 title 沿用，B 明寫。三種都拒絕，每一處都報。
+		expect(codes(await refusal(later([update(b, [row({ id: x })]), update(a, [row({ id: x, title: 'x' })])], await revisions())))).toEqual(['semantic.examples_invalid', 'semantic.examples_invalid'])
+		expect(codes(await refusal(later([update(a, [row({ id: x, title: 'x' })]), update(b, [row({ id: x })])], await revisions())))).toEqual(['semantic.examples_invalid', 'semantic.examples_invalid'])
+		const p2 = await refusalOf(later([update(a, [row({ title: 'x' })]), update(b, [row({ id: x })])], await revisions()))
+		expect(p2.map(item => [item.code, item.path])).toEqual([['semantic.examples_invalid', '/operations/0/data/examples/rows/0'], ['semantic.examples_invalid', '/operations/1/data/examples/rows/0/id']])
+		expect(p2[0]!.message).toContain(`also the ID of a row of the Scenario ${b}`)
+		// 合法的搬移：同一批 A 拿掉 X、B 帶走 X。
+		await later([update(a, [row({ title: 'z' })]), update(b, [row({ id: x })])], await revisions())
+		expect(examplesOf(await stored(engine, 'scenario', b)).rows.map(item => item.id)).toEqual([x])
+		expect(examplesOf(await stored(engine, 'scenario', a)).rows.map(item => item.id)).not.toContain(x)
+	})
+
+	it('lets an explicit id win over keeping an ID by title in one Scenario, refusing the title match in either order', async () => {
+		const { engine, ids, later } = await two()
+		const a = ids['tmp:a']!
+		const x = examplesOf(await stored(engine, 'scenario', a)).rows[0]!.id
+		for (const rows of [[row({ title: 'x' }), row({ id: x })], [row({ id: x }), row({ title: 'x' })]]) {
+			const refused = await refusalOf(later([update(a, rows)], { [a]: await revisionOf(engine, 'scenario', a) }))
+			const titled = rows.findIndex(item => (item as JsonObject).title === 'x')
+			expect(refused.map(item => [item.code, item.path])).toEqual([['semantic.examples_invalid', `/operations/0/data/examples/rows/${titled}`]])
+			expect(refused[0]!.message).toContain('by its title')
+			expect(refused[0]!.message).toContain('writes that ID explicitly')
+		}
+	})
+})
+
+describe('Impact, budgets and limits of the consistency check (review fix 3–6)', () => {
+	it('reaches rows whose eventPath passes a guarded event when the guard\'s decision table changes (D330, D357)', async () => {
+		const { engine, ids } = await workspace([scenario({ title: '路徑', eventPath: { lifecycleId: 'tmp:payment', events: ['submit', 'paymentAccepted'] }, examples: { inputs: ['paymentMethod', 'paymentAmount'], expects: [], rows: [{ source: 'requirement', values: { paymentMethod: 'card', paymentAmount: '1' }, expect: {} }] } })])
+		const rule = ids['tmp:decision']!
+		const before = await indexOf(engine)
+		const data = await stored(engine, 'rule', rule)
+		const table = structuredClone(data.decisionTable) as JsonObject & { rules: { then: JsonObject }[]; outputs: { id: string; key: string }[] }
+		const allowed = table.outputs.find(output => output.key === 'allowed')!.id
+		table.rules[0]!.then = { ...table.rules[0]!.then, [allowed]: false }
+		await write(engine, [{ op: 'update', id: rule, data: { ...data, decisionTable: table } }], { [rule]: await revisionOf(engine, 'rule', rule) })
+		expect(brief((await validate(engine)).filter(item => item.node === ids['tmp:s']))).toEqual([['advisory', 'knownContradiction', 'example.mismatch', '/examples/rows/0']])
+		const row = examplesOf(await stored(engine, 'scenario', ids['tmp:s']!)).rows[0]!.id
+		const affected = computeImpact(await indexOf(engine), [rule], PRODUCT_IMPACT_POLICY, new Set(), before)
+		expect(affected.filter(node => node.holder === ids['tmp:s']).map(node => [node.id, node.via.map(via => via.relation)])).toEqual([[row, ['examples.dependency']]])
+	})
+
+	it('makes a row affected when only an enum value it uses changes (21 §2 row values → enum values, D357)', async () => {
+		const { engine, ids } = await workspace([scenario({ title: 'enum', examples: { inputs: ['paymentMethod'], expects: [], rows: [{ source: 'requirement', values: { paymentMethod: 'card' }, expect: {} }, { source: 'requirement', values: { paymentMethod: 'cashOnDelivery' }, expect: {} }] } })])
+		const noun = ids['tmp:paymentMethod']!
+		const data = await stored(engine, 'noun', noun)
+		const type = structuredClone(data.type) as JsonObject & { values: JsonObject[] }
+		type.values[0]!.title = '信用卡（新）'
+		const before = await indexOf(engine)
+		await write(engine, [{ op: 'update', id: noun, data: { ...data, type } }], { [noun]: await revisionOf(engine, 'noun', noun) })
+		const rows = examplesOf(await stored(engine, 'scenario', ids['tmp:s']!)).rows
+		const affected = computeImpact(await indexOf(engine), [noun], PRODUCT_IMPACT_POLICY, new Set(), before)
+		expect(affected.filter(node => node.kind === EXAMPLE_ROW_KIND).map(node => node.id).sort()).toEqual(rows.map(item => item.id).sort())
+	})
+
+	it('reports a definition over the compile limits as a check that did not finish, not as unfinished (11 §7.4)', async () => {
+		const { engine, ids } = await workspace([scenario({ examples: shippingExamples() })])
+		const index = await indexOf(engine)
+		const resource = index.resources.find(item => item.id === ids['tmp:s'])!
+		const found = await checkExamples(resource.data, false, { ...indexExamplesContext(index), limits: { maxNodes: 2 } })
+		expect(found.map(item => [item.kind, item.code])).toEqual([['checkIncomplete', 'example.evaluation_incomplete'], ['checkIncomplete', 'example.evaluation_incomplete']])
+	})
+
+	it('shares one evaluation budget in a validation and reports the rows it did not reach; matches a table once per row for all its outputs', async () => {
+		const { engine, ids } = await workspace([scenario({ examples: shippingExamples() }), scenario({ title: '兩個輸出', examples: { inputs: ['paymentMethod', 'paymentAmount'], expects: ['paymentDecision.allowed', 'paymentDecision.reason'], rows: [{ source: 'requirement', values: { paymentMethod: 'card', paymentAmount: '1' }, expect: { 'paymentDecision.allowed': true, 'paymentDecision.reason': 'none' } }] } }, 'tmp:two')])
+		const index = await indexOf(engine)
+		const of = (id: string) => index.resources.find(item => item.id === id)!.data
+		const budget = { remaining: 1 }
+		const found = await checkExamples(of(ids['tmp:s']!), false, { ...indexExamplesContext(index), budget })
+		expect(found.map(item => [item.kind, item.code, item.path])).toEqual([['checkIncomplete', 'example.evaluation_incomplete', '/examples/rows/1']])
+		const shared = { remaining: 10 }
+		expect(await checkExamples(of(ids['tmp:two']!), false, { ...indexExamplesContext(index), budget: shared })).toEqual([])
+		expect(shared.remaining).toBe(9)
+	})
+})
+
+describe('row results in the Scenario read and the trial computation (24 §1, D364)', () => {
+	it('attaches each row\'s expected and computed values, status and position to the Scenario read, and computes them in evaluate_expressions', async () => {
+		const { engine, ids } = await workspace([scenario({ title: '路徑', eventPath: { lifecycleId: 'tmp:payment', events: ['submit'] }, examples: { inputs: ['items', 'coupon'], expects: ['shipping', 'canEdit.editable'], rows: [
+			{ title: '對', source: 'requirement', values: { items: [{ unitPrice: '999', quantity: '1' }], coupon: '0' }, expect: { 'shipping': '80', 'canEdit.editable': false } },
+			{ title: '錯', source: 'derived', values: { items: [{ unitPrice: '500', quantity: '2' }], coupon: '0' }, expect: { shipping: '80' } },
+		] } })])
+		const read = (await readSemanticNodeById(engine, ids['tmp:s']!)).view!
+		const rows = read.examples!.rows!
+		expect(rows.map(row => [row.title, row.position, row.expects.map(item => [item.display, item.expected, item.actual, item.status])])).toEqual([
+			['對', { reached: ['awaitingPayment'] }, [['shipping', '80', '80', 'consistent'], ['canEdit.editable', false, false, 'consistent']]],
+			['錯', { reached: ['awaitingPayment'] }, [['shipping', '80', '0', 'mismatch']]],
+		])
+		const evaluated = await evaluateInIndex(await indexOf(engine), { scenario: ids['tmp:s']! })
+		expect(evaluated.scenario).toEqual({ id: ids['tmp:s'], rows })
+		await expect(evaluateInIndex(await indexOf(engine), {})).rejects.toMatchObject({ code: 'semantic.invalid_query' })
+	})
+})
+
+describe('key views, display name clashes and the remaining validate codes (review fix 9)', () => {
+	it('reads back output, state (with a member path) and enum columns and writes them back byte for byte', async () => {
+		const { engine, root, ids } = await workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:flow', data: keyViewOf(ORDER_FLOW) },
+			scenario({ title: '鍵', examples: { inputs: ['paymentMethod', 'paymentAmount', { lifecycleId: 'tmp:flow', member: ['pay'] }], expects: ['paymentDecision.reason'], rows: [{ source: 'requirement', values: { paymentMethod: 'cashOnDelivery', paymentAmount: '30000', pay: 'paid' }, expect: { 'paymentDecision.reason': 'cashOnDeliveryLimit' } }] } }),
+		])
+		const id = ids['tmp:s']!
+		const before = await readFile(join(root, 'semantic', 'scenarios', `${id}.json`), 'utf8')
+		const read = (await readSemanticNodeById(engine, id)).view!
+		const view = read.node.data.examples as JsonObject & { inputs: JsonObject[]; expects: JsonObject[]; rows: JsonObject[] }
+		expect(view.inputs.map(column => column.source)).toEqual(['paymentMethod', 'paymentAmount', { lifecycleId: ids['tmp:flow'], member: ['pay'] }])
+		expect(view.expects.map(column => column.source)).toEqual(['paymentDecision.reason'])
+		expect(view.rows[0]).toMatchObject({ values: { paymentMethod: 'cashOnDelivery', paymentAmount: '30000', pay: 'paid' }, expect: { 'paymentDecision.reason': 'cashOnDeliveryLimit' } })
+		const { title, given, when, then, demonstrates } = read.node.data
+		await write(engine, [{ op: 'update', id, data: { title, given, when, then, demonstrates, examples: view } as JsonObject }], { [id]: read.resource.revision })
+		expect(await readFile(join(root, 'semantic', 'scenarios', `${id}.json`), 'utf8')).toBe(before)
+	})
+
+	it('refuses two columns named alike when one is written by name, takes them by ID, and reads them back by ID (D377 by analogy)', async () => {
+		const { engine, root, ids, later } = await workspace([{ op: 'create', kind: 'noun', alias: 'tmp:pnoun', data: { key: 'payment', title: '付款', definition: '和 Lifecycle 的根同名。', type: { type: 'boolean' } } }])
+		expect(await refusal(later([scenario({ examples: { inputs: ['payment', { lifecycleId: 'tmp:payment' }], expects: [], rows: [{ source: 'requirement', values: { [ids['tmp:pnoun']!]: true }, expect: {} }] } })]))).toContainEqual(['semantic.examples_invalid', '/operations/0/data/examples/inputs/0'])
+		const nounColumn = newId()
+		const stateColumn = newId()
+		const lifecycle = await stored(engine, 'lifecycle', ids['tmp:payment']!)
+		const draft = Object.entries(((lifecycle.machines as Record<string, JsonObject>)[lifecycle.root as string]!).states as JsonObject).find(([, state]) => (state as JsonObject).key === 'draft')![0]
+		const written = await later([scenario({ examples: { inputs: [{ id: nounColumn, source: { noun: ids['tmp:pnoun']! } }, { id: stateColumn, source: { lifecycleId: ids['tmp:payment']! } }], expects: [], rows: [{ source: 'requirement', values: { [nounColumn]: true, [stateColumn]: draft }, expect: {} }] } })])
+		const id = written.aliases['tmp:s']!
+		const before = await readFile(join(root, 'semantic', 'scenarios', `${id}.json`), 'utf8')
+		const read = (await readSemanticNodeById(engine, id)).view!
+		const view = read.node.data.examples as JsonObject & { inputs: JsonObject[]; rows: JsonObject[] }
+		expect(Object.keys(view.rows[0]!.values as JsonObject).sort()).toEqual([nounColumn, stateColumn].sort())
+		const { title, given, when, then, demonstrates } = read.node.data
+		await write(engine, [{ op: 'update', id, data: { title, given, when, then, demonstrates, examples: view } as JsonObject }], { [id]: read.resource.revision })
+		expect(await readFile(join(root, 'semantic', 'scenarios', `${id}.json`), 'utf8')).toBe(before)
+	})
+
+	it('reports a state that is not the member\'s, a member path and a Lifecycle that do not resolve', async () => {
+		const { engine, ids, later } = await workspace([{ op: 'create', kind: 'lifecycle', alias: 'tmp:flow', data: keyViewOf(ORDER_FLOW) }])
+		const column = newId()
+		const scenarioWith = (source: JsonObject, state: string, alias: string) => scenario({ examples: { inputs: [{ id: column, source }], expects: [], rows: [{ source: 'requirement', values: { [column]: state }, expect: {} }] } }, alias)
+		const written = await later([
+			scenarioWith({ lifecycleId: ids['tmp:payment']! }, newId(), 'tmp:st'),
+			scenarioWith({ lifecycleId: ids['tmp:flow']!, member: [newId()] }, newId(), 'tmp:m'),
+			scenarioWith({ lifecycleId: newId() }, newId(), 'tmp:l'),
+		])
+		const diagnostics = await validate(engine)
+		const codesOf = (alias: string) => diagnostics.filter(item => item.node === written.aliases[alias] && item.code.startsWith('example.')).map(item => [item.level, item.code])
+		expect(codesOf('tmp:st')).toEqual([['error', 'example.state_missing']])
+		expect(codesOf('tmp:m')).toEqual([['error', 'example.member_missing']])
+		expect(codesOf('tmp:l')).toEqual([['error', 'example.lifecycle_missing']])
+	})
+
+	it('refuses a name that two live nouns hold (changed outside specdesk) as ambiguous', async () => {
+		const { root, ids, later } = await workspace()
+		const copy = newId()
+		const noun = JSON.parse(await readFile(join(root, 'semantic', 'nouns', `${ids['tmp:coupon']}.json`), 'utf8')) as JsonObject
+		await writeFile(join(root, 'semantic', 'nouns', `${copy}.json`), resourceJsonBytes({ ...noun, id: copy }))
+		expect(await refusal(later([scenario({ examples: { inputs: ['coupon'], expects: [], rows: [{ source: 'requirement', values: { coupon: '0' }, expect: {} }] } })]))).toContainEqual(['semantic.examples_ref_ambiguous', '/operations/0/data/examples/inputs/0'])
+	})
+
+	it('names the example data, not the step text, when a value in it would break the step line', async () => {
+		const { engine, ids } = await workspace()
+		const fixture = await engine.collection('fixture').create({ name: '怪', noun: ids['tmp:items']!, value: [{ unitPrice: '1 ', quantity: '1' }] })
+		await write(engine, [{ op: 'create', kind: 'scenario', data: { title: 'F', given: ['明細 {{value:items}}'], when: ['w'], then: ['t'], demonstrates: [ids['tmp:shipping']!], examples: { inputs: ['items'], expects: [], rows: [{ source: 'derived', values: { items: { fixture: fixture.id } }, expect: {} }] } } }])
+		const error = await exportGherkin(engine, { id: ids['tmp:order']! }).then(() => undefined, (caught: unknown) => caught as { code: string; diagnostics: readonly { message: string }[] })
+		expect(error?.code).toBe('gherkin.invalid_source')
+		expect(error?.diagnostics[0]!.message).toContain('example data')
+		expect(error?.diagnostics[0]!.message).not.toContain('this step has a line break')
 	})
 })

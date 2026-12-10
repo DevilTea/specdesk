@@ -125,6 +125,8 @@ export type ValidationContext = Readonly<{
 	 * （P1-17）之前一律不存在。
 	 */
 	lifecycles?: (index: DerivedIndex) => import('../semantic/decision-table-check').LifecycleDomainResolver
+	/** 每次 validate 一個物件（`validate.ts` 給），check 用它共用一次 validate 的狀態，例如例子表的求值預算（W-03f）。 */
+	run?: object
 }>
 
 /**

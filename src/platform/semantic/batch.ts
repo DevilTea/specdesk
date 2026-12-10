@@ -1153,23 +1153,28 @@ class Batch {
 		return id => taken.get(id)
 	}
 
+	/** 磁碟上的 Scenario（一批最多讀一次：公式、決策表和例子表的 ID 檢查共用）。 */
+	private diskScenarios: Promise<ReadonlyMap<string, JsonObject>> | undefined
+
 	/** 整批套用之後的 Scenario（這一批的版本優先），給例子列的 ID 用。 */
 	private async scenarioResources(): Promise<readonly Readonly<{ id: string; data: JsonObject }>[]> {
-		const found: { id: string; data: JsonObject }[] = []
-		for (const working of this.resources.values()) if (working.kind === 'scenario') found.push({ id: working.id, data: working.data })
-		await this.engine.withReadLock(async () => {
+		this.diskScenarios ??= this.engine.withReadLock(async () => {
+			const disk = new Map<string, JsonObject>()
 			const collection = this.engine.collection('scenario')
 			for (const id of await collection.idsUnlocked()) {
-				if (this.resources.has(id)) continue
 				try {
 					const stored = await collection.readUnlocked(id)
-					if (stored) found.push({ id, data: stored.data })
+					if (stored) disk.set(id, stored.data)
 				}
 				catch (error) {
 					if (!(error instanceof PersistenceError)) throw error
 				}
 			}
+			return disk
 		})
+		const found: { id: string; data: JsonObject }[] = []
+		for (const working of this.resources.values()) if (working.kind === 'scenario') found.push({ id: working.id, data: working.data })
+		for (const [id, data] of await this.diskScenarios) if (!this.resources.has(id)) found.push({ id, data })
 		return found
 	}
 

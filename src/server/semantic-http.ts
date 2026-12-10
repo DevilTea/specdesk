@@ -119,8 +119,9 @@ export const namesQuerySchema = z.object({
 
 /** 試算（MCP `evaluate_expressions`，W-03d、W-03e，D328 第 3 點）。 */
 export const evaluateQuerySchema = z.object({
-	definitions: z.array(z.string().min(1).max(100)).min(1).max(100).describe('The formulas, predicates and decision tables to compute: names (case-insensitive) or IDs.'),
-	inputs: z.record(z.string().min(1).max(100), z.unknown()).describe('Values of the nouns they read, keyed by noun name or ID, written like the JSON Schema made from the noun: numbers as decimal strings ("1080", "12.50"; no units or currency, they come from the noun type), booleans, enum values by value, a list as objects with field keys.'),
+	definitions: z.array(z.string().min(1).max(100)).max(100).optional().describe('The formulas, predicates and decision tables to compute: names (case-insensitive) or IDs. May be left out when only scenario is given.'),
+	scenario: z.string().min(1).max(100).optional().describe('A Scenario ID: also compute every row of its examples table as validate does (expected and computed values, the status of each, the guards on its eventPath and the row\'s position), W-03f.'),
+	inputs: z.record(z.string().min(1).max(100), z.unknown()).optional().describe('Values of the nouns they read, keyed by noun name or ID, written like the JSON Schema made from the noun: numbers as decimal strings ("1080", "12.50"; no units or currency, they come from the noun type), booleans, enum values by value, a list as objects with field keys.'),
 	states: z.record(z.string().min(1).max(200), z.string().min(1).max(100)).optional().describe('For decision tables with Lifecycle columns: the state of each, keyed by the column\'s name (the member key path, or the root machine key) or column ID, as a state key or ID.'),
 	comparisons: z.boolean().optional().describe('Also list every comparison that was computed and the values on both sides (boundaries, 11 §6).'),
 }).strict()

@@ -416,8 +416,8 @@ export class ReviewThreadStore {
 		if (filter.changeSetId !== undefined) query = query.where('change_set_id', '=', filter.changeSetId)
 		if (filter.anchor !== undefined) {
 			query = query.where('anchor_kind', '=', filter.anchor.kind).where('anchor_id', '=', filter.anchor.id)
-			// 例子表的列（W-03f）：給了列只列錨定在那一列上的；沒給時只列錨定在節點本身的。
-			query = filter.anchor.row === undefined ? query.where('anchor_row', 'is', null) : query.where('anchor_row', '=', filter.anchor.row)
+			// 例子表的列（W-03f）：給了列只列錨定在那一列上的；沒給時是這個節點的留言串，包括錨定在它的列上的。
+			if (filter.anchor.row !== undefined) query = query.where('anchor_row', '=', filter.anchor.row)
 		}
 		if (filter.blocking !== undefined) query = query.where('blocking', '=', filter.blocking ? 1 : 0)
 		if (filter.archiveHeld !== undefined) {
