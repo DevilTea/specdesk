@@ -9,7 +9,7 @@ import { compiledName, idOf, literalFor, storedValue } from './decision-table-co
 import { replaySnapshot, eventPathOf } from './event-path'
 import { examplesOf, type ExampleRowSource, type StoredExampleColumn, type StoredExamples, type StoredExpectSource, type StoredInputSource } from './examples'
 import { exampleColumnInfo, storedToSchemaValue, worldOutputs, type ExampleColumnInfo, type ExampleLifecycleLookup } from './examples-columns'
-import { prepareEvaluation, type CompileLimits, type EvaluationValue, type PreparedEvaluation } from './expression-compile'
+import { closureOf, prepareEvaluation, type CompileLimits, type EvaluationValue, type PreparedEvaluation } from './expression-compile'
 import type { ExpressionWorld, WorldDecisionTable } from './expression-world'
 import type { LifecycleStateRef } from './lifecycle-model'
 import { compiledNamesToIds, type StoredScalarType } from './noun-type'
@@ -53,7 +53,7 @@ import { compiledNamesToIds, type StoredScalarType } from './noun-type'
 export type ExampleFindingLayer = 'formula' | 'predicate' | 'decision' | 'lifecycle'
 
 /** 一致性檢查的附加資訊：哪一列、哪個欄、哪一層，以及列的來源和提示（D345 第 5 點、D356）。 */
-export type ExampleFindingDetail = Readonly<{ row: string; column?: string; layer?: ExampleFindingLayer; event?: string; source?: ExampleRowSource; hint?: string }>
+export type ExampleFindingDetail = Readonly<{ row?: string; rows?: readonly string[]; column?: string; table?: string; layer?: ExampleFindingLayer; event?: string; source?: ExampleRowSource; hint?: string }>
 
 export type ExamplesFinding = Diagnostic & Readonly<{ level: 'error' | 'warning' | 'advisory'; kind?: DiagnosticKind; target?: string; example?: ExampleFindingDetail }>
 
@@ -278,7 +278,7 @@ type TableOutcome =
 	| Readonly<{ status: 'gap' }>
 	| Readonly<{ status: 'contradiction' }>
 	| Readonly<{ status: 'infeasible'; combinations: readonly string[] }>
-	| Readonly<{ status: 'missing'; reason: string }>
+	| Readonly<{ status: 'missing'; reason: string; inputs: readonly string[] }>
 	| Readonly<{ status: 'failed'; reason: string; incomplete?: true; outOfRange?: Readonly<{ definition: string; message: string }> }>
 
 /** 一個定義對一列的求值：值、缺的名詞，或求不出的原因（`incomplete` 是超過上限或預算，D276 的檢查沒有完成）。 */
@@ -360,6 +360,10 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 	const guardSteps = eventPath && pathModel ? guardsOnPath(eventPath.lifecycleId, eventPath.events, world) : []
 	const finalCount = eventPath ? eventPath.events.length : 0
 	const reached = eventPath && pathModel ? snapshotAt(finalCount)?.map(state => pathModel.displayState(state)) : undefined
+	/** 路徑上的 guard 缺輸入（D381）：每個 guard 事件合併成一筆，記下缺的輸入和列。 */
+	const guardMissing = new Map<number, { event: string; table: string; inputs: Set<string>; rows: string[] }>()
+	/** 這個表給齊輸入就檢查不可能的組合的候選表（D380）：欄的來源可達的表，一個 Scenario 算一次。 */
+	const candidates = infeasibilityCandidates(world, [...nounColumns.keys()], [...new Set([...(eventPath ? [eventPath.lifecycleId] : []), ...[...columns.values()].filter(entry => entry.field === 'inputs' && entry.info.kind === 'lifecycle').map(entry => entry.info.target)])])
 
 	for (const [rowIndex, row] of examples.rows.entries()) {
 		const rowAt = `/examples/rows/${rowIndex}`
@@ -384,6 +388,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			break
 		}
 		const detail = (extra: Partial<ExampleFindingDetail> = {}): ExampleFindingDetail => ({ row: row.id, source: row.source, ...extra })
+		/** 這一列已經報過落在不可能的組合的表（D380：同一列同一張表只報一次）。 */
+		const infeasibleTables = new Set<string>()
 		const report = (kind: DiagnosticKind, code: string, path: string, message: string, extra: Partial<ExampleFindingDetail> = {}) => {
 			const contradiction = kind === 'knownContradiction'
 			const full = contradiction ? { ...detail(extra), hint: exampleSourceHint(row.source) } : detail(extra)
@@ -477,7 +483,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				if (column.type.type === 'enum' && typeof value === 'string' && !isUuidV7(value)) value = column.type.values.find(item => item.value === value)?.id ?? value
 				literals[compiledName(column.id)] = literalFor(column.type, value as StoredValue) ?? { type: column.type.type === 'states' ? 'enum' : column.type.type, value }
 			}
-			if (missing.length > 0) return { status: 'missing', reason: `the decision table ${table.key} reads ${missing.join(', ')}, which this row does not give` }
+			if (missing.length > 0) return { status: 'missing', reason: `the decision table ${table.key} reads ${missing.join(', ')}, which this row does not give`, inputs: missing }
 			budget.remaining -= EVALUATION_COST
 			const matched = matchDecisionTable(check.compiled.handle, literals as never)
 			if (!matched.success) {
@@ -492,7 +498,13 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const undecided = (outcome: Exclude<TableOutcome, { status: 'decided' }>, table: WorldDecisionTable, path: string, what: string, extra: Partial<ExampleFindingDetail>) => {
 			switch (outcome.status) {
 				case 'gap': return report('unfinished', 'example.decision_gap', path, `No rule of the decision table ${table.key} handles this row's combination, so ${what} has no answer (D312 point 5).`, extra)
-				case 'infeasible': return report('knownContradiction', 'example.infeasible', path, `This row falls in a combination the decision table ${table.key} declares infeasible (${outcome.combinations.join(', ')}), so the example and the declaration conflict: an infeasible combination is outside the table's domain, not a gap (D371).`, extra)
+				case 'infeasible':
+					if (infeasibleTables.has(table.id)) {
+						if (extra.column !== undefined) Object.assign(expectResults.get(extra.column) ?? {}, { status: 'infeasible', code: 'example.infeasible' })
+						return
+					}
+					infeasibleTables.add(table.id)
+					return report('knownContradiction', 'example.infeasible', path, `This row falls in a combination the decision table ${table.key} declares infeasible (${outcome.combinations.join(', ')}), so the example and the declaration conflict: an infeasible combination is outside the table's domain, not a gap (D371, D379).`, { ...extra, table: table.id })
 				case 'contradiction': return report('unfinished', 'example.not_evaluable', path, `The rules of the decision table ${table.key} that match this row disagree (the table's contradiction is reported on the table), so ${what} has no single answer.`, extra)
 				case 'missing': return report('unfinished', 'example.not_evaluable', path, `${what} cannot be computed: ${outcome.reason}.`, extra)
 				case 'failed':
@@ -508,6 +520,15 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const eventName = pathModel?.eventKey(step.event) ?? step.event
 			guardResults.push({ step: step.index, event: eventName, table: step.table.key, status: 'consistent' })
 			const outcome = await decide(step.table, step.index)
+			if (outcome.status === 'missing') {
+				// 缺輸入（D381：未完成）：每個 guard 事件合併成一筆，迴圈之後報。
+				const entry = guardMissing.get(step.index) ?? { event: eventName, table: step.table.key, inputs: new Set<string>(), rows: [] }
+				for (const input of outcome.inputs) entry.inputs.add(input)
+				entry.rows.push(row.id)
+				guardMissing.set(step.index, entry)
+				Object.assign(guardResults.at(-1)!, { status: 'notEvaluable', code: 'example.not_evaluable' })
+				continue
+			}
 			if (outcome.status !== 'decided') {
 				undecided(outcome, step.table, rowAt, `whether the decision table ${step.table.key} produces ${eventName} (step ${step.index} of the eventPath)`, extra)
 				continue
@@ -562,10 +583,87 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			if (!sameComputed(world, expected, value))
 				report('knownContradiction', 'example.mismatch', at, `${entry.info.display}: the row expects ${label(world, expected)}, the ${kind} computes ${String(value.value)}.`, extra)
 		}
+		// 6. 給齊了輸入的其他決策表（D380）：這一列寫出這個組合就是主張它會發生，落在宣告的不可能的組合裡是已知矛盾（D379）。表有 `eventPath` 那份
+		// Lifecycle 的欄時，路徑經過的每個快照都算（列的值在整條事件序列上視為不變，比照 D355）；沒給齊輸入的表不報。
+		for (const table of candidates) {
+			if (infeasibleTables.has(table.id)) continue
+			const moments = eventPath && tableReadsLifecycle(table, eventPath.lifecycleId) ? Array.from({ length: finalCount + 1 }, (_, index) => index) : [finalCount]
+			for (const moment of moments) {
+				const outcome = await decide(table, moment)
+				if (outcome.status === 'missing' || outcome.status === 'failed') break
+				if (outcome.status === 'infeasible') {
+					undecided(outcome, table, rowAt, `the decision table ${table.key}`, { layer: 'decision' })
+					break
+				}
+			}
+		}
 		finish()
+	}
+	for (const [step, entry] of guardMissing) {
+		findings.push({ level: 'advisory', kind: 'unfinished', code: 'example.not_evaluable', path: `/eventPath/events/${step}`, message: `The eventPath takes ${entry.event} at step ${step}, which the decision table ${entry.table} guards, but ${entry.rows.length} row(s) do not give what the table reads (${[...entry.inputs].join('; ')}), so whether the decision produces the event cannot be computed for them: ${entry.rows.join(', ')} (D312 point 5, D381).`, example: { rows: entry.rows, layer: 'lifecycle', event: entry.event } })
 	}
 	return { findings, rows: results }
 }
+/**
+ * 一個世界裡依欄的來源查決策表的索引（D380 的候選表，每個世界建一次；已刪除的 Rule 的表不算）。`direct` 依名詞或 Lifecycle 查；公式、Predicate 的欄依閉包讀的
+ * 名詞查（`byNoun`；閉包不讀名詞的不算：列沒有給它任何值），一個 Scenario 只看自己的名詞碰到的項目，不掃整個世界。
+ */
+type TableIndex = Readonly<{
+	direct: ReadonlyMap<string, readonly WorldDecisionTable[]>
+	byNoun: ReadonlyMap<string, readonly Readonly<{ nouns: readonly string[]; tables: readonly WorldDecisionTable[] }>[]>
+}>
+
+const tableIndexes = new WeakMap<ExpressionWorld, TableIndex>()
+
+function tableIndex(world: ExpressionWorld): TableIndex {
+	const found = tableIndexes.get(world)
+	if (found) return found
+	const direct = new Map<string, WorldDecisionTable[]>()
+	const viaDefinition = new Map<string, WorldDecisionTable[]>()
+	const add = (map: Map<string, WorldDecisionTable[]>, key: string, table: WorldDecisionTable) => {
+		const list = map.get(key) ?? []
+		if (!list.includes(table)) map.set(key, [...list, table])
+	}
+	for (const table of world.decisionTables()) {
+		if (table.deleted || world.ruleDeleted(table.rule)) continue
+		for (const column of Array.isArray(table.table.inputs) ? table.table.inputs : []) {
+			const source = isRecord(column) && isRecord(column.source) ? column.source : undefined
+			if (!source) continue
+			const target = source.lifecycleId ?? source.noun
+			if (typeof target === 'string') add(direct, target, table)
+			const definition = source.formula ?? source.predicate
+			if (typeof definition === 'string') add(viaDefinition, definition, table)
+		}
+	}
+	const byNoun = new Map<string, Readonly<{ nouns: readonly string[]; tables: readonly WorldDecisionTable[] }>[]>()
+	for (const [definition, tables] of viaDefinition) {
+		const closure = closureOf(world, [definition])
+		if (closure.problems.length > 0) continue
+		const nouns = [...closure.nouns]
+		for (const noun of nouns) byNoun.set(noun, [...(byNoun.get(noun) ?? []), { nouns, tables }])
+	}
+	const index: TableIndex = { direct, byNoun }
+	tableIndexes.set(world, index)
+	return index
+}
+
+/**
+ * D380 的候選表：欄的來源是這個例子表的輸入名詞、Lifecycle（`eventPath` 的和狀態欄的），或閉包只讀這些名詞的公式、Predicate 的表。只是候選：輸入有沒有給齊由
+ * match 前的檢查決定（沒給齊的不報）。
+ */
+function infeasibilityCandidates(world: ExpressionWorld, nouns: readonly string[], lifecycles: readonly string[]): readonly WorldDecisionTable[] {
+	const index = tableIndex(world)
+	const given = new Set(nouns)
+	const found = new Set<WorldDecisionTable>()
+	for (const target of [...nouns, ...lifecycles]) for (const table of index.direct.get(target) ?? []) found.add(table)
+	for (const noun of nouns) for (const entry of index.byNoun.get(noun) ?? []) if (entry.nouns.every(item => given.has(item))) for (const table of entry.tables) found.add(table)
+	return [...found]
+}
+
+function tableReadsLifecycle(table: WorldDecisionTable, lifecycleId: string): boolean {
+	return (Array.isArray(table.table.inputs) ? table.table.inputs : []).some(column => isRecord(column) && isRecord(column.source) && column.source.lifecycleId === lifecycleId)
+}
+
 /** 路徑上每個有 guard 的條件事件：guard 所在的表、輸出和值（實際上已刪除的 Rule 不算）。 */
 export function guardsOnPath(lifecycleId: string, events: readonly string[], world: ExpressionWorld): readonly Readonly<{ index: number; event: string; table: WorldDecisionTable; guard: Readonly<{ output: string; values: readonly StoredValue[] }>; output: string }>[] {
 	const byEvent = new Map<string, { table: WorldDecisionTable; guard: { output: string; values: readonly StoredValue[] }; output: string }[]>()
