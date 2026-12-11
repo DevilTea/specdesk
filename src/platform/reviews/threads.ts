@@ -4,7 +4,8 @@
  *
  * - **四種狀態**（27 §2，D165）：`open`、`ready`、`resolved`、`dismissed`。`resolved`、`dismissed` 是定案的狀態，之後不再改變
  *   （P1-11 歸檔，見 `archive-format.ts`；修改和撤回只在等待時間內，D75）。
- * - **錨點**（27 §3，D153）：第 1 階段有 `{ node }`（語意節點，Rule 以自己為單位，D247、D321）、`{ topicId }`、
+ * - **錨點**（27 §3，D153）：第 1 階段有 `{ node }`（語意節點，Rule 以自己為單位，D247、D321；例子表的列寫 `{ node: <Scenario ID>, row: <列 ID> }`，
+ *   W-03f，27 §3〔推得：D155、D329、D357〕）、`{ topicId }`、
  *   `{ changeSetId }`（D77）、`{ resourceId }`（上面沒有專用寫法的資源，D76）。錨點一律用內部 ID（D57、D73）。
  *   `{viewId, widgetId}`、`{apiId, operationId}`、`{dictionaryId, key}`、`{scope: "workspace"}` 跟著各自的領域在之後的階段加。
  * - **種類**：一般的留言串（`review`）和 P1-14 的影響確認串（`impact`，27 §3.1，D148、D149、D151、D152）。影響確認串一律錨定在
@@ -33,7 +34,7 @@ export type ReviewAnchorKind = typeof REVIEW_ANCHOR_KINDS[number]
 
 /** 錨點（27 §3 的寫法）。 */
 export type ReviewAnchor
-	= | Readonly<{ node: string }>
+	= | Readonly<{ node: string; row?: string }>
 		| Readonly<{ topicId: string }>
 		| Readonly<{ changeSetId: string }>
 		| Readonly<{ resourceId: string }>
@@ -41,9 +42,9 @@ export type ReviewAnchor
 /** 錨定在變更集上時記下的種類（`anchor_node_kind`）。 */
 export const CHANGE_SET_ANCHOR_NODE_KIND = 'change-set'
 
-export function anchorOf(kind: ReviewAnchorKind, id: string): ReviewAnchor {
+export function anchorOf(kind: ReviewAnchorKind, id: string, row?: string | null): ReviewAnchor {
 	switch (kind) {
-		case 'node': return { node: id }
+		case 'node': return row === undefined || row === null ? { node: id } : { node: id, row }
 		case 'topic': return { topicId: id }
 		case 'change_set': return { changeSetId: id }
 		case 'resource': return { resourceId: id }

@@ -31,6 +31,7 @@
 - 原本有 `{viewId, widgetId}`（草圖也適用）和 `{scope:"workspace"}`。`{viewId, widgetId}` 可以再帶 Variant ID，表示留言指的是哪個狀態下的那個 widget〔共識：D108〕。新增：
   - `{node: <語意節點參照>}`：內嵌的 Rule、Clause 以節點本身為單位，不是內嵌它的 Feature、Contract〔共識：D247〕；D321 之後 Rule、Clause 各自是一個資源，本來就以節點為單位〔共識：D321〕；D336 之後只有 Rule〔共識：D336〕
     - 例子表的列以列為單位〔共識：D357〕；錨點寫 `{node: <Scenario ID>, row: <列 ID>}`，和豁免的 `binds`、交接的 pin 用同一個形狀：列是 Scenario 的內嵌節點，先找到 Scenario 再找列，比照 `{viewId, widgetId}`〔推得：D155、D329、D357〕
+      - 依節點列出留言串時，`{node: <Scenario ID>}` 列出 Scenario 本身和它所有列上的留言串，資料庫裡的和已經歸檔的一致；帶 `row` 才只列那一列〔共識：D382〕
   - `{topicId}`：主題，用來承載待確認問題〔共識：D65〕
   - `{changeSetId}`：對整個變更集留言，例如「這批改動方向不對」〔共識：D77〕
   - `{resourceId}`：通用錨點，給上面沒有專用寫法的資源，例如 Flow、API 契約文件、測試案例、範例資料、Design System、字典、Partition。D76 規定 Decision 可以錨定在任何資源上，所以需要這個通用寫法〔推得：D76〕

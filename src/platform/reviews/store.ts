@@ -51,6 +51,8 @@ export type ReviewThreadRecord = Readonly<{
 	kind: string
 	anchorKind: ReviewAnchorKind
 	anchorId: string
+	/** 錨定在例子表的列上時的列 ID（W-03f，27 §3、D357）；其他是 null。 */
+	anchorRow: string | null
 	anchorNodeKind: string
 	state: ReviewThreadState
 	blocking: boolean
@@ -138,6 +140,7 @@ export type NewReviewThread = Readonly<{
 	projectId: string
 	anchorKind: ReviewAnchorKind
 	anchorId: string
+	anchorRow?: string
 	anchorNodeKind: string
 	blocking: boolean
 	changeSetId: string | null
@@ -176,7 +179,7 @@ export type ReviewThreadFilter = Readonly<{
 	changeSetId?: string
 	/** true：上一次歸檔沒有自動歸檔的（留言串或它還沒寫進 Git 的刪除標記有 `archive_held`，D290）；false：都沒有的。 */
 	archiveHeld?: boolean
-	anchor?: Readonly<{ kind: ReviewAnchorKind; id: string }>
+	anchor?: Readonly<{ kind: ReviewAnchorKind; id: string; row?: string }>
 	blocking?: boolean
 	/** 上一頁最後一個留言串的 ID（依 ID 排序，UUIDv7 大致是建立的順序）。 */
 	after?: string
@@ -246,6 +249,7 @@ function threadOf(row: ThreadRow): ReviewThreadRecord {
 		kind: row.kind,
 		anchorKind: row.anchor_kind as ReviewAnchorKind,
 		anchorId: row.anchor_id,
+		anchorRow: row.anchor_row ?? null,
 		anchorNodeKind: row.anchor_node_kind,
 		state: row.state as ReviewThreadState,
 		blocking: Number(row.blocking) === 1,
@@ -323,6 +327,7 @@ export class ReviewThreadStore {
 			kind: input.impact ? IMPACT_THREAD_KIND : REVIEW_THREAD_KIND,
 			anchor_kind: input.anchorKind,
 			anchor_id: input.anchorId,
+			anchor_row: input.anchorRow ?? null,
 			anchor_node_kind: input.anchorNodeKind,
 			state: 'open',
 			blocking: input.blocking ? 1 : 0,
@@ -409,7 +414,11 @@ export class ReviewThreadStore {
 		let query = this.#db.selectFrom('review_threads').selectAll().where('project_id', '=', projectId)
 		if (filter.states !== undefined) query = query.where('state', 'in', [...filter.states])
 		if (filter.changeSetId !== undefined) query = query.where('change_set_id', '=', filter.changeSetId)
-		if (filter.anchor !== undefined) query = query.where('anchor_kind', '=', filter.anchor.kind).where('anchor_id', '=', filter.anchor.id)
+		if (filter.anchor !== undefined) {
+			query = query.where('anchor_kind', '=', filter.anchor.kind).where('anchor_id', '=', filter.anchor.id)
+			// 例子表的列（W-03f）：給了列只列錨定在那一列上的；沒給時是這個節點的留言串，包括錨定在它的列上的。
+			if (filter.anchor.row !== undefined) query = query.where('anchor_row', '=', filter.anchor.row)
+		}
 		if (filter.blocking !== undefined) query = query.where('blocking', '=', filter.blocking ? 1 : 0)
 		if (filter.archiveHeld !== undefined) {
 			// 和檢視的 `archive.held` 一樣：留言串自己的原因，加上它的刪除標記的原因。

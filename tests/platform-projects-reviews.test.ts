@@ -524,6 +524,40 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		expect((await h.reviews.list(h.projectId, pm, { states: ['resolved'] })).threads).toEqual([])
 	})
 
+	// W-03f（27 §3〔共識：D356、D357〕〔推得：D155、D329、D357〕）：留言可以錨定在例子表的列上，`{ node: <Scenario ID>, row: <列 ID> }`，記下的 digest 是列的
+	// digest；拿掉的列就是刪除、不留刪除標記，之後的訊息看到 `missing`（27 §4 第 7 點：照解析不到的錨點歸檔）。
+	it('anchors a thread on a row of a Scenario\'s examples table, with the row\'s digest; a removed row reads as missing (W-03f, D356, D357)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '例子表' }, pm)
+		const at = { changeSetId: opened.id }
+		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'create', kind: 'noun', alias: 'tmp:count', data: { key: 'favoriteCount', title: '收藏數', definition: '收藏的專案數。', type: { type: 'integer', min: '0' } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '收藏', when: ['收藏一個專案'], then: ['收藏成功'], demonstrates: [R0], examples: { inputs: ['favoriteCount'], expects: [], rows: [{ title: 'A', source: 'requirement', values: { favoriteCount: '1' }, expect: {} }, { title: 'B', source: 'requirement', values: { favoriteCount: '49' }, expect: {} }, { title: 'C', source: 'requirement', values: { favoriteCount: '10' }, expect: {} }] } } },
+		] }, pm)
+		const scenario = written.aliases['tmp:s']!
+		const node = await h.semantic.node(h.projectId, opened.id, scenario, pm)
+		const rows = ((node.node.data.examples as Record<string, unknown>).rows as { id: string }[]).map(row => row.id)
+		const version = await h.service.compareIndexes(h.projectId, opened.id, pm, PRODUCT_WORKSPACE_INDEX)
+		const onRow = await h.reviews.open(h.projectId, { anchor: { node: scenario, row: rows[0] }, at, body: '這一列的數字對嗎？' }, pm)
+		expect(onRow.thread).toMatchObject({ anchor: { node: scenario, row: rows[0] }, anchorKind: 'scenario' })
+		expect(onRow.message.seen).toMatchObject({ anchor: 'present', digest: pinDigests(version.head.index, PRODUCT_IMPACT_POLICY).get(rows[0]!) })
+		expect(onRow.message.seen!.digest).not.toBe(pinDigests(version.head.index, PRODUCT_IMPACT_POLICY).get(scenario))
+		// 先找到 Scenario 再找列：沒有這一列、不是 Scenario 都解析不到；row 只跟 node。
+		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: scenario, row: R1 }, at, body: 'x' }, pm))).toMatchObject({ code: 'review.anchor_not_found' })
+		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R0, row: rows[0] }, at, body: 'x' }, pm))).toMatchObject({ code: 'review.anchor_not_found' })
+		expect(await refusal(h.reviews.open(h.projectId, { anchor: { topicId: TOPIC, row: rows[0] }, at, body: 'x' }, pm))).toMatchObject({ code: 'review.invalid_input' })
+		// 列表（27 §3〔共識：D382〕）：給了列只列那一列的留言串；只給 Scenario 時是 Scenario 本身和它所有列上的留言串（本身 1 串＋列上 3 串 → 4 串）。
+		const onScenario = await h.reviews.open(h.projectId, { anchor: { node: scenario }, at, body: '整個情境' }, pm)
+		const onOthers = [await h.reviews.open(h.projectId, { anchor: { node: scenario, row: rows[1] }, at, body: 'B 這一列' }, pm), await h.reviews.open(h.projectId, { anchor: { node: scenario, row: rows[2] }, at, body: 'C 這一列' }, pm)]
+		expect((await h.reviews.list(h.projectId, pm, { anchor: { node: scenario, row: rows[0] } })).threads.map(thread => thread.id)).toEqual([onRow.thread.id])
+		expect((await h.reviews.list(h.projectId, pm, { anchor: { node: scenario } })).threads.map(thread => thread.id).sort()).toEqual([onRow.thread.id, ...onOthers.map(item => item.thread.id), onScenario.thread.id].sort())
+		// 拿掉那一列（整份取代、依 title 對應）：之後的訊息看到 missing。
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: scenario, data: { title: '收藏', when: ['收藏一個專案'], then: ['收藏成功'], demonstrates: [R0], examples: { inputs: ['favoriteCount'], expects: [], rows: [{ title: 'B', source: 'requirement', values: { favoriteCount: '49' }, expect: {} }] } } }], expectedRevisions: { [scenario]: node.resource.revision } }, pm)
+		const reply = await h.reviews.reply(h.projectId, onRow.thread.id, { body: '那一列拿掉了', at }, pm)
+		expect(reply.message.seen).toMatchObject({ anchor: 'missing', digest: null })
+	})
+
 	it('records the version each message saw: change set or branch, commit and the node digest (27 §4, D73, D247)', async () => {
 		const h = await harness()
 		const pm = await h.member('pm')

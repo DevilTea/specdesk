@@ -50,7 +50,7 @@ import { getServerRuntime } from './runtime'
 const id = z.string().min(1).max(100)
 
 export const reviewAnchorSchema = z.union([
-	z.object({ node: id.describe('The internal ID of a semantic node: a Story, Feature, Rule, Scenario or Lifecycle (a Rule by its own ID, not its Feature, D321).') }).strict(),
+	z.object({ node: id.describe('The internal ID of a semantic node: a Story, Feature, Rule, Scenario or Lifecycle (a Rule by its own ID, not its Feature, D321).'), row: id.optional().describe('With node a Scenario: the ID of a row of its examples table, to comment on that row (27 §3, D357).') }).strict(),
 	z.object({ topicId: id.describe('The internal ID of a topic (open questions about it, D65).') }).strict(),
 	z.object({ changeSetId: id.describe('The ID of an open change set: a comment on the change set as a whole (D77).') }).strict(),
 	z.object({ resourceId: id.describe('The internal ID of a resource with no dedicated anchor, such as an example dataset or an Asset.') }).strict(),
@@ -111,18 +111,19 @@ export const listReviewThreadsSchema = z.object({
 	changeSetId: id.optional().describe('Only the threads of this change set (anchored on it, or opened on its version; D126).'),
 	anchorKind: z.enum(ANCHOR_KINDS).optional(),
 	anchorId: id.optional(),
+	anchorRow: id.optional().describe('With anchorKind node and a Scenario ID: only the threads on this row of its examples table (D357); without it, all threads of the node, those on its rows included.'),
 	blocking: z.boolean().optional(),
 	archiveHeld: z.boolean().optional().describe('true: only the threads the archive held back, with archive.held saying why (D290); false: only the others.'),
 	cursor: z.string().max(100).optional().describe('nextCursor of the previous page.'),
 	limit: z.number().int().min(1).max(MAX_REVIEW_LIST_LIMIT).optional(),
-}).strict().refine(value => (value.anchorKind === undefined) === (value.anchorId === undefined), { message: 'Give anchorKind and anchorId together.' })
+}).strict().refine(value => (value.anchorKind === undefined) === (value.anchorId === undefined), { message: 'Give anchorKind and anchorId together.' }).refine(value => value.anchorRow === undefined || value.anchorKind === 'node', { message: 'anchorRow goes with anchorKind node.' })
 
 /** 列表的查詢轉成服務的參數。 */
 export function reviewListQuery(query: z.infer<typeof listReviewThreadsSchema>) {
 	return {
 		...(query.states ? { states: query.states } : {}),
 		...(query.changeSetId !== undefined ? { changeSetId: query.changeSetId } : {}),
-		...(query.anchorKind !== undefined && query.anchorId !== undefined ? { anchor: { [query.anchorKind]: query.anchorId } } : {}),
+		...(query.anchorKind !== undefined && query.anchorId !== undefined ? { anchor: { [query.anchorKind]: query.anchorId, ...(query.anchorRow === undefined ? {} : { row: query.anchorRow }) } } : {}),
 		...(query.blocking !== undefined ? { blocking: query.blocking } : {}),
 		...(query.archiveHeld !== undefined ? { archiveHeld: query.archiveHeld } : {}),
 		...(query.cursor !== undefined ? { cursor: query.cursor } : {}),
@@ -149,6 +150,7 @@ export function listReviewThreadsForHttp(event: H3Event, services: HttpReviewSer
 		changeSetId: raw.changeSetId,
 		anchorKind: raw.anchorKind,
 		anchorId: raw.anchorId,
+		anchorRow: raw.anchorRow,
 		blocking: blocking === 'true' ? true : blocking === 'false' ? false : raw.blocking,
 		archiveHeld: archiveHeld === 'true' ? true : archiveHeld === 'false' ? false : raw.archiveHeld,
 		cursor: raw.cursor,

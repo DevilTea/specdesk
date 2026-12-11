@@ -3,6 +3,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
 import { validateAnchorsField, validateGuardAnchors, type Anchor } from './anchors'
 import { decisionTableWhySlots, mapDecisionTableWhy, validateDecisionTableField, type StoredDecisionTable } from './decision-table'
 import { validateEventPathField, type EventPath } from './event-path'
+import { validateExamplesField, validateStepValues, type StoredExamples } from './examples'
 import { localExpressionIssues } from './expression-compile'
 import { validateRuleExpression, type StoredRuleExpression } from './expression-format'
 import { validateNounType, type StoredNounType } from './noun-type'
@@ -23,7 +24,7 @@ import { validateFragments, type Fragment } from './fragments'
  * | Feature | `title`、`summary`（只放自己的欄位，沒有 Rule） | 11 §2、D321 |
  * | Rule | `parent`（Feature 的內部 ID）、`rank`（工具配發）、`statement`（片段陣列，F-03，`fragments.ts`）；`uiNotNeeded`（「不需要 UI」，只存 `true`）；選填的 `constrains`（Feature 或 Rule，有寫就至少一個、不能指向自己的 `parent`）、`anchors`（P1-18，`anchors.ts`）、`decisionTable`（W-03e 的 SpecDesk 決策表格式，`decision-table.ts`）、`expression`（公式和 Predicate，W-03d，`expression-format.ts`）。D321 拿掉領域定義的 `definition` 標示（F-02），寫了是不認得的欄位 | 11 §2、§7.3、§8、D84、D321、D336 |
  * | 名詞 | `key`（小寫開頭的 camelCase，在 Workspace 的名稱空間裡唯一，`names.ts`）、`title`（一行）、`definition`（片段陣列，必填，可以引用 Rule 和名詞，D340）；選填的 `type`（W-03d，`noun-type.ts`） | 11 §2「名詞」、D321、D340、D341、D358、D359 |
- * | Scenario | `title`；三段步驟 `given`（可以是空的）、`when`、`then`（各至少一步），每一步是 `{ text: <片段陣列> }`（F-06）；`demonstrates`（Rule、Feature，至少一個）；選填的 `eventPath`（`{ lifecycleId, events }`，P1-21，`event-path.ts`） | 11 §2、§7.5、D66、D331、D336、spec-tool |
+ * | Scenario | `title`；三段步驟 `given`（可以是空的）、`when`、`then`（各至少一步），每一步是 `{ text: <片段陣列> }`（F-06）；`demonstrates`（Rule、Feature，至少一個）；選填的 `eventPath`（`{ lifecycleId, events }`，P1-21，`event-path.ts`）、`examples`（例子表，W-03f，`examples.ts`） | 11 §2、§7.5、D66、D331、D336、D354、D356、spec-tool |
  *
  * - 每種節點都可以帶 `notes`（不屬於規格，D69）和 `derivedFrom`（指向主題，21 §3；Rule 是自己的資源，一樣可以帶，11 §2〔推得：D95、
  *   D321〕）。語意節點沒有狀態欄位（11 §4、D153）。`id` 和 `deleted` 由儲存引擎管理，檔名就是 `id`。
@@ -40,8 +41,9 @@ import { validateFragments, type Fragment } from './fragments'
  *   是不合法的內容（validate 的 error，擋 merge），不轉換（D112、D162，F-00 設計提案 §8）。
  * - **步驟的文字是片段陣列**（F-06；11 §2〔推得：D324、D331〕，21 §2）：和 statement 同一種片段陣列（`fragments.ts`），但引用只能
  *   指向名詞（{@link STEP_REF_TARGET_KINDS}；目標的種類照 D110 由 validate 檢查，寫入時不檢查）。每一步匯出後是一行（11 §2「一行」的定義
- *   〔推得：D165、D331〕）：文字片段不能有換行字元，名詞的 `title` 本來就是一行。值的佔位片段（匯出時換成例子列的值）留給 W-03f，寫了
- *   拒絕（`semantic.step_value_not_supported`）。
+ *   〔推得：D165、D331〕）：文字片段不能有換行字元，名詞的 `title` 本來就是一行。值的佔位片段 `{ value: <欄 ID> }`（匯出時換成例子列的值，
+ *   W-03f；11 §2「值的佔位」〔推得：D250、D328〕）只能指向這個 Scenario 例子表的欄（`examples.ts` 的 `validateStepValues`）；F-06 的
+ *   `semantic.step_value_not_supported` 拿掉。
  * - 驗證是嚴格的：不認得的欄位不通過。
  * - Scenario 選填的 `fixtures`（P1-08）：引用的範例資料（11 §2 的表格、D91），內部 ID 的列表，是結構性引用，不是關係（21 §2）。
  *   格式和關係目標相同（UUIDv7、不重複、有寫就至少一個），順序照寫入的保留。目標不存在、已軟刪除、不是範例資料都牽涉其他資源，
@@ -88,7 +90,7 @@ export type ScenarioStep = Readonly<{ text: readonly Fragment[] }>
 export type StoryData = Readonly<{ title: string; actor: string; goal: string; value: string; motivates: readonly string[]; notes?: string; derivedFrom?: readonly string[] }>
 export type FeatureData = Readonly<{ title: string; summary: string; notes?: string; derivedFrom?: readonly string[] }>
 export type RuleData = Readonly<{ parent: string; rank: string; statement: readonly Fragment[]; uiNotNeeded?: true; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: StoredDecisionTable; expression?: StoredRuleExpression; notes?: string; derivedFrom?: readonly string[] }>
-export type ScenarioData = Readonly<{ title: string; given: readonly ScenarioStep[]; when: readonly ScenarioStep[]; then: readonly ScenarioStep[]; demonstrates: readonly string[]; eventPath?: EventPath; notes?: string; derivedFrom?: readonly string[]; fixtures?: readonly string[] }>
+export type ScenarioData = Readonly<{ title: string; given: readonly ScenarioStep[]; when: readonly ScenarioStep[]; then: readonly ScenarioStep[]; demonstrates: readonly string[]; eventPath?: EventPath; examples?: StoredExamples; notes?: string; derivedFrom?: readonly string[]; fixtures?: readonly string[] }>
 export type NounData = Readonly<{ key: string; title: string; definition: readonly Fragment[]; type?: StoredNounType; notes?: string; derivedFrom?: readonly string[] }>
 
 export type SemanticData = Readonly<{ story: StoryData; feature: FeatureData; rule: RuleData; scenario: ScenarioData; noun: NounData }>
@@ -208,6 +210,9 @@ export function validateSemanticData(kind: SemanticResourceKind, data: unknown, 
 			for (const section of SCENARIO_SECTIONS) steps(issues, data, section)
 			targets(issues, data, '', 'demonstrates', true)
 			issues.list.push(...validateEventPathField(data))
+			// 例子表和步驟的值佔位（W-03f；11 §2「例子表」「值的佔位」，`examples.ts`）。
+			issues.list.push(...validateExamplesField(data))
+			issues.list.push(...validateStepValues(data, SCENARIO_SECTIONS))
 			targets(issues, data, '', SCENARIO_FIXTURES_FIELD, false, FIXTURE_REFERENCES)
 			break
 	}
@@ -402,7 +407,8 @@ function targets(issues: Issues, value: Record<string, unknown>, path: string, f
 }
 
 /** Scenario 的欄位（D331 之前的 `steps` 另外說明，不只是「不認得的欄位」）。 */
-const SCENARIO_FIELDS: readonly string[] = Object.freeze(['title', ...SCENARIO_SECTIONS, 'demonstrates', 'eventPath', 'notes', SCENARIO_FIXTURES_FIELD, DERIVED_FROM_FIELD])
+// `examples` 寫成字面值（`examples.ts` 的 `EXAMPLES_FIELD`）：那個模組經由 `decision-table.ts` 的匯入鏈可能比這裡晚初始化，模組載入時讀它的常數會是 undefined。
+const SCENARIO_FIELDS: readonly string[] = Object.freeze(['title', ...SCENARIO_SECTIONS, 'demonstrates', 'eventPath', 'examples', 'notes', SCENARIO_FIXTURES_FIELD, DERIVED_FROM_FIELD])
 
 function scenarioFields(issues: Issues, value: Record<string, unknown>): void {
 	for (const key of Object.keys(value)) {
@@ -443,8 +449,8 @@ function steps(issues: Issues, value: Record<string, unknown>, section: Scenario
 /** 步驟寫成字串時的提示：字串只在批次寫入的輸入邊界換成片段（和 `validateFragments` 對字串的提示相同，D324、D342）。 */
 const STEP_TEXT_HINT = ' A step written as text with {{ref:…}} is accepted only by the batch write tool (write_semantic_nodes), which turns it into { text: <fragments> }; stored content is always fragments (D324).'
 
-/** 步驟的片段陣列：只能引用名詞、只有一行、值的佔位留給 W-03f（11 §2〔推得：D165、D324、D331〕）。 */
-const STEP_FRAGMENTS = Object.freeze({ refTargets: 'a noun', singleLine: true, rejectValuePlaceholder: true })
+/** 步驟的片段陣列：只能引用名詞、只有一行、可以有值的佔位（11 §2〔推得：D165、D250、D324、D331〕）。 */
+const STEP_FRAGMENTS = Object.freeze({ refTargets: 'a noun', singleLine: true, valuePlaceholders: true })
 
 /** Scenario 步驟的引用片段允許的目標種類（11 §2〔推得：D324、D331〕：步驟寫的是情境，只能綁到名詞）。 */
 export const STEP_REF_TARGET_KINDS: readonly string[] = Object.freeze(['noun'])

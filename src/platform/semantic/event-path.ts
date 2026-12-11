@@ -6,7 +6,7 @@ import type { ValidationLevel } from '../derived-index/index'
 import { lifecycleDigest, snapshotStateKeys } from './lifecycle'
 import { defineLifecycleModel } from './lifecycle-check'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { elementRef, lifecycleModelOf, type LifecycleElementRef, type LifecycleModel } from './lifecycle-model'
+import { elementRef, lifecycleModelOf, type LifecycleElementRef, type LifecycleModel, type LifecycleStateRef } from './lifecycle-model'
 
 /**
  * 手寫 Scenario 的 `eventPath` 和重放（P1-21、F-04b；11 §2、§6「經過檢查」、§7.5「手寫 Scenario」，21 §2、§4，D110、D231、D241、D250、
@@ -262,6 +262,18 @@ function walk(model: unknown, events: readonly string[], maxWork: number): Walk 
 		case 'incomplete':
 			return { status: 'unknown', reason: 'budget', step: replay.step }
 	}
+}
+
+/**
+ * 重放事件序列的前幾步、回傳走到的快照（W-03f 的例子表：路徑上每個條件事件發生前的快照、走完的快照，11 §7.4〔推得〕）。`events` 是公開事件的元素 ID，
+ * 可以是空的（初始狀態）。走得通時 `states` 是每個 member 的狀態（狀態引用），結果和 {@link replayEventPath} 共用快取。模型不合法、事件不是公開事件、
+ * 走不通或超過預算時沒有快照。
+ */
+export function replaySnapshot(model: LifecycleModel, events: readonly string[], maxWork = EVENT_PATH_REPLAY_MAX_WORK): Readonly<{ status: 'walked'; states: readonly LifecycleStateRef[] }> | Readonly<{ status: 'blocked' | 'unknown' }> {
+	if (events.some(event => !model.publicEvents.has(event))) return { status: 'unknown' }
+	const walked = walkCached(model.compiled.config, events.map(lifecycleCompiledName), maxWork)
+	if (walked.status !== 'walked') return { status: walked.status }
+	return { status: 'walked', states: walked.reached.flatMap(key => model.leafOfCompiledKey(key) ?? []) }
 }
 
 /** 測試用：清掉重放結果的快取。 */

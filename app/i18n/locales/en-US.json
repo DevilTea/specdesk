@@ -553,7 +553,6 @@
       "rank_conflicted": "Placing this Rule needs new order keys for a Rule that conflicts with the target branch. Resolve that conflict first, then place the Rule.",
       "name_duplicate": "Another definition that is not deleted (a noun, formula, predicate or decision table) already uses this name (letter case does not count). Pick another name; to restore a deleted definition, rename the one that uses its name first.",
       "name_ambiguous": "This name belongs to more than one definition that is not deleted, so it is unclear which one is meant. Read it by ID and rename the duplicates.",
-      "step_value_not_supported": "A step cannot hold a value from an examples table yet. Write the step as text and noun references.",
       "invalid_key": "A noun key is camelCase starting with a lowercase letter, with English letters and digits only.",
       "noun_type_invalid": "The noun type is not valid: check its kind, range, scale, unit, fields and enum values.",
       "element_id_duplicate": "The same element ID is in two places. Give one of them a new ID before merging.",
@@ -561,7 +560,12 @@
       "expression_properties_not_supported": "Authored properties cannot be written yet. Leave properties out.",
       "expression_ref_unresolved": "A name in a formula or predicate does not match a definition that is not deleted. Check the name, or create the definition first.",
       "expression_ref_ambiguous": "A name in a formula or predicate matches more than one definition. Write its ID, or rename the duplicates.",
-      "invalid_query": "The formulas, predicates, decision tables or nouns asked for cannot be found by that name."
+      "invalid_query": "The formulas, predicates, decision tables or nouns asked for cannot be found by that name.",
+      "examples_invalid": "The examples table is not valid: check its columns, rows, row sources, titles and values, and that a Lifecycle is not used both by the event path and by a state column.",
+      "examples_too_large": "The examples table has more columns or rows than allowed; split the Scenario.",
+      "examples_ref_unresolved": "A name or value in the examples table does not resolve to a column, noun, formula, predicate, decision table output, enum value or Lifecycle element. Check the spelling, or write the ID.",
+      "examples_ref_ambiguous": "A name in the examples table matches more than one definition or column. Write the ID, or rename the duplicates.",
+      "step_value_invalid": "A value placeholder in a step does not name a column of this Scenario's examples table, or names an expected column that some row does not give."
     },
     "gherkin": {
       "unsupported_language": "The keyword language is not an official Gherkin language code (for example en or zh-TW).",
@@ -718,6 +722,26 @@
       "unreadable": "This topic was changed outside specdesk and cannot be read.",
       "unreadable_folder": "A folder was changed outside specdesk, so nothing in it was read.",
       "unreadable_resource": "A file was changed outside specdesk and cannot be read, so it was left out."
+    },
+    "example": {
+      "column_missing": "A column of the examples table reads something that does not exist.",
+      "column_kind": "A column of the examples table reads the wrong kind of thing, such as a noun without a type.",
+      "column_deleted": "A column of the examples table reads something that is deleted.",
+      "lifecycle_missing": "A state column reads a Lifecycle that does not exist.",
+      "member_missing": "A state column reads a member that the Lifecycle does not have.",
+      "lifecycle_deleted": "A state column reads a Lifecycle that is deleted.",
+      "state_missing": "A row names a state that the state column's member does not have.",
+      "value_invalid": "A value in a row does not fit its column: wrong type, wrong scale, an enum value of another noun, or wrong list fields.",
+      "input_out_of_range": "An input in a row is outside the range its noun declares, so the example is written wrong.",
+      "fixture_type": "A row uses example data typed by another noun than the column's noun.",
+      "mismatch": "A row's expected value differs from what the formula, predicate, decision table or Lifecycle gives.",
+      "infeasible": "A row falls in a combination its decision table declares infeasible.",
+      "not_evaluable": "A row's expected value cannot be computed, for example because an input it needs is not a column.",
+      "decision_gap": "No rule of the decision table handles a row's combination.",
+      "evaluation_incomplete": "Evaluating a row used up the evaluation budget, so it was not checked."
+    },
+    "formula": {
+      "result_out_of_range": "With inputs inside their declared ranges, a formula gives a result outside its declared range."
     }
   },
   "diagnosticFallback": {
@@ -760,7 +784,9 @@
     "expression": "There is a problem with a formula or predicate.",
     "validation": "Validation found a problem.",
     "fixture": "The example data could not be changed.",
-    "topic": "The topic could not be changed."
+    "topic": "The topic could not be changed.",
+    "example": "There is a problem with a Scenario's examples table.",
+    "formula": "There is a problem with a formula."
   },
   "projects": {
     "title": "Projects",

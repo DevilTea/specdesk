@@ -22,6 +22,8 @@ import { validateDerivedIndex } from './validate'
  * - 寫到的資源定義了名稱（名詞的 `key`，F-02）時，`nameSource` 集合（名詞）的每個檔案同樣依內容戳記快取它定義的名稱，和寫到的資源
  *   同名（比對用的名稱相同）的檔案一起讀進索引，`validation.name_duplicate` 才和整個 Workspace 的驗證相同。
  *
+ * - 寫到的資源所在的集合標了 `targetReferrers`（W-03f：Scenario 的 `eventPath` 那份 Lifecycle 上有 guard 的 condition Rule）時，`referrerSource`
+ *   集合裡引用同一個目標的檔案也一起讀進索引，再沿它們的元素引用往下讀（決策表的欄）。
  * - 寫到的資源引用內嵌元素（公式、Predicate、名詞的欄位和 enum 值，W-03d），或自己帶內嵌元素時，`elementSource` 集合（Rule、名詞）的
  *   每個檔案同樣依內容戳記快取它的元素 ID 和引用的目標：持有被引用元素的檔案、和寫到的資源有同一個元素 ID 的檔案一起讀進索引，再沿這些
  *   檔案的引用往下讀（公式的閉包），公式的組合錯誤和 `semantic.element_id_duplicate` 才和整個 Workspace 的驗證相同。
@@ -110,6 +112,8 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	const writtenContents = await snapshot.read(files)
 	// 寫到的資源裡，檢查要讀引用方的（`checksReferrers`）；寫到的資源定義的名稱（比對用的形式）。
 	const watched = new Set<string>()
+	/** 寫到的資源的 `targetReferrers` 關係的目標（W-03f）。 */
+	const watchedTargets = new Set<string>()
 	const writtenNames = new Set<string>()
 	const targetFiles = new Set<string>()
 	/** 寫到的資源（和之後沿閉包讀進來的檔案）引用的目標、寫到的資源的元素 ID（W-03d）。 */
@@ -119,6 +123,7 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 		const found = extract(file, writtenContents.get(file))
 		if (!found) continue
 		if (found.contributor.checksReferrers === true) watched.add(found.id)
+		for (const reference of found.extracted.references) if (found.contributor.targetReferrers?.includes(reference.relation) === true) watchedTargets.add(reference.target)
 		for (const name of found.extracted.names ?? []) writtenNames.add(name.match)
 		for (const element of found.extracted.elements ?? []) writtenElements.add(element.id)
 		for (const reference of found.extracted.references) if (reference.element === true) referenced.add(reference.target)
@@ -162,20 +167,26 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	}
 
 	// `referrerSource` 集合的其他檔案：只在寫到 `checksReferrers` 的資源時需要。
-	if (watched.size > 0 || writtenNames.size > 0) {
+	if (watched.size > 0 || writtenNames.size > 0 || watchedTargets.size > 0) {
 		for (const [contributor, entries] of listings) {
-			const referrers = watched.size > 0 && contributor.referrerSource === true
+			const referrers = (watched.size > 0 || watchedTargets.size > 0) && contributor.referrerSource === true
 			const names = writtenNames.size > 0 && contributor.nameSource === true
 			if (!referrers && !names) continue
 			const parsed = await parseCollection(contributor, entries)
 			// 引用寫到的 `checksReferrers` 資源的檔案（例如錨定在寫到的 Lifecycle 上的 Rule）、和寫到的資源同名的定義一起讀進索引。
 			for (const [path, value] of parsed) {
 				if (!value || included.has(path)) continue
-				const referrer = referrers && value.targets.some(target => watched.has(target))
+				const sameTarget = referrers && value.targets.some(target => watchedTargets.has(target))
+				const referrer = referrers && (value.targets.some(target => watched.has(target)) || sameTarget)
 				const sameName = names && value.names?.some(name => writtenNames.has(name)) === true
 				if (!referrer && !sameName) continue
 				included.add(path)
 				if (value.parent !== undefined) parents.add(value.parent)
+				// 引用同一個目標的檔案（W-03f）：沿它的引用往下讀（決策表的欄引用的公式、名詞和其他 Lifecycle）。
+				if (sameTarget) {
+					for (const target of value.elementTargets ?? []) referenced.add(target)
+					for (const target of value.targets) if (!(value.elementTargets ?? []).includes(target)) for (const file of filesOf(target)) included.add(file)
+				}
 			}
 		}
 	}

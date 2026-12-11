@@ -203,6 +203,7 @@ export function threadArchiveFiles(thread: ReviewThreadRecord, messages: readonl
 		kind: thread.kind,
 		anchorKind: thread.anchorKind,
 		anchorId: thread.anchorId,
+		...(thread.anchorRow === null ? {} : { anchorRow: thread.anchorRow }),
 		anchorNodeKind: thread.anchorNodeKind,
 		state: thread.state,
 		blocking: thread.blocking,

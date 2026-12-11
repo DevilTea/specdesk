@@ -446,6 +446,41 @@ describe.each(TEST_DATABASE_KINDS)('impact confirmation threads on %s (P1-14)', 
 		expect(await h.merges.merge(h.projectId, changeSet.id, h.admin)).toMatchObject({ changeSet: { state: 'merged' } })
 	})
 
+	// W-03f（21 §5〔共識：D357〕、27 §3.1）：Impact 以例子列為單位，影響確認串的清單列出受影響的列和它的 Scenario（「Scenario 加列」），確認、merge 前的檢查
+	// 都照列判斷；這個變更集改到的列算改到（D149）。
+	it('lists the examples table rows a change affects, each with its Scenario, and checks the merge by row (W-03f, D149, D357)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const reviewer = await h.member('pm')
+		const pmRole = await h.roleId('pm')
+		const first = await h.service.open(h.projectId, { title: '例子表' }, pm)
+		const written = await h.semantic.write(h.projectId, first.id, { operations: [
+			{ op: 'create', kind: 'noun', alias: 'tmp:count', data: { key: 'favoriteCount', title: '收藏數', definition: '收藏的專案數。', type: { type: 'integer', min: '0' } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '收藏', when: ['收藏一個專案'], then: ['收藏成功'], demonstrates: [R0], examples: { inputs: ['favoriteCount'], expects: [], rows: [{ title: 'A', source: 'requirement', values: { favoriteCount: '1' }, expect: {} }, { title: 'B', source: 'requirement', values: { favoriteCount: '49' }, expect: {} }] } } },
+		] }, pm)
+		await h.service.markReady(h.projectId, first.id, pm)
+		expect(await h.approveAndMerge(first.id, reviewer, pmRole)).toMatchObject({ changeSet: { state: 'merged' } })
+		const scenario = written.aliases['tmp:s']!
+		const count = written.aliases['tmp:count']!
+		// 改名詞的型別（值的語意改變）：兩列沿依賴受影響，Scenario 本身因為欄直接引用名詞也受影響（D147、D330）。
+		const second = await h.service.open(h.projectId, { title: '收藏數至少 1' }, pm)
+		const noun = await h.semantic.node(h.projectId, second.id, count, pm)
+		await h.semantic.write(h.projectId, second.id, { operations: [{ op: 'update', id: count, data: { ...noun.node.data, type: { type: 'integer', min: '1' } } }], expectedRevisions: { [count]: noun.resource.revision } }, pm)
+		const read = await h.semantic.node(h.projectId, second.id, scenario, pm)
+		const rows = ((read.node.data.examples as Record<string, unknown>).rows as { id: string }[]).map(row => row.id)
+		const confirmations = await h.reviews.impactConfirmations(h.projectId, second.id, pm)
+		expect(confirmations.resources.map(item => [item.id, item.kind]).sort()).toEqual([[scenario, 'scenario'], [rows[0]!, 'exampleRow'], [rows[1]!, 'exampleRow']].sort())
+		const opened = await h.reviews.openImpact(h.projectId, second.id, { category: 'semantic', body: '收藏數至少 1，例子要看一下' }, pm)
+		const listed = opened.thread.impact!.affected.filter(node => node.kind === 'exampleRow')
+		expect(listed.map(node => [node.id, node.holder, node.via.map(via => via.relation)]).sort()).toEqual(rows.map(row => [row, scenario, ['examples.dependency']]).sort())
+		// 在同一個變更集裡改了第一列：那一列算「這個變更集也改到」（D149），確認時記為已調整；另一列和 Scenario 記為沒有影響。
+		await h.semantic.write(h.projectId, second.id, { operations: [{ op: 'update', id: scenario, data: { title: '收藏', when: ['收藏一個專案'], then: ['收藏成功'], demonstrates: [R0], examples: { inputs: ['favoriteCount'], expects: [], rows: [{ title: 'A', source: 'requirement', values: { favoriteCount: '2' }, expect: {} }, { title: 'B', source: 'requirement', values: { favoriteCount: '49' }, expect: {} }] } } }], expectedRevisions: { [scenario]: read.resource.revision } }, pm)
+		const resolved = await h.reviews.resolve(h.projectId, opened.thread.id, { writeSequence: await h.writeSequenceOf(second.id) }, reviewer)
+		expect(resolved.thread.impact?.confirmation).toMatchObject({ adjusted: [rows[0]], unaffected: [scenario, rows[1]].sort() })
+		await h.service.markReady(h.projectId, second.id, pm)
+		expect(await h.approveAndMerge(second.id, reviewer, pmRole)).toMatchObject({ changeSet: { state: 'merged' } })
+	})
+
 	it('records the adjusted resources from what the change set changes, refuses dismiss, opener resolve, Agents, stale reads and changing blocking (D148, D151, D125, D126)', async () => {
 		const h = await harness()
 		const pm = await h.member('pm')

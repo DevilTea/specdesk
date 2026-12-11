@@ -106,6 +106,18 @@ describe.each(TEST_DATABASE_KINDS)('schema migrations on %s', (kind) => {
 		expect(await readSchemaState(database)).toEqual(before)
 	})
 
+	// W-03f（27 §3、D357）：版本 20 在 `review_threads` 加 `anchor_row`（錨定在例子表的列上時的列 ID）；既有的留言串是 null，不用轉換。
+	it('adds anchor_row to review_threads at version 20, null for the threads already there (W-03f)', async () => {
+		await fresh()
+		await migrateToLatest(database, PLATFORM_MIGRATIONS.filter(migration => migration.version <= 19))
+		await sql`insert into projects (id, slug, name, phase, created_at, updated_at) values ('p1', 'p1', 'P', 'ready', 1, 1)`.execute(database.db)
+		await sql`insert into review_threads (id, project_id, kind, anchor_kind, anchor_id, anchor_node_kind, state, blocking, change_set_id, opened_branch, opened_by, opened_via, opened_by_agent, message_count, created_at, updated_at) values ('t1', 'p1', 'review', 'node', 'n1', 'rule', 'open', 1, null, 'main', 'a1', '', 0, 1, 1, 1)`.execute(database.db)
+		const result = await migrateToLatest(database, PLATFORM_MIGRATIONS)
+		expect(result.applied).toContain(20)
+		expect(PLATFORM_MIGRATIONS.find(migration => migration.version === 20)?.name).toBe('review-row-anchors')
+		expect((await sql<{ anchor_row: string | null }>`select anchor_row from review_threads where id = 't1'`.execute(database.db)).rows).toEqual([{ anchor_row: null }])
+	})
+
 	// F-04b（D323）：版本 19 刪掉 Lifecycle 的改名紀錄表；表裡有資料也照樣刪，再跑一次不做事。
 	it('drops the Lifecycle rename table at version 19 even when it holds a record, and does nothing when run again (F-04b)', async () => {
 		await fresh()

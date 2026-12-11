@@ -18,6 +18,10 @@ import { REVIEW_MESSAGE_MAX_LENGTH } from './threads'
  *   留言串帶 `reopened`：被取代的舊確認（留言串和它的確認時間點）和自上次確認以來被修改的上游節點（狀態和前後的 digest）。舊留言串本身不變（27 §3.1：紀錄不變），取代的關係由
  *   {@link latestImpactThread} 從之後的留言串推出來。
  *
+ * - **例子列**（W-03f；21 §5〔共識：D357〕，27 §3.1）：Impact 以例子列為單位，清單上的一列寫 `{ id: <列 ID>, kind: 'exampleRow', holder: <Scenario ID>, … }`
+ *   （「Scenario 加列」），確認、`adjusted`、`unaffected` 和 `causes` 照列 ID 記。`holder` 選填，只有列有；歸檔格式照現在的規則，第一次公開發佈前維持 1
+ *   （27 §4〔推得：D112、D329、D357〕）。
+ *
  * 同一份內容只有一種寫法（歸檔的格式要求，`archive-format.ts`）：清單依檔案、ID 排序，`via` 依上游、關係、方向排序，`adjusted`、
  * `unaffected` 依 ID 排序。
  */
@@ -31,6 +35,8 @@ export type ImpactListedNode = Readonly<{
 	file: string
 	/** 開的時候已經軟刪除（21 §5：已軟刪除的引用方照樣列出並標明）。 */
 	deleted: boolean
+	/** 例子列（W-03f，D357）：持有它的 Scenario。 */
+	holder?: string
 	via: readonly ImpactVia[]
 }>
 
@@ -111,7 +117,7 @@ export function impactThreadJson(data: ImpactThreadData): Record<string, unknown
 function jsonAsIs(normalized: ImpactThreadData): Record<string, unknown> {
 	return {
 		category: normalized.category,
-		affected: normalized.affected.map(node => ({ id: node.id, kind: node.kind, file: node.file, deleted: node.deleted, via: node.via.map(item => ({ changed: item.changed, relation: item.relation, direction: item.direction })) })),
+		affected: normalized.affected.map(node => ({ id: node.id, kind: node.kind, file: node.file, deleted: node.deleted, ...(node.holder === undefined ? {} : { holder: node.holder }), via: node.via.map(item => ({ changed: item.changed, relation: item.relation, direction: item.direction })) })),
 		upstream: normalized.upstream.map(item => ({ id: item.id, kind: item.kind, category: item.category })),
 		...(normalized.reopened
 			? { reopened: { previous: normalized.reopened.previous.map(item => ({ thread: item.thread, base: item.base, head: item.head })), modified: normalized.reopened.modified.map(item => ({ id: item.id, kind: item.kind, category: item.category, status: item.status, before: item.before, after: item.after })) } }
@@ -180,7 +186,7 @@ export function parseImpactThreadData(value: unknown, path: string, issue: (path
 	if (affectedRaw.length === 0) fail(`${path}/affected`, 'lists at least one affected node.')
 	const affected: ImpactListedNode[] = affectedRaw.map((item, index) => {
 		const at = `${path}/affected/${index}`
-		const node = keys(item, at, ['id', 'kind', 'file', 'deleted', 'via'])
+		const node = keys(item, at, ['id', 'kind', 'file', 'deleted', 'via'], ['holder'])
 		if (!node) return { id: '', kind: '', file: '', deleted: false, via: [] }
 		if (typeof node.deleted !== 'boolean') fail(`${at}/deleted`, 'must be true or false.')
 		const via = list(node.via, `${at}/via`, IMPACT_VIA_MAX).map((entry, position) => {
@@ -195,6 +201,7 @@ export function parseImpactThreadData(value: unknown, path: string, issue: (path
 			kind: text(node.kind, `${at}/kind`, 64),
 			file: text(node.file, `${at}/file`, 1024),
 			deleted: node.deleted === true,
+			...(node.holder === undefined ? {} : { holder: text(node.holder, `${at}/holder`, 100) }),
 			via,
 		}
 	})

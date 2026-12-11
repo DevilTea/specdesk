@@ -123,11 +123,13 @@ export async function validateDerivedIndex(index: DerivedIndex): Promise<readonl
 		found.push({ level: 'warning', code: 'validation.target_deleted', file: container.file, path: '/', node: id, target: id, message: `The ${container.kind} ${id} is deleted, so its ${listed.length} ${listed.length === 1 ? 'Rule counts' : 'Rules count'} as deleted too (${shown.join(', ')}${listed.length > shown.length ? `, and ${listed.length - shown.length} more` : ''}); references to them only warn. Restore the ${container.kind} to bring them back, or delete them too (D58, D110, 11 §2).` })
 	}
 
+	// 每次 validate 一個 `run`：check 共用一次 validate 的狀態（例子表的求值預算，W-03f）。
+	const context = { ...(index.config.context ?? {}), run: {} }
 	for (const contributor of index.config.contributors) {
 		if (!contributor.check) continue
 		for (const resource of index.resources) {
 			if (resource.kind !== contributor.kind) continue
-			found.push(...await contributor.check(resource, index, index.config.context ?? {}))
+			found.push(...await contributor.check(resource, index, context))
 		}
 	}
 	return sortDiagnostics(found)

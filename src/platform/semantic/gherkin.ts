@@ -7,10 +7,14 @@ import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableReferences } from './decision-table'
 import { DERIVED_COVERAGES, deriveLifecyclePaths, type DerivedCoverage, type DerivedPaths, type DerivedPathsStatus } from './derived-paths'
 import { eventPathOf } from './event-path'
+import type { StoredExamples } from './examples'
+import { exampleColumnInfo, storedToSchemaValue, type ExampleColumnInfo, type ExampleLifecycleLookup } from './examples-columns'
+import { ExpressionWorld } from './expression-world'
 import { DEFAULT_GHERKIN_LANGUAGE, GHERKIN_KEYWORDS, isGherkinLanguage, type GherkinKeywords } from './gherkin-keywords'
 import { lifecycleElementIdOfName, validateLifecycleElements } from './lifecycle-elements'
 import { lifecycleKeyViewPath } from './lifecycle-key-view'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
+import type { StoredScalarType } from './noun-type'
 import { lifecyclePathTag } from './lifecycle-path-tag'
 import { FragmentDisplay } from './fragment-display'
 import type { Fragment } from './fragments'
@@ -38,6 +42,11 @@ import { fragmentSlots, LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_SEC
  *   Story 這種種類不對的目標，或繞過服務改成多行的名詞 `title`）整個匯出拒絕（`gherkin.invalid_source`），和範圍內的 Scenario 不合法
  *   一樣，不產生讀回來不同的檔案（11 §2「一行」〔推得：D165、D250、D331〕）。
  * - title 和步驟文字去掉前後的空白（parser 讀的時候也會去掉），所以匯出的檔案讀回來的文字和寫出去的相同。
+ * - **例子表**（W-03f；11 §2「例子表的列是例外」〔共識：D321〕、「值的佔位」〔推得：D250、D328〕，D312）：有例子表的 Scenario 不匯出自己，每一列匯出成一個
+ *   Scenario：tag 是 `@spec:id:<列 ID>`、`@spec:examples:<Scenario ID>` 和 Scenario 的 `@spec:demonstrates:`；標題是 `<Scenario 的 title>（<列的 title>）`，
+ *   沒有 `title` 時是 `<Scenario 的 title>（k/n）`（照列的順序）；步驟裡的值佔位換成這一列的值。值的寫法是實作細節（設計第三版 §2.5）：數值照存放的
+ *   十進位字串，boolean 是 `true`、`false`，enum 寫傳輸值，狀態寫 `key`，list 和範例資料寫成一行的 JSON（list 的欄位用 `key`，D333、D358）。仍然沒有
+ *   Outline 和表格（D312 第 1 點）。
  * - 步驟寫出來會被讀成另一個更長的關鍵字時（例如 `ht` 的 When `Lè ` 接上以 `sa a ` 開頭的文字，會讀成 Then 的
  *   `Lè sa a `）拒絕匯出（`gherkin.ambiguous_step`，帶步驟的位置），不產生讀回來意思不同的檔案（{@link ambiguousSteps}）。
  *
@@ -199,7 +208,7 @@ export async function exportGherkin(source: GherkinSource, input: GherkinExportI
 		else scenarios.push({ id: stored.id, ...(stored.data as unknown as ScenarioData) })
 	}
 	if (broken.length > 0) throw invalidSource(broken)
-	const rendered = await renderScenarioSteps(source, scenarios, skipped)
+	const rendered = await renderScenarioSteps(source, scenarios, skipped, await exampleValues(source, scenarios, rules, skipped))
 	const keywords = GHERKIN_KEYWORDS[language]!
 	const ambiguous = rendered.flatMap(scenario => ambiguousSteps(scenario.steps, keywords).map(index => ({ code: 'gherkin.ambiguous_step', path: scenario.steps[index]!.path, message: `scenario ${scenario.id}: written in ${language}, this step reads back as a different keyword; reword its start or export in another language.` })))
 	if (ambiguous.length > 0)
@@ -216,8 +225,76 @@ export async function exportGherkin(source: GherkinSource, input: GherkinExportI
 /** 匯出的一步：段落（匯出時的關鍵字種類）和接成一行之前的文字；手寫 Scenario 另外帶它在 Scenario 裡的位置。 */
 export type RenderedStep = Readonly<{ keyword: ScenarioSection; text: string }>
 
-/** 準備寫成 Gherkin 的手寫 Scenario：步驟照 `given`、`when`、`then` 排好、文字已經接好（{@link renderScenarioSteps}）。 */
-export type RenderedScenario = Readonly<{ id: string; title: string; demonstrates: readonly string[]; steps: readonly (RenderedStep & Readonly<{ path: string }>)[] }>
+/**
+ * 準備寫成 Gherkin 的手寫 Scenario：步驟照 `given`、`when`、`then` 排好、文字已經接好（{@link renderScenarioSteps}）。例子表的一列（W-03f）的 `id` 是
+ * 列 ID，`examples` 是它的 Scenario ID。
+ */
+export type RenderedScenario = Readonly<{ id: string; examples?: string; title: string; demonstrates: readonly string[]; steps: readonly (RenderedStep & Readonly<{ path: string }>)[] }>
+
+/** 例子表的值怎麼寫成步驟文字（W-03f，見檔頭）：欄 ID → 這一列的值 → 文字。 */
+type ExampleValueText = (scenario: string, column: string, value: unknown) => string
+
+/**
+ * 例子表的值寫成文字要讀的內容（W-03f）：名詞、Rule、Feature（欄的型別）、Lifecycle（狀態的 `key`）和範例資料（值）。讀不懂的檔案記進 `skipped`
+ * （`gherkin.unreadable_source`），那些欄的值照存放的寫法（ID）。
+ */
+async function exampleValues(source: GherkinSource, scenarios: readonly (ScenarioData & Readonly<{ id: string }>)[], rules: readonly StoredResource[], skipped: Diagnostic[]): Promise<ExampleValueText> {
+	const withExamples = scenarios.filter(scenario => scenario.examples !== undefined)
+	if (withExamples.length === 0) return (_scenario, _column, value) => String(value)
+	const resources = [
+		...(await readEach(source, 'noun', skipped)).map(item => ({ kind: 'noun', id: item.id, deleted: item.deleted, data: item.data })),
+		...rules.map(item => ({ kind: 'rule', id: item.id, deleted: item.deleted, data: item.data })),
+		...(await readEach(source, 'feature', skipped)).map(item => ({ kind: 'feature', id: item.id, deleted: item.deleted, data: item.data })),
+	]
+	const world = new ExpressionWorld(resources)
+	const lifecycles = new Map<string, Readonly<{ deleted: boolean; model?: LifecycleModel }>>()
+	const fixtures = new Map<string, unknown>()
+	for (const scenario of withExamples) {
+		const examples = scenario.examples as StoredExamples
+		for (const column of examples.inputs) {
+			const id = (column.source as Readonly<{ lifecycleId?: string }>).lifecycleId
+			if (id === undefined || lifecycles.has(id)) continue
+			try {
+				const stored = await source.collection(LIFECYCLE_RESOURCE_KIND).read(id)
+				const model = stored ? lifecycleModelOf(stored.data) : undefined
+				if (stored) lifecycles.set(id, { deleted: stored.deleted, ...(model ? { model } : {}) })
+			}
+			catch (error) {
+				if (!(error instanceof PersistenceError)) throw error
+				skipped.push({ code: 'gherkin.unreadable_source', path: `${LIFECYCLE_DIRECTORY}/${id}.json`, message: 'This Lifecycle file cannot be read, so the state values of an examples table show their IDs; it was changed outside specdesk.' })
+			}
+		}
+		for (const row of examples.rows) {
+			for (const value of Object.values(row.values)) {
+				const fixture = typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Readonly<{ fixture?: string }>).fixture : undefined
+				if (fixture === undefined || fixtures.has(fixture)) continue
+				try { fixtures.set(fixture, (await source.collection('fixture').read(fixture))?.data.value) }
+				catch (error) {
+					if (!(error instanceof PersistenceError)) throw error
+					skipped.push({ code: 'gherkin.unreadable_source', path: `fixtures/${fixture}.json`, message: 'This example data file cannot be read, so the rows that use it show its ID; it was changed outside specdesk.' })
+				}
+			}
+		}
+	}
+	const lookup: ExampleLifecycleLookup = id => lifecycles.get(id)
+	const infos = new Map<string, ExampleColumnInfo>()
+	for (const scenario of withExamples) {
+		const examples = scenario.examples as StoredExamples
+		for (const column of [...examples.inputs, ...examples.expects]) infos.set(`${scenario.id}\u0000${column.id}`, exampleColumnInfo(column.source, world, lookup))
+	}
+	return (scenario, column, value) => {
+		const info = infos.get(`${scenario}\u0000${column}`)
+		if (typeof value === 'object' && value !== null && !Array.isArray(value) && typeof (value as Readonly<{ fixture?: unknown }>).fixture === 'string') {
+			const id = (value as Readonly<{ fixture: string }>).fixture
+			return fixtures.get(id) === undefined ? id : JSON.stringify(fixtures.get(id))
+		}
+		const type = info?.type
+		if (type?.type === 'list') return JSON.stringify(storedToSchemaValue(value, type))
+		if (type?.type === 'states') return typeof value === 'string' ? info?.model?.keyOf(value) ?? value : String(value)
+		if (typeof value === 'string' && isUuidV7(value)) return type?.type === 'enum' ? String(storedToSchemaValue(value, type as StoredScalarType)) : world.enumValue(value)?.value ?? value
+		return typeof value === 'string' || typeof value === 'boolean' ? String(value) : JSON.stringify(value)
+	}
+}
 
 const LINE_BREAK = /[\n\v\f\r\u0085\u2028\u2029]/u
 
@@ -225,7 +302,7 @@ const LINE_BREAK = /[\n\v\f\r\u0085\u2028\u2029]/u
  * 手寫 Scenario 的步驟接成文字（見檔頭「步驟的文字」）：引用的名詞一次讀完（`FragmentDisplay`），讀不懂的檔案記進 `skipped`
  * （`gherkin.unreadable_source`）。接起來不是一行的步驟讓整個匯出拒絕（`gherkin.invalid_source`）。
  */
-async function renderScenarioSteps(source: GherkinSource, scenarios: readonly (ScenarioData & Readonly<{ id: string }>)[], skipped: Diagnostic[]): Promise<RenderedScenario[]> {
+async function renderScenarioSteps(source: GherkinSource, scenarios: readonly (ScenarioData & Readonly<{ id: string }>)[], skipped: Diagnostic[], exampleText: ExampleValueText): Promise<RenderedScenario[]> {
 	const unreadable: Diagnostic[] = []
 	const display = new FragmentDisplay(source, unreadable)
 	await display.load(scenarios.flatMap(scenario => fragmentSlots('scenario', scenario).map(slot => slot.value)))
@@ -233,13 +310,28 @@ async function renderScenarioSteps(source: GherkinSource, scenarios: readonly (S
 		if (!skipped.some(entry => entry.path === item.path)) skipped.push({ code: 'gherkin.unreadable_source', path: item.path, message: 'This file cannot be read, so the steps that refer to it show its ID instead of its title; it was changed outside specdesk.' })
 	}
 	const multiline: Diagnostic[] = []
-	const rendered = scenarios.map((scenario) => {
-		const steps = SCENARIO_SECTIONS.flatMap(section => scenario[section].map((step, index) => {
-			const rendered = { keyword: section, text: display.show(step.text).text, path: `/${section}/${index}/text` }
-			if (LINE_BREAK.test(rendered.text)) multiline.push({ code: 'semantic.invalid_value', path: rendered.path, message: `scenario ${scenario.id}: ${multilineReason(step.text, display)} Run validate (11 §2).` })
-			return rendered
-		}))
-		return { id: scenario.id, title: scenario.title, demonstrates: scenario.demonstrates, steps }
+	const render = (scenario: ScenarioData & Readonly<{ id: string }>, valueText?: (column: string) => string, row?: string) => SCENARIO_SECTIONS.flatMap(section => scenario[section].map((step, index) => {
+		const rendered = { keyword: section, text: display.show(step.text, valueText).text, path: `/${section}/${index}/text` }
+		if (LINE_BREAK.test(rendered.text)) {
+			// 例子列的值（只有範例資料的字串可能有換行字元，例如 U+2028）：指出是哪一列、哪個欄的值，不說成步驟的文字（W-03f）。
+			const culprits = valueText ? step.text.flatMap(fragment => 'value' in fragment && LINE_BREAK.test(valueText(fragment.value)) ? [fragment.value] : []) : []
+			const reason = culprits.length > 0
+				? `in the row ${row}, the value of the column ${[...new Set(culprits)].join(', ')} has a line break (a string in the example data it uses, changed or written with a line break), so the step would not be one line; fix that example data.`
+				: `${multilineReason(step.text, display)} Run validate (11 §2).`
+			multiline.push({ code: 'semantic.invalid_value', path: rendered.path, message: `scenario ${scenario.id}: ${reason}` })
+		}
+		return rendered
+	}))
+	const rendered = scenarios.flatMap((scenario): RenderedScenario[] => {
+		const examples = scenario.examples
+		if (!examples) return [{ id: scenario.id, title: scenario.title, demonstrates: scenario.demonstrates, steps: render(scenario) }]
+		// 例子表的每一列一個 Scenario（W-03f，見檔頭）：值的佔位換成這一列的值。
+		const total = examples.rows.length
+		return examples.rows.map((row, index) => {
+			const cell = (column: string) => Object.hasOwn(row.values, column) ? row.values[column] : row.expect[column]
+			const steps = render(scenario, column => exampleText(scenario.id, column, cell(column)), row.id)
+			return { id: row.id, examples: scenario.id, title: `${scenario.title.trim()}（${row.title?.trim() ?? `${index + 1}/${total}`}）`, demonstrates: scenario.demonstrates, steps }
+		})
 	})
 	if (multiline.length > 0) throw new GherkinExportError('gherkin.invalid_source', 'Some steps would not be a single line, so the file would not read back as written; run validate.', multiline)
 	return rendered
@@ -532,11 +624,12 @@ async function deletedTargets(source: GherkinSource, rules: readonly StoredResou
  * 產生 `.feature` 檔的內容（Scenario 已經排好順序、內容已經檢查過）。英文以外的語言第一行是 `# language: <代碼>`：Gherkin
  * 的 parser 和測試工具照這一行選關鍵字的語言，沒有這一行就當成英文。英文不寫這一行（parser 的預設，也和 spec-tool 相同）。
  */
-export function renderFeatureFile(title: string, scenarios: readonly Readonly<{ id: string; title: string; demonstrates: readonly string[]; steps: readonly RenderedStep[] }>[], language: string): string {
+export function renderFeatureFile(title: string, scenarios: readonly Readonly<{ id: string; examples?: string; title: string; demonstrates: readonly string[]; steps: readonly RenderedStep[] }>[], language: string): string {
 	const keywords: GherkinKeywords = GHERKIN_KEYWORDS[language]!
 	const header = language === DEFAULT_GHERKIN_LANGUAGE ? [] : [`# language: ${language}`]
 	const blocks = scenarios.map(scenario => [
 		`  @spec:id:${scenario.id}`,
+		...(scenario.examples === undefined ? [] : [`  @spec:examples:${scenario.examples}`]),
 		...[...scenario.demonstrates].sort(compareCodeUnits).map(target => `  @spec:demonstrates:${target}`),
 		`  ${keywords.scenario}: ${scenario.title.trim()}`,
 		...renderSteps(scenario.steps, keywords),

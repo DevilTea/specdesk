@@ -8,6 +8,10 @@ import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableElements, decisionTableReferences, decisionTableWhySlots, localDefinitionTypes, validateDecisionTable, type DecisionTableReference, type StoredDecisionTable } from './decision-table'
 import { checkDecisionTable, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
+import { EXAMPLES_FIELD, examplesElements, examplesReferences, type ExamplesReference } from './examples'
+import { checkExamples, compileTableForExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleFixture, type ExamplesContext } from './examples-check'
+import type { ExampleLifecycleLookup } from './examples-columns'
+import { lifecycleModelOf } from './lifecycle-model'
 import { ruleCompositionFindings, worldResources } from './expression-compile'
 import { expressionReferences, inlineEnumValues, ruleDefinitions, type ExpressionReference } from './expression-format'
 import { ExpressionWorld } from './expression-world'
@@ -61,6 +65,18 @@ export const DECISION_TABLE_REF_RELATIONS: Readonly<Record<DecisionTableReferenc
 	lifecycle: 'decisionTable.lifecycle',
 	typeNoun: 'decisionTable.typeNoun',
 	why: 'decisionTable.why',
+})
+
+/** 例子表的引用在衍生索引裡的關係名稱（W-03f；21 §2 的 W-03 結構性引用表）。 */
+export const EXAMPLES_REF_RELATIONS: Readonly<Record<ExamplesReference['kind'], string>> = Object.freeze({
+	noun: 'examples.noun',
+	formula: 'examples.formula',
+	predicate: 'examples.predicate',
+	output: 'examples.output',
+	lifecycle: 'examples.lifecycle',
+	fixture: 'examples.fixture',
+	enumValue: 'examples.enumValue',
+	field: 'examples.field',
 })
 
 /** 公式和 Predicate 的引用在衍生索引裡的關係名稱（W-03d；21 §2 的 W-03 結構性引用表）。 */
@@ -140,6 +156,13 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 		for (const [index, target] of scenarioFixtureRefs(data).entries()) {
 			if (isUuidV7(target)) references.push({ path: `/${SCENARIO_FIXTURES_FIELD}/${index}`, relation: SCENARIO_FIXTURES_FIELD, category: 'structural', target, allowed: SCENARIO_FIXTURE_TARGET_KINDS })
 		}
+		// 例子表（W-03f；21 §2 的 W-03 結構性引用表）：欄 → 名詞、公式、Predicate、決策表的輸出、Lifecycle（兩層解析和種類由例子表的檢查報，
+		// `resolvedBy: 'contributor'`）；列的值 → 範例資料（一般規則）。欄和列是內嵌元素（列的唯一範圍是整個 Workspace，D356）。
+		for (const reference of examplesReferences(data[EXAMPLES_FIELD])) {
+			const element = reference.kind === 'formula' || reference.kind === 'predicate' || reference.kind === 'output' || reference.kind === 'enumValue' || reference.kind === 'field'
+			references.push({ path: reference.path, relation: EXAMPLES_REF_RELATIONS[reference.kind], category: 'structural', target: reference.target, ...(reference.kind === 'fixture' ? { allowed: SCENARIO_FIXTURE_TARGET_KINDS } : { resolvedBy: 'contributor' as const }), ...(element ? { element: true as const } : {}) })
+		}
+		for (const element of examplesElements(data[EXAMPLES_FIELD])) elements.push({ id: element.id, kind: element.kind, path: element.path })
 		// 步驟的引用片段 → 名詞（F-06，21 §2〔推得：D321、D323、D324、D336〕的「Scenario 步驟的引用」，一般規則）：整個 Scenario 每個不同的
 		// 目標一筆，位置是第一次出現的片段（和 statement 一樣）。名詞改了引用它的 Scenario 在 Impact（D147）就是靠這一筆。
 		const seen = new Set<string>()
@@ -235,6 +258,74 @@ async function checkEventPath(resource: IndexedResource, index: DerivedIndex): P
 	return replay.findings.map(finding => ({ ...finding, file: resource.file, node: resource.id, target: replay.lifecycleId }))
 }
 
+/**
+ * Scenario 的例子表（W-03f，`examples-check.ts`）：欄的兩層解析、值的型別和範圍、範例資料（validate 的 error 和 warning），加上一致性檢查（D241 的建議性
+ * 診斷，帶 D265 的種類）。同一個 ID 有好幾份 Scenario 檔時每一份各自檢查。
+ */
+async function checkScenarioExamples(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
+	if (!Object.hasOwn(resource.data, EXAMPLES_FIELD)) return []
+	const found = await checkExamples(resource.data, resource.deleted, indexExamplesContext(index, context))
+	return found.map(finding => ({ ...finding, file: resource.file, node: resource.id }))
+}
+
+/**
+ * 例子表的檢查在一份索引上看到的 Workspace（validate 和試算共用）：名詞、定義和決策表（編譯結果依表 ID 快取）、Lifecycle、範例資料，以及一次 validate 共用的
+ * 求值預算（設計第三版 §3.11）。
+ */
+export function indexExamplesContext(index: DerivedIndex, context: ValidationContext = {}): ExamplesContext {
+	const world = indexWorld(index)
+	const lifecycleDomains = context.lifecycles?.(index) ?? indexLifecycleResolver(index)
+	// 一次 validate 共用一份預算（`context.run`）；試算、讀取沒有 `run`，每次一份。
+	let budget = context.run ? budgets.get(context.run) : undefined
+	if (!budget) {
+		budget = { remaining: EXAMPLES_VALIDATE_BUDGET }
+		if (context.run) budgets.set(context.run, budget)
+	}
+	return {
+		world,
+		lifecycles: indexExampleLifecycles(index),
+		lifecycleDomains,
+		fixture: id => indexFixtures(index).get(id),
+		kindOf: id => index.resolve(id)[0]?.kind,
+		budget,
+		compiledTable: (tableId) => {
+			let cache = compiledTables.get(index)
+			if (!cache) compiledTables.set(index, cache = new Map())
+			let compiled = cache.get(tableId)
+			if (!compiled) cache.set(tableId, compiled = compileTableForExamples(world.decisionTable(tableId)!, world, lifecycleDomains))
+			return compiled
+		},
+	}
+}
+const budgets = new WeakMap<object, { remaining: number }>()
+const compiledTables = new WeakMap<DerivedIndex, Map<string, ReturnType<typeof compileTableForExamples>>>()
+
+/** 索引裡的範例資料（例子列的 `{ fixture }`）：名詞和值。每份索引建一次。 */
+function indexFixtures(index: DerivedIndex): ReadonlyMap<string, ExampleFixture> {
+	let map = fixtureMaps.get(index)
+	if (!map) {
+		map = new Map()
+		for (const resource of index.resources) {
+			if (resource.kind !== FIXTURE_RESOURCE_KIND || map.has(resource.id)) continue
+			const noun = resource.data.noun
+			map.set(resource.id, { deleted: resource.deleted, value: resource.data.value, ...(typeof noun === 'string' ? { noun } : {}) })
+		}
+		fixtureMaps.set(index, map)
+	}
+	return map
+}
+const fixtureMaps = new WeakMap<DerivedIndex, Map<string, ExampleFixture>>()
+
+/** 索引裡的 Lifecycle 給例子表的狀態欄用（讀不懂的檔案不在索引裡，算不存在）。 */
+export function indexExampleLifecycles(index: DerivedIndex): ExampleLifecycleLookup {
+	return (id) => {
+		const found = indexedLifecycle(index, id)
+		if (!found) return undefined
+		const model = lifecycleModelOf(found.data)
+		return { deleted: found.deleted, ...(model ? { model } : {}) }
+	}
+}
+
 /** 語意節點的五個集合（`story`、`feature`、`rule`、`scenario`、`noun`）。 */
 export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.freeze(SEMANTIC_RESOURCE_KINDS.map(kind => Object.freeze({
 	kind,
@@ -242,9 +333,9 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 	extract: (resource: IndexedResource) => extract(kind, resource),
 	...(kind === 'rule' ? { referrerSource: true, check: (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => checkRule(resource, index, context) } : {}),
 	...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
-	...(kind === 'rule' || kind === 'noun' ? { elementSource: true } : {}),
+	...(kind === 'rule' || kind === 'noun' || kind === 'scenario' ? { elementSource: true } : {}),
 	...(kind === 'noun' ? { check: async (resource: IndexedResource, index: DerivedIndex) => idLikeFindings(resource, index, 'noun') } : {}),
-	...(kind === 'scenario' ? { check: async (resource: IndexedResource, index: DerivedIndex) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario')] } : {}),
+	...(kind === 'scenario' ? { check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario'), ...await checkScenarioExamples(resource, index, context)], targetReferrers: ['eventPath.lifecycle'] } : {}),
 })))
 
 /**

@@ -184,6 +184,8 @@ export interface ReviewThreadsTable {
 	anchor_id: string
 	/** 開的時候解析到的種類（例如 `rule`、`feature`、`topic`、`fixture`、`asset`；變更集是 `change-set`）：定案權限照它的分類判斷（22 §1.1、D167）。 */
 	anchor_node_kind: string
+	/** 錨定在例子表的列上時（W-03f，27 §3、D357）：列的 ID；`anchor_id` 是 Scenario 的 ID。其他錨點是 null。 */
+	anchor_row: string | null
 	/** `open`、`ready`、`resolved`、`dismissed`（27 §2、D165）。 */
 	state: string
 	/** 1：阻擋性（D126）。只由人設定：人開的預設是 1；Agent 開的開的時候是 0，之後只有定案權限能改（D288）。 */

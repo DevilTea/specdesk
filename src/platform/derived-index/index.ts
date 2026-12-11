@@ -38,7 +38,8 @@ export type ValidationLevel = 'error' | 'warning' | 'advisory'
  * `target` 是引用的目標。`kind` 是建議性診斷的種類（11 §7.4，D265、D276，`src/domain/diagnostic-kinds.ts`），目前只有 Lifecycle 的
  * 整合層檢查標上（P1-19）。
  */
-export type ValidationDiagnostic = Diagnostic & Readonly<{ level: ValidationLevel; file?: string; node?: string; target?: string; kind?: DiagnosticKind }>
+/** `example`：例子表一致性檢查的附加資訊（哪一列、哪個欄、哪一層、列的來源和提示，W-03f）。 */
+export type ValidationDiagnostic = Diagnostic & Readonly<{ level: ValidationLevel; file?: string; node?: string; target?: string; kind?: DiagnosticKind; example?: import('../semantic/examples-check').ExampleFindingDetail }>
 
 export type IndexedNode = Readonly<{
 	id: string
@@ -124,6 +125,8 @@ export type ValidationContext = Readonly<{
 	 * （P1-17）之前一律不存在。
 	 */
 	lifecycles?: (index: DerivedIndex) => import('../semantic/decision-table-check').LifecycleDomainResolver
+	/** 每次 validate 一個物件（`validate.ts` 給），check 用它共用一次 validate 的狀態，例如例子表的求值預算（W-03f）。 */
+	run?: object
 }>
 
 /**
@@ -158,6 +161,11 @@ export type IndexContributor = Readonly<{
 	 * 或自己帶元素的資源時，要掃這種集合的全部檔案找出持有那些元素的檔案和同一個元素 ID 的檔案（依內容戳記快取）。
 	 */
 	elementSource?: boolean
+	/**
+	 * {@link check} 也讀引用這些關係的目標的其他資源（W-03f：Scenario 的例子表要讀錨定在 `eventPath` 那份 Lifecycle 上的 condition Rule 和它的決策表）。
+	 * 只看幾個資源的驗證寫到這種資源時，`referrerSource` 集合裡引用同一個目標的檔案也一起讀進索引（再沿它們的元素引用往下讀）。
+	 */
+	targetReferrers?: readonly string[]
 }>
 
 /**

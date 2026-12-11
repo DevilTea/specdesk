@@ -652,4 +652,13 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 			await db.schema.dropTable('change_set_lifecycle_renames').execute()
 		},
 	},
+	{
+		version: 20,
+		name: 'review-row-anchors',
+		// 例子表的列當錨點（W-03f；27 §3〔共識：D357〕〔推得：D155、D329、D357〕：`{ node: <Scenario ID>, row: <列 ID> }`）：`review_threads` 加一欄
+		// `anchor_row`，錨定在列上的留言串放列 ID，`anchor_id` 照舊是 Scenario 的 ID；其他留言串是 null。只加一個可以是 null 的欄位，既有的資料不用轉換。
+		up: async (db) => {
+			await db.schema.alterTable('review_threads').addColumn('anchor_row', 'text').execute()
+		},
+	},
 ])
