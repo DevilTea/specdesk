@@ -67,12 +67,13 @@ const S0 = '01936b3e-7d2a-7c4e-8f00-0000000000c7'
 const C0 = '01936b3e-7d2a-7c4e-8f00-0000000000c8'
 const ROW0 = '01936b3e-7d2a-7c4e-8f00-0000000000c9'
 const ROW1 = '01936b3e-7d2a-7c4e-8f00-0000000000ca'
+const ROW2 = '01936b3e-7d2a-7c4e-8f00-0000000000cb'
 
 async function seedExamples(workspace: string): Promise<void> {
 	await mkdir(join(workspace, 'semantic', 'nouns'), { recursive: true })
 	await mkdir(join(workspace, 'semantic', 'scenarios'), { recursive: true })
 	await writeFile(join(workspace, 'semantic', 'nouns', `${N0}.json`), resourceJsonBytes({ id: N0, key: 'favoriteCount', title: '收藏數', definition: [{ text: '收藏的專案數。' }], type: { type: 'integer', min: '0' } }))
-	await writeFile(join(workspace, 'semantic', 'scenarios', `${S0}.json`), resourceJsonBytes({ id: S0, title: '收藏', given: [], when: [{ text: [{ text: '收藏' }] }], then: [{ text: [{ text: '收藏成功' }] }], demonstrates: [R0], examples: { inputs: [{ id: C0, source: { noun: N0 } }], expects: [], rows: [{ id: ROW0, source: 'requirement', values: { [C0]: '1' }, expect: {} }, { id: ROW1, source: 'requirement', values: { [C0]: '49' }, expect: {} }] } }))
+	await writeFile(join(workspace, 'semantic', 'scenarios', `${S0}.json`), resourceJsonBytes({ id: S0, title: '收藏', given: [], when: [{ text: [{ text: '收藏' }] }], then: [{ text: [{ text: '收藏成功' }] }], demonstrates: [R0], examples: { inputs: [{ id: C0, source: { noun: N0 } }], expects: [], rows: [{ id: ROW0, source: 'requirement', values: { [C0]: '1' }, expect: {} }, { id: ROW1, source: 'requirement', values: { [C0]: '49' }, expect: {} }, { id: ROW2, source: 'requirement', values: { [C0]: '10' }, expect: {} }] } }))
 }
 
 async function seed(workspace: string): Promise<void> {
@@ -468,19 +469,20 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		expect(seen).toEqual([first.id, second.id, third.thread.id])
 	})
 
-	// W-03f（27 §3〔共識：D357〕〔推得：D155、D329、D357〕）：已經歸檔的留言串照同樣的錨點篩選：給了列只列那一列；只給 Scenario 時是這個節點的留言串，
-	// 包括它的列上的（和資料庫那一邊相同，platform-projects-reviews.test.ts）。
+	// W-03f（27 §3〔共識：D357、D382〕）：已經歸檔的留言串照同樣的錨點篩選：給了列只列那一列；只給 Scenario 時是 Scenario 本身和它所有列上的留言串
+	// （本身 1 串＋列上 3 串 → 4 串，和資料庫那一邊相同，platform-projects-reviews.test.ts）。
 	it('filters archived threads anchored on rows of a Scenario\'s examples table the same way as the database (W-03f, D357)', async () => {
 		const h = await harness({ examples: true })
 		const pm = await h.member('pm')
 		const writer = await h.member('qa')
 		const onRow = await h.resolvedThread(writer, pm, { node: S0, row: ROW0 })
 		const onOther = await h.resolvedThread(writer, pm, { node: S0, row: ROW1 })
+		const onThird = await h.resolvedThread(writer, pm, { node: S0, row: ROW2 })
 		const onScenario = await h.resolvedThread(writer, pm, { node: S0 })
 		h.clock.now += 25 * HOUR
-		expect([...(await h.archiver.runProject(h.projectId)).archivedThreads].sort()).toEqual([onRow.id, onOther.id, onScenario.id].sort())
+		expect([...(await h.archiver.runProject(h.projectId)).archivedThreads].sort()).toEqual([onRow.id, onOther.id, onThird.id, onScenario.id].sort())
 		expect((await h.reviews.list(h.projectId, writer, { anchor: { node: S0, row: ROW0 } })).threads.map(thread => [thread.id, thread.archive.state])).toEqual([[onRow.id, 'archived']])
-		expect((await h.reviews.list(h.projectId, writer, { anchor: { node: S0 } })).threads.map(thread => thread.id).sort()).toEqual([onRow.id, onOther.id, onScenario.id].sort())
+		expect((await h.reviews.list(h.projectId, writer, { anchor: { node: S0 } })).threads.map(thread => thread.id).sort()).toEqual([onRow.id, onOther.id, onThird.id, onScenario.id].sort())
 	})
 
 	it('splits a batch over the size limit into several commits, each signed, with thread.json after its messages (acceptance; D74, D99)', async () => {
