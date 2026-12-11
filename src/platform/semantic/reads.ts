@@ -293,7 +293,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			for (const path of unreadable) if (!skipped.some(item => item.path === path)) skipped.push({ code: 'semantic.unreadable_resource', path, message: 'This file cannot be read, so it was left out when resolving the examples table; it was changed outside specdesk.' })
 			const lifecycles = await exampleLifecycles(source, read.data)
 			const rows = await exampleRowResults(read.data, read.deleted, { world, lifecycles, lifecycleDomains: lifecycleDomainResolver(source), fixture: await exampleFixtures(source, read.data) })
-			exampleResults = rows ? { rows } : {}
+			exampleResults = 'rows' in rows ? { rows: rows.rows } : {}
 			data[EXAMPLES_FIELD] = examplesKeyView(read.data[EXAMPLES_FIELD], world, lifecycles)
 			const names = examplesColumnNames(read.data[EXAMPLES_FIELD], examplesColumnInfos(read.data[EXAMPLES_FIELD], world, lifecycles))
 			valueText = column => `{{value:${names.get(column) ?? column}}}`

@@ -11,7 +11,7 @@ import { convertDecisionTables, type DecisionTableConversion, type LifecycleMode
 import { EXAMPLES_FIELD, examplesElements } from './examples'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { convertExamples, resolveStepValues, type ExamplesConversion } from './examples-key-view'
-import { inlineEnumValues } from './expression-format'
+import { inlineEnumValues, ruleDefinitions } from './expression-format'
 import { convertExpressions, type TakenIds } from './expression-key-view'
 import { ExpressionWorld, type WorldResource } from './expression-world'
 import { lookalikeMessage, markerCount, parseFragmentString } from './fragments'
@@ -971,6 +971,42 @@ class Batch {
 	async resolveExpressions(): Promise<void> {
 		await this.resolveRuleContent()
 		await this.resolveExamples()
+		this.checkBatchElementIds()
+	}
+
+	/**
+	 * 整批的最終元素 ID（11 §2〔推得：D57、D352、D356〕：公式、Predicate、決策表、例子表的元素 ID 的唯一範圍是整個 Workspace）：各個轉換只對照磁碟上的資源和
+	 * 自己那一種的這一批內容（`takenIds` 不看這一批改寫中的元素），所以換好之後，這一批改寫的公式、決策表、例子表的元素再和這一批所有資源的元素對照一次。
+	 * 同一個 ID 出現在兩個資源、而且至少一邊是這一批改寫的，每一處都拒絕，不取決於操作的順序。同一個資源裡的重複由那個資源的檢查報。
+	 */
+	private checkBatchElementIds(): void {
+		const pending = new Set([...this.pendingExpressions.keys(), ...this.pendingTables.keys(), ...[...this.pendingExamples].filter(([, item]) => item.hasExamples).map(([id]) => id)])
+		if (pending.size === 0) return
+		const byId = new Map<string, { resource: string; kind: string; path: string }[]>()
+		const add = (resource: string, kind: string, id: string, path: string) => byId.set(id, [...(byId.get(id) ?? []), { resource, kind, path }])
+		for (const working of this.resources.values()) {
+			if (working.deleted) continue
+			const data = working.data
+			if (working.kind === 'rule') {
+				for (const definition of ruleDefinitions(data.expression)) add(working.id, definition.kind, definition.id, definition.path)
+				for (const value of inlineEnumValues(data.expression)) add(working.id, 'enum value', value.id, value.path)
+				for (const element of decisionTableElements(data.decisionTable)) add(working.id, element.kind, element.id, `/decisionTable${element.path}`)
+			}
+			else if (working.kind === 'scenario') for (const element of examplesElements(data[EXAMPLES_FIELD])) add(working.id, element.kind === 'exampleRow' ? 'row' : 'column', element.id, `${element.path}/id`)
+			else if (working.kind === 'noun') for (const element of nounTypeElements(data.type)) add(working.id, element.kind === 'field' ? 'field' : 'enum value', element.id, `${element.path}/id`)
+		}
+		const issues: Diagnostic[] = []
+		for (const [id, entries] of byId) {
+			const resources = new Set(entries.map(entry => entry.resource))
+			if (resources.size < 2 || !entries.some(entry => pending.has(entry.resource))) continue
+			for (const entry of entries) {
+				const working = this.resources.get(entry.resource)!
+				const others = entries.filter(other => other.resource !== entry.resource).map(other => `the ${other.kind} of the ${this.resources.get(other.resource)!.kind} ${other.resource}`)
+				const path = working.lastFull ? `/operations/${working.lastFull.index}/data${working.lastFull.mapPath(entry.path)}` : `/operations/${working.touched.at(-1) ?? 0}`
+				issues.push({ code: 'semantic.element_id_duplicate', path, message: `${id} is also the ID of ${[...new Set(others)].join(', ')} after this batch; an element ID belongs to one element in the Workspace (11 §2, 20 §7). Leave it in one place and give the other a new ID (leave its id out).` })
+			}
+		}
+		if (issues.length > 0) throw invalidNode('Two resources of the batch would hold the same element ID; nothing was written.', issues)
 	}
 
 	private async resolveRuleContent(): Promise<void> {

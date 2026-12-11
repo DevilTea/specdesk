@@ -385,6 +385,13 @@ export function examplesReferences(value: unknown): readonly ExamplesReference[]
 	if (Array.isArray(value.rows)) {
 		for (const [index, row] of value.rows.entries()) {
 			if (!isRecord(row)) continue
+			// list 的欄位和項目裡的 enum 值：每列每個目標一筆（21 §2 只需要「列 → 欄位」「列 → enum 值」，位置是第一次出現的地方）。
+			const seen = new Set<string>()
+			const once = (kind: 'field' | 'enumValue', target: string, path: string) => {
+				if (seen.has(`${kind}\u0000${target}`)) return
+				seen.add(`${kind}\u0000${target}`)
+				found.push({ path, kind, target })
+			}
 			for (const field of ['values', 'expect'] as const) {
 				const cells = row[field]
 				if (!isRecord(cells)) continue
@@ -398,8 +405,8 @@ export function examplesReferences(value: unknown): readonly ExamplesReference[]
 							if (!isRecord(item)) continue
 							for (const [key, atom] of Object.entries(item)) {
 								const itemAt = `${at}/${position}/${jsonPointer('', key).slice(1)}`
-								if (isUuidV7(key)) found.push({ path: itemAt, kind: 'field', target: key })
-								if (isUuidV7(atom)) found.push({ path: itemAt, kind: 'enumValue', target: atom })
+								if (isUuidV7(key)) once('field', key, itemAt)
+								if (isUuidV7(atom)) once('enumValue', atom, itemAt)
 							}
 						}
 					}

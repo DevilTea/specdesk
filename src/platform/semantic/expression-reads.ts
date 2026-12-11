@@ -126,8 +126,11 @@ export type DecisionEvaluation =
 	| Readonly<{ status: 'failed'; code: string; message: string }>
 
 export type EvaluationView = Readonly<{
-	/** 給了 `scenario` 時：每一列的求值結果（和 validate 的一致性檢查同一份判斷，`examples-check.ts`）；例子表有 validate 的 error 時沒有 `rows`。 */
-	scenario?: Readonly<{ id: string; rows?: readonly ExampleRowResult[] }>
+	/**
+	 * 給了 `scenario` 時：每一列的求值結果（和 validate 的一致性檢查同一份判斷，`examples-check.ts`）。Scenario 沒有例子表、已刪除，或例子表有 validate 的
+	 * error 時沒有 `rows`，`unavailable` 和 `reason` 說明原因。
+	 */
+	scenario?: Readonly<{ id: string; rows?: readonly ExampleRowResult[]; unavailable?: 'noExamples' | 'deleted' | 'invalid'; reason?: string }>
 	results: readonly ((Readonly<{ name: string; kind: 'formula' | 'predicate'; id: string; rule: string }> & EvaluationValue) | (Readonly<{ name: string; kind: 'decisionTable'; id: string; rule: string }> & DecisionEvaluation))[]
 	comparisons?: readonly unknown[]
 	diagnostics: readonly Diagnostic[]
@@ -150,7 +153,7 @@ export async function evaluateInIndex(index: DerivedIndex, input: EvaluationInpu
 		const resource = isUuidV7(input.scenario) ? index.resources.find(item => item.kind === 'scenario' && item.id === input.scenario) : undefined
 		if (!resource) throw new SemanticReadError('semantic.invalid_query', `${input.scenario} is not a Scenario in this change set; give the Scenario's ID.`)
 		const rows = await exampleRowResults(resource.data, resource.deleted, indexExamplesContext(index))
-		scenario = { id: resource.id, ...(rows ? { rows } : {}) }
+		scenario = { id: resource.id, ...rows }
 	}
 	const view = await evaluateDefinitionsInIndex(index, { ...input, definitions: input.definitions ?? [], inputs: input.inputs ?? {} })
 	return scenario ? { scenario, ...view } : view
