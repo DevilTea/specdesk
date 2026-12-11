@@ -20,7 +20,8 @@ import { EXAMPLES_MAX_COLUMNS, EXAMPLES_MAX_ROWS, validateExamplesField } from '
 import { checkExamples } from '../src/platform/semantic/examples-check'
 import { evaluateInIndex } from '../src/platform/semantic/expression-reads'
 import { exportGherkin } from '../src/platform/semantic/gherkin'
-import { indexExamplesContext } from '../src/platform/semantic/index-contributors'
+import { exampleRowDependencies } from '../src/platform/semantic/expression-impact'
+import { indexExamplesContext, indexWorld } from '../src/platform/semantic/index-contributors'
 import type { LegacyLifecycleInput } from '../src/platform/semantic/lifecycle-import'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
@@ -953,6 +954,16 @@ describe('consistency details (review round 2: 4, 5, 10)', () => {
 		])
 		const infeasible = async (alias: string) => (await validate(engine)).filter(item => item.node === ids[alias] && item.code === 'example.infeasible').length
 		expect([await infeasible('tmp:f'), await infeasible('tmp:p'), await infeasible('tmp:state'), await infeasible('tmp:m')]).toEqual([1, 0, 1, 1])
+		// 公式欄的閉包要只讀列給的名詞：只給 items 的列沒給齊 big 的輸入（discounted 也讀 coupon），big 不在列的 `tables`，也不是這一列的依賴。
+		const tablesOf = async (alias: string) => (await readSemanticNodeById(engine, ids[alias]!)).view!.examples!.rows![0]!.tables.map(item => item.table)
+		expect(await tablesOf('tmp:f')).toContain('big')
+		expect(await tablesOf('tmp:p')).not.toContain('big')
+		const index = await indexOf(engine)
+		const world = indexWorld(index)
+		const dependencies = (alias: string) => exampleRowDependencies(examplesOf(index.resources.find(item => item.id === ids[alias])!.data) as unknown as Parameters<typeof exampleRowDependencies>[0], [world])
+		const big = world.decisionTableOf(ids['tmp:big']!)!.id
+		expect(dependencies('tmp:f')).toContain(big)
+		expect(dependencies('tmp:p')).not.toContain(big)
 		// 那條 Rule 刪除之後，它的表不算（實際上已刪除）。
 		await later([{ op: 'delete', id: ids['tmp:strict']! }], { [ids['tmp:strict']!]: await revisionOf(engine, 'rule', ids['tmp:strict']!) })
 		expect(await infeasible('tmp:m')).toBe(0)
@@ -989,24 +1000,107 @@ describe('consistency details (review round 2: 4, 5, 10)', () => {
 	})
 })
 
-describe('the final element IDs of one batch (review round 2: 7; 11 §2, D57, D352, D356)', () => {
-	it('refuses a row ID that another Scenario of the batch uses for a column, and a formula ID a row of the batch takes', async () => {
-		const { engine, ids, later } = await workspace([scenario({ title: 'A', examples: shippingExamples() }, 'tmp:a'), scenario({ title: 'B', examples: shippingExamples() }, 'tmp:b')])
-		const [a, b] = [ids['tmp:a']!, ids['tmp:b']!]
-		const revisions = async () => ({ [a]: await revisionOf(engine, 'scenario', a), [b]: await revisionOf(engine, 'scenario', b) })
-		const column = examplesOf(await stored(engine, 'scenario', a)).inputs[0]!.id as string
-		const update = (id: string, rows: readonly JsonObject[]) => ({ op: 'update' as const, id, data: { title: 'S', when: ['w'], then: ['t'], demonstrates: ['tmp:shipping'], examples: shippingExamples(rows) } })
-		const row = (extra: JsonObject = {}) => ({ source: 'requirement', values: { items: [], coupon: '0' }, expect: {}, ...extra })
-		const refused = await refusalOf(later([update(a, [row({ title: 'x' })]), update(b, [row({ id: column })])], await revisions()))
-		expect(refused.map(item => item.code)).toEqual(['semantic.element_id_duplicate', 'semantic.element_id_duplicate'])
-		expect(refused.map(item => item.path).sort()).toEqual(['/operations/0/data/examples/inputs/0/id', '/operations/1/data/examples/rows/0/id'])
-		// 公式和例子列：同一批裡 Rule 改寫公式、Scenario 帶走那個公式的 ID。
+describe('element IDs written in one batch follow their uniqueness scope (review rounds 2–3; 11 §2, D57, D352, D356)', () => {
+	const two = () => workspace([scenario({ title: 'A', examples: shippingExamples() }, 'tmp:a'), scenario({ title: 'B', examples: shippingExamples() }, 'tmp:b')])
+	const update = (id: string, rows: readonly JsonObject[], inputs?: readonly JsonObject[]) => ({ op: 'update' as const, id, data: { title: 'S', when: ['w'], then: ['t'], demonstrates: ['tmp:shipping'], examples: { ...shippingExamples(rows), ...(inputs ? { inputs: inputs as JsonObject[] } : {}) } } })
+	const row = (extra: JsonObject = {}) => ({ source: 'requirement', values: { items: [], coupon: '0' }, expect: {}, ...extra })
+	const duplicates = async (engine: FileNativePersistence) => (await validate(engine)).filter(item => item.code === 'semantic.element_id_duplicate').length
+
+	it('refuses a written row (Workspace scope) that another element uses, whether that element\'s resource is rewritten in the batch, only touched by it, or not in it', async () => {
+		for (const how of ['pending', 'touched', 'absent'] as const) {
+			const { engine, ids, later } = await two()
+			const [a, b] = [ids['tmp:a']!, ids['tmp:b']!]
+			const column = examplesOf(await stored(engine, 'scenario', a)).inputs[0]!.id as string
+			const operations: SemanticOperation[] = [update(b, [row({ id: column })])]
+			const revisions: Record<string, string> = { [b]: await revisionOf(engine, 'scenario', b) }
+			if (how !== 'absent') {
+				operations.unshift(how === 'pending' ? update(a, [row({ title: 'x' })]) : { op: 'relate', id: a, relation: 'demonstrates', add: [ids['tmp:edit']!] } as SemanticOperation)
+				revisions[a] = await revisionOf(engine, 'scenario', a)
+			}
+			const refused = await refusalOf(later(operations, revisions))
+			// 拒絕的是明寫的列，位置在寫它的操作；A 的欄是持有者範圍，不另外報。
+			expect(refused.map(item => item.path), how).toEqual([`/operations/${operations.length - 1}/data/examples/rows/0/id`])
+		}
+		// 公式（Workspace 範圍）和例子列：同一批裡 Rule 照讀到的 key 檢視原樣寫回（公式保留 ID），Scenario 明寫那個 ID。
+		const { engine, ids, later } = await two()
+		const b = ids['tmp:b']!
 		const rule = ids['tmp:shipping']!
 		const formulas = ((await stored(engine, 'rule', rule)).expression as JsonObject).formulas as Record<string, JsonObject>
 		const formulaId = Object.entries(formulas).find(([, item]) => item.key === 'shipping')![0]
-		// Rule 照讀到的 key 檢視原樣寫回（公式保留 ID），同一批的 Scenario 明寫那個 ID。
 		const keyView = (await readSemanticNodeById(engine, rule)).view!.node.data
-		const crossed = await refusalOf(later([{ op: 'update', id: rule, data: keyView as JsonObject }, update(b, [row({ id: formulaId })])], { ...await revisions(), [rule]: await revisionOf(engine, 'rule', rule) }))
-		expect(crossed.map(item => item.code)).toContain('semantic.element_id_duplicate')
+		const crossed = await refusalOf(later([{ op: 'update', id: rule, data: keyView as JsonObject }, update(b, [row({ id: formulaId })])], { [b]: await revisionOf(engine, 'scenario', b), [rule]: await revisionOf(engine, 'rule', rule) }))
+		expect(crossed.map(item => [item.code, item.path])).toEqual([['semantic.element_id_duplicate', '/operations/1/data/examples/rows/0/id']])
+		// 反過來：同一批裡 Scenario 改寫例子表、Rule 把公式的 ID 明寫成那個 Scenario 的欄 ID（公式是 Workspace 範圍，對照所有其他元素）。
+		const a = ids['tmp:a']!
+		const column = examplesOf(await stored(engine, 'scenario', a)).inputs[0]!.id as string
+		const renamed = structuredClone((await readSemanticNodeById(engine, rule)).view!.node.data) as JsonObject & { expression: { formulas: Record<string, JsonObject> } }
+		renamed.expression.formulas.shipping!.id = column
+		const formula = await refusalOf(later([update(a, [row({ title: 'kept' })]), { op: 'update', id: rule, data: renamed }], { [a]: await revisionOf(engine, 'scenario', a), [rule]: await revisionOf(engine, 'rule', rule) }))
+		expect(formula.map(item => [item.code, item.path])).toEqual([['semantic.element_id_duplicate', '/operations/1/data/expression/formulas/shipping']])
+	})
+
+	it('takes a holder-scope element (a column, a decision table rule) that another holder uses, whatever else the batch touches; validate reports it (20 §7)', async () => {
+		// E1、E2：B 的輸入欄用 A 的欄 ID；A 不在這一批、同一批只 relate A，或同一批也改寫 A 的例子表。
+		for (const touch of [false, 'relate', 'rewrite'] as const) {
+			const { engine, ids, later } = await two()
+			const [a, b] = [ids['tmp:a']!, ids['tmp:b']!]
+			const column = examplesOf(await stored(engine, 'scenario', a)).inputs[0]!.id as string
+			const operations: SemanticOperation[] = [update(b, [row()], [{ id: column, source: { noun: ids['tmp:items']! } }, { source: { noun: ids['tmp:coupon']! } }])]
+			const revisions: Record<string, string> = { [b]: await revisionOf(engine, 'scenario', b) }
+			if (touch) {
+				operations.unshift(touch === 'relate' ? { op: 'relate', id: a, relation: 'demonstrates', add: [ids['tmp:edit']!] } as SemanticOperation : update(a, [row({ title: 'kept' })], [{ id: column, source: { noun: ids['tmp:items']! } }, { source: { noun: ids['tmp:coupon']! } }]))
+				revisions[a] = await revisionOf(engine, 'scenario', a)
+			}
+			await later(operations, revisions)
+			expect(examplesOf(await stored(engine, 'scenario', b)).inputs[0]!.id).toBe(column)
+			expect(await duplicates(engine)).toBe(2)
+			// E4：之後把 A、B 照讀到的原樣一起寫回，結果相同（原本就有的 ID 不在寫入時拒絕）。
+			const asRead = async (id: string) => (await readSemanticNodeById(engine, id)).view!.node.data as JsonObject
+			await later([{ op: 'update', id: a, data: await asRead(a) }, { op: 'update', id: b, data: await asRead(b) }], { [a]: await revisionOf(engine, 'scenario', a), [b]: await revisionOf(engine, 'scenario', b) })
+			expect(await duplicates(engine)).toBe(2)
+		}
+		// E3：兩張決策表共用一個規則 ID；另一張表所在的 Rule 這一批有沒有被碰到（`move` 讓 rank 重新配發）都一樣。
+		const T2: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:t2', data: { parent: 'tmp:order', statement: 't2', decisionTable: { key: 't2', inputs: ['paymentMethod'], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'any', then: { ok: true } }] } } }
+		for (const touch of [false, true]) {
+			const { engine, ids, later } = await workspace([T2])
+			const [edit, t2] = [ids['tmp:edit']!, ids['tmp:t2']!]
+			const ruleId = ((await stored(engine, 'rule', edit)).decisionTable as JsonObject & { rules: JsonObject[] }).rules[0]!.id as string
+			const data = await stored(engine, 'rule', t2)
+			const table = structuredClone(data.decisionTable) as JsonObject & { rules: JsonObject[] }
+			table.rules[0]!.id = ruleId
+			const operations: SemanticOperation[] = [{ op: 'update', id: t2, data: { ...data, decisionTable: table } }]
+			const revisions: Record<string, string> = { [t2]: await revisionOf(engine, 'rule', t2) }
+			if (touch) {
+				operations.push({ op: 'move', id: edit, place: { first: true } } as SemanticOperation)
+				revisions[edit] = await revisionOf(engine, 'rule', edit)
+			}
+			await later(operations, revisions)
+			expect(await duplicates(engine)).toBe(2)
+		}
+	})
+
+	it('still refuses a duplicate inside one holder', async () => {
+		const { engine, ids, later } = await two()
+		const b = ids['tmp:b']!
+		const column = newId()
+		expect((await refusal(later([update(b, [row()], [{ id: column, source: { noun: ids['tmp:items']! } }, { id: column, source: { noun: ids['tmp:coupon']! } }])], { [b]: await revisionOf(engine, 'scenario', b) }))).map(item => item[0])).toContain('semantic.examples_invalid')
+	})
+
+	it('writes back elements that already hold a duplicate ID, alone or together, as read (E4; validate reports the duplicate)', async () => {
+		const { engine, root, ids, later } = await two()
+		const [a, b] = [ids['tmp:a']!, ids['tmp:b']!]
+		// 兩個變更集各自帶進同一個列 ID（只有 validate 擋）：直接在磁碟上把 A 的第一列 ID 寫進 B。
+		const shared = examplesOf(await stored(engine, 'scenario', a)).rows[0]!.id
+		const file = join(root, 'semantic', 'scenarios', `${b}.json`)
+		const data = JSON.parse(await readFile(file, 'utf8')) as JsonObject & { examples: { rows: JsonObject[] } }
+		data.examples.rows[0]!.id = shared
+		await writeFile(file, resourceJsonBytes(data))
+		clearDerivedIndexCache()
+		expect(await duplicates(engine)).toBe(2)
+		const asRead = async (id: string) => (await readSemanticNodeById(engine, id)).view!.node.data as JsonObject
+		await later([{ op: 'update', id: a, data: await asRead(a) }], { [a]: await revisionOf(engine, 'scenario', a) })
+		await later([{ op: 'update', id: a, data: await asRead(a) }, { op: 'update', id: b, data: await asRead(b) }], { [a]: await revisionOf(engine, 'scenario', a), [b]: await revisionOf(engine, 'scenario', b) })
+		expect(examplesOf(await stored(engine, 'scenario', b)).rows[0]!.id).toBe(shared)
+		expect(await duplicates(engine)).toBe(2)
 	})
 })
