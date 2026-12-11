@@ -61,6 +61,19 @@ const R0 = '01936b3e-7d2a-7c4e-8f00-0000000000c3'
 const R1 = '01936b3e-7d2a-7c4e-8f00-0000000000c4'
 
 const TOPIC = '01936b3e-7d2a-7c4e-8f00-0000000000c5'
+/** 帶例子表的 Scenario（W-03f）：名詞、Scenario、欄和兩列。 */
+const N0 = '01936b3e-7d2a-7c4e-8f00-0000000000c6'
+const S0 = '01936b3e-7d2a-7c4e-8f00-0000000000c7'
+const C0 = '01936b3e-7d2a-7c4e-8f00-0000000000c8'
+const ROW0 = '01936b3e-7d2a-7c4e-8f00-0000000000c9'
+const ROW1 = '01936b3e-7d2a-7c4e-8f00-0000000000ca'
+
+async function seedExamples(workspace: string): Promise<void> {
+	await mkdir(join(workspace, 'semantic', 'nouns'), { recursive: true })
+	await mkdir(join(workspace, 'semantic', 'scenarios'), { recursive: true })
+	await writeFile(join(workspace, 'semantic', 'nouns', `${N0}.json`), resourceJsonBytes({ id: N0, key: 'favoriteCount', title: '收藏數', definition: [{ text: '收藏的專案數。' }], type: { type: 'integer', min: '0' } }))
+	await writeFile(join(workspace, 'semantic', 'scenarios', `${S0}.json`), resourceJsonBytes({ id: S0, title: '收藏', given: [], when: [{ text: [{ text: '收藏' }] }], then: [{ text: [{ text: '收藏成功' }] }], demonstrates: [R0], examples: { inputs: [{ id: C0, source: { noun: N0 } }], expects: [], rows: [{ id: ROW0, source: 'requirement', values: { [C0]: '1' }, expect: {} }, { id: ROW1, source: 'requirement', values: { [C0]: '49' }, expect: {} }] } }))
+}
 
 async function seed(workspace: string): Promise<void> {
 	await mkdir(join(workspace, 'topics'), { recursive: true })
@@ -131,13 +144,14 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 	 * 走完 G0 的專案（遠端有一個 Feature，Rule R0、R1），接起和伺服器 runtime 一樣的變更集、merge、留言串、歸檔的讀取和定期歸檔。`clock` 是
 	 * 留言串的資料、服務和歸檔共用的時間（測試把它往後撥，跳過等待時間）。
 	 */
-	async function harness(options: Readonly<{ settings?: Readonly<Record<string, unknown>>; archiver?: Partial<ReviewArchiverOptions>; serviceLagMs?: number; onList?: (projectId: string, tree: string) => void; mergeBeforePush?: (changeSetId: string, attempt: number) => Promise<void> }> = {}) {
+	async function harness(options: Readonly<{ examples?: boolean; settings?: Readonly<Record<string, unknown>>; archiver?: Partial<ReviewArchiverOptions>; serviceLagMs?: number; onList?: (projectId: string, tree: string) => void; mergeBeforePush?: (changeSetId: string, attempt: number) => Promise<void> }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
 		const remote = await createBareRepository({ prepare: async (workTree) => {
 			await writeCurrentWorkspace(join(workTree, '.specdesk'), options.settings ?? {})
 			await seed(join(workTree, '.specdesk'))
+			if (options.examples) await seedExamples(join(workTree, '.specdesk'))
 		} })
 		cleanups.push(remote.dispose)
 		const g0 = await createG0Project({ projects, repositories }, { dataDirectory: home, adminAccountId: admin.accountId, remote })
@@ -260,8 +274,8 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 			return { kind: 'account', accountId: owner.accountId, via: { tokenId: created.token.id, projectId: g0.projectId, permissions } }
 		}
 		/** 在 main 上對 Rule 開一個留言串、由 PM resolve（`decision` 一起記錄）。 */
-		const resolvedThread = async (opener: Account, pm: Account, input: Readonly<{ node?: string; body?: string; decision?: string }> = {}) => {
-			const opened = await reviews.open(g0.projectId, { anchor: { node: input.node ?? R0 }, at: { branch: 'main' }, body: input.body ?? '上限要再確認' }, opener)
+		const resolvedThread = async (opener: Account, pm: Account, input: Readonly<{ node?: string; row?: string; body?: string; decision?: string }> = {}) => {
+			const opened = await reviews.open(g0.projectId, { anchor: { node: input.node ?? R0, ...(input.row === undefined ? {} : { row: input.row }) }, at: { branch: 'main' }, body: input.body ?? '上限要再確認' }, opener)
 			const resolved = await reviews.resolve(g0.projectId, opened.thread.id, { at: { branch: 'main' }, ...(input.decision !== undefined ? { decision: input.decision } : {}) }, pm)
 			return { opened, resolved, id: opened.thread.id }
 		}
@@ -452,6 +466,21 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 			cursor = page.nextCursor
 		} while (cursor)
 		expect(seen).toEqual([first.id, second.id, third.thread.id])
+	})
+
+	// W-03f（27 §3〔共識：D357〕〔推得：D155、D329、D357〕）：已經歸檔的留言串照同樣的錨點篩選：給了列只列那一列；只給 Scenario 時是這個節點的留言串，
+	// 包括它的列上的（和資料庫那一邊相同，platform-projects-reviews.test.ts）。
+	it('filters archived threads anchored on rows of a Scenario\'s examples table the same way as the database (W-03f, D357)', async () => {
+		const h = await harness({ examples: true })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const onRow = await h.resolvedThread(writer, pm, { node: S0, row: ROW0 })
+		const onOther = await h.resolvedThread(writer, pm, { node: S0, row: ROW1 })
+		const onScenario = await h.resolvedThread(writer, pm, { node: S0 })
+		h.clock.now += 25 * HOUR
+		expect([...(await h.archiver.runProject(h.projectId)).archivedThreads].sort()).toEqual([onRow.id, onOther.id, onScenario.id].sort())
+		expect((await h.reviews.list(h.projectId, writer, { anchor: { node: S0, row: ROW0 } })).threads.map(thread => [thread.id, thread.archive.state])).toEqual([[onRow.id, 'archived']])
+		expect((await h.reviews.list(h.projectId, writer, { anchor: { node: S0 } })).threads.map(thread => thread.id).sort()).toEqual([onRow.id, onOther.id, onScenario.id].sort())
 	})
 
 	it('splits a batch over the size limit into several commits, each signed, with thread.json after its messages (acceptance; D74, D99)', async () => {
