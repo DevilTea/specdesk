@@ -701,12 +701,11 @@ function tableIndex(world: ExpressionWorld): TableIndex {
 			if (!isRecord(guard) || typeof guard.event !== 'string' || typeof guard.output !== 'string' || !Array.isArray(guard.values)) continue
 			const output = Array.isArray(table.table.outputs) ? table.table.outputs.find(item => isRecord(item) && item.id === guard.output) : undefined
 			const entry: GuardEntry = { table, guard: { output: guard.output, values: guard.values as StoredValue[] }, output: isRecord(output) && typeof output.key === 'string' ? output.key : guard.output }
-			for (const anchor of anchors) {
-				if (anchor.kind !== 'condition' || anchor.event !== guard.event || typeof anchor.lifecycleId !== 'string') continue
-				const key = guardKey(anchor.lifecycleId, guard.event)
-				const list = guards.get(key) ?? []
-				if (!list.some(item => item.table === table && item.guard.output === entry.guard.output)) list.push(entry)
-				guards.set(key, list)
+			// 一個 guard 在每份 Lifecycle 上算一次：同一個事件的 condition 錨點可能不只一個（例如 member 路徑不同），依 Lifecycle 收成集合。
+			const lifecycles = new Set(anchors.filter(anchor => anchor.kind === 'condition' && anchor.event === guard.event && typeof anchor.lifecycleId === 'string').map(anchor => anchor.lifecycleId as string))
+			for (const lifecycleId of lifecycles) {
+				const key = guardKey(lifecycleId, guard.event)
+				guards.set(key, [...(guards.get(key) ?? []), entry])
 			}
 		}
 	}

@@ -975,38 +975,51 @@ class Batch {
 	}
 
 	/**
-	 * 整批的最終元素 ID（11 §2〔推得：D57、D352、D356〕：公式、Predicate、決策表、例子表的元素 ID 的唯一範圍是整個 Workspace）：各個轉換只對照磁碟上的資源和
-	 * 自己那一種的這一批內容（`takenIds` 不看這一批改寫中的元素），所以換好之後，這一批改寫的公式、決策表、例子表的元素再和這一批所有資源的元素對照一次。
-	 * 同一個 ID 出現在兩個資源、而且至少一邊是這一批改寫的，每一處都拒絕，不取決於操作的順序。同一個資源裡的重複由那個資源的檢查報。
+	 * 整批的最終元素 ID（11 §2「其他帶 ID 的內嵌元素」〔推得：D57、D352、D356〕）：寫入時從明寫的元素看——Workspace 範圍的元素（公式、Predicate、決策表和它的
+	 * 輸出、例子列）新帶進來的 ID 要和所有其他元素對照；持有者範圍的元素（名詞的欄位和 enum 值、決策表的輸入欄、規則、不可能的組合、例子表的欄、作者撰寫的性質）
+	 * 只對照同一個持有者，由那個資源自己的檢查做；跨檔案的重複由 validate 報（20 §7）。
+	 *
+	 * 各個轉換用 `takenIds` 對照磁碟上的資源和這一批沒有改寫那一種內容的資源，但看不到這一批正在改寫的公式、決策表和例子表（`takenIds` 跳過它們）。這裡補上那一塊：
+	 * 這一批改寫的資源裡新帶進來的 Workspace 範圍元素（寫入前那個資源沒有這個 ID），和這一批其他改寫的資源（換好之後的內容）以及同一個資源的其他元素對照。兩者
+	 * 合起來涵蓋所有其他元素，結果和這一批還碰到哪些資源無關；原本就有的 ID（照讀到的原樣寫回）不在寫入時拒絕，由 validate 報。
 	 */
 	private checkBatchElementIds(): void {
 		const pending = new Set([...this.pendingExpressions.keys(), ...this.pendingTables.keys(), ...[...this.pendingExamples].filter(([, item]) => item.hasExamples).map(([id]) => id)])
 		if (pending.size === 0) return
-		const byId = new Map<string, { resource: string; kind: string; path: string }[]>()
-		const add = (resource: string, kind: string, id: string, path: string) => byId.set(id, [...(byId.get(id) ?? []), { resource, kind, path }])
-		for (const working of this.resources.values()) {
-			if (working.deleted) continue
-			const data = working.data
-			if (working.kind === 'rule') {
-				for (const definition of ruleDefinitions(data.expression)) add(working.id, definition.kind, definition.id, definition.path)
-				for (const value of inlineEnumValues(data.expression)) add(working.id, 'enum value', value.id, value.path)
-				for (const element of decisionTableElements(data.decisionTable)) add(working.id, element.kind, element.id, `/decisionTable${element.path}`)
+		type Element = Readonly<{ resource: string; kind: string; id: string; path: string; workspace: boolean }>
+		const elementsOf = (kind: string, resource: string, data: JsonObject | undefined): Element[] => {
+			if (!data) return []
+			const found: Element[] = []
+			if (kind === 'rule') {
+				for (const definition of ruleDefinitions(data.expression)) found.push({ resource, kind: definition.kind, id: definition.id, path: definition.path, workspace: true })
+				for (const value of inlineEnumValues(data.expression)) found.push({ resource, kind: 'enum value', id: value.id, path: value.path, workspace: false })
+				for (const element of decisionTableElements(data.decisionTable)) found.push({ resource, kind: element.kind, id: element.id, path: `/decisionTable${element.path}`, workspace: element.kind === 'decisionTable' || element.kind === 'decisionTableOutput' })
 			}
-			else if (working.kind === 'scenario') for (const element of examplesElements(data[EXAMPLES_FIELD])) add(working.id, element.kind === 'exampleRow' ? 'row' : 'column', element.id, `${element.path}/id`)
-			else if (working.kind === 'noun') for (const element of nounTypeElements(data.type)) add(working.id, element.kind === 'field' ? 'field' : 'enum value', element.id, `${element.path}/id`)
+			else if (kind === 'scenario') {
+				for (const element of examplesElements(data[EXAMPLES_FIELD])) found.push({ resource, kind: element.kind === 'exampleRow' ? 'row' : 'column', id: element.id, path: `${element.path}/id`, workspace: element.kind === 'exampleRow' })
+			}
+			return found
 		}
+		const all: Element[] = []
+		for (const id of pending) {
+			const working = this.resources.get(id)
+			if (working && !working.deleted) all.push(...elementsOf(working.kind, id, working.data))
+		}
+		const byId = new Map<string, Element[]>()
+		for (const element of all) byId.set(element.id, [...(byId.get(element.id) ?? []), element])
 		const issues: Diagnostic[] = []
-		for (const [id, entries] of byId) {
-			const resources = new Set(entries.map(entry => entry.resource))
-			if (resources.size < 2 || !entries.some(entry => pending.has(entry.resource))) continue
-			for (const entry of entries) {
-				const working = this.resources.get(entry.resource)!
-				const others = entries.filter(other => other.resource !== entry.resource).map(other => `the ${other.kind} of the ${this.resources.get(other.resource)!.kind} ${other.resource}`)
-				const path = working.lastFull ? `/operations/${working.lastFull.index}/data${working.lastFull.mapPath(entry.path)}` : `/operations/${working.touched.at(-1) ?? 0}`
-				issues.push({ code: 'semantic.element_id_duplicate', path, message: `${id} is also the ID of ${[...new Set(others)].join(', ')} after this batch; an element ID belongs to one element in the Workspace (11 §2, 20 §7). Leave it in one place and give the other a new ID (leave its id out).` })
-			}
+		for (const element of all) {
+			if (!element.workspace) continue
+			const working = this.resources.get(element.resource)!
+			// 寫入前這個資源就有的 ID 不是新帶進來的（D352、D356：在持有它的地方找得到）。
+			if (elementsOf(working.kind, working.id, working.base?.data).some(before => before.id === element.id)) continue
+			const others = (byId.get(element.id) ?? []).filter(other => other !== element)
+			if (others.length === 0) continue
+			const named = others.map(other => other.resource === element.resource ? `the ${other.kind} at ${other.path} of this ${working.kind}` : `the ${other.kind} of the ${this.resources.get(other.resource)!.kind} ${other.resource}`)
+			const path = working.lastFull ? `/operations/${working.lastFull.index}/data${working.lastFull.mapPath(element.path)}` : `/operations/${working.touched.at(-1) ?? 0}`
+			issues.push({ code: 'semantic.element_id_duplicate', path, message: `${element.id} is also the ID of ${[...new Set(named)].join(', ')} after this batch; a ${element.kind}'s ID is unique in the Workspace, so a written id must be one this ${working.kind} already holds or one nothing else uses (11 §2, D352, D356). Leave the id out to get a new one.` })
 		}
-		if (issues.length > 0) throw invalidNode('Two resources of the batch would hold the same element ID; nothing was written.', issues)
+		if (issues.length > 0) throw invalidNode('An element ID written in the batch is already used by another element of the batch; nothing was written.', issues)
 	}
 
 	private async resolveRuleContent(): Promise<void> {

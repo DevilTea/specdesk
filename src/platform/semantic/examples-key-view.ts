@@ -63,7 +63,7 @@ function modelOf(lifecycles: ExampleLifecycleLookup, id: string): LifecycleModel
  */
 export function convertExamples(pending: readonly PendingExamples[], world: ExpressionWorld, lifecycles: ExampleLifecycleLookup, newId: () => string, taken: TakenIds = () => undefined): readonly ExamplesConversion[] {
 	/** 每個 Scenario 換好之後的列 ID 和位置（整批換完再一起檢查，結果不取決於操作的順序）。 */
-	const finalRows: { scenario: string; id: string; path: string; issues: Diagnostic[] }[] = []
+	const finalRows: { scenario: string; id: string; path: string; issues: Diagnostic[]; fresh: boolean }[] = []
 	const conversions = pending.map((item): ExamplesConversion => {
 		const issues: Diagnostic[] = []
 		const unresolved = (path: string, message: string) => issues.push({ code: UNRESOLVED, path, message })
@@ -277,7 +277,7 @@ export function convertExamples(pending: readonly PendingExamples[], world: Expr
 						if (kept !== undefined) keptByTitle.add(kept)
 					}
 				}
-				if (typeof id === 'string' && isUuidV7(id)) finalRows.push({ scenario: item.scenario, id, path: raw.id !== undefined ? jsonPointer(path, 'id') : path, issues })
+				if (typeof id === 'string' && isUuidV7(id)) finalRows.push({ scenario: item.scenario, id, path: raw.id !== undefined ? jsonPointer(path, 'id') : path, issues, fresh: !ownRowIds.has(id) })
 				const row: Record<string, unknown> = { ...raw, id }
 				if (Object.hasOwn(raw, 'values')) row.values = cells(raw.values, jsonPointer(path, 'values'), 'inputs')
 				if (Object.hasOwn(raw, 'expect')) row.expect = cells(raw.expect, jsonPointer(path, 'expect'), 'expects')
@@ -304,7 +304,8 @@ export function convertExamples(pending: readonly PendingExamples[], world: Expr
 	for (const entry of finalRows) byId.set(entry.id, [...(byId.get(entry.id) ?? []), entry])
 	for (const [id, entries] of byId) {
 		const scenarios = new Set(entries.map(entry => entry.scenario))
-		if (scenarios.size < 2) continue
+		// 只在有一邊是新帶進來的 ID 時拒絕（11 §2：在持有它的地方找不到才對照）；兩邊都是原本就有的（照讀到的原樣寫回既有的重複）由 validate 報。
+		if (scenarios.size < 2 || !entries.some(entry => entry.fresh)) continue
 		for (const entry of entries) {
 			const others = [...scenarios].filter(scenario => scenario !== entry.scenario)
 			entry.issues.push({ code: EXAMPLES_INVALID, path: entry.path, message: `${id} is also the ID of a row of the Scenario ${others.join(', ')} after this batch; a row's ID is unique in the Workspace, so two Scenarios cannot both hold it (D356). Leave it in one of them.` })
