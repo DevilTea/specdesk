@@ -340,7 +340,7 @@ describe('the consistency check of rows (W-03f acceptance 4, 6; 11 §7.4, D312, 
 		const expects = ['freeShipping', 'paymentDecision.allowed', 'tier.level', 'strict.ok', 'net', 'canEdit.editable']
 		const { engine, ids } = await workspace([
 			{ op: 'create', kind: 'rule', alias: 'tmp:tiers', data: { parent: 'tmp:order', statement: '只有信用卡有等級。', decisionTable: { key: 'tier', inputs: ['paymentMethod'], outputs: [{ key: 'level', type: { type: 'integer' } }], hitPolicy: 'unique', rules: [{ key: 'card', when: { paymentMethod: 'card' }, then: { level: '1' } }] } } },
-			{ op: 'create', kind: 'rule', alias: 'tmp:strict', data: { parent: 'tmp:order', statement: '貨到付款不可能。', decisionTable: { key: 'strict', inputs: ['paymentMethod'], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'card', when: { paymentMethod: 'card' }, then: { ok: true } }], infeasible: [{ when: { paymentMethod: 'cashOnDelivery' }, why: '不收貨到付款。' }] } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:strict', data: { parent: 'tmp:order', statement: '貨到付款不可能。', decisionTable: { key: 'strict', inputs: ['paymentMethod'], outputs: [{ key: 'ok', type: { type: 'boolean' } }, { key: 'manual', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'card', when: { paymentMethod: 'card' }, then: { ok: true, manual: false } }], infeasible: [{ when: { paymentMethod: 'cashOnDelivery' }, why: '不收貨到付款。' }] } } },
 			{ op: 'create', kind: 'rule', alias: 'tmp:net', data: { parent: 'tmp:order', statement: '淨額是折價券減 100，不能是負的。', expression: { formulas: { net: { type: { type: 'money', currency: 'TWD', scale: 0, min: '0' }, expression: { op: 'sub', args: [{ noun: 'coupon' }, { literal: { type: 'money', currency: 'TWD', value: '100' } }] } } } } } },
 			scenario({ examples: {
 				inputs: ['items', 'coupon', 'paymentMethod', 'paymentAmount'],
@@ -722,5 +722,57 @@ describe('key views, display name clashes and the remaining validate codes (revi
 		expect(error?.code).toBe('gherkin.invalid_source')
 		expect(error?.diagnostics[0]!.message).toContain('example data')
 		expect(error?.diagnostics[0]!.message).not.toContain('this step has a line break')
+	})
+})
+
+// ---- owner 的決定 D379–D381 ----
+
+describe('rows in infeasible combinations and guards missing inputs (D379, D380, D381)', () => {
+	const tables: readonly SemanticOperation[] = [
+		{ op: 'create', kind: 'rule', alias: 'tmp:strict', data: { parent: 'tmp:order', statement: '貨到付款不可能。', decisionTable: { key: 'strict', inputs: ['paymentMethod'], outputs: [{ key: 'ok', type: { type: 'boolean' } }, { key: 'manual', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'card', when: { paymentMethod: 'card' }, then: { ok: true, manual: false } }], infeasible: [{ when: { paymentMethod: 'cashOnDelivery' }, why: '不收貨到付款。' }] } } },
+		{ op: 'create', kind: 'rule', alias: 'tmp:pair', data: { parent: 'tmp:order', statement: '有折價券時不能貨到付款。', decisionTable: { key: 'pair', inputs: ['paymentMethod', 'coupon'], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'any', then: { ok: true } }], infeasible: [{ when: { paymentMethod: 'cashOnDelivery', coupon: { gt: '0' } }, why: '折價券只給信用卡。' }] } } },
+		{ op: 'create', kind: 'rule', alias: 'tmp:draftCod', data: { parent: 'tmp:order', statement: '草稿不能選貨到付款。', decisionTable: { key: 'draftCod', inputs: [{ lifecycleId: 'tmp:payment' }, 'paymentMethod'], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'any', then: { ok: true } }], infeasible: [{ when: { payment: 'draft', paymentMethod: 'cashOnDelivery' }, why: '草稿階段還沒選付款方式。' }] } } },
+	]
+
+	it('reports a row whose inputs fall in an infeasible combination as a known contradiction with the source hint (D379)', async () => {
+		const { engine, ids } = await workspace([...tables, scenario({ examples: { inputs: ['paymentMethod'], expects: ['strict.ok'], rows: [{ source: 'requirement', values: { paymentMethod: 'cashOnDelivery' }, expect: { 'strict.ok': true } }] } })])
+		const found = (await validate(engine)).filter(item => item.node === ids['tmp:s'] && item.code === 'example.infeasible')
+		expect(found.map(item => [item.level, item.kind])).toEqual([['advisory', 'knownContradiction']])
+		expect(found[0]!.example).toMatchObject({ source: 'requirement', hint: expect.stringContaining('check the formula or the requirement first') })
+		// 已知矛盾不擋 merge（D265）。
+		expect(blocksMerge(found)).toEqual([])
+	})
+
+	it('checks every table whose inputs a row gives, without an expected column or a guard; not the tables it gives only some inputs of; once per row and table (D380)', async () => {
+		const { engine, ids } = await workspace([...tables,
+			scenario({ title: '只有付款方式', examples: { inputs: ['paymentMethod'], expects: [], rows: [{ source: 'requirement', values: { paymentMethod: 'card' }, expect: {} }, { source: 'derived', values: { paymentMethod: 'cashOnDelivery' }, expect: {} }] } }),
+			scenario({ title: '有預期', examples: { inputs: ['paymentMethod'], expects: ['strict.ok', 'strict.manual'], rows: [{ source: 'requirement', values: { paymentMethod: 'cashOnDelivery' }, expect: { 'strict.ok': true, 'strict.manual': false } }] } }, 'tmp:e'),
+			scenario({ title: '路徑', eventPath: { lifecycleId: 'tmp:payment', events: ['submit'] }, examples: { inputs: ['paymentMethod'], expects: [], rows: [{ source: 'requirement', values: { paymentMethod: 'cashOnDelivery' }, expect: {} }] } }, 'tmp:p'),
+		])
+		const diagnostics = await validate(engine)
+		const infeasible = (alias: string) => diagnostics.filter(item => item.node === ids[alias] && item.code === 'example.infeasible').map(item => [item.path, item.example?.table])
+		const table = async (alias: string) => ((await stored(engine, 'rule', ids[alias]!)).decisionTable as { id: string }).id
+		const strict = await table('tmp:strict')
+		// 沒有預期欄也沒有 guard：給齊輸入的 strict 報出；pair 只給了付款方式，不報；draftCod 要 Lifecycle 的狀態，這個 Scenario 沒有。
+		expect(infeasible('tmp:s')).toEqual([['/examples/rows/1', strict]])
+		// 有預期欄：同一張表的兩個預期欄和給齊輸入的檢查合起來只報一次，報在第一個預期欄。
+		const expected = examplesOf(await stored(engine, 'scenario', ids['tmp:e']!)).expects[0]!.id
+		expect(infeasible('tmp:e')).toEqual([[`/examples/rows/0/expect/${expected}`, strict]])
+		// Lifecycle 欄來自 eventPath 經過的快照：draft（走 submit 之前）× 貨到付款落在不可能的組合。
+		expect(infeasible('tmp:p').map(item => item[1]).sort()).toEqual([await table('tmp:draftCod'), strict].sort())
+	})
+
+	it('merges a guard whose table the rows do not give the inputs of into one unfinished diagnostic per event, listing rows and inputs; rows that give them are checked as usual (D381)', async () => {
+		const { engine, ids } = await workspace([
+			scenario({ title: '缺金額', eventPath: { lifecycleId: 'tmp:payment', events: ['submit', 'paymentAccepted'] }, examples: { inputs: ['paymentMethod'], expects: [], rows: [{ source: 'requirement', values: { paymentMethod: 'card' }, expect: {} }, { source: 'requirement', values: { paymentMethod: 'cashOnDelivery' }, expect: {} }] } }),
+			scenario({ title: '齊全', eventPath: { lifecycleId: 'tmp:payment', events: ['submit', 'paymentAccepted'] }, examples: { inputs: ['paymentMethod', 'paymentAmount'], expects: [], rows: [{ source: 'requirement', values: { paymentMethod: 'cashOnDelivery', paymentAmount: '30000' }, expect: {} }] } }, 'tmp:full'),
+		])
+		const diagnostics = await validate(engine)
+		const rows = examplesOf(await stored(engine, 'scenario', ids['tmp:s']!)).rows.map(row => row.id)
+		const missing = diagnostics.filter(item => item.node === ids['tmp:s'] && item.code.startsWith('example.'))
+		expect(missing.map(item => [item.kind, item.code, item.path])).toEqual([['unfinished', 'example.not_evaluable', '/eventPath/events/1']])
+		expect(missing[0]!.example).toMatchObject({ rows, layer: 'lifecycle' })
+		expect(missing[0]!.message).toContain('paymentAmount')
+		expect(brief(diagnostics.filter(item => item.node === ids['tmp:full']))).toEqual([['advisory', 'knownContradiction', 'example.mismatch', '/examples/rows/0']])
 	})
 })
