@@ -427,15 +427,21 @@ describe('review fixes (W-03g1 review round 1)', () => {
 	]
 	const STATE = ['items', 'coupon', { lifecycleId: 'tmp:payment' }]
 
-	// 三條路徑：求錨點的 Predicate、預期欄就是那個公式、預期欄是讀它的 Predicate（失敗的是 Predicate，超出範圍的是公式）。
-	for (const via of ['invariant', 'expect', 'expect a dependent'] as const) {
+	/** 決策表的欄讀 P（P 讀 capped）：求欄的值時超出範圍的是 capped。 */
+	const CAP_TABLE: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:capTable', data: { parent: 'tmp:order', statement: '依 P 決定。',
+		decisionTable: { key: 'capDecision', inputs: ['pAwaiting'], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'unique',
+			rules: [{ key: 'yes', when: { pAwaiting: true }, then: { ok: true } }, { key: 'no', when: { pAwaiting: false }, then: { ok: false } }] } } }
+
+	// 四條路徑：求錨點的 Predicate、預期欄就是那個公式、預期欄是讀它的 Predicate、決策表的欄讀它（失敗的是 Predicate 或欄，超出範圍的是公式）。
+	for (const via of ['invariant', 'expect', 'expect a dependent', 'decision table column'] as const) {
 		it(`records an out-of-range result on the formula that is out of range, whichever way it is found (via ${via}; D314, D355 point 3)`, async () => {
 			const b = {
 				'invariant': scenario('tmp:b', { examples: { inputs: STATE, expects: [], rows: [row({ items: [item('2000')], coupon: '0', payment: 'awaitingPayment' })] } }),
 				'expect': scenario('tmp:b', { demonstrates: ['tmp:cap'], examples: { inputs: ['items'], expects: ['capped'], rows: [row({ items: [item('2000')] }, { capped: '2000' })] } }),
 				'expect a dependent': scenario('tmp:b', { examples: { inputs: ['items', 'coupon'], expects: ['pAwaiting'], rows: [row({ items: [item('2000')], coupon: '0' }, { pAwaiting: true })] } }),
+				'decision table column': scenario('tmp:b', { examples: { inputs: ['items', 'coupon'], expects: ['capDecision.ok'], rows: [row({ items: [item('2000')], coupon: '0' }, { 'capDecision.ok': true })] } }),
 			}[via]
-			const { engine, ids } = await workspace([...CAPPED,
+			const { engine, ids } = await workspace([...CAPPED, ...(via === 'decision table column' ? [CAP_TABLE] : []),
 				scenario('tmp:a', { examples: { inputs: STATE, expects: [], rows: [row({ items: [item('500')], coupon: '0', payment: 'awaitingPayment' }), row({ items: [item('500')], coupon: '0', payment: 'paid' })] } }),
 				b])
 			const capped = Object.keys(((await stored(engine, 'rule', ids['tmp:cap']!)).expression as { formulas: JsonObject }).formulas)[0]!
@@ -527,6 +533,16 @@ describe('review fixes (W-03g1 review round 1)', () => {
 			expect(brief(await validate(engine))).toEqual([['advisory', 'knownContradiction', 'example.invariant_violated', '/examples/rows/0']])
 			expect(rowOf(await coverageOf(engine), ids['tmp:invariant']!).lifecycle[0]!.status).toBe('predicate_violated')
 		})
+	})
+
+	it('takes a state column of the Lifecycle as a position for an event anchor, so a demonstrating row with it does not come in by demonstrates (derived from D327, D354, D355)', async () => {
+		const { engine, ids } = await workspace([
+			couponRule([{ lifecycleId: 'tmp:payment', event: 'paymentAccepted', kind: 'invariant', predicate: 'couponWithinSubtotal' }]),
+			// 只有 payment 的狀態欄、demonstrates 這條 Rule，Predicate 不成立：不在範圍裡，不報矛盾。
+			scenario('tmp:col', { demonstrates: ['tmp:invariant'], examples: { inputs: STATE, expects: [], rows: [row({ items: [item('100')], coupon: '500', payment: 'paid' })] } }),
+		])
+		expect(brief(await validate(engine))).toEqual([])
+		expect(rowOf(await coverageOf(engine), ids['tmp:invariant']!).lifecycle[0]!.status).toBe('examples_empty')
 	})
 
 	it('counts the initial state an eventPath starts from', async () => {

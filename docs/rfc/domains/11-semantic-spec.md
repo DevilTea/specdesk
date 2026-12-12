@@ -288,6 +288,7 @@
       - 範圍是空的時（依位置進來的列都被排除，又沒有依 `demonstrates` 進來的列），和沒有列一樣：D327 要求至少一列，依據不成立，算未完成（作者還沒寫完，D276）〔推得：D276、D327、D355〕。
         - 實作上，範圍是空的未完成和邊界覆蓋的資訊要看整個 Workspace 的例子列，放在覆蓋的結果裡，不在只看幾個資源也要得到相同結果的 validate 裡；G2 的 `readiness` 要把覆蓋結果的這些診斷併進來。
       - **合成的位置以錨點所在的 member 判斷**〔推得：D327、D354〕：狀態錨點只有同一個 member 路徑的狀態欄（或那份 Lifecycle 的 `eventPath`）算在錨定處有位置；合成裡別的 member 的狀態欄不說明這個 member 在哪裡，`demonstrates` 這條 Rule 的列照 D327 依 `demonstrates` 進來。
+        - 事件錨點〔推得：D327、D354、D355〕：那份 Lifecycle 的狀態欄就是在那份 Lifecycle 上有位置（D355 第 1 點「用狀態欄的列落在它寫的狀態」），照 D327 的字面不算「在那份 Lifecycle 上沒有位置的列」，所以不依 `demonstrates` 進來；狀態欄的列也沒有經過事件，不落在事件錨點上。例子：錨點在 `paymentAccepted`，Scenario 只有 payment 的狀態欄、`demonstrates` 這條 Rule，這些列不在範圍裡。
       - **預算用完時**〔推得：D276〕：一次計算共用的求值預算在檢查完全部例子列之前用完，「沒有已知矛盾」沒有查完，連到 Predicate 的錨點算檢查沒有完成，不算依據；範圍裡有列沒檢查完也一樣。
       - **D279 的第三個條件照字面**〔推得：D312〕：D312 第 4 點換掉的是第二個條件（Lifecycle 的檢查有完成），所以 Lifecycle 的檢查沒有完成時，第三個條件只看已經得到的必要 assertion FAIL。
       - **Predicate 已軟刪除**〔共識：D384〕：錨點連到的 Predicate 所在的 Rule 實際上已軟刪除時（validate 只警告），這個錨點不算驗證依據，也不拿例子列檢查它；覆蓋格標明依據的 Predicate 已刪除，復原後自動回來。比照所在的 Lifecycle 已軟刪除。

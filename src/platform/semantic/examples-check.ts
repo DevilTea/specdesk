@@ -793,7 +793,7 @@ export function invariantRowScope(data: JsonObject, lifecycles: ExampleLifecycle
  *   任何錨定處（重放本身另有診斷）。每一列共用同一條路徑。
  * - 狀態欄：列寫的狀態，對照同一份 Lifecycle、同一個 member 路徑上的狀態錨點。
  * - `demonstrates`：Scenario `demonstrates` 的 Rule 的錨點裡，Scenario 在錨定處沒有位置的〔推得：D327、D354〕：沒有那份 Lifecycle 的 `eventPath`，而且狀態錨點
- *   沒有同一個 member 路徑的狀態欄（合成裡別的 member 的狀態欄不說明這個 member 在哪裡）、事件錨點沒有那份 Lifecycle 的任何狀態欄。
+ *   沒有同一個 member 路徑的狀態欄（合成裡別的 member 的狀態欄不說明這個 member 在哪裡）、事件錨點沒有那份 Lifecycle 的任何狀態欄（有狀態欄就是在那份 Lifecycle 上有位置，〔推得：D327、D354、D355〕）。
  * 每個 Scenario 算一次，每一列只另外查狀態欄；沒有給 `invariants` 時每一列都是空的。
  */
 function scopeOfInvariants(data: JsonObject, eventPath: EventPath | undefined, pathModel: LifecycleModel | undefined, states: readonly StateInput[], invariants: InvariantAnchorIndex | undefined): (row: StoredExamples['rows'][number]) => readonly InvariantScopeEntry[] {
