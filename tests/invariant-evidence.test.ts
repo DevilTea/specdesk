@@ -755,3 +755,40 @@ describe('W-03g1 review round 2', () => {
 		expect(rowOf(report, ids['tmp:text']!).scenarios[0]!.examplesMark).toBeDefined()
 	})
 })
+
+describe('W-03g1 review round 3', () => {
+	it('does not count a Predicate the row could not compute as computed for the evidence level (D265)', async () => {
+		const { engine, ids } = await workspace([
+			couponRule(),
+			// 列落在 awaitingPayment，但沒給 coupon：錨點的 Predicate 求不出（只是資訊），列只算了小計。
+			scenario('tmp:s', { demonstrates: ['tmp:invariant'], examples: { inputs: ['items', { lifecycleId: 'tmp:payment' }], expects: ['subtotal'], rows: [row({ items: [item('100')], payment: 'awaitingPayment' }, { subtotal: '100' })] } }),
+		])
+		expect(brief(await validate(engine)).map(item => item[2])).toEqual(['example.invariant_out_of_scope'])
+		const report = await coverageOf(engine)
+		expect(rowOf(report, ids['tmp:invariant']!).scenarios[0]!.examplesMark).toBeDefined()
+		expect(rowOf(report, ids['tmp:invariant']!).evidence.find(entry => entry.kind === 'scenario')!.level).toBe('structure')
+	})
+
+	it('labels a Scenario examples-level for a Rule that only has a decision table its rows match', async () => {
+		const { engine, ids } = await workspace([DECISION, scenario('tmp:pay', { demonstrates: ['tmp:decision'], examples: { inputs: ['paymentMethod', 'paymentAmount'], expects: ['paymentDecision.allowed'], rows: [row({ paymentMethod: 'cashOnDelivery', paymentAmount: '100' }, { 'paymentDecision.allowed': true })] } })])
+		expect(rowOf(await coverageOf(engine), ids['tmp:decision']!).evidence.find(entry => entry.kind === 'scenario')!.level).toBe('examples')
+	})
+
+	it('does not affect the rows when only the order of the columns changes (D254, D330)', async () => {
+		const { engine, ids } = await workspace([scenario('tmp:s', { examples: { inputs: ['items', 'coupon'], expects: ['shipping'], rows: [row({ items: [item('100')], coupon: '0' }, { shipping: '80' }), row({ items: [item('2000')], coupon: '0' }, { shipping: '0' })] } })])
+		const before = await indexOf(engine)
+		const data = await stored(engine, 'scenario', ids['tmp:s']!)
+		const examples = data.examples as { inputs: JsonObject[] }
+		await write(engine, [{ op: 'update', id: ids['tmp:s']!, data: { ...data, examples: { ...examples, inputs: [...examples.inputs].reverse() } as JsonObject } }], { [ids['tmp:s']!]: await revisionOf(engine, 'scenario', ids['tmp:s']!) })
+		expect(((await stored(engine, 'scenario', ids['tmp:s']!)).examples as { inputs: JsonObject[] }).inputs).toEqual([...examples.inputs].reverse())
+		expect(computeImpact(await indexOf(engine), [ids['tmp:s']!], PRODUCT_IMPACT_POLICY, new Set(), before).filter(node => node.holder === ids['tmp:s'])).toEqual([])
+	})
+
+	it('mentions all only for a repeated invariant anchor (D386)', () => {
+		const lifecycleId = '019a0000-0000-7000-8000-000000000001'
+		const event = '019a0000-0000-7000-8000-000000000002'
+		const [found] = validateAnchorsField({ anchors: [{ lifecycleId, event, kind: 'permission' }, { lifecycleId, event, kind: 'permission' }] })
+		expect(found!.code).toBe('semantic.duplicate_anchor')
+		expect(found!.message).not.toMatch(/Predicate|with all/u)
+	})
+})

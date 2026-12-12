@@ -525,7 +525,6 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const evaluate = (id: string): DefinitionResult => {
 			const hit = values.get(id)
 			if (hit) return hit
-			reach(id)
 			const ready = preparedOf(id)
 			let result: DefinitionResult
 			if (!ready.ok) {
@@ -536,6 +535,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				const missing = [...ready.nouns].filter(noun => !inputs.has(noun) || inputs.get(noun) === undefined)
 				if (missing.length > 0) result = { missing }
 				else {
+					// 真正求值時才算「列求值到這個定義」（證據層級，D265）：缺輸入、編譯不過時不算。
+					reach(id)
 					budget.remaining -= EVALUATION_COST
 					const outcome = ready.evaluate(Object.fromEntries([...ready.nouns].map(noun => [noun, inputs.get(noun)])))
 					// 超過 bedrock 的上限（例如 list 的項目數超過 `maxListItems`，`expression.evaluation_limit`）是檢查沒有完成，不是未完成（11 §7.4）。
@@ -556,7 +557,6 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			return found
 		}
 		const match = async (table: WorldDecisionTable, snapshot: readonly LifecycleStateRef[] | undefined): Promise<TableOutcome> => {
-			reachedRules.add(table.rule)
 			const check = await compiled(table)
 			if (!check.compiled) {
 				const reason = uncompiledReason(check.findings)
@@ -597,6 +597,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			}
 			if (missing.length > 0) return { status: 'missing', reason: `the decision table ${table.key} reads ${missing.join(', ')}, which this row does not give`, inputs: missing }
 			if (collect && !tableValues.has(table.id)) tableValues.set(table.id, rawValues)
+			reachedRules.add(table.rule)
 			budget.remaining -= EVALUATION_COST
 			const matched = matchDecisionTable(check.compiled.handle, literals as never)
 			if (!matched.success) {

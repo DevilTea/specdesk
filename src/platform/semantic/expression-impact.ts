@@ -270,13 +270,15 @@ export function exampleRowDependencies(examples: StoredExamples, worlds: readonl
 type AnchorScopes = Readonly<{ head: InvariantAnchorIndex; headLifecycles: ReturnType<typeof indexExampleLifecycles>; base?: InvariantAnchorIndex; baseLifecycles?: ReturnType<typeof indexExampleLifecycles>; baseIndex?: DerivedIndex; sources: ReadonlySet<string>; ruleSources: ReadonlyMap<string, string> }>
 
 /**
- * Scenario 裡所有列共用、決定列怎麼檢查的部分（〔推得：D330、D357〕，21 §5）：`eventPath`、`demonstrates`（集合）、例子表的欄（輸入欄、狀態欄和預期欄）。
- * 改了這些，每一列的檢查結果都可能變，所以每一列都受影響；只改標題、步驟文字或列本身不在這裡（列本身由 diff 以列為單位比對，D357）。
+ * Scenario 裡所有列共用、決定列怎麼檢查的部分（〔推得：D327、D330、D354、D355、D357、D383〕，21 §5）：`eventPath`、`demonstrates`（集合）、例子表的欄（輸入欄、狀態欄和
+ * 預期欄，依欄 ID 當集合：只換欄的順序不算，D254、D330）。改了這些，每一列的檢查結果都可能變，所以每一列都受影響；只改標題、步驟文字或列本身不在這裡（列本身由 diff
+ * 以列為單位比對，D357）。
  */
 function sharedExamplePart(data: JsonObject): string {
 	const examples = data[EXAMPLES_FIELD]
 	const demonstrates = Array.isArray(data.demonstrates) ? [...data.demonstrates].map(String).sort() : []
-	return canonicalJsonStringify({ eventPath: data.eventPath ?? null, demonstrates, inputs: isRecord(examples) ? examples.inputs ?? null : null, expects: isRecord(examples) ? examples.expects ?? null : null })
+	const columns = (list: unknown) => Array.isArray(list) ? list.map(column => isRecord(column) ? { id: column.id ?? null, source: column.source ?? null } : column).sort((a, b) => canonicalJsonStringify(a) < canonicalJsonStringify(b) ? -1 : canonicalJsonStringify(a) > canonicalJsonStringify(b) ? 1 : 0) : null
+	return canonicalJsonStringify({ eventPath: data.eventPath ?? null, demonstrates, inputs: isRecord(examples) ? columns(examples.inputs) : null, expects: isRecord(examples) ? columns(examples.expects) : null })
 }
 
 /** 錨點的識別（D383）：Rule 和錨點的內容，不含它在 `anchors` 裡的位置。 */

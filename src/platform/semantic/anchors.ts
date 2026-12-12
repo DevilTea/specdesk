@@ -152,7 +152,7 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 		}
 		if (issues.length > before) continue
 		const key = anchorKey(item)
-		if (seen.has(key)) add('semantic.duplicate_anchor', '', `This anchor (${String(item.kind)} on ${hasEvent ? `event ${String(item.event)}` : `state ${stateAnchorKey(item as { state: string; member?: string[] })}`} of ${String(item.lifecycleId)}) is listed more than once; the predicate does not make it another anchor: one place holds one invariant anchor, so combine several conditions in one Predicate with all, or split the Rule (D250, D386).`)
+		if (seen.has(key)) add('semantic.duplicate_anchor', '', `This anchor (${String(item.kind)} on ${hasEvent ? `event ${String(item.event)}` : `state ${stateAnchorKey(item as { state: string; member?: string[] })}`} of ${String(item.lifecycleId)}) is listed more than once (D250)${item.kind === 'invariant' ? '; the predicate does not make it another anchor: one place holds one invariant anchor, so combine several conditions in one Predicate with all, or split the Rule (D386)' : ''}.`)
 		seen.add(key)
 	}
 	return issues
