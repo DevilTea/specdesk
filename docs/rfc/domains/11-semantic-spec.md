@@ -286,9 +286,9 @@
         - seed 和決定性照 §6 的 PBT：seed 是編譯後定義的 digest，改 `key` 不改變結果〔推得：D328、D337、D368〕。
         - `assume` 裡的引用和其他運算式一樣存 ID，目標不存在是 validate 的 error；沒有 `predicate` 的錨點寫了 `assume` 是寫入拒絕（同一個資源看得出來）〔推得：D110、D250、D324、D368〕。
       - 範圍是空的時（依位置進來的列都被排除，又沒有依 `demonstrates` 進來的列），和沒有列一樣：D327 要求至少一列，依據不成立，算未完成（作者還沒寫完，D276）〔推得：D276、D327、D355〕。
-        - 實作上，範圍是空的未完成和邊界覆蓋的資訊要看整個 Workspace 的例子列，放在覆蓋的結果裡，不在只看幾個資源也要得到相同結果的 validate 裡；G2 的 `readiness` 要把覆蓋結果的這些診斷併進來。
+        - 實作上，範圍是空的未完成和邊界覆蓋的資訊要看整個 Workspace 的例子列，放在覆蓋的結果裡，不在只看幾個資源也要得到相同結果的 validate 裡；G2 的 `readiness` 要把覆蓋結果的這些診斷併進來〔推得：D265〕（readiness 要列出四種診斷，放在覆蓋結果的也算在內）。
       - **合成的位置以錨點所在的 member 判斷**〔推得：D327、D354〕：狀態錨點只有同一個 member 路徑的狀態欄（或那份 Lifecycle 的 `eventPath`）算在錨定處有位置；合成裡別的 member 的狀態欄不說明這個 member 在哪裡，`demonstrates` 這條 Rule 的列照 D327 依 `demonstrates` 進來。
-        - 事件錨點〔推得：D327、D354、D355〕：那份 Lifecycle 的狀態欄就是在那份 Lifecycle 上有位置（D355 第 1 點「用狀態欄的列落在它寫的狀態」），照 D327 的字面不算「在那份 Lifecycle 上沒有位置的列」，所以不依 `demonstrates` 進來；狀態欄的列也沒有經過事件，不落在事件錨點上。例子：錨點在 `paymentAccepted`，Scenario 只有 payment 的狀態欄、`demonstrates` 這條 Rule，這些列不在範圍裡。
+        - **事件錨點和狀態欄**〔共識：D385〕：錨點在事件上時，用狀態欄寫位置（沒有 `eventPath`）的列對這個事件錨點來說位置未知：狀態欄只說明在哪個狀態，說明不了事件史。所以 `demonstrates` 這條 Rule 的 Scenario 裡這樣的列依 `demonstrates` 進範圍（Predicate 不成立是已知矛盾），和狀態錨點只有別的 member 的狀態欄時相同。有 `eventPath` 的列照 D355 第 1 點看路徑上有沒有那個事件。例子：錨點在 `paymentAccepted`，Scenario 只有 payment 的狀態欄、`demonstrates` 這條 Rule，這些列進範圍。
       - **預算用完時**〔推得：D276〕：一次計算共用的求值預算在檢查完全部例子列之前用完，「沒有已知矛盾」沒有查完，連到 Predicate 的錨點算檢查沒有完成，不算依據；範圍裡有列沒檢查完也一樣。
       - **D279 的第三個條件照字面**〔推得：D312〕：D312 第 4 點換掉的是第二個條件（Lifecycle 的檢查有完成），所以 Lifecycle 的檢查沒有完成時，第三個條件只看已經得到的必要 assertion FAIL。
       - **Predicate 已軟刪除**〔共識：D384〕：錨點連到的 Predicate 所在的 Rule 實際上已軟刪除時（validate 只警告），這個錨點不算驗證依據，也不拿例子列檢查它；覆蓋格標明依據的 Predicate 已刪除，復原後自動回來。比照所在的 Lifecycle 已軟刪除。
@@ -296,7 +296,7 @@
       - 依 `demonstrates` 進來的列 Predicate 不成立也是已知矛盾〔推得：D327〕：D327 第 1 點把這些列放進「例子表都成立」的範圍，第 2 點寫明連到錨點的 Predicate 不成立不是未完成；剩下的歸屬只有「規格自己打架」（D276）。
   - **「抽樣通過」不是依據的種類**〔共識：D312〕：「抽樣通過」是新的顯示類別，不是上表的種類；要算驗證依據時，照上表的「其他」由人在 review 接受。
   - **證據層級和依據種類分開標示**〔共識：D312〕：證據層級（結構正確、例子求值一致、抽樣通過、證明，D306）和上表的依據種類分開標示。
-    - 各依據的層級〔推得：D306、D312〕：Scenario 的例子表每一列都一致（有下面「檢查標示」的第四種來源）時是例子求值一致，其他 Scenario、衍生路徑的證據、人接受的其他依據是結構正確；invariant 錨點連到 Predicate 時見上面；決策表見 [18](18-handoff.md) §2.1。
+    - 各依據的層級〔推得：D265、D306、D312〕：Scenario 的例子表每一列都一致（有下面「檢查標示」的第四種來源），而且列實際求值到那條 Rule 的定義（公式、Predicate 或決策表）時是例子求值一致；只是被 `demonstrates`、列只檢查別的定義時是結構正確，標示寫出實際檢查了什麼（D265）。其他 Scenario、衍生路徑的證據、人接受的其他依據是結構正確；invariant 錨點連到 Predicate 時見上面；決策表見 [18](18-handoff.md) §2.1。
     - 「證明」這一層能處理的片段由 D345 擴大：區間分析、線性算術的判定程序、有長度上限的 list 的展開；處理不了的仍是「檢查沒有完成」（[26](../cross-cutting/26-packaging-migration.md) §8.1）〔共識：D345〕。
       - 2026-12-09 由 D360 補充讀法：「處理不了的仍是檢查沒有完成」指需要證明才算完成的檢查證不出時，W-03 沒有這種檢查；宣告的主張證不出、抽樣也沒有反例時，只標證據層級（例如「抽樣通過；證明：處理不了（非線性）」），不產生診斷〔共識：D360〕。
   - **邊界覆蓋**〔共識：D328〕：工具從結構找出全部邊界，算出每一列落在哪裡，回報邊界覆蓋；沒有例子的邊界列成資訊，不屬於 §7.4 的四種。~~邊界的定義和證據主張的寫法由 W-03 的設計定案〔待討論〕。~~ 邊界的定義和證據主張的寫法是實作細節，照 [W-03 設計第三版](../research/w03-design-v3.md) §3.5 的建議做，dogfood 時可以調整：這一條已經把它定為資訊，定義怎麼調都不改變任何診斷的種類〔推得：D328〕。
@@ -426,7 +426,7 @@
 - ~~D242 的「衍生」算 `event` 錨點的 permission、invariant Rule，以及錨定在 `state`、而且那個狀態出現在衍生路徑上的 invariant Rule（D248）~~：2026-12-03 改成 §6 的驗證依據：invariant 錨點是一種驗證依據，permission 錨點只顯示「事件可達」，不算覆蓋（D264）。
 - **invariant 錨點可以連到 Predicate**〔共識：D312〕：invariant 錨點可以連到一個 Predicate（§2「名詞、公式和 Predicate」）；這時算不算驗證依據照 §6「invariant 錨點連到 Predicate 時」。和 Lifecycle assertion 的直接連結仍照 D261 延到 dogfood 之後。
   - ~~錨點上引用 Predicate 的欄位寫法由 W-03 的設計定案，見 [26](../cross-cutting/26-packaging-migration.md) §8.1〔待討論〕；~~ Predicate 用內部 ID 引用（D324）。2026-12-09 定下寫法〔推得：D110、D250、D312、D324〕：錨點加選填的 `predicate`，存 Predicate 的 ID，MCP 寫名稱，例如 `{ lifecycleId, state, kind: "invariant", predicate, assume? }`；一筆錨點最多一個 Predicate；選填的 `assume` 見 §6（D368）。非 invariant 的錨點寫了 `predicate`、ID 格式不對，寫入時拒絕；Predicate 不存在或不是 Predicate 是 validate 的 error。
-    - 重複錨點的判斷不看 `predicate`〔推得：D250〕：照上面「重複的錨點寫入時拒絕」，Lifecycle、目標和種類都相同就是重複，所以一條 Rule 在同一個地方最多連一個 Predicate；要同時要求兩個條件時寫成一個 Predicate。
+    - **一個地方一個 Predicate**〔共識：D386〕：同一條 Rule 在同一個地方（同一份 Lifecycle、同一個狀態或事件、同一個種類）只能有一個 invariant 錨點，重複的判斷不看 `predicate`（照上面「重複的錨點寫入時拒絕」）；要主張多件事就寫一個用 `all` 合併的 Predicate，或拆成兩條 Rule。
 - 一條 Rule 可以錨定多個事件，例如同一個條件的「發生」和「不發生」兩個條件事件〔共識：D250〕。
 - 每個條件事件都要連到一條 condition Rule〔共識：D232〕；沒有的話產生診斷（§7.4）。
 - Rule 的文字和模型對順序的說法不一致時，以模型為準，要修的是 Rule 或模型其中之一〔推得：D232〕；這種不一致是 review finding（§2「結構化內容是權威」）〔推得：D261〕。
