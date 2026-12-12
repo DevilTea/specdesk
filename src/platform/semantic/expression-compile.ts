@@ -283,7 +283,7 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 /** 試算的一個結果：公式的值（數值是十進位字串；帶幣別、正規的單位字串，D367）或 Predicate 的真假，或求不出值的原因。 */
 export type EvaluationValue =
 	| Readonly<{ status: 'value'; type: string; value: string | boolean; currency?: string; unit?: string }>
-	| Readonly<{ status: 'failed'; code: string; message: string }>
+	| Readonly<{ status: 'failed'; code: string; message: string; definition?: string }>
 
 export type EvaluationOutcome =
 	| Readonly<{ ok: true; results: ReadonlyMap<string, EvaluationValue>; comparisons?: readonly Readonly<{ definition: string; rule: string; path: string; operator: string; left: string | boolean; right: string | boolean; result: boolean; item?: number }>[] }>
@@ -332,12 +332,12 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 		for (const [name, item] of Object.entries(evaluated.formulas)) {
 			const id = lifecycleElementIdOfName(name)!
 			const type = formulaScalarType(world, world.definition(id)!.element.formula!)!
-			if (item.status === 'failed') results.set(id, { status: 'failed', code: item.diagnostic.code, message: compiledNamesToIds(item.diagnostic.message) })
+			if (item.status === 'failed') results.set(id, failedValue(item.diagnostic))
 			else results.set(id, outputValue(world, type, item.value))
 		}
 		for (const [name, item] of Object.entries(evaluated.predicates)) {
 			const id = lifecycleElementIdOfName(name)!
-			results.set(id, item.status === 'failed' ? { status: 'failed', code: item.diagnostic.code, message: compiledNamesToIds(item.diagnostic.message) } : { status: 'value', type: 'boolean', value: item.value })
+			results.set(id, item.status === 'failed' ? failedValue(item.diagnostic) : { status: 'value', type: 'boolean', value: item.value })
 		}
 		const comparisons = options.comparisons ? (evaluated.comparisons ?? []).map((record: ExpressionComparisonRecord) => {
 			const place = compiled.locate(record.path)
@@ -346,6 +346,16 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 		return { ok: true, results, ...(comparisons ? { comparisons } : {}) }
 	}
 	return { ok: true, nouns: closure.nouns, evaluate }
+}
+
+/**
+ * 求不出值的一項（W-03g1）：`definition` 是診斷位置指到的公式或 Predicate（`['formulas', <名稱>]`）。依賴的公式超出宣告範圍時，失敗的是求值的那一項，矛盾所在的
+ * 卻是那個依賴的公式（D314），一致性檢查照它歸屬矛盾，不論從哪一項發現（11 §6〔共識：D355〕第 3 點）。
+ */
+function failedValue(diagnostic: ExpressionDiagnostic): Extract<EvaluationValue, { status: 'failed' }> {
+	const [section, name] = diagnostic.path
+	const definition = (section === 'formulas' || section === 'predicates') && typeof name === 'string' ? lifecycleElementIdOfName(name) : undefined
+	return { status: 'failed', code: diagnostic.code, message: compiledNamesToIds(diagnostic.message), ...(definition === undefined ? {} : { definition }) }
 }
 
 /** 輸入的值換成編譯後的寫法：list 的欄位 `key` 換成欄位 ID 衍生的名稱，enum 的傳輸值換成 enum 值 ID 衍生的名稱；其他照原樣交給 bedrock 檢查。 */

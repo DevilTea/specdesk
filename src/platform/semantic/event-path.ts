@@ -1,4 +1,4 @@
-import { replayLifecycleEvents, type ValidLifecycleDefinition } from 'bedrock/lifecycle'
+import { getInitialState, replayLifecycleEvents, transition, type ValidLifecycleDefinition } from 'bedrock/lifecycle'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
@@ -276,9 +276,55 @@ export function replaySnapshot(model: LifecycleModel, events: readonly string[],
 	return { status: 'walked', states: walked.reached.flatMap(key => model.leafOfCompiledKey(key) ?? []) }
 }
 
+const traces = new Map<string, ReadonlySet<string> | undefined>()
+
+/**
+ * 事件序列重放經過的每個快照（W-03g1：「落在錨定處」看列經過的每個快照，11 §6〔共識：D355〕）：初始狀態和每一步之後的狀態，換成狀態 key 的集合
+ * （編譯名稱，和 {@link LifecycleModel.compiledStateKey} 比對）。先照 {@link replaySnapshot} 用同一份上限確認整條路徑走得通，再用 bedrock 的
+ * `transition` 一步一步走，所以工作量和路徑長度成正比（每一步一次 macrostep），不是每個前綴各重放一次。走不通、超過預算或模型不合法時是 `undefined`。
+ * 結果依（Config 的 digest、事件序列）快取。
+ */
+export function replayVisitedStates(model: LifecycleModel, events: readonly string[], maxWork = EVENT_PATH_REPLAY_MAX_WORK): ReadonlySet<string> | undefined {
+	if (events.some(event => !model.publicEvents.has(event))) return undefined
+	const names = events.map(lifecycleCompiledName)
+	const key = `${lifecycleDigest(model.compiled.config)}\0${maxWork}\0${names.join(',')}`
+	if (traces.has(key)) {
+		const hit = traces.get(key)
+		traces.delete(key)
+		traces.set(key, hit)
+		return hit
+	}
+	let visited: Set<string> | undefined
+	if (walkCached(model.compiled.config, names, maxWork).status === 'walked') {
+		const definition = defineLifecycleModel(model.compiled.config)
+		if (definition.valid) {
+			try {
+				let snapshot: unknown = getInitialState(definition)
+				visited = new Set(stateKeys(definition, snapshot))
+				for (const name of names) {
+					const step = transition(definition, snapshot, name)
+					if (!step) {
+						visited = undefined
+						break
+					}
+					snapshot = step.transition.target
+					for (const state of stateKeys(definition, snapshot)) visited.add(state)
+				}
+			}
+			catch {
+				visited = undefined
+			}
+		}
+	}
+	traces.set(key, visited)
+	while (traces.size > REPLAY_CACHE_SIZE) traces.delete(traces.keys().next().value!)
+	return visited
+}
+
 /** 測試用：清掉重放結果的快取。 */
 export function clearEventPathReplayCache(): void {
 	walks.clear()
+	traces.clear()
 }
 
 /**

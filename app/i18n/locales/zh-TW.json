@@ -565,7 +565,10 @@
       "examples_too_large": "例子表的欄或列超過上限，請拆成幾個情境。",
       "examples_ref_unresolved": "例子表裡的名稱或值對不到欄、名詞、公式、Predicate、決策表的輸出、列舉值或 Lifecycle 的元素。請檢查拼字，或改寫 ID。",
       "examples_ref_ambiguous": "例子表裡的名稱對到好幾個定義或欄。請改寫 ID，或把重複的改名。",
-      "step_value_invalid": "步驟裡的值佔位對不到這個情境例子表的欄，或指向有列沒寫的預期欄。"
+      "step_value_invalid": "步驟裡的值佔位對不到這個情境例子表的欄，或指向有列沒寫的預期欄。",
+      "anchor_predicate_kind": "只有不變條件錨點能連到 Predicate。",
+      "anchor_predicate_unresolved": "不變條件錨點寫的 Predicate 不是現存的 Predicate。請檢查拼字，或改寫它的 ID。",
+      "anchor_predicate_ambiguous": "不變條件錨點寫的 Predicate 名稱對到不只一個定義。請改寫 ID，或把重複的改名。"
     },
     "gherkin": {
       "unsupported_language": "關鍵字語言不是 Gherkin 官方支援的語言代碼（例如 en、zh-TW）。",
@@ -660,7 +663,11 @@
       "lifecycle_deleted": "錨點引用的 Lifecycle 已經刪除。",
       "event_missing": "錨點用了 Lifecycle 裡沒有的公開事件。",
       "state_missing": "錨點用了 Lifecycle 裡沒有的狀態或 member。",
-      "not_condition_event": "條件錨點指向的事件沒有標成條件事件。"
+      "not_condition_event": "條件錨點指向的事件沒有標成條件事件。",
+      "predicate_missing": "不變條件錨點連到的 Predicate 不存在。",
+      "predicate_kind": "不變條件錨點連到的不是 Predicate。",
+      "predicate_deleted": "不變條件錨點連到的 Predicate 已刪除。",
+      "invariant_examples_empty": "沒有例子列算進不變條件錨點的 Predicate，這個錨點還不算驗證依據。"
     },
     "expression": {
       "reference_kind": "公式或 Predicate 引用的東西種類不對，例如沒有型別的名詞，或需要單一值的地方用了清單。",
@@ -738,7 +745,10 @@
       "infeasible": "列落在決策表宣告為不可能的組合裡。",
       "not_evaluable": "列的預期值算不出來，例如需要的輸入不是表裡的欄。",
       "decision_gap": "決策表沒有規則處理這一列的組合。",
-      "evaluation_incomplete": "這一列的求值用完預算，沒有檢查完。"
+      "evaluation_incomplete": "這一列的求值用完預算，沒有檢查完。",
+      "invariant_violated": "落在不變條件錨點的列，或示範它的規則的情境的列，讓錨點的 Predicate 不成立。",
+      "invariant_out_of_scope": "落在不變條件錨點的列算不出錨點的 Predicate，不算進這個錨點的例子。",
+      "boundary_uncovered": "門檻的一側或宣告的範圍端點沒有例子列。"
     },
     "formula": {
       "result_out_of_range": "輸入都在宣告的範圍內時，公式算出超出宣告範圍的結果。"

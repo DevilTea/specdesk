@@ -42,6 +42,12 @@ import { lifecycleModelOf, publicEventPointer } from './lifecycle-model'
  * - Rule 本身已軟刪除（或所屬的 Feature 已軟刪除）時，`error` 降成 `warning`（21 §4〔共識：D257〕〔推得：D257〕）。
  * 訊息裡的元素顯示 `key`（狀態寫成 D256 的 `outer.inner=state`），解析不到時顯示 ID。
  *
+ * **連到的 Predicate**（W-03g1；11 §7.3「invariant 錨點可以連到 Predicate」〔共識：D312〕、寫法〔推得：D110、D250、D312、D324〕）：invariant 錨點可以加選填的
+ * `predicate`，存 Predicate 的 ID（MCP 寫名稱，`batch.ts` 換成 ID；讀取輸出名稱，`reads.ts`）；一筆錨點最多一個。寫在別種錨點上
+ * （`semantic.anchor_predicate_kind`）、ID 格式不對時寫入拒絕；Predicate 不存在或不是 Predicate 是 validate 的 error（{@link resolveAnchorPredicates}）。
+ * 重複錨點的判斷不看 `predicate`：同一個地方、同一種錨點只能寫一筆（D250 的「Lifecycle、目標和種類都相同」照舊），所以一條 Rule 在一個地方最多連一個
+ * Predicate。錨點的 `assume`（D368）在 W-03g2。算不算驗證依據在 `coverage.ts`（11 §6「invariant 錨點連到 Predicate 時」）。
+ *
  * **條件事件沒有 condition Rule**（11 §7.3「每個條件事件都要連到一條 condition Rule」、§7.4，D232），{@link conditionEventFindings}：
  * 沒有軟刪除的 Lifecycle 裡，標成條件事件的每個公開事件，要有至少一條沒有軟刪除的 Rule 用 `condition` 錨定它；沒有的產生
  * `lifecycle.condition_event_unanchored`（D241 的建議性診斷，未完成，D276）。
@@ -65,7 +71,7 @@ export const ANCHOR_TARGETS: Readonly<Record<AnchorKind, readonly AnchorTargetTy
 	invariant: Object.freeze(['event', 'state'] as const),
 })
 
-export type Anchor = Readonly<{ lifecycleId: string; kind: AnchorKind } & ({ event: string; state?: never; member?: never } | { state: string; member?: readonly string[]; event?: never })>
+export type Anchor = Readonly<{ lifecycleId: string; kind: AnchorKind; predicate?: string } & ({ event: string; state?: never; member?: never } | { state: string; member?: readonly string[]; event?: never })>
 
 /** 一條 Rule 最多幾個錨點（實作的上限，和關係目標的上限相同的量級；不是規格）。 */
 export const MAX_ANCHORS = 1000
@@ -73,7 +79,10 @@ export const MAX_ANCHORS = 1000
 /** 結構性引用的名稱（衍生索引、Impact）。 */
 export const ANCHOR_RELATION = 'anchors.lifecycle'
 
-const FIELDS = ['lifecycleId', 'kind', 'event', 'state', 'member'] as const
+const FIELDS = ['lifecycleId', 'kind', 'event', 'state', 'member', 'predicate'] as const
+
+/** 錨點連到的 Predicate 的結構性引用（W-03g1；11 §7.3〔推得：D110、D250、D312、D324〕）：衍生索引、Impact 和只看幾個資源的驗證沿它讀 Predicate 的閉包。 */
+export const ANCHOR_PREDICATE_RELATION = 'anchors.predicate'
 
 /** 狀態錨點的識別（{@link lifecycleAnchorTable} 的 key）：`<member ID 以 . 連接>=<狀態 ID>`，沒有 member 路徑時只有狀態 ID。 */
 export function stateAnchorKey(anchor: Readonly<{ state: string; member?: readonly string[] }>): string {
@@ -101,12 +110,12 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 		const itemAt = jsonPointer(at, index)
 		const add = (code: string, field: string, message: string) => issues.push({ code, path: field === '' ? itemAt : jsonPointer(itemAt, field), message })
 		if (!isRecord(item)) {
-			add('semantic.invalid_value', '', 'An anchor is an object { lifecycleId, event, kind } or { lifecycleId, state, member?, kind } (11 §7.3).')
+			add('semantic.invalid_value', '', 'An anchor is an object { lifecycleId, event, kind } or { lifecycleId, state, member?, kind }; an invariant anchor may add predicate (11 §7.3).')
 			continue
 		}
 		const before = issues.length
 		for (const key of Object.keys(item)) {
-			if (!(FIELDS as readonly string[]).includes(key)) add('semantic.unknown_field', key, `${key} is not a field of an anchor; it has lifecycleId, kind and either event or state (with member, the member path) (11 §7.3).`)
+			if (!(FIELDS as readonly string[]).includes(key)) add('semantic.unknown_field', key, `${key} is not a field of an anchor; it has lifecycleId, kind and either event or state (with member, the member path), and an invariant anchor may link a predicate (11 §7.3).`)
 		}
 		if (item.lifecycleId === undefined) add('semantic.required', 'lifecycleId', 'An anchor names the Lifecycle it anchors to with lifecycleId (11 §7.3).')
 		else if (!isUuidV7(item.lifecycleId)) add('semantic.invalid_id', 'lifecycleId', 'lifecycleId is the lowercase UUIDv7 internal ID of a Lifecycle (D57).')
@@ -130,6 +139,12 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 			const problem = Object.hasOwn(item, 'member') ? memberPathProblem(item.member) : undefined
 			if (problem !== undefined) add('semantic.invalid_value', 'member', problem)
 		}
+		// 連到的 Predicate（W-03g1；11 §7.3〔推得：D110、D250、D312、D324〕）：只有 invariant 錨點能寫，存 Predicate 的 ID；ID 格式不對、或寫在別種錨點上
+		// 是這個資源本身看得出來的錯誤，寫入時拒絕。Predicate 不存在或不是 Predicate 要看別的資源，是 validate 的 error（{@link resolveAnchorPredicates}）。
+		if (Object.hasOwn(item, 'predicate')) {
+			if (knownKind && kind !== 'invariant') add('semantic.anchor_predicate_kind', 'predicate', `Only an invariant anchor links a Predicate; this ${String(kind)} anchor cannot have predicate (11 §7.3, D312).`)
+			else if (!isUuidV7(item.predicate)) add('semantic.invalid_id', 'predicate', `${JSON.stringify(item.predicate)} is not an element ID: an anchor stores the ID of the Predicate it links (D324); write_semantic_nodes also takes the Predicate's name and stores the ID.`)
+		}
 		if (knownKind && target !== undefined && !ANCHOR_TARGETS[kind as AnchorKind].includes(target)) {
 			add('semantic.anchor_kind_target', target, kind === 'invariant'
 				? 'An invariant anchor targets an event or a state (11 §7.3).'
@@ -137,7 +152,7 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 		}
 		if (issues.length > before) continue
 		const key = anchorKey(item)
-		if (seen.has(key)) add('semantic.duplicate_anchor', '', `This anchor (${String(item.kind)} on ${hasEvent ? `event ${String(item.event)}` : `state ${stateAnchorKey(item as { state: string; member?: string[] })}`} of ${String(item.lifecycleId)}) is listed more than once (D250).`)
+		if (seen.has(key)) add('semantic.duplicate_anchor', '', `This anchor (${String(item.kind)} on ${hasEvent ? `event ${String(item.event)}` : `state ${stateAnchorKey(item as { state: string; member?: string[] })}`} of ${String(item.lifecycleId)}) is listed more than once (D250)${item.kind === 'invariant' ? '; the predicate does not make it another anchor: one place holds one invariant anchor, so combine several conditions in one Predicate with all, or split the Rule (D386)' : ''}.`)
 		seen.add(key)
 	}
 	return issues
@@ -233,6 +248,31 @@ export function resolveAnchors(anchors: readonly Anchor[], lifecycleOf: (id: str
 		if (lifecycle.deleted)
 			add('warning', 'anchor.lifecycle_deleted', jsonPointer(itemAt, 'lifecycleId'), `The anchor names the Lifecycle ${anchor.lifecycleId}, which is deleted${problem ? ` (and ${problem.brief})` : ''} (D110).`)
 		else if (problem) add('error', problem.code, jsonPointer(itemAt, problem.field), problem.message)
+	}
+	return findings
+}
+
+/** 錨點連到的 ID 在 Workspace 裡是什麼：Predicate（`deleted` 是所在的 Rule 實際上已刪除），或其他種類（顯示用的名稱），或不存在。 */
+export type AnchorPredicateTarget = Readonly<{ kind: 'predicate'; deleted: boolean; rule: string }> | Readonly<{ kind: string }> | undefined
+
+/**
+ * 錨點的 `predicate` 的兩層解析（W-03g1；11 §7.3「Predicate 不存在或不是 Predicate 是 validate 的 error」〔推得：D110、D250、D312、D324〕，21 §4）：
+ * - 不存在 → `anchor.predicate_missing`（`error`：擋 merge）；
+ * - 存在、但不是 Predicate（公式、名詞或別的元素） → `anchor.predicate_kind`（`error`）；
+ * - Predicate 所在的 Rule 實際上已刪除 → `anchor.predicate_deleted`（`warning`，D110）。
+ * Rule 本身實際上已刪除時 `error` 降成 `warning`（D257）。純函式；`targetOf` 由呼叫端從衍生索引或 Workspace 查。
+ */
+export function resolveAnchorPredicates(anchors: readonly Anchor[], targetOf: (id: string) => AnchorPredicateTarget, options: AnchorResolveOptions = {}): readonly AnchorFinding[] {
+	const at = options.at ?? '/anchors'
+	const findings: AnchorFinding[] = []
+	const add = (level: ValidationLevel, code: string, path: string, message: string) => findings.push({ level: options.sourceDeleted === true && level === 'error' ? 'warning' : level, code, path, message })
+	for (const [index, anchor] of anchors.entries()) {
+		if (anchor.predicate === undefined) continue
+		const path = jsonPointer(jsonPointer(at, index), 'predicate')
+		const target = targetOf(anchor.predicate)
+		if (!target) add('error', 'anchor.predicate_missing', path, `The invariant anchor links the Predicate ${anchor.predicate}, which does not exist (11 §7.3, D110).`)
+		else if (target.kind !== 'predicate') add('error', 'anchor.predicate_kind', path, `The invariant anchor links ${anchor.predicate}, which is a ${target.kind}, not a Predicate (11 §7.3, D110).`)
+		else if ((target as Readonly<{ deleted: boolean }>).deleted) add('warning', 'anchor.predicate_deleted', path, `The invariant anchor links the Predicate ${anchor.predicate} of the Rule ${(target as Readonly<{ rule: string }>).rule}, which is deleted (D110).`)
 	}
 	return findings
 }

@@ -3,7 +3,7 @@ import { isRecord, jsonPointer } from '../../domain/validation'
 import type { ContributedResource, DerivedIndex, IndexContributor, IndexedResource, ValidationContext, ValidationDiagnostic, ValidationLevel } from '../derived-index/index'
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
-import { anchorFindingsIn, ANCHOR_RELATION, conditionEventFindings, resourceDeleted } from './anchors'
+import { anchorFindingsIn, anchorsOf, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION, conditionEventFindings, resolveAnchorPredicates, resourceDeleted, type AnchorPredicateTarget } from './anchors'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableElements, decisionTableReferences, decisionTableWhySlots, localDefinitionTypes, validateDecisionTable, type DecisionTableReference, type StoredDecisionTable } from './decision-table'
 import { checkDecisionTable, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
@@ -11,6 +11,7 @@ import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathRe
 import { EXAMPLES_FIELD, examplesElements, examplesReferences, type ExamplesReference } from './examples'
 import { checkExamples, compileTableForExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleFixture, type ExamplesContext } from './examples-check'
 import type { ExampleLifecycleLookup } from './examples-columns'
+import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleModelOf } from './lifecycle-model'
 import { ruleCompositionFindings, worldResources } from './expression-compile'
 import { expressionReferences, inlineEnumValues, ruleDefinitions, type ExpressionReference } from './expression-format'
@@ -45,7 +46,9 @@ const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_
  *   （`semantic.text_looks_like_id`，D324）。
  * - **錨點**（P1-18，`anchors.ts`）：Rule 的 `anchors` → Lifecycle（`anchors.lifecycle`，結構性引用），兩層解析和 D257 的降級在 Rule
  *   的檢查裡；Lifecycle 的檢查列出沒有 condition Rule 的條件事件（D232，建議性診斷），它要讀引用它的 Rule，所以 Lifecycle 的
- *   contributor 標 `checksReferrers`、Rule 的標 `referrerSource`。
+ *   contributor 標 `checksReferrers`、Rule 的標 `referrerSource`。invariant 錨點連到的 Predicate（W-03g1，`anchors.predicate`）是內嵌元素的結構性引用，
+ *   兩層解析在 Rule 的檢查裡。Scenario 的例子表要讀錨定在它的位置上（`eventPath`、狀態欄的 Lifecycle）和它 `demonstrates` 的 Rule 的錨點（`targetReferrers`、
+ *   `targetReferences`），只看幾個資源的驗證才讀得到同樣的錨點。
  * - **`eventPath` 的重放**（P1-21，`event-path.ts`）：D110 的診斷加上重放走不通、沒有完成的建議性診斷；重放成功的 Scenario 在
  *   {@link checkedScenarioCells} 給出「經過檢查」的格子。
  * - **schema**：`validateSemanticData`（寫入時的同一份檢查），只有繞過服務的檔案才會有；內容不合法時引用照樣盡量取出，只收 UUIDv7
@@ -145,6 +148,9 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			for (const [index, anchor] of data.anchors.entries()) {
 				if (isRecord(anchor) && isUuidV7(anchor.lifecycleId))
 					references.push({ path: `/anchors/${index}/lifecycleId`, relation: ANCHOR_RELATION, category: 'structural', target: anchor.lifecycleId, resolvedBy: 'contributor' })
+				// 連到的 Predicate（W-03g1，11 §7.3）：Rule 裡的內嵌元素，兩層解析在 {@link checkRule}；Impact 和只看幾個資源的驗證沿它讀 Predicate 的閉包。
+				if (isRecord(anchor) && isUuidV7(anchor.predicate))
+					references.push({ path: `/anchors/${index}/predicate`, relation: ANCHOR_PREDICATE_RELATION, category: 'structural', target: anchor.predicate, resolvedBy: 'contributor', element: true })
 			}
 		}
 	}
@@ -210,6 +216,7 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 		}
 	}
 	found.push(...anchorFindingsIn(resource, index))
+	found.push(...anchorPredicateFindings(resource, index))
 	found.push(...idLikeFindings(resource, index, 'rule'))
 	// 公式和 Predicate（W-03d）：兩層的引用、種類，以及閉包用到別的資源時的組合錯誤（21 §4、D110、D359）。內容本身不合法的已經在 schema
 	// 診斷裡；同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份。
@@ -217,6 +224,20 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 		for (const finding of ruleCompositionFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
 	}
 	return found
+}
+
+/** invariant 錨點連到的 Predicate 的兩層解析（W-03g1，`anchors.ts` 的 `resolveAnchorPredicates`；D110、D257）。 */
+function anchorPredicateFindings(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
+	const anchors = anchorsOf(resource.data)
+	if (!anchors.some(anchor => anchor.predicate !== undefined)) return []
+	const world = indexWorld(index)
+	const targetOf = (id: string): AnchorPredicateTarget => {
+		const definition = world.definition(id)
+		if (definition) return definition.kind === 'predicate' ? { kind: 'predicate', deleted: definition.deleted, rule: definition.rule } : { kind: definition.kind }
+		const kind = index.resolve(id)[0]?.kind ?? index.elements.get(id)?.[0]?.kind
+		return kind === undefined ? undefined : { kind }
+	}
+	return resolveAnchorPredicates(anchors, targetOf, { sourceDeleted: resourceDeleted(index, resource) }).map(finding => ({ ...finding, file: resource.file, node: resource.id, target: anchors[Number(finding.path.split('/')[2])]!.predicate! }))
 }
 
 /** 一份 Rule 的 `expression` 本身通過寫入時的檢查（繞過服務的檔案不分析，schema 診斷已經報了）。 */
@@ -242,7 +263,7 @@ function indexedLifecycle(index: DerivedIndex, id: string): EventPathLifecycle {
 const lifecycleMaps = new WeakMap<DerivedIndex, ReadonlyMap<string, IndexedResource>>()
 
 /** 一個 Scenario 的 `eventPath` 在這份索引上的重放（沒有寫或格式不合法時是 `undefined`；格式錯誤已經在 schema 診斷裡）。 */
-function replayIn(index: DerivedIndex, resource: IndexedResource): EventPathReplay | undefined {
+export function replayIn(index: DerivedIndex, resource: IndexedResource): EventPathReplay | undefined {
 	const eventPath = eventPathOf(resource.data)
 	return eventPath && replayEventPath(eventPath, indexedLifecycle(index, eventPath.lifecycleId), { scenarioDeleted: resource.deleted })
 }
@@ -264,24 +285,27 @@ async function checkEventPath(resource: IndexedResource, index: DerivedIndex): P
  */
 async function checkScenarioExamples(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
 	if (!Object.hasOwn(resource.data, EXAMPLES_FIELD)) return []
-	const found = await checkExamples(resource.data, resource.deleted, indexExamplesContext(index, context))
+	const found = await checkExamples(resource.data, resource.deleted, indexExamplesContext(index, context, { invariants: true }))
 	return found.map(finding => ({ ...finding, file: resource.file, node: resource.id }))
 }
 
 /**
- * 例子表的檢查在一份索引上看到的 Workspace（validate 和試算共用）：名詞、定義和決策表（編譯結果依表 ID 快取）、Lifecycle、範例資料，以及一次 validate 共用的
- * 求值預算（設計第三版 §3.11）。
+ * 例子表的檢查在一份索引上看到的 Workspace（validate、覆蓋和試算共用）：名詞、定義和決策表（編譯結果依表 ID 快取）、Lifecycle、範例資料，以及一次 validate 共用的
+ * 求值預算（設計第三版 §3.11）。`options.invariants` 加上連到 Predicate 的 invariant 錨點（W-03g1，validate 和覆蓋），`options.collectFacts` 收集每一列算到的
+ * 比較和值（覆蓋的邊界覆蓋），`options.budget` 是呼叫端自己的一份預算（覆蓋的一次計算）。
  */
-export function indexExamplesContext(index: DerivedIndex, context: ValidationContext = {}): ExamplesContext {
+export function indexExamplesContext(index: DerivedIndex, context: ValidationContext = {}, options: Readonly<{ invariants?: boolean; collectFacts?: boolean; budget?: { remaining: number } }> = {}): ExamplesContext {
 	const world = indexWorld(index)
 	const lifecycleDomains = context.lifecycles?.(index) ?? indexLifecycleResolver(index)
 	// 一次 validate 共用一份預算（`context.run`）；試算、讀取沒有 `run`，每次一份。
-	let budget = context.run ? budgets.get(context.run) : undefined
+	let budget = options.budget ?? (context.run ? budgets.get(context.run) : undefined)
 	if (!budget) {
 		budget = { remaining: EXAMPLES_VALIDATE_BUDGET }
 		if (context.run) budgets.set(context.run, budget)
 	}
 	return {
+		...(options.invariants ? { invariants: indexInvariantAnchors(index) } : {}),
+		...(options.collectFacts ? { collectFacts: true } : {}),
 		world,
 		lifecycles: indexExampleLifecycles(index),
 		lifecycleDomains,
@@ -298,6 +322,14 @@ export function indexExamplesContext(index: DerivedIndex, context: ValidationCon
 	}
 }
 const budgets = new WeakMap<object, { remaining: number }>()
+
+/** 一份索引裡連到 Predicate 的 invariant 錨點（`invariant-anchors.ts`）。每份索引建一次。 */
+export function indexInvariantAnchors(index: DerivedIndex): InvariantAnchorIndex {
+	let found = invariantIndexes.get(index)
+	if (!found) invariantIndexes.set(index, found = invariantAnchorIndex(indexWorld(index), indexExampleLifecycles(index)))
+	return found
+}
+const invariantIndexes = new WeakMap<DerivedIndex, InvariantAnchorIndex>()
 const compiledTables = new WeakMap<DerivedIndex, Map<string, ReturnType<typeof compileTableForExamples>>>()
 
 /** 索引裡的範例資料（例子列的 `{ fixture }`）：名詞和值。每份索引建一次。 */
@@ -335,7 +367,7 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 	...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
 	...(kind === 'rule' || kind === 'noun' || kind === 'scenario' ? { elementSource: true } : {}),
 	...(kind === 'noun' ? { check: async (resource: IndexedResource, index: DerivedIndex) => idLikeFindings(resource, index, 'noun') } : {}),
-	...(kind === 'scenario' ? { check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario'), ...await checkScenarioExamples(resource, index, context)], targetReferrers: ['eventPath.lifecycle'] } : {}),
+	...(kind === 'scenario' ? { check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario'), ...await checkScenarioExamples(resource, index, context)], targetReferrers: ['eventPath.lifecycle', EXAMPLES_REF_RELATIONS.lifecycle], targetReferences: { demonstrates: [ANCHOR_RELATION, ANCHOR_PREDICATE_RELATION] } } : {}),
 })))
 
 /**

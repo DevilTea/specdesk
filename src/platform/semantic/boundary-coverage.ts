@@ -1,0 +1,275 @@
+import { getExpressionComparisons } from 'bedrock/expression'
+
+import { isRecord } from '../../domain/validation'
+import { isDecimalString, latticeScale, type StoredCondition, type StoredDecisionTable } from './decision-table'
+import type { ExampleRowFacts } from './examples-check'
+import { closureOf, compileDefinitions, formulaScalarType } from './expression-compile'
+import type { ExpressionWorld } from './expression-world'
+import type { StoredScalarType } from './noun-type'
+
+/**
+ * 邊界覆蓋（W-03g1；11 §6「邊界覆蓋」〔共識：D328〕：沒有例子的邊界只列成資訊，不屬於 §7.4 的四種；邊界的定義是實作細節，照設計第三版 §3.5，dogfood 時可以調整
+ * 〔推得：D328〕）：
+ *
+ * - **門檻**：一條 Rule 自己的公式和 Predicate 裡的每個數值比較（`eq`、`neq`、`gt`、`gte`、`lt`、`lte`；`in` 不算，11 §6〔推得：D328〕），位置來自
+ *   `bedrock/expression` 的 `getExpressionComparisons`；和它的決策表的數值欄在規則的儲存格寫的每個區間端點和單一值（不可能的組合不算：在值域之外，比照 D372）。
+ * - **切換點**：s 是格點（`10^-scale`）。比較的兩邊在一列的差 d：`gte`、`lt` 是 d = −s 和 0；`gt`、`lte` 是 0 和 +s；`eq`、`neq` 是 −s、0、+s。決策表的
+ *   `gt x` 是 x 和 x + s，`gte x` 是 x − s 和 x，`lt x` 是 x − s 和 x，`lte x` 是 x 和 x + s，單一值 v 是 v − s、v、v + s。同一欄切換點相同的端點只算一個門檻
+ *   （例如一條規則寫 `lte 20000`、另一條寫 `gt 20000`）。
+ * - **涵蓋**：每個切換點都有一列落在上面，門檻才算「兩側都有例子」。算的列是整個 Workspace 裡求值時實際算到那個比較（或 match 了那張表）的列，來自例子表的一致性
+ *   檢查（`examples-check.ts` 的 {@link ExampleRowFacts}）；PBT 的樣本不是例子，不算（設計第三版 §3.8）。
+ * - **值域端點**另外計數：這條 Rule 自己的公式宣告的 `min`、`max`，和它的公式、Predicate 讀的純量名詞、決策表的名詞欄宣告的 `min`、`max`；有一列的值剛好是那個端點
+ *   就算涵蓋。名詞的值只看求值時算到這條 Rule 的列。
+ * - 主張寫「例子 N 列；門檻 k／n 兩側都有例子；值域端點 i／j」。沒涵蓋的切換點附在結果裡；建議的例子列在 W-03g2（D347 第 3 點）。
+ */
+
+/** 一個門檻：切換點（比較是差 d 的格點倍數 −1、0、1，決策表是欄的值）。 */
+export type BoundarySite =
+	| Readonly<{ kind: 'comparison'; definition: string; path: string; operator: string; scale: number; steps: readonly (-1 | 0 | 1)[] }>
+	| Readonly<{ kind: 'decision'; table: string; column: string; path: string; points: readonly string[] }>
+
+/** 一個值域端點：名詞或公式宣告的 `min`、`max`。 */
+export type DomainEnd = Readonly<{ kind: 'noun' | 'formula'; target: string; bound: 'min' | 'max'; value: string; path: string }>
+
+export type UncoveredBoundary =
+	| Readonly<{ kind: 'threshold'; site: BoundarySite; missing: readonly string[] }>
+	| Readonly<{ kind: 'domainEnd'; end: DomainEnd }>
+
+export type RuleBoundaryCoverage = Readonly<{
+	/** 求值時算到這條 Rule 的例子列數。 */
+	rows: number
+	thresholds: Readonly<{ covered: number; total: number }>
+	domainEnds: Readonly<{ covered: number; total: number }>
+	uncovered: readonly UncoveredBoundary[]
+	claim: string
+}>
+
+const STEPS: Readonly<Record<string, readonly (-1 | 0 | 1)[]>> = Object.freeze({ gte: [-1, 0], lt: [-1, 0], gt: [0, 1], lte: [0, 1], eq: [-1, 0, 1], neq: [-1, 0, 1] })
+
+// ---- 十進位 ----
+
+type Fixed = Readonly<{ digits: bigint; scale: number }>
+
+function parse(value: string): Fixed {
+	const negative = value.startsWith('-')
+	const [whole, fraction = ''] = (negative ? value.slice(1) : value).split('.')
+	const digits = BigInt(`${whole}${fraction}`)
+	return { digits: negative ? -digits : digits, scale: fraction.length }
+}
+
+function rescale(value: Fixed, scale: number): bigint {
+	return value.digits * 10n ** BigInt(scale - value.scale)
+}
+
+/** 正規的十進位字串（去掉結尾的零）。 */
+function format(digits: bigint, scale: number): string {
+	const negative = digits < 0n
+	const text = (negative ? -digits : digits).toString().padStart(scale + 1, '0')
+	const whole = text.slice(0, text.length - scale)
+	const fraction = text.slice(text.length - scale).replace(/0+$/u, '')
+	const out = fraction === '' ? whole : `${whole}.${fraction}`
+	return negative && out !== '0' ? `-${out}` : out
+}
+
+/** `value + step × 10^-scale`。 */
+function shift(value: string, step: -1 | 0 | 1, scale: number): string {
+	const parsed = parse(value)
+	const at = Math.max(parsed.scale, scale)
+	return format(rescale(parsed, at) + BigInt(step) * 10n ** BigInt(at - scale), at)
+}
+
+/** `left − right`，正規的十進位字串。 */
+function difference(left: string, right: string): string {
+	const a = parse(left)
+	const b = parse(right)
+	const at = Math.max(a.scale, b.scale)
+	return format(rescale(a, at) - rescale(b, at), at)
+}
+
+const canonical = (value: string) => format(parse(value).digits, parse(value).scale)
+
+// ---- 門檻和值域端點 ----
+
+const ruleSites = new WeakMap<ExpressionWorld, Map<string, Readonly<{ sites: readonly BoundarySite[]; ends: readonly DomainEnd[] }>>>()
+
+/** 一條 Rule 的門檻和值域端點（見檔頭）。依 Workspace 快取；公式編譯不出來時沒有比較的門檻（validate 另有診斷）。 */
+export function ruleBoundaries(world: ExpressionWorld, ruleId: string): Readonly<{ sites: readonly BoundarySite[]; ends: readonly DomainEnd[] }> {
+	let cache = ruleSites.get(world)
+	if (!cache) ruleSites.set(world, cache = new Map())
+	const hit = cache.get(ruleId)
+	if (hit) return hit
+	const sites: BoundarySite[] = []
+	const ends: DomainEnd[] = []
+	const own = world.definitionsOf(ruleId)
+	const nouns = new Set<string>()
+	if (own.length > 0) {
+		const closure = closureOf(world, own.map(definition => definition.id))
+		for (const noun of closure.nouns) nouns.add(noun)
+		if (closure.problems.length === 0) {
+			const compiled = compileDefinitions(world, closure)
+			const comparisons = compiled.result.valid ? getExpressionComparisons(compiled.result.data) ?? [] : []
+			for (const site of comparisons) {
+				if (site.operand !== 'number') continue
+				const place = compiled.locate(site.path)
+				if (!place?.definition || place.id !== ruleId) continue
+				sites.push({ kind: 'comparison', definition: place.definition, path: place.pointer, operator: site.operator, scale: site.scale ?? 0, steps: STEPS[site.operator] ?? [0] })
+			}
+		}
+		for (const definition of own) {
+			if (definition.kind !== 'formula' || !definition.element.formula) continue
+			const type = formulaScalarType(world, definition.element.formula)
+			for (const bound of ['min', 'max'] as const) {
+				const value = numericBound(type, bound)
+				if (value !== undefined) ends.push({ kind: 'formula', target: definition.id, bound, value, path: `${definition.element.path}/type/${bound}` })
+			}
+		}
+	}
+	const table = world.decisionTableOf(ruleId)
+	if (table) {
+		const stored = table.table as unknown as StoredDecisionTable
+		const types = new Map<string, StoredScalarType>()
+		for (const column of Array.isArray(stored.inputs) ? stored.inputs : []) {
+			if (!isRecord(column) || !isRecord(column.source)) continue
+			const source = column.source as Readonly<Record<string, unknown>>
+			let type: StoredScalarType | undefined
+			if (typeof source.noun === 'string') {
+				const noun = world.noun(source.noun)?.type
+				type = noun && noun.type !== 'list' ? noun : undefined
+				if (type) nouns.add(source.noun)
+			}
+			else if (typeof source.formula === 'string') {
+				const formula = world.definition(source.formula)?.element.formula
+				type = formula ? formulaScalarType(world, formula) : undefined
+			}
+			if (type && (type.type === 'integer' || type.type === 'decimal' || type.type === 'money')) types.set(String(column.id), type)
+		}
+		const seen = new Set<string>()
+		for (const [ruleIndex, rule] of (Array.isArray(stored.rules) ? stored.rules : []).entries()) {
+			if (!isRecord(rule) || !isRecord(rule.when)) continue
+			for (const [column, cell] of Object.entries(rule.when)) {
+				const type = types.get(column)
+				if (!type) continue
+				const scale = latticeScale(type)
+				for (const points of cellPoints(cell as StoredCondition | readonly StoredCondition[], scale)) {
+					const key = `${column}\0${points.join(',')}`
+					if (seen.has(key)) continue
+					seen.add(key)
+					sites.push({ kind: 'decision', table: table.id, column, path: `/decisionTable/rules/${ruleIndex}/when/${column}`, points })
+				}
+			}
+		}
+	}
+	for (const noun of [...nouns].sort()) {
+		const type = world.noun(noun)?.type
+		for (const bound of ['min', 'max'] as const) {
+			const value = type && type.type !== 'list' ? numericBound(type, bound) : undefined
+			if (value !== undefined) ends.push({ kind: 'noun', target: noun, bound, value, path: `/type/${bound}` })
+		}
+	}
+	const found = { sites, ends }
+	cache.set(ruleId, found)
+	return found
+}
+
+function numericBound(type: StoredScalarType | undefined, bound: 'min' | 'max'): string | undefined {
+	if (!type || (type.type !== 'integer' && type.type !== 'decimal' && type.type !== 'money')) return undefined
+	const value = type[bound]
+	return isDecimalString(value) ? canonical(value) : undefined
+}
+
+/** 一格的切換點（每個端點、單一值各一組）。 */
+function cellPoints(cell: StoredCondition | readonly StoredCondition[], scale: number): readonly (readonly string[])[] {
+	const conditions = Array.isArray(cell) ? cell as readonly StoredCondition[] : [cell as StoredCondition]
+	const found: string[][] = []
+	for (const condition of conditions) {
+		if (isDecimalString(condition)) found.push([shift(condition, -1, scale), canonical(condition), shift(condition, 1, scale)])
+		else if (isRecord(condition)) {
+			const interval = condition as Readonly<Record<string, unknown>>
+			if (isDecimalString(interval.gt)) found.push([canonical(interval.gt), shift(interval.gt, 1, scale)])
+			if (isDecimalString(interval.gte)) found.push([shift(interval.gte, -1, scale), canonical(interval.gte)])
+			if (isDecimalString(interval.lt)) found.push([shift(interval.lt, -1, scale), canonical(interval.lt)])
+			if (isDecimalString(interval.lte)) found.push([canonical(interval.lte), shift(interval.lte, 1, scale)])
+		}
+	}
+	return found
+}
+
+// ---- 涵蓋 ----
+
+/** 整個 Workspace 的例子列算到的值（{@link collectBoundaryFacts}），依 Rule 查。 */
+export type BoundaryFacts = Readonly<{
+	rowsOf: (ruleId: string) => number
+	/** 比較的位置（`<定義 ID>\0<pointer>`）→ 算到的差（正規的十進位字串）。 */
+	differences: ReadonlyMap<string, ReadonlySet<string>>
+	/** 決策表的欄（`<表 ID>\0<欄 ID>`）→ 算到的值。 */
+	columnValues: ReadonlyMap<string, ReadonlySet<string>>
+	formulaValues: ReadonlyMap<string, ReadonlySet<string>>
+	/** `<Rule ID>\0<名詞 ID>` → 算到這條 Rule 的列給那個名詞的值。 */
+	nounValues: ReadonlyMap<string, ReadonlySet<string>>
+}>
+
+/** 把每一列算到的東西依 Rule、位置整理一次（工作量和列算到的東西的總數成正比）。 */
+export function collectBoundaryFacts(world: ExpressionWorld, facts: readonly ExampleRowFacts[]): BoundaryFacts {
+	const rows = new Map<string, number>()
+	const differences = new Map<string, Set<string>>()
+	const columnValues = new Map<string, Set<string>>()
+	const formulaValues = new Map<string, Set<string>>()
+	const nounValues = new Map<string, Set<string>>()
+	const add = (map: Map<string, Set<string>>, key: string, value: string) => {
+		const set = map.get(key)
+		if (set) set.add(value)
+		else map.set(key, new Set([value]))
+	}
+	for (const row of facts) {
+		const reached = new Set<string>()
+		for (const record of row.comparisons) {
+			const rule = world.definition(record.definition)?.rule
+			if (rule) reached.add(rule)
+			if (isDecimalString(record.left) && isDecimalString(record.right)) add(differences, `${record.definition}\0${record.path}`, difference(record.left, record.right))
+		}
+		for (const [id, value] of row.formulas) {
+			const rule = world.definition(id)?.rule
+			if (rule) reached.add(rule)
+			if (isDecimalString(value)) add(formulaValues, id, canonical(value))
+		}
+		for (const [table, values] of row.tables) {
+			const rule = world.decisionTable(table)?.rule
+			if (rule) reached.add(rule)
+			for (const [column, value] of values) if (isDecimalString(value)) add(columnValues, `${table}\0${column}`, canonical(value))
+		}
+		for (const rule of reached) {
+			rows.set(rule, (rows.get(rule) ?? 0) + 1)
+			for (const [noun, value] of row.nouns) if (isDecimalString(value)) add(nounValues, `${rule}\0${noun}`, canonical(value))
+		}
+	}
+	return { rowsOf: rule => rows.get(rule) ?? 0, differences, columnValues, formulaValues, nounValues }
+}
+
+/** 一條 Rule 的邊界覆蓋（沒有門檻也沒有值域端點時是 undefined）。 */
+export function ruleBoundaryCoverage(world: ExpressionWorld, ruleId: string, facts: BoundaryFacts): RuleBoundaryCoverage | undefined {
+	const { sites, ends } = ruleBoundaries(world, ruleId)
+	if (sites.length === 0 && ends.length === 0) return undefined
+	const uncovered: UncoveredBoundary[] = []
+	let thresholds = 0
+	for (const site of sites) {
+		const missing = site.kind === 'comparison'
+			? site.steps.filter(step => !(facts.differences.get(`${site.definition}\0${site.path}`)?.has(shift('0', step, site.scale)) ?? false)).map(step => `d = ${shift('0', step, site.scale)}`)
+			: site.points.filter(point => !(facts.columnValues.get(`${site.table}\0${site.column}`)?.has(point) ?? false))
+		if (missing.length === 0) thresholds++
+		else uncovered.push({ kind: 'threshold', site, missing })
+	}
+	let covered = 0
+	for (const end of ends) {
+		const values = end.kind === 'formula' ? facts.formulaValues.get(end.target) : facts.nounValues.get(`${ruleId}\0${end.target}`)
+		if (values?.has(end.value) === true) covered++
+		else uncovered.push({ kind: 'domainEnd', end })
+	}
+	const rows = facts.rowsOf(ruleId)
+	return {
+		rows,
+		thresholds: { covered: thresholds, total: sites.length },
+		domainEnds: { covered, total: ends.length },
+		uncovered,
+		claim: `Examples: ${rows} row(s) reach this Rule; thresholds with examples on both sides: ${thresholds}/${sites.length}; domain ends with an example: ${covered}/${ends.length} (11 §6, D328).`,
+	}
+}

@@ -166,6 +166,11 @@ export type IndexContributor = Readonly<{
 	 * 只看幾個資源的驗證寫到這種資源時，`referrerSource` 集合裡引用同一個目標的檔案也一起讀進索引（再沿它們的元素引用往下讀）。
 	 */
 	targetReferrers?: readonly string[]
+	/**
+	 * {@link check} 也讀經由某些關係引用的目標再往外的引用（W-03g1：Scenario 的例子表要讀它 `demonstrates` 的 Rule 的錨點的 Lifecycle 和 Predicate）。
+	 * key 是這種資源持有的關係，值是目標的哪些關係也要讀進索引：只看幾個資源的驗證寫到這種資源時，那些目標檔案的這些引用的目標也一起讀（內嵌元素再沿閉包往下讀）。
+	 */
+	targetReferences?: Readonly<Record<string, readonly string[]>>
 }>
 
 /**

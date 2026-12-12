@@ -565,7 +565,10 @@
       "examples_too_large": "The examples table has more columns or rows than allowed; split the Scenario.",
       "examples_ref_unresolved": "A name or value in the examples table does not resolve to a column, noun, formula, predicate, decision table output, enum value or Lifecycle element. Check the spelling, or write the ID.",
       "examples_ref_ambiguous": "A name in the examples table matches more than one definition or column. Write the ID, or rename the duplicates.",
-      "step_value_invalid": "A value placeholder in a step does not name a column of this Scenario's examples table, or names an expected column that some row does not give."
+      "step_value_invalid": "A value placeholder in a step does not name a column of this Scenario's examples table, or names an expected column that some row does not give.",
+      "anchor_predicate_kind": "Only an invariant anchor can link a Predicate.",
+      "anchor_predicate_unresolved": "The Predicate an invariant anchor names does not match a live Predicate. Check the spelling, or write its ID.",
+      "anchor_predicate_ambiguous": "The name an invariant anchor gives for its Predicate matches more than one definition. Write its ID, or rename the duplicates."
     },
     "gherkin": {
       "unsupported_language": "The keyword language is not an official Gherkin language code (for example en or zh-TW).",
@@ -660,7 +663,11 @@
       "lifecycle_deleted": "An anchor names a Lifecycle that has been deleted.",
       "event_missing": "An anchor names an event that is not a public event of the Lifecycle.",
       "state_missing": "An anchor names a state or member that the Lifecycle does not have.",
-      "not_condition_event": "A condition anchor names an event that is not marked as a condition event."
+      "not_condition_event": "A condition anchor names an event that is not marked as a condition event.",
+      "predicate_missing": "An invariant anchor links a Predicate that does not exist.",
+      "predicate_kind": "An invariant anchor links something that is not a Predicate.",
+      "predicate_deleted": "An invariant anchor links a Predicate that is deleted.",
+      "invariant_examples_empty": "No example row counts for an invariant anchor's Predicate, so the anchor is not verification evidence yet."
     },
     "expression": {
       "reference_kind": "A formula or predicate refers to something of the wrong kind, such as a noun without a type or a list where a single value is needed.",
@@ -738,7 +745,10 @@
       "infeasible": "A row falls in a combination its decision table declares infeasible.",
       "not_evaluable": "A row's expected value cannot be computed, for example because an input it needs is not a column.",
       "decision_gap": "No rule of the decision table handles a row's combination.",
-      "evaluation_incomplete": "Evaluating a row used up the evaluation budget, so it was not checked."
+      "evaluation_incomplete": "Evaluating a row used up the evaluation budget, so it was not checked.",
+      "invariant_violated": "A row at an invariant anchor, or of a Scenario that demonstrates its Rule, makes the anchor's Predicate false.",
+      "invariant_out_of_scope": "A row at an invariant anchor cannot compute the anchor's Predicate, so it is left out of the anchor's examples.",
+      "boundary_uncovered": "No example row is on one side of a threshold or at a declared range end."
     },
     "formula": {
       "result_out_of_range": "With inputs inside their declared ranges, a formula gives a result outside its declared range."

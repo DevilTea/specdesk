@@ -5,6 +5,7 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { BatchOperation, FileNativePersistence, StoredResource } from '../../persistence/file-native'
+import { isAnchorPredicateName, resolveAnchorPredicateName } from './anchor-predicate-key-view'
 import { SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableElements, decisionTableWhySlots, mapDecisionTableWhy } from './decision-table'
 import { convertDecisionTables, type DecisionTableConversion, type LifecycleModelLookup } from './decision-table-key-view'
@@ -553,6 +554,11 @@ class Batch {
 	/** 這一批 Rule 的 `decisionTable`（key 檢視），整批套用之後才換成存放的形式（{@link resolveExpressions}）。 */
 	private readonly pendingTables = new Map<string, { index: number; input: unknown; existing: unknown }>()
 	/**
+	 * 這一批 Rule 的錨點用名稱寫的 `predicate`（W-03g1，`anchor-predicate-key-view.ts`）：先換成暫時的 ID 讓內容檢查照常做，整批套用之後才解析成 Predicate 的 ID
+	 * （{@link resolveAnchorPredicates}）。以 Rule 的 ID 為 key，每次改寫 Rule 時重記。
+	 */
+	private readonly pendingAnchorPredicates = new Map<string, readonly Readonly<{ placeholder: string; name: string; path: string }>[]>()
+	/**
 	 * 這一批 Scenario 的 `examples`（key 檢視）和步驟（值的佔位可能寫名稱），整批套用之後才換成存放的形式（{@link resolveExpressions}，W-03f）。
 	 * `steps` 是這個操作寫的三段步驟（代號已經換好）。
 	 */
@@ -923,15 +929,55 @@ class Batch {
 		if (!isRecord(input)) {
 			this.pendingExpressions.delete(id)
 			this.pendingTables.delete(id)
+			this.pendingAnchorPredicates.delete(id)
 			return input
 		}
-		const { expression, decisionTable, ...rest } = input
+		const { expression, decisionTable, ...rest } = this.anchorPredicateNames(index, id, input)
 		if (Object.hasOwn(input, 'expression')) this.pendingExpressions.set(id, { index, input: expression, existing: this.pendingExpressions.get(id)?.existing ?? working?.data.expression })
 		else this.pendingExpressions.delete(id)
 		// 決策表的 key 檢視（W-03e，`decision-table-key-view.ts`）：欄的名稱、enum 的傳輸值和公式、Predicate 一樣等整批套用之後才解析。
 		if (Object.hasOwn(input, 'decisionTable')) this.pendingTables.set(id, { index, input: decisionTable, existing: this.pendingTables.get(id)?.existing ?? working?.data.decisionTable })
 		else this.pendingTables.delete(id)
 		return rest
+	}
+
+	/**
+	 * 錨點用名稱寫的 `predicate`（W-03g1）換成暫時的 ID，記下來等整批套用之後解析（{@link resolveAnchorPredicates}）。沒有名稱時原樣回傳。
+	 */
+	private anchorPredicateNames(index: number, id: string, input: Data): Data {
+		this.pendingAnchorPredicates.delete(id)
+		if (!Array.isArray(input.anchors) || !input.anchors.some(anchor => isRecord(anchor) && isAnchorPredicateName(anchor.predicate))) return input
+		const pending: { placeholder: string; name: string; path: string }[] = []
+		const anchors = input.anchors.map((anchor, position) => {
+			if (!isRecord(anchor) || !isAnchorPredicateName(anchor.predicate)) return anchor
+			const placeholder = this.generateId()
+			pending.push({ placeholder, name: anchor.predicate, path: `/operations/${index}/data/anchors/${position}/predicate` })
+			return { ...anchor, predicate: placeholder }
+		})
+		this.pendingAnchorPredicates.set(id, pending)
+		return { ...input, anchors }
+	}
+
+	/**
+	 * 這一批錨點用名稱寫的 `predicate` 在整批套用之後的 Workspace 上換成 Predicate 的 ID（W-03g1，`anchor-predicate-key-view.ts`）。換不到時整批拒絕，位置是請求裡的
+	 * 位置。
+	 */
+	private async resolveAnchorPredicates(): Promise<void> {
+		if (this.pendingAnchorPredicates.size === 0) return
+		const world = new ExpressionWorld(await this.worldResources())
+		const issues: Diagnostic[] = []
+		for (const [rule, entries] of this.pendingAnchorPredicates) {
+			const working = this.resources.get(rule)
+			if (!working || !Array.isArray(working.data.anchors)) continue
+			const ids = new Map<string, string>()
+			for (const entry of entries) {
+				const resolved = resolveAnchorPredicateName(entry.name, rule, world, entry.path)
+				if ('id' in resolved) ids.set(entry.placeholder, resolved.id)
+				else issues.push(resolved.issue)
+			}
+			working.data = { ...working.data, anchors: working.data.anchors.map(anchor => isRecord(anchor) && typeof anchor.predicate === 'string' && ids.has(anchor.predicate) ? { ...anchor, predicate: ids.get(anchor.predicate)! } : anchor) }
+		}
+		if (issues.length > 0) throw invalidNode('An invariant anchor names a Predicate that does not resolve; nothing was written.', issues)
 	}
 
 	/**
@@ -970,6 +1016,7 @@ class Batch {
 	 */
 	async resolveExpressions(): Promise<void> {
 		await this.resolveRuleContent()
+		await this.resolveAnchorPredicates()
 		await this.resolveExamples()
 		this.checkBatchElementIds()
 	}

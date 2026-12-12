@@ -22,8 +22,10 @@ import { validateDerivedIndex } from './validate'
  * - 寫到的資源定義了名稱（名詞的 `key`，F-02）時，`nameSource` 集合（名詞）的每個檔案同樣依內容戳記快取它定義的名稱，和寫到的資源
  *   同名（比對用的名稱相同）的檔案一起讀進索引，`validation.name_duplicate` 才和整個 Workspace 的驗證相同。
  *
- * - 寫到的資源所在的集合標了 `targetReferrers`（W-03f：Scenario 的 `eventPath` 那份 Lifecycle 上有 guard 的 condition Rule）時，`referrerSource`
- *   集合裡引用同一個目標的檔案也一起讀進索引，再沿它們的元素引用往下讀（決策表的欄）。
+ * - 寫到的資源所在的集合標了 `targetReferrers`（W-03f：Scenario 的 `eventPath` 那份 Lifecycle 上有 guard 的 condition Rule；W-03g1 加上狀態欄的 Lifecycle 上的
+ *   invariant 錨點）時，`referrerSource` 集合裡引用同一個目標的檔案也一起讀進索引，再沿它們的元素引用往下讀（決策表的欄、錨點的 Predicate）。
+ * - 寫到的資源所在的集合標了 `targetReferences`（W-03g1：Scenario `demonstrates` 的 Rule 的錨點）時，經由那些關係讀進來的目標檔案，它們的指定關係的目標也一起讀
+ *   （Lifecycle 照檔名，Predicate 這種內嵌元素再沿閉包往下讀）。
  * - 寫到的資源引用內嵌元素（公式、Predicate、名詞的欄位和 enum 值，W-03d），或自己帶內嵌元素時，`elementSource` 集合（Rule、名詞）的
  *   每個檔案同樣依內容戳記快取它的元素 ID 和引用的目標：持有被引用元素的檔案、和寫到的資源有同一個元素 ID 的檔案一起讀進索引，再沿這些
  *   檔案的引用往下讀（公式的閉包），公式的組合錯誤和 `semantic.element_id_duplicate` 才和整個 Workspace 的驗證相同。
@@ -119,9 +121,18 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	/** 寫到的資源（和之後沿閉包讀進來的檔案）引用的目標、寫到的資源的元素 ID（W-03d）。 */
 	const referenced = new Set<string>()
 	const writtenElements = new Set<string>()
+	/** 寫到的資源的 `targetReferences`（W-03g1）：目標的 ID → 那個目標要再往外讀的關係。 */
+	const followed = new Map<string, Set<string>>()
 	for (const file of files) {
 		const found = extract(file, writtenContents.get(file))
 		if (!found) continue
+		for (const reference of found.extracted.references) {
+			const relations = found.contributor.targetReferences?.[reference.relation]
+			if (!relations) continue
+			const set = followed.get(reference.target) ?? new Set<string>()
+			for (const relation of relations) set.add(relation)
+			followed.set(reference.target, set)
+		}
 		if (found.contributor.checksReferrers === true) watched.add(found.id)
 		for (const reference of found.extracted.references) if (found.contributor.targetReferrers?.includes(reference.relation) === true) watchedTargets.add(reference.target)
 		for (const name of found.extracted.names ?? []) writtenNames.add(name.match)
@@ -140,6 +151,14 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	for (const path of targetFiles) {
 		const found = extract(path, targetContents.get(path))
 		if (found?.extracted.parent) parents.add(found.extracted.parent.id)
+		// `targetReferences`（W-03g1）：例如 Scenario `demonstrates` 的 Rule 的錨點引用的 Lifecycle 和 Predicate。
+		const relations = found && followed.get(found.id)
+		if (!found || !relations) continue
+		for (const reference of found.extracted.references) {
+			if (!relations.has(reference.relation)) continue
+			if (reference.element === true) referenced.add(reference.target)
+			else for (const file of filesOf(reference.target)) included.add(file)
+		}
 	}
 
 	/** 一個集合的檔案照戳記快取解析（沒有快取的才讀）：引用的目標、`parent`、定義的名稱和內嵌元素。 */

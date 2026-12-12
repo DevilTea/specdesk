@@ -361,7 +361,7 @@ describe('human-accepted evidence and waivers bound to a digest (D278)', () => {
 		expect(rowOf(await computeCoverage(index), target).status).toBe('gap')
 		const accepted = rowOf(await computeCoverage(index, { decisions: decisions({ id: 'd1', kind: 'accept_as_evidence', digest }), nodeDigest }), target)
 		expect(accepted.status).toBe('covered')
-		expect(accepted.evidence).toEqual([{ kind: 'accepted', decisionId: 'd1', claim: expect.stringContaining('Decision d1'), assumptions: [] }])
+		expect(accepted.evidence).toEqual([{ kind: 'accepted', level: 'structure', decisionId: 'd1', claim: expect.stringContaining('Decision d1'), assumptions: [] }])
 		// 豁免不是驗證依據；digest 不同（內容改了）不算；沒有目前的 digest 可以比對時不算。
 		expect(rowOf(await computeCoverage(index, { decisions: decisions({ id: 'd2', kind: 'waive', digest }), nodeDigest }), target).status).toBe('gap')
 		expect(rowOf(await computeCoverage(index, { decisions: decisions({ id: 'd3', kind: 'accept_as_evidence', digest: 'sha256:other' }), nodeDigest }), target).status).toBe('gap')

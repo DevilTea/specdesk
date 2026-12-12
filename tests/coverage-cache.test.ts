@@ -24,6 +24,8 @@ vi.mock('../src/platform/semantic/decision-table-check', async (importOriginal) 
 
 const LIFECYCLES = 70
 const id = (n: number) => `019a0000-0000-7000-8000-${n.toString(16).padStart(12, '0')}`
+/** 決策表的內容建一次：每次建的元素 ID 不同，內容就不同（W-03g1 起覆蓋的結果帶定義的 ID，例如邊界覆蓋）。 */
+const TABLE = localTableData(createUuidV7Generator())
 
 /** 70 份不同的 Lifecycle（元素 ID 不同，編譯出的 Config 和 digest 也不同），每份一條 invariant Rule；另外一條帶決策表的 Rule。 */
 function resources(): IndexedResource[] {
@@ -37,8 +39,7 @@ function resources(): IndexedResource[] {
 		list.push(rule(1000 + n, { statement: [{ text: `門 ${n} 開著` }], anchors: [{ lifecycleId: id(n), kind: 'invariant', state: lifecycleIds(data).state('opened').state }] }))
 	}
 	// 決策表（W-03e 的格式）：只讀同一條 Rule 的 Predicate、沒有缺口和矛盾，通過檢查器。
-	const table = localTableData(createUuidV7Generator())
-	list.push(rule(2000, { statement: [{ text: '角色' }], expression: table.expression, decisionTable: table.decisionTable }))
+	list.push(rule(2000, { statement: [{ text: '角色' }], expression: TABLE.expression, decisionTable: TABLE.decisionTable }))
 	list.push({ kind: 'feature', id: feature, deleted: false, data: { title: '門', summary: '很多門' }, file: `semantic/features/${feature}.json` })
 	return list
 }

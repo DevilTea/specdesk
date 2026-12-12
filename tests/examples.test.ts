@@ -329,7 +329,7 @@ describe('the consistency check of rows (W-03f acceptance 4, 6; 11 §7.4, D312, 
 			['advisory', 'knownContradiction', 'example.mismatch', `/examples/rows/1/expect/${column}`],
 			['advisory', 'knownContradiction', 'example.mismatch', `/examples/rows/2/expect/${column}`],
 		])
-		expect(found[0]!.example).toEqual({ row: examples.rows[1]!.id, column, layer: 'formula', source: 'requirement', hint: expect.stringContaining('check the formula or the requirement first') })
+		expect(found[0]!.example).toEqual({ row: examples.rows[1]!.id, column, layer: 'formula', definition: (examples.expects[0]!.source as { formula: string }).formula, source: 'requirement', hint: expect.stringContaining('check the formula or the requirement first') })
 		expect(found[1]!.example).toMatchObject({ row: examples.rows[2]!.id, source: 'derived', hint: expect.stringContaining('check the example first') })
 		expect(found[0]!.message).toContain('expects 80, the formula computes 0')
 		expect(found[0]!.message).toContain(found[0]!.example!.hint!)
