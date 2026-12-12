@@ -23,7 +23,7 @@ import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
-import { expressionWorkspace, indexOf, ORDER_NOUNS, ORDER_RULES, refusal, revisionOf, stored, validate, write } from './support/expressions'
+import { expressionWorkspace, indexOf, ORDER_NOUNS, ORDER_RULES, refusal, refusalOf, revisionOf, stored, validate, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
 import { restore, softDelete } from './support/semantic'
 
@@ -150,8 +150,19 @@ describe('the predicate of an invariant anchor (W-03g1 acceptance 1; 11 §7.3, D
 		expect(validateAnchorsField({ anchors: [{ lifecycleId, state, kind: 'invariant', predicate: 'not-an-id' }] }).map(item => [item.code, item.path])).toEqual([['semantic.invalid_id', '/anchors/0/predicate']])
 		expect(validateAnchorsField({ anchors: [{ lifecycleId, event: state, kind: 'permission', predicate: lifecycleId }] }).map(item => [item.code, item.path])).toEqual([['semantic.anchor_predicate_kind', '/anchors/0/predicate']])
 		expect(validateAnchorsField({ anchors: [{ lifecycleId, state, kind: 'invariant', predicate: lifecycleId }] })).toEqual([])
-		// 重複的錨點不看 `predicate`（D250 的「Lifecycle、目標和種類都相同」照舊）：同一個地方連兩個 Predicate 要合成一個（推得，見回報）。
-		expect(validateAnchorsField({ anchors: [{ lifecycleId, state, kind: 'invariant', predicate: lifecycleId }, { lifecycleId, state, kind: 'invariant', predicate: state }] }).map(item => item.code)).toEqual(['semantic.duplicate_anchor'])
+		// 一個地方一個 invariant 錨點，重複的判斷不看 `predicate`（D386）：訊息提示用 all 合併。
+		const twice = validateAnchorsField({ anchors: [{ lifecycleId, state, kind: 'invariant', predicate: lifecycleId }, { lifecycleId, state, kind: 'invariant', predicate: state }] })
+		expect(twice.map(item => item.code)).toEqual(['semantic.duplicate_anchor'])
+		expect(twice[0]!.message).toMatch(/combine several conditions in one Predicate with all/u)
+	})
+
+	it('refuses a write that links two Predicates at the same place of a Rule, and points to all (D386)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const two = { couponWithinSubtotal: { predicate: { op: 'lte', args: [{ noun: 'coupon' }, { formula: 'subtotal' }] } }, couponPositive: { predicate: { op: 'gte', args: [{ noun: 'coupon' }, { literal: { type: 'money', currency: 'TWD', value: '0' } }] } } }
+		const place = { lifecycleId: 'tmp:payment', state: 'awaitingPayment', kind: 'invariant' }
+		const found = await refusalOf(write(engine, [...BASE, { op: 'create', kind: 'rule', alias: 'tmp:two', data: { parent: 'tmp:order', statement: '兩件事', expression: { predicates: two }, anchors: [{ ...place, predicate: 'couponWithinSubtotal' }, { ...place, predicate: 'couponPositive' }] } }]))
+		expect(found.map(item => item.code)).toEqual(['semantic.duplicate_anchor'])
+		expect(found[0]!.message).toContain('with all')
 	})
 
 	it('blocks the merge when the Predicate does not exist or is not a Predicate, only warns when it is deleted, and only warns on a deleted Rule (D110, D257)', async () => {
@@ -432,16 +443,27 @@ describe('review fixes (W-03g1 review round 1)', () => {
 		decisionTable: { key: 'capDecision', inputs: ['pAwaiting'], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'unique',
 			rules: [{ key: 'yes', when: { pAwaiting: true }, then: { ok: true } }, { key: 'no', when: { pAwaiting: false }, then: { ok: false } }] } } }
 
-	// 四條路徑：求錨點的 Predicate、預期欄就是那個公式、預期欄是讀它的 Predicate、決策表的欄讀它（失敗的是 Predicate 或欄，超出範圍的是公式）。
-	for (const via of ['invariant', 'expect', 'expect a dependent', 'decision table column'] as const) {
+	/** 決策表的欄讀中間的公式 viaCap（viaCap 讀 capped）：欄讀的定義不是 Predicate，也不是超出範圍的公式。 */
+	const VIA_TABLE: readonly SemanticOperation[] = [
+		{ op: 'create', kind: 'rule', alias: 'tmp:via', data: { parent: 'tmp:order', statement: '經過。', expression: { formulas: { viaCap: { type: { type: 'money', currency: 'TWD', scale: 0 }, expression: { formula: 'capped' } } } } } },
+		{ op: 'create', kind: 'rule', alias: 'tmp:viaTable', data: { parent: 'tmp:order', statement: '依 viaCap 決定。',
+			decisionTable: { key: 'viaDecision', inputs: ['viaCap'], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'first',
+				rules: [{ key: 'small', when: { viaCap: { lte: '500' } }, then: { ok: true } }, { key: 'large', when: { viaCap: { gt: '500' } }, then: { ok: false } }] } } },
+	]
+
+	// 五條路徑：求錨點的 Predicate、預期欄就是那個公式、預期欄是讀它的 Predicate、決策表的欄讀 Predicate、決策表的欄讀中間的公式（失敗的是 Predicate、欄或中間的公式，
+	// 超出範圍的是 capped）。
+	for (const via of ['invariant', 'expect', 'expect a dependent', 'decision table column', 'decision table column via a formula'] as const) {
 		it(`records an out-of-range result on the formula that is out of range, whichever way it is found (via ${via}; D314, D355 point 3)`, async () => {
 			const b = {
 				'invariant': scenario('tmp:b', { examples: { inputs: STATE, expects: [], rows: [row({ items: [item('2000')], coupon: '0', payment: 'awaitingPayment' })] } }),
 				'expect': scenario('tmp:b', { demonstrates: ['tmp:cap'], examples: { inputs: ['items'], expects: ['capped'], rows: [row({ items: [item('2000')] }, { capped: '2000' })] } }),
 				'expect a dependent': scenario('tmp:b', { examples: { inputs: ['items', 'coupon'], expects: ['pAwaiting'], rows: [row({ items: [item('2000')], coupon: '0' }, { pAwaiting: true })] } }),
 				'decision table column': scenario('tmp:b', { examples: { inputs: ['items', 'coupon'], expects: ['capDecision.ok'], rows: [row({ items: [item('2000')], coupon: '0' }, { 'capDecision.ok': true })] } }),
+				'decision table column via a formula': scenario('tmp:b', { examples: { inputs: ['items'], expects: ['viaDecision.ok'], rows: [row({ items: [item('2000')] }, { 'viaDecision.ok': false })] } }),
 			}[via]
-			const { engine, ids } = await workspace([...CAPPED, ...(via === 'decision table column' ? [CAP_TABLE] : []),
+			const extra = via === 'decision table column' ? [CAP_TABLE] : via === 'decision table column via a formula' ? VIA_TABLE : []
+			const { engine, ids } = await workspace([...CAPPED, ...extra,
 				scenario('tmp:a', { examples: { inputs: STATE, expects: [], rows: [row({ items: [item('500')], coupon: '0', payment: 'awaitingPayment' }), row({ items: [item('500')], coupon: '0', payment: 'paid' })] } }),
 				b])
 			const capped = Object.keys(((await stored(engine, 'rule', ids['tmp:cap']!)).expression as { formulas: JsonObject }).formulas)[0]!
@@ -535,14 +557,14 @@ describe('review fixes (W-03g1 review round 1)', () => {
 		})
 	})
 
-	it('takes a state column of the Lifecycle as a position for an event anchor, so a demonstrating row with it does not come in by demonstrates (derived from D327, D354, D355)', async () => {
+	it('takes a row with only a state column as having no position for an event anchor, so a demonstrating row comes in by demonstrates (D385)', async () => {
 		const { engine, ids } = await workspace([
 			couponRule([{ lifecycleId: 'tmp:payment', event: 'paymentAccepted', kind: 'invariant', predicate: 'couponWithinSubtotal' }]),
-			// 只有 payment 的狀態欄、demonstrates 這條 Rule，Predicate 不成立：不在範圍裡，不報矛盾。
+			// 只有 payment 的狀態欄、demonstrates 這條 Rule：狀態欄說明不了事件史，依 demonstrates 進範圍；Predicate 不成立是已知矛盾。
 			scenario('tmp:col', { demonstrates: ['tmp:invariant'], examples: { inputs: STATE, expects: [], rows: [row({ items: [item('100')], coupon: '500', payment: 'paid' })] } }),
 		])
-		expect(brief(await validate(engine))).toEqual([])
-		expect(rowOf(await coverageOf(engine), ids['tmp:invariant']!).lifecycle[0]!.status).toBe('examples_empty')
+		expect(brief(await validate(engine))).toEqual([['advisory', 'knownContradiction', 'example.invariant_violated', '/examples/rows/0']])
+		expect(rowOf(await coverageOf(engine), ids['tmp:invariant']!).lifecycle[0]!.status).toBe('predicate_violated')
 	})
 
 	it('counts the initial state an eventPath starts from', async () => {
@@ -685,5 +707,51 @@ describe('owner decisions D383 and D384', () => {
 		expect(brief(await validate(engine)).map(item => item[2])).toEqual(['example.invariant_violated'])
 		await softDelete(engine, 'rule', ids['tmp:pred']!)
 		expect(brief(await validate(engine)).map(item => item[2])).toEqual(['anchor.predicate_deleted'])
+	})
+
+	// W-03g1 第二輪 review。
+	it('lists the rows in the scope of the anchors of a Feature\'s Rules when the Feature is given before changing it, like the Rule itself (D383)', async () => {
+		const { engine, ids } = await workspace([predRule, { op: 'create', kind: 'feature', alias: 'tmp:f2', data: { title: '另一個', summary: '只有錨點' } }, { ...invRule(), data: { ...(invRule() as { data: JsonObject }).data, parent: 'tmp:f2' } } as SemanticOperation, rows])
+		const head = await indexOf(engine)
+		const rowsOf = (sources: readonly string[]) => computeImpact(head, sources, PRODUCT_IMPACT_POLICY).filter(node => node.holder === ids['tmp:state']).length
+		expect(rowsOf([ids['tmp:inv']!])).toBe(1)
+		expect(rowsOf([ids['tmp:f2']!])).toBe(1)
+	})
+
+	for (const change of ['demonstrates', 'eventPath'] as const) {
+		it(`affects every row of a Scenario whose ${change} changes, since every row is checked with it (derived from D330, D357)`, async () => {
+			const { engine, ids } = await workspace([predRule, invRule(), scenario('tmp:demo', { demonstrates: ['tmp:shipping'], examples: { inputs: ['items', 'coupon'], expects: [], rows: [row({ items: [item('100')], coupon: '300' }), row({ items: [item('500')], coupon: '0' })] } })])
+			const before = await indexOf(engine)
+			const data = await stored(engine, 'scenario', ids['tmp:demo']!)
+			const changed = change === 'demonstrates' ? { ...data, demonstrates: [ids['tmp:inv']!] } : { ...data, eventPath: { lifecycleId: ids['tmp:payment']!, events: ['submit'] } }
+			await write(engine, [{ op: 'update', id: ids['tmp:demo']!, data: changed }], { [ids['tmp:demo']!]: await revisionOf(engine, 'scenario', ids['tmp:demo']!) })
+			// 第一列這時落在錨點的範圍、Predicate 不成立：列的檢查結果變了。
+			expect(brief(await validate(engine)).map(item => item[2])).toEqual(['example.invariant_violated'])
+			const affected = computeImpact(await indexOf(engine), [ids['tmp:demo']!], PRODUCT_IMPACT_POLICY, new Set(), before).filter(node => node.holder === ids['tmp:demo'])
+			expect(affected.map(node => node.via.map(via => via.relation).join(','))).toEqual(['examples.dependency', 'examples.dependency'])
+		})
+	}
+})
+
+describe('W-03g1 review round 2', () => {
+	it('reports an out-of-range formula once per row, whichever ways find it', async () => {
+		const capped: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:cap', data: { parent: 'tmp:order', statement: '上限 1000。', expression: { formulas: { capped: { type: { type: 'money', currency: 'TWD', scale: 0, max: '1000' }, expression: { formula: 'subtotal' } } } } } }
+		const anchored: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:p', data: { parent: 'tmp:order', statement: 'P', expression: { predicates: { pAwaiting: { predicate: { op: 'lte', args: [{ noun: 'coupon' }, { formula: 'capped' }] } } } }, anchors: [{ lifecycleId: 'tmp:payment', state: 'awaitingPayment', kind: 'invariant', predicate: 'pAwaiting' }] } }
+		// 同一列：預期欄 capped 和錨點的 Predicate 都算到 capped 超出範圍。
+		const { engine } = await workspace([capped, anchored, scenario('tmp:b', { examples: { inputs: ['items', 'coupon', { lifecycleId: 'tmp:payment' }], expects: ['capped'], rows: [row({ items: [item('2000')], coupon: '0', payment: 'awaitingPayment' }, { capped: '2000' })] } })])
+		expect((await validate(engine)).filter(item => item.code === 'formula.result_out_of_range')).toHaveLength(1)
+	})
+
+	it('labels a demonstrating Scenario examples-level only for a Rule whose definitions its rows compute (D265, D306, D312)', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'rule', alias: 'tmp:text', data: { parent: 'tmp:order', statement: '只有文字。' } },
+			scenario('tmp:fee', { demonstrates: ['tmp:shipping', 'tmp:text'], examples: { inputs: ['items', 'coupon'], expects: ['shipping'], rows: [row({ items: [item('999')], coupon: '0' }, { shipping: '80' })] } }),
+		])
+		const report = await coverageOf(engine)
+		const level = (rule: string) => rowOf(report, ids[rule]!).evidence.find(entry => entry.kind === 'scenario')!.level
+		expect(level('tmp:shipping')).toBe('examples')
+		expect(level('tmp:text')).toBe('structure')
+		// 標示照樣在兩條 Rule 的 Scenario 格（11 §6 的第四種來源）。
+		expect(rowOf(report, ids['tmp:text']!).scenarios[0]!.examplesMark).toBeDefined()
 	})
 })

@@ -98,9 +98,9 @@ export type ExampleRowFacts = Readonly<{
 
 /**
  * 一個 Scenario 的例子表的完整結果（{@link analyzeExamples}）。`usable` 是例子表沒有 validate 的 error、Scenario 沒有刪除，有做一致性檢查；`budgetExhausted` 是一次
- * validate 共用的預算在這個 Scenario 用完，有列沒有檢查。
+ * validate 共用的預算在這個 Scenario 用完，有列沒有檢查；`reached` 是列實際求值到的定義（公式、Predicate，連同它們依賴的）和 match 過的決策表所在的 Rule（證據層級用，D265）。
  */
-export type ExamplesAnalysis = Readonly<{ findings: readonly ExamplesFinding[]; usable: boolean; budgetExhausted: boolean; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[] }>
+export type ExamplesAnalysis = Readonly<{ findings: readonly ExamplesFinding[]; usable: boolean; budgetExhausted: boolean; reached: ReadonlySet<string>; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[] }>
 
 export type ExamplesFinding = Diagnostic & Readonly<{ level: 'error' | 'warning' | 'advisory'; kind?: DiagnosticKind; target?: string; example?: ExampleFindingDetail }>
 
@@ -190,9 +190,9 @@ export async function checkExamples(data: JsonObject, scenarioDeleted: boolean, 
 /** {@link checkExamples} 的完整結果：診斷、每一列的結果、invariant 錨點的結果和（要求時）每一列算到的東西。validate 和覆蓋用同一份判斷。 */
 export async function analyzeExamples(data: JsonObject, scenarioDeleted: boolean, context: ExamplesContext): Promise<ExamplesAnalysis> {
 	const examples = examplesOf(data)
-	if (!examples) return { findings: [], usable: false, budgetExhausted: false, rows: [], invariants: [], facts: [] }
+	if (!examples) return { findings: [], usable: false, budgetExhausted: false, reached: new Set(), rows: [], invariants: [], facts: [] }
 	const prepared = prepareExamples(examples, scenarioDeleted, context)
-	if (!prepared.usable) return { findings: prepared.findings, usable: false, budgetExhausted: false, rows: [], invariants: [], facts: [] }
+	if (!prepared.usable) return { findings: prepared.findings, usable: false, budgetExhausted: false, reached: new Set(), rows: [], invariants: [], facts: [] }
 	const checked = await consistency(data, examples, prepared.columns, context)
 	return { ...checked, findings: [...prepared.findings, ...checked.findings], usable: true }
 }
@@ -388,9 +388,20 @@ const STATUS_OF: Readonly<Record<string, ExampleResultStatus>> = Object.freeze({
 /** 編譯時超過上限（節點、深度、位數）的診斷碼：檢查沒有完成，不是未完成（11 §7.4，和 Rule 的 `expression.limit` 相同）。 */
 const LIMIT_CODES: readonly string[] = Object.freeze(['expression.definition_limit', 'expression.evaluation_limit'])
 
-async function consistency(data: JsonObject, examples: StoredExamples, columns: ReadonlyMap<string, ColumnEntry>, context: ExamplesContext): Promise<Readonly<{ findings: readonly ExamplesFinding[]; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[]; budgetExhausted: boolean }>> {
+async function consistency(data: JsonObject, examples: StoredExamples, columns: ReadonlyMap<string, ColumnEntry>, context: ExamplesContext): Promise<Readonly<{ findings: readonly ExamplesFinding[]; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[]; budgetExhausted: boolean; reached: ReadonlySet<string> }>> {
 	const world = context.world
 	let budgetExhausted = false
+	/** 列實際求值到的定義所在的 Rule（每個定義的閉包算一次）。 */
+	const reachedRules = new Set<string>()
+	const reachedDefinitions = new Set<string>()
+	const reach = (id: string) => {
+		if (reachedDefinitions.has(id)) return
+		reachedDefinitions.add(id)
+		for (const definition of closureOf(world, [id]).definitions) {
+			const rule = world.definition(definition)?.rule
+			if (rule !== undefined) reachedRules.add(rule)
+		}
+	}
 	const findings: ExamplesFinding[] = []
 	const results: ExampleRowResult[] = []
 	const invariantOutcomes: InvariantRowOutcome[] = []
@@ -514,6 +525,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const evaluate = (id: string): DefinitionResult => {
 			const hit = values.get(id)
 			if (hit) return hit
+			reach(id)
 			const ready = preparedOf(id)
 			let result: DefinitionResult
 			if (!ready.ok) {
@@ -544,6 +556,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			return found
 		}
 		const match = async (table: WorldDecisionTable, snapshot: readonly LifecycleStateRef[] | undefined): Promise<TableOutcome> => {
+			reachedRules.add(table.rule)
 			const check = await compiled(table)
 			if (!check.compiled) {
 				const reason = uncompiledReason(check.findings)
@@ -745,7 +758,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const rows = [...entry.rows]
 		findings.push({ level: 'advisory', kind: 'unfinished', code: 'example.not_evaluable', path: `/eventPath/events/${step}`, message: `The eventPath takes ${entry.event} at step ${step}, which the decision table${tables.length === 1 ? '' : 's'} ${tables.join(', ')} guard${tables.length === 1 ? 's' : ''}, but ${rows.length} row(s) do not give what ${tables.length === 1 ? 'the table reads' : 'the tables read'} (${[...entry.inputs].join('; ')}), so whether the decision produces the event cannot be computed for them: ${rows.join(', ')} (D312 point 5, D381).`, example: { rows, layer: 'lifecycle', event: entry.event } })
 	}
-	return { findings, rows: results, invariants: invariantOutcomes, facts: rowFacts, budgetExhausted }
+	return { findings, rows: results, invariants: invariantOutcomes, facts: rowFacts, budgetExhausted, reached: reachedRules }
 }
 
 /** 一列對一個 Predicate 的求值結果換成 {@link InvariantRowStatus}：超過上限是檢查沒有完成，依賴的公式超出範圍是 D314 的矛盾，其他求不出值的是求不出。 */
@@ -793,20 +806,20 @@ export function invariantRowScope(data: JsonObject, lifecycles: ExampleLifecycle
  *   任何錨定處（重放本身另有診斷）。每一列共用同一條路徑。
  * - 狀態欄：列寫的狀態，對照同一份 Lifecycle、同一個 member 路徑上的狀態錨點。
  * - `demonstrates`：Scenario `demonstrates` 的 Rule 的錨點裡，Scenario 在錨定處沒有位置的〔推得：D327、D354〕：沒有那份 Lifecycle 的 `eventPath`，而且狀態錨點
- *   沒有同一個 member 路徑的狀態欄（合成裡別的 member 的狀態欄不說明這個 member 在哪裡）、事件錨點沒有那份 Lifecycle 的任何狀態欄（有狀態欄就是在那份 Lifecycle 上有位置，〔推得：D327、D354、D355〕）。
+ *   沒有同一個 member 路徑的狀態欄（合成裡別的 member 的狀態欄不說明這個 member 在哪裡）。事件錨點只看 `eventPath`：狀態欄說明不了事件史，用狀態欄的列對事件錨點
+ *   來說位置未知（〔共識：D385〕）。
  * 每個 Scenario 算一次，每一列只另外查狀態欄；沒有給 `invariants` 時每一列都是空的。
  */
 function scopeOfInvariants(data: JsonObject, eventPath: EventPath | undefined, pathModel: LifecycleModel | undefined, states: readonly StateInput[], invariants: InvariantAnchorIndex | undefined): (row: StoredExamples['rows'][number]) => readonly InvariantScopeEntry[] {
 	if (!invariants) return () => []
 	const memberKey = (lifecycleId: string, member: readonly string[] | undefined) => `${lifecycleId}\u0000${(member ?? []).join('.')}`
-	const withColumns = new Set<string>()
 	const withMemberColumns = new Set<string>()
-	for (const column of states) {
-		withColumns.add(column.lifecycleId)
-		withMemberColumns.add(memberKey(column.lifecycleId, column.member))
-	}
-	/** Scenario 在錨定處有沒有位置：那份 Lifecycle 的 `eventPath`；狀態錨點要同一個 member 路徑的狀態欄，事件錨點要那份 Lifecycle 的任何狀態欄。 */
-	const positioned = (anchor: InvariantAnchor): boolean => anchor.lifecycleId === eventPath?.lifecycleId || (anchor.state !== undefined ? withMemberColumns.has(memberKey(anchor.lifecycleId, anchor.member)) : withColumns.has(anchor.lifecycleId))
+	for (const column of states) withMemberColumns.add(memberKey(column.lifecycleId, column.member))
+	/**
+	 * Scenario 在錨定處有沒有位置：那份 Lifecycle 的 `eventPath`；狀態錨點另外要同一個 member 路徑的狀態欄。狀態欄說明不了事件史，所以事件錨點只看 `eventPath`
+	 * （11 §6〔共識：D385〕）。
+	 */
+	const positioned = (anchor: InvariantAnchor): boolean => anchor.lifecycleId === eventPath?.lifecycleId || (anchor.state !== undefined && withMemberColumns.has(memberKey(anchor.lifecycleId, anchor.member)))
 	const fixed: InvariantScopeEntry[] = []
 	if (eventPath && pathModel) {
 		const onPath = invariants.onLifecycle(eventPath.lifecycleId)

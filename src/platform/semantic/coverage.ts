@@ -109,7 +109,7 @@ export type CoverageEvidenceKind = 'scenario' | 'decision_table' | 'invariant_an
 
 /**
  * 證據層級（11 §6「證據層級和依據種類分開標示」〔共識：D312〕，D306 的四層；18 §2.1〔推得：D264、D265、D306、D312、D368〕）：`structure` 結構正確、`examples`
- * 例子求值一致、`sampled` 抽樣通過、`proved` 證明。W-03g1 產生的層級：Scenario `demonstrates` 是 `structure`，例子表每一列都一致（`examplesMark`）時是 `examples`；衍生路徑的證據、人接受的其他依據是 `structure`；invariant 錨點連到
+ * 例子求值一致、`sampled` 抽樣通過、`proved` 證明。W-03g1 產生的層級：Scenario `demonstrates` 是 `structure`，例子表每一列都一致（`examplesMark`）而且列實際求值到這條 Rule 的定義時是 `examples`；衍生路徑的證據、人接受的其他依據是 `structure`；invariant 錨點連到
  * Predicate 時是 `examples`；決策表通過檢查器是 `proved`（18 §2.1：方塊代數在格點上精確）。`sampled` 和公式的證明在 W-03g2。
  */
 export type EvidenceLevel = 'structure' | 'examples' | 'sampled' | 'proved'
@@ -637,8 +637,12 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 			const mark = examplesMarkOf(cell.scenarioId)
 			return mark ? { ...cell, examplesMark: mark } : cell
 		})
-		// 層級（D306、D312〔推得〕）：例子表每一列都一致（有 `examplesMark`）的 Scenario 是例子求值一致，其他是宣告的關係（結構）。
-		for (const cell of scenarios) evidence.push({ kind: 'scenario', level: cell.examplesMark ? 'examples' : 'structure', scenarioId: cell.scenarioId, claim: cell.examplesMark ? `${SCENARIO_CLAIM} ${cell.examplesMark.claim}` : SCENARIO_CLAIM, assumptions: [] })
+		// 層級（〔推得：D265、D306、D312〕）：例子表每一列都一致（有 `examplesMark`），而且列實際求值到這條 Rule 的定義（公式、Predicate 或決策表）時，是例子求值一致；
+		// 只是被 `demonstrates`、列只檢查別的定義時是宣告的關係（結構）：標示寫出實際檢查了什麼（D265）。
+		for (const cell of scenarios) {
+			const checked = cell.examplesMark !== undefined && examples.scenarios.get(cell.scenarioId)?.reached.has(nodeId) === true
+			evidence.push({ kind: 'scenario', level: checked ? 'examples' : 'structure', scenarioId: cell.scenarioId, claim: checked ? `${SCENARIO_CLAIM} ${cell.examplesMark!.claim}` : SCENARIO_CLAIM, assumptions: [] })
+		}
 
 		if (Object.hasOwn(item, 'decisionTable')) {
 			const claim = await tableClaim(resource.file, item.decisionTable, item.expression, resource.id)

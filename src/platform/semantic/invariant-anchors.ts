@@ -13,7 +13,7 @@ import type { LifecycleModel } from './lifecycle-model'
  * - **落在錨定處**（D355）：列經過的每個快照都算。有 `eventPath` 的列，重放經過的每個狀態都算，事件錨點看路徑上有沒有那個事件；用狀態欄的列落在它寫的狀態
  *   （同一個 member 路徑）。{@link InvariantAnchorIndex.onLifecycle} 依 Lifecycle 查，狀態錨點另外依（member 路徑、狀態）查（{@link InvariantAnchorIndex.atState}）。
  * - **依 `demonstrates` 進來**（D327）：Scenario `demonstrates` 錨點所在的 Rule，而且在錨定處沒有位置（沒有那份 Lifecycle 的 `eventPath`；狀態錨點沒有同一個 member
- *   路徑的狀態欄，事件錨點沒有那份 Lifecycle 的狀態欄〔推得：D327、D354〕）的列，{@link InvariantAnchorIndex.ofRule}。
+ *   路徑的狀態欄〔推得：D327、D354〕；事件錨點只看 `eventPath`，狀態欄說明不了事件史〔共識：D385〕）的列，{@link InvariantAnchorIndex.ofRule}。
  *
  * 每份 Workspace（`ExpressionWorld`）建一次，查詢不掃全部的 Rule。
  */

@@ -39,7 +39,8 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   {@link ANCHOR_DEPENDENCY_RELATION}，位置是錨點）和那個錨點範圍內的例子列（D327、D355：落在錨定處的列和依 `demonstrates` 進來的列；relation
  *   {@link EXAMPLES_DEPENDENCY_RELATION}）受影響。新增、修改或拿掉錨點（包括改 `predicate`），或錨點因為 Lifecycle、Predicate 刪除而進出範圍時，改變前後範圍內的列
  *   都受影響：每一列在 head 和 base 的範圍不同就受影響（取聯集）。範圍和一致性檢查同一份判斷（`examples-check.ts` 的 `invariantRowScope`），每個 Scenario 算一次，
- *   每一列只查狀態欄；錨點的識別是 Rule 和錨點的內容（Lifecycle、目標、種類、Predicate），只換順序不算改變。沒有 base 時，給的 Rule 的錨點範圍內的列都受影響。
+ *   每一列只查狀態欄；錨點的識別是 Rule 和錨點的內容（Lifecycle、目標、種類、Predicate），只換順序不算改變。沒有 base 時，給的 Rule（給 Feature 時是它底下的 Rule，和定義的處理一致）的錨點範圍內的列都受影響。
+ * - **Scenario 共用的部分**（21 §5〔推得：D330、D357〕）：Scenario 的 `eventPath`、`demonstrates` 或例子表的欄和 base 不同時，那個 Scenario 的每一列都受影響。
  * - 值的語意改變的定義往依賴它的定義遞移，每個被波及的定義所在的 Rule 都受影響（`relation` 是 {@link EXPRESSION_DEPENDENCY_RELATION}，
  *   `path` 是被波及的定義在 Rule 裡的位置）。沒有 base 時（`get_impact(refs)`：改之前先查）把給的資源裡的定義全部當成值的語意改變。
  */
@@ -170,9 +171,19 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 		if (now === undefined && before === undefined) continue
 		if (!base || now !== before) seeds.set(source, source)
 	}
-	// 沒有值的語意改變時，只剩錨點本身的改變（D383：新增、修改或拿掉錨點）會讓列受影響；被改的 Rule 在 head 和 base 都沒有連到 Predicate 的錨點時什麼都不用算。
-	const anchorsChanged = [...sources].some(source => indexInvariantAnchors(head).ofRule(source).length > 0 || (base !== undefined && indexInvariantAnchors(base).ofRule(source).length > 0))
-	if (seeds.size === 0 && !anchorsChanged) return []
+	// 給的 Feature 底下的 Rule 也算給的（和 `changedValues` 把 Feature 底下 Rule 的定義都當成改了一致）：Rule → 給的資源（Rule 本身或它的 Feature）。
+	const ruleSources = new Map<string, string>()
+	for (const world of baseWorld ? [headWorld, baseWorld] : [headWorld]) {
+		for (const rule of world.rules()) {
+			const parent = rule.data[RULE_PARENT_FIELD]
+			if (sources.has(rule.id)) ruleSources.set(rule.id, rule.id)
+			else if (typeof parent === 'string' && sources.has(parent) && !ruleSources.has(rule.id)) ruleSources.set(rule.id, parent)
+		}
+	}
+	// 沒有值的語意改變時，只剩錨點本身的改變（D383：新增、修改或拿掉錨點）和 Scenario 共用的部分（`eventPath`、`demonstrates`、欄）會讓列受影響；都沒有時什麼都不用算。
+	const anchorsChanged = [...ruleSources.keys()].some(rule => indexInvariantAnchors(head).ofRule(rule).length > 0 || (base !== undefined && indexInvariantAnchors(base).ofRule(rule).length > 0))
+	const scenarioChanged = base !== undefined && head.resources.some(resource => resource.kind === 'scenario' && sources.has(resource.id))
+	if (seeds.size === 0 && !anchorsChanged && !scenarioChanged) return []
 	const dependents = new Map<string, string[]>()
 	for (const definition of headWorld.definitions()) {
 		for (const dependency of directDependencies(headWorld, definition)) dependents.set(dependency, [...(dependents.get(dependency) ?? []), definition.id])
@@ -183,7 +194,7 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 	const reached = new Map<string, string>()
 	const queue = [...seeds.entries()]
 	const changedBy = (id: string) => seeds.get(id) ?? reached.get(id)
-	const rows = (): readonly ExpressionDependent[] => exampleRowDependents(head, headWorld, baseWorld, changedBy, { head: indexInvariantAnchors(head), headLifecycles: indexExampleLifecycles(head), ...(base ? { base: indexInvariantAnchors(base), baseLifecycles: indexExampleLifecycles(base) } : {}), sources })
+	const rows = (): readonly ExpressionDependent[] => exampleRowDependents(head, headWorld, baseWorld, changedBy, { head: indexInvariantAnchors(head), headLifecycles: indexExampleLifecycles(head), ...(base ? { base: indexInvariantAnchors(base), baseLifecycles: indexExampleLifecycles(base), baseIndex: base } : {}), sources, ruleSources })
 	while (queue.length > 0) {
 		const [id, source] = queue.shift()!
 		for (const dependent of dependents.get(id) ?? []) {
@@ -256,7 +267,17 @@ export function exampleRowDependencies(examples: StoredExamples, worlds: readonl
 }
 
 /** 例子列在 invariant 錨點的範圍（D383）要看的東西：head 和 base 的錨點與 Lifecycle、被改的資源。 */
-type AnchorScopes = Readonly<{ head: InvariantAnchorIndex; headLifecycles: ReturnType<typeof indexExampleLifecycles>; base?: InvariantAnchorIndex; baseLifecycles?: ReturnType<typeof indexExampleLifecycles>; sources: ReadonlySet<string> }>
+type AnchorScopes = Readonly<{ head: InvariantAnchorIndex; headLifecycles: ReturnType<typeof indexExampleLifecycles>; base?: InvariantAnchorIndex; baseLifecycles?: ReturnType<typeof indexExampleLifecycles>; baseIndex?: DerivedIndex; sources: ReadonlySet<string>; ruleSources: ReadonlyMap<string, string> }>
+
+/**
+ * Scenario 裡所有列共用、決定列怎麼檢查的部分（〔推得：D330、D357〕，21 §5）：`eventPath`、`demonstrates`（集合）、例子表的欄（輸入欄、狀態欄和預期欄）。
+ * 改了這些，每一列的檢查結果都可能變，所以每一列都受影響；只改標題、步驟文字或列本身不在這裡（列本身由 diff 以列為單位比對，D357）。
+ */
+function sharedExamplePart(data: JsonObject): string {
+	const examples = data[EXAMPLES_FIELD]
+	const demonstrates = Array.isArray(data.demonstrates) ? [...data.demonstrates].map(String).sort() : []
+	return canonicalJsonStringify({ eventPath: data.eventPath ?? null, demonstrates, inputs: isRecord(examples) ? examples.inputs ?? null : null, expects: isRecord(examples) ? examples.expects ?? null : null })
+}
 
 /** 錨點的識別（D383）：Rule 和錨點的內容，不含它在 `anchors` 裡的位置。 */
 function anchorIdentity(anchor: InvariantAnchor): string {
@@ -271,28 +292,30 @@ function exampleRowDependents(head: DerivedIndex, world: ExpressionWorld, base: 
 	const result: ExpressionDependent[] = []
 	const fallback = [...scopes.sources].sort()[0]
 	/** 範圍改變時記在哪個被改的資源上：錨點的 Rule、Lifecycle 或 Predicate 所在的 Rule 裡被改的那一個。 */
-	const sourceOf = (anchor: InvariantAnchor): string | undefined => [anchor.rule, anchor.lifecycleId, world.definition(anchor.predicate)?.rule].find(id => id !== undefined && scopes.sources.has(id)) ?? fallback
+	const sourceOf = (anchor: InvariantAnchor): string | undefined => [anchor.rule, anchor.lifecycleId, world.definition(anchor.predicate)?.rule].find(id => id !== undefined && scopes.sources.has(id)) ?? scopes.ruleSources.get(anchor.rule) ?? fallback
 	for (const resource of head.resources) {
 		if (resource.kind !== 'scenario' || !Object.hasOwn(resource.data, EXAMPLES_FIELD)) continue
 		const examples = examplesOf(resource.data)
 		if (!examples) continue
-		const source = exampleRowDependencies(examples, base ? [world, base] : [world], eventPathOf(resource.data)).map(changedBy).find(item => item !== undefined)
+		const before = scopes.baseIndex && scopes.sources.has(resource.id) ? scopes.baseIndex.resources.find(item => item.kind === 'scenario' && item.id === resource.id) : undefined
+		const shared = before !== undefined && sharedExamplePart(before.data) !== sharedExamplePart(resource.data) ? resource.id : undefined
+		const source = shared ?? exampleRowDependencies(examples, base ? [world, base] : [world], eventPathOf(resource.data)).map(changedBy).find(item => item !== undefined)
 		const headScope = invariantRowScope(resource.data, scopes.headLifecycles, scopes.head)
 		const baseScope = scopes.base && scopes.baseLifecycles ? invariantRowScope(resource.data, scopes.baseLifecycles, scopes.base) : undefined
 		for (const [index, row] of examples.rows.entries()) {
 			let changed = source
 			if (changed === undefined) {
 				const now = headScope(row).map(entry => entry.anchor)
-				const before = baseScope?.(row).map(entry => entry.anchor)
-				changed = [...now, ...(before ?? [])].map(anchor => changedBy(anchor.predicate)).find(item => item !== undefined)
-				if (changed === undefined && before) {
+				const earlier = baseScope?.(row).map(entry => entry.anchor)
+				changed = [...now, ...(earlier ?? [])].map(anchor => changedBy(anchor.predicate)).find(item => item !== undefined)
+				if (changed === undefined && earlier) {
 					const nowIds = new Set(now.map(anchorIdentity))
-					const beforeIds = new Set(before.map(anchorIdentity))
-					const differing = [...now.filter(anchor => !beforeIds.has(anchorIdentity(anchor))), ...before.filter(anchor => !nowIds.has(anchorIdentity(anchor)))][0]
+					const beforeIds = new Set(earlier.map(anchorIdentity))
+					const differing = [...now.filter(anchor => !beforeIds.has(anchorIdentity(anchor))), ...earlier.filter(anchor => !nowIds.has(anchorIdentity(anchor)))][0]
 					if (differing) changed = sourceOf(differing)
 				}
-				// 沒有 base（改之前先查）：給的 Rule 的錨點範圍內的列。
-				if (changed === undefined && !before) changed = now.find(anchor => scopes.sources.has(anchor.rule))?.rule
+				// 沒有 base（改之前先查）：給的 Rule（或給的 Feature 底下的 Rule）的錨點範圍內的列。
+				if (changed === undefined && !earlier) changed = now.map(anchor => scopes.ruleSources.get(anchor.rule)).find(item => item !== undefined)
 			}
 			if (changed === undefined) continue
 			result.push({ affected: row.id, file: resource.file, path: `/${EXAMPLES_FIELD}/rows/${index}`, changed, relation: EXAMPLES_DEPENDENCY_RELATION, unit: { id: row.id, kind: 'exampleRow', holder: resource.id } })
