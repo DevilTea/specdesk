@@ -96,8 +96,11 @@ export type ExampleRowFacts = Readonly<{
 	formulas: ReadonlyMap<string, string | boolean>
 }>
 
-/** 一個 Scenario 的例子表的完整結果（{@link analyzeExamples}）。`usable` 是例子表沒有 validate 的 error、Scenario 沒有刪除，有做一致性檢查。 */
-export type ExamplesAnalysis = Readonly<{ findings: readonly ExamplesFinding[]; usable: boolean; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[] }>
+/**
+ * 一個 Scenario 的例子表的完整結果（{@link analyzeExamples}）。`usable` 是例子表沒有 validate 的 error、Scenario 沒有刪除，有做一致性檢查；`budgetExhausted` 是一次
+ * validate 共用的預算在這個 Scenario 用完，有列沒有檢查。
+ */
+export type ExamplesAnalysis = Readonly<{ findings: readonly ExamplesFinding[]; usable: boolean; budgetExhausted: boolean; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[] }>
 
 export type ExamplesFinding = Diagnostic & Readonly<{ level: 'error' | 'warning' | 'advisory'; kind?: DiagnosticKind; target?: string; example?: ExampleFindingDetail }>
 
@@ -187,9 +190,9 @@ export async function checkExamples(data: JsonObject, scenarioDeleted: boolean, 
 /** {@link checkExamples} 的完整結果：診斷、每一列的結果、invariant 錨點的結果和（要求時）每一列算到的東西。validate 和覆蓋用同一份判斷。 */
 export async function analyzeExamples(data: JsonObject, scenarioDeleted: boolean, context: ExamplesContext): Promise<ExamplesAnalysis> {
 	const examples = examplesOf(data)
-	if (!examples) return { findings: [], usable: false, rows: [], invariants: [], facts: [] }
+	if (!examples) return { findings: [], usable: false, budgetExhausted: false, rows: [], invariants: [], facts: [] }
 	const prepared = prepareExamples(examples, scenarioDeleted, context)
-	if (!prepared.usable) return { findings: prepared.findings, usable: false, rows: [], invariants: [], facts: [] }
+	if (!prepared.usable) return { findings: prepared.findings, usable: false, budgetExhausted: false, rows: [], invariants: [], facts: [] }
 	const checked = await consistency(data, examples, prepared.columns, context)
 	return { ...checked, findings: [...prepared.findings, ...checked.findings], usable: true }
 }
@@ -385,8 +388,9 @@ const STATUS_OF: Readonly<Record<string, ExampleResultStatus>> = Object.freeze({
 /** 編譯時超過上限（節點、深度、位數）的診斷碼：檢查沒有完成，不是未完成（11 §7.4，和 Rule 的 `expression.limit` 相同）。 */
 const LIMIT_CODES: readonly string[] = Object.freeze(['expression.definition_limit', 'expression.evaluation_limit'])
 
-async function consistency(data: JsonObject, examples: StoredExamples, columns: ReadonlyMap<string, ColumnEntry>, context: ExamplesContext): Promise<Readonly<{ findings: readonly ExamplesFinding[]; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[] }>> {
+async function consistency(data: JsonObject, examples: StoredExamples, columns: ReadonlyMap<string, ColumnEntry>, context: ExamplesContext): Promise<Readonly<{ findings: readonly ExamplesFinding[]; rows: readonly ExampleRowResult[]; invariants: readonly InvariantRowOutcome[]; facts: readonly ExampleRowFacts[]; budgetExhausted: boolean }>> {
 	const world = context.world
+	let budgetExhausted = false
 	const findings: ExamplesFinding[] = []
 	const results: ExampleRowResult[] = []
 	const invariantOutcomes: InvariantRowOutcome[] = []
@@ -435,7 +439,10 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 	/** 這一列給齊了全部輸入的決策表（D380），一個 Scenario 算一次（每一列都給每個輸入欄，11 §2）；Impact 用同一份（`expression-impact.ts`）。 */
 	const candidates = exampleInputTables(examples, world, eventPath)
 	/** invariant 錨點的範圍（W-03g1，見檔頭）：每一列要求哪些錨點的 Predicate、依什麼進來。 */
-	const invariantScope = scopeOfInvariants(data, eventPath, pathModel, columns, stateColumns, context.invariants)
+	const invariantScope = scopeOfInvariants(data, eventPath, pathModel, [...stateColumns.values()].map((columnId) => {
+		const info = columns.get(columnId)!.info
+		return { columnId, lifecycleId: info.target, ...(info.member ? { member: info.member } : {}) }
+	}), context.invariants)
 
 	/** 一列的位置：`eventPath` 走到的狀態、狀態欄的狀態（預算用完、沒有檢查的列照樣有）。 */
 	const positionOf = (row: StoredExamples['rows'][number]): ExampleRowResult['position'] => {
@@ -450,6 +457,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 
 	for (const [rowIndex, row] of examples.rows.entries()) {
 		const rowAt = `/examples/rows/${rowIndex}`
+		const rowStart = findings.length
 		const position = positionOf(row)
 		const expectResults = new Map<string, { column: string; display: string; expected: StoredValue; actual?: StoredValue | string; status: ExampleResultStatus; code?: string }>()
 		for (const [columnId, expected] of Object.entries(row.expect)) expectResults.set(columnId, { column: columnId, display: columns.get(columnId)?.info.display ?? columnId, expected, status: 'consistent' })
@@ -458,6 +466,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const finish = () => results.push({ row: row.id, ...(row.title === undefined ? {} : { title: row.title }), source: row.source, position, expects: [...expectResults.values()], guards: guardResults, tables: tableResults })
 		// 一次 validate 共用的總預算用完：這一列和之後的列沒有檢查（檢查沒有完成，11 §7.4）。
 		if (budget.remaining <= 0) {
+			budgetExhausted = true
 			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'example.evaluation_incomplete', path: rowAt, message: `The evaluation budget of this validation was used up, so this row and the ${examples.rows.length - rowIndex - 1} after it were not checked (11 §7.4).`, example: { row: row.id, source: row.source } })
 			for (const [index, rest] of examples.rows.entries()) {
 				if (index < rowIndex) continue
@@ -555,7 +564,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				else {
 					const result = evaluate(column.target)
 					if (result.value?.status === 'failed') {
-						if (result.value.code === 'RESULT_OUT_OF_RANGE') return { status: 'failed', reason: result.value.message, outOfRange: { definition: column.target, message: result.value.message } }
+						if (result.value.code === 'RESULT_OUT_OF_RANGE') return { status: 'failed', reason: result.value.message, outOfRange: { definition: result.value.definition ?? column.target, message: result.value.message } }
 						return { status: 'failed', reason: `the ${column.kind} ${column.display} that the column reads fails (${result.value.code}: ${result.value.message})`, ...(result.value.code === 'EVALUATION_LIMIT' ? { incomplete: true as const } : {}) }
 					}
 					if (result.failed !== undefined) return { status: 'failed', reason: `the ${column.kind} ${column.display} that the column reads ${result.failed}`, ...(result.incomplete ? { incomplete: true as const } : {}) }
@@ -667,7 +676,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			}
 			const value = result.value!
 			if (value.status === 'failed') {
-				if (value.code === 'RESULT_OUT_OF_RANGE') report('knownContradiction', 'formula.result_out_of_range', at, `With this row's inputs, all within their declared ranges, ${entry.info.display} computes a result outside its declared range (${value.message}) (D314).`, extra)
+				if (value.code === 'RESULT_OUT_OF_RANGE') report('knownContradiction', 'formula.result_out_of_range', at, `With this row's inputs, all within their declared ranges, ${entry.info.display} computes a result outside its declared range (${value.message}) (D314).`, { ...extra, definition: value.definition ?? entry.info.target })
 				else if (value.code === 'EVALUATION_LIMIT') report('checkIncomplete', 'example.evaluation_incomplete', at, `Computing ${entry.info.display} for this row used up the evaluation budget (${value.message}), so it was not checked.`, extra)
 				else report('unfinished', 'example.not_evaluable', at, `The expected ${entry.info.display} cannot be computed with this row's inputs (${value.code}: ${value.message}) (D312 point 5).`, extra)
 				continue
@@ -699,8 +708,9 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			}
 			tableResults.push(shown)
 		}
-		// 7. invariant 錨點的 Predicate（W-03g1，見檔頭）：同一列同一個 Predicate 只求一次；依賴的公式超出範圍每列每個 Predicate 報一次。
-		const outOfRangeReported = new Set<string>()
+		// 7. invariant 錨點的 Predicate（W-03g1，見檔頭）：同一列同一個 Predicate 只求一次。依賴的公式超出範圍（D314）記在超出範圍的那個公式上，和預期欄、決策表的欄
+		// 發現時相同（D355 第 3 點：矛盾在哪個定義上，不看從哪裡發現）；同一列同一個公式只報一次。
+		const outOfRangeReported = new Set(findings.slice(rowStart).filter(finding => finding.code === 'formula.result_out_of_range' && finding.example?.definition !== undefined).map(finding => finding.example!.definition!))
 		for (const { anchor, via } of invariantScope(row)) {
 			const result = evaluate(anchor.predicate)
 			const status = invariantStatus(result)
@@ -716,9 +726,11 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			else if (status === 'notEvaluable' && via === 'position') report('information', 'example.invariant_out_of_scope', rowAt, `${where}, but the Predicate ${shown} of its invariant anchor cannot be computed with this row (${why}), so the row is left out of that anchor's examples (D355).`, extra)
 			else if (status === 'notEvaluable') report('unfinished', 'example.not_evaluable', rowAt, `${where}, but the Predicate ${shown} cannot be computed with this row (${why}); give the row what the Predicate reads (D355).`, extra)
 			else if (status === 'incomplete') report('checkIncomplete', 'example.evaluation_incomplete', rowAt, `The Predicate ${shown} of the invariant anchor of the Rule ${anchor.rule} at the ${anchor.display} was not checked for this row: ${why} (11 §7.4).`, extra)
-			else if (!outOfRangeReported.has(anchor.predicate)) {
-				outOfRangeReported.add(anchor.predicate)
-				report('knownContradiction', 'formula.result_out_of_range', rowAt, `With this row's inputs, all within their declared ranges, computing the Predicate ${shown} of the invariant anchor of the Rule ${anchor.rule} gives a result outside a declared range (${why}) (D314).`, { layer: 'predicate', definition: anchor.predicate })
+			else {
+				const failing = (result.value?.status === 'failed' ? result.value.definition : undefined) ?? anchor.predicate
+				if (outOfRangeReported.has(failing)) continue
+				outOfRangeReported.add(failing)
+				report('knownContradiction', 'formula.result_out_of_range', rowAt, `With this row's inputs, all within their declared ranges, computing the Predicate ${shown} of the invariant anchor of the Rule ${anchor.rule} gives a result of ${world.keyOf(failing) ?? failing} outside its declared range (${why}) (D314).`, { layer: 'formula', definition: failing })
 			}
 		}
 		if (collect) {
@@ -733,7 +745,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const rows = [...entry.rows]
 		findings.push({ level: 'advisory', kind: 'unfinished', code: 'example.not_evaluable', path: `/eventPath/events/${step}`, message: `The eventPath takes ${entry.event} at step ${step}, which the decision table${tables.length === 1 ? '' : 's'} ${tables.join(', ')} guard${tables.length === 1 ? 's' : ''}, but ${rows.length} row(s) do not give what ${tables.length === 1 ? 'the table reads' : 'the tables read'} (${[...entry.inputs].join('; ')}), so whether the decision produces the event cannot be computed for them: ${rows.join(', ')} (D312 point 5, D381).`, example: { rows, layer: 'lifecycle', event: entry.event } })
 	}
-	return { findings, rows: results, invariants: invariantOutcomes, facts: rowFacts }
+	return { findings, rows: results, invariants: invariantOutcomes, facts: rowFacts, budgetExhausted }
 }
 
 /** 一列對一個 Predicate 的求值結果換成 {@link InvariantRowStatus}：超過上限是檢查沒有完成，依賴的公式超出範圍是 D314 的矛盾，其他求不出值的是求不出。 */
@@ -755,23 +767,46 @@ function invariantReason(result: DefinitionResult, nounNames: (ids: readonly str
 
 type InvariantScopeEntry = Readonly<{ anchor: InvariantAnchor; via: InvariantScopeVia }>
 
+/** 例子表的一個狀態欄：欄 ID、Lifecycle 和 member 路徑。 */
+type StateInput = Readonly<{ columnId: string; lifecycleId: string; member?: readonly string[] }>
+
+/**
+ * 一個 Scenario 的每一列在 invariant 錨點的範圍（和一致性檢查同一份判斷，{@link scopeOfInvariants}）：Impact 用它找錨點範圍內的列（21 §5〔共識：D383〕）。
+ * 狀態欄直接讀存放的欄（不看欄能不能用）；`eventPath` 的位置照 `lifecycles` 的模型重放。沒有例子表時每一列都是空的。
+ */
+export function invariantRowScope(data: JsonObject, lifecycles: ExampleLifecycleLookup, invariants: InvariantAnchorIndex): (row: StoredExamples['rows'][number]) => readonly InvariantScopeEntry[] {
+	const examples = examplesOf(data)
+	if (!examples) return () => []
+	const eventPath = eventPathOf(data)
+	const pathModel = eventPath ? lifecycles(eventPath.lifecycleId)?.model : undefined
+	const states: StateInput[] = []
+	for (const column of examples.inputs) {
+		const source = column.source as Readonly<{ lifecycleId?: unknown; member?: unknown }>
+		if (typeof source.lifecycleId === 'string') states.push({ columnId: column.id, lifecycleId: source.lifecycleId, ...(Array.isArray(source.member) ? { member: source.member as string[] } : {}) })
+	}
+	return scopeOfInvariants(data, eventPath, pathModel, states, invariants)
+}
+
 /**
  * 一個 Scenario 的列在 invariant 錨點的範圍（11 §6〔共識：D327、D355〕，`invariant-anchors.ts`）：
  * - 有 `eventPath` 時，重放經過的每個快照（初始狀態和每一步之後）和路徑上的事件，對照錨定在那份 Lifecycle 上的錨點；路徑走不通或沒有重放完時不知道位置，不算落在
  *   任何錨定處（重放本身另有診斷）。每一列共用同一條路徑。
  * - 狀態欄：列寫的狀態，對照同一份 Lifecycle、同一個 member 路徑上的狀態錨點。
- * - `demonstrates`：Scenario `demonstrates` 的 Rule 的錨點裡，在 Scenario 沒有位置（沒有那份 Lifecycle 的 `eventPath`、也沒有它的狀態欄）的 Lifecycle 上的。
+ * - `demonstrates`：Scenario `demonstrates` 的 Rule 的錨點裡，Scenario 在錨定處沒有位置的〔推得：D327、D354〕：沒有那份 Lifecycle 的 `eventPath`，而且狀態錨點
+ *   沒有同一個 member 路徑的狀態欄（合成裡別的 member 的狀態欄不說明這個 member 在哪裡）、事件錨點沒有那份 Lifecycle 的任何狀態欄。
  * 每個 Scenario 算一次，每一列只另外查狀態欄；沒有給 `invariants` 時每一列都是空的。
  */
-function scopeOfInvariants(data: JsonObject, eventPath: EventPath | undefined, pathModel: LifecycleModel | undefined, columns: ReadonlyMap<string, ColumnEntry>, stateColumns: ReadonlyMap<string, string>, invariants: InvariantAnchorIndex | undefined): (row: StoredExamples['rows'][number]) => readonly InvariantScopeEntry[] {
+function scopeOfInvariants(data: JsonObject, eventPath: EventPath | undefined, pathModel: LifecycleModel | undefined, states: readonly StateInput[], invariants: InvariantAnchorIndex | undefined): (row: StoredExamples['rows'][number]) => readonly InvariantScopeEntry[] {
 	if (!invariants) return () => []
-	const positioned = new Set<string>(eventPath ? [eventPath.lifecycleId] : [])
-	const states: { columnId: string; lifecycleId: string; member?: readonly string[] }[] = []
-	for (const columnId of stateColumns.values()) {
-		const info = columns.get(columnId)!.info
-		positioned.add(info.target)
-		states.push({ columnId, lifecycleId: info.target, ...(info.member ? { member: info.member } : {}) })
+	const memberKey = (lifecycleId: string, member: readonly string[] | undefined) => `${lifecycleId}\u0000${(member ?? []).join('.')}`
+	const withColumns = new Set<string>()
+	const withMemberColumns = new Set<string>()
+	for (const column of states) {
+		withColumns.add(column.lifecycleId)
+		withMemberColumns.add(memberKey(column.lifecycleId, column.member))
 	}
+	/** Scenario 在錨定處有沒有位置：那份 Lifecycle 的 `eventPath`；狀態錨點要同一個 member 路徑的狀態欄，事件錨點要那份 Lifecycle 的任何狀態欄。 */
+	const positioned = (anchor: InvariantAnchor): boolean => anchor.lifecycleId === eventPath?.lifecycleId || (anchor.state !== undefined ? withMemberColumns.has(memberKey(anchor.lifecycleId, anchor.member)) : withColumns.has(anchor.lifecycleId))
 	const fixed: InvariantScopeEntry[] = []
 	if (eventPath && pathModel) {
 		const onPath = invariants.onLifecycle(eventPath.lifecycleId)
@@ -785,7 +820,7 @@ function scopeOfInvariants(data: JsonObject, eventPath: EventPath | undefined, p
 		}
 	}
 	const demonstrated = Array.isArray(data.demonstrates) ? [...new Set(data.demonstrates.filter((item): item is string => typeof item === 'string'))] : []
-	for (const rule of demonstrated) for (const anchor of invariants.ofRule(rule)) if (!positioned.has(anchor.lifecycleId)) fixed.push({ anchor, via: 'demonstrates' })
+	for (const rule of demonstrated) for (const anchor of invariants.ofRule(rule)) if (!positioned(anchor)) fixed.push({ anchor, via: 'demonstrates' })
 	return (row) => {
 		if (states.length === 0) return fixed
 		const list = [...fixed]

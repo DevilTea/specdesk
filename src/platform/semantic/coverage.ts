@@ -12,7 +12,7 @@ import { analyzeExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleRowFacts, type E
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { closureOf } from './expression-compile'
 import type { ExpressionWorld } from './expression-world'
-import { checkedScenarioCells, indexExampleLifecycles, indexExamplesContext, indexInvariantAnchors, indexLifecycleResolver, indexWorld } from './index-contributors'
+import { checkedScenarioCells, replayIn, indexExampleLifecycles, indexExamplesContext, indexInvariantAnchors, indexLifecycleResolver, indexWorld } from './index-contributors'
 import { lifecycleDigest } from './lifecycle'
 import { assertionKey, checkLifecycle, type LifecycleCheck } from './lifecycle-check'
 import { lifecycleCompiledName } from './lifecycle-elements'
@@ -109,7 +109,7 @@ export type CoverageEvidenceKind = 'scenario' | 'decision_table' | 'invariant_an
 
 /**
  * 證據層級（11 §6「證據層級和依據種類分開標示」〔共識：D312〕，D306 的四層；18 §2.1〔推得：D264、D265、D306、D312、D368〕）：`structure` 結構正確、`examples`
- * 例子求值一致、`sampled` 抽樣通過、`proved` 證明。W-03g1 產生的層級：Scenario `demonstrates`、衍生路徑的證據、人接受的其他依據是 `structure`；invariant 錨點連到
+ * 例子求值一致、`sampled` 抽樣通過、`proved` 證明。W-03g1 產生的層級：Scenario `demonstrates` 是 `structure`，例子表每一列都一致（`examplesMark`）時是 `examples`；衍生路徑的證據、人接受的其他依據是 `structure`；invariant 錨點連到
  * Predicate 時是 `examples`；決策表通過檢查器是 `proved`（18 §2.1：方塊代數在格點上精確）。`sampled` 和公式的證明在 W-03g2。
  */
 export type EvidenceLevel = 'structure' | 'examples' | 'sampled' | 'proved'
@@ -145,7 +145,8 @@ export type CoverageScenarioCell = Readonly<{ scenarioId: string; mark?: Coverag
  *   - `examples_consistent`：三個條件都成立（算依據，層級是例子一致）；
  *   - `predicate_violated`：範圍裡有列 Predicate 不成立（已知矛盾，D327）；`predicate_contradiction`：Predicate 或它依賴的公式上有其他已知矛盾（D355 第 3 點）；
  *   - `examples_unfinished`：依 `demonstrates` 進來的列求不出 Predicate（未完成，D355 第 2 點）；`examples_empty`：範圍是空的（未完成）；
- *   - `check_incomplete`：範圍裡有列的求值超過上限或預算；`predicate_unresolved`：Predicate 解析不到或不是 Predicate（validate 的 error）。
+ *   - `check_incomplete`：範圍裡有列的求值超過上限或預算；`predicate_unresolved`：Predicate 解析不到或不是 Predicate（validate 的 error）；
+ *     `predicate_deleted`：Predicate 所在的 Rule 實際上已刪除（validate 只警告；不算依據，比照所在的 Lifecycle 已軟刪除，11 §6〔共識：D384〕），復原後自動回來。
  */
 export type CoverageAnchorStatus =
 	| 'derived_path_evidence'
@@ -155,6 +156,7 @@ export type CoverageAnchorStatus =
 	| 'examples_unfinished'
 	| 'examples_empty'
 	| 'predicate_unresolved'
+	| 'predicate_deleted'
 	| 'event_reachable'
 	| 'not_on_derived_path'
 	| 'check_incomplete'
@@ -235,6 +237,8 @@ export type CoverageOptions = Readonly<{
 	decisions?: CoverageDecisionSource
 	/** Rule 目前的 digest（交接 pin 的 digest，D247），比對「接受為驗證依據」綁定的 digest；沒有給時這種 Decision 一律不算。 */
 	nodeDigest?: (nodeId: string) => string | undefined
+	/** 整個 Workspace 的例子表共用的求值預算（預設和一次 validate 相同，`EXAMPLES_VALIDATE_BUDGET`）；只給測試調小，給了就不快取例子表的結果。 */
+	examplesBudget?: number
 }>
 
 // ---- Lifecycle ----
@@ -344,6 +348,7 @@ const REPLAY_MARK = 'The Scenario\'s eventPath replayed on the Lifecycle model f
  * - `violated`：範圍裡 Predicate 不成立的列（已知矛盾）；`unfinished`：依 `demonstrates` 進來、求不出 Predicate 的列（未完成）；`excluded`：依位置進來、求不出
  *   Predicate、被排除的列數（資訊）；`incomplete`：求值超過上限或預算的列數；`outOfRange`：求 Predicate 時依賴的公式超出範圍的列數；
  * - `contradictions`：Predicate 和它依賴的公式、Predicate 上有已知矛盾的定義（整個 Workspace 的例子列，不論在不在這個範圍，D355 第 3 點）。
+ * - `unchecked`：一次計算共用的求值預算用完、有 Scenario 的列沒有檢查，所以「沒有已知矛盾」沒有查完（D276 的檢查沒有完成）。
  */
 export type InvariantExamples = Readonly<{
 	predicate: string
@@ -356,6 +361,7 @@ export type InvariantExamples = Readonly<{
 	incomplete: number
 	outOfRange: number
 	contradictions: readonly string[]
+	unchecked?: boolean
 }>
 
 /** invariant 錨點連到 Predicate 時，範圍裡的列數（依位置進來、求不出 Predicate 而被排除的不算）。0 就是範圍是空的（11 §6〔推得：D276、D327、D355〕）。 */
@@ -374,7 +380,7 @@ export const INVARIANT_EXAMPLES_ASSUMPTIONS: readonly string[] = Object.freeze([
  * invariant 錨點連到 Predicate 時（`anchor.predicate`），D279 的第二個條件換成 `examples` 的結果（D312 第 4 點；`examples` 是 undefined 表示 Predicate 解析不到，
  * 或不是 Predicate）。純函式。
  */
-export function anchorCell(anchor: Anchor, view: LifecycleView | undefined, examples?: InvariantExamples): Readonly<{ cell: CoverageLifecycleCell; evidence?: CoverageEvidence }> {
+export function anchorCell(anchor: Anchor, view: LifecycleView | undefined, examples?: InvariantExamples, predicateDeleted = false): Readonly<{ cell: CoverageLifecycleCell; evidence?: CoverageEvidence }> {
 	const target = typeof anchor.event === 'string' ? { event: anchor.event } : { state: anchor.state!, ...(anchor.member ? { member: anchor.member } : {}) }
 	const linked = anchor.kind === 'invariant' && anchor.predicate !== undefined
 	const base = { lifecycleId: anchor.lifecycleId, kind: anchor.kind, ...target, ...(linked ? { predicate: anchor.predicate } : {}) }
@@ -390,7 +396,7 @@ export function anchorCell(anchor: Anchor, view: LifecycleView | undefined, exam
 	// 不在列出的路徑上：衍生路徑完整時是真的不在；被截斷（預算或案例數上限）或沒有衍生時，是預算用完、沒有查完，照 D276 算檢查沒有完成。
 	const missed: CoverageAnchorStatus = view.facts.derived === 'complete' ? 'not_on_derived_path' : 'check_incomplete'
 	if (anchor.kind === 'permission') return { cell: cell(visited ? 'event_reachable' : missed) }
-	if (linked) return linkedAnchorCell(anchor, view, visited, missed, cell, examples)
+	if (linked) return predicateDeleted ? { cell: cell('predicate_deleted') } : linkedAnchorCell(anchor, view, visited, missed, cell, examples)
 	if (view.facts.status !== 'complete') return { cell: cell('check_incomplete') }
 	if (!visited) return { cell: cell(missed) }
 	if (view.necessaryFailures.length > 0 && view.waiver === undefined) return { cell: cell('necessary_assertion_failed') }
@@ -412,11 +418,14 @@ function anchoredTarget(anchor: Anchor, view: LifecycleView): string {
  */
 function linkedAnchorCell(anchor: Anchor, view: LifecycleView, visited: boolean, missed: CoverageAnchorStatus, cell: (status: CoverageAnchorStatus) => CoverageLifecycleCell, examples: InvariantExamples | undefined): Readonly<{ cell: CoverageLifecycleCell; evidence?: CoverageEvidence }> {
 	if (!visited) return { cell: cell(missed) }
+	// D279 的第三個條件照字面：「沒有未豁免的必要 assertion FAIL」。D312 第 4 點換掉的是第二個條件（「那份 Lifecycle 的檢查有完成」），所以 assertion 檢查沒有做完時
+	// 只看已經得到的 FAIL，不因為檢查沒有完成就不算依據（11 §6〔共識：D312〕）。
 	if (view.necessaryFailures.length > 0 && view.waiver === undefined) return { cell: cell('necessary_assertion_failed') }
 	if (!examples) return { cell: cell('predicate_unresolved') }
 	if (examples.violated.length > 0) return { cell: cell('predicate_violated') }
 	if (examples.contradictions.length > 0) return { cell: cell('predicate_contradiction') }
-	if (examples.incomplete > 0) return { cell: cell('check_incomplete') }
+	// 範圍裡有列沒檢查完，或預算用完、別的 Scenario 的列沒檢查（可能有 Predicate 依賴上的矛盾沒發現）：檢查沒有完成（D276）。
+	if (examples.incomplete > 0 || examples.unchecked === true) return { cell: cell('check_incomplete') }
 	if (examples.unfinished.length > 0) return { cell: cell('examples_unfinished') }
 	if (invariantScopeSize(examples) === 0) return { cell: cell('examples_empty') }
 	const waived = view.necessaryFailures.length > 0 ? ` The failing necessary assertion(s) ${view.necessaryFailures.join(', ')} are waived by Decision ${view.waiver} (D278).` : ''
@@ -493,24 +502,30 @@ type WorkspaceExamples = Readonly<{
  * 跑一次整個 Workspace 的例子表（每份索引一次）：沒有軟刪除、有例子表的 Scenario，依檔案順序（和 validate 相同，所以預算用完的地方也相同），共用一份和一次 validate 同樣
  * 大小的求值預算（設計第三版 §3.11）。同一個 ID 有好幾份 Scenario 檔時用第一份。
  */
-async function workspaceExamples(index: DerivedIndex): Promise<WorkspaceExamples> {
-	const context = indexExamplesContext(index, {}, { invariants: true, collectFacts: true, budget: { remaining: EXAMPLES_VALIDATE_BUDGET } })
+async function workspaceExamples(index: DerivedIndex, budget = EXAMPLES_VALIDATE_BUDGET): Promise<WorkspaceExamples> {
+	const context = indexExamplesContext(index, {}, { invariants: true, collectFacts: true, budget: { remaining: budget } })
+	// 和 validate 跑同樣的 Scenario 檔、同樣的順序（同一個 ID 有好幾份檔案時每一份都跑），預算用完的位置才相同；結果用每個 ID 的第一份。
 	const scenarios = new Map<string, ExamplesAnalysis>()
+	const analyses: ExamplesAnalysis[] = []
 	for (const resource of index.resources) {
-		if (resource.kind !== 'scenario' || resource.deleted || scenarios.has(resource.id) || !Object.hasOwn(resource.data, EXAMPLES_FIELD)) continue
-		scenarios.set(resource.id, await analyzeExamples(resource.data, false, context))
+		if (resource.kind !== 'scenario' || resource.deleted || !Object.hasOwn(resource.data, EXAMPLES_FIELD)) continue
+		const analysis = await analyzeExamples(resource.data, false, context)
+		analyses.push(analysis)
+		if (!scenarios.has(resource.id)) scenarios.set(resource.id, analysis)
 	}
 	// 已知矛盾所在的定義（公式、Predicate），整個 Workspace 的例子列（D355 第 3 點：不論在不在範圍裡）。
 	const contradicted = new Set<string>()
-	for (const analysis of scenarios.values()) {
+	for (const analysis of analyses) {
 		for (const finding of analysis.findings) if (finding.kind === 'knownContradiction' && finding.example?.definition !== undefined) contradicted.add(finding.example.definition)
 	}
+	// 預算用完、有列沒有檢查：「沒有已知矛盾」查不完，連到 Predicate 的錨點都不能算依據（保守：沒有檢查的列可能讀任何定義）。
+	const unchecked = analyses.some(analysis => analysis.budgetExhausted)
 	const world = context.world
 	const invariants = new Map<string, InvariantExamples>()
 	for (const anchor of indexInvariantAnchors(index).all()) {
 		const closure = closureOf(world, [anchor.predicate])
 		const predicateKey = world.keyOf(anchor.predicate)
-		invariants.set(anchor.key, { predicate: anchor.predicate, ...(predicateKey === undefined ? {} : { predicateKey }), position: 0, demonstrates: 0, violated: [], unfinished: [], excluded: 0, incomplete: 0, outOfRange: 0, contradictions: [...closure.definitions].filter(id => contradicted.has(id)).sort() })
+		invariants.set(anchor.key, { predicate: anchor.predicate, ...(predicateKey === undefined ? {} : { predicateKey }), position: 0, demonstrates: 0, violated: [], unfinished: [], excluded: 0, incomplete: 0, outOfRange: 0, contradictions: [...closure.definitions].filter(id => contradicted.has(id)).sort(), ...(unchecked ? { unchecked: true } : {}) })
 	}
 	const tally = new Map<string, { position: number; demonstrates: number; violated: string[]; unfinished: string[]; excluded: number; incomplete: number; outOfRange: number }>()
 	for (const analysis of scenarios.values()) {
@@ -536,8 +551,10 @@ async function workspaceExamples(index: DerivedIndex): Promise<WorkspaceExamples
  * 例子表讀的 Lifecycle（`eventPath` 或狀態欄）已軟刪除時不標（比照 11 §6「所在的 Lifecycle 已軟刪除時不加檢查標示」）。主張寫出列數和比對了什麼。依位置進來、
  * 求不出 Predicate 而被排除的列只是資訊，不影響標示。
  */
-function examplesMark(analysis: ExamplesAnalysis | undefined, lifecycleDeleted: boolean): CoverageCheckMark | undefined {
-	if (!analysis?.usable || analysis.rows.length === 0 || lifecycleDeleted) return undefined
+function examplesMark(analysis: ExamplesAnalysis | undefined, lifecycleDeleted: boolean, replayWalked: boolean): CoverageCheckMark | undefined {
+	// `eventPath` 走不通或沒有重放完時，Lifecycle 上的一致沒有檢查完（11 §6「在公式、決策表和 Lifecycle 上都一致」）。
+	if (!analysis?.usable || analysis.rows.length === 0 || lifecycleDeleted || !replayWalked) return undefined
+	// 一致性檢查的建議性診斷（預期欄、guard、不可能的組合和 invariant 錨點的 Predicate 都在這裡）：已知矛盾、未完成、檢查沒有完成都不標；資訊（被排除的列）不影響。
 	if (analysis.findings.some(finding => finding.level === 'advisory' && (finding.kind === 'knownContradiction' || finding.kind === 'unfinished' || finding.kind === 'checkIncomplete'))) return undefined
 	let expects = 0
 	let guards = 0
@@ -548,7 +565,6 @@ function examplesMark(analysis: ExamplesAnalysis | undefined, lifecycleDeleted: 
 		guards += row.guards.length
 		tables += row.tables.length
 	}
-	if (analysis.invariants.some(item => item.status !== 'holds' && !(item.status === 'notEvaluable' && item.via === 'position'))) return undefined
 	const invariants = analysis.invariants.filter(item => item.status === 'holds').length
 	if (expects + guards + tables + invariants === 0) return undefined
 	return { source: 'examples_consistent', claim: `The examples table's ${analysis.rows.length} row(s) evaluate consistently on the formulas, decision tables and Lifecycle: ${expects} expected value(s), ${guards} guarded event(s) on the eventPath, ${tables} infeasible-combination check(s) and ${invariants} invariant Predicate check(s) agree.` }
@@ -591,7 +607,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		return found
 	}
 	const replayed = cache.replayed
-	const examples = await (cache.examples.found ??= workspaceExamples(index))
+	const examples = options.examplesBudget === undefined ? await (cache.examples.found ??= workspaceExamples(index)) : await workspaceExamples(index, options.examplesBudget)
 	const world = indexWorld(index)
 	const boundaryFacts = collectBoundaryFacts(world, examples.facts)
 	const exampleLifecycles = indexExampleLifecycles(index)
@@ -601,7 +617,8 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 	const examplesMarkOf = (scenario: string): CoverageCheckMark | undefined => {
 		if (!examplesMarks.has(scenario)) {
 			const resource = scenarioData.get(scenario)
-			examplesMarks.set(scenario, examplesMark(examples.scenarios.get(scenario), resource !== undefined && readsDeletedLifecycle(resource.data, exampleLifecycles)))
+			const replay = resource && replayIn(index, resource)
+			examplesMarks.set(scenario, examplesMark(examples.scenarios.get(scenario), resource !== undefined && readsDeletedLifecycle(resource.data, exampleLifecycles), replay === undefined || replay.status === 'walked'))
 		}
 		return examplesMarks.get(scenario)
 	}
@@ -620,7 +637,8 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 			const mark = examplesMarkOf(cell.scenarioId)
 			return mark ? { ...cell, examplesMark: mark } : cell
 		})
-		for (const cell of scenarios) evidence.push({ kind: 'scenario', level: 'structure', scenarioId: cell.scenarioId, claim: SCENARIO_CLAIM, assumptions: [] })
+		// 層級（D306、D312〔推得〕）：例子表每一列都一致（有 `examplesMark`）的 Scenario 是例子求值一致，其他是宣告的關係（結構）。
+		for (const cell of scenarios) evidence.push({ kind: 'scenario', level: cell.examplesMark ? 'examples' : 'structure', scenarioId: cell.scenarioId, claim: cell.examplesMark ? `${SCENARIO_CLAIM} ${cell.examplesMark.claim}` : SCENARIO_CLAIM, assumptions: [] })
 
 		if (Object.hasOwn(item, 'decisionTable')) {
 			const claim = await tableClaim(resource.file, item.decisionTable, item.expression, resource.id)
@@ -633,7 +651,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		const lifecycle: CoverageLifecycleCell[] = []
 		for (const [position, anchor] of anchorsOf(item).entries()) {
 			const scope = anchor.kind === 'invariant' && anchor.predicate !== undefined ? examples.invariants.get(`${nodeId}/${position}`) : undefined
-			const result = anchorCell(anchor, viewOf(anchor.lifecycleId), scope)
+			const result = anchorCell(anchor, viewOf(anchor.lifecycleId), scope, anchor.kind === 'invariant' && anchor.predicate !== undefined && world.definition(anchor.predicate)?.kind === 'predicate' && world.definition(anchor.predicate)!.deleted)
 			lifecycle.push(result.cell)
 			if (result.evidence) evidence.push(result.evidence)
 			// 範圍是空的（11 §6〔推得：D276、D327、D355〕）：未完成，不論其他條件。

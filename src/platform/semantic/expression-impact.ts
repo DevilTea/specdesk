@@ -5,13 +5,14 @@ import { isRecord, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex } from '../derived-index/index'
 import { decisionTableReferences } from './decision-table'
 import { EXAMPLES_FIELD, examplesOf, exampleColumnKind, exampleColumnTarget, type StoredExamples } from './examples'
-import { exampleInputTables, guardsOnPath } from './examples-check'
+import { exampleInputTables, guardsOnPath, invariantRowScope } from './examples-check'
 import { worldOutputs } from './examples-columns'
 import { eventPathOf, type EventPath } from './event-path'
 import { closureOf } from './expression-compile'
 import { walkNode, walkPredicate, type ExpressionReference } from './expression-format'
 import type { ExpressionWorld, WorldDefinition } from './expression-world'
-import { indexWorld } from './index-contributors'
+import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './index-contributors'
+import type { InvariantAnchor, InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleElementsDigest } from './lifecycle-elements'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
 
@@ -34,6 +35,11 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   表都算到。來源的值的語意改變（或沿依賴被波及）時，受影響的是那一列（`unit` 帶列 ID 和它的 Scenario），relation 是 {@link EXAMPLES_DEPENDENCY_RELATION}。
  *   Lifecycle 的值是行為投影的 digest（`lifecycleElementsDigest`，不含 `key` 和用語，D323、D339）加上刪除狀態；只改 `key` 和用語照 D147 只讓持有引用的
  *   Scenario 受影響。
+ * - **invariant 錨點**（W-03g1；21 §5〔共識：D383〕）：錨點連到的 Predicate 或它依賴的公式、名詞的值改變時，持有錨點的 Rule（relation
+ *   {@link ANCHOR_DEPENDENCY_RELATION}，位置是錨點）和那個錨點範圍內的例子列（D327、D355：落在錨定處的列和依 `demonstrates` 進來的列；relation
+ *   {@link EXAMPLES_DEPENDENCY_RELATION}）受影響。新增、修改或拿掉錨點（包括改 `predicate`），或錨點因為 Lifecycle、Predicate 刪除而進出範圍時，改變前後範圍內的列
+ *   都受影響：每一列在 head 和 base 的範圍不同就受影響（取聯集）。範圍和一致性檢查同一份判斷（`examples-check.ts` 的 `invariantRowScope`），每個 Scenario 算一次，
+ *   每一列只查狀態欄；錨點的識別是 Rule 和錨點的內容（Lifecycle、目標、種類、Predicate），只換順序不算改變。沒有 base 時，給的 Rule 的錨點範圍內的列都受影響。
  * - 值的語意改變的定義往依賴它的定義遞移，每個被波及的定義所在的 Rule 都受影響（`relation` 是 {@link EXPRESSION_DEPENDENCY_RELATION}，
  *   `path` 是被波及的定義在 Rule 裡的位置）。沒有 base 時（`get_impact(refs)`：改之前先查）把給的資源裡的定義全部當成值的語意改變。
  */
@@ -43,6 +49,8 @@ export const EXPRESSION_DEPENDENCY_RELATION = 'expression.dependency'
 export const DECISION_TABLE_DEPENDENCY_RELATION = 'decisionTable.dependency'
 /** 例子列沿依賴受影響（W-03f，D357）。 */
 export const EXAMPLES_DEPENDENCY_RELATION = 'examples.dependency'
+/** 持有 invariant 錨點的 Rule 沿錨點的 Predicate 受影響（W-03g1，D383）。 */
+export const ANCHOR_DEPENDENCY_RELATION = 'anchors.dependency'
 
 export type ExpressionDependent = Readonly<{ affected: string; file: string; path: string; changed: string; relation: string; unit?: Readonly<{ id: string; kind: string; holder: string }> }>
 
@@ -162,7 +170,9 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 		if (now === undefined && before === undefined) continue
 		if (!base || now !== before) seeds.set(source, source)
 	}
-	if (seeds.size === 0) return []
+	// 沒有值的語意改變時，只剩錨點本身的改變（D383：新增、修改或拿掉錨點）會讓列受影響；被改的 Rule 在 head 和 base 都沒有連到 Predicate 的錨點時什麼都不用算。
+	const anchorsChanged = [...sources].some(source => indexInvariantAnchors(head).ofRule(source).length > 0 || (base !== undefined && indexInvariantAnchors(base).ofRule(source).length > 0))
+	if (seeds.size === 0 && !anchorsChanged) return []
 	const dependents = new Map<string, string[]>()
 	for (const definition of headWorld.definitions()) {
 		for (const dependency of directDependencies(headWorld, definition)) dependents.set(dependency, [...(dependents.get(dependency) ?? []), definition.id])
@@ -172,7 +182,8 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 	}
 	const reached = new Map<string, string>()
 	const queue = [...seeds.entries()]
-	const rows = (): readonly ExpressionDependent[] => exampleRowDependents(head, headWorld, baseWorld, (id) => seeds.get(id) ?? reached.get(id))
+	const changedBy = (id: string) => seeds.get(id) ?? reached.get(id)
+	const rows = (): readonly ExpressionDependent[] => exampleRowDependents(head, headWorld, baseWorld, changedBy, { head: indexInvariantAnchors(head), headLifecycles: indexExampleLifecycles(head), ...(base ? { base: indexInvariantAnchors(base), baseLifecycles: indexExampleLifecycles(base) } : {}), sources })
 	while (queue.length > 0) {
 		const [id, source] = queue.shift()!
 		for (const dependent of dependents.get(id) ?? []) {
@@ -182,6 +193,19 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 		}
 	}
 	const result: ExpressionDependent[] = [...rows()]
+	// 持有錨點的 Rule（D383）：Predicate 或它的依賴值的語意改變。head 和 base 的錨點都看（Predicate 刪除時錨點不在 head 的範圍裡）。
+	const seenAnchors = new Set<string>()
+	const anchorSides: (readonly [InvariantAnchorIndex, ExpressionWorld])[] = [[indexInvariantAnchors(head), headWorld]]
+	if (base && baseWorld) anchorSides.push([indexInvariantAnchors(base), baseWorld])
+	for (const [anchors, world] of anchorSides) {
+		for (const anchor of anchors.all()) {
+			const source = changedBy(anchor.predicate)
+			const file = headWorld.rule(anchor.rule)?.file ?? world.rule(anchor.rule)?.file
+			if (source === undefined || !file || seenAnchors.has(anchor.key)) continue
+			seenAnchors.add(anchor.key)
+			result.push({ affected: anchor.rule, file, path: `/anchors/${anchor.index}`, changed: source, relation: ANCHOR_DEPENDENCY_RELATION })
+		}
+	}
 	for (const [id, source] of reached) {
 		const table = headWorld.decisionTable(id)
 		if (table) {
@@ -231,16 +255,48 @@ export function exampleRowDependencies(examples: StoredExamples, worlds: readonl
 	return [...found].sort()
 }
 
-/** 例子列的遞移 Impact：`changedBy` 回答一個名詞、定義或決策表是不是值的語意改變（或被波及），是的話回傳造成它的被改資源。 */
-function exampleRowDependents(head: DerivedIndex, world: ExpressionWorld, base: ExpressionWorld | undefined, changedBy: (id: string) => string | undefined): readonly ExpressionDependent[] {
+/** 例子列在 invariant 錨點的範圍（D383）要看的東西：head 和 base 的錨點與 Lifecycle、被改的資源。 */
+type AnchorScopes = Readonly<{ head: InvariantAnchorIndex; headLifecycles: ReturnType<typeof indexExampleLifecycles>; base?: InvariantAnchorIndex; baseLifecycles?: ReturnType<typeof indexExampleLifecycles>; sources: ReadonlySet<string> }>
+
+/** 錨點的識別（D383）：Rule 和錨點的內容，不含它在 `anchors` 裡的位置。 */
+function anchorIdentity(anchor: InvariantAnchor): string {
+	return JSON.stringify([anchor.rule, anchor.lifecycleId, anchor.event ?? null, anchor.state ?? null, anchor.member ?? null, anchor.predicate])
+}
+
+/**
+ * 例子列的遞移 Impact：`changedBy` 回答一個名詞、定義或決策表是不是值的語意改變（或被波及），是的話回傳造成它的被改資源。Scenario 層級的依賴改變時每一列都受影響；
+ * 另外每一列看它在 invariant 錨點的範圍（D383，見檔頭）：範圍裡的錨點的 Predicate 被波及，或 head 和 base 的範圍不同。
+ */
+function exampleRowDependents(head: DerivedIndex, world: ExpressionWorld, base: ExpressionWorld | undefined, changedBy: (id: string) => string | undefined, scopes: AnchorScopes): readonly ExpressionDependent[] {
 	const result: ExpressionDependent[] = []
+	const fallback = [...scopes.sources].sort()[0]
+	/** 範圍改變時記在哪個被改的資源上：錨點的 Rule、Lifecycle 或 Predicate 所在的 Rule 裡被改的那一個。 */
+	const sourceOf = (anchor: InvariantAnchor): string | undefined => [anchor.rule, anchor.lifecycleId, world.definition(anchor.predicate)?.rule].find(id => id !== undefined && scopes.sources.has(id)) ?? fallback
 	for (const resource of head.resources) {
 		if (resource.kind !== 'scenario' || !Object.hasOwn(resource.data, EXAMPLES_FIELD)) continue
 		const examples = examplesOf(resource.data)
 		if (!examples) continue
 		const source = exampleRowDependencies(examples, base ? [world, base] : [world], eventPathOf(resource.data)).map(changedBy).find(item => item !== undefined)
-		if (source === undefined) continue
-		for (const [index, row] of examples.rows.entries()) result.push({ affected: row.id, file: resource.file, path: `/${EXAMPLES_FIELD}/rows/${index}`, changed: source, relation: EXAMPLES_DEPENDENCY_RELATION, unit: { id: row.id, kind: 'exampleRow', holder: resource.id } })
+		const headScope = invariantRowScope(resource.data, scopes.headLifecycles, scopes.head)
+		const baseScope = scopes.base && scopes.baseLifecycles ? invariantRowScope(resource.data, scopes.baseLifecycles, scopes.base) : undefined
+		for (const [index, row] of examples.rows.entries()) {
+			let changed = source
+			if (changed === undefined) {
+				const now = headScope(row).map(entry => entry.anchor)
+				const before = baseScope?.(row).map(entry => entry.anchor)
+				changed = [...now, ...(before ?? [])].map(anchor => changedBy(anchor.predicate)).find(item => item !== undefined)
+				if (changed === undefined && before) {
+					const nowIds = new Set(now.map(anchorIdentity))
+					const beforeIds = new Set(before.map(anchorIdentity))
+					const differing = [...now.filter(anchor => !beforeIds.has(anchorIdentity(anchor))), ...before.filter(anchor => !nowIds.has(anchorIdentity(anchor)))][0]
+					if (differing) changed = sourceOf(differing)
+				}
+				// 沒有 base（改之前先查）：給的 Rule 的錨點範圍內的列。
+				if (changed === undefined && !before) changed = now.find(anchor => scopes.sources.has(anchor.rule))?.rule
+			}
+			if (changed === undefined) continue
+			result.push({ affected: row.id, file: resource.file, path: `/${EXAMPLES_FIELD}/rows/${index}`, changed, relation: EXAMPLES_DEPENDENCY_RELATION, unit: { id: row.id, kind: 'exampleRow', holder: resource.id } })
+		}
 	}
 	return result
 }

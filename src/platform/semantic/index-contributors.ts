@@ -263,7 +263,7 @@ function indexedLifecycle(index: DerivedIndex, id: string): EventPathLifecycle {
 const lifecycleMaps = new WeakMap<DerivedIndex, ReadonlyMap<string, IndexedResource>>()
 
 /** 一個 Scenario 的 `eventPath` 在這份索引上的重放（沒有寫或格式不合法時是 `undefined`；格式錯誤已經在 schema 診斷裡）。 */
-function replayIn(index: DerivedIndex, resource: IndexedResource): EventPathReplay | undefined {
+export function replayIn(index: DerivedIndex, resource: IndexedResource): EventPathReplay | undefined {
 	const eventPath = eventPathOf(resource.data)
 	return eventPath && replayEventPath(eventPath, indexedLifecycle(index, eventPath.lifecycleId), { scenarioDeleted: resource.deleted })
 }

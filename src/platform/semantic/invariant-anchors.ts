@@ -8,12 +8,12 @@ import type { LifecycleModel } from './lifecycle-model'
  * 例子表的一致性檢查（`examples-check.ts`）和覆蓋（`coverage.ts`）從這裡找「例子表都成立」的範圍：
  *
  * - **算進來的錨點**：沒有實際上已刪除的 Rule 上、`kind: 'invariant'`、寫了 `predicate` 的錨點；Lifecycle 存在、沒有軟刪除、內容合法，而且錨定的事件或狀態解析得到；
- *   `predicate` 是一個 Predicate（所在的 Rule 已刪除也算，只是 validate 的警告，比照決策表「名詞、公式、Predicate 已軟刪除只是 warning」）。Lifecycle
+ *   `predicate` 是一個 Predicate，而且所在的 Rule 沒有實際上已刪除（已刪除時 validate 只警告，但錨點不算驗證依據、也不檢查，11 §6〔共識：D384〕）。Lifecycle
  *   已軟刪除時不算驗證依據、也不檢查（11 §6〔推得：D264、D257〕）；引用解析不到的由 validate 報 error（D110），這裡不檢查。
  * - **落在錨定處**（D355）：列經過的每個快照都算。有 `eventPath` 的列，重放經過的每個狀態都算，事件錨點看路徑上有沒有那個事件；用狀態欄的列落在它寫的狀態
  *   （同一個 member 路徑）。{@link InvariantAnchorIndex.onLifecycle} 依 Lifecycle 查，狀態錨點另外依（member 路徑、狀態）查（{@link InvariantAnchorIndex.atState}）。
- * - **依 `demonstrates` 進來**（D327）：Scenario `demonstrates` 錨點所在的 Rule，而且在那份 Lifecycle 上沒有位置（沒有那份 Lifecycle 的 `eventPath`，也沒有它的
- *   狀態欄）的列，{@link InvariantAnchorIndex.ofRule}。
+ * - **依 `demonstrates` 進來**（D327）：Scenario `demonstrates` 錨點所在的 Rule，而且在錨定處沒有位置（沒有那份 Lifecycle 的 `eventPath`；狀態錨點沒有同一個 member
+ *   路徑的狀態欄，事件錨點沒有那份 Lifecycle 的狀態欄〔推得：D327、D354〕）的列，{@link InvariantAnchorIndex.ofRule}。
  *
  * 每份 Workspace（`ExpressionWorld`）建一次，查詢不掃全部的 Rule。
  */
@@ -57,7 +57,7 @@ export function invariantAnchorIndex(world: ExpressionWorld, lifecycles: Example
 	for (const rule of world.rules()) {
 		if (world.ruleDeleted(rule.id)) continue
 		for (const [index, anchor] of anchorsOf(rule.data).entries()) {
-			if (anchor.kind !== 'invariant' || anchor.predicate === undefined || world.definition(anchor.predicate)?.kind !== 'predicate') continue
+			if (anchor.kind !== 'invariant' || anchor.predicate === undefined || world.definition(anchor.predicate)?.kind !== 'predicate' || world.definition(anchor.predicate)!.deleted) continue
 			const lifecycle = lifecycles(anchor.lifecycleId)
 			const model = lifecycle?.model
 			if (!lifecycle || lifecycle.deleted || !model) continue

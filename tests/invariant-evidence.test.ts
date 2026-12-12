@@ -5,23 +5,27 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { JsonObject } from '../src/domain/validation'
 import type { FileNativePersistence } from '../src/persistence'
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
-import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { clearDerivedIndexCache, DerivedIndex, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
+import { computeImpact } from '../src/platform/impact/impact'
 import { blocksMerge } from '../src/platform/derived-index/validate'
+import { anchorPredicateKeyView, resolveAnchorPredicateName } from '../src/platform/semantic/anchor-predicate-key-view'
 import { validateAnchorsField } from '../src/platform/semantic/anchors'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { anchorCell, clearCoverageCaches, computeCoverage, INVARIANT_EXAMPLES_ASSUMPTIONS, LIFECYCLE_ANALYSIS_ASSUMPTIONS, type CoverageReport, type CoverageRow, type InvariantExamples, type LifecycleView } from '../src/platform/semantic/coverage'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { clearEventPathReplayCache } from '../src/platform/semantic/event-path'
 import { analyzeExamples } from '../src/platform/semantic/examples-check'
+import { ExpressionWorld } from '../src/platform/semantic/expression-world'
 import { indexExamplesContext } from '../src/platform/semantic/index-contributors'
 import type { LegacyLifecycleInput } from '../src/platform/semantic/lifecycle-import'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
+import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { expressionWorkspace, indexOf, ORDER_NOUNS, ORDER_RULES, refusal, revisionOf, stored, validate, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
-import { softDelete } from './support/semantic'
+import { restore, softDelete } from './support/semantic'
 
 // 驗收依據（W-03g1，docs/plan/phase-1.md 的 W-03g1 列；11 §6「測試依據覆蓋」「invariant 錨點連到 Predicate 時」「邊界覆蓋」「檢查標示」、§7.3、§7.4）：
 // (1) invariant 錨點的 `predicate`：只有 invariant 能寫，ID 格式不對寫入拒絕；不存在或種類不對擋 merge（D312 第 4 點、D110）；MCP 寫名稱、存 ID（11 §7.3〔推得〕）。
@@ -347,15 +351,19 @@ describe('the examples of an invariant anchor that links a Predicate (W-03g1 acc
 
 describe('evidence levels and the examples check mark (W-03g1 acceptance 4, 5; 11 §6, D265, D312)', () => {
 	it('labels every piece of evidence with kind, level, claim and assumptions', async () => {
-		const { engine } = await workspace([couponRule(), DECISION, scenario('tmp:demo', { demonstrates: ['tmp:invariant'], examples: { inputs: ['items', 'coupon'], expects: [], rows: [row({ items: [item('80')], coupon: '0' })] } })])
+		const { engine } = await workspace([couponRule(), DECISION, scenario('tmp:demo', { demonstrates: ['tmp:invariant'], examples: { inputs: ['items', 'coupon'], expects: [], rows: [row({ items: [item('80')], coupon: '0' })] } }), scenario('tmp:plain', {})])
 		const report = await coverageOf(engine)
 		const evidence = report.rows.flatMap(entry => entry.evidence)
 		// Scenario、invariant 錨點連到 Predicate、通過檢查器的決策表都在。
 		expect(new Set(evidence.map(entry => entry.kind === 'invariant_anchor' && 'predicate' in entry ? 'linked' : entry.kind))).toEqual(new Set(['scenario', 'linked', 'decision_table']))
+		const marked = new Set(report.rows.flatMap(entry => entry.scenarios.filter(cell => cell.examplesMark).map(cell => cell.scenarioId)))
 		for (const entry of evidence) {
 			expect(Object.keys(entry)).toEqual(expect.arrayContaining(['kind', 'level', 'claim', 'assumptions']))
-			expect(entry.level).toBe(entry.kind === 'invariant_anchor' && 'predicate' in entry ? 'examples' : entry.kind === 'decision_table' ? 'proved' : 'structure')
+			const expected = entry.kind === 'invariant_anchor' && 'predicate' in entry ? 'examples' : entry.kind === 'decision_table' ? 'proved' : entry.kind === 'scenario' && marked.has(entry.scenarioId) ? 'examples' : 'structure'
+			expect(entry.level).toBe(expected)
 		}
+		// 例子表都一致的 Scenario 是例子求值一致，沒有例子表的 Scenario 是結構（D306、D312〔推得〕）。
+		expect(evidence.filter(entry => entry.kind === 'scenario').map(entry => entry.level).sort()).toEqual(['examples', 'structure'])
 	})
 
 	it('marks the Scenario cells of a Scenario whose rows all agree, says how many rows and what was compared, and does not change coverage (11 §6)', async () => {
@@ -406,5 +414,260 @@ describe('boundary coverage (W-03g1 acceptance 3; 11 §6, D328)', () => {
 		expect(partial.uncovered).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'threshold', missing: ['20001'] })]))
 		const two = await workspace([DECISION, rows(['20000', '20001'])])
 		expect(rowOf(await coverageOf(two.engine), two.ids['tmp:decision']!).boundaries!.thresholds).toEqual({ covered: 1, total: 1 })
+	})
+})
+
+// W-03g1 第一輪 review 的修正：每一個都改壞實作確認過會失敗（見 PR 說明）。
+describe('review fixes (W-03g1 review round 1)', () => {
+	/** 小計的上限 1000：明細超過時算出超出宣告範圍的結果（D314）。P、Q 都讀它。 */
+	const CAPPED: readonly SemanticOperation[] = [
+		{ op: 'create', kind: 'rule', alias: 'tmp:cap', data: { parent: 'tmp:order', statement: '上限 1000。', expression: { formulas: { capped: { type: { type: 'money', currency: 'TWD', scale: 0, max: '1000' }, expression: { formula: 'subtotal' } } } } } },
+		{ op: 'create', kind: 'rule', alias: 'tmp:p', data: { parent: 'tmp:order', statement: 'P', expression: { predicates: { pAwaiting: { predicate: { op: 'lte', args: [{ noun: 'coupon' }, { formula: 'capped' }] } } } }, anchors: [{ lifecycleId: 'tmp:payment', state: 'awaitingPayment', kind: 'invariant', predicate: 'pAwaiting' }] } },
+		{ op: 'create', kind: 'rule', alias: 'tmp:q', data: { parent: 'tmp:order', statement: 'Q', expression: { predicates: { qPaid: { predicate: { op: 'lte', args: [{ noun: 'coupon' }, { formula: 'capped' }] } } } }, anchors: [{ lifecycleId: 'tmp:payment', state: 'paid', kind: 'invariant', predicate: 'qPaid' }] } },
+	]
+	const STATE = ['items', 'coupon', { lifecycleId: 'tmp:payment' }]
+
+	// 三條路徑：求錨點的 Predicate、預期欄就是那個公式、預期欄是讀它的 Predicate（失敗的是 Predicate，超出範圍的是公式）。
+	for (const via of ['invariant', 'expect', 'expect a dependent'] as const) {
+		it(`records an out-of-range result on the formula that is out of range, whichever way it is found (via ${via}; D314, D355 point 3)`, async () => {
+			const b = {
+				'invariant': scenario('tmp:b', { examples: { inputs: STATE, expects: [], rows: [row({ items: [item('2000')], coupon: '0', payment: 'awaitingPayment' })] } }),
+				'expect': scenario('tmp:b', { demonstrates: ['tmp:cap'], examples: { inputs: ['items'], expects: ['capped'], rows: [row({ items: [item('2000')] }, { capped: '2000' })] } }),
+				'expect a dependent': scenario('tmp:b', { examples: { inputs: ['items', 'coupon'], expects: ['pAwaiting'], rows: [row({ items: [item('2000')], coupon: '0' }, { pAwaiting: true })] } }),
+			}[via]
+			const { engine, ids } = await workspace([...CAPPED,
+				scenario('tmp:a', { examples: { inputs: STATE, expects: [], rows: [row({ items: [item('500')], coupon: '0', payment: 'awaitingPayment' }), row({ items: [item('500')], coupon: '0', payment: 'paid' })] } }),
+				b])
+			const capped = Object.keys(((await stored(engine, 'rule', ids['tmp:cap']!)).expression as { formulas: JsonObject }).formulas)[0]!
+			const found = (await validate(engine)).filter(item => item.code === 'formula.result_out_of_range')
+			expect(found.map(item => (item.example as { definition?: string }).definition)).toEqual([capped])
+			const report = await coverageOf(engine)
+			// Q 不在 b 的範圍裡，但讀同一個公式：兩條路徑發現時結果相同。
+			expect([rowOf(report, ids['tmp:p']!).lifecycle[0]!.status, rowOf(report, ids['tmp:q']!).lifecycle[0]!.status]).toEqual(['predicate_contradiction', 'predicate_contradiction'])
+		})
+	}
+
+	it('gives no examples check mark when the eventPath is blocked or not fully replayed (11 §6)', async () => {
+		const members: Record<string, string> = {}
+		const events: Record<string, unknown> = {}
+		for (let index = 0; index < 12; index++) {
+			members[`m${index}`] = 'toggle'
+			events[`e${index}`] = [{ member: `m${index}`, event: 'flip' }, { member: `m${(index + 1) % 12}`, event: 'flip' }]
+		}
+		const ring = { kind: 'composition', id: 'ring', defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members, events }
+		const fee = { inputs: ['items', 'coupon'], expects: ['shipping'], rows: [row({ items: [item('999')], coupon: '0' }, { shipping: '80' })] }
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:ring', data: keyViewOf({ subject: { title: '環', summary: '很大' }, model: ring }) },
+			scenario('tmp:walks', { eventPath: { lifecycleId: 'tmp:payment', events: ['submit'] }, examples: fee }),
+			scenario('tmp:blocked', { eventPath: { lifecycleId: 'tmp:payment', events: ['paymentAccepted'] }, examples: fee }),
+			scenario('tmp:unknown', { eventPath: { lifecycleId: 'tmp:ring', events: ['e0'] }, examples: fee }),
+		])
+		const codes = (await validate(engine)).map(item => item.code)
+		expect(codes).toEqual(expect.arrayContaining(['event_path.blocked', 'event_path.replay_incomplete']))
+		const cells = rowOf(await coverageOf(engine), ids['tmp:shipping']!).scenarios
+		const mark = (alias: string) => cells.find(cell => cell.scenarioId === ids[alias])!.examplesMark
+		expect(mark('tmp:walks')).toBeDefined()
+		expect(mark('tmp:blocked')).toBeUndefined()
+		expect(mark('tmp:unknown')).toBeUndefined()
+	})
+
+	it('does not count a linked anchor when the shared budget ran out before every row was checked (D276)', async () => {
+		const { engine, ids } = await workspace([
+			couponRule(),
+			scenario('tmp:a', { examples: { inputs: STATE, expects: [], rows: [row({ items: [item('300')], coupon: '0', payment: 'awaitingPayment' })] } }),
+			scenario('tmp:b', { examples: { inputs: ['items', 'coupon'], expects: ['shipping'], rows: [row({ items: [item('999')], coupon: '0' }, { shipping: '80' }), row({ items: [item('999')], coupon: '0' }, { shipping: '80' })] } }),
+		])
+		const index = await indexOf(engine)
+		expect(rowOf(await computeCoverage(index, { examplesBudget: 1000 }), ids['tmp:invariant']!).lifecycle[0]!.status).toBe('examples_consistent')
+		// a 用掉 1、b 的第一列用掉 1，第二列沒有檢查：「沒有已知矛盾」沒有查完。
+		const short = rowOf(await computeCoverage(index, { examplesBudget: 2 }), ids['tmp:invariant']!)
+		expect(short.lifecycle[0]!.status).toBe('check_incomplete')
+		expect(short.evidence.filter(entry => entry.kind === 'invariant_anchor')).toEqual([])
+	})
+
+	it('runs every Scenario file the validation runs, duplicates too, so the budget runs out at the same place', async () => {
+		const { engine, ids } = await workspace([
+			couponRule(),
+			scenario('tmp:a', { examples: { inputs: STATE, expects: [], rows: [row({ items: [item('300')], coupon: '0', payment: 'awaitingPayment' })] } }),
+			scenario('tmp:c', { examples: { inputs: STATE, expects: [], rows: [row({ items: [item('300')], coupon: '0', payment: 'awaitingPayment' })] } }),
+		])
+		const index = await indexOf(engine)
+		const a = index.resources.find(resource => resource.id === ids['tmp:a'])!
+		// 同一個 ID 的第二份檔案（繞過服務才會有），排在 a 和 c 之間。
+		const resources = [...index.resources, { ...a, file: `${a.file}.copy` }]
+		const duplicated = new DerivedIndex({ nodes: [...index.nodes.values()].flat(), references: index.references, resources, diagnostics: [], config: index.config })
+		expect(rowOf(await computeCoverage(duplicated, { examplesBudget: 2 }), ids['tmp:invariant']!).lifecycle[0]!.status).toBe('check_incomplete')
+		expect(rowOf(await computeCoverage(index, { examplesBudget: 2 }), ids['tmp:invariant']!).lifecycle[0]!.status).toBe('examples_consistent')
+	})
+
+	describe('a composition: the position is the anchored member (derived from D327, D354)', () => {
+		const FLOW: LegacyLifecycleInput = {
+			subject: { title: '訂單流程', summary: '付款和出貨。' },
+			model: { kind: 'composition', id: 'orderFlow', members: { pay: 'payMachine', ship: 'shipMachine' }, events: { pay: [{ member: 'pay', event: 'pay' }], ship: [{ member: 'ship', event: 'ship' }] }, defs: {
+				payMachine: { kind: 'fsm', id: 'payMachine', initial: 'unpaid', states: { unpaid: { on: { pay: 'paid' } }, paid: {} } },
+				shipMachine: { kind: 'fsm', id: 'shipMachine', initial: 'pending', states: { pending: { on: { ship: 'shipped' } }, shipped: {} } } } },
+		}
+		const flow: SemanticOperation = { op: 'create', kind: 'lifecycle', alias: 'tmp:flow', data: keyViewOf(FLOW) }
+		const paidRule = couponRule([{ lifecycleId: 'tmp:flow', state: 'paid', member: ['pay'], kind: 'invariant', predicate: 'couponWithinSubtotal' }])
+
+		it('counts rows whose eventPath passes the member state, and rows with a state column of that member', async () => {
+			const { engine, ids } = await workspace([flow, paidRule,
+				scenario('tmp:path', { eventPath: { lifecycleId: 'tmp:flow', events: ['pay', 'ship'] }, examples: { inputs: ['items', 'coupon'], expects: [], rows: [row({ items: [item('100')], coupon: '50' })] } }),
+				scenario('tmp:col', { examples: { inputs: ['items', 'coupon', { lifecycleId: 'tmp:flow', member: ['pay'] }], expects: [], rows: [row({ items: [item('100')], coupon: '50', pay: 'paid' }), row({ items: [item('1')], coupon: '50', pay: 'unpaid' })] } }),
+			])
+			expect(brief(await validate(engine))).toEqual([])
+			const evidence = rowOf(await coverageOf(engine), ids['tmp:invariant']!).evidence.find(entry => entry.kind === 'invariant_anchor')!
+			expect(evidence.claim).toMatch(/holds on 2 example row\(s\) \(2 at the anchored state pay=paid/u)
+		})
+
+		it('takes a demonstrating row whose state column is another member\'s as having no position on the anchored member', async () => {
+			const { engine, ids } = await workspace([flow, paidRule,
+				scenario('tmp:col', { demonstrates: ['tmp:invariant'], examples: { inputs: ['items', 'coupon', { lifecycleId: 'tmp:flow', member: ['ship'] }], expects: [], rows: [row({ items: [item('100')], coupon: '500', ship: 'shipped' })] } }),
+			])
+			expect(brief(await validate(engine))).toEqual([['advisory', 'knownContradiction', 'example.invariant_violated', '/examples/rows/0']])
+			expect(rowOf(await coverageOf(engine), ids['tmp:invariant']!).lifecycle[0]!.status).toBe('predicate_violated')
+		})
+	})
+
+	it('counts the initial state an eventPath starts from', async () => {
+		const { engine, ids } = await workspace([
+			couponRule([{ lifecycleId: 'tmp:payment', state: 'draft', kind: 'invariant', predicate: 'couponWithinSubtotal' }]),
+			scenario('tmp:path', { eventPath: { lifecycleId: 'tmp:payment', events: ['submit'] }, examples: { inputs: ['items', 'coupon'], expects: [], rows: [row({ items: [item('500')], coupon: '100' })] } }),
+		])
+		expect(rowOf(await coverageOf(engine), ids['tmp:invariant']!).lifecycle[0]!.status).toBe('examples_consistent')
+	})
+
+	it('is check incomplete while a row in scope was not checked (D276)', () => {
+		const anchor = { lifecycleId: 'L', state: 'S', kind: 'invariant' as const, predicate: 'P' }
+		const model = { compiledStateKey: () => 'S', displayState: () => 'S', eventKey: () => 'E' } as unknown as LifecycleView['model']
+		const view: LifecycleView = { deleted: false, model, facts: { status: 'complete', derived: 'complete', events: new Set(), states: new Set(['S']), failing: [] }, necessaryFailures: [] }
+		const examples: InvariantExamples = { predicate: 'P', position: 1, demonstrates: 0, violated: [], unfinished: [], excluded: 0, incomplete: 1, outOfRange: 0, contradictions: [] }
+		expect(anchorCell(anchor, view, examples).cell.status).toBe('check_incomplete')
+		expect(anchorCell(anchor, view, { ...examples, incomplete: 0, unchecked: true }).cell.status).toBe('check_incomplete')
+		expect(anchorCell(anchor, view, { ...examples, incomplete: 0 }).cell.status).toBe('examples_consistent')
+	})
+
+	it('gives no examples check mark to a Scenario whose rows break an invariant, or that reads a deleted Lifecycle', async () => {
+		const fee = (coupon: string) => ({ inputs: STATE, expects: ['shipping'], rows: [row({ items: [item('999')], coupon, payment: 'awaitingPayment' }, { shipping: '80' })] })
+		const { engine, ids } = await workspace([couponRule(), scenario('tmp:ok', { examples: fee('0') }), scenario('tmp:breaks', { examples: fee('1000') })])
+		const mark = async (alias: string) => rowOf(await coverageOf(engine), ids['tmp:shipping']!).scenarios.find(cell => cell.scenarioId === ids[alias])!.examplesMark
+		expect(await mark('tmp:ok')).toBeDefined()
+		expect(await mark('tmp:breaks')).toBeUndefined()
+		await write(engine, [{ op: 'delete', id: ids['tmp:payment']! }], { [ids['tmp:payment']!]: await revisionOf(engine, 'lifecycle', ids['tmp:payment']!) })
+		clearCoverageCaches()
+		expect(await mark('tmp:ok')).toBeUndefined()
+	})
+
+	it('resolves a Predicate name that another Rule of the same batch creates', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'rule', alias: 'tmp:other', data: { parent: 'tmp:order', statement: '別的', expression: { predicates: { couponPositive: { predicate: { op: 'gt', args: [{ noun: 'coupon' }, { literal: { type: 'money', currency: 'TWD', value: '0' } }] } } } } } },
+			couponRule([{ lifecycleId: 'tmp:payment', state: 'awaitingPayment', kind: 'invariant', predicate: 'couponPositive' }]),
+		])
+		const anchors = (await stored(engine, 'rule', ids['tmp:invariant']!)).anchors as JsonObject[]
+		expect(anchors[0]!.predicate).toBe(await predicateIdOf(engine, ids['tmp:other']!, 'couponPositive'))
+	})
+
+	it('prefers the anchor\'s own Rule when the name is used twice (only files changed outside specdesk can have that; validate reports it)', () => {
+		// 名稱空間在寫入時不讓兩個沒刪除的定義同名，所以直接用一份同名的 Workspace 檢查解析的順序（和決策表的欄、公式的引用相同）。
+		const predicate = (id: string) => ({ [id]: { key: 'same', predicate: { op: 'gt', args: [{ noun: '019a0000-0000-7000-8000-0000000000c1' }, { literal: { type: 'money', currency: 'TWD', value: '0' } }] } } })
+		const mine = '019a0000-0000-7000-8000-0000000000a1'
+		const theirs = '019a0000-0000-7000-8000-0000000000b1'
+		const world = new ExpressionWorld([
+			{ kind: 'rule', id: '019a0000-0000-7000-8000-0000000000a0', deleted: false, data: { statement: 'a', expression: { predicates: predicate(mine) } } as unknown as JsonObject },
+			{ kind: 'rule', id: '019a0000-0000-7000-8000-0000000000b0', deleted: false, data: { statement: 'b', expression: { predicates: predicate(theirs) } } as unknown as JsonObject },
+		])
+		expect(resolveAnchorPredicateName('same', '019a0000-0000-7000-8000-0000000000a0', world, '/p')).toEqual({ id: mine })
+		expect(resolveAnchorPredicateName('same', '019a0000-0000-7000-8000-0000000000b0', world, '/p')).toEqual({ id: theirs })
+		// 第三條 Rule 沒有自己的：同名的超過一個，拒絕。
+		expect(resolveAnchorPredicateName('same', '019a0000-0000-7000-8000-0000000000d0', world, '/p')).toMatchObject({ issue: { code: 'semantic.anchor_predicate_ambiguous' } })
+		// 讀取的 key 檢視：自己的寫名稱，別人的（寫回會解析到自己的）寫 ID。
+		expect(anchorPredicateKeyView([{ predicate: mine }, { predicate: theirs }], '019a0000-0000-7000-8000-0000000000a0', world)).toEqual([{ predicate: 'same' }, { predicate: theirs }])
+	})
+
+	it('puts the switch points of gte at d = −s and 0, of eq at −s, 0 and +s, with s from the scale', async () => {
+		const RATE: readonly SemanticOperation[] = [
+			{ op: 'create', kind: 'noun', alias: 'tmp:rate', data: { key: 'rate', title: '比例', definition: '比例。', type: { type: 'decimal', scale: 2 } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:half', data: { parent: 'tmp:order', statement: '一半。', expression: { predicates: { isHalf: { predicate: { op: 'eq', args: [{ noun: 'rate' }, { literal: { type: 'decimal', value: '0.5' } }] } } } } } },
+		]
+		const rates = (values: readonly string[]) => scenario('tmp:rates', { demonstrates: ['tmp:half'], examples: { inputs: ['rate'], expects: ['isHalf'], rows: values.map(value => row({ rate: value }, { isHalf: value === '0.5' })) } })
+		const thresholds = async (values: readonly string[]) => {
+			const { engine, ids } = await workspace([...RATE, rates(values)])
+			return rowOf(await coverageOf(engine), ids['tmp:half']!).boundaries!.thresholds
+		}
+		expect(await thresholds(['0.49', '0.5'])).toEqual({ covered: 0, total: 1 })
+		expect(await thresholds(['0.49', '0.5', '0.51'])).toEqual({ covered: 1, total: 1 })
+		// gte：只有差 0 的列（折扣後剛好 1000）不夠，還要差 −1。
+		const only = await workspace([scenario('tmp:fee', { examples: { inputs: ['items', 'coupon'], expects: ['shipping'], rows: [row({ items: [item('1000')], coupon: '0' }, { shipping: '0' })] } })])
+		expect(rowOf(await coverageOf(only.engine), only.ids['tmp:shipping']!).boundaries!.thresholds).toEqual({ covered: 0, total: 1 })
+	})
+})
+
+describe('owner decisions D383 and D384', () => {
+	/** Predicate 在自己的 Rule（tmp:pred），錨點在 tmp:inv；一列在 awaitingPayment（範圍內），一列在 draft（範圍外）。 */
+	const predRule: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:pred', data: { parent: 'tmp:order', statement: '折價券不超過小計。', expression: { predicates: { couponWithinSubtotal: { predicate: { op: 'lte', args: [{ noun: 'coupon' }, { formula: 'subtotal' }] } } } } } }
+	const ANCHOR = { lifecycleId: 'tmp:payment', state: 'awaitingPayment', kind: 'invariant', predicate: 'couponWithinSubtotal' }
+	const invRule = (anchors: readonly JsonObject[] = [ANCHOR]): SemanticOperation => ({ op: 'create', kind: 'rule', alias: 'tmp:inv', data: { parent: 'tmp:order', statement: '等待付款時，折價券不超過小計。', ...(anchors.length > 0 ? { anchors: anchors as JsonObject[] } : {}) } })
+	const rows = scenario('tmp:state', { examples: { inputs: ['items', 'coupon', { lifecycleId: 'tmp:payment' }], expects: [], rows: [row({ items: [item('300')], coupon: '300', payment: 'awaitingPayment' }), row({ items: [item('300')], coupon: '300', payment: 'draft' })] } })
+
+	/** 改一條 Rule 之後的 Impact：每個受影響的節點寫成 `[種類, 名稱或列的位置, relation]`。 */
+	async function impactOf(engine: FileNativePersistence, ids: Ids, rule: string, change: (data: JsonObject) => JsonObject) {
+		const before = await indexOf(engine)
+		const data = await stored(engine, 'rule', rule)
+		await write(engine, [{ op: 'update', id: rule, data: change(structuredClone(data)) }], { [rule]: await revisionOf(engine, 'rule', rule) })
+		const examples = (await stored(engine, 'scenario', ids['tmp:state']!)).examples as { rows: { id: string }[] }
+		const name = (node: Readonly<{ id: string; holder?: string }>) => node.id === ids['tmp:inv'] ? 'inv' : node.holder === ids['tmp:state'] ? `row ${examples.rows.findIndex(entry => entry.id === node.id)}` : node.id
+		return computeImpact(await indexOf(engine), [rule], PRODUCT_IMPACT_POLICY, new Set(), before)
+			.filter(node => node.id === ids['tmp:inv'] || node.holder === ids['tmp:state'])
+			.map(node => [node.kind, name(node), node.via.map(via => via.relation).sort().join(',')])
+	}
+
+	it('affects the Rule holding the anchor and the rows in its scope when the Predicate changes (D383)', async () => {
+		const { engine, ids } = await workspace([predRule, invRule(), rows])
+		expect(await impactOf(engine, ids, ids['tmp:pred']!, (data) => {
+			const predicate = Object.values((data.expression as { predicates: Record<string, { predicate: { op: string } }> }).predicates)[0]!
+			predicate.predicate.op = 'lt'
+			return data
+		// 持有錨點的 Rule 直接引用 Predicate（結構性引用 `anchors.predicate`，D147）；沿依賴遞移的情形見下一個測試。
+		})).toEqual([['rule', 'inv', 'anchors.predicate'], ['exampleRow', 'row 0', 'examples.dependency']])
+	})
+
+	it('affects them too when a formula the Predicate reads changes (D383, D330)', async () => {
+		const { engine, ids } = await workspace([predRule, invRule(), rows])
+		expect(await impactOf(engine, ids, ids['tmp:subtotal']!, (data) => {
+			const formula = Object.values((data.expression as { formulas: Record<string, { key: string; expression: unknown }> }).formulas).find(item => item.key === 'subtotal')!
+			formula.expression = { op: 'sub', args: [formula.expression, { literal: { type: 'money', currency: 'TWD', value: '1' } }] }
+			return data
+		})).toEqual([['rule', 'inv', 'anchors.dependency'], ['exampleRow', 'row 0', 'examples.dependency']])
+	})
+
+	it('affects the rows in scope after an anchor is added, and before it is removed (D383)', async () => {
+		const added = await workspace([predRule, invRule([]), rows])
+		expect(await impactOf(added.engine, added.ids, added.ids['tmp:inv']!, data => ({ ...data, anchors: [{ ...ANCHOR, lifecycleId: added.ids['tmp:payment']! }] }))).toEqual([['exampleRow', 'row 0', 'examples.dependency']])
+		const removed = await workspace([predRule, invRule(), rows])
+		expect(await impactOf(removed.engine, removed.ids, removed.ids['tmp:inv']!, (data) => {
+			delete data.anchors
+			return data
+		})).toEqual([['exampleRow', 'row 0', 'examples.dependency']])
+	})
+
+	it('does not count an anchor whose Predicate is deleted, and counts it again once the Predicate is restored (D384)', async () => {
+		const { engine, ids } = await workspace([predRule, invRule(), rows])
+		expect(rowOf(await coverageOf(engine), ids['tmp:inv']!).lifecycle[0]!.status).toBe('examples_consistent')
+		await softDelete(engine, 'rule', ids['tmp:pred']!)
+		expect(brief(await validate(engine))).toEqual([['warning', '', 'anchor.predicate_deleted', '/anchors/0/predicate']])
+		clearCoverageCaches()
+		const deleted = rowOf(await coverageOf(engine), ids['tmp:inv']!)
+		expect(deleted.lifecycle[0]!.status).toBe('predicate_deleted')
+		expect(deleted.evidence).toEqual([])
+		await restore(engine, 'rule', ids['tmp:pred']!)
+		clearCoverageCaches()
+		expect(rowOf(await coverageOf(engine), ids['tmp:inv']!).lifecycle[0]!.status).toBe('examples_consistent')
+	})
+
+	it('does not check the rows against a deleted Predicate, like an anchor on a deleted Lifecycle (D384)', async () => {
+		const { engine, ids } = await workspace([predRule, invRule(), scenario('tmp:state', { examples: { inputs: ['items', 'coupon', { lifecycleId: 'tmp:payment' }], expects: [], rows: [row({ items: [item('100')], coupon: '300', payment: 'awaitingPayment' })] } })])
+		expect(brief(await validate(engine)).map(item => item[2])).toEqual(['example.invariant_violated'])
+		await softDelete(engine, 'rule', ids['tmp:pred']!)
+		expect(brief(await validate(engine)).map(item => item[2])).toEqual(['anchor.predicate_deleted'])
 	})
 })
