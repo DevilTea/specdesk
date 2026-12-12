@@ -10,7 +10,7 @@
 
 - 第 0 階段已完成（[phase-0.md](phase-0.md)），只剩 issue #64 的手動驗證（需要 gitlab.com、GHES、Linux 環境）。
 - 第 1 階段：原本的 P1 項目做完一部分後暫停，先做「恢復第 1 階段之前」的工作（D320，phase-1.md 的「恢復第 1 階段之前」一節）：
-  - W-01、W-02（bedrock 合併、測試最佳化）：完成。
+  - W-01、W-02、W-04（bedrock 合併、測試最佳化、supply-chain 設定）：完成。
   - F（基礎重構，F-00 到 F-06）：完成，PR #122–#130。
   - W-03（結構化內文）：進行中，見下一節。
   - S-01（檢查能力的 spike）：待開始，排在 W-03 之後。
@@ -52,7 +52,7 @@ W-03g1 沒做、留給後面的項目：`assume` 和抽樣、PBT（W-03g2）；�
 - **bedrock 的決策表 define 工作量上限**（W-03c1）：10,000,000 單位是估計值，沒有用真實的表量測過。W-03e 已經讓 specdesk 的寫入上限保證通過檢查的表 define 得過。
 - **方塊代數的分割沒有最小化**（W-03c2）：結果正確，但區域可能比必要的多。
 - **validate 沒有增量檢查**：每次 validate 都重新編譯和分析每條 Rule 的閉包、每張決策表、每個例子表。D345 的工程改進（增量檢查、跨變更集快取）照計畫「實作時一起考慮」，目前是線性成本，還沒做。
-- **bedrock 測試註解引用 SpecDesk 的 RFC**：`packages/bedrock` 裡 `core/unit.unit.test.ts` 和兩個 expression 測試的註解還寫「11 §2／§6」。D344 要求 bedrock 不帶 SpecDesk 概念，這些註解要改成 bedrock 自己的文件；之前打算排一個小的清理 PR，還沒做。
+- **bedrock 的註解引用 SpecDesk 的 RFC**：`packages/bedrock/src` 裡 `core/unit.unit.test.ts`、`expression/units.unit.test.ts`、`expression/comparisons.unit.test.ts`、`decision/table-mutants.ts`、`decision/table-mutants.unit.test.ts` 的註解還寫「11 §2」「11 §6」。D344 要求 bedrock 不帶 SpecDesk 概念，這些註解要改成 bedrock 自己的文件；之前打算排一個小的清理 PR，還沒做（`grep -rn '11 §' packages/bedrock/src` 可以找出全部）。
 - **一致性檢查的預算單位**（W-03f）：一次 validate 共用一份求值預算（預設 200,000），單位是「一次求值或一次 match」，不是 bedrock 內部的工作量；數值是實作細節。
 - **測試直接讀 bedrock 內部**（W-03e）：`tests/decision-tables-size.test.ts` 用動態 import 讀 `packages/bedrock/src/decision/table-define.ts` 的 `compileTable`，因為它沒有從公開 subpath export。只在測試裡，`src/` 沒有引用 bedrock 內部。
 - issue #108：高負載時的逾時和計時斷言不穩定（見 §5.4）。
@@ -62,7 +62,7 @@ W-03g1 沒做、留給後面的項目：`assume` 和抽樣、PBT（W-03g2）；�
 
 ### 2.1 順序
 
-1. W-03h1（交接的核心，P1-16 整項，不含 Decision 的種類和豁免）。開工前先確認 §3 的兩個未定案問題要不要先問 owner；它們不擋 W-03h1。
+1. W-03h1（交接的核心，P1-16 整項，不含 Decision 的種類和豁免）。開工前先確認 §3 的「錨點連到另一條 Rule 的 Predicate」和「沒有 base 時 `get_impact(refs=[Scenario])`」兩個未定案問題要不要先問 owner；它們不擋 W-03h1。
 2. 照 D364 的順序：W-03h1 → W-03b2 → W-03b3 → W-03g2 → W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j。每一項的驗收條件寫在 phase-1.md「W-03：結構化內文」的表。
 3. S-01（spike，產出是研究報告，不是實作；結論要 owner 確認）。
 4. W-03 和 S-01 都完成後，等 owner 決定恢復第 1 階段剩下的項目。
@@ -73,19 +73,19 @@ W-03g1 沒做、留給後面的項目：`assume` 和抽樣、PBT（W-03g2）；�
 
 | 項目 | RFC 章節 |
 | --- | --- |
-| W-03h1 交接的核心（P1-16） | `domains/18-handoff.md` 全章（特別是 §2「版本一致性」、§2.1 的展開和 pin、結構化內文的交接內容）；`domains/11-semantic-spec.md` §6（覆蓋和證據）、§7.4（四種診斷）；`cross-cutting/21-relations.md` §2、§5；D265、D279、D281、D357、D362。注意：W-03g1 把「範圍是空的未完成」和邊界覆蓋的資訊放在 `computeCoverage().findings`，不在 validate，readiness 要把它們併進來（11 §6 的推得） |
+| W-03h1 交接的核心（P1-16） | `domains/18-handoff.md` 全章（特別是 §2「版本一致性」、§2.1 的展開和 pin、結構化內文的交接內容）；`domains/11-semantic-spec.md` §6（覆蓋和證據）、§7.4（四種診斷）；`cross-cutting/21-relations.md` §2、§5；`docs/rfc/01-lifecycle.md` §3（G2 的檢查項目）；`cross-cutting/29-platform-accounts.md` §8（讀取交接的專案狀態，驗收第 4 點）；D265、D279、D281、D357、D362，以及 P1-16 依據欄（phase-1.md）的全部 D 編號（D78、D84、D93、D110、D126、D156、D236、D247、D261 等）。注意：W-03g1 把「範圍是空的未完成」和邊界覆蓋的資訊放在 `computeCoverage().findings`，不在 validate，readiness 要把它們併進來（11 §6 的推得） |
 | W-03b2 證明層 | 11 §6（證明能處理的片段、證據層級）；`cross-cutting/26-packaging-migration.md` §8.1；D345、D360；`packages/bedrock/docs/` 的 expression 文件。bedrock 不能有 SpecDesk 概念（D344） |
-| W-03b3 PBT 和 expression 轉正 | 11 §6（PBT、自動推出的性質、撰寫的性質）；D328、D347、D361、D364；bedrock 的 mutation 門檻（§6.2） |
+| W-03b3 PBT 和 expression 轉正 | 11 §6（PBT、自動推出的性質、撰寫的性質）；D328、D347、D361、D364；bedrock 的 mutation 門檻（本文件 §6） |
 | W-03g2 specdesk 的 PBT 和規格 mutation | 11 §6、§7.4；D328、D337、D347、D360、D361、D368 |
 | W-03h2 Decision 的種類和豁免 | 11 §7.4（豁免）；`cross-cutting/27-review.md` §3、§4；D265、D276、D278、D329、D353 |
-| W-03h3 交接的 Lifecycle 內容（P1-25） | 18 §2.1；`domains/01-lifecycle.md`；D263、D323、D339 |
-| W-03i1、W-03i2 Workbench（P1-26） | `domains/` 和 `cross-cutting/` 裡 Workbench 相關章節（從 phase-1.md 那兩列的依據找）；Vue 的寫法照 repo 既有的元件 |
+| W-03h3 交接的 Lifecycle 內容（P1-25） | `domains/18-handoff.md` §2.1；`domains/11-semantic-spec.md` §7（特別是 §7.4、§7.5）；D84、D156、D231、D241、D263、D264、D265、D323、D339、D357、D362（P1-25 的依據欄，phase-1.md） |
+| W-03i1、W-03i2 Workbench（P1-26） | `domains/11-semantic-spec.md` §6（視覺化，含覆蓋和證據層級的顯示）；D116、D142、D264、D265、D306、D312（P1-26 的依據欄），以及 W-03i1、W-03i2 驗收欄標的 D 編號；Vue 的寫法照 repo 既有的元件 |
 | W-03j skill（P1-29 的結構化內文部分） | `cross-cutting/24-mcp-skills.md`；skill 用英文（AGENTS.md 的語言規則） |
 | S-01 | D263、D243、D313、D345；phase-1.md 的 S-01 列 |
 
 ## 3. 等 owner 決定的事
 
-- **RFC 裡的〔待討論〕**（`node docs/rfc/tools/check.mjs` 會列出）：`cross-cutting/26-packaging-migration.md` §7（Expression、Predicate、Operation Contract 的研究）和「Operation Contract 放在哪一層」；`domains/16-api-contract.md`「產生的部分不存檔」。這些都不在 W-03 的範圍裡。
+- **RFC 裡的〔待討論〕**（`node docs/rfc/tools/check.mjs` 會列出）：`cross-cutting/26-packaging-migration.md` §7（Expression、Predicate、Operation Contract 的研究）和「Operation Contract 放在哪一層」；`domains/16-api-contract.md` §1「產生的部分不存檔」裡引用名詞的寫法（這一條本身是〔共識：D333〕，只有引用名詞的寫法在第 4 階段決定）。這些都不在 W-03 的範圍裡。
 - **S-01 的結論**：spike 做完後，D263、D243、D313 要不要修訂、要不要納入實作，由 owner 決定。
 - **第 1 階段恢復的時機**：W-03 和 S-01 完成後由 owner 決定。
 - **錨點連到另一條 Rule 的 Predicate 時，證據層級怎麼算**（W-03g1 最後一輪 review 提出，還沒問 owner，未定案）：Rule A 的 invariant 錨點連到 Rule B 的 Predicate P，Scenario 只 `demonstrates` A，列在錨點範圍內求值了 P。目前照 11 §6「列實際求值到那條 Rule 的定義」的字面，A 的 Scenario 依據是「結構正確」，A 的 invariant 錨點依據是「例子求值一致」。要不要把「錨點連到的 Predicate」也算成 A 的定義，需要 owner 決定。
@@ -98,7 +98,7 @@ W-03g1 沒做、留給後面的項目：`assume` 和抽樣、PBT（W-03g2）；�
 
 ### 4.1 owner 的偏好（來自先前 session）
 
-以下是 owner 在對話中說過、AGENTS.md 和 RFC 沒寫的偏好。授權類的項目是給先前那個 session 的，新環境要不要沿用，請先向 owner 確認：
+以下是 AGENTS.md 和 RFC 沒寫、先前 session 照著做的偏好和規則。大部分是 owner 在對話中說的（附日期的那幾條）；「只問真正的決定」和回報格式是先前 session 的通用工作規則，owner 一直照這個方式和它合作。授權類的項目是給先前那個 session 的，新環境要不要沿用，請先向 owner 確認：
 
 - **最佳做法優先**（2026-12-07）：專案還在早期，沒有真實資料的部署。提選項時依最終設計的品質排序（正確性、單一權威、清楚、可驗證），改寫成本只當資訊，不當決定因素。已確認的決定擋住最佳設計時，明確提出修訂，不要繞過。
 - **只問真正的決定**：分成 True Decision（有實質替代方案、影響契約、持久資料、架構、重要 UX）、推得（能從既有決定推出）和實作細節。後兩類自己決定，推得寫進 RFC 時標〔推得〕和依據的 D。只問 True Decision。
@@ -107,7 +107,7 @@ W-03g1 沒做、留給後面的項目：`assume` 和抽樣、PBT（W-03g2）；�
 - **不要把自己的提案寫成〔共識〕**。〔共識〕只對應 `decisions.md` 裡 owner 確認過的 D 編號。
 - **單線作業**（2026-12-04）：一次一個工作項目，做完 review、修正、CI、merge、更新計畫狀態，才開始下一項。不要平行開多個實作 PR，也不要疊 stacked PR。
 - **自己 merge**（2026-12-07）：先前的 session 獲授權在「獨立 review 加上 CI 全綠」之後自己 merge PR；RFC 的決定和範圍變更仍然要 owner。
-- **RFC 和計畫的狀態更新**：先前的 session 獲授權把 owner 已確認的 RFC 內容、以及計畫狀態欄的更新直接 commit 並 push 到 main（不開 PR）。功能和程式碼一律走 PR。
+- **RFC 和計畫的狀態更新**：先前的 session 獲授權把 owner 已確認的 RFC 內容、以及計畫狀態欄的更新直接 commit 並 push 到 main（不開 PR）。功能和程式碼一律走 PR；實作過程中產生的決定（新的 D 編號）跟著那個 PR，放在獨立的 docs commit（見 §4.2）。
 - **bedrock 的邊界**（D344）：bedrock 要保持可以獨立發布，任何需要 SpecDesk 詞彙的東西（節點 ID、錨點、覆蓋、證據層級、readiness、Impact、MCP、D265 的診斷種類）都留在 specdesk。
 - **不要主動提簡報**：owner 會明說什麼時候要更新簡報。
 - 回覆和文件用台灣繁體中文；回報 repo 的修改時第一行寫「狀態：完成／部分完成／受阻／未驗證」。
@@ -134,7 +134,7 @@ W-03g1 沒做、留給後面的項目：`assume` 和抽樣、PBT（W-03g2）；�
 - **stacked PR**：merge base PR 時用了 `--delete-branch`，GitHub 會直接關掉疊在上面的 PR，而且關掉的 PR 不能改 base。要先 `gh pr edit <上層> --base main`。現在改成單線作業，原則上不疊 PR。
 - **D 編號撞號**：同時有兩個 PR 加 D 編號時會撞。單線作業下不會發生；加之前先看 main 上 `decisions.md` 的最後一號。
 - **PostgreSQL 測試清單**：新的測試檔如果用到 PostgreSQL，要加進 `scripts/test-plan.mjs` 的 `POSTGRES_TEST_FILES`；`tests/database-test-coverage.test.ts` 會檢查。
-- **i18n 的術語白名單**：新的英文術語出現在 zh-TW 文案裡時，i18n guard 會擋，要加進 GLOSSARY（例如 W-03d 加了 Predicate）。
+- **i18n 的術語白名單**：新的英文術語出現在 zh-TW 文案裡時，i18n guard 會擋，要加進 `tests/support/i18n-allowlist.mjs` 的 `GLOSSARY_NOUNS`（例如 W-03d 加了 Predicate）。
 - **reviewer 的 probe**：review 常寫 probe 測試證明 finding。實作端修正時，把 probe 的情境改成正式的回歸測試，並確認修正前會失敗。
 - **mutation 測試**：bedrock 的 mutation 門檻是不算 timeout ≥ 90%（`mutation-packages.yml` 手動觸發，見 §6）。改到 bedrock 某個模組的核心時，跑那個 target 確認沒有掉到門檻以下。
 
@@ -155,8 +155,8 @@ W-03g1 沒做、留給後面的項目：`assume` 和抽樣、PBT（W-03g2）；�
 
 ### 5.2 局部的快速檢查
 
-- `pnpm test:changed`：只跑和變更相關、不需要建置產物的測試；會提醒哪些伺服器測試沒跑。
-- `pnpm test:shard`：重現 CI 的某一片。
+- `pnpm test:changed --changed=origin/main`：只跑和變更相關的測試。預設只看還沒 commit 的變更（commit 之後就選不到測試，所以要帶 `--changed`）；不跑需要 `.output` 的伺服器測試和瀏覽器測試。
+- `pnpm test:shard 1/5`：重現 CI 的某一片，一定要帶 `<i>/<n>`。
 - 單一檔案：`pnpm exec vitest run tests/<檔名>`（需要 `.output` 的伺服器測試要先 `pnpm build`）。
 - RFC：`node docs/rfc/tools/check.mjs`。
 
@@ -170,7 +170,7 @@ W-03g1 沒做、留給後面的項目：`assume` 和抽樣、PBT（W-03g2）；�
 
 issue #108：高負載時偶爾失敗、重跑就過：
 
-- `tests/platform-projects-change-sets.test.ts`（PostgreSQL）的部分案例逾時。
+- `tests/platform-projects-change-sets-*.test.ts`（PostgreSQL）的部分案例逾時（W-02 拆開之前，#108 裡叫 `platform-projects-change-sets.test.ts`）。
 - `tests/instance-guard-lease.test.ts` 的計時斷言（要求小於 300ms）。
 - `tests/platform-projects-g0.test.ts` 的 SSH host key 測試逾時 5 秒（2026-12-11 在 postgres job 出現過一次）。
 - 本機跑全套時，change-sets、approvals、g0、derived-index 等檔案常有 5 秒逾時；逐檔加 `--testTimeout=30000` 重跑會過。
@@ -181,7 +181,7 @@ CI 上遇到這些失敗時，確認和 PR 無關再重跑那個 job，並在回
 ## 6. CI 和 merge
 
 - **workflow**：`.github/workflows/ci.yml`，PR 的每次 push 和 main 的 push 都會跑。`scope` job 依變更的路徑決定要跑哪些 job（只改 `docs/**` 和根目錄 `*.md` 時略過重的 job；其他路徑全跑），最後的 `gate` job 彙整所有 job 的結果（略過算通過、失敗算失敗），是唯一要看的狀態。
-- **branch protection**：main 目前沒有設定 branch protection 或 ruleset（2026-12-12 用 GitHub API 查過）。merge 的閘門靠流程：`gate`（以及它彙整的 lint & typecheck、build、test 1–5、postgres 1–2、smoke、image、packages）全綠。
+- **branch protection**：main 目前沒有設定 branch protection 或 ruleset（2026-12-12 用 GitHub API 查過）。merge 的閘門靠流程：`gate`（以及它彙整的 scope、lint & typecheck、build、test 1–5、postgres 1–2、smoke、image、packages、packages-tooling）全綠。
 - **merge 方式**：merge commit（`gh pr merge <n> --merge --delete-branch`），不 squash、不 rebase。repo 設定沒有自動刪除分支，所以要帶 `--delete-branch`。
 - **mutation workflow**：`.github/workflows/mutation-packages.yml`，只能手動觸發（`workflow_dispatch`，target 是 all、lifecycle、decision、expression）。改到 `packages/bedrock` 某個模組的核心邏輯時跑那個 target；門檻是不算 timeout ≥ 90%。本機用 `pnpm packages:mutation:<target>`。
 - **commit message**：台灣繁體中文，前面加英文的 conventional prefix（AGENTS.md）。
