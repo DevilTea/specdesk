@@ -2,6 +2,7 @@ import type { ResourceRevision } from '../../application/dto/revisions'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
+import { anchorPredicateKeyView } from './anchor-predicate-key-view'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
 import { decisionTableReferences } from './decision-table'
@@ -302,7 +303,8 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		// 公式和 Predicate、名詞的型別（W-03d）：key 檢視，以及依賴、由結構產生的文字和 JSON Schema。
 		let definitions: readonly DefinitionView[] | undefined
 		let typed: NounView | undefined
-		if (kind === 'rule' && (Object.hasOwn(read.data, 'expression') || Object.hasOwn(read.data, 'decisionTable'))) {
+		const linksPredicate = Array.isArray(read.data.anchors) && read.data.anchors.some(anchor => isRecord(anchor) && typeof anchor.predicate === 'string')
+		if (kind === 'rule' && (Object.hasOwn(read.data, 'expression') || Object.hasOwn(read.data, 'decisionTable') || linksPredicate)) {
 			const unreadable: string[] = []
 			const world = await worldFromSource(source, unreadable)
 			for (const path of unreadable) if (!skipped.some(item => item.path === path)) skipped.push({ code: 'semantic.unreadable_resource', path, message: 'This file cannot be read, so it was left out when resolving the formulas, predicates and decision table; it was changed outside specdesk.' })
@@ -312,6 +314,8 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			}
 			// 決策表的 key 檢視（W-03e，`decision-table-key-view.ts`）：欄、值和輸出寫名稱，原樣寫回時存檔逐字相同。
 			if (Object.hasOwn(read.data, 'decisionTable')) data.decisionTable = decisionTableKeyView(read.data.decisionTable, world, await loadedLifecycles(source, read.data), id, read.data.anchors)
+			// invariant 錨點連到的 Predicate（W-03g1，`anchor-predicate-key-view.ts`）：寫回會解析回同一個 ID 時寫名稱。
+			if (linksPredicate) data.anchors = anchorPredicateKeyView(data.anchors, id, world) as JsonValue
 		}
 		if (kind === 'noun' && Object.hasOwn(read.data, 'type')) {
 			data.type = nounTypeKeyView(read.data.type)
