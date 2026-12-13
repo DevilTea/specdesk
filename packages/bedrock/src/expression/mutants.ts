@@ -1,0 +1,500 @@
+// 運算式的 mutant（W-03b3、D345 第 4 點、D360）：一次只改一處，數值字面值往下或往上一個格點、比較子 `gte`↔`gt`、
+// `lte`↔`lt` 互換；對一組測試向量判斷每個 mutant 有沒有被抓到。至少有一個向量在原本的定義上一致、在 mutant 上不一致
+// 就算抓到。
+//
+// 沒抓到的 mutant 再分三種。「等價」的意思是：每一組合法輸入，原本的公式（或 Predicate）求得出值時，改過的也求得出同一個
+// 值；這種 mutant 沒有任何向量抓得到，不算存活。判斷的順序：
+// 1. 區間分析：被改的位置求值時走不到，或它外面有一層的值在兩邊都確定而且相同。
+// 2. 抽樣：找到一組分得出兩邊的輸入就是存活，縮小之後當成建議的例子列。
+// 3. 證明層：把改過的公式放進同一份定義，問「兩邊的值永遠相同」和「原本求得出值時改過的也求得出」。證得出來是等價，
+//    找到的輸入用求值器確認之後是存活，證不出來是不知道。
+import type { SourcePath } from '../core/types'
+import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
+import type { Analyzed, RangeAnalysis, ValueRange } from './ranges'
+import type { ExpressionSamplingOptions } from './sampling'
+import type { ExpressionComparisonOperator, ExpressionDefinition, ExpressionDiagnostic, ExpressionFormula, ExpressionInputs, ExpressionItemResult, ExpressionLiteral, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionScalarType } from './types'
+import { compareDecimal } from '../core/lattice'
+import { compare, exact, format } from './arithmetic'
+import { compileExpression, defineExpression, diagnostic, getCompiled } from './definition'
+import { evaluateExpression } from './evaluation'
+import { claimNouns, defaultInput, rangesOf, readProofLimits, solveGoal } from './proof'
+import { inputStream, shrinkInputs } from './sampling'
+import { NUMBER } from './shape'
+
+/** 預設最多產生幾個 mutant（數值是暫定的）。 */
+export const DEFAULT_EXPRESSION_MUTANT_LIMIT = 200
+
+type NumericLiteral = Exclude<ExpressionLiteral, { type: 'boolean' | 'enum' }>
+type Toggled = 'gt' | 'gte' | 'lt' | 'lte'
+
+/** 改了什麼：字面值往下、往上一個格點（`before`、`after` 是字面值），或比較子互換（`before`、`after` 是比較子）。 */
+export type ExpressionMutantChange
+	= | { change: 'decrease' | 'increase', before: ExpressionLiteral, after: ExpressionLiteral }
+		| { change: 'toggle', before: ExpressionComparisonOperator, after: ExpressionComparisonOperator }
+
+/** 一個 mutant：`path` 是被改的字面值或比較的位置，`definition` 是改過的定義。 */
+export type ExpressionMutant = ExpressionMutantChange & { path: SourcePath, definition: ExpressionDefinition }
+
+/** `limit` 是最多產生幾個，預設 200。 */
+export interface ExpressionMutantOptions {
+	limit?: number
+}
+
+export type ExpressionMutants
+	= | { success: true, mutants: readonly ExpressionMutant[], truncated: boolean }
+		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
+
+/**
+ * 測試向量：一組輸入和預期的結果，可以只寫一部分的公式和 Predicate。公式的預期值是十進位字串（數值，依數學上的值比較）、
+ * enum 的值或 boolean；Predicate 的是 boolean。`inputs` 要有寫到的公式和 Predicate 用到的名詞。
+ */
+export interface ExpressionMutantVector {
+	inputs: ExpressionInputs
+	formulas?: Readonly<Record<string, string | boolean>>
+	predicates?: Readonly<Record<string, boolean>>
+}
+
+/** 分得出原本的定義和 mutant 的一組輸入：`formula` 或 `predicate` 是被改的那一個，`before`、`after` 是它在兩邊的結果。 */
+export interface ExpressionMutantWitness {
+	inputs: ExpressionInputs
+	formula?: string
+	predicate?: string
+	before: ExpressionOutputValue | boolean
+	after: ExpressionItemResult<ExpressionOutputValue | boolean>
+}
+
+/**
+ * 一個 mutant 的結果：
+ * - `killed`：有一個在原本的定義上一致的向量，在 mutant 上不一致（`vector` 是第一個這樣的向量的索引）。
+ * - `equivalent`：原本求得出值的每一組輸入，mutant 都求得出同一個值，沒有向量抓得到；不算存活。`method` 是證明的方法。
+ * - `survived`：沒有向量抓到。`witness` 是一組分得出兩邊的輸入（建議補的例子列），`found` 是抽樣找到的還是證明層找到的，
+ *   `minimal` 是它有沒有縮到局部最小。
+ * - `unknown`：沒有向量抓到，抽樣沒找到分得出來的輸入，也證不出等價；`reason` 和 `diagnostics` 是證明沒有完成的原因。
+ */
+export type ExpressionMutantVerdict
+	= | { verdict: 'killed', vector: number }
+		| { verdict: 'equivalent', method: ExpressionProofMethod }
+		| { verdict: 'survived', found: 'sample' | 'proof', witness: ExpressionMutantWitness, minimal: boolean }
+		| { verdict: 'unknown', reason: Exclude<ExpressionProofIncompleteReason, 'invalid'>, diagnostics: readonly ExpressionDiagnostic[] }
+
+/** `status` 是 `incomplete` 時至少有一個 mutant 是 `unknown`。 */
+export type ExpressionMutantAssessment
+	= | { success: true, status: 'complete' | 'incomplete', truncated: boolean, results: readonly (ExpressionMutantVerdict & { mutant: ExpressionMutantChange & { path: SourcePath } })[] }
+		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
+
+type Fields = Readonly<Record<string, ExpressionScalarType>>
+
+/**
+ * 從根到被改的位置一路上的每一層（包含被改的比較自己）：`depth` 是這一層的 path 長度，`fields` 是這一層所在的 list 的
+ * 欄位（不在 `sum` 裡時沒有），`item` 是 `sum` 這一層加總的 list 的欄位。
+ */
+interface Frame {
+	readonly predicate: boolean
+	readonly value: ExpressionNode | ExpressionPredicate
+	readonly fields: Fields | undefined
+	readonly item?: Fields
+	readonly depth: number
+}
+
+/** 可以改的一處：一個數值字面值（`step` 是格點的小數位數），或一個沒有字面值的大小比較。 */
+interface Site {
+	readonly kind: 'formulas' | 'predicates'
+	readonly owner: string
+	readonly path: SourcePath
+	readonly frames: readonly Frame[]
+	readonly literal?: NumericLiteral
+	readonly step?: number
+	readonly operator?: Toggled
+}
+
+const TOGGLED = { gt: 'gte', gte: 'gt', lt: 'lte', lte: 'lt' } as const
+
+function isNumeric(node: ExpressionNode): node is { literal: NumericLiteral } {
+	return 'literal' in node && node.literal.type !== 'boolean' && node.literal.type !== 'enum'
+}
+
+/**
+ * 照定義的順序（公式在前、Predicate 在後）和運算式裡由外到內、由左到右的順序，列出可以改的每一處。字面值直接是比較的
+ * 一邊時，格點是那個比較兩邊較細的小數位數；其他位置用字面值自己寫的小數位數。大小比較有一邊直接是字面值時不另外互換
+ * 比較子：在格點上 `gte v` 就是 `gt v−格點`，和改字面值重複。
+ */
+function* sitesOf(compiled: CompiledExpression): Generator<Site> {
+	const { definition } = compiled
+	const scales = new Map(compiled.comparisons.map(site => [JSON.stringify(site.path), site.scale]))
+
+	function* node(kind: Site['kind'], owner: string, value: ExpressionNode, path: SourcePath, frames: readonly Frame[], fields: Fields | undefined, scale?: number): Generator<Site> {
+		if (isNumeric(value)) {
+			yield { kind, owner, path, frames, literal: value.literal, step: Math.max(scale ?? 0, exact(value.literal.value).scale) }
+			return
+		}
+		if (!('op' in value))
+			return
+		const item = value.op === 'sum' ? (definition.nouns[value.list]!.type as { fields: Fields }).fields : undefined
+		const inner = [...frames, { predicate: false, value, fields, depth: path.length, ...(item ? { item } : {}) }]
+		switch (value.op) {
+			case 'round':
+				return yield* node(kind, owner, value.arg, [...path, 'arg'], inner, fields)
+			case 'if':
+				yield* predicate(kind, owner, value.condition, [...path, 'condition'], inner, fields)
+				yield* node(kind, owner, value.then, [...path, 'then'], inner, fields)
+				return yield* node(kind, owner, value.else, [...path, 'else'], inner, fields)
+			case 'sum':
+				if (value.where)
+					yield* predicate(kind, owner, value.where, [...path, 'where'], inner, item)
+				return yield* node(kind, owner, value.of, [...path, 'of'], inner, item)
+			default:
+				for (const [index, arg] of value.args.entries())
+					yield* node(kind, owner, arg, [...path, 'args', index], inner, fields)
+		}
+	}
+
+	function* predicate(kind: Site['kind'], owner: string, value: ExpressionPredicate, path: SourcePath, frames: readonly Frame[], fields: Fields | undefined): Generator<Site> {
+		if ('predicate' in value)
+			return
+		const inner = [...frames, { predicate: true, value, fields, depth: path.length }]
+		switch (value.op) {
+			case 'all':
+			case 'any':
+			case 'not':
+				for (const [index, arg] of value.args.entries())
+					yield* predicate(kind, owner, arg, [...path, 'args', index], inner, fields)
+				return
+			case 'in':
+				yield* node(kind, owner, value.args[0], [...path, 'args', 0], inner, fields)
+				for (const [index, option] of value.args[1].entries())
+					yield* node(kind, owner, option, [...path, 'args', 1, index], inner, fields)
+				return
+			default: {
+				const scale = scales.get(JSON.stringify(path))
+				if (value.op in TOGGLED && !value.args.some(isNumeric))
+					yield { kind, owner, path, frames: inner, operator: value.op as Toggled }
+				for (const [index, arg] of value.args.entries())
+					yield* node(kind, owner, arg, [...path, 'args', index], inner, fields, scale)
+			}
+		}
+	}
+
+	for (const [name, formula] of Object.entries(definition.formulas ?? {}))
+		yield* node('formulas', name, formula.expression as ExpressionNode, ['formulas', name, 'expression'], [], undefined)
+	for (const [name, item] of Object.entries(definition.predicates ?? {}))
+		yield* predicate('predicates', name, item.predicate as ExpressionPredicate, ['predicates', name, 'predicate'], [], undefined)
+}
+
+/** 把一個值裡 `path` 指到的地方換掉，沿路複製，其餘共用。 */
+function replaced<T>(value: T, path: SourcePath, replacement: unknown): T {
+	if (path.length === 0)
+		return replacement as T
+	const [key, ...rest] = path
+	if (Array.isArray(value))
+		return value.map((item, index) => index === key ? replaced(item, rest, replacement) : item) as T
+	return { ...value as Record<string, unknown>, [key!]: replaced((value as Record<string, unknown>)[key!], rest, replacement) } as T
+}
+
+/** 字面值移動一個格點；寫法保留原本的小數位數（不夠細時補到格點的位數），整數移出整數格點時改成 decimal。 */
+function shifted(literal: NumericLiteral, step: number, delta: bigint): NumericLiteral {
+	const value = exact(literal.value)
+	const moved = format({ n: value.n * 10n ** BigInt(step - value.scale) + delta, scale: step }, step)
+	return { ...literal, ...(literal.type === 'integer' && step > 0 ? { type: 'decimal' } : {}), value: moved } as NumericLiteral
+}
+
+/** 一個 mutant 和判斷它要用的東西：改的位置、改過的那個節點和驗證過的 handle。 */
+interface Candidate {
+	readonly mutant: ExpressionMutant
+	readonly site: Site
+	readonly replacement: ExpressionNode | ExpressionPredicate
+	readonly handle: ValidatedExpressionDefinition
+}
+
+/** 一處的每一種改法；改了之後通不過定義檢查的（例如除數變成 0、型別對不上）不產生。 */
+function* candidatesOf(compiled: CompiledExpression): Generator<Candidate> {
+	for (const site of sitesOf(compiled)) {
+		const changes: (ExpressionMutantChange & { replacement: ExpressionNode | ExpressionPredicate })[] = []
+		if (site.literal) {
+			for (const [change, delta] of [['decrease', -1n], ['increase', 1n]] as const) {
+				const after = shifted(site.literal, site.step!, delta)
+				changes.push({ change, before: site.literal, after, replacement: { literal: after } })
+			}
+		}
+		else {
+			const comparison = site.frames.at(-1)!.value as { op: Toggled, args: readonly [ExpressionNode, ExpressionNode] }
+			const after = TOGGLED[site.operator!]
+			changes.push({ change: 'toggle', before: site.operator!, after, replacement: { op: after, args: comparison.args } })
+		}
+		for (const { replacement, ...change } of changes) {
+			const definition = replaced(compiled.definition as ExpressionDefinition, site.path, replacement)
+			const defined = defineExpression(definition, { limits: compiled.limits })
+			if (defined.valid)
+				yield { mutant: { ...change, path: site.path, definition }, site, replacement, handle: defined.data }
+		}
+	}
+}
+
+/** 最多 `limit` 個 mutant；只產生到知道還有沒有更多為止。 */
+function limited(compiled: CompiledExpression, limit: number): { candidates: Candidate[], truncated: boolean } {
+	const found: Candidate[] = []
+	for (const candidate of candidatesOf(compiled)) {
+		if (found.length === limit)
+			return { candidates: found, truncated: true }
+		found.push(candidate)
+	}
+	return { candidates: found, truncated: false }
+}
+
+function readLimit(options: ExpressionMutantOptions): number {
+	const limit = options.limit ?? DEFAULT_EXPRESSION_MUTANT_LIMIT
+	if (!Number.isSafeInteger(limit) || limit < 0)
+		throw new RangeError('Invalid expression mutant option: limit.')
+	return limit
+}
+
+const notValidated = { success: false as const, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Mutants require a validated definition')] }
+
+/**
+ * 產生運算式的 mutant：每個 mutant 只改公式或 Predicate 裡的一處（性質不改），數值字面值往下或往上一個格點，或大小比較的
+ * 比較子互換。照定義和運算式的順序產生，最多 `options.limit` 個（預設 200），還有更多時 `truncated` 是 true。
+ */
+export function generateExpressionMutants(handle: ValidatedExpressionDefinition, options: ExpressionMutantOptions = {}): ExpressionMutants {
+	const limit = readLimit(options)
+	const compiled = getCompiled(handle)
+	if (!compiled)
+		return notValidated
+	const { candidates, truncated } = limited(compiled, limit)
+	return { success: true, mutants: candidates.map(candidate => candidate.mutant), truncated }
+}
+
+function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * 檢查測試向量的寫法：每個向量是 `{ inputs, formulas?, predicates? }`，`formulas` 和 `predicates` 只能寫定義裡有的名稱。
+ * 輸入不合法、或預期的值和型別對不上，不是寫法的錯誤，只是那個向量在任何定義上都不一致。
+ */
+function readVectors(vectors: unknown, definition: CompiledExpression['definition']): readonly ExpressionMutantVector[] | ExpressionDiagnostic {
+	const bad = (path: SourcePath, message: string): ExpressionDiagnostic => diagnostic('QUERY_INVALID', ['vectors', ...path], message)
+	if (!Array.isArray(vectors))
+		return bad([], 'Expected an array of test vectors')
+	for (const [index, vector] of vectors.entries()) {
+		if (!isObject(vector) || Object.keys(vector)
+			.some(key => key !== 'inputs' && key !== 'formulas' && key !== 'predicates')) {
+			return bad([index], 'Expected a test vector with inputs, formulas and predicates')
+		}
+		if (!isObject(vector.inputs))
+			return bad([index, 'inputs'], 'Expected an object of input values')
+		for (const kind of ['formulas', 'predicates'] as const) {
+			const expected = vector[kind] ?? {}
+			if (!isObject(expected))
+				return bad([index, kind], 'Expected an object of expected values')
+			for (const [name, value] of Object.entries(expected)) {
+				if (!Object.hasOwn(definition[kind] ?? {}, name))
+					return bad([index, kind, name], `Unknown ${kind === 'formulas' ? 'formula' : 'predicate'} ${JSON.stringify(name)}`)
+				if (typeof value !== 'boolean' && (kind === 'predicates' || typeof value !== 'string'))
+					return bad([index, kind, name], kind === 'formulas' ? 'Expected a decimal string, an enum value or a boolean' : 'Expected a boolean')
+			}
+		}
+	}
+	return vectors as readonly ExpressionMutantVector[]
+}
+
+function sameValue(value: ExpressionOutputValue | boolean, expected: string | boolean): boolean {
+	if (typeof value === 'boolean' || value.type === 'boolean' || value.type === 'enum')
+		return (typeof value === 'boolean' ? value : value.value) === expected
+	return typeof expected === 'string' && NUMBER.test(expected) && compareDecimal(value.value, expected) === 0
+}
+
+/** 向量在一份定義上一致：寫到的每個公式和 Predicate 都求得出值，而且和預期的相同。 */
+function consistent(handle: ValidatedExpressionDefinition, vector: ExpressionMutantVector): boolean {
+	const result = evaluateExpression(handle, vector.inputs, { formulas: Object.keys(vector.formulas ?? {}), predicates: Object.keys(vector.predicates ?? {}) })
+	if (!result.success)
+		return false
+	return (['formulas', 'predicates'] as const).every(kind => Object.entries(vector[kind] ?? {})
+		.every(([name, expected]) => {
+			const item = result[kind][name]!
+			return item.status === 'value' && sameValue(item.value, expected)
+		}))
+}
+
+function definite(range: ValueRange): string | undefined {
+	if (range.kind === 'boolean')
+		return range.mayBeTrue === range.mayBeFalse ? undefined : String(range.mayBeTrue)
+	if (range.kind === 'enum')
+		return range.values.length === 1 ? range.values[0] : undefined
+	return range.lower && range.upper && compare(range.lower, range.upper) === 0 ? `${range.lower.n}e-${range.lower.scale}` : undefined
+}
+
+/**
+ * 區間分析看得出來改了也沒差：被改的位置求值時走不到（`if` 的條件確定選另一支、`all` 和 `any` 在它前面就確定短路、
+ * `sum` 的篩選條件確定不成立），或它外面有一層在兩邊的值都確定而且相同、改過之後也不會失敗（例如門檻在範圍外的比較）。
+ * 原本那一層會不會失敗不用看：原本求不出值的輸入本來就不算。
+ */
+function unobservable(analysis: RangeAnalysis, candidate: Candidate): boolean {
+	const { site, replacement } = candidate
+	for (const frame of site.frames) {
+		const within = site.path.slice(frame.depth)
+		const inside = (value: ExpressionNode | ExpressionPredicate): Analyzed<ValueRange> =>
+			frame.predicate ? analysis.truth(value as ExpressionPredicate, frame.fields) : analysis.analyzed(value as ExpressionNode, frame.fields)
+		const before = inside(frame.value)
+		const after = inside(replaced(frame.value, within, replacement))
+		const pinned = definite(before.range)
+		if (!after.mayFail && pinned !== undefined && pinned === definite(after.range))
+			return true
+		// 這一層的哪一個子節點通往被改的位置；被改的比較自己那一層沒有。
+		const value = frame.value
+		if (!('op' in value) || within.length === 0)
+			continue
+		if (value.op === 'if' && within[0] !== 'condition') {
+			const condition = analysis.truth(value.condition, frame.fields).range
+			if (within[0] === 'then' ? !condition.mayBeTrue : !condition.mayBeFalse)
+				return true
+		}
+		if (value.op === 'sum' && within[0] === 'of' && value.where && !analysis.truth(value.where, frame.item).range.mayBeTrue)
+			return true
+		if (value.op === 'all' || value.op === 'any') {
+			const stops = value.args.slice(0, within[1] as number)
+				.some((arg) => {
+					const { range } = analysis.truth(arg, frame.fields)
+					return value.op === 'all' ? !range.mayBeTrue : !range.mayBeFalse
+				})
+			if (stops)
+				return true
+		}
+	}
+	return false
+}
+
+const AFTER = '#after'
+const SAME = '#same'
+const OK = '#ok'
+
+/**
+ * 把改過的公式（或 Predicate）放進原本的定義，寫成證明層的兩個問題：`same` 是「兩邊都求得出值時值相同」，`defined` 是
+ * 「原本求得出值時改過的也求得出」。兩個都證得出來，就沒有輸入分得出兩邊。
+ */
+function goalsOf(compiled: CompiledExpression, candidate: Candidate): { same: Goal, defined: Goal } {
+	const { definition } = compiled
+	const { site } = candidate
+	const root: SourcePath = site.path.slice(0, 3)
+	const formulas: Record<string, ExpressionFormula> = { ...definition.formulas as Record<string, ExpressionFormula> }
+	const predicates: Record<string, ExpressionPredicateDefinition> = { ...definition.predicates as Record<string, ExpressionPredicateDefinition> }
+	const not = (value: ExpressionPredicate): ExpressionPredicate => ({ op: 'not', args: [value] })
+	if (site.kind === 'formulas') {
+		const original = definition.formulas![site.owner]! as ExpressionFormula
+		formulas[AFTER] = { type: original.type, expression: replaced(original.expression, site.path.slice(3), candidate.replacement) }
+		predicates[SAME] = { predicate: { op: 'eq', args: [{ formula: site.owner }, { formula: AFTER }] } }
+	}
+	else {
+		const original = definition.predicates![site.owner]! as ExpressionPredicateDefinition
+		const before: ExpressionPredicate = { predicate: site.owner }
+		const after: ExpressionPredicate = { predicate: AFTER }
+		predicates[AFTER] = { predicate: replaced(original.predicate, site.path.slice(3), candidate.replacement) }
+		predicates[SAME] = { predicate: { op: 'any', args: [{ op: 'all', args: [before, after] }, { op: 'all', args: [not(before), not(after)] }] } }
+		// 原本的 Predicate 求得出值：它成立或不成立。
+		predicates[OK] = { predicate: { op: 'any', args: [before, not(before)] } }
+	}
+	const derived = compileExpression({ nouns: definition.nouns as ExpressionDefinition['nouns'], formulas, predicates }, compiled.limits)
+	// mutant 已經通過定義檢查，多出來的公式和 Predicate 一定也通過；不通過是這個檔案的錯。
+	if (!('order' in derived))
+		throw new Error(`Internal error: the mutant at ${JSON.stringify(site.path)} does not compile: ${JSON.stringify(derived)}`)
+	const shared = {
+		compiled: derived,
+		subject: site.path,
+		// 改過的複本和原本的結構相同，位置直接對回去；其他多出來的 Predicate 指到被改的位置。
+		locate: (path: SourcePath): SourcePath => path[1] === AFTER ? [...root.slice(0, 2), ...path.slice(2)] : path[1] === SAME || path[1] === OK ? site.path : path,
+	}
+	return {
+		same: { ...shared, kind: 'always', predicate: SAME, assume: [], require: [] },
+		defined: site.kind === 'formulas'
+			? { ...shared, kind: 'defined', formula: AFTER, assume: [], require: [site.owner] }
+			: { ...shared, kind: 'defined', predicate: AFTER, assume: [OK], require: [] },
+	}
+}
+
+/**
+ * 對測試向量判斷每個 mutant（D345 第 4 點、D360）。有一個在原本的定義上一致的向量，在 mutant 上不一致，就是 `killed`。
+ * 沒有的話：區間分析或證明層證明沒有輸入分得出兩邊是 `equivalent`；抽樣或證明層找到分得出來的輸入是 `survived`，附上
+ * 那組輸入；都沒有是 `unknown`。抽樣的設定和抽樣檢查相同，`limits` 是證明的上限，`limit` 是最多幾個 mutant。同一份定義、
+ * 向量和設定，結果一定相同。
+ */
+export function assessExpressionMutants(handle: ValidatedExpressionDefinition, vectors: readonly ExpressionMutantVector[], options: ExpressionMutantOptions & ExpressionSamplingOptions & { limits?: Partial<ExpressionProofLimits> } = {}): ExpressionMutantAssessment {
+	const { limit: _, limits: proofLimits, ...sampling } = options
+	const limit = readLimit(options)
+	const limits = readProofLimits(proofLimits)
+	const compiled = getCompiled(handle)
+	if (!compiled)
+		return notValidated
+	const checked = readVectors(vectors, compiled.definition)
+	if ('code' in checked)
+		return { success: false, diagnostics: [checked] }
+	// 在原本的定義上就不一致的向量，什麼 mutant 都不算它抓到的。
+	const usable = checked.map((vector, index) => [index, vector] as const)
+		.filter(([, vector]) => consistent(handle, vector))
+	const analysis = rangesOf(compiled, 'refined')
+	const { candidates, truncated } = limited(compiled, limit)
+	const results = candidates.map((candidate) => {
+		const { definition: _definition, ...mutant } = candidate.mutant
+		return { ...verdictOf(handle, compiled, candidate, usable, analysis, sampling, limits), mutant }
+	})
+	return { success: true, status: results.some(result => result.verdict === 'unknown') ? 'incomplete' : 'complete', truncated, results }
+}
+
+/** 一個 mutant 的結果；`usable` 是在原本的定義上一致的向量和它們的索引。 */
+function verdictOf(
+	handle: ValidatedExpressionDefinition,
+	compiled: CompiledExpression,
+	candidate: Candidate,
+	usable: readonly (readonly [number, ExpressionMutantVector])[],
+	analysis: RangeAnalysis,
+	sampling: ExpressionSamplingOptions,
+	limits: ExpressionProofLimits,
+): ExpressionMutantVerdict {
+	const { site } = candidate
+	const killer = usable.find(([, vector]) => !consistent(candidate.handle, vector))
+	if (killer)
+		return { verdict: 'killed', vector: killer[0] }
+	if (unobservable(analysis, candidate))
+		return { verdict: 'equivalent', method: 'interval' }
+	const target = { kind: 'defined' as const, ...(site.kind === 'formulas' ? { formula: site.owner } : { predicate: site.owner }) }
+	const request = { formulas: site.kind === 'formulas' ? [site.owner] : [], predicates: site.kind === 'predicates' ? [site.owner] : [] }
+	/** 原本求得出值，而 mutant 求不出或值不同時，回傳兩邊的結果。 */
+	const compared = (inputs: ExpressionInputs): Pick<ExpressionMutantWitness, 'before' | 'after'> | undefined => {
+		const before = evaluateExpression(handle, inputs, request)
+		if (!before.success || before[site.kind][site.owner]!.status !== 'value')
+			return undefined
+		const value = (before[site.kind][site.owner] as { value: ExpressionOutputValue | boolean }).value
+		const after = evaluateExpression(candidate.handle, inputs, request)
+		const item: ExpressionItemResult<ExpressionOutputValue | boolean> = after.success ? after[site.kind][site.owner]! : { status: 'failed', diagnostic: after.diagnostics[0]! }
+		const same = item.status === 'value' && (typeof item.value === 'boolean' ? item.value === value : sameValue(item.value, (value as ExpressionOutputValue).value))
+		return same ? undefined : { before: value, after: item }
+	}
+	const survived = (found: 'sample' | 'proof', start: ExpressionInputs): ExpressionMutantVerdict => {
+		// mutant 的定義裡有改過的字面值，縮小時用它的門檻。
+		const { inputs, minimal } = shrinkInputs(getCompiled(candidate.handle)!, target, start, item => compared(item) !== undefined, sampling)
+		return { verdict: 'survived', found, witness: { inputs, [site.kind === 'formulas' ? 'formula' : 'predicate']: site.owner, ...compared(inputs)! }, minimal }
+	}
+	// 從 mutant 的定義抽樣：改過的字面值和它兩側的格點都在候選值裡。
+	const stream = inputStream(getCompiled(candidate.handle)!, target, sampling)
+	for (let count = 0; count < stream.samples; count++) {
+		const inputs = stream.next()
+		if (compared(inputs))
+			return survived('sample', inputs)
+	}
+	const goals = goalsOf(compiled, candidate)
+	let method: ExpressionProofMethod = 'interval'
+	for (const goal of [goals.same, goals.defined]) {
+		const solved = solveGoal(goal, limits)
+		if (solved.status === 'incomplete')
+			return { verdict: 'unknown', reason: solved.reason as Exclude<ExpressionProofIncompleteReason, 'invalid'>, diagnostics: solved.diagnostics }
+		if (solved.status === 'candidate') {
+			// 編碼用不到的名詞補上預設值；用求值器確認真的分得出來才算。
+			const inputs = Object.fromEntries(claimNouns(compiled, target)
+				.map(noun => [noun, Object.hasOwn(solved.inputs, noun) ? solved.inputs[noun]! : defaultInput(compiled.definition.nouns[noun]!.type)]))
+			if (compared(inputs))
+				return survived('proof', inputs)
+			return { verdict: 'unknown', reason: 'unconfirmed', diagnostics: [diagnostic('PROOF_LIMIT', site.path, 'A candidate input that tells the mutant apart could not be confirmed by evaluation', 'incomplete')] }
+		}
+		if (solved.method === 'linear')
+			method = 'linear'
+	}
+	return { verdict: 'equivalent', method }
+}

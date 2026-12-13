@@ -462,6 +462,17 @@ export function inputStream(compiled: CompiledExpression, target: ClaimTarget, o
 	return { samples: settings.samples, next: () => inputsOf(space, samples.next().value as Sample) }
 }
 
+/**
+ * 內部用：把一組合法的輸入縮到局部最小，`fails` 是「還是要找的那種輸入」。mutant 的見證用它（主張寫成那個公式或 Predicate
+ * 的 `defined`，只是用來決定有哪些名詞）。
+ */
+export function shrinkInputs(compiled: CompiledExpression, target: ClaimTarget, inputs: ExpressionInputs, fails: (inputs: ExpressionInputs) => boolean, options: ExpressionSamplingOptions): { inputs: ExpressionInputs, minimal: boolean } {
+	const settings = readSettings(options)
+	const space = spaceOf(compiled, claimNouns(compiled, target), settings.thresholds)
+	const { shrunk, minimal } = shrink(space, sampleOf(space, inputs), candidate => fails(inputsOf(space, candidate)), settings.shrinkSteps)
+	return { inputs: inputsOf(space, shrunk), minimal }
+}
+
 /** 抽樣會檢查的輸入，依序列出。不從套件的入口匯出：測試用它看產生器的順序和偏向。 */
 export function sampleInputs(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, options: ExpressionSamplingOptions = {}): ExpressionInputs[] {
 	const compiled = getCompiled(handle)!

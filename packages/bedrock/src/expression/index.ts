@@ -9,6 +9,8 @@ export { defineExpression, getExpressionComparisons, getExpressionDependencies }
 export { evaluateExpression, evaluateExpressionProperty } from './evaluation'
 export type { ExpressionMonotonicity, ExpressionMonotonicityResult } from './monotonicity'
 export { analyzeExpressionMonotonicity } from './monotonicity'
+export type { ExpressionMutant, ExpressionMutantAssessment, ExpressionMutantChange, ExpressionMutantOptions, ExpressionMutants, ExpressionMutantVector, ExpressionMutantVerdict, ExpressionMutantWitness } from './mutants'
+export { assessExpressionMutants, DEFAULT_EXPRESSION_MUTANT_LIMIT, generateExpressionMutants } from './mutants'
 export type { ExpressionClaim, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, ExpressionProofResult, ExpressionRangesResult, ExpressionValueRange } from './proof'
 export { analyzeExpressionRanges, DEFAULT_EXPRESSION_PROOF_LIMITS, proveExpression } from './proof'
 export type { ExpressionCheckResult, ExpressionSampleCounts, ExpressionSampleResult, ExpressionSamplingOptions } from './sampling'

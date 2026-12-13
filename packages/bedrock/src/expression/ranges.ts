@@ -26,7 +26,7 @@ export interface EnumRange {
 export type ValueRange = NumberRange | TruthRange | EnumRange
 
 /** 一個運算式的分析結果：值域，以及求值會不會失敗（除以 0、引用的公式超出宣告的範圍）。 */
-interface Analyzed<T> {
+export interface Analyzed<T> {
 	readonly range: T
 	readonly mayFail: boolean
 }
@@ -47,6 +47,10 @@ export interface RangeAnalysis {
 	readonly predicates: ReadonlyMap<string, Analyzed<TruthRange>>
 	/** 任意一個運算式的值域；在 `sum` 裡時要給 list 的欄位型別。 */
 	readonly node: (node: ExpressionNode, fields?: Fields) => ValueRange
+	/** 任意一個運算式的值域和會不會失敗。運算式可以不在定義裡（例如改過一處的複本），引用的公式照這份定義的。 */
+	readonly analyzed: (node: ExpressionNode, fields?: Fields) => Analyzed<ValueRange>
+	/** 任意一個條件可能的真假和會不會失敗。 */
+	readonly truth: (predicate: ExpressionPredicate, fields?: Fields) => Analyzed<TruthRange>
 }
 
 /**
@@ -336,5 +340,5 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		}
 		formulas.set(name, { body, value, within, mayFail: mayFail || !within })
 	}
-	return { formulas, predicates, node: (node, fields) => analyzeNode(node, fields).range }
+	return { formulas, predicates, node: (node, fields) => analyzeNode(node, fields).range, analyzed: analyzeNode, truth: analyzePredicate }
 }

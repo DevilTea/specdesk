@@ -224,6 +224,30 @@ handle 不合法時是 `{ success: false, diagnostics }`（`DEFINITION_NOT_VALID
 
 沒有列的組合是推不出來，或公式和那個輸入無關，不代表不單調。推不出來的情況：`if` 的條件或 `sum` 的篩選條件和這個輸入有關；乘除的另一邊可能是正的也可能是負的；同一個輸入在兩邊的方向相反。只看數值的公式。
 
+## Mutant
+
+Mutant 是把定義改一處的版本，用來問「現有的例子分不分得出這個改動」（D345 第 4 點）。分不出來的 mutant 存活，表示門檻或常數附近少了例子。
+
+`generateExpressionMutants(handle, { limit? })` 產生 mutant，回傳 `{ success: true, mutants, truncated }`。每個 mutant（`ExpressionMutant`）有 `path`（改的位置）、`change`、`before`、`after` 和 `definition`（改過的整份定義，可以直接交給 `defineExpression`）。一次只改一處：
+
+- 數值字面值減一個格點（`decrease`）或加一個格點（`increase`）；`before` 和 `after` 是字面值。字面值直接是比較的一邊時，格點取那個比較兩邊較細的小數位數（和 `getExpressionComparisons` 的 `scale` 相同），不比字面值自己寫的位數粗；其他位置（算式裡的常數、`in` 的選項）用字面值自己寫的位數。整數字面值移到小數格點上時型別改成 decimal；幣別和單位不變。
+- 大小比較互換比較子（`toggle`）：`gte` 和 `gt` 互換、`lte` 和 `lt` 互換；`before` 和 `after` 是比較子。只在比較的兩邊都不直接是數值字面值時產生：有字面值時，在格點上 `gte v` 就是 `gt v − 格點`，和改字面值是同一個 mutant。`eq`、`neq` 不換。
+
+順序是公式在前、Predicate 在後，各照定義裡的順序；同一個運算式裡由外到內、由左到右。性質不改，改過的定義裡性質照舊。改了之後通不過 `defineExpression` 的不產生。最多產生 `limit` 個（預設 `DEFAULT_EXPRESSION_MUTANT_LIMIT`，200，數值是暫定的），還有更多時 `truncated` 是 true。
+
+`assessExpressionMutants(handle, vectors, { limit?, limits?, seed?, samples?, shrinkSteps?, thresholds? })` 判斷每個 mutant 的下場。`vectors` 是測試向量，每個是 `{ inputs, formulas?, predicates? }`：一組輸入，加上預期的公式值（十進位字串、enum 值或 boolean）和 Predicate 值（boolean）。向量在一份定義上「一致」是指寫到的每個公式和 Predicate 都求得出值，而且和預期相同；數值依數學上的值比較（`'500.0'` 等於 `500`）。在原本的定義上就不一致的向量不用。把例子列轉成向量是呼叫端的事。
+
+結果是 `{ success: true, status, truncated, results }`，`results` 照產生的順序，每一項是 `mutant`（`path`、`change`、`before`、`after`）加上：
+
+- `{ verdict: 'killed', vector }`：抓到了。`vector` 是第一個在 mutant 上變成不一致的向量的索引。
+- `{ verdict: 'equivalent', method }`：等價，不算存活。「等價」是指原本求得出值的每一組合法輸入，mutant 也求得出相同的值，所以沒有向量抓得到。`method` 是 `interval`（區間分析看得出來：改的位置求值時走不到，或它外面有一層的值在兩邊都確定而且相同、改過之後也不會失敗）或 `linear`（證明層用線性整數算術證出來的）。
+- `{ verdict: 'survived', found, witness, minimal }`：存活。`witness` 是分得出兩邊的例子：`inputs`、`formula` 或 `predicate`（看哪一個）、`before`（原本的值）和 `after`（mutant 的結果，可能是求值失敗）。可以拿它當建議補上的例子（D360）。`found` 是 `sample`（抽樣找到的）或 `proof`（證明層找到的），`minimal` 的意思和抽樣檢查的反例相同。
+- `{ verdict: 'unknown', reason, diagnostics }`：抽樣沒找到分得出來的輸入，也證不出等價；`reason` 和 `diagnostics` 是證明沒有完成的原因。
+
+判斷的順序是向量、區間分析、抽樣、證明。抽樣只給被改的那個公式（或 Predicate）用到的名詞，設定和抽樣檢查相同；`limits` 是證明的上限。有任何一個 `unknown` 時 `status` 是 `incomplete`，否則是 `complete`。同一個 handle、向量和設定，結果一定相同。
+
+handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFINITION_NOT_VALIDATED`）；向量的寫法不對，或指到不存在的公式、Predicate 時是 `QUERY_INVALID`，`path` 從 `vectors` 開始。`limit` 不是非負整數時丟出 `RangeError`。
+
 ## 格式版本
 
 `EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 2。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
