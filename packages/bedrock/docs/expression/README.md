@@ -55,7 +55,7 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 ## 求值
 
-`evaluateExpression(handle, inputs, { formulas?, predicates?, comparisons? })`：數值輸入是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 的 `"1.250"` 和 `"1.25"` 相同；money 的幣別和單位由名詞的型別決定），list 是物件陣列。輸入錯誤時整體失敗；個別公式求不出值（`DIVISION_BY_ZERO`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）時那一項是 `failed`，其他照算。結果的數值寫成宣告的 scale（例如 money scale 0 是 `"1080"`）。只要求部分公式時，只需要它們依賴的名詞。單位只是型別檢查，不影響求出的值。
+`evaluateExpression(handle, inputs, { formulas?, predicates?, comparisons?, branches? })`：數值輸入是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 的 `"1.250"` 和 `"1.25"` 相同；money 的幣別和單位由名詞的型別決定），list 是物件陣列。輸入錯誤時整體失敗；個別公式求不出值（`DIVISION_BY_ZERO`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）時那一項是 `failed`，其他照算。結果的數值寫成宣告的 scale（例如 money scale 0 是 `"1080"`）。只要求部分公式時，只需要它們依賴的名詞。單位只是型別檢查，不影響求出的值。
 
 ## 比較的位置和比較兩邊的值
 
@@ -63,6 +63,7 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 - `getExpressionComparisons(handle)` 依文件順序（path 逐段比較，索引照數字大小）列出每個 `eq`、`neq`、`gt`、`gte`、`lt`、`lte`：運算元的種類（`number`、`boolean`、`enum`）、數值比較兩邊較細的 `scale`（`10^-scale` 是兩邊的差翻轉的間距），以及比較是否在 `sum` 裡、每一筆明細各求一次（`perItem`）。
 - `evaluateExpression(..., { comparisons: true })` 另外回傳 `comparisons`：這次求值實際算到的每個比較，依求值的順序列出兩邊的值和結果。數值是精確的十進位字串（去掉結尾的零），`sum` 裡的比較另外帶明細的索引 `item`。短路沒有算到的比較不列出。
+- `evaluateExpression(..., { branches: true })` 另外回傳 `branches`：這次求值走到的每個 `if` 分支，每一項是 `{ path, branch }`（`path` 是那個 `if` 的位置，`branch` 是 `then` 或 `else`）。同一個分支只列一次，照第一次走到的順序；`sum` 裡的 `if` 只要有一筆明細走到就算。
 
 ## 由型別產生 JSON Schema
 
@@ -120,7 +121,7 @@ const moreQuantityNeverLowersSubtotal = {
 - `{ kind: 'defined', formula }` 或 `{ kind: 'defined', predicate }`：求值不會因為除以零或超出宣告的範圍而失敗，引用到的公式也一樣。反例是哪一種失敗，用 `evaluateExpression` 算那組輸入，看結果的 diagnostic。
 - 上面每一種都可以加 `assume: <Predicate 名稱>`：只看這個 Predicate 求值成功而且是 true 的輸入。
 - `{ kind: 'property', property }`：這個性質對所有輸入都成立，也就是沒有一組輸入的 `outcome` 是 `violated`。`unmet`、`discarded`、`failed` 的輸入不在性質的範圍裡，不算反例。
-- `{ kind: 'vacuous', property }`：這個性質什麼都檢查不到，也就是沒有一組輸入的 `outcome` 是 `holds` 或 `violated`（`assume` 不會成立、第二組輸入一定超出範圍，或求值一定失敗）。這種主張的「反例」是一組走得到 `holds` 的輸入。什麼都檢查不到的性質，`property` 的主張也會是 `proved`，所以兩個要一起看。
+- `{ kind: 'vacuous', property }`：這個性質什麼都檢查不到，也就是沒有一組輸入的 `outcome` 是 `holds` 或 `violated`（`assume` 不會成立、第二組輸入一定超出範圍，或求值一定失敗）。這種主張的「反例」是一組走得到 `holds` 的輸入。什麼都檢查不到的性質，`property` 的主張也會是 `proved`（沒有輸入可以反駁），所以兩個要一起看；`checkExpression` 會替你看。
 
 「所有輸入」是每個名詞依型別允許的值：格點上、範圍裡的數值，enum 的每個值，list 的長度從 0 到 `maxItems`。`always`、`never`、`range` 只看求值成功的輸入，求值失敗的輸入不算反例；要知道會不會失敗，用 `defined`。
 
@@ -173,7 +174,7 @@ const moreQuantityNeverLowersSubtotal = {
 2. 一次只動一個位置：其他名詞留在下界，一個數值的名詞或欄位輪流取它的候選值。候選值是範圍的兩端、0、`thresholds` 給的門檻和定義裡每個數值常數（比較的門檻、宣告的範圍），各取格點上的本身和兩側；幣別和單位跟這個位置相同的常數排在前面。這一段最多用一半的 `samples`。
 3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的值或整個範圍裡的值；沒有界的那一邊最遠到 18 位數。純量的 enum 和 boolean 輪流取每個值。
 
-`thresholds` 是呼叫端另外知道的門檻（十進位字串），例如決策表的區間端點。亂數只由 `seed` 決定：同一個 handle、主張和設定，樣本、反例和縮小的結果一定相同。沒給 `seed` 時用定義的內容算（key 的順序不影響），所以同一份定義每次檢查的結果相同（D328）。
+門檻只認定義裡寫出來的數值：比較的一邊是算式時（例如 `x × 3 ≥ 100`），候選值是 100 的兩側，不會反推成 `x` 的 33 和 34。這種門檻落在線性的片段裡時由證明層處理；其餘的可以用 `thresholds` 補。`thresholds` 是呼叫端另外知道的門檻（十進位字串），例如決策表的區間端點。亂數只由 `seed` 決定：同一個 handle、主張和設定，樣本、反例和縮小的結果一定相同。沒給 `seed` 時用定義的內容算（key 的順序不影響），所以同一份定義每次檢查的結果相同（D328）。
 
 結果（`ExpressionSampleResult`）：
 
@@ -199,10 +200,13 @@ const moreQuantityNeverLowersSubtotal = {
 - `{ status: 'counterexample', found, inputs, followUp?, minimal, counts? }`：反例，縮小過。`found` 是 `proof`（證明層找到的）或 `sample`（抽樣找到的，另外帶 `counts`）。
 - `{ status: 'sampled', proof, counts }`：證不出來，抽樣沒有反例。`proof` 是證不出來的原因：`{ reason, diagnostics }`，和 `proveExpression` 沒有完成時相同。
 - `{ status: 'incomplete', reason, proof?, counts?, diagnostics }`：主張不合法，或證不出來、抽樣也沒有完成。
+- `{ status: 'incomplete', reason: 'vacuous', method }`：主張是性質，而且證明了它什麼都檢查不到（`vacuous` 的主張是 `proved`，`method` 是那個證明的方法）：前提不會成立、第二組輸入一定超出範圍，或求值一定失敗（D360 第 2 點、D361）。這種性質沒有反例，但不算證明。
+
+性質是 `proved` 時只保證沒有反例，不保證有輸入走得到 `holds`：證不出「什麼都檢查不到」時照樣是 `proved`。要確定走得到，問 `vacuous` 的主張，它的反例就是一組走得到的輸入。
 
 ## `if` 的分支走不走得到
 
-`analyzeExpressionBranches(handle, { seed?, samples?, thresholds?, limits? })` 對每個公式和 Predicate 裡的每個 `if`，回答兩個分支各自走不走得到（D347 第 1 點 (b)）。「走得到」是指有一組合法輸入，直接求這個公式（或 Predicate）求得出值，而且求值時走過這個分支；求值失敗的輸入不算。性質裡的 `if` 不看。
+`analyzeExpressionBranches(handle, { seed?, samples?, thresholds?, limits? })` 對每個公式和 Predicate 裡的每個 `if`，回答兩個分支各自走不走得到（D347 第 1 點 (b)）。「走得到」是指有一組合法輸入，直接求這個公式（或 Predicate）求得出值，而且求值時走過這個分支；求值失敗的輸入不算。所以只有求值失敗的輸入才走得進去的分支（例如這個分支算出來的值一定超出公式宣告的範圍）也是走不到：它不會出現在任何結果裡，那個失敗本身由 `range`、`defined` 的主張回報。性質裡的 `if` 不看。
 
 先抽樣（設定和抽樣檢查相同，每個公式各抽一次，只給它用到的名詞），沒走到的分支再問證明層（`limits` 是證明的上限）。結果是 `{ success: true, branches }`，照公式、Predicate 在定義裡的順序和 `if` 在運算式裡的順序排，每個 `if` 先 `then` 再 `else`。每一項（`ExpressionBranch`）有 `path`（那個 `if` 的位置）和 `branch`，再加上：
 
@@ -226,22 +230,22 @@ handle 不合法時是 `{ success: false, diagnostics }`（`DEFINITION_NOT_VALID
 
 ## Mutant
 
-Mutant 是把定義改一處的版本，用來問「現有的例子分不分得出這個改動」（D345 第 4 點）。分不出來的 mutant 存活，表示門檻或常數附近少了例子。
+Mutant 是把定義改一處的版本，用來問「手上的測試向量分不分得出這個改動」（D345 第 4 點）。分不出來的 mutant 存活，表示門檻或常數附近少了向量。
 
 `generateExpressionMutants(handle, { limit? })` 產生 mutant，回傳 `{ success: true, mutants, truncated }`。每個 mutant（`ExpressionMutant`）有 `path`（改的位置）、`change`、`before`、`after` 和 `definition`（改過的整份定義，可以直接交給 `defineExpression`）。一次只改一處：
 
-- 數值字面值減一個格點（`decrease`）或加一個格點（`increase`）；`before` 和 `after` 是字面值。字面值直接是比較的一邊時，格點取那個比較兩邊較細的小數位數（和 `getExpressionComparisons` 的 `scale` 相同），不比字面值自己寫的位數粗；其他位置（算式裡的常數、`in` 的選項）用字面值自己寫的位數。整數字面值移到小數格點上時型別改成 decimal；幣別和單位不變。
+- 數值字面值減一個格點（`decrease`）或加一個格點（`increase`）；`before` 和 `after` 是字面值。字面值直接是比較的一邊時，格點取另一邊的小數位數：另一邊的值只落在那個格點上，移得比它細分不出來（整數和 `1.5` 比，移成 `1.4`、`1.6` 都和原本的等價，所以移成 `0.5`、`2.5`）。其他位置（算式裡的常數、`in` 的選項）用字面值自己的小數位數。整數字面值移到小數格點上時型別改成 decimal；幣別和單位不變。
 - 大小比較互換比較子（`toggle`）：`gte` 和 `gt` 互換、`lte` 和 `lt` 互換；`before` 和 `after` 是比較子。只在比較的兩邊都不直接是數值字面值時產生：有字面值時，在格點上 `gte v` 就是 `gt v − 格點`，和改字面值是同一個 mutant。`eq`、`neq` 不換。
 
-順序是公式在前、Predicate 在後，各照定義裡的順序；同一個運算式裡由外到內、由左到右。性質不改，改過的定義裡性質照舊。改了之後通不過 `defineExpression` 的不產生。最多產生 `limit` 個（預設 `DEFAULT_EXPRESSION_MUTANT_LIMIT`，200，數值是暫定的），還有更多時 `truncated` 是 true。
+順序是公式在前、Predicate 在後，各照定義裡的順序；同一個運算式裡由外到內、由左到右。性質不改，改過的定義裡性質照舊。改了之後通不過 `defineExpression` 的不產生；除數改成 0 通得過，照樣產生，它在每一組輸入上都是求值失敗。最多產生 `limit` 個（預設 `DEFAULT_EXPRESSION_MUTANT_LIMIT`，200，數值是暫定的），還有更多時 `truncated` 是 true。
 
-`assessExpressionMutants(handle, vectors, { limit?, limits?, seed?, samples?, shrinkSteps?, thresholds? })` 判斷每個 mutant 的下場。`vectors` 是測試向量，每個是 `{ inputs, formulas?, predicates? }`：一組輸入，加上預期的公式值（十進位字串、enum 值或 boolean）和 Predicate 值（boolean）。向量在一份定義上「一致」是指寫到的每個公式和 Predicate 都求得出值，而且和預期相同；數值依數學上的值比較（`'500.0'` 等於 `500`）。在原本的定義上就不一致的向量不用。把例子列轉成向量是呼叫端的事。
+`assessExpressionMutants(handle, vectors, { limit?, limits?, seed?, samples?, shrinkSteps?, thresholds? })` 判斷每個 mutant 的下場。`vectors` 是測試向量，每個是 `{ inputs, formulas?, predicates? }`：一組輸入，加上預期的公式值（十進位字串、enum 值或 boolean）和 Predicate 值（boolean）。向量在一份定義上「一致」是指寫到的每個公式和 Predicate 都求得出值，而且和預期相同；數值依數學上的值比較（`'500.0'` 等於 `500`）。在原本的定義上就不一致的向量不用。向量從哪裡來是呼叫端的事。
 
 結果是 `{ success: true, status, truncated, results }`，`results` 照產生的順序，每一項是 `mutant`（`path`、`change`、`before`、`after`）加上：
 
 - `{ verdict: 'killed', vector }`：抓到了。`vector` 是第一個在 mutant 上變成不一致的向量的索引。
 - `{ verdict: 'equivalent', method }`：等價，不算存活。「等價」是指原本求得出值的每一組合法輸入，mutant 也求得出相同的值，所以沒有向量抓得到。`method` 是 `interval`（區間分析看得出來：改的位置求值時走不到，或它外面有一層的值在兩邊都確定而且相同、改過之後也不會失敗）或 `linear`（證明層用線性整數算術證出來的）。
-- `{ verdict: 'survived', found, witness, minimal }`：存活。`witness` 是分得出兩邊的例子：`inputs`、`formula` 或 `predicate`（看哪一個）、`before`（原本的值）和 `after`（mutant 的結果，可能是求值失敗）。可以拿它當建議補上的例子（D360）。`found` 是 `sample`（抽樣找到的）或 `proof`（證明層找到的），`minimal` 的意思和抽樣檢查的反例相同。
+- `{ verdict: 'survived', found, witness, minimal }`：存活。`witness` 是一組分得出兩邊的輸入：`inputs`、`formula` 或 `predicate`（看哪一個）、`before`（原本的值）和 `after`（mutant 的結果，可能是求值失敗）。可以拿它補成向量（D360）。`found` 是 `sample`（抽樣找到的）或 `proof`（證明層找到的），`minimal` 的意思和抽樣檢查的反例相同。
 - `{ verdict: 'unknown', reason, diagnostics }`：抽樣沒找到分得出來的輸入，也證不出等價；`reason` 和 `diagnostics` 是證明沒有完成的原因。
 
 判斷的順序是向量、區間分析、抽樣、證明。抽樣只給被改的那個公式（或 Predicate）用到的名詞，設定和抽樣檢查相同；`limits` 是證明的上限。有任何一個 `unknown` 時 `status` 是 `incomplete`，否則是 `complete`。同一個 handle、向量和設定，結果一定相同。
@@ -258,7 +262,7 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 
 - `maxNodes` 10,000：一份定義裡的運算式節點總數。
 - `maxDepth` 64：一個運算式的巢狀深度（不含引用，引用照順序處理）。
-- `maxWork` 1,000,000：一次求值的 work。每個節點算 1；每個數值運算的結果另外依位數扣，每 32 位數字算 1。
+- `maxWork` 1,000,000：一次求值的 work。每個節點算 1；每個數值運算的結果另外依位數扣，每 32 位數字算 1。求一個性質時，來源輸入和第二組輸入各算一次求值，各有這麼多。
 - `maxListItems` 10,000：一個 list 輸入最多幾筆。
 - `maxDigits` 1,000：一個數值最多幾位數字（不算正負號和小數點）。輸入超過時整體失敗（`EVALUATION_LIMIT`）；運算結果超過時那個公式是 `failed`（`EVALUATION_LIMIT`），例如連續相乘造成的大數；定義裡的字面值超過時是 `DEFINITION_LIMIT`。
 

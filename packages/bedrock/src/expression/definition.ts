@@ -34,6 +34,8 @@ export interface CompiledExpression {
 	readonly order: readonly string[]
 	/** 每個比較的位置，依文件順序排序。 */
 	readonly comparisons: readonly ExpressionComparisonSite[]
+	/** 每個數值比較兩邊各自的靜態小數位數，key 是比較的 path 的 JSON。 */
+	readonly sides: ReadonlyMap<string, readonly [number, number]>
 	/** 每個性質求值時要的名詞（來源輸入），排序過。 */
 	readonly properties: ReadonlyMap<string, readonly string[]>
 }
@@ -53,6 +55,7 @@ interface Context {
 	readonly predicatesChecked: Map<string, boolean>
 	readonly direct: Map<string, { nouns: Set<string>, formulas: Set<string>, predicates: Set<string> }>
 	readonly comparisons: ExpressionComparisonSite[]
+	readonly sides: Map<string, readonly [number, number]>
 }
 
 /** 型別宣告換成靜態型別。 */
@@ -320,6 +323,8 @@ function checkPredicate(node: ExpressionPredicate, path: SourcePath, scope: Scop
 			if (!a || !b || !comparable(a, b, node.op !== 'eq' && node.op !== 'neq', path, context))
 				return false
 			context.comparisons.push({ path, operator: node.op, operand: a.kind, ...(a.kind === 'number' ? { scale: Math.max(a.scale, (b as NumberType).scale) } : {}), perItem: scope.fields !== undefined })
+			if (a.kind === 'number')
+				context.sides.set(JSON.stringify(path), [a.scale, (b as NumberType).scale])
 			return true
 		}
 	}
@@ -502,10 +507,6 @@ function referenceOrder(definition: ExpressionDefinition): { order: readonly str
 }
 
 /**
- * 依文件順序比較兩個 path：逐段比較，索引照數字大小（`args` 的 2 在 10 前面），名稱照字串；前綴排在前面。同一個位置
- * 的段落一定同型別（同一個物件的 key 或同一個陣列的索引），不會數字和字串互比。
- */
-/**
  * 一個性質的型別檢查（D361）：`assume` 和 `holds` 是 Predicate；`followUp` 的每一項要放得進那個名詞（或 list 的欄位）
  * 的型別，和公式放進宣告的型別同一套規則，所以算出來的值只可能超出範圍，不會落在格點之外。
  */
@@ -551,6 +552,10 @@ function checkProperty(name: string, context: Context): void {
 	checkPredicate(property.holds, [...path, 'holds'], scope, context)
 }
 
+/**
+ * 依文件順序比較兩個 path：逐段比較，索引照數字大小（`args` 的 2 在 10 前面），名稱照字串；前綴排在前面。同一個位置
+ * 的段落一定同型別（同一個物件的 key 或同一個陣列的索引），不會數字和字串互比。
+ */
 function documentOrder(a: SourcePath, b: SourcePath): number {
 	for (let index = 0; index < Math.min(a.length, b.length); index++) {
 		const x = a[index]!
@@ -567,7 +572,7 @@ function documentOrder(a: SourcePath, b: SourcePath): number {
  */
 export function compileExpression(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>): CompiledExpression | readonly ExpressionDiagnostic[] {
 	const issues: ExpressionDiagnostic[] = []
-	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [] }
+	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map() }
 	const { order, blocked, cyclic } = referenceOrder(definition)
 	// 排不進順序的節點不推型別（否則又會沿著引用遞迴）；排得進順序的節點只引用排得進順序的節點，所以不會碰到它們。
 	// 在循環上的報 REFERENCE_CYCLE，只是依賴循環的不另外報。
@@ -606,7 +611,7 @@ export function compileExpression(definition: ExpressionDefinition, limits: Read
 		.slice(0, formulaComparisons)
 		.sort((a, b) => documentOrder(a.path, b.path))
 		.map(site => Object.freeze({ ...site, path: Object.freeze([...site.path]) })))
-	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, properties })
+	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, sides: context.sides, properties })
 }
 
 /**

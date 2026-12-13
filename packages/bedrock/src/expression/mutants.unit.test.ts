@@ -149,9 +149,24 @@ describe('generating mutants', () => {
 				'predicates/ordered/predicate/args/2 toggle lte -> lt',
 				'predicates/round/predicate/args/0 decrease 5.00:decimal -> 4.99:decimal',
 				'predicates/round/predicate/args/0 increase 5.00:decimal -> 5.01:decimal',
-				// 字面值比另一邊細：用字面值的位數。
-				'predicates/fine/predicate/args/1 decrease 0.995:decimal -> 0.994:decimal',
-				'predicates/fine/predicate/args/1 increase 0.995:decimal -> 0.996:decimal',
+				// 字面值比另一邊細：格點還是另一邊的（0.01），字面值自己的位數照舊。
+				'predicates/fine/predicate/args/1 decrease 0.995:decimal -> 0.985:decimal',
+				'predicates/fine/predicate/args/1 increase 0.995:decimal -> 1.005:decimal',
+			])
+	})
+
+	it('moves a literal by the step of the side it is compared with, so a finer literal still changes the comparison', () => {
+		// x 是整數：`x >= 1.5` 就是 `x >= 2`。移 0.1 的 1.4 和 1.6 都和原本的等價，量不出例子夠不夠；移一個整數才分得出來。
+		const definition: ExpressionDefinition = {
+			nouns: { x: { type: integer({ min: '0', max: '10' }) } },
+			predicates: { half: { predicate: is('gte', noun('x'), dec('1.5')) }, even: { predicate: is('lt', dec('2.0'), noun('x')) } },
+		}
+		expect(lines(assess(definition)))
+			.toEqual([
+				'predicates/half/predicate/args/1 decrease 1.5:decimal -> 0.5:decimal: survived sample {"x":"1"} false -> {"status":"value","value":true}',
+				'predicates/half/predicate/args/1 increase 1.5:decimal -> 2.5:decimal: survived sample {"x":"2"} true -> {"status":"value","value":false}',
+				'predicates/even/predicate/args/0 decrease 2.0:decimal -> 1:decimal: survived sample {"x":"2"} false -> {"status":"value","value":true}',
+				'predicates/even/predicate/args/0 increase 2.0:decimal -> 3:decimal: survived sample {"x":"3"} true -> {"status":"value","value":false}',
 			])
 	})
 

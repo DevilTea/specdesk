@@ -4,6 +4,7 @@ import type { ExpressionDefinition, ExpressionInputs, ExpressionLimits, Expressi
 import { describe, expect, it } from 'vitest'
 import { defineExpression } from './definition'
 import { evaluateExpression, evaluateExpressionProperty } from './evaluation'
+import { proveExpression } from './proof'
 import { checkExpression, DEFAULT_EXPRESSION_SAMPLING, sampleExpression, sampleInputs } from './sampling'
 
 const int = (value: string): ExpressionNode => ({ literal: { type: 'integer', value } })
@@ -443,6 +444,35 @@ describe('checkExpression: prove first, sample when the proof cannot finish (W-0
 			.toEqual({ status: 'proved', method: 'interval' })
 		expect(checkExpression(shopHandle, { kind: 'vacuous', property: 'tooFar' }))
 			.toEqual({ status: 'proved', method: 'linear' })
+	})
+
+	it('does not report a property as proved when it is proved that no input reaches it (D360, D361)', () => {
+		const handle = valid({
+			nouns: { x: { type: { type: 'integer', min: '0', max: '10' } } },
+			properties: {
+				// 第二組輸入一定超出範圍：每一組輸入都被捨棄。
+				pushedOut: { followUp: { x: { op: 'add', args: [noun('x'), int('11')] } }, holds: is('eq', noun('x'), int('99')) },
+				// 前提不會成立。
+				neverAssumed: { assume: is('gt', noun('x'), int('10')), holds: is('eq', noun('x'), int('3')) },
+				// 求值一定失敗。
+				alwaysFails: { holds: is('eq', { op: 'div', args: [noun('x'), { op: 'sub', args: [noun('x'), noun('x')] }], scale: 0, rounding: 'half-up' }, int('1')) },
+				reached: { assume: is('gt', noun('x'), int('5')), holds: is('lte', noun('x'), int('10')) },
+			},
+		})
+		for (const property of ['pushedOut', 'neverAssumed', 'alwaysFails']) {
+			// 沒有輸入可以反駁，所以性質本身證得出來；`checkExpression` 不能把它當成證明。
+			expect(proveExpression(handle, { kind: 'property', property }))
+				.toMatchObject({ status: 'proved' })
+			expect(checkExpression(handle, { kind: 'property', property }))
+				.toEqual({ status: 'incomplete', reason: 'vacuous', method: expect.stringMatching(/^(interval|linear)$/) })
+		}
+		expect(sampleExpression(handle, { kind: 'property', property: 'pushedOut' }))
+			.toMatchObject({ status: 'incomplete', reason: 'no-samples', counts: { discarded: 200 } })
+		expect(checkExpression(handle, { kind: 'property', property: 'reached' }))
+			.toEqual({ status: 'proved', method: 'interval' })
+		// 證明的上限照樣傳下去：證不出「什麼都檢查不到」時維持證明。
+		expect(checkExpression(shopHandle, { kind: 'property', property: 'tooFar' }))
+			.toEqual({ status: 'incomplete', reason: 'vacuous', method: 'linear' })
 	})
 
 	it('shrinks the counterexample the proof found', () => {

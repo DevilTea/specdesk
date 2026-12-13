@@ -61,10 +61,12 @@ export type ExpressionSampleResult
  * - `proved`：證明。
  * - `counterexample`：反例，縮小過；`found` 是證明層找到的還是抽樣找到的。
  * - `sampled`：證不出（`proof` 是原因），抽樣沒有反例。
- * - `incomplete`：主張不合法，或證不出、抽樣也沒有完成（`proof` 是證不出的原因）。
+ * - `incomplete`：主張不合法，或證不出、抽樣也沒有完成（`proof` 是證不出的原因）。`vacuous` 是主張是性質、而且證明了沒有
+ *   任何輸入檢查得到它（前提不會成立、第二組輸入一定超出範圍，或求值一定失敗）；`method` 是這個證明的方法。
  */
 export type ExpressionCheckResult
 	= | { status: 'proved', method: ExpressionProofMethod }
+		| { status: 'incomplete', reason: 'vacuous', method: ExpressionProofMethod }
 		| { status: 'counterexample', found: 'proof' | 'sample', inputs: ExpressionInputs, followUp?: ExpressionInputs, minimal: boolean, counts?: ExpressionSampleCounts }
 		| { status: 'sampled', proof: { reason: ExpressionProofIncompleteReason, diagnostics: readonly ExpressionDiagnostic[] }, counts: ExpressionSampleCounts }
 		| { status: 'incomplete', reason: 'invalid' | 'no-samples' | 'limit', proof?: { reason: ExpressionProofIncompleteReason, diagnostics: readonly ExpressionDiagnostic[] }, counts?: ExpressionSampleCounts, diagnostics: readonly ExpressionDiagnostic[] }
@@ -533,13 +535,21 @@ export function sampleExpression(handle: ValidatedExpressionDefinition, claim: E
 export function checkExpression(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, options: ExpressionSamplingOptions & { limits?: Partial<ExpressionProofLimits> } = {}): ExpressionCheckResult {
 	const { limits, ...sampling } = options
 	const settings = readSettings(sampling)
-	const proof = proveExpression(handle, claim, limits === undefined ? {} : { limits })
-	if (proof.status === 'proved')
-		return proof
+	const budget = limits === undefined ? {} : { limits }
+	const proof = proveExpression(handle, claim, budget)
 	if (proof.status === 'incomplete' && proof.reason === 'invalid')
 		return { status: 'incomplete', reason: 'invalid', diagnostics: proof.diagnostics }
 	const compiled = getCompiled(handle)!
 	const target = readClaim(compiled, claim) as ClaimTarget
+	if (proof.status === 'proved') {
+		// 什麼都檢查不到的性質也證得出來（沒有輸入可以反駁）。證明了它檢查不到任何輸入時不能回報成證明（D360 第 2 點、D361）。
+		if (target.kind === 'property') {
+			const vacuous = proveExpression(handle, { kind: 'vacuous', property: target.property! }, budget)
+			if (vacuous.status === 'proved')
+				return { status: 'incomplete', reason: 'vacuous', method: vacuous.method }
+		}
+		return proof
+	}
 	if (proof.status === 'counterexample') {
 		const space = spaceOf(compiled, claimNouns(compiled, target), settings.thresholds)
 		return { status: 'counterexample', found: 'proof', ...minimized(handle, target, space, sampleOf(space, proof.inputs), settings) }

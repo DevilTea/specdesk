@@ -5,7 +5,7 @@
 // 沒抓到的 mutant 再分三種。「等價」的意思是：每一組合法輸入，原本的公式（或 Predicate）求得出值時，改過的也求得出同一個
 // 值；這種 mutant 沒有任何向量抓得到，不算存活。判斷的順序：
 // 1. 區間分析：被改的位置求值時走不到，或它外面有一層的值在兩邊都確定而且相同。
-// 2. 抽樣：找到一組分得出兩邊的輸入就是存活，縮小之後當成建議的例子列。
+// 2. 抽樣：找到一組分得出兩邊的輸入就是存活，縮小之後當成見證。
 // 3. 證明層：把改過的公式放進同一份定義，問「兩邊的值永遠相同」和「原本求得出值時改過的也求得出」。證得出來是等價，
 //    找到的輸入用求值器確認之後是存活，證不出來是不知道。
 import type { SourcePath } from '../core/types'
@@ -68,7 +68,7 @@ export interface ExpressionMutantWitness {
  * 一個 mutant 的結果：
  * - `killed`：有一個在原本的定義上一致的向量，在 mutant 上不一致（`vector` 是第一個這樣的向量的索引）。
  * - `equivalent`：原本求得出值的每一組輸入，mutant 都求得出同一個值，沒有向量抓得到；不算存活。`method` 是證明的方法。
- * - `survived`：沒有向量抓到。`witness` 是一組分得出兩邊的輸入（建議補的例子列），`found` 是抽樣找到的還是證明層找到的，
+ * - `survived`：沒有向量抓到。`witness` 是一組分得出兩邊的輸入（可以補成向量），`found` 是抽樣找到的還是證明層找到的，
  *   `minimal` 是它有沒有縮到局部最小。
  * - `unknown`：沒有向量抓到，抽樣沒找到分得出來的輸入，也證不出等價；`reason` 和 `diagnostics` 是證明沒有完成的原因。
  */
@@ -116,16 +116,16 @@ function isNumeric(node: ExpressionNode): node is { literal: NumericLiteral } {
 
 /**
  * 照定義的順序（公式在前、Predicate 在後）和運算式裡由外到內、由左到右的順序，列出可以改的每一處。字面值直接是比較的
- * 一邊時，格點是那個比較兩邊較細的小數位數；其他位置用字面值自己寫的小數位數。大小比較有一邊直接是字面值時不另外互換
- * 比較子：在格點上 `gte v` 就是 `gt v−格點`，和改字面值重複。
+ * 一邊時，格點是另一邊的小數位數：另一邊的值只落在那個格點上，移得比它細的字面值分不出來（整數和 `1.5` 比，`1.4` 和
+ * `1.6` 都和原本的等價）。其他位置用字面值自己寫的小數位數。大小比較有一邊直接是字面值時不另外互換比較子：在格點上
+ * `gte v` 就是 `gt v−格點`，和改字面值重複。
  */
 function* sitesOf(compiled: CompiledExpression): Generator<Site> {
 	const { definition } = compiled
-	const scales = new Map(compiled.comparisons.map(site => [JSON.stringify(site.path), site.scale]))
 
 	function* node(kind: Site['kind'], owner: string, value: ExpressionNode, path: SourcePath, frames: readonly Frame[], fields: Fields | undefined, scale?: number): Generator<Site> {
 		if (isNumeric(value)) {
-			yield { kind, owner, path, frames, literal: value.literal, step: Math.max(scale ?? 0, exact(value.literal.value).scale) }
+			yield { kind, owner, path, frames, literal: value.literal, step: scale ?? exact(value.literal.value).scale }
 			return
 		}
 		if (!('op' in value))
@@ -166,11 +166,11 @@ function* sitesOf(compiled: CompiledExpression): Generator<Site> {
 					yield* node(kind, owner, option, [...path, 'args', 1, index], inner, fields)
 				return
 			default: {
-				const scale = scales.get(JSON.stringify(path))
+				const sides = compiled.sides.get(JSON.stringify(path))
 				if (value.op in TOGGLED && !value.args.some(isNumeric))
 					yield { kind, owner, path, frames: inner, operator: value.op as Toggled }
 				for (const [index, arg] of value.args.entries())
-					yield* node(kind, owner, arg, [...path, 'args', index], inner, fields, scale)
+					yield* node(kind, owner, arg, [...path, 'args', index], inner, fields, sides?.[1 - index])
 			}
 		}
 	}
@@ -191,11 +191,12 @@ function replaced<T>(value: T, path: SourcePath, replacement: unknown): T {
 	return { ...value as Record<string, unknown>, [key!]: replaced((value as Record<string, unknown>)[key!], rest, replacement) } as T
 }
 
-/** 字面值移動一個格點；寫法保留原本的小數位數（不夠細時補到格點的位數），整數移出整數格點時改成 decimal。 */
+/** 字面值移動一個格點（`step` 是格點的小數位數）；寫出來的位數是字面值的值和格點較細的一個，整數移出整數格點時改成 decimal。 */
 function shifted(literal: NumericLiteral, step: number, delta: bigint): NumericLiteral {
 	const value = exact(literal.value)
-	const moved = format({ n: value.n * 10n ** BigInt(step - value.scale) + delta, scale: step }, step)
-	return { ...literal, ...(literal.type === 'integer' && step > 0 ? { type: 'decimal' } : {}), value: moved } as NumericLiteral
+	const scale = Math.max(step, value.scale)
+	const moved = format({ n: value.n * 10n ** BigInt(scale - value.scale) + delta * 10n ** BigInt(scale - step), scale }, scale)
+	return { ...literal, ...(literal.type === 'integer' && scale > 0 ? { type: 'decimal' } : {}), value: moved } as NumericLiteral
 }
 
 /** 一個 mutant 和判斷它要用的東西：改的位置、改過的那個節點和驗證過的 handle。 */
@@ -206,7 +207,7 @@ interface Candidate {
 	readonly handle: ValidatedExpressionDefinition
 }
 
-/** 一處的每一種改法；改了之後通不過定義檢查的（例如除數變成 0、型別對不上）不產生。 */
+/** 一處的每一種改法；改了之後通不過定義檢查的（例如超過位數的上限）不產生。 */
 function* candidatesOf(compiled: CompiledExpression): Generator<Candidate> {
 	for (const site of sitesOf(compiled)) {
 		const changes: (ExpressionMutantChange & { replacement: ExpressionNode | ExpressionPredicate })[] = []
