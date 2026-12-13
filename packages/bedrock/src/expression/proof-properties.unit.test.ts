@@ -433,10 +433,10 @@ describe('proofs on random small definitions (W-03b2 acceptance 2)', () => {
 			.toBeGreaterThan(50)
 		expect(seen['counterexample/linear'])
 			.toBeGreaterThan(50)
-		// 值域再小，拆情況的預算還是可能先用完（量到的大約是千分之一）；多了代表搜尋變差。
+		// 值域再小，拆情況的預算還是可能先用完（量到的大約是千分之一）；超過千分之五代表搜尋變差。
 		const total = Object.values(seen)
 			.reduce((sum, count) => sum + count, 0)
-		expect((seen['incomplete/budget'] ?? 0) * 100)
+		expect((seen['incomplete/budget'] ?? 0) * 200)
 			.toBeLessThanOrEqual(total)
 	})
 })
@@ -473,7 +473,7 @@ function windowOf(definition: ExpressionDefinition): ExpressionDefinition {
 }
 
 describe('proofs on random definitions whose nouns may have no bounds', () => {
-	it('never proves a claim that some input refutes, and confirms every counterexample', () => {
+	it('never proves a claim that an input in a small window refutes, and confirms every counterexample', () => {
 		const seen: Record<string, number> = {}
 		const count = (key: string): void => {
 			seen[key] = (seen[key] ?? 0) + 1
@@ -519,7 +519,8 @@ describe('proofs on random definitions whose nouns may have no bounds', () => {
 				}
 			}
 		}), { numRuns: 150, seed: 20261216 })
-		// 用到沒有界的名詞的主張要真的比到，兩種結果都要有。
+		// 用到沒有界的名詞的主張要真的比到，兩種結果都要有。視窗只是合法輸入的一小部分（量到的是：線性算術找到的反例裡，大約
+		// 八成在視窗裡也找得到反例），所以這個測試抓得到「證錯」的大部分，不是全部；完整的比對在上面有界的小定義上。
 		expect(seen['proved/linear/open'])
 			.toBeGreaterThan(20)
 		expect(seen['counterexample/linear/open'])

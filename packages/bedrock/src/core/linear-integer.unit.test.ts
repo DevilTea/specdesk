@@ -320,10 +320,12 @@ describe('solveIntegerFormula', () => {
 		// 沒有界的那一邊用 −6..6 的視窗列舉：sat 的解要真的滿足公式和有寫的界，unsat 時視窗裡不能有解。
 		const open = fc.array(fc.tuple(fc.option(fc.bigInt({ min: -3n, max: 1n }), { nil: undefined }), fc.option(fc.bigInt({ min: 1n, max: 5n }), { nil: undefined })), { minLength: 1, maxLength: 3 })
 			.map(bounds => bounds.map(([min, max]): IntegerVariable => ({ ...(min === undefined ? {} : { min }), ...(max === undefined ? {} : { max }) })))
+		// 只算至少有一個變數少一邊的界的那些：每個變數都有界的在上一個測試比過了。
 		const seen = { sat: 0, unsat: 0, unknown: 0 }
 		fc.assert(fc.property(open.chain(variables => fc.tuple(fc.constant(variables), formulas(variables.length))), ([variables, formula]) => {
 			const result = solveIntegerFormula(variables, formula, budget)
-			seen[result.status]++
+			if (variables.some(({ min, max }) => min === undefined || max === undefined))
+				seen[result.status]++
 			if (result.status === 'sat') {
 				expect(holds(formula, result.model))
 					.toBe(true)
@@ -339,9 +341,9 @@ describe('solveIntegerFormula', () => {
 		expect(seen.sat)
 			.toBeGreaterThan(100)
 		expect(seen.unsat)
-			.toBeGreaterThan(50)
+			.toBeGreaterThan(40)
 		expect(seen.unknown)
-			.toBeLessThan(40)
+			.toBeLessThan(20)
 	})
 
 	it('gives the same answer for the same input', () => {
