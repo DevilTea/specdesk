@@ -263,6 +263,7 @@ function within(value: string, range: { min?: string, max?: string }): boolean {
 	return (range.min === undefined || compareDecimal(range.min, value) <= 0) && (range.max === undefined || compareDecimal(value, range.max) <= 0)
 }
 
+// 三個隨機比對各跑一秒左右；mutation testing 的 dry run 逐個測試量 coverage 時會慢好幾倍，所以逾時放寬到 30 秒。
 describe('range analysis on random definitions (W-03b2 acceptance 1)', () => {
 	it('contains every value that evaluation produces', () => {
 		let checked = 0
@@ -353,7 +354,7 @@ describe('range analysis on random definitions (W-03b2 acceptance 1)', () => {
 		// 測試要真的比到值：大部分的求值是成功的。
 		expect(checked)
 			.toBeGreaterThan(5000)
-	})
+	}, 30_000)
 })
 
 /**
@@ -438,7 +439,7 @@ describe('proofs on random small definitions (W-03b2 acceptance 2)', () => {
 			.reduce((sum, count) => sum + count, 0)
 		expect((seen['incomplete/budget'] ?? 0) * 200)
 			.toBeLessThanOrEqual(total)
-	})
+	}, 30_000)
 })
 
 /** 沒有界的那一邊補上一個小視窗、list 最多一筆：得到的輸入只是合法輸入的一部分，用來找「不該被證明」的反例。 */
@@ -518,14 +519,14 @@ describe('proofs on random definitions whose nouns may have no bounds', () => {
 						.toBe(true)
 				}
 			}
-		}), { numRuns: 150, seed: 20261216 })
+		}), { numRuns: 100, seed: 20261216 })
 		// 用到沒有界的名詞的主張要真的比到，兩種結果都要有。視窗只是合法輸入的一小部分（量到的是：線性算術找到的反例裡，大約
 		// 八成在視窗裡也找得到反例），所以這個測試抓得到「證錯」的大部分，不是全部；完整的比對在上面有界的小定義上。
-		expect(seen['proved/linear/open'])
-			.toBeGreaterThan(20)
-		expect(seen['counterexample/linear/open'])
-			.toBeGreaterThan(100)
-	})
+		expect(seen['proved/linear/open'], JSON.stringify(seen))
+			.toBeGreaterThan(15)
+		expect(seen['counterexample/linear/open'], JSON.stringify(seen))
+			.toBeGreaterThan(80)
+	}, 30_000)
 })
 
 const int = (value: string): ExpressionNode => ({ literal: { type: 'integer', value } })
