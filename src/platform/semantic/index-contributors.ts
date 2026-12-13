@@ -3,7 +3,7 @@ import { isRecord, jsonPointer } from '../../domain/validation'
 import type { ContributedResource, DerivedIndex, IndexContributor, IndexedResource, ValidationContext, ValidationDiagnostic, ValidationLevel } from '../derived-index/index'
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
-import { anchorFindingsIn, anchorsOf, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION, conditionEventFindings, resolveAnchorPredicates, resourceDeleted, type AnchorPredicateTarget } from './anchors'
+import { anchorAssumeReferences, anchorFindingsIn, anchorsOf, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION, conditionEventFindings, resolveAnchorPredicates, resourceDeleted, type AnchorPredicateTarget } from './anchors'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableElements, decisionTableReferences, decisionTableWhySlots, localDefinitionTypes, validateDecisionTable, type DecisionTableReference, type StoredDecisionTable } from './decision-table'
 import { checkDecisionTable, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
@@ -153,6 +153,12 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 				// 連到的 Predicate（W-03g1，11 §7.3）：Rule 裡的內嵌元素，兩層解析在 {@link checkRule}；Impact 和只看幾個資源的驗證沿它讀 Predicate 的閉包。
 				if (isRecord(anchor) && isUuidV7(anchor.predicate))
 					references.push({ path: `/anchors/${index}/predicate`, relation: ANCHOR_PREDICATE_RELATION, category: 'structural', target: anchor.predicate, resolvedBy: 'contributor', element: true })
+			}
+			// 錨點的 `assume`（W-03g2，D368）：和公式、Predicate 的引用同一套關係，名詞、公式、Predicate 不存在擋 merge、已刪除只警告。
+			for (const reference of anchorAssumeReferences(data.anchors)) {
+				const allowed = EXPRESSION_REF_TARGET_KINDS[reference.kind]
+				const element = reference.kind === 'formula' || reference.kind === 'predicate' || reference.kind === 'field' || reference.kind === 'enumValue'
+				references.push({ path: reference.path, relation: EXPRESSION_REF_RELATIONS[reference.kind], category: 'structural', target: reference.target, ...(allowed ? { allowed } : { resolvedBy: 'contributor' as const }), ...(element ? { element: true as const } : {}) })
 			}
 		}
 	}

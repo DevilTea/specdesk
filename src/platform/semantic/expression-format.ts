@@ -414,6 +414,24 @@ function formulaType(value: unknown, path: string, issues: Diagnostic[], claim: 
 	}
 }
 
+/**
+ * 一個單獨存放的 Predicate 運算式（invariant 錨點的 `assume`，W-03g2，D368）的格式：巢狀深度、引用要是 ID、bedrock 的形狀。`code` 是診斷碼。
+ */
+export function storedPredicateIssues(value: unknown, path: string, code: string): readonly Diagnostic[] {
+	if (jsonValueNestingExceeds(value, MAX_EXPRESSION_JSON_DEPTH)) return [{ ...expressionTooDeep(path), code }]
+	const found: Diagnostic[] = []
+	const walked = walkPredicate(value, path, { definition: '', references: [], issues: found })
+	shape(walked, 'predicate', path, found)
+	return found.map(issue => ({ ...issue, code }))
+}
+
+/** 一個單獨存放的 Predicate 運算式的引用（格式不對的略過）；`owner` 記在引用的 `definition`。 */
+export function storedPredicateReferences(value: unknown, path: string, owner: string): readonly ExpressionReference[] {
+	const references: ExpressionReference[] = []
+	if (!jsonValueNestingExceeds(value, MAX_EXPRESSION_JSON_DEPTH)) walkPredicate(value, path, { definition: owner, references })
+	return references
+}
+
 /** bedrock 的只檢查形狀的入口（引用已經換成 ID 衍生的名稱）；診斷換回 Rule 裡的位置。 */
 function shape(value: unknown, kind: 'expression' | 'predicate', path: string, issues: Diagnostic[]): void {
 	const result = checkExpressionShape(value, kind)
