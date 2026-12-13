@@ -2,12 +2,12 @@
 // (1) 區間分析算出的值域要包住每一組隨機輸入求出的值；
 // (2) 在線性片段、值域很小的定義上，`proveExpression` 的結果要和「把每一組輸入都求值一次」相同。
 import type { ExpressionClaim, ExpressionProofResult } from './proof'
-import type { ExpressionDefinition, ExpressionEvaluationResult, ExpressionFormula, ExpressionInputs, ExpressionInputValue, ExpressionNode, ExpressionPredicate, ExpressionRoundingMode, ExpressionScalarType } from './types'
+import type { ExpressionDefinition, ExpressionEvaluationResult, ExpressionFormula, ExpressionInputs, ExpressionInputValue, ExpressionListMap, ExpressionNode, ExpressionPredicate, ExpressionProperty, ExpressionRoundingMode, ExpressionScalarType } from './types'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { canonicalDecimal, ceilUnits, compareDecimal, floorUnits, fromUnits } from '../core/lattice'
 import { defineExpression, getCompiled, getExpressionDependencies } from './definition'
-import { evaluateExpression } from './evaluation'
+import { evaluateExpression, evaluateExpressionProperty } from './evaluation'
 import { analyzeExpressionRanges, proveExpression } from './proof'
 import { analyzeRanges } from './ranges'
 
@@ -774,4 +774,127 @@ describe('proofs on small definitions, one feature at a time', () => {
 		expect(seen['counterexample/linear'])
 			.toBeGreaterThan(30)
 	})
+})
+
+/**
+ * 在一份隨機的定義上隨機寫幾個性質：前提、第二組輸入（純量名詞換成新值、list 用 `map`）和 `holds`（比較兩次求值的公式、
+ * Predicate 和名詞）。型別不合的丟掉，留下通過檢查的。
+ */
+function randomProperties(definition: ExpressionDefinition, seed: number): Record<string, ExpressionProperty> {
+	const { int, chance, pick } = source(seed ^ 0x1B873593)
+	const formulas = Object.keys(definition.formulas ?? {})
+	const numeric = formulas.filter(name => definition.formulas![name]!.type.type !== 'boolean' && definition.formulas![name]!.type.type !== 'enum')
+	const predicates = Object.keys(definition.predicates ?? {})
+	const integer = (value: number): ExpressionNode => ({ literal: { type: 'integer', value: String(value) } })
+	const tenth = (value: number): ExpressionNode => ({ literal: { type: 'decimal', value: fromUnits(BigInt(value), 1) } })
+	const followUp = (): ExpressionProperty['followUp'] => {
+		const entries: Record<string, ExpressionNode | ExpressionListMap> = {}
+		if (chance(0.5))
+			entries.n = pick<ExpressionNode>([{ op: 'add', args: [{ noun: 'n' }, integer(int(-1, 1))] }, integer(int(-1, 1)), { op: 'mul', args: [{ noun: 'n' }, integer(int(-1, 2))] }])
+		if (chance(0.4))
+			entries.d = pick<ExpressionNode>([{ op: 'add', args: [{ noun: 'd' }, tenth(int(-2, 2))] }, { noun: 'n' }, tenth(int(-1, 1))])
+		if (chance(0.2))
+			entries.flag = { literal: { type: 'boolean', value: chance(0.5) } }
+		if (chance(0.2))
+			entries.mode = { literal: { type: 'enum', value: pick(['x', 'y']) } }
+		if (chance(0.5)) {
+			entries.items = { op: 'map', set: {
+				...(chance(0.8) ? { price: pick<ExpressionNode>([{ op: 'add', args: [{ field: 'price' }, tenth(int(-1, 1))] }, { noun: 'd' }, { op: 'sub', args: [tenth(0), { field: 'price' }] }]) } : {}),
+				...(chance(0.4) ? { gift: pick<ExpressionNode>([{ literal: { type: 'boolean', value: chance(0.5) } }, { noun: 'flag' }]) } : {}),
+			} }
+			if (Object.keys((entries.items as ExpressionListMap).set).length === 0)
+				delete entries.items
+		}
+		return entries
+	}
+	const holds = (depth: number): ExpressionPredicate => {
+		const options = ['noun', ...(numeric.length ? ['formula', 'formula', 'formula'] : []), ...(predicates.length ? ['predicate', 'predicate', 'implies'] : []), ...(depth > 0 ? ['all', 'any', 'not'] : [])]
+		switch (pick(options)) {
+			case 'formula': {
+				const name = pick(numeric)
+				return { op: pick(comparisons), args: [{ formula: name, run: 'followUp' }, chance(0.8) ? { formula: name } : integer(int(-1, 1))] }
+			}
+			case 'predicate':
+				return { predicate: pick(predicates), run: 'followUp' }
+			case 'implies': {
+				const name = pick(predicates)
+				return { op: 'any', args: [{ op: 'not', args: [{ predicate: name }] }, { predicate: name, run: 'followUp' }] }
+			}
+			case 'all':
+			case 'any':
+				return { op: chance(0.5) ? 'all' : 'any', args: [holds(depth - 1), holds(depth - 1)] }
+			case 'not':
+				return { op: 'not', args: [holds(depth - 1)] }
+			default:
+				return { op: pick(comparisons), args: [{ noun: 'n', run: 'followUp' }, chance(0.5) ? { noun: 'n' } : { op: 'sum', list: 'items', of: { noun: 'n', run: 'followUp' } }] }
+		}
+	}
+	const properties: Record<string, ExpressionProperty> = {}
+	for (let index = 0; index < 4; index++) {
+		const candidate: ExpressionProperty = {
+			...(chance(0.4) ? { assume: predicates.length && chance(0.7) ? { predicate: pick(predicates) } : { op: pick(comparisons), args: [{ noun: 'n' }, integer(int(-1, 1))] } } : {}),
+			...(chance(0.85) ? { followUp: followUp() } : {}),
+			holds: { predicate: '' },
+		}
+		candidate.holds = candidate.followUp ? holds(1) : numeric.length ? { op: pick(comparisons), args: [{ formula: pick(numeric) }, integer(int(-1, 1))] } : { op: 'eq', args: [{ noun: 'n' }, integer(0)] }
+		if (defineExpression({ ...definition, properties: { candidate } }).valid)
+			properties[`q${index}`] = candidate
+	}
+	return properties
+}
+
+describe('property proofs on random small definitions (W-03b3 acceptance 5)', () => {
+	it('agrees with evaluating the property on every input', () => {
+		const seen: Record<string, number> = {}
+		const count = (key: string): void => {
+			seen[key] = (seen[key] ?? 0) + 1
+		}
+		fc.assert(fc.property(fc.integer({ min: 0, max: 2 ** 31 - 1 }), (seed) => {
+			const base = randomDefinition(seed, { linear: true, small: true })
+			fc.pre(defineExpression(base).valid)
+			const definition = { ...base, properties: randomProperties(base, seed) }
+			const defined = defineExpression(definition)
+			if (!defined.valid)
+				throw new Error(`${seed} ${JSON.stringify(defined.diagnostics)}`)
+			const handle = defined.data
+			for (const property of Object.keys(definition.properties)) {
+				const nouns = getCompiled(handle)!.properties.get(property)!
+				const outcomes = new Set(everyInput(definition, nouns)
+					.map((inputs) => {
+						const result = evaluateExpressionProperty(handle, property, inputs)
+						if (!result.success)
+							throw new Error(`${seed} ${property} ${JSON.stringify(result.diagnostics)}`)
+						return result.outcome
+					}))
+				for (const kind of ['property', 'vacuous'] as const) {
+					const expected = kind === 'property' ? outcomes.has('violated') : outcomes.has('violated') || outcomes.has('holds')
+					const result = proveExpression(handle, { kind, property })
+					const context = `${seed} ${kind} ${property} ${JSON.stringify(definition.properties[property])} ${JSON.stringify(result)}`
+					if (result.status === 'incomplete' && result.reason === 'budget') {
+						count('incomplete/budget')
+						continue
+					}
+					expect(result.status, context)
+						.toBe(expected ? 'counterexample' : 'proved')
+					count(`${kind}/${result.status}/${(result as { method: string }).method}`)
+					if (result.status !== 'counterexample')
+						continue
+					expect(Object.keys(result.inputs), context)
+						.toEqual(nouns)
+					const check = evaluateExpressionProperty(handle, property, result.inputs)
+					expect(check.success && (check.outcome === 'violated' || (kind === 'vacuous' && check.outcome === 'holds')), context)
+						.toBe(true)
+				}
+			}
+		}), { numRuns: 150, seed: 20261216 })
+		// 每一種結果都要比到，不然測試沒有比到東西。
+		for (const key of ['property/proved/interval', 'property/proved/linear', 'property/counterexample/linear', 'vacuous/proved/linear', 'vacuous/counterexample/linear']) {
+			expect(seen[key], key)
+				.toBeGreaterThan(50)
+		}
+		const total = Object.values(seen)
+			.reduce((sum, value) => sum + value, 0)
+		expect((seen['incomplete/budget'] ?? 0) * 100)
+			.toBeLessThanOrEqual(total)
+	}, 60_000)
 })

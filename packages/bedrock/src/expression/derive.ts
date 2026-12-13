@@ -1,0 +1,202 @@
+// 性質的改寫（W-03b3、D361、D347 第 4 點）：把一個性質改寫成同一份定義裡多出來的幾個公式和 Predicate，讓既有的區間
+// 分析和線性整數算術（證明層）直接處理，不必另外替「兩次求值」寫一套編碼。多出來的名稱都帶 `#`，不是合法的名稱，
+// 不會和作者寫的撞名，也不會出現在對外的結果裡。
+//
+// 一個性質 P 改寫出：
+// - `P#assume`：前提。
+// - `P#next.<名詞>`：第二組輸入的純量名詞，型別就是那個名詞的型別，所以「值超出名詞的範圍」就是這個公式求值失敗。
+// - `P#kept.<list>`：`map` 出來的欄位都在欄位的範圍裡（數出超出範圍的筆數，要是 0）。
+// - `P#run.<名稱>`：第二次求值的公式和 Predicate。只有（遞移地）依賴 `followUp` 改到的名詞的才需要複本，其餘兩次求值
+//   的結果相同，直接引用原本的。複本裡對改到的名詞的引用換成 `P#next.<名詞>`；`sum` 加總 `map` 過的 list 時，改到的
+//   欄位換成 `set` 的運算式（它讀的是來源那一筆的欄位，原樣放進去就對）。
+// - `P#holds`：`holds`，帶 `run` 的引用換成上面的複本。
+// - `P#reached`：`holds` 求得出值（不論真假），用來問「有沒有輸入走得到 `holds`」。
+import type { SourcePath } from '../core/types'
+import type { CompiledExpression } from './definition'
+import type { ExpressionDefinition, ExpressionFormula, ExpressionListMap, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionScalarType } from './types'
+import { canonicalDecimal } from '../core/lattice'
+import { compileExpression } from './definition'
+
+export interface DerivedProperty {
+	/** 多了改寫出來的公式和 Predicate 的定義。 */
+	readonly compiled: CompiledExpression
+	readonly holds: string
+	readonly reached: string
+	/** 要求值成功而且成立的 Predicate：前提，以及每個 `map` 的欄位範圍。 */
+	readonly assume: readonly string[]
+	/** 要求值成功的公式：第二組輸入的每個純量名詞。 */
+	readonly require: readonly string[]
+	/** 把改寫出來的定義裡的 path 換回作者寫的定義裡的 path。 */
+	readonly locate: (path: SourcePath) => SourcePath
+}
+
+/** 改寫時的狀態：`second` 是整段都讀第二組輸入；`set` 是正在加總的 list 被 `map` 改到的欄位。 */
+interface Mode { readonly second: boolean, readonly set?: Readonly<Record<string, ExpressionNode>> }
+
+const FIRST: Mode = { second: false }
+const SECOND: Mode = { second: true }
+
+const cache = new WeakMap<CompiledExpression, Map<string, DerivedProperty>>()
+
+function isMap(entry: ExpressionNode | ExpressionListMap): entry is ExpressionListMap {
+	return 'op' in entry && entry.op === 'map'
+}
+
+/** 欄位範圍的一端寫成和欄位同型別的字面值。 */
+function boundLiteral(type: Exclude<ExpressionScalarType, { type: 'boolean' | 'enum' }>, bound: string): ExpressionNode {
+	const value = canonicalDecimal(bound)
+	const unit = type.unit === undefined ? {} : { unit: type.unit }
+	const literal: ExpressionLiteral = type.type === 'money'
+		? { type: 'money', currency: type.currency, value, ...unit }
+		: { type: value.includes('.') ? 'decimal' : 'integer', value, ...unit }
+	return { literal }
+}
+
+/** 一個性質改寫出來的定義；同一份定義的同一個性質只改寫一次。 */
+export function deriveProperty(compiled: CompiledExpression, name: string): DerivedProperty {
+	const known = cache.get(compiled) ?? new Map<string, DerivedProperty>()
+	cache.set(compiled, known)
+	const existing = known.get(name)
+	if (existing)
+		return existing
+	const { definition, dependencies } = compiled
+	const property = definition.properties![name]!
+	const followUp = property.followUp ?? {}
+	const changed = new Set(Object.keys(followUp))
+	const hidden = (part: string): string => `${name}#${part}`
+	/** 第二次求值時這個公式或 Predicate 的名稱：不依賴改到的名詞時就是原本的。 */
+	const second = (kind: 'formulas' | 'predicates', target: string): string =>
+		dependencies[kind][target]!.transitiveNouns.some(noun => changed.has(noun)) ? hidden(`run.${target}`) : target
+	/** 複本裡有欄位被換成 `set` 的運算式的，path 對不回原本的定義。 */
+	const inlined = new Set<string>()
+	let owner = ''
+
+	function node(value: ExpressionNode, mode: Mode): ExpressionNode {
+		if ('literal' in value)
+			return value
+		if ('noun' in value)
+			return (mode.second || value.run) && changed.has(value.noun) ? { formula: hidden(`next.${value.noun}`) } : { noun: value.noun }
+		if ('formula' in value)
+			return { formula: mode.second || value.run ? second('formulas', value.formula) : value.formula }
+		if ('field' in value) {
+			if (!mode.set || !Object.hasOwn(mode.set, value.field))
+				return value
+			inlined.add(owner)
+			return mode.set[value.field]!
+		}
+		switch (value.op) {
+			case 'add':
+			case 'sub':
+			case 'mul':
+			case 'div':
+				return { ...value, args: [node(value.args[0], mode), node(value.args[1], mode)] }
+			case 'round':
+				return { ...value, arg: node(value.arg, mode) }
+			case 'min':
+			case 'max':
+				return { ...value, args: value.args.map(arg => node(arg, mode)) }
+			case 'if':
+				return { ...value, condition: predicate(value.condition, mode), then: node(value.then, mode), else: node(value.else, mode) }
+			case 'sum': {
+				const entry = mode.second && Object.hasOwn(followUp, value.list) ? followUp[value.list]! : undefined
+				const inner: Mode = { second: mode.second, ...(entry && isMap(entry) ? { set: entry.set } : {}) }
+				return { ...value, of: node(value.of, inner), ...(value.where ? { where: predicate(value.where, inner) } : {}) }
+			}
+		}
+	}
+
+	function predicate(value: ExpressionPredicate, mode: Mode): ExpressionPredicate {
+		if ('predicate' in value)
+			return { predicate: mode.second || value.run ? second('predicates', value.predicate) : value.predicate }
+		switch (value.op) {
+			case 'in':
+				return { op: 'in', args: [node(value.args[0], mode), value.args[1].map(option => node(option, mode))] }
+			case 'all':
+			case 'any':
+				return { op: value.op, args: value.args.map(arg => predicate(arg, mode)) }
+			case 'not':
+				return { op: 'not', args: [predicate(value.args[0], mode)] }
+			default:
+				return { op: value.op, args: [node(value.args[0], mode), node(value.args[1], mode)] }
+		}
+	}
+
+	const formulas: Record<string, ExpressionFormula> = { ...definition.formulas } as Record<string, ExpressionFormula>
+	const predicates: Record<string, ExpressionPredicateDefinition> = { ...definition.predicates } as Record<string, ExpressionPredicateDefinition>
+	const assume: string[] = []
+	const require: string[] = []
+	if (property.assume) {
+		predicates[hidden('assume')] = { predicate: predicate(property.assume as ExpressionPredicate, FIRST) }
+		assume.push(hidden('assume'))
+	}
+	for (const noun of [...changed].sort()) {
+		const entry = followUp[noun]! as ExpressionNode | ExpressionListMap
+		const type = definition.nouns[noun]!.type
+		if (!isMap(entry) || type.type !== 'list') {
+			formulas[hidden(`next.${noun}`)] = { type: type as ExpressionScalarType, expression: node(entry as ExpressionNode, FIRST) }
+			require.push(hidden(`next.${noun}`))
+			continue
+		}
+		// 超出範圍的筆數是 0。沒有範圍的欄位不用檢查：型別檢查已經保證種類、幣別和小數位數。
+		const outside: ExpressionPredicate[] = []
+		for (const field of Object.keys(entry.set)
+			.sort()) {
+			const target = type.fields[field]! as ExpressionScalarType
+			if (target.type === 'boolean' || target.type === 'enum')
+				continue
+			if (target.min !== undefined)
+				outside.push({ op: 'lt', args: [entry.set[field]!, boundLiteral(target, target.min)] })
+			if (target.max !== undefined)
+				outside.push({ op: 'gt', args: [entry.set[field]!, boundLiteral(target, target.max)] })
+		}
+		if (outside.length === 0)
+			continue
+		const one: ExpressionNode = { literal: { type: 'integer', value: '1' } }
+		const zero: ExpressionNode = { literal: { type: 'integer', value: '0' } }
+		predicates[hidden(`kept.${noun}`)] = { predicate: { op: 'eq', args: [{ op: 'sum', list: noun, of: one, where: { op: 'any', args: outside } }, zero] } }
+		assume.push(hidden(`kept.${noun}`))
+	}
+	// 第二次求值的複本：依賴改到的名詞的每個公式和 Predicate 各一份（沒被 `holds` 用到的不會進到證明裡）。逐個改寫，不沿著引用遞迴。
+	if (changed.size > 0) {
+		for (const key of compiled.order) {
+			const [kind, target] = key.split(':') as ['formula' | 'predicate', string]
+			const copy = second(kind === 'formula' ? 'formulas' : 'predicates', target)
+			if (copy === target)
+				continue
+			owner = copy
+			if (kind === 'formula')
+				formulas[copy] = { type: definition.formulas![target]!.type as ExpressionScalarType, expression: node(definition.formulas![target]!.expression as ExpressionNode, SECOND) }
+			else
+				predicates[copy] = { predicate: predicate(definition.predicates![target]!.predicate as ExpressionPredicate, SECOND) }
+		}
+	}
+	owner = ''
+	predicates[hidden('holds')] = { predicate: predicate(property.holds as ExpressionPredicate, FIRST) }
+	predicates[hidden('reached')] = { predicate: { op: 'any', args: [{ predicate: hidden('holds') }, { op: 'not', args: [{ predicate: hidden('holds') }] }] } }
+
+	const derived: ExpressionDefinition = { nouns: definition.nouns as ExpressionDefinition['nouns'], formulas, predicates }
+	const result = compileExpression(derived, compiled.limits)
+	// 性質通過了型別檢查，改寫出來的定義一定也通過；不通過是這個檔案的錯。
+	if (!('order' in result))
+		throw new Error(`Internal error: the rewritten property ${name} does not compile: ${JSON.stringify(result)}`)
+
+	const prefix = `${name}#`
+	const locate = (path: SourcePath): SourcePath => {
+		const [kind, target, , ...rest] = path
+		if ((kind !== 'formulas' && kind !== 'predicates') || typeof target !== 'string' || !target.startsWith(prefix))
+			return path
+		const part = target.slice(prefix.length)
+		if (part === 'assume' || part === 'holds')
+			return ['properties', name, part, ...rest]
+		if (part.startsWith('next.'))
+			return ['properties', name, 'followUp', part.slice('next.'.length), ...rest]
+		if (part.startsWith('kept.'))
+			return ['properties', name, 'followUp', part.slice('kept.'.length)]
+		if (part.startsWith('run.'))
+			return inlined.has(target) ? [kind, part.slice('run.'.length)] : [kind, part.slice('run.'.length), ...path.slice(2)]
+		return ['properties', name]
+	}
+	const output: DerivedProperty = { compiled: result, holds: hidden('holds'), reached: hidden('reached'), assume, require, locate }
+	known.set(name, output)
+	return output
+}
