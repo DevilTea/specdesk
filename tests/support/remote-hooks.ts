@@ -90,7 +90,7 @@ export async function installRemoteHook(remote: BareRepository, options: RemoteH
 	await chmod(hook, 0o755)
 	const lines = (path: string) => existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(line => line.trim() !== '') : []
 	// 先寫到旁邊的檔案再改名：hook 每 50 毫秒看一次這個檔案在不在，直接寫的話它可能在檔案剛建立、內容還沒寫進去時
-	// 讀到空的，把 `reject` 當成放行（CI 上出現過一次：該被拒絕的 push 落地了）。
+	// 讀到空的，把 `reject` 當成放行（CI 上出現過一次同樣的症狀：該被拒絕的 push 落地了）。
 	const releaseWith = async (outcome: 'accept' | 'reject') => {
 		if (existsSync(release)) return
 		const staged = `${release}.${randomBytes(4).toString('hex')}`

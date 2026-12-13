@@ -220,7 +220,7 @@ issue #108 的逾時和計時斷言已經處理（原因和規則寫在 `tests/s
 
 另外處理過的：
 
-- `tests/platform-projects-acceptance.test.ts` 的 S6（push 停在遠端的 pre-receive、之後被拒絕）在 CI 的 postgres job 失敗過一次（2026-12-13，遠端的 head 動了）。原因是 `tests/support/remote-hooks.ts` 放行時直接寫檔，hook 可能在檔案剛建立、內容還沒寫進去時讀到空的，把 `reject` 當成放行；改成先寫到旁邊再改名。這個時間差單獨重現得出來，CI 上那一次是不是它造成的是推論。
+- `tests/platform-projects-acceptance.test.ts` 的 S6（push 停在遠端的 pre-receive、之後被拒絕）在 CI 的 postgres job 失敗過一次（2026-12-13，遠端的 head 動了）。原因是 `tests/support/remote-hooks.ts` 放行時直接寫檔，hook 可能在檔案剛建立、內容還沒寫進去時讀到空的，把 `reject` 當成放行；改成先寫到旁邊再改名。這個時間差單獨重現得出來，但要寫入的那一方剛好慢下來才會遇到（把輪詢改成不睡，1,500 次裡 8 次；讓寫入的行程在建立檔案之後卡住 60 毫秒，每次都遇到），CI 上那一次是不是它造成的是推論。
 
 還沒處理的：
 
