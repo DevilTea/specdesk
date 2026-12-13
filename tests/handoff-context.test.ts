@@ -554,6 +554,8 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 		const diagnostics = [
 			// 引用的目標存在，種類不對：不是失效的關聯。
 			{ level: 'error' as const, code: 'validation.target_kind', path: '/demonstrates/0', message: 'demonstrates from a scenario names a noun.', node: ids.s1!, target: ids.door! },
+			// 同一個位置、同一段訊息，目標不同：各算一筆，`validation[]` 裡靠 target 分得出來。
+			{ level: 'error' as const, code: 'validation.target_kind', path: '/demonstrates/0', message: 'demonstrates from a scenario names a noun.', node: ids.s1!, target: ids.r2! },
 			// 內容不合 schema。
 			{ level: 'error' as const, code: 'semantic.required', path: '/statement', message: 'statement is required.', node: ids.r2! },
 			// 同一筆從兩條路進來只算一次。
@@ -567,9 +569,10 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 		const expected = [
 			{ code: 'semantic.required', node: ids.r2!, path: '/statement', message: 'statement is required.' },
 			{ code: 'validation.target_kind', node: ids.s1!, path: '/demonstrates/0', message: 'demonstrates from a scenario names a noun.', target: ids.door! },
-		].sort((a, b) => a.node < b.node ? -1 : 1)
+			{ code: 'validation.target_kind', node: ids.s1!, path: '/demonstrates/0', message: 'demonstrates from a scenario names a noun.', target: ids.r2! },
+		].sort((a, b) => a.node < b.node ? -1 : a.node > b.node ? 1 : (a.target ?? '') < (b.target ?? '') ? -1 : 1)
 		expect(result.readiness.blocking).toEqual(expected.map(({ code, node, path, message, target }) => ({ kind: 'validationError', finding: { code, node, path }, message, ...(target === undefined ? {} : { target }) })))
-		expect(result.unresolved.validation).toEqual(expected.map(({ code, node, path, message }) => ({ level: 'error', code, node, path, message })))
+		expect(result.unresolved.validation).toEqual(expected.map(({ code, node, path, message, target }) => ({ level: 'error', code, node, path, ...(target === undefined ? {} : { target }), message })))
 		expect(result.unresolved.danglingLinks).toEqual([])
 		expect(result.readiness.advisory).toEqual([])
 	})

@@ -59,7 +59,7 @@ export type HandoffThread = Readonly<{
 
 export type HandoffOpenThread = Readonly<{ ref: string; anchor: HandoffThreadAnchor; state: string; blocking: boolean; changeSetId: string | null }>
 export type HandoffDanglingLink = Readonly<{ code: string; node: string; path: string; target?: string; message: string }>
-export type HandoffValidationFinding = Readonly<{ level: 'error'; code: string; node: string; path: string; message: string }>
+export type HandoffValidationFinding = Readonly<{ level: 'error'; code: string; node: string; path: string; target?: string; message: string }>
 export type HandoffUnresolved = Readonly<{ openThreads: readonly HandoffOpenThread[]; danglingLinks: readonly HandoffDanglingLink[]; validation: readonly HandoffValidationFinding[] }>
 
 export type HandoffDecision = Readonly<{ ref: string; anchor: HandoffThreadAnchor; text: string; recordedAt: string; changeSetId: string | null }>
@@ -169,7 +169,7 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 		}
 		if (diagnostic.level !== 'error' || !once('validationError', diagnostic.code, diagnostic.node, diagnostic.path, diagnostic.target, diagnostic.message)) continue
 		blocking.push({ kind: 'validationError', finding, message: diagnostic.message, ...target })
-		validation.push({ level: 'error', ...finding, message: diagnostic.message })
+		validation.push({ level: 'error', ...finding, ...target, message: diagnostic.message })
 	}
 
 	for (const gap of input.coverage.gaps) {
@@ -196,13 +196,13 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 		}
 	}
 
-	const order = (a: ReadinessEntry, b: ReadinessEntry) => compareCodeUnits(a.finding.node, b.finding.node) || compareCodeUnits(a.finding.path, b.finding.path) || compareCodeUnits(a.finding.code, b.finding.code) || compareCodeUnits(a.thread ?? '', b.thread ?? '') || compareCodeUnits(a.message, b.message)
+	const order = (a: ReadinessEntry, b: ReadinessEntry) => compareCodeUnits(a.finding.node, b.finding.node) || compareCodeUnits(a.finding.path, b.finding.path) || compareCodeUnits(a.finding.code, b.finding.code) || compareCodeUnits(a.thread ?? '', b.thread ?? '') || compareCodeUnits(a.message, b.message) || compareCodeUnits(a.target ?? '', b.target ?? '')
 	return Object.freeze({
 		readiness: Object.freeze({ blocking: Object.freeze(blocking.sort(order)), advisory: Object.freeze(advisory.sort(order)) }),
 		unresolved: Object.freeze({
 			openThreads: Object.freeze(openThreads),
-			danglingLinks: Object.freeze(danglingLinks.sort((a, b) => compareCodeUnits(a.node, b.node) || compareCodeUnits(a.path, b.path) || compareCodeUnits(a.code, b.code) || compareCodeUnits(a.message, b.message))),
-			validation: Object.freeze(validation.sort((a, b) => compareCodeUnits(a.node, b.node) || compareCodeUnits(a.path, b.path) || compareCodeUnits(a.code, b.code) || compareCodeUnits(a.message, b.message))),
+			danglingLinks: Object.freeze(danglingLinks.sort((a, b) => compareCodeUnits(a.node, b.node) || compareCodeUnits(a.path, b.path) || compareCodeUnits(a.code, b.code) || compareCodeUnits(a.message, b.message) || compareCodeUnits(a.target ?? '', b.target ?? ''))),
+			validation: Object.freeze(validation.sort((a, b) => compareCodeUnits(a.node, b.node) || compareCodeUnits(a.path, b.path) || compareCodeUnits(a.code, b.code) || compareCodeUnits(a.message, b.message) || compareCodeUnits(a.target ?? '', b.target ?? ''))),
 		}),
 		decisions: Object.freeze(decisions),
 	})
