@@ -7,7 +7,7 @@ import { buildDerivedIndex } from '../../platform/derived-index/index'
 import { gitTreeSnapshot, SnapshotReadError } from '../../platform/derived-index/snapshot'
 import { ChangeSetGitError, isCommitId, resolveCommit } from '../../platform/git/change-sets'
 import { FIXTURE_RESOURCE_KIND } from '../../platform/fixtures/fixture'
-import { gitTemporaryDirectory, withGitSession, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
+import { gitTemporaryDirectory, withGitSession, type GitResult, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import {
 	buildHandoffContext,
 	handoffContentReader,
@@ -295,15 +295,22 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 			}
 			try {
 				await options.gitLock.shared(projectId, () => withGitSession({ kind: 'none' }, async (session) => {
+					// git 只有乾淨地回答「沒有」（exit 1，沒有逾時）才算沒有；其他失敗不當成答案。
+					const saysNo = (result: Extract<GitResult, { ok: false }>) => result.exitCode === 1 && !result.timedOut
 					for (const [id, merged] of merges) {
-						if (await resolveCommit(session, clone, merged) === undefined) continue
+						if (!isCommitId(merged)) continue
+						const known = await session.run(['rev-parse', '--verify', '--quiet', '--end-of-options', `${merged}^{commit}`], { cwd: clone })
+						if (!known.ok) {
+							if (saysNo(known)) continue
+							throw unavailable(known.stderr.trim() || `git rev-parse exited with ${known.exitCode}`)
+						}
 						for (const commit of sourceCommits) {
 							const result = await session.run(['merge-base', '--is-ancestor', merged, commit], { cwd: clone })
 							if (result.ok) {
 								contained.add(id)
 								break
 							}
-							if (result.exitCode !== 1) throw unavailable(result.stderr.trim() || `git merge-base exited with ${result.exitCode}`)
+							if (!saysNo(result)) throw unavailable(result.stderr.trim() || `git merge-base exited with ${result.exitCode}`)
 						}
 					}
 				}, git))
