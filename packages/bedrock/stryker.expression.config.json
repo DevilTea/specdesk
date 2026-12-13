@@ -2,6 +2,8 @@
 	"$schema": "../node_modules/@stryker-mutator/core/schema/stryker-schema.json",
 	"mutate": [
 		"src/core/lattice.ts",
+		"src/core/linear-integer.ts",
+		"src/core/rational.ts",
 		"src/core/scalar.ts",
 		"src/core/unit.ts",
 		"src/expression/**/*.ts",

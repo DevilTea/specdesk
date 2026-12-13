@@ -53,6 +53,7 @@ async function main() {
 			.map(file => readFileSync(join(assets, file), 'utf8'))
 			.join('\n')
 		assert(code.includes('PROOF_UNSUPPORTED'))
+		assert(code.includes('PROOF_LIMIT'))
 		// expression 的使用端不會載入 lifecycle 和 decision 的程式。
 		assert(!code.includes('UNREACHABLE_SNAPSHOT'))
 		assert(!code.includes('VERIFICATION_LIMIT'))

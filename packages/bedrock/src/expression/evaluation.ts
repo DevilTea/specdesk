@@ -393,16 +393,3 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 		predicateResults[name] = item(() => predicateValue(name, state))
 	return { success: true, formulas: formulaResults, predicates: predicateResults, ...(request.comparisons ? { comparisons } : {}) }
 }
-
-/**
- * 證明：bedrock/expression 沒有接 solver，一律回報檢查沒有完成（D306 的第 4 層只限 solver 處理得了的片段，處理不了時回報
- * 未完成、不放寬）。能證明的部分交給 decision。
- */
-export function proveExpression(handle: ValidatedExpressionDefinition, predicate: string): { status: 'incomplete', diagnostics: readonly ExpressionDiagnostic[] } {
-	const compiled = getCompiled(handle)
-	if (!compiled)
-		return { status: 'incomplete', diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Proof requires a validated definition')] }
-	if (typeof predicate !== 'string' || !Object.hasOwn(compiled.definition.predicates ?? {}, predicate))
-		return { status: 'incomplete', diagnostics: [diagnostic('QUERY_INVALID', ['predicates', String(predicate)], `Unknown predicate ${JSON.stringify(predicate)}`)] }
-	return { status: 'incomplete', diagnostics: [diagnostic('PROOF_UNSUPPORTED', ['predicates', predicate], 'bedrock/expression has no solver; the property was not proven', 'incomplete')] }
-}

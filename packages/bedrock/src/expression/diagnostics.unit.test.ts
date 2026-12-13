@@ -1,7 +1,8 @@
 import type { ExpressionShapeKind } from './shape'
 import { describe, expect, it } from 'vitest'
 import { defineExpression, getExpressionComparisons, getExpressionDependencies } from './definition'
-import { evaluateExpression, proveExpression } from './evaluation'
+import { evaluateExpression } from './evaluation'
+import { proveExpression } from './proof'
 import { checkExpressionShape } from './shape'
 
 // 完整的 diagnostics（code、path、message）：呼叫端照 path 對回原始資料，照 message 顯示給人看，兩者都是契約的一部分。
@@ -577,11 +578,11 @@ describe('evaluation diagnostics', () => {
 		expect(evaluateExpression({ definition: failing } as never, {}))
 			.toEqual({ success: false, diagnostics: [{ code: 'DEFINITION_NOT_VALIDATED', severity: 'error', path: [], message: 'Evaluation requires a validated definition' }] })
 		expect(proveExpression({ definition: failing } as never, 'inNot'))
-			.toEqual({ status: 'incomplete', diagnostics: [{ code: 'DEFINITION_NOT_VALIDATED', severity: 'error', path: [], message: 'Proof requires a validated definition' }] })
+			.toEqual({ status: 'incomplete', reason: 'invalid', diagnostics: [{ code: 'DEFINITION_NOT_VALIDATED', severity: 'error', path: [], message: 'Proof requires a validated definition' }] })
 		expect(proveExpression(result.data, 'nope'))
-			.toEqual({ status: 'incomplete', diagnostics: [{ code: 'QUERY_INVALID', severity: 'error', path: ['predicates', 'nope'], message: 'Unknown predicate "nope"' }] })
+			.toEqual({ status: 'incomplete', reason: 'invalid', diagnostics: [{ code: 'QUERY_INVALID', severity: 'error', path: ['predicates', 'nope'], message: 'Unknown predicate "nope"' }] })
 		expect(proveExpression(result.data, 3 as never))
-			.toEqual({ status: 'incomplete', diagnostics: [{ code: 'QUERY_INVALID', severity: 'error', path: ['predicates', '3'], message: 'Unknown predicate 3' }] })
+			.toEqual({ status: 'incomplete', reason: 'invalid', diagnostics: [{ code: 'QUERY_INVALID', severity: 'error', path: ['predicates', '3'], message: 'Unknown predicate 3' }] })
 	})
 
 	it('compares with every operator on both sides of the boundary', () => {

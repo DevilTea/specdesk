@@ -1,0 +1,340 @@
+// 區間分析（D345 第 1 點）：從名詞的型別和範圍，對運算式做區間的抽象解釋，算出每個公式、Predicate 可能的值。
+// 分析是 sound 的：求值成功時的值一定在算出的值域裡；值域可能比實際的大，所以可能證不出，但不會證錯。
+// 端點是精確十進位，不經過 JS number。
+import type { Exact } from './arithmetic'
+import type { CompiledExpression } from './definition'
+import type { ExpressionComparisonOperator, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
+import { add, compare, divide, exact, multiply, rescale, subtract } from './arithmetic'
+
+/** 數值的值域：閉區間，沒有寫的一端是無界。 */
+export interface NumberRange {
+	readonly kind: 'number'
+	readonly lower?: Exact
+	readonly upper?: Exact
+}
+/** boolean 的值域：可能是 true、可能是 false。 */
+export interface TruthRange {
+	readonly kind: 'boolean'
+	readonly mayBeTrue: boolean
+	readonly mayBeFalse: boolean
+}
+/** enum 的值域：可能的值。 */
+export interface EnumRange {
+	readonly kind: 'enum'
+	readonly values: readonly string[]
+}
+export type ValueRange = NumberRange | TruthRange | EnumRange
+
+/** 一個運算式的分析結果：值域，以及求值會不會失敗（除以 0、引用的公式超出宣告的範圍）。 */
+interface Analyzed<T> {
+	readonly range: T
+	readonly mayFail: boolean
+}
+
+export interface FormulaRange {
+	/** 運算式本身的值域，還沒和宣告的範圍比。 */
+	readonly body: ValueRange
+	/** 引用這個公式時的值域。 */
+	readonly value: ValueRange
+	/** 運算式的值域整個落在宣告的範圍裡。 */
+	readonly within: boolean
+	/** 求這個公式可能失敗。 */
+	readonly mayFail: boolean
+}
+
+export interface RangeAnalysis {
+	readonly formulas: ReadonlyMap<string, FormulaRange>
+	readonly predicates: ReadonlyMap<string, Analyzed<TruthRange>>
+	/** 任意一個運算式的值域；在 `sum` 裡時要給 list 的欄位型別。 */
+	readonly node: (node: ExpressionNode, fields?: Fields) => ValueRange
+}
+
+/**
+ * 兩種算法只差在引用公式的地方：
+ * - `refined`：求值成功時的值域。公式求值成功時值一定在宣告的範圍裡，所以引用它的地方用「運算式的值域和宣告的範圍的交集」。
+ * - `raw`：不管求值成不成功，照運算式算出來的值域；引用公式的地方用運算式的值域。線性整數算術的編碼用它給輔助變數定界：
+ *   沒有被選到的 `if` 分支也會算，那裡引用的公式可能超出宣告的範圍。
+ */
+export type RangeMode = 'raw' | 'refined'
+
+type Fields = Readonly<Record<string, ExpressionScalarType>>
+/** 區間的端點：有限的值，或 -1（負無限大）、1（正無限大）。 */
+type End = Exact | -1 | 1
+
+const ZERO: Exact = { n: 0n, scale: 0 }
+const UNKNOWN: TruthRange = { kind: 'boolean', mayBeTrue: true, mayBeFalse: true }
+
+function lowerEnd(range: NumberRange): End {
+	return range.lower ?? -1
+}
+
+function upperEnd(range: NumberRange): End {
+	return range.upper ?? 1
+}
+
+function sign(end: End): -1 | 0 | 1 {
+	return typeof end === 'number' ? end : end.n < 0n ? -1 : end.n > 0n ? 1 : 0
+}
+
+function order(a: End, b: End): number {
+	if (typeof a === 'number')
+		return typeof b === 'number' ? a - b : a
+	return typeof b === 'number' ? -b : compare(a, b)
+}
+
+function least(ends: readonly End[]): End {
+	return ends.reduce((best, end) => order(end, best) < 0 ? end : best)
+}
+
+function greatest(ends: readonly End[]): End {
+	return ends.reduce((best, end) => order(end, best) > 0 ? end : best)
+}
+
+function between(lower: End, upper: End): NumberRange {
+	return { kind: 'number', ...(typeof lower === 'number' ? {} : { lower }), ...(typeof upper === 'number' ? {} : { upper }) }
+}
+
+/** 型別宣告的值域。 */
+export function typeRange(type: ExpressionScalarType): ValueRange {
+	switch (type.type) {
+		case 'boolean':
+			return UNKNOWN
+		case 'enum':
+			return { kind: 'enum', values: type.values }
+		default:
+			return { kind: 'number', ...(type.min === undefined ? {} : { lower: exact(type.min) }), ...(type.max === undefined ? {} : { upper: exact(type.max) }) }
+	}
+}
+
+/** 四個角的運算結果包住整個區間的結果：乘法對每一邊單調，除數不含 0 時除法也是，捨入是單調的。 */
+function corners(a: NumberRange, b: NumberRange, combine: (x: End, y: End) => End): NumberRange {
+	const ends = [lowerEnd(a), upperEnd(a)].flatMap(x => [lowerEnd(b), upperEnd(b)].map(y => combine(x, y)))
+	return between(least(ends), greatest(ends))
+}
+
+/** 0 乘無限大當成 0：另一邊是有限的 0 時乘積就是 0，其他的角會包住趨近的值。 */
+function multiplyEnds(x: End, y: End, finish: (value: Exact) => Exact): End {
+	if (typeof x !== 'number' && typeof y !== 'number')
+		return finish(multiply(x, y))
+	const direction = sign(x) * sign(y)
+	return direction === 0 ? ZERO : direction as -1 | 1
+}
+
+/** 除數不含 0。除以無限大當成 0：商趨近 0 但正負號不變，捨入之後不會越過 0。 */
+function divideEnds(x: End, y: End, finish: (a: Exact, b: Exact) => Exact): End {
+	if (typeof y === 'number')
+		return ZERO
+	return typeof x === 'number' ? (x * sign(y)) as -1 | 1 : finish(x, y)
+}
+
+function join(a: ValueRange, b: ValueRange): ValueRange {
+	if (a.kind === 'number')
+		return between(least([lowerEnd(a), lowerEnd(b as NumberRange)]), greatest([upperEnd(a), upperEnd(b as NumberRange)]))
+	if (a.kind === 'boolean')
+		return { kind: 'boolean', mayBeTrue: a.mayBeTrue || (b as TruthRange).mayBeTrue, mayBeFalse: a.mayBeFalse || (b as TruthRange).mayBeFalse }
+	return { kind: 'enum', values: [...new Set([...a.values, ...(b as EnumRange).values])] }
+}
+
+/** 兩個值域之間可能的大小關係；boolean 和 enum 只有相等、不相等，不相等算在 `less`。 */
+function relate(a: ValueRange, b: ValueRange): { less: boolean, equal: boolean, greater: boolean } {
+	if (a.kind === 'number') {
+		const other = b as NumberRange
+		return {
+			less: order(lowerEnd(a), upperEnd(other)) < 0,
+			equal: order(lowerEnd(a), upperEnd(other)) <= 0 && order(lowerEnd(other), upperEnd(a)) <= 0,
+			greater: order(upperEnd(a), lowerEnd(other)) > 0,
+		}
+	}
+	if (a.kind === 'boolean') {
+		const other = b as TruthRange
+		return {
+			less: (a.mayBeTrue && other.mayBeFalse) || (a.mayBeFalse && other.mayBeTrue),
+			equal: (a.mayBeTrue && other.mayBeTrue) || (a.mayBeFalse && other.mayBeFalse),
+			greater: false,
+		}
+	}
+	const values = (b as EnumRange).values
+	return {
+		less: a.values.some(x => values.some(y => x !== y)),
+		equal: a.values.some(x => values.includes(x)),
+		greater: false,
+	}
+}
+
+function compared(operator: ExpressionComparisonOperator, a: ValueRange, b: ValueRange): TruthRange {
+	const { less, equal, greater } = relate(a, b)
+	switch (operator) {
+		case 'eq':
+			return { kind: 'boolean', mayBeTrue: equal, mayBeFalse: less || greater }
+		case 'neq':
+			return { kind: 'boolean', mayBeTrue: less || greater, mayBeFalse: equal }
+		case 'lt':
+			return { kind: 'boolean', mayBeTrue: less, mayBeFalse: equal || greater }
+		case 'lte':
+			return { kind: 'boolean', mayBeTrue: less || equal, mayBeFalse: greater }
+		case 'gt':
+			return { kind: 'boolean', mayBeTrue: greater, mayBeFalse: less || equal }
+		case 'gte':
+			return { kind: 'boolean', mayBeTrue: greater || equal, mayBeFalse: less }
+	}
+}
+
+/** 算出每個公式、Predicate 的值域。照「被引用的先」的順序算，引用的地方直接查表，不沿著引用鏈遞迴。 */
+export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): RangeAnalysis {
+	const { definition } = compiled
+	const formulas = new Map<string, FormulaRange>()
+	const predicates = new Map<string, Analyzed<TruthRange>>()
+
+	function numbers(nodes: readonly ExpressionNode[], fields: Fields | undefined): { ranges: NumberRange[], mayFail: boolean } {
+		const analyzed = nodes.map(node => analyzeNode(node, fields))
+		return { ranges: analyzed.map(item => item.range as NumberRange), mayFail: analyzed.some(item => item.mayFail) }
+	}
+
+	function analyzeNode(node: ExpressionNode, fields: Fields | undefined): Analyzed<ValueRange> {
+		if ('literal' in node) {
+			const literal = node.literal
+			if (literal.type === 'boolean')
+				return { range: { kind: 'boolean', mayBeTrue: literal.value, mayBeFalse: !literal.value }, mayFail: false }
+			if (literal.type === 'enum')
+				return { range: { kind: 'enum', values: [literal.value] }, mayFail: false }
+			const value = exact(literal.value)
+			return { range: { kind: 'number', lower: value, upper: value }, mayFail: false }
+		}
+		if ('noun' in node)
+			return { range: typeRange(definition.nouns[node.noun]!.type as ExpressionScalarType), mayFail: false }
+		if ('formula' in node) {
+			const formula = formulas.get(node.formula)!
+			return { range: formula.value, mayFail: formula.mayFail }
+		}
+		if ('field' in node)
+			return { range: typeRange(fields![node.field]!), mayFail: false }
+		switch (node.op) {
+			case 'add':
+			case 'sub': {
+				const { ranges: [a, b], mayFail } = numbers(node.args, fields) as { ranges: [NumberRange, NumberRange], mayFail: boolean }
+				const [low, high] = node.op === 'add' ? [b.lower, b.upper] : [b.upper, b.lower]
+				const combine = node.op === 'add' ? add : subtract
+				return {
+					range: { kind: 'number', ...(a.lower && low ? { lower: combine(a.lower, low) } : {}), ...(a.upper && high ? { upper: combine(a.upper, high) } : {}) },
+					mayFail,
+				}
+			}
+			case 'mul': {
+				const { ranges: [a, b], mayFail } = numbers(node.args, fields) as { ranges: [NumberRange, NumberRange], mayFail: boolean }
+				const finish = (value: Exact): Exact => node.scale === undefined ? value : rescale(value, node.scale, node.rounding!)
+				return { range: corners(a, b, (x, y) => multiplyEnds(x, y, finish)), mayFail }
+			}
+			case 'div': {
+				const { ranges: [a, b], mayFail } = numbers(node.args, fields) as { ranges: [NumberRange, NumberRange], mayFail: boolean }
+				// 除數可能是 0：求值可能失敗；除數接近 0 時商沒有界。
+				if (sign(lowerEnd(b)) <= 0 && sign(upperEnd(b)) >= 0)
+					return { range: { kind: 'number' }, mayFail: true }
+				return { range: corners(a, b, (x, y) => divideEnds(x, y, (p, q) => divide(p, q, node.scale!, node.rounding!))), mayFail }
+			}
+			case 'round': {
+				const { range, mayFail } = analyzeNode(node.arg, fields) as Analyzed<NumberRange>
+				return {
+					range: { kind: 'number', ...(range.lower ? { lower: rescale(range.lower, node.scale, node.rounding) } : {}), ...(range.upper ? { upper: rescale(range.upper, node.scale, node.rounding) } : {}) },
+					mayFail,
+				}
+			}
+			case 'min':
+			case 'max': {
+				const { ranges, mayFail } = numbers(node.args, fields)
+				const pick = node.op === 'min' ? least : greatest
+				return { range: between(pick(ranges.map(lowerEnd)), pick(ranges.map(upperEnd))), mayFail }
+			}
+			case 'if': {
+				const condition = analyzePredicate(node.condition, fields)
+				// 條件一定成立或一定不成立時，另一支不會求值。
+				const taken = [...(condition.range.mayBeFalse ? [] : [node.then]), ...(condition.range.mayBeTrue ? [] : [node.else])]
+				const branches = (taken.length === 1 ? taken : [node.then, node.else]).map(branch => analyzeNode(branch, fields))
+				return { range: branches.map(branch => branch.range)
+					.reduce(join), mayFail: condition.mayFail || branches.some(branch => branch.mayFail) }
+			}
+			case 'sum': {
+				const list = definition.nouns[node.list]!.type as { fields: Fields, maxItems?: number }
+				const of = analyzeNode(node.of, list.fields) as Analyzed<NumberRange>
+				const where = node.where ? analyzePredicate(node.where, list.fields) : undefined
+				const count = list.maxItems
+				// 每一筆貢獻的是它的值或 0（被 `where` 篩掉、或沒有這一筆）；沒有筆數上限時，會變動的那一邊沒有界。
+				const side = (end: End, direction: -1 | 1): End => {
+					if (sign(end) !== direction || count === 0)
+						return ZERO
+					if (count === undefined || typeof end === 'number')
+						return direction
+					return { n: end.n * BigInt(count), scale: end.scale }
+				}
+				return { range: between(side(lowerEnd(of.range), -1), side(upperEnd(of.range), 1)), mayFail: of.mayFail || (where?.mayFail ?? false) }
+			}
+		}
+	}
+
+	function analyzePredicate(predicate: ExpressionPredicate, fields: Fields | undefined): Analyzed<TruthRange> {
+		if ('predicate' in predicate)
+			return predicates.get(predicate.predicate)!
+		switch (predicate.op) {
+			case 'all':
+			case 'any': {
+				// 求值會短路：`all` 碰到一定不成立的、`any` 碰到一定成立的就停，後面的不會求值。
+				const stops = (range: TruthRange): boolean => predicate.op === 'all' ? !range.mayBeTrue : !range.mayBeFalse
+				const args: Analyzed<TruthRange>[] = []
+				for (const arg of predicate.args) {
+					args.push(analyzePredicate(arg, fields))
+					if (stops(args.at(-1)!.range))
+						break
+				}
+				const every = (flag: 'mayBeTrue' | 'mayBeFalse'): boolean => args.every(arg => arg.range[flag])
+				const some = (flag: 'mayBeTrue' | 'mayBeFalse'): boolean => args.some(arg => arg.range[flag])
+				return {
+					range: predicate.op === 'all'
+						? { kind: 'boolean', mayBeTrue: every('mayBeTrue'), mayBeFalse: some('mayBeFalse') }
+						: { kind: 'boolean', mayBeTrue: some('mayBeTrue'), mayBeFalse: every('mayBeFalse') },
+					mayFail: args.some(arg => arg.mayFail),
+				}
+			}
+			case 'not': {
+				const { range, mayFail } = analyzePredicate(predicate.args[0], fields)
+				return { range: { kind: 'boolean', mayBeTrue: range.mayBeFalse, mayBeFalse: range.mayBeTrue }, mayFail }
+			}
+			case 'in': {
+				const left = analyzeNode(predicate.args[0], fields)
+				const options = predicate.args[1].map(option => analyzeNode(option, fields))
+				const matches = options.map(option => compared('eq', left.range, option.range))
+				return {
+					range: { kind: 'boolean', mayBeTrue: matches.some(match => match.mayBeTrue), mayBeFalse: matches.every(match => match.mayBeFalse) },
+					mayFail: left.mayFail || options.some(option => option.mayFail),
+				}
+			}
+			default: {
+				const a = analyzeNode(predicate.args[0], fields)
+				const b = analyzeNode(predicate.args[1], fields)
+				return { range: compared(predicate.op, a.range, b.range), mayFail: a.mayFail || b.mayFail }
+			}
+		}
+	}
+
+	for (const key of compiled.order) {
+		const [kind, name] = key.split(':') as ['formula' | 'predicate', string]
+		if (kind === 'predicate') {
+			predicates.set(name, analyzePredicate(definition.predicates![name]!.predicate, undefined))
+			continue
+		}
+		const formula = definition.formulas![name]!
+		const { range: body, mayFail } = analyzeNode(formula.expression, undefined)
+		let within = true
+		let value = body
+		if (body.kind === 'number') {
+			const declared = typeRange(formula.type as ExpressionScalarType) as NumberRange
+			within = order(lowerEnd(declared), lowerEnd(body)) <= 0 && order(upperEnd(body), upperEnd(declared)) <= 0
+			if (mode === 'refined') {
+				const lower = greatest([lowerEnd(body), lowerEnd(declared)])
+				const upper = least([upperEnd(body), upperEnd(declared)])
+				// 交集是空的：這個公式永遠求不出值，引用它的地方也是；值域給宣告的範圍。
+				value = order(lower, upper) > 0 ? declared : between(lower, upper)
+			}
+		}
+		formulas.set(name, { body, value, within, mayFail: mayFail || !within })
+	}
+	return { formulas, predicates, node: (node, fields) => analyzeNode(node, fields).range }
+}
