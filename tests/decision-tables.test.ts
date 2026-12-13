@@ -434,7 +434,8 @@ describe('the checker on bedrock (W-03e acceptance 3, 5; 11 §8, D235, D326)', (
 		expect(check.findings[1]!.message).toContain('closed, adminClosed give different outputs for role=admin, status=closed under the deny-overrides hit policy')
 		// 只有 deny 規則的表：everyone 被蓋過的組合沒有別的地方決定時，everyone 不會生效。
 		const overridden = await tableRule(engine, { key: 'onlyDeny', inputs: ['status'], outputs: [{ key: 'allowed', type: { type: 'boolean' } }], hitPolicy: 'deny-overrides', deny: { output: 'allowed', values: [false] }, rules: [{ key: 'everyone', when: { status: 'closed' }, then: { allowed: true } }, { key: 'closed', when: { status: 'closed' }, then: { allowed: false } }, { key: 'open', when: { status: 'open' }, then: { allowed: true } }] }, {}, [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F2', summary: 'S' } }])
-		expect((await checkRuleTable(engine, overridden)).findings.map(item => [item.code, item.path])).toEqual([['decision_table.ineffective_rule', '/decisionTable/rules/0']])
+		// 種類（D276）：first 以外的 hit policy 下不會生效的規則只是資訊。
+		expect((await checkRuleTable(engine, overridden)).findings.map(item => [item.code, item.path, item.kind])).toEqual([['decision_table.ineffective_rule', '/decisionTable/rules/0', 'information']])
 	})
 
 	it('is exact on the lattice and needs no bound: scale 0 lt 1000 and gte 1000 leave no gap, scale 2 lte 999 and gte 1000 do', async () => {

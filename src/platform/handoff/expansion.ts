@@ -161,7 +161,12 @@ class Expansion {
 		const features = all.filter(node => node.kind === 'feature').sort((a, b) => compareCodeUnits(a.id, b.id))
 		const ruleOrder = (ids: readonly ExpandedNode[]) => ids.map(node => ({ node, id: node.id, rank: this.#resources.get(node.id)?.data.rank })).sort(compareRules).map(item => item.node)
 		const ordered: ExpandedNode[] = []
-		const push = (node: ExpandedNode) => { if (!ordered.includes(node)) ordered.push(node) }
+		const placed = new Set<ExpandedNode>()
+		const push = (node: ExpandedNode) => {
+			if (placed.has(node)) return
+			placed.add(node)
+			ordered.push(node)
+		}
 		push(this.#nodes.get(scope.id)!)
 		for (const feature of features) {
 			push(feature)

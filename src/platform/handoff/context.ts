@@ -200,6 +200,28 @@ export function pinHandoffScope(input: Pick<HandoffInput, 'index' | 'policy' | '
 	return { expansion, pinned, contextId: handoffContextId(input.source, input.scope, pinned) }
 }
 
+// 同一個 tree 的索引是快取的（`buildDerivedIndex`），所以照索引記：分頁時每一頁都會重組整份交接，整個 Workspace 的驗證和覆蓋只算一次。
+function perIndex<T>(compute: (index: DerivedIndex) => Promise<T>): (index: DerivedIndex) => Promise<T> {
+	const cache = new WeakMap<DerivedIndex, Promise<T>>()
+	return (index) => {
+		const hit = cache.get(index)
+		if (hit) return hit
+		const pending = compute(index)
+		cache.set(index, pending)
+		// 失敗的不留著（下一次重算）。
+		pending.catch(() => {
+			if (cache.get(index) === pending) cache.delete(index)
+		})
+		return pending
+	}
+}
+
+const validationOf = perIndex(validateDerivedIndex)
+const coverageOf = {
+	gapsBlock: perIndex(index => computeCoverage(index, { gapsBlock: true })),
+	gapsAdvise: perIndex(index => computeCoverage(index, { gapsBlock: false })),
+}
+
 /** 組出整份 Implementation Context（項目只有摘要；內容用 {@link handoffItemContent} 另外讀）。範圍不對時丟出 `HandoffScopeError`。 */
 export async function buildHandoffContext(input: HandoffInput): Promise<HandoffContext> {
 	const { index, source } = input
@@ -224,7 +246,7 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 	for (const id of referencedRules) slots.push(dataOf(id).statement)
 	await display.load(slots)
 
-	const coverage = await computeCoverage(index, { gapsBlock: input.gapsBlock === true })
+	const coverage = await (input.gapsBlock === true ? coverageOf.gapsBlock : coverageOf.gapsAdvise)(index)
 	const rows = new Map(coverage.rows.map(row => [row.nodeId, row]))
 
 	const titleOf = (kind: string, id: string): string => {
@@ -286,7 +308,7 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 		source,
 		expansion,
 		pinned,
-		diagnostics: await validateDerivedIndex(index),
+		diagnostics: await validationOf(index),
 		coverage,
 		threads: await input.threads(handoffAnchorIds(pinned)),
 	})

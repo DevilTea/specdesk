@@ -213,8 +213,8 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 		fresh = await createG0Project(services, { adminAccountId: admin.id, prepare: workTree => writeFile(join(workTree, 'README.md'), '# spec\n') })
 		spec = await createG0Project(services, { adminAccountId: admin.id, prepare: async (workTree) => {
 			const engine = engineAt(workTree)
-			// dev 也是長期分支（D83）。
-			await createCurrentWorkspace(engine, { branches: { longLived: ['main', 'dev'], changeSetTargets: ['main', 'dev'], branchMerges: [], defaultTarget: 'main', archive: 'main' } })
+			// dev 也是長期分支，還有 `release/*` 這個樣式（D83）。
+			await createCurrentWorkspace(engine, { branches: { longLived: ['main', 'dev', 'release/*'], changeSetTargets: ['main', 'dev'], branchMerges: [], defaultTarget: 'main', archive: 'main' } })
 			const result = await write(engine, SEED)
 			ids = Object.fromEntries(Object.entries(result.aliases).map(([alias, id]) => [alias.slice(4), id]))
 		} })
@@ -396,6 +396,11 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 		// 歸檔的 commit 在 main 上，但和交接的內容無關：還是同一份。
 		expect(archived.pinned.gitCommit).not.toBe(before.pinned.gitCommit)
 		expect(archived.contextId).toBe(before.contextId)
+		// 留言串不綁分支（27 §1，D32）：在另一條長期分支（dev）的內容上開的，一樣算進 main 的交接。
+		const onDev = await openThread({ node: ids.r1 }, { branch: 'dev' }, '在 dev 上看到的問題')
+		expect(blockingOf(await onMainOf(ids.f!))).toEqual([['openBlockingThread', 'review.open_blocking_thread', ids.r1, onDev]])
+		expect((await call('POST', `/api/projects/${spec.slug}/review-threads/${onDev}/resolve`, adminHeaders, { at: { branch: 'dev' } })).status).toBe(200)
+		expect((await onMainOf(ids.f!)).readiness.blocking).toEqual([])
 		for (const id of [mine, other]) expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${id}/abandon`, adminHeaders)).status).toBe(200)
 	})
 
@@ -506,11 +511,20 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 			expect(await handoff({ scope: ids.f!, branch: 'main', changeSetId: 'x' })).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
 			expect(await tool(client, 'get_implementation_context', { scope: ids.f })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 			expect(await tool(client, 'get_implementation_context', {})).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			// tag 還不能當來源（D390）：`at` 沒有 tag 的寫法；把 tag 的名字寫在 `branch` 裡，它不是長期分支。
+			expect(await tool(client, 'get_implementation_context', { at: { tag: 'v1.0' }, scope: ids.f })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await handoff({ scope: ids.f!, tag: 'v1.0' })).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
 			expect(await tool(client, 'get_implementation_context', { uri: first(await onMainOf(ids.f!)).uri, scope: ids.f })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 			// 不是長期分支、不在遠端上、不是開啟中的變更集。
 			git(spec.remote.workTree, 'push', '-q', 'origin', 'main:feature/x')
 			await getServerRuntime().fetcher.fetchNow(spec.projectId)
 			await refused({ scope: ids.f!, branch: 'feature/x' }, { at: { branch: 'feature/x' }, scope: ids.f }, 404, 'handoff.source_not_found')
+			// 分支要是分支名稱本身：`release/1~1` 符合長期分支的樣式 `release/*`，但它是 git 的 revision 寫法（`release/1` 的前一個 commit）。
+			git(spec.remote.workTree, 'push', '-q', 'origin', 'main:release/1')
+			await getServerRuntime().fetcher.fetchNow(spec.projectId)
+			expect((await handoff({ scope: ids.f!, branch: 'release/1' })).body).toMatchObject({ contextId: expect.not.stringMatching(/^$/u), provenance: { approval: 'merged' }, pinned: { gitCommit: git(spec.remote.workTree, 'rev-parse', 'origin/main').trim() } })
+			for (const branch of ['release/1~1', 'release/1^', 'release/1@{0}', 'refs/heads/main', ' main', 'v1.0'])
+				await refused({ scope: ids.f!, branch }, { at: { branch }, scope: ids.f }, 404, 'handoff.source_not_found')
 			const abandoned = await openChangeSet('放棄的')
 			expect((await handoff({ scope: ids.f!, changeSetId: abandoned })).status).toBe(200)
 			expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${abandoned}/abandon`, adminHeaders)).status).toBe(200)

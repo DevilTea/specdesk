@@ -391,7 +391,8 @@ export function analysisFindings(compiled: CompiledDecisionTable, analysis: Deci
 	}
 	limited('unfinished', 'decision_table.unreachable_rule', analysis.unreachable ?? [], id => ({ path: rulePath(id), message: `The rule ${ruleKey.get(id) ?? id} matches no possible input (11 §8).` }))
 	if (analysis.status === 'complete') {
-		limited('unfinished', 'decision_table.ineffective_rule', analysis.ineffective!, id => ({ path: rulePath(id), message: `The rule ${ruleKey.get(id) ?? id} matches inputs but never decides the result under the ${table.hitPolicy} hit policy (11 §8).` }))
+		// D276：first 下不會生效的規則屬於未完成的「到不了的規則」；其他 hit policy 下只是提示。
+		limited(table.hitPolicy === 'first' ? 'unfinished' : 'information', 'decision_table.ineffective_rule', analysis.ineffective!, id => ({ path: rulePath(id), message: `The rule ${ruleKey.get(id) ?? id} matches inputs but never decides the result under the ${table.hitPolicy} hit policy (11 §8).` }))
 		// 表還有缺口或矛盾時，那些輸入兩邊都不算，guard 的結果還會變：算未完成；表已經完整、沒有矛盾，條件事件還是永遠（不）發生，才是已知矛盾。
 		const guardKind: DiagnosticKind = analysis.gaps!.length === 0 && analysis.contradictions!.length === 0 ? 'knownContradiction' : 'unfinished'
 		for (const guard of analysis.guards!) {

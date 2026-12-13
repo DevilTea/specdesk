@@ -128,15 +128,16 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	const danglingLinks: HandoffDanglingLink[] = []
 	const validation: HandoffValidationFinding[] = []
 	const seen = new Set<string>()
-	const once = (kind: string, code: string, node: string, path: string, target: string | undefined) => {
-		const key = JSON.stringify([kind, code, node, path, target ?? null])
+	// 只合併完全一樣的（同一筆診斷從兩條路進來）：同一個位置上的兩筆不同發現（一張表的兩個缺口）訊息不同，各算一筆。
+	const once = (kind: string, code: string, node: string, path: string, target: string | undefined, message: string) => {
+		const key = JSON.stringify([kind, code, node, path, target ?? null, message])
 		if (seen.has(key)) return false
 		seen.add(key)
 		return true
 	}
 	const classify = (kind: string | undefined, entry: Omit<ReadinessEntry, 'kind'>) => {
 		if (kind !== 'knownContradiction' && kind !== 'unfinished' && kind !== 'checkIncomplete') return
-		if (!once(kind, entry.finding.code, entry.finding.node, entry.finding.path, entry.target)) return
+		if (!once(kind, entry.finding.code, entry.finding.node, entry.finding.path, entry.target, entry.message)) return
 		;(kind === 'knownContradiction' ? blocking : advisory).push({ kind, ...entry })
 	}
 
@@ -145,7 +146,7 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 		const finding = { code: diagnostic.code, node: diagnostic.node, path: diagnostic.path }
 		const target = diagnostic.target === undefined ? {} : { target: diagnostic.target }
 		if (DANGLING_LINK_CODES.has(diagnostic.code) && diagnostic.level !== 'advisory') {
-			if (!once('danglingLink', diagnostic.code, diagnostic.node, diagnostic.path, diagnostic.target)) continue
+			if (!once('danglingLink', diagnostic.code, diagnostic.node, diagnostic.path, diagnostic.target, diagnostic.message)) continue
 			blocking.push({ kind: 'danglingLink', finding, message: diagnostic.message, ...target })
 			danglingLinks.push({ ...finding, ...target, message: diagnostic.message })
 			continue
@@ -158,7 +159,7 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	}
 
 	for (const gap of input.coverage.gaps) {
-		if (!inScope.has(gap.nodeId) || !once('coverageGap', gap.code, gap.nodeId, '/', undefined)) continue
+		if (!inScope.has(gap.nodeId) || !once('coverageGap', gap.code, gap.nodeId, '/', undefined, gap.message)) continue
 		;(gap.blocking ? blocking : advisory).push({ kind: 'coverageGap', finding: { code: gap.code, node: gap.nodeId, path: '/' }, message: gap.message })
 	}
 	for (const finding of input.coverage.findings) {
@@ -183,13 +184,13 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 		}
 	}
 
-	const order = (a: ReadinessEntry, b: ReadinessEntry) => compareCodeUnits(a.finding.node, b.finding.node) || compareCodeUnits(a.finding.path, b.finding.path) || compareCodeUnits(a.finding.code, b.finding.code) || compareCodeUnits(a.thread ?? '', b.thread ?? '')
+	const order = (a: ReadinessEntry, b: ReadinessEntry) => compareCodeUnits(a.finding.node, b.finding.node) || compareCodeUnits(a.finding.path, b.finding.path) || compareCodeUnits(a.finding.code, b.finding.code) || compareCodeUnits(a.thread ?? '', b.thread ?? '') || compareCodeUnits(a.message, b.message)
 	return Object.freeze({
 		readiness: Object.freeze({ blocking: Object.freeze(blocking.sort(order)), advisory: Object.freeze(advisory.sort(order)) }),
 		unresolved: Object.freeze({
 			openThreads: Object.freeze(openThreads),
-			danglingLinks: Object.freeze(danglingLinks.sort((a, b) => compareCodeUnits(a.node, b.node) || compareCodeUnits(a.path, b.path) || compareCodeUnits(a.code, b.code))),
-			validation: Object.freeze(validation.sort((a, b) => compareCodeUnits(a.node, b.node) || compareCodeUnits(a.path, b.path) || compareCodeUnits(a.code, b.code))),
+			danglingLinks: Object.freeze(danglingLinks.sort((a, b) => compareCodeUnits(a.node, b.node) || compareCodeUnits(a.path, b.path) || compareCodeUnits(a.code, b.code) || compareCodeUnits(a.message, b.message))),
+			validation: Object.freeze(validation.sort((a, b) => compareCodeUnits(a.node, b.node) || compareCodeUnits(a.path, b.path) || compareCodeUnits(a.code, b.code) || compareCodeUnits(a.message, b.message))),
 		}),
 		decisions: Object.freeze(decisions),
 	})

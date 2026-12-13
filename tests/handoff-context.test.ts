@@ -12,7 +12,7 @@ import { clearSnapshotDigestCache } from '../src/platform/derived-index/snapshot
 import { buildHandoffContext, DEFAULT_HANDOFF_LIMIT, HANDOFF_AUTHORITY_STATEMENT, handoffItemContent, HandoffRequestError, handoffUri, MAX_HANDOFF_LIMIT, pageHandoffItems, parseHandoffUri, pinHandoffScope, type HandoffContext, type HandoffItem } from '../src/platform/handoff/context'
 import { expandHandoffScope, HandoffScopeError } from '../src/platform/handoff/expansion'
 import { compareHandoffPins, handoffContextId, hasPinChanges, type HandoffSource } from '../src/platform/handoff/pinned'
-import { handoffAnchorIds, type HandoffThread, type ReadinessEntry } from '../src/platform/handoff/readiness'
+import { computeHandoffReadiness, handoffAnchorIds, type HandoffThread, type ReadinessEntry } from '../src/platform/handoff/readiness'
 import { pinDigests } from '../src/platform/impact/semantic-diff'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { clearCoverageCaches } from '../src/platform/semantic/coverage'
@@ -441,6 +441,55 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 		])
 	})
 
+	it('lists every finding, also when several of one kind share a place: two gaps and two contradictions of one table', async () => {
+		const workspace = await doorWorkspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:grade', data: { key: 'grade', title: '等級', definition: '使用者的等級。', type: { type: 'enum', values: ['admin', 'guest', 'member'] } } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:status', data: { key: 'status', title: '門的狀態', definition: '門現在的狀態。', type: { type: 'enum', values: ['open', 'closed', 'locked'] } } },
+			// wide 和 closedNo、wide 和 lockedNo 各矛盾一次（都記在 wide 那一列）；guest 在 closed、locked 和 member 的全部沒有答案（兩個方塊）。
+			rule('tmp:many', 'tmp:f', '依等級和門的狀態決定。', { decisionTable: {
+				key: 'byGrade',
+				inputs: ['grade', 'status'],
+				outputs: [{ key: 'allowed', type: { type: 'enum', values: ['yes', 'no'] } }],
+				hitPolicy: 'unique',
+				rules: [
+					{ key: 'wide', when: { grade: 'admin' }, then: { allowed: 'yes' } },
+					{ key: 'closedNo', when: { grade: 'admin', status: 'closed' }, then: { allowed: 'no' } },
+					{ key: 'lockedNo', when: { grade: 'admin', status: 'locked' }, then: { allowed: 'no' } },
+					{ key: 'guestOpen', when: { grade: 'guest', status: 'open' }, then: { allowed: 'yes' } },
+				],
+			} }),
+		])
+		const name = namer(workspace.ids)
+		const built = await context(workspace, workspace.ids.f!)
+		const ofTable = (entries: readonly ReadinessEntry[]) => entries.filter(entry => entry.finding.node === workspace.ids.many && entry.kind !== 'coverageGap')
+		expect(brief(ofTable(built.readiness.blocking), name)).toEqual([
+			['knownContradiction', 'decision_table.contradiction', 'many', '/decisionTable/rules/0'],
+			['knownContradiction', 'decision_table.contradiction', 'many', '/decisionTable/rules/0'],
+		])
+		expect(brief(ofTable(built.readiness.advisory), name)).toEqual([
+			['unfinished', 'decision_table.gap', 'many', '/decisionTable/rules'],
+			['unfinished', 'decision_table.gap', 'many', '/decisionTable/rules'],
+		])
+		// 同一個位置上的幾筆依訊息排，順序固定。
+		const messages = [...ofTable(built.readiness.blocking), ...ofTable(built.readiness.advisory)].map(entry => entry.message)
+		expect(new Set(messages).size).toBe(4)
+		expect(messages).toEqual([...messages.slice(0, 2).sort(), ...messages.slice(2).sort()])
+	})
+
+	it('counts a rule that never takes effect as unfinished under first, and only as information under the other hit policies (D276)', async () => {
+		const workspace = await doorWorkspace([
+			rule('tmp:first', 'tmp:f', '先符合的先算。', { decisionTable: roleTable('firstMatch', [ADMIN, GUEST, { key: 'adminAgain', when: { role: 'admin' }, then: { allowed: 'no' } }], { hitPolicy: 'first' }) }),
+			// 訪客的兩條規則裡 deny 的那條蓋過 guestYes：guestYes 不會生效，表沒有缺口也沒有矛盾。
+			rule('tmp:deny', 'tmp:f', '拒絕的優先。', { decisionTable: roleTable('denyFirst', [ADMIN, GUEST, { key: 'guestYes', when: { role: 'guest' }, then: { allowed: 'yes' } }], { hitPolicy: 'deny-overrides', deny: { output: 'allowed', values: ['no'] } }) }),
+		])
+		const { ids } = workspace
+		const name = namer(ids)
+		const built = await context(workspace, ids.f!)
+		const ofTables = (entries: readonly ReadinessEntry[]) => entries.filter(entry => (entry.finding.node === ids.first || entry.finding.node === ids.deny) && entry.kind !== 'coverageGap')
+		expect(ofTables(built.readiness.blocking)).toEqual([])
+		expect(brief(ofTables(built.readiness.advisory), name)).toEqual([['unfinished', 'decision_table.ineffective_rule', 'first', '/decisionTable/rules/2']])
+	})
+
 	it('blocks on a dangling link in scope and lists it under unresolved (01 §3, D58)', async () => {
 		const workspace = await doorWorkspace()
 		const { engine, ids } = workspace
@@ -452,6 +501,24 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 		expect(built.unresolved.danglingLinks).toEqual([{ code: 'validation.target_deleted', node: ids.s4, path: built.readiness.blocking[0]!.finding.path, target: ids.x1, message: built.readiness.blocking[0]!.message }])
 		// 已刪除的目標不再列成參照。
 		expect(built.references.some(reference => reference.ref === ids.x1)).toBe(false)
+	})
+
+	it('blocks on a target that does not exist at all, and lists a table check that ran out of budget only under advisory (D110, D276)', async () => {
+		// 這兩種診斷在測試的 Workspace 裡做不出來（目標不存在是資料損壞，表要大到超過預算），直接給 readiness 驗證的結果。
+		const workspace = await doorWorkspace()
+		const { ids } = workspace
+		const { expansion, pinned } = await pins(workspace, ids.f!)
+		const missing = '01936b3e-7d2a-7c4e-8f00-0000000000ff'
+		const diagnostics = [
+			{ level: 'error' as const, code: 'validation.target_missing', path: '/demonstrates/0', message: 'The target does not exist.', node: ids.s1!, target: missing },
+			{ level: 'advisory' as const, kind: 'checkIncomplete' as const, code: 'decision_table.check_incomplete', path: '/decisionTable', message: 'The analysis ran out of budget.', node: ids.r2! },
+			// 範圍外的節點（c3）上的不算。
+			{ level: 'error' as const, code: 'validation.target_missing', path: '/constrains/0', message: 'The target does not exist.', node: ids.c3!, target: missing },
+		]
+		const result = computeHandoffReadiness({ source: MAIN, expansion, pinned, diagnostics, coverage: { gaps: [], findings: [] }, threads: [] })
+		expect(result.readiness.blocking).toEqual([{ kind: 'danglingLink', finding: { code: 'validation.target_missing', node: ids.s1, path: '/demonstrates/0' }, message: 'The target does not exist.', target: missing }])
+		expect(result.unresolved.danglingLinks).toEqual([{ code: 'validation.target_missing', node: ids.s1, path: '/demonstrates/0', target: missing, message: 'The target does not exist.' }])
+		expect(result.readiness.advisory).toEqual([{ kind: 'checkIncomplete', finding: { code: 'decision_table.check_incomplete', node: ids.r2, path: '/decisionTable' }, message: 'The analysis ran out of budget.' }])
 	})
 
 	it('counts open review threads anchored on what it pins: blocking ones block, the rest are only listed (27 §3, D126, D387)', async () => {
@@ -513,7 +580,7 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 		expect(built.unresolved.openThreads).toEqual([])
 	})
 
-	it('lists a coverage gap under advisory by default, and under blocking when the Workspace says gaps block G2 (D90, D264)', async () => {
+	it('lists a coverage gap under advisory by default, and under blocking when the caller says gaps block (D90, D264)', async () => {
 		const workspace = await doorWorkspace()
 		const { ids } = workspace
 		const name = namer(ids)

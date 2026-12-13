@@ -29,7 +29,7 @@ import type { ImpactPolicy } from '../../platform/impact/semantic-diff'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
 import { projectRefusal, ProjectStateError } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
-import type { ProjectRepositoryStore } from '../../platform/repositories/store'
+import { normalizeBranchName, RepositoryError, type ProjectRepositoryStore } from '../../platform/repositories/store'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
 import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
@@ -171,6 +171,16 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		return branch !== undefined ? { branch: branch as string } : { changeSetId: changeSetId as string }
 	}
 
+	function isPlainBranchName(branch: string): boolean {
+		try {
+			return normalizeBranchName(branch) === branch
+		}
+		catch (error) {
+			if (error instanceof RepositoryError) return false
+			throw error
+		}
+	}
+
 	function previousCommitOf(value: string | undefined): string | undefined {
 		if (value === undefined) return undefined
 		if (!isCommitId(value)) throw invalid('gitCommit is pinned.gitCommit of the context you read before: a full commit ID.')
@@ -201,7 +211,8 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		else {
 			const branch = source.branch
 			const longLived = await options.workspaceSettings().longLivedBranches(projectId)
-			if (!matchesAnyBranchPattern(longLived, branch))
+			// 分支要是一個分支名稱本身：`release/1~1` 符合 `release/*`，交給 git 卻會解析成另一個 commit。
+			if (!isPlainBranchName(branch) || !matchesAnyBranchPattern(longLived, branch))
 				throw new HandoffRequestError('handoff.source_not_found', `${branch} is not a long-lived branch (${longLived.join(', ')}; D83, D84); a handoff reads a long-lived branch, or previews an open change set with at: { changeSetId }.`)
 			commitOf = async (session) => {
 				const found = await resolveCommit(session, clone, `refs/remotes/origin/${branch}`)
