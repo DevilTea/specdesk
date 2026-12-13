@@ -2,7 +2,7 @@ import type { Interval } from '../core/lattice'
 import type { SourcePath } from '../core/types'
 import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
-import type { ExpressionComparisonRecord, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionItemResult, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionScalarType } from './types'
+import type { ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionScalarType } from './types'
 import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
@@ -129,7 +129,16 @@ interface Evaluator {
 	readonly predicates: Map<string, boolean | Failure>
 	/** 有要求時記下算到的每個比較。 */
 	readonly comparisons?: ExpressionComparisonRecord[]
+	/** 有要求時記下走到的每個 `if` 分支；key 是位置加分支，同一個分支只記一次。 */
+	readonly branches?: Map<string, ExpressionBranchRecord>
+	/** 性質的 `holds`：`run: "followUp"` 的引用讀這一份（第二組輸入）。 */
+	readonly followUp?: Evaluator
 	work: number
+}
+
+/** 引用讀哪一組輸入。型別檢查保證有 `run` 的地方一定有第二組輸入。 */
+function runOf(node: { readonly run?: 'followUp' }, state: Evaluator): Evaluator {
+	return node.run ? state.followUp! : state
 }
 
 function tick(state: Evaluator, path: SourcePath, cost = 1): void {
@@ -166,9 +175,9 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 		}
 	}
 	if ('noun' in node)
-		return state.inputs.get(node.noun) as Value
+		return runOf(node, state).inputs.get(node.noun) as Value
 	if ('formula' in node)
-		return formulaValue(node.formula, state)
+		return formulaValue(node.formula, runOf(node, state))
 	if ('field' in node)
 		return item!.values[node.field]!
 	switch (node.op) {
@@ -210,10 +219,12 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			}
 			return best!
 		}
-		case 'if':
-			return evaluatePredicate(node.condition, [...path, 'condition'], state, item)
-				? evaluateNode(node.then, [...path, 'then'], state, item)
-				: evaluateNode(node.else, [...path, 'else'], state, item)
+		case 'if': {
+			const branch = evaluatePredicate(node.condition, [...path, 'condition'], state, item) ? 'then' : 'else'
+			if (state.branches && !state.branches.has(`${JSON.stringify(path)}${branch}`))
+				state.branches.set(`${JSON.stringify(path)}${branch}`, { path, branch })
+			return evaluateNode(node[branch], [...path, branch], state, item)
+		}
 		case 'sum': {
 			const items = state.inputs.get(node.list) as readonly Item[]
 			let total: Extract<Value, { kind: 'number' }> | undefined
@@ -238,7 +249,7 @@ function equal(a: Value, b: Value): boolean {
 function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, state: Evaluator, item?: Item): boolean {
 	tick(state, path)
 	if ('predicate' in predicate)
-		return predicateValue(predicate.predicate, state)
+		return predicateValue(predicate.predicate, runOf(predicate, state))
 	switch (predicate.op) {
 		case 'all':
 			return predicate.args.every((arg, index) => evaluatePredicate(arg, [...path, 'args', index], state, item))
@@ -366,7 +377,8 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 	if (!(read instanceof Map))
 		return { success: false, diagnostics: read as readonly ExpressionDiagnostic[] }
 	const comparisons: ExpressionComparisonRecord[] = []
-	const state: Evaluator = { compiled, inputs: read, formulas: new Map(), predicates: new Map(), work: 0, ...(request.comparisons ? { comparisons } : {}) }
+	const branches = new Map<string, ExpressionBranchRecord>()
+	const state: Evaluator = { compiled, inputs: read, formulas: new Map(), predicates: new Map(), work: 0, ...(request.comparisons ? { comparisons } : {}), ...(request.branches ? { branches } : {}) }
 	// 先照「被引用的先」的順序算好要用到的公式和 Predicate，之後的引用都是快取，遞迴不會沿著引用鏈變深。
 	const pending = new Set<string>()
 	for (const name of formulas) {
@@ -391,5 +403,79 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 	const predicateResults: Record<string, ExpressionItemResult<boolean>> = Object.create(null)
 	for (const name of predicates)
 		predicateResults[name] = item(() => predicateValue(name, state))
-	return { success: true, formulas: formulaResults, predicates: predicateResults, ...(request.comparisons ? { comparisons } : {}) }
+	return { success: true, formulas: formulaResults, predicates: predicateResults, ...(request.comparisons ? { comparisons } : {}), ...(request.branches ? { branches: [...branches.values()] } : {}) }
+}
+
+/** 值放不放得進這個型別的範圍；型別檢查已經保證種類、幣別和小數位數，所以只剩範圍要看。 */
+function withinType(value: Value, type: ExpressionScalarType): boolean {
+	return value.kind !== 'number' || type.type === 'boolean' || type.type === 'enum' || intervalContains(rangeOf(type), plain(value.value))
+}
+
+function shownInput(value: Value | readonly Item[]): ExpressionInputValue {
+	if (Array.isArray(value)) {
+		return (value as readonly Item[]).map(entry => Object.fromEntries(Object.entries(entry.values)
+			.map(([field, item]) => [field, shown(item)])))
+	}
+	return shown(value as Value)
+}
+
+/**
+ * 對一組來源輸入求一個性質（D361）：先求前提，再照 `followUp` 算出第二組輸入（沒列的名詞照抄），最後求 `holds`；
+ * `run: "followUp"` 的引用在第二組輸入上另外求值。第二組輸入超出名詞的範圍時是 `discarded`。輸入要寫性質用到的名詞。
+ */
+export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition, property: string, inputs: unknown): ExpressionPropertyEvaluation {
+	const compiled = getCompiled(handle)
+	if (!compiled)
+		return { success: false, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Evaluation requires a validated definition')] }
+	const needed = typeof property === 'string' ? compiled.properties.get(property) : undefined
+	if (!needed)
+		return { success: false, diagnostics: [diagnostic('QUERY_INVALID', ['properties', String(property)], `Unknown property ${JSON.stringify(property)}`)] }
+	const read = readInputs(compiled, inputs, new Set(needed))
+	if (!(read instanceof Map))
+		return { success: false, diagnostics: read as readonly ExpressionDiagnostic[] }
+	const { assume, followUp, holds } = compiled.definition.properties![property]!
+	const path: SourcePath = ['properties', property]
+	const source: Evaluator = { compiled, inputs: read, formulas: new Map(), predicates: new Map(), work: 0 }
+	let second: Map<string, Value | readonly Item[]> | undefined
+	const shownFollowUp = (): { followUp?: ExpressionInputs } => second ? { followUp: Object.fromEntries([...second].map(([name, value]) => [name, shownInput(value)])) } : {}
+	try {
+		if (assume && !evaluatePredicate(assume as ExpressionPredicate, [...path, 'assume'], source))
+			return { success: true, outcome: 'unmet' }
+		if (!followUp)
+			return { success: true, outcome: evaluatePredicate(holds as ExpressionPredicate, [...path, 'holds'], source) ? 'holds' : 'violated' }
+		const next = new Map(read)
+		const outside = (at: SourcePath): ExpressionPropertyEvaluation => ({ success: true, outcome: 'discarded', diagnostic: diagnostic('INPUT_OUT_OF_RANGE', at, 'The follow-up value is outside the range of its type') })
+		for (const [noun, entry] of Object.entries(followUp)) {
+			const at: SourcePath = [...path, 'followUp', noun]
+			const type = compiled.definition.nouns[noun]!.type
+			if (type.type !== 'list') {
+				const value = evaluateNode(entry as ExpressionNode, at, source)
+				if (!withinType(value, type as ExpressionScalarType))
+					return outside(at)
+				next.set(noun, value)
+				continue
+			}
+			const set = Object.entries((entry as { set: Readonly<Record<string, ExpressionNode>> }).set)
+			const items: Item[] = []
+			for (const item of read.get(noun) as readonly Item[]) {
+				const values = { ...item.values }
+				for (const [field, expression] of set) {
+					const value = evaluateNode(expression, [...at, 'set', field], source, item)
+					if (!withinType(value, type.fields[field] as ExpressionScalarType))
+						return outside([...at, item.index, field])
+					values[field] = value
+				}
+				items.push({ values, index: item.index })
+			}
+			next.set(noun, items)
+		}
+		second = next
+		const state: Evaluator = { ...source, followUp: { compiled, inputs: next, formulas: new Map(), predicates: new Map(), work: 0 } }
+		return { success: true, outcome: evaluatePredicate(holds as ExpressionPredicate, [...path, 'holds'], state) ? 'holds' : 'violated', ...shownFollowUp() }
+	}
+	catch (error) {
+		if (error instanceof Failure)
+			return { success: true, outcome: 'failed', diagnostic: error.diagnostic, ...shownFollowUp() }
+		throw error
+	}
 }

@@ -1,21 +1,20 @@
 export { canonicalDecimal as canonicalExpressionDecimal } from '../core/lattice'
-// bedrock/expression：有型別的名詞、Formula 和 Predicate（D306、D307、D310）。實驗性 API，wire format 見
-// docs/expression/wire-format.md。
+// bedrock/expression：有型別的名詞、Formula 和 Predicate（D306、D307、D310）。wire format 見 docs/expression/wire-format.md。
 export type { UnitParseResult as ExpressionUnitParseResult } from '../core/unit'
 export { formatUnit as formatExpressionUnit, parseUnit as normalizeExpressionUnit } from '../core/unit'
 export type { DefineExpressionResult, ValidatedExpressionDefinition } from './definition'
 export { defineExpression, getExpressionComparisons, getExpressionDependencies } from './definition'
-export { evaluateExpression } from './evaluation'
+export { evaluateExpression, evaluateExpressionProperty } from './evaluation'
 export type { ExpressionClaim, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, ExpressionProofResult, ExpressionRangesResult, ExpressionValueRange } from './proof'
 export { analyzeExpressionRanges, DEFAULT_EXPRESSION_PROOF_LIMITS, proveExpression } from './proof'
 export type { ExpressionJsonSchema, ExpressionValueSchemaResult } from './schema'
 export { expressionValueSchema } from './schema'
 export type { ExpressionShapeKind, ExpressionShapeResult } from './shape'
 export { checkExpressionShape, DEFAULT_EXPRESSION_LIMITS } from './shape'
-export type { DeepReadonly, ExpressionComparisonOperator, ExpressionComparisonRecord, ExpressionComparisonSite, ExpressionDefinition, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionDiagnosticCode, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFormula, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionLimits, ExpressionLiteral, ExpressionNode, ExpressionNoun, ExpressionNumericRefinement, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionRoundingMode, ExpressionScalarType, ExpressionUnit, ExpressionValueType, SourcePath } from './types'
+export type { DeepReadonly, ExpressionBranchRecord, ExpressionComparisonOperator, ExpressionComparisonRecord, ExpressionComparisonSite, ExpressionDefinition, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionDiagnosticCode, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFormula, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionLimits, ExpressionListMap, ExpressionLiteral, ExpressionNode, ExpressionNoun, ExpressionNumericRefinement, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionPropertyEvaluation, ExpressionRoundingMode, ExpressionRun, ExpressionScalarType, ExpressionUnit, ExpressionValueType, SourcePath } from './types'
 
 /**
  * wire format 的版本（D366）：`defineExpression` 接受的定義格式。格式改變時版本加一；呼叫端的編譯器以這個版本為目標，
  * 物件本身不帶版本。
  */
-export const EXPRESSION_FORMAT_VERSION = 1
+export const EXPRESSION_FORMAT_VERSION = 2

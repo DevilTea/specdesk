@@ -1,6 +1,6 @@
 # Expression（`bedrock/expression`）
 
-> **實驗性 API。** 形狀還會調整；定義的格式見 [wire-format.md](wire-format.md)（格式版本 1）。
+> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 2）。
 
 有型別的名詞、公式（Formula）和判斷（Predicate）共用同一套 Expression（D306、D307）：Predicate 是回傳 Boolean 的 Expression，公式只定義一次，其他地方用名稱引用。數值是精確十進位，不經過 JS `number`；十進位、純量型別、格點和單位的規則和 `bedrock/decision` 共用套件內部的 `src/core`。
 
@@ -35,6 +35,7 @@ const checked = defineExpression({
 - **捨入方式**：`half-up`、`half-even`、`down`、`up`、`floor`、`ceiling`。
 - **Predicate**：和 `bedrock/decision` 的 Predicate 同一種形狀（`eq`、`neq`、`gt`、`gte`、`lt`、`lte`、`in`、`all`、`any`、`not`），運算元是 Expression；另外可以用 `{ predicate: <名稱> }` 引用別的 Predicate。
 - **名稱**：名詞、公式和 Predicate 共用同一個 namespace，都是 camelCase。
+- **性質**：`properties` 裡是要對所有輸入成立的主張，見「性質」。
 
 ## 寫入時的檢查
 
@@ -79,6 +80,33 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 ## 依賴圖
 
 `getExpressionDependencies(handle)` 回傳每個公式和 Predicate 直接、遞移依賴的名詞、公式和 Predicate，以及 `dependents`：每個名稱被哪些公式和 Predicate 遞移依賴（給 Impact 用）。
+
+## 性質
+
+性質是寫在定義裡、要對所有輸入成立的主張（`properties`，格式見 [wire-format.md](wire-format.md#性質)）。它可以比較同一份定義的兩次求值：`followUp` 說第二組輸入怎麼由第一組算出來，`holds` 裡加了 `run: 'followUp'` 的引用讀第二組的結果。
+
+```ts
+const moreCouponNeverRaisesTotal = {
+	followUp: { coupon: { op: 'add', args: [{ noun: 'coupon' }, money('1')] } },
+	holds: { op: 'lte', args: [{ formula: 'total', run: 'followUp' }, { formula: 'total' }] },
+}
+const moreQuantityNeverLowersSubtotal = {
+	followUp: { items: { op: 'map', set: { quantity: { op: 'add', args: [{ field: 'quantity' }, { literal: { type: 'integer', value: '1' } }] } } } },
+	holds: { op: 'gte', args: [{ formula: 'subtotal', run: 'followUp' }, { formula: 'subtotal' }] },
+}
+```
+
+`evaluateExpressionProperty(handle, property, inputs)` 拿一組輸入算一個性質。輸入只需要性質用到的名詞；多給的名詞照樣檢查。結果的 `outcome`：
+
+| `outcome` | 意思 |
+|---|---|
+| `holds` | `holds` 是 true |
+| `violated` | `holds` 是 false，這組輸入是反例 |
+| `unmet` | `assume` 是 false，這組輸入不在性質的範圍裡 |
+| `discarded` | `followUp` 算出來的值超出名詞或欄位的範圍，這組輸入不算數。`diagnostic` 是 `INPUT_OUT_OF_RANGE`，`path` 指到 `followUp` 的那一項（list 另外帶明細的索引和欄位） |
+| `failed` | `assume`、`followUp` 或 `holds` 求值失敗（`DIVISION_BY_ZERO`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）。`diagnostic` 是那個失敗 |
+
+性質有 `followUp` 而且第二組輸入算得出來時，結果另外帶 `followUp`：第二組輸入，寫法和輸入相同，數值寫成宣告的 scale。上面第一個性質在小計 1000、`coupon` 是 0 時是 `violated`：折價券變成 1 之後折扣後是 999，運費從 0 變成 80，總額從 1000 變成 1079。輸入本身有錯、handle 沒有驗證過或性質不存在（`QUERY_INVALID`）時是 `success: false`。
 
 ## 證明
 
@@ -135,7 +163,7 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 ## 格式版本
 
-`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 1。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
+`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 2。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
 
 ## 上限
 

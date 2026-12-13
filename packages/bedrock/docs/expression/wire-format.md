@@ -1,6 +1,6 @@
 # Expression 的 wire format
 
-> **格式版本 1**（`EXPRESSION_FORMAT_VERSION`）。實驗性：轉正之前形狀還會調整，每次調整都會改這份文件；形狀改變時版本號加一（只收緊檢查時版本不變）。
+> **格式版本 2**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 1 的定義在版本 2 意思不變。
 
 `defineExpression` 接受的定義是純 JSON 資料。呼叫端的編譯器以這個版本為目標，物件本身不帶版本號；形狀改變時版本號加一。
 
@@ -10,11 +10,13 @@
 {
   "nouns": { "<名稱>": { "type": <型別>, "description": "選填" } },
   "formulas": { "<名稱>": { "type": <純量型別>, "expression": <運算式>, "description": "選填" } },
-  "predicates": { "<名稱>": { "predicate": <Predicate>, "description": "選填" } }
+  "predicates": { "<名稱>": { "predicate": <Predicate>, "description": "選填" } },
+  "properties": { "<名稱>": <性質> }
 }
 ```
 
 - 名詞、公式和 Predicate 共用同一個名稱空間；名稱是小寫開頭的 camelCase（`^[a-z][A-Za-z0-9]*$`）。
+- `formulas`、`predicates`、`properties` 都可以省略。性質有自己的名稱空間，名稱的寫法相同；性質不能被引用。
 - 不認得的欄位一律拒絕。資料要是純 JSON：沒有循環、沒有 accessor、陣列沒有空洞。
 
 ## 型別
@@ -54,8 +56,8 @@
 | 形狀 | 說明 |
 | --- | --- |
 | `{ "literal": <字面值> }` | 字面值，見下面 |
-| `{ "noun": "<名稱>" }` | 純量名詞的值 |
-| `{ "formula": "<名稱>" }` | 公式的值 |
+| `{ "noun": "<名稱>", "run"? }` | 純量名詞的值；`run` 見「性質」 |
+| `{ "formula": "<名稱>", "run"? }` | 公式的值；`run` 見「性質」 |
 | `{ "field": "<key>" }` | 只能在 `sum` 的 `of` 和 `where` 裡：目前這一筆明細的欄位 |
 | `{ "op": "add" \| "sub", "args": [a, b] }` | 加減 |
 | `{ "op": "mul", "args": [a, b], "scale"?, "rounding"? }` | 乘；給了 `scale` 就要給 `rounding` |
@@ -76,7 +78,26 @@
 | `{ "op": "in", "args": [a, [b, ...]] }` | 等於其中一個；至少一個選項 |
 | `{ "op": "all" \| "any", "args": [p, ...] }` | 至少一個 Predicate |
 | `{ "op": "not", "args": [p] }` | 否定 |
-| `{ "predicate": "<名稱>" }` | 引用別的 Predicate；不能在 `sum` 裡 |
+| `{ "predicate": "<名稱>", "run"? }` | 引用別的 Predicate；不能在 `sum` 裡；`run` 見「性質」 |
+
+## 性質
+
+性質描述一個對所有輸入都應該成立的主張，可以拿同一份定義的兩次求值來比（例如「折價券多 1 元，總額不會變多」）：
+
+```text
+{
+  "assume"?: <Predicate>,
+  "followUp"?: { "<名詞>": <運算式> | { "op": "map", "set": { "<欄位>": <運算式> } } },
+  "holds": <Predicate>,
+  "description": "選填"
+}
+```
+
+- `assume`：只看讓它成立的輸入。省略時看所有輸入。
+- `followUp`：第二組輸入怎麼由第一組算出來。純量名詞寫運算式；list 名詞寫 `map`，`set` 至少一個欄位，裡面的運算式對每一筆明細各求一次，可以用 `{ "field" }` 讀那一筆原本的欄位，不能用 `sum`。沒列到的名詞和欄位照抄第一組的值。運算式都用第一組輸入求值。
+- `holds`：要成立的 Predicate。性質有 `followUp` 時，`holds` 裡對名詞、公式和 Predicate 的引用可以加 `"run": "followUp"`，讀第二組輸入算出來的值；沒有加的讀第一組。`run` 只能出現在這裡，值只有 `"followUp"` 一種。
+- `followUp` 的值要放得進那個名詞或欄位的型別（規則和公式宣告的型別相同，範圍除外）。算出來的值超出名詞或欄位的範圍時，那一組輸入不算數：既不是成立，也不是反例。
+- `assume`、`followUp`、`holds` 裡可以引用公式和 Predicate；性質不出現在依賴圖和比較的位置裡。
 
 ## 型別規則
 

@@ -7,7 +7,7 @@ import { isCurrency, isEnumValue, isScale, MAX_SCALE } from '../core/scalar'
 import { storedUnitProblem } from '../core/unit'
 import { compare, exact } from './arithmetic'
 
-/** 預設上限（實驗性，數值之後依 spike 調整）。 */
+/** 預設上限。 */
 export const DEFAULT_EXPRESSION_LIMITS: Readonly<ExpressionLimits> = Object.freeze({ maxNodes: 10_000, maxDepth: 64, maxWork: 1_000_000, maxListItems: 10_000, maxDigits: 1_000 })
 
 export const NAME = /^[a-z][A-Za-z0-9]*$/u
@@ -88,6 +88,8 @@ interface Context {
 	readonly issues: ExpressionDiagnostic[]
 	readonly limits: Readonly<ExpressionLimits>
 	nodes: number
+	/** 目前在有 `followUp` 的性質的 `holds` 裡：引用可以寫 `run`。 */
+	run?: boolean
 }
 
 /** 每一個子項目都檢查（錯誤全部列出），全部合法才是 true。 */
@@ -228,6 +230,15 @@ function pair(value: Data): value is Data & { args: readonly [unknown, unknown] 
 	return keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length === 2
 }
 
+/** `run` 只能寫在有 `followUp` 的性質的 `holds` 裡，值只有 `followUp`。 */
+function run(value: Data, path: SourcePath, context: Context): boolean {
+	if (value.run === undefined)
+		return true
+	if (!context.run)
+		return fail(context, 'SHAPE_INVALID', [...path, 'run'], 'run is only allowed in the holds of a property that has followUp')
+	return value.run === 'followUp' || fail(context, 'SHAPE_INVALID', [...path, 'run'], 'Expected run: "followUp"')
+}
+
 function node(value: unknown, path: SourcePath, context: Context, depth: number, inSum: boolean): boolean {
 	enter(context, depth)
 	if (!record(value))
@@ -238,8 +249,10 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 	for (const reference of ['noun', 'formula', 'field'] as const) {
 		if (!Object.hasOwn(value, reference))
 			continue
-		if (!keys(value, [reference], []) || typeof value[reference] !== 'string')
+		if (!keys(value, [reference], reference === 'field' ? [] : ['run']) || typeof value[reference] !== 'string')
 			return fail(context, 'SHAPE_INVALID', path, `Expected { ${reference}: <name> }`)
+		if (!run(value, path, context))
+			return false
 		return reference !== 'field' || inSum || fail(context, 'FIELD_OUTSIDE_LIST', path, 'field is only allowed inside sum')
 	}
 	switch (value.op) {
@@ -286,8 +299,10 @@ function predicate(value: unknown, path: SourcePath, context: Context, depth: nu
 		return fail(context, 'SHAPE_INVALID', path, 'Expected a predicate')
 	const expression = (item: unknown, ...rest: (string | number)[]): boolean => node(item, [...path, ...rest], context, depth + 1, inSum)
 	if (Object.hasOwn(value, 'predicate')) {
-		if (!keys(value, ['predicate'], []) || typeof value.predicate !== 'string')
+		if (!keys(value, ['predicate'], ['run']) || typeof value.predicate !== 'string')
 			return fail(context, 'SHAPE_INVALID', path, 'Expected { predicate: <name> }')
+		if (!run(value, path, context))
+			return false
 		return !inSum || fail(context, 'FIELD_OUTSIDE_LIST', path, 'A named predicate cannot be used inside sum')
 	}
 	const op = value.op
@@ -306,9 +321,39 @@ function described(value: unknown, required: readonly string[]): value is Data {
 	return record(value) && keys(value, required, ['description']) && (value.description === undefined || typeof value.description === 'string')
 }
 
+/** 一個性質：`{ holds, assume?, followUp?, description? }`；`followUp` 的每一項是運算式，或 list 名詞的 `{ op: "map", set }`。 */
+function property(value: unknown, path: SourcePath, context: Context): boolean {
+	if (!record(value) || !keys(value, ['holds'], ['assume', 'followUp', 'description']) || (value.description !== undefined && typeof value.description !== 'string') || (value.followUp !== undefined && !record(value.followUp)))
+		return fail(context, 'SHAPE_INVALID', path, 'Expected { holds, assume?, followUp?, description? }')
+	const results = [value.assume === undefined || predicate(value.assume, [...path, 'assume'], context, 1, false)]
+	for (const [noun, entry] of Object.entries((value.followUp ?? {}) as Data)) {
+		const at = [...path, 'followUp', noun]
+		if (!record(entry) || entry.op !== 'map') {
+			results.push(node(entry, at, context, 1, false))
+			continue
+		}
+		enter(context, 1)
+		if (!keys(entry, ['op', 'set'], []) || !record(entry.set) || Object.keys(entry.set).length === 0) {
+			results.push(fail(context, 'SHAPE_INVALID', at, 'Expected { op: "map", set: { <field>: <expression> } }'))
+		}
+		else {
+			results.push(...Object.entries(entry.set)
+				.map(([field, item]) => node(item, [...at, 'set', field], context, 2, true)))
+		}
+	}
+	context.run = value.followUp !== undefined
+	try {
+		results.push(predicate(value.holds, [...path, 'holds'], context, 1, false))
+	}
+	finally {
+		context.run = false
+	}
+	return every(results)
+}
+
 function definition(value: unknown, context: Context): boolean {
-	if (!record(value) || !keys(value, ['nouns'], ['formulas', 'predicates']) || !record(value.nouns) || (value.formulas !== undefined && !record(value.formulas)) || (value.predicates !== undefined && !record(value.predicates)))
-		return fail(context, 'SHAPE_INVALID', [], 'Expected { nouns, formulas?, predicates? }')
+	if (!record(value) || !keys(value, ['nouns'], ['formulas', 'predicates', 'properties']) || !record(value.nouns) || (value.formulas !== undefined && !record(value.formulas)) || (value.predicates !== undefined && !record(value.predicates)) || (value.properties !== undefined && !record(value.properties)))
+		return fail(context, 'SHAPE_INVALID', [], 'Expected { nouns, formulas?, predicates?, properties? }')
 	const names = new Map<string, string>()
 	let ok = true
 	for (const section of ['nouns', 'formulas', 'predicates'] as const) {
@@ -332,6 +377,12 @@ function definition(value: unknown, context: Context): boolean {
 		ok = (described(entry, ['predicate'])
 			? predicate(entry.predicate, ['predicates', name, 'predicate'], context, 1, false)
 			: fail(context, 'SHAPE_INVALID', ['predicates', name], 'Expected { predicate, description? }')) && ok
+	}
+	// 性質不被引用，名稱自成一個名稱空間。
+	for (const [name, entry] of Object.entries((value.properties ?? {}) as Data)) {
+		ok = (NAME.test(name)
+			? property(entry, ['properties', name], context)
+			: fail(context, 'NAME_INVALID', ['properties', name], 'Names are camelCase identifiers')) && ok
 	}
 	return ok
 }

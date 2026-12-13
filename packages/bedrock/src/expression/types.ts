@@ -1,4 +1,4 @@
-// bedrock/expression 的序列化型別（D306、D307、D310；實驗性 API）。
+// bedrock/expression 的序列化型別（D306、D307、D310）。
 // 名詞（有型別的定義）、公式（Formula）和判斷（Predicate）共用同一套 Expression：Predicate 是回傳 Boolean 的 Expression。
 import type { DiagnosticBase } from '../core/diagnostic'
 import type { BooleanScalarType, DecimalScalarType, EnumScalarType, IntegerScalarType, MoneyScalarType, ScalarRange } from '../core/scalar'
@@ -53,10 +53,15 @@ export type ExpressionLiteral
 		| { type: 'money', currency: string, value: string, unit?: ExpressionUnit }
 		| { type: 'enum', value: string }
 
+/**
+ * 性質的 `holds` 裡的引用可以加 `run: "followUp"`，讀第二組輸入求出來的值；沒寫是來源輸入（D361）。其他地方不能寫。
+ */
+export type ExpressionRun = 'followUp'
+
 export type ExpressionNode
 	= | { literal: ExpressionLiteral }
-		| { noun: string }
-		| { formula: string }
+		| { noun: string, run?: ExpressionRun }
+		| { formula: string, run?: ExpressionRun }
 		/** 只能出現在 `sum` 的 `of` 和 `where` 裡：目前這一筆明細的欄位。 */
 		| { field: string }
 		| { op: 'add' | 'sub', args: readonly [ExpressionNode, ExpressionNode] }
@@ -74,7 +79,7 @@ export type ExpressionPredicate
 		| { op: 'in', args: readonly [ExpressionNode, readonly ExpressionNode[]] }
 		| { op: 'all' | 'any', args: readonly ExpressionPredicate[] }
 		| { op: 'not', args: readonly [ExpressionPredicate] }
-		| { predicate: string }
+		| { predicate: string, run?: ExpressionRun }
 
 export interface ExpressionFormula {
 	type: ExpressionScalarType
@@ -87,10 +92,32 @@ export interface ExpressionPredicateDefinition {
 	description?: string
 }
 
+/** `followUp` 裡 list 名詞的寫法：每一筆明細照 `set` 改欄位（運算式讀的是來源那一筆的欄位），沒列的欄位照抄（D361）。 */
+export interface ExpressionListMap {
+	op: 'map'
+	set: Readonly<Record<string, ExpressionNode>>
+}
+
+/**
+ * 撰寫的性質（D361）：對每一組合法的來源輸入，`assume` 成立時 `holds` 要成立。
+ * - `assume`：來源輸入要滿足的前提，沒寫是一律成立。
+ * - `followUp`：第二組輸入，名詞 → 由來源輸入算出的新值（list 名詞用 `map`）；沒列的名詞照抄。算出來的值超出名詞的
+ *   範圍時，這組來源輸入不算（捨棄）。
+ * - `holds`：要成立的 Predicate；引用加上 `run: "followUp"` 讀第二組輸入的值。
+ * 性質不被引用，名稱自成一個名稱空間。
+ */
+export interface ExpressionProperty {
+	assume?: ExpressionPredicate
+	followUp?: Readonly<Record<string, ExpressionNode | ExpressionListMap>>
+	holds: ExpressionPredicate
+	description?: string
+}
+
 export interface ExpressionDefinition {
 	nouns: Readonly<Record<string, ExpressionNoun>>
 	formulas?: Readonly<Record<string, ExpressionFormula>>
 	predicates?: Readonly<Record<string, ExpressionPredicateDefinition>>
+	properties?: Readonly<Record<string, ExpressionProperty>>
 }
 
 /** expression 產生的 diagnostic code（D311：UPPER_SNAKE，不加 namespace）。 */
@@ -177,8 +204,14 @@ export interface ExpressionComparisonRecord {
 	item?: number
 }
 
+/** 一次求值裡走到的一個 `if` 分支：`path` 是那個 `if` 的位置；同一個分支只列一次，照第一次走到的順序。 */
+export interface ExpressionBranchRecord {
+	path: SourcePath
+	branch: 'then' | 'else'
+}
+
 export type ExpressionEvaluationResult
-	= | { success: true, formulas: Readonly<Record<string, ExpressionItemResult<ExpressionOutputValue>>>, predicates: Readonly<Record<string, ExpressionItemResult<boolean>>>, comparisons?: readonly ExpressionComparisonRecord[] }
+	= | { success: true, formulas: Readonly<Record<string, ExpressionItemResult<ExpressionOutputValue>>>, predicates: Readonly<Record<string, ExpressionItemResult<boolean>>>, comparisons?: readonly ExpressionComparisonRecord[], branches?: readonly ExpressionBranchRecord[] }
 		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
 
 export interface ExpressionEvaluationRequest {
@@ -186,7 +219,22 @@ export interface ExpressionEvaluationRequest {
 	predicates?: readonly string[]
 	/** true 時結果另外列出求值時算到的每個比較和兩邊的值（`comparisons`）。 */
 	comparisons?: boolean
+	/** true 時結果另外列出求值時走到的 `if` 分支（`branches`）。 */
+	branches?: boolean
 }
+
+/**
+ * 一個性質在一組來源輸入上的結果：
+ * - `holds`、`violated`：前提成立、第二組輸入合法、`holds` 求得出值，結果是成立或不成立。
+ * - `unmet`：前提不成立。
+ * - `discarded`：第二組輸入超出名詞的範圍，這組來源輸入不算；`diagnostic` 指出是哪一個名詞或欄位。
+ * - `failed`：前提、第二組輸入或 `holds` 求值失敗（除以 0、公式超出宣告的範圍、超過求值的上限）。
+ * `followUp` 是算出來的第二組輸入（性質有 `followUp`、而且算得出來時）。
+ */
+export type ExpressionPropertyEvaluation
+	= | { success: true, outcome: 'holds' | 'violated' | 'unmet', followUp?: ExpressionInputs }
+		| { success: true, outcome: 'discarded' | 'failed', diagnostic: ExpressionDiagnostic, followUp?: ExpressionInputs }
+		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
 
 /** 每個公式或 Predicate 依賴的名詞和公式（直接的和遞移的），以及反過來誰依賴它（給 Impact 用）。 */
 export interface ExpressionDependencyEntry {

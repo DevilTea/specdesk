@@ -277,7 +277,7 @@ describe('definition shapes', () => {
 			])
 		for (const input of [1, [], { nouns: 1 }, { nouns: {}, extra: 1 }, { nouns: {}, formulas: 1 }, { nouns: {}, predicates: [] }, {}]) {
 			expect(shape(input), JSON.stringify(input))
-				.toEqual(['SHAPE_INVALID [] Expected { nouns, formulas?, predicates? }'])
+				.toEqual(['SHAPE_INVALID [] Expected { nouns, formulas?, predicates?, properties? }'])
 		}
 	})
 })
