@@ -1,5 +1,6 @@
 import { analyzeDecisionTable, defineDecisionTable, type DecisionTable, type DecisionTableAnalysis, type ValidatedDecisionTable } from 'bedrock/decision'
 
+import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import {
 	cellConditions,
@@ -57,6 +58,10 @@ import { compiledNamesToIds, type StoredScalarType } from './noun-type'
  *   bedrock 沒有算完的區域（重疊、不會生效的規則、輸出的值區域）都沒有結果，guard 也就沒有檢查，所以另外列一筆
  *   `decision_table.check_incomplete`，寫明哪些沒有檢查；已經算完的到不了的規則照列。
  * - 條件引用 Lifecycle 的表，缺口只回報可達的組合（D263、D282）是 P1-33（跨模型的 guard 檢查）的範圍，這裡照宣告的狀態全部列出。
+ * - **種類**（`kind`，11 §7.4，D265；歸屬照 D276，P1-16 的 `readiness` 依它分 `blocking`、`advisory`）：缺口、到不了的規則、不會生效的
+ *   規則是未完成（`unfinished`）；矛盾是已知矛盾（`knownContradiction`）；輸出一致的重疊只是資訊（`information`）；`check_incomplete`
+ *   是檢查沒有完成（`checkIncomplete`）；`more_findings` 和它省略的那一種相同。guard 的兩個診斷：表沒有缺口也沒有矛盾時是已知矛盾，
+ *   還有缺口或矛盾時是未完成（那些輸入兩邊都不算，補完之後結果會變；D388）。
  *
  * **改 `key` 不改變結果**（D337、D343）：編譯名稱是 ID 衍生的名稱，分析結果（{@link DecisionTableAnalysisView}）是 ID 的寫法；只有診斷的
  * 訊息顯示欄、值的名稱。
@@ -64,7 +69,8 @@ import { compiledNamesToIds, type StoredScalarType } from './noun-type'
 
 /** 檢查結果的等級：表格本身不合法（只會出現在繞過服務的檔案）、validate 的 error 和 warning、D241 的建議性診斷。 */
 export type DecisionTableFindingLevel = 'invalid' | 'error' | 'warning' | 'advisory'
-export type DecisionTableFinding = Diagnostic & Readonly<{ level: DecisionTableFindingLevel; target?: string }>
+/** `kind` 是 readiness 診斷的種類（D265、D276，見檔頭「種類」），只有建議性診斷才有。 */
+export type DecisionTableFinding = Diagnostic & Readonly<{ level: DecisionTableFindingLevel; target?: string; kind?: DiagnosticKind }>
 
 /** 欄引用的 Lifecycle：`member` 是 member 路徑（member ID 陣列，根是 FSM 時沒有，11 §7.2）。 */
 export type LifecycleConditionRef = Readonly<{ lifecycleId: string; member?: readonly string[] }>
@@ -364,37 +370,41 @@ export function analysisFindings(compiled: CompiledDecisionTable, analysis: Deci
 	const ruleKey = new Map(table.rules.map(rule => [rule.id, rule.key]))
 	const rulePath = (id: string) => jsonPointer(jsonPointer(at, 'rules'), ruleIndex.get(id) ?? 0)
 	const rulesOf = (ids: readonly string[]) => ids.map(id => ruleKey.get(id) ?? id).join(', ')
-	const advisory = (code: string, path: string, message: string) => findings.push({ level: 'advisory', code, path, message })
-	const limited = <Item>(code: string, items: readonly Item[], make: (item: Item) => Readonly<{ path: string; message: string }>) => {
+	const advisory = (kind: DiagnosticKind, code: string, path: string, message: string) => findings.push({ level: 'advisory', kind, code, path, message })
+	const limited = <Item>(kind: DiagnosticKind, code: string, items: readonly Item[], make: (item: Item) => Readonly<{ path: string; message: string }>) => {
 		for (const item of items.slice(0, DECISION_TABLE_FINDING_LIST_LIMIT)) {
 			const made = make(item)
-			advisory(code, made.path, made.message)
+			advisory(kind, code, made.path, made.message)
 		}
-		if (items.length > DECISION_TABLE_FINDING_LIST_LIMIT) advisory('decision_table.more_findings', jsonPointer(at, 'rules'), `${items.length - DECISION_TABLE_FINDING_LIST_LIMIT} more ${code} findings are not listed.`)
+		// 沒有列出來的那幾筆和列出來的同一種。
+		if (items.length > DECISION_TABLE_FINDING_LIST_LIMIT) advisory(kind, 'decision_table.more_findings', jsonPointer(at, 'rules'), `${items.length - DECISION_TABLE_FINDING_LIST_LIMIT} more ${code} findings are not listed.`)
 	}
 	const witness = (inputs: Readonly<Record<string, StoredValue>>) => describe(Object.fromEntries(Object.entries(inputs).map(([column, value]) => [column, value])))
 	if (analysis.status === 'complete') {
-		limited('decision_table.gap', analysis.gaps!, box => ({ path: jsonPointer(at, 'rules'), message: `No rule answers ${describe(box)} (11 §8).` }))
-		limited('decision_table.overlap', analysis.overlaps!, group => ({ path: rulePath(group.rules[0]!), message: `The rules ${rulesOf(group.rules)} all answer ${region(group.region)} with the same outputs; a unique table answers each input with one rule.` }))
-		limited('decision_table.contradiction', analysis.contradictions!, group => ({ path: rulePath(group.rules[0]!), message: `The rules ${rulesOf(group.rules)} give different outputs for ${region(group.region)} under the ${table.hitPolicy} hit policy.` }))
+		limited('unfinished', 'decision_table.gap', analysis.gaps!, box => ({ path: jsonPointer(at, 'rules'), message: `No rule answers ${describe(box)} (11 §8).` }))
+		limited('information', 'decision_table.overlap', analysis.overlaps!, group => ({ path: rulePath(group.rules[0]!), message: `The rules ${rulesOf(group.rules)} all answer ${region(group.region)} with the same outputs; a unique table answers each input with one rule.` }))
+		limited('knownContradiction', 'decision_table.contradiction', analysis.contradictions!, group => ({ path: rulePath(group.rules[0]!), message: `The rules ${rulesOf(group.rules)} give different outputs for ${region(group.region)} under the ${table.hitPolicy} hit policy.` }))
 	}
 	else {
-		if (analysis.gap.exists === true) advisory('decision_table.gap', jsonPointer(at, 'rules'), `No rule answers ${witness(analysis.gap.witness)}; the table is too large to list every gap, this is one witness (11 §8).`)
-		if (analysis.contradiction.exists === true) advisory('decision_table.contradiction', jsonPointer(at, 'rules'), `The deciding rules give different outputs for ${witness(analysis.contradiction.witness)} under the ${table.hitPolicy} hit policy; the table is too large to list every contradiction, this is one witness (11 §8).`)
+		if (analysis.gap.exists === true) advisory('unfinished', 'decision_table.gap', jsonPointer(at, 'rules'), `No rule answers ${witness(analysis.gap.witness)}; the table is too large to list every gap, this is one witness (11 §8).`)
+		if (analysis.contradiction.exists === true) advisory('knownContradiction', 'decision_table.contradiction', jsonPointer(at, 'rules'), `The deciding rules give different outputs for ${witness(analysis.contradiction.witness)} under the ${table.hitPolicy} hit policy; the table is too large to list every contradiction, this is one witness (11 §8).`)
 	}
-	limited('decision_table.unreachable_rule', analysis.unreachable ?? [], id => ({ path: rulePath(id), message: `The rule ${ruleKey.get(id) ?? id} matches no possible input (11 §8).` }))
+	limited('unfinished', 'decision_table.unreachable_rule', analysis.unreachable ?? [], id => ({ path: rulePath(id), message: `The rule ${ruleKey.get(id) ?? id} matches no possible input (11 §8).` }))
 	if (analysis.status === 'complete') {
-		limited('decision_table.ineffective_rule', analysis.ineffective!, id => ({ path: rulePath(id), message: `The rule ${ruleKey.get(id) ?? id} matches inputs but never decides the result under the ${table.hitPolicy} hit policy (11 §8).` }))
+		// D276：first 下不會生效的規則屬於未完成的「到不了的規則」；其他 hit policy 下只是提示。
+		limited(table.hitPolicy === 'first' ? 'unfinished' : 'information', 'decision_table.ineffective_rule', analysis.ineffective!, id => ({ path: rulePath(id), message: `The rule ${ruleKey.get(id) ?? id} matches inputs but never decides the result under the ${table.hitPolicy} hit policy (11 §8).` }))
+		// 表還有缺口或矛盾時，那些輸入兩邊都不算，guard 的結果還會變：算未完成；表已經完整、沒有矛盾，條件事件還是永遠（不）發生，才是已知矛盾。
+		const guardKind: DiagnosticKind = analysis.gaps!.length === 0 && analysis.contradictions!.length === 0 ? 'knownContradiction' : 'unfinished'
 		for (const guard of analysis.guards!) {
 			const path = jsonPointer(jsonPointer(at, 'guards'), guard.index)
-			if (guard.occurs.length === 0) advisory('decision_table.guard_never_occurs', path, `No input surely produces the conditional event ${guard.event}: no region of the output gives only guard values (inputs where the deciding rules disagree, and inputs in a gap where no rule decides, count on neither side); the table must have inputs where it happens and where it does not (11 §8, D235).`)
-			if (guard.absent.length === 0) advisory('decision_table.guard_always_occurs', path, `No input surely leaves out the conditional event ${guard.event}: no region of the output gives only values outside the guard values (inputs where the deciding rules disagree, and inputs in a gap where no rule decides, count on neither side); the table must have inputs where it happens and where it does not (11 §8, D235).`)
+			if (guard.occurs.length === 0) advisory(guardKind, 'decision_table.guard_never_occurs', path, `No input surely produces the conditional event ${guard.event}: no region of the output gives only guard values (inputs where the deciding rules disagree, and inputs in a gap where no rule decides, count on neither side); the table must have inputs where it happens and where it does not (11 §8, D235).`)
+			if (guard.absent.length === 0) advisory(guardKind, 'decision_table.guard_always_occurs', path, `No input surely leaves out the conditional event ${guard.event}: no region of the output gives only values outside the guard values (inputs where the deciding rules disagree, and inputs in a gap where no rule decides, count on neither side); the table must have inputs where it happens and where it does not (11 §8, D235).`)
 		}
 	}
 	else {
 		const unknown = [analysis.gap.exists === 'unknown' ? 'whether it has a gap' : undefined, analysis.contradiction.exists === 'unknown' ? 'whether it has a contradiction' : undefined].filter(Boolean)
 		const skipped = ['overlapping rules', 'ineffective rules', ...(table.guards && table.guards.length > 0 ? ['the guards'] : [])]
-		advisory('decision_table.check_incomplete', at, `The decision table is too large for the box algebra budget (${analysis.boxes} boxes), so ${analysis.status === 'fallback' ? 'the solver decided whether it has gaps and contradictions' : `the solver ran out of its budget too and it is unknown ${unknown.join(' and ')}`}; ${skipped.join(', ')} were not checked (11 §7.4, §8).`)
+		advisory('checkIncomplete', 'decision_table.check_incomplete', at, `The decision table is too large for the box algebra budget (${analysis.boxes} boxes), so ${analysis.status === 'fallback' ? 'the solver decided whether it has gaps and contradictions' : `the solver ran out of its budget too and it is unknown ${unknown.join(' and ')}`}; ${skipped.join(', ')} were not checked (11 §7.4, §8).`)
 	}
 	return findings
 }

@@ -423,16 +423,25 @@ function lifecycleCheckFindings(resource: IndexedResource): readonly ValidationD
 		.map(finding => ({ ...finding, level: 'advisory' as const, file: resource.file, node: resource.id }))
 }
 
-/** 衍生索引裡的資源當成讀取的來源（只讀得到讀得懂的資源；`revision` 不需要，留空）。 */
-function indexSource(index: DerivedIndex): SemanticSource {
+/**
+ * 衍生索引裡的資源當成讀取的來源（只讀得到讀得懂的資源）。`revisionOf` 給每個檔案的 revision（交接的讀取要帶，W-03h1）；沒有給時留空
+ * （檢查用不到）。
+ */
+export function indexSemanticSource(index: DerivedIndex, revisionOf?: (file: string) => string | undefined): SemanticSource {
+	// 索引不會變：每種集合只整理一次（交接一次讀很多個節點）。
+	const collections = new Map<string, ReturnType<SemanticSource['collection']>>()
 	return Object.freeze({
 		collection: (kind: string) => {
-			const resources = new Map(index.resources.filter(resource => resource.kind === kind).map(resource => [resource.id, { id: resource.id, deleted: resource.deleted, data: resource.data, revision: '' as ResourceRevision }]))
-			return Object.freeze({
+			const known = collections.get(kind)
+			if (known) return known
+			const resources = new Map(index.resources.filter(resource => resource.kind === kind).map(resource => [resource.id, { id: resource.id, deleted: resource.deleted, data: resource.data, revision: (revisionOf?.(resource.file) ?? '') as ResourceRevision }]))
+			const collection = Object.freeze({
 				read: async (id: string) => resources.get(id),
 				list: async (options?: Readonly<{ includeDeleted?: boolean }>) => [...resources.values()].filter(resource => options?.includeDeleted === true || !resource.deleted),
 				ids: async () => [...resources.keys()].sort(),
 			})
+			collections.set(kind, collection)
+			return collection
 		},
 	})
 }
@@ -444,7 +453,7 @@ function indexSource(index: DerivedIndex): SemanticSource {
 export function indexLifecycleResolver(index: DerivedIndex): LifecycleDomainResolver {
 	// 每份索引一個解析器（每個 Lifecycle 只解析一次），不必每條 Rule 各建一個。
 	let resolver = resolvers.get(index)
-	if (!resolver) resolvers.set(index, resolver = lifecycleDomainResolver(indexSource(index)))
+	if (!resolver) resolvers.set(index, resolver = lifecycleDomainResolver(indexSemanticSource(index)))
 	return resolver
 }
 const resolvers = new WeakMap<DerivedIndex, LifecycleDomainResolver>()

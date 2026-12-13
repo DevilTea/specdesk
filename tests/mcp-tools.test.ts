@@ -54,8 +54,14 @@ describe('the MCP tool catalog (P0-17)', () => {
 
 	it('takes a changeSetId on every tool that acts on a change set; there is no default change set (D223)', () => {
 		// Review 留言串（P1-10）不綁分支和變更集（27 §1）：看的版本寫在 `at`，不是 `changeSetId` 參數。收件匣和 mention 的對象（P1-12）
-		// 是整個專案的。
-		const projectWide = new Set(['get_identity', 'list_change_sets', 'open_change_set', 'list_change_set_backups', 'get_workspace_settings', 'list_review_threads', 'get_review_thread', 'open_review_thread', 'reply_review_thread', 'mark_review_thread_ready', 'reopen_review_thread', 'list_mention_targets', 'list_inbox'])
+		// 是整個專案的。交接（W-03h1）的來源也寫在 `at`：長期分支或變更集，由呼叫端指定，沒有預設值（D84），所以什麼都不給時拒絕。
+		const projectWide = new Set(['get_identity', 'list_change_sets', 'open_change_set', 'list_change_set_backups', 'get_workspace_settings', 'list_review_threads', 'get_review_thread', 'open_review_thread', 'reply_review_thread', 'mark_review_thread_ready', 'reopen_review_thread', 'list_mention_targets', 'list_inbox', 'get_implementation_context'])
+		const handoff = MCP_TOOLS.find(item => item.name === 'get_implementation_context')!
+		expect(handoff.input.safeParse({}).success).toBe(false)
+		expect(handoff.input.safeParse({ scope: 'f' }).success).toBe(false)
+		expect(handoff.input.safeParse({ at: { branch: 'main' }, scope: 'f' }).success).toBe(true)
+		expect(handoff.input.safeParse({ at: { changeSetId: 'c' }, scope: 'f' }).success).toBe(true)
+		expect(handoff.input.safeParse({ at: { branch: 'main', changeSetId: 'c' }, scope: 'f' }).success).toBe(false)
 		for (const definition of MCP_TOOLS) {
 			const shape = definition.input.shape as Record<string, z.ZodType>
 			if (projectWide.has(definition.name)) expect(Object.hasOwn(shape, 'changeSetId') && definition.name !== 'list_review_threads', definition.name).toBe(false)
@@ -118,6 +124,9 @@ describe('the MCP tool catalog (P0-17)', () => {
 		expect(MCP_TOOLS.filter(item => /inbox|mention/u.test(item.name) && !item.readOnly).map(item => item.name)).toEqual([])
 		// 衍生的 Scenario（P1-22，24 §1）：只讀、不寫入，所有成員都能用。
 		for (const name of ['get_derived_scenarios', 'replay_event_path']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
+		// 交接（W-03h1，24 §1）：只讀，所有成員都能用（D122）。
+		expect(toolListed(byName('get_implementation_context'), context({ permissions: [] }))).toBe(true)
+		expect(byName('get_implementation_context')).toMatchObject({ readOnly: true, operation: 'content.read' })
 		// 權限只影響列出：呼叫時交給服務判斷，這裡不先拒絕。
 		expect(toolCallRefusal(byName('update_workspace_settings'), context({ permissions: [] }))).toBeUndefined()
 	})

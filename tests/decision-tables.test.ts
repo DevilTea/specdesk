@@ -393,6 +393,8 @@ describe('the checker on bedrock (W-03e acceptance 3, 5; 11 §8, D235, D326)', (
 			['decision_table.contradiction', '/decisionTable/rules/0'],
 			['decision_table.unreachable_rule', '/decisionTable/rules/3'],
 		])
+		// 種類（11 §7.4，D265、D276）：缺口和不可達的規則是未完成，同樣輸出的重疊是資訊，unique 表的矛盾是已知矛盾。
+		expect(check.findings.map(item => item.kind)).toEqual(['unfinished', 'information', 'knownContradiction', 'unfinished'])
 		expect(check.findings[0]!.message).toBe('No rule answers role=member, status=closed (11 §8).')
 		expect(check.findings[1]!.message).toContain('admin, open all answer role=admin, status=open')
 		expect(check.findings[2]!.message).toContain('admin, adminClosed give different outputs for role=admin, status=closed under the unique hit policy')
@@ -406,7 +408,7 @@ describe('the checker on bedrock (W-03e acceptance 3, 5; 11 §8, D235, D326)', (
 			{ key: 'adminClosed', when: { role: 'admin', status: 'closed' }, then: { allowed: false } },
 			{ key: 'fallback', then: { allowed: true } },
 		], { hitPolicy: 'first' }))
-		expect((await checkRuleTable(engine, id)).findings.map(item => [item.code, item.path])).toEqual([['decision_table.ineffective_rule', '/decisionTable/rules/2']])
+		expect((await checkRuleTable(engine, id)).findings.map(item => [item.code, item.path, item.kind])).toEqual([['decision_table.ineffective_rule', '/decisionTable/rules/2', 'unfinished']])
 	})
 
 	it('deny-overrides: deny rules win without a contradiction; disagreeing deny rules contradict; overridden rules never take effect', async () => {
@@ -427,12 +429,14 @@ describe('the checker on bedrock (W-03e acceptance 3, 5; 11 §8, D235, D326)', (
 		const check = await checkRuleTable(engine, id)
 		// closed、adminClosed 兩條 deny 規則在 admin × closed 的理由不同；everyone 在 closed 被 deny 蓋過，不算矛盾。admin × open 沒有 deny 規則，
 		// everyone 和 adminOpen 一起決定，理由不同：也是矛盾。不會生效的規則沒有（everyone 在 open 決定結果）。
-		expect(check.findings.map(item => [item.code, item.path])).toEqual([['decision_table.contradiction', '/decisionTable/rules/0'], ['decision_table.contradiction', '/decisionTable/rules/1']])
+		// 種類（D392）：deny-overrides 下的矛盾和 unique 下的一樣是已知矛盾。
+		expect(check.findings.map(item => [item.code, item.path, item.kind])).toEqual([['decision_table.contradiction', '/decisionTable/rules/0', 'knownContradiction'], ['decision_table.contradiction', '/decisionTable/rules/1', 'knownContradiction']])
 		expect(check.findings[0]!.message).toContain('everyone, adminOpen give different outputs for role=admin, status=open under the deny-overrides hit policy')
 		expect(check.findings[1]!.message).toContain('closed, adminClosed give different outputs for role=admin, status=closed under the deny-overrides hit policy')
 		// 只有 deny 規則的表：everyone 被蓋過的組合沒有別的地方決定時，everyone 不會生效。
 		const overridden = await tableRule(engine, { key: 'onlyDeny', inputs: ['status'], outputs: [{ key: 'allowed', type: { type: 'boolean' } }], hitPolicy: 'deny-overrides', deny: { output: 'allowed', values: [false] }, rules: [{ key: 'everyone', when: { status: 'closed' }, then: { allowed: true } }, { key: 'closed', when: { status: 'closed' }, then: { allowed: false } }, { key: 'open', when: { status: 'open' }, then: { allowed: true } }] }, {}, [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F2', summary: 'S' } }])
-		expect((await checkRuleTable(engine, overridden)).findings.map(item => [item.code, item.path])).toEqual([['decision_table.ineffective_rule', '/decisionTable/rules/0']])
+		// 種類（D276）：first 以外的 hit policy 下不會生效的規則只是資訊。
+		expect((await checkRuleTable(engine, overridden)).findings.map(item => [item.code, item.path, item.kind])).toEqual([['decision_table.ineffective_rule', '/decisionTable/rules/0', 'information']])
 	})
 
 	it('is exact on the lattice and needs no bound: scale 0 lt 1000 and gte 1000 leave no gap, scale 2 lte 999 and gte 1000 do', async () => {
@@ -472,15 +476,23 @@ describe('the checker on bedrock (W-03e acceptance 3, 5; 11 §8, D235, D326)', (
 		])
 		const neverFindings = (await checkRuleTable(engine, never)).findings
 		expect(neverFindings.map(item => item.code)).toEqual(['decision_table.contradiction', 'decision_table.guard_never_occurs'])
+		// 種類（D276、D388）：表有矛盾時 guard 的結論還不確定，是未完成；表完整、沒有矛盾時是已知矛盾。
+		expect(neverFindings.map(item => item.kind)).toEqual(['knownContradiction', 'unfinished'])
 		// 訊息照實際的條件：沒有「確定產生」的區域；意見不一的輸入（{allow, deny}）兩邊都不算。
 		expect(neverFindings[1]!.message).toMatch(/^No input surely produces the conditional event .*inputs where the deciding rules disagree, and inputs in a gap where no rule decides, count on neither side/u)
 		const always = await gate('always', [{ key: 'everyone', then: { verdict: 'deny' } }])
 		const alwaysFindings = (await checkRuleTable(engine, always)).findings
-		expect(alwaysFindings.map(item => item.code)).toEqual(['decision_table.guard_always_occurs'])
+		expect(alwaysFindings.map(item => [item.code, item.kind])).toEqual([['decision_table.guard_always_occurs', 'knownContradiction']])
 		expect(alwaysFindings[0]!.message).toMatch(/^No input surely leaves out the conditional event /u)
 		// 只有 {deny} 和 {allow, deny}（意見不一）：沒有「確定不產生」的區域，也是 guard_always_occurs，雖然不是每個輸入都產生。
 		const mostly = await gate('mostly', [{ key: 'everyone', then: { verdict: 'deny' } }, { key: 'open', when: { status: 'open' }, then: { verdict: 'allow' } }])
-		expect((await checkRuleTable(engine, mostly)).findings.map(item => item.code)).toEqual(['decision_table.contradiction', 'decision_table.guard_always_occurs'])
+		expect((await checkRuleTable(engine, mostly)).findings.map(item => [item.code, item.kind])).toEqual([['decision_table.contradiction', 'knownContradiction'], ['decision_table.guard_always_occurs', 'unfinished']])
+		// 完整、沒有矛盾，而且沒有輸入會產生條件事件：已知矛盾。
+		const complete = await gate('complete', [{ key: 'everyone', then: { verdict: 'allow' } }])
+		expect((await checkRuleTable(engine, complete)).findings.map(item => [item.code, item.kind])).toEqual([['decision_table.guard_never_occurs', 'knownContradiction']])
+		// 有缺口（member、guest 沒有答案）：未完成。
+		const partial = await gate('partial', [{ key: 'admin', when: { role: 'admin' }, then: { verdict: 'allow' } }])
+		expect((await checkRuleTable(engine, partial)).findings.map(item => [item.code, item.kind])).toEqual([['decision_table.gap', 'unfinished'], ['decision_table.guard_never_occurs', 'unfinished']])
 	})
 
 	it('reports what the box algebra did not check when the analysis falls back to the solver or runs out of budget (11 §7.4, §8〔推得：D312、D326〕)', () => {
@@ -492,10 +504,12 @@ describe('the checker on bedrock (W-03e acceptance 3, 5; 11 §8, D235, D326)', (
 			['decision_table.unreachable_rule', '/decisionTable/rules/1'],
 			['decision_table.check_incomplete', '/decisionTable'],
 		])
+		// 每個診斷帶它的種類（D265、D276）：缺口和永遠輪不到的規則是未完成，分析沒有做完是檢查沒有完成。
+		expect(analysisFindings(compiled, fallback, '/decisionTable').map(item => item.kind)).toEqual(['unfinished', 'unfinished', 'checkIncomplete'])
 		expect(analysisFindings(compiled, fallback)[0]!.message).toContain('No rule answers role=admin; the table is too large to list every gap, this is one witness')
 		expect(analysisFindings(compiled, fallback).at(-1)!.message).toContain('the solver decided whether it has gaps and contradictions; overlapping rules, ineffective rules, the guards were not checked')
 		const incomplete: DecisionTableAnalysisView = { status: 'incomplete', boxes: 100_001, gap: { exists: 'unknown' }, contradiction: { exists: true, witness: { [IDS.role]: newIdLike(1) } } }
-		expect(analysisFindings(compiled, incomplete).map(item => item.code)).toEqual(['decision_table.contradiction', 'decision_table.check_incomplete'])
+		expect(analysisFindings(compiled, incomplete).map(item => [item.code, item.kind])).toEqual([['decision_table.contradiction', 'knownContradiction'], ['decision_table.check_incomplete', 'checkIncomplete']])
 		expect(analysisFindings(compiled, incomplete).at(-1)!.message).toContain('it is unknown whether it has a gap')
 	})
 

@@ -51,7 +51,11 @@ function outputs(doc: LifecycleElements) {
 	const lint = lintLifecycle(model.compiled.data, definition)
 	const views = lifecycleViews(model.compiled.data, definition, ['diagrams', 'folded', 'enabled'])
 	const lifecycleId = '019a0000-0000-7000-8000-0000000000aa'
-	const replays = eventSequences(model).map(events => replayEventPath({ lifecycleId, events }, { deleted: false, data: doc }))
+	// 診斷的種類（`kind`，D276）是 W-03h1 加上的欄位，不在改之前的輸出裡：比較時拿掉，其他照原樣；種類本身由 tests/event-paths.test.ts 驗。
+	const replays = eventSequences(model).map((events) => {
+		const replay = replayEventPath({ lifecycleId, events }, { deleted: false, data: doc })
+		return { ...replay, findings: replay.findings.map(finding => Object.fromEntries(Object.entries(finding).filter(([key]) => key !== 'kind'))) }
+	})
 	return {
 		check: { status: check.status, findings: check.findings },
 		lint: renamed(model, { ...lint, findings: lint.findings.map(item => ({ ...item, path: model.compiled.locateDataPointer(item.path).pointer })) }),

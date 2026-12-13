@@ -12,7 +12,8 @@
  * | `information` | 只是資訊，不屬於四種（D276、D296） | — | 不擋 | 不列 |
  *
  * Lifecycle 的建議性診斷（包括 `validate` 回報的）每一筆都有 `kind`：`define()` 的 warning 都是未完成〔推得：D276〕，探索性
- * assertion 的 FAIL 是資訊〔推得：D265、D277〕。決策表和 `eventPath` 的診斷還沒有標（P1-16）。
+ * assertion 的 FAIL 是資訊〔推得：D265、D277〕。決策表（`decision-table-check.ts`）和 `eventPath`（`event-path.ts`）的建議性診斷
+ * 也都有 `kind`（W-03h1，歸屬照 D276）。
  */
 export const DIAGNOSTIC_KINDS = Object.freeze(['unfinished', 'checkIncomplete', 'knownContradiction', 'coverageGap', 'information'] as const)
 

@@ -1,5 +1,6 @@
 import { getInitialState, replayLifecycleEvents, transition, type ValidLifecycleDefinition } from 'bedrock/lifecycle'
 
+import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
 import type { ValidationLevel } from '../derived-index/index'
@@ -46,7 +47,8 @@ import { elementRef, lifecycleModelOf, type LifecycleElementRef, type LifecycleM
  * - `unresolved`：有事件解析不到（上面的 D110 診斷），沒有重放。Lifecycle 的內容不合法（繞過服務的修改）時是 `unknown`（`reason: 'invalid'`）。
  *
  * `event_path.blocked`、`event_path.replay_incomplete` 是 Lifecycle 的檢查結果，照 D241 只是建議性診斷（`advisory`）：不擋寫入和
- * merge，在交接範圍內列進 `readiness.advisory`〔推得：D241〕。
+ * merge。種類（`kind`，11 §7.5〔共識：D276〕）：走不通是已知矛盾（`knownContradiction`：手寫 Scenario 和模型兩份權威不一致，D261；在交接
+ * 範圍內列進 `readiness.blocking`，擋正式交付、可以豁免），沒有重放完是檢查沒有完成（`checkIncomplete`，列進 `readiness.advisory`）。
  *
  * **預算**（11 §7.2：`defineLifecycle()`、`verifyLifecycleAssertions` 和整合層檢查都帶上限）：
  * - `defineLifecycle()` 用 P1-17 的上限（依 digest 快取，同一份模型只跑一次）。
@@ -86,7 +88,8 @@ const REPLAY_CACHE_SIZE = 256
 
 /** 檢查結果的等級，和 `validate` 的用詞相同：D110 的目標不存在（`error`）和已軟刪除（`warning`），或 D241 的建議性診斷。 */
 export type EventPathFindingLevel = ValidationLevel
-export type EventPathFinding = Diagnostic & Readonly<{ level: EventPathFindingLevel }>
+/** `kind` 是 readiness 診斷的種類（D265、D276），只有建議性診斷才有。 */
+export type EventPathFinding = Diagnostic & Readonly<{ level: EventPathFindingLevel; kind?: DiagnosticKind }>
 
 export type EventPathReplayStatus = 'walked' | 'blocked' | 'unknown' | 'unresolved'
 
@@ -174,9 +177,9 @@ export function replayEventPath(eventPath: EventPath, lifecycle: EventPathLifecy
 	const { lifecycleId, events } = eventPath
 	const scenarioDeleted = options.scenarioDeleted === true
 	const findings: EventPathFinding[] = []
-	const add = (level: EventPathFindingLevel, code: string, path: string, message: string) => {
+	const add = (level: EventPathFindingLevel, code: string, path: string, message: string, kind?: DiagnosticKind) => {
 		if (scenarioDeleted && level === 'advisory') return
-		findings.push({ level: scenarioDeleted && level === 'error' ? 'warning' : level, code, path, message })
+		findings.push({ level: scenarioDeleted && level === 'error' ? 'warning' : level, code, path, message, ...(kind === undefined ? {} : { kind }) })
 	}
 	const base = { lifecycleId, checked: false } as const
 	if (!lifecycle) {
@@ -186,7 +189,7 @@ export function replayEventPath(eventPath: EventPath, lifecycle: EventPathLifecy
 	const deleted = lifecycle.deleted ? { lifecycleDeleted: true as const } : {}
 	const model = lifecycleModelOf(lifecycle.data)
 	if (!model) {
-		add('advisory', 'event_path.replay_incomplete', at, `The content of the Lifecycle ${lifecycleId} is not valid, so this eventPath was not replayed (11 §7.4).`)
+		add('advisory', 'event_path.replay_incomplete', at, `The content of the Lifecycle ${lifecycleId} is not valid, so this eventPath was not replayed (11 §7.4).`, 'checkIncomplete')
 		return { ...base, ...deleted, status: 'unknown', reason: 'invalid', findings }
 	}
 	const missing = events.flatMap((event, index) => model.publicEvents.has(event) ? [] : [{ event, index }])
@@ -207,12 +210,12 @@ export function replayEventPath(eventPath: EventPath, lifecycle: EventPathLifecy
 				? `The model of the Lifecycle ${lifecycleId} is not valid, so this eventPath was not replayed (11 §7.4).`
 				: walk.step === undefined
 					? `The Lifecycle ${lifecycleId} was not fully checked within the check budget, so this eventPath was not replayed (11 §7.2, D241).`
-					: `Replaying ${events.length} event(s) on the Lifecycle ${lifecycleId} used up the replay budget of ${options.maxWork ?? EVENT_PATH_REPLAY_MAX_WORK} units of work after ${walk.step} event(s), so this eventPath was not fully replayed; shorten it or make the model narrower (11 §7.2, D241).`)
+					: `Replaying ${events.length} event(s) on the Lifecycle ${lifecycleId} used up the replay budget of ${options.maxWork ?? EVENT_PATH_REPLAY_MAX_WORK} units of work after ${walk.step} event(s), so this eventPath was not fully replayed; shorten it or make the model narrower (11 §7.2, D241).`, 'checkIncomplete')
 			return { ...base, ...deleted, status: 'unknown', reason: walk.reason, findings }
 		case 'blocked': {
 			const blocked = displayBlocked(model, walk.blocked)
 			const { step, event, at: state, enabled } = blocked
-			add('advisory', 'event_path.blocked', jsonPointer(jsonPointer(at, 'events'), step), `The eventPath cannot be walked: after ${step} event(s) the Lifecycle ${lifecycleId} is at ${state.join(', ')}, where ${event.key ?? event.id} cannot happen${enabled.length > 0 ? ` (it can take ${enabled.map(item => item.key ?? item.id).join(', ')})` : ' (no event can happen there)'}; fix the Scenario or the model (11 §7.5, D241).`)
+			add('advisory', 'event_path.blocked', jsonPointer(jsonPointer(at, 'events'), step), `The eventPath cannot be walked: after ${step} event(s) the Lifecycle ${lifecycleId} is at ${state.join(', ')}, where ${event.key ?? event.id} cannot happen${enabled.length > 0 ? ` (it can take ${enabled.map(item => item.key ?? item.id).join(', ')})` : ' (no event can happen there)'}; fix the Scenario or the model (11 §7.5, D241).`, 'knownContradiction')
 			return { ...base, ...deleted, status: 'blocked', blocked, findings }
 		}
 		case 'walked':

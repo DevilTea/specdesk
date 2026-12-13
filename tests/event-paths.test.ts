@@ -244,7 +244,8 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 		await updateModel(engine, lifecycleId, doorModel('opened'))
 		const broken = await validate(engine)
 		expect(pick(broken)).toEqual([['advisory', 'event_path.blocked', file, '/eventPath/events/0']])
-		expect(broken[0]).toMatchObject({ node: created.id, target: lifecycleId, message: expect.stringContaining('opened') })
+		// 走不通的手寫 `eventPath` 是已知矛盾（11 §7.5〔共識：D276〕），交接時列在 `readiness.blocking`。
+		expect(broken[0]).toMatchObject({ node: created.id, target: lifecycleId, kind: 'knownContradiction', message: expect.stringContaining('opened') })
 		// 建議性診斷（D241〔推得〕）不擋 merge。
 		expect(blocksMerge(broken)).toEqual([])
 		const replay = (await readSemanticNodeById(engine, created.id)).view!.replay!
@@ -359,7 +360,10 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 		const { ruleId } = await targets(engine)
 		const lifecycleId = await createLifecycle(engine, ringModel(12))
 		const created = await createSemanticNode(engine, 'scenario', scenario([ruleId], { lifecycleId, events: ev(lifecycleId, ['e0']) }))
-		expect(pick(await validate(engine))).toEqual([['advisory', 'event_path.replay_incomplete', `semantic/scenarios/${created.id}.json`, '/eventPath']])
+		const incomplete = await validate(engine)
+		expect(pick(incomplete)).toEqual([['advisory', 'event_path.replay_incomplete', `semantic/scenarios/${created.id}.json`, '/eventPath']])
+		// 超過預算是檢查沒有完成（11 §7.5〔共識：D276〕），不是矛盾。
+		expect(incomplete[0]!.kind).toBe('checkIncomplete')
 		expect((await readSemanticNodeById(engine, created.id)).view!.replay).toMatchObject({ status: 'unknown', reason: 'budget', checked: false })
 		expect(checkedScenarioCells(await indexOf(engine))).toEqual([])
 		// 同樣的路徑在預算內的模型上走得通（上限是真的在起作用）。

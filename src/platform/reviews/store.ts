@@ -433,6 +433,20 @@ export class ReviewThreadStore {
 	}
 
 	/**
+	 * 錨定在這些節點或資源上的留言串（交接的 `readiness`、`unresolved` 和 `decisions[]`，W-03h1；18 §2、27 §3），不分狀態、種類和變更集，
+	 * 包括錨定在節點的例子列上的。依 ID 排序。
+	 */
+	async anchoredOn(projectId: string, anchorIds: readonly string[]): Promise<readonly ReviewThreadRecord[]> {
+		const found: ReviewThreadRecord[] = []
+		for (let start = 0; start < anchorIds.length; start += 200) {
+			const chunk = anchorIds.slice(start, start + 200)
+			const rows = await this.#db.selectFrom('review_threads').selectAll().where('project_id', '=', projectId).where('anchor_kind', 'in', ['node', 'resource']).where('anchor_id', 'in', [...chunk]).execute()
+			found.push(...rows.map(threadOf))
+		}
+		return found.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+	}
+
+	/**
 	 * 擋這個變更集 merge 的留言串（27 §3、D126、22 §3）：屬於這個變更集、阻擋性、狀態是 `open` 或 `ready`。阻擋性只由人設定（人開的預設
 	 * 阻擋，Agent 開的只有定案的人能改成阻擋，D288），所以不另外看發起人。只有一般的留言串；P1-14 的影響確認串另外檢查
 	 * （`reviews.ts` 的 `impactMergeDiagnostics`：開著的影響確認串一律擋，D148）。

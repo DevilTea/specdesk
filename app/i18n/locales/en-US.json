@@ -261,7 +261,8 @@
       "too_many_messages": "This thread has as many messages as it can hold. Resolve or dismiss it, and open a new thread to continue.",
       "impact_nothing_to_confirm": "Every affected resource of this category is already listed in an impact confirmation thread, so there is nothing to open.",
       "impact_stale": "The change set was written to after you read the list. Read it again, then confirm.",
-      "impact_self_confirm": "This project requires approvers who are not authors, so the person who changed the upstream cannot confirm the impact."
+      "impact_self_confirm": "This project requires approvers who are not authors, so the person who changed the upstream cannot confirm the impact.",
+      "open_blocking_thread": "A blocking review thread in the handoff scope is still open or ready."
     },
     "review_archive": {
       "invalid_schema": "An archive file is not in the review archive format, so the thread was not archived automatically.",
@@ -583,6 +584,17 @@
       "derived_truncated": "There are more derived Scenarios than the limit, or deriving ran out of its check budget, so only part of them is listed.",
       "derived_text_missing": "Some derived steps show an identifier because the Lifecycle has no event title or state description for it."
     },
+    "handoff": {
+      "invalid_input": "The handoff request is not valid. Check the source, the scope and the earlier version.",
+      "invalid_uri": "This is not an address from a handoff. Use it exactly as the handoff returned it.",
+      "invalid_cursor": "The page cursor is not valid; start from the first page.",
+      "ref_not_in_context": "This node is no longer part of the handoff. Read the handoff again.",
+      "source_not_found": "The source of the handoff does not exist. Name a long-lived branch or an open change set.",
+      "source_unavailable": "The source of the handoff cannot be read right now. Try again.",
+      "scope_not_found": "The scope of the handoff does not exist in this source.",
+      "scope_deleted": "The scope of the handoff is deleted; a deleted node cannot be a scope.",
+      "scope_kind": "The scope of a handoff is a Feature, Rule, Scenario or Lifecycle."
+    },
     "derived": {
       "truncated": "There are more derived test paths than the limit, or deriving ran out of its check budget, so only part of them is listed.",
       "unavailable": "The Lifecycle model was not fully checked, so no test paths were derived from it."
@@ -785,6 +797,7 @@
     "asset": "The Asset could not be changed.",
     "semantic": "There is a problem with the semantic spec content.",
     "gherkin": "The Gherkin export could not run.",
+    "handoff": "The handoff could not be read.",
     "decision_table": "There is a problem with a decision table.",
     "lifecycle": "There is a problem with a Lifecycle.",
     "event_path": "There is a problem with a Scenario's event path.",

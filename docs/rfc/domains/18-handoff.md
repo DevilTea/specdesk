@@ -12,12 +12,22 @@
 **輸入**：
 
 - 來源：一個長期分支或 tag，由呼叫端指定，沒有預設值（D84）。指定變更集時產生的是預覽，標明「未核准」。
+  - 2026-12-13：tag 當來源延到第 6 階段，和 release 快照一起做（[28](../cross-cutting/28-release-snapshot.md)）；在那之前來源只接受長期分支和變更集〔共識：D390〕。
+  - 長期分支讀的是最近一次 fetch 到的遠端分支；變更集要是開啟中的，讀它目前的 head。不是長期分支的分支、已經放棄或已經 merge 的變更集，照「來源不存在」拒絕〔推得：D84、D390〕。
+    - 分支要寫分支名稱本身。`release/1~1` 這種 git 的 revision 寫法符合長期分支的樣式 `release/*`，讀到的卻是另一個 commit，所以不算分支，照「來源不存在」拒絕〔推得：D83、D84〕。
 - 範圍：Feature、Rule、Scenario；或 View、Flow、Partition、API operation。
+  - 2026-12-13（W-03h1）：第 1 階段只有語意模組，範圍接受 Feature、Rule、Scenario 和 Lifecycle（§2.1）；View、Flow、Partition、API operation 等各自的模組做的時候加上〔推得：D46、D250〕。
 
 **展開規則**：
 0. **起點**〔共識：D156〕：範圍是語意節點時直接從它開始。範圍是 View、Flow、Partition 或 API operation 時，先反查一步，找到它連到的 Rule、~~Clause、~~Feature（View、Flow 用 `realizes`；API operation 用 `governedBy` 和 `invokes` 的另一端），再從這些節點照下面的規則展開。
 1. Feature → 它的 Rule、示範它的 Scenario、~~約束它的 Contract 和 Clause~~ `constrains` 指向它或它的 Rule 的 Rule（D336）；另外用 `motivates` 反查，加上動機 Story 的摘要（actor、goal、value）〔共識：D156〕。
    - ~~用 `constrains` 加進來的 Rule 要不要照樣展開它自己的錨點和引用、它所屬的 Feature 是不是只列出參照，由交接的設計（W-03h、P1-16）定案〔待討論〕；F-00 設計提案的建議是展開那條 Rule，所屬的 Feature 只列參照、不展開它的其他 Rule。~~ 2026-12-09：用 `constrains` 加進來的 Rule 和範圍內的其他 Rule 一樣，沿錨點和結構性引用展開；它所屬的 Feature 不在第 1 步的範圍裡，只列參照，不展開那個 Feature 的其他 Rule〔推得：D336〕。
+     - 2026-12-13（W-03h1）：用 `constrains` 加進來的 Rule 不另外帶示範它的 Scenario；那些 Scenario 屬於它自己的 Feature，要看的時候把範圍指定成那條 Rule〔推得：D336〕。
+   - **範圍是 Rule 或 Scenario**〔共識：D389〕：往外走一步。
+     - Rule：加上示範它的 Scenario 和 `constrains` 指向它的 Rule；它所屬的 Feature 只列參照，附上動機 Story 的摘要，不展開那個 Feature 的其他 Rule。
+     - Scenario：加上它示範的 Rule，和範圍內的 Rule 一樣展開；那些 Rule 所屬的 Feature、它直接示範的 Feature 只列參照。
+       - Scenario 直接示範 Feature 時，那個 Feature 只以 `demonstrates` 這個關係列成參照，不照第 1 步展開它的 Rule〔推得：D389〕。
+   - 範圍內的節點有關係指向範圍外的節點時（例如範圍內的 Scenario 另外示範別的 Feature 的 Rule），目標只列參照，不展開〔推得：D156、D389〕。
 2. → 透過 `realizes`、`illustrates` 找到的**正式** View、Variant、Flow；View 包含 `purpose`、`behaviors` 和導覽，不包含 `notes`（D104）。
 3. → 從 IR 計算出的 Widget 類型、i18n key、Asset。
 4. → `invokes` 和 `governedBy` 的 API operation。
@@ -44,10 +54,32 @@ ImplementationContext
 
 - 內容透過 `uri` 按需讀取，避免一次塞進太多上下文。
 - 只包含已啟用模組的內容（D46）。
+- **第 1 階段的輸出**（2026-12-13，W-03h1）：上面的欄位裡，`widgets[]`、`i18n[]`、`apis[]`、`tests[]` 和 `pinned.designSystems` 屬於還沒有的模組，先不輸出〔推得：D46〕。以下是實作時補上的形狀，欄位名稱之後可以調整：
+  - `authority`：「結構化內容是權威」的說明文字（§2.1，D261）；`provenance: { source, gitCommit, preview, approval }`，`approval` 是 `merged` 或 `unapproved`〔推得：D84、D261〕。
+  - `references[]: { ref, kind, title, uri, relations[], from[] }`：只列參照的節點（§2.1），`relations` 是帶到它的關係或結構性引用，`from` 是持有引用的範圍內節點；引用的是內嵌元素（另一條 Rule 的公式、名詞的欄位）時，列持有它的資源〔推得：D324、D362〕。
+  - `stories[]: { ref, title, actor, goal, value, motivates[], uri }`：動機 Story 的摘要〔推得：D156〕。
+  - `decisions[]` 的每一筆另外帶 `recordedAt` 和 `changeSetId`〔推得：D76〕。列的是算進交接的留言串記錄的 Decision：長期分支內容上的、已經 merge 的變更集的，以及來源變更集自己的；被放棄的、別的還開著的變更集的不列〔共識：D391〕。
+  - `readiness.blocking[]`、`advisory[]` 的每一筆是 `{ kind, finding { code, node, path }, message, target?, thread? }`，`kind` 是 11 §7.4 的四種，加上「開著的阻擋性留言串」和「失效的關聯」〔推得：D265、D126、D110〕，以及「merge 本來就會擋的其他 validate error」（`validationError`）〔共識：D393〕。
+  - `unresolved` 另外有 `validation[]`：範圍內節點上不屬於四種診斷、也不是失效關聯的 validate error（引用的目標存在但種類不對、內容不合 schema 等），和 `readiness.blocking` 裡 `validationError` 的那幾筆相同，有目標的帶 `target`；`warning` 不列〔共識：D393〕。失效的關聯只算目標不存在或已經軟刪除的〔推得：D58、D110、D393〕。
+  - 動機 Story 和 `fixtures[]` 列出的範例資料也各 pin 一筆 digest：交接帶了它們的摘要，內容改了，交接就不是原來那一份〔推得：D281、D93、D156〕。
+- **`uri` 和讀取**（2026-12-13，W-03h1）〔推得：D78、D281〕：`uri` 的寫法是 `specdesk://handoff?branch=…|changeSet=…&scope=…&context=…&ref=…&digest=…`，帶來源、範圍、當時的 `contextId`、節點和它 pin 的 digest。拿 `uri` 讀到的是那個節點目前的內容，和讀取工具同一份；回應的 `changed` 標明內容和當初 pin 的 digest 是否相同。`ref` 已經不在交接裡時拒絕。
+- **`contextId` 和過期的回報**（2026-12-13，W-03h1）〔推得：D78、D254、D281、D321、D357〕：不保留 bundle，每次讀取都從來源目前的內容重算。
+  - `contextId` 是來源、範圍、展開的節點清單和每一筆 pin 的 digest 的雜湊，不含 `gitCommit` 和 revision；和交接無關的 commit 不改變它，兩次讀到同一個 `contextId` 就是沒有過期。
+  - 呼叫端帶著之前的 `contextId` 來讀（直接給、在分頁游標裡，或在 `uri` 裡）而且和現在的不同時，回應帶 `stale`。另外給了之前的 `pinned.gitCommit` 時，伺服器用那個 commit 重算當時的 `pinned`；算出來的 `contextId` 和呼叫端給的相同，才在 `stale.changes` 列出差別（節點清單多了、少了哪些，哪些資源的 digest 改了、多了、少了），否則只標過期。
+  - 過期的游標照樣回傳那一頁的項目，連同 `stale`，由呼叫端決定要不要從頭重讀。
+- **介面和分頁**（2026-12-13，W-03h1）〔推得：D78、D84〕：
+  - HTTP：`GET /api/projects/:slug/handoff` 一次輸出整份；`GET /api/projects/:slug/handoff/node?uri=…` 讀一個節點。
+  - MCP：`get_implementation_context(at, scope, detail, cursor, limit, contextId, gitCommit, uri)`。`at` 是 `{ branch }` 或 `{ changeSetId }`，必填、沒有預設值（D84）；`items[]` 分頁，預設每頁 50 筆、最多 200 筆；第一頁帶整份交接的其他欄位，之後的頁只帶 `contextId`、`items`、`totalItems`、`nextCursor`。給 `uri` 時讀那一個節點，不另外做 MCP resource。
+  - 所有成員都能讀（D122），專案狀態照 [29](../cross-cutting/29-platform-accounts.md) §8。錯誤代碼：`handoff.source_not_found`、`handoff.source_unavailable`、`handoff.scope_not_found`、`handoff.scope_deleted`、`handoff.scope_kind`、`handoff.invalid_input`、`handoff.invalid_cursor`、`handoff.invalid_uri`、`handoff.ref_not_in_context`，HTTP 和 MCP 相同。
 - 可以用 Partition 當作範圍，例如只產生前台的 Implementation Context（D51）；widget 資訊來自那個 Partition 的 Design System。
 - **版本一致性**：讀取時比對 `pinned` 的 revision，不一致就標為過期。
   - 〔共識：D281〕2026-12-04 起，「過期」以 `pinned` 鎖定的 digest 判斷，不看檔案 revision：只改 `derivedFrom`、`notes` 或順序都不會讓交接過期（D254、D271、D275）。revision 只用來快速判斷「有沒有可能變了」，再用 digest 確認。uiux 的 Handoff schema 已經有 `gitCommit` 欄位，但從來沒有填過；新工具一律填上。
 - **G2**（D84）：檢查項目見 [01 生命週期](../01-lifecycle.md) §3。Implementation Context 一律可以產生，結果放在 `readiness`；有阻擋項目時，拒絕執行正式交付的動作（例如 `prepare_work_items`）。
+  - **算進交接的留言串**〔共識：D387〕：`readiness` 和 `unresolved.openThreads` 只算開在長期分支內容上的留言串（不屬於任何變更集）；來源是變更集時再加上那個變更集自己的。別的變更集的留言串不算。
+    - 2026-12-13 由 D391 補充：別的變更集看它的結果。已經 merge 的照長期分支內容上的算（內容已經在長期分支上）；被放棄的、還開著的不算〔共識：D391〕。查不到紀錄的變更集當成不在長期分支上，不算〔推得：D391〕。
+      - merge 進的是另一條長期分支時算不算，還沒定案〔待討論〕：變更集 A merge 進 dev、main 還沒有 A 的內容時，main 的交接要不要列 A 的 Decision 和留言串，D391 的例子只講到 merge 進 main。目前的實作不分 merge 進哪一條，都算。
+    - 長期分支內容上的留言串不分是在哪一條長期分支上開的：留言串不綁分支（[27](../cross-cutting/27-review.md) §1）。在 dev 的內容上開的留言串，錨定的資源也在 main 的交接範圍內時，一樣算進 main 的交接〔推得：D32、D387〕。
+    - 留言串錨定在 `pinned` 的資源上才算在範圍內：範圍內的節點、例子列（算它的 Scenario）、動機 Story 和列出的範例資料；只列參照的節點上的不算〔推得：D126、D387〕。
 
 ### 2.1 Lifecycle、決策表和衍生路徑〔共識：D250〕
 
@@ -105,6 +137,8 @@ ImplementationContext
   - 錨點、決策表條件、`eventPath` 的目標不存在或已軟刪除：照 D110 列為阻擋，和其他引用相同〔推得：D110、D241〕。
   - ~~範圍內的 Lifecycle 有 `define()` 的 warning、條件事件沒有 condition Rule（D232）、assertion FAIL、整合層 lint 的診斷、「檢查沒有完成」，或決策表有缺口、矛盾，或「狀態 × 操作」表有沒答案的格子：列進 `advisory`，不阻擋（D241）~~：2026-12-03 依 D265 改成下一條。
   - 範圍內 Lifecycle 和決策表的診斷分成 [11](11-semantic-spec.md) §7.4 的四種（各診斷的歸屬見 D276），每一項標明種類〔共識：D265〕：已知矛盾（例如 unique 下的矛盾、必要 assertion 的 FAIL）列進 `blocking`，人已經用 Decision 豁免、而且節點內容沒有改變的除外（Lifecycle 的矛盾看 `model` 的 digest，D278；牽涉多個節點的矛盾看每個牽涉節點的 digest，D329）；未完成和檢查沒有完成列進 `advisory`〔共識：D241、D265〕。
+  - 決策表本身的 guard 永遠不產生或永遠產生條件事件：表沒有缺口也沒有矛盾時是已知矛盾，列進 `blocking`；還有缺口或矛盾時是未完成，列進 `advisory`〔共識：D388〕。
+  - 2026-12-13（W-03h1）：Lifecycle 當範圍時，Lifecycle 自己的診斷（`define()` 的 warning、必要 assertion 的 FAIL 等）和 `lifecycles[]` 一起在 W-03h3 做；W-03h1 的 `readiness` 只列 Feature、Rule、Scenario 上的診斷〔推得：D363〕。
   - 檢查標示寫出實際檢查了什麼，本身不影響測試依據覆蓋（[11](11-semantic-spec.md) §6）〔共識：D265〕。
   - ~~測試依據覆蓋承認衍生路徑：錨定在轉換上的 permission、invariant Rule 可以由衍生路徑示範，顯示成「衍生」（D242、D248）~~：2026-12-03 依 D264 改成下一條。
   - 測試依據覆蓋：每條 Rule~~、Clause~~ 至少有一個被接受的驗證依據，回報依據的種類（Scenario、測試案例、通過檢查器的決策表、invariant 錨點、人在 review 接受的其他依據，見 [11](11-semantic-spec.md) §6）；permission Rule 的事件可達只顯示「事件可達」，不算覆蓋；預設不阻擋〔共識：D264〕。

@@ -1,0 +1,67 @@
+import { getQuery, type H3Event } from 'h3'
+import { z } from 'zod'
+
+import { DEFAULT_HANDOFF_LIMIT, MAX_HANDOFF_LIMIT } from '../platform/handoff/context'
+import { projectQuery, routeParam, runProjectRoute } from './projects-http'
+import type { HandoffService } from './projects/handoff'
+import { getServerRuntime } from './runtime'
+
+/**
+ * 交接的 HTTP 介面（W-03h1、P1-16；18 §2、D78、D84；規則見 `projects/handoff.ts`）。和其他 `/api/projects/:slug/*` 一樣接受 Workbench 的
+ * session cookie 或那個專案的 Bearer token；所有成員都能讀（D122），不是成員的人得到 404。MCP 的 `get_implementation_context` 呼叫
+ * 同一個服務、用這裡同一份 schema（MCP 另外分頁）。
+ *
+ * - `GET /api/projects/:slug/handoff?scope=…&branch=…|changeSetId=…[&detail=full&contextId=…&gitCommit=…]`：一次輸出整份 Implementation
+ *   Context（D78）。`branch` 是長期分支，`changeSetId` 是開啟中的變更集（預覽，「未核准」），兩個給一個，沒有預設值（D84）。`detail=full`
+ *   時每個項目帶內容。`contextId` 是之前讀到的那一份：和現在的不同時回應帶 `stale`；再給之前的 `gitCommit` 時 `stale.changes` 列出差別。
+ * - `GET /api/projects/:slug/handoff/node?uri=…[&gitCommit=…]`：用交接裡的 `uri` 讀一個節點的內容（18 §2「內容透過 `uri` 按需讀取」）。
+ */
+
+const id = z.string().min(1).max(100)
+
+export const handoffAtSchema = z.union([
+	z.object({ branch: z.string().min(1).max(255).describe('A long-lived branch (as of the service\'s last fetch): the handoff of merged content.') }).strict(),
+	z.object({ changeSetId: id.describe('An open change set: a preview of the handoff, marked unapproved.') }).strict(),
+]).describe('The source of the handoff (D84): exactly one of branch or changeSetId. There is no default.')
+
+const scope = id.describe('The scope: the internal ID of a Feature, Rule, Scenario or Lifecycle.')
+const detail = z.enum(['summary', 'full']).optional().describe('summary (default): each item has its title, summary and uri. full: each item also has its content, the same as get_semantic_node returns.')
+const contextId = z.string().min(1).max(100).optional().describe('The contextId you read before. When the context differs now, the response has stale.')
+const gitCommit = z.string().min(1).max(100).optional().describe('pinned.gitCommit of the context you read before (a full commit ID). With it, stale.changes lists which pinned digests and nodes differ.')
+const uri = z.string().min(1).max(2048).describe('The uri of an item, reference, Story or example dataset, copied from an Implementation Context.')
+
+export const handoffQuerySchema = z.object({ at: handoffAtSchema, scope, detail, contextId, gitCommit }).strict()
+
+export const handoffReadSchema = z.object({ uri, gitCommit }).strict()
+
+/** MCP 的 `get_implementation_context`：給 `uri` 讀一個節點，不然給 `at` 和 `scope` 讀交接（分頁）。 */
+export const handoffToolSchema = z.object({
+	at: handoffAtSchema.optional(),
+	scope: scope.optional(),
+	detail,
+	cursor: z.string().min(1).max(200).optional().describe('nextCursor of the previous page (with the same at and scope).'),
+	limit: z.number().int().min(1).max(MAX_HANDOFF_LIMIT).optional().describe(`Items per page (default ${DEFAULT_HANDOFF_LIMIT}).`),
+	contextId,
+	gitCommit,
+	uri: uri.optional(),
+}).strict()
+
+export type HttpHandoffServices = Readonly<{ handoff: () => HandoffService }>
+
+const defaults: HttpHandoffServices = { handoff: () => getServerRuntime().handoff }
+
+export async function getHandoffForHttp(event: H3Event, services: HttpHandoffServices = defaults) {
+	const query = getQuery(event)
+	const at = Object.fromEntries(Object.entries({ branch: query.branch, changeSetId: query.changeSetId }).filter(([, value]) => value !== undefined))
+	const parsed = projectQuery(event, handoffQuerySchema, { at, scope: query.scope, detail: query.detail, contextId: query.contextId, gitCommit: query.gitCommit })
+	if (!parsed.ok) return parsed.response
+	const { detail: wanted, contextId: known, gitCommit: commit, ...rest } = parsed.data
+	return runProjectRoute(event, async actor => services.handoff().context(routeParam(event, 'slug'), actor, { ...rest, ...(wanted === undefined ? {} : { detail: wanted }), ...(known === undefined ? {} : { contextId: known }), ...(commit === undefined ? {} : { gitCommit: commit }) }))
+}
+
+export async function getHandoffNodeForHttp(event: H3Event, services: HttpHandoffServices = defaults) {
+	const query = getQuery(event)
+	const parsed = projectQuery(event, handoffReadSchema, { uri: query.uri, gitCommit: query.gitCommit })
+	if (!parsed.ok) return parsed.response
+	return runProjectRoute(event, async actor => services.handoff().read(routeParam(event, 'slug'), actor, { uri: parsed.data.uri, ...(parsed.data.gitCommit === undefined ? {} : { gitCommit: parsed.data.gitCommit }) }))
+}

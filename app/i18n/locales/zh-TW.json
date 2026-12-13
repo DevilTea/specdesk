@@ -261,7 +261,8 @@
       "too_many_messages": "這個留言串的訊息已經到上限。請解決或駁回它，再開新的留言串繼續討論。",
       "impact_nothing_to_confirm": "這個分類的受影響資源都已經列在影響確認串裡，不需要再開一串。",
       "impact_stale": "你看過清單之後，變更集又有新的寫入。請重新讀取清單再確認。",
-      "impact_self_confirm": "這個專案設定成核准人必須不是作者，改動上游的人不能自己確認影響。"
+      "impact_self_confirm": "這個專案設定成核准人必須不是作者，改動上游的人不能自己確認影響。",
+      "open_blocking_thread": "交接範圍裡有還沒定案的阻擋性留言串。"
     },
     "review_archive": {
       "invalid_schema": "歸檔檔案不符合格式，這個留言串沒有自動歸檔。",
@@ -583,6 +584,17 @@
       "derived_truncated": "衍生的情境超過上限，或衍生時用完檢查的預算，只列出一部分。",
       "derived_text_missing": "Lifecycle 缺少事件的標題或狀態的敘述，衍生的步驟有些改用識別名稱。"
     },
+    "handoff": {
+      "invalid_input": "交接的請求不正確，請檢查來源、範圍和先前的版本。",
+      "invalid_uri": "這不是交接裡的位址，請照交接回傳的內容原樣使用。",
+      "invalid_cursor": "分頁游標不正確，請從第一頁開始。",
+      "ref_not_in_context": "這個節點已經不在這份交接裡，請重新讀取交接。",
+      "source_not_found": "交接的來源不存在，請指定長期分支或開啟中的變更集。",
+      "source_unavailable": "現在讀不到交接的來源，請再試一次。",
+      "scope_not_found": "交接的範圍在這個來源裡不存在。",
+      "scope_deleted": "交接的範圍已經刪除，已刪除的節點不能當範圍。",
+      "scope_kind": "交接的範圍只能是功能、規則、情境或 Lifecycle。"
+    },
     "derived": {
       "truncated": "衍生的測試路徑超過上限，或衍生時用完檢查的預算，只列出一部分。",
       "unavailable": "Lifecycle 的模型沒有完成檢查，所以沒有衍生測試路徑。"
@@ -785,6 +797,7 @@
     "asset": "無法變更這個 Asset。",
     "semantic": "語意 Spec 的內容有問題。",
     "gherkin": "無法匯出 Gherkin。",
+    "handoff": "無法讀取交接的內容。",
     "decision_table": "決策表有問題。",
     "lifecycle": "Lifecycle 有問題。",
     "event_path": "情境的事件序列有問題。",

@@ -79,6 +79,7 @@
   | --- | --- |
   | 範圍內沒有開著的阻擋性留言串：錨定在交接範圍內資源上的（定義見 [27](cross-cutting/27-review.md) §3，D126） | 核心 |
   | 沒有失效的關聯，也沒有指向已軟刪除資源的關聯（D58、D110） | 核心 |
+  | 範圍內沒有 merge 本來就會擋的其他驗證錯誤：引用的目標種類不對、內容不合 schema 等（已 merge 的內容通常已由合併前限制保證，只有繞過 specdesk 直接改檔案時才會出現，見 [22](cross-cutting/22-access-approval.md) §3；D393） | 核心 |
   | 正式證據是最新的：擷取時的渲染輸入都沒有改變（D159，見 [14](domains/14-ui-spec.md) §4） | UI |
   | 沒有違反 G1 的 View（已 merge 的內容通常已由 D81 保證，只有繞過 specdesk 直接改檔案時才會出現，見 [23](cross-cutting/23-git-team-server.md) §4） | UI |
   | 範圍內的 Flow 只能連到正式 View（D94） | UI |
