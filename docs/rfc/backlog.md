@@ -128,4 +128,4 @@
 | 快照裡嵌入 Design System 套件做即時渲染 | D60，[28](cross-cutting/28-release-snapshot.md) §2 |
 | 需要長期維護的 reusable CI action（只提供範例設定） | D98，[28](cross-cutting/28-release-snapshot.md) §5 |
 | Variant 同時繼承多個父節點 | D108，[14](domains/14-ui-spec.md) §2.2 |
-| 會看資料的 model checking（data-aware model checking）。2026-12-08 依 D345：W-03 之後的 spike（S-01）研究有限資料變數和 guard 抽象，結果可能修訂 D263，由 owner 決定；在那之前照舊不做 | D263、D345，[11](domains/11-semantic-spec.md) §7.4 |
+| 會看資料的 model checking（data-aware model checking）。2026-12-08 依 D345：W-03 之後的 spike（S-01）研究有限資料變數和 guard 抽象，結果可能修訂 D263，由 owner 決定；在那之前照舊不做。2026-12-13 依 D396：guard 抽象不等 spike，排進計畫補做（W-05），做在 specdesk 的整合層、資料不進模型；spike 只剩有限資料變數 | D263、D345、D396，[11](domains/11-semantic-spec.md) §7.4 |

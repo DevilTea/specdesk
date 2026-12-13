@@ -13,8 +13,9 @@
   - W-01、W-02、W-04（bedrock 合併、測試最佳化、supply-chain 設定）：完成。
   - F（基礎重構，F-00 到 F-06）：完成，PR #122–#130。
   - W-03（結構化內文）：進行中，見下一節。
-  - S-01（檢查能力的 spike）：待開始，排在 W-03 之後。
-  - 第 1 階段剩下的 P1 項目（P1-02、P1-24、P1-27、P1-28、P1-29 的其餘部分、P1-31、P1-33）：照計畫等 W-03 和 S-01 全部完成才繼續。
+  - W-05（guard 抽象，D396）：待開始，owner 2026-12-13 決定補做，先排在 W-03 之後、S-01 之前。
+  - S-01（檢查能力的 spike）：待開始，排在 W-05 之後。
+  - 第 1 階段剩下的 P1 項目（P1-02、P1-24、P1-27、P1-28、P1-29 的其餘部分、P1-31、P1-33）：照計畫等 W-03、W-05 和 S-01 全部完成才繼續。
 - 各項目的狀態以 [phase-1.md](phase-1.md) 表格的「狀態」欄為準，每個 PR merge 後更新。
 
 ### 1.2 W-03 的進度
@@ -76,8 +77,9 @@ W-03h1 沒做、留給後面的項目：tag 當來源（D390，第 6 階段）�
 
 1. W-03b2（證明層：區間分析、線性整數算術、有上限的展開），在 `packages/bedrock`，不提 SpecDesk（D344）。
 2. 照 D364 的順序：W-03b2 → W-03b3 → W-03g2 → W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j。每一項的驗收條件寫在 phase-1.md「W-03：結構化內文」的表。
-3. S-01（spike，產出是研究報告，不是實作；結論要 owner 確認）。
-4. W-03 和 S-01 都完成後，等 owner 決定恢復第 1 階段剩下的項目。
+3. W-05（guard 抽象，D396）：先設計，把真正的選擇問過 owner、記進 decisions.md 之後才實作；phase-1.md 的 W-05 一節列了已經知道要問的題目和做法的起點。
+4. S-01（spike，產出是研究報告，不是實作；結論要 owner 確認）。guard 抽象已經移到 W-05，S-01 的第 (1) 項只剩有限資料變數。
+5. W-03、W-05 和 S-01 都完成後，等 owner 決定恢復第 1 階段剩下的項目。
 
 ### 2.2 各項開工前要讀的 RFC
 
@@ -93,18 +95,21 @@ W-03h1 沒做、留給後面的項目：tag 當來源（D390，第 6 階段）�
 | W-03h3 交接的 Lifecycle 內容（P1-25） | `domains/18-handoff.md` §2.1；`domains/11-semantic-spec.md` §7（特別是 §7.4、§7.5）；D84、D156、D231、D241、D263、D264、D265、D323、D339、D357、D362（P1-25 的依據欄，phase-1.md） |
 | W-03i1、W-03i2 Workbench（P1-26） | `domains/11-semantic-spec.md` §6（視覺化，含覆蓋和證據層級的顯示）；D116、D142、D264、D265、D306、D312（P1-26 的依據欄），以及 W-03i1、W-03i2 驗收欄標的 D 編號；Vue 的寫法照 repo 既有的元件 |
 | W-03j skill（P1-29 的結構化內文部分） | `cross-cutting/24-mcp-skills.md`；skill 用英文（AGENTS.md 的語言規則） |
-| S-01 | D263、D243、D313、D345；phase-1.md 的 S-01 列 |
+| W-05 guard 抽象 | 11 §7.4（跨模型 guard 檢查、假設說明）、§8（決策表和 guard）；`domains/18-handoff.md` 的假設說明；D263、D345、D355、D396；phase-1.md 的 W-05 一節。`packages/bedrock/src/lifecycle/model-analysis.ts` 的可用事件表和「只用指定事件走不走得到 final」是做法的起點 |
+| S-01 | D263、D243、D313、D345、D396；phase-1.md 的 S-01 列 |
 
 ## 3. 等 owner 決定的事
 
-- **RFC 裡的〔待討論〕**（`node docs/rfc/tools/check.mjs` 會列出）：`cross-cutting/26-packaging-migration.md` §7（Expression、Predicate、Operation Contract 的研究）和「Operation Contract 放在哪一層」；`domains/16-api-contract.md` §1「產生的部分不存檔」裡引用名詞的寫法（這一條本身是〔共識：D333〕，只有引用名詞的寫法在第 4 階段決定）。這些都不在 W-03 的範圍裡。
+- **RFC 裡的〔待討論〕**（`node docs/rfc/tools/check.mjs` 會列出）：`cross-cutting/26-packaging-migration.md` §7（Expression、Predicate、Operation Contract 的研究）和「Operation Contract 放在哪一層」；`domains/16-api-contract.md` §1「產生的部分不存檔」裡引用名詞的寫法（這一條本身是〔共識：D333〕，只有引用名詞的寫法在第 4 階段決定）。這些都不在 W-03 的範圍裡。另外有 `domains/11-semantic-spec.md` §7.4 的 guard 抽象（D396）：結果的歸類、假設說明和上限在 W-05 的設計階段決定。
+- **W-05 的位置和設計**：owner 2026-12-13 決定補做 guard 抽象（D396），沒有指定排在哪裡；目前排在 W-03 之後、S-01 之前，要不要提前由 owner 決定。設計階段要問的題目列在 phase-1.md 的 W-05 一節。
+- **2026-12-13 對話裡提過、沒有排進計畫也沒有定案的提案**（接手的 session 提的，owner 只決定了 guard 抽象）：事件宣告它會改哪些名詞（frame condition 最小的形式）和後置條件重用性質的 `followUp`（D361），兩者屬於 backlog §11 的 Operation Contract；正規化覆蓋率（多少 Rule 有結構化內文、statement 有數字或門檻卻沒有結構化內文時提示）；兩條 Rule 對同一件事結論不同的比對；W-03j 之後先用 specdesk 重寫一小塊自己的規格，再決定 S-01 的題目。要不要做、排在哪裡，都要 owner 決定。
 - **S-01 的結論**：spike 做完後，D263、D243、D313 要不要修訂、要不要納入實作，由 owner 決定。
 - **第 1 階段恢復的時機**：W-03 和 S-01 完成後由 owner 決定。
 - **錨點連到另一條 Rule 的 Predicate 時，證據層級怎麼算**（W-03g1 最後一輪 review 提出，還沒問 owner，未定案）：Rule A 的 invariant 錨點連到 Rule B 的 Predicate P，Scenario 只 `demonstrates` A，列在錨點範圍內求值了 P。目前照 11 §6「列實際求值到那條 Rule 的定義」的字面，A 的 Scenario 依據是「結構正確」，A 的 invariant 錨點依據是「例子求值一致」。要不要把「錨點連到的 Predicate」也算成 A 的定義，需要 owner 決定。
 - **沒有 base 時 `get_impact(refs=[Scenario])`**（同上，未定案）：給 Rule 時會把它的定義全部當成改了（最壞情況），給 Scenario 時不把它共用的部分當成改了，所以不列出任何列。RFC 沒寫這種情況；目前的行為可以接受，但兩者不對稱。
 - 先前 session 的 owner 授權（見 §4.1）：2026-12-12 owner 在對話中說新環境一樣由它評估 commit、PR、merge 的時機；RFC 的決定和範圍變更仍然要 owner。「RFC 和計畫的狀態更新直接 push 到 main」沒有另外確認，新環境目前一律走 PR。commit 的作者照 owner 2026-12-13 說的掛 owner 的名字，協作的 AI 列在 `Co-Authored-By`。
 
-對話裡談過、但沒有寫進 `decisions.md` 的內容一律不算定案。目前沒有已談妥卻沒記錄的決定：W-03 期間 owner 選定的每一題都已經記成 D 編號（最新到 D394）。
+對話裡談過、但沒有寫進 `decisions.md` 的內容一律不算定案。目前沒有已談妥卻沒記錄的決定：W-03 期間 owner 選定的每一題都已經記成 D 編號（最新到 D396）。
 
 ## 4. 工作習慣和做法
 
