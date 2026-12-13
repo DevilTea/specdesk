@@ -79,7 +79,8 @@ ImplementationContext
     - 2026-12-13 由 D391 補充：別的變更集看它的結果。已經 merge 的照長期分支內容上的算（內容已經在長期分支上）；被放棄的、還開著的不算〔共識：D391〕。查不到紀錄的變更集當成不在長期分支上，不算〔推得：D391〕。
       - 已經 merge 的還要看來源有沒有那次 merge 的內容：來源的 commit（`pinned.gitCommit`）包含那次 merge 的 commit 才算。變更集 A merge 進 dev、main 還沒有 A 的內容時，main 的交接不算 A 的留言串和 Decision，dev 的交接算；dev merge 進 main 之後 main 的交接才算〔共識：D394〕。
       - 來源是變更集的預覽時也一樣：那個變更集的 head 包含那次 merge 才算。在 A merge 之前開的變更集 B，更新到包含 A 的 merge 之前，B 的預覽不算 A 的〔推得：D394〕。
-      - 紀錄上沒有 merge 的 commit，或那個 commit 不在服務的 clone 裡時，當成來源沒有那次 merge，不算〔推得：D394〕。
+      - 來源是合併變更集（分支合併，[23](../cross-cutting/23-git-team-server.md) §5.1）的預覽時，它要 merge 進來的那個來源分支 commit 也算來源的一部分：合併變更集的 head 在 merge 之前只接在目標分支上，來源分支的內容卻已經在預覽裡。dev → main 的合併變更集，預覽算已經 merge 進 dev 的變更集的〔推得：D394〕。
+      - 紀錄上沒有 merge 的 commit，或那個 commit 不在服務的 clone 裡時，當成來源沒有那次 merge，不算；Git 判斷不出包不包含時照「來源讀不到」回報，不當成不包含〔推得：D394〕。
     - 長期分支內容上的留言串不分是在哪一條長期分支上開的：留言串不綁分支（[27](../cross-cutting/27-review.md) §1）。在 dev 的內容上開的留言串，錨定的資源也在 main 的交接範圍內時，一樣算進 main 的交接〔推得：D32、D387〕。
     - 留言串錨定在 `pinned` 的資源上才算在範圍內：範圍內的節點、例子列（算它的 Scenario）、動機 Story 和列出的範例資料；只列參照的節點上的不算〔推得：D126、D387〕。
 

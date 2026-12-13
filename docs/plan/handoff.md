@@ -65,7 +65,7 @@ W-03h1 沒做、留給後面的項目：tag 當來源（D390，第 6 階段）�
 - **validate 沒有增量檢查**：每次 validate 都重新編譯和分析每條 Rule 的閉包、每張決策表、每個例子表。D345 的工程改進（增量檢查、跨變更集快取）照計畫「實作時一起考慮」，目前是線性成本，還沒做。
 - **一致性檢查的預算單位**（W-03f）：一次 validate 共用一份求值預算（預設 200,000），單位是「一次求值或一次 match」，不是 bedrock 內部的工作量；數值是實作細節。
 - **交接查變更集狀態是一個一個查**（W-03h1）：`src/server/projects/handoff.ts` 的 `threadsOf` 對每個不同的變更集各查一次，沒有批次查詢。結果正確，只是多幾次查詢。
-- **交接少了兩種伺服器層的測試**（W-03h1）：`handoff.source_unavailable`；「放棄時 merge 結果不明、後來確認已經 merge」（D219）和查不到紀錄的變更集只在平台層用給定的狀態測。
+- **交接少了三種伺服器層的測試**（W-03h1）：合併變更集的預覽算來源分支上已經 merge 的變更集（18 §2〔推得：D394〕，只讀過程式確認）；`handoff.source_unavailable`；「放棄時 merge 結果不明、後來確認已經 merge」（D219）和查不到紀錄的變更集只在平台層用給定的狀態測。
 - **測試直接讀 bedrock 內部**（W-03e）：`tests/decision-tables-size.test.ts` 用動態 import 讀 `packages/bedrock/src/decision/table-define.ts` 的 `compileTable`，因為它沒有從公開 subpath export。只在測試裡，`src/` 沒有引用 bedrock 內部。
 - issue #108：高負載時的逾時和計時斷言不穩定（見 §5.4）。
 - issue #25：研究提案，沒有排進計畫。
