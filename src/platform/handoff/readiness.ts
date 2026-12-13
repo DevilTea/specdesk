@@ -23,9 +23,9 @@ import type { HandoffPinned, HandoffSource } from './pinned'
  *
  * - **範圍內的節點**：Lifecycle 當範圍時，Lifecycle 自己的診斷（`define()` 的 warning、必要 assertion 的 FAIL…）是 W-03h3（P1-25
  *   「`readiness` 的 Lifecycle 項目」），這裡只列 Feature、Rule、Scenario 上的。
- * - **留言串**（27 §3，D126；D387、D391）：錨定在 `pinned.resources` 的資源上（例子列的錨點算它的 Scenario）。算進來的有三種
- *   （{@link countsInHandoff}）：在長期分支的內容上開的（`changeSetId` 是 null）、屬於已經 merge 的變更集的（內容已經在長期分支上），
- *   以及來源是變更集（預覽）時屬於那個變更集的。屬於被放棄的、或別的還開著的變更集的不算：談的內容不在長期分支上。只看一般的留言串
+ * - **留言串**（27 §3，D126；D387、D391、D394）：錨定在 `pinned.resources` 的資源上（例子列的錨點算它的 Scenario）。算進來的有三種
+ *   （{@link countsInHandoff}）：在長期分支的內容上開的（`changeSetId` 是 null）、屬於已經 merge、來源的 commit 包含那次 merge 的變更集的（內容在來源上，
+ *   D394），以及來源是變更集（預覽）時屬於那個變更集的。屬於被放棄的、或別的還開著的變更集的不算：談的內容不在長期分支上。只看一般的留言串
  *   （`review`），狀態 `open`、`ready`。
  * - **`decisions[]`**（18 §2，D76、D391）：錨定在同一批資源上、照同一條規則算進來的留言串記錄的 Decision，不分資料庫或歸檔；標記刪除的
  *   （內容是空的）不列。
@@ -54,6 +54,8 @@ export type HandoffThread = Readonly<{
 	changeSetId: string | null
 	/** 留言串所屬變更集現在的狀態（`changeSetId` 不是 null 時）；沒給的當成不在長期分支上（和被放棄的一樣不算，D391）。 */
 	changeSetState?: ChangeSetState
+	/** 已經 merge 的變更集：來源的 commit 有沒有包含那次 merge 的 commit（D394）。沒給的當成沒有。 */
+	mergeInSource?: boolean
 	decision?: Readonly<{ text: string; recordedAt: string }>
 }>
 
@@ -103,11 +105,11 @@ function compareCodeUnits(a: string, b: string): number {
 const READINESS_NODE_KINDS: ReadonlySet<string> = new Set(['feature', 'rule', 'scenario'])
 
 /**
- * 留言串（和它記錄的 Decision）算不算進這份交接（D387、D391）：在長期分支內容上開的、屬於已經 merge 的變更集的，以及來源變更集自己的。
- * 被放棄的、別的還開著的變更集的不算。
+ * 留言串（和它記錄的 Decision）算不算進這份交接（D387、D391、D394）：在長期分支內容上開的、屬於已經 merge 而且來源包含那次 merge 的
+ * 變更集的，以及來源變更集自己的。被放棄的、別的還開著的變更集的不算；merge 進別條長期分支、來源還沒有那些內容的也不算。
  */
-export function countsInHandoff(thread: Pick<HandoffThread, 'changeSetId' | 'changeSetState'>, source: HandoffSource): boolean {
-	if (thread.changeSetId === null || thread.changeSetState === 'merged') return true
+export function countsInHandoff(thread: Pick<HandoffThread, 'changeSetId' | 'changeSetState' | 'mergeInSource'>, source: HandoffSource): boolean {
+	if (thread.changeSetId === null || (thread.changeSetState === 'merged' && thread.mergeInSource === true)) return true
 	return 'changeSetId' in source && thread.changeSetId === source.changeSetId
 }
 

@@ -551,7 +551,7 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 		finally { await client.close() }
 	})
 
-	it('counts the threads and Decisions of another change set by what became of it: a merged one counts like the long-lived branch, an abandoned one does not (D391)', async () => {
+	it('counts the threads and Decisions of another change set by what became of it: a merged one counts where the source contains the merge, an abandoned one does not (D391, D394)', async () => {
 		const runtime = getServerRuntime()
 		const actor = { kind: 'account', accountId: admin.id } as const
 		const client = await connect(spec.slug, await createToken(spec.slug, adminHeaders, ['semantic.write']))
@@ -586,6 +586,8 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 			await runtime.approvals.approve(spec.projectId, kept.id, { writeSequence: current.writeSequence, targetGeneration: current.targetGeneration, roleIds: [pm] }, actor)
 			const merged = await call('POST', `/api/projects/${spec.slug}/change-sets/${kept.id}/merge`, adminHeaders)
 			expect(merged, JSON.stringify(merged.body)).toMatchObject({ status: 200, body: { changeSet: { state: 'merged' } } })
+			// merge 之前開的變更集還沒有那次 merge 的內容：它的預覽只算自己的（D394）。
+			expect(listed((await handoff({ scope: ids.f!, changeSetId: dropped.id })).body)).toEqual([dropped.settled, dropped.open].sort())
 			expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${dropped.id}/abandon`, adminHeaders)).status).toBe(200)
 			await runtime.fetcher.fetchNow(spec.projectId)
 
@@ -594,7 +596,9 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 			expect(listed(after)).toEqual([kept.settled, kept.open].sort())
 			expect(decisionsOf(after)).toContainEqual([kept.settled, kept.id, '訪客一律不開放。'])
 			expect(after.readiness.blocking).toEqual([])
-			// 別的變更集的預覽也一樣：已經 merge 的算，被放棄的不算。
+			// 別條長期分支還沒有那次 merge 的內容：dev 的交接不算（D394）。
+			expect(listed((await handoff({ scope: ids.f!, branch: 'dev' })).body)).toEqual([])
+			// merge 之後才開的變更集包含那次 merge：已經 merge 的算，被放棄的不算。
 			const another = await openChangeSet('之後的變更集')
 			expect(listed((await handoff({ scope: ids.f!, changeSetId: another })).body)).toEqual([kept.settled, kept.open].sort())
 			expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${another}/abandon`, adminHeaders)).status).toBe(200)
