@@ -246,6 +246,10 @@ issue #108 的逾時和計時斷言已經處理（原因和規則寫在 `tests/s
 - 平常要跑 1 秒以上的測試都有明確的 timeout（整組重的放在 `describe`，單一個重的放在那個測試上）；`tests/instance-guard-lease.test.ts` 的釋放時間斷言把心跳拉長到 400 毫秒，留出資料庫慢的餘裕；`tests/event-paths.test.ts` 的重放預算多看步數，不只看時間；`tests/workbench-project-settings-browser.test.ts` 的點擊目標測試改成等動畫結束。
 - 新的測試在 CI 上超過 1 秒時照同樣的規則給 timeout。之後又出現逾時，先看那個 job 的總耗時是不是比平常長很多，再決定是測試的問題還是 runner 的問題。
 
+另外處理過的：
+
+- `tests/platform-projects-acceptance.test.ts` 的 S6（push 停在遠端的 pre-receive、之後被拒絕）在 CI 的 postgres job 失敗過一次（2026-12-13，遠端的 head 動了）。原因是 `tests/support/remote-hooks.ts` 放行時直接寫檔，hook 可能在檔案剛建立、內容還沒寫進去時讀到空的，把 `reject` 當成放行；改成先寫到旁邊再改名。這個時間差單獨重現得出來，但要寫入的那一方剛好慢下來才會遇到（把輪詢改成不睡，1,500 次裡 8 次；讓寫入的行程在建立檔案之後卡住 60 毫秒，每次都遇到），CI 上那一次是不是它造成的是推論。
+
 還沒處理的：
 
 - CI 的 image job：Compose smoke 在 runner 上綁 443 port 偶爾失敗（`address already in use`），`gate` 跟著失敗；重跑失敗的 job 會過（2026-12-12 出現過一次，還沒記進 #108）。
