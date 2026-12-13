@@ -18,6 +18,7 @@ import type { ContentCategory } from '../src/platform/projects/permissions'
 import { initialWorkspaceSettings } from '../src/platform/workspace/settings'
 import { APPROVAL_ROLES_MAX, approvalRulesFromWorkspace } from '../src/server/projects/approvals'
 import type { WorkspaceSettingsRead } from '../src/server/projects/workspace-settings'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據（P0-12，docs/plan/phase-0.md）：「核准帶的寫入序號不符就拒絕；一人多職勾兩個職責能滿足兩個條件」。其他行為照 RFC：
 // - 22 §2.1、D124：每個分類可以列出多個條件（「N 位有這個分類核准權限的人」或「有某個職責的 N 位」），全部滿足才算；預設每個
@@ -356,7 +357,7 @@ describe('maxAssignment', () => {
 		expect(maxAssignment([1, 1], options.map(list => list.map(option => ({ person: option.person, unit: option.unit }))))).toEqual([1, 1])
 	})
 
-	it(`handles the largest rules allowed (${APPROVAL_CONDITIONS_MAX} conditions of ${APPROVAL_CONDITION_MAX_COUNT}, 200 approvers with ${APPROVAL_ROLES_MAX} roles each)`, () => {
+	it(`handles the largest rules allowed (${APPROVAL_CONDITIONS_MAX} conditions of ${APPROVAL_CONDITION_MAX_COUNT}, 200 approvers with ${APPROVAL_ROLES_MAX} roles each)`, { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
 		const slots = Array.from({ length: APPROVAL_CONDITIONS_MAX }, () => APPROVAL_CONDITION_MAX_COUNT)
 		const options = slots.map((_, k) => Array.from({ length: 200 * APPROVAL_ROLES_MAX }, (_, i) => {
 			const person = `p${Math.floor(i / APPROVAL_ROLES_MAX)}`

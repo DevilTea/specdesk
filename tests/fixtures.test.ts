@@ -21,6 +21,7 @@ import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collectio
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { commitAll, git } from './support/git'
 import { makeStorageProject } from './support/storage-project'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據（P1-08，docs/plan/phase-1.md）：「Scenario 引用已軟刪除的範例資料時出現警告；範例資料不屬於任何 Partition」。其他行為照 RFC：
 // - 19 §4、D91：具名的 JSON 資料集，有內部 ID（D57、D134：工具配發），可以軟刪除（D58）；不屬於任何 Partition；schema 驗證留到第 4 階段。
@@ -114,7 +115,7 @@ describe('example data resources (19 §4, D91, D58, D114)', () => {
 		expect((await fixtures(engine).read(created.id))!.data).toEqual({ name: 'x', value: 1 })
 	})
 
-	it('measures the size of the file it writes, not the canonical JSON, so whatever it accepts stays readable by validation (21 §4, 22 §3)', async () => {
+	it('measures the size of the file it writes, not the canonical JSON, so whatever it accepts stays readable by validation (21 §4, 22 §3)', { timeout: HEAVY_TEST_TIMEOUT_MS }, async () => {
 		const { engine, root } = await setup()
 		// 縮排把巢狀的小陣列放大很多：52 萬個 0 的二維陣列，canonical JSON 約 1 MB，寫出來約 4.7 MB，超過衍生索引單檔的上限。
 		const amplified = Array.from({ length: 520 }, () => Array.from({ length: 1000 }, () => 0))

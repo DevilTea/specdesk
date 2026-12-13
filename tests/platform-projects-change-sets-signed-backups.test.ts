@@ -14,6 +14,7 @@ import { SecretKeyring, type BackupSigner } from '../src/platform/secret-key'
 import { TEST_DATABASE_KINDS } from './support/database'
 import { git } from './support/git'
 import { TEST_NOTE_PATH, testNoteTitle } from './support/test-resource'
+import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { partitionNamed } from './support/workspace-layout'
 import { WORKSPACE, NOTE, CLI, eventually, noteTitleAt, pushToRemote, ASSET_ID, ASSET_PNG, ASSET_PNG2, ASSET_FILES, writeAssetFiles, editJson, remoteRefs, type Harness, useChangeSetsSuite } from './support/change-sets-suite'
 
@@ -22,7 +23,7 @@ import { WORKSPACE, NOTE, CLI, eventually, noteTitleAt, pushToRemote, ASSET_ID, 
 // 第二個不衝突的資源（tests/support/test-resource.ts）：第 0 階段的產品只有 manifest 一個資源。
 vi.mock('../src/platform/change-sets/categories', async importOriginal => (await import('./support/test-resource')).withTestNoteCategory(await importOriginal()))
 
-describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
+describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, (kind) => {
 	const { state, account, refusal, harness, member, writeMarker, manifestAt, reopen, backedUp, quietly, remoteCommitTree, isAncestorIn, auditOf } = useChangeSetsSuite(kind)
 	let database: PlatformDatabase
 	let projects: ProjectService

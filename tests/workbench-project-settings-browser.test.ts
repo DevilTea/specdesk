@@ -95,7 +95,8 @@ describe('dialog targets (Rule 01a116f0-9461-77fe-8ce2-ee89ba0d4ef0)', () => {
 					await go(page, path)
 					await page.locator(trigger).click()
 					await page.locator(ready).waitFor()
-					await page.waitForTimeout(300)
+					// 對話框開啟的動畫（縮放）結束之後再量：固定等 300 毫秒，在慢的 runner 上會量到還在縮放的對話框（issue #108）。
+					await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running'))
 					for (const finding of await smallTargets(page, minimum)) findings.push(`${touch ? 'touch' : 'desktop'} ${path}: ${finding}`)
 				}
 				// 還在處理的 route 不能在關掉之後才讀回應。

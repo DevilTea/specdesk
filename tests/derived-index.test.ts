@@ -27,6 +27,7 @@ import { keyViewOf, lifecycleIds } from './support/lifecycle-elements'
 import type { LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { makeStorageProject, NOTES } from './support/storage-project'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據（P1-04，docs/plan/phase-1.md）：「引用不存在的目標時 merge 被擋、寫入照樣成功；指向已軟刪除資源只出現警告；刪掉索引後
 // 重建的結果相同」；F-01 (5)「Feature 軟刪除時它的 Rule 算已刪除，引用只警告；`parent` 不存在或不是 Feature 時寫入成功、validate 報 error
@@ -580,7 +581,7 @@ describe('diagnostics of the resources a write changed (24 §1)', () => {
 		expect((await unanchored()).map(item => item.code)).toEqual(['lifecycle.condition_event_unanchored'])
 	})
 
-	it('matches the whole-Workspace validation for those resources while reading only them, their targets and the targets\' parents', async () => {
+	it('matches the whole-Workspace validation for those resources while reading only them, their targets and the targets\' parents', { timeout: HEAVY_TEST_TIMEOUT_MS }, async () => {
 		const { engine, root } = await setup()
 		// 幾百個檔案：100 個 Feature（各 3 條 Rule）、100 個 Story、200 個 Scenario。
 		const features: { id: string; rules: string[] }[] = []

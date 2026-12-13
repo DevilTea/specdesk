@@ -3,6 +3,8 @@ import { resolve } from 'node:path'
 import { ESLint } from 'eslint'
 import { describe, expect, it } from 'vitest'
 
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
+
 // Issue #169, Rule 01a11485-ed17-791a-a30e-1b63fa6f16ce: raw console and stdio writes are
 // rejected outside the sanctioned writer modules, so log output cannot bypass redaction.
 const root = resolve(import.meta.dirname, '..')
@@ -13,7 +15,8 @@ async function lint(filePath: string, code: string): Promise<string[]> {
 	return (result?.messages ?? []).map(message => message.ruleId ?? 'parse-error')
 }
 
-describe('raw console and stdio restriction', () => {
+// 第一次 lint 要載入整份 ESLint 設定，由先跑的那個測試負擔，所以 timeout 放在整組。
+describe('raw console and stdio restriction', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
 	it('rejects a raw console.log in a server module', async () => {
 		expect(await lint('server/plugins/example.ts', 'console.log(\'x\')\n')).toContain('no-console')
 	})

@@ -5,6 +5,7 @@ import { compileLifecycle } from '../src/platform/semantic/lifecycle-compile'
 import { lifecycleCompiledName, type LifecycleCompositionElement, type LifecycleElements, type LifecycleFsmElement } from '../src/platform/semantic/lifecycle-elements'
 import { foldMerge } from '../src/platform/semantic/lifecycle-lint'
 import { analyzeCompiled, importCrossModel, importFixture, LEGACY_LIFECYCLE_FIXTURES, omit, readLegacyFixture } from './support/lifecycle-elements'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據（F-04a，docs/plan/phase-1.md）：
 // - (2) 以 `key` 為名稱編譯，四份 fixture 編譯回原本的 Config，canonical JSON 逐字相同（D323、D310）。
@@ -38,7 +39,7 @@ describe('兩種名稱的分析結果相同（F-04a (4)、D337）', () => {
 		})
 	}
 
-	it('試作最大的模型（cross，可達狀態 372）：compact 之前的案例數和每個效果案例相同（D351）', () => {
+	it('試作最大的模型（cross，可達狀態 372）：compact 之前的案例數和每個效果案例相同（D351）', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
 		const elements = importCrossModel()
 		const keyResult = analyzeCompiled(compileLifecycle(elements, 'key'))
 		const idResult = analyzeCompiled(compileLifecycle(elements, 'id'))

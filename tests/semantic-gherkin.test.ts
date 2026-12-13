@@ -11,6 +11,7 @@ import type { ScenarioData, ScenarioSection } from '../src/platform/semantic/sch
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { featureWithRules, softDelete } from './support/semantic'
 import { makeStorageProject } from './support/storage-project'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據（P1-06，docs/plan/phase-1.md）：「匯出結果能被 `@cucumber/gherkin` 解析；tag 的寫法和 spec-tool 相同；關鍵字語言可以
 // 切換」。其他行為照 RFC：
@@ -159,7 +160,7 @@ describe('Gherkin export (P1-06)', () => {
 		expect((await exportGherkin(engine, { id: f.feature.id })).files[0]!.content).not.toContain(f.onPolicyRule.id)
 	})
 
-	it('switches the keyword language to every official Gherkin language, and the parser reads back the same Scenarios (acceptance; D66)', async () => {
+	it('switches the keyword language to every official Gherkin language, and the parser reads back the same Scenarios (acceptance; D66)', { timeout: HEAVY_TEST_TIMEOUT_MS }, async () => {
 		const engine = await openEngine()
 		const f = await fixture(engine)
 		const english = parse((await exportGherkin(engine, { id: f.feature.id })).files[0]!.content)
@@ -385,7 +386,7 @@ describe('Gherkin export of Scenario steps with noun references (F-06)', () => {
 		return { feature, coupon, subtotal, blocked, noGiven }
 	}
 
-	it('starts each section with its keyword and continues with And, fills in noun titles, and the parser reads it back (acceptance 3, 4)', async () => {
+	it('starts each section with its keyword and continues with And, fills in noun titles, and the parser reads it back (acceptance 3, 4)', { timeout: HEAVY_TEST_TIMEOUT_MS }, async () => {
 		const engine = await openEngine()
 		const s = await shop(engine)
 		const exported = await exportGherkin(engine, { id: s.feature.id })

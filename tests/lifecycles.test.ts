@@ -18,6 +18,7 @@ import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collectio
 import { outlineQuerySchema, searchQuerySchema, semanticBatchSchema } from '../src/server/semantic-http'
 import { elementsOf, importFixture, keyViewOf, lifecycleIds, readLegacyFixture, withoutIds } from './support/lifecycle-elements'
 import { makeStorageProject } from './support/storage-project'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據（P1-17、F-04b，docs/plan/phase-1.md）：
 // - F-04b (1)：Lifecycle 存元素格式（11 §7.2〔推得：D323〕）；`necessary` 必填；說明和旗標只在根的公開事件；寫入時跑同一個資源的檢查
@@ -253,7 +254,7 @@ describe('model checks as advisory diagnostics (11 §7.4, D241)', () => {
 		expect(checkLifecycle(importFixture('slice-c-forced-empty')).findings.map(item => item.code)).toEqual(['lifecycle.define_warning', 'lifecycle.state_wording_missing', 'lifecycle.empty_state_machine'])
 	})
 
-	it('reports a model over the define() budget as check incomplete, without refusing it (11 §7.2)', () => {
+	it('reports a model over the define() budget as check incomplete, without refusing it (11 §7.2)', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
 		const data = ring(12)
 		expect(lifecycleModelRefusals(data)).toEqual([])
 		const check = checkLifecycle(data)
