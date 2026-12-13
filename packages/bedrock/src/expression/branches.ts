@@ -1,0 +1,216 @@
+// `if` 分支走不走得到（W-03b3、D347 第 1 點 (b)、D360）：對每個公式和 Predicate 裡的每個 `if`，兩個分支各回答一次。
+// 「走得到」的意思是：有一組合法輸入，直接求這個公式（或 Predicate）求得出值，而且求值時走過這個分支。
+//
+// 先抽樣（用求值器記下走過的分支）；沒走到的分支再問證明層。問法是把「走到這個分支」寫成同一份定義裡多出來的一個
+// Predicate：從運算式的根到這個 `if` 一路上要成立的條件（外層 `if` 選了這一支、`all` 和 `any` 還沒短路、`in` 還沒比中），
+// 加上這個 `if` 自己的條件成立（`then`）或不成立（`else`）。`if` 在 `sum` 裡時，是「有一筆明細通過篩選，而且在那一筆上
+// 走到」。證明這個 Predicate 永遠不成立就是走不到；找到的輸入用求值器確認真的走到才回報。
+import type { SourcePath } from '../core/types'
+import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
+import type { ExpressionSamplingOptions } from './sampling'
+import type { ExpressionDefinition, ExpressionDiagnostic, ExpressionInputs, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition } from './types'
+import { compileExpression, diagnostic, getCompiled } from './definition'
+import { evaluateExpression } from './evaluation'
+import { claimNouns, defaultInput, readProofLimits, solveGoal } from './proof'
+import { inputStream } from './sampling'
+
+/** 抽樣的種子、樣本數和另外給的門檻（意思和抽樣檢查的相同），以及證明的預算。 */
+export type ExpressionBranchOptions = Pick<ExpressionSamplingOptions, 'seed' | 'samples' | 'thresholds'> & { limits?: Partial<ExpressionProofLimits> }
+
+/**
+ * 一個 `if` 的一個分支：`path` 是那個 `if` 的位置。
+ * - `reached`：`inputs` 是走得到的一組輸入（這個公式或 Predicate 用到的名詞）；`found` 是抽樣找到的還是證明層找到的。
+ * - `unreachable`：證明沒有輸入走得到，`method` 是證明的方法。
+ * - `unknown`：抽樣沒走到，也證不出走不到；`reason` 和 `diagnostics` 是證明沒有完成的原因。
+ */
+export type ExpressionBranch
+	= | { path: SourcePath, branch: 'then' | 'else', status: 'reached', found: 'sample' | 'proof', inputs: ExpressionInputs }
+		| { path: SourcePath, branch: 'then' | 'else', status: 'unreachable', method: ExpressionProofMethod }
+		| { path: SourcePath, branch: 'then' | 'else', status: 'unknown', reason: Exclude<ExpressionProofIncompleteReason, 'invalid'>, diagnostics: readonly ExpressionDiagnostic[] }
+
+export type ExpressionBranchesResult
+	= | { success: true, branches: readonly ExpressionBranch[] }
+		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
+
+/** 走到一個位置要成立的條件：`outer` 是 `sum` 外面的；在 `sum` 裡時，`list` 是那個 list，`inner` 是每一筆明細上的。 */
+interface Route {
+	readonly outer: readonly ExpressionPredicate[]
+	readonly list?: string
+	readonly inner: readonly ExpressionPredicate[]
+}
+
+interface Site {
+	readonly path: SourcePath
+	readonly condition: ExpressionPredicate
+	readonly route: Route
+}
+
+function not(predicate: ExpressionPredicate): ExpressionPredicate {
+	return { op: 'not', args: [predicate] }
+}
+
+function along(route: Route, conditions: readonly ExpressionPredicate[]): Route {
+	return route.list === undefined ? { ...route, outer: [...route.outer, ...conditions] } : { ...route, inner: [...route.inner, ...conditions] }
+}
+
+/** 一個運算式裡的每個 `if`，照文件的順序。 */
+function sitesIn(root: ExpressionNode | ExpressionPredicate, base: SourcePath, isPredicate: boolean): Site[] {
+	const sites: Site[] = []
+
+	function node(value: ExpressionNode, path: SourcePath, route: Route): void {
+		if (!('op' in value))
+			return
+		switch (value.op) {
+			case 'round':
+				return node(value.arg, [...path, 'arg'], route)
+			case 'if':
+				sites.push({ path, condition: value.condition, route })
+				predicate(value.condition, [...path, 'condition'], route)
+				node(value.then, [...path, 'then'], along(route, [value.condition]))
+				return node(value.else, [...path, 'else'], along(route, [not(value.condition)]))
+			case 'sum':
+				// `where` 每一筆都會求；`of` 只有通過 `where` 的那幾筆會求。
+				if (value.where)
+					predicate(value.where, [...path, 'where'], { outer: route.outer, list: value.list, inner: [] })
+				return node(value.of, [...path, 'of'], { outer: route.outer, list: value.list, inner: value.where ? [value.where] : [] })
+			default:
+				return value.args.forEach((arg, index) => node(arg, [...path, 'args', index], route))
+		}
+	}
+
+	function predicate(value: ExpressionPredicate, path: SourcePath, route: Route): void {
+		if ('predicate' in value)
+			return
+		switch (value.op) {
+			case 'all':
+			case 'any':
+				// 求值會短路：走到第 n 個，前面的要都成立（`all`）或都不成立（`any`）。
+				return value.args.forEach((arg, index) => predicate(arg, [...path, 'args', index], along(route, value.args.slice(0, index)
+					.map(earlier => value.op === 'all' ? earlier : not(earlier)))))
+			case 'not':
+				return predicate(value.args[0], [...path, 'args', 0], route)
+			case 'in':
+				node(value.args[0], [...path, 'args', 0], route)
+				// 比中了就不再求後面的選項。
+				return value.args[1].forEach((option, index) => node(option, [...path, 'args', 1, index], index === 0 ? route : along(route, [not({ op: 'in', args: [value.args[0], value.args[1].slice(0, index)] })])))
+			default:
+				return value.args.forEach((arg, index) => node(arg, [...path, 'args', index], route))
+		}
+	}
+
+	if (isPredicate)
+		predicate(root as ExpressionPredicate, base, { outer: [], inner: [] })
+	else
+		node(root as ExpressionNode, base, { outer: [], inner: [] })
+	return sites
+}
+
+const HIDDEN = '#branch'
+
+/** 「求這個公式或 Predicate 求得出值，而且走到這個分支」寫成證明層的問題：多出來的 Predicate 永遠不成立，就是走不到。 */
+function goalOf(compiled: CompiledExpression, kind: 'formulas' | 'predicates', owner: string, site: Site, branch: 'then' | 'else'): Goal {
+	const { definition } = compiled
+	const taken = branch === 'then' ? site.condition : not(site.condition)
+	const { outer, list, inner } = site.route
+	const one: ExpressionNode = { literal: { type: 'integer', value: '1' } }
+	const zero: ExpressionNode = { literal: { type: 'integer', value: '0' } }
+	const reached: ExpressionPredicate = list === undefined
+		? taken
+		: { op: 'gt', args: [{ op: 'sum', list, of: one, where: { op: 'all', args: [...inner, taken] } }, zero] }
+	// Predicate 求得出值：它成立或不成立。公式求得出值用問題的 `require`。
+	const succeeds: ExpressionPredicate[] = kind === 'predicates' ? [{ op: 'any', args: [{ predicate: owner }, not({ predicate: owner })] }] : []
+	const predicates: Record<string, ExpressionPredicateDefinition> = {
+		...definition.predicates as Record<string, ExpressionPredicateDefinition>,
+		[HIDDEN]: { predicate: { op: 'all', args: [...outer, reached, ...succeeds] } },
+	}
+	const derived: ExpressionDefinition = { nouns: definition.nouns as ExpressionDefinition['nouns'], formulas: definition.formulas as NonNullable<ExpressionDefinition['formulas']>, predicates }
+	const result = compileExpression(derived, compiled.limits)
+	// 條件都是從通過型別檢查的定義裡抄出來的，多出來的 Predicate 一定也通過；不通過是這個檔案的錯。
+	if (!('order' in result))
+		throw new Error(`Internal error: the branch condition at ${JSON.stringify(site.path)} does not compile: ${JSON.stringify(result)}`)
+	return {
+		compiled: result,
+		kind: 'never',
+		predicate: HIDDEN,
+		assume: [],
+		require: kind === 'formulas' ? [owner] : [],
+		subject: site.path,
+		// 多出來的 Predicate 裡的位置對不回原本的定義，一律指到那個 `if`。
+		locate: path => path[0] === 'predicates' && path[1] === HIDDEN ? site.path : path,
+	}
+}
+
+/**
+ * 每個公式和 Predicate 裡每個 `if` 的兩個分支走不走得到，照定義的順序列出。先抽樣，沒走到的再問證明層。性質（`properties`）
+ * 裡的 `if` 不分析。同一份定義和設定，結果一定相同。
+ */
+export function analyzeExpressionBranches(handle: ValidatedExpressionDefinition, options: ExpressionBranchOptions = {}): ExpressionBranchesResult {
+	const { limits: proofLimits, ...sampling } = options
+	const limits = readProofLimits(proofLimits)
+	const compiled = getCompiled(handle)
+	if (!compiled)
+		return { success: false, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Branch analysis requires a validated definition')] }
+	const { definition } = compiled
+	const branches: ExpressionBranch[] = []
+	const owners = [
+		...Object.keys(definition.formulas ?? {})
+			.map(name => ['formulas', name, sitesIn(definition.formulas![name]!.expression as ExpressionNode, ['formulas', name, 'expression'], false)] as const),
+		...Object.keys(definition.predicates ?? {})
+			.map(name => ['predicates', name, sitesIn(definition.predicates![name]!.predicate as ExpressionPredicate, ['predicates', name, 'predicate'], true)] as const),
+	]
+	for (const [kind, owner, sites] of owners) {
+		if (sites.length === 0)
+			continue
+		const target = { kind: 'defined' as const, ...(kind === 'formulas' ? { formula: owner } : { predicate: owner }) }
+		const key = (path: SourcePath, branch: string): string => `${JSON.stringify(path)}${branch}`
+		/** 這組輸入求得出值時走過的分支；求不出值時是空的。 */
+		const walked = (inputs: ExpressionInputs): Set<string> => {
+			const result = evaluateExpression(handle, inputs, { formulas: kind === 'formulas' ? [owner] : [], predicates: kind === 'predicates' ? [owner] : [], branches: true })
+			if (!result.success || result[kind][owner]!.status !== 'value')
+				return new Set()
+			return new Set(result.branches!.map(record => key(record.path, record.branch)))
+		}
+		// 求值也會記下引用到的公式裡的分支；那些在輪到它們自己時才看。
+		const own = new Set(sites.flatMap(site => [key(site.path, 'then'), key(site.path, 'else')]))
+		const reached = new Map<string, ExpressionInputs>()
+		const stream = inputStream(compiled, target, sampling)
+		for (let count = 0; count < stream.samples && reached.size < own.size; count++) {
+			const inputs = stream.next()
+			for (const item of walked(inputs)) {
+				if (own.has(item) && !reached.has(item))
+					reached.set(item, inputs)
+			}
+		}
+		for (const site of sites) {
+			for (const branch of ['then', 'else'] as const) {
+				const entry = { path: site.path, branch }
+				const sampled = reached.get(key(site.path, branch))
+				if (sampled) {
+					branches.push({ ...entry, status: 'reached', found: 'sample', inputs: sampled })
+					continue
+				}
+				const solved = solveGoal(goalOf(compiled, kind, owner, site, branch), limits)
+				if (solved.status === 'proved') {
+					branches.push({ ...entry, status: 'unreachable', method: solved.method })
+					continue
+				}
+				if (solved.status === 'incomplete') {
+					branches.push({ ...entry, status: 'unknown', reason: solved.reason as Exclude<ExpressionProofIncompleteReason, 'invalid'>, diagnostics: solved.diagnostics })
+					continue
+				}
+				// 編碼用不到的名詞補上預設值；用求值器確認真的走到才算。
+				const inputs = Object.fromEntries(claimNouns(compiled, target)
+					.map(noun => [noun, Object.hasOwn(solved.inputs, noun) ? solved.inputs[noun]! : defaultInput(definition.nouns[noun]!.type)]))
+				if (walked(inputs)
+					.has(key(site.path, branch))) {
+					branches.push({ ...entry, status: 'reached', found: 'proof', inputs })
+				}
+				else {
+					branches.push({ ...entry, status: 'unknown', reason: 'unconfirmed', diagnostics: [diagnostic('PROOF_LIMIT', site.path, 'A candidate input for the branch could not be confirmed by evaluation', 'incomplete')] })
+				}
+			}
+		}
+	}
+	return { success: true, branches }
+}

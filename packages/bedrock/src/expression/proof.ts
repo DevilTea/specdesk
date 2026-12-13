@@ -99,7 +99,7 @@ export interface ClaimTarget {
  * 要解的問題：在 `compiled`（原本的定義，或性質改寫出來的定義）上，`assume` 都成立、`require` 都求值成功時，
  * `formula` 或 `predicate` 的主張成立。
  */
-interface Goal {
+export interface Goal {
 	readonly compiled: CompiledExpression
 	readonly kind: 'always' | 'never' | 'range' | 'defined'
 	readonly formula?: string
@@ -124,7 +124,8 @@ export interface ClaimCheck {
 }
 
 const analyses = new WeakMap<CompiledExpression, { raw?: RangeAnalysis, refined?: RangeAnalysis }>()
-function rangesOf(compiled: CompiledExpression, mode: 'raw' | 'refined'): RangeAnalysis {
+/** 內部用：一份定義的區間分析，同一份只算一次。 */
+export function rangesOf(compiled: CompiledExpression, mode: 'raw' | 'refined'): RangeAnalysis {
 	const cached = analyses.get(compiled) ?? {}
 	analyses.set(compiled, cached)
 	return cached[mode] ??= analyzeRanges(compiled, mode)
@@ -184,7 +185,7 @@ export function readClaim(compiled: CompiledExpression, claim: unknown): ClaimTa
 	}
 }
 
-function readProofLimits(options: Partial<ExpressionProofLimits> | undefined): ExpressionProofLimits {
+export function readProofLimits(options: Partial<ExpressionProofLimits> | undefined): ExpressionProofLimits {
 	const limits = { ...DEFAULT_EXPRESSION_PROOF_LIMITS, ...options }
 	for (const key of Object.keys(DEFAULT_EXPRESSION_PROOF_LIMITS) as (keyof ExpressionProofLimits)[]) {
 		if (!Number.isSafeInteger(limits[key]) || limits[key] < 0)
@@ -233,7 +234,7 @@ function provedByRanges(analysis: RangeAnalysis, target: Goal): boolean {
 }
 
 /** 一個名詞合法的預設值：數值是範圍裡最靠近 0 的，boolean 是 false，enum 是第一個值，list 是空的。 */
-function defaultInput(type: DeepReadonly<ExpressionValueType>): ExpressionInputValue {
+export function defaultInput(type: DeepReadonly<ExpressionValueType>): ExpressionInputValue {
 	switch (type.type) {
 		case 'boolean':
 			return false
@@ -304,24 +305,15 @@ export function checkClaim(handle: ValidatedExpressionDefinition, target: ClaimT
 }
 
 /**
- * 證明一個主張。結果是證明（`proved`）、反例（`counterexample`，附一組合法輸入）或沒有完成（`incomplete`，附原因）；
- * `method` 是得到結果的方法。同樣的定義、主張和預算一定得到同樣的結果。
+ * 解一個問題：證明（`proved`）、沒有完成（`incomplete`），或一組可能的反例（`candidate`：滿足否定的輸入，只有編碼用到的
+ * 名詞；還沒用求值器確認，確認由呼叫端做）。
  */
-export function proveExpression(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, options: { limits?: Partial<ExpressionProofLimits> } = {}): ExpressionProofResult {
-	const limits = readProofLimits(options.limits)
-	const compiled = getCompiled(handle)
-	if (!compiled)
-		return { status: 'incomplete', reason: 'invalid', diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Proof requires a validated definition')] }
-	const claimed = readClaim(compiled, claim)
-	if ('code' in claimed)
-		return { status: 'incomplete', reason: 'invalid', diagnostics: [claimed] }
-	const target = goalOf(compiled, claimed)
+export function solveGoal(target: Goal, limits: ExpressionProofLimits): Exclude<ExpressionProofResult, { status: 'counterexample' }> | { status: 'candidate', inputs: ExpressionInputs } {
 	const analysis = rangesOf(target.compiled, 'refined')
-	// 「走不走得到」另外看前提：區間分析說前提不可能成立時，就沒有輸入走得到。
-	if (provedByRanges(analysis, target) || (claimed.kind === 'vacuous' && target.assume.some(name => !analysis.predicates.get(name)!.range.mayBeTrue)))
+	if (provedByRanges(analysis, target))
 		return { status: 'proved', method: 'interval' }
 	const { subject } = target
-	const incomplete = (reason: ExpressionProofIncompleteReason, code: 'PROOF_UNSUPPORTED' | 'PROOF_LIMIT', path: SourcePath, message: string): ExpressionProofResult =>
+	const incomplete = (reason: ExpressionProofIncompleteReason, code: 'PROOF_UNSUPPORTED' | 'PROOF_LIMIT', path: SourcePath, message: string): { status: 'incomplete', reason: ExpressionProofIncompleteReason, method: 'linear', diagnostics: readonly ExpressionDiagnostic[] } =>
 		({ status: 'incomplete', reason, method: 'linear', diagnostics: [diagnostic(code, path, message, 'incomplete')] })
 	let query: LinearFormula
 	let encoding
@@ -357,13 +349,35 @@ export function proveExpression(handle: ValidatedExpressionDefinition, claim: Ex
 		return { status: 'proved', method: 'linear' }
 	if (result.status === 'unknown')
 		return incomplete('budget', 'PROOF_LIMIT', subject, 'The proof search ran out of budget')
+	return { status: 'candidate', inputs: encoding.inputs(result.model) }
+}
+
+/**
+ * 證明一個主張。結果是證明（`proved`）、反例（`counterexample`，附一組合法輸入）或沒有完成（`incomplete`，附原因）；
+ * `method` 是得到結果的方法。同樣的定義、主張和預算一定得到同樣的結果。
+ */
+export function proveExpression(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, options: { limits?: Partial<ExpressionProofLimits> } = {}): ExpressionProofResult {
+	const limits = readProofLimits(options.limits)
+	const compiled = getCompiled(handle)
+	if (!compiled)
+		return { status: 'incomplete', reason: 'invalid', diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Proof requires a validated definition')] }
+	const claimed = readClaim(compiled, claim)
+	if ('code' in claimed)
+		return { status: 'incomplete', reason: 'invalid', diagnostics: [claimed] }
+	const target = goalOf(compiled, claimed)
+	// 「走不走得到」另外看前提：區間分析說前提不可能成立時，就沒有輸入走得到。
+	if (claimed.kind === 'vacuous' && target.assume.some(name => !rangesOf(target.compiled, 'refined').predicates.get(name)!.range.mayBeTrue))
+		return { status: 'proved', method: 'interval' }
+	const solved = solveGoal(target, limits)
+	if (solved.status !== 'candidate')
+		return solved
 	// 改寫出來的定義可能用不到性質的某個名詞（例如第二組輸入把它換成常數），求值時仍然要給：補上預設值。
-	const found = encoding.inputs(result.model)
+	const found = solved.inputs
 	const inputs = claimed.property === undefined
 		? found
 		: Object.fromEntries(claimNouns(compiled, claimed)
 				.map(noun => [noun, Object.hasOwn(found, noun) ? found[noun]! : defaultInput(compiled.definition.nouns[noun]!.type)]))
 	if (checkClaim(handle, claimed, inputs).outcome !== 'counterexample')
-		return incomplete('unconfirmed', 'PROOF_LIMIT', subject, 'A candidate counterexample could not be confirmed by evaluation')
+		return { status: 'incomplete', reason: 'unconfirmed', method: 'linear', diagnostics: [diagnostic('PROOF_LIMIT', target.subject, 'A candidate counterexample could not be confirmed by evaluation', 'incomplete')] }
 	return { status: 'counterexample', method: 'linear', inputs }
 }

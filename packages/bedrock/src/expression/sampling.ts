@@ -452,12 +452,21 @@ function plan(compiled: CompiledExpression, target: ClaimTarget, settings: Setti
 	return { space, samples: samplesOf(space, random, settings.samples) }
 }
 
+/**
+ * 內部用：一個主張用到的名詞的樣本，一次拿一組，順序和抽樣檢查的相同。分支的分析也用它（主張寫成那個公式或 Predicate 的
+ * `defined`）。
+ */
+export function inputStream(compiled: CompiledExpression, target: ClaimTarget, options: ExpressionSamplingOptions): { readonly samples: number, readonly next: () => ExpressionInputs } {
+	const settings = readSettings(options)
+	const { space, samples } = plan(compiled, target, settings)
+	return { samples: settings.samples, next: () => inputsOf(space, samples.next().value as Sample) }
+}
+
 /** 抽樣會檢查的輸入，依序列出。不從套件的入口匯出：測試用它看產生器的順序和偏向。 */
 export function sampleInputs(handle: ValidatedExpressionDefinition, claim: ExpressionClaim, options: ExpressionSamplingOptions = {}): ExpressionInputs[] {
-	const settings = readSettings(options)
 	const compiled = getCompiled(handle)!
-	const { space, samples } = plan(compiled, readClaim(compiled, claim) as ClaimTarget, settings)
-	return Array.from({ length: settings.samples }, () => inputsOf(space, samples.next().value as Sample))
+	const stream = inputStream(compiled, readClaim(compiled, claim) as ClaimTarget, options)
+	return Array.from({ length: stream.samples }, () => stream.next())
 }
 
 function run(handle: ValidatedExpressionDefinition, compiled: CompiledExpression, target: ClaimTarget, settings: Settings): ExpressionSampleResult {

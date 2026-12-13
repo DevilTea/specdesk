@@ -6,8 +6,10 @@ import type { ExpressionDefinition, ExpressionEvaluationResult, ExpressionFormul
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { canonicalDecimal, ceilUnits, compareDecimal, floorUnits, fromUnits } from '../core/lattice'
+import { analyzeExpressionBranches } from './branches'
 import { defineExpression, getCompiled, getExpressionDependencies } from './definition'
 import { evaluateExpression, evaluateExpressionProperty } from './evaluation'
+import { analyzeExpressionMonotonicity } from './monotonicity'
 import { analyzeExpressionRanges, proveExpression } from './proof'
 import { analyzeRanges } from './ranges'
 
@@ -440,6 +442,164 @@ describe('proofs on random small definitions (W-03b2 acceptance 2)', () => {
 		expect((seen['incomplete/budget'] ?? 0) * 200)
 			.toBeLessThanOrEqual(total)
 	}, 30_000)
+})
+
+describe('branch reachability on random small definitions (W-03b3 acceptance 2)', () => {
+	it('agrees with evaluating every input', () => {
+		const seen: Record<string, number> = {}
+		fc.assert(fc.property(fc.integer({ min: 0, max: 2 ** 31 - 1 }), (seed) => {
+			const definition = randomDefinition(seed, { linear: true, small: true })
+			const defined = defineExpression(definition)
+			fc.pre(defined.valid)
+			if (!defined.valid)
+				return
+			const handle = defined.data
+			const dependencies = getExpressionDependencies(handle)!
+			// 樣本給得少，讓一部分走得到的分支留給證明層找。
+			const result = analyzeExpressionBranches(handle, { samples: seed % 3 === 0 ? 0 : 6 })
+			if (!result.success)
+				throw new Error(JSON.stringify(result.diagnostics))
+			/** 把這個公式或 Predicate 用到的名詞的每一組輸入都求一次，記下求得出值時走過的分支。 */
+			const walked = new Map<string, Set<string>>()
+			const truth = (kind: 'formulas' | 'predicates', owner: string): Set<string> => {
+				const known = walked.get(`${kind}/${owner}`)
+				if (known)
+					return known
+				const found = new Set<string>()
+				for (const inputs of everyInput(definition, dependencies[kind][owner]!.transitiveNouns)) {
+					const evaluated = evaluateExpression(handle, inputs, { formulas: kind === 'formulas' ? [owner] : [], predicates: kind === 'predicates' ? [owner] : [], branches: true })
+					if (!evaluated.success)
+						throw new Error(JSON.stringify(evaluated.diagnostics))
+					if (evaluated[kind][owner]!.status === 'value')
+						evaluated.branches!.forEach(record => found.add(`${JSON.stringify(record.path)}${record.branch}`))
+				}
+				walked.set(`${kind}/${owner}`, found)
+				return found
+			}
+			for (const branch of result.branches) {
+				const [kind, owner] = branch.path as ['formulas' | 'predicates', string]
+				const context = `${seed} ${JSON.stringify(branch)}`
+				const key = `${JSON.stringify(branch.path)}${branch.branch}`
+				if (branch.status === 'unknown') {
+					// 值域很小的線性定義上只容許預算用完。
+					expect(branch.reason, context)
+						.toBe('budget')
+					seen['unknown/budget'] = (seen['unknown/budget'] ?? 0) + 1
+					continue
+				}
+				expect(branch.status, context)
+					.toBe(truth(kind, owner)
+						.has(key)
+						? 'reached'
+						: 'unreachable')
+				const label = `${branch.status}/${branch.status === 'reached' ? branch.found : branch.method}`
+				seen[label] = (seen[label] ?? 0) + 1
+				if (branch.status !== 'reached')
+					continue
+				expect(Object.keys(branch.inputs)
+					.sort(), context)
+					.toEqual(dependencies[kind][owner]!.transitiveNouns)
+				const check = evaluateExpression(handle, branch.inputs, { formulas: kind === 'formulas' ? [owner] : [], predicates: kind === 'predicates' ? [owner] : [], branches: true })
+				if (!check.success)
+					throw new Error(`${context} ${JSON.stringify(check.diagnostics)}`)
+				expect(check[kind][owner]!.status, context)
+					.toBe('value')
+				expect(check.branches, context)
+					.toContainEqual({ path: branch.path, branch: branch.branch })
+			}
+		}), { numRuns: 150, seed: 20261216 })
+		// 四種結果都要比到。
+		for (const label of ['reached/sample', 'reached/proof', 'unreachable/interval', 'unreachable/linear']) {
+			expect(seen[label], label)
+				.toBeGreaterThan(50)
+		}
+		const total = Object.values(seen)
+			.reduce((sum, count) => sum + count, 0)
+		expect((seen['unknown/budget'] ?? 0) * 100)
+			.toBeLessThanOrEqual(total)
+	}, 30_000)
+})
+
+describe('structural monotonicity on random small definitions (W-03b3 acceptance 2)', () => {
+	it('never claims a direction that some pair of inputs contradicts', () => {
+		const seen: Record<string, number> = {}
+		fc.assert(fc.property(fc.integer({ min: 0, max: 2 ** 31 - 1 }), (seed) => {
+			// 乘除兩邊都可以是變數：正負號的規則要在非線性的運算式上也成立。
+			const definition = randomDefinition(seed, { linear: seed % 2 === 0, small: true })
+			const defined = defineExpression(definition)
+			fc.pre(defined.valid)
+			if (!defined.valid)
+				return
+			const handle = defined.data
+			const dependencies = getExpressionDependencies(handle)!
+			const result = analyzeExpressionMonotonicity(handle)
+			if (!result.success)
+				throw new Error(JSON.stringify(result.diagnostics))
+			const values = new Map<string, Map<string, string | undefined>>()
+			/** 公式在這組輸入上的值；求不出來是 undefined。 */
+			const valueOf = (formula: string, inputs: ExpressionInputs): string | undefined => {
+				const known = values.get(formula) ?? new Map<string, string | undefined>()
+				values.set(formula, known)
+				const key = JSON.stringify(inputs)
+				if (!known.has(key)) {
+					const evaluated = evaluateExpression(handle, inputs, { formulas: [formula], predicates: [] })
+					if (!evaluated.success)
+						throw new Error(JSON.stringify(evaluated.diagnostics))
+					const item = evaluated.formulas[formula]!
+					known.set(key, item.status === 'value' ? item.value.value as string : undefined)
+				}
+				return known.get(key)
+			}
+			for (const entry of result.monotonic) {
+				const type = definition.nouns[entry.noun]!.type
+				const label = `${type.type !== 'list' ? 'noun' : entry.field === undefined ? 'item' : 'field'}/${entry.direction}`
+				for (const inputs of everyInput(definition, dependencies.formulas[entry.formula]!.transitiveNouns)) {
+					/** 比這組輸入「大」的每一組輸入：那個名詞或欄位換成更大的值，或 list 多一筆。 */
+					const larger: ExpressionInputs[] = []
+					if (type.type !== 'list') {
+						for (const value of domain(type)
+							.filter(candidate => compareDecimal(candidate as string, inputs[entry.noun] as string) > 0))
+							larger.push({ ...inputs, [entry.noun]: value })
+					}
+					else {
+						const rows = inputs[entry.noun] as readonly Readonly<Record<string, string | boolean>>[]
+						if (entry.field === undefined) {
+							if (rows.length < type.maxItems!) {
+								for (const [row] of everyInput({ nouns: { row: { type: { ...type, maxItems: 1 } } } }, ['row'])
+									.map(one => one.row as readonly Readonly<Record<string, string | boolean>>[])
+									.filter(one => one.length === 1))
+									larger.push({ ...inputs, [entry.noun]: [...rows, row!] })
+							}
+						}
+						else {
+							rows.forEach((row, index) => {
+								for (const value of domain(type.fields[entry.field!]!)
+									.filter(candidate => compareDecimal(candidate as string, row[entry.field!] as string) > 0))
+									larger.push({ ...inputs, [entry.noun]: rows.map((other, position) => position === index ? { ...other, [entry.field!]: value } : other) })
+							})
+						}
+					}
+					const before = valueOf(entry.formula, inputs)
+					if (before === undefined)
+						continue
+					for (const other of larger) {
+						const after = valueOf(entry.formula, other)
+						if (after === undefined)
+							continue
+						const order = compareDecimal(before, after)
+						seen[`${label}/${order === 0 ? 'same' : 'moved'}`] = (seen[`${label}/${order === 0 ? 'same' : 'moved'}`] ?? 0) + 1
+						if (entry.direction === 'nondecreasing' ? order > 0 : order < 0)
+							throw new Error(`${seed} ${JSON.stringify(entry)} ${JSON.stringify(inputs)} -> ${before}, ${JSON.stringify(other)} -> ${after}`)
+					}
+				}
+			}
+		}), { numRuns: 150, seed: 20261217 })
+		// 三種輸入、兩個方向都要有結果真的變了的配對，不然測試沒有比到東西。
+		for (const label of ['noun/nondecreasing', 'noun/nonincreasing', 'field/nondecreasing', 'field/nonincreasing', 'item/nondecreasing', 'item/nonincreasing']) {
+			expect(seen[`${label}/moved`], label)
+				.toBeGreaterThan(10)
+		}
+	}, 60_000)
 })
 
 /** 沒有界的那一邊補上一個小視窗、list 最多一筆：得到的輸入只是合法輸入的一部分，用來找「不該被證明」的反例。 */

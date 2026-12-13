@@ -200,6 +200,30 @@ const moreQuantityNeverLowersSubtotal = {
 - `{ status: 'sampled', proof, counts }`：證不出來，抽樣沒有反例。`proof` 是證不出來的原因：`{ reason, diagnostics }`，和 `proveExpression` 沒有完成時相同。
 - `{ status: 'incomplete', reason, proof?, counts?, diagnostics }`：主張不合法，或證不出來、抽樣也沒有完成。
 
+## `if` 的分支走不走得到
+
+`analyzeExpressionBranches(handle, { seed?, samples?, thresholds?, limits? })` 對每個公式和 Predicate 裡的每個 `if`，回答兩個分支各自走不走得到（D347 第 1 點 (b)）。「走得到」是指有一組合法輸入，直接求這個公式（或 Predicate）求得出值，而且求值時走過這個分支；求值失敗的輸入不算。性質裡的 `if` 不看。
+
+先抽樣（設定和抽樣檢查相同，每個公式各抽一次，只給它用到的名詞），沒走到的分支再問證明層（`limits` 是證明的上限）。結果是 `{ success: true, branches }`，照公式、Predicate 在定義裡的順序和 `if` 在運算式裡的順序排，每個 `if` 先 `then` 再 `else`。每一項（`ExpressionBranch`）有 `path`（那個 `if` 的位置）和 `branch`，再加上：
+
+- `{ status: 'reached', found, inputs }`：走得到。`inputs` 是一組走得到的輸入，`found` 是 `sample` 或 `proof`。
+- `{ status: 'unreachable', method }`：證明沒有輸入走得到，`method` 和 `proveExpression` 的相同。這個分支寫了等於沒寫。
+- `{ status: 'unknown', reason, diagnostics }`：抽樣沒走到，也證不出走不到；`reason` 和 `diagnostics` 是證明沒有完成的原因。只是還不知道，不代表走不到。
+
+handle 不合法時是 `{ success: false, diagnostics }`（`DEFINITION_NOT_VALIDATED`）。
+
+## 結構上的單調性
+
+`analyzeExpressionMonotonicity(handle)` 從公式的結構推出「這個輸入變大，結果不會變小（或不會變大）」（D347 第 1 點 (b)）。推得出來的就是證明：不抽樣，也不會有反例。結果是 `{ success: true, monotonic }`，照公式在定義裡的順序排，每一項（`ExpressionMonotonicity`）是 `{ formula, noun, field?, direction }`：
+
+- `noun` 是數值名詞：它的值變大。
+- `noun` 是 list、有 `field`：其中一筆的這個數值欄位變大。
+- `noun` 是 list、沒有 `field`：多一筆明細。
+
+`direction` 是 `nondecreasing`（結果不會變小）或 `nonincreasing`（結果不會變大）。意思是：任兩組合法輸入只差在這個輸入，公式在兩組上都求得出值時，結果照這個方向排。例如各項不是負數的 `sum`，多一筆明細、或任何一筆的金額變大，結果都不會變小。
+
+沒有列的組合是推不出來，或公式和那個輸入無關，不代表不單調。推不出來的情況：`if` 的條件或 `sum` 的篩選條件和這個輸入有關；乘除的另一邊可能是正的也可能是負的；同一個輸入在兩邊的方向相反。只看數值的公式。
+
 ## 格式版本
 
 `EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 2。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
