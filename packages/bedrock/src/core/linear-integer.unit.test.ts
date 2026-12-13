@@ -316,6 +316,34 @@ describe('solveIntegerFormula', () => {
 		}), { numRuns: 500, seed: 20261213 })
 	})
 
+	it('never gives a wrong answer when variables have no bounds', () => {
+		// 沒有界的那一邊用 −6..6 的視窗列舉：sat 的解要真的滿足公式和有寫的界，unsat 時視窗裡不能有解。
+		const open = fc.array(fc.tuple(fc.option(fc.bigInt({ min: -3n, max: 1n }), { nil: undefined }), fc.option(fc.bigInt({ min: 1n, max: 5n }), { nil: undefined })), { minLength: 1, maxLength: 3 })
+			.map(bounds => bounds.map(([min, max]): IntegerVariable => ({ ...(min === undefined ? {} : { min }), ...(max === undefined ? {} : { max }) })))
+		const seen = { sat: 0, unsat: 0, unknown: 0 }
+		fc.assert(fc.property(open.chain(variables => fc.tuple(fc.constant(variables), formulas(variables.length))), ([variables, formula]) => {
+			const result = solveIntegerFormula(variables, formula, budget)
+			seen[result.status]++
+			if (result.status === 'sat') {
+				expect(holds(formula, result.model))
+					.toBe(true)
+				expect(result.model.every((value, index) => (variables[index]!.min === undefined || value >= variables[index]!.min) && (variables[index]!.max === undefined || value <= variables[index]!.max)))
+					.toBe(true)
+			}
+			if (result.status === 'unsat') {
+				expect(satisfiable(variables.map(({ min, max }) => ({ min: min ?? -6n, max: max ?? 6n })), formula))
+					.toBe(false)
+			}
+		}), { numRuns: 400, seed: 20261216 })
+		// 兩種答案都要比到；預算用完（沒有界時分支定界不一定會停）只能是少數。
+		expect(seen.sat)
+			.toBeGreaterThan(100)
+		expect(seen.unsat)
+			.toBeGreaterThan(50)
+		expect(seen.unknown)
+			.toBeLessThan(40)
+	})
+
 	it('gives the same answer for the same input', () => {
 		fc.assert(fc.property(boxes.chain(variables => fc.tuple(fc.constant(variables), formulas(variables.length))), ([variables, formula]) => {
 			expect(solveIntegerFormula(variables, formula, budget))

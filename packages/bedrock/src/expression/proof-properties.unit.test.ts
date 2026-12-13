@@ -241,6 +241,24 @@ function request(target: Target): { formulas: string[], predicates: string[] } {
 	}
 }
 
+/** 一份定義上要比的主張：每個 Predicate 的 always 或 never、每個數值公式的 range、兩者的 defined，其中一部分加上前提。 */
+function randomTargets(definition: ExpressionDefinition, seed: number): Target[] {
+	const random = source(seed ^ 0x2545F491)
+	const formulas = Object.keys(definition.formulas ?? {})
+	const numeric = formulas.filter(name => definition.formulas![name]!.type.type !== 'boolean' && definition.formulas![name]!.type.type !== 'enum')
+	const predicates = Object.keys(definition.predicates ?? {})
+	const targets: Target[] = []
+	for (const predicate of predicates)
+		targets.push({ kind: random.pick(['always', 'never']), predicate }, { kind: 'defined', predicate })
+	for (const formula of numeric)
+		targets.push({ kind: 'range', formula }, { kind: 'defined', formula })
+	for (const target of targets.slice()) {
+		if (predicates.length && random.chance(0.4))
+			targets.push({ ...target, assume: random.pick(predicates) })
+	}
+	return targets
+}
+
 function within(value: string, range: { min?: string, max?: string }): boolean {
 	return (range.min === undefined || compareDecimal(range.min, value) <= 0) && (range.max === undefined || compareDecimal(value, range.max) <= 0)
 }
@@ -341,6 +359,8 @@ describe('range analysis on random definitions (W-03b2 acceptance 1)', () => {
 /**
  * 把主張用到的名詞的每一組輸入都求值一次，得到「有沒有反例」，再和 `proveExpression` 的結果比：沒有反例時要是證明，有反例時
  * 要是反例，而且回報的反例是格點上的合法輸入（只有用到的名詞、數值是正規的十進位字串、求值之後真的是反例）。
+ * 預算用完（`incomplete`、`budget`）不算錯，記在 `incomplete/budget`，由呼叫的測試決定容許幾個：驗收寫的是「在預算內
+ * 結果相同」。
  */
 function compareWithEnumeration(definition: ExpressionDefinition, targets: readonly Target[], label = ''): Record<string, number> {
 	const defined = defineExpression(definition)
@@ -364,6 +384,10 @@ function compareWithEnumeration(definition: ExpressionDefinition, targets: reado
 			})
 		const result: ExpressionProofResult = proveExpression(handle, target as ExpressionClaim)
 		const context = `${label} ${JSON.stringify(target)} ${JSON.stringify(result)}`
+		if (result.status === 'incomplete' && result.reason === 'budget') {
+			seen['incomplete/budget'] = (seen['incomplete/budget'] ?? 0) + 1
+			continue
+		}
 		expect(result.status, context)
 			.toBe(expected ? 'counterexample' : 'proved')
 		const key = `${result.status}/${(result as { method: string }).method}`
@@ -400,20 +424,7 @@ describe('proofs on random small definitions (W-03b2 acceptance 2)', () => {
 		fc.assert(fc.property(fc.integer({ min: 0, max: 2 ** 31 - 1 }), (seed) => {
 			const definition = randomDefinition(seed, { linear: true, small: true })
 			fc.pre(defineExpression(definition).valid)
-			const random = source(seed ^ 0x2545F491)
-			const formulas = Object.keys(definition.formulas ?? {})
-			const numeric = formulas.filter(name => definition.formulas![name]!.type.type !== 'boolean' && definition.formulas![name]!.type.type !== 'enum')
-			const predicates = Object.keys(definition.predicates ?? {})
-			const targets: Target[] = []
-			for (const predicate of predicates)
-				targets.push({ kind: random.pick(['always', 'never']), predicate }, { kind: 'defined', predicate })
-			for (const formula of numeric)
-				targets.push({ kind: 'range', formula }, { kind: 'defined', formula })
-			for (const target of targets.slice()) {
-				if (predicates.length && random.chance(0.4))
-					targets.push({ ...target, assume: random.pick(predicates) })
-			}
-			merge(seen, compareWithEnumeration(definition, targets, String(seed)))
+			merge(seen, compareWithEnumeration(definition, randomTargets(definition, seed), String(seed)))
 		}), { numRuns: 150, seed: 20261215 })
 		// 三種結果都要比到，不然測試沒有比到東西。
 		expect(seen['proved/interval'])
@@ -422,6 +433,97 @@ describe('proofs on random small definitions (W-03b2 acceptance 2)', () => {
 			.toBeGreaterThan(50)
 		expect(seen['counterexample/linear'])
 			.toBeGreaterThan(50)
+		// 值域再小，拆情況的預算還是可能先用完（量到的大約是千分之一）；多了代表搜尋變差。
+		const total = Object.values(seen)
+			.reduce((sum, count) => sum + count, 0)
+		expect((seen['incomplete/budget'] ?? 0) * 100)
+			.toBeLessThanOrEqual(total)
+	})
+})
+
+/** 沒有界的那一邊補上一個小視窗、list 最多一筆：得到的輸入只是合法輸入的一部分，用來找「不該被證明」的反例。 */
+function windowOf(definition: ExpressionDefinition): ExpressionDefinition {
+	const scalar = (type: ExpressionScalarType): ExpressionScalarType => {
+		if (type.type === 'boolean' || type.type === 'enum')
+			return type
+		const scale = type.type === 'integer' ? 0 : type.scale
+		const low = type.min === undefined ? undefined : ceilUnits(type.min, scale)
+		const high = type.max === undefined ? undefined : floorUnits(type.max, scale)
+		return {
+			...type,
+			min: fromUnits(low ?? (high === undefined ? -2n : high - 4n), scale),
+			max: fromUnits(high ?? (low === undefined ? 2n : low + 4n), scale),
+		}
+	}
+	return {
+		...definition,
+		nouns: Object.fromEntries(Object.entries(definition.nouns)
+			.map(([name, noun]) => [name, {
+				...noun,
+				type: noun.type.type !== 'list'
+					? scalar(noun.type)
+					: {
+							...noun.type,
+							maxItems: Math.min(noun.type.maxItems ?? 1, 1),
+							fields: Object.fromEntries(Object.entries(noun.type.fields)
+								.map(([field, type]) => [field, scalar(type)])),
+						},
+			}])),
+	}
+}
+
+describe('proofs on random definitions whose nouns may have no bounds', () => {
+	it('never proves a claim that some input refutes, and confirms every counterexample', () => {
+		const seen: Record<string, number> = {}
+		const count = (key: string): void => {
+			seen[key] = (seen[key] ?? 0) + 1
+		}
+		fc.assert(fc.property(fc.integer({ min: 0, max: 2 ** 31 - 1 }), (seed) => {
+			const definition = randomDefinition(seed, { linear: true, small: false })
+			const defined = defineExpression(definition)
+			fc.pre(defined.valid)
+			if (!defined.valid)
+				return
+			const handle = defined.data
+			const dependencies = getExpressionDependencies(handle)!
+			const window = windowOf(definition)
+			for (const target of randomTargets(definition, seed)) {
+				const names = request(target)
+				const nouns = [...new Set([
+					...names.formulas.flatMap(name => dependencies.formulas[name]!.transitiveNouns),
+					...names.predicates.flatMap(name => dependencies.predicates[name]!.transitiveNouns),
+				])].sort()
+				const open = nouns.some((name) => {
+					const type = definition.nouns[name]!.type
+					const types = type.type === 'list' ? Object.values(type.fields) : [type]
+					return types.some(item => item.type !== 'boolean' && item.type !== 'enum' && (item.min === undefined || item.max === undefined))
+				})
+				const result = proveExpression(handle, target as ExpressionClaim)
+				const context = `${seed} ${JSON.stringify(target)} ${JSON.stringify(result)}`
+				count(result.status === 'incomplete' ? `incomplete/${result.reason}` : `${result.status}/${result.method}${open ? '/open' : ''}`)
+				if (result.status === 'proved') {
+					for (const inputs of everyInput(window, nouns)) {
+						const check = evaluateExpression(handle, inputs, names)
+						if (!check.success)
+							throw new Error(`${context} ${JSON.stringify(check.diagnostics)}`)
+						expect(violates(target, check), `${context} ${JSON.stringify(inputs)}`)
+							.toBe(false)
+					}
+				}
+				if (result.status === 'counterexample') {
+					const check = evaluateExpression(handle, result.inputs, names)
+					if (!check.success)
+						throw new Error(`${context} ${JSON.stringify(check.diagnostics)}`)
+					expect(violates(target, check), context)
+						.toBe(true)
+				}
+			}
+		}), { numRuns: 150, seed: 20261216 })
+		// 用到沒有界的名詞的主張要真的比到，兩種結果都要有。
+		expect(seen['proved/linear/open'])
+			.toBeGreaterThan(20)
+		expect(seen['counterexample/linear/open'])
+			.toBeGreaterThan(100)
 	})
 })
 
@@ -469,6 +571,8 @@ describe('proofs on small definitions, one feature at a time', () => {
 				.map(([name, expression]) => [name, { type: { type: 'decimal', scale: 2 }, expression }])),
 			predicates,
 		}, targets, rounding)
+		expect(seen['incomplete/budget'])
+			.toBeUndefined()
 		expect(seen['proved/linear'])
 			.toBeGreaterThan(40)
 		expect(seen['counterexample/linear'])
@@ -523,6 +627,8 @@ describe('proofs on small definitions, one feature at a time', () => {
 				.map(([name, expression]) => [name, { type: { type: 'decimal', scale: 1 }, expression }])),
 			predicates,
 		}, targets)
+		expect(seen['incomplete/budget'])
+			.toBeUndefined()
 		expect(seen['proved/linear'])
 			.toBeGreaterThanOrEqual(8)
 		expect(seen['counterexample/linear'])
@@ -595,6 +701,8 @@ describe('proofs on small definitions, one feature at a time', () => {
 			predicates: { fine: { predicate: fine }, ...Object.fromEntries(Object.entries(predicates)
 				.map(([name, predicate]) => [name, { predicate }])) },
 		}, targets)
+		expect(seen['incomplete/budget'])
+			.toBeUndefined()
 		expect(seen['proved/linear'])
 			.toBeGreaterThan(15)
 		expect(seen['counterexample/linear'])
@@ -657,6 +765,8 @@ describe('proofs on small definitions, one feature at a time', () => {
 			predicates: Object.fromEntries(Object.entries(predicates)
 				.map(([name, predicate]) => [name, { predicate }])),
 		}, targets)
+		expect(seen['incomplete/budget'])
+			.toBeUndefined()
 		expect(seen['proved/linear'])
 			.toBeGreaterThan(8)
 		expect(seen['counterexample/linear'])

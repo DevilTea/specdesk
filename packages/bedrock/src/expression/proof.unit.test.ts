@@ -278,6 +278,84 @@ describe('proveExpression: not completed', () => {
 		},
 	})
 
+	it('proves defined without looking at the evaluation limits', () => {
+		const scaled = valid({
+			nouns: { x: { type: { type: 'integer' } } },
+			formulas: { tenfold: { type: { type: 'integer' }, expression: { op: 'mul', args: [noun('x'), int('10')] } } },
+		})
+		expect(proveExpression(scaled, { kind: 'defined', formula: 'tenfold' }))
+			.toEqual({ status: 'proved', method: 'interval' })
+		// 1,000 位數的輸入乘以 10 之後超過 `maxDigits`：那是求值的上限，不是定義的毛病，不在主張的範圍裡。
+		const result = evaluateExpression(scaled, { x: '9'.repeat(1000) }, { formulas: ['tenfold'], predicates: [] })
+		expect(result.success && result.formulas.tenfold)
+			.toMatchObject({ status: 'failed', diagnostic: { code: 'EVALUATION_LIMIT' } })
+	})
+
+	it('computes min and max of constants, so that multiplying or dividing by them stays in the fragment', () => {
+		const half: ExpressionNode = { literal: { type: 'decimal', value: '2.5' } }
+		const folded = valid({
+			nouns: { x: { type: { type: 'integer', min: '-10', max: '10' } } },
+			formulas: {
+				// max(2, 3) = 3、min(2.5, 3, 2) = 2：兩個都是常數。
+				tripled: { type: { type: 'integer' }, expression: { op: 'mul', args: [{ op: 'max', args: [int('2'), int('3')] }, noun('x')] } },
+				halved: { type: { type: 'integer' }, expression: { op: 'div', args: [noun('x'), { op: 'min', args: [half, int('3'), int('2')] }], scale: 0, rounding: 'floor' } },
+			},
+			predicates: {
+				tripledIsSix: { predicate: is('eq', ref('tripled'), int('6')) },
+				tripledIsFour: { predicate: is('eq', ref('tripled'), int('4')) },
+				halvedIsFive: { predicate: is('eq', ref('halved'), int('5')) },
+				halvedIsFour: { predicate: is('eq', ref('halved'), int('4')) },
+				xIsTen: { predicate: is('eq', noun('x'), int('10')) },
+			},
+		})
+		expect(proveExpression(folded, { kind: 'never', predicate: 'tripledIsSix' }))
+			.toEqual({ status: 'counterexample', method: 'linear', inputs: { x: '2' } })
+		expect(proveExpression(folded, { kind: 'never', predicate: 'tripledIsFour' }))
+			.toEqual({ status: 'proved', method: 'linear' })
+		expect(proveExpression(folded, { kind: 'always', predicate: 'halvedIsFive', assume: 'xIsTen' }))
+			.toEqual({ status: 'proved', method: 'linear' })
+		expect(proveExpression(folded, { kind: 'never', predicate: 'halvedIsFour', assume: 'xIsTen' }))
+			.toEqual({ status: 'proved', method: 'linear' })
+	})
+
+	it('rounds half-even quotients of values that have no bounds', () => {
+		const halves = valid({
+			nouns: { x: { type: { type: 'integer' } }, y: { type: { type: 'integer', min: '0' } } },
+			formulas: {
+				half: { type: { type: 'integer' }, expression: { op: 'div', args: [noun('x'), int('2')], scale: 0, rounding: 'half-even' } },
+				halfOfY: { type: { type: 'integer' }, expression: { op: 'div', args: [noun('y'), int('2')], scale: 0, rounding: 'half-even' } },
+			},
+			predicates: {
+				halfIsThree: { predicate: is('eq', ref('half'), int('3')) },
+				halfIsTwo: { predicate: is('eq', ref('half'), int('2')) },
+				halfIsFour: { predicate: is('eq', ref('half'), int('4')) },
+				xIsFive: { predicate: is('eq', noun('x'), int('5')) },
+				xIsSeven: { predicate: is('eq', noun('x'), int('7')) },
+				// 捨入後的兩倍和原值最多差 1。
+				close: { predicate: { op: 'all', args: [
+					is('lte', { op: 'sub', args: [{ op: 'mul', args: [ref('half'), int('2')] }, noun('x')] }, int('1')),
+					is('gte', { op: 'sub', args: [{ op: 'mul', args: [ref('half'), int('2')] }, noun('x')] }, int('-1')),
+				] } },
+				halfOfYNegative: { predicate: is('lt', ref('halfOfY'), int('0')) },
+				halfOfYIsOne: { predicate: is('eq', ref('halfOfY'), int('1')) },
+			},
+		})
+		// 2.5 和 3.5 剛好一半：取偶數的 2 和 4，所以只有 6 會得到 3。
+		expect(proveExpression(halves, { kind: 'never', predicate: 'halfIsThree' }))
+			.toEqual({ status: 'counterexample', method: 'linear', inputs: { x: '6' } })
+		expect(proveExpression(halves, { kind: 'always', predicate: 'halfIsTwo', assume: 'xIsFive' }))
+			.toEqual({ status: 'proved', method: 'linear' })
+		expect(proveExpression(halves, { kind: 'always', predicate: 'halfIsFour', assume: 'xIsSeven' }))
+			.toEqual({ status: 'proved', method: 'linear' })
+		expect(proveExpression(halves, 'close'))
+			.toEqual({ status: 'proved', method: 'linear' })
+		// 只有下界時：1.5 取偶數是 2，所以只有 2 會得到 1。
+		expect(proveExpression(halves, { kind: 'never', predicate: 'halfOfYNegative' }))
+			.toEqual({ status: 'proved', method: 'interval' })
+		expect(proveExpression(halves, { kind: 'never', predicate: 'halfOfYIsOne' }))
+			.toEqual({ status: 'counterexample', method: 'linear', inputs: { y: '2' } })
+	})
+
 	it('reports multiplication and division of two inputs as nonlinear, at the operation', () => {
 		expect(proveExpression(handle, 'costCoversPrice'))
 			.toEqual({ status: 'incomplete', reason: 'nonlinear', method: 'linear', diagnostics: [{ code: 'PROOF_UNSUPPORTED', severity: 'incomplete', path: ['formulas', 'cost', 'expression'], message: 'Multiplying two operands that both depend on inputs is outside the linear fragment' }] })
