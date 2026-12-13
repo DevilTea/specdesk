@@ -7,6 +7,8 @@ export { defineExpression, getExpressionComparisons, getExpressionDependencies }
 export { evaluateExpression, evaluateExpressionProperty } from './evaluation'
 export type { ExpressionClaim, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, ExpressionProofResult, ExpressionRangesResult, ExpressionValueRange } from './proof'
 export { analyzeExpressionRanges, DEFAULT_EXPRESSION_PROOF_LIMITS, proveExpression } from './proof'
+export type { ExpressionCheckResult, ExpressionSampleCounts, ExpressionSampleResult, ExpressionSamplingOptions } from './sampling'
+export { checkExpression, DEFAULT_EXPRESSION_SAMPLING, sampleExpression } from './sampling'
 export type { ExpressionJsonSchema, ExpressionValueSchemaResult } from './schema'
 export { expressionValueSchema } from './schema'
 export type { ExpressionShapeKind, ExpressionShapeResult } from './shape'

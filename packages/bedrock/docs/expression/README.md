@@ -118,7 +118,9 @@ const moreQuantityNeverLowersSubtotal = {
 - `{ kind: 'never', predicate }`：這個 Predicate 一定是 false。
 - `{ kind: 'range', formula }`：這個公式的運算式算出來的值一定在公式宣告的 `min`、`max` 裡。沒有宣告範圍的公式一定成立。
 - `{ kind: 'defined', formula }` 或 `{ kind: 'defined', predicate }`：求值不會因為除以零或超出宣告的範圍而失敗，引用到的公式也一樣。反例是哪一種失敗，用 `evaluateExpression` 算那組輸入，看結果的 diagnostic。
-- 每一種都可以加 `assume: <Predicate 名稱>`：只看這個 Predicate 求值成功而且是 true 的輸入。
+- 上面每一種都可以加 `assume: <Predicate 名稱>`：只看這個 Predicate 求值成功而且是 true 的輸入。
+- `{ kind: 'property', property }`：這個性質對所有輸入都成立，也就是沒有一組輸入的 `outcome` 是 `violated`。`unmet`、`discarded`、`failed` 的輸入不在性質的範圍裡，不算反例。
+- `{ kind: 'vacuous', property }`：這個性質什麼都檢查不到，也就是沒有一組輸入的 `outcome` 是 `holds` 或 `violated`（`assume` 不會成立、第二組輸入一定超出範圍，或求值一定失敗）。這種主張的「反例」是一組走得到 `holds` 的輸入。什麼都檢查不到的性質，`property` 的主張也會是 `proved`，所以兩個要一起看。
 
 「所有輸入」是每個名詞依型別允許的值：格點上、範圍裡的數值，enum 的每個值，list 的長度從 0 到 `maxItems`。`always`、`never`、`range` 只看求值成功的輸入，求值失敗的輸入不算反例；要知道會不會失敗，用 `defined`。
 
@@ -160,6 +162,43 @@ const moreQuantityNeverLowersSubtotal = {
 ### 值的範圍
 
 `analyzeExpressionRanges(handle)` 回傳區間分析的結果：`formulas` 裡每個公式是 `{ type: 'number', min?, max? }`（沒有 `min` 或 `max` 是那一邊沒有界）、`{ type: 'boolean', mayBeTrue, mayBeFalse }` 或 `{ type: 'enum', values }`，`predicates` 裡每個 Predicate 是 `{ mayBeTrue, mayBeFalse }`。範圍是保守的：求值成功時的值一定在裡面，但範圍裡的值不一定都出現。數值公式的範圍不會超出宣告的 `min`、`max`。
+
+## 抽樣檢查
+
+證明層處理不了的主張（例如單價乘數量）用抽樣補：`sampleExpression(handle, claim, { seed?, samples?, shrinkSteps?, thresholds? })` 依型別產生合法的輸入，一組一組用求值器檢查同一種主張（寫法和 `proveExpression` 的主張相同），找到反例時縮小（D347 第 1 點）。抽樣通過只是沒有找到反例，不是證明。
+
+樣本依序是：
+
+1. 角落：每個名詞都取範圍的下界或上界，list 是空的、一筆或取到上限（`maxItems`，最多 32 筆；沒有 `maxItems` 時 8 筆）。
+2. 一次只動一個位置：其他名詞留在下界，一個數值的名詞或欄位輪流取它的候選值。候選值是範圍的兩端、0、`thresholds` 給的門檻和定義裡每個數值常數（比較的門檻、宣告的範圍），各取格點上的本身和兩側；幣別和單位跟這個位置相同的常數排在前面。這一段最多用一半的 `samples`。
+3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的值或整個範圍裡的值；沒有界的那一邊最遠到 18 位數。純量的 enum 和 boolean 輪流取每個值。
+
+`thresholds` 是呼叫端另外知道的門檻（十進位字串），例如決策表的區間端點。亂數只由 `seed` 決定：同一個 handle、主張和設定，樣本、反例和縮小的結果一定相同。沒給 `seed` 時用定義的內容算（key 的順序不影響），所以同一份定義每次檢查的結果相同（D328）。
+
+結果（`ExpressionSampleResult`）：
+
+- `{ status: 'passed', counts }`：檢查到的樣本都沒有反例。
+- `{ status: 'counterexample', inputs, followUp?, minimal, counts }`：`inputs` 是縮小之後的反例，寫法和 `proveExpression` 的反例相同；主張是性質時 `followUp` 是它的第二組輸入。`minimal` 是 true 時反例是局部最小：拿掉 list 的任何一筆、任何一個數值往 0 走一格（範圍不含 0 時往最靠近 0 的一端）、enum 換成排在前面的值、boolean 從 true 換成 false，都不再是反例。縮小最多試 `shrinkSteps` 個候選，先用完時 `minimal` 是 false。
+- `{ status: 'incomplete', reason, counts?, diagnostics }`：沒有完成。
+
+`counts` 是樣本的去向：`samples` 是總數，`checked` 是檢查到主張的，`unmet` 是前提不成立的，`discarded` 是性質的第二組輸入超出範圍的（D361），`failed` 是求值失敗而主張不把它當反例的，`limited` 是超過求值上限的。
+
+| `reason` | diagnostic code | 意思 |
+|---|---|---|
+| `invalid` | `DEFINITION_NOT_VALIDATED`、`QUERY_INVALID` | handle 不是 `defineExpression` 回傳的，或主張指到不存在的名稱 |
+| `no-samples` | `SAMPLE_LIMIT` | 沒有任何樣本檢查到主張：全部是前提不成立、被捨棄或求值失敗（D361） |
+| `limit` | `EVALUATION_LIMIT` | 主張是 `defined`，而且有樣本超過求值的上限。上限不在主張的範圍裡，所以這個樣本沒有檢查到，不能算通過（D395） |
+
+`DEFAULT_EXPRESSION_SAMPLING`（數值是暫定的）：`samples` 200、`shrinkSteps` 500。
+
+### 先證明，證不出再抽樣
+
+`checkExpression(handle, claim, { limits?, seed?, samples?, shrinkSteps?, thresholds? })` 把兩層接起來（D347 第 4 點）：先呼叫 `proveExpression`（`limits` 是它的上限），證不出來才抽樣。結果（`ExpressionCheckResult`）：
+
+- `{ status: 'proved', method }`：證明。
+- `{ status: 'counterexample', found, inputs, followUp?, minimal, counts? }`：反例，縮小過。`found` 是 `proof`（證明層找到的）或 `sample`（抽樣找到的，另外帶 `counts`）。
+- `{ status: 'sampled', proof, counts }`：證不出來，抽樣沒有反例。`proof` 是證不出來的原因：`{ reason, diagnostics }`，和 `proveExpression` 沒有完成時相同。
+- `{ status: 'incomplete', reason, proof?, counts?, diagnostics }`：主張不合法，或證不出來、抽樣也沒有完成。
 
 ## 格式版本
 
