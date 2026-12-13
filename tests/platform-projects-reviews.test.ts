@@ -503,6 +503,9 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		// 版本：沒有寫、不是長期分支、不是開啟中的變更集都拒絕。
 		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R0 }, body: 'x' }, pm))).toMatchObject({ code: 'review.invalid_input' })
 		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { branch: 'feature/x' }, body: 'x' }, pm))).toMatchObject({ code: 'review.version_not_found' })
+		// 分支要是分支名稱：git 的 revision 寫法（`main~1` 是 main 的前一個 commit）在讀之前就拒絕，不會解析成另一個 commit。
+		for (const branch of ['main~1', 'main^', 'main@{0}'])
+			expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { branch }, body: 'x' }, pm))).toMatchObject({ code: 'review.invalid_input' })
 		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { changeSetId: '01936b3e-7d2a-7c4e-8f00-0000000000fe' }, body: 'x' }, pm))).toMatchObject({ code: 'review.version_not_found' })
 		expect(await refusal(h.reviews.open(h.projectId, { anchor: { changeSetId: opened.id }, at: { branch: 'main' }, body: 'x' }, pm))).toMatchObject({ code: 'review.invalid_input' })
 		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R0, topicId: TOPIC }, at, body: 'x' }, pm))).toMatchObject({ code: 'review.invalid_input' })
