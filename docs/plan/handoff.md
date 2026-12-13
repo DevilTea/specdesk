@@ -36,7 +36,8 @@
 | W-03g1 | 完成 | #139 | D383–D386 |
 | W-03h1 | 完成 | #143、#146 | D387–D394 |
 | W-03b2 | 完成 | #147 | D395 |
-| W-03b3 → W-03g2 → W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j | 待開始 | | |
+| W-03b3 | 完成 | #151 | （沒有新的決定） |
+| W-03g2 → W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j | 待開始 | | |
 
 W-03g1（2026-12-12 merge）做了：
 
@@ -76,6 +77,27 @@ W-03b2 自己定的實作細節（RFC 說是實作細節的部分，之後可以
 
 W-03b2 沒做、留給後面的項目：直接寫在性質裡的 Predicate（D361 的 `assume`、`holds`）當主張、每個 if 分支走不走得到的證明（W-03b3，目前主張只能用名稱指到定義裡已有的公式或 Predicate）；證明結果接到 specdesk 的證據層級和標示（W-03g2，D395 的「標示寫明涵蓋什麼」在那裡做）。
 
+W-03b3（2026-12-13 merge）做了：
+
+- **性質**：expression 的格式升到版本 2，定義多了 `properties`；每個性質有 `assume`、`followUp`（純量寫運算式，list 寫 `map`）、`holds`，`holds` 裡的引用加 `run: "followUp"` 讀第二組輸入的結果（D361）。`evaluateExpressionProperty(handle, name, inputs)` 求一個性質在一組輸入上的結果；第二組輸入超出範圍時是 `discarded`。
+- **證明**：`proveExpression` 的主張多了 `property` 和 `vacuous`（性質是不是什麼輸入都檢查不到）。性質先改寫成一份衍生的定義（`derive.ts`），再交給 W-03b2 的證明層，所以證明層本身沒有新的方法。
+- **抽樣**：`sampleExpression(handle, claim, options)` 依型別、範圍、精度、幣別產生合法輸入，順序是角落、一次動一個位置（偏向端點和門檻兩側）、隨機；seed 沒給時由定義的內容決定（key 的順序不影響）。找到反例後縮到局部最小（`minimal`）。`checkExpression` 先證明，證不出才抽樣：結果是 `proved`、`counterexample`、`sampled`（附證不出來的原因）或 `incomplete`（`invalid`、`no-samples`、`limit`、`vacuous`）。
+- **自動性質**：`analyzeExpressionBranches`（`if` 的每個分支走不走得到）、`analyzeExpressionMonotonicity`（從結構推出單調性，推得出來的就是證明）；「結果在宣告的範圍裡」「求值不會失敗」沿用 W-03b2 的 `range`、`defined` 主張，這次接上抽樣。
+- **mutant**：`generateExpressionMutants`（數值字面值 ±格點、大小比較互換比較子）和 `assessExpressionMutants`（依序用測試向量、區間分析、抽樣、證明層判斷抓到、等價、存活或答不出來；存活的附上分得出兩邊的例子，等價的用 `method` 標是 `interval` 還是 `linear`）。
+- **轉正**：AGENTS.md、`packages/README.md`、`docs/packages/README.md`、`package.json` 拿掉「實驗性」字樣，`wire-format.md` 標明版本 2 是定稿；打包後的使用端檢查（`packages/bedrock/tests/expression/consumer`）釘住公開的 export 和格式版本。
+- 測試：bedrock 1,320 個測試；隨機小定義加完整列舉對照分支、單調性、mutant 的每個答案。expression 的 mutation 分數（不算 timeout）92.19%（8,229 個 mutant），門檻 90%；各檔的分數和怎麼跑的記在 PR #151 的留言。
+
+W-03b3 自己定的實作細節（RFC 沒有寫到這麼細，PR #151 的說明逐項列出，之後可以調）：
+
+- 「等價的 mutant」定成：原本求得出值的每一組合法輸入，mutant 也求得出相同的值；原本就求不出值的輸入不算。區間分析之外，線性整數算術證得出等價的也排除，用 `method` 分開標，呼叫端可以只認 `interval`（D345 第 4 點的字面只寫區間分析）。
+- 比較有一邊直接是數值字面值時不另外互換比較子（在格點上和改字面值是同一個 mutant）；字面值直接是比較的一邊時，格點照比較另一邊的型別的小數位數（`in` 的選項照被比的那一邊），其他位置用字面值自己的位數。
+- 分支「走得到」的定義：有一組合法輸入直接求那個公式求得出值，而且求值時走過這個分支。只有求值失敗的輸入才走得到的分支算走不到，失敗由 `range`、`defined` 主張回報。
+- `checkExpression` 對「證明了沒有任何輸入走得到 `holds`」的性質回報 `incomplete`（`vacuous`），不回報 `proved`（D360 第 2 點、D361）；前提不可能成立、第二組輸入一定超出範圍、求值一定失敗三種原因合成一個 `vacuous`，沒有另外附診斷。證不出它檢查不到時維持 `proved`。
+- 新的 diagnostic code `SAMPLE_LIMIT`（沒有任何樣本檢查到主張，結果是 `incomplete` 的 `no-samples`）。縮小的步數用完時不是診斷，反例照樣回報，只是 `minimal` 是 false。
+- 預設的上限：抽樣 200 個、縮小 500 步、mutant 200 個，數值都是暫定的（11 §6 把預算的數值列為實作細節）。
+
+W-03b3 沒做、留給後面的項目：PBT 放進 specdesk 的 validate、seed 用編譯後定義的 digest、反例和 `vacuous` 的歸類與標示、規格 mutation 的回報（W-03g2）。
+
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
 這些是 review 時發現、判斷不擋 merge、留到之後處理的事。處理前照 AGENTS.md 確認 RFC 有沒有依據。
@@ -90,6 +112,10 @@ W-03b2 沒做、留給後面的項目：直接寫在性質裡的 Predicate（D36
 - **測試直接讀 bedrock 內部**（W-03e）：`tests/decision-tables-size.test.ts` 用動態 import 讀 `packages/bedrock/src/decision/table-define.ts` 的 `compileTable`，因為它沒有從公開 subpath export。只在測試裡，`src/` 沒有引用 bedrock 內部。
 - **證明的拆情況上限會在小定義上用完**（W-03b2）：情況是照公式的結構拆的，和輸入有幾組無關。隨機產生的小定義上量過 11,961 個主張：上限 1,024 時 13 個用完，4,096 時 8 個，16,384 時 2 個（最慢的一個約 1 秒）。調高換到的不多，所以維持設計第三版的 1,024；用完時回報 `incomplete`（`budget`），不會證錯。
 - **帶 `where` 的 `sum` 展開後證得慢**（W-03b2）：量過的一個主張，list 20 筆時約 0.4 秒證得出，30 筆以上用完上限（約 0.7 到 0.9 秒）；欄位沒有界、又有好幾個帶 `where` 的 `sum` 時，2 筆就會用完拆情況的上限。試過把 `where` 換成 0/1 變數的線性寫法，20 筆反而從證得出變成用完上限，所以沒有採用；瓶頸在 simplex 的運算量。
+- **抽樣的門檻只取定義裡寫出來的數字**（W-03b3）：產生器偏向的「門檻兩側」來自比較裡直接寫出的字面值，不會沿著算術反推（`x × 3 ≥ 100` 不會推出 33、34）。D347 第 1 點 (a) 的字面比這個寬；這類邊界目前靠證明層找反例。
+- **性質檢查不到東西的判斷不完整**（W-03b3）：`holds` 或前提是非線性、證明層答不出來時，判斷不出性質是不是檢查不到任何輸入，`checkExpression` 照一般的結果回報；`vacuous` 也只有一種原因，沒有分是前提、第二組輸入還是求值失敗造成的。分類和標示在 W-03g2 接到 specdesk 時決定。
+- **expression 的 mutation 單檔分數**（W-03b3）：整個 target 92.19%，但 `derive.ts`（83.50%）、`proof.ts`（87.32%）、`mutants.ts`（89.03%）、`branches.ts`（89.25%）、`core/rational.ts`（89.04%）單檔低於 90%。存活的大多是診斷訊息的文字、「不應該發生」的內部錯誤分支和等價的 mutant；`derive.ts` 把改寫後的診斷位置對回性質的那一段（`locate`）有 9 個 mutant 沒有測試走到。
+- **expression 的 mutation target 一次跑不完**（W-03b3）：8,229 個 mutant，4 核的機器上整個 target 要兩個小時以上，見 §5.3。
 - issue #108：高負載時的逾時和計時斷言不穩定（見 §5.4）。
 - issue #25：研究提案，沒有排進計畫。
 
@@ -97,8 +123,8 @@ W-03b2 沒做、留給後面的項目：直接寫在性質裡的 Predicate（D36
 
 ### 2.1 順序
 
-1. W-03b3（PBT 和 expression 轉正：產生器、自動性質、縮小、撰寫的性質、expression 的 mutant），在 `packages/bedrock`，不提 SpecDesk（D344）。
-2. 照 D364 的順序：W-03b3 → W-03g2 → W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j。每一項的驗收條件寫在 phase-1.md「W-03：結構化內文」的表。
+1. W-03g2（specdesk 的 PBT、性質和規格 mutation）：把 W-03b3 在 bedrock 做好的抽樣、性質、mutant 接到 specdesk 的 validate、證據層級和標示。D395 的「標示寫明涵蓋什麼」、`vacuous` 的歸類也在這一項。
+2. 照 D364 的順序：W-03g2 → W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j。每一項的驗收條件寫在 phase-1.md「W-03：結構化內文」的表。
 3. W-06（提早寫一小塊 specdesk 自己的規格，D397）：先設計，問過 owner 寫哪一塊、放在哪裡、寫完留不留之後才寫；開工時先確認 W-03j 做完的 specdesk 寫得出這一小塊。寫的過程留一份紀錄，給 W-07 和 W-05 的設計用。
 4. W-07（正規化覆蓋率，D398）：先設計、再實作；phase-1.md 的 W-07 一節列了已經知道要問的題目。
 5. W-05（guard 抽象，D396）：先設計，把真正的選擇問過 owner、記進 decisions.md 之後才實作；phase-1.md 的 W-05 一節列了已經知道要問的題目和做法的起點。
@@ -130,6 +156,7 @@ W-03b2 沒做、留給後面的項目：直接寫在性質裡的 Predicate（D36
 - **W-05 的設計**：owner 2026-12-13 決定補做 guard 抽象（D396），位置已經確認（W-07 之後、S-01 之前，D399）。設計階段要問的題目列在 phase-1.md 的 W-05 一節。
 - **W-06、W-07 的設計**：owner 2026-12-13 決定補做（D397、D398），位置已經確認（W-03j 之後依序是 W-06、W-07，D399）。兩項設計階段要問的題目列在 phase-1.md 的 W-06、W-07 兩節。
 - **2026-12-13 對話裡提過、沒有排進計畫也沒有定案的提案**（接手的 session 提的；owner 決定補做的是 guard 抽象、提早寫一小塊規格、正規化覆蓋率，下面兩項 owner 沒有選）：事件宣告它會改哪些名詞（frame condition 最小的形式）和後置條件重用性質的 `followUp`（D361），兩者屬於 backlog §11 的 Operation Contract；兩條 Rule 對同一件事結論不同的比對。要不要做、排在哪裡，都要 owner 決定。
+- **W-03b3 的判讀**（PR #151 說明的「我自己的判讀」七項，摘要在 §1.2）：RFC 沒有寫到這麼細，接手的 session 照自己的判讀做了，owner 還沒有看過。其中一項是轉正的條件：較早的研究文件（`docs/rfc/research/w03-structured-content.md`）把「上限定案」「wire format 由 owner 接受」列成轉正的條件，計畫的驗收（phase-1.md）只寫「拿掉實驗性字樣、wire format 文件定稿」；W-03b3 照計畫的驗收做，預設的上限仍標成暫定。owner 有不同看法時再調整。
 - **S-01 的結論**：spike 做完後，D263、D243、D313 要不要修訂、要不要納入實作，由 owner 決定。
 - **第 1 階段恢復的時機**：W-03、W-06、W-07、W-05 和 S-01 完成後由 owner 決定。
 - **錨點連到另一條 Rule 的 Predicate 時，證據層級怎麼算**（W-03g1 最後一輪 review 提出，還沒問 owner，未定案）：Rule A 的 invariant 錨點連到 Rule B 的 Predicate P，Scenario 只 `demonstrates` A，列在錨點範圍內求值了 P。目前照 11 §6「列實際求值到那條 Rule 的定義」的字面，A 的 Scenario 依據是「結構正確」，A 的 invariant 錨點依據是「例子求值一致」。要不要把「錨點連到的 Predicate」也算成 A 的定義，需要 owner 決定。
@@ -208,7 +235,8 @@ W-03b2 沒做、留給後面的項目：直接寫在性質裡的 Predicate（D36
 
 - CI（main 的一次完整執行，2026-12-11）：牆鐘約 5 分鐘。各 job：build 約 40 秒、lint & typecheck 約 1.5 分鐘、test 五片各約 3 分鐘、postgres 兩片各約 3.5 分鐘、smoke 約 1.5 分鐘、image 約 2.5 分鐘、bedrock 各約 1.5 分鐘。
 - 本機跑完整的 `pnpm check` 是單機循序執行，最近沒有量測；W-02 之前在 CI 上單一 job 約 12 分鐘，本機視機器而定，預期 15 分鐘以上。
-- bedrock 的 mutation 測試：一個 target 要跑很久（沒有精確量測，decision 最久），只在需要時跑。
+- bedrock 的 mutation 測試：一個 target 要跑很久，只在需要時跑。量過的只有 expression：W-03b2 時 5,413 個 mutant、4 核的機器 66 分鐘；W-03b3 之後 8,229 個 mutant，同一台機器整個 target 估計兩個小時以上。跑不完時用同一份設定加 `--mutate` 分段跑（例如 `pnpm --filter bedrock exec stryker run stryker.expression.config.json --mutate "<檔案，逗號分隔>"`，W-03b3 分三段：57、35、30 分鐘），把各段的 JSON 報告的 `files` 合併後用 `packages/scripts/mutation-score.mjs` 算分數；分段時單段的結束碼不算數（單段可能低於門檻），看合併後的分數。跑的時候不要同時跑其他吃 CPU 的工作，timeout 會算進分母。
+- 測試檔不要在載入時就編譯定義或跑分析（模組或 `describe` 層的 `const x = define(...)`）：Stryker 會把載入時執行到的程式的 mutant 全部當成 static，每個都要跑全部測試。W-03b3 遇過一次（4,544 個 static mutant、估計五個多小時），改成每個測試自己編譯後才跑得完。
 
 ### 5.4 已知不穩定的測試
 
