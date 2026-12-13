@@ -89,10 +89,12 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 - `{ kind: 'always', predicate }`：這個 Predicate 一定是 true。只寫名稱的字串是同一個意思。
 - `{ kind: 'never', predicate }`：這個 Predicate 一定是 false。
 - `{ kind: 'range', formula }`：這個公式的運算式算出來的值一定在公式宣告的 `min`、`max` 裡。沒有宣告範圍的公式一定成立。
-- `{ kind: 'defined', formula }` 或 `{ kind: 'defined', predicate }`：求值一定成功：沒有除以零，這個公式和它引用到的公式都在宣告的範圍裡。
+- `{ kind: 'defined', formula }` 或 `{ kind: 'defined', predicate }`：求值不會因為除以零或超出宣告的範圍而失敗，引用到的公式也一樣。反例是哪一種失敗，用 `evaluateExpression` 算那組輸入，看結果的 diagnostic。
 - 每一種都可以加 `assume: <Predicate 名稱>`：只看這個 Predicate 求值成功而且是 true 的輸入。
 
-「所有輸入」是每個名詞依型別允許的值：格點上、範圍裡的數值，enum 的每個值，list 的長度從 0 到 `maxItems`。`always`、`never`、`range` 只看求值成功的輸入，求值失敗的輸入不算反例；要知道會不會失敗，用 `defined`。`assume` 對所有輸入都不成立時，主張成立（沒有輸入可以反駁），所以值得另外用 `never` 檢查 `assume` 的 Predicate。
+「所有輸入」是每個名詞依型別允許的值：格點上、範圍裡的數值，enum 的每個值，list 的長度從 0 到 `maxItems`。`always`、`never`、`range` 只看求值成功的輸入，求值失敗的輸入不算反例；要知道會不會失敗，用 `defined`。
+
+求值的上限（見「上限」：位數、work、list 的筆數）不在主張的範圍裡：四種主張都不把「超過求值上限」當成反例，`proved` 也不保證超過上限的輸入求得出值。例如名詞 `x` 是沒有範圍的 integer、公式是 `x × 10` 時，`defined` 是 `proved`，但 1,000 位數的 `x` 求值會是 `EVALUATION_LIMIT`。超過上限是工具的限制，不是定義的毛病。`assume` 對所有輸入都不成立時，主張成立（沒有輸入可以反駁），所以值得另外用 `never` 檢查 `assume` 的 Predicate。
 
 結果（`ExpressionProofResult`）是三種之一：
 
@@ -115,12 +117,12 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 | `budget` | `PROOF_LIMIT` | 用完上限（見下） |
 | `unconfirmed` | `PROOF_LIMIT` | 找到的反例用 `evaluateExpression` 重算時沒有成立，例如反例的 list 比求值的 `maxListItems` 長 |
 
-乘以常數、除以常數、`round`（六種捨入方式）、`min`、`max`、`if`、`sum`（含 `where`）和所有的 Predicate 都在片段裡。沒有完成不代表主張不成立，只代表這一層證據拿不到。
+乘以常數、除以常數、`round`（六種捨入方式）、`min`、`max`、`if`、`sum`（含 `where`）和所有的 Predicate 都在片段裡。「常數」是不隨輸入改變的值：字面值，以及字面值的加減乘除、`round`、`min`、`max`。沒有完成不代表主張不成立，只代表這一層證據拿不到。
 
 `DEFAULT_EXPRESSION_PROOF_LIMITS`（數值是暫定的），一次 `proveExpression` 的上限：
 
 - `maxNodes` 10,000：搜尋的節點數。
-- `maxCases` 1,024：拆情況的次數（比較、捨入、`if`、`min`、`max`、`any` 各拆成幾種情況）。
+- `maxCases` 1,024：拆情況的次數（比較、捨入、`if`、`min`、`max`、`any` 各拆成幾種情況）。情況是照公式的結構拆的，和輸入有幾組無關，所以值域很小的定義也可能用完：隨機產生的小定義上量到大約千分之一的主張會這樣。
 - `maxWork` 2,000,000：解線性限制式的運算量。
 - `maxVariables` 2,000：整數變數的個數：名詞、list 展開的每一筆（有沒有這一筆、每個欄位各一個）和捨入、`min`、`max`、`if`、`sum` 用到的輔助變數。
 - `maxSize` 100,000：主張換成的限制式的節點數。
