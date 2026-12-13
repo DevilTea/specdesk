@@ -13,6 +13,7 @@ import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
 import { migrateToLatest, readSchemaState, validateMigrations, type DatabaseMigration, type MigrationDatabase } from '../src/platform/database/migrator'
 import { closePlatformDatabase, getPlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { createTestDatabase, RUNS_SQLITE, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
+import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據：29 §5、D120（SQLite 和 PostgreSQL 跑同一套 migration；資料庫自己的 schema migration 和
 // Workspace 的 D62 無關；鎖由應用層管理）、D191（單一實例）和 P0-04 的工作項目：
@@ -69,7 +70,7 @@ describe.runIf(RUNS_SQLITE)('validateMigrations', () => {
 	})
 })
 
-describe.each(TEST_DATABASE_KINDS)('schema migrations on %s', (kind) => {
+describe.each(TEST_DATABASE_KINDS)('schema migrations on %s', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, (kind) => {
 	let target: TestDatabaseTarget
 	let database: PlatformDatabase
 

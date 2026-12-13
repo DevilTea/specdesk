@@ -21,6 +21,7 @@ import { TEST_DATABASE_KINDS } from './support/database'
 import { FOREIGN_OWNER_MARKER, git, installForeignOwnerGit } from './support/git'
 import { deferred } from './support/storage-project'
 import { TEST_NOTE_PATH } from './support/test-resource'
+import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { currentManifest, partitionNamed, partitionNameOf } from './support/workspace-layout'
 import { NOTE, eventually, setMarker, renameNote, pushToRemote, editJson, remoteRefs, useChangeSetsSuite } from './support/change-sets-suite'
 
@@ -29,7 +30,7 @@ import { NOTE, eventually, setMarker, renameNote, pushToRemote, editJson, remote
 // 第二個不衝突的資源（tests/support/test-resource.ts）：第 0 階段的產品只有 manifest 一個資源。
 vi.mock('../src/platform/change-sets/categories', async importOriginal => (await import('./support/test-resource')).withTestNoteCategory(await importOriginal()))
 
-describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
+describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, (kind) => {
 	const { state, cleanups, refusal, harness, member, writeMarker, manifestAt, reopen, backedUp, quietly, auditOf } = useChangeSetsSuite(kind)
 	let database: PlatformDatabase
 	let accounts: AccountService

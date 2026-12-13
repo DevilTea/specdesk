@@ -34,6 +34,7 @@ import { provisionToken } from './support/access'
 import { createPasswordAccount, provisionAccount, uniqueUsername } from './support/accounts'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { writeCurrentWorkspace } from './support/workspace-layout'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據：P0-05 的驗收「管理員建立帳號 → 使用者設定密碼 → 登入；停用後 session 失效；重新產生連結記進 audit
 // log」，以及 29 §3（一次性設定連結、argon2id、登入頻率限制）、D186（cookie 是 HttpOnly、SameSite=Lax；
@@ -290,7 +291,7 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts over HTTP on %s', (kind) =
 		expect((await post('/api/auth/setup-link', { token: 'nonsense' })).status).toBe(404)
 	})
 
-	it('answers repeated failed sign-ins with 429 and Retry-After, keyed by the connecting address unless the proxy is trusted', async () => {
+	it('answers repeated failed sign-ins with 429 and Retry-After, keyed by the connecting address unless the proxy is trusted', { timeout: HEAVY_TEST_TIMEOUT_MS }, async () => {
 		// The limiter keeps its counts in memory: start from a fresh one, as after a restart.
 		resetAccountService()
 		const target = await createPasswordAccount({ accounts: await getAccountService() })

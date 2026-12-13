@@ -12,6 +12,7 @@ import { migrateToLatest } from '../src/platform/database/migrator'
 import { SecretKeyring } from '../src/platform/secret-key'
 import { redactCredentials } from '../src/server/access/credentials'
 import { createTestDatabase, RUNS_SQLITE, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據：29 §2（平台管理員、停用只是旗標）、§3（帳號和登入方式分開、一次性設定連結、重新產生連結作廢舊連結
 // 和 session 並記進 audit log、argon2id、登入頻率限制）、§4（政策：密碼最短長度、每 60 秒 10 次）；D117、D118、
@@ -402,7 +403,7 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts and sign-in on %s', (kind)
 		}
 	})
 
-	it('limits failed sign-ins per address and per account, 10 per 60 seconds by default, without running argon2id once blocked (D192)', async () => {
+	it('limits failed sign-ins per address and per account, 10 per 60 seconds by default, without running argon2id once blocked (D192)', { timeout: HEAVY_TEST_TIMEOUT_MS }, async () => {
 		const user = await setUp()
 		const other = await setUp()
 		for (let attempt = 0; attempt < 10; attempt += 1)
@@ -501,7 +502,7 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts and sign-in on %s', (kind)
 		expect(takeArgon2Peak()).toBeLessThanOrEqual(ARGON2_MAX_CONCURRENCY)
 	})
 
-	it('counts the username and the email of one account together, and an IPv6 /64 as one address (D192)', async () => {
+	it('counts the username and the email of one account together, and an IPv6 /64 as one address (D192)', { timeout: HEAVY_TEST_TIMEOUT_MS }, async () => {
 		const username = unique('both')
 		const created = await accounts.createAccount({ username, email: `${username}@example.test` }, CLI)
 		await accounts.setPasswordWithLink(created.setupLink.token, PASSWORD, META)

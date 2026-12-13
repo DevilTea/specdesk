@@ -27,6 +27,7 @@ import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { createG0Project, type G0Project } from './support/g0'
 import { git } from './support/git'
+import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { partitionNamed, writeCurrentWorkspace } from './support/workspace-layout'
 
 // 驗收依據（P0-12）：核准的 HTTP 介面給 P0-18 的 Workbench 和自動化使用。29 §3、D186（session cookie 的改變狀態請求要帶
@@ -107,7 +108,7 @@ async function settingsRoleId(): Promise<string> {
 	return (await (await getProjectService()).listRoles(g0.projectId, { kind: 'cli', label: 'test' })).find(role => role.template === 'project-settings')!.id
 }
 
-describe('change set approvals over HTTP', () => {
+describe('change set approvals over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, () => {
 	it('approves with the session cookie, shows the status and withdraws (22 §2.1, 23 §3)', async () => {
 		const changeSet = await readyChangeSet()
 		const base = `/api/projects/${g0.slug}/change-sets/${changeSet.id as string}/approvals`

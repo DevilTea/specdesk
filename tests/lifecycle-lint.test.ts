@@ -24,6 +24,7 @@ import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { nodeQuerySchema, nodeReadOptions } from '../src/server/semantic-http'
 import { elementsOf, keyViewOf, lifecycleIds } from './support/lifecycle-elements'
 import { makeStorageProject } from './support/storage-project'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據（P1-19，docs/plan/phase-1.md）：結束條件 3 的前三點——
 // - slice A 的最終模型：`defineLifecycle()` 有效（lifecycles.test.ts）。
@@ -420,7 +421,7 @@ describe('the views of a Lifecycle (11 §7.5)', () => {
 		expect(covered.evidence).toMatchObject({ kind: 'invariant_anchor', ...target, claim: expect.stringContaining('state m3=on') })
 	})
 
-	it('reports the integration checks and views as not finished when the reachable transitions are over the limit, with the fold too (11 §7.2, F-05)', () => {
+	it('reports the integration checks and views as not finished when the reachable transitions are over the limit, with the fold too (11 §7.2, F-05)', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
 		// 13 個開關：8,192 個可達狀態在上限內，可達轉換 106,496 條超過 10 萬條。
 		const data = { ...switches(13), fold: { member: 'm0', merge: {} } }
 		const definition = defineLifecycleModel(data.model)

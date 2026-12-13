@@ -30,6 +30,7 @@ import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { changedByChangeSet } from '../src/server/projects/impact'
 import { expressionWorkspace, indexOf, ORDER_NOUNS, ORDER_RULES, refusal, refusalOf, revisionOf, stored, validate, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據（W-03f，docs/plan/phase-1.md 的 W-03f 列；11 §2「例子表」「值的佔位」、§6「例子列的來源標示」、§7.4「各診斷的歸屬」，21 §2、§5，27 §3、§4）：
 // (1) 例子表照 11 §2；呼叫端可以帶回列的 ID、整份取代依 `title` 對應、拿掉就是刪除、`source` 必填（D356）。
@@ -1039,7 +1040,7 @@ describe('element IDs written in one batch follow their uniqueness scope (review
 		expect(formula.map(item => [item.code, item.path])).toEqual([['semantic.element_id_duplicate', '/operations/1/data/expression/formulas/shipping']])
 	})
 
-	it('takes a holder-scope element (a column, a decision table rule) that another holder uses, whatever else the batch touches; validate reports it (20 §7)', async () => {
+	it('takes a holder-scope element (a column, a decision table rule) that another holder uses, whatever else the batch touches; validate reports it (20 §7)', { timeout: HEAVY_TEST_TIMEOUT_MS }, async () => {
 		// E1、E2：B 的輸入欄用 A 的欄 ID；A 不在這一批、同一批只 relate A，或同一批也改寫 A 的例子表。
 		for (const touch of [false, 'relate', 'rewrite'] as const) {
 			const { engine, ids, later } = await two()

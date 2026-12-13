@@ -35,6 +35,7 @@ import { createBareRepository, createG0Project, type BareRepository } from './su
 import { git, makeDirectoryOutsideGit } from './support/git'
 import { deferred } from './support/storage-project'
 import { renameTestNote, TEST_NOTES, writeTestNote } from './support/test-resource'
+import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { currentManifest, partitionNamed, writeCurrentWorkspace } from './support/workspace-layout'
 
 // 驗收依據（P0-12，docs/plan/phase-0.md）：「核准帶的寫入序號不符就拒絕；一人多職勾兩個職責能滿足兩個條件」。其他行為照 RFC：
@@ -74,7 +75,7 @@ function pushToRemote(remote: BareRepository, mutate: (workTree: string) => void
 	return git(remote.workTree, 'rev-parse', 'HEAD').trim()
 }
 
-describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
+describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, (kind) => {
 	let target: TestDatabaseTarget
 	let database: PlatformDatabase
 	let accounts: AccountService

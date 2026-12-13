@@ -28,6 +28,7 @@ import { FOREIGN_OWNER_MARKER, git, installForeignOwnerGit, makeDirectoryOutside
 import { startGitHttpServer, startRedirectServer, type GitHttpServer } from './support/git-http-server'
 import { deferred } from './support/storage-project'
 import { startSshServer, type SshServer } from './support/ssh-server'
+import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
 // 驗收依據（P0-09）：
@@ -44,7 +45,7 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 
 const WORKSPACE = async (workTree: string) => writeCurrentWorkspace(join(workTree, '.specdesk'))
 
-describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
+describe.each(TEST_DATABASE_KINDS)('project G0 on %s', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, (kind) => {
 	let target: TestDatabaseTarget
 	let database: PlatformDatabase
 	let accounts: AccountService

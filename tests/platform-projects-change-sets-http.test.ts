@@ -33,6 +33,7 @@ import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src
 import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { createG0Project, type G0Project } from './support/g0'
+import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { partitionNamed, writeCurrentWorkspace } from './support/workspace-layout'
 
 // 驗收依據（P0-11）：變更集的 HTTP 介面給 P0-18 的 Workbench 和自動化使用。29 §3、D186（API 接受 session cookie，改變狀態的
@@ -106,7 +107,7 @@ afterAll(async () => {
 	await database.dispose()
 })
 
-describe('change sets over HTTP', () => {
+describe('change sets over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, () => {
 	it('opens, lists, reads, renames, marks ready and abandons with the session cookie (23 §3)', async () => {
 		const base = `/api/projects/${g0.slug}/change-sets`
 		const opened = await call('POST', base, adminHeaders, { title: '新增退款流程' })

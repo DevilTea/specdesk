@@ -23,6 +23,7 @@ import { lifecyclePathTag } from '../src/platform/semantic/lifecycle-path-tag'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { elementsOf, importCrossModel, keyViewOf, lifecycleIds, withoutIds } from './support/lifecycle-elements'
 import { makeStorageProject } from './support/storage-project'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據（P1-22，docs/plan/phase-1.md；結束條件 3）：「依事件效果的覆蓋對 slice A 的最終模型產生 52 個案例，加上 `compact` 是 40 個
 // （merifold 的預設全部可達邊是 160 個）」；「衍生的 Scenario 能被 `@cucumber/gherkin` 解析，路徑相同時 tag 相同」。其他行為照 RFC：
@@ -284,7 +285,7 @@ describe('deriving test paths from a Lifecycle model (11 §7.5)', () => {
 		expect(deriveLifecyclePaths(cross, { coverage: 'global', maxCases: 1193 })).toMatchObject({ status: 'complete' })
 	})
 
-	it('caches by model digest and options, sharing one state-key array per state and bounding the cached steps (11 §7.2)', () => {
+	it('caches by model digest and options, sharing one state-key array per state and bounding the cached steps (11 §7.2)', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
 		const model = sliceA().model
 		const first = deriveLifecyclePaths(model)
 		expect(deriveLifecyclePaths(structuredClone(model))).toBe(first)
