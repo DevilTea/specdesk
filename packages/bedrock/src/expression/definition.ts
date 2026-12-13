@@ -34,6 +34,10 @@ export interface CompiledExpression {
 	readonly order: readonly string[]
 	/** 每個比較的位置，依文件順序排序。 */
 	readonly comparisons: readonly ExpressionComparisonSite[]
+	/** 每個數值比較兩邊各自的靜態小數位數，key 是比較的 path 的 JSON；`in` 兩個都是被測的那一邊的。 */
+	readonly sides: ReadonlyMap<string, readonly [number, number]>
+	/** 每個性質求值時要的名詞（來源輸入），排序過。 */
+	readonly properties: ReadonlyMap<string, readonly string[]>
 }
 
 const handles = new WeakMap<ValidatedExpressionDefinition, CompiledExpression>()
@@ -51,6 +55,7 @@ interface Context {
 	readonly predicatesChecked: Map<string, boolean>
 	readonly direct: Map<string, { nouns: Set<string>, formulas: Set<string>, predicates: Set<string> }>
 	readonly comparisons: ExpressionComparisonSite[]
+	readonly sides: Map<string, readonly [number, number]>
 }
 
 /** 型別宣告換成靜態型別。 */
@@ -305,6 +310,8 @@ function checkPredicate(node: ExpressionPredicate, path: SourcePath, scope: Scop
 		case 'in': {
 			const left = infer(node.args[0], [...path, 'args', 0], scope, context)
 			const options = node.args[1].map((arg, index) => infer(arg, [...path, 'args', 1, index], scope, context))
+			if (left?.kind === 'number')
+				context.sides.set(JSON.stringify(path), [left.scale, left.scale])
 			return Boolean(left && options.every((option, index) => option && comparable(left, option, false, [...path, 'args', 1, index], context)))
 		}
 		case 'all':
@@ -318,6 +325,8 @@ function checkPredicate(node: ExpressionPredicate, path: SourcePath, scope: Scop
 			if (!a || !b || !comparable(a, b, node.op !== 'eq' && node.op !== 'neq', path, context))
 				return false
 			context.comparisons.push({ path, operator: node.op, operand: a.kind, ...(a.kind === 'number' ? { scale: Math.max(a.scale, (b as NumberType).scale) } : {}), perItem: scope.fields !== undefined })
+			if (a.kind === 'number')
+				context.sides.set(JSON.stringify(path), [a.scale, (b as NumberType).scale])
 			return true
 		}
 	}
@@ -338,7 +347,7 @@ function formulaType(name: string, context: Context): StaticType | undefined {
 }
 
 /** 推得的型別要放得進宣告的型別：同類、同幣別、同單位，小數位數不超過宣告（超過要明確 round）。 */
-function fits(inferred: StaticType, declared: StaticType, path: SourcePath, context: Context): boolean {
+function fits(inferred: StaticType, declared: StaticType, path: SourcePath, context: Context, target = 'formula'): boolean {
 	if (declared.kind === 'number' && inferred.kind === 'number') {
 		if (!sameDimension(inferred, declared, path, context))
 			return false
@@ -347,7 +356,7 @@ function fits(inferred: StaticType, declared: StaticType, path: SourcePath, cont
 			return false
 		}
 		if (inferred.scale > declared.scale) {
-			context.issues.push(diagnostic('SCALE_MISMATCH', path, `The expression has ${inferred.scale} fraction digits but the formula declares ${declared.scale}; use round`))
+			context.issues.push(diagnostic('SCALE_MISMATCH', path, `The expression has ${inferred.scale} fraction digits but the ${target} declares ${declared.scale}; use round`))
 			return false
 		}
 		return true
@@ -361,7 +370,7 @@ function fits(inferred: StaticType, declared: StaticType, path: SourcePath, cont
 	}
 	if (declared.kind === inferred.kind)
 		return true
-	context.issues.push(diagnostic('TYPE_MISMATCH', path, `The expression is ${describe(inferred)} but the formula declares ${describe(declared)}`))
+	context.issues.push(diagnostic('TYPE_MISMATCH', path, `The expression is ${describe(inferred)} but the ${target} declares ${describe(declared)}`))
 	return false
 }
 
@@ -500,6 +509,52 @@ function referenceOrder(definition: ExpressionDefinition): { order: readonly str
 }
 
 /**
+ * 一個性質的型別檢查（D361）：`assume` 和 `holds` 是 Predicate；`followUp` 的每一項要放得進那個名詞（或 list 的欄位）
+ * 的型別，和公式放進宣告的型別同一套規則，所以算出來的值只可能超出範圍，不會落在格點之外。
+ */
+function checkProperty(name: string, context: Context): void {
+	const key = `property:${name}`
+	const property = context.definition.properties![name]!
+	const direct = { nouns: new Set<string>(), formulas: new Set<string>(), predicates: new Set<string>() }
+	context.direct.set(key, direct)
+	const scope: Scope = { owner: key }
+	const path: SourcePath = ['properties', name]
+	if (property.assume)
+		checkPredicate(property.assume, [...path, 'assume'], scope, context)
+	for (const [noun, entry] of Object.entries(property.followUp ?? {})) {
+		const at: SourcePath = [...path, 'followUp', noun]
+		const type = Object.hasOwn(context.definition.nouns, noun) ? context.definition.nouns[noun]!.type : undefined
+		if (!type) {
+			context.issues.push(diagnostic('UNKNOWN_NOUN', at, `Unknown noun ${JSON.stringify(noun)}`))
+			continue
+		}
+		direct.nouns.add(noun)
+		const isMap = 'op' in entry && entry.op === 'map'
+		if (isMap !== (type.type === 'list')) {
+			context.issues.push(diagnostic('TYPE_MISMATCH', at, type.type === 'list' ? `${noun} is a list; use map` : `${noun} is not a list`))
+			continue
+		}
+		if (!isMap || type.type !== 'list') {
+			const inferred = infer(entry as ExpressionNode, at, scope, context)
+			if (inferred)
+				fits(inferred, staticOf(type as ExpressionScalarType), at, context, 'noun')
+			continue
+		}
+		for (const [field, expression] of Object.entries(entry.set)) {
+			const target = Object.hasOwn(type.fields, field) ? type.fields[field] : undefined
+			if (!target) {
+				context.issues.push(diagnostic('UNKNOWN_FIELD', [...at, 'set', field], `Unknown field ${JSON.stringify(field)}`))
+				continue
+			}
+			const inferred = infer(expression, [...at, 'set', field], { owner: key, fields: type.fields }, context)
+			if (inferred)
+				fits(inferred, staticOf(target), [...at, 'set', field], context, 'field')
+		}
+	}
+	checkPredicate(property.holds, [...path, 'holds'], scope, context)
+}
+
+/**
  * 依文件順序比較兩個 path：逐段比較，索引照數字大小（`args` 的 2 在 10 前面），名稱照字串；前綴排在前面。同一個位置
  * 的段落一定同型別（同一個物件的 key 或同一個陣列的索引），不會數字和字串互比。
  */
@@ -514,17 +569,12 @@ function documentOrder(a: SourcePath, b: SourcePath): number {
 }
 
 /**
- * 檢查名詞、公式和 Predicate 的形狀、引用、型別、幣別和單位，成功時回傳不可變的 handle。錯誤全部列出；超過上限時回傳
- * `DEFINITION_LIMIT`（incomplete），不代表定義有錯。
+ * 內部用：形狀合法的定義做引用、型別、幣別和單位的檢查，成功時回傳編譯結果。證明層把性質和分支改寫成多幾個
+ * Predicate 的定義時也用它（那些名稱不是合法的名稱，不會和作者寫的撞名）。
  */
-export function defineExpression(input: unknown, options: { limits?: Partial<ExpressionLimits> } = {}): DefineExpressionResult {
-	const limits = readLimits(options.limits)
-	const read = readShape(input, 'definition', limits)
-	if (!('data' in read))
-		return { valid: false, diagnostics: read.diagnostics }
-	const definition = read.data as ExpressionDefinition
+export function compileExpression(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>): CompiledExpression | readonly ExpressionDiagnostic[] {
 	const issues: ExpressionDiagnostic[] = []
-	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [] }
+	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map() }
 	const { order, blocked, cyclic } = referenceOrder(definition)
 	// 排不進順序的節點不推型別（否則又會沿著引用遞迴）；排得進順序的節點只引用排得進順序的節點，所以不會碰到它們。
 	// 在循環上的報 REFERENCE_CYCLE，只是依賴循環的不另外報。
@@ -540,13 +590,47 @@ export function defineExpression(input: unknown, options: { limits?: Partial<Exp
 		else
 			namedPredicate(name, context)
 	}
+	// 性質最後檢查：公式和 Predicate 的型別都已經算好；它引用了排不進順序的節點時，那邊已經回報過。
+	const propertyNames = Object.keys(definition.properties ?? {})
+	const formulaComparisons = context.comparisons.length
+	if (blocked.length === 0)
+		propertyNames.forEach(name => checkProperty(name, context))
 	if (issues.length)
-		return { valid: false, diagnostics: issues }
+		return issues
+	// 性質直接依賴的先拿出來：依賴圖和比較的位置只算公式和 Predicate。
+	const propertyDirect = propertyNames.map((name) => {
+		const direct = context.direct.get(`property:${name}`)!
+		context.direct.delete(`property:${name}`)
+		return [name, direct] as const
+	})
+	const graph = dependencies(context, order)
+	const properties = new Map(propertyDirect.map(([name, direct]) => [name, sorted(new Set([
+		...direct.nouns,
+		...[...direct.formulas].flatMap(formula => graph.formulas[formula]!.transitiveNouns),
+		...[...direct.predicates].flatMap(predicate => graph.predicates[predicate]!.transitiveNouns),
+	]))]))
 	const comparisons = Object.freeze(context.comparisons
+		.slice(0, formulaComparisons)
 		.sort((a, b) => documentOrder(a.path, b.path))
 		.map(site => Object.freeze({ ...site, path: Object.freeze([...site.path]) })))
+	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, sides: context.sides, properties })
+}
+
+/**
+ * 檢查名詞、公式、Predicate 和性質的形狀、引用、型別、幣別和單位，成功時回傳不可變的 handle。錯誤全部列出；超過上限時
+ * 回傳 `DEFINITION_LIMIT`（incomplete），不代表定義有錯。
+ */
+export function defineExpression(input: unknown, options: { limits?: Partial<ExpressionLimits> } = {}): DefineExpressionResult {
+	const limits = readLimits(options.limits)
+	const read = readShape(input, 'definition', limits)
+	if (!('data' in read))
+		return { valid: false, diagnostics: read.diagnostics }
+	const definition = read.data as ExpressionDefinition
+	const compiled = compileExpression(definition, limits)
+	if (!('order' in compiled))
+		return { valid: false, diagnostics: compiled }
 	const handle = Object.freeze({ definition }) as unknown as ValidatedExpressionDefinition
-	handles.set(handle, Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: dependencies(context, order), order, comparisons }))
+	handles.set(handle, compiled)
 	return { valid: true, data: handle, diagnostics: [] }
 }
 

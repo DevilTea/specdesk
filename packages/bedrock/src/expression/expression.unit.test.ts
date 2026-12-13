@@ -266,9 +266,9 @@ describe('defineExpression', () => {
 })
 
 describe('evaluateExpression', () => {
-	const handle = valid(order)
+	const handle = () => valid(order)
 	const run = (inputs: Record<string, unknown>) => {
-		const result = evaluateExpression(handle, inputs)
+		const result = evaluateExpression(handle(), inputs)
 		if (!result.success)
 			throw new Error(JSON.stringify(result.diagnostics))
 		return result
@@ -309,19 +309,19 @@ describe('evaluateExpression', () => {
 	})
 
 	it('evaluates only what is asked, and needs only the nouns it depends on', () => {
-		const result = evaluateExpression(handle, { items: items(['10', '3']) }, { formulas: ['subtotal'], predicates: [] })
+		const result = evaluateExpression(handle(), { items: items(['10', '3']) }, { formulas: ['subtotal'], predicates: [] })
 		expect(result)
 			.toEqual({ success: true, formulas: { subtotal: { status: 'value', value: { type: 'money', currency: 'TWD', value: '30' } } }, predicates: {} })
-		expect(evaluateExpression(handle, { items: [] }, { formulas: ['total'], predicates: [] }))
+		expect(evaluateExpression(handle(), { items: [] }, { formulas: ['total'], predicates: [] }))
 			.toEqual({ success: false, diagnostics: [{ code: 'INPUT_MISSING', severity: 'error', path: ['coupon'], message: 'Missing value for coupon' }] })
-		expect(evaluateExpression(handle, {}, { formulas: ['nope'] }))
+		expect(evaluateExpression(handle(), {}, { formulas: ['nope'] }))
 			.toMatchObject({ success: false, diagnostics: [{ code: 'QUERY_INVALID' }] })
-		expect(evaluateExpression(handle, {}, { predicates: ['nope'] }))
+		expect(evaluateExpression(handle(), {}, { predicates: ['nope'] }))
 			.toMatchObject({ success: false, diagnostics: [{ code: 'QUERY_INVALID' }] })
 	})
 
 	it('rejects invalid inputs with their paths', () => {
-		const result = evaluateExpression(handle, { items: [{ unitPrice: '1.5', quantity: '0', extra: true }, 3], coupon: 'free', paymentAmount: '-1', paymentMethod: 'cash', other: 1 })
+		const result = evaluateExpression(handle(), { items: [{ unitPrice: '1.5', quantity: '0', extra: true }, 3], coupon: 'free', paymentAmount: '-1', paymentMethod: 'cash', other: 1 })
 		expect(result.success)
 			.toBe(false)
 		expect(!result.success && result.diagnostics.map(d => [d.code, d.path]))
@@ -335,13 +335,13 @@ describe('evaluateExpression', () => {
 				['INPUT_OUT_OF_RANGE', ['paymentAmount']],
 				['INPUT_INVALID', ['paymentMethod']],
 			])
-		expect(evaluateExpression(handle, null))
+		expect(evaluateExpression(handle(), null))
 			.toMatchObject({ success: false, diagnostics: [{ code: 'INPUT_INVALID', path: [] }] })
-		expect(evaluateExpression(handle, { items: 'x' }, { formulas: ['subtotal'], predicates: [] }))
+		expect(evaluateExpression(handle(), { items: 'x' }, { formulas: ['subtotal'], predicates: [] }))
 			.toMatchObject({ success: false, diagnostics: [{ code: 'INPUT_INVALID', path: ['items'] }] })
-		expect(evaluateExpression(handle, { items: [{ unitPrice: '1' }] }, { formulas: ['subtotal'], predicates: [] }))
+		expect(evaluateExpression(handle(), { items: [{ unitPrice: '1' }] }, { formulas: ['subtotal'], predicates: [] }))
 			.toMatchObject({ success: false, diagnostics: [{ code: 'INPUT_MISSING', path: ['items', 0, 'quantity'] }] })
-		expect(evaluateExpression(handle, { items: Array.from({ length: 101 }, () => ({ unitPrice: '1', quantity: '1' })) }, { formulas: ['subtotal'], predicates: [] }))
+		expect(evaluateExpression(handle(), { items: Array.from({ length: 101 }, () => ({ unitPrice: '1', quantity: '1' })) }, { formulas: ['subtotal'], predicates: [] }))
 			.toMatchObject({ success: false, diagnostics: [{ code: 'INPUT_OUT_OF_RANGE', path: ['items'] }] })
 		expect(evaluateExpression({ definition: order } as never, {}))
 			.toMatchObject({ success: false, diagnostics: [{ code: 'DEFINITION_NOT_VALIDATED' }] })

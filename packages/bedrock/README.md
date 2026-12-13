@@ -8,7 +8,7 @@ SpecDesk 共用的語意規格基礎套件。依 D310，原本兩個獨立的套
 | `bedrock/lifecycle/vue` | lifecycle 加上 Vue adapter（`useLifecycleRuntime`）；`vue` 是選用的 peer | `@deviltea/merifold/vue` | 同上 |
 | `bedrock/lifecycle/schema.json` | lifecycle Config 的 draft-07 JSON Schema | `@deviltea/merifold/schema.json` | 同上 |
 | `bedrock/decision` | 可以驗證的決策圖 | `@deviltea/verdifold` | [docs/decision/README.md](docs/decision/README.md) |
-| `bedrock/expression` | 有型別的名詞、Formula 和 Predicate，精確十進位求值和依賴圖（**實驗性**） | 新增（D307、D310） | [docs/expression/README.md](docs/expression/README.md) |
+| `bedrock/expression` | 有型別的名詞、Formula 和 Predicate，精確十進位求值和依賴圖 | 新增（D307、D310） | [docs/expression/README.md](docs/expression/README.md) |
 
 API 和行為：D310 的搬移只改位置；D311 把同名或泛用的公開名稱加上模組前綴（例如 `defineLifecycle`、`DecisionDefinition`，完整對照表見 [docs/packages/bedrock-inventory.md](../../docs/packages/bedrock-inventory.md) 第 6 節），diagnostic code 和所有字串值不變。兩次修改之後，`dist` 的程式碼把新名稱換回舊名稱、export 清單排序之後，和搬移前逐字相同（比對方法見 [docs/packages/README.md](../../docs/packages/README.md)）。共用的型別（`DeepReadonly`、`SourcePath`、`DiagnosticBase`）在內部的 `src/core/`，由各 subpath re-export。
 

@@ -1,13 +1,17 @@
 // 證明層的性質測試（W-03b2 驗收 1、2）：隨機產生合法的定義，
 // (1) 區間分析算出的值域要包住每一組隨機輸入求出的值；
 // (2) 在線性片段、值域很小的定義上，`proveExpression` 的結果要和「把每一組輸入都求值一次」相同。
+import type { ExpressionMutantVector } from './mutants'
 import type { ExpressionClaim, ExpressionProofResult } from './proof'
-import type { ExpressionDefinition, ExpressionEvaluationResult, ExpressionFormula, ExpressionInputs, ExpressionInputValue, ExpressionNode, ExpressionPredicate, ExpressionRoundingMode, ExpressionScalarType } from './types'
+import type { ExpressionDefinition, ExpressionEvaluationResult, ExpressionFormula, ExpressionInputs, ExpressionInputValue, ExpressionListMap, ExpressionNode, ExpressionPredicate, ExpressionProperty, ExpressionRoundingMode, ExpressionScalarType } from './types'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { canonicalDecimal, ceilUnits, compareDecimal, floorUnits, fromUnits } from '../core/lattice'
+import { analyzeExpressionBranches } from './branches'
 import { defineExpression, getCompiled, getExpressionDependencies } from './definition'
-import { evaluateExpression } from './evaluation'
+import { evaluateExpression, evaluateExpressionProperty } from './evaluation'
+import { analyzeExpressionMonotonicity } from './monotonicity'
+import { assessExpressionMutants, generateExpressionMutants } from './mutants'
 import { analyzeExpressionRanges, proveExpression } from './proof'
 import { analyzeRanges } from './ranges'
 
@@ -442,6 +446,286 @@ describe('proofs on random small definitions (W-03b2 acceptance 2)', () => {
 	}, 30_000)
 })
 
+describe('branch reachability on random small definitions (W-03b3 acceptance 2)', () => {
+	it('agrees with evaluating every input', () => {
+		const seen: Record<string, number> = {}
+		fc.assert(fc.property(fc.integer({ min: 0, max: 2 ** 31 - 1 }), (seed) => {
+			const definition = randomDefinition(seed, { linear: true, small: true })
+			const defined = defineExpression(definition)
+			fc.pre(defined.valid)
+			if (!defined.valid)
+				return
+			const handle = defined.data
+			const dependencies = getExpressionDependencies(handle)!
+			// 樣本給得少，讓一部分走得到的分支留給證明層找。
+			const result = analyzeExpressionBranches(handle, { samples: seed % 3 === 0 ? 0 : 6 })
+			if (!result.success)
+				throw new Error(JSON.stringify(result.diagnostics))
+			/** 把這個公式或 Predicate 用到的名詞的每一組輸入都求一次，記下求得出值時走過的分支。 */
+			const walked = new Map<string, Set<string>>()
+			const truth = (kind: 'formulas' | 'predicates', owner: string): Set<string> => {
+				const known = walked.get(`${kind}/${owner}`)
+				if (known)
+					return known
+				const found = new Set<string>()
+				for (const inputs of everyInput(definition, dependencies[kind][owner]!.transitiveNouns)) {
+					const evaluated = evaluateExpression(handle, inputs, { formulas: kind === 'formulas' ? [owner] : [], predicates: kind === 'predicates' ? [owner] : [], branches: true })
+					if (!evaluated.success)
+						throw new Error(JSON.stringify(evaluated.diagnostics))
+					if (evaluated[kind][owner]!.status === 'value')
+						evaluated.branches!.forEach(record => found.add(`${JSON.stringify(record.path)}${record.branch}`))
+				}
+				walked.set(`${kind}/${owner}`, found)
+				return found
+			}
+			for (const branch of result.branches) {
+				const [kind, owner] = branch.path as ['formulas' | 'predicates', string]
+				const context = `${seed} ${JSON.stringify(branch)}`
+				const key = `${JSON.stringify(branch.path)}${branch.branch}`
+				if (branch.status === 'unknown') {
+					// 值域很小的線性定義上只容許預算用完。
+					expect(branch.reason, context)
+						.toBe('budget')
+					seen['unknown/budget'] = (seen['unknown/budget'] ?? 0) + 1
+					continue
+				}
+				expect(branch.status, context)
+					.toBe(truth(kind, owner)
+						.has(key)
+						? 'reached'
+						: 'unreachable')
+				const label = `${branch.status}/${branch.status === 'reached' ? branch.found : branch.method}`
+				seen[label] = (seen[label] ?? 0) + 1
+				if (branch.status !== 'reached')
+					continue
+				expect(Object.keys(branch.inputs)
+					.sort(), context)
+					.toEqual(dependencies[kind][owner]!.transitiveNouns)
+				const check = evaluateExpression(handle, branch.inputs, { formulas: kind === 'formulas' ? [owner] : [], predicates: kind === 'predicates' ? [owner] : [], branches: true })
+				if (!check.success)
+					throw new Error(`${context} ${JSON.stringify(check.diagnostics)}`)
+				expect(check[kind][owner]!.status, context)
+					.toBe('value')
+				expect(check.branches, context)
+					.toContainEqual({ path: branch.path, branch: branch.branch })
+			}
+		}), { numRuns: 150, seed: 20261216 })
+		// 四種結果都要比到。
+		for (const label of ['reached/sample', 'reached/proof', 'unreachable/interval', 'unreachable/linear']) {
+			expect(seen[label], label)
+				.toBeGreaterThan(50)
+		}
+		const total = Object.values(seen)
+			.reduce((sum, count) => sum + count, 0)
+		expect((seen['unknown/budget'] ?? 0) * 100)
+			.toBeLessThanOrEqual(total)
+	}, 30_000)
+})
+
+describe('structural monotonicity on random small definitions (W-03b3 acceptance 2)', () => {
+	it('never claims a direction that some pair of inputs contradicts', () => {
+		const seen: Record<string, number> = {}
+		fc.assert(fc.property(fc.integer({ min: 0, max: 2 ** 31 - 1 }), (seed) => {
+			// 乘除兩邊都可以是變數：正負號的規則要在非線性的運算式上也成立。
+			const definition = randomDefinition(seed, { linear: seed % 2 === 0, small: true })
+			const defined = defineExpression(definition)
+			fc.pre(defined.valid)
+			if (!defined.valid)
+				return
+			const handle = defined.data
+			const dependencies = getExpressionDependencies(handle)!
+			const result = analyzeExpressionMonotonicity(handle)
+			if (!result.success)
+				throw new Error(JSON.stringify(result.diagnostics))
+			const values = new Map<string, Map<string, string | undefined>>()
+			/** 公式在這組輸入上的值；求不出來是 undefined。 */
+			const valueOf = (formula: string, inputs: ExpressionInputs): string | undefined => {
+				const known = values.get(formula) ?? new Map<string, string | undefined>()
+				values.set(formula, known)
+				const key = JSON.stringify(inputs)
+				if (!known.has(key)) {
+					const evaluated = evaluateExpression(handle, inputs, { formulas: [formula], predicates: [] })
+					if (!evaluated.success)
+						throw new Error(JSON.stringify(evaluated.diagnostics))
+					const item = evaluated.formulas[formula]!
+					known.set(key, item.status === 'value' ? item.value.value as string : undefined)
+				}
+				return known.get(key)
+			}
+			for (const entry of result.monotonic) {
+				const type = definition.nouns[entry.noun]!.type
+				const label = `${type.type !== 'list' ? 'noun' : entry.field === undefined ? 'item' : 'field'}/${entry.direction}`
+				for (const inputs of everyInput(definition, dependencies.formulas[entry.formula]!.transitiveNouns)) {
+					/** 比這組輸入「大」的每一組輸入：那個名詞或欄位換成更大的值，或 list 多一筆。 */
+					const larger: ExpressionInputs[] = []
+					if (type.type !== 'list') {
+						for (const value of domain(type)
+							.filter(candidate => compareDecimal(candidate as string, inputs[entry.noun] as string) > 0))
+							larger.push({ ...inputs, [entry.noun]: value })
+					}
+					else {
+						const rows = inputs[entry.noun] as readonly Readonly<Record<string, string | boolean>>[]
+						if (entry.field === undefined) {
+							if (rows.length < type.maxItems!) {
+								for (const [row] of everyInput({ nouns: { row: { type: { ...type, maxItems: 1 } } } }, ['row'])
+									.map(one => one.row as readonly Readonly<Record<string, string | boolean>>[])
+									.filter(one => one.length === 1))
+									larger.push({ ...inputs, [entry.noun]: [...rows, row!] })
+							}
+						}
+						else {
+							rows.forEach((row, index) => {
+								for (const value of domain(type.fields[entry.field!]!)
+									.filter(candidate => compareDecimal(candidate as string, row[entry.field!] as string) > 0))
+									larger.push({ ...inputs, [entry.noun]: rows.map((other, position) => position === index ? { ...other, [entry.field!]: value } : other) })
+							})
+						}
+					}
+					const before = valueOf(entry.formula, inputs)
+					if (before === undefined)
+						continue
+					for (const other of larger) {
+						const after = valueOf(entry.formula, other)
+						if (after === undefined)
+							continue
+						const order = compareDecimal(before, after)
+						seen[`${label}/${order === 0 ? 'same' : 'moved'}`] = (seen[`${label}/${order === 0 ? 'same' : 'moved'}`] ?? 0) + 1
+						if (entry.direction === 'nondecreasing' ? order > 0 : order < 0)
+							throw new Error(`${seed} ${JSON.stringify(entry)} ${JSON.stringify(inputs)} -> ${before}, ${JSON.stringify(other)} -> ${after}`)
+					}
+				}
+			}
+		}), { numRuns: 150, seed: 20261217 })
+		// 三種輸入、兩個方向都要有結果真的變了的配對，不然測試沒有比到東西。
+		for (const label of ['noun/nondecreasing', 'noun/nonincreasing', 'field/nondecreasing', 'field/nonincreasing', 'item/nondecreasing', 'item/nonincreasing']) {
+			expect(seen[`${label}/moved`], label)
+				.toBeGreaterThan(10)
+		}
+	}, 60_000)
+})
+
+describe('mutants on random small definitions (W-03b3 acceptance 6)', () => {
+	it('agrees with evaluating every input', () => {
+		const seen: Record<string, number> = {}
+		fc.assert(fc.property(fc.integer({ min: 0, max: 2 ** 31 - 1 }), (seed) => {
+			const definition = randomDefinition(seed, { linear: seed % 2 === 0, small: true })
+			const defined = defineExpression(definition)
+			fc.pre(defined.valid)
+			if (!defined.valid)
+				return
+			const handle = defined.data
+			const dependencies = getExpressionDependencies(handle)!
+			const owned = (kind: 'formulas' | 'predicates', owner: string) => ({ formulas: kind === 'formulas' ? [owner] : [], predicates: kind === 'predicates' ? [owner] : [] })
+			// 向量：最後一個公式在兩組輸入上的結果（求不出值的那一組故意寫一個對不上的預期值，它什麼都不該抓到）。
+			const last = Object.keys(definition.formulas ?? {})
+				.at(-1)
+			const vectors: ExpressionMutantVector[] = []
+			if (last !== undefined) {
+				const inputs = everyInput(definition, dependencies.formulas[last]!.transitiveNouns)
+				for (const index of new Set([seed % inputs.length, (seed >>> 8) % inputs.length])) {
+					const evaluated = evaluateExpression(handle, inputs[index]!, { formulas: [last], predicates: [] })
+					if (!evaluated.success)
+						throw new Error(JSON.stringify(evaluated.diagnostics))
+					const item = evaluated.formulas[last]!
+					vectors.push({ inputs: inputs[index]!, formulas: { [last]: item.status === 'value' ? item.value.value : 'none' } })
+				}
+			}
+			// 樣本給得少，讓一部分分得出來的 mutant 留給證明層找。
+			const samples = seed % 3 === 0 ? 0 : 6
+			const generated = generateExpressionMutants(handle, { limit: 12 })
+			const assessed = assessExpressionMutants(handle, vectors, { limit: 12, samples })
+			if (!generated.success || !assessed.success)
+				throw new Error(JSON.stringify([generated, assessed]))
+			expect(assessed.results.map(result => result.mutant), String(seed))
+				.toEqual(generated.mutants.map(({ definition: _, ...mutant }) => mutant))
+			expect(assessed.truncated)
+				.toBe(generated.truncated)
+			expect(assessed.status)
+				.toBe(assessed.results.some(result => result.verdict === 'unknown') ? 'incomplete' : 'complete')
+			const at = (value: unknown, path: readonly (string | number)[]): unknown => path.reduce<unknown>((inner, key) => (inner as Record<string | number, unknown>)[key], value)
+			for (const [index, result] of assessed.results.entries()) {
+				const mutant = generated.mutants[index]!
+				const context = `${seed} ${JSON.stringify(result)}`
+				// 改過的定義只有 `path` 那一處不同。
+				const [before, after] = [at(definition, mutant.path), at(mutant.definition, mutant.path)] as [Record<string, unknown>, Record<string, unknown>]
+				expect(mutant.change === 'toggle' ? [before.op, after.op] : [before.literal, after.literal], context)
+					.toEqual([mutant.before, mutant.after])
+				const restored = JSON.parse(JSON.stringify(mutant.definition)) as ExpressionDefinition
+				const parent = at(restored, mutant.path.slice(0, -1)) as Record<string | number, unknown>
+				parent[mutant.path.at(-1)!] = before
+				expect(restored, context)
+					.toEqual(definition)
+				const changed = defineExpression(mutant.definition)
+				if (!changed.valid)
+					throw new Error(`${context} ${JSON.stringify(changed.diagnostics)}`)
+				const [kind, owner] = mutant.path as ['formulas' | 'predicates', string]
+				const nouns = dependencies[kind][owner]!.transitiveNouns
+				/** 原本求得出值，而 mutant 求不出或值不同。 */
+				const differs = (inputs: ExpressionInputs): boolean => {
+					const [a, b] = [evaluateExpression(handle, inputs, owned(kind, owner)), evaluateExpression(changed.data, inputs, owned(kind, owner))]
+					if (!a.success || !b.success)
+						throw new Error(`${context} ${JSON.stringify([a, b])}`)
+					return a[kind][owner]!.status === 'value' && JSON.stringify(a[kind][owner]) !== JSON.stringify(b[kind][owner])
+				}
+				const consistent = (target: typeof handle, vector: ExpressionMutantVector): boolean => {
+					const evaluated = evaluateExpression(target, vector.inputs, { formulas: [last!], predicates: [] })
+					if (!evaluated.success)
+						throw new Error(`${context} ${JSON.stringify(evaluated.diagnostics)}`)
+					const item = evaluated.formulas[last!]!
+					return item.status === 'value' && item.value.value === vector.formulas![last!]
+				}
+				const kills = vectors.map(vector => consistent(handle, vector) && !consistent(changed.data, vector))
+				const label = result.verdict === 'killed' ? 'killed' : result.verdict === 'equivalent' ? `equivalent/${result.method}` : result.verdict === 'survived' ? `survived/${result.found}` : `unknown/${result.reason}`
+				seen[label] = (seen[label] ?? 0) + 1
+				if (result.verdict === 'killed') {
+					expect(result.vector, context)
+						.toBe(kills.indexOf(true))
+					continue
+				}
+				expect(kills, context)
+					.not
+					.toContain(true)
+				if (result.verdict === 'unknown') {
+					// 值域很小的定義上只容許預算用完，或有變數相乘、除以變數。
+					expect(seed % 2 === 0 ? ['budget'] : ['budget', 'nonlinear'], context)
+						.toContain(result.reason)
+					continue
+				}
+				const distinguishing = everyInput(definition, nouns)
+					.filter(differs)
+				if (result.verdict === 'equivalent') {
+					expect(distinguishing, context)
+						.toEqual([])
+					continue
+				}
+				expect(Object.keys(result.witness.inputs)
+					.sort(), context)
+					.toEqual(nouns)
+				expect(result.witness[kind === 'formulas' ? 'formula' : 'predicate'], context)
+					.toBe(owner)
+				expect(differs(result.witness.inputs), context)
+					.toBe(true)
+				const [a, b] = [evaluateExpression(handle, result.witness.inputs, owned(kind, owner)), evaluateExpression(changed.data, result.witness.inputs, owned(kind, owner))] as Extract<ExpressionEvaluationResult, { success: true }>[]
+				expect({ status: 'value', value: result.witness.before }, context)
+					.toEqual(a![kind][owner])
+				expect(result.witness.after, context)
+					.toEqual(b![kind][owner])
+				expect(result.minimal, context)
+					.toBe(true)
+			}
+		}), { numRuns: 150, seed: 20261218 })
+		// 每一種結果都要比到。
+		for (const [label, least] of Object.entries({ 'killed': 20, 'equivalent/interval': 100, 'equivalent/linear': 100, 'survived/sample': 50, 'survived/proof': 30 })) {
+			expect(seen[label], label)
+				.toBeGreaterThan(least)
+		}
+		const total = Object.values(seen)
+			.reduce((sum, count) => sum + count, 0)
+		expect((seen['unknown/budget'] ?? 0) * 50)
+			.toBeLessThanOrEqual(total)
+	}, 120_000)
+})
+
 /** 沒有界的那一邊補上一個小視窗、list 最多一筆：得到的輸入只是合法輸入的一部分，用來找「不該被證明」的反例。 */
 function windowOf(definition: ExpressionDefinition): ExpressionDefinition {
 	const scalar = (type: ExpressionScalarType): ExpressionScalarType => {
@@ -774,4 +1058,127 @@ describe('proofs on small definitions, one feature at a time', () => {
 		expect(seen['counterexample/linear'])
 			.toBeGreaterThan(30)
 	})
+})
+
+/**
+ * 在一份隨機的定義上隨機寫幾個性質：前提、第二組輸入（純量名詞換成新值、list 用 `map`）和 `holds`（比較兩次求值的公式、
+ * Predicate 和名詞）。型別不合的丟掉，留下通過檢查的。
+ */
+function randomProperties(definition: ExpressionDefinition, seed: number): Record<string, ExpressionProperty> {
+	const { int, chance, pick } = source(seed ^ 0x1B873593)
+	const formulas = Object.keys(definition.formulas ?? {})
+	const numeric = formulas.filter(name => definition.formulas![name]!.type.type !== 'boolean' && definition.formulas![name]!.type.type !== 'enum')
+	const predicates = Object.keys(definition.predicates ?? {})
+	const integer = (value: number): ExpressionNode => ({ literal: { type: 'integer', value: String(value) } })
+	const tenth = (value: number): ExpressionNode => ({ literal: { type: 'decimal', value: fromUnits(BigInt(value), 1) } })
+	const followUp = (): ExpressionProperty['followUp'] => {
+		const entries: Record<string, ExpressionNode | ExpressionListMap> = {}
+		if (chance(0.5))
+			entries.n = pick<ExpressionNode>([{ op: 'add', args: [{ noun: 'n' }, integer(int(-1, 1))] }, integer(int(-1, 1)), { op: 'mul', args: [{ noun: 'n' }, integer(int(-1, 2))] }])
+		if (chance(0.4))
+			entries.d = pick<ExpressionNode>([{ op: 'add', args: [{ noun: 'd' }, tenth(int(-2, 2))] }, { noun: 'n' }, tenth(int(-1, 1))])
+		if (chance(0.2))
+			entries.flag = { literal: { type: 'boolean', value: chance(0.5) } }
+		if (chance(0.2))
+			entries.mode = { literal: { type: 'enum', value: pick(['x', 'y']) } }
+		if (chance(0.5)) {
+			entries.items = { op: 'map', set: {
+				...(chance(0.8) ? { price: pick<ExpressionNode>([{ op: 'add', args: [{ field: 'price' }, tenth(int(-1, 1))] }, { noun: 'd' }, { op: 'sub', args: [tenth(0), { field: 'price' }] }]) } : {}),
+				...(chance(0.4) ? { gift: pick<ExpressionNode>([{ literal: { type: 'boolean', value: chance(0.5) } }, { noun: 'flag' }]) } : {}),
+			} }
+			if (Object.keys((entries.items as ExpressionListMap).set).length === 0)
+				delete entries.items
+		}
+		return entries
+	}
+	const holds = (depth: number): ExpressionPredicate => {
+		const options = ['noun', ...(numeric.length ? ['formula', 'formula', 'formula'] : []), ...(predicates.length ? ['predicate', 'predicate', 'implies'] : []), ...(depth > 0 ? ['all', 'any', 'not'] : [])]
+		switch (pick(options)) {
+			case 'formula': {
+				const name = pick(numeric)
+				return { op: pick(comparisons), args: [{ formula: name, run: 'followUp' }, chance(0.8) ? { formula: name } : integer(int(-1, 1))] }
+			}
+			case 'predicate':
+				return { predicate: pick(predicates), run: 'followUp' }
+			case 'implies': {
+				const name = pick(predicates)
+				return { op: 'any', args: [{ op: 'not', args: [{ predicate: name }] }, { predicate: name, run: 'followUp' }] }
+			}
+			case 'all':
+			case 'any':
+				return { op: chance(0.5) ? 'all' : 'any', args: [holds(depth - 1), holds(depth - 1)] }
+			case 'not':
+				return { op: 'not', args: [holds(depth - 1)] }
+			default:
+				return { op: pick(comparisons), args: [{ noun: 'n', run: 'followUp' }, chance(0.5) ? { noun: 'n' } : { op: 'sum', list: 'items', of: { noun: 'n', run: 'followUp' } }] }
+		}
+	}
+	const properties: Record<string, ExpressionProperty> = {}
+	for (let index = 0; index < 4; index++) {
+		const candidate: ExpressionProperty = {
+			...(chance(0.4) ? { assume: predicates.length && chance(0.7) ? { predicate: pick(predicates) } : { op: pick(comparisons), args: [{ noun: 'n' }, integer(int(-1, 1))] } } : {}),
+			...(chance(0.85) ? { followUp: followUp() } : {}),
+			holds: { predicate: '' },
+		}
+		candidate.holds = candidate.followUp ? holds(1) : numeric.length ? { op: pick(comparisons), args: [{ formula: pick(numeric) }, integer(int(-1, 1))] } : { op: 'eq', args: [{ noun: 'n' }, integer(0)] }
+		if (defineExpression({ ...definition, properties: { candidate } }).valid)
+			properties[`q${index}`] = candidate
+	}
+	return properties
+}
+
+describe('property proofs on random small definitions (W-03b3 acceptance 5)', () => {
+	it('agrees with evaluating the property on every input', () => {
+		const seen: Record<string, number> = {}
+		const count = (key: string): void => {
+			seen[key] = (seen[key] ?? 0) + 1
+		}
+		fc.assert(fc.property(fc.integer({ min: 0, max: 2 ** 31 - 1 }), (seed) => {
+			const base = randomDefinition(seed, { linear: true, small: true })
+			fc.pre(defineExpression(base).valid)
+			const definition = { ...base, properties: randomProperties(base, seed) }
+			const defined = defineExpression(definition)
+			if (!defined.valid)
+				throw new Error(`${seed} ${JSON.stringify(defined.diagnostics)}`)
+			const handle = defined.data
+			for (const property of Object.keys(definition.properties)) {
+				const nouns = getCompiled(handle)!.properties.get(property)!
+				const outcomes = new Set(everyInput(definition, nouns)
+					.map((inputs) => {
+						const result = evaluateExpressionProperty(handle, property, inputs)
+						if (!result.success)
+							throw new Error(`${seed} ${property} ${JSON.stringify(result.diagnostics)}`)
+						return result.outcome
+					}))
+				for (const kind of ['property', 'vacuous'] as const) {
+					const expected = kind === 'property' ? outcomes.has('violated') : outcomes.has('violated') || outcomes.has('holds')
+					const result = proveExpression(handle, { kind, property })
+					const context = `${seed} ${kind} ${property} ${JSON.stringify(definition.properties[property])} ${JSON.stringify(result)}`
+					if (result.status === 'incomplete' && result.reason === 'budget') {
+						count('incomplete/budget')
+						continue
+					}
+					expect(result.status, context)
+						.toBe(expected ? 'counterexample' : 'proved')
+					count(`${kind}/${result.status}/${(result as { method: string }).method}`)
+					if (result.status !== 'counterexample')
+						continue
+					expect(Object.keys(result.inputs), context)
+						.toEqual(nouns)
+					const check = evaluateExpressionProperty(handle, property, result.inputs)
+					expect(check.success && (check.outcome === 'violated' || (kind === 'vacuous' && check.outcome === 'holds')), context)
+						.toBe(true)
+				}
+			}
+		}), { numRuns: 150, seed: 20261216 })
+		// 每一種結果都要比到，不然測試沒有比到東西。
+		for (const key of ['property/proved/interval', 'property/proved/linear', 'property/counterexample/linear', 'vacuous/proved/linear', 'vacuous/counterexample/linear']) {
+			expect(seen[key], key)
+				.toBeGreaterThan(50)
+		}
+		const total = Object.values(seen)
+			.reduce((sum, value) => sum + value, 0)
+		expect((seen['incomplete/budget'] ?? 0) * 100)
+			.toBeLessThanOrEqual(total)
+	}, 60_000)
 })

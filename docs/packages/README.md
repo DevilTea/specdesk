@@ -101,7 +101,7 @@ owner 在 2026-12-07 採用盤點（[bedrock-inventory.md](bedrock-inventory.md)
 
 ## bedrock/expression 和訂單付款 spike
 
-- **`bedrock/expression`（實驗性）**：有型別的名詞、Formula 和 Predicate，精確十進位求值、依賴圖和上限；不接 solver，證明一律回報檢查沒有完成。API 見 [packages/bedrock/docs/expression/README.md](../../packages/bedrock/docs/expression/README.md)。specdesk app 沒有使用，Workspace 的格式不變。
+- **`bedrock/expression`**：有型別的名詞、Formula 和 Predicate，精確十進位求值、依賴圖和上限。API 見 [packages/bedrock/docs/expression/README.md](../../packages/bedrock/docs/expression/README.md)。~~實驗性；不接 solver，證明一律回報檢查沒有完成。specdesk app 沒有使用，Workspace 的格式不變。~~ W-03b2 起有證明層（區間分析和線性整數算術，不接外部的 solver），W-03b3 起有抽樣檢查、撰寫的性質、`if` 分支和單調性的分析、mutant；W-03b3 拿掉「實驗性」，wire format 定稿在格式版本 2（D325、D366）。specdesk 從 W-03d 起使用它。
 - **十進位搬到 core**：`src/decision/values.ts` 用 `git mv` 搬成 `src/core/decimal.ts`（`git log --follow` 追得到 verdifold R0），型別換成 core 自己的 `DecimalLiteral`（和 `DecisionNumericLiteral` 同一種形狀），函式本體不變；expression 的算術（`src/expression/arithmetic.ts`）用它解析和比較。decision 的 Stryker mutate 加上 `src/core/decimal.ts`。搬移後 `dist/decision/index.mjs` 去掉來源路徑註解之後，頂層的宣告區塊（158 個）完全相同，只差 `isIntegral`、`isNumeric` 等函式宣告的先後（函式宣告會提升，不影響行為）。
 - **建置**：三份 tsdown 建置分開輸出（`dist/lifecycle`、`dist/decision`、`dist/expression`）。core 目前只有型別和十進位的純函式，decision 和 expression 的 bundle 各帶一份，沒有 class、WeakMap 或 symbol，不會有身分分裂，所以沒有改成同一份建置；之後 core 放進有身分的執行時程式時要改。
 - **mutation**：~~expression 不是 mutation 的 target（照 owner 指定的兩個 target：lifecycle、decision）。~~ W-03b1 起 expression 是 mutation 的第三個 target（D325）：`stryker.expression.config.json` mutate `src/expression` 和 core 的格點、純量型別、單位（`src/core/lattice.ts`、`scalar.ts`、`unit.ts`），跑 expression 和 core 的測試；門檻和 concurrency 和另外兩個 target 相同。

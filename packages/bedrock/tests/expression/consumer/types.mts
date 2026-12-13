@@ -1,5 +1,5 @@
-import type { ExpressionClaim, ExpressionDefinition, ExpressionEvaluationResult, ExpressionProofResult, ExpressionRangesResult, ValidatedExpressionDefinition } from 'bedrock/expression'
-import { analyzeExpressionRanges, defineExpression, evaluateExpression, getExpressionDependencies, proveExpression } from 'bedrock/expression'
+import type { ExpressionBranchesResult, ExpressionCheckResult, ExpressionClaim, ExpressionDefinition, ExpressionEvaluationResult, ExpressionMonotonicityResult, ExpressionMutantAssessment, ExpressionMutants, ExpressionMutantVector, ExpressionProofResult, ExpressionPropertyEvaluation, ExpressionRangesResult, ExpressionSampleResult, ValidatedExpressionDefinition } from 'bedrock/expression'
+import { analyzeExpressionBranches, analyzeExpressionMonotonicity, analyzeExpressionRanges, assessExpressionMutants, checkExpression, defineExpression, evaluateExpression, evaluateExpressionProperty, generateExpressionMutants, getExpressionDependencies, proveExpression, sampleExpression } from 'bedrock/expression'
 
 const definition = {
 	nouns: { price: { type: { type: 'money', currency: 'TWD', scale: 0 } } },
@@ -22,6 +22,30 @@ if (checked.valid) {
 		void proof.reason
 	const ranges: ExpressionRangesResult = analyzeExpressionRanges(handle)
 	void ranges
+	const property: ExpressionPropertyEvaluation = evaluateExpressionProperty(handle, 'steady', { price: '10' })
+	if (property.success && property.outcome === 'discarded')
+		void property.diagnostic
+	const sampled: ExpressionSampleResult = sampleExpression(handle, { kind: 'property', property: 'steady' }, { seed: 'a', samples: 10, shrinkSteps: 5, thresholds: ['100'] })
+	if (sampled.status === 'counterexample')
+		void [sampled.inputs, sampled.minimal, sampled.counts.checked]
+	const both: ExpressionCheckResult = checkExpression(handle, claim, { samples: 10, limits: { maxNodes: 100 } })
+	if (both.status === 'sampled')
+		void both.proof.reason
+	const branches: ExpressionBranchesResult = analyzeExpressionBranches(handle, { samples: 10 })
+	if (branches.success && branches.branches[0]?.status === 'reached')
+		void branches.branches[0].inputs
+	const monotonic: ExpressionMonotonicityResult = analyzeExpressionMonotonicity(handle)
+	if (monotonic.success)
+		void monotonic.monotonic[0]?.direction
+	const generated: ExpressionMutants = generateExpressionMutants(handle, { limit: 10 })
+	if (generated.success)
+		void defineExpression(generated.mutants[0]?.definition)
+	const vectors: ExpressionMutantVector[] = [{ inputs: { price: '10' }, formulas: { doubled: '20' } }]
+	const assessed: ExpressionMutantAssessment = assessExpressionMutants(handle, vectors, { limit: 10, samples: 10, limits: { maxNodes: 100 } })
+	if (assessed.success && assessed.results[0]?.verdict === 'survived')
+		void [assessed.results[0].witness.inputs, assessed.results[0].mutant.path]
+	// @ts-expect-error A test vector needs inputs.
+	void assessExpressionMutants(handle, [{ formulas: { doubled: '20' } }])
 	// @ts-expect-error Unknown claim kinds are rejected by the types.
 	void proveExpression(handle, { kind: 'sometimes', predicate: 'positive' })
 	// @ts-expect-error A range claim names a formula.

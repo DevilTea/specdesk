@@ -3,7 +3,7 @@
 	"type": "module",
 	"version": "0.0.0",
 	"private": true,
-	"description": "SpecDesk 共用的語意規格基礎：lifecycle（有限行為規格，原 @deviltea/merifold）、decision（可以驗證的決策圖，原 @deviltea/verdifold）和 expression（有型別的名詞、Formula 和 Predicate，實驗性）。",
+	"description": "SpecDesk 共用的語意規格基礎：lifecycle（有限行為規格，原 @deviltea/merifold）、decision（可以驗證的決策圖，原 @deviltea/verdifold）和 expression（有型別的名詞、Formula 和 Predicate）。",
 	"author": "DevilTea <ch19980814@gmail.com>",
 	"license": "MIT",
 	"homepage": "https://github.com/DevilTea/specdesk/tree/main/packages/bedrock#readme",
