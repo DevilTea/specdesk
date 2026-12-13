@@ -58,9 +58,9 @@ ImplementationContext
   - `authority`：「結構化內容是權威」的說明文字（§2.1，D261）；`provenance: { source, gitCommit, preview, approval }`，`approval` 是 `merged` 或 `unapproved`〔推得：D84、D261〕。
   - `references[]: { ref, kind, title, uri, relations[], from[] }`：只列參照的節點（§2.1），`relations` 是帶到它的關係或結構性引用，`from` 是持有引用的範圍內節點；引用的是內嵌元素（另一條 Rule 的公式、名詞的欄位）時，列持有它的資源〔推得：D324、D362〕。
   - `stories[]: { ref, title, actor, goal, value, motivates[], uri }`：動機 Story 的摘要〔推得：D156〕。
-  - `decisions[]` 的每一筆另外帶 `recordedAt` 和 `changeSetId`；範圍內資源上的 Decision 不分變更集都列，因為 Decision 是已經定案的紀錄〔推得：D76、D387〕。
-  - `readiness.blocking[]`、`advisory[]` 的每一筆是 `{ kind, finding { code, node, path }, message, target?, thread? }`，`kind` 是 11 §7.4 的四種，加上「開著的阻擋性留言串」和「失效的關聯」〔推得：D265、D126、D110〕。
-  - `unresolved` 另外有 `validation[]`：範圍內節點上不屬於四種診斷、也不是失效關聯的 validate error（例如內容不合 schema），只列出、不分 `blocking` 和 `advisory`〔推得：D265、D276〕。
+  - `decisions[]` 的每一筆另外帶 `recordedAt` 和 `changeSetId`〔推得：D76〕。列的是算進交接的留言串記錄的 Decision：長期分支內容上的、已經 merge 的變更集的，以及來源變更集自己的；被放棄的、別的還開著的變更集的不列〔共識：D391〕。
+  - `readiness.blocking[]`、`advisory[]` 的每一筆是 `{ kind, finding { code, node, path }, message, target?, thread? }`，`kind` 是 11 §7.4 的四種，加上「開著的阻擋性留言串」和「失效的關聯」〔推得：D265、D126、D110〕，以及「merge 本來就會擋的其他 validate error」（`validationError`）〔共識：D393〕。
+  - `unresolved` 另外有 `validation[]`：範圍內節點上不屬於四種診斷、也不是失效關聯的 validate error（引用的目標存在但種類不對、內容不合 schema 等），和 `readiness.blocking` 裡 `validationError` 的那幾筆相同；`warning` 不列〔共識：D393〕。失效的關聯只算目標不存在或已經軟刪除的〔推得：D58、D110、D393〕。
   - 動機 Story 和 `fixtures[]` 列出的範例資料也各 pin 一筆 digest：交接帶了它們的摘要，內容改了，交接就不是原來那一份〔推得：D281、D93、D156〕。
 - **`uri` 和讀取**（2026-12-13，W-03h1）〔推得：D78、D281〕：`uri` 的寫法是 `specdesk://handoff?branch=…|changeSet=…&scope=…&context=…&ref=…&digest=…`，帶來源、範圍、當時的 `contextId`、節點和它 pin 的 digest。拿 `uri` 讀到的是那個節點目前的內容，和讀取工具同一份；回應的 `changed` 標明內容和當初 pin 的 digest 是否相同。`ref` 已經不在交接裡時拒絕。
 - **`contextId` 和過期的回報**（2026-12-13，W-03h1）〔推得：D78、D254、D281、D321、D357〕：不保留 bundle，每次讀取都從來源目前的內容重算。
@@ -76,6 +76,7 @@ ImplementationContext
   - 〔共識：D281〕2026-12-04 起，「過期」以 `pinned` 鎖定的 digest 判斷，不看檔案 revision：只改 `derivedFrom`、`notes` 或順序都不會讓交接過期（D254、D271、D275）。revision 只用來快速判斷「有沒有可能變了」，再用 digest 確認。uiux 的 Handoff schema 已經有 `gitCommit` 欄位，但從來沒有填過；新工具一律填上。
 - **G2**（D84）：檢查項目見 [01 生命週期](../01-lifecycle.md) §3。Implementation Context 一律可以產生，結果放在 `readiness`；有阻擋項目時，拒絕執行正式交付的動作（例如 `prepare_work_items`）。
   - **算進交接的留言串**〔共識：D387〕：`readiness` 和 `unresolved.openThreads` 只算開在長期分支內容上的留言串（不屬於任何變更集）；來源是變更集時再加上那個變更集自己的。別的變更集的留言串不算。
+    - 2026-12-13 由 D391 補充：別的變更集看它的結果。已經 merge 的照長期分支內容上的算（內容已經在長期分支上）；被放棄的、還開著的不算〔共識：D391〕。查不到紀錄的變更集當成不在長期分支上，不算〔推得：D391〕。
     - 長期分支內容上的留言串不分是在哪一條長期分支上開的：留言串不綁分支（[27](../cross-cutting/27-review.md) §1）。在 dev 的內容上開的留言串，錨定的資源也在 main 的交接範圍內時，一樣算進 main 的交接〔推得：D32、D387〕。
     - 留言串錨定在 `pinned` 的資源上才算在範圍內：範圍內的節點、例子列（算它的 Scenario）、動機 Story 和列出的範例資料；只列參照的節點上的不算〔推得：D126、D387〕。
 

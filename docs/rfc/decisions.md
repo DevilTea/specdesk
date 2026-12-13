@@ -513,6 +513,14 @@
 | D389 | 交接的範圍是 Rule 或 Scenario 時，展開規則第 1 步往外走一步。範圍是 Rule：加上示範它的 Scenario 和 `constrains` 指向它的 Rule；它所屬的 Feature 只列參照，附上動機 Story 的摘要，不展開那個 Feature 的其他 Rule。範圍是 Scenario：加上它示範的 Rule（和範圍內的 Rule 一樣展開）；那些 Rule 所屬的 Feature、它直接示範的 Feature 只列參照。例子：範圍是 Rule「訪客只能在白天進入」，交接包含這條 Rule、示範它的兩個 Scenario、`constrains` 它的「消防演習時全部放行」，Feature「門禁」只列參照和動機 Story 的摘要，「門禁」的其他 Rule 不在內；範圍是 Scenario「訪客晚上被擋下」，交接包含這個 Scenario 和它示範的那條 Rule，「門禁」只列參照。理由：實作一條 Rule 需要它的例子和限制它的規則，實作一個 Scenario 需要它示範的規則；整個 Feature 拉進來會超出呼叫端指定的範圍，要整個 Feature 時直接把範圍指定成 Feature。補充 D156、D336 | [18](domains/18-handoff.md) |
 | D390 | 交接的來源指定 tag（D84）不在 W-03h1 做，延到第 6 階段和 release 快照一起做；在那之前來源只接受長期分支和變更集，`at` 沒有指定 tag 的寫法。例子：`get_implementation_context(at: { branch: "main" }, …)` 和 `at: { changeSetId }` 可以用；`at: { tag: "v1.0" }` 是輸入錯誤，把 tag 的名字寫在 `branch` 裡照「來源不存在」拒絕。理由：specdesk 推 tag 要到第 6 階段的 release 快照才有（23 §7），定期 fetch 也不抓 tag；現在要讀 tag 只能在讀取時連到遠端，讀取就會依賴網路和認證，認證失效的專案讀不了，和 29 §8「認證失效時讀取照常」衝突。補充 D84 | [18](domains/18-handoff.md)、[28](cross-cutting/28-release-snapshot.md) |
 
+## 2026-12-13（owner 在 W-03h1 的 review 確認）
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D391 | 交接遇到別的變更集留下的留言串和 Decision 時，看那個變更集的結果：已經 merge 的照長期分支內容上的算，`readiness`、`unresolved.openThreads` 和 `decisions[]` 都算；被放棄的、別的還開著的變更集的不算，`decisions[]` 也不列。來源變更集自己的一律算。例子：變更集 A 的 review 在 Rule「夜間門禁」上記了 Decision「訪客一律不開放」，還留著一串不阻擋的留言；A merge 之後，main 的交接列出這筆 Decision 和那串留言；A 被放棄的話兩者都不列；A 還開著時只有 A 自己的預覽列。理由：merge 之後那些內容就在長期分支上，當時的討論和定案是這份規格的一部分；被放棄的變更集談的內容沒有進長期分支，把它的 Decision 列進交接，實作的人會照著一個沒被採用的結論做。補充 D76、D387 | [18](domains/18-handoff.md)、[27](cross-cutting/27-review.md) |
+| D392 | 決策表在 deny-overrides 下的矛盾（決定結果的那組規則輸出不一致）算已知矛盾，擋 G2，和 unique 下的矛盾相同。例子：存取表用 deny-overrides，「已關閉」和「管理員 × 已關閉」兩條 deny 規則在「管理員 × 已關閉」給了不同的理由（closed、admin），`decision_table.contradiction` 是已知矛盾，列進 `readiness.blocking`。理由：決定結果的那組規則不一致時，同一個輸入有兩個答案，是規格自己打架，和用哪一種 hit policy 無關；D276 只寫到 unique 下的矛盾，first 下只看第一條命中的規則、不會有矛盾。補充 D235、D276 | [11](domains/11-semantic-spec.md) |
+| D393 | 交接範圍內節點上 `error` 等級的 `validate` 診斷，不屬於四種診斷、也不是失效的關聯的（引用的目標存在但種類不對、內容不合 schema 等），列進 `readiness.blocking`、擋 G2，自成一種（`kind: validationError`），另外列在 `unresolved.validation[]`。目標存在但種類不對的引用歸這一種，不算失效的關聯。`warning` 不擋 merge，也不擋 G2。例子：有人繞過 specdesk 直接改檔案，Scenario 的 `demonstrates` 指到一個名詞；main 的交接把它列成 `validationError`，擋 G2，在變更集裡修好之後才通過。理由：這些錯誤 merge 時本來就會擋（22 §3），照正常流程進不了長期分支；出現在長期分支上表示內容被繞過 specdesk 改壞了，照著它實作沒有依據，和 G2「沒有違反 G1 的 View」那一項是同一個道理。補充 D110、D265 | [01](01-lifecycle.md)、[18](domains/18-handoff.md) |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |

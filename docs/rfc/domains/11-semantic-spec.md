@@ -477,7 +477,7 @@
     | --- | --- | --- |
     | 未完成 | 作者還沒寫完的地方 | 決策表的缺口；條件事件沒有 condition Rule；「狀態 × 操作」沒答案的格子；空的狀態機；dead end；過渡步驟只有一種結果；到不了的規則 |
     | 檢查沒有完成 | 預算用完 | Lifecycle 的 check_incomplete；決策表的 check_incomplete；`eventPath` 的 replay_incomplete |
-    | 已知矛盾 | 規格自己打架 | unique 下的決策表矛盾；必要 assertion FAIL；手寫 Scenario 的 `eventPath` 在模型上走不通（手寫 Scenario 和模型兩份權威不一致，D261）；可達快照上 guard 永遠成立或永遠不成立（D263）；例子和公式、決策表、Lifecycle 不一致（D312）；公式在輸入都在宣告範圍內時算出超出範圍的結果（D314） |
+    | 已知矛盾 | 規格自己打架 | unique 下的決策表矛盾；deny-overrides 下決定結果的那組規則不一致（D392）；必要 assertion FAIL；手寫 Scenario 的 `eventPath` 在模型上走不通（手寫 Scenario 和模型兩份權威不一致，D261）；可達快照上 guard 永遠成立或永遠不成立（D263）；例子和公式、決策表、Lifecycle 不一致（D312）；公式在輸入都在宣告範圍內時算出超出範圍的結果（D314） |
     | 覆蓋缺口 | 驗證依據不足 | §6 的測試依據覆蓋（D264） |
 
     - **決策表本身的 guard 診斷**〔共識：D388〕：不看 Lifecycle 的可達快照、表本身就永遠不產生或永遠產生條件事件的 guard（§8 的 `guard_never_occurs`、`guard_always_occurs`），表沒有缺口也沒有矛盾時算已知矛盾，還有缺口或矛盾時算未完成：那些輸入兩邊都不算，作者補完之後結果會變。
