@@ -14,6 +14,7 @@
 - 來源：一個長期分支或 tag，由呼叫端指定，沒有預設值（D84）。指定變更集時產生的是預覽，標明「未核准」。
   - 2026-12-13：tag 當來源延到第 6 階段，和 release 快照一起做（[28](../cross-cutting/28-release-snapshot.md)）；在那之前來源只接受長期分支和變更集〔共識：D390〕。
   - 長期分支讀的是最近一次 fetch 到的遠端分支；變更集要是開啟中的，讀它目前的 head。不是長期分支的分支、已經放棄或已經 merge 的變更集，照「來源不存在」拒絕〔推得：D84、D390〕。
+    - 分支要寫分支名稱本身。`release/1~1` 這種 git 的 revision 寫法符合長期分支的樣式 `release/*`，讀到的卻是另一個 commit，所以不算分支，照「來源不存在」拒絕〔推得：D83、D84〕。
 - 範圍：Feature、Rule、Scenario；或 View、Flow、Partition、API operation。
   - 2026-12-13（W-03h1）：第 1 階段只有語意模組，範圍接受 Feature、Rule、Scenario 和 Lifecycle（§2.1）；View、Flow、Partition、API operation 等各自的模組做的時候加上〔推得：D46、D250〕。
 
@@ -21,7 +22,7 @@
 0. **起點**〔共識：D156〕：範圍是語意節點時直接從它開始。範圍是 View、Flow、Partition 或 API operation 時，先反查一步，找到它連到的 Rule、~~Clause、~~Feature（View、Flow 用 `realizes`；API operation 用 `governedBy` 和 `invokes` 的另一端），再從這些節點照下面的規則展開。
 1. Feature → 它的 Rule、示範它的 Scenario、~~約束它的 Contract 和 Clause~~ `constrains` 指向它或它的 Rule 的 Rule（D336）；另外用 `motivates` 反查，加上動機 Story 的摘要（actor、goal、value）〔共識：D156〕。
    - ~~用 `constrains` 加進來的 Rule 要不要照樣展開它自己的錨點和引用、它所屬的 Feature 是不是只列出參照，由交接的設計（W-03h、P1-16）定案〔待討論〕；F-00 設計提案的建議是展開那條 Rule，所屬的 Feature 只列參照、不展開它的其他 Rule。~~ 2026-12-09：用 `constrains` 加進來的 Rule 和範圍內的其他 Rule 一樣，沿錨點和結構性引用展開；它所屬的 Feature 不在第 1 步的範圍裡，只列參照，不展開那個 Feature 的其他 Rule〔推得：D336〕。
-     - 2026-12-13（W-03h1）：用 `constrains` 加進來的 Rule 不另外帶示範它的 Scenario；那些 Scenario 屬於它自己的 Feature，要看的時候把範圍指定成那條 Rule〔推得：D336、D389〕。
+     - 2026-12-13（W-03h1）：用 `constrains` 加進來的 Rule 不另外帶示範它的 Scenario；那些 Scenario 屬於它自己的 Feature，要看的時候把範圍指定成那條 Rule〔推得：D336〕。
    - **範圍是 Rule 或 Scenario**〔共識：D389〕：往外走一步。
      - Rule：加上示範它的 Scenario 和 `constrains` 指向它的 Rule；它所屬的 Feature 只列參照，附上動機 Story 的摘要，不展開那個 Feature 的其他 Rule。
      - Scenario：加上它示範的 Rule，和範圍內的 Rule 一樣展開；那些 Rule 所屬的 Feature、它直接示範的 Feature 只列參照。
@@ -75,6 +76,7 @@ ImplementationContext
   - 〔共識：D281〕2026-12-04 起，「過期」以 `pinned` 鎖定的 digest 判斷，不看檔案 revision：只改 `derivedFrom`、`notes` 或順序都不會讓交接過期（D254、D271、D275）。revision 只用來快速判斷「有沒有可能變了」，再用 digest 確認。uiux 的 Handoff schema 已經有 `gitCommit` 欄位，但從來沒有填過；新工具一律填上。
 - **G2**（D84）：檢查項目見 [01 生命週期](../01-lifecycle.md) §3。Implementation Context 一律可以產生，結果放在 `readiness`；有阻擋項目時，拒絕執行正式交付的動作（例如 `prepare_work_items`）。
   - **算進交接的留言串**〔共識：D387〕：`readiness` 和 `unresolved.openThreads` 只算開在長期分支內容上的留言串（不屬於任何變更集）；來源是變更集時再加上那個變更集自己的。別的變更集的留言串不算。
+    - 長期分支內容上的留言串不分是在哪一條長期分支上開的：留言串不綁分支（[27](../cross-cutting/27-review.md) §1）。在 dev 的內容上開的留言串，錨定的資源也在 main 的交接範圍內時，一樣算進 main 的交接〔推得：D32、D387〕。
     - 留言串錨定在 `pinned` 的資源上才算在範圍內：範圍內的節點、例子列（算它的 Scenario）、動機 Story 和列出的範例資料；只列參照的節點上的不算〔推得：D126、D387〕。
 
 ### 2.1 Lifecycle、決策表和衍生路徑〔共識：D250〕
