@@ -286,6 +286,12 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				const ok = conjunction(args.map(arg => arg.ok))
 				if (linears.length === 1)
 					return { value: { kind: 'number', linear: linears[0]!, scale }, ok }
+				// 每一個都不隨輸入改變時直接算出來，結果還是常數，外面的乘、除才留在片段裡。
+				if (linears.every(linear => linear.terms.size === 0)) {
+					const constants = linears.map(linear => linear.constant)
+					const pick = constants.reduce((a, b) => (node.op === 'min' ? b < a : b > a) ? b : a)
+					return { value: { kind: 'number', linear: constantLinear(pick), scale }, ok }
+				}
 				// 結果不超過（min）或不小於（max）每一個，而且等於其中一個。
 				const result = variableLinear(fresh(boundsOf(node, slot, scale), path))
 				constraints.push(conjunction(linears.map(linear => node.op === 'min' ? lessOrEqual(result, linear) : lessOrEqual(linear, result))))
