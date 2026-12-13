@@ -161,8 +161,10 @@ describe('renaming keys never changes an analysis result (W-03d acceptance 6; D3
 			expect(analysis(renamed(resources, key => map.get(key)!, value => valueMap.get(value)!))).toBe(before)
 		}
 		// 傳輸值改成分析結果在別的欄位用到的字（比較的運算子、型別、狀態、幣別）：CI 上隨機抽到過 `gt`。
-		const borrowed = ['gt', 'money', 'value', 'TWD', 'integer', 'failed']
-		holds(keys.map((_, index) => `k${index}`), values.map((_, index) => borrowed[index] ?? `v${index}`))
+		const borrowed = ['gt', 'enum', 'money', 'value', 'TWD', 'boolean', 'gte', 'eq']
+		for (const word of borrowed) expect(before).toContain(`"${word}"`)
+		// 傳輸值的個數比這些字少，分批換，每個字都用到。
+		for (let start = 0; start < borrowed.length; start += values.length) holds(keys.map((_, index) => `k${index}`), values.map((_, index) => borrowed[start + index] ?? `v${index}`))
 		fc.assert(fc.property(fc.uniqueArray(name, { minLength: keys.length, maxLength: keys.length, selector: value => value.toLowerCase() }), fc.uniqueArray(transport, { minLength: values.length, maxLength: values.length }), holds), { numRuns: RUNS })
 	})
 
