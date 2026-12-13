@@ -12,6 +12,7 @@
 
 - **指令**：對指定的 ref 輸出單檔、靜態、唯讀的 HTML，例如 `specdesk export snapshot --ref v1.2.0 --out spec-v1.2.0.html`（CLI 名稱見 D88）。
 - **release 的識別**〔共識：D71〕：規格 repo 有自己的 release tag，由有權限的人在 Workbench 建立，可以標註對應的產品版本，例如「對應產品 v1.2.0」。tag 可以建在任何長期分支上，不限 `main`（D83）。產品的 release notes 引用規格的 tag；specdesk 不需要知道產品 repo。
+  - 交接的來源指定 tag（D84）和 release 快照一起在第 6 階段做；在那之前交接只接受長期分支和變更集〔共識：D390〕。
 - **保存**：由規格 repo 的 GitHub／GitLab CI pipeline 在 tag 建立時執行指令，再把產出存成 release asset、artifact 或 Pages。specdesk 不保存快照。
 - **內容**：
   - 語意規格、View 的結構、Flow、字典、Design System 的版本資訊（tokens、DESIGN.md）、已歸檔的 Decision（D76；只包含 tag 所在 ref 裡的歸檔，見 [27](27-review.md) §4）；

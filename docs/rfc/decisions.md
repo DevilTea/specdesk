@@ -504,6 +504,15 @@
 | D385 | invariant 錨點在事件上時，用狀態欄寫位置（沒有 `eventPath`）的列，對這個事件錨點來說位置未知：`demonstrates` 這條 Rule 的 Scenario 裡這樣的列依 `demonstrates` 進範圍，Predicate 不成立是已知矛盾。有 `eventPath` 的列照 D355 第 1 點看路徑上有沒有那個事件。例子：錨點在付款的 `paymentAccepted`，Scenario 只有 payment 的狀態欄、`demonstrates` 這條 Rule，列寫 paid、折價券大於小計，算進範圍並報已知矛盾。理由：狀態欄只說明在哪個狀態，說明不了事件史；照 D327「位置未知的 `demonstrates` 列仍然要算」，和狀態錨點只有別的 member 的狀態欄時依 `demonstrates` 進來是同一個理由。補充 D327、D354、D355 | [11](domains/11-semantic-spec.md) |
 | D386 | 同一條 Rule 在同一個地方（同一份 Lifecycle、同一個狀態或事件、同一個種類）只能有一個 invariant 錨點，重複的判斷不看 `predicate`，寫入時拒絕；要主張多件事就寫一個用 `all` 合併的 Predicate，或拆成兩條 Rule。例子：在 awaitingPayment 想同時要求「折價券不超過小計」和「付款金額等於折扣後金額」，寫一個 `all` 兩者的 Predicate 連到一個錨點；寫成兩個錨點時寫入拒絕，錯誤訊息提示用 `all` 合併。理由：一個地方一個主張，覆蓋格、豁免和交接以錨點為單位時不會出現同一個地方的兩筆；`all` 已經能表達多個條件。補充 D250、D312 第 4 點 | [11](domains/11-semantic-spec.md) |
 
+## 2026-12-13（owner 在 W-03h1 的設計確認）
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D387 | 交接的 `readiness` 和 `unresolved.openThreads` 只算兩種留言串：開在長期分支內容上的（不屬於任何變更集），以及來源是變更集時那個變更集自己的；別的變更集的留言串不算。例子：Rule「夜間門禁」上有一串阻擋性留言開在 main 的內容上，另一串開在變更集 A 裡；從 main 產生的交接只把前一串列進 `blocking`，變更集 A 的預覽兩串都列，變更集 B 的預覽只列前一串。理由：變更集裡的留言串擋的是那個變更集的 merge，討論的內容還不在長期分支上（27 §3）；算進分支的交接，等於讓還沒 merge 的討論擋住已經在分支上的規格。補充 D84 | [18](domains/18-handoff.md)、[27](cross-cutting/27-review.md) |
+| D388 | 決策表的 guard 在表本身就永遠不產生、或永遠產生條件事件時（`decision_table.guard_never_occurs`、`decision_table.guard_always_occurs`，不看 Lifecycle 的可達快照），表沒有缺口也沒有矛盾時算已知矛盾，還有缺口或矛盾時算未完成。例子：付款決策表每一種付款方式和金額的組合都有規則、彼此不矛盾，輸出卻沒有一格是「接受」，`paymentAccepted` 的 guard 永遠不產生事件，算已知矛盾，擋 G2；同一張表還缺「貨到付款 × 高金額」那一格時算未完成，只列進 `advisory`。理由：表已經完整時，在任何可達快照上結果都相同，就是 D276 列的「可達快照上 guard 永遠成立或永遠不成立」；表還有缺口或矛盾時，那些輸入兩邊都不算，作者補完之後結果會變，照 D276「作者還沒寫完」算未完成。補充 D235、D263、D276 | [11](domains/11-semantic-spec.md) |
+| D389 | 交接的範圍是 Rule 或 Scenario 時，展開規則第 1 步往外走一步。範圍是 Rule：加上示範它的 Scenario 和 `constrains` 指向它的 Rule；它所屬的 Feature 只列參照，附上動機 Story 的摘要，不展開那個 Feature 的其他 Rule。範圍是 Scenario：加上它示範的 Rule（和範圍內的 Rule 一樣展開）；那些 Rule 所屬的 Feature、它直接示範的 Feature 只列參照。例子：範圍是 Rule「訪客只能在白天進入」，交接包含這條 Rule、示範它的兩個 Scenario、`constrains` 它的「消防演習時全部放行」，Feature「門禁」只列參照和動機 Story 的摘要，「門禁」的其他 Rule 不在內；範圍是 Scenario「訪客晚上被擋下」，交接包含這個 Scenario 和它示範的那條 Rule，「門禁」只列參照。理由：實作一條 Rule 需要它的例子和限制它的規則，實作一個 Scenario 需要它示範的規則；整個 Feature 拉進來會超出呼叫端指定的範圍，要整個 Feature 時直接把範圍指定成 Feature。補充 D156、D336 | [18](domains/18-handoff.md) |
+| D390 | 交接的來源指定 tag（D84）不在 W-03h1 做，延到第 6 階段和 release 快照一起做；在那之前來源只接受長期分支和變更集，其他來源照「來源不存在」拒絕。例子：`get_implementation_context(at: { branch: "main" }, …)` 和 `at: { changeSetId }` 可以用，還沒有指定 tag 的寫法。理由：specdesk 推 tag 要到第 6 階段的 release 快照才有（23 §7），定期 fetch 也不抓 tag；現在要讀 tag 只能在讀取時連到遠端，讀取就會依賴網路和認證，認證失效的專案讀不了，和 29 §8「認證失效時讀取照常」衝突。補充 D84 | [18](domains/18-handoff.md)、[28](cross-cutting/28-release-snapshot.md) |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |
