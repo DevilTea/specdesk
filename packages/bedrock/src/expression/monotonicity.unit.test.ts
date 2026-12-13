@@ -168,7 +168,7 @@ function confirm(context: ReturnType<typeof analyzed>): void {
 }
 
 describe('sums, differences, min, max and rounding', () => {
-	const context = analyzed({
+	const context = () => analyzed({
 		plus: { type: whole, expression: add(noun('price'), noun('qty')) },
 		minus: { type: whole, expression: sub(noun('price'), noun('coupon')) },
 		cancels: { type: whole, expression: sub(noun('price'), noun('price')) },
@@ -180,32 +180,32 @@ describe('sums, differences, min, max and rounding', () => {
 	})
 
 	it('keeps the direction through add, min, max and round, and turns it around on the right of sub', () => {
-		expect(shown(context.monotonic, 'plus'))
+		expect(shown(context().monotonic, 'plus'))
 			.toEqual(['price ↑', 'qty ↑'])
-		expect(shown(context.monotonic, 'minus'))
+		expect(shown(context().monotonic, 'minus'))
 			.toEqual(['coupon ↓', 'price ↑'])
-		expect(shown(context.monotonic, 'least'))
+		expect(shown(context().monotonic, 'least'))
 			.toEqual(['coupon ↓', 'price ↑'])
-		expect(shown(context.monotonic, 'most'))
+		expect(shown(context().monotonic, 'most'))
 			.toEqual(['coupon ↓', 'price ↑'])
-		expect(shown(context.monotonic, 'halved'))
+		expect(shown(context().monotonic, 'halved'))
 			.toEqual(['price ↑'])
 	})
 
 	it('follows a referenced formula', () => {
-		expect(shown(context.monotonic, 'viaReference'))
+		expect(shown(context().monotonic, 'viaReference'))
 			.toEqual(['coupon ↑', 'price ↓'])
 	})
 
 	it('lists nothing when the two sides disagree or the formula does not depend on any input', () => {
-		expect(shown(context.monotonic, 'cancels'))
+		expect(shown(context().monotonic, 'cancels'))
 			.toEqual([])
-		expect(shown(context.monotonic, 'constant'))
+		expect(shown(context().monotonic, 'constant'))
 			.toEqual([])
 	})
 
 	it('lists entries in the order of the formulas, then noun and field', () => {
-		expect(context.monotonic.slice(0, 4))
+		expect(context().monotonic.slice(0, 4))
 			.toEqual([
 				{ formula: 'plus', noun: 'price', direction: 'nondecreasing' },
 				{ formula: 'plus', noun: 'qty', direction: 'nondecreasing' },
@@ -214,11 +214,11 @@ describe('sums, differences, min, max and rounding', () => {
 			])
 	})
 
-	it('agrees with every pair of inputs', () => confirm(context), 30_000)
+	it('agrees with every pair of inputs', () => confirm(context()), 30_000)
 })
 
 describe('products and quotients', () => {
-	const context = analyzed({
+	const context = () => analyzed({
 		subtotal: { type: whole, expression: mul(noun('price'), noun('qty')) },
 		square: { type: whole, expression: mul(noun('price'), noun('price')) },
 		debtSquare: { type: whole, expression: mul(noun('debt'), noun('debt')) },
@@ -237,71 +237,71 @@ describe('products and quotients', () => {
 	})
 
 	it('needs the sign of the other factor', () => {
-		expect(shown(context.monotonic, 'subtotal'))
+		expect(shown(context().monotonic, 'subtotal'))
 			.toEqual(['price ↑', 'qty ↑'])
 		// drift 可能是正的也可能是負的：debt 變大時 drift × debt 往哪邊走不一定。
-		expect(shown(context.monotonic, 'owed'))
+		expect(shown(context().monotonic, 'owed'))
 			.toEqual(['drift ↓'])
-		expect(shown(context.monotonic, 'tripled'))
+		expect(shown(context().monotonic, 'tripled'))
 			.toEqual(['price ↓'])
 	})
 
 	it('handles the same input on both sides when the signs are known', () => {
-		expect(shown(context.monotonic, 'square'))
+		expect(shown(context().monotonic, 'square'))
 			.toEqual(['price ↑'])
-		expect(shown(context.monotonic, 'debtSquare'))
+		expect(shown(context().monotonic, 'debtSquare'))
 			.toEqual(['debt ↓'])
-		expect(shown(context.monotonic, 'minusSquare'))
+		expect(shown(context().monotonic, 'minusSquare'))
 			.toEqual(['price ↓'])
-		expect(shown(context.monotonic, 'driftSquare'))
+		expect(shown(context().monotonic, 'driftSquare'))
 			.toEqual([])
 		// 兩個非負的因數一個變大、一個變小。
-		expect(shown(context.monotonic, 'opposed'))
+		expect(shown(context().monotonic, 'opposed'))
 			.toEqual([])
 	})
 
 	it('turns the direction around for the divisor, and needs the divisor on one side of zero', () => {
-		expect(shown(context.monotonic, 'share'))
+		expect(shown(context().monotonic, 'share'))
 			.toEqual(['count ↓', 'price ↑'])
-		expect(shown(context.monotonic, 'perDebt'))
+		expect(shown(context().monotonic, 'perDebt'))
 			.toEqual(['debt ↓', 'price ↓'])
 		// 被除數的正負號不知道：除數變大時往哪邊走不一定。
-		expect(shown(context.monotonic, 'driftShare'))
+		expect(shown(context().monotonic, 'driftShare'))
 			.toEqual(['drift ↑'])
-		expect(shown(context.monotonic, 'overDrift'))
+		expect(shown(context().monotonic, 'overDrift'))
 			.toEqual([])
-		expect(shown(context.monotonic, 'inverse'))
+		expect(shown(context().monotonic, 'inverse'))
 			.toEqual(['count ↓'])
-		expect(shown(context.monotonic, 'ratio'))
+		expect(shown(context().monotonic, 'ratio'))
 			.toEqual([])
 		// 被除數變大、除數變小（都是正的）。
-		expect(shown(context.monotonic, 'growing'))
+		expect(shown(context().monotonic, 'growing'))
 			.toEqual(['count ↑'])
 	})
 
-	it('agrees with every pair of inputs', () => confirm(context), 30_000)
+	it('agrees with every pair of inputs', () => confirm(context()), 30_000)
 
 	it('leaves out only directions that really go both ways, or that it cannot see', () => {
-		expect(observed(context, 'driftSquare', { noun: 'drift' }))
+		expect(observed(context(), 'driftSquare', { noun: 'drift' }))
 			.toEqual({ up: true, down: true })
-		expect(observed(context, 'owed', { noun: 'debt' }))
+		expect(observed(context(), 'owed', { noun: 'debt' }))
 			.toEqual({ up: true, down: true })
-		expect(observed(context, 'opposed', { noun: 'price' }))
+		expect(observed(context(), 'opposed', { noun: 'price' }))
 			.toEqual({ up: true, down: true })
-		expect(observed(context, 'driftShare', { noun: 'count' }))
+		expect(observed(context(), 'driftShare', { noun: 'count' }))
 			.toEqual({ up: true, down: true })
-		expect(observed(context, 'overDrift', { noun: 'drift' }))
+		expect(observed(context(), 'overDrift', { noun: 'drift' }))
 			.toEqual({ up: true, down: true })
-		expect(observed(context, 'overDrift', { noun: 'price' }))
+		expect(observed(context(), 'overDrift', { noun: 'price' }))
 			.toEqual({ up: true, down: true })
 		// count ÷ count 永遠是 1：結構上看不出來。
-		expect(observed(context, 'ratio', { noun: 'count' }))
+		expect(observed(context(), 'ratio', { noun: 'count' }))
 			.toEqual({ up: false, down: false })
 	}, 30_000)
 })
 
 describe('conditions', () => {
-	const context = analyzed({
+	const context = () => analyzed({
 		shipping: { type: whole, expression: when(is('eq', noun('vip'), yes), int('0'), add(noun('price'), int('1'))) },
 		fee: { type: whole, expression: when(is('gte', noun('price'), int('2')), int('0'), int('3')) },
 		either: { type: whole, expression: when(is('eq', noun('vip'), yes), noun('price'), sub(int('0'), noun('price'))) },
@@ -316,58 +316,58 @@ describe('conditions', () => {
 	}, { many: { predicate: is('gte', noun('qty'), int('2')) } })
 
 	it('takes both branches when the condition does not depend on the input', () => {
-		expect(shown(context.monotonic, 'shipping'))
+		expect(shown(context().monotonic, 'shipping'))
 			.toEqual(['price ↑'])
-		expect(shown(context.monotonic, 'gated'))
+		expect(shown(context().monotonic, 'gated'))
 			.toEqual(['price ↑'])
-		expect(shown(context.monotonic, 'either'))
+		expect(shown(context().monotonic, 'either'))
 			.toEqual([])
 	})
 
 	it('lists nothing for an input the condition depends on, also through named predicates, in, all, any, not and formulas', () => {
-		expect(shown(context.monotonic, 'fee'))
+		expect(shown(context().monotonic, 'fee'))
 			.toEqual([])
-		expect(shown(context.monotonic, 'named'))
+		expect(shown(context().monotonic, 'named'))
 			.toEqual(['coupon ↑', 'price ↑'])
-		expect(shown(context.monotonic, 'listed'))
+		expect(shown(context().monotonic, 'listed'))
 			.toEqual(['price ↑'])
-		expect(shown(context.monotonic, 'combined'))
+		expect(shown(context().monotonic, 'combined'))
 			.toEqual(['price ↑'])
-		expect(shown(context.monotonic, 'byFlag'))
+		expect(shown(context().monotonic, 'byFlag'))
 			.toEqual(['qty ↑'])
 		// 分支裡的方向再清楚，條件一和那個輸入有關就不列。
-		expect(shown(context.monotonic, 'reset'))
+		expect(shown(context().monotonic, 'reset'))
 			.toEqual([])
-		expect(shown(context.monotonic, 'listedBoth'))
+		expect(shown(context().monotonic, 'listedBoth'))
 			.toEqual([])
 	})
 
 	it('lists only numeric formulas', () => {
-		expect(shown(context.monotonic, 'flag'))
+		expect(shown(context().monotonic, 'flag'))
 			.toEqual([])
 	})
 
-	it('agrees with every pair of inputs', () => confirm(context), 30_000)
+	it('agrees with every pair of inputs', () => confirm(context()), 30_000)
 
 	it('leaves out only directions that really go both ways, or that it cannot see', () => {
-		expect(observed(context, 'gated', { noun: 'qty' }))
+		expect(observed(context(), 'gated', { noun: 'qty' }))
 			.toEqual({ up: false, down: true })
-		expect(observed(context, 'either', { noun: 'price' }))
+		expect(observed(context(), 'either', { noun: 'price' }))
 			.toEqual({ up: true, down: true })
-		expect(observed(context, 'byFlag', { noun: 'price' }))
+		expect(observed(context(), 'byFlag', { noun: 'price' }))
 			.toEqual({ up: true, down: false })
-		expect(observed(context, 'reset', { noun: 'price' }))
+		expect(observed(context(), 'reset', { noun: 'price' }))
 			.toEqual({ up: true, down: true })
-		expect(observed(context, 'listedBoth', { noun: 'qty' }))
+		expect(observed(context(), 'listedBoth', { noun: 'qty' }))
 			.toEqual({ up: true, down: true })
-		expect(observed(context, 'listedBoth', { noun: 'coupon' }))
+		expect(observed(context(), 'listedBoth', { noun: 'coupon' }))
 			.toEqual({ up: true, down: true })
 	})
 })
 
 describe('sums over a list', () => {
 	const paid = is('eq', field('gift'), no)
-	const context = analyzed({
+	const context = () => analyzed({
 		amounts: { type: whole, expression: total(field('amount')) },
 		losses: { type: whole, expression: total(field('loss')) },
 		swings: { type: whole, expression: total(field('swing')) },
@@ -385,64 +385,64 @@ describe('sums over a list', () => {
 	})
 
 	it('moves with a field of one item, and with one more item when the sign of the term is known', () => {
-		expect(shown(context.monotonic, 'amounts'))
+		expect(shown(context().monotonic, 'amounts'))
 			.toEqual(['items+ ↑', 'items.amount ↑'])
-		expect(shown(context.monotonic, 'losses'))
+		expect(shown(context().monotonic, 'losses'))
 			.toEqual(['items+ ↓', 'items.loss ↑'])
-		expect(shown(context.monotonic, 'swings'))
+		expect(shown(context().monotonic, 'swings'))
 			.toEqual(['items.swing ↑'])
-		expect(shown(context.monotonic, 'howMany'))
+		expect(shown(context().monotonic, 'howMany'))
 			.toEqual(['items+ ↑'])
-		expect(shown(context.monotonic, 'net'))
+		expect(shown(context().monotonic, 'net'))
 			.toEqual(['items+ ↑', 'items.amount ↑', 'items.loss ↓'])
 	})
 
 	it('lists nothing for an input the filter depends on', () => {
-		expect(shown(context.monotonic, 'paid'))
+		expect(shown(context().monotonic, 'paid'))
 			.toEqual(['items+ ↑', 'items.amount ↑'])
-		expect(shown(context.monotonic, 'large'))
+		expect(shown(context().monotonic, 'large'))
 			.toEqual(['items+ ↑'])
-		expect(shown(context.monotonic, 'gated'))
+		expect(shown(context().monotonic, 'gated'))
 			.toEqual(['items+ ↑', 'items.amount ↑'])
 	})
 
 	it('moves with an input outside the list when every term does', () => {
-		expect(shown(context.monotonic, 'priced'))
+		expect(shown(context().monotonic, 'priced'))
 			.toEqual(['items+ ↑', 'items.amount ↑', 'price ↑'])
 	})
 
 	it('accounts for a term or a filter that sums the same list again', () => {
-		expect(shown(context.monotonic, 'withTotal'))
+		expect(shown(context().monotonic, 'withTotal'))
 			.toEqual(['items+ ↑', 'items.amount ↑'])
-		expect(shown(context.monotonic, 'minusTotal'))
+		expect(shown(context().monotonic, 'minusTotal'))
 			.toEqual([])
-		expect(shown(context.monotonic, 'whenLarge'))
+		expect(shown(context().monotonic, 'whenLarge'))
 			.toEqual([])
 		// 每一筆都多加一次總和：多一筆時總和變小（或不變），新的那一項也不是正的。
-		expect(shown(context.monotonic, 'lossPlusTotal'))
+		expect(shown(context().monotonic, 'lossPlusTotal'))
 			.toEqual(['items+ ↓', 'items.loss ↑'])
 		// 新的那一項不是負的，但原本的每一項會因為多一筆而變小。
-		expect(shown(context.monotonic, 'floored'))
+		expect(shown(context().monotonic, 'floored'))
 			.toEqual(['items.loss ↑'])
 	})
 
-	it('agrees with every pair of inputs', () => confirm(context), 30_000)
+	it('agrees with every pair of inputs', () => confirm(context()), 30_000)
 
 	it('leaves out only directions that really go both ways, or that it cannot see', () => {
-		expect(observed(context, 'swings', { noun: 'items' }))
+		expect(observed(context(), 'swings', { noun: 'items' }))
 			.toEqual({ up: true, down: true })
-		expect(observed(context, 'large', { noun: 'items', field: 'amount' }))
+		expect(observed(context(), 'large', { noun: 'items', field: 'amount' }))
 			.toEqual({ up: true, down: false })
-		expect(observed(context, 'gated', { noun: 'price' }))
+		expect(observed(context(), 'gated', { noun: 'price' }))
 			.toEqual({ up: true, down: false })
-		expect(observed(context, 'whenLarge', { noun: 'items', field: 'amount' }))
+		expect(observed(context(), 'whenLarge', { noun: 'items', field: 'amount' }))
 			.toEqual({ up: true, down: false })
-		expect(observed(context, 'floored', { noun: 'items' }))
+		expect(observed(context(), 'floored', { noun: 'items' }))
 			.toEqual({ up: true, down: true })
 		// 每一項減掉總和：n 筆的結果是總和 × (1 − n)，其實只會變小，但結構上看不出來。
-		expect(observed(context, 'minusTotal', { noun: 'items' }))
+		expect(observed(context(), 'minusTotal', { noun: 'items' }))
 			.toEqual({ up: false, down: true })
-		expect(observed(context, 'minusTotal', { noun: 'items', field: 'amount' }))
+		expect(observed(context(), 'minusTotal', { noun: 'items', field: 'amount' }))
 			.toEqual({ up: false, down: true })
 	})
 })

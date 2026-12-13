@@ -71,10 +71,11 @@ const shop: ExpressionDefinition = {
 }
 
 describe('branches of an if', () => {
-	const branches = analyze(shop)
+	const branches = () => analyze(shop)
 
 	it('lists both branches of every if in document order, formulas before predicates', () => {
-		expect(branches.map(branch => `${branch.path.join('/')} ${branch.branch}`))
+		expect(branches()
+			.map(branch => `${branch.path.join('/')} ${branch.branch}`))
 			.toEqual([
 				'formulas/fee/expression then',
 				'formulas/fee/expression else',
@@ -98,7 +99,8 @@ describe('branches of an if', () => {
 	})
 
 	it('finds an input for a reachable branch by sampling', () => {
-		expect(branches.slice(0, 2))
+		expect(branches()
+			.slice(0, 2))
 			.toEqual([
 				{ path: ['formulas', 'fee', 'expression'], branch: 'then', status: 'reached', found: 'sample', inputs: { amount: '100000' } },
 				{ path: ['formulas', 'fee', 'expression'], branch: 'else', status: 'reached', found: 'sample', inputs: { amount: '0' } },
@@ -106,13 +108,15 @@ describe('branches of an if', () => {
 	})
 
 	it('proves a branch unreachable from the ranges alone', () => {
-		expect(branches.slice(2, 4)
+		expect(branches()
+			.slice(2, 4)
 			.map(line))
 			.toEqual(['formulas/negative/expression then unreachable interval', 'formulas/negative/expression else reached sample'])
 	})
 
 	it('proves a branch unreachable when the conditions on the way contradict each other', () => {
-		expect(branches.slice(4, 10)
+		expect(branches()
+			.slice(4, 10)
 			.map(line))
 			.toEqual([
 				'formulas/nested/expression then reached sample',
@@ -125,7 +129,8 @@ describe('branches of an if', () => {
 	})
 
 	it('asks the proof layer for an input when sampling misses the branch', () => {
-		const [then, otherwise] = branches.slice(10, 12)
+		const [then, otherwise] = branches()
+			.slice(10, 12)
 		expect(line(then!))
 			.toBe('formulas/narrow/expression then reached proof')
 		expect(line(otherwise!))
@@ -136,7 +141,7 @@ describe('branches of an if', () => {
 	})
 
 	it('reports unknown, with the reason, when neither sampling nor the proof settles it', () => {
-		expect(branches[12])
+		expect(branches()[12])
 			.toEqual({
 				path: ['formulas', 'product', 'expression'],
 				branch: 'then',
@@ -145,12 +150,13 @@ describe('branches of an if', () => {
 				// 指到公式裡相乘的那個位置。
 				diagnostics: [expect.objectContaining({ code: 'PROOF_UNSUPPORTED', severity: 'incomplete', path: ['formulas', 'product', 'expression', 'condition', 'args', 0] })],
 			})
-		expect(line(branches[13]!))
+		expect(line(branches()[13]!))
 			.toBe('formulas/product/expression else reached sample')
 	})
 
 	it('covers an if inside the condition of another if', () => {
-		expect(branches.slice(14)
+		expect(branches()
+			.slice(14)
 			.map(line))
 			.toEqual([
 				'formulas/inCondition/expression then reached sample',
@@ -161,17 +167,18 @@ describe('branches of an if', () => {
 	})
 
 	it('reports inputs that really reach the branch', () => {
-		for (const branch of branches)
+		for (const branch of branches())
 			confirm(shop, branch)
 	})
 
 	it('gives the same result for the same definition and settings, and goes straight to the proof with no samples', () => {
 		expect(analyze(shop))
-			.toEqual(branches)
+			.toEqual(branches())
 		const proved = analyze(shop, { samples: 0 })
 		// 相乘的那個公式證明層處理不了，沒有樣本時兩支都答不出來。
 		expect(proved.map(line))
-			.toEqual(branches.map(line)
+			.toEqual(branches()
+				.map(line)
 				.map(text => text.startsWith('formulas/product/') ? text.replace(/ (?:reached sample|unknown nonlinear)$/, ' unknown nonlinear') : text.replace('reached sample', 'reached proof')))
 		for (const branch of proved)
 			confirm(shop, branch)
@@ -180,7 +187,8 @@ describe('branches of an if', () => {
 	it('uses the seed and the extra thresholds for the samples', () => {
 		const seeded = analyze(shop, { seed: 'other', thresholds: ['777'] })
 		expect(seeded.map(line))
-			.toEqual(branches.map(line))
+			.toEqual(branches()
+				.map(line))
 		expect(analyze(shop, { seed: 'other', thresholds: ['777'] }))
 			.toEqual(seeded)
 	})

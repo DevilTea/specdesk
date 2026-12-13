@@ -49,97 +49,99 @@ function valid(definition: unknown) {
 }
 
 const moreCoupon: ExpressionProperty = { followUp: { coupon: { op: 'add', args: [noun('coupon'), money('1')] } }, holds: is('lte', after('total'), ref('total')) }
-const handle = valid(shop({
-	moreCoupon,
-	moreCouponLessDiscounted: { followUp: { coupon: { op: 'add', args: [noun('coupon'), money('1')] } }, holds: is('lte', after('discounted'), ref('discounted')) },
-	zeroCoupon: { assume: is('eq', noun('coupon'), money('0')), holds: is('eq', ref('discounted'), ref('subtotal')) },
-	moreAmount: { followUp: { items: { op: 'map', set: { amount: { op: 'add', args: [field('amount'), money('1')] } } } }, holds: is('gte', after('subtotal'), ref('subtotal')) },
-	moreAmountStrict: { followUp: { items: { op: 'map', set: { amount: { op: 'add', args: [field('amount'), money('1')] } } } }, holds: is('gt', after('subtotal'), ref('subtotal')) },
-	keepsShipping: { followUp: { coupon: money('0') }, holds: { op: 'any', args: [{ op: 'not', args: [{ predicate: 'freeShipping' }] }, { predicate: 'freeShipping', run: 'followUp' }] } },
-	impossible: { assume: is('gt', noun('coupon'), money('500')), holds: same },
-	clash: { assume: { op: 'all', args: [is('gte', ref('discounted'), money('1000')), is('eq', ref('shipping'), money('80'))] }, holds: same },
-	tooFar: { followUp: { coupon: { op: 'add', args: [noun('coupon'), money('501')] } }, holds: same },
-	alwaysFails: { assume: is('eq', noun('coupon'), money('500')), holds: is('gte', ref('smallCoupon'), money('0')) },
-}))
+function handle() {
+	return valid(shop({
+		moreCoupon,
+		moreCouponLessDiscounted: { followUp: { coupon: { op: 'add', args: [noun('coupon'), money('1')] } }, holds: is('lte', after('discounted'), ref('discounted')) },
+		zeroCoupon: { assume: is('eq', noun('coupon'), money('0')), holds: is('eq', ref('discounted'), ref('subtotal')) },
+		moreAmount: { followUp: { items: { op: 'map', set: { amount: { op: 'add', args: [field('amount'), money('1')] } } } }, holds: is('gte', after('subtotal'), ref('subtotal')) },
+		moreAmountStrict: { followUp: { items: { op: 'map', set: { amount: { op: 'add', args: [field('amount'), money('1')] } } } }, holds: is('gt', after('subtotal'), ref('subtotal')) },
+		keepsShipping: { followUp: { coupon: money('0') }, holds: { op: 'any', args: [{ op: 'not', args: [{ predicate: 'freeShipping' }] }, { predicate: 'freeShipping', run: 'followUp' }] } },
+		impossible: { assume: is('gt', noun('coupon'), money('500')), holds: same },
+		clash: { assume: { op: 'all', args: [is('gte', ref('discounted'), money('1000')), is('eq', ref('shipping'), money('80'))] }, holds: same },
+		tooFar: { followUp: { coupon: { op: 'add', args: [noun('coupon'), money('501')] } }, holds: same },
+		alwaysFails: { assume: is('eq', noun('coupon'), money('500')), holds: is('gte', ref('smallCoupon'), money('0')) },
+	}))
+}
 
 describe('proveExpression on authored properties', () => {
 	it('proves a property that holds for every pair of inputs', () => {
-		expect(proveExpression(handle, { kind: 'property', property: 'moreCouponLessDiscounted' }))
+		expect(proveExpression(handle(), { kind: 'property', property: 'moreCouponLessDiscounted' }))
 			.toEqual({ status: 'proved', method: 'linear' })
 		// 前提是折價券為 0：折扣後的金額等於小計。
-		expect(proveExpression(handle, { kind: 'property', property: 'zeroCoupon' }))
+		expect(proveExpression(handle(), { kind: 'property', property: 'zeroCoupon' }))
 			.toEqual({ status: 'proved', method: 'linear' })
 		// 第二組的免運判定讀的是改過折價券之後的那一次求值。
-		expect(proveExpression(handle, { kind: 'property', property: 'keepsShipping' }))
+		expect(proveExpression(handle(), { kind: 'property', property: 'keepsShipping' }))
 			.toEqual({ status: 'proved', method: 'linear' })
 	})
 
 	it('finds the pair of inputs that breaks a property and confirms it by evaluation', () => {
 		// 小計 1000、折價券 0 → 1：折扣後 1000 → 999，運費 0 → 80，總額 1000 → 1079。
-		const result = proveExpression(handle, { kind: 'property', property: 'moreCoupon' })
+		const result = proveExpression(handle(), { kind: 'property', property: 'moreCoupon' })
 		expect(result)
 			.toEqual({ status: 'counterexample', method: 'linear', inputs: { coupon: '0', items: [{ amount: '1000', gift: false }] } })
-		expect(evaluateExpressionProperty(handle, 'moreCoupon', { coupon: '0', items: [{ amount: '1000', gift: false }] }))
+		expect(evaluateExpressionProperty(handle(), 'moreCoupon', { coupon: '0', items: [{ amount: '1000', gift: false }] }))
 			.toMatchObject({ outcome: 'violated', followUp: { coupon: '1' } })
 	})
 
 	it('leaves the pairs whose follow-up inputs leave their range outside the claim', () => {
 		// 金額到上限的那一筆加 1 之後超出範圍，這種樣本是捨棄，不是反例。
-		expect(proveExpression(handle, { kind: 'property', property: 'moreAmount' }))
+		expect(proveExpression(handle(), { kind: 'property', property: 'moreAmount' }))
 			.toEqual({ status: 'proved', method: 'linear' })
 		// 空的明細加總前後都是 0，嚴格大於不成立。
-		expect(proveExpression(handle, { kind: 'property', property: 'moreAmountStrict' }))
+		expect(proveExpression(handle(), { kind: 'property', property: 'moreAmountStrict' }))
 			.toEqual({ status: 'counterexample', method: 'linear', inputs: { items: [] } })
 	})
 
 	it('treats a failed evaluation as outside the claim, the same as the evaluator does', () => {
 		// 前提成立時 `holds` 用到的公式一定超出它宣告的範圍：求值失敗不算違反，也沒有走到 `holds`。
-		expect(evaluateExpressionProperty(handle, 'alwaysFails', { coupon: '500' }))
+		expect(evaluateExpressionProperty(handle(), 'alwaysFails', { coupon: '500' }))
 			.toMatchObject({ outcome: 'failed' })
-		expect(proveExpression(handle, { kind: 'property', property: 'alwaysFails' }))
+		expect(proveExpression(handle(), { kind: 'property', property: 'alwaysFails' }))
 			.toEqual({ status: 'proved', method: 'interval' })
-		expect(proveExpression(handle, { kind: 'vacuous', property: 'alwaysFails' }))
+		expect(proveExpression(handle(), { kind: 'vacuous', property: 'alwaysFails' }))
 			.toEqual({ status: 'proved', method: 'linear' })
 	})
 
 	it('proves that a property never gets to check anything', () => {
 		// 前提超出名詞的範圍：區間分析就知道它不會成立。
-		expect(proveExpression(handle, { kind: 'vacuous', property: 'impossible' }))
+		expect(proveExpression(handle(), { kind: 'vacuous', property: 'impossible' }))
 			.toEqual({ status: 'proved', method: 'interval' })
 		// 前提的兩半各自都可能成立，合起來不可能：要線性整數算術。
-		expect(proveExpression(handle, { kind: 'vacuous', property: 'clash' }))
+		expect(proveExpression(handle(), { kind: 'vacuous', property: 'clash' }))
 			.toEqual({ status: 'proved', method: 'linear' })
 		// 第二組輸入一定超出範圍：每個樣本都會被捨棄。
-		expect(proveExpression(handle, { kind: 'vacuous', property: 'tooFar' }))
+		expect(proveExpression(handle(), { kind: 'vacuous', property: 'tooFar' }))
 			.toEqual({ status: 'proved', method: 'linear' })
 		// 什麼都檢查不到的性質本身是「成立」的。
 		for (const property of ['impossible', 'clash', 'tooFar']) {
-			expect(proveExpression(handle, { kind: 'property', property }))
+			expect(proveExpression(handle(), { kind: 'property', property }))
 				.toEqual({ status: 'proved', method: 'linear' })
 		}
 	})
 
 	it('returns inputs that reach holds as the counterexample of a vacuous claim', () => {
 		for (const property of ['moreCoupon', 'zeroCoupon', 'moreAmount', 'keepsShipping']) {
-			const result = proveExpression(handle, { kind: 'vacuous', property })
+			const result = proveExpression(handle(), { kind: 'vacuous', property })
 			expect(result)
 				.toMatchObject({ status: 'counterexample', method: 'linear' })
 			if (result.status !== 'counterexample')
 				throw new Error('unreachable')
 			expect(['holds', 'violated'])
-				.toContain((evaluateExpressionProperty(handle, property, result.inputs) as { outcome: string }).outcome)
+				.toContain((evaluateExpressionProperty(handle(), property, result.inputs) as { outcome: string }).outcome)
 		}
-		expect(proveExpression(handle, { kind: 'vacuous', property: 'zeroCoupon' }))
+		expect(proveExpression(handle(), { kind: 'vacuous', property: 'zeroCoupon' }))
 			.toEqual({ status: 'counterexample', method: 'linear', inputs: { coupon: '0', items: [] } })
 	})
 
 	it('rejects a property the definition does not have', () => {
 		const invalid = { status: 'incomplete', reason: 'invalid', diagnostics: [{ code: 'QUERY_INVALID', severity: 'error', path: ['properties', 'missing'], message: 'Unknown property "missing"' }] }
-		expect(proveExpression(handle, { kind: 'property', property: 'missing' }))
+		expect(proveExpression(handle(), { kind: 'property', property: 'missing' }))
 			.toEqual(invalid)
-		expect(proveExpression(handle, { kind: 'vacuous', property: 'missing' }))
+		expect(proveExpression(handle(), { kind: 'vacuous', property: 'missing' }))
 			.toEqual(invalid)
-		expect(proveExpression(handle, { kind: 'property' } as never))
+		expect(proveExpression(handle(), { kind: 'property' } as never))
 			.toMatchObject({ status: 'incomplete', reason: 'invalid', diagnostics: [{ code: 'QUERY_INVALID' }] })
 	})
 

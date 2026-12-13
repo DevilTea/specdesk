@@ -61,38 +61,38 @@ function codes(definition: unknown): string[] {
 }
 
 describe('authored properties: evaluation', () => {
-	const handle = valid(shop({ moreCoupon, zeroCoupon, moreQuantity }))
+	const handle = () => valid(shop({ moreCoupon, zeroCoupon, moreQuantity }))
 	const items = [{ unitPrice: '1000', quantity: '1' }]
 
 	it('evaluates holds on the source inputs when there is no followUp', () => {
-		expect(evaluateExpressionProperty(handle, 'zeroCoupon', { items, coupon: '0' }))
+		expect(evaluateExpressionProperty(handle(), 'zeroCoupon', { items, coupon: '0' }))
 			.toEqual({ success: true, outcome: 'holds' })
-		expect(evaluateExpressionProperty(handle, 'zeroCoupon', { items, coupon: '1' }))
+		expect(evaluateExpressionProperty(handle(), 'zeroCoupon', { items, coupon: '1' }))
 			.toEqual({ success: true, outcome: 'unmet' })
 	})
 
 	it('computes the follow-up inputs from the source inputs and reads them with run', () => {
 		// 設計第三版的例子：小計 1000、折價券 0 → 1，折扣後 1000 → 999，運費 0 → 80，總額 1000 → 1079。
-		expect(evaluateExpressionProperty(handle, 'moreCoupon', { items, coupon: '0' }))
+		expect(evaluateExpressionProperty(handle(), 'moreCoupon', { items, coupon: '0' }))
 			.toEqual({ success: true, outcome: 'violated', followUp: { items, coupon: '1' } })
-		expect(evaluateExpressionProperty(handle, 'moreCoupon', { items, coupon: '1' }))
+		expect(evaluateExpressionProperty(handle(), 'moreCoupon', { items, coupon: '1' }))
 			.toEqual({ success: true, outcome: 'holds', followUp: { items, coupon: '2' } })
-		expect(evaluateExpression(handle, { items, coupon: '1' }, { formulas: ['total'] }))
+		expect(evaluateExpression(handle(), { items, coupon: '1' }, { formulas: ['total'] }))
 			.toMatchObject({ formulas: { total: { status: 'value', value: { value: '1079' } } } })
 	})
 
 	it('maps every item of a list and copies the fields that are not set', () => {
 		const two = [{ unitPrice: '10', quantity: '1' }, { unitPrice: '20', quantity: '8' }]
-		expect(evaluateExpressionProperty(handle, 'moreQuantity', { items: two }))
+		expect(evaluateExpressionProperty(handle(), 'moreQuantity', { items: two }))
 			.toEqual({ success: true, outcome: 'holds', followUp: { items: [{ unitPrice: '10', quantity: '2' }, { unitPrice: '20', quantity: '9' }] } })
-		expect(evaluateExpressionProperty(handle, 'moreQuantity', { items: [] }))
+		expect(evaluateExpressionProperty(handle(), 'moreQuantity', { items: [] }))
 			.toEqual({ success: true, outcome: 'holds', followUp: { items: [] } })
 	})
 
 	it('discards the sample when a follow-up value leaves the range of its noun or field', () => {
-		expect(evaluateExpressionProperty(handle, 'moreCoupon', { items, coupon: '500' }))
+		expect(evaluateExpressionProperty(handle(), 'moreCoupon', { items, coupon: '500' }))
 			.toEqual({ success: true, outcome: 'discarded', diagnostic: { code: 'INPUT_OUT_OF_RANGE', severity: 'error', path: ['properties', 'moreCoupon', 'followUp', 'coupon'], message: 'The follow-up value is outside the range of its type' } })
-		expect(evaluateExpressionProperty(handle, 'moreQuantity', { items: [{ unitPrice: '10', quantity: '1' }, { unitPrice: '20', quantity: '9' }] }))
+		expect(evaluateExpressionProperty(handle(), 'moreQuantity', { items: [{ unitPrice: '10', quantity: '1' }, { unitPrice: '20', quantity: '9' }] }))
 			.toMatchObject({ outcome: 'discarded', diagnostic: { code: 'INPUT_OUT_OF_RANGE', path: ['properties', 'moreQuantity', 'followUp', 'items', 1, 'quantity'] } })
 	})
 
@@ -132,13 +132,13 @@ describe('authored properties: evaluation', () => {
 	})
 
 	it('needs exactly the nouns the property uses and rejects bad queries', () => {
-		expect(evaluateExpressionProperty(handle, 'zeroCoupon', { coupon: '0' }))
+		expect(evaluateExpressionProperty(handle(), 'zeroCoupon', { coupon: '0' }))
 			.toMatchObject({ success: false, diagnostics: [{ code: 'INPUT_MISSING', path: ['items'] }] })
-		expect(evaluateExpressionProperty(handle, 'moreCoupon', { items, coupon: '0', tier: 'gold' }))
+		expect(evaluateExpressionProperty(handle(), 'moreCoupon', { items, coupon: '0', tier: 'gold' }))
 			.toMatchObject({ success: true, outcome: 'violated', followUp: { tier: 'gold' } })
-		expect(evaluateExpressionProperty(handle, 'missing', {}))
+		expect(evaluateExpressionProperty(handle(), 'missing', {}))
 			.toEqual({ success: false, diagnostics: [{ code: 'QUERY_INVALID', severity: 'error', path: ['properties', 'missing'], message: 'Unknown property "missing"' }] })
-		expect(evaluateExpressionProperty(handle, 7 as unknown as string, {}))
+		expect(evaluateExpressionProperty(handle(), 7 as unknown as string, {}))
 			.toMatchObject({ success: false, diagnostics: [{ code: 'QUERY_INVALID', path: ['properties', '7'] }] })
 		expect(evaluateExpressionProperty({} as never, 'zeroCoupon', {}))
 			.toMatchObject({ success: false, diagnostics: [{ code: 'DEFINITION_NOT_VALIDATED' }] })

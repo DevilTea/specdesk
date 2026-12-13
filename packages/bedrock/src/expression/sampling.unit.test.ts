@@ -55,7 +55,7 @@ const wide: ExpressionDefinition = {
 		fewNotes: { predicate: is('lt', { op: 'sum', list: 'notes', of: int('1') }, int('8')) },
 	},
 }
-const wideHandle = valid(wide)
+const wideHandle = () => valid(wide)
 const low = { amount: '0', count: '0', debt: '-5', floor: '10', rate: '-1', tier: 'basic', vip: false }
 const high = { amount: '1000000', count: '0', debt: '-5', floor: '10', rate: '1', tier: 'gold', vip: true }
 const base: ExpressionInputs = { ...low, lines: [{ price: '0', qty: '1' }], notes: [{ flag: false }] }
@@ -68,7 +68,7 @@ function movedNoun(inputs: ExpressionInputs): string | undefined {
 
 describe('sample generation (W-03b3 acceptance 1)', () => {
 	it('starts at the corners: every noun at an end of its range, lists empty, full or with one item', () => {
-		expect(sampleInputs(wideHandle, 'everything', { samples: 5 }))
+		expect(sampleInputs(wideHandle(), 'everything', { samples: 5 }))
 			.toEqual([
 				{ ...low, lines: [], notes: [] },
 				{ ...high, lines: Array.from({ length: 3 }, () => ({ price: '5000', qty: '9' })), notes: Array.from({ length: 8 }, () => ({ flag: true })) },
@@ -79,7 +79,7 @@ describe('sample generation (W-03b3 acceptance 1)', () => {
 	})
 
 	it('then moves one position at a time through the range ends and both sides of every threshold', () => {
-		const all = sampleInputs(wideHandle, 'everything', { samples: 600 })
+		const all = sampleInputs(wideHandle(), 'everything', { samples: 600 })
 		const samples = all.slice(5, all.findIndex((inputs, index) => index >= 5 && movedNoun(inputs) === undefined))
 		/** 只有這個位置和基準不同的樣本裡，這個位置取過的值。 */
 		const moved = (name: string, pick: (inputs: ExpressionInputs) => unknown): unknown[] => samples
@@ -110,7 +110,7 @@ describe('sample generation (W-03b3 acceptance 1)', () => {
 	})
 
 	it('spends at most half of the budget on that walk', () => {
-		const samples = sampleInputs(wideHandle, 'everything', { samples: 40 })
+		const samples = sampleInputs(wideHandle(), 'everything', { samples: 40 })
 		expect(samples.slice(5, 25)
 			.every(inputs => movedNoun(inputs) !== undefined))
 			.toBe(true)
@@ -121,24 +121,24 @@ describe('sample generation (W-03b3 acceptance 1)', () => {
 
 	it('puts the thresholds given by the caller right after the range ends, on the lattice', () => {
 		// 2500.005 不在格點上：兩側是 2500 和 2500.01。
-		expect(sampleInputs(wideHandle, 'notJustOver', { samples: 24, thresholds: ['2500.005', '77'] })
+		expect(sampleInputs(wideHandle(), 'notJustOver', { samples: 24, thresholds: ['2500.005', '77'] })
 			.slice(0, 11)
 			.map(inputs => inputs.amount))
 			.toEqual(['0', '1000000', '0.01', '999999.99', '76.99', '77', '77.01', '2499.99', '2500', '2500.01', '999.99'])
 	})
 
 	it('produces only legal inputs', () => {
-		for (const inputs of sampleInputs(wideHandle, 'everything', { samples: 700, seed: 'legal' })) {
-			expect(evaluateExpression(wideHandle, inputs, { formulas: [], predicates: ['everything'] }))
+		for (const inputs of sampleInputs(wideHandle(), 'everything', { samples: 700, seed: 'legal' })) {
+			expect(evaluateExpression(wideHandle(), inputs, { formulas: [], predicates: ['everything'] }))
 				.toMatchObject({ success: true, predicates: { everything: { status: 'value' } } })
 		}
 	})
 
 	it('gives the same samples for the same seed and different ones for another seed', () => {
-		const first = sampleInputs(wideHandle, 'everything', { samples: 60, seed: 'a' })
-		expect(sampleInputs(wideHandle, 'everything', { samples: 60, seed: 'a' }))
+		const first = sampleInputs(wideHandle(), 'everything', { samples: 60, seed: 'a' })
+		expect(sampleInputs(wideHandle(), 'everything', { samples: 60, seed: 'a' }))
 			.toEqual(first)
-		const other = sampleInputs(wideHandle, 'everything', { samples: 60, seed: 'b' })
+		const other = sampleInputs(wideHandle(), 'everything', { samples: 60, seed: 'b' })
 		// 角落和逐一移動的那一段（5 個加上預算的一半）不靠亂數。
 		expect(other.slice(0, 35))
 			.toEqual(first.slice(0, 35))
@@ -152,13 +152,13 @@ describe('sample generation (W-03b3 acceptance 1)', () => {
 	it('derives the default seed from the content of the definition and the claim', () => {
 		const reordered = valid({ predicates: wide.predicates, nouns: Object.fromEntries(Object.entries(wide.nouns)
 			.reverse()) })
-		const first = sampleInputs(wideHandle, 'everything', { samples: 60 })
+		const first = sampleInputs(wideHandle(), 'everything', { samples: 60 })
 		expect(sampleInputs(reordered, 'everything', { samples: 60 }))
 			.toEqual(first)
 		expect(first)
 			.not
-			.toEqual(sampleInputs(wideHandle, 'everything', { samples: 60, seed: 'a' }))
-		const never = sampleInputs(wideHandle, { kind: 'never', predicate: 'everything' }, { samples: 60 })
+			.toEqual(sampleInputs(wideHandle(), 'everything', { samples: 60, seed: 'a' }))
+		const never = sampleInputs(wideHandle(), { kind: 'never', predicate: 'everything' }, { samples: 60 })
 		expect(never.slice(0, 35))
 			.toEqual(first.slice(0, 35))
 		expect(never.slice(35))
@@ -168,7 +168,7 @@ describe('sample generation (W-03b3 acceptance 1)', () => {
 
 	it('pins the random samples of a seed', () => {
 		// 12 個樣本：5 個角落、6 個逐一移動的，最後 1 個是隨機的。
-		expect(sampleInputs(wideHandle, 'everything', { samples: 12, seed: 'golden' })
+		expect(sampleInputs(wideHandle(), 'everything', { samples: 12, seed: 'golden' })
 			.slice(11))
 			.toEqual([{
 				amount: '246914',
@@ -184,7 +184,7 @@ describe('sample generation (W-03b3 acceptance 1)', () => {
 	})
 
 	it('cycles through scalar enum and boolean values and varies list lengths in the random part', () => {
-		const random = sampleInputs(wideHandle, 'everything', { samples: 630, seed: 'spread' })
+		const random = sampleInputs(wideHandle(), 'everything', { samples: 630, seed: 'spread' })
 			.slice(130)
 		// 名詞依名稱排序：tier 是個位（三個值），vip 是下一位。
 		expect(random.slice(0, 6)
@@ -216,37 +216,37 @@ describe('sample generation (W-03b3 acceptance 1)', () => {
 describe('sampleExpression', () => {
 	it('finds the failures that sit exactly on a threshold or on an end of a range', () => {
 		// 一百萬零一種金額裡只有一個會錯，均勻取樣碰不到。
-		expect(sampleExpression(wideHandle, 'notJustOver'))
+		expect(sampleExpression(wideHandle(), 'notJustOver'))
 			.toEqual({ status: 'counterexample', inputs: { amount: '1000.01' }, minimal: true, counts: { samples: 7, checked: 7, unmet: 0, discarded: 0, failed: 0, limited: 0 } })
-		expect(sampleExpression(wideHandle, 'notTop'))
+		expect(sampleExpression(wideHandle(), 'notTop'))
 			.toEqual({ status: 'counterexample', inputs: { amount: '1000000' }, minimal: true, counts: { samples: 2, checked: 2, unmet: 0, discarded: 0, failed: 0, limited: 0 } })
-		expect(sampleExpression(wideHandle, 'fewNotes'))
+		expect(sampleExpression(wideHandle(), 'fewNotes'))
 			.toMatchObject({ status: 'counterexample', inputs: { notes: Array.from({ length: 8 }, () => ({ flag: false })) }, minimal: true })
 	})
 
 	it('reports a pass with the number of samples it checked', () => {
 		// 門檻 246914 的一半（123457）不是定義裡的常數：200 個樣本碰不到。
-		expect(sampleExpression(wideHandle, 'notHalf'))
+		expect(sampleExpression(wideHandle(), 'notHalf'))
 			.toEqual({ status: 'passed', counts: { samples: 200, checked: 200, unmet: 0, discarded: 0, failed: 0, limited: 0 } })
-		expect(sampleExpression(wideHandle, 'notHalf', { samples: 30 }))
+		expect(sampleExpression(wideHandle(), 'notHalf', { samples: 30 }))
 			.toEqual({ status: 'passed', counts: { samples: 30, checked: 30, unmet: 0, discarded: 0, failed: 0, limited: 0 } })
 		// 呼叫端知道的門檻可以另外給。
-		expect(sampleExpression(wideHandle, 'notHalf', { thresholds: ['123457'] }))
+		expect(sampleExpression(wideHandle(), 'notHalf', { thresholds: ['123457'] }))
 			.toMatchObject({ status: 'counterexample', inputs: { amount: '123457' }, minimal: true })
 	})
 
 	it('returns the same result for the same definition, claim and settings', () => {
 		const claim = { kind: 'never', predicate: 'everything' } as const
-		expect(sampleExpression(wideHandle, claim, { seed: 's', samples: 5000 }))
-			.toEqual(sampleExpression(wideHandle, claim, { seed: 's', samples: 5000 }))
+		expect(sampleExpression(wideHandle(), claim, { seed: 's', samples: 5000 }))
+			.toEqual(sampleExpression(wideHandle(), claim, { seed: 's', samples: 5000 }))
 	})
 
 	it('rejects a handle or a claim that is not valid', () => {
 		expect(sampleExpression({} as never, 'everything'))
 			.toEqual({ status: 'incomplete', reason: 'invalid', diagnostics: [{ code: 'DEFINITION_NOT_VALIDATED', severity: 'error', path: [], message: 'Sampling requires a validated definition' }] })
-		expect(sampleExpression(wideHandle, 'missing'))
+		expect(sampleExpression(wideHandle(), 'missing'))
 			.toMatchObject({ status: 'incomplete', reason: 'invalid', diagnostics: [{ code: 'QUERY_INVALID', path: ['predicates', 'missing'] }] })
-		expect(checkExpression(wideHandle, 'missing'))
+		expect(checkExpression(wideHandle(), 'missing'))
 			.toMatchObject({ status: 'incomplete', reason: 'invalid', diagnostics: [{ code: 'QUERY_INVALID', path: ['predicates', 'missing'] }] })
 		expect(checkExpression({} as never, 'everything'))
 			.toMatchObject({ status: 'incomplete', reason: 'invalid', diagnostics: [{ code: 'DEFINITION_NOT_VALIDATED' }] })
@@ -254,18 +254,18 @@ describe('sampleExpression', () => {
 
 	it('validates its settings', () => {
 		for (const options of [{ samples: -1 }, { samples: 1.5 }, { samples: '3' }, { shrinkSteps: -1 }, { shrinkSteps: Number.NaN }, { seed: 7 }, { thresholds: '1' }, { thresholds: ['x'] }, { thresholds: [1] }]) {
-			expect(() => sampleExpression(wideHandle, 'everything', options as never))
+			expect(() => sampleExpression(wideHandle(), 'everything', options as never))
 				.toThrow(RangeError)
-			expect(() => checkExpression(wideHandle, 'everything', options as never))
+			expect(() => checkExpression(wideHandle(), 'everything', options as never))
 				.toThrow(RangeError)
 		}
-		expect(() => sampleExpression(wideHandle, 'everything', { samples: -1 }))
+		expect(() => sampleExpression(wideHandle(), 'everything', { samples: -1 }))
 			.toThrow('Invalid expression sampling option: samples.')
-		expect(() => sampleExpression(wideHandle, 'everything', { shrinkSteps: -1 }))
+		expect(() => sampleExpression(wideHandle(), 'everything', { shrinkSteps: -1 }))
 			.toThrow('Invalid expression sampling option: shrinkSteps.')
-		expect(() => sampleExpression(wideHandle, 'everything', { seed: 7 as never }))
+		expect(() => sampleExpression(wideHandle(), 'everything', { seed: 7 as never }))
 			.toThrow('Invalid expression sampling option: seed.')
-		expect(() => sampleExpression(wideHandle, 'everything', { thresholds: ['x'] }))
+		expect(() => sampleExpression(wideHandle(), 'everything', { thresholds: ['x'] }))
 			.toThrow('Invalid expression sampling option: thresholds.')
 		expect(DEFAULT_EXPRESSION_SAMPLING)
 			.toEqual({ samples: 200, shrinkSteps: 500 })
@@ -298,23 +298,25 @@ function shop(properties: Record<string, ExpressionProperty>): ExpressionDefinit
 }
 const moreCoupon: ExpressionProperty = { followUp: { coupon: { op: 'add', args: [noun('coupon'), money('1')] } }, holds: is('lte', after('total'), ref('total')) }
 const moreQuantity: ExpressionProperty = { followUp: { items: { op: 'map', set: { quantity: { op: 'add', args: [field('quantity'), int('1')] } } } }, holds: is('gte', after('subtotal'), ref('subtotal')) }
-const shopHandle = valid(shop({
-	moreCoupon,
-	moreQuantity,
-	tooFar: { followUp: { coupon: { op: 'add', args: [noun('coupon'), money('501')] } }, holds: is('eq', noun('coupon'), noun('coupon')) },
-	unmet: { assume: { predicate: 'coupled' }, holds: is('eq', ref('subtotal'), ref('subtotal')) },
-}))
+function shopHandle() {
+	return valid(shop({
+		moreCoupon,
+		moreQuantity,
+		tooFar: { followUp: { coupon: { op: 'add', args: [noun('coupon'), money('501')] } }, holds: is('eq', noun('coupon'), noun('coupon')) },
+		unmet: { assume: { predicate: 'coupled' }, holds: is('eq', ref('subtotal'), ref('subtotal')) },
+	}))
+}
 
 describe('authored properties under sampling (W-03b3 acceptance 4)', () => {
 	it('finds the design example: one more coupon dollar loses free shipping', () => {
 		// 小計 1000、折價券 0 → 1：折扣後 1000 → 999，運費 0 → 80，總額 1000 → 1079。
-		const result = sampleExpression(shopHandle, { kind: 'property', property: 'moreCoupon' })
+		const result = sampleExpression(shopHandle(), { kind: 'property', property: 'moreCoupon' })
 		expect(result)
 			.toMatchObject({ status: 'counterexample', inputs: { coupon: '0', items: [{ quantity: '1', unitPrice: '1000' }] }, followUp: { coupon: '1', items: [{ quantity: '1', unitPrice: '1000' }] }, minimal: true })
 	})
 
 	it('discards the samples whose follow-up inputs leave their range and counts them', () => {
-		const result = sampleExpression(shopHandle, { kind: 'property', property: 'moreQuantity' })
+		const result = sampleExpression(shopHandle(), { kind: 'property', property: 'moreQuantity' })
 		expect(result)
 			.toMatchObject({ status: 'passed', counts: { samples: 200, unmet: 0, failed: 0, limited: 0 } })
 		if (result.status !== 'passed')
@@ -327,19 +329,19 @@ describe('authored properties under sampling (W-03b3 acceptance 4)', () => {
 	})
 
 	it('reports the check as not completed when every sample is discarded or misses the assumption', () => {
-		expect(sampleExpression(shopHandle, { kind: 'property', property: 'tooFar' }))
+		expect(sampleExpression(shopHandle(), { kind: 'property', property: 'tooFar' }))
 			.toEqual({ status: 'incomplete', reason: 'no-samples', counts: { samples: 200, checked: 0, unmet: 0, discarded: 200, failed: 0, limited: 0 }, diagnostics: [{ code: 'SAMPLE_LIMIT', severity: 'incomplete', path: ['properties', 'tooFar'], message: 'No sample reached the claim: 0 unmet, 200 discarded, 0 failed, 0 over the evaluation limits' }] })
-		expect(sampleExpression(shopHandle, { kind: 'property', property: 'unmet' }, { samples: 50 }))
+		expect(sampleExpression(shopHandle(), { kind: 'property', property: 'unmet' }, { samples: 50 }))
 			.toEqual({ status: 'incomplete', reason: 'no-samples', counts: { samples: 50, checked: 0, unmet: 50, discarded: 0, failed: 0, limited: 0 }, diagnostics: [{ code: 'SAMPLE_LIMIT', severity: 'incomplete', path: ['properties', 'unmet'], message: 'No sample reached the claim: 50 unmet, 0 discarded, 0 failed, 0 over the evaluation limits' }] })
 		// 沒有預算也是沒有完成。
-		expect(sampleExpression(shopHandle, 'small', { samples: 0 }))
+		expect(sampleExpression(shopHandle(), 'small', { samples: 0 }))
 			.toEqual({ status: 'incomplete', reason: 'no-samples', counts: { samples: 0, checked: 0, unmet: 0, discarded: 0, failed: 0, limited: 0 }, diagnostics: [{ code: 'SAMPLE_LIMIT', severity: 'incomplete', path: ['predicates', 'small'], message: 'No sample reached the claim: 0 unmet, 0 discarded, 0 failed, 0 over the evaluation limits' }] })
-		expect(sampleExpression(shopHandle, { kind: 'range', formula: 'total' }, { samples: 0 }))
+		expect(sampleExpression(shopHandle(), { kind: 'range', formula: 'total' }, { samples: 0 }))
 			.toMatchObject({ status: 'incomplete', reason: 'no-samples', diagnostics: [{ path: ['formulas', 'total'] }] })
 	})
 
 	it('counts the samples that miss the assumption of a claim', () => {
-		expect(sampleExpression(shopHandle, { kind: 'always', predicate: 'small', assume: 'coupled' }))
+		expect(sampleExpression(shopHandle(), { kind: 'always', predicate: 'small', assume: 'coupled' }))
 			.toEqual({ status: 'incomplete', reason: 'no-samples', counts: { samples: 200, checked: 0, unmet: 200, discarded: 0, failed: 0, limited: 0 }, diagnostics: [expect.objectContaining({ code: 'SAMPLE_LIMIT', path: ['predicates', 'small'] })] })
 	})
 })
@@ -363,13 +365,13 @@ function shopSteps(inputs: ExpressionInputs): ExpressionInputs[] {
 describe('counterexamples are shrunk to a local minimum (W-03b3 acceptance 3)', () => {
 	it('shrinks a sampled counterexample until no single step keeps it failing', () => {
 		for (const seed of ['a', 'b', 'c', 'd', 'e']) {
-			const result = sampleExpression(shopHandle, 'small', { seed })
+			const result = sampleExpression(shopHandle(), 'small', { seed })
 			expect(result)
 				.toMatchObject({ status: 'counterexample', minimal: true })
 			if (result.status !== 'counterexample')
 				throw new Error('unreachable')
 			const fails = (inputs: ExpressionInputs): boolean => {
-				const evaluated = evaluateExpression(shopHandle, inputs, { formulas: [], predicates: ['small'] })
+				const evaluated = evaluateExpression(shopHandle(), inputs, { formulas: [], predicates: ['small'] })
 				const small = evaluated.success ? evaluated.predicates.small! : undefined
 				return small?.status === 'value' && !small.value
 			}
@@ -382,10 +384,10 @@ describe('counterexamples are shrunk to a local minimum (W-03b3 acceptance 3)', 
 	})
 
 	it('shrinks a property counterexample the same way', () => {
-		const result = sampleExpression(shopHandle, { kind: 'property', property: 'moreCoupon' }, { seed: 'x' })
+		const result = sampleExpression(shopHandle(), { kind: 'property', property: 'moreCoupon' }, { seed: 'x' })
 		if (result.status !== 'counterexample')
 			throw new Error('unreachable')
-		const fails = (inputs: ExpressionInputs): boolean => (evaluateExpressionProperty(shopHandle, 'moreCoupon', inputs) as { outcome: string }).outcome === 'violated'
+		const fails = (inputs: ExpressionInputs): boolean => (evaluateExpressionProperty(shopHandle(), 'moreCoupon', inputs) as { outcome: string }).outcome === 'violated'
 		expect(fails(result.inputs))
 			.toBe(true)
 		expect(shopSteps(result.inputs)
@@ -394,9 +396,9 @@ describe('counterexamples are shrunk to a local minimum (W-03b3 acceptance 3)', 
 	})
 
 	it('stops when the shrinking budget runs out and says the result is not minimal', () => {
-		const full = sampleExpression(shopHandle, 'small', { seed: 'a' })
-		const none = sampleExpression(shopHandle, 'small', { seed: 'a', shrinkSteps: 0 })
-		const some = sampleExpression(shopHandle, 'small', { seed: 'a', shrinkSteps: 3 })
+		const full = sampleExpression(shopHandle(), 'small', { seed: 'a' })
+		const none = sampleExpression(shopHandle(), 'small', { seed: 'a', shrinkSteps: 0 })
+		const some = sampleExpression(shopHandle(), 'small', { seed: 'a', shrinkSteps: 3 })
 		expect(none)
 			.toMatchObject({ status: 'counterexample', minimal: false })
 		expect(some)
@@ -407,7 +409,7 @@ describe('counterexamples are shrunk to a local minimum (W-03b3 acceptance 3)', 
 		// 沒有預算時回報的是原本的樣本。
 		if (none.status !== 'counterexample' || full.status !== 'counterexample')
 			throw new Error('unreachable')
-		expect(sampleInputs(shopHandle, 'small', { seed: 'a' })[none.counts.samples - 1])
+		expect(sampleInputs(shopHandle(), 'small', { seed: 'a' })[none.counts.samples - 1])
 			.toEqual(none.inputs)
 		expect(none.counts)
 			.toEqual(full.counts)
@@ -436,13 +438,13 @@ const drift: ExpressionDefinition = {
 		positive: { predicate: is('lt', noun('x'), int('1000')) },
 	},
 }
-const driftHandle = valid(drift)
+const driftHandle = () => valid(drift)
 
 describe('checkExpression: prove first, sample when the proof cannot finish (W-03b3 acceptance 5)', () => {
 	it('returns the proof when there is one and does not sample', () => {
-		expect(checkExpression(shopHandle, 'bounded'))
+		expect(checkExpression(shopHandle(), 'bounded'))
 			.toEqual({ status: 'proved', method: 'interval' })
-		expect(checkExpression(shopHandle, { kind: 'vacuous', property: 'tooFar' }))
+		expect(checkExpression(shopHandle(), { kind: 'vacuous', property: 'tooFar' }))
 			.toEqual({ status: 'proved', method: 'linear' })
 	})
 
@@ -470,7 +472,7 @@ describe('checkExpression: prove first, sample when the proof cannot finish (W-0
 			.toMatchObject({ status: 'incomplete', reason: 'no-samples', counts: { discarded: 200 } })
 		expect(checkExpression(handle, { kind: 'property', property: 'reached' }))
 			.toEqual({ status: 'proved', method: 'interval' })
-		expect(checkExpression(shopHandle, { kind: 'property', property: 'tooFar' }))
+		expect(checkExpression(shopHandle(), { kind: 'property', property: 'tooFar' }))
 			.toEqual({ status: 'incomplete', reason: 'vacuous', method: 'linear' })
 	})
 
@@ -521,7 +523,7 @@ describe('checkExpression: prove first, sample when the proof cannot finish (W-0
 	})
 
 	it('shrinks the counterexample the proof found', () => {
-		const result = checkExpression(driftHandle, 'calm')
+		const result = checkExpression(driftHandle(), 'calm')
 		// 六個條件要同時成立：抽樣碰不到，線性整數算術找得到；每個位置都縮到剛好還是反例的那一格。
 		expect(result)
 			.toMatchObject({ status: 'counterexample', found: 'proof', minimal: true, inputs: { x: '-21', y: '30', z: '-40', tier: 'b', flag: true } })
@@ -537,32 +539,32 @@ describe('checkExpression: prove first, sample when the proof cannot finish (W-0
 		expect(result)
 			.not
 			.toHaveProperty('counts')
-		expect(sampleExpression(driftHandle, 'calm'))
+		expect(sampleExpression(driftHandle(), 'calm'))
 			.toMatchObject({ status: 'passed' })
 		// 往 0 走：上界以內最大的反例是 1000，再小一格就不是。
-		expect(checkExpression(driftHandle, 'positive'))
+		expect(checkExpression(driftHandle(), 'positive'))
 			.toEqual({ status: 'counterexample', found: 'proof', inputs: { x: '1000' }, minimal: true })
-		expect(checkExpression(driftHandle, 'calm', { shrinkSteps: 2 }))
+		expect(checkExpression(driftHandle(), 'calm', { shrinkSteps: 2 }))
 			.toMatchObject({ status: 'counterexample', found: 'proof', minimal: false })
 	})
 
 	it('samples when the claim is outside the fragment and keeps the reason the proof gave', () => {
 		const unproved = { reason: 'nonlinear', diagnostics: [{ code: 'PROOF_UNSUPPORTED', severity: 'incomplete', path: ['formulas', 'subtotal', 'expression', 'of'], message: 'Multiplying two operands that both depend on inputs is outside the linear fragment' }] }
-		expect(checkExpression(shopHandle, { kind: 'property', property: 'moreQuantity' }))
+		expect(checkExpression(shopHandle(), { kind: 'property', property: 'moreQuantity' }))
 			.toMatchObject({ status: 'sampled', proof: unproved, counts: { samples: 200 } })
-		expect(checkExpression(shopHandle, { kind: 'property', property: 'moreCoupon' }))
+		expect(checkExpression(shopHandle(), { kind: 'property', property: 'moreCoupon' }))
 			.toMatchObject({ status: 'counterexample', found: 'sample', inputs: { coupon: '0', items: [{ quantity: '1', unitPrice: '1000' }] }, minimal: true, counts: { unmet: 0 } })
-		expect(checkExpression(shopHandle, { kind: 'property', property: 'unmet' }, { samples: 20 }))
+		expect(checkExpression(shopHandle(), { kind: 'property', property: 'unmet' }, { samples: 20 }))
 			.toMatchObject({ status: 'incomplete', reason: 'no-samples', proof: unproved, counts: { samples: 20, unmet: 20 }, diagnostics: [{ code: 'SAMPLE_LIMIT' }] })
 		// 除以零是「求值不會失敗」的反例：空的明細。
-		expect(checkExpression(shopHandle, { kind: 'defined', formula: 'average' }))
+		expect(checkExpression(shopHandle(), { kind: 'defined', formula: 'average' }))
 			.toMatchObject({ status: 'counterexample', found: 'sample', inputs: { items: [] }, minimal: true })
 	})
 
 	it('passes the proof budget on and samples when the budget runs out', () => {
-		expect(checkExpression(driftHandle, 'calm', { limits: { maxVariables: 0 } }))
+		expect(checkExpression(driftHandle(), 'calm', { limits: { maxVariables: 0 } }))
 			.toMatchObject({ status: 'sampled', proof: { reason: 'budget', diagnostics: [{ code: 'PROOF_LIMIT' }] }, counts: { samples: 200, checked: 200 } })
-		expect(() => checkExpression(driftHandle, 'calm', { limits: { maxVariables: -1 } }))
+		expect(() => checkExpression(driftHandle(), 'calm', { limits: { maxVariables: -1 } }))
 			.toThrow(RangeError)
 	})
 })
@@ -576,11 +578,11 @@ describe('evaluation limits under sampling (D395)', () => {
 		},
 		predicates: { nonNegative: { predicate: is('gte', ref('square'), int('0')) }, fewRows: { predicate: is('lte', { op: 'sum', list: 'rows', of: int('1') }, int('2')) } },
 	}
-	const handle = valid(squares, { maxDigits: 8, maxListItems: 2 })
+	const handle = () => valid(squares, { maxDigits: 8, maxListItems: 2 })
 
 	it('does not call a "never fails" claim passed when a sample ran over the limits', () => {
 		const limit = { code: 'EVALUATION_LIMIT', severity: 'incomplete', path: ['formulas', 'square', 'expression'], message: 'A value has more than 8 digits' }
-		const result = sampleExpression(handle, { kind: 'defined', formula: 'square' })
+		const result = sampleExpression(handle(), { kind: 'defined', formula: 'square' })
 		expect(result)
 			.toMatchObject({ status: 'incomplete', reason: 'limit', diagnostics: [limit], counts: { samples: 200, unmet: 0, discarded: 0, failed: 0 } })
 		if (result.status !== 'incomplete')
@@ -590,15 +592,15 @@ describe('evaluation limits under sampling (D395)', () => {
 		expect(result.counts!.checked + result.counts!.limited)
 			.toBe(200)
 		// 證明不把位數上限算進去（D395）：區間分析證得出平方不會低於 0。
-		expect(checkExpression(handle, { kind: 'defined', formula: 'square' }))
+		expect(checkExpression(handle(), { kind: 'defined', formula: 'square' }))
 			.toEqual({ status: 'proved', method: 'interval' })
 		// 證不出來的主張才會抽樣，抽樣碰到上限就是沒有完成。
-		expect(checkExpression(handle, { kind: 'defined', formula: 'zero' }))
+		expect(checkExpression(handle(), { kind: 'defined', formula: 'zero' }))
 			.toMatchObject({ status: 'incomplete', reason: 'limit', proof: { reason: 'nonlinear' }, diagnostics: [{ code: 'EVALUATION_LIMIT', path: ['formulas', 'zero', 'expression', 'args', 0] }] })
 	})
 
 	it('only counts those samples for the other kinds of claim', () => {
-		const result = sampleExpression(handle, 'nonNegative')
+		const result = sampleExpression(handle(), 'nonNegative')
 		expect(result)
 			.toMatchObject({ status: 'passed', counts: { samples: 200 } })
 		expect(result.status === 'passed' && result.counts.limited > 0 && result.counts.checked > 0)
@@ -606,7 +608,7 @@ describe('evaluation limits under sampling (D395)', () => {
 	})
 
 	it('keeps generated lists within the evaluation limit', () => {
-		expect(sampleExpression(handle, 'fewRows'))
+		expect(sampleExpression(handle(), 'fewRows'))
 			.toEqual({ status: 'passed', counts: { samples: 200, checked: 200, unmet: 0, discarded: 0, failed: 0, limited: 0 } })
 	})
 })

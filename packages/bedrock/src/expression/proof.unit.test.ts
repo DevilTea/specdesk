@@ -48,45 +48,45 @@ const order: ExpressionDefinition = {
 }
 
 describe('proveExpression results', () => {
-	const handle = valid(order)
+	const handle = () => valid(order)
 
 	it('proves by range analysis when the ranges alone decide the claim', () => {
-		expect(proveExpression(handle, 'subtotalBounded'))
+		expect(proveExpression(handle(), 'subtotalBounded'))
 			.toEqual({ status: 'proved', method: 'interval' })
-		expect(proveExpression(handle, { kind: 'always', predicate: 'subtotalBounded' }))
+		expect(proveExpression(handle(), { kind: 'always', predicate: 'subtotalBounded' }))
 			.toEqual({ status: 'proved', method: 'interval' })
-		expect(proveExpression(handle, { kind: 'never', predicate: 'subtotalHuge' }))
+		expect(proveExpression(handle(), { kind: 'never', predicate: 'subtotalHuge' }))
 			.toEqual({ status: 'proved', method: 'interval' })
-		expect(proveExpression(handle, { kind: 'range', formula: 'subtotal' }))
+		expect(proveExpression(handle(), { kind: 'range', formula: 'subtotal' }))
 			.toEqual({ status: 'proved', method: 'interval' })
-		expect(proveExpression(handle, { kind: 'defined', formula: 'payable' }))
+		expect(proveExpression(handle(), { kind: 'defined', formula: 'payable' }))
 			.toEqual({ status: 'proved', method: 'interval' })
-		expect(proveExpression(handle, { kind: 'defined', predicate: 'subtotalBounded' }))
+		expect(proveExpression(handle(), { kind: 'defined', predicate: 'subtotalBounded' }))
 			.toEqual({ status: 'proved', method: 'interval' })
 		// 區間分析不看前提：沒有前提都成立，有前提也成立。
-		expect(proveExpression(handle, { kind: 'always', predicate: 'subtotalBounded', assume: 'free' }))
+		expect(proveExpression(handle(), { kind: 'always', predicate: 'subtotalBounded', assume: 'free' }))
 			.toEqual({ status: 'proved', method: 'interval' })
 	})
 
 	it('proves by linear integer arithmetic when the claim relates two values', () => {
 		// 兩個公式的值域都是 0..3000，區間分析比不出大小；逐筆展開之後每一筆的 payable 都不超過 subtotal。
-		expect(proveExpression(handle, 'payableWithinSubtotal'))
+		expect(proveExpression(handle(), 'payableWithinSubtotal'))
 			.toEqual({ status: 'proved', method: 'linear' })
 		// 5% 四捨五入到分：折扣的 20 倍不超過 payable 加 1 元（捨入最多差半分）。
-		expect(proveExpression(handle, 'discountSmall'))
+		expect(proveExpression(handle(), 'discountSmall'))
 			.toEqual({ status: 'proved', method: 'linear' })
-		expect(proveExpression(handle, { kind: 'range', formula: 'memberDiscount' }))
+		expect(proveExpression(handle(), { kind: 'range', formula: 'memberDiscount' }))
 			.toEqual({ status: 'proved', method: 'interval' })
-		expect(proveExpression(handle, { kind: 'range', formula: 'total', assume: 'couponCovered' }))
+		expect(proveExpression(handle(), { kind: 'range', formula: 'total', assume: 'couponCovered' }))
 			.toEqual({ status: 'proved', method: 'linear' })
-		expect(proveExpression(handle, { kind: 'defined', formula: 'total', assume: 'couponCovered' }))
+		expect(proveExpression(handle(), { kind: 'defined', formula: 'total', assume: 'couponCovered' }))
 			.toEqual({ status: 'proved', method: 'linear' })
-		expect(proveExpression(handle, { kind: 'always', predicate: 'totalBelowSubtotal' }))
+		expect(proveExpression(handle(), { kind: 'always', predicate: 'totalBelowSubtotal' }))
 			.toEqual({ status: 'proved', method: 'linear' })
 		// 前提永遠不成立時，主張對「前提成立的輸入」空洞地成立；區間分析不看前提，所以是線性整數算術證的。
-		expect(proveExpression(handle, { kind: 'never', predicate: 'free', assume: 'subtotalHuge' }))
+		expect(proveExpression(handle(), { kind: 'never', predicate: 'free', assume: 'subtotalHuge' }))
 			.toEqual({ status: 'proved', method: 'linear' })
-		expect(proveExpression(handle, { kind: 'always', predicate: 'free', assume: 'subtotalHuge' }))
+		expect(proveExpression(handle(), { kind: 'always', predicate: 'free', assume: 'subtotalHuge' }))
 			.toEqual({ status: 'proved', method: 'linear' })
 	})
 
@@ -100,12 +100,12 @@ describe('proveExpression results', () => {
 			[{ kind: 'always', predicate: 'free', assume: 'couponCovered' }, result => result.predicates.couponCovered!.status === 'value' && result.predicates.couponCovered!.value && result.predicates.free!.status === 'value' && !result.predicates.free!.value],
 		]
 		for (const [claim, violated] of cases) {
-			const result = proveExpression(handle, claim)
+			const result = proveExpression(handle(), claim)
 			if (result.status !== 'counterexample')
 				throw new Error(`${JSON.stringify(claim)}: ${JSON.stringify(result)}`)
 			expect(result.method)
 				.toBe('linear')
-			const evaluated = evaluateExpression(handle, result.inputs)
+			const evaluated = evaluateExpression(handle(), result.inputs)
 			if (!evaluated.success)
 				throw new Error(JSON.stringify(evaluated.diagnostics))
 			expect(violated(evaluated), JSON.stringify([claim, result.inputs]))
@@ -149,7 +149,7 @@ describe('proveExpression results', () => {
 	it('returns the same result every time', () => {
 		for (const claim of ['couponCovered', 'payableWithinSubtotal', { kind: 'range', formula: 'total' }, { kind: 'defined', formula: 'total' }] as ExpressionClaim[]) {
 			expect(proveExpression(valid(order), claim))
-				.toEqual(proveExpression(handle, claim))
+				.toEqual(proveExpression(handle(), claim))
 		}
 	})
 
@@ -257,7 +257,7 @@ describe('proveExpression: not completed', () => {
 		items: { type: { type: 'list', fields: { amount: { type: 'integer', min: '0', max: '9' } } } },
 		lines: { type: { type: 'list', maxItems: 4, fields: { amount: { type: 'integer', min: '0', max: '9' } } } },
 	}
-	const handle = valid({
+	const handle = () => valid({
 		nouns,
 		formulas: {
 			cost: { type: { type: 'integer' }, expression: { op: 'mul', args: [noun('price'), noun('quantity')] } },
@@ -357,14 +357,14 @@ describe('proveExpression: not completed', () => {
 	})
 
 	it('reports multiplication and division of two inputs as nonlinear, at the operation', () => {
-		expect(proveExpression(handle, 'costCoversPrice'))
+		expect(proveExpression(handle(), 'costCoversPrice'))
 			.toEqual({ status: 'incomplete', reason: 'nonlinear', method: 'linear', diagnostics: [{ code: 'PROOF_UNSUPPORTED', severity: 'incomplete', path: ['formulas', 'cost', 'expression'], message: 'Multiplying two operands that both depend on inputs is outside the linear fragment' }] })
-		expect(proveExpression(handle, 'eachWithinPrice'))
+		expect(proveExpression(handle(), 'eachWithinPrice'))
 			.toEqual({ status: 'incomplete', reason: 'nonlinear', method: 'linear', diagnostics: [{ code: 'PROOF_UNSUPPORTED', severity: 'incomplete', path: ['formulas', 'each', 'expression'], message: 'Dividing by an operand that depends on inputs is outside the linear fragment' }] })
-		expect(proveExpression(handle, { kind: 'never', predicate: 'nested' }))
+		expect(proveExpression(handle(), { kind: 'never', predicate: 'nested' }))
 			.toEqual({ status: 'incomplete', reason: 'nonlinear', method: 'linear', diagnostics: [{ code: 'PROOF_UNSUPPORTED', severity: 'incomplete', path: ['predicates', 'nested', 'predicate', 'args', 1, 'args', 0, 'args', 1], message: 'Multiplying two operands that both depend on inputs is outside the linear fragment' }] })
 		// 區間分析不受限：值域就能決定的主張照樣證得出來。
-		expect(proveExpression(handle, 'costBounded'))
+		expect(proveExpression(handle(), 'costBounded'))
 			.toEqual({ status: 'proved', method: 'interval' })
 	})
 
@@ -417,19 +417,19 @@ describe('proveExpression: not completed', () => {
 	})
 
 	it('reports a sum over a list without maxItems as unbounded-list, at the noun', () => {
-		expect(proveExpression(handle, 'totalSmall'))
+		expect(proveExpression(handle(), 'totalSmall'))
 			.toEqual({ status: 'incomplete', reason: 'unbounded-list', method: 'linear', diagnostics: [{ code: 'PROOF_UNSUPPORTED', severity: 'incomplete', path: ['nouns', 'items'], message: 'The list items has no maxItems, so sums over it cannot be expanded' }] })
-		expect(proveExpression(handle, 'totalNonNegative'))
+		expect(proveExpression(handle(), 'totalNonNegative'))
 			.toEqual({ status: 'proved', method: 'interval' })
 		// 有 maxItems 的 list 會展開。
-		expect(proveExpression(handle, 'lineSmall'))
+		expect(proveExpression(handle(), 'lineSmall'))
 			.toMatchObject({ status: 'counterexample', inputs: { lines: [{ amount: '9' }, { amount: '9' }, { amount: '9' }, { amount: '9' }] } })
-		expect(proveExpression(handle, 'lineExact'))
+		expect(proveExpression(handle(), 'lineExact'))
 			.toEqual({ status: 'proved', method: 'linear' })
 	})
 
 	it('reports each exhausted budget as budget, with the limit that ran out', () => {
-		const limit = (limits: Partial<ExpressionProofLimits>, claim: ExpressionClaim = 'lineSmall') => proveExpression(handle, claim, { limits })
+		const limit = (limits: Partial<ExpressionProofLimits>, claim: ExpressionClaim = 'lineSmall') => proveExpression(handle(), claim, { limits })
 		const search = { status: 'incomplete', reason: 'budget', method: 'linear', diagnostics: [{ code: 'PROOF_LIMIT', severity: 'incomplete', path: ['predicates', 'lineSmall'], message: 'The proof search ran out of budget' }] }
 		// 4 筆明細各有「存在」和 amount 兩個變數，sum 的每一筆再用一個輔助變數，一共 12 個。
 		expect(limit({ maxVariables: 7 }))
@@ -460,7 +460,7 @@ describe('proveExpression: not completed', () => {
 	})
 
 	it('reports a claim on a formula at the formula when the budget runs out', () => {
-		expect(proveExpression(handle, { kind: 'range', formula: 'lineTotal', assume: 'lineSmall' }, { limits: { maxNodes: 0 } }))
+		expect(proveExpression(handle(), { kind: 'range', formula: 'lineTotal', assume: 'lineSmall' }, { limits: { maxNodes: 0 } }))
 			.toEqual({ status: 'proved', method: 'interval' })
 		const narrow = valid({ nouns, formulas: { bounded: { type: { type: 'integer', max: '35' }, expression: { op: 'sum', list: 'lines', of: field('amount') } } } })
 		expect(proveExpression(narrow, { kind: 'range', formula: 'bounded' }, { limits: { maxNodes: 0 } }))
@@ -528,7 +528,7 @@ describe('proveExpression: not completed', () => {
 
 	it('counts the nodes of the translated claim exactly against maxSize', () => {
 		const sizeLimited = (maxSize: number) => {
-			const result = proveExpression(handle, 'priceSmall', { limits: { maxSize } })
+			const result = proveExpression(handle(), 'priceSmall', { limits: { maxSize } })
 			return result.status === 'incomplete' && result.diagnostics[0]!.message === `The proof needs a formula with more than ${maxSize} nodes`
 		}
 		const smallest = Array.from({ length: 50 }, (_, index) => index)
@@ -536,12 +536,12 @@ describe('proveExpression: not completed', () => {
 		// priceSmall 是 price < 100：否定是一個不等式，沒有別的限制，一共 1 個節點。
 		expect(smallest)
 			.toBe(1)
-		expect(proveExpression(handle, 'priceSmall', { limits: { maxSize: 1 } }))
+		expect(proveExpression(handle(), 'priceSmall', { limits: { maxSize: 1 } }))
 			.toEqual({ status: 'counterexample', method: 'linear', inputs: { price: '100' } })
 	})
 
 	it('reports handles, claims and limits that it cannot use', () => {
-		const invalid = (claim: unknown) => proveExpression(handle, claim as never)
+		const invalid = (claim: unknown) => proveExpression(handle(), claim as never)
 		const unknown = (path: (string | number)[], message: string) => ({ status: 'incomplete', reason: 'invalid', diagnostics: [{ code: 'QUERY_INVALID', severity: 'error', path, message }] })
 		expect(proveExpression({ definition: { nouns } } as never, 'costBounded'))
 			.toEqual({ status: 'incomplete', reason: 'invalid', diagnostics: [{ code: 'DEFINITION_NOT_VALIDATED', severity: 'error', path: [], message: 'Proof requires a validated definition' }] })
@@ -584,7 +584,7 @@ describe('proveExpression: not completed', () => {
 			.toEqual(unknown([], 'Unknown claim kind undefined'))
 		for (const key of Object.keys(DEFAULT_EXPRESSION_PROOF_LIMITS)) {
 			for (const value of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '5']) {
-				expect(() => proveExpression(handle, 'costBounded', { limits: { [key]: value } }))
+				expect(() => proveExpression(handle(), 'costBounded', { limits: { [key]: value } }))
 					.toThrow(new RangeError(`Invalid expression proof limit: ${key}.`))
 			}
 		}
