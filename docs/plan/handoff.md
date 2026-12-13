@@ -33,7 +33,8 @@
 | W-03f | 完成 | #138 | D379–D382 |
 | W-03g1 | 完成 | #139 | D383–D386 |
 | W-03h1 | 完成 | #143、#146 | D387–D394 |
-| W-03b2 → W-03b3 → W-03g2 → W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j | 待開始 | | |
+| W-03b2 | 完成 | #147 | D395 |
+| W-03b3 → W-03g2 → W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j | 待開始 | | |
 
 W-03g1（2026-12-12 merge）做了：
 
@@ -56,6 +57,23 @@ W-03h1（2026-12-13 merge）做了：
 
 W-03h1 沒做、留給後面的項目：tag 當來源（D390，第 6 階段）；Lifecycle 的內容（`lifecycles[]`）、Lifecycle 自己的診斷、定義沿依賴遞移展開和它們的 pin（W-03h3）；Decision 的種類和豁免（W-03h2）；「覆蓋缺口是否擋 G2」的 Workspace 設定還不存在，照預設不擋；從長期分支匯出 Gherkin（11 §2 提到「等交接需要讀 Git 物件時一起做」）不在 W-03h1 的驗收裡，沒有做。
 
+W-03b2（2026-12-13 merge）做了：
+
+- `bedrock/expression` 的 `proveExpression(handle, claim, { limits? })`：主張有 `always`、`never`、`range`、`defined` 四種，都用名稱指到定義裡的公式或 Predicate，可以加 `assume`；結果是 `proved`、`counterexample`（附一組輸入，回傳前用 `evaluateExpression` 重算過）或 `incomplete`（附 `reason` 和用到的 `method`）。另外公開 `analyzeExpressionRanges(handle)`，回傳區間分析算出的每個公式、Predicate 的範圍。
+- 兩種方法依序嘗試：區間分析（sound，只能證明）；線性整數算術（值換成格點上的整數，simplex 加分支定界，求主張的否定有沒有解）。list 有 `maxItems` 時展開成每一筆各一組變數；兩個隨輸入改變的值相乘、除以隨輸入改變的值、沒有 `maxItems` 的 list 回報沒有完成（`nonlinear`、`unbounded-list`）。不隨輸入改變的 `min`、`max` 直接算出來，外面的乘除才留在片段裡。
+- 有理數和線性整數的求解放在內部的 core（`packages/bedrock/src/core`），不從公開 subpath export。
+- 「求值不出錯」（`defined`）的證明只涵蓋除以 0 和超出宣告的範圍，位數上限不算（D395）；一次求值的工作量和 list 的筆數照同樣的道理不算（11 §6〔推得：D395〕）。
+- 測試：小值域上和暴力列舉比對、沒有界的名詞用小視窗比對、反例一律重算；expression 的 mutation 分數（不算 timeout）93.66%（5,413 個 mutant，本機跑 66 分鐘），門檻 90%；`linear.ts` 單檔 89.98%，存活的大多是等價的 mutant。
+
+W-03b2 自己定的實作細節（RFC 說是實作細節的部分，之後可以調）：
+
+- `always`、`never`、`range` 只看求值成功的輸入；`assume` 對所有輸入都不成立時主張成立。
+- `defined` 把除以 0 和引用的公式超出範圍合在一起，反例是哪一種要用 `evaluateExpression` 重算那組輸入才知道。
+- 新的 diagnostic code `PROOF_LIMIT`（上限用完、反例重算不成立；片段外沿用原有的 `PROOF_UNSUPPORTED`）和 `reason` 的五個值（11 §6：診斷碼的名稱是實作細節）。
+- 上限：搜尋節點 10,000、拆情況 1,024 來自 W-03 設計第三版 §3.11；運算量 2,000,000、變數 2,000、限制式節點 100,000 是 W-03b2 定的，數值都是暫定的。
+
+W-03b2 沒做、留給後面的項目：直接寫在性質裡的 Predicate（D361 的 `assume`、`holds`）當主張、每個 if 分支走不走得到的證明（W-03b3，目前主張只能用名稱指到定義裡已有的公式或 Predicate）；證明結果接到 specdesk 的證據層級和標示（W-03g2，D395 的「標示寫明涵蓋什麼」在那裡做）。
+
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
 這些是 review 時發現、判斷不擋 merge、留到之後處理的事。處理前照 AGENTS.md 確認 RFC 有沒有依據。
@@ -68,6 +86,8 @@ W-03h1 沒做、留給後面的項目：tag 當來源（D390，第 6 階段）�
 - **交接查變更集狀態是一個一個查**（W-03h1）：`src/server/projects/handoff.ts` 的 `threadsOf` 對每個不同的變更集各查一次，沒有批次查詢。結果正確，只是多幾次查詢。
 - **交接少了三種伺服器層的測試**（W-03h1）：合併變更集的預覽算來源分支上已經 merge 的變更集（18 §2〔推得：D394〕，只讀過程式確認）；`handoff.source_unavailable`；「放棄時 merge 結果不明、後來確認已經 merge」（D219）和查不到紀錄的變更集只在平台層用給定的狀態測。
 - **測試直接讀 bedrock 內部**（W-03e）：`tests/decision-tables-size.test.ts` 用動態 import 讀 `packages/bedrock/src/decision/table-define.ts` 的 `compileTable`，因為它沒有從公開 subpath export。只在測試裡，`src/` 沒有引用 bedrock 內部。
+- **證明的拆情況上限會在小定義上用完**（W-03b2）：情況是照公式的結構拆的，和輸入有幾組無關。隨機產生的小定義上量過 11,961 個主張：上限 1,024 時 13 個用完，4,096 時 8 個，16,384 時 2 個（最慢的一個約 1 秒）。調高換到的不多，所以維持設計第三版的 1,024；用完時回報 `incomplete`（`budget`），不會證錯。
+- **帶 `where` 的 `sum` 展開後證得慢**（W-03b2）：量過的一個主張，list 20 筆時約 0.4 秒證得出，30 筆以上用完上限（約 0.7 到 0.9 秒）；欄位沒有界、又有好幾個帶 `where` 的 `sum` 時，2 筆就會用完拆情況的上限。試過把 `where` 換成 0/1 變數的線性寫法，20 筆反而從證得出變成用完上限，所以沒有採用；瓶頸在 simplex 的運算量。
 - issue #108：高負載時的逾時和計時斷言不穩定（見 §5.4）。
 - issue #25：研究提案，沒有排進計畫。
 
@@ -75,8 +95,8 @@ W-03h1 沒做、留給後面的項目：tag 當來源（D390，第 6 階段）�
 
 ### 2.1 順序
 
-1. W-03b2（證明層：區間分析、線性整數算術、有上限的展開），在 `packages/bedrock`，不提 SpecDesk（D344）。
-2. 照 D364 的順序：W-03b2 → W-03b3 → W-03g2 → W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j。每一項的驗收條件寫在 phase-1.md「W-03：結構化內文」的表。
+1. W-03b3（PBT 和 expression 轉正：產生器、自動性質、縮小、撰寫的性質、expression 的 mutant），在 `packages/bedrock`，不提 SpecDesk（D344）。
+2. 照 D364 的順序：W-03b3 → W-03g2 → W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j。每一項的驗收條件寫在 phase-1.md「W-03：結構化內文」的表。
 3. W-05（guard 抽象，D396）：先設計，把真正的選擇問過 owner、記進 decisions.md 之後才實作；phase-1.md 的 W-05 一節列了已經知道要問的題目和做法的起點。
 4. S-01（spike，產出是研究報告，不是實作；結論要 owner 確認）。guard 抽象已經移到 W-05，S-01 的第 (1) 項只剩有限資料變數。
 5. W-03、W-05 和 S-01 都完成後，等 owner 決定恢復第 1 階段剩下的項目。
