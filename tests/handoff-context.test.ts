@@ -384,7 +384,7 @@ describe('pinned and staleness (W-03h1 acceptance 1 to 3; 18 §2.1, D281, D357)'
 	})
 })
 
-describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D388, D391 to D393)', () => {
+describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D388, D391 to D394)', () => {
 	it('blocks on a contradictory unique table in scope, and not on one outside it', async () => {
 		const workspace = await doorWorkspace()
 		const { ids } = workspace
@@ -595,10 +595,13 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 			thread('t10', { node: ids.r1! }, { kind: 'impact' }),
 			thread('t11', { node: ids.c3! }),
 			thread('t12', { node: ids.door! }),
-			// 別的變更集的看它的結果（D391）：已經 merge 的照長期分支上的算；被放棄的、查不到狀態的不算。
-			thread('t14', { node: ids.r3! }, { changeSetId: 'cs-merged', changeSetState: 'merged' }),
+			// 別的變更集的看它的結果（D391）：已經 merge、來源包含那次 merge 的照長期分支上的算；被放棄的、查不到狀態的不算。
+			thread('t14', { node: ids.r3! }, { changeSetId: 'cs-merged', changeSetState: 'merged', mergeInSource: true }),
 			thread('t15', { node: ids.r1! }, { changeSetId: 'cs-gone', changeSetState: 'abandoned' }),
 			thread('t16', { node: ids.r1! }, { changeSetId: 'cs-unknown' }),
+			// merge 進別條長期分支、來源還沒有那次 merge 的不算（D394）；沒說包不包含的也當成沒有。
+			thread('t17', { node: ids.r1! }, { changeSetId: 'cs-elsewhere', changeSetState: 'merged', mergeInSource: false }),
+			thread('t18', { node: ids.r1! }, { changeSetId: 'cs-unsure', changeSetState: 'merged' }),
 		]
 		const asked: (readonly string[])[] = []
 		const built = await context(workspace, ids.f!, { threads, asked })
@@ -624,18 +627,20 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 		expect(preview.unresolved.openThreads.find(item => item.ref === 't13')!.changeSetId).toBe('cs-1')
 	})
 
-	it('lists the Decisions recorded on threads anchored in scope: on long-lived branch content, from merged change sets, and the source change set\'s own (18 §2, D76, D391)', async () => {
+	it('lists the Decisions recorded on threads anchored in scope: on long-lived branch content, from merged change sets the source contains, and the source change set\'s own (18 §2, D76, D391, D394)', async () => {
 		const workspace = await doorWorkspace()
 		const { ids } = workspace
 		const threads = [
 			thread('t1', { node: ids.r1! }, { state: 'resolved', decision: { text: '鎖上後一律要先解鎖。', recordedAt: '2026-12-01T00:00:00.000Z' } }),
-			thread('t2', { node: ids.r2! }, { state: 'resolved', changeSetId: 'cs-old', changeSetState: 'merged', decision: { text: '訪客不開放。', recordedAt: '2026-12-02T00:00:00.000Z' } }),
+			thread('t2', { node: ids.r2! }, { state: 'resolved', changeSetId: 'cs-old', changeSetState: 'merged', mergeInSource: true, decision: { text: '訪客不開放。', recordedAt: '2026-12-02T00:00:00.000Z' } }),
 			// 標記刪除的 Decision（內容是空的）和範圍外的不列。
 			thread('t3', { node: ids.r3! }, { state: 'resolved', decision: { text: '', recordedAt: '2026-12-03T00:00:00.000Z' } }),
 			thread('t4', { node: ids.c3! }, { state: 'resolved', decision: { text: '範圍外。', recordedAt: '2026-12-04T00:00:00.000Z' } }),
 			// 被放棄的、別的還開著的變更集裡記的 Decision 談的內容不在長期分支上，不列（D391）。
 			thread('t5', { node: ids.r2! }, { state: 'resolved', changeSetId: 'cs-gone', changeSetState: 'abandoned', decision: { text: '訪客改成白天開放。', recordedAt: '2026-12-05T00:00:00.000Z' } }),
 			thread('t6', { node: ids.r2! }, { state: 'resolved', changeSetId: 'cs-1', changeSetState: 'open', decision: { text: '訪客要先登記。', recordedAt: '2026-12-06T00:00:00.000Z' } }),
+			// merge 進別條長期分支、來源還沒有那次 merge 的變更集記的 Decision 也不列（D394）。
+			thread('t7', { node: ids.r2! }, { state: 'resolved', changeSetId: 'cs-elsewhere', changeSetState: 'merged', mergeInSource: false, decision: { text: '訪客只開放大廳。', recordedAt: '2026-12-07T00:00:00.000Z' } }),
 		]
 		const listed = [
 			{ ref: 't1', anchor: { node: ids.r1 }, text: '鎖上後一律要先解鎖。', recordedAt: '2026-12-01T00:00:00.000Z', changeSetId: null },

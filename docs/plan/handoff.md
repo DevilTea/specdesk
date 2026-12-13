@@ -31,7 +31,7 @@
 | W-03e | 完成 | #137 | D377、D378 |
 | W-03f | 完成 | #138 | D379–D382 |
 | W-03g1 | 完成 | #139 | D383–D386 |
-| W-03h1 | 完成 | #143 | D387–D393 |
+| W-03h1 | 完成 | #143、#146 | D387–D394 |
 | W-03b2 → W-03b3 → W-03g2 → W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j | 待開始 | | |
 
 W-03g1（2026-12-12 merge）做了：
@@ -50,7 +50,7 @@ W-03h1（2026-12-13 merge）做了：
 - Implementation Context（18 §2）：來源是長期分支，或開啟中的變更集當預覽（標明「未核准」）；範圍是 Feature、Rule、Scenario 或 Lifecycle。展開照 D336、D389；`constrains` 加進來的 Rule 所屬的 Feature 只列參照。
 - `pinned`：每個節點、每一列例子（D357）、動機 Story 和列出的範例資料各一筆 digest；`contextId` 是來源、範圍、節點清單和 digest 的雜湊。帶著之前的 `contextId` 再讀，內容或節點清單不同時標成過期，給之前的 `gitCommit` 時列出差別（D281）。
 - `readiness`：已知矛盾（unique 和 deny-overrides 下的矛盾，D392；決策表本身的 guard，D388）、失效的關聯、merge 本來就會擋的其他驗證錯誤（`validationError`，D393）、開著的阻擋性留言串進 `blocking`；未完成、檢查沒有完成、沒有依據的 Rule 進 `advisory`。`computeCoverage().findings` 的「範圍是空的未完成」和邊界資訊已經併進來。
-- 留言串和 Decision：算開在長期分支內容上的、已經 merge 的變更集的，以及來源變更集自己的；被放棄的、別的還開著的不算（D387、D391）。
+- 留言串和 Decision：算開在長期分支內容上的、已經 merge 而且來源包含那次 merge 的變更集的（D394），以及來源變更集自己的；被放棄的、別的還開著的不算（D387、D391）。
 - 介面：`GET /api/projects/:slug/handoff`、`GET /api/projects/:slug/handoff/node?uri=…`，MCP 的 `get_implementation_context`（分頁）。設定中、未初始化的專案拒絕讀取（29 §8）。
 
 W-03h1 沒做、留給後面的項目：tag 當來源（D390，第 6 階段）；Lifecycle 的內容（`lifecycles[]`）、Lifecycle 自己的診斷、定義沿依賴遞移展開和它們的 pin（W-03h3）；Decision 的種類和豁免（W-03h2）；「覆蓋缺口是否擋 G2」的 Workspace 設定還不存在，照預設不擋；從長期分支匯出 Gherkin（11 §2 提到「等交接需要讀 Git 物件時一起做」）不在 W-03h1 的驗收裡，沒有做。
@@ -65,8 +65,7 @@ W-03h1 沒做、留給後面的項目：tag 當來源（D390，第 6 階段）�
 - **validate 沒有增量檢查**：每次 validate 都重新編譯和分析每條 Rule 的閉包、每張決策表、每個例子表。D345 的工程改進（增量檢查、跨變更集快取）照計畫「實作時一起考慮」，目前是線性成本，還沒做。
 - **一致性檢查的預算單位**（W-03f）：一次 validate 共用一份求值預算（預設 200,000），單位是「一次求值或一次 match」，不是 bedrock 內部的工作量；數值是實作細節。
 - **交接查變更集狀態是一個一個查**（W-03h1）：`src/server/projects/handoff.ts` 的 `threadsOf` 對每個不同的變更集各查一次，沒有批次查詢。結果正確，只是多幾次查詢。
-- **交接少了兩種伺服器層的測試**（W-03h1）：`handoff.source_unavailable`；「放棄時 merge 結果不明、後來確認已經 merge」（D219）和查不到紀錄的變更集只在平台層用給定的狀態測。
-- **`reviews.ts` 的 `branchVersion` 沒有檢查分支名稱**（W-03h1 的 review 發現，既有的問題）：和交接修掉的問題一樣，`release/1~1` 這種寫法符合長期分支的樣式，讀到的卻是另一個 commit。
+- **交接少了三種伺服器層的測試**（W-03h1）：合併變更集的預覽算來源分支上已經 merge 的變更集（18 §2〔推得：D394〕，只讀過程式確認）；`handoff.source_unavailable`；「放棄時 merge 結果不明、後來確認已經 merge」（D219）和查不到紀錄的變更集只在平台層用給定的狀態測。
 - **測試直接讀 bedrock 內部**（W-03e）：`tests/decision-tables-size.test.ts` 用動態 import 讀 `packages/bedrock/src/decision/table-define.ts` 的 `compileTable`，因為它沒有從公開 subpath export。只在測試裡，`src/` 沒有引用 bedrock 內部。
 - issue #108：高負載時的逾時和計時斷言不穩定（見 §5.4）。
 - issue #25：研究提案，沒有排進計畫。
@@ -98,7 +97,6 @@ W-03h1 沒做、留給後面的項目：tag 當來源（D390，第 6 階段）�
 
 ## 3. 等 owner 決定的事
 
-- **別的變更集 merge 進另一條長期分支時算不算進交接**（W-03h1 第二輪 review 提出，2026-12-13 已經問 owner，還沒定案；`domains/18-handoff.md` §2 標成〔待討論〕）：變更集 A merge 進 dev、main 還沒有 A 的內容時，main 的交接要不要列 A 的 Decision 和留言串。D391 的例子只講到 merge 進 main；目前不分 merge 進哪一條都算。變更集的紀錄有 `merged_commit`，可以改成「來源的 commit 包含那次 merge 才算」。
 - **RFC 裡的〔待討論〕**（`node docs/rfc/tools/check.mjs` 會列出）：`cross-cutting/26-packaging-migration.md` §7（Expression、Predicate、Operation Contract 的研究）和「Operation Contract 放在哪一層」；`domains/16-api-contract.md` §1「產生的部分不存檔」裡引用名詞的寫法（這一條本身是〔共識：D333〕，只有引用名詞的寫法在第 4 階段決定）。這些都不在 W-03 的範圍裡。
 - **S-01 的結論**：spike 做完後，D263、D243、D313 要不要修訂、要不要納入實作，由 owner 決定。
 - **第 1 階段恢復的時機**：W-03 和 S-01 完成後由 owner 決定。
@@ -106,7 +104,7 @@ W-03h1 沒做、留給後面的項目：tag 當來源（D390，第 6 階段）�
 - **沒有 base 時 `get_impact(refs=[Scenario])`**（同上，未定案）：給 Rule 時會把它的定義全部當成改了（最壞情況），給 Scenario 時不把它共用的部分當成改了，所以不列出任何列。RFC 沒寫這種情況；目前的行為可以接受，但兩者不對稱。
 - 先前 session 的 owner 授權（見 §4.1）：2026-12-12 owner 在對話中說新環境一樣由它評估 commit、PR、merge 的時機；RFC 的決定和範圍變更仍然要 owner。「RFC 和計畫的狀態更新直接 push 到 main」沒有另外確認，新環境目前一律走 PR。commit 的作者照 owner 2026-12-13 說的掛 owner 的名字，協作的 AI 列在 `Co-Authored-By`。
 
-對話裡談過、但沒有寫進 `decisions.md` 的內容一律不算定案。目前沒有已談妥卻沒記錄的決定：W-03 期間 owner 選定的每一題都已經記成 D 編號（最新到 D393）。
+對話裡談過、但沒有寫進 `decisions.md` 的內容一律不算定案。目前沒有已談妥卻沒記錄的決定：W-03 期間 owner 選定的每一題都已經記成 D 編號（最新到 D394）。
 
 ## 4. 工作習慣和做法
 
