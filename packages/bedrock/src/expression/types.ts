@@ -124,6 +124,7 @@ export type ExpressionDiagnosticCode
 		| 'EVALUATION_LIMIT'
 		| 'QUERY_INVALID'
 		| 'PROOF_UNSUPPORTED'
+		| 'PROOF_LIMIT'
 
 /**
  * `error`：寫入或求值的錯誤；`incomplete`：上限用完或不支援的證明，不代表違規。和 lifecycle 一樣用 severity 表示未完成

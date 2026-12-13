@@ -2,7 +2,8 @@ import type { ExpressionDefinition, ExpressionNode } from './types'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { defineExpression, getExpressionDependencies } from './definition'
-import { evaluateExpression, proveExpression } from './evaluation'
+import { evaluateExpression } from './evaluation'
+import { proveExpression } from './proof'
 import { DEFAULT_EXPRESSION_LIMITS } from './shape'
 
 const money = (value: string): ExpressionNode => ({ literal: { type: 'money', currency: 'TWD', value } })
@@ -421,13 +422,17 @@ describe('evaluateExpression', () => {
 })
 
 describe('proveExpression', () => {
-	it('never claims a proof: it reports the check as incomplete', () => {
+	it('proves what the ranges decide and reports the product of two inputs as outside the fragment', () => {
 		const handle = valid(order)
+		// discounted 是 max(0, …)，一定不小於 0。
+		expect(proveExpression(handle, { kind: 'range', formula: 'discounted' }))
+			.toEqual({ status: 'proved', method: 'interval' })
+		// subtotal 是單價乘數量的總和，兩邊都是輸入：不在線性片段裡，不當成證明也不當成反例。
 		expect(proveExpression(handle, 'paymentValid'))
-			.toEqual({ status: 'incomplete', diagnostics: [{ code: 'PROOF_UNSUPPORTED', severity: 'incomplete', path: ['predicates', 'paymentValid'], message: 'bedrock/expression has no solver; the property was not proven' }] })
+			.toEqual({ status: 'incomplete', reason: 'nonlinear', method: 'linear', diagnostics: [{ code: 'PROOF_UNSUPPORTED', severity: 'incomplete', path: ['formulas', 'subtotal', 'expression', 'of'], message: 'Multiplying two operands that both depend on inputs is outside the linear fragment' }] })
 		expect(proveExpression(handle, 'nope'))
-			.toMatchObject({ status: 'incomplete', diagnostics: [{ code: 'QUERY_INVALID' }] })
+			.toMatchObject({ status: 'incomplete', reason: 'invalid', diagnostics: [{ code: 'QUERY_INVALID' }] })
 		expect(proveExpression({ definition: order } as never, 'paymentValid'))
-			.toMatchObject({ status: 'incomplete', diagnostics: [{ code: 'DEFINITION_NOT_VALIDATED' }] })
+			.toMatchObject({ status: 'incomplete', reason: 'invalid', diagnostics: [{ code: 'DEFINITION_NOT_VALIDATED' }] })
 	})
 })

@@ -1,5 +1,5 @@
-import type { ExpressionDefinition, ExpressionEvaluationResult, ValidatedExpressionDefinition } from 'bedrock/expression'
-import { defineExpression, evaluateExpression, getExpressionDependencies, proveExpression } from 'bedrock/expression'
+import type { ExpressionClaim, ExpressionDefinition, ExpressionEvaluationResult, ExpressionProofResult, ExpressionRangesResult, ValidatedExpressionDefinition } from 'bedrock/expression'
+import { analyzeExpressionRanges, defineExpression, evaluateExpression, getExpressionDependencies, proveExpression } from 'bedrock/expression'
 
 const definition = {
 	nouns: { price: { type: { type: 'money', currency: 'TWD', scale: 0 } } },
@@ -14,6 +14,18 @@ if (checked.valid) {
 	void result
 	void getExpressionDependencies(handle)
 	void proveExpression(handle, 'doubled')
+	const claim: ExpressionClaim = { kind: 'range', formula: 'doubled', assume: 'positive' }
+	const proof: ExpressionProofResult = proveExpression(handle, claim, { limits: { maxNodes: 100 } })
+	if (proof.status === 'counterexample')
+		void proof.inputs
+	if (proof.status === 'incomplete')
+		void proof.reason
+	const ranges: ExpressionRangesResult = analyzeExpressionRanges(handle)
+	void ranges
+	// @ts-expect-error Unknown claim kinds are rejected by the types.
+	void proveExpression(handle, { kind: 'sometimes', predicate: 'positive' })
+	// @ts-expect-error A range claim names a formula.
+	void proveExpression(handle, { kind: 'range', predicate: 'positive' })
 }
 // @ts-expect-error Raw definitions must not be evaluated.
 evaluateExpression(definition, {})
