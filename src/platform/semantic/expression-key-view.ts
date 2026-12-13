@@ -3,7 +3,7 @@ import { formatExpressionUnit, normalizeExpressionUnit, type ExpressionUnit } fr
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, jsonValueNestingExceeds, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
 import { formulaScalarType } from './expression-compile'
-import { expressionTooDeep, MAX_EXPRESSION_JSON_DEPTH, ruleDefinitions, walkNode, walkPredicate, type DefinitionKind, type ExpressionReference, type StoredFormula } from './expression-format'
+import { expressionTooDeep, MAX_EXPRESSION_JSON_DEPTH, PROPERTY_INVALID, ruleDefinitions, ruleProperties, walkNode, walkPredicate, type DefinitionKind, type ExpressionReference, type StoredFormula } from './expression-format'
 import type { ExpressionWorld } from './expression-world'
 import { nameMatch } from './names'
 import { asciiLower, nounTypeFromKeyView, nounTypeKeyView, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
@@ -14,9 +14,15 @@ import { asciiLower, nounTypeFromKeyView, nounTypeKeyView, type StoredListType, 
  * ```text
  * expression: {
  *   formulas?:   { <key>: { id?, title?, type: <型別的 key 檢視> | { noun: <名稱> }, expression: <運算式> } },
- *   predicates?: { <key>: { id?, title?, predicate: <Predicate> } }
+ *   predicates?: { <key>: { id?, title?, predicate: <Predicate> } },
+ *   properties?: { <key>: { id?, title?, assume?: <Predicate>, followUp?: { <名詞的名稱>: <運算式> | { op: "map", set: { <欄位的 key>: <運算式> } } }, holds: <Predicate> } }
  * }
  * ```
+ *
+ * - **性質**（W-03g2，D361）：以 `key` 為 key；`assume`、`followUp`、`holds` 裡的引用和 enum 字面值照下面公式、Predicate 的寫法，`holds` 裡的
+ *   引用可以加 `run: "followUp"`。`followUp` 的 key 寫名詞的名稱，`map` 的 `set` 的 key 寫那個 list 名詞的欄位的 `key`（都可以直接寫 ID）；
+ *   `set` 裡的 `{ field }` 讀的是同一個 list 名詞的欄位。性質不在名稱空間裡，`key` 只在這條 Rule 的性質之間唯一；`id` 沒寫時沿用這條 Rule
+ *   裡同 `key` 的既有性質的 ID（ASCII 小寫比對），找不到時工具配發；性質的 ID 只和同一條 Rule 的元素對照（持有者範圍）。
  *
  * - **引用寫名稱**：`{ noun }`、`{ formula }`、`{ predicate }`、`sum` 的 `list`、公式型別的 `{ noun }` 寫定義的 `key`（比對不分大小寫，只看
  *   沒有刪除的定義，D341），`{ field }` 寫欄位的 `key`（在那個 `sum` 的 list 名詞裡找，不分大小寫，D374），enum 字面值的 `value` 寫傳輸值。
@@ -45,6 +51,19 @@ export type ExpressionConversion = Readonly<{ rule: string; expression?: JsonObj
 export type TakenIds = (id: string) => string | undefined
 
 type Assigned = { kind: DefinitionKind; id: string; key: string; rule: string; at: string; value: Record<string, unknown> }
+
+/** 這一批的一個性質：配發的 ID、寫的 `key`、位置和內容。 */
+type AssignedProperty = { id: string; key: string; at: string; value: Record<string, unknown> }
+
+/** 一個引用（`{ noun }` 這類只有一個 key 的物件，性質的 `holds` 裡可以多一個 `run`）是不是只有引用本身的欄位。 */
+function referenceOnly(value: Record<string, unknown>): boolean {
+	return Object.keys(value).length === (Object.hasOwn(value, 'run') ? 2 : 1)
+}
+
+/** 引用上的 `run`（照原樣留著，能不能寫由 bedrock 的形狀檢查決定）。 */
+function runOf(value: Record<string, unknown>): Record<string, unknown> {
+	return Object.hasOwn(value, 'run') ? { run: value.run } : {}
+}
 
 type EnumValue = Readonly<{ id: string; value: string }>
 
@@ -167,6 +186,7 @@ function worldLookup(world: ExpressionWorld): TypeLookup {
 export function convertExpressions(pending: readonly PendingExpression[], world: ExpressionWorld, newId: () => string, taken: TakenIds = () => undefined): readonly ExpressionConversion[] {
 	// 第一輪：每條 Rule 的定義配發 ID，登記這一批的名稱。
 	const assigned = new Map<string, Assigned[]>()
+	const assignedProperties = new Map<string, AssignedProperty[]>()
 	const batchNames = new Map<string, Assigned[]>()
 	const issuesOf = new Map<string, Diagnostic[]>()
 	const takenInBatch = new Map<string, string>()
@@ -175,8 +195,29 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 		issuesOf.set(item.rule, issues)
 		const list: Assigned[] = []
 		assigned.set(item.rule, list)
+		const propertyList: AssignedProperty[] = []
+		assignedProperties.set(item.rule, propertyList)
 		if (!isRecord(item.input)) continue
 		const existing = ruleDefinitions(item.existing)
+		// 性質（W-03g2，D361）：不在名稱空間裡，ID 是持有者範圍（只和同一條 Rule 的元素對照，由內容檢查做）。
+		if (isRecord(item.input.properties)) {
+			const before = ruleProperties(item.existing)
+			for (const [key, value] of Object.entries(item.input.properties)) {
+				const at = jsonPointer(jsonPointer(item.path, 'properties'), key)
+				if (!isRecord(value)) {
+					propertyList.push({ id: newId(), key, at, value: {} })
+					continue
+				}
+				let id: string
+				if (value.id === undefined) id = before.find(element => asciiLower(element.key) === asciiLower(key) && !propertyList.some(other => other.id === element.id))?.id ?? newId()
+				else if (typeof value.id === 'string' && isUuidV7(value.id)) id = value.id
+				else {
+					issues.push({ code: PROPERTY_INVALID, path: jsonPointer(at, 'id'), message: `${JSON.stringify(value.id)} is not an element ID: element IDs are lowercase UUIDv7 (D57); leave id out to have the tool assign one (D134).` })
+					id = newId()
+				}
+				propertyList.push({ id, key, at, value })
+			}
+		}
 		for (const [section, kind] of SECTIONS) {
 			const map = item.input[section]
 			if (!isRecord(map)) continue
@@ -269,16 +310,27 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 	return pending.map((item): ExpressionConversion => {
 		const issues = issuesOf.get(item.rule)!
 		const list = assigned.get(item.rule)!
-		const keyOfId = new Map(list.map(entry => [entry.id, entry.key]))
+		const propertyList = assignedProperties.get(item.rule)!
+		const keyOfId = new Map([...list, ...propertyList].map(entry => [entry.id, entry.key]))
+		// 性質的 `followUp`：存放的 key 是名詞和欄位的 ID，診斷的位置換回寫的名稱。
+		const followUpNames = new Map<string, Map<string, Readonly<{ name: string; fields: Map<string, string> }>>>()
 		const keyPath = (pointer: string): string => {
 			const prefix = `${item.path}/`
 			if (!pointer.startsWith(prefix)) return pointer
 			const segments = pointer.slice(prefix.length).split('/')
-			if (segments.length >= 2 && keyOfId.has(segments[1]!)) segments[1] = jsonPointer('', keyOfId.get(segments[1]!)!).slice(1)
+			const written = (name: string): string => jsonPointer('', name).slice(1)
+			if (segments[0] === 'properties' && segments[2] === 'followUp' && segments.length >= 4) {
+				const noun = followUpNames.get(segments[1]!)?.get(segments[3]!)
+				if (noun) {
+					if (segments[4] === 'set' && segments.length >= 6 && noun.fields.has(segments[5]!)) segments[5] = written(noun.fields.get(segments[5]!)!)
+					segments[3] = written(noun.name)
+				}
+			}
+			if (segments.length >= 2 && keyOfId.has(segments[1]!)) segments[1] = written(keyOfId.get(segments[1]!)!)
 			return `${prefix}${segments.join('/')}`
 		}
 		if (!isRecord(item.input)) return { rule: item.rule, issues, keyPath, ...(item.input === undefined ? {} : { expression: item.input as JsonObject }) }
-		// 不認得的欄位（包括 `properties`）照原樣留著，由內容檢查報。
+		// 不認得的欄位照原樣留著，由內容檢查報。
 		const resolve = (kinds: readonly string[], name: string, at: string, what: string): string | undefined => {
 			if (isUuidV7(name)) return name
 			const local = list.filter(entry => nameMatch(entry.key) === nameMatch(name))
@@ -300,6 +352,74 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 				return undefined
 			}
 			return candidates[0]!.id
+		}
+		const node = (value: unknown, at: string, sumList?: string): unknown => {
+			if (!isRecord(value)) return value
+			if (Object.hasOwn(value, 'literal') && isRecord(value.literal)) {
+				const literal: Record<string, unknown> = { ...value.literal }
+				if (Object.hasOwn(literal, 'unit')) {
+					const parsed = normalizeExpressionUnit(literal.unit)
+					if (!parsed.ok) issues.push({ code: 'semantic.expression_invalid', path: `${at}/literal/unit`, message: `${parsed.message}. unit is an object such as { "kg": -1 } or text such as "1/kg" (11 §2, D367).` })
+					else if (parsed.unit === undefined) delete literal.unit
+					else literal.unit = parsed.unit
+				}
+				return { ...value, literal }
+			}
+			if (referenceOnly(value)) {
+				for (const kind of ['noun', 'formula'] as const) {
+					if (typeof value[kind] !== 'string') continue
+					return { [kind]: resolve([kind], value[kind] as string, `${at}/${kind}`, `The ${kind} reference`) ?? value[kind], ...runOf(value) }
+				}
+				if (typeof value.field === 'string') {
+					if (isUuidV7(value.field)) return value
+					const noun = sumList === undefined ? undefined : world.noun(sumList)
+					const field = noun?.type?.type === 'list' ? (noun.type as StoredListType).fields.find(candidate => asciiLower(candidate.key) === asciiLower(value.field as string)) : undefined
+					if (!field) {
+						issues.push({ code: 'semantic.expression_ref_unresolved', path: `${at}/field`, message: `The field ${JSON.stringify(value.field)} is not a field of the list ${sumList === undefined ? '(unknown)' : sumList} this sum reads (D358).` })
+						return value
+					}
+					return { field: field.id, ...runOf(value) }
+				}
+			}
+			const copy: Record<string, unknown> = { ...value }
+			if (value.op === 'sum') {
+				const target = typeof value.list === 'string' ? resolve(['noun'], value.list, `${at}/list`, 'The list') : undefined
+				if (target) copy.list = target
+				if (Object.hasOwn(value, 'of')) copy.of = node(value.of, `${at}/of`, target)
+				if (Object.hasOwn(value, 'where')) copy.where = predicate(value.where, `${at}/where`, target)
+				return copy
+			}
+			if (value.op === 'if') {
+				if (Object.hasOwn(value, 'condition')) copy.condition = predicate(value.condition, `${at}/condition`, sumList)
+				for (const branch of ['then', 'else']) if (Object.hasOwn(value, branch)) copy[branch] = node(value[branch], `${at}/${branch}`, sumList)
+				return copy
+			}
+			if (Object.hasOwn(value, 'arg')) copy.arg = node(value.arg, `${at}/arg`, sumList)
+			if (Array.isArray(value.args)) copy.args = value.args.map((item, index) => node(item, `${at}/args/${index}`, sumList))
+			return copy
+		}
+		const predicate = (value: unknown, at: string, sumList?: string): unknown => {
+			if (!isRecord(value)) return value
+			if (referenceOnly(value) && typeof value.predicate === 'string') return { predicate: resolve(['predicate'], value.predicate, `${at}/predicate`, 'The predicate reference') ?? value.predicate, ...runOf(value) }
+			if (!Array.isArray(value.args)) return value
+			const copy: Record<string, unknown> = { ...value }
+			if (value.op === 'all' || value.op === 'any' || value.op === 'not') copy.args = value.args.map((item, index) => predicate(item, `${at}/args/${index}`, sumList))
+			else if (value.op === 'in') copy.args = value.args.map((item, index) => index === 1 && Array.isArray(item) ? item.map((option, position) => node(option, `${at}/args/1/${position}`, sumList)) : node(item, `${at}/args/${index}`, sumList))
+			else copy.args = value.args.map((item, index) => node(item, `${at}/args/${index}`, sumList))
+			return copy
+		}
+		// enum 字面值的傳輸值：先看比較的另一邊是哪個 enum（引用已經換成 ID），看不出來時才在這個定義用到的 enum 裡找。
+		const resolveEnumLiterals = (converted: unknown, kind: DefinitionKind, bodyAt: string, declared: StoredScalarType | undefined, what: string): void => {
+			let fallback: readonly EnumValue[] | undefined
+			for (const literal of enumLiterals(converted, kind, bodyAt, declared, lookup)) {
+				const value = literal.literal.value
+				if (typeof value !== 'string' || isUuidV7(value)) continue
+				const ids = enumIdsOf(value, literal, () => fallback ??= fallbackEnumValues(converted, kind, declared, lookup))
+				if (ids.length === 1) literal.literal.value = ids[0]
+				else if (literal.expected && ids.length > 1) issues.push({ code: 'semantic.expression_ref_ambiguous', path: literal.path, message: `${JSON.stringify(value)} is a value of more than one enum it is compared with (${ids.join(', ')}); write the enum value's ID (D358).` })
+				else if (literal.expected) issues.push({ code: 'semantic.expression_ref_unresolved', path: literal.path, message: `${JSON.stringify(value)} is not a value of the enum it is compared with (${literal.expected.map(item => item.value).join(', ')}); write one of those values, or the enum value's ID (D358).` })
+				else issues.push({ code: ids.length === 0 ? 'semantic.expression_ref_unresolved' : 'semantic.expression_ref_ambiguous', path: literal.path, message: ids.length === 0 ? `${JSON.stringify(value)} is not a value of an enum this ${what} uses (its declared type, the nouns and formulas it reads); write a value of that enum, or the enum value's ID (D358).` : `${JSON.stringify(value)} is a value of more than one enum this ${what} uses (${ids.join(', ')}); write the enum value's ID (D358).` })
+			}
 		}
 		const formulas: Record<string, JsonObject> = {}
 		const predicates: Record<string, JsonObject> = {}
@@ -326,82 +446,77 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 					element.type = converted.type
 				}
 			}
-			const node = (value: unknown, at: string, sumList?: string): unknown => {
-				if (!isRecord(value)) return value
-				if (Object.hasOwn(value, 'literal') && isRecord(value.literal)) {
-					const literal: Record<string, unknown> = { ...value.literal }
-					if (Object.hasOwn(literal, 'unit')) {
-						const parsed = normalizeExpressionUnit(literal.unit)
-						if (!parsed.ok) issues.push({ code: 'semantic.expression_invalid', path: `${at}/literal/unit`, message: `${parsed.message}. unit is an object such as { "kg": -1 } or text such as "1/kg" (11 §2, D367).` })
-						else if (parsed.unit === undefined) delete literal.unit
-						else literal.unit = parsed.unit
-					}
-					return { ...value, literal }
-				}
-				if (Object.keys(value).length === 1) {
-					for (const kind of ['noun', 'formula'] as const) {
-						if (typeof value[kind] !== 'string') continue
-						return { [kind]: resolve([kind], value[kind] as string, `${at}/${kind}`, `The ${kind} reference`) ?? value[kind] }
-					}
-					if (typeof value.field === 'string') {
-						if (isUuidV7(value.field)) return value
-						const noun = sumList === undefined ? undefined : world.noun(sumList)
-						const field = noun?.type?.type === 'list' ? (noun.type as StoredListType).fields.find(candidate => asciiLower(candidate.key) === asciiLower(value.field as string)) : undefined
-						if (!field) {
-							issues.push({ code: 'semantic.expression_ref_unresolved', path: `${at}/field`, message: `The field ${JSON.stringify(value.field)} is not a field of the list ${sumList === undefined ? '(unknown)' : sumList} this sum reads (D358).` })
-							return value
-						}
-						return { field: field.id }
-					}
-				}
-				const copy: Record<string, unknown> = { ...value }
-				if (value.op === 'sum') {
-					const target = typeof value.list === 'string' ? resolve(['noun'], value.list, `${at}/list`, 'The list') : undefined
-					if (target) copy.list = target
-					if (Object.hasOwn(value, 'of')) copy.of = node(value.of, `${at}/of`, target)
-					if (Object.hasOwn(value, 'where')) copy.where = predicate(value.where, `${at}/where`, target)
-					return copy
-				}
-				if (value.op === 'if') {
-					if (Object.hasOwn(value, 'condition')) copy.condition = predicate(value.condition, `${at}/condition`, sumList)
-					for (const branch of ['then', 'else']) if (Object.hasOwn(value, branch)) copy[branch] = node(value[branch], `${at}/${branch}`, sumList)
-					return copy
-				}
-				if (Object.hasOwn(value, 'arg')) copy.arg = node(value.arg, `${at}/arg`, sumList)
-				if (Array.isArray(value.args)) copy.args = value.args.map((item, index) => node(item, `${at}/args/${index}`, sumList))
-				return copy
-			}
-			const predicate = (value: unknown, at: string, sumList?: string): unknown => {
-				if (!isRecord(value)) return value
-				if (Object.keys(value).length === 1 && typeof value.predicate === 'string') return { predicate: resolve(['predicate'], value.predicate, `${at}/predicate`, 'The predicate reference') ?? value.predicate }
-				if (!Array.isArray(value.args)) return value
-				const copy: Record<string, unknown> = { ...value }
-				if (value.op === 'all' || value.op === 'any' || value.op === 'not') copy.args = value.args.map((item, index) => predicate(item, `${at}/args/${index}`, sumList))
-				else if (value.op === 'in') copy.args = value.args.map((item, index) => index === 1 && Array.isArray(item) ? item.map((option, position) => node(option, `${at}/args/1/${position}`, sumList)) : node(item, `${at}/args/${index}`, sumList))
-				else copy.args = value.args.map((item, index) => node(item, `${at}/args/${index}`, sumList))
-				return copy
-			}
 			const bodyAt = jsonPointer(entry.at, entry.kind === 'formula' ? 'expression' : 'predicate')
 			let converted: unknown
 			if (entry.kind === 'formula' && Object.hasOwn(rest, 'expression')) converted = element.expression = node(rest.expression, bodyAt)
 			if (entry.kind === 'predicate' && Object.hasOwn(rest, 'predicate')) converted = element.predicate = predicate(rest.predicate, bodyAt)
-			// enum 字面值的傳輸值：先看比較的另一邊是哪個 enum（引用已經換成 ID），看不出來時才在這個定義用到的 enum 裡找。
-			const declared = entry.kind === 'formula' ? declaredTypes.get(entry.id) : undefined
-			let fallback: readonly EnumValue[] | undefined
-			for (const literal of enumLiterals(converted, entry.kind, bodyAt, declared, lookup)) {
-				const value = literal.literal.value
-				if (typeof value !== 'string' || isUuidV7(value)) continue
-				const ids = enumIdsOf(value, literal, () => fallback ??= fallbackEnumValues(converted, entry.kind, declared, lookup))
-				if (ids.length === 1) literal.literal.value = ids[0]
-				else if (literal.expected && ids.length > 1) issues.push({ code: 'semantic.expression_ref_ambiguous', path: literal.path, message: `${JSON.stringify(value)} is a value of more than one enum it is compared with (${ids.join(', ')}); write the enum value's ID (D358).` })
-				else if (literal.expected) issues.push({ code: 'semantic.expression_ref_unresolved', path: literal.path, message: `${JSON.stringify(value)} is not a value of the enum it is compared with (${literal.expected.map(item => item.value).join(', ')}); write one of those values, or the enum value's ID (D358).` })
-				else issues.push({ code: ids.length === 0 ? 'semantic.expression_ref_unresolved' : 'semantic.expression_ref_ambiguous', path: literal.path, message: ids.length === 0 ? `${JSON.stringify(value)} is not a value of an enum this ${entry.kind} uses (its declared type, the nouns and formulas it reads); write a value of that enum, or the enum value's ID (D358).` : `${JSON.stringify(value)} is a value of more than one enum this ${entry.kind} uses (${ids.join(', ')}); write the enum value's ID (D358).` })
-			}
+			resolveEnumLiterals(converted, entry.kind, bodyAt, entry.kind === 'formula' ? declaredTypes.get(entry.id) : undefined, entry.kind)
 			;(entry.kind === 'formula' ? formulas : predicates)[entry.id] = element as JsonObject
+		}
+		// 性質（W-03g2，D361）：`assume`、`holds` 是 Predicate；`followUp` 的 key 是名詞（`map` 的 `set` 的 key 是那個 list 名詞的欄位）。
+		const properties: Record<string, JsonObject> = {}
+		for (const entry of propertyList) {
+			const { id: _id, ...rest } = entry.value
+			void _id
+			const element: Record<string, unknown> = { key: entry.key, ...rest }
+			// 太深的性質先拒絕：下面的轉換是遞迴的（N1）。
+			if (jsonValueNestingExceeds(rest, MAX_EXPRESSION_JSON_DEPTH)) {
+				issues.push({ ...expressionTooDeep(entry.at), code: PROPERTY_INVALID })
+				continue
+			}
+			if (Object.hasOwn(rest, 'assume')) {
+				element.assume = predicate(rest.assume, `${entry.at}/assume`)
+				resolveEnumLiterals(element.assume, 'predicate', `${entry.at}/assume`, undefined, 'property')
+			}
+			if (isRecord(rest.followUp)) {
+				const followUp: Record<string, unknown> = {}
+				const names = new Map<string, Readonly<{ name: string; fields: Map<string, string> }>>()
+				followUpNames.set(entry.id, names)
+				for (const [name, value] of Object.entries(rest.followUp)) {
+					const at = jsonPointer(`${entry.at}/followUp`, name)
+					const target = resolve(['noun'], name, at, 'The noun changed by followUp')
+					const type = target === undefined ? undefined : world.noun(target)?.type
+					const fields = new Map<string, string>()
+					if (target !== undefined && Object.hasOwn(followUp, target)) {
+						issues.push({ code: PROPERTY_INVALID, path: at, message: `followUp names the noun ${target} more than once; each noun takes one new value (11 §6, D361).` })
+						continue
+					}
+					if (target !== undefined) names.set(target, { name, fields })
+					if (isRecord(value) && value.op === 'map' && isRecord(value.set)) {
+						const listFields = type?.type === 'list' ? (type as StoredListType).fields : []
+						const set: Record<string, unknown> = {}
+						for (const [fieldKey, fieldValue] of Object.entries(value.set)) {
+							const fieldAt = jsonPointer(`${at}/set`, fieldKey)
+							const field = isUuidV7(fieldKey) ? listFields.find(candidate => candidate.id === fieldKey) : listFields.find(candidate => asciiLower(candidate.key) === asciiLower(fieldKey))
+							if (!field && !isUuidV7(fieldKey) && target !== undefined) issues.push({ code: 'semantic.expression_ref_unresolved', path: fieldAt, message: `The field ${JSON.stringify(fieldKey)} is not a field of the list ${target} this followUp map changes (D358, D361).` })
+							if (field && !isUuidV7(fieldKey)) fields.set(field.id, fieldKey)
+							const stored = field?.id ?? fieldKey
+							if (Object.hasOwn(set, stored)) {
+								issues.push({ code: PROPERTY_INVALID, path: fieldAt, message: `This followUp map sets the field ${stored} more than once (11 §6, D361).` })
+								continue
+							}
+							set[stored] = node(fieldValue, fieldAt, target)
+							resolveEnumLiterals(set[stored], 'formula', fieldAt, field?.type, 'property')
+						}
+						followUp[target ?? name] = { ...value, set }
+					}
+					else {
+						followUp[target ?? name] = node(value, at)
+						resolveEnumLiterals(followUp[target ?? name], 'formula', at, type !== undefined && type.type !== 'list' ? type : undefined, 'property')
+					}
+				}
+				element.followUp = followUp
+			}
+			if (Object.hasOwn(rest, 'holds')) {
+				element.holds = predicate(rest.holds, `${entry.at}/holds`)
+				resolveEnumLiterals(element.holds, 'predicate', `${entry.at}/holds`, undefined, 'property')
+			}
+			properties[entry.id] = element as JsonObject
 		}
 		const expression: JsonObject = {}
 		for (const key of Object.keys(item.input)) {
-			if (key === 'formulas') expression.formulas = isRecord(item.input.formulas) ? formulas : item.input.formulas as JsonValue
+			if (key === 'properties') expression.properties = isRecord(item.input.properties) ? properties : item.input.properties as JsonValue
+			else if (key === 'formulas') expression.formulas = isRecord(item.input.formulas) ? formulas : item.input.formulas as JsonValue
 			else if (key === 'predicates') expression.predicates = isRecord(item.input.predicates) ? predicates : item.input.predicates as JsonValue
 			else expression[key] = item.input[key] as JsonValue
 		}
@@ -440,15 +555,15 @@ export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorl
 			if (isRecord(literal.unit)) literal.unit = formatExpressionUnit(literal.unit as ExpressionUnit)
 			return { ...value, literal }
 		}
-		if (Object.keys(value).length === 1) {
-			for (const kind of ['noun', 'formula', 'predicate'] as const) if (typeof value[kind] === 'string') return { [kind]: name(value[kind] as string, [kind]) }
+		if (referenceOnly(value)) {
+			for (const kind of ['noun', 'formula', 'predicate'] as const) if (typeof value[kind] === 'string') return { [kind]: name(value[kind] as string, [kind]), ...runOf(value) }
 			if (typeof value.field === 'string') {
 				const noun = list === undefined ? undefined : world.noun(list)
 				const fields = noun?.type?.type === 'list' ? (noun.type as StoredListType).fields : []
 				const field = fields.find(item => item.id === value.field)
 				// 寫回時依 ASCII 小寫找第一個同名的欄位：只有找回同一個欄位時才寫 `key`。
 				const back = field ? fields.find(item => asciiLower(item.key) === asciiLower(field.key)) : undefined
-				return { field: field && back?.id === field.id ? field.key : value.field }
+				return { field: field && back?.id === field.id ? field.key : value.field, ...runOf(value) }
 			}
 		}
 		const copy: Record<string, unknown> = {}
@@ -495,6 +610,57 @@ export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorl
 			map[Object.hasOwn(map, definition.key) ? definition.id : definition.key] = view as JsonObject
 		}
 		out[section] = map
+	}
+	// 性質（W-03g2，D361）：`followUp` 的名詞和 `map` 的欄位照引用的規則寫名稱或 ID；enum 字面值照同一個規則。
+	if (Object.hasOwn(expression, 'properties')) {
+		if (!isRecord(expression.properties)) out.properties = expression.properties as JsonValue
+		else {
+			/** 一段內容的顯示版本：enum 字面值寫回會解析回同一個 ID 時寫傳輸值。 */
+			const shown = (body: unknown, kind: DefinitionKind, declared: StoredScalarType | undefined, list?: string): unknown => {
+				const display = structuredClone(body) as unknown
+				let fallback: readonly EnumValue[] | undefined
+				for (const literal of enumLiterals(display, kind, '', declared, lookup)) {
+					const id = literal.literal.value
+					if (typeof id !== 'string') continue
+					const value = world.enumValue(id)?.value
+					if (value === undefined || isUuidV7(value)) continue
+					const ids = enumIdsOf(value, literal, () => fallback ??= fallbackEnumValues(body, kind, declared, lookup))
+					if (ids.length === 1 && ids[0] === id) literal.literal.value = value
+				}
+				return node(display, list)
+			}
+			const map: JsonObject = {}
+			for (const property of ruleProperties(expression)) {
+				const { key: _key, ...rest } = property.property as Record<string, unknown>
+				void _key
+				const view: Record<string, unknown> = { id: property.id }
+				for (const [field, item] of Object.entries(rest)) {
+					if (field === 'assume' || field === 'holds') view[field] = shown(item, 'predicate', undefined)
+					else if (field === 'followUp' && isRecord(item)) {
+						const followUp: Record<string, unknown> = {}
+						for (const [nounId, entry] of Object.entries(item)) {
+							const type = world.noun(nounId)?.type
+							const shownNoun = name(nounId, ['noun'])
+							if (isRecord(entry) && entry.op === 'map' && isRecord(entry.set)) {
+								const fields = type?.type === 'list' ? (type as StoredListType).fields : []
+								const set: Record<string, unknown> = {}
+								for (const [fieldId, value] of Object.entries(entry.set)) {
+									const found = fields.find(candidate => candidate.id === fieldId)
+									const back = found ? fields.find(candidate => asciiLower(candidate.key) === asciiLower(found.key)) : undefined
+									set[found && back?.id === found.id ? found.key : fieldId] = shown(value, 'formula', found?.type, nounId)
+								}
+								followUp[shownNoun] = { ...entry, set }
+							}
+							else followUp[shownNoun] = shown(entry, 'formula', type !== undefined && type.type !== 'list' ? type : undefined)
+						}
+						view.followUp = followUp
+					}
+					else view[field] = item
+				}
+				map[Object.hasOwn(map, property.key) ? property.id : property.key] = view as JsonObject
+			}
+			out.properties = map
+		}
 	}
 	return out
 }

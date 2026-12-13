@@ -1,8 +1,8 @@
-import { defineExpression, evaluateExpression, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionLimits, type ExpressionNoun, type ExpressionPredicateDefinition, type ExpressionUnit, type SourcePath } from 'bedrock/expression'
+import { defineExpression, evaluateExpression, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionLimits, type ExpressionNoun, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionUnit, type SourcePath } from 'bedrock/expression'
 
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
-import { walkNode, walkPredicate, type ExpressionReference, type StoredFormula, type WalkContext } from './expression-format'
-import { ExpressionWorld, type WorldDefinition, type WorldResource } from './expression-world'
+import { PROPERTY_INVALID, walkNode, walkPredicate, walkProperty, type ExpressionReference, type StoredFormula, type WalkContext } from './expression-format'
+import { ExpressionWorld, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 import { compiledNamesToIds, storedTypePath, toBedrockScalar, toBedrockType, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 
@@ -29,17 +29,24 @@ export type CompileLimits = Partial<ExpressionLimits>
 export type ClosureProblem = Readonly<{ reference: ExpressionReference; reason: 'missing' | 'kind' | 'untyped' | 'notScalar' | 'notList' | 'fieldMissing' }>
 
 export type Closure = Readonly<{
+	/** 閉包裡的公式和 Predicate。 */
 	definitions: ReadonlySet<string>
+	/** 當起點的性質（W-03g2，D361）。性質不被引用，所以只會是起點。 */
+	properties: ReadonlySet<string>
 	nouns: ReadonlySet<string>
 	problems: readonly ClosureProblem[]
 	/** 閉包裡每個定義的直接引用（解析得到的）。 */
 	direct: ReadonlyMap<string, Readonly<{ nouns: readonly string[]; formulas: readonly string[]; predicates: readonly string[] }>>
 }>
 
-/** 一個定義的引用（`ExpressionReference`），名稱換成 ID 衍生的名稱。 */
-function referencesOf(definition: WorldDefinition): readonly ExpressionReference[] {
+/** 一個定義或性質的引用（`ExpressionReference`），名稱換成 ID 衍生的名稱。 */
+function referencesOf(definition: WorldDefinition | WorldProperty): readonly ExpressionReference[] {
 	const references: ExpressionReference[] = []
 	const context: WalkContext = { definition: definition.id, references }
+	if (!('kind' in definition)) {
+		walkProperty(definition.element.property, definition.element.path, context)
+		return references
+	}
 	if (definition.element.formula) {
 		const type = definition.element.formula.type
 		if (isRecord(type) && Object.hasOwn(type, 'noun') && typeof (type as Record<string, unknown>).noun === 'string') references.push({ path: `${definition.element.path}/type/noun`, kind: 'typeNoun', target: (type as Readonly<{ noun: string }>).noun, definition: definition.id })
@@ -49,19 +56,21 @@ function referencesOf(definition: WorldDefinition): readonly ExpressionReference
 	return references
 }
 
-/** 從 `roots` 出發的閉包（{@link Closure}）。 */
+/** 從 `roots` 出發的閉包（{@link Closure}）。`roots` 可以是公式、Predicate 或性質的 ID。 */
 export function closureOf(world: ExpressionWorld, roots: Iterable<string>): Closure {
 	const definitions = new Set<string>()
+	const properties = new Set<string>()
 	const nouns = new Set<string>()
 	const problems: ClosureProblem[] = []
 	const direct = new Map<string, { nouns: string[]; formulas: string[]; predicates: string[] }>()
 	const queue = [...roots]
 	while (queue.length > 0) {
 		const id = queue.shift()!
-		if (definitions.has(id)) continue
-		const definition = world.definition(id)
+		if (definitions.has(id) || properties.has(id)) continue
+		const definition = world.definition(id) ?? world.property(id)
 		if (!definition) continue
-		definitions.add(id)
+		if ('kind' in definition) definitions.add(id)
+		else properties.add(id)
 		const entry = { nouns: [] as string[], formulas: [] as string[], predicates: [] as string[] }
 		direct.set(id, entry)
 		const push = (list: string[], target: string) => {
@@ -114,7 +123,7 @@ export function closureOf(world: ExpressionWorld, roots: Iterable<string>): Clos
 			}
 		}
 	}
-	return { definitions, nouns, problems, direct }
+	return { definitions, properties, nouns, problems, direct }
 }
 
 /** 公式宣告的型別（`{ noun }` 換成那個名詞的純量型別）；解析不到時是 undefined。 */
@@ -158,7 +167,10 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 		}
 		else predicates[lifecycleCompiledName(id)] = { predicate: walkPredicate(definition.element.predicate?.predicate, '', context) as ExpressionPredicateDefinition['predicate'] }
 	}
-	const definition: ExpressionDefinition = { nouns, ...(Object.keys(formulas).length > 0 ? { formulas } : {}), ...(Object.keys(predicates).length > 0 ? { predicates } : {}) }
+	// 性質（W-03g2，D361）：名稱也用 ID 衍生的名稱，所以改 `key` 不改變編譯結果（D337）。
+	const properties: Record<string, ExpressionProperty> = {}
+	for (const id of [...closure.properties].sort()) properties[lifecycleCompiledName(id)] = walkProperty(world.property(id)!.element.property, '', { definition: id, references: [] }) as ExpressionProperty
+	const definition: ExpressionDefinition = { nouns, ...(Object.keys(formulas).length > 0 ? { formulas } : {}), ...(Object.keys(predicates).length > 0 ? { predicates } : {}), ...(Object.keys(properties).length > 0 ? { properties } : {}) }
 	const result = defineExpression(definition, limits ? { limits } : {})
 	return { definition, result, locate: path => locate(world, path) }
 }
@@ -171,6 +183,11 @@ function locate(world: ExpressionWorld, path: SourcePath): Located | undefined {
 		const noun = world.noun(id)
 		if (!noun?.type) return undefined
 		return { kind: 'noun', id, pointer: rest[0] === 'type' ? storedTypePath(noun.type, '/type', rest.slice(1)) : '/type' }
+	}
+	if (section === 'properties') {
+		const property = world.property(id)
+		// `followUp` 的名詞、`map` 的欄位在 bedrock 的位置裡是 ID 衍生的名稱，換回 ID。
+		return property ? { kind: 'rule', id: property.rule, pointer: rest.reduce<string>((at, segment) => jsonPointer(at, typeof segment === 'string' ? lifecycleElementIdOfName(segment) ?? segment : segment), property.element.path), definition: id } : undefined
 	}
 	const definition = world.definition(id)
 	if (!definition) return undefined
@@ -188,8 +205,9 @@ function locate(world: ExpressionWorld, path: SourcePath): Located | undefined {
 function localTo(world: ExpressionWorld, closure: Closure, rule: string): boolean {
 	if (closure.nouns.size > 0 || closure.problems.length > 0) return false
 	for (const id of closure.definitions) if (world.definition(id)?.rule !== rule) return false
-	for (const id of closure.definitions) {
-		for (const reference of referencesOf(world.definition(id)!)) {
+	for (const id of closure.properties) if (world.property(id)?.rule !== rule) return false
+	for (const id of [...closure.definitions, ...closure.properties]) {
+		for (const reference of referencesOf((world.definition(id) ?? world.property(id))!)) {
 			if (reference.kind === 'field') return false
 			if (reference.kind === 'enumValue') {
 				const holder = world.enumValue(reference.target)?.holder
@@ -206,10 +224,14 @@ function localTo(world: ExpressionWorld, closure: Closure, rule: string): boolea
  */
 export function localExpressionIssues(id: string, data: JsonObject, limits?: CompileLimits): readonly Diagnostic[] {
 	const world = new ExpressionWorld([{ kind: 'rule', id, deleted: false, data }])
-	const local = world.definitionsOf(id).filter(definition => localTo(world, closureOf(world, [definition.id]), id))
+	// 性質（W-03g2）照同樣的規則：閉包都在這條 Rule 裡的性質一起編譯，錯誤落在性質上時診斷碼是 `semantic.property_invalid`。
+	const local = [...world.definitionsOf(id), ...world.propertiesOf(id)].filter(definition => localTo(world, closureOf(world, [definition.id]), id))
 	if (local.length === 0) return []
 	const compiled = compileDefinitions(world, closureOf(world, local.map(definition => definition.id)), limits)
-	return compiled.result.diagnostics.map(diagnostic => ({ code: 'semantic.expression_invalid', path: compiled.locate(diagnostic.path)?.pointer ?? '/expression', message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (11 §2).` }))
+	return compiled.result.diagnostics.map((diagnostic) => {
+		const place = compiled.locate(diagnostic.path)
+		return { code: diagnostic.path[0] === 'properties' ? PROPERTY_INVALID : 'semantic.expression_invalid', path: place?.pointer ?? '/expression', message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (11 §2).` }
+	})
 }
 
 /** validate 的一筆公式和 Predicate 的診斷（等級照 D110、D257）。 */
@@ -228,7 +250,8 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 	const deleted = world.ruleDeleted(ruleId)
 	const level = (wanted: 'error' | 'warning') => deleted ? 'warning' as const : wanted
 	const findings: ExpressionFinding[] = []
-	const definitions = world.definitionsOf(ruleId)
+	// 性質（W-03g2）和公式、Predicate 走同一套：兩層的引用、種類，閉包用到別的資源時的組合錯誤。
+	const definitions: readonly (WorldDefinition | WorldProperty)[] = [...world.definitionsOf(ruleId), ...world.propertiesOf(ruleId)]
 	const roots: string[] = []
 	for (const definition of definitions) {
 		const closure = closureOf(world, [definition.id])
@@ -240,10 +263,10 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 				if (problem.reason === 'missing' || problem.reason === 'kind') continue
 				const message = problem.reason === 'untyped'
 					? `${reference.target} is a noun without a type; a formula or predicate uses only typed nouns (11 §2).`
-					: problem.reason === 'notList' ? `The list of a sum names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; ${reference.kind === 'typeNoun' ? 'a formula type takes a scalar noun' : 'only sum reads a list noun'} (11 §2, 21 §2).`
+					: problem.reason === 'notList' ? `The list of a sum, or of a followUp map, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; ${reference.kind === 'typeNoun' ? 'a formula type takes a scalar noun' : 'only sum reads a list noun, and a followUp changes one with map'} (11 §2, 21 §2).`
 				findings.push({ level: level('error'), code: 'expression.reference_kind', path: reference.path, target: reference.target, message })
 			}
-			else if (reference.kind === 'field') findings.push({ level: level('error'), code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a field of the list ${reference.list} that this sum reads (D358, 21 §2).` })
+			else if (reference.kind === 'field') findings.push({ level: level('error'), code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a field of the list ${reference.list} that this sum or followUp map reads (D358, 21 §2).` })
 			else if (reference.kind === 'enumValue') findings.push({ level: level('error'), code: 'expression.reference_missing', path: reference.path, target: reference.target, message: `${reference.target} is not a value of any enum in this change set (D358, 21 §2).` })
 		}
 		for (const reference of referencesOf(definition)) {

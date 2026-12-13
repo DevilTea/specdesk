@@ -75,7 +75,7 @@ const NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u
 export type ExpressionReference = Readonly<{
 	path: string
 	/**
-	 * `noun`：`{ noun }`，或性質的 `followUp` 改的名詞；`list`：`sum` 的 `list`；`typeNoun`：公式的 `type: { noun }`；`formula`、`predicate`；`field`：`{ field }`
+	 * `noun`：`{ noun }`，或性質的 `followUp` 改的純量名詞；`list`：`sum` 的 `list`，或性質的 `followUp` 用 `map` 改的 list 名詞；`typeNoun`：公式的 `type: { noun }`；`formula`、`predicate`；`field`：`{ field }`
 	 * （`list` 是那個 `sum` 的 list 名詞），或性質的 `followUp` 的 `map` 改的欄位（`list` 是那個 list 名詞）；`enumValue`：enum 字面值。
 	 */
 	kind: 'noun' | 'list' | 'typeNoun' | 'formula' | 'predicate' | 'field' | 'enumValue'
@@ -218,8 +218,10 @@ export function walkProperty(value: unknown, path: string, context: WalkContext)
 			const followUp: Record<string, unknown> = {}
 			for (const [noun, entry] of Object.entries(value.followUp)) {
 				const at = jsonPointer(`${path}/followUp`, noun)
-				const id = idAt(context, noun, at, 'noun', 'A noun changed by followUp')
-				const name = id === undefined ? noun : refName(context, 'noun', id)
+				const mapped = isRecord(entry) && entry.op === 'map' && isRecord(entry.set)
+				// `map` 改的是 list 名詞（引用的種類是 `list`，和 `sum` 的 `list` 一樣要是 list 名詞），其他是純量名詞。
+				const id = idAt(context, noun, at, mapped ? 'list' : 'noun', 'A noun changed by followUp')
+				const name = id === undefined ? noun : refName(context, mapped ? 'list' : 'noun', id)
 				if (isRecord(entry) && entry.op === 'map' && isRecord(entry.set)) {
 					const set: Record<string, unknown> = {}
 					for (const [field, item] of Object.entries(entry.set)) {
