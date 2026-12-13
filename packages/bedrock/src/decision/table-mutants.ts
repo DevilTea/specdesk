@@ -1,7 +1,7 @@
 import type { ValidatedDecisionTable } from './table'
-// 決策表的 mutant（11 §6〔推得：D345〕）：一次只改一處數值儲存格，端點往下或往上一個格點、開閉互換；對一組測試向量
+// 決策表的 mutant（D345）：一次只改一處數值儲存格，端點往下或往上一個格點、開閉互換；對一組測試向量
 // 判斷每個 mutant 有沒有被抓到。至少有一個向量在原本的表上一致、在 mutant 上不一致就算抓到；比較證明每個可能的輸入
-// 結果都不變的 mutant 是等價的，不算存活。
+// 結果都不變的 mutant 是等價的，不算存活。語意見 docs/decision/table-analysis.md 的「mutant」。
 import type { PreparedTable } from './table-analysis'
 import type { Box } from './table-box'
 import type { CompiledCell, CompiledTable, CompiledWhen, UnitRange } from './table-define'

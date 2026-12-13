@@ -1,6 +1,7 @@
 import type { Formula, Term } from './solver-types'
-// 方塊代數超過預算時的後援（11 §8〔推得：D312、D326〕）：把「有沒有缺口」「有沒有矛盾」寫成 decision 既有 solver 的
-// formula，找得到時附一組見證。solver 只在格點上找值（D326 第 5 點），和方塊代數的語意相同。
+// 方塊代數超過預算時的後援（D312、D326）：把「有沒有缺口」「有沒有矛盾」寫成 decision 既有 solver 的
+// formula，找得到時附一組見證。solver 只在格點上找值（D326 第 5 點），和方塊代數的語意相同。語意見
+// docs/decision/table-analysis.md 的「狀態」。
 import type { Box, Column, NumericSet } from './table-box'
 import type { CompiledTable } from './table-define'
 import type { DecisionTableExistence } from './table-types'

@@ -52,7 +52,6 @@ W-03g1 沒做、留給後面的項目：`assume` 和抽樣、PBT（W-03g2）；�
 - **bedrock 的決策表 define 工作量上限**（W-03c1）：10,000,000 單位是估計值，沒有用真實的表量測過。W-03e 已經讓 specdesk 的寫入上限保證通過檢查的表 define 得過。
 - **方塊代數的分割沒有最小化**（W-03c2）：結果正確，但區域可能比必要的多。
 - **validate 沒有增量檢查**：每次 validate 都重新編譯和分析每條 Rule 的閉包、每張決策表、每個例子表。D345 的工程改進（增量檢查、跨變更集快取）照計畫「實作時一起考慮」，目前是線性成本，還沒做。
-- **bedrock 的註解引用 SpecDesk 的 RFC**：`packages/bedrock/src` 裡 `core/unit.unit.test.ts`、`expression/units.unit.test.ts`、`expression/comparisons.unit.test.ts`、`decision/table-mutants.ts`、`decision/table-mutants.unit.test.ts` 的註解還寫「11 §2」「11 §6」。D344 要求 bedrock 不帶 SpecDesk 概念，這些註解要改成 bedrock 自己的文件；之前打算排一個小的清理 PR，還沒做（`grep -rn '11 §' packages/bedrock/src` 可以找出全部）。
 - **一致性檢查的預算單位**（W-03f）：一次 validate 共用一份求值預算（預設 200,000），單位是「一次求值或一次 match」，不是 bedrock 內部的工作量；數值是實作細節。
 - **測試直接讀 bedrock 內部**（W-03e）：`tests/decision-tables-size.test.ts` 用動態 import 讀 `packages/bedrock/src/decision/table-define.ts` 的 `compileTable`，因為它沒有從公開 subpath export。只在測試裡，`src/` 沒有引用 bedrock 內部。
 - issue #108：高負載時的逾時和計時斷言不穩定（見 §5.4）。
@@ -177,6 +176,15 @@ issue #108：高負載時偶爾失敗、重跑就過：
 - CI 的 image job：Compose smoke 在 runner 上綁 443 port 偶爾失敗（`address already in use`），`gate` 跟著失敗；重跑失敗的 job 會過（2026-12-12 出現過一次，還沒記進 #108）。
 
 CI 上遇到這些失敗時，確認和 PR 無關再重跑那個 job，並在回報裡註明。
+
+### 5.5 受執行環境影響的測試
+
+2026-12-13 在雲端環境（Ubuntu 24.04，git 2.43.0，以 root 執行）跑 main 的 `pnpm check` 時量到，和程式無關：
+
+- **沒有 OpenSSH client**：`tests/g0-git.test.ts` 有 3 個、`tests/platform-projects-g0.test.ts` 有 1 個測試直接呼叫 `ssh`、`ssh-keygen`，沒裝就失敗（`ENOENT`）；裝 `openssh-client` 之後通過。
+- **以 root 執行**：靠 `chmod` 擋住寫入的測試會失敗，因為 root 不受檔案權限限制：`tests/assets.test.ts` 1 個（D215 的權限失敗）、`tests/platform-projects-review-archive.test.ts` 2 個（D297 的清理失敗）。改用一般使用者執行同樣的檔案就通過。
+- **git 2.43.0**：`tests/platform-projects-g0.test.ts` 的「repository is gone after the clone (D202)」和「only if the settings are still the ones the fetch started with (F4)」失敗。這兩個測試把本機的遠端 repo 改名後 fetch，預期分類是 `not_found`；git 2.43.0 的 `git-upload-pack --strict` 遇到不存在的路徑時印的是 `detected dubious ownership`，所以分類成 `local`。CI 的 runner 是 git 2.56.1，這兩個測試會過。本機路徑的遠端只有測試會用（`allowLocalRemotes`）。
+- **下載不到 Chromium 的環境**：`tests/*-browser.test.ts`（11 個檔案）跑不了，只能靠 CI。其餘的測試可以用 `pnpm exec vitest run --exclude 'tests/*-browser.test.ts'` 跑。
 
 ## 6. CI 和 merge
 

@@ -9,8 +9,8 @@ import { compiledTable } from './table'
 import { DEFAULT_TABLE_LIMITS } from './table-analysis'
 import { assessMutants, DEFAULT_MUTANT_LIMIT } from './table-mutants'
 
-// 決策表的 mutant（W-03c2 驗收第 7 點，11 §6〔推得：D345〕）：數值儲存格的端點 ±格點、開閉互換，一次只改一處；
-// 對測試向量判斷抓到、存活或等價。
+// 決策表的 mutant（W-03c2 驗收第 7 點，D345）：數值儲存格的端點 ±格點、開閉互換，一次只改一處；
+// 對測試向量判斷抓到、存活或等價。語意見 docs/decision/table-analysis.md 的「mutant」。
 
 function define(table: unknown): ReturnType<typeof defineDecisionTable> & { valid: true } {
 	const defined = defineDecisionTable(table)
