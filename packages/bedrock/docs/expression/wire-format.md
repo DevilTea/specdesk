@@ -1,6 +1,8 @@
 # Expression 的 wire format
 
 > **格式版本 2**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 1 的定義在版本 2 意思不變。
+>
+> 版本 2 是定稿：`bedrock/expression` 不再標成實驗性（D325），之後的改動都照上面的版本規則。
 
 `defineExpression` 接受的定義是純 JSON 資料。呼叫端的編譯器以這個版本為目標，物件本身不帶版本號；形狀改變時版本號加一。
 

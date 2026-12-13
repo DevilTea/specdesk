@@ -4,7 +4,7 @@
 
 | 套件 | 目錄 | 說明 |
 | --- | --- | --- |
-| [`bedrock`](bedrock/README.md) | `bedrock/` | private 套件（D310），subpath `bedrock/lifecycle`（原 `@deviltea/merifold`）、`bedrock/lifecycle/vue`、`bedrock/lifecycle/schema.json`、`bedrock/decision`（原 `@deviltea/verdifold`）、`bedrock/expression`（實驗性）。SpecDesk 透過 `workspace:*` 使用 workspace 裡的 build。 |
+| [`bedrock`](bedrock/README.md) | `bedrock/` | private 套件（D310），subpath `bedrock/lifecycle`（原 `@deviltea/merifold`）、`bedrock/lifecycle/vue`、`bedrock/lifecycle/schema.json`、`bedrock/decision`（原 `@deviltea/verdifold`）、`bedrock/expression`。SpecDesk 透過 `workspace:*` 使用 workspace 裡的 build。 |
 
 merifold 和 verdifold 連同 Git 歷史從 [`DevilTea/deviltea-labs`](https://github.com/DevilTea/deviltea-labs) 的 `1cf5f8c9396902b2f22cf5549829fb602b46171c` 搬過來，D310 之後用 `git mv` 併進 `bedrock/`。每個檔案的來源對照和交接寫在 [docs/packages/README.md](../docs/packages/README.md)。
 

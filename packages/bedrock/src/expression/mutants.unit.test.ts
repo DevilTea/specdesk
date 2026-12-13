@@ -442,6 +442,7 @@ const fragile: ExpressionDefinition = {
 	predicates: {
 		enough: { predicate: { op: 'any', args: [is('gte', ref('small'), int('3')), { op: 'all', args: [is('eq', noun('qty'), int('10')), is('gte', noun('amount'), int('7'))] }] } },
 		skipped: { predicate: { op: 'all', args: [is('lt', noun('amount'), int('0')), is('gte', quotient(int('10'), add(noun('qty'), int('1'))), int('5'))] } },
+		stopped: { predicate: { op: 'all', args: [is('lt', ref('small'), int('0')), is('gte', noun('amount'), int('7'))] } },
 	},
 }
 
@@ -525,6 +526,14 @@ describe('mutants and evaluations that fail', () => {
 				'predicates/skipped/predicate/args/1/args/0/args/1/args/1 increase 1 -> 2: equivalent interval',
 				'predicates/skipped/predicate/args/1/args/1 decrease 5 -> 4: equivalent interval',
 				'predicates/skipped/predicate/args/1/args/1 increase 5 -> 6: equivalent interval',
+			])
+		// 第一個條件可能求不出值，但求得出來時一定不成立：後面的照樣走不到。
+		expect(failing('predicates/stopped', 'predicate'))
+			.toEqual([
+				'predicates/stopped/predicate/args/0/args/1 decrease 0 -> -1: equivalent linear',
+				'predicates/stopped/predicate/args/0/args/1 increase 0 -> 1: survived sample {"amount":"7","qty":"0"} false -> {"status":"value","value":true}',
+				'predicates/stopped/predicate/args/1/args/1 decrease 7 -> 6: equivalent interval',
+				'predicates/stopped/predicate/args/1/args/1 increase 7 -> 8: equivalent interval',
 			])
 		// 抽樣關掉時，除法不是線性的，證明層答不出來的照實說。
 		const proved = assess(fragile, [], { samples: 0 })

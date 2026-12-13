@@ -4,7 +4,7 @@ function assert(condition, message) {
 	if (!condition)
 		throw new Error(message)
 }
-const expected = ['DEFAULT_EXPRESSION_LIMITS', 'DEFAULT_EXPRESSION_PROOF_LIMITS', 'EXPRESSION_FORMAT_VERSION', 'analyzeExpressionRanges', 'canonicalExpressionDecimal', 'checkExpressionShape', 'defineExpression', 'evaluateExpression', 'expressionValueSchema', 'formatExpressionUnit', 'getExpressionComparisons', 'getExpressionDependencies', 'normalizeExpressionUnit', 'proveExpression']
+const expected = ['DEFAULT_EXPRESSION_LIMITS', 'DEFAULT_EXPRESSION_MUTANT_LIMIT', 'DEFAULT_EXPRESSION_PROOF_LIMITS', 'DEFAULT_EXPRESSION_SAMPLING', 'EXPRESSION_FORMAT_VERSION', 'analyzeExpressionBranches', 'analyzeExpressionMonotonicity', 'analyzeExpressionRanges', 'assessExpressionMutants', 'canonicalExpressionDecimal', 'checkExpression', 'checkExpressionShape', 'defineExpression', 'evaluateExpression', 'evaluateExpressionProperty', 'expressionValueSchema', 'formatExpressionUnit', 'generateExpressionMutants', 'getExpressionComparisons', 'getExpressionDependencies', 'normalizeExpressionUnit', 'proveExpression', 'sampleExpression']
 assert(JSON.stringify(Object.keys(api)
 	.sort()) === JSON.stringify(expected), `Unexpected public exports: ${Object.keys(api)}`)
 const money = value => ({ literal: { type: 'money', currency: 'TWD', value } })
@@ -45,7 +45,33 @@ assert(api.proveExpression(bounded.data, 'feeCharged', { limits: { maxVariables:
 assert(same(api.analyzeExpressionRanges(bounded.data).formulas.charged, { type: 'number', min: '1', max: '11' }), 'Range analysis failed')
 assert(api.DEFAULT_EXPRESSION_PROOF_LIMITS.maxNodes === 10000, 'Proof limits failed')
 assert(!api.defineExpression({ nouns: { a: { type: { type: 'money', currency: 'TWD', scale: 0 } } }, formulas: { f: { type: { type: 'integer' }, expression: { noun: 'a' } } } }).valid, 'Currency check failed')
-assert(api.EXPRESSION_FORMAT_VERSION === 1, 'Format version failed')
+assert(api.EXPRESSION_FORMAT_VERSION === 2, 'Format version failed')
+const int = value => ({ literal: { type: 'integer', value } })
+const rich = api.defineExpression({
+	nouns: { price: { type: { type: 'integer', min: '0', max: '9' } }, fee: { type: { type: 'integer', min: '1', max: '2' } } },
+	formulas: {
+		charged: { type: { type: 'integer' }, expression: { op: 'add', args: [{ noun: 'price' }, { noun: 'fee' }] } },
+		shipping: { type: { type: 'integer' }, expression: { op: 'if', condition: { op: 'gte', args: [{ formula: 'charged' }, int('20')] }, then: int('0'), else: int('80') } },
+	},
+	predicates: { cheap: { predicate: { op: 'lt', args: [{ noun: 'price' }, int('9')] } } },
+	properties: { dearer: { followUp: { price: { op: 'add', args: [{ noun: 'price' }, int('1')] } }, holds: { op: 'gt', args: [{ formula: 'charged', run: 'followUp' }, { formula: 'charged' }] } } },
+})
+assert(rich.valid, 'Definition with a property failed')
+assert(same(api.evaluateExpressionProperty(rich.data, 'dearer', { price: '3', fee: '1' }), { success: true, outcome: 'holds', followUp: { price: '4', fee: '1' } }), 'Property evaluation failed')
+assert(api.evaluateExpressionProperty(rich.data, 'dearer', { price: '9', fee: '1' }).outcome === 'discarded', 'Out-of-range follow-up must be discarded')
+const sampled = api.sampleExpression(rich.data, { kind: 'property', property: 'dearer' })
+assert(sampled.status === 'passed' && sampled.counts.samples === api.DEFAULT_EXPRESSION_SAMPLING.samples && sampled.counts.discarded > 0, 'Sampling failed')
+assert(same(api.sampleExpression(rich.data, { kind: 'always', predicate: 'cheap' }, { seed: 'a' }), api.sampleExpression(rich.data, { kind: 'always', predicate: 'cheap' }, { seed: 'a' })), 'Sampling must be deterministic')
+assert(same(api.sampleExpression(rich.data, { kind: 'always', predicate: 'cheap' }).inputs, { price: '9' }), 'Sampled counterexample failed')
+assert(same(api.checkExpression(rich.data, { kind: 'property', property: 'dearer' }), { status: 'proved', method: 'linear' }), 'Check failed')
+const branches = api.analyzeExpressionBranches(rich.data)
+assert(branches.success && same(branches.branches.map(item => [item.branch, item.status]), [['then', 'unreachable'], ['else', 'reached']]), 'Branch analysis failed')
+assert(same(api.analyzeExpressionMonotonicity(rich.data).monotonic, [{ formula: 'charged', noun: 'fee', direction: 'nondecreasing' }, { formula: 'charged', noun: 'price', direction: 'nondecreasing' }]), 'Monotonicity failed')
+const mutants = api.generateExpressionMutants(rich.data)
+assert(mutants.success && mutants.mutants.length === 8 && !mutants.truncated && api.defineExpression(mutants.mutants[0].definition).valid && api.DEFAULT_EXPRESSION_MUTANT_LIMIT === 200, 'Mutant generation failed')
+const assessed = api.assessExpressionMutants(rich.data, [{ inputs: { price: '8' }, predicates: { cheap: true } }])
+assert(assessed.success && assessed.status === 'complete' && same(assessed.results.map(item => item.verdict), ['equivalent', 'equivalent', 'equivalent', 'equivalent', 'survived', 'survived', 'killed', 'survived']), 'Mutant assessment failed')
+assert(same(assessed.results[7].witness, { inputs: { price: '9' }, predicate: 'cheap', before: false, after: { status: 'value', value: true } }), 'Mutant witness failed')
 const units = api.defineExpression({ nouns: { weight: { type: { type: 'decimal', scale: 3, unit: { kg: 1 } } }, extra: { type: { type: 'decimal', scale: 0, unit: { g: 1 } } } }, predicates: { mixed: { predicate: { op: 'gt', args: [{ noun: 'weight' }, { noun: 'extra' }] } } } })
 assert(!units.valid && units.diagnostics[0].code === 'UNIT_MISMATCH', 'Unit check failed')
 assert(api.formatExpressionUnit(api.normalizeExpressionUnit('m*kg/s^2').unit) === 'kg*m/s^2', 'Unit format failed')
