@@ -522,6 +522,12 @@
 | D393 | 交接範圍內節點上 `error` 等級的 `validate` 診斷，不屬於四種診斷、也不是失效的關聯的（引用的目標存在但種類不對、內容不合 schema 等），列進 `readiness.blocking`、擋 G2，自成一種（`kind: validationError`），另外列在 `unresolved.validation[]`。目標存在但種類不對的引用歸這一種，不算失效的關聯。`warning` 不擋 merge，也不擋 G2。例子：有人繞過 specdesk 直接改檔案，Scenario 的 `demonstrates` 指到一個名詞；main 的交接把它列成 `validationError`，擋 G2，在變更集裡修好之後才通過。理由：這些錯誤 merge 時本來就會擋（22 §3），照正常流程進不了長期分支；出現在長期分支上表示內容被繞過 specdesk 改壞了，照著它實作沒有依據，和 G2「沒有違反 G1 的 View」那一項是同一個道理。補充 D110、D265 | [01](01-lifecycle.md)、[18](domains/18-handoff.md) |
 | D394 | D391 說已經 merge 的變更集留下的留言串和 Decision 算進交接；這要看來源有沒有那次 merge 的內容：來源的 commit 包含那次 merge 的 commit 才算，不是 merge 了就都算。例子：變更集 A 的 review 在 Rule「夜間門禁」上記了 Decision「訪客一律不開放」，A merge 進 dev；main 還沒有 A 的內容時，main 的交接不列這筆 Decision 和 A 的留言串，dev 的交接列；dev merge 進 main 之後，main 的交接才列。理由：交接講的是來源上有的內容；別條長期分支的結論列進來，實作的人會照著這條分支還沒有的修改做，和 D391 不列被放棄的變更集是同一個理由。只有一條長期分支時結果和 D391 相同。補充 D391 | [18](domains/18-handoff.md)、[27](cross-cutting/27-review.md) |
 
+## 2026-12-13（owner 在 W-03b2 的 review 確認）
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D395 | 「求值不出錯」升級成證明時（D345、D347），證明只涵蓋除以 0 和超出宣告的範圍；位數上限不在證明的範圍裡，照舊由抽樣檢查，超過上限是檢查沒有完成。標示寫明證明涵蓋的是什麼（D265）。例子：名詞「數量」是沒寫範圍的整數，公式是「數量 × 10」；「求值不出錯」標成證明，意思是不會除以 0、不會超出宣告的範圍。1,000 位數的數量求值時會超過位數上限，這不是反例，也不推翻這個證明。理由：位數上限是求值工具的限制，不是定義的毛病；算進證明的話，沒寫範圍的名詞只要經過運算，夠長的數字就會超過上限，這些公式全部證不出，證明對它們就沒有用。補充 D345、D347 | [11](domains/11-semantic-spec.md)、[26](cross-cutting/26-packaging-migration.md) |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |
