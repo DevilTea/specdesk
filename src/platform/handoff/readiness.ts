@@ -1,3 +1,4 @@
+import type { ChangeSetState } from '../change-sets/store'
 import type { ValidationDiagnostic } from '../derived-index/index'
 import { ACTIVE_REVIEW_STATES, REVIEW_THREAD_KIND } from '../reviews/threads'
 import type { CoverageReport } from '../semantic/coverage'
@@ -6,7 +7,7 @@ import type { HandoffPinned, HandoffSource } from './pinned'
 
 /**
  * 交接的 `readiness`、`unresolved` 和 `decisions[]`（W-03h1、P1-16；18 §2「輸出」，01 §3 的 G2 核心檢查，11 §7.4 的四種診斷，D265、
- * D276）。這裡只把已經算好的結果（`validate` 的診斷、覆蓋報告、留言串）依交接範圍分類，不重新檢查。正式交付的閘門在第 6 階段，豁免
+ * D276、D391、D393）。這裡只把已經算好的結果（`validate` 的診斷、覆蓋報告、留言串）依交接範圍分類，不重新檢查。正式交付的閘門在第 6 階段，豁免
  * （`waiver`）在 W-03h2。
  *
  * | 來源 | 條件 | 列在 |
@@ -15,21 +16,24 @@ import type { HandoffPinned, HandoffSource } from './pinned'
  * | `validate` 的診斷，`kind` 是未完成、檢查沒有完成 | 同上 | `advisory` |
  * | `validate` 的診斷，`kind` 是資訊 | 同上 | 不列（D276、D296） |
  * | 失效的關聯（{@link DANGLING_LINK_CODES}，error 或 warning） | 同上 | `blocking`（`danglingLink`）和 `unresolved.danglingLinks`（01 §3，D58、D110） |
+ * | 其他的 `validate` error（merge 本來就會擋的：引用的種類不對、內容不合 schema…） | 同上 | `blocking`（`validationError`）和 `unresolved.validation`（D393） |
  * | 覆蓋缺口（`coverage.no_evidence`） | 範圍內的 Rule | 預設 `advisory`；Workspace 設定成擋 G2 時（報告的 `blocking`）是 `blocking`（D90、D264） |
  * | 覆蓋報告的診斷（例如 invariant 錨點沒有例子列） | 範圍內的 Rule | 照它的 `kind`，和上面相同 |
  * | 還沒定案的留言串 | 錨定在 pin 的資源上（見下） | `unresolved.openThreads`；阻擋性的另外列在 `blocking`（`openBlockingThread`，D126） |
  *
  * - **範圍內的節點**：Lifecycle 當範圍時，Lifecycle 自己的診斷（`define()` 的 warning、必要 assertion 的 FAIL…）是 W-03h3（P1-25
  *   「`readiness` 的 Lifecycle 項目」），這裡只列 Feature、Rule、Scenario 上的。
- * - **留言串**（27 §3，D126；D387）：錨定在 `pinned.resources` 的資源上（例子列的錨點算它的 Scenario）。來源是
- *   長期分支時只算在長期分支的內容上開的（`changeSetId` 是 null）；來源是變更集（預覽）時再加上屬於那個變更集的。屬於別的變更集的留言串
- *   談的是還沒 merge 的內容，不算。只看一般的留言串（`review`），狀態 `open`、`ready`。
- * - **`decisions[]`**（18 §2，D76）：錨定在同一批資源上的留言串記錄的 Decision，不分變更集、不分資料庫或歸檔；標記刪除的（內容是空的）
- *   不列。
- * - 範圍內其他的 `validate` error（例如內容不合 schema）不屬於四種，列在 `unresolved.validation`，不分 `blocking`、`advisory`。
+ * - **留言串**（27 §3，D126；D387、D391）：錨定在 `pinned.resources` 的資源上（例子列的錨點算它的 Scenario）。算進來的有三種
+ *   （{@link countsInHandoff}）：在長期分支的內容上開的（`changeSetId` 是 null）、屬於已經 merge 的變更集的（內容已經在長期分支上），
+ *   以及來源是變更集（預覽）時屬於那個變更集的。屬於被放棄的、或別的還開著的變更集的不算：談的內容不在長期分支上。只看一般的留言串
+ *   （`review`），狀態 `open`、`ready`。
+ * - **`decisions[]`**（18 §2，D76、D391）：錨定在同一批資源上、照同一條規則算進來的留言串記錄的 Decision，不分資料庫或歸檔；標記刪除的
+ *   （內容是空的）不列。
+ * - **其他的 `validate` error**（D393）：範圍內節點上 `error` 等級、不屬於四種、也不是失效關聯的診斷，merge 時本來就會擋（22 §3），
+ *   正常流程進不了長期分支，只有繞過 specdesk 直接改檔案才會出現；擋 G2。`warning` 不擋 merge，這裡也不列。
  */
 
-export type ReadinessEntryKind = 'knownContradiction' | 'unfinished' | 'checkIncomplete' | 'coverageGap' | 'openBlockingThread' | 'danglingLink'
+export type ReadinessEntryKind = 'knownContradiction' | 'unfinished' | 'checkIncomplete' | 'coverageGap' | 'openBlockingThread' | 'danglingLink' | 'validationError'
 
 export type ReadinessFinding = Readonly<{ code: string; node: string; path: string }>
 
@@ -48,6 +52,8 @@ export type HandoffThread = Readonly<{
 	state: string
 	blocking: boolean
 	changeSetId: string | null
+	/** 留言串所屬變更集現在的狀態（`changeSetId` 不是 null 時）；沒給的當成不在長期分支上（和被放棄的一樣不算，D391）。 */
+	changeSetState?: ChangeSetState
 	decision?: Readonly<{ text: string; recordedAt: string }>
 }>
 
@@ -58,10 +64,12 @@ export type HandoffUnresolved = Readonly<{ openThreads: readonly HandoffOpenThre
 
 export type HandoffDecision = Readonly<{ ref: string; anchor: HandoffThreadAnchor; text: string; recordedAt: string; changeSetId: string | null }>
 
-/** 失效的關聯（01 §3：沒有失效的關聯，也沒有指向已軟刪除資源的關聯；也包括錨點、決策表條件、`eventPath` 和例子表的目標，D58、D110）。 */
+/**
+ * 失效的關聯（01 §3：沒有失效的關聯，也沒有指向已軟刪除資源的關聯；也包括錨點、決策表條件、`eventPath` 和例子表的目標，D58、D110）：
+ * 目標不存在或已經軟刪除。目標存在但種類不對的（`…_kind`）不是失效的關聯，照其他的 `validate` error 算（D393）。
+ */
 export const DANGLING_LINK_CODES: ReadonlySet<string> = new Set([
 	'validation.target_missing',
-	'validation.target_kind',
 	'validation.target_deleted',
 	'anchor.lifecycle_missing',
 	'anchor.lifecycle_deleted',
@@ -69,28 +77,23 @@ export const DANGLING_LINK_CODES: ReadonlySet<string> = new Set([
 	'anchor.state_missing',
 	'anchor.predicate_missing',
 	'anchor.predicate_deleted',
-	'anchor.predicate_kind',
-	'anchor.not_condition_event',
 	'decision_table.lifecycle_missing',
 	'decision_table.lifecycle_deleted',
 	'decision_table.member_missing',
 	'decision_table.state_missing',
 	'decision_table.source_missing',
 	'decision_table.source_deleted',
-	'decision_table.source_kind',
 	'event_path.lifecycle_missing',
 	'event_path.lifecycle_deleted',
 	'event_path.event_missing',
 	'example.column_missing',
 	'example.column_deleted',
-	'example.column_kind',
 	'example.lifecycle_missing',
 	'example.lifecycle_deleted',
 	'example.member_missing',
 	'example.state_missing',
 	'expression.reference_missing',
 	'expression.reference_deleted',
-	'expression.reference_kind',
 ])
 
 function compareCodeUnits(a: string, b: string): number {
@@ -98,6 +101,15 @@ function compareCodeUnits(a: string, b: string): number {
 }
 
 const READINESS_NODE_KINDS: ReadonlySet<string> = new Set(['feature', 'rule', 'scenario'])
+
+/**
+ * 留言串（和它記錄的 Decision）算不算進這份交接（D387、D391）：在長期分支內容上開的、屬於已經 merge 的變更集的，以及來源變更集自己的。
+ * 被放棄的、別的還開著的變更集的不算。
+ */
+export function countsInHandoff(thread: Pick<HandoffThread, 'changeSetId' | 'changeSetState'>, source: HandoffSource): boolean {
+	if (thread.changeSetId === null || thread.changeSetState === 'merged') return true
+	return 'changeSetId' in source && thread.changeSetId === source.changeSetId
+}
 
 export function anchorId(anchor: HandoffThreadAnchor): string {
 	return 'node' in anchor ? anchor.node : anchor.resourceId
@@ -155,7 +167,9 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 			classify(diagnostic.kind, { finding, message: diagnostic.message, ...target })
 			continue
 		}
-		if (diagnostic.level === 'error') validation.push({ level: 'error', ...finding, message: diagnostic.message })
+		if (diagnostic.level !== 'error' || !once('validationError', diagnostic.code, diagnostic.node, diagnostic.path, diagnostic.target, diagnostic.message)) continue
+		blocking.push({ kind: 'validationError', finding, message: diagnostic.message, ...target })
+		validation.push({ level: 'error', ...finding, message: diagnostic.message })
 	}
 
 	for (const gap of input.coverage.gaps) {
@@ -168,15 +182,13 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	}
 
 	const anchors = new Set(handoffAnchorIds(input.pinned))
-	const ownChangeSet = 'changeSetId' in input.source ? input.source.changeSetId : undefined
 	const openThreads: HandoffOpenThread[] = []
 	const decisions: HandoffDecision[] = []
 	for (const thread of [...input.threads].sort((a, b) => compareCodeUnits(a.id, b.id))) {
 		const anchored = anchorId(thread.anchor)
-		if (!anchors.has(anchored)) continue
+		if (!anchors.has(anchored) || !countsInHandoff(thread, input.source)) continue
 		if (thread.decision && thread.decision.text !== '') decisions.push({ ref: thread.id, anchor: thread.anchor, text: thread.decision.text, recordedAt: thread.decision.recordedAt, changeSetId: thread.changeSetId })
 		if (thread.kind !== REVIEW_THREAD_KIND || !(ACTIVE_REVIEW_STATES as readonly string[]).includes(thread.state)) continue
-		if (thread.changeSetId !== null && thread.changeSetId !== ownChangeSet) continue
 		openThreads.push({ ref: thread.id, anchor: thread.anchor, state: thread.state, blocking: thread.blocking, changeSetId: thread.changeSetId })
 		if (thread.blocking) {
 			const row = 'node' in thread.anchor && thread.anchor.row !== undefined ? ` (example row ${thread.anchor.row})` : ''

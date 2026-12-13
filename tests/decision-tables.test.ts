@@ -429,7 +429,8 @@ describe('the checker on bedrock (W-03e acceptance 3, 5; 11 §8, D235, D326)', (
 		const check = await checkRuleTable(engine, id)
 		// closed、adminClosed 兩條 deny 規則在 admin × closed 的理由不同；everyone 在 closed 被 deny 蓋過，不算矛盾。admin × open 沒有 deny 規則，
 		// everyone 和 adminOpen 一起決定，理由不同：也是矛盾。不會生效的規則沒有（everyone 在 open 決定結果）。
-		expect(check.findings.map(item => [item.code, item.path])).toEqual([['decision_table.contradiction', '/decisionTable/rules/0'], ['decision_table.contradiction', '/decisionTable/rules/1']])
+		// 種類（D392）：deny-overrides 下的矛盾和 unique 下的一樣是已知矛盾。
+		expect(check.findings.map(item => [item.code, item.path, item.kind])).toEqual([['decision_table.contradiction', '/decisionTable/rules/0', 'knownContradiction'], ['decision_table.contradiction', '/decisionTable/rules/1', 'knownContradiction']])
 		expect(check.findings[0]!.message).toContain('everyone, adminOpen give different outputs for role=admin, status=open under the deny-overrides hit policy')
 		expect(check.findings[1]!.message).toContain('closed, adminClosed give different outputs for role=admin, status=closed under the deny-overrides hit policy')
 		// 只有 deny 規則的表：everyone 被蓋過的組合沒有別的地方決定時，everyone 不會生效。

@@ -1,7 +1,7 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { diagnostics as log } from '../../logging/diagnostics'
 import { revisionForBytes } from '../../persistence/file-native'
-import type { ChangeSetStore } from '../../platform/change-sets/store'
+import type { ChangeSetState, ChangeSetStore } from '../../platform/change-sets/store'
 import type { DerivedIndex, WorkspaceIndexConfig } from '../../platform/derived-index/index'
 import { buildDerivedIndex } from '../../platform/derived-index/index'
 import { gitTreeSnapshot, SnapshotReadError } from '../../platform/derived-index/snapshot'
@@ -131,7 +131,7 @@ type Loaded = Readonly<{
 	previous?: Readonly<{ commit: string; pinned: HandoffPinned; contextId: string }>
 }>
 
-/** 留言串在交接裡要看的部分；錨定在主題或變更集上的不算。標記刪除的 Decision 內容是空的，不帶。 */
+/** 留言串在交接裡要看的部分；錨定在主題或變更集上的不算。標記刪除的 Decision 內容是空的，不帶。所屬變更集的狀態由呼叫端補上。 */
 function handoffThreadOf(thread: ReviewThreadView): HandoffThread | undefined {
 	const anchor = thread.anchor
 	if (!('node' in anchor) && !('resourceId' in anchor)) return undefined
@@ -258,10 +258,26 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		}
 	}
 
+	/**
+	 * 錨定在交接內容上的留言串，連同所屬變更集現在的狀態（D391：已經 merge 的照長期分支上的算，被放棄的和別的還開著的不算）。查不到
+	 * 紀錄的變更集不帶狀態，交接不算它的留言串。
+	 */
 	async function threadsOf(projectId: string, anchorIds: readonly string[]): Promise<readonly HandoffThread[]> {
-		return (await options.reviews().anchoredThreads(projectId, anchorIds)).flatMap((thread) => {
+		const threads = (await options.reviews().anchoredThreads(projectId, anchorIds)).flatMap((thread) => {
 			const found = handoffThreadOf(thread)
 			return found ? [found] : []
+		})
+		const owners = [...new Set(threads.flatMap(thread => thread.changeSetId !== null && isUuidV7(thread.changeSetId) ? [thread.changeSetId] : []))]
+		if (owners.length === 0) return threads
+		const changeSets = await options.changeSets()
+		const states = new Map<string, ChangeSetState>()
+		for (const id of owners) {
+			const record = await changeSets.get(projectId, id)
+			if (record) states.set(id, record.state)
+		}
+		return threads.map((thread) => {
+			const state = thread.changeSetId === null ? undefined : states.get(thread.changeSetId)
+			return state === undefined ? thread : { ...thread, changeSetState: state }
 		})
 	}
 

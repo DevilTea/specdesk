@@ -384,7 +384,7 @@ describe('pinned and staleness (W-03h1 acceptance 1 to 3; 18 §2.1, D281, D357)'
 	})
 })
 
-describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D388)', () => {
+describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D388, D391 to D393)', () => {
 	it('blocks on a contradictory unique table in scope, and not on one outside it', async () => {
 		const workspace = await doorWorkspace()
 		const { ids } = workspace
@@ -476,6 +476,31 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 		expect(messages).toEqual([...messages.slice(0, 2).sort(), ...messages.slice(2).sort()])
 	})
 
+	it('blocks on deny rules that disagree under deny-overrides, as it does on a contradiction under unique (D392)', async () => {
+		const workspace = await doorWorkspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:grade', data: { key: 'grade', title: '等級', definition: '使用者的等級。', type: { type: 'enum', values: ['admin', 'guest'] } } },
+			// 訪客的兩條 deny 規則給了不同的理由；everyone 在訪客被 deny 蓋過，不算矛盾，在管理員決定結果。
+			rule('tmp:two', 'tmp:f', '拒絕時說明理由。', { decisionTable: {
+				key: 'denyReasons',
+				inputs: ['grade'],
+				outputs: [{ key: 'allowed', type: { type: 'enum', values: ['yes', 'no'] } }, { key: 'reason', type: { type: 'enum', values: ['ok', 'closed', 'banned'] } }],
+				hitPolicy: 'deny-overrides',
+				deny: { output: 'allowed', values: ['no'] },
+				rules: [
+					{ key: 'everyone', then: { allowed: 'yes', reason: 'ok' } },
+					{ key: 'guestClosed', when: { grade: 'guest' }, then: { allowed: 'no', reason: 'closed' } },
+					{ key: 'guestBanned', when: { grade: 'guest' }, then: { allowed: 'no', reason: 'banned' } },
+				],
+			} }),
+		])
+		const name = namer(workspace.ids)
+		const built = await context(workspace, workspace.ids.f!)
+		const ofTable = (entries: readonly ReadinessEntry[]) => entries.filter(entry => entry.finding.node === workspace.ids.two && entry.kind !== 'coverageGap')
+		expect(brief(ofTable(built.readiness.blocking), name)).toEqual([['knownContradiction', 'decision_table.contradiction', 'two', '/decisionTable/rules/1']])
+		expect(ofTable(built.readiness.blocking)[0]!.message).toContain('under the deny-overrides hit policy')
+		expect(ofTable(built.readiness.advisory)).toEqual([])
+	})
+
 	it('counts a rule that never takes effect as unfinished under first, and only as information under the other hit policies (D276)', async () => {
 		const workspace = await doorWorkspace([
 			rule('tmp:first', 'tmp:f', '先符合的先算。', { decisionTable: roleTable('firstMatch', [ADMIN, GUEST, { key: 'adminAgain', when: { role: 'admin' }, then: { allowed: 'no' } }], { hitPolicy: 'first' }) }),
@@ -521,7 +546,35 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 		expect(result.readiness.advisory).toEqual([{ kind: 'checkIncomplete', finding: { code: 'decision_table.check_incomplete', node: ids.r2, path: '/decisionTable' }, message: 'The analysis ran out of budget.' }])
 	})
 
-	it('counts open review threads anchored on what it pins: blocking ones block, the rest are only listed (27 §3, D126, D387)', async () => {
+	it('blocks on the other validate errors in scope, the ones a merge refuses anyway, as a kind of their own (D393)', async () => {
+		// 這些診斷走 specdesk 寫入時進不了長期分支（寫入或 merge 會擋），只有繞過 specdesk 直接改檔案才會出現，直接給 readiness 驗證的結果。
+		const workspace = await doorWorkspace()
+		const { ids } = workspace
+		const { expansion, pinned } = await pins(workspace, ids.f!)
+		const diagnostics = [
+			// 引用的目標存在，種類不對：不是失效的關聯。
+			{ level: 'error' as const, code: 'validation.target_kind', path: '/demonstrates/0', message: 'demonstrates from a scenario names a noun.', node: ids.s1!, target: ids.door! },
+			// 內容不合 schema。
+			{ level: 'error' as const, code: 'semantic.required', path: '/statement', message: 'statement is required.', node: ids.r2! },
+			// 同一筆從兩條路進來只算一次。
+			{ level: 'error' as const, code: 'semantic.required', path: '/statement', message: 'statement is required.', node: ids.r2! },
+			// 不算的：warning（不擋 merge）、範圍外的節點（c3）、沒有節點的（檔案層級）。
+			{ level: 'warning' as const, code: 'validation.target_kind', path: '/demonstrates/1', message: 'A deleted source names a noun.', node: ids.s1!, target: ids.door! },
+			{ level: 'error' as const, code: 'semantic.required', path: '/statement', message: 'statement is required.', node: ids.c3! },
+			{ level: 'error' as const, code: 'validation.off_layout_file', path: '/', message: 'A file is not part of the layout.', file: 'notes.txt' },
+		]
+		const result = computeHandoffReadiness({ source: MAIN, expansion, pinned, diagnostics, coverage: { gaps: [], findings: [] }, threads: [] })
+		const expected = [
+			{ code: 'semantic.required', node: ids.r2!, path: '/statement', message: 'statement is required.' },
+			{ code: 'validation.target_kind', node: ids.s1!, path: '/demonstrates/0', message: 'demonstrates from a scenario names a noun.', target: ids.door! },
+		].sort((a, b) => a.node < b.node ? -1 : 1)
+		expect(result.readiness.blocking).toEqual(expected.map(({ code, node, path, message, target }) => ({ kind: 'validationError', finding: { code, node, path }, message, ...(target === undefined ? {} : { target }) })))
+		expect(result.unresolved.validation).toEqual(expected.map(({ code, node, path, message }) => ({ level: 'error', code, node, path, message })))
+		expect(result.unresolved.danglingLinks).toEqual([])
+		expect(result.readiness.advisory).toEqual([])
+	})
+
+	it('counts open review threads anchored on what it pins: blocking ones block, the rest are only listed (27 §3, D126, D387, D391)', async () => {
 		const workspace = await doorWorkspace()
 		const { engine, ids } = workspace
 		const [row] = await exampleRows(engine, ids.s5!)
@@ -532,20 +585,25 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 			thread('t04', { node: ids.s5!, row: row!.id }),
 			thread('t05', { resourceId: ids.fx! }),
 			thread('t06', { node: ids.st! }),
-			// 不算的：已定案、已駁回、屬於別的變更集、影響確認串、錨定在範圍外的節點（c3）和只列參照的節點（門）。
+			// 不算的：已定案、已駁回、屬於別的還開著的變更集、影響確認串、錨定在範圍外的節點（c3）和只列參照的節點（門）。
 			thread('t07', { node: ids.r1! }, { state: 'resolved' }),
 			thread('t08', { node: ids.r1! }, { state: 'dismissed' }),
-			thread('t09', { node: ids.r1! }, { changeSetId: 'cs-other' }),
+			thread('t09', { node: ids.r1! }, { changeSetId: 'cs-other', changeSetState: 'open' }),
 			thread('t10', { node: ids.r1! }, { kind: 'impact' }),
 			thread('t11', { node: ids.c3! }),
 			thread('t12', { node: ids.door! }),
+			// 別的變更集的看它的結果（D391）：已經 merge 的照長期分支上的算；被放棄的、查不到狀態的不算。
+			thread('t14', { node: ids.r3! }, { changeSetId: 'cs-merged', changeSetState: 'merged' }),
+			thread('t15', { node: ids.r1! }, { changeSetId: 'cs-gone', changeSetState: 'abandoned' }),
+			thread('t16', { node: ids.r1! }, { changeSetId: 'cs-unknown' }),
 		]
 		const asked: (readonly string[])[] = []
 		const built = await context(workspace, ids.f!, { threads, asked })
 		// 向留言串服務問的是 pin 的資源（例子列算它的 Scenario）。
 		expect(asked).toEqual([handoffAnchorIds(built.pinned)])
 		expect(asked[0]).toEqual(sorted(['f', 'r1', 'r2', 'r3', 'c1', 'c2', 's1', 's2', 's4', 's5', 'st', 'fx'].map(item => ids[item]!)))
-		expect(built.unresolved.openThreads.map(item => item.ref)).toEqual(['t01', 't02', 't03', 't04', 't05', 't06'])
+		expect(built.unresolved.openThreads.map(item => item.ref)).toEqual(['t01', 't02', 't03', 't04', 't05', 't06', 't14'])
+		expect(built.unresolved.openThreads.at(-1)).toEqual({ ref: 't14', anchor: { node: ids.r3 }, state: 'open', blocking: true, changeSetId: 'cs-merged' })
 		expect(built.unresolved.openThreads[3]).toEqual({ ref: 't04', anchor: { node: ids.s5, row: row!.id }, state: 'open', blocking: true, changeSetId: null })
 		const blocking = built.readiness.blocking.filter(entry => entry.kind === 'openBlockingThread')
 		expect(blocking.map(entry => [entry.thread, entry.finding.code, entry.finding.node]).sort()).toEqual([
@@ -554,30 +612,39 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 			['t04', 'review.open_blocking_thread', ids.s5],
 			['t05', 'review.open_blocking_thread', ids.fx],
 			['t06', 'review.open_blocking_thread', ids.st],
+			['t14', 'review.open_blocking_thread', ids.r3],
 		])
-		expect(built.readiness.blocking).toHaveLength(5)
-		// 變更集的預覽：再加上屬於那個變更集的留言串；別的變更集的還是不算。
-		const preview = await context(workspace, ids.f!, { threads: [...threads, thread('t13', { node: ids.r1! }, { changeSetId: 'cs-1' })], source: { changeSetId: 'cs-1' } })
-		expect(preview.unresolved.openThreads.map(item => item.ref)).toEqual(['t01', 't02', 't03', 't04', 't05', 't06', 't13'])
-		expect(preview.unresolved.openThreads.at(-1)!.changeSetId).toBe('cs-1')
+		expect(built.readiness.blocking).toHaveLength(6)
+		// 變更集的預覽：再加上屬於那個變更集的留言串；別的還開著的、被放棄的變更集的還是不算。
+		const preview = await context(workspace, ids.f!, { threads: [...threads, thread('t13', { node: ids.r1! }, { changeSetId: 'cs-1', changeSetState: 'open' })], source: { changeSetId: 'cs-1' } })
+		expect(preview.unresolved.openThreads.map(item => item.ref)).toEqual(['t01', 't02', 't03', 't04', 't05', 't06', 't13', 't14'])
+		expect(preview.unresolved.openThreads.find(item => item.ref === 't13')!.changeSetId).toBe('cs-1')
 	})
 
-	it('lists the Decisions recorded on threads anchored in scope, whichever change set they came from (18 §2, D76)', async () => {
+	it('lists the Decisions recorded on threads anchored in scope: on long-lived branch content, from merged change sets, and the source change set\'s own (18 §2, D76, D391)', async () => {
 		const workspace = await doorWorkspace()
 		const { ids } = workspace
-		const built = await context(workspace, ids.f!, { threads: [
+		const threads = [
 			thread('t1', { node: ids.r1! }, { state: 'resolved', decision: { text: '鎖上後一律要先解鎖。', recordedAt: '2026-12-01T00:00:00.000Z' } }),
-			thread('t2', { node: ids.r2! }, { state: 'resolved', changeSetId: 'cs-old', decision: { text: '訪客不開放。', recordedAt: '2026-12-02T00:00:00.000Z' } }),
+			thread('t2', { node: ids.r2! }, { state: 'resolved', changeSetId: 'cs-old', changeSetState: 'merged', decision: { text: '訪客不開放。', recordedAt: '2026-12-02T00:00:00.000Z' } }),
 			// 標記刪除的 Decision（內容是空的）和範圍外的不列。
 			thread('t3', { node: ids.r3! }, { state: 'resolved', decision: { text: '', recordedAt: '2026-12-03T00:00:00.000Z' } }),
 			thread('t4', { node: ids.c3! }, { state: 'resolved', decision: { text: '範圍外。', recordedAt: '2026-12-04T00:00:00.000Z' } }),
-		] })
-		expect(built.decisions).toEqual([
+			// 被放棄的、別的還開著的變更集裡記的 Decision 談的內容不在長期分支上，不列（D391）。
+			thread('t5', { node: ids.r2! }, { state: 'resolved', changeSetId: 'cs-gone', changeSetState: 'abandoned', decision: { text: '訪客改成白天開放。', recordedAt: '2026-12-05T00:00:00.000Z' } }),
+			thread('t6', { node: ids.r2! }, { state: 'resolved', changeSetId: 'cs-1', changeSetState: 'open', decision: { text: '訪客要先登記。', recordedAt: '2026-12-06T00:00:00.000Z' } }),
+		]
+		const listed = [
 			{ ref: 't1', anchor: { node: ids.r1 }, text: '鎖上後一律要先解鎖。', recordedAt: '2026-12-01T00:00:00.000Z', changeSetId: null },
 			{ ref: 't2', anchor: { node: ids.r2 }, text: '訪客不開放。', recordedAt: '2026-12-02T00:00:00.000Z', changeSetId: 'cs-old' },
-		])
+		]
+		const built = await context(workspace, ids.f!, { threads })
+		expect(built.decisions).toEqual(listed)
 		expect(built.readiness.blocking).toEqual([])
 		expect(built.unresolved.openThreads).toEqual([])
+		// 來源是那個還開著的變更集（預覽）時，它自己的 Decision 也列。
+		const preview = await context(workspace, ids.f!, { threads, source: { changeSetId: 'cs-1' } })
+		expect(preview.decisions).toEqual([...listed, { ref: 't6', anchor: { node: ids.r2 }, text: '訪客要先登記。', recordedAt: '2026-12-06T00:00:00.000Z', changeSetId: 'cs-1' }])
 	})
 
 	it('lists a coverage gap under advisory by default, and under blocking when the caller says gaps block (D90, D264)', async () => {

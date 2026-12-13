@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import signInRoute from '../server/api/auth/sign-in.post'
 import changeSetsPostRoute from '../server/api/projects/[slug]/change-sets.post'
 import abandonRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/abandon.post'
+import mergeRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/merge.post'
 import handoffRoute from '../server/api/projects/[slug]/handoff.get'
 import handoffNodeRoute from '../server/api/projects/[slug]/handoff/node.get'
 import reviewThreadsPostRoute from '../server/api/projects/[slug]/review-threads.post'
@@ -219,9 +220,9 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 			ids = Object.fromEntries(Object.entries(result.aliases).map(([alias, id]) => [alias.slice(4), id]))
 		} })
 		git(spec.remote.workTree, 'push', '-q', 'origin', 'main:dev')
-		// 專案管理加上 PM（語意規格的撰寫和定案權限）。
+		// 專案管理、專案設定（merge 變更集的權限）加上 PM（語意規格的撰寫和定案權限）。
 		const roles = await services.projects.listRoles(spec.projectId, cli)
-		await services.projects.setMemberRoles(spec.projectId, admin.id, roles.filter(role => ['project-admin', 'pm'].includes(role.template ?? '')).map(role => role.id), cli)
+		await services.projects.setMemberRoles(spec.projectId, admin.id, roles.filter(role => ['project-admin', 'project-settings', 'pm'].includes(role.template ?? '')).map(role => role.id), cli)
 		startServerRuntime({ projects: getProjectService, allowLocalRemotes: true, changeSetBackupDelayMs: 60_000 })
 		await getServerRuntime().fetcher.fetchNow(spec.projectId)
 		const app = createApp()
@@ -232,6 +233,7 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 		router.post('/api/projects/:slug/tokens', tokensPostRoute)
 		router.post('/api/projects/:slug/change-sets', changeSetsPostRoute)
 		router.post('/api/projects/:slug/change-sets/:changeSetId/abandon', abandonRoute)
+		router.post('/api/projects/:slug/change-sets/:changeSetId/merge', mergeRoute)
 		router.post('/api/projects/:slug/review-threads', reviewThreadsPostRoute)
 		router.post('/api/projects/:slug/review-threads/:threadId/resolve', reviewThreadResolveRoute)
 		router.get('/api/projects/:slug/handoff', handoffRoute)
@@ -545,6 +547,57 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 			const outside = await node(good.toString())
 			expect(outside).toMatchObject({ status: 404, body: { code: 'handoff.ref_not_in_context' } })
 			expect((await tool(client, 'get_implementation_context', { uri: good.toString() })).body).toEqual(outside.body)
+		}
+		finally { await client.close() }
+	})
+
+	it('counts the threads and Decisions of another change set by what became of it: a merged one counts like the long-lived branch, an abandoned one does not (D391)', async () => {
+		const runtime = getServerRuntime()
+		const actor = { kind: 'account', accountId: admin.id } as const
+		const client = await connect(spec.slug, await createToken(spec.slug, adminHeaders, ['semantic.write']))
+		try {
+			// 兩個變更集各有一串記了 Decision 的留言串（r2）和一串還開著、不阻擋的（r3）。
+			const prepare = async (title: string, decision: string) => {
+				const id = await openChangeSet(title)
+				const settled = await openThread({ node: ids.r2 }, { changeSetId: id }, '訪客呢？')
+				const resolved = await call('POST', `/api/projects/${spec.slug}/review-threads/${settled}/resolve`, adminHeaders, { at: { changeSetId: id }, decision })
+				expect(resolved.status, JSON.stringify(resolved.body)).toBe(200)
+				const open = await openThread({ node: ids.r3 }, { changeSetId: id }, '夜間的定義？', { blocking: false })
+				return { id, settled, open }
+			}
+			const kept = await prepare('會 merge 的', '訪客一律不開放。')
+			const dropped = await prepare('會放棄的', '訪客白天開放。')
+			const decisionsOf = (context: Json) => context.decisions.map((decision: Json) => [decision.ref, decision.changeSetId, decision.text])
+			const openOf = (context: Json) => context.unresolved.openThreads.map((thread: Json) => thread.ref)
+			const others = [kept.settled, kept.open, dropped.settled, dropped.open]
+			const listed = (context: Json) => [...decisionsOf(context).map((item: readonly unknown[]) => item[0]), ...openOf(context)].filter(ref => others.includes(ref as string)).sort()
+
+			// 兩個都還開著：main 的交接都不算；各自的預覽只算自己的。
+			expect(listed(await onMainOf(ids.f!))).toEqual([])
+			expect(listed((await handoff({ scope: ids.f!, changeSetId: kept.id })).body)).toEqual([kept.settled, kept.open].sort())
+			expect(listed((await handoff({ scope: ids.f!, changeSetId: dropped.id })).body)).toEqual([dropped.settled, dropped.open].sort())
+
+			// 一個 merge（改的內容和門禁無關，不需要影響確認），一個放棄。
+			const written = await tool(client, 'write_semantic_nodes', { changeSetId: kept.id, operations: [{ op: 'create', kind: 'feature', alias: 'tmp:parking', data: { title: '停車', summary: '停車場的規則。' } }] })
+			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true } })
+			await runtime.changeSets.markReady(spec.projectId, kept.id, actor)
+			const current = await runtime.changeSets.get(spec.projectId, kept.id, actor)
+			const pm = (await (await getProjectService()).listRoles(spec.projectId, cli)).find(role => role.template === 'pm')!.id
+			await runtime.approvals.approve(spec.projectId, kept.id, { writeSequence: current.writeSequence, targetGeneration: current.targetGeneration, roleIds: [pm] }, actor)
+			const merged = await call('POST', `/api/projects/${spec.slug}/change-sets/${kept.id}/merge`, adminHeaders)
+			expect(merged, JSON.stringify(merged.body)).toMatchObject({ status: 200, body: { changeSet: { state: 'merged' } } })
+			expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${dropped.id}/abandon`, adminHeaders)).status).toBe(200)
+			await runtime.fetcher.fetchNow(spec.projectId)
+
+			// merge 之後內容在長期分支上：Decision 和還開著的留言串都算進 main 的交接。被放棄的那個不算，Decision 也不列。
+			const after = await onMainOf(ids.f!)
+			expect(listed(after)).toEqual([kept.settled, kept.open].sort())
+			expect(decisionsOf(after)).toContainEqual([kept.settled, kept.id, '訪客一律不開放。'])
+			expect(after.readiness.blocking).toEqual([])
+			// 別的變更集的預覽也一樣：已經 merge 的算，被放棄的不算。
+			const another = await openChangeSet('之後的變更集')
+			expect(listed((await handoff({ scope: ids.f!, changeSetId: another })).body)).toEqual([kept.settled, kept.open].sort())
+			expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${another}/abandon`, adminHeaders)).status).toBe(200)
 		}
 		finally { await client.close() }
 	})
