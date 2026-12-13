@@ -1,8 +1,8 @@
 import type { InspectionLimit } from './shape'
 import type { ValidatedDecisionTable } from './table'
-// 決策表的分析（D326 第 2 點，11 §8）：缺口、重疊、矛盾、到不了和不會生效的規則、每條規則和每個輸出值的區域，用方塊
+// 決策表的分析（D326 第 2 點）：缺口、重疊、矛盾、到不了和不會生效的規則、每條規則和每個輸出值的區域，用方塊
 // 代數精確計算，結果是完整列出的區域，不列舉組合。方塊數或計算量超過預算時，缺口和矛盾改用 solver 判斷並附見證；
-// solver 也超過預算時回報不完整，已經算完的區域照列（11 §8〔推得：D312、D326〕）。語意見 docs/decision/table-analysis.md。
+// solver 也超過預算時回報不完整，已經算完的區域照列（D312、D326）。語意見 docs/decision/table-analysis.md。
 import type { Box, BoxLimits, Column } from './table-box'
 import type { CompiledTable, CompiledWhen } from './table-define'
 import type { DecisionTableAnalysis, DecisionTableAnalysisOptions, DecisionTableExistence, DecisionTableOutcome, DecisionTableOutputRegion, DecisionTableRegion, DecisionTableRuleGroup } from './table-types'

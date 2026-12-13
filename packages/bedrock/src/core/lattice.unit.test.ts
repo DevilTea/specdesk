@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { canonicalDecimal, ceilUnits, compareDecimal, floorUnits, fromUnits, intersectIntervals, intervalContains, latticeRange, onLattice, toUnits } from './lattice'
 import { currencyOf, isCurrency, isEnumValue, isScale, latticeScale, MAX_SCALE } from './scalar'
 
-// 格點和區間\uFF08D326 第 5 點\uFF09：和 BigInt 的整數單位 oracle 比較。
+// 格點和區間（D326 第 5 點）：和 BigInt 的整數單位 oracle 比較。
 /** 隨機的十進位數：整數 n / 10^scale，寫成字串時可以帶結尾的零。 */
 const decimals = fc.record({ n: fc.bigInt({ min: -5000n, max: 5000n }), scale: fc.integer({ min: 0, max: 4 }), padding: fc.integer({ min: 0, max: 2 }) })
 	.map(({ n, scale, padding }) => ({ n, scale, text: fromUnits(n * 10n ** BigInt(padding), scale + padding) }))
@@ -59,7 +59,7 @@ describe('lattice points', () => {
 			.toBe(0n)
 		expect(ceilUnits('3', 0))
 			.toBe(3n)
-		// 值剛好在格點上\uFF08位數等於 scale\uFF09時不捨入，負數也一樣。
+		// 值剛好在格點上（位數等於 scale）時不捨入，負數也一樣。
 		expect([floorUnits('-1.25', 2), ceilUnits('-1.25', 2), floorUnits('-7', 0), ceilUnits('7', 0)])
 			.toEqual([-125n, -125n, -7n, 7n])
 	})

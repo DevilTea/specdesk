@@ -3,7 +3,7 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { divideUnits, formatUnit, invertUnit, isUnitName, multiplyUnits, parseUnit, sameUnit, storedUnitProblem } from './unit'
 
-// 單位的代數、正規化和格式化\uFF08D359、D367，11 §2\uFF09。
+// 單位的代數、正規化和格式化（D359、D367；寫法見 docs/expression/wire-format.md 的「單位」）。
 function unit(input: unknown): Unit | undefined {
 	const result = parseUnit(input)
 	if (!result.ok)
@@ -80,7 +80,7 @@ describe('parseUnit', () => {
 			.toEqual({ kg: -1 })
 		expect(unit('kg^3/kg'))
 			.toEqual({ kg: 2 })
-		// 分大小寫：mm\uFF08毫米\uFF09和 Mm\uFF08百萬米\uFF09是不同的單位。
+		// 分大小寫：mm（毫米）和 Mm（百萬米）是不同的單位。
 		expect(unit('mm/Mm'))
 			.toEqual({ Mm: -1, mm: 1 })
 	})
@@ -99,7 +99,7 @@ describe('parseUnit', () => {
 			.toEqual({ kg: -1 })
 		expect(unit({ s: -2, kg: 1, m: 0 }))
 			.toEqual({ kg: 1, s: -2 })
-		// 分解寫法的 é\uFF08e + U+0301\uFF09和組合好的 é 是同一個單位，指數合併。
+		// 分解寫法的 é（e + U+0301）和組合好的 é 是同一個單位，指數合併。
 		expect(unit({ e\u0301: 1, é: 1 }))
 			.toEqual({ é: 2 })
 		expect(unit('e\u0301*é'))

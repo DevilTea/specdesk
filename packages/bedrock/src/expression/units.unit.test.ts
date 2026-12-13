@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { defineExpression } from './definition'
 import { evaluateExpression } from './evaluation'
 
-// 數值型別帶量綱\uFF08D359，11 §2\uFF09：單位的指數是型別的一部分，只做型別檢查，值照舊是精確的十進位。
+// 數值型別帶量綱（D359；寫法見 docs/expression/wire-format.md 的「單位」）：單位的指數是型別的一部分，只做型別檢查，值照舊是精確的十進位。
 const nouns = {
 	parcelWeight: { type: { type: 'decimal', scale: 3, unit: { kg: 1 } } },
 	packagingWeight: { type: { type: 'decimal', scale: 0, unit: { g: 1 } } },
@@ -165,7 +165,7 @@ describe('unit type checking', () => {
 	})
 })
 
-// 同一份定義去掉單位後，求值的結果逐項相同：單位只是型別檢查\uFF08D359 第 5 點\uFF09。
+// 同一份定義去掉單位後，求值的結果逐項相同：單位只是型別檢查（D359 第 5 點）。
 function strip(value: unknown): unknown {
 	if (Array.isArray(value))
 		return value.map(strip)
@@ -183,7 +183,7 @@ describe('units do not change values', () => {
 		c: { type: { type: 'decimal', scale: 0, unit: { s: 1 } } },
 		d: { type: { type: 'integer' } },
 	}
-	// 依型別產生運算式：單位是 kg^i\u00B7s^j，每個節點照目標單位挑子節點\uFF08乘除把目標拆成兩個單位\uFF09，所以產生的定義大多合法；
+	// 依型別產生運算式：單位是 kg^i·s^j，每個節點照目標單位挑子節點（乘除把目標拆成兩個單位），所以產生的定義大多合法；
 	// 偶爾故意換掉一個葉子的單位，讓不合法的定義也出現。用 seed 建樹，結果是決定性的。
 	function generate(seed: number): ExpressionPredicate {
 		let state = seed >>> 0
@@ -231,7 +231,7 @@ describe('units do not change values', () => {
 			const definition = { nouns: leafNouns, predicates: { p: { predicate: predicateNode } } }
 			const withUnits = defineExpression(definition)
 			const withoutUnits = defineExpression(strip(definition))
-			// 去掉單位不會讓定義變得不合法；帶單位時不合法的\uFF08UNIT_MISMATCH 等\uFF09略過。
+			// 去掉單位不會讓定義變得不合法；帶單位時不合法的（UNIT_MISMATCH 等）略過。
 			expect(withoutUnits.valid || !withUnits.valid)
 				.toBe(true)
 			if (!withUnits.valid || !withoutUnits.valid)

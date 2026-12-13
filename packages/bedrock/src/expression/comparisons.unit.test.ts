@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { defineExpression, getExpressionComparisons } from './definition'
 import { evaluateExpression } from './evaluation'
 
-// 比較的位置和比較兩邊的值（邊界覆蓋用，11 §6、D328）。
+// 比較的位置和比較兩邊的值（邊界覆蓋用，D328；見 docs/expression/README.md 的「比較的位置和比較兩邊的值」）。
 const money = (value: string): ExpressionNode => ({ literal: { type: 'money', currency: 'TWD', value } })
 const definition = {
 	nouns: {

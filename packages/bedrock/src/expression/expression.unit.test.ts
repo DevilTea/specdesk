@@ -7,7 +7,7 @@ import { DEFAULT_EXPRESSION_LIMITS } from './shape'
 
 const money = (value: string): ExpressionNode => ({ literal: { type: 'money', currency: 'TWD', value } })
 
-/** 訂單付款的公式（26 §7.3）：總額只定義一次，付款檢查引用同一個總額。 */
+/** 訂單付款的公式：總額只定義一次，付款檢查引用同一個總額。 */
 const order: ExpressionDefinition = {
 	nouns: {
 		items: { type: { type: 'list', fields: { unitPrice: { type: 'money', currency: 'TWD', scale: 0, min: '0' }, quantity: { type: 'integer', min: '1' } }, maxItems: 100 } },
