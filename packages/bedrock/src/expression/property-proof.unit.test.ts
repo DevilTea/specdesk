@@ -64,6 +64,74 @@ function handle() {
 	}))
 }
 
+/** 每一筆有只有下界、只有上界、沒有界的欄位各一個；第二組輸入用 `map` 逐筆改。 */
+function ledger(properties: Record<string, ExpressionProperty>): ExpressionDefinition {
+	const whole = { type: 'integer' as const }
+	const total = (name: string): ExpressionNode => ({ op: 'sum', list: 'rows', of: field(name) })
+	return {
+		nouns: {
+			rows: { type: { type: 'list', maxItems: 2, fields: { low: { ...whole, min: '0' }, high: { ...whole, max: '9' }, free: whole } } },
+		},
+		formulas: {
+			lows: { type: whole, expression: total('low') },
+			highs: { type: whole, expression: total('high') },
+			frees: { type: whole, expression: total('free') },
+		},
+		properties,
+	}
+}
+const each = (name: string, by: string): ExpressionProperty['followUp'] => ({ rows: { op: 'map', set: { [name]: { op: 'add', args: [field(name), int(by)] } } } })
+
+describe('follow-up inputs that change every row of a list', () => {
+	it('keeps the follow-up rows inside the one bound a field has', () => {
+		const handle = valid(ledger({
+			// 只有下界的欄位減 1：減到負的那一筆超出範圍，這種配對不算，所以第二次的加總不會是負的。
+			lower: { followUp: each('low', '-1'), holds: is('gte', after('lows'), int('0')) },
+			// 只有上界的欄位加 1：最多兩筆、每筆最多 9。
+			raise: { followUp: each('high', '1'), holds: is('lte', after('highs'), int('18')) },
+			raiseTooFar: { followUp: each('high', '1'), holds: is('lte', after('highs'), int('17')) },
+		}))
+		expect(proveExpression(handle, { kind: 'property', property: 'lower' }))
+			.toEqual({ status: 'proved', method: 'linear' })
+		expect(proveExpression(handle, { kind: 'property', property: 'raise' }))
+			.toEqual({ status: 'proved', method: 'linear' })
+		const result = proveExpression(handle, { kind: 'property', property: 'raiseTooFar' })
+		expect(result)
+			.toMatchObject({ status: 'counterexample', method: 'linear' })
+		expect(evaluateExpressionProperty(handle, 'raiseTooFar', (result as { inputs: Record<string, unknown> }).inputs))
+			.toMatchObject({ outcome: 'violated' })
+	})
+
+	it('has nothing to keep in range when the field has no bound', () => {
+		const handle = valid(ledger({
+			shift: { followUp: each('free', '1'), holds: is('gte', after('frees'), ref('frees')) },
+			shiftStrict: { followUp: each('free', '1'), holds: is('gt', after('frees'), ref('frees')) },
+		}))
+		expect(proveExpression(handle, { kind: 'property', property: 'shift' }))
+			.toEqual({ status: 'proved', method: 'linear' })
+		expect(proveExpression(handle, { kind: 'property', property: 'shiftStrict' }))
+			.toEqual({ status: 'counterexample', method: 'linear', inputs: { rows: [] } })
+		// 沒有界的欄位怎麼改都在範圍內：這個性質一定檢查得到東西。
+		expect(proveExpression(handle, { kind: 'vacuous', property: 'shift' }))
+			.toMatchObject({ status: 'counterexample' })
+	})
+
+	it('reads a list written directly in `holds` from the first evaluation', () => {
+		// `holds` 裡直接寫的加總讀原本的輸入，只有標了 followUp 的引用讀改過的那一組：有明細時兩邊差了筆數。
+		const handle = valid(ledger({
+			sameSum: { followUp: each('free', '1'), holds: is('eq', after('frees'), { op: 'sum', list: 'rows', of: field('free') }) },
+			movedSum: { followUp: each('free', '1'), holds: is('gte', after('frees'), { op: 'sum', list: 'rows', of: field('free') }) },
+		}))
+		const result = proveExpression(handle, { kind: 'property', property: 'sameSum' })
+		expect(result)
+			.toMatchObject({ status: 'counterexample', method: 'linear' })
+		expect(evaluateExpressionProperty(handle, 'sameSum', (result as { inputs: Record<string, unknown> }).inputs))
+			.toMatchObject({ outcome: 'violated' })
+		expect(proveExpression(handle, { kind: 'property', property: 'movedSum' }))
+			.toEqual({ status: 'proved', method: 'linear' })
+	})
+})
+
 describe('proveExpression on authored properties', () => {
 	it('proves a property that holds for every pair of inputs', () => {
 		expect(proveExpression(handle(), { kind: 'property', property: 'moreCouponLessDiscounted' }))
