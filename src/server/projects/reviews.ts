@@ -411,6 +411,11 @@ export type ReviewService = Readonly<{
 	 * 記成開的人）；自己拿變更集的鎖。
 	 */
 	reconcileImpact(projectId: string, changeSetId: string, actor: ProjectActor | undefined, previousHead?: string): Promise<readonly ReviewThreadView[]>
+	/**
+	 * 錨定在這些節點或資源上的留言串（資料庫裡的和已經歸檔的；同一個 ID 以資料庫為準），不分狀態、種類和變更集，依 ID 排序。給交接服務
+	 * （W-03h1，18 §2 的 `readiness`、`unresolved.openThreads` 和 `decisions[]`）呼叫：呼叫端已經檢查過成員身分和專案狀態。
+	 */
+	anchoredThreads(projectId: string, anchorIds: readonly string[]): Promise<readonly ReviewThreadView[]>
 }>
 
 export type ReviewServiceOptions = Readonly<{
@@ -1434,6 +1439,24 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				? reviewThreadView(item.db, { decision: decisions.get(item.id) ?? null, waitMs: waitOf(projectId), deletions: deletionsOf([], pendingOf(item.id)), held: tombstonesHeld(pendingOf(item.id)) })
 				: archivedThreadView(item.archived!, deletionsOf(snapshot?.tombstones.get(item.id) ?? [], pendingOf(item.id)), tombstonesHeld(pendingOf(item.id))))
 			return { threads, ...(merged.length > limit ? { nextCursor: shown.at(-1)!.id } : {}) }
+		},
+
+		async anchoredThreads(projectId: string, anchorIds: readonly string[]) {
+			if (anchorIds.length === 0) return []
+			await loadWait(projectId)
+			const store = await options.reviews()
+			const fromDatabase = await store.anchoredOn(projectId, anchorIds)
+			const pending = await store.tombstones(projectId)
+			const pendingOf = (id: string) => pending.filter(tombstone => tombstone.threadId === id)
+			const decisions = await store.decisions(projectId, fromDatabase.map(thread => thread.id))
+			const snapshot = await archiveSnapshot(projectId)
+			const inDatabase = new Set(fromDatabase.map(thread => thread.id))
+			const wanted = new Set(anchorIds)
+			const archived = [...(snapshot?.threads.values() ?? [])].filter(thread => !inDatabase.has(thread.id) && (thread.anchorKind === 'node' || thread.anchorKind === 'resource') && wanted.has(thread.anchorId))
+			return [
+				...fromDatabase.map(thread => reviewThreadView(thread, { decision: decisions.get(thread.id) ?? null, waitMs: waitOf(projectId), deletions: deletionsOf([], pendingOf(thread.id)), held: tombstonesHeld(pendingOf(thread.id)) })),
+				...archived.map(thread => archivedThreadView(thread, deletionsOf(snapshot?.tombstones.get(thread.id) ?? [], pendingOf(thread.id)), tombstonesHeld(pendingOf(thread.id)))),
+			].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
 		},
 
 		async get(idOrSlug: string, threadId: string, actor: ProjectActor, page: ReviewMessagePage = {}) {

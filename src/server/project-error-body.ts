@@ -5,6 +5,8 @@ import { APPROVAL_ERROR_HTTP_STATUS, ApprovalError } from '../platform/change-se
 import { BRANCH_MERGE_ERROR_HTTP_STATUS, BranchMergeError } from '../platform/change-sets/branch-merges'
 import { MERGE_ERROR_HTTP_STATUS, MergeError } from '../platform/change-sets/merge'
 import { CHANGE_SET_ERROR_HTTP_STATUS, ChangeSetError } from '../platform/change-sets/store'
+import { HANDOFF_ERROR_HTTP_STATUS, HandoffRequestError } from '../platform/handoff/context'
+import { HandoffScopeError } from '../platform/handoff/expansion'
 import { PROJECT_ERROR_HTTP_STATUS, ProjectError } from '../platform/projects/service'
 import { PROJECT_STATE_HTTP_STATUS, ProjectStateError } from '../platform/projects/state'
 import { TOKEN_ERROR_HTTP_STATUS, TokenError } from '../platform/projects/tokens'
@@ -128,6 +130,11 @@ export function projectErrorReply(error: unknown): ProjectErrorReply | undefined
 		// Review 留言串（P1-10）的錯誤。
 		const status = REVIEW_ERROR_HTTP_STATUS[error.code]
 		return { status, body: { status: status === 404 ? 'not_found' : status === 403 || status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] } }
+	}
+	if (error instanceof HandoffScopeError || error instanceof HandoffRequestError) {
+		// 交接（W-03h1）的錯誤：範圍、來源、`uri` 和 `cursor`。
+		const status = HANDOFF_ERROR_HTTP_STATUS[error.code]
+		return { status, body: { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] } }
 	}
 	if (error instanceof TokenError) {
 		const status = TOKEN_ERROR_HTTP_STATUS[error.code] ?? 400

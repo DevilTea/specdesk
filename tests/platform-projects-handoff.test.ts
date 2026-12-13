@@ -1,0 +1,541 @@
+import { rm, writeFile } from 'node:fs/promises'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
+
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+import { createApp, createRouter, toNodeListener } from 'h3'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+import signInRoute from '../server/api/auth/sign-in.post'
+import changeSetsPostRoute from '../server/api/projects/[slug]/change-sets.post'
+import abandonRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/abandon.post'
+import handoffRoute from '../server/api/projects/[slug]/handoff.get'
+import handoffNodeRoute from '../server/api/projects/[slug]/handoff/node.get'
+import reviewThreadsPostRoute from '../server/api/projects/[slug]/review-threads.post'
+import reviewThreadResolveRoute from '../server/api/projects/[slug]/review-threads/[threadId]/resolve.post'
+import tokensPostRoute from '../server/api/projects/[slug]/tokens.post'
+import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
+import type { JsonObject } from '../src/domain/validation'
+import { FileNativePersistence } from '../src/persistence'
+import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
+import type { DatabaseKind } from '../src/platform/database/connection'
+import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
+import { HANDOFF_AUTHORITY_STATEMENT } from '../src/platform/handoff/context'
+import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { EXAMPLE_ROW_KIND } from '../src/product/workspace-impact'
+import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
+import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
+import { createAccessGuardHandler } from '../src/server/access/http'
+import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
+import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
+import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
+import { resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
+import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src/server/runtime'
+import { createPasswordAccount, signIn } from './support/accounts'
+import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
+import { revisionOf, stored, write } from './support/expressions'
+import { createG0Project, type G0Project } from './support/g0'
+import { git, makeDirectoryOutsideGit } from './support/git'
+import { updateRule } from './support/semantic'
+import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
+import { createCurrentWorkspace } from './support/workspace-layout'
+
+// 驗收依據（W-03h1，docs/plan/phase-1.md 的 W-03h1 列和 P1-16；18 §2、§2.1，24 §1，29 §8）。這個檔案測接線：來源從 Git 讀、留言串從資料庫
+// 和歸檔讀、專案狀態、HTTP 路由和 MCP 的 `get_implementation_context`。範圍怎麼展開、`pinned` 和 `readiness` 的規則本身在
+// handoff-context.test.ts。
+// (1) 「從變更集產生的交接標明『未核准』」（D84）；長期分支的交接是已經 merge 的內容。HTTP 一次輸出整份，MCP 分頁加 `uri`（D78）。
+// (2) 「範圍內有 open 的阻擋性留言串時 `readiness.blocking` 不是空的；範圍內有 unique 下矛盾的決策表時 `readiness.blocking` 不是空的；
+//     未完成和檢查沒有完成的只在 `advisory`」（D265、D276）；留言串算哪些（D387）；Decision 進 `decisions[]`，歸檔之後還在（D76）。
+// (3) 「`pinned` 的 revision 或節點 digest 不一致時標為過期」「展開的節點清單不同也算過期」（18 §2.1、D281）；「例子表一列一個 digest，
+//     只有改到的那一列讓交接過期」（D357）；和交接無關的修改不過期。
+// (4) 「設定中、未初始化的專案拒絕讀取交接」，認證失效、封存時開放（29 §8〔推得：D236〕、P1-32 第 5 點）；所有成員都能讀（D122）。
+// SQLite 和 PostgreSQL 跑同一份。
+
+// 回應的 JSON 只在測試裡讀，不另外寫型別。
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Json = Record<string, any>
+
+const cli = { kind: 'cli' as const, label: 'test' }
+
+/** SDK 可能用 SSE 回應（`event: message` 加 `data:`）。 */
+function jsonOf(text: string): Json {
+	const data = text.split('\n').find(line => line.startsWith('data: '))?.slice(6) ?? text
+	return JSON.parse(data) as Json
+}
+
+/** 角色（名詞 role：admin、guest）× 允許的 unique 表。 */
+const roleTable = (key: string, rules: JsonObject[]): JsonObject => ({ key, inputs: ['role'], outputs: [{ key: 'allowed', type: { type: 'enum', values: ['yes', 'no'] } }], hitPolicy: 'unique', rules })
+const ADMIN = { key: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }
+const GUEST = { key: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }
+const ADMIN_NO = { key: 'adminNo', when: { role: 'admin' }, then: { allowed: 'no' } }
+
+const rule = (alias: string, parent: string, statement: string, extra: JsonObject = {}): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent, statement, ...extra } })
+const scenario = (alias: string, title: string, demonstrates: readonly string[], extra: JsonObject = {}): SemanticOperation => ({ op: 'create', kind: 'scenario', alias, data: { title, when: ['使用者刷卡'], then: ['門打開'], demonstrates: [...demonstrates], ...extra } })
+
+const ACCESS_ROWS: readonly JsonObject[] = [
+	{ title: '管理員', source: 'requirement', values: { role: 'admin' }, expect: { 'access.allowed': 'yes' } },
+	{ title: '訪客', source: 'requirement', values: { role: 'guest' }, expect: { 'access.allowed': 'no' } },
+]
+const accessExamples = (rows: readonly JsonObject[] = ACCESS_ROWS): JsonObject => ({ inputs: ['role'], expects: ['access.allowed'], rows: rows as JsonObject[] })
+
+/**
+ * 遠端 main 一開始的規格。門禁（Feature f）：r1 只有文字、r2 是通過檢查的決策表、r3 的決策表有缺口（未完成）。共用政策（Feature c）：c1
+ * `constrains` 門禁。訪客登記（Feature x）：x1 是有矛盾的 unique 表、x2 只有文字。Scenario：s1 示範 r1、s5 示範 r2（帶例子表）、s4 示範 x1。Story st 的
+ * 動機是門禁。
+ */
+const SEED: readonly SemanticOperation[] = [
+	{ op: 'create', kind: 'noun', alias: 'tmp:role', data: { key: 'role', title: '角色', definition: '使用者的角色。', type: { type: 'enum', values: ['admin', 'guest'] } } },
+	{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門禁', summary: '誰能開門。' } },
+	rule('tmp:r1', 'tmp:f', '鎖上的門不能直接打開。'),
+	rule('tmp:r2', 'tmp:f', '管理員可以開門，訪客不行。', { decisionTable: roleTable('access', [ADMIN, GUEST]) }),
+	rule('tmp:r3', 'tmp:f', '夜間只有管理員可以開門。', { decisionTable: roleTable('night', [ADMIN]) }),
+	{ op: 'create', kind: 'feature', alias: 'tmp:c', data: { title: '共用政策', summary: '每個功能都要遵守。' } },
+	rule('tmp:c1', 'tmp:c', '權限的判斷要能稽核。', { constrains: ['tmp:f'] }),
+	{ op: 'create', kind: 'feature', alias: 'tmp:x', data: { title: '訪客登記', summary: '訪客的資料。' } },
+	rule('tmp:x1', 'tmp:x', '登記過的訪客才能進門。', { decisionTable: roleTable('visitor', [ADMIN, ADMIN_NO, GUEST]) }),
+	rule('tmp:x2', 'tmp:x', '訪客要留下聯絡方式。'),
+	scenario('tmp:s1', '鎖上之後刷卡', ['tmp:r1']),
+	scenario('tmp:s5', '依角色開門', ['tmp:r2'], { examples: accessExamples() }),
+	scenario('tmp:s4', '訪客刷卡', ['tmp:x1']),
+	{ op: 'create', kind: 'story', alias: 'tmp:st', data: { title: '管好出入口', actor: '管理員', goal: '控制誰能進門', value: '辦公室安全', motivates: ['tmp:f'] } },
+]
+
+const sorted = (list: readonly string[]) => [...list].sort()
+
+describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W-03h1, P1-16)', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, (kind: DatabaseKind) => {
+	let database: TestDatabaseTarget
+	let server: Server
+	let origin: string
+	let admin: Readonly<{ id: string; username: string; password: string }>
+	let adminHeaders: Record<string, string>
+	/** 未初始化的專案（repo 裡只有 README）。 */
+	let fresh: G0Project
+	/** 正常的專案：main 上有 {@link SEED}，`dev` 也是長期分支（停在一開始的 commit）。 */
+	let spec: G0Project
+	let ids: Readonly<Record<string, string>>
+	/** 在遠端寫 Workspace 的儲存引擎用的資料目錄（不是伺服器的）。 */
+	let engineHome: string
+
+	async function call(method: string, path: string, headers: Record<string, string>, body?: unknown): Promise<Readonly<{ status: number; body: Json }>> {
+		const response = await fetch(`${origin}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+		const text = await response.text()
+		return { status: response.status, body: text === '' ? {} : jsonOf(text) }
+	}
+
+	async function cookieOf(account: Readonly<{ username: string; password: string }>): Promise<Record<string, string>> {
+		const cookie = await signIn(origin, account)
+		return { 'cookie': `${cookie.name}=${cookie.value}`, origin, 'content-type': 'application/json' }
+	}
+
+	async function createToken(slug: string, headers: Record<string, string>, permissions: readonly string[]): Promise<string> {
+		const created = await call('POST', `/api/projects/${slug}/tokens`, headers, { name: 'Agent', type: 'agent', expiresInDays: 30, permissions })
+		expect(created.status, JSON.stringify(created.body)).toBe(201)
+		return created.body.secret as string
+	}
+
+	async function connect(slug: string, secret: string): Promise<Client> {
+		const client = new Client({ name: 'specdesk-w03h1-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
+		await client.connect(new StreamableHTTPClientTransport(new URL(`${origin}/projects/${slug}/mcp`), { requestInit: { headers: { authorization: `Bearer ${secret}` } } }))
+		return client
+	}
+
+	async function tool(client: Client, name: string, args: Json = {}): Promise<Readonly<{ isError: boolean; body: Json }>> {
+		const result = await client.callTool({ name, arguments: args })
+		return { isError: result.isError === true, body: result.structuredContent as Json }
+	}
+
+	/** HTTP 讀整份交接。 */
+	async function handoff(query: Readonly<Record<string, string>>, headers: Record<string, string> = adminHeaders, slug = spec.slug): Promise<Readonly<{ status: number; body: Json }>> {
+		return call('GET', `/api/projects/${slug}/handoff?${new URLSearchParams(query).toString()}`, headers)
+	}
+
+	/** main 上以門禁為範圍的交接。 */
+	async function onMainOf(scope: string, extra: Readonly<Record<string, string>> = {}): Promise<Json> {
+		const read = await handoff({ scope, branch: 'main', ...extra })
+		expect(read.status, JSON.stringify(read.body)).toBe(200)
+		return read.body
+	}
+
+	function engineAt(workTree: string): FileNativePersistence {
+		return new FileNativePersistence({ worktreeRoot: workTree, dataDirectory: engineHome, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, collections: PRODUCT_RESOURCE_COLLECTIONS })
+	}
+
+	/** 有人在遠端的 main 上改了規格（繞過服務），服務 fetch 之後看得到。回傳 main 的新 commit。 */
+	async function pushToMain(mutate: (engine: FileNativePersistence) => Promise<unknown>): Promise<string> {
+		const workTree = spec.remote.workTree
+		git(workTree, 'checkout', '-q', 'main')
+		git(workTree, 'fetch', '-q', 'origin')
+		git(workTree, 'reset', '-q', '--hard', 'origin/main')
+		await mutate(engineAt(workTree))
+		git(workTree, 'add', '-A')
+		git(workTree, 'commit', '-q', '-m', 'outside change')
+		git(workTree, 'push', '-q', 'origin', 'main')
+		await getServerRuntime().fetcher.fetchNow(spec.projectId)
+		return git(workTree, 'rev-parse', 'HEAD').trim()
+	}
+
+	/** 一位新成員（給它範本建立的職責）和他的 session。 */
+	async function member(project: G0Project, templates: readonly string[]): Promise<Record<string, string>> {
+		const account = await createPasswordAccount({ accounts: await getAccountService() })
+		const projects = await getProjectService()
+		const roles = await projects.listRoles(project.projectId, cli)
+		await projects.addMember(project.projectId, { accountId: account.id, roleIds: templates.map(template => roles.find(role => role.template === template)!.id) }, cli)
+		return cookieOf(account)
+	}
+
+	async function openChangeSet(title: string): Promise<string> {
+		const opened = await call('POST', `/api/projects/${spec.slug}/change-sets`, adminHeaders, { title })
+		expect(opened.status, JSON.stringify(opened.body)).toBe(201)
+		return opened.body.changeSet.id as string
+	}
+
+	/** 在變更集裡改一條 Rule 的主張（透過 MCP，和 Agent 一樣）。 */
+	async function restate(client: Client, changeSetId: string, id: string, statement: string): Promise<void> {
+		const node = await tool(client, 'get_semantic_node', { changeSetId, id })
+		const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'update', id, data: { ...node.body.node.data, statement } }], expectedRevisions: { [id]: node.body.resource.revision } })
+		expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true } })
+	}
+
+	async function openThread(anchor: Json, at: Json, body: string, extra: Json = {}): Promise<string> {
+		const opened = await call('POST', `/api/projects/${spec.slug}/review-threads`, adminHeaders, { anchor, at, body, ...extra })
+		expect(opened.status, JSON.stringify(opened.body)).toBe(201)
+		return opened.body.thread.id as string
+	}
+
+	beforeAll(async () => {
+		database = await createTestDatabase(kind)
+		setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
+		await startPlatformDatabase(database.config)
+		engineHome = await makeDirectoryOutsideGit('specdesk-handoff-engine-')
+		admin = await createPasswordAccount({ accounts: await getAccountService() })
+		const services = { projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }
+		fresh = await createG0Project(services, { adminAccountId: admin.id, prepare: workTree => writeFile(join(workTree, 'README.md'), '# spec\n') })
+		spec = await createG0Project(services, { adminAccountId: admin.id, prepare: async (workTree) => {
+			const engine = engineAt(workTree)
+			// dev 也是長期分支（D83）。
+			await createCurrentWorkspace(engine, { branches: { longLived: ['main', 'dev'], changeSetTargets: ['main', 'dev'], branchMerges: [], defaultTarget: 'main', archive: 'main' } })
+			const result = await write(engine, SEED)
+			ids = Object.fromEntries(Object.entries(result.aliases).map(([alias, id]) => [alias.slice(4), id]))
+		} })
+		git(spec.remote.workTree, 'push', '-q', 'origin', 'main:dev')
+		// 專案管理加上 PM（語意規格的撰寫和定案權限）。
+		const roles = await services.projects.listRoles(spec.projectId, cli)
+		await services.projects.setMemberRoles(spec.projectId, admin.id, roles.filter(role => ['project-admin', 'pm'].includes(role.template ?? '')).map(role => role.id), cli)
+		startServerRuntime({ projects: getProjectService, allowLocalRemotes: true, changeSetBackupDelayMs: 60_000 })
+		await getServerRuntime().fetcher.fetchNow(spec.projectId)
+		const app = createApp()
+		app.use(createLoopbackGuardHandler({}))
+		app.use(createAccessGuardHandler())
+		const router = createRouter()
+		router.post('/api/auth/sign-in', signInRoute)
+		router.post('/api/projects/:slug/tokens', tokensPostRoute)
+		router.post('/api/projects/:slug/change-sets', changeSetsPostRoute)
+		router.post('/api/projects/:slug/change-sets/:changeSetId/abandon', abandonRoute)
+		router.post('/api/projects/:slug/review-threads', reviewThreadsPostRoute)
+		router.post('/api/projects/:slug/review-threads/:threadId/resolve', reviewThreadResolveRoute)
+		router.get('/api/projects/:slug/handoff', handoffRoute)
+		router.get('/api/projects/:slug/handoff/node', handoffNodeRoute)
+		router.use('/projects/:slug/mcp', projectMcpRoute)
+		app.use(router)
+		server = createServer(toNodeListener(app))
+		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+		origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+		adminHeaders = await cookieOf(admin)
+	})
+
+	afterAll(async () => {
+		await new Promise<void>(resolve => server.close(() => resolve()))
+		await closeServerRuntime()
+		await closePlatformDatabase()
+		resetProjectService()
+		resetAccountService()
+		resetTokenService()
+		resetTokenFailureLimiter()
+		setPlatformConfig(undefined)
+		await fresh.remote.dispose()
+		await spec.remote.dispose()
+		await database.dispose()
+		await rm(engineHome, { recursive: true, force: true })
+	})
+
+	it('marks a handoff from a change set as unapproved and one from a long-lived branch as merged; HTTP gives the whole context, MCP pages it and reads content by uri (acceptance 1; D84, D78)', async () => {
+		const main = git(spec.remote.workTree, 'rev-parse', 'origin/main').trim()
+		const whole = await onMainOf(ids.f!)
+		expect(whole).toMatchObject({
+			scope: { ref: ids.f, kind: 'feature', title: '門禁' },
+			authority: HANDOFF_AUTHORITY_STATEMENT,
+			provenance: { source: { branch: 'main' }, gitCommit: main, preview: false, approval: 'merged' },
+			pinned: { gitCommit: main },
+		})
+		expect(whole.contextId).toMatch(/^hc1-[0-9a-f]{32}$/u)
+		// 門禁、它的三條 Rule、`constrains` 它的 c1，和示範這些 Rule 的 Scenario；c1 所屬的 Feature 只列參照（18 §2.1、D336）；訪客登記不在裡面。
+		expect(sorted(whole.pinned.nodes)).toEqual(sorted([ids.f!, ids.r1!, ids.r2!, ids.r3!, ids.c1!, ids.s1!, ids.s5!]))
+		expect(sorted(whole.items.map((item: Json) => item.ref))).toEqual(sorted(whole.pinned.nodes))
+		expect(whole.totalItems).toBe(whole.items.length)
+		expect(whole.references.map((reference: Json) => reference.ref)).toContain(ids.c)
+		expect(whole.stories.map((story: Json) => story.ref)).toEqual([ids.st])
+		const listed = [...whole.items, ...whole.references].map((item: Json) => item.ref)
+		for (const outside of ['x', 'x1', 's4']) expect(listed, outside).not.toContain(ids[outside])
+		expect(whole).not.toHaveProperty('stale')
+		expect(whole.items.every((item: Json) => item.content === undefined)).toBe(true)
+		// dev 停在一開始的 commit：同樣的內容，但來源不同就是另一份交接。
+		const dev = (await handoff({ scope: ids.f!, branch: 'dev' })).body
+		expect(dev).toMatchObject({ provenance: { source: { branch: 'dev' }, approval: 'merged' }, pinned: { nodes: whole.pinned.nodes } })
+		expect(dev.contextId).not.toBe(whole.contextId)
+
+		const secret = await createToken(spec.slug, adminHeaders, ['semantic.write'])
+		const client = await connect(spec.slug, secret)
+		try {
+			// 變更集的預覽：標明「未核准」，內容是變更集的 head；main 的交接不受影響。
+			const changeSetId = await openChangeSet('改門禁')
+			await restate(client, changeSetId, ids.r1!, '鎖上的門要先解鎖才能打開。')
+			const preview = (await handoff({ scope: ids.f!, changeSetId })).body
+			expect(preview).toMatchObject({ provenance: { source: { changeSetId }, preview: true, approval: 'unapproved' } })
+			expect(preview.provenance.gitCommit).not.toBe(main)
+			expect(preview.contextId).not.toBe(whole.contextId)
+			expect(preview.items.find((item: Json) => item.ref === ids.r1).summary).toContain('先解鎖')
+			expect((await onMainOf(ids.f!)).items.find((item: Json) => item.ref === ids.r1).summary).toBe(whole.items.find((item: Json) => item.ref === ids.r1).summary)
+			expect((await onMainOf(ids.f!)).contextId).toBe(whole.contextId)
+
+			// MCP：第一頁帶整份的表頭和第一批項目，之後每一頁只帶項目；全部接起來和 HTTP 的那一份相同。
+			expect((await client.listTools()).tools.map(item => item.name)).toContain('get_implementation_context')
+			const first = await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f, limit: 3 })
+			expect(first.isError, JSON.stringify(first.body)).toBe(false)
+			const { items: firstItems, nextCursor, ...header } = first.body
+			const { items: wholeItems, ...wholeHeader } = whole
+			expect(header).toEqual(wholeHeader)
+			expect(firstItems).toEqual(wholeItems.slice(0, 3))
+			const second = await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f, limit: 3, cursor: nextCursor })
+			expect(Object.keys(second.body).sort()).toEqual(['contextId', 'items', 'nextCursor', 'totalItems'])
+			const third = await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f, limit: 3, cursor: second.body.nextCursor })
+			expect(third.body).toEqual({ contextId: whole.contextId, items: wholeItems.slice(6), totalItems: 7 })
+			expect([...firstItems, ...second.body.items, ...third.body.items]).toEqual(wholeItems)
+			// 變更集的預覽在 MCP 上也標明未核准。
+			expect((await tool(client, 'get_implementation_context', { at: { changeSetId }, scope: ids.f })).body).toMatchObject({ contextId: preview.contextId, provenance: { approval: 'unapproved', preview: true } })
+
+			// 內容用 `uri` 按需讀取（HTTP 和 MCP 同一個服務）；`detail: full` 直接帶內容。
+			const r2 = wholeItems.find((item: Json) => item.ref === ids.r2)
+			const read = await tool(client, 'get_implementation_context', { uri: r2.uri })
+			expect(read).toMatchObject({ isError: false, body: { contextId: whole.contextId, gitCommit: main, ref: ids.r2, kind: 'rule', changed: false } })
+			expect(read.body.digest).toBe(whole.pinned.resources.find((resource: Json) => resource.ref === ids.r2).digest)
+			expect(read.body.content).toMatchObject({ revision: expect.any(String), data: { parent: ids.f, decisionTable: { key: 'access' } } })
+			expect(read.body).not.toHaveProperty('stale')
+			const overHttp = await call('GET', `/api/projects/${spec.slug}/handoff/node?${new URLSearchParams({ uri: r2.uri }).toString()}`, adminHeaders)
+			expect(overHttp).toEqual({ status: 200, body: read.body })
+			const full = (await handoff({ scope: ids.f!, branch: 'main', detail: 'full' })).body
+			expect(full.items.find((item: Json) => item.ref === ids.r2).content).toEqual(read.body.content)
+			// 只列參照的節點、Story 也能用 `uri` 讀。
+			const story = await tool(client, 'get_implementation_context', { uri: whole.stories[0].uri })
+			expect(story).toMatchObject({ isError: false, body: { ref: ids.st, kind: 'story' } })
+			const reference = whole.references.find((item: Json) => item.ref === ids.c)
+			expect(await tool(client, 'get_implementation_context', { uri: reference.uri })).toMatchObject({ isError: false, body: { ref: ids.c, kind: 'feature' } })
+			expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${changeSetId}/abandon`, adminHeaders)).status).toBe(200)
+		}
+		finally { await client.close() }
+
+		// 所有成員都能讀（D122）：沒有任何撰寫權限的成員、權限是空的 token；不是成員的人看不到專案。
+		expect((await handoff({ scope: ids.f!, branch: 'main' }, await member(spec, ['qa']))).body.contextId).toBe(whole.contextId)
+		const reader = await createToken(spec.slug, adminHeaders, [])
+		expect((await handoff({ scope: ids.f!, branch: 'main' }, { authorization: `Bearer ${reader}` })).body.contextId).toBe(whole.contextId)
+		const outsider = await cookieOf(await createPasswordAccount({ accounts: await getAccountService() }))
+		expect(await handoff({ scope: ids.f!, branch: 'main' }, outsider)).toMatchObject({ status: 404, body: { code: 'project.not_found' } })
+		// 別的專案的 token 讀不到這個專案。
+		const foreign = await createToken(fresh.slug, adminHeaders, [])
+		expect((await handoff({ scope: ids.f!, branch: 'main' }, { authorization: `Bearer ${foreign}` })).status).toBeGreaterThanOrEqual(400)
+	})
+
+	it('lists open blocking threads in scope and a contradictory unique table under blocking, unfinished work only under advisory; Decisions stay after the archive (acceptance 1; D265, D276, D387, D76)', async () => {
+		const blockingOf = (context: Json) => context.readiness.blocking.map((entry: Json) => [entry.kind, entry.finding.code, entry.finding.node, entry.thread ?? null])
+		// 門禁：r3 的決策表有缺口，是未完成，只在 advisory（D276）；沒有東西擋。
+		const before = await onMainOf(ids.f!)
+		expect(before.readiness.blocking).toEqual([])
+		expect(before.readiness.advisory.map((entry: Json) => [entry.kind, entry.finding.code, entry.finding.node])).toContainEqual(['unfinished', 'decision_table.gap', ids.r3])
+		expect(before.unresolved.openThreads).toEqual([])
+		expect(before.decisions).toEqual([])
+		// 訪客登記：unique 的表有矛盾，擋。
+		expect(blockingOf(await onMainOf(ids.x!))).toEqual([['knownContradiction', 'decision_table.contradiction', ids.x1, null]])
+
+		// 長期分支內容上的阻擋性留言串：擋；只是建議的留言串不擋，但列在還沒解決的清單裡。
+		const blocker = await openThread({ node: ids.r1 }, { branch: 'main' }, '「直接」是什麼意思？')
+		const suggestion = await openThread({ node: ids.r2 }, { branch: 'main' }, '表可以再簡化', { blocking: false })
+		const withThreads = await onMainOf(ids.f!)
+		expect(blockingOf(withThreads)).toEqual([['openBlockingThread', 'review.open_blocking_thread', ids.r1, blocker]])
+		expect(withThreads.unresolved.openThreads.map((thread: Json) => [thread.ref, thread.blocking]).sort()).toEqual([[blocker, true], [suggestion, false]].sort())
+		// 留言串不算進 digest：交接還是同一份。
+		expect(withThreads.contextId).toBe(before.contextId)
+		// 範圍外的留言串不算。
+		const elsewhere = await openThread({ node: ids.x1 }, { branch: 'main' }, '訪客的規則要重寫')
+		expect(blockingOf(await onMainOf(ids.f!))).toEqual([['openBlockingThread', 'review.open_blocking_thread', ids.r1, blocker]])
+		expect((await onMainOf(ids.x!)).unresolved.openThreads.map((thread: Json) => thread.ref)).toEqual([elsewhere])
+
+		// 變更集上開的留言串：只算進那個變更集的預覽，不算進長期分支的交接，也不算進別的變更集的預覽（D387）。
+		const mine = await openChangeSet('我的變更集')
+		const other = await openChangeSet('別人的變更集')
+		const onMine = await openThread({ node: ids.r3 }, { changeSetId: mine }, '夜間的定義？')
+		const refs = (context: Json) => context.unresolved.openThreads.map((thread: Json) => thread.ref).sort()
+		expect(refs((await handoff({ scope: ids.f!, changeSetId: mine })).body)).toEqual([blocker, suggestion, onMine].sort())
+		expect(refs((await handoff({ scope: ids.f!, changeSetId: other })).body)).toEqual([blocker, suggestion].sort())
+		expect(refs(await onMainOf(ids.f!))).toEqual([blocker, suggestion].sort())
+		expect(blockingOf((await handoff({ scope: ids.f!, changeSetId: mine })).body).map((entry: readonly unknown[]) => entry[3]).sort()).toEqual([blocker, onMine].sort())
+
+		// resolve 並記錄 Decision：不再擋，Decision 進 `decisions[]`（D76）。
+		const resolved = await call('POST', `/api/projects/${spec.slug}/review-threads/${blocker}/resolve`, adminHeaders, { at: { branch: 'main' }, decision: '鎖上後一律要先解鎖。' })
+		expect(resolved.status, JSON.stringify(resolved.body)).toBe(200)
+		const after = await onMainOf(ids.f!)
+		expect(after.readiness.blocking).toEqual([])
+		expect(refs(after)).toEqual([suggestion])
+		expect(after.decisions).toEqual([{ ref: blocker, anchor: { node: ids.r1 }, text: '鎖上後一律要先解鎖。', recordedAt: expect.any(String), changeSetId: null }])
+		// 歸檔之後留言串不在資料庫裡了，Decision 從歸檔讀出來，交接裡還是同一筆。
+		const run = await getServerRuntime().reviewArchiver.runProject(spec.projectId, { immediate: true })
+		expect(run, JSON.stringify(run)).toMatchObject({ kind: 'archived', archivedThreads: [blocker] })
+		await getServerRuntime().fetcher.fetchNow(spec.projectId)
+		const archived = await onMainOf(ids.f!)
+		expect(archived.decisions).toEqual(after.decisions)
+		expect(refs(archived)).toEqual([suggestion])
+		// 歸檔的 commit 在 main 上，但和交接的內容無關：還是同一份。
+		expect(archived.pinned.gitCommit).not.toBe(before.pinned.gitCommit)
+		expect(archived.contextId).toBe(before.contextId)
+		for (const id of [mine, other]) expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${id}/abandon`, adminHeaders)).status).toBe(200)
+	})
+
+	it('marks a context read earlier as stale when a pinned digest or the node list differs, names what changed, and stays current for anything else (acceptance 1–3; 18 §2.1, D281, D357)', async () => {
+		const secret = await createToken(spec.slug, adminHeaders, [])
+		const client = await connect(spec.slug, secret)
+		try {
+			const first = await onMainOf(ids.f!)
+			const known = { contextId: first.contextId as string, gitCommit: first.pinned.gitCommit as string }
+			const page = await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f, limit: 1 })
+			const uriOf = (ref: string) => first.items.find((item: Json) => item.ref === ref).uri as string
+
+			// 和交接無關的修改（訪客登記的 Rule）：commit 變了，交接還是同一份，不標過期。
+			const unrelated = await pushToMain(engine => updateRule(engine, ids.x2!, data => ({ ...data, statement: [{ text: '訪客要留下電話。' }] })))
+			const same = await onMainOf(ids.f!, known)
+			expect(same).toMatchObject({ contextId: known.contextId, pinned: { gitCommit: unrelated } })
+			expect(same).not.toHaveProperty('stale')
+			expect((await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f, limit: 1, cursor: page.body.nextCursor })).body).not.toHaveProperty('stale')
+
+			// r1 的主張改了：digest 不同，之前那一份過期。只給 contextId 時只標過期；再給之前的 gitCommit 時列出差別。
+			await pushToMain(engine => updateRule(engine, ids.r1!, data => ({ ...data, statement: [{ text: '鎖上的門要先解鎖。' }] })))
+			const changed = await onMainOf(ids.f!, { contextId: known.contextId })
+			expect(changed.contextId).not.toBe(known.contextId)
+			expect(changed.stale).toEqual({ contextId: known.contextId })
+			const r1Changed = { nodes: { added: [], removed: [] }, resources: { changed: [{ ref: ids.r1, kind: 'rule' }], added: [], removed: [] } }
+			expect((await onMainOf(ids.f!, known)).stale).toEqual({ contextId: known.contextId, pinnedAt: known.gitCommit, changes: r1Changed })
+			// 不帶之前的 contextId 就沒有東西可以比：不標。
+			expect(await onMainOf(ids.f!)).not.toHaveProperty('stale')
+			// 之前那一份的 cursor、`uri` 也帶著它的 contextId：一樣標過期；`uri` 另外說這個節點自己有沒有變。
+			const stalePage = await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f, limit: 1, cursor: page.body.nextCursor, gitCommit: known.gitCommit })
+			expect(stalePage.body).toMatchObject({ contextId: changed.contextId, stale: { contextId: known.contextId, changes: r1Changed } })
+			expect(await tool(client, 'get_implementation_context', { uri: uriOf(ids.r1!) })).toMatchObject({ isError: false, body: { ref: ids.r1, changed: true, contextId: changed.contextId, stale: { contextId: known.contextId } } })
+			expect(await tool(client, 'get_implementation_context', { uri: uriOf(ids.r2!), gitCommit: known.gitCommit })).toMatchObject({ isError: false, body: { ref: ids.r2, changed: false, stale: { contextId: known.contextId, changes: r1Changed } } })
+			// 讀不到的 commit、不是那一份的 commit：只標過期，不列差別；不是完整的 commit ID 是輸入錯誤。
+			expect((await onMainOf(ids.f!, { contextId: known.contextId, gitCommit: '0'.repeat(40) })).stale).toEqual({ contextId: known.contextId })
+			expect((await onMainOf(ids.f!, { contextId: 'hc1-00000000000000000000000000000000', gitCommit: known.gitCommit })).stale).toEqual({ contextId: 'hc1-00000000000000000000000000000000' })
+			expect(await handoff({ scope: ids.f!, branch: 'main', contextId: known.contextId, gitCommit: 'main' })).toMatchObject({ status: 400, body: { code: 'handoff.invalid_input' } })
+
+			// 例子表一列一個 digest：只改訪客那一列，只有那一列過期（D357）。
+			const second = await onMainOf(ids.f!)
+			await pushToMain(async (engine) => {
+				const scenarioData = await stored(engine, 'scenario', ids.s5!)
+				expect((scenarioData.examples as Json).rows).toHaveLength(2)
+				await write(engine, [{ op: 'update', id: ids.s5!, data: { title: '依角色開門', when: ['使用者刷卡'], then: ['門打開'], demonstrates: [ids.r2!], examples: accessExamples([ACCESS_ROWS[0]!, { ...ACCESS_ROWS[1]!, expect: {} }]) } }], { [ids.s5!]: await revisionOf(engine, 'scenario', ids.s5!) })
+			})
+			const rows = second.pinned.resources.filter((resource: Json) => resource.kind === EXAMPLE_ROW_KIND)
+			expect(rows).toHaveLength(2)
+			const rowStale = (await onMainOf(ids.f!, { contextId: second.contextId, gitCommit: second.pinned.gitCommit })).stale
+			expect(rowStale.changes).toEqual({ nodes: { added: [], removed: [] }, resources: { changed: [{ ref: expect.any(String), kind: EXAMPLE_ROW_KIND, holder: ids.s5 }], added: [], removed: [] } })
+			expect(rows.map((row: Json) => row.ref)).toContain(rowStale.changes.resources.changed[0].ref)
+
+			// 展開的節點清單不同也算過期（18 §2.1）：門禁多了一條 Rule，原本的節點 digest 都沒變。
+			const third = await onMainOf(ids.f!)
+			let added = ''
+			await pushToMain(async (engine) => {
+				added = (await write(engine, [rule('tmp:r4', ids.f!, '門打開超過一分鐘要發出警示。')])).aliases['tmp:r4']!
+			})
+			expect((await onMainOf(ids.f!, { contextId: third.contextId, gitCommit: third.pinned.gitCommit })).stale).toEqual({
+				contextId: third.contextId,
+				pinnedAt: third.pinned.gitCommit,
+				changes: { nodes: { added: [added], removed: [] }, resources: { changed: [], added: [{ ref: added, kind: 'rule' }], removed: [] } },
+			})
+			// dev 沒有動：dev 的交接不過期。
+			const dev = (await handoff({ scope: ids.f!, branch: 'dev' })).body
+			expect((await handoff({ scope: ids.f!, branch: 'dev', contextId: dev.contextId })).body).not.toHaveProperty('stale')
+		}
+		finally { await client.close() }
+	})
+
+	it('follows the project state for reading, and refuses a bad source, scope, cursor or uri with the same code over HTTP and MCP (acceptance 1 and 4; 29 §8, D84)', async () => {
+		const projects = await getProjectService()
+		// 設定中、未初始化：拒絕讀取交接。
+		const created = await projects.createProject({ name: 'setup-handoff', slug: `setup-handoff-${kind}`, assignments: [{ accountId: admin.id, templates: ['project-admin', 'project-settings'] }] }, cli)
+		expect(await handoff({ scope: ids.f!, branch: 'main' }, adminHeaders, created.project.slug)).toMatchObject({ status: 409, body: { code: 'project.not_configured' } })
+		expect(await handoff({ scope: ids.f!, branch: 'main' }, adminHeaders, fresh.slug)).toMatchObject({ status: 409, body: { code: 'project.uninitialized' } })
+		expect(await call('GET', `/api/projects/${fresh.slug}/handoff/node?${new URLSearchParams({ uri: 'specdesk://handoff?branch=main' }).toString()}`, adminHeaders)).toMatchObject({ status: 409, body: { code: 'project.uninitialized' } })
+		const freshClient = await connect(fresh.slug, await createToken(fresh.slug, adminHeaders, []))
+		try {
+			expect((await freshClient.listTools()).tools.map(item => item.name)).not.toContain('get_implementation_context')
+			expect(await tool(freshClient, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f })).toMatchObject({ isError: true, body: { code: 'project.uninitialized' } })
+		}
+		finally { await freshClient.close() }
+
+		const client = await connect(spec.slug, await createToken(spec.slug, adminHeaders, []))
+		try {
+			// 認證失效、封存：讀取照常開放。
+			const current = (await onMainOf(ids.f!)).contextId
+			await projects.setCredentialsFailed(spec.projectId, true, cli, 'auth')
+			expect((await onMainOf(ids.f!)).contextId).toBe(current)
+			expect((await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f })).body.contextId).toBe(current)
+			await projects.setCredentialsFailed(spec.projectId, false, cli)
+			await getServerRuntime().lifecycle.archive(spec.projectId, cli)
+			expect((await client.listTools()).tools.map(item => item.name)).toContain('get_implementation_context')
+			expect((await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f })).body.contextId).toBe(current)
+			expect((await onMainOf(ids.f!)).contextId).toBe(current)
+			await getServerRuntime().lifecycle.unarchive(spec.projectId, cli)
+
+			/** HTTP 和 MCP 得到同一個拒絕。 */
+			const refused = async (query: Readonly<Record<string, string>>, args: Json, status: number, code: string) => {
+				const http = await handoff(query)
+				expect(http, JSON.stringify(query)).toMatchObject({ status, body: { code } })
+				const mcp = await tool(client, 'get_implementation_context', args)
+				expect(mcp.isError, JSON.stringify(args)).toBe(true)
+				expect(mcp.body).toEqual(http.body)
+			}
+			// 來源由呼叫端指定，沒有預設值（D84）：不給、兩個都給都是輸入錯誤。
+			expect(await handoff({ scope: ids.f! })).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+			expect(await handoff({ scope: ids.f!, branch: 'main', changeSetId: 'x' })).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+			expect(await tool(client, 'get_implementation_context', { scope: ids.f })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await tool(client, 'get_implementation_context', {})).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await tool(client, 'get_implementation_context', { uri: first(await onMainOf(ids.f!)).uri, scope: ids.f })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			// 不是長期分支、不在遠端上、不是開啟中的變更集。
+			git(spec.remote.workTree, 'push', '-q', 'origin', 'main:feature/x')
+			await getServerRuntime().fetcher.fetchNow(spec.projectId)
+			await refused({ scope: ids.f!, branch: 'feature/x' }, { at: { branch: 'feature/x' }, scope: ids.f }, 404, 'handoff.source_not_found')
+			const abandoned = await openChangeSet('放棄的')
+			expect((await handoff({ scope: ids.f!, changeSetId: abandoned })).status).toBe(200)
+			expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${abandoned}/abandon`, adminHeaders)).status).toBe(200)
+			await refused({ scope: ids.f!, changeSetId: abandoned }, { at: { changeSetId: abandoned }, scope: ids.f }, 404, 'handoff.source_not_found')
+			await refused({ scope: ids.f!, changeSetId: 'no-such-change-set' }, { at: { changeSetId: 'no-such-change-set' }, scope: ids.f }, 404, 'handoff.source_not_found')
+			// 範圍：找不到、不是能當範圍的種類。
+			await refused({ scope: '01936b3e-7d2a-7c4e-8f00-0000000000ff', branch: 'main' }, { at: { branch: 'main' }, scope: '01936b3e-7d2a-7c4e-8f00-0000000000ff' }, 404, 'handoff.scope_not_found')
+			await refused({ scope: ids.role!, branch: 'main' }, { at: { branch: 'main' }, scope: ids.role }, 400, 'handoff.scope_kind')
+			// cursor 和 `uri`。
+			expect(await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f, cursor: 'no-mark' })).toMatchObject({ isError: true, body: { code: 'handoff.invalid_cursor' } })
+			const node = (uri: string) => call('GET', `/api/projects/${spec.slug}/handoff/node?${new URLSearchParams({ uri }).toString()}`, adminHeaders)
+			const badUri = await node('https://example.test/handoff')
+			expect(badUri).toMatchObject({ status: 400, body: { code: 'handoff.invalid_uri' } })
+			expect((await tool(client, 'get_implementation_context', { uri: 'https://example.test/handoff' })).body).toEqual(badUri.body)
+			// 交接裡沒有的節點：拿範圍內節點的 `uri` 換成範圍外的節點。
+			const good = new URL(first(await onMainOf(ids.f!)).uri as string)
+			good.searchParams.set('ref', ids.x1!)
+			const outside = await node(good.toString())
+			expect(outside).toMatchObject({ status: 404, body: { code: 'handoff.ref_not_in_context' } })
+			expect((await tool(client, 'get_implementation_context', { uri: good.toString() })).body).toEqual(outside.body)
+		}
+		finally { await client.close() }
+	})
+})
+
+function first(context: Json): Json {
+	return context.items[0] as Json
+}

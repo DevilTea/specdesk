@@ -29,6 +29,7 @@ import { createProjectLifecycle, type ProjectLifecycle, type ProjectLifecycleHoo
 import { createMergeService, type MergeService } from './projects/merge'
 import { NO_PROJECTS } from './projects/lookup'
 import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from './projects/registry'
+import { createHandoffService, type HandoffService } from './projects/handoff'
 import { createInboxService, type InboxService } from './projects/inbox'
 import { createReviewArchiver, type ReviewArchiver } from './projects/review-archive'
 import { createArchiveReader } from './projects/review-archive-reader'
@@ -85,6 +86,8 @@ export type ServerRuntime = Readonly<{
 	reviews: ReviewService
 	/** 收件匣（P1-12，`projects/inbox.ts`）。 */
 	inbox: InboxService
+	/** 交接（W-03h1，`projects/handoff.ts`）：Implementation Context 的讀取。 */
+	handoff: HandoffService
 	/** Review 的定期自動歸檔（P1-11，`projects/review-archive.ts`）：伺服器在實例守衛完成後呼叫 `start`。 */
 	reviewArchiver: ReviewArchiver
 }>
@@ -218,6 +221,18 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		tokens: options.tokens ?? getTokenService,
 		repositories,
 		workspaceSettings: () => workspaceSettings,
+		dataDirectory,
+		gitLock,
+		...(options.git ? { git: options.git } : {}),
+	})
+	// 交接（W-03h1）：內容從變更集的 head 或長期分支的 Git 物件讀，留言串和 Decision 從 Review 服務讀。
+	const handoff: HandoffService = createHandoffService({
+		projects: projectService,
+		changeSets: options.changeSetStore ?? getChangeSetStore,
+		tokens: options.tokens ?? getTokenService,
+		repositories,
+		workspaceSettings: () => workspaceSettings,
+		reviews: () => reviews,
 		dataDirectory,
 		gitLock,
 		...(options.git ? { git: options.git } : {}),
@@ -400,6 +415,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		assets: createAssetService({ changeSets: () => changeSets, maxBytes: () => getPlatformConfig().policy.assetMaxBytes }),
 		reviews,
 		inbox,
+		handoff,
 		reviewArchiver,
 	})
 	return current

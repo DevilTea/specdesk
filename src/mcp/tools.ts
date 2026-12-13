@@ -4,12 +4,15 @@ import { CHANGE_SET_STATES, type ChangeSetState } from '../platform/change-sets/
 import type { ProjectActor, ProjectService } from '../platform/projects/service'
 import { projectRefusal, type ProjectOperation, type ProjectStateFlags } from '../platform/projects/state'
 import type { TokenIdentity, TokenService } from '../platform/projects/tokens'
+import { DEFAULT_HANDOFF_LIMIT, MAX_HANDOFF_LIMIT } from '../platform/handoff/context'
 import { CORE_MODULE, isModuleEnabled, type OptionalModule, type WorkspaceModule, type WorkspaceSettingsChange } from '../platform/workspace/settings'
 import { acceptTargetSchema, openSchema, renameSchema, retargetSchema, withLifecycleKeyViews } from '../server/change-sets-http'
 import { assetIdSchema, listAssetsQuerySchema, renameAssetSchema, replaceAssetSchema, revisionOnlySchema, uploadAssetSchema } from '../server/assets-http'
 import type { AssetService } from '../server/projects/assets'
 import type { ChangeSetService } from '../server/projects/change-sets'
 import type { FixtureService } from '../server/projects/fixtures'
+import type { HandoffService } from '../server/projects/handoff'
+import { handoffToolSchema } from '../server/handoff-http'
 import type { TopicService } from '../server/projects/topics'
 import type { InboxService } from '../server/projects/inbox'
 import { inboxQuerySchema } from '../server/inbox-http'
@@ -71,6 +74,7 @@ export type McpServices = Readonly<{
 	topics: () => TopicService
 	reviews: () => ReviewService
 	inbox: () => InboxService
+	handoff: () => HandoffService
 }>
 
 type Listing = 'everyone' | 'any-permission' | 'any-write' | 'any-write-or-merge' | `${string}.write`
@@ -827,6 +831,32 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		readOnly: false,
 		input: openImpactThreadSchema.extend({ changeSetId }),
 		run: async (input, context, services) => services.reviews().openImpact(context.projectId, input.changeSetId, { category: input.category, body: input.body, mentions: input.mentions }, context.actor),
+	}),
+	// 交接（W-03h1、P1-16；24 §1 的 `get_implementation_context(scope, detail, cursor)`，18 §2、D78、D84）。來源由呼叫端指定（`at`），
+	// 內容用 `uri` 按需讀取（同一個工具給 `uri`；這個伺服器沒有 MCP 的 resources）。
+	tool({
+		name: 'get_implementation_context',
+		title: 'Read the Implementation Context of a scope',
+		description: [
+			'The handoff for implementing a scope (18 §2): a Feature, Rule, Scenario or Lifecycle, read from a source you name with at (D84, no default): { branch } a long-lived branch, the merged content, or { changeSetId } an open change set, a preview marked unapproved (provenance.approval). Nothing is stored (D78): every call computes it from the source\'s current content.',
+			'Scope expansion (18 §2, D336, D389): a Feature brings its Rules, the Scenarios that demonstrate it or its Rules, and the Rules elsewhere that constrain it or its Rules (role constraint; their Features are listed in references only); a Rule brings the Scenarios that demonstrate it and the Rules that constrain it; a Scenario brings the Rules it demonstrates; a Lifecycle brings the Features of the Rules anchored to it, each expanded like a Feature scope. items lists them in order, each with ref, kind, role, title, summary and uri; a Rule also has parent, coverage and evidence (kind, level, claim and assumptions of each piece of evidence). references are nodes the scope points to but does not expand (ref, kind, title, uri, the relations that lead there); stories are the motivating Stories (actor, goal, value); fixtures the example datasets the Scenarios use; decisions the Decisions recorded on review threads anchored in the scope (D76).',
+			'authority states the rule for reading it (D261): structured content (decision tables, formulas, Predicates, Lifecycle anchors, examples tables) decides; statements and step text are a summary.',
+			'readiness (01 §3, D276): blocking lists known contradictions (a contradictory unique decision table, an eventPath that cannot be walked, a guard that always or never holds on a complete table), dangling links, and open blocking review threads; advisory lists unfinished content, checks that did not complete and Rules without evidence. Each entry has kind, finding { code, node, path } and message. unresolved lists the open threads, dangling links and other validate errors in scope. A branch handoff counts threads opened on long-lived content; a change set preview also counts its own (D387).',
+			'pinned records gitCommit, the expanded node list, and one entry per node, per row of an examples table (holder: its Scenario, D357), per motivating Story and per example dataset: ref, kind, digest and revision. contextId identifies this exact content (source, scope, node list and digests). Staleness (D281): pass the contextId you hold as contextId, or just keep using its cursor or uris; when the content differs now the response has stale { contextId }, and with gitCommit (the pinned.gitCommit you hold) stale.changes lists which digests changed and which nodes were added or removed. Changes to notes, derivedFrom or Rule order do not make it stale; the revision changes but the digest does not.',
+			`Paging: the first call (at, scope) returns the whole header and the first items (limit, default ${DEFAULT_HANDOFF_LIMIT}, at most ${MAX_HANDOFF_LIMIT}); pass nextCursor as cursor with the same at and scope for more items, which return only contextId, items, totalItems and nextCursor. If a page has stale, start again from the first page. detail full adds each item's content (data, statementText or stepsText, definitions, replay, examples, diagnostics), the same as get_semantic_node.`,
+			'Read one node on demand: pass uri alone (from an item, reference, Story or fixture). The result has its content, its current digest, changed (whether it differs from the digest the uri carries) and stale as above.',
+			'Not yet in the context: tags as a source (phase 6), the content and analysis of Lifecycles (lifecycles[]), waivers, and optional modules.',
+		].join(' '),
+		module: CORE_MODULE,
+		operation: 'content.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: handoffToolSchema.refine(value => value.uri !== undefined ? value.at === undefined && value.scope === undefined && value.cursor === undefined && value.limit === undefined && value.detail === undefined && value.contextId === undefined : value.at !== undefined && value.scope !== undefined, { message: 'Give uri alone (gitCommit is allowed with it) to read one node, or at and scope to read the context.' }),
+		run: async (input, context, services) => {
+			const optional = <T extends object>(value: T) => Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as { [K in keyof T]?: Exclude<T[K], undefined> }
+			if (input.uri !== undefined) return services.handoff().read(context.projectId, context.actor, { uri: input.uri, ...optional({ gitCommit: input.gitCommit }) })
+			return services.handoff().page(context.projectId, context.actor, { at: input.at!, scope: input.scope!, ...optional({ detail: input.detail, cursor: input.cursor, limit: input.limit, contextId: input.contextId, gitCommit: input.gitCommit }) })
+		},
 	}),
 ])
 
