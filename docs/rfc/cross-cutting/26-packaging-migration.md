@@ -173,7 +173,7 @@
 
 1. ~~Verdifold 和 specdesk 決策表（D235、D262、P1-20）的關係，見 §6.2。~~ 由 D326 回答，見 §6.2〔共識：D326〕。
 2. D263 的跨模型 guard 檢查在可達快照上評估決策表的 guard，而且不做 data-aware 的 model checking。如果之後 guard 能引用 Predicate 或 Expression，這條界線要怎麼維持？
-   - D345 在 W-03 之後安排 spike，研究 Lifecycle 的有限資料變數和 guard 抽象（決策表條件當布林狀態一起探索）；結果可能修訂 D263，要 owner 確認，在那之前 D263 照舊〔共識：D345〕。
+   - D345 在 W-03 之後安排 spike，研究 Lifecycle 的有限資料變數和 guard 抽象（決策表條件當布林狀態一起探索）；結果可能修訂 D263，要 owner 確認，在那之前 D263 照舊〔共識：D345〕。2026-12-13：guard 抽象不等 spike，排進計畫補做（W-05），spike 只剩有限資料變數，見 [11](../domains/11-semantic-spec.md) §7.4〔共識：D396〕。
 3. D232 的「模型管順序，Rule 管條件」：Operation Contract 的 precondition 和 condition Rule 是同一件事，還是兩層？Merifold 的事件引用契約時，條件的權威在 Rule 還是契約？
 4. ~~語意規格已經有 Contract 節點（D260，[11](../domains/11-semantic-spec.md) §2），範圍是 OpenAPI 表達不了的外部契約和跨 Feature 的義務。Operation Contract 和它是不是同一個概念，名稱會不會混淆？~~ 2026-12-08 起語意規格沒有 Contract 節點（D336），名稱不會混淆；Operation Contract 本身仍在 backlog §11。
 5. ~~Solver 回報的「未完成」，和 D265 的四種診斷（特別是「未完成」和「檢查沒有完成」）怎麼對應？~~ 由 D312 回答：solver 不支援的證明歸到「檢查沒有完成」；公式求不出值、跨層缺口歸到「未完成」（§8.1 第 5 題）〔共識：D312〕。
