@@ -23,6 +23,8 @@ import { brief, expressionWorkspace, indexOf, ORDER_NOUNS, ORDER_RULES, revision
 // 依賴（以 ID 表示）、試算的結果（以 ID 表示）。樣本是訂單付款的定義，加上跨資源的單位、幣別錯誤、找不到的欄位和跨兩條 Rule 的循環。
 
 const RUNS = Number(process.env.SPECDESK_PROPERTY_RUNS ?? 150)
+/** 試算結果裡 enum 的傳輸值會出現的欄位（`EvaluationValue.value`、比較紀錄的 `left` 和 `right`）。 */
+const ENUM_VALUE_FIELDS: ReadonlySet<string> = new Set(['value', 'left', 'right'])
 const TIMEOUT = Math.max(30_000, RUNS * 50)
 
 const cleanup: string[] = []
@@ -109,13 +111,18 @@ function analysis(resources: readonly WorldResource[]): string {
 		const outcome = evaluateDefinitions(world, [id], Object.fromEntries(Object.entries(inputs).filter(([nounId]) => definitionDependencies(world, id).transitive.some(item => item.id === nounId))), { comparisons: true })
 		return outcome.ok ? { id, results: [...outcome.results.entries()], comparisons: outcome.comparisons } : { id, diagnostics: outcome.diagnostics }
 	})
-	// 試算的 enum 結果是傳輸值（給呼叫端看的），改名時跟著變；比較時換成 enum 值的 ID。
+	// 試算的 enum 結果是傳輸值（給呼叫端看的），改名時跟著變；比較時換成 enum 值的 ID。只換值會出現的位置（結果的 `value`、比較的
+	// `left` 和 `right`）：傳輸值可以改成任何名字，包括運算子（`gt`）、型別（`money`）這些分析結果自己在別的欄位用到的字。
 	const enumIds = new Map<string, string[]>()
 	for (const definition of [...nouns.map(item => item.type), ...world.definitions().map(item => item.element.formula?.type)]) {
 		const values = (definition as { type?: string; values?: { id: string; value: string }[]; fields?: { type: { values?: { id: string; value: string }[] } }[] } | undefined)
 		for (const item of [...values?.values ?? [], ...(values?.fields ?? []).flatMap(field => field.type.values ?? [])]) enumIds.set(item.value, [...new Set([...enumIds.get(item.value) ?? [], item.id])].sort())
 	}
-	const byId = (value: unknown): unknown => typeof value === 'string' && enumIds.has(value) ? `enum:${enumIds.get(value)!.join(',')}` : Array.isArray(value) ? value.map(byId) : value !== null && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, byId(item)])) : value
+	const byId = (value: unknown, field?: string): unknown => {
+		if (Array.isArray(value)) return value.map(item => byId(item))
+		if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, byId(item, key)]))
+		return typeof value === 'string' && field !== undefined && ENUM_VALUE_FIELDS.has(field) && enumIds.has(value) ? `enum:${enumIds.get(value)!.join(',')}` : value
+	}
 	return canonicalJsonStringify({
 		composition: rules.map(rule => [rule, ruleCompositionFindings(world, rule)]),
 		local: rules.map(rule => [rule, localExpressionIssues(rule, world.rule(rule)!.data)]),
@@ -148,11 +155,15 @@ describe('renaming keys never changes an analysis result (W-03d acceptance 6; D3
 		expect(values.length).toBeGreaterThan(3)
 		const name = fc.stringMatching(/^[a-z][A-Za-z0-9]{0,15}$/u)
 		const transport = fc.stringMatching(/^[A-Za-z_][\w ]{0,11}\w$/u)
-		fc.assert(fc.property(fc.uniqueArray(name, { minLength: keys.length, maxLength: keys.length, selector: value => value.toLowerCase() }), fc.uniqueArray(transport, { minLength: values.length, maxLength: values.length }), (names, newValues) => {
+		const holds = (names: readonly string[], newValues: readonly string[]) => {
 			const map = new Map(keys.map((key, index) => [key, names[index]!]))
 			const valueMap = new Map(values.map((value, index) => [value, newValues[index]!]))
 			expect(analysis(renamed(resources, key => map.get(key)!, value => valueMap.get(value)!))).toBe(before)
-		}), { numRuns: RUNS })
+		}
+		// 傳輸值改成分析結果在別的欄位用到的字（比較的運算子、型別、狀態、幣別）：CI 上隨機抽到過 `gt`。
+		const borrowed = ['gt', 'money', 'value', 'TWD', 'integer', 'failed']
+		holds(keys.map((_, index) => `k${index}`), values.map((_, index) => borrowed[index] ?? `v${index}`))
+		fc.assert(fc.property(fc.uniqueArray(name, { minLength: keys.length, maxLength: keys.length, selector: value => value.toLowerCase() }), fc.uniqueArray(transport, { minLength: values.length, maxLength: values.length }), holds), { numRuns: RUNS })
 	})
 
 	it('validate reports the same formula and predicate diagnostics after renaming every key through the batch write', async () => {
