@@ -167,15 +167,17 @@ W-03g1 沒做、留給後面的項目：`assume` 和抽樣、PBT（W-03g2）；�
 
 ### 5.4 已知不穩定的測試
 
-issue #108：高負載時偶爾失敗、重跑就過：
+issue #108 的逾時和計時斷言已經處理（原因和規則寫在 `tests/support/timeouts.ts`）：
 
-- `tests/platform-projects-change-sets-*.test.ts`（PostgreSQL）的部分案例逾時（W-02 拆開之前，#108 裡叫 `platform-projects-change-sets.test.ts`）。
-- `tests/instance-guard-lease.test.ts` 的計時斷言（要求小於 300ms）。
-- `tests/platform-projects-g0.test.ts` 的 SSH host key 測試逾時 5 秒（2026-12-11 在 postgres job 出現過一次）。
-- 本機跑全套時，change-sets、approvals、g0、derived-index 等檔案常有 5 秒逾時；逐檔加 `--testTimeout=30000` 重跑會過。
+- 原因是機器速度的落差，不是測試卡住：同一個 commit 的同一個 CI job，在不同的 runner 上量到 106 秒到 268 秒，單一測試最多慢到平常的 4 倍；平常跑 1.3 到 2 秒、留在 5 秒預設 timeout 的測試遇到慢的 runner 就逾時。本機同時跑 Playwright 的測試組時也一樣。
+- 平常要跑 1 秒以上的測試都有明確的 timeout（整組重的放在 `describe`，單一個重的放在那個測試上）；`tests/instance-guard-lease.test.ts` 的釋放時間斷言和 `tests/workbench-project-settings-browser.test.ts` 的點擊目標測試不再依賴固定的毫秒數。
+- 新的測試在 CI 上超過 1 秒時照同樣的規則給 timeout。之後又出現逾時，先看那個 job 的總耗時是不是比平常長很多，再決定是測試的問題還是 runner 的問題。
+
+還沒處理的：
+
 - CI 的 image job：Compose smoke 在 runner 上綁 443 port 偶爾失敗（`address already in use`），`gate` 跟著失敗；重跑失敗的 job 會過（2026-12-12 出現過一次，還沒記進 #108）。
 
-CI 上遇到這些失敗時，確認和 PR 無關再重跑那個 job，並在回報裡註明。
+CI 上遇到這種失敗時，確認和 PR 無關再重跑那個 job，並在回報裡註明。
 
 ### 5.5 受執行環境影響的測試
 
