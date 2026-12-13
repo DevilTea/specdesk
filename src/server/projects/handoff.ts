@@ -5,7 +5,7 @@ import type { ChangeSetState, ChangeSetStore } from '../../platform/change-sets/
 import type { DerivedIndex, WorkspaceIndexConfig } from '../../platform/derived-index/index'
 import { buildDerivedIndex } from '../../platform/derived-index/index'
 import { gitTreeSnapshot, SnapshotReadError } from '../../platform/derived-index/snapshot'
-import { ChangeSetGitError, isAncestor, isCommitId, resolveCommit } from '../../platform/git/change-sets'
+import { ChangeSetGitError, isCommitId, resolveCommit } from '../../platform/git/change-sets'
 import { FIXTURE_RESOURCE_KIND } from '../../platform/fixtures/fixture'
 import { gitTemporaryDirectory, withGitSession, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import {
@@ -125,6 +125,8 @@ export type HandoffServiceOptions = Readonly<{
 type Loaded = Readonly<{
 	source: HandoffSource
 	commit: string
+	/** 來源的內容包含哪些 commit 的歷史（D394）：來源的 commit；合併變更集的預覽再加上它要 merge 進來的那個來源分支 commit。 */
+	contains: readonly string[]
 	index: DerivedIndex
 	expansion: HandoffExpansion
 	revisionOf: (file: string) => string | undefined
@@ -201,11 +203,14 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		const clone = projectDataLayout(options.dataDirectory, projectId).clone
 		let commitOf: (session: GitSession) => Promise<string>
 		let what: string
+		// 合併變更集的 head 只有目標分支一個 parent，來源分支的 commit 要到 merge 時才成為 parent；它的內容卻已經在預覽裡。
+		let alsoContains: readonly string[] = []
 		if ('changeSetId' in source) {
 			const record = isUuidV7(source.changeSetId) ? await (await options.changeSets()).get(projectId, source.changeSetId) : undefined
 			if (!record || record.state !== 'open')
 				throw new HandoffRequestError('handoff.source_not_found', `No open change set ${JSON.stringify(source.changeSetId)} in this project to preview a handoff from; read the long-lived branch it was merged into with at: { branch } instead (D84).`)
 			commitOf = async () => record.headCommit
+			if (record.source) alsoContains = [record.source.commit]
 			what = `change set ${source.changeSetId}`
 		}
 		else {
@@ -231,7 +236,7 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 				const revisions = new Map<string, string>()
 				for (const [file, bytes] of await snapshot.read(handoffFiles(index, expansion))) revisions.set(file, revisionForBytes(bytes))
 				const previous = previousCommit === undefined ? undefined : await pinnedAt(session, clone, repository.workspacePath, source, scope, previousCommit)
-				return { source, commit, index, expansion, revisionOf: (file: string) => revisions.get(file), ...(previous ? { previous } : {}) }
+				return { source, commit, contains: [commit, ...alsoContains], index, expansion, revisionOf: (file: string) => revisions.get(file), ...(previous ? { previous } : {}) }
 			}, git))
 		}
 		catch (error) {
@@ -260,10 +265,11 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 
 	/**
 	 * 錨定在交接內容上的留言串，連同所屬變更集現在的狀態（D391：已經 merge 的照長期分支上的算，被放棄的和別的還開著的不算）。查不到
-	 * 紀錄的變更集不帶狀態，交接不算它的留言串。已經 merge 的另外標出來源的 commit（`commit`）有沒有包含那次 merge 的 commit（D394）：
-	 * merge 進別條長期分支、來源還沒有那些內容的不算。紀錄上沒有 commit，或 commit 不在這個 clone 裡，當成沒有包含。
+	 * 紀錄的變更集不帶狀態，交接不算它的留言串。已經 merge 的另外標出來源（`sourceCommits`，{@link Loaded.contains}）有沒有包含那次 merge 的 commit（D394）：
+	 * merge 進別條長期分支、來源還沒有那個 commit 的不算。紀錄上沒有 commit，或 commit 不在這個 clone 裡，當成沒有包含；git 答不出來
+	 * （不是「是」也不是「不是」）時不猜，照來源讀不到回報，免得阻擋性的留言串被漏掉。
 	 */
-	async function threadsOf(projectId: string, anchorIds: readonly string[], commit: string): Promise<readonly HandoffThread[]> {
+	async function threadsOf(projectId: string, anchorIds: readonly string[], sourceCommits: readonly string[]): Promise<readonly HandoffThread[]> {
 		const threads = (await options.reviews().anchoredThreads(projectId, anchorIds)).flatMap((thread) => {
 			const found = handoffThreadOf(thread)
 			return found ? [found] : []
@@ -283,16 +289,28 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		if (merges.size > 0) {
 			const clone = projectDataLayout(options.dataDirectory, projectId).clone
 			const git = await gitOptions()
+			const unavailable = (detail: string) => {
+				log.warn(`specdesk: checking which merged change sets are in ${sourceCommits.join(', ')} of project ${projectId} for a handoff failed: ${detail}`)
+				return new HandoffRequestError('handoff.source_unavailable', 'The source cannot be read right now; try again.')
+			}
 			try {
 				await options.gitLock.shared(projectId, () => withGitSession({ kind: 'none' }, async (session) => {
-					for (const [id, merged] of merges)
-						if (await isAncestor(session, clone, merged, commit)) contained.add(id)
+					for (const [id, merged] of merges) {
+						if (await resolveCommit(session, clone, merged) === undefined) continue
+						for (const commit of sourceCommits) {
+							const result = await session.run(['merge-base', '--is-ancestor', merged, commit], { cwd: clone })
+							if (result.ok) {
+								contained.add(id)
+								break
+							}
+							if (result.exitCode !== 1) throw unavailable(result.stderr.trim() || `git merge-base exited with ${result.exitCode}`)
+						}
+					}
 				}, git))
 			}
 			catch (error) {
 				if (!(error instanceof ChangeSetGitError)) throw error
-				log.warn(`specdesk: checking which merged change sets are in ${commit} of project ${projectId} for a handoff failed: ${error.message}`)
-				throw new HandoffRequestError('handoff.source_unavailable', 'The source cannot be read right now; try again.')
+				throw unavailable(error.message)
 			}
 		}
 		return threads.map((thread) => {
@@ -311,7 +329,7 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 			gitCommit: loaded.commit,
 			revisionOf: loaded.revisionOf,
 			expansion: loaded.expansion,
-			threads: anchorIds => threadsOf(projectId, anchorIds, loaded.commit),
+			threads: anchorIds => threadsOf(projectId, anchorIds, loaded.contains),
 		})
 	}
 

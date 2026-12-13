@@ -602,6 +602,12 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 			const another = await openChangeSet('之後的變更集')
 			expect(listed((await handoff({ scope: ids.f!, changeSetId: another })).body)).toEqual([kept.settled, kept.open].sort())
 			expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${another}/abandon`, adminHeaders)).status).toBe(200)
+
+			// dev 之後有了那次 merge（這裡直接把 dev 推到 main 的位置）：dev 的交接也算。
+			git(spec.remote.workTree, 'fetch', '-q', 'origin')
+			git(spec.remote.workTree, 'push', '-q', 'origin', 'origin/main:refs/heads/dev')
+			await runtime.fetcher.fetchNow(spec.projectId)
+			expect(listed((await handoff({ scope: ids.f!, branch: 'dev' })).body)).toEqual([kept.settled, kept.open].sort())
 		}
 		finally { await client.close() }
 	})
