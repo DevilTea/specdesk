@@ -26,6 +26,7 @@ import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { elementsOf, keyViewOf } from './support/lifecycle-elements'
 import { featureWithRules, softDelete } from './support/semantic'
 import { makeStorageProject } from './support/storage-project'
+import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據（P1-21，docs/plan/phase-1.md）：「改模型讓某條 `eventPath` 走不通時，那個 Scenario 出現診斷」。其他行為照 RFC：
 // - 11 §2、§7.5：Scenario 選填 `eventPath`（Lifecycle ID 和事件序列；F-04b 之後存公開事件的元素 ID，D323），從模型的初始狀態重放，走不通時產生診斷；資源本身看得出來的
@@ -379,10 +380,13 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 		const replay = (await readSemanticNodeById(engine, created.id)).view!.replay!
 		const validated = await validate(engine)
 		// 沒有預算時這兩次各要十幾秒（1000 步 × 每步約 10 ms）；有預算時重放在用完 100 萬工作量時停下（3000 個 member 的模型在開發機上約
-		// 1.2 秒，CI 約慢 2.5 倍），validate 重用重放的快取。
-		expect(performance.now() - started).toBeLessThan(10_000)
+		// 1.2 秒，CI 約慢 2.5 倍），validate 重用重放的快取。時間的上限只是保險：機器慢的時候有預算也會超過 10 秒（高負載下量到 11 秒，
+		// issue #108），所以留到 30 秒；「停在預算」由下面走過的事件數和 validate 的 finding 確認，和機器的速度無關。
+		expect(performance.now() - started).toBeLessThan(30_000)
 		expect(replay).toMatchObject({ status: 'unknown', reason: 'budget', checked: false, findings: [{ level: 'advisory', code: 'event_path.replay_incomplete', path: '/eventPath' }] })
 		expect(replay.findings[0]!.message).toMatch(/used up the replay budget of 1000000 units of work after \d+ event\(s\)/u)
+		// 一步約 3 萬的工作量，100 萬的預算在 1000 步的前幾十步就用完。
+		expect(Number(/after (\d+) event\(s\)/u.exec(replay.findings[0]!.message)?.[1])).toBeLessThan(MAX_EVENT_PATH_EVENTS / 10)
 		expect(pick(validated)).toEqual([['advisory', 'event_path.replay_incomplete', `semantic/scenarios/${created.id}.json`, '/eventPath']])
 		expect(checkedScenarioCells(await indexOf(engine))).toEqual([])
 		// 預算是 bedrock 實際扣的工作量（F-05）：同一個模型上短的路徑照樣重放。
@@ -401,7 +405,7 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 		expect(short.findings[0]!.message).toContain(`used up the replay budget of ${low - 1} units of work after 1 event(s)`)
 	})
 
-	it('caches replays by the compiled Config and events (11 §7.2)', () => {
+	it('caches replays by the compiled Config and events (11 §7.2)', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
 		clearEventPathReplayCache()
 		const lifecycleId = SOME_LIFECYCLE
 		const data = elementsOf(lifecycle(wideModel(2000)))

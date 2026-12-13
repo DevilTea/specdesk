@@ -321,11 +321,14 @@ describe.each(TEST_DATABASE_KINDS)('a renewal that hangs or fails slowly (D194) 
 	})
 
 	it('releases promptly even while a renewal hangs', async () => {
+		// 釋放最多等進行中的那次續約逾時（一次心跳），再加一個 DELETE。效期拉長到 4 秒，等到租約快到期才放手的實作會超過
+		// 上限；上限放在效期的一半，資料庫慢的時候不會誤判（原本的上限是 300 毫秒，CI 的 PostgreSQL 量到過 302 毫秒，issue #108）。
+		const longTtlMs = 4_000
 		const { first } = await migratedDatabase(kind)
 		let hang = false
 		const lease = await acquireDatabaseLease(first, {
 			holder: holderFor('/data/a'),
-			ttlMs,
+			ttlMs: longTtlMs,
 			heartbeatMs,
 			clock: database => hang ? new Promise<number>(() => {}) : databaseClock(database),
 			onLost: () => {},
@@ -334,7 +337,7 @@ describe.each(TEST_DATABASE_KINDS)('a renewal that hangs or fails slowly (D194) 
 		await new Promise(resolve => setTimeout(resolve, heartbeatMs + 20))
 		const started = performance.now()
 		await lease.release()
-		expect(performance.now() - started).toBeLessThan(heartbeatMs * 3)
+		expect(performance.now() - started).toBeLessThan(longTtlMs / 2)
 		expect(await readDatabaseLease(first)).toBeUndefined()
 	})
 })
