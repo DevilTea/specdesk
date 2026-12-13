@@ -1,5 +1,5 @@
 // 運算式的 mutant（W-03b3 驗收 6；D345 第 4 點、D360）：產生的順序和格點、向量抓到的、區間分析和證明層排除的等價
-// mutant、存活的 mutant 附的例子，以及答不出來的。
+// mutant、存活的 mutant 附的見證，以及答不出來的。
 import type { ExpressionMutant, ExpressionMutantAssessment, ExpressionMutantVector } from './mutants'
 import type { ExpressionDefinition, ExpressionLimits, ExpressionNode, ExpressionPredicate } from './types'
 import { describe, expect, it } from 'vitest'
@@ -47,7 +47,7 @@ function assess(definition: ExpressionDefinition, vectors: readonly ExpressionMu
 	return result
 }
 
-/** 每個 mutant 的結果寫成一行：改法和結果，存活的附上例子。 */
+/** 每個 mutant 的結果寫成一行：改法和結果，存活的附上見證。 */
 function lines(result: Results): string[] {
 	return result.results.map((item) => {
 		const head = `${shown(item.mutant)}:`
@@ -133,7 +133,7 @@ describe('generating mutants', () => {
 		}
 	})
 
-	it('toggles every ordering comparison without a literal side, and keeps the written fraction digits', () => {
+	it('toggles every ordering comparison without a literal side, and moves a literal beside a finer side by that side\'s step', () => {
 		const definition: ExpressionDefinition = {
 			nouns: { a: { type: { type: 'decimal', scale: 2, min: '0', max: '9' } }, b: { type: { type: 'decimal', scale: 2, min: '0', max: '9' } } },
 			predicates: {
@@ -161,6 +161,18 @@ describe('generating mutants', () => {
 			nouns: { x: { type: integer({ min: '0', max: '10' }) } },
 			predicates: { half: { predicate: is('gte', noun('x'), dec('1.5')) }, even: { predicate: is('lt', dec('2.0'), noun('x')) } },
 		}
+		// `in` 的選項照被測的那一邊：scale 2 的 a 和 2 比，移 0.01。
+		const listed: ExpressionDefinition = {
+			nouns: { a: { type: { type: 'decimal', scale: 2, min: '0', max: '9' } } },
+			predicates: { listed: { predicate: { op: 'in', args: [noun('a'), [int('2'), dec('3.5')]] } } },
+		}
+		expect(mutantsOf(listed).mutants.map(shown))
+			.toEqual([
+				'predicates/listed/predicate/args/1/0 decrease 2 -> 1.99:decimal',
+				'predicates/listed/predicate/args/1/0 increase 2 -> 2.01:decimal',
+				'predicates/listed/predicate/args/1/1 decrease 3.5:decimal -> 3.49:decimal',
+				'predicates/listed/predicate/args/1/1 increase 3.5:decimal -> 3.51:decimal',
+			])
 		expect(lines(assess(definition)))
 			.toEqual([
 				'predicates/half/predicate/args/1 decrease 1.5:decimal -> 0.5:decimal: survived sample {"x":"1"} false -> {"status":"value","value":true}',

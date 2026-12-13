@@ -34,7 +34,7 @@ export interface CompiledExpression {
 	readonly order: readonly string[]
 	/** 每個比較的位置，依文件順序排序。 */
 	readonly comparisons: readonly ExpressionComparisonSite[]
-	/** 每個數值比較兩邊各自的靜態小數位數，key 是比較的 path 的 JSON。 */
+	/** 每個數值比較兩邊各自的靜態小數位數，key 是比較的 path 的 JSON；`in` 兩個都是被測的那一邊的。 */
 	readonly sides: ReadonlyMap<string, readonly [number, number]>
 	/** 每個性質求值時要的名詞（來源輸入），排序過。 */
 	readonly properties: ReadonlyMap<string, readonly string[]>
@@ -310,6 +310,8 @@ function checkPredicate(node: ExpressionPredicate, path: SourcePath, scope: Scop
 		case 'in': {
 			const left = infer(node.args[0], [...path, 'args', 0], scope, context)
 			const options = node.args[1].map((arg, index) => infer(arg, [...path, 'args', 1, index], scope, context))
+			if (left?.kind === 'number')
+				context.sides.set(JSON.stringify(path), [left.scale, left.scale])
 			return Boolean(left && options.every((option, index) => option && comparable(left, option, false, [...path, 'args', 1, index], context)))
 		}
 		case 'all':

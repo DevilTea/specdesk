@@ -470,9 +470,54 @@ describe('checkExpression: prove first, sample when the proof cannot finish (W-0
 			.toMatchObject({ status: 'incomplete', reason: 'no-samples', counts: { discarded: 200 } })
 		expect(checkExpression(handle, { kind: 'property', property: 'reached' }))
 			.toEqual({ status: 'proved', method: 'interval' })
-		// 證明的上限照樣傳下去：證不出「什麼都檢查不到」時維持證明。
 		expect(checkExpression(shopHandle, { kind: 'property', property: 'tooFar' }))
 			.toEqual({ status: 'incomplete', reason: 'vacuous', method: 'linear' })
+	})
+
+	it('asks the same question when the property itself cannot be proved and no sample reaches it', () => {
+		const handle = valid({
+			nouns: { x: { type: { type: 'integer', min: '0', max: '5' } }, y: { type: { type: 'integer', min: '0', max: '5' } } },
+			properties: {
+				// `holds` 是非線性的，性質證不出來；前提不會成立證得出來。
+				neverAssumed: { assume: is('gt', noun('x'), int('10')), holds: is('eq', { op: 'mul', args: [noun('x'), noun('y')] }, { op: 'mul', args: [noun('y'), noun('x')] }) },
+				// 前提是非線性的：36 組輸入沒有一組的乘積是 7，但證不出來，只知道樣本都沒走到。
+				unknown: { assume: is('eq', { op: 'mul', args: [noun('x'), noun('y')] }, int('7')), holds: is('eq', { op: 'mul', args: [noun('x'), noun('y')] }, int('8')) },
+			},
+		})
+		expect(proveExpression(handle, { kind: 'property', property: 'neverAssumed' }))
+			.toMatchObject({ status: 'incomplete', reason: 'nonlinear' })
+		expect(checkExpression(handle, { kind: 'property', property: 'neverAssumed' }))
+			.toEqual({ status: 'incomplete', reason: 'vacuous', method: 'interval' })
+		expect(checkExpression(handle, { kind: 'property', property: 'unknown' }))
+			.toMatchObject({ status: 'incomplete', reason: 'no-samples', proof: { reason: 'nonlinear' }, counts: { samples: 200, unmet: 200 }, diagnostics: [{ code: 'SAMPLE_LIMIT' }] })
+	})
+
+	it('passes the proof budget to that question too, and keeps the proof when it cannot be answered', () => {
+		// 只有 x = 5 走得到：沒有上限時「什麼都檢查不到」有反例，性質是證明。
+		const handle = valid({
+			nouns: { x: { type: { type: 'integer', min: '0', max: '5' } } },
+			predicates: { top: { predicate: is('gte', noun('x'), int('5')) } },
+			properties: { onePoint: { assume: { predicate: 'top' }, holds: is('lte', noun('x'), int('5')) } },
+		})
+		const none = { maxNodes: 0, maxCases: 0, maxWork: 0 }
+		expect(proveExpression(handle, { kind: 'vacuous', property: 'onePoint' }))
+			.toMatchObject({ status: 'counterexample', inputs: { x: '5' } })
+		expect(proveExpression(handle, { kind: 'vacuous', property: 'onePoint' }, { limits: none }))
+			.toMatchObject({ status: 'incomplete', reason: 'budget' })
+		for (const options of [{}, { limits: none }]) {
+			expect(checkExpression(handle, { kind: 'property', property: 'onePoint' }, options))
+				.toEqual({ status: 'proved', method: 'interval' })
+		}
+		// 上限有傳下去：`maxVariables` 是 0 時性質和「什麼都檢查不到」都證不出來，留下抽樣的結果。
+		const never = valid({
+			nouns: { x: { type: { type: 'integer', min: '0', max: '5' } }, y: { type: { type: 'integer', min: '0', max: '5' } } },
+			// 和大於 5 又小於 6：區間分析看不出來，線性整數算術證得出沒有這種輸入。
+			properties: { p: { assume: { op: 'all', args: [is('gt', { op: 'add', args: [noun('x'), noun('y')] }, int('5')), is('lt', { op: 'add', args: [noun('x'), noun('y')] }, int('6'))] }, holds: is('eq', noun('x'), noun('y')) } },
+		})
+		expect(checkExpression(never, { kind: 'property', property: 'p' }))
+			.toEqual({ status: 'incomplete', reason: 'vacuous', method: 'linear' })
+		expect(checkExpression(never, { kind: 'property', property: 'p' }, { limits: { maxVariables: 0 } }))
+			.toMatchObject({ status: 'incomplete', reason: 'no-samples', counts: { unmet: 200 } })
 	})
 
 	it('shrinks the counterexample the proof found', () => {

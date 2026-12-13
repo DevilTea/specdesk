@@ -541,15 +541,16 @@ export function checkExpression(handle: ValidatedExpressionDefinition, claim: Ex
 		return { status: 'incomplete', reason: 'invalid', diagnostics: proof.diagnostics }
 	const compiled = getCompiled(handle)!
 	const target = readClaim(compiled, claim) as ClaimTarget
-	if (proof.status === 'proved') {
-		// 什麼都檢查不到的性質也證得出來（沒有輸入可以反駁）。證明了它檢查不到任何輸入時不能回報成證明（D360 第 2 點、D361）。
-		if (target.kind === 'property') {
-			const vacuous = proveExpression(handle, { kind: 'vacuous', property: target.property! }, budget)
-			if (vacuous.status === 'proved')
-				return { status: 'incomplete', reason: 'vacuous', method: vacuous.method }
-		}
-		return proof
+	// 主張是性質、而且證明了它檢查不到任何輸入時的結果（D360 第 2 點、D361）；不是性質或證不出來時沒有。
+	const vacuous = (): ExpressionCheckResult | undefined => {
+		if (target.kind !== 'property')
+			return undefined
+		const nothing = proveExpression(handle, { kind: 'vacuous', property: target.property! }, budget)
+		return nothing.status === 'proved' ? { status: 'incomplete', reason: 'vacuous', method: nothing.method } : undefined
 	}
+	// 什麼都檢查不到的性質也證得出來（沒有輸入可以反駁），這時不能回報成證明。
+	if (proof.status === 'proved')
+		return vacuous() ?? proof
 	if (proof.status === 'counterexample') {
 		const space = spaceOf(compiled, claimNouns(compiled, target), settings.thresholds)
 		return { status: 'counterexample', found: 'proof', ...minimized(handle, target, space, sampleOf(space, proof.inputs), settings) }
@@ -560,5 +561,6 @@ export function checkExpression(handle: ValidatedExpressionDefinition, claim: Ex
 		return { ...result, found: 'sample' }
 	if (result.status === 'passed')
 		return { status: 'sampled', proof: unproved, counts: result.counts }
-	return { ...result, proof: unproved }
+	// 沒有樣本檢查到性質：證得出它本來就檢查不到任何輸入時，回報那個證明，不是「樣本不夠」。
+	return (result.reason === 'no-samples' ? vacuous() : undefined) ?? { ...result, proof: unproved }
 }

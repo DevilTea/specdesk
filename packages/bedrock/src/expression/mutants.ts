@@ -116,9 +116,9 @@ function isNumeric(node: ExpressionNode): node is { literal: NumericLiteral } {
 
 /**
  * 照定義的順序（公式在前、Predicate 在後）和運算式裡由外到內、由左到右的順序，列出可以改的每一處。字面值直接是比較的
- * 一邊時，格點是另一邊的小數位數：另一邊的值只落在那個格點上，移得比它細的字面值分不出來（整數和 `1.5` 比，`1.4` 和
- * `1.6` 都和原本的等價）。其他位置用字面值自己寫的小數位數。大小比較有一邊直接是字面值時不另外互換比較子：在格點上
- * `gte v` 就是 `gt v−格點`，和改字面值重複。
+ * 一邊或 `in` 的選項時，格點是另一邊（`in` 是被測的那一邊）的小數位數：另一邊的值只落在那個格點上，移得比它細的字面值
+ * 分不出來（整數和 `1.5` 比，`1.4` 和 `1.6` 都和原本的等價）。其他位置用字面值的值自己的小數位數（`2.0` 是 0 位）。
+ * 大小比較有一邊直接是字面值時不另外互換比較子：在格點上 `gte v` 就是 `gt v−格點`，和改字面值重複。
  */
 function* sitesOf(compiled: CompiledExpression): Generator<Site> {
 	const { definition } = compiled
@@ -163,7 +163,7 @@ function* sitesOf(compiled: CompiledExpression): Generator<Site> {
 			case 'in':
 				yield* node(kind, owner, value.args[0], [...path, 'args', 0], inner, fields)
 				for (const [index, option] of value.args[1].entries())
-					yield* node(kind, owner, option, [...path, 'args', 1, index], inner, fields)
+					yield* node(kind, owner, option, [...path, 'args', 1, index], inner, fields, compiled.sides.get(JSON.stringify(path))?.[0])
 				return
 			default: {
 				const sides = compiled.sides.get(JSON.stringify(path))
