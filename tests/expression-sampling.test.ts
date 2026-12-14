@@ -256,6 +256,8 @@ describe('proof and sampling of authored properties in validate (W-03g2 acceptan
 				neverAssume: { assume: { op: 'lt', args: [{ noun: 'count' }, integer('0')] }, holds: { op: 'gte', args: [{ noun: 'count' }, integer('0')] } },
 				// `assume` 要件數大於 50 又小於 40，線性整數算術證得出永遠不成立；`holds` 是非線性的，bedrock 自己不會回報「檢查不到」，還把性質標成證明。
 				// 也是未完成：什麼都沒檢查到的性質不能標成證明（review 第二輪）。
+				// 同一個 `assume`，`holds` 證不出、也不是永遠成立（沒有樣本滿足 `assume`）：一樣是未完成。
+				unsampled: { assume: { op: 'all', args: [{ op: 'gt', args: [{ noun: 'count' }, integer('50')] }, { op: 'lt', args: [{ noun: 'count' }, integer('40')] }] }, holds: { op: 'lte', args: [{ op: 'mul', args: [{ noun: 'count' }, { noun: 'count' }] }, integer('50')] } },
 				contradictory: { assume: { op: 'all', args: [{ op: 'gt', args: [{ noun: 'count' }, integer('50')] }, { op: 'lt', args: [{ noun: 'count' }, integer('40')] }] }, holds: { op: 'gte', args: [{ op: 'mul', args: [{ noun: 'count' }, { noun: 'count' }] }, integer('0')] } },
 			},
 		})
@@ -265,8 +267,10 @@ describe('proof and sampling of authored properties in validate (W-03g2 acceptan
 			['checkIncomplete', 'property.sampling_incomplete', 'outUnderAssume', 'property'],
 			['unfinished', 'property.vacuous', 'contradictory', 'property'],
 			['unfinished', 'property.vacuous', 'neverAssume', 'property'],
+			['unfinished', 'property.vacuous', 'unsampled', 'property'],
 		])
 		expect(sampleDefinition(await world(), await idOf('contradictory'))!.claims.property).toEqual({ status: 'vacuous', method: 'linear' })
+		expect(sampleDefinition(await world(), await idOf('unsampled'))!.claims.property).toEqual({ status: 'vacuous', method: 'linear' })
 		expect(found.filter(item => item.code === 'property.vacuous').map(item => item.message)).toContain('The assume of this property never holds for a legal input, so the property checks nothing (proved by interval analysis; 11 §6, D360).')
 		expect(found.filter(item => item.code === 'property.sampling_incomplete').map(item => item.message)).toEqual(Array.from({ length: 2 }, () => 'No legal input reaches the holds of this property: its follow-up inputs are always out of range, or evaluation always fails (proved by linear integer arithmetic), so every sample would be discarded and the check did not finish (11 §6, D361).'))
 		expect(sampleDefinition(await world(), await idOf('alwaysOut'))!.claims.property).toEqual({ status: 'incomplete', reason: 'unreachable', method: 'linear' })

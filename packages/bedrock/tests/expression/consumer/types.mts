@@ -1,4 +1,4 @@
-import type { ExpressionBoundaryInputsResult, ExpressionBranchesResult, ExpressionCheckResult, ExpressionClaim, ExpressionDefinition, ExpressionEvaluationResult, ExpressionMonotonicityResult, ExpressionMutantAssessment, ExpressionMutants, ExpressionMutantVector, ExpressionProofResult, ExpressionPropertyEvaluation, ExpressionRangesResult, ExpressionSampleResult, ValidatedExpressionDefinition } from 'bedrock/expression'
+import type { ExpressionBoundaryInputs, ExpressionBoundaryInputsResult, ExpressionBoundaryOptions, ExpressionBoundaryPoint, ExpressionBranchesResult, ExpressionCheckResult, ExpressionClaim, ExpressionDefinition, ExpressionEvaluationResult, ExpressionMonotonicityResult, ExpressionMutantAssessment, ExpressionMutants, ExpressionMutantVector, ExpressionProofResult, ExpressionPropertyEvaluation, ExpressionRangesResult, ExpressionSampleResult, ValidatedExpressionDefinition } from 'bedrock/expression'
 import { analyzeExpressionBranches, analyzeExpressionMonotonicity, analyzeExpressionRanges, assessExpressionMutants, checkExpression, defineExpression, evaluateExpression, evaluateExpressionProperty, findExpressionBoundaryInputs, generateExpressionMutants, getExpressionDependencies, proveExpression, sampleExpression } from 'bedrock/expression'
 
 const definition = {
@@ -34,9 +34,12 @@ if (checked.valid) {
 	const branches: ExpressionBranchesResult = analyzeExpressionBranches(handle, { samples: 10 })
 	if (branches.success && branches.branches[0]?.status === 'reached')
 		void branches.branches[0].inputs
-	const boundary: ExpressionBoundaryInputsResult = findExpressionBoundaryInputs(handle, [{ path: ['predicates', 'positive', 'predicate'], step: 0 }], { samples: 10, shrinkSteps: 5 })
-	if (boundary.success && boundary.points[0]?.status === 'found')
-		void [boundary.points[0].inputs, boundary.points[0].minimal, boundary.points[0].found]
+	const point: ExpressionBoundaryPoint = { path: ['predicates', 'positive', 'predicate'], step: 0 }
+	const boundaryOptions: ExpressionBoundaryOptions = { samples: 10, shrinkSteps: 5 }
+	const boundary: ExpressionBoundaryInputsResult = findExpressionBoundaryInputs(handle, [point], boundaryOptions)
+	const on: ExpressionBoundaryInputs | undefined = boundary.success ? boundary.points[0] : undefined
+	if (on?.status === 'found')
+		void [on.inputs, on.minimal, on.found]
 	// @ts-expect-error A switch point is one grid step below, on, or one grid step above the threshold.
 	void findExpressionBoundaryInputs(handle, [{ path: ['predicates', 'positive', 'predicate'], step: 2 }])
 	const monotonic: ExpressionMonotonicityResult = analyzeExpressionMonotonicity(handle)

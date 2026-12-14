@@ -205,8 +205,9 @@ function suggest(world: ExpressionWorld, ruleId: string, missing: UncoveredBound
  * 求得出值的東西。順序是找建議的順序：先是讀那個名詞的定義（照 Rule 裡的順序），再是決策表的其他欄。不讀那個名詞的定義排在最後、不拿來建議（那樣的列只是順便帶著
  * 那個值），但它算得出來時，端點就不是「證明了走不到」。
  *
- * `closes` 是「證明了這一組求不出值，就排除得掉這一種方式」。定義自己有數值比較時不行：列在求值失敗之前算過那個比較，邊界覆蓋就算它算到這條 Rule
- * （`examples-check.ts` 記比較不看定義最後有沒有值），所以這種定義求不出值時只是沒有建議，不能拿來說走不到。
+ * `closes` 是「證明了這一組求不出值，就排除得掉這一種方式」。定義自己有比較（任何型別的）時不行：列在求值失敗之前算過那個比較，邊界覆蓋就算它算到這條 Rule
+ * （`examples-check.ts` 記比較不看定義最後有沒有值），所以這種定義求不出值時只是沒有建議，不能拿來說走不到。只看定義自己的比較就夠：它讀到的同一條 Rule 的
+ * 其他定義各自是一種方式，那邊有比較時那一種方式排除不掉。
  */
 type Way = Readonly<{ along: readonly Source[]; suggest: boolean; closes: boolean }>
 
