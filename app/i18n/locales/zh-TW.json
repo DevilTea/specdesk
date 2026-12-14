@@ -1918,6 +1918,7 @@
       "boundaries": "邊界：切換點涵蓋 {thresholds}，值域端點涵蓋 {ends}",
       "normalization": "正規化：{counted} 條規則裡 {structured} 條有結構化內文",
       "normalizationNotNeeded": "（{notNeeded} 條標了不需要正規化）",
+      "normalizationWorkspace": "整個 Workspace：{counted} 條裡 {structured} 條",
       "normalizationHint": "數字沒有檢查",
       "more": "載入更多",
       "shown": "已顯示 {shown} 列，共 {total} 列。"

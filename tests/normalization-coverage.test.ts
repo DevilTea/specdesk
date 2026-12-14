@@ -202,7 +202,8 @@ describe('statementHasNumber and ruleNormalization (D402 points 1–3)', () => {
 		expect(statementHasNumber([{ text: '５折' }])).toBe(true)
 		expect(statementHasNumber([{ text: '百分之五十％' }])).toBe(true)
 		expect(statementHasNumber([{ text: 'x%' }])).toBe(true)
-		expect(statementHasNumber([{ value: '7' }])).toBe(true)
+		// Rule 的 statement 沒有值的片段（只在 Scenario 的步驟裡，值是欄的 ID）：不看。
+		expect(statementHasNumber([{ value: '019b0000-0000-7000-8000-000000000001' }])).toBe(false)
 		expect(statementHasNumber([{ text: '超過一萬' }])).toBe(false)
 		expect(statementHasNumber([{ ref: '019b0000-0000-7000-8000-000000000001' }])).toBe(false)
 		expect(statementHasNumber('2 秒')).toBe(true)
@@ -212,6 +213,16 @@ describe('statementHasNumber and ruleNormalization (D402 points 1–3)', () => {
 	it('counts an empty formulas or predicates object as no structured content', () => {
 		expect(ruleNormalization({ statement: [{ text: '3 件' }], expression: { formulas: {}, predicates: {} } })).toEqual({ structured: [], hint: true })
 		expect(ruleNormalization({ statement: [{ text: '3 件' }], expression: { properties: { p: {} } } })).toEqual({ structured: [], hint: true })
+	})
+
+	it('counts a Predicate linked by an invariant anchor as the anchor only, and still hints the Rule (a reading of the implementation, not in D402)', () => {
+		const anchors = [{ lifecycleId: '019b0000-0000-7000-8000-0000000000aa', state: '019b0000-0000-7000-8000-0000000000ab', kind: 'invariant', predicate: '019b0000-0000-7000-8000-0000000000ac' }]
+		expect(ruleNormalization({ statement: '折價券最多 1 張。', anchors })).toEqual({ structured: ['anchor'], hint: true })
+	})
+
+	it('leaves a marked Rule out of the numerator too, even with structured content', () => {
+		expect(ruleNormalization({ statement: '3 件', normalizationNotNeeded: true, expression: { formulas: { a: {} } } })).toEqual({ structured: ['formula'], notNeeded: true })
+		expect(summarizeNormalization([{ structured: ['formula'], notNeeded: true }, { structured: [] }])).toEqual({ counted: 1, structured: 0, notNeeded: 1, hints: 0 })
 	})
 
 	it('summarizes without a denominator when every Rule is marked', () => {

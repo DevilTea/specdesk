@@ -50,7 +50,7 @@ const SEED: readonly SemanticOperation[] = [
 	rule('tmp:r3', 'tmp:f', '門開著時才回報可通過。', { anchors: [{ lifecycleId: 'tmp:door', state: 'opened', kind: 'invariant' }] }),
 	rule('tmp:r4', 'tmp:f', '進出要留下紀錄。'),
 	{ op: 'create', kind: 'feature', alias: 'tmp:x', data: { title: '訪客登記', summary: '訪客的資料。' } },
-	rule('tmp:x1', 'tmp:x', '訪客要留下聯絡方式。'),
+	rule('tmp:x1', 'tmp:x', '訪客要留下 1 組聯絡方式。'),
 	scenario('tmp:s1', '住戶刷卡開門', ['tmp:r1'], { eventPath: { lifecycleId: 'tmp:door', events: ['open'] } }),
 	scenario('tmp:s5', '依角色開門', ['tmp:r2'], { examples: { inputs: ['role'], expects: ['access.allowed'], rows: [
 		{ title: '管理員', source: 'requirement', values: { role: 'admin' }, expect: { 'access.allowed': 'yes' } },
@@ -243,6 +243,10 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await attributes(page, '[data-spec-matrix-row]', 'data-spec-matrix-row')).toEqual([ids.r1, ids.r2, ids.r3, ids.r4, ids.x1])
 			expect(await attributes(page, '[data-spec-matrix-row]', 'data-spec-matrix-status')).toEqual(['covered', 'covered', 'covered', 'gap', 'gap'])
 			expect(await matrix.locator('[data-spec-matrix-summary]').innerText()).toContain('Rules: 5 · With a basis: 3 · Gaps: 2')
+			// 正規化覆蓋率（W-07，D402）：比例一行，statement 有數字卻沒有決策表、公式或 Predicate 的 Rule 有標記和提示。
+			expect((await matrix.locator('[data-spec-matrix-normalization]').innerText()).trim()).toBe('Normalization: 3 of 5 rules have structured content')
+			expect(await attributes(page, '[data-spec-matrix-normalization-hint]', 'data-spec-matrix-normalization-hint')).toHaveLength(1)
+			expect((await matrix.locator(`[data-spec-matrix-row="${ids.x1}"] [data-spec-matrix-normalization-hint]`).innerText()).trim()).toBe('Number not checked')
 			// 依據的種類和證據層級是兩個分開的標示（D312）。
 			const r2 = matrix.locator(`[data-spec-matrix-row="${ids.r2}"]`)
 			expect(await r2.locator('[data-spec-evidence-kind]').evaluateAll(items => items.map(item => item.getAttribute('data-spec-evidence-kind')))).toEqual(['scenario', 'decision_table'])
@@ -270,6 +274,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			await expect.poll(() => attributes(page, '[data-spec-matrix-row]', 'data-spec-matrix-row'), { timeout: 15_000 }).toEqual([ids.x1])
 			expect(search(page).get('feature')).toBe(ids.x)
 			expect(await matrix.locator('[data-spec-matrix-summary]').innerText()).toContain('Whole Workspace. Rules: 5 · With a basis: 3 · Gaps: 2')
+			expect((await matrix.locator('[data-spec-matrix-normalization]').innerText()).replace(/\s+/gu, ' ').trim()).toBe('Normalization: 0 of 1 rules have structured content Whole Workspace: 3 of 5')
 			await matrix.locator('[data-spec-matrix-filter]').click()
 			await page.getByRole('option', { name: 'All features', exact: true }).click()
 			await expect.poll(() => page.locator('[data-spec-matrix-row]').count(), { timeout: 15_000 }).toBe(5)

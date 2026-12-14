@@ -5,10 +5,11 @@ import { RULE_EXPRESSION_FIELD } from './schema'
  * 正規化覆蓋率（W-07；11 §6「正規化覆蓋率」〔共識：D398、D402〕）：一條 Rule 有沒有機器讀得懂的內文，和測試依據覆蓋（D264）是兩件事。
  *
  * - **算結構化內文的**：決策表、公式、Predicate、Lifecycle 的錨點；例子表掛在 Scenario 上，已經算在測試依據覆蓋，不算（D402 第 1 點）。
- *   只看 Rule 自己的內容：invariant 錨點連到的 Predicate 屬於持有它的 Rule，這條 Rule 照「只有錨點」算〔推得：D402〕。
+ *   只看 Rule 自己的內容：invariant 錨點連到的 Predicate（`anchors[].predicate`，可以是別的 Rule 的，D384）不算這條 Rule 的 Predicate，
+ *   這條 Rule 照「只有錨點」算、有數字時照樣提示。這是實作的判讀，D402 沒有說到。
  * - **分母**：沒有軟刪除的 Rule，扣掉標了「不需要正規化」（`normalizationNotNeeded`，只存 `true`）的（D402 第 2 點）。
  * - **提示**：statement 的文字裡有阿拉伯數字（全形也算）或百分比符號，卻沒有決策表、公式或 Predicate（只有錨點的也算）的 Rule，
- *   有一筆資訊 {@link NORMALIZATION_HINT_CODE}（D402 第 3、4 點）。只看文字片段和值的片段；引用片段是名詞或 Rule 的 ID，不看。
+ *   有一筆資訊 {@link NORMALIZATION_HINT_CODE}（D402 第 3、4 點）。只看文字片段；引用片段是名詞或 Rule 的 ID，不看（Rule 的 statement 沒有值的片段，那只在 Scenario 的步驟裡）。
  *   第一版不認中文數字，也不排除章節、D 編號這類引用的寫法（D402 第 3 點「第一版只認阿拉伯數字」）。
  */
 
@@ -48,11 +49,11 @@ const NUMBER_SIGN = /[0-9０-９%％]/u
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
-/** statement 的文字片段和值的片段裡有沒有阿拉伯數字（全形也算）或百分比符號。 */
+/** statement 的文字片段裡有沒有阿拉伯數字（全形也算）或百分比符號。 */
 export function statementHasNumber(statement: unknown): boolean {
 	if (typeof statement === 'string') return NUMBER_SIGN.test(statement)
 	if (!Array.isArray(statement)) return false
-	return statement.some(fragment => isRecord(fragment) && ((typeof fragment.text === 'string' && NUMBER_SIGN.test(fragment.text)) || (typeof fragment.value === 'string' && NUMBER_SIGN.test(fragment.value))))
+	return statement.some(fragment => isRecord(fragment) && typeof fragment.text === 'string' && NUMBER_SIGN.test(fragment.text))
 }
 
 const hasEntries = (value: unknown): boolean => isRecord(value) && Object.keys(value).length > 0

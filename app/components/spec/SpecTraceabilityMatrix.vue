@@ -190,6 +190,10 @@ function details(row: TraceabilityRow): readonly Detail[] {
           v-if="view.summary.normalization.notNeeded > 0"
           class="text-muted"
         >{{ t('spec.matrix.normalizationNotNeeded', { notNeeded: view.summary.normalization.notNeeded }) }}</span>
+        <span
+          v-if="props.feature"
+          class="text-muted"
+        >{{ t('spec.matrix.normalizationWorkspace', { counted: view.workspace.normalization.counted, structured: view.workspace.normalization.structured }) }}</span>
       </p>
     </div>
     <p

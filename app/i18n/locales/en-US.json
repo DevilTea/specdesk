@@ -1918,6 +1918,7 @@
       "boundaries": "Boundaries: {thresholds} switch points covered, {ends} domain ends covered",
       "normalization": "Normalization: {structured} of {counted} rules have structured content",
       "normalizationNotNeeded": "({notNeeded} marked as not needed)",
+      "normalizationWorkspace": "Whole Workspace: {structured} of {counted}",
       "normalizationHint": "Number not checked",
       "more": "Load more",
       "shown": "Showing {shown} of {total} rows."
