@@ -447,10 +447,18 @@ export async function readDecisionTableReport(source: SemanticSource, id: string
 	const node = await readSemanticNode(source, 'rule', id)
 	if (!node) return undefined
 	if (!Object.hasOwn(node.data, 'decisionTable')) return null
-	const data = node.data as Record<string, unknown>
+	const report = await ruleDecisionTableReport(node.data, { world: await worldFromSource(source), lifecycles: options.lifecycles ?? lifecycleDomainResolver(source), rule: id })
+	return { nodeId: id, nodeKind: 'rule', ...report }
+}
+
+/**
+ * 一條有決策表的 Rule 的檢查結果（{@link readDecisionTableReport} 的判斷本身，給已經讀好 Rule 和 world 的呼叫端）：檔案被繞過服務改壞時
+ * 回報 `invalid`、不做分析。位置相對於 Rule（`/decisionTable/...`）。
+ */
+export async function ruleDecisionTableReport(ruleData: JsonObject, context: DecisionTableContext): Promise<Pick<NodeDecisionTableReport, 'findings' | 'analysis'>> {
+	const data = ruleData as Record<string, unknown>
 	const invalid = validateDecisionTable(data.decisionTable, '/decisionTable', localDefinitionTypes(data.expression))
-	if (invalid.length > 0) return { nodeId: id, nodeKind: 'rule', findings: invalid.map(diagnostic => ({ ...diagnostic, level: 'invalid' as const })) }
-	const world = await worldFromSource(source)
-	const check = await checkDecisionTable(data.decisionTable as unknown as StoredDecisionTable, { world, lifecycles: options.lifecycles ?? lifecycleDomainResolver(source), rule: id }, '/decisionTable')
-	return { nodeId: id, nodeKind: 'rule', findings: check.findings, ...(check.analysis ? { analysis: check.analysis } : {}) }
+	if (invalid.length > 0) return { findings: invalid.map(diagnostic => ({ ...diagnostic, level: 'invalid' as const })) }
+	const check = await checkDecisionTable(data.decisionTable as unknown as StoredDecisionTable, context, '/decisionTable')
+	return { findings: check.findings, ...(check.analysis ? { analysis: check.analysis } : {}) }
 }

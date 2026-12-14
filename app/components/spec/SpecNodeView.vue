@@ -3,6 +3,13 @@ import { computed, onMounted, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { OutlineEntryView, SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
+import SpecDecisionCheck from './SpecDecisionCheck.vue'
+import SpecDefinitions from './SpecDefinitions.vue'
+import SpecExamplesTable from './SpecExamplesTable.vue'
+import SpecFindings from './SpecFindings.vue'
+import SpecLifecycleViews from './SpecLifecycleViews.vue'
+import SpecNounType from './SpecNounType.vue'
+import SpecRuleExamples from './SpecRuleExamples.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import { useProject } from '../../composables/useProject'
 import { useResource } from '../../composables/useResource'
@@ -12,7 +19,9 @@ import { cellText, decisionTableLayout, outlineNames, specNodeKind, SPEC_KIND_IC
 
 /**
  * 一個語意規格節點的檢視（P1-26；11 §6）：唯讀（D9：規格內容由 Agent 透過 MCP 撰寫）。Rule 看得到 statement、錨點（連到哪份 Lifecycle 的
- * 哪個事件或狀態）和決策表；其他種類是它自己的欄位和關係。Lifecycle 的圖、公式、例子表的細節在 W-03i2。
+ * 哪個事件或狀態）和決策表；其他種類是它自己的欄位和關係。結構化的內文各有自己的元件（W-03i2）：Lifecycle 的模型檢查、狀態圖、折疊圖和
+ * 可用事件表（`SpecLifecycleViews`），決策表的檢查結果和區域（`SpecDecisionCheck`），公式和 Predicate（`SpecDefinitions`）和它們在例子上的
+ * 值（`SpecRuleExamples`），名詞的型別和被誰引用（`SpecNounType`），例子表（`SpecExamplesTable`）。
  *
  * 內容是資料，只用插值顯示（`<bdi>`），不當 HTML。名稱從大綱查（`entries`）；查不到的（已刪除、不在這個來源）顯示 ID。
  */
@@ -28,8 +37,11 @@ const emit = defineEmits<{ commit: [gitCommit: string] }>()
 const { t, te } = useI18n()
 const context = useProject()
 
+/** 讀節點時一起要的 Lifecycle 畫面（不是 Lifecycle 的節點沒有影響）；可用事件表要列舉可達狀態，按了才另外讀。 */
+const NODE_LIFECYCLE_VIEWS = 'diagrams,folded'
+
 const read = useResource(
-	() => $fetch<SemanticNodeSourceView>(context.api(`/semantic/nodes/${encodeURIComponent(props.nodeId)}`), { query: props.source, cache: 'no-store' }),
+	() => $fetch<SemanticNodeSourceView>(context.api(`/semantic/nodes/${encodeURIComponent(props.nodeId)}`), { query: { ...props.source, lifecycleViews: NODE_LIFECYCLE_VIEWS }, cache: 'no-store' }),
 	t('spec.node.loadError'),
 )
 onMounted(() => { void read.refresh() })
@@ -94,7 +106,10 @@ const hitPolicyLabel = (value: string): string => {
 	return te(key) ? t(key) : value
 }
 const cell = (value: unknown): string => cellText(value, t('spec.table.or'))
-const columnLabel = (column: Readonly<{ label: string; lifecycleId?: string; id: string }>): string => {
+const tableLabels = computed(() => (table.value?.inputs ?? []).map(columnLabel))
+/** 例子怎麼用到這條 Rule（在例子上的值、邊界、建議的例子列）：有公式、Predicate 或決策表的 Rule 才有。 */
+const exercised = computed(() => kind.value === 'rule' && ((view.value?.definitions?.length ?? 0) > 0 || table.value !== undefined))
+function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id: string }>): string {
 	const lifecycle = column.lifecycleId === undefined ? '' : names.value.get(column.lifecycleId)?.title ?? ''
 	if (lifecycle && column.label) return t('spec.table.lifecycleColumn', { lifecycle, member: column.label })
 	return column.label || lifecycle || column.id
@@ -224,6 +239,13 @@ const columnLabel = (column: Readonly<{ label: string; lifecycleId?: string; id:
           <bdi>{{ node.definitionText }}</bdi>
         </p>
       </div>
+      <SpecNounType
+        v-if="kind === 'noun'"
+        :type="data.type"
+        :noun="view.noun"
+        :referenced-by="view.referencedBy"
+        :link-to="props.linkTo"
+      />
 
       <!-- Lifecycle -->
       <p
@@ -232,6 +254,14 @@ const columnLabel = (column: Readonly<{ label: string; lifecycleId?: string; id:
       >
         <bdi>{{ lifecycleSummary }}</bdi>
       </p>
+      <SpecLifecycleViews
+        v-if="kind === 'lifecycle'"
+        :source="props.source"
+        :node-id="props.nodeId"
+        :commit="view.gitCommit"
+        :check="view.lifecycle"
+        :views="view.lifecycleViews"
+      />
 
       <!-- Rule：所屬的 Feature -->
       <p
@@ -409,6 +439,39 @@ const columnLabel = (column: Readonly<{ label: string; lifecycleId?: string; id:
       >
         {{ t('spec.table.unreadable') }}
       </p>
+      <!-- 表排不出來時，檢查找到的東西照樣要看得到。 -->
+      <SpecFindings
+        v-if="tableUnreadable && view.decisionTableCheck?.findings.length"
+        :findings="view.decisionTableCheck.findings"
+        data-spec-decision-findings
+      />
+      <SpecDecisionCheck
+        v-if="table && view.decisionTableCheck"
+        :check="view.decisionTableCheck"
+        :layout="table"
+        :names="view.decisionTableColumns ?? []"
+        :labels="tableLabels"
+        :table="data.decisionTable"
+      />
+
+      <!-- Rule：公式、Predicate，和例子怎麼用到它 -->
+      <SpecDefinitions
+        v-if="kind === 'rule' && view.definitions?.length"
+        :rule-id="props.nodeId"
+        :statement="node.statementText ?? ''"
+        :definitions="view.definitions"
+        :properties="view.properties"
+        :names="names"
+        :link-to="props.linkTo"
+      />
+      <SpecRuleExamples
+        v-if="exercised"
+        :source="props.source"
+        :node-id="props.nodeId"
+        :commit="view.gitCommit"
+        :definitions="view.definitions ?? []"
+        :link-to="props.linkTo"
+      />
 
       <!-- Scenario：步驟 -->
       <section
@@ -434,6 +497,14 @@ const columnLabel = (column: Readonly<{ label: string; lifecycleId?: string; id:
           </ol>
         </div>
       </section>
+      <SpecExamplesTable
+        v-if="kind === 'scenario' && data.examples !== undefined"
+        :examples="data.examples"
+        :columns="view.examplesColumns"
+        :results="view.examples"
+        :names="names"
+        :link-to="props.linkTo"
+      />
 
       <!-- 關係：清單都是連結，打開對方的節點檢視 -->
       <section

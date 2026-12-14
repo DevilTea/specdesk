@@ -364,6 +364,19 @@ export function examplesColumnNames(examples: unknown, infos: ReadonlyMap<string
 	return names
 }
 
+/** 例子表一個欄的稱呼（給 Workbench 排表，W-03i2）：`key` 是 key 檢視的 `values`、`expect` 裡寫這個欄用的 key，`display` 是欄頭的名稱。 */
+export type ExampleColumnName = Readonly<{ id: string; key: string; display: string; kind: ExampleColumnInfo['kind']; target: string }>
+
+/**
+ * 存放的 `examples` 每個欄的稱呼（輸入欄在前、預期欄在後，各自照存放的順序）。和 {@link examplesKeyView} 用同一份判斷，所以這裡的 `key`
+ * 一定對得上那份檢視的 `values` 和 `expect`。`target` 是欄指到的名詞、Lifecycle、公式、Predicate 或輸出的 ID。內容不合法時是空的。
+ */
+export function examplesColumnViews(examples: unknown, world: ExpressionWorld, lifecycles: ExampleLifecycleLookup): readonly ExampleColumnName[] {
+	const infos = examplesColumnInfos(examples, world, lifecycles)
+	const names = examplesColumnNames(examples, infos)
+	return [...infos].map(([id, info]) => ({ id, key: names.get(id) ?? id, display: info.display, kind: info.kind, target: info.target }))
+}
+
 /**
  * 存放的 `examples` 換成讀取的 key 檢視（見檔頭）：欄的來源、`values`、`expect` 的 key、值都只在寫回會解析回同一個 ID 時寫名稱，否則寫 ID。內容不合法時
  * 照存放的原樣。

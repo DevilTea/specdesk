@@ -21,12 +21,17 @@ import { getServerRuntime } from './runtime'
  * - `GET /api/projects/:slug/semantic[?kinds=story,feature&includeDeleted=true&cursor=…&limit=…]`：大綱樹，`{ entries, nextCursor? }`；
  *   Feature 帶它的 Rule，Story 帶 `motivates`，Scenario 帶 `demonstrates`，名詞帶 `key`。
  * - `GET /api/projects/:slug/semantic/nodes/:nodeId[?includeDeletedRules=true&lifecycleViews=diagrams,…]`：一個節點；Rule 的錨點帶顯示字串，
- *   決策表是 key 檢視，另外帶 `decisionTableColumns`（每個輸入欄在 key 檢視的 `when` 裡用的鍵和顯示名稱，照 `inputs` 的順序）。節點不存在
+ *   決策表是 key 檢視，另外帶 `decisionTableColumns`（每個輸入欄在 key 檢視的 `when` 裡用的鍵和顯示名稱，照 `inputs` 的順序）和
+ *   `decisionTableCheck`（檢查結果和分析出來的區域，區域用 key 檢視的 `when` 寫，W-03i2）；名詞帶 `referencedBy`（被誰引用）。節點不存在
  *   回 404 `semantic.node_not_found`。
  * - `GET /api/projects/:slug/semantic/traceability[?feature=<Feature ID>&offset=…&limit=…]`：追溯矩陣，一列一條 Rule，欄是 Scenario 和
  *   Lifecycle（D46、D116）；每一列帶依據（種類和證據層級分開，D312）、檢查標示（寫出實際檢查了什麼，D265）、邊界覆蓋和落在它上面的其他
  *   覆蓋診斷。`summary` 是篩選之後的，`workspace` 是整個 Workspace 的。`feature` 不是這個來源裡的 Feature 回 404 `semantic.node_not_found`。
  * - `GET /api/projects/:slug/semantic/relations/:nodeId[?depth=1|2&limit=…]`：局部關聯圖，`{ center, depth, nodes, edges, truncated }`。
+ * - `GET /api/projects/:slug/semantic/rules/:nodeId/examples[?mutation=true]`（W-03i2）：一條 Rule 和例子有關的讀取，
+ *   `{ rule, values, boundaries?, findings, mutation? }`：公式和 Predicate 在算到它的例子列上的值、邊界覆蓋、覆蓋對它的其他診斷（帶建議的
+ *   例子列，不儲存，D347）；`mutation=true` 時另外算規格 mutation（按需計算，D345、D360）。不是這個來源裡的 Rule 回 404
+ *   `semantic.node_not_found`。
  */
 
 export type HttpSemanticViewServices = Readonly<{ semanticViews: () => SemanticViewService }>
@@ -62,6 +67,12 @@ const relationsSchema = z.object({
 	id,
 	depth: z.number().int().min(1).max(MAX_RELATION_DEPTH).optional().describe(`Hops from the centre (default ${DEFAULT_RELATION_DEPTH}).`),
 	limit: z.number().int().min(1).max(MAX_RELATION_LIMIT).optional().describe(`Nodes to list (default ${DEFAULT_RELATION_LIMIT}).`),
+}).strict()
+
+const ruleExamplesSchema = z.object({
+	at: handoffAtSchema,
+	id,
+	mutation: z.boolean().optional().describe('Also run the specification mutation of this Rule (computed on demand).'),
 }).strict()
 
 const list = (value: unknown): unknown => typeof value === 'string' && value !== '' ? value.split(',') : value
@@ -101,4 +112,12 @@ export async function getSemanticViewRelationsForHttp(event: H3Event, services: 
 	if (!parsed.ok) return parsed.response
 	const { at, id: nodeId, ...options } = parsed.data
 	return runProjectRoute(event, async actor => services.semanticViews().relations(routeParam(event, 'slug'), actor, at, nodeId, given(options)))
+}
+
+export async function getSemanticViewRuleExamplesForHttp(event: H3Event, services: HttpSemanticViewServices = defaults) {
+	const query = getQuery(event)
+	const parsed = projectQuery(event, ruleExamplesSchema, { at: atOf(query), id: routeParam(event, 'nodeId'), mutation: flag(query.mutation) })
+	if (!parsed.ok) return parsed.response
+	const { at, id: ruleId, ...options } = parsed.data
+	return runProjectRoute(event, async actor => services.semanticViews().ruleExamples(routeParam(event, 'slug'), actor, at, ruleId, given(options)))
 }

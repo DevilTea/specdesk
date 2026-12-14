@@ -1,6 +1,6 @@
 import { rm } from 'node:fs/promises'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
+import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright'
 import type { JsonObject } from '../src/domain/validation'
 import { FileNativePersistence } from '../src/persistence'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
@@ -20,6 +20,10 @@ import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-
  *
  * 打真正的伺服器：平台管理員用本機的 bare repo 建立專案，main 上有一小份規格（和 platform-projects-semantic-views.test.ts 同一份形狀），
  * `dev` 是還沒有規格的長期分支。資料和接線（來源、權限、分頁）在 platform-projects-semantic-views.test.ts；這裡只看畫面。
+ *
+ * 結構化的內文（W-03i2；P1-26「Lifecycle 的狀態圖、折疊圖、可用事件表；決策表和區域；名詞；公式；例子表」，D306、D328、D347、D360）：
+ * main 上那一份看 Lifecycle、沒有缺口的決策表、enum 名詞和一致的例子表；長期分支 `fees` 多了金額名詞、帶公式和 Predicate 的 Rule、
+ * 有一列寫錯的例子表，和一張有缺口的決策表（main 的內容不動，前面幾個測試數的列數才不會變）。
  */
 
 const rule = (alias: string, parent: string, statement: string, extra: JsonObject = {}): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent, statement, ...extra } })
@@ -55,6 +59,26 @@ const SEED: readonly SemanticOperation[] = [
 	{ op: 'create', kind: 'story', alias: 'tmp:st', data: { title: '管好出入口', actor: '管理員', goal: '控制誰能進門', value: '辦公室安全', motivates: ['tmp:f'] } },
 ]
 
+const money = (value: string): JsonObject => ({ literal: { type: 'money', currency: 'TWD', value } })
+/**
+ * `fees` 分支多出來的內容，都在訪客登記（Feature x）底下：押金（金額名詞）；手續費的 Rule（Predicate「免收」讀押金，公式「手續費」讀
+ * 「免收」）；它的例子表三列，第三列的預期故意寫錯（押金 600 免收，預期卻寫 100），而且門檻 500 的下面那一側（499）沒有例子；訪客證的
+ * Rule 是一張只回答管理員的決策表（訪客是缺口）。
+ */
+const fees = (feature: string): readonly SemanticOperation[] => [
+	{ op: 'create', kind: 'noun', alias: 'tmp:deposit', data: { key: 'deposit', title: '押金', definition: '訪客押的金額。', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' } } },
+	rule('tmp:fee', feature, '押金滿 500 元免收手續費，否則收 100 元。', { expression: {
+		formulas: { fee: { title: '手續費', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' }, expression: { op: 'if', condition: { predicate: 'waived' }, then: money('0'), else: money('100') } } },
+		predicates: { waived: { title: '免收', predicate: { op: 'gte', args: [{ noun: 'deposit' }, money('500')] } } },
+	} }),
+	{ op: 'create', kind: 'scenario', alias: 'tmp:fees', data: { title: '手續費的例子', when: ['訪客登記'], then: ['看到手續費'], demonstrates: ['tmp:fee'], examples: { inputs: ['deposit'], expects: ['fee'], rows: [
+		{ title: '剛好免收', source: 'requirement', values: { deposit: '500' }, expect: { fee: '0' } },
+		{ title: '要收', source: 'requirement', values: { deposit: '0' }, expect: { fee: '100' } },
+		{ title: '寫錯的', source: 'requirement', values: { deposit: '600' }, expect: { fee: '100' } },
+	] } } },
+	rule('tmp:pass', feature, '只有管理員的訪客證不用審核。', { decisionTable: { key: 'pass', inputs: ['role'], outputs: [{ key: 'review', type: { type: 'enum', values: ['skip', 'needed'] } }], hitPolicy: 'unique', rules: [{ key: 'admin', when: { role: 'admin' }, then: { review: 'skip' } }] } }),
+]
+
 let server: WorkbenchServer
 let browser: Browser
 let admin: TestAccount
@@ -68,9 +92,10 @@ beforeAll(async () => {
 	browser = await chromium.launch({ headless: true })
 	admin = { ...await createPasswordAccount({ home: server.home, admin: true }), nickname: 'admin' }
 	engineHome = await makeDirectoryOutsideGit('specdesk-spec-browser-engine-')
+	let engine!: FileNativePersistence
 	remote = await createBareRepository({ prepare: async (workTree) => {
-		const engine = new FileNativePersistence({ worktreeRoot: workTree, dataDirectory: engineHome, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, collections: PRODUCT_RESOURCE_COLLECTIONS })
-		await createCurrentWorkspace(engine, { branches: { longLived: ['main', 'dev'], changeSetTargets: ['main', 'dev'], branchMerges: [], defaultTarget: 'main', archive: 'main' } })
+		engine = new FileNativePersistence({ worktreeRoot: workTree, dataDirectory: engineHome, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, collections: PRODUCT_RESOURCE_COLLECTIONS })
+		await createCurrentWorkspace(engine, { branches: { longLived: ['main', 'dev', 'fees'], changeSetTargets: ['main', 'dev'], branchMerges: [], defaultTarget: 'main', archive: 'main' } })
 		git(workTree, 'add', '-A')
 		git(workTree, 'commit', '-q', '-m', 'workspace')
 		git(workTree, 'branch', 'dev')
@@ -79,6 +104,14 @@ beforeAll(async () => {
 	} })
 	// dev 停在還沒有規格的 commit。
 	git(remote.workTree, 'push', '-q', 'origin', 'dev')
+	// fees 從 main 分出去，多寫一批內容；工作目錄再切回 main。
+	git(remote.workTree, 'checkout', '-q', '-b', 'fees')
+	const more = await write(engine, fees(ids.x!))
+	ids = { ...ids, ...Object.fromEntries(Object.entries(more.aliases).map(([alias, id]) => [alias.slice(4), id])) }
+	git(remote.workTree, 'add', '-A')
+	git(remote.workTree, 'commit', '-q', '-m', 'fees')
+	git(remote.workTree, 'push', '-q', 'origin', 'fees')
+	git(remote.workTree, 'checkout', '-q', 'main')
 	slug = `sp-${uniqueUsername('s').slice(-6)}`
 	expect((await api('POST', '/api/projects', { name: 'Spec screens', slug })).status).toBe(201)
 	for (const [method, path, body] of [['PUT', 'repository', { remoteUrl: remote.path }], ['PUT', 'repository/credential', { kind: 'none' }], ['POST', 'repository/verify'], ['POST', 'repository/clone']] as const) {
@@ -124,6 +157,15 @@ const head = (branch: string) => git(remote.path, 'rev-parse', `refs/heads/${bra
 /** 一組元素的某個屬性，照畫面上的順序。 */
 const attributes = (page: Page, selector: string, name: string) => page.locator(selector).evaluateAll((items, attribute) => items.map(item => item.getAttribute(attribute)), name)
 const search = (page: Page) => new URL(page.url()).searchParams
+/** 一組元素的文字（`textContent`，SVG 裡的文字也讀得到），前後空白去掉、中間的空白併成一個。 */
+const texts = async (page: Page, selector: string) => (await page.locator(selector).allTextContents()).map(text => text.replace(/\s+/gu, ' ').trim())
+/** 打開一個來源的一個節點，等節點的內容讀到。 */
+async function openNode(page: Page, id: string, branch?: string): Promise<Locator> {
+	await go(page, `/projects/${slug}/spec?${branch ? `branch=${branch}&` : ''}node=${id}`)
+	const node = page.locator(`[data-spec-node][data-spec-node-id="${id}"]`)
+	await node.locator('[data-spec-node-heading]').waitFor({ timeout: 15_000 })
+	return node
+}
 /** 一行只有一個籠統的字（「Checked」「Verified」「Passed」），沒寫檢查了什麼（D265）。 */
 const GENERIC_CHECK = /^\s*(?:checked|verified|validated|passed|ok)\s*$/imu
 
@@ -455,6 +497,216 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			await expect.poll(commit, { timeout: 15_000 }).toBe(THIRD.slice(0, 8))
 			expect(await page.locator('[data-spec-outline-error]').count()).toBe(0)
 			expect(await page.locator('[data-spec-matrix-row]').count()).toBe(5)
+		}
+		finally { await close(context, page) }
+	}, 180_000)
+
+	it('shows a Lifecycle as a model check, a state diagram with the same content as a table, the fold and the enabled events on demand', async () => {
+		const { context, page } = await signedIn()
+		try {
+			const node = await openNode(page, ids.door!)
+			// 模型檢查：寫出做了哪兩項、做到哪裡，找到的東西一筆一筆列出來；有東西時不寫「兩項都沒有發現問題」。
+			const check = node.locator('[data-spec-lifecycle-check]')
+			await check.waitFor({ timeout: 15_000 })
+			expect(await check.getAttribute('data-spec-lifecycle-status')).toBe('complete')
+			expect(await check.innerText()).toContain('The model definition and its assertions were both checked within the budget.')
+			expect(await check.innerText()).not.toContain('Neither found a problem.')
+			expect((await attributes(page, '[data-spec-lifecycle-check] [data-spec-finding]', 'data-spec-finding')).sort()).toEqual(['lifecycle.event_wording_missing', 'lifecycle.event_wording_missing', 'lifecycle.state_wording_missing', 'lifecycle.state_wording_missing'])
+			// 狀態圖：一個 member 一張；圖是輔助（aria-hidden），兩個狀態、兩條轉換、一個起點。
+			expect(await node.locator('[data-spec-lifecycle-diagram]').count()).toBe(1)
+			const diagram = node.locator('[data-spec-lifecycle-diagram] [data-spec-state-diagram]')
+			expect(await diagram.getAttribute('aria-hidden')).toBe('true')
+			expect((await texts(page, '[data-spec-lifecycle-diagram] [data-spec-state-node]')).sort()).toEqual(['closed', 'opened'])
+			expect((await texts(page, '[data-spec-lifecycle-diagram] [data-spec-state-edge]')).sort()).toEqual(['close', 'open'])
+			expect(await diagram.locator('[data-spec-state-start]').count()).toBe(1)
+			// 同樣的內容在圖底下的表格：每個狀態一列，寫出起始狀態和每一條轉換。
+			const states = node.locator('[data-spec-lifecycle-state]')
+			expect(await texts(page, '[data-spec-lifecycle-state] th code')).toEqual(['closed', 'opened'])
+			expect(await states.nth(0).locator('th').innerText()).toContain('Initial')
+			expect(await states.nth(1).locator('th').innerText()).not.toContain('Initial')
+			expect(await texts(page, '[data-spec-lifecycle-state]:nth-child(1) [data-spec-lifecycle-transition] code')).toEqual(['open', 'opened'])
+			expect(await texts(page, '[data-spec-lifecycle-state]:nth-child(2) [data-spec-lifecycle-transition] code')).toEqual(['close', 'closed'])
+			// 沒有宣告折疊：照實寫，不畫空的圖。
+			expect(await node.locator('[data-spec-lifecycle-folded] [data-spec-lifecycle-folded-none]').count()).toBe(1)
+			expect(await node.locator('[data-spec-lifecycle-folded] [data-spec-state-diagram]').count()).toBe(0)
+			// 可用事件表按了才算：每個可達狀態一列，每個事件一欄，寫出會到哪個狀態或「不能發生」。
+			const enabled = node.locator('[data-spec-lifecycle-enabled]')
+			expect(await enabled.locator('[data-spec-lifecycle-enabled-table]').count()).toBe(0)
+			await enabled.locator('[data-spec-lifecycle-enabled-load]').click()
+			const table = enabled.locator('[data-spec-lifecycle-enabled-table]')
+			await table.waitFor({ timeout: 15_000 })
+			expect(await texts(page, '[data-spec-lifecycle-enabled-table] thead th code')).toEqual(['open', 'close'])
+			expect(await texts(page, '[data-spec-lifecycle-enabled-row] th code')).toEqual(['closed', 'opened'])
+			const rows = table.locator('[data-spec-lifecycle-enabled-row]')
+			expect((await rows.nth(0).locator('td').nth(0).locator('code').innerText()).trim()).toBe('opened')
+			expect((await rows.nth(0).locator('td').nth(1).innerText()).trim()).toBe('Cannot happen')
+			expect((await rows.nth(1).locator('td').nth(0).innerText()).trim()).toBe('Cannot happen')
+			expect((await rows.nth(1).locator('td').nth(1).locator('code').innerText()).trim()).toBe('closed')
+			expect(await enabled.locator('[data-spec-lifecycle-enabled-load]').count()).toBe(0)
+			expect(await page.locator('[data-spec-page]').innerText()).not.toMatch(GENERIC_CHECK)
+		}
+		finally { await close(context, page) }
+	}, 180_000)
+
+	it('shows what the decision table checker found and the regions, a noun with its type and who references it, and each example cell as consistent', async () => {
+		const { context, page } = await signedIn()
+		try {
+			// r2 的決策表：完整分析，沒有缺口、沒有矛盾，各自寫成一句；每個結果值和每一列的區域收在可以展開的清單裡。
+			const rule = await openNode(page, ids.r2!)
+			const check = rule.locator('[data-spec-decision-check]')
+			await check.waitFor({ timeout: 15_000 })
+			expect(await check.getAttribute('data-spec-decision-status')).toBe('complete')
+			expect(await check.innerText()).toContain('Full analysis: every combination of inputs was examined.')
+			expect(await attributes(page, '[data-spec-decision-existence]', 'data-spec-decision-existence')).toEqual(['gap', 'contradiction'])
+			expect(await attributes(page, '[data-spec-decision-existence]', 'data-spec-decision-exists')).toEqual(['none', 'none'])
+			expect(await check.locator('[data-spec-decision-existence="gap"]').innerText()).toContain('No gap: every combination of inputs is answered by a row.')
+			expect(await check.locator('[data-spec-decision-existence="contradiction"]').innerText()).toContain('No contradiction')
+			expect(await check.locator('[data-spec-decision-gaps]').count()).toBe(0)
+			expect(await check.locator('[data-spec-decision-groups]').count()).toBe(0)
+			expect(await check.locator('[data-spec-finding]').count()).toBe(0)
+			const outputs = check.locator('[data-spec-decision-outputs]')
+			await outputs.locator('summary').click()
+			await outputs.locator('[data-spec-region]').first().waitFor()
+			expect(await outputs.locator('[data-spec-region]').count()).toBe(2)
+			expect(await texts(page, '[data-spec-decision-outputs] [data-spec-region-box] td')).toEqual(['admin', 'guest'])
+			expect(await outputs.innerText()).toContain('yes')
+			const regions = check.locator('[data-spec-decision-rule-regions]')
+			await regions.locator('summary').click()
+			await regions.locator('[data-spec-region]').first().waitFor()
+			// 每一列：命中的區域和決定結果的區域各一個。
+			expect(await regions.locator('[data-spec-region]').count()).toBe(4)
+			expect(await check.locator('[data-spec-decision-guards]').count()).toBe(0)
+			// 這條 Rule 沒有公式和 Predicate：例子上沒有值可以列，照實寫。
+			const examples = rule.locator('[data-spec-rule-examples]')
+			await examples.locator('[data-spec-rule-examples-empty]').waitFor({ timeout: 15_000 })
+			expect(await examples.locator('[data-spec-rule-examples-values]').count()).toBe(0)
+			expect(await rule.locator('[data-spec-definitions]').count()).toBe(0)
+			expect(await page.locator('[data-spec-page]').innerText()).not.toMatch(GENERIC_CHECK)
+
+			// 名詞「角色」：型別的摘要、enum 的值、交給下游的 JSON Schema，和引用它的節點（決策表的欄、例子表的欄和值）。
+			const noun = await openNode(page, ids.role!)
+			await noun.locator('[data-spec-noun-type]').waitFor({ timeout: 15_000 })
+			expect((await noun.locator('[data-spec-noun-summary]').innerText()).trim()).toBe('enum(2)')
+			expect(await texts(page, '[data-spec-noun-values] li code')).toEqual(['admin', 'guest'])
+			const schema = noun.locator('[data-spec-noun-schema]')
+			await schema.locator('summary').click()
+			expect(JSON.parse(await schema.locator('pre').innerText())).toEqual({ type: 'string', enum: ['admin', 'guest'] })
+			expect(await attributes(page, '[data-spec-noun-referenced] [data-spec-noun-reference]', 'data-spec-noun-reference')).toEqual([ids.r2, ids.s5])
+			expect(await noun.locator(`[data-spec-noun-reference="${ids.r2}"]`).innerText()).toContain('decision table column')
+			expect(await noun.locator(`[data-spec-noun-reference="${ids.s5}"]`).innerText()).toContain('example table column')
+			expect(await noun.locator(`[data-spec-noun-reference="${ids.s5}"]`).innerText()).toContain('example table value')
+			// 從「被誰引用」走到那個 Scenario。
+			await noun.locator(`[data-spec-noun-reference="${ids.s5}"] [data-spec-node-link="${ids.s5}"]`).click()
+			const scenario = page.locator(`[data-spec-node][data-spec-node-id="${ids.s5}"]`)
+			const table = scenario.locator('[data-spec-examples]')
+			await table.waitFor({ timeout: 15_000 })
+			// 例子表：輸入欄和預期欄並排，每一格預期標出一致；一致時不另外寫算出的值；位置寫出它給齊輸入的決策表。
+			expect(await table.locator('[data-spec-examples-not-evaluated]').count()).toBe(0)
+			expect(await texts(page, '[data-spec-examples-input] bdi')).toEqual(['role'])
+			expect(await texts(page, '[data-spec-examples-expect] bdi')).toEqual(['access.allowed'])
+			expect(await table.locator('[data-spec-examples-row]').count()).toBe(2)
+			expect(await attributes(page, '[data-spec-examples-cell]', 'data-spec-examples-status')).toEqual(['consistent', 'consistent'])
+			expect(await table.locator('[data-spec-examples-cell]').nth(0).innerText()).toContain('yes')
+			expect(await table.locator('[data-spec-examples-cell]').nth(0).innerText()).toContain('Consistent')
+			expect(await table.locator('[data-spec-examples-actual]').count()).toBe(0)
+			expect(await table.locator('[data-spec-examples-position] [data-spec-examples-table]').count()).toBe(2)
+			expect(await table.locator('[data-spec-examples-position]').nth(0).innerText()).toContain('not in an impossible combination')
+			expect(await page.locator('[data-spec-page]').innerText()).not.toMatch(GENERIC_CHECK)
+		}
+		finally { await close(context, page) }
+	}, 180_000)
+
+	it('shows a gap with its inputs, formulas beside the statement with their values on the examples, a suggested row, and a mismatching example cell', async () => {
+		const { context, page } = await signedIn()
+		try {
+			// 有缺口的決策表：寫出有缺口、一個實際的例子，和沒有列回答的輸入；checker 的診斷照代碼列出來。
+			const pass = await openNode(page, ids.pass!, 'fees')
+			expect((await page.locator('[data-spec-source-branch]').innerText()).trim()).toBe('fees')
+			const check = pass.locator('[data-spec-decision-check]')
+			await check.waitFor({ timeout: 15_000 })
+			expect(await check.getAttribute('data-spec-decision-status')).toBe('complete')
+			expect(await attributes(page, '[data-spec-decision-existence]', 'data-spec-decision-exists')).toEqual(['exists', 'none'])
+			expect(await check.locator('[data-spec-decision-existence="gap"]').innerText()).toContain('Gap: some combination of inputs is answered by no row.')
+			expect(await texts(page, '[data-spec-decision-existence="gap"] [data-spec-region-box] td')).toEqual(['guest'])
+			expect(await texts(page, '[data-spec-decision-gaps] [data-spec-region-box] td')).toEqual(['guest'])
+			expect(await attributes(page, '[data-spec-decision-check] [data-spec-finding]', 'data-spec-finding')).toEqual(['decision_table.gap'])
+			expect(await page.locator('[data-spec-page]').innerText()).not.toMatch(GENERIC_CHECK)
+
+			// 金額名詞：摘要、幣別、其他設定，和引用它的節點（公式和例子表）。
+			const deposit = await openNode(page, ids.deposit!, 'fees')
+			await deposit.locator('[data-spec-noun-type]').waitFor({ timeout: 15_000 })
+			expect((await deposit.locator('[data-spec-noun-summary]').innerText()).trim()).toBe('money TWD(0)')
+			expect(await deposit.locator('[data-spec-noun-type]').innerText()).toContain('Currency')
+			expect(await deposit.locator('[data-spec-noun-setting]').count()).toBe(2)
+			expect(await deposit.locator('[data-spec-noun-values]').count()).toBe(0)
+			expect(await attributes(page, '[data-spec-noun-referenced] [data-spec-noun-reference]', 'data-spec-noun-reference')).toEqual([ids.fee, ids.fees])
+			expect(await deposit.locator(`[data-spec-noun-reference="${ids.fee}"]`).innerText()).toContain('formula or Predicate')
+
+			// 帶公式和 Predicate 的 Rule：人寫的 statement 和由結構產生的文字並排（D306）；型別、依賴、每個主張驗到哪裡。
+			const fee = await openNode(page, ids.fee!, 'fees')
+			const definitions = fee.locator('[data-spec-definitions]')
+			await definitions.waitFor({ timeout: 15_000 })
+			expect(await definitions.locator('[data-spec-definitions-compare]').innerText()).toContain('押金滿 500 元免收手續費，否則收 100 元。')
+			expect(await texts(page, '[data-spec-definitions-compare] [data-spec-definition-text]')).toEqual(['手續費 = if 免收 then 0 TWD else 100 TWD', '免收 ⇔ 押金 ≥ 500 TWD'])
+			expect(await attributes(page, '[data-spec-definition]', 'data-spec-definition-kind')).toEqual(['formula', 'predicate'])
+			expect(await texts(page, '[data-spec-definition] [data-spec-definition-type]')).toEqual(['money TWD(0)', 'boolean'])
+			const formula = definitions.locator('[data-spec-definition][data-spec-definition-kind="formula"]')
+			// 公式直接讀 Predicate「免收」（同一條 Rule，不是連結），間接讀到名詞「押金」（連到名詞）。
+			expect(await formula.locator('[data-spec-definition-depends="direct"]').innerText()).toContain('waived')
+			expect(await formula.locator('[data-spec-definition-depends="direct"] a').count()).toBe(0)
+			expect(await formula.locator(`[data-spec-definition-depends="indirect"] [data-spec-node-link="${ids.deposit}"]`).innerText()).toContain('押金')
+			expect(await definitions.locator(`[data-spec-definition-kind="predicate"] [data-spec-definition-depends="direct"] [data-spec-node-link="${ids.deposit}"]`).count()).toBe(1)
+			expect(await attributes(page, '[data-spec-definition][data-spec-definition-kind="formula"] [data-spec-definition-check]', 'data-spec-check-claim')).toEqual(['range', 'defined'])
+			expect(await attributes(page, '[data-spec-definition] [data-spec-definition-check]', 'data-spec-check-status')).toEqual(['proved', 'proved', 'proved'])
+			expect(await formula.locator('[data-spec-check-claim="range"]').innerText()).toContain('The result stays within the declared range')
+			expect(await formula.locator('[data-spec-check-claim="range"]').innerText()).toContain('Proved')
+
+			// 在例子上的值：每一列例子一列，公式和 Predicate 各一欄。
+			const examples = fee.locator('[data-spec-rule-examples]')
+			await examples.locator('[data-spec-rule-examples-values]').waitFor({ timeout: 15_000 })
+			expect(await examples.locator('[data-spec-rule-examples-row]').count()).toBe(3)
+			expect(await texts(page, '[data-spec-rule-examples-values] thead th code')).toEqual(['fee', 'waived'])
+			expect(await texts(page, '[data-spec-rule-examples-row] [data-spec-rule-examples-value]')).toEqual(['0', 'true', '100', 'false', '0', 'true'])
+			expect(await examples.locator(`[data-spec-rule-examples-row] [data-spec-node-link="${ids.fees}"]`).count()).toBe(1)
+			// 邊界：幾列走到這條 Rule、門檻兩側都有例子的有幾個、宣告的範圍兩端有例子的有幾個。
+			expect(await examples.locator('[data-spec-rule-examples-boundaries]').innerText()).toContain('Example rows that reach this rule: 3. Thresholds with examples on both sides: 0/1. Ends of declared ranges with an example: 2/2.')
+			// 例子還沒涵蓋的地方帶著建議的例子列（只顯示，不儲存）。
+			expect(await attributes(page, '[data-spec-rule-examples-findings] [data-spec-finding]', 'data-spec-finding')).toEqual(['example.boundary_uncovered'])
+			const suggested = examples.locator('[data-spec-rule-examples-findings] [data-spec-suggested-row]')
+			expect(await suggested.count()).toBe(1)
+			expect(await suggested.innerText()).toContain('Suggested example row')
+			expect(await suggested.innerText()).toContain('boundary')
+			expect(await suggested.innerText()).toContain('押金')
+			expect(await suggested.innerText()).toContain('499')
+			expect(await examples.locator('[data-spec-rule-examples-findings]').innerText()).toContain('Suggestions are only shown, not saved.')
+			// 例子夠不夠強（spec mutation）按了才算：改了幾處、例子分得出幾處，分不出來的那一處寫出改了什麼。
+			const mutation = examples.locator('[data-spec-rule-examples-mutation]')
+			expect(await mutation.locator('[data-spec-mutation-status]').count()).toBe(0)
+			await mutation.locator('[data-spec-rule-examples-mutation-run]').click()
+			await mutation.locator('[data-spec-mutation-status]').waitFor({ timeout: 30_000 })
+			expect(await mutation.locator('[data-spec-mutation-status]').getAttribute('data-spec-mutation-status')).toBe('complete')
+			expect(await mutation.locator('[data-spec-mutation-status]').innerText()).toContain('Small changes tried: 6. Noticed by an example: 5. Not noticed: 1. Changed nothing: 0. Not decided: 0.')
+			expect(await attributes(page, '[data-spec-rule-examples-mutation] [data-spec-finding]', 'data-spec-finding')).toEqual(['example.weak'])
+			expect(await texts(page, '[data-spec-rule-examples-mutation] [data-spec-finding] p code')).toEqual(['500 TWD', '499 TWD'])
+			expect(await mutation.locator('[data-spec-suggested-row]').first().innerText()).toContain('499')
+			expect(await page.locator('[data-spec-page]').innerText()).not.toMatch(GENERIC_CHECK)
+
+			// 例子表：第三列的預期和算出來的不同，那一格標成矛盾，寫出算出的值和診斷的代碼。
+			await examples.locator(`[data-spec-rule-examples-row] [data-spec-node-link="${ids.fees}"]`).click()
+			const scenario = page.locator(`[data-spec-node][data-spec-node-id="${ids.fees}"]`)
+			const table = scenario.locator('[data-spec-examples]')
+			await table.waitFor({ timeout: 15_000 })
+			expect(search(page).get('branch')).toBe('fees')
+			expect(await attributes(page, '[data-spec-examples-cell]', 'data-spec-examples-status')).toEqual(['consistent', 'consistent', 'mismatch'])
+			const wrong = table.locator('[data-spec-examples-cell][data-spec-examples-status="mismatch"]')
+			expect(await wrong.innerText()).toContain('100')
+			expect(await wrong.innerText()).toContain('Mismatch')
+			expect((await wrong.locator('[data-spec-examples-actual] bdi').innerText()).trim()).toBe('0')
+			expect((await wrong.locator('code').innerText()).trim()).toBe('example.mismatch')
+			expect(await table.locator('[data-spec-examples-actual]').count()).toBe(1)
+			// 輸入欄是名詞：連到名詞的節點檢視。
+			expect(await table.locator('[data-spec-examples-input] a').count()).toBe(1)
+			expect(await page.locator('[data-spec-page]').innerText()).not.toMatch(GENERIC_CHECK)
 		}
 		finally { await close(context, page) }
 	}, 180_000)

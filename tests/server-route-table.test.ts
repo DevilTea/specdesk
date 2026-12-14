@@ -96,7 +96,7 @@ describe('server route table', () => {
 		expect(table.filter(item => item.route.includes('/semantic') && item.method !== 'get')).toEqual([])
 	})
 
-	it('serves the specification screens of a project from a source, read only (W-03i1, P1-26)', async () => {
+	it('serves the specification screens of a project from a source, read only (W-03i1, W-03i2, P1-26)', async () => {
 		const table = await routeTable()
 		const hit = await nitroLikeApp(table)
 		const node = '01936b3e-7d2a-7c4e-8f00-000000000002'
@@ -104,6 +104,7 @@ describe('server route table', () => {
 		expect(await hit('GET', `/api/projects/p/semantic/nodes/${node}`)).toBe('api/projects/[slug]/semantic/nodes/[nodeId].get.ts')
 		expect(await hit('GET', '/api/projects/p/semantic/traceability')).toBe('api/projects/[slug]/semantic/traceability.get.ts')
 		expect(await hit('GET', `/api/projects/p/semantic/relations/${node}`)).toBe('api/projects/[slug]/semantic/relations/[nodeId].get.ts')
+		expect(await hit('GET', `/api/projects/p/semantic/rules/${node}/examples`)).toBe('api/projects/[slug]/semantic/rules/[nodeId]/examples.get.ts')
 		// 沒有寫入的路由（D9）；`semantic` 不會被當成別的路由的參數。
 		expect(await hit('POST', '/api/projects/p/semantic')).toBe('api/[...].ts')
 	})

@@ -441,30 +441,8 @@ export function decisionTableKeyView(table: unknown, world: ExpressionWorld, lif
 		const name = infos[index] && displayCount.get(asciiLower(infos[index]!.display)) === 1 ? sourceName(target, kind) : undefined
 		return { id: column.id, source: name ?? { [kind]: target } } as JsonObject
 	})
-	const columnById = new Map(table.inputs.map((column, index) => [isRecord(column) ? String(column.id) : '', infos[index]]))
-	const valueView = (value: unknown, type: ValueType | undefined, info?: ColumnInfo): unknown => {
-		if (typeof value !== 'string' || !isUuidV7(value) || !type) return value
-		if (type.type === 'enum') {
-			const found = type.values.find(item => item.id === value)
-			const back = found ? type.values.find(item => item.value === found.value) : undefined
-			return found && back?.id === value && !isUuidV7(found.value) ? found.value : value
-		}
-		if (type.type === 'states' && info?.model) {
-			const key = info.model.keyOf(value)
-			if (key === undefined || !type.states.includes(value) || !isKey(key)) return value
-			const back = resolveStateIn(info.model, info.machine, key)
-			return back.id === value ? key : value
-		}
-		return value
-	}
-	const whenView = (when: unknown): unknown => {
-		if (!isRecord(when)) return when
-		return Object.fromEntries(Object.entries(when).map(([column, cell]) => {
-			const info = columnById.get(column)
-			const view = (entry: unknown) => valueView(entry, info?.type, info)
-			return [whenKey.get(column) ?? column, Array.isArray(cell) ? cell.map(view) : view(cell)]
-		}))
-	}
+	const valueView = valueKeyView
+	const whenView = whenViewer(table.inputs, infos, whenKey)
 	const outputInfo = new Map(table.outputs.map(output => [isRecord(output) ? String(output.id) : '', isRecord(output) ? { key: typeof output.key === 'string' ? output.key : undefined, type: outputValueType(output.type, world) } : undefined]))
 	const outputKeys = new Map<string, number>()
 	for (const info of outputInfo.values()) if (info?.key) outputKeys.set(asciiLower(info.key), (outputKeys.get(asciiLower(info.key)) ?? 0) + 1)
@@ -513,6 +491,36 @@ export function decisionTableKeyView(table: unknown, world: ExpressionWorld, lif
 	return view as JsonObject
 }
 
+/** 一個值的 key 檢視：enum 寫傳輸值、狀態寫 `key`，只在寫回會解析回同一個 ID 時寫，否則照舊寫 ID。 */
+function valueKeyView(value: unknown, type: ValueType | undefined, info?: ColumnInfo): unknown {
+	if (typeof value !== 'string' || !isUuidV7(value) || !type) return value
+	if (type.type === 'enum') {
+		const found = type.values.find(item => item.id === value)
+		const back = found ? type.values.find(item => item.value === found.value) : undefined
+		return found && back?.id === value && !isUuidV7(found.value) ? found.value : value
+	}
+	if (type.type === 'states' && info?.model) {
+		const key = info.model.keyOf(value)
+		if (key === undefined || !type.states.includes(value) || !isKey(key)) return value
+		const back = resolveStateIn(info.model, info.machine, key)
+		return back.id === value ? key : value
+	}
+	return value
+}
+
+/** 一個 `when`（欄 ID → 儲存格）換成 key 檢視的寫法：欄寫 {@link columnNaming} 的 key，值照 {@link valueKeyView}。 */
+function whenViewer(inputs: readonly unknown[], infos: readonly (ColumnInfo | undefined)[], whenKey: ReadonlyMap<string, string>): (when: unknown) => unknown {
+	const columnById = new Map(inputs.map((column, index) => [isRecord(column) ? String(column.id) : '', infos[index]]))
+	return (when) => {
+		if (!isRecord(when)) return when
+		return Object.fromEntries(Object.entries(when).map(([column, cell]) => {
+			const info = columnById.get(column)
+			const view = (entry: unknown) => valueKeyView(entry, info?.type, info)
+			return [whenKey.get(column) ?? column, Array.isArray(cell) ? cell.map(view) : view(cell)]
+		}))
+	}
+}
+
 /** 每個欄解析好的樣子、顯示名稱出現幾次，以及讀取的 key 檢視在 `when` 裡用哪個 key 寫這個欄（顯示名稱或欄的 ID）。 */
 function columnNaming(inputs: readonly unknown[], world: ExpressionWorld, lifecycles: LifecycleModelLookup): Readonly<{ infos: readonly (ColumnInfo | undefined)[]; displayCount: ReadonlyMap<string, number>; whenKey: ReadonlyMap<string, string> }> {
 	const infos = inputs.map(column => isRecord(column) && isRecord(column.source) ? columnInfo(column.source as StoredColumnSource, world, lifecycles) : undefined)
@@ -544,6 +552,26 @@ export function decisionTableColumnNames(table: unknown, world: ExpressionWorld,
 		if (!isRecord(column) || typeof column.id !== 'string') return []
 		return [{ id: column.id, key: whenKey.get(column.id) ?? column.id, display: infos[index]?.display ?? column.id }]
 	})
+}
+
+/** 分析結果的區域（`decision-table-check.ts`，欄 ID 的寫法）換成畫面讀得懂的寫法：方塊用 key 檢視的 `when`，輸出的值用 key 檢視的值。 */
+export type DecisionTableRegionNaming = Readonly<{
+	/** 一個方塊（欄 ID → 儲存格）換成 key 檢視的 `when`：key 和 {@link decisionTableColumnNames} 的 `key` 相同。 */
+	when: (box: unknown) => JsonValue
+	/** 一個輸出的值換成 key 檢視的寫法（enum 寫傳輸值）；`output` 是輸出的 ID。 */
+	value: (output: string, value: unknown) => JsonValue
+}>
+
+/**
+ * 存放的 `decisionTable` 的區域怎麼顯示（給 Workbench 的檢查結果，W-03i2）。和 {@link decisionTableKeyView} 用同一份判斷，所以這裡的 `when` 排得進
+ * 同一組欄底下。內容不合法時原樣回傳。
+ */
+export function decisionTableRegionNaming(table: unknown, world: ExpressionWorld, lifecycles: LifecycleModelLookup): DecisionTableRegionNaming {
+	if (!isRecord(table) || !Array.isArray(table.inputs) || !Array.isArray(table.outputs)) return { when: box => box as JsonValue, value: (_output, value) => value as JsonValue }
+	const { infos, whenKey } = columnNaming(table.inputs, world, lifecycles)
+	const when = whenViewer(table.inputs, infos, whenKey)
+	const types = new Map(table.outputs.map(output => [isRecord(output) ? String(output.id) : '', isRecord(output) ? outputValueType(output.type, world) : undefined]))
+	return { when: box => when(box) as JsonValue, value: (output, value) => valueKeyView(value, types.get(output)) as JsonValue }
 }
 
 /** 欄的來源解析得到（顯示名稱是來源的名稱，不是 ID）。 */

@@ -1,0 +1,236 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import type { RouteLocationRaw } from 'vue-router'
+import { useI18n } from '#imports'
+import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
+import { nounElementNames, nounTypeLayout } from '../../utils/spec-structured'
+import { RELATION_KIND_ICONS, relationNodeKind } from '../../utils/spec-view'
+
+/**
+ * 一個名詞的型別和誰引用它（P1-26、W-03i2；11 §2）：型別的摘要、幣別和單位、其他設定、清單的欄位、enum 的值、交接時給下游的
+ * JSON Schema，以及引用它的節點（決策表的欄、例子表、公式和 Predicate…）和用到的是哪個欄位或哪個值。沒有型別的名詞只有「被誰引用」。
+ */
+const props = defineProps<{
+	/** 名詞的型別（key 檢視的 `data.type`）。 */
+	type: unknown
+	noun?: SemanticNodeSourceView['noun']
+	referencedBy?: SemanticNodeSourceView['referencedBy']
+	linkTo: (id: string) => RouteLocationRaw
+}>()
+const { t, te } = useI18n()
+const layout = computed(() => nounTypeLayout(props.type))
+const elements = computed(() => nounElementNames(layout.value))
+const schema = computed(() => props.noun?.jsonSchema === undefined ? '' : JSON.stringify(props.noun.jsonSchema, null, 2))
+const usedIn = (relation: string): string => {
+	const key = `spec.noun.usedIn.${relation.replaceAll('.', '_')}`
+	return te(key) ? t(key) : t('spec.noun.usedIn.other')
+}
+/** 同樣的說法只寫一次（例如決策表的欄和例子表的欄各一種）。 */
+const uses = (relations: readonly string[]): readonly string[] => [...new Set(relations.map(usedIn))]
+</script>
+
+<template>
+  <div class="space-y-5">
+    <section
+      v-if="layout || props.noun?.type"
+      class="space-y-2"
+      data-spec-noun-type
+    >
+      <h4 class="text-sm font-medium text-highlighted">
+        {{ t('spec.noun.type') }}
+      </h4>
+      <dl class="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[8rem_1fr]">
+        <template v-if="props.noun?.type || layout">
+          <dt class="text-muted">
+            {{ t('spec.noun.summary') }}
+          </dt>
+          <dd>
+            <code
+              class="font-mono"
+              translate="no"
+              data-spec-noun-summary
+            >{{ props.noun?.type || layout?.kind }}</code>
+          </dd>
+        </template>
+        <template v-if="props.noun?.currency">
+          <dt class="text-muted">
+            {{ t('spec.noun.currency') }}
+          </dt>
+          <dd>
+            <code
+              class="font-mono"
+              translate="no"
+            >{{ props.noun.currency }}</code>
+          </dd>
+        </template>
+        <template v-if="props.noun?.unit">
+          <dt class="text-muted">
+            {{ t('spec.noun.unit') }}
+          </dt>
+          <dd>
+            <code
+              class="font-mono"
+              translate="no"
+            >{{ props.noun.unit }}</code>
+          </dd>
+        </template>
+        <template
+          v-for="setting in (layout?.settings ?? []).filter(item => !['currency', 'unit'].includes(item.name))"
+          :key="setting.name"
+        >
+          <dt class="text-muted">
+            <code
+              class="font-mono"
+              translate="no"
+            >{{ setting.name }}</code>
+          </dt>
+          <dd data-spec-noun-setting>
+            <bdi>{{ setting.value }}</bdi>
+          </dd>
+        </template>
+      </dl>
+
+      <div
+        v-if="layout?.values.length"
+        class="space-y-1"
+        data-spec-noun-values
+      >
+        <h5 class="text-xs font-medium text-muted">
+          {{ t('spec.noun.values') }}
+        </h5>
+        <ul class="divide-y divide-default rounded-lg border border-default text-sm">
+          <li
+            v-for="value in layout.values"
+            :key="value.id"
+            class="px-3 py-1.5"
+          >
+            <code
+              class="font-mono"
+              translate="no"
+            >{{ value.value }}</code>
+            <bdi
+              v-if="value.title"
+              class="ms-2 text-muted"
+            >{{ value.title }}</bdi>
+          </li>
+        </ul>
+      </div>
+
+      <div
+        v-if="layout?.fields.length"
+        class="space-y-1"
+        data-spec-noun-fields
+      >
+        <h5 class="text-xs font-medium text-muted">
+          {{ t('spec.noun.fields') }}
+        </h5>
+        <ul class="divide-y divide-default rounded-lg border border-default text-sm">
+          <li
+            v-for="field in layout.fields"
+            :key="field.id"
+            class="flex flex-wrap items-baseline gap-x-2 px-3 py-1.5"
+          >
+            <code
+              class="font-mono"
+              translate="no"
+            >{{ field.key }}</code>
+            <bdi
+              v-if="field.title"
+              class="text-muted"
+            >{{ field.title }}</bdi>
+            <code
+              class="font-mono text-xs text-muted"
+              translate="no"
+            >{{ field.type }}</code>
+          </li>
+        </ul>
+      </div>
+
+      <details
+        v-if="schema"
+        class="text-sm"
+        data-spec-noun-schema
+      >
+        <summary class="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+          {{ t('spec.noun.jsonSchema') }}
+        </summary>
+        <p class="mt-1 text-xs text-muted">
+          {{ t('spec.noun.jsonSchemaHint') }}
+        </p>
+        <pre
+          class="mt-1 overflow-x-auto rounded-lg border border-default p-3 font-mono text-xs"
+          translate="no"
+          tabindex="0"
+        >{{ schema }}</pre>
+      </details>
+    </section>
+
+    <section
+      v-if="props.referencedBy"
+      class="space-y-2"
+      data-spec-noun-referenced
+    >
+      <h4 class="text-sm font-medium text-highlighted">
+        {{ t('spec.noun.referencedBy') }}
+      </h4>
+      <p
+        v-if="props.referencedBy.nodes.length === 0"
+        class="text-sm text-muted"
+      >
+        {{ t('spec.noun.referencedByEmpty') }}
+      </p>
+      <ul
+        v-else
+        class="divide-y divide-default rounded-lg border border-default"
+      >
+        <li
+          v-for="node in props.referencedBy.nodes"
+          :key="node.id"
+          class="space-y-1 px-3 py-2 text-sm"
+          :data-spec-noun-reference="node.id"
+        >
+          <ULink
+            :to="props.linkTo(node.id)"
+            class="flex items-start gap-2 text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            :data-spec-node-link="node.id"
+          >
+            <UIcon
+              :name="RELATION_KIND_ICONS[relationNodeKind(node)]"
+              class="mt-0.5 size-4 shrink-0 text-dimmed"
+              aria-hidden="true"
+            />
+            <span class="sr-only">{{ t(`spec.kind.${relationNodeKind(node)}`) }}</span>
+            <bdi v-if="node.title">{{ node.title }}</bdi>
+            <code
+              v-else
+              class="font-mono text-xs"
+              translate="no"
+            >{{ node.id }}</code>
+          </ULink>
+          <p class="flex flex-wrap items-center gap-x-2 gap-y-1 ps-6 text-xs text-muted">
+            <UBadge
+              v-if="node.deleted"
+              color="warning"
+              variant="subtle"
+              :label="t('spec.deleted')"
+            />
+            <span>{{ uses(node.relations).join(t('common.listSeparator')) }}</span>
+            <span v-if="node.elements?.length">
+              {{ t('spec.noun.elements') }}
+              <code
+                class="font-mono"
+                translate="no"
+              >{{ node.elements.map(element => elements.get(element.id) ?? element.id).join(', ') }}</code>
+            </span>
+          </p>
+        </li>
+      </ul>
+      <p
+        v-if="props.referencedBy.truncated"
+        class="text-xs text-muted"
+      >
+        {{ t('spec.noun.referencedByTruncated') }}
+      </p>
+    </section>
+  </div>
+</template>
