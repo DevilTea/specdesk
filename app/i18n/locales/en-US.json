@@ -558,7 +558,7 @@
       "noun_type_invalid": "The noun type is not valid: check its kind, range, scale, unit, fields and enum values.",
       "element_id_duplicate": "The same element ID is in two places. Give one of them a new ID before merging.",
       "expression_invalid": "A formula or predicate is not valid: check its shape, types, currencies, units and references.",
-      "expression_properties_not_supported": "Authored properties cannot be written yet. Leave properties out.",
+      "property_invalid": "A property is not valid: check its kind, the formula or predicate it names, its input nouns and its assumption.",
       "expression_ref_unresolved": "A name in a formula or predicate does not match a definition that is not deleted. Check the name, or create the definition first.",
       "expression_ref_ambiguous": "A name in a formula or predicate matches more than one definition. Write its ID, or rename the duplicates.",
       "invalid_query": "The formulas, predicates, decision tables or nouns asked for cannot be found by that name.",
@@ -569,7 +569,9 @@
       "step_value_invalid": "A value placeholder in a step does not name a column of this Scenario's examples table, or names an expected column that some row does not give.",
       "anchor_predicate_kind": "Only an invariant anchor can link a Predicate.",
       "anchor_predicate_unresolved": "The Predicate an invariant anchor names does not match a live Predicate. Check the spelling, or write its ID.",
-      "anchor_predicate_ambiguous": "The name an invariant anchor gives for its Predicate matches more than one definition. Write its ID, or rename the duplicates."
+      "anchor_predicate_ambiguous": "The name an invariant anchor gives for its Predicate matches more than one definition. Write its ID, or rename the duplicates.",
+      "anchor_assume_misplaced": "Only an invariant anchor that links a Predicate can have an assume.",
+      "anchor_assume_invalid": "An anchor's assume is not valid: check its shape and references."
     },
     "gherkin": {
       "unsupported_language": "The keyword language is not an official Gherkin language code (for example en or zh-TW).",
@@ -763,7 +765,16 @@
       "boundary_uncovered": "No example row is on one side of a threshold or at a declared range end."
     },
     "formula": {
-      "result_out_of_range": "With inputs inside their declared ranges, a formula gives a result outside its declared range."
+      "result_out_of_range": "With inputs inside their declared ranges, a formula gives a result outside its declared range.",
+      "evaluation_failure": "Some valid inputs make a formula or predicate impossible to compute, for example a division by 0.",
+      "branch_unreachable": "An if branch in a formula or predicate is proved unreachable: no valid inputs take it.",
+      "branch_not_sampled": "Sampling did not take one if branch of a formula or predicate, and it is not proved unreachable.",
+      "sampling_incomplete": "Sampling a formula or predicate did not finish."
+    },
+    "property": {
+      "counterexample": "Some valid inputs make an authored property false.",
+      "vacuous": "A property's assumption never holds, so the property checks nothing.",
+      "sampling_incomplete": "Sampling a property did not finish, for example because every second input was discarded."
     }
   },
   "diagnosticFallback": {
@@ -809,7 +820,8 @@
     "fixture": "The example data could not be changed.",
     "topic": "The topic could not be changed.",
     "example": "There is a problem with a Scenario's examples table.",
-    "formula": "There is a problem with a formula."
+    "formula": "There is a problem with a formula.",
+    "property": "There is a problem with a property."
   },
   "projects": {
     "title": "Projects",

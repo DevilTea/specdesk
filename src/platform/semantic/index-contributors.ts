@@ -15,6 +15,7 @@ import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anc
 import { lifecycleModelOf } from './lifecycle-model'
 import { ruleCompositionFindings, worldResources } from './expression-compile'
 import { expressionReferences, inlineEnumValues, ruleDefinitions, ruleProperties, type ExpressionReference } from './expression-format'
+import { ruleSamplingFindings, SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
 import { nounTypeElements } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
@@ -230,8 +231,20 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 	// 診斷裡；同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份。
 	if (Object.hasOwn(resource.data, 'expression') && diagnosticsFree(resource) && indexWorld(index).rule(resource.id)?.file === resource.file) {
 		for (const finding of ruleCompositionFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
+		// 證明和抽樣（W-03g2，11 §6）：建議性診斷，不擋 merge；一次 validate 共用一份抽樣預算。
+		for (const finding of ruleSamplingFindings(indexWorld(index), resource.id, samplingBudget(context))) found.push({ ...finding, file: resource.file, node: resource.id })
 	}
 	return found
+}
+
+/** 一次 validate 共用的抽樣預算（`context.run`）；沒有 `run` 時每次一份。 */
+function samplingBudget(context: ValidationContext): { remaining: number } {
+	let budget = context.run ? samplingBudgets.get(context.run) : undefined
+	if (!budget) {
+		budget = { remaining: SAMPLING_VALIDATE_BUDGET }
+		if (context.run) samplingBudgets.set(context.run, budget)
+	}
+	return budget
 }
 
 /** invariant 錨點連到的 Predicate 的兩層解析（W-03g1，`anchors.ts` 的 `resolveAnchorPredicates`；D110、D257）。 */
@@ -330,6 +343,7 @@ export function indexExamplesContext(index: DerivedIndex, context: ValidationCon
 	}
 }
 const budgets = new WeakMap<object, { remaining: number }>()
+const samplingBudgets = new WeakMap<object, { remaining: number }>()
 
 /** 一份索引裡連到 Predicate 的 invariant 錨點（`invariant-anchors.ts`）。每份索引建一次。 */
 export function indexInvariantAnchors(index: DerivedIndex): InvariantAnchorIndex {

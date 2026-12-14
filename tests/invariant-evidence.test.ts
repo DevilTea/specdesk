@@ -468,7 +468,9 @@ describe('review fixes (W-03g1 review round 1)', () => {
 				b])
 			const capped = Object.keys(((await stored(engine, 'rule', ids['tmp:cap']!)).expression as { formulas: JsonObject }).formulas)[0]!
 			const found = (await validate(engine)).filter(item => item.code === 'formula.result_out_of_range')
-			expect(found.map(item => (item.example as { definition?: string }).definition)).toEqual([capped])
+			// 例子列發現的那一筆記在情境上；抽樣自己也會找到同一個公式（W-03g2），那一筆記在 Rule 上，只有一筆。
+			expect(found.filter(item => item.example).map(item => (item.example as { definition?: string }).definition)).toEqual([capped])
+			expect(found.filter(item => item.sampling).map(item => [item.node, item.sampling!.definition])).toEqual([[ids['tmp:cap'], capped]])
 			const report = await coverageOf(engine)
 			// Q 不在 b 的範圍裡，但讀同一個公式：兩條路徑發現時結果相同。
 			expect([rowOf(report, ids['tmp:p']!).lifecycle[0]!.status, rowOf(report, ids['tmp:q']!).lifecycle[0]!.status]).toEqual(['predicate_contradiction', 'predicate_contradiction'])
@@ -739,7 +741,8 @@ describe('W-03g1 review round 2', () => {
 		const anchored: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:p', data: { parent: 'tmp:order', statement: 'P', expression: { predicates: { pAwaiting: { predicate: { op: 'lte', args: [{ noun: 'coupon' }, { formula: 'capped' }] } } } }, anchors: [{ lifecycleId: 'tmp:payment', state: 'awaitingPayment', kind: 'invariant', predicate: 'pAwaiting' }] } }
 		// 同一列：預期欄 capped 和錨點的 Predicate 都算到 capped 超出範圍。
 		const { engine } = await workspace([capped, anchored, scenario('tmp:b', { examples: { inputs: ['items', 'coupon', { lifecycleId: 'tmp:payment' }], expects: ['capped'], rows: [row({ items: [item('2000')], coupon: '0', payment: 'awaitingPayment' }, { capped: '2000' })] } })])
-		expect((await validate(engine)).filter(item => item.code === 'formula.result_out_of_range')).toHaveLength(1)
+		// 抽樣在 Rule 上另外報的那一筆（W-03g2）不算在列的次數裡。
+		expect((await validate(engine)).filter(item => item.code === 'formula.result_out_of_range' && item.example)).toHaveLength(1)
 	})
 
 	it('labels a demonstrating Scenario examples-level only for a Rule whose definitions its rows compute (D265, D306, D312)', async () => {
