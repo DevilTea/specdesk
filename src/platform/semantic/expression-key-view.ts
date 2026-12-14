@@ -24,6 +24,9 @@ import { asciiLower, nounTypeFromKeyView, nounTypeKeyView, type StoredListType, 
  *   `set` 裡的 `{ field }` 讀的是同一個 list 名詞的欄位。性質不在名稱空間裡，`key` 只在這條 Rule 的性質之間唯一；`id` 沒寫時沿用這條 Rule
  *   裡同 `key` 的既有性質的 ID（ASCII 小寫比對），找不到時工具配發；性質的 ID 只和同一條 Rule 的元素對照（持有者範圍）。
  *
+ * - **錨點的 `assume`**（W-03g2，D368：寫法和性質的 `assume` 相同）：存在 Rule 的 `anchors` 裡，不在 `expression` 裡。寫入照下面引用和 enum 字面值的
+ *   寫法（{@link convertAnchorAssume}，名稱看整批套用之後的 Workspace，先找這條 Rule 自己的定義），讀取照下面讀取的 key 檢視（{@link anchorAssumeKeyView}）。
+ *
  * - **引用寫名稱**：`{ noun }`、`{ formula }`、`{ predicate }`、`sum` 的 `list`、公式型別的 `{ noun }` 寫定義的 `key`（比對不分大小寫，只看
  *   沒有刪除的定義，D341），`{ field }` 寫欄位的 `key`（在那個 `sum` 的 list 名詞裡找，不分大小寫，D374），enum 字面值的 `value` 寫傳輸值。
  *   也可以直接寫 ID。名稱解析看整批套用之後的狀態（同一批建立或改名的名詞、公式也算，不論操作的先後），和 `{{ref:<key>}}` 相同（21 §2
@@ -177,6 +180,105 @@ function worldLookup(world: ExpressionWorld): TypeLookup {
 			return formula ? formulaScalarType(world, formula) : undefined
 		},
 	}
+}
+
+/**
+ * 一個名稱的候選定義挑出唯一的一個：沒有候選、超過一個或種類不對時記一筆診斷、回傳 undefined（不替呼叫端挑一個，D324、D341）。
+ */
+function pickCandidate(candidates: readonly Readonly<{ kind: string; id: string }>[], world: ExpressionWorld, kinds: readonly string[], name: string, at: string, what: string, issues: Diagnostic[]): string | undefined {
+	if (candidates.length === 0) {
+		const deleted = world.nameTable().get(nameMatch(name)).filter(entry => entry.deleted)
+		issues.push({ code: 'semantic.expression_ref_unresolved', path: at, message: `${what} ${JSON.stringify(name)} is not the name of a live definition in this change set after this batch.${deleted.length > 0 ? ` A deleted definition holds no name (D341): ${deleted.map(entry => `${entry.kind} ${entry.id}`).join(', ')}; restore it, or write its ID.` : ' Create it (in this batch or before), or check the spelling (names are camelCase, compared ignoring case).'}` })
+		return undefined
+	}
+	if (candidates.length > 1) {
+		issues.push({ code: 'semantic.expression_ref_ambiguous', path: at, message: `${what} ${JSON.stringify(name)} names more than one live definition (${candidates.map(entry => `${entry.kind} ${entry.id}`).join(', ')}); names are unique ignoring case and validate reports this as an error (D324, D341). Write the ID, or rename all but one first.` })
+		return undefined
+	}
+	if (!kinds.includes(candidates[0]!.kind)) {
+		issues.push({ code: 'semantic.expression_ref_unresolved', path: at, message: `${what} ${JSON.stringify(name)} names the ${candidates[0]!.kind} ${candidates[0]!.id}, not ${kinds.join(' or ')} (11 §2).` })
+		return undefined
+	}
+	return candidates[0]!.id
+}
+
+/** 名稱換成 ID 的函式：`kinds` 是接受的種類，換不到時記一筆診斷、回傳 undefined。 */
+type ResolveName = (kinds: readonly string[], name: string, at: string, what: string) => string | undefined
+
+/**
+ * 把 key 檢視的運算式換成存放的形式的函式（引用的名稱換成 ID、單位換成正規的物件、enum 字面值的傳輸值換成 ID）。名稱怎麼解析由 `resolve` 決定：
+ * Rule 的 `expression` 看這一批（{@link convertExpressions}），錨點的 `assume` 看整批套用之後的 Workspace（{@link convertAnchorAssume}）。
+ */
+function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveName, issues: Diagnostic[]) {
+	const node = (value: unknown, at: string, sumList?: string): unknown => {
+		if (!isRecord(value)) return value
+		if (Object.hasOwn(value, 'literal') && isRecord(value.literal)) {
+			const literal: Record<string, unknown> = { ...value.literal }
+			if (Object.hasOwn(literal, 'unit')) {
+				const parsed = normalizeExpressionUnit(literal.unit)
+				if (!parsed.ok) issues.push({ code: 'semantic.expression_invalid', path: `${at}/literal/unit`, message: `${parsed.message}. unit is an object such as { "kg": -1 } or text such as "1/kg" (11 §2, D367).` })
+				else if (parsed.unit === undefined) delete literal.unit
+				else literal.unit = parsed.unit
+			}
+			return { ...value, literal }
+		}
+		if (referenceOnly(value)) {
+			for (const kind of ['noun', 'formula'] as const) {
+				if (typeof value[kind] !== 'string') continue
+				return { [kind]: resolve([kind], value[kind] as string, `${at}/${kind}`, `The ${kind} reference`) ?? value[kind], ...runOf(value) }
+			}
+			if (typeof value.field === 'string') {
+				if (isUuidV7(value.field)) return value
+				const noun = sumList === undefined ? undefined : world.noun(sumList)
+				const field = noun?.type?.type === 'list' ? (noun.type as StoredListType).fields.find(candidate => asciiLower(candidate.key) === asciiLower(value.field as string)) : undefined
+				if (!field) {
+					issues.push({ code: 'semantic.expression_ref_unresolved', path: `${at}/field`, message: `The field ${JSON.stringify(value.field)} is not a field of the list ${sumList === undefined ? '(unknown)' : sumList} this sum reads (D358).` })
+					return value
+				}
+				return { field: field.id, ...runOf(value) }
+			}
+		}
+		const copy: Record<string, unknown> = { ...value }
+		if (value.op === 'sum') {
+			const target = typeof value.list === 'string' ? resolve(['noun'], value.list, `${at}/list`, 'The list') : undefined
+			if (target) copy.list = target
+			if (Object.hasOwn(value, 'of')) copy.of = node(value.of, `${at}/of`, target)
+			if (Object.hasOwn(value, 'where')) copy.where = predicate(value.where, `${at}/where`, target)
+			return copy
+		}
+		if (value.op === 'if') {
+			if (Object.hasOwn(value, 'condition')) copy.condition = predicate(value.condition, `${at}/condition`, sumList)
+			for (const branch of ['then', 'else']) if (Object.hasOwn(value, branch)) copy[branch] = node(value[branch], `${at}/${branch}`, sumList)
+			return copy
+		}
+		if (Object.hasOwn(value, 'arg')) copy.arg = node(value.arg, `${at}/arg`, sumList)
+		if (Array.isArray(value.args)) copy.args = value.args.map((item, index) => node(item, `${at}/args/${index}`, sumList))
+		return copy
+	}
+	const predicate = (value: unknown, at: string, sumList?: string): unknown => {
+		if (!isRecord(value)) return value
+		if (referenceOnly(value) && typeof value.predicate === 'string') return { predicate: resolve(['predicate'], value.predicate, `${at}/predicate`, 'The predicate reference') ?? value.predicate, ...runOf(value) }
+		if (!Array.isArray(value.args)) return value
+		const copy: Record<string, unknown> = { ...value }
+		if (value.op === 'all' || value.op === 'any' || value.op === 'not') copy.args = value.args.map((item, index) => predicate(item, `${at}/args/${index}`, sumList))
+		else if (value.op === 'in') copy.args = value.args.map((item, index) => index === 1 && Array.isArray(item) ? item.map((option, position) => node(option, `${at}/args/1/${position}`, sumList)) : node(item, `${at}/args/${index}`, sumList))
+		else copy.args = value.args.map((item, index) => node(item, `${at}/args/${index}`, sumList))
+		return copy
+	}
+	// enum 字面值的傳輸值：先看比較的另一邊是哪個 enum（引用已經換成 ID），看不出來時才在這個定義用到的 enum 裡找。
+	const resolveEnumLiterals = (converted: unknown, kind: DefinitionKind, bodyAt: string, declared: StoredScalarType | undefined, what: string): void => {
+		let fallback: readonly EnumValue[] | undefined
+		for (const literal of enumLiterals(converted, kind, bodyAt, declared, lookup)) {
+			const value = literal.literal.value
+			if (typeof value !== 'string' || isUuidV7(value)) continue
+			const ids = enumIdsOf(value, literal, () => fallback ??= fallbackEnumValues(converted, kind, declared, lookup))
+			if (ids.length === 1) literal.literal.value = ids[0]
+			else if (literal.expected && ids.length > 1) issues.push({ code: 'semantic.expression_ref_ambiguous', path: literal.path, message: `${JSON.stringify(value)} is a value of more than one enum it is compared with (${ids.join(', ')}); write the enum value's ID (D358).` })
+			else if (literal.expected) issues.push({ code: 'semantic.expression_ref_unresolved', path: literal.path, message: `${JSON.stringify(value)} is not a value of the enum it is compared with (${literal.expected.map(item => item.value).join(', ')}); write one of those values, or the enum value's ID (D358).` })
+			else issues.push({ code: ids.length === 0 ? 'semantic.expression_ref_unresolved' : 'semantic.expression_ref_ambiguous', path: literal.path, message: ids.length === 0 ? `${JSON.stringify(value)} is not a value of an enum this ${what} uses (its declared type, the nouns and formulas it reads); write a value of that enum, or the enum value's ID (D358).` : `${JSON.stringify(value)} is a value of more than one enum this ${what} uses (${ids.join(', ')}); write the enum value's ID (D358).` })
+		}
+	}
+	return { node, predicate, resolveEnumLiterals }
 }
 
 /**
@@ -338,89 +440,9 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			const inBatch = (batchNames.get(nameMatch(name)) ?? []).filter(entry => entry.rule !== item.rule)
 			const live = world.nameTable().get(nameMatch(name)).filter(entry => !entry.deleted && !(pendingRules.has(entry.resource)))
 			const candidates = [...local.map(entry => ({ kind: entry.kind, id: entry.id })), ...inBatch.map(entry => ({ kind: entry.kind, id: entry.id })), ...live.map(entry => ({ kind: entry.kind, id: entry.id }))]
-			if (candidates.length === 0) {
-				const deleted = world.nameTable().get(nameMatch(name)).filter(entry => entry.deleted)
-				issues.push({ code: 'semantic.expression_ref_unresolved', path: at, message: `${what} ${JSON.stringify(name)} is not the name of a live definition in this change set after this batch.${deleted.length > 0 ? ` A deleted definition holds no name (D341): ${deleted.map(entry => `${entry.kind} ${entry.id}`).join(', ')}; restore it, or write its ID.` : ' Create it (in this batch or before), or check the spelling (names are camelCase, compared ignoring case).'}` })
-				return undefined
-			}
-			if (candidates.length > 1) {
-				issues.push({ code: 'semantic.expression_ref_ambiguous', path: at, message: `${what} ${JSON.stringify(name)} names more than one live definition (${candidates.map(entry => `${entry.kind} ${entry.id}`).join(', ')}); names are unique ignoring case and validate reports this as an error (D324, D341). Write the ID, or rename all but one first.` })
-				return undefined
-			}
-			if (!kinds.includes(candidates[0]!.kind)) {
-				issues.push({ code: 'semantic.expression_ref_unresolved', path: at, message: `${what} ${JSON.stringify(name)} names the ${candidates[0]!.kind} ${candidates[0]!.id}, not ${kinds.join(' or ')} (11 §2).` })
-				return undefined
-			}
-			return candidates[0]!.id
+			return pickCandidate(candidates, world, kinds, name, at, what, issues)
 		}
-		const node = (value: unknown, at: string, sumList?: string): unknown => {
-			if (!isRecord(value)) return value
-			if (Object.hasOwn(value, 'literal') && isRecord(value.literal)) {
-				const literal: Record<string, unknown> = { ...value.literal }
-				if (Object.hasOwn(literal, 'unit')) {
-					const parsed = normalizeExpressionUnit(literal.unit)
-					if (!parsed.ok) issues.push({ code: 'semantic.expression_invalid', path: `${at}/literal/unit`, message: `${parsed.message}. unit is an object such as { "kg": -1 } or text such as "1/kg" (11 §2, D367).` })
-					else if (parsed.unit === undefined) delete literal.unit
-					else literal.unit = parsed.unit
-				}
-				return { ...value, literal }
-			}
-			if (referenceOnly(value)) {
-				for (const kind of ['noun', 'formula'] as const) {
-					if (typeof value[kind] !== 'string') continue
-					return { [kind]: resolve([kind], value[kind] as string, `${at}/${kind}`, `The ${kind} reference`) ?? value[kind], ...runOf(value) }
-				}
-				if (typeof value.field === 'string') {
-					if (isUuidV7(value.field)) return value
-					const noun = sumList === undefined ? undefined : world.noun(sumList)
-					const field = noun?.type?.type === 'list' ? (noun.type as StoredListType).fields.find(candidate => asciiLower(candidate.key) === asciiLower(value.field as string)) : undefined
-					if (!field) {
-						issues.push({ code: 'semantic.expression_ref_unresolved', path: `${at}/field`, message: `The field ${JSON.stringify(value.field)} is not a field of the list ${sumList === undefined ? '(unknown)' : sumList} this sum reads (D358).` })
-						return value
-					}
-					return { field: field.id, ...runOf(value) }
-				}
-			}
-			const copy: Record<string, unknown> = { ...value }
-			if (value.op === 'sum') {
-				const target = typeof value.list === 'string' ? resolve(['noun'], value.list, `${at}/list`, 'The list') : undefined
-				if (target) copy.list = target
-				if (Object.hasOwn(value, 'of')) copy.of = node(value.of, `${at}/of`, target)
-				if (Object.hasOwn(value, 'where')) copy.where = predicate(value.where, `${at}/where`, target)
-				return copy
-			}
-			if (value.op === 'if') {
-				if (Object.hasOwn(value, 'condition')) copy.condition = predicate(value.condition, `${at}/condition`, sumList)
-				for (const branch of ['then', 'else']) if (Object.hasOwn(value, branch)) copy[branch] = node(value[branch], `${at}/${branch}`, sumList)
-				return copy
-			}
-			if (Object.hasOwn(value, 'arg')) copy.arg = node(value.arg, `${at}/arg`, sumList)
-			if (Array.isArray(value.args)) copy.args = value.args.map((item, index) => node(item, `${at}/args/${index}`, sumList))
-			return copy
-		}
-		const predicate = (value: unknown, at: string, sumList?: string): unknown => {
-			if (!isRecord(value)) return value
-			if (referenceOnly(value) && typeof value.predicate === 'string') return { predicate: resolve(['predicate'], value.predicate, `${at}/predicate`, 'The predicate reference') ?? value.predicate, ...runOf(value) }
-			if (!Array.isArray(value.args)) return value
-			const copy: Record<string, unknown> = { ...value }
-			if (value.op === 'all' || value.op === 'any' || value.op === 'not') copy.args = value.args.map((item, index) => predicate(item, `${at}/args/${index}`, sumList))
-			else if (value.op === 'in') copy.args = value.args.map((item, index) => index === 1 && Array.isArray(item) ? item.map((option, position) => node(option, `${at}/args/1/${position}`, sumList)) : node(item, `${at}/args/${index}`, sumList))
-			else copy.args = value.args.map((item, index) => node(item, `${at}/args/${index}`, sumList))
-			return copy
-		}
-		// enum 字面值的傳輸值：先看比較的另一邊是哪個 enum（引用已經換成 ID），看不出來時才在這個定義用到的 enum 裡找。
-		const resolveEnumLiterals = (converted: unknown, kind: DefinitionKind, bodyAt: string, declared: StoredScalarType | undefined, what: string): void => {
-			let fallback: readonly EnumValue[] | undefined
-			for (const literal of enumLiterals(converted, kind, bodyAt, declared, lookup)) {
-				const value = literal.literal.value
-				if (typeof value !== 'string' || isUuidV7(value)) continue
-				const ids = enumIdsOf(value, literal, () => fallback ??= fallbackEnumValues(converted, kind, declared, lookup))
-				if (ids.length === 1) literal.literal.value = ids[0]
-				else if (literal.expected && ids.length > 1) issues.push({ code: 'semantic.expression_ref_ambiguous', path: literal.path, message: `${JSON.stringify(value)} is a value of more than one enum it is compared with (${ids.join(', ')}); write the enum value's ID (D358).` })
-				else if (literal.expected) issues.push({ code: 'semantic.expression_ref_unresolved', path: literal.path, message: `${JSON.stringify(value)} is not a value of the enum it is compared with (${literal.expected.map(item => item.value).join(', ')}); write one of those values, or the enum value's ID (D358).` })
-				else issues.push({ code: ids.length === 0 ? 'semantic.expression_ref_unresolved' : 'semantic.expression_ref_ambiguous', path: literal.path, message: ids.length === 0 ? `${JSON.stringify(value)} is not a value of an enum this ${what} uses (its declared type, the nouns and formulas it reads); write a value of that enum, or the enum value's ID (D358).` : `${JSON.stringify(value)} is a value of more than one enum this ${what} uses (${ids.join(', ')}); write the enum value's ID (D358).` })
-			}
-		}
+		const { node, predicate, resolveEnumLiterals } = writers(world, lookup, resolve, issues)
 		const formulas: Record<string, JsonObject> = {}
 		const predicates: Record<string, JsonObject> = {}
 		for (const entry of list) {
@@ -525,11 +547,10 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 }
 
 /**
- * 存放的 `expression` 換成讀取的 key 檢視（見檔頭）：引用只在名稱寫回會解析回同一個 ID 時寫名稱，否則寫 ID（這條 Rule 自己的同名定義會遮住
- * 別處的定義）。內容不合法時照存放的原樣。
+ * 把存放的運算式換成讀取的 key 檢視的函式（見檔頭「讀取的 key 檢視」）：`expression` 是持有這段內容的 Rule 存放的 `expression`（寫入時先找同一條 Rule
+ * 的定義，所以它的同名定義會遮住別處的）。
  */
-export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorld): JsonValue {
-	if (!isRecord(expression)) return expression as JsonValue
+function readers(expression: unknown, world: ExpressionWorld) {
 	const definitions = ruleDefinitions(expression)
 	// 這條 Rule 自己的定義依比對用的名稱分組：同一個名稱對到兩個以上（繞過服務帶進來的重複）時，寫回解析不到唯一一個，一律寫 ID。
 	const own = new Map<string, string[]>()
@@ -574,6 +595,30 @@ export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorl
 		}
 		return copy
 	}
+	/** 一段內容的顯示版本：enum 字面值寫回會解析回同一個 ID 時寫傳輸值。 */
+	const shown = (body: unknown, kind: DefinitionKind, declared: StoredScalarType | undefined, list?: string): unknown => {
+		const display = structuredClone(body) as unknown
+		let fallback: readonly EnumValue[] | undefined
+		for (const literal of enumLiterals(display, kind, '', declared, lookup)) {
+			const id = literal.literal.value
+			if (typeof id !== 'string') continue
+			const value = world.enumValue(id)?.value
+			if (value === undefined || isUuidV7(value)) continue
+			const ids = enumIdsOf(value, literal, () => fallback ??= fallbackEnumValues(body, kind, declared, lookup))
+			if (ids.length === 1 && ids[0] === id) literal.literal.value = value
+		}
+		return node(display, list)
+	}
+	return { definitions, lookup, name, node, shown }
+}
+
+/**
+ * 存放的 `expression` 換成讀取的 key 檢視（見檔頭）：引用只在名稱寫回會解析回同一個 ID 時寫名稱，否則寫 ID（這條 Rule 自己的同名定義會遮住
+ * 別處的定義）。內容不合法時照存放的原樣。
+ */
+export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorld): JsonValue {
+	if (!isRecord(expression)) return expression as JsonValue
+	const { definitions, lookup, name, node, shown } = readers(expression, world)
 	const out: JsonObject = {}
 	for (const [section, kind] of SECTIONS) {
 		if (!isRecord(expression[section])) {
@@ -615,20 +660,6 @@ export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorl
 	if (Object.hasOwn(expression, 'properties')) {
 		if (!isRecord(expression.properties)) out.properties = expression.properties as JsonValue
 		else {
-			/** 一段內容的顯示版本：enum 字面值寫回會解析回同一個 ID 時寫傳輸值。 */
-			const shown = (body: unknown, kind: DefinitionKind, declared: StoredScalarType | undefined, list?: string): unknown => {
-				const display = structuredClone(body) as unknown
-				let fallback: readonly EnumValue[] | undefined
-				for (const literal of enumLiterals(display, kind, '', declared, lookup)) {
-					const id = literal.literal.value
-					if (typeof id !== 'string') continue
-					const value = world.enumValue(id)?.value
-					if (value === undefined || isUuidV7(value)) continue
-					const ids = enumIdsOf(value, literal, () => fallback ??= fallbackEnumValues(body, kind, declared, lookup))
-					if (ids.length === 1 && ids[0] === id) literal.literal.value = value
-				}
-				return node(display, list)
-			}
 			const map: JsonObject = {}
 			for (const property of ruleProperties(expression)) {
 				const { key: _key, ...rest } = property.property as Record<string, unknown>
@@ -663,4 +694,36 @@ export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorl
 		}
 	}
 	return out
+}
+
+/**
+ * invariant 錨點的 `assume`（W-03g2，D368）的 MCP 寫法換成存放的形式：一段 Predicate，引用和 enum 字面值照 Rule 的 `expression` 的寫法（名稱或 ID、
+ * 傳輸值或 ID，見檔頭）。名稱在整批套用之後的 Workspace 上解析（`world`）：先找這條 Rule 自己的定義，再找名稱空間，只看沒有刪除的定義（D341）；
+ * 找不到、同名的超過一個或種類不對時回傳診斷，位置在 `path` 底下。形狀由錨點的格式檢查負責，這裡不檢查。
+ */
+export function convertAnchorAssume(assume: unknown, rule: string, world: ExpressionWorld, path: string): Readonly<{ assume: unknown; issues: readonly Diagnostic[] }> {
+	const issues: Diagnostic[] = []
+	// 太深的內容不走遞迴的轉換，照原樣交給格式檢查拒絕（N1）。
+	if (!isRecord(assume) || jsonValueNestingExceeds(assume, MAX_EXPRESSION_JSON_DEPTH)) return { assume, issues }
+	const own = world.definitionsOf(rule)
+	const resolve: ResolveName = (kinds, name, at, what) => {
+		if (isUuidV7(name)) return name
+		const local = own.filter(definition => nameMatch(definition.element.key) === nameMatch(name))
+		if (local.length === 1 && kinds.includes(local[0]!.kind)) return local[0]!.id
+		const live = world.nameTable().get(nameMatch(name)).filter(entry => !entry.deleted && !local.some(definition => definition.id === entry.id))
+		return pickCandidate([...local.map(entry => ({ kind: entry.kind, id: entry.id })), ...live.map(entry => ({ kind: entry.kind, id: entry.id }))], world, kinds, name, at, what, issues)
+	}
+	const { predicate, resolveEnumLiterals } = writers(world, worldLookup(world), resolve, issues)
+	const converted = predicate(assume, path)
+	resolveEnumLiterals(converted, 'predicate', path, undefined, 'assume')
+	return { assume: converted, issues }
+}
+
+/**
+ * 存放的錨點 `assume` 換成讀取的 key 檢視：引用和 enum 字面值只在寫回會解析回同一個 ID 時寫名稱、傳輸值，否則寫 ID（和 {@link ruleExpressionKeyView}
+ * 相同，所以讀到的內容原樣寫回，存檔逐字相同）。`expression` 是這條 Rule 存放的 `expression`。
+ */
+export function anchorAssumeKeyView(assume: unknown, expression: unknown, world: ExpressionWorld): unknown {
+	if (!isRecord(assume) || jsonValueNestingExceeds(assume, MAX_EXPRESSION_JSON_DEPTH)) return assume
+	return readers(expression, world).shown(assume, 'predicate', undefined)
 }

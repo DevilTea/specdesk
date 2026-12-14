@@ -438,17 +438,20 @@ function shape(value: unknown, kind: 'expression' | 'predicate', path: string, i
 	for (const diagnostic of result.diagnostics) issues.push({ code: EXPRESSION_INVALID, path: diagnostic.path.reduce<string>((pointer, segment) => jsonPointer(pointer, segment), path), message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (11 §2).` })
 }
 
+/** 寫入時的正規化（D369）：一段運算式或 Predicate 裡的數值字面值轉成正規形式。給已經通過檢查的內容用。 */
+export function normalizeExpressionLiterals(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(normalizeExpressionLiterals)
+	if (!isRecord(value)) return value
+	const copy: Record<string, unknown> = {}
+	for (const [key, item] of Object.entries(value)) copy[key] = normalizeExpressionLiterals(item)
+	if (Object.hasOwn(value, 'literal') && isRecord(value.literal) && typeof value.literal.value === 'string' && value.literal.type !== 'enum' && NUMBER.test(value.literal.value))
+		copy.literal = { ...(copy.literal as Record<string, unknown>), value: canonicalExpressionDecimal(value.literal.value) }
+	return copy
+}
+
 /** 寫入時的正規化（D369）：數值字面值和公式型別的範圍轉成正規形式。給已經通過檢查的內容用。 */
 export function normalizeRuleExpression(expression: StoredRuleExpression): JsonObject {
-	const node = (value: unknown): unknown => {
-		if (Array.isArray(value)) return value.map(node)
-		if (!isRecord(value)) return value
-		const copy: Record<string, unknown> = {}
-		for (const [key, item] of Object.entries(value)) copy[key] = node(item)
-		if (Object.hasOwn(value, 'literal') && isRecord(value.literal) && typeof value.literal.value === 'string' && value.literal.type !== 'enum' && NUMBER.test(value.literal.value))
-			copy.literal = { ...(copy.literal as Record<string, unknown>), value: canonicalExpressionDecimal(value.literal.value) }
-		return copy
-	}
+	const node = normalizeExpressionLiterals
 	const bound = (type: unknown): unknown => {
 		if (!isRecord(type) || Object.hasOwn(type, 'noun')) return type
 		const copy: Record<string, unknown> = { ...type }
