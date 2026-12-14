@@ -64,24 +64,35 @@ const changeSetTitle = computed(() => changeSet.data.value?.id === changeSetId.v
 // ---- 大綱 ----
 /** 一頁 500 筆，最多讀這麼多頁；還有更多時畫面寫出來，不假裝是全部。 */
 const OUTLINE_PAGES = 10
+/** 讀到一半來源往前走了，最多重讀幾次。 */
+const OUTLINE_RETRIES = 2
 type Outline = Readonly<{ key: string; entries: readonly OutlineEntryView[]; gitCommit: string; diagnostics: SemanticOutlineView['diagnostics']; truncated: boolean }>
 const outline = useResource(async (): Promise<Outline | undefined> => {
 	const at = source.value
 	const key = sourceKey.value
 	if (!at) return undefined
-	const entries: OutlineEntryView[] = []
-	const diagnostics: SemanticOutlineView['diagnostics'][number][] = []
-	let gitCommit = ''
-	let cursor: string | undefined
-	for (let page = 0; page < OUTLINE_PAGES; page += 1) {
-		const part = await $fetch<SemanticOutlineView>(context.api('/semantic'), { query: { ...at, limit: 500, ...(cursor ? { cursor } : {}) }, cache: 'no-store' })
-		entries.push(...part.entries)
-		diagnostics.push(...part.diagnostics)
-		gitCommit = part.gitCommit
-		cursor = part.nextCursor
-		if (!cursor) break
+	// 每一頁都是重新讀一次來源：來源在兩頁之間往前走了就整份重讀，不把兩個 commit 的內容接在一起。
+	for (let attempt = 0; ; attempt += 1) {
+		const entries: OutlineEntryView[] = []
+		const diagnostics: SemanticOutlineView['diagnostics'][number][] = []
+		let gitCommit: string | undefined
+		let cursor: string | undefined
+		let moved = false
+		for (let page = 0; page < OUTLINE_PAGES; page += 1) {
+			const part = await $fetch<SemanticOutlineView>(context.api('/semantic'), { query: { ...at, limit: 500, ...(cursor ? { cursor } : {}) }, cache: 'no-store' })
+			if (gitCommit !== undefined && part.gitCommit !== gitCommit) {
+				moved = true
+				break
+			}
+			entries.push(...part.entries)
+			diagnostics.push(...part.diagnostics)
+			gitCommit = part.gitCommit
+			cursor = part.nextCursor
+			if (!cursor) break
+		}
+		if (moved && attempt < OUTLINE_RETRIES) continue
+		return { key, entries, gitCommit: gitCommit ?? '', diagnostics, truncated: moved || cursor !== undefined }
 	}
-	return { key, entries, gitCommit, diagnostics, truncated: cursor !== undefined }
 }, t('spec.outline.loadError'))
 watch(sourceKey, () => { void outline.refresh() }, { immediate: true })
 
@@ -90,6 +101,18 @@ const current = computed(() => outline.data.value?.key === sourceKey.value ? out
 const entries = computed(() => current.value?.entries ?? [])
 const tree = computed(() => buildOutlineTree(entries.value))
 const names = computed(() => outlineNames(entries.value))
+
+/**
+ * 畫面上寫的 commit 是大綱那一次讀的；節點、關聯圖、矩陣各自讀，讀到別的 commit（來源往前走了）時重讀大綱，那幾塊再跟著對齊
+ * （`useSpecCommit`）。同一個 commit 只追一次。
+ */
+let chased: string | undefined
+watch(sourceKey, () => { chased = undefined })
+function onShownCommit(gitCommit: string): void {
+	if (!current.value || current.value.gitCommit === gitCommit || chased === gitCommit) return
+	chased = gitCommit
+	void outline.refresh()
+}
 
 // ---- 網址 ----
 const path = computed(() => `/projects/${encodeURIComponent(context.slug.value)}/spec`)
@@ -260,8 +283,10 @@ const short = (commit: string): string => commit.slice(0, 8)
         :key="sourceKey"
         :source="source"
         :feature="feature"
+        :commit="current?.gitCommit"
         :link-to="nodeLink"
         @update:feature="setFeature"
+        @commit="onShownCommit"
       />
 
       <template v-else>
@@ -330,13 +355,17 @@ const short = (commit: string): string => commit.slice(0, 8)
               :source="source"
               :node-id="nodeId"
               :entries="entries"
+              :commit="current?.gitCommit"
               :link-to="nodeLink"
+              @commit="onShownCommit"
             />
             <SpecRelationGraph
               :source="source"
               :node-id="nodeId"
               :names="names"
+              :commit="current?.gitCommit"
               :link-to="nodeLink"
+              @commit="onShownCommit"
             />
           </div>
           <p

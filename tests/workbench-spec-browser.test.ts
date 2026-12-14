@@ -200,7 +200,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await attributes(page, '[data-spec-matrix-column]', 'data-spec-matrix-column')).toEqual(['rule', 'evidence', 'scenario', 'lifecycle'])
 			expect(await attributes(page, '[data-spec-matrix-row]', 'data-spec-matrix-row')).toEqual([ids.r1, ids.r2, ids.r3, ids.r4, ids.x1])
 			expect(await attributes(page, '[data-spec-matrix-row]', 'data-spec-matrix-status')).toEqual(['covered', 'covered', 'covered', 'gap', 'gap'])
-			expect(await matrix.locator('[data-spec-matrix-summary]').innerText()).toContain('5 rules, 3 with a basis, 2 gaps.')
+			expect(await matrix.locator('[data-spec-matrix-summary]').innerText()).toContain('Rules: 5 · With a basis: 3 · Gaps: 2')
 			// 依據的種類和證據層級是兩個分開的標示（D312）。
 			const r2 = matrix.locator(`[data-spec-matrix-row="${ids.r2}"]`)
 			expect(await r2.locator('[data-spec-evidence-kind]').evaluateAll(items => items.map(item => item.getAttribute('data-spec-evidence-kind')))).toEqual(['scenario', 'decision_table'])
@@ -214,6 +214,9 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			const r1 = matrix.locator(`[data-spec-matrix-row="${ids.r1}"]`)
 			expect(await r1.locator('[data-spec-anchor-status]').getAttribute('data-spec-anchor-status')).toBe('event_reachable')
 			expect(await r1.locator('[data-spec-matrix-cell="lifecycle"]').innerText()).toContain('Event reachable (not a basis)')
+			// Lifecycle 格的檢查標示就寫在那一格裡（11 §6），不是只收在「檢查的細節」。
+			expect((await r1.locator('[data-spec-matrix-cell="lifecycle"] [data-spec-mark="anchored_event_on_derived_path"]').innerText()).trim()).toBe('The anchored event appears on a derived path')
+			expect((await r1.locator('[data-spec-matrix-cell="scenario"] [data-spec-mark="event_path_replay"]').innerText()).trim()).toBe('The event path replayed on the Lifecycle')
 			const marks = await matrix.locator('[data-spec-mark]').allInnerTexts()
 			expect(marks.length).toBeGreaterThan(0)
 			for (const mark of marks) expect(mark.trim().split(/\s+/u).length, mark).toBeGreaterThan(3)
@@ -224,7 +227,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			await page.getByRole('option', { name: '訪客登記', exact: true }).click()
 			await expect.poll(() => attributes(page, '[data-spec-matrix-row]', 'data-spec-matrix-row'), { timeout: 15_000 }).toEqual([ids.x1])
 			expect(search(page).get('feature')).toBe(ids.x)
-			expect(await matrix.locator('[data-spec-matrix-summary]').innerText()).toContain('Whole Workspace: 5 rules, 3 with a basis, 2 gaps.')
+			expect(await matrix.locator('[data-spec-matrix-summary]').innerText()).toContain('Whole Workspace. Rules: 5 · With a basis: 3 · Gaps: 2')
 			await matrix.locator('[data-spec-matrix-filter]').click()
 			await page.getByRole('option', { name: 'All features', exact: true }).click()
 			await expect.poll(() => page.locator('[data-spec-matrix-row]').count(), { timeout: 15_000 }).toBe(5)
@@ -234,7 +237,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			await expect.poll(() => attributes(page, '[data-spec-matrix-row]', 'data-spec-matrix-row'), { timeout: 15_000 }).toEqual([ids.r1, ids.r2, ids.r3, ids.r4])
 			// 從矩陣走到 Rule 的節點檢視。
 			await page.locator(`[data-spec-matrix-rule-link="${ids.r3}"]`).click()
-			await page.locator(`[data-spec-node][data-spec-node-id="${ids.r3}"]`).waitFor({ timeout: 15_000 })
+			// 節點檢視的外框先出現，內容讀到才有：等錨點出來再看。
+			await page.locator(`[data-spec-node][data-spec-node-id="${ids.r3}"] [data-spec-anchor]`).first().waitFor({ timeout: 15_000 })
 			expect(await attributes(page, '[data-spec-anchor]', 'data-spec-anchor-kind')).toEqual(['invariant'])
 		}
 		finally { await close(context, page) }
@@ -269,6 +273,141 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(search(page).get('changeSetId')).toBe(changeSetId)
 			await page.locator('[data-spec-source-back]').click()
 			await page.waitForURL(url => url.pathname.endsWith(`/change-sets/${changeSetId}`), { timeout: 15_000 })
+		}
+		finally { await close(context, page) }
+	}, 180_000)
+
+	it('shows only what the current query read: no rows of the previous filter while the next one loads or fails, no late or newer-commit page appended', async () => {
+		const { context, page } = await signedIn()
+		try {
+			// 控制矩陣的讀取：第一頁可以擋住、換成失敗，或假裝還有下一頁；下一頁擋到放行為止，內容是一列畫面上沒有的 Rule。
+			type Matrix = { rows: { rule: { id: string } }[]; gitCommit: string; [key: string]: unknown }
+			const LATE = '01a2755a-0000-7000-8000-00000000beef'
+			const control: { hold?: Promise<void>; fail?: string; more: boolean; pageGate: Promise<void>; pageCommit?: string } = { more: false, pageGate: Promise.resolve() }
+			await page.route(url => url.pathname === `/api/projects/${slug}/semantic/traceability`, async (route) => {
+				const url = new URL(route.request().url())
+				const feature = url.searchParams.get('feature')
+				if (url.searchParams.get('offset') !== '0') {
+					await control.pageGate
+					url.searchParams.set('offset', '0')
+					const response = await route.fetch({ url: url.toString() })
+					const body = await response.json() as Matrix
+					const rest: Record<string, unknown> = { ...body }
+					delete rest.nextOffset
+					await route.fulfill({ response, json: { ...rest, rows: [{ ...body.rows[0]!, rule: { ...body.rows[0]!.rule, id: LATE } }], ...(control.pageCommit ? { gitCommit: control.pageCommit } : {}) } })
+					return
+				}
+				if (feature !== null && feature === control.fail) {
+					await route.fulfill({ status: 404, json: { code: 'semantic.node_not_found', message: 'No such Feature in this source.' } })
+					return
+				}
+				if (feature === ids.x && control.hold) await control.hold
+				const response = await route.fetch()
+				const body = await response.json() as Matrix
+				await route.fulfill({ response, json: control.more ? { ...body, nextOffset: 100, total: body.rows.length + 1 } : body })
+			})
+			await go(page, `/projects/${slug}/spec?view=matrix`)
+			const matrix = page.locator('[data-spec-matrix]')
+			const shown = () => attributes(page, '[data-spec-matrix-row]', 'data-spec-matrix-row')
+			const pick = async (name: string) => {
+				await matrix.locator('[data-spec-matrix-filter]').click()
+				await page.getByRole('option', { name, exact: true }).click()
+			}
+			const everything = [ids.r1, ids.r2, ids.r3, ids.r4, ids.x1]
+			const doors = [ids.r1, ids.r2, ids.r3, ids.r4]
+			await expect.poll(shown, { timeout: 15_000 }).toEqual(everything)
+
+			// 換了篩選、新的還沒讀回來：上一個篩選的列和摘要不留在畫面上；讀回來才顯示。
+			let release = (): void => {}
+			control.hold = new Promise<void>((resolve) => { release = resolve })
+			await pick('訪客登記')
+			await expect.poll(shown, { timeout: 15_000 }).toEqual([])
+			expect(await matrix.locator('[data-spec-matrix-summary]').count()).toBe(0)
+			expect(await matrix.locator('[data-load-error]').count()).toBe(0)
+			release()
+			await expect.poll(shown, { timeout: 15_000 }).toEqual([ids.x1])
+			delete control.hold
+
+			// 這個篩選讀取失敗：寫出錯誤，不拿別的篩選的列來顯示；篩選的選單還在，可以換回去。
+			await pick('All features')
+			await expect.poll(shown, { timeout: 15_000 }).toEqual(everything)
+			control.fail = ids.x!
+			await pick('訪客登記')
+			await matrix.locator('[data-load-error]').waitFor({ timeout: 15_000 })
+			expect(await shown()).toEqual([])
+			delete control.fail
+			await pick('All features')
+			await expect.poll(shown, { timeout: 15_000 }).toEqual(everything)
+			expect(await matrix.locator('[data-load-error]').count()).toBe(0)
+
+			// 按了「載入更多」、還沒回來就換篩選：晚回來的那一頁不接到新的篩選後面。
+			control.more = true
+			await pick('門禁')
+			await expect.poll(shown, { timeout: 15_000 }).toEqual(doors)
+			let releasePage = (): void => {}
+			control.pageGate = new Promise<void>((resolve) => { releasePage = resolve })
+			await matrix.locator('[data-spec-matrix-more]').click()
+			control.more = false
+			await pick('All features')
+			await expect.poll(shown, { timeout: 15_000 }).toEqual(everything)
+			const late = page.waitForResponse(response => new URL(response.url()).searchParams.get('offset') === '100', { timeout: 15_000 })
+			releasePage()
+			await late
+			await page.waitForTimeout(600)
+			expect(await shown()).toEqual(everything)
+
+			// 下一頁讀到的是另一個 commit（來源在兩頁之間往前走了）：不接上去，整份從第一頁重讀。
+			control.more = true
+			control.pageGate = Promise.resolve()
+			control.pageCommit = 'f'.repeat(40)
+			await pick('門禁')
+			await expect.poll(shown, { timeout: 15_000 }).toEqual(doors)
+			const reread = page.waitForResponse((response) => {
+				const url = new URL(response.url())
+				return url.pathname.endsWith('/semantic/traceability') && url.searchParams.get('offset') === '0'
+			}, { timeout: 15_000 })
+			await matrix.locator('[data-spec-matrix-more]').click()
+			await reread
+			await page.waitForTimeout(600)
+			expect(await shown()).toEqual(doors)
+			// 同一個 commit 的下一頁照常接在後面。
+			delete control.pageCommit
+			await matrix.locator('[data-spec-matrix-more]').click()
+			await expect.poll(shown, { timeout: 15_000 }).toEqual([...doors, LATE])
+		}
+		finally { await close(context, page) }
+	}, 180_000)
+
+	it('writes the commit that is on screen: when a panel reads a newer commit than the outline, the outline is read again', async () => {
+		const { context, page } = await signedIn()
+		try {
+			// 來源「往前走了」之後，每一個讀取回來的 commit 都換成新的那一個。
+			const MOVED = 'f'.repeat(40)
+			let moved = false
+			await page.route(url => url.pathname === `/api/projects/${slug}/semantic` || url.pathname.startsWith(`/api/projects/${slug}/semantic/`), async (route) => {
+				if (!moved) {
+					await route.fallback()
+					return
+				}
+				const response = await route.fetch()
+				if (!response.ok()) {
+					await route.fulfill({ response })
+					return
+				}
+				await route.fulfill({ response, json: { ...await response.json() as Record<string, unknown>, gitCommit: MOVED } })
+			})
+			await go(page, `/projects/${slug}/spec`)
+			await page.locator('[data-spec-outline]').waitFor({ timeout: 15_000 })
+			const commit = async () => (await page.locator('[data-spec-source-commit]').innerText()).trim()
+			expect(await commit()).toBe(head('main').slice(0, 8))
+			// 打開一個節點：節點讀到的是新的 commit，大綱跟著重讀，畫面寫的 commit 就是節點顯示的那一個。
+			moved = true
+			await page.locator(`[data-spec-outline-node="${ids.r1}"]`).first().click()
+			await page.locator(`[data-spec-node][data-spec-node-id="${ids.r1}"] [data-spec-anchor]`).first().waitFor({ timeout: 15_000 })
+			await expect.poll(commit, { timeout: 15_000 }).toBe(MOVED.slice(0, 8))
+			// 大綱還在，節點也還開著。
+			expect(await page.locator(`[data-spec-outline-node="${ids.r1}"]`).first().getAttribute('aria-current')).toBe('true')
+			await page.locator('[data-spec-relations-list]').waitFor({ timeout: 15_000 })
 		}
 		finally { await close(context, page) }
 	}, 180_000)

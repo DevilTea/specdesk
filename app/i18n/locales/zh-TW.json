@@ -1792,7 +1792,8 @@
       "scenario": "情境",
       "noun": "名詞",
       "lifecycle": "Lifecycle",
-      "missing": "不存在的節點"
+      "missing": "不存在的節點",
+      "other": "其他資源"
     },
     "source": {
       "branch": "分支",
@@ -1898,8 +1899,8 @@
         "label": "用功能篩選",
         "all": "全部功能"
       },
-      "summary": "{counted} 條規則，{covered} 條有依據，{gaps} 條是缺口。",
-      "workspace": "整個 Workspace：{counted} 條規則，{covered} 條有依據，{gaps} 條是缺口。",
+      "summary": "規則 {counted} 條 · 有依據 {covered} 條 · 缺口 {gaps} 條",
+      "workspace": "整個 Workspace：規則 {counted} 條 · 有依據 {covered} 條 · 缺口 {gaps} 條",
       "columns": {
         "rule": "規則",
         "evidence": "依據（種類和層級）",
@@ -1970,7 +1971,6 @@
       },
       "truncated": "關聯的節點太多，只顯示最近的 {n} 個。",
       "to": "到",
-      "unnamed": "（沒有名稱）",
       "names": {
         "motivates": "帶出",
         "demonstrates": "示範",

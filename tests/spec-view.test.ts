@@ -94,15 +94,39 @@ describe('decision table layout (P1-26, 11 §8)', () => {
 		])
 	})
 
-	it('gives an unnamed Lifecycle column the one key nothing else claims, and does not guess otherwise', () => {
-		// 根是 FSM 的 Lifecycle 欄：顯示名稱（根機器的 key）資料沒有帶。只有一欄、只有一個對不上的 key 時就是它。
-		const single = decisionTableLayout({ key: 'k', hitPolicy: 'first', inputs: [{ id: 'c1', source: { lifecycleId: 'l1' } }], outputs: [{ key: 'out' }], rules: [{ key: 'a', when: { door: 'opened' }, then: { out: true } }] })!
+	it('names a root-FSM Lifecycle column from the server\'s column names, and does not guess without them', () => {
+		// 根是 FSM 的 Lifecycle 欄：顯示名稱（根機器的 key）不在表的資料裡，伺服器另外給。
+		const one = { key: 'k', hitPolicy: 'first', inputs: [{ id: 'c1', source: { lifecycleId: 'l1' } }], outputs: [{ key: 'out' }], rules: [{ key: 'a', when: { Door: 'opened' }, then: { out: true } }] }
+		const single = decisionTableLayout(one, [{ id: 'c1', key: 'door', display: 'door' }])!
 		expect(single.inputs).toEqual([{ id: 'c1', label: 'door', lifecycleId: 'l1' }])
 		expect(single.rows[0]!.when).toEqual(['opened'])
+		// 顯示名稱和別的欄撞在一起時伺服器用欄的 ID 當 key：欄頭照樣寫顯示名稱。
+		const byId = decisionTableLayout({ ...one, rules: [{ key: 'a', when: { c1: 'opened' }, then: { out: true } }] }, [{ id: 'c1', key: 'c1', display: 'door' }])!
+		expect(byId.inputs).toEqual([{ id: 'c1', label: 'door', lifecycleId: 'l1' }])
+		expect(byId.rows[0]!.when).toEqual(['opened'])
+		// 沒有伺服器給的名稱：就算只有一欄、只有一個對不上的 key 也不猜。
+		expect(decisionTableLayout(one)!.inputs).toEqual([{ id: 'c1', label: '', lifecycleId: 'l1' }, { id: 'Door', label: 'Door' }])
 		// 兩欄沒有名稱、只有一個對不上的 key：不猜是哪一欄，另外列成一欄。
 		const unclear = decisionTableLayout({ key: 'k', hitPolicy: 'first', inputs: [{ id: 'c1', source: { lifecycleId: 'l1' } }, { id: 'c2', source: { lifecycleId: 'l2' } }], outputs: [{ key: 'out' }], rules: [{ key: 'a', when: { door: 'opened' }, then: { out: true } }] })!
 		expect(unclear.inputs).toEqual([{ id: 'c1', label: '', lifecycleId: 'l1' }, { id: 'c2', label: '', lifecycleId: 'l2' }, { id: 'door', label: 'door' }])
 		expect(unclear.rows[0]!.when).toEqual([undefined, undefined, 'opened'])
+	})
+
+	it('never puts a value under the wrong Lifecycle column: without the server\'s column names it does not guess, with them every key lands on its column', () => {
+		// 兩個根是 FSM 的 Lifecycle 欄；規則裡 key 第一次出現的順序（gate、door）和欄的順序（door、gate）相反。
+		const table = {
+			key: 'k',
+			hitPolicy: 'first',
+			inputs: [{ id: 'c1', source: { lifecycleId: 'l-door' } }, { id: 'c2', source: { lifecycleId: 'l-gate' } }],
+			outputs: [{ key: 'out' }],
+			rules: [{ key: 'a', when: { gate: 'open' }, then: { out: true } }, { key: 'b', when: { door: 'closed', gate: 'closed' }, then: { out: false } }],
+		}
+		const blind = decisionTableLayout(table)!
+		expect(blind.inputs).toEqual([{ id: 'c1', label: '', lifecycleId: 'l-door' }, { id: 'c2', label: '', lifecycleId: 'l-gate' }, { id: 'gate', label: 'gate' }, { id: 'door', label: 'door' }])
+		expect(blind.rows.map(row => row.when)).toEqual([[undefined, undefined, 'open', undefined], [undefined, undefined, 'closed', 'closed']])
+		const named = decisionTableLayout(table, [{ id: 'c1', key: 'door', display: 'door' }, { id: 'c2', key: 'gate', display: 'gate' }])!
+		expect(named.inputs).toEqual([{ id: 'c1', label: 'door', lifecycleId: 'l-door' }, { id: 'c2', label: 'gate', lifecycleId: 'l-gate' }])
+		expect(named.rows.map(row => row.when)).toEqual([[undefined, 'open'], ['closed', 'closed']])
 	})
 
 	it('accepts a bare source as a column and refuses a malformed table', () => {

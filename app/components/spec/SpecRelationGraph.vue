@@ -7,20 +7,27 @@ import type { SemanticRelationsView } from '../../../src/server/projects/semanti
 import WbLoadError from '../workbench/WbLoadError.vue'
 import { useProject } from '../../composables/useProject'
 import { useResource } from '../../composables/useResource'
-import { relationLayout, relationPairs, RELATION_GRAPH_HEIGHT, RELATION_GRAPH_WIDTH, shortLabel, specNodeKind, SPEC_KIND_ICONS, type OutlineName, type SpecSource } from '../../utils/spec-view'
+import { useSpecCommit } from '../../composables/useSpecCommit'
+import { relationLayout, relationNodeKind, relationPairs, RELATION_GRAPH_HEIGHT, RELATION_GRAPH_WIDTH, RELATION_KIND_ICONS, shortLabel, type OutlineName, type SpecSource } from '../../utils/spec-view'
 
 /**
  * 局部關聯圖（P1-26；11 §6〔共識：D142〕）：以一個節點為中心，一到兩層，和 Impact 共用伺服器的衍生索引；不做全域的圖。
  *
  * 圖是給眼睛看的輔助（`aria-hidden`，點節點會打開它）；同樣的內容在下面的清單裡完整列出，鍵盤和讀屏用清單。同一對節點之間的關係畫成
  * 一條線。節點太多時伺服器只給最近的那些（`truncated`），畫面寫出來。名稱先用伺服器給的，Rule 沒有 title，用大綱裡的 statement。
+ *
+ * 圖上不只有語意規格的節點：引用到的別的資源（fixture 這些）和不存在的目標也列出來（11 §6「牽動哪些資源」）。那兩種在這個畫面打不開，
+ * 所以不做成連結，寫出它是什麼（別的資源寫種類的代碼，不存在的寫 ID）。
  */
 const props = defineProps<{
 	source: SpecSource
 	nodeId: string
 	names: ReadonlyMap<string, OutlineName>
+	/** 頁面上寫的 commit（大綱那一次讀的）；和這裡顯示的不一樣時重讀（`useSpecCommit`）。 */
+	commit?: string
 	linkTo: (id: string) => RouteLocationRaw
 }>()
+const emit = defineEmits<{ commit: [gitCommit: string] }>()
 const { t, te } = useI18n()
 const context = useProject()
 
@@ -35,8 +42,15 @@ onMounted(() => { void read.refresh() })
 watch(() => [props.nodeId, depth.value], () => { void read.refresh() })
 
 const view = computed(() => read.data.value?.center === props.nodeId && read.data.value.depth === depth.value ? read.data.value : undefined)
+/** 讀取失敗，而且沒有正在重讀（換節點時上一個節點的錯誤不留在畫面上）。 */
+const failed = computed(() => read.error.value !== undefined && !read.loading.value)
+useSpecCommit(() => view.value, () => props.commit, read.refresh, commit => emit('commit', commit))
 const titleOf = (id: string): string => view.value?.nodes.find(node => node.id === id)?.title || props.names.get(id)?.title || ''
-const nodes = computed(() => (view.value?.nodes ?? []).map(node => ({ ...node, kind: specNodeKind(node.kind), title: titleOf(node.id) })))
+const nodes = computed(() => (view.value?.nodes ?? []).map((node) => {
+	const kind = relationNodeKind(node)
+	// 語意規格的節點才打得開；別的資源和不存在的目標只列出來。
+	return { ...node, kind, resourceKind: node.kind, title: titleOf(node.id), opens: kind !== 'other' && kind !== 'missing' }
+}))
 const others = computed(() => nodes.value.filter(node => node.id !== props.nodeId))
 const points = computed(() => view.value ? relationLayout(view.value.center, view.value.nodes, view.value.edges) : new Map())
 const pairs = computed(() => relationPairs(view.value?.edges ?? []).filter(pair => points.value.has(pair.a) && points.value.has(pair.b)))
@@ -86,7 +100,7 @@ const open = (id: string): void => { void navigateTo(props.linkTo(id)) }
     </div>
 
     <WbLoadError
-      v-if="read.error.value"
+      v-if="failed && read.error.value"
       :title="t('spec.relations.loadError')"
       :error="read.error.value"
       @retry="read.refresh()"
@@ -99,7 +113,7 @@ const open = (id: string): void => { void navigateTo(props.linkTo(id)) }
       {{ t('common.loading') }}
     </p>
 
-    <template v-if="view && !read.error.value">
+    <template v-if="view && !failed">
       <p
         v-if="others.length === 0"
         class="rounded-lg border border-default p-4 text-sm text-muted"
@@ -133,10 +147,9 @@ const open = (id: string): void => { void navigateTo(props.linkTo(id)) }
               v-for="node in nodes"
               :key="node.id"
               :transform="`translate(${points.get(node.id)?.x ?? 0} ${points.get(node.id)?.y ?? 0})`"
-              class="cursor-pointer"
-              :class="node.id === props.nodeId ? 'text-primary' : node.missing ? 'text-warning' : 'text-muted'"
+              :class="[node.id === props.nodeId ? 'text-primary' : node.missing ? 'text-warning' : 'text-muted', node.opens ? 'cursor-pointer' : '']"
               :data-spec-relations-point="node.id"
-              @click="open(node.id)"
+              @click="node.opens && open(node.id)"
             >
               <circle
                 :r="node.id === props.nodeId ? 9 : 6"
@@ -173,11 +186,13 @@ const open = (id: string): void => { void navigateTo(props.linkTo(id)) }
             :data-spec-relations-distance="node.distance"
           >
             <ULink
+              v-if="node.opens"
               :to="props.linkTo(node.id)"
               class="flex min-w-0 flex-1 items-start gap-2 text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              data-spec-relations-link
             >
               <UIcon
-                :name="SPEC_KIND_ICONS[node.kind]"
+                :name="RELATION_KIND_ICONS[node.kind]"
                 class="mt-0.5 size-4 shrink-0 text-dimmed"
                 aria-hidden="true"
               />
@@ -189,8 +204,30 @@ const open = (id: string): void => { void navigateTo(props.linkTo(id)) }
                 translate="no"
               >{{ node.id }}</code>
             </ULink>
+            <span
+              v-else
+              class="flex min-w-0 flex-1 flex-wrap items-start gap-2 text-default"
+            >
+              <UIcon
+                :name="RELATION_KIND_ICONS[node.kind]"
+                class="mt-0.5 size-4 shrink-0 text-dimmed"
+                aria-hidden="true"
+              />
+              <span class="text-xs text-muted">{{ t(`spec.kind.${node.kind}`) }}</span>
+              <code
+                v-if="node.kind === 'other'"
+                class="font-mono text-xs text-muted"
+                translate="no"
+              >{{ node.resourceKind }}</code>
+              <bdi v-if="node.title">{{ node.title }}</bdi>
+              <code
+                v-else
+                class="font-mono text-xs"
+                translate="no"
+              >{{ node.id }}</code>
+            </span>
             <span class="text-xs text-muted">
-              {{ node.missing ? t('spec.missing') : node.deleted ? t('spec.deleted') : t(`spec.relations.distance.${node.distance > 1 ? 2 : 1}`) }}
+              {{ node.deleted ? t('spec.deleted') : t(`spec.relations.distance.${node.distance > 1 ? 2 : 1}`) }}
             </span>
             <ul class="w-full space-y-0.5 ps-6 text-xs text-muted">
               <li
@@ -199,10 +236,20 @@ const open = (id: string): void => { void navigateTo(props.linkTo(id)) }
                 data-spec-relations-edge
                 :data-spec-relations-relation="edge.relation"
               >
-                <bdi>{{ titleOf(edge.from) || t('spec.relations.unnamed') }}</bdi>
+                <bdi v-if="titleOf(edge.from)">{{ titleOf(edge.from) }}</bdi>
+                <code
+                  v-else
+                  class="font-mono"
+                  translate="no"
+                >{{ edge.from }}</code>
                 <span aria-hidden="true"> → </span>
                 <span class="sr-only">{{ t('spec.relations.to') }}</span>
-                <bdi>{{ titleOf(edge.to) || t('spec.relations.unnamed') }}</bdi>
+                <bdi v-if="titleOf(edge.to)">{{ titleOf(edge.to) }}</bdi>
+                <code
+                  v-else
+                  class="font-mono"
+                  translate="no"
+                >{{ edge.to }}</code>
                 · {{ relationLabel(edge) }}
                 <code
                   class="font-mono"

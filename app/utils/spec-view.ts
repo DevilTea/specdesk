@@ -137,38 +137,35 @@ function columnOf(input: unknown, index: number): DecisionColumn {
 	return { id, label: text(source.noun) ?? text(source.formula) ?? text(source.predicate) ?? '' }
 }
 
+/** 伺服器給的每個欄的稱呼（`decisionTableColumns`）：`key` 是 `when` 裡寫這個欄用的 key，`display` 是欄的顯示名稱。 */
+export type DecisionColumnName = Readonly<{ id: string; key: string; display: string }>
+
 /**
  * Rule 的決策表（伺服器讀取時的 key 檢視，`decision-table-key-view.ts`）排成一張表：一欄一個輸入、一欄一個輸出，一列一條規則。
  *
- * `when` 的 key 是欄的顯示名稱或欄的 ID。Lifecycle 欄的顯示名稱是 member 的路徑；根是 FSM 的 Lifecycle 欄的顯示名稱（根機器的 key）這份
- * 資料沒有帶，所以對不上任何欄的 key 依序分給還沒有名稱的 Lifecycle 欄，只有在剛好一對一時才這樣做，否則另外列成一欄，不亂猜。
- * 沒寫的格是「任何值」（11 §8）。格式不對的表（繞過服務的檔案）回傳 undefined，畫面照診斷顯示。
+ * `when` 的 key 是欄的顯示名稱或欄的 ID。哪個 key 是哪一欄、欄頭寫什麼，照伺服器給的 `names`（和 key 檢視同一份判斷）。沒有 `names` 的欄
+ * 只認欄的 ID 和從來源讀得出來的名稱（根是 FSM 的 Lifecycle 欄讀不出來）；對不上任何欄的 key 另外列成一欄，不猜它是哪一欄：猜錯會把值
+ * 放到別的欄底下。沒寫的格是「任何值」（11 §8）。格式不對的表（繞過服務的檔案）回傳 undefined，畫面照診斷顯示。
  */
-export function decisionTableLayout(table: unknown): DecisionTableLayout | undefined {
+export function decisionTableLayout(table: unknown, names: readonly DecisionColumnName[] = []): DecisionTableLayout | undefined {
 	if (!isJson(table) || !Array.isArray(table.inputs) || !Array.isArray(table.outputs) || !Array.isArray(table.rules)) return undefined
-	const columns = table.inputs.map(columnOf)
+	const named = new Map(names.map(name => [name.id, name]))
+	const inputs = table.inputs.map((input, index): DecisionColumn => {
+		const column = columnOf(input, index)
+		const name = named.get(column.id)
+		return name ? { ...column, label: name.display } : column
+	})
 	const rules = table.rules.filter(isJson)
 	const known = new Map<string, number>()
-	for (const [index, column] of columns.entries()) {
-		known.set(lower(column.id), index)
-		if (column.label !== '' && !known.has(lower(column.label))) known.set(lower(column.label), index)
+	for (const [index, column] of inputs.entries()) known.set(lower(column.id), index)
+	for (const [index, column] of inputs.entries()) {
+		const key = named.get(column.id)?.key ?? column.label
+		if (key !== '' && !known.has(lower(key))) known.set(lower(key), index)
 	}
-	const unmatched: string[] = []
 	for (const rule of rules) {
 		if (!isJson(rule.when)) continue
-		for (const key of Object.keys(rule.when)) if (!known.has(lower(key)) && !unmatched.some(item => lower(item) === lower(key))) unmatched.push(key)
-	}
-	const unnamed = columns.flatMap((column, index) => column.label === '' && column.lifecycleId !== undefined ? [index] : [])
-	const inputs = [...columns]
-	if (unmatched.length > 0 && unmatched.length === unnamed.length) {
-		for (const [position, key] of unmatched.entries()) {
-			const index = unnamed[position]!
-			inputs[index] = { ...columns[index]!, label: key }
-			known.set(lower(key), index)
-		}
-	}
-	else {
-		for (const key of unmatched) {
+		for (const key of Object.keys(rule.when)) {
+			if (known.has(lower(key))) continue
 			known.set(lower(key), inputs.length)
 			inputs.push({ id: key, label: key })
 		}
@@ -295,4 +292,14 @@ export const SPEC_KIND_ICONS: Readonly<Record<SpecNodeKind, string>> = Object.fr
 
 export function specNodeKind(kind: string): SpecNodeKind {
 	return Object.hasOwn(SPEC_KIND_ICONS, kind) ? kind as SpecNodeKind : 'missing'
+}
+
+/** 局部關聯圖上的節點：語意規格的六種、不存在的目標（`missing`），其餘是引用到的別的資源（`other`：fixture、View、Asset 這些）。 */
+export type RelationNodeKind = SpecNodeKind | 'other'
+
+export const RELATION_KIND_ICONS: Readonly<Record<RelationNodeKind, string>> = Object.freeze({ ...SPEC_KIND_ICONS, other: 'i-lucide-file' })
+
+export function relationNodeKind(node: Readonly<{ kind: string; missing?: true }>): RelationNodeKind {
+	if (node.missing) return 'missing'
+	return node.kind !== 'missing' && Object.hasOwn(SPEC_KIND_ICONS, node.kind) ? node.kind as SpecNodeKind : 'other'
 }

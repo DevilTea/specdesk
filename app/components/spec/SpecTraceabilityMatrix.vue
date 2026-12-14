@@ -9,6 +9,7 @@ import WbLoadError from '../workbench/WbLoadError.vue'
 import { useAction } from '../../composables/useAction'
 import { useProject } from '../../composables/useProject'
 import { useResource } from '../../composables/useResource'
+import { useSpecCommit } from '../../composables/useSpecCommit'
 import { diagnosticText } from '../../utils/diagnostic-copy'
 import type { SpecSource } from '../../utils/spec-view'
 
@@ -21,51 +22,75 @@ import type { SpecSource } from '../../utils/spec-view'
  *   每一列的「檢查的細節」裡。
  * - permission 錨點只顯示「事件可達」，不算依據（D264）。
  * - 可以用 Feature 篩選（`feature`，由頁面放在網址上）。Partition 的篩選還沒有：第 1 階段的語意節點沒有 Partition 欄位。
+ * - 只顯示現在這個篩選讀到的列：換篩選時不留著上一個篩選的列，後面幾頁只接在同一輪、同一個 commit 的第一頁後面。
  */
 const props = defineProps<{
 	source: SpecSource
 	feature?: string
+	/** 頁面上寫的 commit（大綱那一次讀的）；和這裡顯示的不一樣時重讀（`useSpecCommit`）。 */
+	commit?: string
 	linkTo: (id: string) => RouteLocationRaw
 }>()
-const emit = defineEmits<{ 'update:feature': [feature: string | undefined] }>()
+const emit = defineEmits<{ 'update:feature': [feature: string | undefined]; 'commit': [gitCommit: string] }>()
 const { t, te } = useI18n()
 const context = useProject()
 
 const PAGE = 100
-const fetchPage = (offset: number) => $fetch<SemanticTraceabilityView>(context.api('/semantic/traceability'), {
-	query: { ...props.source, ...(props.feature ? { feature: props.feature } : {}), offset, limit: PAGE },
+const fetchPage = (feature: string | undefined, offset: number) => $fetch<SemanticTraceabilityView>(context.api('/semantic/traceability'), {
+	query: { ...props.source, ...(feature ? { feature } : {}), offset, limit: PAGE },
 	cache: 'no-store',
 })
-const first = useResource(() => fetchPage(0), t('spec.matrix.loadError'))
+/** 第一頁，連同它是用哪個篩選讀的。 */
+type Loaded = Readonly<{ feature: string | undefined; view: SemanticTraceabilityView }>
+const first = useResource(async (): Promise<Loaded> => {
+	const feature = props.feature
+	return { feature, view: await fetchPage(feature, 0) }
+}, t('spec.matrix.loadError'))
 onMounted(() => { void first.refresh() })
 watch(() => props.feature, () => { void first.refresh() })
 
-// 後面幾頁接在第一頁後面；第一頁重新讀的時候從頭來。
+/** 重新讀取時 `useResource` 會留著上一份：只顯示現在這個篩選讀到的。 */
+const loaded = computed(() => first.data.value?.feature === props.feature ? first.data.value : undefined)
+const view = computed(() => loaded.value?.view)
+/** 讀取失敗，而且沒有正在重讀。 */
+const failed = computed(() => first.error.value !== undefined && !first.loading.value)
+useSpecCommit(() => view.value, () => props.commit, first.refresh, commit => emit('commit', commit))
+
+// 後面幾頁接在第一頁後面。第一頁重新讀、或換了篩選，就是新的一輪：從頭來，上一輪還沒回來的那一頁不接。
 const extra = shallowRef<readonly TraceabilityRow[]>([])
 const nextOffset = shallowRef<number>()
-watch(first.data, (view) => {
+let round = 0
+watch([first.data, () => props.feature], () => {
+	round += 1
 	extra.value = []
-	nextOffset.value = view?.nextOffset
+	nextOffset.value = view.value?.nextOffset
 })
 const loadingMore = useAction()
 async function more(): Promise<void> {
+	const base = loaded.value
 	const offset = nextOffset.value
-	if (offset === undefined) return
-	const page = await loadingMore.run(() => fetchPage(offset), t('spec.matrix.loadError'))
-	if (!page) return
+	if (!base || offset === undefined) return
+	const mine = round
+	const page = await loadingMore.run(() => fetchPage(base.feature, offset), t('spec.matrix.loadError'))
+	if (!page || mine !== round) return
+	// 每一頁都是重新讀一次來源：來源在兩頁之間往前走了，列會重複或漏掉，所以整份從第一頁重讀。
+	if (page.gitCommit !== base.view.gitCommit) {
+		await first.refresh()
+		return
+	}
 	extra.value = [...extra.value, ...page.rows]
 	nextOffset.value = page.nextOffset
 }
 
-const view = computed(() => first.data.value)
 const rows = computed(() => [...(view.value?.rows ?? []), ...extra.value])
-/** 每一列前面要不要放 Feature 的標題列（換了 Feature 才放）。 */
-const grouped = computed(() => rows.value.map((row, index) => ({ row, heading: index === 0 || rows.value[index - 1]!.feature.id !== row.feature.id })))
+/** 每一列，連同它前面要不要放 Feature 的標題列（換了 Feature 才放）和它的「檢查的細節」。 */
+const grouped = computed(() => rows.value.map((row, index) => ({ row, heading: index === 0 || rows.value[index - 1]!.feature.id !== row.feature.id, details: details(row) })))
 
 const ALL = 'all'
+/** 篩選的選項用最近讀到的那一份（不管它是用哪個篩選讀的，清單都是整個 Workspace 的）：這個篩選讀不到時還能換別的。 */
 const filterItems = computed(() => [
 	{ value: ALL, label: t('spec.matrix.filter.all') },
-	...(view.value?.features ?? []).map(feature => ({ value: feature.id, label: feature.title || feature.id })),
+	...(first.data.value?.view.features ?? []).map(feature => ({ value: feature.id, label: feature.title || feature.id })),
 ])
 const filter = computed({
 	get: () => props.feature ?? ALL,
@@ -115,13 +140,41 @@ function details(row: TraceabilityRow): readonly Detail[] {
     </div>
 
     <WbLoadError
-      v-if="first.error.value"
+      v-if="failed && first.error.value"
       :title="t('spec.matrix.loadError')"
       :error="first.error.value"
       @retry="first.refresh()"
     />
+
+    <div
+      v-if="first.data.value"
+      class="flex flex-wrap items-end gap-x-6 gap-y-3"
+    >
+      <UFormField
+        :label="t('spec.matrix.filter.label')"
+        name="feature"
+      >
+        <USelect
+          v-model="filter"
+          :items="filterItems"
+          class="min-w-56"
+          data-spec-matrix-filter
+        />
+      </UFormField>
+      <p
+        v-if="view"
+        class="text-sm text-default"
+        data-spec-matrix-summary
+      >
+        {{ t('spec.matrix.summary', { counted: view.summary.counted, covered: view.summary.covered, gaps: view.summary.gaps }) }}
+        <span
+          v-if="props.feature"
+          class="text-muted"
+        >{{ t('spec.matrix.workspace', { counted: view.workspace.counted, covered: view.workspace.covered, gaps: view.workspace.gaps }) }}</span>
+      </p>
+    </div>
     <p
-      v-else-if="!view"
+      v-if="!view && !failed"
       class="text-sm text-muted"
       role="status"
     >
@@ -129,30 +182,6 @@ function details(row: TraceabilityRow): readonly Detail[] {
     </p>
 
     <template v-if="view">
-      <div class="flex flex-wrap items-end gap-x-6 gap-y-3">
-        <UFormField
-          :label="t('spec.matrix.filter.label')"
-          name="feature"
-        >
-          <USelect
-            v-model="filter"
-            :items="filterItems"
-            class="min-w-56"
-            data-spec-matrix-filter
-          />
-        </UFormField>
-        <p
-          class="text-sm text-default"
-          data-spec-matrix-summary
-        >
-          {{ t('spec.matrix.summary', { counted: view.summary.counted, covered: view.summary.covered, gaps: view.summary.gaps }) }}
-          <span
-            v-if="props.feature"
-            class="text-muted"
-          >{{ t('spec.matrix.workspace', { counted: view.workspace.counted, covered: view.workspace.covered, gaps: view.workspace.gaps }) }}</span>
-        </p>
-      </div>
-
       <p
         v-if="rows.length === 0"
         class="rounded-lg border border-default p-6 text-sm text-muted"
@@ -243,7 +272,7 @@ function details(row: TraceabilityRow): readonly Detail[] {
                     >{{ item.row.rule.id }}</code>
                   </ULink>
                   <details
-                    v-if="details(item.row).length || item.row.findings.length"
+                    v-if="item.details.length || item.row.findings.length"
                     class="text-xs text-muted"
                     data-spec-matrix-details
                   >
@@ -252,7 +281,7 @@ function details(row: TraceabilityRow): readonly Detail[] {
                     </summary>
                     <ul class="mt-1 space-y-2">
                       <li
-                        v-for="detail in details(item.row)"
+                        v-for="detail in item.details"
                         :key="detail.key"
                       >
                         <span class="block font-medium text-default">{{ detail.heading }}</span>
@@ -426,6 +455,18 @@ function details(row: TraceabilityRow): readonly Detail[] {
                           aria-hidden="true"
                         />
                         <span class="text-default">{{ label('spec.anchorStatus', cell.status) }}</span>
+                      </span>
+                      <span
+                        v-if="cell.mark"
+                        class="flex items-start gap-1 text-xs text-muted"
+                        :data-spec-mark="cell.mark.source"
+                      >
+                        <UIcon
+                          name="i-lucide-circle-check"
+                          class="mt-0.5 size-3.5 shrink-0 text-success"
+                          aria-hidden="true"
+                        />
+                        {{ markLabel(cell.mark) }}
                       </span>
                     </li>
                   </ul>

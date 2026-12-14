@@ -6,6 +6,7 @@ import type { OutlineEntryView, SemanticNodeSourceView } from '../../../src/serv
 import WbLoadError from '../workbench/WbLoadError.vue'
 import { useProject } from '../../composables/useProject'
 import { useResource } from '../../composables/useResource'
+import { useSpecCommit } from '../../composables/useSpecCommit'
 import { diagnosticText } from '../../utils/diagnostic-copy'
 import { cellText, decisionTableLayout, outlineNames, specNodeKind, SPEC_KIND_ICONS, type SpecSource } from '../../utils/spec-view'
 
@@ -19,8 +20,11 @@ const props = defineProps<{
 	source: SpecSource
 	nodeId: string
 	entries: readonly OutlineEntryView[]
+	/** 頁面上寫的 commit（大綱那一次讀的）；和這裡顯示的不一樣時重讀（`useSpecCommit`）。 */
+	commit?: string
 	linkTo: (id: string) => RouteLocationRaw
 }>()
+const emit = defineEmits<{ commit: [gitCommit: string] }>()
 const { t, te } = useI18n()
 const context = useProject()
 
@@ -33,6 +37,9 @@ watch(() => props.nodeId, () => { void read.refresh() })
 
 /** 重新讀取時 `useResource` 會留著上一筆：只顯示現在要看的這個節點的內容。 */
 const view = computed(() => read.data.value?.node.id === props.nodeId ? read.data.value : undefined)
+/** 讀取失敗，而且沒有正在重讀（換節點時上一個節點的錯誤不留在畫面上）。 */
+const failed = computed(() => read.error.value !== undefined && !read.loading.value)
+useSpecCommit(() => view.value, () => props.commit, read.refresh, commit => emit('commit', commit))
 const node = computed(() => view.value?.node)
 const kind = computed(() => specNodeKind(node.value?.kind ?? ''))
 const data = computed<Readonly<Record<string, unknown>>>(() => node.value?.data ?? {})
@@ -80,7 +87,7 @@ const anchors = computed<readonly AnchorRow[]>(() => {
 })
 const anchorKindLabel = (value: string): string => te(`spec.anchorKind.${value}`) ? t(`spec.anchorKind.${value}`) : value
 
-const table = computed(() => kind.value === 'rule' && data.value.decisionTable !== undefined ? decisionTableLayout(data.value.decisionTable) : undefined)
+const table = computed(() => kind.value === 'rule' && data.value.decisionTable !== undefined ? decisionTableLayout(data.value.decisionTable, view.value?.decisionTableColumns) : undefined)
 const tableUnreadable = computed(() => kind.value === 'rule' && data.value.decisionTable !== undefined && !table.value)
 const hitPolicyLabel = (value: string): string => {
 	const key = `spec.table.hitPolicy.${value.replaceAll('-', '_')}`
@@ -102,7 +109,7 @@ const columnLabel = (column: Readonly<{ label: string; lifecycleId?: string; id:
     :data-spec-node-id="props.nodeId"
   >
     <WbLoadError
-      v-if="read.error.value"
+      v-if="failed && read.error.value"
       :title="t('spec.node.loadError')"
       :error="read.error.value"
       @retry="read.refresh()"
@@ -115,7 +122,7 @@ const columnLabel = (column: Readonly<{ label: string; lifecycleId?: string; id:
       {{ t('common.loading') }}
     </p>
 
-    <template v-if="view && node && !read.error.value">
+    <template v-if="view && node && !failed">
       <header class="space-y-2">
         <div class="flex flex-wrap items-center gap-2">
           <UBadge

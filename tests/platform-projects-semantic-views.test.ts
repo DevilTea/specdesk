@@ -270,6 +270,9 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 		const table = (await onMain(`/nodes/${ids.r2}`)).node.data.decisionTable
 		expect(table).toMatchObject({ key: 'access', hitPolicy: 'unique', inputs: [{ source: 'role' }], outputs: [{ key: 'allowed' }] })
 		expect(table.rules.map((item: Json) => [item.key, item.when, item.then])).toEqual([['admin', { role: 'admin' }, { allowed: 'yes' }], ['guest', { role: 'guest' }, { allowed: 'no' }]])
+		// 每個欄的稱呼（畫面排表用）：`when` 裡的 key 和欄頭的名稱。
+		expect((await onMain(`/nodes/${ids.r2}`)).decisionTableColumns).toEqual([{ id: table.inputs[0].id, key: 'role', display: 'role' }])
+		expect(anchored).not.toHaveProperty('decisionTableColumns')
 		// Feature 帶它的 Rule；Lifecycle 和名詞也打得開。
 		expect((await onMain(`/nodes/${ids.f}`)).rules.map((item: Json) => item.id)).toEqual([ids.r1, ids.r2, ids.r3, ids.r4])
 		expect(await onMain(`/nodes/${ids.door}`)).toMatchObject({ node: { kind: 'lifecycle', id: ids.door } })
@@ -405,6 +408,21 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 			const matrix = await view('/traceability', { changeSetId, feature: ids.f! })
 			expect(rowOf(matrix.body, ids.r4!)).toMatchObject({ rule: { statement: '進出都要留下紀錄，保存一年。' }, status: 'gap' })
 			expect((await view(`/relations/${ids.r4}`, { changeSetId })).body.nodes.map((item: Json) => item.id).sort()).toEqual([ids.r4, ids.f].sort())
+			// 根是 FSM 的 Lifecycle 欄：顯示名稱是根機器的 key，表的資料裡沒有，所以另外給每個欄的稱呼；MCP 的讀取不帶這一份。
+			const again = await tool(client, 'get_semantic_node', { changeSetId, id: ids.r4 })
+			const logTable = {
+				key: 'log',
+				inputs: [{ lifecycleId: ids.door }, 'role'],
+				outputs: [{ key: 'kept', type: { type: 'enum', values: ['yes', 'no'] } }],
+				hitPolicy: 'first',
+				rules: [{ key: 'open', when: { door: 'opened' }, then: { kept: 'yes' } }, { key: 'rest', then: { kept: 'no' } }],
+			}
+			const tabled = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'update', id: ids.r4, data: { ...again.body.node.data, decisionTable: logTable } }], expectedRevisions: { [ids.r4!]: again.body.resource.revision } })
+			expect(tabled, JSON.stringify(tabled.body)).toMatchObject({ isError: false, body: { written: true } })
+			const shown = (await view(`/nodes/${ids.r4}`, { changeSetId })).body
+			expect(shown.node.data.decisionTable.rules[0].when).toEqual({ door: 'opened' })
+			expect(shown.decisionTableColumns).toEqual([{ id: shown.node.data.decisionTable.inputs[0].id, key: 'door', display: 'door' }, { id: shown.node.data.decisionTable.inputs[1].id, key: 'role', display: 'role' }])
+			expect((await tool(client, 'get_semantic_node', { changeSetId, id: ids.r4 })).body).not.toHaveProperty('decisionTableColumns')
 			expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${changeSetId}/abandon`, adminHeaders)).status).toBe(200)
 			// 放棄之後不再是來源。
 			expect(await view('', { changeSetId })).toMatchObject({ status: 404, body: { code: 'semantic.source_not_found' } })

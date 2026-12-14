@@ -1792,7 +1792,8 @@
       "scenario": "Scenario",
       "noun": "Noun",
       "lifecycle": "Lifecycle",
-      "missing": "Missing node"
+      "missing": "Missing node",
+      "other": "Other resource"
     },
     "source": {
       "branch": "Branch",
@@ -1898,8 +1899,8 @@
         "label": "Filter by feature",
         "all": "All features"
       },
-      "summary": "{counted} rules, {covered} with a basis, {gaps} gaps.",
-      "workspace": "Whole Workspace: {counted} rules, {covered} with a basis, {gaps} gaps.",
+      "summary": "Rules: {counted} · With a basis: {covered} · Gaps: {gaps}",
+      "workspace": "Whole Workspace. Rules: {counted} · With a basis: {covered} · Gaps: {gaps}",
       "columns": {
         "rule": "Rule",
         "evidence": "Basis (kind and level)",
@@ -1970,7 +1971,6 @@
       },
       "truncated": "Too many related nodes: only the nearest {n} are shown.",
       "to": "to",
-      "unnamed": "(untitled)",
       "names": {
         "motivates": "motivates",
         "demonstrates": "demonstrates",
