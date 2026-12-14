@@ -59,6 +59,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
     | 決策表輸入欄的 `source` → Lifecycle 的 member | Rule | 兩層（和現在的條件相同） |
     | 決策表的儲存格 → enum 值、Lifecycle 的狀態 | Rule | 兩層 |
     | invariant 錨點的 `predicate` → Predicate | Rule | 一般規則 |
+    | invariant 錨點的 `assume` 的引用 → 名詞、公式、Predicate | Rule | 一般規則（[11](../domains/11-semantic-spec.md) §6，D368） |
     | 作者撰寫的性質的引用 → 名詞、公式、Predicate | Rule | 一般規則 |
     | 例子表的欄 → 名詞、公式、Predicate、決策表的輸出、Lifecycle 的 member | Scenario | 一般規則；輸出和 member 是兩層 |
     | 例子列的值 → enum 值、名詞的欄位、範例資料 | Scenario（列） | 兩層；範例資料是一般規則，它的名詞和欄的名詞不同是 error |
@@ -159,6 +160,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
     - guard 和「給齊輸入」的決策表取改之前和改之後的聯集：新建、刪除、拿掉 guard 或改輸入欄的表，原本或之後讀它的列都受影響〔推得：D330、D357〕。
     - **Scenario 共用的部分**〔推得：D327、D330、D354、D355、D357、D383〕：Scenario 的 `eventPath`（列的位置，D354、D355）、`demonstrates`（錨點的範圍，D327、D383）或例子表的欄（輸入欄、狀態欄、預期欄）改了，每一列的檢查都用它們，所以那個 Scenario 的每一列都受影響；和「`eventPath` 用的 Lifecycle 改了，每一列受影響」同一個道理。只換欄的順序、`demonstrates` 的順序不算（D254、D330）；只改標題或步驟文字也不在這裡。
     - **invariant 錨點的 Predicate 的終點**〔共識：D383〕：Predicate 或它依賴的公式、名詞的值改變時，持有錨點的 Rule 和那個錨點範圍內的例子列（[11](../domains/11-semantic-spec.md) §6，D327、D355：落在錨定處的列，加上依 `demonstrates` 進來的列）受影響；新增、修改或拿掉錨點（包括改 `predicate`）時，改變前和改變後範圍內的列都受影響（取聯集）。範圍和一致性檢查用同一份判斷。
+    - **作者撰寫的性質和錨點的 `assume` 的終點**〔推得：D330、D361、D368、D383〕：性質是終點，沒有東西依賴它；性質的 `assume`、`followUp`、`holds` 引用的名詞、公式、Predicate 或它們依賴的公式、名詞的值改變時，持有性質的 Rule 受影響（性質的證明、抽樣結果可能跟著變）。錨點的 `assume` 引用的名詞、公式、Predicate 或它們依賴的值改變時，持有錨點的 Rule 受影響；`assume` 只決定抽樣的樣本（D368），例子列的檢查不讀它，所以範圍內的例子列不因為 `assume` 的依賴受影響。
     - Lifecycle 的行為改變（行為投影的 digest 改變，或刪除狀態改變）時，`eventPath` 用那份 Lifecycle 的 Scenario 的每一列受影響：列共用的 `eventPath` 改了值；狀態欄引用那份 Lifecycle 的列受影響。只改 `key` 和用語照 D147 只讓直接引用的 Scenario 受影響〔推得：D323、D330、D339、D354、D357〕。
   - **以例子列為單位**〔共識：D357〕：Impact 列出受影響的列和它的 Scenario；D149、D152 以列判斷，這個變更集也改到的列算改到，同一個 Scenario 裡其他受影響的列照常要開影響確認串；交接的 `pinned.resources` 每一列一筆 digest；Review 可以錨定在列上；Scenario 本身的 digest 不含 `examples.rows`，含欄的清單。
   - 決策表的修改另外附 `compareDecisionTables` 的行為差異，只是附加資訊，不縮小受影響的範圍〔推得：D243、D326〕。

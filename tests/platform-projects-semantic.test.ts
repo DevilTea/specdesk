@@ -703,6 +703,30 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		expect((await h.semantic.validate(h.projectId, opened.id, pm)).mergeBlocked).toBe(true)
 	})
 
+	// W-03g2：作者撰寫的性質的檢查結果在寫入回應裡，位置和公式、Predicate 一樣換成 key 檢視的 `key`（D353、D361）；獨立的 validate 維持元素 ID 位置。
+	it('places the findings of an authored property at its key in the write response (W-03g2; D353, D361)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: 'properties' }, pm)
+		const twd = { type: 'money', currency: 'TWD', scale: 0 }
+		const one = { literal: { type: 'money', currency: 'TWD', value: '1' } }
+		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '訂單', summary: '訂單的金額。' } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:price', data: { key: 'price', title: '價格', definition: '商品的價格。', type: { ...twd, min: '0', max: '1000' } } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:coupon', data: { key: 'coupon', title: '折價券', definition: '折價券的金額。', type: { ...twd, min: '0', max: '100' } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '應付金額是價格減折價券。', expression: {
+				formulas: { payable: { type: twd, expression: { op: 'sub', args: [{ noun: 'price' }, { noun: 'coupon' }] } } },
+				// 折價券多 1 元，應付金額不會變少：寫反了，抽樣找得到反例。
+				properties: { wrong: { followUp: { coupon: { op: 'add', args: [{ noun: 'coupon' }, one] } }, holds: { op: 'gte', args: [{ formula: 'payable', run: 'followUp' }, { formula: 'payable' }] } } },
+			} } },
+		] }, pm)
+		const ruleId = written.aliases['tmp:r']!
+		const paths = (list: readonly { code: string; path: string }[]) => list.filter(item => item.code === 'property.counterexample').map(item => item.path)
+		expect(paths(written.validation)).toEqual(['/expression/properties/wrong'])
+		const stored = (await h.semantic.node(h.projectId, opened.id, ruleId, pm)).node.data as { expression: { properties: Record<string, { id: string }> } }
+		expect(paths((await h.semantic.validate(h.projectId, opened.id, pm)).diagnostics)).toEqual([`/expression/properties/${stored.expression.properties.wrong!.id}`])
+	})
+
 	// P1-18：Rule 的 `anchors` 在變更集裡用同一批的暫時代號引用 Lifecycle（24 §1）；不允許的種類 × 目標整批拒絕（11 §2）；寫入的回應
 	// 帶條件事件沒有 condition Rule 的建議性診斷（D241）；刪掉還被引用的名稱時寫入成功、merge 被擋（11 §7.3、D110，驗收）。
 	it('anchors Rules to a Lifecycle in a change set, refuses a disallowed kind × target, and blocks the merge once a referenced name is deleted (P1-18 acceptance; 11 §7.3, D110)', async () => {
