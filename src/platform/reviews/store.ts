@@ -7,6 +7,7 @@ import type { PlatformSchema, ReviewDecisionsTable, ReviewMessagesTable, ReviewT
 import { lockLiveProject } from '../projects/operation-log'
 import { chunkedByThread, deleteThreadMentions, forgetMessageMentions, loadMentions, mentionKey, recordMentions, redactMessageMentions, type MentionRecord, type MentionTarget, type MessageRef, type RecordedMentions } from './mentions'
 import { ARCHIVE_THREAD_MAX_MESSAGES, messageFilePath, threadFilePath } from './archive-format'
+import { decisionBindingJson, decisionBindingOfColumn, type DecisionBinding } from './decision-binding'
 import { impactThreadJson, type ImpactThreadData } from './impact-threads'
 import { ACTIVE_REVIEW_STATES, FINALIZED_REVIEW_STATES, IMPACT_THREAD_KIND, REVIEW_THREAD_KIND, type ReviewAnchorKind, type ReviewMessageKind, type ReviewThreadState, type SeenAnchor } from './threads'
 
@@ -104,9 +105,11 @@ export type ReviewDecisionRecord = Readonly<{
 	editedAt: number | null
 	/** 歸檔前被標記刪除、說明已經清掉的時間（D297、D298）。 */
 	redactedAt: number | null
+	/** 種類和綁定（W-03h2，11 §7.4）；一般的 Decision 是 null。說明被標記刪除、修改時不變（D298）。 */
+	binding: DecisionBinding | null
 }>
 
-export type NewReviewDecision = Readonly<{ body: string; author: ReviewAuthor; seen: ReviewSeen | null }>
+export type NewReviewDecision = Readonly<{ body: string; author: ReviewAuthor; seen: ReviewSeen | null; binding?: DecisionBinding }>
 
 /** 歸檔之後的刪除標記（D75），還沒寫進 Git 的。`targetPosition` 是 -1 時指 Decision。 */
 export type ReviewTombstoneRecord = Readonly<{
@@ -235,7 +238,7 @@ function authorColumns(author: ReviewAuthor) {
 }
 
 function decisionOf(row: DecisionRow): ReviewDecisionRecord {
-	return Object.freeze({ threadId: row.thread_id, body: row.body, author: authorOfRow(row), seen: seenOfRow(row), createdAt: Number(row.created_at), editedAt: row.edited_at === null ? null : Number(row.edited_at), redactedAt: row.redacted_at === null ? null : Number(row.redacted_at) })
+	return Object.freeze({ threadId: row.thread_id, body: row.body, author: authorOfRow(row), seen: seenOfRow(row), createdAt: Number(row.created_at), editedAt: row.edited_at === null ? null : Number(row.edited_at), redactedAt: row.redacted_at === null ? null : Number(row.redacted_at), binding: decisionBindingOfColumn(row.binding) })
 }
 
 function tombstoneOf(row: TombstoneRow): ReviewTombstoneRecord {
@@ -510,7 +513,7 @@ export class ReviewThreadStore {
 			// resolve 時記錄的 Decision（D76）：和狀態改變在同一個交易。
 			let recorded: DecisionRow | undefined
 			if (decision) {
-				recorded = { thread_id: threadId, project_id: projectId, body: decision.body, ...authorColumns(decision.author), ...seenColumns(decision.seen), created_at: now, edited_at: null, redacted_at: null }
+				recorded = { thread_id: threadId, project_id: projectId, body: decision.body, ...authorColumns(decision.author), ...seenColumns(decision.seen), created_at: now, edited_at: null, redacted_at: null, binding: decision.binding ? JSON.stringify(decisionBindingJson(decision.binding)) : null }
 				await trx.insertInto('review_decisions').values(recorded).execute()
 			}
 			const thread = threadOf((await trx.selectFrom('review_threads').selectAll().where('id', '=', threadId).executeTakeFirstOrThrow()))

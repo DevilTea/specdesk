@@ -611,6 +611,157 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 		}
 		finally { await client.close() }
 	})
+
+	// W-03h2（11 §6、§7.4〔共識：D76、D265、D278、D329〕〔推得：D353、D357〕，18 §2，27 §4）：接線。豁免和接受為驗證依據在 resolve 時記錄，
+	// 綁定由系統在 `at` 的版本上算；歸檔之後從 Git 讀出來一樣有效；綁定的節點改了就失效。規則本身在 handoff-context.test.ts。
+	it('records a waiver or accepted evidence with the resolve, binds the digests at that version, keeps it through the archive and ends it when a bound node changes (W-03h2; D265, D278, D329, D357)', async () => {
+		// 新的 Feature「倉庫」：w1 的 unique 表有矛盾，w2 的表通過檢查，w3 只有文字、沒有驗證依據；Scenario w5 示範 w2，訪客那一列的預期和表不一致。
+		let made: Readonly<Record<string, string>> = {}
+		let rowIds: readonly string[] = []
+		await pushToMain(async (engine) => {
+			const result = await write(engine, [
+				{ op: 'create', kind: 'feature', alias: 'tmp:w', data: { title: '倉庫', summary: '誰能進倉庫。' } },
+				rule('tmp:w1', 'tmp:w', '登記過的人才能進倉庫。', { decisionTable: roleTable('stock', [ADMIN, ADMIN_NO, GUEST]) }),
+				rule('tmp:w2', 'tmp:w', '管理員可以進倉庫，訪客不行。', { decisionTable: roleTable('store', [ADMIN, GUEST]) }),
+				rule('tmp:w3', 'tmp:w', '進出倉庫要留下紀錄。'),
+				scenario('tmp:w5', '依角色進倉庫', ['tmp:w2'], { examples: { inputs: ['role'], expects: ['store.allowed'], rows: [
+					{ title: '管理員', source: 'requirement', values: { role: 'admin' }, expect: { 'store.allowed': 'yes' } },
+					{ title: '訪客', source: 'requirement', values: { role: 'guest' }, expect: { 'store.allowed': 'yes' } },
+				] } }),
+			])
+			made = Object.fromEntries(Object.entries(result.aliases).map(([alias, id]) => [alias.slice(4), id]))
+			rowIds = ((await stored(engine, 'scenario', made.w5!)).examples as Json).rows.map((row: Json) => row.id as string)
+		})
+		const { w, w1, w2, w3, w5 } = made as Readonly<{ w: string; w1: string; w2: string; w3: string; w5: string }>
+		const [adminRow, guestRow] = rowIds as [string, string]
+		const role = ids.role!
+		const contradictions = (entries: readonly Json[]) => entries.filter(entry => entry.kind === 'knownContradiction').map(entry => [entry.finding.code, entry.finding.node, entry.waiver ?? null]).sort()
+		const gaps = (context: Json) => context.readiness.advisory.filter((entry: Json) => entry.kind === 'coverageGap' && entry.finding.code === 'coverage.no_evidence').map((entry: Json) => entry.finding.node)
+		const itemOf = (context: Json, id: string) => context.items.find((item: Json) => item.ref === id)
+		const resolve = (threadId: string, body: Json, headers = adminHeaders) => call('POST', `/api/projects/${spec.slug}/review-threads/${threadId}/resolve`, headers, body)
+		const main = { branch: 'main' }
+
+		const before = await onMainOf(w)
+		expect(contradictions(before.readiness.blocking)).toEqual([['decision_table.contradiction', w1, null], ['example.mismatch', w5, null]])
+		expect(gaps(before)).toContain(w3)
+		expect(before.decisions).toEqual([])
+		const mismatch = before.readiness.blocking.find((entry: Json) => entry.finding.code === 'example.mismatch').finding
+		const table = before.readiness.blocking.find((entry: Json) => entry.finding.code === 'decision_table.contradiction').finding
+		// 有矛盾的是第二列（訪客）。readiness 的位置用列的順序；Decision 裡存成列 ID（D353）。
+		expect(mismatch.path).toMatch(/^\/examples\/rows\/1\/expect\//u)
+		const stable = mismatch.path.replace('/rows/1/', `/rows/${guestRow}/`)
+		expect(before.pinned.resources.filter((resource: Json) => resource.kind === EXAMPLE_ROW_KIND && resource.holder === w5).map((resource: Json) => resource.ref).sort()).toEqual([adminRow, guestRow].sort())
+
+		// 記不下來的情況都是 400，留言串維持原狀：沒有 `at`、種類不對、多出欄位、沒有說明、牽涉別的節點卻沒寫 finding、那個版本沒有這個
+		// 矛盾、finding 在別的節點或別的列上、接受為驗證依據記在 Scenario 上或帶 finding、變更集上的留言串。
+		const onRow = await openThread({ node: w5, row: guestRow }, main, '訪客這一列和表不一致。')
+		const onOtherRow = await openThread({ node: w5, row: adminRow }, main, '管理員這一列沒問題吧？', { blocking: false })
+		const onScenario = await openThread({ node: w5 }, main, '整個 Scenario 要再看。', { blocking: false })
+		for (const [why, target, body, message] of [
+			['no at', onRow, { decision: { body: '先交付。', kind: 'waive', finding: mismatch } }, /at is required with a decision/u],
+			['unknown kind', onRow, { at: main, decision: { body: '先交付。', kind: 'ignore' } }, undefined],
+			['unknown field', onRow, { at: main, decision: { body: '先交付。', kind: 'waive', binds: [] } }, undefined],
+			['no text', onRow, { at: main, decision: { kind: 'waive', finding: mismatch } }, undefined],
+			['several nodes, no finding', onRow, { at: main, decision: { body: '先交付。', kind: 'waive' } }, /involves other nodes too/u],
+			['no such contradiction', onRow, { at: main, decision: { body: '先交付。', kind: 'waive', finding: { ...mismatch, code: 'example.infeasible' } } }, /no known contradiction example\.infeasible/u],
+			['finding on another node', onRow, { at: main, decision: { body: '先交付。', kind: 'waive', finding: table } }, /finding\.node must be the node this thread is anchored on/u],
+			['finding on another row', onOtherRow, { at: main, decision: { body: '先交付。', kind: 'waive', finding: mismatch } }, /finding\.path must be on that row/u],
+			['accepted evidence on a Scenario', onScenario, { at: main, decision: { body: '人工驗過。', kind: 'accept_as_evidence' } }, /anchored on a Rule/u],
+			['accepted evidence with a finding', onScenario, { at: main, decision: { body: '人工驗過。', kind: 'accept_as_evidence', finding: mismatch } }, /takes no finding/u],
+		] as const) {
+			const refused = await resolve(target, body)
+			expect(refused.status, `${why}: ${JSON.stringify(refused.body)}`).toBe(400)
+			if (message) expect(refused.body, why).toMatchObject({ code: 'review.invalid_input', message: expect.stringMatching(message) })
+		}
+		const untouched = await onMainOf(w)
+		expect(contradictions(untouched.readiness.blocking)).toEqual(contradictions(before.readiness.blocking))
+		expect(untouched.unresolved.openThreads.map((thread: Json) => thread.ref).sort()).toEqual([onRow, onOtherRow, onScenario].sort())
+		expect(untouched.decisions).toEqual([])
+		expect((await resolve(onOtherRow, { at: main })).status).toBe(200)
+		const changeSetId = await openChangeSet('倉庫的變更集')
+		const onChangeSet = await openThread({ changeSetId }, { changeSetId }, '整個變更集的討論', { blocking: false })
+		expect(await resolve(onChangeSet, { decision: { body: '先交付。', kind: 'waive', finding: mismatch } })).toMatchObject({ status: 400, body: { code: 'review.invalid_input', message: expect.stringMatching(/anchored on a semantic node or on a row/u) } })
+		expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${changeSetId}/abandon`, adminHeaders)).status).toBe(200)
+		// 定案權限照舊（D125）：沒有的人記不了。
+		expect((await resolve(onScenario, { at: main, decision: { body: '先交付。', kind: 'waive', finding: mismatch } }, await member(spec, ['qa']))).status).toBe(403)
+		// Agent 的 token 記不了豁免，就算有寫入權限（27 §2，D122：定案是人的事）。
+		const agent = { 'authorization': `Bearer ${await createToken(spec.slug, adminHeaders, ['semantic.write'])}`, 'content-type': 'application/json' }
+		expect(await resolve(onScenario, { at: main, decision: { body: '先交付。', kind: 'waive', finding: mismatch } }, agent)).toMatchObject({ status: 403, body: { code: 'review.agent_not_allowed' } })
+		expect((await onMainOf(w)).decisions).toEqual([])
+
+		// 豁免例子列的矛盾：回應帶種類、綁定和 finding（位置存成列 ID）。綁定是那一列、它的 Scenario、持有那張表的 Rule 和表讀的名詞；
+		// 交接有 pin 的資源，digest 就是 pin 的那一個（名詞不在 pin 裡，只看兩份豁免綁到同一個值）。
+		const waived = await resolve(onRow, { at: main, decision: { body: '訪客的規則下一版才改，先照表交付。', kind: 'waive', finding: mismatch } })
+		expect(waived.status, JSON.stringify(waived.body)).toBe(200)
+		const digestOf = (id: string) => before.pinned.resources.find((resource: Json) => resource.ref === id).digest as string
+		const roleDigest = waived.body.thread.decision.binds.find((bind: Json) => bind.node === role)?.digest as string
+		expect(roleDigest).toMatch(/^sha256:[0-9a-f]{64}$/u)
+		const rowBinds = [{ node: role, digest: roleDigest }, { node: w2, digest: digestOf(w2) }, { node: w5, digest: digestOf(w5) }, { node: w5, row: guestRow, digest: digestOf(guestRow) }].sort((a, b) => a.node < b.node ? -1 : a.node > b.node ? 1 : Number('row' in a) - Number('row' in b))
+		expect(waived.body.thread).toMatchObject({ state: 'resolved', decision: { body: '訪客的規則下一版才改，先照表交付。', kind: 'waive', binds: rowBinds, finding: { code: 'example.mismatch', node: w5, path: stable } } })
+		// 豁免決策表的矛盾（在錨定那條 Rule 的留言串上，寫明 finding）；接受 w3 的驗證依據。
+		const onTable = await openThread({ node: w1 }, main, '這張表有矛盾。')
+		const tableWaived = await resolve(onTable, { at: main, decision: { body: '登記的規則要重寫，這一版先不管。', kind: 'waive', finding: table } })
+		expect(tableWaived, JSON.stringify(tableWaived.body)).toMatchObject({ status: 200, body: { thread: { decision: { kind: 'waive', binds: [{ node: role, digest: roleDigest }, { node: w1, digest: digestOf(w1) }].sort((a, b) => a.node < b.node ? -1 : 1), finding: table } } } })
+		const onRule = await openThread({ node: w3 }, main, '這條怎麼驗？', { blocking: false })
+		const accepted = await resolve(onRule, { at: main, decision: { body: '每季人工稽核進出紀錄。', kind: 'accept_as_evidence' } })
+		expect(accepted, JSON.stringify(accepted.body)).toMatchObject({ status: 200, body: { thread: { decision: { kind: 'accept_as_evidence', binds: [{ node: w3, digest: digestOf(w3) }] } } } })
+		expect(accepted.body.thread.decision).not.toHaveProperty('finding')
+		// 一般的 Decision 照舊，沒有這些欄位。
+		const plain = await resolve(onScenario, { at: main, decision: '這個 Scenario 先這樣。' })
+		expect(plain.status, JSON.stringify(plain.body)).toBe(200)
+		expect(Object.keys(plain.body.thread.decision).filter(key => ['kind', 'binds', 'finding'].includes(key))).toEqual([])
+
+		// 交接：兩個矛盾都改列 advisory、帶 `waiver`，沒有東西擋；w3 有了接受的依據，不再是覆蓋缺口；Decision 列出種類和效力。
+		const after = await onMainOf(w)
+		expect(after.readiness.blocking).toEqual([])
+		expect(contradictions(after.readiness.advisory)).toEqual([['decision_table.contradiction', w1, onTable], ['example.mismatch', w5, onRow]])
+		expect(gaps(after)).not.toContain(w3)
+		expect(itemOf(after, w3)).toMatchObject({ coverage: 'covered', evidence: [{ kind: 'accepted', decisionId: onRule }] })
+		expect(itemOf(before, w3)).toMatchObject({ coverage: 'gap', evidence: [] })
+		const listed = (context: Json) => context.decisions.filter((decision: Json) => [onRow, onTable, onRule, onScenario].includes(decision.ref)).map((decision: Json) => [decision.ref, decision.kind ?? null, decision.inEffect ?? null]).sort()
+		expect(listed(after)).toEqual([[onRow, 'waive', true], [onTable, 'waive', true], [onRule, 'accept_as_evidence', true], [onScenario, null, null]].sort())
+		expect(after.decisions.find((decision: Json) => decision.ref === onRow)).toEqual({ ref: onRow, anchor: { node: w5, row: guestRow }, text: '訪客的規則下一版才改，先照表交付。', recordedAt: expect.any(String), changeSetId: null, kind: 'waive', binds: rowBinds, finding: { code: 'example.mismatch', node: w5, path: stable }, inEffect: true })
+		expect(after.contextId).toBe(before.contextId)
+		// MCP 讀到的是同一份。
+		const client = await connect(spec.slug, await createToken(spec.slug, adminHeaders, []))
+		try {
+			const overMcp = await tool(client, 'get_implementation_context', { at: main, scope: w })
+			expect(overMcp.isError, JSON.stringify(overMcp.body)).toBe(false)
+			expect(overMcp.body.readiness).toEqual(after.readiness)
+			expect(overMcp.body.decisions).toEqual(after.decisions)
+		}
+		finally { await client.close() }
+
+		// 歸檔之後留言串不在資料庫裡了：種類、綁定和 finding 從 Git 的歸檔讀出來，交接完全相同（27 §4）。
+		const run = await getServerRuntime().reviewArchiver.runProject(spec.projectId, { immediate: true })
+		expect(run, JSON.stringify(run)).toMatchObject({ kind: 'archived' })
+		expect((run as Json).archivedThreads).toEqual(expect.arrayContaining([onRow, onTable, onRule, onScenario]))
+		await getServerRuntime().fetcher.fetchNow(spec.projectId)
+		const archived = await onMainOf(w)
+		expect(archived.readiness).toEqual(after.readiness)
+		expect(archived.decisions).toEqual(after.decisions)
+		expect(itemOf(archived, w3).evidence).toEqual(itemOf(after, w3).evidence)
+		expect(archived.pinned.gitCommit).not.toBe(after.pinned.gitCommit)
+
+		// 綁定的節點改了（w2 的主張）：例子列的豁免失效、矛盾回到 blocking；沒綁到 w2 的另外兩份不受影響。
+		await pushToMain(engine => updateRule(engine, w2, data => ({ ...data, statement: [{ text: '管理員可以進倉庫，訪客一律不行。' }] })))
+		const changed = await onMainOf(w)
+		expect(contradictions(changed.readiness.blocking)).toEqual([['example.mismatch', w5, null]])
+		expect(contradictions(changed.readiness.advisory)).toEqual([['decision_table.contradiction', w1, onTable]])
+		expect(listed(changed)).toEqual([[onRow, 'waive', false], [onTable, 'waive', true], [onRule, 'accept_as_evidence', true], [onScenario, null, null]].sort())
+		// w3 改了：接受的依據失效，缺口回來。
+		await pushToMain(engine => updateRule(engine, w3, data => ({ ...data, statement: [{ text: '進出倉庫要留下紀錄，保存一年。' }] })))
+		const last = await onMainOf(w)
+		expect(gaps(last)).toContain(w3)
+		expect(itemOf(last, w3)).toMatchObject({ coverage: 'gap', evidence: [] })
+		expect(listed(last)).toEqual([[onRow, 'waive', false], [onTable, 'waive', true], [onRule, 'accept_as_evidence', false], [onScenario, null, null]].sort())
+		// 重新豁免（新的留言串、新的 digest）就又不擋了。
+		const again = await openThread({ node: w5, row: guestRow }, main, '改完主張之後再看一次。')
+		expect((await resolve(again, { at: main, decision: { body: '主張改清楚了，例子下一版再改。', kind: 'waive', finding: { ...mismatch, path: stable } } })).status).toBe(200)
+		const rewaived = await onMainOf(w)
+		expect(rewaived.readiness.blocking).toEqual([])
+		expect(contradictions(rewaived.readiness.advisory)).toEqual([['decision_table.contradiction', w1, onTable], ['example.mismatch', w5, again]])
+	})
 })
 
 function first(context: Json): Json {

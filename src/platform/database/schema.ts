@@ -111,6 +111,11 @@ export interface ReviewDecisionsTable {
 	edited_at: number | null
 	/** 歸檔前被標記刪除、說明清掉的時間（D297、D298）：說明清成空字串，錨點的 digest 和效力不變。 */
 	redacted_at: number | null
+	/**
+	 * 種類和綁定（W-03h2；11 §7.4，D278、D329）：JSON，`{ kind, binds[], finding? }`（`src/platform/reviews/decision-binding.ts`）。
+	 * 沒有種類的一般 Decision 是 null；說明被標記刪除時這一欄不變（D298）。
+	 */
+	binding: string | null
 }
 
 /**

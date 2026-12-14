@@ -2,6 +2,7 @@ import { getQuery, type H3Event } from 'h3'
 import { z } from 'zod'
 
 import { CONTENT_CATEGORIES } from '../platform/projects/permissions'
+import { DECISION_KINDS } from '../platform/reviews/decision-binding'
 import { REVIEW_MENTION_MAX, REVIEW_MENTION_RAW_MAX } from '../platform/reviews/mentions'
 import { REVIEW_MESSAGE_MAX_LENGTH, REVIEW_THREAD_STATES } from '../platform/reviews/threads'
 import { projectPayload, projectQuery, routeParam, runProjectRoute } from './projects-http'
@@ -24,7 +25,8 @@ import { getServerRuntime } from './runtime'
  *   `seen`（看到的版本，27 §4 第 2 點）。
  * - `POST /api/projects/:slug/review-threads/:threadId/messages`：`{ body, at? }` 回覆，201 `{ thread, message }`。
  * - `POST /api/projects/:slug/review-threads/:threadId/ready`、`/resolve`、`/dismiss`：`{ body?, at? }` 改狀態（27 §2），`{ thread, message }`；
- *   resolve 另外可以帶 `decision`（P1-11：記錄 Decision，D76、D125、D265）；
+ *   resolve 另外可以帶 `decision`（P1-11：記錄 Decision，D76、D125、D265）：文字，或 `{ body, kind, finding? }`（W-03h2：`waive`、
+ *   `accept_as_evidence`，11 §7.4，D278、D329；綁定的節點和 digest 由系統在 `at` 的版本上算）；
  *   `/reopen`：`ready → open`，`body` 必填（D288）。
  * - `PATCH /api/projects/:slug/review-threads/:threadId`：`{ blocking, body? }` 改阻擋性（發起人本人或有定案權限的人，D126、D288），
  *   `{ thread, message }`。
@@ -83,7 +85,14 @@ export const reviewTransitionSchema = z.object({ body: body.optional().describe(
 
 /** resolve 另外可以記錄 Decision（P1-11、D76）；MCP 不提供 resolve（24 §1）。 */
 const resolveSchema = reviewTransitionSchema.extend({
-	decision: body.optional().describe('A Decision recorded with the resolve (D76). Needs the finalize permission (D125); give at unless the thread is on a change set, so the Decision binds the anchor\'s digest (D265).'),
+	decision: z.union([
+		body,
+		z.object({
+			body: body.describe('Why: the text of the Decision.'),
+			kind: z.enum(DECISION_KINDS).describe('waive: waive a known contradiction on the anchored node. accept_as_evidence: accept other verification evidence for the anchored Rule (11 §6).'),
+			finding: z.object({ code: z.string().min(1), node: z.string().min(1), path: z.string() }).strict().optional().describe('waive only: the known contradiction to waive, { code, node, path } copied from validate or the handoff readiness; node is the anchored node. Required when the contradiction involves other nodes too (D329); without it the waiver covers every known contradiction that involves only the anchored node.'),
+		}).strict(),
+	]).optional().describe('A Decision recorded with the resolve (D76): its text, or { body, kind, finding? } for a waiver or accepted evidence (11 §7.4, D278). Needs the finalize permission (D125); give at unless the thread is on a change set, so the Decision binds the anchor\'s digest (D265). A waive or accept_as_evidence Decision is recorded on a thread anchored on a node or example row, always with at: the system binds the digest of every node the contradiction involves in that version, and the Decision stops having effect when any of them changes or the contradiction no longer appears (D329).'),
 	writeSequence: z.number().int().min(0).optional().describe('Required to confirm an impact confirmation thread (P1-14): the change set\'s write sequence when you read the list; a later write refuses the confirmation (27 §3.1).'),
 }).strict()
 

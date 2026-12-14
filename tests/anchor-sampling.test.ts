@@ -8,6 +8,8 @@ import { clearFocusedCache } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { blocksMerge } from '../src/platform/derived-index/validate'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { bindDecision, knownContradictionsIn, validationOf, waiverEvaluator } from '../src/platform/handoff/waivers'
+import { pinDigestOf } from '../src/platform/impact/semantic-diff'
 import { clearCoverageCaches, computeCoverage, INVARIANT_EXAMPLES_ASSUMPTIONS, INVARIANT_SAMPLED_ASSUMPTION, type CoverageRow } from '../src/platform/semantic/coverage'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { clearEventPathReplayCache } from '../src/platform/semantic/event-path'
@@ -16,6 +18,7 @@ import { indexWorld } from '../src/platform/semantic/index-contributors'
 import type { LegacyLifecycleInput } from '../src/platform/semantic/lifecycle-import'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
+import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { expressionWorkspace, indexOf, ORDER_NOUNS, ORDER_RULES, revisionOf, stored, validate, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
 import { softDelete } from './support/semantic'
@@ -119,6 +122,55 @@ describe('sampling an invariant anchor under its assume (W-03g2 acceptance 7; 11
 		expect(evidence.claim).toMatch(/not a proof.*holds on 1 example row\(s\)/u)
 		// 抽樣通過的主張不能又說「沒有抽樣」（review of W-03g2）。
 		expect(evidence.claim).not.toContain('Nothing was sampled or proved')
+	})
+
+	// W-03h2 的 review：錨點的順序沒有意義、不算進 Rule 的 digest（11 §7.3），validate 卻用順序回報錨點的位置。豁免（11 §7.4，D329）要跟著
+	// 它記錄時的那一筆錨點，不能因為換順序就失效，更不能換去涵蓋另一筆錨點的矛盾。
+	it('keeps a waiver on the anchor it was recorded for when the anchors of the Rule change order (W-03h2; 11 §7.3, §7.4, D329)', async () => {
+		const { engine, ids } = await workspace()
+		const rule = ids['tmp:invariant']!
+		// 兩筆錨點（等待付款、已付款）都帶永遠成立的假設：兩筆都找得到反例。
+		const coupon = ids['tmp:coupon']!
+		const assume: JsonObject = { op: 'gte', args: [{ noun: coupon }, money('0')] }
+		const setAnchors = async (order: (anchors: JsonObject[]) => JsonObject[]) => {
+			const data = (await readSemanticNodeById(engine, rule)).view!.node.data
+			await write(engine, [{ op: 'update', id: rule, data: { ...data, anchors: order(data.anchors as JsonObject[]) } as JsonObject }], { [rule]: await revisionOf(engine, 'rule', rule) })
+			clearDerivedIndexCache()
+		}
+		await setAnchors(([base]) => [{ ...base!, assume }, { ...base!, state: 'paid', assume }])
+		const at = async () => {
+			const index = await indexOf(engine)
+			const found = knownContradictionsIn(await validationOf(index)).filter(entry => entry.code === 'anchor.assume_counterexample')
+			const states = ((await readSemanticNodeById(engine, rule)).view!.node.data.anchors as JsonObject[]).map(anchor => (anchor.state as JsonObject).key)
+			return { index, found, states, evaluator: waiverEvaluator(index, PRODUCT_IMPACT_POLICY), digest: pinDigestOf(index, PRODUCT_IMPACT_POLICY, rule) }
+		}
+		const before = await at()
+		expect(before.states).toEqual(['awaitingPayment', 'paid'])
+		expect(before.found.map(entry => entry.path)).toEqual(['/anchors/0/assume', '/anchors/1/assume'])
+		// 豁免等待付款那一筆（順序 0）。存下來的位置不是順序，是那筆錨點內容的 digest；兩種寫法指的是同一個矛盾。
+		const recorded = bindDecision(before.evaluator, knownContradictionsIn(await validationOf(before.index)), { node: rule, kind: 'rule' }, { kind: 'waive', finding: before.found[0]! })
+		if (!recorded.ok) throw new Error(recorded.message)
+		const waiver = recorded.binding
+		expect(waiver.finding!.path).toMatch(/^\/anchors\/sha256:[0-9a-f]{64}\/assume$/u)
+		expect(before.evaluator.stablePath(rule, waiver.finding!.path)).toBe(waiver.finding!.path)
+		expect(bindDecision(before.evaluator, knownContradictionsIn(await validationOf(before.index)), { node: rule, kind: 'rule' }, { kind: 'waive', finding: waiver.finding! })).toEqual(recorded)
+		expect(before.found.map(entry => before.evaluator.covers(waiver, entry))).toEqual([true, false])
+
+		// 只換順序：Rule 的 digest 不變，診斷的順序位置對調。豁免還是只涵蓋等待付款那一筆（現在在順序 1）。
+		await setAnchors(anchors => [anchors[1]!, anchors[0]!])
+		const after = await at()
+		expect(after.states).toEqual(['paid', 'awaitingPayment'])
+		expect(after.digest).toBe(before.digest)
+		expect(after.found.map(entry => entry.path)).toEqual(['/anchors/0/assume', '/anchors/1/assume'])
+		expect(after.evaluator.holds(waiver)).toBe(true)
+		expect(after.found.map(entry => after.evaluator.covers(waiver, entry))).toEqual([false, true])
+		expect(after.evaluator.inEffect(waiver, after.found)).toBe(true)
+
+		// 那筆錨點的內容改了（假設換掉）：Rule 的 digest 變了，豁免失效。
+		await setAnchors(anchors => [anchors[0]!, { ...anchors[1]!, assume: { op: 'gte', args: [{ noun: coupon }, money('1')] } }])
+		const changed = await at()
+		expect(changed.digest).not.toBe(before.digest)
+		expect(changed.evaluator.inEffect(waiver, changed.found)).toBe(false)
 	})
 
 	it('reports a counterexample under the assume as a known contradiction and drops the evidence', async () => {

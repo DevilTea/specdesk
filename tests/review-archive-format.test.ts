@@ -8,6 +8,7 @@ import { diagnostics } from '../src/logging/diagnostics'
 import { withGitSession } from '../src/platform/git/isolated-git'
 import { ARCHIVE_THREAD_MAX_MESSAGES, archiveBytes, messageFile, threadFile, tombstoneFile, validateArchiveFile, type ArchivedMessage, type ArchivedThread } from '../src/platform/reviews/archive-format'
 import { archiveCommitViolations, createArchiveCommit, writeArchiveBlobs } from '../src/platform/reviews/archive-git'
+import { DECISION_BINDS_MAX } from '../src/platform/reviews/decision-binding'
 import { IMPACT_ARCHIVE_OVERHEAD_BYTES, IMPACT_VIA_MAX, impactArchiveBytes, impactThreadBudget, impactThreadJson, parseImpactThreadData, splitImpactListing, type ImpactListedNode, type ImpactThreadData } from '../src/platform/reviews/impact-threads'
 import { REVIEW_MENTION_MAX, REVIEW_MENTION_STORED_MAX } from '../src/platform/reviews/mentions'
 import { REVIEW_ARCHIVE_COMMIT_MAX_BYTES, REVIEW_MESSAGE_MAX_LENGTH } from '../src/platform/reviews/threads'
@@ -195,6 +196,88 @@ describe('review archive files (P1-11)', () => {
 		const impactFile = threadFile(impactThread)
 		const back = validateArchiveFile(impactFile.path, impactFile.bytes)
 		expect(back.ok && back.file.kind === 'thread' ? back.file.thread.impact : undefined).toEqual(impact)
+	})
+
+	// W-03h2（11 §7.4〔共識：D278、D329〕〔推得：D357〕，27 §4：「Decision 的檔案寫種類、綁定和 finding」；歸檔格式第一次公開發佈前維持 1）：
+	// 有種類的 Decision 在 `decision` 裡多寫 `kind`、`binds[]` 和選填的 `finding`；一般的 Decision 照舊沒有這些欄位。
+	it('archives the kind, the bound digests and the finding of a waiver or an accepted-evidence Decision, and validates them (W-03h2, D278, D329)', () => {
+		const row = '01936b3e-7d2a-7c4e-8f00-0000000000c9'
+		const digest = (fill: string) => `sha256:${fill.repeat(64)}`
+		const plain = thread().decision!
+		const check = (value: ArchivedThread) => {
+			const file = threadFile(value)
+			return { file, json: JSON.parse(file.bytes.toString('utf8')) as Record<string, unknown> & { decision: Record<string, unknown> }, parsed: validateArchiveFile(file.path, file.bytes) }
+		}
+		// 一般的 Decision：沒有種類的欄位。
+		expect(Object.keys(check(thread()).json.decision)).not.toEqual(expect.arrayContaining(['kind']))
+		for (const field of ['kind', 'binds', 'finding']) expect(check(thread()).json.decision).not.toHaveProperty(field)
+
+		// 單一節點的豁免（沒寫 finding）、接受為驗證依據。
+		for (const kind of ['waive', 'accept_as_evidence'] as const) {
+			const value = thread({ decision: { ...plain, binding: { kind, binds: [{ node: 'rule-1', digest: digest('a') }] } } })
+			const { json, parsed } = check(value)
+			expect(json.decision).toMatchObject({ kind, binds: [{ node: 'rule-1', digest: digest('a') }] })
+			expect(json.decision).not.toHaveProperty('finding')
+			expect(parsed.ok && parsed.file.kind === 'thread' ? parsed.file.thread : undefined, kind).toEqual(value)
+		}
+		// Rule 的錨點上的矛盾：位置是那筆錨點內容的 digest（錨點沒有元素 ID，〔判讀〕），照樣歸檔、驗得過、讀得回來。
+		const onAnchor = thread({ decision: { ...plain, binding: { kind: 'waive', binds: [{ node: 'lifecycle-1', digest: digest('e') }, { node: 'rule-1', digest: digest('a') }], finding: { code: 'anchor.assume_counterexample', node: 'rule-1', path: `/anchors/${digest('f')}/assume` } } } })
+		const anchored = check(onAnchor)
+		expect(anchored.json.decision.finding).toEqual({ code: 'anchor.assume_counterexample', node: 'rule-1', path: `/anchors/${digest('f')}/assume` })
+		expect(anchored.parsed.ok && anchored.parsed.file.kind === 'thread' ? anchored.parsed.file.thread : undefined).toEqual(onAnchor)
+		// 多節點的豁免：錨定在例子列上，綁定那一列、持有公式的 Rule 和名詞，寫明是哪一個矛盾；`binds` 依節點、列排序。
+		const finding = { code: 'example.mismatch', node: 'scenario-1', path: `/examples/rows/${row}/expect/col` }
+		const multi = thread({ anchorId: 'scenario-1', anchorNodeKind: 'scenario', anchorRow: row, decision: { ...plain, binding: { kind: 'waive', binds: [{ node: 'scenario-1', row, digest: digest('c') }, { node: 'rule-1', digest: digest('a') }, { node: 'noun-1', digest: digest('b') }], finding } } })
+		const archived = check(multi)
+		expect(archived.json.decision).toMatchObject({ kind: 'waive', binds: [{ node: 'noun-1', digest: digest('b') }, { node: 'rule-1', digest: digest('a') }, { node: 'scenario-1', row, digest: digest('c') }], finding })
+		const back = archived.parsed.ok && archived.parsed.file.kind === 'thread' ? archived.parsed.file.thread : undefined
+		expect(back?.decision?.binding).toEqual({ kind: 'waive', binds: [{ node: 'noun-1', digest: digest('b') }, { node: 'rule-1', digest: digest('a') }, { node: 'scenario-1', row, digest: digest('c') }], finding })
+		// 說明被標記刪除（D298）：種類、綁定和 finding 還在。
+		const redacted = check(thread({ ...multi, decision: { ...multi.decision!, body: null, redactedAt: AT } }))
+		expect(redacted.json.decision).toMatchObject({ kind: 'waive', finding })
+		expect(redacted.parsed.ok && redacted.parsed.file.kind === 'thread' ? redacted.parsed.file.thread.decision?.binding?.binds : undefined).toHaveLength(3)
+
+		const good = archived.json
+		const bad = (decision: Record<string, unknown>, rest: Record<string, unknown> = {}) => validateArchiveFile(archived.file.path, archiveBytes({ ...good, ...rest, decision })).ok
+		expect(bad(good.decision)).toBe(true)
+		// 錨定在整個 Scenario 上的留言串可以豁免它其中一列的矛盾（綁定裡有 Scenario 自己）。
+		expect(bad({ ...good.decision, binds: [...(good.decision.binds as Record<string, unknown>[]), { node: 'scenario-1', digest: digest('d') }].sort((a, b) => `${String(a.node)}\u0000${String(a.row ?? '')}` < `${String(b.node)}\u0000${String(b.row ?? '')}` ? -1 : 1) }, { anchor: { node: 'scenario-1' } })).toBe(true)
+		const binds = good.decision.binds as Record<string, unknown>[]
+		const without = (field: string) => Object.fromEntries(Object.entries(good.decision).filter(([key]) => key !== field))
+		for (const [name, decision, rest] of [
+			// 種類、綁定要一起寫；多節點一定要有 finding；`accept_as_evidence` 沒有 finding。
+			['kind without binds', without('binds')],
+			['binds without kind', without('kind')],
+			['finding alone', { ...without('kind'), binds: undefined }],
+			['several nodes without finding', without('finding')],
+			['unknown kind', { ...good.decision, kind: 'approve' }],
+			['accepted evidence with a finding', { ...good.decision, kind: 'accept_as_evidence', binds: [binds[1]] }],
+			// 同一份內容只有一種寫法：沒排序、重複的不收。
+			['unsorted', { ...good.decision, binds: [binds[1], binds[0], binds[2]] }],
+			['duplicate', { ...good.decision, binds: [binds[0], binds[0], binds[1], binds[2]] }],
+			['bad digest', { ...good.decision, binds: [{ ...binds[0], digest: 'sha256:1' }, binds[1], binds[2]] }],
+			['unknown bind field', { ...good.decision, binds: [{ ...binds[0], revision: 'r' }, binds[1], binds[2]] }],
+			// 綁定要包含留言串自己的錨點；finding 要在錨點的節點上。
+			['anchor not bound', { ...good.decision, binds: [binds[0], binds[1]] }],
+			['anchor row not bound', { ...good.decision, binds: [binds[0], binds[1], { node: 'scenario-1', digest: digest('c') }] }],
+			['finding on another node', { ...good.decision, finding: { ...finding, node: 'rule-1' } }],
+			// 和記錄時相同：列上的留言串豁免的是那一列的矛盾；接受為驗證依據記在 Rule 上（不是列、不是 Scenario）。
+			['finding on another row', { ...good.decision, finding: { ...finding, path: '/examples/rows/01936b3e-7d2a-7c4e-8f00-0000000000ca/expect/col' } }],
+			['finding on the Scenario, not the row', { ...good.decision, finding: { ...finding, path: '/eventPath/events/0' } }],
+			['accepted evidence on a row', { ...good.decision, kind: 'accept_as_evidence', binds: [binds[2]], finding: undefined }],
+			['accepted evidence on a Scenario', { ...good.decision, kind: 'accept_as_evidence', binds: [{ node: 'scenario-1', digest: digest('c') }], finding: undefined }, { anchor: { node: 'scenario-1' } }],
+			// 只記在錨定節點（或例子列）的留言串上。
+			['on a topic thread', { ...good.decision, binds: [binds[1]], finding: undefined }, { anchor: { topicId: 'rule-1' } }],
+		] as const) {
+			const cleaned = Object.fromEntries(Object.entries(decision).filter(([, value]) => value !== undefined))
+			expect(bad(cleaned, rest ?? {}), name).toBe(false)
+		}
+
+		// 最大的一份（綁定到上限、說明最長而且每個字元都要跳脫）放得進一個歸檔 commit。
+		const most = Array.from({ length: DECISION_BINDS_MAX - 1 }, (_, index) => ({ node: `${index}`.padStart(100, '\u0001'), digest: digest('f') }))
+		const worst = threadFile(thread({ decision: { ...plain, body: '\u0001'.repeat(REVIEW_MESSAGE_MAX_LENGTH), binding: { kind: 'waive', binds: [{ node: 'rule-1', digest: digest('a') }, ...most], finding: { code: 'c'.repeat(200), node: 'rule-1', path: `/${'\u0001'.repeat(1999)}` } } } }))
+		expect(validateArchiveFile(worst.path, worst.bytes).ok).toBe(true)
+		expect(worst.bytes.length).toBeLessThan(REVIEW_ARCHIVE_COMMIT_MAX_BYTES)
 	})
 
 	it('packs files into commits under the limit in order (D99)', () => {
