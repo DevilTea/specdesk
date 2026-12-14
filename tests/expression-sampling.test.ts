@@ -6,7 +6,8 @@ import type { JsonObject } from '../src/domain/validation'
 import { clearFocusedCache } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { blocksMerge } from '../src/platform/derived-index/validate'
-import { ruleSamplingFindings, sampleDefinition, SAMPLING_VALIDATE_BUDGET } from '../src/platform/semantic/expression-sampling'
+import { ruleDefinitionViews } from '../src/platform/semantic/expression-reads'
+import { claimChecks, ruleSamplingFindings, sampleDefinition, SAMPLING_VALIDATE_BUDGET } from '../src/platform/semantic/expression-sampling'
 import { indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
@@ -242,5 +243,60 @@ describe('proof and sampling of authored properties in validate (W-03g2 acceptan
 		])
 		expect(found.find(item => item.code === 'property.sampling_incomplete')!.sampling!.counts).toMatchObject({ samples: 200, checked: 0, discarded: 200 })
 		expect(sampleDefinition(await world(), await idOf('never'))!.claims.property).toEqual({ status: 'vacuous', method: 'interval' })
+	})
+})
+
+describe('evidence levels in the read of a Rule (W-03g2 acceptance 6; 11 §6, D312, D347 point 4, D360, D395)', () => {
+	it('labels each claim of a formula and each authored property as proved or sampled, says why a claim is not proved, and what the proof covers', async () => {
+		const { engine, rule } = await workspace({
+			formulas: {
+				fee: { type: twd({ min: '0' }), expression: { op: 'if', condition: { op: 'gt', args: [{ noun: 'coupon' }, money('100')] }, then: money('5'), else: money('0') } },
+				square: { type: { type: 'integer', min: '0' }, expression: { op: 'add', args: [{ op: 'sub', args: [{ op: 'mul', args: [{ noun: 'count' }, { noun: 'count' }] }, { op: 'mul', args: [integer('2'), { noun: 'count' }] }] }, integer('1')] } },
+				payable: { type: twd({ min: '0' }), expression: { op: 'sub', args: [{ formula: 'subtotal' }, { noun: 'coupon' }] } },
+				average: { type: twd(), expression: { op: 'div', args: [{ noun: 'coupon' }, { noun: 'count' }], scale: 0, rounding: 'half-up' } },
+			},
+			predicates: { cheap: { predicate: { op: 'lte', args: [{ noun: 'coupon' }, money('10')] } } },
+			properties: {
+				right: { followUp: { coupon: { op: 'add', args: [{ noun: 'coupon' }, money('1')] } }, holds: { op: 'lte', args: [{ formula: 'payable', run: 'followUp' }, { formula: 'payable' }] } },
+				squares: { assume: { op: 'gte', args: [{ noun: 'count' }, integer('50')] }, holds: { op: 'gte', args: [{ formula: 'square' }, integer('0')] } },
+				never: { assume: { op: 'lt', args: [{ noun: 'coupon' }, money('0')] }, holds: { op: 'lte', args: [{ noun: 'coupon' }, money('10')] } },
+			},
+		})
+		const view = (await readSemanticNodeById(engine, rule)).view!
+		const of = (list: readonly { key: string; checks?: readonly { claim: string; status: string; level?: string; text: string }[] }[]) => Object.fromEntries(list.map(item => [item.key, item.checks!.map(check => [check.claim, check.status, check.level ?? ''])]))
+		const text = (list: readonly { key: string; checks?: readonly { claim: string; text: string }[] }[], key: string, claim: string) => list.find(item => item.key === key)!.checks!.find(check => check.claim === claim)!.text
+		// 公式有「結果在宣告範圍內」和「求值不失敗」兩個主張，Predicate 只有後者；通過的才有層級。
+		expect(of(view.definitions!)).toEqual({
+			fee: [['range', 'proved', 'proved'], ['defined', 'proved', 'proved']],
+			square: [['range', 'sampled', 'sampled'], ['defined', 'sampled', 'sampled']],
+			payable: [['range', 'counterexample', ''], ['defined', 'counterexample', '']],
+			average: [['range', 'proved', 'proved'], ['defined', 'counterexample', '']],
+			cheap: [['defined', 'proved', 'proved']],
+		})
+		expect(of(view.properties!)).toEqual({ right: [['property', 'sampled', 'sampled']], squares: [['property', 'proved', 'proved']], never: [['property', 'vacuous', '']] })
+		// 證明：寫方法；「求值不失敗」寫明證明涵蓋的是什麼（D395）。
+		expect(text(view.definitions!, 'fee', 'range')).toBe('Proved by interval analysis: the result is within the declared range for every valid input.')
+		expect(text(view.definitions!, 'fee', 'defined')).toBe('Proved by interval analysis: for every valid input, evaluation does not divide by zero and no value leaves its declared range. The proof covers only these two failures; the digit limits of evaluation are not part of it (D395).')
+		// 抽樣通過：寫為什麼沒有證明、檢查了幾個樣本（D360「抽樣通過；證明：處理不了（非線性）」）。
+		expect(text(view.definitions!, 'square', 'range')).toBe('Sampled, not proved (the definition is nonlinear): the result was within the declared range on 200 of 200 random valid input(s).')
+		expect(text(view.properties!, 'right', 'property')).toMatch(/^Sampled, not proved \(the definition is nonlinear\): the property held on \d+ of 200 random valid input\(s\)( \(.+\))?\.$/u)
+		// 沒通過、沒做完：指到 validate，那裡有診斷。
+		expect(text(view.definitions!, 'payable', 'range')).toBe('Not passed: sampling found a valid input that is a counterexample; validate reports it.')
+		expect(text(view.properties!, 'never', 'property')).toBe('Not finished: the assume can never hold (proved by interval analysis), so nothing was checked; validate reports it.')
+		// 讀取不產生診斷：層級只是顯示（D360）。
+		expect(view.diagnostics).toEqual([])
+	})
+
+	it('leaves the checks out for a definition that does not compile, and marks them skipped when the budget of the read is used up', async () => {
+		const { engine, rule, world, idOf } = await workspace({ formulas: {
+			// 件數（整數）加金額：型別不相容，編譯不起來。
+			broken: { type: twd(), expression: { op: 'add', args: [{ noun: 'count' }, money('1')] } },
+		} })
+		const view = (await readSemanticNodeById(engine, rule)).view!
+		expect(view.definitions!.map(item => [item.key, item.checks, item.checksSkipped])).toEqual([['broken', undefined, undefined]])
+		expect(view.properties).toBeUndefined()
+		const all = await world()
+		expect(ruleDefinitionViews(all, rule, { remaining: 0 }).map(item => [item.key, item.checks, item.checksSkipped])).toEqual([['broken', undefined, true]])
+		expect(claimChecks(all, await idOf('broken'), { remaining: 10 })).toBeUndefined()
 	})
 })

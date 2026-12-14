@@ -395,3 +395,65 @@ export function anchorSamplingFindings(world: ExpressionWorld, ruleId: string, i
 		return [{ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `No sample that satisfies the assume of this anchor could compute its Predicate ${predicate}${countsText(verdict.counts)}, so sampling did not finish (11 §6).`, sampling: { claim: 'invariant', definition: predicate, ...(verdict.counts ? { counts: verdict.counts } : {}) } }]
 	return []
 }
+
+// ---- 層級的顯示（讀取用） ----
+
+/**
+ * 一個主張檢查到哪裡（W-03g2 驗收 6；11 §6〔共識：D312、D347 第 4 點、D360、D395〕）：證得出標「證明」，否則抽樣，沒有反例標「抽樣通過」並寫明
+ * 為什麼沒有證明。這是證據層級的顯示，不是驗證依據的種類（D312），本身不產生診斷（D360）；反例和沒做完的檢查由 validate 報。
+ */
+export type ClaimCheck = Readonly<{
+	claim: 'range' | 'defined' | 'property'
+	status: ClaimVerdict['status']
+	/** 通過時的證據層級：抽樣通過或證明。沒通過、沒做完時沒有。 */
+	level?: 'sampled' | 'proved'
+	text: string
+}>
+
+const PROOF_METHOD: Readonly<Record<ExpressionProofMethod, string>> = { interval: 'interval analysis', linear: 'linear integer arithmetic' }
+const NOT_PROVED: Readonly<Record<ExpressionProofIncompleteReason, string>> = {
+	'invalid': 'the claim cannot be stated for the proof',
+	'nonlinear': 'the definition is nonlinear',
+	'unbounded-list': 'a list it reads has no maxItems',
+	'budget': 'the proof ran out of budget',
+	'unconfirmed': 'the proof reached no confirmed answer',
+}
+const NOT_FINISHED = { 'invalid': 'the definition does not compile', 'no-samples': 'no sample could be checked', 'limit': 'the samples went over the evaluation limits' } as const
+/** 每種主張的說法：證明的主張、抽樣通過的主張。「求值不失敗」的證明只涵蓋除以 0 和超出宣告的範圍，標示寫明（D395）。 */
+const CLAIM_TEXT = {
+	range: { proved: 'the result is within the declared range for every valid input.', sampled: 'the result was within the declared range' },
+	defined: { proved: 'for every valid input, evaluation does not divide by zero and no value leaves its declared range. The proof covers only these two failures; the digit limits of evaluation are not part of it (D395).', sampled: 'evaluation did not fail' },
+	property: { proved: 'the property holds for every valid input that satisfies its assume.', sampled: 'the property held' },
+} as const
+
+function claimCheck(claim: ClaimCheck['claim'], verdict: ClaimVerdict): ClaimCheck {
+	switch (verdict.status) {
+		case 'proved': return { claim, status: 'proved', level: 'proved', text: `Proved by ${PROOF_METHOD[verdict.method]}: ${CLAIM_TEXT[claim].proved}` }
+		case 'sampled': {
+			const { counts } = verdict
+			// 沒檢查到的樣本各是什麼原因（有的才寫）。
+			const parts = [[counts.unmet, 'outside the assume'], [counts.discarded, 'discarded'], [counts.failed, 'failed to evaluate'], [counts.limited, 'over the evaluation limits']] as const
+			const rest = parts.filter(([count]) => count > 0).map(([count, what]) => `${count} ${what}`).join(', ')
+			const skipped = rest ? ` (${rest})` : ''
+			return { claim, status: 'sampled', level: 'sampled', text: `Sampled, not proved (${NOT_PROVED[verdict.proof]}): ${CLAIM_TEXT[claim].sampled} on ${counts.checked} of ${counts.samples} random valid input(s)${skipped}.` }
+		}
+		case 'counterexample': return { claim, status: 'counterexample', text: `Not passed: ${verdict.found === 'proof' ? 'the proof' : 'sampling'} found a valid input that is a counterexample; validate reports it.` }
+		case 'vacuous': return { claim, status: 'vacuous', text: `Not finished: the assume can never hold (proved by ${PROOF_METHOD[verdict.method]}), so nothing was checked; validate reports it.` }
+		case 'incomplete': return { claim, status: 'incomplete', text: `Not finished: ${NOT_FINISHED[verdict.reason]}; validate reports it.` }
+	}
+}
+
+/**
+ * 一個公式、Predicate 或性質的每個主張檢查到哪裡。編譯不起來時是 undefined；預算用完時也是 undefined（`budget` 不再扣），呼叫端標示沒有算。
+ */
+export function claimChecks(world: ExpressionWorld, id: string, budget: { remaining: number }): readonly ClaimCheck[] | undefined {
+	if (budget.remaining <= 0) return undefined
+	const result = sampleDefinition(world, id)
+	if (!result) return undefined
+	budget.remaining -= result.cost
+	return (['range', 'defined', 'property'] as const).flatMap((claim) => {
+		const verdict = result.claims[claim]
+		return verdict ? [claimCheck(claim, verdict)] : []
+	})
+}
+
