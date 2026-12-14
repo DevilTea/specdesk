@@ -440,6 +440,21 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			await expect.poll(commit, { timeout: 15_000 }).toBe(AGAIN.slice(0, 8))
 			expect(await page.locator('[data-spec-outline-error]').count()).toBe(0)
 			expect(await page.locator(`[data-spec-node][data-spec-node-id="${ids.r3}"] [data-spec-anchor]`).count()).toBe(1)
+
+			// 矩陣檢視也一樣：矩陣讀到更新的 commit、大綱重讀失敗時，錯誤寫在畫面上（不會默默留著舊的 commit），重試之後跟上。
+			const THIRD = 'd'.repeat(40)
+			moved = THIRD
+			outlineFails = true
+			await page.locator('[data-spec-view="matrix"]').click()
+			await page.locator('[data-spec-matrix-row]').first().waitFor({ timeout: 15_000 })
+			await page.locator('[data-spec-outline-error]').waitFor({ timeout: 15_000 })
+			expect(await commit()).toBe(AGAIN.slice(0, 8))
+			expect(await page.locator('[data-spec-matrix-row]').count()).toBe(5)
+			outlineFails = false
+			await page.locator('[data-spec-outline-error]').getByRole('button', { name: 'Retry', exact: true }).click()
+			await expect.poll(commit, { timeout: 15_000 }).toBe(THIRD.slice(0, 8))
+			expect(await page.locator('[data-spec-outline-error]').count()).toBe(0)
+			expect(await page.locator('[data-spec-matrix-row]').count()).toBe(5)
 		}
 		finally { await close(context, page) }
 	}, 180_000)

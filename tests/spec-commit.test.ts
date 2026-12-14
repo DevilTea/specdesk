@@ -96,6 +96,31 @@ describe('the commit written on the spec screens and the commit each panel shows
 		scope.stop()
 	})
 
+	it('reads the outline once per move when one of two aligned panels sees the source move', async () => {
+		const source = { head: 'C1' }
+		const { outline, current, onShownCommit, expected } = page(source)
+		await outline.refresh()
+		const node = resource<Read>(async () => ({ gitCommit: source.head }))
+		const graph = resource<Read>(async () => ({ gitCommit: source.head }))
+		const scope = effectScope()
+		scope.run(() => {
+			useSpecCommit(() => node.data.value, expected, node.refresh, onShownCommit)
+			useSpecCommit(() => graph.data.value, expected, graph.refresh, onShownCommit)
+		})
+		await node.refresh()
+		await graph.refresh()
+		await settle()
+		expect([outline.reads(), node.reads(), graph.reads()]).toEqual([1, 1, 1])
+		// 來源往前走了，關聯圖重讀（例如換了層數）：頁面重讀大綱一次，節點跟著重讀一次；節點還顯示 C1 的那一刻不會讓頁面再讀一次大綱。
+		source.head = 'C2'
+		await graph.refresh()
+		await settle()
+		expect({ page: current.value?.gitCommit, node: node.data.value?.gitCommit, graph: graph.data.value?.gitCommit }).toEqual({ page: 'C2', node: 'C2', graph: 'C2' })
+		expect(outline.reads()).toBe(2)
+		expect(node.reads()).toBe(2)
+		scope.stop()
+	})
+
 	it('stops after one re-read of each side when they cannot be brought to the same commit', async () => {
 		// 這一塊每次讀到的都是 C1（實際上不會發生，來源只往前走）：不會一直重讀下去。
 		const source = { head: 'C2' }

@@ -281,6 +281,18 @@ const short = (commit: string): string => commit.slice(0, 8)
         />
       </nav>
 
+      <!--
+        大綱會在背景重讀（來源往前走了、連線恢復），畫面寫的 commit 是它讀的：重讀失敗時寫出錯誤（兩個檢視都寫，矩陣檢視也靠它對齊 commit），
+        已經讀到的那一份留在畫面上。
+      -->
+      <WbLoadError
+        v-if="outlineFailed && outline.error.value"
+        :title="t('spec.outline.loadError')"
+        :error="outline.error.value"
+        data-spec-outline-error
+        @retry="outline.refresh()"
+      />
+
       <SpecTraceabilityMatrix
         v-if="mode === 'matrix'"
         :key="sourceKey"
@@ -293,16 +305,8 @@ const short = (commit: string): string => commit.slice(0, 8)
       />
 
       <template v-else>
-        <!-- 大綱會在背景重讀（來源往前走了、連線恢復）：重讀失敗時寫出錯誤，已經讀到的那一份留在畫面上。 -->
-        <WbLoadError
-          v-if="outlineFailed && outline.error.value"
-          :title="t('spec.outline.loadError')"
-          :error="outline.error.value"
-          data-spec-outline-error
-          @retry="outline.refresh()"
-        />
         <p
-          v-else-if="!current"
+          v-if="!current && !outlineFailed"
           class="text-sm text-muted"
           role="status"
         >
