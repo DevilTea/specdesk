@@ -17,7 +17,7 @@ import type { StoredNumericType, StoredScalarType } from './noun-type'
  *   那個定義的閉包，結果才只看閉包，不看同一條 Rule 裡不相干的定義（和 `expression-sampling.ts` 的做法相同；編譯用 ID 衍生的名稱，改 `key` 不改變結果，D337）。
  * - **決策表的切換點**和**值域端點**：組一個「那一欄（或那個名詞、公式）等於那個值」的 Predicate，問 `checkExpression` 它是不是永遠不成立：反例就是落在上面的
  *   輸入。列要算到這條 Rule 才算涵蓋（`boundary-coverage.ts`），所以條件另外帶上要一起求得出值的東西：決策表是其他的名詞、公式、Predicate 欄；名詞的值域端點是
- *   這條 Rule 讀它的第一個定義（沒有的話是決策表的其他欄）。Lifecycle 的狀態欄不是名詞，建議的列不填。
+ *   列算到這條 Rule 的每一種方式（`waysToReach`），一種一種試。Lifecycle 的狀態欄不是名詞，建議的列不填。
  * - **走不到**：證明沒有任何輸入落得上去的切換點或端點列在 `unreachable`，不給建議。它在邊界覆蓋裡照舊算沒涵蓋（W-03g1 的算法不動）。
  * - 找不到、也證明不了沒有的，不給建議也不列走不到。編譯不過（validate 另有診斷）時整個邊界沒有建議。
  * - 結果依 Workspace 快取。`cost` 是用掉的抽樣預算（一個樣本算 1、一次證明算 1），呼叫端照它扣（覆蓋，`coverage.ts`）。
@@ -178,19 +178,38 @@ function suggest(world: ExpressionWorld, ruleId: string, missing: UncoveredBound
 	}
 	if (missing.kind !== 'domainEnd') return NONE
 	const end = missing.end
+	let unreached = true
 	const source: Source = end.kind === 'noun' ? { noun: end.target } : { formula: end.target }
 	const type = typeOf(world, source)
 	if (!type) return NONE
-	let along: readonly Source[] = []
-	if (end.kind === 'noun') {
-		// 名詞的值只看算到這條 Rule 的列：帶上這條 Rule 讀它的第一個定義，沒有的話是決策表的其他欄。
-		const reader = world.definitionsOf(ruleId).find(definition => closureOf(world, [definition.id]).nouns.has(end.target))
-		along = reader
-			? [reader.kind === 'formula' ? { formula: reader.id } : { predicate: reader.id }]
-			: [...tableSources(world, ruleId).values()].filter(other => !('noun' in other && other.noun === end.target))
+	// 名詞的值只看算到這條 Rule 的列，而列算到這條 Rule 的方式不只一種：一種一種試，找到一組輸入就是建議；每一種都證明落不上去，才是走不到。
+	for (const way of end.kind === 'noun' ? waysToReach(world, ruleId, end.target) : [{ along: [], suggest: true }]) {
+		// 不拿來建議的方式只用來確認「走不到」；前面已經有證不出來的，就不必再看。
+		if (!way.suggest && !unreached) break
+		const result = valueInputs(world, ruleId, source, type, end.value, way.along)
+		cost += result.cost
+		if (result.inputs) {
+			if (way.suggest) suggestions.push({ values: result.inputs, reason: 'boundary', note: `The ${end.kind} ${world.keyOf(end.target) ?? end.target} is at its declared ${end.bound} ${end.value}; fill in the expected values from the requirement.` })
+			unreached = false
+			break
+		}
+		if (!result.unreachable) unreached = false
 	}
-	const result = valueInputs(world, ruleId, source, type, end.value, along)
-	if (result.inputs) suggestions.push({ values: result.inputs, reason: 'boundary', note: `The ${end.kind} ${world.keyOf(end.target) ?? end.target} is at its declared ${end.bound} ${end.value}; fill in the expected values from the requirement.` })
-	else if (result.unreachable) unreachable.push(end.value)
-	return { suggestions, unreachable, cost: result.cost }
+	if (unreached) unreachable.push(end.value)
+	return { suggestions, unreachable, cost }
+}
+
+/**
+ * 一列帶著某個名詞的值算到一條 Rule 的每一種方式（`boundary-coverage.ts` 的「算到」：算了這條 Rule 的某個公式或 Predicate，或 match 了它的決策表），各是一組要一起
+ * 求得出值的東西。順序是找建議的順序：先是讀那個名詞的定義（照 Rule 裡的順序），再是決策表的其他欄。不讀那個名詞的定義排在最後、不拿來建議（那樣的列只是順便帶著
+ * 那個值），但它算得出來時，端點就不是「證明了走不到」。
+ */
+function waysToReach(world: ExpressionWorld, ruleId: string, noun: string): readonly Readonly<{ along: readonly Source[]; suggest: boolean }>[] {
+	const definitions = world.definitionsOf(ruleId)
+	const reads = new Set(definitions.filter(definition => closureOf(world, [definition.id]).nouns.has(noun)).map(definition => definition.id))
+	const one = (definition: (typeof definitions)[number]): readonly Source[] => [definition.kind === 'formula' ? { formula: definition.id } : { predicate: definition.id }]
+	const ways: Readonly<{ along: readonly Source[]; suggest: boolean }>[] = definitions.filter(definition => reads.has(definition.id)).map(definition => ({ along: one(definition), suggest: true }))
+	if (world.decisionTableOf(ruleId)) ways.push({ along: [...tableSources(world, ruleId).values()].filter(other => !('noun' in other && other.noun === noun)), suggest: true })
+	for (const definition of definitions) if (!reads.has(definition.id)) ways.push({ along: one(definition), suggest: false })
+	return ways.length > 0 ? ways : [{ along: [], suggest: true }]
 }

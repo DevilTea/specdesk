@@ -137,6 +137,34 @@ describe('suggested example rows for uncovered boundaries (W-03g2 acceptance 4; 
 		expect(found.message).toMatch(/No example row is on d = -1, d = 0 for the gte comparison in couponNotNegative.* No input can be on d = -1 \(proved\), so no example can cover it\.$/u)
 	})
 
+	it('looks at every definition of the Rule that can reach a noun domain end, not only the first one that reads the noun (review of W-03g2)', async () => {
+		const integer = (value: string) => ({ literal: { type: 'integer', value } })
+		const COUNT: SemanticOperation = { op: 'create', kind: 'noun', alias: 'tmp:count', data: { key: 'count', title: '件數', definition: '件數。', type: { type: 'integer', min: '0', max: '10' } } }
+		const small = { small: { predicate: { op: 'lte', args: [{ noun: 'count' }, integer('5')] } } }
+		const rule = (expression: JsonObject): SemanticOperation => ({ op: 'create', kind: 'rule', alias: 'tmp:counted', data: { parent: 'tmp:order', statement: '件數的規則。', expression } })
+		const rows = (expects: string, list: readonly JsonObject[]) => scenario('tmp:counts', 'tmp:counted', { inputs: ['count'], expects: [expects], rows: [...list] })
+		const minEnd = async (operations: readonly SemanticOperation[]) => {
+			const { engine, ids } = await workspace(operations)
+			const found = (await uncovered(engine, ids['tmp:counted']!)).find(item => item.message.includes('the noun count at its declared min 0'))
+			return found && { unreachable: found.unreachable, suggestions: found.suggestions?.map(suggestion => valuesByKey(ids, suggestion.values)), message: found.message }
+		}
+		// 第一個讀件數的定義（件數 − 1，下限 0）在件數 0 算不出來，但第二個（件數 ≤ 5）算得出來：件數 0 走得到，要給建議，不能說證明了走不到。
+		const minus = { ratio: { type: { type: 'integer', min: '0' }, expression: { op: 'sub', args: [{ noun: 'count' }, integer('1')] } } }
+		const first = await minEnd([COUNT, rule({ formulas: minus, predicates: small }), rows('small', [row({ count: '3' }, { small: true })])])
+		expect(first).toMatchObject({ suggestions: [{ count: '0' }] })
+		expect(first!.unreachable).toBeUndefined()
+		expect(first!.message).not.toMatch(/proved/u)
+		// 照建議補一列，端點就涵蓋了。
+		expect(await minEnd([COUNT, rule({ formulas: minus, predicates: small }), rows('small', [row({ count: '3' }, { small: true }), row({ count: '0' }, { small: true })])])).toBeUndefined()
+		// 第一個定義在端點上除以 0（證明層不處理除法的走不到），第二個照樣算得出來：也要有建議。
+		const divided = { ratio: { type: { type: 'integer' }, expression: { op: 'div', args: [integer('100'), { noun: 'count' }], scale: 0, rounding: 'half-up' } } }
+		expect(await minEnd([COUNT, rule({ formulas: divided, predicates: small }), rows('small', [row({ count: '3' }, { small: true })])])).toMatchObject({ suggestions: [{ count: '0' }] })
+		// 讀件數的定義只有那個公式時，件數 0 的列沒有一列算得到這條 Rule：才是證明了走不到。
+		const only = await minEnd([COUNT, rule({ formulas: minus }), rows('ratio', [row({ count: '3' }, { ratio: '2' })])])
+		expect(only).toMatchObject({ unreachable: ['0'] })
+		expect(only!.suggestions).toBeUndefined()
+	})
+
 	it('gives the same suggestions after the keys are renamed (D328, D337)', async () => {
 		const { engine, ids } = await workspace([FEE([row({ items: [item('999')], coupon: '5' }, { shipping: '80' })])])
 		const rule = ids['tmp:shipping']!
