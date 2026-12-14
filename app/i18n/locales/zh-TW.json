@@ -766,7 +766,7 @@
       "invariant_violated": "落在不變條件錨點的列，或示範它的規則的情境的列，讓錨點的 Predicate 不成立。",
       "invariant_out_of_scope": "落在不變條件錨點的列算不出錨點的 Predicate，不算進這個錨點的例子。",
       "boundary_uncovered": "門檻的一側或宣告的範圍端點沒有例子列。",
-      "weak": "把規格微調一處，沒有例子列分辨得出來：這裡的例子太弱。"
+      "weak": "把公式、Predicate 或決策表微調一處，沒有例子列分辨得出來：這裡的例子太弱。"
     },
     "formula": {
       "result_out_of_range": "輸入都在宣告的範圍內時，公式算出超出宣告範圍的結果。",

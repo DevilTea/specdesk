@@ -766,7 +766,7 @@
       "invariant_violated": "A row at an invariant anchor, or of a Scenario that demonstrates its Rule, makes the anchor's Predicate false.",
       "invariant_out_of_scope": "A row at an invariant anchor cannot compute the anchor's Predicate, so it is left out of the anchor's examples.",
       "boundary_uncovered": "No example row is on one side of a threshold or at a declared range end.",
-      "weak": "No example row notices one small change to the specification: the examples are too weak here."
+      "weak": "No example row notices one small change to a formula, Predicate or decision table: the examples are too weak here."
     },
     "formula": {
       "result_out_of_range": "With inputs inside their declared ranges, a formula gives a result outside its declared range.",
