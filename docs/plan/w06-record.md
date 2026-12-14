@@ -6,10 +6,11 @@ W-06（D397、D400、D401）用 specdesk 自己的寫入工具，把「變更集
 
 ## 1. 結果
 
-- `specdesk-spec` 的 main 在 `7b0165c`，從 `2eef1f0`（原本的 Initial commit）往上三個 commit：
+- `specdesk-spec` 的 main 在 `9f6aec4`，從 `2eef1f0`（原本的 Initial commit）往上四個 commit：
   - `40db498` Initialize the Workspace：平台初始化 Workspace 的變更集（`Specdesk-Approved-By` 是「專案設定」角色核准 config 分類）。
   - `96839f9` W-06：變更集從草稿到 merge：這一塊規格，變更集 `01a276c4-ac22-7493-9205-d6146a9e5707`，PM 角色核准 semantic 分類，23 個檔案。
   - `7b0165c` docs: README 註明這一塊規格之後可以重寫（D400 第 3 點）。README 在 Workspace 以外，平台的變更集改不到（`merge.outside_workspace`），所以直接用 git commit，作者照 owner 的要求掛 owner 的名字。
+  - `9f6aec4` 修正 README 裡 Workspace 的路徑（`.specdesk/semantic/`），一樣直接用 git commit。
 - 內容：1 個 Story、1 個 Feature、8 個有型別的名詞、1 個 Lifecycle、6 條 Rule、6 個 Scenario（例子表共 17 列）。Lifecycle 是一個組合（composition），成員 `status`（7 個狀態，2 個 final）和 `sync`（2 個狀態），13 個公開事件，7 條斷言。
 - merge 時 `validate_change_set`：error 0、warning 0、advisory 2（§4 逐筆說明），`mergeBlocked` false。
 - 每個 Scenario 的例子列和 eventPath 上的 guard，`evaluate_expressions` 都是 `consistent`。
@@ -24,7 +25,7 @@ phase-1.md 的驗收寫「雲端環境的暫時實例 G0 綁 `specdesk-spec`」�
 
 - G0 綁 `https://github.com/DevilTea/specdesk-spec` 時，`POST …/verify` 回 422 `repository.write_failed`（`push_denied`）。伺服器的紀錄是 push `refs/specdesk/setup-check` 時 `RPC failed; HTTP 403`。這個環境出站的 git 走 session 的 proxy，proxy 擋 push 到分支以外的 ref（也擋刪分支），一般分支的 push 可以。開工前的確認（handoff §1.2.1）用的是 `git push --dry-run`，dry-run 不會走到 proxy 的這條規則，所以當時沒有看出來。
 - RFC 和實作其實有退路：主機不收分支以外的 ref 時，寫入檢查改推暫時的分支，備份也改寫 `specdesk/<ID>` 分支（23 §2 第 3 步、§3，D87；`checkWriteAccess` 的 `backupRefKind: 'branch'`）。這次沒有走到退路，因為 proxy 回的 HTTP 403 被分類成 `push_denied`（認證通過但沒有寫入權限，D227），而退路只在 `rejected` 和 `other` 時才走。就算走到退路，proxy 也擋刪分支，寫入檢查用完的暫時分支和 merge、放棄之後的備份分支都刪不掉。這是推論，沒有試過。沒有重試，也沒有找其他路線。
-- 照 D401「不行就回報 owner」，回報了 owner，owner 2026-12-14 選定（對話中「選 1，推上 main」）：在本機副本裡寫、核准、merge，平台的 commit 原樣保留，再用 git 把副本的 main push 到 `specdesk-spec` 的 main（另一個選項是等長期的實例）。push 是快轉，`2eef1f0..7b0165c`。
+- 照 D401「不行就回報 owner」，回報了 owner，owner 2026-12-14 選定（對話中「選 1，推上 main」）：在本機副本裡寫、核准、merge，平台的 commit 原樣保留，再用 git 把副本的 main push 到 `specdesk-spec` 的 main（另一個選項是等長期的實例）。push 是快轉（`2eef1f0..7b0165c`，之後 README 的修正 `7b0165c..9f6aec4`）。
 
 這個做法帶來的後果：
 
