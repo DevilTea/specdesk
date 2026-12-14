@@ -1,0 +1,210 @@
+import { describe, expect, it } from 'vitest'
+import { buildOutlineTree, cellText, decisionTableLayout, outlineNames, outlinePathsTo, relationLayout, relationNodeKind, relationPairs, RELATION_GRAPH_HEIGHT, RELATION_GRAPH_WIDTH, RELATION_KIND_ICONS, shortLabel, specNodeKind } from '../app/utils/spec-view'
+import type { OutlineEntryView } from '../src/server/projects/semantic-views'
+
+// 驗收依據（W-03i1，docs/plan/phase-1.md 的 W-03i1 列和 P1-26；11 §6、11 §8）。語意規格畫面把伺服器的資料排成畫面的純函式；
+// 畫面本身（瀏覽器）在 workbench-spec-browser.test.ts。
+// (1) 大綱樹：Story → Feature → Rule，Scenario 列在它 `demonstrates` 的節點底下；名詞和 Lifecycle 出現在大綱。
+// (2) 決策表：伺服器的 key 檢視排成一欄一個輸入、一欄一個輸出；沒寫的格是任何值；儲存格的區間和聯集寫得出來。
+// (3) 局部關聯圖：同一對節點一條線；位置固定、落在圖裡、不重疊。
+
+const rule = (id: string, statement: string, rank = 'a') => ({ id, rank, statement })
+const ENTRIES: readonly OutlineEntryView[] = [
+	{ kind: 'story', id: 'st1', title: '住戶進門', motivates: ['f1', 'gone'] },
+	{ kind: 'story', id: 'st2', title: '管理員巡邏', motivates: ['f1'] },
+	{ kind: 'feature', id: 'f1', title: '門禁', rules: [rule('r1', '只有住戶能開門。'), rule('r2', '訪客不行。', 'b')] },
+	{ kind: 'feature', id: 'f2', title: '訪客登記', rules: [] },
+	{ kind: 'scenario', id: 's1', title: '住戶刷卡', demonstrates: ['r1', 'r1', 'f1'] },
+	{ kind: 'scenario', id: 's2', title: '訪客刷卡', demonstrates: ['r2'] },
+	{ kind: 'scenario', id: 's3', title: '沒有掛上去', demonstrates: ['elsewhere'] },
+	{ kind: 'noun', id: 'n1', title: '角色', key: 'role' },
+	{ kind: 'lifecycle', id: 'l1', title: '門' },
+]
+
+describe('semantic spec outline tree (P1-26, 11 §6)', () => {
+	it('nests Story → Feature → Rule and lists a Scenario under every node it demonstrates', () => {
+		const tree = buildOutlineTree(ENTRIES)
+		expect(tree.stories.map(story => [story.id, story.features.map(feature => feature.id)])).toEqual([['st1', ['f1']], ['st2', ['f1']]])
+		const feature = tree.stories[0]!.features[0]!
+		expect(feature.rules.map(item => [item.id, item.statement, item.scenarios.map(scenario => scenario.id)])).toEqual([['r1', '只有住戶能開門。', ['s1']], ['r2', '訪客不行。', ['s2']]])
+		// 直接示範 Feature 的 Scenario 列在 Feature 底下；重複寫的目標只算一次。
+		expect(feature.scenarios.map(scenario => scenario.id)).toEqual(['s1'])
+		// 沒有 Story 指到的 Feature、示範的節點不在大綱裡的 Scenario 各自一組；名詞和 Lifecycle 出現在大綱。
+		expect(tree.features.map(item => item.id)).toEqual(['f2'])
+		expect(tree.scenarios.map(item => item.id)).toEqual(['s3'])
+		expect(tree.nouns).toEqual([{ id: 'n1', title: '角色', key: 'role' }])
+		expect(tree.lifecycles).toEqual([{ id: 'l1', title: '門' }])
+	})
+
+	it('keeps deletion marks and survives an empty outline', () => {
+		expect(buildOutlineTree([])).toEqual({ stories: [], features: [], scenarios: [], nouns: [], lifecycles: [] })
+		const tree = buildOutlineTree([{ kind: 'feature', id: 'f', title: '舊功能', deleted: true, rules: [{ ...rule('r', '舊規則'), deleted: true }] }])
+		expect(tree.features[0]).toMatchObject({ deleted: true, rules: [{ id: 'r', deleted: true }] })
+	})
+
+	it('names every node, Rules by their statement', () => {
+		const names = outlineNames(ENTRIES)
+		expect(names.get('r2')).toEqual({ kind: 'rule', title: '訪客不行。' })
+		expect(names.get('l1')).toEqual({ kind: 'lifecycle', title: '門' })
+		expect(names.has('gone')).toBe(false)
+	})
+
+	it('opens the branches that lead to a node', () => {
+		const tree = buildOutlineTree(ENTRIES)
+		// r2 在 f1 底下，f1 在兩個 Story 底下：兩支都展開。
+		expect([...outlinePathsTo(tree, 'r2')].sort()).toEqual(['st1', 'st1/f1', 'st2', 'st2/f1'])
+		// Feature 自己被選到時只要展開 Story，不必展開它自己。
+		expect([...outlinePathsTo(tree, 'f1')].sort()).toEqual(['st1', 'st2'])
+		expect(outlinePathsTo(tree, 's2')).toContain('st1/f1')
+		expect(outlinePathsTo(tree, 'n1')).toEqual([])
+		expect(outlinePathsTo(tree, 'f2')).toEqual([])
+	})
+
+	it('maps unknown kinds to the missing kind', () => {
+		expect(specNodeKind('rule')).toBe('rule')
+		expect(specNodeKind('missing')).toBe('missing')
+		expect(specNodeKind('toString')).toBe('missing')
+		expect(specNodeKind('')).toBe('missing')
+	})
+})
+
+describe('decision table layout (P1-26, 11 §8)', () => {
+	const TABLE = {
+		id: 't', key: 'access', hitPolicy: 'unique',
+		inputs: [{ id: 'c1', source: 'role' }, { id: 'c2', source: { noun: '01a2755a-0000-7000-8000-000000000001' } }, { id: 'c3', source: { lifecycleId: 'l1', member: ['door', 'lock'] } }],
+		outputs: [{ id: 'o1', key: 'allowed', type: { type: 'enum', values: ['yes', 'no'] } }, { id: 'o2', key: 'fee', title: '費用' }],
+		rules: [
+			{ id: 'x1', key: 'admin', title: '管理員', when: { role: 'admin', 'door.lock': ['open', 'closed'] }, then: { allowed: 'yes', fee: '0' } },
+			{ id: 'x2', key: 'guest', when: { ROLE: 'guest', c2: { gte: '1', lt: '5' } }, then: { allowed: 'no' } },
+			{ id: 'x3', key: 'rest', then: { allowed: 'no' } },
+		],
+	}
+
+	it('lays out one column per input and output, matching when keys by display name or column ID', () => {
+		const layout = decisionTableLayout(TABLE)!
+		expect(layout).toMatchObject({ key: 'access', hitPolicy: 'unique' })
+		expect(layout.inputs).toEqual([{ id: 'c1', label: 'role' }, { id: 'c2', label: '01a2755a-0000-7000-8000-000000000001' }, { id: 'c3', label: 'door.lock', lifecycleId: 'l1' }])
+		expect(layout.outputs).toEqual([{ key: 'allowed' }, { key: 'fee', title: '費用' }])
+		expect(layout.rows.map(row => [row.key, row.title, row.when, row.then])).toEqual([
+			['admin', '管理員', ['admin', undefined, ['open', 'closed']], ['yes', '0']],
+			// 顯示名稱不分大小寫；也可以寫欄的 ID。
+			['guest', undefined, ['guest', { gte: '1', lt: '5' }, undefined], ['no', undefined]],
+			// 沒有 when：每一格都是任何值。
+			['rest', undefined, [undefined, undefined, undefined], ['no', undefined]],
+		])
+	})
+
+	it('names a root-FSM Lifecycle column from the server\'s column names, and does not guess without them', () => {
+		// 根是 FSM 的 Lifecycle 欄：顯示名稱（根機器的 key）不在表的資料裡，伺服器另外給。
+		const one = { key: 'k', hitPolicy: 'first', inputs: [{ id: 'c1', source: { lifecycleId: 'l1' } }], outputs: [{ key: 'out' }], rules: [{ key: 'a', when: { Door: 'opened' }, then: { out: true } }] }
+		const single = decisionTableLayout(one, [{ id: 'c1', key: 'door', display: 'door' }])!
+		expect(single.inputs).toEqual([{ id: 'c1', label: 'door', lifecycleId: 'l1' }])
+		expect(single.rows[0]!.when).toEqual(['opened'])
+		// 顯示名稱和別的欄撞在一起時伺服器用欄的 ID 當 key：欄頭照樣寫顯示名稱。
+		const byId = decisionTableLayout({ ...one, rules: [{ key: 'a', when: { c1: 'opened' }, then: { out: true } }] }, [{ id: 'c1', key: 'c1', display: 'door' }])!
+		expect(byId.inputs).toEqual([{ id: 'c1', label: 'door', lifecycleId: 'l1' }])
+		expect(byId.rows[0]!.when).toEqual(['opened'])
+		// 沒有伺服器給的名稱：就算只有一欄、只有一個對不上的 key 也不猜。
+		expect(decisionTableLayout(one)!.inputs).toEqual([{ id: 'c1', label: '', lifecycleId: 'l1' }, { id: 'Door', label: 'Door' }])
+		// 兩欄沒有名稱、只有一個對不上的 key：不猜是哪一欄，另外列成一欄。
+		const unclear = decisionTableLayout({ key: 'k', hitPolicy: 'first', inputs: [{ id: 'c1', source: { lifecycleId: 'l1' } }, { id: 'c2', source: { lifecycleId: 'l2' } }], outputs: [{ key: 'out' }], rules: [{ key: 'a', when: { door: 'opened' }, then: { out: true } }] })!
+		expect(unclear.inputs).toEqual([{ id: 'c1', label: '', lifecycleId: 'l1' }, { id: 'c2', label: '', lifecycleId: 'l2' }, { id: 'door', label: 'door' }])
+		expect(unclear.rows[0]!.when).toEqual([undefined, undefined, 'opened'])
+	})
+
+	it('never puts a value under the wrong Lifecycle column: without the server\'s column names it does not guess, with them every key lands on its column', () => {
+		// 兩個根是 FSM 的 Lifecycle 欄；規則裡 key 第一次出現的順序（gate、door）和欄的順序（door、gate）相反。
+		const table = {
+			key: 'k',
+			hitPolicy: 'first',
+			inputs: [{ id: 'c1', source: { lifecycleId: 'l-door' } }, { id: 'c2', source: { lifecycleId: 'l-gate' } }],
+			outputs: [{ key: 'out' }],
+			rules: [{ key: 'a', when: { gate: 'open' }, then: { out: true } }, { key: 'b', when: { door: 'closed', gate: 'closed' }, then: { out: false } }],
+		}
+		const blind = decisionTableLayout(table)!
+		expect(blind.inputs).toEqual([{ id: 'c1', label: '', lifecycleId: 'l-door' }, { id: 'c2', label: '', lifecycleId: 'l-gate' }, { id: 'gate', label: 'gate' }, { id: 'door', label: 'door' }])
+		expect(blind.rows.map(row => row.when)).toEqual([[undefined, undefined, 'open', undefined], [undefined, undefined, 'closed', 'closed']])
+		const named = decisionTableLayout(table, [{ id: 'c1', key: 'door', display: 'door' }, { id: 'c2', key: 'gate', display: 'gate' }])!
+		expect(named.inputs).toEqual([{ id: 'c1', label: 'door', lifecycleId: 'l-door' }, { id: 'c2', label: 'gate', lifecycleId: 'l-gate' }])
+		expect(named.rows.map(row => row.when)).toEqual([[undefined, 'open'], ['closed', 'closed']])
+	})
+
+	it('accepts a bare source as a column and refuses a malformed table', () => {
+		const bare = decisionTableLayout({ key: 'k', hitPolicy: 'unique', inputs: ['role'], outputs: [], rules: [{ key: 'a', when: { role: 'x' }, then: {} }, 'junk'] })!
+		expect(bare.inputs).toEqual([{ id: '0', label: 'role' }])
+		expect(bare.rows).toEqual([{ id: '0', key: 'a', when: ['x'], then: [] }])
+		for (const broken of [undefined, null, 'text', [], {}, { inputs: [], outputs: [] }, { inputs: {}, outputs: [], rules: [] }]) expect(decisionTableLayout(broken)).toBeUndefined()
+	})
+
+	it('writes cells the way a reader expects (11 §8)', () => {
+		expect(cellText('admin', '或')).toBe('admin')
+		expect(cellText(true, '或')).toBe('true')
+		expect(cellText(['admin', 'guest'], '或')).toBe('admin 或 guest')
+		expect(cellText({ gte: '1', lt: '5' }, 'or')).toBe('[1, 5)')
+		expect(cellText({ gt: '1', lte: '5' }, 'or')).toBe('(1, 5]')
+		expect(cellText({ gte: '18' }, 'or')).toBe('≥ 18')
+		expect(cellText({ gt: '18' }, 'or')).toBe('> 18')
+		expect(cellText({ lte: '9.5' }, 'or')).toBe('≤ 9.5')
+		expect(cellText({ lt: '0' }, 'or')).toBe('< 0')
+		expect(cellText([{ lt: '0' }, { gte: '10' }], 'or')).toBe('< 0 or ≥ 10')
+		// 看不懂的形狀照 JSON 寫出來，不吞掉。
+		expect(cellText({ odd: 1 }, 'or')).toBe('{"odd":1}')
+	})
+})
+
+describe('local relation graph layout (P1-26, 11 §6, D142)', () => {
+	const edge = (from: string, to: string, relation = 'demonstrates') => ({ from, to, relation, category: 'relation' as const })
+
+	it('draws one line per pair of nodes, whatever the direction', () => {
+		const pairs = relationPairs([edge('a', 'b'), edge('b', 'a', 'derivedFrom'), edge('a', 'c'), edge('a', 'b', 'constrains')])
+		expect(pairs.map(pair => [pair.a, pair.b, pair.edges.map(item => item.relation)])).toEqual([['a', 'b', ['demonstrates', 'derivedFrom', 'constrains']], ['a', 'c', ['demonstrates']]])
+		expect(relationPairs([])).toEqual([])
+	})
+
+	it('puts the centre in the middle and every node inside the picture, without overlap', () => {
+		const nodes = [{ id: 'c', distance: 0 }, ...Array.from({ length: 8 }, (_, index) => ({ id: `n${index}`, distance: 1 })), ...Array.from({ length: 12 }, (_, index) => ({ id: `m${index}`, distance: 2 }))]
+		const edges = [...Array.from({ length: 8 }, (_, index) => edge(`n${index}`, 'c')), ...Array.from({ length: 12 }, (_, index) => edge(`m${index}`, `n${index % 8}`))]
+		const points = relationLayout('c', nodes, edges)
+		expect(points.get('c')).toEqual({ x: RELATION_GRAPH_WIDTH / 2, y: RELATION_GRAPH_HEIGHT / 2 })
+		expect(points.size).toBe(21)
+		const seen = new Set<string>()
+		for (const [id, point] of points) {
+			expect(point.x, id).toBeGreaterThanOrEqual(20)
+			expect(point.x, id).toBeLessThanOrEqual(RELATION_GRAPH_WIDTH - 20)
+			expect(point.y, id).toBeGreaterThanOrEqual(20)
+			// 標籤在節點下面，底下要留位置。
+			expect(point.y, id).toBeLessThanOrEqual(RELATION_GRAPH_HEIGHT - 30)
+			seen.add(`${point.x},${point.y}`)
+		}
+		expect(seen.size).toBe(points.size)
+		// 同樣的輸入算出同樣的位置。
+		expect([...relationLayout('c', nodes, edges)]).toEqual([...points])
+	})
+
+	it('uses the whole picture when there is only one ring, and stands alone with no neighbours', () => {
+		const alone = relationLayout('c', [{ id: 'c', distance: 0 }], [])
+		expect([...alone.keys()]).toEqual(['c'])
+		const ring = relationLayout('c', [{ id: 'c', distance: 0 }, { id: 'a', distance: 1 }, { id: 'b', distance: 1 }], [edge('a', 'c'), edge('c', 'b')])
+		expect(ring.get('a')).toEqual({ x: RELATION_GRAPH_WIDTH / 2, y: RELATION_GRAPH_HEIGHT / 2 - 150 })
+		expect(ring.get('b')).toEqual({ x: RELATION_GRAPH_WIDTH / 2, y: RELATION_GRAPH_HEIGHT / 2 + 150 })
+	})
+
+	it('tells spec nodes from other resources and from targets that do not exist (11 §6: which resources a node touches)', () => {
+		// 語意規格的節點照自己的種類；別的有索引的資源（fixture 這些）是「其他資源」；不存在的目標不管伺服器寫它是什麼種類都是「找不到」。
+		expect(relationNodeKind({ kind: 'rule' })).toBe('rule')
+		expect(relationNodeKind({ kind: 'lifecycle' })).toBe('lifecycle')
+		expect(relationNodeKind({ kind: 'fixture' })).toBe('other')
+		expect(relationNodeKind({ kind: 'view' })).toBe('other')
+		expect(relationNodeKind({ kind: 'missing' })).toBe('other')
+		expect(relationNodeKind({ kind: 'rule', missing: true })).toBe('missing')
+		expect(relationNodeKind({ kind: 'toString' })).toBe('other')
+		for (const kind of ['rule', 'fixture', 'toString'] as const) expect(RELATION_KIND_ICONS[relationNodeKind({ kind })]).toMatch(/^i-lucide-/u)
+	})
+
+	it('shortens long labels by character, not by code unit', () => {
+		expect(shortLabel('門禁')).toBe('門禁')
+		expect(shortLabel('一二三四五六七八九十一二三四')).toBe('一二三四五六七八九十一二三四')
+		expect(shortLabel('一二三四五六七八九十一二三四五')).toBe('一二三四五六七八九十一二三…')
+		expect(shortLabel('😀😀😀😀', 3)).toBe('😀😀…')
+	})
+})

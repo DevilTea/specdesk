@@ -44,6 +44,7 @@ const tabs = computed<NavigationMenuItem[]>(() => {
 	if (!project.value || !membership.value) return []
 	const items: (NavigationMenuItem & { key: string })[] = [
 		{ key: '', label: t('project.tabs.overview'), icon: 'i-lucide-layout-dashboard' },
+		{ key: 'spec', label: t('project.tabs.spec'), icon: 'i-lucide-list-tree' },
 		{ key: 'change-sets', label: t('project.tabs.changeSets'), icon: 'i-lucide-git-pull-request' },
 		{ key: 'branches', label: t('project.tabs.branches'), icon: 'i-lucide-git-branch' },
 		{ key: 'setup', label: inSetup.value ? t('project.tabs.setup') : t('project.tabs.connection'), icon: 'i-lucide-plug' },

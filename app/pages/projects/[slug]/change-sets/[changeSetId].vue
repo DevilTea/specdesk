@@ -352,6 +352,17 @@ async function copyClaim(commit: string): Promise<void> {
             data-change-set-rename
             @click="startRename"
           />
+          <!-- 開啟中的變更集可以預覽它的語意規格（P1-26；讀的是變更集的 head，D84）。 -->
+          <UButton
+            v-if="!renaming && cs.state === 'open'"
+            size="sm"
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-list-tree"
+            :label="t('changeSet.specPreview')"
+            :to="{ path: `/projects/${encodeURIComponent(context.slug.value)}/spec`, query: { changeSetId: cs.id } }"
+            data-change-set-spec-preview
+          />
         </div>
         <ChangeSetStateBadges :change-set="cs" />
         <dl class="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-[10rem_1fr]">

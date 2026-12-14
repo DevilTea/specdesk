@@ -425,18 +425,7 @@ export function decisionTableKeyView(table: unknown, world: ExpressionWorld, lif
 		const found = world.resolveName(key)
 		return found.status === 'found' && found.id === id && found.kind === kind ? key : undefined
 	}
-	const infos = table.inputs.map(column => isRecord(column) && isRecord(column.source) ? columnInfo(column.source as StoredColumnSource, world, lifecycles) : undefined)
-	const displayCount = new Map<string, number>()
-	for (const info of infos) if (info) displayCount.set(asciiLower(info.display), (displayCount.get(asciiLower(info.display)) ?? 0) + 1)
-	const columnIds = new Set(table.inputs.map(column => isRecord(column) ? String(column.id) : ''))
-	const whenKey = new Map<string, string>()
-	for (const [index, column] of table.inputs.entries()) {
-		if (!isRecord(column) || typeof column.id !== 'string') continue
-		const info = infos[index]
-		// 寫回時先比欄的 ID，再比顯示名稱：顯示名稱唯一、而且不會被當成別的欄的 ID 時才寫顯示名稱。
-		const usable = info && info.display !== column.id && displayCount.get(asciiLower(info.display)) === 1 && !columnIds.has(info.display) && isSourceResolved(info)
-		whenKey.set(column.id, usable ? info!.display : column.id)
-	}
+	const { infos, displayCount, whenKey } = columnNaming(table.inputs, world, lifecycles)
 	const inputs = table.inputs.map((column, index) => {
 		if (!isRecord(column) || !isRecord(column.source)) return column as JsonValue
 		const source = column.source
@@ -522,6 +511,39 @@ export function decisionTableKeyView(table: unknown, world: ExpressionWorld, lif
 		else view[field] = value
 	}
 	return view as JsonObject
+}
+
+/** 每個欄解析好的樣子、顯示名稱出現幾次，以及讀取的 key 檢視在 `when` 裡用哪個 key 寫這個欄（顯示名稱或欄的 ID）。 */
+function columnNaming(inputs: readonly unknown[], world: ExpressionWorld, lifecycles: LifecycleModelLookup): Readonly<{ infos: readonly (ColumnInfo | undefined)[]; displayCount: ReadonlyMap<string, number>; whenKey: ReadonlyMap<string, string> }> {
+	const infos = inputs.map(column => isRecord(column) && isRecord(column.source) ? columnInfo(column.source as StoredColumnSource, world, lifecycles) : undefined)
+	const displayCount = new Map<string, number>()
+	for (const info of infos) if (info) displayCount.set(asciiLower(info.display), (displayCount.get(asciiLower(info.display)) ?? 0) + 1)
+	const columnIds = new Set(inputs.map(column => isRecord(column) ? String(column.id) : ''))
+	const whenKey = new Map<string, string>()
+	for (const [index, column] of inputs.entries()) {
+		if (!isRecord(column) || typeof column.id !== 'string') continue
+		const info = infos[index]
+		// 寫回時先比欄的 ID，再比顯示名稱：顯示名稱唯一、而且不會被當成別的欄的 ID 時才寫顯示名稱。
+		const usable = info && info.display !== column.id && displayCount.get(asciiLower(info.display)) === 1 && !columnIds.has(info.display) && isSourceResolved(info)
+		whenKey.set(column.id, usable ? info!.display : column.id)
+	}
+	return { infos, displayCount, whenKey }
+}
+
+/** 決策表的一個欄在畫面上怎麼稱呼：`key` 是讀取的 key 檢視在 `when` 裡寫這個欄用的 key，`display` 是欄的顯示名稱（來源解析不到時是來源的 ID）。 */
+export type DecisionTableColumnName = Readonly<{ id: string; key: string; display: string }>
+
+/**
+ * 存放的 `decisionTable` 每個欄的稱呼，順序和 `inputs` 相同（給 Workbench 的節點檢視排表：`when` 的 key 對到哪一欄、欄頭寫什麼；W-03i1）。
+ * 和 {@link decisionTableKeyView} 用同一份判斷，所以這裡的 `key` 一定對得上那份檢視的 `when`。內容不合法時是空的。
+ */
+export function decisionTableColumnNames(table: unknown, world: ExpressionWorld, lifecycles: LifecycleModelLookup): readonly DecisionTableColumnName[] {
+	if (!isRecord(table) || !Array.isArray(table.inputs)) return []
+	const { infos, whenKey } = columnNaming(table.inputs, world, lifecycles)
+	return table.inputs.flatMap((column, index) => {
+		if (!isRecord(column) || typeof column.id !== 'string') return []
+		return [{ id: column.id, key: whenKey.get(column.id) ?? column.id, display: infos[index]?.display ?? column.id }]
+	})
 }
 
 /** 欄的來源解析得到（顯示名稱是來源的名稱，不是 ID）。 */

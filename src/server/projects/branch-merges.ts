@@ -115,10 +115,12 @@ export type BranchMergeResult =
 /**
  * Workbench 的分支頁要的資料（P0-18）：遠端的分支（最近一次 fetch 的 `refs/remotes/origin/*`，不含 `HEAD` 和變更集備份用的
  * `specdesk/<id>`）、哪些是長期分支（專案預設分支上的設定，讀不到時用最後一份有效設定，D166、D225），以及結果還不明的分支合併
- * （23 §5 第 5 點〔推得：D183〕：再 merge 一次推同一個 commit，或等下一次 fetch 確定）。
+ * （23 §5 第 5 點〔推得：D183〕：再 merge 一次推同一個 commit，或等下一次 fetch 確定）。`defaultTarget` 是新變更集的預設目標分支（D83；
+ * 讀不到時沒有這一欄），語意規格畫面沒指定來源時先看它（W-03i1）。
  */
 export type BranchOverview = Readonly<{
 	longLived: readonly string[]
+	defaultTarget?: string
 	branches: readonly Readonly<{ name: string; commit: string; longLived: boolean }>[]
 	pendingMerges: readonly Readonly<{ id: string; source: string; target: string; sourceCommit: string; mergeCommit: string; since: string }>[]
 }>
@@ -264,6 +266,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		await assertState(projectId, 'changeset.read')
 		await requireRepository(projectId, 'changeset.read')
 		const longLived = await options.workspaceSettings().longLivedBranches(projectId)
+		const defaultTarget = await options.workspaceSettings().defaultTargetBranch(projectId)
 		const refs = await local(projectId, s => listRefs(s, layoutOf(projectId).clone, 'refs/remotes/origin/'))
 		const branches = refs
 			.map(ref => ({ name: ref.ref.slice('refs/remotes/origin/'.length), commit: ref.commit }))
@@ -274,6 +277,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		const pending = (await (await options.branchMerges()).pending(projectId)).filter(record => !active.has(activeKey(projectId, record.targetBranch)))
 		return Object.freeze({
 			longLived,
+			...(defaultTarget === undefined ? {} : { defaultTarget }),
 			branches,
 			pendingMerges: pending.map(record => Object.freeze({ id: record.id, source: record.sourceBranch, target: record.targetBranch, sourceCommit: record.sourceCommit, mergeCommit: record.mergeCommit, since: new Date(record.createdAt).toISOString() })),
 		})

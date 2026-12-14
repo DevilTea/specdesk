@@ -522,7 +522,10 @@
       "invalid_relation": "這個節點沒有這種關係。",
       "relation_not_found": "關係裡沒有這個目標。",
       "revision_conflict": "讀取之後內容已經改變，請重新讀取再試一次。",
-      "node_not_found": "這個變更集裡沒有這個語意 Spec 節點。",
+      "node_not_found": "這個變更集或分支裡沒有這個語意 Spec 節點。",
+      "invalid_source": "請指定要讀哪裡的 Spec：一條長期分支，或一個開啟中的變更集。",
+      "source_not_found": "要讀的來源不存在，請指定長期分支或開啟中的變更集。",
+      "source_unavailable": "現在讀不到這個來源的 Spec，請再試一次。",
       "batch_conflicting_operations": "同一批裡刪除、復原或新建的節點，不能在同一批裡再做這種修改。",
       "resource_deleted": "這個節點已經刪除，請先復原。",
       "resource_not_deleted": "這個節點沒有被刪除。",
@@ -876,7 +879,8 @@
       "tokens": "我的 token",
       "settings": "專案設定",
       "changeSets": "變更集",
-      "branches": "分支"
+      "branches": "分支",
+      "spec": "Spec"
     },
     "banner": {
       "archivedTitle": "這個專案已經封存",
@@ -1674,7 +1678,8 @@
       "type": "類型",
       "typeHelp": "瀏覽器認不出這個檔案的類型，請選擇內容的類型。",
       "typeDetected": "類型："
-    }
+    },
+    "specPreview": "預覽 Spec"
   },
   "branches": {
     "title": "分支",
@@ -1774,5 +1779,208 @@
       "skippedNeedsWrite": "你沒有撰寫權限，所以如果它是一般變更集，會拒絕還原。"
     },
     "unknownKind": "還沒讀取，不知道是一般變更集還是合併變更集。"
+  },
+  "spec": {
+    "title": "語意 Spec",
+    "subtitle": "這個專案的 Spec 內容：大綱、每個節點的內容和它的關聯，以及每條規則有哪些驗證依據。這裡只能讀；Spec 由 Agent 透過 MCP 撰寫。",
+    "deleted": "已刪除",
+    "missing": "不存在",
+    "kind": {
+      "story": "user story",
+      "feature": "功能",
+      "rule": "規則",
+      "scenario": "情境",
+      "noun": "名詞",
+      "lifecycle": "Lifecycle",
+      "missing": "不存在的節點",
+      "other": "其他資源"
+    },
+    "source": {
+      "branch": "分支",
+      "branchHelp": "顯示的是最近一次從遠端更新時，這條長期分支上的內容。",
+      "preview": "變更集預覽",
+      "previewHelp": "顯示的是這個變更集目前的內容，還沒有 merge 進目標分支。",
+      "backToChangeSet": "回到變更集",
+      "toBranch": "改看長期分支",
+      "commit": "內容的 commit",
+      "loadError": "無法載入分支。",
+      "none": "這個專案還沒有長期分支可以讀。"
+    },
+    "views": {
+      "label": "大綱或矩陣",
+      "outline": "大綱",
+      "matrix": "追溯矩陣"
+    },
+    "outline": {
+      "title": "大綱",
+      "loadError": "無法載入大綱。",
+      "empty": "這裡還沒有任何 Spec 內容。",
+      "expand": "展開「{name}」",
+      "collapse": "收合「{name}」",
+      "expandAll": "全部展開",
+      "collapseAll": "全部收合",
+      "stories": "user story 和它的功能",
+      "features": "功能",
+      "featuresWithoutStory": "沒有 user story 的功能",
+      "looseScenarios": "沒有掛在大綱上的情境",
+      "nouns": "名詞",
+      "lifecycles": "Lifecycle",
+      "noRules": "這個功能還沒有規則。",
+      "noFeatures": "這個 user story 指到的功能不在大綱裡。",
+      "truncated": "Spec 內容太多，大綱只列出前 {n} 個節點。 | Spec 內容太多，大綱只列出前 {n} 個節點。",
+      "skipped": "有 {n} 個檔案讀不懂，沒有列在大綱裡。 | 有 {n} 個檔案讀不懂，沒有列在大綱裡。"
+    },
+    "node": {
+      "title": "節點的內容",
+      "hint": "從大綱選一個節點，這裡會顯示它的內容和關聯。",
+      "loadError": "無法載入這個節點。",
+      "untitled": "（沒有名稱）",
+      "identity": "識別碼",
+      "parentDeleted": "所屬的功能已刪除",
+      "diagnostics": "這個節點的內容有問題",
+      "demonstratedBy": "示範它的情境",
+      "story": {
+        "actor": "角色",
+        "goal": "想做的事",
+        "value": "為了什麼",
+        "motivates": "帶出的功能"
+      },
+      "feature": {
+        "rules": "規則"
+      },
+      "noun": {
+        "key": "名稱"
+      },
+      "rule": {
+        "parent": "所屬的功能",
+        "anchors": "錨點",
+        "anchorAt": {
+          "event": "事件",
+          "state": "狀態"
+        },
+        "anchorPredicate": "連到的 Predicate"
+      },
+      "scenario": {
+        "given": "前提",
+        "when": "動作",
+        "then": "預期結果",
+        "demonstrates": "示範的規則和功能"
+      }
+    },
+    "anchorKind": {
+      "permission": "權限",
+      "invariant": "不變條件",
+      "condition": "條件",
+      "data": "資料"
+    },
+    "table": {
+      "title": "決策表",
+      "hitPolicyLabel": "命中方式：",
+      "hitPolicy": {
+        "unique": "每個輸入只會命中一列",
+        "first": "照順序取第一個命中的列",
+        "deny_overrides": "拒絕優先"
+      },
+      "row": "列",
+      "when": "條件",
+      "then": "結果",
+      "any": "任何值",
+      "blank": "沒有填",
+      "or": "或",
+      "lifecycleColumn": "{lifecycle}：{member}",
+      "unreadable": "這張決策表的格式讀不懂，無法排成表格。"
+    },
+    "matrix": {
+      "title": "追溯矩陣",
+      "subtitle": "一列一條規則。沒有任何驗證依據的列是覆蓋缺口，和交接時算的需求覆蓋是同一份計算。依據的種類和層級分開標示。",
+      "loadError": "無法載入追溯矩陣。",
+      "empty": "這裡沒有規則。",
+      "filter": {
+        "label": "用功能篩選",
+        "all": "全部功能"
+      },
+      "summary": "規則 {counted} 條 · 有依據 {covered} 條 · 缺口 {gaps} 條",
+      "workspace": "整個 Workspace：規則 {counted} 條 · 有依據 {covered} 條 · 缺口 {gaps} 條",
+      "columns": {
+        "rule": "規則",
+        "evidence": "依據（種類和層級）",
+        "scenario": "情境",
+        "lifecycle": "Lifecycle"
+      },
+      "gap": "缺口：沒有依據",
+      "level": "層級：{level}",
+      "emptyCell": "沒有",
+      "details": "檢查的細節",
+      "assumption": "假設：",
+      "boundaries": "邊界：切換點涵蓋 {thresholds}，值域端點涵蓋 {ends}",
+      "more": "載入更多",
+      "shown": "已顯示 {shown} 列，共 {total} 列。"
+    },
+    "evidence": {
+      "scenario": "情境示範",
+      "decision_table": "決策表",
+      "invariant_anchor": "衍生路徑的依據",
+      "accepted": "Review 接受的其他依據"
+    },
+    "level": {
+      "structure": "結構正確",
+      "examples": "例子求值一致",
+      "sampled": "抽樣通過",
+      "proved": "證明"
+    },
+    "mark": {
+      "event_path_replay": "事件序列在 Lifecycle 上重播成功",
+      "anchored_event_on_derived_path": "錨定的事件出現在衍生路徑上",
+      "decision_table_checker": "決策表檢查器沒有找到缺口和矛盾",
+      "examples_consistent": "例子表每一列求值的結果和預期一致"
+    },
+    "anchorStatus": {
+      "derived_path_evidence": "衍生路徑的依據",
+      "examples_consistent": "Predicate 在例子表上都成立",
+      "sampled_under_assume": "在假設條件下抽樣都成立",
+      "assume_counterexample": "在假設條件下找到反例",
+      "predicate_violated": "Predicate 在例子表上不成立",
+      "predicate_contradiction": "Predicate 有已知的矛盾",
+      "examples_unfinished": "例子表還沒有求值完",
+      "examples_empty": "沒有可以求值的例子列",
+      "predicate_unresolved": "找不到連到的 Predicate",
+      "predicate_deleted": "連到的 Predicate 已刪除",
+      "event_reachable": "事件可達（不算依據）",
+      "not_on_derived_path": "不在衍生路徑上",
+      "check_incomplete": "Lifecycle 的檢查沒有完成",
+      "necessary_assertion_failed": "Lifecycle 有必要的檢查條件不成立",
+      "lifecycle_deleted": "Lifecycle 已刪除",
+      "lifecycle_missing": "找不到 Lifecycle",
+      "lifecycle_invalid": "Lifecycle 的內容不合法",
+      "listed": "只列出，沒有衍生路徑的標示"
+    },
+    "relations": {
+      "title": "局部關聯圖",
+      "subtitle": "以這個節點為中心，往外一到兩層的引用和關係。",
+      "loadError": "無法載入關聯。",
+      "empty": "這個節點沒有和其他節點的關聯。",
+      "list": "有關聯的節點",
+      "depth": {
+        "label": "層數",
+        "1": "一層",
+        "2": "兩層"
+      },
+      "distance": {
+        "1": "直接關聯",
+        "2": "隔一層"
+      },
+      "truncated": "關聯的節點太多，只顯示最近的 {n} 個。",
+      "to": "到",
+      "names": {
+        "motivates": "帶出",
+        "demonstrates": "示範",
+        "constrains": "約束",
+        "derivedFrom": "衍生自",
+        "parent": "所屬的功能",
+        "anchors_lifecycle": "錨點",
+        "eventPath_lifecycle": "事件序列",
+        "other": "引用"
+      }
+    }
   }
 }

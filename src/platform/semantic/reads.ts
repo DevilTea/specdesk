@@ -6,7 +6,7 @@ import { anchorPredicateKeyView } from './anchor-predicate-key-view'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
 import { decisionTableReferences } from './decision-table'
-import { decisionTableKeyView, type LifecycleModelLookup } from './decision-table-key-view'
+import { decisionTableColumnNames, decisionTableKeyView, type DecisionTableColumnName, type LifecycleModelLookup } from './decision-table-key-view'
 import { EXAMPLES_FIELD } from './examples'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { exampleRowResults, type ExampleFixture, type ExampleRowResult } from './examples-check'
@@ -170,6 +170,11 @@ export type SemanticNodeView = Readonly<{
 	definitions?: readonly DefinitionView[]
 	/** Rule 才有、而且有作者撰寫的性質時才有（W-03g2，D361）：每個性質檢查到哪裡。 */
 	properties?: readonly PropertyView[]
+	/**
+	 * 有決策表的 Rule、而且要求了才有（`decisionTableColumns`；W-03i1）：每個欄的稱呼，順序和 `data.decisionTable.inputs` 相同。`key` 是
+	 * `data.decisionTable` 的 `when` 裡寫這個欄用的 key，`display` 是欄的顯示名稱。
+	 */
+	decisionTableColumns?: readonly DecisionTableColumnName[]
 	/** 有型別的名詞才有（W-03d）：型別摘要、幣別、單位字串和由名詞產生的 JSON Schema。 */
 	noun?: NounView
 	/**
@@ -221,7 +226,12 @@ async function parentDeleted(source: SemanticSource, data: JsonObject, skipped?:
 }
 
 /** 讀一個節點的選項：`includeDeletedRules` 讀 Feature 時也列出帶刪除標記的 Rule；`lifecycleViews` 是 Lifecycle 要算的檢視。 */
-export type SemanticNodeReadOptions = Readonly<{ includeDeletedRules?: boolean; lifecycleViews?: readonly LifecycleViewName[] }>
+export type SemanticNodeReadOptions = Readonly<{
+	includeDeletedRules?: boolean
+	lifecycleViews?: readonly LifecycleViewName[]
+	/** 有決策表的 Rule 另外帶每個欄的稱呼（`decisionTableColumns`）：Workbench 的節點檢視排表用（W-03i1）；MCP 的讀取不帶。 */
+	decisionTableColumns?: boolean
+}>
 
 /**
  * 用 ID 讀一個節點；找不到時 `view` 是 undefined。`diagnostics` 是找的時候略過的、讀不懂的檔案。這個 ID 的資源檔案本身讀不懂時丟出
@@ -311,6 +321,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		let definitions: readonly DefinitionView[] | undefined
 		let properties: readonly PropertyView[] | undefined
 		let typed: NounView | undefined
+		let decisionTableColumns: readonly DecisionTableColumnName[] | undefined
 		const linksPredicate = Array.isArray(read.data.anchors) && read.data.anchors.some(anchor => isRecord(anchor) && typeof anchor.predicate === 'string')
 		if (kind === 'rule' && (Object.hasOwn(read.data, 'expression') || Object.hasOwn(read.data, 'decisionTable') || linksPredicate)) {
 			const unreadable: string[] = []
@@ -325,7 +336,11 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 				if (views.length > 0) properties = views
 			}
 			// 決策表的 key 檢視（W-03e，`decision-table-key-view.ts`）：欄、值和輸出寫名稱，原樣寫回時存檔逐字相同。
-			if (Object.hasOwn(read.data, 'decisionTable')) data.decisionTable = decisionTableKeyView(read.data.decisionTable, world, await loadedLifecycles(source, read.data), id, read.data.anchors)
+			if (Object.hasOwn(read.data, 'decisionTable')) {
+				const lifecycles = await loadedLifecycles(source, read.data)
+				data.decisionTable = decisionTableKeyView(read.data.decisionTable, world, lifecycles, id, read.data.anchors)
+				if (options.decisionTableColumns) decisionTableColumns = decisionTableColumnNames(read.data.decisionTable, world, lifecycles)
+			}
 			// invariant 錨點連到的 Predicate（W-03g1，`anchor-predicate-key-view.ts`）：寫回會解析回同一個 ID 時寫名稱。
 			if (linksPredicate) data.anchors = anchorPredicateKeyView(data.anchors, id, world) as JsonValue
 		}
@@ -343,6 +358,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 				...(exampleResults ? { examples: exampleResults } : {}),
 				...(definitions ? { definitions } : {}),
 				...(properties ? { properties } : {}),
+				...(decisionTableColumns ? { decisionTableColumns } : {}),
 				...(typed ? { noun: typed } : {}),
 			},
 			diagnostics: skipped,

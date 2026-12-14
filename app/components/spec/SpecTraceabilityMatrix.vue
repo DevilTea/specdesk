@@ -1,0 +1,511 @@
+<script setup lang="ts">
+import { computed, onMounted, shallowRef, watch } from 'vue'
+import type { RouteLocationRaw } from 'vue-router'
+import { useI18n } from '#imports'
+import type { CoverageAnchorStatus, CoverageCheckMark } from '../../../src/platform/semantic/coverage'
+import type { TraceabilityRow } from '../../../src/platform/semantic/traceability-view'
+import type { SemanticTraceabilityView } from '../../../src/server/projects/semantic-views'
+import WbLoadError from '../workbench/WbLoadError.vue'
+import { useAction } from '../../composables/useAction'
+import { useProject } from '../../composables/useProject'
+import { useResource } from '../../composables/useResource'
+import { useSpecCommit } from '../../composables/useSpecCommit'
+import { diagnosticText } from '../../utils/diagnostic-copy'
+import type { SpecSource } from '../../utils/spec-view'
+
+/**
+ * 追溯矩陣（P1-26；11 §6〔共識：D116、D142、D264、D265、D312〕）：一列一條 Rule，欄只有伺服器給的那幾個（第 1 階段是 Scenario 和
+ * Lifecycle；其他欄等對應的模組啟用，D46）。空格就是缺口，和 G2 的需求覆蓋是同一份計算（D84）。
+ *
+ * - **依據的種類和證據層級分開顯示**（D312）：每一筆依據兩個標籤，一個寫種類，一個寫層級。
+ * - **檢查標示寫出實際檢查了什麼**（D265）：照標示的來源寫成畫面語言的一句話，沒有籠統的「經過檢查」；伺服器寫的主張和假設（英文）在
+ *   每一列的「檢查的細節」裡。
+ * - permission 錨點只顯示「事件可達」，不算依據（D264）。
+ * - 可以用 Feature 篩選（`feature`，由頁面放在網址上）。Partition 的篩選還沒有：第 1 階段的語意節點沒有 Partition 欄位。
+ * - 只顯示現在這個篩選讀到的列：換篩選時不留著上一個篩選的列，後面幾頁只接在同一輪、同一個 commit 的第一頁後面。
+ */
+const props = defineProps<{
+	source: SpecSource
+	feature?: string
+	/** 頁面上寫的 commit（大綱那一次讀的）；和這裡顯示的不一樣時重讀（`useSpecCommit`）。 */
+	commit?: string
+	linkTo: (id: string) => RouteLocationRaw
+}>()
+const emit = defineEmits<{ 'update:feature': [feature: string | undefined]; 'commit': [gitCommit: string] }>()
+const { t, te } = useI18n()
+const context = useProject()
+
+const PAGE = 100
+const fetchPage = (feature: string | undefined, offset: number) => $fetch<SemanticTraceabilityView>(context.api('/semantic/traceability'), {
+	query: { ...props.source, ...(feature ? { feature } : {}), offset, limit: PAGE },
+	cache: 'no-store',
+})
+/** 第一頁，連同它是用哪個篩選讀的。 */
+type Loaded = Readonly<{ feature: string | undefined; view: SemanticTraceabilityView }>
+const first = useResource(async (): Promise<Loaded> => {
+	const feature = props.feature
+	return { feature, view: await fetchPage(feature, 0) }
+}, t('spec.matrix.loadError'))
+onMounted(() => { void first.refresh() })
+watch(() => props.feature, () => { void first.refresh() })
+
+/** 重新讀取時 `useResource` 會留著上一份：只顯示現在這個篩選讀到的。 */
+const loaded = computed(() => first.data.value?.feature === props.feature ? first.data.value : undefined)
+const view = computed(() => loaded.value?.view)
+/** 讀取失敗，而且沒有正在重讀。 */
+const failed = computed(() => first.error.value !== undefined && !first.loading.value)
+useSpecCommit(() => view.value, () => props.commit, first.refresh, commit => emit('commit', commit))
+
+// 後面幾頁接在第一頁後面。第一頁重新讀、或換了篩選，就是新的一輪：從頭來，上一輪還沒回來的那一頁不接。
+const extra = shallowRef<readonly TraceabilityRow[]>([])
+const nextOffset = shallowRef<number>()
+let round = 0
+watch([first.data, () => props.feature], () => {
+	round += 1
+	extra.value = []
+	nextOffset.value = view.value?.nextOffset
+})
+const loadingMore = useAction()
+async function more(): Promise<void> {
+	const base = loaded.value
+	const offset = nextOffset.value
+	if (!base || offset === undefined) return
+	const mine = round
+	const page = await loadingMore.run(() => fetchPage(base.feature, offset), t('spec.matrix.loadError'))
+	if (!page || mine !== round) return
+	// 每一頁都是重新讀一次來源：來源在兩頁之間往前走了，列會重複或漏掉，所以整份從第一頁重讀。
+	if (page.gitCommit !== base.view.gitCommit) {
+		await first.refresh()
+		return
+	}
+	extra.value = [...extra.value, ...page.rows]
+	nextOffset.value = page.nextOffset
+}
+
+const rows = computed(() => [...(view.value?.rows ?? []), ...extra.value])
+/** 每一列，連同它前面要不要放 Feature 的標題列（換了 Feature 才放）和它的「檢查的細節」。 */
+const grouped = computed(() => rows.value.map((row, index) => ({ row, heading: index === 0 || rows.value[index - 1]!.feature.id !== row.feature.id, details: details(row) })))
+
+const ALL = 'all'
+/**
+ * 篩選的選項用最近讀到的那一份（不管它是用哪個篩選讀的，清單都是整個 Workspace 的）：這個篩選讀不到時還能換別的。現在的篩選不在清單裡
+ * （還沒讀到任何一份，或它不是這個來源裡的 Feature）時也列出來，寫它的 ID，選單才看得出現在選的是什麼、也才能換回「全部」。
+ */
+const filterItems = computed(() => {
+	const features = (first.data.value?.view.features ?? []).map(feature => ({ value: feature.id, label: feature.title || feature.id }))
+	const current = props.feature
+	return [
+		{ value: ALL, label: t('spec.matrix.filter.all') },
+		...features,
+		...(current !== undefined && !features.some(feature => feature.value === current) ? [{ value: current, label: current }] : []),
+	]
+})
+const filter = computed({
+	get: () => props.feature ?? ALL,
+	set: (value: string) => emit('update:feature', value === ALL ? undefined : value),
+})
+
+const label = (prefix: string, value: string): string => te(`${prefix}.${value}`) ? t(`${prefix}.${value}`) : value
+const markLabel = (mark: CoverageCheckMark): string => label('spec.mark', mark.source)
+
+const EVIDENCE_ICONS: Readonly<Record<string, string>> = { scenario: 'i-lucide-list-checks', decision_table: 'i-lucide-table-2', invariant_anchor: 'i-lucide-route', accepted: 'i-lucide-user-check' }
+/** 錨點狀態的語氣：算依據的、只是資訊的，其餘是要注意的。顏色之外一定有圖示和文字。 */
+const POSITIVE: ReadonlySet<CoverageAnchorStatus> = new Set(['derived_path_evidence', 'examples_consistent', 'sampled_under_assume'])
+const NEUTRAL: ReadonlySet<CoverageAnchorStatus> = new Set(['event_reachable', 'listed'])
+const statusIcon = (status: CoverageAnchorStatus): string => POSITIVE.has(status) ? 'i-lucide-circle-check' : NEUTRAL.has(status) ? 'i-lucide-info' : 'i-lucide-circle-alert'
+const statusTone = (status: CoverageAnchorStatus): string => POSITIVE.has(status) ? 'text-success' : NEUTRAL.has(status) ? 'text-muted' : 'text-warning'
+
+type Detail = Readonly<{ key: string; heading: string; claim: string; assumptions: readonly string[] }>
+/** 一列的「檢查的細節」：每一筆依據和每一個檢查標示，伺服器寫的主張和假設原樣列出（英文）。 */
+function details(row: TraceabilityRow): readonly Detail[] {
+	const list: Detail[] = []
+	for (const [index, evidence] of row.evidence.entries()) list.push({ key: `e${index}`, heading: `${label('spec.evidence', evidence.kind)} · ${label('spec.level', evidence.level)}`, claim: evidence.claim, assumptions: evidence.assumptions })
+	const marks: CoverageCheckMark[] = [...row.marks]
+	for (const cell of row.scenarios) marks.push(...[cell.mark, cell.examplesMark].filter((mark): mark is CoverageCheckMark => mark !== undefined))
+	for (const cell of row.lifecycle) if (cell.mark) marks.push(cell.mark)
+	for (const [index, mark] of marks.entries()) list.push({ key: `m${index}`, heading: markLabel(mark), claim: mark.claim, assumptions: [] })
+	if (row.boundaries) list.push({ key: 'b', heading: t('spec.matrix.boundaries', { thresholds: `${row.boundaries.thresholds.covered}/${row.boundaries.thresholds.total}`, ends: `${row.boundaries.domainEnds.covered}/${row.boundaries.domainEnds.total}` }), claim: row.boundaries.claim, assumptions: [] })
+	return list
+}
+</script>
+
+<template>
+  <section
+    class="space-y-4"
+    aria-labelledby="spec-matrix-heading"
+    data-spec-matrix
+  >
+    <div class="space-y-1">
+      <h3
+        id="spec-matrix-heading"
+        class="text-title font-semibold text-highlighted"
+      >
+        {{ t('spec.matrix.title') }}
+      </h3>
+      <p class="text-sm text-muted">
+        {{ t('spec.matrix.subtitle') }}
+      </p>
+    </div>
+
+    <WbLoadError
+      v-if="failed && first.error.value"
+      :title="t('spec.matrix.loadError')"
+      :error="first.error.value"
+      @retry="first.refresh()"
+    />
+
+    <div
+      v-if="first.data.value || props.feature"
+      class="flex flex-wrap items-end gap-x-6 gap-y-3"
+    >
+      <UFormField
+        :label="t('spec.matrix.filter.label')"
+        name="feature"
+      >
+        <USelect
+          v-model="filter"
+          :items="filterItems"
+          class="min-w-56"
+          data-spec-matrix-filter
+        />
+      </UFormField>
+      <p
+        v-if="view"
+        class="text-sm text-default"
+        data-spec-matrix-summary
+      >
+        {{ t('spec.matrix.summary', { counted: view.summary.counted, covered: view.summary.covered, gaps: view.summary.gaps }) }}
+        <span
+          v-if="props.feature"
+          class="text-muted"
+        >{{ t('spec.matrix.workspace', { counted: view.workspace.counted, covered: view.workspace.covered, gaps: view.workspace.gaps }) }}</span>
+      </p>
+    </div>
+    <p
+      v-if="!view && !failed"
+      class="text-sm text-muted"
+      role="status"
+    >
+      {{ t('common.loading') }}
+    </p>
+
+    <template v-if="view">
+      <p
+        v-if="rows.length === 0"
+        class="rounded-lg border border-default p-6 text-sm text-muted"
+        data-spec-matrix-empty
+      >
+        {{ t('spec.matrix.empty') }}
+      </p>
+      <div
+        v-else
+        class="overflow-x-auto rounded-lg border border-default"
+      >
+        <table class="w-full min-w-[56rem] text-sm">
+          <thead>
+            <tr class="text-left text-xs text-muted">
+              <th
+                scope="col"
+                class="w-[34%] px-3 py-2 font-medium"
+                data-spec-matrix-column="rule"
+              >
+                {{ t('spec.matrix.columns.rule') }}
+              </th>
+              <th
+                scope="col"
+                class="px-3 py-2 font-medium"
+                data-spec-matrix-column="evidence"
+              >
+                {{ t('spec.matrix.columns.evidence') }}
+              </th>
+              <th
+                v-for="column in view.columns"
+                :key="column"
+                scope="col"
+                class="px-3 py-2 font-medium"
+                :data-spec-matrix-column="column"
+              >
+                {{ label('spec.matrix.columns', column) }}
+              </th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-default">
+            <template
+              v-for="item in grouped"
+              :key="item.row.rule.id"
+            >
+              <tr
+                v-if="item.heading"
+                class="bg-elevated/50"
+                :data-spec-matrix-feature="item.row.feature.id"
+              >
+                <th
+                  scope="colgroup"
+                  :colspan="2 + view.columns.length"
+                  class="px-3 py-1.5 text-left text-xs font-medium text-muted"
+                >
+                  <ULink
+                    :to="props.linkTo(item.row.feature.id)"
+                    class="underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                  >
+                    <bdi v-if="item.row.feature.title">{{ item.row.feature.title }}</bdi>
+                    <code
+                      v-else
+                      class="font-mono"
+                      translate="no"
+                    >{{ item.row.feature.id }}</code>
+                  </ULink>
+                  <span v-if="item.row.feature.deleted || item.row.feature.missing"> · {{ item.row.feature.missing ? t('spec.missing') : t('spec.deleted') }}</span>
+                </th>
+              </tr>
+              <tr
+                class="align-top"
+                :data-spec-matrix-row="item.row.rule.id"
+                :data-spec-matrix-status="item.row.status"
+              >
+                <th
+                  scope="row"
+                  class="space-y-1 px-3 py-2 text-left font-normal"
+                >
+                  <ULink
+                    :to="props.linkTo(item.row.rule.id)"
+                    class="text-default underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    :data-spec-matrix-rule-link="item.row.rule.id"
+                  >
+                    <bdi v-if="item.row.rule.statement">{{ item.row.rule.statement }}</bdi>
+                    <code
+                      v-else
+                      class="font-mono text-xs"
+                      translate="no"
+                    >{{ item.row.rule.id }}</code>
+                  </ULink>
+                  <details
+                    v-if="item.details.length || item.row.findings.length"
+                    class="text-xs text-muted"
+                    data-spec-matrix-details
+                  >
+                    <summary class="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+                      {{ t('spec.matrix.details') }}
+                    </summary>
+                    <ul class="mt-1 space-y-2">
+                      <li
+                        v-for="detail in item.details"
+                        :key="detail.key"
+                      >
+                        <span class="block font-medium text-default">{{ detail.heading }}</span>
+                        <span
+                          class="block"
+                          lang="en"
+                          translate="no"
+                        >{{ detail.claim }}</span>
+                        <span
+                          v-for="(assumption, index) in detail.assumptions"
+                          :key="index"
+                          class="block"
+                        >
+                          {{ t('spec.matrix.assumption') }}
+                          <span
+                            lang="en"
+                            translate="no"
+                          >{{ assumption }}</span>
+                        </span>
+                      </li>
+                      <li
+                        v-for="(finding, index) in item.row.findings"
+                        :key="`f${index}`"
+                        data-spec-matrix-finding
+                      >
+                        {{ diagnosticText(finding) }}
+                      </li>
+                    </ul>
+                  </details>
+                </th>
+                <td class="px-3 py-2">
+                  <UBadge
+                    v-if="item.row.status === 'gap'"
+                    color="warning"
+                    variant="subtle"
+                    icon="i-lucide-circle-dashed"
+                    :label="t('spec.matrix.gap')"
+                    data-spec-matrix-gap
+                  />
+                  <ul
+                    v-else
+                    class="space-y-1.5"
+                  >
+                    <li
+                      v-for="(evidence, index) in item.row.evidence"
+                      :key="index"
+                      class="flex flex-wrap items-center gap-1.5"
+                      data-spec-evidence
+                    >
+                      <UBadge
+                        color="neutral"
+                        variant="subtle"
+                        :icon="EVIDENCE_ICONS[evidence.kind] ?? 'i-lucide-circle-check'"
+                        :label="label('spec.evidence', evidence.kind)"
+                        :data-spec-evidence-kind="evidence.kind"
+                      />
+                      <UBadge
+                        color="neutral"
+                        variant="outline"
+                        :label="t('spec.matrix.level', { level: label('spec.level', evidence.level) })"
+                        :data-spec-evidence-level="evidence.level"
+                      />
+                    </li>
+                    <li
+                      v-for="(mark, index) in item.row.marks"
+                      :key="`m${index}`"
+                      class="flex items-start gap-1 text-xs text-muted"
+                      :data-spec-mark="mark.source"
+                    >
+                      <UIcon
+                        name="i-lucide-circle-check"
+                        class="mt-0.5 size-3.5 shrink-0 text-success"
+                        aria-hidden="true"
+                      />
+                      {{ markLabel(mark) }}
+                    </li>
+                  </ul>
+                </td>
+                <td
+                  class="px-3 py-2"
+                  data-spec-matrix-cell="scenario"
+                >
+                  <ul
+                    v-if="item.row.scenarios.length"
+                    class="space-y-1.5"
+                  >
+                    <li
+                      v-for="cell in item.row.scenarios"
+                      :key="cell.scenarioId"
+                      class="space-y-0.5"
+                    >
+                      <ULink
+                        :to="props.linkTo(cell.scenarioId)"
+                        class="text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                      >
+                        <bdi v-if="cell.title">{{ cell.title }}</bdi>
+                        <code
+                          v-else
+                          class="font-mono text-xs"
+                          translate="no"
+                        >{{ cell.scenarioId }}</code>
+                      </ULink>
+                      <span
+                        v-for="mark in [cell.mark, cell.examplesMark].filter(found => found !== undefined)"
+                        :key="mark.source"
+                        class="flex items-start gap-1 text-xs text-muted"
+                        :data-spec-mark="mark.source"
+                      >
+                        <UIcon
+                          name="i-lucide-circle-check"
+                          class="mt-0.5 size-3.5 shrink-0 text-success"
+                          aria-hidden="true"
+                        />
+                        {{ markLabel(mark) }}
+                      </span>
+                    </li>
+                  </ul>
+                  <span
+                    v-else
+                    class="text-dimmed"
+                  >
+                    <span aria-hidden="true">—</span>
+                    <span class="sr-only">{{ t('spec.matrix.emptyCell') }}</span>
+                  </span>
+                </td>
+                <td
+                  class="px-3 py-2"
+                  data-spec-matrix-cell="lifecycle"
+                >
+                  <ul
+                    v-if="item.row.lifecycle.length"
+                    class="space-y-1.5"
+                  >
+                    <li
+                      v-for="(cell, index) in item.row.lifecycle"
+                      :key="index"
+                      class="space-y-0.5"
+                      :data-spec-anchor-status="cell.status"
+                    >
+                      <span class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <span class="text-xs text-muted">{{ label('spec.anchorKind', cell.kind) }}</span>
+                        <ULink
+                          :to="props.linkTo(cell.lifecycleId)"
+                          class="text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                        >
+                          <bdi v-if="cell.title">{{ cell.title }}</bdi>
+                          <code
+                            v-else
+                            class="font-mono text-xs"
+                            translate="no"
+                          >{{ cell.lifecycleId }}</code>
+                        </ULink>
+                        <code
+                          v-if="cell.display"
+                          class="font-mono text-xs"
+                          translate="no"
+                        >{{ cell.display }}</code>
+                        <code
+                          v-if="cell.predicateKey"
+                          class="font-mono text-xs text-muted"
+                          translate="no"
+                        >{{ cell.predicateKey }}</code>
+                      </span>
+                      <span
+                        class="flex items-start gap-1 text-xs"
+                        :class="statusTone(cell.status)"
+                      >
+                        <UIcon
+                          :name="statusIcon(cell.status)"
+                          class="mt-0.5 size-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span class="text-default">{{ label('spec.anchorStatus', cell.status) }}</span>
+                      </span>
+                      <span
+                        v-if="cell.mark"
+                        class="flex items-start gap-1 text-xs text-muted"
+                        :data-spec-mark="cell.mark.source"
+                      >
+                        <UIcon
+                          name="i-lucide-circle-check"
+                          class="mt-0.5 size-3.5 shrink-0 text-success"
+                          aria-hidden="true"
+                        />
+                        {{ markLabel(cell.mark) }}
+                      </span>
+                    </li>
+                  </ul>
+                  <span
+                    v-else
+                    class="text-dimmed"
+                  >
+                    <span aria-hidden="true">—</span>
+                    <span class="sr-only">{{ t('spec.matrix.emptyCell') }}</span>
+                  </span>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+
+      <div
+        v-if="nextOffset !== undefined"
+        class="flex items-center gap-3"
+      >
+        <UButton
+          color="neutral"
+          variant="outline"
+          :label="t('spec.matrix.more')"
+          :loading="loadingMore.pending.value"
+          data-spec-matrix-more
+          @click="more"
+        />
+        <span class="text-xs text-muted">{{ t('spec.matrix.shown', { shown: rows.length, total: view.total }) }}</span>
+      </div>
+    </template>
+  </section>
+</template>

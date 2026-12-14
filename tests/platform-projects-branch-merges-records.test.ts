@@ -94,6 +94,8 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		during.h = h
 		const first = await h.branches.overview(h.projectId, h.admin)
 		expect(first.longLived).toEqual(GIT_FLOW.longLived)
+		// 新變更集的預設目標分支（D83）：語意規格畫面沒指定來源時先看它。
+		expect(first.defaultTarget).toBe(GIT_FLOW.defaultTarget)
 		expect(first.branches.map(branch => [branch.name, branch.longLived])).toEqual([['develop', true], ['main', true], [RELEASE, true]])
 		expect(first.branches.find(branch => branch.name === 'main')!.commit).toBe(remoteHead(h.remote, 'main'))
 		expect(first.pendingMerges).toEqual([])

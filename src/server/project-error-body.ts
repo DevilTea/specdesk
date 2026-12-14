@@ -19,6 +19,7 @@ import { WORKSPACE_SETTINGS_ERROR_HTTP_STATUS, WorkspaceSettingsError } from '..
 import { auditQueryErrorBody } from './audit-http'
 import { ASSET_ERROR_HTTP_STATUS, AssetError } from './projects/assets'
 import { FIXTURE_ERROR_HTTP_STATUS, FixtureError } from './projects/fixtures'
+import { SEMANTIC_VIEW_ERROR_HTTP_STATUS, SemanticViewError } from './projects/semantic-views'
 import { TOPIC_ERROR_HTTP_STATUS, TopicError } from './projects/topics'
 
 /**
@@ -134,6 +135,11 @@ export function projectErrorReply(error: unknown): ProjectErrorReply | undefined
 	if (error instanceof HandoffScopeError || error instanceof HandoffRequestError) {
 		// 交接（W-03h1）的錯誤：範圍、來源、`uri` 和 `cursor`。
 		const status = HANDOFF_ERROR_HTTP_STATUS[error.code]
+		return { status, body: { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] } }
+	}
+	if (error instanceof SemanticViewError) {
+		// Workbench 的語意規格畫面（W-03i1）：來源不對、找不到或暫時讀不到。
+		const status = SEMANTIC_VIEW_ERROR_HTTP_STATUS[error.code]
 		return { status, body: { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] } }
 	}
 	if (error instanceof TokenError) {
