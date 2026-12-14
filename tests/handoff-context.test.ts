@@ -1076,6 +1076,14 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		const bareOnly = computeHandoffReadiness({ source: MAIN, expansion: expandHandoffScope(index, ids.f!), pinned, diagnostics: await validationOf(index), coverage: { gaps: [], findings: [] }, threads: [thread('t1', { node: ids.x4! }, decided(whole)), thread('t5', { node: ids.x1! }, decided(ofX1))] })
 		expect(outside(bareOnly.readiness.blocking)).toEqual(all)
 		expect(bareOnly.decisions.map(decision => [decision.ref, decision.inEffect])).toEqual([['t5', false]])
+
+		// x4 改了（矛盾還在）：兩份豁免都失效，矛盾回到 blocking。沒有寫 `finding` 的認不出和表有關，不再列；寫了的照列、標明沒有效力。
+		const ofX4 = bound(bindDecision(evaluator, found, { node: ids.x4!, kind: 'rule' }, { kind: 'waive', finding: one(ids.x4!, 'decision_table.contradiction') }))
+		await updateRule(workspace.engine, ids.x4!, data => ({ ...data, statement: [{ text: '登記櫃台一律受理，假日也是。' }] }))
+		clearDerivedIndexCache()
+		const lapsed = await context(workspace, ids.f!, { threads: [thread('t1', { node: ids.x4! }, decided(whole)), thread('t8', { node: ids.x4! }, decided(ofX4))] })
+		expect(outside(lapsed.readiness.blocking)).toEqual(all)
+		expect(lapsed.decisions.map(decision => [decision.ref, decision.inEffect])).toEqual([['t8', false]])
 	})
 
 	it('counts accepted evidence on a Rule and a waiver on the Lifecycle an anchor sits on, each while its digest holds (11 §6, D278)', async () => {

@@ -35,7 +35,8 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  *   表上的已知矛盾（位置在那條 Rule 的 `decisionTable` 底下）照範圍內的表列進 `blocking`，有效的豁免涵蓋時改列 `advisory`。只算這張表上的
  *   已知矛盾：表的未完成、檢查沒有完成，和那條 Rule 其他內容（公式、性質、錨點）上的診斷照舊不列〔推得：D411〕。豁免記在錨定那條 Rule 的
  *   留言串上（11 §7.4），所以那條 Rule 上的留言串只算記錄了這張表的豁免的：`waive`，`finding` 在 `decisionTable` 底下；沒有寫
- *   `finding` 的（涵蓋只牽涉那條 Rule 自己的全部已知矛盾，可能和表無關）現在涵蓋表上的已知矛盾才算。它們也列進 `decisions[]`。那條 Rule 上開著的留言串、其他的 Decision 不算（它的其他內容不在這份交接裡）〔推得：D126、D411〕。
+ *   `finding` 的（涵蓋只牽涉那條 Rule 自己的全部已知矛盾，可能和表無關）現在涵蓋表上的已知矛盾才算，
+ *   失效之後（綁定的 digest 改了、表改好了）就不再列；寫了 `finding` 的失效之後照列，`inEffect` 是 false。它們也列進 `decisions[]`。那條 Rule 上開著的留言串、其他的 Decision 不算（它的其他內容不在這份交接裡）〔推得：D126、D411〕。
  * - **留言串**（27 §3，D126；D387、D391、D394）：錨定在 `pinned.resources` 的資源上（例子列的錨點算它的 Scenario）。算進來的有三種
  *   （{@link countsInHandoff}）：在長期分支的內容上開的（`changeSetId` 是 null）、屬於已經 merge、來源的 commit 包含那次 merge 的變更集的（內容在來源上，
  *   D394），以及來源是變更集（預覽）時屬於那個變更集的。屬於被放棄的、或別的還開著的變更集的不算：談的內容不在長期分支上。只看一般的留言串
@@ -46,7 +47,8 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  *   （`waivers.ts`：綁定的 digest 都沒變、矛盾牽涉的節點都在綁定裡、`finding` 相同），那一項不擋：從 `blocking` 改列 `advisory`，
  *   `waiver` 是那個 Decision 的留言串 ID〔判讀：18 §2 的 `waiver?` 欄位掛在被豁免的那一項上〕。好幾份都涵蓋時取留言串 ID 最小的。
  *   有種類的 Decision 在 `decisions[]` 另外帶 `kind`、`binds`、`finding` 和 `inEffect`（現在還有沒有效力）；說明被標記刪除時種類、綁定和
- *   效力不變（D298），所以照樣列，`text` 是空的。沒有給 {@link ReadinessInput.waivers} 時有種類的 Decision 一律當成沒有效力。
+ *   效力不變（D298），所以照樣列，`text` 是空的。沒有給 {@link ReadinessInput.waivers} 時有種類的 Decision 一律當成沒有效力
+ *   （依賴鏈上範圍外的決策表那一點：那條 Rule 上沒有寫 `finding` 的豁免這時不算進來）。
  * - **其他的 `validate` error**（D393）：範圍內節點上 `error` 等級、不屬於四種、也不是失效關聯的診斷，merge 時本來就會擋（22 §3），
  *   正常流程進不了長期分支，只有繞過 specdesk 直接改檔案才會出現；擋 G2。`warning` 不擋 merge，這裡也不列。
  */
