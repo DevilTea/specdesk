@@ -13,9 +13,9 @@ import { checkExamples, compileTableForExamples, EXAMPLES_VALIDATE_BUDGET, type 
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleModelOf } from './lifecycle-model'
-import { ruleCompositionFindings, worldResources } from './expression-compile'
+import { compileAnchorAssume, ruleCompositionFindings, worldResources } from './expression-compile'
 import { expressionReferences, inlineEnumValues, ruleDefinitions, ruleProperties, type ExpressionReference } from './expression-format'
-import { ruleSamplingFindings, SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
+import { anchorSamplingFindings, ruleSamplingFindings, SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
 import { nounTypeElements } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
@@ -226,6 +226,7 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 	}
 	found.push(...anchorFindingsIn(resource, index))
 	found.push(...anchorPredicateFindings(resource, index))
+	found.push(...anchorAssumeFindings(resource, index, context))
 	found.push(...idLikeFindings(resource, index, 'rule'))
 	// 公式和 Predicate（W-03d）：兩層的引用、種類，以及閉包用到別的資源時的組合錯誤（21 §4、D110、D359）。內容本身不合法的已經在 schema
 	// 診斷裡；同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份。
@@ -259,6 +260,27 @@ function anchorPredicateFindings(resource: IndexedResource, index: DerivedIndex)
 		return kind === undefined ? undefined : { kind }
 	}
 	return resolveAnchorPredicates(anchors, targetOf, { sourceDeleted: resourceDeleted(index, resource) }).map(finding => ({ ...finding, file: resource.file, node: resource.id, target: anchors[Number(finding.path.split('/')[2])]!.predicate! }))
+}
+
+/**
+ * invariant 錨點的 `assume`（W-03g2；11 §6「抽樣和 `assume`」〔共識：D368〕）：`assume` 和連到的 Predicate 組合起來的錯誤（error，擋 merge；Rule 實際上已刪除時
+ * 只警告），以及在 `assume` 下抽樣的結果（建議性）。只有算進來的錨點才抽樣（`invariant-anchors.ts`：Rule 沒有刪除、Lifecycle 存在而且沒有軟刪除、錨定處解析得到、
+ * Predicate 現存）；抽樣和公式的抽樣共用一次 validate 的預算。同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份。
+ */
+function anchorAssumeFindings(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): readonly ValidationDiagnostic[] {
+	const anchors = anchorsOf(resource.data)
+	if (!anchors.some(anchor => anchor.assume !== undefined)) return []
+	const world = indexWorld(index)
+	if (world.rule(resource.id)?.file !== resource.file) return []
+	const counted = new Set(indexInvariantAnchors(index).ofRule(resource.id).map(anchor => anchor.index))
+	const found: ValidationDiagnostic[] = []
+	for (const [position, anchor] of anchors.entries()) {
+		if (anchor.kind !== 'invariant' || anchor.predicate === undefined || anchor.assume === undefined) continue
+		for (const finding of compileAnchorAssume(world, resource.id, anchor.predicate, anchor.assume, `/anchors/${position}/assume`).findings) found.push({ ...finding, file: resource.file, node: resource.id })
+		if (!counted.has(position)) continue
+		for (const finding of anchorSamplingFindings(world, resource.id, position, samplingBudget(context))) found.push({ ...finding, file: resource.file, node: resource.id })
+	}
+	return found
 }
 
 /** 一份 Rule 的 `expression` 本身通過寫入時的檢查（繞過服務的檔案不分析，schema 診斷已經報了）。 */

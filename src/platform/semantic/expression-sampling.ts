@@ -1,8 +1,9 @@
-import { analyzeExpressionBranches, checkExpression, DEFAULT_EXPRESSION_SAMPLING, evaluateExpression, type ExpressionCheckResult, type ExpressionInputs, type ExpressionProofIncompleteReason, type ExpressionProofMethod, type ExpressionSampleCounts, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { analyzeExpressionBranches, checkExpression, DEFAULT_EXPRESSION_SAMPLING, evaluateExpression, sampleExpression, type ExpressionCheckResult, type ExpressionInputs, type ExpressionProofIncompleteReason, type ExpressionProofMethod, type ExpressionSampleCounts, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
-import { closureOf, compileDefinitions } from './expression-compile'
+import { anchorsOf } from './anchors'
+import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions } from './expression-compile'
 import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 import type { StoredNounType, StoredScalarType } from './noun-type'
@@ -40,7 +41,7 @@ export type ClaimVerdict =
 /** 一個 `if` 分支的結果（位置是存放格式裡的 JSON pointer）。 */
 export type BranchVerdict = Readonly<{ path: string; branch: 'then' | 'else'; status: 'reached' | 'unreachable' | 'unknown'; reason?: string }>
 
-export type SamplingClaim = 'range' | 'defined' | 'branch' | 'property'
+export type SamplingClaim = 'range' | 'defined' | 'branch' | 'property' | 'invariant'
 
 /** 診斷附帶的資訊：哪個主張、矛盾歸屬的定義（D355 第 3 點）、反例和建議的例子列。 */
 export type SamplingDetail = Readonly<{
@@ -307,4 +308,90 @@ function valueBack(type: StoredNounType, value: unknown): unknown {
 		}
 		return row
 	})
+}
+
+// ---- invariant 錨點在 assume 下的抽樣（11 §6「抽樣和 `assume`」〔共識：D368〕）----
+
+/**
+ * 一筆寫了 `assume` 的 invariant 錨點的抽樣結果：只在滿足 `assume` 的樣本上看連到的 Predicate。只抽樣，不證明：模型不含資料（D263），
+ * `assume` 是作者對「在這個狀態下的資料」的假設，結果的層級最多是抽樣通過（D368）。
+ * - `passed`：滿足 `assume` 的樣本上 Predicate 都成立；`counterexample`：有樣本滿足 `assume` 而 Predicate 不成立（已知矛盾）；
+ * - `unmet`：沒有任何樣本滿足 `assume`（全部捨棄，層級維持例子一致，另外列一筆資訊）；
+ * - `incomplete`：滿足 `assume` 的樣本都求不出 Predicate，或超過求值的上限（檢查沒有完成）。
+ */
+export type AnchorSamplingVerdict =
+	| Readonly<{ status: 'passed'; counts: ExpressionSampleCounts }>
+	| Readonly<{ status: 'counterexample'; inputs: SampledInputs; minimal: boolean; counts: ExpressionSampleCounts }>
+	| Readonly<{ status: 'unmet'; counts: ExpressionSampleCounts }>
+	| Readonly<{ status: 'incomplete'; counts?: ExpressionSampleCounts }>
+
+export type AnchorSampling = Readonly<{ predicate: string; verdict: AnchorSamplingVerdict; cost: number }>
+
+const anchorCache = new WeakMap<ExpressionWorld, Map<string, AnchorSampling | null>>()
+
+/**
+ * 一條 Rule 的第 `index` 筆錨點在 `assume` 下的抽樣（每個 Workspace 快取）。錨點不是連到現存 Predicate 的 invariant、沒有寫 `assume`、或 `assume` 和
+ * Predicate 編譯不過時是 `undefined`（編譯的錯誤是 validate 的 error，見 `compileAnchorAssume`）。種子是編譯後的定義（Predicate 的閉包加上 `assume`），
+ * 所以改 `key`、把錨點換位置都不改變結果（D328、D337）。
+ */
+export function sampleAnchor(world: ExpressionWorld, ruleId: string, index: number): AnchorSampling | undefined {
+	let results = anchorCache.get(world)
+	if (!results) anchorCache.set(world, results = new Map())
+	const key = `${ruleId}/${index}`
+	if (results.has(key)) return results.get(key) ?? undefined
+	const result = computeAnchor(world, ruleId, index)
+	results.set(key, result ?? null)
+	return result
+}
+
+function computeAnchor(world: ExpressionWorld, ruleId: string, index: number): AnchorSampling | undefined {
+	const rule = world.rule(ruleId)
+	const anchor = rule && anchorsOf(rule.data)[index]
+	if (!anchor || anchor.kind !== 'invariant' || anchor.predicate === undefined || anchor.assume === undefined) return undefined
+	const target = world.definition(anchor.predicate)
+	if (target?.kind !== 'predicate' || target.deleted) return undefined
+	const { handle } = compileAnchorAssume(world, ruleId, anchor.predicate, anchor.assume, `/anchors/${index}/assume`)
+	if (!handle) return undefined
+	const result = sampleExpression(handle, { kind: 'always', predicate: lifecycleCompiledName(anchor.predicate), assume: ANCHOR_ASSUME_NAME })
+	const cost = 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
+	const verdict: AnchorSamplingVerdict = result.status === 'passed'
+		? { status: 'passed', counts: result.counts }
+		: result.status === 'counterexample'
+			? { status: 'counterexample', inputs: inputsBack(world, result.inputs), minimal: result.minimal, counts: result.counts }
+			: result.reason === 'no-samples' && result.counts && result.counts.unmet === result.counts.samples
+				? { status: 'unmet', counts: result.counts }
+				: { status: 'incomplete', ...(result.counts ? { counts: result.counts } : {}) }
+	return { predicate: anchor.predicate, verdict, cost }
+}
+
+/**
+ * 一筆錨點的抽樣結果的診斷（validate，建議性）：反例是已知矛盾；沒有樣本滿足 `assume` 是資訊；沒有檢查完是檢查沒有完成。抽樣通過不產生診斷（層級在覆蓋的
+ * 結果裡）。`budget` 用完時不抽樣，列一筆檢查沒有完成。
+ */
+export function anchorSamplingFindings(world: ExpressionWorld, ruleId: string, index: number, budget: { remaining: number }): readonly SamplingFinding[] {
+	const at = `/anchors/${index}/assume`
+	if (budget.remaining <= 0) {
+		const anchor = anchorsOf(world.rule(ruleId)?.data ?? {})[index]
+		if (anchor?.assume === undefined) return []
+		return [{ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: 'The sampling budget of this validation was used up, so the Predicate of this anchor was not sampled under its assume (11 §6).', sampling: { claim: 'invariant', ...(anchor.predicate === undefined ? {} : { definition: anchor.predicate }) } }]
+	}
+	const sampled = sampleAnchor(world, ruleId, index)
+	if (!sampled) return []
+	budget.remaining -= sampled.cost
+	const { verdict, predicate } = sampled
+	if (verdict.status === 'counterexample') {
+		return [{
+			level: 'advisory',
+			kind: 'knownContradiction',
+			code: 'anchor.assume_counterexample',
+			path: at,
+			message: `These inputs satisfy the assume of this anchor, but its Predicate ${predicate} is false: ${show(verdict.inputs)} (found by sampling; 11 §6, D368).`,
+			sampling: { claim: 'invariant', definition: predicate, inputs: verdict.inputs, minimal: verdict.minimal, found: 'sample', counts: verdict.counts, suggestion: suggestion(verdict.inputs, 'These inputs satisfy the assume of the anchor and make its Predicate false.') },
+		}]
+	}
+	if (verdict.status === 'unmet')
+		return [{ level: 'advisory', kind: 'information', code: 'anchor.assume_unmet', path: at, message: `None of the ${verdict.counts.samples} samples satisfies the assume of this anchor, so its Predicate ${predicate} was not sampled; the evidence stays at the examples level (11 §6, D368).`, sampling: { claim: 'invariant', definition: predicate, counts: verdict.counts } }]
+	if (verdict.status === 'incomplete')
+		return [{ level: 'advisory', kind: 'checkIncomplete', code: 'anchor.sampling_incomplete', path: at, message: `No sample that satisfies the assume of this anchor could compute its Predicate ${predicate}${countsText(verdict.counts)}, so sampling did not finish (11 §6).`, sampling: { claim: 'invariant', definition: predicate, ...(verdict.counts ? { counts: verdict.counts } : {}) } }]
+	return []
 }

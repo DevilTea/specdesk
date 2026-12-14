@@ -681,7 +681,10 @@
       "predicate_missing": "不變條件錨點連到的 Predicate 不存在。",
       "predicate_kind": "不變條件錨點連到的不是 Predicate。",
       "predicate_deleted": "不變條件錨點連到的 Predicate 已刪除。",
-      "invariant_examples_empty": "沒有例子列算進不變條件錨點的 Predicate，這個錨點還不算驗證依據。"
+      "invariant_examples_empty": "沒有例子列算進不變條件錨點的 Predicate，這個錨點還不算驗證依據。",
+      "assume_counterexample": "有一組輸入滿足錨點的假設條件，但錨點的 Predicate 不成立。",
+      "assume_unmet": "抽樣的輸入沒有一組滿足錨點的假設條件，所以沒有抽樣到 Predicate。",
+      "sampling_incomplete": "錨點的 Predicate 在假設條件下的抽樣沒有做完。"
     },
     "expression": {
       "reference_kind": "公式或 Predicate 引用的東西種類不對，例如沒有型別的名詞，或需要單一值的地方用了清單。",

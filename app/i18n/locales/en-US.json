@@ -681,7 +681,10 @@
       "predicate_missing": "An invariant anchor links a Predicate that does not exist.",
       "predicate_kind": "An invariant anchor links something that is not a Predicate.",
       "predicate_deleted": "An invariant anchor links a Predicate that is deleted.",
-      "invariant_examples_empty": "No example row counts for an invariant anchor's Predicate, so the anchor is not verification evidence yet."
+      "invariant_examples_empty": "No example row counts for an invariant anchor's Predicate, so the anchor is not verification evidence yet.",
+      "assume_counterexample": "Some inputs satisfy the anchor's assume, but the anchor's Predicate is false.",
+      "assume_unmet": "No sampled input satisfies the anchor's assume, so its Predicate was not sampled.",
+      "sampling_incomplete": "Sampling the anchor's Predicate under its assume did not finish."
     },
     "expression": {
       "reference_kind": "A formula or predicate refers to something of the wrong kind, such as a noun without a type or a list where a single value is needed.",
