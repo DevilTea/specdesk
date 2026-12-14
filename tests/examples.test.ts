@@ -543,6 +543,11 @@ describe('Impact by row (W-03f acceptance 8; 21 §5, D149, D152, D330, D357)', (
 		// 一次給兩個 Scenario：各自的列都列出來。
 		const qRow = examplesOf(await stored(engine, 'scenario', ids['tmp:q']!)).rows[0]!.id
 		expect(computeImpact(index, [id, ids['tmp:q']!], PRODUCT_IMPACT_POLICY).filter(node => node.kind === EXAMPLE_ROW_KIND).map(node => node.id).sort()).toEqual([...rows.map(row => row.id), qRow].sort())
+		// 和 Rule 一起給：兩個原因都列在 `via`，不會只剩 Scenario 這一個（review）。別的 Scenario 的列照舊只因為 Rule 才列。
+		const rule = ids['tmp:shipping']!
+		const both = computeImpact(index, [id, rule], PRODUCT_IMPACT_POLICY).filter(node => node.kind === EXAMPLE_ROW_KIND)
+		expect(both.map(node => [node.id, node.via.map(via => via.changed).sort()])).toEqual(rows.map(row => [row.id, [id, rule].sort()]))
+		expect(computeImpact(index, [rule], PRODUCT_IMPACT_POLICY).filter(node => node.kind === EXAMPLE_ROW_KIND).map(node => [node.id, node.via.map(via => via.changed)])).toEqual(rows.map(row => [row.id, [rule]]))
 		// 沒有例子表的 Scenario：沒有列可以列。
 		expect(computeImpact(index, [ids['tmp:plain']!], PRODUCT_IMPACT_POLICY).filter(node => node.kind === EXAMPLE_ROW_KIND)).toEqual([])
 		// 有 base 而且 Scenario 沒有改時照舊：不因為給了它就列出每一列。

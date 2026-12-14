@@ -339,7 +339,7 @@ function exampleRowDependents(head: DerivedIndex, world: ExpressionWorld, base: 
 		// 沒有 base（改之前先查）而且給的就是這個 Scenario：把它的內容當成改了，每一列都列出來，和給 Rule 時把定義全部當成改了對稱（D404）。
 		const given = scopes.baseIndex === undefined && scopes.sources.has(resource.id)
 		const shared = given || (before !== undefined && sharedExamplePart(before.data) !== sharedExamplePart(resource.data)) ? resource.id : undefined
-		const source = shared ?? exampleRowDependencies(examples, base ? [world, base] : [world], eventPathOf(resource.data)).map(changedBy).find(item => item !== undefined)
+		const source = exampleRowDependencies(examples, base ? [world, base] : [world], eventPathOf(resource.data)).map(changedBy).find(item => item !== undefined)
 		const headScope = invariantRowScope(resource.data, scopes.headLifecycles, scopes.head)
 		const baseScope = scopes.base && scopes.baseLifecycles ? invariantRowScope(resource.data, scopes.baseLifecycles, scopes.base) : undefined
 		for (const [index, row] of examples.rows.entries()) {
@@ -357,8 +357,11 @@ function exampleRowDependents(head: DerivedIndex, world: ExpressionWorld, base: 
 				// 沒有 base（改之前先查）：給的 Rule（或給的 Feature 底下的 Rule）的錨點範圍內的列。
 				if (changed === undefined && !earlier) changed = now.map(anchor => scopes.ruleSources.get(anchor.rule)).find(item => item !== undefined)
 			}
-			if (changed === undefined) continue
-			result.push({ affected: row.id, file: resource.file, path: `/${EXAMPLES_FIELD}/rows/${index}`, changed, relation: EXAMPLES_DEPENDENCY_RELATION, unit: { id: row.id, kind: 'exampleRow', holder: resource.id } })
+			// Scenario 自己（共用的部分改了，或沒有 base 時給的就是它）和依賴、錨點那一邊的原因各列一筆：兩個原因同時成立時，`via` 兩個都要看得到。
+			for (const cause of new Set([shared, changed])) {
+				if (cause === undefined) continue
+				result.push({ affected: row.id, file: resource.file, path: `/${EXAMPLES_FIELD}/rows/${index}`, changed: cause, relation: EXAMPLES_DEPENDENCY_RELATION, unit: { id: row.id, kind: 'exampleRow', holder: resource.id } })
+			}
 		}
 	}
 	return result
