@@ -422,12 +422,20 @@ export function handoffContentReader(index: DerivedIndex, revisionOf?: (file: st
 	const resources = new Map<string, IndexedResource>()
 	for (const resource of index.resources) if (!resources.has(resource.id)) resources.set(resource.id, resource)
 	const world = indexWorld(index)
+	// 一個節點的檢視在這個讀取器裡只算一次：一條 Rule 的每個公式、Predicate、決策表都從它的檢視取，不各讀一次（`detail: 'full'` 時一條 Rule
+	// 有 K 個定義就會讀 K 次）。
+	const views = new Map<string, ReturnType<typeof readSemanticNodeById>>()
+	const viewOf = (id: string) => {
+		let found = views.get(id)
+		if (!found) views.set(id, found = readSemanticNodeById(source, id))
+		return found
+	}
 	const definitionContent = async (id: string): Promise<HandoffItemContent | undefined> => {
 		const definition = world.definition(id)
 		const table = definition ? undefined : world.decisionTable(id)
 		const holder = definition?.rule ?? table?.rule
 		if (holder === undefined || (definition ?? table)!.deleted) return undefined
-		const found = await readSemanticNodeById(source, holder)
+		const found = await viewOf(holder)
 		if (!found.view) return undefined
 		const revision = revisionOf?.((definition ?? table)!.file ?? '') ?? ''
 		const data = found.view.node.data
@@ -446,7 +454,7 @@ export function handoffContentReader(index: DerivedIndex, revisionOf?: (file: st
 		if (!resource) return definitionContent(id)
 		const revision = revisionOf?.(resource.file) ?? ''
 		if (resource.kind === FIXTURE_RESOURCE_KIND) return { revision, data: resource.data, diagnostics: [] }
-		const found = await readSemanticNodeById(source, id)
+		const found = await viewOf(id)
 		if (!found.view) return undefined
 		const view = found.view
 		const lifecycleViews = resource.kind === LIFECYCLE_RESOURCE_KIND ? handoffLifecycleContent(index, id) : undefined

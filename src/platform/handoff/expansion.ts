@@ -3,7 +3,7 @@ import { ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION } from '../semantic/anchors'
 import { decisionTableReferences } from '../semantic/decision-table'
 import { worldOutputs } from '../semantic/examples-columns'
 import { directDependencies, tableDependencies } from '../semantic/expression-impact'
-import { STEP_REF_RELATION } from '../semantic/fragments'
+import { DEFINITION_REF_RELATION, STEP_REF_RELATION } from '../semantic/fragments'
 import { DECISION_TABLE_REF_RELATIONS, EXAMPLES_REF_RELATIONS, EXPRESSION_REF_RELATIONS, indexWorld } from '../semantic/index-contributors'
 import { compareRules } from '../semantic/rule-rank'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } from '../semantic/schema'
@@ -28,7 +28,9 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } f
  *
  * **Lifecycle**（W-03h3、P1-25；18 §2.1）：範圍內 Rule 的錨點和決策表的 Lifecycle 條件、範圍內 Scenario 的 `eventPath` 和例子表的狀態欄
  * 指到的 Lifecycle 整份帶進來（{@link HandoffExpansion.lifecycles}，不切片）〔狀態欄：推得 D250、D354〕；範圍是 Lifecycle 時它自己也在裡面。
- * 到這裡為止，不從 Lifecycle 再往外走。片段引用（statement、步驟、決策表的理由）指到的 Lifecycle 照舊只列參照（D324）。
+ * 到這裡為止，不從 Lifecycle 再往外走：錨定在它上面的範圍外 Rule 只列參照（relation 是 {@link LIFECYCLE_ANCHOR_RELATION}，`from` 是那份
+ * Lifecycle），這樣 `lifecycles[].anchors` 列到的 Rule 都讀得到〔推得：18 §2.1 的 `anchors` 是「每個轉換、狀態錨定的 Rule」，Lifecycle 整份帶〕。
+ * 片段引用（statement、步驟、決策表的理由）指到的 Lifecycle 照舊只列參照（D324）。
  *
  * **定義沿依賴遞移**（W-03h3；18 §2.1〔共識：D362〕）：範圍內節點引用的名詞、公式、Predicate 和決策表，連同它們依賴的定義，遞移展開定義本身
  * （{@link HandoffExpansion.definitions}），不展開持有它的 Rule 的其他內容：
@@ -38,7 +40,8 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } f
  * - 依賴和 Impact 的依賴圖同一份（`expression-impact.ts`，D330）：公式和 Predicate 的運算式的引用，決策表欄的來源和輸出的 `{ noun }`。
  * - 展開的名詞不再列參照。展開的公式、Predicate、決策表所在的 Rule 不在範圍內時，那條 Rule 列參照（它的其他內容用 `uri` 讀）；只在依賴鏈上
  *   走到的，relation 是 {@link DEFINITION_DEPENDENCY_RELATION}。這樣走到的範圍外決策表引用的 Lifecycle 只列參照（Lifecycle 不遞迴）。
- * - 名詞 `definition` 文字的引用、statement 的引用只列參照，不沿它們展開〔推得：D330、D362〕。例子列的檢查另外讀到、但 Scenario 沒有引用的
+ * - 名詞 `definition` 文字的引用、statement 的引用只列參照，不沿它們展開〔推得：D330、D362〕；展開的名詞的 `definition` 引用到的目標列參照，
+ *   `from` 是那個名詞。例子列的檢查另外讀到、但 Scenario 沒有引用的
  *   決策表（`eventPath` 上的 guard、輸入給齊的表，21 §5）不是引用，不展開。
  *
  * **已軟刪除**（D58）：實際上已刪除的節點不展開、不列參照；指向它們的引用由 `readiness` 的「失效的關聯」回報（01 §3，D110）。
@@ -58,7 +61,10 @@ export type ExpandedRole = 'scope' | 'expanded' | 'constraint'
 
 export type ExpandedNode = Readonly<{ id: string; kind: HandoffScopeKind; role: ExpandedRole }>
 
-/** 只列參照的節點：`relations` 是哪些關係或結構性引用帶到它，`from` 是持有那些引用的範圍內節點。引用的是內嵌元素（公式、欄位…）時列持有它的資源。 */
+/**
+ * 只列參照的節點：`relations` 是哪些關係或結構性引用帶到它，`from` 是持有那些引用的範圍內節點（或整份帶進來的 Lifecycle、展開的名詞）。
+ * 引用的是內嵌元素（公式、欄位…）時列持有它的資源。
+ */
 export type ExpansionReference = Readonly<{ id: string; kind: string; relations: readonly string[]; from: readonly string[] }>
 
 /** 動機 Story（18 §2 第 1 步）：`motivates` 是它指向的範圍內（或只列參照）的 Feature。 */
@@ -69,6 +75,9 @@ export type ExpandedFixture = Readonly<{ id: string; from: readonly string[] }>
 
 /** 範圍是 Lifecycle 時，它自己在 {@link HandoffExpansion.lifecycles} 裡的 relation。 */
 export const LIFECYCLE_SCOPE_RELATION = 'scope'
+
+/** 錨定在整份帶進來的 Lifecycle 上的範圍外 Rule 列參照用的 relation。 */
+export const LIFECYCLE_ANCHOR_RELATION = 'lifecycle.anchor'
 
 /** 整份帶進來的 Lifecycle：`relations` 是帶到它的結構性引用（範圍本身是 {@link LIFECYCLE_SCOPE_RELATION}），`from` 是持有那些引用的範圍內節點。 */
 export type ExpandedLifecycle = Readonly<{ id: string; relations: readonly string[]; from: readonly string[] }>
@@ -356,6 +365,19 @@ class Expansion {
 					}
 				}
 				queue.push(...dependenciesOf(id))
+			}
+		}
+		// 錨定在帶進來的 Lifecycle 上的範圍外 Rule：`lifecycles[].anchors` 會列到，這裡列參照。
+		for (const id of lifecycles.keys()) {
+			for (const rule of this.referrers(id, ANCHOR_RELATION, 'rule')) if (!this.has(rule) && this.live(rule, 'rule')) refer(rule, 'rule', LIFECYCLE_ANCHOR_RELATION, id)
+		}
+		// 展開的名詞的 `definition` 文字引用的目標只列參照（18 §2.1）。
+		for (const [id, entry] of definitions) {
+			if (entry.kind !== 'noun') continue
+			for (const reference of this.#index.referencesFrom(id)) {
+				if (reference.container || reference.relation !== DEFINITION_REF_RELATION || reference.target === id || this.has(reference.target)) continue
+				const target = this.#index.resolveTarget(reference.target).find(item => !item.deleted)
+				if (target) refer(reference.target, target.kind, reference.relation, id)
 			}
 		}
 		// 整份帶進來的 Lifecycle 和名詞不另外列參照（片段引用也指到它們時也一樣）。

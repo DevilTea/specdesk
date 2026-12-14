@@ -67,8 +67,9 @@ export type HandoffDerivedPath = Readonly<{
 	then: readonly string[]
 }>
 
-/** Lifecycle 的內容（`detail: 'full'` 或用 `uri` 讀）：可用事件表和衍生路徑。 */
+/** Lifecycle 的內容（`detail: 'full'` 或用 `uri` 讀）：可用事件表和衍生路徑，附固定的假設說明（P1-25「每一項分析結果都帶」，D263）。 */
 export type HandoffLifecycleViews = Readonly<{
+	assumptions: readonly string[]
 	enabled?: EnabledEventsTable
 	derivedPaths: Readonly<{ status: DerivedPathsStatus; reason?: 'cases' | 'budget' | 'invalid'; coverage: DerivedCoverage; compact: boolean; claim: string; paths: readonly HandoffDerivedPath[] }>
 }>
@@ -216,6 +217,7 @@ export function handoffLifecycleContent(index: DerivedIndex, id: string): Handof
 	const { model, enabled, derived } = analysisOf(resource.data)
 	if (!model || !derived) return undefined
 	return {
+		assumptions: LIFECYCLE_ANALYSIS_ASSUMPTIONS,
 		...(enabled ? { enabled } : {}),
 		derivedPaths: {
 			status: derived.status,

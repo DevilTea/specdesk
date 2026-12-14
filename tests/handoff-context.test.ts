@@ -1088,7 +1088,7 @@ describe('Lifecycle content and structured content (W-03h3, P1-25; 18 §2.1; D25
 		expect(built.references.some(reference => reference.kind === 'lifecycle')).toBe(false)
 		const door = built.lifecycles[0]!
 		expect(door).toMatchObject({ title: '門', status: 'complete', digest: built.pinned.resources.find(resource => resource.ref === ids.door)!.digest, enabled: { status: 'complete', events: 5, states: 3 }, derivedPaths: { status: 'complete', coverage: 'effects', cases: 5 } })
-		// 錨點：哪個事件、狀態上錨定了哪些 Rule（範圍內外都列，照 Lifecycle 自己的錨點表）。
+		// 錨點：哪個事件、狀態上錨定了哪些 Rule（照 Lifecycle 自己的錨點表）。
 		expect(door.anchors.map(anchor => [anchor.on, anchor.name, anchor.rules.map(item => [name(item.ref), item.kind])])).toEqual([['state', 'opened', [['r6', 'invariant']]], ['state', 'locked', [['r1', 'invariant']]]])
 		// 每一項 Lifecycle 分析結果都帶假設說明（P1-25，D263）；衍生路徑帶「不是執行過的」的主張。
 		for (const lifecycle of built.lifecycles) {
@@ -1109,6 +1109,35 @@ describe('Lifecycle content and structured content (W-03h3, P1-25; 18 §2.1; D25
 		const ofSpare = await context(workspace, ids.spare!)
 		expect(ofSpare.lifecycles.map(lifecycle => [name(lifecycle.ref), lifecycle.relations, lifecycle.from])).toEqual([['spare', ['scope'], []]])
 		expect(ofSpare.pinned.resources.map(resource => [name(resource.ref), resource.kind])).toEqual([['spare', 'lifecycle']])
+	})
+
+	// review 第一輪：帶進來的 Lifecycle 的錨點表列到範圍外的 Rule 時，那條 Rule 要列參照（不然 ref 讀不到）；名詞 `definition` 文字的
+	// 引用照 18 §2.1 只列參照（原本整個漏掉）；用 `uri` 讀 Lifecycle 的分析結果也帶假設說明（P1-25、D263）。
+	it('lists as references the out-of-scope Rules anchored on a Lifecycle it brings in, and what an expanded noun\'s definition text refers to (18 §2.1)', async () => {
+		const workspace = await structured([
+			rule('tmp:x9', 'tmp:x', '訪客不能鎖門。', { anchors: [{ lifecycleId: 'tmp:door', event: 'lock', kind: 'invariant' }] }),
+			{ op: 'create', kind: 'noun', alias: 'tmp:bond', data: { key: 'bond', title: '保證金', definition: '另一筆錢。', type: money } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:pledge', data: { key: 'pledge', title: '質押', definition: '等同{{ref:bond}}，也參考{{ref:amount}}。', type: money } },
+			rule('tmp:r7', 'tmp:f', '質押不能是負的。', { expression: { predicates: { pledged: { title: '有質押', predicate: { op: 'gte', args: [{ noun: 'pledge' }, twd('0')] } } } } }),
+		])
+		const { ids } = workspace
+		const name = namer(ids)
+		const built = await context(workspace, ids.f!)
+		const door = built.lifecycles.find(lifecycle => lifecycle.ref === ids.door)!
+		expect(door.anchors.map(anchor => [anchor.on, anchor.name, anchor.rules.map(item => name(item.ref))])).toEqual([['event', 'lock', ['x9']], ['state', 'opened', ['r6']], ['state', 'locked', ['r1']]])
+		const references = new Map(built.references.map(reference => [name(reference.ref), reference]))
+		expect(references.get('x9')).toMatchObject({ kind: 'rule', relations: ['lifecycle.anchor'], from: [ids.door] })
+		const read = async (id: string) => (await handoffItemContent(await indexOf(workspace.engine), id, fileRevision(workspace.root)))!
+		expect((await read(parseHandoffUri(references.get('x9')!.uri).ref)).statementText).toBe('訪客不能鎖門。')
+		// 名詞「質押」展開了；它的 `definition` 文字引用的「保證金」只列參照、不展開，引用到已經展開的「金額」不重複列。
+		expect(built.nouns.map(noun => noun.key)).toContain('pledge')
+		expect(built.nouns.map(noun => noun.key)).not.toContain('bond')
+		expect(references.get('bond')).toMatchObject({ kind: 'noun', relations: ['definition.ref'], from: [ids.pledge] })
+		expect(references.has('amount')).toBe(false)
+		expect(built.pinned.resources.some(resource => resource.ref === ids.bond || resource.ref === ids.x9)).toBe(false)
+
+		// 用 `uri` 讀到的分析結果也帶假設說明。
+		expect((await read(ids.door!)).lifecycleViews!.assumptions).toEqual(door.assumptions)
 	})
 
 	it('pins each Lifecycle by its behaviour: a change of behaviour makes the handoff stale, a renamed key or an unused Lifecycle does not (P1-25, D281)', async () => {
