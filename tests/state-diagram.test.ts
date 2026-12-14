@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { EDGE_LABEL_MAX, STATE_NODE_HEIGHT, STATE_NODE_WIDTH, stateDiagramLayout, type DiagramState, type DiagramTransition, type StateDiagramLayout } from '../app/utils/state-diagram'
+import { EDGE_LABEL_MAX, STATE_NODE_HEIGHT, STATE_NODE_WIDTH, stateDiagramLayout, type DiagramEdge, type DiagramState, type DiagramTransition, type StateDiagramLayout } from '../app/utils/state-diagram'
 
 // 驗收依據（W-03i2，docs/plan/phase-1.md 的 W-03i2 列和 P1-26；11 §7.5）。狀態圖的排版只算位置，不決定模型的意思：
 // (1) 伺服器給的每個狀態都畫出來，初始狀態在最左邊並且標出來，結束狀態標出來；
 // (2) 宣告的每個轉換都在某一條線上：同一對狀態、同一個方向收成一條線，事件不重複；來回兩條線不疊在一起；
 // (3) 狀態不重疊、都落在圖裡；指到不存在的狀態的轉換不畫（那是診斷的事）；同樣的輸入算出同樣的結果。
 // (4) 線和線旁的事件名稱也都落在圖裡：往回走、跨過好幾欄的線彎得多，圖要跟著長大，不能被切掉（review 找到的錯）。
+// (5) 線不從別的狀態底下穿過去（狀態的方塊畫在線上面，穿過去的那一段和事件名稱會被蓋住）；同一欄上下兩個狀態之間一來一回的兩條線，
+//     事件名稱各往自己那一邊寫，不疊在一起（review 第二輪找到的）。
 
 const state = (id: string, final = false): DiagramState => ({ id, label: id, ...(final ? { final } : {}) })
 const move = (source: string, label: string, target: string): DiagramTransition => ({ source, target, label })
@@ -15,12 +17,12 @@ const ORDER_MOVES = [move('draft', 'pay', 'paid'), move('draft', 'cancel', 'canc
 
 const overlaps = (a: { x: number; y: number }, b: { x: number; y: number }): boolean => Math.abs(a.x - b.x) < STATE_NODE_WIDTH && Math.abs(a.y - b.y) < STATE_NODE_HEIGHT
 
-/** 線上的點：二次曲線（一般的線）和三次曲線（自己到自己的圈）各取 21 個點。 */
-function pointsOn(path: string): { x: number; y: number }[] {
+/** 線上的點：二次曲線（一般的線）和三次曲線（自己到自己的圈），預設各取 21 個點。 */
+function pointsOn(path: string, steps = 20): { x: number; y: number }[] {
 	const numbers = [...path.matchAll(/-?\d+(?:\.\d+)?/gu)].map(match => Number(match[0]))
 	const points: { x: number; y: number }[] = []
-	for (let step = 0; step <= 20; step++) {
-		const t = step / 20
+	for (let step = 0; step <= steps; step++) {
+		const t = step / steps
 		const u = 1 - t
 		if (numbers.length === 6) points.push({ x: u * u * numbers[0]! + 2 * u * t * numbers[2]! + t * t * numbers[4]!, y: u * u * numbers[1]! + 2 * u * t * numbers[3]! + t * t * numbers[5]! })
 		else points.push({ x: u ** 3 * numbers[0]! + 3 * u * u * t * numbers[2]! + 3 * u * t * t * numbers[4]! + t ** 3 * numbers[6]!, y: u ** 3 * numbers[1]! + 3 * u * u * t * numbers[3]! + 3 * u * t * t * numbers[5]! + t ** 3 * numbers[7]! })
@@ -34,6 +36,40 @@ function labelHalfWidth(labels: readonly string[]): number {
 	return shown.reduce((sum, char) => sum + (char.codePointAt(0)! >= 0x2E80 ? 11 : 6.5), 0) / 2
 }
 
+/** 事件名稱左右佔到哪裡：照 `labelAnchor`，置中的兩邊各一半，其餘的從 `labelX` 往一邊寫。 */
+function labelSpan(edge: DiagramEdge): { from: number; to: number } {
+	const half = labelHalfWidth(edge.labels)
+	if (edge.labelAnchor === 'start') return { from: edge.labelX, to: edge.labelX + 2 * half }
+	if (edge.labelAnchor === 'end') return { from: edge.labelX - 2 * half, to: edge.labelX }
+	return { from: edge.labelX - half, to: edge.labelX + half }
+}
+
+/** 哪些線穿過了別的狀態（兩端的狀態不算），哪些事件名稱的起點落在狀態上。 */
+function crossings(layout: StateDiagramLayout): string[] {
+	const found: string[] = []
+	for (const edge of layout.edges.filter(item => !item.self)) {
+		const points = pointsOn(edge.path, 200)
+		for (const node of layout.nodes) {
+			const inside = (point: { x: number; y: number }): boolean => Math.abs(point.x - node.x) < STATE_NODE_WIDTH / 2 && Math.abs(point.y - node.y) < STATE_NODE_HEIGHT / 2
+			if (node.id !== edge.source && node.id !== edge.target && points.some(inside)) found.push(`${edge.source} -> ${edge.target} crosses ${node.id}`)
+			if (inside({ x: edge.labelX, y: edge.labelY })) found.push(`label of ${edge.source} -> ${edge.target} on ${node.id}`)
+		}
+	}
+	return found
+}
+
+/** 哪些線的事件名稱疊在一起（左右佔的範圍有重疊，上下差不到一行字）。 */
+function labelOverlaps(layout: StateDiagramLayout): string[] {
+	const found: string[] = []
+	for (const [index, a] of layout.edges.entries()) {
+		for (const b of layout.edges.slice(index + 1)) {
+			const [first, second] = [labelSpan(a), labelSpan(b)]
+			if (first.from < second.to && second.from < first.to && Math.abs(a.labelY - b.labelY) < 14) found.push(`${a.labels.join(',')} / ${b.labels.join(',')}`)
+		}
+	}
+	return found
+}
+
 function expectEdgesInside(layout: StateDiagramLayout): void {
 	for (const edge of layout.edges) {
 		const name = `${edge.source} -${edge.labels.join(',')}-> ${edge.target}`
@@ -43,9 +79,9 @@ function expectEdgesInside(layout: StateDiagramLayout): void {
 			expect(point.y, name).toBeGreaterThanOrEqual(0)
 			expect(point.y, name).toBeLessThanOrEqual(layout.height)
 		}
-		const half = labelHalfWidth(edge.labels)
-		expect(edge.labelX - half, `${name} label`).toBeGreaterThanOrEqual(0)
-		expect(edge.labelX + half, `${name} label`).toBeLessThanOrEqual(layout.width)
+		const span = labelSpan(edge)
+		expect(span.from, `${name} label`).toBeGreaterThanOrEqual(0)
+		expect(span.to, `${name} label`).toBeLessThanOrEqual(layout.width)
 		expect(edge.labelY - 8, `${name} label`).toBeGreaterThanOrEqual(0)
 		expect(edge.labelY + 8, `${name} label`).toBeLessThanOrEqual(layout.height)
 	}
@@ -128,6 +164,40 @@ describe('state diagram layout (P1-26, 11 §7.5)', () => {
 		// 沒有初始狀態時全部排在同一欄，上下兩個狀態之間的線往左右彎；事件名稱很長也要整個在圖裡。
 		const long = '事件名稱很長很長很長很長很長很長很長很長很長很長很長很長很長很長'
 		expectEdgesInside(stateDiagramLayout([state('up'), state('down')], [move('up', long, 'down'), move('down', long, 'up'), move('up', long, 'up')]))
+	})
+
+	it('does not run a line under another state', () => {
+		expect(crossings(stateDiagramLayout(ORDER_STATES, ORDER_MOVES, 'draft'))).toEqual([])
+		// 沒有初始狀態：全部排在同一欄，跳過中間狀態的線要繞開。
+		const column = ['a', 'b', 'c', 'd'].map(id => state(id))
+		for (const moves of [[move('a', 'jump', 'c')], [move('c', 'back', 'a')], [move('a', 'x', 'b'), move('b', 'y', 'c'), move('c', 'z', 'd'), move('a', 'jump', 'd'), move('d', 'back', 'a')]]) {
+			const layout = stateDiagramLayout(column, moves)
+			expect(crossings(layout), JSON.stringify(moves)).toEqual([])
+			expectEdgesInside(layout)
+		}
+		// 往回走又換了列的線：e 在第三欄下面，回到第一欄中間的 a，直直彎過去會壓到第二欄的 c。
+		const back = stateDiagramLayout(['a', 'b', 'c', 'd', 'e'].map(id => state(id)), [move('a', 'x', 'b'), move('a', 'y', 'c'), move('b', 'z', 'd'), move('c', 'w', 'e'), move('e', 'reset', 'a'), move('d', 'undo', 'a')], 'a')
+		expect(crossings(back)).toEqual([])
+		expectEdgesInside(back)
+		// 兩條往回的線彎到差不多的地方：事件名稱不能疊在一起。
+		expect(labelOverlaps(back)).toEqual([])
+		expect(labelOverlaps(stateDiagramLayout(ORDER_STATES, ORDER_MOVES, 'draft'))).toEqual([])
+		// 往前跨一欄、中間剛好有一個狀態：繞得開。
+		const skip = stateDiagramLayout(['a', 'b', 'c'].map(id => state(id)), [move('a', 'x', 'b'), move('b', 'y', 'c'), move('a', 'skip', 'c'), move('c', 'reset', 'a')], 'a')
+		expect(crossings(skip)).toEqual([])
+		expectEdgesInside(skip)
+	})
+
+	it('writes the events of the two directions between states in one column on opposite sides', () => {
+		const long = 'a rather long event name'
+		const layout = stateDiagramLayout([state('up'), state('down')], [move('up', long, 'down'), move('down', long, 'up')])
+		const [down, up] = layout.edges
+		expect([down!.labelAnchor, up!.labelAnchor].sort()).toEqual(['end', 'start'])
+		const [first, second] = [labelSpan(down!), labelSpan(up!)].sort((a, b) => a.from - b.from)
+		expect(first!.to).toBeLessThanOrEqual(second!.from)
+		expectEdgesInside(layout)
+		// 左右走的線，事件名稱照舊置中寫在線的上下。
+		for (const edge of stateDiagramLayout([state('closed'), state('opened')], [move('closed', 'open', 'opened'), move('opened', 'close', 'closed')], 'closed').edges) expect(edge.labelAnchor).toBe('middle')
 	})
 
 	it('still draws states the initial state cannot reach, in the last column', () => {

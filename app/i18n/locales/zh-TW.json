@@ -2000,6 +2000,7 @@
       "diagram": {
         "title": "狀態圖",
         "caption": "圖上的狀態和轉換",
+        "captionOf": "{member} 的圖上的狀態和轉換",
         "truncated": "member 太多，只畫出前面幾個。"
       },
       "state": "狀態",

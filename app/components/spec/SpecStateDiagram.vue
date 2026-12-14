@@ -71,7 +71,7 @@ const marker = `spec-state-arrow-${useId()}`
         <text
           :x="edge.labelX"
           :y="edge.labelY"
-          text-anchor="middle"
+          :text-anchor="edge.labelAnchor"
           dominant-baseline="middle"
           font-size="11"
           class="text-default"

@@ -35,11 +35,18 @@ const path = (): string => context.api(`/semantic/rules/${encodeURIComponent(pro
 const read = useResource(() => $fetch<SemanticRuleExamplesView>(path(), { query: props.source, cache: 'no-store' }), t('spec.ruleExamples.loadError'))
 const mutation = shallowRef<SemanticRuleExamplesView['mutation']>()
 onMounted(() => { void read.refresh() })
+/** 換了節點或 commit 之後、新的一份還沒讀回來的時候：手上那一份是舊的，先不顯示。 */
+const rereading = shallowRef(false)
+let changes = 0
 watch(() => [props.nodeId, props.commit], () => {
 	mutation.value = undefined
-	void read.refresh()
+	const mine = ++changes
+	rereading.value = true
+	void read.refresh().finally(() => {
+		if (mine === changes) rereading.value = false
+	})
 })
-const view = computed(() => read.data.value?.rule === props.nodeId ? read.data.value : undefined)
+const view = computed(() => !rereading.value && read.data.value?.rule === props.nodeId ? read.data.value : undefined)
 const failed = computed(() => read.error.value !== undefined && !read.loading.value)
 
 /** 一個 Scenario 一組（表格裡一個 `tbody`，Scenario 的名稱是那一組的列標頭）。 */

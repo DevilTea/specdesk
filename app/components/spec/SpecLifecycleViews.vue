@@ -27,7 +27,8 @@ const props = defineProps<{
 const { t, te } = useI18n()
 const context = useProject()
 
-const members = computed(() => (props.views?.diagrams?.members ?? []).map((member, index) => ({ key: member.member ?? String(index), member, input: memberDiagramInput(member) })))
+/** 表格裡狀態一律寫 `key`（和列標頭同一個寫法）；`keys` 是狀態的名稱對到 `key`。 */
+const members = computed(() => (props.views?.diagrams?.members ?? []).map((member, index) => ({ key: member.member ?? String(index), member, input: memberDiagramInput(member), keys: new Map(member.states.map(state => [state.name, state.key])) })))
 const folded = computed(() => props.views?.folded)
 const foldedInput = computed(() => folded.value?.status === 'complete' ? foldedDiagramInput(folded.value) : undefined)
 const merges = computed(() => folded.value?.status === 'complete' ? Object.entries(folded.value.merge).map(([fine, coarse]) => ({ fine, coarse })) : [])
@@ -101,7 +102,7 @@ const targetOf = (row: Readonly<{ transitions: readonly Readonly<{ event: string
       <div class="overflow-x-auto rounded-lg border border-default">
         <table class="w-full text-sm">
           <caption class="sr-only">
-            {{ t('spec.lifecycle.diagram.caption') }}
+            {{ item.member.member ? t('spec.lifecycle.diagram.captionOf', { member: item.member.member }) : t('spec.lifecycle.diagram.caption') }}
           </caption>
           <thead>
             <tr class="text-left text-xs text-muted">
@@ -166,7 +167,7 @@ const targetOf = (row: Readonly<{ transitions: readonly Readonly<{ event: string
                     <code
                       class="font-mono"
                       translate="no"
-                    >{{ transition.target }}</code>
+                    >{{ item.keys.get(transition.target) ?? transition.target }}</code>
                   </li>
                 </ul>
                 <span

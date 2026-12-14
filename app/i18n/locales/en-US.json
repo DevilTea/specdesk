@@ -2000,6 +2000,7 @@
       "diagram": {
         "title": "State diagram",
         "caption": "The states and transitions the diagram shows",
+        "captionOf": "The states and transitions the diagram of {member} shows",
         "truncated": "There are too many members; only the first ones are drawn."
       },
       "state": "State",
