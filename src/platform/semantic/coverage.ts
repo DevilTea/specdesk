@@ -4,6 +4,7 @@ import { isRecord, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { anchorsOf, isDerivableAnchor, resourceDeleted, type Anchor, type AnchorKind } from './anchors'
 import { collectBoundaryFacts, ruleBoundaryCoverage, type RuleBoundaryCoverage, type UncoveredBoundary } from './boundary-coverage'
+import { boundarySuggestions, type BoundarySuggestions } from './boundary-suggestions'
 import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable } from './decision-table'
 import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableContext } from './decision-table-check'
 import { deriveLifecyclePaths, type DerivedPathOptions, type DerivedPathsStatus } from './derived-paths'
@@ -11,7 +12,7 @@ import { EXAMPLES_FIELD } from './examples'
 import { analyzeExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleRowFacts, type ExamplesAnalysis } from './examples-check'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { closureOf } from './expression-compile'
-import { sampleAnchor, sampleDefinition, SAMPLING_VALIDATE_BUDGET, type AnchorSamplingVerdict } from './expression-sampling'
+import { sampleAnchor, sampleDefinition, SAMPLING_VALIDATE_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
 import { checkedScenarioCells, replayIn, indexExampleLifecycles, indexExamplesContext, indexInvariantAnchors, indexLifecycleResolver, indexWorld } from './index-contributors'
 import { lifecycleDigest } from './lifecycle'
@@ -203,9 +204,24 @@ export type CoverageRow = Readonly<{
  * 覆蓋算出來的其他診斷（W-03g1）：要看整個 Workspace 的例子列才知道，所以不在只看幾個資源的 validate 裡，跟著覆蓋回報，G2 的 `readiness`（W-03h1）用同一份。
  * - `anchor.invariant_examples_empty`（未完成）：invariant 錨點連到 Predicate，範圍是空的（11 §6〔推得：D276、D327、D355〕）。位置是錨點。
  * - `example.boundary_uncovered`（資訊，不屬於四種，D328）：沒有例子的門檻或值域端點。位置是 Rule 裡的比較、決策表的儲存格或公式的型別；名詞的值域端點不在 Rule 裡，
- *   位置是空的，`target` 是名詞。
+ *   位置是空的，`target` 是名詞。每一筆附落在缺的切換點或端點上的建議的例子列（`suggestions`，W-03g2，D347 第 3 點），證明落不上去的列在 `unreachable`。
  */
-export type CoverageFinding = Readonly<{ kind: DiagnosticKind; code: string; nodeId: string; nodeKind: 'rule'; file: string; path: string; message: string; target?: string }>
+export type CoverageFinding = Readonly<{
+	kind: DiagnosticKind
+	code: string
+	nodeId: string
+	nodeKind: 'rule'
+	file: string
+	path: string
+	message: string
+	target?: string
+	/** `example.boundary_uncovered` 才有：落在缺的切換點或端點上的建議的例子列（W-03g2，`boundary-suggestions.ts`；輸入填好、預期留空、不儲存，D347 第 3 點）。 */
+	suggestions?: readonly SuggestedExampleRow[]
+	/** `example.boundary_uncovered` 才有：證明沒有任何輸入落得上去的切換點或端點（照舊算沒涵蓋）。 */
+	unreachable?: readonly string[]
+	/** 這次的抽樣預算用完，沒有找建議的例子列。 */
+	suggestionsSkipped?: true
+}>
 
 /** 覆蓋缺口（D265、D276 的第四種診斷）。`blocking` 照 Workspace 設定（{@link CoverageOptions.gapsBlock}），預設不擋。 */
 export type CoverageGap = Readonly<{
@@ -246,6 +262,8 @@ export type CoverageOptions = Readonly<{
 	nodeDigest?: (nodeId: string) => string | undefined
 	/** 整個 Workspace 的例子表共用的求值預算（預設和一次 validate 相同，`EXAMPLES_VALIDATE_BUDGET`）；只給測試調小，給了就不快取例子表的結果。 */
 	examplesBudget?: number
+	/** 沒涵蓋的邊界找建議的例子列共用的抽樣預算（預設和一次 validate 的抽樣預算相同，`SAMPLING_VALIDATE_BUDGET`）；只給測試調小。 */
+	suggestionBudget?: number
 }>
 
 // ---- Lifecycle ----
@@ -659,6 +677,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 	const examples = options.examplesBudget === undefined ? await (cache.examples.found ??= workspaceExamples(index)) : await workspaceExamples(index, options.examplesBudget)
 	const world = indexWorld(index)
 	const boundaryFacts = collectBoundaryFacts(world, examples.facts)
+	const suggestionBudget = { remaining: options.suggestionBudget ?? SAMPLING_VALIDATE_BUDGET }
 	const exampleLifecycles = indexExampleLifecycles(index)
 	const scenarioData = new Map<string, IndexedResource>()
 	for (const resource of index.resources) if (resource.kind === 'scenario' && !scenarioData.has(resource.id)) scenarioData.set(resource.id, resource)
@@ -714,7 +733,12 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		}
 
 		const boundaries = ruleBoundaryCoverage(world, nodeId, boundaryFacts)
-		for (const missing of boundaries?.uncovered ?? []) findings.push(boundaryFinding(nodeId, resource.file, missing, world))
+		for (const missing of boundaries?.uncovered ?? []) {
+			// 建議的例子列（W-03g2）：整份覆蓋共用一份抽樣預算，照 Rule 的順序用；用完之後的邊界不找，標 `suggestionsSkipped`。
+			const suggested = suggestionBudget.remaining > 0 ? boundarySuggestions(world, nodeId, missing) : undefined
+			if (suggested) suggestionBudget.remaining -= suggested.cost
+			findings.push(boundaryFinding(nodeId, resource.file, missing, world, suggested))
+		}
 
 		const digest = options.nodeDigest?.(nodeId)
 		for (const decision of decisions(nodeId)) {
@@ -766,14 +790,18 @@ function readsDeletedLifecycle(data: JsonObject, lifecycles: ExampleLifecycleLoo
 }
 
 /** 沒有例子的門檻或值域端點（資訊，D328）。 */
-function boundaryFinding(nodeId: string, file: string, missing: UncoveredBoundary, world: ExpressionWorld): CoverageFinding {
+function boundaryFinding(nodeId: string, file: string, missing: UncoveredBoundary, world: ExpressionWorld, suggested: BoundarySuggestions | undefined): CoverageFinding {
+	const extra = suggested
+		? { ...(suggested.suggestions.length > 0 ? { suggestions: suggested.suggestions } : {}), ...(suggested.unreachable.length > 0 ? { unreachable: suggested.unreachable } : {}) }
+		: { suggestionsSkipped: true as const }
+	const never = suggested && suggested.unreachable.length > 0 ? ` No input can be on ${suggested.unreachable.join(', ')} (proved), so no example can cover it.` : ''
 	if (missing.kind === 'domainEnd') {
 		const end = missing.end
-		return { kind: 'information', code: 'example.boundary_uncovered', nodeId, nodeKind: 'rule', file, path: end.kind === 'formula' ? end.path : '', target: end.target, message: `No example row has the ${end.kind} ${world.keyOf(end.target) ?? end.target} at its declared ${end.bound} ${end.value} (a domain end) (11 §6, D328).` }
+		return { kind: 'information', code: 'example.boundary_uncovered', nodeId, nodeKind: 'rule', file, path: end.kind === 'formula' ? end.path : '', target: end.target, message: `No example row has the ${end.kind} ${world.keyOf(end.target) ?? end.target} at its declared ${end.bound} ${end.value} (a domain end) (11 §6, D328).${never}`, ...extra }
 	}
 	const site = missing.site
 	const what = site.kind === 'comparison' ? `the ${site.operator} comparison in ${world.keyOf(site.definition) ?? site.definition}` : `the decision table cell at ${site.path}`
-	return { kind: 'information', code: 'example.boundary_uncovered', nodeId, nodeKind: 'rule', file, path: site.path, target: site.kind === 'comparison' ? site.definition : site.table, message: `No example row is on ${missing.missing.join(', ')} for ${what}, so the examples do not show both sides of this threshold (11 §6, D328).` }
+	return { kind: 'information', code: 'example.boundary_uncovered', nodeId, nodeKind: 'rule', file, path: site.path, target: site.kind === 'comparison' ? site.definition : site.table, message: `No example row is on ${missing.missing.join(', ')} for ${what}, so the examples do not show both sides of this threshold (11 §6, D328).${never}`, ...extra }
 }
 
 /** 直接 `demonstrates` 這個節點、沒有軟刪除的 Scenario（依檔案排序，每個 Scenario 一格），重放成功的加上檢查標示。 */
