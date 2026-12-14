@@ -205,7 +205,7 @@ F、W-03、W-05、W-06、W-07 和 S-01 不屬於第 1 階段的工作項目（D3
 
 | 編號 | 工作 | 依據 | 相依 | 產出 | 狀態 |
 | --- | --- | --- | --- | --- | --- |
-| W-07 | **正規化覆蓋率**：統計帶結構化內文的 Rule 的比例；statement 裡有數字或門檻、卻沒有結構化內文的 Rule 給提示 | D398、D402、D264、D265、D267 | W-03；W-06（第一份真的資料） | (1) 設計已確認（D402）；(2) 實作：(a) 比例是帶決策表、公式、Predicate 或 Lifecycle 錨點的 Rule 數，除以全部的 Rule 扣掉標了「不需要正規化」的；(b) Rule 上有「不需要正規化」的標示，標了不進分母、也不提示；(c) statement 有阿拉伯數字（全形、百分比也算）、卻沒有決策表、公式或 Predicate 的 Rule 有一筆資訊提示，只有錨點的 Rule 也提示；(d) 提示不擋 merge、不擋交付；(e) Workbench 顯示比例和每一筆提示，`readiness` 列在資訊，交接文件有一行比例 | 待開始 |
+| W-07 | **正規化覆蓋率**：統計帶結構化內文的 Rule 的比例；statement 裡有數字或門檻、卻沒有結構化內文的 Rule 給提示 | D398、D402、D264、D265、D267 | W-03；W-06（第一份真的資料） | (1) 設計已確認（D402）；(2) 實作：(a) 比例是帶決策表、公式、Predicate 或 Lifecycle 錨點的 Rule 數，除以全部的 Rule 扣掉標了「不需要正規化」的；(b) Rule 上有「不需要正規化」的標示，標了不進分母、也不提示；(c) statement 有阿拉伯數字（全形、百分比也算）、卻沒有決策表、公式或 Predicate 的 Rule 有一筆資訊提示，只有錨點的 Rule 也提示；(d) 提示不擋 merge、不擋交付；(e) Workbench 顯示比例和每一筆提示，`readiness` 列在資訊，交接文件有一行比例 | 完成（2026-12-14，#171）：`normalization.ts`，Rule 的欄位 `normalizationNotNeeded`，提示的 `code` 是 `rule.normalization_hint`；實作時的判讀列在 PR 的說明和 handoff §3 |
 
 ### W-05：guard 抽象
 
