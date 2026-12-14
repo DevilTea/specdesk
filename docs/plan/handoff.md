@@ -210,7 +210,7 @@ W-03j（2026-12-14 merge）做了：
 
 W-03j 自己定的判讀（skill 是撰寫指引，不是型別規則、診斷或寫入拒絕規則；還沒有經 owner 確認，見 §3）：決策表或公式的選擇準則（RFC 沒有明寫，照兩者能做的事整理）；驗收的 `source` 解讀成例子列的 `source`（D356）；`derived` 是手算或從另一份規格推得，不是照抄工具對同一條 Rule 算出的值（D356 和 D328 並讀）；「一條 Rule 一條業務規則」來自 W-03 的提案；「不要在 `holds` 重寫公式的定義」從 D347 第 2 點推出。
 
-W-03 全部完成。下一項是 W-06。
+W-03 全部完成。
 
 ### 1.2.1 W-06 開工前的確認（2026-12-14）
 
@@ -228,7 +228,7 @@ W-03 全部完成。下一項是 W-06。
 - 核准規則（分類、角色、不同的核准人）要跨集合的量詞（D313 延後），只能用兩個整數近似；push 重試次數只能寫成名詞加 Predicate，接不到 Lifecycle（次數在 S-01）。
 - 限制的代碼（例如 `merge.draft`）只能寫在 `why` 的文字裡。
 
-W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)。和上面的確認不同的一點：這個環境的 proxy 擋 push 到分支以外的 ref（`refs/specdesk/*`，平台的寫入檢查和變更集備份都用到），`git push --dry-run` 看不出來；G0 改綁 `specdesk-spec` 的本機副本，merge 完用 git 把副本的 main push 到 GitHub（owner 2026-12-14 選定，紀錄 §2）。下一項是 W-07。
+W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)。和上面的確認不同的一點：這個環境的 proxy 擋 push 到分支以外的 ref（`refs/specdesk/*`，平台的寫入檢查和變更集備份都用到），`git push --dry-run` 看不出來；照 D401「不行就回報 owner」回報之後，G0 改綁 `specdesk-spec` 的本機副本，merge 完用 git 把副本的 main push 到 GitHub（owner 2026-12-14 選定，紀錄 §2）。下一項是 W-07。
 
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
@@ -303,7 +303,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **RFC 裡的〔待討論〕**（`node docs/rfc/tools/check.mjs` 會列出）：`cross-cutting/26-packaging-migration.md` §7（Expression、Predicate、Operation Contract 的研究）和「Operation Contract 放在哪一層」；`domains/16-api-contract.md` §1「產生的部分不存檔」裡引用名詞的寫法（這一條本身是〔共識：D333〕，只有引用名詞的寫法在第 4 階段決定）。這些都不在 W-03 的範圍裡。Operation Contract 在 2026-12-14 定了方向（D406），仍然是待研究。guard 抽象、提早寫一小塊規格、正規化覆蓋率的設計題在 2026-12-14 定案（D400–D402、D405）。
 - **W-05 的上限數值**：guard 抽象的設計題 owner 在 2026-12-14 確認（D405）；guard 組合的上限數值等量過再由 owner 確認。
 - ~~W-06 開工時要先確認的事~~：W-06 在 2026-12-14 完成（[w06-record.md](w06-record.md)）。
-- **長期的 specdesk 實例架在哪裡**（D401）：整份重寫之前由 owner 決定。接手開發的雲端環境的 proxy 擋 push 到 `refs/specdesk/*`，平台在這裡不能直接綁 GitHub 上的 repo（w06-record.md §2）；這個環境只適合像 W-06 那樣綁本機副本再用 git push。
+- **長期的 specdesk 實例架在哪裡**（D401）：整份重寫之前由 owner 決定。接手開發的雲端環境的 proxy 擋 push 到 `refs/specdesk/*` 和刪分支，w06-record.md §2 有細節；平台在這裡不能直接綁 GitHub 上的 repo（403 被分類成沒有寫入權限，沒有走到改推分支的退路；退路也會碰到 proxy 擋刪分支）。這個環境只適合像 W-06 那樣綁本機副本再用 git push。
 - **2026-12-13 對話裡提過的兩個提案**：owner 在 2026-12-14 決定都先不排進計畫。Operation Contract（包括「事件宣告會改哪些名詞」和後置條件重用 `followUp`）定了方向、留在待研究（D406，backlog §11）；兩條 Rule 對同一件事結論不同的比對記進待研究清單，等真的案例（D408）。
 - ~~W-03b3 的判讀~~：owner 在 2026-12-14 整批確認，記成 D409；預設的上限仍是暫定值。
 - **W-03g2 的判讀**：PR #155 的說明列了 28 點，§1.2 摘了和 RFC 字面有出入的幾點；RFC 裡都標〔推得〕，還沒有經 owner 確認。其中「未完成也算抓到 mutant」比 11 §6 原文寬，「`defined` 證明之後要不要補抽樣位數上限」和「證明落不上去的切換點要不要從門檻數扣掉」是要 owner 選的。
