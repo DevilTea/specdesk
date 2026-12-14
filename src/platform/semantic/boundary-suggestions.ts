@@ -183,7 +183,7 @@ function suggest(world: ExpressionWorld, ruleId: string, missing: UncoveredBound
 	const type = typeOf(world, source)
 	if (!type) return NONE
 	// 名詞的值只看算到這條 Rule 的列，而列算到這條 Rule 的方式不只一種：一種一種試，找到一組輸入就是建議；每一種都證明落不上去，才是走不到。
-	for (const way of end.kind === 'noun' ? waysToReach(world, ruleId, end.target) : [{ along: [], suggest: true }]) {
+	for (const way of end.kind === 'noun' ? waysToReach(world, ruleId, end.target) : [{ along: [], suggest: true, closes: true }]) {
 		// 不拿來建議的方式只用來確認「走不到」；前面已經有證不出來的，就不必再看。
 		if (!way.suggest && !unreached) break
 		const result = valueInputs(world, ruleId, source, type, end.value, way.along)
@@ -193,7 +193,8 @@ function suggest(world: ExpressionWorld, ruleId: string, missing: UncoveredBound
 			unreached = false
 			break
 		}
-		if (!result.unreachable) unreached = false
+		// 證明了這一種方式算不出來，還要它「算不出來就算不到」才排除得掉。
+		if (!result.unreachable || !way.closes) unreached = false
 	}
 	if (unreached) unreachable.push(end.value)
 	return { suggestions, unreachable, cost }
@@ -203,13 +204,21 @@ function suggest(world: ExpressionWorld, ruleId: string, missing: UncoveredBound
  * 一列帶著某個名詞的值算到一條 Rule 的每一種方式（`boundary-coverage.ts` 的「算到」：算了這條 Rule 的某個公式或 Predicate，或 match 了它的決策表），各是一組要一起
  * 求得出值的東西。順序是找建議的順序：先是讀那個名詞的定義（照 Rule 裡的順序），再是決策表的其他欄。不讀那個名詞的定義排在最後、不拿來建議（那樣的列只是順便帶著
  * 那個值），但它算得出來時，端點就不是「證明了走不到」。
+ *
+ * `closes` 是「證明了這一組求不出值，就排除得掉這一種方式」。定義自己有數值比較時不行：列在求值失敗之前算過那個比較，邊界覆蓋就算它算到這條 Rule
+ * （`examples-check.ts` 記比較不看定義最後有沒有值），所以這種定義求不出值時只是沒有建議，不能拿來說走不到。
  */
-function waysToReach(world: ExpressionWorld, ruleId: string, noun: string): readonly Readonly<{ along: readonly Source[]; suggest: boolean }>[] {
+type Way = Readonly<{ along: readonly Source[]; suggest: boolean; closes: boolean }>
+
+function waysToReach(world: ExpressionWorld, ruleId: string, noun: string): readonly Way[] {
 	const definitions = world.definitionsOf(ruleId)
 	const reads = new Set(definitions.filter(definition => closureOf(world, [definition.id]).nouns.has(noun)).map(definition => definition.id))
-	const one = (definition: (typeof definitions)[number]): readonly Source[] => [definition.kind === 'formula' ? { formula: definition.id } : { predicate: definition.id }]
-	const ways: Readonly<{ along: readonly Source[]; suggest: boolean }>[] = definitions.filter(definition => reads.has(definition.id)).map(definition => ({ along: one(definition), suggest: true }))
-	if (world.decisionTableOf(ruleId)) ways.push({ along: [...tableSources(world, ruleId).values()].filter(other => !('noun' in other && other.noun === noun)), suggest: true })
-	for (const definition of definitions) if (!reads.has(definition.id)) ways.push({ along: one(definition), suggest: false })
-	return ways.length > 0 ? ways : [{ along: [], suggest: true }]
+	const one = (definition: (typeof definitions)[number], suggest: boolean): Way => {
+		const owner = compiledOwner(world, definition.id)
+		return { along: [definition.kind === 'formula' ? { formula: definition.id } : { predicate: definition.id }], suggest, closes: owner !== undefined && owner.paths.size === 0 }
+	}
+	const ways: Way[] = definitions.filter(definition => reads.has(definition.id)).map(definition => one(definition, true))
+	if (world.decisionTableOf(ruleId)) ways.push({ along: [...tableSources(world, ruleId).values()].filter(other => !('noun' in other && other.noun === noun)), suggest: true, closes: true })
+	for (const definition of definitions) if (!reads.has(definition.id)) ways.push(one(definition, false))
+	return ways.length > 0 ? ways : [{ along: [], suggest: true, closes: true }]
 }

@@ -163,6 +163,15 @@ describe('suggested example rows for uncovered boundaries (W-03g2 acceptance 4; 
 		const only = await minEnd([COUNT, rule({ formulas: minus }), rows('ratio', [row({ count: '3' }, { ratio: '2' })])])
 		expect(only).toMatchObject({ unreachable: ['0'] })
 		expect(only!.suggestions).toBeUndefined()
+		// 公式裡有比較時不能這樣說：件數 0 的列先算了那個比較（邊界覆蓋就算它算到這條 Rule）才失敗，補那一列端點就涵蓋了。找不到算得出來的輸入，
+		// 所以沒有建議，但也不說證明了走不到（review 第二輪）。
+		const branching = { ratio: { type: { type: 'integer', min: '0' }, expression: { op: 'if', condition: { op: 'gte', args: [{ noun: 'count' }, integer('3')] }, then: { noun: 'count' }, else: { op: 'sub', args: [{ noun: 'count' }, integer('1')] } } } }
+		const compared = await minEnd([COUNT, rule({ formulas: branching }), rows('ratio', [row({ count: '3' }, { ratio: '3' })])])
+		expect(compared).toBeDefined()
+		expect(compared!.unreachable).toBeUndefined()
+		expect(compared!.suggestions).toBeUndefined()
+		expect(compared!.message).not.toMatch(/proved/u)
+		expect(await minEnd([COUNT, rule({ formulas: branching }), rows('ratio', [row({ count: '3' }, { ratio: '3' }), row({ count: '0' }, { ratio: '0' })])])).toBeUndefined()
 	})
 
 	it('gives the same suggestions after the keys are renamed (D328, D337)', async () => {
