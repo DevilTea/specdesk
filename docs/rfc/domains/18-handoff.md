@@ -141,6 +141,7 @@ ImplementationContext
   - ~~範圍內的 Lifecycle 有 `define()` 的 warning、條件事件沒有 condition Rule（D232）、assertion FAIL、整合層 lint 的診斷、「檢查沒有完成」，或決策表有缺口、矛盾，或「狀態 × 操作」表有沒答案的格子：列進 `advisory`，不阻擋（D241）~~：2026-12-03 依 D265 改成下一條。
   - 範圍內 Lifecycle 和決策表的診斷分成 [11](11-semantic-spec.md) §7.4 的四種（各診斷的歸屬見 D276），每一項標明種類〔共識：D265〕：已知矛盾（例如 unique 下的矛盾、必要 assertion 的 FAIL）列進 `blocking`，人已經用 Decision 豁免、而且節點內容沒有改變的除外（Lifecycle 的矛盾看 `model` 的 digest，D278；牽涉多個節點的矛盾看每個牽涉節點的 digest，D329）；未完成和檢查沒有完成列進 `advisory`〔共識：D241、D265〕。
   - 決策表本身的 guard 永遠不產生或永遠產生條件事件：表沒有缺口也沒有矛盾時是已知矛盾，列進 `blocking`；還有缺口或矛盾時是未完成，列進 `advisory`〔共識：D388〕。
+  - 2026-12-14（W-03h2）：有效的豁免涵蓋的已知矛盾改列 `advisory`、帶 `waiver`（記錄那份 Decision 的留言串）；好幾份都涵蓋時取留言串 ID 最小的。`decisions[]` 裡有種類的 Decision 另外列 `kind`、`binds`、`finding` 和 `inEffect`（現在還有沒有效）；範圍內 Rule 的錨點所在的 Lifecycle 上有種類的 Decision 也列。記錄豁免、豁免失效只改 `readiness` 和 `decisions[]`，不改 `contextId`。「牽涉的節點」見 [11](11-semantic-spec.md) §7.4（D410）〔推得：D265、D278、D329、D391〕。
   - 2026-12-13（W-03h1）：Lifecycle 當範圍時，Lifecycle 自己的診斷（`define()` 的 warning、必要 assertion 的 FAIL 等）和 `lifecycles[]` 一起在 W-03h3 做；W-03h1 的 `readiness` 只列 Feature、Rule、Scenario 上的診斷〔推得：D363〕。
   - 檢查標示寫出實際檢查了什麼，本身不影響測試依據覆蓋（[11](11-semantic-spec.md) §6）〔共識：D265〕。
   - ~~測試依據覆蓋承認衍生路徑：錨定在轉換上的 permission、invariant Rule 可以由衍生路徑示範，顯示成「衍生」（D242、D248）~~：2026-12-03 依 D264 改成下一條。
