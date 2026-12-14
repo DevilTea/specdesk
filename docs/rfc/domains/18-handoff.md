@@ -56,7 +56,7 @@ ImplementationContext
 - 只包含已啟用模組的內容（D46）。
 - **第 1 階段的輸出**（2026-12-13，W-03h1）：上面的欄位裡，`widgets[]`、`i18n[]`、`apis[]`、`tests[]` 和 `pinned.designSystems` 屬於還沒有的模組，先不輸出〔推得：D46〕。以下是實作時補上的形狀，欄位名稱之後可以調整：
   - `authority`：「結構化內容是權威」的說明文字（§2.1，D261）；`provenance: { source, gitCommit, preview, approval }`，`approval` 是 `merged` 或 `unapproved`〔推得：D84、D261〕。
-  - `references[]: { ref, kind, title, uri, relations[], from[] }`：只列參照的節點（§2.1），`relations` 是帶到它的關係或結構性引用，`from` 是持有引用的範圍內節點；引用的是內嵌元素（另一條 Rule 的公式、名詞的欄位）時，列持有它的資源〔推得：D324、D362〕。
+  - `references[]: { ref, kind, title, uri, relations[], from[] }`：只列參照的節點（§2.1），`relations` 是帶到它的關係或結構性引用，`from` 是持有引用的範圍內節點；引用的是內嵌元素（另一條 Rule 的公式、名詞的欄位）時，列持有它的資源〔推得：D324、D362〕。2026-12-14（W-03h3）多兩種參照：錨定在整份帶進來的 Lifecycle 上的範圍外 Rule（relation `lifecycle.anchor`，`from` 是那份 Lifecycle），和展開的名詞的 `definition` 文字引用的目標（relation `definition.ref`，`from` 是那個名詞）；只在依賴鏈上走到的定義，持有它的範圍外 Rule 的 relation 是 `definition.dependency`〔推得：D250、D362〕。
   - `stories[]: { ref, title, actor, goal, value, motivates[], uri }`：動機 Story 的摘要〔推得：D156〕。
   - `decisions[]` 的每一筆另外帶 `recordedAt` 和 `changeSetId`〔推得：D76〕。列的是算進交接的留言串記錄的 Decision：長期分支內容上的、已經 merge 而且來源包含那次 merge 的變更集的，以及來源變更集自己的；被放棄的、別的還開著的變更集的不列〔共識：D391、D394〕。
   - `readiness.blocking[]`、`advisory[]` 的每一筆是 `{ kind, finding { code, node, path }, message, target?, thread? }`，`kind` 是 11 §7.4 的四種，加上「開著的阻擋性留言串」和「失效的關聯」〔推得：D265、D126、D110〕，以及「merge 本來就會擋的其他 validate error」（`validationError`）〔共識：D393〕。
@@ -83,6 +83,7 @@ ImplementationContext
       - 紀錄上沒有 merge 的 commit，或那個 commit 不在服務的 clone 裡時，當成來源沒有那次 merge，不算；Git 判斷不出包不包含時照「來源讀不到」回報，不當成不包含〔推得：D394〕。
     - 長期分支內容上的留言串不分是在哪一條長期分支上開的：留言串不綁分支（[27](../cross-cutting/27-review.md) §1）。在 dev 的內容上開的留言串，錨定的資源也在 main 的交接範圍內時，一樣算進 main 的交接〔推得：D32、D387〕。
     - 留言串錨定在 `pinned` 的資源上才算在範圍內：範圍內的節點、例子列（算它的 Scenario）、動機 Story 和列出的範例資料；只列參照的節點上的不算〔推得：D126、D387〕。
+      - 2026-12-14（W-03h3）：整份帶進來的 Lifecycle 和展開的名詞也是 `pinned` 的資源，上面的留言串照算（開著的、阻擋性的、記錄的 Decision，不論有沒有種類）。展開的公式、Predicate、決策表不是留言串的錨點，持有它們的範圍外 Rule 只列參照，上面的留言串不算〔推得：D126、D362、D387〕。
 
 ### 2.1 Lifecycle、決策表和衍生路徑〔共識：D250〕
 
@@ -112,6 +113,11 @@ ImplementationContext
   ```
 
   決策表是 Rule~~、Clause~~ 的內容，跟著 `items[]` 交付，附上檢查器的結果。
+  - 2026-12-14（W-03h3）實作的形狀，欄位名稱之後可以調整〔推得：D78、D250、D263、D265、D354〕：`lifecycles[]: { ref, title, uri, digest, relations[], from[], status, anchors[{ on, id, name, rules[{ ref, kind }] }], assertions[{ id, key, necessary, kind, status }], diagnostics[], enabled { status, events, states }, derivedPaths { status, coverage, compact, cases, claim }, assumptions[] }`。
+    - 可用事件表和衍生路徑本身可能很大，摘要只列大小；內容在 `detail: full` 或用 `uri` 讀的時候才帶（`lifecycleViews`，也附假設說明）。
+    - `relations` 是帶到它的結構性引用（錨點、決策表條件、`eventPath`、例子表狀態欄，範圍本身是 `scope`），`from` 是持有那些引用的範圍內節點。
+    - `anchors` 照 Lifecycle 自己的錨點表列，範圍外的 Rule 也在裡面；那些 Rule 另外列成參照，不算進 `pinned`。
+    - `diagnostics` 是 validate 對那份 Lifecycle 的全部診斷，位置用 key 檢視的寫法；`readiness` 的項目維持 ID 的寫法（豁免的綁定用 ID，D337）。
 - **Lifecycle 的 digest**〔共識：D323〕：上面 `lifecycles[].digest` 在 D323 之後以行為的投影計算（結構和 ID），不含說明和 `key`；只改說明照樣不會讓交接過期。
   - 投影包含元素上的旗標（發動者、條件事件、中斷、過渡步驟、必要標示）和 `fold`，所以改這些會讓交接過期〔共識：D339〕。`derivedPaths`、`enabled` 這些分析結果照 D337 用 ID 衍生的名稱算出，改 `key` 時以 ID 表示的路徑和表格不變（顯示的 key 跟著改），和 digest 一致〔推得：D337〕。
 - **結構化內文的交接內容**〔共識：D320〕：名詞、公式、Predicate、決策表、例子表在交接裡怎麼展開和輸出，和 W-03 一起設計，P1-16、P1-25 的相關部分拉進 W-03 實作（2026-12-09 由 D363 解讀成 P1-16、P1-25 全部〔共識：D363〕）。~~展開規則、新欄位和證據層級的寫法由 W-03 的設計定案〔待討論〕；W-03 設計第二版 §4.3 是草案。~~ 2026-12-09 照 [W-03 設計第三版](../research/w03-design-v3.md) §4.4 定下：
@@ -131,8 +137,14 @@ ImplementationContext
   - **證據層級**〔推得：D264、D265、D306、D312、D368〕：每一項證據帶 `kind`（D264 的種類）、`level`（`structure`、`examples`、`sampled`、`proved`）、`claim`、`assumptions`。決策表通過檢查器的層級是 `proved`（方塊代數在格點上精確）；invariant 錨點連到 Predicate 時是 `examples`，錨點寫了 `assume` 而且抽樣沒有反例時是 `sampled`（[11](11-semantic-spec.md) §6，D368）。公式本身沒有依據的種類，證明和抽樣的結果只是層級的顯示。
   - **假設說明**加上三條〔推得：D263、D265、D312、D355〕：決策表的欄各自獨立取值，不推論公式之間的關聯（可能多報缺口，不會漏報）；「抽樣通過」不是證明；例子的值在整條事件序列上視為不變。
   - 「結構化內容是權威」的說明擴大到公式、Predicate、決策表和例子表〔推得：D261、D312〕。
+  - 2026-12-14（W-03h3）實作時的判讀〔推得：D147、D306、D330、D340、D362〕：
+    - 展開的起點：範圍內 Rule 自己的公式、Predicate、決策表；它的公式、Predicate、性質、錨點的 `assume` 的引用，錨點連到的 Predicate，決策表欄的來源和輸出；範圍內 Scenario 例子表的欄和值，以及步驟文字引用到的名詞。欄位、enum 的值、決策表的輸出算到持有它的名詞、公式或決策表。依賴和 Impact 的依賴圖是同一份（[21](../cross-cutting/21-relations.md) §5，D330）。
+    - 實作的形狀：`nouns[]: { ref, key, title, uri, digest, from[], definition, type?, jsonSchema? }`；`definitions[]: { ref, kind, key, title?, holder, uri, digest, from[], text, dependencies[] }`。`analysis`（值域、證明和抽樣的結果、決策表的區域和診斷）不在摘要裡，在內容裡（`detail: full` 或用 `uri` 讀）。整份交接另外有 `assumptions[]`，是上面那三條假設說明。
+    - `pinned`：名詞列節點的 digest。公式、Predicate、決策表各列一筆，帶 `holder`（持有它的 Rule）、沒有 revision，digest 取整個元素，`key`、標題改了也算變（另一種讀法是只算值，和 D330 的比較範圍一致；還沒有經 owner 確認）。範圍內 Rule 自己的定義也各有一筆，過期時指得出是哪一個定義。
+    - 展開的公式、Predicate、決策表所在的 Rule 不在範圍內時，那條 Rule 列參照，不展開它的其他內容；這樣走到的範圍外決策表引用的 Lifecycle 只列參照（Lifecycle 不遞迴）。展開的名詞不再列參照。
 - **假設說明**〔共識：D263〕：每一項 Lifecycle 分析結果都附上固定的假設說明：條件事件是環境的自由選擇；不含資料；不算次數，也沒有時間。
   - 決策表的條件引用兩份不同的 Lifecycle 時，假設說明另外寫明：兩份 Lifecycle 的可達狀態直接相乘，不推論兩者的關聯（可能多報，不會漏報）〔共識：D282〕。
+    - 2026-12-14（W-03h3）：這一句等跨模型的檢查（P1-33）做了才輸出；在那之前沒有這項分析，交接不寫這一句〔推得：D263、D282〕。
 - **證據的欄位**〔共識：D265〕：交接的每一項證據都帶種類（kind）、主張（claim）和假設（assumptions）；標示寫出實際檢查了什麼，不寫籠統的「經過檢查」（[11](11-semantic-spec.md) §6）。
 - **結構化內容是權威**〔共識：D261〕：交接寫明這條規則：Rule~~、Clause~~ 有決策表或受 Lifecycle 約束時，結構化內容是權威，statement 是摘要；兩者不一致是 review finding（[11](11-semantic-spec.md) §2）。
 - **衍生路徑和手寫 Scenario 的分工**：衍生路徑涵蓋順序和可達性；帶資料的例子仍然是手寫 Scenario，帶 `eventPath` 的會標明它對應的路徑。Developer Agent 用衍生路徑寫狀態轉換的測試，用手寫 Scenario 寫資料條件的測試。
@@ -141,8 +153,11 @@ ImplementationContext
   - ~~範圍內的 Lifecycle 有 `define()` 的 warning、條件事件沒有 condition Rule（D232）、assertion FAIL、整合層 lint 的診斷、「檢查沒有完成」，或決策表有缺口、矛盾，或「狀態 × 操作」表有沒答案的格子：列進 `advisory`，不阻擋（D241）~~：2026-12-03 依 D265 改成下一條。
   - 範圍內 Lifecycle 和決策表的診斷分成 [11](11-semantic-spec.md) §7.4 的四種（各診斷的歸屬見 D276），每一項標明種類〔共識：D265〕：已知矛盾（例如 unique 下的矛盾、必要 assertion 的 FAIL）列進 `blocking`，人已經用 Decision 豁免、而且節點內容沒有改變的除外（Lifecycle 的矛盾看 `model` 的 digest，D278；牽涉多個節點的矛盾看每個牽涉節點的 digest，D329）；未完成和檢查沒有完成列進 `advisory`〔共識：D241、D265〕。
   - 決策表本身的 guard 永遠不產生或永遠產生條件事件：表沒有缺口也沒有矛盾時是已知矛盾，列進 `blocking`；還有缺口或矛盾時是未完成，列進 `advisory`〔共識：D388〕。
-  - 2026-12-14（W-03h2）：有效的豁免涵蓋的已知矛盾改列 `advisory`、帶 `waiver`（記錄那份 Decision 的留言串）；好幾份都涵蓋時取留言串 ID 最小的。`decisions[]` 裡有種類的 Decision 另外列 `kind`、`binds`、`finding` 和 `inEffect`（現在還有沒有效）；範圍內 Rule 的錨點所在的 Lifecycle 上有種類的 Decision 也列。記錄豁免、豁免失效只改 `readiness` 和 `decisions[]`，不改 `contextId`。「牽涉的節點」見 [11](11-semantic-spec.md) §7.4（D410）〔推得：D265、D278、D329、D391〕。
+  - 2026-12-14（W-03h2）：有效的豁免涵蓋的已知矛盾改列 `advisory`、帶 `waiver`（記錄那份 Decision 的留言串）；好幾份都涵蓋時取留言串 ID 最小的。`decisions[]` 裡有種類的 Decision 另外列 `kind`、`binds`、`finding` 和 `inEffect`（現在還有沒有效）；~~範圍內 Rule 的錨點所在的 Lifecycle 上有種類的 Decision 也列~~（2026-12-14 W-03h3：整份帶進來的 Lifecycle 是 `pinned` 的資源，上面的留言串全部照 §2 算，不限有種類的 Decision）。記錄豁免、豁免失效只改 `readiness` 和 `decisions[]`，不改 `contextId`。「牽涉的節點」見 [11](11-semantic-spec.md) §7.4（D410）〔推得：D265、D278、D329、D391〕。
   - 2026-12-13（W-03h1）：Lifecycle 當範圍時，Lifecycle 自己的診斷（`define()` 的 warning、必要 assertion 的 FAIL 等）和 `lifecycles[]` 一起在 W-03h3 做；W-03h1 的 `readiness` 只列 Feature、Rule、Scenario 上的診斷〔推得：D363〕。
+  - 2026-12-14（W-03h3）：整份帶進來的每一份 Lifecycle（不只當範圍的那一份）的診斷照四種列進 `readiness`〔推得：D265、D276、D363〕。
+    - 探索性 assertion 的 FAIL 不算矛盾，診斷的種類是資訊（[11](11-semantic-spec.md) §7.4）；P1-25 的驗收要它列進 `advisory`，所以單獨這一種照列，項目的 `kind` 是 `information`。其他資訊診斷照舊不列。
+    - 沿依賴展開的定義只帶內容：持有它們的範圍外 Rule 上的診斷不列。依賴鏈上範圍外的決策表有已知矛盾時擋不擋這份交接，還沒有經 owner 決定（[handoff.md](../../plan/handoff.md) §3）；現在不擋，那張表的診斷用 `uri` 讀得到。
   - 檢查標示寫出實際檢查了什麼，本身不影響測試依據覆蓋（[11](11-semantic-spec.md) §6）〔共識：D265〕。
   - ~~測試依據覆蓋承認衍生路徑：錨定在轉換上的 permission、invariant Rule 可以由衍生路徑示範，顯示成「衍生」（D242、D248）~~：2026-12-03 依 D264 改成下一條。
   - 測試依據覆蓋：每條 Rule~~、Clause~~ 至少有一個被接受的驗證依據，回報依據的種類（Scenario、測試案例、通過檢查器的決策表、invariant 錨點、人在 review 接受的其他依據，見 [11](11-semantic-spec.md) §6）；permission Rule 的事件可達只顯示「事件可達」，不算覆蓋；預設不阻擋〔共識：D264〕。

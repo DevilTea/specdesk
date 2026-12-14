@@ -39,7 +39,8 @@
 | W-03b3 | 完成 | #151 | D409（判讀七項，2026-12-14 確認） |
 | W-03g2 | 完成 | #155 | 沒有新的 D 編號；判讀等 owner 整批確認（§3） |
 | W-03h2 | 完成 | #158 | D410；其餘判讀等 owner 整批確認（§3） |
-| W-03h3 → W-03i1 → W-03i2 → W-03j | 待開始 | | |
+| W-03h3 | 完成 | #161 | 沒有新的 D 編號；判讀等 owner 確認，另有一題要 owner 決定（§3） |
+| W-03i1 → W-03i2 → W-03j | 待開始 | | |
 
 W-03g1（2026-12-12 merge）做了：
 
@@ -144,6 +145,23 @@ W-03h2 自己定的判讀（PR #158 的說明逐項列了 15 點；第 1 點「�
 
 W-03h2 沒做、留給後面的項目：`lifecycles[]` 和 Lifecycle 自己的 readiness 項目（W-03h3）；留言串和記錄 Decision 的 Workbench 畫面（還沒有排進哪一項，目前只能從 HTTP API 記錄）。
 
+W-03h3（2026-12-14 merge）做了：
+
+- **展開**（18 §2.1，`handoff/expansion.ts`）：範圍內 Rule 的錨點和決策表的 Lifecycle 條件、Scenario 的 `eventPath` 和例子表狀態欄指到的 Lifecycle 整份帶進來；範圍是 Lifecycle 時它自己也在。名詞、公式、Predicate、決策表照 D362 沿依賴遞移展開，只帶定義，持有它的範圍外 Rule 列參照。
+- **`pinned`**（`handoff/pinned.ts`）：Lifecycle 列行為投影的 digest（改 `key` 不過期）；名詞和每一個定義各一筆，定義那筆帶 `holder`。依賴鏈上任何一個定義改了，交接過期，`stale.changes` 指出是哪一個。
+- **`readiness`**（`handoff/readiness.ts`）：帶進來的每一份 Lifecycle 的診斷照四種分。必要 assertion 的 FAIL 列 `blocking`，有效的豁免涵蓋時改列 `advisory`；探索性 assertion 的 FAIL 列 `advisory`（項目種類 `information`）。帶進來的 Lifecycle 和名詞上的留言串照 `pinned` 的資源算。
+- **內容**（`handoff/structured.ts`、`handoff/context.ts`）：`lifecycles[]`、`nouns[]`、`definitions[]` 和整份的 `assumptions[]`。`detail: full` 和 `uri` 讀取可以拿 Lifecycle（key 檢視、檢查結果、可用事件表、衍生路徑）、名詞、公式、Predicate、決策表（含檢查器的分析）的內容。
+- 測試：根目錄 2,253 個通過（本機，§5.5 的已知項目除外）。獨立 review 兩輪，發現和修法記在 PR #161 的說明。
+
+W-03h3 自己定的判讀（PR #161 的說明列了 8 點，RFC 18 §2、§2.1 都標〔推得〕，還沒有經 owner 確認，見 §3）。比較要緊的幾點：
+
+- 公式、Predicate、決策表的 digest 取整個元素，`key`、標題改了也算變。另一種讀法是只算值，和 D330 的比較範圍一致。
+- 探索性 assertion 的 FAIL 列進 `advisory`、種類 `information`：P1-25 的驗收明寫要列，11 §7.4 寫它只列成資訊、不屬於四種，兩邊取了這個寫法。
+- 帶進來的 Lifecycle 和名詞上的留言串全部照算（W-03h2 當時只列有種類的 Decision）；持有定義的範圍外 Rule 上的留言串和診斷不算。
+- `lifecycles[].anchors` 列到的範圍外 Rule 列成參照，不算進 `pinned`：別的 Feature 在同一份 Lifecycle 上加減錨點，這份交接的 `contextId` 不變。
+
+W-03h3 沒做、留給後面的項目：決策表條件引用兩份 Lifecycle 時的假設說明（D282）等跨模型的檢查做了才輸出（P1-33）。
+
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
 這些是 review 時發現、判斷不擋 merge、留到之後處理的事。處理前照 AGENTS.md 確認 RFC 有沒有依據。
@@ -171,6 +189,9 @@ W-03h2 沒做、留給後面的項目：`lifecycles[]` 和 Lifecycle 自己的 r
 - **validate 的診斷位置不保證唯一**（W-03h2）：同一個位置、同一個診斷碼可能有好幾筆已知矛盾（例如一張決策表的兩組矛盾都回報在同一條規則，或同一列違反兩條 Rule 的 invariant），豁免分不出來、全部涵蓋。要分得出來，診斷得帶更細的位置。
 - **`readiness` 的位置和 `decisions[].finding.path` 寫法不同**（W-03h2）：前者用 validate 的順序位置，後者用列 ID 或錨點內容的 digest，不能直接用位置比對；對得起來的是 readiness 項目上的 `waiver`。
 - **帶 Decision 的覆蓋率每份索引最多記 16 種組合**（W-03h2，`handoff/context.ts` 的 `DECIDED_COVERAGE_MAX`）：數值是暫定的實作細節。
+- **同一筆 Lifecycle 發現在交接裡有兩種位置寫法**（W-03h3）：`readiness` 的項目用 ID 的路徑，`lifecycles[].diagnostics` 用 key 檢視的路徑，沒有欄位把兩邊對起來。
+- **`detail: full` 的第一頁不受 `limit` 限制的部分**（W-03h3）：每一份 Lifecycle 的可用事件表和衍生路徑（各最多 1000 列）、每一個定義的內容都在第一頁。範圍大的時候第一頁會很大；要不要也分頁還沒有設計。
+- **定義的展開每個範圍內節點各走一次依賴鏈**（W-03h3，`handoff/expansion.ts`）：為了算出每個定義的 `from`。依賴鏈短的時候沒有差別，很長的時候可以改成每個定義只算一次。
 - issue #108：高負載時的逾時和計時斷言不穩定（見 §5.4）。
 - issue #25：研究提案，沒有排進計畫。
 
@@ -178,7 +199,7 @@ W-03h2 沒做、留給後面的項目：`lifecycles[]` 和 Lifecycle 自己的 r
 
 ### 2.1 順序
 
-1. 照 D364 的順序：W-03h3 → W-03i1 → W-03i2 → W-03j。每一項的驗收條件寫在 phase-1.md「W-03：結構化內文」的表。
+1. 照 D364 的順序：W-03i1 → W-03i2 → W-03j。每一項的驗收條件寫在 phase-1.md「W-03：結構化內文」的表。
 2. W-06（提早寫一小塊 specdesk 自己的規格，D397）：先設計，問過 owner 寫哪一塊、放在哪裡、寫完留不留之後才寫；開工時先確認 W-03j 做完的 specdesk 寫得出這一小塊。寫的過程留一份紀錄，給 W-07 和 W-05 的設計用。
 3. W-07（正規化覆蓋率，D398）：先設計、再實作；phase-1.md 的 W-07 一節列了已經知道要問的題目。
 4. W-05（guard 抽象，D396）：先設計，把真正的選擇問過 owner、記進 decisions.md 之後才實作；phase-1.md 的 W-05 一節列了已經知道要問的題目和做法的起點。
@@ -214,6 +235,8 @@ W-03h2 沒做、留給後面的項目：`lifecycles[]` 和 Lifecycle 自己的 r
 - ~~W-03b3 的判讀~~：owner 在 2026-12-14 整批確認，記成 D409；預設的上限仍是暫定值。
 - **W-03g2 的判讀**：PR #155 的說明列了 28 點，§1.2 摘了和 RFC 字面有出入的幾點；RFC 裡都標〔推得〕，還沒有經 owner 確認。其中「未完成也算抓到 mutant」比 11 §6 原文寬，「`defined` 證明之後要不要補抽樣位數上限」和「證明落不上去的切換點要不要從門檻數扣掉」是要 owner 選的。
 - **W-03h2 的判讀**：PR #158 的說明列了 15 點，第 1 點已經定案（D410），其餘 14 點 RFC 裡標〔推得〕（11 §7.4、18 §2、27 §4），還沒有經 owner 確認；§1.2 摘了比較要緊的幾點。其中記錄豁免時的拒絕規則是新的寫入拒絕規則；「錨點的位置存內容的 digest，還是讓錨點有元素 ID」和「同位置的好幾筆矛盾一份豁免全部涵蓋」是要 owner 選的。
+- **W-03h3 的判讀**：PR #161 的說明列了 8 點，RFC 18 §2、§2.1 標〔推得〕，還沒有經 owner 確認；§1.2 摘了比較要緊的幾點。其中「定義的 digest 算不算 `key` 和標題」是要 owner 選的。
+- **依賴鏈上範圍外的決策表有已知矛盾時，擋不擋這份交接**（W-03h3 的 review 提出）：現在不擋。18 §2.1 寫「範圍內 Lifecycle 和決策表的診斷」，實作照字面只算範圍內 Rule 的表；那張表照 D362 帶進 `definitions[]`，內容和診斷用 `uri` 讀得到。帶進來的 Lifecycle 有必要 assertion 的 FAIL 會擋，兩邊不一致。要擋的話，持有那張表的範圍外 Rule 上的留言串也要算進來，豁免才記得上去。這是新的阻擋規則，等 owner 決定。
 - **Lifecycle 兩種命名的比對範圍**（PR #159）：D337 的等價測試現在不比兩處和探索順序有關的結果：同一種 lint 診斷超過 50 筆時列出的是哪 50 筆（只比總數），以及預算邊界上「檢查沒有完成」的訊息（只比位置和嚴重度，D351）。這是測試端的判讀，產品一律用 ID 命名、行為沒有改；還沒有經 owner 確認。
 - **S-01 的結論**：spike 做完後，D263、D243、D313 要不要修訂、要不要納入實作，由 owner 決定。
 - **第 1 階段恢復的時機**：W-03、W-06、W-07、W-05 和 S-01 完成後由 owner 決定。
