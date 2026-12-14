@@ -194,7 +194,7 @@ F、W-03、W-05、W-06、W-07 和 S-01 不屬於第 1 階段的工作項目（D3
 
 | 編號 | 工作 | 依據 | 相依 | 產出 | 狀態 |
 | --- | --- | --- | --- | --- | --- |
-| W-06 | **提早寫一小塊 specdesk 自己的規格**：用 specdesk 自己的寫入工具，把 specdesk 規格的一小塊重寫成語意規格，帶結構化內文 | D397、D400、D401、D162、D70、D137 | W-03 | (1) 設計和 owner 確認的決定；(2) 寫好的那一小塊規格，加上一份紀錄：寫的過程卡在哪裡、檢查抓到什麼、哪些 Rule 寫不成結構化內文、Lifecycle 連到幾張帶 guard 的決策表（給 W-05 和 W-07 的設計用）。設計已確認（D400、D401）。驗收（2026-12-14 確認寫入工具和雲端環境之後寫進來，見 handoff §1.2.1）：雲端環境的暫時實例 G0 綁 `specdesk-spec`；這一塊（Feature、名詞、Lifecycle、帶 guard 的決策表、Scenario 和例子表）全部用 MCP 的寫入工具寫，經過變更集的核准和 merge push 到 `specdesk-spec`；merge 時 `validate_change_set` 沒有 error，剩下的診斷在紀錄裡逐筆說明；`specdesk-spec` 的 README 註明之後可以重寫（D400 第 3 點）；紀錄放在 `docs/plan/w06-record.md`，經 PR 進 main | 進行中：開工前的確認做完（handoff §1.2.1） |
+| W-06 | **提早寫一小塊 specdesk 自己的規格**：用 specdesk 自己的寫入工具，把 specdesk 規格的一小塊重寫成語意規格，帶結構化內文 | D397、D400、D401、D162、D70、D137 | W-03 | (1) 設計和 owner 確認的決定；(2) 寫好的那一小塊規格，加上一份紀錄：寫的過程卡在哪裡、檢查抓到什麼、哪些 Rule 寫不成結構化內文、Lifecycle 連到幾張帶 guard 的決策表（給 W-05 和 W-07 的設計用）。設計已確認（D400、D401）。驗收（2026-12-14 確認寫入工具和雲端環境之後寫進來，見 handoff §1.2.1）：雲端環境的暫時實例 G0 綁 `specdesk-spec`；這一塊（Feature、名詞、Lifecycle、帶 guard 的決策表、Scenario 和例子表）全部用 MCP 的寫入工具寫，經過變更集的核准和 merge push 到 `specdesk-spec`；merge 時 `validate_change_set` 沒有 error，剩下的診斷在紀錄裡逐筆說明；`specdesk-spec` 的 README 註明之後可以重寫（D400 第 3 點）；紀錄放在 `docs/plan/w06-record.md`，經 PR 進 main | 完成（2026-12-14）：`specdesk-spec` main `7b0165c`，紀錄在 [w06-record.md](w06-record.md)。G0 綁的是 `specdesk-spec` 的本機副本，merge 完用 git push 到 GitHub（proxy 擋 `refs/specdesk/*`，owner 選定的做法，紀錄 §2） |
 
 ### W-07：正規化覆蓋率
 
