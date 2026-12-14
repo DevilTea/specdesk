@@ -2,12 +2,14 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import type { AuditActor } from '../../platform/accounts/audit'
 import { diagnostics as log } from '../../logging/diagnostics'
 import { ASSET_RESOURCE_KIND } from '../../persistence/assets'
+import { isRecord } from '../../domain/validation'
 import { ASSET_WRITE_SCOPE, categoryOfResource } from '../../platform/change-sets/categories'
 import { UNKNOWN_CATEGORY, type ChangeSetRecord, type ChangeSetStore, type ClosedCategories } from '../../platform/change-sets/store'
 import type { DerivedIndex, IndexedNode, WorkspaceIndexConfig } from '../../platform/derived-index/index'
 import { buildDerivedIndex } from '../../platform/derived-index/index'
 import { gitTreeSnapshot, SnapshotReadError } from '../../platform/derived-index/snapshot'
 import { ChangeSetGitError, resolveCommit } from '../../platform/git/change-sets'
+import { bindDecision, knownContradictionsIn, validationOf, waiverEvaluator, type DecisionRequest } from '../../platform/handoff/waivers'
 import { gitTemporaryDirectory, withGitSession, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import { pinDigestOf, semanticDiff, type ImpactPolicy, type NodeChange } from '../../platform/impact/semantic-diff'
 import { CONTENT_CATEGORIES, PROJECT_ADMIN_KEY } from '../../platform/projects/permissions'
@@ -16,6 +18,7 @@ import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../
 import type { TokenService } from '../../platform/projects/tokens'
 import { normalizeBranchName, type ProjectRepositoryStore } from '../../platform/repositories/store'
 import { ARCHIVE_THREAD_MAX_MESSAGES, type ArchivedAuthor, type ArchivedDecision, type ArchivedMessage, type ArchivedThread, type ArchivedTombstone } from '../../platform/reviews/archive-format'
+import { DECISION_KINDS, type DecisionBind, type DecisionBinding, type DecisionFinding, type DecisionKind } from '../../platform/reviews/decision-binding'
 import { impactThreadBudget, latestImpactThread, latestImpactThreadFor, splitImpactListing, supersededImpactNodes, type ImpactConfirmation, type ImpactListedNode, type ImpactModified, type ImpactPrevious, type ImpactThreadData, type ImpactThreadEntry, type ImpactUpstream } from '../../platform/reviews/impact-threads'
 import { mentionKey, uniqueMentionTargets, type MentionRecord, type MentionTarget, type MessageRef } from '../../platform/reviews/mentions'
 import { DECISION_TOMBSTONE_POSITION, type ReviewAuthor, type ReviewDecisionRecord, type ReviewMessageRecord, type ReviewSeen, type ReviewThreadRecord, type ReviewThreadStore, type ReviewTombstoneRecord } from '../../platform/reviews/store'
@@ -232,6 +235,13 @@ export type ReviewDecisionView = Readonly<{
 	recordedAt: string
 	editedAt: string | null
 	deleted?: ReviewDeletionView
+	/**
+	 * 有種類的 Decision（W-03h2；11 §7.4，D278、D329）：`waive`（豁免已知矛盾）或 `accept_as_evidence`（接受為驗證依據），記錄當下綁定的
+	 * 節點（例子列帶 `row`）和 digest，以及豁免的那一個矛盾。說明被標記刪除時照舊（D298）。一般的 Decision 沒有這三個欄位。
+	 */
+	kind?: DecisionKind
+	binds?: readonly DecisionBind[]
+	finding?: DecisionFinding
 }>
 
 /** 留言串在歸檔流程裡的位置（P1-11）。 */
@@ -353,6 +363,12 @@ export type ReplyInput = Readonly<{ at?: unknown; body?: unknown; mentions?: unk
  * 寫入序號（P1-14）。
  */
 export type TransitionInput = Readonly<{ at?: unknown; body?: unknown; decision?: unknown; mentions?: unknown; writeSequence?: unknown }>
+/**
+ * resolve 時的 `decision`（D76；W-03h2，11 §7.4）：文字是一般的結論紀錄；物件 `{ body, kind, finding? }` 是有種類的 Decision，`kind` 是
+ * `waive` 或 `accept_as_evidence`，`finding`（`{ code, node, path }`）指出豁免哪一個已知矛盾。綁定的節點和 digest 由系統在 `at` 的版本上算
+ * （`platform/handoff/waivers.ts`）。
+ */
+type DecisionInput = Readonly<{ body: string; request?: DecisionRequest }>
 /** 開影響確認串（P1-14）：受影響的分類、說明和另外要 mention 的對象。 */
 export type OpenImpactInput = Readonly<{ category?: unknown; body?: unknown; mentions?: unknown }>
 export type EditInput = Readonly<{ body?: unknown }>
@@ -496,6 +512,7 @@ function decisionView(decision: ReviewDecisionRecord | ArchivedDecision, deleted
 		recordedAt: recorded,
 		editedAt: edited,
 		...(deleted ? { deleted } : {}),
+		...(decision.binding ? { kind: decision.binding.kind, binds: decision.binding.binds, ...(decision.binding.finding ? { finding: decision.binding.finding } : {}) } : {}),
 	})
 }
 
@@ -653,6 +670,22 @@ function normalizeAt(raw: unknown): ReviewAt | undefined {
 }
 
 /** 留言的內容：去掉前後空白之後不能是空的（`required`），最多 {@link REVIEW_MESSAGE_MAX_LENGTH} 個字元。 */
+function normalizeDecision(raw: unknown): DecisionInput | undefined {
+	if (raw === undefined || raw === null) return undefined
+	if (typeof raw === 'string') return { body: normalizeBody(raw, true) }
+	const shape = 'decision is the text of the Decision, or { body, kind, finding? } with kind waive or accept_as_evidence (11 §7.4).'
+	if (!isRecord(raw)) throw invalid(shape)
+	for (const key of Object.keys(raw)) if (key !== 'body' && key !== 'kind' && key !== 'finding') throw invalid(`decision.${key} is not a known field. ${shape}`)
+	const kind = (DECISION_KINDS as readonly unknown[]).includes(raw.kind) ? raw.kind as DecisionKind : undefined
+	if (kind === undefined) throw invalid(`decision.kind must be waive or accept_as_evidence; for a plain Decision pass the text itself. ${shape}`)
+	const body = normalizeBody(raw.body, true)
+	if (raw.finding === undefined || raw.finding === null) return { body, request: { kind } }
+	const finding = raw.finding
+	if (!isRecord(finding) || Object.keys(finding).some(key => key !== 'code' && key !== 'node' && key !== 'path') || typeof finding.code !== 'string' || finding.code === '' || typeof finding.node !== 'string' || finding.node === '' || typeof finding.path !== 'string')
+		throw invalid('decision.finding is { code, node, path }: the diagnostic code and position of the known contradiction to waive, copied from validate or the handoff readiness (11 §7.4).')
+	return { body, request: { kind, finding: { code: finding.code, node: finding.node, path: finding.path } } }
+}
+
 function normalizeBody(raw: unknown, required: boolean): string {
 	if (raw === undefined || raw === null) {
 		if (required) throw invalid('body is the message text; it cannot be empty.')
@@ -1079,8 +1112,12 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		const mentions = normalizeMentions(input.mentions)
 		// Decision 只在 resolve 時記錄（D76）。
 		if (input.decision !== undefined && input.decision !== null && target !== 'resolved') throw invalid('A Decision is recorded when a thread is resolved (D76); leave out decision.')
-		const decisionBody = input.decision === undefined || input.decision === null ? undefined : normalizeBody(input.decision, true)
+		const decision = normalizeDecision(input.decision)
+		const decisionBody = decision?.body
 		const thread = await requireThread(projectId, threadId)
+		// 有種類的 Decision（W-03h2，11 §7.4）：綁定節點的 digest，所以只記在錨定節點或例子列的留言串上。
+		if (decision?.request && (thread.kind === IMPACT_THREAD_KIND || thread.anchorKind !== 'node'))
+			throw invalid(`A ${decision.request.kind} Decision is recorded on a thread anchored on a semantic node or on a row of an examples table: it binds the digest of that node (11 §7.4).`)
 		if (target !== 'ready') {
 			refuseAgent(who, target === 'resolved' ? 'resolve' : 'dismiss')
 			if (!ACTIVE_REVIEW_STATES.includes(thread.state)) throw transitionRefused(thread, target)
@@ -1094,15 +1131,26 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			if (!ownResolve) await requireFinalize(projectId, thread, who, decisionBody !== undefined ? 'record a Decision on' : target === 'resolved' ? 'resolve' : 'dismiss')
 		}
 		else if (thread.state !== 'open') throw transitionRefused(thread, 'ready')
-		const seen = await optionalSeen(projectId, thread, input.at)
+		const at = decision?.request ? normalizeAt(input.at) : undefined
+		const version = at ? await versionAt(projectId, at) : undefined
+		const seen = version ? seenOf(version, thread.anchorKind, thread.anchorId, thread.anchorRow) : await optionalSeen(projectId, thread, input.at)
 		// Decision 綁定記錄當下錨點的 digest（D265）：錨點不是變更集時要寫看的版本。
 		if (decisionBody !== undefined && seen === null && thread.anchorKind !== 'change_set')
 			throw invalid('at is required with a decision: the Decision records the version you decided on and the anchor\'s digest in it (D265).')
+		let binding: DecisionBinding | undefined
+		if (decision?.request) {
+			// 綁定在 `at` 的版本上算：那個版本的已知矛盾和它牽涉的節點（D329）。
+			const node = version ? anchorNode(version.index, 'node', thread.anchorId) : undefined
+			if (!version || !node || seen?.anchor !== 'present') throw invalid(`The anchor of this thread is ${seen?.anchor === 'deleted' ? 'deleted' : 'not'} in the version given by at, so a ${decision.request.kind} Decision cannot bind its digest (11 §7.4).`)
+			const bound = bindDecision(waiverEvaluator(version.index, policy), knownContradictionsIn(await validationOf(version.index)), { node: thread.anchorId, ...(thread.anchorRow === null ? {} : { row: thread.anchorRow }), kind: node.kind }, decision.request)
+			if (!bound.ok) throw invalid(bound.message)
+			binding = bound.binding
+		}
 		return appendTo(projectId, thread, { kind: 'state', body, author: authorOf(who), seen, state: target, mentions }, {
 			from: target === 'ready' ? ['open'] : ACTIVE_REVIEW_STATES,
 			state: target,
 			...(target === 'ready' ? {} : { closedBy: who.accountId }),
-		}, decisionBody === undefined ? undefined : { body: decisionBody, author: authorOf(who), seen })
+		}, decisionBody === undefined ? undefined : { body: decisionBody, author: authorOf(who), seen, ...(binding ? { binding } : {}) })
 	}
 
 	// ---- 影響確認串（P1-14；27 §3.1、22 §3） ----

@@ -107,6 +107,19 @@ describe.each(TEST_DATABASE_KINDS)('schema migrations on %s', { timeout: HEAVY_S
 		expect(await readSchemaState(database)).toEqual(before)
 	})
 
+	// W-03h2（11 §7.4，D278、D329）：版本 21 在 `review_decisions` 加 `binding`（Decision 的種類和綁定）；既有的 Decision 是 null（一般的結論紀錄）。
+	it('adds binding to review_decisions at version 21, null for the Decisions already there (W-03h2)', async () => {
+		await fresh()
+		await migrateToLatest(database, PLATFORM_MIGRATIONS.filter(migration => migration.version <= 20))
+		await sql`insert into projects (id, slug, name, phase, created_at, updated_at) values ('p1', 'p1', 'P', 'ready', 1, 1)`.execute(database.db)
+		await sql`insert into review_threads (id, project_id, kind, anchor_kind, anchor_id, anchor_node_kind, state, blocking, change_set_id, opened_branch, opened_by, opened_via, opened_by_agent, message_count, created_at, updated_at) values ('t1', 'p1', 'review', 'node', 'n1', 'rule', 'resolved', 1, null, 'main', 'a1', '', 0, 1, 1, 1)`.execute(database.db)
+		await sql`insert into review_decisions (thread_id, project_id, body, author_account_id, author_via, author_name, author_agent, created_at) values ('t1', 'p1', 'kept as is', 'a1', '', 'A', 0, 1)`.execute(database.db)
+		const result = await migrateToLatest(database, PLATFORM_MIGRATIONS)
+		expect(result.applied).toContain(21)
+		expect(PLATFORM_MIGRATIONS.find(migration => migration.version === 21)?.name).toBe('review-decision-bindings')
+		expect((await sql<{ body: string; binding: string | null }>`select body, binding from review_decisions where thread_id = 't1'`.execute(database.db)).rows).toEqual([{ body: 'kept as is', binding: null }])
+	})
+
 	// W-03f（27 §3、D357）：版本 20 在 `review_threads` 加 `anchor_row`（錨定在例子表的列上時的列 ID）；既有的留言串是 null，不用轉換。
 	it('adds anchor_row to review_threads at version 20, null for the threads already there (W-03f)', async () => {
 		await fresh()

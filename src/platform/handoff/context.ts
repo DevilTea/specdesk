@@ -1,17 +1,18 @@
 import type { Diagnostic, JsonObject } from '../../domain/validation'
 import { isRecord } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
-import { validateDerivedIndex } from '../derived-index/validate'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
-import type { ImpactPolicy } from '../impact/semantic-diff'
-import { computeCoverage, type CoverageEvidence, type CoverageRowStatus } from '../semantic/coverage'
+import { pinDigestOf, type ImpactPolicy } from '../impact/semantic-diff'
+import { anchorsOf } from '../semantic/anchors'
+import { computeCoverage, type CoverageDecision, type CoverageEvidence, type CoverageRowStatus } from '../semantic/coverage'
 import { FragmentDisplay } from '../semantic/fragment-display'
 import { indexSemanticSource } from '../semantic/index-contributors'
 import { readSemanticNodeById, type SemanticNodeView } from '../semantic/reads'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_SECTIONS } from '../semantic/schema'
 import { expandHandoffScope, type ExpandedRole, type HandoffExpansion, type HandoffScopeErrorCode, type HandoffScopeKind } from './expansion'
 import { handoffContextId, pinHandoff, type HandoffPinChanges, type HandoffPinned, type HandoffSource } from './pinned'
-import { computeHandoffReadiness, handoffAnchorIds, type HandoffDecision, type HandoffReadiness, type HandoffThread, type HandoffUnresolved } from './readiness'
+import { computeHandoffReadiness, countsInHandoff, handoffAnchorIds, type HandoffDecision, type HandoffReadiness, type HandoffThread, type HandoffUnresolved } from './readiness'
+import { knownContradictionsIn, validationOf, waiverEvaluator } from './waivers'
 
 /**
  * Implementation Context 的組裝（W-03h1、P1-16；18 §2「輸出」）：範圍展開（`expansion.ts`）、`pinned`（`pinned.ts`）、`readiness`
@@ -216,7 +217,6 @@ function perIndex<T>(compute: (index: DerivedIndex) => Promise<T>): (index: Deri
 	}
 }
 
-const validationOf = perIndex(validateDerivedIndex)
 const coverageOf = {
 	gapsBlock: perIndex(index => computeCoverage(index, { gapsBlock: true })),
 	gapsAdvise: perIndex(index => computeCoverage(index, { gapsBlock: false })),
@@ -246,7 +246,23 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 	for (const id of referencedRules) slots.push(dataOf(id).statement)
 	await display.load(slots)
 
-	const coverage = await (input.gapsBlock === true ? coverageOf.gapsBlock : coverageOf.gapsAdvise)(index)
+	// 留言串（W-03h1）和它們記錄的 Decision（W-03h2）：錨定在 pin 的資源上的，加上範圍內 Rule 的 invariant 錨點所在的 Lifecycle 上的
+	// （Lifecycle 的豁免決定錨點的依據成不成立，11 §6、D278）。
+	const anchorLifecycles = [...new Set(expansion.nodes.filter(node => node.kind === 'rule').flatMap(node => anchorsOf(dataOf(node.id)).map(anchor => anchor.lifecycleId)))].sort()
+	const threads = await input.threads([...new Set([...handoffAnchorIds(pinned), ...anchorLifecycles])].sort())
+
+	// 覆蓋（11 §6）：算進來的留言串有「接受為驗證依據」或整個節點的豁免時帶進去算（D278），沒有時用每份索引算一次的結果。指定 `finding` 的
+	// 豁免只涵蓋那一個矛盾，不當成「涵蓋那個 digest 下全部必要 assertion FAIL」的豁免〔判讀：保守，Lifecycle 的項目在 W-03h3〕。
+	const coverageDecisions = new Map<string, CoverageDecision[]>()
+	for (const thread of [...threads].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
+		const binding = thread.decision?.binding
+		if (!binding || binding.finding || binding.binds.length !== 1 || binding.binds[0]!.row !== undefined || !countsInHandoff(thread, source)) continue
+		const bind = binding.binds[0]!
+		coverageDecisions.set(bind.node, [...(coverageDecisions.get(bind.node) ?? []), { id: thread.id, kind: binding.kind, digest: bind.digest }])
+	}
+	const coverage = coverageDecisions.size === 0
+		? await (input.gapsBlock === true ? coverageOf.gapsBlock : coverageOf.gapsAdvise)(index)
+		: await computeCoverage(index, { gapsBlock: input.gapsBlock === true, decisions: id => coverageDecisions.get(id) ?? [], nodeDigest: id => pinDigestOf(index, input.policy, id) })
 	const rows = new Map(coverage.rows.map(row => [row.nodeId, row]))
 
 	const titleOf = (kind: string, id: string): string => {
@@ -304,13 +320,16 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 		return Object.freeze({ ref: fixture.id, name: text(data.name), ...(typeof data.noun === 'string' ? { noun: data.noun } : {}), from: fixture.from, uri: uriOf(fixture.id) })
 	})
 
+	const diagnostics = await validationOf(index)
 	const { readiness, unresolved, decisions } = computeHandoffReadiness({
 		source,
 		expansion,
 		pinned,
-		diagnostics: await validationOf(index),
+		diagnostics,
 		coverage,
-		threads: await input.threads(handoffAnchorIds(pinned)),
+		threads,
+		waivers: { evaluator: waiverEvaluator(index, input.policy), contradictions: knownContradictionsIn(diagnostics) },
+		decisionAnchors: anchorLifecycles,
 	})
 	const preview = 'changeSetId' in source
 	return Object.freeze({

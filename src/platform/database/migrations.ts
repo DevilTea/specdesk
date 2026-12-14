@@ -661,4 +661,14 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 			await db.schema.alterTable('review_threads').addColumn('anchor_row', 'text').execute()
 		},
 	},
+	{
+		version: 21,
+		name: 'review-decision-bindings',
+		// Decision 的種類和綁定（W-03h2；11 §7.4〔共識：D278、D329〕，27 §4）：`review_decisions` 加一欄 `binding`，放 `waive`、
+		// `accept_as_evidence` 的種類、綁定的節點和 digest、豁免的那一個矛盾（JSON，欄位的意思見 `schema.ts`）。沒有種類的一般 Decision
+		// 是 null。只加一個可以是 null 的欄位，既有的資料不用轉換。
+		up: async (db) => {
+			await db.schema.alterTable('review_decisions').addColumn('binding', 'text').execute()
+		},
+	},
 ])

@@ -133,11 +133,16 @@ type Loaded = Readonly<{
 	previous?: Readonly<{ commit: string; pinned: HandoffPinned; contextId: string }>
 }>
 
-/** 留言串在交接裡要看的部分；錨定在主題或變更集上的不算。標記刪除的 Decision 內容是空的，不帶。所屬變更集的狀態由呼叫端補上。 */
+/**
+ * 留言串在交接裡要看的部分；錨定在主題或變更集上的不算。標記刪除的 Decision 內容是空的，不帶；有種類的例外（W-03h2）：說明被標記刪除時
+ * 種類、綁定和效力不變（D298），照樣帶，`text` 是空的。所屬變更集的狀態由呼叫端補上。
+ */
 function handoffThreadOf(thread: ReviewThreadView): HandoffThread | undefined {
 	const anchor = thread.anchor
 	if (!('node' in anchor) && !('resourceId' in anchor)) return undefined
-	const decision = thread.decision && !thread.decision.deleted && thread.decision.body !== '' ? { text: thread.decision.body, recordedAt: thread.decision.recordedAt } : undefined
+	const binding = thread.decision?.kind === undefined ? undefined : { kind: thread.decision.kind, binds: thread.decision.binds ?? [], ...(thread.decision.finding ? { finding: thread.decision.finding } : {}) }
+	const text = thread.decision && !thread.decision.deleted ? thread.decision.body : ''
+	const decision = thread.decision && (text !== '' || binding) ? { text, recordedAt: thread.decision.recordedAt, ...(binding ? { binding } : {}) } : undefined
 	return { id: thread.id, kind: thread.kind, anchor, state: thread.state, blocking: thread.blocking, changeSetId: thread.changeSetId, ...(decision ? { decision } : {}) }
 }
 

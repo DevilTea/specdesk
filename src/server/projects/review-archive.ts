@@ -217,7 +217,7 @@ export function threadArchiveFiles(thread: ReviewThreadRecord, messages: readonl
 		closedBy: thread.closedBy ?? '',
 		decision: decision === null
 			? null
-			: { body: decision.body, author: authorOf(decision.author), seen: seenOf(decision.seen), recordedAt: iso(decision.createdAt), editedAt: decision.editedAt === null ? null : iso(decision.editedAt), redactedAt: decision.redactedAt === null ? null : iso(decision.redactedAt) },
+			: { body: decision.body, author: authorOf(decision.author), seen: seenOf(decision.seen), recordedAt: iso(decision.createdAt), editedAt: decision.editedAt === null ? null : iso(decision.editedAt), redactedAt: decision.redactedAt === null ? null : iso(decision.redactedAt), ...(decision.binding ? { binding: decision.binding } : {}) },
 		// 影響確認串的資料（P1-14）跟著歸檔：merge 前的檢查之後從歸檔分支讀（27 §4 第 8 點）。
 		...(thread.impact ? { impact: thread.impact } : {}),
 	}))

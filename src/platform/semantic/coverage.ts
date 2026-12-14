@@ -91,8 +91,8 @@ import { LIFECYCLE_RESOURCE_KIND, ruleParentOf } from './schema'
  * 設定決定，預設不擋（D90、11 §7.4）；Workspace 設定還沒有這個欄位，呼叫端用 {@link CoverageOptions.gapsBlock} 傳入，預設 `false`。
  * G2 的閘門本身在第 6 階段（D265），第 1 階段由 P1-16 的 `readiness` 呈現。
  *
- * **D278 的 Decision**：Decision 的種類（「豁免」「接受為驗證依據」）隨 P1-16 加上，P1-11 的 Decision 還沒有種類，所以預設的來源
- * {@link NO_COVERAGE_DECISIONS} 一律沒有 Decision（`accepted` 依據和豁免都不會出現）。P1-16 接上時，把範圍內節點上的 Decision 轉成
+ * **D278 的 Decision**：Decision 的種類（「豁免」「接受為驗證依據」）在 W-03h2 加上。預設的來源 {@link NO_COVERAGE_DECISIONS}
+ * 沒有 Decision（`accepted` 依據和豁免都不會出現）；交接（`handoff/context.ts`）把範圍內節點上算數的 Decision 轉成
  * {@link CoverageDecision}，並用交接 pin 的 digest（`impact/semantic-diff.ts` 的 `pinDigestOf`）當 {@link CoverageOptions.nodeDigest}。
  */
 

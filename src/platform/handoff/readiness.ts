@@ -1,18 +1,19 @@
 import type { ChangeSetState } from '../change-sets/store'
 import type { ValidationDiagnostic } from '../derived-index/index'
+import type { DecisionBind, DecisionBinding, DecisionFinding, DecisionKind } from '../reviews/decision-binding'
 import { ACTIVE_REVIEW_STATES, REVIEW_THREAD_KIND } from '../reviews/threads'
 import type { CoverageReport } from '../semantic/coverage'
 import type { HandoffExpansion } from './expansion'
 import type { HandoffPinned, HandoffSource } from './pinned'
+import type { KnownContradiction, WaiverEvaluator } from './waivers'
 
 /**
  * 交接的 `readiness`、`unresolved` 和 `decisions[]`（W-03h1、P1-16；18 §2「輸出」，01 §3 的 G2 核心檢查，11 §7.4 的四種診斷，D265、
- * D276、D391、D393）。這裡只把已經算好的結果（`validate` 的診斷、覆蓋報告、留言串）依交接範圍分類，不重新檢查。正式交付的閘門在第 6 階段，豁免
- * （`waiver`）在 W-03h2。
+ * D276、D391、D393）。這裡只把已經算好的結果（`validate` 的診斷、覆蓋報告、留言串）依交接範圍分類，不重新檢查。正式交付的閘門在第 6 階段。
  *
  * | 來源 | 條件 | 列在 |
  * | --- | --- | --- |
- * | `validate` 的診斷，`kind` 是已知矛盾 | 在範圍內的 Feature、Rule、Scenario 上 | `blocking`（`knownContradiction`） |
+ * | `validate` 的診斷，`kind` 是已知矛盾 | 在範圍內的 Feature、Rule、Scenario 上 | `blocking`（`knownContradiction`）；有效的豁免涵蓋時改列 `advisory`，帶 `waiver` |
  * | `validate` 的診斷，`kind` 是未完成、檢查沒有完成 | 同上 | `advisory` |
  * | `validate` 的診斷，`kind` 是資訊 | 同上 | 不列（D276、D296） |
  * | 失效的關聯（{@link DANGLING_LINK_CODES}，error 或 warning） | 同上 | `blocking`（`danglingLink`）和 `unresolved.danglingLinks`（01 §3，D58、D110） |
@@ -28,7 +29,12 @@ import type { HandoffPinned, HandoffSource } from './pinned'
  *   D394），以及來源是變更集（預覽）時屬於那個變更集的。屬於被放棄的、或別的還開著的變更集的不算：談的內容不在長期分支上。只看一般的留言串
  *   （`review`），狀態 `open`、`ready`。
  * - **`decisions[]`**（18 §2，D76、D391、D394）：錨定在同一批資源上、照同一條規則算進來的留言串記錄的 Decision，不分資料庫或歸檔；標記刪除的
- *   （內容是空的）不列。
+ *   （內容是空的）不列，有種類的例外（見下）。
+ * - **豁免**（W-03h2；11 §7.4、18 §2〔共識：D265、D278、D329〕）：算進來的留言串記錄的 `waive` Decision 現在涵蓋某個已知矛盾時
+ *   （`waivers.ts`：綁定的 digest 都沒變、矛盾牽涉的節點都在綁定裡、`finding` 相同），那一項不擋：從 `blocking` 改列 `advisory`，
+ *   `waiver` 是那個 Decision 的留言串 ID〔判讀：18 §2 的 `waiver?` 欄位掛在被豁免的那一項上〕。好幾份都涵蓋時取留言串 ID 最小的。
+ *   有種類的 Decision 在 `decisions[]` 另外帶 `kind`、`binds`、`finding` 和 `inEffect`（現在還有沒有效力）；說明被標記刪除時種類、綁定和
+ *   效力不變（D298），所以照樣列，`text` 是空的。沒有給 {@link ReadinessInput.waivers} 時有種類的 Decision 一律當成沒有效力。
  * - **其他的 `validate` error**（D393）：範圍內節點上 `error` 等級、不屬於四種、也不是失效關聯的診斷，merge 時本來就會擋（22 §3），
  *   正常流程進不了長期分支，只有繞過 specdesk 直接改檔案才會出現；擋 G2。`warning` 不擋 merge，這裡也不列。
  */
@@ -37,8 +43,8 @@ export type ReadinessEntryKind = 'knownContradiction' | 'unfinished' | 'checkInc
 
 export type ReadinessFinding = Readonly<{ code: string; node: string; path: string }>
 
-/** `readiness` 的一項（18 §2：`finding { code, node, path }`；`waiver` 在 W-03h2）。 */
-export type ReadinessEntry = Readonly<{ kind: ReadinessEntryKind; finding: ReadinessFinding; message: string; target?: string; thread?: string }>
+/** `readiness` 的一項（18 §2：`finding { code, node, path }`、`waiver?`）。`waiver`：豁免這個已知矛盾的 Decision（留言串 ID），只出現在 `advisory`。 */
+export type ReadinessEntry = Readonly<{ kind: ReadinessEntryKind; finding: ReadinessFinding; message: string; target?: string; thread?: string; waiver?: string }>
 
 export type HandoffReadiness = Readonly<{ blocking: readonly ReadinessEntry[]; advisory: readonly ReadinessEntry[] }>
 
@@ -56,7 +62,8 @@ export type HandoffThread = Readonly<{
 	changeSetState?: ChangeSetState
 	/** 已經 merge 的變更集：來源有沒有包含那次 merge 的 commit（D394）。沒給的當成沒有。 */
 	mergeInSource?: boolean
-	decision?: Readonly<{ text: string; recordedAt: string }>
+	/** 記錄的 Decision；`text` 是空字串表示說明被標記刪除（只有有種類的 Decision 會這樣帶進來，D298）。 */
+	decision?: Readonly<{ text: string; recordedAt: string; binding?: DecisionBinding }>
 }>
 
 export type HandoffOpenThread = Readonly<{ ref: string; anchor: HandoffThreadAnchor; state: string; blocking: boolean; changeSetId: string | null }>
@@ -64,7 +71,18 @@ export type HandoffDanglingLink = Readonly<{ code: string; node: string; path: s
 export type HandoffValidationFinding = Readonly<{ level: 'error'; code: string; node: string; path: string; target?: string; message: string }>
 export type HandoffUnresolved = Readonly<{ openThreads: readonly HandoffOpenThread[]; danglingLinks: readonly HandoffDanglingLink[]; validation: readonly HandoffValidationFinding[] }>
 
-export type HandoffDecision = Readonly<{ ref: string; anchor: HandoffThreadAnchor; text: string; recordedAt: string; changeSetId: string | null }>
+export type HandoffDecision = Readonly<{
+	ref: string
+	anchor: HandoffThreadAnchor
+	text: string
+	recordedAt: string
+	changeSetId: string | null
+	/** 有種類的 Decision（W-03h2，11 §7.4）：種類、綁定的節點和 digest、豁免的那一個矛盾，以及現在還有沒有效力。 */
+	kind?: DecisionKind
+	binds?: readonly DecisionBind[]
+	finding?: DecisionFinding
+	inEffect?: boolean
+}>
 
 /**
  * 失效的關聯（01 §3：沒有失效的關聯，也沒有指向已軟刪除資源的關聯；也包括錨點、決策表條件、`eventPath` 和例子表的目標，D58、D110）：
@@ -131,6 +149,10 @@ export type ReadinessInput = Readonly<{
 	coverage: Pick<CoverageReport, 'gaps' | 'findings'>
 	/** 錨定在 {@link handoffAnchorIds} 上的留言串（多給的會略過）。 */
 	threads: readonly HandoffThread[]
+	/** 判斷豁免的效力（W-03h2，`waivers.ts`），和來源現在全部的已知矛盾（範圍外的也給：`inEffect` 要看那個矛盾還在不在）。 */
+	waivers?: Readonly<{ evaluator: WaiverEvaluator; contradictions: readonly KnownContradiction[] }>
+	/** 另外要列進 `decisions[]` 的錨點：範圍內 Rule 的 invariant 錨點所在的 Lifecycle，只列它們上面有種類的 Decision（覆蓋的主張會寫到，D265）。 */
+	decisionAnchors?: readonly string[]
 }>
 
 export type HandoffReadinessResult = Readonly<{ readiness: HandoffReadiness; unresolved: HandoffUnresolved; decisions: readonly HandoffDecision[] }>
@@ -149,10 +171,20 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 		seen.add(key)
 		return true
 	}
+	const anchors = new Set(handoffAnchorIds(input.pinned))
+	const extraAnchors = new Set(input.decisionAnchors ?? [])
+	const counted = [...input.threads]
+		.sort((a, b) => compareCodeUnits(a.id, b.id))
+		.filter(thread => (anchors.has(anchorId(thread.anchor)) || (extraAnchors.has(anchorId(thread.anchor)) && thread.decision?.binding !== undefined)) && countsInHandoff(thread, input.source))
+	// 豁免（W-03h2）：算進來的留言串記錄的 `waive` Decision，依留言串 ID。
+	const waives = input.waivers ? counted.flatMap(thread => thread.decision?.binding?.kind === 'waive' ? [{ id: thread.id, binding: thread.decision.binding }] : []) : []
+	const waiverOf = (finding: ReadinessFinding): string | undefined => waives.find(waive => input.waivers!.evaluator.covers(waive.binding, finding))?.id
 	const classify = (kind: string | undefined, entry: Omit<ReadinessEntry, 'kind'>) => {
 		if (kind !== 'knownContradiction' && kind !== 'unfinished' && kind !== 'checkIncomplete') return
 		if (!once(kind, entry.finding.code, entry.finding.node, entry.finding.path, entry.target, entry.message)) return
-		;(kind === 'knownContradiction' ? blocking : advisory).push({ kind, ...entry })
+		const waiver = kind === 'knownContradiction' ? waiverOf(entry.finding) : undefined
+		if (waiver !== undefined) advisory.push({ kind, ...entry, waiver })
+		else (kind === 'knownContradiction' ? blocking : advisory).push({ kind, ...entry })
 	}
 
 	for (const diagnostic of input.diagnostics) {
@@ -183,13 +215,22 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 		classify(finding.kind, { finding: { code: finding.code, node: finding.nodeId, path: finding.path }, message: finding.message, ...(finding.target === undefined ? {} : { target: finding.target }) })
 	}
 
-	const anchors = new Set(handoffAnchorIds(input.pinned))
 	const openThreads: HandoffOpenThread[] = []
 	const decisions: HandoffDecision[] = []
-	for (const thread of [...input.threads].sort((a, b) => compareCodeUnits(a.id, b.id))) {
+	for (const thread of counted) {
 		const anchored = anchorId(thread.anchor)
-		if (!anchors.has(anchored) || !countsInHandoff(thread, input.source)) continue
-		if (thread.decision && thread.decision.text !== '') decisions.push({ ref: thread.id, anchor: thread.anchor, text: thread.decision.text, recordedAt: thread.decision.recordedAt, changeSetId: thread.changeSetId })
+		const binding = thread.decision?.binding
+		if (thread.decision && (thread.decision.text !== '' || binding)) {
+			decisions.push({
+				ref: thread.id,
+				anchor: thread.anchor,
+				text: thread.decision.text,
+				recordedAt: thread.decision.recordedAt,
+				changeSetId: thread.changeSetId,
+				...(binding ? { kind: binding.kind, binds: binding.binds, ...(binding.finding ? { finding: binding.finding } : {}), inEffect: input.waivers ? input.waivers.evaluator.inEffect(binding, input.waivers.contradictions) : false } : {}),
+			})
+		}
+		if (!anchors.has(anchored)) continue
 		if (thread.kind !== REVIEW_THREAD_KIND || !(ACTIVE_REVIEW_STATES as readonly string[]).includes(thread.state)) continue
 		openThreads.push({ ref: thread.id, anchor: thread.anchor, state: thread.state, blocking: thread.blocking, changeSetId: thread.changeSetId })
 		if (thread.blocking) {

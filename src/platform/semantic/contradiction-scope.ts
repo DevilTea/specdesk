@@ -1,0 +1,142 @@
+import { isRecord } from '../../domain/validation'
+import type { DerivedIndex, IndexedResource } from '../derived-index/index'
+import { decisionTableReferences } from './decision-table'
+import { exampleColumnKind, exampleColumnTarget, examplesOf } from './examples'
+import { worldOutputs } from './examples-columns'
+import { invariantRowScope } from './examples-check'
+import { eventPathOf } from './event-path'
+import { anchorAssumeDependencies, directDependencies, exampleRowDependencies, propertyDependencies, tableDependencies } from './expression-impact'
+import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './index-contributors'
+
+/**
+ * 一個已知矛盾牽涉哪些節點（W-03h2；11 §7.4〔共識：D329〕：豁免的 Decision 綁定「每個牽涉節點」的 digest）。
+ *
+ * 〔判讀，RFC 沒有寫死，待 owner 確認〕牽涉的節點 = 回報矛盾的那個單位，加上它的檢查讀到的全部節點，和 Impact 的依賴圖同一個範圍
+ * （21 §5，`expression-impact.ts`）：依賴圖上任何一個節點改了，這個單位的檢查結果都可能跟著變，所以它們的 digest 都要綁（研究文件
+ * §3.6：「綁定的就是互相衝突的權威本身，值的變化一定伴隨 digest 的變化，不需要另外記值」，只有綁到整個依賴範圍時成立）。拿不準時
+ * 寧可多綁（豁免比較容易失效），不少綁（值變了豁免還在）。
+ *
+ * - **例子列的預期欄**（位置是 `/examples/rows/<列 ID>/expect/<欄 ID>`：預期值和算出來的值不一致、結果超出範圍）：那一列、它的
+ *   Scenario（欄、`eventPath`、`demonstrates` 是列共用的部分）和 `eventPath` 的 Lifecycle、那一欄指向的公式、Predicate 或決策表的依賴、
+ *   列引用的範例資料。同一列的其他欄和其他決策表（D380：輸入給齊的表都會拿這一列來算）不在裡面：它們決定不了這一欄的結果。
+ * - **例子列的其他位置**（落在不可能的組合、`eventPath` 上的 guard、invariant 錨點）：位置看不出是哪一張表或哪個錨點，所以是整列的依賴
+ *   （{@link exampleRowDependencies}：名詞、公式、Predicate、決策表、Lifecycle）、列在範圍內的 invariant 錨點（持有錨點的 Rule、
+ *   Lifecycle、Predicate）和列引用的範例資料。
+ * - **Scenario 的其他位置**（`eventPath` 走不通）：Scenario 和 `eventPath` 的 Lifecycle。
+ * - **Rule**（決策表的矛盾、公式超出範圍、性質和錨點的反例）：Rule、它的公式和 Predicate、決策表、性質和錨點（Lifecycle、Predicate、
+ *   `assume`）的依賴。
+ * - **其他節點**（Lifecycle 的必要斷言失敗）：那個節點自己。
+ *
+ * 依賴沿公式、Predicate 和決策表遞移：定義算到持有它的 Rule（定義不是節點），決策表算到持有它的 Rule 和它引用的 Lifecycle。
+ */
+
+/** 牽涉的一個節點或例子列（`row` 是列 ID，`node` 是它的 Scenario）。 */
+export type ContradictionUnit = Readonly<{ node: string; row?: string }>
+
+const ROW_ID_POSITION = /^\/examples\/rows\/([^/]+)(?:\/expect\/([^/]+)$|\/|$)/u
+
+export type ContradictionScope = Readonly<{
+	/**
+	 * 位置在 `node` 的 `path` 上的已知矛盾牽涉的節點，依節點、列排序，不重複。`path` 是不隨列順序改變的寫法（列 ID，
+	 * `decision-binding.ts` 的 `stableFindingPath`）。節點不在索引裡時是 undefined。
+	 */
+	of: (node: string, path: string) => readonly ContradictionUnit[] | undefined
+}>
+
+function compareCodeUnits(a: string, b: string): number {
+	return a < b ? -1 : a > b ? 1 : 0
+}
+
+/** 一份衍生索引的 {@link ContradictionScope}（純函式；每個單位只算一次）。 */
+export function contradictionScope(index: DerivedIndex): ContradictionScope {
+	const world = indexWorld(index)
+	const anchors = indexInvariantAnchors(index)
+	const lifecycles = indexExampleLifecycles(index)
+	const resources = new Map<string, IndexedResource>()
+	for (const resource of index.resources) if (!resources.has(resource.id)) resources.set(resource.id, resource)
+	const cache = new Map<string, readonly ContradictionUnit[]>()
+
+	/** 沿依賴圖展開：名詞、定義（算到它的 Rule）、決策表（算到它的 Rule 和 Lifecycle）或其他資源。 */
+	const expand = (id: string, nodes: Set<string>, seen: Set<string>): void => {
+		if (seen.has(id)) return
+		seen.add(id)
+		const definition = world.definition(id)
+		if (definition) {
+			nodes.add(definition.rule)
+			for (const dependency of directDependencies(world, definition)) expand(dependency, nodes, seen)
+			return
+		}
+		const table = world.decisionTable(id)
+		if (table) {
+			nodes.add(table.rule)
+			for (const dependency of tableDependencies(table.table)) expand(dependency, nodes, seen)
+			for (const reference of decisionTableReferences(table.table)) if (reference.kind === 'lifecycle') nodes.add(reference.target)
+			return
+		}
+		if (world.noun(id) || resources.has(id)) nodes.add(id)
+	}
+
+	const ruleNodes = (ruleId: string, nodes: Set<string>, seen: Set<string>): void => {
+		nodes.add(ruleId)
+		for (const definition of world.definitionsOf(ruleId)) expand(definition.id, nodes, seen)
+		const table = world.decisionTableOf(ruleId)
+		if (table) expand(table.id, nodes, seen)
+		for (const property of world.propertiesOf(ruleId)) for (const dependency of propertyDependencies(world, property)) expand(dependency, nodes, seen)
+		for (const anchor of anchors.ofRule(ruleId)) {
+			nodes.add(anchor.lifecycleId)
+			expand(anchor.predicate, nodes, seen)
+			for (const dependency of anchorAssumeDependencies(world, anchor)) expand(dependency, nodes, seen)
+		}
+	}
+
+	const compute = (resource: IndexedResource, rowId: string | undefined, columnId: string | undefined): readonly ContradictionUnit[] => {
+		const nodes = new Set<string>([resource.id])
+		const seen = new Set<string>()
+		let row: ContradictionUnit | undefined
+		if (resource.kind === 'rule') ruleNodes(resource.id, nodes, seen)
+		else if (resource.kind === 'scenario') {
+			const eventPath = eventPathOf(resource.data)
+			if (eventPath) nodes.add(eventPath.lifecycleId)
+			const examples = rowId === undefined ? undefined : examplesOf(resource.data)
+			const stored = examples?.rows.find(item => item.id === rowId)
+			if (examples && stored) {
+				row = { node: resource.id, row: stored.id }
+				const column = columnId === undefined ? undefined : examples.expects.find(item => item.id === columnId)
+				if (column) {
+					// 預期欄：只有這一欄指向的定義或決策表（輸出欄算到持有那個輸出的表）。
+					const target = exampleColumnTarget(column.source)
+					expand(exampleColumnKind(column.source) === 'output' ? worldOutputs(world).get(target)?.table.id ?? target : target, nodes, seen)
+				}
+				else {
+					for (const dependency of exampleRowDependencies(examples, [world], eventPath)) expand(dependency, nodes, seen)
+					for (const entry of invariantRowScope(resource.data, lifecycles, anchors)(stored)) {
+						nodes.add(entry.anchor.rule)
+						nodes.add(entry.anchor.lifecycleId)
+						expand(entry.anchor.predicate, nodes, seen)
+					}
+				}
+				for (const value of Object.values(stored.values)) if (isRecord(value) && typeof value.fixture === 'string' && resources.has(value.fixture)) nodes.add(value.fixture)
+			}
+		}
+		const units: ContradictionUnit[] = [...nodes].sort(compareCodeUnits).map(node => ({ node }))
+		if (row) units.splice(units.findIndex(unit => unit.node === row.node) + 1, 0, row)
+		return units
+	}
+
+	return {
+		of: (node, path) => {
+			const resource = resources.get(node)
+			if (!resource) return undefined
+			const position = resource.kind === 'scenario' ? ROW_ID_POSITION.exec(path) : null
+			const rowId = position?.[1]
+			const columnId = position?.[2]
+			const key = `${node}\u0000${rowId ?? ''}\u0000${columnId ?? ''}`
+			let units = cache.get(key)
+			if (!units) {
+				units = compute(resource, rowId, columnId)
+				cache.set(key, units)
+			}
+			return units
+		},
+	}
+}

@@ -2,6 +2,7 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, isSha256Digest, type Diagnostic } from '../../domain/validation'
 import { resourceJsonBytes } from '../../persistence/file-native'
 import { isVia } from '../change-sets/trailers'
+import { bindUnit, decisionBindingJson, parseDecisionBinding, type DecisionBinding } from './decision-binding'
 import { impactThreadJson, parseImpactThreadData, type ImpactThreadData } from './impact-threads'
 import { REVIEW_MENTION_STORED_MAX, type MentionRecord } from './mentions'
 import { IMPACT_THREAD_KIND, REVIEW_ANCHOR_KINDS, REVIEW_MESSAGE_MAX_LENGTH, REVIEW_THREAD_STATES, type ReviewAnchorKind, type ReviewMessageKind, type ReviewThreadState, type SeenAnchor } from './threads'
@@ -30,7 +31,9 @@ import { IMPACT_THREAD_KIND, REVIEW_ANCHOR_KINDS, REVIEW_MESSAGE_MAX_LENGTH, REV
  *   mention 的順序）；沒有 mention 時不寫這個欄位（同一份內容只有一種寫法）。撤回和歸檔前標記刪除的訊息不寫（D297：只留已刪除、誰刪的
  *   和時間）。收件匣的通知不歸檔，是每個人自己的狀態。
  * - **Decision**（D76、D265）：resolve 時記錄，帶記錄當下看到的版本和錨點的 digest（和交接的 pin 相同，D247），之後的豁免照 digest
- *   判斷是否還有效。
+ *   判斷是否還有效。有種類的 Decision（W-03h2；11 §7.4，D278、D329）另外帶 `kind`、`binds`（綁定的節點或例子列和 digest）和選填的
+ *   `finding`（豁免的那一個矛盾），欄位照 11 §7.4；一般的 Decision 不寫這三個欄位。只有錨定在節點或例子列上的留言串可以有，`binds`
+ *   一定包含留言串的錨點，`finding` 的節點就是錨點的節點。說明被標記刪除（`redacted: true`）時這三個欄位照舊（D298：效力不變）。
  * - **刪除標記**（D75）：指向一則訊息（`{ message: <位置> }`）或 Decision（`{ decision: true }`）；讀取時那則訊息或 Decision 標成已刪除、
  *   不顯示內容。Git 歷史裡的內容照舊在。
  *
@@ -67,6 +70,8 @@ export type ArchivedDecision = Readonly<{
 	recordedAt: string
 	editedAt: string | null
 	redactedAt: string | null
+	/** 種類和綁定（W-03h2，11 §7.4）；一般的 Decision 沒有。 */
+	binding?: DecisionBinding
 }>
 
 export type ArchivedThread = Readonly<{
@@ -197,6 +202,7 @@ export function threadFile(thread: ArchivedThread): ArchiveFile {
 						editedAt: thread.decision.editedAt,
 						recordedAt: thread.decision.recordedAt,
 						seen: seenJson(thread.decision.seen),
+						...(thread.decision.binding ? decisionBindingJson(thread.decision.binding) : {}),
 					},
 			...(thread.impact ? { impact: impactThreadJson(thread.impact) } : {}),
 		}),
@@ -448,7 +454,9 @@ function parseThread(value: unknown, expectedId: string, check: Checker): Archiv
 	let decision: ArchivedDecision | null | undefined = null
 	if (record.decision !== null) {
 		const redacted = isRecord(record.decision) && Object.hasOwn(record.decision, 'redacted')
-		const raw = check.keys(record.decision, '/decision', ['author', 'editedAt', 'recordedAt', 'seen', ...(redacted ? ['redacted', 'redactedAt'] : ['body'])])
+		// 有種類的 Decision（W-03h2）：`kind` 和 `binds` 一起出現，`finding` 只跟著它們。
+		const kinded = isRecord(record.decision) && (Object.hasOwn(record.decision, 'kind') || Object.hasOwn(record.decision, 'binds') || Object.hasOwn(record.decision, 'finding'))
+		const raw = check.keys(record.decision, '/decision', ['author', 'editedAt', 'recordedAt', 'seen', ...(redacted ? ['redacted', 'redactedAt'] : ['body']), ...(kinded ? ['kind', 'binds'] : [])], kinded ? ['finding'] : [])
 		decision = undefined
 		if (raw) {
 			if (state !== undefined && state !== 'resolved') check.issue('/decision', 'is recorded only when a thread is resolved (D76).')
@@ -459,7 +467,17 @@ function parseThread(value: unknown, expectedId: string, check: Checker): Archiv
 			const editedAt = check.nullableInstant(raw.editedAt, '/decision/editedAt')
 			const recordedAt = check.instant(raw.recordedAt, '/decision/recordedAt')
 			const seen = check.seen(raw.seen, '/decision/seen')
-			if (author && body !== undefined && redactedAt !== undefined && editedAt !== undefined && recordedAt && seen !== undefined) decision = { author, body, editedAt, recordedAt, seen, redactedAt }
+			let binding: DecisionBinding | undefined
+			if (kinded) {
+				binding = parseDecisionBinding(raw, '/decision', (path, message) => check.issue(path, message))
+				if (anchorKind !== undefined && anchorKind !== 'node') check.issue('/decision/kind', 'goes only with a thread anchored on a node or on a row of an examples table (11 §7.4).')
+				else if (binding && anchorId !== undefined) {
+					const anchored = anchorRow ?? anchorId
+					if (!binding.binds.some(bind => bind.node === anchorId && bindUnit(bind) === anchored)) check.issue('/decision/binds', 'must bind the anchor of the thread.')
+					if (binding.finding && binding.finding.node !== anchorId) check.issue('/decision/finding/node', 'must be the node the thread is anchored on.')
+				}
+			}
+			if (author && body !== undefined && redactedAt !== undefined && editedAt !== undefined && recordedAt && seen !== undefined && (!kinded || binding)) decision = { author, body, editedAt, recordedAt, seen, redactedAt, ...(binding ? { binding } : {}) }
 		}
 	}
 	// 影響確認串的資料（P1-14）：種類是 `impact` 時必填，其他種類不能有。
