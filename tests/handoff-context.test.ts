@@ -982,6 +982,20 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		const narrow = await context(workspace, ids.f!, { threads: [thread('t2', { node: ids.door! }, decided({ ...onDoor, finding: first.one(ids.door!, 'lifecycle.assertion_failed') }))] })
 		expect(kinds(narrow, 'r1')).toEqual(['scenario'])
 		expect(narrow.decisions.map(decision => [decision.ref, decision.inEffect])).toEqual([['t2', true]])
+		// 帶著 Decision 算的覆蓋照（索引、缺口擋不擋、Decision）記住：同一份索引上，缺口擋不擋各算各的、換一組 Decision 重算，
+		// 再問一次原本那一組，結果和第一次相同（分頁和 `uri` 讀取每次都重組整份交接，共用同一份索引）。
+		const index = await indexOf(engine)
+		const on = (list: readonly HandoffThread[], gapsBlock?: boolean) => buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: MAIN, scope: ids.f!, gitCommit: 'commit-1', revisionOf: fileRevision(workspace.root), threads: async () => list, ...(gapsBlock === undefined ? {} : { gapsBlock }) })
+		const doorOnly = [thread('t2', { node: ids.door! }, decided(onDoor))]
+		const advised = await on(doorOnly)
+		expect(brief(advised.readiness.advisory, name)).toContainEqual(['coverageGap', 'coverage.no_evidence', 'c2', '/'])
+		expect(advised.readiness.blocking).toEqual([])
+		expect(brief((await on(doorOnly, true)).readiness.blocking, name)).toEqual([['coverageGap', 'coverage.no_evidence', 'c2', '/']])
+		const both = await on(threads)
+		expect(both).toEqual(built)
+		expect((await on(threads, true)).readiness.blocking).toEqual([])
+		expect(await on(doorOnly)).toEqual(advised)
+		expect(await on(threads)).toEqual(both)
 
 		// c2 的內容改了：接受的依據失效，缺口回來；門沒有動，它的豁免還在。
 		await updateRule(engine, ids.c2!, data => ({ ...data, statement: [{ text: '權限的判斷要能稽核，紀錄保存一年。' }] }))

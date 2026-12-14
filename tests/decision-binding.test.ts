@@ -95,4 +95,20 @@ describe('the kind and binding of a Decision (W-03h2; 11 §7.4, D278, D329, D357
 		// 查不到那一列、已經是列 ID、不是例子列的位置：不變。
 		for (const path of ['/examples/rows/1/expect/col', '/examples/rows/7', `/examples/rows/${ROW}/expect/col`, '/decisionTable/rules/0', '/examples/rows', '']) expect(stableFindingPath(path, at), path).toBe(path)
 	})
+
+	// Rule 的錨點沒有元素 ID，順序沒有意義（11 §7.3）：位置換成呼叫端給的那筆錨點的識別（`waivers.ts` 給內容的 digest〔判讀〕）。
+	it('rewrites an anchor position to the identity of that anchor, and leaves other positions alone (11 §7.3)', () => {
+		const keys = [digest('a'), undefined]
+		const noRow = () => undefined
+		const anchorAt = (index: number) => keys[index]
+		expect(stableFindingPath('/anchors/0/assume', noRow, anchorAt)).toBe(`/anchors/${digest('a')}/assume`)
+		expect(stableFindingPath('/anchors/0', noRow, anchorAt)).toBe(`/anchors/${digest('a')}`)
+		expect(stableFindingPath('/anchors/0/assume/args/0/noun', noRow, anchorAt)).toBe(`/anchors/${digest('a')}/assume/args/0/noun`)
+		// 查不到那筆錨點、已經換過、沒給錨點的識別、不是錨點的位置：不變。
+		for (const path of ['/anchors/1/assume', '/anchors/9/assume', `/anchors/${digest('a')}/assume`, '/anchors', '/expression/anchors/0', '/examples/rows/0']) expect(stableFindingPath(path, noRow, anchorAt), path).toBe(path)
+		expect(stableFindingPath('/anchors/0/assume', noRow)).toBe('/anchors/0/assume')
+		// 換過的位置存得進去、讀得回來（資料庫的欄位和歸檔共用的形狀）。
+		const waiver: DecisionBinding = { kind: 'waive', binds: [{ node: RULE, digest: digest('b') }], finding: { code: 'anchor.assume_counterexample', node: RULE, path: `/anchors/${digest('a')}/assume` } }
+		expect(decisionBindingOfColumn(JSON.stringify(decisionBindingJson(waiver)))).toEqual(waiver)
+	})
 })

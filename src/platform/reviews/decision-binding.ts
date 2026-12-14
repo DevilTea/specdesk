@@ -12,7 +12,8 @@ import { isRecord, isSha256Digest } from '../../domain/validation'
  *   digest（和留言 `seen.digest` 同一種：`pinDigestOf`，Lifecycle 是行為投影的 digest，D323、D339）。任何一個 digest 改變，這份
  *   Decision 的效力就失效（D329）；Decision 的說明被標記刪除時種類、綁定和效力都不變（D298）。
  * - **`finding`**：豁免的那一個矛盾，診斷碼加位置（`node`、`path`）。位置用 validate 那一層的元素 ID（改 `key` 不變，D353）；例子列的
- *   位置寫列 ID（`/examples/rows/<列 ID>/…`，{@link stableFindingPath}），不寫列在表裡的順序。多個節點時必填；單一節點時選填，
+ *   位置寫列 ID（`/examples/rows/<列 ID>/…`，{@link stableFindingPath}），不寫列在表裡的順序；Rule 的錨點沒有元素 ID、順序又沒有
+ *   意義（11 §7.3），位置寫那筆錨點內容的 digest（`/anchors/sha256:…/…`〔判讀〕）。多個節點時必填；單一節點時選填，
  *   沒寫就涵蓋那個 digest 下的全部已知矛盾；`accept_as_evidence` 沒有 `finding`。
  *
  * 同一份內容只有一種寫法（歸檔的格式要求，`archive-format.ts`）：`binds` 依節點、列排序，不重複。

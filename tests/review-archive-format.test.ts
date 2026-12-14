@@ -220,6 +220,11 @@ describe('review archive files (P1-11)', () => {
 			expect(json.decision).not.toHaveProperty('finding')
 			expect(parsed.ok && parsed.file.kind === 'thread' ? parsed.file.thread : undefined, kind).toEqual(value)
 		}
+		// Rule 的錨點上的矛盾：位置是那筆錨點內容的 digest（錨點沒有元素 ID，〔判讀〕），照樣歸檔、驗得過、讀得回來。
+		const onAnchor = thread({ decision: { ...plain, binding: { kind: 'waive', binds: [{ node: 'lifecycle-1', digest: digest('e') }, { node: 'rule-1', digest: digest('a') }], finding: { code: 'anchor.assume_counterexample', node: 'rule-1', path: `/anchors/${digest('f')}/assume` } } } })
+		const anchored = check(onAnchor)
+		expect(anchored.json.decision.finding).toEqual({ code: 'anchor.assume_counterexample', node: 'rule-1', path: `/anchors/${digest('f')}/assume` })
+		expect(anchored.parsed.ok && anchored.parsed.file.kind === 'thread' ? anchored.parsed.file.thread : undefined).toEqual(onAnchor)
 		// 多節點的豁免：錨定在例子列上，綁定那一列、持有公式的 Rule 和名詞，寫明是哪一個矛盾；`binds` 依節點、列排序。
 		const finding = { code: 'example.mismatch', node: 'scenario-1', path: `/examples/rows/${row}/expect/col` }
 		const multi = thread({ anchorId: 'scenario-1', anchorNodeKind: 'scenario', anchorRow: row, decision: { ...plain, binding: { kind: 'waive', binds: [{ node: 'scenario-1', row, digest: digest('c') }, { node: 'rule-1', digest: digest('a') }, { node: 'noun-1', digest: digest('b') }], finding } } })
