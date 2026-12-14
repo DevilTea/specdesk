@@ -180,6 +180,21 @@ function details(row: TraceabilityRow): readonly Detail[] {
           class="text-muted"
         >{{ t('spec.matrix.workspace', { counted: view.workspace.counted, covered: view.workspace.covered, gaps: view.workspace.gaps }) }}</span>
       </p>
+      <p
+        v-if="view"
+        class="text-sm text-default"
+        data-spec-matrix-normalization
+      >
+        {{ t('spec.matrix.normalization', { counted: view.summary.normalization.counted, structured: view.summary.normalization.structured }) }}
+        <span
+          v-if="view.summary.normalization.notNeeded > 0"
+          class="text-muted"
+        >{{ t('spec.matrix.normalizationNotNeeded', { notNeeded: view.summary.normalization.notNeeded }) }}</span>
+        <span
+          v-if="props.feature"
+          class="text-muted"
+        >{{ t('spec.matrix.normalizationWorkspace', { counted: view.workspace.normalization.counted, structured: view.workspace.normalization.structured }) }}</span>
+      </p>
     </div>
     <p
       v-if="!view && !failed"
@@ -279,6 +294,15 @@ function details(row: TraceabilityRow): readonly Detail[] {
                       translate="no"
                     >{{ item.row.rule.id }}</code>
                   </ULink>
+                  <UBadge
+                    v-if="item.row.normalization.hint"
+                    color="neutral"
+                    variant="subtle"
+                    icon="i-lucide-hash"
+                    class="ms-2"
+                    :label="t('spec.matrix.normalizationHint')"
+                    data-spec-matrix-normalization-hint
+                  />
                   <details
                     v-if="item.details.length || item.row.findings.length"
                     class="text-xs text-muted"

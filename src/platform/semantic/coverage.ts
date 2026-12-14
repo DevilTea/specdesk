@@ -19,6 +19,7 @@ import { lifecycleDigest } from './lifecycle'
 import { assertionKey, checkLifecycle, type LifecycleCheck } from './lifecycle-check'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
+import { normalizationHintMessage, NORMALIZATION_HINT_CODE, ruleNormalization, summarizeNormalization, type NormalizationSummary, type RuleNormalization } from './normalization'
 import { LIFECYCLE_RESOURCE_KIND, ruleParentOf } from './schema'
 
 /**
@@ -198,6 +199,8 @@ export type CoverageRow = Readonly<{
 	marks: readonly CoverageCheckMark[]
 	/** 邊界覆蓋（W-03g1，`boundary-coverage.ts`）：只是資訊，不改變覆蓋算不算通過（D328）。沒有門檻也沒有值域端點時沒有。 */
 	boundaries?: RuleBoundaryCoverage
+	/** 正規化覆蓋率（W-07，D402，`normalization.ts`）：有哪些結構化內文、有沒有標「不需要正規化」、有沒有提示。和上面的測試依據覆蓋是兩件事。 */
+	normalization: RuleNormalization
 }>
 
 /**
@@ -205,6 +208,8 @@ export type CoverageRow = Readonly<{
  * - `anchor.invariant_examples_empty`（未完成）：invariant 錨點連到 Predicate，範圍是空的（11 §6〔推得：D276、D327、D355〕）。位置是錨點。
  * - `example.boundary_uncovered`（資訊，不屬於四種，D328）：沒有例子的門檻或值域端點。位置是 Rule 裡的比較、決策表的儲存格或公式的型別；名詞的值域端點不在 Rule 裡，
  *   位置是空的，`target` 是名詞。每一筆附落在缺的切換點或端點上的建議的例子列（`suggestions`，W-03g2，D347 第 3 點），證明落不上去的列在 `unreachable`。
+ * - `rule.normalization_hint`（資訊，不屬於四種，D402 第 4 點）：statement 有數字，卻沒有決策表、公式或 Predicate（W-07，`normalization.ts`）。位置是 `/statement`。
+ *   只看這條 Rule 自己，放在覆蓋裡是因為它和覆蓋一起顯示（Workbench 的追溯矩陣、交接的 `readiness`，D402 第 5 點）。
  */
 export type CoverageFinding = Readonly<{
 	kind: DiagnosticKind
@@ -237,8 +242,8 @@ export type CoverageGap = Readonly<{
 export type CoverageReport = Readonly<{
 	columns: typeof TRACEABILITY_COLUMNS
 	rows: readonly CoverageRow[]
-	/** `counted` 是算進覆蓋的列（每條實際上沒有軟刪除的 Rule）。 */
-	summary: Readonly<{ counted: number; covered: number; gaps: number }>
+	/** `counted` 是算進覆蓋的列（每條實際上沒有軟刪除的 Rule）；`normalization` 是正規化覆蓋率（W-07，D402）。 */
+	summary: Readonly<{ counted: number; covered: number; gaps: number; normalization: NormalizationSummary }>
 	gaps: readonly CoverageGap[]
 	/** 覆蓋算出來的其他診斷（{@link CoverageFinding}）。 */
 	findings: readonly CoverageFinding[]
@@ -749,6 +754,9 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 			findings.push(boundaryFinding(nodeId, resource.file, missing, world, suggested))
 		}
 
+		const normalization = ruleNormalization(item)
+		if (normalization.hint) findings.push({ kind: 'information', code: NORMALIZATION_HINT_CODE, nodeId, nodeKind: 'rule', file: resource.file, path: '/statement', message: normalizationHintMessage(nodeId) })
+
 		const digest = options.nodeDigest?.(nodeId)
 		for (const decision of decisions(nodeId)) {
 			if (decision.kind === 'accept_as_evidence' && digest !== undefined && decision.digest === digest)
@@ -766,6 +774,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 			lifecycle,
 			marks,
 			...(boundaries ? { boundaries } : {}),
+			normalization,
 		})
 	}
 	const blocking = options.gapsBlock === true
@@ -781,7 +790,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 	return {
 		columns: TRACEABILITY_COLUMNS,
 		rows,
-		summary: { counted: rows.length, covered: rows.filter(row => row.status === 'covered').length, gaps: gaps.length },
+		summary: { counted: rows.length, covered: rows.filter(row => row.status === 'covered').length, gaps: gaps.length, normalization: summarizeNormalization(rows.map(row => row.normalization)) },
 		gaps,
 		findings,
 	}

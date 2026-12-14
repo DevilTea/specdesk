@@ -778,6 +778,9 @@
       "branch_not_sampled": "抽樣沒有走到公式或 Predicate 裡的一個 if 分支，也沒有證明它走不到。",
       "sampling_incomplete": "公式或 Predicate 的抽樣沒有做完。"
     },
+    "rule": {
+      "normalization_hint": "這條規則的敘述有數字，卻沒有決策表、公式或 Predicate，沒有東西檢查這個數字。可以把它寫成結構化內文；寫不成時標成不需要正規化。這只是資訊。"
+    },
     "property": {
       "counterexample": "有一組合法的輸入讓撰寫的性質不成立。",
       "vacuous": "性質的假設永遠不成立，所以這個性質什麼都沒檢查到。",
@@ -1913,6 +1916,10 @@
       "details": "檢查的細節",
       "assumption": "假設：",
       "boundaries": "邊界：切換點涵蓋 {thresholds}，值域端點涵蓋 {ends}",
+      "normalization": "正規化：{counted} 條規則裡 {structured} 條有結構化內文",
+      "normalizationNotNeeded": "（{notNeeded} 條標了不需要正規化）",
+      "normalizationWorkspace": "整個 Workspace：{counted} 條裡 {structured} 條",
+      "normalizationHint": "數字沒有檢查",
       "more": "載入更多",
       "shown": "已顯示 {shown} 列，共 {total} 列。"
     },

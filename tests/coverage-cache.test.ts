@@ -55,7 +55,7 @@ describe('coverage caching (P1-15 review)', () => {
 	it('reuses the decision table checks and Lifecycle results of an index on the next call', async () => {
 		const index = indexOf()
 		const first = await computeCoverage(index)
-		expect(first.summary).toEqual({ counted: LIFECYCLES + 1, covered: LIFECYCLES + 1, gaps: 0 })
+		expect(first.summary).toEqual({ counted: LIFECYCLES + 1, covered: LIFECYCLES + 1, gaps: 0, normalization: { counted: LIFECYCLES + 1, structured: LIFECYCLES + 1, notNeeded: 0, hints: LIFECYCLES } })
 		const lifecycleChecks = vi.mocked(checkLifecycle).mock.calls.length
 		expect(lifecycleChecks).toBeGreaterThanOrEqual(LIFECYCLES)
 		expect(vi.mocked(checkDecisionTable).mock.calls.length).toBe(1)

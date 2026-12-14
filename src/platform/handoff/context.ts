@@ -4,6 +4,7 @@ import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { pinDigestOf, type ImpactPolicy } from '../impact/semantic-diff'
 import { computeCoverage, type CoverageDecision, type CoverageEvidence, type CoverageRowStatus } from '../semantic/coverage'
+import { summarizeNormalization, type NormalizationSummary } from '../semantic/normalization'
 import { FragmentDisplay } from '../semantic/fragment-display'
 import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableFinding } from '../semantic/decision-table-check'
 import type { StoredDecisionTable } from '../semantic/decision-table'
@@ -183,6 +184,8 @@ export type HandoffContext = Readonly<{
 	definitions: readonly (HandoffDefinition & Readonly<{ content?: HandoffItemContent }>)[]
 	/** 整份交接的假設說明（18 §2.1）。 */
 	assumptions: readonly string[]
+	/** 範圍內的 Rule（`items` 裡的 Rule）的正規化覆蓋率（W-07，D402 第 5 點：交接只放一行比例）。 */
+	normalization: NormalizationSummary
 	decisions: readonly HandoffDecision[]
 	readiness: HandoffReadiness
 	unresolved: HandoffUnresolved
@@ -420,6 +423,7 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 		nouns: Object.freeze(handoffNouns(index, expansion, display, uriOf)),
 		definitions: Object.freeze(handoffDefinitions(index, expansion, uriOf)),
 		assumptions: HANDOFF_ANALYSIS_ASSUMPTIONS,
+		normalization: Object.freeze(summarizeNormalization(expansion.nodes.flatMap(node => node.kind === 'rule' && rows.has(node.id) ? [rows.get(node.id)!.normalization] : []))),
 		decisions,
 		readiness,
 		unresolved,

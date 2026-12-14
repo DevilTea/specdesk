@@ -8,6 +8,7 @@ import { FragmentDisplay } from './fragment-display'
 import { indexSemanticSource } from './index-contributors'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { decorateLifecycleRefs } from './lifecycle-refs'
+import { summarizeNormalization, type RuleNormalization } from './normalization'
 import { SemanticReadError } from './reads'
 import { compareRules } from './rule-rank'
 import { LIFECYCLE_RESOURCE_KIND } from './schema'
@@ -55,7 +56,9 @@ export type TraceabilityRow = Readonly<{
 	marks: readonly CoverageCheckMark[]
 	/** 邊界覆蓋（W-03g1）：只是資訊，不改變這一列算不算有依據（D328）。 */
 	boundaries?: RuleBoundaryCoverage
-	/** 覆蓋算出來、落在這條 Rule 上的其他診斷（沒涵蓋的邊界和建議的例子列、範圍是空的 invariant 錨點）。 */
+	/** 正規化覆蓋率（W-07，D402）：有哪些結構化內文、有沒有標「不需要正規化」、有沒有提示。 */
+	normalization: RuleNormalization
+	/** 覆蓋算出來、落在這條 Rule 上的其他診斷（沒涵蓋的邊界和建議的例子列、範圍是空的 invariant 錨點、正規化的提示）。 */
 	findings: readonly CoverageFinding[]
 }>
 
@@ -149,13 +152,14 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 			}),
 			marks: row.marks,
 			...(row.boundaries ? { boundaries: row.boundaries } : {}),
+			normalization: row.normalization,
 			findings: findings.get(row.nodeId) ?? [],
 		})
 	}
 	return {
 		columns: TRACEABILITY_COLUMNS,
 		features: listed.sort((a, b) => compare(a.id, b.id)),
-		summary: { counted: filtered.length, covered: filtered.filter(row => row.status === 'covered').length, gaps: filtered.filter(row => row.status === 'gap').length },
+		summary: { counted: filtered.length, covered: filtered.filter(row => row.status === 'covered').length, gaps: filtered.filter(row => row.status === 'gap').length, normalization: summarizeNormalization(filtered.map(row => row.normalization)) },
 		workspace: report.summary,
 		rows,
 		total: filtered.length,

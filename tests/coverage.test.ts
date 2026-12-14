@@ -194,7 +194,7 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 		for (const evidence of several.evidence) expect(evidence.claim.length).toBeGreaterThan(0)
 
 		expect(report.columns).toEqual(['scenario', 'lifecycle'])
-		expect(report.summary).toEqual({ counted: 16, covered: 8, gaps: 8 })
+		expect(report.summary).toEqual({ counted: 16, covered: 8, gaps: 8, normalization: { counted: 16, structured: 13, notNeeded: 0, hints: 0 } })
 	})
 
 	it('reports a condition Rule without other evidence as a coverage gap, even when its event is on a derived path (acceptance 4)', async () => {
