@@ -9,7 +9,7 @@ import { compiledName, idOf, literalFor, storedValue } from './decision-table-co
 import { replaySnapshot, replayVisitedStates, eventPathOf, type EventPath } from './event-path'
 import { examplesOf, type ExampleRowSource, type StoredExampleColumn, type StoredExamples, type StoredExpectSource, type StoredInputSource } from './examples'
 import { exampleColumnInfo, storedToSchemaValue, worldOutputs, type ExampleColumnInfo, type ExampleLifecycleLookup } from './examples-columns'
-import { closureOf, prepareEvaluation, type CompileLimits, type EvaluationValue, type PreparedEvaluation } from './expression-compile'
+import { closureOf, prepareEvaluation, type CompiledReplacement, type CompileLimits, type EvaluationValue, type PreparedEvaluation } from './expression-compile'
 import type { ExpressionWorld, WorldDecisionTable } from './expression-world'
 import type { InvariantAnchor, InvariantAnchorIndex } from './invariant-anchors'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
@@ -94,6 +94,10 @@ export type ExampleRowFacts = Readonly<{
 	tables: ReadonlyMap<string, ReadonlyMap<string, unknown>>
 	nouns: ReadonlyMap<string, unknown>
 	formulas: ReadonlyMap<string, string | boolean>
+	/** 預期欄和算出的值一致的公式、Predicate（規格 mutation 的測試向量用，`spec-mutation.ts`）。 */
+	expected: readonly string[]
+	/** 預期欄和決策一致的輸出：那張表 match 的輸入和那個輸出（`bedrock/decision` 的寫法，規格 mutation 的測試向量用）。 */
+	decided: readonly Readonly<{ table: string; inputs: Readonly<Record<string, unknown>>; outputs: Readonly<Record<string, unknown>> }>[]
 }>
 
 /**
@@ -128,6 +132,8 @@ export type ExamplesContext = Readonly<{
 	invariants?: InvariantAnchorIndex
 	/** 收集每一列算到的比較和值（{@link ExampleRowFacts}，覆蓋的邊界覆蓋用）。 */
 	collectFacts?: boolean
+	/** 編譯公式和 Predicate 時換掉的定義（規格 mutation 重新檢查例子列時用，`spec-mutation.ts`）。 */
+	replace?: CompiledReplacement
 }>
 
 /** 一次 validate 的求值預算（單位是一次求值或一次 match；數值是實作細節）。 */
@@ -336,7 +342,7 @@ type ColumnEntry = Readonly<{ column: StoredExampleColumn; info: ExampleColumnIn
 
 /** 一張決策表對一列的結果。 */
 type TableOutcome =
-	| Readonly<{ status: 'decided'; outputs: ReadonlyMap<string, StoredValue> }>
+	| Readonly<{ status: 'decided'; outputs: ReadonlyMap<string, StoredValue>; raw?: Readonly<{ inputs: Readonly<Record<string, unknown>>; outputs: Readonly<Record<string, unknown>> }> }>
 	| Readonly<{ status: 'gap' }>
 	| Readonly<{ status: 'contradiction' }>
 	| Readonly<{ status: 'infeasible'; combinations: readonly string[] }>
@@ -425,7 +431,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 	const prepared = new Map<string, PreparedEvaluation>()
 	const preparedOf = (id: string) => {
 		let found = prepared.get(id)
-		if (!found) prepared.set(id, found = prepareEvaluation(world, [id], { ...(context.limits ? { limits: context.limits } : {}), ...(collect ? { comparisons: true } : {}) }))
+		if (!found) prepared.set(id, found = prepareEvaluation(world, [id], { ...(context.limits ? { limits: context.limits } : {}), ...(collect ? { comparisons: true } : {}), ...(context.replace ? { replace: context.replace } : {}) }))
 		return found
 	}
 	const budget = context.budget ?? { remaining: Number.POSITIVE_INFINITY }
@@ -522,6 +528,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const values = new Map<string, DefinitionResult>()
 		const comparisons: { definition: string; path: string; item?: number; left: string | boolean; right: string | boolean }[] = []
 		const tableValues = new Map<string, ReadonlyMap<string, unknown>>()
+		const expectedDefinitions: string[] = []
+		const decidedOutputs: { table: string; inputs: Readonly<Record<string, unknown>>; outputs: Readonly<Record<string, unknown>> }[] = []
 		const evaluate = (id: string): DefinitionResult => {
 			const hit = values.get(id)
 			if (hit) return hit
@@ -606,7 +614,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				return { status: 'failed', reason: `the decision table ${table.key} refuses the values (${matched.diagnostics.map(item => compiledNamesToIds(item.message)).join('; ')})` }
 			}
 			if (matched.status !== 'decided') return { status: matched.status }
-			return { status: 'decided', outputs: new Map(Object.entries(matched.outputs).map(([name, literal]) => [idOf(name), storedValue(literal as Readonly<{ type: string; value: string | boolean }>)])) }
+			return { status: 'decided', outputs: new Map(Object.entries(matched.outputs).map(([name, literal]) => [idOf(name), storedValue(literal as Readonly<{ type: string; value: string | boolean }>)])), ...(collect ? { raw: { inputs: literals, outputs: matched.outputs as Readonly<Record<string, unknown>> } } : {}) }
 		}
 		/** 決策表沒有決定時的回報（預期欄和路徑上的 guard 共用）。 */
 		const undecided = (outcome: Exclude<TableOutcome, { status: 'decided' }>, table: WorldDecisionTable, path: string, what: string, extra: Partial<ExampleFindingDetail>) => {
@@ -674,6 +682,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				if (actual !== undefined) shown.actual = typeof actual === 'string' && isUuidV7(actual) ? label(world, actual) : actual
 				if (actual === undefined || !sameStored(expected, actual))
 					report('knownContradiction', 'example.mismatch', at, `${entry.info.display}: the row expects ${label(world, expected)}, the decision table decides ${label(world, actual)}.`, extra)
+				else if (outcome.raw && Object.hasOwn(outcome.raw.outputs, compiledName(output.id)))
+					decidedOutputs.push({ table: output.table.id, inputs: outcome.raw.inputs, outputs: { [compiledName(output.id)]: outcome.raw.outputs[compiledName(output.id)] } })
 				continue
 			}
 			const layer: ExampleFindingLayer = kind === 'predicate' ? 'predicate' : 'formula'
@@ -698,6 +708,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			shown.actual = value.value
 			if (!sameComputed(world, expected, value))
 				report('knownContradiction', 'example.mismatch', at, `${entry.info.display}: the row expects ${label(world, expected)}, the ${kind} computes ${String(value.value)}.`, extra)
+			else expectedDefinitions.push(entry.info.target)
 		}
 		// 6. 給齊了輸入的其他決策表（D380）：這一列寫出這個組合就是主張它會發生，落在宣告的不可能的組合裡是已知矛盾（D379）。表有 `eventPath` 那份
 		// Lifecycle 的欄時，路徑經過的每個快照都算（列的值在整條事件序列上視為不變，比照 D355）；沒給齊輸入的表不報。
@@ -750,7 +761,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		if (collect) {
 			const formulas = new Map<string, string | boolean>()
 			for (const [id, result] of values) if (result.value?.status === 'value' && world.definition(id)?.kind === 'formula') formulas.set(id, result.value.value)
-			rowFacts.push({ row: row.id, comparisons, tables: tableValues, nouns: inputs, formulas })
+			rowFacts.push({ row: row.id, comparisons, tables: tableValues, nouns: inputs, formulas, expected: expectedDefinitions, decided: decidedOutputs })
 		}
 		finish()
 	}

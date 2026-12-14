@@ -77,7 +77,14 @@ function numeric(type: StoredScalarType | undefined): StoredNumericType | undefi
 function valueInputs(world: ExpressionWorld, ruleId: string, source: Readonly<{ noun: string }> | Readonly<{ formula: string }>, type: StoredNumericType, value: string, along: readonly Source[]): Readonly<{ inputs?: SuggestedExampleRow['values']; unreachable: boolean; cost: number }> {
 	const literal = { literal: { type: type.type, value, ...(type.type === 'money' ? { currency: type.currency } : {}), ...(type.unit === undefined ? {} : { unit: type.unit }) } }
 	const hit = { op: 'eq', args: [source, literal] }
-	const target = along.length === 0 ? hit : { op: 'all', args: [hit, ...along.map(evaluates)] }
+	return conditionInputs(world, ruleId, along.length === 0 ? hit : { op: 'all', args: [hit, ...along.map(evaluates)] })
+}
+
+/**
+ * 讓一個條件（存放格式的 Predicate 運算式，引用寫 ID）成立的輸入：找到的、證明沒有的，或都不是（編譯不過也是都不是）。`cost` 是用掉的抽樣預算。規格 mutation 的
+ * 決策表見證也用它換成名詞的值（`spec-mutation.ts`）。
+ */
+export function conditionInputs(world: ExpressionWorld, ruleId: string, target: unknown): Readonly<{ inputs?: SuggestedExampleRow['values']; unreachable: boolean; cost: number }> {
 	const closure = closureOf(world, [], storedPredicateReferences(target, '', ruleId))
 	if (closure.problems.length > 0) return { unreachable: false, cost: 0 }
 	const compiled = compileDefinitions(world, closure, undefined, { predicates: { [TARGET_NAME]: target } })

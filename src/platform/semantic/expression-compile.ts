@@ -154,10 +154,17 @@ export type CompiledExpressions = Readonly<{
 export type Located = Readonly<{ kind: 'noun' | 'rule'; id: string; pointer: string; definition?: string }>
 
 /**
+ * 編譯時換掉的公式和 Predicate（規格 mutation，`spec-mutation.ts`）：以編譯後的名稱為 key，值是 bedrock 的寫法（mutant 改過的那一個定義）。閉包裡沒有的名稱
+ * 不管。
+ */
+export type CompiledReplacement = Readonly<{ formulas?: Readonly<Record<string, ExpressionFormula>>; predicates?: Readonly<Record<string, ExpressionPredicateDefinition>> }>
+
+/**
  * 編譯一組定義（閉包裡的全部定義和名詞都要解析得到；解析不到的引用照原樣交給 bedrock，由它報）。`extra.predicates` 是不存在 Rule 的 `expression` 裡的
  * Predicate 運算式（存放的形式），以呼叫端給的名稱加進編譯後的定義（invariant 錨點的 `assume`，W-03g2）；名稱不能是 ID 衍生的名稱，`locate` 對它回 undefined。
+ * `extra.replace` 把閉包裡的公式、Predicate 換成給的 bedrock 寫法（{@link CompiledReplacement}）。
  */
-export function compileDefinitions(world: ExpressionWorld, closure: Closure, limits?: CompileLimits, extra: Readonly<{ predicates?: Readonly<Record<string, unknown>> }> = {}): CompiledExpressions {
+export function compileDefinitions(world: ExpressionWorld, closure: Closure, limits?: CompileLimits, extra: Readonly<{ predicates?: Readonly<Record<string, unknown>>; replace?: CompiledReplacement }> = {}): CompiledExpressions {
 	const nouns: Record<string, ExpressionNoun> = {}
 	for (const id of [...closure.nouns].sort()) {
 		const noun = world.noun(id)
@@ -178,6 +185,8 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 		else predicates[lifecycleCompiledName(id)] = { predicate: walkPredicate(definition.element.predicate?.predicate, '', context) as ExpressionPredicateDefinition['predicate'] }
 	}
 	for (const [name, predicate] of Object.entries(extra.predicates ?? {})) predicates[name] = { predicate: walkPredicate(predicate, '', { definition: name, references: [] }) as ExpressionPredicateDefinition['predicate'] }
+	for (const [name, formula] of Object.entries(extra.replace?.formulas ?? {})) if (Object.hasOwn(formulas, name)) formulas[name] = formula
+	for (const [name, predicate] of Object.entries(extra.replace?.predicates ?? {})) if (Object.hasOwn(predicates, name)) predicates[name] = predicate
 	// 性質（W-03g2，D361）：名稱也用 ID 衍生的名稱，所以改 `key` 不改變編譯結果（D337）。
 	const properties: Record<string, ExpressionProperty> = {}
 	for (const id of [...closure.properties].sort()) properties[lifecycleCompiledName(id)] = walkProperty(world.property(id)!.element.property, '', { definition: id, references: [] }) as ExpressionProperty
@@ -390,10 +399,10 @@ export type PreparedEvaluation =
 	| Readonly<{ ok: true; nouns: ReadonlySet<string>; evaluate: (inputs: Readonly<Record<string, unknown>>) => EvaluationOutcome }>
 	| Readonly<{ ok: false; diagnostics: readonly Diagnostic[] }>
 
-export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[], options: Readonly<{ comparisons?: boolean; limits?: CompileLimits }> = {}): PreparedEvaluation {
+export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[], options: Readonly<{ comparisons?: boolean; limits?: CompileLimits; replace?: CompiledReplacement }> = {}): PreparedEvaluation {
 	const closure = closureOf(world, ids)
 	if (closure.problems.length > 0) return { ok: false, diagnostics: closure.problems.map(problem => ({ code: 'expression.reference_unresolved', path: problem.reference.path, message: `The ${problem.reference.kind} reference ${problem.reference.target} in ${problem.reference.definition} does not resolve (${problem.reason}); fix it before evaluating.` })) }
-	const compiled = compileDefinitions(world, closure, options.limits)
+	const compiled = compileDefinitions(world, closure, options.limits, options.replace ? { replace: options.replace } : {})
 	if (!compiled.result.valid) return { ok: false, diagnostics: compiled.result.diagnostics.map(diagnostic => ({ code: `expression.${diagnostic.code.toLowerCase()}`, path: compiled.locate(diagnostic.path)?.pointer ?? '', message: compiledNamesToIds(diagnostic.message) })) }
 	const data = compiled.result.data
 	const formulas = ids.filter(id => world.definition(id)?.kind === 'formula').map(lifecycleCompiledName)
@@ -440,6 +449,16 @@ function failedValue(diagnostic: ExpressionDiagnostic): Extract<EvaluationValue,
 	const [section, name] = diagnostic.path
 	const definition = (section === 'formulas' || section === 'predicates') && typeof name === 'string' ? lifecycleElementIdOfName(name) : undefined
 	return { status: 'failed', code: diagnostic.code, message: compiledNamesToIds(diagnostic.message), ...(definition === undefined ? {} : { definition }) }
+}
+
+/** 一組名詞的值（以名詞 ID 為 key，照名詞的 JSON Schema 寫）換成編譯後的輸入：只留 `nouns` 裡有型別的名詞。 */
+export function compiledInputs(world: ExpressionWorld, nouns: ReadonlySet<string>, values: ReadonlyMap<string, unknown>): Record<string, unknown> {
+	const inputs: Record<string, unknown> = {}
+	for (const [nounId, value] of values) {
+		const type = world.noun(nounId)?.type
+		if (type && nouns.has(nounId) && value !== undefined) inputs[lifecycleCompiledName(nounId)] = inputValue(type, value)
+	}
+	return inputs
 }
 
 /** 輸入的值換成編譯後的寫法：list 的欄位 `key` 換成欄位 ID 衍生的名稱，enum 的傳輸值換成 enum 值 ID 衍生的名稱；其他照原樣交給 bedrock 檢查。 */

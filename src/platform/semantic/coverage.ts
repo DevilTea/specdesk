@@ -653,6 +653,14 @@ function indexCacheOf(index: DerivedIndex): IndexCache {
 	return found
 }
 
+/**
+ * 整個 Workspace 的例子表的分析（以 Scenario ID 為 key；每份索引算一次，和覆蓋共用同一份、同一份求值預算）。規格 mutation 用它找算到一條 Rule 的列
+ * （`spec-mutation.ts`）。
+ */
+export async function workspaceExampleAnalyses(index: DerivedIndex): Promise<ReadonlyMap<string, ExamplesAnalysis>> {
+	return (await (indexCacheOf(index).examples.found ??= workspaceExamples(index))).scenarios
+}
+
 /** 計算整份衍生索引的測試依據覆蓋和追溯矩陣（見檔頭）。 */
 export async function computeCoverage(index: DerivedIndex, options: CoverageOptions = {}): Promise<CoverageReport> {
 	const decisions = options.decisions ?? NO_COVERAGE_DECISIONS
