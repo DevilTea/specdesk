@@ -2,18 +2,19 @@ import type { ResourceRevision } from '../../application/dto/revisions'
 import { canonicalJsonStringify } from '../../domain/canonical-json'
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
-import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
+import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { BatchOperation, FileNativePersistence, StoredResource } from '../../persistence/file-native'
 import { isAnchorPredicateName, resolveAnchorPredicateName } from './anchor-predicate-key-view'
+import { ANCHOR_ASSUME_INVALID } from './anchors'
 import { SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableElements, decisionTableWhySlots, mapDecisionTableWhy } from './decision-table'
 import { convertDecisionTables, type DecisionTableConversion, type LifecycleModelLookup } from './decision-table-key-view'
 import { EXAMPLES_FIELD, examplesElements } from './examples'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { convertExamples, resolveStepValues, type ExamplesConversion } from './examples-key-view'
-import { inlineEnumValues, ruleDefinitions } from './expression-format'
-import { convertExpressions, type TakenIds } from './expression-key-view'
+import { inlineEnumValues, normalizeExpressionLiterals, ruleDefinitions, storedPredicateIssues } from './expression-format'
+import { convertAnchorAssume, convertExpressions, type TakenIds } from './expression-key-view'
 import { ExpressionWorld, type WorldResource } from './expression-world'
 import { lookalikeMessage, markerCount, parseFragmentString } from './fragments'
 import { checkLifecycle } from './lifecycle-check'
@@ -559,6 +560,11 @@ class Batch {
 	 */
 	private readonly pendingAnchorPredicates = new Map<string, readonly Readonly<{ placeholder: string; name: string; path: string }>[]>()
 	/**
+	 * 這一批 Rule 的錨點的 `assume`（W-03g2，D368；key 檢視，`convertAnchorAssume`）：先換成只引用一個暫時 ID 的 Predicate，讓內容檢查照常做（`assume` 能不能
+	 * 寫在這筆錨點上照常檢查），整批套用之後才換成存放的形式、檢查形狀（{@link resolveAnchorAssumes}）。以 Rule 的 ID 為 key，每次改寫 Rule 時重記。
+	 */
+	private readonly pendingAnchorAssumes = new Map<string, readonly Readonly<{ placeholder: string; input: unknown; path: string }>[]>()
+	/**
 	 * 這一批 Scenario 的 `examples`（key 檢視）和步驟（值的佔位可能寫名稱），整批套用之後才換成存放的形式（{@link resolveExpressions}，W-03f）。
 	 * `steps` 是這個操作寫的三段步驟（代號已經換好）。
 	 */
@@ -930,6 +936,7 @@ class Batch {
 			this.pendingExpressions.delete(id)
 			this.pendingTables.delete(id)
 			this.pendingAnchorPredicates.delete(id)
+			this.pendingAnchorAssumes.delete(id)
 			return input
 		}
 		const { expression, decisionTable, ...rest } = this.anchorPredicateNames(index, id, input)
@@ -942,19 +949,32 @@ class Batch {
 	}
 
 	/**
-	 * 錨點用名稱寫的 `predicate`（W-03g1）換成暫時的 ID，記下來等整批套用之後解析（{@link resolveAnchorPredicates}）。沒有名稱時原樣回傳。
+	 * 錨點用名稱寫的 `predicate`（W-03g1）換成暫時的 ID，記下來等整批套用之後解析（{@link resolveAnchorPredicates}）；錨點的 `assume`（W-03g2）換成只引用
+	 * 一個暫時 ID 的 Predicate，等整批套用之後換成存放的形式（{@link resolveAnchorAssumes}）。兩者都沒有時原樣回傳。
 	 */
 	private anchorPredicateNames(index: number, id: string, input: Data): Data {
 		this.pendingAnchorPredicates.delete(id)
-		if (!Array.isArray(input.anchors) || !input.anchors.some(anchor => isRecord(anchor) && isAnchorPredicateName(anchor.predicate))) return input
+		this.pendingAnchorAssumes.delete(id)
+		if (!Array.isArray(input.anchors) || !input.anchors.some(anchor => isRecord(anchor) && (isAnchorPredicateName(anchor.predicate) || isRecord(anchor.assume)))) return input
 		const pending: { placeholder: string; name: string; path: string }[] = []
+		const assumes: { placeholder: string; input: unknown; path: string }[] = []
 		const anchors = input.anchors.map((anchor, position) => {
-			if (!isRecord(anchor) || !isAnchorPredicateName(anchor.predicate)) return anchor
-			const placeholder = this.generateId()
-			pending.push({ placeholder, name: anchor.predicate, path: `/operations/${index}/data/anchors/${position}/predicate` })
-			return { ...anchor, predicate: placeholder }
+			if (!isRecord(anchor)) return anchor
+			let interim = anchor
+			if (isAnchorPredicateName(anchor.predicate)) {
+				const placeholder = this.generateId()
+				pending.push({ placeholder, name: anchor.predicate, path: `/operations/${index}/data/anchors/${position}/predicate` })
+				interim = { ...interim, predicate: placeholder }
+			}
+			if (isRecord(anchor.assume)) {
+				const placeholder = this.generateId()
+				assumes.push({ placeholder, input: anchor.assume, path: `/operations/${index}/data/anchors/${position}/assume` })
+				interim = { ...interim, assume: { predicate: placeholder } }
+			}
+			return interim
 		})
-		this.pendingAnchorPredicates.set(id, pending)
+		if (pending.length > 0) this.pendingAnchorPredicates.set(id, pending)
+		if (assumes.length > 0) this.pendingAnchorAssumes.set(id, assumes)
 		return { ...input, anchors }
 	}
 
@@ -978,6 +998,32 @@ class Batch {
 			working.data = { ...working.data, anchors: working.data.anchors.map(anchor => isRecord(anchor) && typeof anchor.predicate === 'string' && ids.has(anchor.predicate) ? { ...anchor, predicate: ids.get(anchor.predicate)! } : anchor) }
 		}
 		if (issues.length > 0) throw invalidNode('An invariant anchor names a Predicate that does not resolve; nothing was written.', issues)
+	}
+
+	/**
+	 * 這一批錨點的 `assume` 在整批套用之後的 Workspace 上換成存放的形式（W-03g2，D368）：名稱換成 ID（`convertAnchorAssume`）、檢查是不是一段合法的
+	 * Predicate、數值字面值轉成正規形式（D369）。換不到或不合法時整批拒絕，位置是請求裡的位置。
+	 */
+	private async resolveAnchorAssumes(): Promise<void> {
+		if (this.pendingAnchorAssumes.size === 0) return
+		const world = new ExpressionWorld(await this.worldResources())
+		const issues: Diagnostic[] = []
+		for (const [rule, entries] of this.pendingAnchorAssumes) {
+			const working = this.resources.get(rule)
+			if (!working || !Array.isArray(working.data.anchors)) continue
+			const converted = new Map<string, JsonValue>()
+			for (const entry of entries) {
+				const result = convertAnchorAssume(entry.input, rule, world, entry.path)
+				const found = result.issues.length > 0 ? result.issues : storedPredicateIssues(result.assume, entry.path, ANCHOR_ASSUME_INVALID)
+				issues.push(...found)
+				if (found.length === 0) converted.set(entry.placeholder, normalizeExpressionLiterals(result.assume) as JsonValue)
+			}
+			working.data = { ...working.data, anchors: working.data.anchors.map((anchor) => {
+				const placeholder = isRecord(anchor) && isRecord(anchor.assume) && typeof anchor.assume.predicate === 'string' ? anchor.assume.predicate : undefined
+				return placeholder !== undefined && converted.has(placeholder) ? { ...(anchor as JsonObject), assume: converted.get(placeholder)! } : anchor
+			}) }
+		}
+		if (issues.length > 0) throw invalidNode('The assume of an invariant anchor cannot be written as given; nothing was written.', issues)
 	}
 
 	/**
@@ -1017,6 +1063,7 @@ class Batch {
 	async resolveExpressions(): Promise<void> {
 		await this.resolveRuleContent()
 		await this.resolveAnchorPredicates()
+		await this.resolveAnchorAssumes()
 		await this.resolveExamples()
 		this.checkBatchElementIds()
 	}

@@ -4,7 +4,7 @@ function assert(condition, message) {
 	if (!condition)
 		throw new Error(message)
 }
-const expected = ['DEFAULT_EXPRESSION_LIMITS', 'DEFAULT_EXPRESSION_MUTANT_LIMIT', 'DEFAULT_EXPRESSION_PROOF_LIMITS', 'DEFAULT_EXPRESSION_SAMPLING', 'EXPRESSION_FORMAT_VERSION', 'analyzeExpressionBranches', 'analyzeExpressionMonotonicity', 'analyzeExpressionRanges', 'assessExpressionMutants', 'canonicalExpressionDecimal', 'checkExpression', 'checkExpressionShape', 'defineExpression', 'evaluateExpression', 'evaluateExpressionProperty', 'expressionValueSchema', 'formatExpressionUnit', 'generateExpressionMutants', 'getExpressionComparisons', 'getExpressionDependencies', 'normalizeExpressionUnit', 'proveExpression', 'sampleExpression']
+const expected = ['DEFAULT_EXPRESSION_LIMITS', 'DEFAULT_EXPRESSION_MUTANT_LIMIT', 'DEFAULT_EXPRESSION_PROOF_LIMITS', 'DEFAULT_EXPRESSION_SAMPLING', 'EXPRESSION_FORMAT_VERSION', 'analyzeExpressionBranches', 'analyzeExpressionMonotonicity', 'analyzeExpressionRanges', 'assessExpressionMutants', 'canonicalExpressionDecimal', 'checkExpression', 'checkExpressionShape', 'defineExpression', 'evaluateExpression', 'evaluateExpressionProperty', 'expressionValueSchema', 'findExpressionBoundaryInputs', 'formatExpressionUnit', 'generateExpressionMutants', 'getExpressionComparisons', 'getExpressionDependencies', 'normalizeExpressionUnit', 'proveExpression', 'sampleExpression']
 assert(JSON.stringify(Object.keys(api)
 	.sort()) === JSON.stringify(expected), `Unexpected public exports: ${Object.keys(api)}`)
 const money = value => ({ literal: { type: 'money', currency: 'TWD', value } })
@@ -82,6 +82,9 @@ assert(schema.valid && schema.schema['x-bedrock-unit'] === '1/kg' && new RegExp(
 	.test('-1'), 'Schema failed')
 const compared = api.evaluateExpression(checked.data, { items: [{ unitPrice: '999', quantity: '1' }], coupon: '0' }, { comparisons: true })
 assert(api.getExpressionComparisons(checked.data).length === 2 && compared.comparisons.length === 2, 'Comparisons failed')
+const boundary = api.findExpressionBoundaryInputs(checked.data, api.getExpressionComparisons(checked.data)
+	.map(site => ({ path: site.path, step: 0 })))
+assert(boundary.success && boundary.points.length === 2 && boundary.points.every(point => point.status === 'found' && Array.isArray(point.inputs.items)), 'Boundary inputs failed')
 if (typeof document === 'undefined')
 	// eslint-disable-next-line no-console -- stdout sentinel for the packed Node consumer.
 	console.log('BEDROCK_EXPRESSION_CONSUMER_PASS')

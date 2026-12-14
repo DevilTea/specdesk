@@ -1,0 +1,251 @@
+import { rm } from 'node:fs/promises'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import type { JsonObject } from '../src/domain/validation'
+import type { FileNativePersistence } from '../src/persistence'
+import { clearFocusedCache } from '../src/platform/derived-index/focused'
+import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { blocksMerge } from '../src/platform/derived-index/validate'
+import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { clearCoverageCaches, computeCoverage, INVARIANT_EXAMPLES_ASSUMPTIONS, INVARIANT_SAMPLED_ASSUMPTION, type CoverageRow } from '../src/platform/semantic/coverage'
+import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
+import { clearEventPathReplayCache } from '../src/platform/semantic/event-path'
+import { anchorSamplingFindings, sampleAnchor } from '../src/platform/semantic/expression-sampling'
+import { indexWorld } from '../src/platform/semantic/index-contributors'
+import type { LegacyLifecycleInput } from '../src/platform/semantic/lifecycle-import'
+import { clearNameCache } from '../src/platform/semantic/names'
+import { readSemanticNodeById } from '../src/platform/semantic/reads'
+import { expressionWorkspace, indexOf, ORDER_NOUNS, ORDER_RULES, revisionOf, stored, validate, write } from './support/expressions'
+import { keyViewOf } from './support/lifecycle-elements'
+import { softDelete } from './support/semantic'
+
+// 驗收依據（W-03g2，docs/plan/phase-1.md 的 W-03g2 列第 7 點；11 §6「抽樣和 `assume`」〔共識：D368〕和它底下的推得）：
+// - 寫了 `assume` 的 invariant 錨點只在滿足 `assume` 的樣本上抽樣，沒有反例時證據層級是抽樣通過；
+// - 在 `assume` 下找到的反例是已知矛盾；
+// - 不滿足 `assume` 的樣本捨棄並計數，全部捨棄時證據維持例子一致，另外列一筆資訊；
+// - 沒有 `assume` 的錨點不抽樣，證據最多是例子一致；
+// - seed 是編譯後定義的 digest，改 `key` 不改變結果（D328、D337）；
+// - `assume` 和 Predicate 組合起來的錯誤是 validate 的 error（D110）。
+// 另外，「沒有已知矛盾」也看 Predicate 依賴的公式在抽樣和範圍檢查找到的矛盾（11 §6〔共識：D355〕第 3 點）。
+
+const cleanup: string[] = []
+afterEach(async () => {
+	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
+	clearDerivedIndexCache()
+	clearFocusedCache()
+	clearNameCache()
+	clearCoverageCaches()
+	clearDerivedPathsCache()
+	clearEventPathReplayCache()
+})
+
+/** 付款：draft → awaitingPayment → paid／rejected。 */
+const PAYMENT: LegacyLifecycleInput = {
+	subject: { title: '付款', summary: '訂單的付款狀態。' },
+	model: { kind: 'fsm', id: 'payment', initial: 'draft', states: { draft: { on: { submit: 'awaitingPayment' } }, awaitingPayment: { on: { paymentAccepted: 'paid', paymentRejected: 'rejected' } }, paid: {}, rejected: {} } },
+	events: { paymentAccepted: { condition: true }, paymentRejected: { condition: true } },
+}
+
+const money = (value: string) => ({ literal: { type: 'money', currency: 'TWD', value } })
+const item = (unitPrice: string, quantity = '1') => ({ unitPrice, quantity })
+
+/** 等待付款時折價券不超過小計：invariant 錨點連到 Predicate。一列落在錨定處、Predicate 成立（例子一致的條件成立）。 */
+const BASE: readonly SemanticOperation[] = [
+	...ORDER_NOUNS,
+	{ op: 'create', kind: 'noun', alias: 'tmp:count', data: { key: 'count', title: '件數', definition: '件數。', type: { type: 'integer', min: '0', max: '100' } } },
+	...ORDER_RULES,
+	{ op: 'create', kind: 'lifecycle', alias: 'tmp:payment', data: keyViewOf(PAYMENT) },
+	{ op: 'create', kind: 'rule', alias: 'tmp:invariant', data: {
+		parent: 'tmp:order',
+		statement: '等待付款時，折價券不超過小計。',
+		expression: { predicates: { couponWithinSubtotal: { title: '折價券不超過小計', predicate: { op: 'lte', args: [{ noun: 'coupon' }, { formula: 'subtotal' }] } } } },
+		anchors: [{ lifecycleId: 'tmp:payment', state: 'awaitingPayment', kind: 'invariant', predicate: 'couponWithinSubtotal' }],
+	} },
+	{ op: 'create', kind: 'scenario', alias: 'tmp:rows', data: { title: '等待付款', when: ['顧客結帳'], then: ['看到結果'], demonstrates: ['tmp:shipping'],
+		examples: { inputs: ['items', 'coupon', { lifecycleId: 'tmp:payment' }], expects: [], rows: [{ source: 'requirement', values: { items: [item('500')], coupon: '0', payment: 'awaitingPayment' }, expect: {} }] } } },
+]
+
+type Ids = Readonly<Record<string, string>>
+
+async function workspace(extra: readonly SemanticOperation[] = []): Promise<Readonly<{ engine: FileNativePersistence; ids: Ids }>> {
+	const { engine } = await expressionWorkspace(cleanup)
+	return { engine, ids: (await write(engine, [...BASE, ...extra])).aliases }
+}
+
+/** 把 Rule 的每筆錨點的 `assume` 換掉（`assume` 裡的引用寫 ID）。 */
+async function setAssume(engine: FileNativePersistence, rule: string, assume: unknown): Promise<void> {
+	const data = (await readSemanticNodeById(engine, rule)).view!.node.data
+	const anchors = (data.anchors as JsonObject[]).map(anchor => ({ ...anchor, assume }))
+	await write(engine, [{ op: 'update', id: rule, data: { ...data, anchors } as JsonObject }], { [rule]: await revisionOf(engine, 'rule', rule) })
+}
+
+/** 錨點的抽樣和 `assume` 的診斷，精簡成 `[level, kind, code, path]`。 */
+const anchorFindings = (list: readonly ValidationDiagnostic[]) => list.filter(found => found.code.startsWith('anchor.assume') || found.code === 'anchor.sampling_incomplete' || found.path.includes('/assume')).map(found => [found.level, found.kind ?? '', found.code, found.path])
+
+async function invariantRow(engine: FileNativePersistence, rule: string): Promise<CoverageRow> {
+	return (await computeCoverage(await indexOf(engine))).rows.find(row => row.nodeId === rule)!
+}
+
+describe('sampling an invariant anchor under its assume (W-03g2 acceptance 7; 11 §6, D368)', () => {
+	it('does not sample an anchor without assume; with an assume that the samples meet and no counterexample, the evidence is sampled-level', async () => {
+		const { engine, ids } = await workspace()
+		const rule = ids['tmp:invariant']!
+		// 沒有 `assume`：不抽樣，例子一致。
+		expect(anchorFindings(await validate(engine))).toEqual([])
+		const plain = await invariantRow(engine, rule)
+		expect(plain.lifecycle[0]!.status).toBe('examples_consistent')
+		expect(plain.evidence.find(entry => entry.kind === 'invariant_anchor')).toMatchObject({ level: 'examples', assumptions: INVARIANT_EXAMPLES_ASSUMPTIONS })
+		expect(plain.evidence.find(entry => entry.kind === 'invariant_anchor')!.claim).toMatch(/^Examples agree: .*\(D279\)\. Nothing was sampled or proved\.$/u)
+		expect(sampleAnchor(indexWorld(await indexOf(engine)), rule, 0)).toBeUndefined()
+
+		// 折價券是 0 時：0 不超過小計（小計的範圍從 0 起）。滿足 `assume` 的樣本上都成立，其餘捨棄並計數。
+		await setAssume(engine, rule, { op: 'eq', args: [{ noun: ids['tmp:coupon'] }, money('0')] })
+		expect(anchorFindings(await validate(engine))).toEqual([])
+		const sampled = sampleAnchor(indexWorld(await indexOf(engine)), rule, 0)!
+		expect(sampled.verdict.status).toBe('passed')
+		const counts = (sampled.verdict as { counts: { samples: number; checked: number; unmet: number } }).counts
+		expect(counts.samples).toBe(200)
+		expect(counts.checked).toBeGreaterThan(0)
+		expect(counts.unmet).toBeGreaterThan(0)
+		expect(counts.checked + counts.unmet).toBe(200)
+		const row = await invariantRow(engine, rule)
+		expect(row.lifecycle[0]!.status).toBe('sampled_under_assume')
+		const evidence = row.evidence.find(entry => entry.kind === 'invariant_anchor')!
+		expect(evidence).toMatchObject({ level: 'sampled', assumptions: [INVARIANT_SAMPLED_ASSUMPTION, ...INVARIANT_EXAMPLES_ASSUMPTIONS] })
+		expect(evidence.claim).toContain(`holds on ${counts.checked} of 200 random valid input(s)`)
+		expect(evidence.claim).toContain(`${counts.unmet} did not satisfy it and were discarded`)
+		// 例子列的主張還在：抽樣是加在例子一致上面的。
+		expect(evidence.claim).toMatch(/not a proof.*holds on 1 example row\(s\)/u)
+		// 抽樣通過的主張不能又說「沒有抽樣」（review of W-03g2）。
+		expect(evidence.claim).not.toContain('Nothing was sampled or proved')
+	})
+
+	it('reports a counterexample under the assume as a known contradiction and drops the evidence', async () => {
+		const { engine, ids } = await workspace()
+		const rule = ids['tmp:invariant']!
+		// 折價券不小於 0（永遠成立的假設）：沒有明細、折價券 1 元時 Predicate 不成立。
+		await setAssume(engine, rule, { op: 'gte', args: [{ noun: ids['tmp:coupon'] }, money('0')] })
+		const found = await validate(engine)
+		expect(anchorFindings(found)).toEqual([['advisory', 'knownContradiction', 'anchor.assume_counterexample', '/anchors/0/assume']])
+		expect(blocksMerge(found)).toEqual([])
+		const finding = found.find(entry => entry.code === 'anchor.assume_counterexample')!
+		const predicate = Object.keys(((await stored(engine, 'rule', rule)).expression as { predicates: JsonObject }).predicates)[0]!
+		expect(finding.node).toBe(rule)
+		expect(finding.sampling).toMatchObject({ claim: 'invariant', definition: predicate, inputs: { [ids['tmp:items']!]: [], [ids['tmp:coupon']!]: '1' }, minimal: true, found: 'sample' })
+		expect(finding.sampling!.suggestion).toMatchObject({ reason: 'counterexample', values: { [ids['tmp:items']!]: [], [ids['tmp:coupon']!]: '1' } })
+		expect(finding.message).toContain(predicate)
+		const row = await invariantRow(engine, rule)
+		expect(row.lifecycle[0]!.status).toBe('assume_counterexample')
+		expect(row.evidence.filter(entry => entry.kind === 'invariant_anchor')).toEqual([])
+	})
+
+	it('keeps the evidence at examples level and lists an information when no sample meets the assume', async () => {
+		const { engine, ids } = await workspace()
+		const rule = ids['tmp:invariant']!
+		// 折價券小於 0：折價券的範圍從 0 起，沒有樣本滿足。
+		await setAssume(engine, rule, { op: 'lt', args: [{ noun: ids['tmp:coupon'] }, money('0')] })
+		const found = await validate(engine)
+		expect(anchorFindings(found)).toEqual([['advisory', 'information', 'anchor.assume_unmet', '/anchors/0/assume']])
+		expect(found.find(entry => entry.code === 'anchor.assume_unmet')!.sampling).toMatchObject({ claim: 'invariant', counts: { samples: 200, checked: 0, unmet: 200 } })
+		const row = await invariantRow(engine, rule)
+		expect(row.lifecycle[0]!.status).toBe('examples_consistent')
+		expect(row.evidence.find(entry => entry.kind === 'invariant_anchor')).toMatchObject({ level: 'examples' })
+	})
+
+	it('gives the same result after every key is renamed (D328, D337)', async () => {
+		const { engine, ids } = await workspace()
+		const rule = ids['tmp:invariant']!
+		await setAssume(engine, rule, { op: 'gte', args: [{ noun: ids['tmp:coupon'] }, money('0')] })
+		const pick = (list: readonly ValidationDiagnostic[]) => list.filter(entry => entry.code === 'anchor.assume_counterexample').map(entry => ({ path: entry.path, message: entry.message, sampling: entry.sampling }))
+		const before = pick(await validate(engine))
+		expect(before).toHaveLength(1)
+		for (const [alias, key] of [['tmp:coupon', 'voucher'], ['tmp:count', 'pieces']] as const) {
+			const data = await stored(engine, 'noun', ids[alias]!)
+			await write(engine, [{ op: 'update', id: ids[alias]!, data: { ...data, key } }], { [ids[alias]!]: await revisionOf(engine, 'noun', ids[alias]!) })
+		}
+		const view = (await readSemanticNodeById(engine, rule)).view!.node.data
+		const predicates = (view.expression as { predicates: Record<string, JsonObject> }).predicates
+		const renamed = { ...view, expression: { predicates: { voucherWithinSubtotal: predicates.couponWithinSubtotal! } }, anchors: (view.anchors as JsonObject[]).map(anchor => ({ ...anchor, predicate: 'voucherWithinSubtotal' })) }
+		await write(engine, [{ op: 'update', id: rule, data: renamed as JsonObject }], { [rule]: await revisionOf(engine, 'rule', rule) })
+		expect(pick(await validate(engine))).toEqual(before)
+	})
+
+	it('reports an assume that does not compose with the nouns as an error and does not sample', async () => {
+		const { engine, ids } = await workspace()
+		const rule = ids['tmp:invariant']!
+		const file = `semantic/rules/${rule}.json`
+		// 件數（整數）和金額比較：型別不相容。
+		await setAssume(engine, rule, { op: 'gte', args: [{ noun: ids['tmp:count'] }, money('0')] })
+		const mismatch = await validate(engine)
+		expect(anchorFindings(mismatch)).toEqual([['error', '', 'expression.composition_invalid', '/anchors/0/assume']])
+		expect(blocksMerge(mismatch).map(entry => [entry.code, entry.file, entry.path])).toEqual([['expression.composition_invalid', file, '/anchors/0/assume']])
+		expect(sampleAnchor(indexWorld(await indexOf(engine)), rule, 0)).toBeUndefined()
+		expect((await invariantRow(engine, rule)).lifecycle[0]!.status).toBe('examples_consistent')
+		// 明細是 list 名詞，不能當單一的值用。
+		await setAssume(engine, rule, { op: 'gte', args: [{ noun: ids['tmp:items'] }, money('0')] })
+		expect(anchorFindings(await validate(engine))).toEqual([['error', '', 'expression.reference_kind', '/anchors/0/assume/args/0/noun']])
+	})
+
+	it('reports sampling that cannot finish, and a used-up budget, as check incomplete', async () => {
+		// 平均每件的折價不超過小計：件數是 0 時除以 0，求不出 Predicate。假設「件數是 0」讓滿足假設的樣本全部求不出。
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'rule', alias: 'tmp:average', data: {
+			parent: 'tmp:order',
+			statement: '等待付款時，平均每件的折價不超過小計。',
+			expression: { predicates: { averageWithinSubtotal: { predicate: { op: 'lte', args: [{ op: 'div', args: [{ noun: 'coupon' }, { noun: 'count' }], scale: 0, rounding: 'half-up' }, { formula: 'subtotal' }] } } } },
+			anchors: [{ lifecycleId: 'tmp:payment', state: 'awaitingPayment', kind: 'invariant', predicate: 'averageWithinSubtotal' }],
+		} }])
+		const rule = ids['tmp:average']!
+		await setAssume(engine, rule, { op: 'eq', args: [{ noun: ids['tmp:count'] }, { literal: { type: 'integer', value: '0' } }] })
+		const found = (await validate(engine)).filter(entry => entry.node === rule)
+		expect(anchorFindings(found)).toEqual([['advisory', 'checkIncomplete', 'anchor.sampling_incomplete', '/anchors/0/assume']])
+		expect(found.find(entry => entry.code === 'anchor.sampling_incomplete')!.sampling!.counts).toMatchObject({ checked: 0 })
+		// 預算用完：不抽樣，列一筆檢查沒有完成，預算不再扣。
+		const world = indexWorld(await indexOf(engine))
+		const spent = { remaining: 0 }
+		expect(anchorSamplingFindings(world, rule, 0, spent).map(entry => [entry.kind, entry.code, entry.path])).toEqual([['checkIncomplete', 'anchor.sampling_incomplete', '/anchors/0/assume']])
+		expect(spent.remaining).toBe(0)
+		// 有預算時照結果的成本扣，不論有沒有快取。
+		const first = { remaining: 1000 }
+		const second = { remaining: 1000 }
+		anchorSamplingFindings(world, rule, 0, first)
+		anchorSamplingFindings(world, rule, 0, second)
+		expect(first.remaining).toBe(second.remaining)
+		expect(first.remaining).toBeLessThan(1000)
+	})
+
+	it('does not sample an anchor whose Rule is deleted', async () => {
+		const { engine, ids } = await workspace()
+		const rule = ids['tmp:invariant']!
+		await setAssume(engine, rule, { op: 'gte', args: [{ noun: ids['tmp:coupon'] }, money('0')] })
+		expect(anchorFindings(await validate(engine)).map(entry => entry[2])).toEqual(['anchor.assume_counterexample'])
+		// Rule 軟刪除：不抽樣。
+		await softDelete(engine, 'rule', rule)
+		expect(anchorFindings(await validate(engine))).toEqual([])
+		expect(sampleAnchor(indexWorld(await indexOf(engine)), rule, 0)).toBeUndefined()
+	})
+
+	it('does not sample an anchor whose Lifecycle is deleted', async () => {
+		const { engine, ids } = await workspace()
+		const rule = ids['tmp:invariant']!
+		await setAssume(engine, rule, { op: 'gte', args: [{ noun: ids['tmp:coupon'] }, money('0')] })
+		await write(engine, [{ op: 'delete', id: ids['tmp:payment']! }], { [ids['tmp:payment']!]: await revisionOf(engine, 'lifecycle', ids['tmp:payment']!) })
+		// 只剩「Lifecycle 已刪除」的 warning，沒有抽樣的診斷。
+		expect((await validate(engine)).filter(entry => entry.code.startsWith('anchor.')).map(entry => entry.code)).toEqual(['anchor.lifecycle_deleted'])
+	})
+})
+
+describe('known contradictions found by sampling count against a linked invariant anchor (11 §6, D355 point 3)', () => {
+	it('is not evidence when a formula the Predicate reads goes out of its declared range on sampled inputs, though every example row agrees', async () => {
+		// 上限 1000 的小計：例子列是 500，沒有超過；抽樣找得到超過的輸入。
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'rule', alias: 'tmp:cap', data: { parent: 'tmp:order', statement: '上限 1000。', expression: { formulas: { capped: { type: { type: 'money', currency: 'TWD', scale: 0, max: '1000' }, expression: { formula: 'subtotal' } } } } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:p', data: { parent: 'tmp:order', statement: 'P', expression: { predicates: { withinCapped: { predicate: { op: 'lte', args: [{ noun: 'coupon' }, { formula: 'capped' }] } } } }, anchors: [{ lifecycleId: 'tmp:payment', state: 'awaitingPayment', kind: 'invariant', predicate: 'withinCapped' }] } },
+		])
+		const found = await validate(engine)
+		expect(found.filter(entry => entry.kind === 'knownContradiction').map(entry => [entry.code, entry.node])).toEqual([['formula.result_out_of_range', ids['tmp:cap']]])
+		expect((await invariantRow(engine, ids['tmp:p']!)).lifecycle[0]!.status).toBe('predicate_contradiction')
+		// 同一份 Workspace 裡不讀那個公式的錨點不受影響。
+		expect((await invariantRow(engine, ids['tmp:invariant']!)).lifecycle[0]!.status).toBe('examples_consistent')
+	})
+})

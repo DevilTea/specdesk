@@ -281,14 +281,15 @@ describe('formula and predicate keys are names in the Workspace namespace (W-03d
 })
 
 describe('write-time refusals of a Rule expression (W-03d acceptance 4; 11 §2〔推得：D250〕)', () => {
-	it('refuses malformed shapes, a duplicate key in the Rule and properties (W-03g2)', async () => {
+	it('refuses malformed shapes, a duplicate key in the Rule and an expression with nothing in it', async () => {
 		const { engine } = await expressionWorkspace(cleanup)
 		const base = await write(engine, [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } }])
 		const rule = (expression: unknown) => write(engine, [{ op: 'create', kind: 'rule', data: { parent: base.aliases['tmp:f']!, statement: 'R', expression } }])
 		expect(await refusal(rule({ formulas: { f: { type: { type: 'integer' }, expression: { op: 'add', args: [{ literal: { type: 'integer', value: '1' } }] } } } }))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/formulas/f/expression']])
 		expect(await refusal(rule({ formulas: { f: { type: { type: 'integer' } } } }))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/formulas/f/expression']])
 		expect(await refusal(rule({ formulas: { amount: { type: { type: 'integer' }, expression: { literal: { type: 'integer', value: '1' } } } }, predicates: { Amount: { predicate: { op: 'eq', args: [{ literal: { type: 'integer', value: '1' } }, { literal: { type: 'integer', value: '1' } }] } } } }))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/predicates/Amount/key']])
-		expect(await refusal(rule({ properties: {} }))).toEqual([['semantic.expression_properties_not_supported', '/operations/0/data/expression/properties']])
+		// 性質（`properties`，W-03g2）的格式測試在 semantic-properties-format.test.ts；空的 `properties` 和空的 `expression` 一樣。
+		expect(await refusal(rule({ properties: {} }))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression']])
 		expect(await refusal(rule({}))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression']])
 		expect(await refusal(rule({ formulas: { f: { type: { type: 'list', fields: [] }, expression: { literal: { type: 'integer', value: '1' } } } } }))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/formulas/f/type/type']])
 	})

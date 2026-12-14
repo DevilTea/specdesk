@@ -3,7 +3,7 @@ import { isRecord, jsonPointer } from '../../domain/validation'
 import type { ContributedResource, DerivedIndex, IndexContributor, IndexedResource, ValidationContext, ValidationDiagnostic, ValidationLevel } from '../derived-index/index'
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
-import { anchorFindingsIn, anchorsOf, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION, conditionEventFindings, resolveAnchorPredicates, resourceDeleted, type AnchorPredicateTarget } from './anchors'
+import { anchorAssumeReferences, anchorFindingsIn, anchorsOf, ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION, conditionEventFindings, resolveAnchorPredicates, resourceDeleted, type AnchorPredicateTarget } from './anchors'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableElements, decisionTableReferences, decisionTableWhySlots, localDefinitionTypes, validateDecisionTable, type DecisionTableReference, type StoredDecisionTable } from './decision-table'
 import { checkDecisionTable, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
@@ -13,8 +13,9 @@ import { checkExamples, compileTableForExamples, EXAMPLES_VALIDATE_BUDGET, type 
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleModelOf } from './lifecycle-model'
-import { ruleCompositionFindings, worldResources } from './expression-compile'
-import { expressionReferences, inlineEnumValues, ruleDefinitions, type ExpressionReference } from './expression-format'
+import { compileAnchorAssume, ruleCompositionFindings, worldResources } from './expression-compile'
+import { expressionReferences, inlineEnumValues, ruleDefinitions, ruleProperties, type ExpressionReference } from './expression-format'
+import { anchorSamplingFindings, ruleSamplingFindings, SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
 import { nounTypeElements } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
@@ -138,6 +139,8 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			references.push({ path: reference.path, relation: EXPRESSION_REF_RELATIONS[reference.kind], category: 'structural', target: reference.target, ...(allowed ? { allowed } : { resolvedBy: 'contributor' as const }), ...(element ? { element: true as const } : {}) })
 		}
 		for (const definition of ruleDefinitions(data.expression)) elements.push({ id: definition.id, kind: definition.kind, path: definition.path })
+		// 性質也是帶 ID 的元素（D361）：同一個 ID 出現在兩個檔案時擋 merge，和公式、Predicate 相同（11 §2）。
+		for (const property of ruleProperties(data.expression)) elements.push({ id: property.id, kind: 'property', path: property.path })
 		for (const value of inlineEnumValues(data.expression)) elements.push({ id: value.id, kind: 'enumValue', path: value.path })
 		// statement 的引用片段（F-03，21 §2〔共識：D324〕，`fragments.ts`）：每個不同的目標一筆結構性引用，位置是第一次出現的片段，
 		// 目標的存在、種類和軟刪除由 validate 照 D110、D257 判斷。
@@ -151,6 +154,12 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 				// 連到的 Predicate（W-03g1，11 §7.3）：Rule 裡的內嵌元素，兩層解析在 {@link checkRule}；Impact 和只看幾個資源的驗證沿它讀 Predicate 的閉包。
 				if (isRecord(anchor) && isUuidV7(anchor.predicate))
 					references.push({ path: `/anchors/${index}/predicate`, relation: ANCHOR_PREDICATE_RELATION, category: 'structural', target: anchor.predicate, resolvedBy: 'contributor', element: true })
+			}
+			// 錨點的 `assume`（W-03g2，D368）：和公式、Predicate 的引用同一套關係，名詞、公式、Predicate 不存在擋 merge、已刪除只警告。
+			for (const reference of anchorAssumeReferences(data.anchors)) {
+				const allowed = EXPRESSION_REF_TARGET_KINDS[reference.kind]
+				const element = reference.kind === 'formula' || reference.kind === 'predicate' || reference.kind === 'field' || reference.kind === 'enumValue'
+				references.push({ path: reference.path, relation: EXPRESSION_REF_RELATIONS[reference.kind], category: 'structural', target: reference.target, ...(allowed ? { allowed } : { resolvedBy: 'contributor' as const }), ...(element ? { element: true as const } : {}) })
 			}
 		}
 	}
@@ -217,13 +226,26 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 	}
 	found.push(...anchorFindingsIn(resource, index))
 	found.push(...anchorPredicateFindings(resource, index))
+	found.push(...anchorAssumeFindings(resource, index, context))
 	found.push(...idLikeFindings(resource, index, 'rule'))
 	// 公式和 Predicate（W-03d）：兩層的引用、種類，以及閉包用到別的資源時的組合錯誤（21 §4、D110、D359）。內容本身不合法的已經在 schema
 	// 診斷裡；同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份。
 	if (Object.hasOwn(resource.data, 'expression') && diagnosticsFree(resource) && indexWorld(index).rule(resource.id)?.file === resource.file) {
 		for (const finding of ruleCompositionFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
+		// 證明和抽樣（W-03g2，11 §6）：建議性診斷，不擋 merge；一次 validate 共用一份抽樣預算。
+		for (const finding of ruleSamplingFindings(indexWorld(index), resource.id, samplingBudget(context))) found.push({ ...finding, file: resource.file, node: resource.id })
 	}
 	return found
+}
+
+/** 一次 validate 共用的抽樣預算（`context.run`）；沒有 `run` 時每次一份。 */
+function samplingBudget(context: ValidationContext): { remaining: number } {
+	let budget = context.run ? samplingBudgets.get(context.run) : undefined
+	if (!budget) {
+		budget = { remaining: SAMPLING_VALIDATE_BUDGET }
+		if (context.run) samplingBudgets.set(context.run, budget)
+	}
+	return budget
 }
 
 /** invariant 錨點連到的 Predicate 的兩層解析（W-03g1，`anchors.ts` 的 `resolveAnchorPredicates`；D110、D257）。 */
@@ -238,6 +260,27 @@ function anchorPredicateFindings(resource: IndexedResource, index: DerivedIndex)
 		return kind === undefined ? undefined : { kind }
 	}
 	return resolveAnchorPredicates(anchors, targetOf, { sourceDeleted: resourceDeleted(index, resource) }).map(finding => ({ ...finding, file: resource.file, node: resource.id, target: anchors[Number(finding.path.split('/')[2])]!.predicate! }))
+}
+
+/**
+ * invariant 錨點的 `assume`（W-03g2；11 §6「抽樣和 `assume`」〔共識：D368〕）：`assume` 和連到的 Predicate 組合起來的錯誤（error，擋 merge；Rule 實際上已刪除時
+ * 只警告），以及在 `assume` 下抽樣的結果（建議性）。只有算進來的錨點才抽樣（`invariant-anchors.ts`：Rule 沒有刪除、Lifecycle 存在而且沒有軟刪除、錨定處解析得到、
+ * Predicate 現存）；抽樣和公式的抽樣共用一次 validate 的預算。同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份。
+ */
+function anchorAssumeFindings(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): readonly ValidationDiagnostic[] {
+	const anchors = anchorsOf(resource.data)
+	if (!anchors.some(anchor => anchor.assume !== undefined)) return []
+	const world = indexWorld(index)
+	if (world.rule(resource.id)?.file !== resource.file) return []
+	const counted = new Set(indexInvariantAnchors(index).ofRule(resource.id).map(anchor => anchor.index))
+	const found: ValidationDiagnostic[] = []
+	for (const [position, anchor] of anchors.entries()) {
+		if (anchor.kind !== 'invariant' || anchor.predicate === undefined || anchor.assume === undefined) continue
+		for (const finding of compileAnchorAssume(world, resource.id, anchor.predicate, anchor.assume, `/anchors/${position}/assume`).findings) found.push({ ...finding, file: resource.file, node: resource.id })
+		if (!counted.has(position)) continue
+		for (const finding of anchorSamplingFindings(world, resource.id, position, samplingBudget(context))) found.push({ ...finding, file: resource.file, node: resource.id })
+	}
+	return found
 }
 
 /** 一份 Rule 的 `expression` 本身通過寫入時的檢查（繞過服務的檔案不分析，schema 診斷已經報了）。 */
@@ -322,6 +365,7 @@ export function indexExamplesContext(index: DerivedIndex, context: ValidationCon
 	}
 }
 const budgets = new WeakMap<object, { remaining: number }>()
+const samplingBudgets = new WeakMap<object, { remaining: number }>()
 
 /** 一份索引裡連到 Predicate 的 invariant 錨點（`invariant-anchors.ts`）。每份索引建一次。 */
 export function indexInvariantAnchors(index: DerivedIndex): InvariantAnchorIndex {

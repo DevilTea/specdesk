@@ -1,6 +1,7 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource, ValidationDiagnostic, ValidationLevel } from '../derived-index/index'
+import { storedPredicateIssues, storedPredicateReferences, type ExpressionReference } from './expression-format'
 import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_STATE_KEY_SEPARATOR, memberPathProblem } from './lifecycle'
 import { lifecycleModelOf, publicEventPointer } from './lifecycle-model'
 
@@ -71,7 +72,7 @@ export const ANCHOR_TARGETS: Readonly<Record<AnchorKind, readonly AnchorTargetTy
 	invariant: Object.freeze(['event', 'state'] as const),
 })
 
-export type Anchor = Readonly<{ lifecycleId: string; kind: AnchorKind; predicate?: string } & ({ event: string; state?: never; member?: never } | { state: string; member?: readonly string[]; event?: never })>
+export type Anchor = Readonly<{ lifecycleId: string; kind: AnchorKind; predicate?: string; assume?: unknown } & ({ event: string; state?: never; member?: never } | { state: string; member?: readonly string[]; event?: never })>
 
 /** 一條 Rule 最多幾個錨點（實作的上限，和關係目標的上限相同的量級；不是規格）。 */
 export const MAX_ANCHORS = 1000
@@ -79,7 +80,12 @@ export const MAX_ANCHORS = 1000
 /** 結構性引用的名稱（衍生索引、Impact）。 */
 export const ANCHOR_RELATION = 'anchors.lifecycle'
 
-const FIELDS = ['lifecycleId', 'kind', 'event', 'state', 'member', 'predicate'] as const
+const FIELDS = ['lifecycleId', 'kind', 'event', 'state', 'member', 'predicate', 'assume'] as const
+
+/** `assume` 寫在不能寫的錨點上（不是 invariant，或沒有連到 Predicate）。 */
+export const ANCHOR_ASSUME_MISPLACED = 'semantic.anchor_assume_misplaced'
+/** `assume` 不是合法的 Predicate 運算式（形狀不對、引用不是 ID、巢狀太深）。 */
+export const ANCHOR_ASSUME_INVALID = 'semantic.anchor_assume_invalid'
 
 /** 錨點連到的 Predicate 的結構性引用（W-03g1；11 §7.3〔推得：D110、D250、D312、D324〕）：衍生索引、Impact 和只看幾個資源的驗證沿它讀 Predicate 的閉包。 */
 export const ANCHOR_PREDICATE_RELATION = 'anchors.predicate'
@@ -145,6 +151,13 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 			if (knownKind && kind !== 'invariant') add('semantic.anchor_predicate_kind', 'predicate', `Only an invariant anchor links a Predicate; this ${String(kind)} anchor cannot have predicate (11 §7.3, D312).`)
 			else if (!isUuidV7(item.predicate)) add('semantic.invalid_id', 'predicate', `${JSON.stringify(item.predicate)} is not an element ID: an anchor stores the ID of the Predicate it links (D324); write_semantic_nodes also takes the Predicate's name and stores the ID.`)
 		}
+		// 抽樣的前提（W-03g2；11 §6「invariant 錨點連到 Predicate 時」、§7.3，D368）：一個 Predicate 運算式，引用存 ID，和公式、Predicate 的運算式同一個
+		// 格式。只有連到 Predicate 的 invariant 錨點能寫；寫在別種錨點、或沒有 `predicate` 的錨點上時寫入拒絕。引用的目標不存在要看別的資源，是 validate 的 error。
+		if (Object.hasOwn(item, 'assume')) {
+			if (knownKind && kind !== 'invariant') add(ANCHOR_ASSUME_MISPLACED, 'assume', `Only an invariant anchor that links a Predicate takes assume; this ${String(kind)} anchor cannot have it (11 §6, D368).`)
+			else if (!Object.hasOwn(item, 'predicate')) add(ANCHOR_ASSUME_MISPLACED, 'assume', 'assume is the sampling precondition of the linked Predicate; this anchor has no predicate, so it cannot have assume (11 §6, D368).')
+			else issues.push(...storedPredicateIssues(item.assume, jsonPointer(itemAt, 'assume'), ANCHOR_ASSUME_INVALID))
+		}
 		if (knownKind && target !== undefined && !ANCHOR_TARGETS[kind as AnchorKind].includes(target)) {
 			add('semantic.anchor_kind_target', target, kind === 'invariant'
 				? 'An invariant anchor targets an event or a state (11 §7.3).'
@@ -187,6 +200,16 @@ export function validateGuardAnchors(holder: Readonly<Record<string, unknown>>, 
 		})
 	}
 	return issues
+}
+
+/** 錨點的 `assume` 裡的引用（W-03g2，D368）：位置是 `/anchors/<index>/assume/...`，`definition` 是錨點連到的 Predicate。格式不對的筆略過。 */
+export function anchorAssumeReferences(anchors: unknown): readonly ExpressionReference[] {
+	const references: ExpressionReference[] = []
+	for (const [index, anchor] of (Array.isArray(anchors) ? anchors : []).entries()) {
+		if (!isRecord(anchor) || !Object.hasOwn(anchor, 'assume') || anchor.kind !== 'invariant' || !isUuidV7(anchor.predicate)) continue
+		references.push(...storedPredicateReferences(anchor.assume, `/anchors/${index}/assume`, anchor.predicate))
+	}
+	return references
 }
 
 /** 已經通過 {@link validateAnchorsField} 的內容裡的錨點；沒有寫或不合法時是空的。 */

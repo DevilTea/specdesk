@@ -20,7 +20,7 @@ import type { StoredScalarType } from './noun-type'
  *   檢查（`examples-check.ts` 的 {@link ExampleRowFacts}）；PBT 的樣本不是例子，不算（設計第三版 §3.8）。
  * - **值域端點**另外計數：這條 Rule 自己的公式宣告的 `min`、`max`，和它的公式、Predicate 讀的純量名詞、決策表的名詞欄宣告的 `min`、`max`；有一列的值剛好是那個端點
  *   就算涵蓋。名詞的值只看求值時算到這條 Rule 的列。
- * - 主張寫「例子 N 列；門檻 k／n 兩側都有例子；值域端點 i／j」。沒涵蓋的切換點附在結果裡；建議的例子列在 W-03g2（D347 第 3 點）。
+ * - 主張寫「例子 N 列；門檻 k／n 兩側都有例子；值域端點 i／j」。沒涵蓋的切換點附在結果裡；建議的例子列（D347 第 3 點）在 `boundary-suggestions.ts`。
  */
 
 /** 一個門檻：切換點（比較是差 d 的格點倍數 −1、0、1，決策表是欄的值）。 */
@@ -31,8 +31,9 @@ export type BoundarySite =
 /** 一個值域端點：名詞或公式宣告的 `min`、`max`。 */
 export type DomainEnd = Readonly<{ kind: 'noun' | 'formula'; target: string; bound: 'min' | 'max'; value: string; path: string }>
 
+/** 沒涵蓋的門檻：`missing` 是缺的切換點（比較寫成 `d = <差>`，決策表是欄的值）；比較另外有 `steps`，是缺的切換點各自的格點倍數，順序和 `missing` 相同。 */
 export type UncoveredBoundary =
-	| Readonly<{ kind: 'threshold'; site: BoundarySite; missing: readonly string[] }>
+	| Readonly<{ kind: 'threshold'; site: BoundarySite; missing: readonly string[]; steps?: readonly (-1 | 0 | 1)[] }>
 	| Readonly<{ kind: 'domainEnd'; end: DomainEnd }>
 
 export type RuleBoundaryCoverage = Readonly<{
@@ -90,10 +91,12 @@ const canonical = (value: string) => format(parse(value).digits, parse(value).sc
 
 // ---- 門檻和值域端點 ----
 
-const ruleSites = new WeakMap<ExpressionWorld, Map<string, Readonly<{ sites: readonly BoundarySite[]; ends: readonly DomainEnd[] }>>>()
+export type RuleBoundaries = Readonly<{ sites: readonly BoundarySite[]; ends: readonly DomainEnd[] }>
+
+const ruleSites = new WeakMap<ExpressionWorld, Map<string, RuleBoundaries>>()
 
 /** 一條 Rule 的門檻和值域端點（見檔頭）。依 Workspace 快取；公式編譯不出來時沒有比較的門檻（validate 另有診斷）。 */
-export function ruleBoundaries(world: ExpressionWorld, ruleId: string): Readonly<{ sites: readonly BoundarySite[]; ends: readonly DomainEnd[] }> {
+export function ruleBoundaries(world: ExpressionWorld, ruleId: string): RuleBoundaries {
 	let cache = ruleSites.get(world)
 	if (!cache) ruleSites.set(world, cache = new Map())
 	const hit = cache.get(ruleId)
@@ -166,7 +169,7 @@ export function ruleBoundaries(world: ExpressionWorld, ruleId: string): Readonly
 			if (value !== undefined) ends.push({ kind: 'noun', target: noun, bound, value, path: `/type/${bound}` })
 		}
 	}
-	const found = { sites, ends }
+	const found: RuleBoundaries = { sites, ends }
 	cache.set(ruleId, found)
 	return found
 }
@@ -252,11 +255,12 @@ export function ruleBoundaryCoverage(world: ExpressionWorld, ruleId: string, fac
 	const uncovered: UncoveredBoundary[] = []
 	let thresholds = 0
 	for (const site of sites) {
+		const steps = site.kind === 'comparison' ? site.steps.filter(step => !(facts.differences.get(`${site.definition}\0${site.path}`)?.has(shift('0', step, site.scale)) ?? false)) : undefined
 		const missing = site.kind === 'comparison'
-			? site.steps.filter(step => !(facts.differences.get(`${site.definition}\0${site.path}`)?.has(shift('0', step, site.scale)) ?? false)).map(step => `d = ${shift('0', step, site.scale)}`)
+			? steps!.map(step => `d = ${shift('0', step, site.scale)}`)
 			: site.points.filter(point => !(facts.columnValues.get(`${site.table}\0${site.column}`)?.has(point) ?? false))
 		if (missing.length === 0) thresholds++
-		else uncovered.push({ kind: 'threshold', site, missing })
+		else uncovered.push({ kind: 'threshold', site, missing, ...(steps ? { steps } : {}) })
 	}
 	let covered = 0
 	for (const end of ends) {

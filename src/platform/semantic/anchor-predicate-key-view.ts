@@ -1,5 +1,6 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type Diagnostic, type JsonValue } from '../../domain/validation'
+import { anchorAssumeKeyView } from './expression-key-view'
 import type { ExpressionWorld } from './expression-world'
 import { nameMatch } from './names'
 
@@ -41,14 +42,17 @@ export function isAnchorPredicateName(value: unknown): value is string {
 	return typeof value === 'string' && value !== '' && !isUuidV7(value)
 }
 
-/** 讀取的 key 檢視：錨點的 `predicate` 寫回會解析回同一個 ID 時換成名稱（見檔頭）。其他欄位照原樣。 */
+/** 讀取的 key 檢視：錨點的 `predicate` 寫回會解析回同一個 ID 時換成名稱（見檔頭），`assume` 裡的引用和 enum 字面值同理（`anchorAssumeKeyView`）。其他欄位照原樣。 */
 export function anchorPredicateKeyView(anchors: unknown, rule: string, world: ExpressionWorld): unknown {
 	if (!Array.isArray(anchors)) return anchors
+	const expression = world.rule(rule)?.data.expression
 	return anchors.map((anchor) => {
 		if (!isRecord(anchor) || typeof anchor.predicate !== 'string') return anchor as JsonValue
+		// `assume`（W-03g2，D368）：引用和 enum 字面值照 Rule 的 `expression` 的 key 檢視。
+		const view = Object.hasOwn(anchor, 'assume') ? { ...anchor, assume: anchorAssumeKeyView(anchor.assume, expression, world) } : anchor
 		const key = world.keyOf(anchor.predicate)
-		if (key === undefined) return anchor as JsonValue
+		if (key === undefined) return view as JsonValue
 		const back = resolveAnchorPredicateName(key, rule, world, '')
-		return 'id' in back && back.id === anchor.predicate ? { ...anchor, predicate: key } : anchor as JsonValue
+		return 'id' in back && back.id === anchor.predicate ? { ...view, predicate: key } : view as JsonValue
 	})
 }

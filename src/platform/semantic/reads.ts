@@ -12,7 +12,8 @@ import type { ExampleLifecycleLookup } from './examples-columns'
 import { exampleRowResults, type ExampleFixture, type ExampleRowResult } from './examples-check'
 import { examplesColumnInfos, examplesColumnNames, examplesKeyView } from './examples-key-view'
 import { ruleExpressionKeyView } from './expression-key-view'
-import { nounView, ruleDefinitionViews, type DefinitionView, type NounView } from './expression-reads'
+import { nounView, ruleDefinitionViews, rulePropertyViews, type DefinitionView, type NounView, type PropertyView } from './expression-reads'
+import { SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
 import { ExpressionWorld, worldFromSource } from './expression-world'
 import { FragmentDisplay } from './fragment-display'
 import { defineLifecycleModel, lifecycleDomainResolver, readLifecycle, type LifecycleCheck, type LifecycleRead } from './lifecycle-check'
@@ -68,7 +69,8 @@ import {
  *   的引用片段帶顯示欄位，節點另外帶 `stepsText`（依段落的顯示字串）；搜尋比對每一步的顯示字串，位置是那一步的 `text`。
  * - **公式、Predicate 和名詞的型別**（W-03d；11 §2「MCP 的 key 檢視」〔推得：D323、D324、D342、D358、D367〕，D306）：用 ID 讀到的 Rule，
  *   `data.expression` 是 key 檢視（以 `key` 為 key、`id` 放在裡面、引用寫名稱，`expression-key-view.ts`），另外帶 `definitions`：每個公式和
- *   Predicate 的依賴、由結構產生的文字和型別（`expression-reads.ts`）。名詞的 `data.type` 的 `unit` 寫正規字串（不含幣別），另外帶 `noun`：
+ *   Predicate 的依賴、由結構產生的文字和型別（`expression-reads.ts`），以及每個自動推出的主張是「證明」還是「抽樣通過」（`checks`，W-03g2；
+ *   11 §6〔共識：D312、D347、D360〕）；作者撰寫的性質在 `properties`。名詞的 `data.type` 的 `unit` 寫正規字串（不含幣別），另外帶 `noun`：
  *   型別摘要和由名詞產生的 JSON Schema。原樣寫回時得到同樣的存放內容。
  * - **名詞**（F-02；24 §1「基礎重構之後的批次寫入」〔推得：D321〕的資源種類）：用 ID 讀得到；也可以用 `key` 讀（{@link readSemanticNodeByKey}，
  *   24 §1「讀寫工具接受和回傳名稱」，只看沒有刪除的名詞，D341）。大綱在 Scenario 之後列出名詞（`key`、`title`）；搜尋也找 `key`、
@@ -161,8 +163,13 @@ export type SemanticNodeView = Readonly<{
 	 * 抽象圖、可用事件表。元素格式或模型本身不合法（繞過服務的檔案）時不算。
 	 */
 	lifecycleViews?: LifecycleViews
-	/** Rule 才有、而且有 `expression` 時才有（W-03d）：每個公式和 Predicate 的依賴、由結構產生的文字和型別。 */
+	/**
+	 * Rule 才有、而且有 `expression` 時才有（W-03d）：每個公式和 Predicate 的依賴、由結構產生的文字和型別，以及每個主張檢查到哪裡（W-03g2：
+	 * 證明或抽樣通過）。
+	 */
 	definitions?: readonly DefinitionView[]
+	/** Rule 才有、而且有作者撰寫的性質時才有（W-03g2，D361）：每個性質檢查到哪裡。 */
+	properties?: readonly PropertyView[]
 	/** 有型別的名詞才有（W-03d）：型別摘要、幣別、單位字串和由名詞產生的 JSON Schema。 */
 	noun?: NounView
 	/**
@@ -302,6 +309,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		const stepsText = kind === 'scenario' ? scenarioStepsText(read.data, display, valueText) : undefined
 		// 公式和 Predicate、名詞的型別（W-03d）：key 檢視，以及依賴、由結構產生的文字和 JSON Schema。
 		let definitions: readonly DefinitionView[] | undefined
+		let properties: readonly PropertyView[] | undefined
 		let typed: NounView | undefined
 		const linksPredicate = Array.isArray(read.data.anchors) && read.data.anchors.some(anchor => isRecord(anchor) && typeof anchor.predicate === 'string')
 		if (kind === 'rule' && (Object.hasOwn(read.data, 'expression') || Object.hasOwn(read.data, 'decisionTable') || linksPredicate)) {
@@ -310,7 +318,11 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			for (const path of unreadable) if (!skipped.some(item => item.path === path)) skipped.push({ code: 'semantic.unreadable_resource', path, message: 'This file cannot be read, so it was left out when resolving the formulas, predicates and decision table; it was changed outside specdesk.' })
 			if (Object.hasOwn(read.data, 'expression')) {
 				data.expression = ruleExpressionKeyView(read.data.expression, world)
-				definitions = ruleDefinitionViews(world, id)
+				// 主張檢查到哪裡（W-03g2）：公式、Predicate 和性質共用這次讀取的抽樣預算。
+				const budget = { remaining: SAMPLING_VALIDATE_BUDGET }
+				definitions = ruleDefinitionViews(world, id, budget)
+				const views = rulePropertyViews(world, id, budget)
+				if (views.length > 0) properties = views
 			}
 			// 決策表的 key 檢視（W-03e，`decision-table-key-view.ts`）：欄、值和輸出寫名稱，原樣寫回時存檔逐字相同。
 			if (Object.hasOwn(read.data, 'decisionTable')) data.decisionTable = decisionTableKeyView(read.data.decisionTable, world, await loadedLifecycles(source, read.data), id, read.data.anchors)
@@ -330,6 +342,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 				...(replay ? { replay } : {}),
 				...(exampleResults ? { examples: exampleResults } : {}),
 				...(definitions ? { definitions } : {}),
+				...(properties ? { properties } : {}),
 				...(typed ? { noun: typed } : {}),
 			},
 			diagnostics: skipped,

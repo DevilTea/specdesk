@@ -9,7 +9,7 @@ import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import { applySemanticBatch, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
 import { readDerivedScenarios, replayLifecycleEvents, type DerivedScenariosInput, type DerivedScenariosView, type EventReplayInput, type EventReplayView } from '../../platform/semantic/derived-scenarios'
 import { evaluateInIndex, listNames, type EvaluationInput, type EvaluationView, type NameKind, type NameListing } from '../../platform/semantic/expression-reads'
-import { ruleDefinitions } from '../../platform/semantic/expression-format'
+import { ruleDefinitions, ruleProperties } from '../../platform/semantic/expression-format'
 import {
 	readSemanticNodeById,
 	readSemanticNodeByKey,
@@ -86,10 +86,13 @@ async function withKeyViewPaths(engine: FileNativePersistence, validation: reado
 	const result: ValidationDiagnostic[] = []
 	const ruleKeys = new Map<string, ReadonlyMap<string, string>>()
 	for (const item of validation) {
-		// Rule 的公式和 Predicate（W-03d）：`/expression/<formulas|predicates>/<元素 ID>` 換成 key 檢視的 `key`，和寫入的格式一致。
+		// Rule 的公式、Predicate（W-03d）和作者撰寫的性質（W-03g2，D361）：`/expression/<formulas|predicates|properties>/<元素 ID>` 換成 key 檢視的 `key`，和寫入的格式一致。
 		const ruleId = item.file?.startsWith(`${SEMANTIC_DIRECTORIES.rule}/`) && item.path.startsWith('/expression/') ? item.file.slice(SEMANTIC_DIRECTORIES.rule.length + 1, -'.json'.length) : undefined
 		if (ruleId !== undefined) {
-			if (!ruleKeys.has(ruleId)) ruleKeys.set(ruleId, new Map(ruleDefinitions((await engine.collection('rule').read(ruleId).catch(() => undefined))?.data.expression).map(definition => [definition.id, definition.key])))
+			if (!ruleKeys.has(ruleId)) {
+				const expression = (await engine.collection('rule').read(ruleId).catch(() => undefined))?.data.expression
+				ruleKeys.set(ruleId, new Map([...ruleDefinitions(expression), ...ruleProperties(expression)].map(element => [element.id, element.key])))
+			}
 			const segments = item.path.split('/')
 			const key = segments[3] === undefined ? undefined : ruleKeys.get(ruleId)!.get(segments[3])
 			result.push(key === undefined ? item : { ...item, path: [...segments.slice(0, 3), key, ...segments.slice(4)].join('/') })

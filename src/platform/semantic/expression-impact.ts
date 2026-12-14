@@ -3,14 +3,15 @@ import { createHash } from 'node:crypto'
 import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex } from '../derived-index/index'
+import { anchorsOf } from './anchors'
 import { decisionTableReferences } from './decision-table'
 import { EXAMPLES_FIELD, examplesOf, exampleColumnKind, exampleColumnTarget, type StoredExamples } from './examples'
 import { exampleInputTables, guardsOnPath, invariantRowScope } from './examples-check'
 import { worldOutputs } from './examples-columns'
 import { eventPathOf, type EventPath } from './event-path'
 import { closureOf } from './expression-compile'
-import { walkNode, walkPredicate, type ExpressionReference } from './expression-format'
-import type { ExpressionWorld, WorldDefinition } from './expression-world'
+import { storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference } from './expression-format'
+import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expression-world'
 import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './index-contributors'
 import type { InvariantAnchor, InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleElementsDigest } from './lifecycle-elements'
@@ -40,6 +41,12 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   {@link EXAMPLES_DEPENDENCY_RELATION}）受影響。新增、修改或拿掉錨點（包括改 `predicate`），或錨點因為 Lifecycle、Predicate 刪除而進出範圍時，改變前後範圍內的列
  *   都受影響：每一列在 head 和 base 的範圍不同就受影響（取聯集）。範圍和一致性檢查同一份判斷（`examples-check.ts` 的 `invariantRowScope`），每個 Scenario 算一次，
  *   每一列只查狀態欄；錨點的識別是 Rule 和錨點的內容（Lifecycle、目標、種類、Predicate），只換順序不算改變。沒有 base 時，給的 Rule（給 Feature 時是它底下的 Rule，和定義的處理一致）的錨點範圍內的列都受影響。
+ * - **作者撰寫的性質**（W-03g2；21 §2「作者撰寫的性質的引用」、§5「依賴圖」〔推得：D330、D359、D361〕）：性質是終點，沒有東西依賴它。性質的 `assume`、`holds`、
+ *   `followUp` 引用的名詞、公式、Predicate（{@link propertyDependencies}，引用的算法和定義相同）值的語意改變，或沿依賴被波及時，持有性質的 Rule 受影響
+ *   （relation {@link EXPRESSION_DEPENDENCY_RELATION}，位置是那個性質）：性質的檢查結果（證明、抽樣、反例）可能跟著變。
+ * - **錨點的 `assume`**（W-03g2；11 §6「抽樣和 `assume`」〔共識：D368〕，〔推得：D330、D368、D383〕）：`assume` 的寫法和性質的 `assume` 相同，引用的名詞、公式、
+ *   Predicate 值的語意改變或被波及時，持有錨點的 Rule 受影響（relation {@link ANCHOR_DEPENDENCY_RELATION}，位置是錨點），和錨點的 Predicate 被波及時一樣。
+ *   `assume` 只決定抽樣的樣本，例子列的檢查不讀它，所以範圍內的例子列不因為 `assume` 的依賴受影響。只看算進來的錨點（`invariant-anchors.ts`），head 和 base 都看。
  * - **Scenario 共用的部分**（21 §5〔推得：D330、D357〕）：Scenario 的 `eventPath`、`demonstrates` 或例子表的欄和 base 不同時，那個 Scenario 的每一列都受影響。
  * - 值的語意改變的定義往依賴它的定義遞移，每個被波及的定義所在的 Rule 都受影響（`relation` 是 {@link EXPRESSION_DEPENDENCY_RELATION}，
  *   `path` 是被波及的定義在 Rule 裡的位置）。沒有 base 時（`get_impact(refs)`：改之前先查）把給的資源裡的定義全部當成值的語意改變。
@@ -50,7 +57,7 @@ export const EXPRESSION_DEPENDENCY_RELATION = 'expression.dependency'
 export const DECISION_TABLE_DEPENDENCY_RELATION = 'decisionTable.dependency'
 /** 例子列沿依賴受影響（W-03f，D357）。 */
 export const EXAMPLES_DEPENDENCY_RELATION = 'examples.dependency'
-/** 持有 invariant 錨點的 Rule 沿錨點的 Predicate 受影響（W-03g1，D383）。 */
+/** 持有 invariant 錨點的 Rule 沿錨點的 Predicate（W-03g1，D383）或 `assume` 的引用（W-03g2，D368）受影響。 */
 export const ANCHOR_DEPENDENCY_RELATION = 'anchors.dependency'
 
 export type ExpressionDependent = Readonly<{ affected: string; file: string; path: string; changed: string; relation: string; unit?: Readonly<{ id: string; kind: string; holder: string }> }>
@@ -117,6 +124,11 @@ export function directDependencies(world: ExpressionWorld, definition: WorldDefi
 		walkNode(definition.element.formula.expression, '', context)
 	}
 	else walkPredicate(definition.element.predicate?.predicate, '', context)
+	return referencedValues(world, references, definition.id)
+}
+
+/** 一組運算式的引用指到的名詞和定義（見檔頭的依賴圖）。`self` 是寫這些引用的定義：自己直接寫的 enum 的值不算依賴。 */
+function referencedValues(world: ExpressionWorld, references: readonly ExpressionReference[], self?: string): readonly string[] {
 	const found = new Set<string>()
 	for (const reference of references) {
 		if (reference.kind === 'field') {
@@ -125,11 +137,26 @@ export function directDependencies(world: ExpressionWorld, definition: WorldDefi
 		else if (reference.kind === 'enumValue') {
 			const holder = world.enumValue(reference.target)?.holder
 			// 決策表輸出的 enum 值不是公式能引用的 enum（`expression-compile.ts` 報引用不存在），不算依賴。
-			if (holder && holder.kind !== 'decisionTable' && holder.id !== definition.id) found.add(holder.id)
+			if (holder && holder.kind !== 'decisionTable' && holder.id !== self) found.add(holder.id)
 		}
 		else found.add(reference.target)
 	}
 	return [...found].sort()
+}
+
+/** 一個作者撰寫的性質直接依賴的名詞和定義：`assume`、`holds`、`followUp` 裡的引用（見檔頭「作者撰寫的性質」）。 */
+export function propertyDependencies(world: ExpressionWorld, property: WorldProperty): readonly string[] {
+	const references: ExpressionReference[] = []
+	walkProperty(property.element.property, '', { definition: property.id, references })
+	return referencedValues(world, references)
+}
+
+/** 一筆算進來的 invariant 錨點的 `assume` 直接依賴的名詞和定義（見檔頭「錨點的 `assume`」）；沒有寫 `assume` 時是空的。 */
+export function anchorAssumeDependencies(world: ExpressionWorld, anchor: InvariantAnchor): readonly string[] {
+	const rule = world.rule(anchor.rule)
+	const stored = rule ? anchorsOf(rule.data)[anchor.index] : undefined
+	if (stored?.assume === undefined) return []
+	return referencedValues(world, storedPredicateReferences(stored.assume, '', anchor.predicate))
 }
 
 /** 這些資源裡值的語意改變的名詞和定義（見檔頭）：ID → 造成它的資源。 */
@@ -204,17 +231,25 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 		}
 	}
 	const result: ExpressionDependent[] = [...rows()]
-	// 持有錨點的 Rule（D383）：Predicate 或它的依賴值的語意改變。head 和 base 的錨點都看（Predicate 刪除時錨點不在 head 的範圍裡）。
+	// 持有錨點的 Rule（D383）：Predicate 或它的依賴值的語意改變；`assume` 引用的名詞、定義也算（D368，見檔頭）。head 和 base 的錨點都看（Predicate 刪除時錨點不在 head 的範圍裡）。
 	const seenAnchors = new Set<string>()
 	const anchorSides: (readonly [InvariantAnchorIndex, ExpressionWorld])[] = [[indexInvariantAnchors(head), headWorld]]
 	if (base && baseWorld) anchorSides.push([indexInvariantAnchors(base), baseWorld])
 	for (const [anchors, world] of anchorSides) {
 		for (const anchor of anchors.all()) {
-			const source = changedBy(anchor.predicate)
+			const source = changedBy(anchor.predicate) ?? anchorAssumeDependencies(world, anchor).map(changedBy).find(item => item !== undefined)
 			const file = headWorld.rule(anchor.rule)?.file ?? world.rule(anchor.rule)?.file
 			if (source === undefined || !file || seenAnchors.has(anchor.key)) continue
 			seenAnchors.add(anchor.key)
 			result.push({ affected: anchor.rule, file, path: `/anchors/${anchor.index}`, changed: source, relation: ANCHOR_DEPENDENCY_RELATION })
+		}
+	}
+	// 持有性質的 Rule（見檔頭「作者撰寫的性質」）：性質是終點，只看 head（base 才有的性質表示那條 Rule 自己改了）。
+	for (const rule of headWorld.rules()) {
+		for (const property of headWorld.propertiesOf(rule.id)) {
+			const source = propertyDependencies(headWorld, property).map(changedBy).find(item => item !== undefined)
+			if (source === undefined || !property.file) continue
+			result.push({ affected: property.rule, file: property.file, path: property.element.path, changed: source, relation: EXPRESSION_DEPENDENCY_RELATION })
 		}
 	}
 	for (const [id, source] of reached) {

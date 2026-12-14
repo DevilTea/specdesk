@@ -7,7 +7,7 @@
 // 走到」。證明這個 Predicate 永遠不成立就是走不到；找到的輸入用求值器確認真的走到才回報。
 import type { SourcePath } from '../core/types'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
-import type { ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
+import type { ClaimTarget, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod, Goal } from './proof'
 import type { ExpressionSamplingOptions } from './sampling'
 import type { ExpressionDefinition, ExpressionDiagnostic, ExpressionInputs, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition } from './types'
 import { compileExpression, diagnostic, getCompiled } from './definition'
@@ -33,14 +33,14 @@ export type ExpressionBranchesResult
 	= | { success: true, branches: readonly ExpressionBranch[] }
 		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
 
-/** 走到一個位置要成立的條件：`outer` 是 `sum` 外面的；在 `sum` 裡時，`list` 是那個 list，`inner` 是每一筆明細上的。 */
-interface Route {
+/** 內部用：走到一個位置要成立的條件：`outer` 是 `sum` 外面的；在 `sum` 裡時，`list` 是那個 list，`inner` 是每一筆明細上的。 */
+export interface Route {
 	readonly outer: readonly ExpressionPredicate[]
 	readonly list?: string
 	readonly inner: readonly ExpressionPredicate[]
 }
 
-interface Site {
+export interface Site {
 	readonly path: SourcePath
 	readonly condition: ExpressionPredicate
 	readonly route: Route
@@ -54,10 +54,11 @@ function along(route: Route, conditions: readonly ExpressionPredicate[]): Route 
 	return route.list === undefined ? { ...route, outer: [...route.outer, ...conditions] } : { ...route, inner: [...route.inner, ...conditions] }
 }
 
-/** 一個運算式裡的每個 `if`，照文件的順序。 */
-function sitesIn(root: ExpressionNode | ExpressionPredicate, base: SourcePath, isPredicate: boolean): Site[] {
-	const sites: Site[] = []
-
+/**
+ * 內部用：走過一個運算式，照文件的順序對每個 `if`（`branch`）和每個 `eq`、`neq`、`gt`、`gte`、`lt`、`lte`（`comparison`）各呼叫一次，
+ * 帶著走到那裡要成立的條件。比較的切換點（boundaries.ts）也用它。
+ */
+export function routesIn(root: ExpressionNode | ExpressionPredicate, base: SourcePath, isPredicate: boolean, visit: { branch?: (site: Site) => void, comparison?: (path: SourcePath, route: Route) => void }): void {
 	function node(value: ExpressionNode, path: SourcePath, route: Route): void {
 		if (!('op' in value))
 			return
@@ -65,7 +66,7 @@ function sitesIn(root: ExpressionNode | ExpressionPredicate, base: SourcePath, i
 			case 'round':
 				return node(value.arg, [...path, 'arg'], route)
 			case 'if':
-				sites.push({ path, condition: value.condition, route })
+				visit.branch?.({ path, condition: value.condition, route })
 				predicate(value.condition, [...path, 'condition'], route)
 				node(value.then, [...path, 'then'], along(route, [value.condition]))
 				return node(value.else, [...path, 'else'], along(route, [not(value.condition)]))
@@ -95,6 +96,7 @@ function sitesIn(root: ExpressionNode | ExpressionPredicate, base: SourcePath, i
 				// 比中了就不再求後面的選項。
 				return value.args[1].forEach((option, index) => node(option, [...path, 'args', 1, index], index === 0 ? route : along(route, [not({ op: 'in', args: [value.args[0], value.args[1].slice(0, index)] })])))
 			default:
+				visit.comparison?.(path, route)
 				return value.args.forEach((arg, index) => node(arg, [...path, 'args', index], route))
 		}
 	}
@@ -103,6 +105,12 @@ function sitesIn(root: ExpressionNode | ExpressionPredicate, base: SourcePath, i
 		predicate(root as ExpressionPredicate, base, { outer: [], inner: [] })
 	else
 		node(root as ExpressionNode, base, { outer: [], inner: [] })
+}
+
+/** 一個運算式裡的每個 `if`，照文件的順序。 */
+function sitesIn(root: ExpressionNode | ExpressionPredicate, base: SourcePath, isPredicate: boolean): Site[] {
+	const sites: Site[] = []
+	routesIn(root, base, isPredicate, { branch: site => sites.push(site) })
 	return sites
 }
 
@@ -110,9 +118,16 @@ const HIDDEN = '#branch'
 
 /** 「求這個公式或 Predicate 求得出值，而且走到這個分支」寫成證明層的問題：多出來的 Predicate 永遠不成立，就是走不到。 */
 function goalOf(compiled: CompiledExpression, kind: 'formulas' | 'predicates', owner: string, site: Site, branch: 'then' | 'else'): Goal {
+	return reachGoal(compiled, kind, owner, site.path, site.route, branch === 'then' ? site.condition : not(site.condition))
+}
+
+/**
+ * 內部用：「求這個公式或 Predicate 求得出值，沿著 `route` 走到 `subject`，而且 `taken` 在那裡成立」寫成證明層的問題：多出來的
+ * Predicate 永遠不成立，就是沒有這樣的輸入。`taken` 要是在那個位置通得過型別檢查的 Predicate（在 `sum` 裡時可以讀欄位）。
+ */
+export function reachGoal(compiled: CompiledExpression, kind: 'formulas' | 'predicates', owner: string, subject: SourcePath, route: Route, taken: ExpressionPredicate): Goal {
 	const { definition } = compiled
-	const taken = branch === 'then' ? site.condition : not(site.condition)
-	const { outer, list, inner } = site.route
+	const { outer, list, inner } = route
 	const one: ExpressionNode = { literal: { type: 'integer', value: '1' } }
 	const zero: ExpressionNode = { literal: { type: 'integer', value: '0' } }
 	const reached: ExpressionPredicate = list === undefined
@@ -128,17 +143,23 @@ function goalOf(compiled: CompiledExpression, kind: 'formulas' | 'predicates', o
 	const result = compileExpression(derived, compiled.limits)
 	// 條件都是從通過型別檢查的定義裡抄出來的，多出來的 Predicate 一定也通過；不通過是這個檔案的錯。
 	if (!('order' in result))
-		throw new Error(`Internal error: the branch condition at ${JSON.stringify(site.path)} does not compile: ${JSON.stringify(result)}`)
+		throw new Error(`Internal error: the condition at ${JSON.stringify(subject)} does not compile: ${JSON.stringify(result)}`)
 	return {
 		compiled: result,
 		kind: 'never',
 		predicate: HIDDEN,
 		assume: [],
 		require: kind === 'formulas' ? [owner] : [],
-		subject: site.path,
-		// 多出來的 Predicate 裡的位置對不回原本的定義，一律指到那個 `if`。
-		locate: path => path[0] === 'predicates' && path[1] === HIDDEN ? site.path : path,
+		subject,
+		// 多出來的 Predicate 裡的位置對不回原本的定義，一律指到 `subject`。
+		locate: path => path[0] === 'predicates' && path[1] === HIDDEN ? subject : path,
 	}
+}
+
+/** 內部用：證明層找到的輸入只有編碼用到的名詞，其餘 `target` 求值要的名詞補上預設值。 */
+export function candidateInputs(compiled: CompiledExpression, target: ClaimTarget, solved: ExpressionInputs): ExpressionInputs {
+	return Object.fromEntries(claimNouns(compiled, target)
+		.map(noun => [noun, Object.hasOwn(solved, noun) ? solved[noun]! : defaultInput(compiled.definition.nouns[noun]!.type)]))
 }
 
 /**
@@ -199,9 +220,8 @@ export function analyzeExpressionBranches(handle: ValidatedExpressionDefinition,
 					branches.push({ ...entry, status: 'unknown', reason: solved.reason as Exclude<ExpressionProofIncompleteReason, 'invalid'>, diagnostics: solved.diagnostics })
 					continue
 				}
-				// 編碼用不到的名詞補上預設值；用求值器確認真的走到才算。
-				const inputs = Object.fromEntries(claimNouns(compiled, target)
-					.map(noun => [noun, Object.hasOwn(solved.inputs, noun) ? solved.inputs[noun]! : defaultInput(definition.nouns[noun]!.type)]))
+				// 用求值器確認真的走到才算。
+				const inputs = candidateInputs(compiled, target, solved.inputs)
 				if (walked(inputs)
 					.has(key(site.path, branch))) {
 					branches.push({ ...entry, status: 'reached', found: 'proof', inputs })

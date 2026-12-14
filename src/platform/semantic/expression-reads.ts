@@ -9,6 +9,7 @@ import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable, 
 import { compileForCheck, uncompiledReason, type ResolvedColumn } from './decision-table-check'
 import { compiledName, idOf, literalFor, storedValue } from './decision-table-compile'
 import { closureOf, definitionDependencies, definitionText, evaluateDefinitions, formulaScalarType, typeSummary, type DefinitionDependencies, type EvaluationValue } from './expression-compile'
+import { claimChecks, SAMPLING_VALIDATE_BUDGET, type ClaimCheck } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
 import { exampleRowResults, type ExampleRowResult } from './examples-check'
 import { indexExamplesContext, indexLifecycleResolver, indexWorld } from './index-contributors'
@@ -31,10 +32,25 @@ function typeInfo(type: StoredScalarType | Readonly<{ type: 'list' }> | undefine
 	return { ...(summary ? { type: summary } : {}), ...(numeric.currency ? { currency: numeric.currency } : {}), ...(numeric.unit ? { unit: formatExpressionUnit(numeric.unit) } : {}) }
 }
 
-/** 讀 Rule 時附上的每個公式和 Predicate：依賴（D330 的依賴圖）、由結構產生的文字（D306）和型別。 */
-export type DefinitionView = Readonly<{ kind: 'formula' | 'predicate'; id: string; key: string; title?: string; text?: string; dependencies: DefinitionDependencies } & TypeInfo>
+/**
+ * 讀 Rule 時附上的每個公式和 Predicate：依賴（D330 的依賴圖）、由結構產生的文字（D306）和型別，以及每個自動推出的主張檢查到哪裡（`checks`，
+ * W-03g2；11 §6〔共識：D312、D347 第 4 點、D360〕：證明或抽樣通過，是證據層級的顯示，不是驗證依據）。定義編譯不起來時沒有 `checks`；這次讀取的
+ * 抽樣預算用完時也沒有，另外標 `checksSkipped`。
+ */
+export type DefinitionView = Readonly<{ kind: 'formula' | 'predicate'; id: string; key: string; title?: string; text?: string; dependencies: DefinitionDependencies; checks?: readonly ClaimCheck[]; checksSkipped?: true } & TypeInfo>
 
-export function ruleDefinitionViews(world: ExpressionWorld, ruleId: string): readonly DefinitionView[] {
+/** 讀 Rule 時附上的每個作者撰寫的性質（W-03g2，D361）：檢查到哪裡，欄位同 {@link DefinitionView}。 */
+export type PropertyView = Readonly<{ id: string; key: string; title?: string; checks?: readonly ClaimCheck[]; checksSkipped?: true }>
+
+/** 一個定義或性質的 `checks`：預算用完時標 `checksSkipped`。 */
+function checksOf(world: ExpressionWorld, id: string, budget: { remaining: number }): Readonly<{ checks?: readonly ClaimCheck[]; checksSkipped?: true }> {
+	if (budget.remaining <= 0) return { checksSkipped: true }
+	const checks = claimChecks(world, id, budget)
+	return checks && checks.length > 0 ? { checks } : {}
+}
+
+/** `budget` 是這次讀取的抽樣預算，公式、Predicate 和性質共用（{@link rulePropertyViews}）。 */
+export function ruleDefinitionViews(world: ExpressionWorld, ruleId: string, budget: { remaining: number } = { remaining: SAMPLING_VALIDATE_BUDGET }): readonly DefinitionView[] {
 	return world.definitionsOf(ruleId).map((definition) => {
 		const text = definitionText(world, definition.id)
 		const type = definition.element.formula ? formulaScalarType(world, definition.element.formula) : undefined
@@ -46,8 +62,18 @@ export function ruleDefinitionViews(world: ExpressionWorld, ruleId: string): rea
 			...(text ? { text } : {}),
 			...(definition.kind === 'predicate' ? { type: 'boolean' } : typeInfo(type)),
 			dependencies: definitionDependencies(world, definition.id),
+			...checksOf(world, definition.id, budget),
 		}
 	})
+}
+
+export function rulePropertyViews(world: ExpressionWorld, ruleId: string, budget: { remaining: number } = { remaining: SAMPLING_VALIDATE_BUDGET }): readonly PropertyView[] {
+	return world.propertiesOf(ruleId).map(property => ({
+		id: property.id,
+		key: property.element.key,
+		...(property.element.title ? { title: property.element.title } : {}),
+		...checksOf(world, property.id, budget),
+	}))
 }
 
 /** 讀名詞時附上的型別資訊和由名詞產生的 JSON Schema（11 §2：欄位用 `key`、enum 用傳輸值，帶單位的數值有 `x-bedrock-unit`）。 */

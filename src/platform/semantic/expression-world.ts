@@ -1,7 +1,7 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
-import { inlineEnumValues, ruleDefinitions, type DefinitionKind, type RuleDefinition } from './expression-format'
+import { inlineEnumValues, ruleDefinitions, ruleProperties, type DefinitionKind, type RuleDefinition, type RuleProperty } from './expression-format'
 import { definedNames, nameMatch, resolveIn, type NameEntry, type NameResolution, type NameTable } from './names'
 import { nounTypeElements, validateNounType, type StoredNounType } from './noun-type'
 import type { SemanticSource } from './nodes'
@@ -24,6 +24,9 @@ export type WorldNoun = Readonly<{ id: string; data: JsonObject; deleted: boolea
 /** 一個公式或 Predicate：所在的 Rule、它在 Rule 裡的內容，以及實際上是否已刪除（Rule 實際上已刪除）。 */
 export type WorldDefinition = Readonly<{ kind: DefinitionKind; id: string; rule: string; element: RuleDefinition; deleted: boolean; file?: string }>
 
+/** 一個作者撰寫的性質（W-03g2，D361）：所在的 Rule、它在 Rule 裡的內容，以及實際上是否已刪除。性質不被引用，也沒有名稱空間裡的名稱。 */
+export type WorldProperty = Readonly<{ id: string; rule: string; element: RuleProperty; deleted: boolean; file?: string }>
+
 /** 一張決策表（W-03e）：所在的 Rule、存放的內容（格式正確與否都收，用的一方自己檢查），以及實際上是否已刪除。 */
 export type WorldDecisionTable = Readonly<{ id: string; key: string; rule: string; table: JsonObject; deleted: boolean; file?: string }>
 
@@ -35,6 +38,7 @@ export class ExpressionWorld {
 	private readonly ruleMap = new Map<string, WorldResource>()
 	private readonly featureDeleted = new Map<string, boolean>()
 	private readonly definitionMap = new Map<string, WorldDefinition>()
+	private readonly propertyMap = new Map<string, WorldProperty>()
 	private readonly enumMap = new Map<string, WorldEnumValue>()
 	private readonly tableMap = new Map<string, WorldDecisionTable>()
 	private table?: NameTable
@@ -61,6 +65,10 @@ export class ExpressionWorld {
 			const deleted = this.ruleDeleted(rule.id)
 			for (const element of ruleDefinitions(rule.data.expression)) {
 				if (!this.definitionMap.has(element.id)) this.definitionMap.set(element.id, { kind: element.kind, id: element.id, rule: rule.id, element, deleted, ...(rule.file ? { file: rule.file } : {}) })
+			}
+			// 元素 ID 和公式、Predicate 相同的性質不收（同一個 ID 不能是兩個元素，寫入時拒絕；繞過服務的檔案由 validate 報重複）。
+			for (const element of ruleProperties(rule.data.expression)) {
+				if (!this.propertyMap.has(element.id) && !this.definitionMap.has(element.id)) this.propertyMap.set(element.id, { id: element.id, rule: rule.id, element, deleted, ...(rule.file ? { file: rule.file } : {}) })
 			}
 			for (const item of inlineEnumValues(rule.data.expression)) {
 				if (!this.enumMap.has(item.id)) this.enumMap.set(item.id, { id: item.id, value: item.value, holder: { kind: 'formula', id: item.definition } })
@@ -133,6 +141,16 @@ export class ExpressionWorld {
 	definitionsOf(ruleId: string): readonly WorldDefinition[] {
 		const rule = this.ruleMap.get(ruleId)
 		return rule ? ruleDefinitions(rule.data.expression).map(element => this.definitionMap.get(element.id)!).filter(item => item.rule === ruleId) : []
+	}
+
+	property(id: string): WorldProperty | undefined {
+		return this.propertyMap.get(id)
+	}
+
+	/** 一條 Rule 的性質（依 ID）。 */
+	propertiesOf(ruleId: string): readonly WorldProperty[] {
+		const rule = this.ruleMap.get(ruleId)
+		return rule ? ruleProperties(rule.data.expression).map(element => this.propertyMap.get(element.id)).filter((item): item is WorldProperty => item?.rule === ruleId) : []
 	}
 
 	/** 一個定義或名詞的名稱（`key`）。 */
