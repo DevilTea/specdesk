@@ -371,11 +371,11 @@ class Expansion {
 		for (const id of lifecycles.keys()) {
 			for (const rule of this.referrers(id, ANCHOR_RELATION, 'rule')) if (!this.has(rule) && this.live(rule, 'rule')) refer(rule, 'rule', LIFECYCLE_ANCHOR_RELATION, id)
 		}
-		// 展開的名詞的 `definition` 文字引用的目標只列參照（18 §2.1）。
+		// 展開的名詞的 `definition` 文字引用的目標只列參照（18 §2.1）。引用到自己或別的展開的名詞時，下面會從參照拿掉。
 		for (const [id, entry] of definitions) {
 			if (entry.kind !== 'noun') continue
 			for (const reference of this.#index.referencesFrom(id)) {
-				if (reference.container || reference.relation !== DEFINITION_REF_RELATION || reference.target === id || this.has(reference.target)) continue
+				if (reference.container || reference.relation !== DEFINITION_REF_RELATION || this.has(reference.target)) continue
 				const target = this.#index.resolveTarget(reference.target).find(item => !item.deleted)
 				if (target) refer(reference.target, target.kind, reference.relation, id)
 			}

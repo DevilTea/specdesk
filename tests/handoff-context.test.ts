@@ -1140,6 +1140,26 @@ describe('Lifecycle content and structured content (W-03h3, P1-25; 18 §2.1; D25
 		expect((await read(ids.door!)).lifecycleViews!.assumptions).toEqual(door.assumptions)
 	})
 
+	// review 第二輪：`definition` 文字引用到自己、範圍內的節點、已經刪除的目標都不列參照（拿掉「範圍內」或「已刪除」的過濾，這個測試會失敗；
+	// 引用到自己的那一筆是跟著展開的名詞一起從參照拿掉的）。
+	it('does not list a noun\'s own name, a node in scope or a deleted target that its definition text refers to', async () => {
+		const workspace = await structured([
+			{ op: 'create', kind: 'noun', alias: 'tmp:gone', data: { key: 'gone', title: '停用的', definition: '已經不用。', type: money } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:pledge', data: { key: 'pledge', title: '質押', definition: '{{ref:pledge}}照「{{ref:tmp:r3}}」算，以前叫{{ref:gone}}。', type: money } },
+			rule('tmp:r7', 'tmp:f', '質押不能是負的。', { expression: { predicates: { pledged: { title: '有質押', predicate: { op: 'gte', args: [{ noun: 'pledge' }, twd('0')] } } } } }),
+		])
+		const { engine, ids } = workspace
+		await softDelete(engine, 'noun', ids.gone!)
+		clearDerivedIndexCache()
+		const index = await indexOf(engine)
+		// 索引裡這三個引用都在：下面沒有列，是展開濾掉的。
+		expect(index.referencesFrom(ids.pledge!).filter(reference => reference.relation === 'definition.ref').map(reference => reference.target).sort()).toEqual([ids.gone, ids.pledge, ids.r3].sort())
+		const built = await context(workspace, ids.f!)
+		expect(built.nouns.map(noun => noun.key)).toContain('pledge')
+		expect(built.references.filter(reference => reference.relations.includes('definition.ref'))).toEqual([])
+		expect(built.references.some(reference => [ids.gone, ids.pledge, ids.r3].includes(reference.ref))).toBe(false)
+	})
+
 	it('pins each Lifecycle by its behaviour: a change of behaviour makes the handoff stale, a renamed key or an unused Lifecycle does not (P1-25, D281)', async () => {
 		const workspace = await structured()
 		const { ids } = workspace

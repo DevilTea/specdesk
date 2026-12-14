@@ -353,9 +353,17 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		return { contextId: presented, pinnedAt: previous.commit, changes: compareHandoffPins(previous.pinned, current.pinned) }
 	}
 
+	// 一次讀取（一個 `Loaded`）共用一個內容讀取器：項目、Lifecycle、定義從同一條 Rule 取內容時，那條 Rule 的檢視只算一次。
+	const readers = new WeakMap<Loaded, ReturnType<typeof handoffContentReader>>()
+	function readerOf(loaded: Loaded): ReturnType<typeof handoffContentReader> {
+		let read = readers.get(loaded)
+		if (!read) readers.set(loaded, read = handoffContentReader(loaded.index, loaded.revisionOf))
+		return read
+	}
+
 	async function withContent<Entry extends Readonly<{ ref: string }>>(loaded: Loaded, items: readonly Entry[], detail: HandoffDetail | undefined): Promise<readonly (Entry & Readonly<{ content?: HandoffItemContent }>)[]> {
 		if (detail !== 'full') return items
-		const read = handoffContentReader(loaded.index, loaded.revisionOf)
+		const read = readerOf(loaded)
 		const full: (Entry & Readonly<{ content?: HandoffItemContent }>)[] = []
 		for (const item of items) {
 			const content = await read(item.ref)
