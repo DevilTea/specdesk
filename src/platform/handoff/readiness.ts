@@ -3,6 +3,7 @@ import type { ValidationDiagnostic } from '../derived-index/index'
 import type { DecisionBind, DecisionBinding, DecisionFinding, DecisionKind } from '../reviews/decision-binding'
 import { ACTIVE_REVIEW_STATES, REVIEW_THREAD_KIND } from '../reviews/threads'
 import type { CoverageReport } from '../semantic/coverage'
+import { NORMALIZATION_HINT_CODE } from '../semantic/normalization'
 import type { HandoffExpansion } from './expansion'
 import type { HandoffPinned, HandoffSource } from './pinned'
 import type { KnownContradiction, WaiverEvaluator } from './waivers'
@@ -22,6 +23,7 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  * | 其他的 `validate` error（merge 本來就會擋的：引用的種類不對、內容不合 schema…） | 同上 | `blocking`（`validationError`）和 `unresolved.validation`（D393） |
  * | 覆蓋缺口（`coverage.no_evidence`） | 範圍內的 Rule | 預設 `advisory`；Workspace 設定成擋 G2 時（報告的 `blocking`）是 `blocking`（D90、D264） |
  * | 覆蓋報告的診斷（例如 invariant 錨點沒有例子列） | 範圍內的 Rule | 照它的 `kind`，和上面相同 |
+ * | 正規化的提示（{@link NORMALIZATION_HINT_CODE}，`kind` 是資訊） | 範圍內的 Rule | `advisory`（`information`，W-07、D402 第 5 點） |
  * | 還沒定案的留言串 | 錨定在 pin 的資源上（見下） | `unresolved.openThreads`；阻擋性的另外列在 `blocking`（`openBlockingThread`，D126） |
  *
  * - **範圍內的節點**：範圍內的 Feature、Rule、Scenario，加上整份帶進來的 Lifecycle（{@link HandoffExpansion.lifecycles}：錨點、決策表
@@ -264,6 +266,11 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	}
 	for (const finding of input.coverage.findings) {
 		if (!inScope.has(finding.nodeId)) continue
+		// 正規化的提示：種類是資訊，D402 第 5 點要它列進 `advisory`；覆蓋的其他資訊（沒涵蓋的邊界）照舊不列。
+		if (finding.kind === 'information' && finding.code === NORMALIZATION_HINT_CODE) {
+			if (once('information', finding.code, finding.nodeId, finding.path, finding.target, finding.message)) advisory.push({ kind: 'information', finding: { code: finding.code, node: finding.nodeId, path: finding.path }, message: finding.message })
+			continue
+		}
 		classify(finding.kind, { finding: { code: finding.code, node: finding.nodeId, path: finding.path }, message: finding.message, ...(finding.target === undefined ? {} : { target: finding.target }) })
 	}
 

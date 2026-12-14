@@ -778,6 +778,9 @@
       "branch_not_sampled": "Sampling did not take one if branch of a formula or predicate, and it is not proved unreachable.",
       "sampling_incomplete": "Sampling a formula or predicate did not finish."
     },
+    "rule": {
+      "normalization_hint": "This rule's statement has a number, but the rule has no decision table, formula or Predicate, so nothing checks that number. Write it as structured content, or mark the rule as not needing it. This is information only."
+    },
     "property": {
       "counterexample": "Some valid inputs make an authored property false.",
       "vacuous": "A property's assumption never holds, so the property checks nothing.",
@@ -1913,6 +1916,9 @@
       "details": "What was checked",
       "assumption": "Assumption:",
       "boundaries": "Boundaries: {thresholds} switch points covered, {ends} domain ends covered",
+      "normalization": "Normalization: {structured} of {counted} rules have structured content",
+      "normalizationNotNeeded": "({notNeeded} marked as not needed)",
+      "normalizationHint": "Number not checked",
       "more": "Load more",
       "shown": "Showing {shown} of {total} rows."
     },

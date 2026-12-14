@@ -681,6 +681,20 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 		// readiness 不算進 `contextId`：同樣的內容是同一份交接。
 		expect(strict.contextId).toBe(byDefault.contextId)
 	})
+
+	it('lists a normalization hint under advisory as information and gives the ratio of the Rules in items (W-07 acceptance (d), (e); 11 §6, D402)', async () => {
+		const workspace = await doorWorkspace([
+			rule('tmp:r4', 'tmp:f', '刷卡失敗 3 次要鎖卡。'),
+			rule('tmp:r5', 'tmp:f', '開門要在 2 秒內反應。', { normalizationNotNeeded: true }),
+		])
+		const { ids } = workspace
+		const name = namer(ids)
+		const built = await context(workspace, ids.f!)
+		expect(brief(built.readiness.advisory, name).filter(([, code]) => code === 'rule.normalization_hint')).toEqual([['information', 'rule.normalization_hint', 'r4', '/statement']])
+		expect(built.readiness.blocking).toEqual([])
+		// 範圍裡的 Rule：r1 到 r5 和用 constrains 加進來的 c1、c2；r5 標了不需要正規化，不進分母。
+		expect(built.normalization).toEqual({ counted: 6, structured: 3, notNeeded: 1, hints: 1 })
+	})
 })
 
 // 驗收依據（W-03h2，docs/plan/phase-1.md 的 W-03h2 列；11 §6、§7.4〔共識：D76、D265、D278、D329〕〔推得：D353、D357〕，18 §2）：

@@ -561,9 +561,9 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 		const accepted = await call('POST', `/api/projects/${spec.slug}/review-threads/${opened.body.thread.id}/resolve`, adminHeaders, { at: { branch: 'main' }, decision: { body: '櫃檯每天人工核對。', kind: 'accept_as_evidence' } })
 		expect(accepted.status, JSON.stringify(accepted.body)).toBe(200)
 		const after = await onMain('/traceability', { feature: ids.x! })
-		expect(after.summary).toEqual({ counted: 1, covered: 1, gaps: 0 })
+		expect(after.summary).toEqual({ counted: 1, covered: 1, gaps: 0, normalization: { counted: 1, structured: 0, notNeeded: 0, hints: 0 } })
 		expect(rowOf(after, ids.x1!)).toMatchObject({ status: 'covered', evidence: [{ kind: 'accepted', decisionId: opened.body.thread.id }] })
-		expect(after.workspace).toEqual({ counted: 5, covered: 4, gaps: 1 })
+		expect(after.workspace).toEqual({ counted: 5, covered: 4, gaps: 1, normalization: { counted: 5, structured: 3, notNeeded: 0, hints: 0 } })
 	})
 
 	it('names the source and refuses what it cannot read (D84): no default, long-lived branches and open change sets only, members only', async () => {

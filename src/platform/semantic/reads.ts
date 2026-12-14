@@ -145,7 +145,7 @@ function scenarioStepsText(data: JsonObject, display: FragmentDisplay, valueText
 	return { given: section('given'), when: section('when'), then: section('then') }
 }
 
-export type RuleSummary = Readonly<{ id: string; revision: ResourceRevision; rank: string; statement: string; deleted?: true; constrains?: readonly string[]; uiNotNeeded?: true }>
+export type RuleSummary = Readonly<{ id: string; revision: ResourceRevision; rank: string; statement: string; deleted?: true; constrains?: readonly string[]; uiNotNeeded?: true; normalizationNotNeeded?: true }>
 
 export type SemanticNodeView = Readonly<{
 	/**
@@ -292,6 +292,7 @@ function ruleSummary(read: SemanticNodeRead<'rule'>, display: FragmentDisplay): 
 		...(read.deleted ? { deleted: true as const } : {}),
 		...(ids(data.constrains) ? { constrains: ids(data.constrains)! } : {}),
 		...(data.uiNotNeeded === true ? { uiNotNeeded: true as const } : {}),
+		...(data.normalizationNotNeeded === true ? { normalizationNotNeeded: true as const } : {}),
 	}
 }
 
