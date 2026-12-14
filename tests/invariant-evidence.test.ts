@@ -735,6 +735,30 @@ describe('owner decisions D383 and D384', () => {
 	}
 })
 
+describe('causes of a row whose Scenario changed, with a base (review of D404)', () => {
+	const predRule: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:pred', data: { parent: 'tmp:order', statement: '折價券不超過小計。', expression: { predicates: { couponWithinSubtotal: { predicate: { op: 'lte', args: [{ noun: 'coupon' }, { formula: 'subtotal' }] } } } } } }
+	const invRule: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:inv', data: { parent: 'tmp:order', statement: '等待付款時，折價券不超過小計。', anchors: [{ lifecycleId: 'tmp:payment', state: 'awaitingPayment', kind: 'invariant', predicate: 'couponWithinSubtotal' }] } }
+
+	it('lists only the Scenario for its rows when its shared part changed, and never an unrelated source for a scope that changed too', async () => {
+		const { engine, ids } = await workspace([predRule, invRule, scenario('tmp:state', { examples: { inputs: ['items', 'coupon', { lifecycleId: 'tmp:payment' }], expects: [], rows: [row({ items: [item('500')], coupon: '300', payment: 'awaitingPayment' })] } })])
+		const state = ids['tmp:state']!
+		const before = await indexOf(engine)
+		// Scenario 共用的部分改了（`demonstrates`），同時錨點拿掉了（這一列在錨點的範圍從有變成沒有）。
+		const data = await stored(engine, 'scenario', state)
+		await write(engine, [{ op: 'update', id: state, data: { ...data, demonstrates: [ids['tmp:inv']!] } }], { [state]: await revisionOf(engine, 'scenario', state) })
+		const inv = await stored(engine, 'rule', ids['tmp:inv']!)
+		const withoutAnchors = Object.fromEntries(Object.entries(inv).filter(([key]) => key !== 'anchors'))
+		await write(engine, [{ op: 'update', id: ids['tmp:inv']!, data: withoutAnchors }], { [ids['tmp:inv']!]: await revisionOf(engine, 'rule', ids['tmp:inv']!) })
+		const head = await indexOf(engine)
+		const causes = (sources: readonly string[]) => computeImpact(head, sources, PRODUCT_IMPACT_POLICY, new Set(), before).filter(node => node.holder === state).map(node => node.via.map(via => via.changed))
+		// 給的來源不包含拿掉錨點的那條 Rule（例如只看一部分檔案時）：不會把範圍的改變記到不相干的來源（這裡是沒有改的 tmp:shipping）上。
+		expect(causes([state, ids['tmp:shipping']!])).toEqual([[state]])
+		// 有 base 時照舊一列只列一個原因：共用的部分改了就列 Scenario。
+		expect(causes([state, ids['tmp:inv']!])).toEqual([[state]])
+		expect(causes([state])).toEqual([[state]])
+	})
+})
+
 describe('W-03g1 review round 2', () => {
 	it('reports an out-of-range formula once per row, whichever ways find it', async () => {
 		const capped: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:cap', data: { parent: 'tmp:order', statement: '上限 1000。', expression: { formulas: { capped: { type: { type: 'money', currency: 'TWD', scale: 0, max: '1000' }, expression: { formula: 'subtotal' } } } } } }
