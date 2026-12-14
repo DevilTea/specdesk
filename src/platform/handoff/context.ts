@@ -12,7 +12,7 @@ import { readSemanticNodeById, type SemanticNodeView } from '../semantic/reads'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_SECTIONS } from '../semantic/schema'
 import { expandHandoffScope, type ExpandedRole, type HandoffExpansion, type HandoffScopeErrorCode, type HandoffScopeKind } from './expansion'
 import { handoffContextId, pinHandoff, type HandoffPinChanges, type HandoffPinned, type HandoffSource } from './pinned'
-import { computeHandoffReadiness, countsInHandoff, handoffAnchorIds, type HandoffDecision, type HandoffReadiness, type HandoffThread, type HandoffUnresolved } from './readiness'
+import { anchorId, computeHandoffReadiness, countsInHandoff, expandedTableHolders, handoffAnchorIds, type HandoffDecision, type HandoffReadiness, type HandoffThread, type HandoffUnresolved } from './readiness'
 import { HANDOFF_ANALYSIS_ASSUMPTIONS, handoffDefinitions, handoffLifecycleContent, handoffLifecycles, handoffNouns, nounDefinitionSlots, type HandoffDefinition, type HandoffLifecycle, type HandoffLifecycleViews, type HandoffNoun } from './structured'
 import { knownContradictionsIn, validationOf, waiverEvaluator } from './waivers'
 
@@ -302,7 +302,9 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 	// 留言串（W-03h1）和它們記錄的 Decision（W-03h2）：錨定在 pin 的資源上的。整份帶進來的 Lifecycle 和展開的名詞也在 pin 裡
 	// （W-03h3：交接帶它們的內容，上面還沒定案的留言串和 Decision 一樣算，18 §2.1〔推得：D126、D387〕），所以 Lifecycle 上的豁免
 	// （決定錨點的依據成不成立，11 §6、D278）也讀得到。
-	const threads = await input.threads(handoffAnchorIds(pinned))
+	// 只因依賴展開才帶進來、由範圍外的 Rule 持有的決策表：記在那條 Rule 上的豁免也要讀（D411；哪些算進來由 `readiness.ts` 決定）。
+	const tableHolders = new Set(expandedTableHolders(expansion))
+	const threads = await input.threads([...new Set([...handoffAnchorIds(pinned), ...tableHolders])].sort())
 
 	// 覆蓋（11 §6）：算進來的留言串有「接受為驗證依據」或 Lifecycle 整個節點的豁免時帶進去算（D278），沒有時用每份索引算一次的結果。
 	// 覆蓋只用這兩種（Rule 或 Scenario 上的豁免和覆蓋無關，不帶）。指定 `finding` 的豁免只涵蓋那一個矛盾，不當成「涵蓋那個 digest 下
@@ -311,6 +313,8 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 	const coverageDecisions = new Map<string, CoverageDecision[]>()
 	for (const thread of [...threads].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
 		const binding = thread.decision?.binding
+		// 持有依賴鏈上決策表的範圍外 Rule 上的 Decision 和覆蓋無關（那條 Rule 的覆蓋不在這份交接裡）。
+		if (tableHolders.has(anchorId(thread.anchor))) continue
 		if (!binding || binding.finding || binding.binds.length !== 1 || binding.binds[0]!.row !== undefined || !countsInHandoff(thread, source)) continue
 		const bind = binding.binds[0]!
 		if (binding.kind === 'waive' && !lifecycleAnchors.has(bind.node)) continue
