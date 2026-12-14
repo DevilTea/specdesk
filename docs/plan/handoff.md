@@ -36,7 +36,7 @@
 | W-03g1 | 完成 | #139 | D383–D386 |
 | W-03h1 | 完成 | #143、#146 | D387–D394 |
 | W-03b2 | 完成 | #147 | D395 |
-| W-03b3 | 完成 | #151 | （沒有新的決定） |
+| W-03b3 | 完成 | #151 | D409（判讀七項，2026-12-14 確認） |
 | W-03g2 → W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j | 待開始 | | |
 
 W-03g1（2026-12-12 merge）做了：
@@ -87,7 +87,7 @@ W-03b3（2026-12-13 merge）做了：
 - **轉正**：AGENTS.md、`packages/README.md`、`docs/packages/README.md`、`package.json` 拿掉「實驗性」字樣，`wire-format.md` 標明版本 2 是定稿；打包後的使用端檢查（`packages/bedrock/tests/expression/consumer`）釘住公開的 export 和格式版本。
 - 測試：bedrock 1,320 個測試；隨機小定義加完整列舉對照分支、單調性、mutant 的每個答案。expression 的 mutation 分數（不算 timeout）92.19%（8,229 個 mutant），門檻 90%；各檔的分數和怎麼跑的記在 PR #151 的留言。
 
-W-03b3 自己定的實作細節（RFC 沒有寫到這麼細，PR #151 的說明逐項列出，之後可以調）：
+W-03b3 自己定的實作細節（RFC 沒有寫到這麼細，PR #151 的說明逐項列出；owner 在 2026-12-14 整批確認，記成 D409，預設的上限仍是暫定值）：
 
 - 「等價的 mutant」定成：原本求得出值的每一組合法輸入，mutant 也求得出相同的值；原本就求不出值的輸入不算。區間分析之外，線性整數算術證得出等價的也排除，用 `method` 分開標，呼叫端可以只認 `interval`（D345 第 4 點的字面只寫區間分析）。
 - 比較有一邊直接是數值字面值時不另外互換比較子（在格點上和改字面值是同一個 mutant）；字面值直接是比較的一邊時，格點照比較另一邊的型別的小數位數（`in` 的選項照被比的那一邊），其他位置用字面值自己的位數。
@@ -103,6 +103,7 @@ W-03b3 沒做、留給後面的項目：PBT 放進 specdesk 的 validate、seed 
 這些是 review 時發現、判斷不擋 merge、留到之後處理的事。處理前照 AGENTS.md 確認 RFC 有沒有依據。
 
 - **Impact 的決策表行為差異**（W-03e）：只改 guard 或只改來源名詞的單位時，`get_impact` 的 `decisionTables` 不會列出這張表的行為差異；受影響的範圍（`affected`）照樣包含它。21 §5 把 guard 和名詞的 `type` 列為值的語意改變。
+- **沒有 base 的 `get_impact` 給 Scenario 時要列出每一列**（D404，owner 2026-12-14 決定）：目前一列都不列，還沒改。W-03g2 merge 之後開一個小 PR 做。
 - **bedrock 的決策表 define 工作量上限**（W-03c1）：10,000,000 單位是估計值，沒有用真實的表量測過。W-03e 已經讓 specdesk 的寫入上限保證通過檢查的表 define 得過。
 - **方塊代數的分割沒有最小化**（W-03c2）：結果正確，但區域可能比必要的多。
 - **validate 沒有增量檢查**：每次 validate 都重新編譯和分析每條 Rule 的閉包、每張決策表、每個例子表。D345 的工程改進（增量檢查、跨變更集快取）照計畫「實作時一起考慮」，目前是線性成本，還沒做。
@@ -152,18 +153,19 @@ W-03b3 沒做、留給後面的項目：PBT 放進 specdesk 的 validate、seed 
 
 ## 3. 等 owner 決定的事
 
-- **RFC 裡的〔待討論〕**（`node docs/rfc/tools/check.mjs` 會列出）：`cross-cutting/26-packaging-migration.md` §7（Expression、Predicate、Operation Contract 的研究）和「Operation Contract 放在哪一層」；`domains/16-api-contract.md` §1「產生的部分不存檔」裡引用名詞的寫法（這一條本身是〔共識：D333〕，只有引用名詞的寫法在第 4 階段決定）。這些都不在 W-03 的範圍裡。另外有 `domains/11-semantic-spec.md` §7.4 的 guard 抽象（D396）：結果的歸類、假設說明和上限在 W-05 的設計階段決定；`cross-cutting/26-packaging-migration.md` §3 的提早寫一小塊規格（D397）和 `domains/11-semantic-spec.md` §6 的正規化覆蓋率（D398）：細節在 W-06、W-07 的設計階段決定。
-- **W-05 的設計**：owner 2026-12-13 決定補做 guard 抽象（D396），位置已經確認（W-07 之後、S-01 之前，D399）。設計階段要問的題目列在 phase-1.md 的 W-05 一節。
-- **W-06、W-07 的設計**：owner 2026-12-13 決定補做（D397、D398），位置已經確認（W-03j 之後依序是 W-06、W-07，D399）。兩項設計階段要問的題目列在 phase-1.md 的 W-06、W-07 兩節。
-- **2026-12-13 對話裡提過、沒有排進計畫也沒有定案的提案**（接手的 session 提的；owner 決定補做的是 guard 抽象、提早寫一小塊規格、正規化覆蓋率，下面兩項 owner 沒有選）：事件宣告它會改哪些名詞（frame condition 最小的形式）和後置條件重用性質的 `followUp`（D361），兩者屬於 backlog §11 的 Operation Contract；兩條 Rule 對同一件事結論不同的比對。要不要做、排在哪裡，都要 owner 決定。
-- **W-03b3 的判讀**（PR #151 說明的「我自己的判讀」七項，摘要在 §1.2）：RFC 沒有寫到這麼細，接手的 session 照自己的判讀做了，owner 還沒有看過。其中一項是轉正的條件：較早的研究文件（`docs/rfc/research/w03-structured-content.md`）把「上限定案」「wire format 由 owner 接受」列成轉正的條件，計畫的驗收（phase-1.md）只寫「拿掉實驗性字樣、wire format 文件定稿」；W-03b3 照計畫的驗收做，預設的上限仍標成暫定。owner 有不同看法時再調整。
+- **RFC 裡的〔待討論〕**（`node docs/rfc/tools/check.mjs` 會列出）：`cross-cutting/26-packaging-migration.md` §7（Expression、Predicate、Operation Contract 的研究）和「Operation Contract 放在哪一層」；`domains/16-api-contract.md` §1「產生的部分不存檔」裡引用名詞的寫法（這一條本身是〔共識：D333〕，只有引用名詞的寫法在第 4 階段決定）。這些都不在 W-03 的範圍裡。Operation Contract 在 2026-12-14 定了方向（D406），仍然是待研究。guard 抽象、提早寫一小塊規格、正規化覆蓋率的設計題在 2026-12-14 定案（D400–D402、D405）。
+- **W-05 的上限數值**：guard 抽象的設計題 owner 在 2026-12-14 確認（D405）；guard 組合的上限數值等量過再由 owner 確認。
+- **W-06 開工時要先確認的事**：設計題 owner 在 2026-12-14 確認（D400–D402）。W-03j 做完時寫入工具寫不寫得出「變更集從草稿到 merge」這一塊、雲端環境跑不跑得起平台和 push 到 `specdesk-spec`，都還沒有試過；不行就回報 owner。
+- **長期的 specdesk 實例架在哪裡**（D401）：整份重寫之前由 owner 決定。
+- **2026-12-13 對話裡提過的兩個提案**：owner 在 2026-12-14 決定都先不排進計畫。Operation Contract（包括「事件宣告會改哪些名詞」和後置條件重用 `followUp`）定了方向、留在待研究（D406，backlog §11）；兩條 Rule 對同一件事結論不同的比對記進待研究清單，等真的案例（D408）。
+- ~~W-03b3 的判讀~~：owner 在 2026-12-14 整批確認，記成 D409；預設的上限仍是暫定值。
 - **S-01 的結論**：spike 做完後，D263、D243、D313 要不要修訂、要不要納入實作，由 owner 決定。
 - **第 1 階段恢復的時機**：W-03、W-06、W-07、W-05 和 S-01 完成後由 owner 決定。
-- **錨點連到另一條 Rule 的 Predicate 時，證據層級怎麼算**（W-03g1 最後一輪 review 提出，還沒問 owner，未定案）：Rule A 的 invariant 錨點連到 Rule B 的 Predicate P，Scenario 只 `demonstrates` A，列在錨點範圍內求值了 P。目前照 11 §6「列實際求值到那條 Rule 的定義」的字面，A 的 Scenario 依據是「結構正確」，A 的 invariant 錨點依據是「例子求值一致」。要不要把「錨點連到的 Predicate」也算成 A 的定義，需要 owner 決定。
-- **沒有 base 時 `get_impact(refs=[Scenario])`**（同上，未定案）：給 Rule 時會把它的定義全部當成改了（最壞情況），給 Scenario 時不把它共用的部分當成改了，所以不列出任何列。RFC 沒寫這種情況；目前的行為可以接受，但兩者不對稱。
-- 先前 session 的 owner 授權（見 §4.1）：2026-12-12 owner 在對話中說新環境一樣由它評估 commit、PR、merge 的時機；RFC 的決定和範圍變更仍然要 owner。「RFC 和計畫的狀態更新直接 push 到 main」沒有另外確認，新環境目前一律走 PR。commit 的作者照 owner 2026-12-13 說的掛 owner 的名字，協作的 AI 列在 `Co-Authored-By`。
+- ~~錨點連到另一條 Rule 的 Predicate 時，證據層級怎麼算~~：owner 在 2026-12-14 決定維持現在的算法，同一次求值只記在錨點那一格（D403）。
+- ~~沒有 base 時 `get_impact(refs=[Scenario])`~~：owner 在 2026-12-14 決定改成對稱，列出這個 Scenario 的每一列（D404）；還沒實作，見 §1.3。
+- 先前 session 的 owner 授權（見 §4.1）：2026-12-12 owner 在對話中說新環境一樣由它評估 commit、PR、merge 的時機；RFC 的決定和範圍變更仍然要 owner。owner 在 2026-12-14 確認新環境維持全部走 PR，RFC 和計畫的狀態更新也不直接 push 到 main。commit 的作者照 owner 2026-12-13 說的掛 owner 的名字，協作的 AI 列在 `Co-Authored-By`。
 
-對話裡談過、但沒有寫進 `decisions.md` 的內容一律不算定案。目前沒有已談妥卻沒記錄的決定：W-03 期間 owner 選定的每一題都已經記成 D 編號（最新到 D399）。
+對話裡談過、但沒有寫進 `decisions.md` 的內容一律不算定案。目前沒有已談妥卻沒記錄的決定：W-03 期間 owner 選定的每一題都已經記成 D 編號（最新到 D409）。
 
 ## 4. 工作習慣和做法
 
@@ -178,7 +180,7 @@ W-03b3 沒做、留給後面的項目：PBT 放進 specdesk 的 validate、seed 
 - **不要把自己的提案寫成〔共識〕**。〔共識〕只對應 `decisions.md` 裡 owner 確認過的 D 編號。
 - **單線作業**（2026-12-04）：一次一個工作項目，做完 review、修正、CI、merge、更新計畫狀態，才開始下一項。不要平行開多個實作 PR，也不要疊 stacked PR。
 - **自己 merge**（2026-12-07）：先前的 session 獲授權在「獨立 review 加上 CI 全綠」之後自己 merge PR；RFC 的決定和範圍變更仍然要 owner。
-- **RFC 和計畫的狀態更新**：先前的 session 獲授權把 owner 已確認的 RFC 內容、以及計畫狀態欄的更新直接 commit 並 push 到 main（不開 PR）。功能和程式碼一律走 PR；實作過程中產生的決定（新的 D 編號）跟著那個 PR，放在獨立的 docs commit（見 §4.2）。
+- **RFC 和計畫的狀態更新**：先前的 session 獲授權把 owner 已確認的 RFC 內容、以及計畫狀態欄的更新直接 commit 並 push 到 main（不開 PR）。功能和程式碼一律走 PR；實作過程中產生的決定（新的 D 編號）跟著那個 PR，放在獨立的 docs commit（見 §4.2）。 **2026-12-14 owner 確認新環境維持全部走 PR**：狀態更新跟著該項工作的 PR 一起進，單獨的文件更新開純文件 PR，CI 過了自己 merge；不直接 push 到 main（CI 會跑 RFC 的檢查工具，直接 push 會跳過它）。
 - **bedrock 的邊界**（D344）：bedrock 要保持可以獨立發布，任何需要 SpecDesk 詞彙的東西（節點 ID、錨點、覆蓋、證據層級、readiness、Impact、MCP、D265 的診斷種類）都留在 specdesk。
 - **不要主動提簡報**：owner 會明說什麼時候要更新簡報。
 - 回覆和文件用台灣繁體中文；回報 repo 的修改時第一行寫「狀態：完成／部分完成／受阻／未驗證」。

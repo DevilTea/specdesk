@@ -12,7 +12,7 @@
 | View Spec | `intent`、`entryConditions`、`interactionRules`、`constraints`、`accessibility`、`references`、`decisions`（全部是自由文字；新結構見 §2.1，D104） |
 | UX Flow | 步驟（指向 View 或 Variant）、轉場（由 `(widgetId, event)` 觸發） |
 
-- View 的 IR 要不要改成 specdesk 自己定義的 schema、結構修改用 SourcePatch 還是以 ID 定位的操作、Widget ID 的性質，在第 2 階段開工前一起決定，和 manifest schema（D116）同一個時機〔時機已定：D334〕。
+- View 的 IR 要不要改成 specdesk 自己定義的 schema、結構修改用 SourcePatch 還是以 ID 定位的操作、Widget ID 的性質，在第 2 階段開工前一起決定，和 manifest schema（D116）同一個時機〔時機已定：D334〕。 2026-12-14 owner 只記下傾向，不是定案（D407）：儲存格式沿用 widget-core 的格式；修改 View 用以 ID 指定 widget 的操作；Widget ID 改成系統配發的內部 ID 加一個可以改的名稱。第 2 階段設計時查證 widget-core 的實際格式之後再定。
 
 ## 2. 新工具的變動〔共識：D157、D158〕
 
