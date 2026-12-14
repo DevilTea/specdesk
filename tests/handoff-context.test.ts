@@ -151,6 +151,8 @@ const namer = (ids: Ids) => {
 	return (id: string) => names.get(id) ?? id
 }
 const brief = (entries: readonly ReadinessEntry[], name: (id: string) => string) => entries.map(entry => [entry.kind, entry.finding.code, name(entry.finding.node), entry.finding.path])
+/** 不看帶進來的 Lifecycle 自己的診斷：門、警報的事件和狀態沒有寫敘述，W-03h3 起它們也在範圍裡（另有專門的測試）。 */
+const besidesLifecycles = <Row extends readonly unknown[]>(rows: readonly Row[]): Row[] => rows.filter(row => !['door', 'alarm', 'ring'].includes(row[2] as string))
 const exampleRows = async (engine: FileNativePersistence, id: string) => ((await stored(engine, 'scenario', id)).examples as JsonObject & { rows: (JsonObject & { id: string; title: string })[] }).rows
 
 async function scopeError(run: () => unknown): Promise<string> {
@@ -198,12 +200,12 @@ describe('scope expansion (W-03h1 acceptance 1; 18 §2 steps 0 and 1, §2.1; D33
 		const listed = new Set([...built.items.map(item => item.ref), ...built.references.map(reference => reference.ref), ...built.stories.map(story => story.ref), ...built.fixtures.map(fixture => fixture.ref)])
 		for (const outside of ['c3', 's3', 'st2', 'x']) expect(listed.has(ids[outside]!), outside).toBe(false)
 		expect(built.items.filter(item => item.kind === 'rule').map(item => [name(item.ref), name(item.parent!)])).toEqual([['r1', 'f'], ['r2', 'f'], ['r3', 'f'], ...byId(['c1', 'c2']).map(item => [item, 'c'])])
-		// 只列參照的節點：關係和結構性引用的目標（Lifecycle、名詞、`constrains` 的 Rule 所屬的 Feature、範圍外的 Rule）。
+		// 只列參照的節點：關係和結構性引用的目標（`constrains` 的 Rule 所屬的 Feature、範圍外的 Rule）。Lifecycle 整份帶進來、名詞展開
+		// （W-03h3），不在這裡。
 		const references = new Map(built.references.map(reference => [name(reference.ref), { kind: reference.kind, title: reference.title, relations: reference.relations, from: reference.from.map(name).sort() }]))
-		expect([...references.keys()].sort()).toEqual(['alarm', 'c', 'door', 'role', 'x1'])
-		expect(references.get('door')).toMatchObject({ kind: 'lifecycle', title: '門', from: ['r1', 's1'] })
-		expect(references.get('alarm')).toMatchObject({ kind: 'lifecycle', title: '警報', from: ['c1'] })
-		expect(references.get('role')).toMatchObject({ kind: 'noun', title: '角色', from: ['r2', 's2', 's5'] })
+		expect([...references.keys()].sort()).toEqual(['c', 'x1'])
+		expect(built.lifecycles.map(lifecycle => [name(lifecycle.ref), lifecycle.title, lifecycle.from.map(name).sort()])).toEqual([['door', '門', ['r1', 's1']], ['alarm', '警報', ['c1']]])
+		expect(built.nouns.map(noun => [name(noun.ref), noun.title, noun.from.map(name).sort()])).toEqual([['role', '角色', ['r2', 's2', 's5']]])
 		expect(references.get('c')).toEqual({ kind: 'feature', title: '共用政策', relations: ['parent'], from: ['c1', 'c2'] })
 		expect(references.get('x1')).toEqual({ kind: 'rule', title: '登記過的訪客才能進門。', relations: ['demonstrates'], from: ['s4'] })
 		// 動機 Story 的摘要（第 1 步）和引用到的範例資料（D91）。
@@ -224,9 +226,11 @@ describe('scope expansion (W-03h1 acceptance 1; 18 §2 steps 0 and 1, §2.1; D33
 		// 每個參照都是一份資源，用它的 uri 讀得到內容。
 		for (const reference of built.references) expect(await handoffItemContent(index, reference.ref), reference.ref).toBeDefined()
 		expect(built.references.find(reference => reference.ref === ids.x2)).toMatchObject({ kind: 'rule', title: '手續費是 50 元。', from: [ids.r4] })
-		expect(built.references.find(reference => reference.ref === ids.amount)).toMatchObject({ kind: 'noun', title: '金額', from: [ids.r4] })
+		// 名詞展開進 `nouns[]`（W-03h3，D362），不再只列參照。
+		expect(built.references.some(reference => reference.kind === 'noun')).toBe(false)
+		expect(built.nouns.find(noun => noun.ref === ids.amount)).toMatchObject({ key: 'amount', title: '金額', from: [ids.r4] })
 		// 例子表的值引用名詞的 enum 值：列的是名詞。
-		expect(built.references.find(reference => reference.ref === ids.role)!.from).toContain(ids.s5)
+		expect(built.nouns.find(noun => noun.ref === ids.role)!.from).toContain(ids.s5)
 	})
 
 	it('leaves soft-deleted Rules and Scenarios out, and refuses a scope that is missing, deleted or of another kind (D58)', async () => {
@@ -258,7 +262,8 @@ describe('scope expansion (W-03h1 acceptance 1; 18 §2 steps 0 and 1, §2.1; D33
 		// Rule：示範它的 Scenario 和 `constrains` 它的 Rule；所屬的 Feature 只列參照，帶動機 Story 的摘要。
 		const ofRule = await context(workspace, ids.r2!)
 		expect(ofRule.items.map(item => [name(item.ref), item.role])).toEqual([['r2', 'scope'], ['c2', 'constraint'], ['s5', 'expanded']])
-		expect(sorted(ofRule.references.map(reference => name(reference.ref)))).toEqual(['c', 'f', 'role'])
+		expect(sorted(ofRule.references.map(reference => name(reference.ref)))).toEqual(['c', 'f'])
+		expect(ofRule.nouns.map(noun => name(noun.ref))).toEqual(['role'])
 		expect(ofRule.references.find(reference => reference.ref === ids.f)).toMatchObject({ kind: 'feature', relations: ['parent'], from: [ids.r2] })
 		expect(ofRule.stories.map(story => name(story.ref))).toEqual(['st'])
 		// 同一個 Feature 的其他 Rule 不進來。
@@ -267,7 +272,8 @@ describe('scope expansion (W-03h1 acceptance 1; 18 §2 steps 0 and 1, §2.1; D33
 		// Scenario：它示範的 Rule；Rule 所屬的 Feature 只列參照。
 		const ofScenario = await context(workspace, ids.s4!)
 		expect(ofScenario.items.map(item => [name(item.ref), item.role])).toEqual([['s4', 'scope'], ...sorted([ids.r3!, ids.x1!]).map(id => [name(id), 'expanded'])])
-		expect(sorted(ofScenario.references.map(reference => name(reference.ref)))).toEqual(['f', 'role', 'x'])
+		expect(sorted(ofScenario.references.map(reference => name(reference.ref)))).toEqual(['f', 'x'])
+		expect(ofScenario.nouns.map(noun => name(noun.ref))).toEqual(['role'])
 		// 直接示範 Feature 的 Scenario：Feature 只列參照，不把整個 Feature 展開。
 		const ofFeatureScenario = await context(workspace, ids.s2!)
 		expect(ofFeatureScenario.items.map(item => name(item.ref))).toEqual(['s2'])
@@ -300,8 +306,10 @@ describe('pinned and staleness (W-03h1 acceptance 1 to 3; 18 §2.1, D281, D357)'
 		const nodes = ['f', 'r1', 'r2', 'r3', 'c1', 'c2', 's1', 's2', 's4', 's5'].map(item => ids[item]!)
 		expect(built.pinned.nodes).toEqual(sorted(nodes))
 		expect(built.pinned.gitCommit).toBe('commit-1')
-		expect(built.pinned.resources.map(resource => resource.ref)).toEqual(sorted([...nodes, ids.st!, ids.fx!, ...rows.map(row => row.id)]))
-		const kinds: Readonly<Record<string, string>> = { f: 'feature', r1: 'rule', c1: 'rule', s5: 'scenario', st: 'story', fx: 'fixture' }
+		// 整份帶進來的 Lifecycle、展開的名詞和定義各一筆（W-03h3；另見「structured content」那一組）。
+		const access = ((await stored(engine, 'rule', ids.r2!)).decisionTable as JsonObject).id as string
+		expect(built.pinned.resources.map(resource => resource.ref)).toEqual(sorted([...nodes, ids.st!, ids.fx!, ...rows.map(row => row.id), ids.door!, ids.alarm!, ids.role!, access]))
+		const kinds: Readonly<Record<string, string>> = { f: 'feature', r1: 'rule', c1: 'rule', s5: 'scenario', st: 'story', fx: 'fixture', door: 'lifecycle', role: 'noun' }
 		for (const [item, kind] of Object.entries(kinds)) {
 			const pinned = built.pinned.resources.find(resource => resource.ref === ids[item])!
 			expect(pinned, item).toEqual({ ref: ids[item], kind, digest: digests.get(ids[item]!), revision: await revisionOf(engine, kind, ids[item]!) })
@@ -309,7 +317,7 @@ describe('pinned and staleness (W-03h1 acceptance 1 to 3; 18 §2.1, D281, D357)'
 		// 例子列：`holder` 是它的 Scenario，沒有自己的 revision（它在 Scenario 的檔案裡）。
 		for (const row of rows) expect(built.pinned.resources.find(resource => resource.ref === row.id)).toEqual({ ref: row.id, kind: EXAMPLE_ROW_KIND, digest: digests.get(row.id), holder: ids.s5 })
 		expect(new Set(built.pinned.resources.map(resource => resource.digest)).size).toBe(built.pinned.resources.length)
-		// 只列參照的節點不 pin（Lifecycle 的內容在 W-03h3）。
+		// 只列參照的節點不 pin。
 		for (const reference of built.references) expect(built.pinned.resources.some(resource => resource.ref === reference.ref)).toBe(false)
 		expect(built.contextId).toBe(handoffContextId(MAIN, ids.f!, built.pinned))
 		expect(built.contextId).toMatch(/^hc1-[0-9a-f]{32}$/u)
@@ -411,7 +419,7 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 		const name = namer(ids)
 		const built = await context(workspace, ids.f!)
 		expect(built.readiness.blocking).toEqual([])
-		expect(brief(built.readiness.advisory, name).filter(entry => entry[0] !== 'coverageGap').sort()).toEqual([
+		expect(besidesLifecycles(brief(built.readiness.advisory, name)).filter(entry => entry[0] !== 'coverageGap').sort()).toEqual([
 			['checkIncomplete', 'event_path.replay_incomplete', 'big', '/eventPath'],
 			['unfinished', 'decision_table.gap', 'gap', '/decisionTable/rules'],
 		])
@@ -590,12 +598,14 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 			thread('t04', { node: ids.s5!, row: row!.id }),
 			thread('t05', { resourceId: ids.fx! }),
 			thread('t06', { node: ids.st! }),
-			// 不算的：已定案、已駁回、屬於別的還開著的變更集、影響確認串、錨定在範圍外的節點（c3）和只列參照的節點（門）。
+			// 不算的：已定案、已駁回、屬於別的還開著的變更集、影響確認串、錨定在範圍外的節點（c3）和只列參照的節點（共用政策）。
 			thread('t07', { node: ids.r1! }, { state: 'resolved' }),
 			thread('t08', { node: ids.r1! }, { state: 'dismissed' }),
 			thread('t09', { node: ids.r1! }, { changeSetId: 'cs-other', changeSetState: 'open' }),
 			thread('t10', { node: ids.r1! }, { kind: 'impact' }),
 			thread('t11', { node: ids.c3! }),
+			thread('t11b', { node: ids.c! }),
+			// 整份帶進來的 Lifecycle 列進 `pinned`（W-03h3），錨定在它上面的照算（18 §2.1「留言串錨定在 `pinned` 的資源上才算在範圍內」）。
 			thread('t12', { node: ids.door! }),
 			// 別的變更集的看它的結果（D391）：已經 merge、來源包含那次 merge 的照長期分支上的算；被放棄的、查不到狀態的不算。
 			thread('t14', { node: ids.r3! }, { changeSetId: 'cs-merged', changeSetState: 'merged', mergeInSource: true }),
@@ -607,10 +617,10 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 		]
 		const asked: (readonly string[])[] = []
 		const built = await context(workspace, ids.f!, { threads, asked })
-		// 向留言串服務問的是 pin 的資源（例子列算它的 Scenario），加上範圍內 Rule 的錨點所在的 Lifecycle（W-03h2：只看上面有種類的 Decision）。
-		expect(asked).toEqual([sorted([...handoffAnchorIds(built.pinned), ids.door!, ids.alarm!])])
-		expect(handoffAnchorIds(built.pinned)).toEqual(sorted(['f', 'r1', 'r2', 'r3', 'c1', 'c2', 's1', 's2', 's4', 's5', 'st', 'fx'].map(item => ids[item]!)))
-		expect(built.unresolved.openThreads.map(item => item.ref)).toEqual(['t01', 't02', 't03', 't04', 't05', 't06', 't14'])
+		// 向留言串服務問的是 pin 的資源：例子列和展開的公式、Predicate、決策表算持有它的節點，不另外問。
+		expect(asked).toEqual([handoffAnchorIds(built.pinned)])
+		expect(handoffAnchorIds(built.pinned)).toEqual(sorted(['f', 'r1', 'r2', 'r3', 'c1', 'c2', 's1', 's2', 's4', 's5', 'st', 'fx', 'door', 'alarm', 'role'].map(item => ids[item]!)))
+		expect(built.unresolved.openThreads.map(item => item.ref)).toEqual(['t01', 't02', 't03', 't04', 't05', 't06', 't12', 't14'])
 		expect(built.unresolved.openThreads.at(-1)).toEqual({ ref: 't14', anchor: { node: ids.r3 }, state: 'open', blocking: true, changeSetId: 'cs-merged' })
 		expect(built.unresolved.openThreads[3]).toEqual({ ref: 't04', anchor: { node: ids.s5, row: row!.id }, state: 'open', blocking: true, changeSetId: null })
 		const blocking = built.readiness.blocking.filter(entry => entry.kind === 'openBlockingThread')
@@ -620,12 +630,13 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 			['t04', 'review.open_blocking_thread', ids.s5],
 			['t05', 'review.open_blocking_thread', ids.fx],
 			['t06', 'review.open_blocking_thread', ids.st],
+			['t12', 'review.open_blocking_thread', ids.door],
 			['t14', 'review.open_blocking_thread', ids.r3],
 		])
-		expect(built.readiness.blocking).toHaveLength(6)
+		expect(built.readiness.blocking).toHaveLength(7)
 		// 變更集的預覽：再加上屬於那個變更集的留言串；別的還開著的、被放棄的變更集的還是不算。
 		const preview = await context(workspace, ids.f!, { threads: [...threads, thread('t13', { node: ids.r1! }, { changeSetId: 'cs-1', changeSetState: 'open' })], source: { changeSetId: 'cs-1' } })
-		expect(preview.unresolved.openThreads.map(item => item.ref)).toEqual(['t01', 't02', 't03', 't04', 't05', 't06', 't13', 't14'])
+		expect(preview.unresolved.openThreads.map(item => item.ref)).toEqual(['t01', 't02', 't03', 't04', 't05', 't06', 't12', 't13', 't14'])
 		expect(preview.unresolved.openThreads.find(item => item.ref === 't13')!.changeSetId).toBe('cs-1')
 	})
 
@@ -662,11 +673,11 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 		const { ids } = workspace
 		const name = namer(ids)
 		const byDefault = await context(workspace, ids.f!)
-		expect(brief(byDefault.readiness.advisory, name)).toEqual([['coverageGap', 'coverage.no_evidence', 'c2', '/']])
+		expect(besidesLifecycles(brief(byDefault.readiness.advisory, name))).toEqual([['coverageGap', 'coverage.no_evidence', 'c2', '/']])
 		expect(byDefault.readiness.blocking).toEqual([])
 		const strict = await context(workspace, ids.f!, { gapsBlock: true })
 		expect(brief(strict.readiness.blocking, name)).toEqual([['coverageGap', 'coverage.no_evidence', 'c2', '/']])
-		expect(strict.readiness.advisory).toEqual([])
+		expect(besidesLifecycles(brief(strict.readiness.advisory, name))).toEqual([])
 		// readiness 不算進 `contextId`：同樣的內容是同一份交接。
 		expect(strict.contextId).toBe(byDefault.contextId)
 	})
@@ -950,8 +961,10 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		const item = (built: HandoffContext, key: string) => built.items.find(candidate => candidate.ref === ids[key])!
 		const kinds = (built: HandoffContext, key: string) => item(built, key).evidence!.map(entry => entry.kind)
 
-		// 沒有 Decision：c2 沒有依據（覆蓋缺口）；門有必要的 assertion 不成立，r1 在門上的錨點不算依據。
+		// 沒有 Decision：c2 沒有依據（覆蓋缺口）；門有必要的 assertion 不成立，r1 在門上的錨點不算依據。門整份帶進交接（W-03h3），
+		// 必要 assertion 的 FAIL 是已知矛盾，列進 `blocking`（P1-25）。
 		const before = await context(workspace, ids.f!)
+		expect(brief(before.readiness.blocking, name)).toEqual([['knownContradiction', 'lifecycle.assertion_failed', 'door', expect.stringMatching(/^\/machines\//u)]])
 		expect(brief(before.readiness.advisory, name)).toContainEqual(['coverageGap', 'coverage.no_evidence', 'c2', '/'])
 		expect(item(before, 'c2')).toMatchObject({ coverage: 'gap', evidence: [] })
 		expect(kinds(before, 'r1')).toEqual(['scenario'])
@@ -959,10 +972,9 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		const asked: (readonly string[])[] = []
 		const threads = [
 			thread('t1', { node: ids.c2! }, decided(accepted, '人工驗過稽核紀錄。')),
-			// 門只列參照，不是 pin 的節點：它上面有種類的 Decision 照樣算、照樣列；一般的 Decision 和還開著的留言串不算。
+			// 門整份帶進來、列進 `pinned`（W-03h3）：錨定在它上面的 Decision 和留言串照一般的規則算，有沒有種類都列。
 			thread('t2', { node: ids.door! }, decided(onDoor, '鎖是刻意保留的。')),
 			thread('t3', { node: ids.door! }, { state: 'resolved', decision: { text: '門的命名照舊。', recordedAt: '2026-12-14T00:00:00.000Z' } }),
-			thread('t4', { node: ids.door! }),
 		]
 		const built = await context(workspace, ids.f!, { threads, asked })
 		expect(asked[0]).toContain(ids.door)
@@ -970,9 +982,15 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		expect(item(built, 'c2')).toMatchObject({ coverage: 'covered', evidence: [{ kind: 'accepted', decisionId: 't1' }] })
 		expect(kinds(built, 'r1')).toEqual(['scenario', 'invariant_anchor'])
 		expect(item(built, 'r1').evidence!.find(entry => entry.kind === 'invariant_anchor')!.claim).toMatch(/waived by Decision t2/u)
-		expect(built.decisions.map(decision => [decision.ref, decision.kind, decision.inEffect, decision.binds?.map(bind => name(bind.node))])).toEqual([['t1', 'accept_as_evidence', true, ['c2']], ['t2', 'waive', true, ['door']]])
+		expect(built.decisions.map(decision => [decision.ref, decision.kind, decision.inEffect, decision.binds?.map(bind => name(bind.node))])).toEqual([['t1', 'accept_as_evidence', true, ['c2']], ['t2', 'waive', true, ['door']], ['t3', undefined, undefined, undefined]])
 		expect(built.unresolved.openThreads).toEqual([])
+		// 門的必要 assertion 的 FAIL 有有效的豁免：從 `blocking` 移到 `advisory`，帶豁免的留言串。
 		expect(built.readiness.blocking).toEqual([])
+		expect(built.readiness.advisory.find(entry => entry.finding.code === 'lifecycle.assertion_failed')).toMatchObject({ kind: 'knownContradiction', waiver: 't2', finding: { node: ids.door } })
+		// 門上還開著的阻擋性留言串照算。
+		const open = await context(workspace, ids.f!, { threads: [...threads, thread('t4', { node: ids.door! })] })
+		expect(open.unresolved.openThreads.map(item => item.ref)).toEqual(['t4'])
+		expect(brief(open.readiness.blocking, name)).toEqual([['openBlockingThread', 'review.open_blocking_thread', 'door', '/']])
 		expect(built.contextId).toBe(before.contextId)
 		// 豁免不是驗證依據，接受為驗證依據也不是豁免：種類對調就都不算。
 		const swapped = await context(workspace, ids.f!, { threads: [thread('t1', { node: ids.c2! }, decided({ ...accepted, kind: 'waive' })), thread('t2', { node: ids.door! }, decided({ ...onDoor, kind: 'accept_as_evidence' }))] })
@@ -1003,7 +1021,291 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		const changed = await context(workspace, ids.f!, { threads })
 		expect(item(changed, 'c2')).toMatchObject({ coverage: 'gap', evidence: [] })
 		expect(kinds(changed, 'r1')).toEqual(['scenario', 'invariant_anchor'])
-		expect(changed.decisions.map(decision => [decision.ref, decision.inEffect])).toEqual([['t1', false], ['t2', true]])
+		expect(changed.decisions.map(decision => [decision.ref, decision.inEffect])).toEqual([['t1', false], ['t2', true], ['t3', undefined]])
+	})
+})
+
+// 驗收依據（W-03h3，docs/plan/phase-1.md 的 W-03h3 列和 P1-25；18 §2.1〔共識：D250、D357、D362、D363〕〔推得：D250、D354〕）：
+// (1) P1-25：「Feature 範圍的交接包含它的 Rule、Clause 錨定的 Lifecycle 和 Scenario 的 `eventPath` 用到的 Lifecycle；digest 列進 `pinned`；
+//     每一項 Lifecycle 分析結果都帶假設說明；必要 assertion 的 FAIL 列進 `blocking`，探索性 assertion 的 FAIL 列進 `advisory`」。
+// (2) 結構化內文：「名詞和定義沿依賴遞移展開，digest 都列進 `pinned`，依賴鏈上的定義改了交接就過期（D362）」；決策表的區域、證據和
+//     假設說明（D261、D265、D312）。(3) 例子表的狀態欄引用的 Lifecycle 加進 `lifecycles[]`。
+// 定義的 digest 算哪些欄位、留言串算不算、探索性 assertion 的 FAIL 用哪一種列，是實作的判讀（`expansion.ts`、`pinned.ts`、
+// `readiness.ts` 的檔頭），不是 RFC 的原文。
+describe('Lifecycle content and structured content (W-03h3, P1-25; 18 §2.1; D250, D354, D357, D362, D363)', () => {
+	const money = { type: 'money', currency: 'TWD', scale: 0, min: '0' }
+	const twd = (value: string) => ({ literal: { type: 'money', currency: 'TWD', value } })
+	const GATE = { subject: { title: '閘門', summary: '升起和放下' }, model: { kind: 'fsm', id: 'gate', initial: 'down', states: { down: { on: { raise: 'up' } }, up: { on: { lower: 'down' } } } } }
+	const LAMP = { subject: { title: '燈', summary: '亮和暗' }, model: { kind: 'fsm', id: 'lamp', initial: 'off', states: { off: { on: { light: 'on' } }, on: { on: { dim: 'off' } } }, assertions: { neverOn: { kind: 'invariant', assert: { kind: 'not', of: { kind: 'state', is: 'on' } } } } } }
+	const SPARE = { subject: { title: '備用', summary: '沒有人用' }, model: { kind: 'fsm', id: 'spare', initial: 'idle', states: { idle: { on: { wake: 'busy' } }, busy: { on: { rest: 'idle' } } } } }
+	const formula = (title: string, expression: JsonObject): JsonObject => ({ title, type: money, expression })
+	const Y1: JsonObject = { formulas: { base: formula('基本費', { op: 'add', args: [{ noun: 'deposit' }, twd('10')] }) }, predicates: { withinLimit: { title: '基本費不超過金額', predicate: { op: 'lte', args: [{ formula: 'base' }, { noun: 'amount' }] } } } }
+	const X2 = { formulas: { fee: formula('手續費', { op: 'add', args: [{ formula: 'base' }, twd('50')] }), idle: formula('沒用到的公式', twd('1')) } }
+
+	/**
+	 * 門禁再加：r4 的公式「總額」= 名詞「金額」+ 公式「手續費」（訪客登記的 x2 持有）；「手續費」= 公式「基本費」+ 50（費率的 y1 持有）；
+	 * 「基本費」= 名詞「押金」+ 10。r5 的決策表用閘門的狀態當條件；r6 錨定在門的 `opened`，帶 y1 的 Predicate「基本費不超過金額」。
+	 * s8 的例子表有一欄是燈的狀態。沒有人用到的：Lifecycle「備用」、名詞「沒用到」、x2 的公式 `idle`、y2 的公式 `other`。
+	 */
+	const structured = (extra: readonly SemanticOperation[] = []) => doorWorkspace([
+		{ op: 'create', kind: 'lifecycle', alias: 'tmp:gate', data: keyViewOf(GATE as never) },
+		{ op: 'create', kind: 'lifecycle', alias: 'tmp:lamp', data: keyViewOf(LAMP as never) },
+		{ op: 'create', kind: 'lifecycle', alias: 'tmp:spare', data: keyViewOf(SPARE as never) },
+		{ op: 'create', kind: 'noun', alias: 'tmp:amount', data: { key: 'amount', title: '金額', definition: '這次要付的錢。', type: money } },
+		{ op: 'create', kind: 'noun', alias: 'tmp:deposit', data: { key: 'deposit', title: '押金', definition: '門禁卡的押金。', type: money } },
+		{ op: 'create', kind: 'noun', alias: 'tmp:unused', data: { key: 'unused', title: '沒用到', definition: '沒有人引用。', type: money } },
+		{ op: 'create', kind: 'feature', alias: 'tmp:y', data: { title: '費率', summary: '各種費用怎麼算。' } },
+		rule('tmp:y1', 'tmp:y', '基本費是押金加 10 元。', { expression: Y1 }),
+		rule('tmp:y2', 'tmp:y', '另一種費用。', { expression: { formulas: { other: formula('另一種費用', twd('1')) } } }),
+		rule('tmp:x2', 'tmp:x', '手續費是基本費加 50 元。', { expression: X2 }),
+		rule('tmp:r4', 'tmp:f', '總額是金額加手續費。', { expression: { formulas: { total: formula('總額', { op: 'add', args: [{ noun: 'amount' }, { formula: 'fee' }] }) } } }),
+		rule('tmp:r5', 'tmp:f', '閘門升起才放行。', { decisionTable: { key: 'gateOpen', inputs: [{ lifecycleId: 'tmp:gate' }], outputs: [{ key: 'pass', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'up', when: { gate: 'up' }, then: { pass: true } }, { key: 'otherwise', then: { pass: false } }] } }),
+		rule('tmp:r6', 'tmp:f', '門開著時基本費不超過金額。', { anchors: [{ lifecycleId: 'tmp:door', state: 'opened', kind: 'invariant', predicate: 'withinLimit' }] }),
+		scenario('tmp:s8', '燈亮時刷卡', ['tmp:r3'], { examples: { inputs: [{ lifecycleId: 'tmp:lamp' }], expects: [], rows: [{ title: '燈亮著', source: 'requirement', values: { lamp: 'on' }, expect: {} }] } }),
+		...extra,
+	])
+	const byKey = (built: HandoffContext) => new Map(built.definitions.map(definition => [definition.key, definition]))
+	const rewriteRule = async ({ engine, ids }: Workspace, key: string, parent: string, statement: string, expression: JsonObject) =>
+		write(engine, [{ op: 'update', id: ids[key]!, data: { parent: ids[parent]!, statement, expression } }], { [ids[key]!]: await revisionOf(engine, 'rule', ids[key]!) })
+	const rewriteLifecycle = async ({ engine, ids, root }: Workspace, key: string, change: (view: JsonObject) => JsonObject) => {
+		const view = (await handoffItemContent(await indexOf(engine), ids[key]!, fileRevision(root)))!.data
+		await write(engine, [{ op: 'update', id: ids[key]!, data: change(structuredClone(view) as JsonObject) }], { [ids[key]!]: await revisionOf(engine, 'lifecycle', ids[key]!) })
+		clearDerivedIndexCache()
+	}
+
+	it('brings in whole the Lifecycles a Rule anchors on, a decision table conditions on, a Scenario walks or names in a state column (P1-25, D250, D354)', async () => {
+		const workspace = await structured()
+		const { ids } = workspace
+		const name = namer(ids)
+		const built = await context(workspace, ids.f!)
+		expect(built.lifecycles.map(lifecycle => [name(lifecycle.ref), lifecycle.relations, lifecycle.from.map(name).sort()])).toEqual([
+			['door', ['anchors.lifecycle', 'eventPath.lifecycle'], ['r1', 'r6', 's1']],
+			['alarm', ['anchors.lifecycle'], ['c1']],
+			['gate', ['decisionTable.lifecycle'], ['r5']],
+			['lamp', ['examples.lifecycle'], ['s8']],
+		])
+		// 整份帶進來的不再只列參照；沒有人用到的不進來。
+		expect(built.references.some(reference => reference.kind === 'lifecycle')).toBe(false)
+		const door = built.lifecycles[0]!
+		expect(door).toMatchObject({ title: '門', status: 'complete', digest: built.pinned.resources.find(resource => resource.ref === ids.door)!.digest, enabled: { status: 'complete', events: 5, states: 3 }, derivedPaths: { status: 'complete', coverage: 'effects', cases: 5 } })
+		// 錨點：哪個事件、狀態上錨定了哪些 Rule（範圍內外都列，照 Lifecycle 自己的錨點表）。
+		expect(door.anchors.map(anchor => [anchor.on, anchor.name, anchor.rules.map(item => [name(item.ref), item.kind])])).toEqual([['state', 'opened', [['r6', 'invariant']]], ['state', 'locked', [['r1', 'invariant']]]])
+		// 每一項 Lifecycle 分析結果都帶假設說明（P1-25，D263）；衍生路徑帶「不是執行過的」的主張。
+		for (const lifecycle of built.lifecycles) {
+			expect(lifecycle.assumptions, lifecycle.title).toEqual(['Condition events are a free choice of the environment.', 'The model has no data.', 'The model counts nothing and has no time.'])
+			expect(lifecycle.derivedPaths.claim, lifecycle.title).toMatch(/^Derived from the Lifecycle model, not executed/u)
+			expect(parseHandoffUri(lifecycle.uri)).toMatchObject({ ref: lifecycle.ref, digest: lifecycle.digest })
+		}
+		// 整份交接的假設說明（18 §2.1）：決策表的欄各自獨立、抽樣通過不是證明、例子的值在整條事件序列上不變。
+		expect(built.assumptions).toHaveLength(3)
+		expect(built.assumptions.join('\n')).toMatch(/independently[\s\S]*not a proof[\s\S]*unchanged along the whole event sequence/u)
+		// assertion 的結果列在它的 Lifecycle 上。
+		expect(built.lifecycles[3]!.assertions).toEqual([{ id: expect.any(String), key: 'neverOn', necessary: false, kind: 'invariant', status: 'fail' }])
+
+		// Lifecycle 當範圍：它自己也在 `lifecycles[]`，關係多一個 `scope`。
+		const ofDoor = await context(workspace, ids.door!)
+		expect(ofDoor.lifecycles.map(lifecycle => [name(lifecycle.ref), lifecycle.relations])).toContainEqual(['door', ['anchors.lifecycle', 'eventPath.lifecycle', 'scope']])
+		// 沒有 Rule 錨定在它上面的 Lifecycle（18 §2 第 0 步只看錨點）：只有它自己。
+		const ofSpare = await context(workspace, ids.spare!)
+		expect(ofSpare.lifecycles.map(lifecycle => [name(lifecycle.ref), lifecycle.relations, lifecycle.from])).toEqual([['spare', ['scope'], []]])
+		expect(ofSpare.pinned.resources.map(resource => [name(resource.ref), resource.kind])).toEqual([['spare', 'lifecycle']])
+	})
+
+	it('pins each Lifecycle by its behaviour: a change of behaviour makes the handoff stale, a renamed key or an unused Lifecycle does not (P1-25, D281)', async () => {
+		const workspace = await structured()
+		const { ids } = workspace
+		const before = await pins(workspace, ids.f!)
+		for (const key of ['door', 'alarm', 'gate', 'lamp']) expect(before.pinned.resources.find(resource => resource.ref === ids[key]), key).toEqual({ ref: ids[key], kind: 'lifecycle', digest: expect.stringMatching(/^sha256:/u), revision: expect.any(String) })
+		expect(before.pinned.resources.some(resource => resource.ref === ids.spare)).toBe(false)
+		// 只改 key（事件 raise 改名成 lift）、改沒有人用到的 Lifecycle：不過期。
+		await rewriteLifecycle(workspace, 'gate', (view) => {
+			const machine = (view.machines as Record<string, { events: Record<string, JsonObject>; states: Record<string, { on: Record<string, string> }> }>).gate!
+			machine.events = { lift: machine.events.raise!, lower: machine.events.lower! }
+			machine.states.down!.on = { lift: 'up' }
+			return view
+		})
+		await rewriteLifecycle(workspace, 'spare', (view) => {
+			const machine = (view.machines as Record<string, { states: Record<string, { on: Record<string, string> }> }>).spare!
+			machine.states.busy!.on = { rest: 'idle', wake: 'busy' }
+			return view
+		})
+		const renamed = await pins(workspace, ids.f!, MAIN, 'commit-2')
+		expect(renamed.contextId).toBe(before.contextId)
+		// 行為改了（閘門升起後還能再升）：過期，指出是哪一份 Lifecycle。
+		await rewriteLifecycle(workspace, 'gate', (view) => {
+			const machine = (view.machines as Record<string, { states: Record<string, { on: Record<string, string> }> }>).gate!
+			machine.states.up!.on = { lower: 'down', lift: 'up' }
+			return view
+		})
+		const changed = await pins(workspace, ids.f!, MAIN, 'commit-3')
+		expect(changed.contextId).not.toBe(before.contextId)
+		expect(compareHandoffPins(before.pinned, changed.pinned)).toEqual({ nodes: { added: [], removed: [] }, resources: { changed: [{ ref: ids.gate, kind: 'lifecycle' }], added: [], removed: [] } })
+	})
+
+	it('lists a failed necessary assertion under blocking and a failed exploratory one under advisory, with the other findings of the Lifecycles brought in (P1-25, D265)', async () => {
+		const workspace = await structured()
+		const { ids } = workspace
+		const name = namer(ids)
+		// 燈的 assertion「永遠不亮」是探索性的：它不成立，只列進 `advisory`。
+		const exploratory = await context(workspace, ids.f!)
+		expect(exploratory.readiness.blocking).toEqual([])
+		const failed = exploratory.readiness.advisory.filter(entry => entry.finding.code === 'lifecycle.assertion_failed')
+		expect(failed.map(entry => [entry.kind, name(entry.finding.node)])).toEqual([['information', 'lamp']])
+		// Lifecycle 自己的其他診斷照四種分類：還沒寫敘述是未完成，列進 `advisory`；沒有人用到的 Lifecycle（備用）的不列。
+		const others = brief(exploratory.readiness.advisory, name).filter(entry => entry[1]!.startsWith('lifecycle.') && entry[1] !== 'lifecycle.assertion_failed')
+		expect([...new Set(others.map(entry => entry[0]))]).toEqual(['unfinished'])
+		expect(sorted([...new Set(others.map(entry => entry[2]!))])).toEqual(['alarm', 'door', 'gate', 'lamp'])
+		// 同一份診斷也列在 `lifecycles[]` 上（`path` 是 key 檢視的）。
+		const lamp = exploratory.lifecycles.find(lifecycle => lifecycle.ref === ids.lamp)!
+		expect(lamp.diagnostics.find(item => item.code === 'lifecycle.assertion_failed')).toMatchObject({ kind: 'information', path: '/machines/lamp/assertions/neverOn' })
+		// 標成必要之後是已知矛盾：列進 `blocking`。
+		await rewriteLifecycle(workspace, 'lamp', (view) => {
+			(view.machines as Record<string, { assertions: Record<string, { necessary: boolean }> }>).lamp!.assertions.neverOn!.necessary = true
+			return view
+		})
+		const necessary = await context(workspace, ids.f!)
+		expect(brief(necessary.readiness.blocking, name)).toEqual([['knownContradiction', 'lifecycle.assertion_failed', 'lamp', expect.stringMatching(/^\/machines\//u)]])
+		expect(necessary.readiness.advisory.some(entry => entry.finding.code === 'lifecycle.assertion_failed')).toBe(false)
+		expect(necessary.lifecycles.find(lifecycle => lifecycle.ref === ids.lamp)!.assertions).toMatchObject([{ key: 'neverOn', necessary: true, status: 'fail' }])
+		// Lifecycle 當範圍時它自己的診斷也算（W-03h1 留到這裡的）。
+		const ofLamp = await context(workspace, ids.lamp!)
+		expect(brief(ofLamp.readiness.blocking, name)).toContainEqual(['knownContradiction', 'lifecycle.assertion_failed', 'lamp', expect.any(String)])
+	})
+
+	it('expands nouns and definitions transitively along their dependencies, across Rules and Features, and only the definitions (D362)', async () => {
+		const workspace = await structured()
+		const { ids } = workspace
+		const name = namer(ids)
+		const built = await context(workspace, ids.f!)
+		const definitions = byKey(built)
+		expect(sorted([...definitions.keys()])).toEqual(['access', 'base', 'fee', 'gateOpen', 'total', 'withinLimit'])
+		const refOf = new Map([...built.definitions.map(definition => [definition.ref, definition.key] as const), ...built.nouns.map(noun => [noun.ref, noun.key] as const)])
+		const shape = (key: string) => {
+			const definition = definitions.get(key)!
+			return { kind: definition.kind, holder: name(definition.holder), from: definition.from.map(name).sort(), dependencies: definition.dependencies.map(ref => refOf.get(ref)).sort() }
+		}
+		expect(shape('total')).toEqual({ kind: 'formula', holder: 'r4', from: ['r4'], dependencies: ['amount', 'fee'] })
+		// 「手續費」在別的 Feature 的 Rule 上，「基本費」再遠一層：都展開（D362 修訂「再走一步，不遞迴」）。
+		expect(shape('fee')).toEqual({ kind: 'formula', holder: 'x2', from: ['r4'], dependencies: ['base'] })
+		expect(shape('base')).toEqual({ kind: 'formula', holder: 'y1', from: ['r4', 'r6'], dependencies: ['deposit'] })
+		expect(shape('withinLimit')).toEqual({ kind: 'predicate', holder: 'y1', from: ['r6'], dependencies: ['amount', 'base'] })
+		expect(shape('access')).toEqual({ kind: 'decisionTable', holder: 'r2', from: ['r2', 's5'], dependencies: ['role'] })
+		expect(shape('gateOpen')).toEqual({ kind: 'decisionTable', holder: 'r5', from: ['r5'], dependencies: [] })
+		expect(definitions.get('fee')).toMatchObject({ title: '手續費', text: '手續費 = (基本費 + 50 TWD)' })
+		// 決策表帶檢查器的假設說明（D263、D312）。
+		expect(definitions.get('access')!.assumptions).toEqual([expect.stringMatching(/independently/u)])
+		// 名詞：定義文字、型別和 JSON Schema。
+		expect(built.nouns.map(noun => [noun.key, noun.title, noun.definition, noun.from.map(name).sort()])).toEqual([['role', '角色', '使用者的角色。', ['r2', 's2', 's5']], ['amount', '金額', '這次要付的錢。', ['r4', 'r6']], ['deposit', '押金', '門禁卡的押金。', ['r4', 'r6']]])
+		expect(built.nouns[1]).toMatchObject({ type: expect.stringMatching(/money/u), currency: 'TWD', jsonSchema: expect.any(Object) })
+		// 只展開定義本身：持有它的 Rule 只列參照（它的其他公式、它的 Feature 和同一個 Feature 的其他 Rule 都不進來）。
+		const references = new Map(built.references.map(reference => [name(reference.ref), reference]))
+		expect(sorted([...references.keys()])).toEqual(['c', 'x1', 'x2', 'y1'])
+		expect(references.get('y1')!.from.map(name).sort()).toEqual(['r4', 'r6'])
+		expect(references.get('y1')!.relations).toContain('definition.dependency')
+		expect(built.items.some(item => [ids.x2, ids.y1, ids.y2].includes(item.ref))).toBe(false)
+		// 每個展開的定義和名詞都讀得到內容。
+		const index = await indexOf(workspace.engine)
+		for (const entry of [...built.definitions, ...built.nouns]) expect(await handoffItemContent(index, entry.ref), entry.key).toBeDefined()
+	})
+
+	it('pins every expanded noun and definition: a change anywhere on a dependency chain makes the handoff stale, the rest of the holding Rule does not (D362)', async () => {
+		const workspace = await structured()
+		const { engine, ids } = workspace
+		const built = await context(workspace, ids.f!)
+		const definitions = byKey(built)
+		const before = await pins(workspace, ids.f!)
+		const pinned = (ref: string) => before.pinned.resources.find(resource => resource.ref === ref)
+		// 公式、Predicate、決策表：`holder` 是持有它的 Rule，沒有自己的 revision；名詞是節點。
+		for (const [key, holder] of [['total', 'r4'], ['fee', 'x2'], ['base', 'y1'], ['withinLimit', 'y1'], ['access', 'r2'], ['gateOpen', 'r5']] as const)
+			expect(pinned(definitions.get(key)!.ref), key).toEqual({ ref: definitions.get(key)!.ref, kind: definitions.get(key)!.kind, digest: expect.stringMatching(/^sha256:/u), holder: ids[holder] })
+		for (const key of ['role', 'amount', 'deposit']) expect(pinned(ids[key]!), key).toEqual({ ref: ids[key], kind: 'noun', digest: expect.stringMatching(/^sha256:/u), revision: await revisionOf(engine, 'noun', ids[key]!) })
+		for (const outside of ['x2', 'y1', 'y2', 'unused']) expect(pinned(ids[outside]!), outside).toBeUndefined()
+		expect(new Set(before.pinned.resources.map(resource => resource.digest)).size).toBe(before.pinned.resources.length)
+		expect(handoffAnchorIds(before.pinned)).not.toContain(definitions.get('fee')!.ref)
+
+		// 持有定義的 Rule 的其他內容（文字、沒用到的公式）、同一個 Feature 的其他 Rule、沒有人引用的名詞：不過期。
+		await rewriteRule(workspace, 'x2', 'x', '手續費是基本費加 50 元，四捨五入。', { formulas: { ...X2.formulas, idle: formula('沒用到的公式', twd('2')) } })
+		await rewriteRule(workspace, 'y2', 'y', '另一種費用。', { formulas: { other: formula('另一種費用', twd('3')) } })
+		await write(engine, [{ op: 'update', id: ids.unused!, data: { key: 'unused', title: '還是沒用到', definition: '沒有人引用。', type: money } }], { [ids.unused!]: await revisionOf(engine, 'noun', ids.unused!) })
+		const unrelated = await pins(workspace, ids.f!, MAIN, 'commit-2')
+		expect(unrelated.contextId).toBe(before.contextId)
+
+		// 依賴鏈最遠的那個公式改了（另一個 Feature 的 y1 的「基本費」）：過期，指出是哪一個定義。
+		await rewriteRule(workspace, 'y1', 'y', '基本費是押金加 10 元。', { ...Y1, formulas: { base: formula('基本費', { op: 'add', args: [{ noun: 'deposit' }, twd('20')] }) } })
+		const changed = await pins(workspace, ids.f!, MAIN, 'commit-3')
+		expect(changed.contextId).not.toBe(before.contextId)
+		expect(compareHandoffPins(before.pinned, changed.pinned)).toEqual({ nodes: { added: [], removed: [] }, resources: { changed: [{ ref: definitions.get('base')!.ref, kind: 'formula', holder: ids.y1 }], added: [], removed: [] } })
+		// 鏈上的名詞改了也過期。
+		await write(engine, [{ op: 'update', id: ids.deposit!, data: { key: 'deposit', title: '押金', definition: '門禁卡的押金。', type: { ...money, min: '100' } } }], { [ids.deposit!]: await revisionOf(engine, 'noun', ids.deposit!) })
+		const noun = await pins(workspace, ids.f!, MAIN, 'commit-4')
+		expect(compareHandoffPins(changed.pinned, noun.pinned).resources.changed).toEqual([{ ref: ids.deposit, kind: 'noun' }])
+		// 定義不再依賴它（「手續費」改成固定 50 元）：「基本費」還被 r6 的 Predicate 用到，留著；r4 不再是它的來源。
+		await rewriteRule(workspace, 'x2', 'x', '手續費是 50 元。', { formulas: { fee: formula('手續費', twd('50')), idle: X2.formulas.idle } })
+		clearDerivedIndexCache()
+		const after = await context(workspace, ids.f!)
+		const name = namer(ids)
+		expect(byKey(after).get('base')!.from.map(name)).toEqual(['r6'])
+		expect(byKey(after).get('fee')!.dependencies).toEqual([])
+	})
+
+	it('leaves soft-deleted definitions, nouns and Lifecycles out (D58)', async () => {
+		const workspace = await structured()
+		const { engine, ids } = workspace
+		await softDelete(engine, 'rule', ids.x2!)
+		await write(engine, [{ op: 'delete', id: ids.lamp! }], { [ids.lamp!]: await revisionOf(engine, 'lifecycle', ids.lamp!) })
+		await softDelete(engine, 'noun', ids.role!)
+		clearDerivedIndexCache()
+		const built = await context(workspace, ids.f!)
+		expect(sorted([...byKey(built).keys()])).toEqual(['access', 'base', 'gateOpen', 'total', 'withinLimit'])
+		expect(built.lifecycles.some(lifecycle => lifecycle.ref === ids.lamp)).toBe(false)
+		expect(built.nouns.some(noun => noun.ref === ids.role)).toBe(false)
+		for (const gone of [ids.lamp!, ids.role!]) expect(built.pinned.resources.some(resource => resource.ref === gone)).toBe(false)
+		// 失效的引用照舊是失效的關聯（01 §3）。
+		expect(built.readiness.blocking.some(entry => entry.kind === 'danglingLink')).toBe(true)
+	})
+
+	it('reads a Lifecycle, a noun and each kind of definition through its uri (18 §2: content is read through the uri)', async () => {
+		const workspace = await structured()
+		const { engine, ids, root } = workspace
+		const built = await context(workspace, ids.f!)
+		const definitions = byKey(built)
+		const index = await indexOf(engine)
+		const read = async (id: string) => (await handoffItemContent(index, id, fileRevision(root)))!
+		// Lifecycle：key 檢視、檢查的結果、可用事件表和衍生路徑。
+		const door = await read(ids.door!)
+		expect(door.revision).toBe(await revisionOf(engine, 'lifecycle', ids.door!))
+		expect(door.lifecycle).toMatchObject({ status: 'complete', digest: built.lifecycles[0]!.digest })
+		expect(door.lifecycleViews!.enabled).toMatchObject({ status: 'complete', events: ['open', 'denied', 'close', 'lock', 'unlock'], total: 3 })
+		const enabled = door.lifecycleViews!.enabled!
+		expect('rows' in enabled ? enabled.rows.map(row => [row.state, row.transitions.map(transition => transition.event)]) : enabled).toEqual([[['closed'], ['open', 'denied']], [['opened'], ['close', 'lock']], [['locked'], ['unlock']]])
+		const paths = door.lifecycleViews!.derivedPaths
+		expect(paths).toMatchObject({ status: 'complete', coverage: 'effects', claim: built.lifecycles[0]!.derivedPaths.claim })
+		expect(paths.paths).toHaveLength(built.lifecycles[0]!.derivedPaths.cases)
+		expect(paths.paths.map(path => path.events.map(event => event.key))).toContainEqual(['open', 'lock'])
+		for (const path of paths.paths) expect(path.id).toMatch(/\S/u)
+		// 名詞：讀取工具的那一份，帶型別。
+		const amount = await read(ids.amount!)
+		expect(amount.data).toMatchObject({ key: 'amount', title: '金額' })
+		expect(amount.noun).toMatchObject({ type: 'money TWD(0)', currency: 'TWD' })
+		// 公式和 Predicate：元素的 key 檢視和它自己那一筆定義（文字、依賴）；revision 是持有它的 Rule 的。
+		const fee = await read(definitions.get('fee')!.ref)
+		expect(fee.revision).toBe(await revisionOf(engine, 'rule', ids.x2!))
+		expect(fee.data).toMatchObject({ id: definitions.get('fee')!.ref, title: '手續費', expression: { op: 'add', args: [{ formula: 'base' }, twd('50')] } })
+		expect(fee.definitions).toHaveLength(1)
+		expect(fee.definitions![0]).toMatchObject({ id: definitions.get('fee')!.ref, key: 'fee', kind: 'formula' })
+		const within = await read(definitions.get('withinLimit')!.ref)
+		expect(within.data).toMatchObject({ title: '基本費不超過金額', predicate: { op: 'lte' } })
+		expect(within.definitions![0]).toMatchObject({ key: 'withinLimit', kind: 'predicate' })
+		// 決策表：表的 key 檢視、檢查器的分析和表的診斷。
+		const access = await read(definitions.get('access')!.ref)
+		expect(access.revision).toBe(await revisionOf(engine, 'rule', ids.r2!))
+		expect(access.data.decisionTable).toMatchObject({ key: 'access', hitPolicy: 'unique', rules: [{ key: 'admin' }, { key: 'guest' }] })
+		expect(access.analysis).toBeDefined()
+		expect(access.diagnostics).toEqual([])
+		// x1 的表有矛盾：範圍是 s4 時它展開，讀它的內容看得到診斷。
+		const ofScenario = await context(workspace, ids.s4!)
+		const visitor = await read(byKey(ofScenario).get('visitor')!.ref)
+		expect(visitor.diagnostics.map(item => item.code)).toContain('decision_table.contradiction')
 	})
 })
 
@@ -1088,8 +1390,8 @@ describe('the context, its uris and paging (18 §2 output; D78, D261, D264, D312
 		expect(scenarioContent.examples).toBeDefined()
 		expect(scenarioContent.stepsText).toBeDefined()
 		expect((await read(ids.s1!))!.replay).toMatchObject({ status: 'walked' })
-		// Lifecycle 和範例資料回存放的內容（Lifecycle 的檢視在 W-03h3）。
-		expect((await read(ids.door!))!.data).toEqual(await stored(engine, 'lifecycle', ids.door!))
+		// Lifecycle 是 key 檢視和檢查的結果，加上可用事件表和衍生路徑（W-03h3；細節在「structured content」那一組）；範例資料回存放的內容。
+		expect((await read(ids.door!))!.data).toMatchObject({ root: 'door', machines: { door: { initial: 'closed', states: { locked: { on: { unlock: 'opened' } } } } } })
 		expect((await read(ids.fx!))!).toEqual({ revision: await revisionOf(engine, 'fixture', ids.fx!), data: await stored(engine, 'fixture', ids.fx!), diagnostics: [] })
 		expect(await read('019a0000-0000-7000-8000-000000000000')).toBeUndefined()
 	})

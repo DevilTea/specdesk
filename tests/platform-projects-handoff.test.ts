@@ -38,6 +38,7 @@ import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from
 import { revisionOf, stored, write } from './support/expressions'
 import { createG0Project, type G0Project } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
+import { keyViewOf } from './support/lifecycle-elements'
 import { updateRule } from './support/semantic'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { createCurrentWorkspace } from './support/workspace-layout'
@@ -51,6 +52,8 @@ import { createCurrentWorkspace } from './support/workspace-layout'
 // (3) 「`pinned` 的 revision 或節點 digest 不一致時標為過期」「展開的節點清單不同也算過期」（18 §2.1、D281）；「例子表一列一個 digest，
 //     只有改到的那一列讓交接過期」（D357）；和交接無關的修改不過期。
 // (4) 「設定中、未初始化的專案拒絕讀取交接」，認證失效、封存時開放（29 §8〔推得：D236〕、P1-32 第 5 點）；所有成員都能讀（D122）。
+// W-03h3（P1-25；18 §2.1，D362）：整份帶進來的 Lifecycle、展開的名詞和定義用 `uri` 讀得到內容，`detail: full` 直接帶；Lifecycle 的行為改了
+// 交接過期。展開和 `pinned` 的規則本身在 handoff-context.test.ts。
 // SQLite 和 PostgreSQL 跑同一份。
 
 // 回應的 JSON 只在測試裡讀，不另外寫型別。
@@ -83,9 +86,11 @@ const accessExamples = (rows: readonly JsonObject[] = ACCESS_ROWS): JsonObject =
 /**
  * 遠端 main 一開始的規格。門禁（Feature f）：r1 只有文字、r2 是通過檢查的決策表、r3 的決策表有缺口（未完成）。共用政策（Feature c）：c1
  * `constrains` 門禁。訪客登記（Feature x）：x1 是有矛盾的 unique 表、x2 只有文字。Scenario：s1 示範 r1、s5 示範 r2（帶例子表）、s4 示範 x1。Story st 的
- * 動機是門禁。
+ * 動機是門禁。s1 的 `eventPath` 走門的 Lifecycle（closed —open→ opened —close→ closed）。
  */
+const DOOR = { subject: { title: '門', summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } }
 const SEED: readonly SemanticOperation[] = [
+	{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(DOOR as never) },
 	{ op: 'create', kind: 'noun', alias: 'tmp:role', data: { key: 'role', title: '角色', definition: '使用者的角色。', type: { type: 'enum', values: ['admin', 'guest'] } } },
 	{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門禁', summary: '誰能開門。' } },
 	rule('tmp:r1', 'tmp:f', '鎖上的門不能直接打開。'),
@@ -96,7 +101,7 @@ const SEED: readonly SemanticOperation[] = [
 	{ op: 'create', kind: 'feature', alias: 'tmp:x', data: { title: '訪客登記', summary: '訪客的資料。' } },
 	rule('tmp:x1', 'tmp:x', '登記過的訪客才能進門。', { decisionTable: roleTable('visitor', [ADMIN, ADMIN_NO, GUEST]) }),
 	rule('tmp:x2', 'tmp:x', '訪客要留下聯絡方式。'),
-	scenario('tmp:s1', '鎖上之後刷卡', ['tmp:r1']),
+	scenario('tmp:s1', '鎖上之後刷卡', ['tmp:r1'], { eventPath: { lifecycleId: 'tmp:door', events: ['open'] } }),
 	scenario('tmp:s5', '依角色開門', ['tmp:r2'], { examples: accessExamples() }),
 	scenario('tmp:s4', '訪客刷卡', ['tmp:x1']),
 	{ op: 'create', kind: 'story', alias: 'tmp:st', data: { title: '管好出入口', actor: '管理員', goal: '控制誰能進門', value: '辦公室安全', motivates: ['tmp:f'] } },
@@ -327,6 +332,26 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 			expect(overHttp).toEqual({ status: 200, body: read.body })
 			const full = (await handoff({ scope: ids.f!, branch: 'main', detail: 'full' })).body
 			expect(full.items.find((item: Json) => item.ref === ids.r2).content).toEqual(read.body.content)
+			// 整份帶進來的 Lifecycle、展開的名詞和定義（W-03h3）：各有摘要和 `uri`，內容按需讀取；`detail: full` 直接帶。
+			expect(whole.lifecycles.map((lifecycle: Json) => [lifecycle.ref, lifecycle.relations, lifecycle.from])).toEqual([[ids.door, ['eventPath.lifecycle'], [ids.s1]]])
+			expect(whole.lifecycles[0].assumptions.length).toBeGreaterThan(0)
+			expect(whole.nouns.map((noun: Json) => [noun.ref, noun.key])).toEqual([[ids.role, 'role']])
+			expect(whole.definitions.map((definition: Json) => [definition.key, definition.kind, definition.holder]).sort()).toEqual([['access', 'decisionTable', ids.r2], ['night', 'decisionTable', ids.r3]])
+			expect(whole.assumptions).toHaveLength(3)
+			const pinnedOf = (ref: string) => whole.pinned.resources.find((resource: Json) => resource.ref === ref)
+			const door = await tool(client, 'get_implementation_context', { uri: whole.lifecycles[0].uri })
+			expect(door).toMatchObject({ isError: false, body: { contextId: whole.contextId, ref: ids.door, kind: 'lifecycle', changed: false, digest: pinnedOf(ids.door!).digest } })
+			expect(door.body.content).toMatchObject({ revision: expect.any(String), data: { root: 'door' }, lifecycle: { status: 'complete' }, lifecycleViews: { enabled: { events: ['open', 'close'], total: 2 }, derivedPaths: { status: 'complete' } } })
+			expect(full.lifecycles[0].content).toEqual(door.body.content)
+			const access = whole.definitions.find((definition: Json) => definition.key === 'access')
+			expect(pinnedOf(access.ref)).toMatchObject({ kind: 'decisionTable', holder: ids.r2 })
+			const table = await tool(client, 'get_implementation_context', { uri: access.uri })
+			expect(table).toMatchObject({ isError: false, body: { ref: access.ref, kind: 'decisionTable', changed: false, digest: pinnedOf(access.ref).digest, content: { data: { decisionTable: { key: 'access' } }, diagnostics: [] } } })
+			expect(table.body.content.analysis).toBeDefined()
+			expect(full.definitions.find((definition: Json) => definition.key === 'access').content).toEqual(table.body.content)
+			expect(await call('GET', `/api/projects/${spec.slug}/handoff/node?${new URLSearchParams({ uri: access.uri }).toString()}`, adminHeaders)).toEqual({ status: 200, body: table.body })
+			expect(await tool(client, 'get_implementation_context', { uri: whole.nouns[0].uri })).toMatchObject({ isError: false, body: { ref: ids.role, kind: 'noun', changed: false, content: { noun: { type: 'enum(2)' } } } })
+			expect(whole.lifecycles[0]).not.toHaveProperty('content')
 			// 只列參照的節點、Story 也能用 `uri` 讀。
 			const story = await tool(client, 'get_implementation_context', { uri: whole.stories[0].uri })
 			expect(story).toMatchObject({ isError: false, body: { ref: ids.st, kind: 'story' } })

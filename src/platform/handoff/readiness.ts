@@ -13,17 +13,23 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  *
  * | 來源 | 條件 | 列在 |
  * | --- | --- | --- |
- * | `validate` 的診斷，`kind` 是已知矛盾 | 在範圍內的 Feature、Rule、Scenario 上 | `blocking`（`knownContradiction`）；有效的豁免涵蓋時改列 `advisory`，帶 `waiver` |
+ * | `validate` 的診斷，`kind` 是已知矛盾 | 在範圍內的 Feature、Rule、Scenario、Lifecycle 上（見下） | `blocking`（`knownContradiction`）；有效的豁免涵蓋時改列 `advisory`，帶 `waiver` |
  * | `validate` 的診斷，`kind` 是未完成、檢查沒有完成 | 同上 | `advisory` |
- * | `validate` 的診斷，`kind` 是資訊 | 同上 | 不列（D276、D296） |
+ * | 探索性 assertion 的 FAIL（{@link EXPLORATORY_ASSERTION_CODE}，`kind` 是資訊） | 範圍內的 Lifecycle | `advisory`（`information`） |
+ * | `validate` 的其他診斷，`kind` 是資訊 | 同上 | 不列（D276、D296） |
  * | 失效的關聯（{@link DANGLING_LINK_CODES}，error 或 warning） | 同上 | `blocking`（`danglingLink`）和 `unresolved.danglingLinks`（01 §3，D58、D110） |
  * | 其他的 `validate` error（merge 本來就會擋的：引用的種類不對、內容不合 schema…） | 同上 | `blocking`（`validationError`）和 `unresolved.validation`（D393） |
  * | 覆蓋缺口（`coverage.no_evidence`） | 範圍內的 Rule | 預設 `advisory`；Workspace 設定成擋 G2 時（報告的 `blocking`）是 `blocking`（D90、D264） |
  * | 覆蓋報告的診斷（例如 invariant 錨點沒有例子列） | 範圍內的 Rule | 照它的 `kind`，和上面相同 |
  * | 還沒定案的留言串 | 錨定在 pin 的資源上（見下） | `unresolved.openThreads`；阻擋性的另外列在 `blocking`（`openBlockingThread`，D126） |
  *
- * - **範圍內的節點**：Lifecycle 當範圍時，Lifecycle 自己的診斷（`define()` 的 warning、必要 assertion 的 FAIL…）是 W-03h3（P1-25
- *   「`readiness` 的 Lifecycle 項目」），這裡只列 Feature、Rule、Scenario 上的。
+ * - **範圍內的節點**：範圍內的 Feature、Rule、Scenario，加上整份帶進來的 Lifecycle（{@link HandoffExpansion.lifecycles}：錨點、決策表
+ *   條件、`eventPath`、例子表狀態欄指到的，和當範圍的那一份；W-03h3、P1-25「`readiness` 的 Lifecycle 項目」）。Lifecycle 自己的診斷照
+ *   四種分（18 §2.1，D265、D276）：必要 assertion 的 FAIL 是已知矛盾，列 `blocking`，有效的豁免涵蓋時改列 `advisory`（豁免綁的是模型
+ *   行為投影的 digest，D278）；`define()` 的 warning（未完成）和預算用完（檢查沒有完成）列 `advisory`；模型不合法是 `validate` 的 error，
+ *   照 D393 擋。探索性 assertion 的 FAIL 不算矛盾（D265），診斷的種類是資訊，但 P1-25 的驗收要它列進 `advisory`，所以單獨這一種照列，
+ *   項目的 `kind` 是 `information`〔推得：D265、D276、D363〕；其他資訊（整合層 lint 的提示，D296）照舊不列。遞移展開的名詞和定義
+ *   （D362）只帶內容，持有它們的範圍外 Rule 上的診斷不列（不展開那條 Rule 的其他內容）。
  * - **留言串**（27 §3，D126；D387、D391、D394）：錨定在 `pinned.resources` 的資源上（例子列的錨點算它的 Scenario）。算進來的有三種
  *   （{@link countsInHandoff}）：在長期分支的內容上開的（`changeSetId` 是 null）、屬於已經 merge、來源的 commit 包含那次 merge 的變更集的（內容在來源上，
  *   D394），以及來源是變更集（預覽）時屬於那個變更集的。屬於被放棄的、或別的還開著的變更集的不算：談的內容不在長期分支上。只看一般的留言串
@@ -39,7 +45,10 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  *   正常流程進不了長期分支，只有繞過 specdesk 直接改檔案才會出現；擋 G2。`warning` 不擋 merge，這裡也不列。
  */
 
-export type ReadinessEntryKind = 'knownContradiction' | 'unfinished' | 'checkIncomplete' | 'coverageGap' | 'openBlockingThread' | 'danglingLink' | 'validationError'
+export type ReadinessEntryKind = 'knownContradiction' | 'unfinished' | 'checkIncomplete' | 'coverageGap' | 'openBlockingThread' | 'danglingLink' | 'validationError' | 'information'
+
+/** assertion 的 FAIL（`lifecycle-check.ts`）：必要的 `kind` 是已知矛盾，探索性的是資訊。 */
+export const EXPLORATORY_ASSERTION_CODE = 'lifecycle.assertion_failed'
 
 export type ReadinessFinding = Readonly<{ code: string; node: string; path: string }>
 
@@ -151,14 +160,13 @@ export type ReadinessInput = Readonly<{
 	threads: readonly HandoffThread[]
 	/** 判斷豁免的效力（W-03h2，`waivers.ts`），和來源現在全部的已知矛盾（範圍外的也給：`inEffect` 要看那個矛盾還在不在）。 */
 	waivers?: Readonly<{ evaluator: WaiverEvaluator; contradictions: readonly KnownContradiction[] }>
-	/** 另外要列進 `decisions[]` 的錨點：範圍內 Rule 的 invariant 錨點所在的 Lifecycle，只列它們上面有種類的 Decision（覆蓋的主張會寫到，D265）。 */
-	decisionAnchors?: readonly string[]
 }>
 
 export type HandoffReadinessResult = Readonly<{ readiness: HandoffReadiness; unresolved: HandoffUnresolved; decisions: readonly HandoffDecision[] }>
 
 export function computeHandoffReadiness(input: ReadinessInput): HandoffReadinessResult {
-	const inScope = new Set(input.expansion.nodes.filter(node => READINESS_NODE_KINDS.has(node.kind)).map(node => node.id))
+	const lifecycles = new Set(input.expansion.lifecycles.map(lifecycle => lifecycle.id))
+	const inScope = new Set([...input.expansion.nodes.filter(node => READINESS_NODE_KINDS.has(node.kind)).map(node => node.id), ...lifecycles])
 	const blocking: ReadinessEntry[] = []
 	const advisory: ReadinessEntry[] = []
 	const danglingLinks: HandoffDanglingLink[] = []
@@ -172,10 +180,9 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 		return true
 	}
 	const anchors = new Set(handoffAnchorIds(input.pinned))
-	const extraAnchors = new Set(input.decisionAnchors ?? [])
 	const counted = [...input.threads]
 		.sort((a, b) => compareCodeUnits(a.id, b.id))
-		.filter(thread => (anchors.has(anchorId(thread.anchor)) || (extraAnchors.has(anchorId(thread.anchor)) && thread.decision?.binding !== undefined)) && countsInHandoff(thread, input.source))
+		.filter(thread => anchors.has(anchorId(thread.anchor)) && countsInHandoff(thread, input.source))
 	// 豁免（W-03h2）：算進來的留言串記錄的 `waive` Decision，依留言串 ID。
 	const waives = input.waivers ? counted.flatMap(thread => thread.decision?.binding?.kind === 'waive' ? [{ id: thread.id, binding: thread.decision.binding }] : []) : []
 	const waiverOf = (finding: ReadinessFinding): string | undefined => waives.find(waive => input.waivers!.evaluator.covers(waive.binding, finding))?.id
@@ -198,6 +205,11 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 			continue
 		}
 		if (diagnostic.kind !== undefined) {
+			// 探索性 assertion 的 FAIL：種類是資訊，單獨這一種列進 `advisory`（見檔頭）。
+			if (diagnostic.kind === 'information' && diagnostic.code === EXPLORATORY_ASSERTION_CODE && lifecycles.has(diagnostic.node)) {
+				if (once('information', diagnostic.code, diagnostic.node, diagnostic.path, diagnostic.target, diagnostic.message)) advisory.push({ kind: 'information', finding, message: diagnostic.message, ...target })
+				continue
+			}
 			classify(diagnostic.kind, { finding, message: diagnostic.message, ...target })
 			continue
 		}
@@ -230,7 +242,6 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 				...(binding ? { kind: binding.kind, binds: binding.binds, ...(binding.finding ? { finding: binding.finding } : {}), inEffect: input.waivers ? input.waivers.evaluator.inEffect(binding, input.waivers.contradictions) : false } : {}),
 			})
 		}
-		if (!anchors.has(anchored)) continue
 		if (thread.kind !== REVIEW_THREAD_KIND || !(ACTIVE_REVIEW_STATES as readonly string[]).includes(thread.state)) continue
 		openThreads.push({ ref: thread.id, anchor: thread.anchor, state: thread.state, blocking: thread.blocking, changeSetId: thread.changeSetId })
 		if (thread.blocking) {

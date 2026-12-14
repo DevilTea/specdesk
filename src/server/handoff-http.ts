@@ -13,8 +13,9 @@ import { getServerRuntime } from './runtime'
  *
  * - `GET /api/projects/:slug/handoff?scope=…&branch=…|changeSetId=…[&detail=full&contextId=…&gitCommit=…]`：一次輸出整份 Implementation
  *   Context（D78）。`branch` 是長期分支，`changeSetId` 是開啟中的變更集（預覽，「未核准」），兩個給一個，沒有預設值（D84）。`detail=full`
- *   時每個項目帶內容。`contextId` 是之前讀到的那一份：和現在的不同時回應帶 `stale`；再給之前的 `gitCommit` 時 `stale.changes` 列出差別。
- * - `GET /api/projects/:slug/handoff/node?uri=…[&gitCommit=…]`：用交接裡的 `uri` 讀一個節點的內容（18 §2「內容透過 `uri` 按需讀取」）。
+ *   時每個項目、每份帶進來的 Lifecycle 和每個展開的定義帶內容（W-03h3）。`contextId` 是之前讀到的那一份：和現在的不同時回應帶 `stale`；再給之前的 `gitCommit` 時 `stale.changes` 列出差別。
+ * - `GET /api/projects/:slug/handoff/node?uri=…[&gitCommit=…]`：用交接裡的 `uri` 讀一個節點、一份 Lifecycle、一個名詞或
+ *   一個展開的定義的內容（18 §2「內容透過 `uri` 按需讀取」）。
  */
 
 const id = z.string().min(1).max(100)
@@ -25,10 +26,10 @@ export const handoffAtSchema = z.union([
 ]).describe('The source of the handoff (D84): exactly one of branch or changeSetId. There is no default.')
 
 const scope = id.describe('The scope: the internal ID of a Feature, Rule, Scenario or Lifecycle.')
-const detail = z.enum(['summary', 'full']).optional().describe('summary (default): each item has its title, summary and uri. full: each item also has its content, the same as get_semantic_node returns.')
+const detail = z.enum(['summary', 'full']).optional().describe('summary (default): each item has its title, summary and uri. full: each item also has its content, the same as get_semantic_node returns, and so does each Lifecycle and definition.')
 const contextId = z.string().min(1).max(100).optional().describe('The contextId you read before. When the context differs now, the response has stale.')
 const gitCommit = z.string().min(1).max(100).optional().describe('pinned.gitCommit of the context you read before (a full commit ID). With it, stale.changes lists which pinned digests and nodes differ.')
-const uri = z.string().min(1).max(2048).describe('The uri of an item, reference, Story or example dataset, copied from an Implementation Context.')
+const uri = z.string().min(1).max(2048).describe('The uri of an item, reference, Story, example dataset, Lifecycle, noun or definition, copied from an Implementation Context.')
 
 export const handoffQuerySchema = z.object({ at: handoffAtSchema, scope, detail, contextId, gitCommit }).strict()
 
