@@ -13,7 +13,7 @@
   - W-01、W-02、W-04（bedrock 合併、測試最佳化、supply-chain 設定）：完成。
   - F（基礎重構，F-00 到 F-06）：完成，PR #122–#130。
   - W-03（結構化內文）：完成（W-03j 是最後一項，2026-12-14），見下一節。
-  - W-06（提早寫一小塊 specdesk 自己的規格，D397）：待開始，owner 2026-12-13 決定補做，排在 W-03j 之後、W-05 的設計之前。
+  - W-06（提早寫一小塊 specdesk 自己的規格，D397）：開工前的確認做完（§1.2.1），下一步是寫正式的那一版。
   - W-07（正規化覆蓋率，D398）：待開始，owner 2026-12-13 決定補做，排在 W-06 之後、W-05 之前（D399）。
   - W-05（guard 抽象，D396）：待開始，owner 2026-12-13 決定補做，排在 W-07 之後、S-01 之前（D399）。
   - S-01（檢查能力的 spike）：待開始，排在 W-05 之後。
@@ -212,6 +212,24 @@ W-03j 自己定的判讀（skill 是撰寫指引，不是型別規則、診斷�
 
 W-03 全部完成。下一項是 W-06。
 
+### 1.2.1 W-06 開工前的確認（2026-12-14）
+
+設計題已定（D400、D401）。開工前要確認的三件事都試過了（main 0b0db14，沒有改程式）：
+
+- **雲端環境跑得起平台**：`pnpm build` 之後用暫時的 `SPECDESK_HOME` 和 `SPECDESK_SECRET_KEY_FILE` 啟動 `.output/server/index.mjs`；`specdesk account create <名稱> --admin --origin <網址>` 拿到設定連結，`POST /api/auth/set-password`、`/api/auth/sign-in` 登入；`POST /api/projects` 建專案；G0 四步（`PUT …/repository`、`PUT …/repository/credential`、`POST …/verify`、`POST …/clone`）；開初始化的變更集建 Workspace，核准、merge 走 HTTP；`specdesk project member set` 給寫入的角色；`POST /api/projects/<slug>/tokens` 建 Agent token；`/projects/<slug>/mcp` 的 `tools/list`、`get_identity` 正常（回應是 SSE）。以上是綁本機 bare repo（`SPECDESK_ALLOW_LOCAL_REMOTES=true`）時走通的。
+- **push 到 `specdesk-spec`**：這個環境沒有 `ssh`，只能用 HTTPS，認證種類 `https_token`。出站的 git 走 session 的 proxy，proxy 自己處理 GitHub 的認證：用假的 token 對 `specdesk-spec` 做 `git push --dry-run` 成功。伺服器會把 `HTTPS_PROXY` 和 `GIT_SSL_CAINFO` 傳給它跑的 git，所以 G0 綁 `https://github.com/DevilTea/specdesk-spec`、token 填任意值應該可行；實際綁定還沒有做。`specdesk-spec` 現在只有一個 `Initial commit`（README），不是空的（D175 的 `repository.empty` 不會擋）。平台 merge 時直接 push 到 `specdesk-spec` 的分支，不經過 GitHub 的 PR（D401 的做法）。
+- **寫入工具寫得出這一小塊**：在本機的實例上用 Agent token 和 `write_semantic_nodes` 試寫了一版（不是要留的那一版）：1 個 Feature、5 個有型別的名詞、Lifecycle（成員 `status`：draft→ready→merged／abandoned，`sync`：inSync↔conflicted；6 個事件，其中 `mergeAccepted`、`mergeRefused` 是條件事件）、4 條 Rule（其中 merge 前的限制是 hit policy first 的決策表，兩個條件錨點、兩條 guard）、2 個帶 `eventPath` 和例子表的 Scenario。全部寫得進去，`validate_change_set` 沒有 error，`get_derived_scenarios` 列出 9 個衍生案例。第 1 階段還沒做的項目沒有一項擋到寫入。
+
+試寫時看到的事（給 W-06 的紀錄和 W-05、W-07 的設計參考，都還要在正式那一版確認）：
+
+- eventPath 上的 guard 用那一步之前的狀態算決策表，例子列 expected 欄的決策表輸出用走完之後的狀態算；成功路徑上把 `allowed` 放進 expected 會得到 `example.mismatch`。
+- Lifecycle 的模型不含 guard：`replay_event_path` 讓「衝突之後還 `mergeAccepted`」走得到 merged（P1-33、W-05 還沒做）。試寫的版本連到 1 張帶 guard 的決策表、2 條 guard。
+- merge 一次回報全部不滿足的限制，決策表的三種 hit policy 都只給一個結果；要嘛每個限制各一條 Rule，要嘛只寫 `allowed`。
+- 核准規則（分類、角色、不同的核准人）要跨集合的量詞（D313 延後），只能用兩個整數近似；push 重試次數只能寫成名詞加 Predicate，接不到 Lifecycle（次數在 S-01）。
+- 限制的代碼（例如 `merge.draft`）只能寫在 `why` 的文字裡。
+
+W-06 的下一步：照 phase-1.md W-06 列的驗收寫正式的那一版。暫時的實例只在一個回合裡活著（背景的伺服器在回合結束後會被停掉），寫和 push 要在同一個回合做完，或每次重新啟動、重新登入（資料庫在 `SPECDESK_HOME`，同一個容器裡還在）。
+
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
 這些是 review 時發現、判斷不擋 merge、留到之後處理的事。處理前照 AGENTS.md 確認 RFC 有沒有依據。
@@ -255,7 +273,7 @@ W-03 全部完成。下一項是 W-06。
 ### 2.1 順序
 
 1. ~~照 D364 的順序：W-03j~~ W-03 全部完成（W-03j 2026-12-14 merge，#168）。
-2. W-06（提早寫一小塊 specdesk 自己的規格，D397）：先設計，問過 owner 寫哪一塊、放在哪裡、寫完留不留之後才寫；開工時先確認 W-03j 做完的 specdesk 寫得出這一小塊。寫的過程留一份紀錄，給 W-07 和 W-05 的設計用。
+2. W-06（提早寫一小塊 specdesk 自己的規格，D397）：設計已定（D400、D401），開工前的確認做完（§1.2.1）。照 phase-1.md W-06 列的驗收寫；寫的過程留一份紀錄，給 W-07 和 W-05 的設計用。
 3. W-07（正規化覆蓋率，D398）：先設計、再實作；phase-1.md 的 W-07 一節列了已經知道要問的題目。
 4. W-05（guard 抽象，D396）：先設計，把真正的選擇問過 owner、記進 decisions.md 之後才實作；phase-1.md 的 W-05 一節列了已經知道要問的題目和做法的起點。
 5. S-01（spike，產出是研究報告，不是實作；結論要 owner 確認）。guard 抽象已經移到 W-05，S-01 的第 (1) 項只剩有限資料變數。
@@ -284,7 +302,7 @@ W-03 全部完成。下一項是 W-06。
 
 - **RFC 裡的〔待討論〕**（`node docs/rfc/tools/check.mjs` 會列出）：`cross-cutting/26-packaging-migration.md` §7（Expression、Predicate、Operation Contract 的研究）和「Operation Contract 放在哪一層」；`domains/16-api-contract.md` §1「產生的部分不存檔」裡引用名詞的寫法（這一條本身是〔共識：D333〕，只有引用名詞的寫法在第 4 階段決定）。這些都不在 W-03 的範圍裡。Operation Contract 在 2026-12-14 定了方向（D406），仍然是待研究。guard 抽象、提早寫一小塊規格、正規化覆蓋率的設計題在 2026-12-14 定案（D400–D402、D405）。
 - **W-05 的上限數值**：guard 抽象的設計題 owner 在 2026-12-14 確認（D405）；guard 組合的上限數值等量過再由 owner 確認。
-- **W-06 開工時要先確認的事**：設計題 owner 在 2026-12-14 確認（D400–D402）。W-03j 做完時寫入工具寫不寫得出「變更集從草稿到 merge」這一塊、雲端環境跑不跑得起平台和 push 到 `specdesk-spec`，都還沒有試過；不行就回報 owner。
+- **W-06 開工時要先確認的事**：設計題 owner 在 2026-12-14 確認（D400–D402）。開工前的三件事在 2026-12-14 試過，都可行（§1.2.1）；實際綁定 `specdesk-spec` 還沒有做。
 - **長期的 specdesk 實例架在哪裡**（D401）：整份重寫之前由 owner 決定。
 - **2026-12-13 對話裡提過的兩個提案**：owner 在 2026-12-14 決定都先不排進計畫。Operation Contract（包括「事件宣告會改哪些名詞」和後置條件重用 `followUp`）定了方向、留在待研究（D406，backlog §11）；兩條 Rule 對同一件事結論不同的比對記進待研究清單，等真的案例（D408）。
 - ~~W-03b3 的判讀~~：owner 在 2026-12-14 整批確認，記成 D409；預設的上限仍是暫定值。
