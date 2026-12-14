@@ -46,7 +46,7 @@
 - **specdesk 自己的規格重新撰寫**：
   - 第 1 階段完成後，在 specdesk 上建立專案，開始撰寫語意規格；第 2 階段完成後，再撰寫 UI 規格。
   - merifold 0.2.0 晚到時，不用 Lifecycle 的語意規格可以在第 1 階段結束前先開始重寫〔共識：D240〕；重寫前先處理試作找到的第 0 階段候選缺口（D243）。
-  - 2026-12-13：W-03j 做完之後，先用 specdesk 重寫一小塊自己的規格（W-06，[plan/phase-1](../../plan/phase-1.md)），排在 W-05（guard 抽象）的設計之前，讓設計有真的規格可以看；整份重寫的時機、下面的統計和對照試驗照舊〔共識：D397〕。寫哪一塊、放在哪裡、寫完留不留、算不算統計期間還沒有定，在 W-06 開工前的設計由 owner 確認〔待討論〕。
+  - 2026-12-13：W-03j 做完之後，先用 specdesk 重寫一小塊自己的規格（W-06，[plan/phase-1](../../plan/phase-1.md)），排在 W-05（guard 抽象）的設計之前，讓設計有真的規格可以看；整份重寫的時機、下面的統計和對照試驗照舊〔共識：D397〕。~~寫哪一塊、放在哪裡、寫完留不留、算不算統計期間還沒有定，在 W-06 開工前的設計由 owner 確認〔待討論〕。~~ 2026-12-14 定下〔共識：D400、D401〕：寫「變更集從草稿到 merge」這一塊；放在專用的規格 repo `DevilTea/specdesk-spec`；寫完留下來當整份重寫的起點，並註明之後可以重寫；不算下面的統計期間，寫的過程卡在哪裡記在 W-06 自己的紀錄。實例分兩步：W-06 用接手開發的雲端環境裡暫時的實例，整份重寫之前再架長期的（架在哪裡那時由 owner 決定），兩台不同時綁同一個 repo。
   - 依 D70 放在專用的規格 repo，不放在程式碼 repo。
   - 流程就是既有專案導入（[01](../01-lifecycle.md) §5，D137）：Agent 參考舊資料，用一般的寫入工具分批寫進變更集。
   - 14 §2.1 的分類結果（套話、建模說明、和 Rule 重複、混合內容，D104）是重寫時判斷內容要不要留、要放在哪裡的依據；View 直接照大顆粒的切法撰寫（D106），Variant 直接寫成樹（D108）。
@@ -148,7 +148,7 @@
 - **前提**（owner 講明的方向）：
   - 契約不綁死在 FSM 上。
   - ~~先不新增第三個公開套件，也不承諾這一層最後放在哪裡。~~ 2026-12-07 由 D307 修訂：Expression（名詞和型別、Formula、Predicate）放在新的第三個共用套件（§8.2），再由 D310 修訂成放在 `bedrock/expression`〔共識：D307、D310〕。
-    - Operation Contract 本身放在哪一層，D307 沒有寫明〔待討論〕。W-03 不處理，列在 [backlog](../backlog.md) §11；不屬於基礎重構（F-00）的範圍。
+    - Operation Contract 本身放在哪一層，D307 沒有寫明〔待討論〕。W-03 不處理，列在 [backlog](../backlog.md) §11；不屬於基礎重構（F-00）的範圍。2026-12-14 owner 先定了方向（D406；是方向，不是定案，研究結果可以推翻）：契約的格式放在 specdesk，當成 Rule 的一種結構化內文，前後兩組值的求值重用 `bedrock/expression` 的 `followUp`，不開新套件；做不做等 W-06 那一小塊寫完再決定。
 - **待驗證**：
   - 能不能重用 Predicate 表達 precondition、postcondition 和 frame condition（操作沒有改到的部分維持不變）。
   - Merifold 的事件可以引用契約；pure function 或 API 也可以單獨使用同一份契約，不需要 FSM。
@@ -175,7 +175,7 @@
 1. ~~Verdifold 和 specdesk 決策表（D235、D262、P1-20）的關係，見 §6.2。~~ 由 D326 回答，見 §6.2〔共識：D326〕。
 2. D263 的跨模型 guard 檢查在可達快照上評估決策表的 guard，而且不做 data-aware 的 model checking。如果之後 guard 能引用 Predicate 或 Expression，這條界線要怎麼維持？
    - D345 在 W-03 之後安排 spike，研究 Lifecycle 的有限資料變數和 guard 抽象（決策表條件當布林狀態一起探索）；結果可能修訂 D263，要 owner 確認，在那之前 D263 照舊〔共識：D345〕。2026-12-13：guard 抽象不等 spike，排進計畫補做（W-05），spike 只剩有限資料變數，見 [11](../domains/11-semantic-spec.md) §7.4〔共識：D396〕。
-3. D232 的「模型管順序，Rule 管條件」：Operation Contract 的 precondition 和 condition Rule 是同一件事，還是兩層？Merifold 的事件引用契約時，條件的權威在 Rule 還是契約？
+3. D232 的「模型管順序，Rule 管條件」：Operation Contract 的 precondition 和 condition Rule 是同一件事，還是兩層？Merifold 的事件引用契約時，條件的權威在 Rule 還是契約？ 2026-12-14 的方向（D406，研究結果可以推翻）：當成同一件事，權威留在 Rule；契約不另寫一份前置條件，只補後置條件和「哪些東西不變」。
 4. ~~語意規格已經有 Contract 節點（D260，[11](../domains/11-semantic-spec.md) §2），範圍是 OpenAPI 表達不了的外部契約和跨 Feature 的義務。Operation Contract 和它是不是同一個概念，名稱會不會混淆？~~ 2026-12-08 起語意規格沒有 Contract 節點（D336），名稱不會混淆；Operation Contract 本身仍在 backlog §11。
 5. ~~Solver 回報的「未完成」，和 D265 的四種診斷（特別是「未完成」和「檢查沒有完成」）怎麼對應？~~ 由 D312 回答：solver 不支援的證明歸到「檢查沒有完成」；公式求不出值、跨層缺口歸到「未完成」（§8.1 第 5 題）〔共識：D312〕。
 6. ~~Expression 的求值和依賴追蹤如果放進 merifold 或 verdifold，是否符合 D234「需要套件內部時才加進套件」的準則？~~ Expression 放在新的第三個共用套件，不放進 merifold 或 verdifold（D307，§8.2）。

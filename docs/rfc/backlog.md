@@ -109,7 +109,8 @@
 | 時間和次數的結構化表示（例如逾時、重試上限寫成有型別的值，能拿來求值或檢查）；在那之前照 D243 一律用具名事件代表結果（例如「已逾時」「已到重試上限」）。2026-12-08 依 D345：W-03 之後的 spike（S-01）研究 Lifecycle 的有限資料變數（列舉、有上限的計數器）；時間仍用事件表示，不做 timed automata；結果可能修訂 D243，由 owner 決定 | D243、D345，[11](domains/11-semantic-spec.md) §7.5「次數和時間」；owner 在 2026-12-07 決定 W-03 不處理（[plan/phase-1](../plan/phase-1.md)「W-03：結構化內文」） |
 | 可量測的非功能需求格式（指標、門檻、量測條件寫成結構化內容）；在那之前非功能需求寫成 Rule，驗證依據是「其他、人接受」 | D264、D267，[11](domains/11-semantic-spec.md) §2、§6；owner 在 2026-12-07 決定 W-03 不處理 |
 | 測試實際執行的結果接回規格（例如把測試結果對應回 Rule~~、Clause~~ 的驗證依據），在之後的階段和測試案例模組（19 章）一起考慮。這一項和 §12 的「測試執行管理」（D90，已決定不做）重疊：要做時先修訂 D90 | D90，[19](domains/19-test-cases.md) §6；owner 在 2026-12-07 決定 W-03 不處理、列進 backlog |
-| Operation Contract：操作的前置條件、後置條件和 frame condition（操作沒改到的部分維持不變）重用 Predicate，Lifecycle 的事件和 pure function、API 共用同一份契約（研究） | [26](cross-cutting/26-packaging-migration.md) §7.2、§7.4；owner 在 2026-12-07 決定 W-03 不處理 |
+| Operation Contract：操作的前置條件、後置條件和 frame condition（操作沒改到的部分維持不變）重用 Predicate，Lifecycle 的事件和 pure function、API 共用同一份契約（研究）。2026-12-14 依 D406 定了方向（不是定案）：等 W-06 那一小塊寫完，看有沒有現有寫法表達不了的實例再決定做不做；開工時的第一個候選是「事件宣告會改哪些名詞」 | D406，[26](cross-cutting/26-packaging-migration.md) §7.2、§7.4；owner 在 2026-12-07 決定 W-03 不處理 |
+| 兩條 Rule 對同一件事結論不同的比對：怎麼認定兩條 Rule 在講同一件事還沒有答案；等 W-06 那一小塊和之後的重寫出現真的案例，再照案例設計 | D408 |
 | 符號表示（例如 BDD）處理大模型、大表的檢查；遇到超過預算的大模型再研究。增量檢查和跨變更集快取是實作時的工程改進，不在這裡 | D345，[11](domains/11-semantic-spec.md) §7.2 |
 
 ## 12. 已決定不做（不是 backlog）
@@ -128,4 +129,4 @@
 | 快照裡嵌入 Design System 套件做即時渲染 | D60，[28](cross-cutting/28-release-snapshot.md) §2 |
 | 需要長期維護的 reusable CI action（只提供範例設定） | D98，[28](cross-cutting/28-release-snapshot.md) §5 |
 | Variant 同時繼承多個父節點 | D108，[14](domains/14-ui-spec.md) §2.2 |
-| 會看資料的 model checking（data-aware model checking）。2026-12-08 依 D345：W-03 之後的 spike（S-01）研究有限資料變數和 guard 抽象，結果可能修訂 D263，由 owner 決定；在那之前照舊不做。2026-12-13 依 D396：guard 抽象不等 spike，排進計畫補做（W-05），做在 specdesk 的整合層、資料不進模型；spike 只剩有限資料變數 | D263、D345、D396，[11](domains/11-semantic-spec.md) §7.4 |
+| 會看資料的 model checking（data-aware model checking）。2026-12-08 依 D345：W-03 之後的 spike（S-01）研究有限資料變數和 guard 抽象，結果可能修訂 D263，由 owner 決定；在那之前照舊不做。2026-12-13 依 D396：guard 抽象不等 spike，排進計畫補做（W-05），做在 specdesk 的整合層、資料不進模型；spike 只剩有限資料變數。2026-12-14 依 D405：D263 那一句改寫成「Lifecycle 的模型不含資料，guard 抽象是模型外的一層」 | D263、D345、D396、D405，[11](domains/11-semantic-spec.md) §7.4 |
