@@ -3,15 +3,17 @@ import { isRecord } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { pinDigestOf, type ImpactPolicy } from '../impact/semantic-diff'
-import { anchorsOf } from '../semantic/anchors'
 import { computeCoverage, type CoverageDecision, type CoverageEvidence, type CoverageRowStatus } from '../semantic/coverage'
 import { FragmentDisplay } from '../semantic/fragment-display'
-import { indexSemanticSource } from '../semantic/index-contributors'
+import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableFinding } from '../semantic/decision-table-check'
+import type { StoredDecisionTable } from '../semantic/decision-table'
+import { indexLifecycleResolver, indexSemanticSource, indexWorld } from '../semantic/index-contributors'
 import { readSemanticNodeById, type SemanticNodeView } from '../semantic/reads'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_SECTIONS } from '../semantic/schema'
 import { expandHandoffScope, type ExpandedRole, type HandoffExpansion, type HandoffScopeErrorCode, type HandoffScopeKind } from './expansion'
 import { handoffContextId, pinHandoff, type HandoffPinChanges, type HandoffPinned, type HandoffSource } from './pinned'
 import { computeHandoffReadiness, countsInHandoff, handoffAnchorIds, type HandoffDecision, type HandoffReadiness, type HandoffThread, type HandoffUnresolved } from './readiness'
+import { HANDOFF_ANALYSIS_ASSUMPTIONS, handoffDefinitions, handoffLifecycleContent, handoffLifecycles, handoffNouns, nounDefinitionSlots, type HandoffDefinition, type HandoffLifecycle, type HandoffLifecycleViews, type HandoffNoun } from './structured'
 import { knownContradictionsIn, validationOf, waiverEvaluator } from './waivers'
 
 /**
@@ -22,7 +24,10 @@ import { knownContradictionsIn, validationOf, waiverEvaluator } from './waivers'
  *   還沒有做，留到第 6 階段和 release 快照一起設計（D390）。
  * - **`items[]`**：`{ ref, kind, title, summary, uri }`，順序照 `expansion.ts`。Rule 另外帶 `parent`、覆蓋的狀態和 `evidence[]`（每一項
  *   證據帶種類、層級、主張和假設，D264、D265、D312）。`detail` 是 `full` 時（{@link handoffItemContent}）帶讀取工具同一份內容。
- *   Lifecycle 當範圍時 Lifecycle 自己只列摘要；它的內容（`lifecycles[]`）在 W-03h3。
+ *   Lifecycle 當範圍時 `items[]` 只列它的摘要，內容在 `lifecycles[]`。
+ * - **`lifecycles[]`、`nouns[]`、`definitions[]`**（W-03h3、P1-25；`structured.ts`）：整份帶進來的 Lifecycle，和沿依賴遞移展開的名詞、
+ *   公式、Predicate、決策表（D362）。`assumptions` 是整份交接的假設說明（18 §2.1）。它們的內容（可用事件表、衍生路徑、key 檢視和分析
+ *   結果）和項目一樣用 `detail: 'full'` 或 `uri` 讀（{@link handoffContentReader}）。
  * - **結構化內容是權威**（D261，{@link HANDOFF_AUTHORITY_STATEMENT}）。
  * - **只啟用的模組**（D46）：第 1 階段沒有 `widgets[]`、`i18n[]`、`apis[]`、`tests[]`、`pinned.designSystems`。
  * - **不留 bundle**（D78）：每次讀取都從來源目前的內容重算；`contextId`（`pinned.ts`）用來認出兩次讀到的是不是同一份。
@@ -127,14 +132,23 @@ export type HandoffItemContent = Readonly<{
 	statementText?: string
 	stepsText?: SemanticNodeView['node']['stepsText']
 	definitions?: SemanticNodeView['definitions']
+	/** Rule：作者撰寫的性質檢查到哪裡（W-03g2）。 */
+	properties?: SemanticNodeView['properties']
 	replay?: SemanticNodeView['replay']
 	examples?: SemanticNodeView['examples']
+	/** 名詞：型別的摘要和 JSON Schema。 */
+	noun?: SemanticNodeView['noun']
+	/** Lifecycle：檢查的結果（診斷的位置是 key 檢視的）、可用事件表和衍生路徑（W-03h3）。 */
+	lifecycle?: SemanticNodeView['lifecycle']
+	lifecycleViews?: HandoffLifecycleViews
+	/** 決策表的定義：檢查器的分析（可能的輸入、缺口、重疊、矛盾的區域）。 */
+	analysis?: DecisionTableAnalysisView
 	diagnostics: readonly Diagnostic[]
 }>
 
 /**
  * 只列參照的節點（18 §2.1：`ref`、`title`、`uri`，不展開）。`relations` 是帶到它的關係或結構性引用，`from` 是持有引用的範圍內節點。引用的是
- * 內嵌元素（另一條 Rule 的公式、Predicate，名詞的欄位、enum 值）時列持有它的資源。
+ * 另一條 Rule 的公式、Predicate、決策表時列那條 Rule（定義本身在 `definitions[]`，D362）；整份帶進來的 Lifecycle 和展開的名詞不在這裡。
  */
 export type HandoffReference = Readonly<{ ref: string; kind: string; title: string; uri: string; relations: readonly string[]; from: readonly string[] }>
 
@@ -161,6 +175,14 @@ export type HandoffContext = Readonly<{
 	references: readonly HandoffReference[]
 	stories: readonly HandoffStory[]
 	fixtures: readonly HandoffFixture[]
+	/** 整份帶進來的 Lifecycle（W-03h3，P1-25）；`detail: 'full'` 時附上內容。 */
+	lifecycles: readonly (HandoffLifecycle & Readonly<{ content?: HandoffItemContent }>)[]
+	/** 遞移展開的名詞（W-03h3，D362）。 */
+	nouns: readonly HandoffNoun[]
+	/** 遞移展開的公式、Predicate 和決策表（W-03h3，D362）；`detail: 'full'` 時附上內容。 */
+	definitions: readonly (HandoffDefinition & Readonly<{ content?: HandoffItemContent }>)[]
+	/** 整份交接的假設說明（18 §2.1）。 */
+	assumptions: readonly string[]
 	decisions: readonly HandoffDecision[]
 	readiness: HandoffReadiness
 	unresolved: HandoffUnresolved
@@ -186,11 +208,18 @@ export type HandoffInput = Readonly<{
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
 
 /**
- * 交接會帶 revision 的檔案（Workspace 裡的路徑）：範圍內的節點、只列參照的節點、動機 Story 和範例資料所在的檔案。伺服器從 Git 物件讀
- * 這些檔案算 revision（`revisionOf`），不必讀整個 Workspace。
+ * 交接會帶 revision 的檔案（Workspace 裡的路徑）：範圍內的節點、只列參照的節點、動機 Story、範例資料、整份帶進來的 Lifecycle、展開的
+ * 名詞，和持有展開的定義的 Rule 所在的檔案。伺服器從 Git 物件讀這些檔案算 revision（`revisionOf`），不必讀整個 Workspace。
  */
 export function handoffFiles(index: DerivedIndex, expansion: HandoffExpansion): readonly string[] {
-	const ids = new Set([...expansion.nodes.map(node => node.id), ...expansion.references.map(reference => reference.id), ...expansion.stories.map(story => story.id), ...expansion.fixtures.map(fixture => fixture.id)])
+	const ids = new Set([
+		...expansion.nodes.map(node => node.id),
+		...expansion.references.map(reference => reference.id),
+		...expansion.stories.map(story => story.id),
+		...expansion.fixtures.map(fixture => fixture.id),
+		...expansion.lifecycles.map(lifecycle => lifecycle.id),
+		...expansion.definitions.map(definition => definition.holder ?? definition.id),
+	])
 	return [...new Set(index.resources.filter(resource => ids.has(resource.id)).map(resource => resource.file))].sort()
 }
 
@@ -267,17 +296,18 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 		if (node.kind === 'scenario') for (const section of SCENARIO_SECTIONS) for (const step of Array.isArray(data[section]) ? data[section] : []) if (isRecord(step)) slots.push(step.text)
 	}
 	for (const id of referencedRules) slots.push(dataOf(id).statement)
+	slots.push(...nounDefinitionSlots(index, expansion))
 	await display.load(slots)
 
-	// 留言串（W-03h1）和它們記錄的 Decision（W-03h2）：錨定在 pin 的資源上的，加上範圍內 Rule 的 invariant 錨點所在的 Lifecycle 上的
-	// （Lifecycle 的豁免決定錨點的依據成不成立，11 §6、D278）。
-	const anchorLifecycles = [...new Set(expansion.nodes.filter(node => node.kind === 'rule').flatMap(node => anchorsOf(dataOf(node.id)).map(anchor => anchor.lifecycleId)))].sort()
-	const threads = await input.threads([...new Set([...handoffAnchorIds(pinned), ...anchorLifecycles])].sort())
+	// 留言串（W-03h1）和它們記錄的 Decision（W-03h2）：錨定在 pin 的資源上的。整份帶進來的 Lifecycle 和展開的名詞也在 pin 裡
+	// （W-03h3：交接帶它們的內容，上面還沒定案的留言串和 Decision 一樣算，18 §2.1〔推得：D126、D387〕），所以 Lifecycle 上的豁免
+	// （決定錨點的依據成不成立，11 §6、D278）也讀得到。
+	const threads = await input.threads(handoffAnchorIds(pinned))
 
 	// 覆蓋（11 §6）：算進來的留言串有「接受為驗證依據」或 Lifecycle 整個節點的豁免時帶進去算（D278），沒有時用每份索引算一次的結果。
 	// 覆蓋只用這兩種（Rule 或 Scenario 上的豁免和覆蓋無關，不帶）。指定 `finding` 的豁免只涵蓋那一個矛盾，不當成「涵蓋那個 digest 下
-	// 全部必要 assertion FAIL」的豁免〔判讀：保守，Lifecycle 的項目在 W-03h3〕。
-	const lifecycleAnchors = new Set(anchorLifecycles)
+	// 全部必要 assertion FAIL」的豁免〔判讀：保守〕；那一個矛盾在 `readiness` 照樣從 `blocking` 改列 `advisory`（`readiness.ts`）。
+	const lifecycleAnchors = new Set(expansion.lifecycles.map(lifecycle => lifecycle.id))
 	const coverageDecisions = new Map<string, CoverageDecision[]>()
 	for (const thread of [...threads].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
 		const binding = thread.decision?.binding
@@ -355,7 +385,6 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 		coverage,
 		threads,
 		waivers: { evaluator: waiverEvaluator(index, input.policy), contradictions: knownContradictionsIn(diagnostics) },
-		decisionAnchors: anchorLifecycles,
 	})
 	const preview = 'changeSetId' in source
 	return Object.freeze({
@@ -367,6 +396,10 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 		references: Object.freeze(references),
 		stories: Object.freeze(stories),
 		fixtures: Object.freeze(fixtures),
+		lifecycles: Object.freeze(handoffLifecycles(index, expansion, diagnostics, id => digests.get(id), uriOf)),
+		nouns: Object.freeze(handoffNouns(index, expansion, display, uriOf)),
+		definitions: Object.freeze(handoffDefinitions(index, expansion, uriOf)),
+		assumptions: HANDOFF_ANALYSIS_ASSUMPTIONS,
 		decisions,
 		readiness,
 		unresolved,
@@ -375,30 +408,68 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 }
 
 /**
- * 一個節點的內容（`detail: 'full'` 和用 `uri` 讀一個節點）：和讀取工具同一份（`readSemanticNodeById`）。Lifecycle 和範例資料回原始的
- * `data`（Lifecycle 的檢視、可用事件表和分析結果是 W-03h3 的 `lifecycles[]`）。索引裡沒有這個節點時是 undefined。一次讀很多個節點時共用
- * 同一個讀取來源。
+ * 一個節點的內容（`detail: 'full'` 和用 `uri` 讀一個節點）：和讀取工具同一份（`readSemanticNodeById`）。索引裡沒有時是 undefined。一次讀
+ * 很多個節點時共用同一個讀取來源。
+ *
+ * - Lifecycle（W-03h3）：key 檢視、檢查的結果，加上可用事件表和衍生路徑（`lifecycleViews`）。
+ * - 範例資料回原始的 `data`。
+ * - 展開的定義（W-03h3，D362；`id` 是公式、Predicate、決策表的元素 ID）：從持有它的 Rule 的讀取結果取那一個定義。公式和 Predicate 是它的
+ *   key 檢視和 `definitions` 裡它自己那一筆（文字、依賴、值域、證明和抽樣的結果）；決策表是表的 key 檢視（`data.decisionTable`）、檢查器的
+ *   分析（`analysis`）和表的診斷。`revision` 是那條 Rule 的檔案的。
  */
 export function handoffContentReader(index: DerivedIndex, revisionOf?: (file: string) => string | undefined): (id: string) => Promise<HandoffItemContent | undefined> {
 	const source = indexSemanticSource(index, revisionOf)
 	const resources = new Map<string, IndexedResource>()
 	for (const resource of index.resources) if (!resources.has(resource.id)) resources.set(resource.id, resource)
+	const world = indexWorld(index)
+	// 一個節點的檢視在這個讀取器裡只算一次：一條 Rule 的每個公式、Predicate、決策表都從它的檢視取，不各讀一次（`detail: 'full'` 時一條 Rule
+	// 有 K 個定義就會讀 K 次）。
+	const views = new Map<string, ReturnType<typeof readSemanticNodeById>>()
+	const viewOf = (id: string) => {
+		let found = views.get(id)
+		if (!found) views.set(id, found = readSemanticNodeById(source, id))
+		return found
+	}
+	const definitionContent = async (id: string): Promise<HandoffItemContent | undefined> => {
+		const definition = world.definition(id)
+		const table = definition ? undefined : world.decisionTable(id)
+		const holder = definition?.rule ?? table?.rule
+		if (holder === undefined || (definition ?? table)!.deleted) return undefined
+		const found = await viewOf(holder)
+		if (!found.view) return undefined
+		const revision = revisionOf?.((definition ?? table)!.file ?? '') ?? ''
+		const data = found.view.node.data
+		if (table) {
+			const check = await checkDecisionTable(table.table as unknown as StoredDecisionTable, { world, lifecycles: indexLifecycleResolver(index), rule: holder }, '/decisionTable')
+			const diagnostics: readonly DecisionTableFinding[] = check.findings
+			return { revision, data: { decisionTable: data.decisionTable ?? null }, ...(check.analysis ? { analysis: check.analysis } : {}), diagnostics }
+		}
+		const section = isRecord(data.expression) ? data.expression[definition!.kind === 'formula' ? 'formulas' : 'predicates'] : undefined
+		const element = isRecord(section) ? Object.values(section).find(item => isRecord(item) && item.id === id) : undefined
+		const view = found.view.definitions?.find(item => item.id === id)
+		return { revision, data: isRecord(element) ? element as JsonObject : {}, ...(view ? { definitions: [view] } : {}), diagnostics: [] }
+	}
 	return async (id) => {
 		const resource = resources.get(id)
-		if (!resource) return undefined
+		if (!resource) return definitionContent(id)
 		const revision = revisionOf?.(resource.file) ?? ''
-		if (resource.kind === LIFECYCLE_RESOURCE_KIND || resource.kind === FIXTURE_RESOURCE_KIND) return { revision, data: resource.data, diagnostics: [] }
-		const found = await readSemanticNodeById(source, id)
+		if (resource.kind === FIXTURE_RESOURCE_KIND) return { revision, data: resource.data, diagnostics: [] }
+		const found = await viewOf(id)
 		if (!found.view) return undefined
 		const view = found.view
+		const lifecycleViews = resource.kind === LIFECYCLE_RESOURCE_KIND ? handoffLifecycleContent(index, id) : undefined
 		return {
 			revision,
 			data: view.node.data,
 			...(view.node.statementText === undefined ? {} : { statementText: view.node.statementText }),
 			...(view.node.stepsText === undefined ? {} : { stepsText: view.node.stepsText }),
 			...(view.definitions === undefined ? {} : { definitions: view.definitions }),
+			...(view.properties === undefined ? {} : { properties: view.properties }),
 			...(view.replay === undefined ? {} : { replay: view.replay }),
 			...(view.examples === undefined ? {} : { examples: view.examples }),
+			...(view.noun === undefined ? {} : { noun: view.noun }),
+			...(view.lifecycle === undefined ? {} : { lifecycle: view.lifecycle }),
+			...(lifecycleViews === undefined ? {} : { lifecycleViews }),
 			diagnostics: [...view.diagnostics, ...found.diagnostics],
 		}
 	}

@@ -216,6 +216,35 @@ export function checkLifecycle(data: unknown, limits?: LifecycleLimits): Lifecyc
 	return { digest, status: incomplete.length > 0 ? 'incomplete' : 'complete', findings, assertions }
 }
 
+/** 一個 assertion 元素的檢查結果。`unchecked`：`defineLifecycle()` 沒有完成或模型不合法，assertion 沒有檢查。 */
+export type LifecycleAssertionStatus = Readonly<{ id: string; key: string; necessary: boolean; kind: LifecycleAssertionElement['kind']; title?: string; status: 'pass' | 'fail' | 'incomplete' | 'unchecked' }>
+
+/**
+ * 每個 assertion 元素的結果，對回元素（交接的 `lifecycles[].assertions`，18 §2.1：每個 assertion 標明必要或探索性，D265、D323）。依機器、
+ * 元素 ID 排列。一個元素在編譯結果裡有好幾筆時取最差的（FAIL、沒有完成、PASS）。內容不合法時是空的。
+ */
+export function lifecycleAssertionStatuses(data: unknown, check: LifecycleCheck = checkLifecycle(data)): readonly LifecycleAssertionStatus[] {
+	const model = lifecycleModelOf(data)
+	if (!model) return []
+	const rank = { fail: 3, incomplete: 2, pass: 1 } as const
+	const worst = new Map<string, 'pass' | 'fail' | 'incomplete'>()
+	for (const result of check.assertions?.results ?? []) {
+		const id = model.compiled.locateConfigPath(result.path).element
+		if (id === undefined) continue
+		const known = worst.get(id)
+		if (known === undefined || rank[result.status] > rank[known]) worst.set(id, result.status)
+	}
+	const statuses: LifecycleAssertionStatus[] = []
+	for (const machine of Object.keys(model.doc.machines).sort()) {
+		const assertions = model.doc.machines[machine]!.assertions ?? {}
+		for (const id of Object.keys(assertions).sort()) {
+			const element = assertions[id]!
+			statuses.push({ id, key: element.key, necessary: element.necessary, kind: element.kind, ...(element.title === undefined ? {} : { title: element.title }), status: worst.get(id) ?? 'unchecked' })
+		}
+	}
+	return statuses
+}
+
 function assertionElement(model: LifecycleModel, id: string): LifecycleAssertionElement | undefined {
 	for (const machine of Object.values(model.doc.machines)) {
 		const found = machine.assertions?.[id]

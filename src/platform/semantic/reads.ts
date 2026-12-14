@@ -362,7 +362,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		const check = { ...lifecycle.check, findings: lifecycle.check.findings.map(item => ({ ...item, path: place(item.path) })) }
 		const invalid = check.findings.filter(item => item.level === 'invalid').map(item => ({ code: item.code, path: item.path, message: item.message }))
 		const views = model && options.lifecycleViews !== undefined && options.lifecycleViews.length > 0 && lifecycle.check.status !== 'invalid'
-			? keyedViews(model, options.lifecycleViews)
+			? keyedLifecycleViews(model, options.lifecycleViews)
 			: undefined
 		return { view: { node: { kind: LIFECYCLE_RESOURCE_KIND, id, deleted: lifecycle.deleted, data: model ? lifecycleKeyView(model.doc) : lifecycle.data }, resource: refOf(LIFECYCLE_RESOURCE_KIND, lifecycle), diagnostics: invalid, lifecycle: check, ...(views ? { lifecycleViews: views } : {}) }, diagnostics: skipped }
 	}
@@ -449,7 +449,7 @@ function lifecycleModels(source: SemanticSource): LifecycleModelSource {
  * Lifecycle 的檢視（11 §7.5）：在 ID 名稱模式的編譯結果上算（D337），結果裡的編譯名稱換成元素的 `key`（狀態寫成 D256 的路徑），給人看。
  * `config` 是以 `key` 為名稱編譯的 Config（D337：只給人看的 Config 檢視）。
  */
-function keyedViews(model: LifecycleModel, which: readonly LifecycleViewName[]): LifecycleViews {
+export function keyedLifecycleViews(model: LifecycleModel, which: readonly LifecycleViewName[]): LifecycleViews {
 	const computed = lifecycleViews(model.compiled.data, defineLifecycleModel(model.compiled.config), which)
 	const rename = (value: unknown): unknown => {
 		if (typeof value === 'string') return value.replaceAll(/x[0-9a-f]{32}/gu, name => model.displayName(name))

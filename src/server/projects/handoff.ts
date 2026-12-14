@@ -26,6 +26,7 @@ import { expandHandoffScope, HandoffScopeError, type HandoffExpansion } from '..
 import { compareHandoffPins, type HandoffPinned, type HandoffSource } from '../../platform/handoff/pinned'
 import type { HandoffThread } from '../../platform/handoff/readiness'
 import type { ImpactPolicy } from '../../platform/impact/semantic-diff'
+import { LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
 import { projectRefusal, ProjectStateError } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
@@ -82,8 +83,8 @@ export type HandoffPageView
 		| Readonly<{ contextId: string; items: readonly HandoffItem[]; totalItems: number; nextCursor?: string; stale?: HandoffStale }>
 
 /**
- * 用 `uri` 讀一個節點。`digest` 是它現在 pin 的 digest（只列參照的節點沒有）；`changed` 是它和 `uri` 記的 digest 不同（`uri` 沒有 digest
- * 時不帶）。
+ * 用 `uri` 讀一個節點、一份帶進來的 Lifecycle、一個展開的名詞或定義（`kind` 是 `formula`、`predicate`、`decisionTable` 時 `ref` 是那個元素的
+ * ID，W-03h3）。`digest` 是它現在 pin 的 digest（只列參照的節點沒有）；`changed` 是它和 `uri` 記的 digest 不同（`uri` 沒有 digest 時不帶）。
  */
 export type HandoffReadView = Readonly<{
 	contextId: string
@@ -352,15 +353,28 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		return { contextId: presented, pinnedAt: previous.commit, changes: compareHandoffPins(previous.pinned, current.pinned) }
 	}
 
-	async function withContent(loaded: Loaded, items: readonly HandoffItem[], detail: HandoffDetail | undefined): Promise<readonly HandoffItem[]> {
+	// 一次讀取（一個 `Loaded`）共用一個內容讀取器：項目、Lifecycle、定義從同一條 Rule 取內容時，那條 Rule 的檢視只算一次。
+	const readers = new WeakMap<Loaded, ReturnType<typeof handoffContentReader>>()
+	function readerOf(loaded: Loaded): ReturnType<typeof handoffContentReader> {
+		let read = readers.get(loaded)
+		if (!read) readers.set(loaded, read = handoffContentReader(loaded.index, loaded.revisionOf))
+		return read
+	}
+
+	async function withContent<Entry extends Readonly<{ ref: string }>>(loaded: Loaded, items: readonly Entry[], detail: HandoffDetail | undefined): Promise<readonly (Entry & Readonly<{ content?: HandoffItemContent }>)[]> {
 		if (detail !== 'full') return items
-		const read = handoffContentReader(loaded.index, loaded.revisionOf)
-		const full: HandoffItem[] = []
+		const read = readerOf(loaded)
+		const full: (Entry & Readonly<{ content?: HandoffItemContent }>)[] = []
 		for (const item of items) {
 			const content = await read(item.ref)
 			full.push(content ? { ...item, content } : item)
 		}
 		return full
+	}
+
+	/** `detail: 'full'`：帶進來的 Lifecycle 和展開的定義也附上內容（名詞的摘要已經是全部）。 */
+	async function structured(loaded: Loaded, context: HandoffContext, detail: HandoffDetail | undefined): Promise<Pick<HandoffContext, 'lifecycles' | 'definitions'>> {
+		return { lifecycles: await withContent(loaded, context.lifecycles, detail), definitions: await withContent(loaded, context.definitions, detail) }
 	}
 
 	return Object.freeze({
@@ -369,7 +383,7 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 			const loaded = await load(projectId, sourceOf(query.at), query.scope, previousCommitOf(query.gitCommit))
 			const context = await build(projectId, loaded, query.scope)
 			const stale = staleOf(query.contextId, context, loaded.previous)
-			return { ...context, items: await withContent(loaded, context.items, query.detail), totalItems: context.items.length, ...(stale ? { stale } : {}) }
+			return { ...context, ...await structured(loaded, context, query.detail), items: await withContent(loaded, context.items, query.detail), totalItems: context.items.length, ...(stale ? { stale } : {}) }
 		},
 
 		async page(idOrSlug: string, actor: ProjectActor, query: HandoffPageQuery): Promise<HandoffPageView> {
@@ -386,7 +400,7 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 			}
 			// 之後的頁只帶項目：表頭在第一頁（24 §1「考慮上下文大小和分頁」）。
 			if (query.cursor !== undefined) return { contextId: context.contextId, ...rest }
-			return { ...context, ...rest }
+			return { ...context, ...await structured(loaded, context, query.detail), ...rest }
 		},
 
 		async read(idOrSlug: string, actor: ProjectActor, query: HandoffReadQuery): Promise<HandoffReadView> {
@@ -396,7 +410,11 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 			const { pinned, contextId } = pinHandoffScope({ index: loaded.index, policy, source: loaded.source, scope: parts.scope, gitCommit: loaded.commit, revisionOf: loaded.revisionOf, expansion: loaded.expansion })
 			const { expansion } = loaded
 			const listed = expansion.nodes.find(node => node.id === parts.ref) ?? expansion.references.find(reference => reference.id === parts.ref)
-			const kind = listed?.kind ?? (expansion.stories.some(story => story.id === parts.ref) ? 'story' : expansion.fixtures.some(fixture => fixture.id === parts.ref) ? FIXTURE_RESOURCE_KIND : undefined)
+			// 整份帶進來的 Lifecycle、展開的名詞和定義（W-03h3）：定義的 `ref` 是公式、Predicate、決策表的元素 ID。
+			const kind = listed?.kind
+				?? (expansion.lifecycles.some(lifecycle => lifecycle.id === parts.ref) ? LIFECYCLE_RESOURCE_KIND : undefined)
+				?? expansion.definitions.find(definition => definition.id === parts.ref)?.kind
+				?? (expansion.stories.some(story => story.id === parts.ref) ? 'story' : expansion.fixtures.some(fixture => fixture.id === parts.ref) ? FIXTURE_RESOURCE_KIND : undefined)
 			const content = kind === undefined ? undefined : await handoffContentReader(loaded.index, loaded.revisionOf)(parts.ref)
 			if (kind === undefined || !content)
 				throw new HandoffRequestError('handoff.ref_not_in_context', `${parts.ref} is not part of the Implementation Context of ${parts.scope} as it is now${contextId === parts.contextId ? '' : ' (the context changed since this uri was returned)'}; read the context again.`)

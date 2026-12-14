@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto'
 import { canonicalJsonStringify } from '../../domain/canonical-json'
 import type { DerivedIndex } from '../derived-index/index'
 import { nodeDigests, pinDigests, type ImpactPolicy } from '../impact/semantic-diff'
+import type { ExpressionWorld } from '../semantic/expression-world'
+import { indexWorld } from '../semantic/index-contributors'
 import type { HandoffExpansion } from './expansion'
 
 /**
@@ -11,7 +13,12 @@ import type { HandoffExpansion } from './expansion'
  * - **`resources`**：範圍內每個節點（{@link HandoffExpansion.nodes}）一筆 `{ ref, kind, revision, digest }`；範圍內 Scenario 的例子表
  *   每一列另外一筆（`holder` 是那個 Scenario，D357：一列一個 digest，Scenario 自己的 digest 不含例子列）；動機 Story（交接帶它的摘要）
  *   和 `fixtures` 列出的範例資料也各一筆。digest 是 {@link pinDigests}（Rule 不含 notes、`derivedFrom`、`rank`、`parent`，D321；
- *   Lifecycle 是行為投影的 digest，D323、D339）。只列參照的節點不 pin（Lifecycle 的內容和定義的遞移展開在 W-03h3，D362）。
+ *   Lifecycle 是行為投影的 digest，D323、D339）。只列參照的節點不 pin。
+ * - **整份帶進來的 Lifecycle**（{@link HandoffExpansion.lifecycles}，W-03h3、P1-25）各一筆，digest 一樣是行為投影：行為改了交接過期，只改
+ *   `key` 或說明不過期。
+ * - **遞移展開的名詞和定義**（{@link HandoffExpansion.definitions}，W-03h3；18 §2.1〔共識：D362〕）各一筆：名詞用節點的 digest；公式、
+ *   Predicate、決策表用 {@link definitionDigest}，`holder` 是持有它的 Rule（範圍內 Rule 自己的定義也各一筆，看得出改的是哪一個）。依賴鏈上
+ *   任何一個改了，交接就過期。
  * - **`nodes`**：展開後的節點清單（依 ID），讀取時節點清單不同也算過期（18 §2.1）。
  * - **過期**（D281）：只看 digest 和節點清單；`revision` 是那個檔案在 `gitCommit` 的 revision，只當快速提示，不參與判斷（改了 notes、
  *   `rank` 這些不算進 digest 的欄位，revision 會變、交接不過期）。
@@ -39,6 +46,21 @@ function compareCodeUnits(a: string, b: string): number {
 	return a < b ? -1 : a > b ? 1 : 0
 }
 
+/**
+ * 公式、Predicate、決策表的 digest：那個元素整個存下來的內容（`key`、標題、運算式和型別；決策表是整張表）的 canonical JSON 的雜湊，不含它在
+ * Rule 裡的位置（順序不算，D254）。交接帶的是這些內容，所以 `key` 或標題改了也算改〔推得：D147、D340、D362〕。不存在或刪掉的是 undefined。
+ */
+export function definitionDigest(world: ExpressionWorld, id: string): string | undefined {
+	const definition = world.definition(id)
+	const table = definition ? undefined : world.decisionTable(id)
+	const content = definition && !definition.deleted
+		? { kind: definition.kind, id, key: definition.element.key, title: definition.element.title ?? null, body: definition.element.formula ?? definition.element.predicate ?? null }
+		: table && !table.deleted
+			? { kind: 'decisionTable', id, key: table.key, body: table.table }
+			: undefined
+	return content && `sha256:${createHash('sha256').update(canonicalJsonStringify(content)).digest('hex')}`
+}
+
 export function pinHandoff(index: DerivedIndex, policy: ImpactPolicy, expansion: HandoffExpansion, options: PinOptions): HandoffPinned {
 	const states = nodeDigests(index, policy)
 	const digests = pinDigests(index, policy)
@@ -56,6 +78,17 @@ export function pinHandoff(index: DerivedIndex, policy: ImpactPolicy, expansion:
 	for (const [id, state] of states) if (state.holder !== undefined && expanded.has(state.holder) && !state.deleted) pin(id, state.holder)
 	for (const story of expansion.stories) pin(story.id)
 	for (const fixture of expansion.fixtures) pin(fixture.id)
+	for (const lifecycle of expansion.lifecycles) pin(lifecycle.id)
+	const world = indexWorld(index)
+	for (const definition of expansion.definitions) {
+		if (definition.kind === 'noun') {
+			pin(definition.id)
+			continue
+		}
+		const digest = definitionDigest(world, definition.id)
+		if (digest === undefined || definition.holder === undefined || resources.has(definition.id)) continue
+		resources.set(definition.id, Object.freeze({ ref: definition.id, kind: definition.kind, digest, holder: definition.holder }))
+	}
 	return Object.freeze({
 		gitCommit: options.gitCommit,
 		nodes: Object.freeze([...expanded].sort(compareCodeUnits)),
