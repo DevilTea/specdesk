@@ -153,7 +153,7 @@ export const changesQuerySchema = z.object({ base: baseCommit.optional(), ...imp
 
 /** Impact（MCP `get_impact`）：`refs` 和 `base` 擇一（24 §1 的 `get_impact(refs | base)`）。 */
 export const impactQuerySchema = z.object({
-	refs: z.array(nodeId).min(1).max(200).optional().describe('Internal IDs to check before changing them: lists who references these nodes now, as if they changed. A Rule is its own node (D321): give the Rule ID, not its Feature.'),
+	refs: z.array(nodeId).min(1).max(200).optional().describe('Internal IDs to check before changing them: lists who references these nodes now, as if they changed. A Rule is its own node (D321): give the Rule ID, not its Feature. A Scenario lists every row of its example table (D404).'),
 	base: baseCommit.optional(),
 	...impactPage,
 }).strict().refine(value => value.refs === undefined || value.base === undefined, { message: 'Give refs or base, not both.' })

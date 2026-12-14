@@ -21,6 +21,7 @@ import type { ChangeSetComparison, ChangeSetService, ChangeSetView } from './cha
  *   和 Impact 裡；回應帶 `conflicts`，提醒解決之後再查一次。
  * - **`refs`**（24 §1 的 `get_impact(refs)`）：改上游之前先查（skill 教 Agent 這麼做，D147）。把這些節點當成被改的節點，列出 head 裡
  *   引用它們的一方；不在 head 裡的 ID 列在 `unknownRefs`。以節點為單位（D321 之後 Rule 是自己的資源）：要查 Rule 就給 Rule 的 ID。
+ *   照最壞情況列：給 Rule 時把它的定義全部當成改了，給 Scenario 時列出它例子表的每一列（D404；`expression-impact.ts`）。
  * - **分頁**（24 §1：考慮上下文大小和分頁）：和語意大綱一樣用 `limit`（預設 {@link DEFAULT_IMPACT_LIMIT}、最多
  *   {@link MAX_IMPACT_LIMIT}）和 `cursor`（上一頁的 `nextCursor`）。`get_changes` 分頁的是 `nodes`，`get_impact` 分頁的是 `affected`，
  *   兩者都依檔案、ID 排序，`cursor` 是最後一筆的 `<檔案>#<ID>`，帶總數（`total`、`totalAffected`）。`get_impact` 的 `sources` 不分頁，
