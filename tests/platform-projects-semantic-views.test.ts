@@ -16,6 +16,7 @@ import reviewThreadResolveRoute from '../server/api/projects/[slug]/review-threa
 import outlineRoute from '../server/api/projects/[slug]/semantic.get'
 import nodeRoute from '../server/api/projects/[slug]/semantic/nodes/[nodeId].get'
 import relationsRoute from '../server/api/projects/[slug]/semantic/relations/[nodeId].get'
+import ruleExamplesRoute from '../server/api/projects/[slug]/semantic/rules/[nodeId]/examples.get'
 import traceabilityRoute from '../server/api/projects/[slug]/semantic/traceability.get'
 import tokensPostRoute from '../server/api/projects/[slug]/tokens.post'
 import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
@@ -49,6 +50,8 @@ import { createCurrentWorkspace } from './support/workspace-layout'
 // (3) 追溯矩陣：一列一條 Rule，欄只有 Scenario 和 Lifecycle（沒啟用的模組沒有欄，D46）；能用 Feature 篩選；依據的種類和證據層級分開（D312）；
 //     每個檢查標示寫出實際檢查了什麼，沒有籠統的「經過檢查」（D265）；空格就是缺口，和交接的需求覆蓋是同一份計算（D84）。
 // (4) 局部關聯圖：以一個節點為中心一到兩層，和 Impact 共用衍生索引（D142）。
+// (5) 結構化內文（W-03i2）：決策表的檢查結果和區域、名詞被誰引用、Lifecycle 的三種畫面、例子表每一格的狀態；Rule 的例子怎麼用到它
+//     （公式在每一列上的值、邊界、建議的例子列，規格 mutation 只在要求時算，D306、D347、D360）。資料本身的細節在 semantic-structured-views.test.ts。
 // SQLite 和 PostgreSQL 跑同一份。
 
 // 回應的 JSON 只在測試裡讀，不另外寫型別。
@@ -182,6 +185,7 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 		router.get('/api/projects/:slug/semantic/traceability', traceabilityRoute)
 		router.get('/api/projects/:slug/semantic/nodes/:nodeId', nodeRoute)
 		router.get('/api/projects/:slug/semantic/relations/:nodeId', relationsRoute)
+		router.get('/api/projects/:slug/semantic/rules/:nodeId/examples', ruleExamplesRoute)
 		router.use('/projects/:slug/mcp', projectMcpRoute)
 		app.use(router)
 		server = createServer(toNodeListener(app))
@@ -390,6 +394,112 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 		expect(await view(`/relations/${ids.f}`, { branch: 'main', depth: '3' })).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
 	})
 
+	it('gives the structured content of a node: the check of a decision table with its regions, who refers to a noun, the views of a Lifecycle (W-03i2, P1-26)', async () => {
+		// 決策表：和 validate 同一份判斷的結果，區域用欄的 key 和傳輸值寫。這張表完整、沒有缺口也沒有矛盾。
+		const tabled = await onMain(`/nodes/${ids.r2}`)
+		const table = tabled.node.data.decisionTable
+		expect(tabled.decisionTableCheck).toEqual({ findings: [], analysis: {
+			status: 'complete', gap: { exists: false }, contradiction: { exists: false },
+			gaps: { boxes: [], total: 0 }, overlaps: { groups: [], total: 0 }, contradictions: { groups: [], total: 0 }, unreachable: [], ineffective: [],
+			rules: [
+				{ id: table.rules[0].id, matches: { boxes: [{ role: 'admin' }], total: 1 }, decides: { boxes: [{ role: 'admin' }], total: 1 } },
+				{ id: table.rules[1].id, matches: { boxes: [{ role: 'guest' }], total: 1 }, decides: { boxes: [{ role: 'guest' }], total: 1 } },
+			],
+			outputs: [{ output: table.outputs[0].id, total: 2, groups: [{ values: ['yes'], region: { boxes: [{ role: 'admin' }], total: 1 } }, { values: ['no'], region: { boxes: [{ role: 'guest' }], total: 1 } }] }],
+			guards: [],
+		} })
+		expect(await onMain(`/nodes/${ids.r1}`)).not.toHaveProperty('decisionTableCheck')
+		// 名詞：型別、JSON Schema，還有被誰引用（哪一種引用、引用到哪個 enum 值）。
+		const noun = await onMain(`/nodes/${ids.role}`)
+		expect(noun.noun).toMatchObject({ type: expect.any(String), jsonSchema: { enum: ['admin', 'guest'] } })
+		const values = noun.node.data.type.values.map((item: Json) => item.id)
+		expect(noun.referencedBy).toEqual({ truncated: false, nodes: [
+			{ id: ids.r2, kind: 'rule', deleted: false, title: '管理員可以開門，訪客不行。', relations: ['decisionTable.noun'] },
+			{ id: ids.s5, kind: 'scenario', deleted: false, title: '依角色開門', relations: ['examples.enumValue', 'examples.noun'], elements: [{ id: values[0], kind: 'enumValue' }, { id: values[1], kind: 'enumValue' }] },
+		] })
+		expect(tabled).not.toHaveProperty('referencedBy')
+		// Lifecycle：要哪幾種畫面就給哪幾種（狀態圖、折疊圖、可用事件表）；FSM 沒有折疊圖。
+		const door = await onMain(`/nodes/${ids.door}`, { lifecycleViews: 'diagrams,folded,enabled' })
+		expect(door.lifecycleViews.diagrams).toMatchObject({ truncated: false, members: [{ initial: 'closed', states: [{ key: 'closed', final: false }, { key: 'opened', final: false }], transitions: [{ source: 'closed', event: 'open', target: 'opened' }, { source: 'opened', event: 'close', target: 'closed' }] }] })
+		expect(door.lifecycleViews.folded).toBeNull()
+		expect(door.lifecycleViews.enabled).toEqual({ status: 'complete', events: ['open', 'close'], total: 2, rows: [{ state: ['closed'], final: false, transitions: [{ event: 'open', target: ['opened'] }] }, { state: ['opened'], final: false, transitions: [{ event: 'close', target: ['closed'] }] }] })
+		expect(await onMain(`/nodes/${ids.door}`)).not.toHaveProperty('lifecycleViews')
+		// 例子表：每一格和算出來的值一致或矛盾。
+		const examples = (await onMain(`/nodes/${ids.s5}`)).examples
+		expect(examples.rows.map((row: Json) => [row.title, row.expects.map((cell: Json) => [cell.display, cell.status, cell.actual]), row.tables])).toEqual([
+			['管理員', [['access.allowed', 'consistent', 'yes']], [{ table: 'access', status: 'consistent' }]],
+			['訪客', [['access.allowed', 'consistent', 'no']], [{ table: 'access', status: 'consistent' }]],
+		])
+	})
+
+	it('reads how the examples exercise a Rule: values on each row, boundaries, suggested rows, and spec mutation only on demand (W-03i2; D306, D347, D360)', async () => {
+		// main 上的 r2 只有決策表：沒有公式，所以沒有值；規格 mutation 不要求就不算。
+		const plain = await onMain(`/rules/${ids.r2}/examples`)
+		expect(plain).toMatchObject({ source: { branch: 'main' }, rule: ids.r2, values: { scenarios: [], total: 0 }, findings: [] })
+		expect(plain).not.toHaveProperty('mutation')
+		expect((await onMain(`/rules/${ids.r2}/examples`, { mutation: 'true' })).mutation).toMatchObject({ rule: ids.r2, status: 'complete', truncated: false, findings: [] })
+		// 不是 Rule、不存在：和節點的讀取同一種拒絕。
+		expect(await view(`/rules/${ids.s5}/examples`, { branch: 'main' })).toMatchObject({ status: 404, body: { code: 'semantic.node_not_found' } })
+		expect(await view('/rules/01a2755a-0000-7000-8000-000000000000/examples', { branch: 'main' })).toMatchObject({ status: 404, body: { code: 'semantic.node_not_found' } })
+		expect(await view(`/rules/${ids.r2}/examples`, {})).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+		expect(await view(`/rules/${ids.r2}/examples`, { branch: 'main', mutation: 'maybe' })).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+		expect(await view(`/rules/${ids.r2}/examples`, { branch: 'feature/x' })).toMatchObject({ status: 404, body: { code: 'semantic.source_not_found' } })
+		expect((await view(`/rules/${ids.r2}/examples`, { branch: 'main' }, { 'content-type': 'application/json' })).status).toBe(401)
+		// 在變更集裡寫一條帶公式的 Rule 和它的例子：押金滿 500 元免收手續費。例子只有 500 和 0，門檻的另一邊（499）沒有例子。
+		const client = await connect(spec.slug, await createToken(spec.slug, adminHeaders, ['semantic.write']))
+		try {
+			const changeSetId = await openChangeSet('訪客押金')
+			const money = (value: string) => ({ literal: { type: 'money', currency: 'TWD', value } })
+			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [
+				{ op: 'create', kind: 'noun', alias: 'tmp:deposit', data: { key: 'deposit', title: '押金', definition: '訪客押的金額。', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' } } },
+				{ op: 'create', kind: 'rule', alias: 'tmp:fee', data: { parent: ids.x, statement: '押金滿 500 元免收手續費，否則收 100 元。', expression: {
+					formulas: { fee: { title: '手續費', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' }, expression: { op: 'if', condition: { predicate: 'waived' }, then: money('0'), else: money('100') } } },
+					predicates: { waived: { title: '免收', predicate: { op: 'gte', args: [{ noun: 'deposit' }, money('500')] } } },
+				} } },
+				{ op: 'create', kind: 'scenario', alias: 'tmp:fees', data: { title: '手續費的例子', when: ['訪客登記'], then: ['看到手續費'], demonstrates: ['tmp:fee'], examples: { inputs: ['deposit'], expects: ['fee'], rows: [
+					{ title: '剛好免收', source: 'requirement', values: { deposit: '500' }, expect: { fee: '0' } },
+					{ title: '要收', source: 'requirement', values: { deposit: '0' }, expect: { fee: '100' } },
+				] } } },
+			] })
+			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true } })
+			const made = written.body.aliases as Record<string, string>
+			const [fee, deposit, fees] = [made['tmp:fee']!, made['tmp:deposit']!, made['tmp:fees']!]
+			const shown = (await view(`/nodes/${fee}`, { changeSetId })).body
+			const definition = Object.fromEntries(shown.definitions.map((item: Json) => [item.key, item.id])) as Record<string, string>
+			const rows = (await view(`/nodes/${fees}`, { changeSetId })).body.node.data.examples.rows.map((row: Json) => row.id)
+			const read = await view(`/rules/${fee}/examples`, { changeSetId })
+			expect(read.status, JSON.stringify(read.body)).toBe(200)
+			expect(read.body).toMatchObject({ source: { changeSetId }, rule: fee })
+			// 公式和 Predicate 在每一列上的值（Predicate 只被公式讀，照樣有值）。
+			expect(read.body.values).toEqual({ total: 2, scenarios: [{ id: fees, title: '手續費的例子', rows: [
+				{ row: rows[0], title: '剛好免收', values: { [definition.fee!]: { value: '0' }, [definition.waived!]: { value: true } } },
+				{ row: rows[1], title: '要收', values: { [definition.fee!]: { value: '100' }, [definition.waived!]: { value: false } } },
+			] }] })
+			// 邊界：門檻兩邊都要有例子，缺 499 那一邊；建議的例子列帶名詞的 key 和標題，不儲存（11 §6）。
+			expect(read.body.boundaries).toMatchObject({ rows: 2, thresholds: { covered: 0, total: 1 }, domainEnds: { covered: 2, total: 2 }, claim: expect.stringContaining('thresholds with examples on both sides: 0/1') })
+			expect(read.body.findings.map((finding: Json) => [finding.kind, finding.code, finding.target, finding.suggestions])).toEqual([
+				['information', 'example.boundary_uncovered', definition.waived, [{ inputs: [{ noun: deposit, key: 'deposit', title: '押金', value: '499' }], reason: 'boundary', note: expect.any(String) }]],
+			])
+			expect(read.body).not.toHaveProperty('mutation')
+			// 規格 mutation 按需計算（D360）：把 500 改成 499 沒有例子分得出來，是資訊，不是錯誤。
+			const mutated = (await view(`/rules/${fee}/examples`, { changeSetId, mutation: 'true' })).body
+			expect(mutated.values).toEqual(read.body.values)
+			expect(mutated.mutation).toMatchObject({ rule: fee, status: 'complete', truncated: false, counts: { mutants: 6, killed: 5, equivalent: 0, survived: 1, unknown: 0 } })
+			expect(mutated.mutation.findings.map((finding: Json) => [finding.kind, finding.code, finding.mutant, finding.suggestions.map((row: Json) => [row.reason, row.inputs])])).toEqual([
+				['information', 'example.weak', { layer: 'expression', change: 'decrease', before: '500 TWD', after: '499 TWD' }, [['mutant', [{ noun: deposit, key: 'deposit', title: '押金', value: '499' }]]]],
+			])
+			// 名詞被公式和例子表引用；Rule 的節點讀取帶公式的文字（由結構產生）和檢查。
+			expect((await view(`/nodes/${deposit}`, { changeSetId })).body.referencedBy.nodes.map((node: Json) => [node.id, node.relations])).toEqual([[fee, ['expression.noun']], [fees, ['examples.noun']]])
+			expect(shown.definitions.map((item: Json) => [item.kind, item.key, item.text])).toEqual([['formula', 'fee', '手續費 = if 免收 then 0 TWD else 100 TWD'], ['predicate', 'waived', '免收 ⇔ 押金 ≥ 500 TWD']])
+			// 變更集裡的 Rule 在 main 上不存在。
+			expect(await view(`/rules/${fee}/examples`, { branch: 'main' })).toMatchObject({ status: 404, body: { code: 'semantic.node_not_found' } })
+			expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${changeSetId}/abandon`, adminHeaders)).status).toBe(200)
+		}
+		finally {
+			await client.close()
+		}
+	})
+
 	it('previews an open change set and counts accepted evidence the same way as the handoff (D84, D387)', async () => {
 		const client = await connect(spec.slug, await createToken(spec.slug, adminHeaders, ['semantic.write']))
 		try {
@@ -442,7 +552,7 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 	})
 
 	it('names the source and refuses what it cannot read (D84): no default, long-lived branches and open change sets only, members only', async () => {
-		for (const rest of ['', `/nodes/${ids.r1}`, '/traceability', `/relations/${ids.f}`]) {
+		for (const rest of ['', `/nodes/${ids.r1}`, '/traceability', `/relations/${ids.f}`, `/rules/${ids.r1}/examples`]) {
 			// 沒有預設來源；兩個都給也不行。
 			expect(await view(rest, {}), rest).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
 			expect(await view(rest, { branch: 'main', changeSetId: 'x' }), rest).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })

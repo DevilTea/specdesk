@@ -5,10 +5,12 @@ import type { HandoffSource } from '../../platform/handoff/pinned'
 import type { ImpactPolicy } from '../../platform/impact/semantic-diff'
 import { resourceDeleted } from '../../platform/semantic/anchors'
 import { FragmentDisplay } from '../../platform/semantic/fragment-display'
-import { indexSemanticSource } from '../../platform/semantic/index-contributors'
-import { localRelations, type LocalRelations, type RelationNode, type RelationOptions } from '../../platform/semantic/local-relations'
+import { indexSemanticSource, indexWorld } from '../../platform/semantic/index-contributors'
+import { localRelations, MAX_RELATION_LIMIT, type LocalRelations, type RelationNode, type RelationOptions } from '../../platform/semantic/local-relations'
 import { readSemanticNodeById, semanticOutline, SemanticReadError, type OutlineEntry, type OutlineOptions, type RuleSummary, type SemanticNodeReadOptions, type SemanticNodeView } from '../../platform/semantic/reads'
+import { coverageFindingView, ruleExampleValues, specMutationView, type RuleExamplesView } from '../../platform/semantic/rule-examples-view'
 import { LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
+import { ruleSpecMutation } from '../../platform/semantic/spec-mutation'
 import { traceabilityView, type TraceabilityOptions, type TraceabilityView } from '../../platform/semantic/traceability-view'
 import type { ProjectActor } from '../../platform/projects/service'
 import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
@@ -27,6 +29,10 @@ import { createSpecSourceReader, type SpecAt, type SpecSourceOptions } from './s
  * - **追溯矩陣**和交接的 `readiness` 用同一份覆蓋（`coverageWithDecisions`，D84「同一份計算」）：留言串裡算數的「接受為驗證依據」和 Lifecycle
  *   的豁免照來源帶進去（D278、D391、D394）。覆蓋缺口擋不擋 G2 的 Workspace 設定（D90）還沒有接，和交接相同，一律不擋。
  * - **局部關聯圖**（`local-relations.ts`）：和 Impact 共用衍生索引，一到兩層，不做全域的圖。
+ * - **結構化內文**（W-03i2）：節點檢視另外帶決策表的檢查結果和區域（`decisionTableCheck`，和 validate 同一份判斷）、名詞被誰引用
+ *   （`referencedBy`，和局部關聯圖同一份引用）；一條 Rule 和例子有關的讀取在 `ruleExamples`（公式和 Predicate 在例子上的值、邊界覆蓋和
+ *   建議的例子列，覆蓋和追溯矩陣同一份；規格 mutation 要求了才算，D345、D360「按需計算、不放 validate」的出口在這裡）。都只是把已經有的
+ *   計算讀出來，不新增診斷〔推得：D265、D347、D360〕。
  */
 
 export type SemanticViewAt = SpecAt
@@ -37,10 +43,17 @@ export type OutlineEntryView = Omit<OutlineEntry, 'revision' | 'rules'> & Readon
 
 export type SemanticOutlineView = Sourced & Readonly<{ entries: readonly OutlineEntryView[]; nextCursor?: string; diagnostics: readonly Diagnostic[] }>
 
+/** 引用一個名詞（或它的欄位、enum 值）的節點：`relations` 是用哪些引用，`elements` 是引用到它裡面的哪些元素。 */
+export type NounReference = Readonly<{ id: string; kind: string; deleted: boolean; title: string; relations: readonly string[]; elements?: readonly Readonly<{ id: string; kind: string }>[] }>
+
 export type SemanticNodeSourceView = Sourced & Omit<SemanticNodeView, 'resource' | 'rules'> & Readonly<{
 	resource: Omit<SemanticNodeView['resource'], 'revision'>
 	rules?: readonly Omit<RuleSummary, 'revision'>[]
+	/** 名詞才有（W-03i2）：被誰引用，依種類、ID 排序。`truncated` 是引用的節點超過局部關聯圖的上限，沒有列完。 */
+	referencedBy?: Readonly<{ nodes: readonly NounReference[]; truncated: boolean }>
 }>
+
+export type SemanticRuleExamplesView = Sourced & RuleExamplesView
 
 export type SemanticTraceabilityView = Sourced & TraceabilityView
 
@@ -53,6 +66,8 @@ export type SemanticViewService = Readonly<{
 	node(idOrSlug: string, actor: ProjectActor, at: SemanticViewAt, id: string, options?: SemanticNodeReadOptions): Promise<SemanticNodeSourceView>
 	traceability(idOrSlug: string, actor: ProjectActor, at: SemanticViewAt, options?: TraceabilityOptions): Promise<SemanticTraceabilityView>
 	relations(idOrSlug: string, actor: ProjectActor, at: SemanticViewAt, id: string, options?: RelationOptions): Promise<SemanticRelationsView>
+	/** 一條 Rule 和例子有關的讀取（W-03i2，`rule-examples-view.ts`）；`mutation` 是要不要算規格 mutation。 */
+	ruleExamples(idOrSlug: string, actor: ProjectActor, at: SemanticViewAt, ruleId: string, options?: Readonly<{ mutation?: boolean }>): Promise<SemanticRuleExamplesView>
 }>
 
 export type SemanticViewServiceOptions = Omit<SpecSourceOptions, 'workspaceIndex'> & Readonly<{
@@ -111,6 +126,48 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 		return { source, gitCommit: loaded.commit, ...await use(loaded.index, { projectId, source, contains: loaded.contains }) }
 	}
 
+	/** 關聯圖節點的顯示名稱：Rule 是 statement 的顯示字串，其他資源是標題，asset 是名稱；找不到時是空字串。 */
+	async function titlesOf(index: DerivedIndex, nodes: readonly RelationNode[]): Promise<(node: RelationNode) => string> {
+		const resources = new Map<string, IndexedResource>()
+		for (const resource of index.resources) if (!resources.has(resource.id)) resources.set(resource.id, resource)
+		const display = new FragmentDisplay(indexSemanticSource(index), [])
+		await display.load(nodes.flatMap(node => node.kind === 'rule' ? [resources.get(node.id)?.data.statement] : []))
+		return (node) => {
+			const resource = resources.get(node.id)
+			if (node.kind === 'rule') return resource ? display.show(resource.data.statement).text : ''
+			if (resource) return titleOf(resource)
+			const asset = index.assets.get(node.id)
+			return typeof asset?.data.name === 'string' ? asset.data.name : ''
+		}
+	}
+
+	/** 名詞被誰引用：局部關聯圖一層裡指向它的邊（連到它的欄位、enum 值的也算，`local-relations.ts`），依引用它的節點合起來。 */
+	async function nounReferences(index: DerivedIndex, id: string): Promise<NonNullable<SemanticNodeSourceView['referencedBy']>> {
+		const found = localRelations(index, id, { depth: 1, limit: MAX_RELATION_LIMIT })
+		if (!found) return { nodes: [], truncated: false }
+		const title = await titlesOf(index, found.nodes)
+		const nodes = found.nodes.flatMap((node): NounReference[] => {
+			const edges = found.edges.filter(edge => edge.to === id && edge.from === node.id)
+			if (edges.length === 0) return []
+			const elements = new Map(edges.flatMap(edge => edge.element ? [[edge.element.id, edge.element] as const] : []))
+			return [{ id: node.id, kind: node.kind, deleted: node.deleted, title: title(node), relations: [...new Set(edges.map(edge => edge.relation))].sort(), ...(elements.size > 0 ? { elements: [...elements.values()] } : {}) }]
+		})
+		return { nodes, truncated: found.truncated }
+	}
+
+	/** 追溯矩陣和 Rule 的邊界覆蓋共用的覆蓋（和交接的 `readiness` 同一份計算，D84）。 */
+	async function coverageOf(index: DerivedIndex, context: Readonly<{ projectId: string; source: HandoffSource; contains: readonly string[] }>) {
+		// Decision 錨定在 Rule（接受為驗證依據）或 Lifecycle（豁免）上：只查實際上沒有刪除的。
+		const anchors = new Set<string>()
+		const lifecycles = new Set<string>()
+		for (const resource of index.resources) {
+			if (resource.kind === LIFECYCLE_RESOURCE_KIND) lifecycles.add(resource.id)
+			if ((resource.kind === 'rule' || resource.kind === LIFECYCLE_RESOURCE_KIND) && !resourceDeleted(index, resource)) anchors.add(resource.id)
+		}
+		const threads = anchors.size === 0 ? [] : await sources.threadsOf(context.projectId, [...anchors].sort(), context.contains)
+		return coverageWithDecisions({ index, policy, source: context.source, threads, lifecycles })
+	}
+
 	return Object.freeze({
 		outline(idOrSlug, actor, at, outlineOptions = {}) {
 			return reading(idOrSlug, actor, at, async (index) => {
@@ -125,48 +182,44 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 
 		node(idOrSlug, actor, at, id, nodeOptions = {}) {
 			return reading(idOrSlug, actor, at, async (index) => {
-				const { view, diagnostics } = await readSemanticNodeById(indexSemanticSource(index), id, { ...nodeOptions, decisionTableColumns: true })
+				const { view, diagnostics } = await readSemanticNodeById(indexSemanticSource(index), id, { ...nodeOptions, decisionTableColumns: true, decisionTableCheck: true })
 				if (!view) throw new SemanticReadError('semantic.node_not_found', `${id} is not a Story, Feature, Rule, Scenario, noun or Lifecycle in this source.`)
 				return {
 					...view,
 					resource: withoutRevision(view.resource),
 					...(view.rules ? { rules: view.rules.map(withoutRevision) } : {}),
+					...(view.node.kind === 'noun' ? { referencedBy: await nounReferences(index, id) } : {}),
 					diagnostics: [...view.diagnostics, ...diagnostics.filter(item => !view.diagnostics.includes(item))],
 				}
 			})
 		},
 
 		traceability(idOrSlug, actor, at, traceabilityOptions = {}) {
-			return reading(idOrSlug, actor, at, async (index, { projectId, source, contains }) => {
-				// Decision 錨定在 Rule（接受為驗證依據）或 Lifecycle（豁免）上：只查實際上沒有刪除的。
-				const anchors = new Set<string>()
-				const lifecycles = new Set<string>()
-				for (const resource of index.resources) {
-					if (resource.kind === LIFECYCLE_RESOURCE_KIND) lifecycles.add(resource.id)
-					if ((resource.kind === 'rule' || resource.kind === LIFECYCLE_RESOURCE_KIND) && !resourceDeleted(index, resource)) anchors.add(resource.id)
-				}
-				const threads = anchors.size === 0 ? [] : await sources.threadsOf(projectId, [...anchors].sort(), contains)
-				const report = await coverageWithDecisions({ index, policy, source, threads, lifecycles })
-				return traceabilityView(index, report, traceabilityOptions)
-			})
+			return reading(idOrSlug, actor, at, async (index, context) => traceabilityView(index, await coverageOf(index, context), traceabilityOptions))
 		},
 
 		relations(idOrSlug, actor, at, id, relationOptions = {}) {
 			return reading(idOrSlug, actor, at, async (index) => {
 				const found = localRelations(index, id, relationOptions)
 				if (!found) throw new SemanticReadError('semantic.node_not_found', `${id} is not a node in this source.`)
-				const resources = new Map<string, IndexedResource>()
-				for (const resource of index.resources) if (!resources.has(resource.id)) resources.set(resource.id, resource)
-				const display = new FragmentDisplay(indexSemanticSource(index), [])
-				await display.load(found.nodes.flatMap(node => node.kind === 'rule' ? [resources.get(node.id)?.data.statement] : []))
-				const title = (node: RelationNode): string => {
-					const resource = resources.get(node.id)
-					if (node.kind === 'rule') return resource ? display.show(resource.data.statement).text : ''
-					if (resource) return titleOf(resource)
-					const asset = index.assets.get(node.id)
-					return typeof asset?.data.name === 'string' ? asset.data.name : ''
-				}
+				const title = await titlesOf(index, found.nodes)
 				return { ...found, nodes: found.nodes.map(node => ({ ...node, title: title(node) })) }
+			})
+		},
+
+		ruleExamples(idOrSlug, actor, at, ruleId, exampleOptions = {}) {
+			return reading(idOrSlug, actor, at, async (index, context) => {
+				if (index.resolve(ruleId)[0]?.kind !== 'rule') throw new SemanticReadError('semantic.node_not_found', `${ruleId} is not a Rule in this source.`)
+				const world = indexWorld(index)
+				const report = await coverageOf(index, context)
+				const boundaries = report.rows.find(row => row.nodeId === ruleId)?.boundaries
+				return {
+					rule: ruleId,
+					values: await ruleExampleValues(index, world, ruleId),
+					...(boundaries ? { boundaries } : {}),
+					findings: report.findings.filter(finding => finding.nodeId === ruleId).map(finding => coverageFindingView(world, finding)),
+					...(exampleOptions.mutation ? { mutation: specMutationView(world, await ruleSpecMutation(index, ruleId)) } : {}),
+				}
 			})
 		},
 	})
