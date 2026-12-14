@@ -1,6 +1,6 @@
 # Authoring structured content
 
-How to write typed nouns, formulas, Predicates, properties, decision tables and examples tables with `write_semantic_nodes`. Shapes here are the MCP key view: definitions are keyed by name, references are written by name, and an element's `id` sits inside it.
+How to write typed nouns, formulas, Predicates, properties, decision tables and examples tables with `write_semantic_nodes`. Shapes here are the MCP key view: formulas, Predicates and properties are keyed by name, a decision table carries its name in `key`, references are written by name, and an element's `id` sits inside it.
 
 > Scope: this covers structured content only. P1-29 will add EARS sentence patterns, Design by Contract mapping to anchor kinds, failure and exception questions per requirement, when not to use a Lifecycle (with counterexamples), temporary aliases, topics and review threads.
 
@@ -8,8 +8,8 @@ How to write typed nouns, formulas, Predicates, properties, decision tables and 
 
 - Write every expected value in an examples row from the requirement text, a stakeholder's example or another spec, never from what `evaluate_expressions` computes. A row copied from the formula agrees with the formula by construction and cannot catch a formula that misreads the requirement (D328, D347).
 - Use `evaluate_expressions` only to check a formula you wrote: give inputs from a requirement example and compare the result with the number the requirement states. Its response repeats this rule in `claim`.
-- Suggested example rows (from a property counterexample, an uncovered boundary or a surviving mutant) come with inputs filled and the expectation empty. Fill the expectation from the requirement; if the requirement does not answer it, ask, because the gap is a requirement gap (D347 (3)).
-- A value placeholder `{{value:<column>}}` in a step may only name a column of this Scenario's examples table, never a formula outside it: the exported value becomes a product-test expectation (11 §2).
+- Suggested example rows (from a property counterexample in `validate_change_set`, or from an uncovered boundary or a surviving mutant in the Workbench Rule view) come with inputs filled and the expectation empty. Fill the expectation from the requirement; if the requirement does not answer it, ask, because the gap is a requirement gap (D347 (3)).
+- A value placeholder `{{value:<column>}}` in a step may only name a column of this Scenario's examples table, never a formula outside it, and a placeholder naming an expected column is refused unless every row gives that column: the exported value becomes a product-test expectation (11 §2).
 
 ## 2. What `source` on an examples row means
 
@@ -24,7 +24,7 @@ Do not confuse it with the `source` of a column: in a decision table input or an
 
 ## 3. Granularity
 
-- One business rule per Rule. Its formulas, Predicates, properties, decision table and anchors live on that Rule; the statement summarizes them. Impact is computed per node and value changes propagate along definition dependencies (D247, D330), so unrelated rules in one Rule make every referrer of either look affected.
+- One business rule per Rule. Its formulas, Predicates, properties, decision table and anchors live on that Rule; the statement summarizes them. Impact lists every referrer of a changed Rule (D147, D247), so unrelated rules in one Rule make the referrers of either look affected by a change to the other.
 - A Rule holds at most one decision table (D326, D343). Several formulas and Predicates on one Rule are fine when they belong to the same business rule.
 - Define each value once and reference it by name everywhere (D306). Do not restate a total inside a decision table, a Predicate or another formula; reference the formula.
 - One invariant anchor per place (same Lifecycle, state or event, kind) on a Rule. To claim several things there, write one Predicate with `all`, or split the Rule; a second anchor is refused (D386).
@@ -40,7 +40,7 @@ Names are the keys of nouns, formulas, Predicates and decision tables. They shar
 - Names are unique ignoring ASCII case: `orderId` and `orderID` cannot both exist (D341). Check with `find_semantic_names` (by `prefix` and `kinds`) before creating one. A new name that a live definition already uses is refused; two change sets that each add it both write, and validate then blocks the merge with `validation.name_duplicate`.
 - A deleted definition holds no name. Restoring one whose name a live definition now uses is refused: rename the live one first (both in one batch is fine) (D341).
 - References are stored as IDs, so changing a key never breaks a reference (D324). But keep the element's `id` when you rename: an element written without `id` is matched by its key (ASCII case-insensitive), so a new key without `id` creates a new element and removes the old one, and references to the old one stop resolving (D342).
-- A noun's key, its list field keys and its enum values are a data contract: they become JSON Schema and OpenAPI field names and the example data typed by the noun (D340, D358). Renaming one changes the contract; example data written with the old key becomes a validate error.
+- A noun's key, its list field keys and its enum values are a data contract: they become JSON Schema and OpenAPI field names and the example data typed by the noun (D340, D358). Renaming one changes the contract; example datasets (fixtures) written with the old key become a validate error. Examples-table rows store IDs and survive the rename.
 - Field keys follow the noun-key syntax and are unique in their noun ignoring case. Enum values are data: any non-empty one-line string, case-sensitive (`OPEN` and `open` differ) (D358, D374).
 - Keys scoped to an element are not in the namespace: decision table output and rule keys (unique in the table ignoring case, D378), property keys (unique in the Rule), Lifecycle element keys (scoped to the Lifecycle).
 - Reads write a name only when writing it back resolves to the same ID; otherwise they write the ID. Write data back as read and do not "fix" an ID into a name (11 §2).
@@ -64,7 +64,7 @@ A numeric noun type (`integer`, `decimal`, `money`) may carry a `unit`; the unit
 - There is no implicit conversion: `kg + g` is `UNIT_MISMATCH`. Convert explicitly with a literal that carries a unit, such as `packagingWeight ÷ 1000 g/kg`, or a formula that is only that literal, to name the factor once.
 - Every literal added to or compared with a unit-bearing value carries the same unit, including `0`. A bare `0` is `UNIT_MISMATCH`.
 - Money follows the same rule for currency: different currencies, or money against a plain number, are `CURRENCY_MISMATCH`, so a literal compared with money carries the currency, `0` included.
-- `div` always needs `scale` and `rounding`; `mul` needs `rounding` when it has a `scale`. A formula whose result has more decimal places than its declared `scale` needs an explicit `round`.
+- `div` always needs `scale` and `rounding`; `mul` needs `rounding` when it has a `scale`. A formula whose result has more decimal places than its declared `scale` needs an explicit `round` (or a `scale` and `rounding` on the `mul` or `div` that produces them).
 - Values bound to a typed position carry no unit or currency of their own: examples row values, decision table cells and `evaluate_expressions` inputs are decimal strings in the unit of the column's source or the noun. A decision table therefore never converts.
 
 ```json
@@ -97,7 +97,7 @@ Pick by the shape of the requirement:
 
 Decision table rules of thumb:
 
-- Choose the hit policy deliberately: `unique` (one rule per input; a contradiction there is a known contradiction), `first` (order matters; later rules shadowed by earlier ones are reported), `deny-overrides` (with `deny: { output, values }`).
+- Choose the hit policy deliberately: `unique` (one rule per input), `first` (order matters; later rules shadowed by earlier ones are reported), `deny-overrides` (with `deny: { output, values }`). Under `unique` and `deny-overrides` a contradiction is a known contradiction (D392).
 - Declare combinations that cannot happen in `infeasible` with a real `why`, instead of leaving them as gaps; an example row that lands in one is a known contradiction (D379).
 - Cells are in the source's unit and grid: `"20000"`, or an interval `{ "gt": "20000" }`, or a list of those.
 

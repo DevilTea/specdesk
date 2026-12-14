@@ -8,8 +8,8 @@ Criteria for review Agents and humans checking formulas, Predicates, properties,
 
 1. `get_changes` lists what changed: nodes, and example rows as their own entries (kind exampleRow). Value changes propagate along formula and decision dependencies (D330), shown as relation expression.dependency or decisionTable.dependency.
 2. `get_semantic_node` on each changed Rule returns the key view of `expression` and `decisionTable`, plus `definitions` (per formula and Predicate: generated `text`, `dependencies`, type, unit, and `checks` with level `proved` or `sampled`) and `properties` (with `checks`). On a Scenario it returns `examples.rows`, each row computed the way validate does.
-3. `validate_change_set` lists every diagnostic with its level and, for checks, its kind: known contradiction, unfinished, check incomplete or information (D265, D276).
-4. `get_impact` shows who references what changed; `get_implementation_context` with `{ changeSetId }` shows `readiness` (blocking and advisory) and each Rule's evidence (kind, level, claim, assumptions) as an implementer will see it.
+3. `validate_change_set` lists every diagnostic with its level and, for checks, its `kind`: `knownContradiction`, `unfinished`, `checkIncomplete` or `information` (D265, D276).
+4. `get_impact` shows who references what changed; `get_implementation_context` with `at: { changeSetId }` and a `scope` shows `readiness` (blocking and advisory) and each Rule's evidence (kind, level, claim, assumptions) as an implementer will see it.
 5. `evaluate_expressions` recomputes any formula, Predicate or decision table on inputs you choose, without writing.
 
 ## Checks
@@ -89,7 +89,7 @@ Criteria for review Agents and humans checking formulas, Predicates, properties,
 ### 10. Invariant anchors with a Predicate
 
 - Read: the Rule's `anchors` (an invariant anchor's `predicate` and `assume`), diagnostics on the anchor from `validate_change_set`, and the Rule's evidence and `readiness` in `get_implementation_context` (an empty anchor scope is reported with coverage, not by validate).
-- Check: the anchor's scope has at least one row (rows that pass the anchored place, or rows of Scenarios demonstrating the Rule), or it is unfinished (D327, D355). `assume` describes what may be assumed about data in that state; when none of the samples meets it (`anchor.assume_unmet`), the evidence stays at examples level (D368).
+- Check: the anchor's scope has at least one row (rows that pass the anchored place, or rows of Scenarios demonstrating the Rule that have no position on that Lifecycle), or it is unfinished (D327, D355). `assume` describes what may be assumed about data in that state; when none of the samples meets it (`anchor.assume_unmet`), the evidence stays at examples level (D368).
 - Finding: "The invariant on `paid` links `paidEqualsTotal`, but no row reaches `paid` and no Scenario demonstrates the Rule: the anchor scope is empty, so it is no evidence."
 
 ### 11. Diagnostics left unresolved

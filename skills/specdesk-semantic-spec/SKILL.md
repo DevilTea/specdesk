@@ -5,7 +5,7 @@ description: Use when authoring or reviewing specdesk semantic specs (Stories, F
 
 # specdesk semantic spec
 
-specdesk stores product requirements as semantic nodes. Structured content on a Rule or Scenario (formulas, Predicates, properties, decision tables, invariant anchors with a Predicate, examples tables) is machine-checked and is the authority; a Rule's statement is a one-line summary of it (D261). These documents tell you how to write that content so the checks mean something, and how to review it.
+specdesk stores product requirements as semantic nodes. Structured content on a Rule or Scenario (formulas, Predicates, properties, decision tables, invariant anchors with a Predicate, examples tables) is machine-checked and is the authority; a Rule's statement is a summary of it (D261). These documents tell you how to write that content so the checks mean something, and how to review it.
 
 ## Which document to read
 
@@ -17,8 +17,8 @@ specdesk stores product requirements as semantic nodes. Structured content on a 
 ## Tools these documents use
 
 - Write: `write_semantic_nodes` (one batch, one transaction).
-- Read: `get_semantic_node`, `get_semantic_outline`, `search_semantic_nodes`, `find_semantic_names`.
-- Check without writing: `evaluate_expressions`, `validate_change_set`, `replay_event_path`.
+- Read: `get_semantic_node`, `find_semantic_names`.
+- Check without writing: `evaluate_expressions`, `validate_change_set`.
 - Before and after a change: `get_changes`, `get_impact`, `get_implementation_context`.
 
 The tool descriptions give the exact input shapes; these documents give the method. Where they differ, the tool description is the current contract: report the difference.
