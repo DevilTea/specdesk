@@ -37,7 +37,8 @@
 | W-03h1 | 完成 | #143、#146 | D387–D394 |
 | W-03b2 | 完成 | #147 | D395 |
 | W-03b3 | 完成 | #151 | D409（判讀七項，2026-12-14 確認） |
-| W-03g2 → W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j | 待開始 | | |
+| W-03g2 | 完成 | #155 | 沒有新的 D 編號；判讀等 owner 整批確認（§3） |
+| W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j | 待開始 | | |
 
 W-03g1（2026-12-12 merge）做了：
 
@@ -98,12 +99,35 @@ W-03b3 自己定的實作細節（RFC 沒有寫到這麼細，PR #151 的說明�
 
 W-03b3 沒做、留給後面的項目：PBT 放進 specdesk 的 validate、seed 用編譯後定義的 digest、反例和 `vacuous` 的歸類與標示、規格 mutation 的回報（W-03g2）。
 
+W-03g2（2026-12-14 merge）做了：
+
+- **撰寫的性質**（D361）：存在 Rule 的 `expression.properties`，以元素 ID 為 key；MCP 和 HTTP 用名稱寫、讀回名稱。寫入檢查、引用、編譯都接上（`expression-format.ts`、`expression-key-view.ts`、`expression-compile.ts`）。
+- **validate 裡的證明和抽樣**（`expression-sampling.ts`、`index-contributors.ts` 的 `checkRule`）：每條 Rule 的公式查範圍和求值、Predicate 查求值、`if` 的分支、性質；先證明，證不出再抽樣。seed 是編譯後定義的內容，改 `key` 不改變結果。歸類照 11 §6、§7.4：超出範圍和性質的反例是已知矛盾；除以 0、證明走不到的分支、證得出永遠不成立的 `assume` 是未完成；抽樣沒走到的分支是資訊；預算用完、或證得出沒有合法輸入檢查得到 `holds` 是檢查沒有完成。
+- **invariant 錨點的 `assume`**（D368）：格式、寫入拒絕、引用（`anchors.ts`、`compileAnchorAssume`）；只在滿足 `assume` 的樣本上抽樣，覆蓋的格子多了 `sampled_under_assume`、`assume_counterexample`（`coverage.ts`）。
+- **讀取時的證據層級**（`expression-reads.ts`、`reads.ts` 的 `checks`）：每個公式、Predicate、性質的每個主張標證明或抽樣通過，證不出時附原因，證明不涵蓋位數上限時寫明（D395）。
+- **建議的例子列**：反例附在診斷的 `sampling`；沒涵蓋的邊界附在 `example.boundary_uncovered` 的 `suggestions`（`boundary-suggestions.ts`）；存活的 mutant 附在規格 mutation 的結果。輸入填好、預期留空、不儲存。
+- **規格 mutation**（`spec-mutation.ts` 的 `ruleSpecMutation`）：按需計算、不放 validate；運算式和決策表共用每條 Rule 200 個 mutant 的上限；存活的是資訊 `example.weak`。
+- **Impact**（`expression-impact.ts`，21 §2、§5 補了兩句〔推得〕）：性質引用的名詞、公式、Predicate 和錨點 `assume` 引用的東西被波及時，持有它的 Rule 受影響。
+- **bedrock**：`findExpressionBoundaryInputs`（找落在比較切換點上的輸入：抽樣碰到的、證明層找到的、證明沒有的）；`generateExpressionMutants`、`assessExpressionMutants` 多了 `within`（只改指定的公式和 Predicate）。
+- 測試：根目錄 2,228 個通過（本機，§5.5 的已知項目除外），bedrock 1,341 個。mutation 只在本機分檔跑過這次動到的三個檔：`mutants.ts` 90.23%、`boundaries.ts` 92.09%、`branches.ts` 90.56%；整個 expression target 沒有重跑。獨立 review 三輪，發現和修法記在 PR #155 的說明。
+
+W-03g2 自己定的判讀（RFC 沒有寫到這麼細；PR #155 的說明逐項列了 28 點，還沒有經 owner 確認，見 §3）。和 RFC 字面有出入、或 bedrock 和 specdesk 分法不同的幾點：
+
+- bedrock 把「`holds` 沒有輸入檢查得到」合成一種結果（D409 第 4 點）；specdesk 再分成兩種：證得出 `assume` 永遠不成立是未完成（`property.vacuous`），不管 `holds` 證不證得出；`assume` 成立得了、但第二組輸入永遠超出範圍或求值永遠失敗，是檢查沒有完成（`property.sampling_incomplete`）。specdesk 為此另外問一次 `assume` 是不是永遠不成立（11 §6〔推得：D360、D361〕）。`assume` 自己求值永遠失敗時，證明層也算它永遠不成立。
+- 規格 mutation 的「抓到」：改過的規格讓原本一致的列變成已知矛盾或未完成都算。未完成也算這一點比 11 §6 原文寬（11 §6〔推得：D345、D360〕）。
+- 錨點只抽樣、不嘗試證明；例子一致的條件仍然要先成立，抽樣只把層級往上提。
+- 名詞值域端點的建議列把算得到這條 Rule 的每一種方式都試過（讀這個名詞的每個定義、決策表、不讀這個名詞的定義）；全部證明走不到才列進 `unreachable`。定義自己有比較時，它求不出值不能拿來說走不到。
+- 診斷碼的名稱（`property.sampling_incomplete`、`formula.sampling_incomplete`、`formula.branch_not_sampled`、`anchor.assume_counterexample`、`anchor.assume_unmet`、`anchor.sampling_incomplete`、`semantic.anchor_assume_misplaced`、`semantic.anchor_assume_invalid`）是實作取的；種類和嚴重度照 11 §6、§7.4，沒有新增種類。
+- validate、覆蓋、讀取、規格 mutation 各有自己的預算，數值都是暫定的實作細節。
+
+W-03g2 沒做、留給後面的項目：覆蓋（包括沒涵蓋的邊界和建議列）、規格 mutation 的 MCP 和 HTTP 出口（W-03i1、W-03i2；在那之前 `ruleSpecMutation` 只有測試在用）。
+
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
 這些是 review 時發現、判斷不擋 merge、留到之後處理的事。處理前照 AGENTS.md 確認 RFC 有沒有依據。
 
 - **Impact 的決策表行為差異**（W-03e）：只改 guard 或只改來源名詞的單位時，`get_impact` 的 `decisionTables` 不會列出這張表的行為差異；受影響的範圍（`affected`）照樣包含它。21 §5 把 guard 和名詞的 `type` 列為值的語意改變。
-- **沒有 base 的 `get_impact` 給 Scenario 時要列出每一列**（D404，owner 2026-12-14 決定）：目前一列都不列，還沒改。W-03g2 merge 之後開一個小 PR 做。
+- **沒有 base 的 `get_impact` 給 Scenario 時要列出每一列**（D404，owner 2026-12-14 決定）：目前一列都不列，還沒改。W-03g2 已經 merge，接下來開一個小 PR 做。
 - **bedrock 的決策表 define 工作量上限**（W-03c1）：10,000,000 單位是估計值，沒有用真實的表量測過。W-03e 已經讓 specdesk 的寫入上限保證通過檢查的表 define 得過。
 - **方塊代數的分割沒有最小化**（W-03c2）：結果正確，但區域可能比必要的多。
 - **validate 沒有增量檢查**：每次 validate 都重新編譯和分析每條 Rule 的閉包、每張決策表、每個例子表。D345 的工程改進（增量檢查、跨變更集快取）照計畫「實作時一起考慮」，目前是線性成本，還沒做。
@@ -114,9 +138,14 @@ W-03b3 沒做、留給後面的項目：PBT 放進 specdesk 的 validate、seed 
 - **證明的拆情況上限會在小定義上用完**（W-03b2）：情況是照公式的結構拆的，和輸入有幾組無關。隨機產生的小定義上量過 11,961 個主張：上限 1,024 時 13 個用完，4,096 時 8 個，16,384 時 2 個（最慢的一個約 1 秒）。調高換到的不多，所以維持設計第三版的 1,024；用完時回報 `incomplete`（`budget`），不會證錯。
 - **帶 `where` 的 `sum` 展開後證得慢**（W-03b2）：量過的一個主張，list 20 筆時約 0.4 秒證得出，30 筆以上用完上限（約 0.7 到 0.9 秒）；欄位沒有界、又有好幾個帶 `where` 的 `sum` 時，2 筆就會用完拆情況的上限。試過把 `where` 換成 0/1 變數的線性寫法，20 筆反而從證得出變成用完上限，所以沒有採用；瓶頸在 simplex 的運算量。
 - **抽樣的門檻只取定義裡寫出來的數字**（W-03b3）：產生器偏向的「門檻兩側」來自比較裡直接寫出的字面值，不會沿著算術反推（`x × 3 ≥ 100` 不會推出 33、34）。D347 第 1 點 (a) 的字面比這個寬；這類邊界目前靠證明層找反例。
-- **性質檢查不到東西的判斷不完整**（W-03b3）：`holds` 或前提是非線性、證明層答不出來時，判斷不出性質是不是檢查不到任何輸入，`checkExpression` 照一般的結果回報；`vacuous` 也只有一種原因，沒有分是前提、第二組輸入還是求值失敗造成的。分類和標示在 W-03g2 接到 specdesk 時決定。
+- **性質檢查不到東西的判斷不完整**（W-03b3）：`holds` 或前提是非線性、證明層答不出來時，判斷不出性質是不是檢查不到任何輸入，`checkExpression` 照一般的結果回報；`vacuous` 也只有一種原因，沒有分是前提、第二組輸入還是求值失敗造成的。W-03g2 在 specdesk 這一層分成兩種（見 §1.2）；bedrock 的結果沒有改。`holds` 和 `assume` 都證不出來時，specdesk 一樣判斷不出來，照抽樣的結果回報。
 - **expression 的 mutation 單檔分數**（W-03b3）：整個 target 92.19%，但 `derive.ts`（83.50%）、`proof.ts`（87.32%）、`mutants.ts`（89.03%）、`branches.ts`（89.25%）、`core/rational.ts`（89.04%）單檔低於 90%。存活的大多是診斷訊息的文字、「不應該發生」的內部錯誤分支和等價的 mutant；`derive.ts` 把改寫後的診斷位置對回性質的那一段（`locate`）有 9 個 mutant 沒有測試走到。
 - **expression 的 mutation target 一次跑不完**（W-03b3）：8,229 個 mutant，4 核的機器上整個 target 要兩個小時以上，見 §5.3。
+- **規格 mutation 沒有跨變更集的快取**（W-03g2）：結果依索引快取，D345 (C) 的跨變更集快取還沒做。
+- **證明落不上去的切換點仍然算沒涵蓋**（W-03g2）：另外列在 `unreachable`，門檻數沒有扣掉。要不要扣，等 dogfood 時問 owner。
+- **`defined` 證明之後不抽樣位數上限**（W-03g2）：照 11 §6「證得出的主張標證明，否則抽樣」，求值不會失敗一旦證明就不再抽樣，位數上限造成的失敗這時不會被碰到；讀取的標示已經寫明證明不涵蓋位數上限（D395）。要不要另外補抽樣由 owner 決定。
+- **validate 和覆蓋各抽樣一次**（W-03g2）：兩邊各有一份預算，同一個定義各算一次，沒有共用結果。
+- **名詞值域端點少兩種方式的測試**（W-03g2）：「不讀這個名詞的定義」和決策表這兩種算得到 Rule 的方式，沒有單獨的測試（`boundary-suggestions.ts` 的 `waysToReach`）。
 - issue #108：高負載時的逾時和計時斷言不穩定（見 §5.4）。
 - issue #25：研究提案，沒有排進計畫。
 
@@ -124,8 +153,8 @@ W-03b3 沒做、留給後面的項目：PBT 放進 specdesk 的 validate、seed 
 
 ### 2.1 順序
 
-1. W-03g2（specdesk 的 PBT、性質和規格 mutation）：把 W-03b3 在 bedrock 做好的抽樣、性質、mutant 接到 specdesk 的 validate、證據層級和標示。D395 的「標示寫明涵蓋什麼」、`vacuous` 的歸類也在這一項。
-2. 照 D364 的順序：W-03g2 → W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j。每一項的驗收條件寫在 phase-1.md「W-03：結構化內文」的表。
+1. D404 的小 PR：沒有 base 的 `get_impact(refs=[Scenario])` 列出這個 Scenario 的每一列（§1.3）。
+2. 照 D364 的順序：W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j。每一項的驗收條件寫在 phase-1.md「W-03：結構化內文」的表。
 3. W-06（提早寫一小塊 specdesk 自己的規格，D397）：先設計，問過 owner 寫哪一塊、放在哪裡、寫完留不留之後才寫；開工時先確認 W-03j 做完的 specdesk 寫得出這一小塊。寫的過程留一份紀錄，給 W-07 和 W-05 的設計用。
 4. W-07（正規化覆蓋率，D398）：先設計、再實作；phase-1.md 的 W-07 一節列了已經知道要問的題目。
 5. W-05（guard 抽象，D396）：先設計，把真正的選擇問過 owner、記進 decisions.md 之後才實作；phase-1.md 的 W-05 一節列了已經知道要問的題目和做法的起點。
@@ -159,6 +188,7 @@ W-03b3 沒做、留給後面的項目：PBT 放進 specdesk 的 validate、seed 
 - **長期的 specdesk 實例架在哪裡**（D401）：整份重寫之前由 owner 決定。
 - **2026-12-13 對話裡提過的兩個提案**：owner 在 2026-12-14 決定都先不排進計畫。Operation Contract（包括「事件宣告會改哪些名詞」和後置條件重用 `followUp`）定了方向、留在待研究（D406，backlog §11）；兩條 Rule 對同一件事結論不同的比對記進待研究清單，等真的案例（D408）。
 - ~~W-03b3 的判讀~~：owner 在 2026-12-14 整批確認，記成 D409；預設的上限仍是暫定值。
+- **W-03g2 的判讀**：PR #155 的說明列了 28 點，§1.2 摘了和 RFC 字面有出入的幾點；RFC 裡都標〔推得〕，還沒有經 owner 確認。其中「未完成也算抓到 mutant」比 11 §6 原文寬，「`defined` 證明之後要不要補抽樣位數上限」和「證明落不上去的切換點要不要從門檻數扣掉」是要 owner 選的。
 - **S-01 的結論**：spike 做完後，D263、D243、D313 要不要修訂、要不要納入實作，由 owner 決定。
 - **第 1 階段恢復的時機**：W-03、W-06、W-07、W-05 和 S-01 完成後由 owner 決定。
 - ~~錨點連到另一條 Rule 的 Predicate 時，證據層級怎麼算~~：owner 在 2026-12-14 決定維持現在的算法，同一次求值只記在錨點那一格（D403）。
@@ -209,6 +239,7 @@ W-03b3 沒做、留給後面的項目：PBT 放進 specdesk 的 validate、seed 
 - **PostgreSQL 測試清單**：新的測試檔如果用到 PostgreSQL，要加進 `scripts/test-plan.mjs` 的 `POSTGRES_TEST_FILES`；`tests/database-test-coverage.test.ts` 會檢查。
 - **i18n 的術語白名單**：新的英文術語出現在 zh-TW 文案裡時，i18n guard 會擋，要加進 `tests/support/i18n-allowlist.mjs` 的 `GLOSSARY_NOUNS`（例如 W-03d 加了 Predicate）。
 - **reviewer 的 probe**：review 常寫 probe 測試證明 finding。實作端修正時，把 probe 的情境改成正式的回歸測試，並確認修正前會失敗。
+- **bedrock 的公開 export**：打包後的使用端檢查（`packages/bedrock/tests/expression/consumer`）會比對公開 export 的完整清單，多一個、少一個都失敗，而且只在 CI 的 packages job 和 `verify-tarball.mjs` 跑，`pnpm --filter bedrock run test` 不會跑到。改到 bedrock 的公開 API 時，先在本機 build、pack 再跑 `node packages/scripts/verify-tarball.mjs <tarball>`（W-03g2 因此紅了兩次 CI）。
 - **mutation 測試**：bedrock 的 mutation 門檻是不算 timeout ≥ 90%（`mutation-packages.yml` 手動觸發，見 §6）。改到 bedrock 某個模組的核心時，跑那個 target 確認沒有掉到門檻以下。
 
 ## 5. 開發環境
