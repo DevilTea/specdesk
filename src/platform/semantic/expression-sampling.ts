@@ -1,4 +1,4 @@
-import { analyzeExpressionBranches, checkExpression, DEFAULT_EXPRESSION_SAMPLING, evaluateExpression, sampleExpression, type ExpressionCheckResult, type ExpressionInputs, type ExpressionProofIncompleteReason, type ExpressionProofMethod, type ExpressionSampleCounts, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { analyzeExpressionBranches, checkExpression, DEFAULT_EXPRESSION_SAMPLING, evaluateExpression, proveExpression, sampleExpression, type ExpressionCheckResult, type ExpressionInputs, type ExpressionProofIncompleteReason, type ExpressionProofMethod, type ExpressionSampleCounts, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
@@ -37,6 +37,8 @@ export type ClaimVerdict =
 	| Readonly<{ status: 'counterexample'; found: 'proof' | 'sample'; inputs: SampledInputs; followUp?: SampledInputs; minimal: boolean; cause?: Readonly<{ code: string; definition?: string }> }>
 	| Readonly<{ status: 'vacuous'; method: ExpressionProofMethod }>
 	| Readonly<{ status: 'incomplete'; reason: 'invalid' | 'no-samples' | 'limit'; proof?: ExpressionProofIncompleteReason; counts?: ExpressionSampleCounts }>
+	// 性質才有：證明了沒有合法輸入走得到 `holds`，而且原因不是 `assume` 永遠不成立（那是 `vacuous`）。
+	| Readonly<{ status: 'incomplete'; reason: 'unreachable'; method: ExpressionProofMethod; proof?: undefined; counts?: undefined }>
 
 /** 一個 `if` 分支的結果（位置是存放格式裡的 JSON pointer）。 */
 export type BranchVerdict = Readonly<{ path: string; branch: 'then' | 'else'; status: 'reached' | 'unreachable' | 'unknown'; reason?: string }>
@@ -102,7 +104,10 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 	}
 	if (!('kind' in subject)) {
 		const result = check({ kind: 'property', property: name })
-		const verdict = verdictOf(world, result)
+		const checked = verdictOf(world, result)
+		// bedrock 的「檢查不到任何輸入」有三種原因；只有 `assume` 永遠不成立是未完成，其餘是樣本全部捨棄（見 `assumeNeverHolds`）。
+		const verdict: ClaimVerdict = checked.status === 'vacuous' && !assumeNeverHolds(world, subject, closure) ? { status: 'incomplete', reason: 'unreachable', method: checked.method } : checked
+		if (checked.status === 'vacuous') cost += 1
 		const finding = propertyFinding(subject, verdict)
 		if (finding) findings.push(finding)
 		return { id, claims: { property: verdict }, branches: [], findings, cost }
@@ -183,6 +188,22 @@ export function ruleSamplingFindings(world: ExpressionWorld, ruleId: string, bud
 	return findings
 }
 
+/** 性質的 `assume` 另外編譯成一個 Predicate 時的名稱（不是 ID 衍生的名稱，所以不會撞名）。 */
+const PROPERTY_ASSUME_NAME = 'propertyAssume'
+
+/**
+ * 性質的 `assume` 是不是證明了永遠不成立。bedrock 回報「這個性質檢查不到任何輸入」（`vacuous`）時不分原因：`assume` 永遠不成立、第二組輸入永遠超出名詞的範圍、
+ * 求值永遠失敗。RFC 把它們分開：證明了 `assume` 永遠不成立是未完成（11 §7.4〔共識：D360〕）；第二組輸入超出範圍的樣本是捨棄，全部捨棄時是檢查沒有完成
+ * （11 §6〔共識：D361〕）。所以這裡把 `assume` 單獨編譯成一個 Predicate，問證明層它是不是永遠為假；沒有寫 `assume`、或證不出來，都不算。
+ */
+function assumeNeverHolds(world: ExpressionWorld, property: WorldProperty, closure: Parameters<typeof compileDefinitions>[1]): boolean {
+	const stored = property.element.property
+	if (!isRecord(stored) || stored.assume === undefined) return false
+	const compiled = compileDefinitions(world, closure, undefined, { predicates: { [PROPERTY_ASSUME_NAME]: stored.assume } })
+	if (!compiled.result.valid) return false
+	return proveExpression(compiled.result.data, { kind: 'never', predicate: PROPERTY_ASSUME_NAME }).status === 'proved'
+}
+
 function propertyFinding(property: WorldProperty, verdict: ClaimVerdict): SamplingFinding | undefined {
 	const at = property.element.path
 	if (verdict.status === 'counterexample') {
@@ -196,7 +217,9 @@ function propertyFinding(property: WorldProperty, verdict: ClaimVerdict): Sampli
 		}
 	}
 	if (verdict.status === 'vacuous')
-		return { level: 'advisory', kind: 'unfinished', code: 'property.vacuous', path: at, message: `No legal input reaches the holds of this property: its assume never holds, its follow-up inputs are always out of range, or evaluation always fails (proved by ${verdict.method} analysis; 11 §6, D360).`, sampling: { claim: 'property', property: property.id } }
+		return { level: 'advisory', kind: 'unfinished', code: 'property.vacuous', path: at, message: `The assume of this property never holds for a legal input, so the property checks nothing (proved by ${PROOF_METHOD[verdict.method]}; 11 §6, D360).`, sampling: { claim: 'property', property: property.id } }
+	if (verdict.status === 'incomplete' && verdict.reason === 'unreachable')
+		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `No legal input reaches the holds of this property: its follow-up inputs are always out of range, or evaluation always fails (proved by ${PROOF_METHOD[verdict.method]}), so every sample would be discarded and the check did not finish (11 §6, D361).`, sampling: { claim: 'property', property: property.id } }
 	if (verdict.status === 'incomplete')
 		return { level: 'advisory', kind: 'checkIncomplete', code: 'property.sampling_incomplete', path: at, message: `${verdict.reason === 'no-samples' ? 'No sample reached the holds of this property' : verdict.reason === 'limit' ? 'Some samples exceeded the evaluation limits' : 'The property could not be checked'}${countsText(verdict.counts)}, so the check did not finish (11 §6, D361).`, sampling: { claim: 'property', property: property.id, ...(verdict.counts ? { counts: verdict.counts } : {}) } }
 	return undefined
@@ -439,7 +462,9 @@ function claimCheck(claim: ClaimCheck['claim'], verdict: ClaimVerdict): ClaimChe
 		}
 		case 'counterexample': return { claim, status: 'counterexample', text: `Not passed: ${verdict.found === 'proof' ? 'the proof' : 'sampling'} found a valid input that is a counterexample; validate reports it.` }
 		case 'vacuous': return { claim, status: 'vacuous', text: `Not finished: the assume can never hold (proved by ${PROOF_METHOD[verdict.method]}), so nothing was checked; validate reports it.` }
-		case 'incomplete': return { claim, status: 'incomplete', text: `Not finished: ${NOT_FINISHED[verdict.reason]}; validate reports it.` }
+		case 'incomplete':
+			if (verdict.reason === 'unreachable') return { claim, status: 'incomplete', text: `Not finished: no valid input reaches the holds (its follow-up inputs are always out of range, or evaluation always fails; proved by ${PROOF_METHOD[verdict.method]}); validate reports it.` }
+			return { claim, status: 'incomplete', text: `Not finished: ${NOT_FINISHED[verdict.reason]}; validate reports it.` }
 	}
 }
 

@@ -244,6 +244,34 @@ describe('proof and sampling of authored properties in validate (W-03g2 acceptan
 		expect(found.find(item => item.code === 'property.sampling_incomplete')!.sampling!.counts).toMatchObject({ samples: 200, checked: 0, discarded: 200 })
 		expect(sampleDefinition(await world(), await idOf('never'))!.claims.property).toEqual({ status: 'vacuous', method: 'interval' })
 	})
+
+	it('reports as unfinished only an assume that never holds: follow-up inputs proved always out of range are check incomplete (review of W-03g2; 11 §6 D361, §7.4 D360)', async () => {
+		const { engine, keys, world, idOf, rule } = await workspace({
+			properties: {
+				// 第二組輸入的件數是件數 + 1000，一定超過上限 100，線性的、證得出來：樣本全部捨棄，檢查沒有完成，不是未完成。
+				alwaysOut: { followUp: { count: { op: 'add', args: [{ noun: 'count' }, integer('1000')] } }, holds: { op: 'gte', args: [{ noun: 'count', run: 'followUp' }, { noun: 'count' }] } },
+				// `assume` 成立得了，但第二組輸入一樣全部超出範圍：也是檢查沒有完成。
+				outUnderAssume: { assume: { op: 'gte', args: [{ noun: 'count' }, integer('50')] }, followUp: { count: { op: 'add', args: [{ noun: 'count' }, integer('1000')] } }, holds: { op: 'gte', args: [{ noun: 'count', run: 'followUp' }, { noun: 'count' }] } },
+				// `assume` 永遠不成立：未完成（D360）。
+				neverAssume: { assume: { op: 'lt', args: [{ noun: 'count' }, integer('0')] }, holds: { op: 'gte', args: [{ noun: 'count' }, integer('0')] } },
+			},
+		})
+		const found = await validate(engine)
+		expect(sampled(found, await keys())).toEqual([
+			['checkIncomplete', 'property.sampling_incomplete', 'alwaysOut', 'property'],
+			['checkIncomplete', 'property.sampling_incomplete', 'outUnderAssume', 'property'],
+			['unfinished', 'property.vacuous', 'neverAssume', 'property'],
+		])
+		expect(found.find(item => item.code === 'property.vacuous')!.message).toBe('The assume of this property never holds for a legal input, so the property checks nothing (proved by interval analysis; 11 §6, D360).')
+		expect(found.filter(item => item.code === 'property.sampling_incomplete').map(item => item.message)).toEqual(Array.from({ length: 2 }, () => 'No legal input reaches the holds of this property: its follow-up inputs are always out of range, or evaluation always fails (proved by linear integer arithmetic), so every sample would be discarded and the check did not finish (11 §6, D361).'))
+		expect(sampleDefinition(await world(), await idOf('alwaysOut'))!.claims.property).toEqual({ status: 'incomplete', reason: 'unreachable', method: 'linear' })
+		expect(sampleDefinition(await world(), await idOf('outUnderAssume'))!.claims.property).toEqual({ status: 'incomplete', reason: 'unreachable', method: 'linear' })
+		// 讀取的標示也分開說。
+		const view = (await readSemanticNodeById(engine, rule)).view!
+		const text = (key: string) => view.properties!.find(item => item.key === key)!.checks!.map(check => [check.status, check.text])
+		expect(text('alwaysOut')).toEqual([['incomplete', 'Not finished: no valid input reaches the holds (its follow-up inputs are always out of range, or evaluation always fails; proved by linear integer arithmetic); validate reports it.']])
+		expect(text('neverAssume')).toEqual([['vacuous', 'Not finished: the assume can never hold (proved by interval analysis), so nothing was checked; validate reports it.']])
+	})
 })
 
 describe('evidence levels in the read of a Rule (W-03g2 acceptance 6; 11 §6, D312, D347 point 4, D360, D395)', () => {
