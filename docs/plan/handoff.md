@@ -38,7 +38,8 @@
 | W-03b2 | 完成 | #147 | D395 |
 | W-03b3 | 完成 | #151 | D409（判讀七項，2026-12-14 確認） |
 | W-03g2 | 完成 | #155 | 沒有新的 D 編號；判讀等 owner 整批確認（§3） |
-| W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j | 待開始 | | |
+| W-03h2 | 完成 | #158 | D410；其餘判讀等 owner 整批確認（§3） |
+| W-03h3 → W-03i1 → W-03i2 → W-03j | 待開始 | | |
 
 W-03g1（2026-12-12 merge）做了：
 
@@ -122,6 +123,27 @@ W-03g2 自己定的判讀（RFC 沒有寫到這麼細；PR #155 的說明逐項�
 
 W-03g2 沒做、留給後面的項目：覆蓋（包括沒涵蓋的邊界和建議列）、規格 mutation 的 MCP 和 HTTP 出口（W-03i1、W-03i2；在那之前 `ruleSpecMutation` 只有測試在用）。
 
+W-03h2（2026-12-14 merge）做了：
+
+- **Decision 的種類**（D278，`reviews/decision-binding.ts`）：resolve 留言串時的 `decision` 可以是文字，或 `{ body, kind, finding? }`；`kind` 是 `waive` 或 `accept_as_evidence`。綁定的節點和 digest 由系統在留言串指定的版本上算，呼叫端不能自己給。資料庫的 `review_decisions` 多一欄 `binding`（migration 21）。
+- **牽涉的節點**（D410，`semantic/contradiction-scope.ts`）：回報矛盾的單位加上那項檢查依賴的全部節點，和 Impact 的依賴範圍相同；例子列寫 `row`（D357）。
+- **豁免有沒有效**（D329，`handoff/waivers.ts`）：綁定的每個 digest 都沒變、而且那個 `finding` 還在，才有效。只綁一個節點、沒寫 `finding` 的豁免涵蓋那個 digest 下只牽涉它自己的全部已知矛盾（11 §6）。
+- **歸檔**（27 §4，`reviews/archive-format.ts`）：`thread.json` 的 `decision` 多了 `kind`、`binds`、`finding`，讀回時驗證，和記錄時一樣嚴格；`ARCHIVE_FORMAT` 維持 1。
+- **交接**（18 §2，`handoff/readiness.ts`、`handoff/context.ts`）：有效的豁免涵蓋的已知矛盾從 `readiness.blocking` 改列 `advisory`、帶 `waiver`；`decisions[]` 裡有種類的 Decision 列出 `kind`、`binds`、`finding`、`inEffect`。`accept_as_evidence` 和整份 Lifecycle 的豁免接到既有的覆蓋率計算（`coverage.ts`）。
+- 測試：根目錄 2,243 個通過（本機，§5.5 的已知項目除外）。獨立 review 兩輪，發現和修法記在 PR #158 的說明。
+
+W-03h2 自己定的判讀（PR #158 的說明逐項列了 15 點；第 1 點「牽涉的節點」owner 已經選定，記成 D410，其餘 14 點還沒有經 owner 確認，見 §3）。比較要緊的幾點：
+
+- 記錄時會拒絕的寫法（`review.invalid_input`）：`finding` 的節點不是留言串錨定的節點、位置不在錨定的那一列、那個版本沒有這個已知矛盾、沒寫 `finding` 而那個節點沒有只牽涉它自己的已知矛盾、`accept_as_evidence` 不是記在 Rule 上或帶了 `finding`、留言串不是錨定在節點或例子列上、牽涉的節點超過 500 個。這些是新的寫入拒絕規則，照 §4.1 要 owner 確認。
+- Rule 的錨點上的矛盾，`finding.path` 存那筆錨點內容的 digest（`/anchors/sha256:…/assume`）：錨點沒有元素 ID，順序不算進 Rule 的 digest（11 §7.3）。另一條路是讓錨點也有元素 ID，那要改 RFC。
+- 同一個位置、同一個診斷碼有好幾筆矛盾時，一份寫了 `finding` 的豁免全部涵蓋（11 §7.4 的 `finding` 只有診斷碼和位置）。
+- 牽涉的節點比記錄當下多了，而新的節點不在綁定裡：豁免不涵蓋。
+- 豁免的矛盾列在 `advisory`；好幾份都涵蓋時取留言串 ID 最小的。記錄豁免、豁免失效不改 `contextId`。
+- 指定了 `finding` 的 Lifecycle 豁免只涵蓋那一個矛盾，不當成整份 Lifecycle 的豁免；覆蓋率只認沒寫 `finding` 的。
+- 定案權限只看留言串錨點所在的分類，綁定裡別的分類的節點不另外檢查。
+
+W-03h2 沒做、留給後面的項目：`lifecycles[]` 和 Lifecycle 自己的 readiness 項目（W-03h3）；留言串和記錄 Decision 的 Workbench 畫面（還沒有排進哪一項，目前只能從 HTTP API 記錄）。
+
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
 這些是 review 時發現、判斷不擋 merge、留到之後處理的事。處理前照 AGENTS.md 確認 RFC 有沒有依據。
@@ -146,6 +168,9 @@ W-03g2 沒做、留給後面的項目：覆蓋（包括沒涵蓋的邊界和建�
 - **`defined` 證明之後不抽樣位數上限**（W-03g2）：照 11 §6「證得出的主張標證明，否則抽樣」，求值不會失敗一旦證明就不再抽樣，位數上限造成的失敗這時不會被碰到；讀取的標示已經寫明證明不涵蓋位數上限（D395）。要不要另外補抽樣由 owner 決定。
 - **validate 和覆蓋各抽樣一次**（W-03g2）：兩邊各有一份預算，同一個定義各算一次，沒有共用結果。
 - **名詞值域端點少兩種方式的測試**（W-03g2）：「不讀這個名詞的定義」和決策表這兩種算得到 Rule 的方式，沒有單獨的測試（`boundary-suggestions.ts` 的 `waysToReach`）。
+- **validate 的診斷位置不保證唯一**（W-03h2）：同一個位置、同一個診斷碼可能有好幾筆已知矛盾（例如一張決策表的兩組矛盾都回報在同一條規則，或同一列違反兩條 Rule 的 invariant），豁免分不出來、全部涵蓋。要分得出來，診斷得帶更細的位置。
+- **`readiness` 的位置和 `decisions[].finding.path` 寫法不同**（W-03h2）：前者用 validate 的順序位置，後者用列 ID 或錨點內容的 digest，不能直接用位置比對；對得起來的是 readiness 項目上的 `waiver`。
+- **帶 Decision 的覆蓋率每份索引最多記 16 種組合**（W-03h2，`handoff/context.ts` 的 `DECIDED_COVERAGE_MAX`）：數值是暫定的實作細節。
 - issue #108：高負載時的逾時和計時斷言不穩定（見 §5.4）。
 - issue #25：研究提案，沒有排進計畫。
 
@@ -153,7 +178,7 @@ W-03g2 沒做、留給後面的項目：覆蓋（包括沒涵蓋的邊界和建�
 
 ### 2.1 順序
 
-1. 照 D364 的順序：W-03h2 → W-03h3 → W-03i1 → W-03i2 → W-03j。每一項的驗收條件寫在 phase-1.md「W-03：結構化內文」的表。
+1. 照 D364 的順序：W-03h3 → W-03i1 → W-03i2 → W-03j。每一項的驗收條件寫在 phase-1.md「W-03：結構化內文」的表。
 2. W-06（提早寫一小塊 specdesk 自己的規格，D397）：先設計，問過 owner 寫哪一塊、放在哪裡、寫完留不留之後才寫；開工時先確認 W-03j 做完的 specdesk 寫得出這一小塊。寫的過程留一份紀錄，給 W-07 和 W-05 的設計用。
 3. W-07（正規化覆蓋率，D398）：先設計、再實作；phase-1.md 的 W-07 一節列了已經知道要問的題目。
 4. W-05（guard 抽象，D396）：先設計，把真正的選擇問過 owner、記進 decisions.md 之後才實作；phase-1.md 的 W-05 一節列了已經知道要問的題目和做法的起點。
@@ -188,13 +213,16 @@ W-03g2 沒做、留給後面的項目：覆蓋（包括沒涵蓋的邊界和建�
 - **2026-12-13 對話裡提過的兩個提案**：owner 在 2026-12-14 決定都先不排進計畫。Operation Contract（包括「事件宣告會改哪些名詞」和後置條件重用 `followUp`）定了方向、留在待研究（D406，backlog §11）；兩條 Rule 對同一件事結論不同的比對記進待研究清單，等真的案例（D408）。
 - ~~W-03b3 的判讀~~：owner 在 2026-12-14 整批確認，記成 D409；預設的上限仍是暫定值。
 - **W-03g2 的判讀**：PR #155 的說明列了 28 點，§1.2 摘了和 RFC 字面有出入的幾點；RFC 裡都標〔推得〕，還沒有經 owner 確認。其中「未完成也算抓到 mutant」比 11 §6 原文寬，「`defined` 證明之後要不要補抽樣位數上限」和「證明落不上去的切換點要不要從門檻數扣掉」是要 owner 選的。
+- **W-03h2 的判讀**：PR #158 的說明列了 15 點，第 1 點已經定案（D410），其餘 14 點 RFC 裡標〔推得〕（11 §7.4、18 §2、27 §4），還沒有經 owner 確認；§1.2 摘了比較要緊的幾點。其中記錄豁免時的拒絕規則是新的寫入拒絕規則；「錨點的位置存內容的 digest，還是讓錨點有元素 ID」和「同位置的好幾筆矛盾一份豁免全部涵蓋」是要 owner 選的。
+- **Lifecycle 兩種命名的比對範圍**（PR #159）：D337 的等價測試現在不比兩處和探索順序有關的結果：同一種 lint 診斷超過 50 筆時列出的是哪 50 筆（只比總數），以及預算邊界上「檢查沒有完成」的訊息（只比位置和嚴重度，D351）。這是測試端的判讀，產品一律用 ID 命名、行為沒有改；還沒有經 owner 確認。
 - **S-01 的結論**：spike 做完後，D263、D243、D313 要不要修訂、要不要納入實作，由 owner 決定。
 - **第 1 階段恢復的時機**：W-03、W-06、W-07、W-05 和 S-01 完成後由 owner 決定。
 - ~~錨點連到另一條 Rule 的 Predicate 時，證據層級怎麼算~~：owner 在 2026-12-14 決定維持現在的算法，同一次求值只記在錨點那一格（D403）。
+- ~~豁免要綁到哪些節點~~：owner 在 2026-12-14 選定綁檢查依賴的全部節點（D410）。
 - ~~沒有 base 時 `get_impact(refs=[Scenario])`~~：owner 在 2026-12-14 決定改成對稱，列出這個 Scenario 的每一列（D404）；2026-12-14 實作（`expression-impact.ts`，`tests/examples.test.ts`）。
 - 先前 session 的 owner 授權（見 §4.1）：2026-12-12 owner 在對話中說新環境一樣由它評估 commit、PR、merge 的時機；RFC 的決定和範圍變更仍然要 owner。owner 在 2026-12-14 確認新環境維持全部走 PR，RFC 和計畫的狀態更新也不直接 push 到 main。commit 的作者照 owner 2026-12-13 說的掛 owner 的名字，協作的 AI 列在 `Co-Authored-By`。
 
-對話裡談過、但沒有寫進 `decisions.md` 的內容一律不算定案。目前沒有已談妥卻沒記錄的決定：W-03 期間 owner 選定的每一題都已經記成 D 編號（最新到 D409）。
+對話裡談過、但沒有寫進 `decisions.md` 的內容一律不算定案。目前沒有已談妥卻沒記錄的決定：W-03 期間 owner 選定的每一題都已經記成 D 編號（最新到 D410）。
 
 ## 4. 工作習慣和做法
 
@@ -281,6 +309,7 @@ issue #108 的逾時和計時斷言已經處理（原因和規則寫在 `tests/s
 另外處理過的：
 
 - `tests/platform-projects-acceptance.test.ts` 的 S6（push 停在遠端的 pre-receive、之後被拒絕）在 CI 的 postgres job 失敗過一次（2026-12-13，遠端的 head 動了）。原因是 `tests/support/remote-hooks.ts` 放行時直接寫檔，hook 可能在檔案剛建立、內容還沒寫進去時讀到空的，把 `reject` 當成放行；改成先寫到旁邊再改名。這個時間差單獨重現得出來，但要寫入的那一方剛好慢下來才會遇到（把輪詢改成不睡，1,500 次裡 8 次；讓寫入的行程在建立檔案之後卡住 60 毫秒，每次都遇到），CI 上那一次是不是它造成的是推論。
+- `tests/lifecycle-elements-properties.test.ts` 的隨機模型比對（`key` 命名和 ID 命名的結果相同，D337）在 CI 失敗過一次（2026-12-14，PR #158 的 `test (3/5)`）。原因是測試多比了兩處和名稱排序有關的結果：同一種 lint 診斷超過 50 筆時列出哪 50 筆，以及預算邊界上哪一份預算先用完的訊息。#159 改成不比這兩處，並把兩個反例存成固定的例子（`tests/fixtures/lifecycle-counterexamples/`）；判讀見 §3。
 
 還沒處理的：
 

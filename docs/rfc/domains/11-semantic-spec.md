@@ -530,6 +530,13 @@
   - **牽涉多個節點的矛盾**〔共識：D329〕：豁免的 Decision 綁定每個牽涉節點的 digest，加上矛盾的識別（診斷碼和位置）；任何一個 digest 改變，或那個矛盾不再出現，豁免就失效。修訂上面「綁定節點的 digest」的單一節點寫法；歸檔格式見 [27](../cross-cutting/27-review.md) §4。
     - ~~綁定欄位的形狀由 W-03 的設計定案〔待討論〕。~~ 2026-12-09 照 [W-03 設計第三版](../research/w03-design-v3.md) §4.3 定下形狀〔推得：D84、D265、D278、D329、D353、D357〕：Decision 帶 `kind`（`waive` 或 `accept_as_evidence`，D278 的兩種）、`binds[]`（每個牽涉的節點一筆 `{ node, digest }`；例子列另外寫 `row`，D357；Lifecycle 用行為投影的 digest）和 `finding`（診斷碼和位置，位置用 validate 那一層的元素 ID 位置，改 `key` 不改變，D353）。
       - 牽涉多個節點時 `finding` 必填，任何一個 digest 改變、或那個 `finding` 不再出現，豁免就失效；只綁一個節點時 `finding` 選填，沒寫時照 §6 的現行規則涵蓋那個 digest 下全部的已知矛盾，寫了就只涵蓋那一個；`accept_as_evidence` 沒有 `finding`。歸檔格式見 [27](../cross-cutting/27-review.md) §4。
+    - **牽涉的節點**〔共識：D410〕：回報矛盾的那個單位，加上那項檢查依賴的全部節點，沿公式、Predicate 和決策表遞移，和 Impact 的依賴範圍相同（[21](../cross-cutting/21-relations.md) §5）。例如例子列的預期欄和決策表算出來的不一致：那一列、它的 Scenario、持有那張表的 Rule、表讀的名詞；任何一個改了，豁免就失效。
+      - 各種位置的範圍〔推得：D329、D410〕：例子列的預期欄是那一列、它的 Scenario 和 `eventPath` 的 Lifecycle、那一欄指向的公式、Predicate 或決策表的依賴、列引用的範例資料，同一列的其他欄不算；例子列的其他位置（落在不可能的組合、`eventPath` 上的 guard、invariant 錨點）是整列的依賴，加上列在範圍內的 invariant 錨點（持有錨點的 Rule、Lifecycle、Predicate）；`eventPath` 走不通是 Scenario 和那份 Lifecycle；Rule 上的矛盾（決策表的矛盾、公式超出範圍、性質和錨點的反例）是那條 Rule，加上它的公式、Predicate、決策表、性質和錨點的依賴；Lifecycle 的必要 assertion 不成立只有它自己。
+    - 2026-12-14（W-03h2）實作時定的細節，還沒有經 owner 確認（[plan/handoff](../../plan/handoff.md) §3）〔推得：D265、D278、D298、D329、D353、D357〕：
+      - 綁定由系統在記錄時、照留言串指定的版本算出來，呼叫端不能自己給 `binds`。之後牽涉的節點變多（例如表多讀了一個名詞），新的節點不在綁定裡，豁免就不涵蓋。一份 Decision 最多綁 500 個節點。
+      - `finding` 的位置：例子列寫列 ID。Rule 的錨點沒有元素 ID，順序又不算進 Rule 的 digest（§7.3），位置寫那筆錨點內容的 digest；錨點的內容一改，Rule 的 digest 就變，豁免照 D329 失效。同一個位置、同一個診斷碼有好幾筆矛盾時，一份寫了 `finding` 的豁免全部涵蓋。
+      - 記錄時拒絕（`review.invalid_input`，訊息寫明原因）：`finding` 的節點不是留言串錨定的節點；留言串錨定在例子列上而位置不在那一列；那個版本沒有這個已知矛盾；沒寫 `finding` 而那個節點沒有已知矛盾，或它的矛盾都牽涉別的節點；`accept_as_evidence` 不是記在 Rule 上，或帶了 `finding`；留言串不是錨定在節點或例子列上；牽涉的節點超過 500 個。錨定在整個 Scenario 上的留言串可以豁免其中一列的矛盾，錨定在某一列上的只能豁免那一列的。
+      - 有種類的 Decision，說明被標記刪除之後種類、綁定和效力保留（D298）。定案權限只看留言串錨點所在的分類，綁定裡別的分類的節點不另外檢查。
 - 和手寫的抽象模型比對細化關係，第 1 階段不做〔共識：D250〕。merifold 0.2.0 的 `alignment: 'project'` 檢查的是保守擴充（新版只多了名稱、舊的行為不變），不是細化，不能拿來代替細化檢查。
 
 ### 7.5 衍生物
