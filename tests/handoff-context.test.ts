@@ -12,7 +12,7 @@ import { clearSnapshotDigestCache } from '../src/platform/derived-index/snapshot
 import { buildHandoffContext, DEFAULT_HANDOFF_LIMIT, HANDOFF_AUTHORITY_STATEMENT, handoffItemContent, HandoffRequestError, handoffUri, MAX_HANDOFF_LIMIT, pageHandoffItems, parseHandoffUri, pinHandoffScope, type HandoffContext, type HandoffItem } from '../src/platform/handoff/context'
 import { expandHandoffScope, HandoffScopeError } from '../src/platform/handoff/expansion'
 import { compareHandoffPins, handoffContextId, hasPinChanges, type HandoffSource } from '../src/platform/handoff/pinned'
-import { computeHandoffReadiness, handoffAnchorIds, type HandoffThread, type ReadinessEntry } from '../src/platform/handoff/readiness'
+import { computeHandoffReadiness, expandedTableHolders, handoffAnchorIds, type HandoffThread, type ReadinessEntry } from '../src/platform/handoff/readiness'
 import { bindDecision, knownContradictionsIn, validationOf, waiverEvaluator, type KnownContradiction } from '../src/platform/handoff/waivers'
 import { pinDigestOf, pinDigests } from '../src/platform/impact/semantic-diff'
 import type { DecisionBinding } from '../src/platform/reviews/decision-binding'
@@ -948,6 +948,74 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		const bare = computeHandoffReadiness({ source: MAIN, expansion: expandHandoffScope(index, ids.f!), pinned: built.pinned, diagnostics: await validationOf(index), coverage: { gaps: [], findings: [] }, threads: [thread('t2', rowAnchor, decided(onRow))] })
 		expect(contradictions(bare.readiness.blocking)).toHaveLength(2)
 		expect(bare.decisions).toEqual([expect.objectContaining({ ref: 't2', inEffect: false })])
+	})
+
+	it('blocks on a known contradiction of a decision table that only a dependency brings in from outside the scope, and counts the waivers recorded on the Rule that holds it (18 §2.1, D411)', async () => {
+		const outputOf = (key: string, role: string, allowed: string): JsonObject => ({ inputs: ['role'], expects: [`${key}.allowed`], rows: [{ title: role, source: 'requirement', values: { role }, expect: { [`${key}.allowed`]: allowed } }] })
+		// 門禁的 s9、s10 示範 r3（範圍內），例子表預期的是訪客登記的表的輸出：x1 的表有矛盾、x3 的表有缺口，兩條 Rule 都不在範圍內。
+		const workspace = await doorWorkspace([
+			rule('tmp:x3', 'tmp:x', '只有管理員登記過。', { decisionTable: roleTable('partial', [ADMIN]) }),
+			scenario('tmp:s9', '訪客刷卡被擋', ['tmp:r3'], { examples: outputOf('visitor', 'guest', 'no') }),
+			scenario('tmp:s10', '管理員刷卡', ['tmp:r3'], { examples: outputOf('partial', 'admin', 'yes') }),
+		])
+		const { ids } = workspace
+		const name = namer(ids)
+		const { evaluator, found, one } = await at(workspace)
+		const contradiction = one(ids.x1!, 'decision_table.contradiction')
+		const expected = [['knownContradiction', 'decision_table.contradiction', 'x1', '/decisionTable/rules/0']]
+		const outside = (entries: readonly ReadinessEntry[]) => brief(entries, name).filter(row => ['x1', 'x3'].includes(row[2]!))
+
+		// 兩張表都是沿依賴帶進來的定義，持有它們的 Rule 只列參照。
+		const asked: (readonly string[])[] = []
+		const before = await context(workspace, ids.f!, { asked })
+		expect(before.definitions.filter(definition => ['visitor', 'partial'].includes(definition.key)).map(definition => [definition.key, definition.kind, name(definition.holder)])).toEqual([['visitor', 'decisionTable', 'x1'], ['partial', 'decisionTable', 'x3']])
+		expect(before.items.some(item => [ids.x1, ids.x3].includes(item.ref))).toBe(false)
+		expect(expandedTableHolders(expandHandoffScope(await indexOf(workspace.engine), ids.f!)).map(name).sort()).toEqual(['x1', 'x3'])
+		// x1 的表上的已知矛盾擋這份交接；x3 的表的缺口（未完成）不列。
+		expect(outside(before.readiness.blocking)).toEqual(expected)
+		expect(outside(before.readiness.advisory)).toEqual([])
+		// 那兩條 Rule 上的留言串也要問，才讀得到記在上面的豁免。
+		expect(asked).toHaveLength(1)
+		expect(asked[0]).toEqual(expect.arrayContaining([ids.x1, ids.x3]))
+		// 同一張表不在依賴鏈上時不擋：s4 只示範 x1，沒有引用它的表（上面的測試）；範圍是 Scenario s9 時一樣沿依賴帶進來，照擋。
+		expect(outside((await context(workspace, ids.s9!)).readiness.blocking)).toEqual(expected)
+		expect(outside((await context(workspace, ids.s10!)).readiness.blocking)).toEqual([])
+
+		// x1 上記的豁免涵蓋那個矛盾：改列 advisory，Decision 列進 `decisions[]`。
+		const waiver = bound(bindDecision(evaluator, found, { node: ids.x1!, kind: 'rule' }, { kind: 'waive', finding: contradiction }))
+		const waived = await context(workspace, ids.f!, { threads: [thread('t1', { node: ids.x1! }, decided(waiver))] })
+		expect(outside(waived.readiness.blocking)).toEqual([])
+		expect(waived.readiness.advisory.filter(entry => entry.finding.node === ids.x1).map(entry => [entry.kind, entry.finding.code, entry.waiver])).toEqual([['knownContradiction', 'decision_table.contradiction', 't1']])
+		expect(waived.decisions).toEqual([{ ref: 't1', anchor: { node: ids.x1 }, text: '照現況交付。', recordedAt: '2026-12-14T00:00:00.000Z', changeSetId: null, kind: 'waive', binds: waiver.binds, finding: waiver.finding, inEffect: true }])
+		expect(waived.contextId).toBe(before.contextId)
+
+		// x1 上其他的留言串不算：開著的阻擋性留言串、一般的 Decision、「接受為驗證依據」、豁免的不是表上的矛盾的。
+		const elsewhere: DecisionBinding = { ...waiver, finding: { ...waiver.finding!, path: '/anchors/0' } }
+		// 「接受為驗證依據」綁的是範圍內的 c2（沒有依據的 Rule），留言串卻錨定在 x1：不算進來，c2 的覆蓋不變。
+		const accepted = bound(bindDecision(evaluator, found, { node: ids.c2!, kind: 'rule' }, { kind: 'accept_as_evidence' }))
+		const others = await context(workspace, ids.f!, {
+			threads: [
+				thread('t2', { node: ids.x1! }),
+				thread('t3', { node: ids.x1! }, { state: 'resolved', decision: { text: '先這樣。', recordedAt: '2026-12-14T00:00:00.000Z' } }),
+				thread('t4', { node: ids.x1! }, decided(accepted)),
+				thread('t5', { node: ids.x1! }, decided(elsewhere)),
+				thread('t6', { node: ids.x3! }),
+			],
+		})
+		expect(outside(others.readiness.blocking)).toEqual(expected)
+		expect(others.readiness.blocking.filter(entry => entry.kind !== 'knownContradiction')).toEqual(before.readiness.blocking.filter(entry => entry.kind !== 'knownContradiction'))
+		expect(others.readiness.advisory).toEqual(before.readiness.advisory)
+		expect(others.decisions).toEqual([])
+		expect(others.items.find(item => item.ref === ids.c2)).toEqual(before.items.find(item => item.ref === ids.c2))
+		expect(before.items.find(item => item.ref === ids.c2)).toMatchObject({ coverage: 'gap', evidence: [] })
+
+		// 表改好之後不擋。
+		await updateRule(workspace.engine, ids.x1!, data => ({ ...data, decisionTable: { ...(data.decisionTable as JsonObject), rules: ((data.decisionTable as JsonObject).rules as JsonObject[]).filter(item => item.key !== 'adminNo') } }))
+		clearDerivedIndexCache()
+		const fixed = await context(workspace, ids.f!, { threads: [thread('t1', { node: ids.x1! }, decided(waiver))] })
+		expect(outside(fixed.readiness.blocking)).toEqual([])
+		expect(outside(fixed.readiness.advisory)).toEqual([])
+		expect(fixed.decisions).toEqual([expect.objectContaining({ ref: 't1', kind: 'waive', inEffect: false })])
 	})
 
 	it('counts accepted evidence on a Rule and a waiver on the Lifecycle an anchor sits on, each while its digest holds (11 §6, D278)', async () => {
