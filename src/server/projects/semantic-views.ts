@@ -182,7 +182,7 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 
 		node(idOrSlug, actor, at, id, nodeOptions = {}) {
 			return reading(idOrSlug, actor, at, async (index) => {
-				const { view, diagnostics } = await readSemanticNodeById(indexSemanticSource(index), id, { ...nodeOptions, decisionTableColumns: true, decisionTableCheck: true })
+				const { view, diagnostics } = await readSemanticNodeById(indexSemanticSource(index), id, { ...nodeOptions, decisionTableColumns: true, decisionTableCheck: true, examplesColumns: true })
 				if (!view) throw new SemanticReadError('semantic.node_not_found', `${id} is not a Story, Feature, Rule, Scenario, noun or Lifecycle in this source.`)
 				return {
 					...view,

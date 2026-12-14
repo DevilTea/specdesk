@@ -424,12 +424,26 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 		expect(door.lifecycleViews.folded).toBeNull()
 		expect(door.lifecycleViews.enabled).toEqual({ status: 'complete', events: ['open', 'close'], total: 2, rows: [{ state: ['closed'], final: false, transitions: [{ event: 'open', target: ['opened'] }] }, { state: ['opened'], final: false, transitions: [{ event: 'close', target: ['closed'] }] }] })
 		expect(await onMain(`/nodes/${ids.door}`)).not.toHaveProperty('lifecycleViews')
+		// Workbench 讀每一種節點都帶這個參數：不是 Lifecycle 的節點照常回傳，沒有這個欄位。
+		expect(await onMain(`/nodes/${ids.r1}`, { lifecycleViews: 'diagrams,folded' })).not.toHaveProperty('lifecycleViews')
 		// 例子表：每一格和算出來的值一致或矛盾。
 		const examples = (await onMain(`/nodes/${ids.s5}`)).examples
 		expect(examples.rows.map((row: Json) => [row.title, row.expects.map((cell: Json) => [cell.display, cell.status, cell.actual]), row.tables])).toEqual([
 			['管理員', [['access.allowed', 'consistent', 'yes']], [{ table: 'access', status: 'consistent' }]],
 			['訪客', [['access.allowed', 'consistent', 'no']], [{ table: 'access', status: 'consistent' }]],
 		])
+		// 例子表每個欄的稱呼（只有 Workbench 的讀取帶）：key 對得上 key 檢視的 `values` 和 `expect`，`target` 是欄指到的節點或元素。
+		const shown = await onMain(`/nodes/${ids.s5}`)
+		const stored = shown.node.data.examples
+		const output = (await onMain(`/nodes/${ids.r2}`)).node.data.decisionTable.outputs[0].id
+		expect(shown.examplesColumns).toEqual([
+			{ id: stored.inputs[0].id, key: 'role', display: 'role', kind: 'noun', target: ids.role },
+			{ id: stored.expects[0].id, key: 'access.allowed', display: 'access.allowed', kind: 'output', target: output },
+		])
+		expect(Object.keys(stored.rows[0].values)).toEqual([shown.examplesColumns[0].key])
+		expect(Object.keys(stored.rows[0].expect)).toEqual([shown.examplesColumns[1].key])
+		// 沒有例子表的節點不帶。
+		expect(await onMain(`/nodes/${ids.s1}`)).not.toHaveProperty('examplesColumns')
 	})
 
 	it('reads how the examples exercise a Rule: values on each row, boundaries, suggested rows, and spec mutation only on demand (W-03i2; D306, D347, D360)', async () => {
@@ -533,6 +547,7 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 			expect(shown.node.data.decisionTable.rules[0].when).toEqual({ door: 'opened' })
 			expect(shown.decisionTableColumns).toEqual([{ id: shown.node.data.decisionTable.inputs[0].id, key: 'door', display: 'door' }, { id: shown.node.data.decisionTable.inputs[1].id, key: 'role', display: 'role' }])
 			expect((await tool(client, 'get_semantic_node', { changeSetId, id: ids.r4 })).body).not.toHaveProperty('decisionTableColumns')
+			expect((await tool(client, 'get_semantic_node', { changeSetId, id: ids.s5 })).body).not.toHaveProperty('examplesColumns')
 			expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${changeSetId}/abandon`, adminHeaders)).status).toBe(200)
 			// 放棄之後不再是來源。
 			expect(await view('', { changeSetId })).toMatchObject({ status: 404, body: { code: 'semantic.source_not_found' } })

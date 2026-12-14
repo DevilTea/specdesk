@@ -1981,6 +1981,219 @@
         "eventPath_lifecycle": "事件序列",
         "other": "引用"
       }
+    },
+    "lifecycle": {
+      "check": {
+        "title": "模型檢查",
+        "status": {
+          "complete": "模型的定義和它宣告的檢查條件，都在預算內檢查完。",
+          "incomplete": "檢查超過預算，沒有做完；可達狀態和檢查條件的結果不完整。",
+          "invalid": "這份 Lifecycle 的內容不合法，沒有做模型檢查。"
+        },
+        "clean": "兩項都沒有找到問題。"
+      },
+      "unavailable": {
+        "budget": "沒有算出來：列舉可達狀態超過預算。",
+        "invalid": "沒有算出來：模型無效。",
+        "fold_cycle": "沒有算出來：折疊的設定把狀態互相併成一圈。"
+      },
+      "diagram": {
+        "title": "狀態圖",
+        "caption": "圖上的狀態和轉換",
+        "truncated": "member 太多，只畫出前面幾個。"
+      },
+      "state": "狀態",
+      "transitions": "轉換",
+      "initial": "初始狀態",
+      "final": "結束狀態",
+      "to": "到",
+      "noTransitions": "沒有轉換離開這個狀態",
+      "folded": {
+        "title": "折疊圖",
+        "none": "這份 Lifecycle 沒有設定折疊，所以沒有折疊圖。",
+        "hint": "照折疊的設定把狀態併起來之後，粗狀態之間的公開事件。",
+        "edges": "粗狀態之間的事件",
+        "by": "經由",
+        "merge": "每個狀態併進哪個狀態",
+        "into": "併進",
+        "nondeterministic": "折疊之後，同一個事件會到不同的狀態"
+      },
+      "enabled": {
+        "title": "可用事件表",
+        "hint": "每個可達狀態下可以發生哪些公開事件、發生之後到哪個狀態。按了才計算。",
+        "load": "計算可用事件表",
+        "loadError": "無法計算可用事件表。",
+        "cannot": "不能發生",
+        "truncated": "可達狀態共 {total} 個，只列出前 {shown} 個。"
+      }
+    },
+    "tableCheck": {
+      "title": "決策表檢查器的結果",
+      "notAnalyzed": "決策表有解析不到的引用或不合法的內容，所以沒有分析缺口和矛盾。",
+      "status": {
+        "complete": "完整分析：每一種輸入的組合都算過。",
+        "fallback": "輸入的組合太多，沒辦法完整分析；只找了缺口和矛盾，不列出區域。",
+        "incomplete": "分析超過預算，沒有做完；下面只有已經算出來的部分。"
+      },
+      "gap": {
+        "none": "沒有缺口：每一種輸入的組合都有列回答。",
+        "exists": "有缺口：有輸入的組合沒有任何一列回答。",
+        "unknown": "有沒有缺口：沒有算完，不知道。"
+      },
+      "contradiction": {
+        "none": "沒有矛盾：沒有輸入的組合讓決定結果的列給出不同的結果。",
+        "exists": "有矛盾：有輸入的組合讓決定結果的列給出不同的結果。",
+        "unknown": "有沒有矛盾：沒有算完，不知道。"
+      },
+      "witness": "例如：",
+      "gaps": "沒有列回答的區域",
+      "contradictions": "對同樣的輸入給出不同結果的列",
+      "overlaps": "一起命中同樣輸入的列",
+      "unreachable": "條件沒有輸入能滿足的列：",
+      "ineffective": "會命中但從來不決定結果的列：",
+      "outputs": "每個結果的值各在哪些區域",
+      "noValue": "沒有值",
+      "rules": "每一列命中的區域，和它真的決定結果的區域",
+      "matches": "命中",
+      "decides": "決定結果",
+      "guards": "每個條件事件設定在哪些區域發生",
+      "guard": "條件事件設定 {n}",
+      "guardOccurs": "會產生條件事件",
+      "guardAbsent": "不會產生條件事件",
+      "emptyRegion": "沒有這樣的輸入",
+      "otherColumns": "其他",
+      "more": "共 {total} 個，只列出前 {shown} 個。"
+    },
+    "definitions": {
+      "title": "公式和 Predicate",
+      "statement": "規則的敘述",
+      "generated": "由結構產生的文字",
+      "noText": "{key} 產生不出文字。",
+      "kind": {
+        "formula": "公式",
+        "predicate": "Predicate"
+      },
+      "type": "型別",
+      "depends": {
+        "direct": "直接依賴",
+        "indirect": "間接依賴"
+      },
+      "dependencyKind": {
+        "noun": "名詞",
+        "formula": "公式",
+        "predicate": "Predicate"
+      },
+      "unresolved": "解析不到的引用",
+      "checks": "每個主張檢查到哪裡",
+      "claim": {
+        "range": "結果在宣告的範圍內",
+        "defined": "求值不會除以零，也不會超出宣告的範圍",
+        "property": "性質成立"
+      },
+      "status": {
+        "proved": "證明",
+        "sampled": "抽樣通過",
+        "counterexample": "找到反例",
+        "vacuous": "沒有輸入滿足假設條件",
+        "incomplete": "沒有檢查完"
+      },
+      "checksSkipped": "這次讀取沒有檢查：抽樣的預算用完了。",
+      "properties": "性質"
+    },
+    "noun": {
+      "type": "型別",
+      "summary": "摘要",
+      "currency": "幣別",
+      "unit": "單位",
+      "values": "列舉值",
+      "fields": "清單每一項的欄位",
+      "jsonSchema": "JSON Schema",
+      "jsonSchemaHint": "Handoff 給下游的、這個名詞的值的 Schema。",
+      "referencedBy": "被誰引用",
+      "referencedByEmpty": "沒有其他節點引用這個名詞。",
+      "referencedByTruncated": "引用它的節點太多，只列出前面的。",
+      "elements": "用到：",
+      "usedIn": {
+        "decisionTable_noun": "決策表的欄",
+        "decisionTable_typeNoun": "決策表結果的型別",
+        "examples_noun": "例子表的欄",
+        "examples_enumValue": "例子表裡的值",
+        "examples_field": "例子表裡的欄位",
+        "expression_noun": "公式或 Predicate",
+        "expression_list": "公式或 Predicate（當清單讀）",
+        "expression_typeNoun": "公式的型別",
+        "expression_field": "公式或 Predicate 讀的欄位",
+        "expression_enumValue": "公式或 Predicate 用的值",
+        "other": "引用"
+      }
+    },
+    "examples": {
+      "title": "例子表",
+      "notEvaluated": "這張例子表沒有求值：情境已刪除，或例子表不合法。下面只有表裡寫的內容。",
+      "row": "例子",
+      "input": "輸入",
+      "expect": "預期",
+      "position": "位置",
+      "source": {
+        "requirement": "來自需求",
+        "derived": "衍生的"
+      },
+      "status": {
+        "consistent": "一致",
+        "mismatch": "矛盾",
+        "infeasible": "不可能的組合",
+        "outOfRange": "超出範圍",
+        "notEvaluable": "算不出來",
+        "gap": "沒有列回答",
+        "incomplete": "沒有算完"
+      },
+      "actual": "算出的值：",
+      "reached": "事件序列走到",
+      "stateColumn": "狀態欄",
+      "guard": "條件事件",
+      "guardProduced": "會發生",
+      "guardAbsent": "不會發生",
+      "tableStatus": {
+        "feasible": "不在不可能的組合裡",
+        "infeasible": "落在宣告為不可能的組合裡",
+        "unknown": "判斷不出來"
+      }
+    },
+    "ruleExamples": {
+      "title": "在例子上",
+      "loadError": "無法載入例子怎麼用到這條規則。",
+      "empty": "沒有例子列算到這條規則的公式或 Predicate。",
+      "hint": "這條規則的每個公式和 Predicate，在算到它的每一列例子上的值。",
+      "notGiven": "輸入沒有給齊",
+      "failed": "求不出值",
+      "truncated": "共 {total} 列，只列出前 {shown} 列。",
+      "boundaries": {
+        "title": "邊界：",
+        "summary": "{rows} 列例子算到這條規則；兩邊都有例子的切換點 {thresholds}；有例子的值域端點 {ends}。"
+      },
+      "findings": "例子還沒涵蓋的地方",
+      "suggested": "建議的例子列",
+      "suggestedHint": "建議只顯示，不會儲存；預期的值要照需求填。",
+      "reason": {
+        "counterexample": "反例",
+        "boundary": "邊界",
+        "mutant": "分辨得出微調"
+      },
+      "mutation": {
+        "title": "例子夠不夠強",
+        "hint": "把這條規則的公式、Predicate 和決策表一次微調一處，看有沒有例子列分辨得出來。按了才計算，不會儲存。",
+        "run": "計算",
+        "loadError": "無法計算例子夠不夠強。",
+        "status": {
+          "complete": "每一處微調都試過了。",
+          "incomplete": "預算用完，還有微調沒有試完。",
+          "noExamples": "沒有例子列算到這條規則，沒有可以比對的例子。",
+          "unavailable": "這條規則沒辦法計算。"
+        },
+        "counts": "微調 {mutants} 處：例子分辨得出 {killed} 處、分辨不出 {survived} 處、其實沒有差別 {equivalent} 處、判斷不出 {unknown} 處。",
+        "change": "把",
+        "truncated": "可以微調的地方超過上限，其餘沒有試。"
+      }
     }
   }
 }

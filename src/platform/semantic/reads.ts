@@ -12,7 +12,7 @@ import { decisionTableColumnNames, decisionTableKeyView, decisionTableRegionNami
 import { EXAMPLES_FIELD } from './examples'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { exampleRowResults, type ExampleFixture, type ExampleRowResult } from './examples-check'
-import { examplesColumnInfos, examplesColumnNames, examplesKeyView } from './examples-key-view'
+import { examplesColumnInfos, examplesColumnNames, examplesColumnViews, examplesKeyView, type ExampleColumnName } from './examples-key-view'
 import { ruleExpressionKeyView } from './expression-key-view'
 import { nounView, ruleDefinitionViews, rulePropertyViews, type DefinitionView, type NounView, type PropertyView } from './expression-reads'
 import { SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
@@ -196,6 +196,11 @@ export type SemanticNodeView = Readonly<{
 	 * （`examples-check.ts`）。例子表有 validate 的 error 或 Scenario 已刪除時沒有 `rows`。
 	 */
 	examples?: Readonly<{ rows?: readonly ExampleRowResult[] }>
+	/**
+	 * 有例子表的 Scenario、而且要求了才有（`examplesColumns`；W-03i2）：每個欄的稱呼，輸入欄在前、預期欄在後。`key` 是 `data.examples` 的
+	 * `values`、`expect` 裡寫這個欄用的 key，`display` 是欄的顯示名稱。
+	 */
+	examplesColumns?: readonly ExampleColumnName[]
 }>
 
 /**
@@ -239,6 +244,8 @@ export type SemanticNodeReadOptions = Readonly<{
 	lifecycleViews?: readonly LifecycleViewName[]
 	/** 有決策表的 Rule 另外帶每個欄的稱呼（`decisionTableColumns`）：Workbench 的節點檢視排表用（W-03i1）；MCP 的讀取不帶。 */
 	decisionTableColumns?: boolean
+	/** 有例子表的 Scenario 另外帶每個欄的稱呼（`examplesColumns`）：Workbench 的節點檢視排表用（W-03i2）；MCP 的讀取不帶。 */
+	examplesColumns?: boolean
 	/** 有決策表的 Rule 另外帶檢查結果和分析出來的區域（`decisionTableCheck`）：Workbench 的節點檢視用（W-03i2）；MCP 的讀取不帶。 */
 	decisionTableCheck?: boolean
 }>
@@ -315,6 +322,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		// 欄的名稱。
 		let valueText: ((column: string) => string) | undefined
 		let exampleResults: SemanticNodeView['examples']
+		let examplesColumns: readonly ExampleColumnName[] | undefined
 		if (kind === 'scenario' && Object.hasOwn(read.data, EXAMPLES_FIELD)) {
 			const unreadable: string[] = []
 			const world = await worldFromSource(source, unreadable)
@@ -323,6 +331,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			const rows = await exampleRowResults(read.data, read.deleted, { world, lifecycles, lifecycleDomains: lifecycleDomainResolver(source), fixture: await exampleFixtures(source, read.data) })
 			exampleResults = 'rows' in rows ? { rows: rows.rows } : {}
 			data[EXAMPLES_FIELD] = examplesKeyView(read.data[EXAMPLES_FIELD], world, lifecycles)
+			if (options.examplesColumns) examplesColumns = examplesColumnViews(read.data[EXAMPLES_FIELD], world, lifecycles)
 			const names = examplesColumnNames(read.data[EXAMPLES_FIELD], examplesColumnInfos(read.data[EXAMPLES_FIELD], world, lifecycles))
 			valueText = column => `{{value:${names.get(column) ?? column}}}`
 		}
@@ -371,6 +380,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 				...(rules ? { rules } : {}),
 				...(replay ? { replay } : {}),
 				...(exampleResults ? { examples: exampleResults } : {}),
+				...(examplesColumns ? { examplesColumns } : {}),
 				...(definitions ? { definitions } : {}),
 				...(properties ? { properties } : {}),
 				...(decisionTableColumns ? { decisionTableColumns } : {}),

@@ -1,0 +1,406 @@
+<script setup lang="ts">
+import { computed, shallowRef, watch } from 'vue'
+import { useI18n } from '#imports'
+import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
+import SpecFindings from './SpecFindings.vue'
+import SpecStateDiagram from './SpecStateDiagram.vue'
+import { useAction } from '../../composables/useAction'
+import { useProject } from '../../composables/useProject'
+import { foldedDiagramInput, memberDiagramInput } from '../../utils/spec-structured'
+import type { SpecSource } from '../../utils/spec-view'
+
+/**
+ * 一份 Lifecycle 的結構化內容（P1-26、W-03i2；11 §7.2、§7.5）：模型檢查做到哪裡和找到什麼、每個 member 的狀態圖、折疊圖、可用事件表。
+ * 每張圖底下都有同樣內容的表格（圖是輔助）。可用事件表要列舉可達狀態，按了才算（`lifecycleViews=enabled`）。
+ *
+ * 畫面寫的是做了哪一項檢查、結果是什麼，不寫籠統的「檢查過」（P1-26）。
+ */
+type Views = NonNullable<SemanticNodeSourceView['lifecycleViews']>
+const props = defineProps<{
+	source: SpecSource
+	nodeId: string
+	check?: SemanticNodeSourceView['lifecycle']
+	views?: Views
+}>()
+const { t, te } = useI18n()
+const context = useProject()
+
+const members = computed(() => (props.views?.diagrams?.members ?? []).map((member, index) => ({ key: member.member ?? String(index), member, input: memberDiagramInput(member) })))
+const folded = computed(() => props.views?.folded)
+const foldedInput = computed(() => folded.value?.status === 'complete' ? foldedDiagramInput(folded.value) : undefined)
+const merges = computed(() => folded.value?.status === 'complete' ? Object.entries(folded.value.merge).map(([fine, coarse]) => ({ fine, coarse })) : [])
+const unavailable = (reason: string): string => te(`spec.lifecycle.unavailable.${reason}`) ? t(`spec.lifecycle.unavailable.${reason}`) : reason
+
+// ---- 可用事件表：按了才算 ----
+const enabled = shallowRef<Views['enabled']>()
+const loading = useAction()
+watch(() => [props.nodeId, props.source], () => { enabled.value = undefined })
+async function loadEnabled(): Promise<void> {
+	const id = props.nodeId
+	const found = await loading.run(
+		() => $fetch<SemanticNodeSourceView>(context.api(`/semantic/nodes/${encodeURIComponent(id)}`), { query: { ...props.source, lifecycleViews: 'enabled' }, cache: 'no-store' }),
+		t('spec.lifecycle.enabled.loadError'),
+	)
+	if (found && id === props.nodeId) enabled.value = found.lifecycleViews?.enabled
+}
+const enabledTable = computed(() => enabled.value && enabled.value.status !== 'unavailable' ? enabled.value : undefined)
+const targetOf = (row: Readonly<{ transitions: readonly Readonly<{ event: string; target: readonly string[] }>[] }>, event: string): string | undefined => {
+	const found = row.transitions.find(item => item.event === event)
+	return found ? found.target.join(' · ') : undefined
+}
+</script>
+
+<template>
+  <div class="space-y-5">
+    <!-- 模型檢查 -->
+    <section
+      v-if="props.check"
+      class="space-y-2"
+      data-spec-lifecycle-check
+      :data-spec-lifecycle-status="props.check.status"
+    >
+      <h4 class="text-sm font-medium text-highlighted">
+        {{ t('spec.lifecycle.check.title') }}
+      </h4>
+      <p class="text-sm">
+        {{ t(`spec.lifecycle.check.status.${props.check.status}`) }}
+        <template v-if="props.check.status === 'complete' && props.check.findings.length === 0">
+          {{ t('spec.lifecycle.check.clean') }}
+        </template>
+      </p>
+      <SpecFindings
+        v-if="props.check.findings.length"
+        :findings="props.check.findings"
+      />
+    </section>
+
+    <!-- 狀態圖：每個 member 一張 -->
+    <section
+      v-for="item in members"
+      :key="item.key"
+      class="space-y-2"
+      data-spec-lifecycle-diagram
+    >
+      <h4 class="text-sm font-medium text-highlighted">
+        {{ t('spec.lifecycle.diagram.title') }}
+        <code
+          v-if="item.member.member"
+          class="ms-1 font-mono text-xs font-normal text-muted"
+          translate="no"
+        >{{ item.member.member }}</code>
+      </h4>
+      <SpecStateDiagram
+        :states="item.input.states"
+        :transitions="item.input.transitions"
+        :initial="item.input.initial"
+      />
+      <div class="overflow-x-auto rounded-lg border border-default">
+        <table class="w-full text-sm">
+          <caption class="sr-only">
+            {{ t('spec.lifecycle.diagram.caption') }}
+          </caption>
+          <thead>
+            <tr class="text-left text-xs text-muted">
+              <th
+                scope="col"
+                class="px-3 py-2 font-medium"
+              >
+                {{ t('spec.lifecycle.state') }}
+              </th>
+              <th
+                scope="col"
+                class="px-3 py-2 font-medium"
+              >
+                {{ t('spec.lifecycle.transitions') }}
+              </th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-default">
+            <tr
+              v-for="state in item.member.states"
+              :key="state.name"
+              data-spec-lifecycle-state
+            >
+              <th
+                scope="row"
+                class="px-3 py-2 text-left align-top font-normal"
+              >
+                <code
+                  class="font-mono"
+                  translate="no"
+                >{{ state.key }}</code>
+                <UBadge
+                  v-if="state.name === item.member.initial"
+                  class="ms-2"
+                  color="primary"
+                  variant="subtle"
+                  :label="t('spec.lifecycle.initial')"
+                />
+                <UBadge
+                  v-if="state.final"
+                  class="ms-2"
+                  color="neutral"
+                  variant="subtle"
+                  :label="t('spec.lifecycle.final')"
+                />
+              </th>
+              <td class="px-3 py-2">
+                <ul
+                  v-if="item.member.transitions.some(transition => transition.source === state.name)"
+                  class="space-y-0.5"
+                >
+                  <li
+                    v-for="(transition, index) in item.member.transitions.filter(transition => transition.source === state.name)"
+                    :key="index"
+                    data-spec-lifecycle-transition
+                  >
+                    <code
+                      class="font-mono"
+                      translate="no"
+                    >{{ transition.event }}</code>
+                    <span class="mx-1 text-muted">{{ t('spec.lifecycle.to') }}</span>
+                    <code
+                      class="font-mono"
+                      translate="no"
+                    >{{ transition.target }}</code>
+                  </li>
+                </ul>
+                <span
+                  v-else
+                  class="text-dimmed"
+                >{{ t('spec.lifecycle.noTransitions') }}</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <p
+      v-if="props.views?.diagrams?.truncated"
+      class="text-xs text-muted"
+    >
+      {{ t('spec.lifecycle.diagram.truncated') }}
+    </p>
+
+    <!-- 折疊圖 -->
+    <section
+      v-if="folded !== undefined"
+      class="space-y-2"
+      data-spec-lifecycle-folded
+    >
+      <h4 class="text-sm font-medium text-highlighted">
+        {{ t('spec.lifecycle.folded.title') }}
+      </h4>
+      <p
+        v-if="folded === null"
+        class="text-sm text-muted"
+        data-spec-lifecycle-folded-none
+      >
+        {{ t('spec.lifecycle.folded.none') }}
+      </p>
+      <p
+        v-else-if="folded.status === 'unavailable'"
+        class="text-sm text-muted"
+      >
+        {{ unavailable(folded.reason) }}
+      </p>
+      <template v-else-if="foldedInput">
+        <p class="text-xs text-muted">
+          {{ t('spec.lifecycle.folded.hint') }}
+        </p>
+        <SpecStateDiagram
+          :states="foldedInput.states"
+          :transitions="foldedInput.transitions"
+          :initial="foldedInput.initial"
+        />
+        <ul
+          class="divide-y divide-default rounded-lg border border-default text-sm"
+          :aria-label="t('spec.lifecycle.folded.edges')"
+        >
+          <li
+            v-for="(edge, index) in folded.edges"
+            :key="index"
+            class="px-3 py-2"
+            data-spec-lifecycle-folded-edge
+          >
+            <code
+              class="font-mono"
+              translate="no"
+            >{{ edge.source }}</code>
+            <span class="mx-1 text-muted">{{ t('spec.lifecycle.to') }}</span>
+            <code
+              class="font-mono"
+              translate="no"
+            >{{ edge.target }}</code>
+            <span class="mx-1 text-muted">{{ t('spec.lifecycle.folded.by') }}</span>
+            <code
+              class="font-mono"
+              translate="no"
+            >{{ edge.events.join(', ') }}</code>
+          </li>
+        </ul>
+        <div
+          v-if="merges.length"
+          class="space-y-1"
+        >
+          <h5 class="text-xs font-medium text-muted">
+            {{ t('spec.lifecycle.folded.merge') }}
+          </h5>
+          <ul class="text-sm">
+            <li
+              v-for="item in merges"
+              :key="item.fine"
+            >
+              <code
+                class="font-mono"
+                translate="no"
+              >{{ item.fine }}</code>
+              <span class="mx-1 text-muted">{{ t('spec.lifecycle.folded.into') }}</span>
+              <code
+                class="font-mono"
+                translate="no"
+              >{{ item.coarse }}</code>
+            </li>
+          </ul>
+        </div>
+        <div
+          v-if="folded.nondeterministic.length"
+          class="space-y-1"
+        >
+          <h5 class="text-xs font-medium text-muted">
+            {{ t('spec.lifecycle.folded.nondeterministic') }}
+          </h5>
+          <ul class="text-sm">
+            <li
+              v-for="(item, index) in folded.nondeterministic"
+              :key="index"
+            >
+              <code
+                class="font-mono"
+                translate="no"
+              >{{ item.source }}</code>
+              <span class="mx-1 text-muted">{{ t('spec.lifecycle.folded.by') }}</span>
+              <code
+                class="font-mono"
+                translate="no"
+              >{{ item.event }}</code>
+              <span class="mx-1 text-muted">{{ t('spec.lifecycle.to') }}</span>
+              <code
+                class="font-mono"
+                translate="no"
+              >{{ item.targets.join(', ') }}</code>
+            </li>
+          </ul>
+        </div>
+      </template>
+    </section>
+
+    <!-- 可用事件表 -->
+    <section
+      v-if="props.views"
+      class="space-y-2"
+      data-spec-lifecycle-enabled
+    >
+      <h4 class="text-sm font-medium text-highlighted">
+        {{ t('spec.lifecycle.enabled.title') }}
+      </h4>
+      <p class="text-xs text-muted">
+        {{ t('spec.lifecycle.enabled.hint') }}
+      </p>
+      <UButton
+        v-if="!enabled"
+        size="sm"
+        color="neutral"
+        variant="outline"
+        icon="i-lucide-table"
+        :label="t('spec.lifecycle.enabled.load')"
+        :loading="loading.pending.value"
+        data-spec-lifecycle-enabled-load
+        @click="loadEnabled()"
+      />
+      <p
+        v-else-if="enabled.status === 'unavailable'"
+        class="text-sm text-muted"
+      >
+        {{ unavailable(enabled.reason) }}
+      </p>
+      <template v-else-if="enabledTable">
+        <div class="overflow-x-auto rounded-lg border border-default">
+          <table
+            class="w-full text-sm"
+            data-spec-lifecycle-enabled-table
+          >
+            <thead>
+              <tr class="text-left text-xs text-muted">
+                <th
+                  scope="col"
+                  class="px-3 py-2 font-medium"
+                >
+                  {{ t('spec.lifecycle.state') }}
+                </th>
+                <th
+                  v-for="event in enabledTable.events"
+                  :key="event"
+                  scope="col"
+                  class="px-3 py-2 font-medium"
+                >
+                  <code
+                    class="font-mono text-default"
+                    translate="no"
+                  >{{ event }}</code>
+                </th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-default">
+              <tr
+                v-for="(row, index) in enabledTable.rows"
+                :key="index"
+                data-spec-lifecycle-enabled-row
+              >
+                <th
+                  scope="row"
+                  class="px-3 py-2 text-left font-normal"
+                >
+                  <code
+                    class="font-mono"
+                    translate="no"
+                  >{{ row.state.join(' · ') }}</code>
+                  <UBadge
+                    v-if="row.final"
+                    class="ms-2"
+                    color="neutral"
+                    variant="subtle"
+                    :label="t('spec.lifecycle.final')"
+                  />
+                </th>
+                <td
+                  v-for="event in enabledTable.events"
+                  :key="event"
+                  class="px-3 py-2"
+                >
+                  <template v-if="targetOf(row, event) !== undefined">
+                    <span class="sr-only">{{ t('spec.lifecycle.to') }}</span>
+                    <code
+                      class="font-mono"
+                      translate="no"
+                    >{{ targetOf(row, event) }}</code>
+                  </template>
+                  <span
+                    v-else
+                    class="text-dimmed"
+                  >{{ t('spec.lifecycle.enabled.cannot') }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p
+          v-if="enabledTable.status === 'truncated'"
+          class="text-xs text-muted"
+        >
+          {{ t('spec.lifecycle.enabled.truncated', { shown: enabledTable.rows.length, total: enabledTable.total }) }}
+        </p>
+      </template>
+    </section>
+  </div>
+</template>

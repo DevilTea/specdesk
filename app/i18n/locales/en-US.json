@@ -1981,6 +1981,219 @@
         "eventPath_lifecycle": "event path",
         "other": "reference"
       }
+    },
+    "lifecycle": {
+      "check": {
+        "title": "Model check",
+        "status": {
+          "complete": "The model definition and its assertions were both checked within the budget.",
+          "incomplete": "The check ran out of budget, so the reachable states and the assertion results are not complete.",
+          "invalid": "The content of this Lifecycle is not valid, so the model was not checked."
+        },
+        "clean": "Neither found a problem."
+      },
+      "unavailable": {
+        "budget": "Not computed: listing the reachable states ran out of budget.",
+        "invalid": "Not computed: the model is not valid.",
+        "fold_cycle": "Not computed: the fold merges states into each other in a cycle."
+      },
+      "diagram": {
+        "title": "State diagram",
+        "caption": "The states and transitions the diagram shows",
+        "truncated": "There are too many members; only the first ones are drawn."
+      },
+      "state": "State",
+      "transitions": "Transitions",
+      "initial": "Initial",
+      "final": "Final",
+      "to": "to",
+      "noTransitions": "No transitions leave this state",
+      "folded": {
+        "title": "Folded diagram",
+        "none": "This Lifecycle declares no fold, so there is no folded diagram.",
+        "hint": "The states merged as the fold declares, with the public events between them.",
+        "edges": "Events between folded states",
+        "by": "on",
+        "merge": "Which state each state folds into",
+        "into": "into",
+        "nondeterministic": "After folding, the same event leads to different states"
+      },
+      "enabled": {
+        "title": "Enabled events",
+        "hint": "For each reachable state: which public events can happen there, and the state each leads to. Computed on demand.",
+        "load": "Compute the table",
+        "loadError": "Couldn’t compute the enabled events.",
+        "cannot": "Cannot happen",
+        "truncated": "Showing the first {shown} of {total} reachable states."
+      }
+    },
+    "tableCheck": {
+      "title": "What the decision table checker found",
+      "notAnalyzed": "The table has a reference that does not resolve or content that is not valid, so gaps and contradictions were not analyzed.",
+      "status": {
+        "complete": "Full analysis: every combination of inputs was covered.",
+        "fallback": "There are too many combinations for the full analysis; only gaps and contradictions were searched for, and regions are not listed.",
+        "incomplete": "The analysis ran out of budget. Only what was computed so far is shown."
+      },
+      "gap": {
+        "none": "No gap: every combination of inputs is answered by a row.",
+        "exists": "Gap: some combination of inputs is answered by no row.",
+        "unknown": "Gap: not known, the search did not finish."
+      },
+      "contradiction": {
+        "none": "No contradiction: no combination of inputs gets different results from the rows that decide it.",
+        "exists": "Contradiction: some combination of inputs gets different results from the rows that decide it.",
+        "unknown": "Contradiction: not known, the search did not finish."
+      },
+      "witness": "For example:",
+      "gaps": "Inputs no row answers",
+      "contradictions": "Rows that give different results for the same inputs",
+      "overlaps": "Rows that match the same inputs",
+      "unreachable": "Rows whose conditions no input can meet:",
+      "ineffective": "Rows that match but never decide the result:",
+      "outputs": "Where each result value applies",
+      "noValue": "no value",
+      "rules": "Where each row matches and where it decides the result",
+      "matches": "Matches",
+      "decides": "Decides the result",
+      "guards": "Where each condition event occurs",
+      "guard": "Condition event setting {n}",
+      "guardOccurs": "The condition event occurs",
+      "guardAbsent": "The condition event does not occur",
+      "emptyRegion": "No such inputs",
+      "otherColumns": "Other",
+      "more": "Showing the first {shown} of {total}."
+    },
+    "definitions": {
+      "title": "Formulas and Predicates",
+      "statement": "The rule as written",
+      "generated": "Text generated from the structure",
+      "noText": "No text could be generated for {key}.",
+      "kind": {
+        "formula": "Formula",
+        "predicate": "Predicate"
+      },
+      "type": "Type",
+      "depends": {
+        "direct": "Reads",
+        "indirect": "Reads indirectly"
+      },
+      "dependencyKind": {
+        "noun": "noun",
+        "formula": "formula",
+        "predicate": "Predicate"
+      },
+      "unresolved": "Unresolved references",
+      "checks": "How far each claim was verified",
+      "claim": {
+        "range": "The result stays within the declared range",
+        "defined": "Evaluation never divides by zero or leaves a declared range",
+        "property": "The property holds"
+      },
+      "status": {
+        "proved": "Proved",
+        "sampled": "Sampling passed",
+        "counterexample": "Counterexample found",
+        "vacuous": "No input meets the assumption",
+        "incomplete": "Not finished"
+      },
+      "checksSkipped": "Not verified in this read: the sampling budget was used up.",
+      "properties": "Properties"
+    },
+    "noun": {
+      "type": "Type",
+      "summary": "Summary",
+      "currency": "Currency",
+      "unit": "Unit",
+      "values": "Values",
+      "fields": "Fields of each item",
+      "jsonSchema": "JSON Schema",
+      "jsonSchemaHint": "The Schema a Handoff gives downstream for a value of this noun.",
+      "referencedBy": "Referenced by",
+      "referencedByEmpty": "No other node references this noun.",
+      "referencedByTruncated": "There are too many referencing nodes; only the first ones are listed.",
+      "elements": "Uses:",
+      "usedIn": {
+        "decisionTable_noun": "decision table column",
+        "decisionTable_typeNoun": "decision table result type",
+        "examples_noun": "example table column",
+        "examples_enumValue": "example table value",
+        "examples_field": "example table field",
+        "expression_noun": "formula or Predicate",
+        "expression_list": "formula or Predicate, as a list",
+        "expression_typeNoun": "formula type",
+        "expression_field": "formula or Predicate, a field",
+        "expression_enumValue": "formula or Predicate, a value",
+        "other": "reference"
+      }
+    },
+    "examples": {
+      "title": "Example table",
+      "notEvaluated": "This example table was not evaluated: the scenario is deleted or the table is not valid. The cells below show only what is written.",
+      "row": "Example",
+      "input": "Input",
+      "expect": "Expected",
+      "position": "Position",
+      "source": {
+        "requirement": "From the requirement",
+        "derived": "Derived"
+      },
+      "status": {
+        "consistent": "Consistent",
+        "mismatch": "Mismatch",
+        "infeasible": "Impossible combination",
+        "outOfRange": "Out of range",
+        "notEvaluable": "Cannot be evaluated",
+        "gap": "No row answers",
+        "incomplete": "Not finished"
+      },
+      "actual": "Computed:",
+      "reached": "The event path reaches",
+      "stateColumn": "State column",
+      "guard": "Condition event",
+      "guardProduced": "occurs",
+      "guardAbsent": "does not occur",
+      "tableStatus": {
+        "feasible": "not in an impossible combination",
+        "infeasible": "in a combination declared impossible",
+        "unknown": "could not be decided"
+      }
+    },
+    "ruleExamples": {
+      "title": "On the examples",
+      "loadError": "Couldn’t load how the examples use this rule.",
+      "empty": "No example row evaluates a formula or Predicate of this rule.",
+      "hint": "The value of each formula and Predicate of this rule on every example row that reaches it.",
+      "notGiven": "Inputs not given",
+      "failed": "No value",
+      "truncated": "Showing the first {shown} of {total} rows.",
+      "boundaries": {
+        "title": "Boundaries:",
+        "summary": "{rows} example rows reach this rule; thresholds with examples on both sides {thresholds}; ends of declared ranges with an example {ends}."
+      },
+      "findings": "What the examples do not cover yet",
+      "suggested": "Suggested example row",
+      "suggestedHint": "Suggestions are only shown, not saved. Fill in the expected values from the requirement.",
+      "reason": {
+        "counterexample": "counterexample",
+        "boundary": "boundary",
+        "mutant": "tells a small change apart"
+      },
+      "mutation": {
+        "title": "How strong the examples are",
+        "hint": "Changes the formulas, Predicates and decision table of this rule one small step at a time and checks whether an example row notices. Computed on demand, not saved.",
+        "run": "Compute",
+        "loadError": "Couldn’t compute how strong the examples are.",
+        "status": {
+          "complete": "Every small change was tried.",
+          "incomplete": "The budget ran out before every small change was tried.",
+          "noExamples": "No example row reaches this rule, so there is nothing to compare against.",
+          "unavailable": "Not computed for this rule."
+        },
+        "counts": "{mutants} changes: {killed} noticed by an example, {survived} not noticed, {equivalent} changed nothing, {unknown} not decided.",
+        "change": "Changed",
+        "truncated": "There are more possible changes than the limit; the rest were not tried."
+      }
     }
   }
 }
