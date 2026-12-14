@@ -49,7 +49,7 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   `assume` 只決定抽樣的樣本，例子列的檢查不讀它，所以範圍內的例子列不因為 `assume` 的依賴受影響。只看算進來的錨點（`invariant-anchors.ts`），head 和 base 都看。
  * - **Scenario 共用的部分**（21 §5〔推得：D330、D357〕）：Scenario 的 `eventPath`、`demonstrates` 或例子表的欄和 base 不同時，那個 Scenario 的每一列都受影響。
  * - 值的語意改變的定義往依賴它的定義遞移，每個被波及的定義所在的 Rule 都受影響（`relation` 是 {@link EXPRESSION_DEPENDENCY_RELATION}，
- *   `path` 是被波及的定義在 Rule 裡的位置）。沒有 base 時（`get_impact(refs)`：改之前先查）把給的資源裡的定義全部當成值的語意改變。
+ *   `path` 是被波及的定義在 Rule 裡的位置）。沒有 base 時（`get_impact(refs)`：改之前先查）把給的資源裡的定義全部當成值的語意改變；給的是 Scenario 時列出它的每一列（24 §1〔共識：D404〕）。
  */
 
 export const EXPRESSION_DEPENDENCY_RELATION = 'expression.dependency'
@@ -209,7 +209,8 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 	}
 	// 沒有值的語意改變時，只剩錨點本身的改變（D383：新增、修改或拿掉錨點）和 Scenario 共用的部分（`eventPath`、`demonstrates`、欄）會讓列受影響；都沒有時什麼都不用算。
 	const anchorsChanged = [...ruleSources.keys()].some(rule => indexInvariantAnchors(head).ofRule(rule).length > 0 || (base !== undefined && indexInvariantAnchors(base).ofRule(rule).length > 0))
-	const scenarioChanged = base !== undefined && head.resources.some(resource => resource.kind === 'scenario' && sources.has(resource.id))
+	// 給的 Scenario：有 base 時看共用的部分有沒有改，沒有 base 時每一列都列（D404），兩種都要往下算。
+	const scenarioChanged = head.resources.some(resource => resource.kind === 'scenario' && sources.has(resource.id))
 	if (seeds.size === 0 && !anchorsChanged && !scenarioChanged) return []
 	const dependents = new Map<string, string[]>()
 	for (const definition of headWorld.definitions()) {
@@ -335,7 +336,9 @@ function exampleRowDependents(head: DerivedIndex, world: ExpressionWorld, base: 
 		const examples = examplesOf(resource.data)
 		if (!examples) continue
 		const before = scopes.baseIndex && scopes.sources.has(resource.id) ? scopes.baseIndex.resources.find(item => item.kind === 'scenario' && item.id === resource.id) : undefined
-		const shared = before !== undefined && sharedExamplePart(before.data) !== sharedExamplePart(resource.data) ? resource.id : undefined
+		// 沒有 base（改之前先查）而且給的就是這個 Scenario：把它的內容當成改了，每一列都列出來，和給 Rule 時把定義全部當成改了對稱（D404）。
+		const given = scopes.baseIndex === undefined && scopes.sources.has(resource.id)
+		const shared = given || (before !== undefined && sharedExamplePart(before.data) !== sharedExamplePart(resource.data)) ? resource.id : undefined
 		const source = shared ?? exampleRowDependencies(examples, base ? [world, base] : [world], eventPathOf(resource.data)).map(changedBy).find(item => item !== undefined)
 		const headScope = invariantRowScope(resource.data, scopes.headLifecycles, scopes.head)
 		const baseScope = scopes.base && scopes.baseLifecycles ? invariantRowScope(resource.data, scopes.baseLifecycles, scopes.base) : undefined

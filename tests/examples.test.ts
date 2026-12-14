@@ -532,6 +532,23 @@ describe('Impact by row (W-03f acceptance 8; 21 §5, D149, D152, D330, D357)', (
 		expect(wording.some(node => node.holder === id)).toBe(false)
 	})
 
+	it('lists every row of a Scenario given before changing it, without a base, and no row of another Scenario (D404)', async () => {
+		const { engine, ids } = await workspace([scenario({ examples: shippingExamples() }), scenario({ title: '只有輸入', examples: { inputs: ['paymentMethod'], expects: [], rows: [{ source: 'requirement', values: { paymentMethod: 'card' }, expect: {} }] } }, 'tmp:q'), scenario({ title: '沒有例子表' }, 'tmp:plain')])
+		const id = ids['tmp:s']!
+		const rows = examplesOf(await stored(engine, 'scenario', id)).rows
+		const index = await indexOf(engine)
+		// 改之前先查：和給 Rule 時把定義全部當成改了對稱，給 Scenario 時把它的內容當成改了，每一列都列出來。
+		const impact = computeImpact(index, [id], PRODUCT_IMPACT_POLICY)
+		expect(impact.filter(node => node.kind === EXAMPLE_ROW_KIND).map(node => [node.id, node.holder, node.category, node.via.map(via => [via.relation, via.changed])])).toEqual(rows.map(row => [row.id, id, 'semantic', [['examples.dependency', id]]]))
+		// 一次給兩個 Scenario：各自的列都列出來。
+		const qRow = examplesOf(await stored(engine, 'scenario', ids['tmp:q']!)).rows[0]!.id
+		expect(computeImpact(index, [id, ids['tmp:q']!], PRODUCT_IMPACT_POLICY).filter(node => node.kind === EXAMPLE_ROW_KIND).map(node => node.id).sort()).toEqual([...rows.map(row => row.id), qRow].sort())
+		// 沒有例子表的 Scenario：沒有列可以列。
+		expect(computeImpact(index, [ids['tmp:plain']!], PRODUCT_IMPACT_POLICY).filter(node => node.kind === EXAMPLE_ROW_KIND)).toEqual([])
+		// 有 base 而且 Scenario 沒有改時照舊：不因為給了它就列出每一列。
+		expect(computeImpact(index, [id], PRODUCT_IMPACT_POLICY, new Set(), index).filter(node => node.kind === EXAMPLE_ROW_KIND)).toEqual([])
+	})
+
 	it('makes the row affected when the example data it uses changes (D147 at row granularity, D357)', async () => {
 		const { engine, ids } = await workspace()
 		const fixture = await engine.collection('fixture').create({ name: '兩筆', noun: ids['tmp:items']!, value: [{ unitPrice: '1', quantity: '2' }] })
