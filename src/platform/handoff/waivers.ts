@@ -1,5 +1,7 @@
+import { canonicalJsonBytes } from '../../domain/canonical-json'
 import { isRecord } from '../../domain/validation'
 import type { DerivedIndex, ValidationDiagnostic } from '../derived-index/index'
+import { sha256Digest } from '../derived-index/snapshot'
 import { validateDerivedIndex } from '../derived-index/validate'
 import { pinDigestOf, type ImpactPolicy } from '../impact/semantic-diff'
 import { bindUnit, DECISION_BINDS_MAX, stableFindingPath, type DecisionBind, type DecisionBinding, type DecisionFinding, type DecisionKind } from '../reviews/decision-binding'
@@ -16,8 +18,11 @@ import { contradictionScope, type ContradictionScope } from '../semantic/contrad
  *   （{@link WaiverEvaluator.covers}）：那個矛盾現在牽涉的節點都在綁定裡（之後才牽涉進來的節點沒有被看過，不算涵蓋）；寫了 `finding`
  *   時診斷碼和位置相同；沒寫時只有一筆綁定，涵蓋只牽涉那個節點自己的全部已知矛盾（11 §6：一份豁免涵蓋那個 digest 下的全部）。寫了
  *   `finding` 的豁免，那個矛盾不再出現就沒有效力（{@link WaiverEvaluator.inEffect}）。
- * - **位置**：`finding.path` 用不隨列順序改變的寫法（例子列寫列 ID，`decision-binding.ts` 的 `stableFindingPath`）；validate 的診斷
- *   照舊用列的順序，比對前換過來。
+ * - **位置**：`finding.path` 用不隨順序改變的寫法（`decision-binding.ts` 的 `stableFindingPath`）：例子列寫列 ID；Rule 的錨點寫
+ *   錨點內容的 digest〔判讀：錨點沒有元素 ID，順序又不算進 Rule 的 digest（11 §7.3），內容相同的錨點就是同一筆〕。validate 的診斷照舊
+ *   用順序，比對前換過來。
+ * - **同一個位置的好幾筆診斷**〔判讀〕：11 §7.4 用診斷碼和位置認一個矛盾。validate 有幾種診斷會在同一個位置回報好幾筆（同一張決策表
+ *   的好幾組矛盾都報在那一組的第一條規則上；同一列違反好幾個 invariant），一份寫了 `finding` 的豁免涵蓋那個位置上同一個診斷碼的每一筆。
  */
 
 export type KnownContradiction = Readonly<{ code: string; node: string; path: string }>
@@ -46,7 +51,7 @@ export function validationOf(index: DerivedIndex): Promise<readonly ValidationDi
 }
 
 export type WaiverEvaluator = Readonly<{
-	/** 診斷的位置換成不隨列順序改變的寫法。 */
+	/** 診斷的位置換成不隨順序改變的寫法（例子列寫列 ID，錨點寫內容的 digest）。 */
 	stablePath: (node: string, path: string) => string
 	/** 位置在 `node` 的 `path`（哪一種寫法都可以）上的已知矛盾牽涉的節點和它們現在的 digest；節點不在索引裡時是 undefined。 */
 	involved: (node: string, path: string) => readonly DecisionBind[] | undefined
@@ -81,17 +86,37 @@ function createEvaluator(index: DerivedIndex, policy: ImpactPolicy): WaiverEvalu
 		}
 		return found
 	}
-	const stablePath = (node: string, path: string) => stableFindingPath(path, position => rowsOf(node)[position])
+	const anchorKeys = new Map<string, readonly (string | undefined)[]>()
+	const anchorKeysOf = (node: string): readonly (string | undefined)[] => {
+		let found = anchorKeys.get(node)
+		if (!found) {
+			const anchors = index.resources.find(resource => resource.id === node)?.data.anchors
+			anchorKeys.set(node, found = (Array.isArray(anchors) ? anchors : []).map(anchor => isRecord(anchor) ? sha256Digest(canonicalJsonBytes(anchor)) : undefined))
+		}
+		return found
+	}
+	const stablePath = (node: string, path: string) => stableFindingPath(path, position => rowsOf(node)[position], position => anchorKeysOf(node)[position])
+	// 一份索引裡每個單位的 digest 只算一次（`pinDigestOf` 每次都掃過全部資源）。
+	const digests = new Map<string, string | undefined>()
+	const digestOf = (unit: string): string | undefined => {
+		if (!digests.has(unit)) digests.set(unit, pinDigestOf(index, policy, unit))
+		return digests.get(unit)
+	}
 	const involved = (node: string, path: string): readonly DecisionBind[] | undefined => {
 		const units = (scope ??= contradictionScope(index)).of(node, stablePath(node, path))
 		if (!units) return undefined
 		// 沒有 digest 的（不在索引裡的 ID）略過：記錄和判斷兩邊算法相同。
 		return units.flatMap((unit) => {
-			const digest = pinDigestOf(index, policy, bindUnit(unit))
+			const digest = digestOf(bindUnit(unit))
 			return digest === undefined ? [] : [{ ...unit, digest }]
 		})
 	}
-	const holds = (binding: DecisionBinding) => binding.binds.every(bind => pinDigestOf(index, policy, bindUnit(bind)) === bind.digest)
+	const held = new WeakMap<DecisionBinding, boolean>()
+	const holds = (binding: DecisionBinding): boolean => {
+		let found = held.get(binding)
+		if (found === undefined) held.set(binding, found = binding.binds.every(bind => digestOf(bindUnit(bind)) === bind.digest))
+		return found
+	}
 	const covers = (binding: DecisionBinding, finding: KnownContradiction): boolean => {
 		if (binding.kind !== 'waive' || !holds(binding)) return false
 		const path = stablePath(finding.node, finding.path)

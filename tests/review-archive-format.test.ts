@@ -235,6 +235,8 @@ describe('review archive files (P1-11)', () => {
 		const good = archived.json
 		const bad = (decision: Record<string, unknown>, rest: Record<string, unknown> = {}) => validateArchiveFile(archived.file.path, archiveBytes({ ...good, ...rest, decision })).ok
 		expect(bad(good.decision)).toBe(true)
+		// 錨定在整個 Scenario 上的留言串可以豁免它其中一列的矛盾（綁定裡有 Scenario 自己）。
+		expect(bad({ ...good.decision, binds: [...(good.decision.binds as Record<string, unknown>[]), { node: 'scenario-1', digest: digest('d') }].sort((a, b) => `${String(a.node)}\u0000${String(a.row ?? '')}` < `${String(b.node)}\u0000${String(b.row ?? '')}` ? -1 : 1) }, { anchor: { node: 'scenario-1' } })).toBe(true)
 		const binds = good.decision.binds as Record<string, unknown>[]
 		const without = (field: string) => Object.fromEntries(Object.entries(good.decision).filter(([key]) => key !== field))
 		for (const [name, decision, rest] of [
@@ -254,6 +256,11 @@ describe('review archive files (P1-11)', () => {
 			['anchor not bound', { ...good.decision, binds: [binds[0], binds[1]] }],
 			['anchor row not bound', { ...good.decision, binds: [binds[0], binds[1], { node: 'scenario-1', digest: digest('c') }] }],
 			['finding on another node', { ...good.decision, finding: { ...finding, node: 'rule-1' } }],
+			// 和記錄時相同：列上的留言串豁免的是那一列的矛盾；接受為驗證依據記在 Rule 上（不是列、不是 Scenario）。
+			['finding on another row', { ...good.decision, finding: { ...finding, path: '/examples/rows/01936b3e-7d2a-7c4e-8f00-0000000000ca/expect/col' } }],
+			['finding on the Scenario, not the row', { ...good.decision, finding: { ...finding, path: '/eventPath/events/0' } }],
+			['accepted evidence on a row', { ...good.decision, kind: 'accept_as_evidence', binds: [binds[2]], finding: undefined }],
+			['accepted evidence on a Scenario', { ...good.decision, kind: 'accept_as_evidence', binds: [{ node: 'scenario-1', digest: digest('c') }], finding: undefined }, { anchor: { node: 'scenario-1' } }],
 			// 只記在錨定節點（或例子列）的留言串上。
 			['on a topic thread', { ...good.decision, binds: [binds[1]], finding: undefined }, { anchor: { topicId: 'rule-1' } }],
 		] as const) {

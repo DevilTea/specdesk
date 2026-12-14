@@ -222,6 +222,29 @@ const coverageOf = {
 	gapsAdvise: perIndex(index => computeCoverage(index, { gapsBlock: false })),
 }
 
+/** 帶著 Decision 算的覆蓋，一份索引最多記幾組（不同的來源算進來的留言串不同；超過就清掉重記）。 */
+const DECIDED_COVERAGE_MAX = 16
+const decidedCoverage = new WeakMap<ImpactPolicy, WeakMap<DerivedIndex, Map<string, ReturnType<typeof computeCoverage>>>>()
+
+/** 帶著「接受為驗證依據」和 Lifecycle 的豁免算覆蓋；同一份索引、同一組 Decision 只算一次（分頁和 `uri` 讀取每次都會重組整份交接）。 */
+function coverageWith(index: DerivedIndex, policy: ImpactPolicy, gapsBlock: boolean, decisions: ReadonlyMap<string, readonly CoverageDecision[]>): ReturnType<typeof computeCoverage> {
+	let byIndex = decidedCoverage.get(policy)
+	if (!byIndex) decidedCoverage.set(policy, byIndex = new WeakMap())
+	let cache = byIndex.get(index)
+	if (!cache) byIndex.set(index, cache = new Map())
+	const key = JSON.stringify([gapsBlock, [...decisions].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)])
+	const hit = cache.get(key)
+	if (hit) return hit
+	if (cache.size >= DECIDED_COVERAGE_MAX) cache.clear()
+	const pending = computeCoverage(index, { gapsBlock, decisions: id => decisions.get(id) ?? [], nodeDigest: id => pinDigestOf(index, policy, id) })
+	cache.set(key, pending)
+	const settled = cache
+	pending.catch(() => {
+		if (settled.get(key) === pending) settled.delete(key)
+	})
+	return pending
+}
+
 /** 組出整份 Implementation Context（項目只有摘要；內容用 {@link handoffItemContent} 另外讀）。範圍不對時丟出 `HandoffScopeError`。 */
 export async function buildHandoffContext(input: HandoffInput): Promise<HandoffContext> {
 	const { index, source } = input
@@ -251,18 +274,21 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 	const anchorLifecycles = [...new Set(expansion.nodes.filter(node => node.kind === 'rule').flatMap(node => anchorsOf(dataOf(node.id)).map(anchor => anchor.lifecycleId)))].sort()
 	const threads = await input.threads([...new Set([...handoffAnchorIds(pinned), ...anchorLifecycles])].sort())
 
-	// 覆蓋（11 §6）：算進來的留言串有「接受為驗證依據」或整個節點的豁免時帶進去算（D278），沒有時用每份索引算一次的結果。指定 `finding` 的
-	// 豁免只涵蓋那一個矛盾，不當成「涵蓋那個 digest 下全部必要 assertion FAIL」的豁免〔判讀：保守，Lifecycle 的項目在 W-03h3〕。
+	// 覆蓋（11 §6）：算進來的留言串有「接受為驗證依據」或 Lifecycle 整個節點的豁免時帶進去算（D278），沒有時用每份索引算一次的結果。
+	// 覆蓋只用這兩種（Rule 或 Scenario 上的豁免和覆蓋無關，不帶）。指定 `finding` 的豁免只涵蓋那一個矛盾，不當成「涵蓋那個 digest 下
+	// 全部必要 assertion FAIL」的豁免〔判讀：保守，Lifecycle 的項目在 W-03h3〕。
+	const lifecycleAnchors = new Set(anchorLifecycles)
 	const coverageDecisions = new Map<string, CoverageDecision[]>()
 	for (const thread of [...threads].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
 		const binding = thread.decision?.binding
 		if (!binding || binding.finding || binding.binds.length !== 1 || binding.binds[0]!.row !== undefined || !countsInHandoff(thread, source)) continue
 		const bind = binding.binds[0]!
+		if (binding.kind === 'waive' && !lifecycleAnchors.has(bind.node)) continue
 		coverageDecisions.set(bind.node, [...(coverageDecisions.get(bind.node) ?? []), { id: thread.id, kind: binding.kind, digest: bind.digest }])
 	}
 	const coverage = coverageDecisions.size === 0
 		? await (input.gapsBlock === true ? coverageOf.gapsBlock : coverageOf.gapsAdvise)(index)
-		: await computeCoverage(index, { gapsBlock: input.gapsBlock === true, decisions: id => coverageDecisions.get(id) ?? [], nodeDigest: id => pinDigestOf(index, input.policy, id) })
+		: await coverageWith(index, input.policy, input.gapsBlock === true, coverageDecisions)
 	const rows = new Map(coverage.rows.map(row => [row.nodeId, row]))
 
 	const titleOf = (kind: string, id: string): string => {

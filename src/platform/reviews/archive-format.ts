@@ -475,6 +475,9 @@ function parseThread(value: unknown, expectedId: string, check: Checker): Archiv
 					const anchored = anchorRow ?? anchorId
 					if (!binding.binds.some(bind => bind.node === anchorId && bindUnit(bind) === anchored)) check.issue('/decision/binds', 'must bind the anchor of the thread.')
 					if (binding.finding && binding.finding.node !== anchorId) check.issue('/decision/finding/node', 'must be the node the thread is anchored on.')
+					// 和記錄時相同的兩條（`handoff/waivers.ts` 的 `bindDecision`）：列上的留言串豁免的是那一列的矛盾；接受為驗證依據記在 Rule 上。
+					if (binding.finding && anchorRow !== undefined && binding.finding.path !== `/examples/rows/${anchorRow}` && !binding.finding.path.startsWith(`/examples/rows/${anchorRow}/`)) check.issue('/decision/finding/path', 'must be on the row the thread is anchored on.')
+					if (binding.kind === 'accept_as_evidence' && (anchorRow !== undefined || (anchorNodeKind !== undefined && anchorNodeKind !== 'rule'))) check.issue('/decision/kind', 'accept_as_evidence goes only with a thread anchored on a Rule (11 §6).')
 				}
 			}
 			if (author && body !== undefined && redactedAt !== undefined && editedAt !== undefined && recordedAt && seen !== undefined && (!kinded || binding)) decision = { author, body, editedAt, recordedAt, seen, redactedAt, ...(binding ? { binding } : {}) }

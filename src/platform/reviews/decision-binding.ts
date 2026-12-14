@@ -139,14 +139,28 @@ export function decisionBindingOfColumn(column: string | null): DecisionBinding 
 }
 
 const ROW_POSITION = /^\/examples\/rows\/(\d+)(\/.*)?$/u
+const ANCHOR_POSITION = /^\/anchors\/(\d+)(\/.*)?$/u
 
 /**
- * 診斷的位置換成不隨列的順序改變的寫法（11 §7.4〔推得：D353、D357〕）：validate 回報例子列時用列在表裡的順序
- * （`/examples/rows/<順序>/…`），豁免要綁的是那一列，所以換成列 ID。`rowIdAt` 回傳那個順序上的列 ID；查不到時位置不變。
+ * 診斷的位置換成不隨順序改變的寫法（11 §7.4〔推得：D353、D357〕）。validate 用順序回報兩種位置，而那個順序不算進 digest（只換順序
+ * digest 不變，豁免卻會對到別的元素）：
+ *
+ * - 例子列（`/examples/rows/<順序>/…`）：每一列有自己的 digest（D357），換成列 ID。`rowIdAt` 回傳那個順序上的列 ID。
+ * - Rule 的錨點（`/anchors/<順序>/…`）：錨點的順序沒有意義、不算修改（11 §7.3），錨點也沒有元素 ID，換成 `anchorKeyAt` 給的識別
+ *   〔判讀：用錨點內容的 digest，見 `handoff/waivers.ts`〕。
+ *
+ * 查不到時位置不變。換過的寫法不是純數字，所以再換一次不會變。
  */
-export function stableFindingPath(path: string, rowIdAt: (index: number) => string | undefined): string {
-	const match = ROW_POSITION.exec(path)
-	if (!match) return path
-	const id = rowIdAt(Number(match[1]))
-	return id === undefined ? path : `/examples/rows/${id}${match[2] ?? ''}`
+export function stableFindingPath(path: string, rowIdAt: (index: number) => string | undefined, anchorKeyAt: (index: number) => string | undefined = () => undefined): string {
+	const row = ROW_POSITION.exec(path)
+	if (row) {
+		const id = rowIdAt(Number(row[1]))
+		return id === undefined ? path : `/examples/rows/${id}${row[2] ?? ''}`
+	}
+	const anchor = ANCHOR_POSITION.exec(path)
+	if (anchor) {
+		const key = anchorKeyAt(Number(anchor[1]))
+		return key === undefined ? path : `/anchors/${key}${anchor[2] ?? ''}`
+	}
+	return path
 }

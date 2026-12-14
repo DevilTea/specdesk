@@ -684,6 +684,10 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 		expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${changeSetId}/abandon`, adminHeaders)).status).toBe(200)
 		// 定案權限照舊（D125）：沒有的人記不了。
 		expect((await resolve(onScenario, { at: main, decision: { body: '先交付。', kind: 'waive', finding: mismatch } }, await member(spec, ['qa']))).status).toBe(403)
+		// Agent 的 token 記不了豁免，就算有寫入權限（27 §2，D122：定案是人的事）。
+		const agent = { 'authorization': `Bearer ${await createToken(spec.slug, adminHeaders, ['semantic.write'])}`, 'content-type': 'application/json' }
+		expect(await resolve(onScenario, { at: main, decision: { body: '先交付。', kind: 'waive', finding: mismatch } }, agent)).toMatchObject({ status: 403, body: { code: 'review.agent_not_allowed' } })
+		expect((await onMainOf(w)).decisions).toEqual([])
 
 		// 豁免例子列的矛盾：回應帶種類、綁定和 finding（位置存成列 ID）。綁定是那一列、它的 Scenario、持有那張表的 Rule 和表讀的名詞；
 		// 交接有 pin 的資源，digest 就是 pin 的那一個（名詞不在 pin 裡，只看兩份豁免綁到同一個值）。
