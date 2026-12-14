@@ -90,7 +90,7 @@
   | Lifecycle 和決策表的檢查結果分成四種（D265，見 [11](domains/11-semantic-spec.md) §7.4）：已知矛盾（例如決策表在 unique 下的矛盾、必要 assertion 的 FAIL）列為阻擋，人可以用綁定節點 digest 的 Decision 豁免；未完成和檢查沒有完成只列進 `advisory`，不阻擋（D241）；覆蓋缺口照上一項；引用的目標不存在照上面「失效的關聯」那一項（見 [18](domains/18-handoff.md) §2.1） | 核心 |
 
 - **怎麼擋**：Implementation Context 一律可以產生，附上 `readiness`，讓人和 Developer Agent 看到哪些地方還沒準備好。有阻擋項目時，拒絕執行正式交付的動作，例如 `prepare_work_items` 產生 Issue 草稿。
-- **「不需要 UI」**是 Rule 上的欄位，由 Agent 設定，merge 時由人審查。多個 Partition 時的寫法（例如把需求正向分配到 Partition）在第 2 階段 UI 模組開工前設計，在那之前照這一條〔時機已定：D334〕。
+- **「不需要 UI」**是 Rule 上的欄位，由 Agent 設定，merge 時由人審查。~~多個 Partition 時的寫法（例如把需求正向分配到 Partition）在第 2 階段 UI 模組開工前設計，在那之前照這一條〔時機已定：D334〕。~~ 2026-12-14 定下多個 Partition 時的寫法：由 Feature 宣告它在哪些 Partition 需要 UI，底下的 Rule 沿用，個別 Rule 可以改寫，包括「都不需要」；每個被分配到的 Partition 都要有 View 實現才算覆蓋。實作在第 2 階段，在那之前照這一條〔共識：D407〕。
   - D336 之後原本的 Clause 也是 Rule：介面 Feature 的 Rule（例如 CLI、檔案格式）在 D334 的設計完成之前標「不需要 UI」，這是寫進 skill 的撰寫指引（P1-29、W-03j），不是機械檢查的規則〔共識：D336〕。
 
 ## 4. 這不是瀑布〔共識：交接文件〕
