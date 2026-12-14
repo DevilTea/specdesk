@@ -1,13 +1,11 @@
-import { isUuidV7 } from '../../domain/uuid-v7'
-import { diagnostics as log } from '../../logging/diagnostics'
 import { revisionForBytes } from '../../persistence/file-native'
-import type { ChangeSetState, ChangeSetStore } from '../../platform/change-sets/store'
+import type { ChangeSetStore } from '../../platform/change-sets/store'
 import type { DerivedIndex, WorkspaceIndexConfig } from '../../platform/derived-index/index'
 import { buildDerivedIndex } from '../../platform/derived-index/index'
 import { gitTreeSnapshot, SnapshotReadError } from '../../platform/derived-index/snapshot'
 import { ChangeSetGitError, isCommitId, resolveCommit } from '../../platform/git/change-sets'
 import { FIXTURE_RESOURCE_KIND } from '../../platform/fixtures/fixture'
-import { gitTemporaryDirectory, withGitSession, type GitResult, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
+import type { GitSession, GitSessionOptions } from '../../platform/git/isolated-git'
 import {
 	buildHandoffContext,
 	handoffContentReader,
@@ -24,19 +22,16 @@ import {
 } from '../../platform/handoff/context'
 import { expandHandoffScope, HandoffScopeError, type HandoffExpansion } from '../../platform/handoff/expansion'
 import { compareHandoffPins, type HandoffPinned, type HandoffSource } from '../../platform/handoff/pinned'
-import type { HandoffThread } from '../../platform/handoff/readiness'
 import type { ImpactPolicy } from '../../platform/impact/semantic-diff'
 import { LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
-import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
-import { projectRefusal, ProjectStateError } from '../../platform/projects/state'
+import type { ProjectActor, ProjectService } from '../../platform/projects/service'
 import type { TokenService } from '../../platform/projects/tokens'
-import { normalizeBranchName, RepositoryError, type ProjectRepositoryStore } from '../../platform/repositories/store'
-import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
+import type { ProjectRepositoryStore } from '../../platform/repositories/store'
 import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import type { ProjectGitLock } from './git-lock'
-import { projectDataLayout } from './layout'
-import type { ReviewService, ReviewThreadView } from './reviews'
+import type { ReviewService } from './reviews'
+import { createSpecSourceReader, type SpecAt } from './spec-source'
 import type { WorkspaceSettingsService } from './workspace-settings'
 
 /**
@@ -57,7 +52,7 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  *   那個 commit 讀不到、算出來的不是呼叫端說的那一份時只標 `stale`，不列差別〔推得：D281、D78〕。
  */
 
-export type HandoffAt = Readonly<{ branch: string }> | Readonly<{ changeSetId: string }>
+export type HandoffAt = SpecAt
 
 export type HandoffQuery = Readonly<{
 	at: HandoffAt
@@ -134,60 +129,20 @@ type Loaded = Readonly<{
 	previous?: Readonly<{ commit: string; pinned: HandoffPinned; contextId: string }>
 }>
 
-/**
- * 留言串在交接裡要看的部分；錨定在主題或變更集上的不算。標記刪除的 Decision 內容是空的，不帶；有種類的例外（W-03h2）：說明被標記刪除時
- * 種類、綁定和效力不變（D298），照樣帶，`text` 是空的。所屬變更集的狀態由呼叫端補上。
- */
-function handoffThreadOf(thread: ReviewThreadView): HandoffThread | undefined {
-	const anchor = thread.anchor
-	if (!('node' in anchor) && !('resourceId' in anchor)) return undefined
-	const binding = thread.decision?.kind === undefined ? undefined : { kind: thread.decision.kind, binds: thread.decision.binds ?? [], ...(thread.decision.finding ? { finding: thread.decision.finding } : {}) }
-	const text = thread.decision && !thread.decision.deleted ? thread.decision.body : ''
-	const decision = thread.decision && (text !== '' || binding) ? { text, recordedAt: thread.decision.recordedAt, ...(binding ? { binding } : {}) } : undefined
-	return { id: thread.id, kind: thread.kind, anchor, state: thread.state, blocking: thread.blocking, changeSetId: thread.changeSetId, ...(decision ? { decision } : {}) }
-}
-
 export function createHandoffService(options: HandoffServiceOptions): HandoffService {
 	const config = options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX
 	const policy = options.impactPolicy ?? PRODUCT_IMPACT_POLICY
-	const notFound = () => new ProjectError('project.not_found', 'No such project, or you are not a member of it.')
 	const invalid = (message: string) => new HandoffRequestError('handoff.invalid_input', message)
 
-	/** 專案、成員身分和專案狀態（每次讀資料庫；token 重新計算，22 §1.2）。不是成員、token 失效時當成找不到專案。 */
-	async function begin(idOrSlug: string, actor: ProjectActor): Promise<string> {
-		const projects = await options.projects()
-		const project = await projects.findProject(idOrSlug)
-		if (!project) throw notFound()
-		if (actor.kind !== 'account') throw notFound()
-		if (actor.via) {
-			if (actor.via.projectId !== project.id || !options.tokens) throw notFound()
-			if (!(await (await options.tokens()).recheck(actor.via.tokenId, project.id)).ok) throw notFound()
-		}
-		else if (!await projects.membership(project.id, actor.accountId)) throw notFound()
-		const state = await projects.projectState(project.id)
-		if (!state || state.deleted) throw notFound()
-		const refusal = projectRefusal(state, 'content.read')
-		if (refusal) throw new ProjectStateError(refusal)
-		return project.id
-	}
-
-	function sourceOf(at: HandoffAt): HandoffSource {
-		const branch = (at as { branch?: unknown }).branch
-		const changeSetId = (at as { changeSetId?: unknown }).changeSetId
-		if ((branch === undefined) === (changeSetId === undefined) || (branch !== undefined && (typeof branch !== 'string' || branch === '')) || (changeSetId !== undefined && (typeof changeSetId !== 'string' || changeSetId === '')))
-			throw invalid('at names the source of the handoff (D84, no default): { branch } for a long-lived branch, or { changeSetId } for a preview of an open change set.')
-		return branch !== undefined ? { branch: branch as string } : { changeSetId: changeSetId as string }
-	}
-
-	function isPlainBranchName(branch: string): boolean {
-		try {
-			return normalizeBranchName(branch) === branch
-		}
-		catch (error) {
-			if (error instanceof RepositoryError) return false
-			throw error
-		}
-	}
+	// 來源、權限、專案狀態和留言串的判斷和 Workbench 的語意規格畫面共用（`spec-source.ts`）。
+	const sources = createSpecSourceReader({ ...options, workspaceIndex: config }, {
+		purpose: 'a handoff',
+		fail: (failure, message) => new HandoffRequestError(`handoff.${failure}`, message),
+		invalidAt: 'at names the source of the handoff (D84, no default): { branch } for a long-lived branch, or { changeSetId } for a preview of an open change set.',
+		changeSetNotOpen: changeSetId => `No open change set ${JSON.stringify(changeSetId)} in this project to preview a handoff from; read the long-lived branch it was merged into with at: { branch } instead (D84).`,
+		notLongLived: (branch, longLived) => `${branch} is not a long-lived branch (${longLived.join(', ')}; D83, D84); a handoff reads a long-lived branch, or previews an open change set with at: { changeSetId }.`,
+	})
+	const { begin, sourceOf } = sources
 
 	function previousCommitOf(value: string | undefined): string | undefined {
 		if (value === undefined) return undefined
@@ -195,63 +150,17 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		return value
 	}
 
-	async function gitOptions(): Promise<GitSessionOptions> {
-		return { ...options.git, temporaryDirectory: options.git?.temporaryDirectory ?? await gitTemporaryDirectory(options.dataDirectory) }
-	}
-
 	/**
-	 * 來源目前的內容。只拿 git 鎖的共用（重新 clone 時等待）：commit 不會變，變更集讀的是資料庫在這一刻記的 head。只讀交接會帶的檔案算
-	 * revision（{@link handoffFiles}），不讀整個 Workspace；同一個 tree 的索引是快取的。
+	 * 來源目前的內容（`spec-source.ts`）。只讀交接會帶的檔案算 revision（{@link handoffFiles}），不讀整個 Workspace；同一個 tree 的索引是快取的。
 	 */
-	async function load(projectId: string, source: HandoffSource, scope: string, previousCommit?: string): Promise<Loaded> {
-		const repository = await (await options.repositories()).repository(projectId)
-		if (!repository) throw notFound()
-		const clone = projectDataLayout(options.dataDirectory, projectId).clone
-		let commitOf: (session: GitSession) => Promise<string>
-		let what: string
-		// 合併變更集的 head 只有目標分支一個 parent，來源分支的 commit 要到 merge 時才成為 parent；它的內容卻已經在預覽裡。
-		let alsoContains: readonly string[] = []
-		if ('changeSetId' in source) {
-			const record = isUuidV7(source.changeSetId) ? await (await options.changeSets()).get(projectId, source.changeSetId) : undefined
-			if (!record || record.state !== 'open')
-				throw new HandoffRequestError('handoff.source_not_found', `No open change set ${JSON.stringify(source.changeSetId)} in this project to preview a handoff from; read the long-lived branch it was merged into with at: { branch } instead (D84).`)
-			commitOf = async () => record.headCommit
-			if (record.source) alsoContains = [record.source.commit]
-			what = `change set ${source.changeSetId}`
-		}
-		else {
-			const branch = source.branch
-			const longLived = await options.workspaceSettings().longLivedBranches(projectId)
-			// 分支要是一個分支名稱本身：`release/1~1` 符合 `release/*`，交給 git 卻會解析成另一個 commit。
-			if (!isPlainBranchName(branch) || !matchesAnyBranchPattern(longLived, branch))
-				throw new HandoffRequestError('handoff.source_not_found', `${branch} is not a long-lived branch (${longLived.join(', ')}; D83, D84); a handoff reads a long-lived branch, or previews an open change set with at: { changeSetId }.`)
-			commitOf = async (session) => {
-				const found = await resolveCommit(session, clone, `refs/remotes/origin/${branch}`)
-				if (found === undefined) throw new HandoffRequestError('handoff.source_not_found', `${branch} is not on the remote (as of the last fetch).`)
-				return found
-			}
-			what = branch
-		}
-		const git = await gitOptions()
-		try {
-			return await options.gitLock.shared(projectId, () => withGitSession({ kind: 'none' }, async (session) => {
-				const commit = await commitOf(session)
-				const snapshot = await gitTreeSnapshot(session, clone, { commit, workspacePath: repository.workspacePath })
-				const index = await buildDerivedIndex(snapshot, config)
-				const expansion = expandHandoffScope(index, scope)
-				const revisions = new Map<string, string>()
-				for (const [file, bytes] of await snapshot.read(handoffFiles(index, expansion))) revisions.set(file, revisionForBytes(bytes))
-				const previous = previousCommit === undefined ? undefined : await pinnedAt(session, clone, repository.workspacePath, source, scope, previousCommit)
-				return { source, commit, contains: [commit, ...alsoContains], index, expansion, revisionOf: (file: string) => revisions.get(file), ...(previous ? { previous } : {}) }
-			}, git))
-		}
-		catch (error) {
-			if (error instanceof SnapshotReadError || error instanceof ChangeSetGitError) {
-				log.warn(`specdesk: reading ${what} of project ${projectId} for a handoff failed: ${error.message}`)
-				throw new HandoffRequestError('handoff.source_unavailable', `${what} cannot be read right now; try again.`)
-			}
-			throw error
-		}
+	function load(projectId: string, source: HandoffSource, scope: string, previousCommit?: string): Promise<Loaded> {
+		return sources.read(projectId, source, async ({ session, clone, workspacePath, commit, contains, snapshot, index }) => {
+			const expansion = expandHandoffScope(index, scope)
+			const revisions = new Map<string, string>()
+			for (const [file, bytes] of await snapshot.read(handoffFiles(index, expansion))) revisions.set(file, revisionForBytes(bytes))
+			const previous = previousCommit === undefined ? undefined : await pinnedAt(session, clone, workspacePath, source, scope, previousCommit)
+			return { source, commit, contains, index, expansion, revisionOf: (file: string) => revisions.get(file), ...(previous ? { previous } : {}) }
+		})
 	}
 
 	/** 之前那個 commit 的 `pinned`（過期時列差別用）。commit 不在這個 clone、讀不到，或範圍在那裡不存在時是 undefined。 */
@@ -269,70 +178,6 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		}
 	}
 
-	/**
-	 * 錨定在交接內容上的留言串，連同所屬變更集現在的狀態（D391：已經 merge 的照長期分支上的算，被放棄的和別的還開著的不算）。查不到
-	 * 紀錄的變更集不帶狀態，交接不算它的留言串。已經 merge 的另外標出來源（`sourceCommits`，{@link Loaded.contains}）有沒有包含那次 merge 的 commit（D394）：
-	 * merge 進別條長期分支、來源還沒有那個 commit 的不算。紀錄上沒有 commit，或 commit 不在這個 clone 裡，當成沒有包含；git 答不出來
-	 * （不是「是」也不是「不是」）時不猜，照來源讀不到回報，免得阻擋性的留言串被漏掉。
-	 */
-	async function threadsOf(projectId: string, anchorIds: readonly string[], sourceCommits: readonly string[]): Promise<readonly HandoffThread[]> {
-		const threads = (await options.reviews().anchoredThreads(projectId, anchorIds)).flatMap((thread) => {
-			const found = handoffThreadOf(thread)
-			return found ? [found] : []
-		})
-		const owners = [...new Set(threads.flatMap(thread => thread.changeSetId !== null && isUuidV7(thread.changeSetId) ? [thread.changeSetId] : []))]
-		if (owners.length === 0) return threads
-		const changeSets = await options.changeSets()
-		const states = new Map<string, ChangeSetState>()
-		const merges = new Map<string, string>()
-		for (const id of owners) {
-			const record = await changeSets.get(projectId, id)
-			if (!record) continue
-			states.set(id, record.state)
-			if (record.state === 'merged' && record.mergedCommit !== null) merges.set(id, record.mergedCommit)
-		}
-		const contained = new Set<string>()
-		if (merges.size > 0) {
-			const clone = projectDataLayout(options.dataDirectory, projectId).clone
-			const git = await gitOptions()
-			const unavailable = (detail: string) => {
-				log.warn(`specdesk: checking which merged change sets are in ${sourceCommits.join(', ')} of project ${projectId} for a handoff failed: ${detail}`)
-				return new HandoffRequestError('handoff.source_unavailable', 'The source cannot be read right now; try again.')
-			}
-			try {
-				await options.gitLock.shared(projectId, () => withGitSession({ kind: 'none' }, async (session) => {
-					// git 只有乾淨地回答「沒有」（exit 1，沒有逾時）才算沒有；其他失敗不當成答案。
-					const saysNo = (result: Extract<GitResult, { ok: false }>) => result.exitCode === 1 && !result.timedOut
-					for (const [id, merged] of merges) {
-						if (!isCommitId(merged)) continue
-						const known = await session.run(['rev-parse', '--verify', '--quiet', '--end-of-options', `${merged}^{commit}`], { cwd: clone })
-						if (!known.ok) {
-							if (saysNo(known)) continue
-							throw unavailable(known.stderr.trim() || `git rev-parse exited with ${known.exitCode}`)
-						}
-						for (const commit of sourceCommits) {
-							const result = await session.run(['merge-base', '--is-ancestor', merged, commit], { cwd: clone })
-							if (result.ok) {
-								contained.add(id)
-								break
-							}
-							if (!saysNo(result)) throw unavailable(result.stderr.trim() || `git merge-base exited with ${result.exitCode}`)
-						}
-					}
-				}, git))
-			}
-			catch (error) {
-				if (!(error instanceof ChangeSetGitError)) throw error
-				throw unavailable(error.message)
-			}
-		}
-		return threads.map((thread) => {
-			const state = thread.changeSetId === null ? undefined : states.get(thread.changeSetId)
-			if (state === undefined) return thread
-			return state === 'merged' ? { ...thread, changeSetState: state, mergeInSource: contained.has(thread.changeSetId!) } : { ...thread, changeSetState: state }
-		})
-	}
-
 	function build(projectId: string, loaded: Loaded, scope: string): Promise<HandoffContext> {
 		return buildHandoffContext({
 			index: loaded.index,
@@ -342,7 +187,7 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 			gitCommit: loaded.commit,
 			revisionOf: loaded.revisionOf,
 			expansion: loaded.expansion,
-			threads: anchorIds => threadsOf(projectId, anchorIds, loaded.contains),
+			threads: anchorIds => sources.threadsOf(projectId, anchorIds, loaded.contains),
 		})
 	}
 

@@ -274,6 +274,38 @@ function coverageWith(index: DerivedIndex, policy: ImpactPolicy, gapsBlock: bool
 	return pending
 }
 
+/**
+ * 覆蓋（11 §6），帶著算數的 Decision：留言串裡有「接受為驗證依據」或 Lifecycle 整個節點的豁免時帶進去算（D278），沒有時用每份索引算一次的
+ * 結果。交接和 Workbench 的追溯矩陣（W-03i1）用同一份，所以矩陣上的依據和交接的 `readiness` 一致。
+ *
+ * - 覆蓋只用這兩種（Rule 或 Scenario 上的豁免和覆蓋無關，不帶）。指定 `finding` 的豁免只涵蓋那一個矛盾，不當成「涵蓋那個 digest 下全部
+ *   必要 assertion FAIL」的豁免〔判讀：保守〕；那一個矛盾在 `readiness` 照樣從 `blocking` 改列 `advisory`（`readiness.ts`）。
+ * - `lifecycles`：豁免只在這些 Lifecycle 上算（交接是整份帶進來的 Lifecycle，矩陣是全部的 Lifecycle）。
+ * - `skipAnchors`：錨定在這些節點上的留言串不算（交接裡持有依賴鏈上決策表的範圍外 Rule，D411：那條 Rule 的覆蓋不在這份交接裡）。
+ */
+export function coverageWithDecisions(input: Readonly<{
+	index: DerivedIndex
+	policy: ImpactPolicy
+	source: HandoffSource
+	threads: readonly HandoffThread[]
+	lifecycles: ReadonlySet<string>
+	skipAnchors?: ReadonlySet<string>
+	gapsBlock?: boolean
+}>): ReturnType<typeof computeCoverage> {
+	const coverageDecisions = new Map<string, CoverageDecision[]>()
+	for (const thread of [...input.threads].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
+		const binding = thread.decision?.binding
+		if (input.skipAnchors?.has(anchorId(thread.anchor))) continue
+		if (!binding || binding.finding || binding.binds.length !== 1 || binding.binds[0]!.row !== undefined || !countsInHandoff(thread, input.source)) continue
+		const bind = binding.binds[0]!
+		if (binding.kind === 'waive' && !input.lifecycles.has(bind.node)) continue
+		coverageDecisions.set(bind.node, [...(coverageDecisions.get(bind.node) ?? []), { id: thread.id, kind: binding.kind, digest: bind.digest }])
+	}
+	return coverageDecisions.size === 0
+		? (input.gapsBlock === true ? coverageOf.gapsBlock : coverageOf.gapsAdvise)(input.index)
+		: coverageWith(input.index, input.policy, input.gapsBlock === true, coverageDecisions)
+}
+
 /** 組出整份 Implementation Context（項目只有摘要；內容用 {@link handoffItemContent} 另外讀）。範圍不對時丟出 `HandoffScopeError`。 */
 export async function buildHandoffContext(input: HandoffInput): Promise<HandoffContext> {
 	const { index, source } = input
@@ -306,23 +338,7 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 	const tableHolders = new Set(expandedTableHolders(expansion))
 	const threads = await input.threads([...new Set([...handoffAnchorIds(pinned), ...tableHolders])].sort())
 
-	// 覆蓋（11 §6）：算進來的留言串有「接受為驗證依據」或 Lifecycle 整個節點的豁免時帶進去算（D278），沒有時用每份索引算一次的結果。
-	// 覆蓋只用這兩種（Rule 或 Scenario 上的豁免和覆蓋無關，不帶）。指定 `finding` 的豁免只涵蓋那一個矛盾，不當成「涵蓋那個 digest 下
-	// 全部必要 assertion FAIL」的豁免〔判讀：保守〕；那一個矛盾在 `readiness` 照樣從 `blocking` 改列 `advisory`（`readiness.ts`）。
-	const lifecycleAnchors = new Set(expansion.lifecycles.map(lifecycle => lifecycle.id))
-	const coverageDecisions = new Map<string, CoverageDecision[]>()
-	for (const thread of [...threads].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
-		const binding = thread.decision?.binding
-		// 持有依賴鏈上決策表的範圍外 Rule 上的 Decision 和覆蓋無關（那條 Rule 的覆蓋不在這份交接裡）。
-		if (tableHolders.has(anchorId(thread.anchor))) continue
-		if (!binding || binding.finding || binding.binds.length !== 1 || binding.binds[0]!.row !== undefined || !countsInHandoff(thread, source)) continue
-		const bind = binding.binds[0]!
-		if (binding.kind === 'waive' && !lifecycleAnchors.has(bind.node)) continue
-		coverageDecisions.set(bind.node, [...(coverageDecisions.get(bind.node) ?? []), { id: thread.id, kind: binding.kind, digest: bind.digest }])
-	}
-	const coverage = coverageDecisions.size === 0
-		? await (input.gapsBlock === true ? coverageOf.gapsBlock : coverageOf.gapsAdvise)(index)
-		: await coverageWith(index, input.policy, input.gapsBlock === true, coverageDecisions)
+	const coverage = await coverageWithDecisions({ index, policy: input.policy, source, threads, lifecycles: new Set(expansion.lifecycles.map(lifecycle => lifecycle.id)), skipAnchors: tableHolders, gapsBlock: input.gapsBlock === true })
 	const rows = new Map(coverage.rows.map(row => [row.nodeId, row]))
 
 	const titleOf = (kind: string, id: string): string => {
