@@ -66,11 +66,13 @@ function briefKeys(): { key: string; source: string }[] {
 describe('zh-TW glossary', () => {
 	it('keeps every domain noun of an en-US string in English', () => {
 		const offenders: string[] = []
-		for (const [key, english] of en) {
+		for (const [key, value] of en) {
+			// 「decision table」是決策表（D235、11 §8），不是 Review 的 Decision；和下面「決策表」不算翻譯 Decision 是同一個例外。
+			const english = value.replaceAll(/decision tables?/giu, '')
 			const chinese = zh.get(key) ?? ''
 			for (const noun of DOMAIN_NOUNS) {
 				if (new RegExp(`\\b${noun}s?\\b`).test(english) && !chinese.includes(noun))
-					offenders.push(`${key}: "${english}" → "${chinese}" lost ${noun}`)
+					offenders.push(`${key}: "${value}" → "${chinese}" lost ${noun}`)
 			}
 		}
 		expect(offenders).toEqual([])

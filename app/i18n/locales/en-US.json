@@ -879,7 +879,8 @@
       "tokens": "My tokens",
       "settings": "Project settings",
       "changeSets": "Change sets",
-      "branches": "Branches"
+      "branches": "Branches",
+      "spec": "Spec"
     },
     "banner": {
       "archivedTitle": "This project is archived",
@@ -1677,7 +1678,8 @@
       "type": "Type",
       "typeHelp": "The browser could not tell what kind of file this is. Choose the type of its content.",
       "typeDetected": "Type:"
-    }
+    },
+    "specPreview": "Preview spec"
   },
   "branches": {
     "title": "Branches",
@@ -1777,5 +1779,208 @@
       "skippedNeedsWrite": "You have no write permission, so if it is a change set, restoring it is refused."
     },
     "unknownKind": "Not read yet, so whether it is a change set or a merge change set is not known."
+  },
+  "spec": {
+    "title": "Semantic spec",
+    "subtitle": "The spec content of this project: the outline, each node with its relations, and the verification basis behind every rule. Read-only here; agents write the spec over MCP.",
+    "deleted": "Deleted",
+    "missing": "Missing",
+    "kind": {
+      "story": "User story",
+      "feature": "Feature",
+      "rule": "Rule",
+      "scenario": "Scenario",
+      "noun": "Noun",
+      "lifecycle": "Lifecycle",
+      "missing": "Missing node"
+    },
+    "source": {
+      "branch": "Branch",
+      "branchHelp": "Shows this long-lived branch as of the last update from the remote.",
+      "preview": "Change set preview",
+      "previewHelp": "Shows the current content of this change set, which is not merged into its target branch yet.",
+      "backToChangeSet": "Back to the change set",
+      "toBranch": "Switch to a long-lived branch",
+      "commit": "Content commit",
+      "loadError": "Could not load branches.",
+      "none": "This project has no long-lived branch to read yet."
+    },
+    "views": {
+      "label": "Outline or matrix",
+      "outline": "Outline",
+      "matrix": "Traceability matrix"
+    },
+    "outline": {
+      "title": "Outline",
+      "loadError": "Could not load the outline.",
+      "empty": "There is no spec content here yet.",
+      "expand": "Expand \"{name}\"",
+      "collapse": "Collapse \"{name}\"",
+      "expandAll": "Expand all",
+      "collapseAll": "Collapse all",
+      "stories": "User stories and their features",
+      "features": "Features",
+      "featuresWithoutStory": "Features without a user story",
+      "looseScenarios": "Scenarios not attached to the outline",
+      "nouns": "Nouns",
+      "lifecycles": "Lifecycles",
+      "noRules": "This feature has no rules yet.",
+      "noFeatures": "The features this user story points to are not in the outline.",
+      "truncated": "The spec is too large: the outline lists only the first node. | The spec is too large: the outline lists only the first {n} nodes.",
+      "skipped": "{n} file could not be read and is not in the outline. | {n} files could not be read and are not in the outline."
+    },
+    "node": {
+      "title": "Node content",
+      "hint": "Pick a node from the outline to see its content and relations here.",
+      "loadError": "Could not load this node.",
+      "untitled": "(untitled)",
+      "identity": "Identifier",
+      "parentDeleted": "Its feature is deleted",
+      "diagnostics": "This node has problems in its content",
+      "demonstratedBy": "Scenarios that demonstrate it",
+      "story": {
+        "actor": "Actor",
+        "goal": "Goal",
+        "value": "Value",
+        "motivates": "Features it motivates"
+      },
+      "feature": {
+        "rules": "Rules"
+      },
+      "noun": {
+        "key": "Name"
+      },
+      "rule": {
+        "parent": "Feature",
+        "anchors": "Anchors",
+        "anchorAt": {
+          "event": "event",
+          "state": "state"
+        },
+        "anchorPredicate": "Linked Predicate"
+      },
+      "scenario": {
+        "given": "Given",
+        "when": "When",
+        "then": "Then",
+        "demonstrates": "Rules and features it demonstrates"
+      }
+    },
+    "anchorKind": {
+      "permission": "Permission",
+      "invariant": "Invariant",
+      "condition": "Condition",
+      "data": "Data"
+    },
+    "table": {
+      "title": "Decision table",
+      "hitPolicyLabel": "Hit policy:",
+      "hitPolicy": {
+        "unique": "each input hits exactly one row",
+        "first": "the first matching row in order",
+        "deny_overrides": "deny overrides"
+      },
+      "row": "Row",
+      "when": "When",
+      "then": "Then",
+      "any": "any value",
+      "blank": "not set",
+      "or": "or",
+      "lifecycleColumn": "{lifecycle}: {member}",
+      "unreadable": "This decision table is malformed and cannot be laid out as a table."
+    },
+    "matrix": {
+      "title": "Traceability matrix",
+      "subtitle": "One row per rule. A row without any verification basis is a coverage gap, computed the same way as the requirement coverage at handoff. The kind of basis and its level are shown separately.",
+      "loadError": "Could not load the traceability matrix.",
+      "empty": "There are no rules here.",
+      "filter": {
+        "label": "Filter by feature",
+        "all": "All features"
+      },
+      "summary": "{counted} rules, {covered} with a basis, {gaps} gaps.",
+      "workspace": "Whole Workspace: {counted} rules, {covered} with a basis, {gaps} gaps.",
+      "columns": {
+        "rule": "Rule",
+        "evidence": "Basis (kind and level)",
+        "scenario": "Scenario",
+        "lifecycle": "Lifecycle"
+      },
+      "gap": "Gap: no basis",
+      "level": "Level: {level}",
+      "emptyCell": "None",
+      "details": "What was checked",
+      "assumption": "Assumption:",
+      "boundaries": "Boundaries: {thresholds} switch points covered, {ends} domain ends covered",
+      "more": "Load more",
+      "shown": "Showing {shown} of {total} rows."
+    },
+    "evidence": {
+      "scenario": "Scenario demonstration",
+      "decision_table": "Decision table",
+      "invariant_anchor": "Derived-path basis",
+      "accepted": "Other basis accepted in Review"
+    },
+    "level": {
+      "structure": "structurally correct",
+      "examples": "examples evaluate consistently",
+      "sampled": "sampling passed",
+      "proved": "proved"
+    },
+    "mark": {
+      "event_path_replay": "The event path replayed on the Lifecycle",
+      "anchored_event_on_derived_path": "The anchored event appears on a derived path",
+      "decision_table_checker": "The decision table checker found no gaps and no contradictions",
+      "examples_consistent": "Every row of the examples table evaluates to its expected result"
+    },
+    "anchorStatus": {
+      "derived_path_evidence": "Derived-path basis",
+      "examples_consistent": "The Predicate holds on every example row",
+      "sampled_under_assume": "Sampling under the assumption passed",
+      "assume_counterexample": "A counterexample was found under the assumption",
+      "predicate_violated": "The Predicate fails on the examples table",
+      "predicate_contradiction": "The Predicate has a known contradiction",
+      "examples_unfinished": "The examples table is not fully evaluated",
+      "examples_empty": "No example row could be evaluated",
+      "predicate_unresolved": "The linked Predicate was not found",
+      "predicate_deleted": "The linked Predicate is deleted",
+      "event_reachable": "Event reachable (not a basis)",
+      "not_on_derived_path": "Not on a derived path",
+      "check_incomplete": "The Lifecycle check did not finish",
+      "necessary_assertion_failed": "A necessary assertion of the Lifecycle fails",
+      "lifecycle_deleted": "The Lifecycle is deleted",
+      "lifecycle_missing": "The Lifecycle was not found",
+      "lifecycle_invalid": "The Lifecycle content is invalid",
+      "listed": "Listed only, no derived-path mark"
+    },
+    "relations": {
+      "title": "Local relation graph",
+      "subtitle": "References and relations one or two hops out from this node.",
+      "loadError": "Could not load the relations.",
+      "empty": "This node has no relations with other nodes.",
+      "list": "Related nodes",
+      "depth": {
+        "label": "Hops",
+        "1": "One hop",
+        "2": "Two hops"
+      },
+      "distance": {
+        "1": "direct",
+        "2": "one node away"
+      },
+      "truncated": "Too many related nodes: only the nearest {n} are shown.",
+      "to": "to",
+      "unnamed": "(untitled)",
+      "names": {
+        "motivates": "motivates",
+        "demonstrates": "demonstrates",
+        "constrains": "constrains",
+        "derivedFrom": "derived from",
+        "parent": "belongs to feature",
+        "anchors_lifecycle": "anchor",
+        "eventPath_lifecycle": "event path",
+        "other": "reference"
+      }
+    }
   }
 }
