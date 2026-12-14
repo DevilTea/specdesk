@@ -53,6 +53,8 @@ const BEND_TRIES = 14
 const VERTICAL_ENOUGH = 0.9
 /** 事件名稱寫在線上的哪裡（0 是起點、1 是終點），照順序試。 */
 const LABEL_SPOTS = [0.5, 0.38, 0.62, 0.28, 0.72]
+/** 量一條線佔多大範圍時，線上取幾段。 */
+const EXTENT_STEPS = 32
 
 type Point = Readonly<{ x: number; y: number }>
 const round = (value: number): number => Math.round(value * 10) / 10
@@ -125,7 +127,7 @@ export function stateDiagramLayout(states: readonly DiagramState[], transitions:
 		grouped.set(key, group)
 	}
 	// 先算每條線的幾何（還沒有平移），再看線和事件名稱會不會超出狀態排出來的範圍。
-	type RawEdge = { source: string; target: string; labels: string[]; self: boolean; points: Point[]; label: Point; anchor: DiagramEdge['labelAnchor'] }
+	type RawEdge = { source: string; target: string; labels: string[]; self: boolean; points: Point[]; /** 量這條線佔多大範圍用的點。 */ extent: Point[]; label: Point; anchor: DiagramEdge['labelAnchor'] }
 	/** 這個點有沒有落在某個狀態上（`except` 的狀態不算），狀態四周多算 `pad`。 */
 	const onNode = (point: Point, pad: number, except: readonly string[] = []): boolean => {
 		for (const [id, at] of center) {
@@ -149,7 +151,9 @@ export function stateDiagramLayout(states: readonly DiagramState[], transitions:
 			const top = from.y - STATE_NODE_HEIGHT / 2
 			const label = { x: from.x, y: top - 30 }
 			placed.push(boxOf(label, 'middle', group.labels))
-			return { ...group, self: true, points: [{ x: from.x - 16, y: top }, { x: from.x - 38, y: top - 34 }, { x: from.x + 38, y: top - 34 }, { x: from.x + 16, y: top }], label, anchor: 'middle' }
+			const points = [{ x: from.x - 16, y: top }, { x: from.x - 38, y: top - 34 }, { x: from.x + 38, y: top - 34 }, { x: from.x + 16, y: top }]
+			// 圈很小，拿控制點來量就好（曲線不會超出控制點圍起來的範圍）。
+			return { ...group, self: true, points, extent: points, label, anchor: 'middle' }
 		}
 		const dx = to.x - from.x
 		const dy = to.y - from.y
@@ -158,7 +162,7 @@ export function stateDiagramLayout(states: readonly DiagramState[], transitions:
 		const normal = { x: dy / length, y: -dx / length }
 		const skipped = Math.max(Math.abs(rank.get(group.target)! - rank.get(group.source)!) - 1, 0) + (rank.get(group.target) === rank.get(group.source) ? Math.max(Math.abs(row.get(group.target)! - row.get(group.source)!) - 1, 0) : 0)
 		const anchor: DiagramEdge['labelAnchor'] = normal.x >= VERTICAL_ENOUGH ? 'start' : normal.x <= -VERTICAL_ENOUGH ? 'end' : 'middle'
-		const route = (bend: number): Readonly<{ points: Point[]; label: Point; clear: boolean; apart: boolean }> => {
+		const route = (bend: number): Readonly<{ points: Point[]; extent: Point[]; label: Point; clear: boolean; apart: boolean }> => {
 			const control = { x: (from.x + to.x) / 2 + normal.x * bend, y: (from.y + to.y) / 2 + normal.y * bend }
 			const a = leave(from, control)
 			const b = leave(to, control)
@@ -179,7 +183,7 @@ export function stateDiagramLayout(states: readonly DiagramState[], transitions:
 				break
 			}
 			const middle = on(0.5)
-			return { points: [a, control, b], label: apart ?? free ?? { x: middle.x + normal.x * 10, y: middle.y + normal.y * 10 }, clear: clear && free !== undefined, apart: apart !== undefined }
+			return { points: [a, control, b], extent: Array.from({ length: EXTENT_STEPS + 1 }, (_, step) => on(step / EXTENT_STEPS)), label: apart ?? free ?? { x: middle.x + normal.x * 10, y: middle.y + normal.y * 10 }, clear: clear && free !== undefined, apart: apart !== undefined }
 		}
 		// 先照原本的彎法；壓到別的狀態、或事件名稱和前面放好的疊在一起，就多彎一點再試。都繞不開時：用第一個沒有壓到狀態的，再不行照原本的。
 		const base = BEND + BEND_PER_SKIP * skipped
@@ -193,18 +197,18 @@ export function stateDiagramLayout(states: readonly DiagramState[], transitions:
 		}
 		if (!(chosen.clear && chosen.apart)) chosen = fallback ?? first
 		placed.push(boxOf(chosen.label, anchor, group.labels))
-		return { ...group, self: false, points: chosen.points, label: chosen.label, anchor }
+		return { ...group, self: false, points: chosen.points, extent: chosen.extent, label: chosen.label, anchor }
 	})
 
-	// 圖的大小：先照狀態排出來的範圍，線或事件名稱超出去就往那一邊長大（往左、往上長的時候整張圖跟著平移）。曲線不會超出它的控制點
-	// 圍起來的範圍，所以拿控制點來量是保守的。
+	// 圖的大小：先照狀態排出來的範圍，線或事件名稱超出去就往那一邊長大（往左、往上長的時候整張圖跟著平移）。線佔的範圍照線上取的點
+	// 來量，不拿控制點量：彎得多的線，控制點離線很遠，照它量圖會多出一大片空白。取點之間差的那一點點由 `EDGE_PAD` 蓋住。
 	let left = 0
 	let top = 0
 	let right = MARGIN_LEFT + columns.length * (STATE_NODE_WIDTH + GAP_X) - GAP_X + MARGIN_RIGHT
 	let bottom = MARGIN_TOP + tallest * (STATE_NODE_HEIGHT + GAP_Y) - GAP_Y + MARGIN_BOTTOM
 	for (const edge of raw) {
 		const box = boxOf(edge.label, edge.anchor, edge.labels)
-		for (const point of edge.points) {
+		for (const point of edge.extent) {
 			left = Math.min(left, point.x - EDGE_PAD)
 			right = Math.max(right, point.x + EDGE_PAD)
 			top = Math.min(top, point.y - EDGE_PAD)
