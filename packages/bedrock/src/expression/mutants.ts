@@ -36,10 +36,17 @@ export type ExpressionMutantChange
 /** 一個 mutant：`path` 是被改的字面值或比較的位置，`definition` 是改過的定義。 */
 export type ExpressionMutant = ExpressionMutantChange & { path: SourcePath, definition: ExpressionDefinition }
 
-/** `limit` 是最多產生幾個，預設 200。 */
+/**
+ * `limit` 是最多產生幾個，預設 200。`within` 給了的話只改列出的公式和 Predicate 裡的位置（沒列的那一種一個都不改），`limit`
+ * 只算它們的；沒給是全部。
+ */
 export interface ExpressionMutantOptions {
 	limit?: number
+	within?: { formulas?: readonly string[], predicates?: readonly string[] }
 }
+
+/** 哪些公式和 Predicate 可以改（`within`）；undefined 是全部。 */
+type Within = Readonly<Record<Site['kind'], ReadonlySet<string>>> | undefined
 
 export type ExpressionMutants
 	= | { success: true, mutants: readonly ExpressionMutant[], truncated: boolean }
@@ -120,7 +127,7 @@ function isNumeric(node: ExpressionNode): node is { literal: NumericLiteral } {
  * 分不出來（整數和 `1.5` 比，`1.4` 和 `1.6` 都和原本的等價）。其他位置用字面值的值自己的小數位數（`2.0` 是 0 位）。
  * 大小比較有一邊直接是字面值時不另外互換比較子：在格點上 `gte v` 就是 `gt v−格點`，和改字面值重複。
  */
-function* sitesOf(compiled: CompiledExpression): Generator<Site> {
+function* sitesOf(compiled: CompiledExpression, within: Within): Generator<Site> {
 	const { definition } = compiled
 
 	function* node(kind: Site['kind'], owner: string, value: ExpressionNode, path: SourcePath, frames: readonly Frame[], fields: Fields | undefined, scale?: number): Generator<Site> {
@@ -175,10 +182,14 @@ function* sitesOf(compiled: CompiledExpression): Generator<Site> {
 		}
 	}
 
-	for (const [name, formula] of Object.entries(definition.formulas ?? {}))
-		yield* node('formulas', name, formula.expression as ExpressionNode, ['formulas', name, 'expression'], [], undefined)
-	for (const [name, item] of Object.entries(definition.predicates ?? {}))
-		yield* predicate('predicates', name, item.predicate as ExpressionPredicate, ['predicates', name, 'predicate'], [], undefined)
+	for (const [name, formula] of Object.entries(definition.formulas ?? {})) {
+		if (!within || within.formulas.has(name))
+			yield* node('formulas', name, formula.expression as ExpressionNode, ['formulas', name, 'expression'], [], undefined)
+	}
+	for (const [name, item] of Object.entries(definition.predicates ?? {})) {
+		if (!within || within.predicates.has(name))
+			yield* predicate('predicates', name, item.predicate as ExpressionPredicate, ['predicates', name, 'predicate'], [], undefined)
+	}
 }
 
 /** 把一個值裡 `path` 指到的地方換掉，沿路複製，其餘共用。 */
@@ -208,8 +219,8 @@ interface Candidate {
 }
 
 /** 一處的每一種改法；改了之後通不過定義檢查的（例如超過位數的上限）不產生。 */
-function* candidatesOf(compiled: CompiledExpression): Generator<Candidate> {
-	for (const site of sitesOf(compiled)) {
+function* candidatesOf(compiled: CompiledExpression, within: Within): Generator<Candidate> {
+	for (const site of sitesOf(compiled, within)) {
 		const changes: (ExpressionMutantChange & { replacement: ExpressionNode | ExpressionPredicate })[] = []
 		if (site.literal) {
 			for (const [change, delta] of [['decrease', -1n], ['increase', 1n]] as const) {
@@ -232,9 +243,9 @@ function* candidatesOf(compiled: CompiledExpression): Generator<Candidate> {
 }
 
 /** 最多 `limit` 個 mutant；只產生到知道還有沒有更多為止。 */
-function limited(compiled: CompiledExpression, limit: number): { candidates: Candidate[], truncated: boolean } {
+function limited(compiled: CompiledExpression, limit: number, within: Within): { candidates: Candidate[], truncated: boolean } {
 	const found: Candidate[] = []
-	for (const candidate of candidatesOf(compiled)) {
+	for (const candidate of candidatesOf(compiled, within)) {
 		if (found.length === limit)
 			return { candidates: found, truncated: true }
 		found.push(candidate)
@@ -249,6 +260,30 @@ function readLimit(options: ExpressionMutantOptions): number {
 	return limit
 }
 
+/** 檢查 `within` 的寫法：`{ formulas?, predicates? }`，各是定義裡有的名稱。 */
+function readWithin(options: ExpressionMutantOptions, definition: CompiledExpression['definition']): { within: Within } | ExpressionDiagnostic {
+	const bad = (path: SourcePath, message: string): ExpressionDiagnostic => diagnostic('QUERY_INVALID', ['within', ...path], message)
+	const within: unknown = options.within
+	if (within === undefined)
+		return { within: undefined }
+	if (!isObject(within) || Object.keys(within)
+		.some(key => key !== 'formulas' && key !== 'predicates')) {
+		return bad([], 'Expected an object with formulas and predicates')
+	}
+	const sets = { formulas: new Set<string>(), predicates: new Set<string>() }
+	for (const kind of ['formulas', 'predicates'] as const) {
+		const names = within[kind] ?? []
+		if (!Array.isArray(names))
+			return bad([kind], 'Expected an array of names')
+		for (const [index, name] of names.entries()) {
+			if (typeof name !== 'string' || !Object.hasOwn(definition[kind] ?? {}, name))
+				return bad([kind, index], `Unknown ${kind === 'formulas' ? 'formula' : 'predicate'} ${JSON.stringify(name)}`)
+			sets[kind].add(name)
+		}
+	}
+	return { within: sets }
+}
+
 const notValidated = { success: false as const, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Mutants require a validated definition')] }
 
 /**
@@ -260,7 +295,10 @@ export function generateExpressionMutants(handle: ValidatedExpressionDefinition,
 	const compiled = getCompiled(handle)
 	if (!compiled)
 		return notValidated
-	const { candidates, truncated } = limited(compiled, limit)
+	const read = readWithin(options, compiled.definition)
+	if ('code' in read)
+		return { success: false, diagnostics: [read] }
+	const { candidates, truncated } = limited(compiled, limit, read.within)
 	return { success: true, mutants: candidates.map(candidate => candidate.mutant), truncated }
 }
 
@@ -418,7 +456,7 @@ function goalsOf(compiled: CompiledExpression, candidate: Candidate): { same: Go
  * 向量和設定，結果一定相同。
  */
 export function assessExpressionMutants(handle: ValidatedExpressionDefinition, vectors: readonly ExpressionMutantVector[], options: ExpressionMutantOptions & ExpressionSamplingOptions & { limits?: Partial<ExpressionProofLimits> } = {}): ExpressionMutantAssessment {
-	const { limit: _, limits: proofLimits, ...sampling } = options
+	const { limit: _, within: _within, limits: proofLimits, ...sampling } = options
 	const limit = readLimit(options)
 	const limits = readProofLimits(proofLimits)
 	const compiled = getCompiled(handle)
@@ -430,8 +468,11 @@ export function assessExpressionMutants(handle: ValidatedExpressionDefinition, v
 	// 在原本的定義上就不一致的向量，什麼 mutant 都不算它抓到的。
 	const usable = checked.map((vector, index) => [index, vector] as const)
 		.filter(([, vector]) => consistent(handle, vector))
+	const read = readWithin(options, compiled.definition)
+	if ('code' in read)
+		return { success: false, diagnostics: [read] }
 	const analysis = rangesOf(compiled, 'refined')
-	const { candidates, truncated } = limited(compiled, limit)
+	const { candidates, truncated } = limited(compiled, limit, read.within)
 	const results = candidates.map((candidate) => {
 		const { definition: _definition, ...mutant } = candidate.mutant
 		return { ...verdictOf(handle, compiled, candidate, usable, analysis, sampling, limits), mutant }

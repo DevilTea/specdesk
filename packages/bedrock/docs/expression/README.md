@@ -245,14 +245,16 @@ handle 不合法時是 `{ success: false, diagnostics }`（`DEFINITION_NOT_VALID
 
 Mutant 是把定義改一處的版本，用來問「手上的測試向量分不分得出這個改動」（D345 第 4 點）。分不出來的 mutant 存活，表示門檻或常數附近少了向量。
 
-`generateExpressionMutants(handle, { limit? })` 產生 mutant，回傳 `{ success: true, mutants, truncated }`。每個 mutant（`ExpressionMutant`）有 `path`（改的位置）、`change`、`before`、`after` 和 `definition`（改過的整份定義，可以直接交給 `defineExpression`）。一次只改一處：
+`generateExpressionMutants(handle, { limit?, within? })` 產生 mutant，回傳 `{ success: true, mutants, truncated }`。每個 mutant（`ExpressionMutant`）有 `path`（改的位置）、`change`、`before`、`after` 和 `definition`（改過的整份定義，可以直接交給 `defineExpression`）。一次只改一處：
 
 - 數值字面值減一個格點（`decrease`）或加一個格點（`increase`）；`before` 和 `after` 是字面值。字面值直接是比較的一邊時，格點取另一邊的小數位數：另一邊的值只落在那個格點上，移得比它細分不出來（整數和 `1.5` 比，移成 `1.4`、`1.6` 都和原本的等價，所以移成 `0.5`、`2.5`）；`in` 的選項照被測的那一邊。這裡的小數位數是型別上的：另一邊是 `x × 10` 這種實際上只落在更粗的格點上的算式時，移一格可能還是等價。其他位置（算式裡的常數）用字面值的值自己的小數位數（`2.0` 是 0 位）。整數字面值移到小數格點上時型別改成 decimal；幣別和單位不變。
 - 大小比較互換比較子（`toggle`）：`gte` 和 `gt` 互換、`lte` 和 `lt` 互換；`before` 和 `after` 是比較子。只在比較的兩邊都不直接是數值字面值時產生：有字面值時，在格點上 `gte v` 就是 `gt v − 格點`，和改字面值是同一個 mutant。`eq`、`neq` 不換。
 
 順序是公式在前、Predicate 在後，各照定義裡的順序；同一個運算式裡由外到內、由左到右。性質不改，改過的定義裡性質照舊。改了之後通不過 `defineExpression` 的不產生；除數改成 0 通得過，照樣產生，它在每一組輸入上都是求值失敗。最多產生 `limit` 個（預設 `DEFAULT_EXPRESSION_MUTANT_LIMIT`，200，數值是暫定的），還有更多時 `truncated` 是 true。
 
-`assessExpressionMutants(handle, vectors, { limit?, limits?, seed?, samples?, shrinkSteps?, thresholds? })` 判斷每個 mutant 的下場。`vectors` 是測試向量，每個是 `{ inputs, formulas?, predicates? }`：一組輸入，加上預期的公式值（十進位字串、enum 值或 boolean）和 Predicate 值（boolean）。向量在一份定義上「一致」是指寫到的每個公式和 Predicate 都求得出值，而且和預期相同；數值依數學上的值比較（`'500.0'` 等於 `500`）。在原本的定義上就不一致的向量不用。向量從哪裡來是呼叫端的事。
+`within` 是 `{ formulas?, predicates? }`，各是名稱的陣列：給了的話只改列出的公式和 Predicate 裡的位置（沒列的那一種一個都不改），`limit` 只算它們的。一份定義裡只有一部分是要量的對象、其餘是它依賴的東西時用它；判斷時向量照樣看整份定義，所以依賴它的公式的預期值也抓得到它的 mutant。
+
+`assessExpressionMutants(handle, vectors, { limit?, within?, limits?, seed?, samples?, shrinkSteps?, thresholds? })` 判斷每個 mutant 的下場。`vectors` 是測試向量，每個是 `{ inputs, formulas?, predicates? }`：一組輸入，加上預期的公式值（十進位字串、enum 值或 boolean）和 Predicate 值（boolean）。向量在一份定義上「一致」是指寫到的每個公式和 Predicate 都求得出值，而且和預期相同；數值依數學上的值比較（`'500.0'` 等於 `500`）。在原本的定義上就不一致的向量不用。向量從哪裡來是呼叫端的事。
 
 結果是 `{ success: true, status, truncated, results }`，`results` 照產生的順序，每一項是 `mutant`（`path`、`change`、`before`、`after`）加上：
 
@@ -263,7 +265,7 @@ Mutant 是把定義改一處的版本，用來問「手上的測試向量分不�
 
 判斷的順序是向量、區間分析、抽樣、證明。抽樣只給被改的那個公式（或 Predicate）用到的名詞，設定和抽樣檢查相同；`limits` 是證明的上限。有任何一個 `unknown` 時 `status` 是 `incomplete`，否則是 `complete`。同一個 handle、向量和設定，結果一定相同。
 
-handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFINITION_NOT_VALIDATED`）；向量的寫法不對，或指到不存在的公式、Predicate 時是 `QUERY_INVALID`，`path` 從 `vectors` 開始。`limit` 不是非負整數時丟出 `RangeError`。
+handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFINITION_NOT_VALIDATED`）；向量的寫法不對，或指到不存在的公式、Predicate 時是 `QUERY_INVALID`，`path` 從 `vectors` 開始；`within` 的寫法不對，或列了不存在的名稱時也是 `QUERY_INVALID`，`path` 從 `within` 開始。`limit` 不是非負整數時丟出 `RangeError`。
 
 ## 格式版本
 

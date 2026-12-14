@@ -211,6 +211,58 @@ describe('generating mutants', () => {
 			.toMatchObject({ truncated: true, results: [{}, {}, {}] })
 	})
 
+	it('changes only the formulas and predicates named in within, and counts the limit on those', () => {
+		expect(mutantsOf(shop, { within: { formulas: ['total', 'fee'], predicates: ['outnumbered'] } }).mutants.map(shown))
+			.toEqual([
+				'formulas/fee/expression/condition/args/1 decrease 500 -> 499',
+				'formulas/fee/expression/condition/args/1 increase 500 -> 501',
+				'formulas/fee/expression/then decrease 0 -> -1',
+				'formulas/fee/expression/then increase 0 -> 1',
+				'formulas/fee/expression/else decrease 60 -> 59',
+				'formulas/fee/expression/else increase 60 -> 61',
+				'predicates/outnumbered/predicate toggle gt -> gte',
+			])
+		// 沒列的那一種一個都不改；`limit` 只算列出的。
+		expect(mutantsOf(shop, { within: { predicates: ['pricey'] }, limit: 2 }))
+			.toMatchObject({ mutants: [{ path: ['predicates', 'pricey', 'predicate', 'args', 1], change: 'decrease' }, { change: 'increase' }], truncated: false })
+		expect(mutantsOf(shop, { within: { predicates: ['pricey'] }, limit: 1 }))
+			.toMatchObject({ mutants: [{ change: 'decrease' }], truncated: true })
+		expect(mutantsOf(shop, { within: {} }))
+			.toEqual({ success: true, mutants: [], truncated: false })
+		// 判斷用同一個範圍：向量照樣看整份定義，`total` 的預期抓得到 `fee` 的 mutant。
+		const assessed = assess(shop, [{ inputs: { amount: '499' }, formulas: { total: '559' } }, { inputs: { amount: '500' }, formulas: { total: '500' } }], { within: { formulas: ['fee'] } })
+		expect(assessed.results.map(item => item.mutant.path.slice(0, 2)
+			.join('/')))
+			.toEqual(Array.from({ length: 6 })
+				.fill('formulas/fee'))
+		expect(assessed.results.map(item => item.verdict))
+			.toEqual(Array.from({ length: 6 })
+				.fill('killed'))
+	})
+
+	it('rejects a within that is not lists of names of the definition', () => {
+		const cases: [unknown, (string | number)[], string][] = [
+			[[], [], 'Expected an object with formulas and predicates'],
+			[{ nouns: ['amount'] }, [], 'Expected an object with formulas and predicates'],
+			[{ formulas: 'fee' }, ['formulas'], 'Expected an array of names'],
+			[{ predicates: { cheap: true } }, ['predicates'], 'Expected an array of names'],
+			[{ formulas: ['fee', 'cheap'] }, ['formulas', 1], 'Unknown formula "cheap"'],
+			[{ predicates: ['fee'] }, ['predicates', 0], 'Unknown predicate "fee"'],
+			[{ formulas: [3] }, ['formulas', 0], 'Unknown formula 3'],
+			[{ formulas: ['toString'] }, ['formulas', 0], 'Unknown formula "toString"'],
+		]
+		for (const [within, path, message] of cases) {
+			const rejected = { success: false, diagnostics: [{ code: 'QUERY_INVALID', severity: 'error', path: ['within', ...path], message }] }
+			expect(generateExpressionMutants(valid(shop), { within: within as never }))
+				.toEqual(rejected)
+			expect(assessExpressionMutants(valid(shop), [], { within: within as never }))
+				.toEqual(rejected)
+		}
+		// 定義沒有那一種時也是不認得的名稱。
+		expect(generateExpressionMutants(valid({ nouns: shop.nouns, formulas: { fee: shop.formulas!.fee! } }), { within: { predicates: ['cheap'] } }))
+			.toMatchObject({ success: false, diagnostics: [{ code: 'QUERY_INVALID', path: ['within', 'predicates', 0] }] })
+	})
+
 	it('rejects an invalid limit and a definition that was not validated', () => {
 		for (const limit of [-1, 1.5, '3', Number.NaN]) {
 			expect(() => generateExpressionMutants(valid(shop), { limit: limit as number }))
