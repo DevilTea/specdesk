@@ -34,8 +34,8 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  * - **依賴鏈上範圍外的決策表**（18 §2.1〔共識：D411〕；{@link expandedTableHolders}）：只因依賴展開才帶進來、由範圍外的 Rule 持有的決策表，
  *   表上的已知矛盾（位置在那條 Rule 的 `decisionTable` 底下）照範圍內的表列進 `blocking`，有效的豁免涵蓋時改列 `advisory`。只算這張表上的
  *   已知矛盾：表的未完成、檢查沒有完成，和那條 Rule 其他內容（公式、性質、錨點）上的診斷照舊不列〔推得：D411〕。豁免記在錨定那條 Rule 的
- *   留言串上（11 §7.4），所以那條 Rule 上的留言串只算記錄了這張表的豁免的：`waive`，沒有寫 `finding`，或 `finding` 在 `decisionTable`
- *   底下；它們也列進 `decisions[]`。那條 Rule 上開著的留言串、其他的 Decision 不算（它的其他內容不在這份交接裡）〔推得：D126、D411〕。
+ *   留言串上（11 §7.4），所以那條 Rule 上的留言串只算記錄了這張表的豁免的：`waive`，`finding` 在 `decisionTable` 底下；沒有寫
+ *   `finding` 的（涵蓋只牽涉那條 Rule 自己的全部已知矛盾，可能和表無關）現在涵蓋表上的已知矛盾才算。它們也列進 `decisions[]`。那條 Rule 上開著的留言串、其他的 Decision 不算（它的其他內容不在這份交接裡）〔推得：D126、D411〕。
  * - **留言串**（27 §3，D126；D387、D391、D394）：錨定在 `pinned.resources` 的資源上（例子列的錨點算它的 Scenario）。算進來的有三種
  *   （{@link countsInHandoff}）：在長期分支的內容上開的（`changeSetId` 是 null）、屬於已經 merge、來源的 commit 包含那次 merge 的變更集的（內容在來源上，
  *   D394），以及來源是變更集（預覽）時屬於那個變更集的。屬於被放棄的、或別的還開著的變更集的不算：談的內容不在長期分支上。只看一般的留言串
@@ -204,9 +204,14 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	const anchors = new Set(handoffAnchorIds(input.pinned))
 	// 依賴鏈上範圍外的決策表（D411）：持有它的 Rule 上只算記錄了這張表的豁免的留言串（見檔頭）。
 	const tableHolders = new Set(expandedTableHolders(input.expansion))
+	const tableContradictions = input.diagnostics.flatMap(diagnostic => diagnostic.kind === 'knownContradiction' && diagnostic.node !== undefined && tableHolders.has(diagnostic.node) && onDecisionTable(diagnostic.path) ? [{ code: diagnostic.code, node: diagnostic.node, path: diagnostic.path }] : [])
 	const waivesTable = (thread: HandoffThread): boolean => {
 		const binding = thread.decision?.binding
-		return binding?.kind === 'waive' && (binding.finding === undefined || onDecisionTable(binding.finding.path))
+		if (binding?.kind !== 'waive') return false
+		const holder = anchorId(thread.anchor)
+		if (binding.finding) return binding.finding.node === holder && onDecisionTable(binding.finding.path)
+		// 沒有寫 `finding` 的豁免涵蓋「只牽涉那條 Rule 自己的全部已知矛盾」，可能和表無關：現在涵蓋表上的矛盾才算。
+		return input.waivers !== undefined && tableContradictions.some(finding => finding.node === holder && input.waivers!.evaluator.covers(binding, finding))
 	}
 	const counted = [...input.threads]
 		.sort((a, b) => compareCodeUnits(a.id, b.id))

@@ -1018,6 +1018,66 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		expect(fixed.decisions).toEqual([expect.objectContaining({ ref: 't1', kind: 'waive', inEffect: false })])
 	})
 
+	it('counts a guard contradiction of such a table too, a waiver that names no finding only while it covers a contradiction of the table, and none from a change set that does not count (D388, D391, D411)', async () => {
+		// x4 的表只看它自己的一個 Predicate（只有字面值），有矛盾：這個矛盾只牽涉 x4 自己，沒有寫 `finding` 的豁免涵蓋得到。
+		const always = { title: '一定成立', predicate: { op: 'lte', args: [{ literal: { type: 'integer', value: '1' } }, { literal: { type: 'integer', value: '2' } }] } }
+		const deskTable: JsonObject = { key: 'desk', inputs: ['always'], outputs: [{ key: 'open', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'yes', when: { always: true }, then: { open: true } }, { key: 'yesAgain', when: { always: true }, then: { open: false } }, { key: 'no', when: { always: false }, then: { open: false } }] }
+		// 都在訪客登記（範圍外）：x1 的表有矛盾（牽涉名詞「角色」）、x4 如上、x5 的表完整，「被拒絕」的 guard 永遠不會產生。
+		const workspace = await doorWorkspace([
+			rule('tmp:x4', 'tmp:x', '登記櫃台一律受理。', { expression: { predicates: { always } }, decisionTable: deskTable }),
+			rule('tmp:x5', 'tmp:x', '誰都可以進。', { anchors: [{ lifecycleId: 'tmp:door', event: 'denied', kind: 'condition' }], decisionTable: roleTable('everyone', [ADMIN, { key: 'guest', when: { role: 'guest' }, then: { allowed: 'yes' } }], { guards: [{ event: 'denied', output: 'allowed', values: ['no'] }] }) }),
+			scenario('tmp:s9', '訪客刷卡被擋', ['tmp:r3'], { examples: { inputs: ['role'], expects: ['visitor.allowed'], rows: [{ title: '訪客', source: 'requirement', values: { role: 'guest' }, expect: { 'visitor.allowed': 'no' } }] } }),
+			scenario('tmp:s11', '櫃台不受理時刷卡', ['tmp:r3'], { examples: { inputs: ['role'], expects: ['desk.open'], rows: [{ title: '管理員', source: 'requirement', values: { role: 'admin' }, expect: { 'desk.open': false } }] } }),
+			scenario('tmp:s12', '管理員刷卡', ['tmp:r3'], { examples: { inputs: ['role'], expects: ['everyone.allowed'], rows: [{ title: '管理員', source: 'requirement', values: { role: 'admin' }, expect: { 'everyone.allowed': 'yes' } }] } }),
+		])
+		const { ids } = workspace
+		const name = namer(ids)
+		const { evaluator, found, one } = await at(workspace)
+		const outside = (entries: readonly ReadinessEntry[]) => brief(entries, name).filter(row => ['x1', 'x4', 'x5'].includes(row[2]!)).map(row => [row[0], row[1], row[2], (row[3] as string).split('/').slice(0, 3).join('/')]).sort()
+		const all = [
+			['knownContradiction', 'decision_table.contradiction', 'x1', '/decisionTable/rules'],
+			['knownContradiction', 'decision_table.contradiction', 'x4', '/decisionTable/rules'],
+			['knownContradiction', 'decision_table.guard_never_occurs', 'x5', '/decisionTable/guards'],
+		]
+		const before = await context(workspace, ids.f!)
+		expect(outside(before.readiness.blocking)).toEqual(all)
+		expect(outside(before.readiness.advisory)).toEqual([])
+
+		// 沒有寫 `finding` 的豁免：x4 的矛盾只牽涉 x4，涵蓋得到，算；x1 的矛盾還牽涉名詞「角色」，涵蓋不到，不算、也不列。
+		const whole = bound(bindDecision(evaluator, found, { node: ids.x4!, kind: 'rule' }, { kind: 'waive' }))
+		expect(whole).toMatchObject({ kind: 'waive', binds: [{ node: ids.x4 }] })
+		expect(whole.finding).toBeUndefined()
+		expect(refused(bindDecision(evaluator, found, { node: ids.x1!, kind: 'rule' }, { kind: 'waive' }))).toMatch(/must name the one it waives/u)
+		const ofX1 = bound(bindDecision(evaluator, found, { node: ids.x1!, kind: 'rule' }, { kind: 'waive', finding: one(ids.x1!, 'decision_table.contradiction') }))
+		const bare: DecisionBinding = { kind: 'waive', binds: [ofX1.binds.find(bind => bind.node === ids.x1)!] }
+		const ofGuard = bound(bindDecision(evaluator, found, { node: ids.x5!, kind: 'rule' }, { kind: 'waive', finding: one(ids.x5!, 'decision_table.guard_never_occurs') }))
+		const built = await context(workspace, ids.f!, {
+			threads: [
+				thread('t1', { node: ids.x4! }, decided(whole)),
+				thread('t2', { node: ids.x1! }, decided(bare)),
+				// 記在被放棄的變更集、別的還開著的變更集裡的豁免不算（D391）。
+				thread('t3', { node: ids.x1! }, { ...decided(ofX1), changeSetId: 'cs-gone', changeSetState: 'abandoned' }),
+				thread('t4', { node: ids.x5! }, { ...decided(ofGuard), changeSetId: 'cs-other', changeSetState: 'open' }),
+				// 豁免的矛盾在別條 Rule 的表上（留言串錨定在 x1，綁的是 x5、x4）：不算。
+				thread('t6', { node: ids.x1! }, decided(ofGuard)),
+				thread('t7', { node: ids.x1! }, decided(whole)),
+			],
+		})
+		expect(outside(built.readiness.blocking)).toEqual([all[0], all[2]])
+		expect(built.readiness.advisory.filter(entry => entry.waiver !== undefined).map(entry => [entry.finding.code, name(entry.finding.node), entry.waiver])).toEqual([['decision_table.contradiction', 'x4', 't1']])
+		expect(built.decisions.map(decision => [decision.ref, decision.kind, decision.inEffect])).toEqual([['t1', 'waive', true]])
+		// 來源是那個還開著的變更集時，它記的豁免算。
+		const preview = await context(workspace, ids.f!, { threads: [thread('t4', { node: ids.x5! }, { ...decided(ofGuard), changeSetId: 'cs-other', changeSetState: 'open' })], source: { changeSetId: 'cs-other' } })
+		expect(outside(preview.readiness.blocking)).toEqual([all[0], all[1]])
+		expect(preview.decisions.map(decision => [decision.ref, decision.inEffect])).toEqual([['t4', true]])
+		// 沒有給判斷效力的工具時，沒有寫 `finding` 的豁免不算；寫了的照列、當成沒有效力。
+		const index = await indexOf(workspace.engine)
+		const pinned = (await pins(workspace, ids.f!)).pinned
+		const bareOnly = computeHandoffReadiness({ source: MAIN, expansion: expandHandoffScope(index, ids.f!), pinned, diagnostics: await validationOf(index), coverage: { gaps: [], findings: [] }, threads: [thread('t1', { node: ids.x4! }, decided(whole)), thread('t5', { node: ids.x1! }, decided(ofX1))] })
+		expect(outside(bareOnly.readiness.blocking)).toEqual(all)
+		expect(bareOnly.decisions.map(decision => [decision.ref, decision.inEffect])).toEqual([['t5', false]])
+	})
+
 	it('counts accepted evidence on a Rule and a waiver on the Lifecycle an anchor sits on, each while its digest holds (11 §6, D278)', async () => {
 		const workspace = await doorWorkspace()
 		const { engine, ids } = workspace
