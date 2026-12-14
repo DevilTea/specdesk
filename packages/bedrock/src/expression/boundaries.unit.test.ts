@@ -1,4 +1,4 @@
-// 數值比較的切換點（W-03g2 的「沒涵蓋的邊界附建議的例子列」用的通用能力）：抽樣碰到的、證明層找到的、證明沒有的，以及
+// 數值比較的切換點（W-03g2）：找落在切換點上的輸入。抽樣碰到的、證明層找到的、證明沒有的，以及
 // 兩邊都答不出來的。
 import type { SourcePath } from '../core/types'
 import type { ExpressionBoundaryInputs, ExpressionBoundaryOptions, ExpressionBoundaryPoint } from './boundaries'

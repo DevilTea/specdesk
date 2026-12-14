@@ -96,6 +96,7 @@ describe('sampling an invariant anchor under its assume (W-03g2 acceptance 7; 11
 		const plain = await invariantRow(engine, rule)
 		expect(plain.lifecycle[0]!.status).toBe('examples_consistent')
 		expect(plain.evidence.find(entry => entry.kind === 'invariant_anchor')).toMatchObject({ level: 'examples', assumptions: INVARIANT_EXAMPLES_ASSUMPTIONS })
+		expect(plain.evidence.find(entry => entry.kind === 'invariant_anchor')!.claim).toMatch(/^Examples agree: .*\(D279\)\. Nothing was sampled or proved\.$/u)
 		expect(sampleAnchor(indexWorld(await indexOf(engine)), rule, 0)).toBeUndefined()
 
 		// 折價券是 0 時：0 不超過小計（小計的範圍從 0 起）。滿足 `assume` 的樣本上都成立，其餘捨棄並計數。
@@ -116,6 +117,8 @@ describe('sampling an invariant anchor under its assume (W-03g2 acceptance 7; 11
 		expect(evidence.claim).toContain(`${counts.unmet} did not satisfy it and were discarded`)
 		// 例子列的主張還在：抽樣是加在例子一致上面的。
 		expect(evidence.claim).toMatch(/not a proof.*holds on 1 example row\(s\)/u)
+		// 抽樣通過的主張不能又說「沒有抽樣」（review of W-03g2）。
+		expect(evidence.claim).not.toContain('Nothing was sampled or proved')
 	})
 
 	it('reports a counterexample under the assume as a known contradiction and drops the evidence', async () => {

@@ -465,13 +465,14 @@ function linkedAnchorCell(anchor: Anchor, view: LifecycleView, visited: boolean,
 	const waived = view.necessaryFailures.length > 0 ? ` The failing necessary assertion(s) ${view.necessaryFailures.join(', ')} are waived by Decision ${view.waiver} (D278).` : ''
 	const rows = examples.position + examples.demonstrates
 	const excluded = examples.excluded > 0 ? ` ${examples.excluded} row(s) at the anchored place cannot compute the Predicate and are left out (D355).` : ''
-	const claim = `Examples agree: the Predicate ${examples.predicateKey ?? examples.predicate} holds on ${rows} example row(s) (${examples.position} at the anchored ${anchoredTarget(anchor, view)} along their event sequence or state, ${examples.demonstrates} from Scenarios that demonstrate this Rule and have no position on the Lifecycle), and the Predicate and the formulas it reads have no known contradiction (D312, D327, D355). The anchored place is on a path derived from the Lifecycle model and no necessary assertion fails unless waived (D279). Nothing was sampled or proved.${excluded}${waived}`
+	const claim = `Examples agree: the Predicate ${examples.predicateKey ?? examples.predicate} holds on ${rows} example row(s) (${examples.position} at the anchored ${anchoredTarget(anchor, view)} along their event sequence or state, ${examples.demonstrates} from Scenarios that demonstrate this Rule and have no position on the Lifecycle), and the Predicate and the formulas it reads have no known contradiction (D312, D327, D355). The anchored place is on a path derived from the Lifecycle model and no necessary assertion fails unless waived (D279).`
+	const details = `${excluded}${waived}`
 	const place = typeof anchor.event === 'string' ? { event: anchor.event } : { state: anchor.state!, ...(anchor.member ? { member: anchor.member } : {}) }
 	// 錨點寫了 `assume`、滿足它的樣本上 Predicate 都成立：層級是抽樣通過（D368）。沒有樣本滿足 `assume`、或抽樣沒有做完時維持例子一致（validate 另外列診斷）。
 	if (examples.sampling?.status === 'passed') {
 		const counts = examples.sampling.counts
 		const skipped = counts.samples - counts.checked
-		const sampledClaim = `Sampled: the Predicate ${examples.predicateKey ?? examples.predicate} holds on ${counts.checked} of ${counts.samples} random valid input(s), the ones that satisfy the assume of this anchor${skipped > 0 ? ` (${counts.unmet} did not satisfy it and were discarded${counts.failed + counts.limited > 0 ? `, ${counts.failed + counts.limited} could not compute the Predicate` : ''})` : ''}; this is sampling, not a proof (D368). ${claim}`
+		const sampledClaim = `Sampled: the Predicate ${examples.predicateKey ?? examples.predicate} holds on ${counts.checked} of ${counts.samples} random valid input(s), the ones that satisfy the assume of this anchor${skipped > 0 ? ` (${counts.unmet} did not satisfy it and were discarded${counts.failed + counts.limited > 0 ? `, ${counts.failed + counts.limited} could not compute the Predicate` : ''})` : ''}; this is sampling, not a proof (D368). ${claim}${details}`
 		return {
 			cell: cell('sampled_under_assume'),
 			evidence: { kind: 'invariant_anchor', level: 'sampled', lifecycleId: anchor.lifecycleId, ...place, predicate: examples.predicate, claim: sampledClaim, assumptions: [INVARIANT_SAMPLED_ASSUMPTION, ...INVARIANT_EXAMPLES_ASSUMPTIONS] },
@@ -479,7 +480,7 @@ function linkedAnchorCell(anchor: Anchor, view: LifecycleView, visited: boolean,
 	}
 	return {
 		cell: cell('examples_consistent'),
-		evidence: { kind: 'invariant_anchor', level: 'examples', lifecycleId: anchor.lifecycleId, ...place, predicate: examples.predicate, claim, assumptions: INVARIANT_EXAMPLES_ASSUMPTIONS },
+		evidence: { kind: 'invariant_anchor', level: 'examples', lifecycleId: anchor.lifecycleId, ...place, predicate: examples.predicate, claim: `${claim} Nothing was sampled or proved.${details}`, assumptions: INVARIANT_EXAMPLES_ASSUMPTIONS },
 	}
 }
 
