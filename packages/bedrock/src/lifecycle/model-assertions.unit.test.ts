@@ -433,6 +433,74 @@ describe('declarative assertions', () => {
 	})
 })
 
+describe('filtered transitions', () => {
+	// Two independent bits: without a filter the factorization would check each bit's
+	// events alone, so these cases also pin that a filter always explores the full graph.
+	const pair = { kind: 'composition', id: 'root', defs: { bit }, members: { a: 'bit', b: 'bit' }, events: { fa: [{ member: 'a', event: 'flip' }], fb: [{ member: 'b', event: 'flip' }] } } as const satisfies LifecycleConfig
+	const memberOf = (snapshot: unknown, member: string) => (snapshot as Record<string, string>)[member]
+	// b may flip only while a is off.
+	const guard = ({ snapshot, event }: { snapshot: unknown, event: string }) => event !== 'fb' || memberOf(snapshot, 'a') === 'off'
+	function filtered(config: LifecycleConfig, assertions: Record<string, LifecycleAssertion>, allowTransition = guard) {
+		return verifyLifecycleAssertions(valid({ ...config, assertions }), { allowTransition }).results
+	}
+
+	it('restricts safety, transition and reachability obligations to the filtered subgraph', () => {
+		const assertions = {
+			never: invariant({ kind: 'not', of: { kind: 'all', of: [state('on', 'a'), state('on', 'b')] } }),
+			stable: { kind: 'transition', event: 'fb', when: state('on', 'a'), assert: { kind: 'unchanged', member: 'b' } },
+			both: { kind: 'reachability', assert: { kind: 'all', of: [state('on', 'a'), state('on', 'b')] } },
+			bOn: { kind: 'reachability', assert: state('on', 'b') },
+		} satisfies Record<string, LifecycleAssertion>
+		expect(verifyLifecycleAssertions(valid({ ...pair, assertions })).results.map(r => [r.path[1], r.status]))
+			.toEqual([['bOn', 'pass'], ['both', 'pass'], ['never', 'fail'], ['stable', 'fail']])
+		expect(filtered(pair, assertions))
+			.toEqual([
+				{ path: ['assertions', 'bOn'], kind: 'reachability', status: 'pass', witness: { events: ['fb'], snapshot: { a: 'off', b: 'on' } } },
+				{ path: ['assertions', 'both'], kind: 'reachability', status: 'pass', witness: { events: ['fb', 'fa'], snapshot: { a: 'on', b: 'on' } } },
+				{ path: ['assertions', 'never'], kind: 'invariant', status: 'fail', witness: { events: ['fb', 'fa'], snapshot: { a: 'on', b: 'on' } } },
+				{ path: ['assertions', 'stable'], kind: 'transition', status: 'pass', applicability: 'none' },
+			])
+		const blocked = filtered(pair, assertions, ({ event }) => event !== 'fb')
+		expect(blocked.map(r => [r.path[1], r.status]))
+			.toEqual([['bOn', 'fail'], ['both', 'fail'], ['never', 'pass'], ['stable', 'pass']])
+	})
+
+	it('treats a snapshot whose enabled events are all filtered as having no successor', () => {
+		const assertions = {
+			recover: { kind: 'recoverability', when: state('on', 'a'), assert: state('off', 'b') },
+			respond: { kind: 'response', when: state('on', 'b'), assert: state('off', 'b'), within: 4 },
+		} satisfies Record<string, LifecycleAssertion>
+		expect(verifyLifecycleAssertions(valid({ ...pair, assertions })).results.map(r => r.status))
+			.toEqual(['pass', 'fail'])
+		// Only fa is allowed after b turns on: b stays on forever.
+		const results = filtered(pair, assertions, ({ snapshot, event }) => event === 'fa' || memberOf(snapshot, 'b') === 'off')
+		expect(results[0])
+			.toMatchObject({ status: 'fail', witness: { events: ['fa', 'fb'], snapshot: { a: 'on', b: 'on' }, minimumSteps: null } })
+		expect(results[1])
+			.toMatchObject({ status: 'fail', witness: { events: ['fb'], continuation: ['fa', 'fa', 'fa', 'fa'], reason: 'deadline' } })
+		// With every edge filtered, the initial snapshot is a dead end.
+		expect(filtered(bit, { back: { kind: 'response', assert: state('on'), within: 3 } }, () => false)[0])
+			.toMatchObject({ status: 'fail', witness: { events: [], continuation: [], reason: 'dead-end' } })
+	})
+
+	it('passes the declaration path, the source snapshot and the event to the filter', () => {
+		const seen: string[] = []
+		const shared = { kind: 'composition', id: 'shared', members: { local: 'leaf' }, events: { toggle: [{ member: 'local', event: 'flip' }] }, assertions: { reaches: { kind: 'reachability', assert: state('on', 'local') } } } as const
+		const config = { kind: 'composition', id: 'root', defs: { leaf: bit, shared }, members: { one: 'shared' }, events: { go: [{ member: 'one', event: 'toggle' }] }, assertions: { busy: { kind: 'reachability', assert: { kind: 'not', of: { kind: 'enabled', event: 'go' } } } } } as const satisfies LifecycleConfig
+		const report = verifyLifecycleAssertions(valid(config), { allowTransition: ({ declaration, snapshot, event }) => {
+			seen.push(`${declaration.join('/')}|${JSON.stringify(snapshot)}|${event}`)
+			return declaration.length > 0
+		} })
+		expect(report.results.map(r => [r.path.join('/'), r.status]))
+			.toEqual([['defs/shared/assertions/reaches', 'pass'], ['assertions/busy', 'fail']])
+		expect(seen)
+			.toEqual([
+				'defs/shared|{"local":"off"}|toggle',
+				'|{"one":{"local":"off"}}|go',
+			])
+	})
+})
+
 describe('assertion schema parity', () => {
 	const validate = new Ajv({ ownProperties: true })
 		.compile(schema)

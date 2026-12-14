@@ -12,8 +12,19 @@ export interface LifecycleAssertionLimits {
 	readonly maxSnapshots: number
 	readonly maxTransitions: number
 }
+/** 一條要探索的根事件邊：宣告的路徑（最上層是空陣列，巢狀是 `['defs', 名稱, …]`）、邊的起點快照和事件名稱。 */
+export interface LifecycleTransitionQuery {
+	readonly declaration: readonly string[]
+	readonly snapshot: LifecycleSnapshot
+	readonly event: string
+}
 export interface LifecycleAssertionOptions {
 	readonly analysis?: Partial<LifecycleAssertionLimits>
+	/**
+	 * 邊的過濾：回傳 false 的邊不探索，分析只看剩下的子圖（可達、轉換、未來的義務都一樣）。可用的事件全部被濾掉的快照沒有
+	 * 後繼。給了過濾時不做因式分解和閒置圖的加速，每個宣告都探索完整的可達圖。過濾必須是決定性的純函數。
+	 */
+	readonly allowTransition?: (transition: LifecycleTransitionQuery) => boolean
 }
 export interface LifecycleAssertionStatistics {
 	readonly work: number
@@ -73,6 +84,8 @@ interface AnalysisScope {
 	readonly alphabet?: ReadonlySet<string>
 	readonly observed?: ReadonlySet<string>
 }
+
+type EdgeFilter = ((snapshot: LifecycleSnapshot, event: string) => boolean) | undefined
 
 /**
  * Only an ungated composition has the exact product decomposition. Keep
@@ -152,7 +165,7 @@ type Verdict = (
 	| { readonly status: 'fail', readonly witness?: LifecycleAssertionWitness }
 )
 
-function analyzeScope(verified: VerifiedModel, assertion: LifecycleAssertion, scope: AnalysisScope, limits: LifecycleAssertionLimits, budget: EngineBudget, counters: Counters): Verdict {
+function analyzeScope(verified: VerifiedModel, assertion: LifecycleAssertion, scope: AnalysisScope, limits: LifecycleAssertionLimits, budget: EngineBudget, counters: Counters, allow: EdgeFilter): Verdict {
 	budget.consume()
 	const { model, initial } = verified
 	const queue: Entry[] = []
@@ -193,7 +206,7 @@ function analyzeScope(verified: VerifiedModel, assertion: LifecycleAssertion, sc
 		const applies = assertion.kind === 'transition' && (!assertion.when || testPredicate(model, assertion.when, { snapshot: entry.snapshot }, budget))
 		for (const name of reachable.enabled) {
 			budget.consume()
-			if (scope.alphabet && !scope.alphabet.has(name))
+			if ((scope.alphabet && !scope.alphabet.has(name)) || (allow && !allow(entry.snapshot, name)))
 				continue
 			if (counters.exploredTransitions >= limits.maxTransitions)
 				throw new AnalysisLimit('transitions')
@@ -227,9 +240,10 @@ interface FutureEntry extends Entry {
 	when: boolean
 }
 
-function analyzeFuture(v: VerifiedModel, assertion: Extract<LifecycleAssertion, { kind: 'recoverability' | 'response' }>, limits: LifecycleAssertionLimits, budget: EngineBudget, counters: Counters): Verdict {
+function analyzeFuture(v: VerifiedModel, assertion: Extract<LifecycleAssertion, { kind: 'recoverability' | 'response' }>, limits: LifecycleAssertionLimits, budget: EngineBudget, counters: Counters, allow: EdgeFilter): Verdict {
 	const universal = assertion.kind === 'response'
-	const relevant = analysisScopes(v, assertion, budget)[0]!.alphabet
+	// 過濾可能依任何 member 的狀態決定，投影到相關的事件不再精確：探索完整的圖。
+	const relevant = allow ? undefined : analysisScopes(v, assertion, budget)[0]!.alphabet
 
 	function step(snapshot: LifecycleSnapshot, event: string) {
 		if (counters.exploredTransitions >= limits.maxTransitions)
@@ -279,7 +293,7 @@ function analyzeFuture(v: VerifiedModel, assertion: Extract<LifecycleAssertion, 
 				throw new Error('Expected verified reachable snapshot.')
 			for (const event of current.enabled) {
 				budget.consume()
-				if (allowed && !allowed.has(event))
+				if ((allowed && !allowed.has(event)) || (allow && !allow(e.snapshot, event)))
 					continue
 				const target = discover(step(e.snapshot, event), e, event)
 				e.successors.push({ event, to: target })
@@ -375,16 +389,17 @@ function analyzeFuture(v: VerifiedModel, assertion: Extract<LifecycleAssertion, 
 	return { status: 'pass', applicability: matched ? 'matched' : 'none', maximumSteps: matched ? maximum : null }
 }
 
-function analyze(verified: VerifiedModel, assertion: LifecycleAssertion, limits: LifecycleAssertionLimits, budget: EngineBudget, counters: Counters): Verdict {
+function analyze(verified: VerifiedModel, assertion: LifecycleAssertion, limits: LifecycleAssertionLimits, budget: EngineBudget, counters: Counters, allow: EdgeFilter): Verdict {
 	if (assertion.kind === 'recoverability' || assertion.kind === 'response')
-		return analyzeFuture(verified, assertion, limits, budget, counters)
-	const scopes = analysisScopes(verified, assertion, budget)
+		return analyzeFuture(verified, assertion, limits, budget, counters, allow)
+	// 過濾可能依任何 member 的狀態決定，因式分解不再精確：只用一個完整的案例。
+	const scopes = allow ? [{}] : analysisScopes(verified, assertion, budget)
 	if (scopes.length === 1)
-		return analyzeScope(verified, assertion, scopes[0]!, limits, budget, counters)
+		return analyzeScope(verified, assertion, scopes[0]!, limits, budget, counters, allow)
 	let failure: Extract<Verdict, { status: 'fail' }> | undefined
 	let matched = false
 	for (const scope of scopes) {
-		const verdict = analyzeScope(verified, assertion, scope, limits, budget, counters)
+		const verdict = analyzeScope(verified, assertion, scope, limits, budget, counters, allow)
 		if (verdict.status === 'fail') {
 			if (failure)
 				budget.consume(1 + Math.min(verdict.witness!.events.length, failure.witness!.events.length))
@@ -402,6 +417,7 @@ function analyze(verified: VerifiedModel, assertion: LifecycleAssertion, limits:
  * Verify all declared obligations, once per lexical declaration (including
  * unused definitions). A fresh shared analysis ledger never affects runtime
  * validity. Each result identifies the declaration and local assertion key.
+ * `allowTransition` restricts every analysis to the filtered subgraph.
  */
 export function verifyLifecycleAssertions(definition: ValidLifecycleDefinition, options: LifecycleAssertionOptions = {}): LifecycleAssertionReport {
 	const models = getAssertionModels(definition)
@@ -413,6 +429,9 @@ export function verifyLifecycleAssertions(definition: ValidLifecycleDefinition, 
 	let exhausted: Limit | undefined
 	for (const verified of models) {
 		const assertions = verified.model.assertions!
+		const declaration = verified.model.path
+		const filter = options.allowTransition
+		const allow: EdgeFilter = filter && ((snapshot, event) => filter({ declaration, snapshot, event }))
 		for (const key of Object.keys(assertions)
 			.sort()) {
 			const assertion = assertions[key]!
@@ -423,7 +442,7 @@ export function verifyLifecycleAssertions(definition: ValidLifecycleDefinition, 
 			}
 			else {
 				try {
-					result = { ...identity, ...analyze(verified, assertion, limits, budget, counters) }
+					result = { ...identity, ...analyze(verified, assertion, limits, budget, counters, allow) }
 				}
 				catch (error) {
 					if (!(error instanceof AnalysisLimit) && !(error instanceof EngineBudgetExceeded))
