@@ -4,9 +4,9 @@
  *
  * 排法：從初始狀態出發，照「最少幾步走得到」分欄（第 0 欄是初始狀態），同一欄由上到下照第一次走到的順序；走不到的狀態放在最後一欄
  * （模型的檢查會另外報不可達，圖照樣畫出來）。同一對狀態之間、同一個方向的轉換畫成一條線，事件名稱寫在線旁；線一律往行進方向的左邊
- * 彎，所以一來一回的兩條線不會疊在一起；跨過別的狀態的線彎得比較多，彎到不從別的狀態底下穿過去為止（狀態的方塊畫在線上面，穿過去
- * 的那一段會被蓋住）；試到上限還是繞不開就照原本的彎法畫。上下走的線，事件名稱寫在線外側、往外寫，所以同一欄一來一回的兩條線的名稱
- * 不會疊在一起；兩條線的事件名稱會疊在一起時，後面那一條多彎一點錯開。線或線旁的事件名稱超出狀態排出來的範圍時，圖往那一邊長大，不會被切掉。同樣的輸入算出同樣的位置。
+ * 彎，所以一來一回的兩條線不會疊在一起；跨過別的狀態的線彎得比較多，彎到不從別的狀態底下穿過去、事件名稱也不碰到狀態為止（狀態的
+ * 方塊畫在線和名稱上面，碰到的那一段會被蓋住）；試到上限還是繞不開，就用試過的裡面最好的那一個。上下走的線，事件名稱寫在線外側、往外寫，所以同一欄一來一回的兩條線的名稱
+ * 不會疊在一起；兩條線的事件名稱會疊在一起時，後面那一條把名稱沿著線挪開，或多彎一點錯開。線或線旁的事件名稱超出狀態排出來的範圍時，圖往那一邊長大，不會被切掉。同樣的輸入算出同樣的位置。
  */
 
 export type DiagramState = Readonly<{ id: string; label: string; final?: boolean }>
@@ -45,6 +45,8 @@ export const EDGE_LABEL_MAX = 26
 /** 線和事件名稱離圖的邊緣至少留多少。 */
 const EDGE_PAD = 6
 const LABEL_HALF_HEIGHT = 8
+/** 事件名稱左右離狀態至少多遠。 */
+const LABEL_SIDE_GAP = 4
 /** 線離別的狀態至少多遠；繞不開時每次多彎多少、最多試幾次。 */
 const NODE_CLEARANCE = 6
 const BEND_STEP = 24
@@ -142,15 +144,24 @@ export function stateDiagramLayout(states: readonly DiagramState[], transitions:
 		const half = labelHalfWidth(labels)
 		return { from: label.x - (anchor === 'start' ? 0 : anchor === 'end' ? 2 * half : half), to: label.x + (anchor === 'end' ? 0 : anchor === 'start' ? 2 * half : half), y: label.y }
 	}
+	/** 事件名稱佔的範圍有沒有碰到某個狀態（自己兩端的狀態也算）：上下留半行字高，左右留 `LABEL_SIDE_GAP`。狀態的方塊畫在名稱上面，碰到的那一截會被蓋住。 */
+	const boxOnNode = (box: Box): boolean => {
+		for (const at of center.values()) {
+			if (box.from < at.x + STATE_NODE_WIDTH / 2 + LABEL_SIDE_GAP && at.x - STATE_NODE_WIDTH / 2 - LABEL_SIDE_GAP < box.to && Math.abs(box.y - at.y) < STATE_NODE_HEIGHT / 2 + LABEL_HALF_HEIGHT) return true
+		}
+		return false
+	}
 	const placed: Box[] = []
 	const overlapsPlaced = (box: Box): boolean => placed.some(other => box.from < other.to + EDGE_PAD && other.from < box.to + EDGE_PAD && Math.abs(box.y - other.y) < 2 * LABEL_HALF_HEIGHT)
+	// 自己到自己的圈，事件名稱的位置是固定的：先全部放好，別的線的名稱才避得開。
+	const loopLabel = (id: string): Point => ({ x: center.get(id)!.x, y: center.get(id)!.y - STATE_NODE_HEIGHT / 2 - 30 })
+	for (const group of grouped.values()) if (group.source === group.target) placed.push(boxOf(loopLabel(group.source), 'middle', group.labels))
 	const raw = [...grouped.values()].map((group): RawEdge => {
 		const from = center.get(group.source)!
 		const to = center.get(group.target)!
 		if (group.source === group.target) {
 			const top = from.y - STATE_NODE_HEIGHT / 2
-			const label = { x: from.x, y: top - 30 }
-			placed.push(boxOf(label, 'middle', group.labels))
+			const label = loopLabel(group.source)
 			const points = [{ x: from.x - 16, y: top }, { x: from.x - 38, y: top - 34 }, { x: from.x + 38, y: top - 34 }, { x: from.x + 16, y: top }]
 			// 圈很小，拿控制點來量就好（曲線不會超出控制點圍起來的範圍）。
 			return { ...group, self: true, points, extent: points, label, anchor: 'middle' }
@@ -162,7 +173,7 @@ export function stateDiagramLayout(states: readonly DiagramState[], transitions:
 		const normal = { x: dy / length, y: -dx / length }
 		const skipped = Math.max(Math.abs(rank.get(group.target)! - rank.get(group.source)!) - 1, 0) + (rank.get(group.target) === rank.get(group.source) ? Math.max(Math.abs(row.get(group.target)! - row.get(group.source)!) - 1, 0) : 0)
 		const anchor: DiagramEdge['labelAnchor'] = normal.x >= VERTICAL_ENOUGH ? 'start' : normal.x <= -VERTICAL_ENOUGH ? 'end' : 'middle'
-		const route = (bend: number): Readonly<{ points: Point[]; extent: Point[]; label: Point; clear: boolean; apart: boolean }> => {
+		const route = (bend: number): Readonly<{ points: Point[]; extent: Point[]; label: Point; score: number }> => {
 			const control = { x: (from.x + to.x) / 2 + normal.x * bend, y: (from.y + to.y) / 2 + normal.y * bend }
 			const a = leave(from, control)
 			const b = leave(to, control)
@@ -170,32 +181,31 @@ export function stateDiagramLayout(states: readonly DiagramState[], transitions:
 			// 線上取點看有沒有壓到別的狀態。
 			let clear = true
 			for (let step = 1; clear && step < 48; step++) clear = !onNode(on(step / 48), NODE_CLEARANCE, [group.source, group.target])
-			// 事件名稱寫在線上某一點再往外一點：先試中點，不行再往兩頭挪。那一點不能落在任何狀態上，也不要和前面放好的名稱疊在一起。
+			// 事件名稱寫在線上某一點再往外一點：先試中點，不行再往兩頭挪。名稱整個佔的範圍不能碰到任何狀態，也不要和前面放好的名稱疊在一起。
 			let free: Point | undefined
 			let apart: Point | undefined
 			for (const t of LABEL_SPOTS) {
 				const point = on(t)
 				const spot = { x: point.x + normal.x * 10, y: point.y + normal.y * 10 }
-				if (onNode(spot, LABEL_HALF_HEIGHT)) continue
+				const box = boxOf(spot, anchor, group.labels)
+				if (boxOnNode(box)) continue
 				free ??= spot
-				if (overlapsPlaced(boxOf(spot, anchor, group.labels))) continue
+				if (overlapsPlaced(box)) continue
 				apart = spot
 				break
 			}
 			const middle = on(0.5)
-			return { points: [a, control, b], extent: Array.from({ length: EXTENT_STEPS + 1 }, (_, step) => on(step / EXTENT_STEPS)), label: apart ?? free ?? { x: middle.x + normal.x * 10, y: middle.y + normal.y * 10 }, clear: clear && free !== undefined, apart: apart !== undefined }
+			// 好到什麼程度：3 是線沒有壓到狀態、名稱沒有碰到狀態、也沒有和別的名稱疊在一起；2 是名稱和別的名稱疊在一起；1 是名稱碰到狀態；0 是線壓到狀態。
+			const score = !clear ? 0 : !free ? 1 : !apart ? 2 : 3
+			return { points: [a, control, b], extent: Array.from({ length: EXTENT_STEPS + 1 }, (_, step) => on(step / EXTENT_STEPS)), label: apart ?? free ?? { x: middle.x + normal.x * 10, y: middle.y + normal.y * 10 }, score }
 		}
-		// 先照原本的彎法；壓到別的狀態、或事件名稱和前面放好的疊在一起，就多彎一點再試。都繞不開時：用第一個沒有壓到狀態的，再不行照原本的。
+		// 先照原本的彎法；不夠好（見上面的分數）就多彎一點再試，試到上限。用最好的那一個；一樣好的用彎得最少的。
 		const base = BEND + BEND_PER_SKIP * skipped
-		const first = route(base)
-		let chosen = first
-		let fallback = first.clear ? first : undefined
-		for (let extra = 1; !(chosen.clear && chosen.apart) && extra <= BEND_TRIES; extra++) {
+		let chosen = route(base)
+		for (let extra = 1; chosen.score < 3 && extra <= BEND_TRIES; extra++) {
 			const tried = route(base + BEND_STEP * extra)
-			if (tried.clear && !fallback) fallback = tried
-			if (tried.clear && tried.apart) chosen = tried
+			if (tried.score > chosen.score) chosen = tried
 		}
-		if (!(chosen.clear && chosen.apart)) chosen = fallback ?? first
 		placed.push(boxOf(chosen.label, anchor, group.labels))
 		return { ...group, self: false, points: chosen.points, extent: chosen.extent, label: chosen.label, anchor }
 	})

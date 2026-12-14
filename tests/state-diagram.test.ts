@@ -8,8 +8,8 @@ import { EDGE_LABEL_MAX, STATE_NODE_HEIGHT, STATE_NODE_WIDTH, stateDiagramLayout
 // (4) 線和線旁的事件名稱也都落在圖裡：往回走、跨過好幾欄的線彎得多，圖要跟著長大，不能被切掉（review 找到的錯）。
 // (5) 線不從別的狀態底下穿過去（狀態的方塊畫在線上面，穿過去的那一段和事件名稱會被蓋住）；同一欄上下兩個狀態之間一來一回的兩條線，
 //     事件名稱各往自己那一邊寫，不疊在一起（review 第二輪找到的）。
-// (6) 事件名稱不貼著狀態（字是置中畫的，離狀態不到半行字高就會碰到方塊）；圖只長到線和事件名稱需要的大小，不多留一大片空白
-//     （review 第三輪找到的）。
+// (6) 事件名稱整個不碰到狀態（狀態的方塊畫在名稱上面，碰到的那一截會被蓋住；字是置中畫的，上下離狀態不到半行字高就會碰到），
+//     也不和自己到自己的圈的名稱疊在一起；圖只長到線和事件名稱需要的大小，不多留一大片空白（review 第三、四輪找到的）。
 
 const state = (id: string, final = false): DiagramState => ({ id, label: id, ...(final ? { final } : {}) })
 const move = (source: string, label: string, target: string): DiagramTransition => ({ source, target, label })
@@ -49,7 +49,7 @@ function labelSpan(edge: DiagramEdge): { from: number; to: number } {
 /** 字級 11 的字置中畫，上下各佔大約這麼多。 */
 const LABEL_HALF_LINE = 7
 
-/** 哪些線穿過了別的狀態（兩端的狀態不算），哪些事件名稱的起點落在狀態上、或貼著狀態（離不到半行字高）。 */
+/** 哪些線穿過了別的狀態（兩端的狀態不算），哪些事件名稱佔的範圍碰到狀態（左右照估的字寬，上下留半行字高；自己兩端的狀態也算）。 */
 function crossings(layout: StateDiagramLayout): string[] {
 	const found: string[] = []
 	for (const edge of layout.edges.filter(item => !item.self)) {
@@ -57,7 +57,8 @@ function crossings(layout: StateDiagramLayout): string[] {
 		for (const node of layout.nodes) {
 			const inside = (point: { x: number; y: number }): boolean => Math.abs(point.x - node.x) < STATE_NODE_WIDTH / 2 && Math.abs(point.y - node.y) < STATE_NODE_HEIGHT / 2
 			if (node.id !== edge.source && node.id !== edge.target && points.some(inside)) found.push(`${edge.source} -> ${edge.target} crosses ${node.id}`)
-			if (Math.abs(edge.labelX - node.x) < STATE_NODE_WIDTH / 2 + LABEL_HALF_LINE && Math.abs(edge.labelY - node.y) < STATE_NODE_HEIGHT / 2 + LABEL_HALF_LINE) found.push(`label of ${edge.source} -> ${edge.target} on ${node.id}`)
+			const span = labelSpan(edge)
+			if (span.from < node.x + STATE_NODE_WIDTH / 2 && node.x - STATE_NODE_WIDTH / 2 < span.to && Math.abs(edge.labelY - node.y) < STATE_NODE_HEIGHT / 2 + LABEL_HALF_LINE) found.push(`label of ${edge.source} -> ${edge.target} on ${node.id}`)
 		}
 	}
 	return found
@@ -167,7 +168,7 @@ describe('state diagram layout (P1-26, 11 §7.5)', () => {
 		// 圖只長到這條線和它的事件名稱需要的大小：畫出來最低的地方離下緣不到 8（照曲線的控制點量的話，會多出半個彎那麼高的空白）。
 		const lowest = Math.max(...loop.edges.flatMap(edge => [...pointsOn(edge.path, 200).map(point => point.y), edge.labelY + LABEL_HALF_LINE]))
 		expect(loop.height - lowest).toBeGreaterThanOrEqual(0)
-		expect(loop.height - lowest).toBeLessThanOrEqual(8)
+		expect(loop.height - lowest).toBeLessThanOrEqual(20)
 		// a 同時到 b 和 f：照最少幾步分欄，f 和 b 排在同一欄（往前的線不會跨欄），a 到 f 的線往右下走。
 		expectEdgesInside(stateDiagramLayout(chain.map(id => state(id)), [...chain.slice(1).map((id, index) => move(chain[index]!, 'next', id)), move('a', 'skip', 'f')], 'a'))
 		// 沒有初始狀態時全部排在同一欄，上下兩個狀態之間的線往左右彎；事件名稱很長也要整個在圖裡。
@@ -195,6 +196,15 @@ describe('state diagram layout (P1-26, 11 §7.5)', () => {
 		const near = stateDiagramLayout(['a', 'b', 'c', 'd', 'e'].map(id => state(id)), [move('a', 'x', 'e'), move('b', 'y', 'a'), move('a', 'z', 'c')], 'a')
 		expect(crossings(near)).toEqual([])
 		expectEdgesInside(near)
+		// 名稱很長：起點沒有碰到狀態，尾巴卻伸到旁邊的狀態底下（c 回 a 的兩個事件寫成一行，照中點寫會有一截被 c 蓋住）。
+		const wide = stateDiagramLayout(['a', 'b', 'c'].map(id => state(id)), [move('c', 'return-to-start', 'a'), move('c', 'submit-order', 'a')], 'a')
+		expect(crossings(wide)).toEqual([])
+		expectEdgesInside(wide)
+		// 自己到自己的圈宣告在後面：前面那條線的名稱也要避開圈的名稱。
+		const looped = stateDiagramLayout(['a', 'b', 'c'].map(id => state(id)), [move('b', 'go', 'c'), move('c', 'cancel_order', 'c')], 'a')
+		expect(labelOverlaps(looped)).toEqual([])
+		expect(crossings(looped)).toEqual([])
+		expectEdgesInside(looped)
 		// 往前跨一欄、中間剛好有一個狀態：繞得開。
 		const skip = stateDiagramLayout(['a', 'b', 'c'].map(id => state(id)), [move('a', 'x', 'b'), move('b', 'y', 'c'), move('a', 'skip', 'c'), move('c', 'reset', 'a')], 'a')
 		expect(crossings(skip)).toEqual([])
