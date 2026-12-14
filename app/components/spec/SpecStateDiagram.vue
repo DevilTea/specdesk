@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 import { shortLabel } from '../../utils/spec-view'
-import { stateDiagramLayout, STATE_NODE_HEIGHT, STATE_NODE_WIDTH, type DiagramState, type DiagramTransition } from '../../utils/state-diagram'
+import { EDGE_LABEL_MAX, stateDiagramLayout, STATE_NODE_HEIGHT, STATE_NODE_WIDTH, type DiagramState, type DiagramTransition } from '../../utils/state-diagram'
 
 /**
  * 一張狀態圖（P1-26、W-03i2；11 §7.5）。圖是給眼睛看的輔助（`aria-hidden`）：同樣的狀態和轉換由用它的畫面另外用表格完整列出，鍵盤和讀屏
@@ -79,7 +79,7 @@ const marker = `spec-state-arrow-${useId()}`
           stroke="var(--ui-bg)"
           stroke-width="3"
           paint-order="stroke"
-        >{{ shortLabel(edge.labels.join(', '), 26) }}</text>
+        >{{ shortLabel(edge.labels.join(', '), EDGE_LABEL_MAX) }}</text>
       </g>
       <g
         v-for="node in layout.nodes"

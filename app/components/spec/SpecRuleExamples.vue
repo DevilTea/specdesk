@@ -42,7 +42,9 @@ watch(() => [props.nodeId, props.commit], () => {
 const view = computed(() => read.data.value?.rule === props.nodeId ? read.data.value : undefined)
 const failed = computed(() => read.error.value !== undefined && !read.loading.value)
 
-const rows = computed(() => (view.value?.values.scenarios ?? []).flatMap(scenario => scenario.rows.map((row, index) => ({ key: `${scenario.id}:${row.row}`, scenario, first: index === 0, span: scenario.rows.length, row }))))
+/** 一個 Scenario 一組（表格裡一個 `tbody`，Scenario 的名稱是那一組的列標頭）。 */
+const groups = computed(() => (view.value?.values.scenarios ?? []).map(scenario => ({ scenario, rows: scenario.rows.map((row, index) => ({ key: `${scenario.id}:${row.row}`, first: index === 0, row })) })))
+const rows = computed(() => groups.value.flatMap(group => group.rows))
 /** 有值的定義才有欄，順序照 Rule 的定義。 */
 const columns = computed(() => props.definitions.filter(definition => rows.value.some(item => Object.hasOwn(item.row.values, definition.id))))
 const valueOf = (item: (typeof rows.value)[number], id: string) => item.row.values[id]
@@ -55,8 +57,10 @@ const text = (value: unknown): string => transportValueText(value)
 const computing = useAction()
 async function loadMutation(): Promise<void> {
 	const id = props.nodeId
+	const commit = props.commit
 	const found = await computing.run(() => $fetch<SemanticRuleExamplesView>(path(), { query: { ...props.source, mutation: 'true' }, cache: 'no-store' }), t('spec.ruleExamples.mutation.loadError'))
-	if (found && id === props.nodeId) mutation.value = found.mutation
+	// 等的時候換了節點或換了 commit：這份結果是舊的，不放上去。
+	if (found && id === props.nodeId && commit === props.commit) mutation.value = found.mutation
 }
 </script>
 
@@ -129,29 +133,34 @@ async function loadMutation(): Promise<void> {
                 </th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-default">
+            <tbody
+              v-for="(group, position) in groups"
+              :key="group.scenario.id"
+              class="divide-y divide-default"
+              :class="position > 0 ? 'border-t border-default' : ''"
+            >
               <tr
-                v-for="item in rows"
+                v-for="item in group.rows"
                 :key="item.key"
                 data-spec-rule-examples-row
               >
                 <th
                   v-if="item.first"
                   scope="rowgroup"
-                  :rowspan="item.span"
+                  :rowspan="group.rows.length"
                   class="px-3 py-2 text-left align-top font-normal"
                 >
                   <ULink
-                    :to="props.linkTo(item.scenario.id)"
+                    :to="props.linkTo(group.scenario.id)"
                     class="text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                    :data-spec-node-link="item.scenario.id"
+                    :data-spec-node-link="group.scenario.id"
                   >
-                    <bdi v-if="item.scenario.title">{{ item.scenario.title }}</bdi>
+                    <bdi v-if="group.scenario.title">{{ group.scenario.title }}</bdi>
                     <code
                       v-else
                       class="font-mono text-xs"
                       translate="no"
-                    >{{ item.scenario.id }}</code>
+                    >{{ group.scenario.id }}</code>
                   </ULink>
                 </th>
                 <th
@@ -227,7 +236,7 @@ async function loadMutation(): Promise<void> {
                 class="rounded-md bg-elevated/50 px-2 py-1"
                 data-spec-suggested-row
               >
-                <span class="text-xs text-muted">{{ t('spec.ruleExamples.suggested') }}（{{ reasonLabel(suggestion) }}）</span>
+                <span class="text-xs text-muted">{{ t('spec.ruleExamples.suggestedWith', { reason: reasonLabel(suggestion) }) }}</span>
                 <span
                   v-for="input in suggestion.inputs"
                   :key="input.noun"
@@ -309,7 +318,7 @@ async function loadMutation(): Promise<void> {
                   class="rounded-md bg-elevated/50 px-2 py-1"
                   data-spec-suggested-row
                 >
-                  <span class="text-xs text-muted">{{ t('spec.ruleExamples.suggested') }}（{{ reasonLabel(suggestion) }}）</span>
+                  <span class="text-xs text-muted">{{ t('spec.ruleExamples.suggestedWith', { reason: reasonLabel(suggestion) }) }}</span>
                   <span
                     v-for="input in suggestion.inputs"
                     :key="input.noun"

@@ -6,6 +6,7 @@ import type { OutlineEntryView, SemanticNodeSourceView } from '../../../src/serv
 import SpecDecisionCheck from './SpecDecisionCheck.vue'
 import SpecDefinitions from './SpecDefinitions.vue'
 import SpecExamplesTable from './SpecExamplesTable.vue'
+import SpecFindings from './SpecFindings.vue'
 import SpecLifecycleViews from './SpecLifecycleViews.vue'
 import SpecNounType from './SpecNounType.vue'
 import SpecRuleExamples from './SpecRuleExamples.vue'
@@ -257,6 +258,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
         v-if="kind === 'lifecycle'"
         :source="props.source"
         :node-id="props.nodeId"
+        :commit="view.gitCommit"
         :check="view.lifecycle"
         :views="view.lifecycleViews"
       />
@@ -437,6 +439,12 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
       >
         {{ t('spec.table.unreadable') }}
       </p>
+      <!-- 表排不出來時，檢查找到的東西照樣要看得到。 -->
+      <SpecFindings
+        v-if="tableUnreadable && view.decisionTableCheck?.findings.length"
+        :findings="view.decisionTableCheck.findings"
+        data-spec-decision-findings
+      />
       <SpecDecisionCheck
         v-if="table && view.decisionTableCheck"
         :check="view.decisionTableCheck"

@@ -111,6 +111,11 @@ const hasPosition = computed(() => (layout.value?.rows ?? []).some(row => row.re
               class="px-3 py-2 text-left align-top font-normal"
             >
               <bdi v-if="row.title">{{ row.title }}</bdi>
+              <code
+                v-else
+                class="font-mono text-xs text-muted"
+                translate="no"
+              >{{ row.id }}</code>
               <span
                 v-if="row.source"
                 class="block text-xs text-muted"
@@ -178,8 +183,9 @@ const hasPosition = computed(() => (layout.value?.rows ?? []).some(row => row.re
                 :key="state.key"
               >
                 <span class="text-muted">{{ t('spec.examples.stateColumn') }}</span>
+                <bdi class="mx-1">{{ state.key }}</bdi>
                 <code
-                  class="ms-1 font-mono"
+                  class="font-mono"
                   translate="no"
                 >{{ state.state }}</code>
               </p>

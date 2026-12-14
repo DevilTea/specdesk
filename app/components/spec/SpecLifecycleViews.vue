@@ -19,6 +19,8 @@ type Views = NonNullable<SemanticNodeSourceView['lifecycleViews']>
 const props = defineProps<{
 	source: SpecSource
 	nodeId: string
+	/** 節點這次顯示的 commit：換了，按出來的可用事件表就是舊的，收起來。 */
+	commit?: string
 	check?: SemanticNodeSourceView['lifecycle']
 	views?: Views
 }>()
@@ -34,14 +36,16 @@ const unavailable = (reason: string): string => te(`spec.lifecycle.unavailable.$
 // ---- 可用事件表：按了才算 ----
 const enabled = shallowRef<Views['enabled']>()
 const loading = useAction()
-watch(() => [props.nodeId, props.source], () => { enabled.value = undefined })
+watch(() => [props.nodeId, props.source, props.commit], () => { enabled.value = undefined })
 async function loadEnabled(): Promise<void> {
 	const id = props.nodeId
+	const commit = props.commit
 	const found = await loading.run(
 		() => $fetch<SemanticNodeSourceView>(context.api(`/semantic/nodes/${encodeURIComponent(id)}`), { query: { ...props.source, lifecycleViews: 'enabled' }, cache: 'no-store' }),
 		t('spec.lifecycle.enabled.loadError'),
 	)
-	if (found && id === props.nodeId) enabled.value = found.lifecycleViews?.enabled
+	// 等的時候換了節點或換了 commit：這份結果是舊的，不放上去。
+	if (found && id === props.nodeId && commit === props.commit) enabled.value = found.lifecycleViews?.enabled
 }
 const enabledTable = computed(() => enabled.value && enabled.value.status !== 'unavailable' ? enabled.value : undefined)
 const targetOf = (row: Readonly<{ transitions: readonly Readonly<{ event: string; target: readonly string[] }>[] }>, event: string): string | undefined => {
@@ -213,6 +217,31 @@ const targetOf = (row: Readonly<{ transitions: readonly Readonly<{ event: string
           :transitions="foldedInput.transitions"
           :initial="foldedInput.initial"
         />
+        <!-- 圖是輔助：粗狀態和哪一個是初始狀態，這裡用文字列一次。 -->
+        <div class="space-y-1">
+          <h5 class="text-xs font-medium text-muted">
+            {{ t('spec.lifecycle.folded.states') }}
+          </h5>
+          <ul class="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+            <li
+              v-for="state in folded.states"
+              :key="state"
+              data-spec-lifecycle-folded-state
+            >
+              <code
+                class="font-mono"
+                translate="no"
+              >{{ state }}</code>
+              <UBadge
+                v-if="state === folded.initial"
+                class="ms-2"
+                color="primary"
+                variant="subtle"
+                :label="t('spec.lifecycle.initial')"
+              />
+            </li>
+          </ul>
+        </div>
         <ul
           class="divide-y divide-default rounded-lg border border-default text-sm"
           :aria-label="t('spec.lifecycle.folded.edges')"

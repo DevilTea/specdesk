@@ -4,7 +4,8 @@
  *
  * 排法：從初始狀態出發，照「最少幾步走得到」分欄（第 0 欄是初始狀態），同一欄由上到下照第一次走到的順序；走不到的狀態放在最後一欄
  * （模型的檢查會另外報不可達，圖照樣畫出來）。同一對狀態之間、同一個方向的轉換畫成一條線，事件名稱寫在線旁；線一律往行進方向的左邊
- * 彎，所以一來一回的兩條線不會疊在一起；跨過別的狀態的線彎得比較多。同樣的輸入算出同樣的位置。
+ * 彎，所以一來一回的兩條線不會疊在一起；跨過別的狀態的線彎得比較多。線或線旁的事件名稱超出狀態排出來的範圍時，圖往那一邊長大，
+ * 不會被切掉。同樣的輸入算出同樣的位置。
  */
 
 export type DiagramState = Readonly<{ id: string; label: string; final?: boolean }>
@@ -36,9 +37,21 @@ const MARGIN_TOP = 48
 const MARGIN_BOTTOM = 28
 const BEND = 20
 const BEND_PER_SKIP = 30
+/** 線旁的事件名稱最多畫幾個字（畫面照這個數字截短）。 */
+export const EDGE_LABEL_MAX = 26
+/** 線和事件名稱離圖的邊緣至少留多少。 */
+const EDGE_PAD = 6
+const LABEL_HALF_HEIGHT = 8
 
 type Point = Readonly<{ x: number; y: number }>
 const round = (value: number): number => Math.round(value * 10) / 10
+
+/** 事件名稱大約佔的寬度的一半（字級 11）：全形字一個字算 11，其他算 6.5；只算畫得出來的前 `EDGE_LABEL_MAX` 個字。這是估計，寧可寬一點。 */
+function labelHalfWidth(labels: readonly string[]): number {
+	let width = 0
+	for (const char of [...labels.join(', ')].slice(0, EDGE_LABEL_MAX)) width += char.codePointAt(0)! >= 0x2E80 ? 11 : 6.5
+	return width / 2
+}
 
 /** 從矩形中心往 `toward` 走，離開矩形的那一點。 */
 function leave(center: Point, toward: Point): Point {
@@ -100,13 +113,14 @@ export function stateDiagramLayout(states: readonly DiagramState[], transitions:
 		if (!group.labels.includes(transition.label)) group.labels.push(transition.label)
 		grouped.set(key, group)
 	}
-	const edges = [...grouped.values()].map((group, index): DiagramEdge => {
+	// 先算每條線的幾何（還沒有平移），再看線和事件名稱會不會超出狀態排出來的範圍。
+	type RawEdge = { source: string; target: string; labels: string[]; self: boolean; points: Point[]; label: Point }
+	const raw = [...grouped.values()].map((group): RawEdge => {
 		const from = center.get(group.source)!
 		const to = center.get(group.target)!
-		const key = String(index)
 		if (group.source === group.target) {
 			const top = from.y - STATE_NODE_HEIGHT / 2
-			return { key, source: group.source, target: group.target, labels: group.labels, self: true, path: `M ${round(from.x - 16)} ${round(top)} C ${round(from.x - 38)} ${round(top - 34)}, ${round(from.x + 38)} ${round(top - 34)}, ${round(from.x + 16)} ${round(top)}`, labelX: round(from.x), labelY: round(top - 30) }
+			return { ...group, self: true, points: [{ x: from.x - 16, y: top }, { x: from.x - 38, y: top - 34 }, { x: from.x + 38, y: top - 34 }, { x: from.x + 16, y: top }], label: { x: from.x, y: top - 30 } }
 		}
 		const dx = to.x - from.x
 		const dy = to.y - from.y
@@ -120,18 +134,45 @@ export function stateDiagramLayout(states: readonly DiagramState[], transitions:
 		const b = leave(to, control)
 		// 二次曲線中點，再往外一點放標籤。
 		const middle = { x: 0.25 * a.x + 0.5 * control.x + 0.25 * b.x, y: 0.25 * a.y + 0.5 * control.y + 0.25 * b.y }
-		return { key, source: group.source, target: group.target, labels: group.labels, self: false, path: `M ${round(a.x)} ${round(a.y)} Q ${round(control.x)} ${round(control.y)} ${round(b.x)} ${round(b.y)}`, labelX: round(middle.x + normal.x * 10), labelY: round(middle.y + normal.y * 10) }
+		return { ...group, self: false, points: [a, control, b], label: { x: middle.x + normal.x * 10, y: middle.y + normal.y * 10 } }
 	})
 
+	// 圖的大小：先照狀態排出來的範圍，線或事件名稱超出去就往那一邊長大（往左、往上長的時候整張圖跟著平移）。曲線不會超出它的控制點
+	// 圍起來的範圍，所以拿控制點來量是保守的。
+	let left = 0
+	let top = 0
+	let right = MARGIN_LEFT + columns.length * (STATE_NODE_WIDTH + GAP_X) - GAP_X + MARGIN_RIGHT
+	let bottom = MARGIN_TOP + tallest * (STATE_NODE_HEIGHT + GAP_Y) - GAP_Y + MARGIN_BOTTOM
+	for (const edge of raw) {
+		const half = labelHalfWidth(edge.labels)
+		for (const point of edge.points) {
+			left = Math.min(left, point.x - EDGE_PAD)
+			right = Math.max(right, point.x + EDGE_PAD)
+			top = Math.min(top, point.y - EDGE_PAD)
+			bottom = Math.max(bottom, point.y + EDGE_PAD)
+		}
+		left = Math.min(left, edge.label.x - half - EDGE_PAD)
+		right = Math.max(right, edge.label.x + half + EDGE_PAD)
+		top = Math.min(top, edge.label.y - LABEL_HALF_HEIGHT - EDGE_PAD)
+		bottom = Math.max(bottom, edge.label.y + LABEL_HALF_HEIGHT + EDGE_PAD)
+	}
+	const shift = { x: -left, y: -top }
+	const at = (point: Point): string => `${round(point.x + shift.x)} ${round(point.y + shift.y)}`
+
+	const edges = raw.map((edge, index): DiagramEdge => {
+		const [p0, p1, p2, p3] = edge.points as [Point, Point, Point, Point | undefined]
+		const path = p3 ? `M ${at(p0)} C ${at(p1)}, ${at(p2)}, ${at(p3)}` : `M ${at(p0)} Q ${at(p1)} ${at(p2)}`
+		return { key: String(index), source: edge.source, target: edge.target, labels: edge.labels, self: edge.self, path, labelX: round(edge.label.x + shift.x), labelY: round(edge.label.y + shift.y) }
+	})
 	const nodes = order.map((id): DiagramNode => {
 		const state = known.get(id)!
 		const point = center.get(id)!
-		return { id, label: state.label, x: point.x, y: point.y, final: state.final === true, initial: id === start }
+		return { id, label: state.label, x: point.x + shift.x, y: point.y + shift.y, final: state.final === true, initial: id === start }
 	})
-	const first = start === undefined ? undefined : center.get(start)!
+	const first = nodes.find(node => node.initial)
 	return {
-		width: MARGIN_LEFT + columns.length * (STATE_NODE_WIDTH + GAP_X) - GAP_X + MARGIN_RIGHT,
-		height: MARGIN_TOP + tallest * (STATE_NODE_HEIGHT + GAP_Y) - GAP_Y + MARGIN_BOTTOM,
+		width: Math.ceil(right - left),
+		height: Math.ceil(bottom - top),
 		nodes,
 		edges,
 		...(first ? { start: { x1: first.x - STATE_NODE_WIDTH / 2 - 26, y1: first.y, x2: first.x - STATE_NODE_WIDTH / 2, y2: first.y } } : {}),

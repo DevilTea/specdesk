@@ -2012,6 +2012,7 @@
         "title": "Folded diagram",
         "none": "This Lifecycle declares no fold, so there is no folded diagram.",
         "hint": "The states merged as the fold declares, with the public events between them.",
+        "states": "Folded states",
         "edges": "Events between folded states",
         "by": "on",
         "merge": "Which state each state folds into",
@@ -2031,7 +2032,7 @@
       "title": "What the decision table checker found",
       "notAnalyzed": "The table has a reference that does not resolve or content that is not valid, so gaps and contradictions were not analyzed.",
       "status": {
-        "complete": "Full analysis: every combination of inputs was covered.",
+        "complete": "Full analysis: every combination of inputs was examined.",
         "fallback": "There are too many combinations for the full analysis; only gaps and contradictions were searched for, and regions are not listed.",
         "incomplete": "The analysis ran out of budget. Only what was computed so far is shown."
       },
@@ -2163,16 +2164,17 @@
       "title": "On the examples",
       "loadError": "Couldn’t load how the examples use this rule.",
       "empty": "No example row evaluates a formula or Predicate of this rule.",
-      "hint": "The value of each formula and Predicate of this rule on every example row that reaches it.",
+      "hint": "The value of each formula and Predicate of this rule on the rows of the example tables that reach it.",
       "notGiven": "Inputs not given",
       "failed": "No value",
       "truncated": "Showing the first {shown} of {total} rows.",
       "boundaries": {
         "title": "Boundaries:",
-        "summary": "{rows} example rows reach this rule; thresholds with examples on both sides {thresholds}; ends of declared ranges with an example {ends}."
+        "summary": "Example rows that reach this rule: {rows}. Thresholds with examples on both sides: {thresholds}. Ends of declared ranges with an example: {ends}."
       },
       "findings": "What the examples do not cover yet",
       "suggested": "Suggested example row",
+      "suggestedWith": "Suggested example row ({reason})",
       "suggestedHint": "Suggestions are only shown, not saved. Fill in the expected values from the requirement.",
       "reason": {
         "counterexample": "counterexample",
@@ -2187,10 +2189,10 @@
         "status": {
           "complete": "Every small change was tried.",
           "incomplete": "The budget ran out before every small change was tried.",
-          "noExamples": "No example row reaches this rule, so there is nothing to compare against.",
+          "noExamples": "No consistent example row reaches this rule, so there is nothing to compare against.",
           "unavailable": "Not computed for this rule."
         },
-        "counts": "{mutants} changes: {killed} noticed by an example, {survived} not noticed, {equivalent} changed nothing, {unknown} not decided.",
+        "counts": "Small changes tried: {mutants}. Noticed by an example: {killed}. Not noticed: {survived}. Changed nothing: {equivalent}. Not decided: {unknown}.",
         "change": "Changed",
         "truncated": "There are more possible changes than the limit; the rest were not tried."
       }

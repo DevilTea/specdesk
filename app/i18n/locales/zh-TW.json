@@ -2012,6 +2012,7 @@
         "title": "折疊圖",
         "none": "這份 Lifecycle 沒有設定折疊，所以沒有折疊圖。",
         "hint": "照折疊的設定把狀態併起來之後，粗狀態之間的公開事件。",
+        "states": "粗狀態",
         "edges": "粗狀態之間的事件",
         "by": "經由",
         "merge": "每個狀態併進哪個狀態",
@@ -2163,7 +2164,7 @@
       "title": "在例子上",
       "loadError": "無法載入例子怎麼用到這條規則。",
       "empty": "沒有例子列算到這條規則的公式或 Predicate。",
-      "hint": "這條規則的每個公式和 Predicate，在算到它的每一列例子上的值。",
+      "hint": "這條規則的每個公式和 Predicate，在算到它的例子表的每一列上的值。",
       "notGiven": "輸入沒有給齊",
       "failed": "求不出值",
       "truncated": "共 {total} 列，只列出前 {shown} 列。",
@@ -2173,6 +2174,7 @@
       },
       "findings": "例子還沒涵蓋的地方",
       "suggested": "建議的例子列",
+      "suggestedWith": "建議的例子列（{reason}）",
       "suggestedHint": "建議只顯示，不會儲存；預期的值要照需求填。",
       "reason": {
         "counterexample": "反例",
@@ -2187,7 +2189,7 @@
         "status": {
           "complete": "每一處微調都試過了。",
           "incomplete": "預算用完，還有微調沒有試完。",
-          "noExamples": "沒有例子列算到這條規則，沒有可以比對的例子。",
+          "noExamples": "沒有結果一致的例子列算到這條規則，沒有可以比對的例子。",
           "unavailable": "這條規則沒辦法計算。"
         },
         "counts": "微調 {mutants} 處：例子分辨得出 {killed} 處、分辨不出 {survived} 處、其實沒有差別 {equivalent} 處、判斷不出 {unknown} 處。",

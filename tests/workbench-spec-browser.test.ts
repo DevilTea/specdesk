@@ -556,7 +556,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			const check = rule.locator('[data-spec-decision-check]')
 			await check.waitFor({ timeout: 15_000 })
 			expect(await check.getAttribute('data-spec-decision-status')).toBe('complete')
-			expect(await check.innerText()).toContain('Full analysis: every combination of inputs was covered.')
+			expect(await check.innerText()).toContain('Full analysis: every combination of inputs was examined.')
 			expect(await attributes(page, '[data-spec-decision-existence]', 'data-spec-decision-existence')).toEqual(['gap', 'contradiction'])
 			expect(await attributes(page, '[data-spec-decision-existence]', 'data-spec-decision-exists')).toEqual(['none', 'none'])
 			expect(await check.locator('[data-spec-decision-existence="gap"]').innerText()).toContain('No gap: every combination of inputs is answered by a row.')
@@ -669,7 +669,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await texts(page, '[data-spec-rule-examples-row] [data-spec-rule-examples-value]')).toEqual(['0', 'true', '100', 'false', '0', 'true'])
 			expect(await examples.locator(`[data-spec-rule-examples-row] [data-spec-node-link="${ids.fees}"]`).count()).toBe(1)
 			// 邊界：幾列走到這條 Rule、門檻兩側都有例子的有幾個、宣告的範圍兩端有例子的有幾個。
-			expect(await examples.locator('[data-spec-rule-examples-boundaries]').innerText()).toContain('3 example rows reach this rule; thresholds with examples on both sides 0/1; ends of declared ranges with an example 2/2.')
+			expect(await examples.locator('[data-spec-rule-examples-boundaries]').innerText()).toContain('Example rows that reach this rule: 3. Thresholds with examples on both sides: 0/1. Ends of declared ranges with an example: 2/2.')
 			// 例子還沒涵蓋的地方帶著建議的例子列（只顯示，不儲存）。
 			expect(await attributes(page, '[data-spec-rule-examples-findings] [data-spec-finding]', 'data-spec-finding')).toEqual(['example.boundary_uncovered'])
 			const suggested = examples.locator('[data-spec-rule-examples-findings] [data-spec-suggested-row]')
@@ -685,7 +685,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			await mutation.locator('[data-spec-rule-examples-mutation-run]').click()
 			await mutation.locator('[data-spec-mutation-status]').waitFor({ timeout: 30_000 })
 			expect(await mutation.locator('[data-spec-mutation-status]').getAttribute('data-spec-mutation-status')).toBe('complete')
-			expect(await mutation.locator('[data-spec-mutation-status]').innerText()).toContain('6 changes: 5 noticed by an example, 1 not noticed, 0 changed nothing, 0 not decided.')
+			expect(await mutation.locator('[data-spec-mutation-status]').innerText()).toContain('Small changes tried: 6. Noticed by an example: 5. Not noticed: 1. Changed nothing: 0. Not decided: 0.')
 			expect(await attributes(page, '[data-spec-rule-examples-mutation] [data-spec-finding]', 'data-spec-finding')).toEqual(['example.weak'])
 			expect(await texts(page, '[data-spec-rule-examples-mutation] [data-spec-finding] p code')).toEqual(['500 TWD', '499 TWD'])
 			expect(await mutation.locator('[data-spec-suggested-row]').first().innerText()).toContain('499')
