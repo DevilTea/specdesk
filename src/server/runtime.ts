@@ -30,6 +30,7 @@ import { createMergeService, type MergeService } from './projects/merge'
 import { NO_PROJECTS } from './projects/lookup'
 import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from './projects/registry'
 import { createHandoffService, type HandoffService } from './projects/handoff'
+import { createSemanticViewService, type SemanticViewService } from './projects/semantic-views'
 import { createInboxService, type InboxService } from './projects/inbox'
 import { createReviewArchiver, type ReviewArchiver } from './projects/review-archive'
 import { createArchiveReader } from './projects/review-archive-reader'
@@ -88,6 +89,8 @@ export type ServerRuntime = Readonly<{
 	inbox: InboxService
 	/** 交接（W-03h1，`projects/handoff.ts`）：Implementation Context 的讀取。 */
 	handoff: HandoffService
+	/** Workbench 的語意規格畫面（W-03i1）。 */
+	semanticViews: SemanticViewService
 	/** Review 的定期自動歸檔（P1-11，`projects/review-archive.ts`）：伺服器在實例守衛完成後呼叫 `start`。 */
 	reviewArchiver: ReviewArchiver
 }>
@@ -227,6 +230,18 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 	})
 	// 交接（W-03h1）：內容從變更集的 head 或長期分支的 Git 物件讀，留言串和 Decision 從 Review 服務讀。
 	const handoff: HandoffService = createHandoffService({
+		projects: projectService,
+		changeSets: options.changeSetStore ?? getChangeSetStore,
+		tokens: options.tokens ?? getTokenService,
+		repositories,
+		workspaceSettings: () => workspaceSettings,
+		reviews: () => reviews,
+		dataDirectory,
+		gitLock,
+		...(options.git ? { git: options.git } : {}),
+	})
+	// Workbench 的語意規格畫面（W-03i1）：來源和交接相同，追溯矩陣的覆蓋和交接的 readiness 是同一份計算。
+	const semanticViews: SemanticViewService = createSemanticViewService({
 		projects: projectService,
 		changeSets: options.changeSetStore ?? getChangeSetStore,
 		tokens: options.tokens ?? getTokenService,
@@ -416,6 +431,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		reviews,
 		inbox,
 		handoff,
+		semanticViews,
 		reviewArchiver,
 	})
 	return current
