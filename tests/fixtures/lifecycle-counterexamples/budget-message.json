@@ -1,0 +1,607 @@
+{
+	"subject": {
+		"title": "隨機的 Lifecycle",
+		"summary": "性質測試產生的模型。"
+	},
+	"model": {
+		"kind": "composition",
+		"id": "merge",
+		"members": {
+			"a": "idle"
+		},
+		"events": {
+			"sync": [
+				{
+					"member": "a",
+					"event": "a"
+				}
+			],
+			"merge": [
+				{
+					"member": "a",
+					"event": "done"
+				}
+			],
+			"ev0": [
+				{
+					"member": "a",
+					"event": "sync"
+				}
+			],
+			"ev1": [
+				{
+					"member": "a",
+					"event": "go"
+				}
+			],
+			"ev2": [
+				{
+					"member": "a",
+					"event": "go"
+				}
+			],
+			"ev3": [
+				{
+					"member": "a",
+					"event": "done"
+				}
+			]
+		},
+		"defs": {
+			"idle": {
+				"kind": "fsm",
+				"id": "idle",
+				"initial": "stop",
+				"states": {
+					"stop": {
+						"on": {
+							"a": "go",
+							"sync": "go",
+							"go": "a"
+						}
+					},
+					"go": {
+						"on": {
+							"done": "go",
+							"sync": "go",
+							"go": "go"
+						}
+					},
+					"a": {
+						"on": {
+							"a": "go",
+							"go": "a"
+						}
+					}
+				},
+				"assertions": {
+					"stop": {
+						"kind": "transition",
+						"event": "go",
+						"when": {
+							"kind": "implies",
+							"if": {
+								"kind": "state",
+								"is": "stop"
+							},
+							"then": {
+								"kind": "enabled",
+								"event": "a"
+							}
+						},
+						"assert": {
+							"kind": "not",
+							"of": {
+								"kind": "any",
+								"of": [
+									{
+										"kind": "state",
+										"is": "a"
+									}
+								]
+							}
+						}
+					}
+				}
+			},
+			"go": {
+				"kind": "composition",
+				"id": "go",
+				"members": {
+					"b": "idle",
+					"c": "idle",
+					"run": "idle",
+					"merge": "idle"
+				},
+				"events": {
+					"idle": [
+						{
+							"member": "b",
+							"event": "a"
+						}
+					],
+					"done": [
+						{
+							"member": "b",
+							"event": "sync"
+						}
+					],
+					"b": [
+						{
+							"member": "c",
+							"event": "a"
+						}
+					],
+					"go": [
+						{
+							"member": "run",
+							"event": "a"
+						}
+					],
+					"merge": [
+						{
+							"member": "run",
+							"event": "sync"
+						}
+					],
+					"sync": [
+						{
+							"member": "run",
+							"event": "go"
+						}
+					],
+					"run": [
+						{
+							"member": "merge",
+							"event": "done"
+						}
+					],
+					"stop": [
+						{
+							"member": "merge",
+							"event": "sync"
+						}
+					],
+					"a": [
+						{
+							"member": "merge",
+							"event": "go"
+						}
+					],
+					"ev0": [
+						{
+							"member": "b",
+							"event": "sync"
+						},
+						{
+							"member": "merge",
+							"event": "sync"
+						}
+					],
+					"ev1": [
+						{
+							"member": "c",
+							"event": "a"
+						},
+						{
+							"member": "b",
+							"event": "sync"
+						}
+					],
+					"ev2": [
+						{
+							"member": "b",
+							"event": "sync"
+						},
+						{
+							"member": "merge",
+							"event": "done"
+						}
+					]
+				}
+			},
+			"stop": {
+				"kind": "composition",
+				"id": "stop",
+				"members": {
+					"idle": "go",
+					"merge": "go"
+				},
+				"events": {
+					"done": [
+						{
+							"member": "idle",
+							"event": "idle"
+						}
+					],
+					"a": [
+						{
+							"member": "idle",
+							"event": "done"
+						}
+					],
+					"stop": [
+						{
+							"member": "idle",
+							"event": "b"
+						}
+					],
+					"merge": [
+						{
+							"member": "idle",
+							"event": "go"
+						}
+					],
+					"idle": [
+						{
+							"member": "idle",
+							"event": "merge"
+						}
+					],
+					"c": [
+						{
+							"member": "idle",
+							"event": "sync"
+						}
+					],
+					"sync": [
+						{
+							"member": "idle",
+							"event": "stop"
+						}
+					],
+					"run": [
+						{
+							"member": "idle",
+							"event": "a"
+						}
+					],
+					"b": [
+						{
+							"member": "idle",
+							"event": "ev0"
+						}
+					],
+					"go": [
+						{
+							"member": "idle",
+							"event": "ev1"
+						}
+					],
+					"ev0": [
+						{
+							"member": "idle",
+							"event": "ev2"
+						}
+					],
+					"ev1": [
+						{
+							"member": "merge",
+							"event": "done"
+						}
+					],
+					"ev2": [
+						{
+							"member": "merge",
+							"event": "b"
+						}
+					],
+					"ev3": [
+						{
+							"member": "merge",
+							"event": "go"
+						}
+					],
+					"ev4": [
+						{
+							"member": "merge",
+							"event": "merge"
+						}
+					],
+					"ev5": [
+						{
+							"member": "merge",
+							"event": "sync"
+						}
+					],
+					"ev6": [
+						{
+							"member": "merge",
+							"event": "run"
+						}
+					],
+					"ev7": [
+						{
+							"member": "merge",
+							"event": "stop"
+						}
+					],
+					"ev8": [
+						{
+							"member": "merge",
+							"event": "a"
+						}
+					],
+					"ev9": [
+						{
+							"member": "merge",
+							"event": "ev0"
+						}
+					],
+					"ev10": [
+						{
+							"member": "merge",
+							"event": "ev1"
+						}
+					],
+					"ev11": [
+						{
+							"member": "merge",
+							"event": "ev2"
+						}
+					],
+					"ev12": [
+						{
+							"member": "merge",
+							"event": "go"
+						},
+						{
+							"member": "idle",
+							"event": "a"
+						}
+					],
+					"ev13": [
+						{
+							"member": "merge",
+							"event": "merge"
+						}
+					]
+				},
+				"observables": {
+					"go": {
+						"kind": "enabled",
+						"event": "run",
+						"member": "idle"
+					}
+				},
+				"assertions": {
+					"run": {
+						"kind": "invariant",
+						"assert": {
+							"kind": "enabled",
+							"event": "ev0"
+						}
+					}
+				}
+			},
+			"run": {
+				"kind": "composition",
+				"id": "run",
+				"members": {
+					"b": "idle",
+					"run": "idle",
+					"a": "idle",
+					"sync": "stop"
+				},
+				"events": {
+					"ev0": [
+						{
+							"member": "b",
+							"event": "a"
+						}
+					],
+					"ev1": [
+						{
+							"member": "b",
+							"event": "done"
+						}
+					],
+					"ev2": [
+						{
+							"member": "b",
+							"event": "sync"
+						}
+					],
+					"ev3": [
+						{
+							"member": "b",
+							"event": "go"
+						}
+					],
+					"ev4": [
+						{
+							"member": "run",
+							"event": "sync"
+						}
+					],
+					"ev5": [
+						{
+							"member": "run",
+							"event": "go"
+						}
+					],
+					"ev6": [
+						{
+							"member": "a",
+							"event": "a"
+						}
+					],
+					"ev7": [
+						{
+							"member": "a",
+							"event": "done"
+						}
+					],
+					"ev8": [
+						{
+							"member": "a",
+							"event": "sync"
+						}
+					],
+					"ev9": [
+						{
+							"member": "a",
+							"event": "go"
+						}
+					],
+					"ev10": [
+						{
+							"member": "sync",
+							"event": "done"
+						}
+					],
+					"ev11": [
+						{
+							"member": "sync",
+							"event": "a"
+						}
+					],
+					"ev12": [
+						{
+							"member": "sync",
+							"event": "merge"
+						}
+					],
+					"ev13": [
+						{
+							"member": "sync",
+							"event": "idle"
+						}
+					],
+					"ev14": [
+						{
+							"member": "sync",
+							"event": "c"
+						}
+					],
+					"ev15": [
+						{
+							"member": "sync",
+							"event": "sync"
+						}
+					],
+					"ev16": [
+						{
+							"member": "sync",
+							"event": "run"
+						}
+					],
+					"ev17": [
+						{
+							"member": "sync",
+							"event": "go"
+						}
+					],
+					"ev18": [
+						{
+							"member": "sync",
+							"event": "ev1"
+						}
+					],
+					"ev19": [
+						{
+							"member": "sync",
+							"event": "ev3"
+						}
+					],
+					"ev20": [
+						{
+							"member": "sync",
+							"event": "ev4"
+						}
+					],
+					"ev21": [
+						{
+							"member": "sync",
+							"event": "ev5"
+						}
+					],
+					"ev22": [
+						{
+							"member": "sync",
+							"event": "ev6"
+						}
+					],
+					"ev23": [
+						{
+							"member": "sync",
+							"event": "ev7"
+						}
+					],
+					"ev24": [
+						{
+							"member": "sync",
+							"event": "ev8"
+						}
+					],
+					"ev25": [
+						{
+							"member": "sync",
+							"event": "ev9"
+						}
+					],
+					"ev26": [
+						{
+							"member": "sync",
+							"event": "ev11"
+						}
+					],
+					"ev27": [
+						{
+							"member": "sync",
+							"event": "ev12"
+						}
+					],
+					"ev28": [
+						{
+							"member": "sync",
+							"event": "ev12"
+						}
+					],
+					"ev29": [
+						{
+							"member": "sync",
+							"event": "ev9"
+						},
+						{
+							"member": "run",
+							"event": "go"
+						}
+					]
+				}
+			}
+		}
+	},
+	"events": {
+		"sync": {
+			"initiator": "environment"
+		},
+		"merge": {
+			"initiator": "service"
+		},
+		"ev0": {
+			"title": "事件 ev0"
+		},
+		"ev1": {
+			"title": "事件 ev1"
+		},
+		"ev2": {
+			"initiator": "user"
+		},
+		"ev3": {
+			"title": "事件 ev3"
+		}
+	},
+	"states": {
+		"a=stop": {
+			"narrative": "狀態 stop"
+		},
+		"a=go": {
+			"narrative": "狀態 go",
+			"transient": true
+		},
+		"a=a": {
+			"narrative": "狀態 a"
+		}
+	}
+}

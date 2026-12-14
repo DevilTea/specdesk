@@ -11,7 +11,7 @@ import type { CompiledLifecycle, LifecycleElementLeaf } from '../../src/platform
 import type { LifecycleCompositionElement, LifecycleElements, LifecycleFsmElement } from '../../src/platform/semantic/lifecycle-elements'
 import { lifecycleKeyView } from '../../src/platform/semantic/lifecycle-key-view'
 import { importLegacyLifecycle, type LegacyLifecycleInput } from '../../src/platform/semantic/lifecycle-import'
-import { lintLifecycle } from '../../src/platform/semantic/lifecycle-lint'
+import { LIFECYCLE_FINDING_LIST_LIMIT, lintLifecycle } from '../../src/platform/semantic/lifecycle-lint'
 
 /** 四份舊格式 fixture（11 §7.2 劃掉的格式，結束條件 3）。 */
 export const LEGACY_LIFECYCLE_FIXTURES = Object.freeze(['slice-a-final', 'slice-a-pre-d218', 'slice-a-pre-d219', 'slice-c-forced-empty'] as const)
@@ -73,7 +73,8 @@ export function analyzeCompiled(compiled: CompiledLifecycle) {
 	// 行為的 error（探索可達狀態時遇到的失敗）：bedrock 照順序探索宣告和可達狀態，遇到第一個失敗就停，後面的宣告不再檢查。順序
 	// 和名稱的排序有關，所以有好幾個失敗時回報哪一個、停下來之前已經列出哪些 warning，都會隨名稱改變（和見證路徑同一類，D337）。
 	// 這種模型寫入時就被拒絕（11 §7.4）；名稱無關的是「有行為的 error、模型無效」這個判定，只比這一點（D351）。預算邊界上「行為的
-	// error」和「檢查沒有完成」也可能因探索順序而不同（D351）。
+	// error」和「檢查沒有完成」也可能因探索順序而不同（D351）。同一類：檢查沒有完成（`incomplete`）時，訊息寫的是先用完哪一種預算
+	// （驗證的工作量或引擎的工作量），先用完哪一種由探索順序決定，所以這種診斷只比碼、等級和位置，不比訊息〔判讀〕。
 	const behavioral = definition.diagnostics.some(item => BEHAVIORAL_ERRORS.has(item.code))
 	const diagnostics = behavioral ? [{ code: 'behavioral', severity: 'error' }] : sortCanonical(definition.diagnostics.map((item) => {
 		const location = compiled.locateDiagnostic(item)
@@ -81,12 +82,22 @@ export function analyzeCompiled(compiled: CompiledLifecycle) {
 			code: item.code,
 			severity: item.severity,
 			location,
-			message: compiled.message(item.message),
+			...(item.severity === 'incomplete' ? {} : { message: compiled.message(item.message) }),
 			...(item.snapshot === undefined ? {} : { snapshot: leafText(compiled.snapshot(item.snapshot, location.machine)) }),
 		}
 	}))
 	const lint = lintLifecycle(compiled.data, definition)
-	const lintItems = sortCanonical(lint.findings.map(item => ({ code: item.code, kind: item.kind, location: compiled.locateDataPointer(item.path) })))
+	// 同一種診斷超過上限時，lint 只列前面幾筆，其餘合成一筆 `lifecycle.more_findings`。列出哪幾筆照 member 路徑的走訪順序，順序和名稱的
+	// 排序有關（和見證路徑、截斷的衍生路徑同一類，D337、D351〔判讀〕）；名稱無關的是那一種診斷總共幾筆。被截斷的那一種只比總數。
+	const cut = new Map<string, number>()
+	for (const item of lint.findings) {
+		const more = item.code === 'lifecycle.more_findings' ? /^(\d+) more (\S+) findings are not listed\.$/u.exec(item.message) : null
+		if (more) cut.set(more[2]!, LIFECYCLE_FINDING_LIST_LIMIT + Number(more[1]))
+	}
+	const lintItems = sortCanonical([
+		...lint.findings.filter(item => !cut.has(item.code)).map(item => ({ code: item.code, kind: item.kind, location: compiled.locateDataPointer(item.path) })),
+		...[...cut].map(([code, total]) => ({ code, total })),
+	])
 	const root = compiled.data.model.id as string
 	const rootId = compiled.resolve('machine', undefined, root)!
 	const stateKey = (key: string) => compiled.locateDataPointer(`/states/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`)

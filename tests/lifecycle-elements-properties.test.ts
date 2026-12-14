@@ -1,11 +1,16 @@
 import { defineLifecycle, getReachableStateCount, verifyLifecycleAssertions } from 'bedrock/lifecycle'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import { canonicalJsonStringify } from '../src/domain/canonical-json'
+import { LIFECYCLE_DEFINE_LIMITS } from '../src/platform/semantic/lifecycle-check'
 import { compileLifecycle } from '../src/platform/semantic/lifecycle-compile'
 import { lifecycleElementsDigest, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 import { importLegacyLifecycle } from '../src/platform/semantic/lifecycle-import'
+import { LIFECYCLE_FINDING_LIST_LIMIT, lintLifecycle } from '../src/platform/semantic/lifecycle-lint'
 import { legacyLifecycleArbitrary, legacyLifecycleArbitraryWith, type LegacyLifecycle } from './support/lifecycle-arbitrary'
 import { analyzeCompiled, fixedIds, omit } from './support/lifecycle-elements'
 
@@ -132,6 +137,42 @@ describe('兩種名稱的分析結果相同，改 key 不改變 ID 名稱的輸�
 			const { byKey, byId } = bothNamings(imported(legacy))
 			expect(byId).toEqual(byKey)
 		}), { numRuns: RUNS })
+	})
+
+	// 上面的性質在 CI 上抽到的反例（seed 748282864）縮成固定的例子：同一種 lint 診斷超過列出的上限時，列出哪幾筆照 member 路徑的
+	// 走訪順序，順序跟著名稱的排序走，所以兩種名稱列出的那幾筆可以不同。名稱無關的是總數（D337、D351〔判讀〕）。
+	it('同一種 lint 診斷超過列出的上限：兩種名稱列出的項目可以不同，總數和其他結果相同', () => {
+		// 兩個 member 共用一個 30 個狀態的 FSM，狀態都沒有敘述：60 筆缺用語，只列 50 筆。`b` 先宣告（ID 比較小）、`a` 的 key 排前面。
+		const states = Object.fromEntries(Array.from({ length: 30 }, (_, index) => [`s${index}`, { on: { go: `s${(index + 1) % 30}` } }]))
+		const legacy = {
+			subject: { title: '兩個 member', summary: '共用一個 FSM。' },
+			model: { kind: 'composition', id: 'root', members: { b: 'm', a: 'm' }, events: { goB: [{ member: 'b', event: 'go' }], goA: [{ member: 'a', event: 'go' }] }, defs: { m: { kind: 'fsm', id: 'm', initial: 's0', states } } },
+		}
+		const elements = imported(legacy as Parameters<typeof importLegacyLifecycle>[0])
+		const listedStates = (naming: 'key' | 'id') => {
+			const compiled = compileLifecycle(elements, naming)
+			const found = lintLifecycle(compiled.data, defineLifecycle(compiled.config)).findings
+			expect(found.filter(item => item.code === 'lifecycle.more_findings').map(item => item.message)).toEqual(['10 more lifecycle.state_wording_missing findings are not listed.'])
+			return found.filter(item => item.code === 'lifecycle.state_wording_missing').map(item => canonical(compiled.locateDataPointer(item.path))).sort()
+		}
+		expect(listedStates('key')).toHaveLength(LIFECYCLE_FINDING_LIST_LIMIT)
+		expect(listedStates('id')).not.toEqual(listedStates('key'))
+		const { byKey, byId } = bothNamings(elements)
+		expect(byKey.lintItems).toContainEqual({ code: 'lifecycle.state_wording_missing', total: 60 })
+		expect(byId).toEqual(byKey)
+	})
+
+	// 同一個性質抽到的另一個反例（seed 534253302，模型存成 fixture）：兩種名稱都在同一個機器上用完預算、檢查沒有完成，但先用完的
+	// 預算不同（探索順序跟著名稱的排序走），訊息因此不同。預算邊界上的差異 D351 已經允許；名稱無關的是「這裡的檢查沒有完成」。
+	it('預算邊界上兩種名稱先用完的預算可以不同：只比「檢查沒有完成」和位置，不比訊息（D351）', () => {
+		const legacy = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'lifecycle-counterexamples', 'budget-message.json'), 'utf8')) as Parameters<typeof importLegacyLifecycle>[0]
+		const elements = imported(legacy)
+		const incomplete = (naming: 'key' | 'id') => defineLifecycle(compileLifecycle(elements, naming).config, { validation: LIFECYCLE_DEFINE_LIMITS }).diagnostics.filter(item => item.severity === 'incomplete').map(item => [item.code, item.message])
+		expect(incomplete('key')).toEqual([['VALIDATION_BUDGET_EXCEEDED', 'Validation work budget exhausted.']])
+		expect(incomplete('id')).toEqual([['VALIDATION_BUDGET_EXCEEDED', 'Engine work budget exhausted.']])
+		const { byKey, byId } = bothNamings(elements)
+		expect(byKey.diagnostics).toEqual([{ code: 'VALIDATION_BUDGET_EXCEEDED', severity: 'incomplete', location: expect.objectContaining({ machine: expect.any(String) }) }])
+		expect(byId).toEqual(byKey)
 	})
 
 
