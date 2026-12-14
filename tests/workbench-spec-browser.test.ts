@@ -374,6 +374,17 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			delete control.pageCommit
 			await matrix.locator('[data-spec-matrix-more]').click()
 			await expect.poll(shown, { timeout: 15_000 }).toEqual([...doors, LATE])
+
+			// 一打開就是讀不到的篩選（例如連結裡的 Feature 後來不在了）：還沒讀到任何一份，篩選的選單也在，可以換回全部。
+			control.more = false
+			control.fail = ids.x!
+			await go(page, `/projects/${slug}/spec?view=matrix&feature=${ids.x}`)
+			await matrix.locator('[data-load-error]').waitFor({ timeout: 15_000 })
+			expect(await shown()).toEqual([])
+			delete control.fail
+			await pick('All features')
+			await expect.poll(shown, { timeout: 15_000 }).toEqual(everything)
+			expect(search(page).has('feature')).toBe(false)
 		}
 		finally { await close(context, page) }
 	}, 180_000)
@@ -381,11 +392,15 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 	it('writes the commit that is on screen: when a panel reads a newer commit than the outline, the outline is read again', async () => {
 		const { context, page } = await signedIn()
 		try {
-			// 來源「往前走了」之後，每一個讀取回來的 commit 都換成新的那一個。
-			const MOVED = 'f'.repeat(40)
-			let moved = false
+			// 來源「往前走了」之後，每一個讀取回來的 commit 都換成新的那一個；大綱的讀取可以換成失敗。
+			let moved: string | undefined
+			let outlineFails = false
 			await page.route(url => url.pathname === `/api/projects/${slug}/semantic` || url.pathname.startsWith(`/api/projects/${slug}/semantic/`), async (route) => {
-				if (!moved) {
+				if (outlineFails && new URL(route.request().url()).pathname === `/api/projects/${slug}/semantic`) {
+					await route.fulfill({ status: 409, json: { code: 'semantic.source_unavailable', message: 'The source cannot be read right now.' } })
+					return
+				}
+				if (moved === undefined) {
 					await route.fallback()
 					return
 				}
@@ -394,20 +409,37 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 					await route.fulfill({ response })
 					return
 				}
-				await route.fulfill({ response, json: { ...await response.json() as Record<string, unknown>, gitCommit: MOVED } })
+				await route.fulfill({ response, json: { ...await response.json() as Record<string, unknown>, gitCommit: moved } })
 			})
+			const MOVED = 'f'.repeat(40)
 			await go(page, `/projects/${slug}/spec`)
 			await page.locator('[data-spec-outline]').waitFor({ timeout: 15_000 })
 			const commit = async () => (await page.locator('[data-spec-source-commit]').innerText()).trim()
 			expect(await commit()).toBe(head('main').slice(0, 8))
 			// 打開一個節點：節點讀到的是新的 commit，大綱跟著重讀，畫面寫的 commit 就是節點顯示的那一個。
-			moved = true
+			moved = MOVED
 			await page.locator(`[data-spec-outline-node="${ids.r1}"]`).first().click()
 			await page.locator(`[data-spec-node][data-spec-node-id="${ids.r1}"] [data-spec-anchor]`).first().waitFor({ timeout: 15_000 })
 			await expect.poll(commit, { timeout: 15_000 }).toBe(MOVED.slice(0, 8))
 			// 大綱還在，節點也還開著。
 			expect(await page.locator(`[data-spec-outline-node="${ids.r1}"]`).first().getAttribute('aria-current')).toBe('true')
 			await page.locator('[data-spec-relations-list]').waitFor({ timeout: 15_000 })
+
+			// 來源又往前走，這次大綱重讀失敗：寫出錯誤，已經讀到的大綱和打開的節點都還在；重試成功後 commit 跟上。
+			const AGAIN = 'e'.repeat(40)
+			moved = AGAIN
+			outlineFails = true
+			await page.locator(`[data-spec-outline-node="${ids.r3}"]`).first().click()
+			await page.locator(`[data-spec-node][data-spec-node-id="${ids.r3}"] [data-spec-anchor]`).first().waitFor({ timeout: 15_000 })
+			await page.locator('[data-spec-outline-error]').waitFor({ timeout: 15_000 })
+			expect(await page.locator(`[data-spec-outline-node="${ids.r3}"]`).first().getAttribute('aria-current')).toBe('true')
+			expect(await attributes(page, '[data-spec-anchor]', 'data-spec-anchor-kind')).toEqual(['invariant'])
+			expect(await commit()).toBe(MOVED.slice(0, 8))
+			outlineFails = false
+			await page.locator('[data-spec-outline-error]').getByRole('button', { name: 'Retry', exact: true }).click()
+			await expect.poll(commit, { timeout: 15_000 }).toBe(AGAIN.slice(0, 8))
+			expect(await page.locator('[data-spec-outline-error]').count()).toBe(0)
+			expect(await page.locator(`[data-spec-node][data-spec-node-id="${ids.r3}"] [data-spec-anchor]`).count()).toBe(1)
 		}
 		finally { await close(context, page) }
 	}, 180_000)

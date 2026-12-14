@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildOutlineTree, cellText, decisionTableLayout, outlineNames, outlinePathsTo, relationLayout, relationPairs, RELATION_GRAPH_HEIGHT, RELATION_GRAPH_WIDTH, shortLabel, specNodeKind } from '../app/utils/spec-view'
+import { buildOutlineTree, cellText, decisionTableLayout, outlineNames, outlinePathsTo, relationLayout, relationNodeKind, relationPairs, RELATION_GRAPH_HEIGHT, RELATION_GRAPH_WIDTH, RELATION_KIND_ICONS, shortLabel, specNodeKind } from '../app/utils/spec-view'
 import type { OutlineEntryView } from '../src/server/projects/semantic-views'
 
 // 驗收依據（W-03i1，docs/plan/phase-1.md 的 W-03i1 列和 P1-26；11 §6、11 §8）。語意規格畫面把伺服器的資料排成畫面的純函式；
@@ -187,6 +187,18 @@ describe('local relation graph layout (P1-26, 11 §6, D142)', () => {
 		const ring = relationLayout('c', [{ id: 'c', distance: 0 }, { id: 'a', distance: 1 }, { id: 'b', distance: 1 }], [edge('a', 'c'), edge('c', 'b')])
 		expect(ring.get('a')).toEqual({ x: RELATION_GRAPH_WIDTH / 2, y: RELATION_GRAPH_HEIGHT / 2 - 150 })
 		expect(ring.get('b')).toEqual({ x: RELATION_GRAPH_WIDTH / 2, y: RELATION_GRAPH_HEIGHT / 2 + 150 })
+	})
+
+	it('tells spec nodes from other resources and from targets that do not exist (11 §6: which resources a node touches)', () => {
+		// 語意規格的節點照自己的種類；別的有索引的資源（fixture 這些）是「其他資源」；不存在的目標不管伺服器寫它是什麼種類都是「找不到」。
+		expect(relationNodeKind({ kind: 'rule' })).toBe('rule')
+		expect(relationNodeKind({ kind: 'lifecycle' })).toBe('lifecycle')
+		expect(relationNodeKind({ kind: 'fixture' })).toBe('other')
+		expect(relationNodeKind({ kind: 'view' })).toBe('other')
+		expect(relationNodeKind({ kind: 'missing' })).toBe('other')
+		expect(relationNodeKind({ kind: 'rule', missing: true })).toBe('missing')
+		expect(relationNodeKind({ kind: 'toString' })).toBe('other')
+		for (const kind of ['rule', 'fixture', 'toString'] as const) expect(RELATION_KIND_ICONS[relationNodeKind({ kind })]).toMatch(/^i-lucide-/u)
 	})
 
 	it('shortens long labels by character, not by code unit', () => {

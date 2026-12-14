@@ -21,7 +21,8 @@ import { getServerRuntime } from './runtime'
  * - `GET /api/projects/:slug/semantic[?kinds=story,feature&includeDeleted=true&cursor=…&limit=…]`：大綱樹，`{ entries, nextCursor? }`；
  *   Feature 帶它的 Rule，Story 帶 `motivates`，Scenario 帶 `demonstrates`，名詞帶 `key`。
  * - `GET /api/projects/:slug/semantic/nodes/:nodeId[?includeDeletedRules=true&lifecycleViews=diagrams,…]`：一個節點；Rule 的錨點帶顯示字串，
- *   決策表是 key 檢視。節點不存在回 404 `semantic.node_not_found`。
+ *   決策表是 key 檢視，另外帶 `decisionTableColumns`（每個輸入欄在 key 檢視的 `when` 裡用的鍵和顯示名稱，照 `inputs` 的順序）。節點不存在
+ *   回 404 `semantic.node_not_found`。
  * - `GET /api/projects/:slug/semantic/traceability[?feature=<Feature ID>&offset=…&limit=…]`：追溯矩陣，一列一條 Rule，欄是 Scenario 和
  *   Lifecycle（D46、D116）；每一列帶依據（種類和證據層級分開，D312）、檢查標示（寫出實際檢查了什麼，D265）、邊界覆蓋和落在它上面的其他
  *   覆蓋診斷。`summary` 是篩選之後的，`workspace` 是整個 Workspace 的。`feature` 不是這個來源裡的 Feature 回 404 `semantic.node_not_found`。

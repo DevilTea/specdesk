@@ -1,18 +1,24 @@
 import { watch } from 'vue'
 
 /**
- * 語意規格畫面的每一塊（節點、關聯圖、矩陣）都是各自讀的，讀的時候來源可能已經往前走了（服務更新了長期分支，或 Agent 又寫了變更集）。
- * 頁面上寫的 commit 是大綱那一次讀的；這裡讓兩邊對齊，畫面寫的 commit 就是每一塊顯示的那一個：
+ * 語意規格畫面上寫的 commit 要是畫面顯示的那一個（D84）。大綱、節點、關聯圖、矩陣各自讀取，來源在兩次讀取之間往前走了，它們讀到的
+ * commit 就會不一樣。每一塊都用這個對齊：
  *
- * - 這一塊每讀到一份資料，就把它的 commit 告訴頁面（`report`）；頁面發現和大綱的不一樣時重讀大綱。
- * - 頁面的 commit（`expected`）換了、而且和這一塊顯示的不一樣時，這一塊重讀。
+ * - 顯示的 commit 回報給頁面（`report`）：頁面發現和它寫的不一樣，就重讀大綱。
+ * - 顯示的 commit 和頁面寫的（`expected`）不一樣時，這一塊自己也重讀一次。不管是哪一邊先讀到、哪一邊比較舊都會對齊：這一塊比較舊，
+ *   重讀就跟上；頁面比較舊，頁面重讀之後 `expected` 會變成這一塊顯示的。
  *
- * 兩邊都只在資料或 commit 真的換了的時候才動，來源不再往前走就會停下來。
+ * 同一組（顯示的、頁面寫的）只重讀一次，來源只會往前走，所以會停下來。
  */
 export function useSpecCommit(shown: () => Readonly<{ gitCommit: string }> | undefined, expected: () => string | undefined, refresh: () => unknown, report: (gitCommit: string) => void): void {
-	watch(shown, (view) => { if (view) report(view.gitCommit) })
-	watch(expected, (commit) => {
-		const view = shown()
-		if (commit !== undefined && view && view.gitCommit !== commit) void refresh()
+	let handled: string | undefined
+	watch([() => shown()?.gitCommit, expected], ([commit, wanted]) => {
+		if (commit === undefined) return
+		report(commit)
+		if (wanted === undefined || wanted === commit) return
+		const pair = `${commit}\n${wanted}`
+		if (handled === pair) return
+		handled = pair
+		void refresh()
 	})
 }

@@ -90,8 +90,9 @@ const outline = useResource(async (): Promise<Outline | undefined> => {
 			cursor = part.nextCursor
 			if (!cursor) break
 		}
-		if (moved && attempt < OUTLINE_RETRIES) continue
-		return { key, entries, gitCommit: gitCommit ?? '', diagnostics, truncated: moved || cursor !== undefined }
+		if (!moved) return { key, entries, gitCommit: gitCommit ?? '', diagnostics, truncated: cursor !== undefined }
+		// 一直讀不到同一個 commit 的完整一份：當成這次讀取失敗（畫面有「重試」），不拿半份出來顯示。
+		if (attempt >= OUTLINE_RETRIES) throw new Error('The source kept moving while the outline was read.')
 	}
 }, t('spec.outline.loadError'))
 watch(sourceKey, () => { void outline.refresh() }, { immediate: true })
@@ -100,6 +101,8 @@ watch(sourceKey, () => { void outline.refresh() }, { immediate: true })
 const current = computed(() => outline.data.value?.key === sourceKey.value ? outline.data.value : undefined)
 const entries = computed(() => current.value?.entries ?? [])
 const tree = computed(() => buildOutlineTree(entries.value))
+/** 讀取失敗，而且沒有正在重讀。 */
+const outlineFailed = computed(() => outline.error.value !== undefined && !outline.loading.value)
 const names = computed(() => outlineNames(entries.value))
 
 /**
@@ -290,10 +293,12 @@ const short = (commit: string): string => commit.slice(0, 8)
       />
 
       <template v-else>
+        <!-- 大綱會在背景重讀（來源往前走了、連線恢復）：重讀失敗時寫出錯誤，已經讀到的那一份留在畫面上。 -->
         <WbLoadError
-          v-if="outline.error.value"
+          v-if="outlineFailed && outline.error.value"
           :title="t('spec.outline.loadError')"
           :error="outline.error.value"
+          data-spec-outline-error
           @retry="outline.refresh()"
         />
         <p
@@ -305,7 +310,7 @@ const short = (commit: string): string => commit.slice(0, 8)
         </p>
 
         <div
-          v-if="current && !outline.error.value"
+          v-if="current"
           class="grid gap-6 lg:grid-cols-[minmax(16rem,24rem)_minmax(0,1fr)]"
         >
           <div class="space-y-3">

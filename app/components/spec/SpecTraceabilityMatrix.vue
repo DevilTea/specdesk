@@ -87,11 +87,19 @@ const rows = computed(() => [...(view.value?.rows ?? []), ...extra.value])
 const grouped = computed(() => rows.value.map((row, index) => ({ row, heading: index === 0 || rows.value[index - 1]!.feature.id !== row.feature.id, details: details(row) })))
 
 const ALL = 'all'
-/** 篩選的選項用最近讀到的那一份（不管它是用哪個篩選讀的，清單都是整個 Workspace 的）：這個篩選讀不到時還能換別的。 */
-const filterItems = computed(() => [
-	{ value: ALL, label: t('spec.matrix.filter.all') },
-	...(first.data.value?.view.features ?? []).map(feature => ({ value: feature.id, label: feature.title || feature.id })),
-])
+/**
+ * 篩選的選項用最近讀到的那一份（不管它是用哪個篩選讀的，清單都是整個 Workspace 的）：這個篩選讀不到時還能換別的。現在的篩選不在清單裡
+ * （還沒讀到任何一份，或它不是這個來源裡的 Feature）時也列出來，寫它的 ID，選單才看得出現在選的是什麼、也才能換回「全部」。
+ */
+const filterItems = computed(() => {
+	const features = (first.data.value?.view.features ?? []).map(feature => ({ value: feature.id, label: feature.title || feature.id }))
+	const current = props.feature
+	return [
+		{ value: ALL, label: t('spec.matrix.filter.all') },
+		...features,
+		...(current !== undefined && !features.some(feature => feature.value === current) ? [{ value: current, label: current }] : []),
+	]
+})
 const filter = computed({
 	get: () => props.feature ?? ALL,
 	set: (value: string) => emit('update:feature', value === ALL ? undefined : value),
@@ -147,7 +155,7 @@ function details(row: TraceabilityRow): readonly Detail[] {
     />
 
     <div
-      v-if="first.data.value"
+      v-if="first.data.value || props.feature"
       class="flex flex-wrap items-end gap-x-6 gap-y-3"
     >
       <UFormField
