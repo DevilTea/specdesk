@@ -2,6 +2,8 @@ export { canonicalDecimal as canonicalExpressionDecimal } from '../core/lattice'
 // bedrock/expression：有型別的名詞、Formula 和 Predicate（D306、D307、D310）。wire format 見 docs/expression/wire-format.md。
 export type { UnitParseResult as ExpressionUnitParseResult } from '../core/unit'
 export { formatUnit as formatExpressionUnit, parseUnit as normalizeExpressionUnit } from '../core/unit'
+export type { ExpressionBoundaryInputs, ExpressionBoundaryInputsResult, ExpressionBoundaryOptions, ExpressionBoundaryPoint } from './boundaries'
+export { findExpressionBoundaryInputs } from './boundaries'
 export type { ExpressionBranch, ExpressionBranchesResult, ExpressionBranchOptions } from './branches'
 export { analyzeExpressionBranches } from './branches'
 export type { DefineExpressionResult, ValidatedExpressionDefinition } from './definition'

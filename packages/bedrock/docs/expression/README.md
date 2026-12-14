@@ -216,6 +216,19 @@ const moreQuantityNeverLowersSubtotal = {
 
 handle 不合法時是 `{ success: false, diagnostics }`（`DEFINITION_NOT_VALIDATED`）。
 
+
+## 落在比較的切換點上的輸入
+
+`findExpressionBoundaryInputs(handle, points, { seed?, samples?, thresholds?, shrinkSteps?, limits? })` 對每個切換點各找一組合法輸入。一個切換點是 `{ path, step }`：`path` 是公式或 Predicate 裡一個數值比較的位置（`getExpressionComparisons` 列的、`operand` 是 `number` 的那些；性質裡的和 `in` 不算），`step` 是 `-1`、`0` 或 `1`。「落在切換點上」是指直接求比較所在的公式（或 Predicate）求得出值，求值時算到這個比較，而且兩邊的差（左邊減右邊）剛好是 `step × 10^-scale`，`scale` 是 `getExpressionComparisons` 給的那個。例如 `amount ≥ 1000`（整數）的三個切換點是 `amount` 等於 999、1000、1001。比較在 `sum` 裡時，只要有一筆明細落在上面就算。
+
+作法和 `if` 的分支相同：先抽樣（每個公式各抽一次），沒碰到的再問證明層，證明層找到的輸入用求值器確認過才回報。結果是 `{ success: true, points }`，順序和要求的相同，每一項（`ExpressionBoundaryInputs`）是：
+
+- `{ status: 'found', found, inputs, minimal }`：`inputs` 是落在切換點上的一組輸入（那個公式或 Predicate 用到的名詞），已經縮小；縮到局部最小時 `minimal` 是 true。`found` 是 `sample` 或 `proof`。
+- `{ status: 'unreachable', method }`：證明沒有合法輸入落在這個切換點上（例如名詞的下限是 0，`amount ≥ 0` 的 `-1` 就沒有），`method` 和 `proveExpression` 的相同。
+- `{ status: 'unknown', reason, diagnostics }`：抽樣沒碰到，也證不出沒有；只是還不知道。
+
+`points` 裡有不是數值比較的位置、或 `step` 不是這三個值時，整個要求不成立：`{ success: false, diagnostics }`，診斷碼是 `QUERY_INVALID`。同一份定義、要求和設定，結果一定相同。
+
 ## 結構上的單調性
 
 `analyzeExpressionMonotonicity(handle)` 從公式的結構推出「這個輸入變大，結果不會變小（或不會變大）」（D347 第 1 點 (b)）。推得出來的就是證明：不抽樣，也不會有反例。結果是 `{ success: true, monotonic }`，照公式在定義裡的順序排，每一項（`ExpressionMonotonicity`）是 `{ formula, noun, field?, direction }`：

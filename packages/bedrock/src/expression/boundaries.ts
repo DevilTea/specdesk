@@ -1,0 +1,174 @@
+// 數值比較的切換點（邊界值）：對一個 `eq`、`neq`、`gt`、`gte`、`lt`、`lte`，找一組合法輸入，讓直接求它所在的公式（或 Predicate）
+// 求得出值、求值時算到這個比較，而且兩邊的差（左邊減右邊）剛好是 `step × 10^-scale`。`scale` 是 `getExpressionComparisons`
+// 列的那個：兩邊靜態 scale 較細的一個，`10^-scale` 是差的最小間距。
+//
+// 作法和 `if` 分支走不走得到相同（branches.ts）：先抽樣，用求值器記下算到的比較和兩邊的值；沒碰到的再問證明層，把「走到
+// 這個比較，而且差是這個值」寫成同一份定義裡多出來的一個 Predicate，證明它永遠不成立就是沒有這樣的輸入；證明層找到的輸入
+// 用求值器確認才回報。回報的輸入縮到局部最小。
+import type { SourcePath } from '../core/types'
+import type { ExpressionBranchOptions, Route } from './branches'
+import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
+import type { ExpressionProofIncompleteReason, ExpressionProofMethod } from './proof'
+import type { ExpressionSamplingOptions } from './sampling'
+import type { ExpressionDiagnostic, ExpressionInputs, ExpressionLiteral, ExpressionNode, ExpressionPredicate } from './types'
+import { canonicalDecimal } from '../core/lattice'
+import { exact, format, subtract } from './arithmetic'
+import { candidateInputs, reachGoal, routesIn } from './branches'
+import { diagnostic, getCompiled } from './definition'
+import { evaluateExpression } from './evaluation'
+import { readProofLimits, solveGoal } from './proof'
+import { inputStream, shrinkInputs } from './sampling'
+
+/** 一個切換點：`path` 是公式或 Predicate 裡一個數值比較的位置，`step` 是兩邊的差除以 `10^-scale`。 */
+export interface ExpressionBoundaryPoint {
+	path: SourcePath
+	step: -1 | 0 | 1
+}
+
+/** 抽樣的種子、樣本數、另外給的門檻和縮小的步數（意思和抽樣檢查的相同），以及證明的預算。 */
+export type ExpressionBoundaryOptions = ExpressionBranchOptions & Pick<ExpressionSamplingOptions, 'shrinkSteps'>
+
+/**
+ * 一個切換點的結果：
+ * - `found`：`inputs` 是落在切換點上的一組輸入（比較所在的公式或 Predicate 用到的名詞），縮到局部最小時 `minimal` 是 true；
+ *   `found` 是抽樣找到的還是證明層找到的。
+ * - `unreachable`：證明沒有輸入落在這個切換點上，`method` 是證明的方法。
+ * - `unknown`：抽樣沒碰到，也證不出沒有；`reason` 和 `diagnostics` 是證明沒有完成的原因。
+ */
+export type ExpressionBoundaryInputs
+	= | { status: 'found', found: 'sample' | 'proof', inputs: ExpressionInputs, minimal: boolean }
+		| { status: 'unreachable', method: ExpressionProofMethod }
+		| { status: 'unknown', reason: Exclude<ExpressionProofIncompleteReason, 'invalid'>, diagnostics: readonly ExpressionDiagnostic[] }
+
+/** `points` 的順序和要求的相同。 */
+export type ExpressionBoundaryInputsResult
+	= | { success: true, points: readonly ExpressionBoundaryInputs[] }
+		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
+
+interface Wanted {
+	readonly index: number
+	readonly path: SourcePath
+	readonly key: string
+	readonly step: -1 | 0 | 1
+	/** 差要等於的值。 */
+	readonly difference: string
+}
+
+/** `step × 10^-scale` 的十進位字串。 */
+function differenceOf(step: -1 | 0 | 1, scale: number): string {
+	if (step === 0)
+		return '0'
+	return `${step < 0 ? '-' : ''}${scale === 0 ? '1' : `0.${'0'.repeat(scale - 1)}1`}`
+}
+
+/** 比較所在的公式或 Predicate 裡，走到每個比較要成立的條件，key 是比較的 path 的 JSON。 */
+function routesOf(compiled: CompiledExpression, kind: 'formulas' | 'predicates', owner: string): Map<string, Route> {
+	const routes = new Map<string, Route>()
+	const visit = { comparison: (path: SourcePath, route: Route) => void routes.set(JSON.stringify(path), route) }
+	if (kind === 'formulas')
+		routesIn(compiled.definition.formulas![owner]!.expression as ExpressionNode, ['formulas', owner, 'expression'], false, visit)
+	else
+		routesIn(compiled.definition.predicates![owner]!.predicate as ExpressionPredicate, ['predicates', owner, 'predicate'], true, visit)
+	return routes
+}
+
+function nodeAt(compiled: CompiledExpression, path: SourcePath): unknown {
+	return path.reduce<unknown>((value, segment) => (value as Record<string | number, unknown>)[segment], compiled.definition)
+}
+
+/**
+ * 每個切換點各找一組落在上面的輸入（見檔頭）。`points` 的 `path` 要是公式或 Predicate 裡的數值比較（`getExpressionComparisons`
+ * 列的、`operand` 是 `number` 的位置；性質裡的不算），不是的話整個要求不成立。同一份定義、要求和設定，結果一定相同。
+ */
+export function findExpressionBoundaryInputs(handle: ValidatedExpressionDefinition, points: readonly ExpressionBoundaryPoint[], options: ExpressionBoundaryOptions = {}): ExpressionBoundaryInputsResult {
+	const { limits: proofLimits, ...sampling } = options
+	const limits = readProofLimits(proofLimits)
+	const compiled = getCompiled(handle)
+	if (!compiled)
+		return { success: false, diagnostics: [diagnostic('DEFINITION_NOT_VALIDATED', [], 'Finding boundary inputs requires a validated definition')] }
+	const sites = new Map(compiled.comparisons.map(site => [JSON.stringify(site.path), site]))
+	const owners = new Map<string, { kind: 'formulas' | 'predicates', owner: string, wanted: Wanted[] }>()
+	for (const [index, point] of points.entries()) {
+		const key = JSON.stringify(point?.path)
+		const site = sites.get(key)
+		if (!site || site.operand !== 'number' || ![-1, 0, 1].includes(point.step))
+			return { success: false, diagnostics: [diagnostic('QUERY_INVALID', [], `Point ${index} is not a step of -1, 0 or 1 on a numeric comparison of a formula or predicate`)] }
+		// 列得出來的比較只在公式和 Predicate 裡（性質裡的不列），path 的前兩段就是所在的定義。
+		const [kind, owner] = site.path as ['formulas' | 'predicates', string]
+		const entry = owners.get(`${kind}:${owner}`) ?? { kind, owner, wanted: [] }
+		owners.set(`${kind}:${owner}`, entry)
+		entry.wanted.push({ index, path: site.path, key, step: point.step, difference: differenceOf(point.step, site.scale!) })
+	}
+	const results: ExpressionBoundaryInputs[] = []
+	for (const { kind, owner, wanted } of owners.values()) {
+		const target = { kind: 'defined' as const, ...(kind === 'formulas' ? { formula: owner } : { predicate: owner }) }
+		const asked = new Set(wanted.map(item => item.key))
+		/** 這組輸入求得出值時，要找的比較裡算到的每一個和兩邊的差（`<path>\n<差>`，差是正規的十進位字串）；求不出值時是空的。 */
+		const landed = (inputs: ExpressionInputs): Set<string> => {
+			const result = evaluateExpression(handle, inputs, { formulas: kind === 'formulas' ? [owner] : [], predicates: kind === 'predicates' ? [owner] : [], comparisons: true })
+			if (!result.success || result[kind][owner]!.status !== 'value')
+				return new Set()
+			const found = new Set<string>()
+			for (const record of result.comparisons!) {
+				// 同一個定義裡別的比較可能不是數值（列舉的兩邊也是字串），只看要找的。
+				const key = JSON.stringify(record.path)
+				if (!asked.has(key))
+					continue
+				const difference = subtract(exact(record.left as string), exact(record.right as string))
+				found.add(`${key}\n${canonicalDecimal(format(difference, difference.scale))}`)
+			}
+			return found
+		}
+		const mark = (item: Wanted): string => `${item.key}\n${item.difference}`
+		const report = (item: Wanted, found: 'sample' | 'proof', inputs: ExpressionInputs): void => {
+			results[item.index] = { status: 'found', found, ...shrinkInputs(compiled, target, inputs, candidate => landed(candidate)
+				.has(mark(item)), sampling) }
+		}
+		const open = new Map(wanted.map(item => [mark(item), [] as Wanted[]]))
+		for (const item of wanted)
+			open.get(mark(item))!.push(item)
+		const stream = inputStream(compiled, target, sampling)
+		for (let count = 0; count < stream.samples && open.size > 0; count++) {
+			const inputs = stream.next()
+			for (const hit of landed(inputs)) {
+				for (const item of open.get(hit) ?? [])
+					report(item, 'sample', inputs)
+				open.delete(hit)
+			}
+		}
+		if (open.size === 0)
+			continue
+		const routes = routesOf(compiled, kind, owner)
+		for (const items of open.values()) {
+			const [first] = items as [Wanted, ...Wanted[]]
+			const comparison = nodeAt(compiled, first.path) as { args: readonly [ExpressionNode, ExpressionNode] }
+			const { currency, unit } = compiled.dimensions.get(first.key)!
+			const value: ExpressionLiteral = {
+				...(currency !== undefined ? { type: 'money', currency } : { type: first.difference.includes('.') ? 'decimal' : 'integer' }),
+				value: first.difference,
+				...(unit === undefined ? {} : { unit }),
+			} as ExpressionLiteral
+			const taken: ExpressionPredicate = { op: 'eq', args: [{ op: 'sub', args: comparison.args }, { literal: value }] }
+			const solved = solveGoal(reachGoal(compiled, kind, owner, first.path, routes.get(first.key)!, taken), limits)
+			for (const item of items) {
+				if (solved.status === 'proved') {
+					results[item.index] = { status: 'unreachable', method: solved.method }
+				}
+				else if (solved.status === 'incomplete') {
+					results[item.index] = { status: 'unknown', reason: solved.reason as Exclude<ExpressionProofIncompleteReason, 'invalid'>, diagnostics: solved.diagnostics }
+				}
+				else {
+					const inputs = candidateInputs(compiled, target, solved.inputs)
+					if (landed(inputs)
+						.has(mark(item))) {
+						report(item, 'proof', inputs)
+					}
+					else {
+						results[item.index] = { status: 'unknown', reason: 'unconfirmed', diagnostics: [diagnostic('PROOF_LIMIT', item.path, 'A candidate input for the boundary could not be confirmed by evaluation', 'incomplete')] }
+					}
+				}
+			}
+		}
+	}
+	return { success: true, points: results }
+}
