@@ -105,9 +105,14 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 	if (!('kind' in subject)) {
 		const result = check({ kind: 'property', property: name })
 		const checked = verdictOf(world, result)
-		// bedrock 的「檢查不到任何輸入」有三種原因；只有 `assume` 永遠不成立是未完成，其餘是樣本全部捨棄（見 `assumeNeverHolds`）。
-		const verdict: ClaimVerdict = checked.status === 'vacuous' && !assumeNeverHolds(world, subject, closure) ? { status: 'incomplete', reason: 'unreachable', method: checked.method } : checked
-		if (checked.status === 'vacuous') cost += 1
+		// `assume` 是不是證明了永遠不成立，另外問一次（見 `assumeNeverHolds`）：bedrock 的「檢查不到任何輸入」有三種原因，只有這一種是未完成，其餘是檢查沒有完成；
+		// 而且 `holds` 是非線性時 bedrock 不會回報檢查不到，性質照樣標成證明或沒有樣本。有反例、或有樣本檢查到 `holds` 時 `assume` 成立過，不必問。
+		const reached = checked.status === 'counterexample' || (checked.status === 'sampled' && checked.counts.checked > 0)
+		const never = reached ? undefined : assumeNeverHolds(world, subject, closure)
+		if (never) cost += never.cost
+		const verdict: ClaimVerdict = never?.method !== undefined
+			? { status: 'vacuous', method: never.method }
+			: checked.status === 'vacuous' ? { status: 'incomplete', reason: 'unreachable', method: checked.method } : checked
 		const finding = propertyFinding(subject, verdict)
 		if (finding) findings.push(finding)
 		return { id, claims: { property: verdict }, branches: [], findings, cost }
@@ -195,13 +200,15 @@ const PROPERTY_ASSUME_NAME = 'propertyAssume'
  * 性質的 `assume` 是不是證明了永遠不成立。bedrock 回報「這個性質檢查不到任何輸入」（`vacuous`）時不分原因：`assume` 永遠不成立、第二組輸入永遠超出名詞的範圍、
  * 求值永遠失敗。RFC 把它們分開：證明了 `assume` 永遠不成立是未完成（11 §7.4〔共識：D360〕）；第二組輸入超出範圍的樣本是捨棄，全部捨棄時是檢查沒有完成
  * （11 §6〔共識：D361〕）。所以這裡把 `assume` 單獨編譯成一個 Predicate，問證明層它是不是永遠為假；沒有寫 `assume`、或證不出來，都不算。
+ * 回傳證得出時的方法和用掉的預算；沒有寫 `assume`、編譯不過時是 undefined（沒有問）。
  */
-function assumeNeverHolds(world: ExpressionWorld, property: WorldProperty, closure: Parameters<typeof compileDefinitions>[1]): boolean {
+function assumeNeverHolds(world: ExpressionWorld, property: WorldProperty, closure: Parameters<typeof compileDefinitions>[1]): Readonly<{ method?: ExpressionProofMethod; cost: number }> | undefined {
 	const stored = property.element.property
-	if (!isRecord(stored) || stored.assume === undefined) return false
+	if (!isRecord(stored) || stored.assume === undefined) return undefined
 	const compiled = compileDefinitions(world, closure, undefined, { predicates: { [PROPERTY_ASSUME_NAME]: stored.assume } })
-	if (!compiled.result.valid) return false
-	return proveExpression(compiled.result.data, { kind: 'never', predicate: PROPERTY_ASSUME_NAME }).status === 'proved'
+	if (!compiled.result.valid) return undefined
+	const proof = proveExpression(compiled.result.data, { kind: 'never', predicate: PROPERTY_ASSUME_NAME })
+	return { ...(proof.status === 'proved' ? { method: proof.method } : {}), cost: 1 }
 }
 
 function propertyFinding(property: WorldProperty, verdict: ClaimVerdict): SamplingFinding | undefined {
