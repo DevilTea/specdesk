@@ -40,6 +40,7 @@ import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
+import { keyViewOf } from './support/lifecycle-elements'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { currentManifest, writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -407,6 +408,20 @@ describe.each(TEST_DATABASE_KINDS)('impact confirmation threads on %s (P1-14)', 
 		const pushFixtureTo = (branch: string, value: unknown) => pushJsonTo(branch, `fixtures/${FX}.json`, current => ({ ...current, value }))
 		return { ...g0, admin, service, approvals, merges, reviews, inbox, semantic, fixtures, roleId, member, memberWith, agentOf, editRule, editScenario, approveAndMerge, writeSequenceOf, branches: holder.branches, archiver: holder.archiver, pushRuleTo, pushScenarioTo, pushFixtureTo, reconciles, tamper }
 	}
+
+	// P1-24：影響確認的讀取帶這個變更集改到的 Lifecycle 的行為差異，和 get_impact 同一份（比較的起點和內容是這個變更集的）。
+	it('attaches the Lifecycle behavior difference of the change set to the impact confirmations (P1-24)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const changeSet = await h.service.open(h.projectId, { title: '加上門的 Lifecycle' }, pm)
+		const door = keyViewOf({ subject: { title: '門', summary: '刷卡開門' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } }, events: {} } as never)
+		const written = await h.semantic.write(h.projectId, changeSet.id, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: door as never }] }, pm)
+		const lifecycle = written.aliases['tmp:l']!
+		const confirmations = await h.reviews.impactConfirmations(h.projectId, changeSet.id, pm)
+		// 比較的起點沒有這份 Lifecycle：沒有結果，原因寫明是哪一邊。
+		expect(confirmations.lifecycles).toEqual({ truncated: [], changes: [expect.objectContaining({ lifecycle, status: 'unavailable', reason: expect.stringContaining('before: no Lifecycle') })] })
+		expect(confirmations.lifecycles).toEqual((await h.semantic.impact(h.projectId, changeSet.id, pm)).lifecycles)
+	})
 
 	it('blocks the merge of a change set to a Rule a Scenario demonstrates until its impact thread is confirmed (acceptance: exit criterion 2, step 4; D148, D149, D151, 22 §3)', async () => {
 		const h = await harness()

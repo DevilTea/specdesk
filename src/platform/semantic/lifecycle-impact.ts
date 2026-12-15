@@ -121,7 +121,7 @@ export type LifecycleBehaviorPaths = Readonly<{
 		step: number
 		/** 那一步哪些觀察不同：`accepted`（事件在那裡不能發生了）、`snapshot`（走到的狀態）、`enabled`、`observables`、`signals`。 */
 		differs: readonly string[]
-		/** 整條路徑在新版本重放的結果：`walked` 走得通、`blocked` 走不通、`unknown` 沒有判斷（事件不是新版本的公開事件、超過預算）。 */
+		/** 整條路徑在新版本重放的結果：`walked` 走得通、`blocked` 走不通、`blocked` 走不通（包括路徑上的事件在新版本已經不是公開事件）、`unknown` 沒有判斷（超過預算）。 */
 		walks: 'walked' | 'blocked' | 'unknown'
 	}>[]
 }>
@@ -342,8 +342,9 @@ function pathImpact(lifecycleId: string, before: Required<Pick<Side, 'model' | '
 			events: events.map(name => namedRef(before.model, name)),
 			reason: item.reason,
 			step: item.step,
-			differs: differingFields(item.expected, item.actual),
-			walks: resolved ? replaySnapshot(after.model, ids as string[]).status : 'unknown' as const,
+			// 事件在新版本不存在時沒有可以比的觀察：算那個事件不能發生了。
+			differs: item.reason === 'event-removed' ? ['accepted'] : differingFields(item.expected, item.actual),
+			walks: !resolved ? 'unknown' as const : (ids as string[]).some(id => !after.model.publicEvents.has(id)) ? 'blocked' as const : replaySnapshot(after.model, ids as string[]).status,
 		}
 	})
 	// 走不通的排在前面（清單有上限）；其餘照 bedrock 的順序。
@@ -363,8 +364,14 @@ function pathImpact(lifecycleId: string, before: Required<Pick<Side, 'model' | '
 
 // ---- 組合 ----
 
-function compare(before: ValidLifecycleDefinition, after: ValidLifecycleDefinition): BehaviorDiff {
+function compare(before: Required<Pick<Side, 'model' | 'definition'>>, after: Required<Pick<Side, 'model' | 'definition'>>): BehaviorDiff {
 	const analysis = activeLifecycleLimits()
+	// 新版本多了公開事件時一定有新增的名稱：直接用 project，不先跑一次完全對齊。
+	if ([...after.model.publicEvents.keys()].some(id => !before.model.publicEvents.has(id))) return compareLifecycleBehavior(before.definition, after.definition, { alignment: 'project', analysis })
+	return compareWith(before.definition, after.definition, analysis)
+}
+
+function compareWith(before: ValidLifecycleDefinition, after: ValidLifecycleDefinition, analysis: ReturnType<typeof activeLifecycleLimits>): BehaviorDiff {
 	const exact = compareLifecycleBehavior(before, after, { alignment: 'exact', analysis })
 	const names = exact.interfaces
 	const addedNames = names !== null && (names.events.added.length > 0 || names.signals.added.length > 0 || names.observables.added.length > 0)
@@ -421,7 +428,7 @@ export function lifecycleBehavior(base: DerivedIndex, head: DerivedIndex, lifecy
 			continue
 		}
 		compared += 1
-		const result = compare(before.definition, after.definition)
+		const result = compare(before as Required<Pick<Side, 'model' | 'definition'>>, after as Required<Pick<Side, 'model' | 'definition'>>)
 		if (result.status === 'unaligned') {
 			finish({ ...common, status: 'not_comparable', alignment: result.alignment, reason: result.reason, ...described, ...anchors() })
 			continue

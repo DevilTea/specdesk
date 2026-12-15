@@ -149,6 +149,12 @@ describe('Lifecycle behavior difference on Impact (P1-24; 21 §5, D147, D234, D2
 		expect(result!.elements!.events).toEqual({ added: [{ id: fresh, key: 'shut' }], removed: [{ id: ids.event('close'), key: 'shut' }], changed: [] })
 		expect(result!.witness).toMatchObject({ events: [{ key: 'open' }], fields: ['enabled'] })
 		expect(result!.witness!.before.enabled).toContainEqual({ id: ids.event('close'), key: 'shut' })
+		// 經過被拿掉的事件的舊路徑在新版本走不通（事件已經不存在），排在前面。
+		expect(result!.paths!.blockedTotal).toBeGreaterThan(0)
+		const gone = result!.paths!.changed.filter(item => item.events.some(event => event.id === ids.event('close')))
+		expect(gone.length).toBeGreaterThan(0)
+		expect(gone.every(item => item.walks === 'blocked')).toBe(true)
+		expect(result!.paths!.changed.filter(item => item.reason === 'event-removed').every(item => item.differs.join() === 'accepted')).toBe(true)
 		expect(result!.anchors).toEqual([expect.objectContaining({ rule: rules.close, kind: 'permission', event: { id: ids.event('close'), key: 'shut' }, on: ['element'] }), expect.objectContaining({ rule: rules.checking, shown: 'checking', on: ['element'] }), expect.objectContaining({ rule: rules.open, shown: 'open', on: ['witness'] })])
 	})
 
