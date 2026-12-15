@@ -87,6 +87,46 @@ describe('specdesk-semantic-spec skill', () => {
 		expect(entry).toContain('](review.md)')
 	})
 
+	// P1-29 驗收 1 的另一半：工具分組表列出目錄裡的每一個工具，各一次；新增或拿掉工具而沒有改 skill 時這裡會失敗（24 §1 的分組）。
+	it('groups every tool of the catalogue exactly once in the entry file', () => {
+		const entry = contents.get('SKILL.md')!
+		const start = entry.indexOf('## Tools by group')
+		expect(start).toBeGreaterThan(0)
+		// 只讀這一節的第一張表：之後 SKILL.md 再加別的表不會被算進來。
+		const table = /(?:^\|.*\n)+/m.exec(entry.slice(start))?.[0] ?? ''
+		const rows = table.split('\n').filter(line => line.startsWith('| ') && !line.startsWith('| Group') && !line.startsWith('| ---'))
+		expect(rows.length).toBeGreaterThan(10)
+		const grouped = rows.flatMap(row => [...row.matchAll(/`([a-z_]+)`/g)].map(match => match[1]!))
+		expect([...grouped].sort()).toEqual(MCP_TOOLS.map(tool => tool.name).sort())
+	})
+
+	// P1-29 驗收 3（D266）：兩份文件各涵蓋 D266 列的項目，加上 phase-1.md P1-29 那一列點名的主題。只檢查章節在不在，內容由 review 看。
+	it('covers the items of D266 and of the P1-29 row in the two documents', () => {
+		const headings = (name: string) => [...contents.get(name)!.matchAll(/^#{2,3} (?:\d+\. )?(.+)$/gm)].map(match => match[1]!)
+		const authoring = headings('authoring.md')
+		for (const title of [
+			'From a requirement sentence to nodes', // 句型：EARS、Design by Contract → 錨點
+			'Granularity', // 粒度
+			'Questions every requirement must answer', // 失敗和例外問題
+			'Choosing a representation', // 表示法的選擇、不該用 Lifecycle 的反例（D262）
+			'Decision table or formula',
+			'Where definitions go', // 定義放在哪裡（D267）
+			'Writing a Lifecycle',
+			'Counts and time', // D243、D416、D417
+			'Temporary aliases',
+			'Check Impact first', // D147
+			'Topics and review threads',
+		]) expect(authoring, title).toContain(title)
+		const text = contents.get('authoring.md')!
+		for (const phrase of ['EARS', 'Design by Contract', '**When not to use a Lifecycle.**', '**A counter as a member**', '**A counter that resets**', '(D144)']) expect(text, phrase).toContain(phrase)
+		for (const kind of ['condition', 'permission', 'data', 'invariant']) expect(text, kind).toContain(`| \`${kind}\` |`)
+
+		const review = headings('review.md')
+		for (const title of ['Requirement quality (IEEE 29148)', 'Lifecycle fit and misuse', 'Statements, Scenarios and relations', 'Topics, threads and confirmations']) expect(review, title).toContain(title)
+		// IEEE 29148 對單一需求列的九個特性。
+		for (const characteristic of ['Necessary', 'Appropriate', 'Unambiguous', 'Complete', 'Singular', 'Feasible', 'Verifiable', 'Correct', 'Conforming']) expect(contents.get('review.md')!, characteristic).toContain(`| ${characteristic} |`)
+	})
+
 	it('finds tool names in prose, code spans and links, but not in fenced code or diagnostic codes', () => {
 		const markdown = 'Use get_impact, [get_changes](x) and `validate_change_set(scope)`.\n\n```json\n{ "tool": "not_a_tool" }\n```\n\nSee `example.boundary_uncovered`.\n'
 		expect(toolLikeNames(markdown)).toEqual(['get_impact', 'get_changes', 'validate_change_set'])

@@ -21,7 +21,8 @@
   - Lifecycle 檢查和公式證明的上限改成平台設定（D421）：完成（2026-12-15），見 §1.2.5。
   - P1-33（跨模型的 guard 檢查，D263）：完成（2026-12-15，#181），見 §1.2.6。owner 在 2026-12-15 指定先做這一項。
   - P1-24（Lifecycle 在 Impact 裡的行為差異，D243、D323）：完成（2026-12-15，#182），見 §1.2.7。owner 在 2026-12-15 指定做這一項。
-  - 第 1 階段剩下的 P1 項目（P1-02、P1-27、P1-28、P1-29 的其餘部分、P1-31）：W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了，下一項由 owner 指定。
+  - P1-29（MCP 工具清單和 skill 內容）其餘的部分：完成（2026-12-15，#183），見 §1.2.8。owner 在 2026-12-15 指定做這一項。
+  - 第 1 階段剩下的 P1 項目（P1-02、P1-27、P1-28、P1-31）：W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了，下一項由 owner 指定。
 - 各項目的狀態以 [phase-1.md](phase-1.md) 表格的「狀態」欄為準，每個 PR merge 後更新。
 
 ### 1.2 W-03 的進度
@@ -209,7 +210,7 @@ W-03i2 之後，P1-26 的畫面都做完了。覆蓋的 MCP 出口還是沒有�
 
 W-03j（2026-12-14 merge）做了：
 
-- **skill 原始檔**：`skills/specdesk-semantic-spec/` 的入口 `SKILL.md`，加上 D266 的兩份文件 `authoring.md`（撰寫方法）和 `review.md`（審查準則），只寫結構化內文的部分，英文。撰寫方法照驗收逐項寫（預期值從需求寫、例子列的 `source`、粒度、命名紀律、單位的寫法和換算、決策表或公式、性質的寫法），另外照 11 §2 寫介面 Feature 的 Rule 標 `uiNotNeeded`（D336）。審查準則是讀變更集的順序加上 12 項檢查。P1-29 其餘的內容在兩份文件開頭各列一行；發佈（npm、MCP SEP-2640）照計畫留到後面，原始檔放在 repo 根目錄的 `skills/`，還沒有加進 `package.json` 的 `files`。
+- **skill 原始檔**：`skills/specdesk-semantic-spec/` 的入口 `SKILL.md`，加上 D266 的兩份文件 `authoring.md`（撰寫方法）和 `review.md`（審查準則），只寫結構化內文的部分，英文。撰寫方法照驗收逐項寫（預期值從需求寫、例子列的 `source`、粒度、命名紀律、單位的寫法和換算、決策表或公式、性質的寫法），另外照 11 §2 寫介面 Feature 的 Rule 標 `uiNotNeeded`（D336）。審查準則是讀變更集的順序加上 12 項檢查。P1-29 其餘的內容當時在兩份文件開頭各列一行（2026-12-15 補上，見 §1.2.8）；發佈（npm、MCP SEP-2640）照計畫留到後面，原始檔放在 repo 根目錄的 `skills/`，還沒有加進 `package.json` 的 `files`。
 - 測試（`tests/skill-semantic-spec.test.ts`）：fenced code 以外的文字裡像工具名稱的 snake_case 都要在 `MCP_TOOLS` 裡；`種類.代碼` 的代碼要是 `src/` 回報的代碼，大寫的代碼要在 bedrock 的原始碼裡。獨立 review 用真的批次寫入流程跑過文件裡每一個 JSON 範例，都通過、沒有診斷。
 
 W-03j 自己定的判讀（skill 是撰寫指引，不是型別規則、診斷或寫入拒絕規則；還沒有經 owner 確認，見 §3）：決策表或公式的選擇準則（RFC 沒有明寫，照兩者能做的事整理）；驗收的 `source` 解讀成例子列的 `source`（D356）；`derived` 是手算或從另一份規格推得，不是照抄工具對同一條 Rule 算出的值（D356 和 D328 並讀）；「一條 Rule 一條業務規則」來自 W-03 的提案；「不要在 `holds` 重寫公式的定義」從 D347 第 2 點推出。
@@ -284,11 +285,31 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **測試**：獨立 review（Opus subagent）沒有 blocker，照它的意見改了：經過被拿掉的事件的舊路徑算走不通；新增公開事件時不先跑一次完全對齊；補影響確認讀取的測試。`tests/lifecycle-impact.test.ts` 5 個（改 title、改名和換 ID、刪轉換、新增和刪掉名稱、只改旗標、新的 Lifecycle、筆數上限）；`tests/platform-projects-impact.test.ts` 加一個服務層的（`get_impact` 有 `lifecycles`、給 `refs` 時沒有）；`tests/platform-projects-impact-threads.test.ts` 加影響確認讀取的欄位（沒有改到 Lifecycle 時是空的；新建 Lifecycle 時和 `get_impact` 同一份）。
 - **沒有驗證的**：大的 Lifecycle 上的耗時（`get_impact` 每一頁和每次影響確認的讀取都重算，沒有快取；最壞是每份 Lifecycle 兩次比較（新增的只有 signal 或 observable 時先完全對齊、再 `project`）加一次測試計畫和每條有變的路徑一次重播，各用 D421 的上限）；超過預算的 `incomplete`、軟刪除的一邊、合成裡經過 dispatch 的錨點沒有自動測試（review 時手動試過合成的錨點）；Workbench 沒有顯示（P1-27）。
 
+### 1.2.8 P1-29：MCP 工具清單和 skill 其餘的內容（2026-12-15，#183）
+
+- **和先前的重疊**：工具目錄（`src/mcp/tools.ts`，57 個工具）、依權限和專案狀態列出、沒啟用的模組不列出工具並拒絕呼叫（`tests/mcp-tools.test.ts`，D46、D82）在這之前都有，驗收的第 2 點沒有新增程式。skill 的入口和兩份文件、結構化內文的部分、「提到的工具名稱和診斷代碼都存在」的測試是 W-03j（#168）；D412、D413、D420 的寫法是 W-08 和 D416–D421 那次（#175、#179）加的。這次沒有新的 D，沒有改 RFC。
+- **做了什麼**（只有 skill、工具說明和測試，沒有改行為）：
+  - `skills/specdesk-semantic-spec/SKILL.md`：工具照 24 §1 的分組列成一張表（15 組，57 個工具各出現一次），加上一般的工作順序，以及哪些事不是工具（核准、merge、resolve、確認影響、豁免）。
+  - `authoring.md` 加第 10 到 18 節：句型（EARS 的六種句型對應到 Rule 和錨點；Design by Contract 的前置條件、後置條件、不變式對應到四種錨點）、每條需求要回答的九個問題、表示法的選擇和不該用 Lifecycle 的反例（D232、D260、D262）、定義放在哪裡（名詞、公式的權威、非功能需求，D267、D264）、Lifecycle 的寫法（key 檢視、七個步驟、各種診斷怎麼處理，含 P1-33 的 guard 診斷）、次數和時間（預設具名事件；計數器 member 的條件、寫法、上限狀態標 `final`、會歸零的計數器、成本、還沒驗證的事，D243、D416、D417、D421）、暫時代號、先查 Impact（含 P1-24 的行為差異，D147、D243）、主題和 review 留言串（D63–D65、D144、27）。
+  - `review.md` 加第 13 到 16 項：IEEE 29148 的品質特性（單一需求九項、一組需求五項）、Lifecycle 合不合適和誤用、statement、Scenario 和關聯、主題、留言串和影響確認。
+  - `get_changes` 的工具說明拿掉 `get_impact` 才有的 `decisionTables` 那一段（§1.3 原本的第一項），連同「值沿依賴遞移」那一句（受影響的節點只有 `get_impact` 回傳），改成一句指到 `get_impact`；`review.md` 讀變更集的第 1 步跟著改。
+- **review**：獨立 review（Opus subagent）一個 blocker、五個該修，都照改了：事件錨點不能帶 `member`（原本的句型表寫錯）；`lifecycle.user_cannot_finish` 是資訊、不是缺陷（D296）；guard 檢查印出的假設照程式的字寫；D144（主題先放進只含主題的變更集 merge）補上，待確認問題的出處改成 D65；只改 `key` 仍然讓直接引用方受影響（21 §5）；`get_changes` 的說明。
+- **測試**（`tests/skill-semantic-spec.test.ts` 加兩個，都確認過拿掉實作會失敗）：分組表列出目錄裡每一個工具、各一次（之後增減工具而沒改 skill 會失敗）；兩份文件各有 D266 和 P1-29 那一列點名的章節、四種錨點和九項品質特性。這兩個只檢查項目在不在，內容對不對靠 review。Lifecycle 的 JSON 範例用 `lifecycleFromKeyView` 和 `validateLifecycleElements` 跑過一次（合法），沒有留成測試。
+- **自己定的判讀**（RFC 只列了題目、沒有逐字寫內容，還沒有經 owner 確認，見 §3）：
+  1. EARS 六種句型各自對應到哪一種錨點（例如 state-driven 對 `invariant` 錨在狀態上、event-driven 對 `data` 或錨在事件上的 `invariant`、unwanted behaviour 對條件事件加 `condition` Rule）。
+  2. Design by Contract 的前置條件拆成兩種：看資料的是 `condition`，看發動者的是 `permission`；後置條件是 `data`；順序不寫成前置條件（D232）。
+  3. 「每條需求都要回答的失敗和例外問題」定成九題（觸發、缺漏或不合法的輸入、拒絕、做到一半失敗、重複、上限、同時操作、能不能結束、邊界）。
+  4. 不該用 Lifecycle 的反例列七類；其中「使用者的工作流程不是主體」和「誤用的四個徵兆」是自己加的，其餘來自 11 §7.1、D260、D262、D416。
+  5. 工具分組的 15 組和每個工具放哪一組：24 §1 的分組是共識、名稱在實作時決定，程式裡沒有「組」的欄位，分組只寫在 skill；Asset 和 Workspace 配置的工具也列進去（沒啟用或沒權限時本來就不會列出）。
+  6. 審查準則把 IEEE 29148 的「一組需求」的特性套在一個 Feature 的 Rule 和整個變更集上。
+  7. skill 沒有寫上限的環境變數名稱，只寫「上限是部署的設定」（D421）：Agent 調不了，而且 skill 的測試把反引號裡的大寫代碼當成 bedrock 的診斷代碼檢查。
+  8. P1-33 的兩個判讀（§1.2.6）在 skill 裡寫成「目前檢查的讀法，不是確認過的決定」。
+- **沒有驗證的**：skill 的內容沒有拿給 Agent 實際照著寫一次規格（驗收沒有要求；D266 寫明 dogfood 期間修訂）；合成的 Lifecycle（多個 member、計數器）在 skill 裡只有文字、沒有 JSON 範例，文字照 11 §7.2、§7.5 寫，沒有另外用 MCP 寫入跑一遍；發佈（npm、MCP SEP-2640）照計畫留到第 6 階段。
+
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
 這些是 review 時發現、判斷不擋 merge、留到之後處理的事。處理前照 AGENTS.md 確認 RFC 有沒有依據。
 
-- **`get_changes` 的工具說明**（P1-24 時發現，沒有改）：`src/mcp/tools.ts` 裡 `get_changes` 的說明帶著一段 `get_impact` 才有的 `decisionTables` 文字，`get_changes` 的回應沒有這個欄位。
 - **Impact 的決策表行為差異**（W-03e）：只改 guard 或只改來源名詞的單位時，`get_impact` 的 `decisionTables` 不會列出這張表的行為差異；受影響的範圍（`affected`）照樣包含它。21 §5 把 guard 和名詞的 `type` 列為值的語意改變。
 - **bedrock 的決策表 define 工作量上限**（W-03c1）：10,000,000 單位是估計值，沒有用真實的表量測過。W-03e 已經讓 specdesk 的寫入上限保證通過檢查的表 define 得過。
 - **方塊代數的分割沒有最小化**（W-03c2）：結果正確，但區域可能比必要的多。
@@ -385,6 +406,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **刪不掉的分支**：這個環境的 proxy 擋刪分支，先前列的分支 owner 在 2026-12-15 都刪了（remote 只剩 main）；之後 merge 完的 `feat/w08-number-fragments`、`feat/guard-combination-limit`、`feat/guard-limits-adjustable`、`docs/s01-checking-capability-spike` 要 owner 在 GitHub 上刪。
 - ~~**S-01 的結論**~~：2026-12-15 owner 照報告的建議決定（「照建議訂」），記成 D416–D420。決定時自己定的判讀列在 §1.2.4，還沒有經 owner 逐項看過。
 - **P1-33 的判讀**：§1.2.6 列的八點，RFC 11 §7.4、§8 和 18 §2.1 標〔推得〕，PR #181 的說明也有，還沒有經 owner 確認。最要緊的兩點：只落在走不到的組合上的矛盾仍然算已知矛盾（只有缺口改看可達組合）；交接和覆蓋把「缺口只在走不到的組合上」的表算成沒有缺口。merge 之後可以刪的分支：`feat/p1-33-cross-model-guard-check`。
+- **P1-29 的判讀**：§1.2.8 列的八點（句型和 Design by Contract 對應到哪一種錨點、九個失敗和例外問題、不該用 Lifecycle 的反例、工具的分組），24 §2 只列了題目，內容是這次寫的，PR #183 的說明也有，還沒有經 owner 確認；D266 寫明 dogfood 期間修訂。
 - **第 1 階段恢復的時機**：W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了（2026-12-15），由 owner 決定。
 - ~~錨點連到另一條 Rule 的 Predicate 時，證據層級怎麼算~~：owner 在 2026-12-14 決定維持現在的算法，同一次求值只記在錨點那一格（D403）。
 - ~~豁免要綁到哪些節點~~：owner 在 2026-12-14 選定綁檢查依賴的全部節點（D410）。

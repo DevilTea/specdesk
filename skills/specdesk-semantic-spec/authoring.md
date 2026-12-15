@@ -1,8 +1,8 @@
-# Authoring structured content
+# Authoring semantic specs
 
 How to write typed nouns, formulas, Predicates, properties, decision tables and examples tables with `write_semantic_nodes`. Shapes here are the MCP key view: formulas, Predicates and properties are keyed by name, a decision table carries its name in `key`, references are written by name, and an element's `id` sits inside it.
 
-> Scope: this covers structured content only. P1-29 will add EARS sentence patterns, Design by Contract mapping to anchor kinds, failure and exception questions per requirement, when not to use a Lifecycle (with counterexamples), how to write a bounded counter as a Lifecycle member, temporary aliases, topics and review threads.
+Sections 1 to 9 cover structured content. Sections 10 to 18 cover the method around it: from a requirement sentence to nodes and anchors, the questions every requirement must answer, which representation to choose, where definitions go, Lifecycles, counts and time, and how to work in a change set with topics and review threads. When you start from prose requirements, read 10 to 14 first.
 
 ## 1. Expected values come from the requirement
 
@@ -175,3 +175,198 @@ Automatic claims need no authoring (11 §6, D347): the result stays in the decla
 ## 9. Also assigned to this skill
 
 Mark each Rule of an interface Feature (a CLI, a file format, an SDK interface, an event) `uiNotNeeded` until the Partition assignment design (D334) is done. This is authoring guidance, not a mechanical check (D336).
+
+## 10. From a requirement sentence to nodes
+
+**The nodes** (11 §2):
+
+- A Story says who wants what and why. It `motivates` Features.
+- A Feature is one capability or one usage contract (D336). It holds Rules.
+- A Rule is one requirement. Its `parent` is its Feature; `constrains` names the other Features or Rules it also constrains.
+- A Scenario is one concrete example. It `demonstrates` Features or Rules.
+- A noun is one domain term with a definition (section 13).
+- A Lifecycle is the model of one subject's states and events (section 14).
+
+**Sentence patterns.** Rewrite each requirement into one of the EARS patterns before you write it. The pattern tells you whether the Rule needs an anchor and of which kind.
+
+| EARS pattern | Shape | Write it as |
+| --- | --- | --- |
+| Ubiquitous | "The system shall …" | A Rule with no anchor. If it is a calculation or a classification, add a formula or decision table (section 6). |
+| State-driven | "While <state>, the system shall …" | A Rule with an `invariant` anchor on that state. |
+| Event-driven | "When <event>, the system shall …" | A Rule with a `data` anchor on that event (what the event carries, or what follows on data), or an `invariant` anchor on the event when it states what always holds right after it. |
+| Unwanted behaviour | "If <failure or refusal>, then the system shall …" | A conditional event with a `condition` Rule that decides whether it happens, and a Rule anchored on the failure event or failure state that says what follows. |
+| Optional feature | "Where <option> is present, the system shall …" | A Rule whose condition reads a noun (a decision table input or a Predicate), never a separate copy of the Feature. |
+| Complex | "While <state>, when <event>, …" | One Rule per obligation, anchored on the public event. Leave "only while <state>" to the Lifecycle: which events are possible in which state is the model's job, not the Rule's (D232). |
+
+A sentence that fits no pattern usually holds two requirements, or a design decision instead of a requirement. Split it or raise it on a review thread.
+
+**Contracts.** Design by Contract maps onto the four anchor kinds. An anchor is `{ lifecycleId, event | state, member?, kind }` on the Rule (11 §7.3). `member` goes only with `state` (the member path of that state, needed when the root is a composition); an event anchor names a public event and takes no `member`. An `invariant` anchor may also carry `predicate` and `assume` (section 7).
+
+| Contract part | Question | Anchor kind | Anchored on |
+| --- | --- | --- | --- |
+| Precondition on data | May this event happen now, given the data? | `condition` | A conditional event only |
+| Precondition on the caller | Who may trigger this event? | `permission` | An event |
+| Postcondition | What does the event carry, and what is true of the data afterwards? | `data` | An event |
+| Invariant | What always holds in this state, or right after this event? | `invariant` | A state or an event |
+
+- Order ("you cannot pay before you check out") is not a precondition Rule. The Lifecycle already says which events are possible in which state; a Rule that repeats it will drift from the model (D232).
+- Every conditional event needs a `condition` Rule, or validate reports `lifecycle.condition_event_unanchored`. An event with no data-dependent guard is not conditional: do not mark it so to "be safe".
+- An `invariant` anchor may link a Predicate (section 7). One Predicate per anchored place (D386).
+- A Rule with no Lifecycle to anchor on is fine. Do not invent a Lifecycle to have somewhere to anchor (section 12).
+
+## 11. Questions every requirement must answer
+
+Before you call a Rule written, answer each question. An answer is a Rule, a table row, a noun type, or an explicit "does not apply" in the Rule's notes. An unanswered question is an open question: raise it on a review thread instead of guessing (section 18).
+
+1. **Trigger.** What starts it, and who may start it?
+2. **Missing or invalid input.** What happens when a value is absent, out of range, of the wrong unit or currency, or stale?
+3. **Refusal.** When the condition does not hold, what does the subject do: reject, wait, or take another path? What does the caller learn?
+4. **Failure partway.** If a step fails after earlier steps took effect, what state is the subject left in, and can it be retried?
+5. **Repetition.** What if the same event arrives twice, or late, or out of order?
+6. **Limits.** Is there a maximum count, size or time? What happens at the limit and one past it (section 15)?
+7. **Concurrency.** What if two actors act on the same subject at once?
+8. **Ending.** Can the subject always reach an end, and can a user get there without waiting on someone else?
+9. **Boundaries.** Which values sit exactly on each threshold, and which side are they on? Put them in examples rows (section 1).
+
+Questions 4, 5 and 8 are what a Lifecycle checks mechanically; questions 2, 6 and 9 are what typed nouns, decision tables and examples check. Choose the representation that makes the answer checkable (section 12).
+
+## 12. Choosing a representation
+
+Start from the plainest form that the checks can still read.
+
+| The requirement is about | Use | Not |
+| --- | --- | --- |
+| A fixed fact or duty | A Rule statement | A one-row decision table |
+| A computed value | A formula on the Rule | Numbers repeated in several statements |
+| A choice among outcomes from finite conditions | A decision table | Nested `if` formulas, or one Rule per combination |
+| What must hold for all inputs | A property or an `invariant` anchor with a Predicate | Only examples |
+| One concrete case | A Scenario, with an examples table when cases differ only by values | A Rule |
+| A subject that has states, where the same event means different things in different states | A Lifecycle, with Rules anchored on it | A status noun plus prose about order |
+| Who may do which operation in which state | A decision table with a Lifecycle state column (D262) | Self-loops on every state of the Lifecycle |
+
+**When not to use a Lifecycle.** A Lifecycle is optional (11 §7.1). It governs order; Rules govern conditions (D232). Do not write one for:
+
+- **A data condition.** "An order over 10,000 needs approval" is a `condition` Rule or a decision table. Splitting states into "small order" and "large order" copies data into the model.
+- **A permission matrix.** "Viewers can read in every state, editors can edit unless archived" is a decision table whose inputs are the role and a state column. The table is the authority for who may; the Lifecycle stays the authority for order (D235, D262).
+- **A subject with one state, or states with no events between them.** That is an empty state machine (`lifecycle.empty_state_machine`): write a Rule or a decision table (D260).
+- **A security or integrity guarantee.** "Tokens are never logged" holds everywhere; it has no states.
+- **Storage inconsistency and crash recovery.** What the service does when its files disagree or a process dies is a Rule about the failure, not a state a user moves through.
+- **A workflow of the people using the product.** Model the subject the product keeps (an order, a change set), not the user's day.
+- **A count whose bound is a setting, or any elapsed time.** Use named events (section 15).
+
+Signs you chose a Lifecycle wrongly: every state allows every event; state names are values of a data field; you added events only so that Rules have something to anchor on; a state has one way in and one way out and nothing can be observed in it.
+
+## 13. Where definitions go
+
+- A domain term is a noun `{ key, title, definition }`, its own node, with a camelCase key unique in the Workspace (D321, D340, D341). Define a term once and refer to it with a reference in statements and steps; do not restate the definition in a Rule.
+- Give a noun a `type` as soon as a formula, table or example reads it (section 4). A noun used only in prose may stay untyped.
+- A formula or Predicate lives on the Rule that is its authority. Another Rule that needs it refers to it by name; it does not copy the expression (section 3).
+- A non-functional requirement (performance, availability, accessibility, security posture) is a Rule like any other (D267). Give it a measurable statement with number fragments (section 3). Its evidence is usually "other, accepted by a human" (D264): say in the statement or notes how it is to be verified, and do not attach a decorative Predicate to make it look checked.
+- Background, rationale and open questions are not requirements. Rationale goes in notes; discussion and sources go in a topic, linked with `derivedFrom` (section 18).
+
+## 14. Writing a Lifecycle
+
+The tool description of `write_semantic_nodes` has the exact shape; this is the method. You write the key view: machines, members, states, events, signals, observables and assertions keyed by their camelCase `key`, with the element's `id` inside. A write replaces the whole Lifecycle, so read it with `get_semantic_node`, change what you mean to change, and write it back with every `id` kept. Keeping `id` while changing the key is a rename and breaks no reference; dropping the `id` deletes the element and creates another (D323, D342, D352).
+
+```json
+{ "op": "create", "kind": "lifecycle", "alias": "tmp:door", "data": {
+  "subject": { "title": "Door", "summary": "Opens, closes, can be knocked on" },
+  "root": "door",
+  "machines": { "door": { "kind": "fsm", "initial": "closed",
+    "states": {
+      "closed": { "narrative": "The door is closed", "on": { "open": "opened", "knock": "closed" } },
+      "opened": { "narrative": "The door is open", "on": { "close": "closed" } } },
+    "events": {
+      "open": { "title": "Open the door", "initiator": "user", "condition": true },
+      "close": { "title": "Close the door", "initiator": "user" },
+      "knock": { "title": "Knock", "initiator": "user" } } } } } }
+```
+
+Written alone, this example is reported as `lifecycle.condition_event_unanchored` until a Rule has a `condition` anchor on `open` (step 6).
+
+Steps:
+
+1. **Name the subject.** One Lifecycle describes one kind of thing the product keeps. Two subjects that only exchange events are two Lifecycles or two members, not one flat machine with product states.
+2. **List the states the subject can stay in.** Each gets a one-line `narrative` in the product's language ("The order is waiting for payment"); it appears in diagrams and in derived Scenarios. A step the subject only passes through is `transient`. End states are `final`.
+3. **List the public events** on the root: a `title`, an `initiator` (`user`, `service` or `environment`), `condition: true` when data decides whether it can happen, `interrupt: true` when it can cut in at any step. Wording and flags belong only on the root's public events.
+4. **Use a composition when parts move independently** (payment and shipping of one order). Each member is a machine; a public event lists every member event it drives, and it is possible only when all of them are. `finalMembers` names the members that decide when the whole is finished.
+5. **Write assertions for what must be true of the model**: a state that must be reachable, something that must never happen, an end that must always come. Each needs `necessary: true` (its failure is a known contradiction) or `false` (exploratory); there is no default.
+6. **Anchor the Rules** (section 10) and give every conditional event its `condition` Rule. A decision table on that Rule may guard the event (11 §8); the guard's event must be an event the same Rule has a `condition` anchor on.
+7. **Read what the model implies.** `get_derived_scenarios` lists the paths the model generates; read them as a user would. A path that reads wrong is a modelling error, not a wording problem. `replay_event_path` shows where a sequence of events ends, and a Scenario's `eventPath` pins a Scenario to such a sequence.
+
+What the checks report, and what to do (D265, D276):
+
+- `lifecycle.model_invalid` refuses the write: the model does not compile. Fix the path it names. `lifecycle.model_unverified` also refuses it: the model could not be compiled within the limits, so make it smaller.
+- `lifecycle.define_warning` (for example a dead end, an unreachable state), `lifecycle.state_wording_missing`, `lifecycle.event_wording_missing`, `lifecycle.single_outcome_step`, `lifecycle.interrupt_only_step`: unfinished. Finish the model or the wording.
+- `lifecycle.assertion_failed` on a necessary assertion: a known contradiction. Either the model or the assertion is wrong; decide which from the requirement, never by weakening the assertion until it passes.
+- `lifecycle.user_cannot_finish` is information, not a defect: from some reachable state, events a user can trigger unconditionally do not reach an end. Many correct models end only through service or conditional events. Read the states it lists and decide whether a user really should be able to leave them alone (for example a missing cancel); if not, leave it (D296).
+- `lifecycle.check_incomplete`, `lifecycle.guard_check_incomplete`: the check ran out of budget. The result is "not checked", not "passed". Make the model smaller (section 15) or ask whoever runs the service to raise the limit; do not report the Lifecycle as verified.
+- `lifecycle.state_unreachable_under_guards`: with the decision-table guards taken into account, a state cannot be reached, even though the model alone reaches it. The check assumes that conditional events follow their decision-table guards and that the values the guards read stay the same along the whole path; the finding prints this assumption. If an event of this subject changes a value a guard reads, the finding may not hold: judge that before you act on it (D263, D405).
+
+A contradiction that appears only on combinations the guards make unreachable still counts as a known contradiction, and a table gap only on unreachable combinations counts as no gap. Both are current readings of the checks, not confirmed decisions: if one of them decides your case, say so on a review thread.
+
+## 15. Counts and time
+
+**Default: a named event.** "After three failed attempts the account locks" is an event `attemptLimitReached` with an `environment` or `service` initiator, and a Rule that says when it happens. The model then does not count; it only knows the limit can be reached (D243).
+
+**Time is always a named event** (`paymentTimedOut`, `reminderDue`). There are no clocks in the model. Put the duration in the Rule that defines the event, as a number fragment or a typed noun.
+
+**A counter as a member**, when all of these hold (D416):
+
+- the count changes what can happen next (at the bound, retry is no longer possible), and you want the model to check that;
+- the bound is a fixed small number written in the requirement, not a noun or a setting;
+- the bound is at most 10, and with several counters the product of (bound + 1) over all of them is about 1,000 or less. This is guidance for you; the service does not enforce it.
+
+How to write it (D416, D417; 11 §7.5):
+
+- Add one FSM member with states `c0` … `cN` and a single event (for example `inc`) from each state to the next.
+- The public event that consumes an attempt lists two destinations: the working member's event and the counter's `inc`. A public event is possible only when every destination is, so at `cN` it stops being possible with no guard written. Other public events go only to the working member.
+- Mark `cN` as `final`. This only avoids a dead-end finding (`lifecycle.define_warning`); other results are the same. Do not list the counter in `finalMembers`: the working member decides when the whole is finished.
+- Give every count state a narrative ("Retried 2 times"), or each is reported as `lifecycle.state_wording_missing`. These lines appear in diagrams and derived Scenarios.
+- Useful assertions: "at the bound, retry is impossible" (invariant), "the bound can be reached" (reachability), "it always ends" (response within a number of steps).
+
+**A counter that resets** (after a success, a new round starts): add a reset event from every count state back to `c0`; `cN` then needs no `final`. "The whole always ends" is now false, correctly, because rounds can repeat. Assert the bound of one round instead ("each round ends within 2N+1 steps") and say in the Rule that the bound is per round (D417).
+
+**Cost.** One counter is cheap. Several counters multiply when the composition has `finalMembers` (11 §7.5). Past the size guidance the check is likely to end as `lifecycle.check_incomplete`. The limits are deployment settings (D421), not something to work around in the model: if the count does not fit, go back to a named event.
+
+**Not verified yet.** Counters that affect each other (shared events tie members together), counters together with decision-table guards, and counters written through every surface (this tool, the Workbench, the Gherkin export) have not been verified. If you combine a counter with guards, check the result with `validate_change_set` and report anything odd.
+
+**Counting in data** ("at most 5 items per order", "every line has a positive quantity") is not a Lifecycle counter. Write it with a list noun and the count idiom in section 3 (D420).
+
+## 16. Temporary aliases
+
+IDs are assigned by the tool. To create nodes that refer to each other in one batch, give each create an `alias` such as `tmp:checkout` and write that alias wherever the batch writes an ID: `parent`, relation targets, `place`, statement references (`{{ref:tmp:checkout}}`), `lifecycleId` on anchors, decision-table and examples state columns, and `eventPath` (24 §1, D250).
+
+- An alias is `tmp:` followed by 1 to 64 letters, digits, `.`, `_` or `-`, starting with a letter or digit.
+- It lives for one batch. The response maps each alias to its ID; use the ID afterwards.
+- An alias may be used before the operation that defines it when it is a target (a parent, a relation, a `lifecycleId`). Operating on the node itself (update, move, delete) needs the create first, and so does naming it in `place`.
+- A duplicate or undefined alias refuses the whole batch (`semantic.alias_duplicate`, `semantic.alias_undefined`, `semantic.alias_used_before_create`).
+- Prefer one batch per coherent unit: a Feature with its Rules, the Lifecycle they anchor on, and the Scenarios that demonstrate them. The batch is one transaction, so a half-written unit never exists.
+
+## 17. Check Impact first
+
+A change to a node affects whoever references it, and the author cannot declare "no downstream effect" (D147).
+
+1. Before changing something others use (a noun, a formula, a Rule that others constrain or demonstrate, a Lifecycle), call `get_impact` with `refs` naming it. It answers who references it now, as if it had changed.
+2. Decide the scope with that list in hand: change the referrers in the same change set, or leave them to be confirmed.
+3. After writing, `get_changes` lists what the change set changed, and `get_impact` without `refs` lists who is affected. For a changed Lifecycle or decision table, `get_impact` also reports the behaviour difference (for a Lifecycle: same, different, incomplete, not comparable, or unavailable). That is extra information: it never shrinks the affected list (D243).
+4. Affected nodes that the change set does not change need confirmation by the people who own them: `get_impact_confirmations` shows what is unlisted, pending, confirmed or stale, and `open_impact_thread` opens the confirmation thread for a category (27 §3.1).
+
+Not affected: `derivedFrom`, notes-only changes and order-only changes (D254, D271). Everything else counts. Renaming a noun key or a Lifecycle element key breaks no reference (references are stored as IDs) and a Lifecycle's behaviour difference then reads "same", but the direct referrers are still affected, as they are when only an element's wording changes (21 §5).
+
+## 18. Topics and review threads
+
+**Topics** hold what is not yet a requirement: sources, sketches, discussion, alternatives (10; D63 to D65).
+
+- Read the topics behind the area first: `list_topics`, `get_topic`.
+- When a requirement comes from a topic, put the topic's ID in the node's `derivedFrom`. It records origin only: it never makes anything affected and changing only it is no change (D147, D271).
+- Create or update a topic (`create_topic`, `update_topic`) for material you gathered that others should see. A topic is not authority: nothing in it binds an implementer until it is a Rule.
+- An open question about a topic is a review thread anchored on the topic, not a line in the topic text (D65).
+- A topic created in a change set is lost if that change set is abandoned. When a topic will feed several change sets, or you want to keep it whatever happens to the work, put it in a change set that holds only the topic and have that merged first; later change sets then point `derivedFrom` at it (D144).
+
+**Review threads** are where questions, findings and decisions are recorded (27).
+
+- When a requirement leaves one of the questions in section 11 open and you cannot answer it from the sources, write what you can, then `open_review_thread` anchored on the node with the question, the options and the one you would pick. Do not settle it silently in the statement.
+- Find who to ask with `list_mention_targets`; see what waits on you with `list_inbox`.
+- Answer with `reply_review_thread`. When your side is done, `mark_review_thread_ready`; closing a thread, accepting evidence and recording a waiver are human decisions. An open blocking thread blocks the merge (`review.open_blocking_thread`).
+- Before you call a change set ready, run `validate_change_set`, read every finding (section 14 and section 8), and check `list_review_threads` for threads still open on the nodes you changed.

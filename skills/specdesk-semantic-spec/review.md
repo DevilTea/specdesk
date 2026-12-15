@@ -1,12 +1,10 @@
-# Reviewing structured content
+# Reviewing semantic specs
 
-Criteria for review Agents and humans checking formulas, Predicates, properties, decision tables, invariant anchors and examples tables in a change set. Each check says what to read and what a finding looks like. Report findings on review threads anchored to the node or example row; recording a waiver or accepting evidence is a human's decision.
-
-> Scope: this covers structured content only. P1-29 will add the IEEE 29148 quality characteristics for requirements in general, Lifecycle misuse (D262) and the review of statements, Scenarios and relations.
+Criteria for review Agents and humans checking a change set: structured content (formulas, Predicates, properties, decision tables, invariant anchors, examples tables; checks 1 to 12) and requirements in general (quality characteristics, Lifecycles, statements, Scenarios, relations, topics and threads; checks 13 to 16). Each check says what to read and what a finding looks like. Report findings on review threads anchored to the node or example row; recording a waiver or accepting evidence is a human's decision.
 
 ## How to read a change set
 
-1. `get_changes` lists what changed: nodes, and example rows as their own entries (kind exampleRow). Value changes propagate along formula and decision dependencies (D330), shown as relation expression.dependency or decisionTable.dependency.
+1. `get_changes` lists what changed: nodes, and example rows as their own entries (kind exampleRow). Value changes propagate along formula and decision dependencies (D330); the dependents are not listed here but in `get_impact`, with relation expression.dependency or decisionTable.dependency.
 2. `get_semantic_node` on each changed Rule returns the key view of `expression` and `decisionTable`, plus `definitions` (per formula and Predicate: generated `text`, `dependencies`, type, unit, and `checks` with level `proved` or `sampled`) and `properties` (with `checks`). On a Scenario it returns `examples.rows`, each row computed the way validate does.
 3. `validate_change_set` lists every diagnostic with its level and, for checks, its `kind`: `knownContradiction`, `unfinished`, `checkIncomplete` or `information` (D265, D276).
 4. `get_impact` shows who references what changed; `get_implementation_context` with `at: { changeSetId }` and a `scope` shows `readiness` (blocking and advisory) and each Rule's evidence (kind, level, claim, assumptions) as an implementer will see it.
@@ -106,3 +104,74 @@ Criteria for review Agents and humans checking formulas, Predicates, properties,
 - Read: `get_impact` for the change set (or with `refs` for the changed definitions).
 - Check: Rules and example rows that depend on a changed noun type, formula, Predicate or decision table (D330) were looked at, and their example rows still hold.
 - Finding: "Changing `feePerKg` to per gram affects `shippingFee` on two other Rules; their rows were not updated."
+
+### 13. Requirement quality (IEEE 29148)
+
+Apply these to every changed Rule, whether or not it has structured content. The characteristics are those of ISO/IEC/IEEE 29148 for a single requirement and for a set.
+
+- Read: the Rule's statement, notes, anchors and relations (`get_semantic_node`); its Feature and sibling Rules (`get_semantic_outline`); the nouns it references.
+
+| Characteristic | Check | A finding looks like |
+| --- | --- | --- |
+| Necessary | Removing the Rule would leave a gap someone would notice. It traces to a Story through its Feature, or to a topic through `derivedFrom`. | "No Story motivates this Feature and the Rule has no source: who needs it?" |
+| Appropriate | It says what must hold, not how to build it, unless the constraint itself is the requirement. | "The statement prescribes a cache; the requirement is the response time." |
+| Unambiguous | One reading only. Terms are nouns, not synonyms; no "appropriate", "fast", "etc.", "and/or"; every pronoun has one referent. | "'It' can be the order or the payment; the two readings differ on refund." |
+| Complete | The questions in authoring.md section 11 are answered: refusal, failure partway, repetition, limits. Units, currency and thresholds are stated. | "Nothing says what happens when the coupon exceeds the subtotal." |
+| Singular | One obligation. "and" joining two duties, or two EARS patterns in one sentence, is two Rules. | "This Rule both limits retries and defines the lock duration; a change to one marks the other affected." |
+| Feasible | It can be met within the other Rules and the model: no known contradiction involves it. | "The model cannot reach `refunded` once this condition holds." |
+| Verifiable | Someone can tell whether it is met: a check, an example, or a named human acceptance (D264). Numbers are number fragments, and something checks them or the Rule is marked as not needing normalization. | "'Responds quickly' has no number and no acceptance method." |
+| Correct | It says what the source says. Compare with the topic or requirement it derives from; expected values follow check 1. | "The source says 30 days from delivery; the Rule says from the order date." |
+| Conforming | It follows the authoring method: an EARS pattern, the right anchor kind, the plainest representation that can be checked. | "A state-driven sentence with a `data` anchor: it should be an `invariant` on the state." |
+
+For the set of Rules of a Feature, and of the change set:
+
+- **Complete**: each public event of the Lifecycle the Feature uses has the Rules its kind calls for (a conditional event has a `condition` Rule; an event a role must not trigger has a `permission` Rule or a permission table).
+- **Consistent**: no two Rules conclude differently on the same case; terms mean the same thing everywhere; no Rule restates another with different numbers.
+- **Feasible** and **comprehensible**: a reader can tell what the Feature does from its Rules without the discussion that produced them.
+- **Able to be validated**: the Scenarios demonstrating the Feature would convince the person who asked for it.
+
+### 14. Lifecycle fit and misuse
+
+- Read: the Lifecycle's key view and checks (`get_semantic_node`), `get_derived_scenarios`, the Rules anchored on it (the `anchors` of each Rule; `get_implementation_context` lists the anchors per event and state).
+- Check that a Lifecycle is the right form (D232, D260, D262):
+  - The subject has states, and at least one event means something different in different states. Otherwise it should be a Rule or a decision table.
+  - States are not values of a data field ("small order", "large order"), and not roles.
+  - A permission matrix is a decision table with a state column, not self-loops on every state.
+  - No event exists only so that a Rule has somewhere to anchor.
+  - Security guarantees, storage inconsistency and crash recovery are Rules, not states.
+- Check the model itself:
+  - Every state has a narrative and every public event a title and initiator that a user would recognise; derived Scenarios read as true stories.
+  - Every conditional event has a `condition` Rule; no event is marked conditional without a data-dependent guard.
+  - Each anchor has the right kind for what its Rule says (authoring.md section 10): order is not written as a `condition`; "who may" is `permission`, not `condition`.
+  - Assertions state requirements, each marked necessary or exploratory on purpose. A necessary assertion that fails is a known contradiction; an assertion edited until it passes is a finding.
+  - A counter member follows authoring.md section 15: the bound is a fixed small number from the requirement, the bound state is final, every count state has a narrative, a resetting counter asserts a per-round bound and the Rule says "per round". A bound that is a setting, or any elapsed time, should be a named event.
+  - `lifecycle.check_incomplete` and `lifecycle.guard_check_incomplete` mean not checked. Nobody may describe that Lifecycle as verified.
+  - For `lifecycle.state_unreachable_under_guards`, read the assumption printed with it (conditional events follow their guards; the values the guards read stay the same along the whole path) and judge whether it holds for this subject before accepting or dismissing the finding (D263, D405).
+- Finding: "`orderSize` has states `small` and `large` and no event between them: this is the input of a decision table, not a Lifecycle."
+
+### 15. Statements, Scenarios and relations
+
+- Read: `get_changes` for the change set; each changed node with `get_semantic_node`.
+- Statements:
+  - Terms that have a noun are references, not plain text, so that a changed definition marks the Rule affected.
+  - Meaningful numbers are number fragments; citations are plain-text fragments (D413). `semantic.text_number_unmarked` should not remain on a changed Rule.
+  - The statement agrees with the structure (check 3) and does not restate the Lifecycle's order.
+- Scenarios:
+  - Each demonstrates a Rule or Feature, and the steps show that Rule being decisive: remove the Rule and the `then` would change.
+  - Steps are concrete (named values, not "a valid order"), one line each, and refer to nouns.
+  - A Scenario on a Lifecycle uses an `eventPath` or a state column, not both (D354); `replay_event_path` ends where the `then` says.
+  - Failure and refusal paths have Scenarios, not only the path where everything works.
+- Relations:
+  - `motivates` runs from a Story to Features; `demonstrates` from a Scenario; `constrains` names other Features or Rules a Rule also constrains, never its own Feature (D336).
+  - `derivedFrom` points at the topics the node really came from. It is origin, not authority, and never a substitute for a missing Story.
+  - A Rule in the wrong Feature is a finding: its `parent` decides which usage contract it belongs to.
+- Finding: "The Scenario demonstrates `refundWindow` but every step would pass with any window: no step is on the boundary."
+
+### 16. Topics, threads and confirmations
+
+- Read: `list_review_threads` and `get_review_thread` for the change set's nodes; `get_impact_confirmations`; the topics in `derivedFrom` (`get_topic`).
+- Check:
+  - Open questions from the topics were answered in Rules or are open threads, not silently decided in a statement.
+  - No blocking thread is open (`review.open_blocking_thread` blocks the merge); threads marked ready really are answered.
+  - Affected nodes outside the change set are in an impact confirmation thread, and none is stale (27 §3.1, D152).
+- Finding: "The topic leaves 'partial refunds' open; the Rule allows them with no thread or decision recorded."
