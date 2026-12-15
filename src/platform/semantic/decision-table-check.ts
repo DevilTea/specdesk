@@ -1,7 +1,7 @@
 import { analyzeDecisionTable, defineDecisionTable, type DecisionTable, type DecisionTableAnalysis, type ValidatedDecisionTable } from 'bedrock/decision'
 
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
-import { jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
+import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import {
 	cellConditions,
 	cellProblems,
@@ -18,10 +18,12 @@ import {
 	type StoredWhen,
 	type ValueType,
 } from './decision-table'
-import { compileDecisionTable, compiledName, idOf, sameValue, storedInputs, storedRegion, storedValue, type StoredRegion } from './decision-table-compile'
+import { crossModelCheck, type CrossModelView } from './cross-model-check'
+import { compileDecisionTable, compiledName, compileWhen, idOf, sameValue, storedInputs, storedRegion, storedValue, type StoredRegion } from './decision-table-compile'
 import { formulaScalarType } from './expression-compile'
 import { ExpressionWorld, worldFromSource } from './expression-world'
 import { lifecycleDomainResolver } from './lifecycle-check'
+import type { LifecycleModel } from './lifecycle-model'
 import { readSemanticNode, type SemanticSource } from './nodes'
 import { compiledNamesToIds, type StoredScalarType } from './noun-type'
 
@@ -57,11 +59,16 @@ import { compiledNamesToIds, type StoredScalarType } from './noun-type'
  *   有的時候照樣列 `gap`、`contradiction`（附見證）；solver 也超過預算時（`incomplete`）不知道的那一項是檢查沒有完成。兩種情形下
  *   bedrock 沒有算完的區域（重疊、不會生效的規則、輸出的值區域）都沒有結果，guard 也就沒有檢查，所以另外列一筆
  *   `decision_table.check_incomplete`，寫明哪些沒有檢查；已經算完的到不了的規則照列。
- * - 條件引用 Lifecycle 的表，缺口只回報可達的組合（D263、D282）是 P1-33（跨模型的 guard 檢查）的範圍，這裡照宣告的狀態全部列出。
+ * - **跨模型的檢查**（P1-33，`cross-model-check.ts`；11 §7.4、§8〔共識：D263、D282〕）：條件引用 Lifecycle 的表，缺口只回報可達的組合
+ *   （分析結果的 `gap`、`gaps` 換成只算可達組合的，照宣告的狀態算的留在 `reachable.declared`）；guard 在可達、而且條件事件可以發生的快照上
+ *   永遠不成立或永遠成立時各列一筆（`guard_never_occurs_reachable`、`guard_always_occurs_reachable`；表本身就已經永遠（不）產生的不重複列）。
+ *   矛盾、重疊、到不了和不會生效的規則、輸出的值區域照舊用宣告的狀態算（D263 只講缺口和 guard）。可達快照列不完或排除之後的分析超過預算時
+ *   列一筆 `decision_table.reachable_check_incomplete`，照宣告的狀態算的結果照舊（11 §7.2）。解析器沒有給 Lifecycle 的模型時不做。
  * - **種類**（`kind`，11 §7.4，D265；歸屬照 D276，P1-16 的 `readiness` 依它分 `blocking`、`advisory`）：缺口、到不了的規則、不會生效的
  *   規則是未完成（`unfinished`）；矛盾是已知矛盾（`knownContradiction`）；輸出一致的重疊只是資訊（`information`）；`check_incomplete`
  *   是檢查沒有完成（`checkIncomplete`）；`more_findings` 和它省略的那一種相同。guard 的兩個診斷：表沒有缺口也沒有矛盾時是已知矛盾，
- *   還有缺口或矛盾時是未完成（那些輸入兩邊都不算，補完之後結果會變；D388）。
+ *   還有缺口或矛盾時是未完成（那些輸入兩邊都不算，補完之後結果會變；D388）。可達快照上的兩個 guard 診斷是已知矛盾（D276），同一個讀法：
+ *   那一段值域裡還有缺口或矛盾時是未完成〔推得：D276、D388〕；`reachable_check_incomplete` 是檢查沒有完成。
  *
  * **改 `key` 不改變結果**（D337、D343）：編譯名稱是 ID 衍生的名稱，分析結果（{@link DecisionTableAnalysisView}）是 ID 的寫法；只有診斷的
  * 訊息顯示欄、值的名稱。
@@ -76,10 +83,11 @@ export type DecisionTableFinding = Diagnostic & Readonly<{ level: DecisionTableF
 export type LifecycleConditionRef = Readonly<{ lifecycleId: string; member?: readonly string[] }>
 /**
  * Lifecycle 欄的解析：找到時是那個 member 目前的全部狀態（狀態元素 ID；`label` 給訊息顯示狀態的 `key`，`display` 是欄的顯示名稱：member
- * 的 `key` 路徑，根是 FSM 時是根機器的 `key`）；Lifecycle 不存在或 member 不存在（21 §2 的兩層解析）。
+ * 的 `key` 路徑，根是 FSM 時是根機器的 `key`）；Lifecycle 不存在或 member 不存在（21 §2 的兩層解析）。`model` 是那份 Lifecycle 的模型，有給時
+ * 才做跨模型的檢查（P1-33：缺口和 guard 只看可達的組合）。
  */
 export type LifecycleDomainResolution =
-	| Readonly<{ status: 'found'; deleted: boolean; states: readonly string[]; label?: (state: string) => string; display?: string }>
+	| Readonly<{ status: 'found'; deleted: boolean; states: readonly string[]; label?: (state: string) => string; display?: string; model?: LifecycleModel }>
 	| Readonly<{ status: 'lifecycle_missing' }>
 	/** `deleted`：Lifecycle 已軟刪除；這時 member、狀態不存在也只算「已軟刪除」（11 §7.4〔推得：D110〕）。 */
 	| Readonly<{ status: 'member_missing'; deleted?: boolean; member?: string }>
@@ -99,8 +107,8 @@ export function soloContext(ruleId: string, ruleData: JsonObject, lifecycles: Li
 	return { world: new ExpressionWorld([{ kind: 'rule', id: ruleId, deleted: false, data: ruleData }]), lifecycles, rule: ruleId }
 }
 
-/** 一個解析好的欄：型別、顯示名稱、值的顯示和來源是否已軟刪除。 */
-export type ResolvedColumn = Readonly<{ id: string; kind: ReturnType<typeof columnSourceKind>; target: string; display: string; type: ValueType; deleted: boolean; label: (value: StoredValue) => string }>
+/** 一個解析好的欄：型別、顯示名稱、值的顯示和來源是否已軟刪除。`model` 是 Lifecycle 欄的模型（解析器有給時）。 */
+export type ResolvedColumn = Readonly<{ id: string; kind: ReturnType<typeof columnSourceKind>; target: string; display: string; type: ValueType; deleted: boolean; label: (value: StoredValue) => string; model?: LifecycleModel }>
 export type ResolvedOutput = Readonly<{ id: string; key: string; type: ValueType; label: (value: StoredValue) => string }>
 
 /** 一種診斷最多列出幾筆，其餘合成一筆 `decision_table.more_findings`。 */
@@ -124,6 +132,8 @@ export type DecisionTableAnalysisView = Readonly<{
 	rules?: readonly Readonly<{ id: string; matches: StoredRegion; decides?: StoredRegion }>[]
 	outputs?: Readonly<Record<string, readonly Readonly<{ values: readonly StoredValue[]; region: StoredRegion }>[]>>
 	guards?: readonly DecisionTableGuardResult[]
+	/** 跨模型的檢查（P1-33，`cross-model-check.ts`）：表有 Lifecycle 欄、解析器有給模型時才有。`complete` 時 `gap`、`gaps` 只算可達的組合。 */
+	reachable?: CrossModelView
 }>
 export type Existence = Readonly<{ exists: true; witness: Readonly<Record<string, StoredValue>> }> | Readonly<{ exists: false }> | Readonly<{ exists: 'unknown' }>
 
@@ -245,7 +255,7 @@ async function resolveColumn(column: StoredColumn, context: DecisionTableContext
 		}
 		if (result.deleted) add('warning', 'decision_table.lifecycle_deleted', at, `The column reads the Lifecycle ${target}, which is deleted (D110).`, target)
 		const label = result.label
-		return { id: column.id, kind, target, display: result.display ?? column.id, type: { type: 'states', states: result.states }, deleted: result.deleted, label: value => typeof value === 'string' && label ? label(value) : String(value) }
+		return { id: column.id, kind, target, display: result.display ?? column.id, type: { type: 'states', states: result.states }, deleted: result.deleted, label: value => typeof value === 'string' && label ? label(value) : String(value), ...(result.model ? { model: result.model } : {}) }
 	}
 	const at = jsonPointer(path, kind)
 	if (kind === 'noun') {
@@ -314,8 +324,32 @@ export async function checkDecisionTable(table: StoredDecisionTable, context: De
 		// 不帶選項的分析不會失敗；萬一失敗是實作的錯誤。
 		return { findings: [...compiled.findings, { level: 'error', code: 'decision_table.compile_failed', path: at, message: `The decision table analysis failed: ${result.diagnostics.map(item => `${item.code}: ${compiledNamesToIds(item.message)}`).join('; ')}.` }], compiled: compiled.compiled }
 	}
-	const analysis = analysisView(result, table)
+	const analysis = withReachable(compiled.compiled, analysisView(result, table), context)
 	return { findings: [...compiled.findings, ...analysisFindings(compiled.compiled, analysis, at)], compiled: compiled.compiled, analysis }
+}
+
+/** 加上跨模型的檢查（P1-33）：`complete` 時缺口換成只算可達組合的。 */
+function withReachable(compiled: CompiledDecisionTable, analysis: DecisionTableAnalysisView, context: DecisionTableContext): DecisionTableAnalysisView {
+	const models = new Map<string, LifecycleModel>()
+	for (const column of compiled.columns) if (column.kind === 'lifecycle' && column.model) models.set(column.target, column.model)
+	if (models.size === 0) return analysis
+	const table = compiled.table
+	// guard 是哪一份 Lifecycle 的條件事件：持有這張表的 Rule 的 condition 錨點（和 guard 抽象同一個來源）。
+	const holder = context.rule === undefined ? undefined : context.world.rule(context.rule)
+	const anchors = holder && Array.isArray(holder.data.anchors) ? holder.data.anchors.filter((anchor): anchor is Record<string, unknown> & JsonObject => isRecord(anchor) && anchor.kind === 'condition') : []
+	const cross = crossModelCheck({
+		table,
+		columns: compiled.columns,
+		models,
+		guardLifecycles: index => [...new Set(anchors.filter(anchor => anchor.event === table.guards?.[index]?.event && typeof anchor.lifecycleId === 'string').map(anchor => anchor.lifecycleId as string))],
+		analysis,
+		analyze: (exclude) => {
+			const result = analyzeDecisionTable(compiled.handle, { exclude: exclude.map(compileWhen) })
+			return result.success ? analysisView(result, table) : undefined
+		},
+	})
+	if (!cross) return analysis
+	return { ...analysis, ...(cross.restricted ?? {}), reachable: cross.view }
 }
 
 function existence(value: Extract<DecisionTableAnalysis, { success: true }>['gap']): Existence {
@@ -405,6 +439,25 @@ export function analysisFindings(compiled: CompiledDecisionTable, analysis: Deci
 		const unknown = [analysis.gap.exists === 'unknown' ? 'whether it has a gap' : undefined, analysis.contradiction.exists === 'unknown' ? 'whether it has a contradiction' : undefined].filter(Boolean)
 		const skipped = ['overlapping rules', 'ineffective rules', ...(table.guards && table.guards.length > 0 ? ['the guards'] : [])]
 		advisory('checkIncomplete', 'decision_table.check_incomplete', at, `The decision table is too large for the box algebra budget (${analysis.boxes} boxes), so ${analysis.status === 'fallback' ? 'the solver decided whether it has gaps and contradictions' : `the solver ran out of its budget too and it is unknown ${unknown.join(' and ')}`}; ${skipped.join(', ')} were not checked (11 §7.4, §8).`)
+	}
+	// 跨模型的檢查（P1-33，見檔頭）。
+	const reachable = analysis.reachable
+	if (reachable?.status === 'incomplete') {
+		advisory('checkIncomplete', 'decision_table.reachable_check_incomplete', at, `The check of this decision table on the reachable Lifecycle states did not finish: ${reachable.reason ?? 'the check went over its budget'}; gaps and guards are reported over every declared state instead (11 §7.2, §7.4, D263).`)
+	}
+	const otherLifecycles = (reachable?.lifecycles.length ?? 0) > 1
+	for (const guard of reachable?.status === 'complete' ? reachable.guards ?? [] : []) {
+		const declared = analysis.guards?.[guard.index]
+		const stored = table.guards?.[guard.index]
+		if (!declared || !stored) continue
+		const path = jsonPointer(jsonPointer(at, 'guards'), guard.index)
+		const kind: DiagnosticKind = guard.settled ? 'knownContradiction' : 'unfinished'
+		const where = guard.lifecycle === undefined
+			? 'On the reachable state combinations of the Lifecycles this table reads'
+			: `On the reachable snapshots of the Lifecycle ${guard.lifecycle} where the conditional event ${stored.event} can occur${otherLifecycles ? ' (with the reachable states of the other Lifecycles the table reads, taken independently, D282)' : ''}`
+		// 表本身就永遠（不）產生的已經列過（D388），不重複。
+		if (guard.occurs.length === 0 && declared.occurs.length > 0) advisory(kind, 'decision_table.guard_never_occurs_reachable', path, `${where}, no input surely produces the conditional event ${stored.event}: the inputs that produce it (${region(declared.occurs)}) only use state combinations the Lifecycle never reaches there (11 §7.4, §8, D263).`)
+		if (guard.absent.length === 0 && declared.absent.length > 0) advisory(kind, 'decision_table.guard_always_occurs_reachable', path, `${where}, no input surely leaves out the conditional event ${stored.event}: the inputs that leave it out (${region(declared.absent)}) only use state combinations the Lifecycle never reaches there (11 §7.4, §8, D263).`)
 	}
 	return findings
 }

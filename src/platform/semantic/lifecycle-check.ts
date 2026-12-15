@@ -354,6 +354,6 @@ export function lifecycleDomainResolver(source: SemanticSource): LifecycleDomain
 		const { model } = lifecycle
 		const machine = model.memberMachine(ref.member)
 		if (!machine.ok) return { status: 'member_missing', deleted: lifecycle.deleted, member: ref.member === undefined ? undefined : model.displayMember(ref.member) }
-		return { status: 'found', deleted: lifecycle.deleted, states: model.statesOf(machine.machine), label: (state: string) => model.keyOf(state) ?? state, display: lifecycleColumnDisplay(model, ref.member) }
+		return { status: 'found', deleted: lifecycle.deleted, states: model.statesOf(machine.machine), label: (state: string) => model.keyOf(state) ?? state, display: lifecycleColumnDisplay(model, ref.member), model }
 	}
 }

@@ -148,6 +148,7 @@ ImplementationContext
   - 2026-12-15 由 D418 修訂〔共識：D418〕：第三句改成「不算次數，除非作者把次數寫成模型裡的狀態；沒有時間」。系統分不出哪一台 member 是計數器（[11](11-semantic-spec.md) §7.5），所以每一份 Lifecycle 都附同一句；產品的常數 `LIFECYCLE_ANALYSIS_ASSUMPTIONS` 的第三句是 "The model does not count how many times something happened, unless the author wrote the count as states of the model; it has no time."，條數不變〔推得：D418〕。
   - 決策表的條件引用兩份不同的 Lifecycle 時，假設說明另外寫明：兩份 Lifecycle 的可達狀態直接相乘，不推論兩者的關聯（可能多報，不會漏報）〔共識：D282〕。
     - 2026-12-14（W-03h3）：這一句等跨模型的檢查（P1-33）做了才輸出；在那之前沒有這項分析，交接不寫這一句〔推得：D263、D282〕。
+    - 2026-12-15（P1-33）：開始輸出。決策表讀到兩份以上不同的 Lifecycle 時附這一句（產品的常數 `CROSS_LIFECYCLE_ASSUMPTION`）；決策表有 Lifecycle 欄時另外附一句「Lifecycle 欄只取可達的狀態組合」（`REACHABLE_LIFECYCLE_ASSUMPTION`），原本「不推論公式或 Lifecycle member 之間的關聯」那一句改成只講公式〔推得：D263、D282〕。
 - **證據的欄位**〔共識：D265〕：交接的每一項證據都帶種類（kind）、主張（claim）和假設（assumptions）；標示寫出實際檢查了什麼，不寫籠統的「經過檢查」（[11](11-semantic-spec.md) §6）。
 - **結構化內容是權威**〔共識：D261〕：交接寫明這條規則：Rule~~、Clause~~ 有決策表或受 Lifecycle 約束時，結構化內容是權威，statement 是摘要；兩者不一致是 review finding（[11](11-semantic-spec.md) §2）。
 - **衍生路徑和手寫 Scenario 的分工**：衍生路徑涵蓋順序和可達性；帶資料的例子仍然是手寫 Scenario，帶 `eventPath` 的會標明它對應的路徑。Developer Agent 用衍生路徑寫狀態轉換的測試，用手寫 Scenario 寫資料條件的測試。
