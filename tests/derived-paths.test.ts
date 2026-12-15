@@ -5,11 +5,12 @@ import { join } from 'node:path'
 import { AstBuilder, compile, GherkinClassicTokenMatcher, Parser } from '@cucumber/gherkin'
 import { IdGenerator, type GherkinDocument } from '@cucumber/messages'
 import { generateTestPlan } from 'bedrock/lifecycle'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { generateUuidV7 } from '../src/domain/uuid-v7'
 import type { FileNativePersistence } from '../src/persistence'
 import { resourceJsonBytes } from '../src/persistence/file-native'
+import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { applySemanticBatch } from '../src/platform/semantic/batch'
 import { clearDerivedPathsCache, compareEventPaths, DERIVED_MAX_CASES, DERIVED_PATHS_CLAIM, deriveLifecyclePaths, derivedPathId, derivedPathsCacheSize } from '../src/platform/semantic/derived-paths'
 import { readDerivedScenarios, replayLifecycleEvents } from '../src/platform/semantic/derived-scenarios'
@@ -38,6 +39,10 @@ import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 // 經過 HTTP 的匯出在 semantic-gherkin-http.test.ts，MCP 工具在 platform-projects-mcp.test.ts。
 
 const cleanup: string[] = []
+// 這個檔案的「超過預算」模型（ring(12)）是照 1,000,000 工作量挑的：整個檔案把 Lifecycle 的工作量上限設回這個數字，預設值另外測（D421）。
+beforeEach(() => { setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: 1_000_000 }) })
+afterEach(() => { setCheckLimits(undefined) })
+
 afterEach(async () => {
 	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
 	clearDerivedPathsCache()

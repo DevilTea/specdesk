@@ -79,7 +79,7 @@
 | 啟動和基礎設施 | `SPECDESK_HOME`、`SPECDESK_DATABASE_URL`、對外網址和允許的 origin、listen 位址、是否信任 reverse proxy、log 等級、是否允許本機路徑當遠端（預設關閉，[23](23-git-team-server.md) §2〔推得：D26〕） |
 | 機密 | `SPECDESK_SECRET_KEY`（簽 session、加密資料庫裡的 Git 認證）；之後 OIDC 的 client secret |
 | 登入方式 | `SPECDESK_AUTH_PROVIDERS=local`，之後加上 OIDC、LDAP 的設定 |
-| 政策（很少變動） | 誰能建立專案、token 最長效期、個人 token 能不能帶不能授予 Agent token 的權限（D85；和 Workspace 設定任何一邊禁止就生效，預設允許）、密碼最短長度、登入頻率限制、guard 抽象的組合上限和工作量上限〔推得：D415〕 |
+| 政策（很少變動） | 誰能建立專案、token 最長效期、個人 token 能不能帶不能授予 Agent token 的權限（D85；和 Workspace 設定任何一邊禁止就生效，預設允許）、密碼最短長度、登入頻率限制、guard 抽象的組合上限和工作量上限〔推得：D415〕、Lifecycle 檢查的工作量上限和公式證明的情況數上限〔推得：D421〕 |
 
 - 機密都支援 `_FILE` 寫法（例如 `SPECDESK_SECRET_KEY_FILE`），方便搭配 Docker secrets。
 - `SPECDESK_SECRET_KEY` 用 HKDF 導出兩把子金鑰，分別用來簽 session 和加密 Git 認證（另外導出一把只用來計算 Git 認證指紋的子金鑰，指紋不能拿來離線猜 token〔推得：D187〕；一把用來簽變更集的遠端備份〔共識：D210〕，一把用來簽服務的 merge commit〔共識：D216〕；簽章內容都包含專案 slug，別的專案簽的在這個專案驗不過〔共識：D224〕）；支援新舊金鑰同時有效的輪替清單，所以只想讓所有 session 失效時不必丟掉 Git 認證（D187）。
@@ -87,6 +87,7 @@
 - `SPECDESK_SECRET_KEY` 在所有模式都必填，包括本機開發和測試〔共識：D190〕：沒有設定時啟動失敗，錯誤訊息附上產生金鑰的方法；不自動產生，所以金鑰不會和 SQLite 資料庫一起放在資料目錄、跟著備份出去。
 - 政策的預設值〔共識：D192〕：只有平台管理員能建立專案、token 最長效期 365 天、密碼最短 12 個字元、登入頻率限制每 60 秒 10 次；都可以用環境變數調整。
 - guard 抽象的兩個上限〔推得：D415〕：組合 1,048,576、工作量 50,000,000；依據見 [11](../domains/11-semantic-spec.md) §7.4「上限」。
+- Lifecycle 檢查和公式證明的上限〔推得：D421〕：`SPECDESK_LIFECYCLE_WORK_LIMIT` 預設 4,000,000，`SPECDESK_PROOF_CASE_LIMIT` 預設 4,096；依據見 [11](../domains/11-semantic-spec.md) §7.2「上限」和 §6「證明的上限」。和其他政策一樣要重啟才生效。
 - 實際的變數名稱在實作時決定；上表只是例子。
 - 帳號、平台管理員、專案、成員、職責、token 屬於資料，存在資料庫，不是設定。
 - Workbench 的管理頁面以唯讀方式顯示目前生效的設定。

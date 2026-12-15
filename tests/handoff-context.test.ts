@@ -17,6 +17,7 @@ import { bindDecision, knownContradictionsIn, validationOf, waiverEvaluator, typ
 import { pinDigestOf, pinDigests } from '../src/platform/impact/semantic-diff'
 import type { DecisionBinding } from '../src/platform/reviews/decision-binding'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { clearCoverageCaches } from '../src/platform/semantic/coverage'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { clearNameCache } from '../src/platform/semantic/names'
@@ -410,21 +411,29 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 	})
 
 	it('lists unfinished and check-incomplete findings only under advisory (D265, D276)', async () => {
-		const workspace = await doorWorkspace([
-			{ op: 'create', kind: 'lifecycle', alias: 'tmp:ring', data: keyViewOf({ subject: { title: '環', summary: '很大的合成' }, model: ringModel(12) } as never) },
-			rule('tmp:gap', 'tmp:f', '只有管理員有答案。', { decisionTable: roleTable('partial', [ADMIN]) }),
-			scenario('tmp:big', '很長的路', ['tmp:r3'], { eventPath: { lifecycleId: 'tmp:ring', events: ['e0'] } }),
-		])
-		const { ids } = workspace
-		const name = namer(ids)
-		const built = await context(workspace, ids.f!)
-		expect(built.readiness.blocking).toEqual([])
-		expect(besidesLifecycles(brief(built.readiness.advisory, name)).filter(entry => entry[0] !== 'coverageGap').sort()).toEqual([
-			['checkIncomplete', 'event_path.replay_incomplete', 'big', '/eventPath'],
-			['unfinished', 'decision_table.gap', 'gap', '/decisionTable/rules'],
-		])
-		// 資訊類的診斷（同樣輸出的重疊）不列。
-		expect([...built.readiness.blocking, ...built.readiness.advisory].some(entry => entry.finding.code === 'decision_table.overlap')).toBe(false)
+		// 這個環是照舊的 1,000,000 工作量上限做的「超過上限」的模型（D421 之後預設是 4,000,000）。
+		setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: 1_000_000 })
+		try {
+			const workspace = await doorWorkspace([
+				{ op: 'create', kind: 'lifecycle', alias: 'tmp:ring', data: keyViewOf({ subject: { title: '環', summary: '很大的合成' }, model: ringModel(12) } as never) },
+				rule('tmp:gap', 'tmp:f', '只有管理員有答案。', { decisionTable: roleTable('partial', [ADMIN]) }),
+				scenario('tmp:big', '很長的路', ['tmp:r3'], { eventPath: { lifecycleId: 'tmp:ring', events: ['e0'] } }),
+			])
+			const { ids } = workspace
+			const name = namer(ids)
+			const built = await context(workspace, ids.f!)
+			expect(built.readiness.blocking).toEqual([])
+			expect(besidesLifecycles(brief(built.readiness.advisory, name)).filter(entry => entry[0] !== 'coverageGap').sort()).toEqual([
+				['checkIncomplete', 'event_path.replay_incomplete', 'big', '/eventPath'],
+				['unfinished', 'decision_table.gap', 'gap', '/decisionTable/rules'],
+			])
+			// 資訊類的診斷（同樣輸出的重疊）不列。
+			expect([...built.readiness.blocking, ...built.readiness.advisory].some(entry => entry.finding.code === 'decision_table.overlap')).toBe(false)
+		
+		}
+		finally {
+			setCheckLimits(undefined)
+		}
 	})
 
 	it('blocks on a hand-written eventPath that cannot be walked (11 §7.5, D261, D276)', async () => {

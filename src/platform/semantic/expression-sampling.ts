@@ -3,6 +3,7 @@ import { analyzeExpressionBranches, checkExpression, DEFAULT_EXPRESSION_SAMPLING
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
 import { anchorsOf } from './anchors'
+import { activeProofLimits } from './check-limits'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions } from './expression-compile'
 import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
@@ -98,7 +99,7 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 	const findings: SamplingFinding[] = []
 	let cost = 0
 	const check = (claim: Parameters<typeof checkExpression>[1]): ExpressionCheckResult => {
-		const result = checkExpression(handle, claim)
+		const result = checkExpression(handle, claim, { limits: activeProofLimits() })
 		cost += 1 + ('counts' in result && result.counts ? result.counts.samples : 0)
 		return result
 	}
@@ -156,7 +157,7 @@ function compute(world: ExpressionWorld, id: string): DefinitionSampling | undef
 	}
 	const branches: BranchVerdict[] = []
 	if (hasIf(subject.kind === 'formula' ? subject.element.formula?.expression : subject.element.predicate?.predicate)) {
-		const analyzed = analyzeExpressionBranches(handle)
+		const analyzed = analyzeExpressionBranches(handle, { limits: activeProofLimits() })
 		cost += DEFAULT_EXPRESSION_SAMPLING.samples
 		if (analyzed.success) {
 			for (const branch of analyzed.branches) {
@@ -207,7 +208,7 @@ function assumeNeverHolds(world: ExpressionWorld, property: WorldProperty, closu
 	if (!isRecord(stored) || stored.assume === undefined) return undefined
 	const compiled = compileDefinitions(world, closure, undefined, { predicates: { [PROPERTY_ASSUME_NAME]: stored.assume } })
 	if (!compiled.result.valid) return undefined
-	const proof = proveExpression(compiled.result.data, { kind: 'never', predicate: PROPERTY_ASSUME_NAME })
+	const proof = proveExpression(compiled.result.data, { kind: 'never', predicate: PROPERTY_ASSUME_NAME }, { limits: activeProofLimits() })
 	return { ...(proof.status === 'proved' ? { method: proof.method } : {}), cost: 1 }
 }
 

@@ -5,6 +5,7 @@ import { inspect } from 'node:util'
 
 import { parseBindHost, parseConfiguredOrigin, resolveNetworkConfig, type NetworkConfig, type NetworkProvenance, type NetworkSettingLabels, type NetworkSettingSource } from '../server/network-access'
 import { decodeSecretKey, SECRET_KEY_GENERATE_HINT, SecretKeyring } from './secret-key'
+import { LIFECYCLE_WORK_LIMIT_CEILING, LIFECYCLE_WORK_LIMIT_DEFAULT, LIFECYCLE_WORK_LIMIT_MIN, LIFECYCLE_WORK_LIMIT_VARIABLE, PROOF_CASE_LIMIT_CEILING, PROOF_CASE_LIMIT_DEFAULT, PROOF_CASE_LIMIT_MIN, PROOF_CASE_LIMIT_VARIABLE, setCheckLimits, type CheckLimits } from './semantic/check-limits'
 import { GUARD_COMBINATION_LIMIT_CEILING, GUARD_COMBINATION_LIMIT_DEFAULT, GUARD_COMBINATION_LIMIT_MIN, GUARD_COMBINATION_LIMIT_VARIABLE, GUARD_WORK_LIMIT_CEILING, GUARD_WORK_LIMIT_DEFAULT, GUARD_WORK_LIMIT_MIN, GUARD_WORK_LIMIT_VARIABLE, setGuardLimits, type GuardAbstractionLimits } from './semantic/guard-limits'
 
 /**
@@ -109,6 +110,8 @@ export type PlatformPolicy = Readonly<{
 	assetMaxBytes: number
 	/** guard 抽象的組合上限和工作量上限（11 §7.4，D415）；超過時那份 Lifecycle 的 guard 檢查回報沒有完成。 */
 	guardLimits: GuardAbstractionLimits
+	/** Lifecycle 檢查的工作量上限和公式證明的案例上限（11 §7.2，D421）；超過時那一項檢查回報沒有完成，或那個主張只到抽樣。 */
+	checkLimits: CheckLimits
 }>
 
 export type PlatformConfig = Readonly<{
@@ -175,6 +178,8 @@ export const CONFIG_VARIABLES: readonly Readonly<{ name: string; category: Confi
 	{ name: 'SPECDESK_ASSET_MAX_BYTES', category: 'policy', secret: false },
 	{ name: GUARD_COMBINATION_LIMIT_VARIABLE, category: 'policy', secret: false },
 	{ name: GUARD_WORK_LIMIT_VARIABLE, category: 'policy', secret: false },
+	{ name: LIFECYCLE_WORK_LIMIT_VARIABLE, category: 'policy', secret: false },
+	{ name: PROOF_CASE_LIMIT_VARIABLE, category: 'policy', secret: false },
 ])
 
 export const DEFAULT_SQLITE_FILE_NAME = 'specdesk.sqlite'
@@ -520,6 +525,10 @@ export function loadPlatformConfig(env: Env = process.env, options: LoadOptions 
 			combinations: reader.integer(GUARD_COMBINATION_LIMIT_VARIABLE, GUARD_COMBINATION_LIMIT_DEFAULT, GUARD_COMBINATION_LIMIT_MIN, GUARD_COMBINATION_LIMIT_CEILING),
 			work: reader.integer(GUARD_WORK_LIMIT_VARIABLE, GUARD_WORK_LIMIT_DEFAULT, GUARD_WORK_LIMIT_MIN, GUARD_WORK_LIMIT_CEILING),
 		}),
+		checkLimits: Object.freeze({
+			lifecycleWork: reader.integer(LIFECYCLE_WORK_LIMIT_VARIABLE, LIFECYCLE_WORK_LIMIT_DEFAULT, LIFECYCLE_WORK_LIMIT_MIN, LIFECYCLE_WORK_LIMIT_CEILING),
+			proofCases: reader.integer(PROOF_CASE_LIMIT_VARIABLE, PROOF_CASE_LIMIT_DEFAULT, PROOF_CASE_LIMIT_MIN, PROOF_CASE_LIMIT_CEILING),
+		}),
 	})
 	if (providers.length === 0 && reader.problems.every(problem => !problem.startsWith('SPECDESK_AUTH_PROVIDERS')))
 		reader.problems.push('SPECDESK_AUTH_PROVIDERS lists no sign-in provider.')
@@ -570,6 +579,8 @@ function displayValue(config: PlatformConfig, name: string): string {
 		case 'SPECDESK_ASSET_MAX_BYTES': return String(config.policy.assetMaxBytes)
 		case GUARD_COMBINATION_LIMIT_VARIABLE: return String(config.policy.guardLimits.combinations)
 		case GUARD_WORK_LIMIT_VARIABLE: return String(config.policy.guardLimits.work)
+		case LIFECYCLE_WORK_LIMIT_VARIABLE: return String(config.policy.checkLimits.lifecycleWork)
+		case PROOF_CASE_LIMIT_VARIABLE: return String(config.policy.checkLimits.proofCases)
 		default: throw new Error(`Unknown platform configuration variable ${name}.`)
 	}
 }
@@ -642,10 +653,11 @@ export function scrubSecretEnvironment(env: Record<string, string | undefined>):
 
 let active: PlatformConfig | undefined
 
-/** 伺服器啟動時設定一次（測試也可以用）；傳 undefined 清除。guard 抽象的上限跟著生效（語意層不讀平台設定，D415）。 */
+/** 伺服器啟動時設定一次（測試也可以用）；傳 undefined 清除。guard 抽象、Lifecycle 檢查和公式證明的上限跟著生效（語意層不讀平台設定，D415、D421）。 */
 export function setPlatformConfig(config: PlatformConfig | undefined): void {
 	active = config
 	setGuardLimits(config?.policy.guardLimits)
+	setCheckLimits(config?.policy.checkLimits)
 }
 
 /** 目前生效的平台設定；還沒載入時丟出錯誤，不會退回去讀 `process.env`。 */

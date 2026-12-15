@@ -1,6 +1,7 @@
 import { getLifecycleEnabledEventTable, verifyLifecycleAssertions, type LifecycleAssertionResult, type LifecycleSnapshot } from 'bedrock/lifecycle'
 
 import { canonicalJsonStringify } from '../../domain/canonical-json'
+import { activeLifecycleLimits } from './check-limits'
 import { canonical, shift } from './boundary-coverage'
 import { checkDecisionTable, type DecisionTableAnalysisView, type LifecycleDomainResolver, type ResolvedColumn } from './decision-table-check'
 import type { StoredRegion } from './decision-table-compile'
@@ -9,7 +10,7 @@ import { guardsOfLifecycle } from './examples-check'
 import { activeGuardLimits, GUARD_COMBINATION_LIMIT_VARIABLE, GUARD_WORK_LIMIT_VARIABLE, type GuardAbstractionLimits } from './guard-limits'
 import type { ExpressionWorld, WorldDecisionTable } from './expression-world'
 import { snapshotStateKeys } from './lifecycle'
-import { assertionElement, assertionFailure, checkLifecycle, defineLifecycleModel, LIFECYCLE_ASSERTION_LIMITS, type LifecycleFinding } from './lifecycle-check'
+import { assertionElement, assertionFailure, checkLifecycle, defineLifecycleModel, type LifecycleFinding } from './lifecycle-check'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { lifecycleModelOf, type LifecycleStateRef } from './lifecycle-model'
 
@@ -160,7 +161,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	// 可用事件表：快照的索引、葉子狀態和邊。
 	const definition = defineLifecycleModel(model.compiled.config)
 	if (!definition.valid) return unchanged(advisory)
-	const table = getLifecycleEnabledEventTable(definition, { analysis: LIFECYCLE_ASSERTION_LIMITS })
+	const table = getLifecycleEnabledEventTable(definition, { analysis: activeLifecycleLimits() })
 	if (table.status !== 'complete') return incomplete('The guard check under decision-table guards did not run: listing the reachable snapshots went over the check budget (checked 0 of ' + total + ')')
 	const fsm = (definition.data as Readonly<{ kind?: unknown }>).kind === 'fsm'
 	const index = new Map<string, number>()
@@ -241,7 +242,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 			if (work >= limits.work) break
 			for (const edge of disallowed) removed[edge] = 1
 			const report = verifyLifecycleAssertions(definition, {
-				analysis: { ...LIFECYCLE_ASSERTION_LIMITS, maxWork: limits.work - work },
+				analysis: { ...activeLifecycleLimits(), maxWork: limits.work - work },
 				allowTransition: ({ declaration, snapshot, event }) => declaration.length > 0 || removed[edges.get(edgeKey(index.get(canonicalJsonStringify(snapshot))!, event)) ?? -1] !== 1,
 			})
 			work += report.statistics.work

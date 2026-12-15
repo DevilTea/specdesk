@@ -1,0 +1,68 @@
+import type { ExpressionProofLimits } from 'bedrock/expression'
+
+/**
+ * Lifecycle 檢查和公式證明的上限（11 §7.2「檢查的預算」、§6〔共識：D421〕）。放在自己的檔案：平台設定（`config.ts`）和檢查都讀它，
+ * 平台設定不必為了兩個數字載入整個語意層；做法和 guard 抽象的上限（`guard-limits.ts`，D415）一樣。
+ *
+ * - **Lifecycle 的工作量上限**（`SPECDESK_LIFECYCLE_WORK_LIMIT`）：`defineLifecycle()`、`verifyLifecycleAssertions`（所有 assertion 共用）和衍生路徑的
+ *   `generateTestPlan` 各自最多做這麼多工作量。快照數和轉換數的上限照固定的比例跟著走（工作量的 1/50 和 1/10，和原本固定的
+ *   1,000,000 / 20,000 / 100,000 同一個比例）：量到的模型都是工作量先用完，三個分開調沒有用處。
+ * - **公式證明的案例上限**（`SPECDESK_PROOF_CASE_LIMIT`）：validate 裡每一個主張的證明最多分這麼多個案例。工作量和節點數的上限照
+ *   bedrock 預設的比例跟著走（每個案例約 1,953 工作量、約 9.8 個節點）：量到的主張要三個一起加大才證得出更長的 list，只調其中一個沒有用。
+ *   變數數和式子大小用 bedrock 的預設。只用在 validate 的主張（`expression-sampling.ts`）；邊界建議和 mutation 測試照舊用 bedrock 的預設，
+ *   它們一次要做很多個證明。
+ *
+ * 預設值和範圍的量測依據在 11 §7.2「上限」。
+ */
+export type LifecycleCheckLimits = Readonly<{ maxWork: number; maxSnapshots: number; maxTransitions: number }>
+export type ProofCheckLimits = Readonly<Pick<ExpressionProofLimits, 'maxCases' | 'maxWork' | 'maxNodes'>>
+export type CheckLimits = Readonly<{ lifecycleWork: number; proofCases: number }>
+
+export const LIFECYCLE_WORK_LIMIT_VARIABLE = 'SPECDESK_LIFECYCLE_WORK_LIMIT'
+export const PROOF_CASE_LIMIT_VARIABLE = 'SPECDESK_PROOF_CASE_LIMIT'
+
+export const LIFECYCLE_WORK_LIMIT_DEFAULT = 4_000_000
+export const LIFECYCLE_WORK_LIMIT_MIN = 10_000
+export const LIFECYCLE_WORK_LIMIT_CEILING = 1_000_000_000
+
+export const PROOF_CASE_LIMIT_DEFAULT = 4096
+export const PROOF_CASE_LIMIT_MIN = 1
+export const PROOF_CASE_LIMIT_CEILING = 1_048_576
+
+export const CHECK_LIMITS_DEFAULT: CheckLimits = Object.freeze({ lifecycleWork: LIFECYCLE_WORK_LIMIT_DEFAULT, proofCases: PROOF_CASE_LIMIT_DEFAULT })
+
+/** 工作量上限對應的三個 Lifecycle 上限。 */
+export function lifecycleLimitsFor(work: number): LifecycleCheckLimits {
+	return Object.freeze({ maxWork: work, maxSnapshots: Math.max(1, Math.floor(work / 50)), maxTransitions: Math.max(1, Math.floor(work / 10)) })
+}
+
+/** 案例上限對應的三個證明上限（bedrock 的預設是 1,024 個案例、2,000,000 工作量、10,000 個節點）。 */
+export function proofLimitsFor(cases: number): ProofCheckLimits {
+	return Object.freeze({ maxCases: cases, maxWork: Math.ceil(cases * 2_000_000 / 1024), maxNodes: Math.ceil(cases * 10_000 / 1024) })
+}
+
+let active: CheckLimits | undefined
+let lifecycle: LifecycleCheckLimits = lifecycleLimitsFor(LIFECYCLE_WORK_LIMIT_DEFAULT)
+let proof: ProofCheckLimits = proofLimitsFor(PROOF_CASE_LIMIT_DEFAULT)
+
+/** 伺服器讀完平台設定時設定一次（`setPlatformConfig`）；傳 undefined 回到預設值。 */
+export function setCheckLimits(limits: CheckLimits | undefined): void {
+	active = limits
+	lifecycle = lifecycleLimitsFor((limits ?? CHECK_LIMITS_DEFAULT).lifecycleWork)
+	proof = proofLimitsFor((limits ?? CHECK_LIMITS_DEFAULT).proofCases)
+}
+
+/** 目前生效的設定；沒有載入平台設定時（測試、只用語意層的程式）是預設值。 */
+export function activeCheckLimits(): CheckLimits {
+	return active ?? CHECK_LIMITS_DEFAULT
+}
+
+/** 目前生效的 Lifecycle 上限（同一個物件，直到設定改變）。 */
+export function activeLifecycleLimits(): LifecycleCheckLimits {
+	return lifecycle
+}
+
+/** 目前生效的公式證明上限（同一個物件，直到設定改變）。 */
+export function activeProofLimits(): ProofCheckLimits {
+	return proof
+}

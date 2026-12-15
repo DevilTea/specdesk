@@ -22,6 +22,7 @@ import {
 	trimOneTrailingNewline,
 	type PlatformConfig,
 } from '../src/platform/config'
+import { activeCheckLimits, activeLifecycleLimits, activeProofLimits, CHECK_LIMITS_DEFAULT } from '../src/platform/semantic/check-limits'
 import { activeGuardLimits, GUARD_LIMITS_DEFAULT } from '../src/platform/semantic/guard-limits'
 import { clearSecretLiterals, redactCredentials, registerSecretLiterals } from '../src/server/access/credentials'
 import { installLogRedaction } from '../src/server/access/redaction'
@@ -90,6 +91,7 @@ describe('defaults', () => {
 			assetMaxBytes: 2 * 1024 * 1024,
 			// D415：guard 抽象的組合上限和工作量上限。
 			guardLimits: { combinations: 1_048_576, work: 50_000_000 },
+			checkLimits: { lifecycleWork: 4_000_000, proofCases: 4096 },
 		})
 		// 本機路徑當遠端預設關閉（23 §2〔推得：D26〕）；`specdesk dev` 也不會打開它。
 		expect(config.git).toEqual({ allowLocalRemotes: false })
@@ -117,6 +119,8 @@ describe('defaults', () => {
 			SPECDESK_ASSET_MAX_BYTES: '1048576',
 			SPECDESK_GUARD_COMBINATION_LIMIT: '4096',
 			SPECDESK_GUARD_WORK_LIMIT: '2000000',
+			SPECDESK_LIFECYCLE_WORK_LIMIT: '1000000',
+			SPECDESK_PROOF_CASE_LIMIT: '1024',
 			SPECDESK_TRUST_PROXY: 'true',
 			SPECDESK_ALLOW_LOCAL_REMOTES: 'true',
 			PORT: '4000',
@@ -134,6 +138,7 @@ describe('defaults', () => {
 			signInRateLimit: { maxAttempts: 5, windowSeconds: 300 },
 			assetMaxBytes: 1048576,
 			guardLimits: { combinations: 4096, work: 2_000_000 },
+			checkLimits: { lifecycleWork: 1_000_000, proofCases: 1024 },
 		})
 	})
 })
@@ -640,5 +645,37 @@ describe('specdesk dev', () => {
 	it('strips the same secret variables as the platform configuration', async () => {
 		const { SECRET_VARIABLES: cliList } = await import('../bin/secret-variables.mjs') as { SECRET_VARIABLES: readonly string[] }
 		expect([...cliList]).toEqual([...SECRET_VARIABLES])
+	})
+})
+
+describe('Lifecycle and proof limits (D421)', () => {
+	it('accepts each limit within its range and refuses values outside it', () => {
+		expect(loadPlatformConfig(base({ SPECDESK_LIFECYCLE_WORK_LIMIT: '10000', SPECDESK_PROOF_CASE_LIMIT: '1' })).policy.checkLimits).toEqual({ lifecycleWork: 10_000, proofCases: 1 })
+		expect(loadPlatformConfig(base({ SPECDESK_LIFECYCLE_WORK_LIMIT: '1000000000', SPECDESK_PROOF_CASE_LIMIT: '1048576' })).policy.checkLimits).toEqual({ lifecycleWork: 1_000_000_000, proofCases: 1_048_576 })
+		expect(problemsOf(base({ SPECDESK_LIFECYCLE_WORK_LIMIT: '9999', SPECDESK_PROOF_CASE_LIMIT: '0' })).problems).toEqual([
+			'SPECDESK_LIFECYCLE_WORK_LIMIT "9999" is not an integer from 10000 to 1000000000.',
+			'SPECDESK_PROOF_CASE_LIMIT "0" is not an integer from 1 to 1048576.',
+		])
+	})
+
+	it('puts the limits into effect with the configuration, the dependent limits in proportion, and back to the defaults when it is cleared', () => {
+		const config = loadPlatformConfig(base({ SPECDESK_LIFECYCLE_WORK_LIMIT: '1000000', SPECDESK_PROOF_CASE_LIMIT: '1024' }))
+		try {
+			setPlatformConfig(config)
+			expect(activeCheckLimits()).toEqual({ lifecycleWork: 1_000_000, proofCases: 1024 })
+			// 原本固定的數值：Lifecycle 1,000,000 / 20,000 / 100,000，證明是 bedrock 的預設 1,024 / 2,000,000 / 10,000。
+			expect(activeLifecycleLimits()).toEqual({ maxWork: 1_000_000, maxSnapshots: 20_000, maxTransitions: 100_000 })
+			expect(activeProofLimits()).toEqual({ maxCases: 1024, maxWork: 2_000_000, maxNodes: 10_000 })
+			expect(describePlatformConfig(config).filter(entry => entry.name === 'SPECDESK_LIFECYCLE_WORK_LIMIT' || entry.name === 'SPECDESK_PROOF_CASE_LIMIT')).toEqual([
+				{ name: 'SPECDESK_LIFECYCLE_WORK_LIMIT', category: 'policy', source: 'environment', secret: false, value: '1000000' },
+				{ name: 'SPECDESK_PROOF_CASE_LIMIT', category: 'policy', source: 'environment', secret: false, value: '1024' },
+			])
+		}
+		finally {
+			setPlatformConfig(undefined)
+		}
+		expect(activeCheckLimits()).toEqual(CHECK_LIMITS_DEFAULT)
+		expect(activeLifecycleLimits()).toEqual({ maxWork: 4_000_000, maxSnapshots: 80_000, maxTransitions: 400_000 })
+		expect(activeProofLimits()).toEqual({ maxCases: 4096, maxWork: 8_000_000, maxNodes: 40_000 })
 	})
 })

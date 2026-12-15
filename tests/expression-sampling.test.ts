@@ -6,6 +6,7 @@ import type { JsonObject } from '../src/domain/validation'
 import { clearFocusedCache } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { blocksMerge } from '../src/platform/derived-index/validate'
+import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { ruleDefinitionViews } from '../src/platform/semantic/expression-reads'
 import { claimChecks, ruleSamplingFindings, sampleDefinition, SAMPLING_VALIDATE_BUDGET } from '../src/platform/semantic/expression-sampling'
 import { indexWorld } from '../src/platform/semantic/index-contributors'
@@ -335,5 +336,47 @@ describe('evidence levels in the read of a Rule (W-03g2 acceptance 6; 11 §6, D3
 		const all = await world()
 		expect(ruleDefinitionViews(all, rule, { remaining: 0 }).map(item => [item.key, item.checks, item.checksSkipped])).toEqual([['broken', undefined, true]])
 		expect(claimChecks(all, await idOf('broken'), { remaining: 10 })).toBeUndefined()
+	})
+})
+
+describe('the proof case limit is a platform setting (11 §6, D421)', () => {
+	afterEach(() => { setCheckLimits(undefined) })
+
+	// 驗收依據（D421）：validate 裡主張的證明用平台設定的案例上限，預設 4,096（bedrock 的預設是 1,024）。量測（11 §6「證明的上限」）：一份最多 4 筆的 list 上
+	// 帶篩選的加總，1,024 個案例證不出、4,096 個證得出。主張是「每張訂單的退款不超過已付、每筆退款都指得到訂單時，退款合計不超過已付合計」。
+	it('proves a filtered-sum property over four items under the default and only samples it under the old limit', async () => {
+		const present = { op: 'eq', args: [{ noun: 'present' }, { literal: { type: 'boolean', value: true } }] }
+		const { engine } = await expressionWorkspace(cleanup)
+		const { aliases: ids } = await write(engine, [
+			{ op: 'create', kind: 'feature', alias: 'tmp:refund', data: { title: '退款', summary: '退款不超過已付。' } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:refunds', data: { key: 'refunds', title: '退款', definition: '退款清單，最多 4 筆。', type: { type: 'list', maxItems: 4, fields: [
+				{ key: 'amount', title: '金額', type: twd({ min: '0', max: '100000' }) },
+				{ key: 'orderId', title: '訂單', type: { type: 'integer', min: '1', max: '999' } },
+			] } } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:orderId', data: { key: 'orderId', title: '訂單編號', definition: '這張訂單的編號。', type: { type: 'integer', min: '1', max: '999' } } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:paid', data: { key: 'paid', title: '已付金額', definition: '這張訂單已付的金額。', type: twd({ min: '0', max: '100000' }) } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:present', data: { key: 'present', title: '有訂單', definition: '有沒有這張訂單。', type: { type: 'boolean' } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:within', data: { parent: 'tmp:refund', statement: '退款合計不超過已付合計。', expression: {
+				formulas: {
+					refunded: { type: twd({ min: '0', max: '400000' }), expression: { op: 'sum', list: 'refunds', of: { field: 'amount' }, where: { op: 'eq', args: [{ field: 'orderId' }, { noun: 'orderId' }] } } },
+					dangling: { type: { type: 'integer', min: '0', max: '4' }, expression: { op: 'sum', list: 'refunds', of: integer('1'), where: { op: 'not', args: [{ op: 'all', args: [present, { op: 'eq', args: [{ field: 'orderId' }, { noun: 'orderId' }] }] }] } } },
+					total: { type: twd({ min: '0', max: '400000' }), expression: { op: 'sum', list: 'refunds', of: { field: 'amount' } } },
+					totalPaid: { type: twd({ min: '0', max: '100000' }), expression: { op: 'if', condition: present, then: { noun: 'paid' }, else: money('0') } },
+				},
+				properties: { totalWithinPaid: {
+					assume: { op: 'all', args: [{ op: 'any', args: [{ op: 'not', args: [present] }, { op: 'lte', args: [{ formula: 'refunded' }, { noun: 'paid' }] }] }, { op: 'eq', args: [{ formula: 'dangling' }, integer('0')] }] },
+					holds: { op: 'lte', args: [{ formula: 'total' }, { formula: 'totalPaid' }] },
+				} },
+			} } },
+		])
+		const saved = (await stored(engine, 'rule', ids['tmp:within']!)).expression as Record<string, Record<string, unknown>>
+		const property = Object.keys(saved.properties!)[0]!
+		const verdict = async () => {
+			clearDerivedIndexCache()
+			return sampleDefinition(indexWorld(await indexOf(engine)), property)!.claims.property
+		}
+		expect(await verdict()).toEqual({ status: 'proved', method: 'linear' })
+		setCheckLimits({ ...CHECK_LIMITS_DEFAULT, proofCases: 1024 })
+		expect(await verdict()).toMatchObject({ status: 'sampled', proof: 'budget' })
 	})
 })
