@@ -54,6 +54,7 @@
   - 資源的種類是 Story、Feature、Rule、Scenario、名詞、Lifecycle（D336 之後沒有 Contract、Clause）。Rule 的資料帶 `parent`；Feature 的資料不帶 Rule，要一次建立 Feature 和它的 Rule 就在同一批裡分別建立，用暫時代號連起來（[11](../domains/11-semantic-spec.md) §2）。
   - 建立和搬移 Rule 時用位置（最前、最後、某條 Rule 之前或之後）表示順序，呼叫端不寫 `rank`；搬移是改 `parent` 或位置，ID 不變；不再有內嵌節點的 `owner` 參數；`expectedRevisions` 以資源為單位，Rule 用自己的 revision（D230 照舊）。
   - statement、名詞的 `definition`、Scenario 的步驟接受片段陣列或含 `{{ref:<ID、tmp 代號或名詞 key>}}` 的字串，近似但不合法的標記照文字存並附提示（[21](21-relations.md) §2）〔共識：D342〕。
+    - Rule 的 statement 另外接受 `{{number:<原文>}}`（數值片段）和 `{{plain:<原文>}}`（純文字片段），寫法和近似的寫法照 [21](21-relations.md) §2「數值和純文字的標記」〔推得：D342、D413〕。
   - 名詞的讀取：用 ID 讀單一節點和其他節點相同；讀單一節點的工具也可以用名詞的 `key` 讀（下方「結構化內文的工具」，只看沒刪除的名詞，D341）；大綱列出名詞（`key`、`title`），搜尋比對名詞的 `key`、`title` 和 `definition` 的文字〔推得：D321、D323、D324〕。
   - Lifecycle 的輸入和輸出是 key 檢視：以 `key` 為 key、`id` 放在裡面；寫入是整份取代，元素依 `id`、沒有 `id` 時依同範圍的 `key` 對應既有元素，找不到的 `key` 是新元素（[11](../domains/11-semantic-spec.md) §7.2）〔共識：D342〕。
   - Lifecycle 的改名就是一般的寫入（D323），MCP 的 `rename_contract_names` 拿掉；「通用的原子改名」這一組等 i18n key、`operationId`、Widget ID 的模組再實作。
@@ -94,6 +95,7 @@
   2. 審查準則：給 review Agent 和人用，依 IEEE 29148 的品質特性。
 - skill 列出不該用 Lifecycle 的反例〔共識：D262〕。
 - skill 裡結構化內文的部分和 W-03 一起設計，P1-29 的相關部分拉進 W-03 實作〔共識：D320〕；skill 提醒預期值要從需求寫〔共識：D328〕。
+- skill 提醒寫 Rule 的時候就標好「不需要正規化」〔共識：D412〕和 statement 裡的數值片段、純文字片段〔推得：D412、D413〕，不要等 review 之後才補：兩者都算在 Rule 的 digest 裡，之後才補會讓交接變舊、讓綁在這條 Rule 上的豁免失效；改寫 statement 時送回讀到的片段陣列或帶標記的字串，送回顯示字串會丟掉標示。
 
 ## 3. 問題紀錄
 
