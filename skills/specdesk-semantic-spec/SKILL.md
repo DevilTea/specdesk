@@ -1,6 +1,6 @@
 ---
 name: specdesk-semantic-spec
-description: Use when authoring or reviewing specdesk semantic specs (Stories, Features, Rules, Scenarios, nouns, Lifecycles) through the specdesk MCP tools, especially structured content such as typed nouns, units, formulas, Predicates, properties, decision tables and examples tables.
+description: Use when authoring or reviewing specdesk semantic specs (Stories, Features, Rules, Scenarios, nouns, Lifecycles) through the specdesk MCP tools: turning requirements into Rules and anchors, choosing between a Rule, a decision table and a Lifecycle, writing Lifecycles, counters and structured content (typed nouns, units, formulas, Predicates, properties, decision tables, examples tables), checking Impact, and using topics and review threads.
 ---
 
 # specdesk semantic spec
@@ -12,13 +12,40 @@ specdesk stores product requirements as semantic nodes. Structured content on a 
 | Task | Read |
 | --- | --- |
 | Writing or changing nodes with `write_semantic_nodes` | [authoring.md](authoring.md) |
-| Reviewing a change set, a handoff or someone else's structured content | [review.md](review.md), after skimming authoring.md |
+| Reviewing a change set, a handoff or someone else's spec | [review.md](review.md), after skimming authoring.md |
 
-## Tools these documents use
+In authoring.md, sections 10 to 18 are the method (sentence patterns and anchors, the questions every requirement must answer, choosing a representation and when not to use a Lifecycle, where definitions go, Lifecycles, counts and time, temporary aliases, Impact, topics and review threads); sections 1 to 9 are structured content.
 
-- Write: `write_semantic_nodes` (one batch, one transaction).
-- Read: `get_semantic_node`, `find_semantic_names`.
-- Check without writing: `evaluate_expressions`, `validate_change_set`.
-- Before and after a change: `get_changes`, `get_impact`, `get_implementation_context`.
+## The usual order of work
 
-The tool descriptions give the exact input shapes; these documents give the method. Where they differ, the tool description is the current contract: report the difference.
+1. `get_identity`: what this token may write. Tools you cannot use are not listed, and neither are the tools of a module the Workspace has not enabled, so the list you see is the list you have.
+2. Read before writing: `get_semantic_outline`, `search_semantic_nodes`, `find_semantic_names`, the topics behind the area.
+3. Every write names a change set: `open_change_set` or pick one from `list_change_sets`. There is no default change set.
+4. Before changing something others use, `get_impact` with `refs`.
+5. Write one coherent unit per `write_semantic_nodes` batch.
+6. `validate_change_set`, `get_changes`, `get_impact`; raise what you could not settle on review threads.
+7. `mark_change_set_ready`. Approving and merging are done by people, not through these tools.
+
+## Tools by group
+
+The groups follow the specdesk tool catalogue (RFC 24 §1). The tool descriptions give the exact input shapes; these documents give the method. Where they differ, the tool description is the current contract: report the difference.
+
+| Group | Tools |
+| --- | --- |
+| Identity and scope | `get_identity` |
+| Change sets | `list_change_sets`, `get_change_set`, `open_change_set`, `retarget_change_set`, `sync_change_set`, `get_change_set_conflicts`, `accept_target_version`, `list_change_set_backups`, `restore_change_set_backup` |
+| Change set lifecycle | `rename_change_set`, `mark_change_set_ready`, `abandon_change_set` |
+| Semantic nodes: read | `get_semantic_outline`, `get_semantic_node`, `search_semantic_nodes`, `find_semantic_names` |
+| Semantic nodes: write | `write_semantic_nodes` |
+| Structured content: compute without writing | `evaluate_expressions` |
+| Derived Scenarios | `get_derived_scenarios`, `replay_event_path` |
+| Validate, diff and Impact | `validate_change_set`, `get_changes`, `get_impact` |
+| Example data | `list_fixtures`, `get_fixture`, `create_fixture`, `update_fixture`, `delete_fixture`, `restore_fixture` |
+| Topics | `list_topics`, `get_topic`, `create_topic`, `update_topic`, `delete_topic`, `restore_topic` |
+| Review | `list_review_threads`, `get_review_thread`, `open_review_thread`, `reply_review_thread`, `mark_review_thread_ready`, `reopen_review_thread` |
+| Impact confirmation and notifications | `get_impact_confirmations`, `open_impact_thread`, `list_mention_targets`, `list_inbox` |
+| Workspace configuration | `get_workspace_settings`, `get_change_set_workspace_settings`, `update_workspace_settings` |
+| Assets | `list_assets`, `get_asset`, `upload_asset`, `replace_asset`, `rename_asset`, `delete_asset`, `restore_asset` |
+| Implementation handoff | `get_implementation_context` |
+
+Not available as tools: approving, merging, resolving or dismissing a review thread, accepting a thread marked ready, confirming Impact, recording a waiver. People do these in the Workbench.
