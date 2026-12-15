@@ -1726,7 +1726,7 @@
       "detailError": "無法載入這個主題。",
       "filter": {
         "legend": "顯示",
-        "current": "目前的",
+        "current": "未刪除的",
         "active": "進行中",
         "archived": "已封存",
         "all": "包括已刪除的"
@@ -1745,6 +1745,9 @@
       "linksAsText": "連結只以文字顯示，不會從這裡開啟。",
       "references": "參考資料（Asset）",
       "assetId": "Asset ID",
+      "assetMissing": "這個變更集裡沒有這個 Asset：",
+      "assetDeleted": "已刪除的 Asset",
+      "assetsError": "無法載入 Asset，所以只顯示 ID。",
       "derivedBy": "從這個主題衍生的語意節點",
       "derivedByEmpty": "還沒有從這個主題衍生的語意節點。",
       "none": "沒有"
@@ -1756,13 +1759,13 @@
       "detailError": "無法載入這份範例資料。",
       "filter": {
         "legend": "顯示",
-        "current": "目前的",
+        "current": "未刪除的",
         "all": "包括已刪除的"
       },
       "empty": "這個變更集裡沒有範例資料。",
       "deleted": "已刪除",
       "id": "ID",
-      "noun": "當型別的名詞",
+      "noun": "型別（名詞）",
       "noNoun": "沒有指定名詞，所以內容不會照名詞檢查。",
       "value": "內容",
       "truncated": "只顯示前 {shown} 個字元，共 {total} 個字元。其餘的不在這裡顯示，以免頁面卡住。",

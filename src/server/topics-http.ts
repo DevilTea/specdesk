@@ -9,7 +9,8 @@ import { getServerRuntime } from './runtime'
 /**
  * 主題的 HTTP 讀取（P1-27；10 §2–§4、D63、D64、D122）：給 Workbench 的主題面板用。D9：主題由 Agent 透過 MCP 撰寫，所以**沒有寫入的
  * 路由**，建立、修改、軟刪除和復原只有 MCP 的主題工具（24 §1）。MCP 的 `list_topics`、`get_topic` 呼叫同一個服務
- * （`src/server/projects/topics.ts`），輸入用這裡同一份 schema。
+ * （`src/server/projects/topics.ts`）；兩邊共用的是列表的查詢 schema（`listTopicsQuerySchema`）和主題 ID、狀態的 schema（MCP 的工具
+ * 直接用這裡的）。讀一個的路由不另外檢查 ID 的格式，把路徑上的 ID 交給服務，不是主題 ID 的服務回 not found。
  *
  * 和其他 `/api/projects/:slug/*` 一樣接受 Workbench 的 session cookie 或那個專案的 Bearer token；所有成員都能讀（D122），不是成員的人
  * （包括沒有加進專案的平台管理員）得到 404。讀的是開啟中的變更集 worktree 裡的內容（`ChangeSetService.read`），變更集的錯誤照服務的

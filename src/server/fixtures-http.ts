@@ -8,7 +8,8 @@ import { getServerRuntime } from './runtime'
 /**
  * 範例資料的 HTTP 讀取（P1-27；19 §4、D91、D122、D142：範例資料顯示 JSON 和被誰引用）：給 Workbench 的範例資料面板用。D9：範例資料由
  * Agent 透過 MCP 撰寫，所以**沒有寫入的路由**，建立、修改、軟刪除和復原只有 MCP 的範例資料工具（24 §1）。MCP 的 `list_fixtures`、
- * `get_fixture` 呼叫同一個服務（`src/server/projects/fixtures.ts`），輸入用這裡同一份 schema。
+ * `get_fixture` 呼叫同一個服務（`src/server/projects/fixtures.ts`）；兩邊共用的是列表的查詢 schema（`listFixturesQuerySchema`）和範例資料
+ * ID 的 schema（MCP 的工具直接用這裡的）。讀一份的路由不另外檢查 ID 的格式，把路徑上的 ID 交給服務，不是範例資料 ID 的服務回 not found。
  *
  * 和其他 `/api/projects/:slug/*` 一樣接受 Workbench 的 session cookie 或那個專案的 Bearer token；所有成員都能讀（D122），不是成員的人
  * （包括沒有加進專案的平台管理員）得到 404。讀的是開啟中的變更集 worktree 裡的內容（`ChangeSetService.read`），變更集的錯誤照服務的

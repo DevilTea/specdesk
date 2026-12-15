@@ -790,6 +790,7 @@ async function copyClaim(commit: string): Promise<void> {
         v-if="open"
         :key="`topics-${cs.id}`"
         :api="path('/topics')"
+        :assets-api="path('/assets')"
         :version="contentVersion"
         :node-link="specNodeLink"
       />

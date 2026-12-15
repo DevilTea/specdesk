@@ -4,26 +4,35 @@ import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { Diagnostic } from '../../../src/domain/validation'
 import type { TopicRead, TopicView } from '../../../src/server/projects/topics'
+import type { AssetView } from '../../../src/server/projects/assets'
+import { INLINE_ASSET_MEDIA_TYPES } from '../../../src/domain/asset-inline'
 import WbChoiceGroup from '../workbench/WbChoiceGroup.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import SpecFindings from '../spec/SpecFindings.vue'
 import ReferenceNodeList from './ReferenceNodeList.vue'
 import { useResource } from '../../composables/useResource'
+import { assetContentUrl, topicReferenceViews } from '../../utils/topic-fixture-view'
 
 /**
  * 變更集裡的主題（P1-27；10 §2–§4、D63、D64、D122）：第 1 階段結束條件 2 的第 1 步，人在核准只含主題的變更集之前要能在 Workbench 看到
  * Agent 建立的主題。只能讀：主題由 Agent 透過 MCP 撰寫（D9），沒有寫入的路由。
  *
  * - 列表照服務的 `GET …/topics`：預設不含已刪除的（D58），可以只看進行中或已封存的（D64），或包括已刪除的。服務一次給全部，不分頁。
- * - 展開一個主題時才讀它的內容（`GET …/topics/:topicId`），一次只展開一個：想法簡述、user story 草稿、連結、參考資料（Asset 的 ID）、
+ * - 展開一個主題時才讀它的內容（`GET …/topics/:topicId`），一次只展開一個：想法簡述、user story 草稿、連結、參考資料、
  *   用 `derivedFrom` 指向它的語意節點（連到這個變更集的語意規格分頁）和讀取的診斷。
+ * - 參考資料是 Asset（10 §2、D153：截圖和手繪稿）：展開的主題有參考資料時讀一次這個變更集的 Asset 列表（含已刪除的，
+ *   `GET …/assets?includeDeleted=true`），顯示名稱和類型；點陣圖照 `AssetPanel.vue` 在新分頁開啟，其他類型下載。列表裡沒有的
+ *   或列表讀不到時只顯示 ID 並寫明；已刪除的標成已刪除，沒有內容可以開。
  * - 變更集的版本（寫入序號等）一變，列表和展開中的內容都重新讀。
  * - 內容都是資料：只用插值顯示（名稱用 `<bdi>`）。連結也只當文字顯示，不做成可以點的超連結：Workbench 還沒有審過的外部連結元件，
  *   Agent 寫的網址不在這裡直接開啟。
+ * - 還沒有的：從這裡開以主題為錨點的 review 留言串（主題的待決問題，D65），以及讀已經 merge 進長期分支的主題（服務只讀開啟中的變更集）。
  */
 const props = defineProps<{
 	/** `…/change-sets/:changeSetId/topics`。 */
 	api: string
+	/** `…/change-sets/:changeSetId/assets`：參考資料的名稱和內容。 */
+	assetsApi: string
 	/** 變更集的版本（寫入序號等）；變了就重新讀。 */
 	version: string
 	/** 語意規格分頁上一個節點的位置。 */
@@ -52,6 +61,14 @@ watch(() => [selected.value, props.api, props.version], () => { if (selected.val
 const shown = computed(() => detail.data.value && detail.data.value.topic.id === selected.value ? detail.data.value : undefined)
 // 重新讀列表之後不在列表裡了（例如換了篩選、被刪除）就收起來。
 watch(topics, (list) => { if (list && selected.value !== undefined && !list.some(topic => topic.id === selected.value)) selected.value = undefined })
+
+// ---- 參考資料的 Asset ----
+const hasReferences = computed(() => (shown.value?.topic.references?.length ?? 0) > 0)
+const assetListing = useResource(async () => $fetch<{ assets: AssetView[] }>(props.assetsApi, { query: { includeDeleted: 'true' }, cache: 'no-store' }), t('changeSet.topics.assetsError'))
+// 展開的主題有參考資料時才讀；換了主題或變更集的版本變了再讀一次（不是每一筆參考資料讀一次）。
+watch(() => [shown.value?.topic.id, hasReferences.value, props.assetsApi, props.version], () => { if (hasReferences.value) void assetListing.refresh() })
+const references = computed(() => shown.value ? topicReferenceViews(shown.value.topic.references ?? [], assetListing.error.value ? undefined : assetListing.data.value?.assets, INLINE_ASSET_MEDIA_TYPES) : [])
+const contentUrl = (asset: Pick<AssetView, 'id' | 'digest'>) => assetContentUrl(props.assetsApi, asset)
 
 const toggle = (id: string) => { selected.value = selected.value === id ? undefined : id }
 const detailId = (id: string) => `topic-detail-${id}`
@@ -237,8 +254,8 @@ const detailId = (id: string) => `topic-detail-${id}`
                     data-topic-links
                   >
                     <li
-                      v-for="link in shown.topic.links"
-                      :key="link"
+                      v-for="(link, index) in shown.topic.links"
+                      :key="`${index}:${link}`"
                       class="font-mono text-xs break-all"
                       translate="no"
                     >
@@ -257,24 +274,69 @@ const detailId = (id: string) => `topic-detail-${id}`
                 <h4 class="text-xs font-semibold text-highlighted">
                   {{ t('changeSet.topics.references') }}
                 </h4>
-                <ul
-                  v-if="shown.topic.references?.length"
-                  class="space-y-1"
-                  data-topic-references
-                >
-                  <li
-                    v-for="reference in shown.topic.references"
-                    :key="reference"
-                    class="text-xs"
-                    :data-topic-reference="reference"
+                <template v-if="references.length">
+                  <p
+                    v-if="assetListing.error.value"
+                    class="text-xs text-muted"
+                    data-topic-references-error
                   >
-                    <span class="text-muted">{{ t('changeSet.topics.assetId') }}</span>
-                    <code
-                      class="ms-1 font-mono break-all"
-                      translate="no"
-                    >{{ reference }}</code>
-                  </li>
-                </ul>
+                    {{ t('changeSet.topics.assetsError') }}
+                  </p>
+                  <p
+                    v-else-if="!assetListing.data.value && assetListing.loading.value"
+                    class="text-xs text-muted"
+                    role="status"
+                  >
+                    {{ t('common.loading') }}
+                  </p>
+                  <ul
+                    class="space-y-1"
+                    data-topic-references
+                  >
+                    <li
+                      v-for="reference in references"
+                      :key="reference.key"
+                      class="flex flex-wrap items-center gap-x-2 text-xs"
+                      :data-topic-reference="reference.id"
+                      :data-topic-reference-state="reference.state"
+                    >
+                      <template v-if="reference.state === 'asset'">
+                        <bdi
+                          class="min-w-0 font-medium break-words text-highlighted"
+                          data-topic-reference-name
+                        >{{ reference.asset.name }}</bdi>
+                        <span
+                          class="font-mono text-muted"
+                          translate="no"
+                        >{{ reference.asset.mediaType }}</span>
+                        <UBadge
+                          v-if="reference.asset.deleted"
+                          color="neutral"
+                          variant="subtle"
+                          size="sm"
+                          :label="t('changeSet.topics.assetDeleted')"
+                          data-topic-reference-deleted
+                        />
+                        <a
+                          v-if="reference.open"
+                          :href="contentUrl(reference.asset)"
+                          :target="reference.open === 'inline' ? '_blank' : undefined"
+                          :rel="reference.open === 'inline' ? 'noopener' : undefined"
+                          :download="reference.open === 'inline' ? undefined : reference.asset.name"
+                          class="inline-flex min-h-(--wb-target) min-w-(--wb-target) items-center justify-center px-1 text-sm underline"
+                          data-topic-reference-open
+                        >{{ reference.open === 'inline' ? t('changeSet.assets.open') : t('changeSet.assets.download') }}</a>
+                      </template>
+                      <template v-else>
+                        <span class="text-muted">{{ reference.state === 'missing' ? t('changeSet.topics.assetMissing') : t('changeSet.topics.assetId') }}</span>
+                        <code
+                          class="font-mono break-all"
+                          translate="no"
+                        >{{ reference.id }}</code>
+                      </template>
+                    </li>
+                  </ul>
+                </template>
                 <p
                   v-else
                   class="text-xs text-muted"

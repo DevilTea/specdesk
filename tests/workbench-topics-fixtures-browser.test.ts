@@ -60,9 +60,13 @@ async function signedIn(): Promise<{ context: BrowserContext; page: Page }> {
 	return { context, page: await context.newPage() }
 }
 
-/** Agent 在變更集裡寫的內容：一個主題（想法簡述、一則 user story 草稿、一個連結）、一個之後刪掉的主題、一份範例資料，以及從主題衍生、引用範例資料的節點。 */
+/** 1×1 的透明 PNG（主題參考資料用的截圖）。 */
+const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
+
+/** Agent 在變更集裡寫的內容：一個主題（想法簡述、一則 user story 草稿、一個連結、一張上傳的截圖當參考資料）、一個之後刪掉的主題、一份範例資料，以及從主題衍生、引用範例資料的節點。 */
 async function seed(changeSetId: string) {
-	const topic = (await mcp('create_topic', { changeSetId, title: 'Favourite projects', summary: 'Let people pin <b>projects</b> they open often.', userStories: ['As a PM I want to pin a project so that I can open it quickly'], links: ['https://example.com/research'] })).topic as Json
+	const asset = (await mcp('upload_asset', { changeSetId, name: 'pin-sketch.png', mediaType: 'image/png', contentBase64: PNG_BASE64 })).asset as Json
+	const topic = (await mcp('create_topic', { changeSetId, title: 'Favourite projects', summary: 'Let people pin <b>projects</b> they open often.', userStories: ['As a PM I want to pin a project so that I can open it quickly'], links: ['https://example.com/research'], references: [asset.id] })).topic as Json
 	const dropped = (await mcp('create_topic', { changeSetId, title: 'Dropped idea' })).topic as Json
 	await mcp('delete_topic', { changeSetId, topicId: dropped.id, expectedRevision: dropped.revision })
 	const fixture = (await mcp('create_fixture', { changeSetId, name: 'Three projects', value: [{ name: 'alpha' }, { name: 'beta' }, { name: 'gamma' }] })).fixture as Json
@@ -71,7 +75,7 @@ async function seed(changeSetId: string) {
 		{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 'List the projects', given: [{ text: [{ text: 'three projects' }] }], when: [{ text: [{ text: 'the list opens' }] }], then: [{ text: [{ text: 'three are shown' }] }], demonstrates: ['tmp:f'], fixtures: [fixture.id] } },
 	] })
 	expect(written.written, JSON.stringify(written)).toBe(true)
-	return { topic: topic.id as string, dropped: dropped.id as string, fixture: fixture.id as string, feature: written.aliases['tmp:f'] as string, scenario: written.aliases['tmp:s'] as string }
+	return { asset: asset.id as string, topic: topic.id as string, dropped: dropped.id as string, fixture: fixture.id as string, feature: written.aliases['tmp:f'] as string, scenario: written.aliases['tmp:s'] as string }
 }
 
 describe('topics and example data on the change set page (P1-27; phase 1 exit condition 2 step 1, D142)', () => {
@@ -110,7 +114,9 @@ describe('topics and example data on the change set page (P1-27; phase 1 exit co
 			await detail.locator('[data-topic-summary]').waitFor({ timeout: 15_000 })
 			expect(await toggle.getAttribute('aria-expanded')).toBe('true')
 			expect(await toggle.getAttribute('aria-controls')).toBe(await detail.getAttribute('id'))
-			expect(detailReads).toEqual([`${base()}/change-sets/${id}/topics/${s.topic}`])
+			// 展開之後才讀（之前是空的）；只讀這一個主題。不限定剛好一次：變更集的版本變了等情況可能多讀一次。
+			expect(detailReads.length).toBeGreaterThanOrEqual(1)
+			expect(new Set(detailReads)).toEqual(new Set([`${base()}/change-sets/${id}/topics/${s.topic}`]))
 			expect((await detail.locator('[data-topic-summary]').innerText()).trim()).toBe('Let people pin <b>projects</b> they open often.')
 			expect(await detail.locator('[data-topic-summary] b').count()).toBe(0)
 			expect((await detail.locator('[data-topic-stories] li').allInnerTexts()).map(text => text.trim())).toEqual(['As a PM I want to pin a project so that I can open it quickly'])
@@ -120,6 +126,18 @@ describe('topics and example data on the change set page (P1-27; phase 1 exit co
 			expect(await derived.getAttribute('data-reference-kind')).toBe('feature')
 			expect(await derived.locator('[data-reference-link]').getAttribute('href')).toBe(`/projects/${server.project.slug}/spec?changeSetId=${id}&node=${s.feature}`)
 			expect(await detail.locator('[data-topic-diagnostics]').count()).toBe(0)
+			// 參考資料：顯示上傳的截圖的名稱和類型，點陣圖照 Asset 面板的做法在新分頁開啟內容。
+			const reference = detail.locator(`[data-topic-reference="${s.asset}"]`)
+			const referenceName = reference.locator('[data-topic-reference-name]')
+			await referenceName.waitFor({ timeout: 15_000 })
+			expect(await reference.getAttribute('data-topic-reference-state')).toBe('asset')
+			expect(await referenceName.innerText()).toBe('pin-sketch.png')
+			expect(await reference.innerText()).toContain('image/png')
+			const open = reference.locator('[data-topic-reference-open]')
+			expect(await open.getAttribute('href')).toMatch(new RegExp(`^${base()}/change-sets/${id}/assets/${s.asset}/content\\?v=.+`, 'u'))
+			expect(await open.getAttribute('target')).toBe('_blank')
+			expect(await open.getAttribute('rel')).toBe('noopener')
+			expect((await open.innerText()).trim()).toBe('Open')
 
 			// 3. 已刪除的主題只在選了「包括已刪除的」時出現，標成已刪除。
 			await topics.locator('[data-topic-filter] [data-choice="all"]').click()

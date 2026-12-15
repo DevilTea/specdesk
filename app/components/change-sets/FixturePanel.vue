@@ -20,6 +20,7 @@ import { jsonDisplay } from '../../utils/topic-fixture-view'
  *   `utils/topic-fixture-view.ts`）、當型別的名詞、引用它的 Scenario（連到這個變更集的語意規格分頁）和讀取的診斷。
  * - 變更集的版本（寫入序號等）一變，列表和展開中的內容都重新讀。
  * - 名稱和值都是資料：只用插值顯示（名稱用 `<bdi>`）。
+ * - 還沒有的：從這裡開以範例資料為錨點的 review 留言串，以及讀已經 merge 進長期分支的範例資料（服務只讀開啟中的變更集）。
  */
 const props = defineProps<{
 	/** `…/change-sets/:changeSetId/fixtures`。 */

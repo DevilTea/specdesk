@@ -1726,7 +1726,7 @@
       "detailError": "Could not load this topic.",
       "filter": {
         "legend": "Show",
-        "current": "Current",
+        "current": "Not deleted",
         "active": "In progress",
         "archived": "Archived",
         "all": "Including deleted"
@@ -1745,6 +1745,9 @@
       "linksAsText": "Links are shown as text and are not opened from here.",
       "references": "Reference Assets",
       "assetId": "Asset ID",
+      "assetMissing": "Not an Asset in this change set:",
+      "assetDeleted": "Deleted Asset",
+      "assetsError": "Could not load the Assets, so only their IDs are shown.",
       "derivedBy": "Semantic nodes derived from this topic",
       "derivedByEmpty": "No semantic node is derived from this topic yet.",
       "none": "None"
@@ -1756,7 +1759,7 @@
       "detailError": "Could not load this example dataset.",
       "filter": {
         "legend": "Show",
-        "current": "Current",
+        "current": "Not deleted",
         "all": "Including deleted"
       },
       "empty": "No example data in this change set.",

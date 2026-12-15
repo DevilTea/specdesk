@@ -44,3 +44,37 @@ export function referencingNodes<T extends ReferenceLike>(references: readonly T
 	}
 	return [...nodes.values()]
 }
+
+/** 主題參考資料要用到的 Asset 欄位（`AssetView` 的一部分）。 */
+export type AssetLike = Readonly<{ id: string; name: string; mediaType: string; digest: string; deleted: boolean }>
+
+/**
+ * 主題的一筆參考資料要怎麼顯示（10 §2、D153：截圖和手繪稿是主題的參考資料，看主題的人要看得到）：
+ *
+ * - `asset`：Asset 列表（含已刪除的）裡找得到。沒刪除的照 `AssetPanel.vue` 的做法：`open` 是 `inline`（點陣圖，新分頁開啟）或
+ *   `download`；已刪除的沒有內容可以開，`open` 是 `undefined`，標成已刪除。
+ * - `missing`：列表裡沒有這個 ID（例如手改的主題檔指向不存在的 Asset）；只顯示 ID。
+ * - `unknown`：還沒讀到或讀不到 Asset 列表（`assets` 是 `undefined`）；只顯示 ID，不說它不存在。
+ *
+ * `key` 是位置加 ID：手改的主題檔可能有重複的 ID，不能只用 ID 當 key。
+ */
+export type TopicReferenceView = Readonly<
+	| { key: string; id: string; state: 'asset'; asset: AssetLike; open: 'inline' | 'download' | undefined }
+	| { key: string; id: string; state: 'missing' | 'unknown' }
+>
+
+export function topicReferenceViews(references: readonly string[], assets: readonly AssetLike[] | undefined, inlineMediaTypes: readonly string[]): readonly TopicReferenceView[] {
+	const byId = new Map(assets?.map(asset => [asset.id, asset]))
+	return references.map((id, index) => {
+		const key = `${index}:${id}`
+		if (assets === undefined) return { key, id, state: 'unknown' }
+		const asset = byId.get(id)
+		if (!asset) return { key, id, state: 'missing' }
+		return { key, id, state: 'asset', asset, open: asset.deleted ? undefined : inlineMediaTypes.includes(asset.mediaType) ? 'inline' : 'download' }
+	})
+}
+
+/** Asset 內容的網址，和 `AssetPanel.vue` 的寫法一樣：帶 digest，替換之後瀏覽器不會拿快取裡的舊檔（伺服器不看這個參數）。 */
+export function assetContentUrl(assetsApi: string, asset: Pick<AssetLike, 'id' | 'digest'>): string {
+	return `${assetsApi}/${encodeURIComponent(asset.id)}/content?v=${encodeURIComponent(asset.digest)}`
+}
