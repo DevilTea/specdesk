@@ -42,9 +42,10 @@ import { lifecycleModelOf, type LifecycleStateRef } from './lifecycle-model'
 export const GUARD_ABSTRACTION_ASSUMPTION = 'Condition events follow their decision-table guards, and the values the guards read stay the same along the whole path.'
 
 /**
- * 組合的上限（D405 第 4 點：數值等量過再定）。暫定值：specdesk-spec 和測試的例子量過的組合數見 PR 的說明；超過時是檢查沒有完成。
+ * 組合的上限（D405 第 4 點、D414）：4096，owner 在 2026-12-15 看過量測後確認（數字在 11 §7.4）。超過時是檢查沒有完成；不同的「被拿掉的邊」
+ * 很多時，先擋住的是 {@link GUARD_ABSTRACTION_MAX_WORK}。
  */
-export const GUARD_COMBINATION_LIMIT = 256
+export const GUARD_COMBINATION_LIMIT = 4096
 
 /** 一份 Lifecycle 的 guard 抽象共用的工作量（assertion 檢查的 work 加上區域的比對）。和 `verifyLifecycleAssertions` 的上限同一個數量級。 */
 export const GUARD_ABSTRACTION_MAX_WORK = 2_000_000
@@ -162,6 +163,8 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	const position = counts.map(() => 0)
 	let done = 0
 	for (let n = 0; n < total; n++) {
+		// 每一組都先看工作量：掃過每個快照的邊也算工作量，只在遇到新的「被拿掉的邊」時才看會讓大模型跑過頭（D414）。
+		if (work >= GUARD_ABSTRACTION_MAX_WORK) break
 		if (n > 0) {
 			for (let at = position.length - 1; at >= 0; at--) {
 				if (++position[at]! < counts[at]!) break
@@ -185,7 +188,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 			for (const transition of row.transitions) {
 				for (const guard of guarded.get(transition.event) ?? []) {
 					const result = guard.table.analysis.guards![guard.index]!
-					work += result.absent.length
+					work += Math.max(1, result.absent.length)
 					if (inRegion(result.absent, tablePoint(guard.table, point, row.states))) {
 						disallowed.add(edgeKey(at, transition.event))
 						break

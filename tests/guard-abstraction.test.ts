@@ -24,6 +24,7 @@ import { keyViewOf } from './support/lifecycle-elements'
  * 「分期一定經過審核」寫成「不會到『沒有審核就分期』這個狀態」。
  */
 
+const CHAIN_LENGTH = 1500
 const cleanup: string[] = []
 afterEach(async () => {
 	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
@@ -158,8 +159,8 @@ describe('guard abstraction (W-05, D405)', () => {
 
 	it('changes nothing for a Lifecycle without guards, and reports the check incomplete over the combination limit', async () => {
 		const { engine } = await expressionWorkspace(cleanup)
-		// 一張讀八個 boolean 的表當 finish 的 guard：連同總額的三類，組合數 3 × 2⁸ = 768，超過上限。
-		const flags = Array.from({ length: 8 }, (_, at) => `flag${at}`)
+		// 一張讀十一個 boolean 的表當 finish 的 guard：連同總額的三類，組合數 3 × 2¹¹ = 6144，超過上限（4096，D414）。
+		const flags = Array.from({ length: 11 }, (_, at) => `flag${at}`)
 		expect(3 * 2 ** flags.length).toBeGreaterThan(GUARD_COMBINATION_LIMIT)
 		const { lifecycle } = await workspace(engine, {
 			instalment: { gte: '30000' },
@@ -170,10 +171,50 @@ describe('guard abstraction (W-05, D405)', () => {
 		expect(result.applied).toBe(false)
 		const incomplete = result.findings.filter(item => item.code === 'lifecycle.guard_check_incomplete')
 		expect(incomplete).toHaveLength(1)
-		expect(incomplete[0]).toMatchObject({ kind: 'checkIncomplete', message: expect.stringMatching(/over the limit of 256 \(checked 0 of \d+\)/u) })
+		expect(incomplete[0]).toMatchObject({ kind: 'checkIncomplete', message: expect.stringMatching(/with 6144 combinations, over the limit of 4096 \(checked 0 of 6144\)/u) })
 		// 原本的分析結果照舊：必要 assertion 的 FAIL 仍是已知矛盾。
 		expect(result.findings.filter(item => item.code === 'lifecycle.assertion_failed').map(item => item.kind)).toEqual(['knownContradiction'])
 	})
+
+	it('checks every combination up to the limit: 768 combinations run (D414)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		// 八個 boolean：3 × 2⁸ = 768 組，在上限以內（改成 4096 之前這一份是檢查沒有完成）。
+		const flags = Array.from({ length: 8 }, (_, at) => `flag${at}`)
+		const { lifecycle } = await workspace(engine, {
+			instalment: { gte: '30000' },
+			nouns: flags,
+			extraRule: (feature, id) => ({ parent: feature, statement: '有任何一個旗標就先不結案。', anchors: [{ lifecycleId: id, event: 'finish', kind: 'condition' }], decisionTable: { key: 'flags', inputs: flags, outputs: [{ key: 'close', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [...flags.map(flag => ({ key: flag, when: { [flag]: true }, then: { close: false } })), { key: 'none', then: { close: true } }], guards: [{ event: 'finish', output: 'close', values: [true] }] } }),
+		})
+		const result = await abstraction(engine, lifecycle)
+		expect(result.applied).toBe(true)
+		expect(result.findings.filter(item => item.code === 'lifecycle.guard_check_incomplete')).toEqual([])
+		// 真的在 guard 之下檢查過：總額 30,000 以上才分期，一定經過審核，原本的 FAIL 變成資訊。
+		expect(result.findings.filter(item => item.code === 'lifecycle.assertion_failed').map(item => item.kind)).toContain('information')
+	})
+
+	it('stops at the work budget while scanning combinations that repeat the same removed edges (D414)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		// 十個 boolean（3072 組，在上限以內）加上一長串各有 finish 的狀態：「被拿掉的邊」只有幾種，工作量花在每一組掃過每個快照的邊。
+		const flags = Array.from({ length: 10 }, (_, at) => `flag${at}`)
+		const length = CHAIN_LENGTH
+		const states: Record<string, unknown> = { ...ORDER.model.states, instalment: { on: { finish: 'done', start: 'c0' } } }
+		for (let at = 0; at < length; at++) states[`c${at}`] = { on: { finish: 'done', ...(at + 1 < length ? { step: `c${at + 1}` } : {}) } }
+		const { lifecycle } = await workspace(engine, {
+			instalment: { gte: '30000' },
+			nouns: flags,
+			model: { ...ORDER.model, states } as never,
+			extraRule: (feature, id) => ({ parent: feature, statement: '有任何一個旗標就先不結案。', anchors: [{ lifecycleId: id, event: 'finish', kind: 'condition' }], decisionTable: { key: 'flags', inputs: flags, outputs: [{ key: 'close', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [...flags.map(flag => ({ key: flag, when: { [flag]: true }, then: { close: false } })), { key: 'none', then: { close: true } }], guards: [{ event: 'finish', output: 'close', values: [true] }] } }),
+		})
+		const result = await abstraction(engine, lifecycle)
+		expect(result.applied).toBe(false)
+		const incomplete = result.findings.filter(item => item.code === 'lifecycle.guard_check_incomplete')
+		expect(incomplete).toHaveLength(1)
+		const match = incomplete[0]!.message.match(/did not finish within its budget \(checked (\d+) of 3072 combinations\)/u)
+		expect(match).not.toBeNull()
+		// 沒有這個檢查的時候要掃到第 1024 組才停。
+		expect(Number(match![1])).toBeLessThan(1024)
+	})
+
 	it('leaves a Lifecycle without guards as the original analysis', async () => {
 		const { engine } = await expressionWorkspace(cleanup)
 		const setup = await write(engine, [{ op: 'create', kind: 'lifecycle', alias: 'tmp:order', data: keyViewOf(ORDER as never) }])

@@ -235,8 +235,8 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 
 - **做法**：`bedrock/lifecycle` 的 `verifyLifecycleAssertions` 多一個通用選項 `allowTransition`（回傳 false 的邊不探索，給了就不做因式分解）。specdesk 的 `src/platform/semantic/guard-abstraction.ts` 從 guard 所在決策表的輸入欄合成變數，依表的區域把值分類、每類取一個代表值，對每一組值重做 assertion 檢查和可達分析，再照 D405 分類。結果接到 validate、交接（假設、`underGuards`、`unreachableUnderGuards`）、`get_derived_scenarios`、覆蓋的必要 assertion 和豁免的範圍（D410）。
 - **判讀**（RFC 11 §7.4 標〔推得：D405〕，還沒有經 owner 確認）：公式和 Predicate 當成獨立的變數；invariant 類在任何一組不成立就不成立、可達類在任何一組成立就成立；巢狀 `defs` 照原本的結果；表沒有決定時留著邊、落在不可能區域的組合不算；狀態謂詞 `enabled`、`deadEnd` 照模型本身判斷、不看 guard；寫入回應（只看幾個資源的驗證，`ValidationContext.focused`）不做 guard 抽象；超過上限、表不能分析或每一組都不可能時回報檢查沒有完成，原本的結果照舊。
-- **上限**：組合 256（暫定），另有工作量上限 2,000,000。`specdesk-spec` 唯一的 Lifecycle 是 128 組、約 80 毫秒。數值等 owner 確認（§3）。
-- **測試**：`tests/guard-abstraction.test.ts`（6 個），bedrock `model-assertions.unit.test.ts` 加 3 個。
+- **上限**：組合 4096（owner 2026-12-15 確認，D414；原本暫定 256），另有工作量上限 2,000,000。`specdesk-spec` 唯一的 Lifecycle 是 128 組、約 80 毫秒；合成大表的量測在 11 §7.4「上限」。工作量上限每一組開始前都看一次（#176 修正，原本狀態很多的模型會跑過頭）。
+- **測試**：`tests/guard-abstraction.test.ts`（8 個），bedrock `model-assertions.unit.test.ts` 加 3 個。
 
 ### 1.2.3 W-08（2026-12-15，#175）
 
@@ -320,7 +320,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 ## 3. 等 owner 決定的事
 
 - **RFC 裡的〔待討論〕**（`node docs/rfc/tools/check.mjs` 會列出）：`cross-cutting/26-packaging-migration.md` §7（Expression、Predicate、Operation Contract 的研究）和「Operation Contract 放在哪一層」；`domains/16-api-contract.md` §1「產生的部分不存檔」裡引用名詞的寫法（這一條本身是〔共識：D333〕，只有引用名詞的寫法在第 4 階段決定）。這些都不在 W-03 的範圍裡。Operation Contract 在 2026-12-14 定了方向（D406），仍然是待研究。guard 抽象、提早寫一小塊規格、正規化覆蓋率的設計題在 2026-12-14 定案（D400–D402、D405）。
-- **W-05 的上限數值**：guard 抽象的設計題 owner 在 2026-12-14 確認（D405）；W-05 暫定組合上限 256，`specdesk-spec` 量到 128 組、約 80 毫秒，數值等 owner 確認。
+- ~~W-05 的上限數值~~：owner 在 2026-12-15 選定 4096，量過之後照改（D414）。
 - **W-05 的判讀**：§1.2.2 列的判讀 RFC 11 §7.4 標〔推得：D405〕，還沒有經 owner 確認；其中狀態謂詞 `enabled`、`deadEnd` 不看 guard，所以 guard 讓一個非終點狀態的出口全部不產生時，「不會卡住」的 invariant 抓不到（「之後一定會」的抓得到）。
 - ~~W-06 開工時要先確認的事~~：W-06 在 2026-12-14 完成（[w06-record.md](w06-record.md)）。
 - **長期的 specdesk 實例架在哪裡**（D401）：整份重寫之前由 owner 決定。接手開發的雲端環境的 proxy 擋 push 到 `refs/specdesk/*` 和刪分支，w06-record.md §2 有細節；平台在這裡不能直接綁 GitHub 上的 repo（403 被分類成沒有寫入權限，沒有走到改推分支的退路；退路也會碰到 proxy 擋刪分支）。這個環境只適合像 W-06 那樣綁本機副本再用 git push。
@@ -340,7 +340,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - ~~W-07 的判讀~~：owner 在 2026-12-15 決定，第 1、2 點改成作者標示數值（D413，W-08 實作），第 3 點維持現狀（D412）。PR #171 說明裡其餘 3 點仍是〔推得〕。
 - **W-08 的判讀**：§1.2.3 列的判讀 RFC 標〔推得：D413；W-08〕，PR #175 的說明也有，還沒有經 owner 確認。都是比對和列出的細節，沒有新的寫入拒絕規則（片段的檢查照 21 §2）。
 - **`specdesk-spec` 的 Rule 要不要改標**：6 條 Rule 的 statement 裡引用的章節和 D 編號現在列在沒有標示的數字裡（只是資訊）。標成純文字片段清單就會空，但會改這些 Rule 的 digest；等 owner 決定，不急。
-- **刪不掉的分支**：這個環境的 proxy 擋刪分支，先前列的分支 owner 在 2026-12-15 都刪了（remote 只剩 main）；之後 merge 完的 `feat/w08-number-fragments` 要 owner 在 GitHub 上刪。
+- **刪不掉的分支**：這個環境的 proxy 擋刪分支，先前列的分支 owner 在 2026-12-15 都刪了（remote 只剩 main）；之後 merge 完的 `feat/w08-number-fragments`、`feat/guard-combination-limit` 要 owner 在 GitHub 上刪。
 - **S-01 的結論**：spike 做完後，D263、D243、D313 要不要修訂、要不要納入實作，由 owner 決定。
 - **第 1 階段恢復的時機**：W-03、W-06、W-07、W-05 和 S-01 完成後由 owner 決定。
 - ~~錨點連到另一條 Rule 的 Predicate 時，證據層級怎麼算~~：owner 在 2026-12-14 決定維持現在的算法，同一次求值只記在錨點那一格（D403）。
