@@ -1691,6 +1691,104 @@
       "typeHelp": "The browser could not tell what kind of file this is. Choose the type of its content.",
       "typeDetected": "Type:"
     },
+    "impact": {
+      "title": "Impact and impact confirmation",
+      "description": "What this change set changes and which untouched resources it affects. Someone who may finalize each affected category has to confirm the impact in an impact thread before the merge.",
+      "loadError": "Could not load the Impact.",
+      "confirmationsLoadError": "Could not load the impact confirmations.",
+      "empty": "This change set affects no other resource.",
+      "sources": {
+        "title": "Resource this change set changes ({n}) | Resources this change set changes ({n})",
+        "empty": "This change set changes nothing that other resources depend on.",
+        "more": "{n} more are not listed.",
+        "status": {
+          "added": "added",
+          "removed": "removed",
+          "deleted": "soft-deleted",
+          "restored": "restored",
+          "modified": "modified",
+          "unchanged": "unchanged",
+          "given": "given"
+        }
+      },
+      "unknownRefs": "{n} reference points at nothing, so the Impact may be incomplete. | {n} references point at nothing, so the Impact may be incomplete.",
+      "category": "Category",
+      "noCategory": "Resources with no category",
+      "noCategoryHelp": "These resources match no content category, so nobody can confirm the impact and the merge is refused.",
+      "noFinalizers": "No member may finalize this category, so nobody can confirm the impact. Ask a project admin to assign the duty.",
+      "pending": "{n} still to confirm | {n} still to confirm",
+      "nonePending": "Nothing left to confirm",
+      "affected": "Affected resources",
+      "status": {
+        "unlisted": "Not in an impact thread yet",
+        "pending": "Waiting for confirmation",
+        "confirmed": "Confirmed",
+        "stale": "Confirmation no longer holds"
+      },
+      "reason": {
+        "modified": "the upstream changed after the confirmation",
+        "unreadable": "the upstream cannot be read",
+        "unconfirmed": "its thread is not confirmed yet",
+        "retargeted": "the target branch changed",
+        "author": "the confirmer wrote the upstream"
+      },
+      "changedHere": "Also changed here, no confirmation needed",
+      "deleted": "Soft-deleted",
+      "cause": "Upstream:",
+      "threads": "Impact threads",
+      "lists": {
+        "adjusted": "Adjusted ({n})",
+        "unaffected": "Judged unaffected ({n})",
+        "none": "None",
+        "current": "This is what a confirmation would record now.",
+        "recorded": "The lists recorded at confirmation."
+      },
+      "superseded": "Superseded by a later change",
+      "reopened": "This was confirmed before; {n} upstream changed afterwards, so the thread was opened again. | This was confirmed before; {n} upstreams changed afterwards, so the thread was opened again.",
+      "open": {
+        "label": "Open an impact thread",
+        "help": "Describe what this change means for the category. Affected resources not covered yet are listed automatically, and the people who may finalize the category are notified.",
+        "submit": "Open impact thread",
+        "done": "Impact thread opened.",
+        "failed": "Could not open the impact thread."
+      },
+      "confirm": {
+        "button": "Confirm impact",
+        "title": "Confirm the impact in this thread?",
+        "description": "The confirmation records two lists: the resources this change set adjusted, and the ones judged unaffected. It cannot be changed afterwards; if the change set is written again, the impact has to be confirmed again.",
+        "confirm": "Confirm",
+        "done": "Impact confirmed.",
+        "failed": "Could not confirm the impact.",
+        "needsFinalize": "Confirming needs the finalize permission for {category}."
+      },
+      "behaviorNote": "Behaviour differences are extra information; they do not narrow what is affected.",
+      "behavior": {
+        "same": "Same behaviour",
+        "different": "Behaviour differs",
+        "incomplete": "Comparison not finished",
+        "not_comparable": "Not comparable",
+        "unavailable": "Missing or invalid on one side"
+      },
+      "tables": {
+        "title": "Decision table behaviour differences",
+        "differences": "{n} region decides differently | {n} regions decide differently",
+        "truncated": "{n} more decision tables were not compared.",
+        "outcome": {
+          "outside": "outside the domain",
+          "gap": "no result",
+          "contradiction": "contradiction"
+        }
+      },
+      "lifecycles": {
+        "title": "Lifecycle behaviour differences",
+        "sameButChanged": "The model changed but behaves the same.",
+        "witness": "After these events the state differs:",
+        "witnessInitial": "The initial state already differs",
+        "anchors": "Rule anchored on a change ({n}): | Rules anchored on a change ({n}):",
+        "paths": "{changed} test paths observe something different; {blocked} of them can no longer be walked.",
+        "truncated": "{n} more Lifecycles were not compared."
+      }
+    },
     "threads": {
       "title": "Review threads",
       "description": "Threads that belong to this change set. A blocking thread that is still open stops the merge; a thread marked ready waits for a person to resolve it.",

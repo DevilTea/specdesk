@@ -1,0 +1,630 @@
+<script setup lang="ts">
+import { computed, onMounted, shallowRef, watch } from 'vue'
+import type { RouteLocationRaw } from 'vue-router'
+import { useI18n } from '#imports'
+import type { ChangeSetImpact } from '../../../src/server/projects/impact'
+import type { ImpactConfirmations, ReviewAt, ReviewThreadView } from '../../../src/server/projects/reviews'
+import type { SemanticOutlineView } from '../../../src/server/projects/semantic-views'
+import WbConfirmDialog from '../workbench/WbConfirmDialog.vue'
+import WbLoadError from '../workbench/WbLoadError.vue'
+import ImpactNodeLabel from './ImpactNodeLabel.vue'
+import ReviewThreadItem from './ReviewThreadItem.vue'
+import { useAction } from '../../composables/useAction'
+import { useResource } from '../../composables/useResource'
+import { useWorkbenchFeedback } from '../../composables/useWorkbenchFeedback'
+import type { FetchErrorDetails } from '../../utils/fetch-error'
+import { impactGroups, mayConfirmImpact, needsConfirmation, supersededNodes } from '../../utils/impact-view'
+import type { ThreadViewer } from '../../utils/review-threads'
+import { outlineNames } from '../../utils/spec-view'
+
+/**
+ * 變更集的 Impact 和影響確認（P1-27；21 §5，27 §3.1，22 §3，D147–D152、D302）。只在開啟中的變更集顯示。
+ *
+ * - **改了什麼、影響到誰**：這個變更集改到的資源（Impact 的出發點）和受影響的資源，依內容分類分組。受影響的資源每個寫出
+ *   它的上游原因和確認的狀態；「這個變更集也改了」的不用確認（D149），但開影響確認串時照樣列進去（確認時記成「已調整」，D151）。
+ * - **影響確認串**：每個分類一組。還開著的串顯示現在確認會記下的兩組清單（已調整、判定不受影響，D151）；確認過的顯示當時記下的。
+ *   被之後的修改取代的節點標出來（D152）。確認要有這個分類的定案權限，送出時帶我看到的寫入序號：變更集在那之後又被寫入時伺服器
+ *   會拒絕（`review.impact_stale`），重新讀之後再確認。影響確認串不能駁回、不能改阻擋性（27 §3.1）。
+ * - **行為差異**：決策表和 Lifecycle 的行為差異只是附加的資訊，不縮小受影響的範圍（D243、D326）。
+ * - 影響確認的資料由頁面讀（合併前的清單也要用），從 `confirmations` 傳進來；這裡讀 Impact 的第一頁、影響確認串和節點名稱。
+ * - 伺服器每個請求重新檢查；這裡的按鈕只是提示。
+ */
+const props = defineProps<{
+	/** `…/change-sets/:id`。 */
+	api: string
+	/** `…/review-threads`。 */
+	threadsApi: string
+	/** `…/semantic`（讀節點名稱）。 */
+	semanticApi: string
+	changeSetId: string
+	/** 變更集的版本；變了就重新讀。 */
+	version: string
+	confirmations: ImpactConfirmations | undefined
+	confirmationsError: FetchErrorDetails | undefined
+	at: ReviewAt
+	viewer: ThreadViewer
+	/** 語意規格分頁上一個節點的位置。 */
+	nodeLink: (id: string) => RouteLocationRaw
+}>()
+const emit = defineEmits<{ changed: []; retry: [] }>()
+const { t } = useI18n()
+const feedback = useWorkbenchFeedback()
+
+// ---- Impact ----
+/** 這裡只用出發點、找不到對象的引用和決策表的行為差異（都不分頁）；受影響的資源讀影響確認，所以那份清單只要一筆。 */
+const IMPACT_PAGE = 1
+const impact = useResource(() => $fetch<ChangeSetImpact>(`${props.api}/impact`, { query: { limit: IMPACT_PAGE }, cache: 'no-store' }), t('changeSet.impact.loadError'))
+
+// ---- 影響確認串 ----
+const threadList = useResource(async () => (await $fetch<{ threads: ReviewThreadView[] }>(props.threadsApi, { query: { changeSetId: props.changeSetId, limit: 500 }, cache: 'no-store' })).threads.filter(thread => thread.kind === 'impact'), t('changeSet.threads.loadError'))
+const threadViews = computed(() => new Map((threadList.data.value ?? []).map(thread => [thread.id, thread])))
+
+// ---- 節點名稱 ----
+const outline = useResource(async () => {
+	const entries: SemanticOutlineView['entries'][number][] = []
+	let cursor: string | undefined
+	// 最多讀 10 頁（5000 個節點）；超過的節點只顯示 ID。
+	for (let read = 0; read < 10; read++) {
+		const page = await $fetch<SemanticOutlineView>(props.semanticApi, { query: { changeSetId: props.changeSetId, limit: 500, ...(cursor === undefined ? {} : { cursor }) }, cache: 'no-store' })
+		entries.push(...page.entries)
+		cursor = page.nextCursor
+		if (cursor === undefined) break
+	}
+	return outlineNames(entries)
+}, t('changeSet.impact.loadError'))
+const names = computed(() => outline.data.value ?? new Map())
+
+function refresh(): void {
+	void impact.refresh()
+	void threadList.refresh()
+	void outline.refresh()
+}
+onMounted(refresh)
+watch(() => [props.api, props.changeSetId, props.version], refresh)
+async function changed(): Promise<void> {
+	emit('changed')
+	await threadList.refresh()
+}
+
+const groups = computed(() => props.confirmations ? impactGroups(props.confirmations) : undefined)
+const sources = computed(() => impact.data.value?.sources ?? [])
+const STATUS_COLOR = { unlisted: 'warning', pending: 'info', confirmed: 'success', stale: 'warning' } as const
+
+/** 一串的兩組清單：還開著的是「現在確認會記下的」，確認過的是當時記下的。 */
+function outcome(threadId: string): Readonly<{ adjusted: readonly string[]; unaffected: readonly string[]; recorded: boolean }> | undefined {
+	const recorded = threadViews.value.get(threadId)?.impact?.confirmation
+	if (recorded) return { adjusted: recorded.adjusted, unaffected: recorded.unaffected, recorded: true }
+	const current = props.confirmations?.threads.find(thread => thread.id === threadId)?.outcome
+	return current ? { ...current, recorded: false } : undefined
+}
+
+// ---- 開影響確認串 ----
+const acting = useAction()
+const canComment = computed(() => props.viewer.accountId !== undefined && !props.viewer.commentRefused)
+const openBody = shallowRef<Record<string, string>>({})
+function setOpenBody(category: string, value: string): void {
+	openBody.value = { ...openBody.value, [category]: value }
+}
+async function open(category: string): Promise<void> {
+	const text = (openBody.value[category] ?? '').trim()
+	if (!text) return
+	const done = await acting.run(() => $fetch(`${props.api}/impact-threads`, { method: 'POST', body: { category, body: text } }), t('changeSet.impact.open.failed'))
+	if (done !== undefined) {
+		feedback.success(t('changeSet.impact.open.done'))
+		setOpenBody(category, '')
+	}
+	await changed()
+}
+
+// ---- 確認 ----
+const confirming = shallowRef<Readonly<{ id: string; category: string }>>()
+const confirmOpen = computed({ get: () => confirming.value !== undefined, set: (value) => { if (!value) confirming.value = undefined } })
+const canConfirm = (category: string) => !props.viewer.finalizeRefused && props.viewer.accountId !== undefined && mayConfirmImpact(category, props.viewer.permissions)
+async function confirm(): Promise<void> {
+	const target = confirming.value
+	const sequence = props.confirmations?.changeSet.writeSequence
+	if (!target || sequence === undefined) return
+	// 帶我看到的寫入序號（27 §3.1）：變更集在那之後又被寫入時伺服器拒絕，重新讀之後再確認。
+	const done = await acting.run(() => $fetch(`${props.threadsApi}/${encodeURIComponent(target.id)}/resolve`, { method: 'POST', body: { writeSequence: sequence } }), t('changeSet.impact.confirm.failed'))
+	if (done !== undefined) feedback.success(t('changeSet.impact.confirm.done'))
+	confirming.value = undefined
+	await changed()
+}
+
+// ---- 行為差異 ----
+const tables = computed(() => impact.data.value?.decisionTables)
+const lifecycles = computed(() => props.confirmations?.lifecycles ?? impact.data.value?.lifecycles)
+const shownLifecycles = computed(() => (lifecycles.value?.changes ?? []).filter(change => change.status !== 'same' || change.digestChanged))
+const BEHAVIOR_COLOR = { same: 'neutral', different: 'warning', incomplete: 'warning', not_comparable: 'neutral', unavailable: 'neutral', complete: 'warning' } as const
+const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.id
+</script>
+
+<template>
+  <section
+    class="space-y-4 rounded-lg border border-default p-4"
+    aria-labelledby="impact-heading"
+    data-impact-panel
+  >
+    <div class="space-y-1">
+      <h3
+        id="impact-heading"
+        class="text-sm font-semibold text-highlighted"
+      >
+        {{ t('changeSet.impact.title') }}
+      </h3>
+      <p class="text-xs text-muted">
+        {{ t('changeSet.impact.description') }}
+      </p>
+    </div>
+
+    <!-- 改了什麼 -->
+    <WbLoadError
+      v-if="impact.error.value"
+      :title="t('changeSet.impact.loadError')"
+      :error="impact.error.value"
+      @retry="impact.refresh()"
+    />
+    <div
+      v-else-if="impact.data.value"
+      class="space-y-1"
+      data-impact-sources
+    >
+      <h4 class="text-xs font-semibold text-highlighted">
+        {{ t('changeSet.impact.sources.title', { n: impact.data.value.totalSources }, impact.data.value.totalSources) }}
+      </h4>
+      <p
+        v-if="sources.length === 0"
+        class="text-xs text-muted"
+      >
+        {{ t('changeSet.impact.sources.empty') }}
+      </p>
+      <ul
+        v-else
+        class="space-y-0.5 text-sm"
+      >
+        <li
+          v-for="source in sources"
+          :key="source.id"
+          class="flex flex-wrap items-baseline gap-x-2"
+          :data-impact-source="source.id"
+        >
+          <ImpactNodeLabel
+            :id="source.id"
+            :kind="source.kind"
+            :names="names"
+            :to="nodeLink"
+          />
+          <span class="text-xs text-muted">{{ t(`changeSet.impact.sources.status.${source.status}`) }}</span>
+        </li>
+      </ul>
+      <p
+        v-if="impact.data.value.totalSources > sources.length"
+        class="text-xs text-muted"
+      >
+        {{ t('changeSet.impact.sources.more', { n: impact.data.value.totalSources - sources.length }) }}
+      </p>
+      <p
+        v-if="impact.data.value.unknownRefs.length"
+        class="text-xs text-warning"
+        data-impact-unknown-refs
+      >
+        {{ t('changeSet.impact.unknownRefs', { n: impact.data.value.unknownRefs.length }, impact.data.value.unknownRefs.length) }}
+      </p>
+    </div>
+
+    <!-- 受影響的資源和影響確認 -->
+    <WbLoadError
+      v-if="threadList.error.value"
+      :title="t('changeSet.threads.loadError')"
+      :error="threadList.error.value"
+      data-impact-threads-error
+      @retry="threadList.refresh()"
+    />
+    <WbLoadError
+      v-if="confirmationsError"
+      :title="t('changeSet.impact.confirmationsLoadError')"
+      :error="confirmationsError"
+      @retry="emit('retry')"
+    />
+    <p
+      v-else-if="!groups"
+      class="text-xs text-muted"
+      role="status"
+    >
+      {{ t('common.loading') }}
+    </p>
+    <p
+      v-else-if="groups.length === 0"
+      class="text-xs text-muted"
+      data-impact-empty
+    >
+      {{ t('changeSet.impact.empty') }}
+    </p>
+    <div
+      v-for="group in groups ?? []"
+      v-else
+      :key="group.category ?? ''"
+      class="space-y-3 border-t border-default pt-3"
+      :data-impact-category="group.category ?? ''"
+    >
+      <div class="flex flex-wrap items-baseline gap-2">
+        <h4 class="text-xs font-semibold text-highlighted">
+          <template v-if="group.category">
+            {{ t('changeSet.impact.category') }}
+            <code
+              class="font-mono"
+              translate="no"
+            >{{ group.category }}</code>
+          </template>
+          <template v-else>
+            {{ t('changeSet.impact.noCategory') }}
+          </template>
+        </h4>
+        <span
+          class="text-xs"
+          :class="group.pending ? 'text-warning' : 'text-success'"
+          data-impact-pending
+        >{{ group.pending ? t('changeSet.impact.pending', { n: group.pending }, group.pending) : t('changeSet.impact.nonePending') }}</span>
+      </div>
+      <UAlert
+        v-if="!group.finalizers"
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-user-x"
+        :title="group.category ? t('changeSet.impact.noFinalizers') : t('changeSet.impact.noCategoryHelp')"
+        data-impact-no-finalizers
+      />
+
+      <ul
+        class="space-y-1.5 text-sm"
+        :aria-label="t('changeSet.impact.affected')"
+      >
+        <li
+          v-for="resource in group.resources"
+          :key="resource.id"
+          class="space-y-0.5"
+          :data-impact-resource="resource.id"
+          :data-impact-status="resource.status"
+          :data-impact-needs="needsConfirmation(resource) ? 'true' : 'false'"
+        >
+          <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <ImpactNodeLabel
+              :id="resource.id"
+              :kind="resource.kind"
+              :names="names"
+              :to="resource.deleted ? undefined : nodeLink"
+            />
+            <UBadge
+              :color="STATUS_COLOR[resource.status]"
+              variant="subtle"
+              size="sm"
+              :label="t(`changeSet.impact.status.${resource.status}`)"
+            />
+            <span
+              v-if="resource.changed"
+              class="text-xs text-muted"
+              data-impact-changed-here
+            >{{ t('changeSet.impact.changedHere') }}</span>
+            <span
+              v-if="resource.deleted"
+              class="text-xs text-muted"
+            >{{ t('changeSet.impact.deleted') }}</span>
+          </div>
+          <ul class="ps-4 text-xs text-muted">
+            <li
+              v-for="cause in resource.causes"
+              :key="cause.upstream"
+              class="flex flex-wrap items-baseline gap-x-1.5"
+              :data-impact-cause="cause.upstream"
+            >
+              {{ t('changeSet.impact.cause') }}
+              <ImpactNodeLabel
+                :id="cause.upstream"
+                :names="names"
+                :to="nodeLink"
+              />
+              · {{ t(`changeSet.impact.status.${cause.status}`) }}
+              <template v-if="cause.reason">
+                （{{ t(`changeSet.impact.reason.${cause.reason}`) }}）
+              </template>
+            </li>
+          </ul>
+        </li>
+      </ul>
+
+      <!-- 這個分類的影響確認串 -->
+      <ul
+        v-if="group.threads.length"
+        class="space-y-3"
+        :aria-label="t('changeSet.impact.threads')"
+      >
+        <template
+          v-for="summary in group.threads"
+          :key="summary.id"
+        >
+          <li
+            class="space-y-2 rounded-md border border-default p-3"
+            :data-impact-thread="summary.id"
+            :data-impact-thread-state="summary.state"
+          >
+            <div
+              v-if="outcome(summary.id)"
+              class="grid gap-3 sm:grid-cols-2"
+              data-impact-outcome
+            >
+              <div
+                v-for="list in (['adjusted', 'unaffected'] as const)"
+                :key="list"
+                class="space-y-1"
+                :data-impact-list="list"
+              >
+                <p class="text-xs font-semibold text-highlighted">
+                  {{ t(`changeSet.impact.lists.${list}`, { n: outcome(summary.id)![list].length }) }}
+                </p>
+                <p
+                  v-if="outcome(summary.id)![list].length === 0"
+                  class="text-xs text-muted"
+                >
+                  {{ t('changeSet.impact.lists.none') }}
+                </p>
+                <ul
+                  v-else
+                  class="space-y-0.5 text-sm"
+                >
+                  <li
+                    v-for="id in outcome(summary.id)![list]"
+                    :key="id"
+                    class="flex flex-wrap items-baseline gap-x-2"
+                  >
+                    <ImpactNodeLabel
+                      :id="id"
+                      :names="names"
+                      :to="nodeLink"
+                    />
+                    <span
+                      v-if="supersededNodes(summary).has(id)"
+                      class="text-xs text-warning"
+                      data-impact-superseded
+                    >{{ t('changeSet.impact.superseded') }}</span>
+                  </li>
+                </ul>
+              </div>
+              <p class="text-xs text-muted sm:col-span-2">
+                {{ outcome(summary.id)!.recorded ? t('changeSet.impact.lists.recorded') : t('changeSet.impact.lists.current') }}
+              </p>
+            </div>
+            <p
+              v-if="threadViews.get(summary.id)?.impact?.reopened"
+              class="text-xs text-muted"
+              data-impact-reopened
+            >
+              {{ t('changeSet.impact.reopened', { n: threadViews.get(summary.id)!.impact!.reopened!.modified.length }, threadViews.get(summary.id)!.impact!.reopened!.modified.length) }}
+            </p>
+            <ul v-if="threadViews.get(summary.id)">
+              <ReviewThreadItem
+                :thread="threadViews.get(summary.id)!"
+                :api="`${threadsApi}/${encodeURIComponent(summary.id)}`"
+                :at="at"
+                :viewer="viewer"
+                @changed="changed()"
+              />
+            </ul>
+            <div
+              v-if="(summary.state === 'open' || summary.state === 'ready') && group.category"
+              class="space-y-1"
+            >
+              <UButton
+                v-if="canConfirm(group.category)"
+                size="sm"
+                icon="i-lucide-check-check"
+                :label="t('changeSet.impact.confirm.button')"
+                :disabled="acting.pending.value"
+                data-impact-confirm
+                @click="confirming = { id: summary.id, category: group.category }"
+              />
+              <p
+                v-else
+                class="text-xs text-muted"
+                data-impact-confirm-hint
+              >
+                {{ t('changeSet.impact.confirm.needsFinalize', { category: group.category }) }}
+              </p>
+            </div>
+          </li>
+        </template>
+      </ul>
+
+      <form
+        v-if="group.category && group.canOpen && canComment"
+        class="space-y-2"
+        :data-impact-open-form="group.category"
+        @submit.prevent="open(group.category)"
+      >
+        <UFormField
+          :label="t('changeSet.impact.open.label')"
+          :help="t('changeSet.impact.open.help')"
+          :name="`impact-open-${group.category}`"
+          required
+        >
+          <UTextarea
+            :model-value="openBody[group.category] ?? ''"
+            class="w-full"
+            :rows="2"
+            autoresize
+            :maxlength="20000"
+            data-impact-open-body
+            @update:model-value="setOpenBody(group.category, String($event ?? ''))"
+          />
+        </UFormField>
+        <UButton
+          type="submit"
+          size="sm"
+          icon="i-lucide-message-circle-plus"
+          :label="t('changeSet.impact.open.submit')"
+          :disabled="acting.pending.value || !(openBody[group.category] ?? '').trim()"
+          data-impact-open-submit
+        />
+      </form>
+    </div>
+
+    <!-- 決策表的行為差異 -->
+    <div
+      v-if="tables && (tables.changes.length || tables.truncated.length)"
+      class="space-y-2 border-t border-default pt-3"
+      data-impact-tables
+    >
+      <h4 class="text-xs font-semibold text-highlighted">
+        {{ t('changeSet.impact.tables.title') }}
+      </h4>
+      <p class="text-xs text-muted">
+        {{ t('changeSet.impact.behaviorNote') }}
+      </p>
+      <ul class="space-y-2 text-sm">
+        <li
+          v-for="change in tables.changes"
+          :key="change.rule"
+          class="space-y-1"
+          :data-impact-table="change.rule"
+        >
+          <div class="flex flex-wrap items-baseline gap-x-2">
+            <ImpactNodeLabel
+              :id="change.rule"
+              kind="rule"
+              :names="names"
+              :to="nodeLink"
+            />
+            <UBadge
+              :color="BEHAVIOR_COLOR[change.status]"
+              variant="subtle"
+              size="sm"
+              :label="change.status === 'complete' ? t('changeSet.impact.tables.differences', { n: change.differences.length }, change.differences.length) : t(`changeSet.impact.behavior.${change.status}`)"
+            />
+          </div>
+          <ul
+            v-if="change.differences.length"
+            class="ps-4 text-xs text-muted"
+          >
+            <li
+              v-for="(difference, index) in change.differences"
+              :key="index"
+              dir="auto"
+            >
+              {{ difference.shown.join(t('common.listSeparator')) }}：
+              {{ difference.before.status === 'decided' ? difference.before.shown : t(`changeSet.impact.tables.outcome.${difference.before.status}`) }}
+              → {{ difference.after.status === 'decided' ? difference.after.shown : t(`changeSet.impact.tables.outcome.${difference.after.status}`) }}
+            </li>
+          </ul>
+        </li>
+      </ul>
+      <p
+        v-if="tables.truncated.length"
+        class="text-xs text-muted"
+      >
+        {{ t('changeSet.impact.tables.truncated', { n: tables.truncated.length }) }}
+      </p>
+    </div>
+
+    <!-- Lifecycle 的行為差異（P1-24） -->
+    <div
+      v-if="lifecycles && (shownLifecycles.length || lifecycles.truncated.length)"
+      class="space-y-2 border-t border-default pt-3"
+      data-impact-lifecycles
+    >
+      <h4 class="text-xs font-semibold text-highlighted">
+        {{ t('changeSet.impact.lifecycles.title') }}
+      </h4>
+      <p class="text-xs text-muted">
+        {{ t('changeSet.impact.behaviorNote') }}
+      </p>
+      <ul class="space-y-2 text-sm">
+        <li
+          v-for="change in shownLifecycles"
+          :key="change.lifecycle"
+          class="space-y-1"
+          :data-impact-lifecycle="change.lifecycle"
+          :data-impact-lifecycle-status="change.status"
+        >
+          <div class="flex flex-wrap items-baseline gap-x-2">
+            <ImpactNodeLabel
+              :id="change.lifecycle"
+              kind="lifecycle"
+              :names="names"
+              :to="nodeLink"
+            />
+            <UBadge
+              :color="BEHAVIOR_COLOR[change.status]"
+              variant="subtle"
+              size="sm"
+              :label="t(`changeSet.impact.behavior.${change.status}`)"
+            />
+          </div>
+          <ul class="ps-4 text-xs text-muted">
+            <li v-if="change.status === 'same'">
+              {{ t('changeSet.impact.lifecycles.sameButChanged') }}
+            </li>
+            <li
+              v-if="change.witness"
+              data-impact-witness
+            >
+              {{ change.witness.events.length ? t('changeSet.impact.lifecycles.witness') : t('changeSet.impact.lifecycles.witnessInitial') }}
+              <code
+                v-if="change.witness.events.length"
+                class="font-mono"
+                translate="no"
+              >{{ change.witness.events.map(refName).join(' → ') }}</code>
+              ：<code
+                class="font-mono"
+                translate="no"
+              >{{ change.witness.before.states.join(', ') }}</code>
+              → <code
+                class="font-mono"
+                translate="no"
+              >{{ change.witness.after.states.join(', ') }}</code>
+            </li>
+            <li
+              v-if="change.anchors?.length"
+              data-impact-anchors
+            >
+              {{ t('changeSet.impact.lifecycles.anchors', { n: change.anchors.length }, change.anchors.length) }}
+              <template
+                v-for="(anchor, index) in change.anchors"
+                :key="index"
+              >
+                <template v-if="index > 0">
+                  {{ t('common.listSeparator') }}
+                </template>
+                <ImpactNodeLabel
+                  :id="anchor.rule"
+                  kind="rule"
+                  :names="names"
+                  :to="nodeLink"
+                />
+              </template>
+            </li>
+            <li
+              v-if="change.paths && change.paths.changedTotal"
+              data-impact-paths
+            >
+              {{ t('changeSet.impact.lifecycles.paths', { changed: change.paths.changedTotal, blocked: change.paths.blockedTotal }) }}
+            </li>
+          </ul>
+        </li>
+      </ul>
+      <p
+        v-if="lifecycles.truncated.length"
+        class="text-xs text-muted"
+      >
+        {{ t('changeSet.impact.lifecycles.truncated', { n: lifecycles.truncated.length }) }}
+      </p>
+    </div>
+
+    <WbConfirmDialog
+      v-model:open="confirmOpen"
+      :title="t('changeSet.impact.confirm.title')"
+      :description="t('changeSet.impact.confirm.description')"
+      :confirm-label="t('changeSet.impact.confirm.confirm')"
+      :pending="acting.pending.value"
+      @confirm="confirm"
+    />
+  </section>
+</template>

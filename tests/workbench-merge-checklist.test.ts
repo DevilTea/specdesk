@@ -7,7 +7,7 @@ import { lineDiff, stableJson, visibleSegments } from '../app/utils/line-diff'
 // 項目先顯示，其他「merge 時檢查」，按過 merge 之後照伺服器的診斷填（沒有列出的就是通過）。D219：結果不明不擋再按一次 merge。
 // D177：核准預設勾我擁有、能核准改到的分類的職責。
 
-const ready: ChecklistInput = { kind: 'change-set', draft: false, conflictCount: 0, available: true, contentReset: false, mergeClaimCommit: null, approvalsSatisfied: true, blockingThreads: 0 }
+const ready: ChecklistInput = { kind: 'change-set', draft: false, conflictCount: 0, available: true, contentReset: false, mergeClaimCommit: null, approvalsSatisfied: true, blockingThreads: 0, impact: null }
 const statusOf = (items: ReturnType<typeof mergeChecklist>, key: string) => items.find(item => item.key === key)?.status
 
 describe('the pre-merge checklist (22 §3, option A)', () => {
@@ -51,6 +51,34 @@ describe('the pre-merge checklist (22 §3, option A)', () => {
 		const items = mergeChecklist({ ...ready, approvalsSatisfied: undefined })
 		expect(statusOf(items, 'merge.approvals')).toBe('unknown')
 		expect(blockedBeforeMerge(items)).toBe(false)
+	})
+
+	it('shows the impact confirmations the page read, and falls back to the merge when it could not read them (P1-27; 22 §3, 27 §3.1, D148, D149)', () => {
+		for (const kind of ['change-set', 'merge-change-set'] as const) {
+			// 還沒讀到：不猜。
+			const loading = mergeChecklist({ ...ready, impact: undefined, kind })
+			expect(statusOf(loading, 'merge.impact_confirmations'), kind).toBe('unknown')
+			expect(statusOf(loading, 'merge.impact_finalizers'), kind).toBe('unknown')
+			expect(blockedBeforeMerge(loading, false), kind).toBe(false)
+			// 讀到了：頁面自己知道，擋住時 merge 按鈕停用。
+			const clear = mergeChecklist({ ...ready, kind, impact: { confirmations: false, finalizers: false } })
+			expect(statusOf(clear, 'merge.impact_confirmations'), kind).toBe('ok')
+			expect(statusOf(clear, 'merge.impact_finalizers'), kind).toBe('ok')
+			expect(blockedBeforeMerge(clear, true), kind).toBe(false)
+			const waiting = mergeChecklist({ ...ready, kind, impact: { confirmations: true, finalizers: false } })
+			expect(waiting.find(item => item.key === 'merge.impact_confirmations'), kind).toEqual({ key: 'merge.impact_confirmations', status: 'blocked', code: 'merge.impact_confirmations' })
+			expect(statusOf(waiting, 'merge.impact_finalizers'), kind).toBe('ok')
+			expect(blockedBeforeMerge(waiting, true), kind).toBe(true)
+			const nobody = mergeChecklist({ ...ready, kind, impact: { confirmations: false, finalizers: true } })
+			expect(statusOf(nobody, 'merge.impact_finalizers'), kind).toBe('blocked')
+			expect(blockedBeforeMerge(nobody, true), kind).toBe(true)
+			// 頁面讀到的比上一次 merge 回報的新：不被舊的結果蓋掉。
+			expect(statusOf(mergeChecklist({ ...ready, kind, impact: { confirmations: false, finalizers: false }, serverRestrictions: ['merge.impact_confirmations'] }), 'merge.impact_confirmations'), kind).toBe('ok')
+			// 讀不到：照上一次 merge 回報的，而且不因此停用 merge 按鈕（伺服器的結果可能已經過時）。
+			const refused = mergeChecklist({ ...ready, kind, impact: null, serverRestrictions: ['merge.impact_finalizers'] })
+			expect(statusOf(refused, 'merge.impact_finalizers'), kind).toBe('blocked')
+			expect(blockedBeforeMerge(refused, false), kind).toBe(false)
+		}
 	})
 
 	it('waits for the blocking threads instead of guessing, and shows a refused impact confirmation (P1-27; 22 §3, 27 §3.1)', () => {
