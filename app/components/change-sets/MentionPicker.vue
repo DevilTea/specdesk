@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef, useId, watch } from 'vue'
+import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from '#imports'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import type { MentionSource } from '../../composables/useMentionCandidates'
@@ -39,15 +39,28 @@ function toggle(candidate: MentionCandidate): void {
 	dropped.value = []
 }
 
+const root = useTemplateRef<HTMLElement>('root')
+/** 從上面那一列拿掉對象：那顆按鈕跟著消失，焦點移到展開清單的按鈕，不掉回頁面開頭。 */
+function remove(candidate: MentionCandidate): void {
+	toggle(candidate)
+	void nextTick(() => root.value?.querySelector<HTMLElement>('[data-mention-toggle]')?.focus())
+}
+
 /** 最近一次重讀候選時拿掉的對象：告訴使用者，不悄悄送出或悄悄拿掉。 */
 const dropped = shallowRef<readonly MentionCandidate[]>([])
 /** 選擇是這裡重讀候選之後換掉的（不是表單送出成功之後清空的）。 */
 let pruning = false
 watch(() => props.source.candidates.value, (candidates) => {
-	if (!candidates) return
+	// 沒挑任何對象的挑選器（一頁上大多數都是）不用比。
+	if (!candidates || model.value.length === 0) return
 	const pruned = pruneMentionSelection(model.value, candidates)
 	if (pruned.dropped.length) dropped.value = pruned.dropped
-	if (pruned.dropped.length || pruned.kept.some((item, index) => item !== model.value[index])) {
+	// 名稱沒變、也沒有拿掉任何對象時不換掉選擇（重讀到的候選是新的物件，不能比是不是同一個）。
+	const renamed = pruned.kept.some((item, index) => {
+		const before = model.value[index]!
+		return item.name !== before.name || (item.kind === 'account' && before.kind === 'account' && item.username !== before.username)
+	})
+	if (pruned.dropped.length || renamed) {
 		pruning = true
 		model.value = pruned.kept
 	}
@@ -67,6 +80,7 @@ function open(): void {
 
 <template>
   <div
+    ref="root"
     class="space-y-2"
     data-mention-picker
   >
@@ -120,7 +134,7 @@ function open(): void {
           :aria-label="t('changeSet.mentions.remove', { name: item.name })"
           :disabled="disabled"
           data-mention-remove
-          @click="toggle(item)"
+          @click="remove(item)"
         />
       </li>
     </ul>
@@ -189,6 +203,7 @@ function open(): void {
               icon="i-lucide-search"
               autocomplete="off"
               data-mention-filter
+              @keydown.enter.prevent
             />
           </UFormField>
           <p
@@ -223,7 +238,7 @@ function open(): void {
               >
                 <button
                   type="button"
-                  class="flex min-h-(--wb-target) w-full items-center gap-2 rounded-md border px-2 py-1 text-left text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-60"
+                  class="flex min-h-(--wb-target) w-full items-center gap-2 rounded-md border px-2 py-1 text-start text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-60"
                   :class="chosen.has(mentionCandidateKey(candidate)) ? 'border-primary bg-primary/10 text-highlighted' : 'border-default hover:bg-elevated/50'"
                   :aria-pressed="chosen.has(mentionCandidateKey(candidate))"
                   :disabled="disabled || (full && !chosen.has(mentionCandidateKey(candidate)))"

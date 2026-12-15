@@ -119,9 +119,14 @@ describe('choosing who to mention when writing a review message (P1-27; 27 §5, 
 			await memberOption.waitFor({ timeout: 15_000 })
 			expect(await memberOption.innerText()).toContain(member.username)
 			expect(await roleOption.innerText()).toContain(reviewerRoleName)
-			// 篩選：只剩符合的。
+			// 篩選：只剩符合的。內文已經寫好時在篩選框按 Enter 不會把訊息送出去（挑選器在表單裡面）。
+			let sentEarly = 0
+			const early = (request: Request) => { if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/review-threads')) sentEarly += 1 }
+			page.on('request', early)
+			await page.locator('[data-thread-open-body]').fill('Not ready to send yet.')
 			await picker.locator('[data-mention-filter]').fill(member.username)
 			await expect.poll(() => picker.locator('[data-mention-candidate]').count(), { timeout: 15_000 }).toBe(1)
+			await picker.locator('[data-mention-filter]').press('Enter')
 			await picker.locator('[data-mention-filter]').fill('')
 
 			await memberOption.click()
@@ -132,6 +137,9 @@ describe('choosing who to mention when writing a review message (P1-27; 27 §5, 
 			expect((await picker.locator('[data-mention-count]').innerText()).trim()).toBe('2 of 50 chosen')
 
 			// 內文裡的「@」不會被解析；送出的是結構化欄位。
+			expect(sentEarly).toBe(0)
+			page.off('request', early)
+			expect(await page.locator('[data-review-thread]').count()).toBe(0)
 			await page.locator('[data-thread-open-body]').fill('@nobody please look at the refund window.')
 			const request = posted(page, '/review-threads')
 			await page.locator('[data-thread-open-submit]').click()
