@@ -7,14 +7,14 @@ import { lineDiff, stableJson, visibleSegments } from '../app/utils/line-diff'
 // 項目先顯示，其他「merge 時檢查」，按過 merge 之後照伺服器的診斷填（沒有列出的就是通過）。D219：結果不明不擋再按一次 merge。
 // D177：核准預設勾我擁有、能核准改到的分類的職責。
 
-const ready: ChecklistInput = { kind: 'change-set', draft: false, conflictCount: 0, available: true, contentReset: false, mergeClaimCommit: null, approvalsSatisfied: true }
+const ready: ChecklistInput = { kind: 'change-set', draft: false, conflictCount: 0, available: true, contentReset: false, mergeClaimCommit: null, approvalsSatisfied: true, blockingThreads: 0 }
 const statusOf = (items: ReturnType<typeof mergeChecklist>, key: string) => items.find(item => item.key === key)?.status
 
 describe('the pre-merge checklist (22 §3, option A)', () => {
 	it('shows what the page knows up front and leaves the rest to the merge', () => {
 		const items = mergeChecklist(ready)
 		expect(items.filter(item => item.status === 'blocked')).toEqual([])
-		for (const key of ['merge.direction', 'merge.not_long_lived', 'merge.outside_workspace', 'merge.empty', 'merge.invalid_result', 'merge.target_schema', 'merge.target_unreadable'])
+		for (const key of ['merge.direction', 'merge.not_long_lived', 'merge.outside_workspace', 'merge.empty', 'merge.invalid_result', 'merge.target_schema', 'merge.target_unreadable', 'merge.impact_confirmations', 'merge.impact_finalizers'])
 			expect(statusOf(items, key), key).toBe('at_merge')
 		expect(blockedBeforeMerge(items)).toBe(false)
 	})
@@ -25,6 +25,8 @@ describe('the pre-merge checklist (22 §3, option A)', () => {
 			[{ conflictCount: 2 }, 'merge.conflicts'],
 			[{ approvalsSatisfied: false }, 'merge.approvals'],
 			[{ mergeClaimCommit: 'abc123' }, 'merge.claimed'],
+			// P1-27：屬於這個變更集、還開著的阻擋性留言串（22 §3「沒有開著的阻擋性留言串」、D126）。
+			[{ blockingThreads: 1 }, 'merge.review_threads'],
 			[{ available: false }, 'change_set.unavailable'],
 			[{ projectRefusal: 'project.archived' }, 'project.state'],
 		] as const) {
@@ -49,6 +51,20 @@ describe('the pre-merge checklist (22 §3, option A)', () => {
 		const items = mergeChecklist({ ...ready, approvalsSatisfied: undefined })
 		expect(statusOf(items, 'merge.approvals')).toBe('unknown')
 		expect(blockedBeforeMerge(items)).toBe(false)
+	})
+
+	it('waits for the blocking threads instead of guessing, and shows a refused impact confirmation (P1-27; 22 §3, 27 §3.1)', () => {
+		const unread: ChecklistInput = { kind: 'change-set', draft: false, conflictCount: 0, available: true, contentReset: false, mergeClaimCommit: null, approvalsSatisfied: true }
+		const items = mergeChecklist(unread)
+		expect(statusOf(items, 'merge.review_threads')).toBe('unknown')
+		expect(blockedBeforeMerge(items)).toBe(false)
+		expect(statusOf(mergeChecklist(ready), 'merge.review_threads')).toBe('ok')
+		// 影響確認只有伺服器能判斷：merge 被拒絕之後照診斷顯示，合併變更集也一樣。
+		for (const kind of ['change-set', 'merge-change-set'] as const) {
+			const refused = mergeChecklist({ ...ready, kind, serverRestrictions: ['merge.impact_confirmations'] })
+			expect(statusOf(refused, 'merge.impact_confirmations'), kind).toBe('blocked')
+			expect(statusOf(refused, 'merge.impact_finalizers'), kind).toBe('ok')
+		}
 	})
 
 	it('fills the server-only items from the diagnostics of a refused merge: listed ones failed, the rest passed', () => {

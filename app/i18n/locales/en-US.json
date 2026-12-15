@@ -1524,6 +1524,7 @@
         "merge_draft": "Marked ready for approval",
         "merge_conflicts": "No unresolved conflicts",
         "merge_approvals": "Approval rules are met",
+        "merge_review_threads": "No blocking review thread is still open",
         "merge_claimed": "No claimed merge on the target branch",
         "merge_content_lost": "The content is not lost",
         "merge_direction": "The merge direction is allowed",
@@ -1534,7 +1535,9 @@
         "merge_target_schema": "The target uses the current Workspace schema version",
         "merge_target_unreadable": "The target's Workspace settings can be read",
         "merge_outside_conflict": "No conflicts outside the Workspace",
-        "merge_source_merged": "The source is not merged yet"
+        "merge_source_merged": "The source is not merged yet",
+        "merge_impact_confirmations": "Every affected resource is confirmed",
+        "merge_impact_finalizers": "Someone can confirm every affected category"
       }
     },
     "approvals": {
@@ -1687,6 +1690,115 @@
       "type": "Type",
       "typeHelp": "The browser could not tell what kind of file this is. Choose the type of its content.",
       "typeDetected": "Type:"
+    },
+    "threads": {
+      "title": "Review threads",
+      "description": "Threads that belong to this change set. A blocking thread that is still open stops the merge; a thread marked ready waits for a person to resolve it.",
+      "loadError": "Could not load the review threads.",
+      "loadMessagesError": "Could not load the messages of this thread.",
+      "filter": {
+        "legend": "Show",
+        "active": "Still open",
+        "all": "All"
+      },
+      "empty": "This change set has no review threads.",
+      "emptyActive": "This change set has no review threads that are still open.",
+      "more": "Load more threads",
+      "state": {
+        "open": "Open",
+        "ready": "Ready",
+        "resolved": "Resolved",
+        "dismissed": "Dismissed"
+      },
+      "blockingLabel": "Blocking",
+      "advisoryLabel": "Suggestion",
+      "anchor": {
+        "change_set": "On this change set",
+        "node": "On semantic node",
+        "topic": "On topic",
+        "resource": "On resource",
+        "row": "example row"
+      },
+      "messageCount": "{n} message | {n} messages",
+      "openedByAgent": "Opened by an Agent",
+      "expand": "Show messages",
+      "collapse": "Collapse",
+      "messages": "Messages",
+      "edited": "Edited",
+      "withdrawn": "This message was withdrawn.",
+      "deleted": "This message was marked deleted.",
+      "mentions": "Mentions:",
+      "change": {
+        "open": "Took it back to open",
+        "ready": "Marked it ready",
+        "resolved": "Resolved the thread",
+        "dismissed": "Dismissed the thread",
+        "blocking": "Made it blocking",
+        "advisory": "Made it a suggestion"
+      },
+      "decision": {
+        "title": "Decision",
+        "deleted": "The explanation of this Decision was marked deleted.",
+        "label": "Decision (optional)",
+        "help": "The decision recorded when you resolve the thread. It shows later in the history and when the work is handed over. It is recorded only when you resolve."
+      },
+      "body": {
+        "label": "Message",
+        "help": "Your reply. When you mark the thread ready, resolve it, dismiss it or change whether it blocks, this is an optional note.",
+        "helpReady": "Your reply. Taking the thread back to open needs a reason; when you resolve it, dismiss it or change whether it blocks, this is an optional note."
+      },
+      "reply": {
+        "button": "Reply",
+        "done": "Reply sent.",
+        "failed": "Could not send the reply."
+      },
+      "ready": {
+        "button": "Mark ready",
+        "done": "Marked ready.",
+        "failed": "Could not mark the thread ready."
+      },
+      "reopen": {
+        "button": "Take back to open",
+        "done": "Taken back to open.",
+        "failed": "Could not take the thread back."
+      },
+      "resolve": {
+        "button": "Resolve",
+        "buttonReady": "Accept and resolve",
+        "title": "Resolve this thread?",
+        "description": "A resolved thread does not change again and takes no more replies.",
+        "descriptionDecision": "A resolved thread does not change again and takes no more replies. The Decision you wrote is recorded with it.",
+        "confirm": "Resolve",
+        "done": "Thread resolved.",
+        "failed": "Could not resolve the thread."
+      },
+      "dismiss": {
+        "button": "Dismiss",
+        "title": "Dismiss this thread?",
+        "description": "A dismissed thread does not change again and takes no more replies. Dismissing records no Decision.",
+        "confirm": "Dismiss",
+        "done": "Thread dismissed.",
+        "failed": "Could not dismiss the thread."
+      },
+      "blocking": {
+        "toAdvisory": "Make it a suggestion",
+        "toBlocking": "Make it blocking",
+        "doneAdvisory": "Now a suggestion; it no longer stops the merge.",
+        "doneBlocking": "Now blocking.",
+        "failed": "Could not change whether the thread blocks."
+      },
+      "open": {
+        "label": "Open a new thread",
+        "help": "The thread is about this change set.",
+        "blockingLegend": "Should it stop the merge?",
+        "blocking": "Blocking",
+        "blockingDescription": "This change set cannot merge until the thread is resolved or dismissed.",
+        "advisory": "Suggestion",
+        "advisoryDescription": "Does not stop the merge.",
+        "submit": "Open thread",
+        "done": "Thread opened.",
+        "failed": "Could not open the thread."
+      }
     },
     "specPreview": "Preview spec"
   },

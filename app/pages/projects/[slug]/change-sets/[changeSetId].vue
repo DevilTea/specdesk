@@ -4,6 +4,7 @@ import { useI18n, useRoute } from '#imports'
 import type { ChangeSetDetail, ChangeSetView } from '../../../../../src/server/projects/change-sets'
 import type { ApprovalEvaluation } from '../../../../../src/platform/change-sets/approvals'
 import type { RoleView } from '../../../../../src/platform/projects/service'
+import type { ReviewAt, ReviewThreadView } from '../../../../../src/server/projects/reviews'
 import WbLoadError from '../../../../components/workbench/WbLoadError.vue'
 import WbConfirmDialog from '../../../../components/workbench/WbConfirmDialog.vue'
 import ChangeSetStateBadges from '../../../../components/change-sets/ChangeSetStateBadges.vue'
@@ -12,6 +13,7 @@ import ApprovalPanel from '../../../../components/change-sets/ApprovalPanel.vue'
 import ConflictPanel from '../../../../components/change-sets/ConflictPanel.vue'
 import ChangeSetContent from '../../../../components/change-sets/ChangeSetContent.vue'
 import AssetPanel from '../../../../components/change-sets/AssetPanel.vue'
+import ReviewThreadsPanel from '../../../../components/change-sets/ReviewThreadsPanel.vue'
 import { useProject } from '../../../../composables/useProject'
 import { useResource } from '../../../../composables/useResource'
 import { useAction } from '../../../../composables/useAction'
@@ -19,6 +21,7 @@ import { useAccess } from '../../../../composables/useAccess'
 import { useWorkbenchFeedback } from '../../../../composables/useWorkbenchFeedback'
 import { useWorkbenchFormat } from '../../../../composables/useWorkbenchFormat'
 import { blockedBeforeMerge, mergeChecklist } from '../../../../utils/merge-checklist'
+import { blockingThreadCount, type ThreadViewer } from '../../../../utils/review-threads'
 import { describeFetchError } from '../../../../utils/fetch-error'
 import { copyText } from '../../../../utils/copy-text'
 
@@ -36,6 +39,8 @@ import { copyText } from '../../../../utils/copy-text'
  * - 內容（D182）：目標分支和這個變更集的 Workspace 設定的差異，照目前的寫入序號；核准帶的就是這裡看到的序號。
  * - 提早提示（23 §4 第 3 點）：同一個目標分支上也改到同一個檔案的其他變更集，只是提示，不擋 merge。
  * - 合併變更集（23 §5.1）另外列出來源、外部 commit 和要核准的資源（`reviewPaths`，對不到分類的標出來）。
+ * - Review 留言串（P1-27；27 §2–§4）：屬於這個變更集的留言串（`ReviewThreadsPanel.vue`），變更集關閉之後照樣可以讀、回覆和定案。
+ *   還開著的阻擋性留言串擋 merge（22 §3、D126）：合併前的清單照頁面讀到的顯示，留言串一有改變就重新讀。
  * - Asset（D251）：開著的變更集列出 Asset；有任何一個內容分類撰寫權限的人（D154）可以上傳、替換、改名、軟刪除和復原
  *   （`AssetPanel.vue`），和其他寫入一樣在結果不明時暫停。
  *
@@ -54,13 +59,21 @@ const path = (rest = '') => context.api(`/change-sets/${encodeURIComponent(chang
 const detail = useResource(async () => (await $fetch<{ changeSet: ChangeSetDetail }>(path(), { cache: 'no-store' })).changeSet, t('changeSet.loadError'))
 const evaluation = useResource(async () => (await $fetch<{ evaluation: ApprovalEvaluation }>(path('/approvals'), { cache: 'no-store' })).evaluation, t('changeSet.approvals.loadError'))
 const roles = useResource(async () => (await $fetch<{ roles: RoleView[] }>(context.api('/roles'), { cache: 'no-store' })).roles, t('roles.loadError'))
+/** 擋 merge 的留言串（22 §3、D126）：屬於這個變更集、阻擋性、`open` 或 `ready`。只要知道有幾個，讀一頁就夠。 */
+const blockers = useResource(async () => {
+	const id = changeSetId.value
+	const found = await $fetch<{ threads: ReviewThreadView[] }>(context.api('/review-threads'), { query: { changeSetId: id, blocking: 'true', states: 'open,ready', limit: 500 }, cache: 'no-store' })
+	return { changeSetId: id, count: blockingThreadCount(found.threads) }
+}, t('changeSet.threads.loadError'))
+/** 還沒讀到（或讀到的是另一個變更集的）時是 undefined：清單顯示載入中，不猜。 */
+const blockingThreads = computed(() => blockers.data.value?.changeSetId === changeSetId.value ? blockers.data.value.count : undefined)
 const cs = computed(() => detail.data.value)
 const open = computed(() => cs.value?.state === 'open')
 const notFound = computed(() => detail.error.value?.statusCode === 404)
 
 async function refreshAll(): Promise<void> {
 	await detail.refresh()
-	if (open.value) await evaluation.refresh()
+	if (open.value) await Promise.all([evaluation.refresh(), blockers.refresh()])
 }
 onMounted(() => { void refreshAll(); void roles.refresh() })
 watch(changeSetId, () => { serverResult.value = undefined; void refreshAll() })
@@ -113,6 +126,10 @@ const otherPaths = computed(() => {
 	return [...all].sort()
 })
 
+/** 留言串上我能做什麼（`utils/review-threads.ts`）和留言時看的版本（27 §4 第 2 點）：開啟中的變更集，關閉之後是目標分支。 */
+const threadViewer = computed<ThreadViewer>(() => ({ accountId: context.membership.value ? me.value : undefined, permissions: permissions.value, commentRefused: Boolean(context.refusal('content.comment')), finalizeRefused: Boolean(context.refusal('thread.finalize')) }))
+const threadAt = computed<ReviewAt>(() => open.value || !cs.value ? { changeSetId: changeSetId.value } : { branch: cs.value.targetBranch })
+
 /** 我寫過的分類（D23、D178：規則不允許核准自己的修改時，預設不勾只能核准這些分類的職責）。 */
 const authoredCategories = computed(() => (cs.value?.authors ?? []).filter(author => author.accountId === me.value).flatMap(author => author.categories))
 
@@ -121,7 +138,7 @@ const authoredCategories = computed(() => (cs.value?.authors ?? []).filter(autho
 const snapshot = computed(() => {
 	const value = cs.value
 	if (!value) return ''
-	return JSON.stringify([value.writeSequence, value.targetGeneration, value.targetBranch, value.baseCommit, value.headCommit, value.draft, value.mergeClaimCommit, value.conflicts.length, value.state, context.refusal('changeset.merge')?.code ?? null, evaluation.data.value?.satisfied ?? null])
+	return JSON.stringify([value.writeSequence, value.targetGeneration, value.targetBranch, value.baseCommit, value.headCommit, value.draft, value.mergeClaimCommit, value.conflicts.length, value.state, context.refusal('changeset.merge')?.code ?? null, evaluation.data.value?.satisfied ?? null, blockingThreads.value ?? null])
 })
 const serverResult = shallowRef<Readonly<{ snapshot: string; restrictions: readonly string[] }>>()
 const serverRestrictions = computed(() => serverResult.value && serverResult.value.snapshot === snapshot.value ? serverResult.value.restrictions : undefined)
@@ -137,6 +154,7 @@ const checklist = computed(() => {
 		mergeClaimCommit: value.mergeClaimCommit,
 		...(context.refusal('changeset.merge') ? { projectRefusal: context.refusal('changeset.merge')!.code } : {}),
 		...(evaluation.data.value ? { approvalsSatisfied: evaluation.data.value.satisfied } : {}),
+		...(blockingThreads.value !== undefined ? { blockingThreads: blockingThreads.value } : {}),
 		...(serverRestrictions.value ? { serverRestrictions: serverRestrictions.value } : {}),
 	})
 })
@@ -648,6 +666,16 @@ async function copyClaim(commit: string): Promise<void> {
         :pending="acting.pending.value"
         @approve="approve"
         @withdraw="withdraw"
+      />
+
+      <ReviewThreadsPanel
+        :api="context.api('/review-threads')"
+        :change-set-id="cs.id"
+        :version="contentVersion"
+        :change-set-open="open"
+        :at="threadAt"
+        :viewer="threadViewer"
+        @changed="blockers.refresh()"
       />
 
       <!-- 提早提示（23 §4 第 3 點） -->

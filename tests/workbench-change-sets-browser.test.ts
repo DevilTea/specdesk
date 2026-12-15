@@ -205,6 +205,8 @@ async function fakeChangeSet(page: Page, detail: () => Record<string, unknown>, 
 	await page.route(`${base}/workspace`, route => route.request().method() === 'GET' ? route.fulfill({ json: { workspace: { state: 'valid', revision: 'r1', settings: { schemaVersion: 1, approvals: { config: 2 } } } } }) : route.fallback())
 	await page.route(`${base}/workspace?at=base`, route => route.fulfill({ json: { workspace: { state: 'valid', commit: 'a'.repeat(40), settings: { schemaVersion: 1, approvals: { config: 1 } } } } }))
 	// Asset 的清單（D251）：固定的變更集沒有 Asset，不打到真正的伺服器。
+	// 這個固定的變更集沒有留言串（P1-27：頁面讀屬於它的留言串和擋 merge 的留言串）。
+	await page.route(url => url.pathname.endsWith('/review-threads') && url.searchParams.get('changeSetId') === FAKE_ID, route => route.request().method() === 'GET' ? route.fulfill({ json: { threads: [] } }) : route.fallback())
 	await page.route(url => url.pathname.endsWith(`/change-sets/${FAKE_ID}/assets`), route => route.request().method() === 'GET' ? route.fulfill({ json: { assets: [], maxBytes: 2 * 1024 * 1024 } }) : route.fallback())
 }
 
