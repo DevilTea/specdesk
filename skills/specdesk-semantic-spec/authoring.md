@@ -2,7 +2,7 @@
 
 How to write typed nouns, formulas, Predicates, properties, decision tables and examples tables with `write_semantic_nodes`. Shapes here are the MCP key view: formulas, Predicates and properties are keyed by name, a decision table carries its name in `key`, references are written by name, and an element's `id` sits inside it.
 
-> Scope: this covers structured content only. P1-29 will add EARS sentence patterns, Design by Contract mapping to anchor kinds, failure and exception questions per requirement, when not to use a Lifecycle (with counterexamples), temporary aliases, topics and review threads.
+> Scope: this covers structured content only. P1-29 will add EARS sentence patterns, Design by Contract mapping to anchor kinds, failure and exception questions per requirement, when not to use a Lifecycle (with counterexamples), how to write a bounded counter as a Lifecycle member, temporary aliases, topics and review threads.
 
 ## 1. Expected values come from the requirement
 
