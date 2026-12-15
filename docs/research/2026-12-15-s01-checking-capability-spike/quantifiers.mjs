@@ -148,3 +148,25 @@ for (const M of [2, 3, 4, 5, 6, 8]) {
 	}
 	console.log(line + extra)
 }
+
+// 對照 1：只有一張訂單（K=1，沒有跨 aggregate 的量詞），同一個主張 A。看證不出是不是展開造成的。
+console.log('== 對照 1：K=1（單一 aggregate，D313 現在就支援的片段），主張 A')
+for (const M of [2, 3, 4, 6, 8]) {
+	const handle = defineExpression(orders(1, M)).data
+	const a = { kind: 'always', predicate: 'totalRefundWithinTotalPaid', assume: 'wellFormed' }
+	const [pa, ta] = timed(() => proveExpression(handle, a))
+	let line = `K=1 M=${M} | A 預設上限：${show(pa)} ${ta.toFixed(0)} ms`
+	if (pa.status === 'incomplete') {
+		const [pa2, ta2] = timed(() => proveExpression(handle, a, { limits: BIG }))
+		line += ` | A 放大上限：${show(pa2)} ${ta2.toFixed(0)} ms`
+	}
+	console.log(line)
+}
+
+// 對照 2：展開後，不牽涉加總分攤的主張。forall 的一個實例：每張訂單都成立 ⇒ 第 0 張訂單成立。
+console.log('== 對照 2：每張訂單退款不超過已付 ⇒ 第 0 張訂單退款不超過已付（成立，不用把退款分攤到各張訂單）')
+for (const [K, M] of [[2, 2], [3, 3], [4, 4], [8, 8]]) {
+	const handle = defineExpression(orders(K, M)).data
+	const [p, t] = timed(() => proveExpression(handle, { kind: 'always', predicate: 'refundWithinPaid0', assume: 'everyOrderRefundWithinPaid' }))
+	console.log(`K=${K} M=${M} | 預設上限：${show(p)} ${t.toFixed(0)} ms`)
+}

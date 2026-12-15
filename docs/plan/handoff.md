@@ -342,7 +342,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **W-08 的判讀**：§1.2.3 列的判讀 RFC 標〔推得：D413；W-08〕，PR #175 的說明也有，還沒有經 owner 確認。都是比對和列出的細節，沒有新的寫入拒絕規則（片段的檢查照 21 §2）。
 - **`specdesk-spec` 的 Rule 要不要改標**：6 條 Rule 的 statement 裡引用的章節和 D 編號現在列在沒有標示的數字裡（只是資訊）。標成純文字片段清單就會空，但會改這些 Rule 的 digest；等 owner 決定，不急。
 - **刪不掉的分支**：這個環境的 proxy 擋刪分支，先前列的分支 owner 在 2026-12-15 都刪了（remote 只剩 main）；之後 merge 完的 `feat/w08-number-fragments`、`feat/guard-combination-limit`、`feat/guard-limits-adjustable`、`docs/s01-checking-capability-spike` 要 owner 在 GitHub 上刪。
-- **S-01 的結論**：[報告](../research/2026-12-15-s01-checking-capability-spike/README.md)的「要 owner 決定的事」列了 5 點：要不要修訂 D243、允許把有上限的計數器寫成合成裡的 member（報告建議要，不用改程式）；採用的話 D263 的固定說明要不要補一句；計數器的專用語法現在做、等 dogfood 再說還是不做（建議等）；D313 維持不變還是排入只求值的量詞（建議維持）；「單一 list 的每一筆、至少一筆寫成筆數的比較」要不要寫進 skill（建議要）。owner 決定之前 D263、D243、D313 和 backlog §11 都照舊。
+- **S-01 的結論**：[報告](../research/2026-12-15-s01-checking-capability-spike/README.md)的「要 owner 決定的事」列了 5 點：要不要修訂 D243、允許把有上限的計數器寫成合成裡的 member（報告建議要；檢查的程式不用改；要一起定建議的上限大小、上限狀態標 final 還是留診斷、會歸零的計數器要不要一起允許）；採用的話 D263 的固定說明要不要補一句（連帶修訂 D405 (3) 和產品裡的一個常數）；計數器的專用語法現在做、等 dogfood 再說還是不做（建議等）；D313 維持不變還是排入只求值的量詞（建議維持）；「單一 list 的每一筆、至少一筆寫成筆數的比較」要不要寫進 skill（建議要）。owner 決定之前 D263、D243、D313 和 backlog §11 都照舊。
 - **第 1 階段恢復的時機**：W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了（2026-12-15），由 owner 決定。
 - ~~錨點連到另一條 Rule 的 Predicate 時，證據層級怎麼算~~：owner 在 2026-12-14 決定維持現在的算法，同一次求值只記在錨點那一格（D403）。
 - ~~豁免要綁到哪些節點~~：owner 在 2026-12-14 選定綁檢查依賴的全部節點（D410）。

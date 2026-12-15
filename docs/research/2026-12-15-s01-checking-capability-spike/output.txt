@@ -1,51 +1,63 @@
 # counters.mjs
 node v22.23.5
 == (a) 具名事件（D243 現況）
-named | 快照 5 | define 3.8 ms | verify fail 1.7 ms work 158 | effects complete 6 案例 1.3 ms | global+compact complete 4 案例 0.4 ms
+named | 快照 5 | define 3.4 ms | verify fail 1.3 ms work 158 | effects complete 6 案例 1.3 ms | global+compact complete 4 案例 0.3 ms
    canFinish=pass(2) mustFinish=fail
    重試 5 次的路徑： walked
 == (b) 計數器 member，一個計數器，上限 N
-N=1 | 快照 9 | define 3.7 ms | verify pass 1.6 ms work 1065 | effects complete 5 案例 0.5 ms | global+compact complete 4 案例 0.4 ms
+N=1 | 快照 9 | define 3.0 ms | verify pass 1.4 ms work 1065 | effects complete 5 案例 0.4 ms | global+compact complete 4 案例 0.3 ms
    canFinish=pass(2) limitReachable=pass mustFinish=pass(5) noRetryAtLimit=pass
-N=3 | 快照 17 | define 1.6 ms | verify pass 2.0 ms work 2141 | effects complete 7 案例 0.5 ms | global+compact complete 8 案例 0.4 ms
+N=3 | 快照 17 | define 1.4 ms | verify pass 2.2 ms work 2141 | effects complete 7 案例 0.4 ms | global+compact complete 8 案例 0.4 ms
    canFinish=pass(2) limitReachable=pass mustFinish=pass(9) noRetryAtLimit=pass
-N=5 | 快照 25 | define 1.2 ms | verify pass 1.8 ms work 3217 | effects complete 9 案例 0.6 ms | global+compact complete 12 案例 1.0 ms
+N=5 | 快照 25 | define 1.1 ms | verify pass 1.9 ms work 3217 | effects complete 9 案例 0.5 ms | global+compact complete 12 案例 1.0 ms
    canFinish=pass(2) limitReachable=pass mustFinish=pass(13) noRetryAtLimit=pass
-N=10 | 快照 45 | define 1.8 ms | verify pass 3.1 ms work 5907 | effects complete 14 案例 1.2 ms | global+compact complete 22 案例 0.8 ms
+N=10 | 快照 45 | define 1.5 ms | verify pass 3.1 ms work 5907 | effects complete 14 案例 1.4 ms | global+compact complete 22 案例 0.8 ms
    canFinish=pass(2) limitReachable=pass mustFinish=pass(23) noRetryAtLimit=pass
-N=50 | 快照 205 | define 5.1 ms | verify pass 12.2 ms work 27427 | effects complete 54 案例 6.4 ms | global+compact complete 102 案例 4.3 ms
+N=50 | 快照 205 | define 5.3 ms | verify pass 13.0 ms work 27427 | effects complete 54 案例 8.5 ms | global+compact complete 102 案例 4.4 ms
    canFinish=pass(2) limitReachable=pass mustFinish=pass(103) noRetryAtLimit=pass
-N=100 | 快照 405 | define 7.7 ms | verify pass 17.3 ms work 54327 | effects complete 104 案例 11.4 ms | global+compact complete 202 案例 6.0 ms
+N=100 | 快照 405 | define 7.9 ms | verify pass 21.9 ms work 54327 | effects complete 104 案例 13.3 ms | global+compact complete 202 案例 7.3 ms
    canFinish=pass(2) limitReachable=pass mustFinish=pass(203) noRetryAtLimit=pass
-N=500 | 快照 2005 | define 34.6 ms | verify pass 77.2 ms work 269527 | effects complete 504 案例 190.9 ms | global+compact complete 1002 案例 62.3 ms
+N=500 | 快照 2005 | define 54.1 ms | verify pass 92.3 ms work 269527 | effects complete 504 案例 214.1 ms | global+compact complete 1002 案例 66.5 ms
    canFinish=pass(2) limitReachable=pass mustFinish=pass(1003) noRetryAtLimit=pass
-N=1000 | 快照 4005 | define 54.9 ms | verify pass 137.8 ms work 538527 | effects complete 1004 案例 692.0 ms | global+compact complete 2002 案例 227.0 ms
+N=1000 | 快照 4005 | define 69.4 ms | verify pass 149.6 ms work 538527 | effects complete 1004 案例 752.8 ms | global+compact complete 2002 案例 266.3 ms
    canFinish=pass(2) limitReachable=pass mustFinish=pass(2003) noRetryAtLimit=pass
    N=3，第 4 次重試： blocked {"status":"blocked","step":8,"event":"retry","snapshot":{"job":"waiting","n0":"c3"},"enabled":["giveUp"]}
 == (b) k 個獨立的計數器，上限都是 3
-k=1 | 快照 17 | define 0.6 ms | verify pass 0.6 ms work 2141 | effects complete 7 案例 0.2 ms | global+compact complete 8 案例 0.2 ms
+k=1 | 快照 17 | define 0.5 ms | verify pass 4.7 ms work 2141 | effects complete 7 案例 0.4 ms | global+compact complete 8 案例 0.2 ms
    canFinish=pass(2) limitReachable=pass mustFinish=pass(9) noRetryAtLimit=pass
-k=2 | 快照 68 | define 5.5 ms | verify pass 3.7 ms work 11568 | effects complete 10 案例 1.4 ms | global+compact complete 56 案例 1.2 ms
+k=2 | 快照 68 | define 2.1 ms | verify pass 4.4 ms work 11568 | effects complete 10 案例 1.3 ms | global+compact complete 56 案例 1.3 ms
    canFinish=pass(2) limitReachable=pass mustFinish=pass(12) noRetryAtLimit=pass
-k=3 | 快照 272 | define 9.6 ms | verify pass 19.9 ms work 59840 | effects complete 13 案例 6.2 ms | global+compact complete 329 案例 7.3 ms
+k=3 | 快照 272 | define 12.0 ms | verify pass 20.7 ms work 59840 | effects complete 13 案例 6.4 ms | global+compact complete 329 案例 7.4 ms
    canFinish=pass(2) limitReachable=pass mustFinish=pass(15) noRetryAtLimit=pass
-k=4 | 快照 1088 | define 26.7 ms | verify pass 76.9 ms work 298923 | effects complete 16 案例 28.2 ms | global+compact complete 1745 案例 30.7 ms
+k=4 | 快照 1088 | define 31.2 ms | verify pass 86.7 ms work 298923 | effects complete 16 案例 27.3 ms | global+compact complete 1745 案例 30.5 ms
    canFinish=pass(2) limitReachable=pass mustFinish=pass(18) noRetryAtLimit=pass
-k=6 | 快照 17408 | define 593.5 ms | verify incomplete 1642.7 ms work 6584765 | effects complete 22 案例 699.2 ms | global+compact complete 41729 案例 851.1 ms
+k=6 | 快照 17408 | define 628.7 ms | verify incomplete 1704.4 ms work 6584765 | effects complete 22 案例 868.3 ms | global+compact complete 41729 案例 1091.5 ms
    canFinish=pass(2) limitReachable=pass mustFinish=pass(24) noRetryAtLimit=incomplete
 k=8 | define 沒有完成：Engine work budget exhausted.（已列舉 46553 個快照）
 == (b) k 個獨立的計數器，上限都是 10
 k=1 | 快照 45 | define 0.9 ms | verify pass 1.4 ms work 5907 | effects complete 14 案例 0.6 ms | global+compact complete 22 案例 0.5 ms
    canFinish=pass(2) limitReachable=pass mustFinish=pass(23) noRetryAtLimit=pass
-k=2 | 快照 495 | define 7.9 ms | verify pass 23.1 ms work 91163 | effects complete 24 案例 6.8 ms | global+compact complete 462 案例 8.4 ms
+k=2 | 快照 495 | define 8.4 ms | verify pass 25.7 ms work 91163 | effects complete 24 案例 7.0 ms | global+compact complete 462 案例 8.1 ms
    canFinish=pass(2) limitReachable=pass mustFinish=pass(33) noRetryAtLimit=pass
-k=3 | 快照 5445 | define 110.5 ms | verify pass 340.7 ms work 1313272 | effects complete 34 案例 112.9 ms | global+compact complete 7602 案例 144.5 ms
+k=3 | 快照 5445 | define 114.0 ms | verify pass 357.1 ms work 1313272 | effects complete 34 案例 123.4 ms | global+compact complete 7602 案例 151.0 ms
    canFinish=pass(2) limitReachable=pass mustFinish=pass(43) noRetryAtLimit=pass
 k=4 | define 沒有完成：Validation snapshots budget exhausted.（已列舉 50000 個快照）
 k=5 | define 沒有完成：Validation snapshots budget exhausted.（已列舉 50000 個快照）
+== (c) 對照：k 個獨立的計數器（上限 3），沒有 final 閘門
+k=4 | 邏輯上的快照 1088 | 實際建立的快照 58 | define 3.0 ms | verify pass 1.8 ms | limitReachable=pass noRetryAtLimit=pass
+k=6 | 邏輯上的快照 17408 | 實際建立的快照 74 | define 1.6 ms | verify pass 1.0 ms | limitReachable=pass noRetryAtLimit=pass
+k=8 | 邏輯上的快照 278528 | 實際建立的快照 90 | define 2.0 ms | verify pass 2.8 ms | limitReachable=pass noRetryAtLimit=pass
+k=10 | 邏輯上的快照 4456448 | 實際建立的快照 106 | define 5.4 ms | verify pass 2.0 ms | limitReachable=pass noRetryAtLimit=pass
+== (d) 會歸零的計數器（成功後歸零，可以再開始新的一輪）
+N=3 | 快照 13 | define 1.0 ms | verify fail 1.4 ms work 2721 | effects complete 10 案例 0.6 ms | global+compact complete 8 案例 0.3 ms
+   canFinish=pass(3) limitReachable=pass mustFinish=fail noRetryAtLimit=pass roundEnds=pass(7)
+N=10 | 快照 34 | define 1.4 ms | verify fail 3.4 ms work 7516 | effects complete 24 案例 1.4 ms | global+compact complete 22 案例 1.0 ms
+   canFinish=pass(3) limitReachable=pass mustFinish=fail noRetryAtLimit=pass roundEnds=pass(21)
+N=100 | 快照 304 | define 10.7 ms | verify fail 24.7 ms work 69166 | effects complete 204 案例 19.0 ms | global+compact complete 202 案例 6.7 ms
+   canFinish=pass(3) limitReachable=pass mustFinish=fail noRetryAtLimit=pass roundEnds=pass(201)
 
 # product.mjs
-N=3 上限狀態不是 final | 檢查 complete 20.3 ms | assertion pass,pass | 衍生 effects complete 7 條、global+compact complete 8 條
+N=3 上限狀態不是 final | 檢查 complete 22.8 ms | assertion pass,pass | 衍生 effects complete 7 條、global+compact complete 8 條
    lifecycle.define_warning(unfinished) ×1: Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {"retries":"c3"}
    lifecycle.user_cannot_finish(information) ×1: Using only events a user can raise unconditionally (initiator user, not a condition event), 1 reachable state(s) that are not transient steps cannot reach a fin
      1 步 given[2] then[1]
@@ -55,24 +67,24 @@ N=3 上限狀態不是 final | 檢查 complete 20.3 ms | assertion pass,pass | �
      3 步 given[2] then[2]
      5 步 given[2] then[2]
      7 步 given[2] then[2]
-N=3 上限狀態標成 final | 檢查 complete 5.3 ms | assertion pass,pass | 衍生 effects complete 7 條、global+compact complete 8 條
+N=3 上限狀態標成 final | 檢查 complete 6.6 ms | assertion pass,pass | 衍生 effects complete 7 條、global+compact complete 8 條
    lifecycle.user_cannot_finish(information) ×1: Using only events a user can raise unconditionally (initiator user, not a condition event), 1 reachable state(s) that are not transient steps cannot reach a fin
-N=10 上限狀態不是 final | 檢查 complete 8.0 ms | assertion pass,pass | 衍生 effects complete 14 條、global+compact complete 22 條
+N=10 上限狀態不是 final | 檢查 complete 8.2 ms | assertion pass,pass | 衍生 effects complete 14 條、global+compact complete 22 條
    lifecycle.define_warning(unfinished) ×1: Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {"retries":"c10"}
    lifecycle.user_cannot_finish(information) ×1: Using only events a user can raise unconditionally (initiator user, not a condition event), 1 reachable state(s) that are not transient steps cannot reach a fin
-N=100 上限狀態不是 final | 檢查 complete 36.5 ms | assertion pass,pass | 衍生 effects complete 104 條、global+compact complete 202 條
+N=100 上限狀態不是 final | 檢查 complete 49.4 ms | assertion pass,pass | 衍生 effects complete 104 條、global+compact complete 202 條
    lifecycle.define_warning(unfinished) ×1: Lifecycle DEAD_END_STATE: Reachable non-final snapshot has no enabled event. at {"retries":"c100"}
    lifecycle.user_cannot_finish(information) ×1: Using only events a user can raise unconditionally (initiator user, not a condition event), 1 reachable state(s) that are not transient steps cannot reach a fin
-N=1000 上限狀態標成 final | 檢查 complete 257.2 ms | assertion pass,pass | 衍生 effects truncated 556 條、global+compact truncated 500 條
+N=1000 上限狀態標成 final | 檢查 complete 253.9 ms | assertion pass,pass | 衍生 effects truncated 556 條、global+compact truncated 500 條
    lifecycle.user_cannot_finish(information) ×1: Using only events a user can raise unconditionally (initiator user, not a condition event), 1 reachable state(s) that are not transient steps cannot reach a fin
 == k 個獨立的計數器（上限 3），產品現有的上限
-k=1 | 快照 17 | 檢查 complete 3 ms，「檢查沒有完成」0 筆 | 衍生 effects complete 7 條、global+compact complete 8 條
-k=2 | 快照 68 | 檢查 complete 6 ms，「檢查沒有完成」0 筆 | 衍生 effects complete 10 條、global+compact complete 56 條
-k=3 | 快照 272 | 檢查 complete 21 ms，「檢查沒有完成」0 筆 | 衍生 effects complete 13 條、global+compact complete 329 條
-k=4 | 快照 1088 | 檢查 complete 103 ms，「檢查沒有完成」0 筆 | 衍生 effects complete 16 條、global+compact truncated（cases） 769 條
-k=5 | 快照 4352 | 檢查 complete 436 ms，「檢查沒有完成」0 筆 | 衍生 effects complete 19 條、global+compact truncated（cases） 817 條
-k=6 | 快照 17408 | 檢查 incomplete 264 ms，「檢查沒有完成」1 筆 | 衍生 effects unavailable 0 條、global+compact unavailable（budget） 0 條
-k=7 | 快照 69632 | 檢查 incomplete 269 ms，「檢查沒有完成」1 筆 | 衍生 effects unavailable 0 條、global+compact unavailable（budget） 0 條
+k=1 | 邏輯上的快照（算式 17×4^(k−1)） 17 | 檢查 complete 9 ms，「檢查沒有完成」0 筆 | 衍生 effects complete 7 條、global+compact complete 8 條
+k=2 | 邏輯上的快照（算式 17×4^(k−1)） 68 | 檢查 complete 9 ms，「檢查沒有完成」0 筆 | 衍生 effects complete 10 條、global+compact complete 56 條
+k=3 | 邏輯上的快照（算式 17×4^(k−1)） 272 | 檢查 complete 24 ms，「檢查沒有完成」0 筆 | 衍生 effects complete 13 條、global+compact complete 329 條
+k=4 | 邏輯上的快照（算式 17×4^(k−1)） 1088 | 檢查 complete 93 ms，「檢查沒有完成」0 筆 | 衍生 effects complete 16 條、global+compact truncated（cases） 769 條
+k=5 | 邏輯上的快照（算式 17×4^(k−1)） 4352 | 檢查 complete 452 ms，「檢查沒有完成」0 筆 | 衍生 effects complete 19 條、global+compact truncated（cases） 817 條
+k=6 | 邏輯上的快照（算式 17×4^(k−1)） 17408 | 檢查 incomplete 271 ms，「檢查沒有完成」1 筆 | 衍生 effects unavailable 0 條、global+compact unavailable（budget） 0 條
+k=7 | 邏輯上的快照（算式 17×4^(k−1)） 69632 | 檢查 incomplete 301 ms，「檢查沒有完成」1 筆 | 衍生 effects unavailable 0 條、global+compact unavailable（budget） 0 條
 
 # quantifiers.mjs
 node v22.23.5
@@ -80,21 +92,32 @@ node v22.23.5
   {"refunded0":{"status":"value","value":{"type":"money","currency":"TWD","value":"1100"}},"refunded1":{"status":"value","value":{"type":"money","currency":"TWD","value":"100"}},"danglingRefunds":{"status":"value","value":{"type":"integer","value":"1"}},"predicates":{"refundWithinPaid0":{"status":"value","value":false},"refundWithinPaid1":{"status":"value","value":true},"refundWithinPaid2":{"status":"value","value":true},"everyOrderRefundWithinPaid":{"status":"value","value":false},"orderIdsDistinct":{"status":"value","value":true},"everyRefundHasOrder":{"status":"value","value":false},"totalRefundWithinTotalPaid":{"status":"value","value":true},"wellFormed":{"status":"value","value":false}}}
 == 證明 A（成立）：每張訂單退款不超過已付、id 不重複、每筆退款指得到訂單 ⇒ 退款合計不超過已付合計
 == 證明 B（不成立）：只假設每張訂單退款不超過已付 ⇒ 退款合計不超過已付合計（反例：指不到訂單的退款）
-K=1 M=1 | 節點 51 | define 2 ms | A 預設上限：證明（linear） 15 ms | B 預設上限：反例（linear） 3 ms
-K=1 M=2 | 節點 51 | define 1 ms | A 預設上限：證明（linear） 20 ms | B 預設上限：反例（linear） 1 ms
-K=2 M=2 | 節點 91 | define 1 ms | A 預設上限：沒有完成（budget） 61 ms | B 預設上限：反例（linear） 3 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 57 組、前提不成立 143 組）83 ms | A 放大上限：證明（linear） 388 ms
-K=2 M=3 | 節點 91 | define 1 ms | A 預設上限：沒有完成（budget） 35 ms | B 預設上限：反例（linear） 4 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 39 組、前提不成立 161 組）84 ms | A 放大上限：證明（linear） 3419 ms
-K=3 M=3 | 節點 145 | define 1 ms | A 預設上限：沒有完成（budget） 64 ms | B 預設上限：反例（linear） 5 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 37 組、前提不成立 163 組）83 ms | A 放大上限：沒有完成（budget） 48006 ms
-K=2 M=4 | 節點 91 | define 1 ms | A 預設上限：沒有完成（budget） 38 ms | B 預設上限：反例（linear） 3 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 35 組、前提不成立 165 組）56 ms | A 放大上限：證明（linear） 27127 ms
-K=3 M=4 | 節點 145 | define 1 ms | A 預設上限：沒有完成（budget） 58 ms | B 預設上限：反例（linear） 5 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 41 組、前提不成立 159 組）88 ms
-K=4 M=4 | 節點 210 | define 2 ms | A 預設上限：沒有完成（budget） 88 ms | B 預設上限：反例（linear） 8 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 17 組、前提不成立 183 組）106 ms
-K=4 M=6 | 節點 210 | define 2 ms | A 預設上限：沒有完成（budget） 101 ms | B 預設上限：反例（linear） 13 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 18 組、前提不成立 182 組）123 ms
-K=6 M=6 | 節點 376 | define 2 ms | A 預設上限：沒有完成（budget） 166 ms | B 預設上限：反例（linear） 41 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 18 組、前提不成立 182 組）179 ms
-K=8 M=8 | 節點 590 | define 3 ms | A 預設上限：沒有完成（budget） 211 ms | B 預設上限：反例（linear） 188 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 16 組、前提不成立 184 組）265 ms
+K=1 M=1 | 節點 51 | define 1 ms | A 預設上限：證明（linear） 13 ms | B 預設上限：反例（linear） 2 ms
+K=1 M=2 | 節點 51 | define 1 ms | A 預設上限：證明（linear） 14 ms | B 預設上限：反例（linear） 1 ms
+K=2 M=2 | 節點 91 | define 1 ms | A 預設上限：沒有完成（budget） 63 ms | B 預設上限：反例（linear） 3 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 57 組、前提不成立 143 組）96 ms | A 放大上限：證明（linear） 430 ms
+K=2 M=3 | 節點 91 | define 1 ms | A 預設上限：沒有完成（budget） 35 ms | B 預設上限：反例（linear） 4 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 39 組、前提不成立 161 組）92 ms | A 放大上限：證明（linear） 3330 ms
+K=3 M=3 | 節點 145 | define 1 ms | A 預設上限：沒有完成（budget） 60 ms | B 預設上限：反例（linear） 4 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 37 組、前提不成立 163 組）79 ms | A 放大上限：沒有完成（budget） 58243 ms
+K=2 M=4 | 節點 91 | define 1 ms | A 預設上限：沒有完成（budget） 53 ms | B 預設上限：反例（linear） 3 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 35 組、前提不成立 165 組）79 ms | A 放大上限：證明（linear） 33434 ms
+K=3 M=4 | 節點 145 | define 1 ms | A 預設上限：沒有完成（budget） 87 ms | B 預設上限：反例（linear） 6 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 41 組、前提不成立 159 組）107 ms
+K=4 M=4 | 節點 210 | define 2 ms | A 預設上限：沒有完成（budget） 102 ms | B 預設上限：反例（linear） 10 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 17 組、前提不成立 183 組）131 ms
+K=4 M=6 | 節點 210 | define 2 ms | A 預設上限：沒有完成（budget） 136 ms | B 預設上限：反例（linear） 15 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 18 組、前提不成立 182 組）161 ms
+K=6 M=6 | 節點 376 | define 3 ms | A 預設上限：沒有完成（budget） 190 ms | B 預設上限：反例（linear） 66 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 18 組、前提不成立 182 組）246 ms
+K=8 M=8 | 節點 590 | define 6 ms | A 預設上限：沒有完成（budget） 343 ms | B 預設上限：反例（linear） 225 ms | A 證明加抽樣：證不出（budget），抽樣沒有反例（檢查到 16 組、前提不成立 184 組）355 ms
 == 核可：有兩個不同的人核可 security ⇒ security 的核可至少 2 筆（成立）；反過來（不成立：同一個人核可兩次）
 M=2 | 節點 42 | 成立的：證明（linear） 1 ms | 不成立的：反例（linear） 0 ms
 M=3 | 節點 86 | 成立的：證明（linear） 1 ms | 不成立的：反例（linear） 1 ms
-M=4 | 節點 145 | 成立的：證明（linear） 3 ms | 不成立的：沒有完成（budget） 4 ms | 不成立的，證明加抽樣：反例（sample） 11 ms
-M=5 | 節點 220 | 成立的：沒有完成（budget） 4 ms | 不成立的：沒有完成（budget） 6 ms | 成立的，放大上限：證明（linear） 7 ms | 不成立的，證明加抽樣：反例（sample） 25 ms
-M=6 | 節點 311 | 成立的：沒有完成（budget） 5 ms | 不成立的：沒有完成（budget） 6 ms | 成立的，放大上限：證明（linear） 16 ms | 不成立的，證明加抽樣：證不出（budget），抽樣沒有反例 25 ms
-M=8 | 節點 541 | 成立的：沒有完成（budget） 7 ms | 不成立的：沒有完成（budget） 8 ms | 成立的，放大上限：證明（linear） 113 ms | 不成立的，證明加抽樣：反例（sample） 37 ms
+M=4 | 節點 145 | 成立的：證明（linear） 2 ms | 不成立的：沒有完成（budget） 5 ms | 不成立的，證明加抽樣：反例（sample） 10 ms
+M=5 | 節點 220 | 成立的：沒有完成（budget） 4 ms | 不成立的：沒有完成（budget） 6 ms | 成立的，放大上限：證明（linear） 7 ms | 不成立的，證明加抽樣：反例（sample） 24 ms
+M=6 | 節點 311 | 成立的：沒有完成（budget） 5 ms | 不成立的：沒有完成（budget） 6 ms | 成立的，放大上限：證明（linear） 26 ms | 不成立的，證明加抽樣：證不出（budget），抽樣沒有反例 43 ms
+M=8 | 節點 541 | 成立的：沒有完成（budget） 10 ms | 不成立的：沒有完成（budget） 11 ms | 成立的，放大上限：證明（linear） 117 ms | 不成立的，證明加抽樣：反例（sample） 47 ms
+== 對照 1：K=1（單一 aggregate，D313 現在就支援的片段），主張 A
+K=1 M=2 | A 預設上限：證明（linear） 10 ms
+K=1 M=3 | A 預設上限：證明（linear） 31 ms
+K=1 M=4 | A 預設上限：沒有完成（budget） 91 ms | A 放大上限：證明（linear） 87 ms
+K=1 M=6 | A 預設上限：沒有完成（budget） 79 ms | A 放大上限：證明（linear） 1606 ms
+K=1 M=8 | A 預設上限：沒有完成（budget） 103 ms | A 放大上限：證明（linear） 31752 ms
+== 對照 2：每張訂單退款不超過已付 ⇒ 第 0 張訂單退款不超過已付（成立，不用把退款分攤到各張訂單）
+K=2 M=2 | 預設上限：證明（linear） 3 ms
+K=3 M=3 | 預設上限：證明（linear） 2 ms
+K=4 M=4 | 預設上限：證明（linear） 5 ms
+K=8 M=8 | 預設上限：沒有完成（budget） 201 ms

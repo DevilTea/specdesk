@@ -81,5 +81,5 @@ for (const k of [1, 2, 3, 4, 5, 6, 7]) {
 	const effects = deriveLifecyclePaths(config, { coverage: 'effects' })
 	const global = deriveLifecyclePaths(config, { coverage: 'global', compact: true })
 	const incomplete = check.findings.filter(f => f.code === 'lifecycle.check_incomplete').length
-	console.log(`k=${k} | 快照 ${17 * 4 ** (k - 1)} | 檢查 ${check.status} ${(t1 - t0).toFixed(0)} ms，「檢查沒有完成」${incomplete} 筆 | 衍生 effects ${effects.status} ${effects.paths.length} 條、global+compact ${global.status}${global.reason ? `（${global.reason}）` : ''} ${global.paths.length} 條`)
+	console.log(`k=${k} | 邏輯上的快照（算式 17×4^(k−1)） ${17 * 4 ** (k - 1)} | 檢查 ${check.status} ${(t1 - t0).toFixed(0)} ms，「檢查沒有完成」${incomplete} 筆 | 衍生 effects ${effects.status} ${effects.paths.length} 條、global+compact ${global.status}${global.reason ? `（${global.reason}）` : ''} ${global.paths.length} 條`)
 }

@@ -115,3 +115,56 @@ console.log('== (b) k 個獨立的計數器，上限都是 3')
 for (const k of [1, 2, 3, 4, 6, 8]) summarize(counted(3, k), `k=${k}`)
 console.log('== (b) k 個獨立的計數器，上限都是 10')
 for (const k of [1, 2, 3, 4, 5]) summarize(counted(10, k), `k=${k}`)
+
+// (c) 對照：同樣 k 個獨立的計數器，但拿掉 finalMembers（和需要它的 canFinish、mustFinish）。
+// bedrock/lifecycle 對沒有 final 閘門的獨立乘積會做精確的相依分解，不用把乘積列舉出來。
+function countedUngated(limit, counters) {
+	const config = counted(limit, counters)
+	delete config.finalMembers
+	const { noRetryAtLimit, limitReachable } = config.assertions
+	config.assertions = { noRetryAtLimit, limitReachable }
+	return config
+}
+console.log('== (c) 對照：k 個獨立的計數器（上限 3），沒有 final 閘門')
+for (const k of [4, 6, 8, 10]) {
+	const [definition, tDefine] = ms(() => defineLifecycle(countedUngated(3, k)))
+	if (!definition.valid) {
+		console.log(`k=${k} | define 沒有完成`)
+		continue
+	}
+	const [report, tVerify] = ms(() => verifyLifecycleAssertions(definition))
+	console.log(`k=${k} | 邏輯上的快照 ${getReachableStateCount(definition)} | 實際建立的快照 ${definition.statistics?.materializedSnapshots ?? '?'} | define ${tDefine.toFixed(1)} ms | verify ${report.status} ${tVerify.toFixed(1)} ms | ${report.results.map(r => `${r.path.at(-1)}=${r.status}`).join(' ')}`)
+}
+
+// (d) 會歸零的計數器：成功後開始新的一輪（done 不是 final，可以再 start），成功時計數器歸零。
+function countedWithReset(limit) {
+	const retries = counter('retries', limit, 'inc')
+	for (const state of Object.values(retries.states)) (state.on ??= {}).reset = 'c0'
+	return {
+		kind: 'composition',
+		id: 'pushRounds',
+		defs: {
+			job: { kind: 'fsm', id: 'job', initial: 'idle', states: { idle: { on: { start: 'pushing' } }, pushing: { on: { succeed: 'idle', fail: 'waiting' } }, waiting: { on: { retry: 'pushing', giveUp: 'failed' } }, failed: { type: 'final' } } },
+			retries,
+		},
+		members: { job: 'job', n0: 'retries' },
+		events: {
+			start: [{ member: 'job', event: 'start' }],
+			succeed: [{ member: 'job', event: 'succeed' }, { member: 'n0', event: 'reset' }],
+			fail: [{ member: 'job', event: 'fail' }],
+			giveUp: [{ member: 'job', event: 'giveUp' }],
+			retry: [{ member: 'job', event: 'retry' }, { member: 'n0', event: 'inc' }],
+		},
+		finalMembers: ['job'],
+		assertions: {
+			canFinish: { kind: 'recoverability', assert: { kind: 'final' } },
+			mustFinish: { kind: 'response', assert: { kind: 'final' }, within: 2 * limit + 3 },
+			// 每一輪仍然有上限：從「等待處理」出發，2N+1 步內一定離開這一輪（回到 idle 或放棄）。
+			roundEnds: { kind: 'response', when: { kind: 'state', member: 'job', is: 'waiting' }, assert: { kind: 'any', of: [{ kind: 'state', member: 'job', is: 'idle' }, { kind: 'state', member: 'job', is: 'failed' }] }, within: 2 * limit + 1 },
+			noRetryAtLimit: { kind: 'invariant', when: { kind: 'state', member: 'n0', is: `c${limit}` }, assert: { kind: 'not', of: { kind: 'enabled', event: 'retry' } } },
+			limitReachable: { kind: 'reachability', assert: { kind: 'state', member: 'n0', is: `c${limit}` } },
+		},
+	}
+}
+console.log('== (d) 會歸零的計數器（成功後歸零，可以再開始新的一輪）')
+for (const n of [3, 10, 100]) summarize(countedWithReset(n), `N=${n}`)
