@@ -88,9 +88,14 @@ async function act(path: string, method: 'POST' | 'PATCH', payload: Record<strin
 }
 const optionalBody = () => trimmed.value ? { body: trimmed.value } : {}
 
+/**
+ * 狀態的改變（可以確認、退回、解決、駁回）：開啟中的變更集帶我看的版本；變更集關閉之後不帶（伺服器不要求，目標 branch 讀不到時
+ * 帶了反而會被拒絕）。回覆和附 Decision 的解決照樣帶。
+ */
+const transitionSeen = computed(() => 'changeSetId' in props.at ? seen.value : {})
 const reply = () => trimmed.value ? act('/messages', 'POST', { body: trimmed.value, ...seen.value }, t('changeSet.threads.reply.failed'), t('changeSet.threads.reply.done')) : undefined
-const markReady = () => act('/ready', 'POST', { ...optionalBody(), ...seen.value }, t('changeSet.threads.ready.failed'), t('changeSet.threads.ready.done'))
-const reopen = () => trimmed.value ? act('/reopen', 'POST', { body: trimmed.value, ...seen.value }, t('changeSet.threads.reopen.failed'), t('changeSet.threads.reopen.done')) : undefined
+const markReady = () => act('/ready', 'POST', { ...optionalBody(), ...transitionSeen.value }, t('changeSet.threads.ready.failed'), t('changeSet.threads.ready.done'))
+const reopen = () => trimmed.value ? act('/reopen', 'POST', { body: trimmed.value, ...transitionSeen.value }, t('changeSet.threads.reopen.failed'), t('changeSet.threads.reopen.done')) : undefined
 const setBlocking = () => act('', 'PATCH', { blocking: !props.thread.blocking, ...optionalBody() }, t('changeSet.threads.blocking.failed'), props.thread.blocking ? t('changeSet.threads.blocking.doneAdvisory') : t('changeSet.threads.blocking.doneBlocking'))
 
 const confirming = shallowRef<'resolve' | 'dismiss'>()
@@ -101,8 +106,8 @@ async function finalize(): Promise<void> {
 	if (!kind) return
 	await (kind === 'resolve'
 		// Decision 記下看到的版本和錨點的 digest（D265）：錨點不是變更集時 `at` 必填。
-		? await act('/resolve', 'POST', { ...optionalBody(), ...(decisionText.value ? { decision: decisionText.value, at: props.at } : seen.value) }, t('changeSet.threads.resolve.failed'), t('changeSet.threads.resolve.done'))
-		: await act('/dismiss', 'POST', { ...optionalBody(), ...seen.value }, t('changeSet.threads.dismiss.failed'), t('changeSet.threads.dismiss.done')))
+		? await act('/resolve', 'POST', { ...optionalBody(), ...(decisionText.value ? { decision: decisionText.value, at: props.at } : transitionSeen.value) }, t('changeSet.threads.resolve.failed'), t('changeSet.threads.resolve.done'))
+		: await act('/dismiss', 'POST', { ...optionalBody(), ...transitionSeen.value }, t('changeSet.threads.dismiss.failed'), t('changeSet.threads.dismiss.done')))
 	// 成功或失敗都關掉：留言串已經重新讀，狀態可能已經不同。
 	confirming.value = undefined
 }

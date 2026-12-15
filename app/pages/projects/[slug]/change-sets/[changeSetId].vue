@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
+import type { RouteLocationRaw } from 'vue-router'
 import { useI18n, useRoute } from '#imports'
 import type { ChangeSetDetail, ChangeSetView } from '../../../../../src/server/projects/change-sets'
 import type { ApprovalEvaluation } from '../../../../../src/platform/change-sets/approvals'
 import type { RoleView } from '../../../../../src/platform/projects/service'
-import type { ReviewAt, ReviewThreadView } from '../../../../../src/server/projects/reviews'
+import type { ImpactConfirmations, ReviewAt, ReviewThreadView } from '../../../../../src/server/projects/reviews'
 import WbLoadError from '../../../../components/workbench/WbLoadError.vue'
 import WbConfirmDialog from '../../../../components/workbench/WbConfirmDialog.vue'
 import ChangeSetStateBadges from '../../../../components/change-sets/ChangeSetStateBadges.vue'
 import MergeChecklist from '../../../../components/change-sets/MergeChecklist.vue'
 import ApprovalPanel from '../../../../components/change-sets/ApprovalPanel.vue'
+import ImpactPanel from '../../../../components/change-sets/ImpactPanel.vue'
 import ConflictPanel from '../../../../components/change-sets/ConflictPanel.vue'
 import ChangeSetContent from '../../../../components/change-sets/ChangeSetContent.vue'
 import AssetPanel from '../../../../components/change-sets/AssetPanel.vue'
@@ -20,6 +22,7 @@ import { useAction } from '../../../../composables/useAction'
 import { useAccess } from '../../../../composables/useAccess'
 import { useWorkbenchFeedback } from '../../../../composables/useWorkbenchFeedback'
 import { useWorkbenchFormat } from '../../../../composables/useWorkbenchFormat'
+import { impactMergeState } from '../../../../utils/impact-view'
 import { blockedBeforeMerge, mergeChecklist } from '../../../../utils/merge-checklist'
 import { blockingThreadCount, type ThreadViewer } from '../../../../utils/review-threads'
 import { describeFetchError } from '../../../../utils/fetch-error'
@@ -41,6 +44,8 @@ import { copyText } from '../../../../utils/copy-text'
  * - 合併變更集（23 §5.1）另外列出來源、外部 commit 和要核准的資源（`reviewPaths`，對不到分類的標出來）。
  * - Review 留言串（P1-27；27 §2–§4）：屬於這個變更集的留言串（`ReviewThreadsPanel.vue`），變更集關閉之後照樣可以讀、回覆和定案。
  *   還開著的阻擋性留言串擋 merge（22 §3、D126）：合併前的清單照頁面讀到的顯示，留言串一有改變就重新讀。
+ * - Impact 和影響確認（P1-27；21 §5、27 §3.1）：開啟中的變更集顯示改了什麼、影響到誰、每個分類的影響確認串和兩組清單
+ *   （`ImpactPanel.vue`）。合併前清單的影響確認兩項照頁面讀到的顯示；讀不到時退回「merge 時檢查」。
  * - Asset（D251）：開著的變更集列出 Asset；有任何一個內容分類撰寫權限的人（D154）可以上傳、替換、改名、軟刪除和復原
  *   （`AssetPanel.vue`），和其他寫入一樣在結果不明時暫停。
  *
@@ -68,12 +73,25 @@ const blockers = useResource(async () => {
 /** 還沒讀到（或讀到的是另一個變更集的）時是 undefined：清單顯示載入中，不猜。 */
 const blockingThreads = computed(() => blockers.data.value?.changeSetId === changeSetId.value ? blockers.data.value.count : undefined)
 const cs = computed(() => detail.data.value)
+/**
+ * 影響確認（27 §3.1、22 §3）：`ImpactPanel.vue` 顯示，合併前的清單也用。只有開啟中的變更集讀得到。讀到的是另一個變更集的、
+ * 或還沒讀到時是 undefined；讀不到（例如沒有 `content.read`）時清單的那兩項退回「merge 時檢查」。
+ */
+const impactConfirmations = useResource(async () => {
+	const id = changeSetId.value
+	return { changeSetId: id, data: await $fetch<ImpactConfirmations>(path('/impact-confirmations'), { cache: 'no-store' }) }
+}, t('changeSet.impact.confirmationsLoadError'))
+const impactData = computed(() => impactConfirmations.data.value?.changeSetId === changeSetId.value ? impactConfirmations.data.value.data : undefined)
+/** 讀到的影響確認是不是變更集現在這個版本的（寫入之後、重新讀到之前不是）：不是的話清單當成還沒讀到。 */
+const impactCurrent = computed(() => impactData.value !== undefined && impactData.value.changeSet.writeSequence === cs.value?.writeSequence)
+/** 合併前清單的影響確認兩項：undefined 還沒讀到，null 讀不到。 */
+const impactState = computed(() => impactCurrent.value ? impactMergeState(impactData.value!) : impactConfirmations.error.value && !impactConfirmations.loading.value ? null : undefined)
 const open = computed(() => cs.value?.state === 'open')
 const notFound = computed(() => detail.error.value?.statusCode === 404)
 
 async function refreshAll(): Promise<void> {
 	await detail.refresh()
-	if (open.value) await Promise.all([evaluation.refresh(), blockers.refresh()])
+	if (open.value) await Promise.all([evaluation.refresh(), blockers.refresh(), impactConfirmations.refresh()])
 }
 onMounted(() => { void refreshAll(); void roles.refresh() })
 watch(changeSetId, () => { serverResult.value = undefined; void refreshAll() })
@@ -129,6 +147,11 @@ const otherPaths = computed(() => {
 /** 留言串上我能做什麼（`utils/review-threads.ts`）和留言時看的版本（27 §4 第 2 點）：開啟中的變更集，關閉之後是目標分支。 */
 const threadViewer = computed<ThreadViewer>(() => ({ accountId: context.membership.value ? me.value : undefined, permissions: permissions.value, commentRefused: Boolean(context.refusal('content.comment')), finalizeRefused: Boolean(context.refusal('thread.finalize')) }))
 /** 照畫面上顯示的那個變更集（不是網址上的）：換頁時舊的內容還在畫面上的那一小段，動作不會帶到新的變更集。 */
+/** 影響確認串有改變：影響確認和擋 merge 的留言串都重新讀（影響確認串一律是阻擋性的，D148）。 */
+async function threadsChanged(): Promise<void> {
+	await Promise.all([impactConfirmations.refresh(), blockers.refresh()])
+}
+const specNodeLink = (id: string): RouteLocationRaw => ({ path: `/projects/${encodeURIComponent(context.slug.value)}/spec`, query: { changeSetId: changeSetId.value, node: id } })
 const threadAt = computed<ReviewAt>(() => !cs.value ? { changeSetId: changeSetId.value } : open.value ? { changeSetId: cs.value.id } : { branch: cs.value.targetBranch })
 
 /** 我寫過的分類（D23、D178：規則不允許核准自己的修改時，預設不勾只能核准這些分類的職責）。 */
@@ -139,7 +162,7 @@ const authoredCategories = computed(() => (cs.value?.authors ?? []).filter(autho
 const snapshot = computed(() => {
 	const value = cs.value
 	if (!value) return ''
-	return JSON.stringify([value.writeSequence, value.targetGeneration, value.targetBranch, value.baseCommit, value.headCommit, value.draft, value.mergeClaimCommit, value.conflicts.length, value.state, context.refusal('changeset.merge')?.code ?? null, evaluation.data.value?.satisfied ?? null, blockingThreads.value ?? null])
+	return JSON.stringify([value.writeSequence, value.targetGeneration, value.targetBranch, value.baseCommit, value.headCommit, value.draft, value.mergeClaimCommit, value.conflicts.length, value.state, context.refusal('changeset.merge')?.code ?? null, evaluation.data.value?.satisfied ?? null, blockingThreads.value ?? null, impactState.value === undefined ? null : impactState.value === null ? 'unreadable' : [impactState.value.confirmations, impactState.value.finalizers]])
 })
 const serverResult = shallowRef<Readonly<{ snapshot: string; restrictions: readonly string[] }>>()
 const serverRestrictions = computed(() => serverResult.value && serverResult.value.snapshot === snapshot.value ? serverResult.value.restrictions : undefined)
@@ -156,11 +179,12 @@ const checklist = computed(() => {
 		...(context.refusal('changeset.merge') ? { projectRefusal: context.refusal('changeset.merge')!.code } : {}),
 		...(evaluation.data.value ? { approvalsSatisfied: evaluation.data.value.satisfied } : {}),
 		...(blockingThreads.value !== undefined ? { blockingThreads: blockingThreads.value } : {}),
+		...(impactState.value !== undefined ? { impact: impactState.value } : {}),
 		...(serverRestrictions.value ? { serverRestrictions: serverRestrictions.value } : {}),
 	})
 })
 /** 結果不明時再 merge 一次只要 merge 權限和專案狀態（23 §5 第 5 點），不照清單停用。 */
-const canMerge = computed(() => open.value && canMergePermission.value && (pending.value ? !context.refusal('changeset.merge') : !blockedBeforeMerge(checklist.value)))
+const canMerge = computed(() => open.value && canMergePermission.value && (pending.value ? !context.refusal('changeset.merge') : !blockedBeforeMerge(checklist.value, Boolean(impactState.value))))
 
 // ---- 動作 ----
 const acting = useAction()
@@ -678,6 +702,23 @@ async function copyClaim(commit: string): Promise<void> {
         :at="threadAt"
         :viewer="threadViewer"
         @changed="blockers.refresh()"
+      />
+
+      <ImpactPanel
+        v-if="open"
+        :key="`impact-${cs.id}`"
+        :api="path()"
+        :threads-api="context.api('/review-threads')"
+        :semantic-api="context.api('/semantic')"
+        :change-set-id="cs.id"
+        :version="contentVersion"
+        :confirmations="impactData"
+        :confirmations-error="impactConfirmations.error.value"
+        :at="threadAt"
+        :viewer="threadViewer"
+        :node-link="specNodeLink"
+        @changed="threadsChanged()"
+        @retry="impactConfirmations.refresh()"
       />
 
       <!-- 提早提示（23 §4 第 3 點） -->

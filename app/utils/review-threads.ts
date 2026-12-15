@@ -33,7 +33,7 @@ export type ThreadActions = Readonly<{
 	setBlocking: boolean
 }>
 
-type ThreadLike = Pick<ReviewThreadView, 'anchor' | 'state' | 'openedBy'>
+type ThreadLike = Pick<ReviewThreadView, 'anchor' | 'state' | 'openedBy'> & Readonly<{ kind?: ReviewThreadView['kind'] }>
 
 /** 錨點的寫法（27 §3）。`ReviewThreadView.anchorKind` 是開的時候解析到的資源種類（`rule`、`topic`、`change-set`…），不是這個。 */
 export type ThreadAnchorKind = 'node' | 'topic' | 'change_set' | 'resource'
@@ -69,6 +69,8 @@ export function threadActions(thread: ThreadLike, viewer: ThreadViewer): ThreadA
 	const finalize = !viewer.finalizeRefused && mayFinalizeThread(thread, viewer.permissions)
 	// 發起人本人：人開的才算（透過 Agent token 開的不適用，D125）。
 	const opener = !thread.openedBy.agent && thread.openedBy.accountId === viewer.accountId
+	// 影響確認串（27 §3.1）：確認在影響確認的面板做（要這個分類的定案權限，發起人自己 resolve 不適用）；不能駁回、一律是阻擋性。
+	if (thread.kind === 'impact') return { ...NONE, reply: comment, markReady: comment && thread.state === 'open', reopen: comment && thread.state === 'ready' }
 	return {
 		reply: comment,
 		markReady: comment && thread.state === 'open',

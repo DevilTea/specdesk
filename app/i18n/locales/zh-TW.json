@@ -1691,6 +1691,104 @@
       "typeHelp": "瀏覽器認不出這個檔案的類型，請選擇內容的類型。",
       "typeDetected": "類型："
     },
+    "impact": {
+      "title": "Impact 和影響確認",
+      "description": "這個變更集改了什麼、影響到哪些沒改到的資源。受影響的資源要由擁有該分類定案權限的人在影響確認串裡確認，才能 merge。",
+      "loadError": "無法載入 Impact。",
+      "confirmationsLoadError": "無法載入影響確認。",
+      "empty": "這個變更集沒有影響到其他資源。",
+      "sources": {
+        "title": "這個變更集改到的資源（{n}） | 這個變更集改到的資源（{n}）",
+        "empty": "沒有會影響其他資源的修改。",
+        "more": "還有 {n} 個沒有列出。",
+        "status": {
+          "added": "新增",
+          "removed": "移除",
+          "deleted": "軟刪除",
+          "restored": "復原",
+          "modified": "修改",
+          "unchanged": "沒有改變",
+          "given": "指定"
+        }
+      },
+      "unknownRefs": "有 {n} 個引用找不到對象，Impact 可能不完整。 | 有 {n} 個引用找不到對象，Impact 可能不完整。",
+      "category": "分類",
+      "noCategory": "沒有分類的資源",
+      "noCategoryHelp": "這些資源對不到內容分類，沒有人能確認影響，merge 會被擋下。",
+      "noFinalizers": "這個分類沒有任何成員擁有定案權限，沒有人能確認影響。請專案管理者補上職責。",
+      "pending": "{n} 個還要確認 | {n} 個還要確認",
+      "nonePending": "都不用再確認",
+      "affected": "受影響的資源",
+      "status": {
+        "unlisted": "還沒列進影響確認串",
+        "pending": "等待確認",
+        "confirmed": "已確認",
+        "stale": "確認已失效"
+      },
+      "reason": {
+        "modified": "上游在確認之後又被修改",
+        "unreadable": "上游讀不到",
+        "unconfirmed": "列的那一串還沒確認",
+        "retargeted": "目標分支變了",
+        "author": "確認的人是上游的作者"
+      },
+      "changedHere": "這個變更集也改了，不用確認",
+      "deleted": "已軟刪除",
+      "cause": "上游：",
+      "threads": "影響確認串",
+      "lists": {
+        "adjusted": "已調整（{n}）",
+        "unaffected": "判定不受影響（{n}）",
+        "none": "沒有",
+        "current": "現在確認的話會這樣記下。",
+        "recorded": "確認時記下的清單。"
+      },
+      "superseded": "已被之後的修改取代",
+      "reopened": "之前確認過，之後有 {n} 個上游又被修改，所以重新開了這一串。 | 之前確認過，之後有 {n} 個上游又被修改，所以重新開了這一串。",
+      "open": {
+        "label": "開影響確認串",
+        "help": "說明這次修改對這個分類的影響。還沒被涵蓋的受影響資源會自動列進去，並通知擁有這個分類定案權限的人。",
+        "submit": "開影響確認串",
+        "done": "已開影響確認串。",
+        "failed": "無法開影響確認串。"
+      },
+      "confirm": {
+        "button": "確認影響",
+        "title": "確認這一串的影響？",
+        "description": "確認之後會記下兩組清單：這個變更集已調整的資源，和判定不受影響的資源。確認之後不能改；變更集之後再被修改時，要重新確認。",
+        "confirm": "確認",
+        "done": "已確認影響。",
+        "failed": "無法確認影響。",
+        "needsFinalize": "要有 {category} 的定案權限才能確認。"
+      },
+      "behaviorNote": "行為差異只是補充資訊，不會縮小受影響的範圍。",
+      "behavior": {
+        "same": "行為相同",
+        "different": "行為不同",
+        "incomplete": "沒有比完",
+        "not_comparable": "無法比較",
+        "unavailable": "其中一邊沒有或無效"
+      },
+      "tables": {
+        "title": "決策表的行為差異",
+        "differences": "{n} 個區域結果不同 | {n} 個區域結果不同",
+        "truncated": "還有 {n} 張決策表沒有比較。",
+        "outcome": {
+          "outside": "範圍之外",
+          "gap": "沒有結果",
+          "contradiction": "結果矛盾"
+        }
+      },
+      "lifecycles": {
+        "title": "Lifecycle 的行為差異",
+        "sameButChanged": "模型改了，但行為相同。",
+        "witness": "走這些事件之後狀態不同：",
+        "witnessInitial": "初始狀態就不同",
+        "anchors": "落在變化上的規則（{n}）： | 落在變化上的規則（{n}）：",
+        "paths": "{changed} 條測試路徑的結果不同，其中 {blocked} 條走不通。",
+        "truncated": "還有 {n} 份 Lifecycle 沒有比較。"
+      }
+    },
     "threads": {
       "title": "Review 留言串",
       "description": "屬於這個變更集的留言串。還開著的阻擋性留言串會擋 merge；「可以確認」的留言串要等人解決。",

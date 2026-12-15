@@ -27,6 +27,13 @@ describe('what a member may do with a review thread in the Workbench (27 §2, §
 		expect(threadActions(byAgent, viewer({ permissions: ['topic.finalize', 'changeset.merge'] }))).toMatchObject({ resolve: false, dismiss: false, recordDecision: false, setBlocking: false })
 	})
 
+	it('leaves confirming an impact confirmation thread to the impact panel: no resolve, dismiss, Decision or blocking toggle here (27 §3.1, D148, D151)', () => {
+		const impact = thread({ kind: 'impact', openedBy: { accountId: 'me', via: '', agent: false } })
+		expect(threadActions(impact, viewer({ permissions: ['semantic.finalize', 'changeset.merge'] }))).toEqual({ reply: true, markReady: true, reopen: false, resolve: false, dismiss: false, recordDecision: false, setBlocking: false })
+		expect(threadActions({ ...impact, state: 'ready' }, viewer())).toMatchObject({ reply: true, markReady: false, reopen: true, resolve: false })
+		expect(threadActions({ ...impact, state: 'resolved' }, viewer({ permissions: ['semantic.finalize'] }))).toMatchObject({ reply: false, reopen: false })
+	})
+
 	it('reads the finalize permission from the anchor where the page can (D167)', () => {
 		expect(mayFinalizeThread({ anchor: { node: 'n' } }, ['semantic.finalize'])).toBe(true)
 		expect(mayFinalizeThread({ anchor: { node: 'n' } }, ['ui.finalize'])).toBe(false)

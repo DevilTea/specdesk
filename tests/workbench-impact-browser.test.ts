@@ -1,0 +1,194 @@
+import { rm } from 'node:fs/promises'
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { FileNativePersistence } from '../src/persistence'
+import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
+import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
+import { createPasswordAccount, signIn, uniqueUsername, type TestAccount } from './support/accounts'
+import { write } from './support/expressions'
+import { createBareRepository, type BareRepository } from './support/g0'
+import { git, makeDirectoryOutsideGit } from './support/git'
+import { createCurrentWorkspace } from './support/workspace-layout'
+import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-server'
+
+const SEED: readonly SemanticOperation[] = [
+	{ op: 'create', kind: 'noun', alias: 'tmp:limit', data: { key: 'favoriteLimit', title: '收藏上限', definition: '一個人最多收藏幾個。' } },
+	{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '收藏', summary: '收藏商品。' } },
+	{ op: 'create', kind: 'rule', alias: 'tmp:r1', data: { parent: 'tmp:f', statement: '收藏的數量不能超過{{ref:tmp:limit}}。' } },
+	{ op: 'create', kind: 'rule', alias: 'tmp:r2', data: { parent: 'tmp:f', statement: '達到{{ref:tmp:limit}}時顯示提示。' } },
+]
+/**
+ * 變更集頁的 Impact 和影響確認（P1-27）。驗收依據：docs/plan/phase-1.md 結束條件 2 裡人的步驟在 Workbench 完成（看 Impact、開影響
+ * 確認串、確認影響）；21 §5（Impact）、27 §3.1（影響確認串、兩組清單，D148、D149、D151、D152）、22 §3（沒確認的影響擋 merge）。
+ *
+ * 打真正的伺服器（打包後的 Nitro）：規格內容先寫進一個 bare repository 再 clone 成專案；變更集裡的修改由 Agent token 經 MCP 寫入
+ * （沒有寫語意節點的 HTTP 路由）。等待都等畫面上的狀態，不用固定的延遲。
+ */
+
+let server: WorkbenchServer
+let browser: Browser
+let admin: TestAccount
+let remote: BareRepository
+let slug: string
+let engineHome: string
+let ids: Record<string, string>
+let secret: string
+const base = () => `/api/projects/${slug}`
+
+
+async function api(method: string, path: string, body?: unknown, bearer?: string): Promise<Response> {
+	const cookie = await signIn(server.origin, admin)
+	return fetch(`${server.origin}${path}`, { method, headers: { ...(bearer ? { authorization: `Bearer ${bearer}`, accept: 'application/json, text/event-stream' } : { cookie: `${cookie.name}=${cookie.value}`, origin: server.origin }), ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+}
+
+type ToolResult = { written?: boolean; node: { data: Record<string, unknown> }; resource: { revision: string } }
+async function mcp(name: string, args: unknown): Promise<ToolResult> {
+	const response = await api('POST', `/projects/${slug}/mcp`, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, secret)
+	const text = await response.text()
+	const data = text.split('\n').find(line => line.startsWith('data: '))?.slice(6) ?? text
+	return (JSON.parse(data) as { result: { structuredContent: ToolResult } }).result.structuredContent
+}
+
+beforeAll(async () => {
+	server = await startWorkbenchServer()
+	browser = await chromium.launch({ headless: true })
+	admin = { ...await createPasswordAccount({ home: server.home, admin: true }), nickname: 'admin' }
+	engineHome = await makeDirectoryOutsideGit('specdesk-impact-browser-')
+	remote = await createBareRepository({ prepare: async (workTree) => {
+		const engine = new FileNativePersistence({ worktreeRoot: workTree, dataDirectory: engineHome, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, collections: PRODUCT_RESOURCE_COLLECTIONS })
+		await createCurrentWorkspace(engine, { branches: { longLived: ['main'], changeSetTargets: ['main'], branchMerges: [], defaultTarget: 'main', archive: 'main' } })
+		git(workTree, 'add', '-A'); git(workTree, 'commit', '-q', '-m', 'workspace')
+		const result = await write(engine, SEED)
+		ids = Object.fromEntries(Object.entries(result.aliases).map(([alias, id]) => [alias.slice(4), id]))
+	} })
+	slug = `im-${uniqueUsername('s').slice(-6)}`
+	expect((await api('POST', '/api/projects', { name: 'Impact', slug })).status).toBe(201)
+	for (const [method, path, body] of [['PUT', 'repository', { remoteUrl: remote.path }], ['PUT', 'repository/credential', { kind: 'none' }], ['POST', 'repository/verify'], ['POST', 'repository/clone']] as const) {
+		const response = await api(method, `/api/projects/${slug}/${path}`, body)
+		expect(response.status, `${method} ${path}: ${await response.clone().text()}`).toBe(200)
+	}
+	const roles = await (await api('GET', `/api/projects/${slug}/roles`)).json() as { roles: { id: string; template: string | null; permissions: string[] }[] }
+	// PM 有語意規格的撰寫和定案權限（開影響確認串、確認影響）；project-settings 有 merge 權限（合併前的清單可以按）。
+	const roleIds = roles.roles.filter(role => ['project-admin', 'project-settings', 'pm'].includes(role.template ?? '')).map(role => role.id)
+	expect((await api('PATCH', `/api/projects/${slug}/members/${admin.id}`, { roleIds })).status).toBe(200)
+	const token = await api('POST', `${base()}/tokens`, { name: 'Agent', type: 'agent', expiresInDays: 30, permissions: ['semantic.write'] })
+	expect(token.status, await token.clone().text()).toBe(201)
+	secret = (await token.json() as { secret: string }).secret
+}, 120_000)
+afterAll(async () => {
+	await browser?.close()
+	await server?.close()
+	await remote?.dispose()
+	if (engineHome) await rm(engineHome, { recursive: true, force: true })
+})
+
+
+async function signedIn(): Promise<{ context: BrowserContext; page: Page }> {
+	const cookie = await signIn(server.origin, admin)
+	const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' })
+	await context.addInitScript(() => {
+		localStorage.setItem('nuxt-color-mode', 'light')
+		localStorage.setItem('specdesk.workbench.locale', 'en-US')
+	})
+	await context.addCookies([{ ...cookie, url: server.origin, httpOnly: true, sameSite: 'Lax' }])
+	return { context, page: await context.newPage() }
+}
+
+/** Agent 在變更集裡改「收藏上限」的定義：引用它的兩條 Rule 受影響。 */
+async function redefine(changeSetId: string, definition: string): Promise<void> {
+	const read = await mcp('get_semantic_node', { changeSetId, id: ids.limit })
+	const written = await mcp('write_semantic_nodes', { changeSetId, operations: [{ op: 'update', id: ids.limit, data: { ...read.node.data, definition } }], expectedRevisions: { [ids.limit!]: read.resource.revision } })
+	expect(written.written, JSON.stringify(written)).toBe(true)
+}
+
+type Confirmations = { changeSet: { writeSequence: number }; resources: { id: string; status: string }[]; threads: { id: string; state: string; superseded: unknown[]; outcome?: { adjusted: string[]; unaffected: string[] } }[] }
+const confirmationsOf = async (id: string) => await (await api('GET', `${base()}/change-sets/${id}/impact-confirmations`)).json() as Confirmations
+const waitChecklist = (page: Page, key: string, status: string) => page.locator(`[data-checklist-item="${key}"][data-checklist-status="${status}"]`).waitFor({ timeout: 15_000 })
+const go = (page: Page, id: string) => page.goto(`${server.origin}/projects/${slug}/change-sets/${id}`, { waitUntil: 'networkidle' })
+
+describe('Impact and impact confirmation on the change set page (P1-27; phase 1 exit condition 2)', () => {
+	it('shows what is affected, opens an impact thread, confirms it, and asks again after a later write', async () => {
+		const opened = await api('POST', `${base()}/change-sets`, { title: 'Raise the favourite limit' })
+		expect(opened.status, await opened.clone().text()).toBe(201)
+		const id = (await opened.json() as { changeSet: { id: string } }).changeSet.id
+		await redefine(id, '一個人最多收藏 200 個。')
+
+		const { context, page } = await signedIn()
+		try {
+			await go(page, id)
+			const panel = page.locator('[data-impact-panel]')
+			await panel.waitFor({ timeout: 15_000 })
+
+			// 1. 改了什麼、影響到誰：出發點是名詞，引用它的兩條 Rule 受影響、還沒列進影響確認串。名稱來自變更集的大綱，連到語意規格分頁。
+			const source = panel.locator(`[data-impact-source="${ids.limit}"]`)
+			await source.getByRole('link', { name: '收藏上限' }).waitFor({ timeout: 15_000 })
+			expect(await source.getByRole('link').getAttribute('href')).toBe(`/projects/${slug}/spec?changeSetId=${id}&node=${ids.limit}`)
+			const group = panel.locator('[data-impact-category="semantic"]')
+			await group.waitFor({ timeout: 15_000 })
+			for (const rule of [ids.r1, ids.r2]) {
+				const row = group.locator(`[data-impact-resource="${rule}"]`)
+				expect(await row.getAttribute('data-impact-status')).toBe('unlisted')
+				expect(await row.getAttribute('data-impact-needs')).toBe('true')
+				expect(await row.locator(`[data-impact-cause="${ids.limit}"]`).innerText()).toContain('收藏上限')
+			}
+			expect(await group.locator('[data-impact-resource]').count()).toBe(2)
+			expect((await group.locator('[data-impact-pending]').innerText()).trim()).toBe('2 still to confirm')
+			expect(await group.locator('[data-impact-no-finalizers]').count()).toBe(0)
+			// 沒確認的影響擋 merge（22 §3）；這個分類有人能確認。
+			await waitChecklist(page, 'merge.impact_confirmations', 'blocked')
+			await waitChecklist(page, 'merge.impact_finalizers', 'ok')
+
+			// 2. 開影響確認串：受影響的資源自動列進去，內容照原樣顯示。
+			const submit = group.locator('[data-impact-open-submit]')
+			expect(await submit.isDisabled()).toBe(true)
+			await group.locator('[data-impact-open-body]').fill('The limit is now <b>200</b>.')
+			await submit.click()
+			const thread = group.locator('[data-impact-thread][data-impact-thread-state="open"]')
+			await thread.waitFor({ timeout: 15_000 })
+			await group.locator(`[data-impact-resource="${ids.r1}"][data-impact-status="pending"]`).waitFor({ timeout: 15_000 })
+			// 都列了，沒有東西可以再開一串。
+			expect(await group.locator('[data-impact-open-form]').count()).toBe(0)
+			// 兩組清單（D151）：這個變更集沒有改到那兩條 Rule，現在確認的話都記成「判定不受影響」。
+			expect((await thread.locator('[data-impact-list="adjusted"] p').first().innerText()).trim()).toBe('Adjusted (0)')
+			expect((await thread.locator('[data-impact-list="unaffected"] p').first().innerText()).trim()).toBe('Judged unaffected (2)')
+			expect(await thread.locator('[data-impact-list="unaffected"] [data-impact-node]').count()).toBe(2)
+			await thread.locator('[data-thread-message="0"] [data-message-body]').waitFor({ timeout: 15_000 })
+			expect(await thread.locator('[data-thread-message="0"] [data-message-body]').innerText()).toBe('The limit is now <b>200</b>.')
+			expect(await thread.locator('[data-message-body] b').count()).toBe(0)
+			// 影響確認串不能駁回、不能改阻擋性，也不走一般的解決（27 §3.1）；可以回覆。
+			expect(await thread.locator('[data-thread-reply]').count()).toBe(1)
+			for (const action of ['dismiss', 'resolve', 'set-blocking']) expect(await thread.locator(`[data-thread-${action}]`).count(), action).toBe(0)
+			// 影響確認串不算進一般的 Review 留言串。
+			expect(await page.locator('[data-review-threads-panel] [data-review-thread]').count()).toBe(0)
+			await waitChecklist(page, 'merge.review_threads', 'ok')
+			await waitChecklist(page, 'merge.impact_confirmations', 'blocked')
+
+			// 3. 確認：先確認框，之後記下兩組清單，merge 不再被影響確認擋。
+			await thread.locator('[data-impact-confirm]').click()
+			await page.getByRole('dialog').waitFor()
+			await page.getByRole('dialog').getByRole('button', { name: 'Confirm', exact: true }).click()
+			await group.locator('[data-impact-thread][data-impact-thread-state="resolved"]').waitFor({ timeout: 15_000 })
+			await group.locator(`[data-impact-resource="${ids.r2}"][data-impact-status="confirmed"]`).waitFor({ timeout: 15_000 })
+			expect((await group.locator('[data-impact-pending]').innerText()).trim()).toBe('Nothing left to confirm')
+			await waitChecklist(page, 'merge.impact_confirmations', 'ok')
+			expect(await group.locator('[data-impact-confirm]').count()).toBe(0)
+			const confirmed = await confirmationsOf(id)
+			expect(confirmed.threads.map(item => item.state)).toEqual(['resolved'])
+			expect(confirmed.resources.map(item => item.status)).toEqual(['confirmed', 'confirmed'])
+
+			// 4. 之後上游又被修改（D152）：服務自動重開一串，原本那一串的節點標成被取代，merge 又被擋。
+			await redefine(id, '一個人最多收藏 300 個。')
+			await go(page, id)
+			await group.locator('[data-impact-thread][data-impact-thread-state="open"]').waitFor({ timeout: 15_000 })
+			expect(await group.locator('[data-impact-thread]').count()).toBe(2)
+			expect(await group.locator('[data-impact-thread][data-impact-thread-state="resolved"] [data-impact-superseded]').count()).toBe(2)
+			expect(await group.locator('[data-impact-thread][data-impact-thread-state="open"] [data-impact-superseded]').count()).toBe(0)
+			await waitChecklist(page, 'merge.impact_confirmations', 'blocked')
+		}
+		finally {
+			await page.unrouteAll({ behavior: 'ignoreErrors' })
+			await context.close()
+		}
+	}, 120_000)
+})
