@@ -12,6 +12,7 @@ import type { PlatformDatabase } from '../src/platform/database/connection'
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
 import { migrateToLatest } from '../src/platform/database/migrator'
 import { pinDigests } from '../src/platform/impact/semantic-diff'
+import { CONTENT_CATEGORIES, PROJECT_PERMISSION_KEYS, type ContentCategory } from '../src/platform/projects/permissions'
 import { ProjectService, type ProjectActor } from '../src/platform/projects/service'
 import { DAY_MS, TokenService } from '../src/platform/projects/tokens'
 import { ProjectRepositoryStore } from '../src/platform/repositories/store'
@@ -26,6 +27,7 @@ import { createAssetService } from '../src/server/projects/assets'
 import { createChangeSetService, type ChangeSetService } from '../src/server/projects/change-sets'
 import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
 import { createProjectFetcher } from '../src/server/projects/fetcher'
+import { createFixtureService } from '../src/server/projects/fixtures'
 import { createProjectGitLock } from '../src/server/projects/git-lock'
 import { createMergeService, type MergeService } from '../src/server/projects/merge'
 import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
@@ -264,7 +266,8 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 			return opened
 		}
 		return {
-			...g0, remote, home, admin, service, approvals, merges, reviews, roleId, member, memberWith, agentOf, topics, topicChangeSet,
+			...g0, remote, home, admin, service, approvals, merges, reviews, settings, roleId, member, memberWith, agentOf, topics, topicChangeSet,
+			fixtures: createFixtureService({ changeSets: () => service }),
 			semantic: createSemanticService({ changeSets: () => service }),
 			assets: createAssetService({ changeSets: () => service, maxBytes: () => 1024 * 1024 }),
 		}
@@ -715,6 +718,100 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		const opened = await h.reviews.open(h.projectId, { anchor: { node: duplicate }, at: { branch: 'main' }, body: '哪一個？' }, pm)
 		expect(opened.thread.anchorKind).toBe('rule')
 		expect(opened.message.seen).toMatchObject({ anchor: 'present' })
+	})
+
+	// P1-28（docs/plan/phase-1.md）的驗收：「每個分類 × 撰寫、核准、定案的權限矩陣測試」。第 1 階段有資源的分類是 config、semantic、fixture、
+	// topic（`categories.ts`）；其餘六個分類還沒有資源，它們的權限放在「別的分類的權限」那一邊：全部加起來也寫不了、核准不了、定案不了
+	// 這四個分類的內容（22 §1.1、D130）。工具列給誰看在 `permission-categories.test.ts`。
+	describe('the permission matrix: category × write, approve, finalize (P1-28; 22 §1.1, D122, D130, D154, D167, D243)', () => {
+		type Harness = Awaited<ReturnType<typeof harness>>
+		/** 專案的一位成員，帶一個只有這些權限的職責。 */
+		async function holder(h: Harness, permissions: readonly string[]): Promise<Readonly<{ actor: Account; roleId: string }>> {
+			const role = await projects.createRole(h.projectId, { name: `r-${randomBytes(3).toString('hex')}`, permissions }, CLI)
+			const actor = await account()
+			await projects.addMember(h.projectId, { accountId: actor.accountId, roleIds: [role.id] }, CLI)
+			return { actor, roleId: role.id }
+		}
+
+		/** 在變更集裡寫一個這個分類的資源；回傳定案權限看這個分類的錨點。 */
+		const WRITES: Readonly<Record<'config' | 'semantic' | 'fixture' | 'topic', (h: Harness, changeSetId: string, actor: Account) => Promise<Record<string, string>>>> = {
+			// Workspace 設定沒有自己的錨點（`{scope:"workspace"}` 還沒做）：只改設定的變更集，`{changeSetId}` 看 `config.finalize`（D167）。
+			config: async (h, changeSetId, actor) => {
+				await h.settings.configure(h.projectId, changeSetId, { op: 'update', approvals: { distinctApprovers: true } }, actor)
+				return { changeSetId }
+			},
+			semantic: async (h, changeSetId, actor) => {
+				const rule = await h.semantic.node(h.projectId, changeSetId, R0, actor)
+				await h.semantic.write(h.projectId, changeSetId, { operations: [{ op: 'update', id: R0, data: { statement: '收藏最多 100 個' } }], expectedRevisions: { [R0]: rule.resource.revision } }, actor)
+				return { node: R0 }
+			},
+			fixture: async (h, changeSetId, actor) => {
+				const created = await h.fixtures.create(h.projectId, changeSetId, { name: '三個專案', value: [1, 2, 3] }, actor)
+				return { resourceId: created.fixture.id }
+			},
+			topic: async (h, changeSetId, actor) => {
+				const current = await h.topics.get(h.projectId, changeSetId, TOPIC, actor)
+				await h.topics.update(h.projectId, changeSetId, TOPIC, { expectedRevision: current.topic.revision, title: '收藏功能' }, actor)
+				return { topicId: TOPIC }
+			},
+		}
+		const CATEGORIES = Object.keys(WRITES) as (keyof typeof WRITES)[]
+
+		it('covers every category that has resources in this phase', () => {
+			for (const category of CATEGORIES) expect(CONTENT_CATEGORIES).toContain(category)
+		})
+
+		it.each(CATEGORIES)('%s: only its own write, approve and finalize permissions write, approve and finalize it', async (category: ContentCategory & keyof typeof WRITES) => {
+			const h = await harness()
+			const own = ['write', 'approve', 'finalize'].map(action => `${category}.${action}`)
+			// 別的分類的每一個權限加上流程類的權限，就是沒有這個分類的三個。
+			const outsider = await holder(h, PROJECT_PERMISSION_KEYS.filter(key => !own.includes(key)))
+			const writer = await holder(h, [`${category}.write`])
+			const approver = await holder(h, [`${category}.approve`])
+			const finalizer = await holder(h, [`${category}.finalize`])
+			const opened = await h.service.open(h.projectId, { title: `改 ${category}` }, writer.actor)
+
+			// 撰寫：要 `<分類>.write`（D122）；核准和定案的權限不能寫。
+			for (const who of [outsider, approver, finalizer])
+				expect(await refusal(WRITES[category](h, opened.id, who.actor))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: [`${category}.write`] })
+			const anchor = await WRITES[category](h, opened.id, writer.actor)
+			await h.service.markReady(h.projectId, opened.id, writer.actor)
+
+			// 核准：要 `<分類>.approve`（22 §2.1）；撰寫和定案的權限不能核准。
+			const record = (await store.get(h.projectId, opened.id))!
+			const approval = (who: Readonly<{ actor: Account; roleId: string }>) => h.approvals.approve(h.projectId, opened.id, { writeSequence: record.writeSequence, targetGeneration: record.targetGeneration, roleIds: [who.roleId] }, who.actor)
+			for (const who of [outsider, writer, finalizer])
+				expect(await refusal(approval(who))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: [`${category}.approve`] })
+			expect((await approval(approver)).approval).toMatchObject({ accountId: approver.actor.accountId })
+
+			// 定案：要 `<分類>.finalize`（27 §2、D167）；撰寫和核准的權限不能 dismiss。
+			const thread = await h.reviews.open(h.projectId, { anchor, at: { changeSetId: opened.id }, body: '這裡要再確認' }, outsider.actor)
+			for (const who of [outsider, writer, approver])
+				expect(await refusal(h.reviews.dismiss(h.projectId, thread.thread.id, {}, who.actor))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: [`${category}.finalize`] })
+			expect((await h.reviews.dismiss(h.projectId, thread.thread.id, {}, finalizer.actor)).thread.state).toBe('dismissed')
+		})
+
+		it('Asset: any write permission writes it, nobody approves it, any finalize permission finalizes a thread on it (D154, D167, D249)', async () => {
+			const h = await harness()
+			const png = { mediaType: 'image/png', contentBase64: PNG.toString('base64') }
+			// `ui` 在這個階段沒有任何資源：有它的撰寫權限就能寫 Asset。
+			const writer = await holder(h, ['ui.write'])
+			const noWrite = await holder(h, PROJECT_PERMISSION_KEYS.filter(key => !key.endsWith('.write')))
+			const noFinalize = await holder(h, PROJECT_PERMISSION_KEYS.filter(key => !key.endsWith('.finalize')))
+			const finalizer = await holder(h, ['api.finalize'])
+			const opened = await h.service.open(h.projectId, { title: '加一張圖' }, writer.actor)
+			expect(await refusal(h.assets.upload(h.projectId, opened.id, { name: 'no.png', ...png }, noWrite.actor))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: CONTENT_CATEGORIES.map(category => `${category}.write`) })
+			const asset = (await h.assets.upload(h.projectId, opened.id, { name: 'sketch.png', ...png }, writer.actor)).asset
+			await h.service.markReady(h.projectId, opened.id, writer.actor)
+			// 只改 Asset 的變更集沒有要核准的分類（D249）：有全部核准權限的人也核准不了。
+			const record = (await store.get(h.projectId, opened.id))!
+			expect(await refusal(h.approvals.approve(h.projectId, opened.id, { writeSequence: record.writeSequence, targetGeneration: record.targetGeneration, roleIds: [noWrite.roleId] }, noWrite.actor))).toMatchObject({ code: 'approval.nothing_to_approve' })
+			// 錨定在 Asset 上：任一內容分類的定案權限（D167）；撰寫、核准和流程類的權限不行。
+			const thread = await h.reviews.open(h.projectId, { anchor: { resourceId: asset.id }, at: { changeSetId: opened.id }, body: '這張圖' }, noFinalize.actor)
+			for (const who of [noFinalize, writer])
+				expect(await refusal(h.reviews.dismiss(h.projectId, thread.thread.id, {}, who.actor))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: CONTENT_CATEGORIES.map(category => `${category}.finalize`) })
+			expect((await h.reviews.dismiss(h.projectId, thread.thread.id, {}, finalizer.actor)).thread.state).toBe('dismissed')
+		})
 	})
 
 	it('follows the project state: no comments or finalizing while credentials failed or archived, reads go on; nothing before the Workspace exists (29 §8, D197, D236)', async () => {
