@@ -1,5 +1,6 @@
 # 2026-12-15 S-01：檢查能力的 spike
 
+- **2026-12-15 owner 決定**：照下面的建議訂，記成 [D416–D420](../../rfc/decisions.md)；RFC、skill 和產品的固定說明照決定改了。下面的報告本文維持研究當時的樣子，「建議」「修訂提案」裡的〔待討論〕是當時的狀態。
 - 狀態：**研究紀錄，結論和建議全部是提案〔待討論〕**。這份報告不是 RFC，不改任何既有決定，也沒有改產品的行為；D263、D243、D313 在 owner 記成新的決定之前照舊（D345）。
 - 依據：[phase-1.md](../../plan/phase-1.md) 的 S-01 列、D345 (B) 第 6、7 點、D243、D263（含 D405 改寫的最後一句）、D313、D396、D344；案例來自 [w06-record.md](../../plan/w06-record.md) §5（`rPush`、`rApprovals`、`rAbandon`）和 [2026-12-07 訂單付款 spike](../2026-12-07-order-payment-spike/README.md) 的第 6 題。
 - 範圍：(1) Lifecycle 的有限資料變數（列舉、有上限的計數器）；(2) 跨 aggregate 的 `ref`、`forall` 和外層引用。guard 抽象已經在 W-05 做完（D396、D405、D414、D415），不在這裡；時間照 D345 仍用事件表示，沒有研究 timed automata。
