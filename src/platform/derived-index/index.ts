@@ -127,6 +127,11 @@ export type ValidationContext = Readonly<{
 	lifecycles?: (index: DerivedIndex) => import('../semantic/decision-table-check').LifecycleDomainResolver
 	/** 每次 validate 一個物件（`validate.ts` 給），check 用它共用一次 validate 的狀態，例如例子表的求值預算（W-03f）。 */
 	run?: object
+	/**
+	 * 只看幾個資源的驗證（`focused.ts`，寫入的回應）：索引只有部分的資源。要讀整個 Workspace 才算得對的檢查照原本的分析，例如 Lifecycle 的
+	 * guard 抽象（W-05：決策表讀的名詞不一定在索引裡；11 §7.4〔推得：D405〕寫入的回應照舊只附原本的分析）。
+	 */
+	focused?: boolean
 }>
 
 /**

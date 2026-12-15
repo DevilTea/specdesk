@@ -210,7 +210,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 		done++
 	}
 	if (done < total) return incomplete(`The guard check under decision-table guards did not finish within its budget (checked ${done} of ${total} combinations)`)
-	if (combinations.length === 0) return unchanged(advisory)
+	if (combinations.length === 0) return incomplete(`The guard check under decision-table guards did not run: no combination of values is possible in the decision tables that guard condition events (checked ${done} of ${total} combinations)`)
 
 	const describeValues = (values: readonly StoredValue[]) => ordered.map((variable, at) => `${variable.display} = ${variable.label(values[at]!)}`).join(', ')
 	const assumption = `Assumption: ${GUARD_ABSTRACTION_ASSUMPTION}`
@@ -230,10 +230,10 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 			const message = assertionFailure(result)
 			if (!under) findings.push({ ...base, code: 'lifecycle.assertion_failed', message: model.compiled.message(message), kind: necessary ? 'knownContradiction' : 'information' })
 			else if (under.status === 'pass') findings.push({ ...base, code: 'lifecycle.assertion_failed', message: model.compiled.message(`${message} Under the decision-table guards no combination of values reaches this counterexample, so it is information. ${assumption} (11 §7.4, D405)`), kind: 'information' })
-			else findings.push({ ...base, code: 'lifecycle.assertion_failed', message: model.compiled.message(`${message} Under the decision-table guards it still fails${under.values ? ` with ${describeValues(under.values)}` : ''}${under.witness ? `: ${under.witness}` : ''}. ${assumption} (11 §7.4, D405)`), kind: necessary ? 'knownContradiction' : 'information' })
+			else findings.push({ ...base, code: 'lifecycle.assertion_failed', message: model.compiled.message(`${message} Under the decision-table guards it still fails${under.values && ordered.length > 0 ? ` with ${describeValues(under.values)}` : ''}${under.witness ? `: ${under.witness}` : ''}. ${assumption} (11 §7.4, D405)`), kind: necessary ? 'knownContradiction' : 'information' })
 		}
 		else if (under?.status === 'fail') {
-			findings.push({ ...base, code: 'lifecycle.assertion_failed', message: model.compiled.message(`The ${result.kind} assertion ${result.path.at(-1)} holds in the model but fails under the decision-table guards${under.values ? ` with ${describeValues(under.values)}` : ''}${under.witness ? `: ${under.witness}` : ''}. ${assumption} (11 §7.4, D405)`), kind: necessary ? 'knownContradiction' : 'information' })
+			findings.push({ ...base, code: 'lifecycle.assertion_failed', message: model.compiled.message(`The ${result.kind} assertion ${result.path.at(-1)} holds in the model but fails under the decision-table guards${under.values && ordered.length > 0 ? ` with ${describeValues(under.values)}` : ''}${under.witness ? `: ${under.witness}` : ''}. ${assumption} (11 §7.4, D405)`), kind: necessary ? 'knownContradiction' : 'information' })
 		}
 	}
 	// 原本走得到、每個組合都走不到的狀態（D405：未完成）。

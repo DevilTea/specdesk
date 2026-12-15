@@ -22,7 +22,8 @@ export interface LifecycleAssertionOptions {
 	readonly analysis?: Partial<LifecycleAssertionLimits>
 	/**
 	 * 邊的過濾：回傳 false 的邊不探索，分析只看剩下的子圖（可達、轉換、未來的義務都一樣）。可用的事件全部被濾掉的快照沒有
-	 * 後繼。給了過濾時不做因式分解和閒置圖的加速，每個宣告都探索完整的可達圖。過濾必須是決定性的純函數。
+	 * 後繼，所以「之後一定會」的義務在那裡是卡住。狀態的謂詞（`enabled`、`deadEnd`）照模型本身的可用事件判斷，不看過濾。給了過濾時
+	 * 不做因式分解和閒置圖的加速，每個宣告都探索完整的可達圖。過濾必須是決定性的純函數。
 	 */
 	readonly allowTransition?: (transition: LifecycleTransitionQuery) => boolean
 }

@@ -3,7 +3,9 @@ import { rm } from 'node:fs/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { JsonObject } from '../src/domain/validation'
-import { clearFocusedCache } from '../src/platform/derived-index/focused'
+import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
+import { engineSnapshot } from '../src/platform/derived-index/snapshot'
+import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
 import { handoffLifecycleContent, handoffLifecycles } from '../src/platform/handoff/structured'
 import type { HandoffExpansion } from '../src/platform/handoff/expansion'
@@ -85,7 +87,8 @@ async function abstraction(engine: Engine, lifecycle: string) {
 	return guardAbstraction(lifecycle, (await stored(engine, 'lifecycle', lifecycle)), { world: indexWorld(index), lifecycles: indexLifecycleResolver(index) })
 }
 
-const lifecycleFindings = (list: Awaited<ReturnType<typeof validate>>, lifecycle: string) => list.filter(item => item.node === lifecycle && item.code.startsWith('lifecycle.')).map(item => [item.code, item.kind])
+const GUARD_CODES = new Set(['lifecycle.assertion_failed', 'lifecycle.state_unreachable_under_guards', 'lifecycle.guard_check_incomplete'])
+const lifecycleFindings = (list: Awaited<ReturnType<typeof validate>>, lifecycle: string) => list.filter(item => item.node === lifecycle && GUARD_CODES.has(item.code)).map(item => [item.code, item.kind])
 
 describe('guard abstraction (W-05, D405)', () => {
 	it('lists a failure whose counterexample the guards rule out as information, with the assumption; the state it needed is unfinished', async () => {
@@ -103,6 +106,10 @@ describe('guard abstraction (W-05, D405)', () => {
 		// 衍生路徑保留，標出走不到的那條（事件是編譯名稱）。
 		const event = await eventIds(engine, lifecycle)
 		expect(result.pathUnreachable([event('autoApprove'), event('offerInstalment')])).toBe(true)
+		// validate 照 guard 之下的結論；寫入的回應（只看幾個資源的驗證）照原本的分析，不報假的「檢查沒有完成」。
+		expect(lifecycleFindings(await validate(engine), lifecycle)).toEqual([['lifecycle.assertion_failed', 'information'], ['lifecycle.state_unreachable_under_guards', 'unfinished']])
+		const focused = await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [`semantic/lifecycles/${lifecycle}.json`]))
+		expect(lifecycleFindings(focused, lifecycle)).toEqual([['lifecycle.assertion_failed', 'knownContradiction']])
 		// 覆蓋（invariant 錨點的 `necessary_assertion_failed`）照 guard 之下的結論：改列資訊的不算 FAIL。
 		const data = await stored(engine, 'lifecycle', lifecycle)
 		expect(necessaryAssertionFailures(data, lifecycleFacts(data))).toEqual(['instalmentReviewed'])

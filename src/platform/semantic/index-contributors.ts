@@ -19,7 +19,7 @@ import { expressionReferences, inlineEnumValues, ruleDefinitions, ruleProperties
 import { anchorSamplingFindings, ruleSamplingFindings, SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
 import { nounTypeElements } from './noun-type'
-import { lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
+import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
 import type { SemanticSource } from './nodes'
@@ -462,11 +462,13 @@ export const LIFECYCLE_INDEX_CONTRIBUTOR: IndexContributor = Object.freeze({
 
 /**
  * 一份 Lifecycle 的建議性檢查結果，換成 `validate` 的診斷（內容本身不合法的已經在 schema 診斷裡）。條件事件有決策表的 guard 時，assertion 的結果經過
- * guard 抽象（W-05，`guard-abstraction.ts`，11 §7.4〔共識：D405〕）。
+ * guard 抽象（W-05，`guard-abstraction.ts`，11 §7.4〔共識：D405〕）；只看幾個資源的驗證（`ValidationContext.focused`）照原本的分析。
  */
 async function lifecycleCheckFindings(resource: IndexedResource, index: DerivedIndex, context: ValidationContext = {}): Promise<readonly ValidationDiagnostic[]> {
 	if (resource.deleted) return []
-	return (await indexGuardAbstraction(index, resource, context)).findings
+	// 只看幾個資源的驗證（寫入的回應）不做 guard 抽象：索引不一定有表讀的名詞，算出來的會是假的「檢查沒有完成」。
+	const findings = context.focused ? checkLifecycle(resource.data).findings.filter(finding => finding.level === 'advisory') : (await indexGuardAbstraction(index, resource, context)).findings
+	return findings
 		.map(finding => ({ ...finding, level: 'advisory' as const, file: resource.file, node: resource.id }))
 }
 
