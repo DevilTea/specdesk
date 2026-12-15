@@ -420,6 +420,8 @@ describe.each(TEST_DATABASE_KINDS)('impact confirmation threads on %s (P1-14)', 
 		const confirmations = await h.reviews.impactConfirmations(h.projectId, changeSet.id, pm)
 		expect(confirmations.resources).toEqual([expect.objectContaining({ id: S0, kind: 'scenario', category: 'semantic', changed: false, status: 'unlisted', thread: null })])
 		expect(confirmations.categories).toEqual([{ category: 'semantic', finalizers: true, roles: [pmRole] }])
+		// 這個變更集沒有改到 Lifecycle：行為差異是空的（P1-24；有差異時的內容在 lifecycle-impact.test.ts）。
+		expect(confirmations.lifecycles).toEqual({ changes: [], truncated: [] })
 		// 開影響確認串之前 merge 被擋：S0 沒有被這個變更集改到，也沒有列在已確認的影響確認串裡。
 		const current = await h.service.get(h.projectId, changeSet.id, reviewer)
 		await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: current.writeSequence, targetGeneration: current.targetGeneration, roleIds: [pmRole] }, reviewer)

@@ -26,6 +26,7 @@ import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
+import { elementsOf, keyViewOf, lifecycleIds } from './support/lifecycle-elements'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -424,6 +425,39 @@ describe.each(TEST_DATABASE_KINDS)('semantic diff and impact of change sets on %
 		expect(impact.affected.map(item => item.id)).toEqual([ids.scenario])
 		expect(impact.decisionTables).toEqual({ truncated: [], changes: [expect.objectContaining({ rule: ids.rule, table: ids.table, status: 'complete', differences: [expect.objectContaining({ kind: 'output-changed', shown: ['role=guest'], before: expect.objectContaining({ shown: 'allowed=false' }), after: expect.objectContaining({ shown: 'allowed=true' }) })] })] })
 		expect(Object.hasOwn(await h.semantic.impact(h.projectId, opened.id, pm, { refs: [ids.rule] }), 'decisionTables')).toBe(false)
+	})
+
+	// P1-24（21 §5〔共識：D250〕，D243 第 3 點、D323）：get_impact 附上改到的 Lifecycle 的行為差異（`lifecycles`），不縮小 affected；給 refs 時沒有比較的
+	// 基準，沒有這個欄位。比較本身的驗收在 lifecycle-impact.test.ts。
+	it('attaches the behavior difference of a changed Lifecycle to the impact, and leaves it out for refs (P1-24)', async () => {
+		const ids = { featureId: generateUuidV7(), rule: generateUuidV7(), lifecycle: generateUuidV7() }
+		const door = elementsOf({ subject: { title: '門', summary: '刷卡開門' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } }, events: {} } as never)
+		const close = lifecycleIds(door).event('close')
+		const write = async (workspace: string, path: string, value: unknown) => {
+			await mkdir(join(workspace, path, '..'), { recursive: true })
+			await writeFile(join(workspace, path), resourceJsonBytes(value))
+		}
+		const h = await harness(async (workspace) => {
+			await write(workspace, `semantic/features/${ids.featureId}.json`, { id: ids.featureId, title: '門禁', summary: 'S' })
+			await write(workspace, `semantic/lifecycles/${ids.lifecycle}.json`, { id: ids.lifecycle, ...door })
+			await write(workspace, `semantic/rules/${ids.rule}.json`, { id: ids.rule, parent: ids.featureId, rank: 'a2', statement: [{ text: '誰都可以關門' }], anchors: [{ lifecycleId: ids.lifecycle, kind: 'permission', event: close }] })
+		})
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '開了就不能關' }, pm)
+		const read = await h.semantic.node(h.projectId, opened.id, ids.lifecycle, pm)
+		// 開著的門不能再關：`opened` 變成終點，`close` 改從另一個新狀態出發（D349：事件要有轉換用到）。
+		const jammed = keyViewOf({ subject: { title: '門', summary: '刷卡開門' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: {}, jammed: { on: { close: 'closed' } } } }, events: {} } as never)
+		// 整份寫回、不帶 id：照 D342 依 key 沿用既有元素的 ID。
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: ids.lifecycle, data: jammed as never }], expectedRevisions: { [ids.lifecycle]: read.resource.revision } }, pm)
+		const impact = await h.semantic.impact(h.projectId, opened.id, pm)
+		expect(impact.affected.map(item => item.id)).toEqual([ids.rule])
+		expect(impact.lifecycles).toEqual({ truncated: [], changes: [expect.objectContaining({
+			lifecycle: ids.lifecycle,
+			status: 'different',
+			witness: expect.objectContaining({ events: [expect.objectContaining({ key: 'open' })], fields: ['enabled', 'deadEnd'] }),
+			anchors: expect.arrayContaining([expect.objectContaining({ rule: ids.rule, kind: 'permission' })]),
+		})] })
+		expect(Object.hasOwn(await h.semantic.impact(h.projectId, opened.id, pm, { refs: [ids.rule] }), 'lifecycles')).toBe(false)
 	})
 
 	// F-03 (3)、(5)：近似但不合法的標記照文字存、回應附提示（D342）；像 UUID 的文字帶提示、不擋寫入（D324）。兩者都不擋 merge。

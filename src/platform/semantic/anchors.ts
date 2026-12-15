@@ -56,8 +56,8 @@ import { lifecycleModelOf, publicEventPointer } from './lifecycle-model'
  * **接下來的工作項目接上的地方**：
  * - P1-15 覆蓋計算（D264、D279，`coverage.ts`）：{@link isDerivableAnchor} 判斷哪些錨點有衍生路徑的標示。
  * - P1-25 交接的 `lifecycles[].anchors`（18 §2.1：每個轉換、狀態錨定的 Rule 和種類）：{@link lifecycleAnchorTable}。
- * - P1-24 行為差異：`compareBehavior` 的結果裡落在有變化的事件、狀態上的錨點，從 {@link anchoredNodes} 找；元素 ID 對齊，分得出改名和
- *   刪除加新增（11 §7.6〔共識：D323〕）。
+ * - P1-24 行為差異（`lifecycle-impact.ts`）：`compareBehavior` 的結果裡落在有變化的事件、狀態上的錨點，從 {@link anchorsOnLifecycle} 找；元素 ID
+ *   對齊，分得出改名和刪除加新增（11 §7.6〔共識：D323〕）。
  */
 
 export const ANCHOR_KINDS = Object.freeze(['condition', 'data', 'permission', 'invariant'] as const)

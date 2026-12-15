@@ -49,7 +49,8 @@ import type { AffectedNode } from '../../platform/impact/impact'
 import { ApprovalRulesError } from '../../platform/change-sets/approvals'
 import { approvalRulesFromWorkspace } from './approvals'
 import type { ChangeSetComparison, ChangeSetService } from './change-sets'
-import { comparisonDiff, fullImpact, type FullImpact } from './impact'
+import type { LifecycleBehavior } from '../../platform/semantic/lifecycle-impact'
+import { comparisonDiff, fullImpact, lifecycleBehaviorOf, type FullImpact } from './impact'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
 import type { ArchiveReader, ArchiveSnapshot } from './review-archive-reader'
@@ -168,7 +169,7 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  *   已經歸檔的影響確認串都算（27 §4 第 8 點）。merge 前自己完整計算，不用快速判斷。
  *
  * **接下來的工作項目接上的地方**：P1-16 的 `readiness` 用 {@link ReviewService.list} 找範圍內開著的阻擋性留言串，豁免讀 Decision 的 `seen.digest`；
- * P1-24 把 Lifecycle 的行為差異附在影響確認串上；P1-27 的 Workbench 顯示影響確認（兩組清單、`superseded`）。
+ * Lifecycle 的行為差異（P1-24）附在影響確認的讀取上（{@link ReviewService.impactConfirmations} 的 `lifecycles`，讀的時候算，不存進留言串）；P1-27 的 Workbench 顯示影響確認（兩組清單、`superseded`）。
  */
 
 export const DEFAULT_REVIEW_LIST_LIMIT = 100
@@ -336,6 +337,11 @@ export type ImpactConfirmations = Readonly<{
 	categories: readonly Readonly<{ category: string; finalizers: boolean; roles: readonly string[] }>[]
 	resources: readonly ImpactConfirmationResource[]
 	threads: readonly ImpactConfirmationThread[]
+	/**
+	 * 這個變更集改到的 Lifecycle 的行為差異（P1-24；21 §5〔共識：D250〕），和 `get_impact` 的 `lifecycles` 同一份：確認的人看得到行為相不相同、
+	 * 見證路徑和落在變化上的錨點。每次讀的時候照變更集現在的內容算，不存在留言串裡；只是附加資訊，不改變哪些節點要確認（D243）。
+	 */
+	lifecycles: LifecycleBehavior
 }>
 
 /** 讀一個留言串：訊息依位置分頁（`nextCursor` 是這一頁最後一則的位置）。 */
@@ -1911,6 +1917,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 						? { outcome: { adjusted: thread.impact.affected.filter(node => now.impact.changed.has(node.id)).map(node => node.id), unaffected: thread.impact.affected.filter(node => !now.impact.changed.has(node.id)).map(node => node.id) } }
 						: {}),
 				})),
+				lifecycles: lifecycleBehaviorOf(now.comparison.base.index, now.comparison.head.index, now.impact.sources),
 			}
 		},
 
