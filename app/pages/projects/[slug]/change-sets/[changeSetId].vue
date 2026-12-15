@@ -128,7 +128,8 @@ const otherPaths = computed(() => {
 
 /** 留言串上我能做什麼（`utils/review-threads.ts`）和留言時看的版本（27 §4 第 2 點）：開啟中的變更集，關閉之後是目標分支。 */
 const threadViewer = computed<ThreadViewer>(() => ({ accountId: context.membership.value ? me.value : undefined, permissions: permissions.value, commentRefused: Boolean(context.refusal('content.comment')), finalizeRefused: Boolean(context.refusal('thread.finalize')) }))
-const threadAt = computed<ReviewAt>(() => open.value || !cs.value ? { changeSetId: changeSetId.value } : { branch: cs.value.targetBranch })
+/** 照畫面上顯示的那個變更集（不是網址上的）：換頁時舊的內容還在畫面上的那一小段，動作不會帶到新的變更集。 */
+const threadAt = computed<ReviewAt>(() => !cs.value ? { changeSetId: changeSetId.value } : open.value ? { changeSetId: cs.value.id } : { branch: cs.value.targetBranch })
 
 /** 我寫過的分類（D23、D178：規則不允許核准自己的修改時，預設不勾只能核准這些分類的職責）。 */
 const authoredCategories = computed(() => (cs.value?.authors ?? []).filter(author => author.accountId === me.value).flatMap(author => author.categories))
@@ -669,6 +670,7 @@ async function copyClaim(commit: string): Promise<void> {
       />
 
       <ReviewThreadsPanel
+        :key="cs.id"
         :api="context.api('/review-threads')"
         :change-set-id="cs.id"
         :version="contentVersion"

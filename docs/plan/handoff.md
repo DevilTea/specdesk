@@ -332,13 +332,13 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 
 - **開工時已經有的**：這一列點名的畫面裡，只有 Asset（變更集頁的 Asset 面板，P1-07）做了；另外有 P1-26 的語意規格分頁。主題、範例資料、留言串、收件匣、Impact、影響確認、`readiness` 在 Workbench 都沒有畫面（服務、HTTP 路由和 MCP 工具在各資源的工作項目做完了；主題和範例資料沒有讀取用的 HTTP 路由）。
 - **第一個 PR（#185）：變更集頁的留言串**
-  - `app/components/change-sets/ReviewThreadsPanel.vue`、`ReviewThreadItem.vue`：列出屬於這個變更集的 Review 留言串（`GET review-threads?changeSetId=`，和 merge 檢查數的是同一批），預設只列進行中的（`open`、`ready`），可以切到全部；每串顯示狀態、阻擋性、錨點、Decision 和每一則訊息（誰、經由哪個 token、狀態或阻擋性的變更）。能做的動作：開新的串（錨在變更集，選阻擋或不阻擋）、回覆、標成 `ready`、退回 `open`（要寫理由）、解決（可以同時記 Decision）、駁回、切換阻擋性。解決和駁回先確認。merge 或放棄之後的變更集仍然看得到留言串，回覆落在目標 branch。
-  - `app/utils/review-threads.ts`：哪些按鈕要出現（照 27 §2.3、D122、D167 的規則推，只是提示；服務才是把關的地方，被拒絕時畫面顯示服務的訊息並重讀）。
+  - `app/components/change-sets/ReviewThreadsPanel.vue`、`ReviewThreadItem.vue`：列出屬於這個變更集的 Review 留言串（`GET review-threads?changeSetId=`，和 merge 檢查數的是同一批），預設只列進行中的（`open`、`ready`），可以切到全部；每串顯示狀態、阻擋性、錨點、Decision 和每一則訊息（誰、經由哪個 token、狀態或阻擋性的變更）。能做的動作：開新的串（錨在變更集，選阻擋或不阻擋）、回覆、標成 `ready`、退回 `open`（要寫理由）、解決（可以同時記 Decision）、駁回、切換阻擋性。解決和駁回先確認。merge 或放棄之後的變更集仍然看得到留言串，回覆記的版本是目標 branch；這時不能再把串改成阻擋性（服務會拒絕，按鈕不出現）。
+  - `app/utils/review-threads.ts`：哪些按鈕要出現（照 27 §2、D122、D125、D167、D288 的規則推，只是提示；服務才是把關的地方，被拒絕時畫面顯示服務的訊息並重讀）。
   - merge 前的檢查清單加一列 `merge.review_threads`（還有幾個阻擋的串沒收掉；頁面自己數，和服務的 `mergeBlockers` 同一個條件），`merge.impact_confirmations`、`merge.impact_finalizers` 先列成「merge 時才知道」（Impact 的畫面做了之後改成頁面自己知道）。
-- **測試確認過會失敗**：把 `merge-checklist.ts` 還原成改之前的樣子，`tests/workbench-merge-checklist.test.ts` 新加的斷言會失敗；`tests/workbench-review-threads.test.ts` 測的是新檔 `review-threads.ts`，把其中的規則改錯（例如讓沒有定案權限的人能駁回）會失敗。瀏覽器測試（`tests/workbench-review-threads-browser.test.ts`）這個環境跑不了（見下面），只在 CI 跑過，沒有示範過「沒有實作時失敗」。
+- **測試確認過會失敗**：把 `merge-checklist.ts` 還原成改之前的樣子，`tests/workbench-merge-checklist.test.ts` 新加的斷言會失敗；`tests/workbench-review-threads.test.ts` 測的是新檔 `review-threads.ts`，把其中的規則改錯（例如讓沒有定案權限的人能駁回）會失敗。瀏覽器測試（`tests/workbench-review-threads-browser.test.ts`）這個環境跑不了（見下面），只在 CI 跑，沒有示範過「沒有實作時失敗」。
 - **自己定的判讀**（見 §3）：
   1. 變更集頁列的是「屬於這個變更集」的串（錨在變更集上的，加上在這個變更集的版本上開在節點、主題、資源上的），因為 merge 擋的就是這一批；在這一頁開新的串只能錨在變更集。錨在節點、主題、資源上的串要從各自的內容畫面開，那些畫面還沒做。
-  2. 開新的串預設「阻擋」（27 §2.2 的預設）。
+  2. 開新的串預設「阻擋」（27 §3、D126 的預設）。
   3. 沒有定案權限的人看不到「解決」以外的定案按鈕；開串的人自己可以解決但不能記 Decision（服務的規則）。錨在變更集或資源上的串，定案權限要看變更集改到的分類，頁面只用「有任何一個定案權限或 `changeset.merge`」當提示，可能出現按了被服務拒絕的按鈕，這時顯示服務的訊息。
   4. Agent 的訊息標出 token 名稱；Agent 開的串標「由 Agent 開」。
   5. 影響確認的串（`kind: impact`）不在這個面板，留給 Impact 的畫面。

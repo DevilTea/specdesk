@@ -55,7 +55,7 @@ const detail = useResource(async () => {
 const messages = computed(() => detail.data.value?.messages ?? [])
 onMounted(() => { if (expanded.value) void detail.refresh() })
 watch(expanded, (value) => { if (value && !detail.data.value) void detail.refresh() })
-watch(() => [props.thread.messageCount, props.thread.updatedAt], () => { if (expanded.value) void detail.refresh() })
+watch(() => `${props.thread.messageCount}:${props.thread.updatedAt}`, () => { if (expanded.value) void detail.refresh() })
 
 const viaLabel = (via: string) => via.startsWith('agent-token:') ? t('changeSet.via.agent') : via.startsWith('personal-token:') ? t('changeSet.via.personal') : ''
 const anchorKind = computed(() => threadAnchorKind(props.thread.anchor))
@@ -69,8 +69,10 @@ const acting = useAction()
 const body = shallowRef('')
 const decision = shallowRef('')
 const trimmed = computed(() => body.value.trim())
-/** 我看的版本。錨定在變更集上的留言串只接受那個變更集（27 §4）：變更集關閉之後不帶。 */
-const seen = computed(() => anchorKind.value === 'change_set' && !('changeSetId' in props.at) ? {} : { at: props.at })
+/** 我看的版本（27 §4、D73）：開著的變更集，或變更集關閉之後的目標 branch。回覆一定要帶。 */
+const seen = computed(() => ({ at: props.at }))
+/** 屬於已經關閉的變更集的留言串不能再改成阻擋性（阻擋性已經沒有作用，服務會拒絕）。 */
+const canSetBlocking = computed(() => actions.value.setBlocking && (props.thread.blocking || 'changeSetId' in props.at))
 
 async function act(path: string, method: 'POST' | 'PATCH', payload: Record<string, unknown>, fallback: string, success: string): Promise<boolean> {
 	const done = await acting.run(() => $fetch(`${props.api}${path}`, { method, body: payload }), fallback)
@@ -80,7 +82,8 @@ async function act(path: string, method: 'POST' | 'PATCH', payload: Record<strin
 		decision.value = ''
 	}
 	emit('changed')
-	await detail.refresh()
+	// 成功時清單重讀之後訊息會跟著重讀（上面的 watch）；被拒絕時這裡自己重讀。
+	if (done === undefined) await detail.refresh()
 	return done !== undefined
 }
 const optionalBody = () => trimmed.value ? { body: trimmed.value } : {}
@@ -373,7 +376,7 @@ async function finalize(): Promise<void> {
             @click="confirming = 'dismiss'"
           />
           <UButton
-            v-if="actions.setBlocking"
+            v-if="canSetBlocking"
             size="sm"
             color="neutral"
             variant="ghost"

@@ -103,8 +103,8 @@ describe('review threads on the change set page (P1-27; phase 1 exit condition 2
 			expect(await item.getAttribute('data-thread-blocking')).toBe('true')
 			expect((await item.locator('[data-thread-state-badge]').innerText()).trim()).toBe('Open')
 			expect((await item.locator('[data-thread-blocking-badge]').innerText()).trim()).toBe('Blocking')
-			await item.locator('[data-thread-message="1"] [data-message-body]').waitFor({ timeout: 15_000 })
-			expect(await item.locator('[data-thread-message="1"] [data-message-body]').innerText()).toBe('Is the <b>refund</b> window 7 days?\nSecond line.')
+			await item.locator('[data-thread-message="0"] [data-message-body]').waitFor({ timeout: 15_000 })
+			expect(await item.locator('[data-thread-message="0"] [data-message-body]').innerText()).toBe('Is the <b>refund</b> window 7 days?\nSecond line.')
 			expect(await item.locator('[data-message-body] b').count()).toBe(0)
 			expect(await page.locator('[data-thread-open-body]').inputValue()).toBe('')
 			// 還開著的阻擋性留言串擋 merge（22 §3）。
@@ -116,7 +116,7 @@ describe('review threads on the change set page (P1-27; phase 1 exit condition 2
 			expect(marked.status, await marked.clone().text()).toBe(200)
 			await go(page, detailPath(id))
 			await page.locator('[data-review-thread][data-thread-state="ready"]').waitFor({ timeout: 15_000 })
-			const second = item.locator('[data-thread-message="2"]')
+			const second = item.locator('[data-thread-message="1"]')
 			await second.waitFor({ timeout: 15_000 })
 			expect(await second.getAttribute('data-message-kind')).toBe('state')
 			expect((await second.locator('[data-message-change]').innerText()).trim()).toBe('Marked it ready')
@@ -142,8 +142,8 @@ describe('review threads on the change set page (P1-27; phase 1 exit condition 2
 			await page.locator('[data-review-thread][data-thread-state="resolved"]').waitFor({ timeout: 15_000 })
 			expect(await item.locator('[data-thread-decision-body]').innerText()).toBe('The refund window is 7 days.')
 			await item.locator('[data-thread-toggle]').click()
-			await item.locator('[data-thread-message="3"]').waitFor({ timeout: 15_000 })
-			expect((await item.locator('[data-thread-message="3"] [data-message-change]').innerText()).trim()).toBe('Resolved the thread')
+			await item.locator('[data-thread-message="2"]').waitFor({ timeout: 15_000 })
+			expect((await item.locator('[data-thread-message="2"] [data-message-change]').innerText()).trim()).toBe('Resolved the thread')
 			expect(await item.locator('[data-thread-actions]').count()).toBe(0)
 		}
 		finally {
@@ -170,7 +170,7 @@ describe('review threads on the change set page (P1-27; phase 1 exit condition 2
 			expect(await theirs.locator('[data-thread-reply]').isDisabled()).toBe(true)
 			await theirs.locator('[data-thread-body]').fill('I agree.')
 			await theirs.locator('[data-thread-reply]').click()
-			await theirs.locator('[data-thread-message="2"] [data-message-body]').waitFor({ timeout: 15_000 })
+			await theirs.locator('[data-thread-message="1"] [data-message-body]').waitFor({ timeout: 15_000 })
 			expect(await theirs.locator('[data-thread-body]').inputValue()).toBe('')
 			await theirs.locator('[data-thread-ready]').click()
 			await other.page.locator(`[data-review-thread="${threadId}"][data-thread-state="ready"]`).waitFor({ timeout: 15_000 })
@@ -180,7 +180,7 @@ describe('review threads on the change set page (P1-27; phase 1 exit condition 2
 			await theirs.locator('[data-thread-body]').fill('Not yet: the example is missing.')
 			await theirs.locator('[data-thread-reopen]').click()
 			await other.page.locator(`[data-review-thread="${threadId}"][data-thread-state="open"]`).waitFor({ timeout: 15_000 })
-			expect((await theirs.locator('[data-thread-message="4"] [data-message-change]').innerText()).trim()).toBe('Took it back to open')
+			expect((await theirs.locator('[data-thread-message="3"] [data-message-change]').innerText()).trim()).toBe('Took it back to open')
 
 			// 有定案權限的人（也是發起人），介面是中文：改成阻擋性就擋 merge，改回建議就不擋；駁回不記錄 Decision。
 			await go(owner.page, detailPath(id))
@@ -221,7 +221,8 @@ describe('review threads on the change set page (P1-27; phase 1 exit condition 2
 			await item.locator('[data-thread-resolve]').click()
 			await dialog(page).waitFor()
 			await dialog(page).getByRole('button', { name: 'Resolve', exact: true }).click()
-			await page.getByText('The thread cannot change that way in its current state.').first().waitFor({ timeout: 15_000 })
+			// 英文介面顯示伺服器自己的訊息（`diagnosticText`）。
+			await page.getByText('a finalized thread does not change', { exact: false }).first().waitFor({ timeout: 15_000 })
 			// 重新讀之後照伺服器的狀態：不在還開著的清單裡，也不擋 merge。
 			await page.locator('[data-threads-empty]').waitFor({ timeout: 15_000 })
 			await waitChecklist(page, 'merge.review_threads', 'ok')
