@@ -21,7 +21,7 @@
   - Lifecycle 檢查和公式證明的上限改成平台設定（D421）：完成（2026-12-15），見 §1.2.5。
   - P1-33（跨模型的 guard 檢查，D263）：完成（2026-12-15，#181），見 §1.2.6。owner 在 2026-12-15 指定先做這一項。
   - P1-24（Lifecycle 在 Impact 裡的行為差異，D243、D323）：完成（2026-12-15，#182），見 §1.2.7。owner 在 2026-12-15 指定做這一項。
-  - P1-29（MCP 工具清單和 skill 內容）其餘的部分：完成（2026-12-15，#PRNUM），見 §1.2.8。owner 在 2026-12-15 指定做這一項。
+  - P1-29（MCP 工具清單和 skill 內容）其餘的部分：完成（2026-12-15，#183），見 §1.2.8。owner 在 2026-12-15 指定做這一項。
   - 第 1 階段剩下的 P1 項目（P1-02、P1-27、P1-28、P1-31）：W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了，下一項由 owner 指定。
 - 各項目的狀態以 [phase-1.md](phase-1.md) 表格的「狀態」欄為準，每個 PR merge 後更新。
 
@@ -285,7 +285,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **測試**：獨立 review（Opus subagent）沒有 blocker，照它的意見改了：經過被拿掉的事件的舊路徑算走不通；新增公開事件時不先跑一次完全對齊；補影響確認讀取的測試。`tests/lifecycle-impact.test.ts` 5 個（改 title、改名和換 ID、刪轉換、新增和刪掉名稱、只改旗標、新的 Lifecycle、筆數上限）；`tests/platform-projects-impact.test.ts` 加一個服務層的（`get_impact` 有 `lifecycles`、給 `refs` 時沒有）；`tests/platform-projects-impact-threads.test.ts` 加影響確認讀取的欄位（沒有改到 Lifecycle 時是空的；新建 Lifecycle 時和 `get_impact` 同一份）。
 - **沒有驗證的**：大的 Lifecycle 上的耗時（`get_impact` 每一頁和每次影響確認的讀取都重算，沒有快取；最壞是每份 Lifecycle 兩次比較（新增的只有 signal 或 observable 時先完全對齊、再 `project`）加一次測試計畫和每條有變的路徑一次重播，各用 D421 的上限）；超過預算的 `incomplete`、軟刪除的一邊、合成裡經過 dispatch 的錨點沒有自動測試（review 時手動試過合成的錨點）；Workbench 沒有顯示（P1-27）。
 
-### 1.2.8 P1-29：MCP 工具清單和 skill 其餘的內容（2026-12-15，#PRNUM）
+### 1.2.8 P1-29：MCP 工具清單和 skill 其餘的內容（2026-12-15，#183）
 
 - **和先前的重疊**：工具目錄（`src/mcp/tools.ts`，57 個工具）、依權限和專案狀態列出、沒啟用的模組不列出工具並拒絕呼叫（`tests/mcp-tools.test.ts`，D46、D82）在這之前都有，驗收的第 2 點沒有新增程式。skill 的入口和兩份文件、結構化內文的部分、「提到的工具名稱和診斷代碼都存在」的測試是 W-03j（#168）；D412、D413、D420 的寫法是 W-08 和 D416–D421 那次（#175、#179）加的。這次沒有新的 D，沒有改 RFC。
 - **做了什麼**（只有 skill、工具說明和測試，沒有改行為）：
@@ -405,7 +405,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **刪不掉的分支**：這個環境的 proxy 擋刪分支，先前列的分支 owner 在 2026-12-15 都刪了（remote 只剩 main）；之後 merge 完的 `feat/w08-number-fragments`、`feat/guard-combination-limit`、`feat/guard-limits-adjustable`、`docs/s01-checking-capability-spike` 要 owner 在 GitHub 上刪。
 - ~~**S-01 的結論**~~：2026-12-15 owner 照報告的建議決定（「照建議訂」），記成 D416–D420。決定時自己定的判讀列在 §1.2.4，還沒有經 owner 逐項看過。
 - **P1-33 的判讀**：§1.2.6 列的八點，RFC 11 §7.4、§8 和 18 §2.1 標〔推得〕，PR #181 的說明也有，還沒有經 owner 確認。最要緊的兩點：只落在走不到的組合上的矛盾仍然算已知矛盾（只有缺口改看可達組合）；交接和覆蓋把「缺口只在走不到的組合上」的表算成沒有缺口。merge 之後可以刪的分支：`feat/p1-33-cross-model-guard-check`。
-- **P1-29 的判讀**：§1.2.8 列的八點（句型和 Design by Contract 對應到哪一種錨點、九個失敗和例外問題、不該用 Lifecycle 的反例、工具的分組），24 §2 只列了題目，內容是這次寫的，PR #PRNUM 的說明也有，還沒有經 owner 確認；D266 寫明 dogfood 期間修訂。
+- **P1-29 的判讀**：§1.2.8 列的八點（句型和 Design by Contract 對應到哪一種錨點、九個失敗和例外問題、不該用 Lifecycle 的反例、工具的分組），24 §2 只列了題目，內容是這次寫的，PR #183 的說明也有，還沒有經 owner 確認；D266 寫明 dogfood 期間修訂。
 - **第 1 階段恢復的時機**：W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了（2026-12-15），由 owner 決定。
 - ~~錨點連到另一條 Rule 的 Predicate 時，證據層級怎麼算~~：owner 在 2026-12-14 決定維持現在的算法，同一次求值只記在錨點那一格（D403）。
 - ~~豁免要綁到哪些節點~~：owner 在 2026-12-14 選定綁檢查依賴的全部節點（D410）。
