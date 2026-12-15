@@ -518,6 +518,7 @@
       "lifecycle_ref_ambiguous": "條件事件設定寫的事件 key，在這條規則錨定的不只一個 Lifecycle 上都是條件事件，分不出指的是哪一個。請改用事件的 ID。",
       "text_looks_like_ref": "這段文字裡有看起來像引用、但寫法不對的地方，已經照文字存。要引用就照正確的寫法改；本來就是文字的話不用處理。",
       "text_looks_like_id": "這段文字裡有看起來像內部 ID 的字串。如果它指的是規則或名詞，請改成引用，目標改了或刪了才追蹤得到。",
+      "text_number_unmarked": "這段文字裡有沒有標示的數字。有意義的數值請標成數值片段，不是數值的數字（章節、D 編號）請標成純文字片段。這只是資訊。",
       "invalid_move": "只有規則可以搬移。",
       "invalid_relation": "這個節點沒有這種關係。",
       "relation_not_found": "關係裡沒有這個目標。",
@@ -781,7 +782,7 @@
       "sampling_incomplete": "公式或 Predicate 的抽樣沒有做完。"
     },
     "rule": {
-      "normalization_hint": "這條規則的敘述有數字，卻沒有決策表、公式或 Predicate，沒有東西檢查這個數字。可以把它寫成結構化內文；寫不成時標成不需要正規化。這只是資訊。"
+      "normalization_hint": "這條規則的敘述有數值片段，卻沒有決策表、公式或 Predicate，也沒有錨點連到的 Predicate 裡有這個數值，沒有東西檢查它。可以把它寫成結構化內文；寫不成時標成不需要正規化。這只是資訊。"
     },
     "property": {
       "counterexample": "有一組合法的輸入讓撰寫的性質不成立。",
@@ -1863,7 +1864,9 @@
           "event": "事件",
           "state": "狀態"
         },
-        "anchorPredicate": "連到的 Predicate"
+        "anchorPredicate": "連到的 Predicate",
+        "unmarkedNumbers": "敘述裡沒有標示的數字（{n} 個） | 敘述裡沒有標示的數字（{n} 個）",
+        "unmarkedNumbersHint": "有意義的數值標成數值片段，章節、D 編號這類不是數值的數字標成純文字片段，標好之後就不再列出。這只是資訊。"
       },
       "scenario": {
         "given": "前提",

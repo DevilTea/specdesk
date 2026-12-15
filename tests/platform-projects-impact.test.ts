@@ -443,4 +443,26 @@ describe.each(TEST_DATABASE_KINDS)('semantic diff and impact of change sets on %
 		expect((await h.semantic.node(h.projectId, opened.id, ruleId, pm)).node.data.statement).toEqual([{ text: `照 ${pasted} 的規則，見 {{REF:${pasted}}}` }])
 		expect((await h.semantic.validate(h.projectId, opened.id, pm)).mergeBlocked).toBe(false)
 	})
+
+	// W-08 (e)：沒有標示的數字是 validate 的資訊，寫入回應的 `validation` 會帶到，Rule 的讀取也帶；不擋寫入、不擋 merge（11 §6，D413）。
+	it('answers unmarked numbers in the write response and in the Rule read, and does not block the write or the merge (W-08 acceptance (e); D413)', async () => {
+		const ids = { featureId: generateUuidV7() }
+		const h = await harness(async (workspace) => {
+			await mkdir(join(workspace, 'semantic', 'features'), { recursive: true })
+			await writeFile(join(workspace, 'semantic', 'features', `${ids.featureId}.json`), resourceJsonBytes({ id: ids.featureId, title: '變更集', summary: '開、寫、merge' }))
+		})
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '數字' }, pm)
+		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: ids.featureId, statement: '重試 3 次之後退回（{{plain:23 §5}}），等 {{number:30 秒}}。' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:marked', data: { parent: ids.featureId, statement: '重試 {{number:3 次}}之後退回。' } },
+		] }, pm)
+		const ruleId = written.aliases['tmp:r']!
+		expect(written.diagnostics).toEqual([])
+		expect(written.validation.map(item => [item.level, item.kind, item.code, item.node, item.path])).toEqual([['advisory', 'information', 'semantic.text_number_unmarked', ruleId, '/statement/0/text']])
+		const read = await h.semantic.node(h.projectId, opened.id, ruleId, pm)
+		expect(read.node.statementText).toBe('重試 3 次之後退回（23 §5），等 30 秒。')
+		expect(read.unmarkedNumbers).toEqual([{ fragment: 0, numbers: [{ start: 3, text: '3' }] }])
+		expect((await h.semantic.validate(h.projectId, opened.id, pm)).mergeBlocked).toBe(false)
+	})
 })

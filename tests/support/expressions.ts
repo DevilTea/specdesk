@@ -89,7 +89,7 @@ export const ORDER_RULES: readonly SemanticOperation[] = [
 		subtotal: { title: '小計', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' }, expression: { op: 'sum', list: 'items', of: { op: 'mul', args: [{ field: 'unitPrice' }, { field: 'quantity' }] } } },
 		discounted: { title: '折扣後金額', type: { type: 'money', currency: 'TWD', scale: 0 }, expression: { op: 'sub', args: [{ formula: 'subtotal' }, { noun: 'coupon' }] } },
 	} } } },
-	{ op: 'create', kind: 'rule', alias: 'tmp:shipping', data: { parent: 'tmp:order', statement: '折扣後金額達 1000 元免運，否則運費 80 元。', expression: {
+	{ op: 'create', kind: 'rule', alias: 'tmp:shipping', data: { parent: 'tmp:order', statement: '折扣後金額達 {{number:1000 元}}免運，否則運費 {{number:80 元}}。', expression: {
 		formulas: { shipping: { title: '運費', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' }, expression: { op: 'if', condition: { predicate: 'freeShipping' }, then: { literal: { type: 'money', currency: 'TWD', value: '0' } }, else: { literal: { type: 'money', currency: 'TWD', value: '80' } } } } },
 		predicates: { freeShipping: { title: '免運', predicate: { op: 'gte', args: [{ formula: 'discounted' }, { literal: { type: 'money', currency: 'TWD', value: '1000' } }] } } },
 	} } },

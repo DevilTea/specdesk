@@ -121,7 +121,7 @@ describe('a property\'s types and references (W-03g2 acceptance 3; 11 §2, §6, 
 	it('refuses a type error at write time when the closure stays in the Rule, and reports it in validate when it reaches other resources', async () => {
 		const { engine, ids, rule, update } = await orderWorkspace()
 		// 閉包都在這條 Rule 裡：公式只有字面值。
-		const local = (await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:local', data: { parent: ids['tmp:order']!, statement: '固定手續費是 30 元。', expression: {
+		const local = (await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:local', data: { parent: ids['tmp:order']!, statement: '固定手續費是 {{number:30 元}}。', expression: {
 			formulas: { fee: { title: '手續費', type: { type: 'money', currency: 'TWD', scale: 0 }, expression: money('30') } },
 			properties: { feeIsThirty: { holds: { op: 'eq', args: [{ formula: 'fee' }, money('30')] } } },
 		} } }])).aliases['tmp:local']!

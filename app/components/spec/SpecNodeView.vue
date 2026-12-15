@@ -97,6 +97,8 @@ const anchors = computed<readonly AnchorRow[]>(() => {
 		return { key: String(index), kind: str(anchor.kind), lifecycle: linked(str(anchor.lifecycleId)), where, display: str(anchor.display), predicate }
 	})
 })
+/** 沒有標示的數字（W-08，D413）：statement 文字片段裡還沒標成數值或純文字的數字，照出現的順序。 */
+const unmarkedNumbers = computed(() => kind.value === 'rule' ? (view.value?.unmarkedNumbers ?? []).flatMap(item => item.numbers.map(number => number.text)) : [])
 const anchorKindLabel = (value: string): string => te(`spec.anchorKind.${value}`) ? t(`spec.anchorKind.${value}`) : value
 
 const table = computed(() => kind.value === 'rule' && data.value.decisionTable !== undefined ? decisionTableLayout(data.value.decisionTable, view.value?.decisionTableColumns) : undefined)
@@ -195,6 +197,34 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           </ul>
         </template>
       </UAlert>
+
+      <!-- Rule：沒有標示的數字（W-08；11 §6〔共識：D413〕）。只是資訊，不是問題。 -->
+      <section
+        v-if="unmarkedNumbers.length"
+        class="space-y-1 text-sm"
+        data-spec-node-unmarked-numbers
+      >
+        <h3 class="text-muted">
+          {{ t('spec.node.rule.unmarkedNumbers', unmarkedNumbers.length) }}
+        </h3>
+        <ul class="flex flex-wrap gap-1">
+          <li
+            v-for="(number, index) in unmarkedNumbers"
+            :key="index"
+          >
+            <UBadge
+              color="neutral"
+              variant="subtle"
+              size="sm"
+            >
+              <bdi translate="no">{{ number }}</bdi>
+            </UBadge>
+          </li>
+        </ul>
+        <p class="text-xs text-muted">
+          {{ t('spec.node.rule.unmarkedNumbersHint') }}
+        </p>
+      </section>
 
       <!-- Story -->
       <dl

@@ -237,7 +237,7 @@ function rule(issues: Issues, data: Record<string, unknown>, options: SemanticVa
 	else if (!isUuidV7(parent)) issues.add('semantic.invalid_id', `/${RULE_PARENT_FIELD}`, 'parent is the lowercase UUIDv7 internal ID of a Feature (D57, D321).')
 	if (data.rank === undefined) issues.add('semantic.required', '/rank', 'rank is required; the tool assigns it from the position (11 §2).')
 	else if (!isRank(data.rank)) issues.add('semantic.invalid_value', '/rank', `rank is an order key of 1 to ${MAX_RANK_LENGTH} characters of 0-9, A-Z and a-z (an integer part, then a fraction not ending in 0); the tool assigns it (11 §2).`)
-	issues.list.push(...validateFragments(data.statement, '/statement', 'statement'))
+	issues.list.push(...validateFragments(data.statement, '/statement', 'statement', { markedText: true }))
 	issues.list.push(...validateAnchorsField(data, ''))
 	issues.list.push(...validateDecisionTableField(data, ''))
 	issues.list.push(...validateGuardAnchors(data, ''))

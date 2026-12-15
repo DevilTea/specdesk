@@ -299,6 +299,8 @@ const FRAGMENT_INPUT_FIELDS: readonly string[] = Object.freeze(['statement', 'de
 const FRAGMENT_SYNTAX = Object.freeze({ isAlias: (value: string) => SEMANTIC_ALIAS_PATTERN.test(value), isKey: isNameReference })
 /** Scenario 的步驟另外接受值的佔位 `{{value:<欄>}}`（W-03f）。 */
 const STEP_SYNTAX = Object.freeze({ ...FRAGMENT_SYNTAX, valueMarkers: true })
+/** Rule 的 statement（W-08）：`{{number:…}}`、`{{plain:…}}` 換成數值片段和純文字片段（21 §2「數值和純文字的標記」）。 */
+const STATEMENT_SYNTAX = Object.freeze({ ...FRAGMENT_SYNTAX, markedText: true })
 
 // ---- 暫時代號 ----
 
@@ -352,18 +354,20 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 	// `key` 先換成暫時 ID，整批套用之後才解析（{@link Batch.resolveKeys}）。
 	const keys = new Map<string, KeyReference>()
 	const hints: InputHint[] = []
-	const fragments = (value: unknown, path: string, index: number, step = false): unknown => {
+	const fragments = (value: unknown, path: string, index: number, place: 'step' | 'statement' | 'other' = 'other'): unknown => {
 		if (Array.isArray(value)) {
 			return value.map((fragment, at) => isRecord(fragment) && typeof fragment.ref === 'string' && fragment.ref.startsWith(ALIAS_PREFIX) ? { ...fragment, ref: ref(fragment.ref, `${path}/${at}/ref`) } : fragment)
 		}
 		if (typeof value !== 'string') return value
-		const parsed = parseFragmentString(value, step ? STEP_SYNTAX : FRAGMENT_SYNTAX)
+		const parsed = parseFragmentString(value, place === 'step' ? STEP_SYNTAX : place === 'statement' ? STATEMENT_SYNTAX : FRAGMENT_SYNTAX)
 		for (const item of parsed.lookalikes) hints.push({ index, path, message: lookalikeMessage(item) })
 		const reported = new Set<string>()
 		return parsed.pieces.map((piece) => {
 			if ('text' in piece) return { text: piece.text }
 			// 值的佔位（W-03f）：名稱先原樣放著，例子表換成存放的形式之後才換成欄 ID（{@link Batch.resolveExpressions}）。
 			if ('valueName' in piece) return { value: piece.valueName }
+			// 數值片段和純文字片段（W-08）：原文照寫的存。
+			if ('number' in piece || 'plain' in piece) return piece
 			const target = piece.pending
 			if (target.type === 'id') return { ref: target.id }
 			if (target.type === 'alias') {
@@ -413,7 +417,7 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		if (Object.hasOwn(copy, DERIVED_FROM_FIELD)) copy[DERIVED_FROM_FIELD] = refs(copy[DERIVED_FROM_FIELD], `${path}/${DERIVED_FROM_FIELD}`, alias => `${String(alias)} is not defined in this batch. Topics are not created by this tool: create the topic first with create_topic and put its ID in derivedFrom (24 §1).`)
 		if (Object.hasOwn(copy, 'decisionTable')) copy.decisionTable = table(copy.decisionTable, `${path}/decisionTable`, index)
 		for (const field of FRAGMENT_INPUT_FIELDS) {
-			if (Object.hasOwn(copy, field)) copy[field] = fragments(copy[field], `${path}/${field}`, index)
+			if (Object.hasOwn(copy, field)) copy[field] = fragments(copy[field], `${path}/${field}`, index, field === 'statement' ? 'statement' : 'other')
 		}
 		// Scenario 的步驟（F-06；11 §2、24 §1〔推得：D342〕）：一步可以寫成字串（就是它的 `text`），`text` 也可以寫字串，都照上面的
 		// 字串寫法換成片段陣列。不是陣列的段落、其他形狀的步驟照原樣，由內容檢查拒絕。
@@ -423,8 +427,8 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 			copy[section] = list.map((step, at) => {
 				const where = `${path}/${section}/${at}`
 				const textAt = typeof step === 'string' ? where : `${where}/text`
-				if (typeof step === 'string') return { text: fragments(step, where, index, true) }
-				return isRecord(step) && Object.hasOwn(step, 'text') ? { ...step, text: fragments(step.text, textAt, index, true) } : step
+				if (typeof step === 'string') return { text: fragments(step, where, index, 'step') }
+				return isRecord(step) && Object.hasOwn(step, 'text') ? { ...step, text: fragments(step.text, textAt, index, 'step') } : step
 			})
 		}
 		if (Object.hasOwn(copy, 'anchors')) copy.anchors = anchors(copy.anchors, `${path}/anchors`)

@@ -518,6 +518,7 @@
       "lifecycle_ref_ambiguous": "A guard names an event key that condition anchors of this Rule use on more than one Lifecycle, so it is unclear which one is meant. Refer to the event by its ID.",
       "text_looks_like_ref": "Part of this text looks like a reference but is not written as one, so it was kept as text. Fix it to make it a reference; if it is meant as text, there is nothing to do.",
       "text_looks_like_id": "This text contains what looks like an internal ID. If it names a Rule or a noun, make it a reference so that changing or deleting the target is tracked.",
+      "text_number_unmarked": "This text has numbers that are not marked. Mark a meaningful number as a number fragment, and a number that is not a value (a section or decision number) as a plain-text fragment. This is information only.",
       "invalid_move": "Only Rules can be moved.",
       "invalid_relation": "This node has no relation of that kind.",
       "relation_not_found": "The relation does not name that target.",
@@ -781,7 +782,7 @@
       "sampling_incomplete": "Sampling a formula or predicate did not finish."
     },
     "rule": {
-      "normalization_hint": "This rule's statement has a number, but the rule has no decision table, formula or Predicate, so nothing checks that number. Write it as structured content, or mark the rule as not needing it. This is information only."
+      "normalization_hint": "This rule's statement has a number fragment, but the rule has no decision table, formula or Predicate, and no Predicate linked by an invariant anchor holds that number, so nothing checks it. Write it as structured content, or mark the rule as not needing it. This is information only."
     },
     "property": {
       "counterexample": "Some valid inputs make an authored property false.",
@@ -1863,7 +1864,9 @@
           "event": "event",
           "state": "state"
         },
-        "anchorPredicate": "Linked Predicate"
+        "anchorPredicate": "Linked Predicate",
+        "unmarkedNumbers": "Unmarked number in the statement ({n}) | Unmarked numbers in the statement ({n})",
+        "unmarkedNumbersHint": "Mark a meaningful number as a number fragment, and a number that is not a value (a section or decision number) as a plain-text fragment; marked numbers are no longer listed. This is information only."
       },
       "scenario": {
         "given": "Given",

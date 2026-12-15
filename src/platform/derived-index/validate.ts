@@ -28,6 +28,7 @@ import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel }
  * | `lifecycle.define_warning`、`assertion_failed`、`check_incomplete` 和整合層的 lint（`src/platform/semantic/lifecycle-lint.ts`） | advisory | 沒有軟刪除的 Lifecycle 的 merifold 檢查和整合層檢查，每一筆帶 `kind` | 11 §7.4、24 §1、D241、D265、D276 |
  * | `lifecycle.state_unreachable_under_guards`、`guard_check_incomplete`；`assertion_failed` 照決策表的 guard 重新分類（`src/platform/semantic/guard-abstraction.ts`） | advisory | 有條件事件的 guard 的 Lifecycle：照 guard 之下的結論改列資訊、保留已知矛盾附反例的值、guard 之下走不到的狀態是未完成，組合超過上限或表不能分析時檢查沒有完成 | 11 §7.4、D396、D405 |
  * | `semantic.text_looks_like_id` | advisory | 沒有實際上已刪除的 Rule statement、名詞 `definition`、Scenario 步驟（F-06）的文字片段裡有像內部 ID 的字串（`kind: 'information'`，不屬於 D276 的四種；F-03，`src/platform/semantic/fragments.ts`） | 21 §2〔共識：D324〕〔推得：D276、D324、D342〕 |
+ * | `semantic.text_number_unmarked` | advisory | 沒有實際上已刪除、沒有標「不需要正規化」的 Rule 的 statement 文字片段裡有沒有標示的數字，每個文字片段一筆（`kind: 'information'`，不屬於 D276 的四種；W-08，`src/platform/semantic/normalization.ts`） | 11 §6〔共識：D413〕 |
  *
  * merge 前的驗證另外比對目標分支（{@link vanishedNodes}）：
  *

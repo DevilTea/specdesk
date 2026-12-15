@@ -50,7 +50,7 @@ const SEED: readonly SemanticOperation[] = [
 	rule('tmp:r3', 'tmp:f', '門開著時才回報可通過。', { anchors: [{ lifecycleId: 'tmp:door', state: 'opened', kind: 'invariant' }] }),
 	rule('tmp:r4', 'tmp:f', '進出要留下紀錄。'),
 	{ op: 'create', kind: 'feature', alias: 'tmp:x', data: { title: '訪客登記', summary: '訪客的資料。' } },
-	rule('tmp:x1', 'tmp:x', '訪客要留下 1 組聯絡方式。'),
+	rule('tmp:x1', 'tmp:x', '訪客要留下 {{number:1 組}}聯絡方式。'),
 	scenario('tmp:s1', '住戶刷卡開門', ['tmp:r1'], { eventPath: { lifecycleId: 'tmp:door', events: ['open'] } }),
 	scenario('tmp:s5', '依角色開門', ['tmp:r2'], { examples: { inputs: ['role'], expects: ['access.allowed'], rows: [
 		{ title: '管理員', source: 'requirement', values: { role: 'admin' }, expect: { 'access.allowed': 'yes' } },
@@ -558,6 +558,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 		try {
 			// r2 的決策表：完整分析，沒有缺口、沒有矛盾，各自寫成一句；每個結果值和每一列的區域收在可以展開的清單裡。
 			const rule = await openNode(page, ids.r2!)
+			// 沒有標示的數字（W-08，D413）：statement 的文字裡沒有數字時不顯示這一塊。
+			expect(await rule.locator('[data-spec-node-unmarked-numbers]').count()).toBe(0)
 			const check = rule.locator('[data-spec-decision-check]')
 			await check.waitFor({ timeout: 15_000 })
 			expect(await check.getAttribute('data-spec-decision-status')).toBe('complete')
@@ -649,6 +651,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 
 			// 帶公式和 Predicate 的 Rule：人寫的 statement 和由結構產生的文字並排（D306）；型別、依賴、每個主張驗到哪裡。
 			const fee = await openNode(page, ids.fee!, 'fees')
+			// 沒有標示的數字（W-08，D413）：statement 文字裡的 500、100 列在 Rule 的檢視。
+			expect(await texts(page, `[data-spec-node][data-spec-node-id="${ids.fee}"] [data-spec-node-unmarked-numbers] li`)).toEqual(['500', '100'])
 			const definitions = fee.locator('[data-spec-definitions]')
 			await definitions.waitFor({ timeout: 15_000 })
 			expect(await definitions.locator('[data-spec-definitions-compare]').innerText()).toContain('押金滿 500 元免收手續費，否則收 100 元。')
