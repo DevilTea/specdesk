@@ -858,6 +858,33 @@
     "unmanaged": "沒有人管理",
     "create": "建立專案"
   },
+  "inbox": {
+    "title": "收件匣",
+    "description": "提及你，或提及你擁有的職責的訊息，由新到舊。打開這一頁不會標成已讀。",
+    "loadError": "無法載入收件匣。",
+    "markFailed": "無法更新已讀狀態。",
+    "filter": {
+      "legend": "顯示",
+      "unread": "未讀",
+      "all": "全部"
+    },
+    "empty": "收件匣是空的。",
+    "emptyUnread": "沒有未讀的通知。",
+    "unread": "未讀",
+    "reason": {
+      "direct": "提及你",
+      "role": "提及你擁有的職責",
+      "both": "提及你和你擁有的職責"
+    },
+    "impactThread": "影響確認",
+    "unavailable": "這則訊息現在讀不到。",
+    "noScreen": "這個留言串不屬於變更集，目前沒有畫面可以打開。",
+    "open": "打開變更集",
+    "markRead": "標成已讀",
+    "markUnread": "標成未讀",
+    "markAllRead": "全部標成已讀",
+    "more": "載入更多"
+  },
   "project": {
     "loadError": "無法載入這個專案。",
     "notFound": {
@@ -889,7 +916,8 @@
       "settings": "專案設定",
       "changeSets": "變更集",
       "branches": "分支",
-      "spec": "Spec"
+      "spec": "Spec",
+      "inbox": "收件匣"
     },
     "banner": {
       "archivedTitle": "這個專案已經封存",

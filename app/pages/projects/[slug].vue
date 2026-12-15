@@ -5,12 +5,14 @@ import type { NavigationMenuItem } from '@nuxt/ui'
 import WorkbenchPage from '../../components/workbench/WorkbenchPage.vue'
 import WbLoadError from '../../components/workbench/WbLoadError.vue'
 import ProjectStateBadges from '../../components/projects/ProjectStateBadges.vue'
+import { provideInboxUnread } from '../../composables/useInboxUnread'
 import { provideProject } from '../../composables/useProject'
 import { useAccess } from '../../composables/useAccess'
 import { useAction } from '../../composables/useAction'
 import { useWorkbenchFeedback } from '../../composables/useWorkbenchFeedback'
 import { useWorkbenchFormat } from '../../composables/useWorkbenchFormat'
 import { httpsTokenExpiryReminder } from '../../utils/credential-expiry'
+import { unreadBadge } from '../../utils/inbox-view'
 
 /**
  * 專案的外殼（P0-18）：讀一次專案和我的成員資格（`GET /api/projects/:slug`），用 provide 給底下每一頁（`useProject`），
@@ -40,12 +42,19 @@ const section = computed(() => route.path.slice(base.value.length).replace(/^\/+
 
 const SETUP_SECTIONS = new Set(['setup', 'members', 'roles', 'settings'])
 
+// 收件匣（27 §5、D150）：我是成員、專案的狀態讓我讀內容時才有這個分頁，才讀未讀數；換分頁時重新讀（別人 mention 我不會主動通知頁面）。
+const inboxReadable = computed(() => Boolean(membership.value) && project.value !== undefined && !context.refusal('content.read'))
+const inboxUnread = provideInboxUnread(context, () => inboxReadable.value, t('inbox.loadError'))
+const inboxBadge = computed(() => unreadBadge(inboxUnread.count.value))
+watch([inboxReadable, section, slug], ([readable]) => { if (readable) void inboxUnread.refresh() }, { immediate: true })
+
 const tabs = computed<NavigationMenuItem[]>(() => {
 	if (!project.value || !membership.value) return []
 	const items: (NavigationMenuItem & { key: string })[] = [
 		{ key: '', label: t('project.tabs.overview'), icon: 'i-lucide-layout-dashboard' },
 		{ key: 'spec', label: t('project.tabs.spec'), icon: 'i-lucide-list-tree' },
 		{ key: 'change-sets', label: t('project.tabs.changeSets'), icon: 'i-lucide-git-pull-request' },
+		{ key: 'inbox', label: t('project.tabs.inbox'), icon: 'i-lucide-inbox', ...(inboxBadge.value ? { badge: { label: inboxBadge.value, color: 'primary' as const }, 'data-inbox-unread-count': inboxBadge.value } : {}) },
 		{ key: 'branches', label: t('project.tabs.branches'), icon: 'i-lucide-git-branch' },
 		{ key: 'setup', label: inSetup.value ? t('project.tabs.setup') : t('project.tabs.connection'), icon: 'i-lucide-plug' },
 		{ key: 'members', label: t('project.tabs.members'), icon: 'i-lucide-users' },
@@ -55,6 +64,7 @@ const tabs = computed<NavigationMenuItem[]>(() => {
 	]
 	return items
 		.filter(item => !inSetup.value || SETUP_SECTIONS.has(item.key))
+		.filter(item => item.key !== 'inbox' || inboxReadable.value)
 		.map(({ key, ...item }) => ({ ...item, to: key ? `${base.value}/${key}` : base.value, active: section.value === key, 'data-project-tab': key || 'overview' }))
 })
 

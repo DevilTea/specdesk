@@ -858,6 +858,33 @@
     "unmanaged": "No administrator",
     "create": "Create project"
   },
+  "inbox": {
+    "title": "Inbox",
+    "description": "Messages that mention you or a role you own, newest first. Opening this page does not mark anything as read.",
+    "loadError": "Could not load the inbox.",
+    "markFailed": "Could not update the read state.",
+    "filter": {
+      "legend": "Show",
+      "unread": "Unread",
+      "all": "All"
+    },
+    "empty": "The inbox is empty.",
+    "emptyUnread": "No unread notifications.",
+    "unread": "Unread",
+    "reason": {
+      "direct": "Mentions you",
+      "role": "Mentions a role you own",
+      "both": "Mentions you and a role you own"
+    },
+    "impactThread": "Impact confirmation",
+    "unavailable": "This message cannot be read right now.",
+    "noScreen": "This thread does not belong to a change set, so there is no screen to open yet.",
+    "open": "Open change set",
+    "markRead": "Mark as read",
+    "markUnread": "Mark as unread",
+    "markAllRead": "Mark all as read",
+    "more": "Load more"
+  },
   "project": {
     "loadError": "Could not load this project.",
     "notFound": {
@@ -889,7 +916,8 @@
       "settings": "Project settings",
       "changeSets": "Change sets",
       "branches": "Branches",
-      "spec": "Spec"
+      "spec": "Spec",
+      "inbox": "Inbox"
     },
     "banner": {
       "archivedTitle": "This project is archived",
