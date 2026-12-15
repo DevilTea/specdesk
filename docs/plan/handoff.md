@@ -18,6 +18,7 @@
   - W-05（guard 抽象，D396、D405）：完成（2026-12-15，#173），見 §1.2.2。
   - W-08（數值片段和沒有標示的數字，D413）：完成（2026-12-15，#175），見 §1.2.3。
   - S-01（檢查能力的 spike）：完成（2026-12-15，#178），[報告](../research/2026-12-15-s01-checking-capability-spike/README.md)；結論 owner 在 2026-12-15 照建議決定，記成 D416–D420，見 §1.2.4。
+  - Lifecycle 檢查和公式證明的上限改成平台設定（D421）：完成（2026-12-15），見 §1.2.5。
   - 第 1 階段剩下的 P1 項目（P1-02、P1-24、P1-27、P1-28、P1-29 的其餘部分、P1-31、P1-33）：照計畫等 W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成才繼續。
 - 各項目的狀態以 [phase-1.md](phase-1.md) 表格的「狀態」欄為準，每個 PR merge 後更新。
 
@@ -246,13 +247,23 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **測試**：`tests/number-fragments.test.ts`（19 個）、`tests/normalization-coverage.test.ts`、`tests/platform-projects-impact.test.ts`（寫入回應）、`tests/workbench-spec-browser.test.ts`（Rule 檢視的清單）。既有測試裡 statement 有數字的 fixture 改成數值片段。
 - **沒有處理的小邊界**（獨立 review 指出，影響小）：沒有標示的數字裡，全形逗號會把前後兩個數字併成一項（`1，2`）；像內部 ID 的字串只看數字開頭的位置，緊貼著 ID 前後的數字可能多列或漏列。
 
-### 1.2.4 S-01 的決定（2026-12-15，分支 `docs/s01-decisions`）
+### 1.2.4 S-01 的決定（2026-12-15，#179）
 
 - **決定**：owner 對 S-01 報告的「要 owner 決定的事」回答「照建議訂」。D416：預設照舊用具名事件，次數會影響之後能發生什麼、上限是固定小數字時可以寫成計數器 member，上限 10 以內、好幾個計數器時（上限 + 1）的乘積大約 1,000 以內（指引，系統不擋），修訂 D243 第 4 點。D417：上限狀態標 `final`；會歸零的計數器也可以寫，檢查到的是每一輪的上限。D418：D263 的固定說明改成「不算次數，除非作者把次數寫成模型裡的狀態；沒有時間」，修訂 D405 第 (3) 點。D419：專用的計數器語法等 dogfood，會看資料的 model checking 照舊不做。D420：D313 不變，單一 list 的量詞寫法進 skill。
 - **改了什麼**：`decisions.md` 加 D416–D420，D243、D263、D345、D405 那幾列加註；11 §7.5「次數和時間」（舊的文字劃掉，寫法、成本和沒有驗證的事標〔推得：D416、D417〕）、§2 名詞那一條、§7.4、§9 第 7 題；18 §2.1 的假設說明；26 §7 第 2、6 題加註；backlog §11 三項；`src/platform/semantic/coverage.ts` 的 `LIFECYCLE_ANALYSIS_ASSUMPTIONS` 第三句和註解，`tests/handoff-context.test.ts` 寫死的那一句；skill `authoring.md` §3 加量詞的寫法；phase-1.md 的 P1-29、S-01 和「這一輪不處理的缺口」；報告的狀態列。skill 還沒有 Lifecycle 的撰寫方法（P1-29 的其餘部分），計數器的指引等那時寫進去，P1-29 的列寫明了。
 - **量測**：11 §7.5 和 D416 的數字是 2026-12-15 在產品的管線重跑的（Node 24、雲端開發環境、單次執行，工作量上限 1,000,000），不是報告裡 Node 22、bedrock 預設上限的數字。
 - **自己定的判讀**（還沒有經 owner 逐項看過）：(1) 五題拆成 D416–D420 五個編號，D416 是指引和大小、D417 是上限狀態和歸零、D418 是固定說明、D419 是專用語法和會看資料的 model checking、D420 是量詞。(2) 常數的英文："The model does not count how many times something happened, unless the author wrote the count as states of the model; it has no time."，三句的條數不變，前兩句不動。(3) 11 §7.5 的寫法細節：計數器只有 `inc`（歸零的另有一個事件）、不用列進 `finalMembers`、上限是名詞時照舊用具名事件；這些來自報告的實驗，標〔推得〕。(4) skill 的量詞範例用「數量小於 1 的品項數」（`sum` 字面值 1、`where` 用 `not` 包 `gte`），寫入和 validate 在暫時的 Workspace 試過沒有錯誤；「至少一筆」寫成「符合的筆數大於 0」；證明拿不到的說明套在性質和帶 `assume` 的錨點 Predicate 上，寫成「大約 4 筆以上」。(5) 26 §7 第 2、6 題和 11 §7.4 那一條也加註 S-01 的結論，報告只提到 11 §7.5、18 §2.1 和 backlog。
 - **沒有驗證的**：計數器加上 guard 抽象（W-05）；計數器經過 MCP 寫入、Workbench 顯示和 Gherkin 匯出；彼此會互相影響的計數器。
+
+### 1.2.5 Lifecycle 檢查和公式證明的上限（2026-12-15，D421）
+
+- **決定**：owner 在 2026-12-15 回答「照建議訂連同先前兩件一起開新卡處理」，兩組上限和 guard 抽象的上限（D415）同一個做法：改成平台設定，預設值量過之後定；specdesk 自己帶證明的上限，bedrock 的預設不動。
+- **改了什麼**：新的 `src/platform/semantic/check-limits.ts`（兩個設定、跟著走的上限怎麼算、目前生效的值）；`src/platform/config.ts` 讀 `SPECDESK_LIFECYCLE_WORK_LIMIT`（預設 4,000,000）和 `SPECDESK_PROOF_CASE_LIMIT`（預設 4,096），`setPlatformConfig` 時生效；`lifecycle-check.ts`、`guard-abstraction.ts`、`derived-paths.ts` 改用生效的 Lifecycle 上限，原本的常數 `LIFECYCLE_DEFINE_LIMITS`、`LIFECYCLE_ASSERTION_LIMITS`、`DERIVED_PLAN_LIMITS` 拿掉；`expression-sampling.ts` 呼叫 `proveExpression`、`checkExpression`、`analyzeExpressionBranches` 時帶上限。文件：11 §7.2「上限」、§6「證明的上限」、§7.5，29 §4，README 的設定表，skill 的撰寫方法（「大約 4 筆」改成「大約 5 筆」）。
+- **量測**：都在 11 §7.2 和 §6。2026-12-15、產品的管線、Node 24、雲端開發環境、單次執行；公式證明放大倍數的那一組是直接呼叫 bedrock 量的，4 筆和 5 筆另外在產品的管線確認過。
+- **測試**：用 `ringModel(12)` 之類「超過上限」的模型的測試是照 1,000,000 做的，這些測試（或整個檔案）用 `setCheckLimits` 固定在 1,000,000，結束時改回預設。
+- **自己定的判讀**（〔推得：D421〕，還沒有經 owner 逐項看過）：(1) 每一組只開一個設定，其他上限照固定比例跟著走；(2) 設定的名稱和範圍；(3) 預設值 4,000,000 和 4,096；(4) Lifecycle 的 `define()`、assertion、衍生路徑和 guard 抽象裡不帶 guard 的分析共用一個設定；(5) 證明的上限只用在需要證明的主張，邊界建議和 mutant 照舊用 bedrock 的預設；(6) 「檢查沒有完成」的訊息寫出設定的名稱和現在的值；(7) 不加時間上限，檢查中途不讓出執行緒，檢查不搬出寫入路徑。
+- **沒有驗證的**：數字都是單次執行、雲端開發環境，沒有在正式部署的機器上量；調到很高時服務會停多久只從每 1,000,000 工作量的時間推算；會歸零的計數器沒有在新的預設下重跑；`specdesk-spec` 目前的內容太小（沒有加總、Lifecycle 很小），看不出上限的影響。
+- **沒有改的**：整合層檢查列出可達轉移的上限（`LIFECYCLE_ANALYSIS_LIMITS`，工作量 20,000,000）和 `eventPath` 重放的上限（`EVENT_PATH_REPLAY_MAX_WORK`，1,000,000）還是固定值；邊界建議和 mutant 的證明用 bedrock 的預設。要不要一起改成設定沒有問過 owner。
 
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
@@ -304,7 +315,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 4. ~~W-05~~ 完成（2026-12-15，#173），見 §1.2.2。
 5. ~~W-08~~ 完成（2026-12-15，#175），見 §1.2.3。
 6. ~~S-01~~ 完成（2026-12-15，#178），[報告](../research/2026-12-15-s01-checking-capability-spike/README.md)。產出是研究報告，沒有改產品和 RFC；結論 owner 在 2026-12-15 決定（D416–D420），RFC、skill 和產品的固定說明照改，見 §1.2.4。
-7. W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了，S-01 的結論也決定了（D416–D420）；下一步等 owner 決定恢復第 1 階段剩下的項目的時機，在那之前不開始新的項目。
+7. W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了，S-01 的結論也決定了（D416–D420）；兩組檢查上限也改成設定了（D421，§1.2.5）；下一步等 owner 決定恢復第 1 階段剩下的項目的時機，在那之前不開始新的項目。
 
 ### 2.2 各項開工前要讀的 RFC
 
@@ -330,6 +341,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **RFC 裡的〔待討論〕**（`node docs/rfc/tools/check.mjs` 會列出）：`cross-cutting/26-packaging-migration.md` §7（Expression、Predicate、Operation Contract 的研究）和「Operation Contract 放在哪一層」；`domains/16-api-contract.md` §1「產生的部分不存檔」裡引用名詞的寫法（這一條本身是〔共識：D333〕，只有引用名詞的寫法在第 4 階段決定）。這些都不在 W-03 的範圍裡。Operation Contract 在 2026-12-14 定了方向（D406），仍然是待研究。guard 抽象、提早寫一小塊規格、正規化覆蓋率的設計題在 2026-12-14 定案（D400–D402、D405）。
 - ~~W-05 的上限數值~~：owner 在 2026-12-15 選定 4096，量過之後照改（D414）；同一天改成可以調整、預設值量過之後定（D415）。
 - **W-05 上限的判讀**（D415 推得的部分，不急）：(1) 預設值 1,048,576 組、工作量 50,000,000，最久約 5 到 30 秒；(2) 用平台的環境變數調整，要重啟才生效，沒有做成每個 Workspace 各自設定；(3) 檢查還是在讀取鎖裡跑，長時間的檢查和 HTTP、MCP 用戶端的逾時怎麼配合沒有看過。
+- **Lifecycle 檢查和公式證明上限的判讀**（D421 推得的部分，不急）：§1.2.5 列的七點；最主要的是預設值 4,000,000（寫入時鎖裡最久大約 1 秒）和 4,096（證不出的主張最久大約 0.4 秒），以及檢查不搬出寫入路徑。
 - **W-05 的判讀**：§1.2.2 列的判讀 RFC 11 §7.4 標〔推得：D405〕，還沒有經 owner 確認；其中狀態謂詞 `enabled`、`deadEnd` 不看 guard，所以 guard 讓一個非終點狀態的出口全部不產生時，「不會卡住」的 invariant 抓不到（「之後一定會」的抓得到）。
 - ~~W-06 開工時要先確認的事~~：W-06 在 2026-12-14 完成（[w06-record.md](w06-record.md)）。
 - **長期的 specdesk 實例架在哪裡**（D401）：整份重寫之前由 owner 決定。接手開發的雲端環境的 proxy 擋 push 到 `refs/specdesk/*` 和刪分支，w06-record.md §2 有細節；平台在這裡不能直接綁 GitHub 上的 repo（403 被分類成沒有寫入權限，沒有走到改推分支的退路；退路也會碰到 proxy 擋刪分支）。這個環境只適合像 W-06 那樣綁本機副本再用 git push。

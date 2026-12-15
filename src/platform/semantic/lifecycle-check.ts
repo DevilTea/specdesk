@@ -12,6 +12,7 @@ import {
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
+import { activeLifecycleLimits, LIFECYCLE_WORK_LIMIT_VARIABLE } from './check-limits'
 import type { LifecycleConditionRef, LifecycleDomainResolution, LifecycleDomainResolver } from './decision-table-check'
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { lifecycleDigest } from './lifecycle'
@@ -31,9 +32,10 @@ import { LIFECYCLE_RESOURCE_KIND } from './schema'
  * **預算**（11 §7.2：`defineLifecycle()`、`verifyLifecycleAssertions` 都帶上限，數值在實作時決定）：用 bedrock 自己的上限，不另外計時：
  * - 可達狀態數是 `maxSnapshots`，時間用工作量（`maxWork`、`maxTransitions`）代表。工作量是確定的計數，不是牆上時間：同一份模型在任何
  *   機器、SQLite 或 PostgreSQL 上都得到同樣的結果，`defineLifecycle()` 是同步的，計時也停不下來。
- * - 數值見 {@link LIFECYCLE_DEFINE_LIMITS}、{@link LIFECYCLE_ASSERTION_LIMITS}。試作裡最大的模型（專案加變更集，
- *   `cross/project-with-change-set.model.json`）`defineLifecycle()` 用了約 21 萬工作量、468 個 snapshot，`verifyLifecycleAssertions` 約 22 萬工作量；
- *   上限留約 5 倍的餘裕。在開發機上 100 萬工作量約 0.1 秒，`defineLifecycle()` 在儲存引擎的獨占鎖裡執行，所以不用 bedrock 的預設（1000 萬）。
+ * - 數值是平台設定 `SPECDESK_LIFECYCLE_WORK_LIMIT`（`check-limits.ts`，D421），預設 4,000,000；快照數和轉換數的上限照比例跟著走。
+ *   `defineLifecycle()` 和 `verifyLifecycleAssertions` 各用一份。試作裡最大的模型（專案加變更集，`cross/project-with-change-set.model.json`）
+ *   `defineLifecycle()` 用了約 21 萬工作量、468 個 snapshot，`verifyLifecycleAssertions` 約 22 萬工作量。`defineLifecycle()` 是同步的，而且在儲存引擎的
+ *   獨占鎖裡執行：預設之下最久約 1 秒（雲端開發環境，量測在 11 §7.2「上限」），所以預設不用 bedrock 的 1000 萬。
  * - 超過上限時 bedrock 回報 `incomplete`（`VALIDATION_BUDGET_EXCEEDED`，或 assertion 的 `status: 'incomplete'`）。有 `error` 一律
  *   拒絕寫入；模型編譯完成、沒有 `error`、只是探索可達狀態時超過上限，寫入照樣成功，產生 `lifecycle.check_incomplete`（11 §7.2、
  *   D241）；上限在編譯完成之前就用完（例如 `maxDepth`、`maxDataNodes`），有效性沒有檢查過，拒絕寫入（11 §7.2〔推得：D250〕）。
@@ -55,12 +57,10 @@ import { LIFECYCLE_RESOURCE_KIND } from './schema'
  * 批次寫入的回應和讀取共用；改 `key` 或說明不改變 Config（D337），所以照樣命中。
  */
 
-/** `defineLifecycle()` 的上限（11 §7.2）。其他上限（`maxDataNodes`、`maxDepth`、`maxMacrostepWork`）用 bedrock 的預設。 */
-export const LIFECYCLE_DEFINE_LIMITS: Readonly<Partial<LifecycleValidationLimits>> = Object.freeze({ maxWork: 1_000_000, maxSnapshots: 20_000, maxTransitions: 100_000 })
-
-/** `verifyLifecycleAssertions` 的上限（11 §7.2）：所有 assertion 共用。 */
-export const LIFECYCLE_ASSERTION_LIMITS: Readonly<Partial<LifecycleAssertionLimits>> = Object.freeze({ maxWork: 1_000_000, maxSnapshots: 20_000, maxTransitions: 100_000 })
-
+/**
+ * 只給測試和量測指定上限；沒有給的用目前生效的設定（{@link activeLifecycleLimits}，11 §7.2）。`define` 是 `defineLifecycle()` 的上限，其他上限
+ * （`maxDataNodes`、`maxDepth`、`maxMacrostepWork`）用 bedrock 的預設；`assertions` 是 `verifyLifecycleAssertions` 的上限，所有 assertion 共用。
+ */
 export type LifecycleLimits = Readonly<{ define?: Readonly<Partial<LifecycleValidationLimits>>; assertions?: Readonly<Partial<LifecycleAssertionLimits>> }>
 
 /** 檢查結果的等級：模型無效（只會出現在繞過服務的檔案），或 D241 的建議性診斷。 */
@@ -105,9 +105,24 @@ const CACHE_SIZE = 64
 type Cached = { definition: LifecycleDefinition; assertions?: LifecycleAssertionReport }
 const cache = new Map<string, Cached>()
 
+/** 實際用的上限：呼叫端指定的，不然是目前生效的設定。 */
+function effective(limits: LifecycleLimits | undefined): Required<LifecycleLimits> {
+	const active = activeLifecycleLimits()
+	return { define: limits?.define ?? active, assertions: limits?.assertions ?? active }
+}
+
+/**
+ * 超過上限的訊息裡指出要調哪一個設定（D421）；呼叫端自己指定上限時（測試）不提。`governed`：用完的是這個設定管的上限
+ * （工作量、快照、轉移）；深度和 macrostep 的上限不跟著設定走，不提。
+ */
+function settingHint(limits: LifecycleLimits | undefined, part: 'define' | 'assertions', governed: boolean): string {
+	return limits?.[part] || !governed ? '' : `; the limit is ${LIFECYCLE_WORK_LIMIT_VARIABLE}, now ${activeLifecycleLimits().maxWork}`
+}
+
 function cached(config: unknown, limits: LifecycleLimits | undefined): Cached {
 	const digest = lifecycleDigest(config)
-	const key = limits ? `${digest}\0${JSON.stringify(limits)}` : digest
+	const used = effective(limits)
+	const key = `${digest}\0${JSON.stringify(used)}`
 	const hit = cache.get(key)
 	if (hit) {
 		// 最近用過的移到最後。
@@ -115,7 +130,7 @@ function cached(config: unknown, limits: LifecycleLimits | undefined): Cached {
 		cache.set(key, hit)
 		return hit
 	}
-	const entry: Cached = { definition: defineLifecycle(config, { validation: limits?.define ?? LIFECYCLE_DEFINE_LIMITS }) }
+	const entry: Cached = { definition: defineLifecycle(config, { validation: used.define }) }
 	cache.set(key, entry)
 	while (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!)
 	return entry
@@ -139,7 +154,7 @@ function declarationCount(config: unknown): number {
  *   檢查，`lifecycle.model_unverified`（拒絕；11 §7.2「『模型本身有效』要先確定」〔推得：D250〕）。
  * - warning → `lifecycle.define_warning`（建議性）。
  */
-function defineFindings(compiled: CompiledLifecycle, definition: LifecycleDefinition): LifecycleFinding[] {
+function defineFindings(compiled: CompiledLifecycle, definition: LifecycleDefinition, limits?: LifecycleLimits): LifecycleFinding[] {
 	const root = rootPointer(compiled)
 	const findings: LifecycleFinding[] = []
 	for (const item of definition.diagnostics) {
@@ -151,7 +166,7 @@ function defineFindings(compiled: CompiledLifecycle, definition: LifecycleDefini
 		if (definition.statistics.compiledModels < declarations)
 			findings.push({ code: 'lifecycle.model_unverified', path: root, message: `The Lifecycle model check could not compile the model within its limits (${limit}; ${definition.statistics.compiledModels} of ${declarations} machines compiled), so whether it is valid was never checked; make it shallower or smaller (11 §7.2).`, level: 'invalid' })
 		else
-			findings.push({ code: 'lifecycle.check_incomplete', path: root, message: `The model compiled without errors, but exploring its reachable states did not finish within the check budget (${limit}); its behavior and assertions were not verified (11 §7.2, D241).`, level: 'advisory', kind: 'checkIncomplete' })
+			findings.push({ code: 'lifecycle.check_incomplete', path: root, message: `The model compiled without errors, but exploring its reachable states did not finish within the check budget (${limit}${settingHint(limits, 'define', !/depth|macrostep/iu.test(limit))}); its behavior and assertions were not verified (11 §7.2, D241).`, level: 'advisory', kind: 'checkIncomplete' })
 	}
 	for (const item of definition.diagnostics) {
 		// dead end 是未完成（D276）；其他 warning 比照決策表「到不了的規則」也是未完成〔推得：D276〕。
@@ -177,7 +192,7 @@ export function defineLifecycleModel(config: unknown, limits?: LifecycleLimits):
 export function lifecycleModelRefusals(data: unknown, limits?: LifecycleLimits): readonly Diagnostic[] {
 	const model = lifecycleModelOf(data)
 	if (!model) return validateLifecycleElements(data)
-	return defineFindings(model.compiled, defineLifecycleModel(model.compiled.config, limits)).filter(item => item.level === 'invalid').map(item => ({ code: item.code, path: item.path, message: item.message }))
+	return defineFindings(model.compiled, defineLifecycleModel(model.compiled.config, limits), limits).filter(item => item.level === 'invalid').map(item => ({ code: item.code, path: item.path, message: item.message }))
 }
 
 /** 整合層 lint 的這幾種要看編譯結果的狀態外殼；外殼因為 member 路徑太多沒有寫時不列（見檔頭）。 */
@@ -194,11 +209,11 @@ export function checkLifecycle(data: unknown, limits?: LifecycleLimits): Lifecyc
 	if (!model) return { digest, status: 'invalid', findings: validateLifecycleElements(data).map(item => ({ ...item, level: 'invalid' as const })) }
 	const { compiled } = model
 	const entry = cached(compiled.config, limits)
-	const findings = defineFindings(compiled, entry.definition)
+	const findings = defineFindings(compiled, entry.definition, limits)
 	if (findings.some(item => item.level === 'invalid')) return { digest, status: 'invalid', findings }
 	const lint = () => lintFindings(model, entry.definition)
 	if (!entry.definition.valid) return { digest, status: 'incomplete', findings: [...findings, ...lint()] }
-	entry.assertions ??= verifyLifecycleAssertions(entry.definition, { analysis: limits?.assertions ?? LIFECYCLE_ASSERTION_LIMITS })
+	entry.assertions ??= verifyLifecycleAssertions(entry.definition, { analysis: effective(limits).assertions })
 	const assertions = entry.assertions
 	const incomplete: LifecycleAssertionResult[] = []
 	for (const result of assertions.results) {
@@ -211,7 +226,7 @@ export function checkLifecycle(data: unknown, limits?: LifecycleLimits): Lifecyc
 		if (result.status === 'incomplete') incomplete.push(result)
 	}
 	if (incomplete.length > 0)
-		findings.push({ code: 'lifecycle.check_incomplete', path: rootPointer(compiled), message: compiled.message(`The Lifecycle assertion check did not finish within the check budget: ${incomplete.length} assertion(s) not verified (${incomplete.slice(0, 5).map(result => `${assertionKey(result.path)}: ${result.status === 'incomplete' ? result.reason : ''}`).join('; ')}${incomplete.length > 5 ? '; …' : ''}) (11 §7.2, D241).`), level: 'advisory', kind: 'checkIncomplete' })
+		findings.push({ code: 'lifecycle.check_incomplete', path: rootPointer(compiled), message: compiled.message(`The Lifecycle assertion check did not finish within the check budget: ${incomplete.length} assertion(s) not verified (${incomplete.slice(0, 5).map(result => `${assertionKey(result.path)}: ${result.status === 'incomplete' ? result.reason : ''}`).join('; ')}${incomplete.length > 5 ? '; …' : ''}${settingHint(limits, 'assertions', incomplete.some(result => result.status === 'incomplete' && result.reason !== 'depth' && result.reason !== 'macrostep'))}) (11 §7.2, D241).`), level: 'advisory', kind: 'checkIncomplete' })
 	findings.push(...lint())
 	return { digest, status: incomplete.length > 0 ? 'incomplete' : 'complete', findings, assertions }
 }

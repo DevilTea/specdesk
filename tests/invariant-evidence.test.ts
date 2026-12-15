@@ -12,6 +12,7 @@ import { blocksMerge } from '../src/platform/derived-index/validate'
 import { anchorPredicateKeyView, resolveAnchorPredicateName } from '../src/platform/semantic/anchor-predicate-key-view'
 import { validateAnchorsField } from '../src/platform/semantic/anchors'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { anchorCell, clearCoverageCaches, computeCoverage, INVARIANT_EXAMPLES_ASSUMPTIONS, LIFECYCLE_ANALYSIS_ASSUMPTIONS, type CoverageReport, type CoverageRow, type InvariantExamples, type LifecycleView } from '../src/platform/semantic/coverage'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { clearEventPathReplayCache } from '../src/platform/semantic/event-path'
@@ -478,27 +479,35 @@ describe('review fixes (W-03g1 review round 1)', () => {
 	}
 
 	it('gives no examples check mark when the eventPath is blocked or not fully replayed (11 §6)', async () => {
-		const members: Record<string, string> = {}
-		const events: Record<string, unknown> = {}
-		for (let index = 0; index < 12; index++) {
-			members[`m${index}`] = 'toggle'
-			events[`e${index}`] = [{ member: `m${index}`, event: 'flip' }, { member: `m${(index + 1) % 12}`, event: 'flip' }]
+		// 這個環是照舊的 1,000,000 工作量上限做的「超過上限」的模型（D421 之後預設是 4,000,000）。
+		setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: 1_000_000 })
+		try {
+			const members: Record<string, string> = {}
+			const events: Record<string, unknown> = {}
+			for (let index = 0; index < 12; index++) {
+				members[`m${index}`] = 'toggle'
+				events[`e${index}`] = [{ member: `m${index}`, event: 'flip' }, { member: `m${(index + 1) % 12}`, event: 'flip' }]
+			}
+			const ring = { kind: 'composition', id: 'ring', defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members, events }
+			const fee = { inputs: ['items', 'coupon'], expects: ['shipping'], rows: [row({ items: [item('999')], coupon: '0' }, { shipping: '80' })] }
+			const { engine, ids } = await workspace([
+				{ op: 'create', kind: 'lifecycle', alias: 'tmp:ring', data: keyViewOf({ subject: { title: '環', summary: '很大' }, model: ring }) },
+				scenario('tmp:walks', { eventPath: { lifecycleId: 'tmp:payment', events: ['submit'] }, examples: fee }),
+				scenario('tmp:blocked', { eventPath: { lifecycleId: 'tmp:payment', events: ['paymentAccepted'] }, examples: fee }),
+				scenario('tmp:unknown', { eventPath: { lifecycleId: 'tmp:ring', events: ['e0'] }, examples: fee }),
+			])
+			const codes = (await validate(engine)).map(item => item.code)
+			expect(codes).toEqual(expect.arrayContaining(['event_path.blocked', 'event_path.replay_incomplete']))
+			const cells = rowOf(await coverageOf(engine), ids['tmp:shipping']!).scenarios
+			const mark = (alias: string) => cells.find(cell => cell.scenarioId === ids[alias])!.examplesMark
+			expect(mark('tmp:walks')).toBeDefined()
+			expect(mark('tmp:blocked')).toBeUndefined()
+			expect(mark('tmp:unknown')).toBeUndefined()
+		
 		}
-		const ring = { kind: 'composition', id: 'ring', defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members, events }
-		const fee = { inputs: ['items', 'coupon'], expects: ['shipping'], rows: [row({ items: [item('999')], coupon: '0' }, { shipping: '80' })] }
-		const { engine, ids } = await workspace([
-			{ op: 'create', kind: 'lifecycle', alias: 'tmp:ring', data: keyViewOf({ subject: { title: '環', summary: '很大' }, model: ring }) },
-			scenario('tmp:walks', { eventPath: { lifecycleId: 'tmp:payment', events: ['submit'] }, examples: fee }),
-			scenario('tmp:blocked', { eventPath: { lifecycleId: 'tmp:payment', events: ['paymentAccepted'] }, examples: fee }),
-			scenario('tmp:unknown', { eventPath: { lifecycleId: 'tmp:ring', events: ['e0'] }, examples: fee }),
-		])
-		const codes = (await validate(engine)).map(item => item.code)
-		expect(codes).toEqual(expect.arrayContaining(['event_path.blocked', 'event_path.replay_incomplete']))
-		const cells = rowOf(await coverageOf(engine), ids['tmp:shipping']!).scenarios
-		const mark = (alias: string) => cells.find(cell => cell.scenarioId === ids[alias])!.examplesMark
-		expect(mark('tmp:walks')).toBeDefined()
-		expect(mark('tmp:blocked')).toBeUndefined()
-		expect(mark('tmp:unknown')).toBeUndefined()
+		finally {
+			setCheckLimits(undefined)
+		}
 	})
 
 	it('does not count a linked anchor when the shared budget ran out before every row was checked (D276)', async () => {

@@ -6,7 +6,7 @@ import { defineLifecycle, getReachableStateCount, getReachableStates, getReachab
 import { canonicalJsonStringify } from '../../src/domain/canonical-json'
 import { createUuidV7Generator } from '../../src/domain/uuid-v7'
 import { clearDerivedPathsCache, deriveLifecyclePaths } from '../../src/platform/semantic/derived-paths'
-import { LIFECYCLE_ASSERTION_LIMITS, LIFECYCLE_DEFINE_LIMITS } from '../../src/platform/semantic/lifecycle-check'
+import { activeLifecycleLimits } from '../../src/platform/semantic/check-limits'
 import type { CompiledLifecycle, LifecycleElementLeaf } from '../../src/platform/semantic/lifecycle-compile'
 import type { LifecycleCompositionElement, LifecycleElements, LifecycleFsmElement } from '../../src/platform/semantic/lifecycle-elements'
 import { lifecycleKeyView } from '../../src/platform/semantic/lifecycle-key-view'
@@ -69,7 +69,7 @@ const leafText = (leaves: readonly LifecycleElementLeaf[]) => leaves.map(leaf =>
  */
 export function analyzeCompiled(compiled: CompiledLifecycle) {
 	clearDerivedPathsCache()
-	const definition = defineLifecycle(compiled.config, { validation: LIFECYCLE_DEFINE_LIMITS })
+	const definition = defineLifecycle(compiled.config, { validation: activeLifecycleLimits() })
 	// 行為的 error（探索可達狀態時遇到的失敗）：bedrock 照順序探索宣告和可達狀態，遇到第一個失敗就停，後面的宣告不再檢查。順序
 	// 和名稱的排序有關，所以有好幾個失敗時回報哪一個、停下來之前已經列出哪些 warning，都會隨名稱改變（和見證路徑同一類，D337）。
 	// 這種模型寫入時就被拒絕（11 §7.4）；名稱無關的是「有行為的 error、模型無效」這個判定，只比這一點（D351）。預算邊界上「行為的
@@ -118,7 +118,7 @@ export function analyzeCompiled(compiled: CompiledLifecycle) {
 		rows.get(leafText(compiled.snapshot(transition.source)))!.push(`${compiled.resolve('event', rootId, transition.event)} -> ${leafText(compiled.snapshot(transition.target))}`)
 	}
 	const enabledTable = Object.fromEntries([...rows].map(([state, events]) => [state, events.sort()]).sort(([left], [right]) => left! < right! ? -1 : 1))
-	const assertions = Object.fromEntries(verifyLifecycleAssertions(definition, { analysis: LIFECYCLE_ASSERTION_LIMITS }).results.map(result => [compiled.locateConfigPath(result.path).element!, result.status]).sort(([left], [right]) => left! < right! ? -1 : 1))
+	const assertions = Object.fromEntries(verifyLifecycleAssertions(definition, { analysis: activeLifecycleLimits() }).results.map(result => [compiled.locateConfigPath(result.path).element!, result.status]).sort(([left], [right]) => left! < right! ? -1 : 1))
 	const effects = deriveLifecyclePaths(compiled.config, { coverage: 'effects' })
 	const global = deriveLifecyclePaths(compiled.config, { coverage: 'global' })
 	// 衍生路徑在上限內完成時比案例數和每個效果案例的效果（最後事件、長度、Then，D351）；截斷時（案例數或預算的上限）列出哪些案例

@@ -2,14 +2,15 @@ import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { defineLifecycle } from 'bedrock/lifecycle'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { FileNativePersistence } from '../src/persistence'
 import { categoryOfResource } from '../src/platform/change-sets/categories'
+import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { applySemanticBatch, MAX_SEMANTIC_BATCH_LIFECYCLES, SemanticBatchError, type SemanticBatchInput } from '../src/platform/semantic/batch'
 import { LIFECYCLE_COLLECTION, lifecycleValidator } from '../src/platform/semantic/collections'
 import { readDecisionTableReport } from '../src/platform/semantic/decision-table-check'
-import { checkLifecycle, LIFECYCLE_DEFINE_LIMITS, lifecycleDomainResolver, lifecycleModelRefusals } from '../src/platform/semantic/lifecycle-check'
+import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from '../src/platform/semantic/lifecycle-check'
 import { lifecycleElementsDigest, type LifecycleElements, type LifecycleFsmElement } from '../src/platform/semantic/lifecycle-elements'
 import { lifecycleKeyView } from '../src/platform/semantic/lifecycle-key-view'
 import { readSemanticNodeById, searchSemanticNodes, semanticOutline } from '../src/platform/semantic/reads'
@@ -39,6 +40,10 @@ vi.mock('bedrock/lifecycle', async (importOriginal) => {
 })
 
 const cleanup: string[] = []
+// 這個檔案的「超過預算」模型（ring(12)）是照 1,000,000 工作量挑的：整個檔案把 Lifecycle 的工作量上限設回這個數字，預設值另外測（D421）。
+beforeEach(() => { setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: 1_000_000 }) })
+afterEach(() => { setCheckLimits(undefined) })
+
 afterEach(async () => {
 	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
 })
@@ -261,8 +266,26 @@ describe('model checks as advisory diagnostics (11 §7.4, D241)', () => {
 		expect(check.status).toBe('incomplete')
 		expect(codes(check.findings)).toEqual([['lifecycle.check_incomplete', `/machines/${data.root}`]])
 		expect(check.assertions).toBeUndefined()
-		expect(checkLifecycle(data, { define: { ...LIFECYCLE_DEFINE_LIMITS, maxWork: 10_000_000, maxSnapshots: 50_000, maxTransitions: 250_000 } }).status).toBe('complete')
+		expect(checkLifecycle(data, { define: { maxWork: 10_000_000, maxSnapshots: 50_000, maxTransitions: 250_000 } }).status).toBe('complete')
 		expect(checkLifecycle(ring(8)).status).toBe('complete')
+	})
+
+	// 驗收依據（D421）：Lifecycle 的工作量上限是平台設定，預設 4,000,000；超過時的訊息寫出是哪一個設定和現在的值。ring(12) 在 1,000,000 之下做不完
+	// （上一個測試），預設之下做得完。
+	it('finishes under the default work limit what the old limit could not, and names the setting when the limit is reached (D421)', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
+		const data = ring(12)
+		const limited = checkLifecycle(data)
+		expect(limited.status).toBe('incomplete')
+		expect(limited.findings[0]!.message).toContain('the limit is SPECDESK_LIFECYCLE_WORK_LIMIT, now 1000000')
+		setCheckLimits(undefined)
+		expect(checkLifecycle(data).status).toBe('complete')
+		// 呼叫端自己指定上限時（測試）不提設定。
+		expect(checkLifecycle(data, { define: { maxWork: 1_000_000 } }).findings[0]!.message).not.toContain('SPECDESK_LIFECYCLE_WORK_LIMIT')
+		// assertion 的預算用完時也寫出設定。
+		setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: 10_000 })
+		const doc = importFixture('slice-a-final')
+		const assertions = checkLifecycle(doc)
+		expect(assertions.findings.find(item => item.code === 'lifecycle.check_incomplete')?.message).toContain('the limit is SPECDESK_LIFECYCLE_WORK_LIMIT, now 10000')
 	})
 
 	it('reports assertions over their budget as check incomplete', () => {

@@ -3,10 +3,10 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import fc from 'fast-check'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { canonicalJsonStringify } from '../src/domain/canonical-json'
-import { LIFECYCLE_DEFINE_LIMITS } from '../src/platform/semantic/lifecycle-check'
+import { CHECK_LIMITS_DEFAULT, lifecycleLimitsFor, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { compileLifecycle } from '../src/platform/semantic/lifecycle-compile'
 import { lifecycleElementsDigest, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 import { importLegacyLifecycle } from '../src/platform/semantic/lifecycle-import'
@@ -82,6 +82,10 @@ function bothNamings(elements: LifecycleElements) {
 	}
 	return { byKey, byId }
 }
+
+// 性質的產生器和存成 fixture 的反例都是照 1,000,000 工作量調的：整個檔案把 Lifecycle 的工作量上限設回這個數字（D421）。
+beforeEach(() => { setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: 1_000_000 }) })
+afterEach(() => { setCheckLimits(undefined) })
 
 describe('匯入器和編譯器的來回轉換（F-04a (3)）', () => {
 	it('舊格式 → 匯入 → key 名稱編譯：Config 和外殼逐字相同', { timeout: TIMEOUT }, () => {
@@ -163,11 +167,11 @@ describe('兩種名稱的分析結果相同，改 key 不改變 ID 名稱的輸�
 	})
 
 	// 同一個性質抽到的另一個反例（seed 534253302，模型存成 fixture）：兩種名稱都在同一個機器上用完預算、檢查沒有完成，但先用完的
-	// 預算不同（探索順序跟著名稱的排序走），訊息因此不同。預算邊界上的差異 D351 已經允許；名稱無關的是「這裡的檢查沒有完成」。
+	// 預算不同（探索順序跟著名稱的排序走），訊息因此不同。fixture 是照 1,000,000 工作量找到的，所以這裡指定這個上限。預算邊界上的差異 D351 已經允許；名稱無關的是「這裡的檢查沒有完成」。
 	it('預算邊界上兩種名稱先用完的預算可以不同：只比「檢查沒有完成」和位置，不比訊息（D351）', () => {
 		const legacy = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'lifecycle-counterexamples', 'budget-message.json'), 'utf8')) as Parameters<typeof importLegacyLifecycle>[0]
 		const elements = imported(legacy)
-		const incomplete = (naming: 'key' | 'id') => defineLifecycle(compileLifecycle(elements, naming).config, { validation: LIFECYCLE_DEFINE_LIMITS }).diagnostics.filter(item => item.severity === 'incomplete').map(item => [item.code, item.message])
+		const incomplete = (naming: 'key' | 'id') => defineLifecycle(compileLifecycle(elements, naming).config, { validation: lifecycleLimitsFor(1_000_000) }).diagnostics.filter(item => item.severity === 'incomplete').map(item => [item.code, item.message])
 		expect(incomplete('key')).toEqual([['VALIDATION_BUDGET_EXCEEDED', 'Validation work budget exhausted.']])
 		expect(incomplete('id')).toEqual([['VALIDATION_BUDGET_EXCEEDED', 'Engine work budget exhausted.']])
 		const { byKey, byId } = bothNamings(elements)

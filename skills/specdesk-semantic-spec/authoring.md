@@ -43,7 +43,7 @@ Do not confuse it with the `source` of a column: in a decision table input or an
     { "formula": "itemsWithoutQuantity" }, { "literal": { "type": "integer", "value": "0" } } ] } } } }
 ```
 
-  Evaluating such a count on examples works like any formula. A proof over it does not scale: a property or an anchor's sampled Predicate built on filtered sums usually exhausts the default proof limit once the list can hold about 4 or more items, so its evidence stops at examples or sampled, not proved. This is the expected result, not an error in the Rule.
+  Evaluating such a count on examples works like any formula. A proof over it does not scale: a property or an anchor's sampled Predicate built on filtered sums usually exhausts the proof limit once the list can hold about 5 or more items (with the platform's default limit; whoever runs the instance can raise it), so its evidence stops at examples or sampled, not proved. This is the expected result, not an error in the Rule.
 - Rows of one examples table share the Scenario's `eventPath`. Rows that need a different event path go in another Scenario. A Scenario uses either an `eventPath` or a state column for a given Lifecycle, not both (D354).
 
 ## 4. Naming discipline

@@ -1,6 +1,7 @@
 import { generateTestPlan, type LifecycleSnapshot, type TestPlanLimits } from 'bedrock/lifecycle'
 
 import { isRecord, type Diagnostic } from '../../domain/validation'
+import { activeLifecycleLimits } from './check-limits'
 import { LIFECYCLE_MEMBER_PATH_SEPARATOR, lifecycleDigest, snapshotStateEntries, stateEntryKey, type SnapshotLeaf } from './lifecycle'
 import { defineLifecycleModel } from './lifecycle-check'
 
@@ -31,7 +32,7 @@ import { defineLifecycleModel } from './lifecycle-check'
  *   沒有事件的初始案例；這裡替 `global` 多要一個，所以沒有 `compact` 時列出的案例數最多剛好是上限。加上 `compact` 時，上限套用在
  *   `compact` 之前：merifold 在產生到上限時停下來，再拿掉前綴案例，列出的可能比上限少，訊息照實寫出這兩個數字。超過時回傳已經
  *   產生的案例，標成 `truncated`（`reason: 'cases'`），附上 `derived.truncated`。
- * - 工作量、snapshot、轉換數用 {@link DERIVED_PLAN_LIMITS}（和 `defineLifecycle()` 同一個量級，試作的變更集模型用約 1.7 萬工作量）。超過時
+ * - 工作量、snapshot、轉換數用目前生效的 Lifecycle 上限（`check-limits.ts`，和 `defineLifecycle()` 同一份設定，D421；試作的變更集模型用約 1.7 萬工作量）。超過時
  *   同樣截斷（`reason: 'budget'`），附上 `derived.truncated`：merifold 回傳的部分案例仍然是合法的路徑。
  * - `defineLifecycle()` 沒有完成（超過預算，或模型無效：只會出現在繞過服務的檔案）時沒有 genuine 的 definition，不衍生任何路徑：
  *   `status: 'unavailable'`，附上 `derived.unavailable`。
@@ -55,9 +56,6 @@ export type DerivedCoverage = typeof DERIVED_COVERAGES[number]
  */
 export const DERIVED_MAX_CASES = 1000
 
-/** `generateTestPlan` 的其他上限（11 §7.2）：和 `defineLifecycle()` 的上限同一個量級（`lifecycle-check.ts`）。 */
-export const DERIVED_PLAN_LIMITS: Readonly<Omit<TestPlanLimits, 'maxCases'>> = Object.freeze({ maxWork: 1_000_000, maxSnapshots: 20_000, maxTransitions: 100_000 })
-
 /** 衍生路徑是什麼、不是什麼（D264、D265）：隨結果一起回傳，不讓讀的人把它當成測試結果。 */
 export const DERIVED_PATHS_CLAIM = 'Derived from the Lifecycle model, not executed: each path is a shortest event sequence from the initial state, planned from the Lifecycle model for the chosen coverage. An event or state on a path is reachable in the model; no product test has run.'
 
@@ -66,7 +64,7 @@ export type DerivedPathOptions = Readonly<{
 	compact?: boolean
 	/** 案例數上限（預設 {@link DERIVED_MAX_CASES}；只給測試調整）。 */
 	maxCases?: number
-	/** 其他上限（預設 {@link DERIVED_PLAN_LIMITS}；只給測試調整）。 */
+	/** 其他上限（預設是目前生效的 Lifecycle 上限；只給測試調整）。 */
 	limits?: Readonly<Partial<Omit<TestPlanLimits, 'maxCases'>>>
 }>
 
@@ -127,7 +125,7 @@ export function deriveLifecyclePaths(model: unknown, options: DerivedPathOptions
 	const coverage = options.coverage ?? 'effects'
 	const compact = options.compact === true
 	const maxCases = options.maxCases ?? DERIVED_MAX_CASES
-	const limits = { ...DERIVED_PLAN_LIMITS, ...options.limits, maxCases }
+	const limits = { ...activeLifecycleLimits(), ...options.limits, maxCases }
 	const digest = lifecycleDigest(model)
 	const key = `${digest}\0${coverage}\0${compact}\0${JSON.stringify(limits)}`
 	const hit = cache.get(key)

@@ -12,6 +12,7 @@ import { clearSnapshotDigestCache, engineSnapshot } from '../src/platform/derive
 import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { withGitSession } from '../src/platform/git/isolated-git'
 import { applySemanticBatch, SemanticBatchError } from '../src/platform/semantic/batch'
+import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { clearEventPathReplayCache, MAX_EVENT_PATH_EVENTS, replayEventPath, validateEventPathField, type EventPathReplayOptions } from '../src/platform/semantic/event-path'
 import type { LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 import { checkedScenarioCells } from '../src/platform/semantic/index-contributors'
@@ -356,6 +357,8 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 	})
 
 	it('reports an unfinished check when define() runs out of budget, and does not mark checked (11 §7.2)', async () => {
+		// 這個環是照舊的 1,000,000 工作量上限做的「超過上限」的模型（D421 之後預設是 4,000,000）；檔案最後的 afterEach 改回預設。
+		setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: 1_000_000 })
 		const { engine } = await setup()
 		const { ruleId } = await targets(engine)
 		const lifecycleId = await createLifecycle(engine, ringModel(12))
@@ -456,3 +459,5 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 		expect(pick(await validate(engine))).toEqual([['error', 'semantic.required', file, '/eventPath/events']])
 	})
 })
+
+afterEach(() => { setCheckLimits(undefined) })

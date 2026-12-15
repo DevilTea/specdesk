@@ -2,7 +2,7 @@ import { defineLifecycle, getReachableStateCount, verifyLifecycleAssertions } fr
 import { describe, expect, it } from 'vitest'
 
 import { clearDerivedPathsCache, deriveLifecyclePaths } from '../src/platform/semantic/derived-paths'
-import { LIFECYCLE_ASSERTION_LIMITS } from '../src/platform/semantic/lifecycle-check'
+import { activeLifecycleLimits } from '../src/platform/semantic/check-limits'
 import { compileLifecycle, type LifecycleNaming } from '../src/platform/semantic/lifecycle-compile'
 import type { LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 import { lintLifecycle } from '../src/platform/semantic/lifecycle-lint'
@@ -37,7 +37,7 @@ function measure(elements: LifecycleElements, naming: LifecycleNaming) {
 		if (!definition.valid) throw new Error('The model is not valid.')
 		const valid = definition
 		reachable = getReachableStateCount(valid)
-		samples.assertions.push(time(() => { verifyLifecycleAssertions(valid, { analysis: LIFECYCLE_ASSERTION_LIMITS }) }))
+		samples.assertions.push(time(() => { verifyLifecycleAssertions(valid, { analysis: activeLifecycleLimits() }) }))
 		clearDerivedPathsCache()
 		samples.derive.push(time(() => { deriveLifecyclePaths(compiled.config, { coverage: 'effects' }) }))
 		samples.lint.push(time(() => { lintLifecycle(compiled.data, definition) }))

@@ -8,6 +8,7 @@ import { clearSnapshotDigestCache, engineSnapshot } from '../src/platform/derive
 import { pinDigestOf } from '../src/platform/impact/semantic-diff'
 import type { Anchor } from '../src/platform/semantic/anchors'
 import { applySemanticBatch, SemanticBatchError, type SemanticOperation } from '../src/platform/semantic/batch'
+import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { anchorCell, clearCoverageCaches, computeCoverage, LIFECYCLE_ANALYSIS_ASSUMPTIONS, lifecycleFacts, lifecycleView, necessaryAssertionFailures, type CoverageDecision, type CoverageReport, type CoverageRow, type LifecycleView } from '../src/platform/semantic/coverage'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { lifecycleCompiledName, lifecycleElementIdOfName, lifecycleElementsDigest, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
@@ -265,6 +266,8 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 	})
 
 	it('does not count an invariant anchor whose Lifecycle check did not finish (D279)', async () => {
+		// 這個環是照舊的 1,000,000 工作量上限做的「超過上限」的模型（D421 之後預設是 4,000,000）；檔案最後的 afterEach 改回預設。
+		setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: 1_000_000 })
 		const engine = await setup()
 		const created = await applySemanticBatch(engine, { operations: [
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:ring', data: keyViewOf(lifecycle(ringModel(12), '環')) },
@@ -438,3 +441,5 @@ describe('human-accepted evidence and waivers bound to a digest (D278)', () => {
 		expect(lifecycleView(await resourceOf(), waiver(digest)).waiver).toBeUndefined()
 	})
 })
+
+afterEach(() => { setCheckLimits(undefined) })
