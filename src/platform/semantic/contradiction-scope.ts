@@ -3,7 +3,7 @@ import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { decisionTableReferences } from './decision-table'
 import { exampleColumnKind, exampleColumnTarget, examplesOf } from './examples'
 import { worldOutputs } from './examples-columns'
-import { invariantRowScope } from './examples-check'
+import { guardsOfLifecycle, invariantRowScope } from './examples-check'
 import { eventPathOf } from './event-path'
 import { anchorAssumeDependencies, directDependencies, exampleRowDependencies, propertyDependencies, tableDependencies } from './expression-impact'
 import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './index-contributors'
@@ -25,7 +25,9 @@ import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './ind
  * - **Scenario 的其他位置**（`eventPath` 走不通）：Scenario 和 `eventPath` 的 Lifecycle。
  * - **Rule**（決策表的矛盾、公式超出範圍、性質和錨點的反例）：Rule、它的公式和 Predicate、決策表、性質和錨點（Lifecycle、Predicate、
  *   `assume`）的依賴。
- * - **其他節點**（Lifecycle 的必要斷言失敗）：那個節點自己。
+ * - **Lifecycle**（必要斷言失敗）：Lifecycle 自己，加上當它 guard 的每一張決策表的依賴（W-05，11 §7.4〔共識：D405〕：guard 抽象的結論讀這些
+ *   表；矛盾是不是只在 guard 之下才有，位置看不出來，照「拿不準時寧可多綁」一律算進去）。
+ * - **其他節點**：那個節點自己。
  *
  * 依賴沿公式、Predicate 和決策表遞移：定義算到持有它的 Rule（定義不是節點），決策表算到持有它的 Rule 和它引用的 Lifecycle。
  */
@@ -94,6 +96,7 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 		const seen = new Set<string>()
 		let row: ContradictionUnit | undefined
 		if (resource.kind === 'rule') ruleNodes(resource.id, nodes, seen)
+		else if (resource.kind === 'lifecycle') for (const guard of guardsOfLifecycle(resource.id, world)) expand(guard.table.id, nodes, seen)
 		else if (resource.kind === 'scenario') {
 			const eventPath = eventPathOf(resource.data)
 			if (eventPath) nodes.add(eventPath.lifecycleId)

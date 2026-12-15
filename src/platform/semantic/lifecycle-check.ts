@@ -245,7 +245,7 @@ export function lifecycleAssertionStatuses(data: unknown, check: LifecycleCheck 
 	return statuses
 }
 
-function assertionElement(model: LifecycleModel, id: string): LifecycleAssertionElement | undefined {
+export function assertionElement(model: LifecycleModel, id: string): LifecycleAssertionElement | undefined {
 	for (const machine of Object.values(model.doc.machines)) {
 		const found = machine.assertions?.[id]
 		if (found) return found
@@ -268,7 +268,7 @@ function describe(item: LifecycleDiagnostic): string {
 	return parts.join(' ')
 }
 
-function assertionFailure(result: LifecycleAssertionResult): string {
+export function assertionFailure(result: LifecycleAssertionResult): string {
 	const witness = result.status === 'fail' ? result.witness : undefined
 	const path = assertionKey(result.path)
 	if (!witness) return `The ${result.kind} assertion ${path} fails (Lifecycle assertion check; no witness, D241).`

@@ -7,6 +7,8 @@ export const LIFECYCLE_CHECK_CODES: ReadonlySet<string> = new Set([
 	'lifecycle.define_warning',
 	'lifecycle.assertion_failed',
 	'lifecycle.check_incomplete',
+	'lifecycle.state_unreachable_under_guards',
+	'lifecycle.guard_check_incomplete',
 	'lifecycle.event_wording_missing',
 	'lifecycle.state_wording_missing',
 	'lifecycle.single_outcome_step',

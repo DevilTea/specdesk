@@ -225,6 +225,8 @@ predicate 是格式固定的 JSON 物件。選用的 `member` 選一個直接成
 - 全稱的 pass 附上 `applicability: 'matched' | 'none'`；`none` 表示沒有符合條件的快照或邊。`assert` 裡的蘊含也可能空真；前件的覆蓋不會另外追蹤。
 - `incomplete` 帶著用完的上限。分析用完上限之後，剩下的義務都標成 incomplete。incomplete 的結果不會被提升成 pass。只要有一個結果是 fail，報告的狀態就是 fail；否則只要有一個 incomplete，就是 incomplete；否則是 pass。要分辨只分析了一部分的報告，請看個別的結果。
 
+選用的 `allowTransition({ declaration, snapshot, event })` 過濾要探索的邊：`declaration` 是宣告的路徑（最上層是空陣列，巢狀是 `['defs', 名稱, …]`），`snapshot` 是邊的起點，`event` 是根事件。回傳 false 的邊不探索，每一種義務都只看剩下的子圖；可用的事件全部被濾掉的快照沒有後繼，對未來狀態的義務來說是 dead end。給了過濾時不做下面說的因式分解和閒置延遲的加速，每個宣告都探索完整的可達圖。過濾必須是決定性的純函數；模型本身和它的可用事件不變，這只是分析的假設，所以狀態的謂詞 `enabled`、`deadEnd` 照模型本身的可用事件判斷，不看過濾。
+
 結果不可變，而且和 JSON 相容。長度相同的 witness 依 UTF-16 的事件 key 順序排。空的表產生通過的空報告。投影可以讓沒被觀察的獨立成員停在初始狀態：這是精確的相依閉包，不是抽樣。沒有閘門的獨立群組可以做本地分析，大型的全事件義務可以按事件群組檢查；涵蓋整個根的 dead end 查詢，以及耦合或有 final 閘門的模型，仍然可能需要完整探索。驗證器重用已驗證的可達性成員資格和可用性，同時用新的分析帳本走相關的路徑。未來狀態的分析在暫時的有界圖上用反向排名。recoverability 可以略過無關的獨立事件；response 則把它們最長可能的延遲算進去，遇到循環時在內部當成無限。耦合或有 final 閘門的模型保守地探索整個相關的圖。另外重播 witness 也會消耗預算。跨 assertion 的快取、任意的時序邏輯和無界的 liveness 延後處理。
 
 ## 可組合的 observable
