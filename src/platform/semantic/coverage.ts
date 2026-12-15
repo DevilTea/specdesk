@@ -524,7 +524,7 @@ export function passesDecisionTableChecker(analysis: DecisionTableAnalysisView):
 
 /** 依據的假設（設計第三版 §3.10）：欄各自獨立取值。 */
 export const DECISION_TABLE_ASSUMPTIONS: readonly string[] = Object.freeze([
-	'Each column takes its values independently: no relation between formulas is inferred, so gaps may be over-reported but none is missed.',
+	'Each column takes its values independently: no relation between formulas, or between a Lifecycle and the other columns, is inferred, so gaps may be over-reported but none is missed.',
 ])
 
 /** 表有 Lifecycle 欄時（P1-33，11 §7.4〔共識：D263〕）：缺口和 guard 只看可達的組合。 */
@@ -542,7 +542,7 @@ export function decisionTableAssumptions(table: unknown): readonly string[] {
 
 function decisionTableClaim(analysis: DecisionTableAnalysisView, hitPolicy: string): string {
 	// 只在到不了的狀態組合上有缺口的表（P1-33，D263）：寫明缺口只算可達的組合。
-	const reachableOnly = analysis.reachable?.status === 'complete' && analysis.reachable.declared?.gap.exists !== false
+	const reachableOnly = analysis.reachable?.status === 'complete' && analysis.reachable.declared?.gap.exists === true
 	return `The decision table checker (exact box algebra over the declared input domains${analysis.status === 'fallback' ? ', with the solver deciding gaps and contradictions because the table exceeds the box budget' : ''}) found no gap and no contradiction under the ${hitPolicy} hit policy: every possible input is answered${reachableOnly ? '; the only unanswered inputs use Lifecycle state combinations that are never reached, which do not count (D263)' : ''} (11 §8).`
 }
 

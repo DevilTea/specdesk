@@ -218,6 +218,17 @@ describe('cross-model guard check (P1-33, D263)', () => {
 		expect(found.analysis!.reachable!.declared).toBeUndefined()
 	})
 
+	it('does not list the reachable snapshots, or report the check incomplete, when the table has no gap over the declared states and no guard', async () => {
+		setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: 1_000_000 })
+		const { engine } = await expressionWorkspace(cleanup)
+		const table: JsonObject = { key: 'ring', inputs: [{ lifecycleId: 'tmp:ring', member: ['m0'] }], outputs: [yesNo], hitPolicy: 'unique', rules: [{ key: 'on', when: { m0: 'on' }, then: { allowed: true } }, { key: 'off', when: { m0: 'off' }, then: { allowed: false } }] }
+		const { rule } = await workspace(engine, table, { lifecycles: { 'tmp:ring': ring(12) as unknown as JsonObject } })
+		const found = await check(engine, rule)
+		expect(brief(found)).toEqual([])
+		expect(found.analysis!.reachable).toMatchObject({ status: 'complete', declared: { gap: { exists: false } } })
+		expect(found.analysis!.reachable!.unreachable).toBeUndefined()
+	})
+
 	it('reports the check incomplete when the analysis with the excluded combinations does not finish', async () => {
 		const { engine } = await expressionWorkspace(cleanup)
 		const { rule } = await workspace(engine, doorTable({ closed: false, opened: true, locked: false }))

@@ -523,7 +523,7 @@
     | 種類 | 意思 | 診斷 |
     | --- | --- | --- |
     | 未完成 | 作者還沒寫完的地方 | 決策表的缺口；條件事件沒有 condition Rule；「狀態 × 操作」沒答案的格子；空的狀態機；dead end；過渡步驟只有一種結果；到不了的規則 |
-    | 檢查沒有完成 | 預算用完 | Lifecycle 的 check_incomplete；決策表的 check_incomplete；`eventPath` 的 replay_incomplete |
+    | 檢查沒有完成 | 預算用完 | Lifecycle 的 check_incomplete；決策表的 check_incomplete；決策表的 reachable_check_incomplete（P1-33）；`eventPath` 的 replay_incomplete |
     | 已知矛盾 | 規格自己打架 | unique 下的決策表矛盾；deny-overrides 下決定結果的那組規則不一致（D392）；必要 assertion FAIL；手寫 Scenario 的 `eventPath` 在模型上走不通（手寫 Scenario 和模型兩份權威不一致，D261）；可達快照上 guard 永遠成立或永遠不成立（D263）；例子和公式、決策表、Lifecycle 不一致（D312）；公式在輸入都在宣告範圍內時算出超出範圍的結果（D314） |
     | 覆蓋缺口 | 驗證依據不足 | §6 的測試依據覆蓋（D264） |
 
@@ -699,6 +699,7 @@
       - 分析結果的 `gap`、`gaps` 換成可達組合上的結果，覆蓋的「通過檢查器」、Workbench 和交接都用它；表上宣告狀態的結果留在 `reachable.declared`。D388 判斷種類時看的缺口也是可達組合上的。
       - guard 的條件事件所屬的 Lifecycle 由持有決策表的 Rule 的 condition 錨點決定。表有讀那份 Lifecycle 時，只看條件事件可以發生的可達快照；沒有讀時，改看表讀到的 Lifecycle 的可達組合。條件事件在任何可達快照上都不能發生時不評估。
       - 已軟刪除的 Lifecycle 照樣限制可達組合。
+      - 診斷代碼：`decision_table.guard_never_occurs_reachable`、`decision_table.guard_always_occurs_reachable`（種類見 §7.4）；算不出可達組合時是 `decision_table.reachable_check_incomplete`（檢查沒有完成）。表上宣告的狀態本來就沒有缺口、也沒有 guard 時不列可達快照，Lifecycle 超過預算也不產生診斷。
   - 表格本身不一致時拒絕寫入〔共識：D250〕，見 §2 的寫入錯誤。
   - ~~條件 domain 的笛卡兒積超過上限時拒絕寫入，上限在實作時決定〔共識：D250〕。寫入時只算表格自己寫的 domain；引用 Lifecycle 的條件的 domain 屬於另一個資源，讀取時加上它超過上限，就回報「檢查沒有完成」的建議性診斷，不做分析〔推得：D250、§7.2〕。~~
     - 2026-12-07 D326 之後不列舉組合，笛卡兒積的上限由方塊代數的預算取代；~~預算、上限和超過時的處理由 W-03 的設計定案〔待討論〕。~~ 超過預算時改用 solver 判斷有沒有缺口和矛盾，附一個見證；solver 也超過預算時是檢查沒有完成，已經得到的區域照列、標明不完整〔推得：D312、D326〕。預算的數值（例如工作集最多 100,000 個方塊）是實作細節，實作時量測後調整。

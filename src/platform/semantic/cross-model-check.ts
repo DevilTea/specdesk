@@ -76,7 +76,7 @@ function unreachableOf(lifecycle: LifecycleColumns, whenEnabled?: string): Unrea
 	if (!definition.valid) return { status: 'incomplete', reason: `the Lifecycle ${lifecycle.lifecycleId} does not compile within the check limits (validate reports why)` }
 	const result = getLifecycleReachableProjections(definition, { members: columns.map(column => column.member.map(lifecycleCompiledName)), ...(whenEnabled === undefined ? {} : { whenEnabled: lifecycleCompiledName(whenEnabled) }) }, { analysis: activeLifecycleLimits() })
 	if (result.status !== 'complete') return { status: 'incomplete', reason: `listing the reachable snapshots of the Lifecycle ${lifecycle.lifecycleId} went over the check budget (${LIFECYCLE_WORK_LIMIT_VARIABLE}=${activeLifecycleLimits().maxWork})` }
-	// 投影裡的狀態是那台 FSM 的狀態 key（編譯名稱；帶 member 路徑時取 `=` 後面）。
+	// 投影裡的狀態是那台 FSM 的狀態名稱（編譯名稱）；key 帶 member 路徑的寫法也接受，取分隔符號後面。
 	const projections: string[][] = []
 	for (const projection of result.projections) {
 		const states = projection.map((key) => {
@@ -118,7 +118,20 @@ export function crossModelCheck(input: CrossModelInput): CrossModelResult | unde
 	const lifecycles = [...byLifecycle.keys()]
 	const incomplete = (reason: string): CrossModelResult => ({ view: { status: 'incomplete', lifecycles, reason } })
 
-	// 每一份 Lifecycle 到不了的組合；事件可以發生的快照另外算（同一個事件只算一次）。
+	const declared = { gap: input.analysis.gap, ...(input.analysis.gaps ? { gaps: input.analysis.gaps } : {}) }
+	const guardCount = input.analysis.guards?.length ?? 0
+	// 宣告的狀態全部算進去都沒有缺口時，可達的組合也沒有：沒有 guard 就不必列可達快照，Lifecycle 超過預算也不影響結果。
+	if (input.analysis.gap.exists === false && guardCount === 0) return { view: { status: 'complete', lifecycles, declared } }
+	if (input.analysis.status === 'incomplete') return incomplete('the decision table analysis over the declared states did not finish')
+
+	// 每一份 Lifecycle 到不了的組合；事件可以發生的快照另外算（同一份 Lifecycle 的同一個事件只算一次）。
+	const enabledBy = new Map<string, Unreachable>()
+	const enabledOf = (lifecycleId: string, event: string) => {
+		const key = JSON.stringify([lifecycleId, event])
+		let found = enabledBy.get(key)
+		if (!found) enabledBy.set(key, found = unreachableOf(byLifecycle.get(lifecycleId)!, event))
+		return found
+	}
 	const plain = new Map<string, StoredRegion>()
 	for (const lifecycle of byLifecycle.values()) {
 		const found = unreachableOf(lifecycle)
@@ -126,12 +139,6 @@ export function crossModelCheck(input: CrossModelInput): CrossModelResult | unde
 		plain.set(lifecycle.lifecycleId, found.region)
 	}
 	const unreachable = lifecycles.flatMap(id => plain.get(id)!)
-	const declared = { gap: input.analysis.gap, ...(input.analysis.gaps ? { gaps: input.analysis.gaps } : {}) }
-	const guardCount = input.analysis.guards?.length ?? 0
-	// 宣告的狀態全部算進去都沒有缺口時，可達的組合也沒有：沒有 guard 就不必再分析。
-	if (input.analysis.gap.exists === false && guardCount === 0) return { view: { status: 'complete', lifecycles, unreachable, declared } }
-	if (input.analysis.status === 'incomplete') return incomplete('the decision table analysis over the declared states did not finish')
-
 	const restricted = unreachable.length === 0 ? input.analysis : input.analyze(unreachable)
 	if (!restricted) return incomplete('the decision table analysis refused the unreachable combinations as excluded regions')
 	if (restricted.gap.exists === 'unknown') return incomplete('the decision table analysis with the unreachable combinations excluded went over its budget')
@@ -152,7 +159,7 @@ export function crossModelCheck(input: CrossModelInput): CrossModelResult | unde
 				continue
 			}
 			for (const lifecycleId of own) {
-				const enabled = unreachableOf(byLifecycle.get(lifecycleId)!, guard.event)
+				const enabled = enabledOf(lifecycleId, guard.event)
 				if (enabled.status !== 'complete') return incomplete(enabled.reason)
 				// 事件在任何可達快照上都不能發生：不評估。
 				if (enabled.reachable === 0) continue
