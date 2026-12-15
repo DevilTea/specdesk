@@ -163,6 +163,8 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	const position = counts.map(() => 0)
 	let done = 0
 	for (let n = 0; n < total; n++) {
+		// 每一組都先看工作量：掃過每個快照的邊也算工作量，只在遇到新的「被拿掉的邊」時才看會讓大模型跑過頭（D414）。
+		if (work >= GUARD_ABSTRACTION_MAX_WORK) break
 		if (n > 0) {
 			for (let at = position.length - 1; at >= 0; at--) {
 				if (++position[at]! < counts[at]!) break
@@ -186,7 +188,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 			for (const transition of row.transitions) {
 				for (const guard of guarded.get(transition.event) ?? []) {
 					const result = guard.table.analysis.guards![guard.index]!
-					work += result.absent.length
+					work += Math.max(1, result.absent.length)
 					if (inRegion(result.absent, tablePoint(guard.table, point, row.states))) {
 						disallowed.add(edgeKey(at, transition.event))
 						break

@@ -235,8 +235,8 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 
 - **做法**：`bedrock/lifecycle` 的 `verifyLifecycleAssertions` 多一個通用選項 `allowTransition`（回傳 false 的邊不探索，給了就不做因式分解）。specdesk 的 `src/platform/semantic/guard-abstraction.ts` 從 guard 所在決策表的輸入欄合成變數，依表的區域把值分類、每類取一個代表值，對每一組值重做 assertion 檢查和可達分析，再照 D405 分類。結果接到 validate、交接（假設、`underGuards`、`unreachableUnderGuards`）、`get_derived_scenarios`、覆蓋的必要 assertion 和豁免的範圍（D410）。
 - **判讀**（RFC 11 §7.4 標〔推得：D405〕，還沒有經 owner 確認）：公式和 Predicate 當成獨立的變數；invariant 類在任何一組不成立就不成立、可達類在任何一組成立就成立；巢狀 `defs` 照原本的結果；表沒有決定時留著邊、落在不可能區域的組合不算；狀態謂詞 `enabled`、`deadEnd` 照模型本身判斷、不看 guard；寫入回應（只看幾個資源的驗證，`ValidationContext.focused`）不做 guard 抽象；超過上限、表不能分析或每一組都不可能時回報檢查沒有完成，原本的結果照舊。
-- **上限**：組合 4096（owner 2026-12-15 確認，D414；原本暫定 256），另有工作量上限 2,000,000。`specdesk-spec` 唯一的 Lifecycle 是 128 組、約 80 毫秒；合成大表的量測在 11 §7.4「上限」。
-- **測試**：`tests/guard-abstraction.test.ts`（6 個），bedrock `model-assertions.unit.test.ts` 加 3 個。
+- **上限**：組合 4096（owner 2026-12-15 確認，D414；原本暫定 256），另有工作量上限 2,000,000。`specdesk-spec` 唯一的 Lifecycle 是 128 組、約 80 毫秒；合成大表的量測在 11 §7.4「上限」。工作量上限每一組開始前都看一次（#176 修正，原本狀態很多的模型會跑過頭）。
+- **測試**：`tests/guard-abstraction.test.ts`（8 個），bedrock `model-assertions.unit.test.ts` 加 3 個。
 
 ### 1.2.3 W-08（2026-12-15，#175）
 
