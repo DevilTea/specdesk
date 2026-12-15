@@ -16,8 +16,8 @@
   - W-06（提早寫一小塊 specdesk 自己的規格，D397）：完成（2026-12-14），`specdesk-spec` main `9f6aec4`，紀錄在 [w06-record.md](w06-record.md)。
   - W-07（正規化覆蓋率，D398）：完成（2026-12-14，#171）。
   - W-05（guard 抽象，D396、D405）：完成（2026-12-15，#173），見 §1.2.2。
-  - W-08（數值片段和沒有標示的數字，D413）：待開始，2026-12-15 排在 W-05 之後、S-01 之前。
-  - S-01（檢查能力的 spike）：待開始，排在 W-08 之後。
+  - W-08（數值片段和沒有標示的數字，D413）：完成（2026-12-15，#175），見 §1.2.3。
+  - S-01（檢查能力的 spike）：待開始，下一項。
   - 第 1 階段剩下的 P1 項目（P1-02、P1-24、P1-27、P1-28、P1-29 的其餘部分、P1-31、P1-33）：照計畫等 W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成才繼續。
 - 各項目的狀態以 [phase-1.md](phase-1.md) 表格的「狀態」欄為準，每個 PR merge 後更新。
 
@@ -238,6 +238,14 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **上限**：組合 256（暫定），另有工作量上限 2,000,000。`specdesk-spec` 唯一的 Lifecycle 是 128 組、約 80 毫秒。數值等 owner 確認（§3）。
 - **測試**：`tests/guard-abstraction.test.ts`（6 個），bedrock `model-assertions.unit.test.ts` 加 3 個。
 
+### 1.2.3 W-08（2026-12-15，#175）
+
+- **做法**：Rule 的 statement 多數值片段 `{ number }` 和純文字片段 `{ plain }`（`fragments.ts`；MCP 字串是 `{{number:…}}`、`{{plain:…}}`，`batch.ts`）。正規化的提示只看數值片段，和 invariant 錨點連到的 Predicate 裡的字面值比對（`normalization.ts` 的 `linkedLiterals`、`numberAppears`）。文字片段裡沒有標示的數字是 validate 的資訊 `semantic.text_number_unmarked`（`index-contributors.ts`），Rule 的讀取多 `unmarkedNumbers`，Workbench 的 Rule 檢視列出。
+- **判讀**（RFC 21 §2、11 §6 標〔推得：D413；W-08〕，還沒有經 owner 確認）：標記裡的原文連前後的空白照存；數字前面緊接著負號時和 x、−x 都算相同；百分比符號要緊接在數字後面；遞移用到的定義不存在或已刪除時跳過那一個；單獨的百分比符號、「A1」這類名稱裡的數字也列進沒有標示的數字；只有零寬字元的原文算空的；沒有整數部分的小數（`.5`）當成 0.5；Workbench 不另外標出數值片段。
+- **既有資料**：`specdesk-spec`（`9f6aec4`）的 6 條 Rule 沒有數值片段，提示數是 0；statement 裡引用的章節和 D 編號現在列在沒有標示的數字裡。把它們標成純文字會改 Rule 的 digest，沒有做，等 owner 決定（§3）。
+- **測試**：`tests/number-fragments.test.ts`（19 個）、`tests/normalization-coverage.test.ts`、`tests/platform-projects-impact.test.ts`（寫入回應）、`tests/workbench-spec-browser.test.ts`（Rule 檢視的清單）。既有測試裡 statement 有數字的 fixture 改成數值片段。
+- **沒有處理的小邊界**（獨立 review 指出，影響小）：沒有標示的數字裡，全形逗號會把前後兩個數字併成一項（`1，2`）；像內部 ID 的字串只看數字開頭的位置，緊貼著 ID 前後的數字可能多列或漏列。
+
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
 這些是 review 時發現、判斷不擋 merge、留到之後處理的事。處理前照 AGENTS.md 確認 RFC 有沒有依據。
@@ -285,8 +293,8 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 1. ~~照 D364 的順序：W-03j~~ W-03 全部完成（W-03j 2026-12-14 merge，#168）。
 2. ~~W-06~~ 完成（2026-12-14），紀錄在 [w06-record.md](w06-record.md)，§6、§7 是給 W-05、W-07 的資料。
 3. ~~W-07~~ 完成（2026-12-14，#171）。
-4. ~~W-05~~ 完成（2026-12-15，#173），見 §1.2.2。下一項是 W-08。
-5. W-08（數值片段和沒有標示的數字，D413）：2026-12-15 排入，修 W-07 的誤報；設計已確認，推得的細節在 21 §2、11 §6，驗收在 phase-1.md。
+4. ~~W-05~~ 完成（2026-12-15，#173），見 §1.2.2。
+5. ~~W-08~~ 完成（2026-12-15，#175），見 §1.2.3。下一項是 S-01。
 6. S-01（spike，產出是研究報告，不是實作；結論要 owner 確認）。guard 抽象已經移到 W-05，S-01 的第 (1) 項只剩有限資料變數。
 7. W-03、W-06、W-07、W-05、W-08 和 S-01 都完成後，等 owner 決定恢復第 1 階段剩下的項目。
 
@@ -330,7 +338,9 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **覆蓋要不要有 MCP 工具**：W-03g2 留下「覆蓋的 MCP 和 HTTP 出口」。HTTP 的出口在 W-03i1 做了（追溯矩陣的讀取）；MCP 這邊，24 §1 的工具清單沒有覆蓋或追溯矩陣的工具，Agent 現在只能從交接的 `coverage` 看到。要加就是改 24 §1，等 owner 決定。
 - **Lifecycle 兩種命名的比對範圍**（PR #159）：D337 的等價測試現在不比兩處和探索順序有關的結果：同一種 lint 診斷超過 50 筆時列出的是哪 50 筆（只比總數），以及預算邊界上「檢查沒有完成」的訊息（只比位置和嚴重度，D351）。這是測試端的判讀，產品一律用 ID 命名、行為沒有改；還沒有經 owner 確認。
 - ~~W-07 的判讀~~：owner 在 2026-12-15 決定，第 1、2 點改成作者標示數值（D413，W-08 實作），第 3 點維持現狀（D412）。PR #171 說明裡其餘 3 點仍是〔推得〕。
-- **刪不掉的分支**：這個環境的 proxy 擋刪分支，merge 完的 `docs/w06-record`、`feat/w07-normalization-coverage`、`docs/w07-status`、`feat/w05-guard-abstraction`、`docs/w07-decisions` 要 owner 在 GitHub 上刪。
+- **W-08 的判讀**：§1.2.3 列的判讀 RFC 標〔推得：D413；W-08〕，PR #175 的說明也有，還沒有經 owner 確認。都是比對和列出的細節，沒有新的寫入拒絕規則（片段的檢查照 21 §2）。
+- **`specdesk-spec` 的 Rule 要不要改標**：6 條 Rule 的 statement 裡引用的章節和 D 編號現在列在沒有標示的數字裡（只是資訊）。標成純文字片段清單就會空，但會改這些 Rule 的 digest；等 owner 決定，不急。
+- **刪不掉的分支**：這個環境的 proxy 擋刪分支，先前列的分支 owner 在 2026-12-15 都刪了（remote 只剩 main）；之後 merge 完的 `feat/w08-number-fragments` 要 owner 在 GitHub 上刪。
 - **S-01 的結論**：spike 做完後，D263、D243、D313 要不要修訂、要不要納入實作，由 owner 決定。
 - **第 1 階段恢復的時機**：W-03、W-06、W-07、W-05 和 S-01 完成後由 owner 決定。
 - ~~錨點連到另一條 Rule 的 Predicate 時，證據層級怎麼算~~：owner 在 2026-12-14 決定維持現在的算法，同一次求值只記在錨點那一格（D403）。
