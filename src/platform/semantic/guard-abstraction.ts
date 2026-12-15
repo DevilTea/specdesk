@@ -42,9 +42,10 @@ import { lifecycleModelOf, type LifecycleStateRef } from './lifecycle-model'
 export const GUARD_ABSTRACTION_ASSUMPTION = 'Condition events follow their decision-table guards, and the values the guards read stay the same along the whole path.'
 
 /**
- * 組合的上限（D405 第 4 點：數值等量過再定）。暫定值：specdesk-spec 和測試的例子量過的組合數見 PR 的說明；超過時是檢查沒有完成。
+ * 組合的上限（D405 第 4 點、D414）：4096，owner 在 2026-12-15 看過量測後確認（數字在 11 §7.4）。超過時是檢查沒有完成；不同的「被拿掉的邊」
+ * 很多時，先擋住的是 {@link GUARD_ABSTRACTION_MAX_WORK}。
  */
-export const GUARD_COMBINATION_LIMIT = 256
+export const GUARD_COMBINATION_LIMIT = 4096
 
 /** 一份 Lifecycle 的 guard 抽象共用的工作量（assertion 檢查的 work 加上區域的比對）。和 `verifyLifecycleAssertions` 的上限同一個數量級。 */
 export const GUARD_ABSTRACTION_MAX_WORK = 2_000_000
