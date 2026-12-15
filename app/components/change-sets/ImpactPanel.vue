@@ -50,8 +50,9 @@ const emit = defineEmits<{ changed: []; retry: [] }>()
 const { t } = useI18n()
 const feedback = useWorkbenchFeedback()
 
-// ---- Impact（第一頁）----
-const IMPACT_PAGE = 100
+// ---- Impact ----
+/** 這裡只用出發點、找不到對象的引用和決策表的行為差異（都不分頁）；受影響的資源讀影響確認，所以那份清單只要一筆。 */
+const IMPACT_PAGE = 1
 const impact = useResource(() => $fetch<ChangeSetImpact>(`${props.api}/impact`, { query: { limit: IMPACT_PAGE }, cache: 'no-store' }), t('changeSet.impact.loadError'))
 
 // ---- 影響確認串 ----
@@ -212,6 +213,13 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
     </div>
 
     <!-- 受影響的資源和影響確認 -->
+    <WbLoadError
+      v-if="threadList.error.value"
+      :title="t('changeSet.threads.loadError')"
+      :error="threadList.error.value"
+      data-impact-threads-error
+      @retry="threadList.refresh()"
+    />
     <WbLoadError
       v-if="confirmationsError"
       :title="t('changeSet.impact.confirmationsLoadError')"

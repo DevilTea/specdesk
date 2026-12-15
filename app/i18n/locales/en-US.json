@@ -1699,7 +1699,7 @@
       "empty": "This change set affects no other resource.",
       "sources": {
         "title": "Resource this change set changes ({n}) | Resources this change set changes ({n})",
-        "empty": "No change here affects other resources.",
+        "empty": "This change set changes nothing that other resources depend on.",
         "more": "{n} more are not listed.",
         "status": {
           "added": "added",

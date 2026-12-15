@@ -82,11 +82,28 @@ const impactConfirmations = useResource(async () => {
 	return { changeSetId: id, data: await $fetch<ImpactConfirmations>(path('/impact-confirmations'), { cache: 'no-store' }) }
 }, t('changeSet.impact.confirmationsLoadError'))
 const impactData = computed(() => impactConfirmations.data.value?.changeSetId === changeSetId.value ? impactConfirmations.data.value.data : undefined)
-/** 讀到的影響確認是不是變更集現在這個版本的（寫入之後、重新讀到之前不是）：不是的話清單當成還沒讀到。 */
-const impactCurrent = computed(() => impactData.value !== undefined && impactData.value.changeSet.writeSequence === cs.value?.writeSequence)
+/**
+ * 讀到的影響確認是不是變更集現在這個版本的：寫入序號、比較的起點和 head 都一樣（沒有衝突的同步不加寫入序號，但會換起點和 head，
+ * D182）。不是的話清單當成還沒讀到。
+ */
+const impactCurrent = computed(() => {
+	const read = impactData.value?.changeSet
+	const shown = cs.value
+	return read !== undefined && shown !== undefined && read.writeSequence === shown.writeSequence && read.baseCommit === shown.baseCommit && read.headCommit === shown.headCommit
+})
 /** 合併前清單的影響確認兩項：undefined 還沒讀到，null 讀不到。 */
 const impactState = computed(() => impactCurrent.value ? impactMergeState(impactData.value!) : impactConfirmations.error.value && !impactConfirmations.loading.value ? null : undefined)
 const open = computed(() => cs.value?.state === 'open')
+/**
+ * 影響確認讀到的比頁面上的變更集新（兩次讀取之間有人寫入）：重新讀變更集，不然清單的那兩項會一直停在「還沒讀到」。每個寫入序號
+ * 只補讀一次，不會打轉。
+ */
+let caughtUpTo = -1
+watch(() => [impactData.value?.changeSet.writeSequence, cs.value?.writeSequence, detail.loading.value, impactConfirmations.loading.value] as const, ([read, shown, loadingDetail, loadingImpact]) => {
+	if (read === undefined || shown === undefined || loadingDetail || loadingImpact || read <= shown || read <= caughtUpTo) return
+	caughtUpTo = read
+	void refreshAll()
+})
 const notFound = computed(() => detail.error.value?.statusCode === 404)
 
 async function refreshAll(): Promise<void> {
@@ -146,12 +163,12 @@ const otherPaths = computed(() => {
 
 /** 留言串上我能做什麼（`utils/review-threads.ts`）和留言時看的版本（27 §4 第 2 點）：開啟中的變更集，關閉之後是目標分支。 */
 const threadViewer = computed<ThreadViewer>(() => ({ accountId: context.membership.value ? me.value : undefined, permissions: permissions.value, commentRefused: Boolean(context.refusal('content.comment')), finalizeRefused: Boolean(context.refusal('thread.finalize')) }))
-/** 照畫面上顯示的那個變更集（不是網址上的）：換頁時舊的內容還在畫面上的那一小段，動作不會帶到新的變更集。 */
 /** 影響確認串有改變：影響確認和擋 merge 的留言串都重新讀（影響確認串一律是阻擋性的，D148）。 */
 async function threadsChanged(): Promise<void> {
 	await Promise.all([impactConfirmations.refresh(), blockers.refresh()])
 }
 const specNodeLink = (id: string): RouteLocationRaw => ({ path: `/projects/${encodeURIComponent(context.slug.value)}/spec`, query: { changeSetId: changeSetId.value, node: id } })
+/** 照畫面上顯示的那個變更集（不是網址上的）：換頁時舊的內容還在畫面上的那一小段，動作不會帶到新的變更集。 */
 const threadAt = computed<ReviewAt>(() => !cs.value ? { changeSetId: changeSetId.value } : open.value ? { changeSetId: cs.value.id } : { branch: cs.value.targetBranch })
 
 /** 我寫過的分類（D23、D178：規則不允許核准自己的修改時，預設不勾只能核准這些分類的職責）。 */

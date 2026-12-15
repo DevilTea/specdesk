@@ -182,7 +182,8 @@ describe('Impact and impact confirmation on the change set page (P1-27; phase 1 
 			await go(page, id)
 			await group.locator('[data-impact-thread][data-impact-thread-state="open"]').waitFor({ timeout: 15_000 })
 			expect(await group.locator('[data-impact-thread]').count()).toBe(2)
-			expect(await group.locator('[data-impact-thread][data-impact-thread-state="resolved"] [data-impact-superseded]').count()).toBe(2)
+			// 確認過的那一串的清單來自留言串的讀取（和影響確認分開讀），等它到。
+			await expect.poll(() => group.locator('[data-impact-thread][data-impact-thread-state="resolved"] [data-impact-superseded]').count(), { timeout: 15_000 }).toBe(2)
 			expect(await group.locator('[data-impact-thread][data-impact-thread-state="open"] [data-impact-superseded]').count()).toBe(0)
 			await waitChecklist(page, 'merge.impact_confirmations', 'blocked')
 		}

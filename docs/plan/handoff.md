@@ -346,11 +346,11 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **第二個 PR：變更集頁的 Impact 和影響確認**（只在開啟中的變更集顯示）
   - `app/components/change-sets/ImpactPanel.vue`、`ImpactNodeLabel.vue`、`app/utils/impact-view.ts`：這個變更集改到的資源（Impact 的出發點，第一頁 100 個）；受影響的資源依內容分類分組，每個寫出上游原因和確認的狀態（還沒列、等待確認、已確認、確認已失效和原因），這個變更集也改到的標出來（不用確認，D149）；分類沒有人有定案權限、或資源對不到分類時警告（D149）。每個分類的影響確認串顯示兩組清單（已調整、判定不受影響，D151）：還開著的是「現在確認會記下的」，確認過的是當時記下的；被之後的修改取代的節點標出來（D152）。可以開影響確認串（還有沒被涵蓋的受影響資源時）、在串裡回覆、標成 `ready`、退回；有該分類定案權限的人按「確認影響」（先確認框，送出時帶頁面讀到的 `writeSequence`）。節點名稱讀變更集版本的大綱，連到語意規格分頁。
   - 行為差異（只是補充，不縮小範圍）：決策表的（哪些區域結果不同）和 **P1-24 的 Lifecycle 行為差異**（狀態、見證路徑、落在變化上的 Rule、幾條測試路徑結果不同）都列在這個面板。P1-33 的「到不了的組合」沒有放進來（它是決策檢查的結果，不在 Impact 的回應裡）。
-  - 合併前清單的 `merge.impact_confirmations`、`merge.impact_finalizers` 改成頁面自己知道（照 `impactMergeDiagnostics` 的條件讀同一份 `impact-confirmations`）；讀不到時退回「merge 時檢查」；讀到的不是變更集現在的寫入序號時當成還沒讀到。頁面知道會被擋時 merge 按鈕停用。
+  - 合併前清單的 `merge.impact_confirmations`、`merge.impact_finalizers` 改成頁面自己知道（照 `impactMergeDiagnostics` 的條件讀同一份 `impact-confirmations`）；讀不到時退回「merge 時檢查」；讀到的不是變更集現在的版本（寫入序號、起點、head）時當成還沒讀到，讀到的比較新時補讀變更集。頁面知道會被擋時 merge 按鈕停用。
   - 順便修 #185 第二輪 review 留下的一點：變更集關閉之後，留言串的狀態改變（`ready`、退回、解決、駁回）不再帶 `at`（服務不要求；目標 branch 讀不到時帶了會被拒絕）。回覆和附 Decision 的解決照樣帶。
   - 測試確認過會失敗：`tests/workbench-impact-view.test.ts` 測新檔 `impact-view.ts`；`tests/workbench-merge-checklist.test.ts`、`tests/workbench-review-threads.test.ts` 新加的斷言在還原 `merge-checklist.ts`、`review-threads.ts` 之後失敗。瀏覽器測試 `tests/workbench-impact-browser.test.ts` 只在 CI 跑；它走的每個 HTTP 和 MCP 呼叫（開變更集、Agent 寫入、讀影響確認、開串、確認、再寫入之後服務自動重開一串）在本機對打包後的服務跑過一次。
   - 自己定的判讀：(6) Impact 面板只在開啟中的變更集顯示（影響確認只有開啟中的讀得到；關閉之後影響確認串目前沒有畫面可以讀）；(7) 影響確認串在這個面板裡用和一般留言串同一個元件顯示對話，定案只有「確認影響」；(8) zh-TW 的文案照 RFC 用英文的「Impact」當名稱（加進 i18n 的允許清單），「影響」留給一般的說法；(9) 行為相同但模型改過的 Lifecycle 照樣列一行，行為相同且沒改的不列。
-  - 沒有做的：Impact 超過 100 個出發點時只列第一頁；節點名稱最多讀 5000 個大綱節點，超過的顯示 ID；決策表差異只列區域和前後結果；Lifecycle 差異不列元素層級的改動和每一條路徑；確認時不能附留言；沒有定案權限的人看得到提示但看不到是誰能確認。
+  - 沒有做的：影響確認串只讀變更集的前 500 個留言串；頁面讀影響確認的時間點在伺服器 merge 前的同步之前，目標分支剛動過時頁面可能先顯示被擋（和核准那一項一樣，重新讀就對）；節點名稱最多讀 5000 個大綱節點，超過的顯示 ID；決策表差異只列區域和前後結果；Lifecycle 差異不列元素層級的改動和每一條路徑；確認時不能附留言；沒有定案權限的人看得到提示但看不到是誰能確認。
 - **P1-27 還沒做的畫面**（建議的順序，每個一個 PR）：
   1. ~~變更集頁的 Impact 和影響確認~~（第二個 PR 做完）。
   2. 收件匣頁和側欄的未讀數；@提及 的對象挑選（要加 HTTP 路由）。
