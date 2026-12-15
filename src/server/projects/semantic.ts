@@ -8,6 +8,7 @@ import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from '../../platform/semant
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import { applySemanticBatch, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
 import { readDerivedScenarios, replayLifecycleEvents, type DerivedScenariosInput, type DerivedScenariosView, type EventReplayInput, type EventReplayView } from '../../platform/semantic/derived-scenarios'
+import { indexGuardAbstraction } from '../../platform/semantic/index-contributors'
 import { evaluateInIndex, listNames, type EvaluationInput, type EvaluationView, type NameKind, type NameListing } from '../../platform/semantic/expression-reads'
 import { ruleDefinitions, ruleProperties } from '../../platform/semantic/expression-format'
 import {
@@ -199,7 +200,12 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		search: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: SearchOptions) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => searchSemanticNodes(source, readOptions))),
 		validate: createWorkspaceValidationService({ changeSets: options.changeSets }).validate,
 		...createImpactService({ changeSets: options.changeSets }),
-		derivedScenarios: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input: DerivedScenariosInput) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => readDerivedScenarios(reader, input)),
+		derivedScenarios: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input: DerivedScenariosInput) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => readDerivedScenarios(reader, input, async (id) => {
+			// guard 抽象（W-05）要整份索引（決策表、名詞）：只在讀衍生路徑時建。
+			const index = await reader.derivedIndex(PRODUCT_WORKSPACE_INDEX)
+			const resource = index.resources.find(item => item.id === id)
+			return resource ? indexGuardAbstraction(index, resource) : undefined
+		})),
 		replayEvents: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input: EventReplayInput) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => replayLifecycleEvents(reader, input)),
 		names: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input = {}) => options.changeSets().read(idOrSlug, changeSetId, actor, async reader => listNames(await reader.derivedIndex(PRODUCT_WORKSPACE_INDEX), input)),
 		evaluate: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input: EvaluationInput) => options.changeSets().read(idOrSlug, changeSetId, actor, async reader => evaluateInIndex(await reader.derivedIndex(PRODUCT_WORKSPACE_INDEX), input)),

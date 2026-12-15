@@ -7,6 +7,7 @@ import { DECISION_TABLE_ASSUMPTIONS, LIFECYCLE_ANALYSIS_ASSUMPTIONS } from '../s
 import { deriveLifecyclePaths, type DerivedCoverage, type DerivedPathsStatus } from '../semantic/derived-paths'
 import { directDependencies, tableDependencies } from '../semantic/expression-impact'
 import { definitionText } from '../semantic/expression-compile'
+import { GUARD_ABSTRACTION_ASSUMPTION, type GuardAbstraction } from '../semantic/guard-abstraction'
 import { nounView } from '../semantic/expression-reads'
 import type { FragmentDisplay } from '../semantic/fragment-display'
 import { indexWorld } from '../semantic/index-contributors'
@@ -65,7 +66,12 @@ export type HandoffDerivedPath = Readonly<{
 	events: readonly LifecycleElementRef[]
 	given: readonly string[]
 	then: readonly string[]
+	/** 照決策表的 guard，每個值的組合都走不完這條路徑（11 §7.4〔共識：D405〕：路徑保留，標出來）。 */
+	unreachableUnderGuards?: true
 }>
+
+/** 交接的 assertion 結果：`underGuards` 是加上決策表的 guard 之後的結論（guard 抽象做完時才有，W-05）。 */
+export type HandoffLifecycleAssertion = LifecycleAssertionStatus & Readonly<{ underGuards?: 'pass' | 'fail' }>
 
 /** Lifecycle 的內容（`detail: 'full'` 或用 `uri` 讀）：可用事件表和衍生路徑，附固定的假設說明（P1-25「每一項分析結果都帶」，D263）。 */
 export type HandoffLifecycleViews = Readonly<{
@@ -85,13 +91,13 @@ export type HandoffLifecycle = Readonly<{
 	/** `defineLifecycle()` 和 assertion 的檢查有沒有做完（`lifecycle-check.ts`）。 */
 	status: 'complete' | 'incomplete' | 'invalid'
 	anchors: readonly HandoffLifecycleAnchor[]
-	assertions: readonly LifecycleAssertionStatus[]
+	assertions: readonly HandoffLifecycleAssertion[]
 	diagnostics: readonly HandoffLifecycleDiagnostic[]
 	/** 可用事件表的大小（表本身在內容裡）：公開事件數和可達狀態數。 */
 	enabled: Readonly<{ status: 'complete' | 'truncated' | 'unavailable'; events: number; states: number }>
 	/** 衍生路徑的大小和主張（路徑本身在內容裡）。 */
 	derivedPaths: Readonly<{ status: DerivedPathsStatus; reason?: 'cases' | 'budget' | 'invalid'; coverage: DerivedCoverage; compact: boolean; cases: number; claim: string }>
-	/** 固定的假設說明（D263）。 */
+	/** 固定的假設說明（D263）；guard 抽象做完時加上它的假設（11 §7.4〔共識：D405〕）。 */
 	assumptions: readonly string[]
 }>
 
@@ -170,8 +176,30 @@ function stateName(model: LifecycleModel | undefined, key: string): string {
 	return model.displayState({ ...(member.length > 0 ? { member } : {}), state: at < 0 ? key : key.slice(at + 1) })
 }
 
-/** `lifecycles[]`：`validation` 是 `validateDerivedIndex` 的結果，`digestOf` 是 `pinned` 記的 digest，`uriOf` 是交接的 `uri`。 */
-export function handoffLifecycles(index: DerivedIndex, expansion: HandoffExpansion, validation: readonly ValidationDiagnostic[], digestOf: (id: string) => string | undefined, uriOf: (id: string) => string): readonly HandoffLifecycle[] {
+/** Lifecycle 的假設說明：guard 抽象做完時加上它的假設。 */
+function lifecycleAssumptions(guards: GuardAbstraction | undefined): readonly string[] {
+	return guards?.applied ? [...LIFECYCLE_ANALYSIS_ASSUMPTIONS, GUARD_ABSTRACTION_ASSUMPTION] : LIFECYCLE_ANALYSIS_ASSUMPTIONS
+}
+
+/** 每個 assertion 元素在 guard 之下的結論（一個元素有好幾筆時取最差的，和 {@link lifecycleAssertionStatuses} 相同）。 */
+function assertionsUnderGuards(model: LifecycleModel | undefined, check: ReturnType<typeof checkLifecycle>, data: unknown, guards: GuardAbstraction | undefined): readonly HandoffLifecycleAssertion[] {
+	const statuses = lifecycleAssertionStatuses(data, check)
+	if (!model || !guards?.applied) return statuses
+	const under = new Map<string, 'pass' | 'fail'>()
+	for (const result of check.assertions?.results ?? []) {
+		const status = guards.assertions.get(result.path.join('/'))
+		const id = model.compiled.locateConfigPath(result.path).element
+		if (status === undefined || id === undefined) continue
+		if (under.get(id) !== 'fail') under.set(id, status)
+	}
+	return statuses.map(item => under.has(item.id) ? { ...item, underGuards: under.get(item.id)! } : item)
+}
+
+/**
+ * `lifecycles[]`：`validation` 是 `validateDerivedIndex` 的結果，`digestOf` 是 `pinned` 記的 digest，`uriOf` 是交接的 `uri`，`guardsOf` 是每份
+ * Lifecycle 的 guard 抽象（W-05；呼叫端先算好，沒有給時照原本的分析）。
+ */
+export function handoffLifecycles(index: DerivedIndex, expansion: HandoffExpansion, validation: readonly ValidationDiagnostic[], digestOf: (id: string) => string | undefined, uriOf: (id: string) => string, guardsOf: (id: string) => GuardAbstraction | undefined = () => undefined): readonly HandoffLifecycle[] {
 	const found = new Map<string, ValidationDiagnostic[]>()
 	for (const diagnostic of validation) {
 		if (diagnostic.node === undefined) continue
@@ -199,25 +227,25 @@ export function handoffLifecycles(index: DerivedIndex, expansion: HandoffExpansi
 			from: entry.from,
 			status: check.status,
 			anchors: Object.freeze(anchors),
-			assertions: lifecycleAssertionStatuses(resource.data, check),
+			assertions: assertionsUnderGuards(model, check, resource.data, guardsOf(entry.id)),
 			diagnostics: Object.freeze((found.get(entry.id) ?? []).map(item => ({ ...Object.fromEntries(Object.entries(item).filter(([field]) => field !== 'file' && field !== 'node')), path: place(item.path) }) as HandoffLifecycleDiagnostic)),
 			enabled: !enabled || enabled.status === 'unavailable' ? { status: 'unavailable' as const, events: 0, states: 0 } : { status: enabled.status, events: enabled.events.length, states: enabled.total },
 			derivedPaths: derived
 				? { status: derived.status, ...(derived.reason === undefined ? {} : { reason: derived.reason }), coverage: derived.coverage, compact: derived.compact, cases: derived.paths.length, claim: derived.claim }
 				: { status: 'unavailable' as const, reason: 'invalid' as const, coverage: 'effects' as const, compact: false, cases: 0, claim: '' },
-			assumptions: LIFECYCLE_ANALYSIS_ASSUMPTIONS,
+			assumptions: lifecycleAssumptions(guardsOf(entry.id)),
 		})]
 	})
 }
 
-/** 一份 Lifecycle 的可用事件表和衍生路徑（內容）；索引裡沒有、或內容不合法時是 undefined。 */
-export function handoffLifecycleContent(index: DerivedIndex, id: string): HandoffLifecycleViews | undefined {
+/** 一份 Lifecycle 的可用事件表和衍生路徑（內容）；索引裡沒有、或內容不合法時是 undefined。`guards` 標出 guard 之下走不完的路徑（W-05）。 */
+export function handoffLifecycleContent(index: DerivedIndex, id: string, guards?: GuardAbstraction): HandoffLifecycleViews | undefined {
 	const resource = resourceOf(index, id)
 	if (!resource) return undefined
 	const { model, enabled, derived } = analysisOf(resource.data)
 	if (!model || !derived) return undefined
 	return {
-		assumptions: LIFECYCLE_ANALYSIS_ASSUMPTIONS,
+		assumptions: lifecycleAssumptions(guards),
 		...(enabled ? { enabled } : {}),
 		derivedPaths: {
 			status: derived.status,
@@ -227,7 +255,7 @@ export function handoffLifecycleContent(index: DerivedIndex, id: string): Handof
 			claim: derived.claim,
 			paths: derived.paths.map((path) => {
 				const events = path.events.map(event => lifecycleElementIdOfName(event) ?? event)
-				return { id: lifecyclePathTag(id, events), events: events.map(event => elementRef(model, event)), given: path.given.map(model.displayCompiledState), then: path.then.map(model.displayCompiledState) }
+				return { id: lifecyclePathTag(id, events), events: events.map(event => elementRef(model, event)), given: path.given.map(model.displayCompiledState), then: path.then.map(model.displayCompiledState), ...(guards?.pathUnreachable(path.events) ? { unreachableUnderGuards: true as const } : {}) }
 			}),
 		},
 	}

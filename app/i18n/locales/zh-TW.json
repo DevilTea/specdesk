@@ -644,6 +644,8 @@
       "model_unverified": "Lifecycle 的模型太深或太大，沒辦法檢查，所以不能儲存。請把它縮小。",
       "check_incomplete": "Lifecycle 太大，在上限內沒有完成檢查。",
       "condition_event_unanchored": "Lifecycle 的條件事件沒有連到條件規則。",
+      "state_unreachable_under_guards": "模型走得到的狀態，條件事件照決策表判斷之後就走不到。",
+      "guard_check_incomplete": "照決策表判斷條件事件的檢查沒有完成，只有原本的檢查結果。",
       "event_wording_missing": "Lifecycle 的公開事件沒有標題或發動者。",
       "state_wording_missing": "Lifecycle 的狀態沒有敘述。",
       "single_outcome_step": "過渡步驟只有一種結果，等於說這一步不會失敗。請確認，或補上其他結果。",

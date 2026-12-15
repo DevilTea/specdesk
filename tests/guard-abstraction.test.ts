@@ -1,0 +1,213 @@
+import { rm } from 'node:fs/promises'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import type { JsonObject } from '../src/domain/validation'
+import { clearFocusedCache } from '../src/platform/derived-index/focused'
+import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
+import { handoffLifecycleContent, handoffLifecycles } from '../src/platform/handoff/structured'
+import type { HandoffExpansion } from '../src/platform/handoff/expansion'
+import { LIFECYCLE_ANALYSIS_ASSUMPTIONS, lifecycleFacts, necessaryAssertionFailures } from '../src/platform/semantic/coverage'
+import { checkLifecycle } from '../src/platform/semantic/lifecycle-check'
+import { contradictionScope } from '../src/platform/semantic/contradiction-scope'
+import { GUARD_ABSTRACTION_ASSUMPTION, GUARD_COMBINATION_LIMIT, guardAbstraction } from '../src/platform/semantic/guard-abstraction'
+import { indexLifecycleResolver, indexWorld } from '../src/platform/semantic/index-contributors'
+import { lifecycleCompiledName } from '../src/platform/semantic/lifecycle-elements'
+import { clearNameCache } from '../src/platform/semantic/names'
+import { expressionWorkspace, indexOf, stored, validate, write } from './support/expressions'
+import { keyViewOf } from './support/lifecycle-elements'
+
+/**
+ * guard 抽象（W-05，11 §7.4〔共識：D396、D405〕）：D405 的例子。訂單送出後由審核表決定自動核准或送審，核准之後由分期表決定提供分期。assertion
+ * 「分期一定經過審核」寫成「不會到『沒有審核就分期』這個狀態」。
+ */
+
+const cleanup: string[] = []
+afterEach(async () => {
+	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
+	clearDerivedIndexCache()
+	clearFocusedCache()
+	clearNameCache()
+})
+
+const state = (is: string) => ({ kind: 'state', is })
+const ORDER = {
+	subject: { title: '訂單', summary: '送出、核准和分期。' },
+	model: {
+		kind: 'fsm',
+		id: 'order',
+		initial: 'submitted',
+		states: {
+			submitted: { on: { autoApprove: 'autoApproved', sendToReview: 'reviewing' } },
+			reviewing: { on: { approve: 'reviewedApproved' } },
+			autoApproved: { on: { offerInstalment: 'instalmentUnreviewed', finish: 'done' } },
+			reviewedApproved: { on: { offerInstalment: 'instalment', finish: 'done' } },
+			instalmentUnreviewed: { on: { finish: 'done' } },
+			instalment: { on: { finish: 'done' } },
+			done: { type: 'final' },
+		},
+		assertions: {
+			instalmentReviewed: { kind: 'invariant', assert: { kind: 'not', of: state('instalmentUnreviewed') } },
+			canOfferInstalment: { kind: 'reachability', assert: state('instalment') },
+		},
+	},
+	events: { autoApprove: { condition: true }, sendToReview: { condition: true }, offerInstalment: { condition: true } },
+	assertions: { instalmentReviewed: { necessary: true } },
+}
+
+type Engine = Awaited<ReturnType<typeof expressionWorkspace>>['engine']
+
+const opposite = (condition: Readonly<Record<string, string>>): Record<string, string> => Object.hasOwn(condition, 'gte') ? { lt: condition.gte! } : { gte: condition.lt! }
+
+/** 訂單的 Workspace：總額、兩張表。`instalment` 是提供分期的總額條件（`gte` 或 `lt`），`reviewBelow` 是自動核准的上限。 */
+async function workspace(engine: Engine, options: Readonly<{ instalment: Readonly<Record<string, string>>; reviewBelow?: string; nouns?: readonly string[]; extraRule?: (feature: string, lifecycle: string) => JsonObject; model?: JsonObject }>): Promise<Readonly<{ lifecycle: string; review: string; instalment: string }>> {
+	const order = keyViewOf({ ...ORDER, ...(options.model ? { model: options.model } : {}) } as never)
+	const setup = await write(engine, [
+		{ op: 'create', kind: 'noun', data: { key: 'total', title: '總額', definition: '訂單的總額。', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' } } },
+		...(options.nouns ?? []).map(key => ({ op: 'create' as const, kind: 'noun' as const, data: { key, title: key, definition: `${key} 的定義。`, type: { type: 'boolean' } } })),
+		{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '訂單', summary: '訂單的規則。' } },
+		{ op: 'create', kind: 'lifecycle', alias: 'tmp:order', data: order },
+	])
+	const lifecycle = setup.aliases['tmp:order']!
+	const feature = setup.aliases['tmp:f']!
+	const below = options.reviewBelow ?? '10000'
+	const rules = await write(engine, [
+		{ op: 'create', kind: 'rule', alias: 'tmp:review', data: { parent: feature, statement: '總額低於門檻自動核准，其他送審。', anchors: [{ lifecycleId: lifecycle, event: 'autoApprove', kind: 'condition' }, { lifecycleId: lifecycle, event: 'sendToReview', kind: 'condition' }], decisionTable: { key: 'review', inputs: ['total'], outputs: [{ key: 'verdict', type: { type: 'enum', values: ['auto', 'review'] } }], hitPolicy: 'unique', rules: [{ key: 'small', when: { total: { lt: below } }, then: { verdict: 'auto' } }, { key: 'large', when: { total: { gte: below } }, then: { verdict: 'review' } }], guards: [{ event: 'autoApprove', output: 'verdict', values: ['auto'] }, { event: 'sendToReview', output: 'verdict', values: ['review'] }] } } },
+		{ op: 'create', kind: 'rule', alias: 'tmp:instalment', data: { parent: feature, statement: '總額達到門檻提供分期。', anchors: [{ lifecycleId: lifecycle, event: 'offerInstalment', kind: 'condition' }], decisionTable: { key: 'instalment', inputs: ['total'], outputs: [{ key: 'offer', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'yes', when: { total: options.instalment }, then: { offer: true } }, { key: 'no', when: { total: opposite(options.instalment) }, then: { offer: false } }], guards: [{ event: 'offerInstalment', output: 'offer', values: [true] }] } } },
+		...(options.extraRule ? [{ op: 'create' as const, kind: 'rule' as const, data: options.extraRule(feature, lifecycle) }] : []),
+	])
+	expect(rules.aliases['tmp:review']).toBeDefined()
+	return { lifecycle, review: rules.aliases['tmp:review']!, instalment: rules.aliases['tmp:instalment']! }
+}
+
+async function abstraction(engine: Engine, lifecycle: string) {
+	const index = await indexOf(engine)
+	return guardAbstraction(lifecycle, (await stored(engine, 'lifecycle', lifecycle)), { world: indexWorld(index), lifecycles: indexLifecycleResolver(index) })
+}
+
+const lifecycleFindings = (list: Awaited<ReturnType<typeof validate>>, lifecycle: string) => list.filter(item => item.node === lifecycle && item.code.startsWith('lifecycle.')).map(item => [item.code, item.kind])
+
+describe('guard abstraction (W-05, D405)', () => {
+	it('lists a failure whose counterexample the guards rule out as information, with the assumption; the state it needed is unfinished', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const { lifecycle } = await workspace(engine, { instalment: { gte: '30000' } })
+		const result = await abstraction(engine, lifecycle)
+		expect(result.applied).toBe(true)
+		const failed = result.findings.filter(item => item.code === 'lifecycle.assertion_failed')
+		expect(failed).toHaveLength(1)
+		expect(failed[0]).toMatchObject({ kind: 'information', message: expect.stringContaining('no combination of values reaches this counterexample') })
+		expect(failed[0]!.message).toContain(GUARD_ABSTRACTION_ASSUMPTION)
+		expect(failed[0]!.message).toContain('instalmentReviewed')
+		const unreachable = result.findings.filter(item => item.code === 'lifecycle.state_unreachable_under_guards')
+		expect(unreachable.map(item => [item.kind, item.message.match(/state (\S+)/u)?.[1]])).toEqual([['unfinished', 'instalmentUnreviewed']])
+		// 衍生路徑保留，標出走不到的那條（事件是編譯名稱）。
+		const event = await eventIds(engine, lifecycle)
+		expect(result.pathUnreachable([event('autoApprove'), event('offerInstalment')])).toBe(true)
+		// 覆蓋（invariant 錨點的 `necessary_assertion_failed`）照 guard 之下的結論：改列資訊的不算 FAIL。
+		const data = await stored(engine, 'lifecycle', lifecycle)
+		expect(necessaryAssertionFailures(data, lifecycleFacts(data))).toEqual(['instalmentReviewed'])
+		expect(necessaryAssertionFailures(data, lifecycleFacts(data), result)).toEqual([])
+		expect(result.pathUnreachable([event('sendToReview'), event('approve'), event('offerInstalment')])).toBe(false)
+		expect(result.pathUnreachable([event('autoApprove'), event('finish')])).toBe(false)
+		// validate 的診斷就是這份結果（readiness、交接讀它）。
+		const diagnostics = await validate(engine)
+		expect(lifecycleFindings(diagnostics, lifecycle)).toEqual(expect.arrayContaining([['lifecycle.assertion_failed', 'information'], ['lifecycle.state_unreachable_under_guards', 'unfinished']]))
+		expect(lifecycleFindings(diagnostics, lifecycle).filter(([, kind]) => kind === 'knownContradiction')).toEqual([])
+	})
+
+	it('keeps a failure the guards still allow as a known contradiction, with the counterexample value 5,000', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const { lifecycle, review, instalment } = await workspace(engine, { instalment: { gte: '5000' } })
+		const result = await abstraction(engine, lifecycle)
+		const failed = result.findings.filter(item => item.code === 'lifecycle.assertion_failed')
+		expect(failed).toHaveLength(1)
+		expect(failed[0]).toMatchObject({ kind: 'knownContradiction', message: expect.stringContaining('still fails with total = 5000') })
+		expect(failed[0]!.message).toContain(GUARD_ABSTRACTION_ASSUMPTION)
+		expect(result.findings.filter(item => item.code === 'lifecycle.state_unreachable_under_guards')).toEqual([])
+		expect(result.assertions.get(['assertions', lifecycleCompiledName((failed[0]!.assertion)!)].join('/'))).toBe('fail')
+		const data = await stored(engine, 'lifecycle', lifecycle)
+		expect(necessaryAssertionFailures(data, lifecycleFacts(data), result)).toEqual(['instalmentReviewed'])
+		// 豁免綁定的範圍（D410）：Lifecycle 加上當它 guard 的表的 Rule 和表讀的名詞。
+		const index = await indexOf(engine)
+		const total = index.resources.find(item => item.kind === 'noun' && (item.data as { key?: string }).key === 'total')!.id
+		expect(contradictionScope(index).of(lifecycle, failed[0]!.path)?.map(unit => unit.node)).toEqual([lifecycle, review, instalment, total].sort())
+	})
+
+	it('reports an assertion that holds in the model but fails under the guards', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		// 分期只給總額低於 5,000 的訂單，送審要 10,000 以上：「可以到分期中」在模型裡成立，加上 guard 之後沒有任何總額走得到。
+		const { lifecycle } = await workspace(engine, { instalment: { lt: '5000' } })
+		const result = await abstraction(engine, lifecycle)
+		const failed = result.findings.filter(item => item.code === 'lifecycle.assertion_failed')
+		expect(failed.map(item => [item.kind, /canOfferInstalment/u.test(item.message), /holds in the model but fails under the decision-table guards/u.test(item.message)])).toEqual([
+			// 「分期一定經過審核」：原本 FAIL，總額 4,999 自動核准之後分期，照樣是已知矛盾。
+			['knownContradiction', false, false],
+			// 探索性的：資訊（D265）。
+			['information', true, true],
+		])
+		expect(failed[0]!.message).toContain('still fails with total = 0')
+		expect(result.findings.filter(item => item.code === 'lifecycle.state_unreachable_under_guards').map(item => item.message.match(/state (\S+)/u)?.[1])).toEqual(['instalment'])
+	})
+
+	it('changes nothing for a Lifecycle without guards, and reports the check incomplete over the combination limit', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		// 一張讀八個 boolean 的表當 finish 的 guard：連同總額的三類，組合數 3 × 2⁸ = 768，超過上限。
+		const flags = Array.from({ length: 8 }, (_, at) => `flag${at}`)
+		expect(3 * 2 ** flags.length).toBeGreaterThan(GUARD_COMBINATION_LIMIT)
+		const { lifecycle } = await workspace(engine, {
+			instalment: { gte: '30000' },
+			nouns: flags,
+			extraRule: (feature, id) => ({ parent: feature, statement: '有任何一個旗標就先不結案。', anchors: [{ lifecycleId: id, event: 'finish', kind: 'condition' }], decisionTable: { key: 'flags', inputs: flags, outputs: [{ key: 'close', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [...flags.map(flag => ({ key: flag, when: { [flag]: true }, then: { close: false } })), { key: 'none', then: { close: true } }], guards: [{ event: 'finish', output: 'close', values: [true] }] } }),
+		})
+		const result = await abstraction(engine, lifecycle)
+		expect(result.applied).toBe(false)
+		const incomplete = result.findings.filter(item => item.code === 'lifecycle.guard_check_incomplete')
+		expect(incomplete).toHaveLength(1)
+		expect(incomplete[0]).toMatchObject({ kind: 'checkIncomplete', message: expect.stringMatching(/over the limit of 256 \(checked 0 of \d+\)/u) })
+		// 原本的分析結果照舊：必要 assertion 的 FAIL 仍是已知矛盾。
+		expect(result.findings.filter(item => item.code === 'lifecycle.assertion_failed').map(item => item.kind)).toEqual(['knownContradiction'])
+	})
+	it('leaves a Lifecycle without guards as the original analysis', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const setup = await write(engine, [{ op: 'create', kind: 'lifecycle', alias: 'tmp:order', data: keyViewOf(ORDER as never) }])
+		const lifecycle = setup.aliases['tmp:order']!
+		const result = await abstraction(engine, lifecycle)
+		expect(result.applied).toBe(false)
+		const data = await stored(engine, 'lifecycle', lifecycle)
+		expect(result.findings).toEqual(checkLifecycle(data).findings.filter(item => item.level === 'advisory'))
+		const event = await eventIds(engine, lifecycle)
+		expect(result.pathUnreachable([event('autoApprove'), event('offerInstalment')])).toBe(false)
+		const index = await indexOf(engine)
+		expect(handoffLifecycleContent(index, lifecycle, result)?.assumptions).toEqual(LIFECYCLE_ANALYSIS_ASSUMPTIONS)
+		// 原本的分析：必要 assertion 的 FAIL 是已知矛盾。
+		expect(lifecycleFindings(await validate(engine), lifecycle)).toContainEqual(['lifecycle.assertion_failed', 'knownContradiction'])
+	})
+
+	it('adds the assumption to the handoff, gives each assertion its result under the guards, and marks the derived path the guards rule out', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const { lifecycle } = await workspace(engine, { instalment: { gte: '30000' } })
+		const index = await indexOf(engine)
+		const guards = await abstraction(engine, lifecycle)
+		const content = handoffLifecycleContent(index, lifecycle, guards)!
+		expect(content.assumptions).toEqual([...LIFECYCLE_ANALYSIS_ASSUMPTIONS, GUARD_ABSTRACTION_ASSUMPTION])
+		const marked = content.derivedPaths.paths.filter(path => path.unreachableUnderGuards).map(path => path.events.map(event => event.key))
+		expect(marked.length).toBeGreaterThan(0)
+		for (const events of marked) expect(events.slice(0, 2)).toEqual(['autoApprove', 'offerInstalment'])
+		expect(content.derivedPaths.paths.some(path => path.events[0]?.key === 'sendToReview' && !path.unreachableUnderGuards)).toBe(true)
+		const expansion = { lifecycles: [{ id: lifecycle, relations: [], from: [] }] } as unknown as HandoffExpansion
+		const [summary] = handoffLifecycles(index, expansion, [], () => undefined, id => id, id => id === lifecycle ? guards : undefined)
+		expect(summary!.assumptions).toEqual([...LIFECYCLE_ANALYSIS_ASSUMPTIONS, GUARD_ABSTRACTION_ASSUMPTION])
+		expect(summary!.assertions.map(item => [item.key, item.status, item.underGuards])).toEqual([['instalmentReviewed', 'fail', 'pass'], ['canOfferInstalment', 'pass', 'pass']])
+		// 沒有給 guard 抽象時照原本的分析。
+		const [plain] = handoffLifecycles(index, expansion, [], () => undefined, id => id)
+		expect(plain!.assumptions).toEqual(LIFECYCLE_ANALYSIS_ASSUMPTIONS)
+		expect(plain!.assertions.every(item => item.underGuards === undefined)).toBe(true)
+	})
+})
+
+/** 根的公開事件 key → 編譯名稱。 */
+async function eventIds(engine: Engine, lifecycle: string): Promise<(key: string) => string> {
+	const data = await stored(engine, 'lifecycle', lifecycle) as unknown as Readonly<{ root: string; machines: Readonly<Record<string, Readonly<{ events?: Readonly<Record<string, Readonly<{ key: string }>>> }>>> }>
+	const events = data.machines[data.root]!.events ?? {}
+	return (key: string) => lifecycleCompiledName(Object.entries(events).find(([, item]) => item.key === key)![0])
+}

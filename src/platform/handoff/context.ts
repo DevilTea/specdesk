@@ -8,7 +8,7 @@ import { summarizeNormalization, type NormalizationSummary } from '../semantic/n
 import { FragmentDisplay } from '../semantic/fragment-display'
 import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableFinding } from '../semantic/decision-table-check'
 import type { StoredDecisionTable } from '../semantic/decision-table'
-import { indexLifecycleResolver, indexSemanticSource, indexWorld } from '../semantic/index-contributors'
+import { indexGuardAbstraction, indexLifecycleResolver, indexSemanticSource, indexWorld } from '../semantic/index-contributors'
 import { readSemanticNodeById, type SemanticNodeView } from '../semantic/reads'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_SECTIONS } from '../semantic/schema'
 import { expandHandoffScope, type ExpandedRole, type HandoffExpansion, type HandoffScopeErrorCode, type HandoffScopeKind } from './expansion'
@@ -400,6 +400,11 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 	})
 
 	const diagnostics = await validationOf(index)
+	// guard 抽象（W-05）：validate 已經算過，依世界快取，這裡取回來給 `lifecycles[]` 的假設和 assertion 結論。
+	const guards = new Map(await Promise.all(expansion.lifecycles.flatMap(entry => {
+		const resource = index.resources.find(item => item.id === entry.id)
+		return resource ? [indexGuardAbstraction(index, resource).then(found => [entry.id, found] as const)] : []
+	})))
 	const { readiness, unresolved, decisions } = computeHandoffReadiness({
 		source,
 		expansion,
@@ -419,7 +424,7 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 		references: Object.freeze(references),
 		stories: Object.freeze(stories),
 		fixtures: Object.freeze(fixtures),
-		lifecycles: Object.freeze(handoffLifecycles(index, expansion, diagnostics, id => digests.get(id), uriOf)),
+		lifecycles: Object.freeze(handoffLifecycles(index, expansion, diagnostics, id => digests.get(id), uriOf, id => guards.get(id))),
 		nouns: Object.freeze(handoffNouns(index, expansion, display, uriOf)),
 		definitions: Object.freeze(handoffDefinitions(index, expansion, uriOf)),
 		assumptions: HANDOFF_ANALYSIS_ASSUMPTIONS,
@@ -481,7 +486,7 @@ export function handoffContentReader(index: DerivedIndex, revisionOf?: (file: st
 		const found = await viewOf(id)
 		if (!found.view) return undefined
 		const view = found.view
-		const lifecycleViews = resource.kind === LIFECYCLE_RESOURCE_KIND ? handoffLifecycleContent(index, id) : undefined
+		const lifecycleViews = resource.kind === LIFECYCLE_RESOURCE_KIND ? handoffLifecycleContent(index, id, await indexGuardAbstraction(index, resource)) : undefined
 		return {
 			revision,
 			data: view.node.data,

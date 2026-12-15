@@ -14,7 +14,8 @@ import type { ExampleLifecycleLookup } from './examples-columns'
 import { closureOf } from './expression-compile'
 import { sampleAnchor, sampleDefinition, SAMPLING_VALIDATE_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
-import { checkedScenarioCells, replayIn, indexExampleLifecycles, indexExamplesContext, indexInvariantAnchors, indexLifecycleResolver, indexWorld } from './index-contributors'
+import type { GuardAbstraction } from './guard-abstraction'
+import { checkedScenarioCells, replayIn, indexExampleLifecycles, indexExamplesContext, indexGuardAbstraction, indexInvariantAnchors, indexLifecycleResolver, indexWorld } from './index-contributors'
 import { lifecycleDigest } from './lifecycle'
 import { assertionKey, checkLifecycle, type LifecycleCheck } from './lifecycle-check'
 import { lifecycleCompiledName } from './lifecycle-elements'
@@ -344,13 +345,20 @@ export function lifecycleFacts(data: unknown, derivedOptions?: DerivedPathOption
 /**
  * 標成必要（assertion 元素的 `necessary: true`，D323）而且 FAIL 的 assertion（排序）。FAIL 的 `path` 用 `assertionKey` 換成編譯結果的
  * key，和編譯結果的必要標示（`lifecycle-compile.ts` 的 `data.assertions`）對照，顯示時換成元素的 `key`。
+ *
+ * `guards` 是這份 Lifecycle 的 guard 抽象（W-05，11 §7.4〔共識：D405〕）：做完時改看 guard 之下的結論，原本 FAIL、guard 之下每個組合都
+ * 成立的改列資訊，不算；原本成立、guard 之下不成立的算。沒有做完時照原本的分析。
  */
-export function necessaryAssertionFailures(data: unknown, facts: LifecycleFacts): readonly string[] {
+export function necessaryAssertionFailures(data: unknown, facts: LifecycleFacts, guards?: GuardAbstraction): readonly string[] {
 	const model = lifecycleModelOf(data)
 	const marks = model?.compiled.data.assertions
 	if (!model || !marks) return []
+	// guard 之下沒有結論的（巢狀 `defs`、沒有做完的）照原本的結果。
+	const failing = guards?.applied
+		? [...facts.failing.filter(path => guards.assertions.get(path.join('/')) !== 'pass'), ...[...guards.assertions].flatMap(([path, status]) => status === 'fail' ? [path.split('/')] : [])]
+		: facts.failing
 	const names = new Set<string>()
-	for (const path of facts.failing) {
+	for (const path of failing) {
 		const name = assertionKey(path)
 		if (Object.hasOwn(marks, name)) names.add(name.split('/').map(model.displayName).join('/'))
 	}
@@ -362,10 +370,10 @@ export function lifecycleView(resource: IndexedResource, decisions: CoverageDeci
 	return viewWith(resource, lifecycleFacts(resource.data), decisions)
 }
 
-function viewWith(resource: IndexedResource, facts: LifecycleFacts, decisions: CoverageDecisionSource): LifecycleView {
+function viewWith(resource: IndexedResource, facts: LifecycleFacts, decisions: CoverageDecisionSource, guards?: GuardAbstraction): LifecycleView {
 	const model = lifecycleModelOf(resource.data)
 	const waiver = model && decisions(resource.id).find(decision => decision.kind === 'waive' && decision.digest === model.digest)
-	return { deleted: resource.deleted, facts, ...(model ? { model } : {}), necessaryFailures: necessaryAssertionFailures(resource.data, facts), ...(waiver ? { waiver: waiver.id } : {}) }
+	return { deleted: resource.deleted, facts, ...(model ? { model } : {}), necessaryFailures: necessaryAssertionFailures(resource.data, facts, guards), ...(waiver ? { waiver: waiver.id } : {}) }
 }
 
 const INVARIANT_CLAIM = (target: string) => `The anchored ${target} is on a path derived from the Lifecycle model (11 §7.5), the Lifecycle check (the model check and the assertion check) finished, and no necessary assertion fails unless waived (D279). This is derived-path evidence: no assertion is linked to this Rule (D261) and no product test has run.`
@@ -673,12 +681,14 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 	const tableContext: DecisionTableContext = { world: indexWorld(index), lifecycles: indexLifecycleResolver(index) }
 	const cache = indexCacheOf(index)
 	const views = new Map<string, LifecycleView | undefined>()
+	// guard 抽象（W-05）：validate 也用，依世界快取；必要 assertion 的結論照 guard 之下的。
+	const guards = new Map(await Promise.all([...cache.lifecycles].map(async ([id, resource]) => [id, await indexGuardAbstraction(index, resource)] as const)))
 	const viewOf = (id: string): LifecycleView | undefined => {
 		if (!views.has(id)) {
 			const resource = cache.lifecycles.get(id)
 			let facts = resource && cache.facts.get(id)
 			if (resource && !facts) cache.facts.set(id, facts = lifecycleFacts(resource.data))
-			views.set(id, resource && viewWith(resource, facts!, decisions))
+			views.set(id, resource && viewWith(resource, facts!, decisions, guards.get(id)))
 		}
 		return views.get(id)
 	}

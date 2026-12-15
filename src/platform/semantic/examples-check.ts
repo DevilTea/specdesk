@@ -977,6 +977,12 @@ export function guardsOnPath(lifecycleId: string, events: readonly string[], wor
 	return events.flatMap((event, index) => (guards.get(guardKey(lifecycleId, event)) ?? []).map(item => ({ index, event, ...item })))
 }
 
+/** 一份 Lifecycle 上全部的 guard（每個條件事件的 guard 所在的表、輸出和值；W-05 的 guard 抽象用，11 §7.4〔共識：D396、D405〕）。 */
+export function guardsOfLifecycle(lifecycleId: string, world: ExpressionWorld): readonly Readonly<{ event: string; table: WorldDecisionTable; guard: Readonly<{ output: string; values: readonly StoredValue[] }>; output: string }>[] {
+	const prefix = guardKey(lifecycleId, '')
+	return [...tableIndex(world).guards].filter(([key]) => key.startsWith(prefix)).flatMap(([key, entries]) => entries.map(item => ({ event: key.slice(prefix.length), ...item })))
+}
+
 function sameMember(left: readonly string[] | undefined, right: readonly string[] | undefined): boolean {
 	return (left ?? []).join('.') === (right ?? []).join('.')
 }

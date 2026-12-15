@@ -9,6 +9,7 @@ import { decisionTableElements, decisionTableReferences, decisionTableWhySlots, 
 import { checkDecisionTable, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
 import { EXAMPLES_FIELD, examplesElements, examplesReferences, type ExamplesReference } from './examples'
+import { guardAbstraction, type GuardAbstraction } from './guard-abstraction'
 import { checkExamples, compileTableForExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleFixture, type ExamplesContext } from './examples-check'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anchors'
@@ -18,7 +19,7 @@ import { expressionReferences, inlineEnumValues, ruleDefinitions, ruleProperties
 import { anchorSamplingFindings, ruleSamplingFindings, SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
 import { nounTypeElements } from './noun-type'
-import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
+import { lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
 import type { SemanticSource } from './nodes'
@@ -456,15 +457,22 @@ export const LIFECYCLE_INDEX_CONTRIBUTOR: IndexContributor = Object.freeze({
 	},
 	// 條件事件沒有 condition Rule（P1-18，11 §7.3、§7.4，D232、D241）：要看錨定它的 Rule。
 	checksReferrers: true,
-	check: async (resource: IndexedResource, index: DerivedIndex) => [...conditionEventFindings(resource, index), ...lifecycleCheckFindings(resource)],
+	check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...conditionEventFindings(resource, index), ...await lifecycleCheckFindings(resource, index, context)],
 })
 
-/** 一份 Lifecycle 的建議性檢查結果，換成 `validate` 的診斷（內容本身不合法的已經在 schema 診斷裡）。 */
-function lifecycleCheckFindings(resource: IndexedResource): readonly ValidationDiagnostic[] {
+/**
+ * 一份 Lifecycle 的建議性檢查結果，換成 `validate` 的診斷（內容本身不合法的已經在 schema 診斷裡）。條件事件有決策表的 guard 時，assertion 的結果經過
+ * guard 抽象（W-05，`guard-abstraction.ts`，11 §7.4〔共識：D405〕）。
+ */
+async function lifecycleCheckFindings(resource: IndexedResource, index: DerivedIndex, context: ValidationContext = {}): Promise<readonly ValidationDiagnostic[]> {
 	if (resource.deleted) return []
-	return checkLifecycle(resource.data).findings
-		.filter(finding => finding.level === 'advisory')
+	return (await indexGuardAbstraction(index, resource, context)).findings
 		.map(finding => ({ ...finding, level: 'advisory' as const, file: resource.file, node: resource.id }))
+}
+
+/** 一份索引裡一份 Lifecycle 的 guard 抽象（validate、交接和覆蓋共用，依世界快取）。 */
+export function indexGuardAbstraction(index: DerivedIndex, resource: IndexedResource, context: ValidationContext = {}): Promise<GuardAbstraction> {
+	return guardAbstraction(resource.id, resource.data, { world: indexWorld(index), lifecycles: context.lifecycles?.(index) ?? indexLifecycleResolver(index) })
 }
 
 /**

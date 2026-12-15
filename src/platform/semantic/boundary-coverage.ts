@@ -73,7 +73,7 @@ function format(digits: bigint, scale: number): string {
 }
 
 /** `value + step × 10^-scale`。 */
-function shift(value: string, step: -1 | 0 | 1, scale: number): string {
+export function shift(value: string, step: -1 | 0 | 1, scale: number): string {
 	const parsed = parse(value)
 	const at = Math.max(parsed.scale, scale)
 	return format(rescale(parsed, at) + BigInt(step) * 10n ** BigInt(at - scale), at)
@@ -87,7 +87,7 @@ function difference(left: string, right: string): string {
 	return format(rescale(a, at) - rescale(b, at), at)
 }
 
-const canonical = (value: string) => format(parse(value).digits, parse(value).scale)
+export const canonical = (value: string) => format(parse(value).digits, parse(value).scale)
 
 // ---- 門檻和值域端點 ----
 

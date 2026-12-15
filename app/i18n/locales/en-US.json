@@ -644,6 +644,8 @@
       "model_unverified": "The Lifecycle model is too deep or too large to check, so it cannot be saved. Make it smaller.",
       "check_incomplete": "The Lifecycle is too large to check within the limit, so the check did not finish.",
       "condition_event_unanchored": "A condition event of the Lifecycle has no condition Rule anchored to it.",
+      "state_unreachable_under_guards": "A state the model can reach is never reached once condition events follow their decision tables.",
+      "guard_check_incomplete": "The check under the decision-table guards did not finish, so only the check without them applies.",
       "event_wording_missing": "A public event of the Lifecycle has no title or initiator.",
       "state_wording_missing": "A state of the Lifecycle has no description.",
       "single_outcome_step": "A transient step has only one outcome, as if it could never fail. Confirm that, or add its other outcomes.",

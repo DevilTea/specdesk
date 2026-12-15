@@ -4,6 +4,7 @@ import { PersistenceError } from '../../persistence/errors'
 import type { StoredResource } from '../../persistence/file-native'
 import type { DerivedCoverage, DerivedPath, DerivedPathsStatus } from './derived-paths'
 import { replayEventPath, type EventPathReplay } from './event-path'
+import type { GuardAbstraction } from './guard-abstraction'
 import { ambiguousDerived, derivedRequest, derivedScenarios, gherkinLanguage, GherkinExportError, renderDerivedLifecycle, type GherkinFile, type GherkinSource } from './gherkin'
 import { lifecycleElementIdOfName } from './lifecycle-elements'
 import { lifecycleKeyViewPath } from './lifecycle-key-view'
@@ -44,6 +45,8 @@ export type DerivedScenarioView = Readonly<{
 	given: readonly string[]
 	/** Then 的狀態（顯示用的路徑字串）。 */
 	then: readonly string[]
+	/** 照決策表的 guard，每個值的組合都走不完這條路徑（11 §7.4〔共識：D405〕：路徑保留，標出來）。 */
+	unreachableUnderGuards?: true
 }>
 
 export type DerivedScenariosView = Readonly<{
@@ -79,8 +82,11 @@ async function readLifecycleResource(source: GherkinSource, id: string): Promise
 	return stored
 }
 
-/** 一個 Lifecycle 衍生的 Scenario 和測試路徑（24 §1「衍生的 Scenario」）。 */
-export async function readDerivedScenarios(source: GherkinSource, input: DerivedScenariosInput): Promise<DerivedScenariosView> {
+/**
+ * 一個 Lifecycle 衍生的 Scenario 和測試路徑（24 §1「衍生的 Scenario」）。`guardsOf` 給這份 Lifecycle 的 guard 抽象（W-05），用來標出 guard 之下
+ * 走不完的路徑；沒有給時不標。
+ */
+export async function readDerivedScenarios(source: GherkinSource, input: DerivedScenariosInput, guardsOf?: (id: string) => Promise<GuardAbstraction | undefined>): Promise<DerivedScenariosView> {
 	const language = gherkinLanguage(input.language)
 	const request = derivedRequest({ derived: true, coverage: input.coverage, compact: input.compact })!
 	const stored = await readLifecycleResource(source, input.lifecycleId)
@@ -90,13 +96,14 @@ export async function readDerivedScenarios(source: GherkinSource, input: Derived
 	if (rendered.ambiguous.length > 0) throw ambiguousDerived(language, rendered.ambiguous)
 	const model = lifecycleModelOf(stored.data)!
 	const { paths } = rendered
+	const guards = await guardsOf?.(stored.id)
 	const scenarios = derivedScenarios(stored.id, model, paths).scenarios
 	const limit = Math.min(Math.max(input.limit ?? DEFAULT_DERIVED_SCENARIOS_LIMIT, 1), MAX_DERIVED_SCENARIOS_LIMIT)
 	const offset = pageOffset(input.cursor, paths.digest, paths.paths.length)
 	const next = offset + limit < paths.paths.length ? `${offset + limit}.${cursorTag(paths.digest)}` : undefined
 	const view = (path: DerivedPath, index: number): DerivedScenarioView => {
 		const scenario = scenarios[offset + index]!
-		return { id: scenario.pathId, tags: scenario.tags, title: scenario.title, events: path.events.map(event => elementRef(model, lifecycleElementIdOfName(event) ?? event)), given: path.given.map(model.displayCompiledState), then: path.then.map(model.displayCompiledState) }
+		return { id: scenario.pathId, tags: scenario.tags, title: scenario.title, events: path.events.map(event => elementRef(model, lifecycleElementIdOfName(event) ?? event)), given: path.given.map(model.displayCompiledState), then: path.then.map(model.displayCompiledState), ...(guards?.pathUnreachable(path.events) ? { unreachableUnderGuards: true as const } : {}) }
 	}
 	return {
 		lifecycle: { id: stored.id, title: model.doc.subject.title, deleted: stored.deleted, digest: model.digest },
