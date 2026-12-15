@@ -36,7 +36,7 @@ function resources(): IndexedResource[] {
 		const model = { kind: 'fsm', id: `door${n}`, initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } }
 		const data = elementsOf({ subject: { title: `門 ${n}`, summary: '開關' }, model }, n)
 		list.push({ kind: 'lifecycle', id: id(n), deleted: false, data: data as never, file: `semantic/lifecycles/${id(n)}.json` })
-		list.push(rule(1000 + n, { statement: [{ text: `門 ${n} 開著` }], anchors: [{ lifecycleId: id(n), kind: 'invariant', state: lifecycleIds(data).state('opened').state }] }))
+		list.push(rule(1000 + n, { statement: [{ text: '門 ' }, { number: String(n) }, { text: ' 開著' }], anchors: [{ lifecycleId: id(n), kind: 'invariant', state: lifecycleIds(data).state('opened').state }] }))
 	}
 	// 決策表（W-03e 的格式）：只讀同一條 Rule 的 Predicate、沒有缺口和矛盾，通過檢查器。
 	list.push(rule(2000, { statement: [{ text: '角色' }], expression: TABLE.expression, decisionTable: TABLE.decisionTable }))

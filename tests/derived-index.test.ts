@@ -66,7 +66,7 @@ const scenario = (demonstrates: readonly string[]): SemanticInput['scenario'] =>
 async function graph(engine: FileNativePersistence) {
 	const f = await createSemanticNode(engine, 'feature', feature())
 	const rule = await createSemanticNode(engine, 'rule', { parent: f.id, statement: [{ text: '標題必填' }] })
-	const other = await createSemanticNode(engine, 'rule', { parent: f.id, statement: [{ text: '標題不超過 200 字' }] })
+	const other = await createSemanticNode(engine, 'rule', { parent: f.id, statement: [{ text: '標題不超過 ' }, { number: '200' }, { text: ' 字' }] })
 	const policy = await createSemanticNode(engine, 'feature', feature('共用政策'))
 	const policyRule = await createSemanticNode(engine, 'rule', { parent: policy.id, statement: [{ text: 'CLI 回傳 JSON' }], constrains: [rule.id] })
 	const s = await createSemanticNode(engine, 'story', story([f.id]))

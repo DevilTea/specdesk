@@ -684,7 +684,7 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 
 	it('lists a normalization hint under advisory as information and gives the ratio of the Rules in items (W-07 acceptance (d), (e); 11 §6, D402)', async () => {
 		const workspace = await doorWorkspace([
-			rule('tmp:r4', 'tmp:f', '刷卡失敗 3 次要鎖卡。'),
+			rule('tmp:r4', 'tmp:f', '刷卡失敗 {{number:3 次}}要鎖卡。'),
 			rule('tmp:r5', 'tmp:f', '開門要在 2 秒內反應。', { normalizationNotNeeded: true }),
 		])
 		const { ids } = workspace

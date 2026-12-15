@@ -25,6 +25,7 @@ import { lifecycleViews, type LifecycleViewName, type LifecycleViews } from './l
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { decorateLifecycleRefs, type LifecycleModelSource } from './lifecycle-refs'
 import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './nodes'
+import { statementUnmarkedNumbers, type UnmarkedNumbers } from './normalization'
 import { resolveName } from './names'
 import { nounTypeKeyView } from './noun-type'
 import { compareRules } from './rule-rank'
@@ -170,6 +171,11 @@ export type SemanticNodeView = Readonly<{
 	 * 證明或抽樣通過）。
 	 */
 	definitions?: readonly DefinitionView[]
+	/**
+	 * Rule 才有、而且有的時候才有（W-08，`normalization.ts`；11 §6「沒有標示的數字」〔共識：D413〕）：statement 文字片段裡沒有標示的數字，
+	 * 和 validate 的 `semantic.text_number_unmarked` 同一份。實際上已刪除、標了「不需要正規化」的 Rule 沒有。Workbench 在 Rule 的檢視列出來。
+	 */
+	unmarkedNumbers?: readonly UnmarkedNumbers[]
 	/** Rule 才有、而且有作者撰寫的性質時才有（W-03g2，D361）：每個性質檢查到哪裡。 */
 	properties?: readonly PropertyView[]
 	/**
@@ -373,6 +379,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			data.type = nounTypeKeyView(read.data.type)
 			typed = nounView(new ExpressionWorld([{ kind: 'noun', id, deleted: read.deleted, data: read.data }]), id)
 		}
+		const unmarked = kind === 'rule' && !read.deleted && !viaParent ? statementUnmarkedNumbers(read.data) : []
 		return {
 			view: {
 				node: { kind, id, deleted: read.deleted || viaParent, ...(viaParent ? { parentDeleted: true as const } : {}), data: data as JsonObject, ...(shown ? { [`${field}Text`]: shown.text } : {}), ...(stepsText ? { stepsText } : {}) },
@@ -384,6 +391,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 				...(examplesColumns ? { examplesColumns } : {}),
 				...(definitions ? { definitions } : {}),
 				...(properties ? { properties } : {}),
+				...(unmarked.length > 0 ? { unmarkedNumbers: unmarked } : {}),
 				...(decisionTableColumns ? { decisionTableColumns } : {}),
 				...(decisionTableCheck ? { decisionTableCheck } : {}),
 				...(typed ? { noun: typed } : {}),

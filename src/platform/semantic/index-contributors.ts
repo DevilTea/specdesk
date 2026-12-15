@@ -24,6 +24,7 @@ import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
 import type { SemanticSource } from './nodes'
 import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, fragmentSlots, LIFECYCLE_RESOURCE_KIND, relationFields, RULE_PARENT_FIELD, RULE_PARENT_TARGET_KINDS, ruleParentOf, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, STEP_REF_TARGET_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
+import { statementUnmarkedNumbers, UNMARKED_NUMBER_CODE, unmarkedNumberMessage } from './normalization'
 import { DEFINITION_REF_RELATION, FRAGMENT_REF_TARGET_KINDS, fragmentRefs, idLikeTextHints, STATEMENT_REF_RELATION, STEP_REF_RELATION } from './fragments'
 
 /** Scenario 的 `fixtures` 允許的目標種類：範例資料（P1-08）。 */
@@ -45,7 +46,7 @@ const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_
  *   驗證不另外報目標不存在。Scenario 的 `fixtures` → 範例資料（P1-08，D91），允許的種類是 `fixture`，由驗證照 D110、D257 檢查。
  *   Rule 的 statement、名詞的 `definition` 的引用片段 → Rule、名詞（F-03，`statement.ref`、`definition.ref`，`fragments.ts`），Scenario
  *   步驟的引用片段 → 名詞（F-06，`step.ref`），由驗證照 D110、D257 檢查；文字片段裡像內部 ID 的字串是建議性診斷
- *   （`semantic.text_looks_like_id`，D324）。
+ *   （`semantic.text_looks_like_id`，D324）。Rule 的 statement 文字片段裡沒有標示的數字也是建議性診斷（`semantic.text_number_unmarked`，W-08，D413）。
  * - **錨點**（P1-18，`anchors.ts`）：Rule 的 `anchors` → Lifecycle（`anchors.lifecycle`，結構性引用），兩層解析和 D257 的降級在 Rule
  *   的檢查裡；Lifecycle 的檢查列出沒有 condition Rule 的條件事件（D232，建議性診斷），它要讀引用它的 Rule，所以 Lifecycle 的
  *   contributor 標 `checksReferrers`、Rule 的標 `referrerSource`。invariant 錨點連到的 Predicate（W-03g1，`anchors.predicate`）是內嵌元素的結構性引用，
@@ -229,6 +230,7 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 	found.push(...anchorPredicateFindings(resource, index))
 	found.push(...anchorAssumeFindings(resource, index, context))
 	found.push(...idLikeFindings(resource, index, 'rule'))
+	found.push(...unmarkedNumberFindings(resource, index))
 	// 公式和 Predicate（W-03d）：兩層的引用、種類，以及閉包用到別的資源時的組合錯誤（21 §4、D110、D359）。內容本身不合法的已經在 schema
 	// 診斷裡；同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份。
 	if (Object.hasOwn(resource.data, 'expression') && diagnosticsFree(resource) && indexWorld(index).rule(resource.id)?.file === resource.file) {
@@ -297,6 +299,17 @@ function idLikeFindings(resource: IndexedResource, index: DerivedIndex, kind: Se
 	if (resourceDeleted(index, resource)) return []
 	return fragmentSlots(kind, resource.data).flatMap(slot => idLikeTextHints(slot.value, slot.path)).map(hint => ({ ...hint, level: 'advisory' as const, kind: 'information' as const, file: resource.file, node: resource.id }))
 }
+
+/**
+ * Rule 的 statement 文字片段裡沒有標示的數字（W-08，`normalization.ts`；11 §6「沒有標示的數字」〔共識：D413〕）：建議性診斷，種類是資訊，
+ * 不擋 merge。每個文字片段一筆，`path` 是那個片段的 `text`。實際上已刪除、標了「不需要正規化」的 Rule 不列；決策表的 `why` 不看（只看
+ * statement）。
+ */
+function unmarkedNumberFindings(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
+	if (resourceDeleted(index, resource)) return []
+	return statementUnmarkedNumbers(resource.data).map(item => ({ code: UNMARKED_NUMBER_CODE, path: `/statement/${item.fragment}/text`, message: unmarkedNumberMessage(item.numbers), level: 'advisory' as const, kind: 'information' as const, file: resource.file, node: resource.id }))
+}
+
 /** 索引裡的 Lifecycle（讀不懂的檔案不在 `resources` 裡，算不存在，D110）。每份索引建一次。 */
 function indexedLifecycle(index: DerivedIndex, id: string): EventPathLifecycle {
 	let map = lifecycleMaps.get(index)

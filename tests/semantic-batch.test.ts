@@ -567,7 +567,7 @@ describe('focused reads (P1-03; 24 §1, D58)', () => {
 		await applySemanticBatch(engine, batch([{ op: 'delete', id: g.b.id }], await revisionsOf(engine, g.b.id)))
 		const rule = await nodeById(engine, g.a1)
 		const stored = (await readSemanticNode(engine, 'rule', g.a1))!
-		expect(rule).toEqual({ node: { kind: 'rule', id: g.a1, deleted: false, data: stored.data, statementText: 'A1' }, resource: { kind: 'rule', id: g.a1, revision: stored.revision, deleted: false, title: 'A1' }, diagnostics: [] })
+		expect(rule).toEqual({ node: { kind: 'rule', id: g.a1, deleted: false, data: stored.data, statementText: 'A1' }, resource: { kind: 'rule', id: g.a1, revision: stored.revision, deleted: false, title: 'A1' }, diagnostics: [], unmarkedNumbers: [{ fragment: 0, numbers: [{ start: 1, text: '1' }] }] })
 		const feature = (await nodeById(engine, g.a.id))!
 		expect(feature.node.data).toEqual({ title: 'A', summary: 'a' })
 		expect(feature.rules).toEqual([{ id: g.a1, revision: stored.revision, rank: stored.data.rank, statement: 'A1' }])
