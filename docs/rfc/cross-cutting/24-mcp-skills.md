@@ -42,7 +42,7 @@
 | `validate(scope?)` | 包含 Lifecycle 和決策表的全部檢查（[11](../domains/11-semantic-spec.md) §7.4、§8） |
 | 衍生的 Scenario | 依 Lifecycle 和覆蓋方式回傳模型衍生的 Scenario 和測試路徑，不寫入任何資源；在模型上重放一條 `eventPath`，回傳走到的狀態或走不通的位置 |
 | 通用的原子改名 | ~~支援 Lifecycle 的 member、狀態和事件名稱（[20](20-storage-identity.md) §3）~~ D323 之後 Lifecycle 改名只改元素的 `key`，用一般的寫入，不需要原子改名 |
-| `get_impact(refs \| base)` | 被改的是 Lifecycle 時附上行為差異（[21](21-relations.md) §5）。只給 `refs`、沒有 base 時照最壞情況列：給 Rule 時把它的定義全部當成改了；給 Scenario 時列出這個 Scenario 的每一列（D404） |
+| `get_impact(refs \| base)` | 被改的是 Lifecycle 時附上行為差異（[21](21-relations.md) §5；欄位是 `lifecycles`，給 `refs` 時沒有比較的基準、沒有這個欄位〔推得：D243、D250〕）。只給 `refs`、沒有 base 時照最壞情況列：給 Rule 時把它的定義全部當成改了；給 Scenario 時列出這個 Scenario 的每一列（D404） |
 | Review | 開留言串、回覆、標成 `ready`，錨點照 [27](27-review.md) §3；resolve、dismiss 和接受 `ready` 只能由人執行，不列在 MCP（定案權限不能給 Agent token，D122）。開影響確認串在上表「影響確認和通知」那一組，人和 Agent 都能開；確認（resolve）只在 Workbench（D148） |
 
 - Gherkin 匯出照 D59 走 API，不另外提供 MCP 工具；Agent 要看 Gherkin 時用「衍生的 Scenario」或讀 Scenario 的步驟〔共識：D250〕。

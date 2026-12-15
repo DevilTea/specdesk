@@ -78,7 +78,7 @@
 | P1-21 | **手寫 Scenario 的 `eventPath` 和重放**：Scenario 選填事件序列，從模型的初始狀態重放，走不通時產生診斷；重放成功時在它 `demonstrates` 的 Rule 的 Scenario 格加上檢查標示（D265 之後標示寫出實際檢查了什麼，顯示由 P1-26 處理） | D231、11 §6、§7.5 | 改模型讓某條 `eventPath` 走不通時，那個 Scenario 出現診斷 | P1-17 |
 | P1-22 | **從模型衍生 Gherkin 和測試路徑**：依事件效果的覆蓋；Given、When、Then 照 11 §7.5 的對應；tag 用 `@spec:lifecycle:`、`@spec:path:`，輸出到另一個檔案；不儲存；數量上限；匯出和讀取工具提供 | D231、D234、11 §7.5 | 結束條件 3 的 52 個案例；衍生的 Scenario 能被 `@cucumber/gherkin` 解析，路徑相同時 tag 相同 | P1-06、P1-17 |
 | P1-23 | **Lifecycle 的原子改名**：member、狀態、事件名稱；`renameConfig` 改模型，依它回傳的 `changes` 在同一個交易更新外殼、錨點、決策表條件、`eventPath`；`renameConfig` 失敗時整批拒絕 | D57、D234、11 §7.6、20 §3 | 結束條件 3 的改名；改名中途崩潰時依交易日誌復原，不留下一半的引用 | P1-18、P1-20、P1-21 |
-| P1-24 | **Lifecycle 在 Impact 裡的行為差異**：`compareBehavior` 的結果附在 Impact 和影響確認串上，不縮小受影響的範圍；新增名稱時用 `alignment: 'project'`（保守擴充），改名時先對舊模型套用同樣的改名；測試路徑的影響用 `analyzeTestPlanImpact` | D147、D234、D243、21 §5 | 只改事件 title 時行為差異是「相同」，但錨定的 Rule 仍然受影響；刪掉一個轉換時列出見證路徑和落在上面的錨點 | P1-14、P1-18 |
+| P1-24 | **Lifecycle 在 Impact 裡的行為差異**（2026-12-15 實作完成，#182）：`compareBehavior` 的結果附在 Impact 和影響確認的讀取上，不縮小受影響的範圍；新增名稱時用 `alignment: 'project'`（保守擴充）；~~改名時先對舊模型套用同樣的改名~~ 元素以 ID 對齊，改名只改 `key`，不需要先套用改名（D323）；測試路徑的影響用 `analyzeTestPlanImpact` | D147、D234、D243、D323、21 §5 | 只改事件 title 時行為差異是「相同」，但錨定的 Rule 仍然受影響；只改元素的 `key`（改名）時行為差異是「相同」，刪掉一個元素、再加一個同 `key` 的新元素算差異（D323）；刪掉一個轉換時列出見證路徑和落在上面的錨點 | P1-14、P1-18 |
 | P1-25 | **交接的 Lifecycle 內容**（2026-12-09：整項在 W-03h3 做完，D363）：`lifecycles[]`（digest、可用事件表、錨點、衍生路徑、assertion、診斷）；每一項分析結果附上固定的假設說明（D263）；assertion 標成必要或探索性，只有必要 assertion 的 FAIL 算已知矛盾（D265；標示放在外殼的 `assertions`，沒標示算探索性，D277；2026-12-07 由 D323 改成 assertion 元素上的必填標示，沒有外殼）；從錨點、決策表條件、`eventPath` 展開 Lifecycle，`{{ref}}` 只列參照（D324 之後是片段陣列的引用）；Lifecycle 當交接範圍；`readiness` 的 Lifecycle 項目照 D265 的四種 | D84、D156、D231、D241、D263、D264、D265、18 §2.1、11 §7.4 | Feature 範圍的交接包含它的 Rule、Clause 錨定的 Lifecycle 和 Scenario 的 `eventPath` 用到的 Lifecycle；digest 列進 `pinned`；每一項 Lifecycle 分析結果都帶假設說明；必要 assertion 的 FAIL 列進 `blocking`，探索性 assertion 的 FAIL 列進 `advisory` | P1-16、P1-19；`derivedPaths` 要 P1-22（部分） |
 | P1-26 | **語意規格的 Workbench 畫面**（2026-12-09：整項在 W-03i1、W-03i2 做完，D363）：大綱樹、追溯矩陣（Scenario 欄、Lifecycle 欄；依據的種類和檢查標示分開顯示，invariant 錨點標「衍生路徑的證據」、permission 錨點標「事件可達」，D264；檢查標示寫出實際檢查了什麼，例如「路徑在模型上重放成功」，D265）、局部關聯圖；Lifecycle 的狀態圖、折疊圖、可用事件表；決策表和檢查結果 | D142、D116、D264、D265、11 §6 | 瀏覽器測試：從大綱樹打開 Rule，看到它的錨點和決策表；矩陣能用 Feature 篩選；沒啟用的模組不顯示欄位；畫面上沒有籠統的「經過檢查」字樣 | P1-15、P1-19、P1-20 |
 | P1-27 | **協作的 Workbench 畫面**：主題、範例資料、Asset；留言串（狀態、阻擋性、Decision）；收件匣；變更集頁的 Impact、影響確認（兩組清單）、`readiness` | D116、D142、D148、D150、D151 | 結束條件 2 裡人的步驟都在 Workbench 完成 | P1-09 至 P1-14、P1-16 |
@@ -243,11 +243,11 @@ F、W-03、W-05、W-06、W-07、W-08 和 S-01 不屬於第 1 階段的工作項�
 
 ### 第 1 階段剩下的項目
 
-W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：P1-02、P1-24、P1-27（Asset 的部分已經做完）、P1-28、P1-29（結構化內文以外的部分）、P1-31、~~P1-33~~（2026-12-15 完成，#181）。~~P1-16、P1-25、P1-26~~ 在 W-03 做完（D363）。
+W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：P1-02、~~P1-24~~（2026-12-15 完成，#182）、P1-27（Asset 的部分已經做完）、P1-28、P1-29（結構化內文以外的部分）、P1-31、~~P1-33~~（2026-12-15 完成，#181）。~~P1-16、P1-25、P1-26~~ 在 W-03 做完（D363）。
 
 - ~~P1-16、P1-25、P1-26、P1-29 和結構化內文有關的部分已經拉進 W-03（W-03h、W-03i、W-03j），恢復時只做剩下的部分；範圍在 W-03 的設計確認時寫清楚（D320）。~~ 2026-12-09 確認範圍（D363）：P1-16、P1-25、P1-26 整項在 W-03（W-03h1–h3、W-03i1–i2）做完；P1-29 只有結構化內文的部分在 W-03j，恢復時做剩下的部分（D320）。
 - P1-02：照 D335 改寫對照表，涵蓋 spec-tool 的使用情境，每個案例標明保留、改寫或不搬，不要求和 spec-tool 行為一致；對照表要照 F 之後的新格式改寫（例如 U2、U3、K4、G3、Y1–Y7）。D336 之後 Contract、Clause 和互轉的案例（K 系列的 Contract 部分、Y1–Y8）改成「改寫」或「不搬」，步驟順序的案例照 D331 改成「結構上不可能」。
-- P1-24：改名不再需要先套用改名（D323），行為差異以元素 ID 對齊；恢復前照 D323 改寫驗收。
+- P1-24：改名不再需要先套用改名（D323），行為差異以元素 ID 對齊；恢復前照 D323 改寫驗收。 2026-12-15 實作（#182）：驗收照 D323 改寫（改名是「相同」，換 ID 算差異）；比較函式（`compareLifecycleBehavior`、`analyzeTestPlanImpact`）已經在 bedrock，這次做 specdesk 的組合（`lifecycle-impact.ts`），接上 `get_impact` 和影響確認的讀取，bedrock 沒有改。Workbench 的顯示在 P1-27。
 - P1-33：跨模型的 guard 檢查裡和 specdesk 概念無關的部分照 D325 放進 bedrock。2026-12-15 實作（#181）：通用的兩半（可達快照的投影、排除區域）W-03 時已經在 bedrock，這次只做 specdesk 的組合，bedrock 沒有改。
 
 ## 之後的工作

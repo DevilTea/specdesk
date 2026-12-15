@@ -20,7 +20,8 @@
   - S-01（檢查能力的 spike）：完成（2026-12-15，#178），[報告](../research/2026-12-15-s01-checking-capability-spike/README.md)；結論 owner 在 2026-12-15 照建議決定，記成 D416–D420，見 §1.2.4。
   - Lifecycle 檢查和公式證明的上限改成平台設定（D421）：完成（2026-12-15），見 §1.2.5。
   - P1-33（跨模型的 guard 檢查，D263）：完成（2026-12-15，#181），見 §1.2.6。owner 在 2026-12-15 指定先做這一項。
-  - 第 1 階段剩下的 P1 項目（P1-02、P1-24、P1-27、P1-28、P1-29 的其餘部分、P1-31）：W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了，下一項由 owner 指定。
+  - P1-24（Lifecycle 在 Impact 裡的行為差異，D243、D323）：完成（2026-12-15，#182），見 §1.2.7。owner 在 2026-12-15 指定做這一項。
+  - 第 1 階段剩下的 P1 項目（P1-02、P1-27、P1-28、P1-29 的其餘部分、P1-31）：W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了，下一項由 owner 指定。
 - 各項目的狀態以 [phase-1.md](phase-1.md) 表格的「狀態」欄為準，每個 PR merge 後更新。
 
 ### 1.2 W-03 的進度
@@ -275,10 +276,19 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **沒有驗證的**：大的 Lifecycle 或大表上的耗時（每次檢查都列一次每份 Lifecycle 的可達快照，每個 guard 多一次表的分析，`checkDecisionTable` 在 validate、覆蓋、guard 抽象、交接和讀取都會呼叫，沒有快取）；Lifecycle 編得過、列可達快照才超過預算的分支，以及排除之後表的分析才超過預算的分支，只有用替身測過；Workbench 沒有在瀏覽器裡看過。
 - **沒有處理的**：Workbench 的決策表檢查畫面沒有顯示 `reachable`（哪些組合走不到、可達快照上的 guard 結果），走不到的狀態沒有規則命中時畫面只顯示「沒有缺口」，沒有說明原因；可達快照的投影沒有快取。
 
+### 1.2.7 P1-24：Lifecycle 在 Impact 裡的行為差異（2026-12-15，#182）
+
+- **和先前的重疊**：比較函式（`compareLifecycleBehavior`、`analyzeTestPlanImpact`、`generateTestPlan`）已經在 bedrock；元素 ID、ID 衍生的編譯名稱（D323、D337）、行為投影的 digest（D339）、錨點表（`anchors.ts`）、路徑重播（`event-path.ts`）都在。specdesk 沒有任何地方呼叫比較函式；這次補的是組合，bedrock 沒有改，沒有新的 D。
+- **做法**：新的 `src/platform/semantic/lifecycle-impact.ts`（比照 `decision-table-impact.ts`）只算資料；`src/server/projects/impact.ts` 把它附在 `get_impact` 的 `lifecycles`（給 `refs` 時沒有），`src/server/projects/reviews.ts` 附在影響確認的讀取（`get_impact_confirmations` 的 `lifecycles`）。每份 Lifecycle 的結果：`status`（`same`、`different`、`incomplete`、`not_comparable`、`unavailable`）、`alignment`、依 ID 算的元素增減（`elements`）、見證路徑（`witness`）、錨點（`anchors`）、衍生路徑的影響（`paths`）。驗收照 D323 改寫（phase-1.md 的 P1-24 列）。
+- **自己定的判讀**（RFC 21 §5 標〔推得〕，還沒有經 owner 確認）：(1) 附在影響確認的讀取上、讀的時候算，不存進留言串、不進封存，單一留言串的讀取沒有加；(2) 行為相同的 Lifecycle 也列（`same`）；編譯結果一樣時不跑比較，也不算進筆數上限；(3) 只有新增了名稱或形狀變大時才用 `project`，其他用完全對齊；刪掉 member 這類對不齊的是 `not_comparable`，不算相同；(4) 一邊不存在、已軟刪除、編不過或模型檢查超過預算是 `unavailable`；(5) 預算用 Lifecycle 檢查的平台上限（D421），超過是 `incomplete`；(6) 一次最多比 20 份 Lifecycle、每個清單 50 筆，其餘列數量；(7) RFC 沒有寫的兩個欄位：`elements`（依 ID 的結構增減）和 `digestChanged`（行為投影的 digest 有沒有變）；(8) 錨點只看新版裡沒有軟刪除的 Rule，分成落在有變化的元素上（`element`）和見證上（`witness`：見證路徑的最後一個事件、走完之後前後不同的狀態），狀態錨點只比狀態 ID、不比 member 路徑（兩個 member 共用同一台機器時，沒有變的那個 member 上的錨點也會列出來），route（signal）帶到的效果沒有往下追；(9) 衍生路徑的影響照 bedrock 逐步比整份觀察，所以經過「可用事件有變」的狀態的舊路徑都算有變，另外加 `differs`（哪些欄位不同）和 `walks`（新版還走不走得完），走不完的排前面（路徑上的事件在新版已經不存在也算走不完）；行為相同時不算路徑；新版才有的路徑不列。
+- **測試**：獨立 review（Opus subagent）沒有 blocker，照它的意見改了：經過被拿掉的事件的舊路徑算走不通；新增公開事件時不先跑一次完全對齊；補影響確認讀取的測試。`tests/lifecycle-impact.test.ts` 5 個（改 title、改名和換 ID、刪轉換、新增和刪掉名稱、只改旗標、新的 Lifecycle、筆數上限）；`tests/platform-projects-impact.test.ts` 加一個服務層的（`get_impact` 有 `lifecycles`、給 `refs` 時沒有）；`tests/platform-projects-impact-threads.test.ts` 加影響確認讀取的欄位（沒有改到 Lifecycle 時是空的；新建 Lifecycle 時和 `get_impact` 同一份）。
+- **沒有驗證的**：大的 Lifecycle 上的耗時（`get_impact` 每一頁和每次影響確認的讀取都重算，沒有快取；最壞是每份 Lifecycle 兩次比較（新增的只有 signal 或 observable 時先完全對齊、再 `project`）加一次測試計畫和每條有變的路徑一次重播，各用 D421 的上限）；超過預算的 `incomplete`、軟刪除的一邊、合成裡經過 dispatch 的錨點沒有自動測試（review 時手動試過合成的錨點）；Workbench 沒有顯示（P1-27）。
+
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
 這些是 review 時發現、判斷不擋 merge、留到之後處理的事。處理前照 AGENTS.md 確認 RFC 有沒有依據。
 
+- **`get_changes` 的工具說明**（P1-24 時發現，沒有改）：`src/mcp/tools.ts` 裡 `get_changes` 的說明帶著一段 `get_impact` 才有的 `decisionTables` 文字，`get_changes` 的回應沒有這個欄位。
 - **Impact 的決策表行為差異**（W-03e）：只改 guard 或只改來源名詞的單位時，`get_impact` 的 `decisionTables` 不會列出這張表的行為差異；受影響的範圍（`affected`）照樣包含它。21 §5 把 guard 和名詞的 `type` 列為值的語意改變。
 - **bedrock 的決策表 define 工作量上限**（W-03c1）：10,000,000 單位是估計值，沒有用真實的表量測過。W-03e 已經讓 specdesk 的寫入上限保證通過檢查的表 define 得過。
 - **方塊代數的分割沒有最小化**（W-03c2）：結果正確，但區域可能比必要的多。

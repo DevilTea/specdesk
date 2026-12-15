@@ -2,6 +2,7 @@ import { computeImpact, type AffectedNode } from '../../platform/impact/impact'
 import { ownChangesSince, semanticDiff, type NodeChange, type NodeChangeStatus, type SemanticDiff } from '../../platform/impact/semantic-diff'
 import type { ProjectActor } from '../../platform/projects/service'
 import { decisionTableBehavior, type DecisionTableBehavior } from '../../platform/semantic/decision-table-impact'
+import { lifecycleBehavior, type LifecycleBehavior } from '../../platform/semantic/lifecycle-impact'
 import { SemanticReadError } from '../../platform/semantic/reads'
 import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
@@ -28,6 +29,8 @@ import type { ChangeSetComparison, ChangeSetService, ChangeSetView } from './cha
  *   最多列 {@link MAX_IMPACT_LIMIT} 筆，`totalSources` 是總數（完整的清單用 `get_changes` 分頁讀）。每一頁都重新比較，頁與頁之間有寫入時
  *   照新的內容接著列。
  * - **決策表的行為差異**（W-03e，`decision-table-impact.ts`）：和比較的起點比，附在 `decisionTables`，不縮小 `affected`（21 §5〔推得：D243、D326〕）。
+ * - **Lifecycle 的行為差異**（P1-24，`lifecycle-impact.ts`）：出發點裡的 Lifecycle 和比較的起點比，附在 `lifecycles`，不縮小 `affected`
+ *   （21 §5〔共識：D250〕，D243 第 3 點）。影響確認的讀取（`reviews.ts` 的 `impactConfirmations`）附同一份，由 {@link lifecycleBehaviorOf} 算。
  */
 
 export const DEFAULT_IMPACT_LIMIT = 100
@@ -74,6 +77,11 @@ export type ChangeSetImpact = Readonly<{
 	 * `affected`。給 `refs` 時沒有比較的基準，沒有這個欄位。
 	 */
 	decisionTables?: DecisionTableBehavior
+	/**
+	 * Lifecycle 的行為差異（P1-24；21 §5〔共識：D250〕）：出發點裡每一份 Lifecycle 前後的行為相不相同、見證路徑、落在有變化的事件和狀態上的
+	 * 錨點、受影響的衍生路徑。只是附加資訊，不縮小 `affected`（D243）。給 `refs` 時沒有比較的基準，沒有這個欄位。
+	 */
+	lifecycles?: LifecycleBehavior
 }>
 
 export type PageQuery = Readonly<{ cursor?: string; limit?: number }>
@@ -126,6 +134,11 @@ export function comparisonDiff(comparison: ChangeSetComparison): SemanticDiff {
 	const files = new Set(comparison.changeSet.conflicts.map(conflict => conflict.path))
 	const keys = new Set(comparison.changeSet.conflicts.map(conflict => conflict.key))
 	return { nodes: own.nodes.filter(node => !files.has(node.file) && !keys.has(node.id)) }
+}
+
+/** 出發點裡的 Lifecycle 的行為差異（P1-24）：`base` 是比較的起點。 */
+export function lifecycleBehaviorOf(base: ChangeSetComparison['base']['index'], head: ChangeSetComparison['head']['index'], sources: readonly ImpactSource[]): LifecycleBehavior {
+	return lifecycleBehavior(base, head, sources.filter(source => source.kind === 'lifecycle').map(source => source.id))
 }
 
 /** 整個變更集的 Impact（不分頁），和 {@link ImpactService.impact} 不帶 `refs`、`since` 時的結果相同。 */
@@ -199,6 +212,7 @@ export function createImpactService(options: Readonly<{ changeSets: () => Change
 				...(shown.nextCursor === undefined ? {} : { nextCursor: shown.nextCursor }),
 				unknownRefs,
 				...(behavior ? { decisionTables: behavior } : {}),
+				...(previous ? { lifecycles: lifecycleBehaviorOf(previous, head, sources) } : {}),
 			}
 		},
 	})
