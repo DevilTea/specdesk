@@ -74,6 +74,8 @@ describe('number and plain-text fragments: shape and write checks (a; 21 §2, D4
 			['semantic.invalid_value', '/statement/4/plain'],
 			['semantic.invalid_value', '/statement/5/number'],
 		])
+		// 只有零寬字元的原文也算空的。
+		expect(codes(validateFragments([{ text: 'A' }, { number: '\u200B' }, { plain: ' \uFEFF ' }], '/statement', 'statement', rules))).toEqual([['semantic.invalid_value', '/statement/1/number'], ['semantic.invalid_value', '/statement/2/plain']])
 		// 片段只有一個欄位：數值片段不能再帶別的欄位。
 		expect(codes(validateFragments([{ text: 'A' }, { number: '5', unit: '秒' }, { number: '5', plain: '5' }], '/statement', 'statement', rules))).toEqual([
 			['semantic.invalid_value', '/statement/1'],
@@ -123,7 +125,7 @@ describe('{{number:…}} and {{plain:…}} in text sent to the batch write (b; 2
 	})
 
 	it('keeps lookalikes as text with a hint: other case, spaces, zero-width or full-width characters, no closing braces, blank or braced text', () => {
-		const texts = ['{{Number:5}}', '{{ number:5}}', '{{num​ber:5}}', '{{number：5}}', '｛｛plain:D1}}', '{{PLAIN:D1}}', '{{number:5', '{{number:}}', '{{plain:  }}', '{{number:{5}}}']
+		const texts = ['{{Number:5}}', '{{ number:5}}', '{{num​ber:5}}', '{{number：5}}', '｛｛plain:D1}}', '{{PLAIN:D1}}', '{{number:5', '{{number:}}', '{{plain:  }}', '{{number:\u200B}}', '{{number:{5}}}']
 		for (const text of texts) {
 			const parsed = parseFragmentString(`前 ${text} 後`, statementSyntax)
 			expect(parsed.pieces, text).toEqual([{ text: `前 ${text} 後` }])
@@ -231,6 +233,9 @@ describe('a number "appears in" literals (d; 11 §6「出現在裡面」, D359, 
 		expect(values('2.50')).toEqual(['2.5'])
 		expect(values('3 到 5 件')).toEqual(['3', '5'])
 		expect(values('一萬')).toEqual([])
+		// 沒有整數部分的小數；多個小數點時前面的先成一個數字。
+		expect(values('.5 和 ．25')).toEqual(['0.5', '0.25'])
+		expect(values('1.5.2')).toEqual(['1.5', '2'])
 		expect(numbersIn('30%')).toEqual([{ value: '30', percent: true, negative: false }])
 		expect(numbersIn('３０％')).toEqual([{ value: '30', percent: true, negative: false }])
 		expect(numbersIn('-5 度')).toEqual([{ value: '5', percent: false, negative: true }])
@@ -276,8 +281,15 @@ describe('a number "appears in" literals (d; 11 §6「出現在裡面」, D359, 
 		expect([...linkedLiterals({ anchors: [{ ...anchors[0]!, predicate: L }] }, world)]).toEqual([])
 		definitions.set(P, { ...definitions.get(P)!, deleted: true })
 		expect([...linkedLiterals({ anchors }, world)]).toEqual([])
-		// 整條 Rule 的結果：出現的不提示，沒出現的列出來。
 		definitions.set(P, { ...definitions.get(P)!, deleted: false })
+		// 遞移用到的定義已軟刪除或不存在：跳過那一個，其餘照算；互相用到的定義不會讓收集停不下來。
+		definitions.set(F, { ...definitions.get(F)!, deleted: true })
+		expect([...linkedLiterals({ anchors }, world)].sort()).toEqual(['0.3', '7'])
+		definitions.set(F, { ...definitions.get(F)!, deleted: false })
+		const q = definitions.get(Q)!
+		definitions.set(Q, { ...q, element: { predicate: { predicate: { op: 'all', args: [(q.element.predicate as JsonObject).predicate as JsonObject, { predicate: P }] } } } })
+		expect([...linkedLiterals({ anchors }, world)].sort()).toEqual(['0.3', '2', '30000', '7'])
+		// 整條 Rule 的結果：出現的不提示，沒出現的列出來。
 		const statement = [{ text: '總額滿 ' }, { number: '30,000 元' }, { text: '、費率不超過 ' }, { number: '30%' }, { text: '，' }, { number: '5 天' }, { text: '內、' }, { number: '一萬' }, { text: '以下。' }]
 		expect(ruleNormalization({ statement, anchors }, world)).toEqual({ structured: ['anchor'], hint: true, unchecked: ['5 天', '一萬'] })
 		expect(ruleNormalization({ statement: statement.slice(0, 4), anchors }, world)).toEqual({ structured: ['anchor'] })

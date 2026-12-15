@@ -154,7 +154,7 @@ Automatic claims need no authoring (11 §6, D347): the result stays in the decla
 
 ## 8. Before and after writing
 
-- Look up names first with `find_semantic_names`; read the Rule with `get_semantic_node` and write its data back as read, changing only what you mean to change.
+- Look up names first with `find_semantic_names`; read the Rule with `get_semantic_node` and write its data back as read, changing only what you mean to change. To rewrite a statement, send the fragment array you read or a string with the markers (`{{ref:…}}`, `{{number:…}}`, `{{plain:…}}`); sending back the display string `statementText` drops the references and the number and plain-text marks (D413).
 - Check a formula on requirement examples with `evaluate_expressions` (`comparisons: true` lists every comparison and both sides). With `scenario`, it computes every row of that Scenario's examples table the way validate does.
 - Before changing a shared definition, run `get_impact` with `refs`; after writing, run `validate_change_set` and fix every error. Known contradictions (for example `example.mismatch`, `property.counterexample`) do not block the merge but block delivery; unfinished and check-incomplete findings block neither, yet each one is a gap someone must close or explain (D265, D276).
 

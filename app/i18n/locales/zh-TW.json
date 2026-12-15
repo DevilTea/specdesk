@@ -782,7 +782,7 @@
       "sampling_incomplete": "公式或 Predicate 的抽樣沒有做完。"
     },
     "rule": {
-      "normalization_hint": "這條規則的敘述有數值片段，卻沒有決策表、公式或 Predicate，錨點連到的 Predicate 裡也沒有這個數值，沒有東西檢查它。可以把它寫成結構化內文；寫不成時標成不需要正規化。這只是資訊。"
+      "normalization_hint": "這條規則的敘述有數值片段，卻沒有決策表、公式或 Predicate，也沒有錨點連到的 Predicate 裡有這個數值，沒有東西檢查它。可以把它寫成結構化內文；寫不成時標成不需要正規化。這只是資訊。"
     },
     "property": {
       "counterexample": "有一組合法的輸入讓撰寫的性質不成立。",

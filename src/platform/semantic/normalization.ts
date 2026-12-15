@@ -65,8 +65,9 @@ export function numberFragments(statement: unknown): readonly string[] {
 /** 原文裡的一個數字：`value` 是正規形式的十進位字串（沒有正負號），`percent` 是後面緊接著百分比符號，`negative` 是前面緊接著負號。 */
 type ExtractedNumber = Readonly<{ value: string; percent: boolean; negative: boolean }>
 
-// 三位一組的千分位（逗號只在這時算數字的一部分），或一串數字；可以有小數。前後不能再接數字，免得把 `1,0000` 的一部分當成千分位。
-const NUMBER_IN_TEXT = /(?<![\d.])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\d])/gu
+// 三位一組的千分位（逗號只在這時算數字的一部分），或一串數字，可以有小數；或沒有整數部分的小數（`.5`）。前後不能再接數字，免得把 `1,0000` 的
+// 一部分當成千分位。
+const NUMBER_IN_TEXT = /(?<!\d)(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?!\d)/gu
 
 /** 十進位字串的正規形式：整數部分沒有多餘的 0，小數部分沒有結尾的 0，沒有小數時沒有小數點。 */
 function canonical(integer: string, fraction: string): string {
@@ -90,7 +91,8 @@ export function numbersIn(raw: string): readonly ExtractedNumber[] {
 	const text = raw.normalize('NFKC')
 	const found: ExtractedNumber[] = []
 	for (const match of text.matchAll(NUMBER_IN_TEXT)) {
-		const [integer = '0', fraction = ''] = match[0].replaceAll(',', '').split('.')
+		const [whole = '', fraction = ''] = match[0].replaceAll(',', '').split('.')
+		const integer = whole === '' ? '0' : whole
 		const before = text[match.index - 1]
 		found.push({ value: canonical(integer, fraction), percent: text[match.index + match[0].length] === '%', negative: before === '-' || before === '−' })
 	}

@@ -95,7 +95,7 @@ export function validateFragments(value: unknown, path: string, field: string, r
 				issues.push({ code: 'semantic.invalid_value', path: jsonPointer(at, marked), message: `${marked} is a string: the text as the author wrote it.` })
 				wellFormed = false
 			}
-			else if (raw.trim() === '') {
+			else if (isBlankText(raw)) {
 				issues.push({ code: 'semantic.invalid_value', path: jsonPointer(at, marked), message: `${marked} holds the text as written, so it has text other than spaces (21 §2, D413).` })
 				wellFormed = false
 			}
@@ -242,6 +242,11 @@ export type StringRef = Readonly<{ type: 'id'; id: string }> | Readonly<{ type: 
 export type ParsedPiece = Readonly<{ text: string }> | Readonly<{ pending: StringRef }> | Readonly<{ valueName: string }> | NumberFragment | PlainFragment
 
 /** 看起來像標記、但不合法的地方（照文字存，回應附提示）：`start` 是 UTF-16 的位置，`quote` 是原文的開頭。 */
+/** 數值片段和純文字片段的原文是不是空的：空白之外，零寬字元也不算文字（它是近似寫法的特徵，21 §2）。 */
+function isBlankText(raw: string): boolean {
+	return raw.replace(/[\s\u200B-\u200D\u2060\uFEFF]/gu, '') === ''
+}
+
 export type LookalikeMarker = Readonly<{ start: number; quote: string; reason: string; marker?: 'number' | 'plain' | 'value' }>
 
 export type ParsedFragmentString = Readonly<{ pieces: readonly ParsedPiece[]; lookalikes: readonly LookalikeMarker[] }>
@@ -301,7 +306,7 @@ export function parseFragmentString(text: string, syntax: Readonly<{ isAlias: (v
 			accepted.add(match.index)
 			const reason = !syntax.markedText
 				? 'only a Rule\'s statement holds a number or a plain-text fragment'
-				: content.trim() === '' ? 'it has no text inside' : LINE_BREAK_CHARACTER.test(content) ? 'the text inside has a line break' : undefined
+				: isBlankText(content) ? 'it has no text inside' : LINE_BREAK_CHARACTER.test(content) ? 'the text inside has a line break' : undefined
 			if (reason !== undefined) {
 				lookalikes.push({ start: match.index, quote: quote(text, match.index, match.index + match[0].length), reason, marker: match[1] })
 				continue
