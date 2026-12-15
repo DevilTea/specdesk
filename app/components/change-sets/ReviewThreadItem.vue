@@ -4,10 +4,13 @@ import { useI18n } from '#imports'
 import type { ReviewAt, ReviewMessageView, ReviewThreadDetail, ReviewThreadView } from '../../../src/server/projects/reviews'
 import WbConfirmDialog from '../workbench/WbConfirmDialog.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
+import MentionPicker from './MentionPicker.vue'
 import { useAction } from '../../composables/useAction'
+import type { MentionSource } from '../../composables/useMentionCandidates'
 import { useResource } from '../../composables/useResource'
 import { useWorkbenchFeedback } from '../../composables/useWorkbenchFeedback'
 import { useWorkbenchFormat } from '../../composables/useWorkbenchFormat'
+import { mentionsField, type MentionCandidate } from '../../utils/mention-targets'
 import { threadActions, threadAnchorKind, threadAnchorTarget, type ThreadViewer } from '../../utils/review-threads'
 
 /**
@@ -19,6 +22,7 @@ import { threadActions, threadAnchorKind, threadAnchorTarget, type ThreadViewer 
  * - 每則訊息記下留言的人看的版本（27 §4 第 2 點）：回覆帶 `at`（開啟中的變更集，或關閉之後的目標分支）。
  * - 訊息內容、名稱都是資料：只用插值顯示，不當 HTML、不解析連結；mention 的對象照訊息送出當時的名稱。
  * - 修改、撤回訊息和 Decision（27 §4 第 6 點）還沒有畫面，撤回或標記刪除的訊息只顯示狀態。
+ * - 每個會新增訊息的動作（回覆、可以確認、退回、改阻擋性、解決、駁回）都帶這裡挑的 mention（27 §5）；候選由頁面讀一次傳進來。
  */
 const props = defineProps<{
 	thread: ReviewThreadView
@@ -27,6 +31,8 @@ const props = defineProps<{
 	/** 留言時看的版本。 */
 	at: ReviewAt
 	viewer: ThreadViewer
+	/** mention 的候選（頁面讀一次）。 */
+	mentions: MentionSource
 }>()
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
@@ -68,6 +74,7 @@ const STATE_COLOR = { open: 'warning', ready: 'info', resolved: 'success', dismi
 const acting = useAction()
 const body = shallowRef('')
 const decision = shallowRef('')
+const mentioned = shallowRef<readonly MentionCandidate[]>([])
 const trimmed = computed(() => body.value.trim())
 /** 我看的版本（27 §4、D73）：開著的變更集，或變更集關閉之後的目標 branch。回覆一定要帶。 */
 const seen = computed(() => ({ at: props.at }))
@@ -75,12 +82,15 @@ const seen = computed(() => ({ at: props.at }))
 const canSetBlocking = computed(() => actions.value.setBlocking && (props.thread.blocking || 'changeSetId' in props.at))
 
 async function act(path: string, method: 'POST' | 'PATCH', payload: Record<string, unknown>, fallback: string, success: string): Promise<boolean> {
-	const done = await acting.run(() => $fetch(`${props.api}${path}`, { method, body: payload }), fallback)
+	const done = await acting.run(() => $fetch(`${props.api}${path}`, { method, body: { ...payload, ...mentionsField(mentioned.value) } }), fallback)
 	if (done !== undefined) {
 		feedback.success(success)
 		body.value = ''
 		decision.value = ''
+		mentioned.value = []
 	}
+	// 失敗時選擇留著；對象可能已經不是成員或職責（`review.mention_not_found`），重讀候選，不再是候選的由 MentionPicker 拿掉並說明。
+	else if (mentioned.value.length) void props.mentions.refresh()
 	emit('changed')
 	// 成功時清單重讀之後訊息會跟著重讀（上面的 watch）；被拒絕時這裡自己重讀。
 	if (done === undefined) await detail.refresh()
@@ -331,6 +341,12 @@ async function finalize(): Promise<void> {
             data-thread-decision-input
           />
         </UFormField>
+        <MentionPicker
+          v-model="mentioned"
+          :source="mentions"
+          :disabled="acting.pending.value"
+          data-thread-mentions
+        />
         <div class="flex flex-wrap items-center gap-2">
           <UButton
             v-if="actions.reply"

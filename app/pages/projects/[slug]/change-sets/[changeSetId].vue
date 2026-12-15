@@ -19,6 +19,7 @@ import ReviewThreadsPanel from '../../../../components/change-sets/ReviewThreads
 import { useProject } from '../../../../composables/useProject'
 import { useResource } from '../../../../composables/useResource'
 import { useAction } from '../../../../composables/useAction'
+import { useMentionCandidates } from '../../../../composables/useMentionCandidates'
 import { useAccess } from '../../../../composables/useAccess'
 import { useWorkbenchFeedback } from '../../../../composables/useWorkbenchFeedback'
 import { useWorkbenchFormat } from '../../../../composables/useWorkbenchFormat'
@@ -64,6 +65,8 @@ const path = (rest = '') => context.api(`/change-sets/${encodeURIComponent(chang
 const detail = useResource(async () => (await $fetch<{ changeSet: ChangeSetDetail }>(path(), { cache: 'no-store' })).changeSet, t('changeSet.loadError'))
 const evaluation = useResource(async () => (await $fetch<{ evaluation: ApprovalEvaluation }>(path('/approvals'), { cache: 'no-store' })).evaluation, t('changeSet.approvals.loadError'))
 const roles = useResource(async () => (await $fetch<{ roles: RoleView[] }>(context.api('/roles'), { cache: 'no-store' })).roles, t('roles.loadError'))
+/** 寫留言時 mention 的候選（27 §5）：成員和職責，整頁讀一次，傳給留言串和影響確認的每個表單。 */
+const mentions = useMentionCandidates(() => context.api('/members'), roles, t('changeSet.mentions.loadError'))
 /** 擋 merge 的留言串（22 §3、D126）：屬於這個變更集、阻擋性、`open` 或 `ready`。只要知道有幾個，讀一頁就夠。 */
 const blockers = useResource(async () => {
 	const id = changeSetId.value
@@ -110,7 +113,7 @@ async function refreshAll(): Promise<void> {
 	await detail.refresh()
 	if (open.value) await Promise.all([evaluation.refresh(), blockers.refresh(), impactConfirmations.refresh()])
 }
-onMounted(() => { void refreshAll(); void roles.refresh() })
+onMounted(() => { void refreshAll(); void mentions.refresh() })
 watch(changeSetId, () => { serverResult.value = undefined; void refreshAll() })
 
 // 結果不明時，分頁看得到就每 15 秒重新讀一次。
@@ -718,6 +721,7 @@ async function copyClaim(commit: string): Promise<void> {
         :change-set-open="open"
         :at="threadAt"
         :viewer="threadViewer"
+        :mentions="mentions"
         @changed="blockers.refresh()"
       />
 
@@ -734,6 +738,7 @@ async function copyClaim(commit: string): Promise<void> {
         :at="threadAt"
         :viewer="threadViewer"
         :node-link="specNodeLink"
+        :mentions="mentions"
         @changed="threadsChanged()"
         @retry="impactConfirmations.refresh()"
       />
