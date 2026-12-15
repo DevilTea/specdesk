@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { resourceJsonBytes } from '../src/persistence/file-native'
 import { AccountService } from '../src/platform/accounts/service'
 import { ApprovalStore } from '../src/platform/change-sets/approvals'
+import { categoryOfResource } from '../src/platform/change-sets/categories'
 import { ChangeSetStore } from '../src/platform/change-sets/store'
 import type { PlatformDatabase } from '../src/platform/database/connection'
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
@@ -19,6 +20,7 @@ import { ProjectRepositoryStore } from '../src/platform/repositories/store'
 import { deleteProjectReviewRows, ReviewThreadStore } from '../src/platform/reviews/store'
 import { SecretKeyring } from '../src/platform/secret-key'
 import { LastValidSettingsStore } from '../src/platform/workspace/last-valid-settings'
+import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { projectErrorReply } from '../src/server/project-error-body'
@@ -757,8 +759,9 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		}
 		const CATEGORIES = Object.keys(WRITES) as (keyof typeof WRITES)[]
 
-		it('covers every category that has resources in this phase', () => {
-			for (const category of CATEGORIES) expect(CONTENT_CATEGORIES).toContain(category)
+		it('covers every category that has resources: a collection mapped to a new category must get a row here', () => {
+			const withResources = new Set(['workspace', ...PRODUCT_RESOURCE_COLLECTIONS.map(collection => collection.kind)].map(kind => categoryOfResource(kind)))
+			expect([...withResources].sort()).toEqual([...CATEGORIES].sort())
 		})
 
 		it.each(CATEGORIES)('%s: only its own write, approve and finalize permissions write, approve and finalize it', async (category: ContentCategory & keyof typeof WRITES) => {
@@ -784,33 +787,47 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 				expect(await refusal(approval(who))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: [`${category}.approve`] })
 			expect((await approval(approver)).approval).toMatchObject({ accountId: approver.actor.accountId })
 
-			// 定案：要 `<分類>.finalize`（27 §2、D167）；撰寫和核准的權限不能 dismiss。
-			const thread = await h.reviews.open(h.projectId, { anchor, at: { changeSetId: opened.id }, body: '這裡要再確認' }, outsider.actor)
-			for (const who of [outsider, writer, approver])
-				expect(await refusal(h.reviews.dismiss(h.projectId, thread.thread.id, {}, who.actor))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: [`${category}.finalize`] })
-			expect((await h.reviews.dismiss(h.projectId, thread.thread.id, {}, finalizer.actor)).thread.state).toBe('dismissed')
+			// 定案：resolve、dismiss、改阻擋性都要 `<分類>.finalize`（22 §1.1、27 §2、D167、D288）；撰寫和核准的權限不行。留言串由另一個人開
+			// （發起人本人可以 resolve 自己開的、改它的阻擋性，D125、D126；`ui` 不是這裡的任何一個分類）。
+			const asker = await holder(h, ['ui.write'])
+			const first = (await h.reviews.open(h.projectId, { anchor, at: { changeSetId: opened.id }, body: '這裡要再確認' }, asker.actor)).thread.id
+			const second = (await h.reviews.open(h.projectId, { anchor, at: { changeSetId: opened.id }, body: '還有一個問題' }, asker.actor)).thread.id
+			const denied = { code: 'auth.scope_denied', requiredKeys: [`${category}.finalize`] }
+			for (const who of [outsider, writer, approver]) {
+				expect(await refusal(h.reviews.resolve(h.projectId, first, {}, who.actor))).toMatchObject(denied)
+				expect(await refusal(h.reviews.dismiss(h.projectId, first, {}, who.actor))).toMatchObject(denied)
+				// 改阻擋性的拒絕有自己的代碼，訊息裡寫出要哪個定案權限（D126）。
+				const blocked = await refusal(h.reviews.setBlocking(h.projectId, first, { blocking: false }, who.actor))
+				expect(blocked).toMatchObject({ code: 'review.blocking_not_allowed' })
+				expect(blocked.message).toContain(`(${category}.finalize)`)
+			}
+			expect((await h.reviews.setBlocking(h.projectId, first, { blocking: false }, finalizer.actor)).thread.blocking).toBe(false)
+			expect((await h.reviews.resolve(h.projectId, first, {}, finalizer.actor)).thread.state).toBe('resolved')
+			expect((await h.reviews.dismiss(h.projectId, second, {}, finalizer.actor)).thread.state).toBe('dismissed')
 		})
 
 		it('Asset: any write permission writes it, nobody approves it, any finalize permission finalizes a thread on it (D154, D167, D249)', async () => {
 			const h = await harness()
 			const png = { mediaType: 'image/png', contentBase64: PNG.toString('base64') }
-			// `ui` 在這個階段沒有任何資源：有它的撰寫權限就能寫 Asset。
+			// 每一個分類的撰寫權限單獨都能寫 Asset，包括這個階段還沒有資源的分類。
 			const writer = await holder(h, ['ui.write'])
 			const noWrite = await holder(h, PROJECT_PERMISSION_KEYS.filter(key => !key.endsWith('.write')))
 			const noFinalize = await holder(h, PROJECT_PERMISSION_KEYS.filter(key => !key.endsWith('.finalize')))
-			const finalizer = await holder(h, ['api.finalize'])
 			const opened = await h.service.open(h.projectId, { title: '加一張圖' }, writer.actor)
 			expect(await refusal(h.assets.upload(h.projectId, opened.id, { name: 'no.png', ...png }, noWrite.actor))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: CONTENT_CATEGORIES.map(category => `${category}.write`) })
 			const asset = (await h.assets.upload(h.projectId, opened.id, { name: 'sketch.png', ...png }, writer.actor)).asset
+			for (const category of CONTENT_CATEGORIES.filter(category => category !== 'ui'))
+				expect((await h.assets.upload(h.projectId, opened.id, { name: `${category}.png`, ...png }, (await holder(h, [`${category}.write`])).actor)).asset.name, category).toBe(`${category}.png`)
 			await h.service.markReady(h.projectId, opened.id, writer.actor)
 			// 只改 Asset 的變更集沒有要核准的分類（D249）：有全部核准權限的人也核准不了。
 			const record = (await store.get(h.projectId, opened.id))!
 			expect(await refusal(h.approvals.approve(h.projectId, opened.id, { writeSequence: record.writeSequence, targetGeneration: record.targetGeneration, roleIds: [noWrite.roleId] }, noWrite.actor))).toMatchObject({ code: 'approval.nothing_to_approve' })
-			// 錨定在 Asset 上：任一內容分類的定案權限（D167）；撰寫、核准和流程類的權限不行。
-			const thread = await h.reviews.open(h.projectId, { anchor: { resourceId: asset.id }, at: { changeSetId: opened.id }, body: '這張圖' }, noFinalize.actor)
-			for (const who of [noFinalize, writer])
-				expect(await refusal(h.reviews.dismiss(h.projectId, thread.thread.id, {}, who.actor))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: CONTENT_CATEGORIES.map(category => `${category}.finalize`) })
-			expect((await h.reviews.dismiss(h.projectId, thread.thread.id, {}, finalizer.actor)).thread.state).toBe('dismissed')
+			// 錨定在 Asset 上：每一個內容分類的定案權限單獨都能定案（D167）；撰寫、核准和流程類的權限不行。
+			for (const category of CONTENT_CATEGORIES) {
+				const thread = await h.reviews.open(h.projectId, { anchor: { resourceId: asset.id }, at: { changeSetId: opened.id }, body: `這張圖（${category}）` }, writer.actor)
+				expect(await refusal(h.reviews.dismiss(h.projectId, thread.thread.id, {}, noFinalize.actor)), category).toMatchObject({ code: 'auth.scope_denied', requiredKeys: CONTENT_CATEGORIES.map(each => `${each}.finalize`) })
+				expect((await h.reviews.dismiss(h.projectId, thread.thread.id, {}, (await holder(h, [`${category}.finalize`])).actor)).thread.state, category).toBe('dismissed')
+			}
 		})
 	})
 

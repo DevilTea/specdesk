@@ -310,20 +310,21 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 ### 1.2.9 P1-28：權限的內容分類（2026-12-15，#184）
 
 - **和先前的重疊**：這一列點名的四件事，規則在各資源的工作項目都已經做完，這次沒有改行為，沒有新的 D，沒有改 RFC：
-  - 新資源的分類對應：`src/platform/change-sets/categories.ts`（Workspace 設定是 `config`；Story、Feature、Rule、Scenario、名詞、Lifecycle 是 `semantic`，D243；範例資料是 `fixture`；主題是 `topic`）。寫入照實際寫到的資源判斷（`change-sets.ts` 的 `requireCategories`），對不到分類的一律拒絕。
+  - 新資源的分類對應：`src/platform/change-sets/categories.ts`（Workspace 設定是 `config`；Story、Feature、Rule、Scenario、名詞、Lifecycle 是 `semantic`，D243；範例資料是 `fixture`；主題是 `topic`）。寫入照實際寫到的資源判斷（`change-sets.ts` 的 `requireCategories`），對不到分類的在那之前就拒絕（`categoriesOfChanges`，`change_set.unknown_resource`）。
   - 依權限列出 MCP 工具：`src/mcp/tools.ts` 每個工具的 `listing` 和 `toolListed`（P0-17 起，各資源加工具時各自填）。呼叫時的拒絕在服務（`auth.scope_denied`，帶 `requiredKeys`），MCP 和 HTTP 同一套。
   - Asset 的撰寫規則：任一分類的撰寫權限（D154），不需要核准（D249），P1-07 做的。
   - 各種錨點的定案權限：`reviews.ts` 的 `finalizeKeys`（P1-10、D167、D289）：`{ node }` 看 `semantic.finalize`，`{ topicId }` 看 `topic.finalize`，`{ resourceId }` 看那種資源的分類（Asset 是任一內容分類），`{ changeSetId }` 看變更集改到的分類，沒有時看 `changeset.merge`。
 - **沒有做的**：`{scope:"workspace"}` 錨點（27 §3；D167：看 `config.finalize`）。Workspace 設定沒有內部 ID、不在衍生索引裡，`{ resourceId }` 錨不到它；P1-10 把這個錨點留到之後（`threads.ts` 的註解）。owner 在 2026-12-15 決定這次先不做，記在 §1.3。設定的修改仍然可以在變更集的留言串上討論：只改設定的變更集，`{ changeSetId }` 的留言串由 `config.finalize` 定案（這次的測試有涵蓋）。
 - **做了什麼**（只有測試和一處註解）：
   - `tests/permission-categories.test.ts`（新檔，不需要資料庫）：產品登記的每種集合資源和 Workspace 設定對到的分類，Asset 和不認得的種類沒有分類；每個分類都有撰寫、核准、定案三個權限，Agent token 拿不到核准和定案；每個會寫入的工具都要在測試裡宣告範圍（新增寫入工具而沒宣告會失敗）；十個分類各自「只有這個分類的撰寫權限」和「有其他九個、沒有這一個」時列出的寫入工具；完全沒有撰寫權限時（核准、定案、流程類的權限全給）不列任何內容和 Asset 的寫入工具。
-  - `tests/platform-projects-reviews.test.ts` 加「P1-28 權限矩陣」：有資源的四個分類（config、semantic、fixture、topic）各跑一次撰寫、核准、定案。每一格都用四個人：只有這個分類的撰寫、只有核准、只有定案，以及「其他所有權限都有、就是沒有這個分類的三個」；只有對的那一個人做得到，其他三個得到 `auth.scope_denied` 和正確的 `requiredKeys`。另外一個測試是 Asset：`ui.write`（這個階段沒有資源的分類）能寫，沒有任何撰寫權限的不能；只改 Asset 的變更集沒有人能核准（`approval.nothing_to_approve`）；錨在 Asset 上的留言串任一分類的定案權限能定案，撰寫、核准和流程類的權限不能。
+  - `tests/platform-projects-reviews.test.ts` 加「P1-28 權限矩陣」：有資源的四個分類（config、semantic、fixture、topic）各跑一次撰寫、核准、定案。每一格都用四個人：只有這個分類的撰寫、只有核准、只有定案，以及「其他所有權限都有、就是沒有這個分類的三個」；只有對的那一個人做得到，其他三個得到 `auth.scope_denied` 和正確的 `requiredKeys`。另外一個測試是 Asset：`ui.write`（這個階段沒有資源的分類）能寫，沒有任何撰寫權限的不能；只改 Asset 的變更集沒有人能核准（`approval.nothing_to_approve`）；錨在 Asset 上的留言串任一分類的定案權限能定案，撰寫、核准和流程類的權限不能（十個分類的撰寫和定案權限各自單獨試過）。定案那一欄 resolve、dismiss、改阻擋性都試。
   - `reviews.ts` 的註解原本把 Workspace 設定列在 `{ resourceId }` 能錨定的資源裡，改掉。
 - **測試確認過會失敗**：分別弄壞七個地方（範例資料的分類對應、寫入的分類檢查、Asset 的撰寫檢查、核准的分類檢查、定案的權限檢查、Asset 的定案權限、一個工具的 `listing`），新的測試每一次都有失敗的。
 - **自己定的判讀**（見 §3）：
   1. 驗收的「每個分類」在服務那一層只跑有資源的四個分類；其餘六個分類（sketch、ui、design-system、dictionary、api、test）還沒有資源，只在「別人的權限加起來也不行」那一邊和工具列出的矩陣裡出現。之後的階段加資源時，要在 `permission-categories.test.ts` 的分類表和這個矩陣加上那個分類。
   2. 「呼叫不了對應的寫入工具」用服務層的拒絕證明（MCP 工具直接呼叫同一個服務）；經過 MCP 端點的拒絕只有先前各資源的測試（`platform-projects-mcp.test.ts`：設定、語意節點、範例資料、主題各一個工具），這次沒有把每個工具都經過端點跑一次。
   3. Workspace 設定的定案用 `{ changeSetId }` 錨點測（D167 的「改到的分類」），因為它自己的錨點還沒做。
+- **review**：獨立 review（Opus subagent）沒有 blocker；一個該修的（Partition 錨不到沒有記下來，補進 §1.3）和幾個小地方（定案那一欄原本只試 dismiss；Asset 原本只各試一個分類；「涵蓋每個有資源的分類」的檢查原本恆真，改成和分類對應比對；這份文件寫錯拒絕的函式名稱）都照改了。它另外指出兩件這次沒有改的事：矩陣用的是成員的職責、不是 token（token 的選定權限由 `platform-projects-mcp.test.ts` 把關，見下面第 2 點）；影響確認串的定案（D148）不在這個矩陣裡（P1-14 的測試有）。
 - **沒有驗證的**：PostgreSQL 上的矩陣只在 CI 跑（本機沒有 PostgreSQL）；`{scope:"workspace"}` 錨點要怎麼記版本和 digest、歸檔格式怎麼加，沒有看到 RFC 寫，做的時候要先確認。
 
 ### 1.3 已知的遺留項目（沒有排成工作項目）
@@ -333,7 +334,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **Impact 的決策表行為差異**（W-03e）：只改 guard 或只改來源名詞的單位時，`get_impact` 的 `decisionTables` 不會列出這張表的行為差異；受影響的範圍（`affected`）照樣包含它。21 §5 把 guard 和名詞的 `type` 列為值的語意改變。
 - **bedrock 的決策表 define 工作量上限**（W-03c1）：10,000,000 單位是估計值，沒有用真實的表量測過。W-03e 已經讓 specdesk 的寫入上限保證通過檢查的表 define 得過。
 - **方塊代數的分割沒有最小化**（W-03c2）：結果正確，但區域可能比必要的多。
-- **Workspace 設定的留言錨點 `{scope:"workspace"}`**（P1-28）：27 §3 列了這個錨點，D167 定了它的定案權限（`config.finalize`），還沒有實作；owner 在 2026-12-15 決定 P1-28 先不做。要加錨點的種類、看到的版本怎麼記、歸檔格式（`archive-format.ts` 的解析是嚴格的）、HTTP 和 MCP 的輸入、Workbench 的顯示；RFC 沒有寫版本和 digest 怎麼記，做之前先確認。
+- **Workspace 設定的留言錨點 `{scope:"workspace"}`**（P1-28）：27 §3 列了這個錨點，D167 定了它的定案權限（`config.finalize`），還沒有實作；owner 在 2026-12-15 決定 P1-28 先不做。同一件事的另一半：27 §3 把 Partition 列在 `{ resourceId }` 的例子裡〔推得：D76〕，但 Partition 存在 Workspace 設定裡、不在衍生索引裡，現在用它的 ID 開留言串會得到 `review.anchor_not_found`（獨立 review 讀程式發現的，沒有另外跑測試確認）；owner 還沒有看過這一點。要加錨點的種類、看到的版本怎麼記、歸檔格式（`archive-format.ts` 的解析是嚴格的）、HTTP 和 MCP 的輸入、Workbench 的顯示；RFC 沒有寫版本和 digest 怎麼記，做之前先確認。
 - **guard 抽象的成本**（W-05）：每一組值都重新建可達圖、重做 assertion 檢查，巢狀 `defs` 也每組重算，沒有因式分解；超過工作量上限時會正確回報檢查沒有完成，只是效能。
 - **`model-assertions.ts` 的 mutation 分數**：W-05 之後 87.69%，main 上 W-05 之前是 87.31%，都低於 CI mutation 工作流程的 90 門檻；存活的大多是既有的 `budget.consume()` 和錯誤訊息。這個工作流程不在 gate 裡。
 - **validate 沒有增量檢查**：每次 validate 都重新編譯和分析每條 Rule 的閉包、每張決策表、每個例子表。D345 的工程改進（增量檢查、跨變更集快取）照計畫「實作時一起考慮」，目前是線性成本，還沒做。
