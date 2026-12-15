@@ -42,10 +42,11 @@ const section = computed(() => route.path.slice(base.value.length).replace(/^\/+
 
 const SETUP_SECTIONS = new Set(['setup', 'members', 'roles', 'settings'])
 
-// 收件匣的未讀數（27 §5、D150）：知道我是成員、專案不在設定中之後讀；換分頁時重新讀（別人 mention 我不會主動通知頁面）。
-const inboxUnread = provideInboxUnread(context, t('inbox.loadError'))
-const inboxBadge = computed(() => unreadBadge(inboxUnread.data.value))
-watch([() => Boolean(membership.value) && project.value !== undefined && !inSetup.value, section, slug], ([readable]) => { if (readable) void inboxUnread.refresh() }, { immediate: true })
+// 收件匣（27 §5、D150）：我是成員、專案的狀態讓我讀內容時才有這個分頁，才讀未讀數；換分頁時重新讀（別人 mention 我不會主動通知頁面）。
+const inboxReadable = computed(() => Boolean(membership.value) && project.value !== undefined && !context.refusal('content.read'))
+const inboxUnread = provideInboxUnread(context, () => inboxReadable.value, t('inbox.loadError'))
+const inboxBadge = computed(() => unreadBadge(inboxUnread.count.value))
+watch([inboxReadable, section, slug], ([readable]) => { if (readable) void inboxUnread.refresh() }, { immediate: true })
 
 const tabs = computed<NavigationMenuItem[]>(() => {
 	if (!project.value || !membership.value) return []
@@ -63,6 +64,7 @@ const tabs = computed<NavigationMenuItem[]>(() => {
 	]
 	return items
 		.filter(item => !inSetup.value || SETUP_SECTIONS.has(item.key))
+		.filter(item => item.key !== 'inbox' || inboxReadable.value)
 		.map(({ key, ...item }) => ({ ...item, to: key ? `${base.value}/${key}` : base.value, active: section.value === key, 'data-project-tab': key || 'overview' }))
 })
 

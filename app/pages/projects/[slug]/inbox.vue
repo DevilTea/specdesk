@@ -17,6 +17,7 @@ import { inboxLink, inboxReason } from '../../../utils/inbox-view'
  * - 預設只看未讀；可以切到全部。每一則顯示為什麼收到、留言串的狀態、誰寫的、訊息內容，屬於變更集的連到變更集頁。
  * - 讀取不會標成已讀（伺服器的規則）：自己按「標成已讀」，或一次全部標成已讀；也可以標回未讀。標過之後分頁上的未讀數跟著更新。
  * - 訊息讀不到（例如歸檔分支暫時讀不到）時照樣列出、可以標成已讀；標記刪除的訊息顯示狀態。
+ * - 專案的狀態不讓讀內容時（例如還沒初始化）外殼不顯示這個分頁；直接開網址會看到伺服器拒絕的原因。
  * - 訊息內容和名稱都是資料：只用插值顯示。
  */
 const { t } = useI18n()
@@ -54,7 +55,8 @@ function more(): void {
 
 const acting = useAction()
 async function mark(body: Record<string, unknown>): Promise<void> {
-	await acting.run(() => $fetch(context.api('/inbox/mark'), { method: 'POST', body }), t('inbox.markFailed'))
+	const done = await acting.run(() => $fetch(context.api('/inbox/mark'), { method: 'POST', body }), t('inbox.markFailed'))
+	if (done === undefined) return
 	await Promise.all([listing.refresh(), unread.refresh()])
 }
 const link = (item: InboxItemView) => inboxLink(context.slug.value, item)
