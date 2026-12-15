@@ -22,7 +22,8 @@
   - P1-33（跨模型的 guard 檢查，D263）：完成（2026-12-15，#181），見 §1.2.6。owner 在 2026-12-15 指定先做這一項。
   - P1-24（Lifecycle 在 Impact 裡的行為差異，D243、D323）：完成（2026-12-15，#182），見 §1.2.7。owner 在 2026-12-15 指定做這一項。
   - P1-29（MCP 工具清單和 skill 內容）其餘的部分：完成（2026-12-15，#183），見 §1.2.8。owner 在 2026-12-15 指定做這一項。
-  - 第 1 階段剩下的 P1 項目（P1-02、P1-27、P1-28、P1-31）：W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了，下一項由 owner 指定。
+  - P1-28（權限的內容分類）：完成（2026-12-15，#184），見 §1.2.9；Workspace 設定的留言錨點除外（§1.3）。owner 在 2026-12-15 指定做這一項。
+  - 第 1 階段剩下的 P1 項目（P1-02、P1-27、P1-31）：W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了，下一項由 owner 指定。
 - 各項目的狀態以 [phase-1.md](phase-1.md) 表格的「狀態」欄為準，每個 PR merge 後更新。
 
 ### 1.2 W-03 的進度
@@ -306,6 +307,25 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
   8. P1-33 的兩個判讀（§1.2.6）在 skill 裡寫成「目前檢查的讀法，不是確認過的決定」。
 - **沒有驗證的**：skill 的內容沒有拿給 Agent 實際照著寫一次規格（驗收沒有要求；D266 寫明 dogfood 期間修訂）；合成的 Lifecycle（多個 member、計數器）在 skill 裡只有文字、沒有 JSON 範例，文字照 11 §7.2、§7.5 寫，沒有另外用 MCP 寫入跑一遍；發佈（npm、MCP SEP-2640）照計畫留到第 6 階段。
 
+### 1.2.9 P1-28：權限的內容分類（2026-12-15，#184）
+
+- **和先前的重疊**：這一列點名的四件事，規則在各資源的工作項目都已經做完，這次沒有改行為，沒有新的 D，沒有改 RFC：
+  - 新資源的分類對應：`src/platform/change-sets/categories.ts`（Workspace 設定是 `config`；Story、Feature、Rule、Scenario、名詞、Lifecycle 是 `semantic`，D243；範例資料是 `fixture`；主題是 `topic`）。寫入照實際寫到的資源判斷（`change-sets.ts` 的 `requireCategories`），對不到分類的一律拒絕。
+  - 依權限列出 MCP 工具：`src/mcp/tools.ts` 每個工具的 `listing` 和 `toolListed`（P0-17 起，各資源加工具時各自填）。呼叫時的拒絕在服務（`auth.scope_denied`，帶 `requiredKeys`），MCP 和 HTTP 同一套。
+  - Asset 的撰寫規則：任一分類的撰寫權限（D154），不需要核准（D249），P1-07 做的。
+  - 各種錨點的定案權限：`reviews.ts` 的 `finalizeKeys`（P1-10、D167、D289）：`{ node }` 看 `semantic.finalize`，`{ topicId }` 看 `topic.finalize`，`{ resourceId }` 看那種資源的分類（Asset 是任一內容分類），`{ changeSetId }` 看變更集改到的分類，沒有時看 `changeset.merge`。
+- **沒有做的**：`{scope:"workspace"}` 錨點（27 §3；D167：看 `config.finalize`）。Workspace 設定沒有內部 ID、不在衍生索引裡，`{ resourceId }` 錨不到它；P1-10 把這個錨點留到之後（`threads.ts` 的註解）。owner 在 2026-12-15 決定這次先不做，記在 §1.3。設定的修改仍然可以在變更集的留言串上討論：只改設定的變更集，`{ changeSetId }` 的留言串由 `config.finalize` 定案（這次的測試有涵蓋）。
+- **做了什麼**（只有測試和一處註解）：
+  - `tests/permission-categories.test.ts`（新檔，不需要資料庫）：產品登記的每種集合資源和 Workspace 設定對到的分類，Asset 和不認得的種類沒有分類；每個分類都有撰寫、核准、定案三個權限，Agent token 拿不到核准和定案；每個會寫入的工具都要在測試裡宣告範圍（新增寫入工具而沒宣告會失敗）；十個分類各自「只有這個分類的撰寫權限」和「有其他九個、沒有這一個」時列出的寫入工具；完全沒有撰寫權限時（核准、定案、流程類的權限全給）不列任何內容和 Asset 的寫入工具。
+  - `tests/platform-projects-reviews.test.ts` 加「P1-28 權限矩陣」：有資源的四個分類（config、semantic、fixture、topic）各跑一次撰寫、核准、定案。每一格都用四個人：只有這個分類的撰寫、只有核准、只有定案，以及「其他所有權限都有、就是沒有這個分類的三個」；只有對的那一個人做得到，其他三個得到 `auth.scope_denied` 和正確的 `requiredKeys`。另外一個測試是 Asset：`ui.write`（這個階段沒有資源的分類）能寫，沒有任何撰寫權限的不能；只改 Asset 的變更集沒有人能核准（`approval.nothing_to_approve`）；錨在 Asset 上的留言串任一分類的定案權限能定案，撰寫、核准和流程類的權限不能。
+  - `reviews.ts` 的註解原本把 Workspace 設定列在 `{ resourceId }` 能錨定的資源裡，改掉。
+- **測試確認過會失敗**：分別弄壞七個地方（範例資料的分類對應、寫入的分類檢查、Asset 的撰寫檢查、核准的分類檢查、定案的權限檢查、Asset 的定案權限、一個工具的 `listing`），新的測試每一次都有失敗的。
+- **自己定的判讀**（見 §3）：
+  1. 驗收的「每個分類」在服務那一層只跑有資源的四個分類；其餘六個分類（sketch、ui、design-system、dictionary、api、test）還沒有資源，只在「別人的權限加起來也不行」那一邊和工具列出的矩陣裡出現。之後的階段加資源時，要在 `permission-categories.test.ts` 的分類表和這個矩陣加上那個分類。
+  2. 「呼叫不了對應的寫入工具」用服務層的拒絕證明（MCP 工具直接呼叫同一個服務）；經過 MCP 端點的拒絕只有先前各資源的測試（`platform-projects-mcp.test.ts`：設定、語意節點、範例資料、主題各一個工具），這次沒有把每個工具都經過端點跑一次。
+  3. Workspace 設定的定案用 `{ changeSetId }` 錨點測（D167 的「改到的分類」），因為它自己的錨點還沒做。
+- **沒有驗證的**：PostgreSQL 上的矩陣只在 CI 跑（本機沒有 PostgreSQL）；`{scope:"workspace"}` 錨點要怎麼記版本和 digest、歸檔格式怎麼加，沒有看到 RFC 寫，做的時候要先確認。
+
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
 這些是 review 時發現、判斷不擋 merge、留到之後處理的事。處理前照 AGENTS.md 確認 RFC 有沒有依據。
@@ -313,6 +333,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **Impact 的決策表行為差異**（W-03e）：只改 guard 或只改來源名詞的單位時，`get_impact` 的 `decisionTables` 不會列出這張表的行為差異；受影響的範圍（`affected`）照樣包含它。21 §5 把 guard 和名詞的 `type` 列為值的語意改變。
 - **bedrock 的決策表 define 工作量上限**（W-03c1）：10,000,000 單位是估計值，沒有用真實的表量測過。W-03e 已經讓 specdesk 的寫入上限保證通過檢查的表 define 得過。
 - **方塊代數的分割沒有最小化**（W-03c2）：結果正確，但區域可能比必要的多。
+- **Workspace 設定的留言錨點 `{scope:"workspace"}`**（P1-28）：27 §3 列了這個錨點，D167 定了它的定案權限（`config.finalize`），還沒有實作；owner 在 2026-12-15 決定 P1-28 先不做。要加錨點的種類、看到的版本怎麼記、歸檔格式（`archive-format.ts` 的解析是嚴格的）、HTTP 和 MCP 的輸入、Workbench 的顯示；RFC 沒有寫版本和 digest 怎麼記，做之前先確認。
 - **guard 抽象的成本**（W-05）：每一組值都重新建可達圖、重做 assertion 檢查，巢狀 `defs` 也每組重算，沒有因式分解；超過工作量上限時會正確回報檢查沒有完成，只是效能。
 - **`model-assertions.ts` 的 mutation 分數**：W-05 之後 87.69%，main 上 W-05 之前是 87.31%，都低於 CI mutation 工作流程的 90 門檻；存活的大多是既有的 `budget.consume()` 和錯誤訊息。這個工作流程不在 gate 裡。
 - **validate 沒有增量檢查**：每次 validate 都重新編譯和分析每條 Rule 的閉包、每張決策表、每個例子表。D345 的工程改進（增量檢查、跨變更集快取）照計畫「實作時一起考慮」，目前是線性成本，還沒做。
@@ -407,6 +428,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - ~~**S-01 的結論**~~：2026-12-15 owner 照報告的建議決定（「照建議訂」），記成 D416–D420。決定時自己定的判讀列在 §1.2.4，還沒有經 owner 逐項看過。
 - **P1-33 的判讀**：§1.2.6 列的八點，RFC 11 §7.4、§8 和 18 §2.1 標〔推得〕，PR #181 的說明也有，還沒有經 owner 確認。最要緊的兩點：只落在走不到的組合上的矛盾仍然算已知矛盾（只有缺口改看可達組合）；交接和覆蓋把「缺口只在走不到的組合上」的表算成沒有缺口。merge 之後可以刪的分支：`feat/p1-33-cross-model-guard-check`。
 - **P1-29 的判讀**：§1.2.8 列的八點（句型和 Design by Contract 對應到哪一種錨點、九個失敗和例外問題、不該用 Lifecycle 的反例、工具的分組），24 §2 只列了題目，內容是這次寫的，PR #183 的說明也有，還沒有經 owner 確認；D266 寫明 dogfood 期間修訂。
+- **P1-28 的判讀**：§1.2.9 列的三點（服務層的矩陣只跑有資源的四個分類、「呼叫不了」用服務層證明、Workspace 設定的定案用變更集錨點測），PR #184 的說明也有，還沒有經 owner 確認。`{scope:"workspace"}` 錨點 owner 已經決定先不做（§1.3），哪個階段做還沒有排。merge 之後可以刪的分支：`feat/p1-28-permission-categories`。
 - **第 1 階段恢復的時機**：W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了（2026-12-15），由 owner 決定。
 - ~~錨點連到另一條 Rule 的 Predicate 時，證據層級怎麼算~~：owner 在 2026-12-14 決定維持現在的算法，同一次求值只記在錨點那一格（D403）。
 - ~~豁免要綁到哪些節點~~：owner 在 2026-12-14 選定綁檢查依賴的全部節點（D410）。
