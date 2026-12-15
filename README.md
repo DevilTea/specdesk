@@ -84,6 +84,8 @@ A PostgreSQL password must percent-encode reserved characters such as `@`, `/`, 
 | `SPECDESK_SIGN_IN_MAX_ATTEMPTS` | `10` | Failed sign-in attempts allowed per window: 1 to 1000. |
 | `SPECDESK_SIGN_IN_WINDOW_SECONDS` | `60` | The sign-in rate limit window, in seconds: 1 to 86400. |
 | `SPECDESK_ASSET_MAX_BYTES` | `2097152` (2 MiB) | The largest Asset file, in bytes: 1024 to 3096576. Larger uploads and replacements are refused (D249). Assets are stored in Git without Git LFS, so keep it small; the ceiling is what fits in one MCP request as base64. |
+| `SPECDESK_GUARD_COMBINATION_LIMIT` | `1048576` | The most combinations of guard input values a Lifecycle's check under its decision-table guards will start on: 1 to 1000000000. Over it the guard check does not run and validate reports it as not finished (`lifecycle.guard_check_incomplete`); the check without guards still applies (D415). |
+| `SPECDESK_GUARD_WORK_LIMIT` | `50000000` | The work budget of that check, per Lifecycle: 1000 to 1000000000000. When it runs out the check stops and is reported as not finished, with how many combinations it got through. On the development machine one million units took 0.1 to 0.6 seconds, so the default allows roughly 5 to 30 seconds; raise it when a large table should be checked anyway and waiting is acceptable (D415). |
 
 The password length and the sign-in rate limit apply to platform accounts (see [Platform accounts and sign-in](#platform-accounts-and-sign-in)). Who may create projects applies to projects; the token lifetime and the personal-token policy apply to project tokens (see [Tokens](#tokens)), and both are checked on every request, so lowering them takes effect at once.
 

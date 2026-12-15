@@ -1,4 +1,4 @@
-import { getLifecycleEnabledEventTable, verifyLifecycleAssertions, type LifecycleAssertionReport, type LifecycleAssertionResult, type LifecycleSnapshot } from 'bedrock/lifecycle'
+import { getLifecycleEnabledEventTable, verifyLifecycleAssertions, type LifecycleAssertionResult, type LifecycleSnapshot } from 'bedrock/lifecycle'
 
 import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { canonical, shift } from './boundary-coverage'
@@ -6,6 +6,7 @@ import { checkDecisionTable, type DecisionTableAnalysisView, type LifecycleDomai
 import type { StoredRegion } from './decision-table-compile'
 import { compareDecimals, isDecimalString, latticeScale, localDefinitionTypes, validateDecisionTable, type StoredCell, type StoredCondition, type StoredDecisionTable, type StoredValue } from './decision-table'
 import { guardsOfLifecycle } from './examples-check'
+import { activeGuardLimits, GUARD_COMBINATION_LIMIT_VARIABLE, GUARD_WORK_LIMIT_VARIABLE, type GuardAbstractionLimits } from './guard-limits'
 import type { ExpressionWorld, WorldDecisionTable } from './expression-world'
 import { snapshotStateKeys } from './lifecycle'
 import { assertionElement, assertionFailure, checkLifecycle, defineLifecycleModel, LIFECYCLE_ASSERTION_LIMITS, type LifecycleFinding } from './lifecycle-check'
@@ -34,21 +35,15 @@ import { lifecycleModelOf, type LifecycleStateRef } from './lifecycle-model'
  * - 原本走得到、每個組合都走不到的狀態：`lifecycle.state_unreachable_under_guards`，未完成。衍生路徑保留，{@link GuardAbstraction.pathUnreachable} 標出
  *   每個組合都走不完的路徑。
  * - 每一筆都附上假設 {@link GUARD_ABSTRACTION_ASSUMPTION}；交接的 Lifecycle 假設也加上這一句（`applied`）。
- * - 組合超過 {@link GUARD_COMBINATION_LIMIT}、guard 的表不能分析（編譯不過、分析沒有完成）、或用完 {@link GUARD_ABSTRACTION_MAX_WORK}：
- *   `lifecycle.guard_check_incomplete`，檢查沒有完成，寫出查了幾組、共幾組；原本的分析結果照舊。
+ * - 組合超過組合上限、guard 的表不能分析（編譯不過、分析沒有完成）、或用完工作量上限（{@link GuardAbstractionLimits}，`guard-limits.ts`，
+ *   D415：兩個上限都能用平台設定調整）：`lifecycle.guard_check_incomplete`，檢查沒有完成，寫出查了幾組、共幾組和要調的設定；原本的分析結果照舊。
  */
 
 /** guard 抽象的假設（11 §7.4「條件照決策表判斷，用到的值在整條路徑上不變」〔共識：D405〕）。 */
 export const GUARD_ABSTRACTION_ASSUMPTION = 'Condition events follow their decision-table guards, and the values the guards read stay the same along the whole path.'
 
-/**
- * 組合的上限（D405 第 4 點、D414）：4096，owner 在 2026-12-15 看過量測後確認（數字在 11 §7.4）。超過時是檢查沒有完成；不同的「被拿掉的邊」
- * 很多時，先擋住的是 {@link GUARD_ABSTRACTION_MAX_WORK}。
- */
-export const GUARD_COMBINATION_LIMIT = 4096
-
-/** 一份 Lifecycle 的 guard 抽象共用的工作量（assertion 檢查的 work 加上區域的比對）。和 `verifyLifecycleAssertions` 的上限同一個數量級。 */
-export const GUARD_ABSTRACTION_MAX_WORK = 2_000_000
+/** 連續算這麼久（毫秒）就讓出一次執行緒。 */
+const GUARD_YIELD_INTERVAL_MS = 50
 
 export type GuardAbstraction = Readonly<{
 	/** guard 抽象有沒有完成：沒有完成時 `findings` 是原本的結果加上「檢查沒有完成」。 */
@@ -59,15 +54,19 @@ export type GuardAbstraction = Readonly<{
 	pathUnreachable: (events: readonly string[]) => boolean
 	/** 每個 assertion（編譯結果的路徑以 `/` 連接）在 guard 之下的結論。 */
 	assertions: ReadonlyMap<string, 'pass' | 'fail'>
+	/** 做完的檢查花了多少：組合數、不同的「被拿掉的邊」有幾種、用掉的工作量（量測和調上限時看，D415）。沒有完成時沒有。 */
+	statistics?: Readonly<{ combinations: number; removedEdgeSets: number; work: number }>
 }>
 
-export type GuardAbstractionContext = Readonly<{ world: ExpressionWorld; lifecycles: LifecycleDomainResolver }>
+/** `limits` 沒有給時是目前生效的上限（{@link activeGuardLimits}：平台設定的值，沒有載入設定時是預設值）。 */
+export type GuardAbstractionContext = Readonly<{ world: ExpressionWorld; lifecycles: LifecycleDomainResolver; limits?: GuardAbstractionLimits }>
 
 type Variable = { key: string; display: string; label: (value: StoredValue) => string; type: ResolvedColumn['type']; conditions: StoredCell[]; classes?: readonly StoredValue[] }
 type GuardTable = Readonly<{ table: WorldDecisionTable; analysis: DecisionTableAnalysisView; columns: readonly ResolvedColumn[]; members: ReadonlyMap<string, readonly string[] | undefined>; readsSelf: boolean; variables: ReadonlyMap<string, string> }>
 type Guard = Readonly<{ event: string; table: GuardTable; index: number }>
-type Row = Readonly<{ snapshot: LifecycleSnapshot; states: readonly LifecycleStateRef[]; keys: readonly string[]; transitions: readonly Readonly<{ event: string; target: number }>[] }>
-type Checked = { report: LifecycleAssertionReport; reachable: ReadonlySet<number>; disallowed: ReadonlySet<string>; values: readonly StoredValue[] }
+type Row = Readonly<{ snapshot: LifecycleSnapshot; states: readonly LifecycleStateRef[]; keys: readonly string[]; transitions: readonly Readonly<{ event: string; target: number; edge: number }>[] }>
+/** 一個 assertion 在所有組合上合起來的結果：有沒有哪一組成立、第一個不成立的組合的值和 witness。 */
+type Merged = { passed: boolean; failed?: Readonly<{ values: readonly StoredValue[]; witness?: string }> }
 
 const cache = new WeakMap<ExpressionWorld, Map<string, Promise<GuardAbstraction>>>()
 
@@ -75,8 +74,11 @@ const cache = new WeakMap<ExpressionWorld, Map<string, Promise<GuardAbstraction>
 export function guardAbstraction(lifecycleId: string, data: unknown, context: GuardAbstractionContext): Promise<GuardAbstraction> {
 	let perWorld = cache.get(context.world)
 	if (!perWorld) cache.set(context.world, perWorld = new Map())
-	let found = perWorld.get(lifecycleId)
-	if (!found) perWorld.set(lifecycleId, found = compute(lifecycleId, data, context))
+	// 上限也是鍵：同一個世界用不同的上限問，結果可能不同。
+	const limits = context.limits ?? activeGuardLimits()
+	const key = `${lifecycleId}\u0000${limits.combinations}\u0000${limits.work}`
+	let found = perWorld.get(key)
+	if (!found) perWorld.set(key, found = compute(lifecycleId, data, context, limits))
 	return found
 }
 
@@ -90,7 +92,21 @@ function withoutGuards(data: unknown): GuardAbstraction {
 
 const advisoryOf = (data: unknown): readonly LifecycleFinding[] => checkLifecycle(data).findings.filter(finding => finding.level === 'advisory')
 
-async function compute(lifecycleId: string, data: unknown, context: GuardAbstractionContext): Promise<GuardAbstraction> {
+/** 排序過的編號裡有沒有這一個（二分搜尋；「被拿掉的邊」可能有幾十萬種，每一種都要查）。 */
+function includesSorted(sorted: Int32Array, value: number): boolean {
+	let low = 0
+	let high = sorted.length - 1
+	while (low <= high) {
+		const middle = (low + high) >> 1
+		const at = sorted[middle]!
+		if (at === value) return true
+		if (at < value) low = middle + 1
+		else high = middle - 1
+	}
+	return false
+}
+
+async function compute(lifecycleId: string, data: unknown, context: GuardAbstractionContext, limits: GuardAbstractionLimits): Promise<GuardAbstraction> {
 	const model = lifecycleModelOf(data)
 	const entries = model ? guardsOfLifecycle(lifecycleId, context.world).filter(entry => model.publicEvents.has(entry.event)) : []
 	if (!model || entries.length === 0) return withoutGuards(data)
@@ -139,7 +155,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 		variable.classes = classesOf(variable)
 		total *= variable.classes.length
 	}
-	if (total > GUARD_COMBINATION_LIMIT) return incomplete(`The guard check under decision-table guards did not run: the guards read ${ordered.length} value(s) with ${total} combinations, over the limit of ${GUARD_COMBINATION_LIMIT} (checked 0 of ${total})`)
+	if (total > limits.combinations) return incomplete(`The guard check under decision-table guards did not run: the guards read ${ordered.length} value(s) with ${total} combinations, over the limit of ${limits.combinations} (${GUARD_COMBINATION_LIMIT_VARIABLE}; checked 0 of ${total})`)
 
 	// 可用事件表：快照的索引、葉子狀態和邊。
 	const definition = defineLifecycleModel(model.compiled.config)
@@ -149,22 +165,42 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	const fsm = (definition.data as Readonly<{ kind?: unknown }>).kind === 'fsm'
 	const index = new Map<string, number>()
 	table.rows.forEach((row, at) => index.set(canonicalJsonStringify(row.snapshot), at))
-	const rows: Row[] = table.rows.map((row) => {
+	// 邊的編號：一個快照上的一個事件是一條邊。「被拿掉的邊」存成編號由小到大的陣列，一種只佔幾十個位元組（D415）。
+	const edges = new Map<string, number>()
+	const edgeOf = (row: number, event: string): number => {
+		const key = edgeKey(row, event)
+		let edge = edges.get(key)
+		if (edge === undefined) edges.set(key, edge = edges.size)
+		return edge
+	}
+	const rows: Row[] = table.rows.map((row, at) => {
 		const keys = snapshotStateKeys(row.snapshot, fsm)
-		return { snapshot: row.snapshot, keys, states: keys.flatMap(key => model.leafOfCompiledKey(key) ?? []), transitions: row.transitions.map(item => ({ event: item.event, target: index.get(canonicalJsonStringify(item.target))! })) }
+		return { snapshot: row.snapshot, keys, states: keys.flatMap(key => model.leafOfCompiledKey(key) ?? []), transitions: row.transitions.map(item => ({ event: item.event, target: index.get(canonicalJsonStringify(item.target))!, edge: edgeOf(at, item.event) })) }
 	})
 	const guarded = new Map<string, Guard[]>()
 	for (const guard of guards) guarded.set(guard.event, [...(guarded.get(guard.event) ?? []), guard])
 
+	// 結果邊做邊合起來（見檔頭「結果」）：只留每一種「被拿掉的邊」，不留每一組和每一份 assertion 報告，記憶體才不會跟著組合數長（D415）。
+	const original = check.assertions.results
+	const merged: Merged[] = original.map(() => ({ passed: false }))
+	const reachedRows = new Set<number>()
+	const checked = new Map<string, Int32Array>()
+	/** 這一次 assertion 檢查拿掉的邊（依編號）；每一種用完清掉。 */
+	const removed = new Uint8Array(edges.size)
 	let work = 0
-	const checked = new Map<string, Checked>()
-	const combinations: Checked[] = []
+	let feasibleCount = 0
 	const counts = ordered.map(variable => variable.classes!.length)
 	const position = counts.map(() => 0)
 	let done = 0
+	let yielded = performance.now()
 	for (let n = 0; n < total; n++) {
 		// 每一組都先看工作量：掃過每個快照的邊也算工作量，只在遇到新的「被拿掉的邊」時才看會讓大模型跑過頭（D414）。
-		if (work >= GUARD_ABSTRACTION_MAX_WORK) break
+		if (work >= limits.work) break
+		// 上限調高之後一次檢查可能要跑很久：定時讓出執行緒，伺服器在這段時間照常回應其他請求（D415）。
+		if (performance.now() - yielded >= GUARD_YIELD_INTERVAL_MS) {
+			await new Promise<void>(resolve => setImmediate(resolve))
+			yielded = performance.now()
+		}
 		if (n > 0) {
 			for (let at = position.length - 1; at >= 0; at--) {
 				if (++position[at]! < counts[at]!) break
@@ -173,6 +209,8 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 		}
 		const values = ordered.map((variable, at) => variable.classes![position[at]!]!)
 		const point = new Map(ordered.map((variable, at) => [variable.key, values[at]!]))
+		// 每一組至少算一個工作量：組合數本身也受工作量上限管。
+		work++
 		let feasible = true
 		for (const guardTable of tables.values()) {
 			if (guardTable.readsSelf) continue
@@ -183,47 +221,56 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 			done++
 			continue
 		}
-		const disallowed = new Set<string>()
-		rows.forEach((row, at) => {
+		const disallowed: number[] = []
+		rows.forEach((row) => {
 			for (const transition of row.transitions) {
 				for (const guard of guarded.get(transition.event) ?? []) {
 					const result = guard.table.analysis.guards![guard.index]!
 					work += Math.max(1, result.absent.length)
 					if (inRegion(result.absent, tablePoint(guard.table, point, row.states))) {
-						disallowed.add(edgeKey(at, transition.event))
+						disallowed.push(transition.edge)
 						break
 					}
 				}
 			}
 		})
-		const signature = [...disallowed].sort().join('\u0001')
-		let found = checked.get(signature)
-		if (!found) {
-			if (work >= GUARD_ABSTRACTION_MAX_WORK) break
+		// 同一個快照上同一個事件有兩條轉移時編號會重複：排序後相鄰的重複不影響下面的用法。
+		disallowed.sort((left, right) => left - right)
+		const signature = disallowed.join(',')
+		if (!checked.has(signature)) {
+			if (work >= limits.work) break
+			for (const edge of disallowed) removed[edge] = 1
 			const report = verifyLifecycleAssertions(definition, {
-				analysis: { ...LIFECYCLE_ASSERTION_LIMITS, maxWork: GUARD_ABSTRACTION_MAX_WORK - work },
-				allowTransition: ({ declaration, snapshot, event }) => declaration.length > 0 || !disallowed.has(edgeKey(index.get(canonicalJsonStringify(snapshot))!, event)),
+				analysis: { ...LIFECYCLE_ASSERTION_LIMITS, maxWork: limits.work - work },
+				allowTransition: ({ declaration, snapshot, event }) => declaration.length > 0 || removed[edges.get(edgeKey(index.get(canonicalJsonStringify(snapshot))!, event)) ?? -1] !== 1,
 			})
 			work += report.statistics.work
-			if (report.results.some(result => result.status === 'incomplete')) break
-			found = { report, reachable: reachableRows(rows, disallowed), disallowed, values }
-			checked.set(signature, found)
+			const incompleteCheck = report.results.some(result => result.status === 'incomplete')
+			if (!incompleteCheck) for (const at of reachableRows(rows, removed)) reachedRows.add(at)
+			for (const edge of disallowed) removed[edge] = 0
+			if (incompleteCheck) break
+			// 同一種「被拿掉的邊」的結果都一樣，第一次遇到的那一組就是組合順序裡最前面的一組：反例的值取它。
+			for (const [at, result] of report.results.entries()) {
+				const into = merged[at]!
+				if (result.status === 'pass') into.passed = true
+				else if (result.status === 'fail' && !into.failed) into.failed = { values, ...(result.witness ? { witness: `witness events [${result.witness.events.join(', ')}]` } : {}) }
+			}
+			checked.set(signature, Int32Array.from(disallowed))
 		}
-		combinations.push({ ...found, values })
+		feasibleCount++
 		done++
 	}
-	if (done < total) return incomplete(`The guard check under decision-table guards did not finish within its budget (checked ${done} of ${total} combinations)`)
-	if (combinations.length === 0) return incomplete(`The guard check under decision-table guards did not run: no combination of values is possible in the decision tables that guard condition events (checked ${done} of ${total} combinations)`)
+	if (done < total) return incomplete(`The guard check under decision-table guards did not finish within its work budget of ${limits.work} (${GUARD_WORK_LIMIT_VARIABLE}; checked ${done} of ${total} combinations)`)
+	if (feasibleCount === 0) return incomplete(`The guard check under decision-table guards did not run: no combination of values is possible in the decision tables that guard condition events (checked ${done} of ${total} combinations)`)
 
 	const describeValues = (values: readonly StoredValue[]) => ordered.map((variable, at) => `${variable.display} = ${variable.label(values[at]!)}`).join(', ')
 	const assumption = `Assumption: ${GUARD_ABSTRACTION_ASSUMPTION}`
 	const findings = advisory.filter(finding => finding.code !== 'lifecycle.assertion_failed')
 	const statuses = new Map<string, 'pass' | 'fail'>()
-	const original = check.assertions.results
 	for (const [at, result] of original.entries()) {
 		if (result.status === 'incomplete') continue
 		const nested = result.path[0] === 'defs'
-		const under = nested ? undefined : underGuards(result, combinations.map(item => item.report.results[at]!), combinations)
+		const under = nested ? undefined : underGuards(result, merged[at]!)
 		if (under) statuses.set(result.path.join('/'), under.status)
 		const location = model.compiled.locateConfigPath(result.path)
 		const element = location.element === undefined ? undefined : assertionElement(model, location.element)
@@ -241,7 +288,7 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 	}
 	// 原本走得到、每個組合都走不到的狀態（D405：未完成）。
 	const reached = new Set<string>()
-	for (const item of combinations) for (const at of item.reachable) for (const key of rows[at]!.keys) reached.add(key)
+	for (const at of reachedRows) for (const key of rows[at]!.keys) reached.add(key)
 	const states = new Set(rows.flatMap(row => row.keys))
 	for (const key of [...states].sort()) {
 		if (reached.has(key)) continue
@@ -253,17 +300,18 @@ async function compute(lifecycleId: string, data: unknown, context: GuardAbstrac
 		applied: true,
 		findings,
 		assertions: statuses,
+		statistics: { combinations: total, removedEdgeSets: checked.size, work },
 		pathUnreachable: (events) => {
-			const walk = (disallowed: ReadonlySet<string>) => {
+			const walk = (disallowed: Int32Array) => {
 				let at = 0
 				for (const event of events) {
 					const next = rows[at]!.transitions.find(item => item.event === event)
-					if (!next || disallowed.has(edgeKey(at, event))) return false
+					if (!next || includesSorted(disallowed, next.edge)) return false
 					at = next.target
 				}
 				return true
 			}
-			return !signatures.some(item => walk(item.disallowed))
+			return !signatures.some(walk)
 		},
 	}
 }
@@ -359,12 +407,12 @@ function classesOf(variable: Variable): readonly StoredValue[] {
 	return classes
 }
 
-function reachableRows(rows: readonly Row[], disallowed: ReadonlySet<string>): ReadonlySet<number> {
+function reachableRows(rows: readonly Row[], removed: Uint8Array): ReadonlySet<number> {
 	const seen = new Set<number>([0])
 	const queue = [0]
 	for (const at of queue) {
 		for (const transition of rows[at]!.transitions) {
-			if (disallowed.has(edgeKey(at, transition.event)) || seen.has(transition.target)) continue
+			if (removed[transition.edge] === 1 || seen.has(transition.target)) continue
 			seen.add(transition.target)
 			queue.push(transition.target)
 		}
@@ -373,13 +421,7 @@ function reachableRows(rows: readonly Row[], disallowed: ReadonlySet<string>): R
 }
 
 /** 一個 assertion 在每個組合上的結果合起來（見檔頭）。 */
-function underGuards(result: LifecycleAssertionResult, results: readonly LifecycleAssertionResult[], combinations: readonly Checked[]): Readonly<{ status: 'pass' | 'fail'; values?: readonly StoredValue[]; witness?: string }> {
-	if (result.kind === 'reachability') {
-		return results.some(item => item.status === 'pass') ? { status: 'pass' } : { status: 'fail' }
-	}
-	const at = results.findIndex(item => item.status === 'fail')
-	if (at < 0) return { status: 'pass' }
-	const failed = results[at]!
-	const witness = failed.status === 'fail' && failed.witness ? `witness events [${failed.witness.events.join(', ')}]` : undefined
-	return { status: 'fail', values: combinations[at]!.values, ...(witness ? { witness } : {}) }
+function underGuards(result: LifecycleAssertionResult, merged: Merged): Readonly<{ status: 'pass' | 'fail'; values?: readonly StoredValue[]; witness?: string }> {
+	if (result.kind === 'reachability') return merged.passed ? { status: 'pass' } : { status: 'fail' }
+	return merged.failed ? { status: 'fail', ...merged.failed } : { status: 'pass' }
 }

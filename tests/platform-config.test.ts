@@ -22,6 +22,7 @@ import {
 	trimOneTrailingNewline,
 	type PlatformConfig,
 } from '../src/platform/config'
+import { activeGuardLimits, GUARD_LIMITS_DEFAULT } from '../src/platform/semantic/guard-limits'
 import { clearSecretLiterals, redactCredentials, registerSecretLiterals } from '../src/server/access/credentials'
 import { installLogRedaction } from '../src/server/access/redaction'
 import { configureServerNetwork, UNIX_SOCKET_NETWORK_MESSAGE } from '../src/server/loopback-guard'
@@ -87,6 +88,8 @@ describe('defaults', () => {
 			signInRateLimit: { maxAttempts: 10, windowSeconds: 60 },
 			// D249：Asset 的單檔大小上限，預設 2 MiB。
 			assetMaxBytes: 2 * 1024 * 1024,
+			// D415：guard 抽象的組合上限和工作量上限。
+			guardLimits: { combinations: 1_048_576, work: 50_000_000 },
 		})
 		// 本機路徑當遠端預設關閉（23 §2〔推得：D26〕）；`specdesk dev` 也不會打開它。
 		expect(config.git).toEqual({ allowLocalRemotes: false })
@@ -112,6 +115,8 @@ describe('defaults', () => {
 			SPECDESK_SIGN_IN_MAX_ATTEMPTS: '5',
 			SPECDESK_SIGN_IN_WINDOW_SECONDS: '300',
 			SPECDESK_ASSET_MAX_BYTES: '1048576',
+			SPECDESK_GUARD_COMBINATION_LIMIT: '4096',
+			SPECDESK_GUARD_WORK_LIMIT: '2000000',
 			SPECDESK_TRUST_PROXY: 'true',
 			SPECDESK_ALLOW_LOCAL_REMOTES: 'true',
 			PORT: '4000',
@@ -128,7 +133,36 @@ describe('defaults', () => {
 			passwordMinLength: 16,
 			signInRateLimit: { maxAttempts: 5, windowSeconds: 300 },
 			assetMaxBytes: 1048576,
+			guardLimits: { combinations: 4096, work: 2_000_000 },
 		})
+	})
+})
+
+describe('guard abstraction limits (D415)', () => {
+	it('accepts each limit within its range and refuses values outside it', () => {
+		expect(loadPlatformConfig(base({ SPECDESK_GUARD_COMBINATION_LIMIT: '1', SPECDESK_GUARD_WORK_LIMIT: '1000' })).policy.guardLimits).toEqual({ combinations: 1, work: 1000 })
+		expect(loadPlatformConfig(base({ SPECDESK_GUARD_COMBINATION_LIMIT: '1000000000', SPECDESK_GUARD_WORK_LIMIT: '1000000000000' })).policy.guardLimits).toEqual({ combinations: 1_000_000_000, work: 1_000_000_000_000 })
+		expect(problemsOf(base({ SPECDESK_GUARD_COMBINATION_LIMIT: '0', SPECDESK_GUARD_WORK_LIMIT: '999' })).problems).toEqual([
+			'SPECDESK_GUARD_COMBINATION_LIMIT "0" is not an integer from 1 to 1000000000.',
+			'SPECDESK_GUARD_WORK_LIMIT "999" is not an integer from 1000 to 1000000000000.',
+		])
+		expect(problemsOf(base({ SPECDESK_GUARD_COMBINATION_LIMIT: 'unlimited' })).problems).toEqual(['SPECDESK_GUARD_COMBINATION_LIMIT "unlimited" is not an integer from 1 to 1000000000.'])
+	})
+
+	it('puts the limits into effect with the configuration and back to the defaults when it is cleared', () => {
+		const config = loadPlatformConfig(base({ SPECDESK_GUARD_COMBINATION_LIMIT: '4096', SPECDESK_GUARD_WORK_LIMIT: '2000000' }))
+		try {
+			setPlatformConfig(config)
+			expect(activeGuardLimits()).toEqual({ combinations: 4096, work: 2_000_000 })
+			expect(describePlatformConfig(config).filter(entry => entry.name.startsWith('SPECDESK_GUARD_'))).toEqual([
+				{ name: 'SPECDESK_GUARD_COMBINATION_LIMIT', category: 'policy', source: 'environment', secret: false, value: '4096' },
+				{ name: 'SPECDESK_GUARD_WORK_LIMIT', category: 'policy', source: 'environment', secret: false, value: '2000000' },
+			])
+		}
+		finally {
+			setPlatformConfig(undefined)
+		}
+		expect(activeGuardLimits()).toEqual(GUARD_LIMITS_DEFAULT)
 	})
 })
 
