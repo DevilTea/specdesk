@@ -4,6 +4,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
 import type { ValidationLevel } from '../derived-index/index'
+import { activeLifecycleLimits } from './check-limits'
 import { lifecycleDigest, snapshotStateKeys } from './lifecycle'
 import { defineLifecycleModel } from './lifecycle-check'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
@@ -78,8 +79,8 @@ export const MAX_EVENT_PATH_EVENTS = 1000
 export type EventPath = Readonly<{ lifecycleId: string; events: readonly string[] }>
 
 /**
- * 重放一條 `eventPath` 的工作量上限（bedrock 的計數，見上方「預算」）。一般的模型在開發機上約 0.1 秒，和 `defineLifecycle()` 的上限
- * 同一個量級（`lifecycle-check.ts`）；實作的上限，不是規格。
+ * 重放一條 `eventPath` 的工作量上限（bedrock 的計數，見上方「預算」）。一般的模型在開發機上約 0.1 秒，和 `defineLifecycle()` 原本的固定上限
+ * 同一個量級；D421 之後 `defineLifecycle()` 的上限是設定（預設 4,000,000），這個值沒有跟著改。實作的上限，不是規格。
  */
 export const EVENT_PATH_REPLAY_MAX_WORK = 1_000_000
 
@@ -239,7 +240,8 @@ function compareText(left: string, right: string): number {
 
 /** {@link walk} 的結果依（Config 的 digest、上限、事件序列）快取最近的 {@link REPLAY_CACHE_SIZE} 筆。 */
 function walkCached(model: unknown, events: readonly string[], maxWork: number): Walk {
-	const key = `${lifecycleDigest(model)}\0${maxWork}\0${events.join(',')}`
+	// `defineLifecycleModel` 完不完成看 Lifecycle 的上限（D421），所以它也是鍵。
+	const key = `${lifecycleDigest(model)}\0${maxWork}\0${activeLifecycleLimits().maxWork}\0${events.join(',')}`
 	const hit = walks.get(key)
 	if (hit) {
 		walks.delete(key)
@@ -290,7 +292,7 @@ const traces = new Map<string, ReadonlySet<string> | undefined>()
 export function replayVisitedStates(model: LifecycleModel, events: readonly string[], maxWork = EVENT_PATH_REPLAY_MAX_WORK): ReadonlySet<string> | undefined {
 	if (events.some(event => !model.publicEvents.has(event))) return undefined
 	const names = events.map(lifecycleCompiledName)
-	const key = `${lifecycleDigest(model.compiled.config)}\0${maxWork}\0${names.join(',')}`
+	const key = `${lifecycleDigest(model.compiled.config)}\0${maxWork}\0${activeLifecycleLimits().maxWork}\0${names.join(',')}`
 	if (traces.has(key)) {
 		const hit = traces.get(key)
 		traces.delete(key)

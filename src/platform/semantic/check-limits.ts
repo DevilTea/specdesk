@@ -7,8 +7,8 @@ import type { ExpressionProofLimits } from 'bedrock/expression'
  * - **Lifecycle 的工作量上限**（`SPECDESK_LIFECYCLE_WORK_LIMIT`）：`defineLifecycle()`、`verifyLifecycleAssertions`（所有 assertion 共用）和衍生路徑的
  *   `generateTestPlan` 各自最多做這麼多工作量。快照數和轉換數的上限照固定的比例跟著走（工作量的 1/50 和 1/10，和原本固定的
  *   1,000,000 / 20,000 / 100,000 同一個比例）：量到的模型都是工作量先用完，三個分開調沒有用處。
- * - **公式證明的案例上限**（`SPECDESK_PROOF_CASE_LIMIT`）：validate 裡每一個主張的證明最多分這麼多個案例。工作量和節點數的上限照
- *   bedrock 預設的比例跟著走（每個案例約 1,953 工作量、約 9.8 個節點）：量到的主張要三個一起加大才證得出更長的 list，只調其中一個沒有用。
+ * - **公式證明的情況上限**（`SPECDESK_PROOF_CASE_LIMIT`）：validate 裡每一個主張的證明最多分這麼多個情況。工作量和節點數的上限照
+ *   bedrock 預設的比例跟著走（每個情況約 1,953 工作量、約 9.8 個節點）：量到的主張要三個一起加大才證得出更長的 list，只調其中一個沒有用。
  *   變數數和式子大小用 bedrock 的預設。只用在 validate 的主張（`expression-sampling.ts`）；邊界建議和 mutation 測試照舊用 bedrock 的預設，
  *   它們一次要做很多個證明。
  *
@@ -36,7 +36,7 @@ export function lifecycleLimitsFor(work: number): LifecycleCheckLimits {
 	return Object.freeze({ maxWork: work, maxSnapshots: Math.max(1, Math.floor(work / 50)), maxTransitions: Math.max(1, Math.floor(work / 10)) })
 }
 
-/** 案例上限對應的三個證明上限（bedrock 的預設是 1,024 個案例、2,000,000 工作量、10,000 個節點）。 */
+/** 情況上限對應的三個證明上限（bedrock 的預設是 1,024 個情況、2,000,000 工作量、10,000 個節點）。 */
 export function proofLimitsFor(cases: number): ProofCheckLimits {
 	return Object.freeze({ maxCases: cases, maxWork: Math.ceil(cases * 2_000_000 / 1024), maxNodes: Math.ceil(cases * 10_000 / 1024) })
 }

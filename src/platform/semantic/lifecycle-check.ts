@@ -111,9 +111,12 @@ function effective(limits: LifecycleLimits | undefined): Required<LifecycleLimit
 	return { define: limits?.define ?? active, assertions: limits?.assertions ?? active }
 }
 
-/** 超過上限的訊息裡指出要調哪一個設定（D421）；呼叫端自己指定上限時（測試）不提。 */
-function settingHint(limits: LifecycleLimits | undefined, part: 'define' | 'assertions'): string {
-	return limits?.[part] ? '' : `; the limit is ${LIFECYCLE_WORK_LIMIT_VARIABLE}, now ${activeLifecycleLimits().maxWork}`
+/**
+ * 超過上限的訊息裡指出要調哪一個設定（D421）；呼叫端自己指定上限時（測試）不提。`governed`：用完的是這個設定管的上限
+ * （工作量、快照、轉移）；深度和 macrostep 的上限不跟著設定走，不提。
+ */
+function settingHint(limits: LifecycleLimits | undefined, part: 'define' | 'assertions', governed: boolean): string {
+	return limits?.[part] || !governed ? '' : `; the limit is ${LIFECYCLE_WORK_LIMIT_VARIABLE}, now ${activeLifecycleLimits().maxWork}`
 }
 
 function cached(config: unknown, limits: LifecycleLimits | undefined): Cached {
@@ -163,7 +166,7 @@ function defineFindings(compiled: CompiledLifecycle, definition: LifecycleDefini
 		if (definition.statistics.compiledModels < declarations)
 			findings.push({ code: 'lifecycle.model_unverified', path: root, message: `The Lifecycle model check could not compile the model within its limits (${limit}; ${definition.statistics.compiledModels} of ${declarations} machines compiled), so whether it is valid was never checked; make it shallower or smaller (11 §7.2).`, level: 'invalid' })
 		else
-			findings.push({ code: 'lifecycle.check_incomplete', path: root, message: `The model compiled without errors, but exploring its reachable states did not finish within the check budget (${limit}${settingHint(limits, 'define')}); its behavior and assertions were not verified (11 §7.2, D241).`, level: 'advisory', kind: 'checkIncomplete' })
+			findings.push({ code: 'lifecycle.check_incomplete', path: root, message: `The model compiled without errors, but exploring its reachable states did not finish within the check budget (${limit}${settingHint(limits, 'define', !/depth|macrostep/iu.test(limit))}); its behavior and assertions were not verified (11 §7.2, D241).`, level: 'advisory', kind: 'checkIncomplete' })
 	}
 	for (const item of definition.diagnostics) {
 		// dead end 是未完成（D276）；其他 warning 比照決策表「到不了的規則」也是未完成〔推得：D276〕。
@@ -223,7 +226,7 @@ export function checkLifecycle(data: unknown, limits?: LifecycleLimits): Lifecyc
 		if (result.status === 'incomplete') incomplete.push(result)
 	}
 	if (incomplete.length > 0)
-		findings.push({ code: 'lifecycle.check_incomplete', path: rootPointer(compiled), message: compiled.message(`The Lifecycle assertion check did not finish within the check budget: ${incomplete.length} assertion(s) not verified (${incomplete.slice(0, 5).map(result => `${assertionKey(result.path)}: ${result.status === 'incomplete' ? result.reason : ''}`).join('; ')}${incomplete.length > 5 ? '; …' : ''}${settingHint(limits, 'assertions')}) (11 §7.2, D241).`), level: 'advisory', kind: 'checkIncomplete' })
+		findings.push({ code: 'lifecycle.check_incomplete', path: rootPointer(compiled), message: compiled.message(`The Lifecycle assertion check did not finish within the check budget: ${incomplete.length} assertion(s) not verified (${incomplete.slice(0, 5).map(result => `${assertionKey(result.path)}: ${result.status === 'incomplete' ? result.reason : ''}`).join('; ')}${incomplete.length > 5 ? '; …' : ''}${settingHint(limits, 'assertions', incomplete.some(result => result.status === 'incomplete' && result.reason !== 'depth' && result.reason !== 'macrostep'))}) (11 §7.2, D241).`), level: 'advisory', kind: 'checkIncomplete' })
 	findings.push(...lint())
 	return { digest, status: incomplete.length > 0 ? 'incomplete' : 'complete', findings, assertions }
 }

@@ -66,7 +66,7 @@ import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_STATE_KEY_SEPARATOR, lifecyc
  * - `enabled`：每個可達狀態（狀態 key）可以發生哪些公開事件、會到哪個狀態；沒列的事件就是不能發生。
  *
  * **上限**（11 §7.2「整合層檢查都帶上限」）：預算只有 bedrock 一套（11 §7.4〔推得：D325〕），數值見 {@link LIFECYCLE_ANALYSIS_LIMITS}：
- * 可達狀態最多 2 萬個（bedrock 先比可達狀態數，不列舉）、可達轉換最多 10 萬條，和 `defineLifecycle()` 的上限同一個量級，另外有工作量
+ * 可達狀態最多 2 萬個（bedrock 先比可達狀態數，不列舉）、可達轉換最多 10 萬條（`defineLifecycle()` 原本的固定上限；D421 之後它的上限是設定，預設是這裡的 4 倍，這裡沒有跟著改），另外有工作量
  * 的上限。超過時不做需要可達狀態的檢查，產生 `lifecycle.check_incomplete`，檢視回報 `unavailable`。幾種分析在同一個 definition、
  * 同樣的上限上共用 bedrock 列舉一次的可達圖（bedrock 依 definition 快取，definition 本身依 digest 快取在 `lifecycle-check.ts`），所以
  * 一起完成或一起沒有完成。FSM member 最多列 {@link LIFECYCLE_MAX_MEMBER_PATHS} 個。可用事件表最多回傳

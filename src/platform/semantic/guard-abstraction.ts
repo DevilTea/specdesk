@@ -75,9 +75,9 @@ const cache = new WeakMap<ExpressionWorld, Map<string, Promise<GuardAbstraction>
 export function guardAbstraction(lifecycleId: string, data: unknown, context: GuardAbstractionContext): Promise<GuardAbstraction> {
 	let perWorld = cache.get(context.world)
 	if (!perWorld) cache.set(context.world, perWorld = new Map())
-	// 上限也是鍵：同一個世界用不同的上限問，結果可能不同。
+	// 上限也是鍵：同一個世界用不同的上限問，結果可能不同。Lifecycle 的上限（D421）也影響結果。
 	const limits = context.limits ?? activeGuardLimits()
-	const key = `${lifecycleId}\u0000${limits.combinations}\u0000${limits.work}`
+	const key = `${lifecycleId}\u0000${limits.combinations}\u0000${limits.work}\u0000${activeLifecycleLimits().maxWork}`
 	let found = perWorld.get(key)
 	if (!found) perWorld.set(key, found = compute(lifecycleId, data, context, limits))
 	return found

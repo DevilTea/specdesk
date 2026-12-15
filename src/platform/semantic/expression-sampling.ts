@@ -70,6 +70,7 @@ export type DefinitionSampling = Readonly<{
 	cost: number
 }>
 
+// 證明的上限（D421）不在鍵裡：設定只在啟動時改；測試改設定時要清掉衍生索引的快取。
 const cache = new WeakMap<ExpressionWorld, Map<string, DefinitionSampling | null>>()
 
 /**
