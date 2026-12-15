@@ -1,0 +1,162 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { describe, expect, it } from 'vitest'
+
+import type { HandoffReadiness, ReadinessEntry } from '../src/platform/handoff/readiness'
+import {
+	entryKindKey,
+	isFresh,
+	nextBatch,
+	READINESS_BATCH_SIZE,
+	readinessGroups,
+	readinessProgress,
+	readinessScopes,
+	summariseReadiness,
+	type ReadinessResult,
+} from '../app/utils/readiness-view'
+
+// 驗收依據（P1-27；18 §2、§2.1，01 §3，11 §7.4，D84、D265）和 owner 2026-12-16 的決定（「選 1，按檢查才讀」）：
+// 變更集頁列出它碰到的交接範圍（Feature、Lifecycle；Rule、Scenario 算進所屬的 Feature，對不到時自己當範圍；已刪除的不能當範圍），
+// 按「檢查」才讀交接，一次一批，變更集的版本變了結果就過期、不自動重讀。
+
+const FEATURE = 'f-1'
+const OTHER_FEATURE = 'f-2'
+const outline = [
+	{ kind: 'feature', id: FEATURE, title: 'Favourites', rules: [{ id: 'r-1', statement: 'At most ten.' }, { id: 'r-2', statement: 'Warn at the limit.' }] },
+	{ kind: 'feature', id: OTHER_FEATURE, title: 'Archive', rules: [{ id: 'r-3', statement: 'Archived ones are hidden.' }] },
+	{ kind: 'scenario', id: 's-feature', title: 'Pin one', demonstrates: [FEATURE] },
+	{ kind: 'scenario', id: 's-rule', title: 'Hit the limit', demonstrates: ['r-2'] },
+	{ kind: 'scenario', id: 's-two', title: 'Pin then archive', demonstrates: ['r-1', 'r-3'] },
+	{ kind: 'scenario', id: 's-lost', title: 'Orphan', demonstrates: ['r-missing'] },
+	{ kind: 'lifecycle', id: 'l-1', title: 'Order' },
+] as const
+
+const changed = (id: string, kind: string, status = 'modified') => ({ id, kind, status })
+
+describe('the scopes a change set touches (P1-27; 18 §2 scope kinds, owner decision 2026-12-16)', () => {
+	it('lists a changed Feature and Lifecycle as scopes of their own, with their outline titles', () => {
+		const { scopes, deleted } = readinessScopes([changed(FEATURE, 'feature'), changed('l-1', 'lifecycle', 'added')], outline)
+		expect(scopes).toEqual([
+			{ id: FEATURE, kind: 'feature', title: 'Favourites', changed: true, rules: 0, scenarios: 0 },
+			{ id: 'l-1', kind: 'lifecycle', title: 'Order', changed: true, rules: 0, scenarios: 0 },
+		])
+		expect(deleted).toBe(0)
+	})
+
+	it('counts a changed Rule toward the Feature it belongs to, not as a scope of its own', () => {
+		const { scopes } = readinessScopes([changed('r-1', 'rule'), changed('r-2', 'rule', 'added')], outline)
+		expect(scopes).toEqual([{ id: FEATURE, kind: 'feature', title: 'Favourites', changed: false, rules: 2, scenarios: 0 }])
+	})
+
+	it('counts a changed Scenario toward the Feature it demonstrates, or the Feature of each Rule it demonstrates', () => {
+		expect(readinessScopes([changed('s-feature', 'scenario')], outline).scopes).toEqual([{ id: FEATURE, kind: 'feature', title: 'Favourites', changed: false, rules: 0, scenarios: 1 }])
+		expect(readinessScopes([changed('s-rule', 'scenario')], outline).scopes.map(scope => scope.id)).toEqual([FEATURE])
+		// 示範兩個 Feature 的 Rule：兩個 Feature 都算。
+		const two = readinessScopes([changed('s-two', 'scenario')], outline).scopes
+		expect(two.map(scope => [scope.id, scope.scenarios])).toEqual([[OTHER_FEATURE, 1], [FEATURE, 1]])
+	})
+
+	it('lists a Rule or Scenario that cannot be placed under a Feature as its own scope', () => {
+		const { scopes } = readinessScopes([changed('r-orphan', 'rule'), changed('s-lost', 'scenario'), changed('s-unknown', 'scenario')], outline)
+		expect(scopes).toEqual([
+			{ id: 'r-orphan', kind: 'rule', changed: true, rules: 0, scenarios: 0 },
+			{ id: 's-lost', kind: 'scenario', title: 'Orphan', changed: true, rules: 0, scenarios: 0 },
+			{ id: 's-unknown', kind: 'scenario', changed: true, rules: 0, scenarios: 0 },
+		])
+	})
+
+	it('merges a changed Feature with its changed Rules and Scenarios into one scope', () => {
+		const { scopes } = readinessScopes([changed('r-1', 'rule'), changed(FEATURE, 'feature'), changed('s-rule', 'scenario'), changed('r-1', 'rule')], outline)
+		expect(scopes).toEqual([{ id: FEATURE, kind: 'feature', title: 'Favourites', changed: true, rules: 1, scenarios: 1 }])
+	})
+
+	it('leaves deleted nodes out and counts them, and leaves other kinds out without counting them', () => {
+		const { scopes, deleted } = readinessScopes([
+			changed(FEATURE, 'feature', 'deleted'),
+			changed('r-3', 'rule', 'removed'),
+			changed('l-1', 'lifecycle', 'restored'),
+			changed('n-1', 'noun'),
+			changed('n-2', 'noun', 'deleted'),
+			changed('story-1', 'story'),
+		], outline)
+		expect(scopes.map(scope => scope.id)).toEqual(['l-1'])
+		expect(deleted).toBe(2)
+	})
+
+	it('orders Features, Lifecycles, Rules, then Scenarios, each by title and then ID', () => {
+		const { scopes } = readinessScopes([changed('s-lost', 'scenario'), changed('r-orphan', 'rule'), changed('l-1', 'lifecycle'), changed('r-1', 'rule'), changed(OTHER_FEATURE, 'feature')], outline)
+		expect(scopes.map(scope => scope.id)).toEqual([OTHER_FEATURE, FEATURE, 'l-1', 'r-orphan', 's-lost'])
+	})
+})
+
+const READINESS: HandoffReadiness = { blocking: [], advisory: [] }
+const scopes = Array.from({ length: 45 }, (_, index) => ({ id: `scope-${String(index).padStart(2, '0')}` }))
+const ok = (version: string): ReadinessResult<string> => ({ version, readiness: READINESS })
+const failed = (version: string): ReadinessResult<string> => ({ version, error: 'boom' })
+
+describe('checking in batches, and results going out of date (owner decision 2026-12-16)', () => {
+	it('checks at most a fixed number of scopes per press', () => {
+		expect(READINESS_BATCH_SIZE).toBe(20)
+		expect(nextBatch(scopes, new Map(), 'v1')).toEqual(scopes.slice(0, 20))
+	})
+
+	it('offers the next batch after the checked ones, and says how many are left', () => {
+		const results = new Map(scopes.slice(0, 20).map(scope => [scope.id, ok('v1')]))
+		expect(nextBatch(scopes, results, 'v1')).toEqual(scopes.slice(20, 40))
+		expect(readinessProgress(scopes, results, 'v1')).toEqual({ fresh: 20, stale: 0, remaining: 25 })
+		const all = new Map(scopes.map(scope => [scope.id, ok('v1')]))
+		expect(nextBatch(scopes, all, 'v1')).toEqual([])
+		expect(readinessProgress(scopes, all, 'v1')).toEqual({ fresh: 45, stale: 0, remaining: 0 })
+	})
+
+	it('marks results read at another version as out of date and checks them again first', () => {
+		const results = new Map(scopes.slice(0, 3).map(scope => [scope.id, ok('v1')]))
+		expect(isFresh(results.get(scopes[0]!.id), 'v1')).toBe(true)
+		expect(isFresh(results.get(scopes[0]!.id), 'v2')).toBe(false)
+		expect(isFresh(undefined, 'v1')).toBe(false)
+		expect(readinessProgress(scopes.slice(0, 5), results, 'v2')).toEqual({ fresh: 0, stale: 3, remaining: 5 })
+		expect(nextBatch(scopes.slice(0, 5), results, 'v2', 2)).toEqual(scopes.slice(0, 2))
+	})
+
+	it('tries a scope whose read failed again, without counting it as checked', () => {
+		const results = new Map([[scopes[0]!.id, failed('v1')], [scopes[1]!.id, ok('v1')]])
+		expect(nextBatch(scopes.slice(0, 3), results, 'v1')).toEqual([scopes[0], scopes[2]])
+		expect(readinessProgress(scopes.slice(0, 3), results, 'v1')).toEqual({ fresh: 1, stale: 0, remaining: 2 })
+	})
+})
+
+const entry = (kind: ReadinessEntry['kind'], extra: Partial<ReadinessEntry> = {}): ReadinessEntry => ({ kind, finding: { code: `code.${kind}`, node: 'r-1', path: '/' }, message: kind, ...extra })
+
+describe('summarising one scope\'s readiness (18 §2, 11 §7.4, D265)', () => {
+	const readiness: HandoffReadiness = {
+		blocking: [entry('knownContradiction'), entry('openBlockingThread', { thread: 't-1' })],
+		advisory: [entry('knownContradiction', { waiver: 't-2' }), entry('coverageGap'), entry('unfinished')],
+	}
+
+	it('counts blocking and advisory entries, and the advisory ones a Decision waives', () => {
+		expect(summariseReadiness(readiness)).toEqual({ blocking: 2, advisory: 3, waived: 1 })
+		expect(summariseReadiness({ blocking: [], advisory: [] })).toEqual({ blocking: 0, advisory: 0, waived: 0 })
+	})
+
+	it('groups blocking before advisory, keeps the server\'s order, and leaves empty groups out', () => {
+		expect(readinessGroups(readiness)).toEqual([{ severity: 'blocking', entries: readiness.blocking }, { severity: 'advisory', entries: readiness.advisory }])
+		expect(readinessGroups({ blocking: [], advisory: readiness.advisory })).toEqual([{ severity: 'advisory', entries: readiness.advisory }])
+	})
+
+	it('labels each kind the server sends, and falls back for one it does not know yet', () => {
+		for (const kind of ['knownContradiction', 'unfinished', 'checkIncomplete', 'coverageGap', 'openBlockingThread', 'danglingLink', 'validationError', 'information'] as const)
+			expect(entryKindKey(kind)).toBe(kind)
+		expect(entryKindKey('somethingNew')).toBe('other')
+	})
+
+	it('has a label for every kind and for both groups in both locales (the panel builds these keys at run time)', () => {
+		for (const locale of ['en-US', 'zh-TW']) {
+			const catalog = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'app', 'i18n', 'locales', `${locale}.json`), 'utf8')) as { changeSet: { readiness: { kind: Record<string, string>; group: Record<string, string>; groupHint: Record<string, string> } } }
+			const { kind, group, groupHint } = catalog.changeSet.readiness
+			expect(Object.keys(kind).sort(), locale).toEqual(['checkIncomplete', 'coverageGap', 'danglingLink', 'information', 'knownContradiction', 'openBlockingThread', 'other', 'unfinished', 'validationError'])
+			expect(Object.keys(group).sort(), locale).toEqual(['advisory', 'blocking'])
+			expect(Object.keys(groupHint).sort(), locale).toEqual(['advisory', 'blocking'])
+		}
+	})
+})

@@ -12,6 +12,7 @@ import ChangeSetStateBadges from '../../../../components/change-sets/ChangeSetSt
 import MergeChecklist from '../../../../components/change-sets/MergeChecklist.vue'
 import ApprovalPanel from '../../../../components/change-sets/ApprovalPanel.vue'
 import ImpactPanel from '../../../../components/change-sets/ImpactPanel.vue'
+import ReadinessPanel from '../../../../components/change-sets/ReadinessPanel.vue'
 import ConflictPanel from '../../../../components/change-sets/ConflictPanel.vue'
 import ChangeSetContent from '../../../../components/change-sets/ChangeSetContent.vue'
 import AssetPanel from '../../../../components/change-sets/AssetPanel.vue'
@@ -49,6 +50,8 @@ import { copyText } from '../../../../utils/copy-text'
  *   還開著的阻擋性留言串擋 merge（22 §3、D126）：合併前的清單照頁面讀到的顯示，留言串一有改變就重新讀。
  * - Impact 和影響確認（P1-27；21 §5、27 §3.1）：開啟中的變更集顯示改了什麼、影響到誰、每個分類的影響確認串和兩組清單
  *   （`ImpactPanel.vue`）。合併前清單的影響確認兩項照頁面讀到的顯示；讀不到時退回「merge 時檢查」。
+ * - 交接準備度（P1-27；18 §2、01 §3、D84）：開著的變更集列出它改到的交接範圍，按「檢查」才逐一讀交接的 `readiness`（預覽、未核准；
+ *   不擋 merge），變更集的內容變了就把結果標成過期（`ReadinessPanel.vue`）。
  * - Asset（D251）：開著的變更集列出 Asset；有任何一個內容分類撰寫權限的人（D154）可以上傳、替換、改名、軟刪除和復原
  *   （`AssetPanel.vue`），和其他寫入一樣在結果不明時暫停。
  * - 主題和範例資料（P1-27；10 §2–§4、19 §4、D142）：開著的變更集列出 Agent 寫的主題（`TopicPanel.vue`）和範例資料
@@ -745,6 +748,17 @@ async function copyClaim(commit: string): Promise<void> {
         :mentions="mentions"
         @changed="threadsChanged()"
         @retry="impactConfirmations.refresh()"
+      />
+
+      <ReadinessPanel
+        v-if="open"
+        :key="`readiness-${cs.id}`"
+        :api="path()"
+        :semantic-api="context.api('/semantic')"
+        :handoff-api="context.api('/handoff')"
+        :change-set-id="cs.id"
+        :version="contentVersion"
+        :node-link="specNodeLink"
       />
 
       <!-- 提早提示（23 §4 第 3 點） -->
