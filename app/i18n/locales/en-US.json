@@ -1776,6 +1776,7 @@
       "open": {
         "label": "Open an impact thread",
         "help": "Describe what this change means for the category. Affected resources not covered yet are listed automatically, and the people who may finalize the category are notified.",
+        "mentionsNote": "The roles that may finalize this category are mentioned automatically; choose anyone else to notify here.",
         "submit": "Open impact thread",
         "done": "Impact thread opened.",
         "failed": "Could not open the impact thread."
@@ -1925,6 +1926,23 @@
         "done": "Thread opened.",
         "failed": "Could not open the thread."
       }
+    },
+    "mentions": {
+      "label": "Mention",
+      "help": "Members and roles to notify about this message. Mentioning a role notifies everyone who holds it.",
+      "open": "Choose who to mention",
+      "close": "Hide the list",
+      "filter": "Find a member or role",
+      "members": "Members",
+      "roles": "Roles",
+      "memberLabel": "Member:",
+      "roleLabel": "Role:",
+      "remove": "Remove {name} from the mentions",
+      "count": "{n} of {max} chosen",
+      "full": "One message can mention at most {max} members or roles. Remove one to choose another.",
+      "empty": "No member or role matches.",
+      "loadError": "Could not load the members and roles to mention. You can still send the message without mentions.",
+      "dropped": "Removed from the mentions because they are no longer a member or role of this project:"
     },
     "specPreview": "Preview spec"
   },

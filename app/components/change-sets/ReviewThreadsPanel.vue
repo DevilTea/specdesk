@@ -4,10 +4,13 @@ import { useI18n } from '#imports'
 import type { ReviewAt, ReviewThreadView } from '../../../src/server/projects/reviews'
 import WbChoiceGroup from '../workbench/WbChoiceGroup.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
+import MentionPicker from './MentionPicker.vue'
 import ReviewThreadItem from './ReviewThreadItem.vue'
 import { useAction } from '../../composables/useAction'
+import type { MentionSource } from '../../composables/useMentionCandidates'
 import { useResource } from '../../composables/useResource'
 import { useWorkbenchFeedback } from '../../composables/useWorkbenchFeedback'
+import { mentionsField, type MentionCandidate } from '../../utils/mention-targets'
 import type { ThreadViewer } from '../../utils/review-threads'
 
 /**
@@ -18,6 +21,7 @@ import type { ThreadViewer } from '../../utils/review-threads'
  * - 影響確認串（`kind: 'impact'`）有自己的規則（27 §3.1），不列在這裡。
  * - 留言串有任何改變（新訊息、狀態、阻擋性）都通知父元件（`changed`）：合併前的清單要重新讀擋 merge 的留言串。
  * - 錨定在節點、主題或資源上的留言串在這裡可以讀、回覆和定案；從那些內容的畫面開留言串還沒做。
+ * - 寫訊息時可以挑要 mention 的成員和職責（27 §5）：候選由頁面讀一次（`mentions`），傳給這裡和每個留言串，不是每串各讀一次。
  */
 const props = defineProps<{
 	/** `…/review-threads`。 */
@@ -30,6 +34,8 @@ const props = defineProps<{
 	/** 留言時看的版本：開啟中的變更集，或關閉之後的目標分支。 */
 	at: ReviewAt
 	viewer: ThreadViewer
+	/** mention 的候選（頁面讀一次）。 */
+	mentions: MentionSource
 }>()
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
@@ -74,16 +80,20 @@ const acting = useAction()
 const body = shallowRef('')
 type Blocking = 'blocking' | 'advisory'
 const blocking = shallowRef<Blocking>('blocking')
+const mentioned = shallowRef<readonly MentionCandidate[]>([])
 const blockingItems = computed(() => (['blocking', 'advisory'] as const).map(value => ({ value, label: t(`changeSet.threads.open.${value}`), description: t(`changeSet.threads.open.${value}Description`) })))
 async function open(): Promise<void> {
 	const text = body.value.trim()
 	if (!text) return
-	const done = await acting.run(() => $fetch(props.api, { method: 'POST', body: { anchor: { changeSetId: props.changeSetId }, body: text, blocking: blocking.value === 'blocking' } }), t('changeSet.threads.open.failed'))
+	const done = await acting.run(() => $fetch(props.api, { method: 'POST', body: { anchor: { changeSetId: props.changeSetId }, body: text, blocking: blocking.value === 'blocking', ...mentionsField(mentioned.value) } }), t('changeSet.threads.open.failed'))
 	if (done !== undefined) {
 		feedback.success(t('changeSet.threads.open.done'))
 		body.value = ''
 		blocking.value = 'blocking'
+		mentioned.value = []
 	}
+	// 失敗時選擇留著；對象可能已經不是成員或職責（`review.mention_not_found`），重讀候選，不再是候選的由 MentionPicker 拿掉並說明。
+	else if (mentioned.value.length) void props.mentions.refresh()
 	await changed()
 }
 </script>
@@ -139,6 +149,7 @@ async function open(): Promise<void> {
         :api="`${api}/${encodeURIComponent(thread.id)}`"
         :at="at"
         :viewer="viewer"
+        :mentions="mentions"
         @changed="changed()"
       />
     </ul>
@@ -186,6 +197,12 @@ async function open(): Promise<void> {
         :legend="t('changeSet.threads.open.blockingLegend')"
         :items="blockingItems"
         data-thread-open-blocking
+      />
+      <MentionPicker
+        v-model="mentioned"
+        :source="mentions"
+        :disabled="acting.pending.value"
+        data-thread-open-mentions
       />
       <UButton
         type="submit"

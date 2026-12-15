@@ -8,12 +8,15 @@ import type { SemanticOutlineView } from '../../../src/server/projects/semantic-
 import WbConfirmDialog from '../workbench/WbConfirmDialog.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import ImpactNodeLabel from './ImpactNodeLabel.vue'
+import MentionPicker from './MentionPicker.vue'
 import ReviewThreadItem from './ReviewThreadItem.vue'
 import { useAction } from '../../composables/useAction'
+import type { MentionSource } from '../../composables/useMentionCandidates'
 import { useResource } from '../../composables/useResource'
 import { useWorkbenchFeedback } from '../../composables/useWorkbenchFeedback'
 import type { FetchErrorDetails } from '../../utils/fetch-error'
 import { impactGroups, mayConfirmImpact, needsConfirmation, supersededNodes } from '../../utils/impact-view'
+import { mentionsField, type MentionCandidate } from '../../utils/mention-targets'
 import type { ThreadViewer } from '../../utils/review-threads'
 import { outlineNames } from '../../utils/spec-view'
 
@@ -28,6 +31,8 @@ import { outlineNames } from '../../utils/spec-view'
  * - **行為差異**：決策表和 Lifecycle 的行為差異只是附加的資訊，不縮小受影響的範圍（D243、D326）。
  * - 影響確認的資料由頁面讀（合併前的清單也要用），從 `confirmations` 傳進來；這裡讀 Impact 的第一頁、影響確認串和節點名稱。
  * - 伺服器每個請求重新檢查；這裡的按鈕只是提示。
+ * - 開影響確認串時伺服器自動 mention 有這個分類定案權限的職責（27 §3.1）；這裡挑的是額外要通知的成員和職責（27 §5），候選由頁面
+ *   讀一次傳進來。
  */
 const props = defineProps<{
 	/** `…/change-sets/:id`。 */
@@ -45,6 +50,8 @@ const props = defineProps<{
 	viewer: ThreadViewer
 	/** 語意規格分頁上一個節點的位置。 */
 	nodeLink: (id: string) => RouteLocationRaw
+	/** mention 的候選（頁面讀一次）。 */
+	mentions: MentionSource
 }>()
 const emit = defineEmits<{ changed: []; retry: [] }>()
 const { t } = useI18n()
@@ -105,14 +112,24 @@ const openBody = shallowRef<Record<string, string>>({})
 function setOpenBody(category: string, value: string): void {
 	openBody.value = { ...openBody.value, [category]: value }
 }
+/** 每個分類的表單各自挑的額外 mention。 */
+const openMentions = shallowRef<Record<string, readonly MentionCandidate[]>>({})
+const NO_MENTIONS: readonly MentionCandidate[] = Object.freeze([])
+function setOpenMentions(category: string, value: readonly MentionCandidate[]): void {
+	openMentions.value = { ...openMentions.value, [category]: value }
+}
 async function open(category: string): Promise<void> {
 	const text = (openBody.value[category] ?? '').trim()
 	if (!text) return
-	const done = await acting.run(() => $fetch(`${props.api}/impact-threads`, { method: 'POST', body: { category, body: text } }), t('changeSet.impact.open.failed'))
+	const mentioned = openMentions.value[category] ?? NO_MENTIONS
+	const done = await acting.run(() => $fetch(`${props.api}/impact-threads`, { method: 'POST', body: { category, body: text, ...mentionsField(mentioned) } }), t('changeSet.impact.open.failed'))
 	if (done !== undefined) {
 		feedback.success(t('changeSet.impact.open.done'))
 		setOpenBody(category, '')
+		setOpenMentions(category, [])
 	}
+	// 失敗時選擇留著；對象可能已經不是成員或職責（`review.mention_not_found`），重讀候選，不再是候選的由 MentionPicker 拿掉並說明。
+	else if (mentioned.length) void props.mentions.refresh()
 	await changed()
 }
 
@@ -406,6 +423,7 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
                 :api="`${threadsApi}/${encodeURIComponent(summary.id)}`"
                 :at="at"
                 :viewer="viewer"
+                :mentions="mentions"
                 @changed="changed()"
               />
             </ul>
@@ -456,6 +474,14 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
             @update:model-value="setOpenBody(group.category, String($event ?? ''))"
           />
         </UFormField>
+        <MentionPicker
+          :model-value="openMentions[group.category] ?? NO_MENTIONS"
+          :source="mentions"
+          :disabled="acting.pending.value"
+          :note="t('changeSet.impact.open.mentionsNote')"
+          data-impact-open-mentions
+          @update:model-value="setOpenMentions(group.category, $event)"
+        />
         <UButton
           type="submit"
           size="sm"

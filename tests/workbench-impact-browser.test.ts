@@ -34,6 +34,8 @@ let slug: string
 let engineHome: string
 let ids: Record<string, string>
 let secret: string
+/** 開影響確認串時另外提及的職責（定案的職責由服務自動提及）。 */
+let extraRole: { id: string; name: string }
 const base = () => `/api/projects/${slug}`
 
 
@@ -68,10 +70,11 @@ beforeAll(async () => {
 		const response = await api(method, `/api/projects/${slug}/${path}`, body)
 		expect(response.status, `${method} ${path}: ${await response.clone().text()}`).toBe(200)
 	}
-	const roles = await (await api('GET', `/api/projects/${slug}/roles`)).json() as { roles: { id: string; template: string | null; permissions: string[] }[] }
+	const roles = await (await api('GET', `/api/projects/${slug}/roles`)).json() as { roles: { id: string; name: string; template: string | null; permissions: string[] }[] }
 	// PM 有語意規格的撰寫和定案權限（開影響確認串、確認影響）；project-settings 有 merge 權限（合併前的清單可以按）。
 	const roleIds = roles.roles.filter(role => ['project-admin', 'project-settings', 'pm'].includes(role.template ?? '')).map(role => role.id)
 	expect((await api('PATCH', `/api/projects/${slug}/members/${admin.id}`, { roleIds })).status).toBe(200)
+	extraRole = roles.roles.find(role => role.template === 'project-settings')!
 	const token = await api('POST', `${base()}/tokens`, { name: 'Agent', type: 'agent', expiresInDays: 30, permissions: ['semantic.write'] })
 	expect(token.status, await token.clone().text()).toBe(201)
 	secret = (await token.json() as { secret: string }).secret
@@ -139,11 +142,17 @@ describe('Impact and impact confirmation on the change set page (P1-27; phase 1 
 			await waitChecklist(page, 'merge.impact_confirmations', 'blocked')
 			await waitChecklist(page, 'merge.impact_finalizers', 'ok')
 
-			// 2. 開影響確認串：受影響的資源自動列進去，內容照原樣顯示。
+			// 2. 開影響確認串：受影響的資源自動列進去，內容照原樣顯示。定案的職責由服務自動提及，這裡另外提及一個職責（27 §3.1、§5）。
 			const submit = group.locator('[data-impact-open-submit]')
 			expect(await submit.isDisabled()).toBe(true)
 			await group.locator('[data-impact-open-body]').fill('The limit is now <b>200</b>.')
+			const picker = group.locator('[data-impact-open-form] [data-mention-picker]')
+			expect(await picker.innerText()).toContain('mentioned automatically')
+			await picker.locator('[data-mention-toggle]').click()
+			await picker.locator(`[data-mention-candidate="role:${extraRole.id}"]`).click()
+			const opening = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/impact-threads'))
 			await submit.click()
+			expect((await opening).postDataJSON()).toMatchObject({ category: 'semantic', mentions: [{ roleId: extraRole.id }] })
 			const thread = group.locator('[data-impact-thread][data-impact-thread-state="open"]')
 			await thread.waitFor({ timeout: 15_000 })
 			await group.locator(`[data-impact-resource="${ids.r1}"][data-impact-status="pending"]`).waitFor({ timeout: 15_000 })
@@ -156,6 +165,7 @@ describe('Impact and impact confirmation on the change set page (P1-27; phase 1 
 			await thread.locator('[data-thread-message="0"] [data-message-body]').waitFor({ timeout: 15_000 })
 			expect(await thread.locator('[data-thread-message="0"] [data-message-body]').innerText()).toBe('The limit is now <b>200</b>.')
 			expect(await thread.locator('[data-message-body] b').count()).toBe(0)
+			expect(await thread.locator('[data-thread-message="0"] [data-message-mentions]').innerText()).toContain(extraRole.name)
 			// 影響確認串不能駁回、不能改阻擋性，也不走一般的解決（27 §3.1）；可以回覆。
 			expect(await thread.locator('[data-thread-reply]').count()).toBe(1)
 			for (const action of ['dismiss', 'resolve', 'set-blocking']) expect(await thread.locator(`[data-thread-${action}]`).count(), action).toBe(0)
