@@ -65,8 +65,9 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  * - `{ changeSetId }`：開啟中的變更集的 head（寫入序號一起記下）；
  * - `{ branch }`：長期分支（Workspace 設定的 `branches.longLived`，以專案預設分支上的版本為準，D166）在服務最近一次 fetch 的位置。
  * 錨點必須在那個版本解析得到（軟刪除的也算，D58）：`{ node }` 是語意節點（Story、Feature、Rule、Scenario、Lifecycle；D321 之後
- * Rule 是自己的資源）；`{ topicId }` 是主題；`{ resourceId }` 是上面沒有專用寫法的資源（範例資料、Asset、Workspace 設定等，
- * 27 §3〔推得：D76〕），語意節點和主題要用自己的寫法。錨定在 `{ changeSetId }` 上時版本就是那個開啟中的變更集（`at` 不寫，或寫同
+ * Rule 是自己的資源）；`{ topicId }` 是主題；`{ resourceId }` 是上面沒有專用寫法的資源（範例資料、Asset 等，
+ * 27 §3〔推得：D76〕），語意節點和主題要用自己的寫法。Workspace 設定和裡面的 Partition 不在衍生索引裡，`{ resourceId }` 錨不到；
+ * `{scope:"workspace"}` 還沒做（docs/plan/handoff.md §1.3）。錨定在 `{ changeSetId }` 上時版本就是那個開啟中的變更集（`at` 不寫，或寫同
  * 一個變更集）。
  *
  * **每則訊息記下看到的版本**（27 §4 第 2 點、D73）：變更集或分支、commit，錨點是節點或資源時另外記它在那個版本是存在、已軟刪除
