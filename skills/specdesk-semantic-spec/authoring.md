@@ -2,7 +2,7 @@
 
 How to write typed nouns, formulas, Predicates, properties, decision tables and examples tables with `write_semantic_nodes`. Shapes here are the MCP key view: formulas, Predicates and properties are keyed by name, a decision table carries its name in `key`, references are written by name, and an element's `id` sits inside it.
 
-> Scope: this covers structured content only. P1-29 will add EARS sentence patterns, Design by Contract mapping to anchor kinds, failure and exception questions per requirement, when not to use a Lifecycle (with counterexamples), temporary aliases, topics and review threads.
+> Scope: this covers structured content only. P1-29 will add EARS sentence patterns, Design by Contract mapping to anchor kinds, failure and exception questions per requirement, when not to use a Lifecycle (with counterexamples), how to write a bounded counter as a Lifecycle member, temporary aliases, topics and review threads.
 
 ## 1. Expected values come from the requirement
 
@@ -30,6 +30,20 @@ Do not confuse it with the `source` of a column: in a decision table input or an
 - One invariant anchor per place (same Lifecycle, state or event, kind) on a Rule. To claim several things there, write one Predicate with `all`, or split the Rule; a second anchor is refused (D386).
 - Formalize where an error is costly; a text-only Rule is still allowed (D306). A statement with numbers or thresholds and no structured content cannot be checked by anything (D398), so prefer structure for those. The normalization coverage counts the Rules with a decision table, formula, Predicate or Lifecycle anchor; mark every meaningful number or threshold in a statement as a number fragment, `{{number:10,000}}`, `{{number:2 秒}}`, `{{number:30%}}` (`{ number: "…" }` in a fragment array), and every number that is not a value (a section, a decision ID, 第 3 點) as a plain-text fragment, `{{plain:§7.4}}`, `{{plain:D405}}` (D413). Only a Rule statement takes them; the text inside is kept as written and shows unchanged. A Rule with a number fragment and no decision table, formula or Predicate gets the information `rule.normalization_hint`, which lists the fragments nothing checks; a Rule with only anchors gets it too, except for numbers that appear as integer, decimal or money literals in a Predicate one of its invariant anchors links (through the formulas and Predicates it uses, and the anchor's `assume`). Write the Predicate with the same number as the statement (`>= 30000`, not `> 29999`). Digits left unmarked in a statement's text are listed by validate as the information `semantic.text_number_unmarked` (in the write response and on the Rule in the Workbench) until you mark them; they get no hint. Mark a Rule `normalizationNotNeeded: true` only when it cannot be written as structured content, for example a response-time target; it then leaves the ratio and gets no hint. Decide this when you write the Rule, not after review: the mark is in the Rule's digest, so adding or removing it later makes a handoff stale and voids a waiver or accepted evidence bound to the Rule (D412). The two fragments are in the digest as well: mark numbers when you write the Rule, because re-marking later has the same effect (D413).
 - A noun describes one data shape within one aggregate: a record `list` with `sum`, filters and Predicates. There is no cross-aggregate reference or quantifier yet (D313).
+- Within one list, write "every item satisfies P" as "the count of items that do not satisfy P equals 0", and "at least one item satisfies P" as "the count of items that satisfy P is greater than 0". Count with `sum` of the literal `1` and a `where` (D420):
+
+```json
+"expression": { "formulas": { "itemsWithoutQuantity": {
+  "type": { "type": "integer", "min": "0" },
+  "expression": { "op": "sum", "list": "items",
+    "of": { "literal": { "type": "integer", "value": "1" } },
+    "where": { "op": "not", "args": [{ "op": "gte", "args": [
+      { "field": "quantity" }, { "literal": { "type": "integer", "value": "1" } } ] }] } } } },
+  "predicates": { "everyItemHasQuantity": { "predicate": { "op": "eq", "args": [
+    { "formula": "itemsWithoutQuantity" }, { "literal": { "type": "integer", "value": "0" } } ] } } } }
+```
+
+  Evaluating such a count on examples works like any formula. A proof over it does not scale: a property or an anchor's sampled Predicate built on filtered sums usually exhausts the default proof limit once the list can hold about 4 or more items, so its evidence stops at examples or sampled, not proved. This is the expected result, not an error in the Rule.
 - Rows of one examples table share the Scenario's `eventPath`. Rows that need a different event path go in another Scenario. A Scenario uses either an `eventPath` or a state column for a given Lifecycle, not both (D354).
 
 ## 4. Naming discipline

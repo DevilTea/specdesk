@@ -102,13 +102,14 @@ import { LIFECYCLE_RESOURCE_KIND, ruleParentOf } from './schema'
 export const TRACEABILITY_COLUMNS = Object.freeze(['scenario', 'lifecycle'] as const)
 
 /**
- * Lifecycle 分析的固定假設（18 §2.1〔共識：D263〕）：條件事件是環境的自由選擇；不含資料；不算次數，也沒有時間。invariant 錨點的依據
+ * Lifecycle 分析的固定假設（18 §2.1〔共識：D263〕，第三句 2026-12-15 由 D418 改寫）：條件事件是環境的自由選擇；不含資料；不算次數，除非作者把次數
+ * 寫成模型裡的狀態；沒有時間。系統分不出哪一台 member 是計數器（D416），所以這是對每一份 Lifecycle 都成立的同一句。invariant 錨點的依據
  * 帶上這份說明（D265：每一項證據都帶種類、主張和假設）。
  */
 export const LIFECYCLE_ANALYSIS_ASSUMPTIONS: readonly string[] = Object.freeze([
 	'Condition events are a free choice of the environment.',
 	'The model has no data.',
-	'The model counts nothing and has no time.',
+	'The model does not count how many times something happened, unless the author wrote the count as states of the model; it has no time.',
 ])
 
 export type CoverageEvidenceKind = 'scenario' | 'decision_table' | 'invariant_anchor' | 'accepted'

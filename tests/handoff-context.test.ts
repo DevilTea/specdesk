@@ -1242,7 +1242,7 @@ describe('Lifecycle content and structured content (W-03h3, P1-25; 18 §2.1; D25
 		expect(door.anchors.map(anchor => [anchor.on, anchor.name, anchor.rules.map(item => [name(item.ref), item.kind])])).toEqual([['state', 'opened', [['r6', 'invariant']]], ['state', 'locked', [['r1', 'invariant']]]])
 		// 每一項 Lifecycle 分析結果都帶假設說明（P1-25，D263）；衍生路徑帶「不是執行過的」的主張。
 		for (const lifecycle of built.lifecycles) {
-			expect(lifecycle.assumptions, lifecycle.title).toEqual(['Condition events are a free choice of the environment.', 'The model has no data.', 'The model counts nothing and has no time.'])
+			expect(lifecycle.assumptions, lifecycle.title).toEqual(['Condition events are a free choice of the environment.', 'The model has no data.', 'The model does not count how many times something happened, unless the author wrote the count as states of the model; it has no time.'])
 			expect(lifecycle.derivedPaths.claim, lifecycle.title).toMatch(/^Derived from the Lifecycle model, not executed/u)
 			expect(parseHandoffUri(lifecycle.uri)).toMatchObject({ ref: lifecycle.ref, digest: lifecycle.digest })
 		}
