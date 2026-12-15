@@ -1719,6 +1719,57 @@
       "typeHelp": "瀏覽器認不出這個檔案的類型，請選擇內容的類型。",
       "typeDetected": "類型："
     },
+    "topics": {
+      "title": "主題",
+      "description": "這個變更背後的粗略想法：想法簡述、user story 草稿和參考資料。主題由 Agent 透過 MCP 撰寫，這裡只能讀。",
+      "loadError": "無法載入主題。",
+      "detailError": "無法載入這個主題。",
+      "filter": {
+        "legend": "顯示",
+        "current": "目前的",
+        "active": "進行中",
+        "archived": "已封存",
+        "all": "包括已刪除的"
+      },
+      "empty": "這個變更集裡沒有主題。",
+      "emptyFiltered": "這個變更集裡沒有這個狀態的主題。",
+      "status": {
+        "active": "進行中",
+        "archived": "已封存"
+      },
+      "deleted": "已刪除",
+      "id": "ID",
+      "summary": "想法簡述",
+      "userStories": "user story 草稿",
+      "links": "連結",
+      "linksAsText": "連結只以文字顯示，不會從這裡開啟。",
+      "references": "參考資料（Asset）",
+      "assetId": "Asset ID",
+      "derivedBy": "從這個主題衍生的語意節點",
+      "derivedByEmpty": "還沒有從這個主題衍生的語意節點。",
+      "none": "沒有"
+    },
+    "fixtures": {
+      "title": "範例資料",
+      "description": "情境使用的具名 JSON 資料。範例資料由 Agent 透過 MCP 撰寫，這裡只能讀。",
+      "loadError": "無法載入範例資料。",
+      "detailError": "無法載入這份範例資料。",
+      "filter": {
+        "legend": "顯示",
+        "current": "目前的",
+        "all": "包括已刪除的"
+      },
+      "empty": "這個變更集裡沒有範例資料。",
+      "deleted": "已刪除",
+      "id": "ID",
+      "noun": "當型別的名詞",
+      "noNoun": "沒有指定名詞，所以內容不會照名詞檢查。",
+      "value": "內容",
+      "truncated": "只顯示前 {shown} 個字元，共 {total} 個字元。其餘的不在這裡顯示，以免頁面卡住。",
+      "referencedBy": "引用它的情境",
+      "referencedByEmpty": "還沒有情境引用這份範例資料。"
+    },
+    "referenceCount": "引用 {n} 次 | 引用 {n} 次",
     "impact": {
       "title": "Impact 和影響確認",
       "description": "這個變更集改了什麼、影響到哪些沒改到的資源。受影響的資源要由擁有該分類定案權限的人在影響確認串裡確認，才能 merge。",

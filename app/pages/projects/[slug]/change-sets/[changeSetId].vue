@@ -15,6 +15,8 @@ import ImpactPanel from '../../../../components/change-sets/ImpactPanel.vue'
 import ConflictPanel from '../../../../components/change-sets/ConflictPanel.vue'
 import ChangeSetContent from '../../../../components/change-sets/ChangeSetContent.vue'
 import AssetPanel from '../../../../components/change-sets/AssetPanel.vue'
+import TopicPanel from '../../../../components/change-sets/TopicPanel.vue'
+import FixturePanel from '../../../../components/change-sets/FixturePanel.vue'
 import ReviewThreadsPanel from '../../../../components/change-sets/ReviewThreadsPanel.vue'
 import { useProject } from '../../../../composables/useProject'
 import { useResource } from '../../../../composables/useResource'
@@ -49,6 +51,8 @@ import { copyText } from '../../../../utils/copy-text'
  *   （`ImpactPanel.vue`）。合併前清單的影響確認兩項照頁面讀到的顯示；讀不到時退回「merge 時檢查」。
  * - Asset（D251）：開著的變更集列出 Asset；有任何一個內容分類撰寫權限的人（D154）可以上傳、替換、改名、軟刪除和復原
  *   （`AssetPanel.vue`），和其他寫入一樣在結果不明時暫停。
+ * - 主題和範例資料（P1-27；10 §2–§4、19 §4、D142）：開著的變更集列出 Agent 寫的主題（`TopicPanel.vue`）和範例資料
+ *   （`FixturePanel.vue`），展開一個時才讀內容；只能讀（D9）。服務只讀得到開啟中的變更集，關閉之後不顯示。
  *
  * 標題、分支、路徑和 commit 訊息都是資料：只用插值顯示（`<bdi>`；放進字串的分支名稱用 Unicode 的隔離字元包起來），不當 HTML，
  * 不產生到 Git 平台的連結（D22）。
@@ -780,6 +784,22 @@ async function copyClaim(commit: string): Promise<void> {
         :version="contentVersion"
         :can-write="writable && canWrite"
         @changed="refreshAll()"
+      />
+
+      <TopicPanel
+        v-if="open"
+        :key="`topics-${cs.id}`"
+        :api="path('/topics')"
+        :version="contentVersion"
+        :node-link="specNodeLink"
+      />
+
+      <FixturePanel
+        v-if="open"
+        :key="`fixtures-${cs.id}`"
+        :api="path('/fixtures')"
+        :version="contentVersion"
+        :node-link="specNodeLink"
       />
 
       <!-- 檔案和作者 -->

@@ -153,6 +153,21 @@ describe('server route table', () => {
 		expect(await hit('POST', `/api/projects/p/change-sets/${id}/assets/${asset}/restore`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/assets/[assetId]/restore.post.ts')
 	})
 
+	it('serves the topics and the example data of a change set, read only (P1-27, D9)', async () => {
+		const table = await routeTable()
+		const hit = await nitroLikeApp(table)
+		const id = '01936b3e-7d2a-7c4e-8f00-000000000001'
+		const item = '01936b3e-7d2a-7c4e-8f00-000000000002'
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/topics`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/topics.get.ts')
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/topics/${item}`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/topics/[topicId].get.ts')
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/fixtures`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/fixtures.get.ts')
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/fixtures/${item}`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/fixtures/[fixtureId].get.ts')
+		// 寫入只有 MCP（D9）：沒有其他方法的路由，落到通用的 404 處理。
+		expect(table.filter(entry => /\/(?:topics|fixtures)(?:\/|$)/u.test(entry.route) && entry.method !== 'get')).toEqual([])
+		for (const [method, path] of [['POST', 'topics'], ['PATCH', `topics/${item}`], ['DELETE', `fixtures/${item}`], ['POST', 'fixtures']] as const)
+			expect(await hit(method, `/api/projects/p/change-sets/${id}/${path}`), `${method} ${path}`).toBe('api/[...].ts')
+	})
+
 	it('serves one MCP endpoint per project, next to the project API (P0-17, 29 §1)', async () => {
 		const table = await routeTable()
 		expect(table.map(item => item.route)).toContain('/projects/:slug/mcp')

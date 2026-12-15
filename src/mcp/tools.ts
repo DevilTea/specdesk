@@ -8,6 +8,8 @@ import { DEFAULT_HANDOFF_LIMIT, MAX_HANDOFF_LIMIT } from '../platform/handoff/co
 import { CORE_MODULE, isModuleEnabled, type OptionalModule, type WorkspaceModule, type WorkspaceSettingsChange } from '../platform/workspace/settings'
 import { acceptTargetSchema, openSchema, renameSchema, retargetSchema, withLifecycleKeyViews } from '../server/change-sets-http'
 import { assetIdSchema, listAssetsQuerySchema, renameAssetSchema, replaceAssetSchema, revisionOnlySchema, uploadAssetSchema } from '../server/assets-http'
+import { fixtureIdSchema, listFixturesQuerySchema } from '../server/fixtures-http'
+import { listTopicsQuerySchema, topicIdSchema, topicStatusSchema } from '../server/topics-http'
 import type { AssetService } from '../server/projects/assets'
 import type { ChangeSetService } from '../server/projects/change-sets'
 import type { FixtureService } from '../server/projects/fixtures'
@@ -94,20 +96,20 @@ export type McpTool = Readonly<{
 }>
 
 const changeSetId = z.string().min(1).max(100).describe('The change set ID (D223: there is no default change set).')
-const fixtureId = z.string().min(1).max(100).describe('The internal ID of an example dataset.')
+const fixtureId = fixtureIdSchema
 const fixtureName = z.string().max(1000).describe('The display name: one line, 1–200 characters.')
 const fixtureValue = z.unknown().describe('The dataset itself: any JSON value. The stored file (indented JSON) is at most 2 MiB, so deeply nested values hold less.')
 const fixtureNoun = z.string().min(1).max(200).describe('The noun this example data is typed by: its key (case-insensitive, live nouns only) or internal ID. value then follows the JSON Schema made from the noun (numbers as decimal strings, list fields by key, enum values by value); a value that does not fit is a validate error that blocks the merge (19 §4, D333).')
 // 和 Asset 一樣在 schema 裡是選填，由服務判斷：衝突中沒帶時回 D230 的說明（`src/server/projects/fixtures.ts`）。
 const expectedRevision = z.string().max(200).optional().describe('The revision read before the change (list_fixtures or get_fixture); always required, and while the example dataset is conflicted it must be the revision of the target version (D230).')
 // 主題（P1-09）：內容的規則由服務檢查（`src/platform/topics/topic.ts`），這裡只限型別和列表的長度。
-const topicId = z.string().min(1).max(100).describe('The internal ID of a topic.')
+const topicId = topicIdSchema
 const topicTitle = z.string().describe('A short name: one line, not empty.')
 const topicSummary = z.string().describe('The idea in natural language: what problem it solves, for whom, roughly how. Not empty.')
 const topicUserStories = z.array(z.string()).max(1000).describe('Draft user stories as free text ("As a … I want … so that …"), at least one when given; not Story nodes yet (10 §4).')
 const topicLinks = z.array(z.string().max(2048)).max(1000).describe('Reference material: https links (pages, documents, designs elsewhere), no repeats, at least one when given.')
 const topicReferences = z.array(z.string().max(100)).max(1000).describe('Reference material: IDs of Assets (screenshots, hand drawings; upload_asset), no repeats, at least one when given.')
-const topicStatus = z.enum(['active', 'archived']).describe('active: in progress; archived (10 §3, D64).')
+const topicStatus = topicStatusSchema
 const threadId = z.string().min(1).max(100).describe('The ID of a review thread.')
 const topicRevision = z.string().max(200).optional().describe('The revision read before the change (list_topics or get_topic); always required, and while the topic is conflicted it must be the revision of the target version (D230).')
 
@@ -583,7 +585,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
-		input: z.object({ changeSetId, includeDeleted: z.boolean().optional() }).strict(),
+		input: z.object({ changeSetId, ...listFixturesQuerySchema.shape }).strict(),
 		run: async (input, context, services) => services.fixtures().list(context.projectId, input.changeSetId, context.actor, { includeDeleted: input.includeDeleted === true }),
 	}),
 	tool({
@@ -652,7 +654,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
-		input: z.object({ changeSetId, includeDeleted: z.boolean().optional(), status: topicStatus.optional() }).strict(),
+		input: z.object({ changeSetId, ...listTopicsQuerySchema.shape }).strict(),
 		run: async (input, context, services) => services.topics().list(context.projectId, input.changeSetId, context.actor, { includeDeleted: input.includeDeleted === true, ...(input.status ? { status: input.status } : {}) }),
 	}),
 	tool({

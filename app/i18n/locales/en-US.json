@@ -1719,6 +1719,57 @@
       "typeHelp": "The browser could not tell what kind of file this is. Choose the type of its content.",
       "typeDetected": "Type:"
     },
+    "topics": {
+      "title": "Topics",
+      "description": "The rough ideas behind this change: a summary, draft user stories and reference material. Agents write topics over MCP; they are read-only here.",
+      "loadError": "Could not load the topics.",
+      "detailError": "Could not load this topic.",
+      "filter": {
+        "legend": "Show",
+        "current": "Current",
+        "active": "In progress",
+        "archived": "Archived",
+        "all": "Including deleted"
+      },
+      "empty": "No topics in this change set.",
+      "emptyFiltered": "No topic in this change set has this status.",
+      "status": {
+        "active": "In progress",
+        "archived": "Archived"
+      },
+      "deleted": "Deleted",
+      "id": "ID",
+      "summary": "Summary",
+      "userStories": "Draft user stories",
+      "links": "Links",
+      "linksAsText": "Links are shown as text and are not opened from here.",
+      "references": "Reference Assets",
+      "assetId": "Asset ID",
+      "derivedBy": "Semantic nodes derived from this topic",
+      "derivedByEmpty": "No semantic node is derived from this topic yet.",
+      "none": "None"
+    },
+    "fixtures": {
+      "title": "Example data",
+      "description": "Named JSON datasets that Scenarios use. Agents write example data over MCP; it is read-only here.",
+      "loadError": "Could not load the example data.",
+      "detailError": "Could not load this example dataset.",
+      "filter": {
+        "legend": "Show",
+        "current": "Current",
+        "all": "Including deleted"
+      },
+      "empty": "No example data in this change set.",
+      "deleted": "Deleted",
+      "id": "ID",
+      "noun": "Typed by noun",
+      "noNoun": "No noun, so the value is not checked against one.",
+      "value": "Value",
+      "truncated": "Showing the first {shown} of {total} characters. The rest is not shown here, so the page stays responsive.",
+      "referencedBy": "Scenarios that refer to it",
+      "referencedByEmpty": "No Scenario refers to this example dataset yet."
+    },
+    "referenceCount": "referred to {n} time | referred to {n} times",
     "impact": {
       "title": "Impact and impact confirmation",
       "description": "What this change set changes and which untouched resources it affects. Someone who may finalize each affected category has to confirm the impact in an impact thread before the merge.",
