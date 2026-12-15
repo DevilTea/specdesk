@@ -291,8 +291,9 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **做了什麼**（只有 skill、工具說明和測試，沒有改行為）：
   - `skills/specdesk-semantic-spec/SKILL.md`：工具照 24 §1 的分組列成一張表（15 組，57 個工具各出現一次），加上一般的工作順序，以及哪些事不是工具（核准、merge、resolve、確認影響、豁免）。
   - `authoring.md` 加第 10 到 18 節：句型（EARS 的六種句型對應到 Rule 和錨點；Design by Contract 的前置條件、後置條件、不變式對應到四種錨點）、每條需求要回答的九個問題、表示法的選擇和不該用 Lifecycle 的反例（D232、D260、D262）、定義放在哪裡（名詞、公式的權威、非功能需求，D267、D264）、Lifecycle 的寫法（key 檢視、七個步驟、各種診斷怎麼處理，含 P1-33 的 guard 診斷）、次數和時間（預設具名事件；計數器 member 的條件、寫法、上限狀態標 `final`、會歸零的計數器、成本、還沒驗證的事，D243、D416、D417、D421）、暫時代號、先查 Impact（含 P1-24 的行為差異，D147、D243）、主題和 review 留言串（D63–D65、D144、27）。
-  - `review.md` 加第 13 到 16 項：IEEE 29148 的品質特性（單一需求九項、一組需求四項）、Lifecycle 合不合適和誤用、statement、Scenario 和關聯、主題、留言串和影響確認。
-  - `get_changes` 的工具說明拿掉 `get_impact` 才有的 `decisionTables` 那一段（§1.3 原本的第一項），改成一句指到 `get_impact`。
+  - `review.md` 加第 13 到 16 項：IEEE 29148 的品質特性（單一需求九項、一組需求五項）、Lifecycle 合不合適和誤用、statement、Scenario 和關聯、主題、留言串和影響確認。
+  - `get_changes` 的工具說明拿掉 `get_impact` 才有的 `decisionTables` 那一段（§1.3 原本的第一項），連同「值沿依賴遞移」那一句（受影響的節點只有 `get_impact` 回傳），改成一句指到 `get_impact`；`review.md` 讀變更集的第 1 步跟著改。
+- **review**：獨立 review（Opus subagent）一個 blocker、五個該修，都照改了：事件錨點不能帶 `member`（原本的句型表寫錯）；`lifecycle.user_cannot_finish` 是資訊、不是缺陷（D296）；guard 檢查印出的假設照程式的字寫；D144（主題先放進只含主題的變更集 merge）補上，待確認問題的出處改成 D65；只改 `key` 仍然讓直接引用方受影響（21 §5）；`get_changes` 的說明。
 - **測試**（`tests/skill-semantic-spec.test.ts` 加兩個，都確認過拿掉實作會失敗）：分組表列出目錄裡每一個工具、各一次（之後增減工具而沒改 skill 會失敗）；兩份文件各有 D266 和 P1-29 那一列點名的章節、四種錨點和九項品質特性。這兩個只檢查項目在不在，內容對不對靠 review。Lifecycle 的 JSON 範例用 `lifecycleFromKeyView` 和 `validateLifecycleElements` 跑過一次（合法），沒有留成測試。
 - **自己定的判讀**（RFC 只列了題目、沒有逐字寫內容，還沒有經 owner 確認，見 §3）：
   1. EARS 六種句型各自對應到哪一種錨點（例如 state-driven 對 `invariant` 錨在狀態上、event-driven 對 `data` 或錨在事件上的 `invariant`、unwanted behaviour 對條件事件加 `condition` Rule）。

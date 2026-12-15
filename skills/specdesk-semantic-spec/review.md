@@ -4,7 +4,7 @@ Criteria for review Agents and humans checking a change set: structured content 
 
 ## How to read a change set
 
-1. `get_changes` lists what changed: nodes, and example rows as their own entries (kind exampleRow). Value changes propagate along formula and decision dependencies (D330), shown as relation expression.dependency or decisionTable.dependency.
+1. `get_changes` lists what changed: nodes, and example rows as their own entries (kind exampleRow). Value changes propagate along formula and decision dependencies (D330); the dependents are not listed here but in `get_impact`, with relation expression.dependency or decisionTable.dependency.
 2. `get_semantic_node` on each changed Rule returns the key view of `expression` and `decisionTable`, plus `definitions` (per formula and Predicate: generated `text`, `dependencies`, type, unit, and `checks` with level `proved` or `sampled`) and `properties` (with `checks`). On a Scenario it returns `examples.rows`, each row computed the way validate does.
 3. `validate_change_set` lists every diagnostic with its level and, for checks, its `kind`: `knownContradiction`, `unfinished`, `checkIncomplete` or `information` (D265, D276).
 4. `get_impact` shows who references what changed; `get_implementation_context` with `at: { changeSetId }` and a `scope` shows `readiness` (blocking and advisory) and each Rule's evidence (kind, level, claim, assumptions) as an implementer will see it.
@@ -146,7 +146,7 @@ For the set of Rules of a Feature, and of the change set:
   - Assertions state requirements, each marked necessary or exploratory on purpose. A necessary assertion that fails is a known contradiction; an assertion edited until it passes is a finding.
   - A counter member follows authoring.md section 15: the bound is a fixed small number from the requirement, the bound state is final, every count state has a narrative, a resetting counter asserts a per-round bound and the Rule says "per round". A bound that is a setting, or any elapsed time, should be a named event.
   - `lifecycle.check_incomplete` and `lifecycle.guard_check_incomplete` mean not checked. Nobody may describe that Lifecycle as verified.
-  - For `lifecycle.state_unreachable_under_guards`, read the assumption printed with it (inputs of different events are independent; events do not change inputs) and judge whether it holds for this subject before accepting or dismissing the finding (D263).
+  - For `lifecycle.state_unreachable_under_guards`, read the assumption printed with it (conditional events follow their guards; the values the guards read stay the same along the whole path) and judge whether it holds for this subject before accepting or dismissing the finding (D263, D405).
 - Finding: "`orderSize` has states `small` and `large` and no event between them: this is the input of a decision table, not a Lifecycle."
 
 ### 15. Statements, Scenarios and relations

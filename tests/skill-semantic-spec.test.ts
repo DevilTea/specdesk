@@ -90,8 +90,11 @@ describe('specdesk-semantic-spec skill', () => {
 	// P1-29 驗收 1 的另一半：工具分組表列出目錄裡的每一個工具，各一次；新增或拿掉工具而沒有改 skill 時這裡會失敗（24 §1 的分組）。
 	it('groups every tool of the catalogue exactly once in the entry file', () => {
 		const entry = contents.get('SKILL.md')!
-		const section = entry.slice(entry.indexOf('## Tools by group'))
-		const rows = section.split('\n').filter(line => line.startsWith('| ') && !line.startsWith('| Group') && !line.startsWith('| ---'))
+		const start = entry.indexOf('## Tools by group')
+		expect(start).toBeGreaterThan(0)
+		// 只讀這一節的第一張表：之後 SKILL.md 再加別的表不會被算進來。
+		const table = /(?:^\|.*\n)+/m.exec(entry.slice(start))?.[0] ?? ''
+		const rows = table.split('\n').filter(line => line.startsWith('| ') && !line.startsWith('| Group') && !line.startsWith('| ---'))
 		expect(rows.length).toBeGreaterThan(10)
 		const grouped = rows.flatMap(row => [...row.matchAll(/`([a-z_]+)`/g)].map(match => match[1]!))
 		expect([...grouped].sort()).toEqual(MCP_TOOLS.map(tool => tool.name).sort())
@@ -115,11 +118,11 @@ describe('specdesk-semantic-spec skill', () => {
 			'Topics and review threads',
 		]) expect(authoring, title).toContain(title)
 		const text = contents.get('authoring.md')!
-		for (const phrase of ['EARS', 'Design by Contract', '**When not to use a Lifecycle.**', '**A counter as a member**', '**A counter that resets**']) expect(text, phrase).toContain(phrase)
+		for (const phrase of ['EARS', 'Design by Contract', '**When not to use a Lifecycle.**', '**A counter as a member**', '**A counter that resets**', '(D144)']) expect(text, phrase).toContain(phrase)
 		for (const kind of ['condition', 'permission', 'data', 'invariant']) expect(text, kind).toContain(`| \`${kind}\` |`)
 
 		const review = headings('review.md')
-		for (const title of ['Requirement quality (IEEE 29148)', 'Lifecycle fit and misuse', 'Statements, Scenarios and relations']) expect(review, title).toContain(title)
+		for (const title of ['Requirement quality (IEEE 29148)', 'Lifecycle fit and misuse', 'Statements, Scenarios and relations', 'Topics, threads and confirmations']) expect(review, title).toContain(title)
 		// IEEE 29148 對單一需求列的九個特性。
 		for (const characteristic of ['Necessary', 'Appropriate', 'Unambiguous', 'Complete', 'Singular', 'Feasible', 'Verifiable', 'Correct', 'Conforming']) expect(contents.get('review.md')!, characteristic).toContain(`| ${characteristic} |`)
 	})

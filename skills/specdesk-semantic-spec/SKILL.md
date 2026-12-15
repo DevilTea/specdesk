@@ -18,7 +18,7 @@ In authoring.md, sections 10 to 18 are the method (sentence patterns and anchors
 
 ## The usual order of work
 
-1. `get_identity`: what this token may write. Tools you cannot use are not listed, and neither are the tools of a module the Workspace has not enabled, so the list you see is the list you have.
+1. `get_identity`: what this token may write. Tools you cannot use are not listed, and neither are the tools of a module the Workspace has not enabled, so a tool you do not see is one you cannot use. A listed write tool can still refuse content outside the categories this token may write.
 2. Read before writing: `get_semantic_outline`, `search_semantic_nodes`, `find_semantic_names`, the topics behind the area.
 3. Every write names a change set: `open_change_set` or pick one from `list_change_sets`. There is no default change set.
 4. Before changing something others use, `get_impact` with `refs`.

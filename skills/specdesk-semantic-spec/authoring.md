@@ -196,11 +196,11 @@ Mark each Rule of an interface Feature (a CLI, a file format, an SDK interface, 
 | Event-driven | "When <event>, the system shall …" | A Rule with a `data` anchor on that event (what the event carries, or what follows on data), or an `invariant` anchor on the event when it states what always holds right after it. |
 | Unwanted behaviour | "If <failure or refusal>, then the system shall …" | A conditional event with a `condition` Rule that decides whether it happens, and a Rule anchored on the failure event or failure state that says what follows. |
 | Optional feature | "Where <option> is present, the system shall …" | A Rule whose condition reads a noun (a decision table input or a Predicate), never a separate copy of the Feature. |
-| Complex | "While <state>, when <event>, …" | One Rule per obligation; the event anchor carries a `member` or the order is left to the Lifecycle: "only while <state>" is the model's job, not the Rule's (D232). |
+| Complex | "While <state>, when <event>, …" | One Rule per obligation, anchored on the public event. Leave "only while <state>" to the Lifecycle: which events are possible in which state is the model's job, not the Rule's (D232). |
 
 A sentence that fits no pattern usually holds two requirements, or a design decision instead of a requirement. Split it or raise it on a review thread.
 
-**Contracts.** Design by Contract maps onto the four anchor kinds. An anchor is `{ lifecycleId, event | state, member?, kind }` on the Rule (11 §7.3).
+**Contracts.** Design by Contract maps onto the four anchor kinds. An anchor is `{ lifecycleId, event | state, member?, kind }` on the Rule (11 §7.3). `member` goes only with `state` (the member path of that state, needed when the root is a composition); an event anchor names a public event and takes no `member`. An `invariant` anchor may also carry `predicate` and `assume` (section 7).
 
 | Contract part | Question | Anchor kind | Anchored on |
 | --- | --- | --- | --- |
@@ -282,6 +282,8 @@ The tool description of `write_semantic_nodes` has the exact shape; this is the 
       "knock": { "title": "Knock", "initiator": "user" } } } } } }
 ```
 
+Written alone, this example is reported as `lifecycle.condition_event_unanchored` until a Rule has a `condition` anchor on `open` (step 6).
+
 Steps:
 
 1. **Name the subject.** One Lifecycle describes one kind of thing the product keeps. Two subjects that only exchange events are two Lifecycles or two members, not one flat machine with product states.
@@ -294,12 +296,12 @@ Steps:
 
 What the checks report, and what to do (D265, D276):
 
-- `lifecycle.model_invalid` refuses the write: the model does not compile. Fix the path it names.
-- `lifecycle.define_warning` (for example a dead end, an unreachable state), `lifecycle.state_wording_missing`, `lifecycle.event_wording_missing`, `lifecycle.single_outcome_step`: unfinished. Finish the model or the wording.
+- `lifecycle.model_invalid` refuses the write: the model does not compile. Fix the path it names. `lifecycle.model_unverified` also refuses it: the model could not be compiled within the limits, so make it smaller.
+- `lifecycle.define_warning` (for example a dead end, an unreachable state), `lifecycle.state_wording_missing`, `lifecycle.event_wording_missing`, `lifecycle.single_outcome_step`, `lifecycle.interrupt_only_step`: unfinished. Finish the model or the wording.
 - `lifecycle.assertion_failed` on a necessary assertion: a known contradiction. Either the model or the assertion is wrong; decide which from the requirement, never by weakening the assertion until it passes.
-- `lifecycle.user_cannot_finish`: from some state no sequence of user events reaches an end. Usually a missing cancel or timeout event.
+- `lifecycle.user_cannot_finish` is information, not a defect: from some reachable state, events a user can trigger unconditionally do not reach an end. Many correct models end only through service or conditional events. Read the states it lists and decide whether a user really should be able to leave them alone (for example a missing cancel); if not, leave it (D296).
 - `lifecycle.check_incomplete`, `lifecycle.guard_check_incomplete`: the check ran out of budget. The result is "not checked", not "passed". Make the model smaller (section 15) or ask whoever runs the service to raise the limit; do not report the Lifecycle as verified.
-- `lifecycle.state_unreachable_under_guards`: with the decision-table guards taken into account, a state cannot be reached, even though the model alone reaches it. The guards assume the inputs of different events are independent and that events do not change the inputs; read the assumption printed with the finding before you act on it (D263).
+- `lifecycle.state_unreachable_under_guards`: with the decision-table guards taken into account, a state cannot be reached, even though the model alone reaches it. The check assumes that conditional events follow their decision-table guards and that the values the guards read stay the same along the whole path; the finding prints this assumption. If an event of this subject changes a value a guard reads, the finding may not hold: judge that before you act on it (D263, D405).
 
 A contradiction that appears only on combinations the guards make unreachable still counts as a known contradiction, and a table gap only on unreachable combinations counts as no gap. Both are current readings of the checks, not confirmed decisions: if one of them decides your case, say so on a review thread.
 
@@ -325,9 +327,9 @@ How to write it (D416, D417; 11 §7.5):
 
 **A counter that resets** (after a success, a new round starts): add a reset event from every count state back to `c0`; `cN` then needs no `final`. "The whole always ends" is now false, correctly, because rounds can repeat. Assert the bound of one round instead ("each round ends within 2N+1 steps") and say in the Rule that the bound is per round (D417).
 
-**Cost.** One counter is cheap. Several counters multiply when the composition has `finalMembers`, which most do. Past the size guidance the check is likely to end as `lifecycle.check_incomplete`. The limits are deployment settings (D421), not something to work around in the model: if the count does not fit, go back to a named event.
+**Cost.** One counter is cheap. Several counters multiply when the composition has `finalMembers` (11 §7.5). Past the size guidance the check is likely to end as `lifecycle.check_incomplete`. The limits are deployment settings (D421), not something to work around in the model: if the count does not fit, go back to a named event.
 
-**Not verified yet.** Counters together with decision-table guards, and counters written through every surface (this tool, the Workbench, the Gherkin export), have not been measured. If you combine a counter with guards, check the result with `validate_change_set` and report anything odd.
+**Not verified yet.** Counters that affect each other (shared events tie members together), counters together with decision-table guards, and counters written through every surface (this tool, the Workbench, the Gherkin export) have not been verified. If you combine a counter with guards, check the result with `validate_change_set` and report anything odd.
 
 **Counting in data** ("at most 5 items per order", "every line has a positive quantity") is not a Lifecycle counter. Write it with a list noun and the count idiom in section 3 (D420).
 
@@ -337,7 +339,7 @@ IDs are assigned by the tool. To create nodes that refer to each other in one ba
 
 - An alias is `tmp:` followed by 1 to 64 letters, digits, `.`, `_` or `-`, starting with a letter or digit.
 - It lives for one batch. The response maps each alias to its ID; use the ID afterwards.
-- An alias may be used before the operation that defines it when it is a target (a parent, a relation, a `lifecycleId`). Operating on the node itself (update, move, delete) needs the create first.
+- An alias may be used before the operation that defines it when it is a target (a parent, a relation, a `lifecycleId`). Operating on the node itself (update, move, delete) needs the create first, and so does naming it in `place`.
 - A duplicate or undefined alias refuses the whole batch (`semantic.alias_duplicate`, `semantic.alias_undefined`, `semantic.alias_used_before_create`).
 - Prefer one batch per coherent unit: a Feature with its Rules, the Lifecycle they anchor on, and the Scenarios that demonstrate them. The batch is one transaction, so a half-written unit never exists.
 
@@ -347,10 +349,10 @@ A change to a node affects whoever references it, and the author cannot declare 
 
 1. Before changing something others use (a noun, a formula, a Rule that others constrain or demonstrate, a Lifecycle), call `get_impact` with `refs` naming it. It answers who references it now, as if it had changed.
 2. Decide the scope with that list in hand: change the referrers in the same change set, or leave them to be confirmed.
-3. After writing, `get_changes` lists what the change set changed, and `get_impact` without `refs` lists who is affected. For a changed Lifecycle or decision table, `get_impact` also reports the behaviour difference (for a Lifecycle: same, different, incomplete, or not comparable). That is extra information: it never shrinks the affected list (D243).
+3. After writing, `get_changes` lists what the change set changed, and `get_impact` without `refs` lists who is affected. For a changed Lifecycle or decision table, `get_impact` also reports the behaviour difference (for a Lifecycle: same, different, incomplete, not comparable, or unavailable). That is extra information: it never shrinks the affected list (D243).
 4. Affected nodes that the change set does not change need confirmation by the people who own them: `get_impact_confirmations` shows what is unlisted, pending, confirmed or stale, and `open_impact_thread` opens the confirmation thread for a category (27 §3.1).
 
-Not affected: `derivedFrom`, notes-only changes and order-only changes (D254, D271). Renaming a noun key or a Lifecycle element key changes no reference (they are stored as IDs), but changing a Lifecycle element's wording does affect its referrers.
+Not affected: `derivedFrom`, notes-only changes and order-only changes (D254, D271). Everything else counts. Renaming a noun key or a Lifecycle element key breaks no reference (references are stored as IDs) and a Lifecycle's behaviour difference then reads "same", but the direct referrers are still affected, as they are when only an element's wording changes (21 §5).
 
 ## 18. Topics and review threads
 
@@ -359,7 +361,8 @@ Not affected: `derivedFrom`, notes-only changes and order-only changes (D254, D2
 - Read the topics behind the area first: `list_topics`, `get_topic`.
 - When a requirement comes from a topic, put the topic's ID in the node's `derivedFrom`. It records origin only: it never makes anything affected and changing only it is no change (D147, D271).
 - Create or update a topic (`create_topic`, `update_topic`) for material you gathered that others should see. A topic is not authority: nothing in it binds an implementer until it is a Rule.
-- An open question about a topic is a review thread anchored on the topic, not a line in the topic text (D144).
+- An open question about a topic is a review thread anchored on the topic, not a line in the topic text (D65).
+- A topic created in a change set is lost if that change set is abandoned. When a topic will feed several change sets, or you want to keep it whatever happens to the work, put it in a change set that holds only the topic and have that merged first; later change sets then point `derivedFrom` at it (D144).
 
 **Review threads** are where questions, findings and decisions are recorded (27).
 
