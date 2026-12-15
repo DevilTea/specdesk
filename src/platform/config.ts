@@ -5,6 +5,7 @@ import { inspect } from 'node:util'
 
 import { parseBindHost, parseConfiguredOrigin, resolveNetworkConfig, type NetworkConfig, type NetworkProvenance, type NetworkSettingLabels, type NetworkSettingSource } from '../server/network-access'
 import { decodeSecretKey, SECRET_KEY_GENERATE_HINT, SecretKeyring } from './secret-key'
+import { GUARD_COMBINATION_LIMIT_CEILING, GUARD_COMBINATION_LIMIT_DEFAULT, GUARD_COMBINATION_LIMIT_MIN, GUARD_COMBINATION_LIMIT_VARIABLE, GUARD_WORK_LIMIT_CEILING, GUARD_WORK_LIMIT_DEFAULT, GUARD_WORK_LIMIT_MIN, GUARD_WORK_LIMIT_VARIABLE, setGuardLimits, type GuardAbstractionLimits } from './semantic/guard-limits'
 
 /**
  * 平台設定（29 §4、D121）：伺服器和 CLI 啟動時讀一次環境變數、驗證後凍結成一個物件，
@@ -106,6 +107,8 @@ export type PlatformPolicy = Readonly<{
 	signInRateLimit: Readonly<{ maxAttempts: number; windowSeconds: number }>
 	/** Asset 單一檔案的大小上限，以位元組計（D249）；超過時拒絕上傳和替換。 */
 	assetMaxBytes: number
+	/** guard 抽象的組合上限和工作量上限（11 §7.4，D415）；超過時那份 Lifecycle 的 guard 檢查回報沒有完成。 */
+	guardLimits: GuardAbstractionLimits
 }>
 
 export type PlatformConfig = Readonly<{
@@ -170,6 +173,8 @@ export const CONFIG_VARIABLES: readonly Readonly<{ name: string; category: Confi
 	{ name: 'SPECDESK_SIGN_IN_MAX_ATTEMPTS', category: 'policy', secret: false },
 	{ name: 'SPECDESK_SIGN_IN_WINDOW_SECONDS', category: 'policy', secret: false },
 	{ name: 'SPECDESK_ASSET_MAX_BYTES', category: 'policy', secret: false },
+	{ name: GUARD_COMBINATION_LIMIT_VARIABLE, category: 'policy', secret: false },
+	{ name: GUARD_WORK_LIMIT_VARIABLE, category: 'policy', secret: false },
 ])
 
 export const DEFAULT_SQLITE_FILE_NAME = 'specdesk.sqlite'
@@ -511,6 +516,10 @@ export function loadPlatformConfig(env: Env = process.env, options: LoadOptions 
 			windowSeconds: reader.integer('SPECDESK_SIGN_IN_WINDOW_SECONDS', 60, 1, 86400),
 		}),
 		assetMaxBytes: reader.integer('SPECDESK_ASSET_MAX_BYTES', ASSET_MAX_BYTES_DEFAULT, ASSET_MAX_BYTES_MIN, ASSET_MAX_BYTES_CEILING),
+		guardLimits: Object.freeze({
+			combinations: reader.integer(GUARD_COMBINATION_LIMIT_VARIABLE, GUARD_COMBINATION_LIMIT_DEFAULT, GUARD_COMBINATION_LIMIT_MIN, GUARD_COMBINATION_LIMIT_CEILING),
+			work: reader.integer(GUARD_WORK_LIMIT_VARIABLE, GUARD_WORK_LIMIT_DEFAULT, GUARD_WORK_LIMIT_MIN, GUARD_WORK_LIMIT_CEILING),
+		}),
 	})
 	if (providers.length === 0 && reader.problems.every(problem => !problem.startsWith('SPECDESK_AUTH_PROVIDERS')))
 		reader.problems.push('SPECDESK_AUTH_PROVIDERS lists no sign-in provider.')
@@ -559,6 +568,8 @@ function displayValue(config: PlatformConfig, name: string): string {
 		case 'SPECDESK_SIGN_IN_MAX_ATTEMPTS': return String(config.policy.signInRateLimit.maxAttempts)
 		case 'SPECDESK_SIGN_IN_WINDOW_SECONDS': return String(config.policy.signInRateLimit.windowSeconds)
 		case 'SPECDESK_ASSET_MAX_BYTES': return String(config.policy.assetMaxBytes)
+		case GUARD_COMBINATION_LIMIT_VARIABLE: return String(config.policy.guardLimits.combinations)
+		case GUARD_WORK_LIMIT_VARIABLE: return String(config.policy.guardLimits.work)
 		default: throw new Error(`Unknown platform configuration variable ${name}.`)
 	}
 }
@@ -631,9 +642,10 @@ export function scrubSecretEnvironment(env: Record<string, string | undefined>):
 
 let active: PlatformConfig | undefined
 
-/** 伺服器啟動時設定一次（測試也可以用）；傳 undefined 清除。 */
+/** 伺服器啟動時設定一次（測試也可以用）；傳 undefined 清除。guard 抽象的上限跟著生效（語意層不讀平台設定，D415）。 */
 export function setPlatformConfig(config: PlatformConfig | undefined): void {
 	active = config
+	setGuardLimits(config?.policy.guardLimits)
 }
 
 /** 目前生效的平台設定；還沒載入時丟出錯誤，不會退回去讀 `process.env`。 */
