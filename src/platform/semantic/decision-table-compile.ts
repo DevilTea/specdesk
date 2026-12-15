@@ -49,7 +49,8 @@ function compileCell(cell: StoredCell): DecisionTableCell {
 	return Array.isArray(cell) ? cell.map(item => compileCondition(item as StoredCondition)) : compileCondition(cell as StoredCondition)
 }
 
-function compileWhen(when: StoredWhen): DecisionTableWhen {
+/** 存放格式的 `when`（也是區域裡的一個方塊）換成 bedrock 的寫法。 */
+export function compileWhen(when: StoredWhen): DecisionTableWhen {
 	return Object.fromEntries(Object.entries(when).map(([column, cell]) => [compiledName(column), compileCell(cell)]))
 }
 

@@ -3,7 +3,7 @@ import type { Diagnostic, JsonObject } from '../../domain/validation'
 import { isRecord } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource, ValidationDiagnostic, ValidationLevel } from '../derived-index/index'
 import { lifecycleAnchorTable, type AnchorKind } from '../semantic/anchors'
-import { DECISION_TABLE_ASSUMPTIONS, LIFECYCLE_ANALYSIS_ASSUMPTIONS } from '../semantic/coverage'
+import { DECISION_TABLE_ASSUMPTIONS, decisionTableAssumptions, LIFECYCLE_ANALYSIS_ASSUMPTIONS } from '../semantic/coverage'
 import { deriveLifecyclePaths, type DerivedCoverage, type DerivedPathsStatus } from '../semantic/derived-paths'
 import { directDependencies, tableDependencies } from '../semantic/expression-impact'
 import { definitionText } from '../semantic/expression-compile'
@@ -36,7 +36,8 @@ import type { HandoffExpansion } from './expansion'
  *   （D362）。公式和 Predicate 帶由結構產生的文字（D306）；`dependencies` 是它直接依賴的名詞和定義的 ID（都在這兩個清單裡）。它們的 key
  *   檢視和分析結果（值域、證明和抽樣的結果、決策表的區域）在內容裡（`context.ts` 的內容讀取）。
  * - **假設說明**（{@link HANDOFF_ANALYSIS_ASSUMPTIONS}；18 §2.1〔推得：D263、D265、D312、D355〕）：整份交接帶三條；每份 Lifecycle 另外帶
- *   D263 固定的三條；決策表的定義帶「欄各自獨立取值」。決策表的條件引用兩份 Lifecycle 時的說明（D282）跟著跨模型的檢查在 P1-33。
+ *   D263 固定的三條；決策表的定義帶「欄各自獨立取值」，有 Lifecycle 欄時加上「Lifecycle 欄只算可達的組合」（P1-33，D263），條件引用兩份不同的
+ *   Lifecycle 時再加上 D282 的說明（`coverage.ts` 的 `decisionTableAssumptions`）。
  */
 
 /** 整份交接的假設說明（18 §2.1「假設說明加上三條」）。 */
@@ -288,7 +289,7 @@ export function handoffDefinitions(index: DerivedIndex, expansion: HandoffExpans
 		const base = { ref: entry.id, kind: entry.kind, holder: entry.holder, uri: uriOf(entry.id), from: entry.from }
 		if (entry.kind === 'decisionTable') {
 			const table = world.decisionTable(entry.id)
-			return table ? [Object.freeze({ ...base, key: table.key, dependencies: dependencies(tableDependencies(table.table)), assumptions: DECISION_TABLE_ASSUMPTIONS })] : []
+			return table ? [Object.freeze({ ...base, key: table.key, dependencies: dependencies(tableDependencies(table.table)), assumptions: decisionTableAssumptions(table.table) })] : []
 		}
 		const definition = world.definition(entry.id)
 		if (!definition) return []

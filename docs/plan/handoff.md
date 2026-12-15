@@ -19,7 +19,8 @@
   - W-08（數值片段和沒有標示的數字，D413）：完成（2026-12-15，#175），見 §1.2.3。
   - S-01（檢查能力的 spike）：完成（2026-12-15，#178），[報告](../research/2026-12-15-s01-checking-capability-spike/README.md)；結論 owner 在 2026-12-15 照建議決定，記成 D416–D420，見 §1.2.4。
   - Lifecycle 檢查和公式證明的上限改成平台設定（D421）：完成（2026-12-15），見 §1.2.5。
-  - 第 1 階段剩下的 P1 項目（P1-02、P1-24、P1-27、P1-28、P1-29 的其餘部分、P1-31、P1-33）：照計畫等 W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成才繼續。
+  - P1-33（跨模型的 guard 檢查，D263）：完成（2026-12-15，#181），見 §1.2.6。owner 在 2026-12-15 指定先做這一項。
+  - 第 1 階段剩下的 P1 項目（P1-02、P1-24、P1-27、P1-28、P1-29 的其餘部分、P1-31）：W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了，下一項由 owner 指定。
 - 各項目的狀態以 [phase-1.md](phase-1.md) 表格的「狀態」欄為準，每個 PR merge 後更新。
 
 ### 1.2 W-03 的進度
@@ -164,7 +165,7 @@ W-03h3 自己定的判讀（PR #161 的說明列了 8 點，RFC 18 §2、§2.1 �
 - 帶進來的 Lifecycle 和名詞上的留言串全部照算（W-03h2 當時只列有種類的 Decision）；持有定義的範圍外 Rule 上的留言串和診斷不算；例外是依賴鏈上範圍外的決策表（D411，#163）：表上的已知矛盾擋交接，那條 Rule 上記錄這張表的豁免的留言串算（`readiness.ts` 的 `expandedTableHolders`）。
 - `lifecycles[].anchors` 列到的範圍外 Rule 列成參照，不算進 `pinned`：別的 Feature 在同一份 Lifecycle 上加減錨點，這份交接的 `contextId` 不變。
 
-W-03h3 沒做、留給後面的項目：決策表條件引用兩份 Lifecycle 時的假設說明（D282）等跨模型的檢查做了才輸出（P1-33）。
+W-03h3 沒做、留給後面的項目：決策表條件引用兩份 Lifecycle 時的假設說明（D282）等跨模型的檢查做了才輸出（P1-33）。2026-12-15 P1-33 做了，開始輸出，見 §1.2.6。
 
 W-03i1（2026-12-14 merge）做了：
 
@@ -225,7 +226,7 @@ W-03 全部完成。
 試寫時看到的事（給 W-06 的紀錄和 W-05、W-07 的設計參考，都還要在正式那一版確認）：
 
 - eventPath 上的 guard 用那一步之前的狀態算決策表，例子列 expected 欄的決策表輸出用走完之後的狀態算；成功路徑上把 `allowed` 放進 expected 會得到 `example.mismatch`。
-- Lifecycle 的模型不含 guard：`replay_event_path` 讓「衝突之後還 `mergeAccepted`」走得到 merged（P1-33、W-05 還沒做）。試寫的版本連到 1 張帶 guard 的決策表、2 條 guard。
+- Lifecycle 的模型不含 guard：`replay_event_path` 讓「衝突之後還 `mergeAccepted`」走得到 merged（寫下這一點時 P1-33、W-05 還沒做；兩項在 2026-12-15 完成，這一條沒有重新確認）。試寫的版本連到 1 張帶 guard 的決策表、2 條 guard。
 - merge 一次回報全部不滿足的限制，決策表的三種 hit policy 都只給一個結果；要嘛每個限制各一條 Rule，要嘛只寫 `allowed`。
 - 核准規則（分類、角色、不同的核准人）要跨集合的量詞（D313 延後），只能用兩個整數近似；push 重試次數只能寫成名詞加 Predicate，接不到 Lifecycle（次數在 S-01）。
 - 限制的代碼（例如 `merge.draft`）只能寫在 `why` 的文字裡。
@@ -264,6 +265,15 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **自己定的判讀**（〔推得：D421〕，還沒有經 owner 逐項看過）：(1) 每一組只開一個設定，其他上限照固定比例跟著走；(2) 設定的名稱和範圍；(3) 預設值 4,000,000 和 4,096；(4) Lifecycle 的 `define()`、assertion、衍生路徑和 guard 抽象裡不帶 guard 的分析共用一個設定；(5) 證明的上限只用在需要證明的主張，邊界建議和 mutant 照舊用 bedrock 的預設；(6) 「檢查沒有完成」的訊息寫出設定的名稱和現在的值；(7) 不加時間上限，檢查中途不讓出執行緒，檢查不搬出寫入路徑。
 - **沒有驗證的**：數字都是單次執行、雲端開發環境，沒有在正式部署的機器上量；調到很高時服務會停多久只從每 1,000,000 工作量的時間推算；會歸零的計數器沒有在新的預設下重跑；`specdesk-spec` 目前的內容太小（沒有加總、Lifecycle 很小），看不出上限的影響。
 - **沒有改的**：整合層檢查列出可達轉移的上限（`LIFECYCLE_ANALYSIS_LIMITS`，工作量 20,000,000）和 `eventPath` 重放的上限（`EVENT_PATH_REPLAY_MAX_WORK`，1,000,000）還是固定值；邊界建議和 mutant 的證明用 bedrock 的預設。要不要一起改成設定沒有問過 owner。
+
+### 1.2.6 P1-33：跨模型的 guard 檢查（2026-12-15，#181）
+
+- **和先前的重疊**：通用的兩半 W-03 時已經在 bedrock（`getLifecycleReachableProjections`、`analyzeDecisionTable` 的 `exclude`）；表本身的 guard 診斷是 D388；W-05 的 guard 抽象是另一層（把決策表條件帶進 Lifecycle 的探索），沒有動。這次補的是 specdesk 的組合（D307）：把 Lifecycle 走不到的狀態組合當成排除區域交給決策表的分析。
+- **做法**：新的 `src/platform/semantic/cross-model-check.ts` 只算資料；`decision-table-check.ts` 的 `checkDecisionTable` 接上它、產生診斷。三個新的診斷代碼：`decision_table.guard_never_occurs_reachable`、`decision_table.guard_always_occurs_reachable`、`decision_table.reachable_check_incomplete`。分析結果的 `gap`、`gaps` 換成可達組合上的結果，宣告狀態上的留在 `reachable.declared`。交接的假設說明改由 `decisionTableAssumptions` 產生（`coverage.ts`），表讀兩份不同的 Lifecycle 時多一句 D282。文件：11 §7.4、§8，18 §2.1。
+- **自己定的判讀**（RFC 標〔推得〕，還沒有經 owner 確認）：(1) 兩個新的 guard 診斷照 D276 算已知矛盾，那個範圍裡表還有缺口或矛盾時算未完成（比照 D388）；(2) 只有缺口改看可達組合，矛盾、重疊、到不了和不會生效的規則、輸出值的區域照舊看宣告的狀態，所以只落在走不到的組合上的 unique 矛盾仍然是已知矛盾；(3) 覆蓋的「通過檢查器」、Workbench 和交接都用可達組合上的缺口，D388 判斷種類時看的缺口也是；(4) guard 的條件事件所屬的 Lifecycle 由持有表的 Rule 的 condition 錨點決定，表沒有讀那份 Lifecycle 時改看表讀到的 Lifecycle 的可達組合，條件事件在任何可達快照上都不能發生時不評估；(5) 表本身的 guard 診斷已經成立時不重複回報；(6) 表上宣告的狀態本來就沒有缺口、也沒有 guard 時不列可達快照，Lifecycle 超過預算也不產生診斷；(7) 假設說明多一句「Lifecycle 欄只取可達的狀態組合」，固定的那一句改成「不推論公式之間、Lifecycle 和其他欄之間的關聯」；(8) 已軟刪除的 Lifecycle 照樣限制可達組合。
+- **測試**：`tests/cross-model-check.test.ts` 15 個；把檢查關掉時第一版的 14 個裡 11 個失敗，另外 3 個本來就是驗證結果不變。獨立 review（Opus subagent）沒有 blocker，照它的意見改了：沒有缺口也沒有 guard 的表不再因為 Lifecycle 超過預算多一個「檢查沒有完成」。
+- **沒有驗證的**：大的 Lifecycle 或大表上的耗時（每次檢查都列一次每份 Lifecycle 的可達快照，每個 guard 多一次表的分析，`checkDecisionTable` 在 validate、覆蓋、guard 抽象、交接和讀取都會呼叫，沒有快取）；Lifecycle 編得過、列可達快照才超過預算的分支，以及排除之後表的分析才超過預算的分支，只有用替身測過；Workbench 沒有在瀏覽器裡看過。
+- **沒有處理的**：Workbench 的決策表檢查畫面沒有顯示 `reachable`（哪些組合走不到、可達快照上的 guard 結果），走不到的狀態沒有規則命中時畫面只顯示「沒有缺口」，沒有說明原因；可達快照的投影沒有快取。
 
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
@@ -315,7 +325,8 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 4. ~~W-05~~ 完成（2026-12-15，#173），見 §1.2.2。
 5. ~~W-08~~ 完成（2026-12-15，#175），見 §1.2.3。
 6. ~~S-01~~ 完成（2026-12-15，#178），[報告](../research/2026-12-15-s01-checking-capability-spike/README.md)。產出是研究報告，沒有改產品和 RFC；結論 owner 在 2026-12-15 決定（D416–D420），RFC、skill 和產品的固定說明照改，見 §1.2.4。
-7. W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了，S-01 的結論也決定了（D416–D420）；兩組檢查上限也改成設定了（D421，§1.2.5）；下一步等 owner 決定恢復第 1 階段剩下的項目的時機，在那之前不開始新的項目。
+7. ~~P1-33~~ 完成（2026-12-15，#181），見 §1.2.6；owner 在 2026-12-15 指定先做這一項。
+8. W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了，S-01 的結論也決定了（D416–D420）；兩組檢查上限也改成設定了（D421，§1.2.5）；下一步等 owner 決定恢復第 1 階段剩下的項目的時機，在那之前不開始新的項目。
 
 ### 2.2 各項開工前要讀的 RFC
 
@@ -363,6 +374,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **`specdesk-spec` 的 Rule 要不要改標**：6 條 Rule 的 statement 裡引用的章節和 D 編號現在列在沒有標示的數字裡（只是資訊）。標成純文字片段清單就會空，但會改這些 Rule 的 digest；等 owner 決定，不急。
 - **刪不掉的分支**：這個環境的 proxy 擋刪分支，先前列的分支 owner 在 2026-12-15 都刪了（remote 只剩 main）；之後 merge 完的 `feat/w08-number-fragments`、`feat/guard-combination-limit`、`feat/guard-limits-adjustable`、`docs/s01-checking-capability-spike` 要 owner 在 GitHub 上刪。
 - ~~**S-01 的結論**~~：2026-12-15 owner 照報告的建議決定（「照建議訂」），記成 D416–D420。決定時自己定的判讀列在 §1.2.4，還沒有經 owner 逐項看過。
+- **P1-33 的判讀**：§1.2.6 列的八點，RFC 11 §7.4、§8 和 18 §2.1 標〔推得〕，PR #181 的說明也有，還沒有經 owner 確認。最要緊的兩點：只落在走不到的組合上的矛盾仍然算已知矛盾（只有缺口改看可達組合）；交接和覆蓋把「缺口只在走不到的組合上」的表算成沒有缺口。merge 之後可以刪的分支：`feat/p1-33-cross-model-guard-check`。
 - **第 1 階段恢復的時機**：W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了（2026-12-15），由 owner 決定。
 - ~~錨點連到另一條 Rule 的 Predicate 時，證據層級怎麼算~~：owner 在 2026-12-14 決定維持現在的算法，同一次求值只記在錨點那一格（D403）。
 - ~~豁免要綁到哪些節點~~：owner 在 2026-12-14 選定綁檢查依賴的全部節點（D410）。
