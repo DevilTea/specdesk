@@ -16,7 +16,7 @@ import { RULE_DECISION_TABLE_EXAMPLE_FIELD } from './schema'
  * 決策表、公式或 Predicate、錨點：
  *
  * - `table`：決策表的一條規則（作者用 `decisionTableExample` 指定的，沒有寫時第一條，D440），條件和結果各寫成「欄 → 值」，畫面組成一句話；規則寫了 `why` 時帶它的顯示字串。欄的名稱是給人看的名稱：
- *   名詞的 title、Lifecycle member 的 title（沒有時是 Lifecycle 的 title），其他照節點檢視的表頭（`decisionTableColumnNames`）；狀態的值寫
+ *   名詞、公式、Predicate 的 title、Lifecycle member 的 title（沒有時是 Lifecycle 的 title），其他照節點檢視的表頭（`decisionTableColumnNames`）；狀態的值寫
  *   狀態的 title（沒有時是 key）。對不上任何欄的 key 照寫。
  * - `values`：有例子表、算到這條 Rule 的 Scenario 裡，示範這條 Rule 的先、再依 ID，第一個的第一列（「算到」和「在例子上的值」同一份判斷，
  *   `rule-examples-view.ts`；一列沒有給齊任何一個定義的輸入時往下找）：這一列給的、這條 Rule 的定義要讀的名詞和值，以及算出的每個公式和
@@ -118,10 +118,13 @@ async function tableExample(world: ExpressionWorld, source: SemanticSource, data
 
 type LifecycleLookup = (id: string) => LifecycleModel | undefined
 
-/** 欄給人看的名稱：名詞的 title；Lifecycle 欄是 member 的 title，沒有時是 Lifecycle 的 title。其他是 `undefined`（照表頭）。 */
+/** 欄給人看的名稱：名詞、公式、Predicate 的 title；Lifecycle 欄是 member 的 title，沒有時是 Lifecycle 的 title。其他是 `undefined`（照表頭）。 */
 function readableColumn(world: ExpressionWorld, lifecycles: LifecycleLookup, source: JsonObject | undefined): string | undefined {
 	if (!source) return undefined
 	if (typeof source.noun === 'string') return text(world.noun(source.noun)?.data.title) || undefined
+	// 公式和 Predicate 有 title 時用 title（沒有時照表頭，是它的 key）。
+	const definition = typeof source.formula === 'string' ? source.formula : typeof source.predicate === 'string' ? source.predicate : undefined
+	if (definition !== undefined) return text(world.definition(definition)?.element.title) || undefined
 	if (typeof source.lifecycleId === 'string') {
 		const model = lifecycles(source.lifecycleId)
 		if (!model) return undefined
