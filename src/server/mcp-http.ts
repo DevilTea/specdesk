@@ -53,6 +53,7 @@ function handlerFor(runtime: ServerRuntime): McpHttpHandler {
 			reviews: () => runtime.reviews,
 			inbox: () => runtime.inbox,
 			handoff: () => runtime.handoff,
+			semanticViews: () => runtime.semanticViews,
 		}
 		const created = createSpecdeskMcpHttpHandler(services)
 		handler = created

@@ -254,6 +254,14 @@ const coverageOf = {
 	gapsAdvise: perIndex(index => computeCoverage(index, { gapsBlock: false })),
 }
 
+/**
+ * 不帶留言串的 Decision 算的覆蓋（覆蓋缺口不擋，D90 的預設），每份索引算一次。給只讀和 Decision 無關的結果的地方用：Rule 的邊界覆蓋和建議的
+ * 例子列不看 Decision（MCP 讀 Scenario 時附上的邊界，`node-extras.ts`，D425）。
+ */
+export function coverageWithoutDecisions(index: DerivedIndex): ReturnType<typeof computeCoverage> {
+	return coverageOf.gapsAdvise(index)
+}
+
 /** 帶著 Decision 算的覆蓋，一份索引最多記幾組（不同的來源算進來的留言串不同；超過就清掉重記）。 */
 const DECIDED_COVERAGE_MAX = 16
 const decidedCoverage = new WeakMap<ImpactPolicy, WeakMap<DerivedIndex, Map<string, ReturnType<typeof computeCoverage>>>>()
