@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DIAGRAM_FIT_WIDTH, EDGE_LABEL_MAX, fitStateDiagram, STATE_NODE_HEIGHT, STATE_NODE_WIDTH, stateDiagramLayout, type DiagramEdge, type DiagramState, type DiagramTransition, type StateDiagramLayout } from '../app/utils/state-diagram'
+import { DIAGRAM_FIT_WIDTH, EDGE_LABEL_LINE, EDGE_LABEL_MAX, fitStateDiagram, STATE_NODE_HEIGHT, STATE_NODE_WIDTH, stateDiagramLayout, type DiagramEdge, type DiagramState, type DiagramTransition, type StateDiagramLayout, wrapEdgeLabel } from '../app/utils/state-diagram'
 
 // 驗收依據（W-03i2，docs/plan/phase-1.md 的 W-03i2 列和 P1-26；11 §7.5）。狀態圖的排版只算位置，不決定模型的意思：
 // (1) 伺服器給的每個狀態都畫出來，初始狀態在最左邊並且標出來，結束狀態標出來；
@@ -35,14 +35,17 @@ function pointsOn(path: string, steps = 20): { x: number; y: number }[] {
 }
 
 /** 事件名稱佔的寬度的一半：畫面最多畫 `EDGE_LABEL_MAX` 個字，字級 11；全形字算一個字 11，大寫字母算 8.5，其他算 6.5。 */
-function labelHalfWidth(labels: readonly string[]): number {
-	const shown = [...labels.join(', ')].slice(0, EDGE_LABEL_MAX)
-	return shown.reduce((sum, char) => sum + (char.codePointAt(0)! >= 0x2E80 ? 11 : /[A-Z]/u.test(char) ? 8.5 : 6.5), 0) / 2
+function labelHalfWidth(edge: DiagramEdge): number {
+	const measure = (chars: readonly string[]) => chars.reduce((sum, char) => sum + (char.codePointAt(0)! >= 0x2E80 ? 11 : /[A-Z]/u.test(char) ? 8.5 : 6.5), 0)
+	return (edge.lines.length > 0 ? Math.max(...edge.lines.map(line => measure([...line]))) : measure([...edge.labels.join(', ')].slice(0, EDGE_LABEL_MAX))) / 2
 }
+
+/** 事件名稱上下各佔多高：一行是半行字高；分行寫的是整段的一半。 */
+const labelHalfHeight = (edge: DiagramEdge): number => edge.lines.length > 1 ? (edge.lines.length * EDGE_LABEL_LINE) / 2 : LABEL_HALF_LINE
 
 /** 事件名稱左右佔到哪裡：照 `labelAnchor`，置中的兩邊各一半，其餘的從 `labelX` 往一邊寫。 */
 function labelSpan(edge: DiagramEdge): { from: number; to: number } {
-	const half = labelHalfWidth(edge.labels)
+	const half = labelHalfWidth(edge)
 	if (edge.labelAnchor === 'start') return { from: edge.labelX, to: edge.labelX + 2 * half }
 	if (edge.labelAnchor === 'end') return { from: edge.labelX - 2 * half, to: edge.labelX }
 	return { from: edge.labelX - half, to: edge.labelX + half }
@@ -60,7 +63,7 @@ function crossings(layout: StateDiagramLayout): string[] {
 			const inside = (point: { x: number; y: number }): boolean => Math.abs(point.x - node.x) < STATE_NODE_WIDTH / 2 && Math.abs(point.y - node.y) < STATE_NODE_HEIGHT / 2
 			if (node.id !== edge.source && node.id !== edge.target && points.some(inside)) found.push(`${edge.source} -> ${edge.target} crosses ${node.id}`)
 			const span = labelSpan(edge)
-			if (span.from < node.x + STATE_NODE_WIDTH / 2 && node.x - STATE_NODE_WIDTH / 2 < span.to && Math.abs(edge.labelY - node.y) < STATE_NODE_HEIGHT / 2 + LABEL_HALF_LINE) found.push(`label of ${edge.source} -> ${edge.target} on ${node.id}`)
+			if (span.from < node.x + STATE_NODE_WIDTH / 2 && node.x - STATE_NODE_WIDTH / 2 < span.to && Math.abs(edge.labelY - node.y) < STATE_NODE_HEIGHT / 2 + labelHalfHeight(edge)) found.push(`label of ${edge.source} -> ${edge.target} on ${node.id}`)
 		}
 	}
 	return found
@@ -72,7 +75,7 @@ function labelOverlaps(layout: StateDiagramLayout): string[] {
 	for (const [index, a] of layout.edges.entries()) {
 		for (const b of layout.edges.slice(index + 1)) {
 			const [first, second] = [labelSpan(a), labelSpan(b)]
-			if (first.from < second.to && second.from < first.to && Math.abs(a.labelY - b.labelY) < 14) found.push(`${a.labels.join(',')} / ${b.labels.join(',')}`)
+			if (first.from < second.to && second.from < first.to && Math.abs(a.labelY - b.labelY) < labelHalfHeight(a) + labelHalfHeight(b)) found.push(`${a.labels.join(',')} / ${b.labels.join(',')}`)
 		}
 	}
 	return found
@@ -277,6 +280,54 @@ describe('state diagram layout (P1-26, 11 §7.5)', () => {
 			// 指向初始狀態的箭頭照舊從左邊來。
 			expect(layout.start).toEqual({ x1: at.get('draft')!.x - STATE_NODE_WIDTH / 2 - 26, y1: at.get('draft')!.y, x2: at.get('draft')!.x - STATE_NODE_WIDTH / 2, y2: at.get('draft')!.y })
 			expect(stateDiagramLayout(CHANGE_SET, CHANGE_SET_MOVES, 'draft', 'down')).toEqual(layout)
+		})
+
+		it('writes event names on several lines when top to bottom, so the change set fits the reading column (homelab #216, #217)', () => {
+			// 變更集 status 的轉換，事件名稱是 specdesk-spec 0015f80 的事件標題（閱讀模式畫的就是這些）。
+			const moves = [
+				move('draft', '標成可以審查', 'ready'),
+				move('draft', '寫入內容', 'draft'),
+				move('draft', '解完全部衝突', 'draft'),
+				move('draft', '同步到目標分支時出現衝突', 'draft'),
+				move('draft', '合併前限制沒有通過（退回）', 'draft'),
+				move('draft', '放棄', 'abandoned'),
+				move('ready', '寫入內容', 'ready'),
+				move('ready', '解完全部衝突', 'ready'),
+				move('ready', '同步到目標分支時出現衝突', 'ready'),
+				move('ready', '合併前限制都通過，開始 push', 'pushing'),
+				move('ready', '合併前限制沒有通過（退回）', 'ready'),
+				move('ready', '放棄', 'abandoned'),
+				move('pushing', 'push 成功', 'merged'),
+				move('pushing', 'push 被拒絕（重試用完，或權限、分支保護拒絕）', 'ready'),
+				move('pushing', 'push 結果不明', 'resultUnknown'),
+				move('resultUnknown', '結果不明時重按 merge（再推同一個 commit）', 'resultUnknown'),
+				move('resultUnknown', 'fetch 確認已經落地', 'merged'),
+				move('resultUnknown', 'fetch 確認沒有落地', 'ready'),
+				move('resultUnknown', '放棄', 'abandonedPending'),
+				move('abandonedPending', 'fetch 確認已經落地', 'merged'),
+				move('abandonedPending', 'fetch 確認沒有落地', 'abandoned'),
+			]
+			const layout = fitStateDiagram(CHANGE_SET, moves, 'draft')
+			expect(layout.direction).toBe('down')
+			expect(layout.width).toBeLessThanOrEqual(DIAGRAM_FIT_WIDTH)
+			// 圈旁一個事件一行；太長的名稱在標點折成兩行。
+			expect(layout.edges.find(edge => edge.self && edge.source === 'draft')!.lines).toEqual(['寫入內容', '解完全部衝突', '同步到目標分支時出現衝突', '合併前限制沒有通過（退回）'])
+			expect(layout.edges.find(edge => edge.self && edge.source === 'resultUnknown')!.lines).toEqual(['結果不明時重按 merge', '（再推同一個 commit）'])
+			expect(layout.edges.find(edge => edge.source === 'pushing' && edge.target === 'ready')!.lines).toEqual(['push 被拒絕（重試用完，', '或權限、分支保護拒絕）'])
+			expect(crossings(layout)).toEqual([])
+			expect(labelOverlaps(layout)).toEqual([])
+			expectEdgesInside(layout)
+			// 由左到右排時不分行。
+			for (const edge of stateDiagramLayout(CHANGE_SET, moves, 'draft').edges) expect(edge.lines).toEqual([])
+		})
+
+		it('wraps a long event name at punctuation, at most two lines, and cuts the rest', () => {
+			expect(wrapEdgeLabel('放棄')).toEqual(['放棄'])
+			expect(wrapEdgeLabel('push 被拒絕（重試用完，或權限、分支保護拒絕）')).toEqual(['push 被拒絕（重試用完，', '或權限、分支保護拒絕）'])
+			const long = wrapEdgeLabel('一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十')
+			expect(long).toHaveLength(2)
+			expect(long[1]!.endsWith('…')).toBe(true)
+			expect(wrapEdgeLabel('一二三四五六七八九十一二三四五六七八九十')).toEqual(['一二三四五六七八九十一二三四', '五六七八九十'])
 		})
 
 		it('keeps a diagram that fits left to right, and turns a too wide one top to bottom', () => {
