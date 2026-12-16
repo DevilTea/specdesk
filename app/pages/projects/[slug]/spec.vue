@@ -31,7 +31,7 @@ import { buildOutlineTree, outlineNames, type SpecSource } from '../../../utils/
  * - **節點上的留言串**（D422；27 §3）：節點檢視的最後列出錨定在這個節點（和它的例子列）上的留言串，成員可以「在這個節點上開留言串」，
  *   選阻擋性或只是建議，和變更集頁用同一個面板（`ReviewThreadsPanel.vue`）。留言時看的版本是畫面在看的那一份（`at`）。
  * - **版面**：這一頁用滿內容區的寬度（`projectWidth: 'full'`），大綱、矩陣和關係圖才有空間；文字段落限制在 DESIGN.md 的行寬
- *   （`max-w-measure`，有框的提示方塊除外）。寬螢幕（`lg` 以上）的大綱固定在畫面上，節點捲到下面還看得到自己在哪；大綱可以收合，收合的選擇記在瀏覽器。
+ *   （`max-w-measure`；有框的提示方塊，和在一列裡撐開把後面的東西推到右邊的段落（`flex-1`，例如來源框的說明）除外）。寬螢幕（`lg` 以上）的大綱固定在畫面上，節點捲到下面還看得到自己在哪；大綱可以收合，收合的選擇記在瀏覽器。
  */
 definePageMeta({ projectWidth: 'full' })
 
@@ -182,7 +182,7 @@ const outlineBodyId = 'spec-outline-body'
 
 <template>
   <section
-    class="space-y-5 [&_p:not(.border)]:max-w-measure"
+    class="space-y-5 [&_p:not(.border):not(.flex-1)]:max-w-measure"
     aria-labelledby="spec-heading"
     data-spec-page
   >

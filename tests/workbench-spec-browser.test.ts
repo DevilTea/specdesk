@@ -193,6 +193,10 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await page.locator('[data-spec-source]').getAttribute('data-spec-source-kind')).toBe('branch')
 			expect((await page.locator('[data-spec-source-branch]').innerText()).trim()).toBe('main')
 			expect((await page.locator('[data-spec-source-commit]').innerText()).trim()).toBe(head('main').slice(0, 8))
+			// 文字段落限制行寬，但來源框裡撐開的說明不受限，commit 仍然排在框的右邊。
+			const sourceBox = (await page.locator('[data-spec-source]').boundingBox())!
+			const commitBox = (await page.locator('[data-spec-source-commit]').boundingBox())!
+			expect(sourceBox.x + sourceBox.width - (commitBox.x + commitBox.width)).toBeLessThan(48)
 			// 大綱樹：Story → Feature → Rule，Scenario 在它示範的 Rule 底下；沒有 Story 的 Feature、名詞和 Lifecycle 各自一組（11 §6、D363）。
 			const story = page.locator(`[data-spec-outline-story="${ids.st}"]`)
 			expect(await story.locator('[data-spec-outline-feature]').evaluateAll(items => items.map(item => item.getAttribute('data-spec-outline-feature')))).toEqual([ids.f])
