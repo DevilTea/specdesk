@@ -11,7 +11,7 @@
 | 轉正操作 | 在變更集裡就地把草圖轉成正式 View：換成所屬 Partition 的 Design System 的 widget（保留 Widget ID）、抽出 i18n key、把 `stage` 改成 `formal`，同一個交易（D63）；每個草圖 widget 可以換成一個 widget、換成一組子樹、刪除或先不指定，並可帶 Variant 和事件的對應（D94） |
 | 變更集工具 | 列出、開啟變更集（寫入和變更集操作一律帶變更集 ID，沒有預設的變更集，D223），改目標分支，查看同步狀態和衝突資源；核准、merge 和分支合併不提供 MCP 工具，由人在 Workbench 執行，或用個人 token 透過 API 執行（D22、D83、D85、D124） |
 | 語意節點的批次寫入工具 | 一次呼叫送出一組操作（例如建立 Feature 連同它的 Rule、搬移 Rule、調整關聯），在同一個交易裡完成；另外提供幾個聚焦的讀取工具（D67） |
-| 測試依據覆蓋的讀取工具 | 讀追溯矩陣的測試依據覆蓋（每條 Rule 的依據種類和層級），和 Workbench 的追溯矩陣同一份計算；屬於 D67 的聚焦讀取工具，實作排在 P1-31 之後（D425） |
+| 測試依據覆蓋的讀取工具 | 讀追溯矩陣的測試依據覆蓋（每條 Rule 的依據種類和層級），和 Workbench 的追溯矩陣同一份計算；屬於 D67 的聚焦讀取工具（D425）。實作是 `get_coverage(at, feature, offset, limit)`：來源和交接一樣由 `at` 指定、沒有預設值，回應和 Workbench 追溯矩陣的 HTTP 讀取相同〔推得：D84、D425〕 |
 | Design System 瀏覽工具 | 讀取各 Design System 目前版本的 metadata、widget catalog、範例、tokens、主題、viewport、DESIGN.md 和實作參照，比對兩個版本的差異。specdesk 不撰寫 Design System（D33） |
 | `upload_design_system` | 把在 specdesk 之外產製的 Design System 套件（npm tarball，D41）上傳到變更集；服務驗證靜態 manifest 和 export interface，用 hash 識別版本（D30、D42） |
 | （無） | 專案的 G0 只在 Workbench 由專案管理者執行，不提供 MCP 工具；G0 完成前這個專案的 MCP 工具都回應「尚未設定」（D117） |
@@ -68,6 +68,7 @@
   - 批次寫入涵蓋名詞的 `type`、Rule 的 `expression`（包括 `properties`）和 `decisionTable`（包括 `guards`）、錨點的 `predicate`、Scenario 的 `examples`、步驟的值佔位；名詞和決策表元素的 key 檢視照 D342 第 1 點，例子列的 ID 和整份取代照 D356。範例資料的 `noun` 走範例資料的工具。
   - 查名稱的讀取工具：依前綴或種類列出名稱、種類、型別摘要、持有它的節點和被引用的次數，只列沒刪除的定義（D341）。
   - 讀取：Rule 附上編譯後的依賴、由結構產生的文字（D306）、值域、證明和抽樣的結果、決策表的區域；Scenario 附上每一列的求值結果、位置、邊界和建議的例子列；名詞附上 JSON Schema 和被誰引用。
+    - 2026-12-16 實作（D425）：Scenario 的邊界以它示範或例子列算到、有門檻或宣告範圍端點的 Rule 為單位，邊界覆蓋算整個 Workspace 的例子列，建議的例子列只列那條 Rule 沒涵蓋的邊界，和 Workbench 的 Rule 檢視同一份計算；這幾項和名詞的被誰引用都從變更集 head 的索引讀〔推得：D84、D250、D425〕。
 
 **依專案提供端點**〔共識：D117、D123〕：每個專案有自己的 MCP 端點（例如 `/projects/<slug>/mcp`），token 只屬於一個專案。
 

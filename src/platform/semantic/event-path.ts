@@ -4,7 +4,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
 import type { ValidationLevel } from '../derived-index/index'
-import { activeLifecycleLimits } from './check-limits'
+import { activeCheckLimits, activeEventPathReplayWork, activeLifecycleLimits, LIFECYCLE_WORK_LIMIT_VARIABLE } from './check-limits'
 import { lifecycleDigest, snapshotStateKeys } from './lifecycle'
 import { defineLifecycleModel } from './lifecycle-check'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
@@ -42,7 +42,7 @@ import { elementRef, lifecycleModelOf, type LifecycleElementRef, type LifecycleM
  * - `walked`：每一步都走得通，`reached` 是走到的狀態（顯示用的路徑字串：根是 FSM 時是狀態的 `key`，合成是 `<member 路徑>=<state>`，
  *   巢狀合成以 `.` 連接各層，D256）。
  * - `blocked`：第 `step` 步（從 0 開始）的事件在當時的狀態不能發生；附上當時的狀態和能發生的事件（`{ id, key }`）→ `event_path.blocked`。
- * - `unknown`：重放沒有做或沒有做完。`defineLifecycle()` 超過檢查預算、或重放用完 {@link EVENT_PATH_REPLAY_MAX_WORK} 的工作量（`reason:
+ * - `unknown`：重放沒有做或沒有做完。`defineLifecycle()` 超過檢查預算、或重放用完 {@link eventPathReplayMaxWork} 的工作量（`reason:
  *   'budget'`，11 §7.2「檢查沒有完成」），或模型本身無效（`'invalid'`，只會出現在繞過服務的檔案，Lifecycle 自己另有 error）→
  *   `event_path.replay_incomplete`。
  * - `unresolved`：有事件解析不到（上面的 D110 診斷），沒有重放。Lifecycle 的內容不合法（繞過服務的修改）時是 `unknown`（`reason: 'invalid'`）。
@@ -55,7 +55,7 @@ import { elementRef, lifecycleModelOf, type LifecycleElementRef, type LifecycleM
  * - `defineLifecycle()` 用 P1-17 的上限（依 digest 快取，同一份模型只跑一次）。
  * - 重放本身：bedrock 的 `replayLifecycleEvents` 每一步扣共用的預算（在已驗證的索引裡找 snapshot，加上那條邊的 macrostep，上限是模型
  *   驗證時量到的最大值），用完時停下來回報停在第幾步。很寬的合成（例如幾千個 member 都收同一個公開事件）`defineLifecycle()` 在預算內
- *   完成，但一步就要幾萬的工作量，1000 步會跑幾十秒；上限 {@link EVENT_PATH_REPLAY_MAX_WORK} 讓它在用完時停下，回 `unknown`（`reason:
+ *   完成，但一步就要幾萬的工作量，1000 步會跑幾十秒；上限 {@link eventPathReplayMaxWork} 讓它在用完時停下，回 `unknown`（`reason:
  *   'budget'`）。一般的模型用完上限約 0.1 秒；3000 個 member 的模型每一步要在索引裡找一個很大的快照，開發機上約 1.2 秒。工作量是
  *   確定的計數，同一份資料在任何機器上得到同樣的結果。F-05 之前這裡先估「步數 × 最大的 macrostep」再決定重放不重放，預算現在只剩
  *   bedrock 一套（11 §7.4〔推得：D325〕）：實際走到的邊比最大的便宜時，估計值超過、實際沒有超過的路徑現在會重放完成；估計值超過、
@@ -79,10 +79,12 @@ export const MAX_EVENT_PATH_EVENTS = 1000
 export type EventPath = Readonly<{ lifecycleId: string; events: readonly string[] }>
 
 /**
- * 重放一條 `eventPath` 的工作量上限（bedrock 的計數，見上方「預算」）。一般的模型在開發機上約 0.1 秒，和 `defineLifecycle()` 原本的固定上限
- * 同一個量級；D421 之後 `defineLifecycle()` 的上限是設定（預設 4,000,000），這個值沒有跟著改。實作的上限，不是規格。
+ * 重放一條 `eventPath` 的工作量上限（bedrock 的計數，見上方「預算」）：平台設定 `SPECDESK_LIFECYCLE_WORK_LIMIT` 的 1/4（`check-limits.ts`，
+ * D427），預設 1,000,000，和 D427 之前的固定值相同。一般的模型用完預設值在開發機上約 0.1 秒，和 `defineLifecycle()` 原本的固定上限同一個量級。
  */
-export const EVENT_PATH_REPLAY_MAX_WORK = 1_000_000
+export function eventPathReplayMaxWork(): number {
+	return activeEventPathReplayWork()
+}
 
 /** 重放結果快取幾筆。 */
 const REPLAY_CACHE_SIZE = 256
@@ -157,7 +159,7 @@ export type EventPathReplayOptions = Readonly<{
 	at?: string
 	/** Scenario 本身已軟刪除：D110 的 `error` 降成 `warning`（D257），建議性診斷不列，不標「經過檢查」。 */
 	scenarioDeleted?: boolean
-	/** 重放的工作量上限（預設 {@link EVENT_PATH_REPLAY_MAX_WORK}；只給測試調整）。 */
+	/** 重放的工作量上限（預設是目前生效的設定換算的 {@link eventPathReplayMaxWork}；只給測試調整）。 */
 	maxWork?: number
 }>
 
@@ -204,14 +206,14 @@ export function replayEventPath(eventPath: EventPath, lifecycle: EventPathLifecy
 	}
 	if (missing.length > 0) return { ...base, ...deleted, status: 'unresolved', findings }
 
-	const walk = walkCached(model.compiled.config, events.map(lifecycleCompiledName), options.maxWork ?? EVENT_PATH_REPLAY_MAX_WORK)
+	const walk = walkCached(model.compiled.config, events.map(lifecycleCompiledName), options.maxWork ?? eventPathReplayMaxWork())
 	switch (walk.status) {
 		case 'unknown':
 			add('advisory', 'event_path.replay_incomplete', at, walk.reason === 'invalid'
 				? `The model of the Lifecycle ${lifecycleId} is not valid, so this eventPath was not replayed (11 §7.4).`
 				: walk.step === undefined
 					? `The Lifecycle ${lifecycleId} was not fully checked within the check budget, so this eventPath was not replayed (11 §7.2, D241).`
-					: `Replaying ${events.length} event(s) on the Lifecycle ${lifecycleId} used up the replay budget of ${options.maxWork ?? EVENT_PATH_REPLAY_MAX_WORK} units of work after ${walk.step} event(s), so this eventPath was not fully replayed; shorten it or make the model narrower (11 §7.2, D241).`, 'checkIncomplete')
+					: `Replaying ${events.length} event(s) on the Lifecycle ${lifecycleId} used up the replay budget of ${options.maxWork ?? eventPathReplayMaxWork()} units of work after ${walk.step} event(s), so this eventPath was not fully replayed; shorten it or make the model narrower${options.maxWork === undefined ? `, or raise ${LIFECYCLE_WORK_LIMIT_VARIABLE} (now ${activeCheckLimits().lifecycleWork}; the replay gets a quarter of it)` : ''} (11 §7.2, D241, D427).`, 'checkIncomplete')
 			return { ...base, ...deleted, status: 'unknown', reason: walk.reason, findings }
 		case 'blocked': {
 			const blocked = displayBlocked(model, walk.blocked)
@@ -274,7 +276,7 @@ function walk(model: unknown, events: readonly string[], maxWork: number): Walk 
  * 可以是空的（初始狀態）。走得通時 `states` 是每個 member 的狀態（狀態引用），結果和 {@link replayEventPath} 共用快取。模型不合法、事件不是公開事件、
  * 走不通或超過預算時沒有快照。
  */
-export function replaySnapshot(model: LifecycleModel, events: readonly string[], maxWork = EVENT_PATH_REPLAY_MAX_WORK): Readonly<{ status: 'walked'; states: readonly LifecycleStateRef[] }> | Readonly<{ status: 'blocked' | 'unknown' }> {
+export function replaySnapshot(model: LifecycleModel, events: readonly string[], maxWork = eventPathReplayMaxWork()): Readonly<{ status: 'walked'; states: readonly LifecycleStateRef[] }> | Readonly<{ status: 'blocked' | 'unknown' }> {
 	if (events.some(event => !model.publicEvents.has(event))) return { status: 'unknown' }
 	const walked = walkCached(model.compiled.config, events.map(lifecycleCompiledName), maxWork)
 	if (walked.status !== 'walked') return { status: walked.status }
@@ -289,7 +291,7 @@ const traces = new Map<string, ReadonlySet<string> | undefined>()
  * `transition` 一步一步走，所以工作量和路徑長度成正比（每一步一次 macrostep），不是每個前綴各重放一次。走不通、超過預算或模型不合法時是 `undefined`。
  * 結果依（Config 的 digest、事件序列）快取。
  */
-export function replayVisitedStates(model: LifecycleModel, events: readonly string[], maxWork = EVENT_PATH_REPLAY_MAX_WORK): ReadonlySet<string> | undefined {
+export function replayVisitedStates(model: LifecycleModel, events: readonly string[], maxWork = eventPathReplayMaxWork()): ReadonlySet<string> | undefined {
 	if (events.some(event => !model.publicEvents.has(event))) return undefined
 	const names = events.map(lifecycleCompiledName)
 	const key = `${lifecycleDigest(model.compiled.config)}\0${maxWork}\0${activeLifecycleLimits().maxWork}\0${names.join(',')}`

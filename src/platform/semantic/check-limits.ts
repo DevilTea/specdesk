@@ -7,6 +7,9 @@ import type { ExpressionProofLimits } from 'bedrock/expression'
  * - **Lifecycle 的工作量上限**（`SPECDESK_LIFECYCLE_WORK_LIMIT`）：`defineLifecycle()`、`verifyLifecycleAssertions`（所有 assertion 共用）和衍生路徑的
  *   `generateTestPlan` 各自最多做這麼多工作量。快照數和轉換數的上限照固定的比例跟著走（工作量的 1/50 和 1/10，和原本固定的
  *   1,000,000 / 20,000 / 100,000 同一個比例）：量到的模型都是工作量先用完，三個分開調沒有用處。
+ *   另外兩組上限照固定的比例跟著它走（D427），預設值之下數字和原本的固定值相同：整合層檢查（`lifecycle-lint.ts`）列可達圖的上限是
+ *   工作量的 5 倍、快照數 1/200、轉換數 1/40（原本固定的 20,000,000 / 20,000 / 100,000）；`eventPath` 重放（`event-path.ts`）的工作量
+ *   是 1/4（原本固定的 1,000,000）。
  * - **公式證明的情況上限**（`SPECDESK_PROOF_CASE_LIMIT`）：validate 裡每一個主張的證明最多分這麼多個情況。工作量和節點數的上限照
  *   bedrock 預設的比例跟著走（每個情況約 1,953 工作量、約 9.8 個節點）：量到的主張要三個一起加大才證得出更長的 list，只調其中一個沒有用。
  *   變數數和式子大小用 bedrock 的預設。只用在 validate 的主張（`expression-sampling.ts`）；邊界建議和 mutation 測試照舊用 bedrock 的預設，
@@ -15,6 +18,8 @@ import type { ExpressionProofLimits } from 'bedrock/expression'
  * 預設值和範圍的量測依據在 11 §7.2「上限」。
  */
 export type LifecycleCheckLimits = Readonly<{ maxWork: number; maxSnapshots: number; maxTransitions: number }>
+/** 整合層檢查交給 bedrock 分析的上限（`lifecycle-lint.ts`），形狀和 {@link LifecycleCheckLimits} 相同。 */
+export type LifecycleAnalysisCheckLimits = LifecycleCheckLimits
 export type ProofCheckLimits = Readonly<Pick<ExpressionProofLimits, 'maxCases' | 'maxWork' | 'maxNodes'>>
 export type CheckLimits = Readonly<{ lifecycleWork: number; proofCases: number }>
 
@@ -36,6 +41,20 @@ export function lifecycleLimitsFor(work: number): LifecycleCheckLimits {
 	return Object.freeze({ maxWork: work, maxSnapshots: Math.max(1, Math.floor(work / 50)), maxTransitions: Math.max(1, Math.floor(work / 10)) })
 }
 
+/**
+ * 工作量上限對應的整合層檢查上限（D427）：工作量的 5 倍，快照數和轉換數是工作量的 1/200 和 1/40。預設 4,000,000 之下是
+ * 20,000,000 / 20,000 / 100,000，和 D427 之前的固定值相同。快照數和轉換數也跟著走〔推得：D421、D427〕：只放大工作量時，大的模型照樣
+ * 先碰到固定的快照數上限，調高設定就沒有用（和上面 `defineLifecycle()` 的三個上限一起走同一個理由）。
+ */
+export function lifecycleAnalysisLimitsFor(work: number): LifecycleAnalysisCheckLimits {
+	return Object.freeze({ maxWork: work * 5, maxSnapshots: Math.max(1, Math.floor(work / 200)), maxTransitions: Math.max(1, Math.floor(work / 40)) })
+}
+
+/** 工作量上限對應的 `eventPath` 重放工作量（D427）：1/4，預設 4,000,000 之下是 1,000,000，和 D427 之前的固定值相同。 */
+export function eventPathReplayWorkFor(work: number): number {
+	return Math.max(1, Math.floor(work / 4))
+}
+
 /** 情況上限對應的三個證明上限（bedrock 的預設是 1,024 個情況、2,000,000 工作量、10,000 個節點）。 */
 export function proofLimitsFor(cases: number): ProofCheckLimits {
 	return Object.freeze({ maxCases: cases, maxWork: Math.ceil(cases * 2_000_000 / 1024), maxNodes: Math.ceil(cases * 10_000 / 1024) })
@@ -44,11 +63,15 @@ export function proofLimitsFor(cases: number): ProofCheckLimits {
 let active: CheckLimits | undefined
 let lifecycle: LifecycleCheckLimits = lifecycleLimitsFor(LIFECYCLE_WORK_LIMIT_DEFAULT)
 let proof: ProofCheckLimits = proofLimitsFor(PROOF_CASE_LIMIT_DEFAULT)
+let analysis: LifecycleAnalysisCheckLimits = lifecycleAnalysisLimitsFor(LIFECYCLE_WORK_LIMIT_DEFAULT)
+let replay: number = eventPathReplayWorkFor(LIFECYCLE_WORK_LIMIT_DEFAULT)
 
 /** 伺服器讀完平台設定時設定一次（`setPlatformConfig`）；傳 undefined 回到預設值。 */
 export function setCheckLimits(limits: CheckLimits | undefined): void {
 	active = limits
 	lifecycle = lifecycleLimitsFor((limits ?? CHECK_LIMITS_DEFAULT).lifecycleWork)
+	analysis = lifecycleAnalysisLimitsFor((limits ?? CHECK_LIMITS_DEFAULT).lifecycleWork)
+	replay = eventPathReplayWorkFor((limits ?? CHECK_LIMITS_DEFAULT).lifecycleWork)
 	proof = proofLimitsFor((limits ?? CHECK_LIMITS_DEFAULT).proofCases)
 }
 
@@ -65,4 +88,14 @@ export function activeLifecycleLimits(): LifecycleCheckLimits {
 /** 目前生效的公式證明上限（同一個物件，直到設定改變）。 */
 export function activeProofLimits(): ProofCheckLimits {
 	return proof
+}
+
+/** 目前生效的整合層檢查上限（同一個物件，直到設定改變；bedrock 在同一個 definition、同樣的上限上共用列舉一次的可達圖）。 */
+export function activeLifecycleAnalysisLimits(): LifecycleAnalysisCheckLimits {
+	return analysis
+}
+
+/** 目前生效的 `eventPath` 重放工作量。 */
+export function activeEventPathReplayWork(): number {
+	return replay
 }
