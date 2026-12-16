@@ -240,6 +240,8 @@ export class AccountService {
 	readonly #listeners = new Set<(change: AccountChange) => void>()
 	/** 建立第一位平台管理員的連結（D433）：權杖的雜湊和到期時間，只在記憶體；重新啟動就沒有了。 */
 	#firstAdmin: { tokenHash: string; expiresAt: number } | undefined
+	/** 這個程序看到平台已經有帳號（或自己建立了第一位管理員）之後就不再產生連結。 */
+	#firstAdminClosed = false
 
 	constructor(options: AccountServiceOptions) {
 		this.#db = options.db
@@ -526,6 +528,7 @@ export class AccountService {
 
 	#platformInitialized(): AccountError {
 		this.#firstAdmin = undefined
+		this.#firstAdminClosed = true
 		return new AccountError('account.platform_initialized', 'This platform already has accounts, so the link for the first platform administrator no longer works. Sign in, or ask a platform administrator.')
 	}
 
@@ -544,8 +547,12 @@ export class AccountService {
 	 */
 	async issueFirstAdminLink(options: Readonly<{ hours?: number }> = {}): Promise<IssuedSetupLink | undefined> {
 		const hours = setupLinkHours(options.hours)
-		if (await this.#hasAccounts(this.#db)) {
+		if (this.#firstAdminClosed) return undefined
+		const hasAccounts = await this.#hasAccounts(this.#db)
+		// 檢查帳號的期間，這個程序可能剛用連結建立好管理員。
+		if (hasAccounts || this.#firstAdminClosed) {
 			this.#firstAdmin = undefined
+			this.#firstAdminClosed = true
 			return undefined
 		}
 		const token = generateSetupToken()
@@ -595,6 +602,7 @@ export class AccountService {
 			return this.#view(trx, await this.#row(trx, id))
 		})
 		this.#firstAdmin = undefined
+		this.#firstAdminClosed = true
 		return view
 	}
 

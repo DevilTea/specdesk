@@ -213,6 +213,40 @@ describe('the first platform administrator banner (D433)', () => {
 	})
 })
 
+describe('printing the first platform administrator link again (D434)', () => {
+	it('tries again a minute after a failed reissue, and reports the failure', async () => {
+		let now = Date.UTC(2026, 11, 16, 9, 0, 0)
+		let calls = 0
+		const accounts = {
+			issueFirstAdminLink: async () => {
+				calls += 1
+				if (calls === 2) throw new Error('database unavailable')
+				return { token: 'specdesk_setup_' + 'c'.repeat(52), expiresAt: new Date(now + 24 * HOUR_MS).toISOString() }
+			},
+		} as unknown as AccountService
+		const printed: (readonly string[])[] = []
+		const errors: unknown[] = []
+		const timers: { run: () => void; delayMs: number }[] = []
+		const handle = startFirstAdminLink({
+			accounts,
+			origin: 'http://127.0.0.1:3000',
+			write: lines => printed.push(lines),
+			schedule: (run, delayMs) => { timers.push({ run, delayMs }); return { cancel: () => {} } },
+			now: () => now,
+			onError: error => errors.push(error),
+		})
+		expect(await handle.first).toBe(true)
+		now += 24 * HOUR_MS
+		timers.shift()!.run()
+		await expect.poll(() => errors.length).toBe(1)
+		expect(timers.map(timer => timer.delayMs)).toEqual([60_000])
+		now += 60_000
+		timers.shift()!.run()
+		await expect.poll(() => printed.length).toBe(2)
+		handle.stop()
+	})
+})
+
 describe.each(TEST_DATABASE_KINDS)('the first platform administrator over HTTP on %s (D433)', (kind) => {
 	let database: TestDatabaseTarget
 	let server: Server

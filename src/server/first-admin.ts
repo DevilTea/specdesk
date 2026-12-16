@@ -2,8 +2,10 @@ import type { AccountService, IssuedSetupLink } from '../platform/accounts/servi
 import { firstAdminLinkUrl } from '../platform/accounts/secrets'
 import { writeUnredacted } from './access/redaction'
 
-/** 印出連結之後多久檢查一次（連結到期時、平台還是沒有帳號就印新的）。setTimeout 的上限約 24.8 天，720 小時要分段等。 */
+/** setTimeout 的上限約 24.8 天，720 小時的連結要分段等。 */
 const MAX_TIMER_MS = 2_147_483_647
+/** 到期時重新產生失敗（例如資料庫暫時連不上），隔多久再試。 */
+const RETRY_MS = 60_000
 
 export type FirstAdminLinkOptions = Readonly<{
 	accounts: AccountService
@@ -40,7 +42,7 @@ function defaultSchedule(run: () => void, delayMs: number): { cancel(): void } {
 /**
  * 平台還沒有任何帳號時產生建立第一位平台管理員的一次性連結並印出來（D433）；連結到期時平台還是沒有帳號，就印新的。
  * 已經有帳號（包括 CLI 建立的）就什麼都不印，也不再排下一次。`first` 在第一次檢查結束時完成：有印出連結時為 true；
- * 之後到期重新產生時出錯交給 `onError`。
+ * 之後到期重新產生時出錯交給 `onError`，一分鐘後再試。
  */
 export function startFirstAdminLink(options: FirstAdminLinkOptions & Readonly<{ onError?: (error: unknown) => void }>): { stop(): void; first: Promise<boolean> } {
 	const write = options.write ?? writeUnredacted
@@ -55,7 +57,10 @@ export function startFirstAdminLink(options: FirstAdminLinkOptions & Readonly<{ 
 		pending = schedule(() => {
 			pending = undefined
 			if (remaining > MAX_TIMER_MS) waitUntil(expiresAt)
-			else issue().catch(error => options.onError?.(error))
+			else issue().catch((error: unknown) => {
+				options.onError?.(error)
+				waitUntil(now() + RETRY_MS)
+			})
 		}, Math.max(0, Math.min(remaining, MAX_TIMER_MS)))
 	}
 

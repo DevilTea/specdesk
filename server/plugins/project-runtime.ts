@@ -46,10 +46,12 @@ export default defineNitroPlugin(() => {
 		const firstAdmin = startFirstAdminLink({
 			accounts: await getAccountService(),
 			origin: getServerNetwork().origins[0]?.origin ?? origin,
-			onError: (error: unknown) => diagnostics.warn(`specdesk: could not print a new link for the first platform administrator: ${error instanceof Error ? error.message : String(error)}`),
+			onError: (error: unknown) => diagnostics.warn(`specdesk: could not print a new link for the first platform administrator, trying again in a minute: ${error instanceof Error ? error.message : String(error)}`),
 		})
 		onServerShutdown('the first-administrator link', () => firstAdmin.stop())
-		await firstAdmin.first
+		await firstAdmin.first.catch((error: unknown) => {
+			diagnostics.warn(`specdesk: could not print the link for the first platform administrator; restart the server, or create the administrator with specdesk account create <username> --admin: ${error instanceof Error ? error.message : String(error)}`)
+		})
 		const leftovers = await transitionalLeftovers(runtime.dataDirectory)
 		if (leftovers.length > 0)
 			diagnostics.info([`specdesk: these paths were left by the single-Workspace server of earlier versions; no project uses them, and you can remove them once you no longer need them:`, ...leftovers.map(path => `  ${path}`)].join('\n'))
