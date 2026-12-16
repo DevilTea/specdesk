@@ -182,6 +182,7 @@ Mark each Rule of an interface Feature (a CLI, a file format, an SDK interface, 
 
 - A Story says who wants what and why. It `motivates` Features.
 - A Feature is one capability or one usage contract (D336). It holds Rules.
+- Name a Feature's `mainScenario` when one Scenario shows the capability best: the happy path, from start to a final state. The Workbench reading view shows it first; without it the first Scenario that reaches a final state is used (D436).
 - A Rule is one requirement. Its `parent` is its Feature; `constrains` names the other Features or Rules it also constrains.
 - A Scenario is one concrete example. It `demonstrates` Features or Rules.
 - A noun is one domain term with a definition (section 13).
@@ -287,7 +288,7 @@ Written alone, this example is reported as `lifecycle.condition_event_unanchored
 Steps:
 
 1. **Name the subject.** One Lifecycle describes one kind of thing the product keeps. Two subjects that only exchange events are two Lifecycles or two members, not one flat machine with product states.
-2. **List the states the subject can stay in.** Each gets a one-line `narrative` in the product's language ("The order is waiting for payment"); it appears in diagrams and in derived Scenarios. A step the subject only passes through is `transient`. End states are `final`.
+2. **List the states the subject can stay in.** Each gets a short `title` ("Awaiting payment"), shown on the state diagram, and a one-line `narrative` in the product's language ("The order is waiting for payment"), shown when a reader points at the state and used in derived Scenarios. Neither is in the digest (D437). A step the subject only passes through is `transient`. End states are `final`.
 3. **List the public events** on the root: a `title`, an `initiator` (`user`, `service` or `environment`), `condition: true` when data decides whether it can happen, `interrupt: true` when it can cut in at any step. Wording and flags belong only on the root's public events.
 4. **Use a composition when parts move independently** (payment and shipping of one order). Each member is a machine; a public event lists every member event it drives, and it is possible only when all of them are. `finalMembers` names the members that decide when the whole is finished.
 5. **Write assertions for what must be true of the model**: a state that must be reachable, something that must never happen, an end that must always come. Each needs `necessary: true` (its failure is a known contradiction) or `false` (exploratory); there is no default.

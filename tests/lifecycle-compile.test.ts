@@ -202,3 +202,18 @@ describe('對回元素', () => {
 		expect(compiled.locateConfigPath(['assertions', compiled.nameOf(assertionId), 'assert', 'of', '0'])).toEqual({ pointer: `/machines/${elements.root}/assertions/${assertionId}/assert/of/0`, element: assertionId, machine: elements.root })
 	})
 })
+
+describe('狀態的 title（11 §7.2〔共識：D437〕）', () => {
+	it('編譯時和敘述一起帶到 data.states', () => {
+		const elements = importFixture('slice-a-final')
+		const root = elements.machines[elements.root] as LifecycleCompositionElement
+		const fsm = elements.machines[root.members[elements.fold!.member![0]!]!.machine] as LifecycleFsmElement
+		const [stateId, state] = Object.entries(fsm.states)[0]!
+		const machineId = root.members[elements.fold!.member![0]!]!.machine
+		const doc = { ...elements, machines: { ...elements.machines, [machineId]: { ...fsm, states: { ...fsm.states, [stateId]: { ...state, title: '短名稱' } } } } }
+		const compiled = compileLifecycle(doc, 'key')
+		const entries = Object.values(compiled.data.states ?? {})
+		expect(entries.filter(entry => entry.title === '短名稱')).toHaveLength(1)
+		expect(Object.values(compileLifecycle(elements, 'key').data.states ?? {}).some(entry => entry.title !== undefined)).toBe(false)
+	})
+})

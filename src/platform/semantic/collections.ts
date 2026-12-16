@@ -5,10 +5,12 @@ import { lifecycleModelRefusals, type LifecycleLimits } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { NAME_SOURCE_KINDS, newNameCollisions, restoredFeatureNameCollisions, restoredNameCollisions } from './names'
 import {
+	checkMainScenarioKind,
 	checkRelationKinds,
 	DERIVED_FROM_FIELD,
 	DERIVED_FROM_TARGET_KINDS,
 	derivedFromRefs,
+	featureMainScenarioOf,
 	LIFECYCLE_RESOURCE_KIND,
 	relationFields,
 	SemanticValidationError,
@@ -50,9 +52,14 @@ function validatorFor(kind: SemanticResourceKind): ResourceValidator {
 		// 名稱空間（D324、D341）：這次新加的名稱和另一個沒有刪除的定義同名時拒絕。
 		const names = await newNameCollisions(workspace, { kind, id, data, previous })
 		if (names.length > 0) throw new SemanticValidationError(`The ${kind}'s name is already used: ${summary(names)}.`, names, resource)
-		if (relationFields(kind, data).every(field => field.targets.length === 0)) return
+		const mainScenario = kind === 'feature' ? featureMainScenarioOf(data) : undefined
+		if (mainScenario === undefined && relationFields(kind, data).every(field => field.targets.length === 0)) return
 		const others = new WorkspaceIndex(workspace, id)
-		const kinds = await checkRelationKinds(kind, data, async target => target === id ? kind : await others.kindOf(target), previous)
+		const resolve = async (target: string) => target === id ? kind : await others.kindOf(target)
+		// Feature 的主情境（D436）：目標存在卻不是 Scenario 時拒絕（11 §2〔推得：D439〕）。
+		const main = mainScenario === undefined ? [] : await checkMainScenarioKind(data, resolve, previous)
+		if (main.length > 0) throw new SemanticValidationError(`The ${kind}'s main Scenario is not a Scenario: ${summary(main)}.`, main, resource)
+		const kinds = await checkRelationKinds(kind, data, resolve, previous)
 		if (kinds.length > 0) throw new SemanticValidationError(`The ${kind} has a relation to a target of the wrong kind: ${summary(kinds)}.`, kinds, resource)
 	}
 }

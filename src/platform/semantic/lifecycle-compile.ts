@@ -457,6 +457,7 @@ function compileData(doc: LifecycleElements, config: LifecycleConfig, nameOf: (i
 		if (!machine || machine.kind !== 'fsm') continue
 		for (const [id, state] of Object.entries(machine.states)) {
 			const entry = {
+				...(state.title === undefined ? {} : { title: state.title }),
 				...(state.narrative === undefined ? {} : { narrative: state.narrative }),
 				...(state.transient === true ? { transient: true as const } : {}),
 			}

@@ -24,7 +24,7 @@ import { DERIVED_FROM_FIELD, validateDerivedFromField } from './schema'
  * **元素**：機器、member、狀態、事件、signal、observable、assertion 各有 UUIDv7 的 ID 和 `key`；route 沒有自己的 ID。
  * - FSM：`key`、`kind: 'fsm'`、`initial`、`states`、`events`，選填 `signals`、`observables`、`assertions`、`title`。
  * - 合成：`key`、`kind: 'composition'`、`members`、`events`，選填 `routes`、`signals`、`finalMembers`、`observables`、`assertions`、`title`。
- * - member：`key`、`machine`，選填 `title`。狀態：`key`，選填 `on`、`final: true`、`transient: true`、`narrative`。
+ * - member：`key`、`machine`，選填 `title`。狀態：`key`，選填 `on`、`final: true`、`transient: true`、`title`（一行的短名稱，D437）、`narrative`。
  * - 事件：`key`；合成的事件另外有 `dispatch`（`[{ member, event }]`）。根的公開事件（根是 FSM 時就是它的事件）才可以寫 `title`、
  *   `initiator`、`condition: true`、`interrupt: true`（11 §7.2〔推得：D323〕）。
  * - signal：FSM 寫 `select`（`{ source?, event?, target? }`，至少一項），合成寫 `forward`（`{ member, signal }` 或 `{ final: true }`）。
@@ -57,7 +57,7 @@ export type LifecyclePredicate = Readonly<{
 	then?: LifecyclePredicate
 }>
 
-export type LifecycleStateElement = Readonly<{ key: string; on?: Readonly<Record<string, string>>; final?: true; transient?: true; narrative?: string }>
+export type LifecycleStateElement = Readonly<{ key: string; on?: Readonly<Record<string, string>>; final?: true; transient?: true; title?: string; narrative?: string }>
 export type LifecycleEventWording = Readonly<{ title?: string; initiator?: LifecycleInitiator; condition?: true; interrupt?: true }>
 export type LifecycleEventElement = LifecycleEventWording & Readonly<{ key: string; dispatch?: readonly Readonly<{ member: string; event: string }>[] }>
 export type LifecycleSignalElement = Readonly<{
@@ -378,9 +378,11 @@ function collectMachine(issues: Issues, machine: unknown, at: string, claim: (id
 	}
 	if (machine.kind === 'fsm') {
 		facts.states = elements('states', true, 'state', (state, pointer) => {
-			fields(issues, state, pointer, ['key', 'on', 'final', 'transient', 'narrative'])
+			fields(issues, state, pointer, ['key', 'on', 'final', 'transient', 'title', 'narrative'])
 			onlyTrue(issues, state, pointer, 'final', 'final is stored only as true (a final state); leave it out otherwise.')
 			onlyTrue(issues, state, pointer, 'transient', 'transient is stored only as true (an intermediate step, not a state the subject stays in); leave it out otherwise.')
+			// 狀態的短名稱（D437）：和事件的 `title` 一樣是說明，不算進 digest（{@link DIGEST_EXCLUDED_FIELDS}）。
+			text(issues, state, pointer, 'title', false, true)
 			text(issues, state, pointer, 'narrative', false, true)
 		})
 		if (machine.initial === undefined) issues.add('semantic.required', jsonPointer(at, 'initial'), 'initial is required: the ID of the initial state.')

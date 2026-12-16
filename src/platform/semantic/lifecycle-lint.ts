@@ -345,7 +345,8 @@ export type MemberDiagram = Readonly<{
 	/** member 路徑；單一 FSM 是 `undefined`。 */
 	member?: string
 	initial: string
-	states: readonly Readonly<{ name: string; key: string; final: boolean }>[]
+	/** 宣告的狀態：`title`（D437）和 `narrative` 是狀態元素上的說明，沒有寫時不出現。 */
+	states: readonly Readonly<{ name: string; key: string; final: boolean; title?: string; narrative?: string }>[]
 	/** 宣告的轉換（member 內部的事件名稱），依宣告的順序。 */
 	transitions: readonly Readonly<{ source: string; event: string; target: string }>[]
 	mermaid: string
@@ -409,7 +410,11 @@ function memberDiagrams(data: LifecycleData): Readonly<{ members: readonly Membe
 			return {
 				...(member.member === undefined ? {} : { member: member.member }),
 				initial,
-				states: Object.entries(states).map(([name, value]) => ({ name, key: stateKey(member, name), final: isRecord(value) && value.type === 'final' })),
+				states: Object.entries(states).map(([name, value]) => {
+					const key = stateKey(member, name)
+					const wording = data.states?.[key]
+					return { name, key, final: isRecord(value) && value.type === 'final', ...(wording?.title === undefined ? {} : { title: wording.title }), ...(wording?.narrative === undefined ? {} : { narrative: wording.narrative }) }
+				}),
 				transitions,
 				mermaid: mermaid(initial, transitions, finals, true),
 			}

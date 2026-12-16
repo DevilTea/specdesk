@@ -187,6 +187,9 @@ describe('元素格式的檢查（F-04a (1)）', () => {
 		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].states[id(411)].transient = 1 })).toEqual([['semantic.invalid_value', `/machines/${id(410)}/states/${id(411)}/transient`]])
 		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].states[id(411)].narrative = '第一行\n第二行' })).toEqual([['semantic.invalid_value', `/machines/${id(410)}/states/${id(411)}/narrative`]])
 		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].states[id(411)].description = '?' })).toEqual([['semantic.unknown_field', `/machines/${id(410)}/states/${id(411)}/description`]])
+		// 狀態的 title 選填、只能一行（11 §7.2〔共識：D437〕）。
+		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].states[id(411)].title = '草稿' })).toEqual([])
+		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].states[id(411)].title = '第一行\n第二行' })).toEqual([['semantic.invalid_value', `/machines/${id(410)}/states/${id(411)}/title`]])
 		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].assertions[id(431)].within = 3 })).toEqual([['semantic.unknown_field', `/machines/${id(410)}/assertions/${id(431)}/within`]])
 	})
 
@@ -376,6 +379,11 @@ describe('digest（F-04a (5)、D323、D339）', () => {
 		expect(validateLifecycleElements(doc)).toEqual([])
 		return lifecycleElementsDigest(doc)
 	}
+
+	it('狀態加上或改 title 時不變（D437）', () => {
+		const before = lifecycleElementsDigest(orderPayment())
+		expect(digestAfter(orderPayment, (doc) => { doc.machines[id(410)].states[id(411)].title = '草稿' })).toBe(before)
+	})
 
 	it('寫成 sha256:<hex>', () => {
 		expect(lifecycleElementsDigest(orderPayment())).toMatch(/^sha256:[0-9a-f]{64}$/u)
