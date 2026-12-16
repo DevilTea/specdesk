@@ -32,6 +32,9 @@
   --text-display: 1.5rem;
   --text-display--line-height: 2rem;
 
+  /* Prose measure (DESIGN.md Typography: body prose is capped at 68ch): `max-w-measure`. */
+  --container-measure: 68ch;
+
   --ease-out-quiet: cubic-bezier(0.2, 0, 0, 1);
   --ease-in-quiet: cubic-bezier(0.4, 0, 1, 1);
   --shadow-overlay: var(--wb-shadow-overlay);

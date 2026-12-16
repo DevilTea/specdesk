@@ -4,6 +4,7 @@ import { useI18n } from '#imports'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
 import SpecDecisionRegion from './SpecDecisionRegion.vue'
 import SpecFindings from './SpecFindings.vue'
+import SpecSection from './SpecSection.vue'
 import { decisionOutputNames, decisionRuleNames, type DecisionElementName } from '../../utils/spec-structured'
 import { cellText, type DecisionColumnName, type DecisionTableLayout } from '../../utils/spec-view'
 
@@ -35,14 +36,13 @@ const witness = (value: Readonly<{ exists: boolean | 'unknown'; witness?: unknow
 </script>
 
 <template>
-  <section
-    class="space-y-3"
+  <SpecSection
+    name="rule-decision-check"
+    :title="t('spec.tableCheck.title')"
+    body-class="space-y-3"
     data-spec-decision-check
     :data-spec-decision-status="analysis?.status ?? 'none'"
   >
-    <h4 class="text-sm font-medium text-highlighted">
-      {{ t('spec.tableCheck.title') }}
-    </h4>
     <p
       v-if="!analysis"
       class="text-sm text-muted"
@@ -301,5 +301,5 @@ const witness = (value: Readonly<{ exists: boolean | 'unknown'; witness?: unknow
         </div>
       </details>
     </template>
-  </section>
+  </SpecSection>
 </template>

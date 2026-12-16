@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { RouteLocationRaw } from 'vue-router'
+import SpecSection from './SpecSection.vue'
 import { useI18n } from '#imports'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
 import type { OutlineName } from '../../utils/spec-view'
@@ -36,14 +37,12 @@ const indirect = (definition: Definition): Definition['dependencies']['transitiv
 </script>
 
 <template>
-  <section
-    class="space-y-3"
+  <SpecSection
+    name="rule-definitions"
+    :title="t('spec.definitions.title')"
+    body-class="space-y-3"
     data-spec-definitions
   >
-    <h4 class="text-sm font-medium text-highlighted">
-      {{ t('spec.definitions.title') }}
-    </h4>
-
     <!-- 人寫的 statement 和由結構產生的文字並排（D306） -->
     <div
       class="grid gap-3 rounded-lg border border-default p-3 text-sm md:grid-cols-2"
@@ -272,5 +271,5 @@ const indirect = (definition: Definition): Definition['dependencies']['transitiv
         </li>
       </ul>
     </div>
-  </section>
+  </SpecSection>
 </template>

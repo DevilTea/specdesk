@@ -10,6 +10,7 @@ import SpecFindings from './SpecFindings.vue'
 import SpecLifecycleViews from './SpecLifecycleViews.vue'
 import SpecNounType from './SpecNounType.vue'
 import SpecRuleExamples from './SpecRuleExamples.vue'
+import SpecSection from './SpecSection.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import { useProject } from '../../composables/useProject'
 import { useResource } from '../../composables/useResource'
@@ -24,6 +25,11 @@ import { cellText, decisionTableLayout, outlineNames, specNodeKind, SPEC_KIND_IC
  * 值（`SpecRuleExamples`），名詞的型別和被誰引用（`SpecNounType`），例子表（`SpecExamplesTable`）。
  *
  * 節點讀到之後，頁面可以在最後放這個節點的 Review 留言串（`threads` slot，D422），slot 帶節點的種類和例子表的列。
+ *
+ * **版面**：最上面是摘要（種類、名稱、所屬的功能和節點自己的簡短欄位，例如 Story 的角色、Feature 和 Lifecycle 的說明、名詞的定義），
+ * 其餘每一塊是可以收合的區塊（`SpecSection`）。最常看的區塊（錨點、決策表和它的檢查、公式、步驟、例子表、名詞型別、狀態圖、關係）
+ * 預設展開；分析的細節（例子怎麼用到這條 Rule、折疊圖、可用事件表）預設收合，標題旁邊照樣寫出要注意的地方。收合只是不顯示，
+ * 內容都還在、照樣讀。
  *
  * 內容是資料，只用插值顯示（`<bdi>`），不當 HTML。名稱從大綱查（`entries`）；查不到的（已刪除、不在這個來源）顯示 ID。
  */
@@ -127,7 +133,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
 
 <template>
   <article
-    class="space-y-5"
+    class="space-y-6"
     :aria-label="t('spec.node.title')"
     data-spec-node
     :data-spec-node-id="props.nodeId"
@@ -147,7 +153,11 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
     </p>
 
     <template v-if="view && node && !failed">
-      <header class="space-y-2">
+      <!-- 摘要：節點是什麼、在哪裡，和它自己的簡短欄位 -->
+      <header
+        class="space-y-3 rounded-lg border border-default p-4"
+        data-spec-node-summary
+      >
         <div class="flex flex-wrap items-center gap-2">
           <UBadge
             color="neutral"
@@ -165,7 +175,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           />
         </div>
         <h3
-          class="text-title font-semibold text-highlighted"
+          class="max-w-measure text-title font-semibold text-highlighted"
           data-spec-node-heading
         >
           <bdi v-if="title">{{ title }}</bdi>
@@ -173,6 +183,73 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
             {{ t('spec.node.untitled') }}
           </template>
         </h3>
+        <!-- Rule：所屬的 Feature -->
+        <p
+          v-if="parent"
+          class="text-sm"
+        >
+          <span class="text-muted">{{ t('spec.node.rule.parent') }}</span>
+          <ULink
+            :to="props.linkTo(parent.id)"
+            class="ms-2 text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            :data-spec-node-link="parent.id"
+          >
+            <bdi v-if="parent.title">{{ parent.title }}</bdi>
+            <code
+              v-else
+              class="font-mono text-xs"
+              translate="no"
+            >{{ parent.id }}</code>
+          </ULink>
+        </p>
+        <!-- Story -->
+        <dl
+          v-if="storyFields.length"
+          class="grid max-w-measure gap-x-4 gap-y-1 text-sm sm:grid-cols-[8rem_1fr]"
+        >
+          <template
+            v-for="item in storyFields"
+            :key="item.field"
+          >
+            <dt class="text-muted">
+              {{ t(`spec.node.story.${item.field}`) }}
+            </dt>
+            <dd><bdi>{{ item.value }}</bdi></dd>
+          </template>
+        </dl>
+        <!-- Feature -->
+        <p
+          v-if="kind === 'feature' && data.summary"
+          class="text-sm whitespace-pre-line text-default"
+        >
+          <bdi>{{ data.summary }}</bdi>
+        </p>
+        <!-- 名詞 -->
+        <div
+          v-if="kind === 'noun'"
+          class="space-y-2 text-sm"
+        >
+          <p>
+            <span class="text-muted">{{ t('spec.node.noun.key') }}</span>
+            <code
+              class="ms-2 font-mono"
+              translate="no"
+            >{{ data.key }}</code>
+          </p>
+          <p
+            v-if="node.definitionText"
+            class="whitespace-pre-line text-default"
+          >
+            <bdi>{{ node.definitionText }}</bdi>
+          </p>
+        </div>
+        <!-- Lifecycle -->
+        <p
+          v-if="lifecycleSummary"
+          class="text-sm whitespace-pre-line text-default"
+        >
+          <bdi>{{ lifecycleSummary }}</bdi>
+        </p>
         <details class="text-xs text-muted">
           <summary class="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
             {{ t('spec.node.identity') }}
@@ -233,49 +310,8 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
         </p>
       </section>
 
-      <!-- Story -->
-      <dl
-        v-if="storyFields.length"
-        class="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[8rem_1fr]"
-      >
-        <template
-          v-for="item in storyFields"
-          :key="item.field"
-        >
-          <dt class="text-muted">
-            {{ t(`spec.node.story.${item.field}`) }}
-          </dt>
-          <dd><bdi>{{ item.value }}</bdi></dd>
-        </template>
-      </dl>
 
-      <!-- Feature -->
-      <p
-        v-if="kind === 'feature' && data.summary"
-        class="text-sm whitespace-pre-line text-default"
-      >
-        <bdi>{{ data.summary }}</bdi>
-      </p>
 
-      <!-- 名詞 -->
-      <div
-        v-if="kind === 'noun'"
-        class="space-y-2 text-sm"
-      >
-        <p>
-          <span class="text-muted">{{ t('spec.node.noun.key') }}</span>
-          <code
-            class="ms-2 font-mono"
-            translate="no"
-          >{{ data.key }}</code>
-        </p>
-        <p
-          v-if="node.definitionText"
-          class="whitespace-pre-line text-default"
-        >
-          <bdi>{{ node.definitionText }}</bdi>
-        </p>
-      </div>
       <SpecNounType
         v-if="kind === 'noun'"
         :type="data.type"
@@ -284,13 +320,6 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
         :link-to="props.linkTo"
       />
 
-      <!-- Lifecycle -->
-      <p
-        v-if="lifecycleSummary"
-        class="text-sm whitespace-pre-line text-default"
-      >
-        <bdi>{{ lifecycleSummary }}</bdi>
-      </p>
       <SpecLifecycleViews
         v-if="kind === 'lifecycle'"
         :source="props.source"
@@ -300,35 +329,17 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
         :views="view.lifecycleViews"
       />
 
-      <!-- Rule：所屬的 Feature -->
-      <p
-        v-if="parent"
-        class="text-sm"
-      >
-        <span class="text-muted">{{ t('spec.node.rule.parent') }}</span>
-        <ULink
-          :to="props.linkTo(parent.id)"
-          class="ms-2 text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-          :data-spec-node-link="parent.id"
-        >
-          <bdi v-if="parent.title">{{ parent.title }}</bdi>
-          <code
-            v-else
-            class="font-mono text-xs"
-            translate="no"
-          >{{ parent.id }}</code>
-        </ULink>
-      </p>
 
       <!-- Rule：錨點 -->
-      <section
+      <SpecSection
         v-if="anchors.length"
-        class="space-y-2"
+        name="rule-anchors"
+        :title="t('spec.node.rule.anchors')"
         data-spec-anchors
       >
-        <h4 class="text-sm font-medium text-highlighted">
-          {{ t('spec.node.rule.anchors') }}
-        </h4>
+        <template #summary>
+          {{ anchors.length }}
+        </template>
         <ul class="divide-y divide-default rounded-lg border border-default">
           <li
             v-for="anchor in anchors"
@@ -372,22 +383,22 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
             </span>
           </li>
         </ul>
-      </section>
+      </SpecSection>
 
       <!-- Rule：決策表 -->
-      <section
+      <SpecSection
         v-if="table"
-        class="space-y-2"
+        name="rule-decision-table"
         data-spec-decision-table
       >
-        <h4 class="text-sm font-medium text-highlighted">
+        <template #title>
           {{ t('spec.table.title') }}
           <code
             v-if="table.key"
             class="ms-1 font-mono text-xs font-normal text-muted"
             translate="no"
           >{{ table.key }}</code>
-        </h4>
+        </template>
         <p
           v-if="table.hitPolicy"
           class="text-xs text-muted"
@@ -469,7 +480,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
             </tbody>
           </table>
         </div>
-      </section>
+      </SpecSection>
       <p
         v-if="tableUnreadable"
         class="text-sm text-muted"
@@ -511,9 +522,11 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
       />
 
       <!-- Scenario：步驟 -->
-      <section
+      <SpecSection
         v-if="steps.length"
-        class="space-y-3"
+        name="scenario-steps"
+        :title="t('spec.node.scenario.steps')"
+        body-class="space-y-3"
         data-spec-steps
       >
         <div
@@ -521,10 +534,10 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           :key="group.section"
           class="space-y-1"
         >
-          <h4 class="text-sm font-medium text-highlighted">
+          <h5 class="text-xs font-medium text-muted">
             {{ t(`spec.node.scenario.${group.section}`) }}
-          </h4>
-          <ol class="list-decimal space-y-1 ps-5 text-sm">
+          </h5>
+          <ol class="max-w-measure list-decimal space-y-1 ps-5 text-sm">
             <li
               v-for="(line, index) in group.lines"
               :key="index"
@@ -533,7 +546,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
             </li>
           </ol>
         </div>
-      </section>
+      </SpecSection>
       <SpecExamplesTable
         v-if="kind === 'scenario' && data.examples !== undefined"
         :examples="data.examples"
@@ -544,7 +557,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
       />
 
       <!-- 關係：清單都是連結，打開對方的節點檢視 -->
-      <section
+      <SpecSection
         v-for="group in [
           { key: 'rules', title: t('spec.node.feature.rules'), items: rules.map(rule => ({ id: rule.id, kind: 'rule' as const, title: rule.statement })) },
           { key: 'motivates', title: t('spec.node.story.motivates'), items: motivates },
@@ -552,12 +565,13 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           { key: 'demonstratedBy', title: t('spec.node.demonstratedBy'), items: demonstratedBy },
         ].filter(item => item.items.length)"
         :key="group.key"
-        class="space-y-2"
+        :name="`relations-${group.key}`"
+        :title="group.title"
         :data-spec-node-group="group.key"
       >
-        <h4 class="text-sm font-medium text-highlighted">
-          {{ group.title }}
-        </h4>
+        <template #summary>
+          {{ group.items.length }}
+        </template>
         <ul class="divide-y divide-default rounded-lg border border-default">
           <li
             v-for="item in group.items"
@@ -583,7 +597,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
             </ULink>
           </li>
         </ul>
-      </section>
+      </SpecSection>
 
       <!-- 節點上的留言串（D422）：由頁面放進來，節點讀到之後才顯示，列出例子表的列給它選 -->
       <slot

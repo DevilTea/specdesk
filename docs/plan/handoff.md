@@ -468,6 +468,13 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **測試**：`tests/platform-first-admin.test.ts`（SQLite、PostgreSQL：建立、作廢、過期、換新、CLI 建帳號後作廢、同時送出只有一個成立、啟動和到期時印連結、HTTP）；`scripts/smoke-server.mjs` 檢查印出的連結用第一個設定的 origin、能用，CLI 建帳號之後回 410。拿掉 PostgreSQL 的表鎖時同時送出的測試三次失敗兩次。
 - **沒有測的**：頁面的瀏覽器測試（雲端環境沒有 Chromium，沒有新增）。
 
+### 1.2.15 語意規格頁的版面（2026-12-16，#208）
+
+- **為什麼**：owner 在 homelab 上用規格頁時覺得難讀，選了提案的前三點：Spec 分頁用滿寬度、大綱固定可收合、節點頁摘要置頂其餘分段收合。第四點（手機分頁列可以橫向捲的提示）沒有做。
+- **做了什麼**：子頁用 `definePageMeta({ projectWidth: 'full' })` 讓 `[slug].vue` 不套 `max-w-6xl`；`max-w-measure`（68ch）限制沒有框、也沒有 `flex-1` 的段落；大綱在 `lg` 以上 `sticky`；新元件 `SpecSection` 和 `useSpecSectionOpen`（`specdesk.workbench.specSections`），收合用 `v-show`，內容照常載入。預設收合：例子怎麼用到 Rule、折疊圖、可用事件表。
+- **驗證**：homelab 的 devbox 用 Chromium 在 1440、1920、390 寬對照 main 截圖（PR #208 的留言，圖在分支 `verify/pr-208-screenshots`）。發現來源框的 commit 不再靠右（說明段落被限寬），已修並加瀏覽器測試。
+- **量到的限制**：1440 寬展開大綱時節點欄只比 main 多 24px（側邊欄占 264px）；10 欄的決策表（約 1338px）在 1440 收不收大綱都要橫向捲，1920 收合大綱才放得下。
+
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
 這些是 review 時發現、判斷不擋 merge、留到之後處理的事。處理前照 AGENTS.md 確認 RFC 有沒有依據。
@@ -507,6 +514,8 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **結構化內文畫面的幾個小地方**（W-03i2）：節點的讀取每次都跑決策表的完整檢查，沒有快取（2026-12-16 起 MCP 讀 Rule 也是，D425；在 head 的索引上算，不拿變更集的鎖）；有 member 的圖說、折疊狀態的文字清單、換 commit 之後重讀這三處沒有自動測試（瀏覽器測試的資料沒有這幾種情況）；清單裡 key 之間的 `, ` 和 ` · ` 是寫死的分隔符號；名詞的型別只顯示型別的字串（幣別和單位已經在字串裡）。
 - **MCP 讀不到邊界覆蓋、規格 mutation 和決策表的檢查結果**（W-03j 寫 skill 時發現）：24 §1 寫 Scenario 的讀取附上邊界和建議的例子列、讀決策表時附上檢查器的結果，但這些只有 Workbench 的路由帶（W-03i2 的判讀）；`readiness` 也不列資訊類的發現。Agent 只能從 `validate_change_set` 看決策表的檢查、用 `evaluate_expressions` 的 `comparisons: true` 自己看邊界。skill 照現況寫；和 §3「覆蓋要不要有 MCP 工具」一起由 owner 決定。 2026-12-16 定案：照 RFC 補上，另外加測試依據覆蓋的讀取工具（D425），實作在 P1-31 之後（§2.1 第 11 點）。 **2026-12-16 完成（§1.2.13）**；規格 mutation 照舊只有 Workbench 讀得到。
 - **批次寫入的 HTTP schema 說明過時**（W-03j）：`src/server/semantic-http.ts` 裡名詞的 data 還寫著 type 尚未提供、Rule 的 data 沒提 `expression`；MCP 的 `write_semantic_nodes` 說明是新的。
+- **手機上來源框的說明擠成窄欄**（#208 的截圖比對時發現，main 也一樣）：390 寬時「看的是哪一份」框裡的說明文字只剩很窄的一欄（約 6 行）。
+- **Scenario 的步驟顯示原始的值片段**（#208 的截圖比對時發現，main 也一樣）：步驟文字裡的值片段照原樣顯示成 `{{value:approvalsRequired}}` 這類字串（截圖看到的，沒有查原因）。
 - issue #108：高負載時的逾時和計時斷言不穩定（見 §5.4）。
 - issue #25：研究提案，沒有排進計畫。
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
-import { navigateTo, useI18n, useRoute } from '#imports'
+import { definePageMeta, navigateTo, useI18n, useRoute } from '#imports'
 import type { RoleView } from '../../../../src/platform/projects/service'
 import type { BranchOverview } from '../../../../src/server/projects/branch-merges'
 import type { OutlineEntryView, SemanticOutlineView } from '../../../../src/server/projects/semantic-views'
@@ -15,6 +15,7 @@ import { useAccess } from '../../../composables/useAccess'
 import { useMentionCandidates } from '../../../composables/useMentionCandidates'
 import { useProject } from '../../../composables/useProject'
 import { useResource } from '../../../composables/useResource'
+import { useSpecSectionOpen } from '../../../composables/useSpecSections'
 import { diagnosticText } from '../../../utils/diagnostic-copy'
 import type { ThreadViewer } from '../../../utils/review-threads'
 import { buildOutlineTree, outlineNames, type SpecSource } from '../../../utils/spec-view'
@@ -29,7 +30,11 @@ import { buildOutlineTree, outlineNames, type SpecSource } from '../../../utils/
  * - 名稱和內容是資料，只用插值顯示（`<bdi>`），不當 HTML。
  * - **節點上的留言串**（D422；27 §3）：節點檢視的最後列出錨定在這個節點（和它的例子列）上的留言串，成員可以「在這個節點上開留言串」，
  *   選阻擋性或只是建議，和變更集頁用同一個面板（`ReviewThreadsPanel.vue`）。留言時看的版本是畫面在看的那一份（`at`）。
+ * - **版面**：這一頁用滿內容區的寬度（`projectWidth: 'full'`），大綱、矩陣和關係圖才有空間；文字段落限制在 DESIGN.md 的行寬
+ *   （`max-w-measure`；有框的提示方塊，和在一列裡撐開把後面的東西推到右邊的段落（`flex-1`，例如來源框的說明）除外）。寬螢幕（`lg` 以上）的大綱固定在畫面上，節點捲到下面還看得到自己在哪；大綱可以收合，收合的選擇記在瀏覽器。
  */
+definePageMeta({ projectWidth: 'full' })
+
 const { t } = useI18n()
 const route = useRoute()
 const context = useProject()
@@ -168,11 +173,16 @@ function setFeature(next: string | undefined): void {
 	void navigateTo({ path: path.value, query: { ...sourceQuery.value, view: 'matrix', ...(next ? { feature: next } : {}) } }, { replace: true })
 }
 const short = (commit: string): string => commit.slice(0, 8)
+
+// ---- 大綱的開合 ----
+const outlinePanel = useSpecSectionOpen(() => 'spec-outline', () => true)
+const outlineOpen = outlinePanel.open
+const outlineBodyId = 'spec-outline-body'
 </script>
 
 <template>
   <section
-    class="space-y-5"
+    class="space-y-5 [&_p:not(.border):not(.flex-1)]:max-w-measure"
     aria-labelledby="spec-heading"
     data-spec-page
   >
@@ -344,44 +354,78 @@ const short = (commit: string): string => commit.slice(0, 8)
 
         <div
           v-if="current"
-          class="grid gap-6 lg:grid-cols-[minmax(16rem,24rem)_minmax(0,1fr)]"
+          class="grid gap-6"
+          :class="outlineOpen ? 'lg:grid-cols-[minmax(16rem,24rem)_minmax(0,1fr)]' : 'lg:grid-cols-[auto_minmax(0,1fr)]'"
         >
-          <div class="space-y-3">
-            <h3 class="text-sm font-medium text-highlighted">
-              {{ t('spec.outline.title') }}
-            </h3>
-            <UAlert
-              v-if="current.truncated"
-              color="warning"
-              variant="subtle"
-              icon="i-lucide-triangle-alert"
-              :title="t('spec.outline.truncated', { n: current.entries.length }, current.entries.length)"
-              data-spec-outline-truncated
-            />
-            <UAlert
-              v-if="current.diagnostics.length"
-              color="warning"
-              variant="subtle"
-              icon="i-lucide-triangle-alert"
-              :title="t('spec.outline.skipped', { n: current.diagnostics.length }, current.diagnostics.length)"
-              data-spec-outline-skipped
+          <div
+            class="space-y-3 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-9rem)] lg:self-start lg:overflow-y-auto lg:pe-1"
+            data-spec-outline-panel
+            :data-spec-outline-panel-open="outlineOpen ? 'true' : 'false'"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <h3
+                v-if="outlineOpen"
+                class="text-sm font-medium text-highlighted"
+              >
+                {{ t('spec.outline.title') }}
+              </h3>
+              <UTooltip :text="outlineOpen ? t('spec.outline.hide') : t('spec.outline.show')">
+                <UButton
+                  color="neutral"
+                  variant="ghost"
+                  size="sm"
+                  :icon="outlineOpen ? 'i-lucide-panel-left-close' : 'i-lucide-panel-left-open'"
+                  :aria-label="outlineOpen ? t('spec.outline.hide') : t('spec.outline.show')"
+                  :aria-expanded="outlineOpen"
+                  :aria-controls="outlineBodyId"
+                  data-spec-outline-panel-toggle
+                  @click="outlinePanel.toggle()"
+                >
+                  <span
+                    v-if="!outlineOpen"
+                    class="lg:hidden"
+                  >{{ t('spec.outline.show') }}</span>
+                </UButton>
+              </UTooltip>
+            </div>
+            <div
+              v-show="outlineOpen"
+              :id="outlineBodyId"
+              class="space-y-3"
             >
-              <template #description>
-                <ul class="list-disc space-y-1 ps-4">
-                  <li
-                    v-for="(diagnostic, index) in current.diagnostics"
-                    :key="index"
-                  >
-                    {{ diagnosticText(diagnostic) }}
-                  </li>
-                </ul>
-              </template>
-            </UAlert>
-            <SpecOutlineTree
-              :tree="tree"
-              :selected="nodeId"
-              :link-to="nodeLink"
-            />
+              <UAlert
+                v-if="current.truncated"
+                color="warning"
+                variant="subtle"
+                icon="i-lucide-triangle-alert"
+                :title="t('spec.outline.truncated', { n: current.entries.length }, current.entries.length)"
+                data-spec-outline-truncated
+              />
+              <UAlert
+                v-if="current.diagnostics.length"
+                color="warning"
+                variant="subtle"
+                icon="i-lucide-triangle-alert"
+                :title="t('spec.outline.skipped', { n: current.diagnostics.length }, current.diagnostics.length)"
+                data-spec-outline-skipped
+              >
+                <template #description>
+                  <ul class="list-disc space-y-1 ps-4">
+                    <li
+                      v-for="(diagnostic, index) in current.diagnostics"
+                      :key="index"
+                    >
+                      {{ diagnosticText(diagnostic) }}
+                    </li>
+                  </ul>
+                </template>
+              </UAlert>
+              <SpecOutlineTree
+                :tree="tree"
+                :selected="nodeId"
+                :link-to="nodeLink"
+              />
+            </div>
           </div>
 
           <div

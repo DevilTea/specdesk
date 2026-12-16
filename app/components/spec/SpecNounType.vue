@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import SpecSection from './SpecSection.vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
@@ -31,14 +32,12 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
 
 <template>
   <div class="space-y-5">
-    <section
+    <SpecSection
       v-if="layout || props.noun?.type"
-      class="space-y-2"
+      name="noun-type"
+      :title="t('spec.noun.type')"
       data-spec-noun-type
     >
-      <h4 class="text-sm font-medium text-highlighted">
-        {{ t('spec.noun.type') }}
-      </h4>
       <dl class="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[8rem_1fr]">
         <template v-if="props.noun?.type || layout">
           <dt class="text-muted">
@@ -163,16 +162,14 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
           tabindex="0"
         >{{ schema }}</pre>
       </details>
-    </section>
+    </SpecSection>
 
-    <section
+    <SpecSection
       v-if="props.referencedBy"
-      class="space-y-2"
+      name="noun-referenced"
+      :title="t('spec.noun.referencedBy')"
       data-spec-noun-referenced
     >
-      <h4 class="text-sm font-medium text-highlighted">
-        {{ t('spec.noun.referencedBy') }}
-      </h4>
       <p
         v-if="props.referencedBy.nodes.length === 0"
         class="text-sm text-muted"
@@ -231,6 +228,6 @@ const uses = (relations: readonly string[]): readonly string[] => [...new Set(re
       >
         {{ t('spec.noun.referencedByTruncated') }}
       </p>
-    </section>
+    </SpecSection>
   </div>
 </template>

@@ -4,6 +4,7 @@ import { useI18n } from '#imports'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
 import SpecFindings from './SpecFindings.vue'
 import SpecStateDiagram from './SpecStateDiagram.vue'
+import SpecSection from './SpecSection.vue'
 import { useAction } from '../../composables/useAction'
 import { useProject } from '../../composables/useProject'
 import { foldedDiagramInput, memberDiagramInput } from '../../utils/spec-structured'
@@ -58,15 +59,13 @@ const targetOf = (row: Readonly<{ transitions: readonly Readonly<{ event: string
 <template>
   <div class="space-y-5">
     <!-- 模型檢查 -->
-    <section
+    <SpecSection
       v-if="props.check"
-      class="space-y-2"
+      name="lifecycle-check"
+      :title="t('spec.lifecycle.check.title')"
       data-spec-lifecycle-check
       :data-spec-lifecycle-status="props.check.status"
     >
-      <h4 class="text-sm font-medium text-highlighted">
-        {{ t('spec.lifecycle.check.title') }}
-      </h4>
       <p class="text-sm">
         {{ t(`spec.lifecycle.check.status.${props.check.status}`) }}
         <template v-if="props.check.status === 'complete' && props.check.findings.length === 0">
@@ -77,23 +76,23 @@ const targetOf = (row: Readonly<{ transitions: readonly Readonly<{ event: string
         v-if="props.check.findings.length"
         :findings="props.check.findings"
       />
-    </section>
+    </SpecSection>
 
     <!-- 狀態圖：每個 member 一張 -->
-    <section
+    <SpecSection
       v-for="item in members"
       :key="item.key"
-      class="space-y-2"
+      name="lifecycle-diagram"
       data-spec-lifecycle-diagram
     >
-      <h4 class="text-sm font-medium text-highlighted">
+      <template #title>
         {{ t('spec.lifecycle.diagram.title') }}
         <code
           v-if="item.member.member"
           class="ms-1 font-mono text-xs font-normal text-muted"
           translate="no"
         >{{ item.member.member }}</code>
-      </h4>
+      </template>
       <SpecStateDiagram
         :states="item.input.states"
         :transitions="item.input.transitions"
@@ -179,7 +178,7 @@ const targetOf = (row: Readonly<{ transitions: readonly Readonly<{ event: string
           </tbody>
         </table>
       </div>
-    </section>
+    </SpecSection>
     <p
       v-if="props.views?.diagrams?.truncated"
       class="text-xs text-muted"
@@ -188,14 +187,13 @@ const targetOf = (row: Readonly<{ transitions: readonly Readonly<{ event: string
     </p>
 
     <!-- 折疊圖 -->
-    <section
+    <SpecSection
       v-if="folded !== undefined"
-      class="space-y-2"
+      name="lifecycle-folded"
+      :title="t('spec.lifecycle.folded.title')"
+      :default-open="false"
       data-spec-lifecycle-folded
     >
-      <h4 class="text-sm font-medium text-highlighted">
-        {{ t('spec.lifecycle.folded.title') }}
-      </h4>
       <p
         v-if="folded === null"
         class="text-sm text-muted"
@@ -323,17 +321,16 @@ const targetOf = (row: Readonly<{ transitions: readonly Readonly<{ event: string
           </ul>
         </div>
       </template>
-    </section>
+    </SpecSection>
 
     <!-- 可用事件表 -->
-    <section
+    <SpecSection
       v-if="props.views"
-      class="space-y-2"
+      name="lifecycle-enabled"
+      :title="t('spec.lifecycle.enabled.title')"
+      :default-open="false"
       data-spec-lifecycle-enabled
     >
-      <h4 class="text-sm font-medium text-highlighted">
-        {{ t('spec.lifecycle.enabled.title') }}
-      </h4>
       <p class="text-xs text-muted">
         {{ t('spec.lifecycle.enabled.hint') }}
       </p>
@@ -431,6 +428,6 @@ const targetOf = (row: Readonly<{ transitions: readonly Readonly<{ event: string
           {{ t('spec.lifecycle.enabled.truncated', { shown: enabledTable.rows.length, total: enabledTable.total }) }}
         </p>
       </template>
-    </section>
+    </SpecSection>
   </div>
 </template>

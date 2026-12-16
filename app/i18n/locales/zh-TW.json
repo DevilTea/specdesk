@@ -2209,6 +2209,8 @@
       "collapse": "收合「{name}」",
       "expandAll": "全部展開",
       "collapseAll": "全部收合",
+      "hide": "收合大綱",
+      "show": "展開大綱",
       "stories": "user story 和它的功能",
       "features": "功能",
       "featuresWithoutStory": "沒有 user story 的功能",
@@ -2253,6 +2255,7 @@
         "unmarkedNumbersHint": "有意義的數值標成數值片段，章節、D 編號這類不是數值的數字標成純文字片段，標好之後就不再列出。這只是資訊。"
       },
       "scenario": {
+        "steps": "步驟",
         "given": "前提",
         "when": "動作",
         "then": "預期結果",
@@ -2570,6 +2573,7 @@
         "summary": "{rows} 列例子算到這條規則；兩邊都有例子的切換點 {thresholds}；有例子的值域端點 {ends}。"
       },
       "findings": "例子還沒涵蓋的地方",
+      "collapsedFindings": "例子還有 {n} 個地方沒涵蓋 | 例子還有 {n} 個地方沒涵蓋",
       "suggested": "建議的例子列",
       "suggestedWith": "建議的例子列（{reason}）",
       "suggestedHint": "建議只顯示，不會儲存；預期的值要照需求填。",
