@@ -2691,7 +2691,22 @@
           "blockingDescription": "Until it is resolved or dismissed, this change set cannot be merged.",
           "advisoryDescription": "Does not block the merge."
         }
-      }
+      },
+      "row": {
+        "title": "Review threads on this example row",
+        "description": "Threads anchored on this row of the examples table, opened by people or Agents, whichever version they were opened on.",
+        "empty": "This row has no review threads.",
+        "emptyActive": "This row has no review threads that are still open.",
+        "open": {
+          "label": "Open a thread on this row",
+          "blockingLegend": "Does it block?"
+        }
+      },
+      "pin": {
+        "open": "Open a thread here",
+        "show": "Show the thread ({n}) | Show the threads ({n})"
+      },
+      "sheet": "Review threads"
     }
   }
 }

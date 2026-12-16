@@ -2691,7 +2691,22 @@
           "blockingDescription": "解決或駁回之前，這個變更集不能 merge。",
           "advisoryDescription": "不擋 merge。"
         }
-      }
+      },
+      "row": {
+        "title": "這一列的 Review 留言串",
+        "description": "錨定在例子表這一列上的留言串，人和 Agent 開的都在，不分是在哪個版本上開的。",
+        "empty": "這一列沒有留言串。",
+        "emptyActive": "這一列沒有還開著的留言串。",
+        "open": {
+          "label": "在這一列上開留言串",
+          "blockingLegend": "要不要擋"
+        }
+      },
+      "pin": {
+        "open": "在這裡開留言串",
+        "show": "看留言串（{n} 串） | 看留言串（{n} 串）"
+      },
+      "sheet": "Review 留言串"
     }
   }
 }

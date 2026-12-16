@@ -15,6 +15,7 @@ import SpecProblemLine from './SpecProblemLine.vue'
 import SpecRuleExample from './SpecRuleExample.vue'
 import SpecScenarioPath from './SpecScenarioPath.vue'
 import SpecSegments from './SpecSegments.vue'
+import SpecThreadPin from './SpecThreadPin.vue'
 import SpecModeSwitch from './SpecModeSwitch.vue'
 import SpecSection from './SpecSection.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
@@ -31,7 +32,8 @@ import { cellText, decisionTableLayout, outlineNames, specNodeKind, specStepGrou
  * 可用事件表（`SpecLifecycleViews`），決策表的檢查結果和區域（`SpecDecisionCheck`），公式和 Predicate（`SpecDefinitions`）和它們在例子上的
  * 值（`SpecRuleExamples`），名詞的型別和被誰引用（`SpecNounType`），例子表（`SpecExamplesTable`）。
  *
- * 節點讀到之後，頁面可以在最後放這個節點的 Review 留言串（`threads` slot，D422），slot 帶節點的種類和例子表的列。
+ * 節點讀到之後，頁面可以放這個節點的 Review 留言串（`threads` slot，D422），slot 帶節點的種類和例子表的列；頁面另外提供留言 pin
+ * （`useSpecThreadPins`，D435 (7)），標題旁和例子表每一列上的 pin 由它決定顯示和打開什麼。
  *
  * **版面**：最上面是摘要（種類、名稱、所屬的功能和節點自己的簡短欄位，例如 Story 的角色、Feature 和 Lifecycle 的說明、名詞的定義），
  * 其餘每一塊是可以收合的區塊（`SpecSection`）。最常看的區塊（錨點、決策表和它的檢查、公式、步驟、例子表、名詞型別、狀態圖、關係）
@@ -221,21 +223,28 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
               :label="node.parentDeleted ? t('spec.node.parentDeleted') : t('spec.deleted')"
             />
           </div>
-          <h3
-            class="max-w-measure text-title font-semibold text-highlighted"
-            data-spec-node-heading
-          >
-            <SpecSegments
-              v-if="statementSegments"
-              :segments="statementSegments"
-              :hints="hints"
-              :link-to="props.linkTo"
+          <div class="group flex items-start gap-2">
+            <h3
+              class="max-w-measure text-title font-semibold text-highlighted"
+              data-spec-node-heading
+            >
+              <SpecSegments
+                v-if="statementSegments"
+                :segments="statementSegments"
+                :hints="hints"
+                :link-to="props.linkTo"
+              />
+              <bdi v-else-if="title">{{ title }}</bdi>
+              <template v-else>
+                {{ t('spec.node.untitled') }}
+              </template>
+            </h3>
+            <!-- 節點上的留言 pin（D435 (7)） -->
+            <SpecThreadPin
+              class="mt-1"
+              :kind="kind"
             />
-            <bdi v-else-if="title">{{ title }}</bdi>
-            <template v-else>
-              {{ t('spec.node.untitled') }}
-            </template>
-          </h3>
+          </div>
           <!-- Rule：所屬的 Feature -->
           <p
             v-if="parent"

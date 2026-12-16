@@ -115,17 +115,25 @@ async function close(context: BrowserContext, page: Page): Promise<void> {
 }
 
 const go = (page: Page, path: string) => page.goto(`${server.origin}${path}`, { waitUntil: 'networkidle' })
-const dialog = (page: Page) => page.getByRole('dialog')
+/** 確認的對話框（留言串面板本身在側邊的 dialog 裡，確認框是最後開的那一個）。 */
+const dialog = (page: Page) => page.getByRole('dialog').last()
 const head = (branch: string) => git(remote.path, 'rev-parse', `refs/heads/${branch}`).trim()
-/** 打開一個節點（沒給變更集時看 main，給了時看那個變更集的預覽），等它的留言串面板讀完。 */
-async function openNode(page: Page, id: string, changeSetId?: string): Promise<Locator> {
+/**
+ * 打開一個節點（沒給變更集時看 main，給了時看那個變更集的預覽），按節點標題旁的 pin（給了列時按那一列的 pin），等側邊的留言串面板出來
+ * （D435 (7)）。
+ */
+async function openNode(page: Page, id: string, changeSetId?: string, row?: string): Promise<Locator> {
 	await go(page, `/projects/${slug}/spec?node=${id}${changeSetId ? `&changeSetId=${changeSetId}` : ''}`)
 	const node = page.locator(`[data-spec-node][data-spec-node-id="${id}"]`)
 	await node.locator('[data-spec-node-heading]').waitFor({ timeout: 15_000 })
-	const panel = node.locator('[data-review-threads-panel]')
+	const pin = node.locator(`[data-spec-thread-pin="${row ?? 'node'}"]`)
+	await pin.waitFor({ timeout: 15_000 })
+	await pin.click()
+	const panel = page.locator('[data-review-threads-panel]')
 	await panel.waitFor({ timeout: 15_000 })
 	return panel
 }
+const pinCount = async (page: Page, id: string, target: string) => page.locator(`[data-spec-node][data-spec-node-id="${id}"] [data-spec-thread-pin="${target}"]`).getAttribute('data-spec-thread-pin-count')
 type Thread = { id: string; state: string; blocking: boolean; anchor: Record<string, string>; changeSetId: string | null; openedOn: Record<string, string>; messageCount: number; decision: { body: string } | null }
 async function threadsOn(nodeId: string): Promise<Thread[]> {
 	const response = await api('GET', `/api/projects/${slug}/review-threads?anchorKind=node&anchorId=${nodeId}`)
@@ -162,6 +170,10 @@ describe('threads on a node in the semantic spec tab (D422; phase 1 exit conditi
 			expect(opened).toMatchObject({ state: 'open', blocking: true, anchor: { node: ids.r1 }, changeSetId, openedOn: { changeSetId }, messageCount: 1 })
 			expect(await item.getAttribute('data-review-thread')).toBe(opened!.id)
 			expect(await item.getAttribute('data-thread-blocking')).toBe('true')
+			// 關掉側邊，節點標題旁的 pin 寫出還開著的串有幾串（D435 (7)）。
+			await page.keyboard.press('Escape')
+			await panel.waitFor({ state: 'detached' })
+			await expect.poll(() => pinCount(page, ids.r1!, 'node'), { timeout: 15_000 }).toBe('1')
 
 			// Agent 標成 ready（Agent token 打同一個端點）；重新整理之後看得到。
 			const marked = await fetch(`${server.origin}/api/projects/${slug}/review-threads/${opened!.id}/ready`, { method: 'POST', headers: { 'authorization': `Bearer ${agentToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ body: 'Tenants are included now.' }) })
@@ -188,14 +200,16 @@ describe('threads on a node in the semantic spec tab (D422; phase 1 exit conditi
 		}
 	}, 120_000)
 
-	it('opens a thread on one example row of a Scenario', async () => {
+	it('opens a thread on one example row of a Scenario from the pin on that row, and the pins count it (D435 (7))', async () => {
+		const scenario = await (await api('GET', `/api/projects/${slug}/semantic/nodes/${ids.s2}?branch=main`)).json() as { node: { data: { examples: { rows: { id: string; title: string }[] } } } }
+		const guest = scenario.node.data.examples.rows.find(row => row.title === '訪客')!
 		const { context, page } = await signedIn()
 		try {
-			const panel = await openNode(page, ids.s2!)
+			// 按「訪客」那一列的 pin：面板只看那一列，對象固定，不給選。
+			const panel = await openNode(page, ids.s2!, undefined, guest.id)
 			await panel.locator('[data-threads-empty]').waitFor({ timeout: 15_000 })
-			await panel.locator('[data-thread-open-where]').click()
-			// 列的標題是使用者的資料，前後有 U+2068、U+2069 隔開（和分支名稱一樣），所以照「Example row」和標題找。
-			await page.getByRole('option', { name: /^Example row “\u2068?訪客\u2069?”$/ }).click()
+			expect((await panel.locator('#threads-heading').innerText()).trim()).toBe('Review threads on this example row')
+			expect(await panel.locator('[data-thread-open-where]').count()).toBe(0)
 			await panel.locator('[data-thread-open-blocking] [data-choice="advisory"]').click()
 			await panel.locator('[data-thread-open-body]').fill('Should a visitor with a pass be allowed?')
 			await panel.locator('[data-thread-open-submit]').click()
@@ -203,11 +217,18 @@ describe('threads on a node in the semantic spec tab (D422; phase 1 exit conditi
 			const [opened] = await threadsOn(ids.s2!)
 			expect(opened).toMatchObject({ state: 'open', blocking: false, anchor: { node: ids.s2 }, changeSetId: null })
 			// 錨定的是例子表裡標題是「訪客」的那一列。
-			const scenario = await (await api('GET', `/api/projects/${slug}/semantic/nodes/${ids.s2}?branch=main`)).json() as { node: { data: { examples: { rows: { id: string; title: string }[] } } } }
-			const guest = scenario.node.data.examples.rows.find(row => row.title === '訪客')!
 			expect(opened!.anchor).toEqual({ node: ids.s2, row: guest.id })
-			// 開完之後對象回到整個節點。
 			expect(await panel.locator('[data-thread-open-body]').inputValue()).toBe('')
+			// 關掉側邊：那一列和整個節點的 pin 都是 1（整個節點照 D382 含列上的），其他列沒有。
+			await page.keyboard.press('Escape')
+			await panel.waitFor({ state: 'detached' })
+			await expect.poll(() => pinCount(page, ids.s2!, guest.id), { timeout: 15_000 }).toBe('1')
+			expect(await pinCount(page, ids.s2!, 'node')).toBe('1')
+			const others = scenario.node.data.examples.rows.filter(row => row.id !== guest.id)
+			for (const row of others) expect(await pinCount(page, ids.s2!, row.id)).toBe('0')
+			// 整個節點的 pin 打開的面板列出列上的這一串，還能選對象。
+			await page.locator(`[data-spec-node][data-spec-node-id="${ids.s2}"] [data-spec-thread-pin="node"]`).click()
+			await panel.locator('[data-review-thread]').waitFor({ timeout: 15_000 })
 			expect(await panel.locator('[data-thread-open-where]').innerText()).toContain('The whole node')
 		}
 		finally {
