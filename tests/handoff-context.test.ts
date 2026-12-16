@@ -1170,6 +1170,78 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		expect(fixed.decisions).toEqual([expect.objectContaining({ ref: 't1', kind: 'waive', inEffect: false })])
 	})
 
+	it('counts the positions of every definition a dependency brings in from outside the scope: the whole table and formula positions, and on a Predicate only an out-of-range result it reaches (D411, D423, D314)', () => {
+		// 直接給 readiness 展開和診斷：x 持有展開的表、公式 F 和 Predicate P，沒有展開的公式 G 和性質 Q；y 只持有展開的 Predicate；z 什麼都沒展開。
+		const definitions = [
+			{ id: 'T', kind: 'decisionTable', holder: 'x', from: ['r'] },
+			{ id: 'F', kind: 'formula', holder: 'x', from: ['r'] },
+			{ id: 'P', kind: 'predicate', holder: 'x', from: ['r'] },
+			{ id: 'Q', kind: 'predicate', holder: 'y', from: ['r'] },
+			{ id: 'N', kind: 'noun', from: ['r'] },
+			// 範圍內的 Rule 持有的定義不算這裡的位置（它的診斷照範圍內的規則算）。
+			{ id: 'H', kind: 'formula', holder: 'r', from: ['r'] },
+		] as const
+		const expansion = { scope: { id: 'r', kind: 'rule' }, nodes: [{ id: 'r', kind: 'rule', role: 'scope' }], references: [], stories: [], fixtures: [], lifecycles: [], definitions } as never
+		expect(expandedDefinitionHolders(expansion)).toEqual(['x', 'y'])
+		const known = (node: string, code: string, path: string) => ({ level: 'advisory' as const, kind: 'knownContradiction' as const, code, node, path, message: `${code} at ${node}${path}` })
+		const listed = [
+			known('x', 'decision_table.contradiction', '/decisionTable/rules/1'),
+			known('x', 'formula.result_out_of_range', '/expression/formulas/F'),
+			// 公式自己的值域主張沒有抓到、展開的 Predicate 抽樣時碰到依賴的公式超出值域：報在 Predicate 的位置上，也算（D314）。
+			known('x', 'formula.result_out_of_range', '/expression/predicates/P'),
+			known('y', 'formula.result_out_of_range', '/expression/predicates/Q'),
+		]
+		const ignored = [
+			// 沒有展開的公式、性質、錨點，名字以 F 開頭的別的公式，展開的公式底下的未完成。
+			known('x', 'formula.result_out_of_range', '/expression/formulas/G'),
+			known('x', 'formula.result_out_of_range', '/expression/formulas/FF'),
+			known('x', 'property.counterexample', '/expression/properties/Q'),
+			known('x', 'anchor.assume_counterexample', '/anchors/0/assume'),
+			{ level: 'advisory' as const, kind: 'unfinished' as const, code: 'formula.branch_unreachable', node: 'x', path: '/expression/formulas/F/expression/branches/0', message: 'unreachable' },
+			// Predicate 的位置上只算超出值域。
+			known('x', 'predicate.some_other_contradiction', '/expression/predicates/P'),
+			known('z', 'formula.result_out_of_range', '/expression/formulas/F'),
+		]
+		const result = computeHandoffReadiness({ source: MAIN, expansion, pinned: { resources: [] } as never, diagnostics: [...ignored, ...listed], coverage: { gaps: [], findings: [] }, threads: [] })
+		expect(result.readiness.blocking.map(entry => [entry.kind, entry.finding.code, entry.finding.node, entry.finding.path])).toEqual(listed.map(item => ['knownContradiction', item.code, item.node, item.path]))
+		expect(result.readiness.advisory).toEqual([])
+	})
+
+	it('counts a waiver that names no finding on the Rule holding such a formula only while it covers the contradiction there (D411, D423)', async () => {
+		// 只用字面值的公式：矛盾只牽涉 x8 自己，沒有寫 `finding` 的豁免綁得上（D329）。
+		const money = { type: 'money', currency: 'TWD', scale: 0, min: '0' }
+		const lit = (value: string) => ({ literal: { type: 'money', currency: 'TWD', value } })
+		const workspace = await doorWorkspace([
+			rule('tmp:x8', 'tmp:x', '手續費是一減二。', { expression: { formulas: { fee: { title: '手續費', type: money, expression: { op: 'sub', args: [lit('1'), lit('2')] } } } } }),
+			rule('tmp:r8', 'tmp:f', '總費用是手續費。', { expression: { formulas: { total: { title: '總費用', type: { type: 'money', currency: 'TWD', scale: 0 }, expression: { op: 'add', args: [{ formula: 'fee' }, lit('0')] } } } } }),
+		])
+		const { engine, ids } = workspace
+		const name = namer(ids)
+		const { evaluator, found } = await at(workspace)
+		const fee = found.find(item => item.node === ids.x8 && item.code === 'formula.result_out_of_range')!
+		expect(fee.path).toMatch(/^\/expression\/formulas\//u)
+		const outside = (entries: readonly ReadinessEntry[]) => brief(entries, name).filter(row => row[2] === 'x8')
+		const blocked = [['knownContradiction', 'formula.result_out_of_range', 'x8', fee.path]]
+		expect(outside((await context(workspace, ids.f!)).readiness.blocking)).toEqual(blocked)
+
+		const whole = bound(bindDecision(evaluator, found, { node: ids.x8!, kind: 'rule' }, { kind: 'waive' }))
+		expect(whole.finding).toBeUndefined()
+		const waived = await context(workspace, ids.f!, { threads: [thread('t1', { node: ids.x8! }, decided(whole))] })
+		expect(outside(waived.readiness.blocking)).toEqual([])
+		expect(waived.readiness.advisory.filter(entry => entry.finding.node === ids.x8).map(entry => [entry.finding.path, entry.waiver])).toEqual([[fee.path, 't1']])
+		expect(waived.decisions.map(decision => [decision.ref, decision.inEffect])).toEqual([['t1', true]])
+
+		// 公式改好之後這份豁免認不出和公式有關，不再列。
+		await updateRule(engine, ids.x8!, data => {
+			const expression = data.expression as { formulas: Record<string, JsonObject> }
+			return { ...data, expression: { ...expression, formulas: Object.fromEntries(Object.entries(expression.formulas).map(([id, element]) => [id, { ...element, expression: { ...(element.expression as JsonObject), op: 'add' } }])) } }
+		})
+		clearDerivedIndexCache()
+		const fixed = await context(workspace, ids.f!, { threads: [thread('t1', { node: ids.x8! }, decided(whole))] })
+		expect(outside(fixed.readiness.blocking)).toEqual([])
+		expect(fixed.decisions).toEqual([])
+	})
+
 	it('counts accepted evidence on a Rule and a waiver on the Lifecycle an anchor sits on, each while its digest holds (11 §6, D278)', async () => {
 		const workspace = await doorWorkspace()
 		const { engine, ids } = workspace
