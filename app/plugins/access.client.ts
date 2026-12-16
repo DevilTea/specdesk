@@ -39,7 +39,7 @@ export default defineNuxtPlugin({
 		function sessionEnded(path: string): void {
 			if (redirecting || path === '/api/session' || path.startsWith('/api/auth/')) return
 			const current = router.currentRoute.value
-			if (current.path === '/login' || current.path === '/setup-password') return
+			if (current.path === '/login' || current.path === '/setup-password' || current.path === '/setup-admin') return
 			redirecting = true
 			// Forget the account locally; asking the server again would only repeat the 401.
 			useAccess().expire()

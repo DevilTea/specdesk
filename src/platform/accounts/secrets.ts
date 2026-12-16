@@ -84,6 +84,14 @@ export function setupLinkUrl(origin: string, token: string): string {
 	return `${origin}/setup-password#${token}`
 }
 
+/**
+ * 建立第一位平台管理員的一次性連結（29 §2〔推得：D433〕）：權杖和設定連結同一個形狀，萬一被 log 印出來照樣會遮掉；
+ * 伺服器自己印的那一次另外直接寫到標準輸出（`src/server/first-admin.ts`）。
+ */
+export function firstAdminLinkUrl(origin: string, token: string): string {
+	return `${origin}/setup-admin#${token}`
+}
+
 // ---- session cookie ----
 
 /**

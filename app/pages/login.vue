@@ -8,7 +8,7 @@ import { safeRedirectPath } from '../utils/safe-redirect'
 /**
  * 登入（P0-05、29 §3、D118）：平台帳號的帳號名稱或 email 加密碼，交給本機密碼提供者
  * （`POST /api/auth/sign-in`）。忘記密碼時由平台管理員重新產生設定連結。
- * 設定好密碼的頁面（`/setup-password`）帶 `username` 和 `passwordSet` 回來，這裡先填好帳號名稱。
+ * 設定好密碼的頁面（`/setup-password`）和建立第一位平台管理員的頁面（`/setup-admin`）帶 `username` 和 `passwordSet` 回來，這裡先填好帳號名稱。
  */
 definePageMeta({ layout: false })
 

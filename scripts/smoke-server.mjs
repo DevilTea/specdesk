@@ -427,14 +427,23 @@ async function smokeConfiguredOrigins() {
 		if (output.includes(`warning: ${secureOrigin}`)) throw new Error(`specdesk dev warned about the https origin.\n${output}`)
 		// An http origin is listed, so the wildcard bind does not get the https-only warning.
 		if (output.includes('only https origins')) throw new Error(`specdesk dev printed the https-only warning with an http origin listed.\n${output}`)
-		// People sign in with platform accounts (P0-05): the first run prints how to create and link one, and no sign-in link.
+		// People sign in with platform accounts (P0-05): the first run prints a one-time link to create the first platform
+		// administrator on the first configured origin, mentions the CLI instead, and prints no sign-in link (29 §2, D433).
 		if (!output.includes('specdesk account create <username> --admin') || output.includes('/login#'))
 			throw new Error(`The first-run output does not say how to create the first platform administrator, or still prints a sign-in link.\n${output}`)
+		const firstAdminToken = output.match(/(\S+)\/setup-admin#(specdesk_setup_[a-z2-7]{52})/u)
+		if (firstAdminToken?.[1] !== lanOrigin) throw new Error(`The first-run output does not print the link for the first platform administrator on ${lanOrigin}.\n${output}`)
+		const loopbackOrigin = `http://127.0.0.1:${port}`
+		const firstAdminLink = await request('POST', '/api/auth/first-admin-link', { 'content-type': 'application/json', origin: loopbackOrigin }, JSON.stringify({ token: firstAdminToken[2] }))
+		if (firstAdminLink.status !== 200) throw new Error(`The printed link for the first platform administrator was refused (HTTP ${firstAdminLink.status}): ${firstAdminLink.body}`)
 
 		// The loopback default still holds.
 		if ((await request('GET', '/api/health', {})).status !== 200) throw new Error('The loopback URL stopped answering with configured origins.')
 		// 這個資料目錄的專案：同一個 bare repo，在這個平台上走一次 G0（綁定只在同一個平台裡檢查）。
 		await bootstrapProject(specdeskCli, { username: 'origins-admin', slug: 'smoke', remote: remoteRepository, home: originsHome })
+		// The administrator the CLI created voids the printed link (D433).
+		const voided = await request('POST', '/api/auth/first-admin-link', { 'content-type': 'application/json', origin: loopbackOrigin }, JSON.stringify({ token: firstAdminToken[2] }))
+		if (voided.status !== 410 || codeOf(voided.body) !== 'account.platform_initialized') throw new Error(`The link for the first platform administrator still answered after the CLI created an account (HTTP ${voided.status}): ${voided.body}`)
 
 		// Host and Origin acceptance through the LAN proxy. 專案的 token（P0-07）在 loopback URL 上登入後建立。
 		const token = await issueProjectToken(specdeskCli, 'origin-agent', 'UX,專案設定', 'agent', 'smoke')

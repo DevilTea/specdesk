@@ -13,7 +13,7 @@
   2. 規格撰寫只用 MCP 是第一版的範圍選擇，不是必要條件。為了匯入和遷移，透過 HTTP（個人 token）開放批次寫入，在 dogfood 之後評估（[24](24-mcp-skills.md) §3）。
   - 降級路徑：平台停擺時，Workspace 的 JSON 仍然在 Git 裡讀得到；在服務以外做的修改，由 merge 的驗證抓出來（[21](21-relations.md) §4）。
 - **配置不受 D9 限制**〔共識：D56〕：Workspace 設定、模組、Partition 和指派屬於專案配置，不是規格內容。有「Workspace 配置：撰寫」權限的成員可以在 Workbench 完成，Agent 也可以透過 MCP 修改，都要經過核准和 merge（見 [20](20-storage-identity.md) §6）。
-- ~~**第一個 owner**〔D29〕：由 CLI 建立~~：改成第一位平台管理員由 CLI 建立；專案的建立者預設得到「專案管理」和「專案設定」職責，專案的 G0 由有「專案管理」的成員執行（D117、D131，見 [29](29-platform-accounts.md) §2、§6）。
+- ~~**第一個 owner**〔D29〕：由 CLI 建立~~：改成第一位平台管理員由 CLI 建立，之後再改成平時用伺服器印出的一次性連結在網頁上建立（D433）；專案的建立者預設得到「專案管理」和「專案設定」職責，專案的 G0 由有「專案管理」的成員執行（D117、D131，見 [29](29-platform-accounts.md) §2、§6）。
 - **人核准 canonical 內容**〔共識：交接文件〕：Agent 可以分析、提案、協助修改，但不能擅自提升規格的權威性。
 - **核准由 specdesk 處理**〔共識：D22〕：內容在 Workbench 審查，變更集由 specdesk merge 進目標分支（見 [23 Git](23-git-team-server.md)），不經過 GitHub／GitLab 的 PR／MR。2026-11-20 起核准和 merge 分成兩個動作（D124，見 §2.1）。
 - **核准自己的變更**〔共識：D23〕：做成 Workspace 設定。預設允許，團隊可以改成「核准人必須不是作者」。2026-11-20 起套用在每一次核准上（D124）。

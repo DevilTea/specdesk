@@ -123,6 +123,23 @@
       },
       "tooLong": "密碼最多 {count} 個字元。"
     },
+    "firstAdmin": {
+      "title": "建立第一位平台管理員",
+      "description": "這個平台還沒有任何帳號。在這裡建立的帳號會成為第一位平台管理員，建立後這個連結就失效。",
+      "checking": "正在檢查連結…",
+      "optional": "可以不填。",
+      "submit": "建立管理員",
+      "signInLink": "前往登入",
+      "errors": {
+        "missing": "這個頁面需要伺服器啟動時印在 log 裡的一次性連結，請開啟完整的連結。",
+        "invalid": "這個連結無效，可能輸入錯誤，或伺服器已經重新啟動、印出了新的連結。請開啟 log 裡最新的連結。",
+        "expired": "這個連結已經失效。平台還沒有帳號時，伺服器會在 log 裡印出新的連結。",
+        "initialized": "這個平台已經有帳號了，所以這個連結不能再用。請登入，或洽平台管理員。",
+        "rateLimited": "這個位址送出的無效連結過多，請稍候再試。",
+        "failed": "無法檢查連結，請再試一次。",
+        "busy": "伺服器正忙著驗證密碼，請稍後再試。"
+      }
+    },
     "chip": {
       "signOut": "登出",
       "signedOut": "已登出。",
@@ -290,7 +307,8 @@
       "setup_link_expired": "這個設定連結已經失效。",
       "setup_link_used": "這個設定連結已經用過了。",
       "password_too_short": "密碼太短。",
-      "password_too_long": "密碼太長。"
+      "password_too_long": "密碼太長。",
+      "platform_initialized": "這個平台已經有帳號了，建立第一位平台管理員的連結不能再用。"
     },
     "platform": {
       "admin_origin_rejected": "平台管理只能在伺服器主機的本機迴路網址或 HTTPS 網址上進行，不會透過網路上未加密的 HTTP 進行。",

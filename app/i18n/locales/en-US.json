@@ -123,6 +123,23 @@
       },
       "tooLong": "Use at most {count} characters."
     },
+    "firstAdmin": {
+      "title": "Create the first platform administrator",
+      "description": "This platform has no accounts yet. The account you create here becomes its first platform administrator, and this link stops working.",
+      "checking": "Checking the link…",
+      "optional": "Optional.",
+      "submit": "Create administrator",
+      "signInLink": "Go to sign in",
+      "errors": {
+        "missing": "This page needs the one-time link that the server printed in its log when it started. Open the whole link.",
+        "invalid": "This link is not valid. It may be mistyped, or the server restarted or printed a newer link. Open the newest link from the server log.",
+        "expired": "This link has expired. The server prints a new one in its log while the platform has no accounts.",
+        "initialized": "This platform already has accounts, so this link no longer works. Sign in, or ask a platform administrator.",
+        "rateLimited": "Too many invalid links from this address. Wait a while and try again.",
+        "failed": "The link could not be checked. Try again.",
+        "busy": "The server is busy checking passwords. Try again in a moment."
+      }
+    },
     "chip": {
       "signOut": "Sign out",
       "signedOut": "Signed out.",
@@ -290,7 +307,8 @@
       "setup_link_expired": "This setup link has expired.",
       "setup_link_used": "This setup link was already used.",
       "password_too_short": "The password is too short.",
-      "password_too_long": "The password is too long."
+      "password_too_long": "The password is too long.",
+      "platform_initialized": "This platform already has accounts, so the link for the first platform administrator no longer works."
     },
     "platform": {
       "admin_origin_rejected": "Platform administration is available only on the server host’s loopback URL or on an https address, never over plain HTTP on the network.",

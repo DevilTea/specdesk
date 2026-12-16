@@ -41,7 +41,7 @@
 | D26 | 本機的 bare repo 路徑或 `file://` URL 也可以當作遠端，給試用和自動化測試使用 | [23](cross-cutting/23-git-team-server.md) |
 | D27 | 認證：specdesk 只需要一把 SSH 私鑰或一個 HTTPS token。SSH 私鑰可以由服務產生（建議），也可以匯入既有的私鑰（Workbench 要明確警告風險）；公鑰在平台上要註冊成 repo 的 deploy key、掛在某人的帳號或專用機器帳號上，由團隊決定，specdesk 不區分。本機部署另外可以直接使用主機的 Git 憑證。不做 GitHub App（認證改成每個專案一份、加密存在平台資料庫；GitHub App 從「不做」改列 backlog，見 D119、D120）（主機的 Git 憑證不使用，見 D171） | [23](cross-cutting/23-git-team-server.md) |
 | D28 | 新增「允許的目標分支」設定，放在 Workspace 設定（擴充成兩種 merge 的允許方向，見 D83） | [23](cross-cutting/23-git-team-server.md) |
-| D29 | 第一個 owner 沿用 uiux 的做法，由 CLI 建立（改成第一位平台管理員由 CLI 建立，見 D117） | [22](cross-cutting/22-access-approval.md) |
+| D29 | 第一個 owner 沿用 uiux 的做法，由 CLI 建立（改成第一位平台管理員由 CLI 建立，見 D117；再改成平時用伺服器印出的一次性連結在網頁上建立，CLI 保留，見 D433） | [22](cross-cutting/22-access-approval.md) |
 | D30 | Design System 套件是單檔封裝的套件，依 specdesk 制定的 export interface 對接；在 specdesk 之外產製，第一版由人手動上傳或由 Agent 透過 MCP 上傳；服務以內容 hash 當作內部版本識別；specdesk 只使用套件並提供內容瀏覽；套件的規格和產製方式要有說明文件和對應的 skill | [13](domains/13-design-system.md) |
 | D31 | Asset 由 20 章負責，是各區塊共用的資源，不另外開區塊 | [20](cross-cutting/20-storage-identity.md) |
 | D32 | 拆開原本的 17 章：Review 和決策紀錄改成跨區塊機制（27 章），渲染證據併入 14 正式 UI 規格 | [14](domains/14-ui-spec.md)、[27](cross-cutting/27-review.md) |
@@ -134,7 +134,7 @@
 | D114 | 第一版不做，列入 backlog：證據擴充到語意規格（例如擷取 Scenario 對應的 Flow）；範例資料互相引用（第一版每份資料集各自獨立）；多語系的範例資料（第一版的範例資料不分語系） | [14](domains/14-ui-spec.md)、[19](domains/19-test-cases.md)、[backlog](backlog.md) |
 | D115 | 交易日誌和鎖放在服務的資料目錄，不放在 Workspace 裡，也不放在 `.git` 底下（由 D25、D72 推導）；沒有引用的 Asset 不自動清理，刪除走軟刪除，永久清除併入 D97 的 backlog 項目 | [20](cross-cutting/20-storage-identity.md) |
 | D116 | 剩下小題的決定時機：合併前限制的完整清單和 trailer 格式在第 0 階段開工前決定；Design System 套件的 manifest schema 在第 2 階段開工前決定，大小上限的數值在實作時決定；OpenAPI 函式庫在第 4 階段實作時決定；各階段的 Workbench 畫面在各區塊做 UI 時決定（語意規格的畫面提前決定，見 D142）；key 層級的說明和字數上限已在 backlog | [26](cross-cutting/26-packaging-migration.md) |
-| D117 | 改成一個平台集中管理多個專案：層級只有平台和專案（中間層列入 backlog）；一個專案對應一個規格 repo 和一個 Workspace；MCP 和 API 端點依專案區分；平台角色是平台管理員和一般使用者，建立專案的權限由平台設定決定；平台管理員不自動看到專案內容，可以把自己或別人加進專案並給予「專案管理」，記進 audit log；第一位平台管理員由 CLI 建立；G0 改成每個專案建立時各自完成，建立者自動得到「專案管理」；compose 跟著平台部署；停用帳號時所有專案的成員關係、session 和 token 一起失效 | [29](cross-cutting/29-platform-accounts.md)、[22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md)、[25](cross-cutting/25-deployment.md) |
+| D117 | 改成一個平台集中管理多個專案：層級只有平台和專案（中間層列入 backlog）；一個專案對應一個規格 repo 和一個 Workspace；MCP 和 API 端點依專案區分；平台角色是平台管理員和一般使用者，建立專案的權限由平台設定決定；平台管理員不自動看到專案內容，可以把自己或別人加進專案並給予「專案管理」，記進 audit log；第一位平台管理員由 CLI 建立（修訂：也可以用伺服器印出的一次性連結在網頁上建立，見 D433）；G0 改成每個專案建立時各自完成，建立者自動得到「專案管理」；compose 跟著平台部署；停用帳號時所有專案的成員關係、session 和 token 一起失效 | [29](cross-cutting/29-platform-accounts.md)、[22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md)、[25](cross-cutting/25-deployment.md) |
 | D118 | 帳號和登入方式分開：帳號有內部 ID，外部身分用「提供者加 subject」連結；session 和 token 由平台自己發；提供者分成輸入帳號密碼（本機、LDAP bind）和轉址（OIDC）兩類，可以同時啟用多種；第一版只有本機帳號密碼，管理員產生一次性設定連結、使用者自己設定密碼，argon2id，登入頻率限制；MFA、MCP 的 OAuth 授權、OIDC groups 對應、SCIM、閒置停用 token 列入 backlog | [29](cross-cutting/29-platform-accounts.md) |
 | D119 | GitHub／GitLab 只當規格 repo 的存放區和 release 快照的 CI（由 tag push 觸發，快照存成 Release asset）；憑證維持 specdesk 產生的 SSH 金鑰（建議）和 HTTPS token 兩種，每個專案一份；部署文件寫各平台建議的設定（GitHub：deploy key 加上 ruleset bypass；GitLab 自架版：project access token 或 service account 建立的 deploy key；gitlab.com Free：service account 建立的 deploy key）；HTTPS token 的到期日由人填入並提醒；認證失敗時專案顯示「認證失效」並暫停寫入；GitHub App 列入 backlog；自訂 ref、classic 分支保護、ruleset 選項、tag 觸發 CI、GitLab bot 推送名單在第 0 階段實測 | [23](cross-cutting/23-git-team-server.md)、[28](cross-cutting/28-release-snapshot.md) |
 | D120 | 資料庫第一版同時支援 SQLite 和 PostgreSQL，用環境變數選擇，預設 SQLite；只用共通的 SQL，資料庫 schema migration 在 CI 兩邊都跑；鎖由應用層管理；整個平台共用一個資料庫；Git 認證加密後存在資料庫；仍然是單一實例，高可用列入 backlog | [29](cross-cutting/29-platform-accounts.md)、[20](cross-cutting/20-storage-identity.md)、[25](cross-cutting/25-deployment.md) |
@@ -616,6 +616,15 @@
 | # | 決定 | 章節 |
 | --- | --- | --- |
 | D432 | 平台資料庫的 migration merge 到 main 就算已經發布：之後不能修改、刪除、改版本號或調整順序，要改就在清單最後再加一個。PR 還沒 merge 時照常可以改。理由：長期使用的實例會跟著 main 的 commit 升級，資料庫記下已套用的版本號，main 上的 migration 被改過，那個資料庫的 schema 就和程式以為的不一致，又沒有工具可以修，只能從備份還原。另一個做法是只部署正式版本，在那之前不跟 main 升級，沒有採用：specdesk 還沒有 release 流程和發佈的映像。這條只管平台資料庫的 migration；Workspace 的格式照 D112、D162，發佈前格式改變時由 Agent 或一次性的腳本調整。例子：版本 17 的表格不再需要時，照版本 19 的做法另外加一個刪表的 migration，不從清單拿掉版本 17 | [29](cross-cutting/29-platform-accounts.md) §5 |
+
+## 2026-12-16（owner 在對話中決定第一位平台管理員改用一次性連結在網頁上建立）
+
+背景：owner 把 specdesk 架在 homelab 上之後，第一位平台管理員只能在主機上用 `specdesk account create <username> --admin` 建立（D29、D117、D193），要先進主機、進容器才能開始用，owner 覺得一般人這樣操作太麻煩，提議服務建立時自動有一個臨時的 setup admin，正式加入管理員之後停用。Claude 建議不要臨時帳號，改成伺服器在還沒有任何帳號時印出一次性連結；owner 在 2026-12-16 的對話裡同意這個方向並要求實作（D433）。D434 是 Claude 實作時自己定的細節，owner 還沒逐點看過。
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D433 | 平台還沒有任何帳號時，伺服器自動產生建立第一位平台管理員的一次性連結，印在服務的 log；開連結的人在網頁上填帳號名稱和密碼，建立的帳號就是平台管理員。連結用過，或平台已經用任何方式有了帳號（包括 CLI），就作廢，之後不再產生。不建立臨時帳號、沒有預設密碼。`specdesk account create <username> --admin` 照樣可以用（D193）。修訂 D29、D117「第一位平台管理員由 CLI 建立」。理由：部署的人不用進主機或容器下指令，打開 log 裡的連結就能開始用。另一個做法是服務建立時自動建一個臨時的 setup admin，正式管理員加入後停用，沒有採用：臨時帳號是一組固定的帳號密碼，停用前一直有效，還要記得停用，停用之前在 audit log 和帳號清單裡也多一個不屬於任何人的帳號；印預設密碼也一樣沒有採用。例子：第一次啟動 homelab 的實例，`docker logs` 裡有一行 `https://specdesk.example/setup-admin#specdesk_setup_…`，部署的人打開它建立 `mei`，之後連結就不能再用 | [29](cross-cutting/29-platform-accounts.md) §2、§6 |
+| D434 | D433 的細節：(1) 連結只在「平台沒有任何帳號」時產生，停用的帳號也算帳號；帳號不會被刪除，所以建立過一次就不會再產生，停用或拿掉最後一位平台管理員之後照 D195 由 CLI 補救。(2) 連結只存在伺服器程序的記憶體（權杖的雜湊和到期時間），不進資料庫、不加 migration；重新啟動時舊連結作廢、印出新的。CLI 不產生這個連結。(3) 有效 24 小時（同 D195 設定連結的預設值）；到期時平台還是沒有帳號，伺服器印新的。(4) 權杖和設定連結同一個形狀（`specdesk_setup_` 開頭），其他 log 照樣遮掉；伺服器印的這一次直接寫到標準輸出，不經過 log 等級和遮罩，所以 `SPECDESK_LOG_LEVEL=warn` 時也看得到。訊息提醒拿到連結的人就能建立管理員，log 要保密，並寫出改用 CLI 的指令。(5) 連結的 origin 是第一個設定的公開網址（`SPECDESK_PUBLIC_URL` 或 `--origin`），沒有設定時用伺服器內部的 loopback origin。(6) 頁面是 `/setup-admin`，權杖放在 URL fragment，讀到就從網址列拿掉（同 `/setup-password`）；欄位是帳號名稱、顯示名稱和電子郵件（後兩個可以不填）、密碼，密碼在這裡直接設定。欄位不合法或密碼太短時連結不會用掉。(7) 建立帳號的交易裡再確認一次沒有任何帳號：SQLite 的寫入交易本來就依序執行，PostgreSQL 先鎖 `accounts` 表，所以同時送出的兩個請求只有一個成立，晚到的得到 `account.platform_initialized`（HTTP 410）。錯的權杖是 `account.setup_link_invalid`，算進設定連結的頻率限制；過期是 `account.setup_link_expired`。(8) audit log 記一筆 `account.created`，操作者是匿名（`anonymous`），細節帶 `via: first_admin_link`。理由：記憶體裡的連結不需要改資料庫，也不會因為忘記清掉而留在資料庫裡；重新啟動就換新的，log 外流的舊連結跟著作廢。另一個做法是把連結存進資料庫，讓 CLI 也能印，沒有採用：要多一個 migration（D432 之後就不能再改），好處只有 CLI 也能印，而 CLI 本來就能直接建立管理員。例子：服務啟動後部署的人隔天才看 log，第一條連結已經過期，log 裡有伺服器在到期時印的第二條，用第二條建立 | [29](cross-cutting/29-platform-accounts.md) §2、§3 |
 
 ## 既有、可以重用的決策
 

@@ -1,4 +1,4 @@
-import type { Kysely, Transaction } from 'kysely'
+import { PostgresAdapter, sql, type Kysely, type Transaction } from 'kysely'
 
 import { generateUuidV7 } from '../../domain/uuid-v7'
 import { diagnostics } from '../../logging/diagnostics'
@@ -26,6 +26,8 @@ import { generateSetupToken, hashSecret, issueSessionCookie, parseSessionCookie,
  * - 停用只是旗標，可以恢復；停用時 session 和還沒用的設定連結一起作廢，恢復後不會回來（D117、D187）。
  *   「停用讓某個專案沒有專案管理時標成沒有人管理」屬於 P0-06 的專案：那邊從資料判斷（專案裡還有沒有啟用中
  *   的專案管理），不依賴這裡的事件，所以 CLI 在別的程序停用帳號時也一樣成立。
+ * - 平台還沒有任何帳號時，伺服器用 {@link AccountService.issueFirstAdminLink} 產生建立第一位平台管理員的一次性連結
+ *   （29 §2，D433）。連結只存在這個程序的記憶體裡（權杖的雜湊和到期時間），不進資料庫；CLI 的實例不產生。
  */
 
 export const USERNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/u
@@ -62,6 +64,7 @@ export type AccountErrorCode
 		| 'account.setup_link_used'
 		| 'account.password_too_short'
 		| 'account.password_too_long'
+		| 'account.platform_initialized'
 		| 'auth.invalid_credentials'
 		| 'auth.provider_unavailable'
 		| 'auth.rate_limited'
@@ -82,6 +85,7 @@ export const ACCOUNT_ERROR_HTTP_STATUS: Readonly<Partial<Record<AccountErrorCode
 	'account.setup_link_invalid': 404,
 	'account.setup_link_expired': 410,
 	'account.setup_link_used': 410,
+	'account.platform_initialized': 410,
 	'auth.invalid_credentials': 401,
 	'auth.rate_limited': 429,
 	'auth.busy': 503,
@@ -234,6 +238,8 @@ export class AccountService {
 	readonly #touched = new Map<string, { accountId: string; at: number; written: number }>()
 	readonly #touchedMax: number
 	readonly #listeners = new Set<(change: AccountChange) => void>()
+	/** 建立第一位平台管理員的連結（D433）：權杖的雜湊和到期時間，只在記憶體；重新啟動就沒有了。 */
+	#firstAdmin: { tokenHash: string; expiresAt: number } | undefined
 
 	constructor(options: AccountServiceOptions) {
 		this.#db = options.db
@@ -510,6 +516,86 @@ export class AccountService {
 		this.#forgetSessions(outcome.accountId)
 		this.#emit({ accountId: outcome.accountId, kind: 'sessions_revoked' })
 		return outcome.view
+	}
+
+	// ---- 第一位平台管理員（D433）----
+
+	async #hasAccounts(executor: Kysely<PlatformSchema>): Promise<boolean> {
+		return (await executor.selectFrom('accounts').select('id').limit(1).executeTakeFirst()) !== undefined
+	}
+
+	#platformInitialized(): AccountError {
+		this.#firstAdmin = undefined
+		return new AccountError('account.platform_initialized', 'This platform already has accounts, so the link for the first platform administrator no longer works. Sign in, or ask a platform administrator.')
+	}
+
+	#firstAdminFailure(token: unknown, now: number): AccountError | undefined {
+		const link = this.#firstAdmin
+		if (!link || typeof token !== 'string' || !SETUP_TOKEN_PATTERN.test(token) || !secretMatchesHash(token, link.tokenHash))
+			return new AccountError('account.setup_link_invalid', 'This link is not valid: it was mistyped, or the server restarted or printed a newer link in its log. Open the newest link from the server log.')
+		if (link.expiresAt <= now) return new AccountError('account.setup_link_expired', 'This link has expired. The server prints a new one in its log while the platform has no accounts.')
+		return undefined
+	}
+
+	/**
+	 * 平台還沒有任何帳號時，產生建立第一位平台管理員的一次性連結（29 §2，D433），取代這個程序先前產生的連結；已經有帳號時
+	 * 回傳 undefined。「沒有任何帳號」包括停用的帳號和一般帳號：帳號不會被刪除，所以建立過一次之後就不會再產生；停用或拿掉
+	 * 最後一位平台管理員之後照 D195 由 CLI 補救。
+	 */
+	async issueFirstAdminLink(options: Readonly<{ hours?: number }> = {}): Promise<IssuedSetupLink | undefined> {
+		const hours = setupLinkHours(options.hours)
+		if (await this.#hasAccounts(this.#db)) {
+			this.#firstAdmin = undefined
+			return undefined
+		}
+		const token = generateSetupToken()
+		const expiresAt = this.#now() + hours * HOUR_MS
+		this.#firstAdmin = { tokenHash: hashSecret(token), expiresAt }
+		return { token, expiresAt: iso(expiresAt)! }
+	}
+
+	/** 建立第一位平台管理員的頁面先看一下連結：到期時間和密碼最短長度。 */
+	async inspectFirstAdminLink(token: string, meta: Readonly<{ clientAddress: string }>): Promise<Readonly<{ expiresAt: string; passwordMinLength: number }>> {
+		return this.#withSetupLimit(meta.clientAddress, async () => {
+			if (await this.#hasAccounts(this.#db)) throw this.#platformInitialized()
+			const failure = this.#firstAdminFailure(token, this.#now())
+			if (failure) throw failure
+			return { expiresAt: iso(this.#firstAdmin!.expiresAt)!, passwordMinLength: this.#policy.passwordMinLength }
+		})
+	}
+
+	/**
+	 * 用建立第一位平台管理員的連結建立帳號：平台管理員，密碼由拿著連結的人設定（D433）。平台在同一個交易裡確認還沒有任何帳號，
+	 * 所以同時送出的兩個請求、或 CLI 同時建立的帳號，只有一個成立：SQLite 的 `BEGIN IMMEDIATE` 讓寫入交易依序執行，PostgreSQL
+	 * 鎖住 `accounts` 表（和插入帳號的交易互斥）。成功後連結作廢。欄位不合法或密碼太短時連結不會被用掉。
+	 */
+	async createFirstAdmin(token: string, input: Readonly<{ username: string; displayName?: string; email?: string | null; password: unknown }>, meta: Readonly<{ clientAddress: string }>): Promise<AccountView> {
+		return this.#withSetupLimit(meta.clientAddress, () => this.#createFirstAdmin(token, input))
+	}
+
+	async #createFirstAdmin(token: string, input: Readonly<{ username: string; displayName?: string; email?: string | null; password: unknown }>): Promise<AccountView> {
+		if (await this.#hasAccounts(this.#db)) throw this.#platformInitialized()
+		const preview = this.#firstAdminFailure(token, this.#now())
+		if (preview) throw preview
+		const username = normalizeUsername(input.username)
+		const email = normalizeEmail(input.email)
+		const displayName = normalizeDisplayName(input.displayName, username)
+		const checked = this.#checkPassword(input.password)
+		const passwordHash = await this.#passwords.hash(checked).catch((error: unknown) => { throw busyOr(error) })
+		const view = await this.#transaction(async (trx) => {
+			if (trx.getExecutor().adapter instanceof PostgresAdapter) await sql`lock table accounts in share row exclusive mode`.execute(trx)
+			if (await this.#hasAccounts(trx)) throw this.#platformInitialized()
+			const now = this.#now()
+			const failure = this.#firstAdminFailure(token, now)
+			if (failure) throw failure
+			const id = generateUuidV7()
+			await trx.insertInto('accounts').values({ id, username, display_name: displayName, email, is_admin: 1, deactivated_at: null, credentials_revoked_at: null, created_at: now, updated_at: now }).execute()
+			await trx.insertInto('account_passwords').values({ account_id: id, password_hash: passwordHash, set_at: now }).execute()
+			await recordAudit(trx, { actor: { kind: 'anonymous' }, action: 'account.created', target: { kind: 'account', id }, details: { username, admin: true, via: 'first_admin_link' } }, now)
+			return this.#view(trx, await this.#row(trx, id))
+		})
+		this.#firstAdmin = undefined
+		return view
 	}
 
 	/** 停用帳號（只是旗標）：session 和還沒用的設定連結一起作廢。已經停用時什麼都不做。 */

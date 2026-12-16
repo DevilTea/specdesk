@@ -460,6 +460,14 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
   - **測試**：`packages/bedrock/src/lifecycle/model-assertions.unit.test.ts` 新增 7 個（根上被濾掉的 `enabled`、出口全被濾掉是 `deadEnd`、final 不算 `deadEnd`、`member` 選的 `enabled` 和 `deadEnd` 不看過濾而根上的 observable 看、transition 的 `when` 和 `assert`、`response` 的 `when` 和 `assert`、巢狀宣告自己的過濾）；原本「過濾時狀態謂詞看模型」的測試改成新的結論。`tests/guard-abstraction.test.ts` 新增一個：`not enabled` 的 invariant 在 guard 擋住時從不成立改列資訊，`not deadEnd` 在 guard 拿掉所有出口時改成不成立並附上反例的值。改回舊的 bedrock 時兩邊的新測試都會失敗，拿掉 transition 和 `response` 的 `when` 帶的過濾時新測試也會失敗（確認過）。specdesk-spec 本身不在這個 repo，驗收的情況由 `guard-abstraction.test.ts` 用同樣形狀的模型重現。獨立 review（Opus）沒有阻擋問題，該修的兩點照改（說明寫準是每個被分析的宣告、補 transition 和 `when` 的測試），小建議一起改。
   - **沒查清的**：跑 13 個 Lifecycle、guard、衝擊、覆蓋、交接相關的測試檔時，第一次有一個隨機性質測試（`lifecycle-elements-properties` 的「隨機模型：對回元素之後……」）失敗，輸出沒有留下；之後整批重跑兩次、單獨跑 31 次都沒有重現。這個測試不經過 guard 抽象，原因不明（可能是機器忙時的逾時）。
 
+### 1.2.14 第一位平台管理員改用一次性連結（2026-12-16，D433、D434）
+
+- **為什麼**：owner 把 specdesk 架在 homelab 之後，覺得進主機下 `specdesk account create --admin` 太麻煩；同意的方向是平台沒有任何帳號時伺服器印一次性連結，不建臨時帳號，CLI 保留（D433）。
+- **做了什麼**：`AccountService` 加 `issueFirstAdminLink`、`inspectFirstAdminLink`、`createFirstAdmin`（連結只在記憶體）；`src/server/first-admin.ts` 在啟動時印連結、到期時重印（`server/plugins/project-runtime.ts` 取代原本「用 CLI 建立」的說明）；`POST /api/auth/first-admin-link`、`POST /api/auth/first-admin` 不需要登入；頁面 `app/pages/setup-admin.vue`。
+- **自己定的細節**：D434 的八點（見 §3），RFC 29 §2 標〔推得：D434〕。
+- **測試**：`tests/platform-first-admin.test.ts`（SQLite、PostgreSQL：建立、作廢、過期、換新、CLI 建帳號後作廢、同時送出只有一個成立、啟動和到期時印連結、HTTP）；`scripts/smoke-server.mjs` 檢查印出的連結用第一個設定的 origin、能用，CLI 建帳號之後回 410。拿掉 PostgreSQL 的表鎖時同時送出的測試三次失敗兩次。
+- **沒有測的**：頁面的瀏覽器測試（雲端環境沒有 Chromium，沒有新增）。
+
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
 這些是 review 時發現、判斷不擋 merge、留到之後處理的事。處理前照 AGENTS.md 確認 RFC 有沒有依據。
@@ -544,6 +552,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 
 ## 3. 等 owner 決定的事
 
+- **第一位平台管理員連結的細節**（D434，不急）：§1.2.14；八點都是實作時自己定的，最主要的是連結只在記憶體（重新啟動就換新的）、停用最後一位管理員之後不再產生（照 D195 用 CLI 補救）、伺服器印的那一次不經過 log 遮罩。
 - ~~優劣相當、留給 owner 的兩件~~（2026-12-16 整理判讀時留下的：定義的 digest 算不算 `key` 和標題；狀態謂詞 `enabled`、`deadEnd` 看不看 guard）。 **2026-12-16 owner 照建議定案：D428（維持含 `key` 和標題，那時的現狀；先前這裡把現狀寫成「不算」是寫錯）、D429（看 guard，實作在 P1-31 之後，見 §2.1 第 11 點）。**
 - **RFC 裡的〔待討論〕**（`node docs/rfc/tools/check.mjs` 會列出）：`cross-cutting/26-packaging-migration.md` §7（Expression、Predicate、Operation Contract 的研究）和「Operation Contract 放在哪一層」；`domains/16-api-contract.md` §1「產生的部分不存檔」裡引用名詞的寫法（這一條本身是〔共識：D333〕，只有引用名詞的寫法在第 4 階段決定）。這些都不在 W-03 的範圍裡。Operation Contract 在 2026-12-14 定了方向（D406），仍然是待研究。guard 抽象、提早寫一小塊規格、正規化覆蓋率的設計題在 2026-12-14 定案（D400–D402、D405）。
 - ~~W-05 的上限數值~~：owner 在 2026-12-15 選定 4096，量過之後照改（D414）；同一天改成可以調整、預設值量過之後定（D415）。

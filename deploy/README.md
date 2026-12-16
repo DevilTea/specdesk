@@ -69,7 +69,13 @@ docker build -t ghcr.io/deviltea/specdesk:dev .
    docker compose ps          # specdesk 變成 healthy 之後，Caddy 才會啟動
    ```
 
-5. 建立第一位平台管理員（D117）。指令會印出一次性的密碼設定連結，網址取自 `SPECDESK_PUBLIC_URL`，私下交給本人：
+5. 建立第一位平台管理員（D433）。平台還沒有任何帳號時，服務啟動後會在 log 印出一次性連結，網址取自 `SPECDESK_PUBLIC_URL`：
+
+   ```sh
+   docker compose logs specdesk | grep -A1 'no platform accounts yet'
+   ```
+
+   打開 `…/setup-admin#specdesk_setup_…` 那一行的連結，填帳號名稱和密碼，建立的帳號就是平台管理員。拿到連結的人就能建立管理員，log 不要外流。連結 24 小時有效，用過或平台已經有帳號就作廢；過期或重新啟動時服務會印新的連結。也可以照舊在容器裡用 CLI 建立，指令會印出一次性的密碼設定連結，私下交給本人：
 
    ```sh
    docker compose exec specdesk specdesk account create alice --admin

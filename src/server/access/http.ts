@@ -31,12 +31,14 @@ import type { AccountPrincipal, Principal, SessionAccount } from './principal'
  */
 export type RequestClass = 'public' | 'well-known' | 'mcp' | 'mcp-removed' | 'api'
 
-/** 不需要登入的平台帳號路由：登入、提供者清單和設定密碼（P0-05）。 */
+/** 不需要登入的平台帳號路由：登入、提供者清單和設定密碼（P0-05），以及建立第一位平台管理員（D433）。 */
 const PUBLIC_AUTH_ROUTES: ReadonlySet<string> = new Set([
 	'GET /api/auth/providers',
 	'POST /api/auth/sign-in',
 	'POST /api/auth/setup-link',
 	'POST /api/auth/set-password',
+	'POST /api/auth/first-admin-link',
+	'POST /api/auth/first-admin',
 ])
 
 /** `/projects/:slug/mcp` 驗證過的 token（P0-17，{@link projectMcpPrincipal}）。 */

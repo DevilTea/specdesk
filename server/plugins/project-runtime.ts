@@ -2,6 +2,8 @@ import { getPlatformConfig } from '../../src/platform/config'
 import { instanceGuardFailed, instanceGuardReady, recordInstanceDetails } from '../../src/platform/instance-guard'
 import { currentBootId } from '../../src/persistence/boot-staleness'
 import { resolveInternalServerOrigin } from '../../src/server/internal-origin'
+import { startFirstAdminLink } from '../../src/server/first-admin'
+import { getServerNetwork } from '../../src/server/network-access'
 import { getAccountService } from '../../src/server/platform-accounts'
 import { getProjectService } from '../../src/server/platform-projects'
 import { removeStartupLeftovers, transitionalLeftovers } from '../../src/server/projects/leftovers'
@@ -19,8 +21,8 @@ import { diagnostics } from '../../src/logging/diagnostics'
  *   （`src/server/projects/merge.ts`，23 §5 第 5 點）。
  * - 原本的 server hold（`.server-hold.json`）拿掉了：同一個資料目錄只有一個實例由實例守衛負責；CLI 需要的
  *   內部 origin 記在實例守衛的 `instance.json`。
- * - 平台上還沒有任何帳號時，印出怎麼建立第一位平台管理員（29 §2：由 CLI 建立）。P0-18 之前這段說明掛在
- *   `specdesk dev --project` 指定的專案上，選定專案的做法拿掉之後改成平台層級。
+ * - 平台上還沒有任何帳號時，印出建立第一位平台管理員的一次性連結（29 §2，D433；`src/server/first-admin.ts`），
+ *   也提到可以改用 CLI 建立。
  */
 export default defineNitroPlugin(() => {
 	if (import.meta.prerender) return
@@ -40,14 +42,14 @@ export default defineNitroPlugin(() => {
 		const removed = await removeStartupLeftovers(runtime.dataDirectory, startedAt)
 		if (removed.sessions + removed.partialClones > 0)
 			diagnostics.info(`specdesk: removed ${removed.sessions} leftover Git session director${removed.sessions === 1 ? 'y' : 'ies'} and ${removed.partialClones} unfinished clone(s) from ${runtime.dataDirectory}.`)
-		if ((await (await getAccountService()).listAccounts()).length === 0) {
-			diagnostics.info([
-				'specdesk: there are no platform accounts yet.',
-				'  1. Create the first platform administrator; it prints a one-time setup link to set the password:',
-				'       specdesk account create <username> --admin',
-				'  2. Sign in to the Workbench, create a project and connect its repository there (G0).',
-			].join('\n'))
-		}
+		// 平台還沒有任何帳號時印出建立第一位平台管理員的一次性連結（29 §2，D433）。
+		const firstAdmin = startFirstAdminLink({
+			accounts: await getAccountService(),
+			origin: getServerNetwork().origins[0]?.origin ?? origin,
+			onError: (error: unknown) => diagnostics.warn(`specdesk: could not print a new link for the first platform administrator: ${error instanceof Error ? error.message : String(error)}`),
+		})
+		onServerShutdown('the first-administrator link', () => firstAdmin.stop())
+		await firstAdmin.first
 		const leftovers = await transitionalLeftovers(runtime.dataDirectory)
 		if (leftovers.length > 0)
 			diagnostics.info([`specdesk: these paths were left by the single-Workspace server of earlier versions; no project uses them, and you can remove them once you no longer need them:`, ...leftovers.map(path => `  ${path}`)].join('\n'))
