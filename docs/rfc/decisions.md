@@ -609,6 +609,14 @@
 | D430 | 結束條件「SQLite 和 PostgreSQL 兩邊都要跑」在 P1-31 的跑法：(1) 結束條件 2 的端到端情境用子行程伺服器（`tests/support/acceptance-server.ts`）在 SQLite 和 PostgreSQL 各跑一次，人的步驟走 HTTP、Agent 的步驟走 MCP；人的步驟在畫面上的操作（Workbench 的瀏覽器測試）只在 SQLite 跑。和第 0 階段的驗收（`tests/platform-projects-acceptance.test.ts`）同一個做法。(2) 結束條件 1 的回歸測試（打服務層，P1-02）和結束條件 3 的測試不碰資料庫，跑一次就算兩邊都過。(3) 驗收報告寫明每一步在哪個資料庫、用哪種方式跑過。理由：瀏覽器測試啟動的伺服器只接 SQLite（`tests/support/workbench-server.ts`），CI 的 PostgreSQL job 沒有裝 Chromium；資料庫的差異在伺服器端，同一個步驟走 HTTP 在 PostgreSQL 上跑過就涵蓋了資料庫那一側。另一個做法是讓瀏覽器測試也能接 PostgreSQL、CI 的 PostgreSQL job 也裝 Chromium，工比較大，雲端環境又下載不了 Chromium、只能靠 CI 驗，沒有採用。這一條也是 [plan/handoff](../plan/handoff.md) §2.1 第 11 點判讀 (5) 的出處：那一條原本只引 P1-02 判讀 1，判讀 1 只說測試打服務層，沒有說只跑一次。例子：第 3 步人開阻擋性留言串，在 SQLite 那一輪的瀏覽器測試裡從語意規格分頁按「在這個節點上開留言串」；PostgreSQL 那一輪由測試用人的 token 打 HTTP 開同一個串，之後的斷言兩輪相同。 | [plan/phase-1](../plan/phase-1.md) 結束條件、P1-31 |
 | D431 | 結束條件 2 第 5 步（等待時間過後歸檔）和接著讀已歸檔 Decision 的第 6 步，用同一個行程裡的測試方式注入時鐘：照 `tests/platform-projects-review-archive.test.ts`，給封存器 `now`、`waitMs`、`hour`，這個測試檔本來就在 SQLite 和 PostgreSQL 都跑。不在產品程式加只給測試用的設定、環境變數或觸發歸檔的開關；其他步驟照 D430 用子行程伺服器。理由：真的伺服器啟動封存器時不帶這些參數（`src/server/runtime.ts`），排程只在 UTC 整點跑，第一次看到專案只記下時段，`waitHours` 最少 1，用子行程伺服器跑第 5 步要等一小時以上；為了測試加產品設定，部署就多一個可以動歸檔時間的開關。另一個做法是加只給測試用的環境變數，沒有採用。驗收報告寫明第 5、6 步是這樣跑的。例子：測試把時鐘撥到等待時間之後的離峰時段，歸檔跑完，斷言已結案的留言串落在歸檔分支，再讀 Implementation Context，`decisions` 讀得到第 3 步記的那份 Decision。 | [plan/phase-1](../plan/phase-1.md) 結束條件、P1-31；[27](cross-cutting/27-review.md) |
 
+## 2026-12-16（owner 在對話中決定平台資料庫的 migration 什麼時候算已發布）
+
+背景：owner 要把 specdesk 長期部署在自己的 homelab 上，使用真實資料。homelab 的實例固定在 main 的某個 commit 建置映像，升級時改成較新的 commit，不等正式版本。migration 清單（`src/platform/database/migrations.ts`）的規則是「已經發布的 migration 不能修改或刪除」，但沒有定義什麼叫已發布；版本 17 的註解就寫了「版本號可以直接改」。owner 在 2026-12-16 的對話裡選了「加這條規則」。
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D432 | 平台資料庫的 migration merge 到 main 就算已經發布：之後不能修改、刪除、改版本號或調整順序，要改就在清單最後再加一個。PR 還沒 merge 時照常可以改。理由：長期使用的實例會跟著 main 的 commit 升級，資料庫記下已套用的版本號，main 上的 migration 被改過，那個資料庫的 schema 就和程式以為的不一致，又沒有工具可以修，只能從備份還原。另一個做法是只部署正式版本，在那之前不跟 main 升級，沒有採用：specdesk 還沒有 release 流程和發佈的映像。這條只管平台資料庫的 migration；Workspace 的格式照 D112、D162，發佈前格式改變時由 Agent 或一次性的腳本調整。例子：版本 17 的表格不再需要時，照版本 19 的做法另外加一個刪表的 migration，不從清單拿掉版本 17 | [29](cross-cutting/29-platform-accounts.md) §5 |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |

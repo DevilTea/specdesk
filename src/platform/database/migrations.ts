@@ -5,7 +5,8 @@ import type { DatabaseMigration } from './migrator'
 /**
  * 平台資料庫的 migration 清單，依版本排列（`migrator.ts`）。
  *
- * - 新的 migration 加在最後，版本是上一個加 1；已經發布的 migration 不能修改或刪除，要改就再加一個。
+ * - 新的 migration 加在最後，版本是上一個加 1。merge 到 main 就算已經發布（D432）：之後不能修改、刪除、改版本號或
+ *   調整順序，要改就再加一個；還沒 merge 的 PR 裡照常可以改。
  * - 只用兩種資料庫共通的 SQL 和型別（`connection.ts` 開頭的慣例）；CI 在 SQLite 和 PostgreSQL 兩邊
  *   都跑同一份清單（D120）。
  * - 專案、token、操作紀錄的表格由各自的工作項目（P0-06、P0-07、P0-16）加入。
