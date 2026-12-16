@@ -23,7 +23,7 @@ import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from 
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
 import type { SemanticSource } from './nodes'
-import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, fragmentSlots, LIFECYCLE_RESOURCE_KIND, relationFields, RULE_PARENT_FIELD, RULE_PARENT_TARGET_KINDS, ruleParentOf, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, STEP_REF_TARGET_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
+import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, FEATURE_MAIN_SCENARIO_FIELD, featureMainScenarioOf, fragmentSlots, LIFECYCLE_RESOURCE_KIND, relationFields, RULE_PARENT_FIELD, RULE_PARENT_TARGET_KINDS, ruleParentOf, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, STEP_REF_TARGET_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
 import { statementUnmarkedNumbers, unmarkedNumberMessage } from './normalization'
 import { DEFINITION_REF_RELATION, FRAGMENT_REF_TARGET_KINDS, fragmentRefs, idLikeTextHints, STATEMENT_REF_RELATION, STEP_REF_RELATION } from './fragments'
 
@@ -164,6 +164,12 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 				references.push({ path: reference.path, relation: EXPRESSION_REF_RELATIONS[reference.kind], category: 'structural', target: reference.target, ...(allowed ? { allowed } : { resolvedBy: 'contributor' as const }), ...(element ? { element: true as const } : {}) })
 			}
 		}
+	}
+	if (kind === 'feature') {
+		// Feature 的主情境 → Scenario（D436）：結構性引用，存在、種類和軟刪除由 {@link checkMainScenario} 報 warning，不擋 merge
+		// （11 §2〔推得：D439〕）；Impact 不沿它擴散（`workspace-impact.ts` 的 `excludedRelations`）。
+		const main = featureMainScenarioOf(data)
+		if (main !== undefined) references.push({ path: `/${FEATURE_MAIN_SCENARIO_FIELD}`, relation: FEATURE_MAIN_SCENARIO_FIELD, category: 'structural', target: main, resolvedBy: 'contributor' })
 	}
 	if (kind === 'scenario') {
 		// Scenario 的 `eventPath` → Lifecycle（P1-21，21 §2）：Lifecycle 本身和事件名稱的兩層解析在 {@link checkEventPath}。
@@ -310,6 +316,30 @@ function unmarkedNumberFindings(resource: IndexedResource, index: DerivedIndex):
 	return statementUnmarkedNumbers(resource.data).map(item => ({ code: 'semantic.text_number_unmarked', path: `/statement/${item.fragment}/text`, message: unmarkedNumberMessage(item.numbers), level: 'advisory' as const, kind: 'information' as const, file: resource.file, node: resource.id }))
 }
 
+/**
+ * Feature 的主情境（D436；11 §2〔推得：D439〕）用不了時的 warning（`semantic.main_scenario_unusable`，不擋 merge，閱讀模式改用後備）：
+ * 目標不存在、不是 Scenario（繞過服務）、已軟刪除，或不示範這個 Feature 和它的 Rule（`demonstrates` 沒有這個 Feature，也沒有
+ * `parent` 是它的 Rule）。實際上已軟刪除的 Feature 不列。
+ */
+function checkMainScenario(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
+	const target = featureMainScenarioOf(resource.data)
+	if (target === undefined || resourceDeleted(index, resource)) return []
+	const why = mainScenarioProblem(index, resource.id, target)
+	return why === undefined ? [] : [{ code: 'semantic.main_scenario_unusable', path: `/${FEATURE_MAIN_SCENARIO_FIELD}`, message: `${FEATURE_MAIN_SCENARIO_FIELD} ${target} ${why}; the reading view uses the first Scenario that reaches a final state instead (D436).`, level: 'warning', file: resource.file, node: resource.id, target }]
+}
+
+/** 主情境用不了的原因（英文，接在 ID 後面）；用得了時是 `undefined`。 */
+function mainScenarioProblem(index: DerivedIndex, feature: string, target: string): string | undefined {
+	const found = index.resolve(target)
+	if (found.length === 0) return 'does not exist'
+	const scenario = found.find(node => node.kind === 'scenario')
+	if (!scenario) return `is a ${found[0]!.kind}, not a Scenario`
+	if (scenario.deleted) return 'is deleted'
+	const demonstrated = index.referencesFrom(target).filter(reference => reference.relation === 'demonstrates').map(reference => reference.target)
+	const shows = demonstrated.some(id => id === feature || index.resolve(id).some(node => node.kind === 'rule' && node.parent === feature))
+	return shows ? undefined : 'does not demonstrate this Feature or one of its Rules'
+}
+
 /** 索引裡的 Lifecycle（讀不懂的檔案不在 `resources` 裡，算不存在，D110）。每份索引建一次。 */
 function indexedLifecycle(index: DerivedIndex, id: string): EventPathLifecycle {
 	let map = lifecycleMaps.get(index)
@@ -416,6 +446,9 @@ export function indexExampleLifecycles(index: DerivedIndex): ExampleLifecycleLoo
 	}
 }
 
+/** Feature 寫入時沿主情境往下讀的關係（D436）。 */
+const FEATURE_TARGET_REFERENCES: Readonly<Record<string, readonly string[]>> = Object.freeze({ [FEATURE_MAIN_SCENARIO_FIELD]: Object.freeze(['demonstrates']) })
+
 /** 語意節點的五個集合（`story`、`feature`、`rule`、`scenario`、`noun`）。 */
 export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.freeze(SEMANTIC_RESOURCE_KINDS.map(kind => Object.freeze({
 	kind,
@@ -425,6 +458,8 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 	...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
 	...(kind === 'rule' || kind === 'noun' || kind === 'scenario' ? { elementSource: true } : {}),
 	...(kind === 'noun' ? { check: async (resource: IndexedResource, index: DerivedIndex) => idLikeFindings(resource, index, 'noun') } : {}),
+	// Feature 的主情境（D436）：只看幾個資源的驗證寫到 Feature 時，一起讀主情境的 Scenario `demonstrates` 的 Rule（看它們的 `parent`）。
+	...(kind === 'feature' ? { check: async (resource: IndexedResource, index: DerivedIndex) => checkMainScenario(resource, index), targetReferences: FEATURE_TARGET_REFERENCES } : {}),
 	...(kind === 'scenario' ? { check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario'), ...await checkScenarioExamples(resource, index, context)], targetReferrers: ['eventPath.lifecycle', EXAMPLES_REF_RELATIONS.lifecycle], targetReferences: { demonstrates: [ANCHOR_RELATION, ANCHOR_PREDICATE_RELATION] } } : {}),
 })))
 

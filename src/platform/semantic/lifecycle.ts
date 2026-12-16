@@ -25,7 +25,8 @@ export const LIFECYCLE_INITIATORS = Object.freeze(['user', 'service', 'environme
 export type LifecycleInitiator = typeof LIFECYCLE_INITIATORS[number]
 
 export type LifecycleEventEntry = Readonly<{ title?: string; initiator?: LifecycleInitiator; condition?: true; interrupt?: true }>
-export type LifecycleStateEntry = Readonly<{ narrative?: string; transient?: true }>
+/** 狀態的說明和旗標：`title` 是狀態圖上的短名稱（D437），`narrative` 是衍生 Gherkin 的文字（11 §7.5）。 */
+export type LifecycleStateEntry = Readonly<{ title?: string; narrative?: string; transient?: true }>
 export type LifecycleFold = Readonly<{ member?: string; merge?: Readonly<Record<string, string>> }>
 
 export type LifecycleData = Readonly<{

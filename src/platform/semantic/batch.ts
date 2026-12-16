@@ -28,6 +28,7 @@ import { nounTypeElements, nounTypeFromKeyView } from './noun-type'
 import { compareRules, evenRanks, rankBetween, ranksBetween } from './rule-rank'
 import {
 	DERIVED_FROM_FIELD,
+	FEATURE_MAIN_SCENARIO_FIELD,
 	fragmentSlots,
 	LIFECYCLE_RESOURCE_KIND,
 	mapFragmentSlots,
@@ -407,6 +408,8 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		for (const key of RELATION_KEYS) {
 			if (Object.hasOwn(copy, key)) copy[key] = refs(copy[key], `${path}/${key}`)
 		}
+		// Feature 的主情境（D436）：同一批建立 Feature 和它的 Scenario 時可以寫代號。
+		if (Object.hasOwn(copy, FEATURE_MAIN_SCENARIO_FIELD)) copy[FEATURE_MAIN_SCENARIO_FIELD] = ref(copy[FEATURE_MAIN_SCENARIO_FIELD], `${path}/${FEATURE_MAIN_SCENARIO_FIELD}`)
 		// Rule 的 `parent`（F-01，24 §1：同一批建立 Feature 和它的 Rule，用暫時代號連起來）。
 		if (Object.hasOwn(copy, RULE_PARENT_FIELD)) copy[RULE_PARENT_FIELD] = ref(copy[RULE_PARENT_FIELD], `${path}/${RULE_PARENT_FIELD}`)
 		// Scenario 引用的範例資料（P1-08，D91；結構性引用）。範例資料不在這個工具建立（24 §1〔推得：D250〕：先用自己的工具建立、

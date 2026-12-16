@@ -522,6 +522,8 @@
       "required": "有必填欄位沒有填或是空的。",
       "unknown_field": "節點帶了不支援的欄位。",
       "invalid_id": "內部 ID 不正確。",
+      "main_scenario_kind": "功能的主情境指向的不是情境。",
+      "main_scenario_unusable": "功能的主情境找不到、已刪除，或沒有示範這個功能和它的規則；閱讀檢視改用別的情境。",
       "id_assigned_by_caller": "新節點的 ID 由 specdesk 配發，不要自己填。",
       "duplicate_relation": "同一個關係重複指向同一個目標。",
       "relation_target_kind": "關係指向了不允許的節點種類。",

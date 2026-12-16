@@ -368,13 +368,16 @@ describe('the views of a Lifecycle (11 §7.5)', () => {
 		expect(diagrams!.members.map(item => item.member)).toEqual(['lifecycle', 'review', 'approval', 'sync', 'claim', 'merge'])
 		const merge = diagrams!.members.find(item => item.member === 'merge')!
 		expect(merge.initial).toBe('idle')
-		expect(merge.states).toContainEqual({ name: 'done', key: 'merge=done', final: true })
+		expect(merge.states).toContainEqual({ name: 'done', key: 'merge=done', final: true, narrative: 'merge 已經落地' })
 		expect(merge.transitions).toContainEqual({ source: 'fetching', event: 'fetched', target: 'syncing' })
 		expect(merge.transitions).toHaveLength(28)
 		expect(merge.mermaid.split('\n')).toEqual(expect.arrayContaining(['stateDiagram-v2', '  [*] --> idle', '  fetching --> syncing: fetched', '  pushing --> idle: pushRetryExhausted / pushRejectedPermission', '  done --> [*]']))
 		// 單一 FSM 一張圖，沒有 member。
 		const single = fsm({ a: { on: { go: 'b' } }, b: { type: 'final' } }, 'a')
-		expect(lifecycleViews(asData(single), defineLifecycleModel(single.model), ['diagrams']).diagrams!.members).toEqual([{ initial: 'a', states: [{ name: 'a', key: 'a', final: false }, { name: 'b', key: 'b', final: true }], transitions: [{ source: 'a', event: 'go', target: 'b' }], mermaid: 'stateDiagram-v2\n  [*] --> a\n  a --> b: go\n  b --> [*]' }])
+		expect(lifecycleViews(asData(single), defineLifecycleModel(single.model), ['diagrams']).diagrams!.members).toEqual([{ initial: 'a', states: [{ name: 'a', key: 'a', final: false, narrative: '在 a' }, { name: 'b', key: 'b', final: true, narrative: '在 b' }], transitions: [{ source: 'a', event: 'go', target: 'b' }], mermaid: 'stateDiagram-v2\n  [*] --> a\n  a --> b: go\n  b --> [*]' }])
+		// 狀態的 title 和敘述跟著圖上的狀態（D437：圖上顯示 title，敘述給滑過和第 3 層）。
+		const titled = fsm({ a: { on: { go: 'b' } }, b: { type: 'final' } }, 'a', { states: { a: { title: '草稿', narrative: '還在寫' }, b: { narrative: '寫完了' } } })
+		expect(lifecycleViews(asData(titled), defineLifecycleModel(titled.model), ['diagrams']).diagrams!.members[0]!.states).toEqual([{ name: 'a', key: 'a', final: false, title: '草稿', narrative: '還在寫' }, { name: 'b', key: 'b', final: true, narrative: '寫完了' }])
 	})
 
 	it('lists for every reachable state the public events that can happen and where they lead, agreeing with merifold', () => {

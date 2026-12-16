@@ -5,7 +5,7 @@ import { ANCHOR_RELATION } from '../platform/semantic/anchors'
 import { exampleRowIdAt, exampleRowIndexOf, exampleRowsIn, withoutExampleRows } from '../platform/semantic/examples'
 import { expressionDependents } from '../platform/semantic/expression-impact'
 import { lifecycleElementsDigest } from '../platform/semantic/lifecycle-elements'
-import { DERIVED_FROM_FIELD, LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } from '../platform/semantic/schema'
+import { DERIVED_FROM_FIELD, FEATURE_MAIN_SCENARIO_FIELD, LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } from '../platform/semantic/schema'
 import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
 
 /**
@@ -36,8 +36,9 @@ import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
  */
 export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 	positionFields: Object.freeze({ rule: Object.freeze({ parent: RULE_PARENT_FIELD, order: 'rank' }) }),
-	ignoredFields: Object.freeze(['notes']),
-	excludedRelations: Object.freeze([DERIVED_FROM_FIELD, RULE_PARENT_FIELD]),
+	// Feature 的主情境（D436）是顯示的提示：和 `notes` 一樣不算修改、不讓引用方受影響，Impact 也不沿它擴散（11 §2〔推得：D439〕）。
+	ignoredFields: Object.freeze(['notes', FEATURE_MAIN_SCENARIO_FIELD]),
+	excludedRelations: Object.freeze([DERIVED_FROM_FIELD, RULE_PARENT_FIELD, FEATURE_MAIN_SCENARIO_FIELD]),
 	// 只改 `derivedFrom` 不算修改（D271，和 notes、順序一樣）：資源和 Lifecycle 都一樣，不讓引用方受影響。
 	sourceFields: Object.freeze([DERIVED_FROM_FIELD]),
 	bidirectionalRelations: Object.freeze(['governedBy']),

@@ -21,7 +21,7 @@ import { validateFragments, type Fragment } from './fragments'
  * | 種類 | 欄位 | 依據 |
  * | --- | --- | --- |
  * | Story | `title`、`actor`、`goal`、`value`；`motivates`（Feature，至少一個） | 11 §2、spec-tool |
- * | Feature | `title`、`summary`（只放自己的欄位，沒有 Rule） | 11 §2、D321 |
+ * | Feature | `title`、`summary`（只放自己的欄位，沒有 Rule）；選填的 `mainScenario`（閱讀模式的主情境，一個 Scenario 的內部 ID，D436） | 11 §2、D321、D436 |
  * | Rule | `parent`（Feature 的內部 ID）、`rank`（工具配發）、`statement`（片段陣列，F-03，`fragments.ts`）；`uiNotNeeded`（「不需要 UI」，只存 `true`）；`normalizationNotNeeded`（「不需要正規化」，只存 `true`，W-07、D402）；選填的 `constrains`（Feature 或 Rule，有寫就至少一個、不能指向自己的 `parent`）、`anchors`（P1-18，`anchors.ts`）、`decisionTable`（W-03e 的 SpecDesk 決策表格式，`decision-table.ts`）、`expression`（公式和 Predicate，W-03d，`expression-format.ts`）。D321 拿掉領域定義的 `definition` 標示（F-02），寫了是不認得的欄位 | 11 §2、§7.3、§8、D84、D321、D336 |
  * | 名詞 | `key`（小寫開頭的 camelCase，在 Workspace 的名稱空間裡唯一，`names.ts`）、`title`（一行）、`definition`（片段陣列，必填，可以引用 Rule 和名詞，D340）；選填的 `type`（W-03d，`noun-type.ts`） | 11 §2「名詞」、D321、D340、D341、D358、D359 |
  * | Scenario | `title`；三段步驟 `given`（可以是空的）、`when`、`then`（各至少一步），每一步是 `{ text: <片段陣列> }`（F-06）；`demonstrates`（Rule、Feature，至少一個）；選填的 `eventPath`（`{ lifecycleId, events }`，P1-21，`event-path.ts`）、`examples`（例子表，W-03f，`examples.ts`） | 11 §2、§7.5、D66、D331、D336、D354、D356、spec-tool |
@@ -88,7 +88,7 @@ export type ScenarioSection = typeof SCENARIO_SECTIONS[number]
 export type ScenarioStep = Readonly<{ text: readonly Fragment[] }>
 
 export type StoryData = Readonly<{ title: string; actor: string; goal: string; value: string; motivates: readonly string[]; notes?: string; derivedFrom?: readonly string[] }>
-export type FeatureData = Readonly<{ title: string; summary: string; notes?: string; derivedFrom?: readonly string[] }>
+export type FeatureData = Readonly<{ title: string; summary: string; mainScenario?: string; notes?: string; derivedFrom?: readonly string[] }>
 export type RuleData = Readonly<{ parent: string; rank: string; statement: readonly Fragment[]; uiNotNeeded?: true; normalizationNotNeeded?: true; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: StoredDecisionTable; expression?: StoredRuleExpression; notes?: string; derivedFrom?: readonly string[] }>
 export type ScenarioData = Readonly<{ title: string; given: readonly ScenarioStep[]; when: readonly ScenarioStep[]; then: readonly ScenarioStep[]; demonstrates: readonly string[]; eventPath?: EventPath; examples?: StoredExamples; notes?: string; derivedFrom?: readonly string[]; fixtures?: readonly string[] }>
 export type NounData = Readonly<{ key: string; title: string; definition: readonly Fragment[]; type?: StoredNounType; notes?: string; derivedFrom?: readonly string[] }>
@@ -193,9 +193,11 @@ export function validateSemanticData(kind: SemanticResourceKind, data: unknown, 
 			targets(issues, data, '', 'motivates', true)
 			break
 		case 'feature':
-			fields(issues, data, '', ['title', 'summary', 'notes', DERIVED_FROM_FIELD])
+			fields(issues, data, '', ['title', 'summary', FEATURE_MAIN_SCENARIO_FIELD, 'notes', DERIVED_FROM_FIELD])
 			text(issues, data, '', 'title', true)
 			text(issues, data, '', 'summary')
+			if (Object.hasOwn(data, FEATURE_MAIN_SCENARIO_FIELD) && !isUuidV7(data[FEATURE_MAIN_SCENARIO_FIELD]))
+				issues.add('semantic.invalid_id', `/${FEATURE_MAIN_SCENARIO_FIELD}`, `${FEATURE_MAIN_SCENARIO_FIELD} is the lowercase UUIDv7 internal ID of a Scenario (D57, D436).`)
 			break
 		case 'rule':
 			fields(issues, data, '', [RULE_PARENT_FIELD, 'rank', 'statement', 'uiNotNeeded', 'normalizationNotNeeded', 'constrains', 'anchors', 'decisionTable', RULE_EXPRESSION_FIELD, 'notes', DERIVED_FROM_FIELD])
@@ -219,6 +221,32 @@ export function validateSemanticData(kind: SemanticResourceKind, data: unknown, 
 	targets(issues, data, '', DERIVED_FROM_FIELD, false)
 	notes(issues, data, '')
 	return issues.list
+}
+
+/**
+ * Feature 的主情境（D436）：一個 Scenario 的內部 ID，Workbench 的閱讀模式拿它當這個 Feature 第一個完整的例子。它是顯示的提示，和
+ * `notes` 一樣不算進 digest、不讓引用方受影響，Impact 不沿它擴散（11 §2〔推得：D439〕，`workspace-impact.ts`）。寫入時目標存在卻不是
+ * Scenario 拒絕（{@link checkMainScenarioKind}）；目標不存在、已軟刪除或不示範這個 Feature 和它的 Rule 時，`validate` 給 warning、
+ * 不擋 merge（`index-contributors.ts`）。
+ */
+export const FEATURE_MAIN_SCENARIO_FIELD = 'mainScenario'
+
+/** 一份 Feature 內容的主情境（D436）；沒有寫或不是 UUIDv7 時是 `undefined`。 */
+export function featureMainScenarioOf(data: JsonObject): string | undefined {
+	const value = data[FEATURE_MAIN_SCENARIO_FIELD]
+	return isUuidV7(value) ? value : undefined
+}
+
+/**
+ * Feature 的主情境指向存在、卻不是 Scenario 的資源時寫入拒絕（11 §2〔推得：D439〕，比照關係的 {@link checkRelationKinds}）：目標不存在
+ * 不擋（之後由 `validate` 警告）；只檢查這次寫入改過的值，寫入之前就有的同一個目標不再檢查。
+ */
+export async function checkMainScenarioKind(data: JsonObject, resolve: NodeKindResolver, previous?: JsonObject): Promise<readonly Diagnostic[]> {
+	const target = featureMainScenarioOf(data)
+	if (target === undefined || (previous && featureMainScenarioOf(previous) === target)) return []
+	const kind = await resolve(target)
+	if (kind === undefined || kind === 'scenario') return []
+	return [{ code: 'semantic.main_scenario_kind', path: `/${FEATURE_MAIN_SCENARIO_FIELD}`, message: `${FEATURE_MAIN_SCENARIO_FIELD} names a ${kind} (${target}); it names a Scenario that demonstrates this Feature or one of its Rules (D436).` }]
 }
 
 /** Rule 的公式和 Predicate（W-03d，`expression-format.ts`）。 */
