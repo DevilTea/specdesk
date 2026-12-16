@@ -12,7 +12,7 @@
 - **處理**：
   - **保留**：這個情境在 specdesk 的結果和 spec-tool 相同（拒絕的照樣拒絕、成功的照樣成功），只是介面和錯誤碼換成 specdesk 的。
   - **改寫**：要測的情境還在，但 RFC 改了行為；測試照「specdesk 的行為」那一欄斷言，不照 spec-tool 的結果。
-  - **不搬**：機制在 specdesk 不存在，或不屬於語意模型；「依據」欄寫理由。
+  - **不搬**：機制在 specdesk 不存在，或不屬於語意模型；「依據」欄寫理由。行為在 specdesk 仍然有、只是不屬於語意模型的（例如 W2），理由裡寫出已有的測試檔。理由多數是 D153 不沿用的機制；Contract、Clause 是 D336 拿掉的，Gherkin 來源檔是 D59，這些照 D335 以 RFC 為準。
   - 「保留」不代表以後不能改：RFC 改了，就把那一列改成「改寫」（D335）。
 - **測試打的介面**：寫入是批次寫入 `applySemanticBatch`（MCP 的 `write_semantic_nodes` 呼叫的就是它；請求形狀另外用工具的輸入 schema `semanticBatchSchema` 檢查）；讀取是用 ID 讀、大綱、搜尋、反向索引、`validate` 和 Gherkin 匯出。變更集、權限、MCP 傳輸不在這個檔案裡測（`tests/platform-projects-semantic.test.ts`、`tests/platform-projects-mcp.test.ts`）。
 - **落點**：每個搬過來的案例在 `tests/spec-tool-regression.test.ts` 有一個情境；「細節在」後面是更完整地測這個行為各種邊界的既有測試檔。
@@ -73,7 +73,7 @@ G1、G2 的子案例逐一對照在[下一節](#g1g2-的子案例)。
 | U2 | reorders with complete sets without semantic revision changes | 重新排序用位置（最前、最後、某條之前或之後），不列出全部的 Rule；只寫被搬的那條 Rule 的 `rank`，Feature、其他 Rule、引用方的 revision 都不變；呼叫端不能寫 `rank` | 改寫 | 11 §2〔推得：D321、D57〕、R | `tests/spec-tool-regression.test.ts`；細節在 `tests/semantic-batch.test.ts` |
 | U3 | reparents a stable Rule to another Feature tail and preserves both bodies | 把 Rule 搬到另一個 Feature：ID 不變、放在最後，只寫這條 Rule 的檔案；示範它的 Scenario 不用改 | 保留 | 11 §2、D321 | `tests/spec-tool-regression.test.ts`；細節在 `tests/semantic-batch.test.ts` |
 | U4 | rejects duplicate Rule IDs across Features and invalid embedded schemas | Rule 不再內嵌：Feature 帶 `rules` 是不認得的欄位；Rule 的必填欄位和格式錯誤寫入時拒絕；繞過服務造成的重複 ID 由 `validate` 標出 | 改寫 | 20 §7、D250、D321 | `tests/spec-tool-regression.test.ts`；細節在 `tests/semantic-nodes.test.ts`、`tests/derived-index.test.ts` |
-| U5 | rolls back both original files when post-publish verification fails | 一批裡後面的操作被拒絕時，前面的搬移和修改都沒有寫入（機制是交易日誌，只測結果） | 改寫 | L、D67 | `tests/spec-tool-regression.test.ts`；細節在 `tests/semantic-batch.test.ts`（崩潰後復原） |
+| U5 | rolls back both original files when post-publish verification fails | 一批裡後面的操作被拒絕時，前面的搬移和修改都沒有寫入。這裡測的是整批全有或全無（被拒絕的一批什麼都不寫）；寫到一半中斷的復原靠交易日誌，不在這個測試 | 改寫 | L、D67 | `tests/spec-tool-regression.test.ts`；細節在 `tests/semantic-batch.test.ts`（崩潰後復原） |
 | U6 | exposes Rule operations through JSON-stdin CLI | 沒有 CLI；同樣的操作在 MCP 的批次寫入工具 | 不搬 | C（D9、D54：對外介面只有 MCP 和 HTTP API） | — |
 
 ### contract.unit.test.ts
@@ -125,7 +125,7 @@ spec-tool 的「lifecycle」指 Rule、Clause 互轉和連同子節點刪除，�
 | P1 | reports malformed envelopes and every required Feature field/Rule schema boundary | Feature、Rule 的必填欄位和型別在寫入時檢查；繞過服務改壞的檔案，讀取時附診斷，`validate` 報 error。沒有 YAML 的外層格式 | 改寫 | F、D250、22 §3 | `tests/spec-tool-regression.test.ts`；細節在 `tests/semantic-nodes.test.ts`、`tests/derived-index.test.ts` |
 | P2 | reports Story motivates cardinality, UUID, uniqueness, order and human text problems | 文字欄位必填、`motivates` 至少一個、要是 UUIDv7、不能重複：寫入時拒絕。順序不是錯誤：寫入時排序，兩種寫法存成同樣的內容 | 改寫 | D250、20 §2 | `tests/spec-tool-regression.test.ts`；細節在 `tests/semantic-nodes.test.ts` |
 | P3 | reports Contract/Clause canonical field order, optional override and validity boundaries | 欄位順序不是錯誤：不管呼叫端怎麼排，存成同一種正規化的 JSON；`constrains` 的邊界（不能空、不能重複、要是 ID 的陣列）保留 | 改寫 | 20 §2、D336 | `tests/spec-tool-regression.test.ts`；細節在 `tests/semantic-nodes.test.ts` |
-| P4 | diagnoses invalid Gherkin metadata, step phases, separators and unsupported language | 不解析 Gherkin，沒有要診斷的 `.feature` 檔；步驟順序結構上不可能出錯（D331）。匯出時語言是參數，只接受官方的語言代碼（P1-06 的測試） | 不搬 | D59（沒有 Gherkin 來源檔）、D331 | — |
+| P4 | diagnoses invalid Gherkin metadata, step phases, separators and unsupported language | 不解析 Gherkin，沒有要診斷的 `.feature` 檔；步驟順序結構上不可能出錯（D331）。匯出時語言是參數，不支援的語言代碼得到 `gherkin.unsupported_language`（`tests/semantic-gherkin-http.test.ts`、`tests/derived-paths.test.ts` 已有） | 不搬 | D59（沒有 Gherkin 來源檔可以診斷）、D331 | — |
 | P5 | rejects invalid workspace manifest, root layout, nested entries and cross-kind relationships | 三種關係各自只接受自己的目標種類，五種節點逐一試過；manifest 和目錄結構由第 0 階段和 W5 處理 | 改寫 | D250、D336、D153 | `tests/spec-tool-regression.test.ts`；細節在 `tests/semantic-nodes.test.ts` |
 
 ### encoding.unit.test.ts
@@ -140,12 +140,12 @@ spec-tool 的「lifecycle」指 Rule、Clause 互轉和連同子節點刪除，�
 
 | # | 測試案例 | specdesk 的行為 | 處理 | 依據 | 落點 |
 | --- | --- | --- | --- | --- | --- |
-| J1 | reverts modified and newly created files when post-write validation fails | 一批裡後面的內容檢查失敗時，前面要修改和新建的檔案都沒有變（新建的不留） | 改寫 | L、D67 | `tests/spec-tool-regression.test.ts`；細節在 `tests/semantic-batch.test.ts`（崩潰後依交易日誌復原） |
-| J2 | reverts a semantic deletion when a subsequent mutation step throws | 一批裡刪除之後的操作失敗，刪除也不算 | 改寫 | L、D67 | `tests/spec-tool-regression.test.ts`；細節在 `tests/semantic-batch.test.ts` |
+| J1 | reverts modified and newly created files when post-write validation fails | 一批裡後面的內容檢查失敗時，前面要修改和新建的檔案都沒有變（新建的不留）。測的是整批全有或全無，不是寫到一半的復原 | 改寫 | L、D67 | `tests/spec-tool-regression.test.ts`；細節在 `tests/semantic-batch.test.ts`（崩潰後依交易日誌復原） |
+| J2 | reverts a semantic deletion when a subsequent mutation step throws | 一批裡刪除之後的操作被拒絕，刪除也不算（整批全有或全無，不是寫到一半的復原） | 改寫 | L、D67 | `tests/spec-tool-regression.test.ts`；細節在 `tests/semantic-batch.test.ts` |
 | O1 | blocks semantic readers during a partially published multi-file write | 鎖和跨檔寫入由儲存引擎負責（第 0 階段的鎖和交易日誌，`tests/persistence-*.test.ts`）；沒有 repo 根目錄的鎖檔和 reader／writer token | 不搬 | L（D153：根目錄鎖檔、staging、不保證 crash-atomic 的寫入不沿用） | — |
 | O2 | does not let writers publish until previously admitted readers finish | 鎖和跨檔寫入由儲存引擎負責（第 0 階段的鎖和交易日誌，`tests/persistence-*.test.ts`）；沒有 repo 根目錄的鎖檔和 reader／writer token | 不搬 | L（D153：根目錄鎖檔、staging、不保證 crash-atomic 的寫入不沿用） | — |
 | O3 | allows concurrent readers and removes their temporary token directory | 鎖和跨檔寫入由儲存引擎負責（第 0 階段的鎖和交易日誌，`tests/persistence-*.test.ts`）；沒有 repo 根目錄的鎖檔和 reader／writer token | 不搬 | L（D153：根目錄鎖檔、staging、不保證 crash-atomic 的寫入不沿用） | — |
-| O4 | allows a diagnostic read against a missing repository root without creating an unexpected directory | 鎖和跨檔寫入由儲存引擎負責（第 0 階段的鎖和交易日誌，`tests/persistence-*.test.ts`）；沒有 repo 根目錄的鎖檔和 reader／writer token | 不搬 | L（D153：根目錄鎖檔、staging、不保證 crash-atomic 的寫入不沿用） | — |
+| O4 | allows a diagnostic read against a missing repository root without creating an unexpected directory | spec-tool 的讀取會先建鎖用的目錄，這個案例確認根目錄不存在時不會建；specdesk 的讀取不建 repo 根目錄的鎖檔，專案由平台登記，沒有「對一個不存在的根目錄讀」這個情境 | 不搬 | L（D153：根目錄鎖檔、staging、不保證 crash-atomic 的寫入不沿用） | — |
 | O5 | rejects a stale writer token for both readers and writers without deleting it | 鎖和跨檔寫入由儲存引擎負責（第 0 階段的鎖和交易日誌，`tests/persistence-*.test.ts`）；沒有 repo 根目錄的鎖檔和 reader／writer token | 不搬 | L（D153：根目錄鎖檔、staging、不保證 crash-atomic 的寫入不沿用） | — |
 | O6 | refuses to write while an abandoned reader token remains and releases its own writer lock | 鎖和跨檔寫入由儲存引擎負責（第 0 階段的鎖和交易日誌，`tests/persistence-*.test.ts`）；沒有 repo 根目錄的鎖檔和 reader／writer token | 不搬 | L（D153：根目錄鎖檔、staging、不保證 crash-atomic 的寫入不沿用） | — |
 | O7 | always releases reader and writer tokens after exceptions | 鎖和跨檔寫入由儲存引擎負責（第 0 階段的鎖和交易日誌，`tests/persistence-*.test.ts`）；沒有 repo 根目錄的鎖檔和 reader／writer token | 不搬 | L（D153：根目錄鎖檔、staging、不保證 crash-atomic 的寫入不沿用） | — |
@@ -195,7 +195,7 @@ spec-tool 的 G1、G2 各是一個測試裡跑一串子案例。下面照 spec-t
 | `invalid_request` | 請求形狀：MCP 工具的輸入 schema（`malformed_payload`）。內容：`semantic.invalid_node`，診斷是 `semantic.required`、`semantic.unknown_field`、`semantic.invalid_value`、`semantic.invalid_id`。批次本身：`semantic.invalid_batch` | G1、C4、P1、P2 |
 | `relation_invalid` | 寫入時拒絕（D250）：`semantic.relation_target_kind`、`semantic.duplicate_relation`、`semantic.required`（空的關係）、`semantic.constrains_own_parent`、`semantic.constrains_self` | G2、C4、P5、Y2 |
 | `not_found`（關係的目標） | 不擋寫入（D110）；`validate` 的 `validation.target_missing`，來源沒刪時是 error、擋 merge | W4、G2、Y2 |
-| `not_found`（操作的對象） | `semantic.node_not_found`；已軟刪除的是 `semantic.resource_deleted` | G2 |
+| `not_found`（操作的對象） | `semantic.node_not_found`；已軟刪除的是 `semantic.resource_deleted` | G2（`node_not_found`）；`resource_deleted` 在 `tests/semantic-batch.test.ts` |
 | `referenced_unit` | 沒有對應：刪除不因為被引用而被擋；引用方得到 `validation.target_deleted` 的警告 | G2、S3、K5、Y5 |
 | `revision_conflict` | `semantic.revision_conflict`，以資源為單位；沒帶的是 `semantic.expected_revision_required` | C1、C5、Y7 |
 | `validation_failed` | 不擋其他資源的讀寫：讀到壞掉的資源附診斷或回 `semantic.unreadable_resource`；`validate` 列出 `validation.unreadable_resource`、`validation.off_layout_file`、`validation.duplicate_id`、`validation.target_kind` 和內容的 `semantic.*` | C6、W5、W7、K6、P1、N2 |

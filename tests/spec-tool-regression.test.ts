@@ -525,7 +525,10 @@ describe('spec-tool regression: contract.unit.test.ts (D336: a Contract is a Fea
 		expect(afterFeature.map(item => [item.level, item.node])).toContainEqual(['warning', aliases['tmp:s']])
 		// 被 constrains 的 Rule 也能刪：引用它的 Rule 在已刪除的 Feature 裡，不再多一個 error。
 		await write(engine, [{ op: 'delete', id: g.a1 }], await revisions(engine, g.a1))
-		expect(blocksMerge(await validate(engine))).toEqual([])
+		const afterRule = await validate(engine)
+		expect(blocksMerge(afterRule)).toEqual([])
+		// 還在的引用方（示範 A1 的 Scenario）只得到一筆警告。
+		expect(afterRule.filter(item => item.node === g.scenario).map(item => [item.level, item.code, item.target])).toEqual([['warning', 'validation.target_deleted', g.a1]])
 	})
 
 	it('K6: a Rule file written around the service with constrains null, an empty constrains or a wrong-kind target is reported by validate and blocks the merge', async () => {
@@ -752,7 +755,7 @@ describe('spec-tool regression: persistence-gate.unit.test.ts', () => {
 		expect(await codes(feature({ title: ['t'], summary: 's' }))).toEqual(['semantic.invalid_value'])
 		expect(await codes(feature({ title: 't', summary: 's', notes: 3 }))).toEqual(['semantic.invalid_value'])
 		expect(await codes(write(engine, [{ op: 'create', kind: 'rule', data: { parent: g.a, statement: [] } as never }]))).toEqual(['semantic.required'])
-		expect(await codes(write(engine, [{ op: 'create', kind: 'rule', data: { parent: g.a, statement: [{ bold: 'x' }] } as never }]))).not.toEqual([])
+		expect(await codes(write(engine, [{ op: 'create', kind: 'rule', data: { parent: g.a, statement: [{ bold: 'x' }] } as never }]))).toEqual(['semantic.invalid_value'])
 		// 繞過服務：Feature 少了 summary、Rule 的 statement 是空的。
 		await writeFile(join(root, 'semantic', 'features', `${g.a}.json`), `${JSON.stringify({ id: g.a, title: 'A' }, null, 2)}\n`)
 		const rulePath = join(root, 'semantic', 'rules', `${g.a1}.json`)
@@ -894,7 +897,10 @@ describe('spec-tool regression table (docs/plan/p1-02-spec-tool-regression.md)',
 		for (const row of rows) counts[row.id[0]!] = (counts[row.id[0]!] ?? 0) + 1
 		expect(counts).toEqual({ W: 7, C: 6, G: 3, U: 6, K: 7, S: 8, Y: 8, P: 5, N: 3, J: 2, O: 11, L: 7 })
 		const source = await readFile(import.meta.filename, 'utf8')
-		const tested = new Set([...source.matchAll(/^\tit\('([A-Z]\d+): /gm)].map(match => match[1]!))
+		const tested = [...source.matchAll(/^\tit\('([A-Z]\d+): /gm)].map(match => match[1]!)
+		// 一個代號只有一個測試，而且沒有被跳過的。
+		expect(new Set(tested).size).toBe(tested.length)
+		expect(source).not.toMatch(/\b(?:it|describe)\.(?:skip|todo|only)\(/)
 		const moved = rows.filter(row => row.handling !== '不搬')
 		expect([...tested].sort()).toEqual(moved.map(row => row.id).sort())
 		for (const row of rows) {

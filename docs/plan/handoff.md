@@ -398,11 +398,12 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
   3. 每個案例只有一種處理。第一版把混合的案例照第一個算（15、32、26），這一版照主要的處理重新歸類，所以數字不同。
   4. D336 之後的歸類：K1、K3、K4、K5、K6 改寫成 Rule 的 `constrains`；K2（Contract 內繼承範圍）不搬，因為沒有這個機制了；Y1–Y7 改寫成 Rule 在 Feature 之間移動和改 `constrains`（Y3 原本的衝突在 D336 之後不存在，Rule 的 `constrains` 可以指向另一條 Rule）；Y8 不搬。
   5. 步驟順序：S5 改寫成「結構上不可能」（三段結構，D331）；P4（順序錯誤的補償）不搬。
-  6. W2（spec-tool 自己的檔案版面）和 N1 不搬，理由寫在表裡。
+  6. W2（已有 Workspace 時拒絕再初始化）不搬：行為還在，但不屬於語意模型，`tests/platform-projects-workspace-config.test.ts` 已有。N1 不搬，理由寫在表裡。
   7. 「落點」欄寫實際的測試檔，不寫工作項目編號。
 - **過程中看到、沒有動的**（讀程式和跑測試看到的，不在這一項的範圍）：
   - 已刪除的 Feature 底下的 Rule 即使本身也刪除了，驗證還是對那個 Feature 報一筆 `validation.target_deleted` 警告。
   - `applySemanticBatch` 直接呼叫時不檢查操作上多的欄位（靜默忽略），`data` 是 `null` 時丟 `TypeError`；經過 MCP 和 HTTP 時輸入 schema 先擋掉，所以使用者碰不到。
+- **review**：獨立 review（Opus subagent）沒有 blocker。照改的：這份文件把 W2 寫錯；P4 的理由改成指到實際的測試檔；J1、J2、U5 寫明測的是整批全有或全無，不是寫到一半的復原；K5 補上還在的引用方只得到警告；一處只檢查「有被拒絕」的斷言改成檢查代碼；對照表檢查補上代號重複和被跳過的測試。沒有改的：W7 留在「保留」（review 認為比較像「改寫」，因為 spec-tool 是拒絕整個 Workspace，specdesk 是 `validate` 報診斷）；結束條件 1 寫「對照表放在測試旁邊」，表在 `docs/plan/`，測試最後一個檢查把兩邊綁在一起，沒有搬檔案。
 - **沒有驗證的**：PostgreSQL 上沒有跑（這個測試不碰資料庫）；spec-tool 的測試沒有在 spec-tool 自己的環境跑過，對照是讀原始碼做的。
 
 ### 1.3 已知的遺留項目（沒有排成工作項目）
