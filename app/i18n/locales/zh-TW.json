@@ -2262,8 +2262,8 @@
         "title": "例子"
       },
       "problems": {
-        "contradictions": "{n} 個已知矛盾",
-        "gaps": "{n} 個覆蓋缺口",
+        "contradictions": "{n} 個已知矛盾 | {n} 個已知矛盾",
+        "gaps": "{n} 個覆蓋缺口 | {n} 個覆蓋缺口",
         "line": "這裡有{list}。",
         "details": "看細節"
       },
