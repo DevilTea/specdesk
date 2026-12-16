@@ -13,7 +13,7 @@ import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index
 import type { Anchor } from '../src/platform/semantic/anchors'
 import { applySemanticBatch } from '../src/platform/semantic/batch'
 import { anchorCell, lifecycleFacts, necessaryAssertionFailures, type LifecycleView } from '../src/platform/semantic/coverage'
-import { CHECK_LIMITS_DEFAULT, eventPathReplayWorkFor, LIFECYCLE_WORK_LIMIT_DEFAULT, lifecycleAnalysisLimitsFor, setCheckLimits } from '../src/platform/semantic/check-limits'
+import { CHECK_LIMITS_DEFAULT, eventPathReplayWorkFor, LIFECYCLE_WORK_LIMIT_DEFAULT, LIFECYCLE_WORK_LIMIT_MIN, lifecycleAnalysisLimitsFor, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { lifecycleMemberDeclarations, type LifecycleData } from '../src/platform/semantic/lifecycle'
 import { assertionKey, checkLifecycle, defineLifecycleModel } from '../src/platform/semantic/lifecycle-check'
 import { validateLifecycleElements, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
@@ -458,6 +458,11 @@ describe('the views of a Lifecycle (11 §7.5)', () => {
 			setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: 1_000_000 })
 			const narrow = { ...switches(12), fold: { member: 'm0', merge: {} } }
 			expect(lint(narrow).findings.filter(item => item.code === 'lifecycle.check_incomplete')).toEqual([expect.objectContaining({ message: expect.stringContaining('the model has more than 25000 reachable transitions, the most the integration checks examine; these limits follow SPECDESK_LIFECYCLE_WORK_LIMIT, now 1000000') })])
+			// 最低的設定：快照數的上限也跟著降（10,000 / 200 = 50）。9 個開關的 512 個可達狀態在 defineLifecycle() 分解計算之下通過，
+			// 在整合層的快照數停下（較少的開關在這個設定下 defineLifecycle() 自己就沒有完成，到不了整合層）。
+			setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: LIFECYCLE_WORK_LIMIT_MIN })
+			const small = { ...switches(9), fold: { member: 'm0', merge: {} } }
+			expect(lint(small).findings.filter(item => item.code === 'lifecycle.check_incomplete').map(item => item.message)).toEqual([expect.stringContaining('the model has 512 reachable states, more than the 50 the integration checks examine; these limits follow SPECDESK_LIFECYCLE_WORK_LIMIT, now 10000')])
 		}
 		finally {
 			setCheckLimits(undefined)

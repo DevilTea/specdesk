@@ -22,7 +22,7 @@ import {
 	trimOneTrailingNewline,
 	type PlatformConfig,
 } from '../src/platform/config'
-import { activeCheckLimits, activeLifecycleLimits, activeProofLimits, CHECK_LIMITS_DEFAULT } from '../src/platform/semantic/check-limits'
+import { activeCheckLimits, activeEventPathReplayWork, activeLifecycleAnalysisLimits, activeLifecycleLimits, activeProofLimits, CHECK_LIMITS_DEFAULT } from '../src/platform/semantic/check-limits'
 import { activeGuardLimits, GUARD_LIMITS_DEFAULT } from '../src/platform/semantic/guard-limits'
 import { clearSecretLiterals, redactCredentials, registerSecretLiterals } from '../src/server/access/credentials'
 import { installLogRedaction } from '../src/server/access/redaction'
@@ -665,6 +665,9 @@ describe('Lifecycle and proof limits (D421)', () => {
 			expect(activeCheckLimits()).toEqual({ lifecycleWork: 1_000_000, proofCases: 1024 })
 			// 原本固定的數值：Lifecycle 1,000,000 / 20,000 / 100,000，證明是 bedrock 的預設 1,024 / 2,000,000 / 10,000。
 			expect(activeLifecycleLimits()).toEqual({ maxWork: 1_000_000, maxSnapshots: 20_000, maxTransitions: 100_000 })
+			// 整合層檢查和 eventPath 重放也跟著走（D427）。
+			expect(activeLifecycleAnalysisLimits()).toEqual({ maxWork: 5_000_000, maxSnapshots: 5_000, maxTransitions: 25_000 })
+			expect(activeEventPathReplayWork()).toBe(250_000)
 			expect(activeProofLimits()).toEqual({ maxCases: 1024, maxWork: 2_000_000, maxNodes: 10_000 })
 			expect(describePlatformConfig(config).filter(entry => entry.name === 'SPECDESK_LIFECYCLE_WORK_LIMIT' || entry.name === 'SPECDESK_PROOF_CASE_LIMIT')).toEqual([
 				{ name: 'SPECDESK_LIFECYCLE_WORK_LIMIT', category: 'policy', source: 'environment', secret: false, value: '1000000' },
@@ -676,6 +679,8 @@ describe('Lifecycle and proof limits (D421)', () => {
 		}
 		expect(activeCheckLimits()).toEqual(CHECK_LIMITS_DEFAULT)
 		expect(activeLifecycleLimits()).toEqual({ maxWork: 4_000_000, maxSnapshots: 80_000, maxTransitions: 400_000 })
+		expect(activeLifecycleAnalysisLimits()).toEqual({ maxWork: 20_000_000, maxSnapshots: 20_000, maxTransitions: 100_000 })
+		expect(activeEventPathReplayWork()).toBe(1_000_000)
 		expect(activeProofLimits()).toEqual({ maxCases: 4096, maxWork: 8_000_000, maxNodes: 40_000 })
 	})
 })

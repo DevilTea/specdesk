@@ -12,7 +12,7 @@ import { clearSnapshotDigestCache, engineSnapshot } from '../src/platform/derive
 import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { withGitSession } from '../src/platform/git/isolated-git'
 import { applySemanticBatch, SemanticBatchError } from '../src/platform/semantic/batch'
-import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
+import { CHECK_LIMITS_DEFAULT, LIFECYCLE_WORK_LIMIT_MIN, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { clearEventPathReplayCache, MAX_EVENT_PATH_EVENTS, replayEventPath, validateEventPathField, type EventPathReplayOptions } from '../src/platform/semantic/event-path'
 import type { LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 import { checkedScenarioCells } from '../src/platform/semantic/index-contributors'
@@ -418,15 +418,17 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 		let [low, high] = [0, 1_000_000]
 		while (low < high) {
 			const middle = Math.floor((low + high) / 2)
-			if (replayModel(wideModel(50), events, { maxWork: middle }).status === 'walked') high = middle
+			if (replayModel(wideModel(150), events, { maxWork: middle }).status === 'walked') high = middle
 			else low = middle + 1
 		}
+		// 設定不能低於最低值；測試直接呼叫 setCheckLimits，所以先確定兩個值都在範圍內，換算才是平台實際會用到的情況。
+		expect((low - 1) * 4).toBeGreaterThanOrEqual(LIFECYCLE_WORK_LIMIT_MIN)
 		try {
 			clearEventPathReplayCache()
 			setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: low * 4 })
-			expect(replayModel(wideModel(50), events)).toMatchObject({ status: 'walked' })
+			expect(replayModel(wideModel(150), events)).toMatchObject({ status: 'walked' })
 			setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: (low - 1) * 4 })
-			const short = replayModel(wideModel(50), events)
+			const short = replayModel(wideModel(150), events)
 			expect(short).toMatchObject({ status: 'unknown', reason: 'budget', checked: false })
 			expect(short.findings[0]!.message).toContain(`used up the replay budget of ${low - 1} units of work after 1 event(s)`)
 			expect(short.findings[0]!.message).toContain(`or raise SPECDESK_LIFECYCLE_WORK_LIMIT (now ${(low - 1) * 4}; the replay gets a quarter of it)`)
