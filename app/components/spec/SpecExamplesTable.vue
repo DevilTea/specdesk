@@ -5,6 +5,7 @@ import SpecThreadPin from './SpecThreadPin.vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
+import { useSpecThreadPins } from '../../composables/useSpecThreadPins'
 import { exampleTableLayout, transportValueText, type ExampleExpectCell } from '../../utils/spec-structured'
 import type { OutlineName } from '../../utils/spec-view'
 
@@ -34,6 +35,9 @@ const statusIcon = (status: string): string => status === 'consistent' ? 'i-luci
 const showsActual = (cell: ExampleExpectCell): boolean => cell.actual !== undefined && cell.status !== 'consistent'
 const sourceLabel = (source: string): string => te(`spec.examples.source.${source}`) ? t(`spec.examples.source.${source}`) : source
 const columnTarget = (column: Readonly<{ kind: string; target?: string }>): string | undefined => column.kind === 'noun' || column.kind === 'lifecycle' ? column.target : undefined
+const pins = useSpecThreadPins()
+/** 這張表的列能不能開留言串（D435 (7)）：能的話多一欄放 pin。 */
+const pinned = computed(() => pins?.kinds.has('scenario') ?? false)
 const hasPosition = computed(() => (layout.value?.rows ?? []).some(row => row.reached.length || row.states.length || row.guards.length || row.tables.length))
 </script>
 
@@ -60,6 +64,13 @@ const hasPosition = computed(() => (layout.value?.rows ?? []).some(row => row.re
               class="px-3 py-2 font-medium"
             >
               {{ t('spec.examples.row') }}
+            </th>
+            <th
+              v-if="pinned"
+              scope="col"
+              class="w-0 p-0"
+            >
+              <span class="sr-only">{{ t('spec.examples.threads') }}</span>
             </th>
             <th
               v-for="column in layout.inputs"
@@ -118,17 +129,22 @@ const hasPosition = computed(() => (layout.value?.rows ?? []).some(row => row.re
                   class="font-mono text-xs text-muted"
                   translate="no"
                 >{{ row.id }}</code>
-                <!-- 列上的留言 pin（D435 (7)，{ node, row }） -->
-                <SpecThreadPin
-                  kind="scenario"
-                  :row="row.id"
-                />
               </span>
               <span
                 v-if="row.source"
                 class="block text-xs text-muted"
               >{{ sourceLabel(row.source) }}</span>
             </th>
+            <!-- 列上的留言 pin（D435 (7)，{ node, row }）：放在自己的格子，列名才不會把 pin 的名稱念進去。 -->
+            <td
+              v-if="pinned"
+              class="py-2 pe-2 align-top"
+            >
+              <SpecThreadPin
+                kind="scenario"
+                :row="row.id"
+              />
+            </td>
             <td
               v-for="(value, index) in row.inputs"
               :key="`in-${index}`"

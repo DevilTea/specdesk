@@ -1971,7 +1971,8 @@
         "node": "對象：語意節點",
         "topic": "對象：主題",
         "resource": "對象：資源",
-        "row": "的例子列"
+        "row": "的例子列",
+        "here": "對象：{target}"
       },
       "messageCount": "{n} 則訊息 | {n} 則訊息",
       "openedByAgent": "由 Agent 開的",
@@ -2276,7 +2277,8 @@
       "full": {
         "show": "展開細節",
         "hide": "收起細節",
-        "authorHint": "錨點、檢查結果和表的名稱只在作者模式顯示。"
+        "authorHint": "錨點、檢查結果和表的名稱只在作者模式顯示。",
+        "rowThreads": "例子的列上有 {n} 串還開著的留言，展開細節就看得到。 | 例子的列上有 {n} 串還開著的留言，展開細節就看得到。"
       },
       "relations": {
         "show": "看關聯",
@@ -2632,7 +2634,8 @@
         "feasible": "不在不可能的組合裡",
         "infeasible": "落在宣告為不可能的組合裡",
         "unknown": "判斷不出來"
-      }
+      },
+      "threads": "Review 留言串"
     },
     "ruleExamples": {
       "title": "在例子上",

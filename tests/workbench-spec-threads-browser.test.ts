@@ -219,6 +219,11 @@ describe('threads on a node in the semantic spec tab (D422; phase 1 exit conditi
 			// 錨定的是例子表裡標題是「訪客」的那一列。
 			expect(opened!.anchor).toEqual({ node: ids.s2, row: guest.id })
 			expect(await panel.locator('[data-thread-open-body]').inputValue()).toBe('')
+			// 留言串的對象寫列的標題，不寫 ID。
+			const here = await panel.locator('[data-review-thread] [data-thread-anchor-here]').innerText()
+			expect(here).toContain('About: Example row')
+			expect(here).toContain('訪客')
+			expect(await panel.locator('[data-review-thread] [data-thread-anchor]').count()).toBe(0)
 			// 關掉側邊：那一列和整個節點的 pin 都是 1（整個節點照 D382 含列上的），其他列沒有。
 			await page.keyboard.press('Escape')
 			await panel.waitFor({ state: 'detached' })
@@ -226,10 +231,24 @@ describe('threads on a node in the semantic spec tab (D422; phase 1 exit conditi
 			expect(await pinCount(page, ids.s2!, 'node')).toBe('1')
 			const others = scenario.node.data.examples.rows.filter(row => row.id !== guest.id)
 			for (const row of others) expect(await pinCount(page, ids.s2!, row.id)).toBe('0')
+			// 列上的 pin 在自己的格子，不在列名（`th`）裡：列名不會念進 pin 的名稱。
+			const node = page.locator(`[data-spec-node][data-spec-node-id="${ids.s2}"]`)
+			expect(await node.locator('th[scope="row"] [data-spec-thread-pin]').count()).toBe(0)
+			expect(await node.locator('td [data-spec-thread-pin]').count()).toBe(scenario.node.data.examples.rows.length)
 			// 整個節點的 pin 打開的面板列出列上的這一串，還能選對象。
 			await page.locator(`[data-spec-node][data-spec-node-id="${ids.s2}"] [data-spec-thread-pin="node"]`).click()
 			await panel.locator('[data-review-thread]').waitFor({ timeout: 15_000 })
 			expect(await panel.locator('[data-thread-open-where]').innerText()).toContain('The whole node')
+			// 閱讀模式收起例子表：按鈕旁說列上有幾串還開著的留言。
+			await page.keyboard.press('Escape')
+			await panel.waitFor({ state: 'detached' })
+			await node.locator('[data-spec-mode-switch] [data-spec-mode="reading"]').click()
+			const hint = node.locator('[data-spec-reading-row-threads]')
+			await hint.waitFor({ timeout: 15_000 })
+			expect((await hint.innerText()).trim()).toBe('1 open review thread is on an example row. Show details to see it.')
+			await node.locator('[data-spec-reading-full]').click()
+			await hint.waitFor({ state: 'detached' })
+			await node.locator('[data-spec-mode="author"]').click()
 		}
 		finally {
 			await close(context, page)

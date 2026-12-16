@@ -23,7 +23,9 @@ import { useProject } from '../../composables/useProject'
 import { useResource } from '../../composables/useResource'
 import { useSpecCommit } from '../../composables/useSpecCommit'
 import { useSpecMode } from '../../composables/useSpecMode'
+import { useSpecThreadPins } from '../../composables/useSpecThreadPins'
 import { diagnosticText } from '../../utils/diagnostic-copy'
+import { exampleTableLayout } from '../../utils/spec-structured'
 import { cellText, decisionTableLayout, outlineNames, specNodeKind, specStepGroups, SPEC_KIND_ICONS, type SpecSource } from '../../utils/spec-view'
 
 /**
@@ -88,6 +90,13 @@ const ruleReading = computed(() => reading.value && kind.value === 'rule')
 const scenarioReading = computed(() => reading.value && kind.value === 'scenario')
 const fullOpen = shallowRef(false)
 watch(() => props.nodeId, () => { fullOpen.value = false })
+const pins = useSpecThreadPins()
+/** 閱讀模式收起例子表時，例子列上還開著的留言串有幾串（homelab 比對 #215：列上的 pin 要展開細節才看得到，先在按鈕旁說一聲）。 */
+const rowThreads = computed(() => {
+	if (pins === undefined || kind.value !== 'scenario') return 0
+	const rows = exampleTableLayout(data.value.examples)?.rows ?? []
+	return rows.reduce((sum, row) => sum + pins.count(row.id), 0)
+})
 /** 第 3 層收著：閱讀模式的 Rule 或 Scenario 沒有按「看完整內容」時。 */
 const folded = computed(() => (ruleReading.value || scenarioReading.value) && !fullOpen.value)
 /** 閱讀模式第 2 層的步驟：有例子表時填第一列的值，沒有時是原本的步驟（分段，名詞滑過看定義，D435 (6)）。 */
@@ -491,6 +500,13 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           data-spec-reading-full
           @click="fullOpen = !fullOpen"
         />
+        <p
+          v-if="scenarioReading && !fullOpen && rowThreads"
+          class="text-xs text-muted"
+          data-spec-reading-row-threads
+        >
+          {{ t('spec.reading.full.rowThreads', rowThreads) }}
+        </p>
         <p
           v-if="ruleReading && fullOpen"
           class="text-xs text-muted"

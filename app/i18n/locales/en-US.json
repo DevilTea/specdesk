@@ -1971,7 +1971,8 @@
         "node": "On semantic node",
         "topic": "On topic",
         "resource": "On resource",
-        "row": "example row"
+        "row": "example row",
+        "here": "About: {target}"
       },
       "messageCount": "{n} message | {n} messages",
       "openedByAgent": "Opened by an Agent",
@@ -2276,7 +2277,8 @@
       "full": {
         "show": "Show details",
         "hide": "Hide details",
-        "authorHint": "Anchors, check results and table names show only in author mode."
+        "authorHint": "Anchors, check results and table names show only in author mode.",
+        "rowThreads": "{n} open review thread is on an example row. Show details to see it. | {n} open review threads are on example rows. Show details to see them."
       },
       "relations": {
         "show": "Show related nodes",
@@ -2632,7 +2634,8 @@
         "feasible": "not in an impossible combination",
         "infeasible": "in a combination declared impossible",
         "unknown": "could not be decided"
-      }
+      },
+      "threads": "Review threads"
     },
     "ruleExamples": {
       "title": "On the examples",
