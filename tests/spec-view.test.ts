@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildOutlineTree, cellText, decisionTableLayout, outlineNames, outlinePathsTo, relationLayout, relationNodeKind, relationPairs, RELATION_GRAPH_HEIGHT, RELATION_GRAPH_WIDTH, RELATION_KIND_ICONS, shortLabel, specNodeKind } from '../app/utils/spec-view'
+import { buildOutlineTree, cellText, cjkGap, decisionTableLayout, outlineNames, outlinePathsTo, relationLayout, relationNodeKind, relationPairs, RELATION_GRAPH_HEIGHT, RELATION_GRAPH_WIDTH, RELATION_KIND_ICONS, shortLabel, specNodeKind } from '../app/utils/spec-view'
 import type { OutlineEntryView } from '../src/server/projects/semantic-views'
 
 // 驗收依據（W-03i1，docs/plan/phase-1.md 的 W-03i1 列和 P1-26；11 §6、11 §8）。語意規格畫面把伺服器的資料排成畫面的純函式；
@@ -206,5 +206,19 @@ describe('local relation graph layout (P1-26, 11 §6, D142)', () => {
 		expect(shortLabel('一二三四五六七八九十一二三四')).toBe('一二三四五六七八九十一二三四')
 		expect(shortLabel('一二三四五六七八九十一二三四五')).toBe('一二三四五六七八九十一二三…')
 		expect(shortLabel('😀😀😀😀', 3)).toBe('😀😀…')
+	})
+})
+
+describe('spacing between Chinese and Latin text in reading sentences (D435 (4))', () => {
+	it('puts a space between CJK characters and letters or digits, never next to punctuation', () => {
+		expect(cjkGap('是', '0')).toBe(true)
+		expect(cjkGap('d', '時')).toBe(true)
+		expect(cjkGap('0', '、')).toBe(false)
+		expect(cjkGap('：', 'm')).toBe(false)
+		expect(cjkGap('」', 'm')).toBe(false)
+		expect(cjkGap('是', '是')).toBe(false)
+		expect(cjkGap('a', 'b')).toBe(false)
+		expect(cjkGap(undefined, '0')).toBe(false)
+		expect(cjkGap('0', undefined)).toBe(false)
 	})
 })

@@ -2262,7 +2262,10 @@
         "title": "Example",
         "cellFlag": "{label}: {value}",
         "predicate": "“{label}” {value}",
-        "why": "Why: {why}"
+        "why": "Why: {why}",
+        "incoming": "Entered by {events}",
+        "outgoing": "then {events}",
+        "event": "“{event}”"
       },
       "problems": {
         "contradictions": "{n} known contradiction | {n} known contradictions",

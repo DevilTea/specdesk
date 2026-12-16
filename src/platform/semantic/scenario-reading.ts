@@ -15,7 +15,7 @@ import { readSemanticNodeById, type ScenarioStepsText } from './reads'
  * 只讀、不改任何東西。`stored` 是存放的內容（ID 檢視）。
  */
 export type ScenarioReadingView = Readonly<{
-	firstRow?: Readonly<{ row: Readonly<{ id: string; title?: string }>; steps: ScenarioStepsText; values: Readonly<Record<string, string>> }>
+	firstRow?: Readonly<{ row: Readonly<{ id: string; title?: string }>; steps: ScenarioStepsText; values: Readonly<Record<string, string>>; flags: Readonly<Record<string, boolean>> }>
 	path?: ScenarioPathView
 	diagrams?: readonly MemberDiagram[]
 }>

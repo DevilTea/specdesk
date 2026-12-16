@@ -152,10 +152,10 @@ async function ruleExamplesOf(index: DerivedIndex, source: SemanticSource, rules
 }
 
 /** 讀取輸出的 Scenario（key 檢視的 `data` 和顯示字串）的步驟分段；`values` 是第一列例子的值（以欄 ID 為 key）。 */
-function readingSteps(data: Readonly<Record<string, unknown>>, stepsText: Readonly<Record<ScenarioSection, readonly string[]>> | undefined, values?: Readonly<Record<string, string>>): ReadingSteps {
+function readingSteps(data: Readonly<Record<string, unknown>>, stepsText: Readonly<Record<ScenarioSection, readonly string[]>> | undefined, values?: Readonly<Record<string, string>>, flags?: Readonly<Record<string, boolean>>): ReadingSteps {
 	const section = (name: ScenarioSection) => {
 		const list = Array.isArray(data[name]) ? data[name] as readonly unknown[] : []
-		return list.map((step, index) => stepSegments(typeof step === 'object' && step !== null ? (step as Readonly<{ text?: unknown }>).text : undefined, stepsText?.[name][index] ?? '', values))
+		return list.map((step, index) => stepSegments(typeof step === 'object' && step !== null ? (step as Readonly<{ text?: unknown }>).text : undefined, stepsText?.[name][index] ?? '', values, flags))
 	}
 	return Object.fromEntries(SCENARIO_SECTIONS.map(name => [name, section(name)])) as unknown as ReadingSteps
 }
@@ -166,12 +166,12 @@ async function readingTextOf(index: DerivedIndex, source: SemanticSource, view: 
 	let text: ReadingTextView = {}
 	if (kind === 'rule') text = { statement: readingSegments(data.statement) }
 	else if (kind === 'noun') text = { definition: readingSegments(data.definition) }
-	else if (kind === 'scenario') text = { steps: readingSteps(data, stepsText), ...(extra.scenario?.firstRow ? { filledSteps: readingSteps(data, stepsText, extra.scenario.firstRow.values) } : {}) }
+	else if (kind === 'scenario') text = { steps: readingSteps(data, stepsText), ...(extra.scenario?.firstRow ? { filledSteps: readingSteps(data, stepsText, extra.scenario.firstRow.values, extra.scenario.firstRow.flags) } : {}) }
 	else if (kind === 'feature') {
 		const main = extra.feature?.main
 		const mainView = main && (await readSemanticNodeById(source, main.id)).view
 		const filled = main && await firstExampleRowSteps(source, { id: main.id, data: storedData(index, main.id, 'scenario') ?? {} })
-		text = mainView ? { mainSteps: readingSteps(mainView.node.data, mainView.node.stepsText, filled?.values) } : {}
+		text = mainView ? { mainSteps: readingSteps(mainView.node.data, mainView.node.stepsText, filled?.values, filled?.flags) } : {}
 	}
 	const lists = [text.statement, text.definition, ...[text.steps, text.filledSteps, text.mainSteps].flatMap(steps => steps ? SCENARIO_SECTIONS.flatMap(name => steps[name]) : [])].filter((list): list is readonly ReadingSegment[] => list !== undefined)
 	if (lists.length === 0) return {}

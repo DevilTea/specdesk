@@ -27,6 +27,8 @@ const props = defineProps<{
 	views?: Views
 	/** 選了的 Scenario 的路徑（D435 (5)）：每個 member 的狀態圖把它上色、轉換寫第幾步。 */
 	path?: ScenarioPathView
+	/** 閱讀模式：狀態圖的轉換寫公開事件的名稱（作者模式寫 member 內部的事件名稱）。 */
+	reading?: boolean
 }>()
 const { t, te } = useI18n()
 const context = useProject()
@@ -37,7 +39,7 @@ const members = computed(() => {
 	return all.map((member, index) => ({
 		key: member.member ?? String(index),
 		member,
-		input: memberDiagramInput(member),
+		input: memberDiagramInput(member, { eventTitles: props.reading }),
 		keys: new Map(member.states.map(state => [state.name, state.key])),
 		highlight: props.path?.steps ? pathHighlight(props.path.steps, member.member, all.length > 1) : undefined,
 	}))

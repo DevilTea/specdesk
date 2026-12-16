@@ -92,6 +92,8 @@ watch(() => props.nodeId, () => { fullOpen.value = false })
 const folded = computed(() => (ruleReading.value || scenarioReading.value) && !fullOpen.value)
 /** 閱讀模式第 2 層的步驟：有例子表時填第一列的值，沒有時是原本的步驟（分段，名詞滑過看定義，D435 (6)）。 */
 const readingSteps = computed(() => specStepGroups(view.value?.readingText?.filledSteps ?? view.value?.readingText?.steps))
+/** 第 2 層的步驟裡有沒有填進例子的值：沒有時不寫「取自例子…的值」。 */
+const stepsHaveValues = computed(() => readingSteps.value.some(group => group.lines.some(line => line.some(segment => segment.value !== undefined && segment.text !== ''))))
 /** 分段的文字裡名詞的提示（D435 (6)）。 */
 const hints = computed(() => view.value?.nounHints)
 /** Rule 的 statement 和名詞的定義分段（D435 (6)）；沒有時照原本的顯示字串。 */
@@ -444,7 +446,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
               {{ t('spec.reading.scenario.steps') }}
             </h4>
             <p
-              v-if="view.scenarioReading?.firstRow"
+              v-if="view.scenarioReading?.firstRow && stepsHaveValues"
               class="text-xs text-muted"
               data-spec-reading-steps-row
             >
@@ -550,6 +552,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           :check="view.lifecycle"
           :views="view.lifecycleViews"
           :path="throughPath"
+          :reading="reading"
         />
 
 

@@ -2262,7 +2262,10 @@
         "title": "例子",
         "cellFlag": "{label}：{value}",
         "predicate": "「{label}」{value}",
-        "why": "原因：{why}"
+        "why": "原因：{why}",
+        "incoming": "經過{events}進入",
+        "outgoing": "之後可以{events}",
+        "event": "「{event}」"
       },
       "problems": {
         "contradictions": "{n} 個已知矛盾 | {n} 個已知矛盾",

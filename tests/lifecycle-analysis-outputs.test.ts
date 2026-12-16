@@ -56,8 +56,13 @@ function outputs(doc: LifecycleElements) {
 		const replay = replayEventPath({ lifecycleId, events }, { deleted: false, data: doc })
 		return { ...replay, findings: replay.findings.map(finding => Object.fromEntries(Object.entries(finding).filter(([key]) => key !== 'kind'))) }
 	})
-	// 狀態圖上狀態的 title 和敘述（D437）是之後加上的欄位，不在改之前的輸出裡：比較時拿掉；本身由 tests/lifecycle-lint.test.ts 驗。
-	const diagrams = views.diagrams && { ...views.diagrams, members: views.diagrams.members.map(member => ({ ...member, states: member.states.map(state => Object.fromEntries(Object.entries(state).filter(([key]) => key !== 'title' && key !== 'narrative')) as typeof state) })) }
+	// 狀態圖上狀態的 title 和敘述（D437）、轉換的公開事件名稱（`titles`，D435 (5)）是之後加上的欄位，不在改之前的輸出裡：比較時拿掉；
+	// 本身由 tests/lifecycle-lint.test.ts 驗。
+	const diagrams = views.diagrams && { ...views.diagrams, members: views.diagrams.members.map(member => ({
+		...member,
+		states: member.states.map(state => Object.fromEntries(Object.entries(state).filter(([key]) => key !== 'title' && key !== 'narrative')) as typeof state),
+		transitions: member.transitions.map(({ source, event, target }) => ({ source, event, target })),
+	})) }
 	return {
 		check: { status: check.status, findings: check.findings },
 		lint: renamed(model, { ...lint, findings: lint.findings.map(item => ({ ...item, path: model.compiled.locateDataPointer(item.path).pointer })) }),

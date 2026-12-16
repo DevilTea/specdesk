@@ -160,6 +160,13 @@ describe('Lifecycle diagrams (P1-26, 11 §7.5)', () => {
 		})
 	})
 
+	it('writes the public event names on a member diagram in reading mode (D435 (5))', () => {
+		const member = { initial: 'closed', states: [{ name: 'closed', key: 'door.closed', final: false }, { name: 'opened', key: 'door.opened', final: true }], transitions: [{ source: 'closed', event: 'open', target: 'opened', titles: ['開門', '強制開門'] }, { source: 'opened', event: 'close', target: 'closed' }] }
+		expect(memberDiagramInput(member, { eventTitles: true }).transitions).toEqual([{ source: 'closed', target: 'opened', label: '開門' }, { source: 'closed', target: 'opened', label: '強制開門' }, { source: 'opened', target: 'closed', label: 'close' }])
+		// 作者模式照樣寫 member 內部的事件名稱。
+		expect(memberDiagramInput(member).transitions).toEqual([{ source: 'closed', target: 'opened', label: 'open' }, { source: 'opened', target: 'closed', label: 'close' }])
+	})
+
 	it('draws one transition per public event of a folded edge', () => {
 		expect(foldedDiagramInput({ initial: 'open', states: ['open', 'closed'], edges: [{ source: 'open', target: 'closed', events: ['finish', 'cancel'] }, { source: 'closed', target: 'closed', events: [] }] })).toEqual({
 			initial: 'open',

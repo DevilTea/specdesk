@@ -5,7 +5,8 @@ import { useI18n } from '#imports'
 import type { ReadingEventView, ReadingStateView } from '../../../src/platform/semantic/feature-reading'
 import type { ReadingCell, ReadingResult, RuleReadingExample } from '../../../src/platform/semantic/rule-reading'
 import { transportValueText } from '../../utils/spec-structured'
-import { cellText } from '../../utils/spec-view'
+import { cellText, cjkGap } from '../../utils/spec-view'
+import SpecRuleExampleCells from './SpecRuleExampleCells.vue'
 
 /**
  * Rule 在閱讀模式第 2 層的一個例子（11 §6〔共識：D435 (4)〕〔推得：D439 (7)〕，資料是伺服器的 `rule-reading.ts`）：決策表的第一條規則寫成
@@ -27,17 +28,46 @@ const resultValue = (result: ReadingResult): string => {
 	if (typeof result.value === 'boolean') return result.kind === 'predicate' ? t(result.value ? 'spec.reading.example.holds' : 'spec.reading.example.fails') : t(result.value ? 'spec.reading.yes' : 'spec.reading.no')
 	return result.value
 }
-/** 真假的格寫成「欄：是／否」（接在欄名後面寫「是否」讀起來像問句）；其他寫成「欄是值」。 */
-const pairs = (cells: readonly ReadingCell[], format: (value: unknown) => string) => cells.map(cell => ({ label: cell.label, value: format(cell.value), flag: typeof cell.value === 'boolean' }))
-/** 值的頭尾是英數字時和中文隔一點空間（「是 0」，不是「是0」）。 */
-const spaced = (value: string): string => /^[\p{L}\p{N}]/u.test(value) && /^[\x21-\x7e]/u.test(value) ? 'mx-1' : ''
+/** 一格寫進句子的樣子：哪一個句型（真假寫成「欄：是／否」，接在欄名後面寫「是否」讀起來像問句；其他寫成「欄是值」），值的前後要不要空格。 */
+type Item = Readonly<{ label: string; value: string; keypath: string; lead: boolean; trail: boolean }>
 
-const table = computed(() => props.example.kind === 'table' ? { when: pairs(props.example.when, cellValue), then: pairs(props.example.then, cellValue) } : undefined)
-const values = computed(() => props.example.kind === 'values' ? props.example : undefined)
+/** 佔位用的字，用來在翻譯好的句型裡找值前後是什麼字。 */
+const MARK = '\uE000'
+/** `slot` 在句型 `keypath` 裡後面接的第一個字（其他的佔位當作空的）。 */
+const charAfter = (keypath: string, slot: string): string | undefined => {
+	const shown = t(keypath, { when: '', then: '', label: '', value: '', [slot]: MARK })
+	return shown[shown.indexOf(MARK) + MARK.length]
+}
+/**
+ * 一串格寫成 {@link Item}：值的前一個字是句型裡值前面的字（句型的值緊接著欄名時是欄名的最後一個字），後一個字是句型裡值後面的字；值在句型最後
+ * 時是接著的「、」或 `end`（這串之後的第一個字）。中文和英數字相鄰時隔一個空格（{@link cjkGap}）。
+ */
+const items = (cells: readonly Readonly<{ label: string; value: string; keypath: string }>[], end: string | undefined): readonly Item[] => cells.map((cell, index) => {
+	const shown = t(cell.keypath, { label: cell.label, value: MARK })
+	const at = shown.indexOf(MARK)
+	const next = shown[at + MARK.length] ?? (index < cells.length - 1 ? t('spec.reading.example.and')[0] : end)
+	return { ...cell, lead: cjkGap(at > 0 ? shown[at - 1] : undefined, cell.value[0]), trail: cjkGap(cell.value.at(-1), next) }
+})
+const pairs = (cells: readonly ReadingCell[], format: (value: unknown) => string, end: string | undefined) => items(cells.map(cell => ({ label: cell.label, value: format(cell.value), keypath: typeof cell.value === 'boolean' ? 'spec.reading.example.cellFlag' : 'spec.reading.example.cell' })), end)
+
+const table = computed(() => {
+	if (props.example.kind !== 'table') return undefined
+	const sentence = props.example.when.length ? 'spec.reading.example.tableSentence' : 'spec.reading.example.tableAlways'
+	return { sentence, when: pairs(props.example.when, cellValue, charAfter(sentence, 'when')), then: pairs(props.example.then, cellValue, charAfter(sentence, 'then')), why: props.example.why }
+})
+/** 決策表那一句的句型（有條件時「…時，…。」，沒有時「一律…。」）。 */
+const sentence = computed(() => table.value?.sentence ?? 'spec.reading.example.tableSentence')
+const values = computed(() => {
+	if (props.example.kind !== 'values') return undefined
+	const results = items(props.example.results.map(result => ({ label: result.label, value: resultValue(result), keypath: result.kind === 'predicate' && 'value' in result && typeof result.value === 'boolean' ? 'spec.reading.example.predicate' : 'spec.reading.example.cell' })), undefined)
+	return { ...props.example, inputs: pairs(props.example.inputs, inputValue, undefined), shown: results }
+})
 const fragments = computed(() => props.example.kind === 'anchor' ? props.example.fragments : [])
 
 const stateName = (state: ReadingStateView) => state.title ?? state.key
 const eventName = (event: ReadingEventView) => event.title ?? event.key
+/** 狀態錨點進出的事件寫成一串（「「出貨」、「取消」」），句子說清楚哪些是進來的、哪些是離開的。 */
+const events = (list: readonly ReadingEventView[]) => list.map(event => t('spec.reading.example.event', { event: eventName(event) })).join(t('spec.reading.example.listSeparator'))
 </script>
 
 <template>
@@ -47,66 +77,34 @@ const eventName = (event: ReadingEventView) => event.title ?? event.key
     :data-spec-rule-example-kind="props.example.kind"
   >
     <!-- 決策表：第一條規則寫成一句話 -->
-    <p v-if="table">
-      <i18n-t
-        :keypath="table.when.length ? 'spec.reading.example.tableSentence' : 'spec.reading.example.tableAlways'"
-        tag="span"
+    <template v-if="table">
+      <p>
+        <i18n-t
+          :keypath="sentence"
+          tag="span"
+        >
+          <template #when>
+            <SpecRuleExampleCells
+              :items="table.when"
+              part="when"
+            />
+          </template>
+          <template #then>
+            <SpecRuleExampleCells
+              :items="table.then"
+              part="then"
+            />
+          </template>
+        </i18n-t>
+      </p>
+      <p
+        v-if="table.why"
+        class="mt-1 text-xs text-muted"
+        data-spec-rule-example-why
       >
-        <template #when>
-          <template
-            v-for="(item, index) in table.when"
-            :key="index"
-          >
-            <span v-if="index > 0">{{ t('spec.reading.example.and') }}</span>
-            <i18n-t
-              :keypath="item.flag ? 'spec.reading.example.cellFlag' : 'spec.reading.example.cell'"
-              tag="span"
-              data-spec-rule-example-when
-            >
-              <template #label>
-                <bdi>{{ item.label }}</bdi>
-              </template>
-              <template #value>
-                <bdi
-                  class="font-medium"
-                  :class="spaced(item.value)"
-                >{{ item.value }}</bdi>
-              </template>
-            </i18n-t>
-          </template>
-        </template>
-        <template #then>
-          <template
-            v-for="(item, index) in table.then"
-            :key="index"
-          >
-            <span v-if="index > 0">{{ t('spec.reading.example.and') }}</span>
-            <i18n-t
-              :keypath="item.flag ? 'spec.reading.example.cellFlag' : 'spec.reading.example.cell'"
-              tag="span"
-              data-spec-rule-example-then
-            >
-              <template #label>
-                <bdi>{{ item.label }}</bdi>
-              </template>
-              <template #value>
-                <bdi
-                  class="font-medium"
-                  :class="spaced(item.value)"
-                >{{ item.value }}</bdi>
-              </template>
-            </i18n-t>
-          </template>
-        </template>
-      </i18n-t>
-    </p>
-    <p
-      v-if="table && props.example.kind === 'table' && props.example.why"
-      class="mt-1 text-xs text-muted"
-      data-spec-rule-example-why
-    >
-      {{ t('spec.reading.example.why', { why: props.example.why }) }}
-    </p>
+        {{ t('spec.reading.example.why', { why: table.why }) }}
+      </p>
+    </template>
 
     <!-- 公式或 Predicate：一列例子和算出的值 -->
     <div
@@ -133,54 +131,18 @@ const eventName = (event: ReadingEventView) => event.title ?? event.key
         </i18n-t>
       </p>
       <p data-spec-rule-example-inputs>
-        <template
-          v-for="(item, index) in values.inputs"
-          :key="index"
-        >
-          <span v-if="index > 0">{{ t('spec.reading.example.and') }}</span>
-          <i18n-t
-            keypath="spec.reading.example.cell"
-            tag="span"
-          >
-            <template #label>
-              <bdi>{{ item.label }}</bdi>
-            </template>
-            <template #value>
-              <bdi
-                class="font-medium"
-                :class="spaced(inputValue(item.value))"
-              >{{ inputValue(item.value) }}</bdi>
-            </template>
-          </i18n-t>
-        </template>
+        <SpecRuleExampleCells :items="values.inputs" />
       </p>
       <p data-spec-rule-example-results>
         <span
           aria-hidden="true"
-          class="text-muted"
-        >→ </span>
+          class="me-1 text-muted"
+        >→</span>
         <span class="sr-only">{{ t('spec.reading.example.so') }}</span>
-        <template
-          v-for="(result, index) in values.results"
-          :key="result.id"
-        >
-          <span v-if="index > 0">{{ t('spec.reading.example.and') }}</span>
-          <i18n-t
-            :keypath="result.kind === 'predicate' && 'value' in result && typeof result.value === 'boolean' ? 'spec.reading.example.predicate' : 'spec.reading.example.cell'"
-            tag="span"
-            data-spec-rule-example-result
-          >
-            <template #label>
-              <bdi>{{ result.label }}</bdi>
-            </template>
-            <template #value>
-              <bdi
-                class="font-medium"
-                :class="spaced(resultValue(result))"
-              >{{ resultValue(result) }}</bdi>
-            </template>
-          </i18n-t>
-        </template>
+        <SpecRuleExampleCells
+          :items="values.shown"
+          part="result"
+        />
       </p>
     </div>
 
@@ -226,7 +188,8 @@ const eventName = (event: ReadingEventView) => event.title ?? event.key
           <span
             v-if="fragment.incoming.length"
             class="text-xs text-muted"
-          ><bdi>{{ fragment.incoming.map(eventName).join(t('spec.reading.example.listSeparator')) }}</bdi> →</span>
+            data-spec-rule-example-incoming
+          >{{ t('spec.reading.example.incoming', { events: events(fragment.incoming) }) }}</span>
           <UBadge
             color="primary"
             variant="subtle"
@@ -237,7 +200,8 @@ const eventName = (event: ReadingEventView) => event.title ?? event.key
           <span
             v-if="fragment.outgoing.length"
             class="text-xs text-muted"
-          >→ <bdi>{{ fragment.outgoing.map(eventName).join(t('spec.reading.example.listSeparator')) }}</bdi></span>
+            data-spec-rule-example-outgoing
+          >{{ t('spec.reading.example.outgoing', { events: events(fragment.outgoing) }) }}</span>
         </template>
         <span
           v-else
