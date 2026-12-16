@@ -2270,6 +2270,10 @@
       "full": {
         "show": "Show full content",
         "hide": "Hide full content"
+      },
+      "relations": {
+        "show": "Show related nodes",
+        "hide": "Hide related nodes"
       }
     },
     "node": {
