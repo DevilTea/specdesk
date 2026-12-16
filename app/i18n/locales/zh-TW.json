@@ -1872,6 +1872,59 @@
         "truncated": "還有 {n} 份 Lifecycle 沒有比較。"
       }
     },
+    "readiness": {
+      "title": "交接準備度",
+      "description": "列出這個變更集改到的範圍，以及讀每個範圍的交接時交接準備度會列出的項目。範圍是它改到的功能和 Lifecycle，改到的規則和情境（包括情境的例子列）算進所屬的功能；這個變更集刪掉的規則和情境，算進它原本所屬或示範的功能（那個功能要還在）。對不到功能的規則或情境自己列成一個範圍。按「檢查」才會讀各範圍的交接。",
+      "indirect": "功能的規則只是用到被改的名詞、決策表或其他定義，或錨定被改的 Lifecycle 時，這個功能不會因此列出，雖然它的交接可能會變。被改的 Lifecycle 自己會列成一個範圍。",
+      "preview": "這是從這個開著的變更集讀出的預覽；內容還不在長期分支上，所以標成「未核准」。交接準備度本身不擋 merge，它是正式交接之前的檢查（G2）：阻擋的項目會擋正式交接，建議的項目不會。有些項目另外也會擋 merge，例如這個變更集還開著的阻擋性留言串，請看「merge 之前」。",
+      "loadError": "無法列出這個變更集改到的範圍。",
+      "scopeError": "無法讀取這個範圍的交接。",
+      "empty": "沒有要檢查的範圍：這個變更集對功能、規則、情境或 Lifecycle 的修改，都不會改變任何還在的範圍的交接準備度。",
+      "deleted": "有 {n} 個已刪除的節點沒有列成範圍：已刪除的節點不能當交接的範圍。刪掉的規則或情境，會算進它原本所屬或示範、而且還在的功能。 | 有 {n} 個已刪除的節點沒有列成範圍：已刪除的節點不能當交接的範圍。刪掉的規則或情境，會算進它原本所屬或示範、而且還在的功能。",
+      "changesCut": "這個變更集有 {total} 個改過的節點，只讀了前 {shown} 個來找範圍，可能有範圍沒有列出。",
+      "outlineCut": "大綱的節點比這裡讀的多，有些規則和情境可能沒有列在所屬的功能底下、自己列成範圍，有些名稱只顯示 ID。",
+      "scopes": "要檢查的範圍（{n}） | 要檢查的範圍（{n}）",
+      "viaRules": "包括 {n} 條改過的規則 | 包括 {n} 條改過的規則",
+      "viaScenarios": "包括 {n} 個改過的情境 | 包括 {n} 個改過的情境",
+      "check": "檢查",
+      "checkNext": "檢查下 {n} 個 | 檢查下 {n} 個",
+      "checkAgain": "從頭重新檢查",
+      "batchNote": "每按一次最多讀 {n} 個範圍的交接。 | 每按一次最多讀 {n} 個範圍的交接，一個接一個讀。",
+      "progress": "已檢查 {done} 個，共 {total} 個…",
+      "listing": "正在照現在的內容列出範圍…",
+      "allChecked": "這個範圍檢查過了。 | {n} 個範圍都檢查過了。",
+      "remaining": "還有 {n} 個範圍沒有檢查。 | 還有 {n} 個範圍沒有檢查。",
+      "notChecked": "還沒有檢查。",
+      "stale": "有些結果讀完之後，這個變更集又改了。那些結果已經過期，請再按一次按鈕，照現在的內容重新讀。",
+      "staleBadge": "過期",
+      "blockingCount": "{n} 項阻擋 | {n} 項阻擋",
+      "advisoryCount": "{n} 項建議 | {n} 項建議",
+      "waivedCount": "{n} 項由 Decision 豁免 | {n} 項由 Decision 豁免",
+      "showEntries": "顯示項目",
+      "hideEntries": "隱藏項目",
+      "group": {
+        "blocking": "阻擋（{n}） | 阻擋（{n}）",
+        "advisory": "建議（{n}） | 建議（{n}）"
+      },
+      "groupHint": {
+        "blocking": "這些會擋正式交接（G2）。",
+        "advisory": "列出來供參考，不會擋正式交接。"
+      },
+      "kind": {
+        "knownContradiction": "已知矛盾",
+        "unfinished": "未完成",
+        "checkIncomplete": "檢查沒有完成",
+        "coverageGap": "覆蓋缺口",
+        "openBlockingThread": "開著的阻擋性留言串",
+        "danglingLink": "失效的關聯",
+        "validationError": "驗證錯誤",
+        "information": "資訊",
+        "other": "其他"
+      },
+      "on": "位置：",
+      "waiver": "由 Decision 豁免",
+      "thread": "來自留言串"
+    },
     "threads": {
       "title": "Review 留言串",
       "description": "屬於這個變更集的留言串。還開著的阻擋性留言串會擋 merge；「可以確認」的留言串要等人解決。",
