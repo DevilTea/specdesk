@@ -14,8 +14,9 @@ import { loadedLifecycles } from './reads'
  * Rule 在閱讀模式的第 2 層：一個例子（11 §6「節點檢視的分層和兩種模式」〔共識：D435 (4)〕〔推得：D439 (7)〕）。依內容的種類取一種，先後是
  * 決策表、公式或 Predicate、錨點：
  *
- * - `table`：決策表的第一條規則，條件和結果各寫成「欄 → 值」，畫面組成一句話。欄的名稱和節點檢視的表頭同一份（`decisionTableColumnNames`）；
- *   對不上任何欄的 key 照寫。
+ * - `table`：決策表的第一條規則，條件和結果各寫成「欄 → 值」，畫面組成一句話；規則寫了 `why` 時帶它的顯示字串。欄的名稱是給人看的名稱：
+ *   名詞的 title、Lifecycle member 的 title（沒有時是 Lifecycle 的 title），其他照節點檢視的表頭（`decisionTableColumnNames`）；狀態的值寫
+ *   狀態的 title（沒有時是 key）。對不上任何欄的 key 照寫。
  * - `values`：有例子表、算到這條 Rule 的 Scenario 裡，示範這條 Rule 的先、再依 ID，第一個的第一列（「算到」和「在例子上的值」同一份判斷，
  *   `rule-examples-view.ts`；一列沒有給齊任何一個定義的輸入時往下找）：這一列給的、這條 Rule 的定義要讀的名詞和值，以及算出的每個公式和
  *   Predicate。
@@ -25,7 +26,7 @@ import { loadedLifecycles } from './reads'
  * 值照傳輸格式（十進位字串、enum 的值、boolean）。只讀。
  */
 export type RuleReadingExample =
-	| Readonly<{ kind: 'table'; title?: string; when: readonly ReadingCell[]; then: readonly ReadingCell[] }>
+	| Readonly<{ kind: 'table'; title?: string; when: readonly ReadingCell[]; then: readonly ReadingCell[]; why?: string }>
 	| Readonly<{ kind: 'values'; scenario: Readonly<{ id: string; title: string }>; row: Readonly<{ id: string; title?: string }>; inputs: readonly ReadingCell[]; results: readonly ReadingResult[] }>
 	| Readonly<{ kind: 'anchor'; fragments: readonly AnchorFragment[] }>
 	| Readonly<{ kind: 'none' }>
@@ -41,6 +42,7 @@ export type AnchorFragment = Readonly<{ lifecycleId: string; lifecycleTitle: str
 )
 
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
+const isObject = (value: unknown): value is JsonObject => isRecord(value)
 
 /** 只留 JSON 能表示的值（例子列的輸入照傳輸格式，本來就是）。 */
 function jsonOf(value: unknown): JsonValue {
@@ -77,13 +79,27 @@ async function tableExample(world: ExpressionWorld, source: SemanticSource, data
 	if (!isRecord(table) || !Array.isArray(table.rules) || !Array.isArray(table.outputs)) return undefined
 	const first = table.rules.find(isRecord) as JsonObject | undefined
 	if (!first) return undefined
-	const names = decisionTableColumnNames(table, world, await loadedLifecycles(source, data))
+	const lifecycles = await loadedLifecycles(source, data)
+	// 存放的欄（來源寫 ID）和第一條規則（值寫 ID）：欄的稱呼、給人看的欄名和狀態的 title 從這裡讀。
+	const stored = isRecord(data.decisionTable) ? data.decisionTable : {}
+	const names = decisionTableColumnNames(stored, world, lifecycles)
+	const columns = new Map((Array.isArray(stored.inputs) ? stored.inputs.filter(isObject) : []).map(column => [text(column.id), isRecord(column.source) ? column.source : {}]))
+	const storedFirst = Array.isArray(stored.rules) ? stored.rules.filter(isObject).find(rule => rule.id === first.id) : undefined
+	const columnOf = new Map<string, string>()
 	const label = new Map<string, string>()
 	for (const name of names) {
-		label.set(name.id.toLowerCase(), name.display)
-		if (name.key !== '') label.set(name.key.toLowerCase(), name.display)
+		columnOf.set(name.id.toLowerCase(), name.id)
+		if (name.key !== '') columnOf.set(name.key.toLowerCase(), name.id)
+		label.set(name.id, readableColumn(world, lifecycles, columns.get(name.id)) ?? name.display)
 	}
-	const when = isRecord(first.when) ? Object.entries(first.when).map(([key, value]) => ({ label: label.get(key.toLowerCase()) ?? key, value: jsonOf(value) })) : []
+	const when = isRecord(first.when)
+		? Object.entries(first.when).map(([key, value]) => {
+				const column = columnOf.get(key.toLowerCase())
+				const source = column === undefined ? undefined : columns.get(column)
+				const raw = column !== undefined && isRecord(storedFirst?.when) ? storedFirst.when[column] : undefined
+				return { label: (column === undefined ? undefined : label.get(column)) ?? key, value: readableValue(world, lifecycles, source, raw, jsonOf(value)) }
+			})
+		: []
 	const outputs = table.outputs.filter(isRecord) as readonly JsonObject[]
 	const then = isRecord(first.then)
 		? outputs.flatMap((output) => {
@@ -93,7 +109,63 @@ async function tableExample(world: ExpressionWorld, source: SemanticSource, data
 			})
 		: []
 	const title = text(first.title)
-	return { kind: 'table', ...(title ? { title } : {}), when, then }
+	const why = Array.isArray(first.why) ? first.why.filter(isObject).map(fragment => text(fragment.text) || text(fragment.display) || text(fragment.number) || text(fragment.plain)).join('').trim() : ''
+	return { kind: 'table', ...(title ? { title } : {}), when, then, ...(why ? { why } : {}) }
+}
+
+type LifecycleLookup = (id: string) => LifecycleModel | undefined
+
+/** 欄給人看的名稱：名詞的 title；Lifecycle 欄是 member 的 title，沒有時是 Lifecycle 的 title。其他是 `undefined`（照表頭）。 */
+function readableColumn(world: ExpressionWorld, lifecycles: LifecycleLookup, source: JsonObject | undefined): string | undefined {
+	if (!source) return undefined
+	if (typeof source.noun === 'string') return text(world.noun(source.noun)?.data.title) || undefined
+	if (typeof source.lifecycleId === 'string') {
+		const model = lifecycles(source.lifecycleId)
+		if (!model) return undefined
+		const member = Array.isArray(source.member) ? source.member.filter((item): item is string => typeof item === 'string') : []
+		const parent = memberMachine(model, member.slice(0, -1))
+		const element = member.length > 0 && parent?.kind === 'composition' ? (parent as LifecycleCompositionElement).members[member.at(-1)!] : undefined
+		return text(element?.title) || text(memberMachine(model, member)?.title) || model.doc.subject.title || undefined
+	}
+	return undefined
+}
+
+/** 一個 member 路徑的機器（根是 FSM、路徑是空的時是根）。 */
+function memberMachine(model: LifecycleModel, member: readonly string[]): LifecycleMachineElement | undefined {
+	let machine: LifecycleMachineElement | undefined = model.doc.machines[model.doc.root]
+	for (const step of member) {
+		if (machine?.kind !== 'composition') return undefined
+		const next: string | undefined = (machine as LifecycleCompositionElement).members[step]?.machine
+		machine = next === undefined ? undefined : model.doc.machines[next]
+	}
+	return machine
+}
+
+/**
+ * 欄的值給人看的寫法：Lifecycle 欄寫狀態的 title（沒有時是 key），名詞 enum 的值寫值的 title（沒有時是值）；其他照 key 檢視的值。`raw` 是存放的
+ * 值（狀態、enum 的值寫 ID）。
+ */
+function readableValue(world: ExpressionWorld, lifecycles: LifecycleLookup, source: JsonObject | undefined, raw: unknown, shown: JsonValue): JsonValue {
+	if (source && typeof source.noun === 'string') {
+		const type = world.noun(source.noun)?.data.type
+		const values = isRecord(type) && Array.isArray(type.values) ? type.values.filter(isObject) : []
+		const name = (id: unknown): string | undefined => {
+			const found = values.find(value => value.id === id)
+			return found ? text(found.title) || text(found.value) || undefined : undefined
+		}
+		if (typeof raw === 'string') return name(raw) ?? shown
+		if (Array.isArray(raw) && raw.every(item => name(item) !== undefined)) return raw.map(item => name(item)!)
+		return shown
+	}
+	if (!source || typeof source.lifecycleId !== 'string') return shown
+	const model = lifecycles(source.lifecycleId)
+	const machine = model && memberMachine(model, Array.isArray(source.member) ? source.member.filter((item): item is string => typeof item === 'string') : [])
+	if (machine?.kind !== 'fsm') return shown
+	const states = (machine as LifecycleFsmElement).states
+	const name = (id: unknown): string | undefined => typeof id === 'string' && states[id] ? states[id].title ?? states[id].key ?? id : undefined
+	if (typeof raw === 'string') return name(raw) ?? shown
+	if (Array.isArray(raw) && raw.every(item => name(item) !== undefined)) return raw.map(item => name(item)!)
+	return shown
 }
 
 async function valuesExample(index: DerivedIndex, world: ExpressionWorld, ruleId: string): Promise<RuleReadingExample | undefined> {
@@ -170,13 +242,30 @@ async function anchorFragments(source: SemanticSource, data: JsonObject): Promis
 				fragments.push({ ...base, at: 'unresolved' })
 				continue
 			}
-			const events = (id: string): ReadingEventView => machineEventView(machine, id)
+			const events = (id: string): ReadingEventView => publicEventView(model, resolved.machine, id) ?? machineEventView(machine, id)
 			const incoming = Object.values(machine.states).flatMap(state => Object.entries(state.on ?? {}).filter(([, target]) => target === anchor.state).map(([event]) => event))
 			const outgoing = Object.keys(machine.states[anchor.state]?.on ?? {})
 			fragments.push({ ...base, at: 'state', state: stateView(model, ref), incoming: [...new Set(incoming)].map(events), outgoing: outgoing.map(events) })
 		}
 	}
 	return fragments
+}
+
+/**
+ * member 的事件是合成的哪個公開事件派下來的：讀的人認得的是公開事件（它帶 title，member 的事件通常沒有）。找到就用公開事件的 key 和 title。
+ * 只看根直接派給這台機器的事件；找不到時是 `undefined`。
+ */
+function publicEventView(model: LifecycleModel, machineId: string, event: string): ReadingEventView | undefined {
+	const root = model.doc.machines[model.doc.root]
+	if (root?.kind !== 'composition' || model.doc.root === machineId) return undefined
+	const composition = root as LifecycleCompositionElement
+	for (const [id, element] of Object.entries(composition.events)) {
+		if ((element.dispatch ?? []).some(dispatch => dispatch.event === event && composition.members[dispatch.member]?.machine === machineId)) {
+			const shown = eventView(model, id)
+			return { id: event, key: shown.key, ...(shown.title === undefined ? {} : { title: shown.title }) }
+		}
+	}
+	return undefined
 }
 
 function machineEventView(machine: LifecycleMachineElement, id: string): ReadingEventView {

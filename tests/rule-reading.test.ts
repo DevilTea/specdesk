@@ -39,7 +39,7 @@ const DOOR = { subject: { title: '門', summary: '開和關' }, model: { kind: '
 const PAYMENT: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:payment', data: { parent: 'tmp:order', statement: '貨到付款 20000 元以下接受。',
 	decisionTable: { key: 'paymentDecision', inputs: ['paymentMethod'], outputs: [{ key: 'allowed', title: '接受', type: { type: 'boolean' } }], hitPolicy: 'first',
 		rules: [
-			{ key: 'card', when: { paymentMethod: 'card' }, then: { allowed: true } },
+			{ key: 'card', when: { paymentMethod: 'card' }, then: { allowed: true }, why: '刷卡一律接受。' },
 			{ key: 'cod', when: { paymentMethod: 'cashOnDelivery' }, then: { allowed: false } },
 		] } } }
 
@@ -53,6 +53,29 @@ const ANCHORED: readonly SemanticOperation[] = [
 	{ op: 'create', kind: 'rule', alias: 'tmp:onlyResidents', data: { parent: 'tmp:order', statement: '只有住戶能開門。', anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'permission' }] } },
 	{ op: 'create', kind: 'rule', alias: 'tmp:openReports', data: { parent: 'tmp:order', statement: '門開著時才回報可通過。', anchors: [{ lifecycleId: 'tmp:door', state: 'opened', kind: 'invariant' }] } },
 	{ op: 'create', kind: 'rule', alias: 'tmp:plain', data: { parent: 'tmp:order', statement: '進出要留下紀錄。' } },
+]
+
+// 訂單的 Lifecycle 是合成：member `shipping` 的機器只有內部事件，公開事件 `ship` 帶 title、`deliver` 沒有。舊格式寫不出 member 和狀態的 title，
+// 換成 key 檢視之後再加上（D437）。
+const ORDER_LIFECYCLE = { subject: { title: '訂單', summary: '出貨' }, model: { kind: 'composition', id: 'order',
+	defs: { parcel: { kind: 'fsm', id: 'parcel', initial: 'packing', states: { packing: { on: { send: 'shipped' } }, shipped: { on: { arrive: 'delivered' } }, delivered: { type: 'final' } } } },
+	members: { shipping: 'parcel' }, events: { ship: [{ member: 'shipping', event: 'send' }], deliver: [{ member: 'shipping', event: 'arrive' }] } },
+events: { ship: { title: '出貨' } } }
+
+/** member `shipping` 和狀態 `shipped` 加上 title（key 檢視以 key 為 map 的 key）。 */
+function orderKeyView(): JsonObject {
+	const view = keyViewOf(ORDER_LIFECYCLE as never) as { machines: Record<string, { members?: Record<string, Record<string, unknown>>; states?: Record<string, Record<string, unknown>> }> }
+	view.machines.order!.members!.shipping!.title = '物流狀態'
+	view.machines.parcel!.states!.shipped!.title = '已出貨'
+	return view as unknown as JsonObject
+}
+const ORDER_KEY_VIEW = orderKeyView()
+
+const SHIPMENT: readonly SemanticOperation[] = [
+	{ op: 'create', kind: 'lifecycle', alias: 'tmp:orderLife', data: ORDER_KEY_VIEW },
+	{ op: 'create', kind: 'rule', alias: 'tmp:shipped', data: { parent: 'tmp:order', statement: '出貨後不能取消。', decisionTable: { key: 'cancel', inputs: [{ lifecycleId: 'tmp:orderLife', member: ['shipping'] }], outputs: [{ key: 'allowed', title: '可以取消', type: { type: 'boolean' } }], hitPolicy: 'first',
+		rules: [{ key: 'sent', when: { shipping: ['shipped', 'delivered'] }, then: { allowed: false } }] } } },
+	{ op: 'create', kind: 'rule', alias: 'tmp:inTransit', data: { parent: 'tmp:order', statement: '運送中要能查到位置。', anchors: [{ lifecycleId: 'tmp:orderLife', member: ['shipping'], state: 'shipped', kind: 'invariant' }] } },
 ]
 
 type Ids = Readonly<Record<string, string>>
@@ -71,9 +94,20 @@ async function example(index: DerivedIndex, id: string) {
 }
 
 describe('one example for a Rule in reading mode (D435 (4), D439 (7))', () => {
-	it('takes the first rule of a decision table, its columns by name', async () => {
+	it('takes the first rule of a decision table, its columns and enum values by the titles people read, and its reason', async () => {
 		const { index, ids } = await workspace([PAYMENT])
-		expect(await example(index, ids.payment!)).toEqual({ kind: 'table', when: [{ label: 'paymentMethod', value: 'card' }], then: [{ label: '接受', value: true }] })
+		expect(await example(index, ids.payment!)).toEqual({ kind: 'table', when: [{ label: '付款方式', value: '信用卡' }], then: [{ label: '接受', value: true }], why: '刷卡一律接受。' })
+	})
+
+	it('names a Lifecycle column by its member and its values by the state titles, and member events by the public event they come from', async () => {
+		const { index, ids } = await workspace(SHIPMENT)
+		expect(await example(index, ids.shipped!)).toEqual({ kind: 'table', when: [{ label: '物流狀態', value: ['已出貨', 'delivered'] }], then: [{ label: '可以取消', value: false }] })
+		const state = await example(index, ids.inTransit!)
+		if (state.kind !== 'anchor') throw new Error('expected an anchor example')
+		const [at] = state.fragments
+		if (at?.at !== 'state') throw new Error('expected a state anchor')
+		expect(at.incoming.map(item => item.title ?? item.key)).toEqual(['出貨'])
+		expect(at.outgoing.map(item => item.title ?? item.key)).toEqual(['deliver'])
 	})
 
 	it('computes the formulas and Predicates on the first row of a Scenario that demonstrates the Rule', async () => {
