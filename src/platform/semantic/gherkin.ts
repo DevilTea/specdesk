@@ -1,5 +1,5 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
-import { jsonPointer, type Diagnostic } from '../../domain/validation'
+import { jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { StoredResource } from '../../persistence/file-native'
 import { anchorsOf } from './anchors'
@@ -297,6 +297,30 @@ async function exampleValues(source: GherkinSource, scenarios: readonly (Scenari
 }
 
 const LINE_BREAK = /[\n\v\f\r\u0085\u2028\u2029]/u
+
+/**
+ * Scenario 第一列例子填好值的步驟（Workbench 的閱讀模式，11 §6〔共識：D435 (5)〕）：值的寫法和匯出那一列相同。沒有例子表、沒有列、
+ * 格式不對或接起來不是一行時是 `undefined`（畫面改用欄名的步驟）。
+ */
+export async function firstExampleRowSteps(source: GherkinSource, scenario: Readonly<{ id: string; data: JsonObject }>): Promise<Readonly<{ row: Readonly<{ id: string; title?: string }>; steps: Readonly<Record<ScenarioSection, readonly string[]>> }> | undefined> {
+	if (validateSemanticData('scenario', scenario.data).length > 0) return undefined
+	const stored = scenario.data as unknown as ScenarioData
+	const first = stored.examples?.rows[0]
+	if (!stored.examples || !first) return undefined
+	const data = { ...stored, id: scenario.id, examples: { ...stored.examples, rows: [first] } }
+	const skipped: Diagnostic[] = []
+	let rendered: readonly RenderedScenario[]
+	try {
+		rendered = await renderScenarioSteps(source, [data], skipped, await exampleValues(source, [data], await readEach(source, 'rule', skipped), skipped))
+	}
+	catch (error) {
+		if (error instanceof GherkinExportError) return undefined
+		throw error
+	}
+	const steps = rendered[0]?.steps ?? []
+	const section = (name: ScenarioSection) => steps.filter(step => step.keyword === name).map(step => step.text)
+	return { row: { id: first.id, ...(first.title === undefined ? {} : { title: first.title }) }, steps: { given: section('given'), when: section('when'), then: section('then') } }
+}
 
 /**
  * 手寫 Scenario 的步驟接成文字（見檔頭「步驟的文字」）：引用的名詞一次讀完（`FragmentDisplay`），讀不懂的檔案記進 `skipped`

@@ -10,6 +10,7 @@ import { nodeTitles, nounReferences } from '../../platform/semantic/node-extras'
 import type { SemanticSource } from '../../platform/semantic/nodes'
 import { featureReading, type FeatureReadingView } from '../../platform/semantic/feature-reading'
 import { ruleReadingExample, type RuleReadingExample } from '../../platform/semantic/rule-reading'
+import { lifecycleScenarios, scenarioReading, type LifecycleScenarioView, type ScenarioReadingView } from '../../platform/semantic/scenario-reading'
 import { validationOf } from '../../platform/handoff/waivers'
 import { readSemanticNodeById, semanticOutline, SemanticReadError, type OutlineEntry, type OutlineOptions, type RuleSummary, type SemanticNodeReadOptions, type SemanticNodeView } from '../../platform/semantic/reads'
 import { coverageFindingView, ruleExampleValues, specMutationView, type RuleExamplesView } from '../../platform/semantic/rule-examples-view'
@@ -64,6 +65,10 @@ export type SemanticNodeSourceView = Sourced & Omit<SemanticNodeView, 'resource'
 	 * 一行寫出來。都沒有時沒有這個欄位。
 	 */
 	problems?: Readonly<{ knownContradiction: number; coverageGap: number }>
+	/** Scenario 才有：閱讀模式第 2 層的步驟（第一列例子的值）和狀態圖上的路徑（11 §6〔共識：D435 (5)〕，`scenario-reading.ts`）。 */
+	scenarioReading?: ScenarioReadingView
+	/** Lifecycle 才有：`eventPath` 經過它的 Scenario 和各自的路徑（D435 (5)）。 */
+	scenarios?: readonly LifecycleScenarioView[]
 }>
 
 export type SemanticRuleExamplesView = Sourced & RuleExamplesView
@@ -110,7 +115,7 @@ const withoutRevision = <T extends Readonly<{ revision: unknown }>>(value: T): O
 	return Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'revision')) as Omit<T, 'revision'>
 }
 
-const storedData = (index: DerivedIndex, id: string) => index.resources.find(resource => resource.kind === 'rule' && resource.id === id)?.data
+const storedData = (index: DerivedIndex, id: string, kind = 'rule') => index.resources.find(resource => resource.kind === kind && resource.id === id)?.data
 
 /** Feature 的每條 Rule 的一個例子（閱讀畫面，D435 (3)）。 */
 async function ruleExamplesOf(index: DerivedIndex, source: SemanticSource, rules: readonly Readonly<{ id: string }>[]): Promise<Readonly<Record<string, RuleReadingExample>>> {
@@ -194,6 +199,8 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 					...(view.node.kind === 'noun' ? { referencedBy: await nounReferences(index, id) } : {}),
 					...(view.node.kind === 'feature' ? { reading: { ...await featureReading(source, view.node.id, view.node.data), examples: await ruleExamplesOf(index, source, view.rules ?? []) } } : {}),
 					...(view.node.kind === 'rule' ? { example: await ruleReadingExample(index, indexWorld(index), source, view.node.id, storedData(index, view.node.id) ?? {}, view.node.data) } : {}),
+					...(view.node.kind === 'scenario' ? { scenarioReading: await scenarioReading(source, view.node.id, storedData(index, view.node.id, 'scenario') ?? {}) } : {}),
+					...(view.node.kind === LIFECYCLE_RESOURCE_KIND ? { scenarios: await lifecycleScenarios(source, view.node.id) } : {}),
 					...await problemsOf(index, view.node.id),
 					diagnostics: [...view.diagnostics, ...diagnostics.filter(item => !view.diagnostics.includes(item))],
 				}

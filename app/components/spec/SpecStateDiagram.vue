@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
+import { diagramEdgeKey, type DiagramHighlight } from '../../utils/spec-structured'
 import { shortLabel } from '../../utils/spec-view'
 import { EDGE_LABEL_MAX, stateDiagramLayout, STATE_NODE_HEIGHT, STATE_NODE_WIDTH, type DiagramState, type DiagramTransition } from '../../utils/state-diagram'
 
@@ -11,10 +12,25 @@ const props = defineProps<{
 	states: readonly DiagramState[]
 	transitions: readonly DiagramTransition[]
 	initial?: string
+	/**
+	 * 一個 Scenario 的路徑（11 §6〔共識：D435 (5)〕）：走過的狀態和轉換上色，轉換的標籤前面寫第幾步；不在路徑上的淡一點。圖照樣是輔助，
+	 * 路徑由用它的畫面另外用文字列出。
+	 */
+	highlight?: DiagramHighlight
 }>()
 const layout = computed(() => stateDiagramLayout(props.states, props.transitions, props.initial))
 /** 箭頭的 marker 要有整頁唯一的 ID（一個節點可能有好幾張圖）。 */
 const marker = `spec-state-arrow-${useId()}`
+const steps = (edge: Readonly<{ source: string; target: string }>) => props.highlight?.edges.get(diagramEdgeKey(edge.source, edge.target))
+const edgeClass = (edge: Readonly<{ source: string; target: string }>) => !props.highlight ? 'text-muted' : steps(edge) ? 'text-primary' : 'text-dimmed opacity-60'
+const edgeLabel = (edge: Readonly<{ source: string; target: string; labels: readonly string[] }>) => {
+	const numbers = steps(edge)
+	return shortLabel(`${numbers ? `${numbers.join(', ')}. ` : ''}${edge.labels.join(', ')}`, EDGE_LABEL_MAX)
+}
+const nodeClass = (node: Readonly<{ id: string; initial?: boolean }>) => {
+	if (!props.highlight) return node.initial ? 'text-primary' : 'text-muted'
+	return props.highlight.states.has(node.id) ? 'text-primary' : 'text-dimmed opacity-60'
+}
 </script>
 
 <template>
@@ -58,14 +74,15 @@ const marker = `spec-state-arrow-${useId()}`
       <g
         v-for="edge in layout.edges"
         :key="edge.key"
-        class="text-muted"
+        :class="edgeClass(edge)"
         data-spec-state-edge
+        :data-spec-state-edge-steps="steps(edge)?.join(',')"
       >
         <path
           :d="edge.path"
           fill="none"
           stroke="currentColor"
-          stroke-width="1.25"
+          :stroke-width="steps(edge) ? 2.25 : 1.25"
           :marker-end="`url(#${marker})`"
         />
         <text
@@ -79,14 +96,15 @@ const marker = `spec-state-arrow-${useId()}`
           stroke="var(--ui-bg)"
           stroke-width="3"
           paint-order="stroke"
-        >{{ shortLabel(edge.labels.join(', '), EDGE_LABEL_MAX) }}</text>
+        >{{ edgeLabel(edge) }}</text>
       </g>
       <g
         v-for="node in layout.nodes"
         :key="node.id"
         :transform="`translate(${node.x - STATE_NODE_WIDTH / 2} ${node.y - STATE_NODE_HEIGHT / 2})`"
-        :class="node.initial ? 'text-primary' : 'text-muted'"
+        :class="nodeClass(node)"
         data-spec-state-node
+        :data-spec-state-node-on-path="props.highlight?.states.has(node.id) ? 'true' : undefined"
       >
         <rect
           :width="STATE_NODE_WIDTH"

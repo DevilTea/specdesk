@@ -13,6 +13,8 @@ import SpecNounType from './SpecNounType.vue'
 import SpecRuleExamples from './SpecRuleExamples.vue'
 import SpecProblemLine from './SpecProblemLine.vue'
 import SpecRuleExample from './SpecRuleExample.vue'
+import SpecScenarioPath from './SpecScenarioPath.vue'
+import SpecStepText from './SpecStepText.vue'
 import SpecModeSwitch from './SpecModeSwitch.vue'
 import SpecSection from './SpecSection.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
@@ -77,10 +79,26 @@ const { reading } = useSpecMode()
 const featureReading = computed(() => reading.value && kind.value === 'feature' && view.value?.reading !== undefined)
 /** 閱讀模式的 Rule（D435 (4)）：第 1 層是陳述和一行問題，第 2 層是一個例子，第 3 層（完整的表、公式、全部例子和情境）按了才展開。 */
 const ruleReading = computed(() => reading.value && kind.value === 'rule')
+/**
+ * 閱讀模式的 Scenario（D435 (5)）：第 1 層是 title 和它示範什麼，第 2 層是步驟（填第一列例子的值）和狀態圖上的路徑，第 3 層（完整的步驟、
+ * 例子表）按了才展開。
+ */
+const scenarioReading = computed(() => reading.value && kind.value === 'scenario')
 const fullOpen = shallowRef(false)
 watch(() => props.nodeId, () => { fullOpen.value = false })
-/** 第 3 層收著：閱讀模式的 Rule 沒有按「看完整內容」時。 */
-const folded = computed(() => ruleReading.value && !fullOpen.value)
+/** 第 3 層收著：閱讀模式的 Rule 或 Scenario 沒有按「看完整內容」時。 */
+const folded = computed(() => (ruleReading.value || scenarioReading.value) && !fullOpen.value)
+/** 閱讀模式第 2 層的步驟：有例子表時填第一列的值，沒有時是原本的步驟。 */
+const readingSteps = computed(() => {
+	const filled = view.value?.scenarioReading?.firstRow?.steps
+	const source = filled ?? node.value?.stepsText
+	return source ? (['given', 'when', 'then'] as const).map(section => ({ section, lines: source[section] })).filter(item => item.lines.length) : []
+})
+
+/** Lifecycle 頁：點了哪個經過它的 Scenario，狀態圖標出它的路徑（D435 (5)）。換了節點就清掉。 */
+const throughId = shallowRef<string>()
+watch(() => props.nodeId, () => { throughId.value = undefined })
+const throughPath = computed(() => view.value?.scenarios?.find(item => item.id === throughId.value)?.path)
 
 type Json = Readonly<Record<string, unknown>>
 const isJson = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -278,6 +296,33 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           >
             <bdi>{{ lifecycleSummary }}</bdi>
           </p>
+          <!-- 閱讀模式的 Scenario：第 1 層的一行，它示範什麼 -->
+          <p
+            v-if="scenarioReading && demonstrates.length"
+            class="text-sm text-default"
+            data-spec-reading-demonstrates
+          >
+            <i18n-t
+              keypath="spec.reading.scenario.demonstrates"
+              tag="span"
+            >
+              <template #list>
+                <template
+                  v-for="(item, index) in demonstrates"
+                  :key="item.id"
+                >
+                  <span v-if="index > 0">{{ t('spec.reading.example.listSeparator') }}</span>
+                  <ULink
+                    :to="props.linkTo(item.id)"
+                    class="text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    :data-spec-node-link="item.id"
+                  >
+                    「<bdi>{{ item.title || item.id }}</bdi>」
+                  </ULink>
+                </template>
+              </template>
+            </i18n-t>
+          </p>
           <details
             v-if="!reading"
             class="text-xs text-muted"
@@ -361,8 +406,53 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
             :link-to="props.linkTo"
           />
         </section>
+        <!-- 閱讀模式的 Scenario：第 2 層的步驟和路徑 -->
+        <section
+          v-if="scenarioReading"
+          class="space-y-3"
+          data-spec-reading-scenario
+        >
+          <div
+            v-if="readingSteps.length"
+            class="space-y-2"
+            data-spec-reading-steps
+          >
+            <h4 class="text-sm font-medium text-highlighted">
+              {{ t('spec.reading.scenario.steps') }}
+            </h4>
+            <p
+              v-if="view.scenarioReading?.firstRow"
+              class="text-xs text-muted"
+              data-spec-reading-steps-row
+            >
+              {{ t('spec.reading.scenario.fromRow', { row: view.scenarioReading.firstRow.row.title ?? '1' }) }}
+            </p>
+            <div
+              v-for="group in readingSteps"
+              :key="group.section"
+              class="space-y-1"
+            >
+              <h5 class="text-xs font-medium text-muted">
+                {{ t(`spec.node.scenario.${group.section}`) }}
+              </h5>
+              <ol class="max-w-measure list-decimal space-y-1 ps-5 text-sm">
+                <li
+                  v-for="(line, index) in group.lines"
+                  :key="index"
+                >
+                  <SpecStepText :text="line" />
+                </li>
+              </ol>
+            </div>
+          </div>
+          <SpecScenarioPath
+            v-if="view.scenarioReading?.path"
+            :path="view.scenarioReading.path"
+            :diagrams="view.scenarioReading.diagrams"
+          />
+        </section>
         <UButton
-          v-if="ruleReading"
+          v-if="ruleReading || scenarioReading"
           size="sm"
           color="neutral"
           variant="outline"
@@ -383,6 +473,41 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           :link-to="props.linkTo"
         />
 
+        <!-- Lifecycle：經過這裡的 Scenario，點一個標出它的路徑（D435 (5)） -->
+        <section
+          v-if="kind === 'lifecycle' && view.scenarios?.length"
+          class="space-y-2"
+          data-spec-lifecycle-scenarios
+        >
+          <h4 class="text-sm font-medium text-highlighted">
+            {{ t('spec.reading.scenario.through') }}
+          </h4>
+          <p class="text-xs text-muted">
+            {{ t('spec.reading.scenario.throughHint') }}
+          </p>
+          <ul class="flex flex-wrap gap-2">
+            <li
+              v-for="item in view.scenarios"
+              :key="item.id"
+            >
+              <UButton
+                size="sm"
+                :color="throughId === item.id ? 'primary' : 'neutral'"
+                :variant="throughId === item.id ? 'soft' : 'outline'"
+                :aria-pressed="throughId === item.id"
+                :disabled="item.path?.status !== 'walked'"
+                :data-spec-lifecycle-scenario="item.id"
+                @click="throughId = throughId === item.id ? undefined : item.id"
+              >
+                <bdi>{{ item.title || item.id }}</bdi>
+              </UButton>
+            </li>
+          </ul>
+          <SpecScenarioPath
+            v-if="throughPath"
+            :path="throughPath"
+          />
+        </section>
         <SpecLifecycleViews
           v-if="kind === 'lifecycle'"
           :source="props.source"
@@ -390,6 +515,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           :commit="view.gitCommit"
           :check="view.lifecycle"
           :views="view.lifecycleViews"
+          :path="throughPath"
         />
 
 
@@ -588,7 +714,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
 
         <!-- Scenario：步驟 -->
         <SpecSection
-          v-if="steps.length"
+          v-if="steps.length && !folded"
           name="scenario-steps"
           :title="t('spec.node.scenario.steps')"
           body-class="space-y-3"
@@ -607,13 +733,13 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
                 v-for="(line, index) in group.lines"
                 :key="index"
               >
-                <bdi>{{ line }}</bdi>
+                <SpecStepText :text="line" />
               </li>
             </ol>
           </div>
         </SpecSection>
         <SpecExamplesTable
-          v-if="kind === 'scenario' && data.examples !== undefined"
+          v-if="kind === 'scenario' && data.examples !== undefined && !folded"
           :examples="data.examples"
           :columns="view.examplesColumns"
           :results="view.examples"

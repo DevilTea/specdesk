@@ -1,6 +1,7 @@
 import { isRecord, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import { eventPathOf, replayStatePath } from './event-path'
+import { firstExampleRowSteps } from './gherkin'
 import type { LifecycleFsmElement } from './lifecycle-elements'
 import { lifecycleModelOf, type LifecycleModel, type LifecycleStateRef } from './lifecycle-model'
 import type { SemanticSource } from './nodes'
@@ -65,6 +66,38 @@ export async function featureReading(source: SemanticSource, featureId: string, 
 	const candidates = (await source.collection('scenario').list())
 		.filter(scenario => list(scenario.data.demonstrates).some(target => target === featureId || rules.has(target)))
 		.sort(byId)
+	const pathOf = scenarioPathReader(source)
+
+	const field = text(feature[FEATURE_MAIN_SCENARIO_FIELD])
+	let main: Readonly<{ id: string; data: JsonObject; chosen: 'field' | 'fallback'; path?: ScenarioPathView }> | undefined
+	const named = field === '' ? undefined : candidates.find(scenario => scenario.id === field)
+	if (named) main = { id: named.id, data: named.data, chosen: 'field', path: await pathOf(named.data) }
+	else {
+		for (const scenario of candidates) {
+			const path = await pathOf(scenario.data)
+			if (path?.status === 'walked' && path.final === true) {
+				main = { id: scenario.id, data: scenario.data, chosen: 'fallback', path }
+				break
+			}
+		}
+		const first = candidates[0]
+		if (!main && first) main = { id: first.id, data: first.data, chosen: 'fallback', path: await pathOf(first.data) }
+	}
+	// 步驟有例子表時填第一列的值（D435 (5)、D439 (7)），沒有時是原本的步驟。
+	const steps = main && ((await firstExampleRowSteps(source, { id: main.id, data: main.data }))?.steps ?? (await readSemanticNodeById(source, main.id)).view?.node.stepsText)
+	return {
+		stories,
+		...(main
+			? { main: { id: main.id, title: text(main.data.title), chosen: main.chosen, ...(steps ? { steps } : {}), ...(main.path ? { path: main.path } : {}) } }
+			: {}),
+		scenarios: candidates.filter(scenario => scenario.id !== main?.id).map(scenario => ({ id: scenario.id, title: text(scenario.data.title) })),
+	}
+}
+
+/**
+ * 讀 Scenario 在狀態圖上的路徑（`eventPath` 重放，D435 (3)、(5)）。同一個讀取器讀過的 Lifecycle 不重讀。沒有 `eventPath` 時是 `undefined`。
+ */
+export function scenarioPathReader(source: SemanticSource): (data: JsonObject) => Promise<ScenarioPathView | undefined> {
 	const lifecycles = new Map<string, Readonly<{ title: string; model?: LifecycleModel }> | undefined>()
 	const lifecycle = async (id: string) => {
 		if (!lifecycles.has(id)) {
@@ -80,7 +113,7 @@ export async function featureReading(source: SemanticSource, featureId: string, 
 		}
 		return lifecycles.get(id)
 	}
-	const pathOf = async (data: JsonObject): Promise<ScenarioPathView | undefined> => {
+	return async (data: JsonObject): Promise<ScenarioPathView | undefined> => {
 		const eventPath = eventPathOf(data)
 		if (!eventPath) return undefined
 		const found = await lifecycle(eventPath.lifecycleId)
@@ -98,30 +131,6 @@ export async function featureReading(source: SemanticSource, featureId: string, 
 				states: states.map(ref => stateView(model, ref)),
 			})),
 		}
-	}
-
-	const field = text(feature[FEATURE_MAIN_SCENARIO_FIELD])
-	let main: Readonly<{ id: string; data: JsonObject; chosen: 'field' | 'fallback'; path?: ScenarioPathView }> | undefined
-	const named = field === '' ? undefined : candidates.find(scenario => scenario.id === field)
-	if (named) main = { id: named.id, data: named.data, chosen: 'field', path: await pathOf(named.data) }
-	else {
-		for (const scenario of candidates) {
-			const path = await pathOf(scenario.data)
-			if (path?.status === 'walked' && path.final === true) {
-				main = { id: scenario.id, data: scenario.data, chosen: 'fallback', path }
-				break
-			}
-		}
-		const first = candidates[0]
-		if (!main && first) main = { id: first.id, data: first.data, chosen: 'fallback', path: await pathOf(first.data) }
-	}
-	const steps = main && (await readSemanticNodeById(source, main.id)).view?.node.stepsText
-	return {
-		stories,
-		...(main
-			? { main: { id: main.id, title: text(main.data.title), chosen: main.chosen, ...(steps ? { steps } : {}), ...(main.path ? { path: main.path } : {}) } }
-			: {}),
-		scenarios: candidates.filter(scenario => scenario.id !== main?.id).map(scenario => ({ id: scenario.id, title: text(scenario.data.title) })),
 	}
 }
 

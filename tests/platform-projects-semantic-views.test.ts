@@ -291,6 +291,14 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 		expect((await onMain(`/nodes/${ids.f}`)).rules.map((item: Json) => item.id)).toEqual([ids.r1, ids.r2, ids.r3, ids.r4])
 		// Feature 的閱讀畫面每條規則帶一個例子（D435 (3)）。
 		expect(Object.keys((await onMain(`/nodes/${ids.f}`)).reading.examples).sort()).toEqual([ids.r1, ids.r2, ids.r3, ids.r4].sort())
+		// Scenario 的閱讀畫面（D435 (5)）：走得通的 eventPath 帶路徑和那個 Lifecycle 的狀態圖；Lifecycle 列出經過它的 Scenario。
+		const walked = (await onMain(`/nodes/${ids.s1}`)).scenarioReading
+		expect(walked.path).toMatchObject({ lifecycleId: ids.door, status: 'walked' })
+		expect(walked.diagrams).toHaveLength(1)
+		expect(walked).not.toHaveProperty('firstRow')
+		expect((await onMain(`/nodes/${ids.s5}`)).scenarioReading).not.toHaveProperty('path')
+		expect((await onMain(`/nodes/${ids.door}`)).scenarios.map((item: Json) => [item.id, item.title, item.path?.status])).toEqual([[ids.s1, '住戶刷卡開門', 'walked']])
+		expect(anchored).not.toHaveProperty('scenarioReading')
 		expect(await onMain(`/nodes/${ids.door}`)).toMatchObject({ node: { kind: 'lifecycle', id: ids.door } })
 		expect(await onMain(`/nodes/${ids.role}`)).toMatchObject({ node: { kind: 'noun', id: ids.role } })
 		expect(JSON.stringify(anchored)).not.toContain('"revision"')

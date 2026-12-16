@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from '#imports'
+import type { ScenarioPathView } from '../../../src/platform/semantic/feature-reading'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
 import SpecFindings from './SpecFindings.vue'
 import SpecStateDiagram from './SpecStateDiagram.vue'
 import SpecSection from './SpecSection.vue'
 import { useAction } from '../../composables/useAction'
 import { useProject } from '../../composables/useProject'
-import { foldedDiagramInput, memberDiagramInput } from '../../utils/spec-structured'
+import { foldedDiagramInput, memberDiagramInput, pathHighlight } from '../../utils/spec-structured'
 import type { SpecSource } from '../../utils/spec-view'
 
 /**
@@ -24,12 +25,23 @@ const props = defineProps<{
 	commit?: string
 	check?: SemanticNodeSourceView['lifecycle']
 	views?: Views
+	/** 選了的 Scenario 的路徑（D435 (5)）：每個 member 的狀態圖把它上色、轉換寫第幾步。 */
+	path?: ScenarioPathView
 }>()
 const { t, te } = useI18n()
 const context = useProject()
 
 /** 表格裡狀態一律寫 `key`（和列標頭同一個寫法）；`keys` 是狀態的名稱對到 `key`。 */
-const members = computed(() => (props.views?.diagrams?.members ?? []).map((member, index) => ({ key: member.member ?? String(index), member, input: memberDiagramInput(member), keys: new Map(member.states.map(state => [state.name, state.key])) })))
+const members = computed(() => {
+	const all = props.views?.diagrams?.members ?? []
+	return all.map((member, index) => ({
+		key: member.member ?? String(index),
+		member,
+		input: memberDiagramInput(member),
+		keys: new Map(member.states.map(state => [state.name, state.key])),
+		highlight: props.path?.steps ? pathHighlight(props.path.steps, member.member, all.length > 1) : undefined,
+	}))
+})
 const folded = computed(() => props.views?.folded)
 const foldedInput = computed(() => folded.value?.status === 'complete' ? foldedDiagramInput(folded.value) : undefined)
 const merges = computed(() => folded.value?.status === 'complete' ? Object.entries(folded.value.merge).map(([fine, coarse]) => ({ fine, coarse })) : [])
@@ -97,6 +109,7 @@ const targetOf = (row: Readonly<{ transitions: readonly Readonly<{ event: string
         :states="item.input.states"
         :transitions="item.input.transitions"
         :initial="item.input.initial"
+        :highlight="item.highlight"
       />
       <div class="overflow-x-auto rounded-lg border border-default">
         <table class="w-full text-sm">
