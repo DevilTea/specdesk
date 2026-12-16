@@ -491,13 +491,115 @@ describe('filtered transitions', () => {
 			seen.push(`${declaration.join('/')}|${JSON.stringify(snapshot)}|${event}`)
 			return declaration.length > 0
 		} })
+		// `enabled` at the root follows the filter too: `go` is filtered everywhere, so it is never enabled.
 		expect(report.results.map(r => [r.path.join('/'), r.status]))
-			.toEqual([['defs/shared/assertions/reaches', 'pass'], ['assertions/busy', 'fail']])
+			.toEqual([['defs/shared/assertions/reaches', 'pass'], ['assertions/busy', 'pass']])
 		expect(seen)
 			.toEqual([
 				'defs/shared|{"local":"off"}|toggle',
 				'|{"one":{"local":"off"}}|go',
 			])
+	})
+})
+
+describe('state predicates under a filter', () => {
+	const pair = { kind: 'composition', id: 'root', defs: { bit }, members: { a: 'bit', b: 'bit' }, events: { fa: [{ member: 'a', event: 'flip' }], fb: [{ member: 'b', event: 'flip' }] } } as const satisfies LifecycleConfig
+	const memberOf = (snapshot: unknown, member: string) => (snapshot as Record<string, string>)[member]
+	// a 是 off 的時候 b 才能切換。
+	const guard = ({ snapshot, event }: { snapshot: unknown, event: string }) => event !== 'fb' || memberOf(snapshot, 'a') === 'off'
+	const statuses = (config: LifecycleConfig, assertions: Record<string, LifecycleAssertion>, allowTransition?: typeof guard) =>
+		verifyLifecycleAssertions(valid({ ...config, assertions }), allowTransition ? { allowTransition } : {}).results.map(r => [r.path.at(-1), r.status])
+	const blockedB = { kind: 'not', of: { kind: 'enabled', event: 'fb' } } as const satisfies SnapshotPredicate
+
+	it('does not count a filtered event as enabled at the root', () => {
+		// 過濾擋住某個事件、invariant 說那時不能發生這個事件：改之前照模型判斷，照樣不成立。
+		const assertions = { blocked: { kind: 'invariant', when: state('on', 'a'), assert: blockedB } } satisfies Record<string, LifecycleAssertion>
+		expect(statuses(pair, assertions))
+			.toEqual([['blocked', 'fail']])
+		expect(statuses(pair, assertions, guard))
+			.toEqual([['blocked', 'pass']])
+		// 過濾每個快照分開判斷：a 是 off 時 fb 仍然可用。
+		expect(statuses(pair, { open: invariant({ kind: 'implies', if: state('off', 'a'), then: { kind: 'enabled', event: 'fb' } }) }, guard))
+			.toEqual([['open', 'pass']])
+	})
+
+	it('counts a non-final snapshot whose enabled events are all filtered as a dead end', () => {
+		const assertions = { stuck: invariant({ kind: 'not', of: { kind: 'deadEnd' } }) } satisfies Record<string, LifecycleAssertion>
+		expect(statuses(pair, assertions))
+			.toEqual([['stuck', 'pass']])
+		// a 變成 on 之後 a 不能切回、b 也不能切換：{ a: on, b: off } 沒有放行的出口。
+		const result = verifyLifecycleAssertions(valid({ ...pair, assertions }), { allowTransition: ({ snapshot, event }) => memberOf(snapshot, 'a') === 'off' && event === 'fa' }).results[0]!
+		expect(result)
+			.toMatchObject({ status: 'fail', witness: { events: ['fa'], snapshot: { a: 'on', b: 'off' } } })
+		// 每個出口都放行的過濾不改變結果。
+		expect(statuses(pair, assertions, () => true))
+			.toEqual([['stuck', 'pass']])
+	})
+
+	it('keeps a final snapshot out of dead ends, and makes a non-final one with no allowed exit a dead end', () => {
+		const done = { kind: 'fsm', id: 'done', initial: 'open', states: { open: { on: { close: 'closed', poke: 'open' } }, closed: { type: 'final' } } } as const satisfies LifecycleConfig
+		const assertions = { stuck: invariant({ kind: 'not', of: { kind: 'deadEnd' } }) } satisfies Record<string, LifecycleAssertion>
+		// 只放行 `close`：`closed` 沒有出口，但是 final，所以沒有卡住。
+		expect(statuses(done, assertions, ({ event }) => event === 'close'))
+			.toEqual([['stuck', 'pass']])
+		// 全部擋住：`open` 不是 final，也沒有放行的出口。
+		expect(statuses(done, assertions, () => false))
+			.toEqual([['stuck', 'fail']])
+	})
+
+	it('judges a member-selected predicate on the member itself, and a root observable through the filter', () => {
+		// 用 member 選 b 的 `enabled`、`deadEnd`：b 自己的 `flip` 在 b 裡面一直可用，不管根的過濾。
+		expect(statuses(pair, { member: invariant({ kind: 'enabled', member: 'b', event: 'flip' }) }, () => false))
+			.toEqual([['member', 'pass']])
+		expect(statuses(pair, { memberStuck: invariant({ kind: 'not', of: { kind: 'deadEnd', member: 'b' } }) }, () => false))
+			.toEqual([['memberStuck', 'pass']])
+		// 根的 observable 讀 `enabled` 時和謂詞本身一樣照過濾。
+		const observed = { ...pair, observables: { canFlipB: { kind: 'enabled', event: 'fb' } } } as const satisfies LifecycleConfig
+		const assertions = { blocked: { kind: 'invariant', when: state('on', 'a'), assert: { kind: 'not', of: { kind: 'observable', name: 'canFlipB' } } } } satisfies Record<string, LifecycleAssertion>
+		expect(statuses(observed, assertions))
+			.toEqual([['blocked', 'fail']])
+		expect(statuses(observed, assertions, guard))
+			.toEqual([['blocked', 'pass']])
+	})
+
+	it('reads the filtered availability in a transition\'s when and assert', () => {
+		// assert：fa 把 a 切成 on 之後 fb 不可用。
+		const target = { after: { kind: 'transition', event: 'fa', when: state('off', 'a'), assert: blockedB } } satisfies Record<string, LifecycleAssertion>
+		expect(statuses(pair, target))
+			.toEqual([['after', 'fail']])
+		expect(statuses(pair, target, guard))
+			.toEqual([['after', 'pass']])
+		// when：只有 fb 被擋住的快照才算，這時的 fa 把 a 切回 off，所以「a 仍然是 on」不成立；照模型判斷時沒有快照符合 when。
+		const source = { from: { kind: 'transition', event: 'fa', when: blockedB, assert: state('on', 'a') } } satisfies Record<string, LifecycleAssertion>
+		expect(statuses(pair, source, guard))
+			.toEqual([['from', 'fail']])
+		expect(statuses(pair, source)[0]![1]).not.toBe('fail')
+	})
+
+	it('answers response obligations from the same filtered availability, in assert and in when', () => {
+		// assert：「a 變成 on 之後，b 終究不能切換」，有過濾時馬上成立。
+		const settle = { settle: { kind: 'response', when: state('on', 'a'), assert: blockedB, within: 3 } } satisfies Record<string, LifecycleAssertion>
+		expect(statuses(pair, settle))
+			.toEqual([['settle', 'fail']])
+		expect(statuses(pair, settle, guard))
+			.toEqual([['settle', 'pass']])
+		// when：fb 被擋住的快照才要求 b 終究變成 on；只能切 a 的後續可以一直不碰 b，所以有過濾時不成立，照模型判斷時沒有快照符合 when。
+		const unblock = { unblock: { kind: 'response', when: blockedB, assert: state('on', 'b'), within: 3 } } satisfies Record<string, LifecycleAssertion>
+		expect(statuses(pair, unblock))
+			.toEqual([['unblock', 'pass']])
+		expect(statuses(pair, unblock, guard))
+			.toEqual([['unblock', 'fail']])
+	})
+
+	it('applies the filter of each analysed declaration to its own predicates, nested ones included', () => {
+		// 巢狀宣告 defs/bit 自己的 assertion：過濾擋住 defs/bit 的 `flip` 時，它自己的 `enabled` 也照過濾判斷。
+		const nested = { ...pair, defs: { bit: { ...bit, assertions: { frozen: invariant({ kind: 'not', of: { kind: 'enabled', event: 'flip' } }) } } } } as const satisfies LifecycleConfig
+		const run = (allowTransition?: (input: { declaration: readonly string[] }) => boolean) =>
+			verifyLifecycleAssertions(valid(nested), allowTransition ? { allowTransition } : {}).results.map(r => [r.path.join('/'), r.status])
+		expect(run())
+			.toEqual([['defs/bit/assertions/frozen', 'fail']])
+		expect(run(({ declaration }) => declaration.length === 0))
+			.toEqual([['defs/bit/assertions/frozen', 'pass']])
 	})
 })
 

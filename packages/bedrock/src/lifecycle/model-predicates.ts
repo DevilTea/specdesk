@@ -4,7 +4,11 @@ import type { CompiledModel } from './model-compiler'
 import type { LifecycleSnapshot, TransitionResult } from './model-engine'
 import { enabledEvents, isFinalSnapshot, snapshotKey } from './model-engine'
 
-interface Context { readonly snapshot: LifecycleSnapshot, readonly edge?: TransitionResult }
+/**
+ * `allow` 是分析的邊過濾（`LifecycleAssertionOptions.allowTransition`），只看分析的宣告本身（根）的事件：沒有 `member` 的 `enabled`、`deadEnd`
+ * （包括根的 observable 裡的）照過濾之後的可用事件判斷；選了 member 的照 member 本身的模型判斷。
+ */
+interface Context { readonly snapshot: LifecycleSnapshot, readonly edge?: TransitionResult, readonly allow?: (snapshot: LifecycleSnapshot, event: string) => boolean }
 type PredicateMemo = Map<CompiledModel, Map<string | LifecycleSnapshot, Map<string, boolean>>>
 export type Observables = Readonly<Record<string, boolean>>
 const empty: Observables = Object.freeze({})
@@ -24,6 +28,14 @@ function sameState(a: string | LifecycleSnapshot, b: string | LifecycleSnapshot,
 		return a === b
 	}
 	return snapshotKey(a, budget) === snapshotKey(b, budget)
+}
+
+/** 沒有過濾時每個可用的事件都算；有過濾時照過濾，每問一次算一個工作量（和探索邊時一樣）。 */
+function allowed(allow: Context['allow'], snapshot: LifecycleSnapshot, event: string, budget: EngineBudget): boolean {
+	if (!allow)
+		return true
+	budget.consume()
+	return allow(snapshot, event)
 }
 
 /** 快照 atom 在 when 裡看來源，在 transition assertion 裡看目標。 */
@@ -67,15 +79,27 @@ export function testPredicate(model: CompiledModel, p: TransitionPredicate, ctx:
 					const known = values.get(p.name)
 					if (known !== undefined)
 						return known
-					const value = testPredicate(observed, observed.observables![p.name]!, { snapshot }, budget, depth + 1, memo)
+					// 根的 observable 照樣看過濾；member 的 observable 在 member 自己的模型上，過濾不適用。
+					const value = testPredicate(observed, observed.observables![p.name]!, observed === model && ctx.allow ? { snapshot, allow: ctx.allow } : { snapshot }, budget, depth + 1, memo)
 					values.set(p.name, value)
 					return value
 				}
 				case 'state': return snapshot[observed.id] === p.is
 				case 'final': return isFinalSnapshot(observed, snapshot, budget)
-				case 'enabled': return enabledEvents(observed, snapshot, budget)
-					.includes(p.event)
-				case 'deadEnd': return !isFinalSnapshot(observed, snapshot, budget) && enabledEvents(observed, snapshot, budget).length === 0
+				case 'enabled': {
+					if (!enabledEvents(observed, snapshot, budget)
+						.includes(p.event)) {
+						return false
+					}
+					return allowed(observed === model ? ctx.allow : undefined, snapshot, p.event, budget)
+				}
+				case 'deadEnd': {
+					if (isFinalSnapshot(observed, snapshot, budget))
+						return false
+					const allow = observed === model ? ctx.allow : undefined
+					return enabledEvents(observed, snapshot, budget)
+						.every(event => !allowed(allow, snapshot, event, budget))
+				}
 			}
 		}
 	}

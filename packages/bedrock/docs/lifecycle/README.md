@@ -206,8 +206,8 @@ predicate 是格式固定的 JSON 物件。選用的 `member` 選一個直接成
 | --- | --- |
 | `state` | `is: string`、選用的 `member`；選到的模型必須是 FSM，而且這個狀態必須有宣告。 |
 | `final` | 選用的 `member`；選到的模型必須有完成契約。 |
-| `enabled` | `event: string`、選用的 `member`；選到的模型必須宣告這個公開事件。成員的可用性只就那個成員本身而言，不保證父層會路由或公開這個事件。 |
-| `deadEnd` | 選用的 `member`；選到的模型不是 final，而且沒有可用的公開事件。 |
+| `enabled` | `event: string`、選用的 `member`；選到的模型必須宣告這個公開事件。成員的可用性只就那個成員本身而言，不保證父層會路由或公開這個事件。沒有 `member` 時，在 assertion 裡被 `allowTransition` 濾掉的事件不算可用（見下）。 |
+| `deadEnd` | 選用的 `member`；選到的模型不是 final，而且沒有可用的公開事件。沒有 `member` 時，在 assertion 裡可用的事件全部被 `allowTransition` 濾掉也算（見下）。 |
 | `observable` | `name: string`、選用的 `member`；選到的模型宣告的具名布林 export。 |
 | `signal` | 只用在 transition assertion；`signal: string` 必須是這個宣告的公開 signal。選用的非負安全整數 `count` 指定確切的次數（包括零）；沒有 `count` 時要求至少一次。 |
 | `unchanged` | 只用在 transition assertion；選用的 `member`。依值比較來源和目標快照。最後的快照沒變時，內部仍可能發生轉移。 |
@@ -225,7 +225,7 @@ predicate 是格式固定的 JSON 物件。選用的 `member` 選一個直接成
 - 全稱的 pass 附上 `applicability: 'matched' | 'none'`；`none` 表示沒有符合條件的快照或邊。`assert` 裡的蘊含也可能空真；前件的覆蓋不會另外追蹤。
 - `incomplete` 帶著用完的上限。分析用完上限之後，剩下的義務都標成 incomplete。incomplete 的結果不會被提升成 pass。只要有一個結果是 fail，報告的狀態就是 fail；否則只要有一個 incomplete，就是 incomplete；否則是 pass。要分辨只分析了一部分的報告，請看個別的結果。
 
-選用的 `allowTransition({ declaration, snapshot, event })` 過濾要探索的邊：`declaration` 是宣告的路徑（最上層是空陣列，巢狀是 `['defs', 名稱, …]`），`snapshot` 是邊的起點，`event` 是根事件。回傳 false 的邊不探索，每一種義務都只看剩下的子圖；可用的事件全部被濾掉的快照沒有後繼，對未來狀態的義務來說是 dead end。給了過濾時不做下面說的因式分解和閒置延遲的加速，每個宣告都探索完整的可達圖。過濾必須是決定性的純函數；模型本身和它的可用事件不變，這只是分析的假設，所以狀態的謂詞 `enabled`、`deadEnd` 照模型本身的可用事件判斷，不看過濾。
+選用的 `allowTransition({ declaration, snapshot, event })` 過濾要探索的邊：`declaration` 是宣告的路徑（最上層是空陣列，巢狀是 `['defs', 名稱, …]`），`snapshot` 是邊的起點，`event` 是根事件。回傳 false 的邊不探索，每一種義務都只看剩下的子圖；可用的事件全部被濾掉的快照沒有後繼，對未來狀態的義務來說是 dead end。給了過濾時不做下面說的因式分解和閒置延遲的加速，每個宣告都探索完整的可達圖。過濾必須是決定性的純函數；模型本身和它的可用事件不變，這只是分析的假設。每個被分析的宣告（巢狀的 `defs` 也是）自己的、沒有 `member` 的狀態謂詞也照那個宣告的過濾判斷：被濾掉的事件在那個快照不算 `enabled`，不是 final、可用的事件全部被濾掉的快照是 `deadEnd`（每檢查一條邊扣一單位工作量）。宣告自己的 `observable` 讀到這兩個謂詞時也一樣；assertion 以外讀 observable 的地方（`getObservables`、可用事件表、測試計畫）沒有過濾，照模型本身。用 `member` 選的謂詞照那個 member 自己的模型判斷，不看過濾：過濾看的是宣告的快照和宣告的事件，對不上 member 的模型。
 
 結果不可變，而且和 JSON 相容。長度相同的 witness 依 UTF-16 的事件 key 順序排。空的表產生通過的空報告。投影可以讓沒被觀察的獨立成員停在初始狀態：這是精確的相依閉包，不是抽樣。沒有閘門的獨立群組可以做本地分析，大型的全事件義務可以按事件群組檢查；涵蓋整個根的 dead end 查詢，以及耦合或有 final 閘門的模型，仍然可能需要完整探索。驗證器重用已驗證的可達性成員資格和可用性，同時用新的分析帳本走相關的路徑。未來狀態的分析在暫時的有界圖上用反向排名。recoverability 可以略過無關的獨立事件；response 則把它們最長可能的延遲算進去，遇到循環時在內部當成無限。耦合或有 final 閘門的模型保守地探索整個相關的圖。另外重播 witness 也會消耗預算。跨 assertion 的快取、任意的時序邏輯和無界的 liveness 延後處理。
 
