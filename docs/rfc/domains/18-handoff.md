@@ -142,7 +142,7 @@ ImplementationContext
   - 2026-12-14（W-03h3）實作時的判讀〔推得：D147、D306、D330、D340、D362〕：
     - 展開的起點：範圍內 Rule 自己的公式、Predicate、決策表；它的公式、Predicate、性質、錨點的 `assume` 的引用，錨點連到的 Predicate，決策表欄的來源和輸出；範圍內 Scenario 例子表的欄和值，以及步驟文字引用到的名詞。欄位、enum 的值、決策表的輸出算到持有它的名詞、公式或決策表。依賴和 Impact 的依賴圖是同一份（[21](../cross-cutting/21-relations.md) §5，D330）。
     - 實作的形狀：`nouns[]: { ref, key, title, uri, digest, from[], definition, type?, jsonSchema? }`；`definitions[]: { ref, kind, key, title?, holder, uri, digest, from[], text, dependencies[] }`。`analysis`（值域、證明和抽樣的結果、決策表的區域和診斷）不在摘要裡，在內容裡（`detail: full` 或用 `uri` 讀）。整份交接另外有 `assumptions[]`，是上面那三條假設說明。
-    - `pinned`：名詞列節點的 digest。公式、Predicate、決策表各列一筆，帶 `holder`（持有它的 Rule）、沒有 revision，digest 取整個元素，`key`、標題改了也算變（另一種讀法是只算值，和 D330 的比較範圍一致；還沒有經 owner 確認）。範圍內 Rule 自己的定義也各有一筆，過期時指得出是哪一個定義。
+    - `pinned`：名詞列節點的 digest。公式、Predicate、決策表各列一筆，帶 `holder`（持有它的 Rule）、沒有 revision，digest 取整個元素，`key`、標題改了也算變，不改成只算值〔共識：D428〕。範圍內 Rule 自己的定義也各有一筆，過期時指得出是哪一個定義。
     - 展開的公式、Predicate、決策表所在的 Rule 不在範圍內時，那條 Rule 列參照，不展開它的其他內容；這樣走到的範圍外決策表引用的 Lifecycle 只列參照（Lifecycle 不遞迴）。展開的名詞不再列參照。
 - **假設說明**〔共識：D263〕：每一項 Lifecycle 分析結果都附上固定的假設說明：條件事件是環境的自由選擇；不含資料；~~不算次數，也沒有時間~~。
   - 2026-12-15 由 D418 修訂〔共識：D418〕：第三句改成「不算次數，除非作者把次數寫成模型裡的狀態；沒有時間」。系統分不出哪一台 member 是計數器（[11](11-semantic-spec.md) §7.5），所以每一份 Lifecycle 都附同一句；產品的常數 `LIFECYCLE_ANALYSIS_ASSUMPTIONS` 的第三句是 "The model does not count how many times something happened, unless the author wrote the count as states of the model; it has no time."，條數不變〔推得：D418〕。
