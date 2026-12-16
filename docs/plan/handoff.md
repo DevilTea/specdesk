@@ -250,7 +250,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 
 - **做法**：Rule 的 statement 多數值片段 `{ number }` 和純文字片段 `{ plain }`（`fragments.ts`；MCP 字串是 `{{number:…}}`、`{{plain:…}}`，`batch.ts`）。正規化的提示只看數值片段，和 invariant 錨點連到的 Predicate 裡的字面值比對（`normalization.ts` 的 `linkedLiterals`、`numberAppears`）。文字片段裡沒有標示的數字是 validate 的資訊 `semantic.text_number_unmarked`（`index-contributors.ts`），Rule 的讀取多 `unmarkedNumbers`，Workbench 的 Rule 檢視列出。
 - **判讀**（RFC 21 §2、11 §6 標〔推得：D413；W-08〕，還沒有經 owner 確認）：標記裡的原文連前後的空白照存；數字前面緊接著負號時和 x、−x 都算相同；百分比符號要緊接在數字後面；遞移用到的定義不存在或已刪除時跳過那一個；單獨的百分比符號、「A1」這類名稱裡的數字也列進沒有標示的數字；只有零寬字元的原文算空的；沒有整數部分的小數（`.5`）當成 0.5；Workbench 不另外標出數值片段。
-- **既有資料**：`specdesk-spec`（`9f6aec4`）的 6 條 Rule 沒有數值片段，提示數是 0；statement 裡引用的章節和 D 編號現在列在沒有標示的數字裡。把它們標成純文字會改 Rule 的 digest，沒有做，等 owner 決定（§3）。
+- **既有資料**：`specdesk-spec`（`9f6aec4`）的 6 條 Rule 沒有數值片段，提示數是 0；statement 裡引用的章節和 D 編號現在列在沒有標示的數字裡。把它們標成純文字會改 Rule 的 digest，沒有做，等 owner 決定（§3）。2026-12-16 定為搬到 Rule 的 `notes`（D438）。
 - **測試**：`tests/number-fragments.test.ts`（19 個）、`tests/normalization-coverage.test.ts`、`tests/platform-projects-impact.test.ts`（寫入回應）、`tests/workbench-spec-browser.test.ts`（Rule 檢視的清單）。既有測試裡 statement 有數字的 fixture 改成數值片段。
 - **沒有處理的小邊界**（獨立 review 指出，影響小）：沒有標示的數字裡，全形逗號會把前後兩個數字併成一項（`1，2`）；像內部 ID 的字串只看數字開頭的位置，緊貼著 ID 前後的數字可能多列或漏列。
 
@@ -475,6 +475,12 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **驗證**：homelab 的 devbox 用 Chromium 在 1440、1920、390 寬對照 main 截圖（PR #208 的留言，圖在分支 `verify/pr-208-screenshots`）。發現來源框的 commit 不再靠右（說明段落被限寬），已修並加瀏覽器測試。
 - **量到的限制**：1440 寬展開大綱時節點欄只比 main 多 24px（側邊欄占 264px）；10 欄的決策表（約 1338px）在 1440 收不收大綱都要橫向捲，1920 收合大綱才放得下。
 
+### 1.2.16 規格內容循序漸進好讀（2026-12-16，進行中）
+
+- **為什麼**：#208 之後 owner 覺得畫面改善了，規格內容的呈現對理解沒有幫助，一打開就揭露全部的資訊、不夠循序漸進。owner 和 Claude 分五段討論後同意（D435–D438），Claude 寫 RFC 時定的細節是 D439（owner 還沒逐點看過）。
+- **分幾個 PR**：(1) RFC（D435–D439，這一份）；(2) 資料格式：Feature 的 `mainScenario`、狀態的 `title`，含 MCP 說明和 validate；(3) Workbench 的節點檢視：閱讀和作者模式、Feature 閱讀畫面、Rule 和 Scenario 分層、狀態圖上的 Scenario 路徑、`{{value:…}}` 填值、決策表「是／否」、名詞滑過、node 和 row 的留言 pin，可能分兩個 PR，merge 前請 homelab 對照畫面；(4) `specdesk-spec` 變更集（D438），push 到 `specdesk-spec` 的 main 之前先回報、等 owner 說可以，而且狀態的 `title` 要等 homelab 跑的版本支援才推。
+- **不做**：更細的留言錨點（決策表的一條規則、statement 的一句、Lifecycle 的狀態）要新的 D；Scenario 路徑的逐步播放。
+
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
 這些是 review 時發現、判斷不擋 merge、留到之後處理的事。處理前照 AGENTS.md 確認 RFC 有沒有依據。
@@ -515,7 +521,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **MCP 讀不到邊界覆蓋、規格 mutation 和決策表的檢查結果**（W-03j 寫 skill 時發現）：24 §1 寫 Scenario 的讀取附上邊界和建議的例子列、讀決策表時附上檢查器的結果，但這些只有 Workbench 的路由帶（W-03i2 的判讀）；`readiness` 也不列資訊類的發現。Agent 只能從 `validate_change_set` 看決策表的檢查、用 `evaluate_expressions` 的 `comparisons: true` 自己看邊界。skill 照現況寫；和 §3「覆蓋要不要有 MCP 工具」一起由 owner 決定。 2026-12-16 定案：照 RFC 補上，另外加測試依據覆蓋的讀取工具（D425），實作在 P1-31 之後（§2.1 第 11 點）。 **2026-12-16 完成（§1.2.13）**；規格 mutation 照舊只有 Workbench 讀得到。
 - **批次寫入的 HTTP schema 說明過時**（W-03j）：`src/server/semantic-http.ts` 裡名詞的 data 還寫著 type 尚未提供、Rule 的 data 沒提 `expression`；MCP 的 `write_semantic_nodes` 說明是新的。
 - **手機上來源框的說明擠成窄欄**（#208 的截圖比對時發現，main 也一樣）：390 寬時「看的是哪一份」框裡的說明文字只剩很窄的一欄（約 6 行）。
-- **Scenario 的步驟顯示原始的值片段**（#208 的截圖比對時發現，main 也一樣）：步驟文字裡的值片段照原樣顯示成 `{{value:approvalsRequired}}` 這類字串（截圖看到的，沒有查原因）。
+- **Scenario 的步驟顯示原始的值片段**（#208 的截圖比對時發現，main 也一樣）：步驟文字裡的值片段照原樣顯示成 `{{value:approvalsRequired}}` 這類字串（截圖看到的，沒有查原因）。 2026-12-16 查過：這是讀取時刻意產生的顯示字串（`src/platform/semantic/reads.ts`）；D435 定為閱讀模式填第一列例子的值，排在 §1.2.16。
 - issue #108：高負載時的逾時和計時斷言不穩定（見 §5.4）。
 - issue #25：研究提案，沒有排進計畫。
 
@@ -539,6 +545,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
     - **P1-31 之後的實作**（順序是建議，各自走 PR）：D423（範圍外公式的已知矛盾擋交接，18 §2.1）；D425 (1)（MCP 讀 Rule 帶決策表檢查結果、讀 Scenario 帶邊界和建議列）和 (2)（測試依據覆蓋的讀取工具）；D427（兩個固定的 Lifecycle 上限跟著設定走）；D429（`bedrock/lifecycle` 的狀態謂詞跟著邊過濾走，先量耗時，再讓 `specdesk-spec` 的「有未解的衝突時不能 merge」在 guard 之下成立當作驗收）；`specdesk-spec` 6 條 Rule 的引用改標純文字，在下一個 `specdesk-spec` 變更集順手做。 2026-12-16 起照順序做：D423、D425、D427、D429 完成（§1.2.13）；引用改標純文字沒有做（這次沒有 `specdesk-spec` 的變更集）。
 
 12. ~~P1-31~~ 完成（2026-12-16），見 §1.2.12。第 1 階段的 P1 項目全部做完；下一步（§2.1 第 11 點「P1-31 之後的實作」、第 2 階段）由 owner 指定。 2026-12-16：第 11 點的 D423、D425、D427、D429 都做完了（#199、#200、#202、#203），只剩 `specdesk-spec` 引用改標純文字，等下一個 `specdesk-spec` 變更集；接下來是第 2 階段，由 owner 指定開始。
+13. 2026-12-16 owner 同意先讓規格內容循序漸進好讀（D435–D439），見 §1.2.16。`specdesk-spec` 的引用改成搬到 Rule 的 `notes`（D438，取代上一點的改標純文字）。
 
 ### 2.2 各項開工前要讀的 RFC
 
@@ -561,6 +568,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 
 ## 3. 等 owner 決定的事
 
+- **規格閱讀分層的細節**（D439，不急）：§1.2.16；七點都是寫 RFC 時自己定的，最主要的是第一次打開是閱讀模式、`mainScenario` 不算進 digest 也不讓 Impact 擴散、後備主情境照 Scenario 的 ID 挑第一個走到 final 的。
 - **第一位平台管理員連結的細節**（D434，不急）：§1.2.14；八點都是實作時自己定的，最主要的是連結只在記憶體（重新啟動就換新的）、停用最後一位管理員之後不再產生（照 D195 用 CLI 補救）、伺服器印的那一次不經過 log 遮罩。
 - ~~優劣相當、留給 owner 的兩件~~（2026-12-16 整理判讀時留下的：定義的 digest 算不算 `key` 和標題；狀態謂詞 `enabled`、`deadEnd` 看不看 guard）。 **2026-12-16 owner 照建議定案：D428（維持含 `key` 和標題，那時的現狀；先前這裡把現狀寫成「不算」是寫錯）、D429（看 guard，實作在 P1-31 之後，見 §2.1 第 11 點）。**
 - **RFC 裡的〔待討論〕**（`node docs/rfc/tools/check.mjs` 會列出）：`cross-cutting/26-packaging-migration.md` §7（Expression、Predicate、Operation Contract 的研究）和「Operation Contract 放在哪一層」；`domains/16-api-contract.md` §1「產生的部分不存檔」裡引用名詞的寫法（這一條本身是〔共識：D333〕，只有引用名詞的寫法在第 4 階段決定）。這些都不在 W-03 的範圍裡。Operation Contract 在 2026-12-14 定了方向（D406），仍然是待研究。guard 抽象、提早寫一小塊規格、正規化覆蓋率的設計題在 2026-12-14 定案（D400–D402、D405）。
@@ -589,7 +597,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - ~~Lifecycle 兩種命名的比對範圍~~（PR #159）：D337 的等價測試現在不比兩處和探索順序有關的結果：同一種 lint 診斷超過 50 筆時列出的是哪 50 筆（只比總數），以及預算邊界上「檢查沒有完成」的訊息（只比位置和嚴重度，D351）。這是測試端的判讀，產品一律用 ID 命名、行為沒有改；還沒有經 owner 確認。 **2026-12-16 owner 照建議整批確認（D426）。**
 - ~~W-07 的判讀~~：owner 在 2026-12-15 決定，第 1、2 點改成作者標示數值（D413，W-08 實作），第 3 點維持現狀（D412）。PR #171 說明裡其餘 3 點仍是〔推得〕。 2026-12-16 整理判讀時沒有讀到這 3 點的原文，不在 D426 的確認範圍裡。
 - ~~W-08 的判讀~~：§1.2.3 列的判讀 RFC 標〔推得：D413；W-08〕，PR #175 的說明也有，還沒有經 owner 確認。都是比對和列出的細節，沒有新的寫入拒絕規則（片段的檢查照 21 §2）。 **2026-12-16 owner 照建議整批確認（D426）。**
-- ~~`specdesk-spec` 的 Rule 要不要改標~~：6 條 Rule 的 statement 裡引用的章節和 D 編號現在列在沒有標示的數字裡（只是資訊）。標成純文字片段清單就會空，但會改這些 Rule 的 digest；等 owner 決定，不急。 **2026-12-16 owner 照建議定為在下一個 `specdesk-spec` 變更集順手改標成純文字片段（D426）。**
+- ~~`specdesk-spec` 的 Rule 要不要改標~~：6 條 Rule 的 statement 裡引用的章節和 D 編號現在列在沒有標示的數字裡（只是資訊）。標成純文字片段清單就會空，但會改這些 Rule 的 digest；等 owner 決定，不急。 **2026-12-16 owner 照建議定為在下一個 `specdesk-spec` 變更集順手改標成純文字片段（D426）。** **同一天改成把引用搬到 Rule 的 `notes`（D438）。**
 - **刪不掉的分支**：這個環境的 proxy 擋刪分支，先前列的分支 owner 在 2026-12-15 都刪了（remote 只剩 main）；之後 merge 完的 `feat/w08-number-fragments`、`feat/guard-combination-limit`、`feat/guard-limits-adjustable`、`docs/s01-checking-capability-spike` 要 owner 在 GitHub 上刪。
 - ~~**S-01 的結論**~~：2026-12-15 owner 照報告的建議決定（「照建議訂」），記成 D416–D420。決定時自己定的判讀列在 §1.2.4，還沒有經 owner 逐項看過。
 - ~~P1-33 的判讀~~：§1.2.6 列的八點，RFC 11 §7.4、§8 和 18 §2.1 標〔推得〕，PR #181 的說明也有，還沒有經 owner 確認。最要緊的兩點：只落在走不到的組合上的矛盾仍然算已知矛盾（只有缺口改看可達組合）；交接和覆蓋把「缺口只在走不到的組合上」的表算成沒有缺口。merge 之後可以刪的分支：`feat/p1-33-cross-model-guard-check`。 **2026-12-16 owner 照建議整批確認（D426）。**
