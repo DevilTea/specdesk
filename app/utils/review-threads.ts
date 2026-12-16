@@ -23,6 +23,15 @@ export type ThreadViewer = Readonly<{
 	finalizeRefused: boolean
 }>
 
+/**
+ * 留言串面板列哪些留言串、新的留言串開在哪裡（`ReviewThreadsPanel.vue`）：
+ * - 變更集頁：屬於這個變更集的留言串，新的錨定在變更集上（P1-27）。
+ * - 語意規格分頁：錨定在這個節點（和它的例子列）上的留言串，不分在哪個版本開的；新的錨定在節點上，例子表的一列用 `{ node, row }`（D422）。
+ */
+export type ThreadsTarget =
+	| Readonly<{ changeSetId: string }>
+	| Readonly<{ node: string; rows: readonly Readonly<{ id: string; title?: string }>[] }>
+
 export type ThreadActions = Readonly<{
 	reply: boolean
 	markReady: boolean

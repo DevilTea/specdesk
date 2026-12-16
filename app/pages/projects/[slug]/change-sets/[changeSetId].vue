@@ -723,9 +723,9 @@ async function copyClaim(commit: string): Promise<void> {
       <ReviewThreadsPanel
         :key="cs.id"
         :api="context.api('/review-threads')"
-        :change-set-id="cs.id"
+        :target="{ changeSetId: cs.id }"
         :version="contentVersion"
-        :change-set-open="open"
+        :openable="open"
         :at="threadAt"
         :viewer="threadViewer"
         :mentions="mentions"

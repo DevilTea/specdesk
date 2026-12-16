@@ -2575,6 +2575,30 @@
         "change": "把",
         "truncated": "可以微調的地方超過上限，其餘沒有試。"
       }
+    },
+    "threads": {
+      "title": "這個節點的 Review 留言串",
+      "description": "錨定在這個節點和它的例子列上的留言串，人和 Agent 開的都在，不分是在哪個版本上開的。",
+      "empty": "這個節點沒有留言串。",
+      "emptyActive": "這個節點沒有還開著的留言串。",
+      "open": {
+        "label": "在這個節點上開留言串",
+        "helpBranch": "對象是這個節點，留言時看的是 {branch} 上的內容。",
+        "helpChangeSet": "對象是這個節點，留言時看的是這個變更集的預覽。",
+        "where": "對象",
+        "whole": "整個節點",
+        "row": "例子列 {row}",
+        "rowTitled": "例子列「{title}」",
+        "blockingLegend": "要不要擋",
+        "onBranch": {
+          "blockingDescription": "解決或駁回之前，範圍包含這個節點的交接會把它列為阻擋。",
+          "advisoryDescription": "不擋交接，只列在還沒解決的留言串裡。"
+        },
+        "onChangeSet": {
+          "blockingDescription": "解決或駁回之前，這個變更集不能 merge。",
+          "advisoryDescription": "不擋 merge。"
+        }
+      }
     }
   }
 }
