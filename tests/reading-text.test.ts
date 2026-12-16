@@ -40,6 +40,14 @@ describe('reading text with noun references (D435 (6))', () => {
 		expect(segmentNouns([[{ text: 'a', noun: 'n1' }], [{ text: 'b', noun: 'n1' }, { text: 'c', noun: 'n2' }]])).toEqual(['n1', 'n2'])
 	})
 
+	it('marks a filled boolean value so the screen writes yes or no', () => {
+		const fragments = [{ text: '核准規則滿足是 ' }, { value: 'c1' }]
+		expect(readingSegments(fragments, () => 'false', () => 'satisfied', () => false)).toEqual([{ text: '核准規則滿足是 ' }, { text: 'false', value: 'satisfied', flag: false }])
+		// 沒填值時不帶 flag。
+		expect(readingSegments(fragments, () => undefined, () => 'satisfied', () => false)).toEqual([{ text: '核准規則滿足是 ' }, { text: '', value: 'satisfied' }])
+		expect(stepSegments(fragments, '核准規則滿足是 {{value:satisfied}}', { c1: 'true' }, { c1: true })).toEqual([{ text: '核准規則滿足是 ' }, { text: 'true', value: 'satisfied', flag: true }])
+	})
+
 	it('names the value placeholders of a step and fills them with the first example row', async () => {
 		const { engine } = await expressionWorkspace(cleanup)
 		const { aliases } = await write(engine, [...ORDER_NOUNS, ...ORDER_RULES, ...OPERATIONS])
@@ -54,6 +62,8 @@ describe('reading text with noun references (D435 (6))', () => {
 		expect(stepSegments(given, view.node.stepsText!.given[0]!, filled!.values)).toEqual([{ text: expect.any(String), noun: coupon }, { text: '是 ' }, { text: '0', value: 'coupon' }, { text: ' 元' }])
 		const then = (view.node.data.then as unknown as readonly Readonly<{ text: unknown }>[])[0]!.text
 		expect(stepSegments(then, view.node.stepsText!.then[0]!, filled!.values)).toEqual([{ text: '運費是 ' }, { text: '0', value: 'shipping' }, { text: ' 元' }])
+		// 這一列沒有 boolean 的值。
+		expect(filled!.flags).toEqual({})
 		// 名詞的提示：title、key、定義和型別。
 		const hints = await nounHints(source, [coupon, aliases['tmp:fees']!])
 		expect(Object.keys(hints)).toEqual([coupon])

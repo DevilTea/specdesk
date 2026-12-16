@@ -50,10 +50,12 @@ const openedState = computed(() => {
 const toggle = (state: ReadingStateView) => { opened.value = opened.value === stateKey(state) ? undefined : stateKey(state) }
 const multiMember = computed(() => (props.path?.steps?.[0]?.states.length ?? 0) > 1)
 
-/** 有路徑經過的 member 的圖。 */
+/** member 給人看的名稱（路徑上的狀態帶著）：圖的標題寫它，沒有時寫 member 路徑。 */
+const memberTitles = computed(() => new Map((props.path.steps ?? []).flatMap(step => step.states.flatMap(state => state.member !== undefined && state.memberTitle ? [[state.member, state.memberTitle] as const] : []))))
+/** 有路徑經過的 member 的圖：轉換寫公開事件的名稱，和上面那一串一樣。 */
 const charts = computed(() => props.path.steps ? (props.diagrams ?? []).flatMap((diagram, index) => {
 	const highlight = pathHighlight(props.path.steps!, diagram.member, (props.diagrams?.length ?? 0) > 1)
-	return highlight ? [{ key: diagram.member ?? String(index), member: diagram.member, input: memberDiagramInput(diagram), highlight }] : []
+	return highlight ? [{ key: diagram.member ?? String(index), member: diagram.member, memberTitle: diagram.member === undefined ? undefined : memberTitles.value.get(diagram.member), input: memberDiagramInput(diagram, { eventTitles: true }), highlight }] : []
 }) : [])
 </script>
 
@@ -174,7 +176,9 @@ const charts = computed(() => props.path.steps ? (props.diagrams ?? []).flatMap(
         v-if="chart.member"
         class="text-xs text-muted"
       >
+        <bdi v-if="chart.memberTitle">{{ chart.memberTitle }}</bdi>
         <code
+          v-else
           class="font-mono"
           translate="no"
         >{{ chart.member }}</code>

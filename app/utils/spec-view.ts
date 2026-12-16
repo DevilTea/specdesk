@@ -309,3 +309,14 @@ export type SpecStepGroup<Line> = Readonly<{ section: 'given' | 'when' | 'then';
 export function specStepGroups<Line>(steps: Readonly<Record<'given' | 'when' | 'then', readonly Line[]>> | undefined): readonly SpecStepGroup<Line>[] {
 	return steps ? (['given', 'when', 'then'] as const).map(section => ({ section, lines: steps[section] })).filter(item => item.lines.length > 0) : []
 }
+
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
+const LATIN_OR_DIGIT = /[A-Za-z0-9]/
+
+/**
+ * 兩個字之間要不要隔一個空格：中日韓的字和英數字相鄰時隔開（「是 0」、「merged 時」），標點旁邊不隔（「0、」、「merged。」）。有一邊沒有字時不隔。
+ */
+export function cjkGap(left: string | undefined, right: string | undefined): boolean {
+	if (!left || !right) return false
+	return (CJK.test(left) && LATIN_OR_DIGIT.test(right)) || (LATIN_OR_DIGIT.test(left) && CJK.test(right))
+}

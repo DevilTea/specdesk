@@ -218,19 +218,22 @@ export function nounElementNames(layout: NounTypeLayout | undefined): ReadonlyMa
 // ---- Lifecycle 的圖 ----
 
 /** 伺服器給的一個 member 的狀態圖（`lifecycleViews.diagrams.members[]`）。 */
-export type MemberDiagramLike = Readonly<{ initial: string; states: readonly Readonly<{ name: string; key: string; final: boolean; title?: string }>[]; transitions: readonly Readonly<{ source: string; event: string; target: string }>[] }>
+export type MemberDiagramLike = Readonly<{ initial: string; states: readonly Readonly<{ name: string; key: string; final: boolean; title?: string }>[]; transitions: readonly Readonly<{ source: string; event: string; target: string; titles?: readonly string[] }>[] }>
 /** 伺服器給的折疊圖（`lifecycleViews.folded`，`status: 'complete'` 時）。 */
 export type FoldedDiagramLike = Readonly<{ initial: string; states: readonly string[]; edges: readonly Readonly<{ source: string; target: string; events: readonly string[] }>[] }>
 
 export type DiagramInput = Readonly<{ states: readonly DiagramState[]; transitions: readonly DiagramTransition[]; initial: string }>
 
 /** 一個 member 的狀態圖換成排版的輸入：狀態用 member 裡的名稱（轉換寫的就是它），一個宣告的轉換一條。完整的路徑（`key`）在表格裡。 */
-export function memberDiagramInput(member: MemberDiagramLike): DiagramInput {
+export function memberDiagramInput(member: MemberDiagramLike, options: Readonly<{ eventTitles?: boolean }> = {}): DiagramInput {
 	return {
 		initial: member.initial,
 		// 方塊上寫狀態的 title，沒有時寫名稱（D437）。
 		states: member.states.map(state => ({ id: state.name, label: state.title ?? state.name, final: state.final })),
-		transitions: member.transitions.map(transition => ({ source: transition.source, target: transition.target, label: transition.event })),
+		// 閱讀模式的轉換寫送來它的公開事件的名稱（和路徑那一串一樣，D435 (5)），作者模式寫 member 內部的事件名稱。
+		transitions: member.transitions.flatMap(transition => options.eventTitles && transition.titles?.length
+			? transition.titles.map(label => ({ source: transition.source, target: transition.target, label }))
+			: [{ source: transition.source, target: transition.target, label: transition.event }]),
 	}
 }
 
