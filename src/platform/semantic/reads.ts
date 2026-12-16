@@ -34,6 +34,7 @@ import {
 	fragmentSlots,
 	LIFECYCLE_RESOURCE_KIND,
 	mapFragmentSlots,
+	RULE_DECISION_TABLE_EXAMPLE_FIELD,
 	RULE_PARENT_FIELD,
 	SEMANTIC_RESOURCE_KINDS,
 	type ScenarioSection,
@@ -378,6 +379,10 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			if (Object.hasOwn(read.data, 'decisionTable')) {
 				const lifecycles = await loadedLifecycles(source, read.data)
 				data.decisionTable = decisionTableKeyView(read.data.decisionTable, world, lifecycles, id, read.data.anchors)
+				// 決策表的例子（D440）存規則的 ID，讀出寫那條規則的 `key`；找不到時照存檔原樣。
+				const example = read.data[RULE_DECISION_TABLE_EXAMPLE_FIELD]
+				const exampleRule = isRecord(read.data.decisionTable) && Array.isArray(read.data.decisionTable.rules) ? read.data.decisionTable.rules.find(rule => isRecord(rule) && rule.id === example) : undefined
+				if (isRecord(exampleRule) && typeof exampleRule.key === 'string') data[RULE_DECISION_TABLE_EXAMPLE_FIELD] = exampleRule.key
 				if (options.decisionTableColumns) decisionTableColumns = decisionTableColumnNames(read.data.decisionTable, world, lifecycles)
 				if (options.decisionTableCheck) {
 					const report = await ruleDecisionTableReport(read.data, { world, lifecycles: lifecycleDomainResolver(source), rule: id })

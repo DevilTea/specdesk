@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | Story | title、actor、goal、value | 自己的檔案 |
 | Feature | title、summary；選填的 `mainScenario`（D436） | 自己的檔案；~~Rule 內嵌在裡面~~ Rule 各自一個檔案（D321） |
-| Rule | statement；「不需要 UI」標示（D84，UI 模組的需求覆蓋用；多個 Partition 時的寫法見 D334）；~~領域定義標示 `definition`（D280）~~（D321 拿掉）；選填的 `constrains`（D336，原本只有 Clause 有） | ~~內嵌在 Feature~~ 自己的檔案，帶 `parent` 和 `rank`（D321） |
+| Rule | statement；「不需要 UI」標示（D84，UI 模組的需求覆蓋用；多個 Partition 時的寫法見 D334）；~~領域定義標示 `definition`（D280）~~（D321 拿掉）；選填的 `constrains`（D336，原本只有 Clause 有）；選填的 `decisionTableExample`（D440） | ~~內嵌在 Feature~~ 自己的檔案，帶 `parent` 和 `rank`（D321） |
 | Scenario | title、~~Gherkin 步驟~~ `given`、`when`、`then` 三段步驟（D331，見下方「內部模型和 Gherkin 分開」）；引用的範例資料（D91） | ~~`.feature` 檔，一個檔案可以放多個~~ 自己的檔案（D59） |
 | ~~Contract~~ | ~~title、summary~~ | ~~自己的檔案；Clause 各自一個檔案（D321）~~（D336：Contract 拿掉，改寫成 Feature） |
 | ~~Clause~~ | ~~statement~~ | ~~自己的檔案，帶 `parent` 和 `rank`（D321）~~（D336：Clause 拿掉，改寫成 Rule） |
@@ -266,7 +266,7 @@
   - **Lifecycle**：列出 `eventPath` 經過它的 Scenario，點一個在狀態圖上標出它的路徑；先做靜態的路徑，逐步播放之後再說。狀態圖顯示狀態的 `title`（§7.2），沒有時顯示 `key`；敘述在滑過和第 3 層顯示。
   - **名詞的引用**：statement、定義和步驟裡的名詞引用，滑過或點一下顯示定義和型別。
   - **留言的 pin**：節點和例子列的留言串（`{ node }`、`{ node, row }`，[27](../cross-cutting/27-review.md) §3，D422）在目標上用小 pin 表示：滑過目標出現開留言串的圖示，有留言串時目標上有 pin 和數量，點開才看到留言串。更細的目標（決策表的一條規則、statement 的一句、Lifecycle 的狀態）要新的錨點形狀，之後另外決定。
-  - 細節〔推得：D439〕：第一次打開是閱讀模式；模式只有一個，所有節點共用，記在 `localStorage`。Story 的句子由 actor、goal、value 組成；Feature 的閱讀畫面用 `motivates` 這個 Feature 的 Story。「一行問題」只算這個節點自己的已知矛盾和缺口。Rule 的第 2 層取第一個示範它、有例子表的 Scenario 的第一列；決策表取第一條規則。
+  - 細節〔推得：D439〕：第一次打開是閱讀模式；模式只有一個，所有節點共用，記在 `localStorage`。Story 的句子由 actor、goal、value 組成；Feature 的閱讀畫面用 `motivates` 這個 Feature 的 Story。「一行問題」只算這個節點自己的已知矛盾和缺口。Rule 的第 2 層取第一個示範它、有例子表的 Scenario 的第一列；決策表取~~第一條規則~~作者用 `decisionTableExample` 指定的規則，沒有寫時取第一條〔共識：D440〕（§8「決策表的例子」）。
 - ~~**測試依據覆蓋**〔D242〕：有宣告（Scenario `demonstrates`、測試案例 `verifies`），加上錨定在轉換上的 permission、invariant Rule 和錨定在狀態上的 invariant Rule 由衍生路徑示範的「衍生」~~：2026-12-03 改成下一條（D264，修訂 D242、D248）。
 - **測試依據覆蓋**〔共識：D264〕：決定一條 Rule~~ 或 Clause~~ 算不算有測試依據，是 G2 的檢查項目。每條 Rule~~、Clause~~ 至少要有一個被接受的驗證依據，並回報依據的種類：
 
@@ -683,6 +683,7 @@
       - 第 1 階段結束條件 3 的兩張表因此改寫：表格自己寫的 domain 改成名詞（`projectOperation`、`gitOperation`、`gitSignal`），規則 ID 改成 `key`，原本的 `source` 文字搬到 `why`；缺口、矛盾、到不了的規則和 guard 的結果和改寫前一致〔共識：D365〕。
     - **輸出**〔推得：D324、D343、D358〕：`{ id, key, title?, type }`，`key` 在表內不重複，不進名稱空間；例子表用「表 + 輸出」引用（MCP 寫 `paymentDecision.allowed`）。輸出和規則的 `key` 重複用 ASCII 小寫比較（`allowed` 和 `aLLOWED` 不能同時存在），整份取代時沒帶 `id` 的輸出、規則依 ASCII 小寫比對沿用 ID，只改大小寫是改名〔共識：D378〕。`type` 可以直接寫純量型別，也可以寫 `{ noun }`（實作細節）；直接寫的 enum 照名詞 enum 的寫法（D358），規則的 `then`、`deny.values`、`guards[].values` 存 enum 值的 ID。
     - **規則**〔推得：D235、D326、D343、D344〕：`{ id, key, title?, when?, then, why? }`，帶 ID 和 `key`（寫法和其他元素相同），順序有意義；`why` 是理由（片段陣列，選填）。不可能的組合 `infeasible: [{ id, when, why }]`，`why` 必填；理由都留在 SpecDesk 的格式，bedrock 的格式不帶（D344 第 4 點）。hit policy 是 `unique`、`first`、`deny-overrides`，deny-overrides 另外寫 `deny: { output, values }`。
+    - **決策表的例子**〔共識：D440〕：Rule 可以帶選填的 `decisionTableExample`，指自己決策表裡的一條規則，Workbench 閱讀模式的第 2 層拿這條當例子（§6「節點檢視的分層和兩種模式」）；沒有寫時取第一條。它是顯示的提示，和 `notes`、`mainScenario` 一樣不算進 digest，只改它不讓引用方受影響、不讓交接過期；它指的是同一個檔案裡的規則，不是關聯。存規則的 ID，MCP 寫規則的 `key`（ASCII 小寫比對）或 ID，讀出寫 `key`；Rule 沒有決策表、寫的不是這張表的規則時寫入拒絕〔推得：D323、D440〕。作者要挑單獨讀也成立的一列：first 表裡一列的意思是「前面的規則都沒有命中時」，工具不檢查這一點。
     - **儲存格**〔推得：D326、D358、D359〕：boolean 寫 `true`、`false`；enum 和 Lifecycle 欄存值或狀態的 ID（MCP 寫傳輸值和 `key`）；數值寫單一的十進位字串，或區間 `{ gt | gte, lt | lte }`（一邊或兩邊）；都可以寫成陣列表示聯集。數值在格點上判斷（來源型別的 `10^-scale`，integer 是 1），沒寫 `min`、`max` 的一邊延伸到無限大；數值是欄的來源型別的值，單位就是來源的單位（D359）。結構用物件、不用字串語法，是實作細節。
     - **guard**〔推得：D323、D343、D344〕：留在決策表裡，`guards: [{ event: <事件 ID>, output: <輸出 ID>, values }]`；`event` 要是同一條 Rule 的 condition 錨點的事件（§7.3）。guard 指向 Lifecycle 的條件事件，是不進 bedrock 的 SpecDesk 引用；specdesk 用 bedrock 回傳的輸出值區域判斷 guard。
     - **寫入時拒絕**〔推得：D250、D326〕：不認得的欄位；缺 `id`、`key`、`inputs`、`outputs`、`hitPolicy`、`rules`；`inputs` 或 `outputs` 是空的；元素 ID 格式不對或重複；`key` 寫法不對，輸出或規則的 `key` 重複；`source` 不是四種之一，兩個欄同一個來源，~~兩個欄同一個顯示名稱~~ 用名稱寫的欄和別的欄顯示名稱相同（ASCII 小寫比較）〔共識：D377〕；`when` 的 key 不是這張表的欄，`then` 的 key 不是輸出或少了某個輸出，`infeasible[].why` 是空的；區間寫錯（同一邊寫了兩個、兩邊都沒寫、下界大於上界、空陣列）；hit policy 不是三種之一，deny-overrides 沒有 `deny` 或其他 policy 寫了 `deny`，`deny.output` 不是輸出；guard 的事件 ID 格式不對、不是這條 Rule 的 condition 錨點的事件，`output` 不是輸出；型別在這條 Rule 裡看得出來時，值不合型別；欄、輸出、guard 各超過 64 個，規則、不可能的組合各超過 1,000 筆。組合數的上限拿掉：方塊代數不列舉組合。

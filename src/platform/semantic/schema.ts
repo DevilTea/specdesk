@@ -22,7 +22,7 @@ import { validateFragments, type Fragment } from './fragments'
  * | --- | --- | --- |
  * | Story | `title`、`actor`、`goal`、`value`；`motivates`（Feature，至少一個） | 11 §2、spec-tool |
  * | Feature | `title`、`summary`（只放自己的欄位，沒有 Rule）；選填的 `mainScenario`（閱讀模式的主情境，一個 Scenario 的內部 ID，D436） | 11 §2、D321、D436 |
- * | Rule | `parent`（Feature 的內部 ID）、`rank`（工具配發）、`statement`（片段陣列，F-03，`fragments.ts`）；`uiNotNeeded`（「不需要 UI」，只存 `true`）；`normalizationNotNeeded`（「不需要正規化」，只存 `true`，W-07、D402）；選填的 `constrains`（Feature 或 Rule，有寫就至少一個、不能指向自己的 `parent`）、`anchors`（P1-18，`anchors.ts`）、`decisionTable`（W-03e 的 SpecDesk 決策表格式，`decision-table.ts`）、`expression`（公式和 Predicate，W-03d，`expression-format.ts`）。D321 拿掉領域定義的 `definition` 標示（F-02），寫了是不認得的欄位 | 11 §2、§7.3、§8、D84、D321、D336 |
+ * | Rule | `parent`（Feature 的內部 ID）、`rank`（工具配發）、`statement`（片段陣列，F-03，`fragments.ts`）；`uiNotNeeded`（「不需要 UI」，只存 `true`）；`normalizationNotNeeded`（「不需要正規化」，只存 `true`，W-07、D402）；選填的 `constrains`（Feature 或 Rule，有寫就至少一個、不能指向自己的 `parent`）、`anchors`（P1-18，`anchors.ts`）、`decisionTable`（W-03e 的 SpecDesk 決策表格式，`decision-table.ts`）、`decisionTableExample`（閱讀模式的例子，決策表裡一條規則的 ID，D440）、`expression`（公式和 Predicate，W-03d，`expression-format.ts`）。D321 拿掉領域定義的 `definition` 標示（F-02），寫了是不認得的欄位 | 11 §2、§7.3、§8、D84、D321、D336、D440 |
  * | 名詞 | `key`（小寫開頭的 camelCase，在 Workspace 的名稱空間裡唯一，`names.ts`）、`title`（一行）、`definition`（片段陣列，必填，可以引用 Rule 和名詞，D340）；選填的 `type`（W-03d，`noun-type.ts`） | 11 §2「名詞」、D321、D340、D341、D358、D359 |
  * | Scenario | `title`；三段步驟 `given`（可以是空的）、`when`、`then`（各至少一步），每一步是 `{ text: <片段陣列> }`（F-06）；`demonstrates`（Rule、Feature，至少一個）；選填的 `eventPath`（`{ lifecycleId, events }`，P1-21，`event-path.ts`）、`examples`（例子表，W-03f，`examples.ts`） | 11 §2、§7.5、D66、D331、D336、D354、D356、spec-tool |
  *
@@ -89,7 +89,7 @@ export type ScenarioStep = Readonly<{ text: readonly Fragment[] }>
 
 export type StoryData = Readonly<{ title: string; actor: string; goal: string; value: string; motivates: readonly string[]; notes?: string; derivedFrom?: readonly string[] }>
 export type FeatureData = Readonly<{ title: string; summary: string; mainScenario?: string; notes?: string; derivedFrom?: readonly string[] }>
-export type RuleData = Readonly<{ parent: string; rank: string; statement: readonly Fragment[]; uiNotNeeded?: true; normalizationNotNeeded?: true; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: StoredDecisionTable; expression?: StoredRuleExpression; notes?: string; derivedFrom?: readonly string[] }>
+export type RuleData = Readonly<{ parent: string; rank: string; statement: readonly Fragment[]; uiNotNeeded?: true; normalizationNotNeeded?: true; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: StoredDecisionTable; decisionTableExample?: string; expression?: StoredRuleExpression; notes?: string; derivedFrom?: readonly string[] }>
 export type ScenarioData = Readonly<{ title: string; given: readonly ScenarioStep[]; when: readonly ScenarioStep[]; then: readonly ScenarioStep[]; demonstrates: readonly string[]; eventPath?: EventPath; examples?: StoredExamples; notes?: string; derivedFrom?: readonly string[]; fixtures?: readonly string[] }>
 export type NounData = Readonly<{ key: string; title: string; definition: readonly Fragment[]; type?: StoredNounType; notes?: string; derivedFrom?: readonly string[] }>
 
@@ -200,7 +200,7 @@ export function validateSemanticData(kind: SemanticResourceKind, data: unknown, 
 				issues.add('semantic.invalid_id', `/${FEATURE_MAIN_SCENARIO_FIELD}`, `${FEATURE_MAIN_SCENARIO_FIELD} is the lowercase UUIDv7 internal ID of a Scenario (D57, D436).`)
 			break
 		case 'rule':
-			fields(issues, data, '', [RULE_PARENT_FIELD, 'rank', 'statement', 'uiNotNeeded', 'normalizationNotNeeded', 'constrains', 'anchors', 'decisionTable', RULE_EXPRESSION_FIELD, 'notes', DERIVED_FROM_FIELD])
+			fields(issues, data, '', [RULE_PARENT_FIELD, 'rank', 'statement', 'uiNotNeeded', 'normalizationNotNeeded', 'constrains', 'anchors', 'decisionTable', RULE_DECISION_TABLE_EXAMPLE_FIELD, RULE_EXPRESSION_FIELD, 'notes', DERIVED_FROM_FIELD])
 			rule(issues, data, options)
 			break
 		case 'noun':
@@ -230,6 +230,33 @@ export function validateSemanticData(kind: SemanticResourceKind, data: unknown, 
  * 不擋 merge（`index-contributors.ts`）。
  */
 export const FEATURE_MAIN_SCENARIO_FIELD = 'mainScenario'
+
+/**
+ * 決策表的例子（D440）：這條 Rule 的決策表裡一條規則的 ID，Workbench 的閱讀模式拿它當第 2 層的例子；沒有寫時用第一條規則。它和
+ * {@link FEATURE_MAIN_SCENARIO_FIELD} 一樣是顯示的提示，不算進 digest、不讓引用方受影響、不讓交接過期（11 §8〔推得：D440〕，
+ * `workspace-impact.ts`）。MCP 寫規則的 `key` 或 ID，讀出寫 `key`（`batch.ts`、`reads.ts`，同 D323）。指的是同一個檔案裡的東西，所以
+ * Rule 沒有決策表、或寫的不是這張表的規則時寫入拒絕（{@link validateDecisionTableExample}）。
+ */
+export const RULE_DECISION_TABLE_EXAMPLE_FIELD = 'decisionTableExample'
+
+/** {@link RULE_DECISION_TABLE_EXAMPLE_FIELD} 的檢查：格式是 UUIDv7，Rule 有決策表，而且是這張表的一條規則（D440）。 */
+function validateDecisionTableExample(issues: Issues, data: Record<string, unknown>): void {
+	if (!Object.hasOwn(data, RULE_DECISION_TABLE_EXAMPLE_FIELD)) return
+	const value = data[RULE_DECISION_TABLE_EXAMPLE_FIELD]
+	const path = `/${RULE_DECISION_TABLE_EXAMPLE_FIELD}`
+	if (!isUuidV7(value)) {
+		issues.add('semantic.invalid_id', path, `${RULE_DECISION_TABLE_EXAMPLE_FIELD} is stored as the lowercase UUIDv7 ID of one of the Rule's decision table rules (D440); MCP writes the rule's key.`)
+		return
+	}
+	const table = data.decisionTable
+	if (!isRecord(table)) {
+		issues.add('semantic.invalid_value', path, `${RULE_DECISION_TABLE_EXAMPLE_FIELD} names the decision table rule the reading view shows as the example, but this Rule has no decisionTable; leave it out (D440).`)
+		return
+	}
+	const rules = Array.isArray(table.rules) ? table.rules : []
+	if (!rules.some(entry => isRecord(entry) && entry.id === value))
+		issues.add('semantic.invalid_value', path, `${RULE_DECISION_TABLE_EXAMPLE_FIELD} ${value} is not a rule of this Rule's decisionTable; name one of its rules, or leave it out to show the first rule (D440).`)
+}
 
 /** 一份 Feature 內容的主情境（D436）；沒有寫或不是 UUIDv7 時是 `undefined`。 */
 export function featureMainScenarioOf(data: JsonObject): string | undefined {
@@ -269,6 +296,7 @@ function rule(issues: Issues, data: Record<string, unknown>, options: SemanticVa
 	issues.list.push(...validateAnchorsField(data, ''))
 	issues.list.push(...validateDecisionTableField(data, ''))
 	issues.list.push(...validateGuardAnchors(data, ''))
+	validateDecisionTableExample(issues, data)
 	if (Object.hasOwn(data, 'uiNotNeeded') && data.uiNotNeeded !== true)
 		issues.add('semantic.invalid_value', '/uiNotNeeded', 'uiNotNeeded is stored only as true; leave it out when the Rule needs UI.')
 	if (Object.hasOwn(data, 'normalizationNotNeeded') && data.normalizationNotNeeded !== true)
