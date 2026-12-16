@@ -22,7 +22,8 @@ export interface LifecycleAssertionOptions {
 	readonly analysis?: Partial<LifecycleAssertionLimits>
 	/**
 	 * 邊的過濾：回傳 false 的邊不探索，分析只看剩下的子圖（可達、轉換、未來的義務都一樣）。可用的事件全部被濾掉的快照沒有
-	 * 後繼，所以「之後一定會」的義務在那裡是卡住。狀態的謂詞（`enabled`、`deadEnd`）照模型本身的可用事件判斷，不看過濾。給了過濾時
+	 * 後繼，所以「之後一定會」的義務在那裡是卡住。狀態的謂詞（`enabled`、`deadEnd`）沒有選 member 時也照過濾之後的可用事件判斷：被濾掉的事件
+	 * 在那個快照不算可用，不是終點、可用的事件全部被濾掉的快照是 `deadEnd`；選了 member 的照 member 本身的模型判斷。給了過濾時
 	 * 不做因式分解和閒置圖的加速，每個宣告都探索完整的可達圖。過濾必須是決定性的純函數。
 	 */
 	readonly allowTransition?: (transition: LifecycleTransitionQuery) => boolean
@@ -182,7 +183,7 @@ function analyzeScope(verified: VerifiedModel, assertion: LifecycleAssertion, sc
 		const entry: Entry = { snapshot, previous, event }
 		seen.add(key)
 		queue.push(entry)
-		const ctx = { snapshot }
+		const ctx = { snapshot, allow }
 		if (assertion.kind === 'reachability') {
 			if (testPredicate(model, assertion.assert, ctx, budget))
 				return { status: 'pass', witness: Object.freeze({ events: witness(entry, budget), snapshot }) }
@@ -204,7 +205,7 @@ function analyzeScope(verified: VerifiedModel, assertion: LifecycleAssertion, sc
 		const reachable = verified.reachable.lookup(entry.snapshot, budget)
 		if (!reachable)
 			throw new Error('Expected verified reachable snapshot.')
-		const applies = assertion.kind === 'transition' && (!assertion.when || testPredicate(model, assertion.when, { snapshot: entry.snapshot }, budget))
+		const applies = assertion.kind === 'transition' && (!assertion.when || testPredicate(model, assertion.when, { snapshot: entry.snapshot, allow }, budget))
 		for (const name of reachable.enabled) {
 			budget.consume()
 			if ((scope.alphabet && !scope.alphabet.has(name)) || (allow && !allow(entry.snapshot, name)))
@@ -220,7 +221,7 @@ function analyzeScope(verified: VerifiedModel, assertion: LifecycleAssertion, sc
 			const edge = result.result
 			if (applies && assertion.kind === 'transition' && (assertion.event === undefined || assertion.event === name) && (!scope.observed || scope.observed.has(name))) {
 				matched = true
-				if (!testPredicate(model, assertion.assert, { snapshot: edge.transition.target, edge }, budget))
+				if (!testPredicate(model, assertion.assert, { snapshot: edge.transition.target, edge, allow }, budget))
 					return { status: 'fail', witness: Object.freeze({ events: witness(entry, budget, name), transition: edge.transition, signals: edge.signals }) }
 			}
 			const verdict = discover(edge.transition.target, entry, name)
@@ -269,7 +270,7 @@ function analyzeFuture(v: VerifiedModel, assertion: Extract<LifecycleAssertion, 
 			if (counters.exploredSnapshots >= limits.maxSnapshots)
 				throw new AnalysisLimit('snapshots')
 			counters.exploredSnapshots++
-			const goal = !idle && testPredicate(v.model, assertion.assert, { snapshot }, budget)
+			const goal = !idle && testPredicate(v.model, assertion.assert, { snapshot, allow }, budget)
 			const entry: FutureEntry = {
 				snapshot,
 				previous,
@@ -278,7 +279,7 @@ function analyzeFuture(v: VerifiedModel, assertion: Extract<LifecycleAssertion, 
 				predecessors: [],
 				distance: goal ? 0 : Infinity,
 				pending: 0,
-				when: !idle && (!assertion.when || testPredicate(v.model, assertion.when, { snapshot }, budget)),
+				when: !idle && (!assertion.when || testPredicate(v.model, assertion.when, { snapshot, allow }, budget)),
 			}
 			entries.set(key, entry)
 			queue.push(entry)

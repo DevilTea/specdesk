@@ -26,6 +26,8 @@ import { lifecycleModelOf, type LifecycleStateRef } from './lifecycle-model'
  * **一個組合**：每個變數取一類的代表值。不讀這份 Lifecycle 狀態的表，組合落在可能的區域之外（`infeasible` 排除的部分）時整個組合不可能，不算。
  * 在一個快照上，條件事件的某個 guard 落在「不產生」的區域時那條邊不存在；落在「產生」的區域、或表沒有決定（缺口、矛盾、不可能）時照原本的分析
  * 保留〔推得：D405，沒有決定時不推論〕。同一組被拿掉的邊只檢查一次。
+ * 狀態的謂詞（`enabled`、`deadEnd`）也照那一組判斷〔共識：D429〕：被拿掉的邊上的事件在那個快照不算可用，所有出口都被拿掉的非終點狀態算 `deadEnd`。
+ * 這是 `bedrock/lifecycle` 的邊過濾（`allowTransition`）本身的規則，只用在根宣告、沒有 `member` 的謂詞；用 `member` 選的謂詞照那個 member 自己的模型判斷。
  *
  * **結果**（D405）：
  * - assertion 的結論在所有組合上合起來看：invariant、transition、recoverability、response 在某個組合上不成立就是不成立（附上那個組合的值和

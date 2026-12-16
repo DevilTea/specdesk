@@ -491,13 +491,81 @@ describe('filtered transitions', () => {
 			seen.push(`${declaration.join('/')}|${JSON.stringify(snapshot)}|${event}`)
 			return declaration.length > 0
 		} })
+		// `enabled` at the root follows the filter too: `go` is filtered everywhere, so it is never enabled.
 		expect(report.results.map(r => [r.path.join('/'), r.status]))
-			.toEqual([['defs/shared/assertions/reaches', 'pass'], ['assertions/busy', 'fail']])
+			.toEqual([['defs/shared/assertions/reaches', 'pass'], ['assertions/busy', 'pass']])
 		expect(seen)
 			.toEqual([
 				'defs/shared|{"local":"off"}|toggle',
 				'|{"one":{"local":"off"}}|go',
 			])
+	})
+})
+
+describe('state predicates under a filter', () => {
+	const pair = { kind: 'composition', id: 'root', defs: { bit }, members: { a: 'bit', b: 'bit' }, events: { fa: [{ member: 'a', event: 'flip' }], fb: [{ member: 'b', event: 'flip' }] } } as const satisfies LifecycleConfig
+	const memberOf = (snapshot: unknown, member: string) => (snapshot as Record<string, string>)[member]
+	// b may flip only while a is off.
+	const guard = ({ snapshot, event }: { snapshot: unknown, event: string }) => event !== 'fb' || memberOf(snapshot, 'a') === 'off'
+	const statuses = (config: LifecycleConfig, assertions: Record<string, LifecycleAssertion>, allowTransition?: typeof guard) =>
+		verifyLifecycleAssertions(valid({ ...config, assertions }), allowTransition ? { allowTransition } : {}).results.map(r => [r.path.at(-1), r.status])
+
+	it('does not count a filtered event as enabled at the root', () => {
+		// The shape of `specdesk-spec`'s "no merge while a conflict is open": a guard blocks the event, the invariant says it cannot happen.
+		const assertions = { blocked: { kind: 'invariant', when: state('on', 'a'), assert: { kind: 'not', of: { kind: 'enabled', event: 'fb' } } } } satisfies Record<string, LifecycleAssertion>
+		expect(statuses(pair, assertions))
+			.toEqual([['blocked', 'fail']])
+		expect(statuses(pair, assertions, guard))
+			.toEqual([['blocked', 'pass']])
+		// The filter decides per snapshot: while a is off, fb stays enabled.
+		expect(statuses(pair, { open: invariant({ kind: 'implies', if: state('off', 'a'), then: { kind: 'enabled', event: 'fb' } }) }, guard))
+			.toEqual([['open', 'pass']])
+	})
+
+	it('counts a non-final snapshot whose enabled events are all filtered as a dead end', () => {
+		const assertions = { stuck: invariant({ kind: 'not', of: { kind: 'deadEnd' } }) } satisfies Record<string, LifecycleAssertion>
+		expect(statuses(pair, assertions))
+			.toEqual([['stuck', 'pass']])
+		// Once a is on, a may not flip back and b may not flip: { a: on, b: off } has no allowed exit.
+		const result = verifyLifecycleAssertions(valid({ ...pair, assertions }), { allowTransition: ({ snapshot, event }) => memberOf(snapshot, 'a') === 'off' && event === 'fa' }).results[0]!
+		expect(result)
+			.toMatchObject({ status: 'fail', witness: { events: ['fa'], snapshot: { a: 'on', b: 'off' } } })
+		// A filter that keeps every exit changes nothing.
+		expect(statuses(pair, assertions, () => true))
+			.toEqual([['stuck', 'pass']])
+	})
+
+	it('keeps a final snapshot out of dead ends, and makes a non-final one with no allowed exit a dead end', () => {
+		const done = { kind: 'fsm', id: 'done', initial: 'open', states: { open: { on: { close: 'closed', poke: 'open' } }, closed: { type: 'final' } } } as const satisfies LifecycleConfig
+		const assertions = { stuck: invariant({ kind: 'not', of: { kind: 'deadEnd' } }) } satisfies Record<string, LifecycleAssertion>
+		// Only `close` is allowed: `closed` has no exit but is final, so nothing is stuck.
+		expect(statuses(done, assertions, ({ event }) => event === 'close'))
+			.toEqual([['stuck', 'pass']])
+		// Nothing is allowed: `open` is not final and has no allowed exit.
+		expect(statuses(done, assertions, () => false))
+			.toEqual([['stuck', 'fail']])
+	})
+
+	it('judges a member-selected predicate on the member itself, and a root observable through the filter', () => {
+		// `enabled` on the member b: b's own `flip` is always available inside b, whatever the root filter does.
+		expect(statuses(pair, { member: invariant({ kind: 'enabled', member: 'b', event: 'flip' }) }, () => false))
+			.toEqual([['member', 'pass']])
+		// A root observable that reads `enabled` follows the filter like the predicate itself.
+		const observed = { ...pair, observables: { canFlipB: { kind: 'enabled', event: 'fb' } } } as const satisfies LifecycleConfig
+		const assertions = { blocked: { kind: 'invariant', when: state('on', 'a'), assert: { kind: 'not', of: { kind: 'observable', name: 'canFlipB' } } } } satisfies Record<string, LifecycleAssertion>
+		expect(statuses(observed, assertions))
+			.toEqual([['blocked', 'fail']])
+		expect(statuses(observed, assertions, guard))
+			.toEqual([['blocked', 'pass']])
+	})
+
+	it('answers response obligations from the same filtered availability', () => {
+		// "after a turns on, b eventually cannot flip": with the guard that holds right away.
+		const assertions = { settle: { kind: 'response', when: state('on', 'a'), assert: { kind: 'not', of: { kind: 'enabled', event: 'fb' } }, within: 3 } } satisfies Record<string, LifecycleAssertion>
+		expect(statuses(pair, assertions))
+			.toEqual([['settle', 'fail']])
+		expect(statuses(pair, assertions, guard))
+			.toEqual([['settle', 'pass']])
 	})
 })
 
