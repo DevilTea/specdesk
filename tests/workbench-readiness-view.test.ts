@@ -7,6 +7,7 @@ import type { HandoffReadiness, ReadinessEntry } from '../src/platform/handoff/r
 import {
 	entryKindKey,
 	isFresh,
+	liveOutline,
 	nextBatch,
 	READINESS_BATCH_SIZE,
 	readinessGroups,
@@ -18,7 +19,7 @@ import {
 
 // 驗收依據（P1-27；18 §2、§2.1，01 §3，11 §7.4，D84、D265）和 owner 2026-12-16 的決定（「選 1，按檢查才讀」）：
 // 變更集頁從語意 diff 列出它碰到的交接範圍（Feature、Lifecycle；Rule、Scenario 和例子列算進所屬的 Feature，對不到時自己當範圍；
-// 搬走的 Rule 兩個 Feature 都算；已刪除的不能當範圍），
+// 搬走的 Rule 兩個 Feature 都算；已刪除的不能當範圍，但這個變更集刪掉的 Rule、Scenario 算進還在的 Feature），
 // 按「檢查」才讀交接，一次一批，變更集的版本變了結果就過期、不自動重讀。
 
 const FEATURE = 'f-1'
@@ -135,6 +136,74 @@ describe('the scopes a change set touches (P1-27; 18 §2 scope kinds, owner deci
 	it('orders Features, Lifecycles, Rules, then Scenarios, each by title and then ID', () => {
 		const { scopes } = readinessScopes([changed('s-lost', 'scenario'), changed('r-orphan', 'rule'), changed('l-1', 'lifecycle'), changed('r-1', 'rule'), changed(OTHER_FEATURE, 'feature')], outline)
 		expect(scopes.map(scope => scope.id)).toEqual([OTHER_FEATURE, FEATURE, 'l-1', 'r-orphan', 's-lost'])
+	})
+})
+
+// 大綱照 `includeDeleted=true` 讀：已軟刪除的節點帶 `deleted: true`，已軟刪除的 Feature 帶著它的 Rule，帶刪除標記的 Rule 也列在所屬的 Feature 底下。
+describe('deletions change the handoff of the Features that still exist (P1-27 review)', () => {
+	const DELETED_FEATURE = 'f-3'
+	const withDeleted = [
+		{ kind: 'feature', id: FEATURE, title: 'Favourites', rules: [{ id: 'r-1', statement: 'At most ten.' }, { id: 'r-2', statement: 'Warn at the limit.', deleted: true }] },
+		{ kind: 'feature', id: OTHER_FEATURE, title: 'Archive', rules: [{ id: 'r-3', statement: 'Archived ones are hidden.' }] },
+		{ kind: 'feature', id: DELETED_FEATURE, title: 'Old', deleted: true, rules: [{ id: 'r-5', statement: 'Old rule.' }, { id: 'r-6', statement: 'Another old rule.' }] },
+		{ kind: 'scenario', id: 's-del', title: 'Pin one (deleted)', deleted: true, demonstrates: [FEATURE] },
+		{ kind: 'scenario', id: 's-del-rule', title: 'Archive one (deleted)', deleted: true, demonstrates: ['r-3'] },
+		{ kind: 'scenario', id: 's-del-old', title: 'Old one (deleted)', deleted: true, demonstrates: [DELETED_FEATURE] },
+		{ kind: 'scenario', id: 's-live', title: 'Live', demonstrates: [DELETED_FEATURE, 'r-5', 'r-2'] },
+	]
+
+	it('counts a deleted Scenario toward the live Feature it demonstrated, directly or through a Rule', () => {
+		const { scopes, deleted } = readinessScopes([changed('s-del', 'scenario', 'deleted'), changed('s-del-rule', 'scenario', 'deleted')], withDeleted)
+		expect(scopes).toEqual([
+			{ id: OTHER_FEATURE, kind: 'feature', title: 'Archive', changed: false, rules: 0, scenarios: 1 },
+			{ id: FEATURE, kind: 'feature', title: 'Favourites', changed: false, rules: 0, scenarios: 1 },
+		])
+		expect(deleted).toBe(2)
+		// 只示範已刪除的 Feature：不列，只數。檔案移除的 Scenario 不在大綱裡，對不到 Feature（已知的限制）。
+		const none = readinessScopes([changed('s-del-old', 'scenario', 'deleted'), changed('s-file-gone', 'scenario', 'removed')], withDeleted)
+		expect(none).toEqual({ scopes: [], deleted: 2 })
+	})
+
+	it('counts a deleted or removed Rule toward its live parent Feature', () => {
+		const { scopes, deleted } = readinessScopes([changed('r-2', 'rule', 'deleted', { parent: FEATURE }), changed('r-4', 'rule', 'removed', { parent: OTHER_FEATURE })], withDeleted)
+		expect(scopes).toEqual([
+			{ id: OTHER_FEATURE, kind: 'feature', title: 'Archive', changed: false, rules: 1, scenarios: 0 },
+			{ id: FEATURE, kind: 'feature', title: 'Favourites', changed: false, rules: 1, scenarios: 0 },
+		])
+		expect(deleted).toBe(2)
+	})
+
+	it('counts a Rule moved into a soft-deleted Feature toward the Feature it left', () => {
+		const { scopes, deleted } = readinessScopes([changed('r-1', 'rule', 'deleted', { parent: DELETED_FEATURE, movedFrom: FEATURE })], withDeleted)
+		expect(scopes).toEqual([{ id: FEATURE, kind: 'feature', title: 'Favourites', changed: false, rules: 1, scenarios: 0 }])
+		expect(deleted).toBe(1)
+	})
+
+	it('lists nothing for a Feature deleted with its Rules, and counts only the Feature', () => {
+		const { scopes, deleted } = readinessScopes([
+			changed(DELETED_FEATURE, 'feature', 'deleted'),
+			changed('r-5', 'rule', 'deleted', { parent: DELETED_FEATURE }),
+			changed('r-6', 'rule', 'deleted', { parent: DELETED_FEATURE }),
+		], withDeleted)
+		expect(scopes).toEqual([])
+		expect(deleted).toBe(1)
+	})
+
+	it('never turns a deleted outline entry into a scope or a Rule\'s Feature', () => {
+		// 已軟刪除的 Feature 和它的 Rule、帶刪除標記的 Rule 都對不到：還在的 Scenario 只能自己當範圍。
+		expect(readinessScopes([changed('s-live', 'scenario')], withDeleted).scopes).toEqual([{ id: 's-live', kind: 'scenario', title: 'Live', changed: true, rules: 0, scenarios: 0 }])
+		// 已軟刪除的 Rule 被改（在 base 就已經刪除）：不當範圍，也不算進任何 Feature。
+		expect(readinessScopes([changed('r-5', 'rule', 'modified', { deleted: true, parent: DELETED_FEATURE }), changed('s-del', 'scenario', 'modified', { deleted: true })], withDeleted)).toEqual({ scopes: [], deleted: 2 })
+		// 從已軟刪除的 Scenario 拿掉的列：Scenario 不算被改。
+		expect(readinessScopes([changed('row-1', 'exampleRow', 'removed', { holder: 's-del' })], withDeleted)).toEqual({ scopes: [], deleted: 0 })
+	})
+
+	it('drops deleted entries and deleted Rules from the outline used for names', () => {
+		expect(liveOutline(withDeleted).map(entry => [entry.id, (entry.rules ?? []).map(rule => rule.id)])).toEqual([
+			[FEATURE, ['r-1']],
+			[OTHER_FEATURE, ['r-3']],
+			['s-live', []],
+		])
 	})
 })
 

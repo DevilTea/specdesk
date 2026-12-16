@@ -103,6 +103,8 @@ describe('readiness on the change set page (P1-27; 18 §2, 01 §3 G2, D84, D265;
 			expect(preview).toContain('marked unapproved')
 			expect(preview).toContain('does not block the merge')
 			expect(await panel.locator('[data-readiness-deleted]').count()).toBe(0)
+			// 間接受影響的 Feature 不列出：這一點一直寫在畫面上，不只在沒有範圍時。
+			expect(await panel.locator('[data-readiness-indirect]').innerText()).toContain('anchor a changed Lifecycle')
 			// 範圍來自語意 diff；只有一個範圍，不顯示「一次最多讀幾個」。
 			expect(changesReads).toBeGreaterThan(0)
 			expect(await panel.locator('[data-readiness-batch-note]').count()).toBe(0)

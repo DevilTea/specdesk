@@ -14,6 +14,7 @@ import { describeFetchError, type FetchErrorDetails } from '../../utils/fetch-er
 import {
 	entryKindKey,
 	isFresh,
+	liveOutline,
 	nextBatch,
 	READINESS_BATCH_SIZE,
 	READINESS_CHANGES_PAGE_SIZE,
@@ -37,8 +38,9 @@ import { outlineNames } from '../../utils/spec-view'
  * 變更集的交接準備度（`readiness`，P1-27；18 §2、§2.1，01 §3 的 G2，11 §7.4，D84、D265）。只在開啟中的變更集顯示，只能讀。
  *
  * - **範圍**：這個變更集改到的 Feature 和 Lifecycle；改到的 Rule、Scenario（包括例子列）算進它們的 Feature，對不到 Feature 的自己當範圍
- *   （`utils/readiness-view.ts` 的 `readinessScopes`）。打開頁面時讀變更集的語意 diff（`…/changes`，一頁 500 筆、最多 10 頁）和變更集
- *   版本的大綱（Feature、Scenario、Lifecycle，最多 10 頁），兩者放在同一份讀取裡，記下讀的時候變更集的版本；變更集的版本一變就重新讀。
+ *   （`utils/readiness-view.ts` 的 `readinessScopes`）。這個變更集刪掉的 Rule、Scenario 算進還在的 Feature；已刪除的節點不當範圍，只數有幾個。
+ *   只因為用到被改的定義而受影響的 Feature 不列，這一點一直寫在說明裡（`indirect`）。打開頁面時讀變更集的語意 diff（`…/changes`，一頁 500 筆、最多 10 頁）和變更集
+ *   版本的大綱（Feature、Scenario、Lifecycle，包括已軟刪除的，最多 10 頁），兩者放在同一份讀取裡，記下讀的時候變更集的版本；變更集的版本一變就重新讀。
  *   清單還在讀、或讀到的不是現在的版本時，「檢查」和「重試」都不能按，以免用舊的範圍清單把結果記成新版本的。
  * - **按「檢查」才讀交接**（owner 2026-12-16 決定）：每個範圍各讀一次 `GET …/handoff?scope=…&changeSetId=…`，一個接一個，不並行；
  *   一次最多 {@link READINESS_BATCH_SIZE} 個，還有剩的時候再按一次讀下一批。一個範圍讀失敗只顯示在那個範圍，其他照讀。
@@ -86,7 +88,7 @@ async function readOutline(): Promise<Readonly<{ entries: OutlineEntries; cut: b
 	const entries: OutlineEntries = []
 	let cursor: string | undefined
 	for (let read = 0; read < READINESS_OUTLINE_PAGES; read++) {
-		const page = await $fetch<SemanticOutlineView>(props.semanticApi, { query: { changeSetId: props.changeSetId, kinds: READINESS_OUTLINE_KINDS.join(','), limit: READINESS_OUTLINE_PAGE_SIZE, ...(cursor === undefined ? {} : { cursor }) }, cache: 'no-store' })
+		const page = await $fetch<SemanticOutlineView>(props.semanticApi, { query: { changeSetId: props.changeSetId, kinds: READINESS_OUTLINE_KINDS.join(','), includeDeleted: 'true', limit: READINESS_OUTLINE_PAGE_SIZE, ...(cursor === undefined ? {} : { cursor }) }, cache: 'no-store' })
 		entries.push(...page.entries)
 		cursor = page.nextCursor
 		if (cursor === undefined) return { entries, cut: false }
@@ -112,7 +114,8 @@ const listing = computed(() => source.data.value ? readinessScopes(source.data.v
 const listingReady = computed(() => source.data.value !== undefined && source.data.value.version === props.version && !source.loading.value)
 const listError = computed(() => source.error.value)
 const changesCut = computed(() => source.data.value?.changes.cut ? { shown: source.data.value.changes.nodes.length, total: source.data.value.changes.total } : undefined)
-const names = computed(() => outlineNames(source.data.value?.outline.entries ?? []))
+// 已刪除的節點照樣只顯示 ID（ImpactNodeLabel 的約定）。
+const names = computed(() => outlineNames(liveOutline(source.data.value?.outline.entries ?? [])))
 
 // ---- 檢查 ----
 type Result = ReadinessResult<FetchErrorDetails>
@@ -248,6 +251,12 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
       </p>
       <p
         class="text-xs text-muted"
+        data-readiness-indirect
+      >
+        {{ t('changeSet.readiness.indirect') }}
+      </p>
+      <p
+        class="text-xs text-muted"
         role="note"
         data-readiness-preview
       >
@@ -260,7 +269,6 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
       class="text-xs text-muted"
       :class="statusText ? '' : 'sr-only'"
       role="status"
-      aria-live="polite"
       data-readiness-status
     >
       {{ statusText }}
