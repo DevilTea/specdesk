@@ -600,6 +600,15 @@
 | D428 | 公式、Predicate、決策表在交接 `pinned` 裡的 digest 維持取整個元素：`key`、標題改了也算變，交接過期。不改成只算值（D330 的比較範圍）。理由：Rule 和名詞的 digest 都含標題，交接帶出去的就是這些內容，只改名也讓實作方拿到的名稱過時；和 D412 讓 `normalizationNotNeeded` 留在 digest 裡同一個方向（有疑問時寧可過期）。Lifecycle 照 D323、D339 不含 `key` 和說明，是因為它的元素靠內部 ID 引用、改名不動引用方，這一條不跟著改。代價是定義只改名也要重看交接。例子：把公式 `discountRate` 改名成 `memberDiscountRate`、運算式不變，依賴它的交接過期，`stale.changes` 指出這個公式。補充 D362、D426 | [18](domains/18-handoff.md) §2 |
 | D429 | Lifecycle 的狀態謂詞 `enabled`、`deadEnd` 在 guard 抽象（D405）之下也照 guard 判斷：一條邊在某一組值之下被 guard 拿掉時，那一組裡那個事件在那個快照上不算可用；一個不是終點的狀態在某一組裡所有出口都被拿掉，那一組裡它就是 `deadEnd`。修訂 D426 確認 W-05 判讀時除外的那一點。理由：照模型本身判斷時，「某個狀態下不能做某事」這類 invariant 就算 guard 擋住了也照樣不成立，`specdesk-spec` 自己的「有未解的衝突時不能 merge」（探索性，靠 merge 的 guard 讀衝突狀態）就是這種，guard 抽象做了也幫不上；「不會卡住」也抓不到。「之後一定會」的 assertion 已經看 guard，兩邊一致。代價：要改 `bedrock/lifecycle`，讓狀態謂詞跟著已有的邊過濾（`allowTransition`）走，耗時要量；「值在整條路徑上不變」的假設之下，等資料改變才走得下去的狀態會被判成卡住，這和「之後一定會」現在的行為一樣，照 D405 列反例的值。實作排在 P1-31 之後。例子：Lifecycle 有 invariant「衝突未解時 `not enabled(mergeAccepted)`」，`mergeAccepted` 的 guard 在衝突未解時不產生事件；改之前這條在每一組都不成立，改之後成立。修訂 D405（11 §7.4 狀態謂詞的判讀） | [11](domains/11-semantic-spec.md) §7.4 |
 
+## 2026-12-16（owner 在對話中決定 P1-31 的驗收怎麼跑）
+
+背景：開始 P1-31 之前重新核對了決策和程式現況，發現結束條件寫的「SQLite 和 PostgreSQL 兩邊都要跑」、「人的部分在 Workbench（瀏覽器測試）」和第 5 步的「測試注入時鐘」，照現在的測試工具沒辦法同時做到。owner 在 2026-12-16 的對話裡回覆「兩件都照建議」。
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D430 | 結束條件「SQLite 和 PostgreSQL 兩邊都要跑」在 P1-31 的跑法：(1) 結束條件 2 的端到端情境用子行程伺服器（`tests/support/acceptance-server.ts`）在 SQLite 和 PostgreSQL 各跑一次，人的步驟走 HTTP、Agent 的步驟走 MCP；人的步驟在畫面上的操作（Workbench 的瀏覽器測試）只在 SQLite 跑。和第 0 階段的驗收（`tests/platform-projects-acceptance.test.ts`）同一個做法。(2) 結束條件 1 的回歸測試（打服務層，P1-02）和結束條件 3 的測試不碰資料庫，跑一次就算兩邊都過。(3) 驗收報告寫明每一步在哪個資料庫、用哪種方式跑過。理由：瀏覽器測試啟動的伺服器只接 SQLite（`tests/support/workbench-server.ts`），CI 的 PostgreSQL job 沒有裝 Chromium；資料庫的差異在伺服器端，同一個步驟走 HTTP 在 PostgreSQL 上跑過就涵蓋了資料庫那一側。另一個做法是讓瀏覽器測試也能接 PostgreSQL、CI 的 PostgreSQL job 也裝 Chromium，工比較大，雲端環境又下載不了 Chromium、只能靠 CI 驗，沒有採用。這一條也是 [plan/handoff](../plan/handoff.md) §2.1 第 11 點判讀 (5) 的出處：那一條原本只引 P1-02 判讀 1，判讀 1 只說測試打服務層，沒有說只跑一次。例子：第 3 步人開阻擋性留言串，在 SQLite 那一輪的瀏覽器測試裡從語意規格分頁按「在這個節點上開留言串」；PostgreSQL 那一輪由測試用人的 token 打 HTTP 開同一個串，之後的斷言兩輪相同。 | [plan/phase-1](../plan/phase-1.md) 結束條件、P1-31 |
+| D431 | 結束條件 2 第 5 步（等待時間過後歸檔）和接著讀已歸檔 Decision 的第 6 步，用同一個行程裡的測試方式注入時鐘：照 `tests/platform-projects-review-archive.test.ts`，給封存器 `now`、`waitMs`、`hour`，這個測試檔本來就在 SQLite 和 PostgreSQL 都跑。不在產品程式加只給測試用的設定、環境變數或觸發歸檔的開關；其他步驟照 D430 用子行程伺服器。理由：真的伺服器啟動封存器時不帶這些參數（`src/server/runtime.ts`），排程只在 UTC 整點跑，第一次看到專案只記下時段，`waitHours` 最少 1，用子行程伺服器跑第 5 步要等一小時以上；為了測試加產品設定，部署就多一個可以動歸檔時間的開關。另一個做法是加只給測試用的環境變數，沒有採用。驗收報告寫明第 5、6 步是這樣跑的。例子：測試把時鐘撥到等待時間之後的離峰時段，歸檔跑完，斷言已結案的留言串落在歸檔分支，再讀 Implementation Context，`decisions` 讀得到第 3 步記的那份 Decision。 | [plan/phase-1](../plan/phase-1.md) 結束條件、P1-31；[27](cross-cutting/27-review.md) |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |
