@@ -294,6 +294,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			await table.waitFor({ timeout: 15_000 })
 			expect((await table.locator('[data-spec-table-input] bdi').allInnerTexts()).map(text => text.trim())).toEqual(['role'])
 			expect((await table.locator('[data-spec-table-output] bdi').allInnerTexts()).map(text => text.trim())).toEqual(['allowed'])
+			// 表頭的「條件」「結果」和欄名分兩行排，文字（螢幕閱讀器、複製）中間要有空格，不黏成「條件role」。
+			for (const header of await table.locator('[data-spec-table-input], [data-spec-table-output]').allTextContents()) expect(header.trim()).toMatch(/\S\s+(?:role|allowed)$/u)
 			const rows = (await table.locator('[data-spec-table-row]').allInnerTexts()).map(text => text.split(/\s+/u).filter(Boolean))
 			expect(rows).toEqual([['admin', 'admin', 'yes'], ['guest', 'guest', 'no']])
 			// 從節點走到別的節點：r2 的 Scenario。
@@ -694,6 +696,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await table.locator('[data-spec-examples-not-evaluated]').count()).toBe(0)
 			expect(await texts(page, '[data-spec-examples-input] bdi')).toEqual(['role'])
 			expect(await texts(page, '[data-spec-examples-expect] bdi')).toEqual(['access.allowed'])
+			for (const header of await table.locator('[data-spec-examples-input], [data-spec-examples-expect]').allTextContents()) expect(header.trim()).toMatch(/\S\s+(?:role|access\.allowed)$/u)
 			expect(await table.locator('[data-spec-examples-row]').count()).toBe(2)
 			expect(await attributes(page, '[data-spec-examples-cell]', 'data-spec-examples-status')).toEqual(['consistent', 'consistent'])
 			expect(await table.locator('[data-spec-examples-cell]').nth(0).innerText()).toContain('yes')

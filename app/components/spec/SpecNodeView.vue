@@ -665,6 +665,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
                     data-spec-table-input
                   >
                     <span class="block font-normal">{{ t('spec.table.when') }}</span>
+                    {{ ' ' }}
                     <bdi class="text-default">{{ columnLabel(column) }}</bdi>
                   </th>
                   <th
@@ -675,6 +676,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
                     data-spec-table-output
                   >
                     <span class="block font-normal">{{ t('spec.table.then') }}</span>
+                    {{ ' ' }}
                     <bdi class="text-default">{{ output.title || output.key }}</bdi>
                   </th>
                 </tr>
