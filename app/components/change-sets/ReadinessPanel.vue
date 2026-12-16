@@ -2,10 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
-import type { ChangeSetImpact } from '../../../src/server/projects/impact'
+import type { ChangeSetChanges } from '../../../src/server/projects/impact'
 import type { HandoffContextView } from '../../../src/server/projects/handoff'
 import type { SemanticOutlineView } from '../../../src/server/projects/semantic-views'
 import WbLoadError from '../workbench/WbLoadError.vue'
+import WbErrorDescription from '../workbench/WbErrorDescription.vue'
 import SpecFindings from '../spec/SpecFindings.vue'
 import ImpactNodeLabel from './ImpactNodeLabel.vue'
 import { useResource } from '../../composables/useResource'
@@ -15,6 +16,8 @@ import {
 	isFresh,
 	nextBatch,
 	READINESS_BATCH_SIZE,
+	READINESS_CHANGES_PAGE_SIZE,
+	READINESS_CHANGES_PAGES,
 	READINESS_OUTLINE_KINDS,
 	READINESS_OUTLINE_PAGE_SIZE,
 	READINESS_OUTLINE_PAGES,
@@ -33,18 +36,21 @@ import { outlineNames } from '../../utils/spec-view'
 /**
  * 變更集的交接準備度（`readiness`，P1-27；18 §2、§2.1，01 §3 的 G2，11 §7.4，D84、D265）。只在開啟中的變更集顯示，只能讀。
  *
- * - **範圍**：這個變更集改到的 Feature 和 Lifecycle；改到的 Rule、Scenario 算進它們的 Feature，對不到 Feature 的自己當範圍
- *   （`utils/readiness-view.ts`）。打開頁面時讀 Impact 的出發點（`…/impact`，第一頁一筆受影響的資源就夠，出發點不分頁、最多 500 個）和
- *   變更集版本的大綱（Feature、Scenario、Lifecycle，最多 10 頁），變更集的版本一變就重新讀。
+ * - **範圍**：這個變更集改到的 Feature 和 Lifecycle；改到的 Rule、Scenario（包括例子列）算進它們的 Feature，對不到 Feature 的自己當範圍
+ *   （`utils/readiness-view.ts` 的 `readinessScopes`）。打開頁面時讀變更集的語意 diff（`…/changes`，一頁 500 筆、最多 10 頁）和變更集
+ *   版本的大綱（Feature、Scenario、Lifecycle，最多 10 頁），兩者放在同一份讀取裡，記下讀的時候變更集的版本；變更集的版本一變就重新讀。
+ *   清單還在讀、或讀到的不是現在的版本時，「檢查」和「重試」都不能按，以免用舊的範圍清單把結果記成新版本的。
  * - **按「檢查」才讀交接**（owner 2026-12-16 決定）：每個範圍各讀一次 `GET …/handoff?scope=…&changeSetId=…`，一個接一個，不並行；
  *   一次最多 {@link READINESS_BATCH_SIZE} 個，還有剩的時候再按一次讀下一批。一個範圍讀失敗只顯示在那個範圍，其他照讀。
  * - **預覽**：來源是開啟中的變更集，交接是預覽、標明「未核准」（D84）。`readiness` 不擋 merge，擋的是正式交接（G2，01 §3）。
- * - **過期**：變更集的版本在讀完之後變了，結果標成過期，不自動重讀，「檢查」再出現。留言串和 Decision 改了不會改變版本，所以全部讀過之後
+ * - **過期**：每一份結果照按下去時範圍清單的版本記；變更集的版本在讀完之後（或一批讀到一半時）變了，結果標成過期、這一批剩下的
+ *   不讀，不自動重讀，「檢查」再出現。留言串和 Decision 改了不會改變版本，所以全部讀過之後
  *   仍然可以「重新檢查」（從頭讀）。
- * - 標題和訊息都是資料：只用插值顯示（`<bdi>`）。訊息照 `SpecFindings` 的做法：照介面語言的句子，伺服器的原句收在「詳細資料」。
+ * - 進度和完成用同一個一直在畫面上的 live region（`role="status"`）報讀。
+ * - 標題、訊息和留言串 ID 都是資料：只用插值顯示（`<bdi>`）。訊息照 `SpecFindings` 的做法：照介面語言的句子，伺服器的原句收在「詳細資料」。
  */
 const props = defineProps<{
-	/** `…/change-sets/:id`（讀 Impact）。 */
+	/** `…/change-sets/:id`（讀語意 diff）。 */
 	api: string
 	/** `…/semantic`（讀大綱）。 */
 	semanticApi: string
@@ -59,31 +65,54 @@ const props = defineProps<{
 const { t } = useI18n()
 
 // ---- 範圍 ----
-/** 出發點不分頁（最多 500 個）；受影響的資源用不到，只要一筆。 */
-const impact = useResource(() => $fetch<ChangeSetImpact>(`${props.api}/impact`, { query: { limit: 1 }, cache: 'no-store' }), t('changeSet.readiness.loadError'))
-const outline = useResource(async () => {
-	const entries: SemanticOutlineView['entries'][number][] = []
+type ChangedNodes = ChangeSetChanges['nodes'][number][]
+type OutlineEntries = SemanticOutlineView['entries'][number][]
+
+async function readChanges(): Promise<Readonly<{ nodes: ChangedNodes; total: number; cut: boolean }>> {
+	const nodes: ChangedNodes = []
+	let cursor: string | undefined
+	let total = 0
+	for (let read = 0; read < READINESS_CHANGES_PAGES; read++) {
+		const page = await $fetch<ChangeSetChanges>(`${props.api}/changes`, { query: { limit: READINESS_CHANGES_PAGE_SIZE, ...(cursor === undefined ? {} : { cursor }) }, cache: 'no-store' })
+		nodes.push(...page.nodes)
+		total = page.total
+		cursor = page.nextCursor
+		if (cursor === undefined) return { nodes, total, cut: false }
+	}
+	return { nodes, total, cut: true }
+}
+
+async function readOutline(): Promise<Readonly<{ entries: OutlineEntries; cut: boolean }>> {
+	const entries: OutlineEntries = []
 	let cursor: string | undefined
 	for (let read = 0; read < READINESS_OUTLINE_PAGES; read++) {
 		const page = await $fetch<SemanticOutlineView>(props.semanticApi, { query: { changeSetId: props.changeSetId, kinds: READINESS_OUTLINE_KINDS.join(','), limit: READINESS_OUTLINE_PAGE_SIZE, ...(cursor === undefined ? {} : { cursor }) }, cache: 'no-store' })
 		entries.push(...page.entries)
 		cursor = page.nextCursor
-		if (cursor === undefined) return { entries, truncated: false }
+		if (cursor === undefined) return { entries, cut: false }
 	}
-	return { entries, truncated: true }
+	return { entries, cut: true }
+}
+
+/** 語意 diff 和大綱一起讀，記下開始讀的時候變更集的版本（`useResource` 只採用最新一次的結果）。 */
+const source = useResource(async () => {
+	const version = props.version
+	const [changes, outline] = await Promise.all([readChanges(), readOutline()])
+	return { version, changes, outline }
 }, t('changeSet.readiness.loadError'))
 
 function refreshScopes(): void {
-	void impact.refresh()
-	void outline.refresh()
+	void source.refresh()
 }
 onMounted(refreshScopes)
 watch(() => [props.api, props.changeSetId, props.version], refreshScopes)
 
-const listing = computed(() => impact.data.value && outline.data.value ? readinessScopes(impact.data.value.sources, outline.data.value.entries) : undefined)
-const listError = computed(() => impact.error.value ?? outline.error.value)
-const sourcesCut = computed(() => impact.data.value && impact.data.value.totalSources > impact.data.value.sources.length ? impact.data.value : undefined)
-const names = computed(() => outlineNames(outline.data.value?.entries ?? []))
+const listing = computed(() => source.data.value ? readinessScopes(source.data.value.changes.nodes, source.data.value.outline.entries) : undefined)
+/** 範圍清單是照現在的版本讀完的：只有這時候才能按「檢查」和「重試」。 */
+const listingReady = computed(() => source.data.value !== undefined && source.data.value.version === props.version && !source.loading.value)
+const listError = computed(() => source.error.value)
+const changesCut = computed(() => source.data.value?.changes.cut ? { shown: source.data.value.changes.nodes.length, total: source.data.value.changes.total } : undefined)
+const names = computed(() => outlineNames(source.data.value?.outline.entries ?? []))
 
 // ---- 檢查 ----
 type Result = ReadinessResult<FetchErrorDetails>
@@ -105,9 +134,21 @@ const buttonLabel = computed(() => {
 	if (progress.value.fresh > 0) return t('changeSet.readiness.checkNext', { n: batch.value.length }, batch.value.length)
 	return t('changeSet.readiness.check')
 })
+const canRead = computed(() => listingReady.value && running.value === undefined)
 
-async function readOne(scope: ReadinessScope): Promise<Result> {
-	const version = props.version
+/** live region 的文字：列範圍中、檢查中、還剩幾個或都檢查過了。 */
+const statusText = computed(() => {
+	if (listError.value) return ''
+	if (!listingReady.value) return t('changeSet.readiness.listing')
+	if (running.value) return t('changeSet.readiness.progress', { done: running.value.done, total: running.value.total })
+	if (scopes.value.length === 0) return ''
+	if (progress.value.remaining === 0) return t('changeSet.readiness.allChecked', { n: scopes.value.length }, scopes.value.length)
+	if (progress.value.fresh > 0 || progress.value.stale > 0) return t('changeSet.readiness.remaining', { n: progress.value.remaining }, progress.value.remaining)
+	return ''
+})
+
+/** `version` 是範圍清單讀到的版本：結果照它記，讀的途中版本變了時結果就是過期的。 */
+async function readOne(scope: ReadinessScope, version: string): Promise<Result> {
 	try {
 		const context = await $fetch<HandoffContextView>(props.handoffApi, { query: { scope: scope.id, changeSetId: props.changeSetId }, cache: 'no-store' })
 		return { version, readiness: context.readiness }
@@ -124,8 +165,9 @@ function store(id: string, result: Result): void {
 }
 
 async function check(): Promise<void> {
-	if (running.value) return
+	if (!canRead.value) return
 	const list = batch.value
+	const version = props.version
 	if (!list.length) return
 	// 全部讀過、按的是「重新檢查」：清掉舊的結果，從頭讀。
 	if (progress.value.remaining === 0) results.value = new Map()
@@ -133,7 +175,9 @@ async function check(): Promise<void> {
 	try {
 		// 一個接一個讀（不並行）：交接每次從來源重算，一次讀很多會讓服務忙不過來。
 		for (const [index, scope] of list.entries()) {
-			const result = await readOne(scope)
+			// 版本變了：這一批的範圍來自舊的清單，剩下的不讀（不自動重讀，等人照新的清單再按）。
+			if (props.version !== version) return
+			const result = await readOne(scope, version)
 			if (!alive) return
 			store(scope.id, result)
 			running.value = { done: index + 1, total: list.length }
@@ -145,10 +189,10 @@ async function check(): Promise<void> {
 }
 
 async function retry(scope: ReadinessScope): Promise<void> {
-	if (running.value) return
+	if (!canRead.value) return
 	running.value = { done: 0, total: 1 }
 	try {
-		const result = await readOne(scope)
+		const result = await readOne(scope, props.version)
 		if (alive) store(scope.id, result)
 	}
 	finally {
@@ -211,6 +255,17 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
       </p>
     </div>
 
+    <!-- 一直在畫面上的 live region：列範圍、檢查的進度和完成都在這裡報讀；沒有內容時只留給輔助技術。 -->
+    <p
+      class="text-xs text-muted"
+      :class="statusText ? '' : 'sr-only'"
+      role="status"
+      aria-live="polite"
+      data-readiness-status
+    >
+      {{ statusText }}
+    </p>
+
     <WbLoadError
       v-if="listError"
       :title="t('changeSet.readiness.loadError')"
@@ -226,14 +281,14 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
         {{ t('changeSet.readiness.deleted', { n: listing.deleted }, listing.deleted) }}
       </p>
       <p
-        v-if="sourcesCut"
+        v-if="changesCut"
         class="text-xs text-warning"
-        data-readiness-sources-cut
+        data-readiness-changes-cut
       >
-        {{ t('changeSet.readiness.sourcesCut', { shown: sourcesCut.sources.length, total: sourcesCut.totalSources }) }}
+        {{ t('changeSet.readiness.changesCut', { shown: changesCut.shown, total: changesCut.total }) }}
       </p>
       <p
-        v-if="outline.data.value?.truncated"
+        v-if="source.data.value?.outline.cut"
         class="text-xs text-warning"
         data-readiness-outline-cut
       >
@@ -253,28 +308,17 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
             size="sm"
             icon="i-lucide-list-checks"
             :label="buttonLabel"
-            :disabled="running !== undefined"
+            :disabled="!canRead"
+            :loading="!listingReady"
             data-readiness-check
             @click="check()"
           />
-          <span class="text-xs text-muted">{{ t('changeSet.readiness.batchNote', { n: READINESS_BATCH_SIZE }, READINESS_BATCH_SIZE) }}</span>
+          <span
+            v-if="scopes.length > READINESS_BATCH_SIZE"
+            class="text-xs text-muted"
+            data-readiness-batch-note
+          >{{ t('changeSet.readiness.batchNote', { n: READINESS_BATCH_SIZE }, READINESS_BATCH_SIZE) }}</span>
         </div>
-        <p
-          v-if="running"
-          class="text-xs text-muted"
-          role="status"
-          data-readiness-progress
-        >
-          {{ t('changeSet.readiness.progress', { done: running.done, total: running.total }) }}
-        </p>
-        <p
-          v-else-if="progress.remaining > 0 && (progress.fresh > 0 || progress.stale > 0)"
-          class="text-xs text-muted"
-          role="status"
-          data-readiness-remaining
-        >
-          {{ t('changeSet.readiness.remaining', { n: progress.remaining }, progress.remaining) }}
-        </p>
         <UAlert
           v-if="stale"
           color="warning"
@@ -343,13 +387,26 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
               :label="t('changeSet.readiness.staleBadge')"
               data-readiness-stale-badge
             />
-            <WbLoadError
+            <!-- 不用 WbLoadError：範圍清單還在讀、或不是現在的版本時，「重試」要能停用。 -->
+            <UAlert
               v-if="row.result && 'error' in row.result"
+              color="error"
+              variant="subtle"
+              icon="i-lucide-circle-alert"
+              role="alert"
               :title="t('changeSet.readiness.scopeError')"
-              :error="row.result.error"
+              :actions="[{ label: t('common.retry'), color: 'neutral', variant: 'outline', disabled: !canRead, loading: !listingReady, onClick: () => { void retry(row.scope) } }]"
+              data-load-error
               data-readiness-scope-error
-              @retry="retry(row.scope)"
-            />
+            >
+              <template #description>
+                <WbErrorDescription
+                  :headline="row.result.error.message"
+                  :diagnostics="row.result.error.diagnostics"
+                  :status-code="row.result.error.statusCode"
+                />
+              </template>
+            </UAlert>
             <template v-else-if="row.summary">
               <div class="flex flex-wrap items-center gap-2">
                 <span
@@ -441,24 +498,36 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
                           :names="names"
                           :to="nodeLink"
                         />
-                        <UBadge
-                          v-if="entry.waiver !== undefined"
-                          color="neutral"
-                          variant="outline"
-                          size="sm"
-                          icon="i-lucide-shield-check"
-                          :label="t('changeSet.readiness.waiver')"
-                          data-readiness-entry-waiver
-                        />
-                        <UBadge
-                          v-if="entry.thread !== undefined"
-                          color="neutral"
-                          variant="outline"
-                          size="sm"
-                          icon="i-lucide-message-square"
-                          :label="t('changeSet.readiness.thread')"
-                          data-readiness-entry-thread
-                        />
+                        <template v-if="entry.waiver !== undefined">
+                          <UBadge
+                            color="neutral"
+                            variant="outline"
+                            size="sm"
+                            icon="i-lucide-shield-check"
+                            :label="t('changeSet.readiness.waiver')"
+                            data-readiness-entry-waiver
+                          />
+                          <bdi
+                            class="font-mono text-muted break-all"
+                            translate="no"
+                            data-readiness-entry-waiver-id
+                          >{{ entry.waiver }}</bdi>
+                        </template>
+                        <template v-if="entry.thread !== undefined">
+                          <UBadge
+                            color="neutral"
+                            variant="outline"
+                            size="sm"
+                            icon="i-lucide-message-square"
+                            :label="t('changeSet.readiness.thread')"
+                            data-readiness-entry-thread
+                          />
+                          <bdi
+                            class="font-mono text-muted break-all"
+                            translate="no"
+                            data-readiness-entry-thread-id
+                          >{{ entry.thread }}</bdi>
+                        </template>
                       </div>
                     </template>
                   </SpecFindings>
@@ -469,12 +538,5 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
         </ul>
       </template>
     </template>
-    <p
-      v-else
-      class="text-xs text-muted"
-      role="status"
-    >
-      {{ t('common.loading') }}
-    </p>
   </section>
 </template>

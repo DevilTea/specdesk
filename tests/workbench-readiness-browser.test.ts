@@ -5,7 +5,7 @@ import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-
 
 /**
  * 變更集頁的交接準備度（P1-27；18 §2、01 §3 的 G2、11 §7.4，D84、D126、D265、D387）。驗收依據：owner 2026-12-16 的決定（「選 1，按檢查才讀」）：
- * 面板列出變更集改到的範圍，按「檢查」之前不讀交接；按了才每個範圍讀一次，顯示阻擋和建議的數目和每一項；之後變更集又被寫入時，結果標成
+ * 面板從變更集的語意 diff（`…/changes`）列出改到的範圍，按「檢查」之前不讀交接；按了才每個範圍讀一次，顯示阻擋和建議的數目和每一項；之後變更集又被寫入時，結果標成
  * 過期、不自動重讀。D84：從變更集產生的交接是預覽，標明未核准。D387：變更集自己的阻擋性留言串算進它的預覽，列在阻擋。
  *
  * 打真正的伺服器（打包後的 Nitro）：語意節點由 Agent token 經 MCP 寫進變更集，留言串由人經 HTTP 開。等待都等畫面上的狀態，不用固定的延遲。
@@ -76,13 +76,16 @@ describe('readiness on the change set page (P1-27; 18 §2, 01 §3 G2, D84, D265;
 		// 人在這個變更集的版本上、在那條 Rule 開一串阻擋性的留言串：變更集自己的留言串算進它的預覽（D387），列在 blocking（D126）。
 		const thread = await api('POST', `${base()}/review-threads`, { anchor: { node: rule }, at: { changeSetId: id }, body: 'How is this checked?' })
 		expect(thread.status, await thread.clone().text()).toBe(201)
+		const threadId = (await thread.json() as { thread: { id: string } }).thread.id
 
 		const { context, page } = await signedIn()
 		try {
 			const handoffReads: string[] = []
+			let changesReads = 0
 			page.on('request', (request) => {
 				const url = new URL(request.url())
 				if (url.pathname === `${base()}/handoff`) handoffReads.push(url.search)
+				if (url.pathname === `${base()}/change-sets/${id}/changes`) changesReads++
 			})
 			await page.goto(`${server.origin}/projects/${server.project.slug}/change-sets/${id}`, { waitUntil: 'networkidle' })
 
@@ -97,9 +100,12 @@ describe('readiness on the change set page (P1-27; 18 §2, 01 §3 G2, D84, D265;
 			expect(await scope.innerText()).toContain('includes 1 changed Rule')
 			expect(await scope.getAttribute('data-readiness-state')).toBe('unchecked')
 			const preview = await panel.locator('[data-readiness-preview]').innerText()
-			expect(preview).toContain('not approved')
+			expect(preview).toContain('marked unapproved')
 			expect(preview).toContain('does not block the merge')
 			expect(await panel.locator('[data-readiness-deleted]').count()).toBe(0)
+			// 範圍來自語意 diff；只有一個範圍，不顯示「一次最多讀幾個」。
+			expect(changesReads).toBeGreaterThan(0)
+			expect(await panel.locator('[data-readiness-batch-note]').count()).toBe(0)
 			const check = panel.locator('[data-readiness-check]')
 			expect((await check.innerText()).trim()).toBe('Check')
 			expect(handoffReads).toEqual([])
@@ -116,6 +122,7 @@ describe('readiness on the change set page (P1-27; 18 §2, 01 §3 G2, D84, D265;
 			expect((await scope.locator('[data-readiness-blocking-count]').innerText()).trim()).toBe('1 blocking')
 			expect((await scope.locator('[data-readiness-advisory-count]').innerText()).trim()).toBe('1 advisory')
 			expect((await check.innerText()).trim()).toBe('Check again from the start')
+			expect((await panel.locator('[data-readiness-status]').innerText()).trim()).toBe('The scope is checked.')
 
 			// 3. 展開：阻擋的留言串和建議的覆蓋缺口分成兩組，各自標出種類，節點連到語意規格分頁；留言串那一項標出來自留言串。
 			const toggle = scope.locator('[data-readiness-toggle]')
@@ -132,6 +139,7 @@ describe('readiness on the change set page (P1-27; 18 §2, 01 §3 G2, D84, D265;
 			expect(await blocking.getAttribute('data-readiness-entry-kind')).toBe('openBlockingThread')
 			expect((await blocking.locator('[data-readiness-entry-kind-label]').innerText()).trim()).toBe('Open blocking review thread')
 			expect(await blocking.locator('[data-readiness-entry-thread]').count()).toBe(1)
+			expect(await blocking.locator('[data-readiness-entry-thread-id]').innerText()).toBe(threadId)
 			expect(await blocking.locator(`[data-impact-node="${rule}"] a`).getAttribute('href')).toBe(`/projects/${server.project.slug}/spec?changeSetId=${id}&node=${rule}`)
 			expect(await advisory.getAttribute('data-readiness-entry')).toBe('coverage.no_evidence')
 			expect((await advisory.locator('[data-readiness-entry-kind-label]').innerText()).trim()).toBe('Coverage gap')

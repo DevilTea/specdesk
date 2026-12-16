@@ -17,7 +17,8 @@ import {
 } from '../app/utils/readiness-view'
 
 // 驗收依據（P1-27；18 §2、§2.1，01 §3，11 §7.4，D84、D265）和 owner 2026-12-16 的決定（「選 1，按檢查才讀」）：
-// 變更集頁列出它碰到的交接範圍（Feature、Lifecycle；Rule、Scenario 算進所屬的 Feature，對不到時自己當範圍；已刪除的不能當範圍），
+// 變更集頁從語意 diff 列出它碰到的交接範圍（Feature、Lifecycle；Rule、Scenario 和例子列算進所屬的 Feature，對不到時自己當範圍；
+// 搬走的 Rule 兩個 Feature 都算；已刪除的不能當範圍），
 // 按「檢查」才讀交接，一次一批，變更集的版本變了結果就過期、不自動重讀。
 
 const FEATURE = 'f-1'
@@ -32,7 +33,7 @@ const outline = [
 	{ kind: 'lifecycle', id: 'l-1', title: 'Order' },
 ] as const
 
-const changed = (id: string, kind: string, status = 'modified') => ({ id, kind, status })
+const changed = (id: string, kind: string, status = 'modified', extra: Readonly<Record<string, unknown>> = {}) => ({ id, kind, status, deleted: status === 'deleted', ...extra })
 
 describe('the scopes a change set touches (P1-27; 18 §2 scope kinds, owner decision 2026-12-16)', () => {
 	it('lists a changed Feature and Lifecycle as scopes of their own, with their outline titles', () => {
@@ -82,6 +83,53 @@ describe('the scopes a change set touches (P1-27; 18 §2 scope kinds, owner deci
 		], outline)
 		expect(scopes.map(scope => scope.id)).toEqual(['l-1'])
 		expect(deleted).toBe(2)
+	})
+
+	it('counts a change set that only edits example rows toward the rows\' Scenario, and that Scenario\'s Feature (W-03f, D357)', () => {
+		const { scopes, deleted } = readinessScopes([changed('row-1', 'exampleRow', 'modified', { holder: 's-rule' }), changed('row-2', 'exampleRow', 'added', { holder: 's-rule' }), changed('row-3', 'exampleRow', 'added', { holder: 's-lost' })], outline)
+		expect(scopes).toEqual([
+			{ id: FEATURE, kind: 'feature', title: 'Favourites', changed: false, rules: 0, scenarios: 1 },
+			{ id: 's-lost', kind: 'scenario', title: 'Orphan', changed: true, rules: 0, scenarios: 0 },
+		])
+		expect(deleted).toBe(0)
+	})
+
+	it('treats a row removed from a Scenario that still exists as a change of that Scenario, not as a deleted scope', () => {
+		// 拿掉的列：`status: 'removed'`、`deleted: false`，`holder` 是 base 的 Scenario。
+		const { scopes, deleted } = readinessScopes([changed('row-1', 'exampleRow', 'removed', { holder: 's-feature' })], outline)
+		expect(scopes).toEqual([{ id: FEATURE, kind: 'feature', title: 'Favourites', changed: false, rules: 0, scenarios: 1 }])
+		expect(deleted).toBe(0)
+		// Scenario 本身也不在了：列跟著它，不列也不數（Scenario 自己數一次）。
+		const gone = readinessScopes([changed('s-gone', 'scenario', 'removed'), changed('row-2', 'exampleRow', 'removed', { holder: 's-gone' }), changed('row-3', 'exampleRow', 'deleted', { holder: 's-feature' })], outline)
+		expect(gone.scopes).toEqual([])
+		expect(gone.deleted).toBe(1)
+	})
+
+	it('counts a Rule moved to another Feature toward both Features (21 §5 movedFrom)', () => {
+		// 搬到 OTHER_FEATURE 底下（head 的大綱），原本在 FEATURE；內容沒變，`status` 是 `unchanged`。
+		const moved = [{ kind: 'feature', id: FEATURE, title: 'Favourites', rules: [] }, { kind: 'feature', id: OTHER_FEATURE, title: 'Archive', rules: [{ id: 'r-1', statement: 'At most ten.' }] }]
+		const { scopes } = readinessScopes([changed('r-1', 'rule', 'unchanged', { movedFrom: FEATURE })], moved)
+		expect(scopes).toEqual([
+			{ id: OTHER_FEATURE, kind: 'feature', title: 'Archive', changed: false, rules: 1, scenarios: 0 },
+			{ id: FEATURE, kind: 'feature', title: 'Favourites', changed: false, rules: 1, scenarios: 0 },
+		])
+		// 原本的 Feature 已經不在大綱裡（刪除了）：只算現在的。
+		expect(readinessScopes([changed('r-1', 'rule', 'unchanged', { movedFrom: 'f-gone' })], moved).scopes.map(scope => scope.id)).toEqual([OTHER_FEATURE])
+	})
+
+	it('leaves a node out and counts it when it is modified but soft-deleted in head (for example inside a soft-deleted Feature)', () => {
+		const { scopes, deleted } = readinessScopes([changed('r-3', 'rule', 'modified', { deleted: true }), changed('s-two', 'scenario', 'modified', { deleted: true }), changed('l-1', 'lifecycle')], outline)
+		expect(scopes.map(scope => scope.id)).toEqual(['l-1'])
+		expect(deleted).toBe(2)
+	})
+
+	it('leaves out changes that cannot change readiness: notes only or order only; a source change still counts', () => {
+		const { scopes } = readinessScopes([
+			changed(FEATURE, 'feature', 'unchanged', { notesChanged: true }),
+			changed('r-1', 'rule', 'unchanged', { reordered: true }),
+			changed('l-1', 'lifecycle', 'unchanged', { sourceChanged: true }),
+		], outline)
+		expect(scopes.map(scope => scope.id)).toEqual(['l-1'])
 	})
 
 	it('orders Features, Lifecycles, Rules, then Scenarios, each by title and then ID', () => {
