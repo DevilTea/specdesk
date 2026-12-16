@@ -99,6 +99,14 @@ describe('one example for a Rule in reading mode (D435 (4), D439 (7))', () => {
 		expect(await example(index, ids.payment!)).toEqual({ kind: 'table', when: [{ label: '付款方式', value: '信用卡' }], then: [{ label: '接受', value: true }], why: '刷卡一律接受。' })
 	})
 
+	it('names a formula or Predicate column by its title', async () => {
+		const free: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:freeTable', data: { parent: 'tmp:order', statement: '免運時不收運費。',
+			decisionTable: { key: 'freeTable', inputs: ['freeShipping'], outputs: [{ key: 'charge', title: '收運費', type: { type: 'boolean' } }], hitPolicy: 'first',
+				rules: [{ key: 'free', when: { freeShipping: true }, then: { charge: false } }, { key: 'paid', then: { charge: true } }] } } }
+		const { index, ids } = await workspace([free])
+		expect(await example(index, ids.freeTable!)).toEqual({ kind: 'table', when: [{ label: '免運', value: true }], then: [{ label: '收運費', value: false }] })
+	})
+
 	it('names a Lifecycle column by its member and its values by the state titles, and member events by the public event they come from', async () => {
 		const { index, ids } = await workspace(SHIPMENT)
 		expect(await example(index, ids.shipped!)).toEqual({ kind: 'table', when: [{ label: '物流狀態', value: ['已出貨', 'delivered'] }], then: [{ label: '可以取消', value: false }] })
