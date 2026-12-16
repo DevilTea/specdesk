@@ -142,6 +142,9 @@ async function signedIn(): Promise<{ context: BrowserContext; page: Page }> {
 	await context.addInitScript(() => {
 		localStorage.setItem('nuxt-color-mode', 'light')
 		localStorage.setItem('specdesk.workbench.locale', 'en-US')
+		// 既有的斷言看的是作者模式的完整內容；閱讀模式另外測。
+		// 這段在每次載入頁面時都會跑：只在還沒選過時設定，測試裡切換的選擇才留得住（重新載入、打開別的節點）。
+		if (localStorage.getItem('specdesk.workbench.specMode') === null) localStorage.setItem('specdesk.workbench.specMode', 'author')
 	})
 	await context.addCookies([{ ...cookie, url: server.origin, httpOnly: true, sameSite: 'Lax' }])
 	return { context, page: await context.newPage() }
@@ -776,4 +779,45 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 		}
 		finally { await close(context, page) }
 	}, 180_000)
+
+	it('shows a Feature in reading mode: the Story sentence, one main scenario with its state path, the Rules in rank, then the other scenarios (D435, D436)', async () => {
+		const { context, page } = await signedIn()
+		try {
+			// 預設是閱讀模式；這裡的瀏覽器先記成作者模式，切回閱讀模式，重新載入還是閱讀模式（選擇記在瀏覽器）。
+			let node = await openNode(page, ids.f!)
+			expect(await node.locator('[data-spec-feature-reading]').count()).toBe(0)
+			await node.locator('[data-spec-mode-switch] [data-spec-mode="reading"]').click()
+			await node.locator('[data-spec-feature-reading]').waitFor({ timeout: 15_000 })
+			expect(await node.locator('[data-spec-mode="reading"]').getAttribute('aria-pressed')).toBe('true')
+			await page.reload({ waitUntil: 'networkidle' })
+			node = page.locator(`[data-spec-node][data-spec-node-id="${ids.f}"]`)
+			const reading = node.locator('[data-spec-feature-reading]')
+			await reading.waitFor({ timeout: 15_000 })
+			// 作者的資訊（識別碼、診斷）不在閱讀畫面。
+			expect(await node.locator('[data-spec-node-identity]').count()).toBe(0)
+			// Story 寫成一句話，連到 Story；summary 在下面。
+			expect(await reading.locator(`[data-spec-reading-stories] [data-spec-node-link="${ids.st}"]`).innerText()).toContain('控制誰能進門')
+			expect(await reading.locator('[data-spec-reading-summary]').innerText()).toContain('誰能開門。')
+			// 沒有指定主情境：照後備挑一個（門的 Lifecycle 沒有終點狀態，所以是 ID 最小的那個），另一個列在其他情境。
+			const main = reading.locator('[data-spec-reading-main]')
+			expect(await main.locator('[data-spec-reading-main-fallback]').count()).toBe(1)
+			const mainId = await main.locator('[data-spec-node-link]').first().getAttribute('data-spec-node-link')
+			const first = [ids.s1, ids.s5].sort()[0]!
+			expect(mainId).toBe(first)
+			expect(await attributes(page, '[data-spec-reading-scenarios] [data-spec-node-link]', 'data-spec-node-link')).toEqual([ids.s1, ids.s5].filter(id => id !== first))
+			// s1 走門的 Lifecycle：關著 → open → 開著。
+			if (first === ids.s1) {
+				expect(await main.locator('[data-spec-reading-path]').getAttribute('data-spec-reading-path-status')).toBe('walked')
+				expect(await texts(page, '[data-spec-reading-state]')).toEqual(['closed', 'opened'])
+			}
+			// 規則照 rank 排。
+			expect(await attributes(page, '[data-spec-reading-rules] [data-spec-node-link]', 'data-spec-node-link')).toEqual([ids.r1, ids.r2, ids.r3, ids.r4])
+			// 切回作者模式，原本的內容回來。
+			await node.locator('[data-spec-mode="author"]').click()
+			// 識別碼在收合的 details 裡，看不見但在頁面上。
+			await node.locator('[data-spec-node-identity]').waitFor({ state: 'attached' })
+			expect(await reading.count()).toBe(0)
+		}
+		finally { await close(context, page) }
+	}, 120_000)
 })

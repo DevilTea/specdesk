@@ -6,15 +6,18 @@ import type { OutlineEntryView, SemanticNodeSourceView } from '../../../src/serv
 import SpecDecisionCheck from './SpecDecisionCheck.vue'
 import SpecDefinitions from './SpecDefinitions.vue'
 import SpecExamplesTable from './SpecExamplesTable.vue'
+import SpecFeatureReading from './SpecFeatureReading.vue'
 import SpecFindings from './SpecFindings.vue'
 import SpecLifecycleViews from './SpecLifecycleViews.vue'
 import SpecNounType from './SpecNounType.vue'
 import SpecRuleExamples from './SpecRuleExamples.vue'
+import SpecModeSwitch from './SpecModeSwitch.vue'
 import SpecSection from './SpecSection.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import { useProject } from '../../composables/useProject'
 import { useResource } from '../../composables/useResource'
 import { useSpecCommit } from '../../composables/useSpecCommit'
+import { useSpecMode } from '../../composables/useSpecMode'
 import { diagnosticText } from '../../utils/diagnostic-copy'
 import { cellText, decisionTableLayout, outlineNames, specNodeKind, SPEC_KIND_ICONS, type SpecSource } from '../../utils/spec-view'
 
@@ -30,6 +33,9 @@ import { cellText, decisionTableLayout, outlineNames, specNodeKind, SPEC_KIND_IC
  * 其餘每一塊是可以收合的區塊（`SpecSection`）。最常看的區塊（錨點、決策表和它的檢查、公式、步驟、例子表、名詞型別、狀態圖、關係）
  * 預設展開；分析的細節（例子怎麼用到這條 Rule、折疊圖、可用事件表）預設收合，標題旁邊照樣寫出要注意的地方。收合只是不顯示，
  * 內容都還在、照樣讀。
+ *
+ * **閱讀和作者模式**（11 §6〔共識：D435〕，`useSpecMode`）：最上面切換。閱讀模式的 Feature 整頁換成閱讀畫面（`SpecFeatureReading`）；
+ * 其他種類在閱讀模式不顯示作者用的資訊（內容的診斷、沒有標示的數字、識別碼）。作者模式和原本的檢視相同。
  *
  * 內容是資料，只用插值顯示（`<bdi>`），不當 HTML。名稱從大綱查（`entries`）；查不到的（已刪除、不在這個來源）顯示 ID。
  */
@@ -64,6 +70,9 @@ const node = computed(() => view.value?.node)
 const kind = computed(() => specNodeKind(node.value?.kind ?? ''))
 const data = computed<Readonly<Record<string, unknown>>>(() => node.value?.data ?? {})
 const names = computed(() => outlineNames(props.entries))
+const { reading } = useSpecMode()
+/** 閱讀模式的 Feature：整頁換成閱讀畫面（D435 (3)）。 */
+const featureReading = computed(() => reading.value && kind.value === 'feature' && view.value?.reading !== undefined)
 
 type Json = Readonly<Record<string, unknown>>
 const isJson = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -153,451 +162,463 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
     </p>
 
     <template v-if="view && node && !failed">
-      <!-- 摘要：節點是什麼、在哪裡，和它自己的簡短欄位 -->
-      <header
-        class="space-y-3 rounded-lg border border-default p-4"
-        data-spec-node-summary
-      >
-        <div class="flex flex-wrap items-center gap-2">
-          <UBadge
-            color="neutral"
-            variant="subtle"
-            :icon="SPEC_KIND_ICONS[kind]"
-            :label="t(`spec.kind.${kind}`)"
-            data-spec-node-kind
-          />
-          <UBadge
-            v-if="node.deleted"
-            color="warning"
-            variant="subtle"
-            icon="i-lucide-trash-2"
-            :label="node.parentDeleted ? t('spec.node.parentDeleted') : t('spec.deleted')"
-          />
-        </div>
-        <h3
-          class="max-w-measure text-title font-semibold text-highlighted"
-          data-spec-node-heading
-        >
-          <bdi v-if="title">{{ title }}</bdi>
-          <template v-else>
-            {{ t('spec.node.untitled') }}
-          </template>
-        </h3>
-        <!-- Rule：所屬的 Feature -->
-        <p
-          v-if="parent"
-          class="text-sm"
-        >
-          <span class="text-muted">{{ t('spec.node.rule.parent') }}</span>
-          <ULink
-            :to="props.linkTo(parent.id)"
-            class="ms-2 text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-            :data-spec-node-link="parent.id"
-          >
-            <bdi v-if="parent.title">{{ parent.title }}</bdi>
-            <code
-              v-else
-              class="font-mono text-xs"
-              translate="no"
-            >{{ parent.id }}</code>
-          </ULink>
-        </p>
-        <!-- Story -->
-        <dl
-          v-if="storyFields.length"
-          class="grid max-w-measure gap-x-4 gap-y-1 text-sm sm:grid-cols-[8rem_1fr]"
-        >
-          <template
-            v-for="item in storyFields"
-            :key="item.field"
-          >
-            <dt class="text-muted">
-              {{ t(`spec.node.story.${item.field}`) }}
-            </dt>
-            <dd><bdi>{{ item.value }}</bdi></dd>
-          </template>
-        </dl>
-        <!-- Feature -->
-        <p
-          v-if="kind === 'feature' && data.summary"
-          class="text-sm whitespace-pre-line text-default"
-        >
-          <bdi>{{ data.summary }}</bdi>
-        </p>
-        <!-- 名詞 -->
-        <div
-          v-if="kind === 'noun'"
-          class="space-y-2 text-sm"
-        >
-          <p>
-            <span class="text-muted">{{ t('spec.node.noun.key') }}</span>
-            <code
-              class="ms-2 font-mono"
-              translate="no"
-            >{{ data.key }}</code>
-          </p>
-          <p
-            v-if="node.definitionText"
-            class="whitespace-pre-line text-default"
-          >
-            <bdi>{{ node.definitionText }}</bdi>
-          </p>
-        </div>
-        <!-- Lifecycle -->
-        <p
-          v-if="lifecycleSummary"
-          class="text-sm whitespace-pre-line text-default"
-        >
-          <bdi>{{ lifecycleSummary }}</bdi>
-        </p>
-        <details class="text-xs text-muted">
-          <summary class="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
-            {{ t('spec.node.identity') }}
-          </summary>
-          <code
-            class="mt-1 block font-mono"
-            translate="no"
-            data-spec-node-identity
-          >{{ node.id }}</code>
-        </details>
-      </header>
-
-      <UAlert
-        v-if="view.diagnostics.length"
-        color="warning"
-        variant="subtle"
-        icon="i-lucide-triangle-alert"
-        :title="t('spec.node.diagnostics')"
-        data-spec-node-diagnostics
-      >
-        <template #description>
-          <ul class="list-disc space-y-1 ps-4">
-            <li
-              v-for="(diagnostic, index) in view.diagnostics"
-              :key="index"
-            >
-              {{ diagnosticText(diagnostic) }}
-            </li>
-          </ul>
-        </template>
-      </UAlert>
-
-      <!-- Rule：沒有標示的數字（W-08；11 §6〔共識：D413〕）。只是資訊，不是問題。 -->
-      <section
-        v-if="unmarkedNumbers.length"
-        class="space-y-1 text-sm"
-        data-spec-node-unmarked-numbers
-      >
-        <h3 class="text-muted">
-          {{ t('spec.node.rule.unmarkedNumbers', unmarkedNumbers.length) }}
-        </h3>
-        <ul class="flex flex-wrap gap-1">
-          <li
-            v-for="(number, index) in unmarkedNumbers"
-            :key="index"
-          >
-            <UBadge
-              color="neutral"
-              variant="subtle"
-              size="sm"
-            >
-              <bdi translate="no">{{ number }}</bdi>
-            </UBadge>
-          </li>
-        </ul>
-        <p class="text-xs text-muted">
-          {{ t('spec.node.rule.unmarkedNumbersHint') }}
-        </p>
-      </section>
-
-
-
-      <SpecNounType
-        v-if="kind === 'noun'"
-        :type="data.type"
-        :noun="view.noun"
-        :referenced-by="view.referencedBy"
+      <SpecModeSwitch />
+      <SpecFeatureReading
+        v-if="featureReading"
+        :view="view"
+        :title="title"
         :link-to="props.linkTo"
       />
-
-      <SpecLifecycleViews
-        v-if="kind === 'lifecycle'"
-        :source="props.source"
-        :node-id="props.nodeId"
-        :commit="view.gitCommit"
-        :check="view.lifecycle"
-        :views="view.lifecycleViews"
-      />
-
-
-      <!-- Rule：錨點 -->
-      <SpecSection
-        v-if="anchors.length"
-        name="rule-anchors"
-        :title="t('spec.node.rule.anchors')"
-        data-spec-anchors
-      >
-        <template #summary>
-          {{ anchors.length }}
-        </template>
-        <ul class="divide-y divide-default rounded-lg border border-default">
-          <li
-            v-for="anchor in anchors"
-            :key="anchor.key"
-            class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm"
-            data-spec-anchor
-            :data-spec-anchor-kind="anchor.kind"
-          >
+      <template v-else>
+        <!-- 摘要：節點是什麼、在哪裡，和它自己的簡短欄位 -->
+        <header
+          class="space-y-3 rounded-lg border border-default p-4"
+          data-spec-node-summary
+        >
+          <div class="flex flex-wrap items-center gap-2">
             <UBadge
               color="neutral"
               variant="subtle"
-              icon="i-lucide-map-pin"
-              :label="anchorKindLabel(anchor.kind)"
+              :icon="SPEC_KIND_ICONS[kind]"
+              :label="t(`spec.kind.${kind}`)"
+              data-spec-node-kind
             />
+            <UBadge
+              v-if="node.deleted"
+              color="warning"
+              variant="subtle"
+              icon="i-lucide-trash-2"
+              :label="node.parentDeleted ? t('spec.node.parentDeleted') : t('spec.deleted')"
+            />
+          </div>
+          <h3
+            class="max-w-measure text-title font-semibold text-highlighted"
+            data-spec-node-heading
+          >
+            <bdi v-if="title">{{ title }}</bdi>
+            <template v-else>
+              {{ t('spec.node.untitled') }}
+            </template>
+          </h3>
+          <!-- Rule：所屬的 Feature -->
+          <p
+            v-if="parent"
+            class="text-sm"
+          >
+            <span class="text-muted">{{ t('spec.node.rule.parent') }}</span>
             <ULink
-              :to="props.linkTo(anchor.lifecycle.id)"
-              class="text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-              :data-spec-node-link="anchor.lifecycle.id"
+              :to="props.linkTo(parent.id)"
+              class="ms-2 text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              :data-spec-node-link="parent.id"
             >
-              <bdi v-if="anchor.lifecycle.title">{{ anchor.lifecycle.title }}</bdi>
+              <bdi v-if="parent.title">{{ parent.title }}</bdi>
               <code
                 v-else
                 class="font-mono text-xs"
                 translate="no"
-              >{{ anchor.lifecycle.id }}</code>
+              >{{ parent.id }}</code>
             </ULink>
-            <span v-if="anchor.where !== 'whole'">
-              <span class="text-muted">{{ t(`spec.node.rule.anchorAt.${anchor.where}`) }}</span>
+          </p>
+          <!-- Story -->
+          <dl
+            v-if="storyFields.length"
+            class="grid max-w-measure gap-x-4 gap-y-1 text-sm sm:grid-cols-[8rem_1fr]"
+          >
+            <template
+              v-for="item in storyFields"
+              :key="item.field"
+            >
+              <dt class="text-muted">
+                {{ t(`spec.node.story.${item.field}`) }}
+              </dt>
+              <dd><bdi>{{ item.value }}</bdi></dd>
+            </template>
+          </dl>
+          <!-- Feature -->
+          <p
+            v-if="kind === 'feature' && data.summary"
+            class="text-sm whitespace-pre-line text-default"
+          >
+            <bdi>{{ data.summary }}</bdi>
+          </p>
+          <!-- 名詞 -->
+          <div
+            v-if="kind === 'noun'"
+            class="space-y-2 text-sm"
+          >
+            <p>
+              <span class="text-muted">{{ t('spec.node.noun.key') }}</span>
               <code
-                class="ms-1 font-mono"
+                class="ms-2 font-mono"
                 translate="no"
-                data-spec-anchor-display
-              >{{ anchor.display }}</code>
-            </span>
-            <span v-if="anchor.predicate">
-              <span class="text-muted">{{ t('spec.node.rule.anchorPredicate') }}</span>
-              <code
-                class="ms-1 font-mono"
-                translate="no"
-              >{{ anchor.predicate }}</code>
-            </span>
-          </li>
-        </ul>
-      </SpecSection>
+              >{{ data.key }}</code>
+            </p>
+            <p
+              v-if="node.definitionText"
+              class="whitespace-pre-line text-default"
+            >
+              <bdi>{{ node.definitionText }}</bdi>
+            </p>
+          </div>
+          <!-- Lifecycle -->
+          <p
+            v-if="lifecycleSummary"
+            class="text-sm whitespace-pre-line text-default"
+          >
+            <bdi>{{ lifecycleSummary }}</bdi>
+          </p>
+          <details
+            v-if="!reading"
+            class="text-xs text-muted"
+          >
+            <summary class="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+              {{ t('spec.node.identity') }}
+            </summary>
+            <code
+              class="mt-1 block font-mono"
+              translate="no"
+              data-spec-node-identity
+            >{{ node.id }}</code>
+          </details>
+        </header>
 
-      <!-- Rule：決策表 -->
-      <SpecSection
-        v-if="table"
-        name="rule-decision-table"
-        data-spec-decision-table
-      >
-        <template #title>
-          {{ t('spec.table.title') }}
-          <code
-            v-if="table.key"
-            class="ms-1 font-mono text-xs font-normal text-muted"
-            translate="no"
-          >{{ table.key }}</code>
-        </template>
-        <p
-          v-if="table.hitPolicy"
-          class="text-xs text-muted"
+        <UAlert
+          v-if="!reading && view.diagnostics.length"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          :title="t('spec.node.diagnostics')"
+          data-spec-node-diagnostics
         >
-          {{ t('spec.table.hitPolicyLabel') }} {{ hitPolicyLabel(table.hitPolicy) }}
-        </p>
-        <div class="overflow-x-auto rounded-lg border border-default">
-          <table class="w-full text-sm">
-            <thead>
-              <tr class="text-left text-xs text-muted">
-                <th
-                  scope="col"
-                  class="px-3 py-2 font-medium"
-                >
-                  {{ t('spec.table.row') }}
-                </th>
-                <th
-                  v-for="column in table.inputs"
-                  :key="`in-${column.id}`"
-                  scope="col"
-                  class="px-3 py-2 font-medium"
-                  data-spec-table-input
-                >
-                  <span class="block font-normal">{{ t('spec.table.when') }}</span>
-                  <bdi class="text-default">{{ columnLabel(column) }}</bdi>
-                </th>
-                <th
-                  v-for="output in table.outputs"
-                  :key="`out-${output.key}`"
-                  scope="col"
-                  class="border-s border-default px-3 py-2 font-medium"
-                  data-spec-table-output
-                >
-                  <span class="block font-normal">{{ t('spec.table.then') }}</span>
-                  <bdi class="text-default">{{ output.title || output.key }}</bdi>
-                </th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-default">
-              <tr
-                v-for="row in table.rows"
-                :key="row.id"
-                data-spec-table-row
+          <template #description>
+            <ul class="list-disc space-y-1 ps-4">
+              <li
+                v-for="(diagnostic, index) in view.diagnostics"
+                :key="index"
               >
-                <th
-                  scope="row"
-                  class="px-3 py-2 text-left font-normal"
-                >
-                  <bdi v-if="row.title">{{ row.title }}</bdi>
-                  <code
-                    class="font-mono text-xs"
-                    :class="row.title ? 'ms-1 text-muted' : 'text-default'"
-                    translate="no"
-                  >{{ row.key }}</code>
-                </th>
-                <td
-                  v-for="(value, index) in row.when"
-                  :key="`in-${index}`"
-                  class="px-3 py-2"
-                >
-                  <bdi v-if="value !== undefined">{{ cell(value) }}</bdi>
-                  <span
-                    v-else
-                    class="text-dimmed"
-                  >{{ t('spec.table.any') }}</span>
-                </td>
-                <td
-                  v-for="(value, index) in row.then"
-                  :key="`out-${index}`"
-                  class="border-s border-default px-3 py-2"
-                >
-                  <bdi v-if="value !== undefined">{{ cell(value) }}</bdi>
-                  <span
-                    v-else
-                    class="text-dimmed"
-                  >{{ t('spec.table.blank') }}</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </SpecSection>
-      <p
-        v-if="tableUnreadable"
-        class="text-sm text-muted"
-      >
-        {{ t('spec.table.unreadable') }}
-      </p>
-      <!-- 表排不出來時，檢查找到的東西照樣要看得到。 -->
-      <SpecFindings
-        v-if="tableUnreadable && view.decisionTableCheck?.findings.length"
-        :findings="view.decisionTableCheck.findings"
-        data-spec-decision-findings
-      />
-      <SpecDecisionCheck
-        v-if="table && view.decisionTableCheck"
-        :check="view.decisionTableCheck"
-        :layout="table"
-        :names="view.decisionTableColumns ?? []"
-        :labels="tableLabels"
-        :table="data.decisionTable"
-      />
+                {{ diagnosticText(diagnostic) }}
+              </li>
+            </ul>
+          </template>
+        </UAlert>
 
-      <!-- Rule：公式、Predicate，和例子怎麼用到它 -->
-      <SpecDefinitions
-        v-if="kind === 'rule' && view.definitions?.length"
-        :rule-id="props.nodeId"
-        :statement="node.statementText ?? ''"
-        :definitions="view.definitions"
-        :properties="view.properties"
-        :names="names"
-        :link-to="props.linkTo"
-      />
-      <SpecRuleExamples
-        v-if="exercised"
-        :source="props.source"
-        :node-id="props.nodeId"
-        :commit="view.gitCommit"
-        :definitions="view.definitions ?? []"
-        :link-to="props.linkTo"
-      />
-
-      <!-- Scenario：步驟 -->
-      <SpecSection
-        v-if="steps.length"
-        name="scenario-steps"
-        :title="t('spec.node.scenario.steps')"
-        body-class="space-y-3"
-        data-spec-steps
-      >
-        <div
-          v-for="group in steps"
-          :key="group.section"
-          class="space-y-1"
+        <!-- Rule：沒有標示的數字（W-08；11 §6〔共識：D413〕）。只是資訊，不是問題。 -->
+        <section
+          v-if="!reading && unmarkedNumbers.length"
+          class="space-y-1 text-sm"
+          data-spec-node-unmarked-numbers
         >
-          <h5 class="text-xs font-medium text-muted">
-            {{ t(`spec.node.scenario.${group.section}`) }}
-          </h5>
-          <ol class="max-w-measure list-decimal space-y-1 ps-5 text-sm">
+          <h3 class="text-muted">
+            {{ t('spec.node.rule.unmarkedNumbers', unmarkedNumbers.length) }}
+          </h3>
+          <ul class="flex flex-wrap gap-1">
             <li
-              v-for="(line, index) in group.lines"
+              v-for="(number, index) in unmarkedNumbers"
               :key="index"
             >
-              <bdi>{{ line }}</bdi>
+              <UBadge
+                color="neutral"
+                variant="subtle"
+                size="sm"
+              >
+                <bdi translate="no">{{ number }}</bdi>
+              </UBadge>
             </li>
-          </ol>
-        </div>
-      </SpecSection>
-      <SpecExamplesTable
-        v-if="kind === 'scenario' && data.examples !== undefined"
-        :examples="data.examples"
-        :columns="view.examplesColumns"
-        :results="view.examples"
-        :names="names"
-        :link-to="props.linkTo"
-      />
+          </ul>
+          <p class="text-xs text-muted">
+            {{ t('spec.node.rule.unmarkedNumbersHint') }}
+          </p>
+        </section>
 
-      <!-- 關係：清單都是連結，打開對方的節點檢視 -->
-      <SpecSection
-        v-for="group in [
-          { key: 'rules', title: t('spec.node.feature.rules'), items: rules.map(rule => ({ id: rule.id, kind: 'rule' as const, title: rule.statement })) },
-          { key: 'motivates', title: t('spec.node.story.motivates'), items: motivates },
-          { key: 'demonstrates', title: t('spec.node.scenario.demonstrates'), items: demonstrates },
-          { key: 'demonstratedBy', title: t('spec.node.demonstratedBy'), items: demonstratedBy },
-        ].filter(item => item.items.length)"
-        :key="group.key"
-        :name="`relations-${group.key}`"
-        :title="group.title"
-        :data-spec-node-group="group.key"
-      >
-        <template #summary>
-          {{ group.items.length }}
-        </template>
-        <ul class="divide-y divide-default rounded-lg border border-default">
-          <li
-            v-for="item in group.items"
-            :key="item.id"
-          >
-            <ULink
-              :to="props.linkTo(item.id)"
-              class="flex min-h-(--wb-target) items-start gap-2 px-3 py-2 text-sm hover:bg-elevated/50 focus-visible:bg-elevated/50"
-              :data-spec-node-link="item.id"
+
+
+        <SpecNounType
+          v-if="kind === 'noun'"
+          :type="data.type"
+          :noun="view.noun"
+          :referenced-by="view.referencedBy"
+          :link-to="props.linkTo"
+        />
+
+        <SpecLifecycleViews
+          v-if="kind === 'lifecycle'"
+          :source="props.source"
+          :node-id="props.nodeId"
+          :commit="view.gitCommit"
+          :check="view.lifecycle"
+          :views="view.lifecycleViews"
+        />
+
+
+        <!-- Rule：錨點 -->
+        <SpecSection
+          v-if="anchors.length"
+          name="rule-anchors"
+          :title="t('spec.node.rule.anchors')"
+          data-spec-anchors
+        >
+          <template #summary>
+            {{ anchors.length }}
+          </template>
+          <ul class="divide-y divide-default rounded-lg border border-default">
+            <li
+              v-for="anchor in anchors"
+              :key="anchor.key"
+              class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm"
+              data-spec-anchor
+              :data-spec-anchor-kind="anchor.kind"
             >
-              <UIcon
-                :name="SPEC_KIND_ICONS[item.kind]"
-                class="mt-0.5 size-4 shrink-0 text-dimmed"
-                aria-hidden="true"
+              <UBadge
+                color="neutral"
+                variant="subtle"
+                icon="i-lucide-map-pin"
+                :label="anchorKindLabel(anchor.kind)"
               />
-              <span class="sr-only">{{ t(`spec.kind.${item.kind}`) }}</span>
-              <bdi v-if="item.title">{{ item.title }}</bdi>
-              <code
-                v-else
-                class="font-mono text-xs text-muted"
-                translate="no"
-              >{{ item.id }}</code>
-            </ULink>
-          </li>
-        </ul>
-      </SpecSection>
+              <ULink
+                :to="props.linkTo(anchor.lifecycle.id)"
+                class="text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                :data-spec-node-link="anchor.lifecycle.id"
+              >
+                <bdi v-if="anchor.lifecycle.title">{{ anchor.lifecycle.title }}</bdi>
+                <code
+                  v-else
+                  class="font-mono text-xs"
+                  translate="no"
+                >{{ anchor.lifecycle.id }}</code>
+              </ULink>
+              <span v-if="anchor.where !== 'whole'">
+                <span class="text-muted">{{ t(`spec.node.rule.anchorAt.${anchor.where}`) }}</span>
+                <code
+                  class="ms-1 font-mono"
+                  translate="no"
+                  data-spec-anchor-display
+                >{{ anchor.display }}</code>
+              </span>
+              <span v-if="anchor.predicate">
+                <span class="text-muted">{{ t('spec.node.rule.anchorPredicate') }}</span>
+                <code
+                  class="ms-1 font-mono"
+                  translate="no"
+                >{{ anchor.predicate }}</code>
+              </span>
+            </li>
+          </ul>
+        </SpecSection>
+
+        <!-- Rule：決策表 -->
+        <SpecSection
+          v-if="table"
+          name="rule-decision-table"
+          data-spec-decision-table
+        >
+          <template #title>
+            {{ t('spec.table.title') }}
+            <code
+              v-if="table.key"
+              class="ms-1 font-mono text-xs font-normal text-muted"
+              translate="no"
+            >{{ table.key }}</code>
+          </template>
+          <p
+            v-if="table.hitPolicy"
+            class="text-xs text-muted"
+          >
+            {{ t('spec.table.hitPolicyLabel') }} {{ hitPolicyLabel(table.hitPolicy) }}
+          </p>
+          <div class="overflow-x-auto rounded-lg border border-default">
+            <table class="w-full text-sm">
+              <thead>
+                <tr class="text-left text-xs text-muted">
+                  <th
+                    scope="col"
+                    class="px-3 py-2 font-medium"
+                  >
+                    {{ t('spec.table.row') }}
+                  </th>
+                  <th
+                    v-for="column in table.inputs"
+                    :key="`in-${column.id}`"
+                    scope="col"
+                    class="px-3 py-2 font-medium"
+                    data-spec-table-input
+                  >
+                    <span class="block font-normal">{{ t('spec.table.when') }}</span>
+                    <bdi class="text-default">{{ columnLabel(column) }}</bdi>
+                  </th>
+                  <th
+                    v-for="output in table.outputs"
+                    :key="`out-${output.key}`"
+                    scope="col"
+                    class="border-s border-default px-3 py-2 font-medium"
+                    data-spec-table-output
+                  >
+                    <span class="block font-normal">{{ t('spec.table.then') }}</span>
+                    <bdi class="text-default">{{ output.title || output.key }}</bdi>
+                  </th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-default">
+                <tr
+                  v-for="row in table.rows"
+                  :key="row.id"
+                  data-spec-table-row
+                >
+                  <th
+                    scope="row"
+                    class="px-3 py-2 text-left font-normal"
+                  >
+                    <bdi v-if="row.title">{{ row.title }}</bdi>
+                    <code
+                      class="font-mono text-xs"
+                      :class="row.title ? 'ms-1 text-muted' : 'text-default'"
+                      translate="no"
+                    >{{ row.key }}</code>
+                  </th>
+                  <td
+                    v-for="(value, index) in row.when"
+                    :key="`in-${index}`"
+                    class="px-3 py-2"
+                  >
+                    <bdi v-if="value !== undefined">{{ cell(value) }}</bdi>
+                    <span
+                      v-else
+                      class="text-dimmed"
+                    >{{ t('spec.table.any') }}</span>
+                  </td>
+                  <td
+                    v-for="(value, index) in row.then"
+                    :key="`out-${index}`"
+                    class="border-s border-default px-3 py-2"
+                  >
+                    <bdi v-if="value !== undefined">{{ cell(value) }}</bdi>
+                    <span
+                      v-else
+                      class="text-dimmed"
+                    >{{ t('spec.table.blank') }}</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </SpecSection>
+        <p
+          v-if="tableUnreadable"
+          class="text-sm text-muted"
+        >
+          {{ t('spec.table.unreadable') }}
+        </p>
+        <!-- 表排不出來時，檢查找到的東西照樣要看得到。 -->
+        <SpecFindings
+          v-if="tableUnreadable && view.decisionTableCheck?.findings.length"
+          :findings="view.decisionTableCheck.findings"
+          data-spec-decision-findings
+        />
+        <SpecDecisionCheck
+          v-if="table && view.decisionTableCheck"
+          :check="view.decisionTableCheck"
+          :layout="table"
+          :names="view.decisionTableColumns ?? []"
+          :labels="tableLabels"
+          :table="data.decisionTable"
+        />
+
+        <!-- Rule：公式、Predicate，和例子怎麼用到它 -->
+        <SpecDefinitions
+          v-if="kind === 'rule' && view.definitions?.length"
+          :rule-id="props.nodeId"
+          :statement="node.statementText ?? ''"
+          :definitions="view.definitions"
+          :properties="view.properties"
+          :names="names"
+          :link-to="props.linkTo"
+        />
+        <SpecRuleExamples
+          v-if="exercised"
+          :source="props.source"
+          :node-id="props.nodeId"
+          :commit="view.gitCommit"
+          :definitions="view.definitions ?? []"
+          :link-to="props.linkTo"
+        />
+
+        <!-- Scenario：步驟 -->
+        <SpecSection
+          v-if="steps.length"
+          name="scenario-steps"
+          :title="t('spec.node.scenario.steps')"
+          body-class="space-y-3"
+          data-spec-steps
+        >
+          <div
+            v-for="group in steps"
+            :key="group.section"
+            class="space-y-1"
+          >
+            <h5 class="text-xs font-medium text-muted">
+              {{ t(`spec.node.scenario.${group.section}`) }}
+            </h5>
+            <ol class="max-w-measure list-decimal space-y-1 ps-5 text-sm">
+              <li
+                v-for="(line, index) in group.lines"
+                :key="index"
+              >
+                <bdi>{{ line }}</bdi>
+              </li>
+            </ol>
+          </div>
+        </SpecSection>
+        <SpecExamplesTable
+          v-if="kind === 'scenario' && data.examples !== undefined"
+          :examples="data.examples"
+          :columns="view.examplesColumns"
+          :results="view.examples"
+          :names="names"
+          :link-to="props.linkTo"
+        />
+
+        <!-- 關係：清單都是連結，打開對方的節點檢視 -->
+        <SpecSection
+          v-for="group in [
+            { key: 'rules', title: t('spec.node.feature.rules'), items: rules.map(rule => ({ id: rule.id, kind: 'rule' as const, title: rule.statement })) },
+            { key: 'motivates', title: t('spec.node.story.motivates'), items: motivates },
+            { key: 'demonstrates', title: t('spec.node.scenario.demonstrates'), items: demonstrates },
+            { key: 'demonstratedBy', title: t('spec.node.demonstratedBy'), items: demonstratedBy },
+          ].filter(item => item.items.length)"
+          :key="group.key"
+          :name="`relations-${group.key}`"
+          :title="group.title"
+          :data-spec-node-group="group.key"
+        >
+          <template #summary>
+            {{ group.items.length }}
+          </template>
+          <ul class="divide-y divide-default rounded-lg border border-default">
+            <li
+              v-for="item in group.items"
+              :key="item.id"
+            >
+              <ULink
+                :to="props.linkTo(item.id)"
+                class="flex min-h-(--wb-target) items-start gap-2 px-3 py-2 text-sm hover:bg-elevated/50 focus-visible:bg-elevated/50"
+                :data-spec-node-link="item.id"
+              >
+                <UIcon
+                  :name="SPEC_KIND_ICONS[item.kind]"
+                  class="mt-0.5 size-4 shrink-0 text-dimmed"
+                  aria-hidden="true"
+                />
+                <span class="sr-only">{{ t(`spec.kind.${item.kind}`) }}</span>
+                <bdi v-if="item.title">{{ item.title }}</bdi>
+                <code
+                  v-else
+                  class="font-mono text-xs text-muted"
+                  translate="no"
+                >{{ item.id }}</code>
+              </ULink>
+            </li>
+          </ul>
+        </SpecSection>
+      </template>
 
       <!-- 節點上的留言串（D422）：由頁面放進來，節點讀到之後才顯示，列出例子表的列給它選 -->
       <slot

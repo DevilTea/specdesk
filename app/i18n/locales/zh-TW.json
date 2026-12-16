@@ -2224,6 +2224,26 @@
       "truncated": "Spec 內容太多，大綱只列出前 {n} 個節點。 | Spec 內容太多，大綱只列出前 {n} 個節點。",
       "skipped": "有 {n} 個檔案讀不懂，沒有列在大綱裡。 | 有 {n} 個檔案讀不懂，沒有列在大綱裡。"
     },
+    "mode": {
+      "label": "檢視模式",
+      "reading": "閱讀",
+      "author": "作者"
+    },
+    "reading": {
+      "storySentence": "{actor}想要{goal}，這樣{value}。",
+      "main": "主情境",
+      "noScenario": "還沒有情境。",
+      "mainFallback": "（沒有指定主情境，用的是第一個走得到結束狀態的情境）",
+      "path": "在狀態圖上走過的狀態",
+      "pathOf": "在「{lifecycle}」上走過的狀態",
+      "stepNumber": "第 {n} 步",
+      "pathStatus": {
+        "blocked": "這個情境的事件序列在狀態圖上走不通。",
+        "unknown": "這個情境的事件序列沒有重放完，畫不出路徑。",
+        "unresolved": "找不到這個情境用的狀態圖。"
+      },
+      "otherScenarios": "其他情境"
+    },
     "node": {
       "title": "節點的內容",
       "hint": "從大綱選一個節點，這裡會顯示它的內容和關聯。",

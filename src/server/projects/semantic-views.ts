@@ -7,6 +7,7 @@ import { resourceDeleted } from '../../platform/semantic/anchors'
 import { indexSemanticSource, indexWorld } from '../../platform/semantic/index-contributors'
 import { localRelations, type LocalRelations, type RelationNode, type RelationOptions } from '../../platform/semantic/local-relations'
 import { nodeTitles, nounReferences } from '../../platform/semantic/node-extras'
+import { featureReading, type FeatureReadingView } from '../../platform/semantic/feature-reading'
 import { readSemanticNodeById, semanticOutline, SemanticReadError, type OutlineEntry, type OutlineOptions, type RuleSummary, type SemanticNodeReadOptions, type SemanticNodeView } from '../../platform/semantic/reads'
 import { coverageFindingView, ruleExampleValues, specMutationView, type RuleExamplesView } from '../../platform/semantic/rule-examples-view'
 import { LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
@@ -48,6 +49,8 @@ export type { NounReference } from '../../platform/semantic/node-extras'
 export type SemanticNodeSourceView = Sourced & Omit<SemanticNodeView, 'resource' | 'rules'> & Readonly<{
 	resource: Omit<SemanticNodeView['resource'], 'revision'>
 	rules?: readonly Omit<RuleSummary, 'revision'>[]
+	/** Feature 才有：閱讀模式的畫面要的資料（11 §6〔共識：D435、D436〕，`feature-reading.ts`）。 */
+	reading?: FeatureReadingView
 }>
 
 export type SemanticRuleExamplesView = Sourced & RuleExamplesView
@@ -142,13 +145,15 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 
 		node(idOrSlug, actor, at, id, nodeOptions = {}) {
 			return reading(idOrSlug, actor, at, async (index) => {
-				const { view, diagnostics } = await readSemanticNodeById(indexSemanticSource(index), id, { ...nodeOptions, decisionTableColumns: true, decisionTableCheck: true, examplesColumns: true })
+				const source = indexSemanticSource(index)
+				const { view, diagnostics } = await readSemanticNodeById(source, id, { ...nodeOptions, decisionTableColumns: true, decisionTableCheck: true, examplesColumns: true })
 				if (!view) throw new SemanticReadError('semantic.node_not_found', `${id} is not a Story, Feature, Rule, Scenario, noun or Lifecycle in this source.`)
 				return {
 					...view,
 					resource: withoutRevision(view.resource),
 					...(view.rules ? { rules: view.rules.map(withoutRevision) } : {}),
 					...(view.node.kind === 'noun' ? { referencedBy: await nounReferences(index, id) } : {}),
+					...(view.node.kind === 'feature' ? { reading: await featureReading(source, view.node.id, view.node.data) } : {}),
 					diagnostics: [...view.diagnostics, ...diagnostics.filter(item => !view.diagnostics.includes(item))],
 				}
 			})

@@ -2224,6 +2224,26 @@
       "truncated": "The spec is too large: the outline lists only the first node. | The spec is too large: the outline lists only the first {n} nodes.",
       "skipped": "{n} file could not be read and is not in the outline. | {n} files could not be read and are not in the outline."
     },
+    "mode": {
+      "label": "Display mode",
+      "reading": "Reading",
+      "author": "Author"
+    },
+    "reading": {
+      "storySentence": "{actor} wants to {goal}, so that {value}.",
+      "main": "Main scenario",
+      "noScenario": "No scenario yet.",
+      "mainFallback": "(No main scenario is set; this is the first scenario that reaches an end state.)",
+      "path": "States walked on the state diagram",
+      "pathOf": "States walked on “{lifecycle}”",
+      "stepNumber": "Step {n}",
+      "pathStatus": {
+        "blocked": "The event sequence of this scenario cannot be walked on the state diagram.",
+        "unknown": "The event sequence of this scenario was not fully replayed, so there is no path to show.",
+        "unresolved": "The state diagram this scenario uses cannot be found."
+      },
+      "otherScenarios": "Other scenarios"
+    },
     "node": {
       "title": "Node content",
       "hint": "Pick a node from the outline to see its content and relations here.",
