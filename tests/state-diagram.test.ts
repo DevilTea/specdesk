@@ -70,12 +70,13 @@ function crossings(layout: StateDiagramLayout): string[] {
 }
 
 /** 哪些線的事件名稱疊在一起（左右佔的範圍有重疊，上下差不到一行字）。 */
-function labelOverlaps(layout: StateDiagramLayout): string[] {
+/** 事件名稱兩兩疊在一起的（`gap` 給了時，左右靠得比這更近也算）。 */
+function labelOverlaps(layout: StateDiagramLayout, gap = 0): string[] {
 	const found: string[] = []
 	for (const [index, a] of layout.edges.entries()) {
 		for (const b of layout.edges.slice(index + 1)) {
 			const [first, second] = [labelSpan(a), labelSpan(b)]
-			if (first.from < second.to && second.from < first.to && Math.abs(a.labelY - b.labelY) < labelHalfHeight(a) + labelHalfHeight(b)) found.push(`${a.labels.join(',')} / ${b.labels.join(',')}`)
+			if (first.from < second.to + gap && second.from < first.to + gap && Math.abs(a.labelY - b.labelY) < labelHalfHeight(a) + labelHalfHeight(b)) found.push(`${a.labels.join(',')} / ${b.labels.join(',')}`)
 		}
 	}
 	return found
@@ -315,7 +316,8 @@ describe('state diagram layout (P1-26, 11 §7.5)', () => {
 			expect(layout.edges.find(edge => edge.self && edge.source === 'resultUnknown')!.lines).toEqual(['結果不明時重按 merge', '（再推同一個 commit）'])
 			expect(layout.edges.find(edge => edge.source === 'pushing' && edge.target === 'ready')!.lines).toEqual(['push 被拒絕（重試用完，', '或權限、分支保護拒絕）'])
 			expect(crossings(layout)).toEqual([])
-			expect(labelOverlaps(layout)).toEqual([])
+			// 名稱之間左右至少留 16px，中間露出的線不會看起來像名稱的一部分。
+			expect(labelOverlaps(layout, 15)).toEqual([])
 			expectEdgesInside(layout)
 			// 由左到右排時不分行。
 			for (const edge of stateDiagramLayout(CHANGE_SET, moves, 'draft').edges) expect(edge.lines).toEqual([])

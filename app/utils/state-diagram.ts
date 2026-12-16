@@ -61,6 +61,8 @@ const EDGE_LABEL_LINE_WIDTH = 154
 const EDGE_LABEL_LINES_EACH = 2
 /** 事件名稱左右離狀態至少多遠。 */
 const LABEL_SIDE_GAP = 4
+/** 兩個事件名稱之間左右至少留多寬：太近時中間露出的一小段線看起來像名稱的一部分（homelab 比對 #218）。 */
+const LABEL_GAP = 16
 /** 線離別的狀態至少多遠；繞不開時每次多彎多少、最多試幾次。 */
 const NODE_CLEARANCE = 6
 const BEND_STEP = 24
@@ -226,7 +228,7 @@ export function stateDiagramLayout(states: readonly DiagramState[], transitions:
 		return false
 	}
 	const placed: Box[] = []
-	const overlapsPlaced = (box: Box): boolean => placed.some(other => box.from < other.to + EDGE_PAD && other.from < box.to + EDGE_PAD && Math.abs(box.y - other.y) < box.half + other.half)
+	const overlapsPlaced = (box: Box): boolean => placed.some(other => box.from < other.to + LABEL_GAP && other.from < box.to + LABEL_GAP && Math.abs(box.y - other.y) < box.half + other.half)
 	// 自己到自己的圈，事件名稱的位置是固定的：先全部放好，別的線的名稱才避得開。
 	// 由左到右時圈畫在狀態上面；由上到下時上面是進來的線，圈改畫在右邊，名稱往右寫。
 	const loopAnchor: DiagramEdge['labelAnchor'] = down ? 'start' : 'middle'

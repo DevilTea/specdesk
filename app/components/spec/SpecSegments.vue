@@ -3,7 +3,7 @@ import type { RouteLocationRaw } from 'vue-router'
 import { computed } from 'vue'
 import { useI18n } from '#imports'
 import type { NounHint, ReadingSegment } from '../../../src/platform/semantic/reading-text'
-import { tightenReplaced } from '../../utils/spec-view'
+import { foldCopula, tightenReplaced } from '../../utils/spec-view'
 import SpecNounHint from './SpecNounHint.vue'
 
 /**
@@ -16,11 +16,15 @@ const props = defineProps<{
 	linkTo: (id: string) => RouteLocationRaw
 }>()
 const { t } = useI18n()
-/** 每段實際顯示的字：boolean 的值換成是、否，它旁邊為 true／false 留的空格照 {@link tightenReplaced} 拿掉（「滿足是否」不寫成「滿足是 否」）。 */
+/**
+ * 每段實際顯示的字：boolean 的值換成是、否，前面的「是」照 {@link foldCopula} 換成冒號（「滿足：否」，不寫成「滿足是否」），旁邊為
+ * true／false 留的空格照 {@link tightenReplaced} 拿掉。
+ */
 const shown = computed(() => {
 	const flags = props.segments.map(segment => segment.value !== undefined && segment.text !== '' && segment.flag !== undefined)
 	const texts = props.segments.map((segment, index) => flags[index] ? t(segment.flag ? 'spec.reading.yes' : 'spec.reading.no') : segment.text)
-	return tightenReplaced(texts, flags, props.segments.map(segment => segment.noun !== undefined || segment.value !== undefined))
+	const locked = props.segments.map(segment => segment.noun !== undefined || segment.value !== undefined)
+	return tightenReplaced(foldCopula(texts, flags, locked), flags, locked)
 })
 </script>
 
