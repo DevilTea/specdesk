@@ -19,7 +19,7 @@ import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { listFiles, makeStorageProject } from './support/storage-project'
 
 // 驗收依據（P1-02，docs/plan/phase-1.md 結束條件 1、D113、D335）：spec-tool c153b6b `src/v1/*.unit.test.ts` 的每個測試案例在
-// docs/plan/p1-02-spec-tool-regression.md 的對照表都有一列；標「保留」或「改寫」的案例在這個檔案各有一個同代號的測試，打 specdesk
+// tests/spec-tool-regression.md 的對照表都有一列；標「保留」或「改寫」的案例在這個檔案各有一個同代號的測試，打 specdesk
 // 的寫入介面（批次寫入 `applySemanticBatch`，MCP 的 `write_semantic_nodes` 就是它）和讀取介面（用 ID 讀、大綱、搜尋、反向索引、
 // validate、Gherkin 匯出）。測的是「spec-tool 的使用情境在 specdesk 做得到什麼」，斷言照 RFC，不照 spec-tool 的結果（D335）：
 // - D153：整個 workspace 一個 revision、repo 根目錄的鎖檔、staging、不保證 crash-atomic 的寫入都不沿用。
@@ -886,9 +886,9 @@ describe('spec-tool regression: journal.unit.test.ts', () => {
 	})
 })
 
-describe('spec-tool regression table (docs/plan/p1-02-spec-tool-regression.md)', () => {
+describe('spec-tool regression table (tests/spec-tool-regression.md)', () => {
 	it('gives every spec-tool v1 unit test a row, and every row marked 保留 or 改寫 a test of the same ID in this file', async () => {
-		const table = await readFile(join(import.meta.dirname, '..', 'docs', 'plan', 'p1-02-spec-tool-regression.md'), 'utf8')
+		const table = await readFile(join(import.meta.dirname, 'spec-tool-regression.md'), 'utf8')
 		const rows = table.split('\n').map(line => /^\| ([A-Z]\d+) \| (.+?) \| .+? \| (保留|改寫|不搬)(?:：[^|]*)? \| ([^|]*) \| ([^|]*) \|$/.exec(line)).filter(match => match !== null).map(match => ({ id: match[1]!, name: match[2]!, handling: match[3]!, basis: match[4]!.trim(), landing: match[5]!.trim() }))
 		// spec-tool c153b6b：15 個檔案、73 個測試案例。
 		expect(rows).toHaveLength(73)

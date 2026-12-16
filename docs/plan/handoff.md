@@ -388,7 +388,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 ### 1.2.11 P1-02：spec-tool 回歸基準（2026-12-16）
 
 - **做了什麼**（只有文件和測試，產品程式沒有改，沒有新的 D，沒有改 RFC）：
-  - [對照表](p1-02-spec-tool-regression.md)整份照基礎重構之後的格式改寫：spec-tool c153b6b `src/v1/` 的 15 個測試檔、73 個案例，保留 7、改寫 39、不搬 27；另外有 G1、G2 子案例的對應、spec-tool 錯誤碼對到 specdesk 診斷的表，以及結束條件 1 功能清單各自落在哪個測試。
+  - [對照表](../../tests/spec-tool-regression.md)（原本在 `docs/plan/p1-02-spec-tool-regression.md`，那裡留一個指過去的連結）整份照基礎重構之後的格式改寫：spec-tool c153b6b `src/v1/` 的 15 個測試檔、73 個案例，保留 7、改寫 39、不搬 27；另外有 G1、G2 子案例的對應、spec-tool 錯誤碼對到 specdesk 診斷的表，以及結束條件 1 功能清單各自落在哪個測試。
   - `tests/spec-tool-regression.test.ts`（新檔，不需要資料庫）：保留和改寫的 46 個案例各一個測試，名稱開頭是案例代號；最後一個測試讀對照表，檢查 73 列、代號不重複、各檔案的案例數、有測試的代號和「保留、改寫」的列一致、「不搬」的列沒有落點、統計表的數字對得上。
   - spec-tool 的原始碼照[起點](phase-1.md#起點)取得，放在 `.reference/spec-tool-c153b6b/`（不進版控）；雲端環境拿得到。
 - **測試確認過會失敗**：分別弄壞十五個地方（`constrains` 指向自己的 Feature、關係目標的種類、單行檢查兩處、重複的關係、重複 ID、目標不存在的等級、目標已刪除、`constrains` 指向自己、舊的 `steps` 欄位、內容沒變不寫入、revision 檢查、revision 衝突的代碼、Gherkin 的 `@spec:id:` 和 `@spec:demonstrates:`），每一次都有對應代號的測試失敗。有三次單獨弄壞沒有測試失敗，原因都查過：只拿掉批次裡的 revision 比對時，儲存層的比對仍然擋下（兩處一起拿掉 C5 才失敗）；拿掉「移到原位直接回傳」時，內容沒變不寫入仍然讓結果是空的；另一處代碼這些測試走不到。
@@ -403,7 +403,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **過程中看到、沒有動的**（讀程式和跑測試看到的，不在這一項的範圍）：
   - 已刪除的 Feature 底下的 Rule 即使本身也刪除了，驗證還是對那個 Feature 報一筆 `validation.target_deleted` 警告。
   - `applySemanticBatch` 直接呼叫時不檢查操作上多的欄位（靜默忽略），`data` 是 `null` 時丟 `TypeError`；經過 MCP 和 HTTP 時輸入 schema 先擋掉，所以使用者碰不到。
-- **review**：獨立 review（Opus subagent）沒有 blocker。照改的：這份文件把 W2 寫錯；P4 的理由改成指到實際的測試檔；J1、J2、U5 寫明測的是整批全有或全無，不是寫到一半的復原；K5 補上還在的引用方只得到警告；一處只檢查「有被拒絕」的斷言改成檢查代碼；對照表檢查補上代號重複和被跳過的測試。沒有改的：W7 留在「保留」（review 認為比較像「改寫」，因為 spec-tool 是拒絕整個 Workspace，specdesk 是 `validate` 報診斷）；結束條件 1 寫「對照表放在測試旁邊」，表在 `docs/plan/`，測試最後一個檢查把兩邊綁在一起，沒有搬檔案。
+- **review**：獨立 review（Opus subagent）沒有 blocker。照改的：這份文件把 W2 寫錯；P4 的理由改成指到實際的測試檔；J1、J2、U5 寫明測的是整批全有或全無，不是寫到一半的復原；K5 補上還在的引用方只得到警告；一處只檢查「有被拒絕」的斷言改成檢查代碼；對照表檢查補上代號重複和被跳過的測試。沒有改的：W7 留在「保留」（review 認為比較像「改寫」，因為 spec-tool 是拒絕整個 Workspace，specdesk 是 `validate` 報診斷）；結束條件 1 寫「對照表放在測試旁邊」，表搬到 `tests/spec-tool-regression.md`（CI 的範圍判斷把 `docs/` 底下的檔案當成只改文件，表放在那裡改了不會跑這個測試）。
 - **沒有驗證的**：PostgreSQL 上沒有跑（這個測試不碰資料庫）；spec-tool 的測試沒有在 spec-tool 自己的環境跑過，對照是讀原始碼做的。
 
 ### 1.3 已知的遺留項目（沒有排成工作項目）
