@@ -289,6 +289,29 @@ describe('Workbench shell (R3)', () => {
 		finally { await context.close() }
 	}, 60_000)
 
+	// 分頁列外層曾經在 UDashboardPanel 的直向 flex 裡跟 body 平分高度，分頁列和內容被推到畫面中間（homelab 回報）。
+	it('starts the project tab bar right under the navbar and the project content right under the tab bar', async () => {
+		for (const route of MAIN_ROUTES.filter(path => path.startsWith('/projects/'))) {
+			const { context, page } = await openWorkbench(route, { mode: 'light', width: 1440, height: 900 })
+			try {
+				await page.locator('[data-project-tabs]').waitFor({ timeout: 15_000 })
+				await page.locator('main h1').first().waitFor({ timeout: 15_000 })
+				const layout = await page.evaluate(() => {
+					const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect()
+					const banner = rect('[data-landmark="banner"]')
+					const toolbar = rect('[data-workbench-toolbar]')
+					const heading = rect('main h1')
+					return { gapAboveTabs: toolbar.top - banner.bottom, toolbarHeight: toolbar.height, gapBelowTabs: heading.top - toolbar.bottom }
+				})
+				expect(layout.gapAboveTabs, route).toBeLessThanOrEqual(1)
+				expect(layout.toolbarHeight, route).toBeLessThanOrEqual(64)
+				expect(layout.gapBelowTabs, route).toBeGreaterThanOrEqual(0)
+				expect(layout.gapBelowTabs, route).toBeLessThanOrEqual(48)
+			}
+			finally { await context.close() }
+		}
+	}, 120_000)
+
 	for (const [width, height] of [[1024, 768], [390, 844]] as const) {
 		it(`does not overflow horizontally at ${width}×${height}`, async () => {
 			for (const route of MAIN_ROUTES) {

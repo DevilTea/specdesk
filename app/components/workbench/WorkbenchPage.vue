@@ -3,6 +3,10 @@
  * A full-width Workbench page (Overview aside): one dashboard panel whose `main` landmark
  * scrolls inside the panel, never the document. An optional `toolbar` slot sits above it, for
  * an area's own sub-navigation (the Workspace pages).
+ *
+ * UDashboardPanel 的 `header` slot 直接放進直向的 flex 容器，沒有自己的外框。toolbar 包在一個不伸縮的橫向容器裡，
+ * 只佔自己內容的高度；不然 toolbar 裡的 `flex-1`（本來是要撐滿寬度）會在直向上跟 body 平分高度，分頁列和內容被推到
+ * 畫面中間。
  */
 defineProps<{ id: string; title?: string }>()
 </script>
@@ -16,7 +20,12 @@ defineProps<{ id: string; title?: string }>()
       v-if="$slots.toolbar"
       #header
     >
-      <slot name="toolbar" />
+      <div
+        class="flex min-w-0 shrink-0 items-center"
+        data-workbench-toolbar
+      >
+        <slot name="toolbar" />
+      </div>
     </template>
     <template #body>
       <main
