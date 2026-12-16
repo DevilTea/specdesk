@@ -11,6 +11,7 @@ import {
 } from 'bedrock/lifecycle'
 
 import { isRecord, jsonPointer, type Diagnostic, type JsonValue } from '../../domain/validation'
+import { activeCheckLimits, activeLifecycleAnalysisLimits, LIFECYCLE_WORK_LIMIT_VARIABLE } from './check-limits'
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_STATE_KEY_SEPARATOR, lifecycleMemberDeclarations, lifecycleNames, snapshotStateKeys, type LifecycleData, type LifecycleMemberDeclaration } from './lifecycle'
 
@@ -18,7 +19,7 @@ import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_STATE_KEY_SEPARATOR, lifecyc
  * Lifecycle 的整合層檢查和檢視（P1-19、F-05；11 §7.4、§7.5，D241、D260、D265、D276、D296、D325、D344）。需要可達狀態的通用分析在
  * `bedrock/lifecycle`（11 §7.4「搬進 `bedrock/lifecycle`」〔推得：D325〕）：空的狀態機用 `hasLifecycleStateChangingTransition`、只用一組
  * 事件到不了 final 用 `findLifecycleStatesUnableToFinish`、折疊用 `foldLifecycle`、可用事件表用 `getLifecycleEnabledEventTable`，共用
- * bedrock 的預算（{@link LIFECYCLE_ANALYSIS_LIMITS}）。這裡留下 specdesk 的部分：選哪些事件、排除過渡步驟、fold 鏈的正規化（D301）、
+ * bedrock 的預算（{@link lifecycleAnalysisLimits}）。這裡留下 specdesk 的部分：選哪些事件、排除過渡步驟、fold 鏈的正規化（D301）、
  * 外殼的用語和旗標、診斷的訊息和種類、mermaid。`defineLifecycle()`、`verifyLifecycleAssertions` 在 `lifecycle-check.ts`，它把這裡的
  * 診斷接在後面。
  *
@@ -65,24 +66,28 @@ import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_STATE_KEY_SEPARATOR, lifecyc
  * - `folded`：折疊後的粗狀態、邊（同一對粗狀態的事件合在一起，包括自我迴圈）、非決定性，附上 mermaid（不畫自我迴圈）。
  * - `enabled`：每個可達狀態（狀態 key）可以發生哪些公開事件、會到哪個狀態；沒列的事件就是不能發生。
  *
- * **上限**（11 §7.2「整合層檢查都帶上限」）：預算只有 bedrock 一套（11 §7.4〔推得：D325〕），數值見 {@link LIFECYCLE_ANALYSIS_LIMITS}：
- * 可達狀態最多 2 萬個（bedrock 先比可達狀態數，不列舉）、可達轉換最多 10 萬條（`defineLifecycle()` 原本的固定上限；D421 之後它的上限是設定，預設是這裡的 4 倍，這裡沒有跟著改），另外有工作量
- * 的上限。超過時不做需要可達狀態的檢查，產生 `lifecycle.check_incomplete`，檢視回報 `unavailable`。幾種分析在同一個 definition、
+ * **上限**（11 §7.2「整合層檢查都帶上限」）：預算只有 bedrock 一套（11 §7.4〔推得：D325〕），數值見 {@link lifecycleAnalysisLimits}：
+ * 照平台設定 `SPECDESK_LIFECYCLE_WORK_LIMIT` 按固定比例跟著走（D427），預設之下可達狀態最多 2 萬個（bedrock 先比可達狀態數，不列舉）、
+ * 可達轉換最多 10 萬條，另外有工作量的上限。超過時不做需要可達狀態的檢查，產生 `lifecycle.check_incomplete`，檢視回報 `unavailable`。幾種分析在同一個 definition、
  * 同樣的上限上共用 bedrock 列舉一次的可達圖（bedrock 依 definition 快取，definition 本身依 digest 快取在 `lifecycle-check.ts`），所以
  * 一起完成或一起沒有完成。FSM member 最多列 {@link LIFECYCLE_MAX_MEMBER_PATHS} 個。可用事件表最多回傳
  * {@link LIFECYCLE_ENABLED_MAX_ROWS} 列（回應大小，24 §1；截斷是這裡的事，bedrock 回傳整張表）。
  */
 
 /**
- * 整合層檢查交給 bedrock 分析的上限（11 §7.2）：可達狀態和轉換和 `defineLifecycle()` 的 `maxSnapshots`、`maxTransitions` 同一個量級
- * （F-05 之前 specdesk 自己列舉時的上限，數值不變）。工作量是 bedrock 的計數，F-05 之前沒有這個上限，所以要大到讓狀態和轉換的上限
+ * 整合層檢查交給 bedrock 分析的上限（11 §7.2）：目前生效的設定換算出來的（`check-limits.ts` 的 `lifecycleAnalysisLimitsFor`，D427）。
+ * 以下是預設值（工作量 20,000,000、可達狀態 20,000、可達轉換 100,000，D427 之前的固定值）的依據：可達狀態和轉換和 D421 之前
+ * `defineLifecycle()` 的 `maxSnapshots`、`maxTransitions` 同一個量級（F-05 之前 specdesk 自己列舉時的上限）。工作量是 bedrock 的計數，F-05 之前沒有這個上限，所以要大到讓狀態和轉換的上限
  * 先起作用：列舉可達圖要重新求值每一條轉換，試作最大的模型（cross，372 個狀態、1193 條轉換）用了約 9.6 萬；分解計算的寬模型一條轉換
  * 要幾十單位，13 個互不相干的開關（8,192 個狀態、106,496 條轉換）全部列出要約 590 萬、開發機上約 0.8 秒。用完 2000 萬要多久和
  * 模型的寬度有關：快照的 member 越多，每一單位工作量背後的快照比對越貴。F-05 review 在開發機上量到，11 個獨立開關加 100 個共用開關約
  * 2.4 秒，10 個加 3000 個約 5.2 秒，CI 可能更慢。這個上限擋住 member 很多、一條轉換很貴的模型；F-05 之前這種模型照樣列舉，時間沒有上限。
  */
-export const LIFECYCLE_ANALYSIS_LIMITS: Readonly<LifecycleAnalysisLimits> = Object.freeze({ maxWork: 20_000_000, maxSnapshots: 20_000, maxTransitions: 100_000 })
-const ANALYSIS = Object.freeze({ analysis: LIFECYCLE_ANALYSIS_LIMITS })
+export function lifecycleAnalysisLimits(): Readonly<LifecycleAnalysisLimits> {
+	return activeLifecycleAnalysisLimits()
+}
+/** 交給 bedrock 分析的選項（照目前生效的設定）。 */
+const analysisOptions = () => ({ analysis: lifecycleAnalysisLimits() })
 /** 缺用語、過渡步驟、狀態圖最多看幾個 FSM member 路徑。 */
 export const LIFECYCLE_MAX_MEMBER_PATHS = 1_000
 /** 同一種診斷最多列幾筆，其餘合成一筆 `lifecycle.more_findings`。 */
@@ -96,15 +101,20 @@ export type LifecycleLintFinding = Diagnostic & Readonly<{ level: 'advisory'; ki
 
 // ---- 可達的圖 ----
 
+/**
+ * 超過上限的訊息裡指出這些上限跟著哪一個設定走（D421、D427）；深度和 macrostep 的上限不跟著設定走，不提。
+ */
+const SETTING_HINT = () => `; these limits follow ${LIFECYCLE_WORK_LIMIT_VARIABLE}, now ${activeCheckLimits().lifecycleWork}`
+
 /** bedrock 的分析沒有在上限內完成時，給訊息用的說明（可達狀態數、轉換數或工作量）。 */
 function incompleteReason(definition: ValidLifecycleDefinition, result: LifecycleAnalysisIncomplete): string {
 	switch (result.reason) {
 		case 'snapshots':
-			return `the model has ${getReachableStateCount(definition)} reachable states, more than the ${LIFECYCLE_ANALYSIS_LIMITS.maxSnapshots} the integration checks examine`
+			return `the model has ${getReachableStateCount(definition)} reachable states, more than the ${lifecycleAnalysisLimits().maxSnapshots} the integration checks examine${SETTING_HINT()}`
 		case 'transitions':
-			return `the model has more than ${LIFECYCLE_ANALYSIS_LIMITS.maxTransitions} reachable transitions, the most the integration checks examine`
+			return `the model has more than ${lifecycleAnalysisLimits().maxTransitions} reachable transitions, the most the integration checks examine${SETTING_HINT()}`
 		default:
-			return `listing its reachable transitions used up the integration checks' work budget of ${LIFECYCLE_ANALYSIS_LIMITS.maxWork} (${result.reason})`
+			return `listing its reachable transitions used up the integration checks' work budget of ${lifecycleAnalysisLimits().maxWork} (${result.reason})${result.reason === 'work' ? SETTING_HINT() : ''}`
 	}
 }
 
@@ -176,9 +186,9 @@ export function lintLifecycle(data: LifecycleData, definition: LifecycleDefiniti
 	const base = { singleOutcome, interruptOnly }
 	if (!definition.valid) return { findings, ...base }
 	// 三種分析共用 bedrock 列舉一次的可達圖，所以一起完成或一起沒有完成（見檔頭「上限」）。
-	const changing = hasLifecycleStateChangingTransition(definition, ANALYSIS)
-	const finish = hasFinal(model) ? findLifecycleStatesUnableToFinish(definition, { events: freeEvents(data) }, ANALYSIS) : undefined
-	const folded = data.fold !== undefined && fold.resolved ? foldLifecycle(definition, foldSpec(data, fold.resolved), ANALYSIS) : undefined
+	const changing = hasLifecycleStateChangingTransition(definition, analysisOptions())
+	const finish = hasFinal(model) ? findLifecycleStatesUnableToFinish(definition, { events: freeEvents(data) }, analysisOptions()) : undefined
+	const folded = data.fold !== undefined && fold.resolved ? foldLifecycle(definition, foldSpec(data, fold.resolved), analysisOptions()) : undefined
 	const stopped = [changing, finish, folded].find(result => result?.status === 'incomplete') as LifecycleAnalysisIncomplete | undefined
 	if (stopped || changing.status === 'incomplete') {
 		findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'lifecycle.check_incomplete', path: '/model', message: `The integration checks over reachable states (empty state machine, events a user can raise, folded view) did not run: ${incompleteReason(definition, stopped!)} (11 §7.2, §7.4).` })
@@ -418,7 +428,7 @@ function foldedView(data: LifecycleData, checked: () => ValidLifecycleDefinition
 	if (!resolved) return { status: 'unavailable', reason: 'fold_cycle', message: 'fold.merge folds states into each other in a cycle, so there is no folded view (11 §7.2, D301).' }
 	const definition = checked()
 	if ('status' in definition) return definition
-	const folded = foldLifecycle(definition, foldSpec(data, resolved), ANALYSIS)
+	const folded = foldLifecycle(definition, foldSpec(data, resolved), analysisOptions())
 	if (folded.status === 'incomplete') return unlisted(definition, folded)
 	const edges = folded.edges.flatMap(edge => edge.events.map(event => ({ source: edge.source, event, target: edge.target })))
 	return {
@@ -436,7 +446,7 @@ function foldedView(data: LifecycleData, checked: () => ValidLifecycleDefinition
 function enabledTable(data: LifecycleData, checked: () => ValidLifecycleDefinition | Unavailable): EnabledEventsTable {
 	const definition = checked()
 	if ('status' in definition) return definition
-	const table = getLifecycleEnabledEventTable(definition, ANALYSIS)
+	const table = getLifecycleEnabledEventTable(definition, analysisOptions())
 	if (table.status === 'incomplete') return unlisted(definition, table)
 	const fsm = data.model.kind === 'fsm'
 	// 同一個快照的狀態 key 共用同一個陣列（列和目標），記憶體和可達狀態數成正比。

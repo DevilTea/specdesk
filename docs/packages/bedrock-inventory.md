@@ -448,7 +448,7 @@ specdesk 用到的 26 個名稱裡有 14 個要改，分布在 9 個檔案：值
 | 可達快照在某些 member 上的投影，可以限定某個事件可以發生 | `getLifecycleReachableProjections` | `LifecycleProjectionQuery`、`LifecycleReachableProjections` | `model-analysis.ts` | 還沒有：跨模型 guard 檢查（D263、D282）的組合是 P1-33，留在 specdesk |
 | 折疊（投影到一個 member、依 merge 表合併、非決定性） | `foldLifecycle` | `LifecycleFoldSpec`、`LifecycleFoldView`、`LifecycleFoldEdge`、`LifecycleFoldNondeterminism` | `model-fold.ts` | `lifecycle.fold_nondeterministic` 和 `folded` 檢視（fold 鏈的正規化、D301 的診斷、mermaid 留在 specdesk） |
 | 事件序列重放和第一個走不通的位置 | `replayLifecycleEvents` | `LifecycleReplay` | `model-replay.ts` | `event-path.ts` 的重放（D110 的引用解析、診斷種類、「經過檢查」留在 specdesk） |
-| 共用的上限 | — | `LifecycleAnalysisLimits`、`LifecycleAnalysisOptions`、`LifecycleAnalysisLimit`、`LifecycleAnalysisIncomplete` | `model-analysis.ts` | `lifecycle-lint.ts` 的 `LIFECYCLE_ANALYSIS_LIMITS`、`event-path.ts` 的 `EVENT_PATH_REPLAY_MAX_WORK` |
+| 共用的上限 | — | `LifecycleAnalysisLimits`、`LifecycleAnalysisOptions`、`LifecycleAnalysisLimit`、`LifecycleAnalysisIncomplete` | `model-analysis.ts` | `lifecycle-lint.ts` 的 `lifecycleAnalysisLimits()`、`event-path.ts` 的 `eventPathReplayMaxWork()`（D427 之後照設定換算） |
 
 - **規模**：lifecycle 的公開值從 24 個變成 30 個，型別多 17 個；沒有新的 diagnostic code（用完上限回傳 `{ status: 'incomplete', reason }`，`reason` 沿用 `BudgetLimit` 加上 `snapshots`、`transitions`，和測試計畫一樣）。
 - **預算**（2.3 節的 lifecycle 欄）：分析用同一個 `EngineBudget`，上限是 `maxWork`、`maxSnapshots`、`maxTransitions`，預設和測試計畫相同（10,000,000、50,000、250,000）。可達圖取自 `defineLifecycle` 已驗證的索引，只重新求值已驗證的邊，沒有第二個排程器；可達快照數超過 `maxSnapshots` 時不列舉。四種用可達圖的分析依 definition 和上限快取同一份圖。
