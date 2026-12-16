@@ -8,7 +8,7 @@ Sections 1 to 9 cover structured content. Sections 10 to 18 cover the method aro
 
 - Write every expected value in an examples row from the requirement text, a stakeholder's example or another spec, never from what `evaluate_expressions` computes. A row copied from the formula agrees with the formula by construction and cannot catch a formula that misreads the requirement (D328, D347).
 - Use `evaluate_expressions` only to check a formula you wrote: give inputs from a requirement example and compare the result with the number the requirement states. Its response repeats this rule in `claim`.
-- Suggested example rows (from a property counterexample in `validate_change_set`, or from an uncovered boundary or a surviving mutant in the Workbench Rule view) come with inputs filled and the expectation empty. Fill the expectation from the requirement; if the requirement does not answer it, ask, because the gap is a requirement gap (D347 (3)).
+- Suggested example rows (from a property counterexample in `validate_change_set`, from an uncovered boundary in `boundaries` on a Scenario read with `get_semantic_node` or in `get_coverage`, or from a surviving mutant in the Workbench Rule view) come with inputs filled and the expectation empty. Fill the expectation from the requirement; if the requirement does not answer it, ask, because the gap is a requirement gap (D347 (3)).
 - A value placeholder `{{value:<column>}}` in a step may only name a column of this Scenario's examples table, never a formula outside it, and a placeholder naming an expected column is refused unless every row gives that column: the exported value becomes a product-test expectation (11 §2).
 
 ## 2. What `source` on an examples row means

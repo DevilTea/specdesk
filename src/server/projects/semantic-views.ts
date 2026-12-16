@@ -1,12 +1,12 @@
 import type { Diagnostic } from '../../domain/validation'
-import type { DerivedIndex, IndexedResource } from '../../platform/derived-index/index'
+import type { DerivedIndex } from '../../platform/derived-index/index'
 import { coverageWithDecisions } from '../../platform/handoff/context'
 import type { HandoffSource } from '../../platform/handoff/pinned'
 import type { ImpactPolicy } from '../../platform/impact/semantic-diff'
 import { resourceDeleted } from '../../platform/semantic/anchors'
-import { FragmentDisplay } from '../../platform/semantic/fragment-display'
 import { indexSemanticSource, indexWorld } from '../../platform/semantic/index-contributors'
-import { localRelations, MAX_RELATION_LIMIT, type LocalRelations, type RelationNode, type RelationOptions } from '../../platform/semantic/local-relations'
+import { localRelations, type LocalRelations, type RelationNode, type RelationOptions } from '../../platform/semantic/local-relations'
+import { nodeTitles, nounReferences, type NounReferences } from '../../platform/semantic/node-extras'
 import { readSemanticNodeById, semanticOutline, SemanticReadError, type OutlineEntry, type OutlineOptions, type RuleSummary, type SemanticNodeReadOptions, type SemanticNodeView } from '../../platform/semantic/reads'
 import { coverageFindingView, ruleExampleValues, specMutationView, type RuleExamplesView } from '../../platform/semantic/rule-examples-view'
 import { LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
@@ -43,14 +43,13 @@ export type OutlineEntryView = Omit<OutlineEntry, 'revision' | 'rules'> & Readon
 
 export type SemanticOutlineView = Sourced & Readonly<{ entries: readonly OutlineEntryView[]; nextCursor?: string; diagnostics: readonly Diagnostic[] }>
 
-/** 引用一個名詞（或它的欄位、enum 值）的節點：`relations` 是用哪些引用，`elements` 是引用到它裡面的哪些元素。 */
-export type NounReference = Readonly<{ id: string; kind: string; deleted: boolean; title: string; relations: readonly string[]; elements?: readonly Readonly<{ id: string; kind: string }>[] }>
+export type { NounReference } from '../../platform/semantic/node-extras'
 
 export type SemanticNodeSourceView = Sourced & Omit<SemanticNodeView, 'resource' | 'rules'> & Readonly<{
 	resource: Omit<SemanticNodeView['resource'], 'revision'>
 	rules?: readonly Omit<RuleSummary, 'revision'>[]
-	/** 名詞才有（W-03i2）：被誰引用，依種類、ID 排序。`truncated` 是引用的節點超過局部關聯圖的上限，沒有列完。 */
-	referencedBy?: Readonly<{ nodes: readonly NounReference[]; truncated: boolean }>
+	/** 名詞才有（W-03i2，`node-extras.ts`）：被誰引用，依種類、ID 排序。`truncated` 是引用的節點超過局部關聯圖的上限，沒有列完。 */
+	referencedBy?: NounReferences
 }>
 
 export type SemanticRuleExamplesView = Sourced & RuleExamplesView
@@ -97,14 +96,6 @@ const withoutRevision = <T extends Readonly<{ revision: unknown }>>(value: T): O
 	return Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'revision')) as Omit<T, 'revision'>
 }
 
-function titleOf(resource: IndexedResource | undefined): string {
-	if (!resource) return ''
-	const holder = resource.kind === LIFECYCLE_RESOURCE_KIND ? resource.data.subject : resource.data
-	if (typeof holder !== 'object' || holder === null || Array.isArray(holder)) return ''
-	const { title, name } = holder as Readonly<{ title?: unknown; name?: unknown }>
-	return typeof title === 'string' ? title : typeof name === 'string' ? name : ''
-}
-
 export function createSemanticViewService(options: SemanticViewServiceOptions): SemanticViewService {
 	const policy = options.impactPolicy ?? PRODUCT_IMPACT_POLICY
 	const sources = createSpecSourceReader({ ...options, workspaceIndex: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX }, {
@@ -124,35 +115,6 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 		// 索引不會變：git session 裡只拿索引，其餘在外面算（留言串的讀取自己拿鎖）。
 		const loaded = await sources.read(projectId, source, async ({ index, commit, contains }) => ({ index, commit, contains }))
 		return { source, gitCommit: loaded.commit, ...await use(loaded.index, { projectId, source, contains: loaded.contains }) }
-	}
-
-	/** 關聯圖節點的顯示名稱：Rule 是 statement 的顯示字串，其他資源是標題，asset 是名稱；找不到時是空字串。 */
-	async function titlesOf(index: DerivedIndex, nodes: readonly RelationNode[]): Promise<(node: RelationNode) => string> {
-		const resources = new Map<string, IndexedResource>()
-		for (const resource of index.resources) if (!resources.has(resource.id)) resources.set(resource.id, resource)
-		const display = new FragmentDisplay(indexSemanticSource(index), [])
-		await display.load(nodes.flatMap(node => node.kind === 'rule' ? [resources.get(node.id)?.data.statement] : []))
-		return (node) => {
-			const resource = resources.get(node.id)
-			if (node.kind === 'rule') return resource ? display.show(resource.data.statement).text : ''
-			if (resource) return titleOf(resource)
-			const asset = index.assets.get(node.id)
-			return typeof asset?.data.name === 'string' ? asset.data.name : ''
-		}
-	}
-
-	/** 名詞被誰引用：局部關聯圖一層裡指向它的邊（連到它的欄位、enum 值的也算，`local-relations.ts`），依引用它的節點合起來。 */
-	async function nounReferences(index: DerivedIndex, id: string): Promise<NonNullable<SemanticNodeSourceView['referencedBy']>> {
-		const found = localRelations(index, id, { depth: 1, limit: MAX_RELATION_LIMIT })
-		if (!found) return { nodes: [], truncated: false }
-		const title = await titlesOf(index, found.nodes)
-		const nodes = found.nodes.flatMap((node): NounReference[] => {
-			const edges = found.edges.filter(edge => edge.to === id && edge.from === node.id)
-			if (edges.length === 0) return []
-			const elements = new Map(edges.flatMap(edge => edge.element ? [[edge.element.id, edge.element] as const] : []))
-			return [{ id: node.id, kind: node.kind, deleted: node.deleted, title: title(node), relations: [...new Set(edges.map(edge => edge.relation))].sort(), ...(elements.size > 0 ? { elements: [...elements.values()] } : {}) }]
-		})
-		return { nodes, truncated: found.truncated }
 	}
 
 	/** 追溯矩陣和 Rule 的邊界覆蓋共用的覆蓋（和交接的 `readiness` 同一份計算，D84）。 */
@@ -202,7 +164,7 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 			return reading(idOrSlug, actor, at, async (index) => {
 				const found = localRelations(index, id, relationOptions)
 				if (!found) throw new SemanticReadError('semantic.node_not_found', `${id} is not a node in this source.`)
-				const title = await titlesOf(index, found.nodes)
+				const title = await nodeTitles(index, found.nodes)
 				return { ...found, nodes: found.nodes.map(node => ({ ...node, title: title(node) })) }
 			})
 		},

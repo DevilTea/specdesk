@@ -55,7 +55,7 @@ const nodeSchema = z.object({
 	lifecycleViews: z.array(z.enum(LIFECYCLE_VIEW_NAMES)).min(1).max(LIFECYCLE_VIEW_NAMES.length).optional(),
 }).strict()
 
-const traceabilitySchema = z.object({
+export const traceabilitySchema = z.object({
 	at: handoffAtSchema,
 	feature: id.optional().describe('Only the Rules of this Feature.'),
 	offset: z.number().int().min(0).optional(),

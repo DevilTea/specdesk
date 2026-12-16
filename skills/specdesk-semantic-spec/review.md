@@ -5,9 +5,9 @@ Criteria for review Agents and humans checking a change set: structured content 
 ## How to read a change set
 
 1. `get_changes` lists what changed: nodes, and example rows as their own entries (kind exampleRow). Value changes propagate along formula and decision dependencies (D330); the dependents are not listed here but in `get_impact`, with relation expression.dependency or decisionTable.dependency.
-2. `get_semantic_node` on each changed Rule returns the key view of `expression` and `decisionTable`, plus `definitions` (per formula and Predicate: generated `text`, `dependencies`, type, unit, and `checks` with level `proved` or `sampled`) and `properties` (with `checks`). On a Scenario it returns `examples.rows`, each row computed the way validate does.
+2. `get_semantic_node` on each changed Rule returns the key view of `expression` and `decisionTable`, plus `definitions` (per formula and Predicate: generated `text`, `dependencies`, type, unit, and `checks` with level `proved` or `sampled`) and `properties` (with `checks`). A Rule with a decision table also has `decisionTableCheck`: the checker's findings and the regions of gaps, overlaps, contradictions and each row. On a Scenario it returns `examples.rows`, each row computed the way validate does, and `boundaries`: the boundary coverage of each Rule it demonstrates or reaches, with uncovered boundaries and suggested rows.
 3. `validate_change_set` lists every diagnostic with its level and, for checks, its `kind`: `knownContradiction`, `unfinished`, `checkIncomplete` or `information` (D265, D276).
-4. `get_impact` shows who references what changed; `get_implementation_context` with `at: { changeSetId }` and a `scope` shows `readiness` (blocking and advisory) and each Rule's evidence (kind, level, claim, assumptions) as an implementer will see it.
+4. `get_impact` shows who references what changed; `get_implementation_context` with `at: { changeSetId }` and a `scope` shows `readiness` (blocking and advisory) and each Rule's evidence (kind, level, claim, assumptions) as an implementer will see it. `get_coverage` lists the evidence of every Rule in the Workspace (or one Feature), so a Rule without evidence shows up even outside the scope you read.
 5. `evaluate_expressions` recomputes any formula, Predicate or decision table on inputs you choose, without writing.
 
 ## Checks
@@ -80,7 +80,7 @@ Criteria for review Agents and humans checking a change set: structured content 
 
 ### 9. Examples cover boundaries and discriminate
 
-- Read: each threshold in the Rule's comparisons (`eq`, `neq`, `gt`, `gte`, `lt`, `lte`), decision table interval ends and declared range ends; the rows' inputs. `evaluate_expressions` with a row's inputs and `comparisons: true` lists every comparison computed and both sides. The Workbench Rule view also shows boundary coverage and spec mutation results; no MCP tool returns them yet.
+- Read: each threshold in the Rule's comparisons (`eq`, `neq`, `gt`, `gte`, `lt`, `lte`), decision table interval ends and declared range ends; the rows' inputs. `evaluate_expressions` with a row's inputs and `comparisons: true` lists every comparison computed and both sides. Boundary coverage and suggested rows come with `boundaries` on a Scenario read with `get_semantic_node` and with each row of `get_coverage`. Spec mutation results are only in the Workbench Rule view; no MCP tool returns them yet.
 - Check: rows sit on each threshold and on both sides of it, so `gte` vs `gt` and an off-by-one threshold would be caught. Uncovered boundaries (`example.boundary_uncovered`) and surviving mutants (`example.weak`) are information only (D328, D360), but on a costly rule they are worth a row whose expectation comes from the requirement.
 - Finding: "No row at subtotal exactly 1000, so changing `gte 1000` to `gt 1000` goes unnoticed. Add a row with subtotal 1000 and the expected shipping from the requirement."
 

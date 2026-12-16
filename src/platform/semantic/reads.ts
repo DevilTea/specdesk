@@ -10,6 +10,7 @@ import { ruleDecisionTableReport } from './decision-table-check'
 import { decisionTableCheckView, type DecisionTableCheckView } from './decision-table-check-view'
 import { decisionTableColumnNames, decisionTableKeyView, decisionTableRegionNaming, type DecisionTableColumnName, type LifecycleModelLookup } from './decision-table-key-view'
 import { EXAMPLES_FIELD } from './examples'
+import type { NounReferences, ScenarioBoundary } from './node-extras'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { exampleRowResults, type ExampleFixture, type ExampleRowResult } from './examples-check'
 import { examplesColumnInfos, examplesColumnNames, examplesColumnViews, examplesKeyView, type ExampleColumnName } from './examples-key-view'
@@ -207,6 +208,17 @@ export type SemanticNodeView = Readonly<{
 	 * `values`、`expect` 裡寫這個欄用的 key，`display` 是欄的顯示名稱。
 	 */
 	examplesColumns?: readonly ExampleColumnName[]
+	/**
+	 * 名詞才有，讀取的服務另外加上（`node-extras.ts`，要整份衍生索引）：被誰引用。MCP 的 `get_semantic_node`（D425）和 Workbench 的節點檢視
+	 * （W-03i2）都帶；這個檔案的讀取函式不算。
+	 */
+	referencedBy?: NounReferences
+	/**
+	 * MCP 的讀取才有，讀取的服務另外加上（`get_semantic_node`，24 §1「Scenario 附上……邊界和建議的例子列」〔推得：D425〕；`node-extras.ts`）：
+	 * 沒有刪除、有例子表的 Scenario 示範的或例子列算到的每條 Rule 的邊界覆蓋和沒涵蓋的邊界（帶建議的例子列）。Workbench 在 Rule 檢視讀
+	 * （`ruleExamples`）。
+	 */
+	boundaries?: readonly ScenarioBoundary[]
 }>
 
 /**
@@ -252,7 +264,7 @@ export type SemanticNodeReadOptions = Readonly<{
 	decisionTableColumns?: boolean
 	/** 有例子表的 Scenario 另外帶每個欄的稱呼（`examplesColumns`）：Workbench 的節點檢視排表用（W-03i2）；MCP 的讀取不帶。 */
 	examplesColumns?: boolean
-	/** 有決策表的 Rule 另外帶檢查結果和分析出來的區域（`decisionTableCheck`）：Workbench 的節點檢視用（W-03i2）；MCP 的讀取不帶。 */
+	/** 有決策表的 Rule 另外帶檢查結果和分析出來的區域（`decisionTableCheck`）：Workbench 的節點檢視（W-03i2）和 MCP 的讀取（D425）都帶。 */
 	decisionTableCheck?: boolean
 }>
 

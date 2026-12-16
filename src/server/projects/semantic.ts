@@ -6,6 +6,10 @@ import { engineSnapshot } from '../../platform/derived-index/snapshot'
 import type { ProjectActor } from '../../platform/projects/service'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from '../../platform/semantic/collections'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
+import type { DerivedIndex } from '../../platform/derived-index/index'
+import { coverageWithoutDecisions } from '../../platform/handoff/context'
+import { EXAMPLES_FIELD } from '../../platform/semantic/examples'
+import { nounReferences, scenarioBoundaries } from '../../platform/semantic/node-extras'
 import { applySemanticBatch, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
 import { readDerivedScenarios, replayLifecycleEvents, type DerivedScenariosInput, type DerivedScenariosView, type EventReplayInput, type EventReplayView } from '../../platform/semantic/derived-scenarios'
 import { indexGuardAbstraction } from '../../platform/semantic/index-contributors'
@@ -175,8 +179,25 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		}
 	}
 
+	/**
+	 * 讀取另外附上、要整份衍生索引才算得出來的內容（24 §1 結構化內容「讀取」那一條，和 Workbench 的節點檢視同一份，`node-extras.ts`〔推得：
+	 * D250、D425〕）：名詞被誰引用（`referencedBy`）；沒有刪除、有例子表的 Scenario 的邊界和建議的例子列（`boundaries`）。Rule 的決策表檢查結果
+	 * 在 {@link readSemanticNodeById} 裡算（`decisionTableCheck`）。索引只在要用時建，和節點的讀取在同一次變更集的讀取裡。
+	 */
+	async function withIndexReads(view: SemanticNodeView, index: () => Promise<DerivedIndex>): Promise<SemanticNodeView> {
+		if (view.node.kind === 'noun') return { ...view, referencedBy: await nounReferences(await index(), view.node.id) }
+		if (view.node.kind === 'scenario' && !view.node.deleted && Object.hasOwn(view.node.data, EXAMPLES_FIELD)) {
+			const loaded = await index()
+			return { ...view, boundaries: await scenarioBoundaries(loaded, await coverageWithoutDecisions(loaded), view.node.id) }
+		}
+		return view
+	}
+
 	async function node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
-		const found = await options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => readSemanticNodeById(source, id, readOptions)))
+		const found = await options.changeSets().read(idOrSlug, changeSetId, actor, async (reader) => {
+			const read = await reader.snapshot(source => readSemanticNodeById(source, id, { ...readOptions, decisionTableCheck: true }))
+			return read.view ? { ...read, view: await withIndexReads(read.view, () => reader.derivedIndex(PRODUCT_WORKSPACE_INDEX)) } : read
+		})
 		if (!found.view) {
 			const skipped = found.diagnostics.length > 0 ? ` ${found.diagnostics.length} semantic file(s) could not be read and were skipped: ${found.diagnostics.map(item => item.path).join(', ')}.` : ''
 			throw new SemanticReadError('semantic.node_not_found', `${id} is not a semantic node in this change set.${skipped}`)
@@ -187,7 +208,10 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 
 	/** 用名稱讀一個定義（F-02 是名詞的 `key`；24 §1、D341：只看沒有刪除的定義，同名超過一個時不替呼叫端挑）。 */
 	async function nodeByKey(idOrSlug: string, changeSetId: string, key: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
-		const found = await options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => readSemanticNodeByKey(source, key, readOptions)))
+		const found = await options.changeSets().read(idOrSlug, changeSetId, actor, async (reader) => {
+			const read = await reader.snapshot(source => readSemanticNodeByKey(source, key, { ...readOptions, decisionTableCheck: true }))
+			return { ...read, view: await withIndexReads(read.view, () => reader.derivedIndex(PRODUCT_WORKSPACE_INDEX)) }
+		})
 		return found.diagnostics.length > 0 ? { ...found.view, diagnostics: [...found.view.diagnostics, ...found.diagnostics] } : found.view
 	}
 
