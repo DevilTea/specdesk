@@ -165,7 +165,8 @@ ImplementationContext
   - 只因定義依賴才帶進來、由範圍外的 Rule 持有的決策表：表上的已知矛盾照範圍內的表列進 `blocking`，有效的豁免涵蓋時改列 `advisory`、帶 `waiver`〔共識：D411〕。
     - 只算那張表上的已知矛盾：unique、deny-overrides 下的矛盾，和表完整時 guard 永遠產生或永遠不產生條件事件（D388）。表的未完成和檢查沒有完成不列，持有它的 Rule 的其他診斷（公式、性質、錨點）也不列，這些用 `uri` 讀得到〔推得：D411〕。
     - 持有那張表的 Rule 上的留言串只算記錄這張表的豁免的：Decision 的種類是 `waive`，`finding` 的位置在表上；沒有寫 `finding` 的豁免（涵蓋只牽涉那條 Rule 自己的全部已知矛盾，[11](11-semantic-spec.md) §7.4）現在涵蓋表上的已知矛盾才算，失效之後（那條 Rule 改了、表改好了）認不出它和表有關，不再列；寫了 `finding` 的失效之後照列，標明沒有效力。算不算照 §2 的規則（開在哪裡、merge 了沒有），算進來的列進 `decisions[]`。那條 Rule 上還開著的留言串、阻擋性留言串、沒有種類的 Decision、「接受為驗證依據」和豁免別處矛盾的 Decision 都不算〔推得：D126、D411〕。
-    - 沿依賴展開的公式和 Predicate 只帶內容：持有它們的範圍外 Rule 上的診斷不列。公式有已知矛盾（例如結果超出值域）時擋不擋這份交接，D411 沒有涵蓋，還沒有經 owner 決定（[handoff.md](../../plan/handoff.md) §3）；現在不擋，診斷用 `uri` 讀得到。
+    - 沿依賴展開的公式和 Predicate 只帶內容：持有它們的範圍外 Rule 上的診斷不列。~~公式有已知矛盾（例如結果超出值域）時擋不擋這份交接，D411 沒有涵蓋，還沒有經 owner 決定（[handoff.md](../../plan/handoff.md) §3）；現在不擋，診斷用 `uri` 讀得到。~~ 2026-12-16 由 D423 改成下一條。
+    - 展開的公式在自己的位置上有已知矛盾（例如 `formula.result_out_of_range`）時，比照上面的決策表擋這份交接：只算那個定義自己位置上的已知矛盾，列進 `blocking`；持有它的 Rule 上記錄這個矛盾的 `waive` Decision 照上面決策表的規則算，有效時改列 `advisory`〔共識：D423〕。實作排在 P1-31 之後（[handoff.md](../../plan/handoff.md) §2），在那之前照舊不擋。
   - 檢查標示寫出實際檢查了什麼，本身不影響測試依據覆蓋（[11](11-semantic-spec.md) §6）〔共識：D265〕。
   - ~~測試依據覆蓋承認衍生路徑：錨定在轉換上的 permission、invariant Rule 可以由衍生路徑示範，顯示成「衍生」（D242、D248）~~：2026-12-03 依 D264 改成下一條。
   - 測試依據覆蓋：每條 Rule~~、Clause~~ 至少有一個被接受的驗證依據，回報依據的種類（Scenario、測試案例、通過檢查器的決策表、invariant 錨點、人在 review 接受的其他依據，見 [11](11-semantic-spec.md) §6）；permission Rule 的事件可達只顯示「事件可達」，不算覆蓋；預設不阻擋〔共識：D264〕。
