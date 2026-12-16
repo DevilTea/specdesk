@@ -80,6 +80,16 @@ function bothNamings(elements: LifecycleElements) {
 			if (coverage === 'effects') result.effectCases = 'truncated'
 		}
 	}
+	// assertion 照名稱的排序一條一條查，共用一份工作量（bedrock `verifyLifecycleAssertions`）：用完時哪幾條已經查完、哪幾條是「檢查沒有
+	// 完成」由名稱的順序決定（和截斷的衍生路徑同一類，D337、D351〔判讀〕）。所以只比兩種名稱都查完的那幾條；一邊沒有完成的不比結果。
+	const assertions = (result: Record<string, unknown>) => result.assertions as Record<string, string> | undefined
+	const keyed = assertions(byKey)
+	const ided = assertions(byId)
+	if (keyed && ided) {
+		for (const element of new Set([...Object.keys(keyed), ...Object.keys(ided)])) {
+			if (keyed[element] !== ided[element] && (keyed[element] === 'incomplete' || ided[element] === 'incomplete')) keyed[element] = ided[element] = 'incomplete'
+		}
+	}
 	return { byKey, byId }
 }
 
@@ -141,6 +151,15 @@ describe('兩種名稱的分析結果相同，改 key 不改變 ID 名稱的輸�
 			const { byKey, byId } = bothNamings(imported(legacy))
 			expect(byId).toEqual(byKey)
 		}), { numRuns: RUNS })
+	})
+
+	// 上面的性質在 CI 上抽到的反例（seed -293479689）：assertion 共用的工作量用完時，key 名稱先查到一條失敗，ID 名稱的順序在查到它之前就用完，
+	// 回報「檢查沒有完成」。重放那一次，確認兩邊都查完的結果相同。
+	it('assertion 共用的工作量用完時：只比兩種名稱都查完的 assertion（重放 CI 上的反例）', { timeout: TIMEOUT }, () => {
+		fc.assert(fc.property(legacyLifecycleArbitrary, (legacy) => {
+			const { byKey, byId } = bothNamings(imported(legacy))
+			expect(byId).toEqual(byKey)
+		}), { seed: -293479689, path: '25', endOnFailure: true })
 	})
 
 	// 上面的性質在 CI 上抽到的反例（seed 748282864）縮成固定的例子：同一種 lint 診斷超過列出的上限時，列出哪幾筆照 member 路徑的
