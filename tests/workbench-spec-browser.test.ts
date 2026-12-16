@@ -912,7 +912,20 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect((await card.locator('[data-spec-noun-hint-definition]').innerText()).trim()).toBe('使用者的角色。')
 			expect(await card.locator('[data-spec-noun-hint-values]').innerText()).toContain('admin')
 			expect(await card.locator(`[data-spec-node-link="${ids.role}"]`).count()).toBe(1)
+			// 滑過打開的卡片不搶鍵盤焦點。
+			expect(await page.evaluate(() => document.activeElement?.closest('[data-spec-noun-hint-card]') === null)).toBe(true)
 			await page.mouse.move(0, 0)
+			await card.waitFor({ state: 'detached' })
+			// 滑過之後再點一下：卡片留著，不會閃一下就關掉；滑出也不關，按 Escape 才關。
+			await hint.hover()
+			await card.waitFor()
+			await hint.click()
+			await page.waitForTimeout(600)
+			expect(await card.count()).toBe(1)
+			await page.mouse.move(0, 0)
+			await page.waitForTimeout(600)
+			expect(await card.count()).toBe(1)
+			await page.keyboard.press('Escape')
 			await card.waitFor({ state: 'detached' })
 			// Scenario 第 2 層的步驟：名詞照樣有提示，值的佔位填第一列例子的值（admin）；點一下也打開。
 			node = await openNode(page, ids.s5!)
