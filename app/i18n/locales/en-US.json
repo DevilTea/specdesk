@@ -2209,6 +2209,8 @@
       "collapse": "Collapse \"{name}\"",
       "expandAll": "Expand all",
       "collapseAll": "Collapse all",
+      "hide": "Hide outline",
+      "show": "Show outline",
       "stories": "User stories and their features",
       "features": "Features",
       "featuresWithoutStory": "Features without a user story",
@@ -2253,6 +2255,7 @@
         "unmarkedNumbersHint": "Mark a meaningful number as a number fragment, and a number that is not a value (a section or decision number) as a plain-text fragment; marked numbers are no longer listed. This is information only."
       },
       "scenario": {
+        "steps": "Steps",
         "given": "Given",
         "when": "When",
         "then": "Then",
@@ -2570,6 +2573,7 @@
         "summary": "Example rows that reach this rule: {rows}. Thresholds with examples on both sides: {thresholds}. Ends of declared ranges with an example: {ends}."
       },
       "findings": "What the examples do not cover yet",
+      "collapsedFindings": "The examples do not cover {n} place yet | The examples do not cover {n} places yet",
       "suggested": "Suggested example row",
       "suggestedWith": "Suggested example row ({reason})",
       "suggestedHint": "Suggestions are only shown, not saved. Fill in the expected values from the requirement.",

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import SpecSection from './SpecSection.vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
@@ -36,14 +37,12 @@ const hasPosition = computed(() => (layout.value?.rows ?? []).some(row => row.re
 </script>
 
 <template>
-  <section
+  <SpecSection
     v-if="layout"
-    class="space-y-2"
+    name="scenario-examples"
+    :title="t('spec.examples.title')"
     data-spec-examples
   >
-    <h4 class="text-sm font-medium text-highlighted">
-      {{ t('spec.examples.title') }}
-    </h4>
     <p
       v-if="!evaluated"
       class="text-sm text-muted"
@@ -221,5 +220,5 @@ const hasPosition = computed(() => (layout.value?.rows ?? []).some(row => row.re
         </tbody>
       </table>
     </div>
-  </section>
+  </SpecSection>
 </template>

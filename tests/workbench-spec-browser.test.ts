@@ -166,6 +166,15 @@ async function openNode(page: Page, id: string, branch?: string): Promise<Locato
 	await node.locator('[data-spec-node-heading]').waitFor({ timeout: 15_000 })
 	return node
 }
+/**
+ * 打開一個可以收合的區塊（`SpecSection`）；已經展開就不動。分析的細節（例子怎麼用到 Rule、折疊圖、可用事件表）預設收合，使用者按過的選擇
+ * 記在瀏覽器，同一個測試裡後面的節點會沿用。
+ */
+async function expand(section: Locator): Promise<void> {
+	const toggle = section.locator('[data-spec-section-toggle]').first()
+	if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click()
+	await expect.poll(() => section.getAttribute('data-spec-section-open')).toBe('true')
+}
 /** 一行只有一個籠統的字（「Checked」「Verified」「Passed」），沒寫檢查了什麼（D265）。 */
 const GENERIC_CHECK = /^\s*(?:checked|verified|validated|passed|ok)\s*$/imu
 
@@ -174,8 +183,12 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 		const { context, page } = await signedIn()
 		try {
 			await go(page, `/projects/${slug}`)
+			// 版面：一般的分頁是置中的欄，Spec 分頁用滿內容區的寬度。
+			await page.locator('[data-project-tabs]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-project-width]').getAttribute('data-project-width')).toBe('centered')
 			await page.locator(`[data-project-tabs] a[href="/projects/${slug}/spec"]`).click()
 			await page.locator('[data-spec-outline]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-project-width]').getAttribute('data-project-width')).toBe('full')
 			// 沒有指定來源時是新變更集的預設目標分支（這裡是 main，不是照名稱排第一的 dev）；畫面寫出看的是哪一份和它的 commit（D83、D84）。
 			expect(await page.locator('[data-spec-source]').getAttribute('data-spec-source-kind')).toBe('branch')
 			expect((await page.locator('[data-spec-source-branch]').innerText()).trim()).toBe('main')
@@ -204,6 +217,35 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect((await node.locator('[data-spec-anchor] [data-spec-anchor-display]').innerText()).trim()).toBe('open')
 			expect(await node.locator('[data-spec-anchor]').innerText()).toContain('門')
 			expect(await page.locator(`[data-spec-outline-node="${ids.r1}"]`).first().getAttribute('aria-current')).toBe('true')
+			// 摘要：種類、名稱和所屬的 Feature 在最上面；錨點是預設展開的區塊，標題旁邊寫出幾個。
+			const summary = node.locator('[data-spec-node-summary]')
+			expect(await summary.locator('[data-spec-node-heading]').count()).toBe(1)
+			expect(await summary.locator(`[data-spec-node-link="${ids.f}"]`).innerText()).toContain('門禁')
+			const anchorSection = node.locator('[data-spec-anchors]')
+			expect(await anchorSection.getAttribute('data-spec-section-open')).toBe('true')
+			expect((await anchorSection.locator('[data-spec-section-summary]').innerText()).trim()).toBe('1')
+			// 收合錨點：內容不顯示、元素還在；再展開。
+			await anchorSection.locator('[data-spec-section-toggle]').click()
+			expect(await anchorSection.locator('[data-spec-section-toggle]').getAttribute('aria-expanded')).toBe('false')
+			expect(await node.locator('[data-spec-anchor]').isVisible()).toBe(false)
+			expect(await node.locator('[data-spec-anchor]').count()).toBe(1)
+			await expand(anchorSection)
+			expect(await node.locator('[data-spec-anchor]').isVisible()).toBe(true)
+			// 寬螢幕的大綱固定在畫面上；收合之後節點的欄變寬，重新載入還是收合，再展開回來。
+			const panel = page.locator('[data-spec-outline-panel]')
+			expect(await panel.evaluate(element => getComputedStyle(element).position)).toBe('sticky')
+			const narrow = (await node.boundingBox())!.width
+			await page.locator('[data-spec-outline-panel-toggle]').click()
+			expect(await panel.getAttribute('data-spec-outline-panel-open')).toBe('false')
+			expect(await page.locator('[data-spec-outline-panel-toggle]').getAttribute('aria-expanded')).toBe('false')
+			expect(await page.locator('[data-spec-outline]').isVisible()).toBe(false)
+			await expect.poll(async () => (await node.boundingBox())!.width).toBeGreaterThan(narrow + 200)
+			await page.reload({ waitUntil: 'networkidle' })
+			await node.locator('[data-spec-node-heading]').waitFor({ timeout: 15_000 })
+			expect(await panel.getAttribute('data-spec-outline-panel-open')).toBe('false')
+			await page.locator('[data-spec-outline-panel-toggle]').click()
+			await page.locator('[data-spec-outline]').waitFor()
+			expect(await panel.getAttribute('data-spec-outline-panel-open')).toBe('true')
 			// 局部關聯圖：一層是它的 Feature、錨定的 Lifecycle、示範它的 Scenario；兩層多出 Feature 另外連到的節點（D142）。
 			const relations = page.locator('[data-spec-relations]')
 			await relations.locator('[data-spec-relations-list]').waitFor({ timeout: 15_000 })
@@ -535,7 +577,11 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await node.locator('[data-spec-lifecycle-folded] [data-spec-lifecycle-folded-none]').count()).toBe(1)
 			expect(await node.locator('[data-spec-lifecycle-folded] [data-spec-state-diagram]').count()).toBe(0)
 			// 可用事件表按了才算：每個可達狀態一列，每個事件一欄，寫出會到哪個狀態或「不能發生」。
+			// 折疊圖和可用事件表是預設收合的區塊。
+			expect(await node.locator('[data-spec-lifecycle-folded]').getAttribute('data-spec-section-open')).toBe('false')
 			const enabled = node.locator('[data-spec-lifecycle-enabled]')
+			expect(await enabled.getAttribute('data-spec-section-open')).toBe('false')
+			await expand(enabled)
 			expect(await enabled.locator('[data-spec-lifecycle-enabled-table]').count()).toBe(0)
 			await enabled.locator('[data-spec-lifecycle-enabled-load]').click()
 			const table = enabled.locator('[data-spec-lifecycle-enabled-table]')
@@ -584,8 +630,12 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await regions.locator('[data-spec-region]').count()).toBe(4)
 			expect(await check.locator('[data-spec-decision-guards]').count()).toBe(0)
 			// 這條 Rule 沒有公式和 Predicate：例子上沒有值可以列，照實寫。
+			// 例子怎麼用到這條 Rule 是預設收合的區塊；沒有沒涵蓋的地方時，標題旁邊不寫東西。
 			const examples = rule.locator('[data-spec-rule-examples]')
+			expect(await examples.getAttribute('data-spec-section-open')).toBe('false')
+			await expand(examples)
 			await examples.locator('[data-spec-rule-examples-empty]').waitFor({ timeout: 15_000 })
+			expect(await examples.locator('[data-spec-rule-examples-summary]').count()).toBe(0)
 			expect(await examples.locator('[data-spec-rule-examples-values]').count()).toBe(0)
 			expect(await rule.locator('[data-spec-definitions]').count()).toBe(0)
 			expect(await page.locator('[data-spec-page]').innerText()).not.toMatch(GENERIC_CHECK)
@@ -672,6 +722,9 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 
 			// 在例子上的值：每一列例子一列，公式和 Predicate 各一欄。
 			const examples = fee.locator('[data-spec-rule-examples]')
+			// 例子還有沒涵蓋的地方：收起來也寫在標題旁邊。
+			expect((await examples.locator('[data-spec-rule-examples-summary]').innerText()).trim()).toBe('The examples do not cover 1 place yet')
+			await expand(examples)
 			await examples.locator('[data-spec-rule-examples-values]').waitFor({ timeout: 15_000 })
 			expect(await examples.locator('[data-spec-rule-examples-row]').count()).toBe(3)
 			expect(await texts(page, '[data-spec-rule-examples-values] thead th code')).toEqual(['fee', 'waived'])

@@ -42,6 +42,12 @@ const section = computed(() => route.path.slice(base.value.length).replace(/^\/+
 
 const SETUP_SECTIONS = new Set(['setup', 'members', 'roles', 'settings'])
 
+/**
+ * 內容寬的分頁（語意規格的大綱和節點、追溯矩陣、關係圖）在頁面設 `definePageMeta({ projectWidth: 'full' })`，用滿整個內容區的寬度；
+ * 其他分頁維持置中、最寬 `max-w-6xl` 的欄。滿版的分頁自己把文字段落限制在 DESIGN.md 的行寬（`max-w-measure`）。
+ */
+const fullWidth = computed(() => route.meta.projectWidth === 'full')
+
 // 收件匣（27 §5、D150）：我是成員、專案的狀態讓我讀內容時才有這個分頁，才讀未讀數；換分頁時重新讀（別人 mention 我不會主動通知頁面）。
 const inboxReadable = computed(() => Boolean(membership.value) && project.value !== undefined && !context.refusal('content.read'))
 const inboxUnread = provideInboxUnread(context, () => inboxReadable.value, t('inbox.loadError'))
@@ -131,7 +137,11 @@ const notMemberActions = computed(() => {
       </div>
     </template>
     <div class="min-h-0 flex-1 overflow-y-auto">
-      <div class="mx-auto w-full max-w-6xl space-y-4 px-4 pt-6 pb-8 sm:px-6">
+      <div
+        class="mx-auto w-full space-y-4 px-4 pt-6 pb-8 sm:px-6"
+        :class="fullWidth ? 'max-w-none' : 'max-w-6xl'"
+        :data-project-width="fullWidth ? 'full' : 'centered'"
+      >
         <UAlert
           v-if="notFound"
           color="neutral"

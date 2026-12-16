@@ -4,6 +4,7 @@ import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { SemanticNodeSourceView, SemanticRuleExamplesView } from '../../../src/server/projects/semantic-views'
 import SpecFindings from './SpecFindings.vue'
+import SpecSection from './SpecSection.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import { useAction } from '../../composables/useAction'
 import { useProject } from '../../composables/useProject'
@@ -72,13 +73,21 @@ async function loadMutation(): Promise<void> {
 </script>
 
 <template>
-  <section
-    class="space-y-3"
+  <SpecSection
+    name="rule-examples"
+    :title="t('spec.ruleExamples.title')"
+    :default-open="false"
+    body-class="space-y-3"
     data-spec-rule-examples
   >
-    <h4 class="text-sm font-medium text-highlighted">
-      {{ t('spec.ruleExamples.title') }}
-    </h4>
+    <!-- 預設收合：例子還有沒涵蓋的地方時，收起來也寫在標題旁邊。 -->
+    <template #summary>
+      <span
+        v-if="view && !failed && view.findings.length"
+        class="text-warning"
+        data-spec-rule-examples-summary
+      >{{ t('spec.ruleExamples.collapsedFindings', { n: view.findings.length }, view.findings.length) }}</span>
+    </template>
     <WbLoadError
       v-if="failed && read.error.value"
       :title="t('spec.ruleExamples.loadError')"
@@ -348,5 +357,5 @@ async function loadMutation(): Promise<void> {
         </template>
       </div>
     </template>
-  </section>
+  </SpecSection>
 </template>
