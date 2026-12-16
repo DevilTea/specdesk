@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue'
+import { computed } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
-import type { ReadingStateView, ScenarioPathView } from '../../../src/platform/semantic/feature-reading'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
 import { SPEC_KIND_ICONS } from '../../utils/spec-view'
 import SpecProblemLine from './SpecProblemLine.vue'
+import SpecScenarioPath from './SpecScenarioPath.vue'
+import SpecStepText from './SpecStepText.vue'
 import SpecRuleExample from './SpecRuleExample.vue'
 
 /**
@@ -26,37 +27,6 @@ const rules = computed(() => props.view.rules ?? [])
 const main = computed(() => reading.value?.main)
 const steps = computed(() => main.value?.steps ? (['given', 'when', 'then'] as const).map(section => ({ section, lines: main.value!.steps![section] })).filter(item => item.lines.length) : [])
 
-/** 狀態的名稱：有 title 用 title（D437），沒有時用 `key`。 */
-const stateName = (state: ReadingStateView) => state.title ?? state.key
-
-/**
- * 路徑的每一步：第一步是初始狀態（全部 member），之後每一步是事件和變了的狀態（同一個 member 沒變的不重複寫）。
- */
-const path = computed(() => {
-	const found: ScenarioPathView | undefined = main.value?.path
-	if (!found?.steps) return []
-	let previous = new Map<string, string>()
-	return found.steps.map((step, index) => {
-		const now = new Map(step.states.map(state => [state.member ?? '', state.id]))
-		const states = index === 0 ? step.states : step.states.filter(state => previous.get(state.member ?? '') !== state.id)
-		previous = now
-		return { index, event: step.event, states }
-	})
-})
-/**
- * 按了路徑上的哪個狀態：它的說明（narrative）寫在路徑下面。滑鼠停著也看得到（提示框），但手機沒有滑鼠，要能點。
- * 換了主情境就收起來。
- */
-const opened = shallowRef<string>()
-watch(() => main.value?.id, () => { opened.value = undefined })
-const stateKey = (state: ReadingStateView) => `${state.member ?? ''}=${state.id}`
-const openedState = computed(() => {
-	if (opened.value === undefined) return undefined
-	for (const step of path.value) for (const state of step.states) if (stateKey(state) === opened.value) return state
-	return undefined
-})
-const toggle = (state: ReadingStateView) => { opened.value = opened.value === stateKey(state) ? undefined : stateKey(state) }
-const multiMember = computed(() => (main.value?.path?.steps?.[0]?.states.length ?? 0) > 1)
 </script>
 
 <template>
@@ -176,119 +146,16 @@ const multiMember = computed(() => (main.value?.path?.steps?.[0]?.states.length 
               v-for="(line, index) in group.lines"
               :key="index"
             >
-              <bdi>{{ line }}</bdi>
+              <SpecStepText :text="line" />
             </li>
           </ol>
         </div>
 
-        <!-- 在狀態圖上走過的狀態：事件編號，狀態滑過看敘述 -->
-        <div
+        <!-- 在狀態圖上走過的狀態：事件編號，有說明的狀態按了看說明 -->
+        <SpecScenarioPath
           v-if="main.path"
-          class="space-y-2"
-          data-spec-reading-path
-          :data-spec-reading-path-status="main.path.status"
-        >
-          <h5 class="text-xs font-medium text-muted">
-            <template v-if="main.path.lifecycleTitle">
-              {{ t('spec.reading.pathOf', { lifecycle: main.path.lifecycleTitle }) }}
-            </template>
-            <template v-else>
-              {{ t('spec.reading.path') }}
-            </template>
-          </h5>
-          <p
-            v-if="main.path.status !== 'walked'"
-            class="text-sm text-muted"
-          >
-            {{ t(`spec.reading.pathStatus.${main.path.status}`) }}
-          </p>
-          <ol
-            v-else
-            class="flex flex-wrap items-center gap-x-2 gap-y-2 text-sm"
-          >
-            <li
-              v-for="step in path"
-              :key="step.index"
-              class="flex flex-wrap items-center gap-2"
-              data-spec-reading-path-step
-            >
-              <template v-if="step.event">
-                <UIcon
-                  name="i-lucide-arrow-right"
-                  class="size-4 text-dimmed"
-                  aria-hidden="true"
-                />
-                <span class="inline-flex items-center gap-1 text-muted">
-                  <span
-                    class="inline-flex size-5 items-center justify-center rounded-full bg-elevated text-xs tabular-nums"
-                    :aria-label="t('spec.reading.stepNumber', { n: step.index })"
-                  >{{ step.index }}</span>
-                  <bdi>{{ step.event.title ?? step.event.key }}</bdi>
-                </span>
-                <UIcon
-                  name="i-lucide-arrow-right"
-                  class="size-4 text-dimmed"
-                  aria-hidden="true"
-                />
-              </template>
-              <template
-                v-for="state in step.states"
-                :key="stateKey(state)"
-              >
-                <UTooltip
-                  v-if="state.narrative"
-                  :text="state.narrative"
-                >
-                  <button
-                    type="button"
-                    class="inline-flex min-h-(--wb-target) items-center gap-1 rounded-md border px-2 py-0.5 hover:bg-elevated/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                    :class="state.final ? 'border-primary text-highlighted' : 'border-default text-default'"
-                    :aria-expanded="opened === stateKey(state)"
-                    aria-controls="spec-reading-state-narrative"
-                    data-spec-reading-state
-                    :data-spec-reading-state-final="state.final ? 'true' : undefined"
-                    @click="toggle(state)"
-                  >
-                    <span
-                      v-if="multiMember && (state.memberTitle || state.member)"
-                      class="text-xs text-muted"
-                    ><bdi>{{ state.memberTitle ?? state.member }}</bdi></span>
-                    <bdi>{{ stateName(state) }}</bdi>
-                    <UIcon
-                      name="i-lucide-info"
-                      class="size-3.5 text-dimmed"
-                      aria-hidden="true"
-                    />
-                  </button>
-                </UTooltip>
-                <span
-                  v-else
-                  class="inline-flex items-center gap-1 rounded-md border px-2 py-0.5"
-                  :class="state.final ? 'border-primary text-highlighted' : 'border-default text-default'"
-                  data-spec-reading-state
-                  :data-spec-reading-state-final="state.final ? 'true' : undefined"
-                >
-                  <span
-                    v-if="multiMember && (state.memberTitle || state.member)"
-                    class="text-xs text-muted"
-                  ><bdi>{{ state.memberTitle ?? state.member }}</bdi></span>
-                  <bdi>{{ stateName(state) }}</bdi>
-                </span>
-              </template>
-            </li>
-          </ol>
-          <!-- 按了的狀態的說明 -->
-          <p
-            v-if="openedState?.narrative"
-            id="spec-reading-state-narrative"
-            class="max-w-measure rounded-md bg-elevated/50 px-3 py-2 text-sm whitespace-pre-line text-default"
-            data-spec-reading-state-narrative
-          >
-            <bdi class="font-medium">{{ stateName(openedState) }}</bdi>
-            <span class="mx-1 text-muted">{{ t('spec.reading.example.colon') }}</span>
-            <bdi>{{ openedState.narrative }}</bdi>
-          </p>
-        </div>
+          :path="main.path"
+        />
       </div>
     </section>
 

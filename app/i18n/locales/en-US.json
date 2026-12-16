@@ -2278,6 +2278,14 @@
       "relations": {
         "show": "Show related nodes",
         "hide": "Hide related nodes"
+      },
+      "valueOf": "the value of the column {column}",
+      "scenario": {
+        "demonstrates": "Demonstrates {list}",
+        "fromRow": "With the values of the example \"{row}\":",
+        "steps": "Steps",
+        "through": "Scenarios that go through here",
+        "throughHint": "Pick a scenario to mark its path on the state diagram."
       }
     },
     "node": {

@@ -868,4 +868,33 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 		}
 		finally { await close(context, page) }
 	}, 120_000)
+	it('shows a Scenario in reading mode with its path on the state diagram, and highlights the path of a Scenario on its Lifecycle (D435 (5))', async () => {
+		const { context, page } = await signedIn()
+		try {
+			let node = await openNode(page, ids.s1!)
+			await node.locator('[data-spec-mode-switch] [data-spec-mode="reading"]').click()
+			// 第 1 層：它示範哪條 Rule。第 2 層：路徑和整張門的狀態圖，open 這條轉換是第 1 步。
+			await node.locator('[data-spec-reading-scenario]').waitFor({ timeout: 15_000 })
+			expect(await node.locator(`[data-spec-reading-demonstrates] [data-spec-node-link="${ids.r1}"]`).count()).toBe(1)
+			expect(await node.locator('[data-spec-reading-path]').getAttribute('data-spec-reading-path-status')).toBe('walked')
+			const diagram = node.locator('[data-spec-reading-path-diagram]')
+			await diagram.waitFor()
+			expect(await diagram.locator('[data-spec-state-edge-steps="1"]').count()).toBe(1)
+			expect(await diagram.locator('[data-spec-state-node-on-path="true"]').count()).toBe(2)
+			// 第 3 層收著：按了才看到例子表和關聯。
+			expect(await node.locator('[data-spec-reading-full]').getAttribute('aria-expanded')).toBe('false')
+			// Lifecycle 頁：列出經過它的 Scenario，點了狀態圖標出路徑，再點一次取消。
+			node = await openNode(page, ids.door!)
+			const pick = node.locator(`[data-spec-lifecycle-scenarios] [data-spec-lifecycle-scenario="${ids.s1}"]`)
+			await pick.waitFor({ timeout: 15_000 })
+			expect(await node.locator('[data-spec-state-edge-steps]').count()).toBe(0)
+			await pick.click()
+			expect(await pick.getAttribute('aria-pressed')).toBe('true')
+			await node.locator('[data-spec-state-edge-steps="1"]').first().waitFor()
+			await pick.click()
+			expect(await pick.getAttribute('aria-pressed')).toBe('false')
+			expect(await node.locator('[data-spec-state-edge-steps]').count()).toBe(0)
+		}
+		finally { await close(context, page) }
+	}, 120_000)
 })

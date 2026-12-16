@@ -218,7 +218,7 @@ export function nounElementNames(layout: NounTypeLayout | undefined): ReadonlyMa
 // ---- Lifecycle 的圖 ----
 
 /** 伺服器給的一個 member 的狀態圖（`lifecycleViews.diagrams.members[]`）。 */
-export type MemberDiagramLike = Readonly<{ initial: string; states: readonly Readonly<{ name: string; key: string; final: boolean }>[]; transitions: readonly Readonly<{ source: string; event: string; target: string }>[] }>
+export type MemberDiagramLike = Readonly<{ initial: string; states: readonly Readonly<{ name: string; key: string; final: boolean; title?: string }>[]; transitions: readonly Readonly<{ source: string; event: string; target: string }>[] }>
 /** 伺服器給的折疊圖（`lifecycleViews.folded`，`status: 'complete'` 時）。 */
 export type FoldedDiagramLike = Readonly<{ initial: string; states: readonly string[]; edges: readonly Readonly<{ source: string; target: string; events: readonly string[] }>[] }>
 
@@ -228,7 +228,8 @@ export type DiagramInput = Readonly<{ states: readonly DiagramState[]; transitio
 export function memberDiagramInput(member: MemberDiagramLike): DiagramInput {
 	return {
 		initial: member.initial,
-		states: member.states.map(state => ({ id: state.name, label: state.name, final: state.final })),
+		// 方塊上寫狀態的 title，沒有時寫名稱（D437）。
+		states: member.states.map(state => ({ id: state.name, label: state.title ?? state.name, final: state.final })),
 		transitions: member.transitions.map(transition => ({ source: transition.source, target: transition.target, label: transition.event })),
 	}
 }
@@ -240,4 +241,34 @@ export function foldedDiagramInput(folded: FoldedDiagramLike): DiagramInput {
 		states: folded.states.map(state => ({ id: state, label: state })),
 		transitions: folded.edges.flatMap(edge => edge.events.map(event => ({ source: edge.source, target: edge.target, label: event }))),
 	}
+}
+
+/** 狀態圖上一條轉換的身分（`source` 到 `target`）：路徑上色用。 */
+export const diagramEdgeKey = (source: string, target: string): string => `${source}\u0000${target}`
+
+/** 路徑在一張狀態圖上要上色的狀態，和每條轉換是第幾步（事件編號，從 1 起）。 */
+export type DiagramHighlight = Readonly<{ states: ReadonlySet<string>; edges: ReadonlyMap<string, readonly number[]> }>
+
+type PathStepLike = Readonly<{ states: readonly Readonly<{ key: string; member?: string }>[] }>
+
+/**
+ * 一個 Scenario 的路徑在一個 member 的狀態圖上（11 §6〔共識：D435 (5)〕）：走過的狀態，和每一步從哪個狀態到哪個狀態。`steps[0]` 是初始狀態。
+ * 狀態以名稱對到圖上的方塊（根是 FSM 時 `member` 是 `undefined`）。`moved`：只有這個 member 的狀態變了才算一步（組合的 Lifecycle 每個 member
+ * 一張圖；別的 member 動了，這張圖不畫）；根是 FSM 時每個事件都算（自我轉換也是一步）。這個 member 不在路徑上時是 `undefined`。
+ */
+export function pathHighlight(steps: readonly PathStepLike[], member: string | undefined, moved: boolean): DiagramHighlight | undefined {
+	const states = new Set<string>()
+	const edges = new Map<string, number[]>()
+	let previous: string | undefined
+	for (const [index, step] of steps.entries()) {
+		const state = step.states.find(item => item.member === member)?.key
+		if (state === undefined) continue
+		states.add(state)
+		if (index > 0 && previous !== undefined && (!moved || previous !== state)) {
+			const key = diagramEdgeKey(previous, state)
+			edges.set(key, [...edges.get(key) ?? [], index])
+		}
+		previous = state
+	}
+	return states.size === 0 ? undefined : { states, edges }
 }
