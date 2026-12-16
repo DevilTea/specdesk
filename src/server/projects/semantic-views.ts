@@ -126,9 +126,14 @@ async function ruleExamplesOf(index: DerivedIndex, source: SemanticSource, rules
 
 /** 一個節點自己的已知矛盾和覆蓋缺口（validate 的結果，每份索引算一次）。 */
 async function problemsOf(index: DerivedIndex, id: string): Promise<Readonly<{ problems?: Readonly<{ knownContradiction: number; coverageGap: number }> }>> {
+	return problemCounts(await validationOf(index), id)
+}
+
+/** 位置在 `id` 這個節點的已知矛盾和覆蓋缺口有幾個（D439 (3)：只算這個節點自己的）；都沒有時是空物件。 */
+export function problemCounts(diagnostics: readonly Readonly<{ node?: string; kind?: string }>[], id: string): Readonly<{ problems?: Readonly<{ knownContradiction: number; coverageGap: number }> }> {
 	let knownContradiction = 0
 	let coverageGap = 0
-	for (const diagnostic of await validationOf(index)) {
+	for (const diagnostic of diagnostics) {
 		if (diagnostic.node !== id) continue
 		if (diagnostic.kind === 'knownContradiction') knownContradiction += 1
 		else if (diagnostic.kind === 'coverageGap') coverageGap += 1

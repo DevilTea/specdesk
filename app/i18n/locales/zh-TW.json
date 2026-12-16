@@ -2259,7 +2259,10 @@
         "noTransition": "沒有會發生「{event}」的狀態",
         "listSeparator": "、",
         "none": "還沒有例子。",
-        "title": "例子"
+        "title": "例子",
+        "cellFlag": "{label}：{value}",
+        "predicate": "「{label}」{value}",
+        "why": "原因：{why}"
       },
       "problems": {
         "contradictions": "{n} 個已知矛盾 | {n} 個已知矛盾",
@@ -2268,8 +2271,9 @@
         "details": "看細節"
       },
       "full": {
-        "show": "看完整內容",
-        "hide": "收起完整內容"
+        "show": "展開細節",
+        "hide": "收起細節",
+        "authorHint": "錨點、檢查結果和表的名稱只在作者模式顯示。"
       },
       "relations": {
         "show": "看關聯",

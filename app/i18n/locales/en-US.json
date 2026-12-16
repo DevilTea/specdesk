@@ -2259,7 +2259,10 @@
         "noTransition": "No state where {event} can happen",
         "listSeparator": ", ",
         "none": "No example yet.",
-        "title": "Example"
+        "title": "Example",
+        "cellFlag": "{label}: {value}",
+        "predicate": "“{label}” {value}",
+        "why": "Why: {why}"
       },
       "problems": {
         "contradictions": "{n} known contradiction | {n} known contradictions",
@@ -2268,8 +2271,9 @@
         "details": "See details"
       },
       "full": {
-        "show": "Show full content",
-        "hide": "Hide full content"
+        "show": "Show details",
+        "hide": "Hide details",
+        "authorHint": "Anchors, check results and table names show only in author mode."
       },
       "relations": {
         "show": "Show related nodes",

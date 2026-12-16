@@ -372,6 +372,13 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           data-spec-reading-full
           @click="fullOpen = !fullOpen"
         />
+        <p
+          v-if="ruleReading && fullOpen"
+          class="text-xs text-muted"
+          data-spec-reading-author-hint
+        >
+          {{ t('spec.reading.full.authorHint') }}
+        </p>
 
 
 
