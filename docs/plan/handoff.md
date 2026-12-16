@@ -645,6 +645,7 @@ CI 上遇到這種失敗時，確認和 PR 無關再重跑那個 job，並在回
 - **沒有 OpenSSH client**：`tests/g0-git.test.ts` 有 3 個、`tests/platform-projects-g0.test.ts` 有 1 個測試直接呼叫 `ssh`、`ssh-keygen`，沒裝就失敗（`ENOENT`）；裝 `openssh-client` 之後通過。
 - **以 root 執行**：靠 `chmod` 擋住寫入的測試會失敗，因為 root 不受檔案權限限制：`tests/assets.test.ts` 1 個（D215 的權限失敗）、`tests/platform-projects-review-archive.test.ts` 2 個（D297 的清理失敗）。改用一般使用者執行同樣的檔案就通過。
 - **git 2.43.0**：`tests/platform-projects-g0.test.ts` 的「repository is gone after the clone (D202)」和「only if the settings are still the ones the fetch started with (F4)」失敗。這兩個測試把本機的遠端 repo 改名後 fetch，預期分類是 `not_found`；git 2.43.0 的 `git-upload-pack --strict` 遇到不存在的路徑時印的是 `detected dubious ownership`，所以分類成 `local`。CI 的 runner 是 git 2.56.1，這兩個測試會過。本機路徑的遠端只有測試會用（`allowLocalRemotes`）。
+- **本機的 PostgreSQL 用 trust、沒有密碼**（2026-12-16，P1-31 時的雲端環境）：`tests/platform-database.test.ts` 的「keeps a wrong password out of an authentication error」（錯的密碼也連得上）和 `tests/platform-accounts-http.test.ts` 在 postgres 的「shows the effective platform settings … without any secret value」（沒有密碼的 URL 原樣顯示，測試把整個 URL 當成秘密）失敗。CI 的 PostgreSQL 有密碼，這兩個會過；本機要跑就給資料庫設密碼。
 - **下載不到 Chromium 的環境**：`tests/*-browser.test.ts`（11 個檔案）跑不了，只能靠 CI。其餘的測試可以用 `pnpm exec vitest run --exclude 'tests/*-browser.test.ts'` 跑。
 
 ## 6. CI 和 merge
