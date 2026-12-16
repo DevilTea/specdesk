@@ -89,6 +89,11 @@ export type ExpressionReference = Readonly<{
 /** 一條 Rule 裡的一個定義（公式或 Predicate），依 ID 排序。 */
 export type RuleDefinition = Readonly<{ kind: DefinitionKind; id: string; key: string; title?: string; path: string; formula?: StoredFormula; predicate?: StoredPredicate }>
 
+/** 公式、Predicate 在持有它的 Rule 檔案裡的位置（JSON pointer）：它的診斷都在這裡（`expression-sampling.ts`）。 */
+export function definitionPath(kind: DefinitionKind, id: string): string {
+	return `/expression/${kind === 'formula' ? 'formulas' : 'predicates'}/${id}`
+}
+
 /** 一條 Rule 的 `expression` 裡的定義（不合法的略過）；依種類、ID 排序。 */
 export function ruleDefinitions(expression: unknown): readonly RuleDefinition[] {
 	if (!isRecord(expression)) return []
@@ -99,7 +104,7 @@ export function ruleDefinitions(expression: unknown): readonly RuleDefinition[] 
 		for (const id of Object.keys(map).sort()) {
 			const element = map[id]
 			if (!isUuidV7(id) || !isRecord(element) || typeof element.key !== 'string') continue
-			found.push({ kind, id, key: element.key, ...(typeof element.title === 'string' ? { title: element.title } : {}), path: `/expression/${section}/${id}`, ...(kind === 'formula' ? { formula: element as unknown as StoredFormula } : { predicate: element as unknown as StoredPredicate }) })
+			found.push({ kind, id, key: element.key, ...(typeof element.title === 'string' ? { title: element.title } : {}), path: definitionPath(kind, id), ...(kind === 'formula' ? { formula: element as unknown as StoredFormula } : { predicate: element as unknown as StoredPredicate }) })
 		}
 	}
 	return found

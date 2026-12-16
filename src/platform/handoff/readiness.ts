@@ -3,6 +3,7 @@ import type { ValidationDiagnostic } from '../derived-index/index'
 import type { DecisionBind, DecisionBinding, DecisionFinding, DecisionKind } from '../reviews/decision-binding'
 import { ACTIVE_REVIEW_STATES, REVIEW_THREAD_KIND } from '../reviews/threads'
 import type { CoverageReport } from '../semantic/coverage'
+import { definitionPath } from '../semantic/expression-format'
 import { NORMALIZATION_HINT_CODE } from '../semantic/normalization'
 import type { HandoffExpansion } from './expansion'
 import type { HandoffPinned, HandoffSource } from './pinned'
@@ -15,7 +16,7 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  * | 來源 | 條件 | 列在 |
  * | --- | --- | --- |
  * | `validate` 的診斷，`kind` 是已知矛盾 | 在範圍內的 Feature、Rule、Scenario、Lifecycle 上（見下） | `blocking`（`knownContradiction`）；有效的豁免涵蓋時改列 `advisory`，帶 `waiver` |
- * | `validate` 的診斷，`kind` 是已知矛盾 | 在只因依賴展開才帶進來、由範圍外的 Rule 持有的決策表上（見下，D411） | 同上 |
+ * | `validate` 的診斷，`kind` 是已知矛盾 | 在只因依賴展開才帶進來、由範圍外的 Rule 持有的決策表或公式上（見下，D411、D423） | 同上 |
  * | `validate` 的診斷，`kind` 是未完成、檢查沒有完成 | 同上 | `advisory` |
  * | 探索性 assertion 的 FAIL（{@link EXPLORATORY_ASSERTION_CODE}，`kind` 是資訊） | 範圍內的 Lifecycle | `advisory`（`information`） |
  * | `validate` 的其他診斷，`kind` 是資訊 | 同上 | 不列（D276、D296） |
@@ -32,13 +33,17 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  *   行為投影的 digest，D278）；`define()` 的 warning（未完成）和預算用完（檢查沒有完成）列 `advisory`；模型不合法是 `validate` 的 error，
  *   照 D393 擋。探索性 assertion 的 FAIL 不算矛盾（D265），診斷的種類是資訊，但 P1-25 的驗收要它列進 `advisory`，所以單獨這一種照列，
  *   項目的 `kind` 是 `information`〔推得：D265、D276、D363〕；其他資訊（整合層 lint 的提示，D296）照舊不列。遞移展開的名詞和定義
- *   （D362）只帶內容，持有它們的範圍外 Rule 上的診斷不列（不展開那條 Rule 的其他內容），下一點除外。
- * - **依賴鏈上範圍外的決策表**（18 §2.1〔共識：D411〕；{@link expandedTableHolders}）：只因依賴展開才帶進來、由範圍外的 Rule 持有的決策表，
+ *   （D362）只帶內容，持有它們的範圍外 Rule 上的診斷不列（不展開那條 Rule 的其他內容），下兩點除外。
+ * - **依賴鏈上範圍外的決策表**（18 §2.1〔共識：D411〕；{@link expandedDefinitionPositions}）：只因依賴展開才帶進來、由範圍外的 Rule 持有的決策表，
  *   表上的已知矛盾（位置在那條 Rule 的 `decisionTable` 底下）照範圍內的表列進 `blocking`，有效的豁免涵蓋時改列 `advisory`。只算這張表上的
  *   已知矛盾：表的未完成、檢查沒有完成，和那條 Rule 其他內容（公式、性質、錨點）上的診斷照舊不列〔推得：D411〕。豁免記在錨定那條 Rule 的
  *   留言串上（11 §7.4），所以那條 Rule 上的留言串只算記錄了這張表的豁免的：`waive`，`finding` 在 `decisionTable` 底下；沒有寫
  *   `finding` 的（涵蓋只牽涉那條 Rule 自己的全部已知矛盾，可能和表無關）現在涵蓋表上的已知矛盾才算，
  *   失效之後（綁定的 digest 改了、表改好了）就不再列；寫了 `finding` 的失效之後照列，`inEffect` 是 false。它們也列進 `decisions[]`。那條 Rule 上開著的留言串、其他的 Decision 不算（它的其他內容不在這份交接裡）〔推得：D126、D411〕。
+ * - **依賴鏈上範圍外的公式**（18 §2.1〔共識：D423〕）：比照上一點。只因依賴展開才帶進來、由範圍外的 Rule 持有的公式，在它自己的位置
+ *   （`/expression/formulas/<ID>`）上的已知矛盾（例如 `formula.result_out_of_range`）列進 `blocking`，有效的豁免涵蓋時改列 `advisory`；
+ *   那條 Rule 上的留言串照上一點的規則算，`finding` 在這個公式的位置上的 `waive` 才算。只有公式：展開的 Predicate、性質和那條 Rule 的
+ *   其他公式不列（D423 只講公式）〔推得：D423〕。同一條 Rule 同時持有展開的表和公式時，兩個位置都算。
  * - **留言串**（27 §3，D126；D387、D391、D394）：錨定在 `pinned.resources` 的資源上（例子列的錨點算它的 Scenario）。算進來的有三種
  *   （{@link countsInHandoff}）：在長期分支的內容上開的（`changeSetId` 是 null）、屬於已經 merge、來源的 commit 包含那次 merge 的變更集的（內容在來源上，
  *   D394），以及來源是變更集（預覽）時屬於那個變更集的。屬於被放棄的、或別的還開著的變更集的不算：談的內容不在長期分支上。只看一般的留言串
@@ -144,17 +149,25 @@ const READINESS_NODE_KINDS: ReadonlySet<string> = new Set(['feature', 'rule', 's
 /** Rule 的決策表在檔案裡的位置（`decision-table-check.ts` 的診斷都在它底下）。 */
 const DECISION_TABLE_PATH = '/decisionTable'
 
-function onDecisionTable(path: string): boolean {
-	return path === DECISION_TABLE_PATH || path.startsWith(`${DECISION_TABLE_PATH}/`)
+/**
+ * 只因依賴展開才帶進來的定義（D362）裡，由範圍外的 Rule 持有的決策表（D411）和公式（D423）：持有它們的 Rule 的 ID → 那條 Rule 檔案裡
+ * 這些定義的位置（依字碼排序）。這些位置上的已知矛盾擋交接，記在這些 Rule 上的豁免算進來。
+ */
+export function expandedDefinitionPositions(expansion: Pick<HandoffExpansion, 'nodes' | 'definitions'>): ReadonlyMap<string, readonly string[]> {
+	const inScope = new Set(expansion.nodes.map(node => node.id))
+	const positions = new Map<string, Set<string>>()
+	for (const definition of expansion.definitions) {
+		if (definition.holder === undefined || inScope.has(definition.holder)) continue
+		const at = definition.kind === 'decisionTable' ? DECISION_TABLE_PATH : definition.kind === 'formula' ? definitionPath('formula', definition.id) : undefined
+		if (at === undefined) continue
+		positions.set(definition.holder, (positions.get(definition.holder) ?? new Set()).add(at))
+	}
+	return new Map([...positions].sort(([a], [b]) => compareCodeUnits(a, b)).map(([holder, at]) => [holder, [...at].sort(compareCodeUnits)]))
 }
 
-/**
- * 只因依賴展開才帶進來的決策表（D362）裡，由範圍外的 Rule 持有的：持有它們的 Rule 的 ID，依字碼排序（D411）。這些表上的已知矛盾擋交接，
- * 記在這些 Rule 上的豁免算進來。
- */
-export function expandedTableHolders(expansion: Pick<HandoffExpansion, 'nodes' | 'definitions'>): readonly string[] {
-	const inScope = new Set(expansion.nodes.map(node => node.id))
-	return [...new Set(expansion.definitions.flatMap(definition => definition.kind === 'decisionTable' && definition.holder !== undefined && !inScope.has(definition.holder) ? [definition.holder] : []))].sort(compareCodeUnits)
+/** 持有依賴鏈上範圍外的決策表或公式的 Rule 的 ID，依字碼排序（{@link expandedDefinitionPositions}）。 */
+export function expandedDefinitionHolders(expansion: Pick<HandoffExpansion, 'nodes' | 'definitions'>): readonly string[] {
+	return [...expandedDefinitionPositions(expansion).keys()]
 }
 
 /**
@@ -182,7 +195,7 @@ export type ReadinessInput = Readonly<{
 	/** `validateDerivedIndex` 的結果。 */
 	diagnostics: readonly ValidationDiagnostic[]
 	coverage: Pick<CoverageReport, 'gaps' | 'findings'>
-	/** 錨定在 {@link handoffAnchorIds} 和 {@link expandedTableHolders} 上的留言串（多給的會略過）。 */
+	/** 錨定在 {@link handoffAnchorIds} 和 {@link expandedDefinitionHolders} 上的留言串（多給的會略過）。 */
 	threads: readonly HandoffThread[]
 	/** 判斷豁免的效力（W-03h2，`waivers.ts`），和來源現在全部的已知矛盾（範圍外的也給：`inEffect` 要看那個矛盾還在不在）。 */
 	waivers?: Readonly<{ evaluator: WaiverEvaluator; contradictions: readonly KnownContradiction[] }>
@@ -206,20 +219,21 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 		return true
 	}
 	const anchors = new Set(handoffAnchorIds(input.pinned))
-	// 依賴鏈上範圍外的決策表（D411）：持有它的 Rule 上只算記錄了這張表的豁免的留言串（見檔頭）。
-	const tableHolders = new Set(expandedTableHolders(input.expansion))
-	const tableContradictions = input.diagnostics.flatMap(diagnostic => diagnostic.kind === 'knownContradiction' && diagnostic.node !== undefined && tableHolders.has(diagnostic.node) && onDecisionTable(diagnostic.path) ? [{ code: diagnostic.code, node: diagnostic.node, path: diagnostic.path }] : [])
-	const waivesTable = (thread: HandoffThread): boolean => {
+	// 依賴鏈上範圍外的決策表（D411）和公式（D423）：持有它的 Rule 上只算記錄了這些位置上的豁免的留言串（見檔頭）。
+	const positions = expandedDefinitionPositions(input.expansion)
+	const onExpanded = (node: string, path: string): boolean => positions.get(node)?.some(at => path === at || path.startsWith(`${at}/`)) === true
+	const expandedContradictions = input.diagnostics.flatMap(diagnostic => diagnostic.kind === 'knownContradiction' && diagnostic.node !== undefined && onExpanded(diagnostic.node, diagnostic.path) ? [{ code: diagnostic.code, node: diagnostic.node, path: diagnostic.path }] : [])
+	const waivesExpanded = (thread: HandoffThread): boolean => {
 		const binding = thread.decision?.binding
 		if (binding?.kind !== 'waive') return false
 		const holder = anchorId(thread.anchor)
-		if (binding.finding) return binding.finding.node === holder && onDecisionTable(binding.finding.path)
-		// 沒有寫 `finding` 的豁免涵蓋「只牽涉那條 Rule 自己的全部已知矛盾」，可能和表無關：現在涵蓋表上的矛盾才算。
-		return input.waivers !== undefined && tableContradictions.some(finding => finding.node === holder && input.waivers!.evaluator.covers(binding, finding))
+		if (binding.finding) return binding.finding.node === holder && onExpanded(holder, binding.finding.path)
+		// 沒有寫 `finding` 的豁免涵蓋「只牽涉那條 Rule 自己的全部已知矛盾」，可能和展開的定義無關：現在涵蓋這些位置上的矛盾才算。
+		return input.waivers !== undefined && expandedContradictions.some(finding => finding.node === holder && input.waivers!.evaluator.covers(binding, finding))
 	}
 	const counted = [...input.threads]
 		.sort((a, b) => compareCodeUnits(a.id, b.id))
-		.filter(thread => (anchors.has(anchorId(thread.anchor)) || (tableHolders.has(anchorId(thread.anchor)) && waivesTable(thread))) && countsInHandoff(thread, input.source))
+		.filter(thread => (anchors.has(anchorId(thread.anchor)) || (positions.has(anchorId(thread.anchor)) && waivesExpanded(thread))) && countsInHandoff(thread, input.source))
 	// 豁免（W-03h2）：算進來的留言串記錄的 `waive` Decision，依留言串 ID。
 	const waives = input.waivers ? counted.flatMap(thread => thread.decision?.binding?.kind === 'waive' ? [{ id: thread.id, binding: thread.decision.binding }] : []) : []
 	const waiverOf = (finding: ReadinessFinding): string | undefined => waives.find(waive => input.waivers!.evaluator.covers(waive.binding, finding))?.id
@@ -236,8 +250,8 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 		const finding = { code: diagnostic.code, node: diagnostic.node, path: diagnostic.path }
 		const target = diagnostic.target === undefined ? {} : { target: diagnostic.target }
 		if (!inScope.has(diagnostic.node)) {
-			// 依賴鏈上範圍外的決策表：只算表上的已知矛盾（D411）。
-			if (diagnostic.kind === 'knownContradiction' && tableHolders.has(diagnostic.node) && onDecisionTable(diagnostic.path)) classify(diagnostic.kind, { finding, message: diagnostic.message, ...target })
+			// 依賴鏈上範圍外的決策表和公式：只算它們自己位置上的已知矛盾（D411、D423）。
+			if (diagnostic.kind === 'knownContradiction' && onExpanded(diagnostic.node, diagnostic.path)) classify(diagnostic.kind, { finding, message: diagnostic.message, ...target })
 			continue
 		}
 		if (DANGLING_LINK_CODES.has(diagnostic.code) && diagnostic.level !== 'advisory') {

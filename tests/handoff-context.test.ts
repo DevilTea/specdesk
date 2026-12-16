@@ -12,7 +12,7 @@ import { clearSnapshotDigestCache } from '../src/platform/derived-index/snapshot
 import { buildHandoffContext, DEFAULT_HANDOFF_LIMIT, HANDOFF_AUTHORITY_STATEMENT, handoffItemContent, HandoffRequestError, handoffUri, MAX_HANDOFF_LIMIT, pageHandoffItems, parseHandoffUri, pinHandoffScope, type HandoffContext, type HandoffItem } from '../src/platform/handoff/context'
 import { expandHandoffScope, HandoffScopeError } from '../src/platform/handoff/expansion'
 import { compareHandoffPins, handoffContextId, hasPinChanges, type HandoffSource } from '../src/platform/handoff/pinned'
-import { computeHandoffReadiness, expandedTableHolders, handoffAnchorIds, type HandoffThread, type ReadinessEntry } from '../src/platform/handoff/readiness'
+import { computeHandoffReadiness, expandedDefinitionHolders, handoffAnchorIds, type HandoffThread, type ReadinessEntry } from '../src/platform/handoff/readiness'
 import { bindDecision, knownContradictionsIn, validationOf, waiverEvaluator, type KnownContradiction } from '../src/platform/handoff/waivers'
 import { pinDigestOf, pinDigests } from '../src/platform/impact/semantic-diff'
 import type { DecisionBinding } from '../src/platform/reviews/decision-binding'
@@ -993,7 +993,7 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		const before = await context(workspace, ids.f!, { asked })
 		expect(before.definitions.filter(definition => ['visitor', 'partial'].includes(definition.key)).map(definition => [definition.key, definition.kind, name(definition.holder)])).toEqual([['visitor', 'decisionTable', 'x1'], ['partial', 'decisionTable', 'x3']])
 		expect(before.items.some(item => [ids.x1, ids.x3].includes(item.ref))).toBe(false)
-		expect(expandedTableHolders(expandHandoffScope(await indexOf(workspace.engine), ids.f!)).map(name).sort()).toEqual(['x1', 'x3'])
+		expect(expandedDefinitionHolders(expandHandoffScope(await indexOf(workspace.engine), ids.f!)).map(name).sort()).toEqual(['x1', 'x3'])
 		// x1 的表上的已知矛盾擋這份交接；x3 的表的缺口（未完成）不列。
 		expect(outside(before.readiness.blocking)).toEqual(expected)
 		expect(outside(before.readiness.advisory)).toEqual([])
@@ -1107,6 +1107,67 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		const lapsed = await context(workspace, ids.f!, { threads: [thread('t1', { node: ids.x4! }, decided(whole)), thread('t8', { node: ids.x4! }, decided(ofX4))] })
 		expect(outside(lapsed.readiness.blocking)).toEqual(all)
 		expect(lapsed.decisions.map(decision => [decision.ref, decision.inEffect])).toEqual([['t8', false]])
+	})
+
+	it('blocks on a known contradiction at the position of a formula that only a dependency brings in from outside the scope, and counts the waivers recorded on the Rule that holds it (18 §2.1, D423)', async () => {
+		const money = { type: 'money', currency: 'TWD', scale: 0, min: '0' }
+		const formula = (title: string, expression: JsonObject, type: JsonObject = money): JsonObject => ({ title, type, expression })
+		// 訪客登記（範圍外）的 x6：「折後金額」= 金額 − 折價券，宣告不小於 0，折價券比金額大時超出範圍（已知矛盾）；「倒扣」也一樣，但沒有人引用。
+		// 門禁的 r7（範圍內）：「應付」= 折後金額 + 0，自己沒有宣告下限；它求值時的超出範圍歸屬「折後金額」，那裡已經報了，r7 不重複報（D314）。
+		const x6 = { formulas: { discounted: formula('折後金額', { op: 'sub', args: [{ noun: 'amount' }, { noun: 'coupon' }] }), reverse: formula('倒扣', { op: 'sub', args: [{ noun: 'coupon' }, { noun: 'amount' }] }) } }
+		const workspace = await doorWorkspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:amount', data: { key: 'amount', title: '金額', definition: '這次要付的錢。', type: money } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:coupon', data: { key: 'coupon', title: '折價券', definition: '折抵的金額。', type: money } },
+			rule('tmp:x6', 'tmp:x', '折後金額是金額減折價券。', { expression: x6 }),
+			rule('tmp:r7', 'tmp:f', '應付的是折後金額。', { expression: { formulas: { payable: formula('應付', { op: 'add', args: [{ formula: 'discounted' }, { literal: { type: 'money', currency: 'TWD', value: '0' } }] }, { type: 'money', currency: 'TWD', scale: 0 }) } } }),
+		])
+		const { engine, ids } = workspace
+		const name = namer(ids)
+		const { evaluator, found } = await at(workspace)
+		const formulaId = async (key: string) => Object.entries(((await stored(engine, 'rule', ids.x6!)).expression as { formulas: Record<string, { key: string }> }).formulas).find(([, element]) => element.key === key)![0]
+		const discounted = `/expression/formulas/${await formulaId('discounted')}`
+		const reverse = `/expression/formulas/${await formulaId('reverse')}`
+		// validate 在 x6 的兩個公式上各有一筆超出範圍；r7 上沒有（歸屬 x6，不重複報）。
+		const onX6 = found.filter(item => item.node === ids.x6).map(item => [item.code, item.path]).sort()
+		expect(onX6).toEqual([['formula.result_out_of_range', discounted], ['formula.result_out_of_range', reverse]].sort())
+		expect(found.some(item => item.node === ids.r7)).toBe(false)
+		const ofDiscounted = found.find(item => item.node === ids.x6 && item.path === discounted)!
+		const ofReverse = found.find(item => item.node === ids.x6 && item.path === reverse)!
+		const outside = (entries: readonly ReadinessEntry[]) => brief(entries, name).filter(row => row[2] === 'x6')
+		const expected = [['knownContradiction', 'formula.result_out_of_range', 'x6', discounted]]
+
+		// 「折後金額」沿依賴帶進來、x6 只列參照；它自己位置上的矛盾擋交接，x6 沒有人引用的「倒扣」上的不列（D423）。
+		const asked: (readonly string[])[] = []
+		const before = await context(workspace, ids.f!, { asked })
+		expect(before.definitions.filter(definition => definition.holder === ids.x6).map(definition => [definition.key, definition.kind])).toEqual([['discounted', 'formula']])
+		expect(before.items.some(item => item.ref === ids.x6)).toBe(false)
+		expect(outside(before.readiness.blocking)).toEqual(expected)
+		expect(outside(before.readiness.advisory)).toEqual([])
+		expect(asked[0]).toContain(ids.x6)
+		// 範圍是 r7 時一樣；範圍不經過這個公式時不列。
+		expect(outside((await context(workspace, ids.r7!)).readiness.blocking)).toEqual(expected)
+		expect(outside((await context(workspace, ids.r3!)).readiness.blocking)).toEqual([])
+
+		// x6 上記的豁免涵蓋那個矛盾：改列 advisory，Decision 列進 `decisions[]`；豁免「倒扣」的不算。
+		const waiver = bound(bindDecision(evaluator, found, { node: ids.x6!, kind: 'rule' }, { kind: 'waive', finding: ofDiscounted }))
+		const other = bound(bindDecision(evaluator, found, { node: ids.x6!, kind: 'rule' }, { kind: 'waive', finding: ofReverse }))
+		const waived = await context(workspace, ids.f!, { threads: [thread('t1', { node: ids.x6! }, decided(waiver)), thread('t2', { node: ids.x6! }, decided(other)), thread('t3', { node: ids.x6! })] })
+		expect(outside(waived.readiness.blocking)).toEqual([])
+		expect(waived.readiness.advisory.filter(entry => entry.finding.node === ids.x6).map(entry => [entry.kind, entry.finding.code, entry.finding.path, entry.waiver])).toEqual([['knownContradiction', 'formula.result_out_of_range', discounted, 't1']])
+		expect(waived.decisions.map(decision => [decision.ref, decision.kind, decision.inEffect])).toEqual([['t1', 'waive', true]])
+		expect(waived.unresolved.openThreads).toEqual([])
+		expect(waived.contextId).toBe(before.contextId)
+
+		// 公式改好之後不擋，寫了 `finding` 的豁免照列、標明沒有效力。
+		await updateRule(engine, ids.x6!, data => {
+			const expression = data.expression as { formulas: Record<string, JsonObject> }
+			return { ...data, expression: { ...expression, formulas: Object.fromEntries(Object.entries(expression.formulas).map(([id, element]) => [id, element.key === 'discounted' ? { ...element, expression: { ...(element.expression as JsonObject), op: 'add' } } : element])) } }
+		})
+		clearDerivedIndexCache()
+		const fixed = await context(workspace, ids.f!, { threads: [thread('t1', { node: ids.x6! }, decided(waiver))] })
+		expect(outside(fixed.readiness.blocking)).toEqual([])
+		expect(outside(fixed.readiness.advisory)).toEqual([])
+		expect(fixed.decisions).toEqual([expect.objectContaining({ ref: 't1', kind: 'waive', inEffect: false })])
 	})
 
 	it('counts accepted evidence on a Rule and a waiver on the Lifecycle an anchor sits on, each while its digest holds (11 §6, D278)', async () => {
