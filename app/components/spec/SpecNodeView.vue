@@ -14,7 +14,7 @@ import SpecRuleExamples from './SpecRuleExamples.vue'
 import SpecProblemLine from './SpecProblemLine.vue'
 import SpecRuleExample from './SpecRuleExample.vue'
 import SpecScenarioPath from './SpecScenarioPath.vue'
-import SpecStepText from './SpecStepText.vue'
+import SpecSegments from './SpecSegments.vue'
 import SpecModeSwitch from './SpecModeSwitch.vue'
 import SpecSection from './SpecSection.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
@@ -23,7 +23,7 @@ import { useResource } from '../../composables/useResource'
 import { useSpecCommit } from '../../composables/useSpecCommit'
 import { useSpecMode } from '../../composables/useSpecMode'
 import { diagnosticText } from '../../utils/diagnostic-copy'
-import { cellText, decisionTableLayout, outlineNames, specNodeKind, SPEC_KIND_ICONS, type SpecSource } from '../../utils/spec-view'
+import { cellText, decisionTableLayout, outlineNames, specNodeKind, specStepGroups, SPEC_KIND_ICONS, type SpecSource } from '../../utils/spec-view'
 
 /**
  * 一個語意規格節點的檢視（P1-26；11 §6）：唯讀（D9：規格內容由 Agent 透過 MCP 撰寫）。Rule 看得到 statement、錨點（連到哪份 Lifecycle 的
@@ -88,12 +88,13 @@ const fullOpen = shallowRef(false)
 watch(() => props.nodeId, () => { fullOpen.value = false })
 /** 第 3 層收著：閱讀模式的 Rule 或 Scenario 沒有按「看完整內容」時。 */
 const folded = computed(() => (ruleReading.value || scenarioReading.value) && !fullOpen.value)
-/** 閱讀模式第 2 層的步驟：有例子表時填第一列的值，沒有時是原本的步驟。 */
-const readingSteps = computed(() => {
-	const filled = view.value?.scenarioReading?.firstRow?.steps
-	const source = filled ?? node.value?.stepsText
-	return source ? (['given', 'when', 'then'] as const).map(section => ({ section, lines: source[section] })).filter(item => item.lines.length) : []
-})
+/** 閱讀模式第 2 層的步驟：有例子表時填第一列的值，沒有時是原本的步驟（分段，名詞滑過看定義，D435 (6)）。 */
+const readingSteps = computed(() => specStepGroups(view.value?.readingText?.filledSteps ?? view.value?.readingText?.steps))
+/** 分段的文字裡名詞的提示（D435 (6)）。 */
+const hints = computed(() => view.value?.nounHints)
+/** Rule 的 statement 和名詞的定義分段（D435 (6)）；沒有時照原本的顯示字串。 */
+const statementSegments = computed(() => kind.value === 'rule' && view.value?.readingText?.statement?.length ? view.value.readingText.statement : undefined)
+const definitionSegments = computed(() => kind.value === 'noun' && view.value?.readingText?.definition?.length ? view.value.readingText.definition : undefined)
 
 /** Lifecycle 頁：點了哪個經過它的 Scenario，狀態圖標出它的路徑（D435 (5)）。換了節點就清掉。 */
 const throughId = shallowRef<string>()
@@ -128,7 +129,7 @@ const demonstratedBy = computed(() => kind.value === 'rule' || kind.value === 'f
 	? props.entries.filter(entry => entry.kind === 'scenario' && (entry.demonstrates ?? []).includes(props.nodeId)).map(entry => linked(entry.id))
 	: [])
 const storyFields = computed(() => kind.value === 'story' ? (['actor', 'goal', 'value'] as const).map(field => ({ field, value: str(data.value[field]) })).filter(item => item.value) : [])
-const steps = computed(() => node.value?.stepsText ? (['given', 'when', 'then'] as const).map(section => ({ section, lines: node.value!.stepsText![section] })).filter(item => item.lines.length) : [])
+const steps = computed(() => specStepGroups(view.value?.readingText?.steps))
 const lifecycleSummary = computed(() => kind.value === 'lifecycle' && isJson(data.value.subject) ? str(data.value.subject.summary) : '')
 
 type AnchorRow = Readonly<{ key: string; kind: string; lifecycle: Linked; where: 'event' | 'state' | 'whole'; display: string; predicate: string }>
@@ -224,7 +225,13 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
             class="max-w-measure text-title font-semibold text-highlighted"
             data-spec-node-heading
           >
-            <bdi v-if="title">{{ title }}</bdi>
+            <SpecSegments
+              v-if="statementSegments"
+              :segments="statementSegments"
+              :hints="hints"
+              :link-to="props.linkTo"
+            />
+            <bdi v-else-if="title">{{ title }}</bdi>
             <template v-else>
               {{ t('spec.node.untitled') }}
             </template>
@@ -283,10 +290,17 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
               >{{ data.key }}</code>
             </p>
             <p
-              v-if="node.definitionText"
+              v-if="definitionSegments || node.definitionText"
               class="whitespace-pre-line text-default"
+              data-spec-noun-definition
             >
-              <bdi>{{ node.definitionText }}</bdi>
+              <SpecSegments
+                v-if="definitionSegments"
+                :segments="definitionSegments"
+                :hints="hints"
+                :link-to="props.linkTo"
+              />
+              <bdi v-else>{{ node.definitionText }}</bdi>
             </p>
           </div>
           <!-- Lifecycle -->
@@ -440,7 +454,11 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
                   v-for="(line, index) in group.lines"
                   :key="index"
                 >
-                  <SpecStepText :text="line" />
+                  <SpecSegments
+                    :segments="line"
+                    :hints="hints"
+                    :link-to="props.linkTo"
+                  />
                 </li>
               </ol>
             </div>
@@ -740,7 +758,11 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
                 v-for="(line, index) in group.lines"
                 :key="index"
               >
-                <SpecStepText :text="line" />
+                <SpecSegments
+                  :segments="line"
+                  :hints="hints"
+                  :link-to="props.linkTo"
+                />
               </li>
             </ol>
           </div>

@@ -303,3 +303,9 @@ export function relationNodeKind(node: Readonly<{ kind: string; missing?: true }
 	if (node.missing) return 'missing'
 	return node.kind !== 'missing' && Object.hasOwn(SPEC_KIND_ICONS, node.kind) ? node.kind as SpecNodeKind : 'other'
 }
+
+/** 一個 Scenario 分段的步驟（`readingText.steps` 這些）照前提、動作、預期結果分組，空的組不列（D435 (5)、(6)）。 */
+export type SpecStepGroup<Line> = Readonly<{ section: 'given' | 'when' | 'then'; lines: readonly Line[] }>
+export function specStepGroups<Line>(steps: Readonly<Record<'given' | 'when' | 'then', readonly Line[]>> | undefined): readonly SpecStepGroup<Line>[] {
+	return steps ? (['given', 'when', 'then'] as const).map(section => ({ section, lines: steps[section] })).filter(item => item.lines.length > 0) : []
+}

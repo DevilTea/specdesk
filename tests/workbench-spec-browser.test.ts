@@ -46,13 +46,13 @@ const SEED: readonly SemanticOperation[] = [
 	{ op: 'create', kind: 'noun', alias: 'tmp:role', data: { key: 'role', title: '角色', definition: '使用者的角色。', type: { type: 'enum', values: ['admin', 'guest'] } } },
 	{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門禁', summary: '誰能開門。' } },
 	rule('tmp:r1', 'tmp:f', '只有住戶能開門。', { anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'permission' }] }),
-	rule('tmp:r2', 'tmp:f', '管理員可以開門，訪客不行。', { decisionTable: ACCESS_TABLE }),
+	rule('tmp:r2', 'tmp:f', '依{{ref:role}}決定：管理員可以開門，訪客不行。', { decisionTable: ACCESS_TABLE }),
 	rule('tmp:r3', 'tmp:f', '門開著時才回報可通過。', { anchors: [{ lifecycleId: 'tmp:door', state: 'opened', kind: 'invariant' }] }),
 	rule('tmp:r4', 'tmp:f', '進出要留下紀錄。'),
 	{ op: 'create', kind: 'feature', alias: 'tmp:x', data: { title: '訪客登記', summary: '訪客的資料。' } },
 	rule('tmp:x1', 'tmp:x', '訪客要留下 {{number:1 組}}聯絡方式。'),
 	scenario('tmp:s1', '住戶刷卡開門', ['tmp:r1'], { eventPath: { lifecycleId: 'tmp:door', events: ['open'] } }),
-	scenario('tmp:s5', '依角色開門', ['tmp:r2'], { examples: { inputs: ['role'], expects: ['access.allowed'], rows: [
+	scenario('tmp:s5', '依角色開門', ['tmp:r2'], { given: ['{{ref:role}}是 {{value:role}}'], examples: { inputs: ['role'], expects: ['access.allowed'], rows: [
 		{ title: '管理員', source: 'requirement', values: { role: 'admin' }, expect: { 'access.allowed': 'yes' } },
 		{ title: '訪客', source: 'requirement', values: { role: 'guest' }, expect: { 'access.allowed': 'no' } },
 	] } }),
@@ -894,6 +894,38 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			await pick.click()
 			expect(await pick.getAttribute('aria-pressed')).toBe('false')
 			expect(await node.locator('[data-spec-state-edge-steps]').count()).toBe(0)
+		}
+		finally { await close(context, page) }
+	}, 120_000)
+	it('shows the definition and type of a noun named in a statement or a step on hover or tap (D435 (6))', async () => {
+		const { context, page } = await signedIn()
+		try {
+			// Rule 的 statement：滑過「角色」顯示定義和型別，卡片上有連到名詞頁的連結。
+			let node = await openNode(page, ids.r2!)
+			await node.locator('[data-spec-mode-switch] [data-spec-mode="reading"]').click()
+			const hint = node.locator(`[data-spec-node-heading] [data-spec-noun-hint="${ids.role}"]`)
+			await hint.waitFor({ timeout: 15_000 })
+			expect((await hint.innerText()).trim()).toBe('角色')
+			await hint.hover()
+			const card = page.locator('[data-spec-noun-hint-card]')
+			await card.waitFor()
+			expect((await card.locator('[data-spec-noun-hint-definition]').innerText()).trim()).toBe('使用者的角色。')
+			expect(await card.locator('[data-spec-noun-hint-values]').innerText()).toContain('admin')
+			expect(await card.locator(`[data-spec-node-link="${ids.role}"]`).count()).toBe(1)
+			await page.mouse.move(0, 0)
+			await card.waitFor({ state: 'detached' })
+			// Scenario 第 2 層的步驟：名詞照樣有提示，值的佔位填第一列例子的值（admin）；點一下也打開。
+			node = await openNode(page, ids.s5!)
+			const steps = node.locator('[data-spec-reading-steps]')
+			await steps.waitFor({ timeout: 15_000 })
+			expect(await steps.locator('[data-spec-step-filled]').first().innerText()).toBe('admin')
+			await steps.locator(`[data-spec-noun-hint="${ids.role}"]`).click()
+			await page.locator('[data-spec-noun-hint-card] [data-spec-noun-hint-definition]').waitFor()
+			await page.keyboard.press('Escape')
+			await page.locator('[data-spec-noun-hint-card]').waitFor({ state: 'detached' })
+			// 第 3 層的步驟留欄名的小標籤。
+			await node.locator('[data-spec-reading-full]').click()
+			expect((await node.locator('[data-spec-steps] [data-spec-step-value] [aria-hidden="true"]').first().innerText()).trim()).toBe('role')
 		}
 		finally { await close(context, page) }
 	}, 120_000)

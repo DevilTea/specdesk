@@ -46,13 +46,13 @@ describe('reading text with noun references (D435 (6))', () => {
 		const index = await indexOf(engine)
 		const source = indexSemanticSource(index)
 		const view = (await readSemanticNodeById(source, aliases['tmp:fees']!)).view!
-		const given = (view.node.data.given as readonly Readonly<{ text: unknown }>[])[0]!.text
+		const given = (view.node.data.given as unknown as readonly Readonly<{ text: unknown }>[])[0]!.text
 		const coupon = aliases['coupon'] ?? segmentNouns([readingSegments(given)])[0]!
 		expect(stepSegments(given, view.node.stepsText!.given[0]!)).toEqual([{ text: expect.any(String), noun: coupon }, { text: '是 ' }, { text: '', value: 'coupon' }, { text: ' 元' }])
 		const stored = index.resources.find(resource => resource.kind === 'scenario' && resource.id === aliases['tmp:fees'])!.data
 		const filled = await firstExampleRowSteps(source, { id: aliases['tmp:fees']!, data: stored })
 		expect(stepSegments(given, view.node.stepsText!.given[0]!, filled!.values)).toEqual([{ text: expect.any(String), noun: coupon }, { text: '是 ' }, { text: '0', value: 'coupon' }, { text: ' 元' }])
-		const then = (view.node.data.then as readonly Readonly<{ text: unknown }>[])[0]!.text
+		const then = (view.node.data.then as unknown as readonly Readonly<{ text: unknown }>[])[0]!.text
 		expect(stepSegments(then, view.node.stepsText!.then[0]!, filled!.values)).toEqual([{ text: '運費是 ' }, { text: '0', value: 'shipping' }, { text: ' 元' }])
 		// 名詞的提示：title、key、定義和型別。
 		const hints = await nounHints(source, [coupon, aliases['tmp:fees']!])

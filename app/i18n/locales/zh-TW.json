@@ -2286,6 +2286,11 @@
         "steps": "步驟",
         "through": "經過這裡的情境",
         "throughHint": "點一個情境，狀態圖標出它走的路徑。"
+      },
+      "noun": {
+        "type": "型別：",
+        "values": "可以是：{values}",
+        "open": "打開名詞頁"
       }
     },
     "node": {
