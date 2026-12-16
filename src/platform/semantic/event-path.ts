@@ -1,4 +1,4 @@
-import { getInitialState, replayLifecycleEvents, transition, type ValidLifecycleDefinition } from 'bedrock/lifecycle'
+import { getInitialState, isFinalState, replayLifecycleEvents, transition, type ValidLifecycleDefinition } from 'bedrock/lifecycle'
 
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
@@ -326,6 +326,38 @@ export function replayVisitedStates(model: LifecycleModel, events: readonly stri
 	traces.set(key, visited)
 	while (traces.size > REPLAY_CACHE_SIZE) traces.delete(traces.keys().next().value!)
 	return visited
+}
+
+/** {@link replayStatePath} 的結果：`snapshots` 是初始狀態和每一步之後的狀態（狀態引用），`final` 是最後的快照是不是 final。 */
+export type StatePathReplay = Readonly<{ status: 'walked'; snapshots: readonly (readonly LifecycleStateRef[])[]; final: boolean }> | Readonly<{ status: 'blocked' | 'unknown' }>
+
+/**
+ * 事件序列重放經過的每個快照，照順序（閱讀檢視的狀態圖路徑，11 §6〔共識：D435〕；主情境的後備要「走到 final」，D436、D439 (5)）。
+ * 和 {@link replayVisitedStates} 一樣先用 {@link replaySnapshot} 的上限確認整條路徑走得通，再一步一步走；`final` 用 bedrock 的
+ * `isFinalState`（合成的 `finalMembers` 也照 bedrock 的判斷）。走不通是 `blocked`；模型不合法、事件不是公開事件或超過預算是 `unknown`。
+ */
+export function replayStatePath(model: LifecycleModel, events: readonly string[], maxWork = eventPathReplayMaxWork()): StatePathReplay {
+	if (events.some(event => !model.publicEvents.has(event))) return { status: 'unknown' }
+	const names = events.map(lifecycleCompiledName)
+	const walked = walkCached(model.compiled.config, names, maxWork)
+	if (walked.status !== 'walked') return { status: walked.status }
+	const definition = defineLifecycleModel(model.compiled.config)
+	if (!definition.valid) return { status: 'unknown' }
+	const leaves = (snapshot: unknown) => stateKeys(definition, snapshot).flatMap(key => model.leafOfCompiledKey(key) ?? [])
+	try {
+		let snapshot: unknown = getInitialState(definition)
+		const snapshots = [leaves(snapshot)]
+		for (const name of names) {
+			const step = transition(definition, snapshot, name)
+			if (!step) return { status: 'blocked' }
+			snapshot = step.transition.target
+			snapshots.push(leaves(snapshot))
+		}
+		return { status: 'walked', snapshots, final: isFinalState(definition, snapshot) }
+	}
+	catch {
+		return { status: 'unknown' }
+	}
 }
 
 /** 測試用：清掉重放結果的快取。 */
