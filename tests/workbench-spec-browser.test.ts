@@ -821,7 +821,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await attributes(page, '[data-spec-reading-rules] [data-spec-rule-example]', 'data-spec-rule-example-kind')).toEqual(['anchor', 'table', 'anchor', 'none'])
 			// 切回作者模式，原本的內容回來。
 			await node.locator('[data-spec-mode="author"]').click()
-			await node.locator('[data-spec-node-identity]').waitFor()
+			// 識別碼在收合的 details 裡，看不見但在頁面上。
+			await node.locator('[data-spec-node-identity]').waitFor({ state: 'attached' })
 			expect(await reading.count()).toBe(0)
 		}
 		finally { await close(context, page) }
