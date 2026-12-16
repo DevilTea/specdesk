@@ -7,7 +7,7 @@ import { nounTypeLayout, scalarTypeText } from '../../utils/spec-structured'
 
 /**
  * 文字裡一個名詞的引用（11 §6〔共識：D435 (6)〕）：滑鼠滑過或點一下，顯示名詞的定義和型別，和連到名詞頁的連結。觸控裝置沒有滑過，點一下打開、
- * 點外面關掉。內容只用插值顯示（`<bdi>`）。
+ * 點外面關掉。滑過打開的卡片不搶鍵盤焦點；滑過之後再點一下，卡片留著（變成點一下打開的），不會閃一下就關掉。內容只用插值顯示（`<bdi>`）。
  */
 const props = defineProps<{
 	/** 名詞的 ID。 */
@@ -20,6 +20,13 @@ const props = defineProps<{
 const { t } = useI18n()
 
 const open = shallowRef(false)
+/**
+ * 卡片是怎麼打開的：滑鼠滑過（`hover`）打開的，滑出就關、不搶鍵盤焦點；點一下（或鍵盤）打開的（`click`），要點外面、再點一次或按 Escape
+ * 才關，焦點照常移進卡片。
+ */
+const openedBy = shallowRef<'hover' | 'click'>()
+/** 滑過打開之後，滑鼠在名詞上按下：接著的 click 會讓 Popover 切成關閉，這一次不關，改成點一下打開的。 */
+let keepOnClick = false
 let closing: ReturnType<typeof setTimeout> | undefined
 const stay = () => {
 	if (closing !== undefined) clearTimeout(closing)
@@ -29,12 +36,32 @@ const stay = () => {
 const enter = (event: PointerEvent) => {
 	if (event.pointerType !== 'mouse') return
 	stay()
+	if (open.value) return
+	openedBy.value = 'hover'
 	open.value = true
 }
 const leave = (event: PointerEvent) => {
-	if (event.pointerType !== 'mouse') return
+	if (event.pointerType !== 'mouse' || openedBy.value !== 'hover') return
 	stay()
 	closing = setTimeout(() => { open.value = false }, 200)
+}
+const press = (event: PointerEvent) => {
+	keepOnClick = event.pointerType === 'mouse' && open.value && openedBy.value === 'hover'
+}
+const update = (value: boolean) => {
+	stay()
+	if (!value && keepOnClick) {
+		keepOnClick = false
+		openedBy.value = 'click'
+		return
+	}
+	keepOnClick = false
+	if (value && !open.value) openedBy.value = 'click'
+	open.value = value
+}
+/** 滑過打開的卡片不搶焦點，關上時也不把焦點拉回名詞（鍵盤使用者的焦點留在原處）。 */
+const keepFocus = (event: Event) => {
+	if (openedBy.value === 'hover') event.preventDefault()
 }
 onBeforeUnmount(stay)
 
@@ -45,8 +72,9 @@ const values = computed(() => (layout.value?.values ?? []).map(value => value.ti
 
 <template>
   <UPopover
-    v-model:open="open"
-    :content="{ side: 'top', align: 'start', sideOffset: 4 }"
+    :open="open"
+    :content="{ side: 'top', align: 'start', sideOffset: 4, onOpenAutoFocus: keepFocus, onCloseAutoFocus: keepFocus }"
+    @update:open="update"
   >
     <button
       type="button"
@@ -54,6 +82,7 @@ const values = computed(() => (layout.value?.values ?? []).map(value => value.ti
       :data-spec-noun-hint="props.noun"
       @pointerenter="enter"
       @pointerleave="leave"
+      @pointerdown="press"
     >
       <bdi>{{ props.text }}</bdi>
     </button>
