@@ -13,7 +13,7 @@ import { readSemanticNodeById, type SemanticNodeView } from '../semantic/reads'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_SECTIONS } from '../semantic/schema'
 import { expandHandoffScope, type ExpandedRole, type HandoffExpansion, type HandoffScopeErrorCode, type HandoffScopeKind } from './expansion'
 import { handoffContextId, pinHandoff, type HandoffPinChanges, type HandoffPinned, type HandoffSource } from './pinned'
-import { anchorId, computeHandoffReadiness, countsInHandoff, expandedTableHolders, handoffAnchorIds, type HandoffDecision, type HandoffReadiness, type HandoffThread, type HandoffUnresolved } from './readiness'
+import { anchorId, computeHandoffReadiness, countsInHandoff, expandedDefinitionHolders, handoffAnchorIds, type HandoffDecision, type HandoffReadiness, type HandoffThread, type HandoffUnresolved } from './readiness'
 import { HANDOFF_ANALYSIS_ASSUMPTIONS, handoffDefinitions, handoffLifecycleContent, handoffLifecycles, handoffNouns, nounDefinitionSlots, type HandoffDefinition, type HandoffLifecycle, type HandoffLifecycleViews, type HandoffNoun } from './structured'
 import { knownContradictionsIn, validationOf, waiverEvaluator } from './waivers'
 
@@ -284,7 +284,7 @@ function coverageWith(index: DerivedIndex, policy: ImpactPolicy, gapsBlock: bool
  * - 覆蓋只用這兩種（Rule 或 Scenario 上的豁免和覆蓋無關，不帶）。指定 `finding` 的豁免只涵蓋那一個矛盾，不當成「涵蓋那個 digest 下全部
  *   必要 assertion FAIL」的豁免〔判讀：保守〕；那一個矛盾在 `readiness` 照樣從 `blocking` 改列 `advisory`（`readiness.ts`）。
  * - `lifecycles`：豁免只在這些 Lifecycle 上算（交接是整份帶進來的 Lifecycle，矩陣是全部的 Lifecycle）。
- * - `skipAnchors`：錨定在這些節點上的留言串不算（交接裡持有依賴鏈上決策表的範圍外 Rule，D411：那條 Rule 的覆蓋不在這份交接裡）。
+ * - `skipAnchors`：錨定在這些節點上的留言串不算（交接裡持有依賴鏈上決策表或公式的範圍外 Rule，D411、D423：那條 Rule 的覆蓋不在這份交接裡）。
  */
 export function coverageWithDecisions(input: Readonly<{
 	index: DerivedIndex
@@ -337,11 +337,11 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 	// 留言串（W-03h1）和它們記錄的 Decision（W-03h2）：錨定在 pin 的資源上的。整份帶進來的 Lifecycle 和展開的名詞也在 pin 裡
 	// （W-03h3：交接帶它們的內容，上面還沒定案的留言串和 Decision 一樣算，18 §2.1〔推得：D126、D387〕），所以 Lifecycle 上的豁免
 	// （決定錨點的依據成不成立，11 §6、D278）也讀得到。
-	// 只因依賴展開才帶進來、由範圍外的 Rule 持有的決策表：記在那條 Rule 上的豁免也要讀（D411；哪些算進來由 `readiness.ts` 決定）。
-	const tableHolders = new Set(expandedTableHolders(expansion))
-	const threads = await input.threads([...new Set([...handoffAnchorIds(pinned), ...tableHolders])].sort())
+	// 只因依賴展開才帶進來、由範圍外的 Rule 持有的決策表和公式：記在那條 Rule 上的豁免也要讀（D411、D423；哪些算進來由 `readiness.ts` 決定）。
+	const definitionHolders = new Set(expandedDefinitionHolders(expansion))
+	const threads = await input.threads([...new Set([...handoffAnchorIds(pinned), ...definitionHolders])].sort())
 
-	const coverage = await coverageWithDecisions({ index, policy: input.policy, source, threads, lifecycles: new Set(expansion.lifecycles.map(lifecycle => lifecycle.id)), skipAnchors: tableHolders, gapsBlock: input.gapsBlock === true })
+	const coverage = await coverageWithDecisions({ index, policy: input.policy, source, threads, lifecycles: new Set(expansion.lifecycles.map(lifecycle => lifecycle.id)), skipAnchors: definitionHolders, gapsBlock: input.gapsBlock === true })
 	const rows = new Map(coverage.rows.map(row => [row.nodeId, row]))
 
 	const titleOf = (kind: string, id: string): string => {
