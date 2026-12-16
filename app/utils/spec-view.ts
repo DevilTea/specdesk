@@ -320,3 +320,21 @@ export function cjkGap(left: string | undefined, right: string | undefined): boo
 	if (!left || !right) return false
 	return (CJK.test(left) && LATIN_OR_DIGIT.test(right)) || (LATIN_OR_DIGIT.test(left) && CJK.test(right))
 }
+
+/**
+ * 填好的值換成別的字（boolean 寫成是、否）之後，原文為了數字或 true／false 留的空格可能變多餘（「滿足是 否」）。`parts` 是相鄰的幾段字，
+ * `replaced` 是換過字的那幾段：它前後緊鄰的一個半形空格，兩邊的字照 {@link cjkGap} 不用隔、也不是兩個英數字相鄰時拿掉。`locked` 的段（名詞、
+ * 其他值）不動。其他空格照原樣。
+ */
+export function tightenReplaced(parts: readonly string[], replaced: readonly boolean[], locked: readonly boolean[] = []): readonly string[] {
+	const out = [...parts]
+	const keep = (left: string | undefined, right: string | undefined) => cjkGap(left, right) || (!!left && !!right && LATIN_OR_DIGIT.test(left) && LATIN_OR_DIGIT.test(right))
+	for (let index = 0; index < out.length; index++) {
+		if (!replaced[index] || out[index] === '') continue
+		const before = out[index - 1]
+		if (before !== undefined && !replaced[index - 1] && !locked[index - 1] && before.endsWith(' ') && !keep(before.at(-2), out[index]![0])) out[index - 1] = before.slice(0, -1)
+		const after = out[index + 1]
+		if (after !== undefined && !replaced[index + 1] && !locked[index + 1] && after.startsWith(' ') && !keep(out[index]!.at(-1), after[1])) out[index + 1] = after.slice(1)
+	}
+	return out
+}
