@@ -3,10 +3,10 @@ import { computed } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
-import { SPEC_KIND_ICONS } from '../../utils/spec-view'
+import { SPEC_KIND_ICONS, specStepGroups } from '../../utils/spec-view'
 import SpecProblemLine from './SpecProblemLine.vue'
 import SpecScenarioPath from './SpecScenarioPath.vue'
-import SpecStepText from './SpecStepText.vue'
+import SpecSegments from './SpecSegments.vue'
 import SpecRuleExample from './SpecRuleExample.vue'
 
 /**
@@ -25,7 +25,8 @@ const reading = computed(() => props.view.reading)
 const summary = computed(() => typeof props.view.node.data.summary === 'string' ? props.view.node.data.summary : '')
 const rules = computed(() => props.view.rules ?? [])
 const main = computed(() => reading.value?.main)
-const steps = computed(() => main.value?.steps ? (['given', 'when', 'then'] as const).map(section => ({ section, lines: main.value!.steps![section] })).filter(item => item.lines.length) : [])
+/** 主情境的步驟（分段，有例子表時填第一列的值；名詞滑過看定義，D435 (6)）。 */
+const steps = computed(() => specStepGroups(props.view.readingText?.mainSteps))
 
 </script>
 
@@ -146,7 +147,11 @@ const steps = computed(() => main.value?.steps ? (['given', 'when', 'then'] as c
               v-for="(line, index) in group.lines"
               :key="index"
             >
-              <SpecStepText :text="line" />
+              <SpecSegments
+                :segments="line"
+                :hints="props.view.nounHints"
+                :link-to="props.linkTo"
+              />
             </li>
           </ol>
         </div>

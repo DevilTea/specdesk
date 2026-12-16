@@ -8,13 +8,14 @@ import { readSemanticNodeById, type ScenarioStepsText } from './reads'
 
 /**
  * Scenario 在閱讀模式的畫面要的資料（11 §6「節點檢視的分層和兩種模式」〔共識：D435 (5)〕）：
- * - `firstRow`：第一列例子填好值的步驟（`{{value:<欄>}}` 換成那一列的值，寫法和 Gherkin 匯出那一列相同，D439 (7)）。沒有例子表或填不出來時沒有。
+ * - `firstRow`：第一列例子填好值的步驟（`{{value:<欄>}}` 換成那一列的值，寫法和 Gherkin 匯出那一列相同，D439 (7)），和每個佔位的值（`values`，
+ *   以欄 ID 為 key）。沒有例子表或填不出來時沒有。
  * - `path`：`eventPath` 在狀態圖上的路徑；`diagrams`：那份 Lifecycle 每個 member 的狀態圖（key 檢視），畫面把路徑上色、事件編號。
  *
  * 只讀、不改任何東西。`stored` 是存放的內容（ID 檢視）。
  */
 export type ScenarioReadingView = Readonly<{
-	firstRow?: Readonly<{ row: Readonly<{ id: string; title?: string }>; steps: ScenarioStepsText }>
+	firstRow?: Readonly<{ row: Readonly<{ id: string; title?: string }>; steps: ScenarioStepsText; values: Readonly<Record<string, string>> }>
 	path?: ScenarioPathView
 	diagrams?: readonly MemberDiagram[]
 }>

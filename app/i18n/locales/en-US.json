@@ -2286,6 +2286,11 @@
         "steps": "Steps",
         "through": "Scenarios that go through here",
         "throughHint": "Pick a scenario to mark its path on the state diagram."
+      },
+      "noun": {
+        "type": "Type:",
+        "values": "One of: {values}",
+        "open": "Open the noun"
       }
     },
     "node": {
