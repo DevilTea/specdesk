@@ -11,27 +11,34 @@ import type { MentionSource } from '../../composables/useMentionCandidates'
 import { useResource } from '../../composables/useResource'
 import { useWorkbenchFeedback } from '../../composables/useWorkbenchFeedback'
 import { mentionsField, type MentionCandidate } from '../../utils/mention-targets'
-import type { ThreadViewer } from '../../utils/review-threads'
+import type { ThreadsTarget, ThreadViewer } from '../../utils/review-threads'
 
 /**
- * 變更集的 Review 留言串（P1-27；27 §2–§4，22 §3，D126）：列出屬於這個變更集的留言串（錨定在它上面，或在它的版本上開的；
- * 人和 Agent 開的都在），可以只看還開著的；開啟中的變更集可以在這裡開一個錨定在變更集上的留言串，選阻擋性或只是建議
- * （人開的預設是阻擋性，D126）。還開著的阻擋性留言串擋 merge（22 §3），合併前的清單另外顯示。
+ * Review 留言串面板（P1-27、D422；27 §2–§4，22 §3，D126）。兩個地方用（`target`，`utils/review-threads.ts`）：
+ * - 變更集頁：列出屬於這個變更集的留言串（錨定在它上面，或在它的版本上開的；人和 Agent 開的都在）；開啟中的變更集可以在這裡開一個
+ *   錨定在變更集上的留言串。還開著的阻擋性留言串擋 merge（22 §3），合併前的清單另外顯示。
+ * - 語意規格分頁（D422）：列出錨定在這個節點和它的例子列上的留言串（不分在哪個版本開的，27 §1）；可以開錨定在節點上的留言串，
+ *   Scenario 可以選例子表的一列（`{ node, row }`）。留言時看的版本（`at`）是畫面在看的那一份：開啟中的變更集上開的屬於那個變更集、
+ *   擋它 merge；長期分支上開的擋交接（18 §2）。
+ *
+ * 兩邊用同一套動作：可以只看還開著的，開的時候選阻擋性或只是建議（人開的預設是阻擋性，D126），每個留言串的回覆、標成可以確認、
+ * 解決（可以記 Decision）、駁回、改阻擋性都在 `ReviewThreadItem.vue`。
  *
  * - 影響確認串（`kind: 'impact'`）有自己的規則（27 §3.1），不列在這裡。
  * - 留言串有任何改變（新訊息、狀態、阻擋性）都通知父元件（`changed`）：合併前的清單要重新讀擋 merge 的留言串。
- * - 錨定在節點、主題或資源上的留言串在這裡可以讀、回覆和定案；從那些內容的畫面開留言串還沒做。
+ * - 變更集頁上錨定在節點、主題或資源上的留言串可以讀、回覆和定案；主題和資源的畫面還不能開留言串。
  * - 寫訊息時可以挑要 mention 的成員和職責（27 §5）：候選由頁面讀一次（`mentions`），傳給這裡和每個留言串，不是每串各讀一次。
  */
 const props = defineProps<{
 	/** `…/review-threads`。 */
 	api: string
-	changeSetId: string
-	/** 變更集的版本（寫入序號等）；變了就重新讀。 */
+	/** 列哪些留言串、新的開在哪裡。 */
+	target: ThreadsTarget
+	/** 內容的版本（變更集的寫入序號、分支的 commit 等）；變了就重新讀。 */
 	version: string
-	/** 變更集還開著：可以開新的留言串。 */
-	changeSetOpen: boolean
-	/** 留言時看的版本：開啟中的變更集，或關閉之後的目標分支。 */
+	/** 可以開新的留言串（變更集還開著；語意規格分頁一律可以，權限由伺服器判斷）。 */
+	openable: boolean
+	/** 留言時看的版本：開啟中的變更集，或長期分支（變更集關閉之後是它的目標分支）。 */
 	at: ReviewAt
 	viewer: ThreadViewer
 	/** mention 的候選（頁面讀一次）。 */
@@ -41,13 +48,19 @@ const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
 const feedback = useWorkbenchFeedback()
 
+const onNode = computed(() => 'node' in props.target)
+/** 兩邊不同的文字：變更集頁在 `changeSet.threads`，語意規格分頁在 `spec.threads`；其他共用 `changeSet.threads`。 */
+const copy = (key: string, values: Record<string, unknown> = {}): string => t(`${onNode.value ? 'spec' : 'changeSet'}.threads.${key}`, values)
+const targetKey = computed(() => 'node' in props.target ? `node:${props.target.node}` : `change-set:${props.target.changeSetId}`)
+
 type Filter = 'active' | 'all'
 const filter = shallowRef<Filter>('active')
 const filterItems = computed(() => (['active', 'all'] as const).map(value => ({ value, label: t(`changeSet.threads.filter.${value}`) })))
 
 const PAGE = 100
 type Listing = Readonly<{ threads: readonly ReviewThreadView[]; nextCursor?: string }>
-const page = (cursor?: string) => $fetch<Listing>(props.api, { query: { changeSetId: props.changeSetId, limit: PAGE, ...(filter.value === 'active' ? { states: 'open,ready' } : {}), ...(cursor === undefined ? {} : { cursor }) }, cache: 'no-store' })
+const listedBy = (): Record<string, string> => 'node' in props.target ? { anchorKind: 'node', anchorId: props.target.node } : { changeSetId: props.target.changeSetId }
+const page = (cursor?: string) => $fetch<Listing>(props.api, { query: { ...listedBy(), limit: PAGE, ...(filter.value === 'active' ? { states: 'open,ready' } : {}), ...(cursor === undefined ? {} : { cursor }) }, cache: 'no-store' })
 /** 已經讀了幾頁：重新讀時讀回同樣多頁，「載入更多」之後的內容不會消失。 */
 const pages = shallowRef(1)
 const listing = useResource(async (): Promise<Listing> => {
@@ -62,7 +75,7 @@ const listing = useResource(async (): Promise<Listing> => {
 	return { threads, ...(cursor === undefined ? {} : { nextCursor: cursor }) }
 }, t('changeSet.threads.loadError'))
 onMounted(() => { void listing.refresh() })
-watch(() => [props.api, props.changeSetId, filter.value], () => { pages.value = 1; void listing.refresh() })
+watch(() => [props.api, targetKey.value, filter.value], () => { pages.value = 1; void listing.refresh() })
 watch(() => props.version, () => { void listing.refresh() })
 const threads = computed(() => listing.data.value?.threads.filter(thread => thread.kind === 'review'))
 function more(): void {
@@ -75,21 +88,38 @@ async function changed(): Promise<void> {
 }
 
 // ---- 開留言串 ----
-const canOpen = computed(() => props.changeSetOpen && props.viewer.accountId !== undefined && !props.viewer.commentRefused)
+const canOpen = computed(() => props.openable && props.viewer.accountId !== undefined && !props.viewer.commentRefused)
 const acting = useAction()
 const body = shallowRef('')
 type Blocking = 'blocking' | 'advisory'
 const blocking = shallowRef<Blocking>('blocking')
 const mentioned = shallowRef<readonly MentionCandidate[]>([])
-const blockingItems = computed(() => (['blocking', 'advisory'] as const).map(value => ({ value, label: t(`changeSet.threads.open.${value}`), description: t(`changeSet.threads.open.${value}Description`) })))
+/** 語意規格分頁：在變更集的預覽上開的擋那個變更集 merge，長期分支上開的擋交接（18 §2）。 */
+const blockingKey = computed(() => !onNode.value ? 'changeSet.threads.open' : 'changeSetId' in props.at ? 'spec.threads.open.onChangeSet' : 'spec.threads.open.onBranch')
+const blockingItems = computed(() => (['blocking', 'advisory'] as const).map(value => ({ value, label: t(`changeSet.threads.open.${value}`), description: t(`${blockingKey.value}.${value}Description`) })))
+const openHelp = computed(() => !onNode.value ? t('changeSet.threads.open.help') : 'branch' in props.at ? t('spec.threads.open.helpBranch', { branch: `\u2068${props.at.branch}\u2069` }) : t('spec.threads.open.helpChangeSet'))
+
+/** 對象（D422）：整個節點，或 Scenario 例子表的一列。換節點時回到整個節點。選單的值不能是空字串，整個節點用一個不會是列 ID（內部 ID）的值。 */
+const WHOLE = '@node'
+const where = shallowRef(WHOLE)
+const rows = computed(() => 'node' in props.target ? props.target.rows : [])
+const whereItems = computed(() => [{ value: WHOLE, label: t('spec.threads.open.whole') }, ...rows.value.map(row => ({ value: row.id, label: row.title ? t('spec.threads.open.rowTitled', { row: row.id, title: `\u2068${row.title}\u2069` }) : t('spec.threads.open.row', { row: row.id }) }))])
+watch(targetKey, () => { where.value = WHOLE })
+watch(rows, (list) => { if (where.value !== WHOLE && !list.some(row => row.id === where.value)) where.value = WHOLE })
+function anchorOf(): Record<string, string> {
+	if (!('node' in props.target)) return { changeSetId: props.target.changeSetId }
+	return { node: props.target.node, ...(where.value === WHOLE ? {} : { row: where.value }) }
+}
 async function open(): Promise<void> {
 	const text = body.value.trim()
 	if (!text) return
-	const done = await acting.run(() => $fetch(props.api, { method: 'POST', body: { anchor: { changeSetId: props.changeSetId }, body: text, blocking: blocking.value === 'blocking', ...mentionsField(mentioned.value) } }), t('changeSet.threads.open.failed'))
+	// 錨定在變更集上的留言串看的就是那個變更集，不帶 `at`；節點上的帶畫面在看的那一份（27 §4）。
+	const done = await acting.run(() => $fetch(props.api, { method: 'POST', body: { anchor: anchorOf(), ...(onNode.value ? { at: props.at } : {}), body: text, blocking: blocking.value === 'blocking', ...mentionsField(mentioned.value) } }), t('changeSet.threads.open.failed'))
 	if (done !== undefined) {
 		feedback.success(t('changeSet.threads.open.done'))
 		body.value = ''
 		blocking.value = 'blocking'
+		where.value = WHOLE
 		mentioned.value = []
 	}
 	// 失敗時選擇留著；對象可能已經不是成員或職責（`review.mention_not_found`），重讀候選，不再是候選的由 MentionPicker 拿掉並說明。
@@ -109,10 +139,10 @@ async function open(): Promise<void> {
         id="threads-heading"
         class="text-sm font-semibold text-highlighted"
       >
-        {{ t('changeSet.threads.title') }}
+        {{ copy('title') }}
       </h3>
       <p class="text-xs text-muted">
-        {{ t('changeSet.threads.description') }}
+        {{ copy('description') }}
       </p>
     </div>
 
@@ -134,12 +164,12 @@ async function open(): Promise<void> {
       class="text-xs text-muted"
       data-threads-empty
     >
-      {{ filter === 'active' ? t('changeSet.threads.emptyActive') : t('changeSet.threads.empty') }}
+      {{ filter === 'active' ? copy('emptyActive') : copy('empty') }}
     </p>
     <ul
       v-else-if="threads"
       class="divide-y divide-default"
-      :aria-label="t('changeSet.threads.title')"
+      :aria-label="copy('title')"
       data-thread-list
     >
       <ReviewThreadItem
@@ -178,8 +208,8 @@ async function open(): Promise<void> {
       @submit.prevent="open()"
     >
       <UFormField
-        :label="t('changeSet.threads.open.label')"
-        :help="t('changeSet.threads.open.help')"
+        :label="copy('open.label')"
+        :help="openHelp"
         name="thread-body"
         required
       >
@@ -192,9 +222,21 @@ async function open(): Promise<void> {
           data-thread-open-body
         />
       </UFormField>
+      <UFormField
+        v-if="rows.length"
+        :label="t('spec.threads.open.where')"
+        name="thread-where"
+      >
+        <USelect
+          v-model="where"
+          :items="whereItems"
+          class="min-w-48"
+          data-thread-open-where
+        />
+      </UFormField>
       <WbChoiceGroup
         v-model="blocking"
-        :legend="t('changeSet.threads.open.blockingLegend')"
+        :legend="copy('open.blockingLegend')"
         :items="blockingItems"
         data-thread-open-blocking
       />

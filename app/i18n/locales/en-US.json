@@ -2575,6 +2575,30 @@
         "change": "Changed",
         "truncated": "There are more possible changes than the limit; the rest were not tried."
       }
+    },
+    "threads": {
+      "title": "Review threads on this node",
+      "description": "Threads anchored on this node and on its example rows, opened by people or Agents, whichever version they were opened on.",
+      "empty": "This node has no review threads.",
+      "emptyActive": "This node has no review threads that are still open.",
+      "open": {
+        "label": "Open a thread on this node",
+        "helpBranch": "The thread is about this node as it is on {branch}.",
+        "helpChangeSet": "The thread is about this node as it is in this change set preview.",
+        "where": "About",
+        "whole": "The whole node",
+        "row": "Example row {row}",
+        "rowTitled": "Example row “{title}”",
+        "blockingLegend": "Does it block?",
+        "onBranch": {
+          "blockingDescription": "Until it is resolved or dismissed, a handoff whose scope includes this node lists it as blocking.",
+          "advisoryDescription": "Does not block the handoff; it is listed with the unresolved threads."
+        },
+        "onChangeSet": {
+          "blockingDescription": "Until it is resolved or dismissed, this change set cannot be merged.",
+          "advisoryDescription": "Does not block the merge."
+        }
+      }
     }
   }
 }

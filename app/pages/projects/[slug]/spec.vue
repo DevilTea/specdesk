@@ -2,16 +2,21 @@
 import { computed, onMounted, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { navigateTo, useI18n, useRoute } from '#imports'
+import type { RoleView } from '../../../../src/platform/projects/service'
 import type { BranchOverview } from '../../../../src/server/projects/branch-merges'
 import type { OutlineEntryView, SemanticOutlineView } from '../../../../src/server/projects/semantic-views'
+import ReviewThreadsPanel from '../../../components/change-sets/ReviewThreadsPanel.vue'
 import SpecNodeView from '../../../components/spec/SpecNodeView.vue'
 import SpecOutlineTree from '../../../components/spec/SpecOutlineTree.vue'
 import SpecRelationGraph from '../../../components/spec/SpecRelationGraph.vue'
 import SpecTraceabilityMatrix from '../../../components/spec/SpecTraceabilityMatrix.vue'
 import WbLoadError from '../../../components/workbench/WbLoadError.vue'
+import { useAccess } from '../../../composables/useAccess'
+import { useMentionCandidates } from '../../../composables/useMentionCandidates'
 import { useProject } from '../../../composables/useProject'
 import { useResource } from '../../../composables/useResource'
 import { diagnosticText } from '../../../utils/diagnostic-copy'
+import type { ThreadViewer } from '../../../utils/review-threads'
 import { buildOutlineTree, outlineNames, type SpecSource } from '../../../utils/spec-view'
 
 /**
@@ -22,10 +27,13 @@ import { buildOutlineTree, outlineNames, type SpecSource } from '../../../utils/
  *   是新變更集的預設目標分支（D83），沒有就是第一條長期分支。畫面一律寫出看的是哪一份和它的 commit。
  * - 看哪裡、哪個檢視、哪個節點、矩陣的篩選都放在網址上（`branch`、`changeSetId`、`view`、`node`、`feature`），連結可以直接貼給別人。
  * - 名稱和內容是資料，只用插值顯示（`<bdi>`），不當 HTML。
+ * - **節點上的留言串**（D422；27 §3）：節點檢視的最後列出錨定在這個節點（和它的例子列）上的留言串，成員可以「在這個節點上開留言串」，
+ *   選阻擋性或只是建議，和變更集頁用同一個面板（`ReviewThreadsPanel.vue`）。留言時看的版本是畫面在看的那一份（`at`）。
  */
 const { t } = useI18n()
 const route = useRoute()
 const context = useProject()
+const access = useAccess()
 
 const query = (name: string): string | undefined => {
 	const value = route.query[name]
@@ -56,10 +64,12 @@ const branchName = computed(() => source.value && 'branch' in source.value ? sou
 
 // 預覽變更集時顯示它的標題（讀不到時只是不顯示標題）。
 const changeSet = useResource(async () => changeSetId.value
-	? (await $fetch<{ changeSet: { id: string; title: string } }>(context.api(`/change-sets/${encodeURIComponent(changeSetId.value)}`), { cache: 'no-store' })).changeSet
+	? (await $fetch<{ changeSet: { id: string; title: string; state: string } }>(context.api(`/change-sets/${encodeURIComponent(changeSetId.value)}`), { cache: 'no-store' })).changeSet
 	: undefined, t('changeSet.loadError'))
 watch(changeSetId, () => { void changeSet.refresh() }, { immediate: true })
 const changeSetTitle = computed(() => changeSet.data.value?.id === changeSetId.value ? changeSet.data.value?.title : undefined)
+/** 留言串只能在長期分支或開著的變更集上開（已 merge、已放棄的變更集的預覽只能看）；變更集還沒讀到時先不給開。 */
+const threadsOpenable = computed(() => !changeSetId.value || (changeSet.data.value?.id === changeSetId.value && changeSet.data.value.state === 'open'))
 
 // ---- 大綱 ----
 /** 一頁 500 筆，最多讀這麼多頁；還有更多時畫面寫出來，不假裝是全部。 */
@@ -116,6 +126,25 @@ function onShownCommit(gitCommit: string): void {
 	chased = gitCommit
 	void outline.refresh()
 }
+
+// ---- 節點上的留言串（D422）----
+/** 可以開留言串的節點種類（27 §3；`src/server/projects/reviews.ts` 的 NODE_KINDS）。 */
+const THREAD_NODE_KINDS: ReadonlySet<string> = new Set(['story', 'feature', 'rule', 'scenario', 'noun', 'lifecycle'])
+const threadViewer = computed<ThreadViewer>(() => ({
+	accountId: context.membership.value ? access.account.value?.id : undefined,
+	permissions: context.membership.value?.permissions ?? [],
+	commentRefused: Boolean(context.refusal('content.comment')),
+	finalizeRefused: Boolean(context.refusal('thread.finalize')),
+}))
+const roles = useResource(async () => (await $fetch<{ roles: RoleView[] }>(context.api('/roles'), { cache: 'no-store' })).roles, t('roles.loadError'))
+/** mention 的候選（27 §5）：第一次看節點時讀一次，給留言串的每個表單用。 */
+const mentions = useMentionCandidates(() => context.api('/members'), roles, t('changeSet.mentions.loadError'))
+let mentionsRead = false
+watch(() => Boolean(nodeId.value && context.membership.value), (ready) => {
+	if (!ready || mentionsRead) return
+	mentionsRead = true
+	void mentions.refresh()
+}, { immediate: true })
 
 // ---- 網址 ----
 const path = computed(() => `/projects/${encodeURIComponent(context.slug.value)}/spec`)
@@ -367,7 +396,21 @@ const short = (commit: string): string => commit.slice(0, 8)
               :commit="current?.gitCommit"
               :link-to="nodeLink"
               @commit="onShownCommit"
-            />
+            >
+              <template #threads="{ kind, rows }">
+                <ReviewThreadsPanel
+                  v-if="source && THREAD_NODE_KINDS.has(kind)"
+                  :key="nodeId"
+                  :api="context.api('/review-threads')"
+                  :target="{ node: nodeId, rows }"
+                  :version="current?.gitCommit ?? ''"
+                  :openable="threadsOpenable"
+                  :at="source"
+                  :viewer="threadViewer"
+                  :mentions="mentions"
+                />
+              </template>
+            </SpecNodeView>
             <SpecRelationGraph
               :source="source"
               :node-id="nodeId"

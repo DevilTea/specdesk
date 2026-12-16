@@ -25,7 +25,7 @@
   - P1-28（權限的內容分類）：完成（2026-12-15，#184），見 §1.2.9；Workspace 設定的留言錨點除外（§1.3）。owner 在 2026-12-15 指定做這一項。
   - P1-27（協作的 Workbench 畫面）：這一列點名的畫面都做完了（2026-12-16；owner 在 2026-12-15 指定做這一項）。變更集頁的留言串（#185）、Impact 和影響確認（#186）、收件匣（#187）、寫訊息時挑提及對象（#189）、主題和範例資料的面板（#190）、變更集頁的 `readiness`（#192，owner 在 2026-12-16 選定「按檢查才讀」）；沒有做的和沒有驗證的見 §1.2.10。
   - P1-02（spec-tool 回歸基準）：完成（2026-12-16），見 §1.2.11。owner 在 2026-12-16 指定做這一項。
-  - 第 1 階段剩下的 P1 項目只有 P1-31：W-03、W-06、W-07、W-05、W-08 和 S-01 都完成了，要不要接著做由 owner 指定。
+  - P1-31（結束條件 1–3 的端到端驗收）：完成（2026-12-16），見 §1.2.12，[驗收報告](p1-31-acceptance.md)。owner 在 2026-12-16 指定做這一項。第 1 階段的 P1 項目全部做完；結束條件「全部情境在 CI 通過」以這個 PR 的 CI 為準。
 - 各項目的狀態以 [phase-1.md](phase-1.md) 表格的「狀態」欄為準，每個 PR merge 後更新。
 
 ### 1.2 W-03 的進度
@@ -406,6 +406,22 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **review**：獨立 review（Opus subagent）沒有 blocker。照改的：這份文件把 W2 寫錯；P4 的理由改成指到實際的測試檔；J1、J2、U5 寫明測的是整批全有或全無，不是寫到一半的復原；K5 補上還在的引用方只得到警告；一處只檢查「有被拒絕」的斷言改成檢查代碼；對照表檢查補上代號重複和被跳過的測試。沒有改的：W7 留在「保留」（review 認為比較像「改寫」，因為 spec-tool 是拒絕整個 Workspace，specdesk 是 `validate` 報診斷）；結束條件 1 寫「對照表放在測試旁邊」，表搬到 `tests/spec-tool-regression.md`（CI 的範圍判斷把 `docs/` 底下的檔案當成只改文件，表放在那裡改了不會跑這個測試）。
 - **沒有驗證的**：PostgreSQL 上沒有跑（這個測試不碰資料庫）；spec-tool 的測試沒有在 spec-tool 自己的環境跑過，對照是讀原始碼做的。
 
+### 1.2.12 P1-31：結束條件 1–3 的端到端驗收（2026-12-16）
+
+- **做了什麼**：
+  - Workbench 的語意規格分頁在 Story、Feature、Rule、Scenario 等節點上有「在這個節點上開留言串」（D422）：看長期分支時串不屬於任何變更集、擋交接；看開著的變更集的預覽時屬於那個變更集、擋 merge；Scenario 可以選例子表的一列。已 merge、已放棄的變更集的預覽只能看、不能開。共用變更集頁的 `ReviewThreadsPanel`，變更集頁的行為不變。
+  - `tests/platform-projects-phase1-acceptance.test.ts`：結束條件 2 的七步，SQLite 和 PostgreSQL 各一次（D430、D431）。
+  - `tests/workbench-spec-threads-browser.test.ts`：第 3 步人在畫面上的操作，只在 CI 跑。
+  - `tests/lifecycle-exit-sync-cost.test.ts`：結束條件 3 原本沒有測試的三點（slice A 的 26 條 Rule、C2、C3）。
+  - [驗收報告](p1-31-acceptance.md)寫明每一步在哪個資料庫、怎麼跑、本機或只在 CI。
+- **自己定的判讀**（見 §3）：
+  1. 試作的 `R-open-who` 是錨在狀態上的權限 Rule，現在的格式不允許（權限錨點只能錨事件），轉成沒有錨點的 Rule。
+  2. 第 6 步「`readiness` 有內容」照實際的情境斷言 `advisory` 的三種項目（事件、狀態沒有用語，介面 Feature 的 Rule 沒有驗證依據）；情境沒有刻意放會擋的東西（D426 (3)）。
+  3. 第 5 步「等待時間還沒過不歸檔」在等待時間結束前最近一次離峰時段的下一分鐘跑（第一次看到專案時只算最近一小時內的時段）。
+  4. C2 只驗了 Rule 的錨點不用改：試作的 Rule 沒有決策表條件和 `eventPath`，結束條件 3 那一點的這兩項靠既有的 F-04b 測試。
+- **review**：獨立 review（Opus subagent）一個 blocker 照改（zh-TW 標題漏了「Review」，`tests/workbench-copy.test.ts` 會擋）；照改的還有第 5 步的時鐘、第 6 步 `readiness` 的斷言太弱、瀏覽器測試改在變更集的預覽上開串、關掉的變更集不能開串、例子列標題的雙向隔離、分頁之後不帶 `pinned` 的斷言、20 個條件事件的對照。沒有改的：語意規格頁的 `THREAD_NODE_KINDS` 是伺服器 `NODE_KINDS` 的複本，目前一致，沒有東西讓兩邊同步（記在 §1.3）。
+- **沒有驗證的**：瀏覽器測試本機沒有 Chromium，只在 CI 跑；本機的 PostgreSQL 是 16，CI 是 17；`smoke:package`、`smoke:server` 沒有在本機跑。
+
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
 這些是 review 時發現、判斷不擋 merge、留到之後處理的事。處理前照 AGENTS.md 確認 RFC 有沒有依據。
@@ -413,6 +429,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **Impact 的決策表行為差異**（W-03e）：只改 guard 或只改來源名詞的單位時，`get_impact` 的 `decisionTables` 不會列出這張表的行為差異；受影響的範圍（`affected`）照樣包含它。21 §5 把 guard 和名詞的 `type` 列為值的語意改變。
 - **bedrock 的決策表 define 工作量上限**（W-03c1）：10,000,000 單位是估計值，沒有用真實的表量測過。W-03e 已經讓 specdesk 的寫入上限保證通過檢查的表 define 得過。
 - **方塊代數的分割沒有最小化**（W-03c2）：結果正確，但區域可能比必要的多。
+- **語意規格頁可以開留言串的節點種類**（P1-31）：`app/pages/projects/[slug]/spec.vue` 的 `THREAD_NODE_KINDS` 是伺服器 `NODE_KINDS`（`src/server/projects/reviews.ts`）的複本，目前一致；伺服器加種類時畫面不會跟著變，沒有測試擋。
 - **Workspace 設定的留言錨點 `{scope:"workspace"}`**（P1-28）：27 §3 列了這個錨點，D167 定了它的定案權限（`config.finalize`），還沒有實作；owner 在 2026-12-15 決定 P1-28 先不做。同一件事的另一半：27 §3 把 Partition 列在 `{ resourceId }` 的例子裡〔推得：D76〕，但 Partition 存在 Workspace 設定裡、不在衍生索引裡，現在用它的 ID 開留言串會得到 `review.anchor_not_found`（獨立 review 讀程式發現的，沒有另外跑測試確認）；owner 還沒有看過這一點。要加錨點的種類、看到的版本怎麼記、歸檔格式（`archive-format.ts` 的解析是嚴格的）、HTTP 和 MCP 的輸入、Workbench 的顯示；RFC 沒有寫版本和 digest 怎麼記，做之前先確認。 2026-12-16：Partition 錨不到也等這個錨點一起處理，27 §3 加註（D424）。
 - **guard 抽象的成本**（W-05）：每一組值都重新建可達圖、重做 assertion 檢查，巢狀 `defs` 也每組重算，沒有因式分解；超過工作量上限時會正確回報檢查沒有完成，只是效能。
 - **`model-assertions.ts` 的 mutation 分數**：W-05 之後 87.69%，main 上 W-05 之前是 87.31%，都低於 CI mutation 工作流程的 90 門檻；存活的大多是既有的 `budget.consume()` 和錯誤訊息。這個工作流程不在 gate 裡。
@@ -465,6 +482,8 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
     - **P1-31 一起做**：Workbench 的語意規格分頁可以在節點上開留言串（D422）。沒有它，結束條件 2 第 3 步只能開錨在變更集上的串，那份 Decision 不進交接，第 6 步的 `decisions` 讀不到。
     - **P1-31 寫斷言時照的讀法**（D426）：(1) `validate` 沒有錯誤不代表沒有已知矛盾（已知矛盾在 `validate` 是 advisory，只有 `readiness` 放進 `blocking`），第 2 步之後另外斷言 `readiness.blocking` 只有預期的留言串；(2) 第 4 步的 Impact 算到節點（D247），Scenario 出現時列出每一列（D404）、每列只給一個原因，影響確認依內容分類各一串、確認前擋 merge（27 §3.1），Impact 面板只在開著的變更集上；(3) 第 6 步的 `readiness`：探索性 assertion 失敗是 advisory 的資訊，只落在走不到的組合上的矛盾照算已知矛盾、會擋，只落在走不到的組合上的缺口不算缺口（P1-33），數字沒標和正規化的提示是資訊；情境裡的 Lifecycle 和決策表要避開會擋的；(4) 情境的 Lifecycle 帶 guard 時照 §1.2.2 的讀法算，情境要小到碰不到 D415、D421 的上限；(5) 結束條件 1 的回歸測試打服務層、不碰資料庫（P1-02 判讀 1），不另外在兩個資料庫各跑一次，驗收報告寫明（D430；結束條件 3 同樣跑一次，端到端情境兩邊各跑、第 5、6 步的時鐘照 D431）；(6) 結束條件 3 的改名「相同」靠 ID 對齊（D323），專案對齊「相同」靠 P1-24 判讀 (3)；決策表的出口測試只比 bedrock 的檢查器和 P1-20 的 baseline，P1-33 的跨模型檢查不在比較裡。
     - **P1-31 之後的實作**（順序是建議，各自走 PR）：D423（範圍外公式的已知矛盾擋交接，18 §2.1）；D425 (1)（MCP 讀 Rule 帶決策表檢查結果、讀 Scenario 帶邊界和建議列）和 (2)（測試依據覆蓋的讀取工具）；D427（兩個固定的 Lifecycle 上限跟著設定走）；D429（`bedrock/lifecycle` 的狀態謂詞跟著邊過濾走，先量耗時，再讓 `specdesk-spec` 的「有未解的衝突時不能 merge」在 guard 之下成立當作驗收）；`specdesk-spec` 6 條 Rule 的引用改標純文字，在下一個 `specdesk-spec` 變更集順手做。
+
+12. ~~P1-31~~ 完成（2026-12-16），見 §1.2.12。第 1 階段的 P1 項目全部做完；下一步（§2.1 第 11 點「P1-31 之後的實作」、第 2 階段）由 owner 指定。
 
 ### 2.2 各項開工前要讀的 RFC
 

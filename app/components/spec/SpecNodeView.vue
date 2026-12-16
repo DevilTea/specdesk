@@ -23,6 +23,8 @@ import { cellText, decisionTableLayout, outlineNames, specNodeKind, SPEC_KIND_IC
  * 可用事件表（`SpecLifecycleViews`），決策表的檢查結果和區域（`SpecDecisionCheck`），公式和 Predicate（`SpecDefinitions`）和它們在例子上的
  * 值（`SpecRuleExamples`），名詞的型別和被誰引用（`SpecNounType`），例子表（`SpecExamplesTable`）。
  *
+ * 節點讀到之後，頁面可以在最後放這個節點的 Review 留言串（`threads` slot，D422），slot 帶節點的種類和例子表的列。
+ *
  * 內容是資料，只用插值顯示（`<bdi>`），不當 HTML。名稱從大綱查（`entries`）；查不到的（已刪除、不在這個來源）顯示 ID。
  */
 const props = defineProps<{
@@ -99,6 +101,11 @@ const anchors = computed<readonly AnchorRow[]>(() => {
 })
 /** 沒有標示的數字（W-08，D413）：statement 文字片段裡還沒標成數值或純文字的數字，照出現的順序。 */
 const unmarkedNumbers = computed(() => kind.value === 'rule' ? (view.value?.unmarkedNumbers ?? []).flatMap(item => item.numbers.map(number => number.text)) : [])
+/** 例子表的列（Scenario 才有）：留言串可以錨定在一列上（`{ node, row }`，D422、D357）；只列有自己 ID 的列。 */
+const exampleRows = computed(() => {
+	if (kind.value !== 'scenario' || !isJson(data.value.examples) || !Array.isArray(data.value.examples.rows)) return []
+	return data.value.examples.rows.filter(isJson).flatMap(row => typeof row.id === 'string' && row.id !== '' ? [{ id: row.id, ...(str(row.title) ? { title: str(row.title) } : {}) }] : [])
+})
 const anchorKindLabel = (value: string): string => te(`spec.anchorKind.${value}`) ? t(`spec.anchorKind.${value}`) : value
 
 const table = computed(() => kind.value === 'rule' && data.value.decisionTable !== undefined ? decisionTableLayout(data.value.decisionTable, view.value?.decisionTableColumns) : undefined)
@@ -577,6 +584,13 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           </li>
         </ul>
       </section>
+
+      <!-- 節點上的留言串（D422）：由頁面放進來，節點讀到之後才顯示，列出例子表的列給它選 -->
+      <slot
+        name="threads"
+        :kind="kind"
+        :rows="exampleRows"
+      />
     </template>
   </article>
 </template>
