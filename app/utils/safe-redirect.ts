@@ -41,7 +41,7 @@ export function safeRedirectPath(next: unknown, origin: string, fallback = '/'):
 	try { comparable = decodeURIComponent(path).toLowerCase() }
 	catch { return fallback }
 	const page = comparable.replace(/\/+$/u, '')
-	if (page === '/login' || page.startsWith('/login/') || page === '/setup-password' || page.startsWith('/setup-password/')) return fallback
+	if (page === '/login' || page.startsWith('/login/') || page === '/setup-password' || page.startsWith('/setup-password/') || page === '/setup-admin' || page.startsWith('/setup-admin/')) return fallback
 	return `${path}${resolved.search}${resolved.hash}`
 }
 

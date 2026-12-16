@@ -22,8 +22,9 @@ pnpm dev
 For product use, start the platform, create a project and connect its repository:
 
 ```sh
-specdesk account create alice --admin                       # the first platform administrator (a one-time setup link)
 specdesk dev                                                # the platform: the Workbench, every project's API and MCP endpoint
+# open the one-time link the server prints to create the first platform administrator
+# (or, on the host: specdesk account create alice --admin)
 specdesk project create spec --name "Spec" --admin alice    # or in the Workbench
 # then connect the repository (G0) in the Workbench or over HTTP: see "Connecting the repository (G0)"
 ```
@@ -137,7 +138,16 @@ Inside the data directory each project has its own subdirectory, `projects/<proj
 
 People sign in to the Workbench with a **platform account**: an internal id, a username (lowercase letters, digits, `.`, `_` and `-`, up to 32 characters), a display name, an optional email, a platform administrator flag and a deactivated flag. Accounts live in the platform database, never in a Workspace or in Git. Agents do not get accounts; they use their owner's project tokens (see [Tokens](#tokens) and [Connect an agent](#connect-an-agent)).
 
-**The first platform administrator is created with the CLI**, on the host, before or while the server runs:
+**The first platform administrator is created through a one-time link the server prints** (D433). While the platform has no account at all, the server writes a line like this to its standard output when it starts:
+
+```text
+specdesk: there are no platform accounts yet. Open this one-time link to create the first platform administrator; it expires 2026-12-17T09:00:00.000Z:
+  https://specdesk.example.com/setup-admin#specdesk_setup_…
+```
+
+Whoever opens the link chooses the administrator's username and password on that page, so keep the log private. The link names the first configured origin (`SPECDESK_PUBLIC_URL` or `--origin`), otherwise the server's loopback origin. It is valid for 24 hours, and stops working once it is used or once any account exists, however it was created; after that no new link is printed, even if every administrator is later deactivated (restore one with the CLI). The link lives only in the server's memory: a restart, or its expiry while the platform still has no account, prints a new one and voids the old one. It is printed even with `SPECDESK_LOG_LEVEL=warn`.
+
+The CLI still works instead, on the host, before or while the server runs:
 
 ```sh
 specdesk account create alice --admin

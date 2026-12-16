@@ -73,6 +73,13 @@ const MAX_SECRET_FIELD = 2048
 const signInSchema = z.object({ identifier: z.string().max(320), password: z.string().max(MAX_SECRET_FIELD * 4), provider: z.string().max(64).optional() }).strict()
 const tokenSchema = z.object({ token: z.string().max(MAX_SECRET_FIELD) }).strict()
 const setPasswordSchema = z.object({ token: z.string().max(MAX_SECRET_FIELD), password: z.string().max(MAX_SECRET_FIELD * 4) }).strict()
+const firstAdminSchema = z.object({
+	token: z.string().max(MAX_SECRET_FIELD),
+	username: z.string().max(64),
+	displayName: z.string().max(400).optional(),
+	email: z.union([z.string().max(320), z.null()]).optional(),
+	password: z.string().max(MAX_SECRET_FIELD * 4),
+}).strict()
 const hoursSchema = z.number().int().min(1).max(MAX_SETUP_LINK_HOURS)
 const createAccountSchema = z.object({
 	username: z.string().max(64),
@@ -139,6 +146,34 @@ export async function setPasswordForHttp(event: H3Event, services: HttpAccountSe
 	try {
 		const account = await accounts.setPasswordWithLink(parsed.data.token, parsed.data.password, { clientAddress: requestClientAddress(event, services.trustProxy?.()) })
 		return respond(event, 200, { status: 'password_set', username: account.username })
+	}
+	catch (error) {
+		return accountErrorResponse(event, error)
+	}
+}
+
+/** 建立第一位平台管理員的頁面先看一下連結（29 §2，D433）。 */
+export async function inspectFirstAdminLinkForHttp(event: H3Event, services: HttpAccountServices = defaults) {
+	const parsed = parseHttpPayload(tokenSchema, await body(event))
+	if (!parsed.ok) return respond(event, parsed.result.status, parsed.result.body)
+	const accounts = await services.accounts()
+	try {
+		return respond(event, 200, await accounts.inspectFirstAdminLink(parsed.data.token, { clientAddress: requestClientAddress(event, services.trustProxy?.()) }))
+	}
+	catch (error) {
+		return accountErrorResponse(event, error)
+	}
+}
+
+/** 用伺服器印出的一次性連結建立第一位平台管理員（29 §2，D433）。 */
+export async function createFirstAdminForHttp(event: H3Event, services: HttpAccountServices = defaults) {
+	const parsed = parseHttpPayload(firstAdminSchema, await body(event))
+	if (!parsed.ok) return respond(event, parsed.result.status, parsed.result.body)
+	const accounts = await services.accounts()
+	const { token, ...input } = parsed.data
+	try {
+		const account = await accounts.createFirstAdmin(token, input, { clientAddress: requestClientAddress(event, services.trustProxy?.()) })
+		return respond(event, 201, { status: 'created', username: account.username })
 	}
 	catch (error) {
 		return accountErrorResponse(event, error)

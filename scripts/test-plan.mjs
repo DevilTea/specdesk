@@ -35,6 +35,7 @@ export const POSTGRES_TEST_FILES = Object.freeze([
 	'tests/platform-database-migrations.test.ts',
 	'tests/platform-database-queries.test.ts',
 	'tests/platform-database.test.ts',
+	'tests/platform-first-admin.test.ts',
 	'tests/platform-projects-acceptance.test.ts',
 	'tests/platform-projects-approvals.test.ts',
 	'tests/platform-projects-assets-http.test.ts',
