@@ -107,7 +107,7 @@ describe('guard abstraction (W-05, D405)', () => {
 		expect(result.applied).toBe(true)
 		const failed = result.findings.filter(item => item.code === 'lifecycle.assertion_failed')
 		expect(failed).toHaveLength(1)
-		expect(failed[0]).toMatchObject({ kind: 'information', message: expect.stringContaining('no combination of values reaches this counterexample') })
+		expect(failed[0]).toMatchObject({ kind: 'information', message: expect.stringContaining('it holds for every combination of values, so this counterexample is information') })
 		expect(failed[0]!.message).toContain(GUARD_ABSTRACTION_ASSUMPTION)
 		expect(failed[0]!.message).toContain('instalmentReviewed')
 		const unreachable = result.findings.filter(item => item.code === 'lifecycle.state_unreachable_under_guards')
@@ -173,7 +173,7 @@ describe('guard abstraction (W-05, D405)', () => {
 		const result = await abstraction(first.engine, lifecycle)
 		const about = (key: string) => result.findings.filter(item => item.code === 'lifecycle.assertion_failed' && item.message.includes(key))
 		// 模型本身「分期」一直可用所以不成立；照 guard 判斷可不可用之後，沒有任何一組走得到反例（D429 之前這裡照樣不成立）。
-		expect(about('noOfferAfterAuto')).toEqual([expect.objectContaining({ kind: 'information', message: expect.stringContaining('no combination of values reaches this counterexample') })])
+		expect(about('noOfferAfterAuto')).toEqual([expect.objectContaining({ kind: 'information', message: expect.stringContaining('it holds for every combination of values, so this counterexample is information') })])
 		// 有一個旗標時結案的 guard 不產生事件：「自動核准後分期」的狀態只有結案一個出口，在那一組卡住。模型本身沒有卡住的狀態。
 		const stuck = { ...ORDER.model, assertions: { ...ORDER.model.assertions, noStuck: { kind: 'invariant', assert: { kind: 'not', of: { kind: 'deadEnd' } } } } }
 		const second = await expressionWorkspace(cleanup)
