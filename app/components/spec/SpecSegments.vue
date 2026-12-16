@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import type { RouteLocationRaw } from 'vue-router'
+import { computed } from 'vue'
 import { useI18n } from '#imports'
 import type { NounHint, ReadingSegment } from '../../../src/platform/semantic/reading-text'
+import { foldCopula, tightenReplaced } from '../../utils/spec-view'
 import SpecNounHint from './SpecNounHint.vue'
 
 /**
@@ -14,6 +16,16 @@ const props = defineProps<{
 	linkTo: (id: string) => RouteLocationRaw
 }>()
 const { t } = useI18n()
+/**
+ * 每段實際顯示的字：boolean 的值換成是、否，前面的「是」照 {@link foldCopula} 換成冒號（「滿足：否」，不寫成「滿足是否」），旁邊為
+ * true／false 留的空格照 {@link tightenReplaced} 拿掉。
+ */
+const shown = computed(() => {
+	const flags = props.segments.map(segment => segment.value !== undefined && segment.text !== '' && segment.flag !== undefined)
+	const texts = props.segments.map((segment, index) => flags[index] ? t(segment.flag ? 'spec.reading.yes' : 'spec.reading.no') : segment.text)
+	const locked = props.segments.map(segment => segment.noun !== undefined || segment.value !== undefined)
+	return tightenReplaced(foldCopula(texts, flags, locked), flags, locked)
+})
 </script>
 
 <template>
@@ -25,7 +37,7 @@ const { t } = useI18n()
       <SpecNounHint
         v-if="segment.noun !== undefined && props.hints?.[segment.noun]"
         :noun="segment.noun"
-        :text="segment.text"
+        :text="shown[index]!"
         :hint="props.hints[segment.noun]!"
         :link-to="props.linkTo"
       />
@@ -40,8 +52,8 @@ const { t } = useI18n()
         class="font-medium text-highlighted"
         :title="t('spec.reading.valueOf', { column: segment.value })"
         data-spec-step-filled
-      >{{ segment.flag === undefined ? segment.text : t(segment.flag ? 'spec.reading.yes' : 'spec.reading.no') }}</span>
-      <template v-else>{{ segment.text }}</template>
+      >{{ shown[index] }}</span>
+      <template v-else>{{ shown[index] }}</template>
     </template>
   </bdi>
 </template>

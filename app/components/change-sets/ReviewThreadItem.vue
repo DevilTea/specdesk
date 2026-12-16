@@ -33,6 +33,11 @@ const props = defineProps<{
 	viewer: ThreadViewer
 	/** mention 的候選（頁面讀一次）。 */
 	mentions: MentionSource
+	/**
+	 * 在語意規格分頁看某個節點的留言串時，那個節點和它的例子列（有 title 的帶 title）：錨定在這個節點上的留言串，對象寫成「整個節點」或
+	 * 「例子列「…」」，不寫 ID（D435 (7)）。
+	 */
+	here?: Readonly<{ node: string; rows: readonly Readonly<{ id: string; title?: string }>[] }>
 }>()
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
@@ -66,6 +71,14 @@ watch(() => `${props.thread.messageCount}:${props.thread.updatedAt}`, () => { if
 const viaLabel = (via: string) => via.startsWith('agent-token:') ? t('changeSet.via.agent') : via.startsWith('personal-token:') ? t('changeSet.via.personal') : ''
 const anchorKind = computed(() => threadAnchorKind(props.thread.anchor))
 const anchorTarget = computed(() => threadAnchorTarget(props.thread.anchor))
+/** 錨定在 `here` 的節點上時，對象用名稱寫；否則是 `undefined`，照舊寫種類和 ID。 */
+const hereTarget = computed(() => {
+	if (!props.here || anchorKind.value !== 'node' || anchorTarget.value.id !== props.here.node) return undefined
+	const row = anchorTarget.value.row
+	if (row === undefined) return t('spec.threads.open.whole')
+	const title = props.here.rows.find(item => item.id === row)?.title
+	return title ? t('spec.threads.open.rowTitled', { title: `\u2068${title}\u2069` }) : t('spec.threads.open.row', { row })
+})
 
 const STATE_ICON: Readonly<Record<ReviewThreadView['state'], string>> = { open: 'i-lucide-message-circle', ready: 'i-lucide-circle-dot', resolved: 'i-lucide-circle-check', dismissed: 'i-lucide-circle-slash' }
 const STATE_COLOR = { open: 'warning', ready: 'info', resolved: 'success', dismissed: 'neutral' } as const
@@ -145,19 +158,25 @@ async function finalize(): Promise<void> {
         data-thread-blocking-badge
       />
       <span class="min-w-0 flex-1 text-xs text-muted">
-        {{ t(`changeSet.threads.anchor.${anchorKind}`) }}
-        <code
-          v-if="anchorTarget.id"
-          class="font-mono"
-          translate="no"
-          data-thread-anchor
-        >{{ anchorTarget.id }}</code>
-        <template v-if="anchorTarget.row">
-          {{ t('changeSet.threads.anchor.row') }}
+        <span
+          v-if="hereTarget !== undefined"
+          data-thread-anchor-here
+        >{{ t('changeSet.threads.anchor.here', { target: hereTarget }) }}</span>
+        <template v-else>
+          {{ t(`changeSet.threads.anchor.${anchorKind}`) }}
           <code
+            v-if="anchorTarget.id"
             class="font-mono"
             translate="no"
-          >{{ anchorTarget.row }}</code>
+            data-thread-anchor
+          >{{ anchorTarget.id }}</code>
+          <template v-if="anchorTarget.row">
+            {{ t('changeSet.threads.anchor.row') }}
+            <code
+              class="font-mono"
+              translate="no"
+            >{{ anchorTarget.row }}</code>
+          </template>
         </template>
         · {{ t('changeSet.threads.messageCount', { n: thread.messageCount }, thread.messageCount) }}
         · {{ format.dateTime(thread.updatedAt) }}

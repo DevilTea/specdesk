@@ -163,6 +163,31 @@ const search = (page: Page) => new URL(page.url()).searchParams
 /** 一組元素的文字（`textContent`，SVG 裡的文字也讀得到），前後空白去掉、中間的空白併成一個。 */
 const texts = async (page: Page, selector: string) => (await page.locator(selector).allTextContents()).map(text => text.replace(/\s+/gu, ' ').trim())
 /** 打開一個來源的一個節點，等節點的內容讀到。 */
+/**
+ * 狀態圖上沒有被底蓋住的事件名稱：每個名稱後面要墊一塊和背景同色的底，蓋住整個名稱（字和字縫），而且畫在所有線之後，從名稱上穿過的線
+ * 看不到（homelab 比對 #218）。
+ */
+async function uncoveredLabels(diagram: Locator): Promise<string[]> {
+	return diagram.evaluate((svg) => {
+		const lines = [...svg.querySelectorAll('[data-spec-state-edge-line]')]
+		const found: string[] = []
+		for (const group of svg.querySelectorAll('[data-spec-state-edge]')) {
+			const text = group.querySelector('text') as SVGTextElement | null
+			const box = svg.querySelector(`[data-spec-state-edge-label-box="${CSS.escape(group.getAttribute('data-spec-state-edge-key') ?? '')}"]`) as SVGRectElement | null
+			const name = text?.textContent?.trim() ?? ''
+			if (!text || !box) {
+				found.push(`${name}: no box`)
+				continue
+			}
+			const [inner, outer] = [text.getBBox(), box.getBBox()]
+			if (outer.x > inner.x || outer.y > inner.y || outer.x + outer.width < inner.x + inner.width || outer.y + outer.height < inner.y + inner.height) found.push(`${name}: box smaller than the name`)
+			if (lines.some(line => !(line.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING))) found.push(`${name}: box drawn before a line`)
+			if (!(box.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING)) found.push(`${name}: box drawn over the name`)
+		}
+		return found
+	})
+}
+
 async function openNode(page: Page, id: string, branch?: string): Promise<Locator> {
 	await go(page, `/projects/${slug}/spec?${branch ? `branch=${branch}&` : ''}node=${id}`)
 	const node = page.locator(`[data-spec-node][data-spec-node-id="${id}"]`)
@@ -573,6 +598,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect((await texts(page, '[data-spec-lifecycle-diagram] [data-spec-state-node]')).sort()).toEqual(['closed', 'opened'])
 			expect((await texts(page, '[data-spec-lifecycle-diagram] [data-spec-state-edge]')).sort()).toEqual(['close', 'open'])
 			expect(await diagram.locator('[data-spec-state-start]').count()).toBe(1)
+			await expect.poll(() => uncoveredLabels(diagram), { timeout: 15_000 }).toEqual([])
 			// 同樣的內容在圖底下的表格：每個狀態一列，寫出起始狀態和每一條轉換。
 			const states = node.locator('[data-spec-lifecycle-state]')
 			expect(await texts(page, '[data-spec-lifecycle-state] th code')).toEqual(['closed', 'opened'])
@@ -891,6 +917,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			await pick.click()
 			expect(await pick.getAttribute('aria-pressed')).toBe('true')
 			await node.locator('[data-spec-state-edge-steps="1"]').first().waitFor()
+			// 名稱前面多了第幾步，底跟著重量。
+			await expect.poll(() => uncoveredLabels(node.locator('[data-spec-lifecycle-diagram] [data-spec-state-diagram]').first()), { timeout: 15_000 }).toEqual([])
 			await pick.click()
 			expect(await pick.getAttribute('aria-pressed')).toBe('false')
 			expect(await node.locator('[data-spec-state-edge-steps]').count()).toBe(0)

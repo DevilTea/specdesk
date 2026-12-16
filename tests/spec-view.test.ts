@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildOutlineTree, cellText, cjkGap, decisionTableLayout, outlineNames, outlinePathsTo, relationLayout, relationNodeKind, relationPairs, RELATION_GRAPH_HEIGHT, RELATION_GRAPH_WIDTH, RELATION_KIND_ICONS, shortLabel, specNodeKind } from '../app/utils/spec-view'
+import { buildOutlineTree, cellText, cjkGap, decisionTableLayout, foldCopula, outlineNames, outlinePathsTo, relationLayout, relationNodeKind, relationPairs, RELATION_GRAPH_HEIGHT, RELATION_GRAPH_WIDTH, RELATION_KIND_ICONS, shortLabel, specNodeKind, tightenReplaced } from '../app/utils/spec-view'
 import type { OutlineEntryView } from '../src/server/projects/semantic-views'
 
 // 驗收依據（W-03i1，docs/plan/phase-1.md 的 W-03i1 列和 P1-26；11 §6、11 §8）。語意規格畫面把伺服器的資料排成畫面的純函式；
@@ -220,5 +220,25 @@ describe('spacing between Chinese and Latin text in reading sentences (D435 (4))
 		expect(cjkGap('a', 'b')).toBe(false)
 		expect(cjkGap(undefined, '0')).toBe(false)
 		expect(cjkGap('0', undefined)).toBe(false)
+	})
+
+	it('drops the space left for true or false once a filled boolean reads as 是 or 否, and keeps every other space', () => {
+		expect(tightenReplaced(['這個分類的核准規則滿足是 ', '否', ' 。'], [false, true, false])).toEqual(['這個分類的核准規則滿足是', '否', '。'])
+		expect(tightenReplaced(['satisfied is ', 'no', ' here'], [false, true, false])).toEqual(['satisfied is ', 'no', ' here'])
+		expect(tightenReplaced(['狀態是 ', 'merged'], [false, true])).toEqual(['狀態是 ', 'merged'])
+		expect(tightenReplaced(['需要 ', '核准數', ' 是 ', '否'], [false, false, false, true], [false, true, false, false])).toEqual(['需要 ', '核准數', ' 是', '否'])
+		expect(tightenReplaced(['核准數', ' ', '否'], [false, false, true], [true, false, false])).toEqual(['核准數', '', '否'])
+		expect(tightenReplaced(['是 ', '否'], [false, true], [true, false])).toEqual(['是 ', '否'])
+	})
+
+	it('writes the 是 before a filled boolean as a colon, so it does not read as the question word 是否', () => {
+		expect(foldCopula(['這個分類的核准規則滿足是 ', '否', '。'], [false, true, false])).toEqual(['這個分類的核准規則滿足：', '否', '。'])
+		expect(foldCopula(['滿足是', '是'], [false, true])).toEqual(['滿足：', '是'])
+		expect(foldCopula(['需要 ', '核准數', ' 是 ', '否'], [false, false, false, true], [false, true, false, false])).toEqual(['需要 ', '核准數', '：', '否'])
+		expect(foldCopula(['是 ', '否'], [false, true], [true, false])).toEqual(['是 ', '否'])
+		expect(foldCopula(['狀態是 ', 'merged'], [false, false])).toEqual(['狀態是 ', 'merged'])
+		expect(foldCopula(['satisfied is ', 'no'], [false, true])).toEqual(['satisfied is ', 'no'])
+		const folded = foldCopula(['這個分類的核准規則滿足是 ', '否'], [false, true])
+		expect(tightenReplaced(folded, [false, true]).join('')).toBe('這個分類的核准規則滿足：否')
 	})
 })

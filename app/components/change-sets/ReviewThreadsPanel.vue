@@ -186,6 +186,7 @@ async function open(): Promise<void> {
         :at="at"
         :viewer="viewer"
         :mentions="mentions"
+        :here="'node' in target ? { node: target.node, rows: target.rows } : undefined"
         @changed="changed()"
       />
     </ul>
