@@ -54,8 +54,8 @@ describe('the MCP tool catalog (P0-17)', () => {
 
 	it('takes a changeSetId on every tool that acts on a change set; there is no default change set (D223)', () => {
 		// Review 留言串（P1-10）不綁分支和變更集（27 §1）：看的版本寫在 `at`，不是 `changeSetId` 參數。收件匣和 mention 的對象（P1-12）
-		// 是整個專案的。交接（W-03h1）的來源也寫在 `at`：長期分支或變更集，由呼叫端指定，沒有預設值（D84），所以什麼都不給時拒絕。
-		const projectWide = new Set(['get_identity', 'list_change_sets', 'open_change_set', 'list_change_set_backups', 'get_workspace_settings', 'list_review_threads', 'get_review_thread', 'open_review_thread', 'reply_review_thread', 'mark_review_thread_ready', 'reopen_review_thread', 'list_mention_targets', 'list_inbox', 'get_implementation_context'])
+		// 是整個專案的。交接（W-03h1）和測試依據覆蓋（D425）的來源也寫在 `at`：長期分支或變更集，由呼叫端指定，沒有預設值（D84），所以什麼都不給時拒絕。
+		const projectWide = new Set(['get_identity', 'list_change_sets', 'open_change_set', 'list_change_set_backups', 'get_workspace_settings', 'list_review_threads', 'get_review_thread', 'open_review_thread', 'reply_review_thread', 'mark_review_thread_ready', 'reopen_review_thread', 'list_mention_targets', 'list_inbox', 'get_implementation_context', 'get_coverage'])
 		const handoff = MCP_TOOLS.find(item => item.name === 'get_implementation_context')!
 		expect(handoff.input.safeParse({}).success).toBe(false)
 		expect(handoff.input.safeParse({ scope: 'f' }).success).toBe(false)

@@ -294,9 +294,15 @@ export type ChangeSetReader = Readonly<{
 	snapshot<T>(run: (source: ChangeSetSnapshotSource) => Promise<T>): Promise<T>
 	/** 變更集內容的衍生索引（P1-04），在一把共用鎖裡讀完整個 Workspace。 */
 	derivedIndex(config: WorkspaceIndexConfig): Promise<DerivedIndex>
+	/**
+	 * 變更集 head（資料庫在這一刻記的 commit，每次寫入都 commit）的衍生索引，從 Git 物件讀：和 Workbench 讀變更集同一條路（`spec-source.ts`），
+	 * 只拿 git 鎖的共用，不拿變更集的鎖；同一個 tree 的索引是快取的，算在索引上的結果（例如覆蓋）也跟著重用（D425）。和 {@link snapshot} 是
+	 * 兩次分開的讀取：中間有寫入時，讀到的可能是較新的 head。
+	 */
+	headIndex(config: WorkspaceIndexConfig): Promise<DerivedIndex>
 }>
 
-function readerOf(engine: FileNativePersistence): ChangeSetReader {
+function readerOf(engine: FileNativePersistence, headIndex: ChangeSetReader['headIndex']): ChangeSetReader {
 	return Object.freeze({
 		workspace: Object.freeze({ read: engine.workspace.read.bind(engine.workspace), readInspected: engine.workspace.readInspected.bind(engine.workspace) }),
 		assets: Object.freeze({ read: engine.assets.read.bind(engine.assets), readContent: engine.assets.readContent.bind(engine.assets), list: engine.assets.list.bind(engine.assets) }),
@@ -338,6 +344,7 @@ function readerOf(engine: FileNativePersistence): ChangeSetReader {
 				return fresh.withAssetContent(digests)
 			})
 		},
+		headIndex,
 	})
 }
 
@@ -1226,14 +1233,29 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				if (!await stateAllows(project.id, 'changeset.manage')) return undefined
 				return engineFor(project.id, id)
 			}))
-			if (engine) return run(readerOf(engine))
+			if (engine) return run(readerOf(engine, config => headIndexOf(project.id, id, config)))
 		}
 		const worktree = worktreeOf(project.id, id)
 		if (!existsSync(join(worktree, '.git'))) throw unavailable()
 		const context = await options.registry().open(project.id)
 		const engine = context.openWorktreeEngine(worktree)
-		try { return await run(readerOf(engine)) }
+		try { return await run(readerOf(engine, config => headIndexOf(project.id, id, config))) }
 		finally { await engine.close() }
+	}
+
+	/** {@link ChangeSetReader.headIndex}：資料庫在這一刻記的 head，從 Git 物件建索引（同一個 tree 走索引的快取）。 */
+	async function headIndexOf(projectId: string, id: string, config: WorkspaceIndexConfig): Promise<DerivedIndex> {
+		const record = await requireChangeSet(projectId, id)
+		const repository = await requireRepository(projectId)
+		const clone = layoutOf(projectId).clone
+		return options.gitLock.shared(projectId, () => local(async (session) => {
+			try { return await buildDerivedIndex(await gitTreeSnapshot(session, clone, { commit: record.headCommit, workspacePath: repository.workspacePath }), config) }
+			catch (error) {
+				// commit 讀不到（例如 Git 資料遺失、還沒從備份還原）：和讀 worktree 一樣是暫時無法使用。
+				if (error instanceof SnapshotReadError) throw unavailable()
+				throw error
+			}
+		}))
 	}
 
 	/**
