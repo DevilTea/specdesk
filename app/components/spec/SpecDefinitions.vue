@@ -21,6 +21,8 @@ const props = defineProps<{
 	properties?: SemanticNodeSourceView['properties']
 	names: ReadonlyMap<string, OutlineName>
 	linkTo: (id: string) => RouteLocationRaw
+	/** 閱讀模式（D435 (4)）：檢查結果、性質和定義的 key 是作者用的資訊，不顯示。 */
+	reading?: boolean
 }>()
 const { t, te } = useI18n()
 const claimLabel = (check: Check): string => te(`spec.definitions.claim.${check.claim}`) ? t(`spec.definitions.claim.${check.claim}`) : check.claim
@@ -96,6 +98,7 @@ const indirect = (definition: Definition): Definition['dependencies']['transitiv
             class="font-medium text-highlighted"
           >{{ definition.title }}</bdi>
           <code
+            v-if="!props.reading"
             class="font-mono text-xs text-muted"
             translate="no"
           >{{ definition.key }}</code>
@@ -166,7 +169,7 @@ const indirect = (definition: Definition): Definition['dependencies']['transitiv
           </template>
         </dl>
         <ul
-          v-if="definition.checks?.length"
+          v-if="!props.reading && definition.checks?.length"
           class="space-y-1"
           :aria-label="t('spec.definitions.checks')"
         >
@@ -201,7 +204,7 @@ const indirect = (definition: Definition): Definition['dependencies']['transitiv
           </li>
         </ul>
         <p
-          v-if="definition.checksSkipped"
+          v-if="!props.reading && definition.checksSkipped"
           class="text-xs text-muted"
         >
           {{ t('spec.definitions.checksSkipped') }}
@@ -211,7 +214,7 @@ const indirect = (definition: Definition): Definition['dependencies']['transitiv
 
     <!-- 性質 -->
     <div
-      v-if="props.properties?.length"
+      v-if="!props.reading && props.properties?.length"
       class="space-y-2"
       data-spec-properties
     >

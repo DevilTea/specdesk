@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { ReadingStateView, ScenarioPathView } from '../../../src/platform/semantic/feature-reading'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
 import { SPEC_KIND_ICONS } from '../../utils/spec-view'
+import SpecProblemLine from './SpecProblemLine.vue'
+import SpecRuleExample from './SpecRuleExample.vue'
 
 /**
  * Feature 在閱讀模式的畫面（11 §6「節點檢視的分層和兩種模式」〔共識：D435 (3)、D436〕〔推得：D439〕）：整頁換成這個畫面，不另外加分頁。
@@ -41,6 +43,19 @@ const path = computed(() => {
 		return { index, event: step.event, states }
 	})
 })
+/**
+ * 按了路徑上的哪個狀態：它的說明（narrative）寫在路徑下面。滑鼠停著也看得到（提示框），但手機沒有滑鼠，要能點。
+ * 換了主情境就收起來。
+ */
+const opened = shallowRef<string>()
+watch(() => main.value?.id, () => { opened.value = undefined })
+const stateKey = (state: ReadingStateView) => `${state.member ?? ''}=${state.id}`
+const openedState = computed(() => {
+	if (opened.value === undefined) return undefined
+	for (const step of path.value) for (const state of step.states) if (stateKey(state) === opened.value) return state
+	return undefined
+})
+const toggle = (state: ReadingStateView) => { opened.value = opened.value === stateKey(state) ? undefined : stateKey(state) }
 const multiMember = computed(() => (main.value?.path?.steps?.[0]?.states.length ?? 0) > 1)
 </script>
 
@@ -75,26 +90,27 @@ const multiMember = computed(() => (main.value?.path?.steps?.[0]?.states.length 
           :key="story.id"
           class="text-sm text-default"
         >
-          <ULink
-            :to="props.linkTo(story.id)"
-            class="underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-            :data-spec-node-link="story.id"
+          <!-- 整句用正文的顏色，只有角色是連到 Story 的連結（長句整句是連結色很難讀）。 -->
+          <i18n-t
+            keypath="spec.reading.storySentence"
+            tag="span"
           >
-            <i18n-t
-              keypath="spec.reading.storySentence"
-              tag="span"
-            >
-              <template #actor>
-                <bdi class="font-medium">{{ story.actor }}</bdi>
-              </template>
-              <template #goal>
-                <bdi>{{ story.goal }}</bdi>
-              </template>
-              <template #value>
-                <bdi>{{ story.value }}</bdi>
-              </template>
-            </i18n-t>
-          </ULink>
+            <template #actor>
+              <ULink
+                :to="props.linkTo(story.id)"
+                class="font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                :data-spec-node-link="story.id"
+              >
+                <bdi>{{ story.actor }}</bdi>
+              </ULink>
+            </template>
+            <template #goal>
+              <bdi>{{ story.goal }}</bdi>
+            </template>
+            <template #value>
+              <bdi>{{ story.value }}</bdi>
+            </template>
+          </i18n-t>
         </li>
       </ul>
       <p
@@ -104,6 +120,10 @@ const multiMember = computed(() => (main.value?.path?.steps?.[0]?.states.length 
       >
         <bdi>{{ summary }}</bdi>
       </p>
+      <SpecProblemLine
+        v-if="props.view.problems"
+        :problems="props.view.problems"
+      />
     </header>
 
     <!-- 主情境（D436） -->
@@ -211,16 +231,40 @@ const multiMember = computed(() => (main.value?.path?.steps?.[0]?.states.length 
                   aria-hidden="true"
                 />
               </template>
-              <UTooltip
+              <template
                 v-for="state in step.states"
-                :key="`${state.member ?? ''}=${state.id}`"
-                :text="state.narrative"
-                :disabled="!state.narrative"
+                :key="stateKey(state)"
               >
+                <UTooltip
+                  v-if="state.narrative"
+                  :text="state.narrative"
+                >
+                  <button
+                    type="button"
+                    class="inline-flex min-h-(--wb-target) items-center gap-1 rounded-md border px-2 py-0.5 hover:bg-elevated/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    :class="state.final ? 'border-primary text-highlighted' : 'border-default text-default'"
+                    :aria-expanded="opened === stateKey(state)"
+                    aria-controls="spec-reading-state-narrative"
+                    data-spec-reading-state
+                    :data-spec-reading-state-final="state.final ? 'true' : undefined"
+                    @click="toggle(state)"
+                  >
+                    <span
+                      v-if="multiMember && (state.memberTitle || state.member)"
+                      class="text-xs text-muted"
+                    ><bdi>{{ state.memberTitle ?? state.member }}</bdi></span>
+                    <bdi>{{ stateName(state) }}</bdi>
+                    <UIcon
+                      name="i-lucide-info"
+                      class="size-3.5 text-dimmed"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </UTooltip>
                 <span
+                  v-else
                   class="inline-flex items-center gap-1 rounded-md border px-2 py-0.5"
                   :class="state.final ? 'border-primary text-highlighted' : 'border-default text-default'"
-                  tabindex="0"
                   data-spec-reading-state
                   :data-spec-reading-state-final="state.final ? 'true' : undefined"
                 >
@@ -229,14 +273,21 @@ const multiMember = computed(() => (main.value?.path?.steps?.[0]?.states.length 
                     class="text-xs text-muted"
                   ><bdi>{{ state.memberTitle ?? state.member }}</bdi></span>
                   <bdi>{{ stateName(state) }}</bdi>
-                  <span
-                    v-if="state.narrative"
-                    class="sr-only"
-                  >{{ state.narrative }}</span>
                 </span>
-              </UTooltip>
+              </template>
             </li>
           </ol>
+          <!-- 按了的狀態的說明 -->
+          <p
+            v-if="openedState?.narrative"
+            id="spec-reading-state-narrative"
+            class="max-w-measure rounded-md bg-elevated/50 px-3 py-2 text-sm whitespace-pre-line text-default"
+            data-spec-reading-state-narrative
+          >
+            <bdi class="font-medium">{{ stateName(openedState) }}</bdi>
+            <span class="mx-1 text-muted">{{ t('spec.reading.example.colon') }}</span>
+            <bdi>{{ openedState.narrative }}</bdi>
+          </p>
         </div>
       </div>
     </section>
@@ -259,9 +310,17 @@ const multiMember = computed(() => (main.value?.path?.steps?.[0]?.states.length 
             :to="props.linkTo(rule.id)"
             class="underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             :data-spec-node-link="rule.id"
+            :data-spec-reading-rule="rule.id"
           >
             <bdi>{{ rule.statement }}</bdi>
           </ULink>
+          <!-- 每條規則一個例子（D435 (3)、D439 (7)） -->
+          <SpecRuleExample
+            v-if="reading?.examples[rule.id]"
+            class="mt-1"
+            :example="reading.examples[rule.id]!"
+            :link-to="props.linkTo"
+          />
         </li>
       </ol>
     </section>

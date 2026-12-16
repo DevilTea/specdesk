@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted, shallowRef, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { definePageMeta, navigateTo, useI18n, useRoute } from '#imports'
 import type { RoleView } from '../../../../src/platform/projects/service'
@@ -16,6 +16,7 @@ import { useMentionCandidates } from '../../../composables/useMentionCandidates'
 import { useProject } from '../../../composables/useProject'
 import { useResource } from '../../../composables/useResource'
 import { useSpecSectionOpen } from '../../../composables/useSpecSections'
+import { useSpecMode } from '../../../composables/useSpecMode'
 import { diagnosticText } from '../../../utils/diagnostic-copy'
 import type { ThreadViewer } from '../../../utils/review-threads'
 import { buildOutlineTree, outlineNames, type SpecSource } from '../../../utils/spec-view'
@@ -48,6 +49,10 @@ const changeSetId = computed(() => query('changeSetId'))
 const branchQuery = computed(() => query('branch'))
 const mode = computed<'outline' | 'matrix'>(() => query('view') === 'matrix' ? 'matrix' : 'outline')
 const nodeId = computed(() => query('node'))
+const { reading } = useSpecMode()
+/** 閱讀模式的關聯圖收著，按了才展開；換了節點就收起來。 */
+const relationsOpen = shallowRef(false)
+watch(nodeId, () => { relationsOpen.value = false })
 const feature = computed(() => query('feature'))
 
 // ---- 來源 ----
@@ -455,7 +460,20 @@ const outlineBodyId = 'spec-outline-body'
                 />
               </template>
             </SpecNodeView>
+            <!-- 閱讀模式：局部關聯圖和直接關聯的清單是第 3 層，按了才看（D435 (2)）。 -->
+            <UButton
+              v-if="reading"
+              size="sm"
+              color="neutral"
+              variant="outline"
+              :icon="relationsOpen ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+              :label="relationsOpen ? t('spec.reading.relations.hide') : t('spec.reading.relations.show')"
+              :aria-expanded="relationsOpen"
+              data-spec-reading-relations
+              @click="relationsOpen = !relationsOpen"
+            />
             <SpecRelationGraph
+              v-if="!reading || relationsOpen"
               :source="source"
               :node-id="nodeId"
               :names="names"

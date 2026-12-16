@@ -796,7 +796,9 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			// 作者的資訊（識別碼、診斷）不在閱讀畫面。
 			expect(await node.locator('[data-spec-node-identity]').count()).toBe(0)
 			// Story 寫成一句話，連到 Story；summary 在下面。
-			expect(await reading.locator(`[data-spec-reading-stories] [data-spec-node-link="${ids.st}"]`).innerText()).toContain('控制誰能進門')
+			// 整句是正文，只有角色是連到 Story 的連結。
+			expect(await reading.locator('[data-spec-reading-stories] li').first().innerText()).toContain('控制誰能進門')
+			expect((await reading.locator(`[data-spec-reading-stories] [data-spec-node-link="${ids.st}"]`).innerText()).trim()).toBe('管理員')
 			expect(await reading.locator('[data-spec-reading-summary]').innerText()).toContain('誰能開門。')
 			// 沒有指定主情境：照後備挑一個（門的 Lifecycle 沒有終點狀態，所以是 ID 最小的那個），另一個列在其他情境。
 			const main = reading.locator('[data-spec-reading-main]')
@@ -810,13 +812,59 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 				expect(await main.locator('[data-spec-reading-path]').getAttribute('data-spec-reading-path-status')).toBe('walked')
 				expect(await texts(page, '[data-spec-reading-state]')).toEqual(['closed', 'opened'])
 			}
-			// 規則照 rank 排。
-			expect(await attributes(page, '[data-spec-reading-rules] [data-spec-node-link]', 'data-spec-node-link')).toEqual([ids.r1, ids.r2, ids.r3, ids.r4])
+			// 局部關聯圖是第 3 層：按了才展開。
+			expect(await page.locator('[data-spec-relations]').count()).toBe(0)
+			await page.locator('[data-spec-reading-relations]').click()
+			await page.locator('[data-spec-relations]').waitFor()
+			// 規則照 rank 排，每條帶一個例子：r1、r3 是狀態圖的一小段，r2 是決策表的第一條規則，r4 還沒有例子（D435 (3)）。
+			expect(await attributes(page, '[data-spec-reading-rule]', 'data-spec-reading-rule')).toEqual([ids.r1, ids.r2, ids.r3, ids.r4])
+			expect(await attributes(page, '[data-spec-reading-rules] [data-spec-rule-example]', 'data-spec-rule-example-kind')).toEqual(['anchor', 'table', 'anchor', 'none'])
 			// 切回作者模式，原本的內容回來。
 			await node.locator('[data-spec-mode="author"]').click()
 			// 識別碼在收合的 details 裡，看不見但在頁面上。
 			await node.locator('[data-spec-node-identity]').waitFor({ state: 'attached' })
 			expect(await reading.count()).toBe(0)
+		}
+		finally { await close(context, page) }
+	}, 120_000)
+
+	it('shows a Rule in reading mode in layers: the statement, one example, the full content on demand; anchors and checks only for authors (D435 (4), D439 (7))', async () => {
+		const { context, page } = await signedIn()
+		try {
+			let node = await openNode(page, ids.r2!)
+			await node.locator('[data-spec-decision-table]').waitFor({ timeout: 15_000 })
+			await node.locator('[data-spec-mode-switch] [data-spec-mode="reading"]').click()
+			// 第 2 層：決策表的第一條規則寫成一句。第 3 層收著，檢查結果不在閱讀模式。
+			const example = node.locator('[data-spec-reading-rule-example] [data-spec-rule-example]')
+			await example.waitFor({ timeout: 15_000 })
+			expect(await example.getAttribute('data-spec-rule-example-kind')).toBe('table')
+			expect(await example.locator('[data-spec-rule-example-when]').innerText()).toContain('admin')
+			expect(await example.locator('[data-spec-rule-example-then]').innerText()).toContain('yes')
+			expect(await node.locator('[data-spec-decision-table]').count()).toBe(0)
+			expect(await node.locator('[data-spec-decision-check]').count()).toBe(0)
+			// 按了才展開第 3 層：完整的表，和示範它的 Scenario。
+			const full = node.locator('[data-spec-reading-full]')
+			expect(await full.getAttribute('aria-expanded')).toBe('false')
+			await full.click()
+			await node.locator('[data-spec-decision-table]').waitFor()
+			expect(await full.getAttribute('aria-expanded')).toBe('true')
+			expect(await node.locator(`[data-spec-node-group="demonstratedBy"] [data-spec-node-link="${ids.s5}"]`).count()).toBe(1)
+			expect(await node.locator('[data-spec-decision-check]').count()).toBe(0)
+			// 只有錨點的 Rule：例子是狀態圖的一小段（open 事件，關著 → 開著），錨點的區塊只在作者模式。
+			node = await openNode(page, ids.r1!)
+			const fragment = node.locator('[data-spec-reading-rule-example] [data-spec-rule-example-fragment]')
+			await fragment.waitFor({ timeout: 15_000 })
+			expect(await fragment.getAttribute('data-spec-rule-example-at')).toBe('event')
+			expect(await fragment.innerText()).toContain('opened')
+			expect(await node.locator('[data-spec-anchors]').count()).toBe(0)
+			// 只有文字的 Rule：還沒有例子。
+			node = await openNode(page, ids.r4!)
+			await node.locator('[data-spec-rule-example-kind="none"]').waitFor({ timeout: 15_000 })
+			// 切回作者模式，錨點和檢查回來。
+			node = await openNode(page, ids.r1!)
+			await node.locator('[data-spec-mode="author"]').click()
+			await node.locator('[data-spec-anchors]').waitFor()
+			expect(await node.locator('[data-spec-reading-full]').count()).toBe(0)
 		}
 		finally { await close(context, page) }
 	}, 120_000)

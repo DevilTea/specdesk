@@ -283,8 +283,14 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 		// 每個欄的稱呼（畫面排表用）：`when` 裡的 key 和欄頭的名稱。
 		expect((await onMain(`/nodes/${ids.r2}`)).decisionTableColumns).toEqual([{ id: table.inputs[0].id, key: 'role', display: 'role' }])
 		expect(anchored).not.toHaveProperty('decisionTableColumns')
+		// 閱讀模式的第 2 層（D435 (4)）：決策表用第一條規則寫成一句，只有錨點的 Rule 用狀態圖的一小段。沒有矛盾和缺口時不帶 `problems`。
+		expect((await onMain(`/nodes/${ids.r2}`)).example).toMatchObject({ kind: 'table', when: [{ label: '角色', value: 'admin' }], then: [{ value: 'yes' }] })
+		expect(anchored.example).toMatchObject({ kind: 'anchor', fragments: [{ lifecycleId: ids.door, anchorKind: 'permission', at: 'event' }] })
+		expect(anchored).not.toHaveProperty('problems')
 		// Feature 帶它的 Rule；Lifecycle 和名詞也打得開。
 		expect((await onMain(`/nodes/${ids.f}`)).rules.map((item: Json) => item.id)).toEqual([ids.r1, ids.r2, ids.r3, ids.r4])
+		// Feature 的閱讀畫面每條規則帶一個例子（D435 (3)）。
+		expect(Object.keys((await onMain(`/nodes/${ids.f}`)).reading.examples).sort()).toEqual([ids.r1, ids.r2, ids.r3, ids.r4].sort())
 		expect(await onMain(`/nodes/${ids.door}`)).toMatchObject({ node: { kind: 'lifecycle', id: ids.door } })
 		expect(await onMain(`/nodes/${ids.role}`)).toMatchObject({ node: { kind: 'noun', id: ids.role } })
 		expect(JSON.stringify(anchored)).not.toContain('"revision"')
