@@ -27,7 +27,10 @@ const resultValue = (result: ReadingResult): string => {
 	if (typeof result.value === 'boolean') return result.kind === 'predicate' ? t(result.value ? 'spec.reading.example.holds' : 'spec.reading.example.fails') : t(result.value ? 'spec.reading.yes' : 'spec.reading.no')
 	return result.value
 }
-const pairs = (cells: readonly ReadingCell[], format: (value: unknown) => string) => cells.map(cell => ({ label: cell.label, value: format(cell.value) }))
+/** 真假的格寫成「欄：是／否」（接在欄名後面寫「是否」讀起來像問句）；其他寫成「欄是值」。 */
+const pairs = (cells: readonly ReadingCell[], format: (value: unknown) => string) => cells.map(cell => ({ label: cell.label, value: format(cell.value), flag: typeof cell.value === 'boolean' }))
+/** 值的頭尾是英數字時和中文隔一點空間（「是 0」，不是「是0」）。 */
+const spaced = (value: string): string => /^[\p{L}\p{N}]/u.test(value) && /^[\x21-\x7e]/u.test(value) ? 'mx-1' : ''
 
 const table = computed(() => props.example.kind === 'table' ? { when: pairs(props.example.when, cellValue), then: pairs(props.example.then, cellValue) } : undefined)
 const values = computed(() => props.example.kind === 'values' ? props.example : undefined)
@@ -56,7 +59,7 @@ const eventName = (event: ReadingEventView) => event.title ?? event.key
           >
             <span v-if="index > 0">{{ t('spec.reading.example.and') }}</span>
             <i18n-t
-              keypath="spec.reading.example.cell"
+              :keypath="item.flag ? 'spec.reading.example.cellFlag' : 'spec.reading.example.cell'"
               tag="span"
               data-spec-rule-example-when
             >
@@ -64,7 +67,10 @@ const eventName = (event: ReadingEventView) => event.title ?? event.key
                 <bdi>{{ item.label }}</bdi>
               </template>
               <template #value>
-                <bdi class="font-medium">{{ item.value }}</bdi>
+                <bdi
+                  class="font-medium"
+                  :class="spaced(item.value)"
+                >{{ item.value }}</bdi>
               </template>
             </i18n-t>
           </template>
@@ -76,7 +82,7 @@ const eventName = (event: ReadingEventView) => event.title ?? event.key
           >
             <span v-if="index > 0">{{ t('spec.reading.example.and') }}</span>
             <i18n-t
-              keypath="spec.reading.example.cell"
+              :keypath="item.flag ? 'spec.reading.example.cellFlag' : 'spec.reading.example.cell'"
               tag="span"
               data-spec-rule-example-then
             >
@@ -84,12 +90,22 @@ const eventName = (event: ReadingEventView) => event.title ?? event.key
                 <bdi>{{ item.label }}</bdi>
               </template>
               <template #value>
-                <bdi class="font-medium">{{ item.value }}</bdi>
+                <bdi
+                  class="font-medium"
+                  :class="spaced(item.value)"
+                >{{ item.value }}</bdi>
               </template>
             </i18n-t>
           </template>
         </template>
       </i18n-t>
+    </p>
+    <p
+      v-if="table && props.example.kind === 'table' && props.example.why"
+      class="mt-1 text-xs text-muted"
+      data-spec-rule-example-why
+    >
+      {{ t('spec.reading.example.why', { why: props.example.why }) }}
     </p>
 
     <!-- 公式或 Predicate：一列例子和算出的值 -->
@@ -130,7 +146,10 @@ const eventName = (event: ReadingEventView) => event.title ?? event.key
               <bdi>{{ item.label }}</bdi>
             </template>
             <template #value>
-              <bdi class="font-medium">{{ inputValue(item.value) }}</bdi>
+              <bdi
+                class="font-medium"
+                :class="spaced(inputValue(item.value))"
+              >{{ inputValue(item.value) }}</bdi>
             </template>
           </i18n-t>
         </template>
@@ -147,7 +166,7 @@ const eventName = (event: ReadingEventView) => event.title ?? event.key
         >
           <span v-if="index > 0">{{ t('spec.reading.example.and') }}</span>
           <i18n-t
-            keypath="spec.reading.example.cell"
+            :keypath="result.kind === 'predicate' && 'value' in result && typeof result.value === 'boolean' ? 'spec.reading.example.predicate' : 'spec.reading.example.cell'"
             tag="span"
             data-spec-rule-example-result
           >
@@ -155,7 +174,10 @@ const eventName = (event: ReadingEventView) => event.title ?? event.key
               <bdi>{{ result.label }}</bdi>
             </template>
             <template #value>
-              <bdi class="font-medium">{{ resultValue(result) }}</bdi>
+              <bdi
+                class="font-medium"
+                :class="spaced(resultValue(result))"
+              >{{ resultValue(result) }}</bdi>
             </template>
           </i18n-t>
         </template>
