@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted, shallowRef, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { OutlineEntryView, SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
@@ -11,6 +11,8 @@ import SpecFindings from './SpecFindings.vue'
 import SpecLifecycleViews from './SpecLifecycleViews.vue'
 import SpecNounType from './SpecNounType.vue'
 import SpecRuleExamples from './SpecRuleExamples.vue'
+import SpecProblemLine from './SpecProblemLine.vue'
+import SpecRuleExample from './SpecRuleExample.vue'
 import SpecModeSwitch from './SpecModeSwitch.vue'
 import SpecSection from './SpecSection.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
@@ -73,6 +75,12 @@ const names = computed(() => outlineNames(props.entries))
 const { reading } = useSpecMode()
 /** 閱讀模式的 Feature：整頁換成閱讀畫面（D435 (3)）。 */
 const featureReading = computed(() => reading.value && kind.value === 'feature' && view.value?.reading !== undefined)
+/** 閱讀模式的 Rule（D435 (4)）：第 1 層是陳述和一行問題，第 2 層是一個例子，第 3 層（完整的表、公式、全部例子和情境）按了才展開。 */
+const ruleReading = computed(() => reading.value && kind.value === 'rule')
+const fullOpen = shallowRef(false)
+watch(() => props.nodeId, () => { fullOpen.value = false })
+/** 第 3 層收著：閱讀模式的 Rule 沒有按「看完整內容」時。 */
+const folded = computed(() => ruleReading.value && !fullOpen.value)
 
 type Json = Readonly<Record<string, unknown>>
 const isJson = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -129,7 +137,10 @@ const hitPolicyLabel = (value: string): string => {
 	const key = `spec.table.hitPolicy.${value.replaceAll('-', '_')}`
 	return te(key) ? t(key) : value
 }
-const cell = (value: unknown): string => cellText(value, t('spec.table.or'))
+/** 表格的格子。閱讀模式把 true／false 寫成是／否（D435 (4)）。 */
+const cell = (value: unknown): string => reading.value && typeof value === 'boolean'
+	? t(value ? 'spec.reading.yes' : 'spec.reading.no')
+	: cellText(value, t('spec.table.or'))
 const tableLabels = computed(() => (table.value?.inputs ?? []).map(columnLabel))
 /** 例子怎麼用到這條 Rule（在例子上的值、邊界、建議的例子列）：有公式、Predicate 或決策表的 Rule 才有。 */
 const exercised = computed(() => kind.value === 'rule' && ((view.value?.definitions?.length ?? 0) > 0 || table.value !== undefined))
@@ -330,6 +341,38 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           </p>
         </section>
 
+        <!-- 閱讀模式：已知矛盾和覆蓋缺口照樣寫一行（D435 (2)、D439 (3)） -->
+        <SpecProblemLine
+          v-if="reading && view.problems"
+          :problems="view.problems"
+        />
+
+        <!-- 閱讀模式的 Rule：第 2 層一個例子，和展開第 3 層的按鈕 -->
+        <section
+          v-if="ruleReading && view.example"
+          class="max-w-measure space-y-2"
+          data-spec-reading-rule-example
+        >
+          <h4 class="text-sm font-medium text-highlighted">
+            {{ t('spec.reading.example.title') }}
+          </h4>
+          <SpecRuleExample
+            :example="view.example"
+            :link-to="props.linkTo"
+          />
+        </section>
+        <UButton
+          v-if="ruleReading"
+          size="sm"
+          color="neutral"
+          variant="outline"
+          :icon="fullOpen ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+          :label="fullOpen ? t('spec.reading.full.hide') : t('spec.reading.full.show')"
+          :aria-expanded="fullOpen"
+          data-spec-reading-full
+          @click="fullOpen = !fullOpen"
+        />
+
 
 
         <SpecNounType
@@ -352,7 +395,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
 
         <!-- Rule：錨點 -->
         <SpecSection
-          v-if="anchors.length"
+          v-if="!reading && anchors.length"
           name="rule-anchors"
           :title="t('spec.node.rule.anchors')"
           data-spec-anchors
@@ -407,14 +450,14 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
 
         <!-- Rule：決策表 -->
         <SpecSection
-          v-if="table"
+          v-if="table && !folded"
           name="rule-decision-table"
           data-spec-decision-table
         >
           <template #title>
             {{ t('spec.table.title') }}
             <code
-              v-if="table.key"
+              v-if="!reading && table.key"
               class="ms-1 font-mono text-xs font-normal text-muted"
               translate="no"
             >{{ table.key }}</code>
@@ -502,19 +545,19 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
           </div>
         </SpecSection>
         <p
-          v-if="tableUnreadable"
+          v-if="tableUnreadable && !folded"
           class="text-sm text-muted"
         >
           {{ t('spec.table.unreadable') }}
         </p>
         <!-- 表排不出來時，檢查找到的東西照樣要看得到。 -->
         <SpecFindings
-          v-if="tableUnreadable && view.decisionTableCheck?.findings.length"
+          v-if="!reading && tableUnreadable && view.decisionTableCheck?.findings.length"
           :findings="view.decisionTableCheck.findings"
           data-spec-decision-findings
         />
         <SpecDecisionCheck
-          v-if="table && view.decisionTableCheck"
+          v-if="!reading && table && view.decisionTableCheck"
           :check="view.decisionTableCheck"
           :layout="table"
           :names="view.decisionTableColumns ?? []"
@@ -524,21 +567,23 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
 
         <!-- Rule：公式、Predicate，和例子怎麼用到它 -->
         <SpecDefinitions
-          v-if="kind === 'rule' && view.definitions?.length"
+          v-if="kind === 'rule' && view.definitions?.length && !folded"
           :rule-id="props.nodeId"
           :statement="node.statementText ?? ''"
           :definitions="view.definitions"
           :properties="view.properties"
           :names="names"
           :link-to="props.linkTo"
+          :reading="reading"
         />
         <SpecRuleExamples
-          v-if="exercised"
+          v-if="exercised && !folded"
           :source="props.source"
           :node-id="props.nodeId"
           :commit="view.gitCommit"
           :definitions="view.definitions ?? []"
           :link-to="props.linkTo"
+          :reading="reading"
         />
 
         <!-- Scenario：步驟 -->
@@ -583,7 +628,7 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
             { key: 'motivates', title: t('spec.node.story.motivates'), items: motivates },
             { key: 'demonstrates', title: t('spec.node.scenario.demonstrates'), items: demonstrates },
             { key: 'demonstratedBy', title: t('spec.node.demonstratedBy'), items: demonstratedBy },
-          ].filter(item => item.items.length)"
+          ].filter(item => item.items.length && !folded)"
           :key="group.key"
           :name="`relations-${group.key}`"
           :title="group.title"

@@ -2233,7 +2233,7 @@
       "storySentence": "{actor} wants to {goal}, so that {value}.",
       "main": "Main scenario",
       "noScenario": "No scenario yet.",
-      "mainFallback": "(No main scenario is set; this is the first scenario that reaches an end state.)",
+      "mainFallback": "(No main scenario is set; this one was picked automatically.)",
       "path": "States walked on the state diagram",
       "pathOf": "States walked on “{lifecycle}”",
       "stepNumber": "Step {n}",
@@ -2242,7 +2242,35 @@
         "unknown": "The event sequence of this scenario was not fully replayed, so there is no path to show.",
         "unresolved": "The state diagram this scenario uses cannot be found."
       },
-      "otherScenarios": "Other scenarios"
+      "otherScenarios": "Other scenarios",
+      "yes": "yes",
+      "no": "no",
+      "example": {
+        "tableSentence": "When {when}, {then}.",
+        "tableAlways": "Always {then}.",
+        "cell": "{label} is {value}",
+        "and": ", ",
+        "from": "From “{row}” in {scenario}:",
+        "so": "so",
+        "failed": "cannot be computed",
+        "holds": "holds",
+        "fails": "does not hold",
+        "colon": ": ",
+        "noTransition": "No state where {event} can happen",
+        "listSeparator": ", ",
+        "none": "No example yet.",
+        "title": "Example"
+      },
+      "problems": {
+        "contradictions": "{n} known contradiction | {n} known contradictions",
+        "gaps": "{n} coverage gap | {n} coverage gaps",
+        "line": "This has {list}.",
+        "details": "See details"
+      },
+      "full": {
+        "show": "Show full content",
+        "hide": "Hide full content"
+      }
     },
     "node": {
       "title": "Node content",

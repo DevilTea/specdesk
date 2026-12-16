@@ -2233,7 +2233,7 @@
       "storySentence": "{actor}想要{goal}，這樣{value}。",
       "main": "主情境",
       "noScenario": "還沒有情境。",
-      "mainFallback": "（沒有指定主情境，用的是第一個走得到結束狀態的情境）",
+      "mainFallback": "（沒有指定主情境，這是自動挑的）",
       "path": "在狀態圖上走過的狀態",
       "pathOf": "在「{lifecycle}」上走過的狀態",
       "stepNumber": "第 {n} 步",
@@ -2242,7 +2242,35 @@
         "unknown": "這個情境的事件序列沒有重放完，畫不出路徑。",
         "unresolved": "找不到這個情境用的狀態圖。"
       },
-      "otherScenarios": "其他情境"
+      "otherScenarios": "其他情境",
+      "yes": "是",
+      "no": "否",
+      "example": {
+        "tableSentence": "{when}時，{then}。",
+        "tableAlways": "一律{then}。",
+        "cell": "{label}是{value}",
+        "and": "、",
+        "from": "取自「{scenario}」的「{row}」：",
+        "so": "所以",
+        "failed": "算不出來",
+        "holds": "成立",
+        "fails": "不成立",
+        "colon": "：",
+        "noTransition": "沒有會發生「{event}」的狀態",
+        "listSeparator": "、",
+        "none": "還沒有例子。",
+        "title": "例子"
+      },
+      "problems": {
+        "contradictions": "{n} 個已知矛盾",
+        "gaps": "{n} 個覆蓋缺口",
+        "line": "這裡有{list}。",
+        "details": "看細節"
+      },
+      "full": {
+        "show": "看完整內容",
+        "hide": "收起完整內容"
+      }
     },
     "node": {
       "title": "節點的內容",

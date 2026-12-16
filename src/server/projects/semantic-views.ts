@@ -7,7 +7,10 @@ import { resourceDeleted } from '../../platform/semantic/anchors'
 import { indexSemanticSource, indexWorld } from '../../platform/semantic/index-contributors'
 import { localRelations, type LocalRelations, type RelationNode, type RelationOptions } from '../../platform/semantic/local-relations'
 import { nodeTitles, nounReferences } from '../../platform/semantic/node-extras'
+import type { SemanticSource } from '../../platform/semantic/nodes'
 import { featureReading, type FeatureReadingView } from '../../platform/semantic/feature-reading'
+import { ruleReadingExample, type RuleReadingExample } from '../../platform/semantic/rule-reading'
+import { validationOf } from '../../platform/handoff/waivers'
 import { readSemanticNodeById, semanticOutline, SemanticReadError, type OutlineEntry, type OutlineOptions, type RuleSummary, type SemanticNodeReadOptions, type SemanticNodeView } from '../../platform/semantic/reads'
 import { coverageFindingView, ruleExampleValues, specMutationView, type RuleExamplesView } from '../../platform/semantic/rule-examples-view'
 import { LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
@@ -49,8 +52,18 @@ export type { NounReference } from '../../platform/semantic/node-extras'
 export type SemanticNodeSourceView = Sourced & Omit<SemanticNodeView, 'resource' | 'rules'> & Readonly<{
 	resource: Omit<SemanticNodeView['resource'], 'revision'>
 	rules?: readonly Omit<RuleSummary, 'revision'>[]
-	/** Feature 才有：閱讀模式的畫面要的資料（11 §6〔共識：D435、D436〕，`feature-reading.ts`）。 */
-	reading?: FeatureReadingView
+	/**
+	 * Feature 才有：閱讀模式的畫面要的資料（11 §6〔共識：D435、D436〕，`feature-reading.ts`），加上每條 Rule 的一個例子（`examples`，以 Rule
+	 * 的 ID 為 key，`rule-reading.ts`）。
+	 */
+	reading?: FeatureReadingView & Readonly<{ examples: Readonly<Record<string, RuleReadingExample>> }>
+	/** Rule 才有：閱讀模式第 2 層的一個例子（11 §6〔共識：D435 (4)〕，`rule-reading.ts`）。 */
+	example?: RuleReadingExample
+	/**
+	 * 這個節點自己的已知矛盾和覆蓋缺口有幾個（validate 的結果，位置在這個節點的；11 §6〔共識：D435 (2)〕〔推得：D439 (3)〕）：閱讀模式照樣用
+	 * 一行寫出來。都沒有時沒有這個欄位。
+	 */
+	problems?: Readonly<{ knownContradiction: number; coverageGap: number }>
 }>
 
 export type SemanticRuleExamplesView = Sourced & RuleExamplesView
@@ -95,6 +108,32 @@ export const SEMANTIC_VIEW_ERROR_HTTP_STATUS: Readonly<Record<SemanticViewErrorC
 
 const withoutRevision = <T extends Readonly<{ revision: unknown }>>(value: T): Omit<T, 'revision'> => {
 	return Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'revision')) as Omit<T, 'revision'>
+}
+
+const storedData = (index: DerivedIndex, id: string) => index.resources.find(resource => resource.kind === 'rule' && resource.id === id)?.data
+
+/** Feature 的每條 Rule 的一個例子（閱讀畫面，D435 (3)）。 */
+async function ruleExamplesOf(index: DerivedIndex, source: SemanticSource, rules: readonly Readonly<{ id: string }>[]): Promise<Readonly<Record<string, RuleReadingExample>>> {
+	const world = indexWorld(index)
+	const examples: Record<string, RuleReadingExample> = {}
+	for (const rule of rules) {
+		const stored = index.resources.find(resource => resource.kind === 'rule' && resource.id === rule.id)
+		const keyView = stored && (await readSemanticNodeById(source, rule.id)).view?.node.data
+		if (stored && keyView) examples[rule.id] = await ruleReadingExample(index, world, source, rule.id, stored.data, keyView)
+	}
+	return examples
+}
+
+/** 一個節點自己的已知矛盾和覆蓋缺口（validate 的結果，每份索引算一次）。 */
+async function problemsOf(index: DerivedIndex, id: string): Promise<Readonly<{ problems?: Readonly<{ knownContradiction: number; coverageGap: number }> }>> {
+	let knownContradiction = 0
+	let coverageGap = 0
+	for (const diagnostic of await validationOf(index)) {
+		if (diagnostic.node !== id) continue
+		if (diagnostic.kind === 'knownContradiction') knownContradiction += 1
+		else if (diagnostic.kind === 'coverageGap') coverageGap += 1
+	}
+	return knownContradiction + coverageGap > 0 ? { problems: { knownContradiction, coverageGap } } : {}
 }
 
 export function createSemanticViewService(options: SemanticViewServiceOptions): SemanticViewService {
@@ -153,7 +192,9 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 					resource: withoutRevision(view.resource),
 					...(view.rules ? { rules: view.rules.map(withoutRevision) } : {}),
 					...(view.node.kind === 'noun' ? { referencedBy: await nounReferences(index, id) } : {}),
-					...(view.node.kind === 'feature' ? { reading: await featureReading(source, view.node.id, view.node.data) } : {}),
+					...(view.node.kind === 'feature' ? { reading: { ...await featureReading(source, view.node.id, view.node.data), examples: await ruleExamplesOf(index, source, view.rules ?? []) } } : {}),
+					...(view.node.kind === 'rule' ? { example: await ruleReadingExample(index, indexWorld(index), source, view.node.id, storedData(index, view.node.id) ?? {}, view.node.data) } : {}),
+					...await problemsOf(index, view.node.id),
 					diagnostics: [...view.diagnostics, ...diagnostics.filter(item => !view.diagnostics.includes(item))],
 				}
 			})

@@ -125,12 +125,12 @@ export async function featureReading(source: SemanticSource, featureId: string, 
 	}
 }
 
-function eventView(model: LifecycleModel, id: string): ReadingEventView {
+export function eventView(model: LifecycleModel, id: string): ReadingEventView {
 	const event = model.publicEvents.get(id)
 	return { id, key: event?.key ?? id, ...(event?.title === undefined ? {} : { title: event.title }) }
 }
 
-function stateView(model: LifecycleModel, ref: LifecycleStateRef): ReadingStateView {
+export function stateView(model: LifecycleModel, ref: LifecycleStateRef): ReadingStateView {
 	const resolved = model.resolveState(ref)
 	const machine = resolved.ok ? model.doc.machines[resolved.machine] as LifecycleFsmElement | undefined : undefined
 	const state = machine?.kind === 'fsm' ? machine.states[ref.state] : undefined

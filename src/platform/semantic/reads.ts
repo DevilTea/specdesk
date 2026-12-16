@@ -475,7 +475,7 @@ async function exampleLifecycles(source: SemanticSource, data: JsonObject): Prom
 }
 
 /** 決策表的 key 檢視要的 Lifecycle（Lifecycle 欄和 condition 錨點的），先讀好、同步查詢。 */
-async function loadedLifecycles(source: SemanticSource, data: JsonObject): Promise<LifecycleModelLookup> {
+export async function loadedLifecycles(source: SemanticSource, data: JsonObject): Promise<LifecycleModelLookup> {
 	const ids = new Set<string>()
 	for (const reference of decisionTableReferences(data.decisionTable)) if (reference.kind === 'lifecycle') ids.add(reference.target)
 	if (Array.isArray(data.anchors)) for (const anchor of data.anchors) if (isRecord(anchor) && typeof anchor.lifecycleId === 'string') ids.add(anchor.lifecycleId)

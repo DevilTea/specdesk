@@ -28,6 +28,8 @@ const props = defineProps<{
 	commit?: string
 	definitions: readonly Definition[]
 	linkTo: (id: string) => RouteLocationRaw
+	/** 閱讀模式（D435 (4)）：只留每一列例子的值；邊界、沒涵蓋的地方和 Spec mutation 是作者用的檢查，不顯示。 */
+	reading?: boolean
 }>()
 const { t, te } = useI18n()
 const context = useProject()
@@ -83,7 +85,7 @@ async function loadMutation(): Promise<void> {
     <!-- 預設收合：例子還有沒涵蓋的地方時，收起來也寫在標題旁邊。 -->
     <template #summary>
       <span
-        v-if="view && !failed && view.findings.length"
+        v-if="!props.reading && view && !failed && view.findings.length"
         class="text-warning"
         data-spec-rule-examples-summary
       >{{ t('spec.ruleExamples.collapsedFindings', { n: view.findings.length }, view.findings.length) }}</span>
@@ -222,7 +224,7 @@ async function loadMutation(): Promise<void> {
 
       <!-- 邊界 -->
       <p
-        v-if="boundaries"
+        v-if="!props.reading && boundaries"
         class="text-sm"
         data-spec-rule-examples-boundaries
       >
@@ -232,7 +234,7 @@ async function loadMutation(): Promise<void> {
 
       <!-- 例子還沒涵蓋的地方，和建議的例子列 -->
       <div
-        v-if="view.findings.length"
+        v-if="!props.reading && view.findings.length"
         class="space-y-1"
         data-spec-rule-examples-findings
       >
@@ -276,6 +278,7 @@ async function loadMutation(): Promise<void> {
 
       <!-- Spec mutation -->
       <div
+        v-if="!props.reading"
         class="space-y-2"
         data-spec-rule-examples-mutation
       >

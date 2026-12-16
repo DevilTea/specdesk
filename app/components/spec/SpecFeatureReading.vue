@@ -5,6 +5,8 @@ import { useI18n } from '#imports'
 import type { ReadingStateView, ScenarioPathView } from '../../../src/platform/semantic/feature-reading'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
 import { SPEC_KIND_ICONS } from '../../utils/spec-view'
+import SpecProblemLine from './SpecProblemLine.vue'
+import SpecRuleExample from './SpecRuleExample.vue'
 
 /**
  * Feature 在閱讀模式的畫面（11 §6「節點檢視的分層和兩種模式」〔共識：D435 (3)、D436〕〔推得：D439〕）：整頁換成這個畫面，不另外加分頁。
@@ -104,6 +106,10 @@ const multiMember = computed(() => (main.value?.path?.steps?.[0]?.states.length 
       >
         <bdi>{{ summary }}</bdi>
       </p>
+      <SpecProblemLine
+        v-if="props.view.problems"
+        :problems="props.view.problems"
+      />
     </header>
 
     <!-- 主情境（D436） -->
@@ -259,9 +265,17 @@ const multiMember = computed(() => (main.value?.path?.steps?.[0]?.states.length 
             :to="props.linkTo(rule.id)"
             class="underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             :data-spec-node-link="rule.id"
+            :data-spec-reading-rule="rule.id"
           >
             <bdi>{{ rule.statement }}</bdi>
           </ULink>
+          <!-- 每條規則一個例子（D435 (3)、D439 (7)） -->
+          <SpecRuleExample
+            v-if="reading?.examples[rule.id]"
+            class="mt-1"
+            :example="reading.examples[rule.id]!"
+            :link-to="props.linkTo"
+          />
         </li>
       </ol>
     </section>
