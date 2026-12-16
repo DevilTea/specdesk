@@ -2225,7 +2225,7 @@
       "skipped": "{n} file could not be read and is not in the outline. | {n} files could not be read and are not in the outline."
     },
     "mode": {
-      "label": "View mode",
+      "label": "Display mode",
       "reading": "Reading",
       "author": "Author"
     },
