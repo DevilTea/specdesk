@@ -25,7 +25,7 @@ const BOUNDARY_UNCOVERED_CODE = 'example.boundary_uncovered'
 /** 引用一個名詞（或它的欄位、enum 值）的節點：`relations` 是用哪些引用，`elements` 是引用到它裡面的哪些元素。 */
 export type NounReference = Readonly<{ id: string; kind: string; deleted: boolean; title: string; relations: readonly string[]; elements?: readonly Readonly<{ id: string; kind: string }>[] }>
 
-/** 名詞被誰引用，依種類、ID 排序。`truncated` 是引用的節點超過局部關聯圖的上限，沒有列完。 */
+/** 名詞被誰引用，依種類、ID 排序。`truncated` 是名詞的局部關聯圖（包括往外的邊）超過上限被截斷，引用的節點可能沒有列完。 */
 export type NounReferences = Readonly<{ nodes: readonly NounReference[]; truncated: boolean }>
 
 /** Scenario 附上的一條 Rule 的邊界覆蓋。 */

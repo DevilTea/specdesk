@@ -6,7 +6,7 @@ import type { ImpactPolicy } from '../../platform/impact/semantic-diff'
 import { resourceDeleted } from '../../platform/semantic/anchors'
 import { indexSemanticSource, indexWorld } from '../../platform/semantic/index-contributors'
 import { localRelations, type LocalRelations, type RelationNode, type RelationOptions } from '../../platform/semantic/local-relations'
-import { nodeTitles, nounReferences, type NounReferences } from '../../platform/semantic/node-extras'
+import { nodeTitles, nounReferences } from '../../platform/semantic/node-extras'
 import { readSemanticNodeById, semanticOutline, SemanticReadError, type OutlineEntry, type OutlineOptions, type RuleSummary, type SemanticNodeReadOptions, type SemanticNodeView } from '../../platform/semantic/reads'
 import { coverageFindingView, ruleExampleValues, specMutationView, type RuleExamplesView } from '../../platform/semantic/rule-examples-view'
 import { LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
@@ -48,8 +48,6 @@ export type { NounReference } from '../../platform/semantic/node-extras'
 export type SemanticNodeSourceView = Sourced & Omit<SemanticNodeView, 'resource' | 'rules'> & Readonly<{
 	resource: Omit<SemanticNodeView['resource'], 'revision'>
 	rules?: readonly Omit<RuleSummary, 'revision'>[]
-	/** 名詞才有（W-03i2，`node-extras.ts`）：被誰引用，依種類、ID 排序。`truncated` 是引用的節點超過局部關聯圖的上限，沒有列完。 */
-	referencedBy?: NounReferences
 }>
 
 export type SemanticRuleExamplesView = Sourced & RuleExamplesView

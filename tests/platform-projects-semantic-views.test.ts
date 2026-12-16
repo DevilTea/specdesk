@@ -554,6 +554,20 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 			expect(coverage, JSON.stringify(coverage.body)).toMatchObject({ isError: false })
 			expect(coverage.body).toEqual((await view('/traceability', { changeSetId, feature: ids.x! })).body)
 			expect(rowOf(coverage.body, fee)).toMatchObject({ status: 'covered', boundaries: read.body.boundaries, findings: [{ code: 'example.boundary_uncovered', target: definition.waived }] })
+			// 只被例子列算到、沒有被示範的 Rule 也帶，`via` 只有 examples（這張表示範的是 x1，x1 沒有門檻，所以不列）；邊界是整個 Workspace 的（兩張表一起算），和 Workbench 的 Rule 檢視一樣。
+			// 標記刪除的 Scenario 不帶。
+			const more = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [
+				{ op: 'create', kind: 'scenario', alias: 'tmp:more', data: { title: '更多手續費的例子', when: ['訪客登記'], then: ['看到手續費'], demonstrates: [ids.x1], examples: { inputs: ['deposit'], expects: ['fee'], rows: [
+					{ title: '差一元', source: 'requirement', values: { deposit: '499' }, expect: { fee: '100' } },
+				] } } },
+				{ op: 'delete', id: fees },
+			], expectedRevisions: { [fees]: scenarioNode.body.resource.revision } })
+			expect(more, JSON.stringify(more.body)).toMatchObject({ isError: false, body: { written: true } })
+			const again = (await view(`/rules/${fee}/examples`, { changeSetId })).body
+			expect(again.boundaries).toMatchObject({ rows: 1, thresholds: { covered: 0, total: 1 } })
+			const moreNode = await tool(client, 'get_semantic_node', { changeSetId, id: (more.body.aliases as Record<string, string>)['tmp:more']! })
+			expect(moreNode.body.boundaries).toEqual([{ rule: { id: fee, statement: '押金滿 500 元免收手續費，否則收 100 元。' }, via: ['examples'], boundaries: again.boundaries, findings: again.findings }])
+			expect((await tool(client, 'get_semantic_node', { changeSetId, id: fees })).body).not.toHaveProperty('boundaries')
 			expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${changeSetId}/abandon`, adminHeaders)).status).toBe(200)
 		}
 		finally {
@@ -594,6 +608,9 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 			expect(shown.node.data.decisionTable.rules[0].when).toEqual({ door: 'opened' })
 			expect(shown.decisionTableColumns).toEqual([{ id: shown.node.data.decisionTable.inputs[0].id, key: 'door', display: 'door' }, { id: shown.node.data.decisionTable.inputs[1].id, key: 'role', display: 'role' }])
 			expect((await tool(client, 'get_semantic_node', { changeSetId, id: ids.r4 })).body).not.toHaveProperty('decisionTableColumns')
+			// 變更集裡新寫的決策表：MCP 的檢查結果和 Workbench 的節點檢視同一份（D425）。
+			expect(shown.decisionTableCheck).toBeDefined()
+			expect((await tool(client, 'get_semantic_node', { changeSetId, id: ids.r4 })).body.decisionTableCheck).toEqual(shown.decisionTableCheck)
 			expect((await tool(client, 'get_semantic_node', { changeSetId, id: ids.s5 })).body).not.toHaveProperty('examplesColumns')
 			expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${changeSetId}/abandon`, adminHeaders)).status).toBe(200)
 			// 放棄之後不再是來源。

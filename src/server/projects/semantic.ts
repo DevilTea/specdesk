@@ -12,7 +12,7 @@ import { EXAMPLES_FIELD } from '../../platform/semantic/examples'
 import { nounReferences, scenarioBoundaries } from '../../platform/semantic/node-extras'
 import { applySemanticBatch, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
 import { readDerivedScenarios, replayLifecycleEvents, type DerivedScenariosInput, type DerivedScenariosView, type EventReplayInput, type EventReplayView } from '../../platform/semantic/derived-scenarios'
-import { indexGuardAbstraction } from '../../platform/semantic/index-contributors'
+import { indexGuardAbstraction, indexSemanticSource } from '../../platform/semantic/index-contributors'
 import { evaluateInIndex, listNames, type EvaluationInput, type EvaluationView, type NameKind, type NameListing } from '../../platform/semantic/expression-reads'
 import { ruleDefinitions, ruleProperties } from '../../platform/semantic/expression-format'
 import {
@@ -180,11 +180,16 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 	}
 
 	/**
-	 * 讀取另外附上、要整份衍生索引才算得出來的內容（24 §1 結構化內容「讀取」那一條，和 Workbench 的節點檢視同一份，`node-extras.ts`〔推得：
-	 * D250、D425〕）：名詞被誰引用（`referencedBy`）；沒有刪除、有例子表的 Scenario 的邊界和建議的例子列（`boundaries`）。Rule 的決策表檢查結果
-	 * 在 {@link readSemanticNodeById} 裡算（`decisionTableCheck`）。索引只在要用時建，和節點的讀取在同一次變更集的讀取裡。
+	 * 讀取另外附上、要整份衍生索引才算得出來的內容（24 §1 結構化內容「讀取」那一條，和 Workbench 的節點檢視同一份計算，`node-extras.ts`
+	 * 〔推得：D250、D425〕）：有決策表的 Rule 的檢查結果和區域（`decisionTableCheck`）；名詞被誰引用（`referencedBy`）；沒有刪除、有例子表的
+	 * Scenario 的邊界和建議的例子列（`boundaries`）。索引是變更集 head 的（`ChangeSetReader.headIndex`，從 Git 物件讀、照 tree 快取，
+	 * 不拿變更集的鎖），只在要用時建；和節點本身的讀取是兩次分開的讀取，中間有寫入時這些內容可能來自較新的 head。
 	 */
 	async function withIndexReads(view: SemanticNodeView, index: () => Promise<DerivedIndex>): Promise<SemanticNodeView> {
+		if (view.node.kind === 'rule' && Object.hasOwn(view.node.data, 'decisionTable')) {
+			const check = (await readSemanticNodeById(indexSemanticSource(await index()), view.node.id, { decisionTableCheck: true })).view?.decisionTableCheck
+			return check ? { ...view, decisionTableCheck: check } : view
+		}
 		if (view.node.kind === 'noun') return { ...view, referencedBy: await nounReferences(await index(), view.node.id) }
 		if (view.node.kind === 'scenario' && !view.node.deleted && Object.hasOwn(view.node.data, EXAMPLES_FIELD)) {
 			const loaded = await index()
@@ -195,8 +200,8 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 
 	async function node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
 		const found = await options.changeSets().read(idOrSlug, changeSetId, actor, async (reader) => {
-			const read = await reader.snapshot(source => readSemanticNodeById(source, id, { ...readOptions, decisionTableCheck: true }))
-			return read.view ? { ...read, view: await withIndexReads(read.view, () => reader.derivedIndex(PRODUCT_WORKSPACE_INDEX)) } : read
+			const read = await reader.snapshot(source => readSemanticNodeById(source, id, readOptions))
+			return read.view ? { ...read, view: await withIndexReads(read.view, () => reader.headIndex(PRODUCT_WORKSPACE_INDEX)) } : read
 		})
 		if (!found.view) {
 			const skipped = found.diagnostics.length > 0 ? ` ${found.diagnostics.length} semantic file(s) could not be read and were skipped: ${found.diagnostics.map(item => item.path).join(', ')}.` : ''
@@ -209,8 +214,8 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 	/** 用名稱讀一個定義（F-02 是名詞的 `key`；24 §1、D341：只看沒有刪除的定義，同名超過一個時不替呼叫端挑）。 */
 	async function nodeByKey(idOrSlug: string, changeSetId: string, key: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
 		const found = await options.changeSets().read(idOrSlug, changeSetId, actor, async (reader) => {
-			const read = await reader.snapshot(source => readSemanticNodeByKey(source, key, { ...readOptions, decisionTableCheck: true }))
-			return { ...read, view: await withIndexReads(read.view, () => reader.derivedIndex(PRODUCT_WORKSPACE_INDEX)) }
+			const read = await reader.snapshot(source => readSemanticNodeByKey(source, key, readOptions))
+			return { ...read, view: await withIndexReads(read.view, () => reader.headIndex(PRODUCT_WORKSPACE_INDEX)) }
 		})
 		return found.diagnostics.length > 0 ? { ...found.view, diagnostics: [...found.view.diagnostics, ...found.diagnostics] } : found.view
 	}

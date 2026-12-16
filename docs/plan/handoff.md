@@ -434,14 +434,16 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
   - **測試**：`tests/handoff-context.test.ts` 新增三個：直接給 readiness 展開和診斷，算哪些位置、哪些不算（含 Predicate 的位置和同一條 Rule 的表和公式）；只用字面值的公式上沒有寫 `finding` 的豁免，涵蓋時算、改好之後不再列；和一個完整的情境：範圍外的 Rule 持有兩個宣告非負的公式，只有一個沿依賴展開；只有展開的那個的矛盾擋、記錄它的豁免改列 `advisory`、別的公式的豁免和開著的串不算、改好之後不擋、豁免列成沒有效力。拿掉公式的位置時這個測試會失敗（確認過）。
 
 - **D425：Agent 讀得到的檢查結果**（24 §1）：
-  - **做了什麼**：(1) MCP 的 `get_semantic_node`（`semantic.ts` 的 `node`、`nodeByKey`，變更集 worktree 上的讀取）讀 Rule 時帶決策表的檢查結果（`decisionTableCheck`，和 Workbench 同一個選項）；讀沒有刪除、有例子表的 Scenario 時帶 `boundaries`：它示範的（覆蓋的 `scenarios` 欄有它）或例子列算到的每條 Rule，附上那條 Rule 的邊界覆蓋和沒涵蓋的邊界（建議的例子列換成名詞的 `key` 和標題，和 Workbench 的 Rule 檢視同一份）。(2) 新工具 `get_coverage(at, feature, offset, limit)`：呼叫 `semanticViews().traceability`，回應和追溯矩陣的 HTTP 讀取相同；權限照交接（`content.read`，所有成員）。`McpServices` 加上 `semanticViews`。名詞被誰引用（`referencedBy`）、標題的計算從 `semantic-views.ts` 搬到 `src/platform/semantic/node-extras.ts`，兩邊共用。skill 的 SKILL.md（工具分組）、authoring.md 第 1 節、review.md（怎麼讀、第 9 項）照改；24 §1 的工具表那一列寫上實作。
+  - **做了什麼**：(1) MCP 的 `get_semantic_node`（`semantic.ts` 的 `node`、`nodeByKey`）讀有決策表的 Rule 時帶決策表的檢查結果（`decisionTableCheck`）；讀沒有刪除、有例子表的 Scenario 時帶 `boundaries`：它示範的（覆蓋的 `scenarios` 欄有它）或例子列算到的每條 Rule，附上那條 Rule 的邊界覆蓋和沒涵蓋的邊界（建議的例子列換成名詞的 `key` 和標題，和 Workbench 的 Rule 檢視同一份）。(2) 新工具 `get_coverage(at, feature, offset, limit)`：呼叫 `semanticViews().traceability`，回應和追溯矩陣的 HTTP 讀取相同；權限照交接（`content.read`，所有成員）。`McpServices` 加上 `semanticViews`。名詞被誰引用（`referencedBy`）、標題的計算從 `semantic-views.ts` 搬到 `src/platform/semantic/node-extras.ts`，兩邊共用。這三項都在變更集 head 的索引上算（`ChangeSetReader.headIndex`：資料庫記的 head commit，從 Git 物件讀，和 Workbench 讀變更集同一條路，照 tree 快取，不拿變更集的鎖），節點本身照舊從 worktree 讀。skill 的 SKILL.md（工具分組）、authoring.md 第 1 節、review.md（怎麼讀、第 7、9、10 項）照改；24 §1 的工具表那一列和「讀取」那一條寫上實作。
   - **自己定的判讀**（見 §3）：
     1. MCP 讀名詞也帶 `referencedBy`：24 §1 結構化內容「讀取」那一條也寫了「名詞附上……被誰引用」，和 D425 (1) 是同一種缺漏，一起補。
     2. Scenario 的邊界是 Rule 的邊界覆蓋（整個 Workspace 算到那條 Rule 的例子列），不是只算這個 Scenario 的列：建議的例子列只能用整份覆蓋那一份（共用抽樣預算），單算一個 Scenario 會和 Workbench、追溯矩陣不一致。列哪些 Rule 是「示範」或「例子列算到」，`via` 寫出是哪一種；沒有門檻也沒有值域端點的 Rule 不列，有例子表但一條都沒有時是空陣列。
     3. 邊界覆蓋和建議列不看 Decision，所以 MCP 這邊用不帶留言串的覆蓋（`coverageWithoutDecisions`，每份索引算一次），不去讀留言串。
     4. 工具名稱 `get_coverage`（24 §1 寫「名稱照樣在實作時決定」）；來源和交接一樣用 `at`，可以讀長期分支或開啟中變更集的最新寫入。
     5. 規格 mutation 不在 D425 裡，MCP 照舊讀不到（skill 照寫）。
-  - **測試**：`tests/platform-projects-semantic-views.test.ts`：MCP 讀 Scenario 的 `boundaries` 和 Workbench Rule 檢視的邊界、建議列相同，沒有門檻的 Rule 是空陣列，沒有例子表、其他種類不帶；MCP 讀 Rule 的 `decisionTableCheck`、讀名詞（用 ID 和 key）的 `referencedBy` 和 Workbench 相同；`get_coverage` 在 main 和變更集上和 HTTP 的追溯矩陣相同、篩選、分頁和各種拒絕；沒有任何權限的 token 也列得到。拿掉 `decisionTableCheck` 或 `boundaries` 時測試會失敗（確認過）。`tests/mcp-tools.test.ts` 把它列進不帶 `changeSetId` 的工具。
+    6. Scenario 每條 Rule 的 `findings` 只列沒涵蓋的邊界（`example.boundary_uncovered`），不像 Workbench 的 Rule 檢視列出那條 Rule 所有的覆蓋發現（正規化提示、空的 invariant 錨點範圍）：欄位是邊界，其他發現在 `get_coverage`。
+    7. 決策表檢查、邊界和被誰引用從變更集 head 的索引讀，不從 worktree 建：review 指出 worktree 的索引每次都重建（不進快取），讀一個 Scenario 就要重算整份覆蓋，Rule 的決策表檢查也在變更集的讀鎖裡跑、會拖住寫入。每次寫入都 commit，所以 head 和 worktree 的內容相同；代價是和節點本身的讀取是兩次分開的讀取，中間有寫入時這幾項可能來自較新的 head（工具說明寫了）。
+  - **測試**：`tests/platform-projects-semantic-views.test.ts`：MCP 讀 Scenario 的 `boundaries` 和 Workbench Rule 檢視的邊界、建議列相同，沒有門檻的 Rule 是空陣列，沒有例子表、標記刪除的 Scenario 和其他種類不帶；只被例子列算到的 Rule 的 `via` 只有 `examples`；MCP 讀 Rule 的 `decisionTableCheck`（main 上的表和變更集裡新寫的表）、讀名詞（用 ID 和 key）的 `referencedBy` 和 Workbench 相同；`get_coverage` 在 main 和變更集上和 HTTP 的追溯矩陣相同、篩選、分頁和各種拒絕；沒有任何權限的 token 也列得到。拿掉 `decisionTableCheck` 或 `boundaries` 時測試會失敗（確認過）。獨立 review（Opus）沒有阻擋問題，五點該修的照改：索引改讀 head（判讀 7）、說明寫準、判讀 6、補測試。`tests/mcp-tools.test.ts` 把它列進不帶 `changeSetId` 的工具。
 
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
@@ -479,7 +481,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **定義的展開每個範圍內節點各走一次依賴鏈**（W-03h3，`handoff/expansion.ts`）：為了算出每個定義的 `from`。依賴鏈短的時候沒有差別，很長的時候可以改成每個定義只算一次。
 - **語意規格畫面的幾個小地方**（W-03i1）：大綱重試之後還是讀不到同一個 commit 的完整一份時，畫面只寫「無法載入大綱」和重試，沒有說明是來源一直在變；矩陣自己重讀失敗時，錯誤旁邊還留著先前讀到的列（節點檢視和關聯圖會收起來）；網址上的 Feature 不在這個來源裡時，篩選選單寫的是它的 ID；矩陣讀到比頁面新的 commit 時會多讀一次第一頁。
 - **狀態圖的排版還有的限制**（W-03i2，`app/utils/state-diagram.ts`）：圖是輔助，同樣的內容底下的表格完整列出。同一個狀態往下一欄六個以上的狀態時，線還是可能壓到鄰居（線只往行進方向的左邊彎）；別的線不會繞開自己到自己的圈；事件名稱最多畫 26 個字，字寬是估的（全形 11、大寫 8.5、其他 6.5），估得太小時名稱可能超出一點；很密的圖上名稱還是可能互相疊住或碰到狀態（隨機 6,000 張圖：名稱碰到狀態 9 處、名稱互相疊住 133 處、線壓到狀態 111 處）。
-- **結構化內文畫面的幾個小地方**（W-03i2）：節點的讀取每次都跑決策表的完整檢查，沒有快取；有 member 的圖說、折疊狀態的文字清單、換 commit 之後重讀這三處沒有自動測試（瀏覽器測試的資料沒有這幾種情況）；清單裡 key 之間的 `, ` 和 ` · ` 是寫死的分隔符號；名詞的型別只顯示型別的字串（幣別和單位已經在字串裡）。
+- **結構化內文畫面的幾個小地方**（W-03i2）：節點的讀取每次都跑決策表的完整檢查，沒有快取（2026-12-16 起 MCP 讀 Rule 也是，D425；在 head 的索引上算，不拿變更集的鎖）；有 member 的圖說、折疊狀態的文字清單、換 commit 之後重讀這三處沒有自動測試（瀏覽器測試的資料沒有這幾種情況）；清單裡 key 之間的 `, ` 和 ` · ` 是寫死的分隔符號；名詞的型別只顯示型別的字串（幣別和單位已經在字串裡）。
 - **MCP 讀不到邊界覆蓋、規格 mutation 和決策表的檢查結果**（W-03j 寫 skill 時發現）：24 §1 寫 Scenario 的讀取附上邊界和建議的例子列、讀決策表時附上檢查器的結果，但這些只有 Workbench 的路由帶（W-03i2 的判讀）；`readiness` 也不列資訊類的發現。Agent 只能從 `validate_change_set` 看決策表的檢查、用 `evaluate_expressions` 的 `comparisons: true` 自己看邊界。skill 照現況寫；和 §3「覆蓋要不要有 MCP 工具」一起由 owner 決定。 2026-12-16 定案：照 RFC 補上，另外加測試依據覆蓋的讀取工具（D425），實作在 P1-31 之後（§2.1 第 11 點）。 **2026-12-16 完成（§1.2.13）**；規格 mutation 照舊只有 Workbench 讀得到。
 - **批次寫入的 HTTP schema 說明過時**（W-03j）：`src/server/semantic-http.ts` 裡名詞的 data 還寫著 type 尚未提供、Rule 的 data 沒提 `expression`；MCP 的 `write_semantic_nodes` 說明是新的。
 - issue #108：高負載時的逾時和計時斷言不穩定（見 §5.4）。
@@ -542,7 +544,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - ~~W-03h3 的判讀~~：PR #161 的說明列了 8 點，RFC 18 §2、§2.1 標〔推得〕，還沒有經 owner 確認；§1.2 摘了比較要緊的幾點。其中「定義的 digest 算不算 `key` 和標題」是要 owner 選的。 **2026-12-16：其餘照做出來的樣子確認（D426）；定義的 digest 維持含 `key` 和標題（D428）。**
 - ~~依賴鏈上範圍外的決策表有已知矛盾時，擋不擋這份交接~~：owner 在 2026-12-14 選定「擋」（D411）；同一天實作（`readiness.ts`、`context.ts`，`tests/handoff-context.test.ts`）。
 - ~~D411 實作時的判讀~~（18 §2.1 標〔推得：D411〕，還沒有經 owner 確認）：只算表上的已知矛盾，表的未完成、檢查沒有完成和那條 Rule 的其他診斷不列；那條 Rule 上的留言串只算記錄這張表的豁免的（`waive`，`finding` 在表上；沒有 `finding` 的現在涵蓋表上的矛盾才算），其他留言串和 Decision 不算。 **2026-12-16 owner 照建議整批確認（D426）。**
-- **D425 實作時的判讀**（2026-12-16；照 owner 說的沒什麼好決定的就照建議，這五點是自己定的）：§1.2.13 列的五點，最主要的是 MCP 讀名詞也帶 `referencedBy`（RFC 同一句也寫了），和 Scenario 的邊界用 Rule 的邊界覆蓋、不是只算這個 Scenario 的列。
+- **D425 實作時的判讀**（2026-12-16；照 owner 說的沒什麼好決定的就照建議，這七點是自己定的）：§1.2.13 列的七點，最主要的是 MCP 讀名詞也帶 `referencedBy`（RFC 同一句也寫了），和 Scenario 的邊界用 Rule 的邊界覆蓋、不是只算這個 Scenario 的列。
 - **D423 實作時的判讀**（2026-12-16，18 §2.1 標〔推得：D423〕；owner 說過沒什麼好決定的就照建議，這三點是自己定的，記在這裡供之後看）：§1.2.13 列的三點，最主要的是只算公式和展開的 Predicate 上歸屬公式的超出值域，性質不算。
 - ~~依賴鏈上範圍外的公式有已知矛盾時，擋不擋這份交接~~：D411 只講決策表。公式的結果超出值域（`formula.result_out_of_range`）也是已知矛盾，範圍外的 Rule 持有、沿依賴帶進來時現在不擋，診斷用 `uri` 讀得到。照 D411 的理由應該一樣擋，但這是新的阻擋規則，等 owner 決定。 **2026-12-16 owner 照建議定為「擋」（D423），實作見 §2.1 第 11 點。2026-12-16 完成（§1.2.13）。**
 - ~~W-03i1 的判讀~~：§1.2 列了 8 點，PR #164 的說明也有，還沒有經 owner 確認。都是畫面和讀取的形狀，沒有新的型別規則、診斷種類或寫入拒絕規則。 **2026-12-16 owner 照建議整批確認（D426）。**

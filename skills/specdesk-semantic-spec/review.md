@@ -59,7 +59,7 @@ Criteria for review Agents and humans checking a change set: structured content 
 
 ### 7. Decision tables
 
-- Read: `validate_change_set` diagnostics on the table (gap, contradiction, overlap, unreachable rule, check incomplete), and the table's rules, `infeasible` entries and `guards`.
+- Read: `validate_change_set` diagnostics on the table (gap, contradiction, overlap, unreachable rule, check incomplete), and the table's rules, `infeasible` entries and `guards`. `get_semantic_node` on the Rule adds `decisionTableCheck`: the same findings plus the regions of each gap, overlap and contradiction with a witness, so you can name the uncovered combinations instead of guessing them.
 - Check:
   - The hit policy matches the requirement: `unique` when rules must not overlap, `first` when order expresses priority.
   - Every gap is either filled by a rule or declared infeasible with a `why` that holds in the domain; infeasible is not a way to hide a gap.
@@ -86,7 +86,7 @@ Criteria for review Agents and humans checking a change set: structured content 
 
 ### 10. Invariant anchors with a Predicate
 
-- Read: the Rule's `anchors` (an invariant anchor's `predicate` and `assume`), diagnostics on the anchor from `validate_change_set`, and the Rule's evidence and `readiness` in `get_implementation_context` (an empty anchor scope is reported with coverage, not by validate).
+- Read: the Rule's `anchors` (an invariant anchor's `predicate` and `assume`), diagnostics on the anchor from `validate_change_set`, and the Rule's evidence and `readiness` in `get_implementation_context` (an empty anchor scope is reported with coverage, not by validate; `get_coverage` lists it in the Rule's `findings`).
 - Check: the anchor's scope has at least one row (rows that pass the anchored place, or rows of Scenarios demonstrating the Rule that have no position on that Lifecycle), or it is unfinished (D327, D355). `assume` describes what may be assumed about data in that state; when none of the samples meets it (`anchor.assume_unmet`), the evidence stays at examples level (D368).
 - Finding: "The invariant on `paid` links `paidEqualsTotal`, but no row reaches `paid` and no Scenario demonstrates the Rule: the anchor scope is empty, so it is no evidence."
 
