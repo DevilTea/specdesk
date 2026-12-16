@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, useId } from 'vue'
+import { computed, nextTick, onMounted, shallowRef, useId, watch } from 'vue'
 import { diagramEdgeKey, type DiagramHighlight } from '../../utils/spec-structured'
 import { shortLabel } from '../../utils/spec-view'
 import { EDGE_LABEL_LINE, EDGE_LABEL_MAX, fitStateDiagram, STATE_NODE_HEIGHT, STATE_NODE_WIDTH, type DiagramState, type DiagramTransition } from '../../utils/state-diagram'
@@ -22,6 +22,32 @@ const layout = computed(() => fitStateDiagram(props.states, props.transitions, p
 /** 箭頭的 marker 要有整頁唯一的 ID（一個節點可能有好幾張圖）。 */
 const marker = `spec-state-arrow-${useId()}`
 const steps = (edge: Readonly<{ source: string; target: string }>) => props.highlight?.edges.get(diagramEdgeKey(edge.source, edge.target))
+/**
+ * 每個事件名稱實際畫出來的範圍（量畫好的 `<text>`），名稱後面墊一塊和背景同色的底：字和字之間的空隙也蓋住別的線，不只字形本身
+ * （homelab 比對 #218）。量不到（還沒畫好、環境不支援）時沒有底，字還是有白色描邊。
+ */
+const labelTexts = new Map<string, SVGTextElement>()
+const labelBoxes = shallowRef<ReadonlyMap<string, Readonly<{ x: number; y: number; width: number; height: number }>>>(new Map())
+const LABEL_BOX_PAD = 2
+function measureLabels(): void {
+	const boxes = new Map<string, Readonly<{ x: number; y: number; width: number; height: number }>>()
+	for (const [key, text] of labelTexts) {
+		if (!text.isConnected || typeof text.getBBox !== 'function') continue
+		const box = text.getBBox()
+		if (box.width > 0) boxes.set(key, { x: box.x - LABEL_BOX_PAD, y: box.y - LABEL_BOX_PAD / 2, width: box.width + 2 * LABEL_BOX_PAD, height: box.height + LABEL_BOX_PAD })
+	}
+	labelBoxes.value = boxes
+}
+const setLabelText = (key: string, element: unknown) => {
+	if (element instanceof SVGTextElement) labelTexts.set(key, element)
+	else labelTexts.delete(key)
+}
+onMounted(() => {
+	measureLabels()
+	// 字型晚一點載入時寬度會變，載好再量一次。
+	void document.fonts?.ready.then(measureLabels)
+})
+watch(() => [layout.value, props.highlight], () => nextTick(measureLabels), { flush: 'post' })
 const edgeClass = (edge: Readonly<{ source: string; target: string }>) => !props.highlight ? 'text-muted' : steps(edge) ? 'text-primary' : 'text-dimmed opacity-60'
 const edgeLabel = (edge: Readonly<{ source: string; target: string; labels: readonly string[] }>) => {
 	const numbers = steps(edge)
@@ -77,7 +103,7 @@ const nodeClass = (node: Readonly<{ id: string; initial?: boolean }>) => {
         :marker-end="`url(#${marker})`"
         data-spec-state-start
       />
-      <!-- 線先全部畫完，事件名稱再畫在上面：名稱的底色蓋住從字上穿過的線。 -->
+      <!-- 線先全部畫完，事件名稱再畫在上面：名稱後面墊的底和字的描邊蓋住從名稱上穿過的線。 -->
       <path
         v-for="edge in layout.edges"
         :key="`line-${edge.key}`"
@@ -89,14 +115,31 @@ const nodeClass = (node: Readonly<{ id: string; initial?: boolean }>) => {
         :marker-end="`url(#${marker})`"
         data-spec-state-edge-line
       />
+      <!-- 名稱後面的底不跟名稱一起變淡（路徑以外的名稱是半透明的），才蓋得住穿過的線。 -->
+      <template
+        v-for="edge in layout.edges"
+        :key="`box-${edge.key}`"
+      >
+        <rect
+          v-if="labelBoxes.get(edge.key)"
+          :x="labelBoxes.get(edge.key)!.x"
+          :y="labelBoxes.get(edge.key)!.y"
+          :width="labelBoxes.get(edge.key)!.width"
+          :height="labelBoxes.get(edge.key)!.height"
+          fill="var(--ui-bg)"
+          :data-spec-state-edge-label-box="edge.key"
+        />
+      </template>
       <g
         v-for="edge in layout.edges"
         :key="edge.key"
         :class="edgeClass(edge)"
+        :data-spec-state-edge-key="edge.key"
         data-spec-state-edge
         :data-spec-state-edge-steps="steps(edge)?.join(',')"
       >
         <text
+          :ref="element => setLabelText(edge.key, element)"
           :x="edge.labelX"
           :y="edge.labelY"
           :text-anchor="edge.labelAnchor"
