@@ -9,12 +9,13 @@ import type { LifecycleCompositionElement, LifecycleFsmElement, LifecycleMachine
 import type { LifecycleModel } from './lifecycle-model'
 import type { SemanticSource } from './nodes'
 import { loadedLifecycles } from './reads'
+import { RULE_DECISION_TABLE_EXAMPLE_FIELD } from './schema'
 
 /**
- * Rule 在閱讀模式的第 2 層：一個例子（11 §6「節點檢視的分層和兩種模式」〔共識：D435 (4)〕〔推得：D439 (7)〕）。依內容的種類取一種，先後是
+ * Rule 在閱讀模式的第 2 層：一個例子（11 §6「節點檢視的分層和兩種模式」〔共識：D435 (4)〕〔推得：D439 (7)〕〔共識：D440〕）。依內容的種類取一種，先後是
  * 決策表、公式或 Predicate、錨點：
  *
- * - `table`：決策表的第一條規則，條件和結果各寫成「欄 → 值」，畫面組成一句話；規則寫了 `why` 時帶它的顯示字串。欄的名稱是給人看的名稱：
+ * - `table`：決策表的一條規則（作者用 `decisionTableExample` 指定的，沒有寫時第一條，D440），條件和結果各寫成「欄 → 值」，畫面組成一句話；規則寫了 `why` 時帶它的顯示字串。欄的名稱是給人看的名稱：
  *   名詞的 title、Lifecycle member 的 title（沒有時是 Lifecycle 的 title），其他照節點檢視的表頭（`decisionTableColumnNames`）；狀態的值寫
  *   狀態的 title（沒有時是 key）。對不上任何欄的 key 照寫。
  * - `values`：有例子表、算到這條 Rule 的 Scenario 裡，示範這條 Rule 的先、再依 ID，第一個的第一列（「算到」和「在例子上的值」同一份判斷，
@@ -77,10 +78,12 @@ export async function ruleReadingExample(index: DerivedIndex, world: ExpressionW
 async function tableExample(world: ExpressionWorld, source: SemanticSource, data: JsonObject, keyView: JsonObject): Promise<RuleReadingExample | undefined> {
 	const table = keyView.decisionTable
 	if (!isRecord(table) || !Array.isArray(table.rules) || !Array.isArray(table.outputs)) return undefined
-	const first = table.rules.find(isRecord) as JsonObject | undefined
+	// 作者用 `decisionTableExample` 指定的規則（D440，存規則的 ID）；沒有寫或找不到時用第一條（D439 (7)）。
+	const chosen = data[RULE_DECISION_TABLE_EXAMPLE_FIELD]
+	const first = (table.rules.find(rule => isRecord(rule) && chosen !== undefined && rule.id === chosen) ?? table.rules.find(isRecord)) as JsonObject | undefined
 	if (!first) return undefined
 	const lifecycles = await loadedLifecycles(source, data)
-	// 存放的欄（來源寫 ID）和第一條規則（值寫 ID）：欄的稱呼、給人看的欄名和狀態的 title 從這裡讀。
+	// 存放的欄（來源寫 ID）和選到的規則（值寫 ID）：欄的稱呼、給人看的欄名和狀態的 title 從這裡讀。
 	const stored = isRecord(data.decisionTable) ? data.decisionTable : {}
 	const names = decisionTableColumnNames(stored, world, lifecycles)
 	const columns = new Map((Array.isArray(stored.inputs) ? stored.inputs.filter(isObject) : []).map(column => [text(column.id), isRecord(column.source) ? column.source : {}]))

@@ -480,6 +480,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **為什麼**：#208 之後 owner 覺得畫面改善了，規格內容的呈現對理解沒有幫助，一打開就揭露全部的資訊、不夠循序漸進。owner 和 Claude 分五段討論後同意（D435–D438），Claude 寫 RFC 時定的細節是 D439（owner 還沒逐點看過）。
 - **分幾個 PR**：(1) RFC（D435–D439，這一份）；(2) 資料格式：Feature 的 `mainScenario`、狀態的 `title`，含 MCP 說明和 validate；(3) Workbench 的節點檢視：閱讀和作者模式、Feature 閱讀畫面、Rule 和 Scenario 分層、狀態圖上的 Scenario 路徑、`{{value:…}}` 填值、決策表「是／否」、名詞滑過、node 和 row 的留言 pin，可能分兩個 PR，merge 前請 homelab 對照畫面；(4) `specdesk-spec` 變更集（D438），push 到 `specdesk-spec` 的 main 之前先回報、等 owner 說可以，而且狀態的 `title` 要等 homelab 跑的版本支援才推。
 - **不做**：更細的留言錨點（決策表的一條規則、statement 的一句、Lifecycle 的狀態）要新的 D；Scenario 路徑的逐步播放。
+- **決策表的例子**（D440）：owner 決定由作者指定，Rule 選填的 `decisionTableExample` 指自己決策表裡的一條規則，不算進 digest；沒有寫時照舊取第一條。`specdesk-spec` 的 `mergeRestrictions` 之後指定一列。
 
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
@@ -568,7 +569,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 
 ## 3. 等 owner 決定的事
 
-- **規格閱讀分層的細節**（D439，不急）：§1.2.16；七點都是寫 RFC 時自己定的，最主要的是第一次打開是閱讀模式、`mainScenario` 不算進 digest 也不讓 Impact 擴散、後備主情境照 Scenario 的 ID 挑第一個走到 final 的。
+- **規格閱讀分層的細節**（D439，不急）：§1.2.16；七點都是寫 RFC 時自己定的，最主要的是第一次打開是閱讀模式、`mainScenario` 不算進 digest 也不讓 Impact 擴散、後備主情境照 Scenario 的 ID 挑第一個走到 final 的。第 7 點的決策表部分已由 D440 修訂（作者指定）。
 - **第一位平台管理員連結的細節**（D434，不急）：§1.2.14；八點都是實作時自己定的，最主要的是連結只在記憶體（重新啟動就換新的）、停用最後一位管理員之後不再產生（照 D195 用 CLI 補救）、伺服器印的那一次不經過 log 遮罩。
 - ~~優劣相當、留給 owner 的兩件~~（2026-12-16 整理判讀時留下的：定義的 digest 算不算 `key` 和標題；狀態謂詞 `enabled`、`deadEnd` 看不看 guard）。 **2026-12-16 owner 照建議定案：D428（維持含 `key` 和標題，那時的現狀；先前這裡把現狀寫成「不算」是寫錯）、D429（看 guard，實作在 P1-31 之後，見 §2.1 第 11 點）。**
 - **RFC 裡的〔待討論〕**（`node docs/rfc/tools/check.mjs` 會列出）：`cross-cutting/26-packaging-migration.md` §7（Expression、Predicate、Operation Contract 的研究）和「Operation Contract 放在哪一層」；`domains/16-api-contract.md` §1「產生的部分不存檔」裡引用名詞的寫法（這一條本身是〔共識：D333〕，只有引用名詞的寫法在第 4 階段決定）。這些都不在 W-03 的範圍裡。Operation Contract 在 2026-12-14 定了方向（D406），仍然是待研究。guard 抽象、提早寫一小塊規格、正規化覆蓋率的設計題在 2026-12-14 定案（D400–D402、D405）。

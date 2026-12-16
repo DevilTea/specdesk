@@ -9,7 +9,7 @@ import { cellText, cjkGap } from '../../utils/spec-view'
 import SpecRuleExampleCells from './SpecRuleExampleCells.vue'
 
 /**
- * Rule 在閱讀模式第 2 層的一個例子（11 §6〔共識：D435 (4)〕〔推得：D439 (7)〕，資料是伺服器的 `rule-reading.ts`）：決策表的第一條規則寫成
+ * Rule 在閱讀模式第 2 層的一個例子（11 §6〔共識：D435 (4)〕〔推得：D439 (7)〕，資料是伺服器的 `rule-reading.ts`）：決策表的一條規則（作者指定的，沒有指定時第一條，D440）寫成
  * 一句話；公式或 Predicate 是一列例子和算出的值；只有錨點時是狀態圖的一小段；都沒有時寫「還沒有例子」。值只用插值顯示（`<bdi>`），真假寫成
  * 「是／否」，Predicate 寫「成立／不成立」。
  */
@@ -76,7 +76,7 @@ const events = (list: readonly ReadingEventView[]) => list.map(event => t('spec.
     data-spec-rule-example
     :data-spec-rule-example-kind="props.example.kind"
   >
-    <!-- 決策表：第一條規則寫成一句話 -->
+    <!-- 決策表：一條規則寫成一句話（D440） -->
     <template v-if="table">
       <p>
         <i18n-t

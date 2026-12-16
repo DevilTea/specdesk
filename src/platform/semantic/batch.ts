@@ -32,6 +32,7 @@ import {
 	fragmentSlots,
 	LIFECYCLE_RESOURCE_KIND,
 	mapFragmentSlots,
+	RULE_DECISION_TABLE_EXAMPLE_FIELD,
 	RULE_PARENT_FIELD,
 	SCENARIO_FIXTURES_FIELD,
 	SCENARIO_SECTIONS,
@@ -562,6 +563,11 @@ class Batch {
 	/** 這一批 Rule 的 `decisionTable`（key 檢視），整批套用之後才換成存放的形式（{@link resolveExpressions}）。 */
 	private readonly pendingTables = new Map<string, { index: number; input: unknown; existing: unknown }>()
 	/**
+	 * 這一批 Rule 的 `decisionTableExample`（D440，key 檢視寫規則的 `key` 或 ID）：要等這一批的決策表換成存放的形式（規則 ID 照 `key` 沿用）才解析，
+	 * 所以先拿掉、記下來，{@link resolveRuleContent} 再換成規則的 ID、放回去。以 Rule 的 ID 為 key，每次改寫 Rule 時重記。
+	 */
+	private readonly pendingTableExamples = new Map<string, { index: number; input: unknown }>()
+	/**
 	 * 這一批 Rule 的錨點用名稱寫的 `predicate`（W-03g1，`anchor-predicate-key-view.ts`）：先換成暫時的 ID 讓內容檢查照常做，整批套用之後才解析成 Predicate 的 ID
 	 * （{@link resolveAnchorPredicates}）。以 Rule 的 ID 為 key，每次改寫 Rule 時重記。
 	 */
@@ -942,16 +948,20 @@ class Batch {
 		if (!isRecord(input)) {
 			this.pendingExpressions.delete(id)
 			this.pendingTables.delete(id)
+			this.pendingTableExamples.delete(id)
 			this.pendingAnchorPredicates.delete(id)
 			this.pendingAnchorAssumes.delete(id)
 			return input
 		}
-		const { expression, decisionTable, ...rest } = this.anchorPredicateNames(index, id, input)
+		const { expression, decisionTable, [RULE_DECISION_TABLE_EXAMPLE_FIELD]: example, ...rest } = this.anchorPredicateNames(index, id, input)
 		if (Object.hasOwn(input, 'expression')) this.pendingExpressions.set(id, { index, input: expression, existing: this.pendingExpressions.get(id)?.existing ?? working?.data.expression })
 		else this.pendingExpressions.delete(id)
 		// 決策表的 key 檢視（W-03e，`decision-table-key-view.ts`）：欄的名稱、enum 的傳輸值和公式、Predicate 一樣等整批套用之後才解析。
 		if (Object.hasOwn(input, 'decisionTable')) this.pendingTables.set(id, { index, input: decisionTable, existing: this.pendingTables.get(id)?.existing ?? working?.data.decisionTable })
 		else this.pendingTables.delete(id)
+		// 決策表的例子（D440）寫規則的 `key` 或 ID，等這一批的決策表換好才解析。
+		if (Object.hasOwn(input, RULE_DECISION_TABLE_EXAMPLE_FIELD)) this.pendingTableExamples.set(id, { index, input: example })
+		else this.pendingTableExamples.delete(id)
 		return rest
 	}
 
@@ -1124,7 +1134,7 @@ class Batch {
 	}
 
 	private async resolveRuleContent(): Promise<void> {
-		if (this.pendingExpressions.size === 0 && this.pendingTables.size === 0) return
+		if (this.pendingExpressions.size === 0 && this.pendingTables.size === 0 && this.pendingTableExamples.size === 0) return
 		const world = new ExpressionWorld(await this.worldResources())
 		const taken = await this.takenIds(world)
 		const pending = [...this.pendingExpressions.entries()]
@@ -1145,12 +1155,13 @@ class Batch {
 			if (tableIssues.length > 0) throw invalidNode('A decision table of the batch cannot be written as given; nothing was written.', tableIssues)
 			for (const [position, conversion] of tableConversions.entries()) tables.set(tablePending[position]![0], { conversion, index: tablePending[position]![1].index })
 		}
-		for (const rule of new Set([...expressions.keys(), ...tables.keys()])) {
+		for (const rule of new Set([...expressions.keys(), ...tables.keys(), ...this.pendingTableExamples.keys()])) {
 			const working = this.resources.get(rule)
 			const expression = expressions.get(rule)
 			const table = tables.get(rule)
-			if (!working || (expression?.conversion.expression === undefined && table?.conversion.table === undefined)) continue
-			const index = Math.max(expression?.index ?? -1, table?.index ?? -1)
+			const example = this.pendingTableExamples.get(rule)
+			if (!working || (expression?.conversion.expression === undefined && table?.conversion.table === undefined && example === undefined)) continue
+			const index = Math.max(expression?.index ?? -1, table?.index ?? -1, example?.index ?? -1)
 			const base = `/operations/${index}/data`
 			const keyPath = (path: string) => {
 				let mapped = `${base}${path}`
@@ -1158,7 +1169,8 @@ class Batch {
 				if (table) mapped = table.conversion.keyPath(mapped)
 				return mapped.slice(base.length)
 			}
-			const data = { ...working.data, ...(expression?.conversion.expression === undefined ? {} : { expression: expression.conversion.expression }), ...(table?.conversion.table === undefined ? {} : { decisionTable: table.conversion.table as JsonObject }) }
+			const data: JsonObject = { ...working.data, ...(expression?.conversion.expression === undefined ? {} : { expression: expression.conversion.expression }), ...(table?.conversion.table === undefined ? {} : { decisionTable: table.conversion.table as JsonObject }) }
+			if (example) data[RULE_DECISION_TABLE_EXAMPLE_FIELD] = tableExampleId(example.input, data.decisionTable, `/operations/${example.index}/data/${RULE_DECISION_TABLE_EXAMPLE_FIELD}`)
 			let prepared: ReturnType<typeof prepareSemanticData>
 			try { prepared = prepareSemanticData('rule', data, { id: working.id, data: working.data }) }
 			catch (error) {
@@ -1561,4 +1573,17 @@ function invalid(message: string, diagnostics: readonly Diagnostic[]): SemanticB
 
 function invalidNode(message: string, diagnostics: readonly Diagnostic[]): SemanticBatchError {
 	return new SemanticBatchError('semantic.invalid_node', message, diagnostics)
+}
+
+/**
+ * 決策表的例子（D440）的 key 檢視換成存放的形式：寫規則的 `key`（ASCII 小寫比對，同 D341）或 ID，換成這張表（這一批換好的版本）裡那條規則的 ID。
+ * Rule 沒有決策表、或寫的不是這張表的規則時拒絕整批。
+ */
+function tableExampleId(value: unknown, table: unknown, path: string): string {
+	const rules = isRecord(table) && Array.isArray(table.rules) ? table.rules.filter(isRecord) : undefined
+	if (!rules) throw invalidNode('A decisionTableExample names a decision table rule, but its Rule has no decisionTable; nothing was written.', [{ code: 'semantic.invalid_value', path, message: `${RULE_DECISION_TABLE_EXAMPLE_FIELD} names the decision table rule the reading view shows as the example, but this Rule has no decisionTable; leave it out (D440).` }])
+	const found = typeof value === 'string' ? rules.find(rule => rule.id === value || (typeof rule.key === 'string' && rule.key.toLowerCase() === value.toLowerCase())) : undefined
+	if (found && typeof found.id === 'string') return found.id
+	const keys = rules.map(rule => rule.key).filter((key): key is string => typeof key === 'string')
+	throw invalidNode('A decisionTableExample does not name a rule of its decision table; nothing was written.', [{ code: 'semantic.invalid_value', path, message: `${JSON.stringify(value)} is not the key or ID of a rule of this Rule's decisionTable (${keys.join(', ')}); write one of those keys, or leave ${RULE_DECISION_TABLE_EXAMPLE_FIELD} out to show the first rule (D440).` }])
 }
