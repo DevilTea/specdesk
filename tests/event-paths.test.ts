@@ -412,6 +412,31 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 		expect(short.findings[0]!.message).toContain(`used up the replay budget of ${low - 1} units of work after 1 event(s)`)
 	})
 
+	it('scales the replay budget with SPECDESK_LIFECYCLE_WORK_LIMIT, a quarter of it, and says so when it runs out (11 §7.2, D427)', () => {
+		const events = ['flip', 'flip']
+		// 剛好夠的工作量，同上一個測試的找法。
+		let [low, high] = [0, 1_000_000]
+		while (low < high) {
+			const middle = Math.floor((low + high) / 2)
+			if (replayModel(wideModel(50), events, { maxWork: middle }).status === 'walked') high = middle
+			else low = middle + 1
+		}
+		try {
+			clearEventPathReplayCache()
+			setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: low * 4 })
+			expect(replayModel(wideModel(50), events)).toMatchObject({ status: 'walked' })
+			setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: (low - 1) * 4 })
+			const short = replayModel(wideModel(50), events)
+			expect(short).toMatchObject({ status: 'unknown', reason: 'budget', checked: false })
+			expect(short.findings[0]!.message).toContain(`used up the replay budget of ${low - 1} units of work after 1 event(s)`)
+			expect(short.findings[0]!.message).toContain(`or raise SPECDESK_LIFECYCLE_WORK_LIMIT (now ${(low - 1) * 4}; the replay gets a quarter of it)`)
+		}
+		finally {
+			setCheckLimits(undefined)
+			clearEventPathReplayCache()
+		}
+	})
+
 	it('caches replays by the compiled Config and events (11 §7.2)', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
 		clearEventPathReplayCache()
 		const lifecycleId = SOME_LIFECYCLE

@@ -13,10 +13,11 @@ import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index
 import type { Anchor } from '../src/platform/semantic/anchors'
 import { applySemanticBatch } from '../src/platform/semantic/batch'
 import { anchorCell, lifecycleFacts, necessaryAssertionFailures, type LifecycleView } from '../src/platform/semantic/coverage'
+import { CHECK_LIMITS_DEFAULT, eventPathReplayWorkFor, LIFECYCLE_WORK_LIMIT_DEFAULT, lifecycleAnalysisLimitsFor, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { lifecycleMemberDeclarations, type LifecycleData } from '../src/platform/semantic/lifecycle'
 import { assertionKey, checkLifecycle, defineLifecycleModel } from '../src/platform/semantic/lifecycle-check'
 import { validateLifecycleElements, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
-import { LIFECYCLE_ANALYSIS_LIMITS, LIFECYCLE_FINDING_LIST_LIMIT, lifecycleViews, lintLifecycle } from '../src/platform/semantic/lifecycle-lint'
+import { LIFECYCLE_FINDING_LIST_LIMIT, lifecycleAnalysisLimits, lifecycleViews, lintLifecycle } from '../src/platform/semantic/lifecycle-lint'
 import { lifecycleModelOf } from '../src/platform/semantic/lifecycle-model'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
@@ -402,7 +403,7 @@ describe('the views of a Lifecycle (11 §7.5)', () => {
 		const data = switches(16)
 		const definition = defineLifecycleModel(data.model)
 		expect(definition.valid).toBe(true)
-		expect(2 ** 16).toBeGreaterThan(LIFECYCLE_ANALYSIS_LIMITS.maxSnapshots)
+		expect(2 ** 16).toBeGreaterThan(lifecycleAnalysisLimits().maxSnapshots)
 		const doc = el(data)
 		const check = checkLifecycle(doc)
 		// `status` 只看 defineLifecycle() 和 verifyLifecycleAssertions：整合層的上限只多一筆「檢查沒有完成」。
@@ -426,7 +427,7 @@ describe('the views of a Lifecycle (11 §7.5)', () => {
 		const data = { ...switches(13), fold: { member: 'm0', merge: {} } }
 		const definition = defineLifecycleModel(data.model)
 		expect(definition.valid).toBe(true)
-		expect(13 * 2 ** 13).toBeGreaterThan(LIFECYCLE_ANALYSIS_LIMITS.maxTransitions)
+		expect(13 * 2 ** 13).toBeGreaterThan(lifecycleAnalysisLimits().maxTransitions)
 		const result = lint(data)
 		const incomplete = result.findings.filter(item => item.code === 'lifecycle.check_incomplete')
 		expect(incomplete).toEqual([expect.objectContaining({ kind: 'checkIncomplete', path: '/model', message: expect.stringContaining('the model has more than 100000 reachable transitions') })])
@@ -439,6 +440,28 @@ describe('the views of a Lifecycle (11 §7.5)', () => {
 		const fewer = { ...switches(12), fold: { member: 'm0', merge: {} } }
 		expect(lint(fewer).findings.filter(item => item.code === 'lifecycle.check_incomplete')).toEqual([])
 		expect(lifecycleViews(asData(fewer), defineLifecycleModel(fewer.model), ['enabled']).enabled).toMatchObject({ status: 'truncated', total: 4096 })
+	})
+
+	it('scales the integration checks\' limits with SPECDESK_LIFECYCLE_WORK_LIMIT, the same numbers as before at the default (11 §7.2, D427)', { timeout: HEAVY_TEST_TIMEOUT_MS }, () => {
+		try {
+			// 預設 4,000,000 之下和 D427 之前的固定值相同；重放是 1/4。
+			expect(lifecycleAnalysisLimitsFor(LIFECYCLE_WORK_LIMIT_DEFAULT)).toEqual({ maxWork: 20_000_000, maxSnapshots: 20_000, maxTransitions: 100_000 })
+			expect(lifecycleAnalysisLimits()).toEqual(lifecycleAnalysisLimitsFor(LIFECYCLE_WORK_LIMIT_DEFAULT))
+			expect(eventPathReplayWorkFor(LIFECYCLE_WORK_LIMIT_DEFAULT)).toBe(1_000_000)
+			// 調高：13 個開關的 106,496 條可達轉換在預設之下超過上限（上面那個測試），2 倍時查得完。
+			setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: 8_000_000 })
+			expect(lifecycleAnalysisLimits()).toEqual({ maxWork: 40_000_000, maxSnapshots: 40_000, maxTransitions: 200_000 })
+			const wide = { ...switches(13), fold: { member: 'm0', merge: {} } }
+			expect(lint(wide).findings.filter(item => item.code === 'lifecycle.check_incomplete')).toEqual([])
+			expect(lifecycleViews(asData(wide), defineLifecycleModel(wide.model), ['folded']).folded).not.toMatchObject({ status: 'unavailable' })
+			// 調低：12 個開關（49,152 條轉換）在預設之下查得完，1/4 時超過 25,000 條，訊息寫出設定的名稱和現在的值。
+			setCheckLimits({ ...CHECK_LIMITS_DEFAULT, lifecycleWork: 1_000_000 })
+			const narrow = { ...switches(12), fold: { member: 'm0', merge: {} } }
+			expect(lint(narrow).findings.filter(item => item.code === 'lifecycle.check_incomplete')).toEqual([expect.objectContaining({ message: expect.stringContaining('the model has more than 25000 reachable transitions, the most the integration checks examine; these limits follow SPECDESK_LIFECYCLE_WORK_LIMIT, now 1000000') })])
+		}
+		finally {
+			setCheckLimits(undefined)
+		}
 	})
 
 	it('reads the views with a Lifecycle by ID only when asked (24 §1)', async () => {
