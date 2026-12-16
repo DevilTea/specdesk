@@ -49,9 +49,11 @@ const { t } = useI18n()
 const feedback = useWorkbenchFeedback()
 
 const onNode = computed(() => 'node' in props.target)
-/** 兩邊不同的文字：變更集頁在 `changeSet.threads`，語意規格分頁在 `spec.threads`；其他共用 `changeSet.threads`。 */
-const copy = (key: string, values: Record<string, unknown> = {}): string => t(`${onNode.value ? 'spec' : 'changeSet'}.threads.${key}`, values)
-const targetKey = computed(() => 'node' in props.target ? `node:${props.target.node}` : `change-set:${props.target.changeSetId}`)
+/** 只看例子表的一列（從列上的 pin 打開，D435 (7)）。 */
+const focusRow = computed(() => 'node' in props.target ? props.target.row : undefined)
+/** 兩邊不同的文字：變更集頁在 `changeSet.threads`，語意規格分頁在 `spec.threads`（只看一列時在 `spec.threads.row`）；其他共用 `changeSet.threads`。 */
+const copy = (key: string, values: Record<string, unknown> = {}): string => t(`${!onNode.value ? 'changeSet.threads' : focusRow.value === undefined ? 'spec.threads' : 'spec.threads.row'}.${key}`, values)
+const targetKey = computed(() => 'node' in props.target ? `node:${props.target.node}:${props.target.row ?? ''}` : `change-set:${props.target.changeSetId}`)
 
 type Filter = 'active' | 'all'
 const filter = shallowRef<Filter>('active')
@@ -59,7 +61,7 @@ const filterItems = computed(() => (['active', 'all'] as const).map(value => ({ 
 
 const PAGE = 100
 type Listing = Readonly<{ threads: readonly ReviewThreadView[]; nextCursor?: string }>
-const listedBy = (): Record<string, string> => 'node' in props.target ? { anchorKind: 'node', anchorId: props.target.node } : { changeSetId: props.target.changeSetId }
+const listedBy = (): Record<string, string> => 'node' in props.target ? { anchorKind: 'node', anchorId: props.target.node, ...(props.target.row === undefined ? {} : { anchorRow: props.target.row }) } : { changeSetId: props.target.changeSetId }
 const page = (cursor?: string) => $fetch<Listing>(props.api, { query: { ...listedBy(), limit: PAGE, ...(filter.value === 'active' ? { states: 'open,ready' } : {}), ...(cursor === undefined ? {} : { cursor }) }, cache: 'no-store' })
 /** 已經讀了幾頁：重新讀時讀回同樣多頁，「載入更多」之後的內容不會消失。 */
 const pages = shallowRef(1)
@@ -99,16 +101,20 @@ const blockingKey = computed(() => !onNode.value ? 'changeSet.threads.open' : 'c
 const blockingItems = computed(() => (['blocking', 'advisory'] as const).map(value => ({ value, label: t(`changeSet.threads.open.${value}`), description: t(`${blockingKey.value}.${value}Description`) })))
 const openHelp = computed(() => !onNode.value ? t('changeSet.threads.open.help') : 'branch' in props.at ? t('spec.threads.open.helpBranch', { branch: `\u2068${props.at.branch}\u2069` }) : t('spec.threads.open.helpChangeSet'))
 
-/** 對象（D422）：整個節點，或 Scenario 例子表的一列。換節點時回到整個節點。選單的值不能是空字串，整個節點用一個不會是列 ID（內部 ID）的值。 */
+/**
+ * 對象（D422）：整個節點，或 Scenario 例子表的一列。換節點時回到整個節點。選單的值不能是空字串，整個節點用一個不會是列 ID（內部 ID）的值。
+ * 只看一列時對象固定是那一列，不給選。
+ */
 const WHOLE = '@node'
 const where = shallowRef(WHOLE)
-const rows = computed(() => 'node' in props.target ? props.target.rows : [])
+const rows = computed(() => 'node' in props.target && props.target.row === undefined ? props.target.rows : [])
 const whereItems = computed(() => [{ value: WHOLE, label: t('spec.threads.open.whole') }, ...rows.value.map(row => ({ value: row.id, label: row.title ? t('spec.threads.open.rowTitled', { row: row.id, title: `\u2068${row.title}\u2069` }) : t('spec.threads.open.row', { row: row.id }) }))])
 watch(targetKey, () => { where.value = WHOLE })
 watch(rows, (list) => { if (where.value !== WHOLE && !list.some(row => row.id === where.value)) where.value = WHOLE })
 function anchorOf(): Record<string, string> {
 	if (!('node' in props.target)) return { changeSetId: props.target.changeSetId }
-	return { node: props.target.node, ...(where.value === WHOLE ? {} : { row: where.value }) }
+	const row = props.target.row ?? (where.value === WHOLE ? undefined : where.value)
+	return { node: props.target.node, ...(row === undefined ? {} : { row }) }
 }
 async function open(): Promise<void> {
 	const text = body.value.trim()

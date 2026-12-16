@@ -17,6 +17,7 @@ import { useProject } from '../../../composables/useProject'
 import { useResource } from '../../../composables/useResource'
 import { useSpecSectionOpen } from '../../../composables/useSpecSections'
 import { useSpecMode } from '../../../composables/useSpecMode'
+import { provideSpecThreadPins } from '../../../composables/useSpecThreadPins'
 import { diagnosticText } from '../../../utils/diagnostic-copy'
 import type { ThreadViewer } from '../../../utils/review-threads'
 import { buildOutlineTree, outlineNames, type SpecSource } from '../../../utils/spec-view'
@@ -29,8 +30,9 @@ import { buildOutlineTree, outlineNames, type SpecSource } from '../../../utils/
  *   是新變更集的預設目標分支（D83），沒有就是第一條長期分支。畫面一律寫出看的是哪一份和它的 commit。
  * - 看哪裡、哪個檢視、哪個節點、矩陣的篩選都放在網址上（`branch`、`changeSetId`、`view`、`node`、`feature`），連結可以直接貼給別人。
  * - 名稱和內容是資料，只用插值顯示（`<bdi>`），不當 HTML。
- * - **節點上的留言串**（D422；27 §3）：節點檢視的最後列出錨定在這個節點（和它的例子列）上的留言串，成員可以「在這個節點上開留言串」，
- *   選阻擋性或只是建議，和變更集頁用同一個面板（`ReviewThreadsPanel.vue`）。留言時看的版本是畫面在看的那一份（`at`）。
+ * - **節點上的留言串**（D422；27 §3）：節點標題和例子表每一列上有留言 pin（D435 (7)）：有還開著的串時寫出幾串，沒有時滑過才出現
+ *   開留言串的圖示。點了在側邊打開那個目標的面板（和變更集頁用同一個，`ReviewThreadsPanel.vue`），成員可以在那裡開留言串、選阻擋性
+ *   或只是建議。留言時看的版本是畫面在看的那一份（`at`）。
  * - **版面**：這一頁用滿內容區的寬度（`projectWidth: 'full'`），大綱、矩陣和關係圖才有空間；文字段落限制在 DESIGN.md 的行寬
  *   （`max-w-measure`；有框的提示方塊，和在一列裡撐開把後面的東西推到右邊的段落（`flex-1`，例如來源框的說明）除外）。寬螢幕（`lg` 以上）的大綱固定在畫面上，節點捲到下面還看得到自己在哪；大綱可以收合，收合的選擇記在瀏覽器。
  */
@@ -146,6 +148,58 @@ const threadViewer = computed<ThreadViewer>(() => ({
 	commentRefused: Boolean(context.refusal('content.comment')),
 	finalizeRefused: Boolean(context.refusal('thread.finalize')),
 }))
+/**
+ * 留言 pin（D435 (7)）：節點和例子列上還開著的留言串有幾串，讀這個節點的清單（D382：含它例子列上的）來數。點 pin 在側邊打開那個目標的
+ * 留言串面板；面板有改變或關起來時重數。讀不到時 pin 照舊，錯誤由面板顯示。
+ */
+type PinListing = Readonly<{ threads: readonly Readonly<{ kind: string; anchor: Readonly<Record<string, string>> }>[]; nextCursor?: string }>
+const PIN_WHOLE = '@node'
+const PIN_PAGES = 10
+const pinCounts = shallowRef<ReadonlyMap<string, number>>(new Map())
+let pinsRead = 0
+async function readPins(): Promise<void> {
+	const id = nodeId.value
+	const read = ++pinsRead
+	if (!id || !source.value) {
+		pinCounts.value = new Map()
+		return
+	}
+	const counts = new Map<string, number>()
+	const add = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1)
+	let cursor: string | undefined
+	try {
+		for (let page = 0; page < PIN_PAGES; page++) {
+			const found = await $fetch<PinListing>(context.api('/review-threads'), { query: { anchorKind: 'node', anchorId: id, states: 'open,ready', limit: 100, ...(cursor === undefined ? {} : { cursor }) }, cache: 'no-store' })
+			for (const thread of found.threads.filter(item => item.kind === 'review')) {
+				add(PIN_WHOLE)
+				if (thread.anchor.row) add(thread.anchor.row)
+			}
+			cursor = found.nextCursor
+			if (cursor === undefined) break
+		}
+	}
+	catch { return }
+	if (read === pinsRead) pinCounts.value = counts
+}
+watch(() => [nodeId.value, sourceKey.value, current.value?.gitCommit], () => { void readPins() }, { immediate: true })
+const threadsOpen = shallowRef(false)
+/** 側邊面板看的目標：例子表的一列，沒有時是整個節點。 */
+const threadsRow = shallowRef<string>()
+watch(nodeId, () => { threadsOpen.value = false })
+watch(threadsOpen, (open) => { if (!open) void readPins() })
+provideSpecThreadPins({
+	kinds: THREAD_NODE_KINDS,
+	count: row => pinCounts.value.get(row ?? PIN_WHOLE) ?? 0,
+	open: (row) => {
+		threadsRow.value = row
+		threadsOpen.value = true
+	},
+})
+const sheetDescription = (rows: readonly Readonly<{ id: string; title?: string }>[]): string => {
+	if (threadsRow.value === undefined) return t('spec.threads.open.whole')
+	const row = rows.find(item => item.id === threadsRow.value)
+	return row?.title ? t('spec.threads.open.rowTitled', { title: `\u2068${row.title}\u2069` }) : t('spec.threads.open.row', { row: threadsRow.value })
+}
 const roles = useResource(async () => (await $fetch<{ roles: RoleView[] }>(context.api('/roles'), { cache: 'no-store' })).roles, t('roles.loadError'))
 /** mention 的候選（27 §5）：第一次看節點時讀一次，給留言串的每個表單用。 */
 const mentions = useMentionCandidates(() => context.api('/members'), roles, t('changeSet.mentions.loadError'))
@@ -446,18 +500,29 @@ const outlineBodyId = 'spec-outline-body'
               :link-to="nodeLink"
               @commit="onShownCommit"
             >
+              <!-- 留言串在側邊，點節點或例子列上的 pin 才打開（D435 (7)） -->
               <template #threads="{ kind, rows }">
-                <ReviewThreadsPanel
+                <USlideover
                   v-if="source && THREAD_NODE_KINDS.has(kind)"
-                  :key="nodeId"
-                  :api="context.api('/review-threads')"
-                  :target="{ node: nodeId, rows }"
-                  :version="current?.gitCommit ?? ''"
-                  :openable="threadsOpenable"
-                  :at="source"
-                  :viewer="threadViewer"
-                  :mentions="mentions"
-                />
+                  v-model:open="threadsOpen"
+                  :title="t('spec.threads.sheet')"
+                  :description="sheetDescription(rows)"
+                  data-spec-threads-sheet
+                >
+                  <template #body>
+                    <ReviewThreadsPanel
+                      :key="`${nodeId}:${threadsRow ?? ''}`"
+                      :api="context.api('/review-threads')"
+                      :target="{ node: nodeId, rows, ...(threadsRow === undefined ? {} : { row: threadsRow }) }"
+                      :version="current?.gitCommit ?? ''"
+                      :openable="threadsOpenable"
+                      :at="source"
+                      :viewer="threadViewer"
+                      :mentions="mentions"
+                      @changed="readPins()"
+                    />
+                  </template>
+                </USlideover>
               </template>
             </SpecNodeView>
             <!-- 閱讀模式：局部關聯圖和直接關聯的清單是第 3 層，按了才看（D435 (2)）。 -->

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import SpecSection from './SpecSection.vue'
+import SpecThreadPin from './SpecThreadPin.vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
@@ -103,18 +104,26 @@ const hasPosition = computed(() => (layout.value?.rows ?? []).some(row => row.re
           <tr
             v-for="row in layout.rows"
             :key="row.id"
+            class="group"
             data-spec-examples-row
           >
             <th
               scope="row"
               class="px-3 py-2 text-left align-top font-normal"
             >
-              <bdi v-if="row.title">{{ row.title }}</bdi>
-              <code
-                v-else
-                class="font-mono text-xs text-muted"
-                translate="no"
-              >{{ row.id }}</code>
+              <span class="flex items-start gap-1">
+                <bdi v-if="row.title">{{ row.title }}</bdi>
+                <code
+                  v-else
+                  class="font-mono text-xs text-muted"
+                  translate="no"
+                >{{ row.id }}</code>
+                <!-- 列上的留言 pin（D435 (7)，{ node, row }） -->
+                <SpecThreadPin
+                  kind="scenario"
+                  :row="row.id"
+                />
+              </span>
               <span
                 v-if="row.source"
                 class="block text-xs text-muted"
