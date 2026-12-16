@@ -2,11 +2,11 @@
 import { computed, useId } from 'vue'
 import { diagramEdgeKey, type DiagramHighlight } from '../../utils/spec-structured'
 import { shortLabel } from '../../utils/spec-view'
-import { EDGE_LABEL_MAX, stateDiagramLayout, STATE_NODE_HEIGHT, STATE_NODE_WIDTH, type DiagramState, type DiagramTransition } from '../../utils/state-diagram'
+import { EDGE_LABEL_MAX, fitStateDiagram, STATE_NODE_HEIGHT, STATE_NODE_WIDTH, type DiagramState, type DiagramTransition } from '../../utils/state-diagram'
 
 /**
  * 一張狀態圖（P1-26、W-03i2；11 §7.5）。圖是給眼睛看的輔助（`aria-hidden`）：同樣的狀態和轉換由用它的畫面另外用表格完整列出，鍵盤和讀屏
- * 讀表格。位置由 `stateDiagramLayout` 算，這裡只畫。名稱是資料，只當文字畫出來；太長的截短，完整的名稱在表格裡。
+ * 讀表格。位置由 `fitStateDiagram` 算（太寬時改成由上到下），這裡只畫。名稱是資料，只當文字畫出來；太長的截短，完整的名稱在表格裡。
  */
 const props = defineProps<{
 	states: readonly DiagramState[]
@@ -18,7 +18,7 @@ const props = defineProps<{
 	 */
 	highlight?: DiagramHighlight
 }>()
-const layout = computed(() => stateDiagramLayout(props.states, props.transitions, props.initial))
+const layout = computed(() => fitStateDiagram(props.states, props.transitions, props.initial))
 /** 箭頭的 marker 要有整頁唯一的 ID（一個節點可能有好幾張圖）。 */
 const marker = `spec-state-arrow-${useId()}`
 const steps = (edge: Readonly<{ source: string; target: string }>) => props.highlight?.edges.get(diagramEdgeKey(edge.source, edge.target))
@@ -42,6 +42,7 @@ const nodeClass = (node: Readonly<{ id: string; initial?: boolean }>) => {
       class="mx-auto block"
       aria-hidden="true"
       data-spec-state-diagram
+      :data-spec-state-diagram-direction="layout.direction"
     >
       <defs>
         <marker

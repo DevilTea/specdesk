@@ -1,5 +1,6 @@
 /**
- * 狀態圖的排版（P1-26、W-03i2；11 §7.5）：把狀態和轉換排成一張由左到右的圖。這裡只算位置，不決定模型的意思：哪些狀態、哪些轉換、
+ * 狀態圖的排版（P1-26、W-03i2；11 §7.5）：把狀態和轉換排成一張由左到右的圖；太寬時可以改成由上到下（`direction: 'down'`，
+ * 一欄變成一列，自己到自己的圈畫在狀態右邊，見 `fitStateDiagram`）。這裡只算位置，不決定模型的意思：哪些狀態、哪些轉換、
  * 哪個是初始狀態都照伺服器給的。圖是給眼睛看的輔助；同樣的內容畫面另外用表格完整列出（鍵盤和讀屏用表格）。
  *
  * 排法：從初始狀態出發，照「最少幾步走得到」分欄（第 0 欄是初始狀態），同一欄由上到下照第一次走到的順序；走不到的狀態放在最後一欄
@@ -29,11 +30,15 @@ export type DiagramEdge = Readonly<{
 }>
 export type DiagramStart = Readonly<{ x1: number; y1: number; x2: number; y2: number }>
 export type StateDiagramLayout = Readonly<{ width: number; height: number; nodes: readonly DiagramNode[]; edges: readonly DiagramEdge[]; start?: DiagramStart }>
+/** 圖往哪個方向長：`right` 由左到右分欄（預設），`down` 由上到下分列。 */
+export type DiagramDirection = 'right' | 'down'
 
 export const STATE_NODE_WIDTH = 132
 export const STATE_NODE_HEIGHT = 36
 const GAP_X = 104
 const GAP_Y = 52
+/** 由上到下排時，相鄰兩列之間留多高（直的線旁要寫事件名稱）。 */
+const GAP_Y_DOWN = 76
 const MARGIN_LEFT = 44
 const MARGIN_RIGHT = 28
 const MARGIN_TOP = 48
@@ -77,7 +82,7 @@ function leave(center: Point, toward: Point): Point {
 	return { x: center.x + dx * scale, y: center.y + dy * scale }
 }
 
-export function stateDiagramLayout(states: readonly DiagramState[], transitions: readonly DiagramTransition[], initial?: string): StateDiagramLayout {
+export function stateDiagramLayout(states: readonly DiagramState[], transitions: readonly DiagramTransition[], initial?: string, direction: DiagramDirection = 'right'): StateDiagramLayout {
 	// 同一個 ID 只算第一次。
 	const known = new Map<string, DiagramState>()
 	for (const state of states) if (!known.has(state.id)) known.set(state.id, state)
@@ -109,13 +114,25 @@ export function stateDiagramLayout(states: readonly DiagramState[], transitions:
 	const columns: string[][] = []
 	for (const id of order) (columns[rank.get(id)!] ??= []).push(id)
 	const tallest = Math.max(...columns.map(column => column?.length ?? 0))
+	const down = direction === 'down'
+	if (down) {
+		// 由上到下時圈畫在狀態右邊：有圈的狀態排到同一列的最右邊，圈和它的名稱才不會蓋到右邊的狀態（其他照原本的順序）。
+		const looped = new Set(usable.filter(transition => transition.source === transition.target).map(transition => transition.source))
+		for (const [index, column] of columns.entries()) if (column) columns[index] = [...column.filter(id => !looped.has(id)), ...column.filter(id => looped.has(id))]
+	}
 	const row = new Map<string, number>()
 	const center = new Map<string, Point>()
 	for (const [index, column] of columns.entries()) {
 		if (!column) continue
-		const offset = ((tallest - column.length) * (STATE_NODE_HEIGHT + GAP_Y)) / 2
 		for (const [position, id] of column.entries()) {
 			row.set(id, position)
+			if (down) {
+				// 由上到下：一欄變成一列，同一列由左到右，比最寬的那一列窄的置中。
+				const offset = ((tallest - column.length) * (STATE_NODE_WIDTH + GAP_X)) / 2
+				center.set(id, { x: MARGIN_LEFT + offset + position * (STATE_NODE_WIDTH + GAP_X) + STATE_NODE_WIDTH / 2, y: MARGIN_TOP + index * (STATE_NODE_HEIGHT + GAP_Y_DOWN) + STATE_NODE_HEIGHT / 2 })
+				continue
+			}
+			const offset = ((tallest - column.length) * (STATE_NODE_HEIGHT + GAP_Y)) / 2
 			center.set(id, { x: MARGIN_LEFT + index * (STATE_NODE_WIDTH + GAP_X) + STATE_NODE_WIDTH / 2, y: MARGIN_TOP + offset + position * (STATE_NODE_HEIGHT + GAP_Y) + STATE_NODE_HEIGHT / 2 })
 		}
 	}
@@ -154,17 +171,24 @@ export function stateDiagramLayout(states: readonly DiagramState[], transitions:
 	const placed: Box[] = []
 	const overlapsPlaced = (box: Box): boolean => placed.some(other => box.from < other.to + EDGE_PAD && other.from < box.to + EDGE_PAD && Math.abs(box.y - other.y) < 2 * LABEL_HALF_HEIGHT)
 	// 自己到自己的圈，事件名稱的位置是固定的：先全部放好，別的線的名稱才避得開。
-	const loopLabel = (id: string): Point => ({ x: center.get(id)!.x, y: center.get(id)!.y - STATE_NODE_HEIGHT / 2 - 30 })
-	for (const group of grouped.values()) if (group.source === group.target) placed.push(boxOf(loopLabel(group.source), 'middle', group.labels))
+	// 由左到右時圈畫在狀態上面；由上到下時上面是進來的線，圈改畫在右邊，名稱往右寫。
+	const loopAnchor: DiagramEdge['labelAnchor'] = down ? 'start' : 'middle'
+	const loopLabel = (id: string): Point => down
+		? { x: center.get(id)!.x + STATE_NODE_WIDTH / 2 + 40, y: center.get(id)!.y }
+		: { x: center.get(id)!.x, y: center.get(id)!.y - STATE_NODE_HEIGHT / 2 - 30 }
+	for (const group of grouped.values()) if (group.source === group.target) placed.push(boxOf(loopLabel(group.source), loopAnchor, group.labels))
 	const raw = [...grouped.values()].map((group): RawEdge => {
 		const from = center.get(group.source)!
 		const to = center.get(group.target)!
 		if (group.source === group.target) {
 			const top = from.y - STATE_NODE_HEIGHT / 2
+			const side = from.x + STATE_NODE_WIDTH / 2
 			const label = loopLabel(group.source)
-			const points = [{ x: from.x - 16, y: top }, { x: from.x - 38, y: top - 34 }, { x: from.x + 38, y: top - 34 }, { x: from.x + 16, y: top }]
+			const points = down
+				? [{ x: side, y: from.y - 10 }, { x: side + 34, y: from.y - 30 }, { x: side + 34, y: from.y + 30 }, { x: side, y: from.y + 10 }]
+				: [{ x: from.x - 16, y: top }, { x: from.x - 38, y: top - 34 }, { x: from.x + 38, y: top - 34 }, { x: from.x + 16, y: top }]
 			// 圈很小，拿控制點來量就好（曲線不會超出控制點圍起來的範圍）。
-			return { ...group, self: true, points, extent: points, label, anchor: 'middle' }
+			return { ...group, self: true, points, extent: points, label, anchor: loopAnchor }
 		}
 		const dx = to.x - from.x
 		const dy = to.y - from.y
@@ -214,8 +238,8 @@ export function stateDiagramLayout(states: readonly DiagramState[], transitions:
 	// 來量，不拿控制點量：彎得多的線，控制點離線很遠，照它量圖會多出一大片空白。取點之間差的那一點點由 `EDGE_PAD` 蓋住。
 	let left = 0
 	let top = 0
-	let right = MARGIN_LEFT + columns.length * (STATE_NODE_WIDTH + GAP_X) - GAP_X + MARGIN_RIGHT
-	let bottom = MARGIN_TOP + tallest * (STATE_NODE_HEIGHT + GAP_Y) - GAP_Y + MARGIN_BOTTOM
+	let right = down ? MARGIN_LEFT + tallest * (STATE_NODE_WIDTH + GAP_X) - GAP_X + MARGIN_RIGHT : MARGIN_LEFT + columns.length * (STATE_NODE_WIDTH + GAP_X) - GAP_X + MARGIN_RIGHT
+	let bottom = down ? MARGIN_TOP + columns.length * (STATE_NODE_HEIGHT + GAP_Y_DOWN) - GAP_Y_DOWN + MARGIN_BOTTOM : MARGIN_TOP + tallest * (STATE_NODE_HEIGHT + GAP_Y) - GAP_Y + MARGIN_BOTTOM
 	for (const edge of raw) {
 		const box = boxOf(edge.label, edge.anchor, edge.labels)
 		for (const point of edge.extent) {
@@ -250,4 +274,18 @@ export function stateDiagramLayout(states: readonly DiagramState[], transitions:
 		edges,
 		...(first ? { start: { x1: first.x - STATE_NODE_WIDTH / 2 - 26, y1: first.y, x2: first.x - STATE_NODE_WIDTH / 2, y2: first.y } } : {}),
 	}
+}
+
+/** 圖最寬多少還放得進閱讀欄（11 §6〔推得：D435〕）；比這寬時改試由上到下。 */
+export const DIAGRAM_FIT_WIDTH = 720
+
+/**
+ * 先照由左到右排；太寬（超過 `DIAGRAM_FIT_WIDTH`）而由上到下排比較窄時，改用由上到下的。不縮小圖：縮到放得下，字會小到讀不出來。
+ * 兩種都放不下時用比較窄的那一種，外框照樣可以左右捲動。同樣的輸入選同樣的方向。
+ */
+export function fitStateDiagram(states: readonly DiagramState[], transitions: readonly DiagramTransition[], initial?: string): StateDiagramLayout & Readonly<{ direction: DiagramDirection }> {
+	const wide = stateDiagramLayout(states, transitions, initial, 'right')
+	if (wide.width <= DIAGRAM_FIT_WIDTH) return { ...wide, direction: 'right' }
+	const tall = stateDiagramLayout(states, transitions, initial, 'down')
+	return tall.width < wide.width ? { ...tall, direction: 'down' } : { ...wide, direction: 'right' }
 }

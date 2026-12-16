@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { EDGE_LABEL_MAX, STATE_NODE_HEIGHT, STATE_NODE_WIDTH, stateDiagramLayout, type DiagramEdge, type DiagramState, type DiagramTransition, type StateDiagramLayout } from '../app/utils/state-diagram'
+import { DIAGRAM_FIT_WIDTH, EDGE_LABEL_MAX, fitStateDiagram, STATE_NODE_HEIGHT, STATE_NODE_WIDTH, stateDiagramLayout, type DiagramEdge, type DiagramState, type DiagramTransition, type StateDiagramLayout } from '../app/utils/state-diagram'
 
 // 驗收依據（W-03i2，docs/plan/phase-1.md 的 W-03i2 列和 P1-26；11 §7.5）。狀態圖的排版只算位置，不決定模型的意思：
 // (1) 伺服器給的每個狀態都畫出來，初始狀態在最左邊並且標出來，結束狀態標出來；
@@ -10,6 +10,8 @@ import { EDGE_LABEL_MAX, STATE_NODE_HEIGHT, STATE_NODE_WIDTH, stateDiagramLayout
 //     事件名稱各往自己那一邊寫，不疊在一起（review 第二輪找到的）。
 // (6) 事件名稱整個不碰到狀態（狀態的方塊畫在名稱上面，碰到的那一截會被蓋住；字是置中畫的，上下離狀態不到半行字高就會碰到），
 //     也不和自己到自己的圈的名稱疊在一起；圖只長到線和事件名稱需要的大小，不多留一大片空白（review 第三、四輪找到的）。
+// (7) 太寬的圖改成由上到下（11 §6〔推得：D435〕，homelab 比對 #213 時看到變更集的狀態圖比閱讀欄寬）：放得下就照舊由左到右；
+//     由上到下時一欄變成一列，初始狀態在最上面，自己到自己的圈畫在狀態右邊，有圈的狀態排到同一列最右邊；不縮小圖。
 
 const state = (id: string, final = false): DiagramState => ({ id, label: id, ...(final ? { final } : {}) })
 const move = (source: string, label: string, target: string): DiagramTransition => ({ source, target, label })
@@ -241,5 +243,59 @@ describe('state diagram layout (P1-26, 11 §7.5)', () => {
 	it('gives an empty drawing for no states and the same result for the same input', () => {
 		expect(stateDiagramLayout([], [move('a', 'x', 'b')], 'a')).toMatchObject({ nodes: [], edges: [] })
 		expect(stateDiagramLayout(ORDER_STATES, ORDER_MOVES, 'draft')).toEqual(stateDiagramLayout(ORDER_STATES, ORDER_MOVES, 'draft'))
+	})
+
+	describe('fitting a wide diagram (D435)', () => {
+		// 變更集的狀態機（specdesk-spec），事件名稱照閱讀模式寫成事件標題：由左到右排比閱讀欄寬很多。
+		const CHANGE_SET = ['draft', 'ready', 'pushing', 'resultUnknown', 'abandonedPending', 'merged', 'abandoned'].map(id => state(id, id === 'merged' || id === 'abandoned'))
+		const CHANGE_SET_MOVES = [
+			move('draft', '標成可以審查', 'ready'), move('draft', '寫入內容', 'draft'), move('draft', '合併前限制沒有通過（退回）', 'draft'), move('draft', '放棄', 'abandoned'),
+			move('ready', '寫入內容', 'ready'), move('ready', '合併前限制都通過，開始 push', 'pushing'), move('ready', '放棄', 'abandoned'),
+			move('pushing', 'push 成功', 'merged'), move('pushing', 'push 被拒絕', 'ready'), move('pushing', 'push 結果不明', 'resultUnknown'),
+			move('resultUnknown', '結果不明時重按 merge', 'resultUnknown'), move('resultUnknown', 'fetch 確認已經落地', 'merged'), move('resultUnknown', 'fetch 確認沒有落地', 'ready'), move('resultUnknown', '放棄', 'abandonedPending'),
+			move('abandonedPending', 'fetch 確認已經落地', 'merged'), move('abandonedPending', 'fetch 確認沒有落地', 'abandoned'),
+		]
+
+		it('lays the states out top to bottom when asked', () => {
+			const layout = stateDiagramLayout(CHANGE_SET, CHANGE_SET_MOVES, 'draft', 'down')
+			const at = new Map(layout.nodes.map(node => [node.id, node]))
+			// 照最少幾步分列：draft 在最上面，ready 和 abandoned 同一列，pushing 下一列，再來 merged 和 resultUnknown，abandonedPending 最下面。
+			expect(at.get('draft')!.y).toBeLessThan(at.get('ready')!.y)
+			expect(at.get('ready')!.y).toBe(at.get('abandoned')!.y)
+			expect(at.get('pushing')!.y).toBeGreaterThan(at.get('ready')!.y)
+			expect(at.get('merged')!.y).toBe(at.get('resultUnknown')!.y)
+			expect(at.get('abandonedPending')!.y).toBeGreaterThan(at.get('merged')!.y)
+			// 有圈的 ready 排到那一列的右邊，圈和名稱在狀態右邊。
+			expect(at.get('ready')!.x).toBeGreaterThan(at.get('abandoned')!.x)
+			const loop = layout.edges.find(edge => edge.self && edge.source === 'ready')!
+			expect(loop.labelAnchor).toBe('start')
+			expect(loop.labelX).toBeGreaterThan(at.get('ready')!.x + STATE_NODE_WIDTH / 2)
+			for (const point of pointsOn(loop.path)) expect(point.x).toBeGreaterThanOrEqual(at.get('ready')!.x + STATE_NODE_WIDTH / 2 - 0.5)
+			expect(crossings(layout)).toEqual([])
+			expectEdgesInside(layout)
+			for (const [index, a] of layout.nodes.entries()) for (const b of layout.nodes.slice(index + 1)) expect(overlaps(a, b), `${a.id} / ${b.id}`).toBe(false)
+			// 指向初始狀態的箭頭照舊從左邊來。
+			expect(layout.start).toEqual({ x1: at.get('draft')!.x - STATE_NODE_WIDTH / 2 - 26, y1: at.get('draft')!.y, x2: at.get('draft')!.x - STATE_NODE_WIDTH / 2, y2: at.get('draft')!.y })
+			expect(stateDiagramLayout(CHANGE_SET, CHANGE_SET_MOVES, 'draft', 'down')).toEqual(layout)
+		})
+
+		it('keeps a diagram that fits left to right, and turns a too wide one top to bottom', () => {
+			// 一欄很高、只有兩欄的圖：由左到右放得下，不改，和直接排出來的一樣。
+			const fan = [state('root'), ...['p', 'q', 'r', 's', 't', 'u'].map(id => state(id))]
+			const fanMoves = fan.slice(1).map(item => move('root', 'go', item.id))
+			const kept = fitStateDiagram(fan, fanMoves, 'root')
+			expect(kept.width).toBeLessThanOrEqual(DIAGRAM_FIT_WIDTH)
+			expect(kept.direction).toBe('right')
+			expect(kept).toEqual({ ...stateDiagramLayout(fan, fanMoves, 'root'), direction: 'right' })
+			const wide = stateDiagramLayout(CHANGE_SET, CHANGE_SET_MOVES, 'draft')
+			expect(wide.width).toBeGreaterThan(DIAGRAM_FIT_WIDTH)
+			const fitted = fitStateDiagram(CHANGE_SET, CHANGE_SET_MOVES, 'draft')
+			expect(fitted.direction).toBe('down')
+			expect(fitted.width).toBeLessThan(wide.width)
+			// 一排很長、每一欄只有一個狀態的鏈：由上到下比較窄。
+			const chain = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(id => state(id))
+			const moves = chain.slice(1).map((item, index) => move(chain[index]!.id, 'next', item.id))
+			expect(fitStateDiagram(chain, moves, 'a').direction).toBe('down')
+		})
 	})
 })
