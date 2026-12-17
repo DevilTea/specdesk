@@ -1729,7 +1729,7 @@
       "subtitle": "這個變更集新增、修改和刪除的語意節點。"
     },
     "assets": {
-      "title": "附件",
+      "title": "Asset",
       "description": "共用的檔案，例如截圖、草圖和品牌標誌。每個檔案最多 {size}。Asset 本身不需要核准。",
       "loadError": "無法載入 Asset。",
       "filter": {

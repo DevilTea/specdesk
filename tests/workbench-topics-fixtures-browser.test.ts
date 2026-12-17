@@ -99,7 +99,9 @@ describe('topics and example data on the change set page (P1-27; phase 1 exit co
 			// 1. 主題：列表只有沒刪除的那一個，展開之前不讀內容。面板寫明只能讀。
 			const topics = page.locator('[data-topic-panel]')
 			await topics.locator(`[data-topic="${s.topic}"]`).waitFor({ timeout: 15_000 })
-			expect(await topics.innerText()).toContain('read-only here')
+			// 「只能讀」收在「這是什麼？」裡（D449 (4)），點開才看得到。
+			await topics.locator('[data-section-help] summary').click()
+			expect(await topics.locator('[data-section-help-text]').innerText()).toContain('read-only here')
 			expect(await topics.locator('[data-topic]').count()).toBe(1)
 			expect(await topics.locator(`[data-topic="${s.dropped}"]`).count()).toBe(0)
 			const row = topics.locator(`[data-topic="${s.topic}"]`)

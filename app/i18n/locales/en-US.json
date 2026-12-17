@@ -1729,7 +1729,7 @@
       "subtitle": "The spec nodes this change set adds, edits or removes."
     },
     "assets": {
-      "title": "Attachments",
+      "title": "Assets",
       "description": "Shared files, such as screenshots, sketches and brand marks. Each file can be at most {size}. Assets need no approval of their own.",
       "loadError": "Could not load the Assets.",
       "filter": {
