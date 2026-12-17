@@ -255,7 +255,7 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
 2026-12-07 的決定（D312–D335）帶出的工作都已經排進上一節「恢復第 1 階段之前」。
 
 - P1-31 之後的實作（D423、D425、D427、D429，順序和範圍見 handoff §2.1 第 11 點）：2026-12-16 owner 指定開始，各自一個 PR。D423（範圍外公式的已知矛盾擋交接，18 §2.1）、D425（MCP 讀取補上決策表檢查、邊界和建議列，加測試依據覆蓋的讀取工具 `get_coverage`，24 §1）、D427（整合層檢查和 `eventPath` 重放的上限跟著 `SPECDESK_LIFECYCLE_WORK_LIMIT` 走，11 §7.2）、D429（狀態謂詞 `enabled`、`deadEnd` 照 guard 判斷，11 §7.4）完成（2026-12-16，handoff §1.2.13）。不屬於第 1 階段的工作項目。
-- 覆蓋報告的最強證據層級（D451 第 (6) 點，11 §6「每條 Rule 最強的層級」）：每條 Rule 另外顯示依據裡最強的層級（結構正確、例子求值一致、抽樣通過、證明），摘要依最強層級分別數已覆蓋的 Rule；覆蓋的定義不變（D264）。每筆依據已經帶層級（`src/platform/semantic/coverage.ts` 的 `EvidenceLevel`），要加的是 Rule 和摘要這兩層，以及 Workbench、`get_coverage` 和交接的顯示。還沒有開始，什麼時候做由 owner 指定。不屬於第 1 階段的工作項目。
+- 覆蓋報告的最強證據層級（D451 第 (6) 點，11 §6「每條 Rule 最強的層級」）：每條 Rule 另外顯示依據裡最強的層級（結構正確、例子求值一致、抽樣通過、證明），摘要依最強層級分別數已覆蓋的 Rule；覆蓋的定義不變（D264）。每筆依據已經帶層級（`src/platform/semantic/coverage.ts` 的 `EvidenceLevel`），要加的是 Rule 和摘要這兩層，以及 Workbench、`get_coverage` 和交接的顯示。2026-12-17 實作（PR 待補）：覆蓋報告的列加 `strongestLevel`（沒有依據時沒有），摘要加 `byLevel`（四個層級都列，加起來等於 `covered`）；Workbench 的追溯矩陣、`get_coverage` 顯示兩者，交接（`get_implementation_context`）只在 Rule 的項目帶 `strongestLevel`，沒有依最強層級的摘要。不屬於第 1 階段的工作項目。
 
 ## 架構審查的影響
 
