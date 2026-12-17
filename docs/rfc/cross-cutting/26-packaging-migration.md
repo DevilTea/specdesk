@@ -77,7 +77,7 @@
 | 項目 | 處理 |
 | --- | --- |
 | [01](../01-lifecycle.md) §6 各階段的 Workbench 畫面 | 各區塊做 UI 時決定 |
-| [13](../domains/13-design-system.md) §8 套件的 manifest schema、大小上限 | manifest 是外部產製的套件要遵守的契約，第 2 階段開工前決定；大小上限的數值在實作時決定 |
+| [13](../domains/13-design-system.md) §8 套件的 manifest schema、大小上限 | manifest schema 已定案（D448，見 [research/p2-ds-manifest](../research/p2-ds-manifest.md)）；大小上限的數值在實作時決定 |
 | [14](../domains/14-ui-spec.md) §5 證據擴充到語意規格 | 第一版不做，列入 [backlog](../backlog.md)（D114） |
 | [15](../domains/15-i18n.md) §10 key 層級的說明和字數上限 | 已在 backlog |
 | [16](../domains/16-api-contract.md) §3 OpenAPI 函式庫 | 第 4 階段實作時決定 |
