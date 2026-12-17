@@ -1867,7 +1867,8 @@
         "mentionsNote": "擁有這個分類定案權限的職責會自動被提及；這裡可以再選其他要通知的人。",
         "submit": "開影響確認串",
         "done": "已開影響確認串。",
-        "failed": "無法開影響確認串。"
+        "failed": "無法開影響確認串。",
+        "more": "仍要開確認串"
       },
       "confirm": {
         "button": "確認影響",
@@ -1906,7 +1907,8 @@
         "truncated": "還有 {n} 份 Lifecycle 沒有比較。"
       },
       "changedHereCount": "這個變更集也改了的 {n} 個資源，照核准規則不用確認 | 這個變更集也改了的 {n} 個資源，照核准規則不用確認",
-      "changedHereList": "這個變更集也改了的資源"
+      "changedHereList": "這個變更集也改了的資源",
+      "exampleRow": "例子列，屬於"
     },
     "readiness": {
       "title": "交接準備度",

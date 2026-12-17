@@ -308,6 +308,8 @@ export type ImpactConfirmationResource = Readonly<{
 	/** 這個變更集也改到它（D149，照核准規則）：不需要確認也能 merge。 */
 	changed: boolean
 	status: ImpactResourceStatus
+	/** 內嵌元素（例子列，D357）：持有它的資源，畫面用來寫出它屬於哪個 Scenario。 */
+	holder?: string
 	/** 涵蓋它的最新影響確認串。 */
 	thread: string | null
 	/** `stale` 時：確認之後又被修改的上游節點。 */
@@ -1903,6 +1905,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 						deleted: item.node.deleted,
 						changed: item.node.changed,
 						status: item.status,
+						...(item.node.holder === undefined ? {} : { holder: item.node.holder }),
 						thread: latestImpactThread(threads, item.node.id)?.id ?? null,
 						causes: item.pairs.map(pair => ({ upstream: pair.upstream, status: pair.status, ...(pair.reason ? { reason: pair.reason } : {}), thread: pair.thread?.id ?? null })),
 						...(modified.length > 0 ? { modifiedUpstream: modified } : {}),
