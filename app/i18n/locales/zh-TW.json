@@ -1556,7 +1556,7 @@
       "contentResetMerge": "伺服器的副本在 {date} 遺失，也找不到可以用的備份。merge 它會把來源記成已 merge、卻沒有它的 Workspace 修改，所以不能 merge：請放棄它，重新做一次分支合併。"
     },
     "checklist": {
-      "title": "merge 之前",
+      "title": "merge 前還差什麼",
       "beforeMerge": "標成「merge 時檢查」的項目，由伺服器在 merge 時檢查。",
       "afterMerge": "上一次 merge 回報了這些結果。",
       "blocked": "還沒達成。",
@@ -1587,10 +1587,18 @@
         "merge_impact_confirmations": "受影響的資源都確認過",
         "merge_impact_finalizers": "受影響的分類都有人能確認"
       },
-      "rest": "另外 {n} 項已經通過，或要按 merge 時才檢查。 | 另外 {n} 項已經通過，或要按 merge 時才檢查。"
+      "rest": "另外 {n} 項已經通過，或要按 merge 時才檢查。 | 另外 {n} 項已經通過，或要按 merge 時才檢查。",
+      "actions": {
+        "merge_draft": "作者把草稿標成待核准",
+        "merge_conflicts": "解決衝突",
+        "merge_approvals": "補齊核准",
+        "merge_review_threads": "解決擋 merge 的留言串",
+        "merge_impact_confirmations": "確認受影響的資源",
+        "merge_impact_finalizers": "請有權限的人確認受影響的分類"
+      }
     },
     "approvals": {
-      "title": "核准",
+      "title": "誰要核准",
       "loadError": "無法載入核准。",
       "satisfied": "符合規則",
       "unsatisfied": "還要核准",
@@ -1633,7 +1641,8 @@
       "blockedPermission": "你沒有這個變更集改到的分類的核准權限。",
       "reloaded": "你看的時候變更集變了。請檢查新的版本後再核准。",
       "blockedContentLoading": "要等這個版本的內容顯示出來才能核准。",
-      "blockedContentFailed": "這個版本的內容載入失敗，不能在這裡核准。請在上方重新載入。"
+      "blockedContentFailed": "這個版本的內容載入失敗，不能在這裡核准。請在上方重新載入。",
+      "subtitle": "各分類要誰核准，現在核准到哪裡。"
     },
     "conflicts": {
       "title": "{n} 個未解決的衝突 | {n} 個未解決的衝突",
@@ -1663,7 +1672,8 @@
       "unclassified": "對不到任何分類",
       "externalCommits": "specdesk 以外的 commit",
       "authors": "寫入的人",
-      "show": "顯示檔案路徑"
+      "show": "顯示檔案路徑",
+      "heading": "檔案和作者"
     },
     "content": {
       "title": "改了什麼",
@@ -1697,7 +1707,8 @@
           "minor": "小修改",
           "restored": "復原",
           "deleted": "軟刪除",
-          "removed": "移除"
+          "removed": "移除",
+          "addedDeleted": "新增後又刪除"
         },
         "detail": {
           "notes": "備註",
@@ -1709,13 +1720,16 @@
         "alsoChanged": "也改了 {list}",
         "parent": "屬於 {feature}",
         "movedFrom": "原本屬於 {feature}",
-        "namesLoadError": "讀不到節點名稱，先顯示 ID。"
+        "namesLoadError": "讀不到節點名稱，先顯示 ID。",
+        "assetKind": "Asset",
+        "assets": "另外改了 {n} 個 Asset。 | 另外改了 {n} 個 Asset。"
       },
       "settingsChanged": "Workspace 設定也改了，展開細節看改了哪幾行。",
-      "settingsUnreadable": "Workspace 設定有一邊讀不到，展開細節看原因。"
+      "settingsUnreadable": "Workspace 設定有一邊讀不到，展開細節看原因。",
+      "subtitle": "這個變更集新增、修改和刪除的語意節點。"
     },
     "assets": {
-      "title": "Asset",
+      "title": "附件",
       "description": "共用的檔案，例如截圖、草圖和品牌標誌。每個檔案最多 {size}。Asset 本身不需要核准。",
       "loadError": "無法載入 Asset。",
       "filter": {
@@ -1771,10 +1785,11 @@
       "type": "類型",
       "typeHelp": "瀏覽器認不出這個檔案的類型，請選擇內容的類型。",
       "typeDetected": "類型：",
-      "count": "這個變更集有 {n} 個 Asset。 | 這個變更集有 {n} 個 Asset。"
+      "count": "這個變更集有 {n} 個 Asset。 | 這個變更集有 {n} 個 Asset。",
+      "subtitle": "這個變更集上傳的 Asset，例如截圖和草圖。"
     },
     "topics": {
-      "title": "主題",
+      "title": "這次為什麼改",
       "description": "這個變更背後的粗略想法：想法簡述、user story 草稿和參考資料。主題由 Agent 透過 MCP 撰寫，這裡只能讀。",
       "loadError": "無法載入主題。",
       "detailError": "無法載入這個主題。",
@@ -1804,7 +1819,8 @@
       "assetsError": "無法載入 Asset，所以只顯示 ID。",
       "derivedBy": "從這個主題衍生的語意節點",
       "derivedByEmpty": "還沒有從這個主題衍生的語意節點。",
-      "none": "沒有"
+      "none": "沒有",
+      "subtitle": "背後的想法、user story 草稿和參考資料。"
     },
     "fixtures": {
       "title": "範例資料",
@@ -1824,11 +1840,12 @@
       "value": "內容",
       "truncated": "只顯示前 {shown} 個字元，共 {total} 個字元。其餘的不在這裡顯示，以免頁面卡住。",
       "referencedBy": "引用它的情境",
-      "referencedByEmpty": "還沒有情境引用這份範例資料。"
+      "referencedByEmpty": "還沒有情境引用這份範例資料。",
+      "subtitle": "情境用到的具名 JSON 資料。"
     },
     "referenceCount": "引用 {n} 次 | 引用 {n} 次",
     "impact": {
-      "title": "影響到的其他資源",
+      "title": "會影響到誰",
       "description": "這個變更集影響到哪些它沒改到的資源。受影響的資源要由擁有該分類定案權限的人在影響確認串裡確認，才能 merge。",
       "loadError": "無法載入 Impact。",
       "confirmationsLoadError": "無法載入影響確認。",
@@ -1913,10 +1930,13 @@
       },
       "changedHereCount": "這個變更集也改了的 {n} 個資源，照核准規則不用確認 | 這個變更集也改了的 {n} 個資源，照核准規則不用確認",
       "changedHereList": "這個變更集也改了的資源",
-      "exampleRow": "例子列，屬於"
+      "exampleRow": "例子列，屬於",
+      "subtitle": "這次沒改到、但可能受影響的資源；要確認的先列出來。",
+      "rowTitle": "「{title}」這一列",
+      "rowPosition": "第 {n} 列"
     },
     "readiness": {
-      "title": "交接準備度",
+      "title": "交接前還缺什麼",
       "description": "列出這個變更集改到的範圍，以及讀每個範圍的交接時交接準備度會列出的項目。範圍是它改到的功能和 Lifecycle，改到的規則和情境（包括情境的例子列）算進所屬的功能；這個變更集刪掉的規則和情境，算進它原本所屬或示範的功能（那個功能要還在）。對不到功能的規則或情境自己列成一個範圍。按「檢查」才會讀各範圍的交接。",
       "indirect": "功能的規則只是用到被改的名詞、決策表或其他定義，或錨定被改的 Lifecycle 時，這個功能不會因此列出，雖然它的交接可能會變。被改的 Lifecycle 自己會列成一個範圍。",
       "preview": "這是從這個開著的變更集讀出的預覽；內容還不在長期分支上，所以標成「未核准」。交接準備度本身不擋 merge，它是正式交接之前的檢查（G2）：阻擋的項目會擋正式交接，建議的項目不會。有些項目另外也會擋 merge，例如這個變更集還開著的阻擋性留言串，請看「merge 之前」。",
@@ -1966,10 +1986,11 @@
       },
       "on": "位置：",
       "waiver": "由 Decision 豁免",
-      "thread": "來自留言串"
+      "thread": "來自留言串",
+      "subtitle": "按「檢查」看這次改到的每個範圍，交接時還缺哪些項目。"
     },
     "threads": {
-      "title": "Review 留言串",
+      "title": "討論",
       "description": "屬於這個變更集的留言串。還開著的阻擋性留言串會擋 merge；「可以確認」的留言串要等人解決。",
       "loadError": "無法載入留言串。",
       "loadMessagesError": "無法載入這個留言串的訊息。",
@@ -2078,7 +2099,8 @@
         "failed": "無法開留言串。"
       },
       "elsewhereActive": "另外 {n} 串還開著的在「改了什麼」的節點上，點節點旁的數字看。 | 另外 {n} 串還開著的在「改了什麼」的節點上，點節點旁的數字看。",
-      "elsewhere": "另外 {n} 串在「改了什麼」的節點上，點節點旁的圖示看。 | 另外 {n} 串在「改了什麼」的節點上，點節點旁的圖示看。"
+      "elsewhere": "另外 {n} 串在「改了什麼」的節點上，點節點旁的圖示看。 | 另外 {n} 串在「改了什麼」的節點上，點節點旁的圖示看。",
+      "subtitle": "留在這個變更集上的 Review 留言串。"
     },
     "mentions": {
       "label": "提及",
@@ -2135,6 +2157,9 @@
         "open": "在「{node}」開留言串",
         "show": "「{node}」的留言串（{n} 串） | 「{node}」的留言串（{n} 串）"
       }
+    },
+    "help": {
+      "label": "這是什麼？"
     }
   },
   "branches": {

@@ -8,6 +8,7 @@ import WbConfirmDialog from '../workbench/WbConfirmDialog.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import AssetFileDialog from './AssetFileDialog.vue'
 import ReadingMore from './ReadingMore.vue'
+import SectionHelp from './SectionHelp.vue'
 import { useReadingLayer } from '../../composables/useReadingLayer'
 import { useAction } from '../../composables/useAction'
 import { useResource } from '../../composables/useResource'
@@ -143,12 +144,13 @@ const restore = (asset: AssetView) => act(() => $fetch(itemUrl(asset, '/restore'
         >
           {{ t('changeSet.assets.title') }}
         </h3>
-        <p
-          v-if="maxBytes !== undefined && layer.full.value"
-          class="text-xs text-muted"
-        >
-          {{ t('changeSet.assets.description', { size: format.bytes(maxBytes) }) }}
+        <p class="text-xs text-muted">
+          {{ t('changeSet.assets.subtitle') }}
         </p>
+        <SectionHelp
+          v-if="maxBytes !== undefined && layer.full.value"
+          :text="t('changeSet.assets.description', { size: format.bytes(maxBytes) })"
+        />
       </div>
       <UButton
         v-if="canWrite && layer.full.value"

@@ -741,6 +741,31 @@ describe('change set actions (23 §3, D182, D212)', () => {
 		}
 		finally { await close(context, page) }
 	}, 90_000)
+	it('heads each section with the reader’s question, keeps the long help behind “What is this?”, and links a blocked item to the section that fixes it (D449 (4))', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			await fakeChangeSet(page, () => detailOf({ draft: true }))
+			await go(page, detailPath())
+			const impact = page.locator('[data-impact-panel]')
+			await impact.locator('#impact-heading').waitFor({ timeout: 15_000 })
+			expect((await impact.locator('#impact-heading').innerText()).trim()).toBe('Who does this affect?')
+			// 長說明收起來，按「這是什麼？」才看得到。
+			const help = impact.locator('[data-section-help]')
+			expect(await help.locator('[data-section-help-text]').isVisible()).toBe(false)
+			await help.locator('summary').click()
+			await help.locator('[data-section-help-text]').waitFor()
+			expect((await page.locator('#checklist-heading').innerText()).trim()).toBe('What is left before merging?')
+			expect((await page.locator('#files-heading').innerText()).trim()).toBe('Files and authors')
+
+			// 草稿擋住 merge：清單寫成要做的事，按了捲到狀態、焦點在它的標題。
+			const draft = page.locator('[data-checklist-item="merge.draft"] [data-checklist-go]')
+			await draft.waitFor({ timeout: 15_000 })
+			expect((await draft.innerText()).trim()).toBe('The author marks it ready for approval')
+			await draft.click()
+			await expect.poll(() => page.evaluate(() => document.activeElement?.id), { timeout: 5_000 }).toBe('status-heading')
+		}
+		finally { await close(context, page) }
+	}, 90_000)
 })
 
 describe('the change set list and initialization (23 §3, D56)', () => {

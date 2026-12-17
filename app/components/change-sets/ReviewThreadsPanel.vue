@@ -6,6 +6,7 @@ import WbChoiceGroup from '../workbench/WbChoiceGroup.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import MentionPicker from './MentionPicker.vue'
 import ReviewThreadItem from './ReviewThreadItem.vue'
+import SectionHelp from './SectionHelp.vue'
 import { useAction } from '../../composables/useAction'
 import type { MentionSource } from '../../composables/useMentionCandidates'
 import { useResource } from '../../composables/useResource'
@@ -47,6 +48,8 @@ const props = defineProps<{
 	mentions: MentionSource
 	/** 變更集頁：這些節點在「改了什麼」有自己的 pin，錨定在它們上面的留言串不列在這裡（D449 (3)）。 */
 	elsewhere?: ReadonlySet<string>
+	/** 標題的 ID（頁面要捲到這一塊時給）；沒給時自己產生。 */
+	headingId?: string
 }>()
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
@@ -66,8 +69,9 @@ const copySpace = computed(() => {
 })
 const copy = (key: string, values: Record<string, unknown> = {}): string => t(`${copySpace.value}.${key}`, values)
 const targetKey = computed(() => 'node' in props.target ? `node:${props.target.node}:${props.target.row ?? ''}:${props.target.changeSetId ?? ''}` : `change-set:${props.target.changeSetId}`)
-/** 同一頁可能有兩個面板（右欄和側邊），標題的 ID 不能重複。 */
-const headingId = useId()
+/** 同一頁可能有兩個面板（右欄和側邊），標題的 ID 不能重複；頁面要連到這一塊時自己給（`headingId`）。 */
+const generatedId = useId()
+const headingId = computed(() => props.headingId ?? generatedId)
 
 type Filter = 'active' | 'all'
 const filter = shallowRef<Filter>('active')
@@ -164,12 +168,23 @@ async function open(): Promise<void> {
     <div class="space-y-1">
       <h3
         :id="headingId"
+        tabindex="-1"
         data-threads-heading
         class="text-sm font-semibold text-highlighted"
       >
         {{ copy('title') }}
       </h3>
-      <p class="text-xs text-muted">
+      <!-- 變更集的「討論」（D449 (4)）：副標一行，較長的說明收進「這是什麼？」；其他地方照舊一段說明。 -->
+      <template v-if="copySpace === 'changeSet.threads'">
+        <p class="text-xs text-muted">
+          {{ copy('subtitle') }}
+        </p>
+        <SectionHelp :text="copy('description')" />
+      </template>
+      <p
+        v-else
+        class="text-xs text-muted"
+      >
         {{ copy('description') }}
       </p>
     </div>

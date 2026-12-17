@@ -16,6 +16,8 @@ const props = defineProps<{
 	names: ReadonlyMap<string, OutlineName>
 	/** 內嵌元素（例子列）：持有它的資源。 */
 	holder?: string
+	/** 例子列是 Scenario 的哪一列：名稱，或沒有名稱時的位置（從 1 數）；讀不到時沒給。 */
+	row?: Readonly<{ title: string } | { position: number }>
 	/** 語意規格分頁上這個節點的位置；沒給就不連結。 */
 	to?: (id: string) => RouteLocationRaw
 }>()
@@ -47,6 +49,12 @@ const kindLabel = computed(() => t(`spec.kind.${KINDS.has(kind.value) ? kind.val
         dir="auto"
         data-impact-row-holder
       >{{ holderName.title }}</span>
+      <span
+        v-if="row"
+        class="text-xs text-muted"
+        dir="auto"
+        data-impact-row-label
+      >{{ 'title' in row ? t('changeSet.impact.rowTitle', { title: row.title }) : t('changeSet.impact.rowPosition', { n: row.position }) }}</span>
     </template>
     <template v-else>
       <span class="shrink-0 text-xs text-muted">{{ kindLabel }}</span>

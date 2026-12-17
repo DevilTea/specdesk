@@ -31,6 +31,7 @@ import { useWorkbenchFormat } from '../../../../composables/useWorkbenchFormat'
 import { useReadingLayer } from '../../../../composables/useReadingLayer'
 import { impactMergeState } from '../../../../utils/impact-view'
 import { blockedBeforeMerge, mergeChecklist } from '../../../../utils/merge-checklist'
+import { readScenarioRows } from '../../../../utils/scenario-rows'
 import { MERGE_STATUS_SENTENCES, mergeStatus } from '../../../../utils/merge-status'
 import { blockingThreadCount, nodeThreadCounts, type NodeThreadsTarget, type ThreadViewer } from '../../../../utils/review-threads'
 import { describeFetchError } from '../../../../utils/fetch-error'
@@ -225,18 +226,8 @@ function openNodeThreads(node: NodeThreadsTarget): void {
 const nodeRows = shallowRef<Readonly<{ node: string; rows: readonly Readonly<{ id: string; title?: string }>[] }>>()
 async function readNodeRows(node: NodeThreadsTarget): Promise<void> {
 	if (node.kind !== 'scenario' || node.removed || !cs.value) return
-	try {
-		const found = await $fetch<Readonly<{ node: Readonly<{ data?: Readonly<Record<string, unknown>> }> }>>(context.api(`/semantic/nodes/${encodeURIComponent(node.id)}`), { query: { changeSetId: cs.value.id }, cache: 'no-store' })
-		const examples = found.node.data?.examples
-		const listed = examples !== null && typeof examples === 'object' && !Array.isArray(examples) && Array.isArray((examples as { rows?: unknown }).rows) ? (examples as { rows: unknown[] }).rows : []
-		const rows = listed.flatMap((row) => {
-			if (row === null || typeof row !== 'object' || Array.isArray(row)) return []
-			const { id, title } = row as { id?: unknown; title?: unknown }
-			return typeof id === 'string' && id !== '' ? [{ id, ...(typeof title === 'string' && title !== '' ? { title } : {}) }] : []
-		})
-		if (nodeThreads.value?.id === node.id) nodeRows.value = { node: node.id, rows }
-	}
-	catch { /* 只用 ID */ }
+	const rows = await readScenarioRows(context.api('/semantic/nodes'), node.id, cs.value.id)
+	if (nodeThreads.value?.id === node.id) nodeRows.value = { node: node.id, rows }
 }
 const nodeThreadRows = computed(() => nodeRows.value !== undefined && nodeRows.value.node === nodeThreads.value?.id ? nodeRows.value.rows : [])
 async function discussionChanged(): Promise<void> {
@@ -267,6 +258,15 @@ const serverRestrictions = computed(() => serverResult.value && serverResult.val
  */
 const headerLayer = useReadingLayer()
 const checklistLayer = useReadingLayer()
+/** 擋住的項目連到處理它的區塊的標題（D449 (4)）。 */
+const CHECKLIST_TARGETS: Readonly<Record<string, string>> = Object.freeze({
+	'merge.draft': 'status-heading',
+	'merge.conflicts': 'conflicts-heading',
+	'merge.approvals': 'approvals-heading',
+	'merge.review_threads': 'discussion-heading',
+	'merge.impact_confirmations': 'impact-heading',
+	'merge.impact_finalizers': 'impact-heading',
+})
 const filesLayer = useReadingLayer()
 const checklistShown = computed(() => checklistLayer.full.value ? checklist.value : checklist.value.filter(item => item.status === 'blocked' || item.status === 'unknown'))
 const checklistRest = computed(() => checklist.value.length - checklistShown.value.length)
@@ -923,8 +923,11 @@ async function copyClaim(commit: string): Promise<void> {
               id="files-heading"
               class="text-sm font-semibold text-highlighted"
             >
-              {{ t('changeSet.files.title', { n: cs.changedPaths.length }, cs.changedPaths.length) }}
+              {{ t('changeSet.files.heading') }}
             </h3>
+            <p class="text-xs text-muted">
+              {{ t('changeSet.files.title', { n: cs.changedPaths.length }, cs.changedPaths.length) }}
+            </p>
             <ReadingMore v-model="filesLayer.expanded.value" />
             <template v-if="filesLayer.full.value">
               <!-- 路徑是給要查檔案的人看的：「改了什麼」已經列出改了哪些節點，這裡預設收起來。 -->
@@ -1041,6 +1044,7 @@ async function copyClaim(commit: string): Promise<void> {
           >
             <h3
               id="status-heading"
+              tabindex="-1"
               class="text-sm font-semibold text-highlighted"
             >
               {{ t('changeSet.status.title') }}
@@ -1111,6 +1115,7 @@ async function copyClaim(commit: string): Promise<void> {
             <MergeChecklist
               v-if="checklistShown.length"
               :items="checklistShown"
+              :targets="CHECKLIST_TARGETS"
             />
             <p
               v-if="checklistRest > 0"
@@ -1154,6 +1159,7 @@ async function copyClaim(commit: string): Promise<void> {
             :viewer="threadViewer"
             :mentions="mentions"
             :elsewhere="pinnedNodes"
+            heading-id="discussion-heading"
             @changed="discussionChanged()"
           />
         </aside>

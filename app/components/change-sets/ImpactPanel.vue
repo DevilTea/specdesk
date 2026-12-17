@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { ChangeSetImpact } from '../../../src/server/projects/impact'
@@ -11,6 +11,7 @@ import ImpactNodeLabel from './ImpactNodeLabel.vue'
 import MentionPicker from './MentionPicker.vue'
 import ReviewThreadItem from './ReviewThreadItem.vue'
 import ReadingMore from './ReadingMore.vue'
+import SectionHelp from './SectionHelp.vue'
 import { useAction } from '../../composables/useAction'
 import { useReadingLayer } from '../../composables/useReadingLayer'
 import type { MentionSource } from '../../composables/useMentionCandidates'
@@ -21,6 +22,7 @@ import { impactGroups, mayConfirmImpact, needsConfirmation, supersededNodes } fr
 import { mentionsField, type MentionCandidate } from '../../utils/mention-targets'
 import type { ThreadViewer } from '../../utils/review-threads'
 import { outlineNames } from '../../utils/spec-view'
+import { readScenarioRows, rowLabel, type ScenarioRow } from '../../utils/scenario-rows'
 
 /**
  * 變更集的 Impact 和影響確認（P1-27；21 §5，27 §3.1，22 §3，D147–D152、D302）。只在開啟中的變更集顯示。
@@ -84,6 +86,26 @@ const outline = useResource(async () => {
 }, t('changeSet.impact.loadError'))
 const names = computed(() => outline.data.value ?? new Map())
 
+// ---- 例子列的名稱 ----
+/**
+ * 受影響的例子列（帶 `holder`）寫成「屬於哪個 Scenario 的哪一列」：同一個 Scenario 的幾列只寫 Scenario 會看起來一樣。讀持有它的
+ * Scenario 在變更集版本的例子列；讀不到時只寫 Scenario。
+ */
+const holderRows = shallowRef<ReadonlyMap<string, readonly ScenarioRow[]>>(new Map())
+let rowsRead = 0
+async function readHolderRows(): Promise<void> {
+	const mine = ++rowsRead
+	const holders = [...new Set((groups.value ?? []).flatMap(group => group.resources.flatMap(resource => resource.holder === undefined ? [] : [resource.holder])))]
+	if (!holders.length) {
+		holderRows.value = new Map()
+		return
+	}
+	const semanticNodes = `${props.semanticApi}/nodes`
+	const read = await Promise.all(holders.map(async holder => [holder, await readScenarioRows(semanticNodes, holder, props.changeSetId)] as const))
+	if (mine === rowsRead) holderRows.value = new Map(read)
+}
+const rowOf = (resource: Readonly<{ id: string; holder?: string }>) => resource.holder === undefined ? undefined : rowLabel(holderRows.value.get(resource.holder) ?? [], resource.id)
+
 function refresh(): void {
 	void impact.refresh()
 	void threadList.refresh()
@@ -97,6 +119,7 @@ async function changed(): Promise<void> {
 }
 
 const groups = computed(() => props.confirmations ? impactGroups(props.confirmations) : undefined)
+watch(() => [props.confirmations, props.version], () => { void readHolderRows() }, { immediate: true })
 type Resource = NonNullable<typeof groups.value>[number]['resources'][number]
 /** 要看的受影響資源：這個變更集沒改到的（要確認，或已經在影響確認串裡）。 */
 const attention = (resources: readonly Resource[]) => resources.filter(resource => !resource.changed)
@@ -138,8 +161,13 @@ function setOpenMentions(category: string, value: readonly MentionCandidate[]): 
 }
 /** 沒有要確認的資源、卻按了「仍要開確認串」的分類。 */
 const optionalOpen = shallowRef<ReadonlySet<string>>(new Set())
-function showOptional(category: string): void {
+const panel = useTemplateRef<HTMLElement>('panel')
+/** 打開表單後把焦點放到輸入框：按的連結不見了，焦點不能掉回頁面開頭。 */
+async function showOptional(category: string): Promise<void> {
 	optionalOpen.value = new Set([...optionalOpen.value, category])
+	await nextTick()
+	const form = [...(panel.value?.querySelectorAll<HTMLElement>('[data-impact-open-form]') ?? [])].find(element => element.dataset.impactOpenForm === category)
+	form?.querySelector<HTMLTextAreaElement>('textarea')?.focus()
 }
 async function open(category: string): Promise<void> {
 	const text = (openBody.value[category] ?? '').trim()
@@ -181,6 +209,7 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
 
 <template>
   <section
+    ref="panel"
     class="space-y-4 rounded-lg border border-default p-4"
     aria-labelledby="impact-heading"
     data-impact-panel
@@ -188,13 +217,15 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
     <div class="space-y-1">
       <h3
         id="impact-heading"
+        tabindex="-1"
         class="text-sm font-semibold text-highlighted"
       >
         {{ t('changeSet.impact.title') }}
       </h3>
       <p class="text-xs text-muted">
-        {{ t('changeSet.impact.description') }}
+        {{ t('changeSet.impact.subtitle') }}
       </p>
+      <SectionHelp :text="t('changeSet.impact.description')" />
     </div>
 
     <!-- 改了哪些節點在「改了什麼」（ChangeSetContent.vue）；這裡只說 Impact 可能不完整的情況。 -->
@@ -292,6 +323,7 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
               :id="resource.id"
               :kind="resource.kind"
               :holder="resource.holder"
+              :row="rowOf(resource)"
               :names="names"
               :to="resource.deleted ? undefined : nodeLink"
             />
@@ -357,6 +389,7 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
                 :id="resource.id"
                 :kind="resource.kind"
                 :holder="resource.holder"
+                :row="rowOf(resource)"
                 :names="names"
                 :to="resource.deleted ? undefined : nodeLink"
               />

@@ -148,6 +148,8 @@ async function fakeChangeSet(page: Page): Promise<void> {
 		node('rule-1', 'rule', 'unchanged', { parent: 'feature-1', notesChanged: true, sourceChanged: true, reordered: true }),
 		node('rule-2', 'rule', 'modified', { parent: 'feature-2', movedFrom: 'feature-1', notesChanged: true }),
 		node('lifecycle-1', 'lifecycle', 'deleted'), node('noun-gone', 'noun', 'removed'), node('table-1', 'table', 'added'),
+		// Asset 不算語意節點；同一個變更集新增又刪除的寫成「新增後又刪除」。
+		{ ...node('asset-1', 'asset', 'added', { deleted: true }), file: 'assets/asset-1/asset.json' },
 	]
 	const outline = [
 		{ kind: 'story', id: 'story-1', title: '審查變更集' },

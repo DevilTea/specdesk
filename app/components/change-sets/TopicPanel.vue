@@ -12,6 +12,7 @@ import ReadingMore from './ReadingMore.vue'
 import { useReadingLayer } from '../../composables/useReadingLayer'
 import SpecFindings from '../spec/SpecFindings.vue'
 import ReferenceNodeList from './ReferenceNodeList.vue'
+import SectionHelp from './SectionHelp.vue'
 import { useResource } from '../../composables/useResource'
 import { assetContentUrl, topicReferenceViews } from '../../utils/topic-fixture-view'
 
@@ -92,8 +93,9 @@ const detailId = (id: string) => `topic-detail-${id}`
         {{ t('changeSet.topics.title') }}
       </h3>
       <p class="text-xs text-muted">
-        {{ t('changeSet.topics.description') }}
+        {{ t('changeSet.topics.subtitle') }}
       </p>
+      <SectionHelp :text="t('changeSet.topics.description')" />
     </div>
 
     <WbChoiceGroup

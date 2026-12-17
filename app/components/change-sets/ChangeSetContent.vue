@@ -155,8 +155,8 @@ const current = computed(() => loaded.value && loaded.value.version === props.ve
 const summary = computed(() => current.value ? summarizeChanges(current.value.changes.nodes, order.value) : undefined)
 /** 語意 diff 太大、沒有全部讀到時，沒列出的節點數。 */
 const cut = computed(() => current.value ? current.value.changes.total - current.value.changes.nodes.length : 0)
-const STATUS_COLOR: Record<SummaryStatus, 'success' | 'info' | 'neutral' | 'warning' | 'error'> = { added: 'success', modified: 'info', minor: 'neutral', restored: 'info', deleted: 'warning', removed: 'error' }
-const kindLabel = (kind: SummaryKind) => t(`spec.kind.${kind}`)
+const STATUS_COLOR: Record<SummaryStatus, 'success' | 'info' | 'neutral' | 'warning' | 'error'> = { added: 'success', addedDeleted: 'warning', modified: 'info', minor: 'neutral', restored: 'info', deleted: 'warning', removed: 'error' }
+const kindLabel = (kind: SummaryKind) => kind === 'asset' ? t('changeSet.content.summary.assetKind') : t(`spec.kind.${kind}`)
 const separator = computed(() => t('common.listSeparator'))
 const statusLine = (status: SummaryStatus, kinds: readonly Readonly<{ kind: SummaryKind; count: number }>[]) => t('changeSet.content.summary.statusLine', {
 	status: t(`changeSet.content.summary.status.${status}`),
@@ -165,7 +165,7 @@ const statusLine = (status: SummaryStatus, kinds: readonly Readonly<{ kind: Summ
 const groupCounts = (counts: readonly Readonly<{ status: SummaryStatus; count: number }>[]) => counts.map(entry => `${t(`changeSet.content.summary.status.${entry.status}`)} ${entry.count}`).join(separator.value)
 /** 節點的名稱；大綱裡沒有（還沒讀到、已經移除）時是 undefined，畫面顯示 ID。 */
 const titleOf = (id: string) => names.value.get(id)?.title
-const isAsset = (id: string) => names.value.get(id)?.kind === 'asset'
+const isAsset = (id: string) => names.value.get(id)?.kind === 'asset' || summary.value?.groups.some(group => group.kind === 'asset' && group.items.some(item => item.id === id)) === true
 /** 內容以外改了什麼：小修改是「只改了」，內容也改了是「也改了」。 */
 function detailText(item: SummaryItem): string | undefined {
 	if (!item.details.length) return undefined
@@ -217,6 +217,9 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
       >
         {{ t('changeSet.content.title') }}
       </h3>
+      <p class="text-xs text-muted">
+        {{ t('changeSet.content.subtitle') }}
+      </p>
       <p
         v-if="layer.author.value"
         class="text-xs text-muted"
@@ -244,7 +247,7 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
         data-change-summary
       >
         <p
-          v-if="summary.total === 0"
+          v-if="summary.total === 0 && summary.assets === 0"
           class="text-xs text-muted"
           data-change-summary-none
         >
@@ -263,6 +266,10 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
             data-change-summary-total
           >
             {{ t('changeSet.content.summary.total', { n: summary.total }, summary.total) }}
+            <span
+              v-if="summary.assets"
+              data-change-summary-assets
+            >{{ t('changeSet.content.summary.assets', { n: summary.assets }, summary.assets) }}</span>
           </p>
         </template>
         <p

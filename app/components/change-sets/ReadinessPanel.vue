@@ -10,6 +10,7 @@ import WbErrorDescription from '../workbench/WbErrorDescription.vue'
 import SpecFindings from '../spec/SpecFindings.vue'
 import ImpactNodeLabel from './ImpactNodeLabel.vue'
 import ReadingMore from './ReadingMore.vue'
+import SectionHelp from './SectionHelp.vue'
 import { useReadingLayer } from '../../composables/useReadingLayer'
 import { useResource } from '../../composables/useResource'
 import { describeFetchError, type FetchErrorDetails } from '../../utils/fetch-error'
@@ -251,8 +252,9 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
         {{ t('changeSet.readiness.title') }}
       </h3>
       <p class="text-xs text-muted">
-        {{ t('changeSet.readiness.description') }}
+        {{ t('changeSet.readiness.subtitle') }}
       </p>
+      <SectionHelp :text="t('changeSet.readiness.description')" />
       <p
         v-if="layer.full.value"
         class="text-xs text-muted"
