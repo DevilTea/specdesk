@@ -32,7 +32,7 @@
 | 變更集的生命週期 | 標成可以審查、改標題、放棄變更集（D132、D145） |
 | 影響確認和通知 | 開影響確認串、mention 成員或職責、讀取收件匣（D148、D150）；確認只能由人在 Workbench 執行 |
 | 證據擷取 | 對變更集、長期分支或 tag 觸發正式證據的擷取（D170） |
-| 既有工具 | View、Flow、Review、證據，沿用並依 #491 精簡；View 的撰寫操作（SourcePatch 或以 ID 定位的操作）在第 2 階段開工前和 UI 的 IR 一起決定（D334） |
+| 既有工具 | View、Flow、Review、證據，沿用並依 #491 精簡；View 的撰寫操作改用以 ID 指定 widget 的操作，可以寫 widget 的內部 ID 或 `key`，操作的名稱和欄位等試寫規格有結果再定（D445） |
 
 **第 1 階段補充的工具**〔共識：D250〕：上表的分組不變，以下是第 1 階段在既有分組裡增加的能力；名稱照樣在實作時決定。
 
@@ -58,7 +58,7 @@
     - Rule 的 statement 另外接受 `{{number:<原文>}}`（數值片段）和 `{{plain:<原文>}}`（純文字片段），寫法和近似的寫法照 [21](21-relations.md) §2「數值和純文字的標記」〔推得：D342、D413〕。
   - 名詞的讀取：用 ID 讀單一節點和其他節點相同；讀單一節點的工具也可以用名詞的 `key` 讀（下方「結構化內文的工具」，只看沒刪除的名詞，D341）；大綱列出名詞（`key`、`title`），搜尋比對名詞的 `key`、`title` 和 `definition` 的文字〔推得：D321、D323、D324〕。
   - Lifecycle 的輸入和輸出是 key 檢視：以 `key` 為 key、`id` 放在裡面；寫入是整份取代，元素依 `id`、沒有 `id` 時依同範圍的 `key` 對應既有元素，找不到的 `key` 是新元素（[11](../domains/11-semantic-spec.md) §7.2）〔共識：D342〕。
-  - Lifecycle 的改名就是一般的寫入（D323），MCP 的 `rename_contract_names` 拿掉；「通用的原子改名」這一組等 i18n key、`operationId`、Widget ID 的模組再實作。
+  - Lifecycle 的改名就是一般的寫入（D323），MCP 的 `rename_contract_names` 拿掉；「通用的原子改名」這一組等 i18n key、`operationId` 的模組再實作（Widget ID 由 D445 改成內部 ID 加 `key`，不需要原子改名）。
 
 **結構化內文的工具**〔共識：見各條〕：
 

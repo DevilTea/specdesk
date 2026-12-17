@@ -74,12 +74,11 @@
 - **名稱本身就是契約的識別**，保留名稱，只能透過原子的改名操作修改，同時更新所有內部引用：
   - i18n key（產品程式碼用的就是它）；
   - Locale 的 BCP 47 標籤；
-  - Widget ID（View 內唯一）；
+  - ~~Widget ID（View 內唯一）~~：2026-12-17 由 D445 改成系統配發的內部 ID 加 View 內唯一的 `key`，引用存內部 ID，`key` 可以直接修改〔共識：D445〕；
   - API 的 `operationId`（D79）。
   - ~~Lifecycle 的 member、狀態和事件名稱〔共識：D250〕：錨點、決策表的條件、Scenario 的 `eventPath`、衍生的 Gherkin 和產品測試都用它們（D231、D235）。寫法是英文識別名稱（小寫開頭的 camelCase），中文放在 title 和敘述欄位。不重複的範圍分三種：member 名稱之間、同一個 member 的狀態名稱之間、公開事件名稱之間；不同範圍可以同名（見 [11](../domains/11-semantic-spec.md) §7.2）。試作的資料裡有不符合 camelCase 的名稱（例如專案模型的 `allow_*` 事件），當 fixture 時要改名。修改模型可以刪掉還被引用的名稱，引用照 D110 處理（[11](../domains/11-semantic-spec.md) §7.3）。改名用 merifold 0.2.0 的 `renameConfig`，加上 specdesk 在同一個交易裡更新所有引用（D234，見 [11](../domains/11-semantic-spec.md) §7.6）。~~ 2026-12-07 由 D323 修訂：Lifecycle 的元素帶內部 ID，引用方存 ID，member、狀態、事件的 `key` 可以直接修改，不再是這裡的識別〔共識：D323〕。
   - ~~Variant 名稱~~：Variant 改用內部 ID，名稱可以自由修改（D108）。
   - 名詞、公式、Predicate、決策表的名稱不在這個清單裡：引用存內部 ID，名稱可以直接修改〔共識：D324〕。
-  - Widget ID 的性質（要不要改成服務配發的內部 ID）在第 2 階段開工前和 UI 的 IR 一起決定〔時機已定：D334〕。
 - **Design System 套件宣告的名稱**（widget 類型、viewport、主題）由外部套件定義，specdesk 改不了；切換版本時靠影響分析找出受影響的地方（見 [13](../domains/13-design-system.md) §6）。
 - 證據和 Design System 套件用 sha256 識別。
 

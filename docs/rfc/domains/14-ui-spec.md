@@ -12,7 +12,12 @@
 | View Spec | `intent`、`entryConditions`、`interactionRules`、`constraints`、`accessibility`、`references`、`decisions`（全部是自由文字；新結構見 §2.1，D104） |
 | UX Flow | 步驟（指向 View 或 Variant）、轉場（由 `(widgetId, event)` 觸發） |
 
-- View 的 IR 要不要改成 specdesk 自己定義的 schema、結構修改用 SourcePatch 還是以 ID 定位的操作、Widget ID 的性質，在第 2 階段開工前一起決定，和 manifest schema（D116）同一個時機〔時機已定：D334〕。 2026-12-14 owner 只記下傾向，不是定案（D407）：儲存格式沿用 widget-core 的格式；修改 View 用以 ID 指定 widget 的操作；Widget ID 改成系統配發的內部 ID 加一個可以改的名稱。第 2 階段設計時查證 widget-core 的實際格式之後再定。
+- **View 的格式、撰寫操作和 Widget ID**〔共識：D445〕：2026-12-17 照 D407 的傾向定案（查證見 [research/p2-widget-core-check](../research/p2-widget-core-check.md)）。
+  - 儲存格式沿用 widget-core 的巢狀 `WidgetSource`（節點只有 `id`、`type`、`config`、`slots`、`meta`），草圖和正式 View 同一種。
+  - Widget ID 是系統配發的 UUIDv7 內部 ID，放在節點的 `id`；每個 widget 另有可以改的英文識別名稱 `key`，放在 `meta`，在 View 內唯一。Variant、Flow 的轉場、導覽和留言錨點都存內部 ID；改名只改 `key`（比照 Lifecycle，D323、D342）。
+  - 修改 View 用以 ID 指定 widget 的操作：MCP 可以寫內部 ID 或 `key`，寫入時換成內部 ID，整批原子套用，帶 `expectedRevision`。操作的名稱和欄位等試寫規格有結果再定。
+  - config 裡指向另一個 widget 的值（widget-core 的 `WidgetRef`）也存內部 ID，Design System 的 widget catalog 要標出這些欄位〔推得：D445〕。
+  - 伺服器不執行套件程式碼（D101），所以正式 View 的寫入驗證和套用修改由 specdesk 依 widget catalog 自己做，不經過 widget-core 的 `WidgetDocument`〔推得：D101、D445〕。
 
 ## 2. 新工具的變動〔共識：D157、D158〕
 
@@ -23,7 +28,7 @@
 2. **關聯取代 `requirements`**：`realizes`（實現 Rule、Feature）、`illustrates`（Flow 是某個 Scenario 的互動版本，取代不透明的 `scenarioRef`）、`invokes`（動作呼叫某個 API operation）。見 [21 關聯](../cross-cutting/21-relations.md)。
 3. **View Spec 的新結構**〔共識：D103、D104〕：見 §2.1。原本「欄位先保留、加上 `{ "rule": <參照> }` 寫法」的過渡方案不再需要。
 4. **`feature` 標籤移除**〔共識：D158〕：對應 Feature 改用 `realizes` 指向 Feature；分組改用 Partition；要依 Feature 分組顯示時，從 `realizes` 反查。
-5. **結構修改改用 SourcePatch**〔共識：D158〕：uiux 現在的 `update_view_structure` 是整棵 IR 一起替換，新工具改成 patch，和草圖的 `update_sketch` 一致。
+5. ~~**結構修改改用 SourcePatch**〔共識：D158〕：uiux 現在的 `update_view_structure` 是整棵 IR 一起替換，新工具改成 patch，和草圖的 `update_sketch` 一致。~~ 2026-12-17 由 D445 修訂：結構修改用以 ID 指定 widget 的操作，整批原子套用，帶 `expectedRevision`，不整棵替換（見 §1）〔共識：D445〕。
 6. **i18n 綁定**：只剩 `{ "$i18n": key, "params": … }`，翻譯交給 renderer（見 [15 i18n](15-i18n.md)）。同時啟用 i18n 模組時，正式 View 的 i18n 欄位必須用 key（D49）；每個 View 屬於一個 Partition，只能引用該 Partition 字典裡的 key（D51、D53）。
 7. **範例資料**〔共識：D91〕：Variant 可以引用範例資料，作為渲染時的資料，例如列表和表格的內容；預覽和正式證據都用它（見 [19](19-test-cases.md) §4）。
 
