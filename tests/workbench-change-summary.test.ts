@@ -128,6 +128,34 @@ describe('the change set summary (D182: what the reviewer sees before approving)
 		expect(summary.groups[0]!.items.map(item => item.id)).toEqual(['s2', 's1'])
 	})
 
+	it('keeps an added or restored Scenario\'s own status when it comes with rows', () => {
+		const summary = summarizeChanges([
+			node('s1', 'scenario', 'added'),
+			node('row-1', 'exampleRow', 'added', { holder: 's1' }),
+			node('s2', 'scenario', 'restored'),
+			node('row-2', 'exampleRow', 'restored', { holder: 's2' }),
+		])
+		expect(summary.groups[0]!.items).toEqual([
+			{ id: 's1', kind: 'scenario', status: 'added', details: [], rows: [{ status: 'added', count: 1 }] },
+			{ id: 's2', kind: 'scenario', status: 'restored', details: [], rows: [{ status: 'restored', count: 1 }] },
+		])
+	})
+
+	it('counts the rows of a Scenario added and then soft-deleted in the same change set apart from plain additions', () => {
+		const [item] = summarizeChanges([
+			node('s1', 'scenario', 'added', { deleted: true }),
+			node('row-1', 'exampleRow', 'added', { holder: 's1', deleted: true }),
+			node('row-2', 'exampleRow', 'added', { holder: 's1', deleted: true }),
+		]).groups[0]!.items
+		expect(item).toEqual({ id: 's1', kind: 'scenario', status: 'addedDeleted', details: [], rows: [{ status: 'addedDeleted', count: 2 }] })
+	})
+
+	it('lists the holder of an embedded node of an unknown kind under the other kinds', () => {
+		const summary = summarizeChanges([node('cell-1', 'tableCell', 'modified', { holder: 'h1' })])
+		expect(summary.total).toBe(1)
+		expect(summary.groups).toEqual([{ kind: 'other', counts: [{ status: 'modified', count: 1 }], items: [{ id: 'h1', kind: 'other', status: 'modified', details: [], rows: [{ status: 'modified', count: 1 }] }] }])
+	})
+
 	it('keeps only the changed files that hold no node and are not the Workspace settings', () => {
 		expect(nonNodePaths(['workspace.json', 'semantic/a.json', 'assets/logo.png', 'notes.txt'], [{ file: 'semantic/a.json' }, {}])).toEqual(['assets/logo.png', 'notes.txt'])
 	})
