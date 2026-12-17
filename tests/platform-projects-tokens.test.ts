@@ -154,7 +154,7 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 			const both = await create(p.id, p.owner.actor, { type: 'agent', roleIds: [p.roleId('QA'), p.roleId('後端')] })
 			expect(both.token.roleIds).toEqual([p.roleId('QA'), p.roleId('後端')].sort())
 			expect(await permissionsOf(both.secret, p.id)).toEqual(['semantic.write', 'api.write', 'test.write', 'fixture.write'])
-			// 擁有者失去 QA：上限只剩後端。
+			// 擁有者失去 QA：上限只剩後端。只有 QA 給的 test.write 失效；QA 和後端都給的 semantic.write、fixture.write 照樣算（D450）。
 			const roles = (await projects.membership(p.id, p.owner.id))!.roleIds.filter(id => id !== p.roleId('QA'))
 			await projects.setMemberRoles(p.id, p.owner.id, roles, CLI)
 			const identity = await tokens.authenticate(both.secret, p.id)
@@ -253,11 +253,13 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 			expect((await create(p.id, p.owner.actor, { type: 'agent', expiresAt: inDays(365) })).token.status).toBe('active')
 		})
 
-		it('refuses an expired token, and lowering the maximum revokes the over-long ones for good (D199)', async () => {
+		it('refuses an expired token, and lowering the maximum revokes the over-long ones for good, measured by total lifetime (D199, D450)', async () => {
 			const p = await project()
 			const short = await create(p.id, p.owner.actor, { type: 'agent', expiresAt: inDays(2) })
 			const long = await create(p.id, p.owner.actor, { type: 'agent', expiresAt: inDays(300) })
 			const fits = await create(p.id, p.owner.actor, { type: 'agent', expiresAt: inDays(20) })
+			// 總效期 32 天；過了 2 天之後剩不到 30 天，但「超過」看的是總效期（D450）。
+			const aged = await create(p.id, p.owner.actor, { type: 'agent', expiresAt: inDays(32) })
 			try {
 				shift = 2 * DAY_MS
 				expect(await permissionsOf(short.secret, p.id)).toBe('expired')
@@ -266,6 +268,7 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 				policy.tokenMaxLifetimeDays = 30
 				expect(await permissionsOf(long.secret, p.id)).toBe('revoked')
 				expect(await permissionsOf(fits.secret, p.id)).toContain('api.write')
+				expect(await permissionsOf(aged.secret, p.id)).toBe('revoked')
 				const row = await database.db.selectFrom('project_tokens').select(['revoked_at', 'revoked_by', 'revoked_reason']).where('id', '=', long.token.id).executeTakeFirstOrThrow()
 				expect(row).toMatchObject({ revoked_by: 'system', revoked_reason: 'max_lifetime' })
 				expect((await listAudit(database.db, { scope: 'project', projectId: p.id, targetId: long.token.id }))[0]).toMatchObject({ action: 'project.token_revoked', actor: { kind: 'system' }, details: { reason: 'max_lifetime' } })
