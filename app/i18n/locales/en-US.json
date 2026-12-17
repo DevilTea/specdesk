@@ -1586,7 +1586,8 @@
         "merge_source_merged": "The source is not merged yet",
         "merge_impact_confirmations": "Every affected resource is confirmed",
         "merge_impact_finalizers": "Someone can confirm every affected category"
-      }
+      },
+      "rest": "{n} other item has passed or is checked when you merge. | {n} other items have passed or are checked when you merge."
     },
     "approvals": {
       "title": "Approvals",
@@ -1709,7 +1710,9 @@
         "parent": "in {feature}",
         "movedFrom": "was in {feature}",
         "namesLoadError": "Could not read the node names, so IDs are shown."
-      }
+      },
+      "settingsChanged": "The Workspace settings changed too. Show details to see which lines.",
+      "settingsUnreadable": "One side of the Workspace settings cannot be read. Show details to see why."
     },
     "assets": {
       "title": "Assets",
@@ -1767,7 +1770,8 @@
       },
       "type": "Type",
       "typeHelp": "The browser could not tell what kind of file this is. Choose the type of its content.",
-      "typeDetected": "Type:"
+      "typeDetected": "Type:",
+      "count": "This change set has {n} Asset. | This change set has {n} Assets."
     },
     "topics": {
       "title": "Topics",

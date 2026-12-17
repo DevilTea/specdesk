@@ -54,6 +54,8 @@ async function signedIn(account: Readonly<{ username: string; password: string }
 	await context.addInitScript((chosen) => {
 		localStorage.setItem('nuxt-color-mode', 'light')
 		localStorage.setItem('specdesk.workbench.locale', chosen)
+		// 既有的斷言看的是作者模式的完整內容；閱讀模式另外測（D449 (2)）。只在還沒選過時設定，測試裡切換的選擇才留得住。
+		if (localStorage.getItem('specdesk.workbench.specMode') === null) localStorage.setItem('specdesk.workbench.specMode', 'author')
 	}, locale)
 	await context.addCookies([{ ...cookie, url: server.origin, httpOnly: true, sameSite: 'Lax' }])
 	return { context, page: await context.newPage() }
@@ -692,6 +694,50 @@ describe('change set actions (23 §3, D182, D212)', () => {
 			await expect.poll(async () => (await page.locator('[data-diff-line="removed"]').allInnerTexts()).map(text => text.replace(/\s+/gu, ' ').trim()), { timeout: 10_000 }).toEqual(['- "config": 1'])
 			await expect.poll(async () => (await page.locator('[data-diff-line="added"]').allInnerTexts()).map(text => text.replace(/\s+/gu, ' ').trim()), { timeout: 10_000 }).toEqual(['+ "config": 2'])
 			expect(await page.locator('[data-change-set-content]').innerText()).toContain('write 3')
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('shows the first two layers in reading mode, the third on demand and the fourth only in author mode (D449 (2))', async () => {
+		const { context, page } = await signedIn(server.account)
+		// 這個測試看閱讀模式：在 signedIn 設定作者模式之後跑，覆蓋回閱讀模式。
+		await context.addInitScript(() => { localStorage.setItem('specdesk.workbench.specMode', 'reading') })
+		try {
+			await fakeChangeSet(page, () => detailOf())
+			await go(page, detailPath())
+			const header = page.locator('[data-change-set-header]')
+			await header.locator('[data-spec-mode="reading"][aria-pressed="true"]').waitFor({ timeout: 15_000 })
+			// 標題列：目標分支在；建立者是第 3 層，寫入序號是第 4 層。
+			expect(await header.locator('[data-change-set-created-by]').count()).toBe(0)
+			expect(await header.locator('[data-change-set-sequence]').count()).toBe(0)
+			// 改了什麼：Workspace 設定改了只留一行，比較收起來；寫入序號不提。
+			const content = page.locator('[data-change-set-content]')
+			await content.locator('[data-content-settings-changed]').waitFor({ timeout: 15_000 })
+			expect(await content.locator('[data-content-settings]').count()).toBe(0)
+			expect(await content.innerText()).not.toContain('write 3')
+			// 檔案和作者整段是第 3 層。
+			expect(await page.locator('[data-change-set-files] [data-reading-more]').count()).toBe(1)
+			// 合併前的清單只列擋住的和還在讀的。
+			const statuses = await page.locator('[data-checklist-item]').evaluateAll(items => items.map(item => item.getAttribute('data-checklist-status')))
+			expect(statuses.every(status => status === 'blocked' || status === 'unknown')).toBe(true)
+
+			// 展開標題列：建立者出現，寫入序號還是不顯示。
+			const more = header.locator('[data-reading-more]')
+			expect(await more.getAttribute('aria-expanded')).toBe('false')
+			await more.click()
+			await header.locator('[data-change-set-created-by]').waitFor()
+			expect(await more.getAttribute('aria-expanded')).toBe('true')
+			expect(await header.locator('[data-change-set-sequence]').count()).toBe(0)
+			// 展開「改了什麼」：看得到設定的比較。
+			await content.locator('[data-reading-more]').click()
+			await content.locator('[data-content-diff]').waitFor()
+
+			// 切到作者模式：全部顯示，沒有展開的按鈕；選擇記在瀏覽器。
+			await header.locator('[data-spec-mode="author"]').click()
+			await header.locator('[data-change-set-sequence]').waitFor()
+			expect(await page.locator('[data-reading-more]').count()).toBe(0)
+			expect(await content.innerText()).toContain('write 3')
+			expect(await page.evaluate(() => localStorage.getItem('specdesk.workbench.specMode'))).toBe('author')
 		}
 		finally { await close(context, page) }
 	}, 90_000)

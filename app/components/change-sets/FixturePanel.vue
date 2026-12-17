@@ -6,6 +6,8 @@ import type { Diagnostic } from '../../../src/domain/validation'
 import type { FixtureRead, FixtureView } from '../../../src/server/projects/fixtures'
 import WbChoiceGroup from '../workbench/WbChoiceGroup.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
+import ReadingMore from './ReadingMore.vue'
+import { useReadingLayer } from '../../composables/useReadingLayer'
 import SpecFindings from '../spec/SpecFindings.vue'
 import ReferenceNodeList from './ReferenceNodeList.vue'
 import { useResource } from '../../composables/useResource'
@@ -31,6 +33,8 @@ const props = defineProps<{
 	nodeLink: (id: string) => RouteLocationRaw
 }>()
 const { t } = useI18n()
+/** 分層（D449 (2)）：樣本資料整個是第 3 層，閱讀模式只留標題和說明。 */
+const layer = useReadingLayer()
 const format = useWorkbenchFormat()
 
 type Filter = 'current' | 'all'
@@ -76,201 +80,204 @@ const detailId = (id: string) => `fixture-detail-${id}`
       </p>
     </div>
 
-    <WbChoiceGroup
-      v-model="filter"
-      :legend="t('changeSet.fixtures.filter.legend')"
-      :items="filterItems"
-      data-fixture-filter
-    />
+    <ReadingMore v-model="layer.expanded.value" />
+    <template v-if="layer.full.value">
+      <WbChoiceGroup
+        v-model="filter"
+        :legend="t('changeSet.fixtures.filter.legend')"
+        :items="filterItems"
+        data-fixture-filter
+      />
 
-    <WbLoadError
-      v-if="listing.error.value"
-      :title="t('changeSet.fixtures.loadError')"
-      :error="listing.error.value"
-      @retry="listing.refresh()"
-    />
-    <template v-else-if="fixtures">
-      <SpecFindings
-        v-if="listing.data.value?.diagnostics.length"
-        :findings="listing.data.value.diagnostics"
-        data-fixture-list-diagnostics
-      >
-        <template #default="{ finding }">
-          <p
-            class="font-mono text-xs break-all text-muted"
-            translate="no"
-          >
-            {{ finding.path }}
-          </p>
-        </template>
-      </SpecFindings>
-      <p
-        v-if="fixtures.length === 0"
-        class="text-xs text-muted"
-        data-fixtures-empty
-      >
-        {{ t('changeSet.fixtures.empty') }}
-      </p>
-      <ul
-        v-else
-        class="divide-y divide-default text-sm"
-        :aria-label="t('changeSet.fixtures.title')"
-        data-fixture-list
-      >
-        <li
-          v-for="fixture in fixtures"
-          :key="fixture.id"
-          class="py-2"
-          :data-fixture="fixture.id"
-          :data-fixture-deleted="fixture.deleted ? '' : undefined"
+      <WbLoadError
+        v-if="listing.error.value"
+        :title="t('changeSet.fixtures.loadError')"
+        :error="listing.error.value"
+        @retry="listing.refresh()"
+      />
+      <template v-else-if="fixtures">
+        <SpecFindings
+          v-if="listing.data.value?.diagnostics.length"
+          :findings="listing.data.value.diagnostics"
+          data-fixture-list-diagnostics
         >
-          <div class="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              class="inline-flex min-h-(--wb-target) min-w-0 flex-1 items-center gap-2 rounded-sm text-start font-medium text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-              :aria-expanded="selected === fixture.id ? 'true' : 'false'"
-              :aria-controls="selected === fixture.id ? detailId(fixture.id) : undefined"
-              data-fixture-toggle
-              @click="toggle(fixture.id)"
-            >
-              <UIcon
-                :name="selected === fixture.id ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
-                class="size-4 shrink-0 text-muted"
-              />
-              <bdi
-                class="min-w-0 break-words"
-                data-fixture-name
-              >{{ fixture.name }}</bdi>
-            </button>
-            <UBadge
-              v-if="fixture.deleted"
-              color="neutral"
-              variant="subtle"
-              size="sm"
-              :label="t('changeSet.fixtures.deleted')"
-              data-fixture-deleted-label
-            />
-          </div>
-
-          <div
-            v-if="selected === fixture.id"
-            :id="detailId(fixture.id)"
-            class="mt-2 space-y-3 ps-6"
-            data-fixture-detail
-          >
-            <WbLoadError
-              v-if="detail.error.value && !detail.loading.value"
-              :title="t('changeSet.fixtures.detailError')"
-              :error="detail.error.value"
-              @retry="detail.refresh()"
-            />
-            <template v-else-if="shown && value">
-              <p class="text-xs text-muted">
-                {{ t('changeSet.fixtures.id') }}
-                <code
-                  class="font-mono break-all"
-                  translate="no"
-                >{{ shown.fixture.id }}</code>
-              </p>
-              <div class="space-y-1">
-                <h4 class="text-xs font-semibold text-highlighted">
-                  {{ t('changeSet.fixtures.noun') }}
-                </h4>
-                <p
-                  v-if="shown.fixture.noun"
-                  class="text-sm"
-                  data-fixture-noun
-                >
-                  <NuxtLink
-                    :to="nodeLink(shown.fixture.noun.id)"
-                    class="inline-flex min-h-(--wb-target) items-center font-mono text-xs break-all text-primary underline underline-offset-2"
-                    translate="no"
-                  >
-                    {{ shown.fixture.noun.key ?? shown.fixture.noun.id }}
-                  </NuxtLink>
-                </p>
-                <p
-                  v-else
-                  class="text-xs text-muted"
-                >
-                  {{ t('changeSet.fixtures.noNoun') }}
-                </p>
-              </div>
-              <div class="space-y-1">
-                <h4
-                  :id="`${detailId(fixture.id)}-value`"
-                  class="text-xs font-semibold text-highlighted"
-                >
-                  {{ t('changeSet.fixtures.value') }}
-                </h4>
-                <pre
-                  class="max-h-96 overflow-auto rounded-md border border-default bg-elevated p-3 font-mono text-xs whitespace-pre focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                  tabindex="0"
-                  role="region"
-                  :aria-labelledby="`${detailId(fixture.id)}-value`"
-                  dir="ltr"
-                  translate="no"
-                  data-fixture-value
-                >{{ value.text }}</pre>
-                <p
-                  v-if="value.truncated"
-                  class="text-xs text-muted"
-                  role="note"
-                  data-fixture-value-truncated
-                >
-                  {{ t('changeSet.fixtures.truncated', { shown: format.number(value.text.length), total: format.number(value.total) }) }}
-                </p>
-              </div>
-              <div class="space-y-1">
-                <h4 class="text-xs font-semibold text-highlighted">
-                  {{ t('changeSet.fixtures.referencedBy') }}
-                </h4>
-                <ReferenceNodeList
-                  v-if="shown.referencedBy.length"
-                  :references="shown.referencedBy"
-                  :node-link="nodeLink"
-                  data-fixture-referenced-by
-                />
-                <p
-                  v-else
-                  class="text-xs text-muted"
-                  data-fixture-referenced-by-empty
-                >
-                  {{ t('changeSet.fixtures.referencedByEmpty') }}
-                </p>
-              </div>
-              <SpecFindings
-                v-if="shown.diagnostics.length"
-                :findings="shown.diagnostics"
-                data-fixture-diagnostics
-              >
-                <template #default="{ finding }">
-                  <p
-                    class="font-mono text-xs break-all text-muted"
-                    translate="no"
-                  >
-                    {{ finding.path }}
-                  </p>
-                </template>
-              </SpecFindings>
-            </template>
+          <template #default="{ finding }">
             <p
-              v-else
-              class="text-xs text-muted"
-              role="status"
+              class="font-mono text-xs break-all text-muted"
+              translate="no"
             >
-              {{ t('common.loading') }}
+              {{ finding.path }}
             </p>
-          </div>
-        </li>
-      </ul>
+          </template>
+        </SpecFindings>
+        <p
+          v-if="fixtures.length === 0"
+          class="text-xs text-muted"
+          data-fixtures-empty
+        >
+          {{ t('changeSet.fixtures.empty') }}
+        </p>
+        <ul
+          v-else
+          class="divide-y divide-default text-sm"
+          :aria-label="t('changeSet.fixtures.title')"
+          data-fixture-list
+        >
+          <li
+            v-for="fixture in fixtures"
+            :key="fixture.id"
+            class="py-2"
+            :data-fixture="fixture.id"
+            :data-fixture-deleted="fixture.deleted ? '' : undefined"
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                class="inline-flex min-h-(--wb-target) min-w-0 flex-1 items-center gap-2 rounded-sm text-start font-medium text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                :aria-expanded="selected === fixture.id ? 'true' : 'false'"
+                :aria-controls="selected === fixture.id ? detailId(fixture.id) : undefined"
+                data-fixture-toggle
+                @click="toggle(fixture.id)"
+              >
+                <UIcon
+                  :name="selected === fixture.id ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
+                  class="size-4 shrink-0 text-muted"
+                />
+                <bdi
+                  class="min-w-0 break-words"
+                  data-fixture-name
+                >{{ fixture.name }}</bdi>
+              </button>
+              <UBadge
+                v-if="fixture.deleted"
+                color="neutral"
+                variant="subtle"
+                size="sm"
+                :label="t('changeSet.fixtures.deleted')"
+                data-fixture-deleted-label
+              />
+            </div>
+
+            <div
+              v-if="selected === fixture.id"
+              :id="detailId(fixture.id)"
+              class="mt-2 space-y-3 ps-6"
+              data-fixture-detail
+            >
+              <WbLoadError
+                v-if="detail.error.value && !detail.loading.value"
+                :title="t('changeSet.fixtures.detailError')"
+                :error="detail.error.value"
+                @retry="detail.refresh()"
+              />
+              <template v-else-if="shown && value">
+                <p class="text-xs text-muted">
+                  {{ t('changeSet.fixtures.id') }}
+                  <code
+                    class="font-mono break-all"
+                    translate="no"
+                  >{{ shown.fixture.id }}</code>
+                </p>
+                <div class="space-y-1">
+                  <h4 class="text-xs font-semibold text-highlighted">
+                    {{ t('changeSet.fixtures.noun') }}
+                  </h4>
+                  <p
+                    v-if="shown.fixture.noun"
+                    class="text-sm"
+                    data-fixture-noun
+                  >
+                    <NuxtLink
+                      :to="nodeLink(shown.fixture.noun.id)"
+                      class="inline-flex min-h-(--wb-target) items-center font-mono text-xs break-all text-primary underline underline-offset-2"
+                      translate="no"
+                    >
+                      {{ shown.fixture.noun.key ?? shown.fixture.noun.id }}
+                    </NuxtLink>
+                  </p>
+                  <p
+                    v-else
+                    class="text-xs text-muted"
+                  >
+                    {{ t('changeSet.fixtures.noNoun') }}
+                  </p>
+                </div>
+                <div class="space-y-1">
+                  <h4
+                    :id="`${detailId(fixture.id)}-value`"
+                    class="text-xs font-semibold text-highlighted"
+                  >
+                    {{ t('changeSet.fixtures.value') }}
+                  </h4>
+                  <pre
+                    class="max-h-96 overflow-auto rounded-md border border-default bg-elevated p-3 font-mono text-xs whitespace-pre focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    tabindex="0"
+                    role="region"
+                    :aria-labelledby="`${detailId(fixture.id)}-value`"
+                    dir="ltr"
+                    translate="no"
+                    data-fixture-value
+                  >{{ value.text }}</pre>
+                  <p
+                    v-if="value.truncated"
+                    class="text-xs text-muted"
+                    role="note"
+                    data-fixture-value-truncated
+                  >
+                    {{ t('changeSet.fixtures.truncated', { shown: format.number(value.text.length), total: format.number(value.total) }) }}
+                  </p>
+                </div>
+                <div class="space-y-1">
+                  <h4 class="text-xs font-semibold text-highlighted">
+                    {{ t('changeSet.fixtures.referencedBy') }}
+                  </h4>
+                  <ReferenceNodeList
+                    v-if="shown.referencedBy.length"
+                    :references="shown.referencedBy"
+                    :node-link="nodeLink"
+                    data-fixture-referenced-by
+                  />
+                  <p
+                    v-else
+                    class="text-xs text-muted"
+                    data-fixture-referenced-by-empty
+                  >
+                    {{ t('changeSet.fixtures.referencedByEmpty') }}
+                  </p>
+                </div>
+                <SpecFindings
+                  v-if="shown.diagnostics.length"
+                  :findings="shown.diagnostics"
+                  data-fixture-diagnostics
+                >
+                  <template #default="{ finding }">
+                    <p
+                      class="font-mono text-xs break-all text-muted"
+                      translate="no"
+                    >
+                      {{ finding.path }}
+                    </p>
+                  </template>
+                </SpecFindings>
+              </template>
+              <p
+                v-else
+                class="text-xs text-muted"
+                role="status"
+              >
+                {{ t('common.loading') }}
+              </p>
+            </div>
+          </li>
+        </ul>
+      </template>
+      <p
+        v-else-if="listing.loading.value"
+        class="text-xs text-muted"
+        role="status"
+      >
+        {{ t('common.loading') }}
+      </p>
     </template>
-    <p
-      v-else-if="listing.loading.value"
-      class="text-xs text-muted"
-      role="status"
-    >
-      {{ t('common.loading') }}
-    </p>
   </section>
 </template>

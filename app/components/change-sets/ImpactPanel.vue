@@ -10,7 +10,9 @@ import WbLoadError from '../workbench/WbLoadError.vue'
 import ImpactNodeLabel from './ImpactNodeLabel.vue'
 import MentionPicker from './MentionPicker.vue'
 import ReviewThreadItem from './ReviewThreadItem.vue'
+import ReadingMore from './ReadingMore.vue'
 import { useAction } from '../../composables/useAction'
+import { useReadingLayer } from '../../composables/useReadingLayer'
 import type { MentionSource } from '../../composables/useMentionCandidates'
 import { useResource } from '../../composables/useResource'
 import { useWorkbenchFeedback } from '../../composables/useWorkbenchFeedback'
@@ -100,6 +102,17 @@ type Resource = NonNullable<typeof groups.value>[number]['resources'][number]
 const attention = (resources: readonly Resource[]) => resources.filter(resource => !resource.changed)
 /** 這個變更集也改了的：照核准規則不用確認（D149），預設收起來。 */
 const changedHere = (resources: readonly Resource[]) => resources.filter(resource => resource.changed)
+/**
+ * 分層（D449 (2)）：第 2 層是要確認的資源和還在進行的確認串；這個變更集也改了的資源、已經結束的確認串和行為差異是第 3 層。
+ */
+const layer = useReadingLayer()
+type GroupThread = NonNullable<typeof groups.value>[number]['threads'][number]
+const ACTIVE_THREAD_STATES: ReadonlySet<string> = new Set(['open', 'ready'])
+const shownThreads = (threads: readonly GroupThread[]) => layer.full.value ? threads : threads.filter(thread => ACTIVE_THREAD_STATES.has(thread.state))
+const hasMoreLayer = computed(() =>
+	(groups.value ?? []).some(group => changedHere(group.resources).length > 0 || group.threads.some(thread => !ACTIVE_THREAD_STATES.has(thread.state)))
+	|| Boolean(tables.value && (tables.value.changes.length || tables.value.truncated.length))
+	|| Boolean(lifecycles.value && (shownLifecycles.value.length || lifecycles.value.truncated.length)))
 const STATUS_COLOR = { unlisted: 'warning', pending: 'info', confirmed: 'success', stale: 'warning' } as const
 
 /** 一串的兩組清單：還開著的是「現在確認會記下的」，確認過的是當時記下的。 */
@@ -316,7 +329,7 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
       </ul>
       <!-- 這個變更集也改了的資源不用確認（D149）：只寫數量，展開才列出，不讓它們蓋過要處理的那幾個。 -->
       <details
-        v-if="changedHere(group.resources).length"
+        v-if="layer.full.value && changedHere(group.resources).length"
         class="group/here text-xs"
         data-impact-changed-here-list
       >
@@ -383,12 +396,12 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
 
       <!-- 這個分類的影響確認串 -->
       <ul
-        v-if="group.threads.length"
+        v-if="shownThreads(group.threads).length"
         class="space-y-3"
         :aria-label="t('changeSet.impact.threads')"
       >
         <template
-          v-for="summary in group.threads"
+          v-for="summary in shownThreads(group.threads)"
           :key="summary.id"
         >
           <li
@@ -538,7 +551,7 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
 
     <!-- 決策表的行為差異 -->
     <div
-      v-if="tables && (tables.changes.length || tables.truncated.length)"
+      v-if="layer.full.value && tables && (tables.changes.length || tables.truncated.length)"
       class="space-y-2 border-t border-default pt-3"
       data-impact-tables
     >
@@ -595,7 +608,7 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
 
     <!-- Lifecycle 的行為差異（P1-24） -->
     <div
-      v-if="lifecycles && (shownLifecycles.length || lifecycles.truncated.length)"
+      v-if="layer.full.value && lifecycles && (shownLifecycles.length || lifecycles.truncated.length)"
       class="space-y-2 border-t border-default pt-3"
       data-impact-lifecycles
     >
@@ -686,6 +699,11 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
         {{ t('changeSet.impact.lifecycles.truncated', { n: lifecycles.truncated.length }) }}
       </p>
     </div>
+
+    <ReadingMore
+      v-if="hasMoreLayer"
+      v-model="layer.expanded.value"
+    />
 
     <WbConfirmDialog
       v-model:open="confirmOpen"

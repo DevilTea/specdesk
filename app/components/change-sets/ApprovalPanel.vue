@@ -3,6 +3,8 @@ import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from '#imports'
 import type { ApprovalEvaluation } from '../../../src/platform/change-sets/approvals'
 import WbChoiceGroup from '../workbench/WbChoiceGroup.vue'
+import ReadingMore from './ReadingMore.vue'
+import { useReadingLayer } from '../../composables/useReadingLayer'
 import { approvalRoleChoices, defaultApprovalRoles } from '../../utils/approval-roles'
 import { diagnosticText } from '../../utils/diagnostic-copy'
 import { useWorkbenchFormat } from '../../composables/useWorkbenchFormat'
@@ -33,6 +35,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ approve: [roleIds: string[]]; withdraw: [] }>()
 const { t } = useI18n()
+/** 分層（D449 (2)）：規則從哪裡來、每個核准用了哪些角色是第 3 層。 */
+const layer = useReadingLayer()
 const format = useWorkbenchFormat()
 
 const choices = computed(() => approvalRoleChoices(props.heldRoleIds, props.roles, props.evaluation.changedCategories, props.evaluation.rules ? { selfApproval: props.evaluation.rules.selfApproval, authoredCategories: props.authoredCategories } : undefined))
@@ -71,8 +75,9 @@ const viaLabel = (via: string) => via.startsWith('agent-token:') ? t('changeSet.
     </div>
 
     <p
-      v-if="evaluation.rules"
+      v-if="evaluation.rules && layer.full.value"
       class="text-xs text-muted"
+      data-approval-rules
     >
       {{ evaluation.rules.source === 'workspace' ? t('changeSet.approvals.rulesWorkspace') : t('changeSet.approvals.rulesDefault') }}
       {{ evaluation.rules.selfApproval === 'allow' ? t('changeSet.approvals.selfAllowed') : t('changeSet.approvals.selfDenied') }}
@@ -188,7 +193,10 @@ const viaLabel = (via: string) => via.startsWith('agent-token:') ? t('changeSet.
             class="text-xs text-muted"
           > · {{ viaLabel(approval.via) }}</span>
           <span class="text-xs text-muted"> · {{ format.dateTime(approval.approvedAt) }}</span>
-          <ul class="ps-4 text-xs">
+          <ul
+            v-if="layer.full.value"
+            class="ps-4 text-xs"
+          >
             <li
               v-for="role in approval.roles"
               :key="role.roleId"
@@ -250,6 +258,10 @@ const viaLabel = (via: string) => via.startsWith('agent-token:') ? t('changeSet.
       :disabled="pending"
       data-withdraw
       @click="emit('withdraw')"
+    />
+    <ReadingMore
+      v-if="evaluation.rules || evaluation.approvals.length"
+      v-model="layer.expanded.value"
     />
   </section>
 </template>
