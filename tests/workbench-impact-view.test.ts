@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { impactGroups, impactMergeState, listableForThread, mayConfirmImpact, needsConfirmation, supersededNodes } from '../app/utils/impact-view'
+import { impactConfirmPayload, impactGroups, impactHeadline, impactMergeState, impactRowHolders, listableForThread, mayConfirmImpact, needsConfirmation, supersededNodes } from '../app/utils/impact-view'
 import type { ImpactConfirmationResource, ImpactConfirmations, ImpactConfirmationThread } from '../src/server/projects/reviews'
 
 type Cause = ImpactConfirmationResource['causes'][number]
@@ -68,5 +68,41 @@ describe('the impact confirmation view (P1-27; 27 §3.1, 22 §3)', () => {
 		expect(mayConfirmImpact('semantic', ['semantic.finalize'])).toBe(true)
 		expect(mayConfirmImpact('semantic', ['topic.finalize', 'changeset.merge', 'semantic.approve'])).toBe(false)
 		expect([...supersededNodes(thread('t1', 'semantic', 'resolved', [{ id: 'r1', upstream: 'noun_1', by: 't2' }, { id: 'r1', upstream: 'noun_2', by: 't3' }]))]).toEqual(['r1'])
+	})
+
+	// homelab 回報第 8a 項：標題只數還要開串的資源，資源都在還開著的串裡等待確認時寫成「都不用再確認」。
+	it('heads each category with what is still unconfirmed: resources to list, resources waiting in an open thread, or an open thread (27 §3.1, D148, D149)', () => {
+		const headline = (resources: readonly ImpactConfirmationResource[], threads: readonly ImpactConfirmationThread[] = []) => impactHeadline(impactGroups(confirmations({ resources, threads }))[0]!)
+		// 還要開串的和在串裡等待確認的一起算。
+		expect(headline([resource('r1', 'semantic', [cause('unlisted')]), resource('r2', 'semantic', [cause('pending', 't1')])], [thread('t1', 'semantic', 'open')])).toEqual({ key: 'pending', n: 2 })
+		// 都在還開著的串裡：等待確認，不是「都不用再確認」。
+		expect(headline([resource('r1', 'semantic', [cause('pending', 't1')]), resource('r2', 'semantic', [cause('pending', 't1')])], [thread('t1', 'semantic', 'ready')])).toEqual({ key: 'waiting', n: 2 })
+		// 一個原因確認過、另一個還在串裡等待：還沒確認完。
+		expect(headline([resource('r1', 'semantic', [cause('confirmed', 't1'), { ...cause('pending', 't2'), upstream: 'noun_2' }])], [thread('t1', 'semantic', 'resolved'), thread('t2', 'semantic', 'open')])).toEqual({ key: 'waiting', n: 1 })
+		// 串裡只有這個變更集也改了的資源（D149 不用確認），但開著的串照樣要確認才能 merge（D148）。
+		expect(headline([resource('r1', 'semantic', [cause('pending', 't1')], true)], [thread('t1', 'semantic', 'open')])).toEqual({ key: 'openThreads', n: 1 })
+		// 確認完了；只剩這個變更集也改了、還沒列的資源時也不用確認（開串是選擇性的）。
+		expect(headline([resource('r1', 'semantic', [cause('confirmed', 't1')])], [thread('t1', 'semantic', 'resolved')])).toEqual({ key: 'nonePending', n: 0 })
+		const optional = impactGroups(confirmations({ resources: [resource('r1', 'semantic', [cause('unlisted')], true)] }))[0]!
+		expect([impactHeadline(optional), optional.pending, optional.canOpen]).toEqual([{ key: 'nonePending', n: 0 }, 0, true])
+		// 確認已失效的要重新開串。
+		expect(headline([resource('r1', 'semantic', [cause('stale', 't1', 'modified')])], [thread('t1', 'semantic', 'resolved')])).toEqual({ key: 'pending', n: 1 })
+	})
+
+	// homelab 回報第 8b 項：串的兩組清單只有 ID，例子列要找得到持有它的 Scenario。
+	it('finds the Scenario holding each example row from the affected resources and the lists of the impact threads (D357)', () => {
+		const row = (id: string, holder: string) => ({ ...resource(id, 'semantic', [cause('pending', 't1')]), kind: 'exampleRow', holder })
+		const holders = impactRowHolders(
+			[resource('r1', 'semantic', [cause('pending', 't1')]), row('row_1', 'scenario_1')],
+			[[{ id: 'row_2', holder: 'scenario_2' }, { id: 'r1' }], [{ id: 'row_1', holder: 'scenario_1' }]],
+		)
+		expect([...holders].sort()).toEqual([['row_1', 'scenario_1'], ['row_2', 'scenario_2']])
+	})
+
+	// homelab 回報第 5 項：確認時寫的說明要送出（resolve 的 `body` 選填，前後的空白去掉）。
+	it('sends the note written when confirming, trimmed, and leaves it out when empty (27 §2, §3.1)', () => {
+		expect(impactConfirmPayload(7, '  看過了，沒有影響。 ')).toEqual({ writeSequence: 7, body: '看過了，沒有影響。' })
+		expect(impactConfirmPayload(7, '   ')).toEqual({ writeSequence: 7 })
+		expect(impactConfirmPayload(0, '')).toEqual({ writeSequence: 0 })
 	})
 })

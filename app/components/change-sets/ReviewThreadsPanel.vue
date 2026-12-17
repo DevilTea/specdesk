@@ -25,7 +25,8 @@ import type { ThreadsTarget, ThreadViewer } from '../../utils/review-threads'
  * 兩邊用同一套動作：可以只看還開著的，開的時候選阻擋性或只是建議（人開的預設是阻擋性，D126），每個留言串的回覆、標成可以確認、
  * 解決（可以記 Decision）、駁回、改阻擋性都在 `ReviewThreadItem.vue`。
  *
- * - 影響確認串（`kind: 'impact'`）有自己的規則（27 §3.1），不列在這裡。
+ * - 影響確認串（`kind: 'impact'`）有自己的規則（27 §3.1），不列在這裡（27 §7：留在影響區塊）。變更集頁讀到影響確認串、卻沒有其他留言串時，
+ *   空的說明寫「沒有其他留言串」和影響確認串在哪裡（`impactPanel`：這一頁有影響區塊），不寫成這個變更集沒有留言串。
  * - 留言串有任何改變（新訊息、狀態、阻擋性）都通知父元件（`changed`）：合併前的清單要重新讀擋 merge 的留言串。
  * - 變更集頁上錨定在節點、主題或資源上的留言串可以讀、回覆和定案；主題和資源的畫面還不能開留言串。
  * - 寫訊息時可以挑要 mention 的成員和職責（27 §5）：候選由頁面讀一次（`mentions`），傳給這裡和每個留言串，不是每串各讀一次。
@@ -50,6 +51,8 @@ const props = defineProps<{
 	elsewhere?: ReadonlySet<string>
 	/** 標題的 ID（頁面要捲到這一塊時給）；沒給時自己產生。 */
 	headingId?: string
+	/** 變更集頁：這一頁有影響區塊（`ImpactPanel.vue`，開啟中的變更集），影響確認串列在那裡。 */
+	impactPanel?: boolean
 }>()
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
@@ -105,6 +108,13 @@ const pinned = (thread: ReviewThreadView) => props.elsewhere !== undefined && 'n
 const threads = computed(() => reviewThreads.value?.filter(thread => !pinned(thread)))
 /** 讀到的留言串裡，在「改了什麼」節點的 pin 上的有幾串（照現在的篩選）。 */
 const elsewhereCount = computed(() => reviewThreads.value?.filter(pinned).length ?? 0)
+/** 讀到的影響確認串有幾串（照現在的篩選）：不列在這裡，但有的話不能說這個變更集沒有留言串。 */
+const impactCount = computed(() => listing.data.value?.threads.filter(thread => thread.kind === 'impact').length ?? 0)
+const emptyText = computed(() => {
+	const active = filter.value === 'active'
+	if (copySpace.value !== 'changeSet.threads' || impactCount.value === 0) return copy(active ? 'emptyActive' : 'empty')
+	return t(`changeSet.threads.${active ? 'emptyActive' : 'empty'}${props.impactPanel ? 'ImpactHere' : 'ImpactHidden'}`)
+})
 function more(): void {
 	pages.value += 1
 	void listing.refresh()
@@ -207,7 +217,7 @@ async function open(): Promise<void> {
       class="text-xs text-muted"
       data-threads-empty
     >
-      {{ filter === 'active' ? copy('emptyActive') : copy('empty') }}
+      {{ emptyText }}
     </p>
     <ul
       v-else-if="threads && threads.length"
