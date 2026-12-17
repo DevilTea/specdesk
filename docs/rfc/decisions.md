@@ -654,6 +654,16 @@
 | --- | --- | --- |
 | D441 | 長期的 specdesk 實例是 owner 架在自己 homelab 上的那一台，補充 D401 第 (2) 點「架在哪裡那時由 owner 決定」。整份重寫（D162）在這一台寫；它跟著 main 的 commit 升級（D432）。照 D401「兩台不同時綁同一個 repo」，接手開發的雲端環境之後要跑暫時的實例時，不綁 `specdesk-spec`。例子：雲端環境要試一個畫面時，另外開一個暫時的專案和暫時的 repo，不綁 `specdesk-spec`。理由：owner 決定的；雲端環境的 proxy 擋 `refs/specdesk/*`，平台在那裡不能直接推 GitHub 上的 repo（handoff §3、w06-record.md §2），不適合當長期的實例 | [26](cross-cutting/26-packaging-migration.md) §3、[plan/handoff](../plan/handoff.md) |
 
+## 2026-12-17（owner 在對話中決定試寫 specdesk 自己的規格之前的三件事）
+
+背景：owner 2026-12-17 選了「先試寫規格，第 2 階段只做設計」：先在長期的實例（D441）上試寫 specdesk 自己的規格的一個領域。試寫之前 Claude 一次一件問了四件事，每件列了做法和建議。RFC 的地位，owner 回覆「先試寫再決定」；D283 的統計，回覆「試寫不算統計」；`specdesk-spec` 的修改，回覆「一律走平台」。另一件是 homelab 上的職責和 Agent token，owner 回覆「照建議設定」，那是實例的設定，不是規格，記在 [plan/handoff](../plan/handoff.md) §1.2.17。
+
+| 編號 | 決策 | 影響的文件 |
+| --- | --- | --- |
+| D442 | 試寫期間 RFC 仍是設計的權威，AGENTS.md「權威來源」照舊；`specdesk-spec` 寫進去的內容和 RFC 不一致時，改規格去對 RFC，或照 AGENTS.md 停下來提 RFC 的修改。規格寫進 `specdesk-spec` 之後 RFC 還是不是權威，試寫完由 owner 再決定。例子：試寫 token 這一塊時，如果寫的 Agent 發現 RFC 22 §1.2 有兩處說法對不起來，先回報、改 RFC，再照改過的 RFC 寫，不在規格裡自己挑一種。理由：這次只寫一個領域，還看不出兩邊同時維護的代價；D268 的對照試驗也還沒做 | [26](cross-cutting/26-packaging-migration.md) §3、[plan/handoff](../plan/handoff.md) |
+| D443 | 試寫不算 D270 的統計期間，比照 D400 對 W-06 的處理。寫入被拒的原因代碼由寫的 Agent 逐筆記在試寫的紀錄裡；D283 的計數表在整份重寫（D162）開始之前做。例子：一次寫入被拒時，紀錄記下時間、工具、原因代碼和一句說明。理由：只寫一個領域，手動記就夠，不必為了試寫先加 migration、重新部署長期的實例 | [26](cross-cutting/26-packaging-migration.md) §3、[plan/handoff](../plan/handoff.md) |
+| D444 | `specdesk-spec` 的 Workspace 內容一律透過長期實例（D441）的變更集修改：寫入、核准、merge 都在平台上，merge 時由平台直接 push（D401）。這取代 2026-12-14 owner 選的「在本機副本裡寫、核准、merge，再用 git 把 main push 上去」（[plan/w06-record](../plan/w06-record.md) §2）；Workspace 的檔案也不再直接用 git commit（handoff §1.2.16 的 0015f80、deff7e8、7abc524 是直接 commit 的）。例外：Workspace 以外的檔案，例如 README；D162 說的發佈前格式改變，由 Agent 或一次性的腳本調整。這一條只管 `specdesk-spec`，23 §5.1 對長期分支上外部 commit 的處理照舊。例子：雲端環境的工作階段要改一條 Rule 時，交給 homelab 上的工作階段或 owner 透過變更集改，不在本機改完再 push。理由：試寫就是要看平台寫起來順不順；直接 commit 會跳過核准和寫入檢查，也記不到卡在哪裡 | [26](cross-cutting/26-packaging-migration.md) §3、[plan/handoff](../plan/handoff.md) |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |
