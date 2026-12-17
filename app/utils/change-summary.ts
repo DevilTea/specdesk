@@ -1,11 +1,14 @@
-import type { ChangedNode } from './readiness-view'
+import { type ChangedNode, EXAMPLE_ROW_KIND } from './readiness-view'
 
 /**
  * 變更集頁「改了什麼」的純邏輯（D182：核准的是審查的人在這裡看到的版本）：把語意 diff（`…/changes` 的 `nodes`）整理成各種類的數量和
  * 依種類分組的清單，讓審查的人先看懂改了哪些節點，不用讀檔案路徑。
  *
  * - **種類的順序**：照讀規格的順序，Story → Feature → Rule → Scenario → 名詞 → Lifecycle，其他種類排最後。
- * - **內嵌元素**（帶 `holder` 的節點，例如 Scenario 的例子列，D357）不另外列：它們是持有它的資源的一部分，改了它，持有的資源也算修改。
+ * - **內嵌元素**（帶 `holder` 的節點，目前只有 Scenario 的例子列，D357）不另外列：它們是持有它的資源的一部分，改了它，持有的資源也算修改。
+ *   持有的資源本身不在 diff 裡時照樣列出（`modified`），本身只有小修改時也算 `modified`；改了哪些列記在那一項的 `rows`，同一個資源只列一次。
+ *   這樣「改了什麼」的 Scenario 和交接準備度（`readiness-view.ts`）一樣，把例子列算成持有它的 Scenario。
+ *   已知的限制：例子列從一個 Scenario 搬到另一個時，diff 的 `holder` 是 head 的，只列 head 的 Scenario（和交接準備度相同）。
  * - **狀態**：`unchanged` 的節點只改了 notes、來源欄位、所屬的 Feature 或順序（引用方不受影響，D147、D254、D271），算成「小修改」，
  *   和內容的修改（`modified`）分開數。每個節點另外列出改了哪幾樣（{@link changeDetails}）。
  * - **組內的順序**：照變更集版本的大綱（`order`，Feature 的 Rule 照 rank）；大綱裡沒有的（例如已經移除的節點）排在後面，依 ID。
@@ -35,6 +38,8 @@ export type SummaryItem = Readonly<{
 	parent?: string
 	/** 搬到另一個 Feature 的 Rule：原本的 Feature。 */
 	movedFrom?: string
+	/** 這個資源持有的、有改的例子列，各狀態的數量（只有出現的狀態），依 {@link SUMMARY_STATUSES} 的順序。沒有改到例子列時沒有這個欄位。 */
+	rows?: readonly Readonly<{ status: SummaryStatus; count: number }>[]
 }>
 
 export type SummaryGroup = Readonly<{
@@ -55,6 +60,9 @@ export type ChangeSummary = Readonly<{
 }>
 
 const KNOWN = new Set<string>(SUMMARY_KINDS)
+
+/** 內嵌元素的種類 → 持有它的資源的種類（diff 只帶 `holder` 的 ID）。 */
+const HOLDER_KINDS: Readonly<Record<string, SummaryKind>> = { [EXAMPLE_ROW_KIND]: 'scenario' }
 
 export function summaryKind(kind: string): SummaryKind {
 	return KNOWN.has(kind) ? kind as SummaryKind : kind === 'asset' ? 'asset' : 'other'
@@ -93,14 +101,38 @@ function compareCodeUnits(a: string, b: string): number {
  * 整理語意 diff。`order` 是大綱裡節點的位置（{@link outlineOrder}），沒有的排在後面。
  */
 export function summarizeChanges(nodes: readonly ChangedNode[], order: ReadonlyMap<string, number> = new Map()): ChangeSummary {
-	const items: SummaryItem[] = nodes.filter(node => node.holder === undefined).map(node => ({
-		id: node.id,
-		kind: summaryKind(node.kind),
-		status: summaryStatus(node.status, node.deleted === true),
-		details: changeDetails(node),
-		...(node.parent === undefined ? {} : { parent: node.parent }),
-		...(node.movedFrom === undefined ? {} : { movedFrom: node.movedFrom }),
-	}))
+	// 內嵌元素依持有它的資源分組，數各狀態的列數。
+	const embedded = new Map<string, { kind: SummaryKind; statuses: SummaryStatus[] }>()
+	for (const node of nodes) {
+		if (node.holder === undefined) continue
+		const entry = embedded.get(node.holder) ?? { kind: HOLDER_KINDS[node.kind] ?? 'other', statuses: [] }
+		entry.statuses.push(summaryStatus(node.status, node.deleted === true))
+		embedded.set(node.holder, entry)
+	}
+	const rowCounts = (statuses: readonly SummaryStatus[]) => SUMMARY_STATUSES.flatMap((status) => {
+		const count = statuses.filter(item => item === status).length
+		return count ? [{ status, count }] : []
+	})
+	const own = nodes.filter(node => node.holder === undefined)
+	const items: SummaryItem[] = own.map((node) => {
+		const rows = embedded.get(node.id)
+		const status = summaryStatus(node.status, node.deleted === true)
+		return {
+			id: node.id,
+			kind: summaryKind(node.kind),
+			// 只有小修改的資源，例子列改了就是內容的修改。
+			status: rows && status === 'minor' ? 'modified' : status,
+			details: changeDetails(node),
+			...(node.parent === undefined ? {} : { parent: node.parent }),
+			...(node.movedFrom === undefined ? {} : { movedFrom: node.movedFrom }),
+			...(rows ? { rows: rowCounts(rows.statuses) } : {}),
+		}
+	})
+	const listed = new Set(own.map(node => node.id))
+	for (const [holder, rows] of embedded) {
+		if (listed.has(holder)) continue
+		items.push({ id: holder, kind: rows.kind, status: 'modified', details: [], rows: rowCounts(rows.statuses) })
+	}
 	const position = (id: string) => order.get(id) ?? Number.POSITIVE_INFINITY
 	const kinds: SummaryKind[] = [...SUMMARY_KINDS, 'asset', 'other']
 	const groups: SummaryGroup[] = kinds.flatMap((kind) => {

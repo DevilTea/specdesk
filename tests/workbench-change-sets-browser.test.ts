@@ -631,27 +631,35 @@ describe('change set actions (23 §3, D182, D212)', () => {
 				{ id: 'rule-2', kind: 'rule', file: 'semantic/rule-2.json', parent: 'feature-1', status: 'added', notesChanged: false, sourceChanged: false, reordered: false },
 				{ id: 'rule-1', kind: 'rule', file: 'semantic/rule-1.json', parent: 'feature-1', status: 'unchanged', notesChanged: true, sourceChanged: false, reordered: false },
 				{ id: 'scenario-1', kind: 'scenario', file: 'semantic/scenario-1.json', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false },
-				// 例子列是 Scenario 的一部分，不另外列（D357）。
+				// 例子列是 Scenario 的一部分，不另外列，算在 Scenario 那一項（D357）。
 				{ id: 'row-1', kind: 'exampleRow', file: 'semantic/scenario-1.json', holder: 'scenario-1', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false },
+				// 只改了例子列的 Scenario 也要列出。
+				{ id: 'row-2', kind: 'exampleRow', file: 'semantic/scenario-2.json', holder: 'scenario-2', status: 'added', notesChanged: false, sourceChanged: false, reordered: false },
+				{ id: 'row-3', kind: 'exampleRow', file: 'semantic/scenario-2.json', holder: 'scenario-2', status: 'removed', notesChanged: false, sourceChanged: false, reordered: false },
 				{ id: 'noun-gone', kind: 'noun', file: 'semantic/noun-gone.json', status: 'removed', notesChanged: false, sourceChanged: false, reordered: false },
 			]
 			const outline = [
 				{ kind: 'feature', id: 'feature-1', title: 'Approve a change set', rules: [{ id: 'rule-1', statement: 'Approvals need the latest write' }, { id: 'rule-2', statement: 'Authors cannot approve alone' }] },
 				{ kind: 'scenario', id: 'scenario-1', title: 'Approve after a new write' },
+				{ kind: 'scenario', id: 'scenario-2', title: 'Approve with two reviewers' },
 			]
 			await fakeChangeSet(page, () => detailOf({ changedPaths: ['workspace.json', ...nodes.map(node => node.file)] }), () => evaluation(), { nodes, outline })
 			await go(page, detailPath())
 			const summary = page.locator('[data-change-summary]')
 			await summary.locator('[data-change-summary-total]').waitFor({ timeout: 15_000 })
 			expect(await summary.locator('[data-change-summary-status="added"]').innerText()).toBe('Added: Feature 1, Rule 1')
-			expect(await summary.locator('[data-change-summary-status="modified"]').innerText()).toBe('Modified: Scenario 1')
+			expect(await summary.locator('[data-change-summary-status="modified"]').innerText()).toBe('Modified: Scenario 2')
 			expect(await summary.locator('[data-change-summary-status="minor"]').innerText()).toBe('Minor change: Rule 1')
 			expect(await summary.locator('[data-change-summary-status="removed"]').innerText()).toBe('Removed: Noun 1')
-			expect(await summary.locator('[data-change-summary-total]').innerText()).toBe('5 spec nodes in all.')
+			expect(await summary.locator('[data-change-summary-total]').innerText()).toBe('6 spec nodes in all.')
 			// 依讀規格的順序分組；組內照大綱（Feature 的 Rule 照 rank）。
 			expect(await page.locator('[data-change-group]').evaluateAll(groups => groups.map(group => group.getAttribute('data-change-group')))).toEqual(['feature', 'rule', 'scenario', 'noun'])
 			expect(await page.locator('[data-change-group="rule"] [data-change-node]').evaluateAll(items => items.map(item => item.getAttribute('data-change-node')))).toEqual(['rule-1', 'rule-2'])
 			expect(await page.locator('[data-change-node="row-1"]').count()).toBe(0)
+			expect(await page.locator('[data-change-group="scenario"] [data-change-node]').evaluateAll(items => items.map(item => item.getAttribute('data-change-node')))).toEqual(['scenario-1', 'scenario-2'])
+			expect(await page.locator('[data-change-node="scenario-1"] [data-change-rows]').innerText()).toBe('example rows: Modified 1')
+			expect(await page.locator('[data-change-node="scenario-2"]').getAttribute('data-change-status')).toBe('modified')
+			expect(await page.locator('[data-change-node="scenario-2"] [data-change-rows]').innerText()).toBe('example rows: Added 1, Removed 1')
 			// 名稱連到規格的節點，帶著這個變更集；只改了 notes 的寫出來。
 			const rule = page.locator('[data-change-node="rule-1"]')
 			await expect.poll(async () => rule.getByRole('link').innerText(), { timeout: 10_000 }).toBe('Approvals need the latest write')

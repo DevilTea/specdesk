@@ -176,6 +176,8 @@ function detailText(item: SummaryItem): string | undefined {
 	const list = item.details.map(detail => t(`changeSet.content.summary.detail.${detail}`)).join(separator.value)
 	return item.status === 'minor' ? t('changeSet.content.summary.onlyChanged', { list }) : t('changeSet.content.summary.alsoChanged', { list })
 }
+/** 改了的例子列（D357）：Scenario 那一項寫「例子列：新增 1、移除 1」。 */
+const rowsText = (item: SummaryItem) => item.rows?.length ? t('changeSet.content.summary.rows', { list: groupCounts(item.rows) }) : undefined
 // ---- 改了哪裡：一個節點改前和改後的內容，點了才讀 ----
 type NodeDiff = Readonly<{ state: 'loading' } | { state: 'failed' } | { state: 'tooLong' } | { state: 'loaded'; lines: readonly DiffLine[] }>
 const DIFF_CONTEXT = 2
@@ -430,6 +432,11 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
                     class="text-xs text-muted"
                     data-change-details
                   >{{ detailText(item) }}</span>
+                  <span
+                    v-if="rowsText(item)"
+                    class="text-xs text-muted"
+                    data-change-rows
+                  >{{ rowsText(item) }}</span>
                   <span
                     v-if="item.movedFrom"
                     class="text-xs text-muted"

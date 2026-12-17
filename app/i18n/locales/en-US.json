@@ -1725,6 +1725,7 @@
         },
         "onlyChanged": "only {list} changed",
         "alsoChanged": "also changed {list}",
+        "rows": "example rows: {list}",
         "parent": "in {feature}",
         "movedFrom": "was in {feature}",
         "namesLoadError": "Could not read the node names, so IDs are shown.",
