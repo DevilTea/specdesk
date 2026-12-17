@@ -231,8 +231,13 @@ export type ChangeSetView = Readonly<{
 export type ChangeSetDetail = ChangeSetView & Readonly<{
 	/** 寫入過的人（22 §4.1 的 `Author`）和寫過的分類（D178）；`*` 是從備份還原、不知道分類。 */
 	authors: readonly Readonly<{ accountId: string; displayName: string; via: Via; categories: readonly string[] }>[]
-	/** 相對於 base 改到的 Workspace 檔案（Workspace 裡的相對路徑）。 */
+	/**
+	 * 相對於 base 改到的 Workspace 檔案（Workspace 裡的相對路徑）。已 merge 的是 base 到 merge commit，已放棄的是 base 到 head。
+	 * 讀不到時（`changedPathsAvailable` 是 false）是空的，不代表沒有改到檔案。
+	 */
 	changedPaths: readonly string[]
+	/** false：讀不到檔案清單（例如已放棄的變更集的 head 已經被清掉、Git 資料不見了或 git 失敗），`changedPaths` 是空的。 */
+	changedPathsAvailable: boolean
 	/** false：變更集在 clone 裡的 Git 資料不見了（例如讀不到遠端備份），暫時無法使用，下次 fetch 後重試還原。 */
 	available: boolean
 	/** 合併變更集建立時找到的外部 commit（D180）和它們改到的 Workspace 路徑（Workspace 裡的相對路徑）；一般的變更集是空的。 */
@@ -443,6 +448,8 @@ export type ChangeSetService = Readonly<{
 	extension: ProjectContextExtension
 	list(idOrSlug: string, actor: ProjectActor, options?: Readonly<{ states?: readonly ChangeSetState[] }>): Promise<readonly ChangeSetView[]>
 	get(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetDetail>
+	/** 和 {@link get} 同樣的讀取檢查，只回變更集本身，不讀 Git 算檔案清單、重疊等詳細資料。 */
+	view(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
 	open(idOrSlug: string, input: Readonly<{ title: unknown; targetBranch?: unknown }>, actor: ProjectActor): Promise<ChangeSetView>
 	rename(idOrSlug: string, id: string, title: unknown, actor: ProjectActor): Promise<ChangeSetView>
 	markReady(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
@@ -1193,6 +1200,13 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		return Promise.all((await store.list(project.id, listOptions.states)).map(viewFor))
 	}
 
+	async function view(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView> {
+		const project = await requireProject(idOrSlug)
+		await resolveActor(project.id, actor)
+		await assertState(project.id, 'changeset.read')
+		return viewFor(await requireChangeSet(project.id, id, false))
+	}
+
 	async function get(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetDetail> {
 		const project = await requireProject(idOrSlug)
 		await resolveActor(project.id, actor)
@@ -1201,13 +1215,18 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const store = await options.changeSets()
 		const repository = await requireRepository(project.id)
 		const clone = layoutOf(project.id).clone
-		const { paths, available } = record.state !== 'open'
-			? { paths: [] as string[], available: true }
-			: await local(async (session) => {
-				if (await resolveCommit(session, clone, changeSetRef(record.id)) === undefined) return { paths: [] as string[], available: false }
-				const changed = await changedPaths(session, clone, record.baseCommit, record.headCommit, repository.workspacePath).catch(() => [] as string[])
-				return { paths: changed.map(path => path.slice(repository.workspacePath.length + 1)), available: true }
-			}).catch(() => ({ paths: [] as string[], available: false }))
+		const { paths, available, pathsRead } = await local(async (session) => {
+			if (record.state === 'open' && await resolveCommit(session, clone, changeSetRef(record.id)) === undefined) return { paths: [] as string[], available: false, pathsRead: false }
+			// 關閉的變更集（23 §3、27 §7）：已 merge 的用 base 到 merge commit（squash 的樹就是 head 的樹，合併變更集的 Workspace
+			// 也換成 head，D86、23 §5.1）；已放棄的用 base 到 head。commit 已經被清掉等原因讀不到時記一筆，標成讀不到，不回報成沒有改到檔案，
+			// 詳細頁照樣回應。
+			const to = record.state === 'merged' && record.mergedCommit !== null ? record.mergedCommit : record.headCommit
+			const changed = await changedPaths(session, clone, record.baseCommit, to, repository.workspacePath).catch((error: unknown) => {
+				diagnostics.warn(`specdesk: could not read the files change set ${record.id} (${record.state}) changed from ${record.baseCommit} to ${to}; its detail says the list cannot be read: ${error instanceof ChangeSetGitError ? `(${error.failure}) ${error.detail}` : error instanceof Error ? error.message : String(error)}`)
+				return undefined
+			})
+			return { paths: changed ? changed.map(path => path.slice(repository.workspacePath.length + 1)) : [], available: true, pathsRead: changed !== undefined }
+		}).catch(() => ({ paths: [] as string[], available: record.state !== 'open', pathsRead: false }))
 		const externalCommits = record.kind === 'merge-change-set'
 			? (await store.externalCommits(record.id)).map(item => ({ commit: item.commit, paths: item.paths.map(path => path.slice(repository.workspacePath.length + 1)) }))
 			: []
@@ -1216,7 +1235,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			? await reviewPaths(record, repository.workspacePath, clone).then(paths => classified(project.id, repository.workspacePath, paths)).catch(() => [])
 			: []
 		const overlaps = available ? await overlapsOf(project.id, record.id) : []
-		return Object.freeze({ ...await viewFor(record), authors: authorsView(await store.authors(record.id)), changedPaths: paths, available, overlaps, externalCommits, reviewPaths: scope.map(entry => ({ path: entry.path, category: entry.category })) })
+		return Object.freeze({ ...await viewFor(record), authors: authorsView(await store.authors(record.id)), changedPaths: paths, changedPathsAvailable: pathsRead, available, overlaps, externalCommits, reviewPaths: scope.map(entry => ({ path: entry.path, category: entry.category })) })
 	}
 
 	/**
@@ -3039,6 +3058,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		extension,
 		list,
 		get,
+		view,
 		open,
 		rename,
 		markReady,

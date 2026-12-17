@@ -171,7 +171,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'get_change_set',
 		title: 'Read a change set',
-		description: 'Returns a change set: title, target branch, draft flag, write sequence, base and head, sync state, conflicted resources, authors, changed Workspace files, backup state, and `overlaps` (other open change sets on the same target branch that change the same files; a hint only, 23 §4).',
+		description: 'Returns a change set: title, target branch, draft flag, write sequence, base and head, sync state, conflicted resources, authors, changed Workspace files (changedPaths: base to head; for a merged change set base to its merge commit, for an abandoned one base to its last head; changedPathsAvailable is false when the list cannot be read, e.g. the head of an abandoned change set was cleaned up, and then changedPaths is empty without meaning nothing changed), backup state, and `overlaps` (other open change sets on the same target branch that change the same files; a hint only, 23 §4).',
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',

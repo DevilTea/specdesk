@@ -241,13 +241,15 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		failures.remaining = 2
 		await quietly(async () => expect(await h.fetcher.fetchNow(h.projectId)).toEqual({ fetched: true, recloned: true }))
 		const waiting = await h.service.get(h.projectId, opened.id, h.admin)
-		expect(waiting).toMatchObject({ available: false, contentLostAt: null })
+		// 變更集的 ref 不見：暫時無法使用，檔案清單也讀不到（不是改到 0 個檔案）。
+		expect(git(h.clone, 'for-each-ref', `refs/specdesk/change-sets/${opened.id}`).trim()).toBe('')
+		expect(waiting).toMatchObject({ available: false, contentLostAt: null, changedPaths: [], changedPathsAvailable: false })
 		expect(await refusal(writeMarker(h, opened.id, 'ja-JP'))).toMatchObject({ code: 'change_set.unavailable' })
 		expect(remoteRefs(h.remote)[`refs/specdesk/change-sets/${opened.id}`]).toBe(good)
 		// 下一次 fetch 讀得到備份：照備份重建。
 		await quietly(async () => expect(await h.fetcher.fetchNow(h.projectId)).toEqual({ fetched: true }))
 		const rebuilt = await h.service.get(h.projectId, opened.id, h.admin)
-		expect(rebuilt).toMatchObject({ available: true, draft: true, contentLostAt: null })
+		expect(rebuilt).toMatchObject({ available: true, draft: true, contentLostAt: null, changedPaths: ['workspace.json'], changedPathsAvailable: true })
 		expect(manifestAt(h.layout.clone, rebuilt.headCommit)).toMatchObject(partitionNamed('zh-TW'))
 		// 之後的備份是好備份的後代（fast-forward），不是覆蓋。
 		const next = await backedUp(h, opened.id)

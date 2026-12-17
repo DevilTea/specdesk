@@ -132,9 +132,15 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: changeSet.writeSequence, targetGeneration: changeSet.targetGeneration, roleIds: [h.settingsRole] }, h.admin)
 		// P1-10（D167）：關閉時記下改到的分類，和開啟中同一個判斷（合併變更集照它的核准範圍）。
 		const whileOpen = await h.service.changedCategories(h.projectId, (await store.get(h.projectId, changeSet.id))!)
+		const changedBefore = (await h.service.get(h.projectId, changeSet.id, h.admin)).changedPaths
+		expect(changedBefore).toEqual([TEST_NOTE_PATH, 'workspace.json'].sort())
 		// main 不在 changeSetTargets 裡也能 merge：合併變更集的方向是分支合併的方向（22 §3）。
 		const merged = await h.merges.merge(h.projectId, changeSet.id, h.admin)
 		expect(merged.changeSet.state).toBe('merged')
+		// 關閉之後的檔案清單是 base（第一個 parent）到兩個 parent 的 merge commit，和 merge 前相同（23 §3、27 §7）；head 清掉了也一樣。
+		git(h.clone, 'reflog', 'expire', '--expire=now', '--all')
+		git(h.clone, 'gc', '--quiet', '--prune=now')
+		expect(await h.service.get(h.projectId, changeSet.id, h.admin)).toMatchObject({ state: 'merged', changedPaths: changedBefore, changedPathsAvailable: true })
 		expect((await store.get(h.projectId, changeSet.id))!.closedCategories).toEqual({ categories: whileOpen.categories, assets: false })
 		expect(whileOpen.categories).toEqual(['config'])
 		expect(parentsOf(h.remote, merged.commit)).toEqual([mainBefore, external])

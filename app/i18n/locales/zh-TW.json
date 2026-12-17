@@ -1673,6 +1673,8 @@
     "files": {
       "title": "改到 {n} 個檔案 | 改到 {n} 個檔案",
       "none": "還沒有改到任何檔案。",
+      "noneClosed": "沒有改到任何檔案。",
+      "unavailable": "讀不到檔案清單。",
       "reviewPaths": "要核准的資源",
       "unclassified": "對不到任何分類",
       "externalCommits": "specdesk 以外的 commit",
