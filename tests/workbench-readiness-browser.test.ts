@@ -152,6 +152,8 @@ describe('readiness on the change set page (P1-27; 18 §2, 01 §3 G2, D84, D265;
 			// 4. Agent 又寫了一條 Rule；人改變更集的標題，頁面重新讀變更集，版本變了：範圍的清單跟著更新，結果標成過期，不自動重讀交接。
 			const again = await mcp('write_semantic_nodes', { changeSetId: id, operations: [{ op: 'create', kind: 'rule', alias: 'tmp:r2', data: { parent: feature, statement: 'A person can unpin a project.' } }] })
 			expect(again.written, JSON.stringify(again)).toBe(true)
+			// 改標題收在「⋯」裡（D449 (5)）。
+			await page.locator('[data-change-set-more]').click()
 			await page.locator('[data-change-set-rename]').click()
 			await page.locator('[data-change-set-rename-input]').fill('Favourite projects')
 			await page.locator('[data-change-set-rename-input]').press('Enter')

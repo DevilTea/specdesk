@@ -1652,7 +1652,8 @@
     },
     "overlaps": {
       "title": "{n} other change set changes the same files | {n} other change sets change the same files",
-      "description": "They target the same branch. This is only a hint: whichever merges second may need to resolve conflicts."
+      "description": "They target the same branch. This is only a hint: whichever merges second may need to resolve conflicts.",
+      "show": "Show which ones"
     },
     "files": {
       "title": "{n} changed file | {n} changed files",
@@ -2090,7 +2091,29 @@
       "loadError": "Could not load the members and roles to mention. You can still send the message without mentions.",
       "dropped": "Removed from the mentions because they are no longer a member or role of this project:"
     },
-    "specPreview": "Preview spec"
+    "specPreview": "Preview spec",
+    "status": {
+      "title": "Where it stands",
+      "pending": "The last merge result is still unknown; see the notice above.",
+      "loading": "Checking what is still missing…",
+      "ready": "Ready to merge.",
+      "readyAtMerge": "Everything this page can check is met; the rest is checked at merge.",
+      "more": "{n} more item is not met. | {n} more items are not met.",
+      "blocked": {
+        "merge_draft": "Still a draft: it can be approved and merged once an author marks it ready.",
+        "merge_impact_confirmations": "Some affected resources are not confirmed yet.",
+        "merge_impact_finalizers": "Nobody can confirm one of the affected categories.",
+        "merge_approvals": "It does not have enough approvals yet.",
+        "merge_review_threads": "A blocking review thread is still open.",
+        "other": "It cannot be merged yet. Not met: {item}."
+      }
+    },
+    "more": {
+      "button": "More actions"
+    },
+    "side": {
+      "label": "Status, approvals and review threads"
+    }
   },
   "branches": {
     "title": "Branches",

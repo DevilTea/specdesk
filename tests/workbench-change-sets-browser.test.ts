@@ -67,6 +67,14 @@ async function close(context: BrowserContext, page: Page): Promise<void> {
 
 const go = (page: Page, path: string) => page.goto(`${server.origin}${path}`, { waitUntil: 'networkidle' })
 const dialog = (page: Page) => page.getByRole('dialog')
+/** 改標題、同步、改目標和放棄收在標題旁的「⋯」裡（D449 (5)）：先打開。 */
+async function openMore(page: Page): Promise<void> {
+	const menu = page.locator('[data-change-set-more-menu]')
+	// 上一次從選單選了動作之後，選單還在收起、頁面也可能正在重新讀：等它收完再打開，不然會點到正要消失的按鈕。
+	await menu.waitFor({ state: 'hidden' })
+	await page.locator('[data-change-set-more]').click()
+	await menu.waitFor()
+}
 
 describe('approving and merging in the Workbench (P0-18 acceptance)', () => {
 	it('initializes the Workspace, marks it ready, lets another member approve and merges it into main', async () => {
@@ -232,11 +240,14 @@ describe('unusual change set states (D183, D216, D218, D219)', () => {
 			await fakeChangeSet(page, () => detailOf({ mergePending: { commit: 'c'.repeat(40), targetBranch: 'main', since: NOW } }), () => evaluation(false))
 			await go(page, detailPath())
 			await page.locator('[data-change-set-pending]').waitFor({ timeout: 15_000 })
+			await openMore(page)
 			for (const action of ['[data-change-set-sync]', '[data-change-set-retarget]'])
 				expect(await page.locator(action).isDisabled(), action).toBe(true)
 			expect(await page.locator('[data-change-set-rename]').count()).toBe(0)
 			expect(await page.locator('[data-approval-blocked]').innerText()).toContain('wait until the merge result is known')
 			expect(await page.locator('[data-change-set-abandon]').isEnabled()).toBe(true)
+			await page.keyboard.press('Escape')
+			await page.locator('[data-change-set-more-menu]').waitFor({ state: 'hidden' })
 			const merge = page.locator('[data-change-set-merge]')
 			expect(await merge.innerText()).toContain('Merge again')
 			expect(await merge.isEnabled()).toBe(true)
@@ -246,6 +257,7 @@ describe('unusual change set states (D183, D216, D218, D219)', () => {
 			await dialog(page).getByText('a new commit is pushed only if the checks pass').waitFor()
 			await page.keyboard.press('Escape')
 			await dialog(page).waitFor({ state: 'hidden' })
+			await openMore(page)
 			await page.locator('[data-change-set-abandon]').click()
 			await dialog(page).getByText('if it already landed, the next fetch still shows it as merged').waitFor()
 		}
@@ -362,6 +374,7 @@ describe('conflicts, early hints and merge change sets (23 §4, §5.1)', () => {
 			expect(await page.locator('[data-change-set-review-paths]').innerText()).toContain('stray.txt')
 			await expect.poll(() => page.locator('[data-review-path-unclassified]').count(), { timeout: 10_000 }).toBe(1)
 			// 合併變更集不能改目標（D182），清單有它自己的項目（22 §3）。
+			await openMore(page)
 			expect(await page.locator('[data-change-set-retarget]').count()).toBe(0)
 			await page.locator('[data-checklist-item="merge.source_merged"]').waitFor()
 		}
@@ -392,6 +405,7 @@ describe('change set dialogs (Rule 01a116f0-9461-77fe-8ce2-ee89ba0d4ef0)', () =>
 				try {
 					await fakeChangeSet(page, () => detailOf())
 					await go(page, detailPath())
+					if (open === '[data-change-set-retarget]') await openMore(page)
 					await page.locator(open).click()
 					await dialog(page).waitFor()
 					// 對話框開啟的動畫（縮放）結束之後再量。
@@ -439,6 +453,7 @@ describe('the checklist follows the version the server checked (22 §3, option A
 			expect(await item('merge.conflicts').getAttribute('data-checklist-status')).toBe('ok')
 			// 只有伺服器能判斷的項目沒通過，不停用 merge（再按一次時伺服器重新檢查）。
 			expect(await page.locator('[data-change-set-merge]').isEnabled()).toBe(true)
+			await openMore(page)
 			await page.locator('[data-change-set-sync]').click()
 			// 新的版本：上一次的結果不再適用。被擋的回到「merge 時檢查」，通過的也不再說通過。
 			await page.locator('[data-checklist-item="merge.direction"][data-checklist-status="at_merge"]').waitFor({ timeout: 10_000 })
@@ -492,12 +507,15 @@ describe('change set actions (23 §3, D182, D212)', () => {
 			const abandoned = await capture(page, '/abandon', 'POST')
 			const backedUp = await capture(page, '/backup/overwrite', 'POST')
 			await go(page, detailPath())
+			await openMore(page)
 			await page.locator('[data-change-set-sync]').click()
 			await expect.poll(() => synced.length, { timeout: 4_000 }).toBe(1)
+			await openMore(page)
 			await page.locator('[data-change-set-rename]').click()
 			await page.locator('[data-change-set-rename-input]').fill('Renamed title')
 			await page.getByRole('button', { name: 'Save' }).click()
 			await expect.poll(() => renamed, { timeout: 4_000 }).toEqual([{ title: 'Renamed title' }])
+			await openMore(page)
 			await page.locator('[data-change-set-retarget]').click()
 			await dialog(page).getByText('Every approval given so far stops counting').waitFor()
 			await page.locator('[data-change-set-retarget-input]').fill('develop')
@@ -508,6 +526,7 @@ describe('change set actions (23 §3, D182, D212)', () => {
 			await page.locator('[data-confirm-submit]').click()
 			await expect.poll(() => backedUp.length, { timeout: 4_000 }).toBe(1)
 			await dialog(page).waitFor({ state: 'hidden' })
+			await openMore(page)
 			await page.locator('[data-change-set-abandon]').click()
 			expect(abandoned).toEqual([])
 			await page.locator('[data-confirm-submit]').click()

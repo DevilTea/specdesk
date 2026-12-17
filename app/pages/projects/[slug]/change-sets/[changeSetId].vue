@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
-import { useI18n, useRoute } from '#imports'
+import { definePageMeta, useI18n, useRoute } from '#imports'
 import type { ChangeSetDetail, ChangeSetView } from '../../../../../src/server/projects/change-sets'
 import type { ApprovalEvaluation } from '../../../../../src/platform/change-sets/approvals'
 import type { RoleView } from '../../../../../src/platform/projects/service'
@@ -28,6 +28,7 @@ import { useWorkbenchFeedback } from '../../../../composables/useWorkbenchFeedba
 import { useWorkbenchFormat } from '../../../../composables/useWorkbenchFormat'
 import { impactMergeState } from '../../../../utils/impact-view'
 import { blockedBeforeMerge, mergeChecklist } from '../../../../utils/merge-checklist'
+import { MERGE_STATUS_SENTENCES, mergeStatus } from '../../../../utils/merge-status'
 import { blockingThreadCount, type ThreadViewer } from '../../../../utils/review-threads'
 import { describeFetchError } from '../../../../utils/fetch-error'
 import { copyText } from '../../../../utils/copy-text'
@@ -58,9 +59,15 @@ import { copyText } from '../../../../utils/copy-text'
  * - 主題和範例資料（P1-27；10 §2–§4、19 §4、D142）：開著的變更集列出 Agent 寫的主題（`TopicPanel.vue`）和範例資料
  *   （`FixturePanel.vue`），展開一個時才讀內容；只能讀（D9）。服務只讀得到開啟中的變更集，關閉之後不顯示。
  *
+ * 版面（D449 (1)、(5)）：用滿內容區的寬度。左欄照審閱的順序放內容（衝突、改了什麼、影響到誰、交接準備度、提早提示、Asset、主題、
+ * 範例資料、檔案）；右欄固定在旁邊，放現在的狀態（一句話；作者的草稿在這裡標成待核准）、核准、合併前的清單、merge 和留言串。
+ * 結果不明時「再 merge 一次」在橫幅裡。改標題、同步、改目標和放棄收在標題旁的「⋯」裡。小螢幕右欄排在內容後面，頁面上方先有一句
+ * 狀態。
+ *
  * 標題、分支、路徑和 commit 訊息都是資料：只用插值顯示（`<bdi>`；放進字串的分支名稱用 Unicode 的隔離字元包起來），不當 HTML，
  * 不產生到 Git 平台的連結（D22）。
  */
+definePageMeta({ projectWidth: 'full' })
 const { t } = useI18n()
 const route = useRoute()
 const context = useProject()
@@ -210,6 +217,18 @@ const checklist = computed(() => {
 		...(serverRestrictions.value ? { serverRestrictions: serverRestrictions.value } : {}),
 	})
 })
+/** 右欄最上面的一句狀態（D449 (4)）。 */
+const status = computed(() => mergeStatus(checklist.value))
+const statusSentence = computed(() => {
+	if (pending.value) return t('changeSet.status.pending')
+	const value = status.value
+	if (value.kind === 'loading') return t('changeSet.status.loading')
+	if (value.kind === 'ready') return value.atMerge ? t('changeSet.status.readyAtMerge') : t('changeSet.status.ready')
+	if (MERGE_STATUS_SENTENCES.has(value.key)) return t(`changeSet.status.blocked.${value.key.replace('.', '_')}`)
+	return t('changeSet.status.blocked.other', { item: t(`changeSet.checklist.items.${value.key.replace('.', '_')}`) })
+})
+const statusMore = computed(() => !pending.value && status.value.kind === 'blocked' ? status.value.more : 0)
+
 /** 結果不明時再 merge 一次只要 merge 權限和專案狀態（23 §5 第 5 點），不照清單停用。 */
 const canMerge = computed(() => open.value && canMergePermission.value && (pending.value ? !context.refusal('changeset.merge') : !blockedBeforeMerge(checklist.value, Boolean(impactState.value))))
 
@@ -221,6 +240,16 @@ async function act<T>(work: () => Promise<T>, fallback: string, success?: string
 	if (done !== undefined && success) feedback.success(success)
 	await refreshAll()
 	return done
+}
+
+// 「⋯」裡的動作（D449 (5)）：按了就先關掉選單。
+const moreOpen = shallowRef(false)
+const canRename = computed(() => writable.value && (isAuthor.value || canMergePermission.value))
+const canAbandon = computed(() => isCreator.value || canMergePermission.value)
+const hasMore = computed(() => open.value && (canRename.value || canWrite.value || canAbandon.value))
+function fromMore(work: () => unknown): void {
+	moreOpen.value = false
+	work()
 }
 
 // 改標題
@@ -412,16 +441,6 @@ async function copyClaim(commit: string): Promise<void> {
               @click="renaming = false"
             />
           </form>
-          <UButton
-            v-if="!renaming && writable && (isAuthor || canMergePermission)"
-            size="sm"
-            color="neutral"
-            variant="ghost"
-            icon="i-lucide-pencil"
-            :label="t('changeSet.rename.button')"
-            data-change-set-rename
-            @click="startRename"
-          />
           <!-- 開啟中的變更集可以預覽它的語意規格（P1-26；讀的是變更集的 head，D84）。 -->
           <UButton
             v-if="!renaming && cs.state === 'open'"
@@ -433,6 +452,76 @@ async function copyClaim(commit: string): Promise<void> {
             :to="{ path: `/projects/${encodeURIComponent(context.slug.value)}/spec`, query: { changeSetId: cs.id } }"
             data-change-set-spec-preview
           />
+          <!-- 不常用的動作收在「⋯」裡（D449 (5)）：改標題、同步、改目標，放棄分開放在最後。 -->
+          <UPopover
+            v-if="!renaming && hasMore"
+            v-model:open="moreOpen"
+            :content="{ align: 'end', sideOffset: 6 }"
+          >
+            <UButton
+              size="sm"
+              color="neutral"
+              variant="outline"
+              icon="i-lucide-ellipsis"
+              :aria-label="t('changeSet.more.button')"
+              data-change-set-more
+            />
+            <template #content>
+              <div
+                class="flex min-w-48 flex-col p-1"
+                data-change-set-more-menu
+              >
+                <UButton
+                  v-if="canRename"
+                  color="neutral"
+                  variant="ghost"
+                  class="justify-start"
+                  icon="i-lucide-pencil"
+                  :label="t('changeSet.rename.button')"
+                  data-change-set-rename
+                  @click="fromMore(startRename)"
+                />
+                <UButton
+                  v-if="canWrite"
+                  color="neutral"
+                  variant="ghost"
+                  class="justify-start"
+                  icon="i-lucide-refresh-cw"
+                  :label="t('changeSet.sync.button')"
+                  :disabled="!writable || acting.pending.value"
+                  data-change-set-sync
+                  @click="fromMore(sync)"
+                />
+                <UButton
+                  v-if="canWrite && cs.kind === 'change-set'"
+                  color="neutral"
+                  variant="ghost"
+                  class="justify-start"
+                  icon="i-lucide-git-compare-arrows"
+                  :label="t('changeSet.retarget.button')"
+                  :disabled="!writable || acting.pending.value"
+                  data-change-set-retarget
+                  @click="fromMore(() => { newTarget = cs!.targetBranch; retargeting = true })"
+                />
+                <template v-if="canAbandon">
+                  <USeparator
+                    v-if="canRename || canWrite"
+                    class="my-1"
+                  />
+                  <UButton
+                    color="error"
+                    variant="ghost"
+                    class="justify-start"
+                    icon="i-lucide-circle-x"
+                    :label="t('changeSet.abandon.button')"
+                    :disabled="!manageable || acting.pending.value"
+                    data-change-set-abandon
+                    @click="fromMore(() => { confirming = { kind: 'abandon' } })"
+                  />
+                </template>
+              </div>
+            </template>
+          </UPopover>
         </div>
         <ChangeSetStateBadges :change-set="cs" />
         <dl class="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-[10rem_1fr]">
@@ -517,7 +606,20 @@ async function copyClaim(commit: string): Promise<void> {
         :title="t('changeSet.banner.pendingTitle')"
         :description="t('changeSet.banner.pending', { branch: isolate(cs.mergePending.targetBranch), commit: short(cs.mergePending.commit), date: format.dateTime(cs.mergePending.since) })"
         data-change-set-pending
-      />
+      >
+        <template
+          v-if="canMergePermission"
+          #actions
+        >
+          <UButton
+            icon="i-lucide-git-merge"
+            :label="t('changeSet.merge.repush')"
+            :disabled="!canMerge || acting.pending.value"
+            data-change-set-merge
+            @click="confirming = { kind: 'merge' }"
+          />
+        </template>
+      </UAlert>
       <UAlert
         v-if="open && cs.mergeClaimCommit"
         color="warning"
@@ -603,334 +705,364 @@ async function copyClaim(commit: string): Promise<void> {
         data-change-set-abandoned
       />
 
-      <!-- 動作 -->
+      <!-- 小螢幕：右欄排在內容後面，這裡先說一句狀態。 -->
+      <p
+        v-if="open"
+        class="text-sm text-default lg:hidden"
+        data-change-set-status-compact
+      >
+        {{ statusSentence }}
+      </p>
       <div
-        v-if="open"
-        class="flex flex-wrap gap-2"
-        data-change-set-actions
+        class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,24rem)]"
+        data-change-set-layout
       >
-        <UButton
-          v-if="cs.draft && isAuthor"
-          icon="i-lucide-eye"
-          :label="t('changeSet.ready.button')"
-          :disabled="!writable || acting.pending.value"
-          data-change-set-ready
-          @click="markReady"
-        />
-        <UButton
-          v-if="canWrite"
-          color="neutral"
-          variant="outline"
-          icon="i-lucide-refresh-cw"
-          :label="t('changeSet.sync.button')"
-          :disabled="!writable || acting.pending.value"
-          data-change-set-sync
-          @click="sync"
-        />
-        <UButton
-          v-if="canWrite && cs.kind === 'change-set'"
-          color="neutral"
-          variant="outline"
-          icon="i-lucide-git-compare-arrows"
-          :label="t('changeSet.retarget.button')"
-          :disabled="!writable || acting.pending.value"
-          data-change-set-retarget
-          @click="newTarget = cs!.targetBranch; retargeting = true"
-        />
-        <UButton
-          v-if="canMergePermission"
-          icon="i-lucide-git-merge"
-          :label="pending ? t('changeSet.merge.repush') : t('changeSet.merge.button')"
-          :disabled="!canMerge || acting.pending.value"
-          data-change-set-merge
-          @click="confirming = { kind: 'merge' }"
-        />
-        <UButton
-          v-if="isCreator || canMergePermission"
-          color="error"
-          variant="outline"
-          icon="i-lucide-circle-x"
-          :label="t('changeSet.abandon.button')"
-          :disabled="!manageable || acting.pending.value"
-          data-change-set-abandon
-          @click="confirming = { kind: 'abandon' }"
-        />
-      </div>
-
-      <section
-        v-if="open"
-        class="space-y-2"
-        aria-labelledby="checklist-heading"
-      >
-        <h3
-          id="checklist-heading"
-          class="text-sm font-semibold text-highlighted"
+        <!-- 左欄：照審閱的順序（D449 (5)）。 -->
+        <div
+          class="min-w-0 space-y-4"
+          data-change-set-main
         >
-          {{ t('changeSet.checklist.title') }}
-        </h3>
-        <p class="text-xs text-muted">
-          {{ serverRestrictions ? t('changeSet.checklist.afterMerge') : t('changeSet.checklist.beforeMerge') }}
-        </p>
-        <MergeChecklist :items="checklist" />
-      </section>
-
-      <ConflictPanel
-        v-if="open && cs.conflicts.length"
-        :conflicts="cs.conflicts"
-        :api="path('/conflicts')"
-        :can-resolve="writable && canWrite"
-        @accept-target="(conflictPath: string) => { confirming = { kind: 'accept', path: conflictPath } }"
-      />
-
-      <ChangeSetContent
-        v-if="open"
-        :key="`content-${cs.id}`"
-        :change-set-api="path('/workspace')"
-        :base-api="path('/workspace?at=base')"
-        :source-api="cs.kind === 'merge-change-set' ? path('/workspace?at=source') : undefined"
-        :changes-api="path('/changes')"
-        :semantic-api="context.api('/semantic')"
-        :assets-api="path('/assets')"
-        :change-set-id="cs.id"
-        :version="contentVersion"
-        :write-sequence="cs.writeSequence"
-        :paths="contentPaths"
-        :node-link="specNodeLink"
-        @state="(value) => { contentState = value }"
-      />
-      <ImpactPanel
-        v-if="open"
-        :key="`impact-${cs.id}`"
-        :api="path()"
-        :threads-api="context.api('/review-threads')"
-        :semantic-api="context.api('/semantic')"
-        :change-set-id="cs.id"
-        :version="contentVersion"
-        :confirmations="impactData"
-        :confirmations-error="impactConfirmations.error.value"
-        :at="threadAt"
-        :viewer="threadViewer"
-        :node-link="specNodeLink"
-        :mentions="mentions"
-        @changed="threadsChanged()"
-        @retry="impactConfirmations.refresh()"
-      />
-      <WbLoadError
-        v-if="open && evaluation.error.value"
-        :title="t('changeSet.approvals.loadError')"
-        :error="evaluation.error.value"
-        @retry="evaluation.refresh()"
-      />
-      <WbLoadError
-        v-if="open && roles.error.value"
-        :title="t('roles.loadError')"
-        :error="roles.error.value"
-        data-approval-roles-error
-        @retry="roles.refresh()"
-      />
-      <ApprovalPanel
-        v-if="open && evaluation.data.value"
-        :evaluation="evaluation.data.value"
-        :my-account-id="me"
-        :held-role-ids="context.membership.value?.roleIds ?? []"
-        :roles="roles.data.value ?? []"
-        :authored-categories="authoredCategories"
-        :can-approve="!approveBlocked && !roles.error.value"
-        :approve-blocked-reason="approveBlocked"
-        :can-withdraw="open && !pending && !context.refusal('changeset.approve') && Boolean(context.membership.value)"
-        :pending="acting.pending.value"
-        @approve="approve"
-        @withdraw="withdraw"
-      />
-
-      <ReviewThreadsPanel
-        :key="cs.id"
-        :api="context.api('/review-threads')"
-        :target="{ changeSetId: cs.id }"
-        :version="contentVersion"
-        :openable="open"
-        :at="threadAt"
-        :viewer="threadViewer"
-        :mentions="mentions"
-        @changed="blockers.refresh()"
-      />
-
-      <ReadinessPanel
-        v-if="open"
-        :key="`readiness-${cs.id}`"
-        :api="path()"
-        :semantic-api="context.api('/semantic')"
-        :handoff-api="context.api('/handoff')"
-        :change-set-id="cs.id"
-        :version="contentVersion"
-        :node-link="specNodeLink"
-      />
-
-      <!-- 提早提示（23 §4 第 3 點） -->
-      <UAlert
-        v-if="open && cs.overlaps.length"
-        color="info"
-        variant="subtle"
-        icon="i-lucide-git-fork"
-        :title="t('changeSet.overlaps.title', { n: cs.overlaps.length }, cs.overlaps.length)"
-        data-change-set-overlaps
-      >
-        <template #description>
-          <p>{{ t('changeSet.overlaps.description') }}</p>
-          <ul class="mt-1 space-y-1">
-            <li
-              v-for="overlap in cs.overlaps"
-              :key="overlap.changeSetId"
+          <ConflictPanel
+            v-if="open && cs.conflicts.length"
+            :conflicts="cs.conflicts"
+            :api="path('/conflicts')"
+            :can-resolve="writable && canWrite"
+            @accept-target="(conflictPath: string) => { confirming = { kind: 'accept', path: conflictPath } }"
+          />
+          <ChangeSetContent
+            v-if="open"
+            :key="`content-${cs.id}`"
+            :change-set-api="path('/workspace')"
+            :base-api="path('/workspace?at=base')"
+            :source-api="cs.kind === 'merge-change-set' ? path('/workspace?at=source') : undefined"
+            :changes-api="path('/changes')"
+            :semantic-api="context.api('/semantic')"
+            :assets-api="path('/assets')"
+            :change-set-id="cs.id"
+            :version="contentVersion"
+            :write-sequence="cs.writeSequence"
+            :paths="contentPaths"
+            :node-link="specNodeLink"
+            @state="(value) => { contentState = value }"
+          />
+          <ImpactPanel
+            v-if="open"
+            :key="`impact-${cs.id}`"
+            :api="path()"
+            :threads-api="context.api('/review-threads')"
+            :semantic-api="context.api('/semantic')"
+            :change-set-id="cs.id"
+            :version="contentVersion"
+            :confirmations="impactData"
+            :confirmations-error="impactConfirmations.error.value"
+            :at="threadAt"
+            :viewer="threadViewer"
+            :node-link="specNodeLink"
+            :mentions="mentions"
+            @changed="threadsChanged()"
+            @retry="impactConfirmations.refresh()"
+          />
+          <ReadinessPanel
+            v-if="open"
+            :key="`readiness-${cs.id}`"
+            :api="path()"
+            :semantic-api="context.api('/semantic')"
+            :handoff-api="context.api('/handoff')"
+            :change-set-id="cs.id"
+            :version="contentVersion"
+            :node-link="specNodeLink"
+          />
+          <!-- 提早提示（23 §4 第 3 點）：一行，展開才看是哪些（D449 (5)）。 -->
+          <UAlert
+            v-if="open && cs.overlaps.length"
+            color="info"
+            variant="subtle"
+            icon="i-lucide-git-fork"
+            :title="t('changeSet.overlaps.title', { n: cs.overlaps.length }, cs.overlaps.length)"
+            data-change-set-overlaps
+          >
+            <template #description>
+              <details class="group">
+                <summary class="flex min-h-(--wb-target) cursor-pointer list-none items-center gap-1">
+                  <UIcon
+                    name="i-lucide-chevron-right"
+                    class="size-4 shrink-0 transition-transform group-open:rotate-90"
+                  />
+                  {{ t('changeSet.overlaps.show') }}
+                </summary>
+                <p>{{ t('changeSet.overlaps.description') }}</p>
+                <ul class="mt-1 space-y-1">
+                  <li
+                    v-for="overlap in cs.overlaps"
+                    :key="overlap.changeSetId"
+                  >
+                    <ULink
+                      :to="`/projects/${encodeURIComponent(context.slug.value)}/change-sets/${encodeURIComponent(overlap.changeSetId)}`"
+                      class="inline-flex min-h-(--wb-target) items-center font-medium underline"
+                    >
+                      <bdi>{{ overlap.title }}</bdi>
+                    </ULink>
+                    <span
+                      class="ms-1 font-mono text-xs"
+                      translate="no"
+                    >{{ overlap.paths.join(', ') }}</span>
+                  </li>
+                </ul>
+              </details>
+            </template>
+          </UAlert>
+          <AssetPanel
+            v-if="open"
+            :api="path('/assets')"
+            :version="contentVersion"
+            :can-write="writable && canWrite"
+            @changed="refreshAll()"
+          />
+          <TopicPanel
+            v-if="open"
+            :key="`topics-${cs.id}`"
+            :api="path('/topics')"
+            :assets-api="path('/assets')"
+            :version="contentVersion"
+            :node-link="specNodeLink"
+          />
+          <FixturePanel
+            v-if="open"
+            :key="`fixtures-${cs.id}`"
+            :api="path('/fixtures')"
+            :version="contentVersion"
+            :node-link="specNodeLink"
+          />
+          <!-- 檔案和作者 -->
+          <section
+            class="space-y-2 rounded-lg border border-default p-4"
+            aria-labelledby="files-heading"
+            data-change-set-files
+          >
+            <h3
+              id="files-heading"
+              class="text-sm font-semibold text-highlighted"
             >
-              <ULink
-                :to="`/projects/${encodeURIComponent(context.slug.value)}/change-sets/${encodeURIComponent(overlap.changeSetId)}`"
-                class="inline-flex min-h-(--wb-target) items-center font-medium underline"
+              {{ t('changeSet.files.title', { n: cs.changedPaths.length }, cs.changedPaths.length) }}
+            </h3>
+            <!-- 路徑是給要查檔案的人看的：「改了什麼」已經列出改了哪些節點，這裡預設收起來。 -->
+            <details
+              v-if="cs.changedPaths.length"
+              class="group text-xs"
+              data-change-set-file-list
+            >
+              <summary class="flex min-h-(--wb-target) cursor-pointer list-none items-center gap-1 text-muted">
+                <UIcon
+                  name="i-lucide-chevron-right"
+                  class="size-4 shrink-0 transition-transform group-open:rotate-90"
+                />
+                {{ t('changeSet.files.show') }}
+              </summary>
+              <ul class="space-y-0.5 font-mono">
+                <li
+                  v-for="changed in cs.changedPaths"
+                  :key="changed"
+                  translate="no"
+                >
+                  <bdi>{{ changed }}</bdi>
+                </li>
+              </ul>
+            </details>
+            <p
+              v-else
+              class="text-xs text-muted"
+            >
+              {{ t('changeSet.files.none') }}
+            </p>
+            <template v-if="cs.kind === 'merge-change-set'">
+              <h4 class="pt-2 text-xs font-semibold text-highlighted">
+                {{ t('changeSet.files.reviewPaths') }}
+              </h4>
+              <ul
+                class="space-y-0.5 text-xs"
+                data-change-set-review-paths
               >
-                <bdi>{{ overlap.title }}</bdi>
-              </ULink>
+                <li
+                  v-for="item in cs.reviewPaths"
+                  :key="item.path"
+                  class="flex flex-wrap gap-2"
+                >
+                  <bdi
+                    class="font-mono"
+                    translate="no"
+                  >{{ item.path }}</bdi>
+                  <code
+                    v-if="item.category"
+                    class="font-mono text-muted"
+                    translate="no"
+                  >{{ item.category }}</code>
+                  <span
+                    v-else
+                    class="text-error"
+                    data-review-path-unclassified
+                  >{{ t('changeSet.files.unclassified') }}</span>
+                </li>
+              </ul>
+              <h4
+                v-if="cs.externalCommits.length"
+                class="pt-2 text-xs font-semibold text-highlighted"
+              >
+                {{ t('changeSet.files.externalCommits') }}
+              </h4>
+              <ul class="space-y-0.5 text-xs">
+                <li
+                  v-for="external in cs.externalCommits"
+                  :key="external.commit"
+                >
+                  <code
+                    class="font-mono"
+                    translate="no"
+                  >{{ short(external.commit) }}</code>
+                  <span
+                    class="ms-1 font-mono text-muted"
+                    translate="no"
+                  >{{ external.paths.join(', ') }}</span>
+                </li>
+              </ul>
+            </template>
+            <h4 class="pt-2 text-xs font-semibold text-highlighted">
+              {{ t('changeSet.files.authors') }}
+            </h4>
+            <ul class="space-y-0.5 text-xs">
+              <li
+                v-for="author in cs.authors"
+                :key="`${author.accountId}:${author.via}`"
+              >
+                <bdi>{{ author.displayName }}</bdi>
+                <span v-if="viaLabel(author.via)"> · {{ viaLabel(author.via) }}</span>
+                <code
+                  class="ms-1 font-mono text-muted"
+                  translate="no"
+                >{{ author.categories.join(', ') }}</code>
+              </li>
+            </ul>
+          </section>
+        </div>
+        <!-- 右欄：狀態、核准、合併前的清單和留言串，捲動內容時留在旁邊（D449 (1)）。 -->
+        <aside
+          class="min-w-0 space-y-4 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-9rem)] lg:self-start lg:overflow-y-auto lg:pe-1"
+          :aria-label="t('changeSet.side.label')"
+          data-change-set-side
+        >
+          <!-- 現在的狀態（D449 (4)）：一句話；作者的草稿在這裡標成待核准。 -->
+          <section
+            v-if="open"
+            class="space-y-3 rounded-lg border border-default p-4"
+            aria-labelledby="status-heading"
+            data-change-set-actions
+          >
+            <h3
+              id="status-heading"
+              class="text-sm font-semibold text-highlighted"
+            >
+              {{ t('changeSet.status.title') }}
+            </h3>
+            <p
+              class="text-sm text-default"
+              :data-change-set-status="pending ? 'pending' : status.kind"
+              :data-change-set-status-key="status.kind === 'blocked' && !pending ? status.key : undefined"
+              aria-live="polite"
+            >
+              {{ statusSentence }}
               <span
-                class="ms-1 font-mono text-xs"
-                translate="no"
-              >{{ overlap.paths.join(', ') }}</span>
-            </li>
-          </ul>
-        </template>
-      </UAlert>
-
-      <AssetPanel
-        v-if="open"
-        :api="path('/assets')"
-        :version="contentVersion"
-        :can-write="writable && canWrite"
-        @changed="refreshAll()"
-      />
-
-      <TopicPanel
-        v-if="open"
-        :key="`topics-${cs.id}`"
-        :api="path('/topics')"
-        :assets-api="path('/assets')"
-        :version="contentVersion"
-        :node-link="specNodeLink"
-      />
-
-      <FixturePanel
-        v-if="open"
-        :key="`fixtures-${cs.id}`"
-        :api="path('/fixtures')"
-        :version="contentVersion"
-        :node-link="specNodeLink"
-      />
-
-      <!-- 檔案和作者 -->
-      <section
-        class="space-y-2 rounded-lg border border-default p-4"
-        aria-labelledby="files-heading"
-        data-change-set-files
-      >
-        <h3
-          id="files-heading"
-          class="text-sm font-semibold text-highlighted"
-        >
-          {{ t('changeSet.files.title', { n: cs.changedPaths.length }, cs.changedPaths.length) }}
-        </h3>
-        <!-- 路徑是給要查檔案的人看的：「改了什麼」已經列出改了哪些節點，這裡預設收起來。 -->
-        <details
-          v-if="cs.changedPaths.length"
-          class="group text-xs"
-          data-change-set-file-list
-        >
-          <summary class="flex min-h-(--wb-target) cursor-pointer list-none items-center gap-1 text-muted">
-            <UIcon
-              name="i-lucide-chevron-right"
-              class="size-4 shrink-0 transition-transform group-open:rotate-90"
+                v-if="statusMore"
+                class="text-muted"
+                data-change-set-status-more
+              >{{ t('changeSet.status.more', { n: statusMore }, statusMore) }}</span>
+            </p>
+            <UButton
+              v-if="cs.draft && isAuthor"
+              icon="i-lucide-eye"
+              :label="t('changeSet.ready.button')"
+              :disabled="!writable || acting.pending.value"
+              data-change-set-ready
+              @click="markReady"
             />
-            {{ t('changeSet.files.show') }}
-          </summary>
-          <ul class="space-y-0.5 font-mono">
-            <li
-              v-for="changed in cs.changedPaths"
-              :key="changed"
-              translate="no"
-            >
-              <bdi>{{ changed }}</bdi>
-            </li>
-          </ul>
-        </details>
-        <p
-          v-else
-          class="text-xs text-muted"
-        >
-          {{ t('changeSet.files.none') }}
-        </p>
-        <template v-if="cs.kind === 'merge-change-set'">
-          <h4 class="pt-2 text-xs font-semibold text-highlighted">
-            {{ t('changeSet.files.reviewPaths') }}
-          </h4>
-          <ul
-            class="space-y-0.5 text-xs"
-            data-change-set-review-paths
+          </section>
+          <WbLoadError
+            v-if="open && evaluation.error.value"
+            :title="t('changeSet.approvals.loadError')"
+            :error="evaluation.error.value"
+            @retry="evaluation.refresh()"
+          />
+          <WbLoadError
+            v-if="open && roles.error.value"
+            :title="t('roles.loadError')"
+            :error="roles.error.value"
+            data-approval-roles-error
+            @retry="roles.refresh()"
+          />
+          <ApprovalPanel
+            v-if="open && evaluation.data.value"
+            :evaluation="evaluation.data.value"
+            :my-account-id="me"
+            :held-role-ids="context.membership.value?.roleIds ?? []"
+            :roles="roles.data.value ?? []"
+            :authored-categories="authoredCategories"
+            :can-approve="!approveBlocked && !roles.error.value"
+            :approve-blocked-reason="approveBlocked"
+            :can-withdraw="open && !pending && !context.refusal('changeset.approve') && Boolean(context.membership.value)"
+            :pending="acting.pending.value"
+            @approve="approve"
+            @withdraw="withdraw"
+          />
+          <section
+            v-if="open"
+            class="space-y-2"
+            aria-labelledby="checklist-heading"
           >
-            <li
-              v-for="item in cs.reviewPaths"
-              :key="item.path"
-              class="flex flex-wrap gap-2"
+            <h3
+              id="checklist-heading"
+              class="text-sm font-semibold text-highlighted"
             >
-              <bdi
-                class="font-mono"
-                translate="no"
-              >{{ item.path }}</bdi>
-              <code
-                v-if="item.category"
-                class="font-mono text-muted"
-                translate="no"
-              >{{ item.category }}</code>
-              <span
-                v-else
-                class="text-error"
-                data-review-path-unclassified
-              >{{ t('changeSet.files.unclassified') }}</span>
-            </li>
-          </ul>
-          <h4
-            v-if="cs.externalCommits.length"
-            class="pt-2 text-xs font-semibold text-highlighted"
+              {{ t('changeSet.checklist.title') }}
+            </h3>
+            <p class="text-xs text-muted">
+              {{ serverRestrictions ? t('changeSet.checklist.afterMerge') : t('changeSet.checklist.beforeMerge') }}
+            </p>
+            <MergeChecklist :items="checklist" />
+          </section>
+          <!-- merge 在清單下面，不能按時寫出第一個原因（D449 (5)）；結果不明時「再 merge 一次」在上方的橫幅裡。 -->
+          <div
+            v-if="open && canMergePermission && !pending"
+            class="space-y-1"
+            data-change-set-merge-area
           >
-            {{ t('changeSet.files.externalCommits') }}
-          </h4>
-          <ul class="space-y-0.5 text-xs">
-            <li
-              v-for="external in cs.externalCommits"
-              :key="external.commit"
+            <UButton
+              icon="i-lucide-git-merge"
+              :variant="canMerge ? 'solid' : 'outline'"
+              :color="canMerge ? 'primary' : 'neutral'"
+              :label="t('changeSet.merge.button')"
+              :disabled="!canMerge || acting.pending.value"
+              data-change-set-merge
+              @click="confirming = { kind: 'merge' }"
+            />
+            <p
+              v-if="!canMerge && status.kind === 'blocked'"
+              class="text-xs text-muted"
+              data-change-set-merge-reason
             >
-              <code
-                class="font-mono"
-                translate="no"
-              >{{ short(external.commit) }}</code>
-              <span
-                class="ms-1 font-mono text-muted"
-                translate="no"
-              >{{ external.paths.join(', ') }}</span>
-            </li>
-          </ul>
-        </template>
-        <h4 class="pt-2 text-xs font-semibold text-highlighted">
-          {{ t('changeSet.files.authors') }}
-        </h4>
-        <ul class="space-y-0.5 text-xs">
-          <li
-            v-for="author in cs.authors"
-            :key="`${author.accountId}:${author.via}`"
-          >
-            <bdi>{{ author.displayName }}</bdi>
-            <span v-if="viaLabel(author.via)"> · {{ viaLabel(author.via) }}</span>
-            <code
-              class="ms-1 font-mono text-muted"
-              translate="no"
-            >{{ author.categories.join(', ') }}</code>
-          </li>
-        </ul>
-      </section>
+              {{ statusSentence }}
+            </p>
+          </div>
+          <ReviewThreadsPanel
+            :key="cs.id"
+            :api="context.api('/review-threads')"
+            :target="{ changeSetId: cs.id }"
+            :version="contentVersion"
+            :openable="open"
+            :at="threadAt"
+            :viewer="threadViewer"
+            :mentions="mentions"
+            @changed="blockers.refresh()"
+          />
+        </aside>
+      </div>
     </template>
 
     <WbConfirmDialog

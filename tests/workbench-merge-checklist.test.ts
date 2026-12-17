@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { blockedBeforeMerge, mergeChecklist, type ChecklistInput } from '../app/utils/merge-checklist'
+import { mergeStatus } from '../app/utils/merge-status'
 import { approvalRoleChoices, defaultApprovalRoles } from '../app/utils/approval-roles'
 import { lineDiff, stableJson, visibleSegments } from '../app/utils/line-diff'
 
@@ -158,5 +159,25 @@ describe('the Workspace content shown for review (D182)', () => {
 		expect(visibleSegments('plain')).toEqual([{ text: 'plain', invisible: false }])
 		// 不是 Cf、但顯示成空白的填充字元也標出來。
 		expect(visibleSegments('a\u3164b\u2800').filter(segment => segment.invisible).map(segment => segment.text)).toEqual(['<U+3164>', '<U+2800>'])
+	})
+})
+
+describe('the status sentence on the change set page (D449 (4))', () => {
+	it('names the first unmet item in the order draft, impact, approvals, blocking threads, then the rest', () => {
+		const all = mergeChecklist({ ...ready, draft: true, conflictCount: 1, approvalsSatisfied: false, blockingThreads: 2, impact: { confirmations: true, finalizers: false } })
+		expect(mergeStatus(all)).toEqual({ kind: 'blocked', key: 'merge.draft', more: 4 })
+		expect(mergeStatus(mergeChecklist({ ...ready, conflictCount: 1, approvalsSatisfied: false, blockingThreads: 2, impact: { confirmations: true, finalizers: false } }))).toEqual({ kind: 'blocked', key: 'merge.impact_confirmations', more: 3 })
+		expect(mergeStatus(mergeChecklist({ ...ready, conflictCount: 1, approvalsSatisfied: false, blockingThreads: 2 }))).toEqual({ kind: 'blocked', key: 'merge.approvals', more: 2 })
+		expect(mergeStatus(mergeChecklist({ ...ready, conflictCount: 1, blockingThreads: 2 }))).toEqual({ kind: 'blocked', key: 'merge.review_threads', more: 1 })
+		// 其他項目照清單的順序。
+		expect(mergeStatus(mergeChecklist({ ...ready, conflictCount: 1, mergeClaimCommit: 'c'.repeat(40) }))).toEqual({ kind: 'blocked', key: 'merge.conflicts', more: 1 })
+		expect(mergeStatus(mergeChecklist({ ...ready, serverRestrictions: ['merge.empty'] }))).toEqual({ kind: 'blocked', key: 'merge.empty', more: 0 })
+	})
+
+	it('waits for what the page has not read, and says whether anything is left to the merge', () => {
+		const unread = Object.fromEntries(Object.entries(ready).filter(([key]) => key !== 'approvalsSatisfied')) as ChecklistInput
+		expect(mergeStatus(mergeChecklist(unread))).toEqual({ kind: 'loading' })
+		expect(mergeStatus(mergeChecklist(ready))).toEqual({ kind: 'ready', atMerge: true })
+		expect(mergeStatus(mergeChecklist({ ...ready, impact: { confirmations: false, finalizers: false }, serverRestrictions: [] }))).toEqual({ kind: 'ready', atMerge: false })
 	})
 })
