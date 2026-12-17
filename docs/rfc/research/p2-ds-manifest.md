@@ -2,8 +2,8 @@
 
 [← 索引](../README.md)
 
-- 狀態：**研究紀錄**，〔草案〕。全部是提案；owner 確認、記進 decisions.md 之後才算數（D116：manifest schema 在第 2 階段開工前決定）。這份文件不改 RFC 正文和 decisions.md。
-- 結果：§7 的 M1，2026-12-17 owner 選 1（specdesk 提供），記為 D446。其餘欄位仍是草案。
+- 狀態：**已定案**（D448，2026-12-17 owner 確認整份草稿；M1 見 D446）。原本是〔草案〕；文中的「提案」都已一併採用。之後修改 manifest 要先改 decisions.md。
+- 結果：§7 的 M1，2026-12-17 owner 選 1（specdesk 提供），記為 D446；其餘部分記為 D448。
 - 範圍：D41 的靜態 manifest、export interface 的執行期那一半（套件的 JS 要提供什麼），和上傳時伺服器做的靜態檢查。大小上限的數值照 D116 在實作時決定。
 - 依據：[13](../domains/13-design-system.md)（D30、D33–D42、D52、D101、D157、D161）、[14](../domains/14-ui-spec.md) §2.2（D105、D107、D108）、[15](../domains/15-i18n.md)（D15、D48、D53、D102）、uiux 的 Adapter Contract（`src/adapter-entry/index.d.ts`，uiux `1e82b6db`），和 [widget-core 的查證](p2-widget-core-check.md)。
 - 附件：[p2-ds-manifest.schema.json](p2-ds-manifest.schema.json)（JSON Schema 2020-12 草稿）。§3 的例子用 Python `jsonschema` 4.26 對這份 schema 驗證過，沒有錯誤；拿 `../` 開頭的路徑和絕對路徑測過，都會被擋。
@@ -143,7 +143,7 @@ widget-core 規定一個應用程式只能載入一份 Core（widget repo 的 `p
 ## 8. 和 D407 (2) 的關係
 
 - `widgetRefFields` 不論 Widget ID 是不是內部 ID 都需要（驗證引用的 widget 存在）；內部 ID 時還用來在複製和轉正時換 ID。
-- Widget 名稱如果照查證 §2.2 放在節點的 `meta`，manifest 不受影響；但範例的 `source` 也要照同一個規則（範例的 `id` 只在範例內有效，不必是內部 ID）。
+- D445 定案：widget 的 `key` 放在節點的 `meta`，manifest 不受影響；範例的 `source` 也照同一個規則，`key` 放 `meta`（範例的 `id` 只在範例內有效，不必是 specdesk 配發的內部 ID）。
 - 以 ID 定位的撰寫操作只用到 catalog 的 `config`、`slots`、`state`，和選哪一種撰寫操作無關。
 
 ## 9. 留到實作的

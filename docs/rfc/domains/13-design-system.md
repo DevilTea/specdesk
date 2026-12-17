@@ -133,7 +133,7 @@
 ## 8. 問題紀錄
 
 1. ~~**B12 隔離的具體做法**~~：見 §5（D101）。
-2. 〔時機已定：D116〕**大小上限的數值**、manifest schema 的細節：manifest schema 是外部產製的套件要遵守的契約，在第 2 階段開工前決定；大小上限的數值在實作時決定（D116）。
+2. 〔時機已定：D116〕**大小上限的數值**：在實作時決定（D116）。manifest schema 已定案，見 [research/p2-ds-manifest](../research/p2-ds-manifest.md) 和它的 JSON Schema〔共識：D448〕。
 
 ## 9. 參考資料〔背景〕
 
