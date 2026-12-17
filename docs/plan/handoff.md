@@ -514,6 +514,15 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 
 - **建立 token 的表單一開始不勾任何權限**：22 §1.2 只規定上限和「建立時可以再縮小」，沒有規定表單預設勾什麼。原本選了類型或職責就把上限裡能授予 Agent token 的權限全勾上（包括撰寫和 `handoff.deliver`），容易沒注意就帶上寫入權限。現在一開始都不勾、表單說明沒勾就是唯讀；上限縮小（換類型、改職責）時只拿掉超出上限的，不會替成員勾回。`POST /tokens` 沒帶 `permissions` 時照舊選上限裡能授予 Agent token 的部分，那是 API 的約定，這次不改。
 
+### 1.2.20 MCP 審查的修正（2026-12-17）
+
+在 homelab 上用唯讀 MCP token 審查試寫變更集時發現的三點 MCP 問題，owner 決定修（token 表單的那一點見 §1.2.19）。四點都對照程式確認過。24 §1 說工具的名稱和參數在實作時決定，下面是 Claude 自己定的判讀：
+
+- **`get_changes` 的節點帶顯示名稱**：每個節點多 `title`（head 的；`removed` 是 base 的）：Rule 是 statement 的顯示字串，其他資源是標題，Asset 是名稱，例子列是空字串、另外帶持有它的 Scenario 的標題 `holderTitle`。HTTP 的 `/changes` 是同一份 body，Workbench 自己另外查名稱，畫面沒有變。
+- **`validate_change_set` 標出 base 上就有的診斷**：validate 檢查的是整個 Workspace，原本分不出哪些診斷是這個變更集造成的。現在在變更集的 base（目標分支同步到的 commit）上跑同一組檢查，等級、診斷碼、檔案、位置、節點、目標都相同的診斷標 `preExisting: true`（同樣的有幾筆就最多標幾筆），回應多 `base` 和每個等級的 `preExisting` 數量。不比訊息：Lifecycle 的反例等文字可能因為不相關的修改而不同。base 讀不到（Git 資料遺失）時不標，兩個欄位是 null。代價是每次 validate 多跑一次 base 的檢查（base 的索引照 tree 快取，Lifecycle 檢查照內容快取）。merge 前的限制不變。
+- **`validate_change_set` 的診斷帶所在的資源和 key 檢視的位置**：每筆多 `resource`（種類、ID、標題），Lifecycle 檔案裡的多 `keyPath`（元素換成 key 的位置）。D353 規定 validate 維持元素格式的 ID 位置，所以 `path` 不改，只另外加欄位〔推得：D353〕。這也部分處理了 §1.3「同一筆 Lifecycle 發現在交接裡有兩種位置寫法」：validate 的這一層現在兩種寫法都有；交接的 `readiness` 還是只有 ID 的路徑。
+- **沒有做的**：`get_impact` 的 `sources` 和 `affected` 還是只有 ID 沒有名稱，這次審查沒有提到，沒有順手改。
+
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
 這些是 review 時發現、判斷不擋 merge、留到之後處理的事。處理前照 AGENTS.md 確認 RFC 有沒有依據。
