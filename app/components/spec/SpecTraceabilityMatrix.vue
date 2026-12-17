@@ -2,7 +2,7 @@
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
-import type { CoverageAnchorStatus, CoverageCheckMark } from '../../../src/platform/semantic/coverage'
+import type { CoverageAnchorStatus, CoverageCheckMark, CoverageLevelCounts, EvidenceLevel } from '../../../src/platform/semantic/coverage'
 import type { TraceabilityRow } from '../../../src/platform/semantic/traceability-view'
 import type { SemanticTraceabilityView } from '../../../src/server/projects/semantic-views'
 import WbLoadError from '../workbench/WbLoadError.vue'
@@ -107,6 +107,9 @@ const filter = computed({
 
 const label = (prefix: string, value: string): string => te(`${prefix}.${value}`) ? t(`${prefix}.${value}`) : value
 const markLabel = (mark: CoverageCheckMark): string => label('spec.mark', mark.source)
+/** 依層級由弱到強列出「層級 數量」，給摘要列用；數量是零的也列，才看得出哪一層一條都沒有。 */
+const LEVELS: readonly EvidenceLevel[] = ['structure', 'examples', 'sampled', 'proved']
+const levelCounts = (counts: CoverageLevelCounts): string => LEVELS.map(level => `${label('spec.level', level)} ${counts[level]}`).join(t('spec.matrix.levelSeparator'))
 
 const EVIDENCE_ICONS: Readonly<Record<string, string>> = { scenario: 'i-lucide-list-checks', decision_table: 'i-lucide-table-2', invariant_anchor: 'i-lucide-route', accepted: 'i-lucide-user-check' }
 /** 錨點狀態的語氣：算依據的、只是資訊的，其餘是要注意的。顏色之外一定有圖示和文字。 */
@@ -179,6 +182,17 @@ function details(row: TraceabilityRow): readonly Detail[] {
           v-if="props.feature"
           class="text-muted"
         >{{ t('spec.matrix.workspace', { counted: view.workspace.counted, covered: view.workspace.covered, gaps: view.workspace.gaps }) }}</span>
+      </p>
+      <p
+        v-if="view"
+        class="text-sm text-default"
+        data-spec-matrix-levels
+      >
+        {{ t('spec.matrix.byLevel', { levels: levelCounts(view.summary.byLevel) }) }}
+        <span
+          v-if="props.feature"
+          class="text-muted"
+        >{{ t('spec.matrix.byLevelWorkspace', { levels: levelCounts(view.workspace.byLevel) }) }}</span>
       </p>
       <p
         v-if="view"
@@ -357,6 +371,18 @@ function details(row: TraceabilityRow): readonly Detail[] {
                     v-else
                     class="space-y-1.5"
                   >
+                    <li
+                      v-if="item.row.strongestLevel"
+                      class="flex items-center gap-1.5"
+                    >
+                      <UBadge
+                        color="success"
+                        variant="subtle"
+                        icon="i-lucide-shield-check"
+                        :label="t('spec.matrix.strongest', { level: label('spec.level', item.row.strongestLevel) })"
+                        :data-spec-matrix-strongest="item.row.strongestLevel"
+                      />
+                    </li>
                     <li
                       v-for="(evidence, index) in item.row.evidence"
                       :key="index"

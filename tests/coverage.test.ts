@@ -9,7 +9,7 @@ import { pinDigestOf } from '../src/platform/impact/semantic-diff'
 import type { Anchor } from '../src/platform/semantic/anchors'
 import { applySemanticBatch, SemanticBatchError, type SemanticOperation } from '../src/platform/semantic/batch'
 import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
-import { anchorCell, clearCoverageCaches, computeCoverage, LIFECYCLE_ANALYSIS_ASSUMPTIONS, lifecycleFacts, lifecycleView, necessaryAssertionFailures, type CoverageDecision, type CoverageReport, type CoverageRow, type LifecycleView } from '../src/platform/semantic/coverage'
+import { anchorCell, clearCoverageCaches, computeCoverage, EVIDENCE_LEVELS, LIFECYCLE_ANALYSIS_ASSUMPTIONS, lifecycleFacts, lifecycleView, necessaryAssertionFailures, strongestEvidenceLevel, type CoverageDecision, type CoverageReport, type CoverageRow, type LifecycleView } from '../src/platform/semantic/coverage'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { lifecycleCompiledName, lifecycleElementIdOfName, lifecycleElementsDigest, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 import { lifecycleModelOf } from '../src/platform/semantic/lifecycle-model'
@@ -195,7 +195,31 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 		for (const evidence of several.evidence) expect(evidence.claim.length).toBeGreaterThan(0)
 
 		expect(report.columns).toEqual(['scenario', 'lifecycle'])
-		expect(report.summary).toEqual({ counted: 16, covered: 8, gaps: 8, normalization: { counted: 16, structured: 13, notNeeded: 0, hints: 0 } })
+		expect(report.summary).toEqual({ counted: 16, covered: 8, gaps: 8, byLevel: { structure: 5, examples: 0, sampled: 0, proved: 3 }, normalization: { counted: 16, structured: 13, notNeeded: 0, hints: 0 } })
+	})
+
+	it('marks each covered Rule with its strongest evidence level and counts the covered Rules by it, without changing what counts as covered (D451 (6); D264, D306)', async () => {
+		const engine = await setup()
+		await fixture(engine)
+		const report = await computeCoverage(await indexOf(engine))
+		for (const row of report.rows) {
+			if (row.status === 'gap') {
+				expect(row).not.toHaveProperty('strongestLevel')
+				continue
+			}
+			const levels = row.evidence.map(evidence => EVIDENCE_LEVELS.indexOf(evidence.level))
+			expect(row.strongestLevel).toBe(EVIDENCE_LEVELS[Math.max(...levels)])
+		}
+		const byLevel = report.summary.byLevel
+		expect(EVIDENCE_LEVELS.reduce((sum, level) => sum + byLevel[level], 0)).toBe(report.summary.covered)
+		for (const level of EVIDENCE_LEVELS) expect(byLevel[level]).toBe(report.rows.filter(row => row.strongestLevel === level).length)
+	})
+
+	it('picks the strongest of the evidence levels, from structure up to proved, and none for no evidence (D451 (6); D306)', () => {
+		expect(strongestEvidenceLevel([])).toBeUndefined()
+		expect(strongestEvidenceLevel([{ level: 'structure' }])).toBe('structure')
+		expect(strongestEvidenceLevel([{ level: 'sampled' }, { level: 'structure' }, { level: 'examples' }])).toBe('sampled')
+		expect(strongestEvidenceLevel([{ level: 'examples' }, { level: 'proved' }, { level: 'sampled' }])).toBe('proved')
 	})
 
 	it('reports a condition Rule without other evidence as a coverage gap, even when its event is on a derived path (acceptance 4)', async () => {

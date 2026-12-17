@@ -329,6 +329,13 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await r2.locator('[data-spec-evidence-level]').evaluateAll(items => items.map(item => item.getAttribute('data-spec-evidence-level')))).toEqual(['examples', 'proved'])
 			expect((await r2.locator('[data-spec-evidence-kind="decision_table"]').innerText()).trim()).toBe('Decision table')
 			expect((await r2.locator('[data-spec-evidence-level="proved"]').innerText()).trim()).toBe('Level: proved')
+			// 每條有依據的 Rule 標出最強的層級，摘要依最強層級數（D451 (6)）；缺口沒有。
+			expect((await r2.locator('[data-spec-matrix-strongest]').innerText()).trim()).toBe('Strongest: proved')
+			const strongest = await attributes(page, '[data-spec-matrix-strongest]', 'data-spec-matrix-strongest')
+			expect(strongest).toHaveLength(3)
+			const LEVEL_LABELS = { structure: 'structurally correct', examples: 'examples evaluate consistently', sampled: 'sampling passed', proved: 'proved' } as const
+			const counted = Object.entries(LEVEL_LABELS).map(([level, text]) => `${text} ${strongest.filter(item => item === level).length}`).join(' · ')
+			expect((await matrix.locator('[data-spec-matrix-levels]').innerText()).trim()).toBe(`Rules with a basis by strongest level: ${counted}`)
 			// 空格就是缺口。
 			expect(await matrix.locator('[data-spec-matrix-gap]').count()).toBe(2)
 			expect(await matrix.locator(`[data-spec-matrix-row="${ids.r4}"] [data-spec-evidence]`).count()).toBe(0)
@@ -351,6 +358,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(search(page).get('feature')).toBe(ids.x)
 			expect(await matrix.locator('[data-spec-matrix-summary]').innerText()).toContain('Whole Workspace. Rules: 5 · With a basis: 3 · Gaps: 2')
 			expect((await matrix.locator('[data-spec-matrix-normalization]').innerText()).replace(/\s+/gu, ' ').trim()).toBe('Normalization: 0 of 1 rules have structured content Whole Workspace: 3 of 5')
+			expect(await matrix.locator('[data-spec-matrix-levels]').innerText()).toContain('Whole Workspace: structurally correct')
 			await matrix.locator('[data-spec-matrix-filter]').click()
 			await page.getByRole('option', { name: 'All features', exact: true }).click()
 			await expect.poll(() => page.locator('[data-spec-matrix-row]').count(), { timeout: 15_000 }).toBe(5)

@@ -2,13 +2,13 @@ import type { Diagnostic } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { anchorsOf } from './anchors'
 import type { RuleBoundaryCoverage } from './boundary-coverage'
-import type { CoverageCheckMark, CoverageEvidence, CoverageFinding, CoverageLifecycleCell, CoverageReport, CoverageRowStatus, CoverageScenarioCell } from './coverage'
-import { TRACEABILITY_COLUMNS } from './coverage'
+import type { CoverageCheckMark, CoverageEvidence, CoverageFinding, CoverageLifecycleCell, CoverageReport, CoverageRowStatus, CoverageScenarioCell, CoverageSummary, EvidenceLevel } from './coverage'
+import { summarizeCoverage, TRACEABILITY_COLUMNS } from './coverage'
 import { FragmentDisplay } from './fragment-display'
 import { indexSemanticSource } from './index-contributors'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { decorateLifecycleRefs } from './lifecycle-refs'
-import { summarizeNormalization, type RuleNormalization } from './normalization'
+import type { RuleNormalization } from './normalization'
 import { SemanticReadError } from './reads'
 import { compareRules } from './rule-rank'
 import { LIFECYCLE_RESOURCE_KIND } from './schema'
@@ -26,7 +26,8 @@ import { LIFECYCLE_RESOURCE_KIND } from './schema'
  *   D265），沒有籠統的「經過檢查」。
  * - **篩選**：`feature` 是一個 Feature 的 ID（不存在時丟出 `semantic.node_not_found`）。Partition 的篩選還沒有：第 1 階段的語意節點沒有
  *   Partition 欄位〔推得：11 §6、D46〕。
- * - `summary` 是篩選之後的列數、有依據的列數和缺口數；`workspace` 是整個 Workspace 的（和覆蓋回報的 `summary` 相同）。
+ * - `summary` 是篩選之後的列數、有依據的列數、缺口數和依最強層級分別數的有依據的列（D451 第 (6) 點）；`workspace` 是整個 Workspace 的
+ *   （和覆蓋回報的 `summary` 相同）。每一列另外帶 `strongestLevel`（依據裡最強的層級，缺口的列沒有）。
  */
 
 export const DEFAULT_TRACEABILITY_LIMIT = 100
@@ -50,6 +51,8 @@ export type TraceabilityRow = Readonly<{
 	feature: TraceabilityFeature
 	status: CoverageRowStatus
 	evidence: readonly CoverageEvidence[]
+	/** 依據裡最強的層級（D451 第 (6) 點）；缺口的列沒有。 */
+	strongestLevel?: EvidenceLevel
 	scenarios: readonly TraceabilityScenarioCell[]
 	lifecycle: readonly TraceabilityLifecycleCell[]
 	/** Rule 本身那一列的檢查標示（決策表）。 */
@@ -66,8 +69,8 @@ export type TraceabilityView = Readonly<{
 	columns: typeof TRACEABILITY_COLUMNS
 	/** 有列的 Feature（篩選用），依 ID。 */
 	features: readonly TraceabilityFeature[]
-	summary: CoverageReport['summary']
-	workspace: CoverageReport['summary']
+	summary: CoverageSummary
+	workspace: CoverageSummary
 	rows: readonly TraceabilityRow[]
 	/** 篩選之後的列數。 */
 	total: number
@@ -139,6 +142,7 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 			feature: featureOf(row.parent),
 			status: row.status,
 			evidence: row.evidence,
+			...(row.strongestLevel !== undefined ? { strongestLevel: row.strongestLevel } : {}),
 			scenarios: row.scenarios.map(cell => ({ ...cell, title: titleOf(scenarios.get(cell.scenarioId)?.data) })),
 			lifecycle: row.lifecycle.map((cell, position) => {
 				const shown = decorated[position]?.display
@@ -159,7 +163,7 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 	return {
 		columns: TRACEABILITY_COLUMNS,
 		features: listed.sort((a, b) => compare(a.id, b.id)),
-		summary: { counted: filtered.length, covered: filtered.filter(row => row.status === 'covered').length, gaps: filtered.filter(row => row.status === 'gap').length, normalization: summarizeNormalization(filtered.map(row => row.normalization)) },
+		summary: summarizeCoverage(filtered),
 		workspace: report.summary,
 		rows,
 		total: filtered.length,

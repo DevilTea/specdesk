@@ -121,6 +121,9 @@ export type CoverageEvidenceKind = 'scenario' | 'decision_table' | 'invariant_an
  */
 export type EvidenceLevel = 'structure' | 'examples' | 'sampled' | 'proved'
 
+/** 證據層級由弱到強（D306 的四層）：{@link strongestEvidenceLevel} 和摘要的 `byLevel` 照這個順序。 */
+export const EVIDENCE_LEVELS: readonly EvidenceLevel[] = Object.freeze(['structure', 'examples', 'sampled', 'proved'])
+
 type EvidenceBase = Readonly<{ level: EvidenceLevel; claim: string; assumptions: readonly string[] }>
 
 /** 一個被接受的驗證依據（11 §6 的表）：種類、層級、主張和假設（D265、D312）。 */
@@ -182,6 +185,16 @@ export type CoverageLifecycleCell = Readonly<{ lifecycleId: string; kind: Anchor
 
 export type CoverageRowStatus = 'covered' | 'gap'
 
+/**
+ * 一條 Rule 的依據裡最強的層級（11 §6「每條 Rule 最強的層級」〔共識：D451〕）：照 {@link EVIDENCE_LEVELS} 的順序取最強的一個；沒有依據時沒有。
+ * 只是顯示，算不算覆蓋照舊（D264）。
+ */
+export function strongestEvidenceLevel(evidence: readonly Readonly<{ level: EvidenceLevel }>[]): EvidenceLevel | undefined {
+	let strongest = -1
+	for (const item of evidence) strongest = Math.max(strongest, EVIDENCE_LEVELS.indexOf(item.level))
+	return strongest < 0 ? undefined : EVIDENCE_LEVELS[strongest]
+}
+
 export type CoverageRow = Readonly<{
 	nodeId: string
 	nodeKind: 'rule'
@@ -193,6 +206,8 @@ export type CoverageRow = Readonly<{
 	status: CoverageRowStatus
 	/** 被接受的驗證依據，依 Scenario、決策表、invariant 錨點、其他的順序。 */
 	evidence: readonly CoverageEvidence[]
+	/** `evidence` 裡最強的層級（D451 第 (6) 點，{@link strongestEvidenceLevel}）；缺口的列沒有。 */
+	strongestLevel?: EvidenceLevel
 	/** 「Scenario」欄：直接 `demonstrates` 它的手寫 Scenario（依檔案排序）。 */
 	scenarios: readonly CoverageScenarioCell[]
 	/** 「Lifecycle」欄：它的錨點（照錨點的順序）。 */
@@ -241,11 +256,31 @@ export type CoverageGap = Readonly<{
 	message: string
 }>
 
+/** 依最強層級分別數的已覆蓋的 Rule（D451 第 (6) 點）：四個層級都列出，沒有的是 0。 */
+export type CoverageLevelCounts = Readonly<Record<EvidenceLevel, number>>
+
+/**
+ * 覆蓋的摘要：`counted` 是算進覆蓋的列（每條實際上沒有軟刪除的 Rule），`covered`、`gaps` 是有依據和沒有依據的列；`byLevel` 把 `covered` 的列依
+ * 最強層級分開數（11 §6〔共識：D451〕，加起來等於 `covered`）；`normalization` 是正規化覆蓋率（W-07，D402）。
+ */
+export type CoverageSummary = Readonly<{ counted: number; covered: number; gaps: number; byLevel: CoverageLevelCounts; normalization: NormalizationSummary }>
+
+/** 一組列的 {@link CoverageSummary}（覆蓋回報和追溯矩陣篩選之後的列用同一份）。 */
+export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 'strongestLevel' | 'normalization'>[]): CoverageSummary {
+	const byLevel: Record<EvidenceLevel, number> = { structure: 0, examples: 0, sampled: 0, proved: 0 }
+	let covered = 0
+	for (const row of rows) {
+		if (row.status !== 'covered') continue
+		covered += 1
+		if (row.strongestLevel !== undefined) byLevel[row.strongestLevel] += 1
+	}
+	return { counted: rows.length, covered, gaps: rows.length - covered, byLevel, normalization: summarizeNormalization(rows.map(row => row.normalization)) }
+}
+
 export type CoverageReport = Readonly<{
 	columns: typeof TRACEABILITY_COLUMNS
 	rows: readonly CoverageRow[]
-	/** `counted` 是算進覆蓋的列（每條實際上沒有軟刪除的 Rule）；`normalization` 是正規化覆蓋率（W-07，D402）。 */
-	summary: Readonly<{ counted: number; covered: number; gaps: number; normalization: NormalizationSummary }>
+	summary: CoverageSummary
 	gaps: readonly CoverageGap[]
 	/** 覆蓋算出來的其他診斷（{@link CoverageFinding}）。 */
 	findings: readonly CoverageFinding[]
@@ -789,6 +824,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 				evidence.push({ kind: 'accepted', level: 'structure', decisionId: decision.id, claim: ACCEPTED_CLAIM(decision.id), assumptions: [] })
 		}
 
+		const strongestLevel = strongestEvidenceLevel(evidence)
 		rows.push({
 			nodeId,
 			nodeKind: 'rule',
@@ -796,6 +832,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 			file: resource.file,
 			status: evidence.length > 0 ? 'covered' : 'gap',
 			evidence,
+			...(strongestLevel !== undefined ? { strongestLevel } : {}),
 			scenarios,
 			lifecycle,
 			marks,
@@ -816,7 +853,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 	return {
 		columns: TRACEABILITY_COLUMNS,
 		rows,
-		summary: { counted: rows.length, covered: rows.filter(row => row.status === 'covered').length, gaps: gaps.length, normalization: summarizeNormalization(rows.map(row => row.normalization)) },
+		summary: summarizeCoverage(rows),
 		gaps,
 		findings,
 	}
