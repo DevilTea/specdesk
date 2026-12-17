@@ -38,6 +38,8 @@ const props = defineProps<{
 	changesApi: string
 	/** `…/semantic`（讀節點名稱）。 */
 	semanticApi: string
+	/** `…/change-sets/:id/assets`（「改了什麼」裡的 Asset 顯示名稱）；沒給時只顯示 ID。 */
+	assetsApi?: string
 	changeSetId: string
 	version: string
 	writeSequence: number
@@ -118,8 +120,11 @@ async function loadNames(mine: number): Promise<void> {
 			cursor = page.nextCursor
 			if (cursor === undefined) break
 		}
+		const assets = props.assetsApi === undefined ? [] : (await $fetch<{ assets: readonly Readonly<{ id: string; name: string }>[] }>(props.assetsApi, { query: { includeDeleted: 'true' }, cache: 'no-store' })).assets
 		if (mine !== sequence) return
-		names.value = outlineNames(entries)
+		const found = new Map(outlineNames(entries))
+		for (const asset of assets) if (!found.has(asset.id)) found.set(asset.id, { kind: 'asset', title: asset.name })
+		names.value = found
 		order.value = outlineOrder(entries)
 		namesFailed.value = false
 	}
@@ -145,6 +150,7 @@ const statusLine = (status: SummaryStatus, kinds: readonly Readonly<{ kind: Summ
 const groupCounts = (counts: readonly Readonly<{ status: SummaryStatus; count: number }>[]) => counts.map(entry => `${t(`changeSet.content.summary.status.${entry.status}`)} ${entry.count}`).join(separator.value)
 /** 節點的名稱；大綱裡沒有（還沒讀到、已經移除）時是 undefined，畫面顯示 ID。 */
 const titleOf = (id: string) => names.value.get(id)?.title
+const isAsset = (id: string) => names.value.get(id)?.kind === 'asset'
 /** 內容以外改了什麼：小修改是「只改了」，內容也改了是「也改了」。 */
 function detailText(item: SummaryItem): string | undefined {
 	if (!item.details.length) return undefined
@@ -286,8 +292,9 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
               <!-- 名稱和說明在徽章右邊自己換行，徽章不會單獨佔一行。 -->
               <span class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <template v-if="titleOf(item.id) !== undefined">
+                  <!-- Asset 沒有語意規格分頁上的位置，只顯示名稱。 -->
                   <NuxtLink
-                    v-if="item.status !== 'removed'"
+                    v-if="item.status !== 'removed' && !isAsset(item.id)"
                     :to="nodeLink(item.id)"
                     class="min-w-0 break-words text-primary underline-offset-2 hover:underline"
                     dir="auto"

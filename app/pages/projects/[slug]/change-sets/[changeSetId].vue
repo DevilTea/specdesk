@@ -690,6 +690,7 @@ async function copyClaim(commit: string): Promise<void> {
         :source-api="cs.kind === 'merge-change-set' ? path('/workspace?at=source') : undefined"
         :changes-api="path('/changes')"
         :semantic-api="context.api('/semantic')"
+        :assets-api="path('/assets')"
         :change-set-id="cs.id"
         :version="contentVersion"
         :write-sequence="cs.writeSequence"

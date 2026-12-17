@@ -123,6 +123,11 @@ const NO_MENTIONS: readonly MentionCandidate[] = Object.freeze([])
 function setOpenMentions(category: string, value: readonly MentionCandidate[]): void {
 	openMentions.value = { ...openMentions.value, [category]: value }
 }
+/** 沒有要確認的資源、卻按了「仍要開確認串」的分類。 */
+const optionalOpen = shallowRef<ReadonlySet<string>>(new Set())
+function showOptional(category: string): void {
+	optionalOpen.value = new Set([...optionalOpen.value, category])
+}
 async function open(category: string): Promise<void> {
 	const text = (openBody.value[category] ?? '').trim()
 	if (!text) return
@@ -273,6 +278,7 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
             <ImpactNodeLabel
               :id="resource.id"
               :kind="resource.kind"
+              :holder="resource.holder"
               :names="names"
               :to="resource.deleted ? undefined : nodeLink"
             />
@@ -337,6 +343,7 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
               <ImpactNodeLabel
                 :id="resource.id"
                 :kind="resource.kind"
+                :holder="resource.holder"
                 :names="names"
                 :to="resource.deleted ? undefined : nodeLink"
               />
@@ -477,8 +484,19 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
         </template>
       </ul>
 
+      <!-- 沒有要確認的資源時不必開確認串（27 §3.1）：表單收起來，只留一個連結（D449 (5)）。 -->
+      <UButton
+        v-if="group.category && group.canOpen && canComment && !group.pending && !optionalOpen.has(group.category)"
+        size="sm"
+        color="neutral"
+        variant="link"
+        icon="i-lucide-message-circle-plus"
+        :label="t('changeSet.impact.open.more')"
+        :data-impact-open-more="group.category"
+        @click="showOptional(group.category)"
+      />
       <form
-        v-if="group.category && group.canOpen && canComment"
+        v-else-if="group.category && group.canOpen && canComment"
         class="space-y-2"
         :data-impact-open-form="group.category"
         @submit.prevent="open(group.category)"
