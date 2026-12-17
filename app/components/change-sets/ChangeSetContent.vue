@@ -321,7 +321,7 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
                   <NuxtLink
                     v-if="item.status !== 'removed' && !isAsset(item.id)"
                     :to="nodeLink(item.id)"
-                    class="min-w-0 break-words text-primary underline-offset-2 hover:underline"
+                    class="inline-flex min-h-(--wb-target) min-w-0 items-center break-words text-primary underline-offset-2 hover:underline"
                     dir="auto"
                   >
                     {{ titleOf(item.id) }}

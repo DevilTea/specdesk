@@ -363,7 +363,7 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
               <span class="shrink-0 text-xs text-muted">{{ kindLabel(row.scope) }}</span>
               <NuxtLink
                 :to="nodeLink(row.scope.id)"
-                class="min-w-0 break-words text-primary underline-offset-2 hover:underline"
+                class="inline-flex min-h-(--wb-target) min-w-0 items-center break-words text-primary underline-offset-2 hover:underline"
                 data-readiness-scope-link
               >
                 <bdi
