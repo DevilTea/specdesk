@@ -11,12 +11,16 @@ import type { ChangedNode } from './readiness-view'
  * - **組內的順序**：照變更集版本的大綱（`order`，Feature 的 Rule 照 rank）；大綱裡沒有的（例如已經移除的節點）排在後面，依 ID。
  */
 
-/** 分組的種類順序。 */
+/** 分組的種類順序（語意節點）。 */
 export const SUMMARY_KINDS = ['story', 'feature', 'rule', 'scenario', 'noun', 'lifecycle'] as const
-export type SummaryKind = typeof SUMMARY_KINDS[number] | 'other'
+/** Asset 不是語意節點（D154）：自己一組，排在語意節點後面，不算進語意節點的總數。 */
+export type SummaryKind = typeof SUMMARY_KINDS[number] | 'asset' | 'other'
 
-/** 數量的狀態，依這個順序顯示。`minor` 是 `unchanged`（只改 notes、來源、所屬或順序）。 */
-export const SUMMARY_STATUSES = ['added', 'modified', 'minor', 'restored', 'deleted', 'removed'] as const
+/**
+ * 數量的狀態，依這個順序顯示。`minor` 是 `unchanged`（只改 notes、來源、所屬或順序）。`addedDeleted` 是這個變更集新增、又在這個
+ * 變更集裡軟刪除的（語意 diff 是 `added`、head 裡已刪除）：只寫「新增」會讓人以為 merge 後會多一個。
+ */
+export const SUMMARY_STATUSES = ['added', 'addedDeleted', 'modified', 'minor', 'restored', 'deleted', 'removed'] as const
 export type SummaryStatus = typeof SUMMARY_STATUSES[number]
 
 /** 一個節點除了內容以外改了什麼。 */
@@ -41,8 +45,10 @@ export type SummaryGroup = Readonly<{
 }>
 
 export type ChangeSummary = Readonly<{
-	/** 列出的節點數（不含內嵌元素）。 */
+	/** 列出的語意節點數（不含內嵌元素和 Asset）。 */
 	total: number
+	/** 列出的 Asset 數。 */
+	assets: number
 	/** 各狀態的數量：每個狀態一列，列出各種類的數量（依種類的順序）。 */
 	byStatus: readonly Readonly<{ status: SummaryStatus; kinds: readonly Readonly<{ kind: SummaryKind; count: number }>[] }>[]
 	groups: readonly SummaryGroup[]
@@ -51,12 +57,14 @@ export type ChangeSummary = Readonly<{
 const KNOWN = new Set<string>(SUMMARY_KINDS)
 
 export function summaryKind(kind: string): SummaryKind {
-	return KNOWN.has(kind) ? kind as SummaryKind : 'other'
+	return KNOWN.has(kind) ? kind as SummaryKind : kind === 'asset' ? 'asset' : 'other'
 }
 
-export function summaryStatus(status: string): SummaryStatus {
+/** `deleted` 是 head 裡已軟刪除（{@link ChangedNode.deleted}）。 */
+export function summaryStatus(status: string, deleted = false): SummaryStatus {
 	switch (status) {
 		case 'added':
+			return deleted ? 'addedDeleted' : 'added'
 		case 'modified':
 		case 'restored':
 		case 'deleted':
@@ -88,13 +96,13 @@ export function summarizeChanges(nodes: readonly ChangedNode[], order: ReadonlyM
 	const items: SummaryItem[] = nodes.filter(node => node.holder === undefined).map(node => ({
 		id: node.id,
 		kind: summaryKind(node.kind),
-		status: summaryStatus(node.status),
+		status: summaryStatus(node.status, node.deleted === true),
 		details: changeDetails(node),
 		...(node.parent === undefined ? {} : { parent: node.parent }),
 		...(node.movedFrom === undefined ? {} : { movedFrom: node.movedFrom }),
 	}))
 	const position = (id: string) => order.get(id) ?? Number.POSITIVE_INFINITY
-	const kinds: SummaryKind[] = [...SUMMARY_KINDS, 'other']
+	const kinds: SummaryKind[] = [...SUMMARY_KINDS, 'asset', 'other']
 	const groups: SummaryGroup[] = kinds.flatMap((kind) => {
 		const inKind = items.filter(item => item.kind === kind).sort((a, b) => (position(a.id) - position(b.id)) || compareCodeUnits(a.id, b.id))
 		if (!inKind.length) return []
@@ -111,7 +119,8 @@ export function summarizeChanges(nodes: readonly ChangedNode[], order: ReadonlyM
 		})
 		return counts.length ? [{ status, kinds: counts }] : []
 	})
-	return { total: items.length, byStatus, groups }
+	const assets = items.filter(item => item.kind === 'asset').length
+	return { total: items.length - assets, assets, byStatus, groups }
 }
 
 /** 大綱的節點位置：節點依大綱的順序編號，Feature 的 Rule 緊接在 Feature 後面（照 rank）。 */

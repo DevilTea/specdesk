@@ -10,6 +10,7 @@ import ReadingMore from './ReadingMore.vue'
 import { useReadingLayer } from '../../composables/useReadingLayer'
 import SpecFindings from '../spec/SpecFindings.vue'
 import ReferenceNodeList from './ReferenceNodeList.vue'
+import SectionHelp from './SectionHelp.vue'
 import { useResource } from '../../composables/useResource'
 import { useWorkbenchFormat } from '../../composables/useWorkbenchFormat'
 import { jsonDisplay } from '../../utils/topic-fixture-view'
@@ -76,8 +77,9 @@ const detailId = (id: string) => `fixture-detail-${id}`
         {{ t('changeSet.fixtures.title') }}
       </h3>
       <p class="text-xs text-muted">
-        {{ t('changeSet.fixtures.description') }}
+        {{ t('changeSet.fixtures.subtitle') }}
       </p>
+      <SectionHelp :text="t('changeSet.fixtures.description')" />
     </div>
 
     <ReadingMore v-model="layer.expanded.value" />

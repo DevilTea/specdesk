@@ -61,6 +61,7 @@ const viaLabel = (via: string) => via.startsWith('agent-token:') ? t('changeSet.
     <div class="flex flex-wrap items-center gap-2">
       <h3
         id="approvals-heading"
+        tabindex="-1"
         class="min-w-0 flex-1 text-sm font-semibold text-highlighted"
       >
         {{ t('changeSet.approvals.title') }}
@@ -72,6 +73,9 @@ const viaLabel = (via: string) => via.startsWith('agent-token:') ? t('changeSet.
         :label="evaluation.satisfied ? t('changeSet.approvals.satisfied') : t('changeSet.approvals.unsatisfied')"
         data-approvals-satisfied
       />
+      <p class="w-full text-xs text-muted">
+        {{ t('changeSet.approvals.subtitle') }}
+      </p>
     </div>
 
     <p

@@ -57,6 +57,7 @@ const shown = computed(() => versions.value && versions.value.path === viewing.v
   >
     <h3
       id="conflicts-heading"
+      tabindex="-1"
       class="text-sm font-semibold text-highlighted"
     >
       {{ t('changeSet.conflicts.title', { n: conflicts.length }, conflicts.length) }}

@@ -51,11 +51,31 @@ describe('the change set summary (D182: what the reviewer sees before approving)
 		expect(item).toMatchObject({ status: 'minor', details: ['moved'], movedFrom: 'f0', parent: 'f1' })
 	})
 
+	it('counts Assets apart from the semantic nodes, in their own group after them (D154)', () => {
+		const summary = summarizeChanges([node('a1', 'asset', 'added'), node('r1', 'rule', 'modified'), node('x1', 'partition', 'modified')])
+		expect(summary.total).toBe(2)
+		expect(summary.assets).toBe(1)
+		expect(summary.groups.map(group => group.kind)).toEqual(['rule', 'asset', 'other'])
+		expect(summaryKind('asset')).toBe('asset')
+	})
+
+	it('marks a node added and then soft-deleted in the same change set apart from a plain addition', () => {
+		expect(summaryStatus('added', true)).toBe('addedDeleted')
+		expect(summaryStatus('added')).toBe('added')
+		expect(summaryStatus('deleted', true)).toBe('deleted')
+		const summary = summarizeChanges([node('a1', 'asset', 'added', { deleted: true }), node('a2', 'asset', 'added')])
+		expect(summary.byStatus).toEqual([
+			{ status: 'added', kinds: [{ kind: 'asset', count: 1 }] },
+			{ status: 'addedDeleted', kinds: [{ kind: 'asset', count: 1 }] },
+		])
+		expect(summary.groups[0]!.items.map(item => item.status)).toEqual(['addedDeleted', 'added'])
+	})
+
 	it('keeps only the changed files that hold no node and are not the Workspace settings', () => {
 		expect(nonNodePaths(['workspace.json', 'semantic/a.json', 'assets/logo.png', 'notes.txt'], [{ file: 'semantic/a.json' }, {}])).toEqual(['assets/logo.png', 'notes.txt'])
 	})
 
 	it('says nothing changed when there are no nodes', () => {
-		expect(summarizeChanges([])).toEqual({ total: 0, byStatus: [], groups: [] })
+		expect(summarizeChanges([])).toEqual({ total: 0, assets: 0, byStatus: [], groups: [] })
 	})
 })

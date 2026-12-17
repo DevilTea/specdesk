@@ -1556,7 +1556,7 @@
       "contentResetMerge": "The server's copy was lost on {date} and no usable backup was found. Merging it would record the source as merged without its Workspace changes, so it cannot be merged: abandon it and run the branch merge again."
     },
     "checklist": {
-      "title": "Before merging",
+      "title": "What is left before merging?",
       "beforeMerge": "Items marked as checked at merge are checked by the server when you merge.",
       "afterMerge": "The last merge attempt reported these results.",
       "blocked": "Not met.",
@@ -1587,10 +1587,19 @@
         "merge_impact_confirmations": "Every affected resource is confirmed",
         "merge_impact_finalizers": "Someone can confirm every affected category"
       },
-      "rest": "{n} other item has passed or is checked when you merge. | {n} other items have passed or are checked when you merge."
+      "rest": "{n} other item has passed or is checked when you merge. | {n} other items have passed or are checked when you merge.",
+      "actions": {
+        "merge_draft": "Ask the author to mark it ready for approval",
+        "merge_conflicts": "Resolve the conflicts",
+        "merge_approvals": "Get the missing approvals",
+        "merge_review_threads": "Resolve the threads that block the merge",
+        "merge_impact_confirmations": "Confirm the affected resources",
+        "merge_impact_finalizers": "Ask someone who may finalize to confirm the affected categories"
+      },
+      "subtitle": "What has to be met before merging, with the next step for anything not met."
     },
     "approvals": {
-      "title": "Approvals",
+      "title": "Who needs to approve?",
       "loadError": "Could not load the approvals.",
       "satisfied": "Rules met",
       "unsatisfied": "Needs approval",
@@ -1633,7 +1642,8 @@
       "blockedPermission": "You hold no approve permission for what this change set changes.",
       "reloaded": "The change set changed while you were looking at it. Check the new version, then approve again.",
       "blockedContentLoading": "Approving waits until the content of this version is shown.",
-      "blockedContentFailed": "The content of this version could not be loaded, so it cannot be approved here. Retry loading it above."
+      "blockedContentFailed": "The content of this version could not be loaded, so it cannot be approved here. Retry loading it above.",
+      "subtitle": "Who has to approve each category, and how far approval has got."
     },
     "conflicts": {
       "title": "{n} unresolved conflict | {n} unresolved conflicts",
@@ -1663,7 +1673,8 @@
       "unclassified": "matches no category",
       "externalCommits": "Commits from outside specdesk",
       "authors": "Written by",
-      "show": "Show file paths"
+      "show": "Show file paths",
+      "heading": "Files and authors"
     },
     "content": {
       "title": "What changed",
@@ -1685,7 +1696,7 @@
       "sameAsSource": "The Workspace settings are the same as on the source.",
       "settingsTitle": "Workspace settings",
       "summary": {
-        "total": "{n} spec node in all | {n} spec nodes in all",
+        "total": "{n} spec node in all. | {n} spec nodes in all.",
         "none": "No spec nodes changed.",
         "kindCount": "{kind} {n}",
         "statusLine": "{status}: {list}",
@@ -1697,7 +1708,8 @@
           "minor": "Minor change",
           "restored": "Restored",
           "deleted": "Soft-deleted",
-          "removed": "Removed"
+          "removed": "Removed",
+          "addedDeleted": "Added and deleted"
         },
         "detail": {
           "notes": "notes",
@@ -1709,10 +1721,14 @@
         "alsoChanged": "also changed {list}",
         "parent": "in {feature}",
         "movedFrom": "was in {feature}",
-        "namesLoadError": "Could not read the node names, so IDs are shown."
+        "namesLoadError": "Could not read the node names, so IDs are shown.",
+        "assetKind": "Asset",
+        "assets": "It also changes {n} Asset. | It also changes {n} Assets.",
+        "withAssets": "{nodes} {assets}"
       },
       "settingsChanged": "The Workspace settings changed too. Show details to see which lines.",
-      "settingsUnreadable": "One side of the Workspace settings cannot be read. Show details to see why."
+      "settingsUnreadable": "One side of the Workspace settings cannot be read. Show details to see why.",
+      "subtitle": "The spec nodes this change set adds, edits or removes."
     },
     "assets": {
       "title": "Assets",
@@ -1771,11 +1787,12 @@
       "type": "Type",
       "typeHelp": "The browser could not tell what kind of file this is. Choose the type of its content.",
       "typeDetected": "Type:",
-      "count": "This change set has {n} Asset. | This change set has {n} Assets."
+      "count": "This change set has {n} Asset. | This change set has {n} Assets.",
+      "subtitle": "Assets uploaded in this change set, such as screenshots and sketches."
     },
     "topics": {
-      "title": "Topics",
-      "description": "The rough ideas behind this change: a summary, draft user stories and reference material. Agents write topics over MCP; they are read-only here.",
+      "title": "Why this change?",
+      "description": "Agents write topics over MCP; they are read-only here.",
       "loadError": "Could not load the topics.",
       "detailError": "Could not load this topic.",
       "filter": {
@@ -1804,11 +1821,12 @@
       "assetsError": "Could not load the Assets, so only their IDs are shown.",
       "derivedBy": "Semantic nodes derived from this topic",
       "derivedByEmpty": "No semantic node is derived from this topic yet.",
-      "none": "None"
+      "none": "None",
+      "subtitle": "The ideas behind it, draft user stories and reference material."
     },
     "fixtures": {
       "title": "Example data",
-      "description": "Named JSON datasets that Scenarios use. Agents write example data over MCP; it is read-only here.",
+      "description": "Agents write example data over MCP; it is read-only here.",
       "loadError": "Could not load the example data.",
       "detailError": "Could not load this example dataset.",
       "filter": {
@@ -1824,11 +1842,12 @@
       "value": "Value",
       "truncated": "Showing the first {shown} of {total} characters. The rest is not shown here, so the page stays responsive.",
       "referencedBy": "Scenarios that refer to it",
-      "referencedByEmpty": "No Scenario refers to this example dataset yet."
+      "referencedByEmpty": "No Scenario refers to this example dataset yet.",
+      "subtitle": "Named JSON data that Scenarios use."
     },
     "referenceCount": "referred to {n} time | referred to {n} times",
     "impact": {
-      "title": "Other resources affected",
+      "title": "Who does this affect?",
       "description": "Which resources this change set affects without changing them. Someone who may finalize each affected category has to confirm the impact in an impact thread before the merge.",
       "loadError": "Could not load the Impact.",
       "confirmationsLoadError": "Could not load the impact confirmations.",
@@ -1913,10 +1932,15 @@
       },
       "changedHereCount": "{n} affected resource is also changed by this change set and needs no confirmation | {n} affected resources are also changed by this change set and need no confirmation",
       "changedHereList": "Resources this change set also changes",
-      "exampleRow": "Example row of"
+      "subtitle": "Resources this change set does not change but may affect, with the ones to confirm first.",
+      "row": {
+        "titled": "Example row “{title}” of {holder}",
+        "position": "Example row {n} of {holder}",
+        "unknown": "An example row of {holder}"
+      }
     },
     "readiness": {
-      "title": "Readiness for handoff",
+      "title": "What is missing for handoff?",
       "description": "What a handoff of each scope this change set touches would report under readiness: the Features and Lifecycles it changes, with changed Rules and Scenarios (including their example rows) counted under their Feature. Rules and Scenarios this change set deletes are counted under the Feature they belonged to or demonstrated, if that Feature still exists. A Rule or Scenario that cannot be placed under a Feature is listed on its own. The handoff of each scope is read only when you press Check.",
       "indirect": "A Feature is not listed just because its Rules use a changed noun, decision table or other definition, or anchor a changed Lifecycle, even though its handoff may change. A changed Lifecycle is listed as a scope of its own.",
       "preview": "This is a preview read from this open change set. It is marked unapproved because its content is not on a long-lived branch yet. Readiness itself does not block the merge: it is the check before a formal handoff (G2). Blocking items would stop a formal handoff; advisory items would not. Some items, such as this change set's open blocking review threads, also block the merge on their own; see \"Before merging\".",
@@ -1966,10 +1990,11 @@
       },
       "on": "on",
       "waiver": "Waived by a Decision",
-      "thread": "From a review thread"
+      "thread": "From a review thread",
+      "subtitle": "Press Check to see what a handoff of each scope this change set touches is still missing."
     },
     "threads": {
-      "title": "Review threads",
+      "title": "Discussion",
       "description": "Threads that belong to this change set. A blocking thread that is still open stops the merge; a thread marked ready waits for a person to resolve it.",
       "loadError": "Could not load the review threads.",
       "loadMessagesError": "Could not load the messages of this thread.",
@@ -2078,7 +2103,8 @@
         "failed": "Could not open the thread."
       },
       "elsewhereActive": "{n} more open thread is on a node under “What changed”; use the number next to the node. | {n} more open threads are on nodes under “What changed”; use the number next to each node.",
-      "elsewhere": "{n} more thread is on a node under “What changed”; use the icon next to the node. | {n} more threads are on nodes under “What changed”; use the icon next to each node."
+      "elsewhere": "{n} more thread is on a node under “What changed”; use the icon next to the node. | {n} more threads are on nodes under “What changed”; use the icon next to each node.",
+      "subtitle": "Review threads on this change set."
     },
     "mentions": {
       "label": "Mention",
@@ -2135,6 +2161,9 @@
         "open": "Open a thread on “{node}”",
         "show": "Threads on “{node}” ({n}) | Threads on “{node}” ({n})"
       }
+    },
+    "help": {
+      "label": "What is this?"
     }
   },
   "branches": {
