@@ -1872,6 +1872,8 @@
       "noFinalizers": "這個分類沒有任何成員擁有定案權限，沒有人能確認影響。請專案管理者補上職責。",
       "pending": "{n} 個還要確認 | {n} 個還要確認",
       "nonePending": "都不用再確認",
+      "waiting": "{n} 個等待確認 | {n} 個等待確認",
+      "openThreads": "{n} 串確認串還沒確認，確認之後才能 merge | {n} 串確認串還沒確認，確認之後才能 merge",
       "affected": "受影響的資源",
       "status": {
         "unlisted": "還沒列進影響確認串",
@@ -1905,7 +1907,7 @@
         "submit": "開影響確認串",
         "done": "已開影響確認串。",
         "failed": "無法開影響確認串。",
-        "more": "仍要開確認串"
+        "more": "也可以開確認串，通知能確認的人"
       },
       "confirm": {
         "button": "確認影響",
@@ -1914,7 +1916,9 @@
         "confirm": "確認",
         "done": "已確認影響。",
         "failed": "無法確認影響。",
-        "needsFinalize": "要有 {category} 的定案權限才能確認。"
+        "needsFinalize": "要有 {category} 的定案權限才能確認。",
+        "noteLabel": "說明（選填）",
+        "noteHelp": "說明會和確認一起記在這一串裡。"
       },
       "behaviorNote": "行為差異只是補充資訊，不會縮小受影響的範圍。",
       "behavior": {
@@ -2018,6 +2022,10 @@
       },
       "empty": "這個變更集沒有留言串。",
       "emptyActive": "這個變更集沒有還開著的留言串。",
+      "emptyImpactHere": "這個變更集沒有其他留言串。影響確認串列在「會影響到誰」。",
+      "emptyActiveImpactHere": "這個變更集沒有其他還開著的留言串。影響確認串列在「會影響到誰」。",
+      "emptyImpactHidden": "這個變更集沒有其他留言串。影響確認串不列在這裡。",
+      "emptyActiveImpactHidden": "這個變更集沒有其他還開著的留言串。影響確認串不列在這裡。",
       "more": "載入更多留言串",
       "state": {
         "open": "開著",

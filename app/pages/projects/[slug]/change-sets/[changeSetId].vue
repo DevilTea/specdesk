@@ -1177,6 +1177,7 @@ async function copyClaim(commit: string): Promise<void> {
             :viewer="threadViewer"
             :mentions="mentions"
             :elsewhere="pinnedNodes"
+            :impact-panel="open"
             heading-id="discussion-heading"
             @changed="discussionChanged()"
           />

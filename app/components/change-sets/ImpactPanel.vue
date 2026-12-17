@@ -18,7 +18,7 @@ import type { MentionSource } from '../../composables/useMentionCandidates'
 import { useResource } from '../../composables/useResource'
 import { useWorkbenchFeedback } from '../../composables/useWorkbenchFeedback'
 import type { FetchErrorDetails } from '../../utils/fetch-error'
-import { impactGroups, mayConfirmImpact, needsConfirmation, supersededNodes } from '../../utils/impact-view'
+import { impactConfirmPayload, impactGroups, impactHeadline, impactRowHolders, mayConfirmImpact, needsConfirmation, supersededNodes, type ImpactCategoryGroup } from '../../utils/impact-view'
 import { mentionsField, type MentionCandidate } from '../../utils/mention-targets'
 import type { ThreadViewer } from '../../utils/review-threads'
 import { outlineNames } from '../../utils/spec-view'
@@ -31,7 +31,8 @@ import { readScenarioRows, rowLabel, type ScenarioRow } from '../../utils/scenar
  *   它的上游原因和確認的狀態；「這個變更集也改了」的不用確認（D149），只寫數量、展開才列出；開影響確認串時照樣列進去（確認時記成「已調整」，D151）。
  * - **影響確認串**：每個分類一組。還開著的串顯示現在確認會記下的兩組清單（已調整、判定不受影響，D151）；確認過的顯示當時記下的。
  *   被之後的修改取代的節點標出來（D152）。確認要有這個分類的定案權限，送出時帶我看到的寫入序號：變更集在那之後又被寫入時伺服器
- *   會拒絕（`review.impact_stale`），重新讀之後再確認。影響確認串不能駁回、不能改阻擋性（27 §3.1）。
+ *   會拒絕（`review.impact_stale`），重新讀之後再確認。確認框可以寫說明（選填，27 §2），記成確認的那則訊息。影響確認串不能駁回、不能改阻擋性（27 §3.1）。
+ * - 每個分類的標題寫還沒確認的狀態（`impactHeadline`）：還要列進串的、在還開著的串裡等待確認的，或只剩開著的串（D148：開著的串一律擋 merge）。
  * - **行為差異**：決策表和 Lifecycle 的行為差異只是附加的資訊，不縮小受影響的範圍（D243、D326）。
  * - 影響確認的資料由頁面讀（合併前的清單也要用），從 `confirmations` 傳進來；這裡讀 Impact 的第一頁（找不到對象的引用和行為差異）、
  *   影響確認串和節點名稱。
@@ -89,13 +90,15 @@ const names = computed(() => outline.data.value ?? new Map())
 // ---- 例子列的名稱 ----
 /**
  * 受影響的例子列（帶 `holder`）寫成「屬於哪個 Scenario 的哪一列」：同一個 Scenario 的幾列只寫 Scenario 會看起來一樣。讀持有它的
- * Scenario 在變更集版本的例子列；讀不到時只寫 Scenario。
+ * Scenario 在變更集版本的例子列；讀不到時只寫 Scenario。串的兩組清單和上游原因只有 ID，持有的 Scenario 從受影響的資源和每一串的清單
+ * 找（`impactRowHolders`）。
  */
+const rowHolders = computed(() => impactRowHolders(props.confirmations?.resources ?? [], (threadList.data.value ?? []).map(thread => thread.impact?.affected ?? [])))
 const holderRows = shallowRef<ReadonlyMap<string, readonly ScenarioRow[]>>(new Map())
 let rowsRead = 0
 async function readHolderRows(): Promise<void> {
 	const mine = ++rowsRead
-	const holders = [...new Set((groups.value ?? []).flatMap(group => group.resources.flatMap(resource => resource.holder === undefined ? [] : [resource.holder])))]
+	const holders = [...new Set(rowHolders.value.values())]
 	if (!holders.length) {
 		holderRows.value = new Map()
 		return
@@ -105,6 +108,9 @@ async function readHolderRows(): Promise<void> {
 	if (mine === rowsRead) holderRows.value = new Map(read)
 }
 const rowOf = (resource: Readonly<{ id: string; holder?: string }>) => resource.holder === undefined ? undefined : rowLabel(holderRows.value.get(resource.holder) ?? [], resource.id)
+/** 只有 ID 的節點（串的清單、上游原因）：例子列的話是持有它的 Scenario。 */
+const holderOf = (id: string) => rowHolders.value.get(id)
+const rowOfId = (id: string) => rowOf({ id, holder: holderOf(id) })
 
 function refresh(): void {
 	void impact.refresh()
@@ -119,7 +125,7 @@ async function changed(): Promise<void> {
 }
 
 const groups = computed(() => props.confirmations ? impactGroups(props.confirmations) : undefined)
-watch(() => [props.confirmations, props.version], () => { void readHolderRows() }, { immediate: true })
+watch(() => [[...rowHolders.value.values()].sort().join('\n'), props.version], () => { void readHolderRows() }, { immediate: true })
 type Resource = NonNullable<typeof groups.value>[number]['resources'][number]
 /** 要看的受影響資源：這個變更集沒改到的（要確認，或已經在影響確認串裡）。 */
 const attention = (resources: readonly Resource[]) => resources.filter(resource => !resource.changed)
@@ -137,6 +143,11 @@ const hasMoreLayer = computed(() =>
 	|| Boolean(tables.value && (tables.value.changes.length || tables.value.truncated.length))
 	|| Boolean(lifecycles.value && (shownLifecycles.value.length || lifecycles.value.truncated.length)))
 const STATUS_COLOR = { unlisted: 'warning', pending: 'info', confirmed: 'success', stale: 'warning' } as const
+/** 分類標題：還要列進串的、在串裡等待確認的、還開著的串，或都不用再確認（`impactHeadline`）。 */
+function headline(group: ImpactCategoryGroup): string {
+	const { key, n } = impactHeadline(group)
+	return key === 'nonePending' ? t('changeSet.impact.nonePending') : t(`changeSet.impact.${key}`, { n }, n)
+}
 
 /** 一串的兩組清單：還開著的是「現在確認會記下的」，確認過的是當時記下的。 */
 function outcome(threadId: string): Readonly<{ adjusted: readonly string[]; unaffected: readonly string[]; recorded: boolean }> | undefined {
@@ -187,14 +198,23 @@ async function open(category: string): Promise<void> {
 // ---- 確認 ----
 const confirming = shallowRef<Readonly<{ id: string; category: string }>>()
 const confirmOpen = computed({ get: () => confirming.value !== undefined, set: (value) => { if (!value) confirming.value = undefined } })
+/** 確認時寫的說明（選填，27 §2）：記成確認那一則訊息。失敗時留著，換一串確認時清掉。 */
+const confirmNote = shallowRef<Readonly<{ thread: string; text: string }>>({ thread: '', text: '' })
+function askConfirm(id: string, category: string): void {
+	if (confirmNote.value.thread !== id) confirmNote.value = { thread: id, text: '' }
+	confirming.value = { id, category }
+}
 const canConfirm = (category: string) => !props.viewer.finalizeRefused && props.viewer.accountId !== undefined && mayConfirmImpact(category, props.viewer.permissions)
 async function confirm(): Promise<void> {
 	const target = confirming.value
 	const sequence = props.confirmations?.changeSet.writeSequence
 	if (!target || sequence === undefined) return
 	// 帶我看到的寫入序號（27 §3.1）：變更集在那之後又被寫入時伺服器拒絕，重新讀之後再確認。
-	const done = await acting.run(() => $fetch(`${props.threadsApi}/${encodeURIComponent(target.id)}/resolve`, { method: 'POST', body: { writeSequence: sequence } }), t('changeSet.impact.confirm.failed'))
-	if (done !== undefined) feedback.success(t('changeSet.impact.confirm.done'))
+	const done = await acting.run(() => $fetch(`${props.threadsApi}/${encodeURIComponent(target.id)}/resolve`, { method: 'POST', body: impactConfirmPayload(sequence, confirmNote.value.text) }), t('changeSet.impact.confirm.failed'))
+	if (done !== undefined) {
+		feedback.success(t('changeSet.impact.confirm.done'))
+		confirmNote.value = { thread: '', text: '' }
+	}
 	confirming.value = undefined
 	await changed()
 }
@@ -292,9 +312,10 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
         </h4>
         <span
           class="text-xs"
-          :class="group.pending ? 'text-warning' : 'text-success'"
+          :class="impactHeadline(group).key === 'nonePending' ? 'text-success' : 'text-warning'"
           data-impact-pending
-        >{{ group.pending ? t('changeSet.impact.pending', { n: group.pending }, group.pending) : t('changeSet.impact.nonePending') }}</span>
+          :data-impact-headline="impactHeadline(group).key"
+        >{{ headline(group) }}</span>
       </div>
       <UAlert
         v-if="!group.finalizers"
@@ -348,6 +369,8 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
               {{ t('changeSet.impact.cause') }}
               <ImpactNodeLabel
                 :id="cause.upstream"
+                :holder="holderOf(cause.upstream)"
+                :row="rowOfId(cause.upstream)"
                 :names="names"
                 :to="nodeLink"
               />
@@ -414,6 +437,8 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
                 {{ t('changeSet.impact.cause') }}
                 <ImpactNodeLabel
                   :id="cause.upstream"
+                  :holder="holderOf(cause.upstream)"
+                  :row="rowOfId(cause.upstream)"
                   :names="names"
                   :to="nodeLink"
                 />
@@ -473,6 +498,8 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
                   >
                     <ImpactNodeLabel
                       :id="id"
+                      :holder="holderOf(id)"
+                      :row="rowOfId(id)"
                       :names="names"
                       :to="nodeLink"
                     />
@@ -516,7 +543,7 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
                 :label="t('changeSet.impact.confirm.button')"
                 :disabled="acting.pending.value"
                 data-impact-confirm
-                @click="confirming = { id: summary.id, category: group.category }"
+                @click="askConfirm(summary.id, group.category)"
               />
               <p
                 v-else
@@ -745,6 +772,23 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
       :confirm-label="t('changeSet.impact.confirm.confirm')"
       :pending="acting.pending.value"
       @confirm="confirm"
-    />
+    >
+      <UFormField
+        :label="t('changeSet.impact.confirm.noteLabel')"
+        :help="t('changeSet.impact.confirm.noteHelp')"
+        name="impact-confirm-note"
+      >
+        <UTextarea
+          :model-value="confirmNote.text"
+          class="w-full"
+          :rows="2"
+          autoresize
+          :maxlength="20000"
+          :disabled="acting.pending.value"
+          data-impact-confirm-note
+          @update:model-value="confirmNote = { thread: confirmNote.thread, text: String($event ?? '') }"
+        />
+      </UFormField>
+    </WbConfirmDialog>
   </section>
 </template>

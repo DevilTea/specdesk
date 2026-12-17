@@ -1872,6 +1872,8 @@
       "noFinalizers": "No member may finalize this category, so nobody can confirm the impact. Ask a project admin to assign the duty.",
       "pending": "{n} still to confirm | {n} still to confirm",
       "nonePending": "Nothing left to confirm",
+      "waiting": "{n} waiting for confirmation | {n} waiting for confirmation",
+      "openThreads": "{n} confirmation thread still open; it has to be confirmed before the merge | {n} confirmation threads still open; they have to be confirmed before the merge",
       "affected": "Affected resources",
       "status": {
         "unlisted": "Not in an impact thread yet",
@@ -1905,7 +1907,7 @@
         "submit": "Open impact thread",
         "done": "Impact thread opened.",
         "failed": "Could not open the impact thread.",
-        "more": "Open a confirmation thread anyway"
+        "more": "Open a confirmation thread anyway, to notify those who can confirm"
       },
       "confirm": {
         "button": "Confirm impact",
@@ -1914,7 +1916,9 @@
         "confirm": "Confirm",
         "done": "Impact confirmed.",
         "failed": "Could not confirm the impact.",
-        "needsFinalize": "Confirming needs the finalize permission for {category}."
+        "needsFinalize": "Confirming needs the finalize permission for {category}.",
+        "noteLabel": "Note (optional)",
+        "noteHelp": "The note is recorded in this thread with the confirmation."
       },
       "behaviorNote": "Behaviour differences are extra information; they do not narrow what is affected.",
       "behavior": {
@@ -2018,6 +2022,10 @@
       },
       "empty": "This change set has no review threads.",
       "emptyActive": "This change set has no review threads that are still open.",
+      "emptyImpactHere": "This change set has no other review threads. Impact confirmation threads are under “Who does this affect?”.",
+      "emptyActiveImpactHere": "This change set has no other review threads that are still open. Impact confirmation threads are under “Who does this affect?”.",
+      "emptyImpactHidden": "This change set has no other review threads. Impact confirmation threads are not listed here.",
+      "emptyActiveImpactHidden": "This change set has no other review threads that are still open. Impact confirmation threads are not listed here.",
       "more": "Load more threads",
       "state": {
         "open": "Open",
