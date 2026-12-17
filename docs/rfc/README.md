@@ -93,6 +93,7 @@
 | [decision-audit-2026-12-07.md](research/decision-audit-2026-12-07.md) | 決定審查：遷就既有實作的決定（2026-12-07，研究紀錄；owner 的決定見 D320–D335） |
 | [f00-foundation.md](research/f00-foundation.md) | 基礎重構的設計提案 F-00，含 Rule 和 Clause 合併的對照 F-B6（2026-12-08，研究紀錄；owner 的決定見 D336–D342） |
 | [w03-design-v3.md](research/w03-design-v3.md) | W-03 結構化內文的設計提案第三版（2026-12-09，研究紀錄；owner 的決定見 D354–D368） |
+| [p2-widget-core-check.md](research/p2-widget-core-check.md) | 第 2 階段設計：widget-core 0.4.1 實際格式的查證，對照 D407 第 (2) 點的傾向（2026-12-17，研究紀錄） |
 
 ## 建議的討論順序
 
