@@ -555,14 +555,22 @@ describe('change set actions (23 §3, D182, D212)', () => {
 	it('lets me withdraw my approval without the approve permission (D212)', async () => {
 		const { context, page } = await signedIn(server.account)
 		try {
-			// 改到 ui：Owner 沒有 ui 的核准權限，但有一份自己給過的核准。
-			await fakeChangeSet(page, () => detailOf({ changedPaths: ['ui/screen.json'] }), () => ({ ...evaluation(false), changedCategories: ['ui'], categories: [], approvals: [{ id: 'mine', accountId: server.account.id, displayName: 'Owner', via: '', writeSequence: 3, targetGeneration: 0, approvedAt: NOW, current: true, roles: [] }] }))
-			const withdrawn = await capture(page, '/approvals', 'DELETE', () => ({ evaluation: evaluation(false) }))
+			// 改到 ui：Owner 沒有 ui 的核准權限，但有一份自己給過的核准，規則因此滿足；撤回之後重新讀到的核准不滿足。
+			let approved = true
+			await fakeChangeSet(page, () => detailOf({ changedPaths: ['ui/screen.json'] }), () => ({ ...evaluation(approved), changedCategories: ['ui'], categories: [], approvals: approved ? [{ id: 'mine', accountId: server.account.id, displayName: 'Owner', via: '', writeSequence: 3, targetGeneration: 0, approvedAt: NOW, current: true, roles: [] }] : [] }))
+			const withdrawn = await capture(page, '/approvals', 'DELETE', () => {
+				approved = false
+				return { evaluation: evaluation(false) }
+			})
 			await go(page, detailPath())
 			await page.locator('[data-approval-blocked]').waitFor({ timeout: 15_000 })
 			expect(await page.locator('[data-approval-form]').count()).toBe(0)
+			await page.locator('[data-change-set-state="approvals-met"]').waitFor({ timeout: 15_000 })
 			await page.locator('[data-withdraw]').click()
 			await expect.poll(() => withdrawn.length, { timeout: 4_000 }).toBe(1)
+			// 同一頁不重新載入：頁首回到待核准。
+			await page.locator('[data-change-set-state="ready"]').waitFor({ timeout: 10_000 })
+			expect(await page.locator('[data-change-set-state="approvals-met"]').count()).toBe(0)
 		}
 		finally { await close(context, page) }
 	}, 90_000)
@@ -1228,9 +1236,9 @@ describe('the header state label follows the approvals (23 §3 第 1、8 點, D1
 
 			// 核准規則滿足。
 			approvals = evaluation(true)
-			await shows('approvals-met', 'Approval rules met')
+			await shows('approvals-met', 'Approval rules are met')
 			approvals = twoCategories(true, true)
-			await shows('approvals-met', 'Approval rules met')
+			await shows('approvals-met', 'Approval rules are met')
 
 			// 之後又寫入：伺服器刪掉核准（D124），回到待核准。
 			detail = detailOf({ writeSequence: 4, headCommit: '9'.repeat(40) })
@@ -1253,6 +1261,51 @@ describe('the header state label follows the approvals (23 §3 第 1、8 點, D1
 		finally { await close(context, page) }
 	}, 120_000)
 
+	it('goes back to ready for approval on the same page after a retarget voids the approvals (D182)', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			let detail = detailOf()
+			let approvals: Record<string, unknown> = evaluation(true)
+			await fakeChangeSet(page, () => detail, () => approvals)
+			await page.route(`**/change-sets/${FAKE_ID}/retarget`, async (route) => {
+				if (route.request().method() !== 'POST') return route.fallback()
+				// 改目標讓核准全部作廢（D182）：目標世代加一，伺服器刪掉核准。
+				detail = detailOf({ targetBranch: 'develop', targetGeneration: 1 })
+				approvals = { ...evaluation(false), targetGeneration: 1 }
+				await route.fulfill({ json: { changeSet: detail } })
+			})
+			await go(page, detailPath())
+			await page.locator('[data-change-set-state="approvals-met"]').waitFor({ timeout: 15_000 })
+			await openMore(page)
+			await page.locator('[data-change-set-retarget]').click()
+			await page.locator('[data-change-set-retarget-input]').fill('develop')
+			await page.locator('[data-change-set-retarget-submit]').click()
+			await page.locator('[data-change-set-state="ready"]').waitFor({ timeout: 10_000 })
+			expect(await page.locator('[data-change-set-state="approvals-met"]').count()).toBe(0)
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('says ready for approval when the approvals cannot be read again, instead of keeping the last result', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			let failing = false
+			await fakeChangeSet(page, () => detailOf(), () => evaluation(true))
+			// 後註冊的 route 先處理：讀取失敗時回 500，否則交給上面的固定回應。
+			await page.route(`**/change-sets/${FAKE_ID}/approvals`, route => failing && route.request().method() === 'GET' ? route.fulfill({ status: 500, json: { status: 'error', message: 'Boom.' } }) : route.fallback())
+			await page.route(`**/change-sets/${FAKE_ID}/sync`, route => route.request().method() === 'POST' ? route.fulfill({ json: { changeSet: detailOf() } }) : route.fallback())
+			await go(page, detailPath())
+			await page.locator('[data-change-set-state="approvals-met"]').waitFor({ timeout: 15_000 })
+			failing = true
+			// 同步之後頁面重新讀變更集和核准；核准讀不到。
+			await openMore(page)
+			await page.locator('[data-change-set-sync]').click()
+			await page.locator('[data-change-set-state="ready"]').waitFor({ timeout: 10_000 })
+			expect(await page.locator('[data-change-set-state="approvals-met"]').count()).toBe(0)
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
 	it('writes the approval rules met label in Taiwanese Mandarin', async () => {
 		const { context, page } = await signedIn(server.account, false, 'zh-TW')
 		try {
@@ -1260,7 +1313,7 @@ describe('the header state label follows the approvals (23 §3 第 1、8 點, D1
 			await go(page, detailPath())
 			const label = page.locator('[data-change-set-state="approvals-met"]')
 			await label.waitFor({ timeout: 15_000 })
-			expect((await label.innerText()).trim()).toBe('核准符合規則')
+			expect((await label.innerText()).trim()).toBe('符合核准規則')
 		}
 		finally { await close(context, page) }
 	}, 90_000)

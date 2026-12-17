@@ -598,7 +598,7 @@ async function copyClaim(commit: string): Promise<void> {
         </div>
         <ChangeSetStateBadges
           :change-set="cs"
-          :approvals="evaluation.data.value"
+          :approvals="evaluation.error.value ? undefined : evaluation.data.value"
         />
         <dl class="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-[10rem_1fr]">
           <dt class="text-muted">

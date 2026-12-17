@@ -1424,7 +1424,7 @@
     "state": {
       "draft": "Draft",
       "ready": "Ready for approval",
-      "approvalsMet": "Approval rules met",
+      "approvalsMet": "Approval rules are met",
       "merged": "Merged",
       "abandoned": "Abandoned",
       "pending": "Merge result unknown",

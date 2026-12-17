@@ -10,7 +10,7 @@ import { changeSetMainState, type ApprovalSummary } from '../../utils/change-set
  * 放棄之後結果仍然不明的另外標成「之後可能變成已 merge」，D219、D245）、
  * 自稱的 merge（D216）、衝突和內容遺失（D208：內容整個回到目標版本，或可能少了部分內容）。每個徽章都帶文字和圖示，不只靠顏色。
  *
- * 給了核准的計算（`approvals`，詳細頁有讀）時，開啟中的變更集在核准規則滿足時寫「核准符合規則」，不再寫「待核准」
+ * 給了核准的計算（`approvals`，詳細頁有讀）時，開啟中的變更集在核准規則滿足時寫「符合核准規則」，不再寫「待核准」
  * （`changeSetMainState`）；清單沒有讀核准，照舊寫「待核准」。
  */
 const props = defineProps<{ changeSet: Pick<ChangeSetView, 'state' | 'draft' | 'kind' | 'mergePending' | 'mergeClaimCommit' | 'conflicts' | 'contentLostAt' | 'contentResetAt' | 'writeSequence' | 'targetGeneration'>; approvals?: ApprovalSummary | undefined }>()
