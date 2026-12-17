@@ -457,6 +457,11 @@ describe('the connection settings (23 §2, §7)', () => {
 
 describe('my tokens (22 §1.2, D179, D186, D198)', () => {
 	it('starts a new token with no permissions, says it is read-only, and keeps only what was checked', async () => {
+		// 專案管理的權限都不能給 Agent token；加上 UX 職責，上限裡才有撰寫類的權限可勾。
+		const roles = await (await api(server.account, 'GET', `/api/projects/${slug()}/roles`)).json() as { roles: { id: string; name: string }[] }
+		const adminRole = roles.roles.find(role => role.name === '專案管理')!
+		const uxRole = roles.roles.find(role => role.name === 'UX')!
+		expect((await api(server.account, 'PATCH', `/api/projects/${slug()}/members/${server.account.id}`, { roleIds: [adminRole.id, uxRole.id] })).status).toBe(200)
 		const { context, page } = await signedIn(server.account)
 		try {
 			await go(page, `/projects/${slug()}/tokens`)
@@ -481,8 +486,12 @@ describe('my tokens (22 §1.2, D179, D186, D198)', () => {
 			const listed = await (await api(server.account, 'GET', `/api/projects/${slug()}/tokens`)).json() as { tokens: { name: string; selected: string[] }[] }
 			expect(listed.tokens.find(token => token.name === 'one key agent')?.selected).toEqual([chosen])
 		}
-		// 還在處理的 route 不能在關掉之後才讀回應。
-		finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await context.close() }
+		finally {
+			// 還在處理的 route 不能在關掉之後才讀回應。
+			await page.unrouteAll({ behavior: 'ignoreErrors' })
+			await context.close()
+			await api(server.account, 'PATCH', `/api/projects/${slug()}/members/${server.account.id}`, { roleIds: [adminRole.id] })
+		}
 	}, 90_000)
 
 	it('adjusts a token\'s name and role restriction, removes the restriction, and revokes it', async () => {
