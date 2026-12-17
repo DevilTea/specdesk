@@ -3,6 +3,7 @@ import { ownChangesSince, semanticDiff, type NodeChange, type NodeChangeStatus, 
 import type { ProjectActor } from '../../platform/projects/service'
 import { decisionTableBehavior, type DecisionTableBehavior } from '../../platform/semantic/decision-table-impact'
 import { lifecycleBehavior, type LifecycleBehavior } from '../../platform/semantic/lifecycle-impact'
+import { nodeTitles } from '../../platform/semantic/node-extras'
 import { SemanticReadError } from '../../platform/semantic/reads'
 import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
@@ -46,12 +47,30 @@ export type ChangeSetChanges = Readonly<{
 	head: string
 	/** 給了 `since` 時：那個時間點的兩個 commit（D152）。 */
 	since?: SincePoint
-	/** 這一頁的節點。 */
-	nodes: readonly NodeChange[]
+	/** 這一頁的節點，帶顯示名稱（{@link ChangedNode}）。 */
+	nodes: readonly ChangedNode[]
 	/** 有差別的節點總數。 */
 	total: number
 	nextCursor?: string
 }>
+
+/**
+ * `get_changes` 的一筆：語意 diff 的節點加上顯示名稱，讓讀的人不必再用 ID 一個個查（24 §1 的工具輸出是實作細節；判讀記在 handoff §1.2.20）。
+ * `title` 是 head 的（`removed` 是 base 的）：Rule 是 statement 的顯示字串，其他資源是標題，Asset 是名稱，例子列沒有自己的標題（空字串）；
+ * 例子列另外帶持有它的 Scenario 的標題（`holderTitle`）。
+ */
+export type ChangedNode = NodeChange & Readonly<{ title: string; holderTitle?: string }>
+
+/** 一頁語意 diff 的節點補上顯示名稱（{@link ChangedNode}）。 */
+export async function withTitles(comparison: ChangeSetComparison, nodes: readonly NodeChange[]): Promise<readonly ChangedNode[]> {
+	const sideOf = (node: NodeChange) => node.status === 'removed' ? 'base' as const : 'head' as const
+	const wanted = (side: 'base' | 'head') => nodes.filter(node => sideOf(node) === side).flatMap(node => [{ id: node.id, kind: node.kind }, ...(node.holder === undefined ? [] : [{ id: node.holder, kind: 'scenario' }])])
+	const titles = { base: await nodeTitles(comparison.base.index, wanted('base')), head: await nodeTitles(comparison.head.index, wanted('head')) }
+	return nodes.map((node) => {
+		const title = titles[sideOf(node)]
+		return { ...node, title: title(node), ...(node.holder === undefined ? {} : { holderTitle: title({ id: node.holder, kind: 'scenario' }) }) }
+	})
+}
 
 /** Impact 的出發點：改過的節點（或 `refs` 給的節點，`status: 'given'`）。 */
 export type ImpactSource = Readonly<{ id: string; kind: string; file: string; status: NodeChangeStatus | 'given' }>
@@ -174,7 +193,7 @@ export function createImpactService(options: Readonly<{ changeSets: () => Change
 			const comparison = await compare(idOrSlug, changeSetId, actor, query)
 			const diff = diffOf(comparison)
 			const shown = page(diff.nodes, query)
-			return { changeSet: changeSetOf(comparison), base: comparison.base.commit, head: comparison.head.commit, ...sinceOf(comparison), nodes: shown.items, total: diff.nodes.length, ...(shown.nextCursor === undefined ? {} : { nextCursor: shown.nextCursor }) }
+			return { changeSet: changeSetOf(comparison), base: comparison.base.commit, head: comparison.head.commit, ...sinceOf(comparison), nodes: await withTitles(comparison, shown.items), total: diff.nodes.length, ...(shown.nextCursor === undefined ? {} : { nextCursor: shown.nextCursor }) }
 		},
 
 		async impact(idOrSlug: string, changeSetId: string, actor: ProjectActor, query: ImpactQuery = {}): Promise<ChangeSetImpact> {

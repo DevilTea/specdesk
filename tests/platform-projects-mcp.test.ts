@@ -694,13 +694,15 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(detail.body.changeSet).toMatchObject({ writeSequence: 2, authors: [{ accountId: pm.id, via: `agent-token:${writer.id}`, categories: ['semantic'] }] })
 
 			// P1-04（D110）：目標不存在的引用照樣寫得進去；validate 回報 error（merge 會被擋），MCP 和 HTTP 是同一份結果。
-			expect((await tool(readerClient, 'validate_change_set', { changeSetId })).body).toEqual({ diagnostics: [], summary: { errors: 0, warnings: 0, advisories: 0 }, mergeBlocked: false })
+			expect((await tool(readerClient, 'validate_change_set', { changeSetId })).body).toEqual({ diagnostics: [], summary: { errors: 0, warnings: 0, advisories: 0 }, mergeBlocked: false, base: expect.stringMatching(/^[0-9a-f]{40}$/u), preExisting: { errors: 0, warnings: 0, advisories: 0 } })
 			const missing = generateUuidV7()
 			const dangling = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '懸空', ...steps, demonstrates: [missing] } }] })
 			// 24 §1：寫入成功，其他檢查結果附在回應的診斷裡（只看這一批寫到的資源）。
 			expect(dangling, JSON.stringify(dangling.body)).toMatchObject({ isError: false, body: { written: true, validation: [{ level: 'error', code: 'validation.target_missing', target: missing, path: '/demonstrates/0' }] } })
 			const validation = await tool(readerClient, 'validate_change_set', { changeSetId })
-			expect(validation).toMatchObject({ isError: false, body: { mergeBlocked: true, summary: { errors: 1, warnings: 0, advisories: 0 }, diagnostics: [{ level: 'error', code: 'validation.target_missing', target: missing, path: '/demonstrates/0', file: `semantic/scenarios/${dangling.body.aliases['tmp:s']}.json` }] } })
+			expect(validation).toMatchObject({ isError: false, body: { mergeBlocked: true, summary: { errors: 1, warnings: 0, advisories: 0 }, preExisting: { errors: 0, warnings: 0, advisories: 0 }, diagnostics: [{ level: 'error', code: 'validation.target_missing', target: missing, path: '/demonstrates/0', file: `semantic/scenarios/${dangling.body.aliases['tmp:s']}.json`, resource: { kind: 'scenario', id: dangling.body.aliases['tmp:s'], title: '懸空' } }] } })
+			// 這個變更集造成的診斷不標 preExisting（base 上同樣的檢查沒有它）。
+			expect(validation.body.diagnostics[0]).not.toHaveProperty('preExisting')
 			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/validation`, adminHeaders)).body).toEqual(validation.body)
 			await tool(client, 'abandon_change_set', { changeSetId })
 		}
@@ -731,7 +733,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 
 			const changes = await tool(readerClient, 'get_changes', { changeSetId })
 			expect(changes.isError).toBe(false)
-			expect(changes.body.nodes.map((node: Json) => [node.id, node.status]).sort()).toEqual([[featureId, 'added'], [ruleId, 'added'], [scenarioId, 'added']].sort())
+			expect(changes.body.nodes.map((node: Json) => [node.id, node.status, node.title]).sort()).toEqual([[featureId, 'added', '表單'], [ruleId, 'added', '標題必填'], [scenarioId, 'added', '送出']].sort())
 			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/changes`, adminHeaders)).body).toEqual(changes.body)
 			const paged = await tool(readerClient, 'get_changes', { changeSetId, limit: 2 })
 			expect(paged.body).toMatchObject({ total: 3, nodes: [expect.anything(), expect.anything()], nextCursor: expect.any(String) })
