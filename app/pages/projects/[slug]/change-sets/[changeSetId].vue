@@ -479,17 +479,18 @@ async function copyClaim(commit: string): Promise<void> {
         class="space-y-2"
         data-change-set-header
       >
+        <!-- 手機上標題自己佔一列，切換和按鈕換到下一列，標題不會被擠窄。 -->
         <div class="flex flex-wrap items-start gap-2">
           <h2
             v-if="!renaming"
-            class="min-w-0 flex-1 text-title font-semibold text-highlighted"
+            class="min-w-0 basis-full text-title font-semibold text-highlighted sm:flex-1"
             data-change-set-heading
           >
             <bdi>{{ cs.title }}</bdi>
           </h2>
           <form
             v-else
-            class="flex min-w-0 flex-1 flex-wrap gap-2"
+            class="flex min-w-0 basis-full flex-wrap gap-2 sm:flex-1"
             @submit.prevent="rename"
           >
             <UInput
@@ -1172,10 +1173,13 @@ async function copyClaim(commit: string): Promise<void> {
       v-model:open="nodeThreadsOpen"
       :title="t('spec.threads.sheet')"
       :description="nodeThreads.name"
-      data-change-node-threads-sheet
     >
       <template #body>
-        <div class="space-y-3">
+        <!-- USlideover 不把屬性傳到畫面上，標記放在內容上。 -->
+        <div
+          class="space-y-3"
+          data-change-node-threads-sheet
+        >
           <NuxtLink
             v-if="!nodeThreads.removed"
             :to="specNodeLink(nodeThreads.id)"
