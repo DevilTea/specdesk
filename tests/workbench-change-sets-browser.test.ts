@@ -748,7 +748,7 @@ describe('change set actions (23 §3, D182, D212)', () => {
 		finally { await close(context, page) }
 	}, 90_000)
 
-	it('puts 「What changed」 beside a node\'s name on a wide screen and under it on a phone', async () => {
+	it('puts 「What changed」 beside a node\'s name when the list is wide and under it when the list is narrow', async () => {
 		for (const touch of [false, true]) {
 			const { context, page } = await signedIn(server.account, touch)
 			try {
@@ -770,6 +770,12 @@ describe('change set actions (23 §3, D182, D212)', () => {
 					// 寬的畫面：名稱右邊自成一欄，長名稱不會把它擠到下一行。
 					expect(button.x).toBeGreaterThanOrEqual(name.x + name.width - 1)
 					expect(button.y).toBeLessThan(name.y + name.height)
+					// 1024 寬切成兩欄，清單比手機還窄：看清單的寬度，排到名稱底下。
+					await page.setViewportSize({ width: 1024, height: 768 })
+					await expect.poll(async () => {
+						const narrowName = (await rule.getByRole('link').boundingBox())!
+						return (await toggle.boundingBox())!.y >= narrowName.y + narrowName.height - 1
+					}, { timeout: 5_000 }).toBe(true)
 				}
 			}
 			finally { await close(context, page) }

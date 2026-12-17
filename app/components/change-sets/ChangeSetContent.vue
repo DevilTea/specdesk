@@ -385,7 +385,7 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
             <span class="font-medium text-highlighted">{{ t('changeSet.content.summary.groupTitle', { kind: kindLabel(group.kind), n: group.items.length }) }}</span>
             <span class="text-xs text-muted">{{ groupCounts(group.counts) }}</span>
           </summary>
-          <ul class="space-y-1 pt-1 pb-1 ps-6 text-sm">
+          <ul class="@container space-y-1 pt-1 pb-1 ps-6 text-sm">
             <li
               v-for="item in group.items"
               :key="item.id"
@@ -393,8 +393,8 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
               :data-change-status="item.status"
             >
               <!-- 滑過或鍵盤移到這一行時才出現 pin：用具名的 group（`group/node`），外層整組的 `group` 不會讓每一行的 pin 一起出現。
-                   欄位：徽章、名稱、（寬的畫面）改了哪裡、pin；窄的畫面上改了哪裡排到第二行的名稱底下。 -->
-              <div class="group/node grid grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-x-2 md:grid-cols-[auto_minmax(0,1fr)_auto_auto]">
+                   欄位：徽章、名稱、（清單夠寬時）改了哪裡、pin；清單窄時改了哪裡排到第二行的名稱底下。看清單本身的寬度，不看畫面：兩欄的平板上清單比手機還窄。 -->
+              <div class="group/node grid grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-x-2 @md:grid-cols-[auto_minmax(0,1fr)_auto_auto]">
                 <UBadge
                   :color="STATUS_COLOR[item.status]"
                   variant="subtle"
@@ -441,13 +441,13 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
                     dir="auto"
                   >{{ t('changeSet.content.summary.parent', { feature: featureName(item.parent) }) }}</span>
                 </span>
-                <!-- 「改了哪裡」：寬的畫面在名稱右邊自成一欄；窄的畫面排到名稱下一行，不把名稱擠窄。 -->
+                <!-- 「改了哪裡」：清單至少 28rem 寬時在名稱右邊自成一欄；更窄時排到名稱下一行，不把名稱擠窄。 -->
                 <UButton
                   v-if="diffable(item.id)"
                   size="xs"
                   color="neutral"
                   variant="link"
-                  class="col-start-2 row-start-2 min-h-(--wb-target) justify-self-start px-0 md:col-start-3 md:row-start-1"
+                  class="col-start-2 row-start-2 min-h-(--wb-target) justify-self-start px-0 @md:col-start-3 @md:row-start-1"
                   :icon="diffOf(item.id) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
                   :label="t('changeSet.content.summary.whereChanged')"
                   :aria-expanded="Boolean(diffOf(item.id))"
@@ -457,7 +457,7 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
                 />
                 <NodeThreadPin
                   v-if="pinnable(group.kind, item.id)"
-                  class="col-start-3 row-start-1 md:col-start-4"
+                  class="col-start-3 row-start-1 @md:col-start-4"
                   :name="titleOf(item.id) ?? item.id"
                   :count="pinCount(item.id)"
                   :openable="Boolean(threadsOpenable) && item.status !== 'removed'"
