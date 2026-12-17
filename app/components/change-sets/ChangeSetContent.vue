@@ -272,7 +272,7 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
             <li
               v-for="item in group.items"
               :key="item.id"
-              class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
+              class="flex items-baseline gap-x-2"
               :data-change-node="item.id"
               :data-change-status="item.status"
             >
@@ -280,43 +280,47 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
                 :color="STATUS_COLOR[item.status]"
                 variant="subtle"
                 size="sm"
+                class="shrink-0"
                 :label="t(`changeSet.content.summary.status.${item.status}`)"
               />
-              <template v-if="titleOf(item.id) !== undefined">
-                <NuxtLink
-                  v-if="item.status !== 'removed'"
-                  :to="nodeLink(item.id)"
-                  class="min-w-0 break-words text-primary underline-offset-2 hover:underline"
-                  dir="auto"
-                >
-                  {{ titleOf(item.id) }}
-                </NuxtLink>
-                <span
+              <!-- 名稱和說明在徽章右邊自己換行，徽章不會單獨佔一行。 -->
+              <span class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <template v-if="titleOf(item.id) !== undefined">
+                  <NuxtLink
+                    v-if="item.status !== 'removed'"
+                    :to="nodeLink(item.id)"
+                    class="min-w-0 break-words text-primary underline-offset-2 hover:underline"
+                    dir="auto"
+                  >
+                    {{ titleOf(item.id) }}
+                  </NuxtLink>
+                  <span
+                    v-else
+                    class="min-w-0 break-words"
+                    dir="auto"
+                  >{{ titleOf(item.id) }}</span>
+                </template>
+                <code
                   v-else
-                  class="min-w-0 break-words"
+                  class="font-mono text-xs break-all"
+                  translate="no"
+                >{{ item.id }}</code>
+                <span
+                  v-if="detailText(item)"
+                  class="text-xs text-muted"
+                  data-change-details
+                >{{ detailText(item) }}</span>
+                <span
+                  v-if="item.movedFrom"
+                  class="text-xs text-muted"
                   dir="auto"
-                >{{ titleOf(item.id) }}</span>
-              </template>
-              <code
-                v-else
-                class="font-mono text-xs break-all"
-                translate="no"
-              >{{ item.id }}</code>
-              <span
-                v-if="detailText(item)"
-                class="text-xs text-muted"
-                data-change-details
-              >{{ detailText(item) }}</span>
-              <span
-                v-if="item.movedFrom"
-                class="text-xs text-muted"
-                dir="auto"
-              >{{ t('changeSet.content.summary.movedFrom', { feature: featureName(item.movedFrom) }) }}</span>
-              <span
-                v-else-if="manyParents && item.parent"
-                class="text-xs text-muted"
-                dir="auto"
-              >{{ t('changeSet.content.summary.parent', { feature: featureName(item.parent) }) }}</span>
+                >{{ t('changeSet.content.summary.movedFrom', { feature: featureName(item.movedFrom) }) }}</span>
+                <span
+                  v-else-if="manyParents && item.parent"
+                  class="text-xs text-muted"
+                  dir="auto"
+                >{{ t('changeSet.content.summary.parent', { feature: featureName(item.parent) }) }}</span>
+              </span>
             </li>
           </ul>
         </details>
@@ -424,10 +428,14 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
     </div>
     <details
       v-if="otherPaths.length"
-      class="text-xs"
+      class="group text-xs"
       data-content-other-paths
     >
-      <summary class="flex min-h-(--wb-target) cursor-pointer items-center text-muted">
+      <summary class="flex min-h-(--wb-target) cursor-pointer list-none items-center gap-1 text-muted">
+        <UIcon
+          name="i-lucide-chevron-right"
+          class="size-4 shrink-0 transition-transform group-open:rotate-90"
+        />
         {{ t('changeSet.content.otherPaths', { n: otherPaths.length }, otherPaths.length) }}
       </summary>
       <ul class="font-mono">

@@ -24,7 +24,7 @@ import { outlineNames } from '../../utils/spec-view'
  * 變更集的 Impact 和影響確認（P1-27；21 §5，27 §3.1，22 §3，D147–D152、D302）。只在開啟中的變更集顯示。
  *
  * - **影響到誰**：受影響的資源，依內容分類分組（改了哪些節點在頁面上方的「改了什麼」，`ChangeSetContent.vue`）。受影響的資源每個寫出
- *   它的上游原因和確認的狀態；「這個變更集也改了」的不用確認（D149），但開影響確認串時照樣列進去（確認時記成「已調整」，D151）。
+ *   它的上游原因和確認的狀態；「這個變更集也改了」的不用確認（D149），只寫數量、展開才列出；開影響確認串時照樣列進去（確認時記成「已調整」，D151）。
  * - **影響確認串**：每個分類一組。還開著的串顯示現在確認會記下的兩組清單（已調整、判定不受影響，D151）；確認過的顯示當時記下的。
  *   被之後的修改取代的節點標出來（D152）。確認要有這個分類的定案權限，送出時帶我看到的寫入序號：變更集在那之後又被寫入時伺服器
  *   會拒絕（`review.impact_stale`），重新讀之後再確認。影響確認串不能駁回、不能改阻擋性（27 §3.1）。
@@ -95,6 +95,11 @@ async function changed(): Promise<void> {
 }
 
 const groups = computed(() => props.confirmations ? impactGroups(props.confirmations) : undefined)
+type Resource = NonNullable<typeof groups.value>[number]['resources'][number]
+/** 要看的受影響資源：這個變更集沒改到的（要確認，或已經在影響確認串裡）。 */
+const attention = (resources: readonly Resource[]) => resources.filter(resource => !resource.changed)
+/** 這個變更集也改了的：照核准規則不用確認（D149），預設收起來。 */
+const changedHere = (resources: readonly Resource[]) => resources.filter(resource => resource.changed)
 const STATUS_COLOR = { unlisted: 'warning', pending: 'info', confirmed: 'success', stale: 'warning' } as const
 
 /** 一串的兩組清單：還開著的是「現在確認會記下的」，確認過的是當時記下的。 */
@@ -252,11 +257,12 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
       />
 
       <ul
+        v-if="attention(group.resources).length"
         class="space-y-1.5 text-sm"
         :aria-label="t('changeSet.impact.affected')"
       >
         <li
-          v-for="resource in group.resources"
+          v-for="resource in attention(group.resources)"
           :key="resource.id"
           class="space-y-0.5"
           :data-impact-resource="resource.id"
@@ -276,11 +282,6 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
               size="sm"
               :label="t(`changeSet.impact.status.${resource.status}`)"
             />
-            <span
-              v-if="resource.changed"
-              class="text-xs text-muted"
-              data-impact-changed-here
-            >{{ t('changeSet.impact.changedHere') }}</span>
             <span
               v-if="resource.deleted"
               class="text-xs text-muted"
@@ -307,6 +308,71 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
           </ul>
         </li>
       </ul>
+      <!-- 這個變更集也改了的資源不用確認（D149）：只寫數量，展開才列出，不讓它們蓋過要處理的那幾個。 -->
+      <details
+        v-if="changedHere(group.resources).length"
+        class="group/here text-xs"
+        data-impact-changed-here-list
+      >
+        <summary class="flex min-h-(--wb-target) cursor-pointer list-none items-center gap-1 text-muted">
+          <UIcon
+            name="i-lucide-chevron-right"
+            class="size-4 shrink-0 transition-transform group-open/here:rotate-90"
+          />
+          {{ t('changeSet.impact.changedHereCount', { n: changedHere(group.resources).length }, changedHere(group.resources).length) }}
+        </summary>
+        <ul
+          class="space-y-1.5 pt-1 text-sm"
+          :aria-label="t('changeSet.impact.changedHereList')"
+        >
+          <li
+            v-for="resource in changedHere(group.resources)"
+            :key="resource.id"
+            class="space-y-0.5"
+            :data-impact-resource="resource.id"
+            :data-impact-status="resource.status"
+            :data-impact-needs="needsConfirmation(resource) ? 'true' : 'false'"
+          >
+            <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+              <ImpactNodeLabel
+                :id="resource.id"
+                :kind="resource.kind"
+                :names="names"
+                :to="resource.deleted ? undefined : nodeLink"
+              />
+              <UBadge
+                :color="STATUS_COLOR[resource.status]"
+                variant="subtle"
+                size="sm"
+                :label="t(`changeSet.impact.status.${resource.status}`)"
+              />
+              <span
+                v-if="resource.deleted"
+                class="text-xs text-muted"
+              >{{ t('changeSet.impact.deleted') }}</span>
+            </div>
+            <ul class="ps-4 text-xs text-muted">
+              <li
+                v-for="cause in resource.causes"
+                :key="cause.upstream"
+                class="flex flex-wrap items-baseline gap-x-1.5"
+                :data-impact-cause="cause.upstream"
+              >
+                {{ t('changeSet.impact.cause') }}
+                <ImpactNodeLabel
+                  :id="cause.upstream"
+                  :names="names"
+                  :to="nodeLink"
+                />
+                · {{ t(`changeSet.impact.status.${cause.status}`) }}
+                <template v-if="cause.reason">
+                  （{{ t(`changeSet.impact.reason.${cause.reason}`) }}）
+                </template>
+              </li>
+            </ul>
+          </li>
+        </ul>
+      </details>
 
       <!-- 這個分類的影響確認串 -->
       <ul

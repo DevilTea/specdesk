@@ -836,10 +836,14 @@ async function copyClaim(commit: string): Promise<void> {
         <!-- 路徑是給要查檔案的人看的：「改了什麼」已經列出改了哪些節點，這裡預設收起來。 -->
         <details
           v-if="cs.changedPaths.length"
-          class="text-xs"
+          class="group text-xs"
           data-change-set-file-list
         >
-          <summary class="flex min-h-(--wb-target) cursor-pointer items-center text-muted">
+          <summary class="flex min-h-(--wb-target) cursor-pointer list-none items-center gap-1 text-muted">
+            <UIcon
+              name="i-lucide-chevron-right"
+              class="size-4 shrink-0 transition-transform group-open:rotate-90"
+            />
             {{ t('changeSet.files.show') }}
           </summary>
           <ul class="space-y-0.5 font-mono">
