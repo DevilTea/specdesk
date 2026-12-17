@@ -11,7 +11,7 @@ import ReadingMore from './ReadingMore.vue'
 import NodeThreadPin from './NodeThreadPin.vue'
 import { useReadingLayer } from '../../composables/useReadingLayer'
 import { describeFetchError, type FetchErrorDetails } from '../../utils/fetch-error'
-import { lineDiff, stableJson, visibleSegments } from '../../utils/line-diff'
+import { foldUnchanged, lineDiff, stableJson, visibleSegments, type DiffLine } from '../../utils/line-diff'
 import { diagnosticText } from '../../utils/diagnostic-copy'
 import { READINESS_CHANGES_PAGE_SIZE, READINESS_CHANGES_PAGES, READINESS_OUTLINE_PAGE_SIZE, READINESS_OUTLINE_PAGES } from '../../utils/readiness-view'
 import { nonNodePaths, outlineOrder, SUMMARY_OPEN_LIMIT, summarizeChanges, type SummaryItem, type SummaryKind, type SummaryStatus } from '../../utils/change-summary'
@@ -53,6 +53,8 @@ const props = defineProps<{
 	paths: readonly string[]
 	/** 語意規格分頁上一個節點的位置。 */
 	nodeLink: (id: string) => RouteLocationRaw
+	/** 變更集裡一個節點的讀取（`…/change-sets/:id/semantic/nodes/:nodeId`；加 `?at=base` 讀 base 的）；沒給時不顯示「改了哪裡」。 */
+	nodeApi?: (id: string) => string
 	/** 每個節點在這個變更集還開著的留言串有幾串（D449 (3)）；沒給時不顯示 pin。 */
 	threadCounts?: ReadonlyMap<string, number>
 	/** 能不能開新的留言串（變更集還開著）。 */
@@ -174,6 +176,70 @@ function detailText(item: SummaryItem): string | undefined {
 	const list = item.details.map(detail => t(`changeSet.content.summary.detail.${detail}`)).join(separator.value)
 	return item.status === 'minor' ? t('changeSet.content.summary.onlyChanged', { list }) : t('changeSet.content.summary.alsoChanged', { list })
 }
+// ---- 改了哪裡：一個節點改前和改後的內容，點了才讀 ----
+type NodeDiff = Readonly<{ state: 'loading' } | { state: 'failed' } | { state: 'tooLong' } | { state: 'loaded'; lines: readonly DiffLine[] }>
+const DIFF_CONTEXT = 2
+const diffs = shallowRef<ReadonlyMap<string, NodeDiff>>(new Map())
+/** 版本變了就清掉：展開著的重新讀。 */
+watch(() => props.version, () => {
+	const open = new Set(diffs.value.keys())
+	diffs.value = new Map()
+	// 版本變了，節點的狀態也可能變了：等新的語意 diff 讀到，照它的狀態重新讀。
+	if (open.size) pendingReload = open
+})
+let pendingReload: ReadonlySet<string> | undefined
+watch(summary, (value) => {
+	if (!value || !pendingReload) return
+	const ids = pendingReload
+	pendingReload = undefined
+	for (const item of value.groups.flatMap(group => group.items)) if (ids.has(item.id)) void loadDiff(item)
+})
+const diffable = (id: string) => props.nodeApi !== undefined && !isAsset(id)
+const diffOf = (id: string) => diffs.value.get(id)
+const setDiff = (id: string, value: NodeDiff | undefined) => {
+	const next = new Map(diffs.value)
+	if (value === undefined) next.delete(id)
+	else next.set(id, value)
+	diffs.value = next
+}
+/** 節點的內容（`data`）；這一邊沒有這個節點（新加的沒有 base、移除的沒有 head）時是空字串。 */
+async function nodeText(url: string): Promise<string> {
+	try {
+		return stableJson((await $fetch<{ node: { data: unknown } }>(url, { cache: 'no-store' })).node.data)
+	}
+	catch (cause) {
+		if ((cause as { statusCode?: number }).statusCode === 404) return ''
+		throw cause
+	}
+}
+/** 這個變更集加的節點 base 沒有，移除的 head 沒有：那一邊不讀，直接當成空的。 */
+const NO_BASE: ReadonlySet<SummaryStatus> = new Set(['added', 'addedDeleted'])
+async function loadDiff(item: SummaryItem): Promise<void> {
+	const api = props.nodeApi
+	if (!api) return
+	const id = item.id
+	const version = props.version
+	setDiff(id, { state: 'loading' })
+	try {
+		const url = api(id)
+		const [before, after] = await Promise.all([NO_BASE.has(item.status) ? '' : nodeText(`${url}?at=base`), item.status === 'removed' ? '' : nodeText(url)])
+		if (version !== props.version || !diffs.value.has(id)) return
+		const lines = lineDiff(before, after)
+		setDiff(id, lines === undefined ? { state: 'tooLong' } : { state: 'loaded', lines: foldUnchanged(lines, DIFF_CONTEXT, n => t('changeSet.content.summary.diffFolded', { n })) })
+	}
+	catch {
+		if (version === props.version && diffs.value.has(id)) setDiff(id, { state: 'failed' })
+	}
+}
+const linesOf = (id: string): readonly DiffLine[] => {
+	const diff = diffOf(id)
+	return diff?.state === 'loaded' ? diff.lines : []
+}
+function toggleDiff(item: SummaryItem): void {
+	if (diffs.value.has(item.id)) setDiff(item.id, undefined)
+	else void loadDiff(item)
+}
+
 // ---- 留言 pin（D449 (3)）----
 const pinnable = (kind: SummaryKind, id: string) => props.threadCounts !== undefined && THREAD_NODE_KINDS.has(kind) && !isAsset(id)
 const pinCount = (id: string) => props.threadCounts?.get(id) ?? 0
@@ -319,67 +385,136 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
             <span class="font-medium text-highlighted">{{ t('changeSet.content.summary.groupTitle', { kind: kindLabel(group.kind), n: group.items.length }) }}</span>
             <span class="text-xs text-muted">{{ groupCounts(group.counts) }}</span>
           </summary>
-          <ul class="space-y-1 pt-1 pb-1 ps-6 text-sm">
+          <ul class="@container space-y-1 pt-1 pb-1 ps-6 text-sm">
             <li
               v-for="item in group.items"
               :key="item.id"
-              class="group flex items-baseline gap-x-2"
               :data-change-node="item.id"
               :data-change-status="item.status"
             >
-              <UBadge
-                :color="STATUS_COLOR[item.status]"
-                variant="subtle"
-                size="sm"
-                class="shrink-0"
-                :label="t(`changeSet.content.summary.status.${item.status}`)"
-              />
-              <!-- 名稱和說明在徽章右邊自己換行，徽章不會單獨佔一行。名稱上下各留（目標大小 − 一行高）÷ 2，單行時剛好一個目標大小高；換成多行時第一行的中心仍在目標大小的一半，和靠上的 pin 對齊。 -->
-              <span class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <template v-if="titleOf(item.id) !== undefined">
-                  <!-- Asset 沒有語意規格分頁上的位置，只顯示名稱。 -->
-                  <NuxtLink
-                    v-if="item.status !== 'removed' && !isAsset(item.id)"
-                    :to="nodeLink(item.id)"
-                    class="min-w-0 break-words py-[calc((var(--wb-target)_-_1lh)/2)] text-primary underline-offset-2 hover:underline"
-                    dir="auto"
-                  >
-                    {{ titleOf(item.id) }}
-                  </NuxtLink>
-                  <span
+              <!-- 滑過或鍵盤移到這一行時才出現 pin：用具名的 group（`group/node`），外層整組的 `group` 不會讓每一行的 pin 一起出現。
+                   欄位：徽章、名稱、（清單夠寬時）改了哪裡、pin；清單窄時改了哪裡排到第二行的名稱底下。看清單本身的寬度，不看畫面：兩欄的平板上清單比手機還窄。 -->
+              <div class="group/node grid grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-x-2 @md:grid-cols-[auto_minmax(0,1fr)_auto_auto]">
+                <UBadge
+                  :color="STATUS_COLOR[item.status]"
+                  variant="subtle"
+                  size="sm"
+                  class="col-start-1 row-start-1"
+                  :label="t(`changeSet.content.summary.status.${item.status}`)"
+                />
+                <!-- 名稱和說明在徽章右邊自己換行，徽章不會單獨佔一行。名稱上下各留（目標大小 − 一行高）÷ 2，單行時剛好一個目標大小高；換成多行時第一行的中心仍在目標大小的一半，和靠上的 pin 對齊。 -->
+                <span class="col-start-2 row-start-1 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <template v-if="titleOf(item.id) !== undefined">
+                    <!-- Asset 沒有語意規格分頁上的位置，只顯示名稱。 -->
+                    <NuxtLink
+                      v-if="item.status !== 'removed' && !isAsset(item.id)"
+                      :to="nodeLink(item.id)"
+                      class="min-w-0 break-words py-[calc((var(--wb-target)_-_1lh)/2)] text-primary underline-offset-2 hover:underline"
+                      dir="auto"
+                    >
+                      {{ titleOf(item.id) }}
+                    </NuxtLink>
+                    <span
+                      v-else
+                      class="min-w-0 break-words py-[calc((var(--wb-target)_-_1lh)/2)]"
+                      dir="auto"
+                    >{{ titleOf(item.id) }}</span>
+                  </template>
+                  <code
                     v-else
-                    class="min-w-0 break-words py-[calc((var(--wb-target)_-_1lh)/2)]"
+                    class="font-mono text-xs break-all py-[calc((var(--wb-target)_-_1lh)/2)]"
+                    translate="no"
+                  >{{ item.id }}</code>
+                  <span
+                    v-if="detailText(item)"
+                    class="text-xs text-muted"
+                    data-change-details
+                  >{{ detailText(item) }}</span>
+                  <span
+                    v-if="item.movedFrom"
+                    class="text-xs text-muted"
                     dir="auto"
-                  >{{ titleOf(item.id) }}</span>
+                  >{{ t('changeSet.content.summary.movedFrom', { feature: featureName(item.movedFrom) }) }}</span>
+                  <span
+                    v-else-if="manyParents && item.parent"
+                    class="text-xs text-muted"
+                    dir="auto"
+                  >{{ t('changeSet.content.summary.parent', { feature: featureName(item.parent) }) }}</span>
+                </span>
+                <!-- 「改了哪裡」：清單至少 28rem 寬時在名稱右邊自成一欄；更窄時排到名稱下一行，不把名稱擠窄。 -->
+                <UButton
+                  v-if="diffable(item.id)"
+                  size="xs"
+                  color="neutral"
+                  variant="link"
+                  class="col-start-2 row-start-2 min-h-(--wb-target) justify-self-start px-0 @md:col-start-3 @md:row-start-1"
+                  :icon="diffOf(item.id) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+                  :label="t('changeSet.content.summary.whereChanged')"
+                  :aria-expanded="Boolean(diffOf(item.id))"
+                  :aria-controls="`change-diff-${item.id}`"
+                  data-change-diff-toggle
+                  @click="toggleDiff(item)"
+                />
+                <NodeThreadPin
+                  v-if="pinnable(group.kind, item.id)"
+                  class="col-start-3 row-start-1 @md:col-start-4"
+                  :name="titleOf(item.id) ?? item.id"
+                  :count="pinCount(item.id)"
+                  :openable="Boolean(threadsOpenable) && item.status !== 'removed'"
+                  @open="openThreads(group.kind, item)"
+                />
+              </div>
+              <div
+                v-if="diffOf(item.id)"
+                :id="`change-diff-${item.id}`"
+                class="space-y-1 pt-1 pb-2"
+                data-change-diff
+              >
+                <p
+                  v-if="diffOf(item.id)!.state === 'loading'"
+                  class="text-xs text-muted"
+                  role="status"
+                >
+                  {{ t('common.loading') }}
+                </p>
+                <p
+                  v-else-if="diffOf(item.id)!.state === 'failed'"
+                  class="text-xs text-warning"
+                  data-change-diff-failed
+                >
+                  {{ t('changeSet.content.summary.diffFailed') }}
+                  <UButton
+                    size="xs"
+                    color="neutral"
+                    variant="link"
+                    class="px-0"
+                    :label="t('common.retry')"
+                    @click="loadDiff(item)"
+                  />
+                </p>
+                <p
+                  v-else-if="diffOf(item.id)!.state === 'tooLong'"
+                  class="text-xs text-muted"
+                >
+                  {{ t('changeSet.content.summary.diffTooLong') }}
+                </p>
+                <template v-else-if="diffOf(item.id)!.state === 'loaded'">
+                  <p class="text-xs text-muted">
+                    {{ t('changeSet.content.summary.diffCaption') }}
+                  </p>
+                  <p
+                    v-if="!linesOf(item.id).length"
+                    class="text-xs text-muted"
+                    data-change-diff-none
+                  >
+                    {{ t('changeSet.content.summary.diffNone') }}
+                  </p>
+                  <DiffLines
+                    v-else
+                    :lines="linesOf(item.id)"
+                  />
                 </template>
-                <code
-                  v-else
-                  class="font-mono text-xs break-all py-[calc((var(--wb-target)_-_1lh)/2)]"
-                  translate="no"
-                >{{ item.id }}</code>
-                <span
-                  v-if="detailText(item)"
-                  class="text-xs text-muted"
-                  data-change-details
-                >{{ detailText(item) }}</span>
-                <span
-                  v-if="item.movedFrom"
-                  class="text-xs text-muted"
-                  dir="auto"
-                >{{ t('changeSet.content.summary.movedFrom', { feature: featureName(item.movedFrom) }) }}</span>
-                <span
-                  v-else-if="manyParents && item.parent"
-                  class="text-xs text-muted"
-                  dir="auto"
-                >{{ t('changeSet.content.summary.parent', { feature: featureName(item.parent) }) }}</span>
-              </span>
-              <NodeThreadPin
-                v-if="pinnable(group.kind, item.id)"
-                :name="titleOf(item.id) ?? item.id"
-                :count="pinCount(item.id)"
-                :openable="Boolean(threadsOpenable) && item.status !== 'removed'"
-                @open="openThreads(group.kind, item)"
-              />
+              </div>
             </li>
           </ul>
         </details>

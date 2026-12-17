@@ -821,6 +821,7 @@ async function copyClaim(commit: string): Promise<void> {
             :write-sequence="cs.writeSequence"
             :paths="contentPaths"
             :node-link="specNodeLink"
+            :node-api="(id: string) => path(`/semantic/nodes/${encodeURIComponent(id)}`)"
             :thread-counts="pinCounts"
             :threads-openable="open && !threadViewer.commentRefused && threadViewer.accountId !== undefined"
             @state="(value) => { contentState = value }"
@@ -1022,8 +1023,8 @@ async function copyClaim(commit: string): Promise<void> {
                 >
                   <bdi>{{ author.displayName }}</bdi>
                   <span v-if="viaLabel(author.via)"> · {{ viaLabel(author.via) }}</span>
-                  <code
-                    class="ms-1 font-mono text-muted"
+                  <span> · </span><code
+                    class="font-mono text-muted"
                     translate="no"
                   >{{ author.categories.join(', ') }}</code>
                 </li>

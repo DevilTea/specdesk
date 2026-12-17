@@ -309,6 +309,30 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ writeSequence: 0, changedPaths: [] })
 	})
 
+	// Workbench 變更集頁的「改了哪裡」：同一個節點在 base 和 head 的內容。
+	it('reads a node at the change set\'s base (at=base) after the permission check; other at values and nodes not at the base are refused', async () => {
+		const featureId = generateUuidV7()
+		const ruleId = generateUuidV7()
+		const h = await harness({ prepare: async (workTree) => {
+			await writeFeatureFile(workTree, featureId)
+			await writeRuleFile(workTree, { id: ruleId, parent: featureId, rank: 'a2', statement: [{ text: '原本' }] })
+		} })
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '改前改後' }, pm)
+		const before = await h.semantic.node(h.projectId, opened.id, ruleId, pm)
+		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'update', id: ruleId, data: { statement: '改了' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: featureId, statement: '新的' } },
+		], expectedRevisions: { [ruleId]: before.resource.revision } }, pm)
+		expect((await h.semantic.node(h.projectId, opened.id, ruleId, pm)).node.data).toMatchObject({ statement: [{ text: '改了' }] })
+		expect((await h.semantic.nodeAt(h.projectId, opened.id, ruleId, 'base', pm)).node.data).toMatchObject({ parent: featureId, statement: [{ text: '原本' }] })
+		expect(await refusal(h.semantic.nodeAt(h.projectId, opened.id, written.aliases['tmp:r']!, 'base', pm))).toMatchObject({ code: 'semantic.node_not_found' })
+		expect(await refusal(h.semantic.nodeAt(h.projectId, opened.id, ruleId, 'source', pm))).toMatchObject({ code: 'semantic.invalid_query' })
+		// 權限先檢查：不是成員的人用任何 at 都只看到專案不存在。
+		const outsider = await account()
+		expect(await refusal(h.semantic.nodeAt(h.projectId, opened.id, ruleId, 'nope', outsider))).toMatchObject({ code: 'project.not_found' })
+	})
+
 	// D230（23 §4 第 1 點）：衝突中的資源一律要帶目標分支版本的 revision；worktree 裡就是目標分支的版本。
 	it('refuses a batch that changes a conflicted resource without the target version\'s revision or with the change set\'s old one; the target revision resolves it (D230)', async () => {
 		const featureId = generateUuidV7()

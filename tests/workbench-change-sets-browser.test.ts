@@ -685,6 +685,114 @@ describe('change set actions (23 §3, D182, D212)', () => {
 		finally { await close(context, page) }
 	}, 90_000)
 
+	it('shows what changed in a node in place, base against head, with unchanged lines folded', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			const nodes = [
+				{ id: 'rule-1', kind: 'rule', file: 'semantic/rule-1.json', parent: 'feature-1', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false },
+				{ id: 'rule-2', kind: 'rule', file: 'semantic/rule-2.json', parent: 'feature-1', status: 'added', notesChanged: false, sourceChanged: false, reordered: false },
+			]
+			const outline = [{ kind: 'feature', id: 'feature-1', title: 'Approve a change set', rules: [{ id: 'rule-1', statement: 'Approvals need the latest write' }, { id: 'rule-2', statement: 'Authors cannot approve alone' }] }]
+			await fakeChangeSet(page, () => detailOf(), () => evaluation(), { nodes, outline })
+			const data = (statement: string) => ({ parent: 'feature-1', a: 1, b: 2, c: 3, d: 4, e: 5, statement: [{ text: statement }] })
+			await page.route(url => url.pathname.endsWith(`/change-sets/${FAKE_ID}/semantic/nodes/rule-1`), route => route.fulfill({ json: { node: { kind: 'rule', id: 'rule-1', deleted: false, data: data(new URL(route.request().url()).searchParams.get('at') === 'base' ? 'Old wording' : 'Approvals need the latest write') } } }))
+			// 這個變更集加的：base 沒有，不去讀，整段都是加的。
+			const addedReads: string[] = []
+			await page.route(url => url.pathname.endsWith(`/change-sets/${FAKE_ID}/semantic/nodes/rule-2`), (route) => {
+				addedReads.push(new URL(route.request().url()).search)
+				return route.fulfill({ json: { node: { kind: 'rule', id: 'rule-2', deleted: false, data: data('Authors cannot approve alone') } } })
+			})
+			await go(page, detailPath())
+			const rule = page.locator('[data-change-node="rule-1"]')
+			const toggle = rule.locator('[data-change-diff-toggle]')
+			await toggle.waitFor({ timeout: 15_000 })
+			expect(await toggle.getAttribute('aria-expanded')).toBe('false')
+			await toggle.click()
+			const diff = rule.locator('[data-change-diff]')
+			await diff.locator('[data-diff-line="added"]').first().waitFor({ timeout: 10_000 })
+			expect(await toggle.getAttribute('aria-expanded')).toBe('true')
+			expect((await diff.locator('[data-diff-line="removed"]').allInnerTexts()).map(text => text.replace(/\s+/gu, ' ').trim())).toEqual(['- "text": "Old wording"'])
+			expect((await diff.locator('[data-diff-line="added"]').allInnerTexts()).map(text => text.replace(/\s+/gu, ' ').trim())).toEqual(['+ "text": "Approvals need the latest write"'])
+			// a 到 e 等沒變的行收成一行。
+			expect(await diff.locator('[data-diff-line="folded"]').first().innerText()).toMatch(/unchanged lines/u)
+			// 名稱仍然連到規格的節點；收起來就不見了。
+			expect(await rule.getByRole('link').count()).toBe(1)
+			await toggle.click()
+			expect(await rule.locator('[data-change-diff]').count()).toBe(0)
+			const added = page.locator('[data-change-node="rule-2"]')
+			await added.locator('[data-change-diff-toggle]').click()
+			await added.locator('[data-diff-line="added"]').first().waitFor({ timeout: 10_000 })
+			expect(await added.locator('[data-diff-line="removed"]').count()).toBe(0)
+			expect(addedReads).toEqual([''])
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('shows a row\'s comment pin only when that row is hovered, not every row in its group', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			const nodes = [
+				{ id: 'rule-1', kind: 'rule', file: 'semantic/rule-1.json', parent: 'feature-1', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false },
+				{ id: 'rule-2', kind: 'rule', file: 'semantic/rule-2.json', parent: 'feature-1', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false },
+			]
+			const outline = [{ kind: 'feature', id: 'feature-1', title: 'Approve a change set', rules: [{ id: 'rule-1', statement: 'Approvals need the latest write' }, { id: 'rule-2', statement: 'Authors cannot approve alone' }] }]
+			await fakeChangeSet(page, () => detailOf(), () => evaluation(), { nodes, outline })
+			await go(page, detailPath())
+			const first = page.locator('[data-change-node="rule-1"]')
+			await first.locator('[data-change-node-pin]').waitFor({ state: 'attached', timeout: 15_000 })
+			await first.getByRole('link').hover()
+			const opacity = (id: string) => page.locator(`[data-change-node="${id}"] [data-change-node-pin]`).evaluate(element => getComputedStyle(element).opacity)
+			await expect.poll(() => opacity('rule-1'), { timeout: 5_000 }).toBe('1')
+			expect(await opacity('rule-2')).toBe('0')
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('puts 「What changed」 beside a node\'s name when the list is wide and under it when the list is narrow', async () => {
+		for (const touch of [false, true]) {
+			const { context, page } = await signedIn(server.account, touch)
+			try {
+				const statement = 'Approvals need the latest write before a change set can be merged into the main branch of the project'
+				const nodes = [{ id: 'rule-1', kind: 'rule', file: 'semantic/rule-1.json', parent: 'feature-1', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false }]
+				const outline = [{ kind: 'feature', id: 'feature-1', title: 'Approve a change set', rules: [{ id: 'rule-1', statement }] }]
+				await fakeChangeSet(page, () => detailOf(), () => evaluation(), { nodes, outline })
+				await go(page, detailPath())
+				const rule = page.locator('[data-change-node="rule-1"]')
+				const toggle = rule.locator('[data-change-diff-toggle]')
+				await toggle.waitFor({ timeout: 15_000 })
+				const name = (await rule.getByRole('link').boundingBox())!
+				const button = (await toggle.boundingBox())!
+				if (touch) {
+					// 手機：排到名稱底下，名稱不被擠窄。
+					expect(button.y).toBeGreaterThanOrEqual(name.y + name.height - 1)
+				}
+				else {
+					// 寬的畫面：名稱右邊自成一欄，長名稱不會把它擠到下一行。
+					expect(button.x).toBeGreaterThanOrEqual(name.x + name.width - 1)
+					expect(button.y).toBeLessThan(name.y + name.height)
+					// 1024 寬切成兩欄，清單比手機還窄：看清單的寬度，排到名稱底下。
+					await page.setViewportSize({ width: 1024, height: 768 })
+					await expect.poll(async () => {
+						const narrowName = (await rule.getByRole('link').boundingBox())!
+						return (await toggle.boundingBox())!.y >= narrowName.y + narrowName.height - 1
+					}, { timeout: 5_000 }).toBe(true)
+				}
+			}
+			finally { await close(context, page) }
+		}
+	}, 90_000)
+
+	it('writes an approval condition as how many more approvals it needs, then approved of needed', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			await fakeChangeSet(page, () => detailOf(), () => evaluation(false))
+			await go(page, detailPath())
+			const panel = page.locator('[data-approval-panel]')
+			await panel.getByText('Needs 1 more approval from someone with the approve permission (0 of 1 approved)').waitFor({ timeout: 15_000 })
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
 	it('shows the Workspace settings the approval is about, target compared with the change set (D182)', async () => {
 		const { context, page } = await signedIn(server.account)
 		try {

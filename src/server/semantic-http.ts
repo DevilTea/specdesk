@@ -223,7 +223,11 @@ export async function getSemanticNodeForHttp(event: H3Event, services: HttpSeman
 	const query = getQuery(event)
 	const parsed = projectQuery(event, nodeQuerySchema, { id: routeParam(event, 'nodeId'), includeDeletedRules: flag(query.includeDeletedRules), lifecycleViews: list(query.lifecycleViews) })
 	if (!parsed.ok) return parsed.response
-	return runProjectRoute(event, async actor => semanticOf(services).node(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), parsed.data.id, actor, nodeReadOptions(parsed.data)))
+	// `at`（只有 `base`）不在 MCP 共用的 schema 裡：只給 Workbench 的「改了哪裡」用，檢查在服務裡、權限檢查之後。
+	const at = query.at
+	return runProjectRoute(event, async actor => at === undefined
+		? semanticOf(services).node(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), parsed.data.id, actor, nodeReadOptions(parsed.data))
+		: semanticOf(services).nodeAt(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), parsed.data.id, at, actor, nodeReadOptions(parsed.data)))
 }
 
 export async function searchSemanticNodesForHttp(event: H3Event, services: HttpSemanticServices = defaults) {

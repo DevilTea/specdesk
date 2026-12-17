@@ -131,6 +131,12 @@ function withoutBatchDiagnostics(validation: readonly ValidationDiagnostic[], di
 export type SemanticService = Readonly<{
 	write(projectId: string, changeSetId: string, input: SemanticBatchInput, actor: ProjectActor): Promise<SemanticWriteOutcome>
 	node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, options?: SemanticNodeReadOptions): Promise<SemanticNodeView>
+	/**
+	 * 讀一個節點在變更集 base 的樣子（Workbench 變更集頁「改了哪裡」用：和 head 的內容並排比較；只有 HTTP 的 `?at=base`，MCP 不提供）。
+	 * `at` 只接受 `base`，檢查在權限檢查之後（不能拿這個參數探測專案或變更集），和 Workspace 設定的 `?at=base` 相同。base 沒有這個節點時
+	 * 是 `semantic.node_not_found`。只讀節點本身，不附加要整份索引才算得出來的內容。
+	 */
+	nodeAt(idOrSlug: string, changeSetId: string, id: string, at: unknown, actor: ProjectActor, options?: SemanticNodeReadOptions): Promise<SemanticNodeView>
 	/** 用名稱讀一個定義（F-02：名詞的 `key`；只看沒有刪除的定義，D341）。 */
 	nodeByKey(idOrSlug: string, changeSetId: string, key: string, actor: ProjectActor, options?: SemanticNodeReadOptions): Promise<SemanticNodeView>
 	outline(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: OutlineOptions): Promise<SemanticOutline>
@@ -211,6 +217,15 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		return found.diagnostics.length > 0 ? { ...found.view, diagnostics: [...found.view.diagnostics, ...found.diagnostics] } : found.view
 	}
 
+	async function nodeAt(idOrSlug: string, changeSetId: string, id: string, at: unknown, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
+		// compareIndexes 先照讀變更集的規則檢查（不是成員、變更集不存在都在這裡擋下），再看 at。
+		const comparison = await options.changeSets().compareIndexes(idOrSlug, changeSetId, actor, PRODUCT_WORKSPACE_INDEX)
+		if (at !== 'base') throw new SemanticReadError('semantic.invalid_query', 'A change set\'s node can be read at its base (at=base). Leave at out to read the change set itself.')
+		const read = await readSemanticNodeById(indexSemanticSource(comparison.base.index), id, readOptions)
+		if (!read.view) throw new SemanticReadError('semantic.node_not_found', `${id} is not a semantic node at this change set's base.`)
+		return read.view
+	}
+
 	/** 用名稱讀一個定義（F-02 是名詞的 `key`；24 §1、D341：只看沒有刪除的定義，同名超過一個時不替呼叫端挑）。 */
 	async function nodeByKey(idOrSlug: string, changeSetId: string, key: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
 		const found = await options.changeSets().read(idOrSlug, changeSetId, actor, async (reader) => {
@@ -223,6 +238,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 	return Object.freeze({
 		write,
 		node,
+		nodeAt,
 		nodeByKey,
 		// 好幾個集合的讀取在同一把共用鎖裡（`snapshot`），並行的搬移不會讓同一個節點出現兩次或找不到。
 		outline: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: OutlineOptions = {}) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => semanticOutline(source, readOptions))),
