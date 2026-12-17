@@ -39,7 +39,7 @@ const kindLabel = computed(() => t(`spec.kind.${KINDS.has(kind.value) ? kind.val
       <NuxtLink
         v-if="to"
         :to="to(holder)"
-        class="break-words text-primary underline-offset-2 hover:underline"
+        class="inline-flex min-h-(--wb-target) items-center break-words text-primary underline-offset-2 hover:underline"
         dir="auto"
         data-impact-row-holder
       >{{ holderName.title }}</NuxtLink>
@@ -62,7 +62,7 @@ const kindLabel = computed(() => t(`spec.kind.${KINDS.has(kind.value) ? kind.val
         <NuxtLink
           v-if="to"
           :to="to(id)"
-          class="break-words text-primary underline-offset-2 hover:underline"
+          class="inline-flex min-h-(--wb-target) items-center break-words text-primary underline-offset-2 hover:underline"
           dir="auto"
         >{{ name.title }}</NuxtLink>
         <span
