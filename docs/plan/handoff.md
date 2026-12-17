@@ -27,6 +27,9 @@
   - P1-02（spec-tool 回歸基準）：完成（2026-12-16），見 §1.2.11。owner 在 2026-12-16 指定做這一項。
   - P1-31（結束條件 1–3 的端到端驗收）：完成（2026-12-16），見 §1.2.12，[驗收報告](p1-31-acceptance.md)。owner 在 2026-12-16 指定做這一項。第 1 階段的 P1 項目全部做完；結束條件「全部情境在 CI 通過」以這個 PR 的 CI 為準。
 - P1-31 之後的實作（§2.1 第 11 點，不屬於第 1 階段的工作項目；owner 在 2026-12-16 指定開始）：D423（範圍外公式的已知矛盾擋交接）、D425（Agent 讀得到的檢查結果）、D427（兩個固定的 Lifecycle 上限跟著設定走）、D429（狀態謂詞 `enabled`、`deadEnd` 照 guard 判斷）完成（2026-12-16），見 §1.2.13。
+- 規格內容循序漸進好讀（D435–D440，owner 在 2026-12-16 指定）：完成（2026-12-17，#209–#221），見 §1.2.16。
+- 長期的實例：owner 架在自己的 homelab 上（D441，2026-12-16），見 §1.2.17。
+- 下一步（2026-12-17 owner 選定）：先在 homelab 試寫 specdesk 自己的規格的一個領域，第 2 階段同時只做設計，見 §2.1 第 14 點。
 - 各項目的狀態以 [phase-1.md](phase-1.md) 表格的「狀態」欄為準，每個 PR merge 後更新。
 
 ### 1.2 W-03 的進度
@@ -475,12 +478,22 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **驗證**：homelab 的 devbox 用 Chromium 在 1440、1920、390 寬對照 main 截圖（PR #208 的留言，圖在分支 `verify/pr-208-screenshots`）。發現來源框的 commit 不再靠右（說明段落被限寬），已修並加瀏覽器測試。
 - **量到的限制**：1440 寬展開大綱時節點欄只比 main 多 24px（側邊欄占 264px）；10 欄的決策表（約 1338px）在 1440 收不收大綱都要橫向捲，1920 收合大綱才放得下。
 
-### 1.2.16 規格內容循序漸進好讀（2026-12-16，進行中）
+### 1.2.16 規格內容循序漸進好讀（2026-12-16 到 2026-12-17，#209–#221）
 
 - **為什麼**：#208 之後 owner 覺得畫面改善了，規格內容的呈現對理解沒有幫助，一打開就揭露全部的資訊、不夠循序漸進。owner 和 Claude 分五段討論後同意（D435–D438），Claude 寫 RFC 時定的細節是 D439（owner 還沒逐點看過）。
 - **分幾個 PR**：(1) RFC（D435–D439，這一份）；(2) 資料格式：Feature 的 `mainScenario`、狀態的 `title`，含 MCP 說明和 validate；(3) Workbench 的節點檢視：閱讀和作者模式、Feature 閱讀畫面、Rule 和 Scenario 分層、狀態圖上的 Scenario 路徑、`{{value:…}}` 填值、決策表「是／否」、名詞滑過、node 和 row 的留言 pin，可能分兩個 PR，merge 前請 homelab 對照畫面；(4) `specdesk-spec` 變更集（D438），push 到 `specdesk-spec` 的 main 之前先回報、等 owner 說可以，而且狀態的 `title` 要等 homelab 跑的版本支援才推。
 - **不做**：更細的留言錨點（決策表的一條規則、statement 的一句、Lifecycle 的狀態）要新的 D；Scenario 路徑的逐步播放。
 - **決策表的例子**（D440）：owner 決定由作者指定，Rule 選填的 `decisionTableExample` 指自己決策表裡的一條規則，不算進 digest；沒有寫時照舊取第一條。`specdesk-spec` 的 `mergeRestrictions` 之後指定一列。
+- **做完的**（2026-12-17）：(1) RFC #209；(2) 資料格式 #210；(3) 節點檢視 #211–#218，之後的修正 #220、#221，D440 的 `decisionTableExample` 是 #219。UI 的 PR merge 前都請 homelab 對照畫面，截圖在各 PR 的留言（圖在 `verify/pr-2xx-screenshots` 分支）。(4) `specdesk-spec` main：`0015f80`（D438，引用搬到 `notes`）、`deff7e8`（狀態的 `title`，D437）、`7abc524`（`mergeRestrictions` 的 `decisionTableExample`，D440）。
+- **和計畫不同的一點**：D438 寫「照 D401 由平台的變更集 merge 直接 push」，這三個 commit 沒有 `Specdesk-*` trailer，是用 git 直接寫進 `specdesk-spec`，沒有經過平台的變更集。之後 `specdesk-spec` 的修改是不是一律經過平台，等 owner 決定（§3）。
+- **留到之後**（要做時各自開工作）：決策表一列的留言 pin、更細的留言錨點（新的 D）、Scenario 路徑的逐步播放；作者模式下 13 列的 `mergeRestrictions` 表要橫向捲（之前就是這樣）。
+
+### 1.2.17 長期的實例：homelab（2026-12-16，D441）
+
+- **是哪一台**：owner 架在自己 homelab 上的 specdesk，由 owner 電腦上管 homelab 的 Claude Code 工作階段部署和維護；跟著 main 的 commit 升級（D432），要不要重新部署由 owner 決定。
+- **接手開發的雲端環境連不到它**（主機名稱只在 owner 的區網裡）。畫面對照、部署和在那一台上的操作，都經過 owner 轉給 homelab 的工作階段；homelab 的 devbox 有 Playwright Chromium，可以截圖對照。
+- **雲端環境的暫時實例**：照 D401、D441 不再綁 `specdesk-spec`。W-06 那一台的資料庫本來就不保留（D401）。
+- **試寫之前要 owner 決定的**：見 §3「試寫規格之前要 owner 決定的事」。
 
 ### 1.3 已知的遺留項目（沒有排成工作項目）
 
@@ -547,6 +560,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 
 12. ~~P1-31~~ 完成（2026-12-16），見 §1.2.12。第 1 階段的 P1 項目全部做完；下一步（§2.1 第 11 點「P1-31 之後的實作」、第 2 階段）由 owner 指定。 2026-12-16：第 11 點的 D423、D425、D427、D429 都做完了（#199、#200、#202、#203），只剩 `specdesk-spec` 引用改標純文字，等下一個 `specdesk-spec` 變更集；接下來是第 2 階段，由 owner 指定開始。
 13. 2026-12-16 owner 同意先讓規格內容循序漸進好讀（D435–D439），見 §1.2.16。`specdesk-spec` 的引用改成搬到 Rule 的 `notes`（D438，取代上一點的改標純文字）。
+14. 2026-12-17 owner 選定「先試寫規格，第 2 階段只做設計」：先在 homelab 上試寫 specdesk 自己的規格的一個領域，記下卡住的地方；第 2 階段同時只做計畫和設計（另一個工作），程式等計畫確認。試寫前先問 owner §3 列的四件事。第 13 點做完了（§1.2.16）。
 
 ### 2.2 各項開工前要讀的 RFC
 
@@ -578,7 +592,8 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - ~~Lifecycle 檢查和公式證明上限的判讀~~（D421 推得的部分，不急）：§1.2.5 列的七點；最主要的是預設值 4,000,000（寫入時鎖裡最久大約 1 秒）和 4,096（證不出的主張最久大約 0.4 秒），以及檢查不搬出寫入路徑。 **2026-12-16 owner 照建議整批確認（D426）。**
 - ~~W-05 的判讀~~：§1.2.2 列的判讀 RFC 11 §7.4 標〔推得：D405〕，還沒有經 owner 確認；其中狀態謂詞 `enabled`、`deadEnd` 不看 guard，所以 guard 讓一個非終點狀態的出口全部不產生時，「不會卡住」的 invariant 抓不到（「之後一定會」的抓得到）。 **2026-12-16：其餘照做出來的樣子確認（D426）；`enabled`、`deadEnd` 改成看 guard（D429）。**
 - ~~W-06 開工時要先確認的事~~：W-06 在 2026-12-14 完成（[w06-record.md](w06-record.md)）。
-- **長期的 specdesk 實例架在哪裡**（D401）：整份重寫之前由 owner 決定。接手開發的雲端環境的 proxy 擋 push 到 `refs/specdesk/*` 和刪分支，w06-record.md §2 有細節；平台在這裡不能直接綁 GitHub 上的 repo（403 被分類成沒有寫入權限，沒有走到改推分支的退路；退路也會碰到 proxy 擋刪分支）。這個環境只適合像 W-06 那樣綁本機副本再用 git push。
+- **試寫規格之前要 owner 決定的事**（2026-12-17 起一次問一件）：(1) RFC 在 specdesk 自己的規格重寫之後的地位；(2) homelab 上的角色、Agent token 和 Claude 用的暫時帳號；(3) 要不要先做 D283 的統計（寫入被拒的計數表還沒有實作，migration 停在 v21）；(4) `specdesk-spec` 的修改是不是一律經過平台（§1.2.16 的三個 commit 沒有經過）。
+- ~~**長期的 specdesk 實例架在哪裡**（D401）~~：2026-12-16 owner 決定架在自己的 homelab（D441，§1.2.17）。下面是當時記的雲端環境的限制，仍然成立：接手開發的雲端環境的 proxy 擋 push 到 `refs/specdesk/*` 和刪分支，w06-record.md §2 有細節；平台在這裡不能直接綁 GitHub 上的 repo（403 被分類成沒有寫入權限，沒有走到改推分支的退路；退路也會碰到 proxy 擋刪分支）。這個環境只適合像 W-06 那樣綁本機副本再用 git push。
 - **2026-12-13 對話裡提過的兩個提案**：owner 在 2026-12-14 決定都先不排進計畫。Operation Contract（包括「事件宣告會改哪些名詞」和後置條件重用 `followUp`）定了方向、留在待研究（D406，backlog §11）；兩條 Rule 對同一件事結論不同的比對記進待研究清單，等真的案例（D408）。
 - ~~W-03b3 的判讀~~：owner 在 2026-12-14 整批確認，記成 D409；預設的上限仍是暫定值。
 - ~~W-03g2 的判讀~~：PR #155 的說明列了 28 點，§1.2 摘了和 RFC 字面有出入的幾點；RFC 裡都標〔推得〕，還沒有經 owner 確認。其中「未完成也算抓到 mutant」比 11 §6 原文寬，「`defined` 證明之後要不要補抽樣位數上限」和「證明落不上去的切換點要不要從門檻數扣掉」是要 owner 選的。 **2026-12-16 owner 照建議整批確認（D426）。**
@@ -599,7 +614,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - ~~W-07 的判讀~~：owner 在 2026-12-15 決定，第 1、2 點改成作者標示數值（D413，W-08 實作），第 3 點維持現狀（D412）。PR #171 說明裡其餘 3 點仍是〔推得〕。 2026-12-16 整理判讀時沒有讀到這 3 點的原文，不在 D426 的確認範圍裡。
 - ~~W-08 的判讀~~：§1.2.3 列的判讀 RFC 標〔推得：D413；W-08〕，PR #175 的說明也有，還沒有經 owner 確認。都是比對和列出的細節，沒有新的寫入拒絕規則（片段的檢查照 21 §2）。 **2026-12-16 owner 照建議整批確認（D426）。**
 - ~~`specdesk-spec` 的 Rule 要不要改標~~：6 條 Rule 的 statement 裡引用的章節和 D 編號現在列在沒有標示的數字裡（只是資訊）。標成純文字片段清單就會空，但會改這些 Rule 的 digest；等 owner 決定，不急。 **2026-12-16 owner 照建議定為在下一個 `specdesk-spec` 變更集順手改標成純文字片段（D426）。** **同一天改成把引用搬到 Rule 的 `notes`（D438）。**
-- **刪不掉的分支**：這個環境的 proxy 擋刪分支，先前列的分支 owner 在 2026-12-15 都刪了（remote 只剩 main）；之後 merge 完的 `feat/w08-number-fragments`、`feat/guard-combination-limit`、`feat/guard-limits-adjustable`、`docs/s01-checking-capability-spike` 要 owner 在 GitHub 上刪。
+- **刪不掉的分支**：這個環境的 proxy 擋刪分支，先前列的分支 owner 在 2026-12-15 都刪了（remote 只剩 main）；之後 merge 完的要 owner 刪（owner 的 MacBook 上的 Claude Code 工作階段可以代刪，先問 owner）。2026-12-17 remote 上已經 merge、可以刪的：`docs/spec-reading-layers`、`feat/d433-first-admin-link`、`feat/d440-decision-table-example`、`feat/feature-main-scenario-state-title`、`feat/spec-comment-pins`、`feat/spec-diagram-fit`、`feat/spec-readable-layout`、`feat/spec-reading-mode-feature`、`feat/spec-reading-nouns`、`feat/spec-reading-rule-scenario`、`feat/spec-reading-scenario`、`fix/project-tabs-layout`、`fix/reading-predicate-title`、`fix/spec-reading-followups`、`fix/spec-reading-polish`、`fix/table-header-space`。`verify/pr-2xx-screenshots` 是 PR 留言裡的截圖，刪了圖就壞，留著。
 - ~~**S-01 的結論**~~：2026-12-15 owner 照報告的建議決定（「照建議訂」），記成 D416–D420。決定時自己定的判讀列在 §1.2.4，還沒有經 owner 逐項看過。
 - ~~P1-33 的判讀~~：§1.2.6 列的八點，RFC 11 §7.4、§8 和 18 §2.1 標〔推得〕，PR #181 的說明也有，還沒有經 owner 確認。最要緊的兩點：只落在走不到的組合上的矛盾仍然算已知矛盾（只有缺口改看可達組合）；交接和覆蓋把「缺口只在走不到的組合上」的表算成沒有缺口。merge 之後可以刪的分支：`feat/p1-33-cross-model-guard-check`。 **2026-12-16 owner 照建議整批確認（D426）。**
 - ~~P1-29 的判讀~~：§1.2.8 列的八點（句型和 Design by Contract 對應到哪一種錨點、九個失敗和例外問題、不該用 Lifecycle 的反例、工具的分組），24 §2 只列了題目，內容是這次寫的，PR #183 的說明也有，還沒有經 owner 確認；D266 寫明 dogfood 期間修訂。 **2026-12-16 owner 照建議整批確認（D426）。**
