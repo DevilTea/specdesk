@@ -646,6 +646,14 @@
 | --- | --- | --- |
 | D440 | 決策表的例子由作者指定，修訂 D439 (7) 的「決策表取第一條規則」：Rule 可以帶選填的 `decisionTableExample`，指自己決策表裡的一條規則，閱讀模式第 2 層拿這條當例子；沒有寫時照舊取第一條。和 `mainScenario`（D439 (4)）一樣是顯示的提示，不算進 digest：只改它不讓引用方受影響（D147）、不讓交接過期；它指的是同一個檔案裡的規則，不是關聯。細節（Claude 寫 RFC 時定的）：存規則的 ID，MCP 寫規則的 `key`（ASCII 小寫比對）或 ID，讀出寫 `key`，所以規則改名不會指到別條（同 D323）；Rule 沒有決策表、寫的不是這張表的規則時寫入拒絕，改寫表時拿掉了指定的那條，要一起改或拿掉這個欄位。理由：工具看不出哪一列最有代表性，作者看得出來；hit policy 是 first 時規則的順序有意義，不能為了例子重排。作者要挑單獨讀也成立的一列（first 表裡一列的意思是「前面的規則都沒有命中時」），工具不檢查這一點。例子：`mergeRestrictions` 寫 `decisionTableExample: "approvals"`，閱讀模式的例子從「已經關閉」那一列換成「核准規則沒有滿足時不能 merge」那一列 | [11](domains/11-semantic-spec.md) §2、§6、§8 |
 
+## 2026-12-16（owner 在對話中決定長期的 specdesk 實例架在 homelab）
+
+背景：D401 第 (2) 點把長期的實例架在哪裡留到整份重寫之前由 owner 決定。owner 在 2026-12-16 的對話裡說「我想要 host 我的 specdesk 在我的 homelab 上」，請管 homelab 的 Claude Code 工作階段安排；架起來之後說「這就會是我期望長期架設的 specdesk 了」。之後的閱讀分層（D435–D440）都在這一台對照畫面。
+
+| 編號 | 決策 | 影響的文件 |
+| --- | --- | --- |
+| D441 | 長期的 specdesk 實例是 owner 架在自己 homelab 上的那一台，補充 D401 第 (2) 點「架在哪裡那時由 owner 決定」。整份重寫（D162）在這一台寫；它跟著 main 的 commit 升級（D432）。照 D401「兩台不同時綁同一個 repo」，接手開發的雲端環境之後要跑暫時的實例時，不綁 `specdesk-spec`。例子：雲端環境要試一個畫面時，另外開一個暫時的專案和暫時的 repo，不綁 `specdesk-spec`。理由：owner 決定的；雲端環境的 proxy 擋 `refs/specdesk/*`，平台在那裡不能直接推 GitHub 上的 repo（handoff §3、w06-record.md §2），不適合當長期的實例 | [26](cross-cutting/26-packaging-migration.md) §3、[plan/handoff](../plan/handoff.md) |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |
