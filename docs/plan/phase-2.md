@@ -9,7 +9,7 @@
 
 ## 結束條件
 
-26 §2 寫的是「uiux 的功能都有了，開始撰寫 specdesk 自己的 UI 規格（§3）」。第 1 階段的同一句話已經由 D335 改成「涵蓋使用情境」；第 2 階段要不要照同樣的讀法，是 owner 的決定（下面 Q2）。草稿先照 D335 的讀法拆：
+26 §2 原本寫「uiux 的功能都有了，開始撰寫 specdesk 自己的 UI 規格（§3）」。2026-12-17 owner 選照第 1 階段 D335 的讀法，改成「涵蓋 uiux 的使用情境」（D447）。拆開來是：
 
 1. **涵蓋 uiux 的使用情境**：uiux 的每個案例都有對應的處理（保留、改寫或不搬），RFC 和 uiux 衝突時以 RFC 為準。uiux `1e82b6db` 的 `tests/` 有 260 個測試檔，對照表放在測試旁邊。
 2. **specdesk 可以撰寫自己的 UI 規格**：用 specdesk 自己的 Workbench 當題材，在暫時的 Workspace 跑一次演練（上傳 Design System、指定給 Partition、寫一個 View 和它的 Variant、一條 Flow、擷取證據、Review、merge），細節在開工前和 owner 一起定。
@@ -20,7 +20,7 @@
 | 題目 | 依據 | 狀態 |
 | --- | --- | --- |
 | Q1：View 的格式、撰寫操作和 Widget ID（D407 (2) 的三個傾向一起定） | D334、D407；查證見 [widget-core 的查證](../rfc/research/p2-widget-core-check.md) | 已定（D445，2026-12-17 照傾向定案） |
-| Q2：結束條件照 D335 的讀法 | 26 §2、D335 | 要問 owner |
+| Q2：結束條件照 D335 的讀法 | 26 §2、D335 | 已定（D447，2026-12-17 照 D335 的讀法） |
 | M1：widget-core 和 Vue 由 specdesk 提供還是套件自己打包 | D116；草稿見 [manifest 草稿](../rfc/research/p2-ds-manifest.md) §7 | 已定（D446，2026-12-17 選 specdesk 提供） |
 | manifest schema 的其他部分 | D116；[manifest 草稿](../rfc/research/p2-ds-manifest.md) | 草稿，Q1、M1 定了之後整份請 owner 確認 |
 | 各區塊的 Workbench 畫面 | D116（各區塊做 UI 時決定） | 開工後各項目自己定 |
