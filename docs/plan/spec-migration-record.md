@@ -54,10 +54,13 @@ owner 2026-12-17 決定把 RFC 的設計逐步轉移進 `specdesk-spec`，轉移
 ### 4.3 RFC 和規格對不上的地方
 
 - **`infeasible` 的範圍比 D451 (7) 的例子寬**（`01a2819b`）：D451 (7) 舉的是「Agent token 選定了核准權限」，但決策表只有「能授予 Agent token」這一欄，所以宣告的是所有不能授予 Agent token 的權限。這和 22 §1.2 一致（不能授予 Agent token 的權限在建立時都不出現選項），只是比 D451 的文字寬，不用改 RFC。
+- **寫 11a 時碰到的 8 個 RFC 問題**：homelab 的工作階段寫 11a 時停下來回報 8 個問題。2026-12-17 owner 照建議確認，其中六點寫進 11 §2（D453，本 PR）；第 2、7 點 RFC 已經有答案，不改。
 
 ### 4.4 工具不順
 
 - 試寫時列的見 [trywrite-record.md](trywrite-record.md) §4；處理在另一個工作。
+- **有阻擋的留言串時，validate 回的 `mergeBlocked` 仍是 false**：homelab 的回報，雲端（本機）還沒有查證；之後再排。
+- **`get_review_thread` 帶 `changeSetId` 會報錯**：homelab 的回報，雲端（本機）還沒有查證；之後再排。
 
 ### 4.5 審查的發現
 
