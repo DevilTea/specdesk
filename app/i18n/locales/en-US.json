@@ -1868,7 +1868,8 @@
         "mentionsNote": "The roles that may finalize this category are mentioned automatically; choose anyone else to notify here.",
         "submit": "Open impact thread",
         "done": "Impact thread opened.",
-        "failed": "Could not open the impact thread."
+        "failed": "Could not open the impact thread.",
+        "more": "Open a confirmation thread anyway"
       },
       "confirm": {
         "button": "Confirm impact",
@@ -1907,7 +1908,8 @@
         "truncated": "{n} more Lifecycles were not compared."
       },
       "changedHereCount": "{n} affected resource is also changed by this change set and needs no confirmation | {n} affected resources are also changed by this change set and need no confirmation",
-      "changedHereList": "Resources this change set also changes"
+      "changedHereList": "Resources this change set also changes",
+      "exampleRow": "Example row of"
     },
     "readiness": {
       "title": "Readiness for handoff",
