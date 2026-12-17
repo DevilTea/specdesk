@@ -314,27 +314,27 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
                 class="shrink-0"
                 :label="t(`changeSet.content.summary.status.${item.status}`)"
               />
-              <!-- 名稱和說明在徽章右邊自己換行，徽章不會單獨佔一行。名稱至少一個目標大小高、文字置中，和靠上的 pin 對齊。 -->
+              <!-- 名稱和說明在徽章右邊自己換行，徽章不會單獨佔一行。名稱上下各留（目標大小 − 一行高）÷ 2，單行時剛好一個目標大小高；換成多行時第一行的中心仍在目標大小的一半，和靠上的 pin 對齊。 -->
               <span class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <template v-if="titleOf(item.id) !== undefined">
                   <!-- Asset 沒有語意規格分頁上的位置，只顯示名稱。 -->
                   <NuxtLink
                     v-if="item.status !== 'removed' && !isAsset(item.id)"
                     :to="nodeLink(item.id)"
-                    class="inline-flex min-h-(--wb-target) min-w-0 items-center break-words text-primary underline-offset-2 hover:underline"
+                    class="min-w-0 break-words py-[calc((var(--wb-target)_-_1lh)/2)] text-primary underline-offset-2 hover:underline"
                     dir="auto"
                   >
                     {{ titleOf(item.id) }}
                   </NuxtLink>
                   <span
                     v-else
-                    class="inline-flex min-h-(--wb-target) min-w-0 items-center break-words"
+                    class="min-w-0 break-words py-[calc((var(--wb-target)_-_1lh)/2)]"
                     dir="auto"
                   >{{ titleOf(item.id) }}</span>
                 </template>
                 <code
                   v-else
-                  class="inline-flex min-h-(--wb-target) items-center font-mono text-xs break-all"
+                  class="font-mono text-xs break-all py-[calc((var(--wb-target)_-_1lh)/2)]"
                   translate="no"
                 >{{ item.id }}</code>
                 <span
