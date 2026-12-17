@@ -377,12 +377,6 @@ const typeItems = computed(() => [
             :legend="t('tokens.create.permissions')"
             :selectable="ceiling"
           />
-          <p
-            class="text-sm text-muted"
-            data-token-permissions-help
-          >
-            {{ selected.length ? t('tokens.create.permissionsHelp') : t('tokens.create.readOnly') }}
-          </p>
           <UAlert
             v-if="elevatedChosen"
             color="warning"
@@ -395,21 +389,30 @@ const typeItems = computed(() => [
         </form>
       </template>
       <template #footer>
-        <div class="flex w-full justify-end gap-2">
-          <UButton
-            color="neutral"
-            variant="outline"
-            :label="t('common.cancel')"
-            @click="createOpen = false"
-          />
-          <UButton
-            type="submit"
-            form="token-create-form"
-            :label="t('tokens.create.submit')"
-            :loading="creating.pending.value"
-            :disabled="!name.trim() || !daysValid"
-            data-token-submit
-          />
+        <!-- 權限說明放在建立按鈕旁邊：表單很長，放在權限表下面要捲到底才看得到，按鈕卻一直看得到。 -->
+        <div class="flex w-full flex-wrap items-center justify-end gap-2">
+          <p
+            class="me-auto text-sm text-muted"
+            data-token-permissions-help
+          >
+            {{ selected.length ? t('tokens.create.permissionsHelp') : t('tokens.create.readOnly') }}
+          </p>
+          <div class="flex gap-2">
+            <UButton
+              color="neutral"
+              variant="outline"
+              :label="t('common.cancel')"
+              @click="createOpen = false"
+            />
+            <UButton
+              type="submit"
+              form="token-create-form"
+              :label="t('tokens.create.submit')"
+              :loading="creating.pending.value"
+              :disabled="!name.trim() || !daysValid"
+              data-token-submit
+            />
+          </div>
         </div>
       </template>
     </UModal>

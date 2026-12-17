@@ -471,6 +471,9 @@ describe('my tokens (22 §1.2, D179, D186, D198)', () => {
 			// 一開始不勾任何權限（沒勾就是唯讀），不會替成員帶上寫入或交付的權限。
 			expect(await page.locator('[data-token-form] [data-permission][aria-pressed="true"]').count()).toBe(0)
 			expect(await page.locator('[data-token-permissions-help]').innerText()).toContain('can only read')
+			// 說明在建立按鈕旁邊，一打開就看得到，不用捲到表單底部。
+			const help = (await page.locator('[data-token-permissions-help]').boundingBox())!
+			expect(help.y + help.height).toBeLessThanOrEqual(page.viewportSize()!.height)
 			const key = page.locator('[data-token-form] [data-permission]:not([disabled])').first()
 			const chosen = (await key.getAttribute('data-permission'))!
 			await key.click()
