@@ -265,7 +265,8 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
             class="text-xs text-muted"
             data-change-summary-total
           >
-            {{ t('changeSet.content.summary.total', { n: summary.total }, summary.total) }}
+            <!-- 只改了 Asset 時不寫「共 0 個」：改寫成沒有改到語意節點，後面接 Asset 那一句。 -->
+            {{ summary.total ? t('changeSet.content.summary.total', { n: summary.total }, summary.total) : t('changeSet.content.summary.none') }}
             <span
               v-if="summary.assets"
               data-change-summary-assets

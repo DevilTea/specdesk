@@ -10,6 +10,7 @@ import WbLoadError from '../../../../components/workbench/WbLoadError.vue'
 import WbConfirmDialog from '../../../../components/workbench/WbConfirmDialog.vue'
 import ChangeSetStateBadges from '../../../../components/change-sets/ChangeSetStateBadges.vue'
 import MergeChecklist from '../../../../components/change-sets/MergeChecklist.vue'
+import SectionHelp from '../../../../components/change-sets/SectionHelp.vue'
 import ApprovalPanel from '../../../../components/change-sets/ApprovalPanel.vue'
 import ImpactPanel from '../../../../components/change-sets/ImpactPanel.vue'
 import ReadinessPanel from '../../../../components/change-sets/ReadinessPanel.vue'
@@ -1111,8 +1112,12 @@ async function copyClaim(commit: string): Promise<void> {
               {{ t('changeSet.checklist.title') }}
             </h3>
             <p class="text-xs text-muted">
-              {{ serverRestrictions ? t('changeSet.checklist.afterMerge') : t('changeSet.checklist.beforeMerge') }}
+              {{ serverRestrictions ? t('changeSet.checklist.afterMerge') : t('changeSet.checklist.subtitle') }}
             </p>
+            <SectionHelp
+              v-if="!serverRestrictions"
+              :text="t('changeSet.checklist.beforeMerge')"
+            />
             <MergeChecklist
               v-if="checklistShown.length"
               :items="checklistShown"

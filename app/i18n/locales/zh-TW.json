@@ -1589,13 +1589,14 @@
       },
       "rest": "另外 {n} 項已經通過，或要按 merge 時才檢查。 | 另外 {n} 項已經通過，或要按 merge 時才檢查。",
       "actions": {
-        "merge_draft": "作者把草稿標成待核准",
+        "merge_draft": "請作者把草稿標成待核准",
         "merge_conflicts": "解決衝突",
         "merge_approvals": "補齊核准",
         "merge_review_threads": "解決擋 merge 的留言串",
         "merge_impact_confirmations": "確認受影響的資源",
         "merge_impact_finalizers": "請有權限的人確認受影響的分類"
-      }
+      },
+      "subtitle": "merge 之前要達成的項目；沒達成的附上下一步。"
     },
     "approvals": {
       "title": "誰要核准",
@@ -1695,7 +1696,7 @@
       "sameAsSource": "Workspace 設定和來源相同。",
       "settingsTitle": "Workspace 設定",
       "summary": {
-        "total": "共 {n} 個語意節點 | 共 {n} 個語意節點",
+        "total": "共 {n} 個語意節點。 | 共 {n} 個語意節點。",
         "none": "沒有改到語意節點。",
         "kindCount": "{kind} {n}",
         "statusLine": "{status}：{list}",
@@ -1790,7 +1791,7 @@
     },
     "topics": {
       "title": "這次為什麼改",
-      "description": "這個變更背後的粗略想法：想法簡述、user story 草稿和參考資料。主題由 Agent 透過 MCP 撰寫，這裡只能讀。",
+      "description": "主題由 Agent 透過 MCP 撰寫，這裡只能讀。",
       "loadError": "無法載入主題。",
       "detailError": "無法載入這個主題。",
       "filter": {
@@ -1824,7 +1825,7 @@
     },
     "fixtures": {
       "title": "範例資料",
-      "description": "情境使用的具名 JSON 資料。範例資料由 Agent 透過 MCP 撰寫，這裡只能讀。",
+      "description": "範例資料由 Agent 透過 MCP 撰寫，這裡只能讀。",
       "loadError": "無法載入範例資料。",
       "detailError": "無法載入這份範例資料。",
       "filter": {
@@ -1930,10 +1931,12 @@
       },
       "changedHereCount": "這個變更集也改了的 {n} 個資源，照核准規則不用確認 | 這個變更集也改了的 {n} 個資源，照核准規則不用確認",
       "changedHereList": "這個變更集也改了的資源",
-      "exampleRow": "例子列，屬於",
       "subtitle": "這次沒改到、但可能受影響的資源；要確認的先列出來。",
-      "rowTitle": "「{title}」這一列",
-      "rowPosition": "第 {n} 列"
+      "row": {
+        "titled": "{holder} 的例子列「{title}」",
+        "position": "{holder} 的第 {n} 個例子列",
+        "unknown": "{holder} 的一個例子列"
+      }
     },
     "readiness": {
       "title": "交接前還缺什麼",

@@ -1589,13 +1589,14 @@
       },
       "rest": "{n} other item has passed or is checked when you merge. | {n} other items have passed or are checked when you merge.",
       "actions": {
-        "merge_draft": "The author marks it ready for approval",
+        "merge_draft": "Ask the author to mark it ready for approval",
         "merge_conflicts": "Resolve the conflicts",
         "merge_approvals": "Get the missing approvals",
         "merge_review_threads": "Resolve the threads that block the merge",
         "merge_impact_confirmations": "Confirm the affected resources",
         "merge_impact_finalizers": "Ask someone who may finalize to confirm the affected categories"
-      }
+      },
+      "subtitle": "What has to be met before merging, with the next step for anything not met."
     },
     "approvals": {
       "title": "Who needs to approve?",
@@ -1695,7 +1696,7 @@
       "sameAsSource": "The Workspace settings are the same as on the source.",
       "settingsTitle": "Workspace settings",
       "summary": {
-        "total": "{n} spec node in all | {n} spec nodes in all",
+        "total": "{n} spec node in all. | {n} spec nodes in all.",
         "none": "No spec nodes changed.",
         "kindCount": "{kind} {n}",
         "statusLine": "{status}: {list}",
@@ -1708,7 +1709,7 @@
           "restored": "Restored",
           "deleted": "Soft-deleted",
           "removed": "Removed",
-          "addedDeleted": "Added, then deleted"
+          "addedDeleted": "Added and deleted"
         },
         "detail": {
           "notes": "notes",
@@ -1790,7 +1791,7 @@
     },
     "topics": {
       "title": "Why this change?",
-      "description": "The rough ideas behind this change: a summary, draft user stories and reference material. Agents write topics over MCP; they are read-only here.",
+      "description": "Agents write topics over MCP; they are read-only here.",
       "loadError": "Could not load the topics.",
       "detailError": "Could not load this topic.",
       "filter": {
@@ -1824,7 +1825,7 @@
     },
     "fixtures": {
       "title": "Example data",
-      "description": "Named JSON datasets that Scenarios use. Agents write example data over MCP; it is read-only here.",
+      "description": "Agents write example data over MCP; it is read-only here.",
       "loadError": "Could not load the example data.",
       "detailError": "Could not load this example dataset.",
       "filter": {
@@ -1930,10 +1931,12 @@
       },
       "changedHereCount": "{n} affected resource is also changed by this change set and needs no confirmation | {n} affected resources are also changed by this change set and need no confirmation",
       "changedHereList": "Resources this change set also changes",
-      "exampleRow": "Example row of",
       "subtitle": "Resources this change set does not change but may affect, with the ones to confirm first.",
-      "rowTitle": "row “{title}”",
-      "rowPosition": "row {n}"
+      "row": {
+        "titled": "Example row “{title}” of {holder}",
+        "position": "Example row {n} of {holder}",
+        "unknown": "An example row of {holder}"
+      }
     },
     "readiness": {
       "title": "What is missing for handoff?",
