@@ -188,6 +188,7 @@ function detailOf(overrides: Record<string, unknown> = {}): Record<string, unkno
 		closedAt: null,
 		authors: [{ accountId: server.account.id, displayName: 'Owner', via: '', categories: ['config'] }],
 		changedPaths: ['workspace.json'],
+		changedPathsAvailable: true,
 		available: true,
 		externalCommits: [],
 		reviewPaths: [],
@@ -987,6 +988,29 @@ describe('approving waits for the content (D182)', () => {
 			finally { await close(context, page) }
 		}
 	}, 120_000)
+
+	it('lists the files of a closed change set, and says so when the list cannot be read instead of counting 0 (23 §3, 27 §7)', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			let detail: Record<string, unknown> = detailOf({ state: 'merged', mergedCommit: 'c'.repeat(40), closedAt: NOW, changedPaths: ['workspace.json', 'notes.txt'] })
+			await fakeChangeSet(page, () => detail)
+			await go(page, detailPath())
+			const files = page.locator('[data-change-set-files]')
+			await files.getByText('2 changed files').waitFor({ timeout: 15_000 })
+			expect(await files.locator('[data-change-set-files-unavailable]').count()).toBe(0)
+			// 已放棄、head 已經被清掉：讀不到檔案清單，不寫成改到 0 個檔案。
+			detail = detailOf({ state: 'abandoned', closedAt: NOW, changedPaths: [], changedPathsAvailable: false })
+			await page.reload()
+			await files.locator('[data-change-set-files-unavailable]').waitFor({ timeout: 15_000 })
+			expect(await files.innerText()).toContain('The list of changed files cannot be read.')
+			expect(await files.innerText()).not.toMatch(/0 changed files|No files changed yet/u)
+			// 第 3 層（閱讀模式下收起來，作者模式全部顯示）展開之後也一樣。
+			if (await files.locator('[data-reading-more]').count() > 0) await files.locator('[data-reading-more]').click()
+			await files.getByText('Written by').waitFor({ timeout: 15_000 })
+			expect(await files.innerText()).not.toMatch(/0 changed files|No files changed yet/u)
+		}
+		finally { await close(context, page) }
+	}, 90_000)
 
 	it('compares with the change set\'s base, lists the files it does not show, and makes invisible characters visible', async () => {
 		const { context, page } = await signedIn(server.account)

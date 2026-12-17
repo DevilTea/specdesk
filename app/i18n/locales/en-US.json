@@ -1673,6 +1673,7 @@
     "files": {
       "title": "{n} changed file | {n} changed files",
       "none": "No files changed yet.",
+      "unavailable": "The list of changed files cannot be read.",
       "reviewPaths": "Resources to approve",
       "unclassified": "matches no category",
       "externalCommits": "Commits from outside specdesk",

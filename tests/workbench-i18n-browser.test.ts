@@ -126,7 +126,7 @@ async function fakeChangeSet(page: Page): Promise<void> {
 		contentLostAt: now, contentResetAt: null, salvagedPath: null, mergePending: { commit: 'c'.repeat(40), targetBranch: 'main', since: now }, mergedCommit: null,
 		mergeClaimCommit: 'd'.repeat(40), kind: 'merge-change-set', source: { branch: 'develop', commit: 'e'.repeat(40) }, createdAt: now, updatedAt: now,
 		readyAt: now, restoredAt: null, closedAt: null, authors: [{ accountId: account.id, displayName: account.username, via: 'personal-token:y', categories: ['config'] }],
-		changedPaths: ['workspace.json'], available: false, externalCommits: [{ commit: 'f'.repeat(40), paths: ['workspace.json'] }],
+		changedPaths: ['workspace.json'], changedPathsAvailable: true, available: false, externalCommits: [{ commit: 'f'.repeat(40), paths: ['workspace.json'] }],
 		reviewPaths: [{ path: 'workspace.json', category: 'config' }, { path: 'stray.txt', category: null }],
 		overlaps: [{ changeSetId: '01970000-0000-7000-8000-0000000000bb', title: 'Another tweak', paths: ['workspace.json'] }],
 	}

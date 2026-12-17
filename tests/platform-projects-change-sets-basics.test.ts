@@ -215,6 +215,13 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		expect(event).toMatchObject({ actor: { accountId: release.accountId }, target: { kind: 'change_set', id: opened.id } })
 		expect(await refusal(writeMarker(h, opened.id, 'ja-JP'))).toMatchObject({ code: 'change_set.closed' })
 		expect(await refusal(h.service.abandon(h.projectId, opened.id, h.admin))).toMatchObject({ code: 'change_set.closed' })
+		// 放棄之後 head 的 commit 還讀得到：檔案清單照樣是 base 到 head（23 §3、27 §7）。
+		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ state: 'abandoned', changedPaths: ['workspace.json'], changedPathsAvailable: true })
+		// head 的 commit 被清掉之後讀不到：標成讀不到，不回報成沒有改到檔案。
+		git(h.clone, 'reflog', 'expire', '--expire=now', '--all')
+		git(h.clone, 'gc', '--quiet', '--prune=now')
+		expect(() => git(h.clone, 'cat-file', '-e', `${abandoned.headCommit}^{commit}`)).toThrow()
+		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ state: 'abandoned', changedPaths: [], changedPathsAvailable: false })
 		// 建立者自己也能放棄。
 		const mine = await h.service.open(h.projectId, { title: 'mine' }, writer)
 		expect((await h.service.abandon(h.projectId, mine.id, writer)).state).toBe('abandoned')

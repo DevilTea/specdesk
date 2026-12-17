@@ -50,6 +50,8 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		const changeSet = await approvedChangeSet(h)
 		// 等第一次備份推上去，確認 merge 之後刪掉它（D87）。
 		await vi.waitFor(async () => expect((await store.get(h.projectId, changeSet.id))!.backupCommit).not.toBeNull(), { timeout: 10_000 })
+		const changedBefore = (await h.service.get(h.projectId, changeSet.id, h.admin)).changedPaths
+		expect(changedBefore).toEqual(['workspace.json'])
 		const result = await h.merges.merge(h.projectId, changeSet.id, h.admin)
 		const after = remoteHead(h.remote)
 		expect(result).toMatchObject({ commit: after, recovered: false, changeSet: { id: changeSet.id, state: 'merged', mergedCommit: after, mergePending: null } })
@@ -92,6 +94,12 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(git(h.clone, 'for-each-ref', `refs/specdesk/change-sets/${changeSet.id}`).trim()).toBe('')
 		// 遠端的備份刪掉（D87）。
 		expect(git(h.remote.path, 'for-each-ref', `refs/specdesk/change-sets/${changeSet.id}`).trim()).toBe('')
+		// 關閉之後「檔案和作者」照樣列出 merge 改到的檔案（23 §3、27 §7）：base 到 merge commit，和 merge 前的清單相同。
+		// 變更集的 head 清掉之後也一樣（squash 的 merge commit 不以 head 為 parent，D86）。
+		git(h.clone, 'reflog', 'expire', '--expire=now', '--all')
+		git(h.clone, 'gc', '--quiet', '--prune=now')
+		expect(() => git(h.clone, 'cat-file', '-e', `${changeSet.headCommit}^{commit}`)).toThrow()
+		expect(await h.service.get(h.projectId, changeSet.id, h.admin)).toMatchObject({ state: 'merged', changedPaths: changedBefore, changedPathsAvailable: true })
 		// 不能再 merge 一次。
 		expect(await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin))).toMatchObject({ code: 'change_set.closed' })
 		expect(remoteHead(h.remote)).toBe(after)

@@ -928,8 +928,19 @@ async function copyClaim(commit: string): Promise<void> {
             >
               {{ t('changeSet.files.heading') }}
             </h3>
-            <p class="text-xs text-muted">
+            <!-- 讀不到檔案清單（例如已放棄的變更集的 head 已經被清掉）時不寫成改到 0 個檔案。 -->
+            <p
+              v-if="cs.changedPathsAvailable"
+              class="text-xs text-muted"
+            >
               {{ t('changeSet.files.title', { n: cs.changedPaths.length }, cs.changedPaths.length) }}
+            </p>
+            <p
+              v-else
+              class="text-xs text-muted"
+              data-change-set-files-unavailable
+            >
+              {{ t('changeSet.files.unavailable') }}
             </p>
             <ReadingMore v-model="filesLayer.expanded.value" />
             <template v-if="filesLayer.full.value">
@@ -957,7 +968,7 @@ async function copyClaim(commit: string): Promise<void> {
                 </ul>
               </details>
               <p
-                v-else
+                v-else-if="cs.changedPathsAvailable"
                 class="text-xs text-muted"
               >
                 {{ t('changeSet.files.none') }}
