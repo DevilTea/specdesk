@@ -150,7 +150,7 @@
 - **前提**（owner 講明的方向）：
   - 契約不綁死在 FSM 上。
   - ~~先不新增第三個公開套件，也不承諾這一層最後放在哪裡。~~ 2026-12-07 由 D307 修訂：Expression（名詞和型別、Formula、Predicate）放在新的第三個共用套件（§8.2），再由 D310 修訂成放在 `bedrock/expression`〔共識：D307、D310〕。
-    - Operation Contract 本身放在哪一層，D307 沒有寫明〔待討論〕。W-03 不處理，列在 [backlog](../backlog.md) §11；不屬於基礎重構（F-00）的範圍。2026-12-14 owner 先定了方向（D406；是方向，不是定案，研究結果可以推翻）：契約的格式放在 specdesk，當成 Rule 的一種結構化內文，前後兩組值的求值重用 `bedrock/expression` 的 `followUp`，不開新套件；做不做等 W-06 那一小塊寫完再決定。
+    - Operation Contract 本身放在哪一層，D307 沒有寫明〔待討論〕。W-03 不處理，列在 [backlog](../backlog.md) §11；不屬於基礎重構（F-00）的範圍。2026-12-14 owner 先定了方向（D406；是方向，不是定案，研究結果可以推翻）：契約的格式放在 specdesk，當成 Rule 的一種結構化內文，前後兩組值的求值重用 `bedrock/expression` 的 `followUp`，不開新套件；做不做等 W-06 那一小塊寫完再決定。2026-12-17 試寫 token 時遇到了現有寫法表達不了的實例，owner 決定把第 (4) 點「事件宣告會改哪些名詞」排進第 2 階段，只做設計（D451 第 (1) 點）：宣告寫在錨在事件上的 Rule，Lifecycle 的撰寫格式不改，沒有列出的名詞維持不變，改成什麼值先寫在文字裡；同時設計「建立」這個錨點（D451 第 (3) 點）。Operation Contract 其餘的部分照舊待研究。
 - **待驗證**：
   - 能不能重用 Predicate 表達 precondition、postcondition 和 frame condition（操作沒有改到的部分維持不變）。
   - Merifold 的事件可以引用契約；pure function 或 API 也可以單獨使用同一份契約，不需要 FSM。
