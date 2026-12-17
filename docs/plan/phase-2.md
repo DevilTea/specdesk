@@ -19,7 +19,7 @@
 
 | 題目 | 依據 | 狀態 |
 | --- | --- | --- |
-| Q1：View 的格式、撰寫操作和 Widget ID（D407 (2) 的三個傾向一起定） | D334、D407；查證見 [widget-core 的查證](../rfc/research/p2-widget-core-check.md) | 要問 owner |
+| Q1：View 的格式、撰寫操作和 Widget ID（D407 (2) 的三個傾向一起定） | D334、D407；查證見 [widget-core 的查證](../rfc/research/p2-widget-core-check.md) | 已定（D445，2026-12-17 照傾向定案） |
 | Q2：結束條件照 D335 的讀法 | 26 §2、D335 | 要問 owner |
 | M1：widget-core 和 Vue 由 specdesk 提供還是套件自己打包 | D116；草稿見 [manifest 草稿](../rfc/research/p2-ds-manifest.md) §7 | 要問 owner |
 | manifest schema 的其他部分 | D116；[manifest 草稿](../rfc/research/p2-ds-manifest.md) | 草稿，Q1、M1 定了之後整份請 owner 確認 |

@@ -23,6 +23,7 @@
 3. **Agent 畫法**：
    - `sketch` 接受簡化的樹，ID 由伺服器配發，文字可以直接寫，不需要 i18n key。
    - `update_sketch` 接受 widget-core 的 SourcePatch（add、remove、replace、move、copy、test），在 `WidgetDocument` 上整批原子套用，帶 `expectedRevision`。
+   - 正式 View 已改用以 ID 指定 widget 的操作（D445）；`update_sketch` 要不要改用同一組操作，讓草圖和正式 View 的寫法一致，還沒有決定〔待討論〕。
    - 之後要加人工編輯時，畫布產生同樣的 patch，走同一條寫入路徑（第一版依 D9 不做，列入 [backlog](../backlog.md)）。
 4. **草圖板**：同一個主題的多張草圖並排顯示，方便比較；屬於哪個主題，由草圖 View 的 `derivedFrom` 反查（D153）。
 5. **回饋**：留言 pin，只有開啟和解決兩種狀態。

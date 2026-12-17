@@ -3,6 +3,7 @@
 [← 索引](../README.md)
 
 - 狀態：**研究紀錄**。只有查證到的事實和提案，不是決定；權威仍是 [decisions.md](../decisions.md) 和各章。這份文件不改 RFC 正文和 decisions.md。
+- 結果：2026-12-17 owner 選「照傾向定案」，記為 D445。
 - 範圍：D407 第 (2) 點的三個傾向（View 的儲存格式沿用 widget-core 的格式；修改 View 用以 ID 指定 widget 的操作；Widget ID 改成系統配發的內部 ID 加一個可以改的名稱），以及 [決定審查](decision-audit-2026-12-07.md) B4 要的三項證據。D334 要求這些和 D116 的 manifest schema 一起決定；manifest 的草稿另外寫。
 - 基準：widget repo（github.com/DevilTea/widget）`main` `916814b`，四個套件同為 0.4.1。路徑相對於 `packages/core/src/`，另外註明的除外。[widget 調查](widget.md)寫的是 0.2.0，本文只寫 0.4.1 的差異和 D407 要查的部分。
 - dogfood 資料：uiux `1e82b6db` 的 `.uiux`（83 個 View、6 個 Flow），用一次性的腳本統計，腳本沒有放進 repo。
