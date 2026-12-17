@@ -596,7 +596,10 @@ async function copyClaim(commit: string): Promise<void> {
             </template>
           </UPopover>
         </div>
-        <ChangeSetStateBadges :change-set="cs" />
+        <ChangeSetStateBadges
+          :change-set="cs"
+          :approvals="evaluation.data.value"
+        />
         <dl class="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-[10rem_1fr]">
           <dt class="text-muted">
             {{ t('changeSet.fields.target') }}

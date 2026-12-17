@@ -123,6 +123,9 @@ describe('approving and merging in the Workbench (P0-18 acceptance)', () => {
 			await other.page.locator('[data-approve]').click()
 			await other.page.locator(`[data-approval="${reviewer.id}"]`).waitFor({ timeout: 15_000 })
 			expect(await other.page.locator('[data-approvals-satisfied]').innerText()).toContain('Rules met')
+			// 頁首的標籤跟著寫核准規則滿足，不再寫「待核准」。
+			await other.page.locator('[data-change-set-state="approvals-met"]').waitFor({ timeout: 15_000 })
+			expect(await other.page.locator('[data-change-set-state="ready"]').count()).toBe(0)
 			// 他沒有 merge 的權限：沒有 merge 按鈕。
 			expect(await other.page.locator('[data-change-set-merge]').count()).toBe(0)
 
@@ -1174,6 +1177,90 @@ describe('merge change sets that discard the source\'s changes (D127, D180)', ()
 			await page.locator('[data-content-source-discarded]').waitFor()
 			await expect.poll(async () => (await page.locator('[data-content-source-diff] [data-diff-line="removed"]').allInnerTexts()).map(text => text.replace(/\s+/gu, ' ').trim()), { timeout: 10_000 }).toEqual(['- "config": 3'])
 			expect(sourceReads).toBe(1)
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+})
+
+describe('the header state label follows the approvals (23 §3 第 1、8 點, D124, D132, D182)', () => {
+	// 驗收依據：變更集的狀態是開啟／已 merge／已放棄加上草稿旗標（D132）；標成可以審查之後才能核准，之後寫入、改目標讓核准作廢
+	// （D124、D182，核准只對它帶的寫入序號和目標世代算數）；核准規則滿足才能 merge（23 §5 第 1 點）。頁首的標籤在核准規則滿足時寫
+	// 出來，用語和右欄「誰要核准」的「符合規則」一致；RFC 的「已核准」指 merge 進長期分支（22 §2、11 §4），所以不用「已核准」。
+	const twoCategories = (configMet: boolean, uiMet: boolean) => ({
+		...evaluation(configMet && uiMet),
+		changedCategories: ['config', 'ui'],
+		categories: [
+			{ category: 'config', required: true, satisfied: configMet, conditions: [{ kind: 'permission', count: 1, roleId: null, roleName: null, unresolvedRoleId: null, unresolvedReason: null, eligible: [], filled: configMet ? 1 : 0, satisfied: configMet }] },
+			{ category: 'ui', required: true, satisfied: uiMet, conditions: [{ kind: 'permission', count: 1, roleId: null, roleName: null, unresolvedRoleId: null, unresolvedReason: null, eligible: [], filled: uiMet ? 1 : 0, satisfied: uiMet }] },
+		],
+	})
+
+	it('says draft, ready for approval, approval rules met, back to ready after a write, merged and abandoned', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			let detail = detailOf({ draft: true, readyAt: null })
+			let approvals: Record<string, unknown> = evaluation(false)
+			await fakeChangeSet(page, () => detail, () => approvals)
+			const label = page.locator('[data-change-set-state]').first()
+			const shows = async (key: string, text: string) => {
+				await go(page, detailPath())
+				// 開啟中的變更集等核准讀到（右欄有「符合規則／還要核准」）再看標籤，免得在讀到核准之前就斷言「待核准」。
+				if (detail.state === 'open') await page.locator('[data-approvals-satisfied]').waitFor({ timeout: 15_000 })
+				else await label.waitFor({ timeout: 15_000 })
+				await painted(page)
+				expect(await label.getAttribute('data-change-set-state'), key).toBe(key)
+				expect((await label.innerText()).trim(), key).toBe(text)
+			}
+
+			// 草稿：還不能核准，核准規則就算已經滿足（例如沒有分類需要核准）也寫草稿。
+			await shows('draft', 'Draft')
+			approvals = evaluation(true)
+			await shows('draft', 'Draft')
+
+			// 標成可以審查、還沒核准。
+			detail = detailOf()
+			approvals = evaluation(false)
+			await shows('ready', 'Ready for approval')
+
+			// 只核准了一部分（兩個分類只滿足一個）：還沒符合規則。
+			approvals = twoCategories(true, false)
+			await shows('ready', 'Ready for approval')
+
+			// 核准規則滿足。
+			approvals = evaluation(true)
+			await shows('approvals-met', 'Approval rules met')
+			approvals = twoCategories(true, true)
+			await shows('approvals-met', 'Approval rules met')
+
+			// 之後又寫入：伺服器刪掉核准（D124），回到待核准。
+			detail = detailOf({ writeSequence: 4, headCommit: '9'.repeat(40) })
+			approvals = { ...evaluation(false), writeSequence: 4 }
+			await shows('ready', 'Ready for approval')
+			// 讀到的核准還是舊的寫入序號（或舊的目標世代）時不算（D182）：不說符合規則。
+			approvals = { ...evaluation(true), writeSequence: 3 }
+			await shows('ready', 'Ready for approval')
+			detail = detailOf({ targetGeneration: 1 })
+			approvals = { ...evaluation(true), targetGeneration: 0 }
+			await shows('ready', 'Ready for approval')
+
+			// 已 merge、已放棄是終點，不看核准。
+			detail = detailOf({ state: 'merged', mergedCommit: 'c'.repeat(40), closedAt: NOW })
+			approvals = evaluation(true)
+			await shows('merged', 'Merged')
+			detail = detailOf({ state: 'abandoned', closedAt: NOW })
+			await shows('abandoned', 'Abandoned')
+		}
+		finally { await close(context, page) }
+	}, 120_000)
+
+	it('writes the approval rules met label in Taiwanese Mandarin', async () => {
+		const { context, page } = await signedIn(server.account, false, 'zh-TW')
+		try {
+			await fakeChangeSet(page, () => detailOf(), () => evaluation(true))
+			await go(page, detailPath())
+			const label = page.locator('[data-change-set-state="approvals-met"]')
+			await label.waitFor({ timeout: 15_000 })
+			expect((await label.innerText()).trim()).toBe('核准符合規則')
 		}
 		finally { await close(context, page) }
 	}, 90_000)
