@@ -1167,10 +1167,13 @@ async function copyClaim(commit: string): Promise<void> {
       v-model:open="nodeThreadsOpen"
       :title="t('spec.threads.sheet')"
       :description="nodeThreads.name"
-      data-change-node-threads-sheet
     >
       <template #body>
-        <div class="space-y-3">
+        <!-- USlideover 不把屬性傳到畫面上，標記放在內容上。 -->
+        <div
+          class="space-y-3"
+          data-change-node-threads-sheet
+        >
           <NuxtLink
             v-if="!nodeThreads.removed"
             :to="specNodeLink(nodeThreads.id)"
