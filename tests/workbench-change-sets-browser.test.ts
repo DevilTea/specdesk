@@ -69,9 +69,11 @@ const go = (page: Page, path: string) => page.goto(`${server.origin}${path}`, { 
 const dialog = (page: Page) => page.getByRole('dialog')
 /** 改標題、同步、改目標和放棄收在標題旁的「⋯」裡（D449 (5)）：先打開。 */
 async function openMore(page: Page): Promise<void> {
-	if (await page.locator('[data-change-set-more-menu]').isVisible()) return
+	const menu = page.locator('[data-change-set-more-menu]')
+	// 上一次從選單選了動作之後，選單還在收起、頁面也可能正在重新讀：等它收完再打開，不然會點到正要消失的按鈕。
+	await menu.waitFor({ state: 'hidden' })
 	await page.locator('[data-change-set-more]').click()
-	await page.locator('[data-change-set-more-menu]').waitFor()
+	await menu.waitFor()
 }
 
 describe('approving and merging in the Workbench (P0-18 acceptance)', () => {
