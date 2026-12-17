@@ -696,10 +696,12 @@ describe('change set actions (23 §3, D182, D212)', () => {
 			await fakeChangeSet(page, () => detailOf(), () => evaluation(), { nodes, outline })
 			const data = (statement: string) => ({ parent: 'feature-1', a: 1, b: 2, c: 3, d: 4, e: 5, statement: [{ text: statement }] })
 			await page.route(url => url.pathname.endsWith(`/change-sets/${FAKE_ID}/semantic/nodes/rule-1`), route => route.fulfill({ json: { node: { kind: 'rule', id: 'rule-1', deleted: false, data: data(new URL(route.request().url()).searchParams.get('at') === 'base' ? 'Old wording' : 'Approvals need the latest write') } } }))
-			// 這個變更集加的：base 沒有，整段都是加的。
-			await page.route(url => url.pathname.endsWith(`/change-sets/${FAKE_ID}/semantic/nodes/rule-2`), route => new URL(route.request().url()).searchParams.get('at') === 'base'
-				? route.fulfill({ status: 404, json: { status: 'failed', code: 'semantic.node_not_found', message: 'no' } })
-				: route.fulfill({ json: { node: { kind: 'rule', id: 'rule-2', deleted: false, data: data('Authors cannot approve alone') } } }))
+			// 這個變更集加的：base 沒有，不去讀，整段都是加的。
+			const addedReads: string[] = []
+			await page.route(url => url.pathname.endsWith(`/change-sets/${FAKE_ID}/semantic/nodes/rule-2`), (route) => {
+				addedReads.push(new URL(route.request().url()).search)
+				return route.fulfill({ json: { node: { kind: 'rule', id: 'rule-2', deleted: false, data: data('Authors cannot approve alone') } } })
+			})
 			await go(page, detailPath())
 			const rule = page.locator('[data-change-node="rule-1"]')
 			const toggle = rule.locator('[data-change-diff-toggle]')
@@ -721,6 +723,7 @@ describe('change set actions (23 §3, D182, D212)', () => {
 			await added.locator('[data-change-diff-toggle]').click()
 			await added.locator('[data-diff-line="added"]').first().waitFor({ timeout: 10_000 })
 			expect(await added.locator('[data-diff-line="removed"]').count()).toBe(0)
+			expect(addedReads).toEqual([''])
 		}
 		finally { await close(context, page) }
 	}, 90_000)
@@ -751,7 +754,7 @@ describe('change set actions (23 §3, D182, D212)', () => {
 			await fakeChangeSet(page, () => detailOf(), () => evaluation(false))
 			await go(page, detailPath())
 			const panel = page.locator('[data-approval-panel]')
-			await panel.getByText('Needs 1 more with the approve permission (0 of 1 approved)').waitFor({ timeout: 15_000 })
+			await panel.getByText('Needs 1 more approval from someone with the approve permission (0 of 1 approved)').waitFor({ timeout: 15_000 })
 		}
 		finally { await close(context, page) }
 	}, 90_000)

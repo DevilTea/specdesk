@@ -182,9 +182,17 @@ const DIFF_CONTEXT = 2
 const diffs = shallowRef<ReadonlyMap<string, NodeDiff>>(new Map())
 /** 版本變了就清掉：展開著的重新讀。 */
 watch(() => props.version, () => {
-	const open = [...diffs.value.keys()]
+	const open = new Set(diffs.value.keys())
 	diffs.value = new Map()
-	for (const id of open) void loadDiff(id)
+	// 版本變了，節點的狀態也可能變了：等新的語意 diff 讀到，照它的狀態重新讀。
+	if (open.size) pendingReload = open
+})
+let pendingReload: ReadonlySet<string> | undefined
+watch(summary, (value) => {
+	if (!value || !pendingReload) return
+	const ids = pendingReload
+	pendingReload = undefined
+	for (const item of value.groups.flatMap(group => group.items)) if (ids.has(item.id)) void loadDiff(item)
 })
 const diffable = (id: string) => props.nodeApi !== undefined && !isAsset(id)
 const diffOf = (id: string) => diffs.value.get(id)
@@ -204,14 +212,17 @@ async function nodeText(url: string): Promise<string> {
 		throw cause
 	}
 }
-async function loadDiff(id: string): Promise<void> {
+/** 這個變更集加的節點 base 沒有，移除的 head 沒有：那一邊不讀，直接當成空的。 */
+const NO_BASE: ReadonlySet<SummaryStatus> = new Set(['added', 'addedDeleted'])
+async function loadDiff(item: SummaryItem): Promise<void> {
 	const api = props.nodeApi
 	if (!api) return
+	const id = item.id
 	const version = props.version
 	setDiff(id, { state: 'loading' })
 	try {
 		const url = api(id)
-		const [before, after] = await Promise.all([nodeText(`${url}?at=base`), nodeText(url)])
+		const [before, after] = await Promise.all([NO_BASE.has(item.status) ? '' : nodeText(`${url}?at=base`), item.status === 'removed' ? '' : nodeText(url)])
 		if (version !== props.version || !diffs.value.has(id)) return
 		const lines = lineDiff(before, after)
 		setDiff(id, lines === undefined ? { state: 'tooLong' } : { state: 'loaded', lines: foldUnchanged(lines, DIFF_CONTEXT, n => t('changeSet.content.summary.diffFolded', { n })) })
@@ -224,9 +235,9 @@ const linesOf = (id: string): readonly DiffLine[] => {
 	const diff = diffOf(id)
 	return diff?.state === 'loaded' ? diff.lines : []
 }
-function toggleDiff(id: string): void {
-	if (diffs.value.has(id)) setDiff(id, undefined)
-	else void loadDiff(id)
+function toggleDiff(item: SummaryItem): void {
+	if (diffs.value.has(item.id)) setDiff(item.id, undefined)
+	else void loadDiff(item)
 }
 
 // ---- 留言 pin（D449 (3)）----
@@ -428,20 +439,21 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
                     class="text-xs text-muted"
                     dir="auto"
                   >{{ t('changeSet.content.summary.parent', { feature: featureName(item.parent) }) }}</span>
+                  <!-- 「改了哪裡」跟著名稱和說明一起換行：窄的畫面上排到下一行，不把名稱擠窄。 -->
+                  <UButton
+                    v-if="diffable(item.id)"
+                    size="xs"
+                    color="neutral"
+                    variant="link"
+                    class="min-h-(--wb-target) shrink-0 px-0"
+                    :icon="diffOf(item.id) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+                    :label="t('changeSet.content.summary.whereChanged')"
+                    :aria-expanded="Boolean(diffOf(item.id))"
+                    :aria-controls="`change-diff-${item.id}`"
+                    data-change-diff-toggle
+                    @click="toggleDiff(item)"
+                  />
                 </span>
-                <UButton
-                  v-if="diffable(item.id)"
-                  size="xs"
-                  color="neutral"
-                  variant="link"
-                  class="min-h-(--wb-target) shrink-0 self-start px-0"
-                  :icon="diffOf(item.id) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
-                  :label="t('changeSet.content.summary.whereChanged')"
-                  :aria-expanded="Boolean(diffOf(item.id))"
-                  :aria-controls="`change-diff-${item.id}`"
-                  data-change-diff-toggle
-                  @click="toggleDiff(item.id)"
-                />
                 <NodeThreadPin
                   v-if="pinnable(group.kind, item.id)"
                   :name="titleOf(item.id) ?? item.id"
@@ -475,7 +487,7 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
                     variant="link"
                     class="px-0"
                     :label="t('common.retry')"
-                    @click="loadDiff(item.id)"
+                    @click="loadDiff(item)"
                   />
                 </p>
                 <p
