@@ -123,10 +123,13 @@ describe('Impact and impact confirmation on the change set page (P1-27; phase 1 
 			const panel = page.locator('[data-impact-panel]')
 			await panel.waitFor({ timeout: 15_000 })
 
-			// 1. 改了什麼、影響到誰：出發點是名詞，引用它的兩條 Rule 受影響、還沒列進影響確認串。名稱來自變更集的大綱，連到語意規格分頁。
-			const source = panel.locator(`[data-impact-source="${ids.limit}"]`)
+			// 1. 改了什麼（頁面上方）、影響到誰（Impact）：改的是名詞，引用它的兩條 Rule 受影響、還沒列進影響確認串。名稱來自變更集的大綱，
+			// 連到語意規格分頁。
+			const source = page.locator(`[data-change-set-content] [data-change-node="${ids.limit}"]`)
 			await source.getByRole('link', { name: '收藏上限' }).waitFor({ timeout: 15_000 })
+			expect(await source.getAttribute('data-change-status')).toBe('modified')
 			expect(await source.getByRole('link').getAttribute('href')).toBe(`/projects/${slug}/spec?changeSetId=${id}&node=${ids.limit}`)
+			expect(await panel.locator('[data-impact-source]').count()).toBe(0)
 			const group = panel.locator('[data-impact-category="semantic"]')
 			await group.waitFor({ timeout: 15_000 })
 			for (const rule of [ids.r1, ids.r2]) {

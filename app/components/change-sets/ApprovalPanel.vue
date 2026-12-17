@@ -14,6 +14,8 @@ import { useWorkbenchFormat } from '../../composables/useWorkbenchFormat'
  * 規則不允許核准自己的修改時，只能核准我寫過的分類的職責不預設勾（D23、D178）。預設勾選只在可以選的職責變了時重算，重新讀核准
  * 的狀況不會蓋掉我自己的選擇。
  *
+ * 分類沒達成只在該分類那一列顯示（`approval.category_unsatisfied` 不再進提示清單），其他提示照列。
+ *
  * 角色名稱、分類 ID、帳號名稱是資料，不翻譯；分類 ID 和權限 key 照原文（`translate="no"`）。
  */
 const props = defineProps<{
@@ -41,6 +43,8 @@ watch(choicesKey, () => { chosen.value = defaultApprovalRoles(choices.value) }, 
 const choiceItems = computed(() => choices.value.map(choice => ({ value: choice.id, label: choice.name, ...(choice.applicable ? {} : { description: t('changeSet.approvals.notApplicable') }) })))
 const mine = computed(() => props.evaluation.approvals.find(approval => approval.accountId === props.myAccountId))
 const roleName = (id: string | null, fallback: string | null) => props.roles.find(role => role.id === id)?.name ?? fallback ?? id ?? ''
+/** 分類沒達成已經寫在該分類那一列（「未達成」和每個條件的進度），不在提示裡再列一次紅字。 */
+const diagnostics = computed(() => props.evaluation.diagnostics.filter(diagnostic => diagnostic.code !== 'approval.category_unsatisfied'))
 const viaLabel = (via: string) => via.startsWith('agent-token:') ? t('changeSet.via.agent') : via.startsWith('personal-token:') ? t('changeSet.via.personal') : ''
 </script>
 
@@ -83,12 +87,12 @@ const viaLabel = (via: string) => via.startsWith('agent-token:') ? t('changeSet.
     </p>
 
     <ul
-      v-if="evaluation.diagnostics.length"
+      v-if="diagnostics.length"
       class="space-y-1 text-xs"
       data-approval-diagnostics
     >
       <li
-        v-for="(diagnostic, index) in evaluation.diagnostics"
+        v-for="(diagnostic, index) in diagnostics"
         :key="index"
         :class="diagnostic.severity === 'error' ? 'text-error' : 'text-warning'"
       >

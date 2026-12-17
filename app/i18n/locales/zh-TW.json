@@ -1592,7 +1592,7 @@
       "title": "核准",
       "loadError": "無法載入核准。",
       "satisfied": "符合規則",
-      "unsatisfied": "不符合規則",
+      "unsatisfied": "還要核准",
       "rulesWorkspace": "規則來自 Workspace 設定。",
       "rulesDefault": "預設的規則（Workspace 設定沒有訂）。",
       "selfAllowed": "作者可以核准自己的修改。",
@@ -1660,13 +1660,14 @@
       "reviewPaths": "要核准的資源",
       "unclassified": "對不到任何分類",
       "externalCommits": "specdesk 以外的 commit",
-      "authors": "寫入的人"
+      "authors": "寫入的人",
+      "show": "顯示檔案路徑"
     },
     "content": {
-      "title": "要核准的內容",
-      "description": "變更集開始時的起點版本和寫入 {sequence} 的 Workspace 設定比較。核准的就是這個版本。",
+      "title": "改了什麼",
+      "description": "變更集的起點版本和寫入 {sequence} 比較。核准的就是這個版本。",
       "loadFailed": "無法載入變更集的內容。",
-      "unchanged": "Workspace 設定和變更集的起點版本相同。",
+      "unchanged": "Workspace 設定沒有改。",
       "changeSet": "這個變更集",
       "state": {
         "absent": "還沒有 Workspace。",
@@ -1676,10 +1677,38 @@
         "missing_ref": "這台伺服器上沒有那個 commit。"
       },
       "base": "起點版本",
-      "otherPaths": "這些改到的檔案，內容沒有顯示在這裡：",
+      "otherPaths": "另外改到 {n} 個不是語意節點的檔案 | 另外改到 {n} 個不是語意節點的檔案",
       "sourceTitle": "來源分支和這個變更集比較",
       "sourceDiscarded": "這個合併變更集保留目的分支的 Workspace 設定：merge 之後來源會記成已經合併，但下面列出的來源修改不會進來。",
-      "sameAsSource": "Workspace 設定和來源相同。"
+      "sameAsSource": "Workspace 設定和來源相同。",
+      "settingsTitle": "Workspace 設定",
+      "summary": {
+        "total": "共 {n} 個語意節點 | 共 {n} 個語意節點",
+        "none": "沒有改到語意節點。",
+        "kindCount": "{kind} {n}",
+        "statusLine": "{status}：{list}",
+        "groupTitle": "{kind}（{n}）",
+        "cut": "還有 {n} 個節點沒有列出。 | 還有 {n} 個節點沒有列出。",
+        "status": {
+          "added": "新增",
+          "modified": "修改",
+          "minor": "小修改",
+          "restored": "復原",
+          "deleted": "軟刪除",
+          "removed": "移除"
+        },
+        "detail": {
+          "notes": "備註",
+          "source": "來源欄位",
+          "moved": "所屬的功能",
+          "reordered": "順序"
+        },
+        "onlyChanged": "只改了 {list}",
+        "alsoChanged": "也改了 {list}",
+        "parent": "屬於 {feature}",
+        "movedFrom": "原本屬於 {feature}",
+        "namesLoadError": "讀不到節點名稱，先顯示 ID。"
+      }
     },
     "assets": {
       "title": "Asset",
@@ -1794,25 +1823,11 @@
     },
     "referenceCount": "引用 {n} 次 | 引用 {n} 次",
     "impact": {
-      "title": "Impact 和影響確認",
-      "description": "這個變更集改了什麼、影響到哪些沒改到的資源。受影響的資源要由擁有該分類定案權限的人在影響確認串裡確認，才能 merge。",
+      "title": "影響到的其他資源",
+      "description": "這個變更集影響到哪些它沒改到的資源。受影響的資源要由擁有該分類定案權限的人在影響確認串裡確認，才能 merge。",
       "loadError": "無法載入 Impact。",
       "confirmationsLoadError": "無法載入影響確認。",
       "empty": "這個變更集沒有影響到其他資源。",
-      "sources": {
-        "title": "這個變更集改到的資源（{n}） | 這個變更集改到的資源（{n}）",
-        "empty": "這個變更集沒有改到會影響其他資源的內容。",
-        "more": "還有 {n} 個沒有列出。",
-        "status": {
-          "added": "新增",
-          "removed": "移除",
-          "deleted": "軟刪除",
-          "restored": "復原",
-          "modified": "修改",
-          "unchanged": "沒有改變",
-          "given": "指定"
-        }
-      },
       "unknownRefs": "有 {n} 個引用找不到對象，Impact 可能不完整。 | 有 {n} 個引用找不到對象，Impact 可能不完整。",
       "category": "分類",
       "noCategory": "沒有分類的資源",

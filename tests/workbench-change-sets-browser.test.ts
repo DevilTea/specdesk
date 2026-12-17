@@ -90,6 +90,8 @@ describe('approving and merging in the Workbench (P0-18 acceptance)', () => {
 			await owner.page.locator('[data-project-initialize-submit]').click()
 			await owner.page.waitForURL(url => /\/change-sets\/[0-9a-f-]{36}$/u.test(url.pathname), { timeout: 30_000 })
 			const detailPath = new URL(owner.page.url()).pathname
+			// 檔案路徑收在頁面最下面（先看「改了什麼」）：展開才看得到。
+			await owner.page.locator('[data-change-set-file-list] > summary').click({ timeout: 15_000 })
 			await owner.page.locator('[data-change-set-files]').getByText('workspace.json').first().waitFor({ timeout: 15_000 })
 			expect(await owner.page.locator('[data-checklist-item="merge.draft"]').getAttribute('data-checklist-status')).toBe('blocked')
 			expect(await owner.page.locator('[data-change-set-merge]').isDisabled()).toBe(true)
@@ -198,8 +200,15 @@ const evaluation = (satisfied = true) => ({
 })
 
 /** 讓詳細頁讀到固定的變更集和核准；其他請求照常（或交給呼叫端另外處理）。 */
-async function fakeChangeSet(page: Page, detail: () => Record<string, unknown>, approvals: () => unknown = () => evaluation()): Promise<void> {
+/** 語意 diff（`…/changes`）和大綱（節點名稱）：預設沒有改到規格節點。 */
+type FakeContent = Readonly<{ nodes?: readonly Record<string, unknown>[]; outline?: readonly Record<string, unknown>[] }>
+
+async function fakeChangeSet(page: Page, detail: () => Record<string, unknown>, approvals: () => unknown = () => evaluation(), content: FakeContent = {}): Promise<void> {
 	const base = `**/api/projects/${server.project.slug}/change-sets/${FAKE_ID}`
+	const nodes = content.nodes ?? []
+	// 「改了什麼」讀語意 diff（核准等它讀到，D182）和大綱（只拿名稱和順序）。
+	await page.route(url => url.pathname.endsWith(`/change-sets/${FAKE_ID}/changes`), route => route.request().method() === 'GET' ? route.fulfill({ json: { changeSet: { id: FAKE_ID, writeSequence: 3, baseCommit: 'a'.repeat(40), headCommit: 'b'.repeat(40) }, base: 'a'.repeat(40), head: 'b'.repeat(40), nodes, total: nodes.length } }) : route.fallback())
+	await page.route(url => url.pathname.endsWith('/semantic') && url.searchParams.get('changeSetId') === FAKE_ID, route => route.request().method() === 'GET' ? route.fulfill({ json: { entries: content.outline ?? [], diagnostics: [] } }) : route.fallback())
 	await page.route(base, route => route.request().method() === 'GET' ? route.fulfill({ json: { changeSet: detail() } }) : route.fallback())
 	await page.route(`${base}/approvals`, route => route.request().method() === 'GET' ? route.fulfill({ json: { evaluation: approvals() } }) : route.fallback())
 	await page.route(`${base}/workspace`, route => route.request().method() === 'GET' ? route.fulfill({ json: { workspace: { state: 'valid', revision: 'r1', settings: { schemaVersion: 1, approvals: { config: 2 } } } } }) : route.fallback())
@@ -592,6 +601,69 @@ describe('change set actions (23 §3, D182, D212)', () => {
 		finally { await close(context, page) }
 	}, 90_000)
 
+	it('says what changed as counts per kind and a list of named nodes, before the files (D182)', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			const nodes = [
+				{ id: 'feature-1', kind: 'feature', file: 'semantic/feature-1.json', status: 'added', notesChanged: false, sourceChanged: false, reordered: false },
+				{ id: 'rule-2', kind: 'rule', file: 'semantic/rule-2.json', parent: 'feature-1', status: 'added', notesChanged: false, sourceChanged: false, reordered: false },
+				{ id: 'rule-1', kind: 'rule', file: 'semantic/rule-1.json', parent: 'feature-1', status: 'unchanged', notesChanged: true, sourceChanged: false, reordered: false },
+				{ id: 'scenario-1', kind: 'scenario', file: 'semantic/scenario-1.json', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false },
+				// 例子列是 Scenario 的一部分，不另外列（D357）。
+				{ id: 'row-1', kind: 'exampleRow', file: 'semantic/scenario-1.json', holder: 'scenario-1', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false },
+				{ id: 'noun-gone', kind: 'noun', file: 'semantic/noun-gone.json', status: 'removed', notesChanged: false, sourceChanged: false, reordered: false },
+			]
+			const outline = [
+				{ kind: 'feature', id: 'feature-1', title: 'Approve a change set', rules: [{ id: 'rule-1', statement: 'Approvals need the latest write' }, { id: 'rule-2', statement: 'Authors cannot approve alone' }] },
+				{ kind: 'scenario', id: 'scenario-1', title: 'Approve after a new write' },
+			]
+			await fakeChangeSet(page, () => detailOf({ changedPaths: ['workspace.json', ...nodes.map(node => node.file)] }), () => evaluation(), { nodes, outline })
+			await go(page, detailPath())
+			const summary = page.locator('[data-change-summary]')
+			await summary.locator('[data-change-summary-total]').waitFor({ timeout: 15_000 })
+			expect(await summary.locator('[data-change-summary-status="added"]').innerText()).toBe('Added: Feature 1, Rule 1')
+			expect(await summary.locator('[data-change-summary-status="modified"]').innerText()).toBe('Modified: Scenario 1')
+			expect(await summary.locator('[data-change-summary-status="minor"]').innerText()).toBe('Minor change: Rule 1')
+			expect(await summary.locator('[data-change-summary-status="removed"]').innerText()).toBe('Removed: Noun 1')
+			expect(await summary.locator('[data-change-summary-total]').innerText()).toBe('5 spec nodes in all')
+			// 依讀規格的順序分組；組內照大綱（Feature 的 Rule 照 rank）。
+			expect(await page.locator('[data-change-group]').evaluateAll(groups => groups.map(group => group.getAttribute('data-change-group')))).toEqual(['feature', 'rule', 'scenario', 'noun'])
+			expect(await page.locator('[data-change-group="rule"] [data-change-node]').evaluateAll(items => items.map(item => item.getAttribute('data-change-node')))).toEqual(['rule-1', 'rule-2'])
+			expect(await page.locator('[data-change-node="row-1"]').count()).toBe(0)
+			// 名稱連到規格的節點，帶著這個變更集；只改了 notes 的寫出來。
+			const rule = page.locator('[data-change-node="rule-1"]')
+			await expect.poll(async () => rule.getByRole('link').innerText(), { timeout: 10_000 }).toBe('Approvals need the latest write')
+			const href = new URL(await rule.getByRole('link').getAttribute('href') ?? '', server.origin)
+			expect(href.pathname).toBe(`/projects/${server.project.slug}/spec`)
+			expect(href.searchParams.get('node')).toBe('rule-1')
+			expect(href.searchParams.get('changeSetId')).toBe(FAKE_ID)
+			expect(await rule.locator('[data-change-details]').innerText()).toBe('only notes changed')
+			// 已經移除的節點大綱裡沒有：顯示 ID，不連結。
+			expect(await page.locator('[data-change-node="noun-gone"] code').innerText()).toBe('noun-gone')
+			expect(await page.locator('[data-change-node="noun-gone"]').getByRole('link').count()).toBe(0)
+			// 規格節點的檔案不再列成路徑；完整的檔案清單收在頁面最下面。
+			expect(await page.locator('[data-content-other-paths]').count()).toBe(0)
+			expect(await page.locator('[data-change-set-file-list]').evaluate(element => (element as HTMLDetailsElement).open)).toBe(false)
+			// 內容讀到了，核准可以送出（D182）。
+			await page.locator('[data-approval-form]').waitFor({ timeout: 10_000 })
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('keeps approval open when the node names cannot be read, and shows IDs', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			const nodes = [{ id: 'rule-1', kind: 'rule', file: 'semantic/rule-1.json', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false }]
+			await fakeChangeSet(page, () => detailOf(), () => evaluation(), { nodes })
+			await page.route(url => url.pathname.endsWith('/semantic') && url.searchParams.get('changeSetId') === FAKE_ID, route => route.fulfill({ status: 500, json: { status: 'failed', code: 'request.internal_error', message: 'boom' } }))
+			await go(page, detailPath())
+			await page.locator('[data-change-summary-names-error]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-change-node="rule-1"] code').innerText()).toBe('rule-1')
+			await page.locator('[data-approval-form]').waitFor({ timeout: 10_000 })
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
 	it('shows the Workspace settings the approval is about, target compared with the change set (D182)', async () => {
 		const { context, page } = await signedIn(server.account)
 		try {
@@ -722,8 +794,12 @@ describe('approving waits for the content (D182)', () => {
 			await go(page, detailPath())
 			await page.locator('[data-content-diff]').waitFor({ timeout: 15_000 })
 			expect(await page.locator('[data-invisible-char]').first().innerText()).toBe('<U+202E>')
-			expect(await page.locator('[data-content-other-paths]').innerText()).toContain('notes.txt')
-			expect(await page.locator('[data-content-other-paths]').innerText()).not.toContain('workspace.json')
+			// 不是規格節點的檔案只列數量，展開才看到路徑；Workspace 設定上面已經比較過，不再列。
+			const other = page.locator('[data-content-other-paths]')
+			expect(await other.locator('summary').innerText()).toContain('1 other changed file')
+			await other.locator('summary').click()
+			expect(await other.innerText()).toContain('notes.txt')
+			expect(await other.innerText()).not.toContain('workspace.json')
 		}
 		finally { await close(context, page) }
 	}, 90_000)

@@ -1592,7 +1592,7 @@
       "title": "Approvals",
       "loadError": "Could not load the approvals.",
       "satisfied": "Rules met",
-      "unsatisfied": "Rules not met",
+      "unsatisfied": "Needs approval",
       "rulesWorkspace": "Rules from the Workspace settings.",
       "rulesDefault": "Default rules (the Workspace settings set none).",
       "selfAllowed": "Authors may approve their own changes.",
@@ -1660,13 +1660,14 @@
       "reviewPaths": "Resources to approve",
       "unclassified": "matches no category",
       "externalCommits": "Commits from outside specdesk",
-      "authors": "Written by"
+      "authors": "Written by",
+      "show": "Show file paths"
     },
     "content": {
-      "title": "Content to approve",
-      "description": "The Workspace settings at the change set's base compared with write {sequence}. Approving approves this version.",
+      "title": "What changed",
+      "description": "The change set's base compared with write {sequence}. Approving approves this version.",
       "loadFailed": "Could not load the content of the change set.",
-      "unchanged": "The Workspace settings are the same as at the change set's base.",
+      "unchanged": "The Workspace settings did not change.",
       "changeSet": "This change set",
       "state": {
         "absent": "No Workspace yet.",
@@ -1676,10 +1677,38 @@
         "missing_ref": "That commit is not available on this server."
       },
       "base": "Base",
-      "otherPaths": "The content of these changed files is not shown here:",
+      "otherPaths": "{n} other changed file is not a spec node | {n} other changed files are not spec nodes",
       "sourceTitle": "Source branch compared with this change set",
       "sourceDiscarded": "This merge change set keeps the target's Workspace settings: merging it records the source as merged but drops the source's changes shown below.",
-      "sameAsSource": "The Workspace settings are the same as on the source."
+      "sameAsSource": "The Workspace settings are the same as on the source.",
+      "settingsTitle": "Workspace settings",
+      "summary": {
+        "total": "{n} spec node in all | {n} spec nodes in all",
+        "none": "No spec nodes changed.",
+        "kindCount": "{kind} {n}",
+        "statusLine": "{status}: {list}",
+        "groupTitle": "{kind} ({n})",
+        "cut": "{n} more node is not listed. | {n} more nodes are not listed.",
+        "status": {
+          "added": "Added",
+          "modified": "Modified",
+          "minor": "Minor change",
+          "restored": "Restored",
+          "deleted": "Soft-deleted",
+          "removed": "Removed"
+        },
+        "detail": {
+          "notes": "notes",
+          "source": "source fields",
+          "moved": "its feature",
+          "reordered": "order"
+        },
+        "onlyChanged": "only {list} changed",
+        "alsoChanged": "also changed {list}",
+        "parent": "in {feature}",
+        "movedFrom": "was in {feature}",
+        "namesLoadError": "Could not read the node names, so IDs are shown."
+      }
     },
     "assets": {
       "title": "Assets",
@@ -1794,25 +1823,11 @@
     },
     "referenceCount": "referred to {n} time | referred to {n} times",
     "impact": {
-      "title": "Impact and impact confirmation",
-      "description": "What this change set changes and which untouched resources it affects. Someone who may finalize each affected category has to confirm the impact in an impact thread before the merge.",
+      "title": "Other resources affected",
+      "description": "Which resources this change set affects without changing them. Someone who may finalize each affected category has to confirm the impact in an impact thread before the merge.",
       "loadError": "Could not load the Impact.",
       "confirmationsLoadError": "Could not load the impact confirmations.",
       "empty": "This change set affects no other resource.",
-      "sources": {
-        "title": "Resource this change set changes ({n}) | Resources this change set changes ({n})",
-        "empty": "This change set changes nothing that other resources depend on.",
-        "more": "{n} more are not listed.",
-        "status": {
-          "added": "added",
-          "removed": "removed",
-          "deleted": "soft-deleted",
-          "restored": "restored",
-          "modified": "modified",
-          "unchanged": "unchanged",
-          "given": "given"
-        }
-      },
       "unknownRefs": "{n} reference points at nothing, so the Impact may be incomplete. | {n} references point at nothing, so the Impact may be incomplete.",
       "category": "Category",
       "noCategory": "Resources with no category",

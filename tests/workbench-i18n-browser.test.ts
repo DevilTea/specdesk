@@ -141,6 +141,22 @@ async function fakeChangeSet(page: Page): Promise<void> {
 	await page.route(base, route => route.request().method() === 'GET' ? route.fulfill({ json: { changeSet } }) : route.fallback())
 	await page.route(`${base}/approvals`, route => route.request().method() === 'GET' ? route.fulfill({ json: { evaluation } }) : route.fallback())
 	await page.route(`${base}/workspace`, route => route.request().method() === 'GET' ? route.fulfill({ json: { workspace: { state: 'invalid', revision: 'r', diagnostics: [{ code: 'workspace.invalid_settings', path: '/', message: 'Invalid.' }] } } }) : route.fallback())
+	// 「改了什麼」：每種狀態和每種改法各一個節點，名稱是中文的資料；已經移除的節點顯示 ID。
+	const node = (id: string, kind: string, status: string, extra: Record<string, unknown> = {}) => ({ id, kind, file: `semantic/${id}.json`, status, notesChanged: false, sourceChanged: false, reordered: false, ...extra })
+	const nodes = [
+		node('story-1', 'story', 'added'), node('feature-1', 'feature', 'modified'), node('feature-2', 'feature', 'restored'),
+		node('rule-1', 'rule', 'unchanged', { parent: 'feature-1', notesChanged: true, sourceChanged: true, reordered: true }),
+		node('rule-2', 'rule', 'modified', { parent: 'feature-2', movedFrom: 'feature-1', notesChanged: true }),
+		node('lifecycle-1', 'lifecycle', 'deleted'), node('noun-gone', 'noun', 'removed'), node('table-1', 'table', 'added'),
+	]
+	const outline = [
+		{ kind: 'story', id: 'story-1', title: '審查變更集' },
+		{ kind: 'feature', id: 'feature-1', title: '核准', rules: [{ id: 'rule-1', statement: '核准要看到最新的寫入' }] },
+		{ kind: 'feature', id: 'feature-2', title: '合併', rules: [{ id: 'rule-2', statement: '作者不能自己核准' }] },
+		{ kind: 'lifecycle', id: 'lifecycle-1', title: '變更集的狀態' },
+	]
+	await page.route(url => url.pathname.endsWith(`/change-sets/${FAKE_CHANGE_SET}/changes`), route => route.fulfill({ json: { changeSet: { id: FAKE_CHANGE_SET, writeSequence: 3, baseCommit: 'a'.repeat(40), headCommit: 'b'.repeat(40) }, base: 'a'.repeat(40), head: 'b'.repeat(40), nodes, total: nodes.length + 2 } }))
+	await page.route(url => url.pathname.endsWith('/semantic') && url.searchParams.get('changeSetId') === FAKE_CHANGE_SET, route => route.fulfill({ json: { entries: outline, diagnostics: [] } }))
 }
 
 /** 固定的分支頁資料（分支名稱是資料）。 */

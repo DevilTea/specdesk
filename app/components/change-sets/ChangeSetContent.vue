@@ -1,31 +1,57 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
+import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { ChangeSetWorkspaceSettings, WorkspaceSettingsRead } from '../../../src/server/projects/workspace-settings'
+import type { ChangeSetChanges } from '../../../src/server/projects/impact'
+import type { SemanticOutlineView } from '../../../src/server/projects/semantic-views'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import DiffLines from './DiffLines.vue'
 import { describeFetchError, type FetchErrorDetails } from '../../utils/fetch-error'
 import { lineDiff, stableJson, visibleSegments } from '../../utils/line-diff'
 import { diagnosticText } from '../../utils/diagnostic-copy'
+import { READINESS_CHANGES_PAGE_SIZE, READINESS_CHANGES_PAGES, READINESS_OUTLINE_PAGE_SIZE, READINESS_OUTLINE_PAGES } from '../../utils/readiness-view'
+import { nonNodePaths, outlineOrder, SUMMARY_OPEN_LIMIT, summarizeChanges, type SummaryItem, type SummaryKind, type SummaryStatus } from '../../utils/change-summary'
+import { outlineNames, type OutlineName } from '../../utils/spec-view'
 
 /**
- * 要核准的內容（D182：核准帶的是審閱的人看到的寫入序號）：變更集的 base 和變更集現在的 Workspace 設定（第 0 階段的內容）逐行比較。
- * 讀 `GET …/change-sets/:id/workspace`（變更集）和 `GET …/change-sets/:id/workspace?at=base`（它記下的 base），權限和讀變更集相同；
- * 以 base 為基準，目標分支之後的新修改不會被看成變更集改回去。`version`（寫入序號、目標世代、base、head）一變就重新讀，舊的回應丟掉。
+ * 改了什麼（D182：核准帶的是審閱的人看到的寫入序號）：變更集的 base 和變更集現在的內容比較，讓審查的人先看懂改了哪些規格節點。
  *
- * - 讀的狀態（`state` 事件：哪個版本、讀到了或失敗）交給父元件：內容還沒讀到、或讀不到時不能核准。
- * - 合併變更集另外讀固定的來源 commit（`sourceApi`，`?at=source`）：顯示來源 → 這個變更集的差異，變更集和 base 相同、但來源不同時
+ * - **規格節點**：讀語意 diff（`GET …/change-sets/:id/changes`，一頁 500 個、最多 10 頁，和交接準備度相同），照
+ *   `utils/change-summary.ts` 整理成各種類、各狀態的數量和依種類分組的清單。每個節點的名稱和組內的順序來自變更集版本的大綱
+ *   （`GET …/semantic?changeSetId=…`，包括已軟刪除的節點）；大綱讀不到時只顯示 ID，不擋核准。節點連到語意規格分頁的閱讀模式。
+ * - **Workspace 設定**：讀 `GET …/change-sets/:id/workspace`（變更集）和 `?at=base`（它記下的 base），權限和讀變更集相同；以 base 為
+ *   基準，目標分支之後的新修改不會被看成變更集改回去。沒改時一行帶過。
+ * - `version`（寫入序號、目標世代、base、head）一變就重新讀，舊的回應丟掉。讀的狀態（`state` 事件）交給父元件：語意 diff 和設定
+ *   都讀到之前、或讀不到時不能核准。
+ * - 合併變更集另外讀固定的來源 commit（`sourceApi`，`?at=source`）：顯示來源 → 這個變更集的設定差異，變更集和 base 相同、但來源不同時
  *   明確標出「merge 會捨棄來源的修改」（D127、D180：這正是要核准的原因）。
- * - 這裡只比較 Workspace 設定；其他改到的檔案（`otherPaths`）列出來，說明這裡沒有顯示它們的內容。
+ * - 不是規格節點、也不是 Workspace 設定的檔案（Asset、主題、範例資料等）只寫數量，路徑收在可以展開的清單裡。
  * - 設定讀不到或不合法時照實顯示診斷，不猜。內容是資料，用 `<pre>` 純文字顯示；看不見的格式字元（bidi 控制字元等）換成看得見的
- *   記號。兩邊太長、算不了差異時改成並排顯示。
+ *   記號。兩邊太長、算不了差異時改成並排顯示。名稱和路徑只用插值顯示。
  */
-const props = defineProps<{ changeSetApi: string; baseApi: string; sourceApi?: string; version: string; writeSequence: number; otherPaths: readonly string[] }>()
+const props = defineProps<{
+	changeSetApi: string
+	baseApi: string
+	sourceApi?: string
+	/** `…/change-sets/:id/changes`。 */
+	changesApi: string
+	/** `…/semantic`（讀節點名稱）。 */
+	semanticApi: string
+	changeSetId: string
+	version: string
+	writeSequence: number
+	/** 變更集改到的所有檔案（Workspace 裡的路徑）。 */
+	paths: readonly string[]
+	/** 語意規格分頁上一個節點的位置。 */
+	nodeLink: (id: string) => RouteLocationRaw
+}>()
 const emit = defineEmits<{ state: [value: Readonly<{ version: string; status: 'loading' | 'loaded' | 'failed' }>] }>()
 const { t } = useI18n()
 
 type Side = Readonly<{ text: string | null; state: string; diagnostics: readonly Readonly<{ code: string; path: string }>[] }>
-const loaded = shallowRef<Readonly<{ version: string; before: Side; after: Side; source?: Side }>>()
+type Changes = Readonly<{ nodes: ChangeSetChanges['nodes']; total: number }>
+const loaded = shallowRef<Readonly<{ version: string; before: Side; after: Side; source?: Side; changes: Changes }>>()
 const error = shallowRef<FetchErrorDetails>()
 const loading = shallowRef(false)
 let sequence = 0
@@ -36,20 +62,36 @@ function sideOf(read: ChangeSetWorkspaceSettings | WorkspaceSettingsRead): Side 
 	return { text: null, state: read.state, diagnostics: 'diagnostics' in read ? read.diagnostics : [] }
 }
 
+async function readChanges(): Promise<Changes> {
+	const nodes: ChangeSetChanges['nodes'][number][] = []
+	let cursor: string | undefined
+	let total = 0
+	for (let read = 0; read < READINESS_CHANGES_PAGES; read++) {
+		const page = await $fetch<ChangeSetChanges>(props.changesApi, { query: { limit: READINESS_CHANGES_PAGE_SIZE, ...(cursor === undefined ? {} : { cursor }) }, cache: 'no-store' })
+		nodes.push(...page.nodes)
+		total = page.total
+		cursor = page.nextCursor
+		if (cursor === undefined) break
+	}
+	return { nodes, total }
+}
+
 async function load(): Promise<void> {
 	const mine = ++sequence
 	const version = props.version
 	loading.value = true
 	error.value = undefined
 	emit('state', { version, status: 'loading' })
+	void loadNames(mine)
 	try {
-		const [changeSet, base, source] = await Promise.all([
+		const [changeSet, base, source, changes] = await Promise.all([
 			$fetch<{ workspace: ChangeSetWorkspaceSettings }>(props.changeSetApi, { cache: 'no-store' }),
 			$fetch<{ workspace: WorkspaceSettingsRead }>(props.baseApi, { cache: 'no-store' }),
 			props.sourceApi ? $fetch<{ workspace: WorkspaceSettingsRead }>(props.sourceApi, { cache: 'no-store' }) : Promise.resolve(undefined),
+			readChanges(),
 		])
 		if (mine !== sequence) return
-		loaded.value = { version, before: sideOf(base.workspace), after: sideOf(changeSet.workspace), ...(source ? { source: sideOf(source.workspace) } : {}) }
+		loaded.value = { version, before: sideOf(base.workspace), after: sideOf(changeSet.workspace), ...(source ? { source: sideOf(source.workspace) } : {}), changes }
 		emit('state', { version, status: 'loaded' })
 	}
 	catch (cause) {
@@ -61,9 +103,59 @@ async function load(): Promise<void> {
 		if (mine === sequence) loading.value = false
 	}
 }
+
+// ---- 節點名稱和順序（只是顯示用：讀不到時顯示 ID，不擋核准） ----
+const names = shallowRef<ReadonlyMap<string, OutlineName>>(new Map())
+const order = shallowRef<ReadonlyMap<string, number>>(new Map())
+const namesFailed = shallowRef(false)
+async function loadNames(mine: number): Promise<void> {
+	try {
+		const entries: SemanticOutlineView['entries'][number][] = []
+		let cursor: string | undefined
+		for (let read = 0; read < READINESS_OUTLINE_PAGES; read++) {
+			const page = await $fetch<SemanticOutlineView>(props.semanticApi, { query: { changeSetId: props.changeSetId, includeDeleted: 'true', limit: READINESS_OUTLINE_PAGE_SIZE, ...(cursor === undefined ? {} : { cursor }) }, cache: 'no-store' })
+			entries.push(...page.entries)
+			cursor = page.nextCursor
+			if (cursor === undefined) break
+		}
+		if (mine !== sequence) return
+		names.value = outlineNames(entries)
+		order.value = outlineOrder(entries)
+		namesFailed.value = false
+	}
+	catch {
+		if (mine === sequence) namesFailed.value = true
+	}
+}
 watch(() => props.version, () => { void load() }, { immediate: true })
 
 const current = computed(() => loaded.value && loaded.value.version === props.version ? loaded.value : undefined)
+
+// ---- 規格節點 ----
+const summary = computed(() => current.value ? summarizeChanges(current.value.changes.nodes, order.value) : undefined)
+/** 語意 diff 太大、沒有全部讀到時，沒列出的節點數。 */
+const cut = computed(() => current.value ? current.value.changes.total - current.value.changes.nodes.length : 0)
+const STATUS_COLOR: Record<SummaryStatus, 'success' | 'info' | 'neutral' | 'warning' | 'error'> = { added: 'success', modified: 'info', minor: 'neutral', restored: 'info', deleted: 'warning', removed: 'error' }
+const kindLabel = (kind: SummaryKind) => t(`spec.kind.${kind}`)
+const separator = computed(() => t('common.listSeparator'))
+const statusLine = (status: SummaryStatus, kinds: readonly Readonly<{ kind: SummaryKind; count: number }>[]) => t('changeSet.content.summary.statusLine', {
+	status: t(`changeSet.content.summary.status.${status}`),
+	list: kinds.map(entry => t('changeSet.content.summary.kindCount', { kind: kindLabel(entry.kind), n: entry.count })).join(separator.value),
+})
+const groupCounts = (counts: readonly Readonly<{ status: SummaryStatus; count: number }>[]) => counts.map(entry => `${t(`changeSet.content.summary.status.${entry.status}`)} ${entry.count}`).join(separator.value)
+/** 節點的名稱；大綱裡沒有（還沒讀到、已經移除）時是 undefined，畫面顯示 ID。 */
+const titleOf = (id: string) => names.value.get(id)?.title
+/** 內容以外改了什麼：小修改是「只改了」，內容也改了是「也改了」。 */
+function detailText(item: SummaryItem): string | undefined {
+	if (!item.details.length) return undefined
+	const list = item.details.map(detail => t(`changeSet.content.summary.detail.${detail}`)).join(separator.value)
+	return item.status === 'minor' ? t('changeSet.content.summary.onlyChanged', { list }) : t('changeSet.content.summary.alsoChanged', { list })
+}
+/** Rule 分屬不只一個 Feature 時，每一條標出它的 Feature。 */
+const manyParents = computed(() => new Set(summary.value?.groups.find(group => group.kind === 'rule')?.items.map(item => item.parent) ?? []).size > 1)
+const featureName = (id: string) => titleOf(id) ?? id
+
+// ---- Workspace 設定 ----
 const diff = computed(() => {
 	const value = current.value
 	if (!value || value.before.text === null || value.after.text === null) return undefined
@@ -79,23 +171,28 @@ const sourceDiff = computed(() => {
 const sameAsSource = computed(() => sourceDiff.value !== undefined && sourceDiff.value.every(line => line.kind === 'same'))
 /** 變更集和 base 相同、來源卻不同：merge 之後來源的修改不會進目的分支。 */
 const sourceDiscarded = computed(() => unchanged.value && sourceDiff.value !== undefined && !sameAsSource.value)
+
+// ---- 其他檔案 ----
+const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, current.value.changes.nodes) : [])
 </script>
 
 <template>
   <section
-    class="space-y-2 rounded-lg border border-default p-4"
+    class="space-y-3 rounded-lg border border-default p-4"
     aria-labelledby="content-heading"
     data-change-set-content
   >
-    <h3
-      id="content-heading"
-      class="text-sm font-semibold text-highlighted"
-    >
-      {{ t('changeSet.content.title') }}
-    </h3>
-    <p class="text-xs text-muted">
-      {{ t('changeSet.content.description', { sequence: writeSequence }) }}
-    </p>
+    <div class="space-y-1">
+      <h3
+        id="content-heading"
+        class="text-sm font-semibold text-highlighted"
+      >
+        {{ t('changeSet.content.title') }}
+      </h3>
+      <p class="text-xs text-muted">
+        {{ t('changeSet.content.description', { sequence: writeSequence }) }}
+      </p>
+    </div>
     <p
       v-if="loading && !current"
       class="text-xs text-muted"
@@ -109,61 +206,185 @@ const sourceDiscarded = computed(() => unchanged.value && sourceDiff.value !== u
       :error="error"
       @retry="load()"
     />
-    <template v-else-if="current">
-      <p
-        v-if="unchanged"
-        class="text-xs text-muted"
-        data-content-unchanged
-      >
-        {{ t('changeSet.content.unchanged') }}
-      </p>
-      <DiffLines
-        v-else-if="diff"
-        :lines="diff"
-        data-content-diff
-      />
+    <template v-else-if="current && summary">
+      <!-- 規格節點：先數量，再依種類分組 -->
       <div
-        v-else
-        class="grid gap-2 text-xs md:grid-cols-2"
-        data-content-unreadable
+        class="space-y-1 text-sm"
+        data-change-summary
       >
-        <div
-          v-for="[label, side] in ([[t('changeSet.content.base'), current.before], [t('changeSet.content.changeSet'), current.after]] as const)"
-          :key="label"
-          class="min-w-0 space-y-1"
+        <p
+          v-if="summary.total === 0"
+          class="text-xs text-muted"
+          data-change-summary-none
         >
-          <p class="font-medium text-highlighted">
-            {{ label }}
+          {{ t('changeSet.content.summary.none') }}
+        </p>
+        <template v-else>
+          <p
+            v-for="line in summary.byStatus"
+            :key="line.status"
+            :data-change-summary-status="line.status"
+          >
+            {{ statusLine(line.status, line.kinds) }}
           </p>
           <p
-            v-if="side.text === null"
-            class="text-warning"
+            class="text-xs text-muted"
+            data-change-summary-total
           >
-            {{ t(`changeSet.content.state.${side.state}`) }}
+            {{ t('changeSet.content.summary.total', { n: summary.total }, summary.total) }}
           </p>
-          <ul
-            v-if="side.text === null"
-            class="space-y-0.5 text-muted"
-          >
+        </template>
+        <p
+          v-if="cut > 0"
+          class="text-xs text-warning"
+          data-change-summary-cut
+        >
+          {{ t('changeSet.content.summary.cut', { n: cut }, cut) }}
+        </p>
+        <p
+          v-if="namesFailed"
+          class="text-xs text-warning"
+          data-change-summary-names-error
+        >
+          {{ t('changeSet.content.summary.namesLoadError') }}
+        </p>
+      </div>
+      <div
+        v-if="summary.groups.length"
+        class="divide-y divide-default rounded-md border border-default"
+      >
+        <details
+          v-for="group in summary.groups"
+          :key="group.kind"
+          class="group px-3 py-2"
+          :open="group.items.length <= SUMMARY_OPEN_LIMIT"
+          :data-change-group="group.kind"
+        >
+          <summary class="flex min-h-(--wb-target) cursor-pointer list-none flex-wrap items-center gap-x-2 text-sm">
+            <UIcon
+              name="i-lucide-chevron-right"
+              class="size-4 shrink-0 text-muted transition-transform group-open:rotate-90"
+            />
+            <span class="font-medium text-highlighted">{{ t('changeSet.content.summary.groupTitle', { kind: kindLabel(group.kind), n: group.items.length }) }}</span>
+            <span class="text-xs text-muted">{{ groupCounts(group.counts) }}</span>
+          </summary>
+          <ul class="space-y-1 pt-1 pb-1 ps-6 text-sm">
             <li
-              v-for="(diagnostic, index) in side.diagnostics"
-              :key="index"
+              v-for="item in group.items"
+              :key="item.id"
+              class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
+              :data-change-node="item.id"
+              :data-change-status="item.status"
             >
-              {{ diagnosticText({ code: diagnostic.code }) }}
+              <UBadge
+                :color="STATUS_COLOR[item.status]"
+                variant="subtle"
+                size="sm"
+                :label="t(`changeSet.content.summary.status.${item.status}`)"
+              />
+              <template v-if="titleOf(item.id) !== undefined">
+                <NuxtLink
+                  v-if="item.status !== 'removed'"
+                  :to="nodeLink(item.id)"
+                  class="min-w-0 break-words text-primary underline-offset-2 hover:underline"
+                  dir="auto"
+                >
+                  {{ titleOf(item.id) }}
+                </NuxtLink>
+                <span
+                  v-else
+                  class="min-w-0 break-words"
+                  dir="auto"
+                >{{ titleOf(item.id) }}</span>
+              </template>
+              <code
+                v-else
+                class="font-mono text-xs break-all"
+                translate="no"
+              >{{ item.id }}</code>
+              <span
+                v-if="detailText(item)"
+                class="text-xs text-muted"
+                data-change-details
+              >{{ detailText(item) }}</span>
+              <span
+                v-if="item.movedFrom"
+                class="text-xs text-muted"
+                dir="auto"
+              >{{ t('changeSet.content.summary.movedFrom', { feature: featureName(item.movedFrom) }) }}</span>
+              <span
+                v-else-if="manyParents && item.parent"
+                class="text-xs text-muted"
+                dir="auto"
+              >{{ t('changeSet.content.summary.parent', { feature: featureName(item.parent) }) }}</span>
             </li>
           </ul>
-          <pre
-            v-else
-            class="max-h-64 overflow-auto rounded-md bg-elevated p-2 font-mono whitespace-pre-wrap"
-            translate="no"
-          ><template
-            v-for="(segment, part) in visibleSegments(side.text)"
-            :key="part"
-          ><mark
-            v-if="segment.invisible"
-            class="rounded-sm bg-warning/30 px-0.5 text-warning"
-            data-invisible-char
-          >{{ segment.text }}</mark><template v-else>{{ segment.text }}</template></template></pre>
+        </details>
+      </div>
+
+      <!-- Workspace 設定 -->
+      <div
+        class="space-y-1"
+        data-content-settings
+      >
+        <h4 class="text-xs font-semibold text-highlighted">
+          {{ t('changeSet.content.settingsTitle') }}
+        </h4>
+        <p
+          v-if="unchanged"
+          class="text-xs text-muted"
+          data-content-unchanged
+        >
+          {{ t('changeSet.content.unchanged') }}
+        </p>
+        <DiffLines
+          v-else-if="diff"
+          :lines="diff"
+          data-content-diff
+        />
+        <div
+          v-else
+          class="grid gap-2 text-xs md:grid-cols-2"
+          data-content-unreadable
+        >
+          <div
+            v-for="[label, side] in ([[t('changeSet.content.base'), current.before], [t('changeSet.content.changeSet'), current.after]] as const)"
+            :key="label"
+            class="min-w-0 space-y-1"
+          >
+            <p class="font-medium text-highlighted">
+              {{ label }}
+            </p>
+            <p
+              v-if="side.text === null"
+              class="text-warning"
+            >
+              {{ t(`changeSet.content.state.${side.state}`) }}
+            </p>
+            <ul
+              v-if="side.text === null"
+              class="space-y-0.5 text-muted"
+            >
+              <li
+                v-for="(diagnostic, index) in side.diagnostics"
+                :key="index"
+              >
+                {{ diagnosticText({ code: diagnostic.code }) }}
+              </li>
+            </ul>
+            <pre
+              v-else
+              class="max-h-64 overflow-auto rounded-md bg-elevated p-2 font-mono whitespace-pre-wrap"
+              translate="no"
+            ><template
+              v-for="(segment, part) in visibleSegments(side.text)"
+              :key="part"
+            ><mark
+              v-if="segment.invisible"
+              class="rounded-sm bg-warning/30 px-0.5 text-warning"
+              data-invisible-char
+            >{{ segment.text }}</mark><template v-else>{{ segment.text }}</template></template></pre>
+          </div>
         </div>
       </div>
     </template>
@@ -201,14 +422,14 @@ const sourceDiscarded = computed(() => unchanged.value && sourceDiff.value !== u
         {{ t(`changeSet.content.state.${current.source.state}`) }}
       </p>
     </div>
-    <div
+    <details
       v-if="otherPaths.length"
-      class="space-y-1 text-xs"
+      class="text-xs"
       data-content-other-paths
     >
-      <p class="text-muted">
-        {{ t('changeSet.content.otherPaths') }}
-      </p>
+      <summary class="flex min-h-(--wb-target) cursor-pointer items-center text-muted">
+        {{ t('changeSet.content.otherPaths', { n: otherPaths.length }, otherPaths.length) }}
+      </summary>
       <ul class="font-mono">
         <li
           v-for="other in otherPaths"
@@ -218,6 +439,6 @@ const sourceDiscarded = computed(() => unchanged.value && sourceDiff.value !== u
           <bdi>{{ other }}</bdi>
         </li>
       </ul>
-    </div>
+    </details>
   </section>
 </template>
