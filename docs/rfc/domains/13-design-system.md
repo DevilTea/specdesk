@@ -74,6 +74,7 @@
 1. **完全自給自足**：不能從 CDN 或網路載入任何東西。這是 §5 sandbox 隔離的前提，也是證據能重現的前提。
 2. **渲染要穩定**：提供關閉動畫的方式；接受 specdesk 指定的 Locale、主題和 viewport，讓正式證據每次擷取的結果都一樣。
 3. **i18n 的接口**：套件裡的 renderer 要能從 specdesk 收到 Locale 和字典內容，也就是 View 所屬 Partition 那份字典所有 Locale 的原始資料，加上目前的 Locale 和預設 Locale：`{ locale, defaultLocale, messages }`（D53、D102）。renderer 可以選擇回報框架的 missing 事件（D48）。套件自己元件內建的文字（例如「關閉」按鈕）由套件自己的翻譯處理。
+4. **widget-core、widget-vue、Vue 由 specdesk 提供**〔共識：D446〕：widget-core 規定一個應用程式只能有一份 Core，根 widget 又是 specdesk 的，所以套件不打包這三個套件，建置時標成 external；specdesk 在預覽 iframe 裡用 import map 從預覽資源路徑提供，這不算從網路載入（第 1 點）。manifest 宣告相容的版本範圍，不在範圍內的套件版本不載入；specdesk 升級時列出受影響的 Design System，由套件的維護者在自己的 repo 重新建置後上傳新版本。
 
 ## 5. 執行套件程式碼的隔離〔共識：見各條〕
 

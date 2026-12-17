@@ -21,7 +21,7 @@
 | --- | --- | --- |
 | Q1：View 的格式、撰寫操作和 Widget ID（D407 (2) 的三個傾向一起定） | D334、D407；查證見 [widget-core 的查證](../rfc/research/p2-widget-core-check.md) | 已定（D445，2026-12-17 照傾向定案） |
 | Q2：結束條件照 D335 的讀法 | 26 §2、D335 | 要問 owner |
-| M1：widget-core 和 Vue 由 specdesk 提供還是套件自己打包 | D116；草稿見 [manifest 草稿](../rfc/research/p2-ds-manifest.md) §7 | 要問 owner |
+| M1：widget-core 和 Vue 由 specdesk 提供還是套件自己打包 | D116；草稿見 [manifest 草稿](../rfc/research/p2-ds-manifest.md) §7 | 已定（D446，2026-12-17 選 specdesk 提供） |
 | manifest schema 的其他部分 | D116；[manifest 草稿](../rfc/research/p2-ds-manifest.md) | 草稿，Q1、M1 定了之後整份請 owner 確認 |
 | 各區塊的 Workbench 畫面 | D116（各區塊做 UI 時決定） | 開工後各項目自己定 |
 | 大小上限的數值 | D116（實作時決定） | 實作時 |
