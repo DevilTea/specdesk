@@ -27,7 +27,8 @@
   - 讀法〔推得：D336〕：本章和其他各章在 D336 之前寫「Rule、Clause」的地方，讀成 Rule；寫「Feature、Contract」或「Feature 或 Contract」的地方，讀成 Feature。各章的規範段落已經逐一改寫，劃線的是原本的文字。
 
 - **Feature 的主情境**〔共識：D436〕：Feature 可以帶選填的 `mainScenario`，寫一個 Scenario 的 ID，Workbench 的閱讀模式拿它當這個 Feature 第一個完整的例子（§6「節點檢視的分層」）。沒有寫或寫的 Scenario 用不了時，用示範這個 Feature 或它的 Rule 的 Scenario 裡，第一個重放走到 final 狀態、沒有被拒絕的。
-  - 細節〔推得：D439〕：`mainScenario` 是顯示的提示，和 `notes` 一樣不算進 digest；只改它不讓引用方受影響（D147）、不讓交接過期；它不是關聯，Impact 不沿它擴散。寫入時目標存在卻不是 Scenario 拒絕；目標不存在、已軟刪除，或不是示範這個 Feature 或它的 Rule 的 Scenario 時，validate 給 warning、不擋 merge，閱讀模式改用後備。後備的「第一個」照 Scenario 的 ID 排序；「走到 final 狀態」指 `eventPath` 重放走完、最後的快照是 final，「沒有被拒絕」指重放沒有走不通；沒有這樣的 Scenario 時用 ID 最小的那一個。
+  - 細節〔推得：D439〕：`mainScenario` 是顯示的提示，和 `notes` 一樣不算進 digest；只改它不讓引用方受影響（D147）、不讓交接過期；它不是關聯，Impact 不沿它擴散。寫入時目標存在卻不是 Scenario 拒絕；目標不存在、已軟刪除，或不是示範這個 Feature 或它的 Rule 的 Scenario 時，validate 給 warning、不擋 merge，閱讀模式改用後備。後備的「第一個」照 Scenario 的 ID 排序；「走到 final 狀態」指 `eventPath` 重放走完、最後的快照是 final，「沒有被拒絕」指重放沒有走不通；沒有這樣的 Scenario 時用 ID 最小的那一個。沒有 Scenario 時主情境這一段寫「還沒有情境」〔共識：D439〕。
+    - 目標已軟刪除、而且不是 Scenario 時，寫入拒絕：目標存在，只是種類不對，和沒有刪除時相同；上面給 warning 的「已軟刪除」指已軟刪除的 Scenario〔共識：D453〕。
 - **每個 Rule、Clause 一個檔案**〔共識：D321〕：Rule、Clause 不再內嵌在 Feature、Contract 的檔案裡。每個節點一個檔案，帶所屬 Feature 或 Contract 的內部 ID（`parent`）和只在同一個 parent 內比較的排序鍵 `rank`；ID 就是檔名，節點的種類由 parent 決定；每個節點有自己的 revision，是衝突的單位（D176），刪除照 D58。Feature、Contract 的檔案只放自己的欄位，新增、刪除、搬移、重排 Rule 都不改到它們。D336 之後只有 Rule，`parent` 一律是 Feature〔共識：D336〕。
   - ~~檔案的欄位、`rank` 的寫法和同值時的排序由基礎重構的設計（F-00）定案〔待討論〕。~~ 2026-12-08 照 [F-00 設計提案](../research/f00-foundation.md) §1 定下如下。
   - **Rule 檔的欄位**〔推得：D321、D324、D336〕：`parent`、`rank`、`statement`（片段陣列，見 [21](../cross-cutting/21-relations.md) §2）、選填的 `constrains`、`uiNotNeeded`、`anchors`（§7.3）、`decisionTable` 和 `guards`（§8）、`notes`、`derivedFrom`；W-03 加上 `expression`；W-07 加上 `normalizationNotNeeded`（「不需要正規化」，只存 `true`，§6〔推得：D402〕）。檔案裡沒有 `kind`，種類只有 Rule。
@@ -104,6 +105,7 @@
       - 例子列由 D356 修訂：呼叫端可以帶回列的 ID（下面「例子表」）〔共識：D356〕。所以兩個變更集可能各自把同一個列 ID 帶進不同的 Scenario，merge 之前由 validate 報出重複、擋 merge。
       - 其他帶 ID 的內嵌元素同樣適用 D352、D356 的規則〔推得：D57、D352、D356〕：MCP 寫入時元素帶的 `id` 在持有它的地方找不到，只要是格式正確的小寫 UUIDv7、在這個元素的唯一範圍裡沒有別的元素使用，就當成這個元素的 ID；格式不對、同一次寫入重複明寫、別的元素正在使用照舊拒絕。理由和 D352、D356 相同：衝突時把自己的版本寫回、或刪掉之後帶原本的 ID 加回，引用不會斷。唯一範圍跟著元素的引用方式：
         - 只用自己的 ID、從別的資源引用的元素（公式、Predicate、決策表和它的輸出，`{ formula }`、`{ predicate }`、例子表的 `{ output }`），範圍是整個 Workspace，和例子列相同（20 §7）。
+          - 這些元素和例子列的 ID 在整個 Workspace 裡唯一，也不能借用名詞的欄位、enum 值這類持有者範圍元素的 ID：寫入時帶的 `id` 是某個名詞的欄位或 enum 值的 ID 時，寫入拒絕（D57、D352、D356）〔共識：D453〕。
         - 只和持有它的元素一起引用、或只在持有它的元素裡引用的元素（名詞的欄位和 enum 值，引用時先由欄的來源或 `sum` 的 list 決定名詞；決策表的輸入欄、規則、不可能的組合；例子表的欄；作者撰寫的性質），範圍是持有它的名詞、決策表、Scenario 或 Rule，和 Lifecycle 的元素相同（D352）；跨檔案的重複照樣由 validate 報出（20 §7）。
   - 格式的版本：bedrock 的格式各有版本號；Workspace 只存 `schemaVersion`，對應寫在 schema 政策；物件本身不帶版本〔共識：D332〕。
     - 2026-12-09 由 D366 修訂：`schemaVersion` 對應的是 SpecDesk 的結構化內文格式（決策表、公式、Predicate、例子表、Lifecycle 元素）；`bedrock/expression`、`bedrock/decision` 的格式各自匯出版本號，是編譯器的目標，bedrock 的格式改了只改編譯器〔共識：D366〕。
@@ -111,6 +113,7 @@
   - ~~公式、Predicate 的欄位形狀、引用的寫法、已軟刪除的定義佔不佔名稱，由 W-03 的設計定案〔待討論〕；W-03 設計第二版 §2.1、§2.3 的形狀是草案。~~ 引用的寫法（存 ID，見 [21](../cross-cutting/21-relations.md) §2）和已軟刪除的定義不佔名稱（上面）在 2026-12-08 照 F-00 設計提案 §2.3、§3.5 定下；欄位形狀在 2026-12-09 照 [W-03 設計第三版](../research/w03-design-v3.md) §2.2 定下：
     - **公式和 Predicate**〔推得：D57、D321、D324、D343〕：Rule 的選填欄位 `expression` 有 `formulas`、`predicates`，以元素 ID 為 key；公式是 `{ key, title?, type, expression }`，Predicate 是 `{ key, title?, predicate }`。運算式的形狀照 `bedrock/expression` 的 `ExpressionNode`、`ExpressionPredicate`，引用改成 ID：`{ noun }`、`{ formula }`、`{ predicate }`、`sum` 的 `list`；`{ field }` 和 enum 字面值存欄位和 enum 值的 ID（D358）。`title` 選填、公式的 `type` 可以寫 `{ noun }` 沿用純量名詞的型別、一條 Rule 可以有多個公式，是實作細節。
     - MCP 的 key 檢視以名稱為 key、引用寫名稱，`id` 放在元素裡〔推得：D323、D324〕。
+      - 寫入時用名稱寫的引用先在同一條 Rule 這次寫的定義裡找，找到一個種類對的就用它，找不到才看其他沒刪除的定義。新加的重複名稱在寫入時就拒絕（上面「名稱空間」），所以只有變更集裡已經有同名的定義時，兩種找法的結果才不同（D324、D341）〔共識：D453〕。
       - 讀取的 key 檢視只在名稱原樣寫回會解析回同一個 ID 時寫名稱；目標已刪除、不存在、同名的沒刪除的定義有好幾個、種類對不上、或被這條 Rule 自己的同名定義遮住時直接寫 ID（寫入本來就接受 ID）。enum 字面值、公式型別的 `{ noun }`、範例資料的 `noun` 同理。理由：寫入時名稱只解析到沒刪除、唯一的定義（D341），讀到的名稱如果解析到另一個定義，原樣寫回就會默默把引用換掉，違反引用存 ID、名稱不是契約（D324）〔推得：D324、D341〕。
     - **寫入時拒絕**〔推得：D250〕：形狀不對；元素的 `key` 在這條 Rule 裡重複；引用的格式不是 ID；閉包都在這條 Rule 裡時的型別、幣別、單位、scale 和循環錯誤。閉包用到別的資源時，同樣的錯誤是 validate 的 error（D110、[21](../cross-cutting/21-relations.md) §4）。
       - 實際上已刪除的 Rule（自己帶刪除標記或所屬的 Feature 已軟刪除）上的組合錯誤（型別、單位、幣別、scale、循環）由 validate 報 warning，不擋 merge；復原之後回到 error〔共識：D376〕。
@@ -130,9 +133,11 @@
   - 決策表本身不一致：`when` 用了不在自己 domain 裡的值、引用不存在的條件或輸出、domain 是空的、規則 ID 重複、deny-overrides 沒有指定 deny 值、`guards[]` 引用不存在的輸出或不在輸出 domain 裡的值（§8）。
     - ~~決策表改用 `bedrock/decision` 的格式（D326），寫入時拒絕的清單照新格式改寫，由 W-03 的設計定案〔待討論〕。~~ 2026-12-08 由 D343 修訂：決策表存 SpecDesk 自己的格式，分析時才編譯成 `bedrock/decision` 的格式〔共識：D343〕；寫入時拒絕的清單照 SpecDesk 的決策表格式改寫~~，由 W-03 的設計定案〔待討論〕~~，2026-12-09 定下，見 §8「SpecDesk 的決策表格式」〔推得：D250、D343〕。
   - 例外：引用 Lifecycle 的條件或錨點用了不存在的名稱，牽涉另一個資源，算目標不存在，照 D110 處理，不在寫入時拒絕。D323 之後引用存元素的內部 ID，同樣照 D110〔推得：D110、D323〕。
+    - 寫成 `key` 和寫成 ID 的分別：MCP 輸入把 Lifecycle 的引用寫成 `key`、解析不到時，整批拒絕（D323、D342，§7.3）；寫成 ID、但那個 ID 不存在時，照 D110 寫入成功，validate 報 error、擋 merge〔共識：D453〕。
   - **例子的輸入超出名詞宣告的範圍**〔共識：D314〕：是例子寫錯，在寫入或驗證時拒絕，照這一條的原則判斷是哪一種。和「公式在輸入都在範圍內時算出超出範圍的結果」不同，後者是已知矛盾（§7.4）。
     - ~~照這一條的原則，例子和它引用的名詞在同一個資源裡時寫入拒絕，在不同資源時是 validate 的錯誤；但例子表存在哪個資源（Scenario、Rule 或別的地方）D312 沒有寫明，validate 的錯誤擋不擋 merge 也沒有寫明，要在實作的工作項目裡提出。~~ 2026-12-07 由 D318 回答：例子表是 Scenario 的結構化形式，名詞在別的資源（定義類 Rule；D321 之後是名詞節點），所以例子的輸入超出名詞宣告的範圍是 validate 的錯誤，比照 D110 擋 merge，不在寫入時拒絕〔共識：D318〕。
-  - **例子表本身形狀的錯誤**〔推得：D250、D318〕：同一個 Scenario 內就看得出來的錯誤（例如綁到同一個名詞兩次、欄位和列數不一致），照這一條的原則在寫入時拒絕。
+  - **例子表本身形狀的錯誤**〔推得：D250、D318〕：同一個 Scenario 內就看得出來的錯誤（例如綁到同一個名詞兩次、~~欄位和列數不一致~~ 列缺少某個輸入欄的值），照這一條的原則在寫入時拒絕。
+    - 例子的更新〔共識：D453〕：「欄位和列數不一致」是 D356 以前的例子；現在的列以欄 ID 為 key（下面「例子表」），寫入時拒絕的是列缺少某個輸入欄的值這類錯誤，完整的清單見下面例子表的「寫入時拒絕」。
 
 - **關係**：
   - `motivates`：Story→Feature。
