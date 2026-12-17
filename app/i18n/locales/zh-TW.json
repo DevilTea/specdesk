@@ -1080,6 +1080,8 @@
       "daysHelp": "最多 {n} 天。 | 最多 {n} 天。",
       "daysInvalid": "請選 1 到 {n} 天。 | 請選 1 到 {n} 天。",
       "permissions": "權限 key",
+      "permissionsHelp": "只勾這個 token 需要的權限。",
+      "readOnly": "沒勾任何權限：這個 token 只能讀取。",
       "submit": "建立 token",
       "failed": "無法建立 token。"
     },

@@ -59,8 +59,14 @@ const days = shallowRef<number | ''>(30)
 const selected = shallowRef<ProjectPermissionKey[]>([])
 const creating = useAction()
 const ceiling = computed(() => ceilingOf(type.value, type.value === 'agent' ? scopeRoles.value : null))
-/** 沒有明確選時預設勾上限裡的撰寫類權限（個人 token 也不預設勾不能給 Agent 的權限，D198）。 */
-watch(ceiling, (keys) => { selected.value = keys.filter(key => !ungrantable.has(key)) })
+/**
+ * 權限一開始都不勾（沒勾就是唯讀，22 §1.2），由成員自己勾這個 token 需要的；上限縮小時（換類型、改職責）只拿掉超出上限的，
+ * 不會替成員勾回任何權限，免得寫入或交付的權限在沒注意時被帶上。
+ */
+watch(ceiling, (keys) => {
+	const cap = new Set<string>(keys)
+	if (selected.value.some(key => !cap.has(key))) selected.value = selected.value.filter(key => cap.has(key))
+})
 const elevatedChosen = computed(() => type.value === 'personal' && selected.value.some(key => ungrantable.has(key)))
 const maxDays = computed(() => policy.value?.maxLifetimeDays ?? 365)
 const daysValid = computed(() => typeof days.value === 'number' && Number.isInteger(days.value) && days.value >= 1 && days.value <= maxDays.value)
@@ -70,7 +76,7 @@ function openCreate(): void {
 	type.value = 'agent'
 	scopeRoles.value = []
 	days.value = Math.min(30, maxDays.value)
-	selected.value = ceilingOf('agent', null).filter(key => !ungrantable.has(key))
+	selected.value = []
 	createOpen.value = true
 }
 
@@ -371,6 +377,12 @@ const typeItems = computed(() => [
             :legend="t('tokens.create.permissions')"
             :selectable="ceiling"
           />
+          <p
+            class="text-sm text-muted"
+            data-token-permissions-help
+          >
+            {{ selected.length ? t('tokens.create.permissionsHelp') : t('tokens.create.readOnly') }}
+          </p>
           <UAlert
             v-if="elevatedChosen"
             color="warning"
