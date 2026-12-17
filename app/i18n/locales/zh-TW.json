@@ -1873,7 +1873,7 @@
       "pending": "{n} 個還要確認 | {n} 個還要確認",
       "nonePending": "都不用再確認",
       "waiting": "{n} 個等待確認 | {n} 個等待確認",
-      "openThreads": "{n} 串確認串還沒確認，確認之後才能 merge | {n} 串確認串還沒確認，確認之後才能 merge",
+      "openThreads": "還有 {n} 串影響確認串沒確認，確認之後才能 merge | 還有 {n} 串影響確認串沒確認，確認之後才能 merge",
       "affected": "受影響的資源",
       "status": {
         "unlisted": "還沒列進影響確認串",
@@ -1907,7 +1907,7 @@
         "submit": "開影響確認串",
         "done": "已開影響確認串。",
         "failed": "無法開影響確認串。",
-        "more": "也可以開確認串，通知能確認的人"
+        "more": "仍要開確認串"
       },
       "confirm": {
         "button": "確認影響",

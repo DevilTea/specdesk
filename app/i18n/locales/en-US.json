@@ -1873,7 +1873,7 @@
       "pending": "{n} still to confirm | {n} still to confirm",
       "nonePending": "Nothing left to confirm",
       "waiting": "{n} waiting for confirmation | {n} waiting for confirmation",
-      "openThreads": "{n} confirmation thread still open; it has to be confirmed before the merge | {n} confirmation threads still open; they have to be confirmed before the merge",
+      "openThreads": "{n} impact confirmation thread is not confirmed yet; it has to be confirmed before the merge | {n} impact confirmation threads are not confirmed yet; they have to be confirmed before the merge",
       "affected": "Affected resources",
       "status": {
         "unlisted": "Not in an impact thread yet",
@@ -1907,7 +1907,7 @@
         "submit": "Open impact thread",
         "done": "Impact thread opened.",
         "failed": "Could not open the impact thread.",
-        "more": "Open a confirmation thread anyway, to notify those who can confirm"
+        "more": "Open a confirmation thread anyway"
       },
       "confirm": {
         "button": "Confirm impact",

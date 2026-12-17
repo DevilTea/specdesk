@@ -123,7 +123,25 @@ async function withOpenImpactThread(title: string, definition: string): Promise<
 	return id
 }
 
-type Confirmations ={ changeSet: { writeSequence: number }; resources: { id: string; status: string }[]; threads: { id: string; state: string; superseded: unknown[]; outcome?: { adjusted: string[]; unaffected: string[] } }[] }
+/**
+ * 「semantic」分類開著兩串影響確認串：先改「收藏上限」開第一串（兩條 Rule），再改「收藏數」的型別開第二串（Scenario 和它的兩列）。
+ */
+async function withTwoOpenImpactThreads(title: string, definition: string): Promise<string> {
+	const id = await withOpenImpactThread(title, definition)
+	await rewrite(id, ids.count!, data => ({ ...data, type: { type: 'integer', min: '1' } }))
+	const second = await api('POST', `${base()}/change-sets/${id}/impact-threads`, { category: 'semantic', body: 'Rows need a look.' })
+	expect(second.status, await second.clone().text()).toBe(201)
+	return id
+}
+
+/** Agent 在變更集裡改一個節點：`change` 拿讀到的內容回傳新的內容。 */
+async function rewrite(changeSetId: string, id: string, change: (data: Record<string, unknown>) => Record<string, unknown>): Promise<void> {
+	const read = await mcp('get_semantic_node', { changeSetId, id })
+	const written = await mcp('write_semantic_nodes', { changeSetId, operations: [{ op: 'update', id, data: change(read.node.data) }], expectedRevisions: { [id]: read.resource.revision } })
+	expect(written.written, JSON.stringify(written)).toBe(true)
+}
+
+type Confirmations = { changeSet: { writeSequence: number }; resources: { id: string; status: string; changed: boolean }[]; threads: { id: string; state: string; superseded: unknown[]; outcome?: { adjusted: string[]; unaffected: string[] } }[] }
 const confirmationsOf = async (id: string) => await (await api('GET', `${base()}/change-sets/${id}/impact-confirmations`)).json() as Confirmations
 const waitChecklist = (page: Page, key: string, status: string) => page.locator(`[data-checklist-item="${key}"][data-checklist-status="${status}"]`).waitFor({ timeout: 15_000 })
 const go = (page: Page, id: string) => page.goto(`${server.origin}/projects/${slug}/change-sets/${id}`, { waitUntil: 'networkidle' })
@@ -343,6 +361,95 @@ describe('Impact and impact confirmation on the change set page (P1-27; phase 1 
 			await expect.poll(async () => (await list.locator('[data-impact-row-label]').allInnerTexts()).map(text => text.trim()).filter(Boolean).sort(), { timeout: 15_000 }).toEqual(['2', '只有一個'])
 			expect((await list.innerText()).includes(rows[0]!)).toBe(false)
 			expect((await list.innerText()).includes(rows[1]!)).toBe(false)
+		}
+		finally { await context.close() }
+	}, 120_000)
+
+	// 確認框的說明（第 5 項）：送出被拒絕時留著，重新打開同一串還在；換另一串確認時是空的。
+	it('keeps the confirmation note of a thread after a refused confirmation and starts empty for another thread', async () => {
+		const id = await withTwoOpenImpactThreads('Notes per thread', '一個人最多收藏 210 個。')
+		const { context, page } = await signedIn()
+		try {
+			await go(page, id)
+			const threads = page.locator('[data-impact-panel] [data-impact-category="semantic"] [data-impact-thread][data-impact-thread-state="open"]')
+			await expect.poll(() => threads.count(), { timeout: 15_000 }).toBe(2)
+			const [first, second] = [threads.nth(0), threads.nth(1)]
+			const dialog = page.getByRole('dialog')
+			const note = dialog.locator('[data-impact-confirm-note]')
+			const ask = async (thread: typeof first) => {
+				await thread.locator('[data-impact-confirm]').click()
+				await note.waitFor()
+			}
+			const cancel = async () => {
+				await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+				await dialog.waitFor({ state: 'hidden' })
+			}
+			// 伺服器拒絕確認（變更集在讀了清單之後又被寫入，27 §3.1）。
+			await page.route('**/review-threads/*/resolve', route => route.fulfill({ status: 409, json: { code: 'review.impact_stale', message: 'The change set was written to after you read the list.' } }))
+			await ask(first)
+			expect(await note.inputValue()).toBe('')
+			await note.fill('Checked the limit with the team.')
+			const refused = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/resolve'))
+			await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
+			expect((await refused).status()).toBe(409)
+			await dialog.waitFor({ state: 'hidden' })
+			await ask(first)
+			expect(await note.inputValue()).toBe('Checked the limit with the team.')
+			await cancel()
+			await ask(second)
+			expect(await note.inputValue()).toBe('')
+			await cancel()
+			await ask(first)
+			expect(await note.inputValue()).toBe('')
+			await cancel()
+			expect(await threads.count()).toBe(2)
+		}
+		finally {
+			await page.unrouteAll({ behavior: 'ignoreErrors' })
+			await context.close()
+		}
+	}, 120_000)
+
+	// 第 8a 項：串裡只剩這個變更集也改了的資源（D149 不用確認），但開著的串照樣擋 merge（D148），標題寫還有幾串沒確認。
+	it('heads the category with the open threads when only resources this change set also changes are left in them (D148, D149)', async () => {
+		const id = await withTwoOpenImpactThreads('Only adjusted resources', '一個人最多收藏 240 個。')
+		await rewrite(id, ids.r1!, data => ({ ...data, statement: '收藏的數量最多到{{ref:' + ids.limit + '}}。' }))
+		await rewrite(id, ids.r2!, data => ({ ...data, statement: '收藏數量到{{ref:' + ids.limit + '}}時顯示提示。' }))
+		await rewrite(id, ids.s!, (data) => {
+			const examples = data.examples as { rows: { values: Record<string, string> }[] }
+			// Scenario 自己也要改（例子列是另外的節點）。
+			return { ...data, title: '看收藏清單的順序', examples: { ...examples, rows: examples.rows.map(row => ({ ...row, values: { ...row.values, favoriteCount: String(Number(row.values.favoriteCount) + 1) } })) } }
+		})
+		const confirmations = await confirmationsOf(id)
+		expect(confirmations.resources.map(item => [item.status, item.changed])).toEqual(Array.from({ length: 5 }, () => ['pending', true]))
+		expect(confirmations.threads.map(item => item.state)).toEqual(['open', 'open'])
+		const { context, page } = await signedIn()
+		try {
+			await go(page, id)
+			const group = page.locator('[data-impact-panel] [data-impact-category="semantic"]')
+			await group.waitFor({ timeout: 15_000 })
+			await expect.poll(() => group.locator('[data-impact-pending]').getAttribute('data-impact-headline'), { timeout: 15_000 }).toBe('openThreads')
+			expect((await group.locator('[data-impact-pending]').innerText()).trim()).toBe('2 impact confirmation threads are not confirmed yet; they have to be confirmed before the merge')
+			// 資源都收在「這個變更集也改了」裡。
+			expect((await group.locator('[data-impact-changed-here-list] summary').innerText()).trim()).toBe('5 affected resources are also changed by this change set and need no confirmation')
+		}
+		finally { await context.close() }
+	}, 120_000)
+
+	// 第 7 項：變更集關閉之後沒有影響區塊（只有開啟中的變更集顯示），影響確認串不列在討論區，也沒有地方可以指過去。
+	it('says impact confirmation threads are not listed when a closed change set has no other threads (27 §7)', async () => {
+		const id = await withOpenImpactThread('Abandoned with an impact thread', '一個人最多收藏 260 個。')
+		const abandoned = await api('POST', `${base()}/change-sets/${id}/abandon`)
+		expect(abandoned.status, await abandoned.clone().text()).toBe(200)
+		const { context, page } = await signedIn()
+		try {
+			await go(page, id)
+			const panel = page.locator('[data-review-threads-panel]')
+			await panel.waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-impact-panel]').count()).toBe(0)
+			await panel.locator('[data-thread-filter] [data-choice="all"]').click()
+			await expect.poll(() => panel.locator('[data-threads-empty]').innerText(), { timeout: 15_000 }).toBe('This change set has no other review threads. Impact confirmation threads are not listed here.')
+			expect(await panel.locator('[data-review-thread]').count()).toBe(0)
 		}
 		finally { await context.close() }
 	}, 120_000)
