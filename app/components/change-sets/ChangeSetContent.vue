@@ -153,6 +153,8 @@ const current = computed(() => loaded.value && loaded.value.version === props.ve
 
 // ---- 規格節點 ----
 const summary = computed(() => current.value ? summarizeChanges(current.value.changes.nodes, order.value) : undefined)
+/** 內容摘要的數量句：只改了 Asset 時寫「沒有改到語意節點。」。 */
+const nodesSentence = computed(() => summary.value?.total ? t('changeSet.content.summary.total', { n: summary.value.total }, summary.value.total) : t('changeSet.content.summary.none'))
 /** 語意 diff 太大、沒有全部讀到時，沒列出的節點數。 */
 const cut = computed(() => current.value ? current.value.changes.total - current.value.changes.nodes.length : 0)
 const STATUS_COLOR: Record<SummaryStatus, 'success' | 'info' | 'neutral' | 'warning' | 'error'> = { added: 'success', addedDeleted: 'warning', modified: 'info', minor: 'neutral', restored: 'info', deleted: 'warning', removed: 'error' }
@@ -265,12 +267,22 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
             class="text-xs text-muted"
             data-change-summary-total
           >
-            <!-- 只改了 Asset 時不寫「共 0 個」：改寫成沒有改到語意節點，後面接 Asset 那一句。 -->
-            {{ summary.total ? t('changeSet.content.summary.total', { n: summary.total }, summary.total) : t('changeSet.content.summary.none') }}
-            <span
-              v-if="summary.assets"
-              data-change-summary-assets
-            >{{ t('changeSet.content.summary.assets', { n: summary.assets }, summary.assets) }}</span>
+            <!-- 只改了 Asset 時不寫「共 0 個」：改寫成沒有改到語意節點，後面接 Asset 那一句。兩句之間 en 隔一個空格，中文不隔（`withAssets`）。 -->
+            <template v-if="!summary.assets">
+              {{ nodesSentence }}
+            </template>
+            <i18n-t
+              v-else
+              keypath="changeSet.content.summary.withAssets"
+              tag="span"
+            >
+              <template #nodes>
+                {{ nodesSentence }}
+              </template>
+              <template #assets>
+                <span data-change-summary-assets>{{ t('changeSet.content.summary.assets', { n: summary.assets }, summary.assets) }}</span>
+              </template>
+            </i18n-t>
           </p>
         </template>
         <p

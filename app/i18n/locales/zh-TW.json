@@ -1723,7 +1723,8 @@
         "movedFrom": "原本屬於 {feature}",
         "namesLoadError": "讀不到節點名稱，先顯示 ID。",
         "assetKind": "Asset",
-        "assets": "另外改了 {n} 個 Asset。 | 另外改了 {n} 個 Asset。"
+        "assets": "另外改了 {n} 個 Asset。 | 另外改了 {n} 個 Asset。",
+        "withAssets": "{nodes}{assets}"
       },
       "settingsChanged": "Workspace 設定也改了，展開細節看改了哪幾行。",
       "settingsUnreadable": "Workspace 設定有一邊讀不到，展開細節看原因。",
@@ -1933,9 +1934,9 @@
       "changedHereList": "這個變更集也改了的資源",
       "subtitle": "這次沒改到、但可能受影響的資源；要確認的先列出來。",
       "row": {
-        "titled": "{holder} 的例子列「{title}」",
-        "position": "{holder} 的第 {n} 個例子列",
-        "unknown": "{holder} 的一個例子列"
+        "titled": "{holder}的例子列「{title}」",
+        "position": "{holder}的第 {n} 個例子列",
+        "unknown": "{holder}的一個例子列"
       }
     },
     "readiness": {

@@ -1723,7 +1723,8 @@
         "movedFrom": "was in {feature}",
         "namesLoadError": "Could not read the node names, so IDs are shown.",
         "assetKind": "Asset",
-        "assets": "It also changes {n} Asset. | It also changes {n} Assets."
+        "assets": "It also changes {n} Asset. | It also changes {n} Assets.",
+        "withAssets": "{nodes} {assets}"
       },
       "settingsChanged": "The Workspace settings changed too. Show details to see which lines.",
       "settingsUnreadable": "One side of the Workspace settings cannot be read. Show details to see why.",
