@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import type { JsonObject } from '../src/domain/validation'
 import type { FileNativePersistence } from '../src/persistence'
 import { buildDerivedIndex, clearDerivedIndexCache, type DerivedIndex } from '../src/platform/derived-index/index'
 import { clearSnapshotDigestCache, engineSnapshot } from '../src/platform/derived-index/snapshot'
@@ -14,10 +15,12 @@ import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { lifecycleCompiledName, lifecycleElementIdOfName, lifecycleElementsDigest, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 import { lifecycleModelOf } from '../src/platform/semantic/lifecycle-model'
 import { createSemanticNode } from '../src/platform/semantic/nodes'
+import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { SemanticValidationError } from '../src/platform/semantic/schema'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { expressionWorkspace, ORDER_NOUNS, ORDER_RULES, revisionOf, write } from './support/expressions'
 import { elementsOf, keyViewOf, lifecycleIds } from './support/lifecycle-elements'
 import { softDelete, updateRule } from './support/semantic'
 import { makeStorageProject } from './support/storage-project'
@@ -220,6 +223,46 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 		expect(strongestEvidenceLevel([{ level: 'structure' }])).toBe('structure')
 		expect(strongestEvidenceLevel([{ level: 'sampled' }, { level: 'structure' }, { level: 'examples' }])).toBe('sampled')
 		expect(strongestEvidenceLevel([{ level: 'examples' }, { level: 'proved' }, { level: 'sampled' }])).toBe('proved')
+	})
+
+	// D451 第 (6) 點：例子列求值到 Rule 的定義時最強是例子求值一致；錨點寫了 `assume`、抽樣通過時是抽樣通過；只被 `demonstrates`、
+	// 列沒有求值到它的定義時照舊算有依據（D264），但最強只到結構（D451 的例子 (6)）。期望值照 11 §6 的層級寫死，不從實作的順序推。
+	it('labels a Rule examples, sampled or structure by the evidence it really has, and counts each in byLevel (D451 (6); D306, D312, D368)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const payment = { subject: { title: '付款', summary: '訂單的付款狀態。' }, model: { kind: 'fsm', id: 'payment', initial: 'draft', states: { draft: { on: { submit: 'awaitingPayment' } }, awaitingPayment: { on: { paymentAccepted: 'paid' } }, paid: {} } }, events: { paymentAccepted: { condition: true } } }
+		const goods = (unitPrice: string) => [{ unitPrice, quantity: '1' }]
+		const { aliases: ids } = await write(engine, [
+			...ORDER_NOUNS,
+			...ORDER_RULES,
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:payment', data: keyViewOf(payment) },
+			{ op: 'create', kind: 'rule', alias: 'tmp:invariant', data: { parent: 'tmp:order', statement: '等待付款時，折價券不超過小計。',
+				expression: { predicates: { couponWithinSubtotal: { predicate: { op: 'lte', args: [{ noun: 'coupon' }, { formula: 'subtotal' }] } } } },
+				anchors: [{ lifecycleId: 'tmp:payment', state: 'awaitingPayment', kind: 'invariant', predicate: 'couponWithinSubtotal' }] } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:text', data: { parent: 'tmp:order', statement: '只有文字。' } },
+			// 落在錨定處的一列：錨點的 Predicate 在它上面成立。它也 `demonstrates` 運費（Scenario 要 `demonstrates` 一條 Rule），但沒有預期欄，列沒有求值到運費的定義：運費的第一筆依據是結構。
+			{ op: 'create', kind: 'scenario', alias: 'tmp:waiting', data: { title: '等待付款', when: ['顧客結帳'], then: ['看到結果'], demonstrates: ['tmp:shipping'],
+				examples: { inputs: ['items', 'coupon', { lifecycleId: 'tmp:payment' }], expects: [], rows: [{ source: 'requirement', values: { items: goods('500'), coupon: '0', payment: 'awaitingPayment' }, expect: {} }] } } },
+			// 運費的列求值到運費的公式（例子求值一致）；同一個 Scenario 也 `demonstrates` 只有文字的 Rule，列沒有求值到它的定義（結構）。
+			{ op: 'create', kind: 'scenario', alias: 'tmp:fee', data: { title: '運費', when: ['顧客結帳'], then: ['看到運費'], demonstrates: ['tmp:shipping', 'tmp:text'],
+				examples: { inputs: ['items', 'coupon'], expects: ['shipping'], rows: [{ source: 'requirement', values: { items: goods('999'), coupon: '0' }, expect: { shipping: '80' } }] } } },
+		])
+		// 錨點寫上 `assume`（折價券是 0）：滿足它的樣本上 Predicate 都成立，是抽樣通過（D368）。
+		const invariant = (await readSemanticNodeById(engine, ids['tmp:invariant']!)).view!.node.data
+		const anchors = (invariant.anchors as JsonObject[]).map(item => ({ ...item, assume: { op: 'eq', args: [{ noun: ids['tmp:coupon']! }, { literal: { type: 'money', currency: 'TWD', value: '0' } }] } }))
+		await write(engine, [{ op: 'update', id: ids['tmp:invariant']!, data: { ...invariant, anchors } }], { [ids['tmp:invariant']!]: await revisionOf(engine, 'rule', ids['tmp:invariant']!) })
+
+		const report = await computeCoverage(await indexOf(engine))
+		const rowOf = (alias: string) => report.rows.find(row => row.nodeId === ids[alias])!
+		expect(rowOf('tmp:shipping')).toMatchObject({ status: 'covered', strongestLevel: 'examples' })
+		// 最強的不是第一筆：運費的依據依 Scenario 的順序是結構、例子求值一致。
+		expect(rowOf('tmp:shipping').evidence.map(item => [item.kind, item.level])).toEqual([['scenario', 'structure'], ['scenario', 'examples']])
+		expect(rowOf('tmp:invariant')).toMatchObject({ status: 'covered', strongestLevel: 'sampled' })
+		// D451 的例子 (6)：只被 `demonstrates`，照舊算有依據，最強是結構。
+		expect(rowOf('tmp:text')).toMatchObject({ status: 'covered', strongestLevel: 'structure' })
+		expect(rowOf('tmp:text').evidence.map(item => [item.kind, item.level])).toEqual([['scenario', 'structure']])
+		expect(rowOf('tmp:subtotal').status).toBe('gap')
+		expect(rowOf('tmp:subtotal')).not.toHaveProperty('strongestLevel')
+		expect(report.summary).toMatchObject({ counted: 4, covered: 3, gaps: 1, byLevel: { structure: 1, examples: 1, sampled: 1, proved: 0 } })
 	})
 
 	it('reports a condition Rule without other evidence as a coverage gap, even when its event is on a derived path (acceptance 4)', async () => {
