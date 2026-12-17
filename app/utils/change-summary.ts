@@ -139,5 +139,5 @@ export function nonNodePaths(paths: readonly string[], nodes: readonly Readonly<
 	return paths.filter(path => path !== 'workspace.json' && !files.has(path))
 }
 
-/** 一組預設要不要展開：節點少的組直接展開，多的收起來只看數量。 */
-export const SUMMARY_OPEN_LIMIT = 10
+/** 一組預設要不要展開：30 個以內直接展開（一個 Feature 的 Rule 通常在這個數量內，審查的人不必一條條點開），更多的收起來只看數量。 */
+export const SUMMARY_OPEN_LIMIT = 30

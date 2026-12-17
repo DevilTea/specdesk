@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { blockedBeforeMerge, mergeChecklist, type ChecklistInput } from '../app/utils/merge-checklist'
 import { mergeStatus } from '../app/utils/merge-status'
 import { approvalRoleChoices, defaultApprovalRoles } from '../app/utils/approval-roles'
-import { lineDiff, stableJson, visibleSegments } from '../app/utils/line-diff'
+import { foldUnchanged, lineDiff, stableJson, visibleSegments } from '../app/utils/line-diff'
 
 // 驗收依據：22 §3 合併前的限制（第 0 階段生效的部分，`src/platform/change-sets/merge.ts` 的表格）和 stage-1 的方案 A：頁面知道的
 // 項目先顯示，其他「merge 時檢查」，按過 merge 之後照伺服器的診斷填（沒有列出的就是通過）。D219：結果不明不擋再按一次 merge。
@@ -152,6 +152,19 @@ describe('the Workspace content shown for review (D182)', () => {
 		expect(lineDiff('x'.repeat(3), 'y', 0)).toBeUndefined()
 		// 兩邊相乘太大時不算（改成並排顯示）。
 		expect(lineDiff('a\nb\nc', 'd\ne\nf', 2_000, 8)).toBeUndefined()
+	})
+
+	it('folds long unchanged runs of a node\'s content, keeping two lines around each change', () => {
+		const before = Array.from({ length: 10 }, (_, index) => `line ${index}`).join('\n')
+		const after = before.replace('line 5', 'line five')
+		const folded = foldUnchanged(lineDiff(before, after)!, 2, n => `⋯ ${n}`)
+		expect(folded.map(line => line.folded ? `fold ${line.folded}` : `${line.kind} ${line.text}`)).toEqual([
+			'fold 3', 'same line 3', 'same line 4', 'removed line 5', 'added line five', 'same line 6', 'same line 7', 'fold 2',
+		])
+		// 只收起 1 行時照原樣留著；整段都沒變時是空的。
+		expect(foldUnchanged(lineDiff('a\nb\nc\nd', 'a\nb\nc\nD')!, 2, n => `⋯ ${n}`).some(line => line.folded)).toBe(false)
+		expect(foldUnchanged(lineDiff('a\nb\nc\nd\ne\nf', 'a\nb\nc\nd\ne\nF')!, 2, n => `⋯ ${n}`)[0]).toEqual({ kind: 'same', text: '⋯ 3', folded: 3 })
+		expect(foldUnchanged(lineDiff('a', 'a')!, 2, n => `⋯ ${n}`)).toEqual([])
 	})
 
 	it('shows invisible format characters as visible markers', () => {

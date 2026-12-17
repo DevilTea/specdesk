@@ -666,6 +666,9 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(http.status).toBe(200)
 			expect(http.body).toEqual(outline.body)
 			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/semantic/nodes/${ruleId}`, adminHeaders)).body).toEqual(node.body)
+			// `?at=base`（只有 HTTP，Workbench 的「改了哪裡」）：這條 Rule 是這個變更集加的，base 沒有；其他 at 拒絕。
+			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/semantic/nodes/${ruleId}?at=base`, adminHeaders))).toMatchObject({ status: 404, body: { code: 'semantic.node_not_found' } })
+			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/semantic/nodes/${ruleId}?at=head`, adminHeaders))).toMatchObject({ status: 400, body: { code: 'semantic.invalid_query' } })
 			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/semantic/search?q=${encodeURIComponent('送出')}&kinds=scenario`, adminHeaders)).body.matches).toHaveLength(1)
 			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/semantic?limit=0`, adminHeaders))).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
 			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/semantic/nodes/${generateUuidV7()}`, adminHeaders))).toMatchObject({ status: 404, body: { code: 'semantic.node_not_found' } })

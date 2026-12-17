@@ -3,7 +3,8 @@
  * 版本）。只比較行，不做字元層級的比較。表格是行數相乘的大小：任何一邊超過 `limit` 行、或兩邊相乘超過 `cells` 時不算，回傳
  * undefined，呼叫端改成並排顯示。
  */
-export type DiffLine = Readonly<{ kind: 'same' | 'added' | 'removed'; text: string }>
+/** `folded`：{@link foldUnchanged} 收起的一段沒變的行（`text` 是給人看的說明）。 */
+export type DiffLine = Readonly<{ kind: 'same' | 'added' | 'removed'; text: string; folded?: number }>
 
 export function lineDiff(before: string, after: string, limit = 2_000, cells = 400_000): readonly DiffLine[] | undefined {
 	const left = before === '' ? [] : before.split('\n')
@@ -30,6 +31,30 @@ export function lineDiff(before: string, after: string, limit = 2_000, cells = 4
 	for (; i < left.length; i++) lines.push({ kind: 'removed', text: left[i]! })
 	for (; j < right.length; j++) lines.push({ kind: 'added', text: right[j]! })
 	return lines
+}
+
+/**
+ * 只留下改了的行和它們前後各 `context` 行，其他連續沒變的行收成一行（`folded` 是收起的行數，`text` 由 `label` 寫）。
+ * 收起的行數少於 2 時照原樣留著，不值得收。整段都沒變時回傳空陣列。
+ */
+export function foldUnchanged(lines: readonly DiffLine[], context: number, label: (count: number) => string): readonly DiffLine[] {
+	const keep = lines.map(() => false)
+	lines.forEach((line, index) => {
+		if (line.kind === 'same') return
+		for (let near = Math.max(0, index - context); near <= Math.min(lines.length - 1, index + context); near++) keep[near] = true
+	})
+	if (!keep.includes(true)) return []
+	const folded: DiffLine[] = []
+	for (let index = 0; index < lines.length;) {
+		if (keep[index]) { folded.push(lines[index]!); index++; continue }
+		let end = index
+		while (end < lines.length && !keep[end]) end++
+		const count = end - index
+		if (count < 2) folded.push(...lines.slice(index, end))
+		else folded.push({ kind: 'same', text: label(count), folded: count })
+		index = end
+	}
+	return folded
 }
 
 /** 物件的 JSON，鍵照字母排序：同樣的設定一定得到同樣的文字，差異只有真的改了的部分。 */

@@ -47,6 +47,14 @@ watch(choicesKey, () => { chosen.value = defaultApprovalRoles(choices.value) }, 
 const choiceItems = computed(() => choices.value.map(choice => ({ value: choice.id, label: choice.name, ...(choice.applicable ? {} : { description: t('changeSet.approvals.notApplicable') }) })))
 const mine = computed(() => props.evaluation.approvals.find(approval => approval.accountId === props.myAccountId))
 const roleName = (id: string | null, fallback: string | null) => props.roles.find(role => role.id === id)?.name ?? fallback ?? id ?? ''
+type ApprovalCondition = ApprovalEvaluation['categories'][number]['conditions'][number]
+/** 條件寫成「還需要幾位」再附上「已核准幾位／需要幾位」，免得「0／1 位」被讀成「有權限的人有 0 位」。已達成時只寫已核准和需要的數目。 */
+const conditionText = (condition: ApprovalCondition) => {
+	const missing = Math.max(0, condition.count - condition.filled)
+	const params = { filled: condition.filled, count: condition.count, missing, role: condition.kind === 'role' ? roleName(condition.roleId, condition.roleName) : '' }
+	const key = condition.kind === 'role' ? 'conditionRole' : 'conditionPermission'
+	return t(`changeSet.approvals.${key}${missing > 0 ? 'Missing' : ''}`, params)
+}
 /** 分類沒達成已經寫在該分類那一列（「未達成」和每個條件的進度），不在提示裡再列一次紅字。 */
 const diagnostics = computed(() => props.evaluation.diagnostics.filter(diagnostic => diagnostic.code !== 'approval.category_unsatisfied'))
 const viaLabel = (via: string) => via.startsWith('agent-token:') ? t('changeSet.via.agent') : via.startsWith('personal-token:') ? t('changeSet.via.personal') : ''
@@ -159,9 +167,7 @@ const viaLabel = (via: string) => via.startsWith('agent-token:') ? t('changeSet.
             v-for="(condition, index) in category.conditions"
             :key="index"
           >
-            {{ condition.kind === 'role'
-              ? t('changeSet.approvals.conditionRole', { filled: condition.filled, count: condition.count, role: roleName(condition.roleId, condition.roleName) })
-              : t('changeSet.approvals.conditionPermission', { filled: condition.filled, count: condition.count }) }}
+            {{ conditionText(condition) }}
             <span
               v-if="condition.unresolvedRoleId"
               class="text-warning"
