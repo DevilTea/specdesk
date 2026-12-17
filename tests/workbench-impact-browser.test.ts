@@ -205,4 +205,31 @@ describe('Impact and impact confirmation on the change set page (P1-27; phase 1 
 			await context.close()
 		}
 	}, 120_000)
+
+	it('folds the affected resources this change set also changes, which need no confirmation (D149)', async () => {
+		const opened = await api('POST', `${base()}/change-sets`, { title: 'Raise the limit and reword its rule' })
+		expect(opened.status, await opened.clone().text()).toBe(201)
+		const id = (await opened.json() as { changeSet: { id: string } }).changeSet.id
+		await redefine(id, '一個人最多收藏 300 個。')
+		const read = await mcp('get_semantic_node', { changeSetId: id, id: ids.r1 })
+		const written = await mcp('write_semantic_nodes', { changeSetId: id, operations: [{ op: 'update', id: ids.r1, data: { ...read.node.data, statement: '收藏的數量最多到{{ref:' + ids.limit + '}}。' } }], expectedRevisions: { [ids.r1!]: read.resource.revision } })
+		expect(written.written, JSON.stringify(written)).toBe(true)
+
+		const { context, page } = await signedIn()
+		try {
+			await go(page, id)
+			const group = page.locator('[data-impact-panel] [data-impact-category="semantic"]')
+			await group.waitFor({ timeout: 15_000 })
+			// 要確認的只有沒改到的那條 Rule；改到的那條收在數量後面，預設不展開。
+			await group.locator(`[data-impact-resource="${ids.r2}"]`).waitFor({ timeout: 15_000 })
+			const folded = group.locator('[data-impact-changed-here-list]')
+			expect((await folded.locator('summary').innerText()).trim()).toBe('1 affected resource is also changed by this change set and needs no confirmation')
+			expect(await folded.evaluate(element => (element as HTMLDetailsElement).open)).toBe(false)
+			expect(await folded.locator(`[data-impact-resource="${ids.r1}"]`).count()).toBe(1)
+			expect(await group.locator(`[data-impact-resource="${ids.r1}"]`).count()).toBe(1)
+			await folded.locator('summary').click()
+			await folded.locator(`[data-impact-resource="${ids.r1}"]`).getByRole('link', { name: /收藏的數量最多到/u }).waitFor({ timeout: 10_000 })
+		}
+		finally { await context.close() }
+	}, 120_000)
 })

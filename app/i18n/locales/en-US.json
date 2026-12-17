@@ -1849,7 +1849,6 @@
         "retargeted": "the target branch changed",
         "author": "the confirmer wrote the upstream"
       },
-      "changedHere": "Also changed here, no confirmation needed",
       "deleted": "Soft-deleted",
       "cause": "Upstream:",
       "threads": "Impact threads",
@@ -1905,7 +1904,9 @@
         "anchors": "Rule anchored on a change ({n}): | Rules anchored on a change ({n}):",
         "paths": "{changed} test paths observe something different; {blocked} of them can no longer be walked.",
         "truncated": "{n} more Lifecycles were not compared."
-      }
+      },
+      "changedHereCount": "{n} affected resource is also changed by this change set and needs no confirmation | {n} affected resources are also changed by this change set and need no confirmation",
+      "changedHereList": "Resources this change set also changes"
     },
     "readiness": {
       "title": "Readiness for handoff",

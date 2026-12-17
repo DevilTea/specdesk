@@ -1849,7 +1849,6 @@
         "retargeted": "目標分支變了",
         "author": "確認的人是上游的作者"
       },
-      "changedHere": "這個變更集也改了，不用確認",
       "deleted": "已軟刪除",
       "cause": "上游：",
       "threads": "影響確認串",
@@ -1905,7 +1904,9 @@
         "anchors": "落在變化上的規則（{n}）： | 落在變化上的規則（{n}）：",
         "paths": "{changed} 條測試路徑的結果不同，其中 {blocked} 條走不通。",
         "truncated": "還有 {n} 份 Lifecycle 沒有比較。"
-      }
+      },
+      "changedHereCount": "這個變更集也改了的 {n} 個資源，照核准規則不用確認 | 這個變更集也改了的 {n} 個資源，照核准規則不用確認",
+      "changedHereList": "這個變更集也改了的資源"
     },
     "readiness": {
       "title": "交接準備度",
