@@ -80,6 +80,7 @@ const hasPosition = computed(() => (layout.value?.rows ?? []).some(row => row.re
               data-spec-examples-input
             >
               <span class="block font-normal">{{ t('spec.examples.input') }}</span>
+              {{ ' ' }}
               <ULink
                 v-if="columnTarget(column) && props.names.has(columnTarget(column)!)"
                 :to="props.linkTo(columnTarget(column)!)"
@@ -100,6 +101,7 @@ const hasPosition = computed(() => (layout.value?.rows ?? []).some(row => row.re
               data-spec-examples-expect
             >
               <span class="block font-normal">{{ t('spec.examples.expect') }}</span>
+              {{ ' ' }}
               <bdi class="text-default">{{ column.label || column.id }}</bdi>
             </th>
             <th

@@ -143,6 +143,9 @@ async function loadMutation(): Promise<void> {
                   class="border-s border-default px-3 py-2 font-medium"
                 >
                   <bdi class="text-default">{{ definition.title || definition.key }}</bdi>
+                  <template v-if="definition.title">
+                    {{ ' ' }}
+                  </template>
                   <code
                     v-if="definition.title"
                     class="block font-mono font-normal"
