@@ -1,0 +1,211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "草稿（2026-12-17），研究紀錄 p2-ds-manifest.md 的附件。不是契約：owner 確認、記進 decisions.md 之前都可能改。",
+  "title": "specdesk Design System package manifest (draft, interface 1)",
+  "type": "object",
+  "required": ["interfaceVersion", "displayName", "provenance", "runtime", "widgets", "tokens", "themes", "viewports", "designMd"],
+  "additionalProperties": false,
+  "properties": {
+    "interfaceVersion": { "type": "string", "pattern": "^1\\.(0|[1-9][0-9]*)$", "description": "export interface 版本，major.minor；specdesk 只載入自己支援的 major，minor 只加選用欄位" },
+    "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "description": { "type": "string", "maxLength": 2000 },
+    "provenance": {
+      "type": "object",
+      "required": ["repository", "commit", "buildTool"],
+      "additionalProperties": false,
+      "properties": {
+        "repository": { "type": "string", "minLength": 1, "description": "原始碼 repo 的位置，只顯示，specdesk 不連線" },
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{7,64}$" },
+        "dirty": { "type": "boolean", "description": "建置時 working tree 有沒有未 commit 的修改" },
+        "buildTool": { "$ref": "#/$defs/toolVersion" },
+        "builtAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "required": ["renderer", "entry", "requires"],
+      "additionalProperties": false,
+      "properties": {
+        "renderer": { "const": "vue", "description": "第一版只有 widget-vue" },
+        "entry": { "$ref": "#/$defs/packagePath", "description": "ES module，default export 見 p2-ds-manifest.md §4" },
+        "styles": { "type": "array", "items": { "$ref": "#/$defs/packagePath" }, "description": "根層級和 widget 的樣式（D107）" },
+        "requires": {
+          "type": "object",
+          "required": ["@deviltea/widget-core", "@deviltea/widget-vue", "vue"],
+          "additionalProperties": false,
+          "properties": {
+            "@deviltea/widget-core": { "type": "string", "description": "semver range；由 specdesk 在 iframe 裡提供的單一實例要落在範圍內" },
+            "@deviltea/widget-vue": { "type": "string" },
+            "vue": { "type": "string" }
+          }
+        },
+        "animation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "disable": { "const": "root-attribute", "description": "根 widget 設定 data-specdesk-animation=off 時，套件要關閉動畫（13 §4 第 2 點）" } }
+        },
+        "reportsMissingMessages": { "type": "boolean", "description": "renderer 會不會回報 i18n missing 事件（D48，選用）" }
+      }
+    },
+    "widgets": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/widgetType" },
+      "additionalProperties": { "$ref": "#/$defs/widget" }
+    },
+    "tokens": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/packagePath" },
+      "description": "DTCG 2025.10 Format（含 Color 模組）的 token 檔（D40）"
+    },
+    "themes": {
+      "type": "object",
+      "required": ["resolver", "modifier", "items"],
+      "additionalProperties": false,
+      "properties": {
+        "resolver": { "$ref": "#/$defs/packagePath", "description": "DTCG 2025.10 Resolver 文件（D40）" },
+        "modifier": { "type": "string", "description": "Resolver 裡代表主題的 modifier 名稱" },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["id", "label"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "$ref": "#/$defs/name", "description": "等於 modifier 的 context 名稱" },
+              "label": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "default": { "$ref": "#/$defs/name" }
+      }
+    },
+    "viewports": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "width", "height"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "$ref": "#/$defs/name" },
+          "label": { "type": "string", "minLength": 1 },
+          "width": { "type": "integer", "minimum": 1 },
+          "height": { "type": "integer", "minimum": 1 },
+          "deviceScaleFactor": { "type": "number", "exclusiveMinimum": 0 }
+        }
+      }
+    },
+    "designMd": { "$ref": "#/$defs/packagePath" },
+    "assets": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/packagePath" },
+      "description": "靜態資源所在的目錄或檔案；預覽只提供 runtime.entry、styles 和這裡列出的路徑"
+    }
+  },
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+    "widgetType": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9.-]{0,63}$" },
+    "packagePath": { "type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$))[^\\\\:*?\"<>|]+$", "description": "相對於套件根目錄的路徑，不能往上層走" },
+    "toolVersion": {
+      "type": "object",
+      "required": ["name", "version"],
+      "additionalProperties": false,
+      "properties": { "name": { "type": "string" }, "version": { "type": "string" } }
+    },
+    "jsonSchema": { "type": ["object", "boolean"], "description": "JSON Schema 2020-12，只能用本身的 $defs，不能 $ref 到外部" },
+    "jsonPointer": { "type": "string", "pattern": "^(/([^~/]|~[01])*)*$" },
+    "widget": {
+      "type": "object",
+      "required": ["description", "config", "slots", "state", "events", "examples"],
+      "additionalProperties": false,
+      "properties": {
+        "description": { "type": "string", "minLength": 1 },
+        "config": { "$ref": "#/$defs/jsonSchema" },
+        "slots": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "accepts": { "type": "array", "items": { "$ref": "#/$defs/widgetType" }, "description": "省略時接受任何 widget" },
+              "min": { "type": "integer", "minimum": 0 },
+              "max": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "state": { "$ref": "#/$defs/jsonSchema", "description": "Variant 可以覆寫的狀態（D108）" },
+        "events": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["description", "payload"],
+            "additionalProperties": false,
+            "properties": {
+              "description": { "type": "string" },
+              "payload": { "$ref": "#/$defs/jsonSchema" }
+            }
+          },
+          "description": "複合 widget 要為每個可能被引用的內部互動宣告事件（D105）"
+        },
+        "methods": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["description"],
+            "additionalProperties": false,
+            "properties": {
+              "description": { "type": "string" },
+              "params": { "$ref": "#/$defs/jsonSchema" },
+              "returns": { "$ref": "#/$defs/jsonSchema" }
+            }
+          }
+        },
+        "i18nFields": { "type": "array", "items": { "$ref": "#/$defs/jsonPointer" }, "description": "config 裡放 i18n key 的位置（D15）" },
+        "widgetRefFields": { "type": "array", "items": { "$ref": "#/$defs/jsonPointer" }, "description": "config 裡放另一個 widget 的 ID 的位置" },
+        "assetFields": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/jsonPointer" },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": { "acceptedMediaTypes": { "type": "array", "items": { "type": "string" } } }
+          }
+        },
+        "accessibility": { "type": "string", "description": "這種 widget 共通的無障礙語意（D103）" },
+        "examples": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["name", "source"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "$ref": "#/$defs/name" },
+              "description": { "type": "string" },
+              "source": { "type": "object", "description": "widget-core 的 WidgetSource，根節點是這種 widget" },
+              "state": { "type": "object", "description": "以 widget ID 為 key 的狀態，和 Variant 同一種寫法" },
+              "messages": { "type": "object", "description": "範例用到的 i18n key 的文字，key 是 Locale" }
+            }
+          }
+        },
+        "implementationReferences": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["package", "import", "export"],
+            "additionalProperties": false,
+            "properties": {
+              "package": { "type": "string" },
+              "import": { "type": "string" },
+              "export": { "type": "string" },
+              "note": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}
