@@ -23,13 +23,14 @@ import { outlineNames } from '../../utils/spec-view'
 /**
  * 變更集的 Impact 和影響確認（P1-27；21 §5，27 §3.1，22 §3，D147–D152、D302）。只在開啟中的變更集顯示。
  *
- * - **改了什麼、影響到誰**：這個變更集改到的資源（Impact 的出發點）和受影響的資源，依內容分類分組。受影響的資源每個寫出
+ * - **影響到誰**：受影響的資源，依內容分類分組（改了哪些節點在頁面上方的「改了什麼」，`ChangeSetContent.vue`）。受影響的資源每個寫出
  *   它的上游原因和確認的狀態；「這個變更集也改了」的不用確認（D149），但開影響確認串時照樣列進去（確認時記成「已調整」，D151）。
  * - **影響確認串**：每個分類一組。還開著的串顯示現在確認會記下的兩組清單（已調整、判定不受影響，D151）；確認過的顯示當時記下的。
  *   被之後的修改取代的節點標出來（D152）。確認要有這個分類的定案權限，送出時帶我看到的寫入序號：變更集在那之後又被寫入時伺服器
  *   會拒絕（`review.impact_stale`），重新讀之後再確認。影響確認串不能駁回、不能改阻擋性（27 §3.1）。
  * - **行為差異**：決策表和 Lifecycle 的行為差異只是附加的資訊，不縮小受影響的範圍（D243、D326）。
- * - 影響確認的資料由頁面讀（合併前的清單也要用），從 `confirmations` 傳進來；這裡讀 Impact 的第一頁、影響確認串和節點名稱。
+ * - 影響確認的資料由頁面讀（合併前的清單也要用），從 `confirmations` 傳進來；這裡讀 Impact 的第一頁（找不到對象的引用和行為差異）、
+ *   影響確認串和節點名稱。
  * - 伺服器每個請求重新檢查；這裡的按鈕只是提示。
  * - 開影響確認串時伺服器自動 mention 有這個分類定案權限的職責（27 §3.1）；這裡挑的是額外要通知的成員和職責（27 §5），候選由頁面
  *   讀一次傳進來。
@@ -58,7 +59,7 @@ const { t } = useI18n()
 const feedback = useWorkbenchFeedback()
 
 // ---- Impact ----
-/** 這裡只用出發點、找不到對象的引用和決策表的行為差異（都不分頁）；受影響的資源讀影響確認，所以那份清單只要一筆。 */
+/** 這裡只用找不到對象的引用和決策表的行為差異（都不分頁）；受影響的資源讀影響確認，所以那份清單只要一筆。改了哪些節點在「改了什麼」。 */
 const IMPACT_PAGE = 1
 const impact = useResource(() => $fetch<ChangeSetImpact>(`${props.api}/impact`, { query: { limit: IMPACT_PAGE }, cache: 'no-store' }), t('changeSet.impact.loadError'))
 
@@ -94,7 +95,6 @@ async function changed(): Promise<void> {
 }
 
 const groups = computed(() => props.confirmations ? impactGroups(props.confirmations) : undefined)
-const sources = computed(() => impact.data.value?.sources ?? [])
 const STATUS_COLOR = { unlisted: 'warning', pending: 'info', confirmed: 'success', stale: 'warning' } as const
 
 /** 一串的兩組清單：還開著的是「現在確認會記下的」，確認過的是當時記下的。 */
@@ -174,61 +174,20 @@ const refName = (ref: Readonly<{ id: string; key?: string }>) => ref.key ?? ref.
       </p>
     </div>
 
-    <!-- 改了什麼 -->
+    <!-- 改了哪些節點在「改了什麼」（ChangeSetContent.vue）；這裡只說 Impact 可能不完整的情況。 -->
     <WbLoadError
       v-if="impact.error.value"
       :title="t('changeSet.impact.loadError')"
       :error="impact.error.value"
       @retry="impact.refresh()"
     />
-    <div
-      v-else-if="impact.data.value"
-      class="space-y-1"
-      data-impact-sources
+    <p
+      v-else-if="impact.data.value?.unknownRefs.length"
+      class="text-xs text-warning"
+      data-impact-unknown-refs
     >
-      <h4 class="text-xs font-semibold text-highlighted">
-        {{ t('changeSet.impact.sources.title', { n: impact.data.value.totalSources }, impact.data.value.totalSources) }}
-      </h4>
-      <p
-        v-if="sources.length === 0"
-        class="text-xs text-muted"
-      >
-        {{ t('changeSet.impact.sources.empty') }}
-      </p>
-      <ul
-        v-else
-        class="space-y-0.5 text-sm"
-      >
-        <li
-          v-for="source in sources"
-          :key="source.id"
-          class="flex flex-wrap items-baseline gap-x-2"
-          :data-impact-source="source.id"
-        >
-          <ImpactNodeLabel
-            :id="source.id"
-            :kind="source.kind"
-            :names="names"
-            :to="nodeLink"
-          />
-          <span class="text-xs text-muted">{{ t(`changeSet.impact.sources.status.${source.status}`) }}</span>
-        </li>
-      </ul>
-      <p
-        v-if="impact.data.value.totalSources > sources.length"
-        class="text-xs text-muted"
-      >
-        {{ t('changeSet.impact.sources.more', { n: impact.data.value.totalSources - sources.length }) }}
-      </p>
-      <p
-        v-if="impact.data.value.unknownRefs.length"
-        class="text-xs text-warning"
-        data-impact-unknown-refs
-      >
-        {{ t('changeSet.impact.unknownRefs', { n: impact.data.value.unknownRefs.length }, impact.data.value.unknownRefs.length) }}
-      </p>
-    </div>
-
+      {{ t('changeSet.impact.unknownRefs', { n: impact.data.value.unknownRefs.length }, impact.data.value.unknownRefs.length) }}
+    </p>
     <!-- 受影響的資源和影響確認 -->
     <WbLoadError
       v-if="threadList.error.value"

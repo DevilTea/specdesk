@@ -43,12 +43,13 @@ import { copyText } from '../../../../utils/copy-text'
  * - 結果不明時「再 merge 一次」只要 merge 權限：伺服器推同一個 commit，不重新檢查限制、不重算核准（23 §5 第 5 點）。
  * - 動作照 stage-1 的表格只用來顯示或停用，伺服器每個請求都重新檢查權限和狀態。破壞性的動作先確認並寫出後果；動作失敗時重新讀，
  *   讓畫面照最新的狀態（例如自稱的 merge 換了 commit、變更集已經關閉）。
- * - 內容（D182）：目標分支和這個變更集的 Workspace 設定的差異，照目前的寫入序號；核准帶的就是這裡看到的序號。
+ * - 改了什麼（D182）：這個變更集改了哪些規格節點（各種類的數量和依種類分組的清單）和 Workspace 設定的差異，照目前的寫入序號；
+ *   核准帶的就是這裡看到的序號（`ChangeSetContent.vue`）。頁面的順序是先看改了什麼、影響到誰，再核准。
  * - 提早提示（23 §4 第 3 點）：同一個目標分支上也改到同一個檔案的其他變更集，只是提示，不擋 merge。
  * - 合併變更集（23 §5.1）另外列出來源、外部 commit 和要核准的資源（`reviewPaths`，對不到分類的標出來）。
  * - Review 留言串（P1-27；27 §2–§4）：屬於這個變更集的留言串（`ReviewThreadsPanel.vue`），變更集關閉之後照樣可以讀、回覆和定案。
  *   還開著的阻擋性留言串擋 merge（22 §3、D126）：合併前的清單照頁面讀到的顯示，留言串一有改變就重新讀。
- * - Impact 和影響確認（P1-27；21 §5、27 §3.1）：開啟中的變更集顯示改了什麼、影響到誰、每個分類的影響確認串和兩組清單
+ * - Impact 和影響確認（P1-27；21 §5、27 §3.1）：開啟中的變更集顯示影響到誰、每個分類的影響確認串和兩組清單
  *   （`ImpactPanel.vue`）。合併前清單的影響確認兩項照頁面讀到的顯示；讀不到時退回「merge 時檢查」。
  * - 交接準備度（P1-27；18 §2、01 §3、D84）：開著的變更集列出它改到的交接範圍，按「檢查」才逐一讀交接的 `readiness`（預覽、未核准；
  *   不擋 merge），變更集的內容變了就把結果標成過期（`ReadinessPanel.vue`）。
@@ -162,12 +163,11 @@ const approveBlocked = computed(() => {
 const contentVersion = computed(() => cs.value ? `${cs.value.writeSequence}:${cs.value.targetGeneration}:${cs.value.baseCommit}:${cs.value.headCommit}:${cs.value.source?.commit ?? ''}` : '')
 const contentState = shallowRef<Readonly<{ version: string; status: 'loading' | 'loaded' | 'failed' }>>()
 const contentShown = computed(() => contentState.value?.version === contentVersion.value && contentState.value.status === 'loaded')
-/** 內容區只比較 Workspace 設定：其他改到的檔案列出來（內容沒有顯示在這裡）。 */
-const otherPaths = computed(() => {
+/** 變更集改到的所有檔案（「改了什麼」用來找不是規格節點的檔案）。 */
+const contentPaths = computed(() => {
 	const value = cs.value
 	if (!value) return []
 	const all = new Set<string>([...value.changedPaths, ...value.reviewPaths.map(item => item.path), ...value.externalCommits.flatMap(commit => commit.paths)])
-	all.delete('workspace.json')
 	return [...all].sort()
 })
 
@@ -682,21 +682,43 @@ async function copyClaim(commit: string): Promise<void> {
         @accept-target="(conflictPath: string) => { confirming = { kind: 'accept', path: conflictPath } }"
       />
 
+      <ChangeSetContent
+        v-if="open"
+        :key="`content-${cs.id}`"
+        :change-set-api="path('/workspace')"
+        :base-api="path('/workspace?at=base')"
+        :source-api="cs.kind === 'merge-change-set' ? path('/workspace?at=source') : undefined"
+        :changes-api="path('/changes')"
+        :semantic-api="context.api('/semantic')"
+        :change-set-id="cs.id"
+        :version="contentVersion"
+        :write-sequence="cs.writeSequence"
+        :paths="contentPaths"
+        :node-link="specNodeLink"
+        @state="(value) => { contentState = value }"
+      />
+      <ImpactPanel
+        v-if="open"
+        :key="`impact-${cs.id}`"
+        :api="path()"
+        :threads-api="context.api('/review-threads')"
+        :semantic-api="context.api('/semantic')"
+        :change-set-id="cs.id"
+        :version="contentVersion"
+        :confirmations="impactData"
+        :confirmations-error="impactConfirmations.error.value"
+        :at="threadAt"
+        :viewer="threadViewer"
+        :node-link="specNodeLink"
+        :mentions="mentions"
+        @changed="threadsChanged()"
+        @retry="impactConfirmations.refresh()"
+      />
       <WbLoadError
         v-if="open && evaluation.error.value"
         :title="t('changeSet.approvals.loadError')"
         :error="evaluation.error.value"
         @retry="evaluation.refresh()"
-      />
-      <ChangeSetContent
-        v-if="open"
-        :change-set-api="path('/workspace')"
-        :base-api="path('/workspace?at=base')"
-        :source-api="cs.kind === 'merge-change-set' ? path('/workspace?at=source') : undefined"
-        :version="contentVersion"
-        :write-sequence="cs.writeSequence"
-        :other-paths="otherPaths"
-        @state="(value) => { contentState = value }"
       />
       <WbLoadError
         v-if="open && roles.error.value"
@@ -730,24 +752,6 @@ async function copyClaim(commit: string): Promise<void> {
         :viewer="threadViewer"
         :mentions="mentions"
         @changed="blockers.refresh()"
-      />
-
-      <ImpactPanel
-        v-if="open"
-        :key="`impact-${cs.id}`"
-        :api="path()"
-        :threads-api="context.api('/review-threads')"
-        :semantic-api="context.api('/semantic')"
-        :change-set-id="cs.id"
-        :version="contentVersion"
-        :confirmations="impactData"
-        :confirmations-error="impactConfirmations.error.value"
-        :at="threadAt"
-        :viewer="threadViewer"
-        :node-link="specNodeLink"
-        :mentions="mentions"
-        @changed="threadsChanged()"
-        @retry="impactConfirmations.refresh()"
       />
 
       <ReadinessPanel
@@ -829,18 +833,25 @@ async function copyClaim(commit: string): Promise<void> {
         >
           {{ t('changeSet.files.title', { n: cs.changedPaths.length }, cs.changedPaths.length) }}
         </h3>
-        <ul
+        <!-- 路徑是給要查檔案的人看的：「改了什麼」已經列出改了哪些節點，這裡預設收起來。 -->
+        <details
           v-if="cs.changedPaths.length"
-          class="space-y-0.5 font-mono text-xs"
+          class="text-xs"
+          data-change-set-file-list
         >
-          <li
-            v-for="changed in cs.changedPaths"
-            :key="changed"
-            translate="no"
-          >
-            <bdi>{{ changed }}</bdi>
-          </li>
-        </ul>
+          <summary class="flex min-h-(--wb-target) cursor-pointer items-center text-muted">
+            {{ t('changeSet.files.show') }}
+          </summary>
+          <ul class="space-y-0.5 font-mono">
+            <li
+              v-for="changed in cs.changedPaths"
+              :key="changed"
+              translate="no"
+            >
+              <bdi>{{ changed }}</bdi>
+            </li>
+          </ul>
+        </details>
         <p
           v-else
           class="text-xs text-muted"
