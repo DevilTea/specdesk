@@ -203,7 +203,7 @@ const STEPS: readonly Step[] = [
 	{ name: 'Branches', path: '/projects/:project/branches', before: fakeBranches },
 	{ name: 'Remote backups', path: '/projects/:project/change-sets/backups', before: fakeBackups },
 	{ name: 'Change set (unusual states)', path: `/projects/:project/change-sets/${FAKE_CHANGE_SET}`, before: fakeChangeSet },
-	{ name: 'Change set abandon confirmation', path: `/projects/:project/change-sets/${FAKE_CHANGE_SET}`, before: fakeChangeSet, act: async (page) => { await page.locator('[data-change-set-abandon]').click(); await page.getByRole('dialog').waitFor() } },
+	{ name: 'Change set abandon confirmation', path: `/projects/:project/change-sets/${FAKE_CHANGE_SET}`, before: fakeChangeSet, act: async (page) => { await page.locator('[data-change-set-more]').click(); await page.locator('[data-change-set-abandon]').click(); await page.getByRole('dialog').waitFor() } },
 	{ name: 'Command palette', path: '/', act: async (page) => { await page.keyboard.press('ControlOrMeta+k') } },
 	{ name: 'Keyboard shortcuts', path: '/', act: async (page) => { await page.keyboard.press('Shift+?'); await page.getByRole('dialog').waitFor() } },
 	{ name: 'Unknown page', path: '/no-such-page' },

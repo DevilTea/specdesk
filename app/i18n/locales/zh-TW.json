@@ -1652,7 +1652,8 @@
     },
     "overlaps": {
       "title": "還有 {n} 個變更集改到同樣的檔案 | 還有 {n} 個變更集改到同樣的檔案",
-      "description": "它們的目標是同一個分支。這只是提示：比較晚 merge 的可能要解決衝突。"
+      "description": "它們的目標是同一個分支。這只是提示：比較晚 merge 的可能要解決衝突。",
+      "show": "看是哪些"
     },
     "files": {
       "title": "改到 {n} 個檔案 | 改到 {n} 個檔案",
@@ -2088,7 +2089,29 @@
       "loadError": "無法載入可以提及的成員和職責。訊息照樣可以送出，只是不會提及任何人。",
       "dropped": "這些對象已經不是這個專案的成員或職責，已從提及裡拿掉："
     },
-    "specPreview": "預覽 Spec"
+    "specPreview": "預覽 Spec",
+    "status": {
+      "title": "現在的狀態",
+      "pending": "上一次 merge 的結果還不明，見上方的說明。",
+      "loading": "正在讀取還差什麼……",
+      "ready": "可以 merge 了。",
+      "readyAtMerge": "這一頁看得到的項目都達成了，其餘的在 merge 時檢查。",
+      "more": "另外還有 {n} 項沒達成。 | 另外還有 {n} 項沒達成。",
+      "blocked": {
+        "merge_draft": "還是草稿：作者標成待核准之後才能核准和 merge。",
+        "merge_impact_confirmations": "還有受影響的資源沒有確認。",
+        "merge_impact_finalizers": "有受影響的分類沒有人能確認。",
+        "merge_approvals": "核准還不夠。",
+        "merge_review_threads": "還有擋 merge 的留言串沒有解決。",
+        "other": "還不能 merge，這一項沒達成：{item}。"
+      }
+    },
+    "more": {
+      "button": "更多動作"
+    },
+    "side": {
+      "label": "狀態、核准和留言串"
+    }
   },
   "branches": {
     "title": "分支",
