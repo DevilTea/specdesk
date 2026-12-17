@@ -2,7 +2,7 @@
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
-import type { CoverageAnchorStatus, CoverageCheckMark } from '../../../src/platform/semantic/coverage'
+import type { CoverageAnchorStatus, CoverageCheckMark, CoverageLevelCounts, EvidenceLevel } from '../../../src/platform/semantic/coverage'
 import type { TraceabilityRow } from '../../../src/platform/semantic/traceability-view'
 import type { SemanticTraceabilityView } from '../../../src/server/projects/semantic-views'
 import WbLoadError from '../workbench/WbLoadError.vue'
@@ -107,6 +107,9 @@ const filter = computed({
 
 const label = (prefix: string, value: string): string => te(`${prefix}.${value}`) ? t(`${prefix}.${value}`) : value
 const markLabel = (mark: CoverageCheckMark): string => label('spec.mark', mark.source)
+/** 依層級由弱到強列出每個層級的條數，給摘要列用；數量是零的也列，才看得出哪一層一條都沒有。 */
+const LEVELS: readonly EvidenceLevel[] = ['structure', 'examples', 'sampled', 'proved']
+const levelCounts = (counts: CoverageLevelCounts): string => LEVELS.map(level => t('spec.matrix.levelCount', { level: label('spec.level', level), count: counts[level] })).join(t('spec.matrix.levelSeparator'))
 
 const EVIDENCE_ICONS: Readonly<Record<string, string>> = { scenario: 'i-lucide-list-checks', decision_table: 'i-lucide-table-2', invariant_anchor: 'i-lucide-route', accepted: 'i-lucide-user-check' }
 /** 錨點狀態的語氣：算依據的、只是資訊的，其餘是要注意的。顏色之外一定有圖示和文字。 */
@@ -114,6 +117,16 @@ const POSITIVE: ReadonlySet<CoverageAnchorStatus> = new Set(['derived_path_evide
 const NEUTRAL: ReadonlySet<CoverageAnchorStatus> = new Set(['event_reachable', 'listed'])
 const statusIcon = (status: CoverageAnchorStatus): string => POSITIVE.has(status) ? 'i-lucide-circle-check' : NEUTRAL.has(status) ? 'i-lucide-info' : 'i-lucide-circle-alert'
 const statusTone = (status: CoverageAnchorStatus): string => POSITIVE.has(status) ? 'text-success' : NEUTRAL.has(status) ? 'text-muted' : 'text-warning'
+/**
+ * 最強層級的語氣（D451 第 (6) 點：讓人看得出一條 Rule 只到結構）：只到結構是中性、和只是資訊的錨點狀態同一個圖示；證明是成功；例子求值一致、
+ * 抽樣通過在兩者之間。圖示照錨點狀態的用法，顏色之外文字寫出層級。
+ */
+const STRONGEST_BADGE: Readonly<Record<EvidenceLevel, Readonly<{ color: 'neutral' | 'info' | 'success'; icon: string }>>> = {
+	structure: { color: 'neutral', icon: 'i-lucide-info' },
+	examples: { color: 'info', icon: 'i-lucide-circle-check' },
+	sampled: { color: 'info', icon: 'i-lucide-circle-check' },
+	proved: { color: 'success', icon: 'i-lucide-circle-check' },
+}
 
 type Detail = Readonly<{ key: string; heading: string; claim: string; assumptions: readonly string[] }>
 /** 一列的「檢查的細節」：每一筆依據和每一個檢查標示，伺服器寫的主張和假設原樣列出（英文）。 */
@@ -179,6 +192,17 @@ function details(row: TraceabilityRow): readonly Detail[] {
           v-if="props.feature"
           class="text-muted"
         >{{ t('spec.matrix.workspace', { counted: view.workspace.counted, covered: view.workspace.covered, gaps: view.workspace.gaps }) }}</span>
+      </p>
+      <p
+        v-if="view"
+        class="text-sm text-default"
+        data-spec-matrix-levels
+      >
+        {{ t('spec.matrix.byLevel', { levels: levelCounts(view.summary.byLevel) }) }}
+        <span
+          v-if="props.feature"
+          class="text-muted"
+        >{{ t('spec.matrix.byLevelWorkspace', { levels: levelCounts(view.workspace.byLevel) }) }}</span>
       </p>
       <p
         v-if="view"
@@ -357,6 +381,18 @@ function details(row: TraceabilityRow): readonly Detail[] {
                     v-else
                     class="space-y-1.5"
                   >
+                    <li
+                      v-if="item.row.strongestLevel"
+                      class="flex items-center gap-1.5"
+                    >
+                      <UBadge
+                        :color="STRONGEST_BADGE[item.row.strongestLevel].color"
+                        variant="subtle"
+                        :icon="STRONGEST_BADGE[item.row.strongestLevel].icon"
+                        :label="t('spec.matrix.strongest', { level: label('spec.level', item.row.strongestLevel) })"
+                        :data-spec-matrix-strongest="item.row.strongestLevel"
+                      />
+                    </li>
                     <li
                       v-for="(evidence, index) in item.row.evidence"
                       :key="index"

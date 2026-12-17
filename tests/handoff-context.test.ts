@@ -1259,6 +1259,7 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		expect(brief(before.readiness.blocking, name)).toEqual([['knownContradiction', 'lifecycle.assertion_failed', 'door', expect.stringMatching(/^\/machines\//u)]])
 		expect(brief(before.readiness.advisory, name)).toContainEqual(['coverageGap', 'coverage.no_evidence', 'c2', '/'])
 		expect(item(before, 'c2')).toMatchObject({ coverage: 'gap', evidence: [] })
+		expect(item(before, 'c2')).not.toHaveProperty('strongestLevel')
 		expect(kinds(before, 'r1')).toEqual(['scenario'])
 
 		const asked: (readonly string[])[] = []
@@ -1271,7 +1272,7 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		const built = await context(workspace, ids.f!, { threads, asked })
 		expect(asked[0]).toContain(ids.door)
 		expect(brief(built.readiness.advisory, name)).not.toContainEqual(['coverageGap', 'coverage.no_evidence', 'c2', '/'])
-		expect(item(built, 'c2')).toMatchObject({ coverage: 'covered', evidence: [{ kind: 'accepted', decisionId: 't1' }] })
+		expect(item(built, 'c2')).toMatchObject({ coverage: 'covered', strongestLevel: 'structure', evidence: [{ kind: 'accepted', decisionId: 't1' }] })
 		expect(kinds(built, 'r1')).toEqual(['scenario', 'invariant_anchor'])
 		expect(item(built, 'r1').evidence!.find(entry => entry.kind === 'invariant_anchor')!.claim).toMatch(/waived by Decision t2/u)
 		expect(built.decisions.map(decision => [decision.ref, decision.kind, decision.inEffect, decision.binds?.map(bind => name(bind.node))])).toEqual([['t1', 'accept_as_evidence', true, ['c2']], ['t2', 'waive', true, ['door']], ['t3', undefined, undefined, undefined]])

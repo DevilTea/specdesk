@@ -316,6 +316,10 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 		expect(matrix.rows.map((row: Json) => [row.rule.id, row.feature.id, row.status])).toEqual([[ids.r1, ids.f, 'covered'], [ids.r2, ids.f, 'covered'], [ids.r3, ids.f, 'covered'], [ids.r4, ids.f, 'gap'], [ids.x1, ids.x, 'gap']])
 		expect(matrix).toMatchObject({ total: 5, summary: { counted: 5, covered: 3, gaps: 2 }, workspace: { counted: 5, covered: 3, gaps: 2 } })
 		expect(matrix).not.toHaveProperty('nextOffset')
+		// 每條有依據的 Rule 帶它最強的層級（D451 第 (6) 點）：r1 只有宣告的 Scenario（結構），r2 有決策表檢查（證明），r3 是 invariant 錨點（結構）；缺口沒有。
+		expect(matrix.rows.map((row: Json) => [row.rule.id, row.strongestLevel])).toEqual([[ids.r1, 'structure'], [ids.r2, 'proved'], [ids.r3, 'structure'], [ids.r4, undefined], [ids.x1, undefined]])
+		for (const id of [ids.r4!, ids.x1!]) expect(rowOf(matrix, id)).not.toHaveProperty('strongestLevel')
+		expect(matrix.summary.byLevel).toEqual({ structure: 2, examples: 0, sampled: 0, proved: 1 })
 
 		// r1：Scenario 是結構層級的依據（宣告的關聯，沒有執行過）；Scenario 格的標示寫明重播了 eventPath；Lifecycle 格是錨定的事件走得到。
 		const r1 = rowOf(matrix, ids.r1!)
@@ -639,9 +643,9 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 		const accepted = await call('POST', `/api/projects/${spec.slug}/review-threads/${opened.body.thread.id}/resolve`, adminHeaders, { at: { branch: 'main' }, decision: { body: '櫃檯每天人工核對。', kind: 'accept_as_evidence' } })
 		expect(accepted.status, JSON.stringify(accepted.body)).toBe(200)
 		const after = await onMain('/traceability', { feature: ids.x! })
-		expect(after.summary).toEqual({ counted: 1, covered: 1, gaps: 0, normalization: { counted: 1, structured: 0, notNeeded: 0, hints: 0 } })
+		expect(after.summary).toEqual({ counted: 1, covered: 1, gaps: 0, byLevel: { structure: 1, examples: 0, sampled: 0, proved: 0 }, normalization: { counted: 1, structured: 0, notNeeded: 0, hints: 0 } })
 		expect(rowOf(after, ids.x1!)).toMatchObject({ status: 'covered', evidence: [{ kind: 'accepted', decisionId: opened.body.thread.id }] })
-		expect(after.workspace).toEqual({ counted: 5, covered: 4, gaps: 1, normalization: { counted: 5, structured: 3, notNeeded: 0, hints: 0 } })
+		expect(after.workspace).toEqual({ counted: 5, covered: 4, gaps: 1, byLevel: { structure: 3, examples: 0, sampled: 0, proved: 1 }, normalization: { counted: 5, structured: 3, notNeeded: 0, hints: 0 } })
 	})
 
 	it('names the source and refuses what it cannot read (D84): no default, long-lived branches and open change sets only, members only', async () => {

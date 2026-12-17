@@ -3,7 +3,7 @@ import { isRecord } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { pinDigestOf, type ImpactPolicy } from '../impact/semantic-diff'
-import { computeCoverage, type CoverageDecision, type CoverageEvidence, type CoverageRowStatus } from '../semantic/coverage'
+import { computeCoverage, type CoverageDecision, type CoverageEvidence, type CoverageRowStatus, type EvidenceLevel } from '../semantic/coverage'
 import { summarizeNormalization, type NormalizationSummary } from '../semantic/normalization'
 import { FragmentDisplay } from '../semantic/fragment-display'
 import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableFinding } from '../semantic/decision-table-check'
@@ -23,8 +23,8 @@ import { knownContradictionsIn, validationOf, waiverEvaluator } from './waivers'
  *
  * - **來源**（18 §2「輸入」，D84）：長期分支或變更集，由呼叫端指定。變更集產生的是預覽，`provenance.approval` 是 `unapproved`。tag
  *   還沒有做，留到第 6 階段和 release 快照一起設計（D390）。
- * - **`items[]`**：`{ ref, kind, title, summary, uri }`，順序照 `expansion.ts`。Rule 另外帶 `parent`、覆蓋的狀態和 `evidence[]`（每一項
- *   證據帶種類、層級、主張和假設，D264、D265、D312）。`detail` 是 `full` 時（{@link handoffItemContent}）帶讀取工具同一份內容。
+ * - **`items[]`**：`{ ref, kind, title, summary, uri }`，順序照 `expansion.ts`。Rule 另外帶 `parent`、覆蓋的狀態、`evidence[]`（每一項
+ *   證據帶種類、層級、主張和假設，D264、D265、D312）和 `strongestLevel`（依據裡最強的層級，D451 第 (6) 點；沒有依據時沒有）。`detail` 是 `full` 時（{@link handoffItemContent}）帶讀取工具同一份內容。
  *   Lifecycle 當範圍時 `items[]` 只列它的摘要，內容在 `lifecycles[]`。
  * - **`lifecycles[]`、`nouns[]`、`definitions[]`**（W-03h3、P1-25；`structured.ts`）：整份帶進來的 Lifecycle，和沿依賴遞移展開的名詞、
  *   公式、Predicate、決策表（D362）。`assumptions` 是整份交接的假設說明（18 §2.1）。它們的內容（可用事件表、衍生路徑、key 檢視和分析
@@ -122,6 +122,8 @@ export type HandoffItem = Readonly<{
 	/** Rule：有沒有驗證依據（11 §6），和每一項證據（種類、層級、主張、假設）。 */
 	coverage?: CoverageRowStatus
 	evidence?: readonly CoverageEvidence[]
+	/** Rule：依據裡最強的層級（D451 第 (6) 點）；沒有依據時沒有。 */
+	strongestLevel?: EvidenceLevel
 	/** `detail: 'full'` 才有（{@link handoffItemContent}）。 */
 	content?: HandoffItemContent
 }>
@@ -386,7 +388,7 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 			summary: summaryOf(node.kind, node.id),
 			uri: uriOf(node.id),
 			...(typeof parent === 'string' ? { parent } : {}),
-			...(row ? { coverage: row.status, evidence: row.evidence } : {}),
+			...(row ? { coverage: row.status, evidence: row.evidence, ...(row.strongestLevel !== undefined ? { strongestLevel: row.strongestLevel } : {}) } : {}),
 		})
 	})
 
