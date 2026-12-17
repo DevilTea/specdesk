@@ -268,7 +268,6 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
       >
         {{ t('changeSet.readiness.preview') }}
       </p>
-      <ReadingMore v-model="layer.expanded.value" />
     </div>
 
     <!-- 一直在畫面上的 live region：列範圍、檢查的進度和完成都在這裡報讀；沒有內容時只留給輔助技術。 -->
@@ -553,5 +552,7 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
         </ul>
       </template>
     </template>
+    <!-- 和其他區塊一樣放在區塊最下面。 -->
+    <ReadingMore v-model="layer.expanded.value" />
   </section>
 </template>
