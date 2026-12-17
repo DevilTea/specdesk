@@ -1725,6 +1725,7 @@
         },
         "onlyChanged": "只改了 {list}",
         "alsoChanged": "也改了 {list}",
+        "rows": "例子列：{list}",
         "parent": "屬於 {feature}",
         "movedFrom": "原本屬於 {feature}",
         "namesLoadError": "讀不到節點名稱，先顯示 ID。",

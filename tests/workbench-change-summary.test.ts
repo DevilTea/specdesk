@@ -71,6 +71,91 @@ describe('the change set summary (D182: what the reviewer sees before approving)
 		expect(summary.groups[0]!.items.map(item => item.status)).toEqual(['addedDeleted', 'added'])
 	})
 
+	it('lists the Scenario of a changed example row even when the Scenario itself did not change, with the rows as a detail (D357)', () => {
+		const summary = summarizeChanges([
+			node('row-a', 'exampleRow', 'added', { holder: 's1' }),
+			node('row-r', 'exampleRow', 'removed', { holder: 's1' }),
+			node('r1', 'rule', 'modified'),
+			node('row-m', 'exampleRow', 'modified', { holder: 's2' }),
+		])
+		expect(summary.total).toBe(3)
+		expect(summary.byStatus).toEqual([{ status: 'modified', kinds: [{ kind: 'rule', count: 1 }, { kind: 'scenario', count: 2 }] }])
+		const scenarios = summary.groups.find(group => group.kind === 'scenario')!
+		expect(scenarios.counts).toEqual([{ status: 'modified', count: 2 }])
+		expect(scenarios.items).toEqual([
+			{ id: 's1', kind: 'scenario', status: 'modified', details: [], rows: [{ status: 'added', count: 1 }, { status: 'removed', count: 1 }] },
+			{ id: 's2', kind: 'scenario', status: 'modified', details: [], rows: [{ status: 'modified', count: 1 }] },
+		])
+		// 例子列本身不另外列。
+		expect(summary.groups.flatMap(group => group.items).some(item => item.id.startsWith('row-'))).toBe(false)
+	})
+
+	it('lists a Scenario changed together with its rows once, adding the rows as a detail (D357)', () => {
+		const summary = summarizeChanges([
+			node('s1', 'scenario', 'modified'),
+			node('row-1', 'exampleRow', 'modified', { holder: 's1' }),
+			node('row-2', 'exampleRow', 'modified', { holder: 's1' }),
+		])
+		expect(summary.total).toBe(1)
+		expect(summary.groups).toEqual([{ kind: 'scenario', counts: [{ status: 'modified', count: 1 }], items: [{ id: 's1', kind: 'scenario', status: 'modified', details: [], rows: [{ status: 'modified', count: 2 }] }] }])
+	})
+
+	it('counts a Scenario whose own fields changed only in notes as modified when its rows changed', () => {
+		const [item] = summarizeChanges([
+			node('row-1', 'exampleRow', 'added', { holder: 's1' }),
+			node('s1', 'scenario', 'unchanged', { notesChanged: true }),
+		]).groups[0]!.items
+		expect(item).toEqual({ id: 's1', kind: 'scenario', status: 'modified', details: ['notes'], rows: [{ status: 'added', count: 1 }] })
+	})
+
+	it('keeps the Scenario\'s own status when it is deleted or removed together with its rows', () => {
+		const summary = summarizeChanges([
+			node('s1', 'scenario', 'deleted', { deleted: true }),
+			node('row-1', 'exampleRow', 'deleted', { holder: 's1', deleted: true }),
+			node('s2', 'scenario', 'removed'),
+			node('row-2', 'exampleRow', 'removed', { holder: 's2' }),
+		])
+		expect(summary.total).toBe(2)
+		expect(summary.groups[0]!.items).toEqual([
+			{ id: 's1', kind: 'scenario', status: 'deleted', details: [], rows: [{ status: 'deleted', count: 1 }] },
+			{ id: 's2', kind: 'scenario', status: 'removed', details: [], rows: [{ status: 'removed', count: 1 }] },
+		])
+	})
+
+	it('places a Scenario listed only for its rows by the outline like any other node', () => {
+		const order = outlineOrder([{ id: 's2' }, { id: 's1' }])
+		const summary = summarizeChanges([node('s1', 'scenario', 'modified'), node('row-1', 'exampleRow', 'added', { holder: 's2' })], order)
+		expect(summary.groups[0]!.items.map(item => item.id)).toEqual(['s2', 's1'])
+	})
+
+	it('keeps an added or restored Scenario\'s own status when it comes with rows', () => {
+		const summary = summarizeChanges([
+			node('s1', 'scenario', 'added'),
+			node('row-1', 'exampleRow', 'added', { holder: 's1' }),
+			node('s2', 'scenario', 'restored'),
+			node('row-2', 'exampleRow', 'restored', { holder: 's2' }),
+		])
+		expect(summary.groups[0]!.items).toEqual([
+			{ id: 's1', kind: 'scenario', status: 'added', details: [], rows: [{ status: 'added', count: 1 }] },
+			{ id: 's2', kind: 'scenario', status: 'restored', details: [], rows: [{ status: 'restored', count: 1 }] },
+		])
+	})
+
+	it('counts the rows of a Scenario added and then soft-deleted in the same change set apart from plain additions', () => {
+		const [item] = summarizeChanges([
+			node('s1', 'scenario', 'added', { deleted: true }),
+			node('row-1', 'exampleRow', 'added', { holder: 's1', deleted: true }),
+			node('row-2', 'exampleRow', 'added', { holder: 's1', deleted: true }),
+		]).groups[0]!.items
+		expect(item).toEqual({ id: 's1', kind: 'scenario', status: 'addedDeleted', details: [], rows: [{ status: 'addedDeleted', count: 2 }] })
+	})
+
+	it('lists the holder of an embedded node of an unknown kind under the other kinds', () => {
+		const summary = summarizeChanges([node('cell-1', 'tableCell', 'modified', { holder: 'h1' })])
+		expect(summary.total).toBe(1)
+		expect(summary.groups).toEqual([{ kind: 'other', counts: [{ status: 'modified', count: 1 }], items: [{ id: 'h1', kind: 'other', status: 'modified', details: [], rows: [{ status: 'modified', count: 1 }] }] }])
+	})
+
 	it('keeps only the changed files that hold no node and are not the Workspace settings', () => {
 		expect(nonNodePaths(['workspace.json', 'semantic/a.json', 'assets/logo.png', 'notes.txt'], [{ file: 'semantic/a.json' }, {}])).toEqual(['assets/logo.png', 'notes.txt'])
 	})
