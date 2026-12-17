@@ -2076,7 +2076,9 @@
         "submit": "Open thread",
         "done": "Thread opened.",
         "failed": "Could not open the thread."
-      }
+      },
+      "elsewhereActive": "{n} more open thread is on a node under “What changed”; use the number next to the node. | {n} more open threads are on nodes under “What changed”; use the number next to each node.",
+      "elsewhere": "{n} more thread is on a node under “What changed”; use the icon next to the node. | {n} more threads are on nodes under “What changed”; use the icon next to each node."
     },
     "mentions": {
       "label": "Mention",
@@ -2117,6 +2119,22 @@
     },
     "side": {
       "label": "Status, approvals and review threads"
+    },
+    "nodeThreads": {
+      "title": "Review threads on this node in this change set",
+      "description": "Threads anchored on this node and its example rows that belong to this change set, opened by people or Agents. A blocking thread that is still open stops the merge.",
+      "empty": "This node has no review threads in this change set.",
+      "emptyActive": "This node has no review threads that are still open in this change set.",
+      "open": {
+        "label": "Open a thread on this node",
+        "blockingLegend": "Does it block the merge?"
+      },
+      "specLink": "See this node on the semantic Spec page",
+      "removed": "This node is removed in this change set. You can read its earlier threads but not open new ones.",
+      "pin": {
+        "open": "Open a thread on “{node}”",
+        "show": "Threads on “{node}” ({n}) | Threads on “{node}” ({n})"
+      }
     }
   },
   "branches": {

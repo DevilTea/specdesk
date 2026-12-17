@@ -803,9 +803,13 @@ describe('the change set detail page targets (Rule 01a116f0-9461-77fe-8ce2-ee89b
 		for (const touch of [false, true]) {
 			const { context, page } = await signedIn(server.account, touch)
 			try {
-				await fakeChangeSet(page, () => detailOf({ overlaps: [{ changeSetId: '01970000-0000-7000-8000-000000000002', title: 'Another', paths: ['workspace.json'] }], mergeClaimCommit: 'd'.repeat(40), backup: { backedUpAt: NOW, divergedAt: NOW, divergedCommit: null } }))
+				// 改了一個 Rule：那一行有留言 pin（D449 (3)），也要夠大。
+				const nodes = [{ id: 'rule-1', kind: 'rule', file: 'semantic/rule-1.json', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false }]
+				const outline = [{ kind: 'feature', id: 'feature-1', title: 'Approve a change set', rules: [{ id: 'rule-1', statement: 'Approvals need the latest write' }] }]
+				await fakeChangeSet(page, () => detailOf({ overlaps: [{ changeSetId: '01970000-0000-7000-8000-000000000002', title: 'Another', paths: ['workspace.json'] }], mergeClaimCommit: 'd'.repeat(40), backup: { backedUpAt: NOW, divergedAt: NOW, divergedCommit: null } }), () => evaluation(), { nodes, outline })
 				await go(page, detailPath())
 				await page.locator('[data-change-set-overlaps]').waitFor({ timeout: 15_000 })
+				await page.locator('[data-change-node="rule-1"] [data-change-node-pin]').waitFor({ state: 'attached', timeout: 15_000 })
 				await page.locator('[data-content-diff]').waitFor({ timeout: 15_000 })
 				const minimum = touch ? 44 : 24
 				findings.push(...(await page.evaluate((min) => {
