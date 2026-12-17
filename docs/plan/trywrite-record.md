@@ -53,7 +53,7 @@ owner 2026-12-17 選了「先試寫規格，第 2 階段只做設計」（handof
 
 ## 6. 還沒做的
 
-- 審查、核准、merge 這個變更集；merge 時平台直接 push 到 `specdesk-spec`（D401、D444）。2026-12-17 起照 D452 由 homelab 的工作階段用 `temp_claude` 審查，merge 由誰做還沒有定（D452 (5)）。
+- 審查、核准、merge 這個變更集；merge 時平台直接 push 到 `specdesk-spec`（D401、D444）。2026-12-17 起照 D452 由 homelab 的工作階段用 `temp_claude` 審查，owner 回覆「核准後一起 merge」，核准之後由審的一方 merge。
 - 審查完之後在 Workbench 撤銷這張試寫用的 Agent token（寫的工作階段建議的；token 目前只放在那台 devbox 上權限 600 的暫存檔）。
 - ~~§2 的兩點要 owner 決定，改 RFC 之後回頭改規格。~~ 2026-12-17 定案（D450），RFC 已改；規格同一天寫進這個變更集（寫入 7）。
 - ~~決策表「token 的權限」裡「Agent token 選定了核准權限」那一列宣告成 `infeasible`（D451 (7)）。~~ 2026-12-17 寫進這個變更集（寫入 7）。
