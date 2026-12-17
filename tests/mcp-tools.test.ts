@@ -226,3 +226,22 @@ describe('reading a noun by key (F-02 acceptance 3; 24 §1, D341)', () => {
 		expect(calls.map(call => [call[0], call[2], call[3]])).toEqual([['nodeByKey', changeSetId, 'orderId'], ['node', changeSetId, nodeId]])
 	})
 })
+
+// trywrite-record.md §4：寫的工作階段要從 write_semantic_nodes 的說明知道 Lifecycle key 檢視的寫法、根是 FSM 時狀態欄的名稱、enum 值和 `in` 的寫法
+// （skill authoring.md §14 指向這份說明）。寫法本身的行為由 lifecycle-key-view、examples-columns、decision-table-key-view、expression-key-view 的測試鎖住。
+describe('the write_semantic_nodes description (trywrite-record §4)', () => {
+	it('spells out Lifecycle keys, the state column name, enum values and in', () => {
+		const description = MCP_TOOLS.find(item => item.name === 'write_semantic_nodes')!.description
+		// Lifecycle 的 key 檢視和 key 的規則（11 §7.2，D342）。
+		expect(description).toContain('root: <machine key>')
+		expect(description).toContain('The Lifecycle itself has no key')
+		expect(description).toContain('English camelCase name starting with a lowercase letter')
+		// 根是 FSM 時狀態欄的名稱是根機器的 key（examples-columns.ts、decision-table-key-view.ts 的 lifecycleColumnDisplay）。
+		expect(description).toContain('by the root machine\'s key when the root is an FSM')
+		// enum 字面值和儲存格的寫法（D358、D374）。
+		expect(description).toContain('{ literal: { type: enum, value: "IN_PROGRESS" } }')
+		expect(description).toContain('the plain value string ("IN_PROGRESS")')
+		// in 的形狀（bedrock/expression：第二個引數是不空的陣列）。
+		expect(description).toContain('in is { op: in, args: [<expression>, [<option>, …]] }')
+	})
+})
