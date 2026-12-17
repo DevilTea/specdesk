@@ -44,6 +44,7 @@ Do not confuse it with the `source` of a column: in a decision table input or an
 ```
 
   Evaluating such a count on examples works like any formula. A proof over it does not scale: a property or an anchor's sampled Predicate built on filtered sums usually exhausts the proof limit once the list can hold about 5 or more items (with the platform's default limit; whoever runs the instance can raise it), so its evidence stops at examples or sampled, not proved. This is the expected result, not an error in the Rule.
+- Reach for a list only when the Rule compares or counts across items. When it holds for each item on its own ("a token's effective permission is selected, held by the owner and allowed by the policy", checked permission by permission), describe one generic item with scalar nouns, such as a boolean per condition, and write the Rule over that item. The checks can then prove it; the same Rule over a list of 36 permissions with filtered sums cannot (D451 (2)).
 - Rows of one examples table share the Scenario's `eventPath`. Rows that need a different event path go in another Scenario. A Scenario uses either an `eventPath` or a state column for a given Lifecycle, not both (D354).
 
 ## 4. Naming discipline
@@ -113,6 +114,7 @@ Decision table rules of thumb:
 
 - Choose the hit policy deliberately: `unique` (one rule per input), `first` (order matters; later rules shadowed by earlier ones are reported), `deny-overrides` (with `deny: { output, values }`). Under `unique` and `deny-overrides` a contradiction is a known contradiction (D392).
 - Declare combinations that cannot happen in `infeasible` with a real `why`, instead of leaving them as gaps; an example row that lands in one is a known contradiction (D379).
+  - Declare them even when another Rule is what makes them impossible: the checker does not compare Rules (D408), so an undeclared impossible row looks like any other row. For example, in a token permissions table, "Agent token × an approve permission selected" cannot happen, because an Agent token is never offered those permissions (22 §1.2); declare that combination `infeasible` with that reason rather than giving it an outcome or leaving it out (D451 (7)).
 - Cells are in the source's unit and grid: `"20000"`, or an interval `{ "gt": "20000" }`, or a list of those.
 
 ```json
@@ -214,6 +216,8 @@ A sentence that fits no pattern usually holds two requirements, or a design deci
 - Every conditional event needs a `condition` Rule, or validate reports `lifecycle.condition_event_unanchored`. An event with no data-dependent guard is not conditional: do not mark it so to "be safe".
 - An `invariant` anchor may link a Predicate (section 7). One Predicate per anchored place (D386).
 - A Rule with no Lifecycle to anchor on is fine. Do not invent a Lifecycle to have somewhere to anchor (section 12).
+- **Rules about creating the subject** (who may create it, what forbids creating it now, such as "a token cannot create a token" or "no new tokens while the project is archived") come before the Lifecycle's initial state, and no anchor reaches there yet; a creation anchor is planned (D451 (3)). Until then write each as a Rule with no anchor, with a Predicate or decision table when there is a condition to check, and say in `notes` that it governs creation.
+- **Side effects of an event** (an entry in the activity log, a notification) are what follows the event: write them as a text Rule with a `data` anchor on that event, using the event-driven pattern above. A text Rule is fine where an error is cheap (D306). What a screen shows around the event (a list of affected items before a confirmation) belongs to the UI spec, not to the semantic spec (D451 (4)).
 
 ## 11. Questions every requirement must answer
 
