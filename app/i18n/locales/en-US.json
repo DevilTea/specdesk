@@ -1080,6 +1080,8 @@
       "daysHelp": "At most {n} day. | At most {n} days.",
       "daysInvalid": "Choose 1 to {n} day. | Choose 1 to {n} days.",
       "permissions": "Permission keys",
+      "permissionsHelp": "Check only the permissions this token needs.",
+      "readOnly": "No permissions checked: this token can only read.",
       "submit": "Create token",
       "failed": "Could not create the token."
     },

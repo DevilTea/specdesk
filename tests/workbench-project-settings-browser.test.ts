@@ -456,6 +456,47 @@ describe('the connection settings (23 §2, §7)', () => {
 })
 
 describe('my tokens (22 §1.2, D179, D186, D198)', () => {
+	it('starts a new token with no permissions, says it is read-only, and keeps only what was checked', async () => {
+		// 專案管理的權限都不能給 Agent token；加上 UX 職責，上限裡才有撰寫類的權限可勾。
+		const roles = await (await api(server.account, 'GET', `/api/projects/${slug()}/roles`)).json() as { roles: { id: string; name: string }[] }
+		const adminRole = roles.roles.find(role => role.name === '專案管理')!
+		const uxRole = roles.roles.find(role => role.name === 'UX')!
+		expect((await api(server.account, 'PATCH', `/api/projects/${slug()}/members/${server.account.id}`, { roleIds: [adminRole.id, uxRole.id] })).status).toBe(200)
+		const { context, page } = await signedIn(server.account)
+		try {
+			await go(page, `/projects/${slug()}/tokens`)
+			await page.locator('[data-token-policy]').waitFor({ timeout: 15_000 })
+			await page.locator('[data-token-create]').click()
+			await page.locator('[data-token-form]').waitFor()
+			// 一開始不勾任何權限（沒勾就是唯讀），不會替成員帶上寫入或交付的權限。
+			expect(await page.locator('[data-token-form] [data-permission][aria-pressed="true"]').count()).toBe(0)
+			expect(await page.locator('[data-token-permissions-help]').innerText()).toContain('can only read')
+			// 說明在建立按鈕旁邊，一打開就看得到，不用捲到表單底部。
+			const help = (await page.locator('[data-token-permissions-help]').boundingBox())!
+			expect(help.y + help.height).toBeLessThanOrEqual(page.viewportSize()!.height)
+			const key = page.locator('[data-token-form] [data-permission]:not([disabled])').first()
+			const chosen = (await key.getAttribute('data-permission'))!
+			await key.click()
+			expect(await page.locator('[data-token-permissions-help]').innerText()).not.toContain('can only read')
+			// 換類型再換回來：上限變了也不會替成員勾回其他權限。
+			await page.locator('[data-token-type]').getByText('Personal token', { exact: true }).click()
+			await page.locator('[data-token-type]').getByText('Agent token', { exact: true }).click()
+			expect(await page.locator('[data-token-form] [data-permission][aria-pressed="true"]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-permission')))).toEqual([chosen])
+			await page.locator('[data-token-name]').fill('one key agent')
+			await page.locator('[data-token-submit]').click()
+			await page.locator('[data-token-reveal-done]').click()
+			await page.locator('[data-token="one key agent"]').waitFor({ timeout: 10_000 })
+			const listed = await (await api(server.account, 'GET', `/api/projects/${slug()}/tokens`)).json() as { tokens: { name: string; selected: string[] }[] }
+			expect(listed.tokens.find(token => token.name === 'one key agent')?.selected).toEqual([chosen])
+		}
+		finally {
+			// 還在處理的 route 不能在關掉之後才讀回應。
+			await page.unrouteAll({ behavior: 'ignoreErrors' })
+			await context.close()
+			await api(server.account, 'PATCH', `/api/projects/${slug()}/members/${server.account.id}`, { roleIds: [adminRole.id] })
+		}
+	}, 90_000)
+
 	it('adjusts a token\'s name and role restriction, removes the restriction, and revokes it', async () => {
 		const roles = await (await api(server.account, 'GET', `/api/projects/${slug()}/roles`)).json() as { roles: { id: string; name: string }[] }
 		const adminRole = roles.roles.find(role => role.name === '專案管理')!
