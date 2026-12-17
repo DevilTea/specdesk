@@ -16,6 +16,8 @@
 
 ## 怎麼讀
 
+想先看 Story、Feature、Rule 和 Scenario 怎麼接起來，或規格怎麼連到 UI、API 與測試，見 [規格導覽：階層、格式與組合](../spec-composition-guide.md)。
+
 1. 先讀 [01 生命週期](01-lifecycle.md)，了解產品要帶使用者走過哪些階段、各階段之間有哪些關卡。
 2. 再讀 [02 區塊地圖](02-domain-map.md)，了解各區塊負責管理什麼、誰是權威來源。
 3. 各區塊的細節在 `domains/`，跨區塊的機制在 `cross-cutting/`。
