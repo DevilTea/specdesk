@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, shallowRef, watch } from 'vue'
+import { computed, onMounted, shallowRef, useId, watch } from 'vue'
 import { useI18n } from '#imports'
 import type { ReviewAt, ReviewThreadView } from '../../../src/server/projects/reviews'
 import WbChoiceGroup from '../workbench/WbChoiceGroup.vue'
@@ -28,6 +28,8 @@ import type { ThreadsTarget, ThreadViewer } from '../../utils/review-threads'
  * - 留言串有任何改變（新訊息、狀態、阻擋性）都通知父元件（`changed`）：合併前的清單要重新讀擋 merge 的留言串。
  * - 變更集頁上錨定在節點、主題或資源上的留言串可以讀、回覆和定案；主題和資源的畫面還不能開留言串。
  * - 寫訊息時可以挑要 mention 的成員和職責（27 §5）：候選由頁面讀一次（`mentions`），傳給這裡和每個留言串，不是每串各讀一次。
+ * - 變更集頁「改了什麼」裡節點上的 pin（D449 (3)）：節點的寫法帶 `changeSetId` 時只列屬於這個變更集的、錨定在這個節點上的留言串。
+ *   右欄的「討論」用 `elsewhere` 傳有 pin 的節點：那些節點上的留言串不重複列，只寫一行另外有幾串。
  */
 const props = defineProps<{
 	/** `…/review-threads`。 */
@@ -43,6 +45,8 @@ const props = defineProps<{
 	viewer: ThreadViewer
 	/** mention 的候選（頁面讀一次）。 */
 	mentions: MentionSource
+	/** 變更集頁：這些節點在「改了什麼」有自己的 pin，錨定在它們上面的留言串不列在這裡（D449 (3)）。 */
+	elsewhere?: ReadonlySet<string>
 }>()
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
@@ -51,9 +55,19 @@ const feedback = useWorkbenchFeedback()
 const onNode = computed(() => 'node' in props.target)
 /** 只看例子表的一列（從列上的 pin 打開，D435 (7)）。 */
 const focusRow = computed(() => 'node' in props.target ? props.target.row : undefined)
-/** 兩邊不同的文字：變更集頁在 `changeSet.threads`，語意規格分頁在 `spec.threads`（只看一列時在 `spec.threads.row`）；其他共用 `changeSet.threads`。 */
-const copy = (key: string, values: Record<string, unknown> = {}): string => t(`${!onNode.value ? 'changeSet.threads' : focusRow.value === undefined ? 'spec.threads' : 'spec.threads.row'}.${key}`, values)
-const targetKey = computed(() => 'node' in props.target ? `node:${props.target.node}:${props.target.row ?? ''}` : `change-set:${props.target.changeSetId}`)
+/**
+ * 各處不同的文字：變更集頁在 `changeSet.threads`，變更集頁節點上的 pin 在 `changeSet.nodeThreads`，語意規格分頁在 `spec.threads`（只看一列時在
+ * `spec.threads.row`）；其他共用 `changeSet.threads`。
+ */
+const copySpace = computed(() => {
+	if (!('node' in props.target)) return 'changeSet.threads'
+	if (focusRow.value !== undefined) return 'spec.threads.row'
+	return props.target.changeSetId === undefined ? 'spec.threads' : 'changeSet.nodeThreads'
+})
+const copy = (key: string, values: Record<string, unknown> = {}): string => t(`${copySpace.value}.${key}`, values)
+const targetKey = computed(() => 'node' in props.target ? `node:${props.target.node}:${props.target.row ?? ''}:${props.target.changeSetId ?? ''}` : `change-set:${props.target.changeSetId}`)
+/** 同一頁可能有兩個面板（右欄和側邊），標題的 ID 不能重複。 */
+const headingId = useId()
 
 type Filter = 'active' | 'all'
 const filter = shallowRef<Filter>('active')
@@ -61,7 +75,10 @@ const filterItems = computed(() => (['active', 'all'] as const).map(value => ({ 
 
 const PAGE = 100
 type Listing = Readonly<{ threads: readonly ReviewThreadView[]; nextCursor?: string }>
-const listedBy = (): Record<string, string> => 'node' in props.target ? { anchorKind: 'node', anchorId: props.target.node, ...(props.target.row === undefined ? {} : { anchorRow: props.target.row }) } : { changeSetId: props.target.changeSetId }
+const listedBy = (): Record<string, string> => {
+	if (!('node' in props.target)) return { changeSetId: props.target.changeSetId }
+	return { anchorKind: 'node', anchorId: props.target.node, ...(props.target.row === undefined ? {} : { anchorRow: props.target.row }), ...(props.target.changeSetId === undefined ? {} : { changeSetId: props.target.changeSetId }) }
+}
 const page = (cursor?: string) => $fetch<Listing>(props.api, { query: { ...listedBy(), limit: PAGE, ...(filter.value === 'active' ? { states: 'open,ready' } : {}), ...(cursor === undefined ? {} : { cursor }) }, cache: 'no-store' })
 /** 已經讀了幾頁：重新讀時讀回同樣多頁，「載入更多」之後的內容不會消失。 */
 const pages = shallowRef(1)
@@ -79,7 +96,11 @@ const listing = useResource(async (): Promise<Listing> => {
 onMounted(() => { void listing.refresh() })
 watch(() => [props.api, targetKey.value, filter.value], () => { pages.value = 1; void listing.refresh() })
 watch(() => props.version, () => { void listing.refresh() })
-const threads = computed(() => listing.data.value?.threads.filter(thread => thread.kind === 'review'))
+const reviewThreads = computed(() => listing.data.value?.threads.filter(thread => thread.kind === 'review'))
+const pinned = (thread: ReviewThreadView) => props.elsewhere !== undefined && 'node' in thread.anchor && props.elsewhere.has(thread.anchor.node)
+const threads = computed(() => reviewThreads.value?.filter(thread => !pinned(thread)))
+/** 讀到的留言串裡，在「改了什麼」節點的 pin 上的有幾串（照現在的篩選）。 */
+const elsewhereCount = computed(() => reviewThreads.value?.filter(pinned).length ?? 0)
 function more(): void {
 	pages.value += 1
 	void listing.refresh()
@@ -137,12 +158,13 @@ async function open(): Promise<void> {
 <template>
   <section
     class="space-y-3 rounded-lg border border-default p-4"
-    aria-labelledby="threads-heading"
+    :aria-labelledby="headingId"
     data-review-threads-panel
   >
     <div class="space-y-1">
       <h3
-        id="threads-heading"
+        :id="headingId"
+        data-threads-heading
         class="text-sm font-semibold text-highlighted"
       >
         {{ copy('title') }}
@@ -166,14 +188,14 @@ async function open(): Promise<void> {
       @retry="listing.refresh()"
     />
     <p
-      v-else-if="threads && threads.length === 0"
+      v-else-if="threads && threads.length === 0 && elsewhereCount === 0"
       class="text-xs text-muted"
       data-threads-empty
     >
       {{ filter === 'active' ? copy('emptyActive') : copy('empty') }}
     </p>
     <ul
-      v-else-if="threads"
+      v-else-if="threads && threads.length"
       class="divide-y divide-default"
       :aria-label="copy('title')"
       data-thread-list
@@ -196,6 +218,13 @@ async function open(): Promise<void> {
       role="status"
     >
       {{ t('common.loading') }}
+    </p>
+    <p
+      v-if="!listing.error.value && elsewhereCount > 0"
+      class="text-xs text-muted"
+      data-threads-elsewhere
+    >
+      {{ t(filter === 'active' ? 'changeSet.threads.elsewhereActive' : 'changeSet.threads.elsewhere', { n: elsewhereCount }, elsewhereCount) }}
     </p>
     <UButton
       v-if="listing.data.value?.nextCursor"

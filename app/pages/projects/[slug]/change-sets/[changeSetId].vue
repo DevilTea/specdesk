@@ -32,7 +32,7 @@ import { useReadingLayer } from '../../../../composables/useReadingLayer'
 import { impactMergeState } from '../../../../utils/impact-view'
 import { blockedBeforeMerge, mergeChecklist } from '../../../../utils/merge-checklist'
 import { MERGE_STATUS_SENTENCES, mergeStatus } from '../../../../utils/merge-status'
-import { blockingThreadCount, type ThreadViewer } from '../../../../utils/review-threads'
+import { blockingThreadCount, nodeThreadCounts, type NodeThreadsTarget, type ThreadViewer } from '../../../../utils/review-threads'
 import { describeFetchError } from '../../../../utils/fetch-error'
 import { copyText } from '../../../../utils/copy-text'
 
@@ -129,7 +129,7 @@ const notFound = computed(() => detail.error.value?.statusCode === 404)
 
 async function refreshAll(): Promise<void> {
 	await detail.refresh()
-	if (open.value) await Promise.all([evaluation.refresh(), blockers.refresh(), impactConfirmations.refresh()])
+	if (open.value) await Promise.all([evaluation.refresh(), blockers.refresh(), impactConfirmations.refresh(), nodePins.refresh()])
 }
 onMounted(() => { void refreshAll(); void mentions.refresh() })
 watch(changeSetId, () => { serverResult.value = undefined; void refreshAll() })
@@ -190,6 +190,64 @@ async function threadsChanged(): Promise<void> {
 const specNodeLink = (id: string): RouteLocationRaw => ({ path: `/projects/${encodeURIComponent(context.slug.value)}/spec`, query: { changeSetId: changeSetId.value, node: id } })
 /** 照畫面上顯示的那個變更集（不是網址上的）：換頁時舊的內容還在畫面上的那一小段，動作不會帶到新的變更集。 */
 const threadAt = computed<ReviewAt>(() => !cs.value ? { changeSetId: changeSetId.value } : open.value ? { changeSetId: cs.value.id } : { branch: cs.value.targetBranch })
+
+/**
+ * 「改了什麼」裡節點上的留言 pin（D449 (3)）：數屬於這個變更集、還開著的 Review 留言串，錨定在節點（和它的例子列）上的算進那個節點。
+ * 一頁 100 串、最多讀 10 頁；讀不到時 pin 照舊顯示（數量當成 0），錯誤由側邊的面板顯示。點了 pin 在側邊打開那個節點在這個變更集的留言串，
+ * 有改變或關起來時重數。有 pin 的節點不在右欄的「討論」重複列（`pinnedNodes`）。
+ */
+const PIN_PAGES = 10
+type PinListing = Readonly<{ threads: readonly ReviewThreadView[]; nextCursor?: string }>
+const nodePins = useResource(async () => {
+	const id = changeSetId.value
+	const threads: ReviewThreadView[] = []
+	let cursor: string | undefined
+	for (let page = 0; page < PIN_PAGES; page++) {
+		const found = await $fetch<PinListing>(context.api('/review-threads'), { query: { changeSetId: id, states: 'open,ready', limit: 100, ...(cursor === undefined ? {} : { cursor }) }, cache: 'no-store' })
+		threads.push(...found.threads)
+		cursor = found.nextCursor
+		if (cursor === undefined) break
+	}
+	return { changeSetId: id, counts: nodeThreadCounts(threads) }
+}, t('changeSet.threads.loadError'))
+const pinCounts = computed<ReadonlyMap<string, number>>(() => nodePins.data.value?.changeSetId === changeSetId.value ? nodePins.data.value.counts : new Map())
+const pinnedNodes = shallowRef<ReadonlySet<string>>(new Set())
+const nodeThreads = shallowRef<NodeThreadsTarget>()
+const nodeThreadsOpen = shallowRef(false)
+watch(nodeThreadsOpen, (shown) => { if (!shown) void nodePins.refresh() })
+watch(changeSetId, () => { nodeThreadsOpen.value = false })
+function openNodeThreads(node: NodeThreadsTarget): void {
+	nodeThreads.value = node
+	nodeThreadsOpen.value = true
+	void readNodeRows(node)
+}
+/** Scenario 的例子列（給側邊的面板寫列的名稱、選要開在哪一列）：讀這個變更集版本的節點；讀不到時只用 ID。 */
+const nodeRows = shallowRef<Readonly<{ node: string; rows: readonly Readonly<{ id: string; title?: string }>[] }>>()
+async function readNodeRows(node: NodeThreadsTarget): Promise<void> {
+	if (node.kind !== 'scenario' || node.removed || !cs.value) return
+	try {
+		const found = await $fetch<Readonly<{ node: Readonly<{ data?: Readonly<Record<string, unknown>> }> }>>(context.api(`/semantic/nodes/${encodeURIComponent(node.id)}`), { query: { changeSetId: cs.value.id }, cache: 'no-store' })
+		const examples = found.node.data?.examples
+		const listed = examples !== null && typeof examples === 'object' && !Array.isArray(examples) && Array.isArray((examples as { rows?: unknown }).rows) ? (examples as { rows: unknown[] }).rows : []
+		const rows = listed.flatMap((row) => {
+			if (row === null || typeof row !== 'object' || Array.isArray(row)) return []
+			const { id, title } = row as { id?: unknown; title?: unknown }
+			return typeof id === 'string' && id !== '' ? [{ id, ...(typeof title === 'string' && title !== '' ? { title } : {}) }] : []
+		})
+		if (nodeThreads.value?.id === node.id) nodeRows.value = { node: node.id, rows }
+	}
+	catch { /* 只用 ID */ }
+}
+const nodeThreadRows = computed(() => nodeRows.value !== undefined && nodeRows.value.node === nodeThreads.value?.id ? nodeRows.value.rows : [])
+async function discussionChanged(): Promise<void> {
+	await Promise.all([nodePins.refresh(), blockers.refresh()])
+}
+/** 側邊的串有改變時，右欄的「討論」也重新讀（它寫節點上另外有幾串）。 */
+const sheetChanges = shallowRef(0)
+async function nodeThreadsChanged(): Promise<void> {
+	sheetChanges.value += 1
+	await Promise.all([nodePins.refresh(), blockers.refresh()])
+}
 
 /** 我寫過的分類（D23、D178：規則不允許核准自己的修改時，預設不勾只能核准這些分類的職責）。 */
 const authoredCategories = computed(() => (cs.value?.authors ?? []).filter(author => author.accountId === me.value).flatMap(author => author.categories))
@@ -761,7 +819,11 @@ async function copyClaim(commit: string): Promise<void> {
             :write-sequence="cs.writeSequence"
             :paths="contentPaths"
             :node-link="specNodeLink"
+            :thread-counts="pinCounts"
+            :threads-openable="open && !threadViewer.commentRefused && threadViewer.accountId !== undefined"
             @state="(value) => { contentState = value }"
+            @threads="openNodeThreads"
+            @pinned="(nodes) => { pinnedNodes = nodes }"
           />
           <ImpactPanel
             v-if="open"
@@ -1086,16 +1148,61 @@ async function copyClaim(commit: string): Promise<void> {
             :key="cs.id"
             :api="context.api('/review-threads')"
             :target="{ changeSetId: cs.id }"
-            :version="contentVersion"
+            :version="`${contentVersion}:${sheetChanges}`"
             :openable="open"
             :at="threadAt"
             :viewer="threadViewer"
             :mentions="mentions"
-            @changed="blockers.refresh()"
+            :elsewhere="pinnedNodes"
+            @changed="discussionChanged()"
           />
         </aside>
       </div>
     </template>
+
+    <!-- 「改了什麼」裡節點上的 pin 打開的留言串（D449 (3)） -->
+    <USlideover
+      v-if="cs && nodeThreads"
+      v-model:open="nodeThreadsOpen"
+      :title="t('spec.threads.sheet')"
+      :description="nodeThreads.name"
+      data-change-node-threads-sheet
+    >
+      <template #body>
+        <div class="space-y-3">
+          <NuxtLink
+            v-if="!nodeThreads.removed"
+            :to="specNodeLink(nodeThreads.id)"
+            class="inline-flex items-center gap-1 text-sm text-primary underline-offset-2 hover:underline"
+            data-change-node-threads-spec
+          >
+            <UIcon
+              name="i-lucide-arrow-up-right"
+              class="size-4"
+            />
+            {{ t('changeSet.nodeThreads.specLink') }}
+          </NuxtLink>
+          <p
+            v-else
+            class="text-xs text-muted"
+            data-change-node-threads-removed
+          >
+            {{ t('changeSet.nodeThreads.removed') }}
+          </p>
+          <ReviewThreadsPanel
+            :key="`${cs.id}:${nodeThreads.id}`"
+            :api="context.api('/review-threads')"
+            :target="{ node: nodeThreads.id, rows: nodeThreadRows, changeSetId: cs.id }"
+            :version="contentVersion"
+            :openable="open && !nodeThreads.removed"
+            :at="threadAt"
+            :viewer="threadViewer"
+            :mentions="mentions"
+            @changed="nodeThreadsChanged()"
+          />
+        </div>
+      </template>
+    </USlideover>
 
     <WbConfirmDialog
       v-model:open="confirmOpen"

@@ -19,7 +19,7 @@ import { useSpecSectionOpen } from '../../../composables/useSpecSections'
 import { useSpecMode } from '../../../composables/useSpecMode'
 import { provideSpecThreadPins } from '../../../composables/useSpecThreadPins'
 import { diagnosticText } from '../../../utils/diagnostic-copy'
-import type { ThreadViewer } from '../../../utils/review-threads'
+import { THREAD_NODE_KINDS, type ThreadViewer } from '../../../utils/review-threads'
 import { buildOutlineTree, outlineNames, type SpecSource } from '../../../utils/spec-view'
 
 /**
@@ -140,8 +140,6 @@ function onShownCommit(gitCommit: string): void {
 }
 
 // ---- 節點上的留言串（D422）----
-/** 可以開留言串的節點種類（27 §3；`src/server/projects/reviews.ts` 的 NODE_KINDS）。 */
-const THREAD_NODE_KINDS: ReadonlySet<string> = new Set(['story', 'feature', 'rule', 'scenario', 'noun', 'lifecycle'])
 const threadViewer = computed<ThreadViewer>(() => ({
 	accountId: context.membership.value ? access.account.value?.id : undefined,
 	permissions: context.membership.value?.permissions ?? [],

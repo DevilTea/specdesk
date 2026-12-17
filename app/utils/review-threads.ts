@@ -28,10 +28,30 @@ export type ThreadViewer = Readonly<{
  * - 變更集頁：屬於這個變更集的留言串，新的錨定在變更集上（P1-27）。
  * - 語意規格分頁：錨定在這個節點（和它的例子列）上的留言串，不分在哪個版本開的；新的錨定在節點上，例子表的一列用 `{ node, row }`（D422）。
  *   給了 `row` 時只看例子表的那一列：只列錨定在那一列的，新的也開在那一列（從列上的 pin 打開，D435 (7)）。
+ * - 變更集頁「改了什麼」裡節點上的 pin（D449 (3)）：節點的寫法加上 `changeSetId`，只列屬於那個變更集的（錨定在這個節點和它的例子列上）。
  */
 export type ThreadsTarget =
 	| Readonly<{ changeSetId: string }>
-	| Readonly<{ node: string; rows: readonly Readonly<{ id: string; title?: string }>[]; row?: string }>
+	| Readonly<{ node: string; rows: readonly Readonly<{ id: string; title?: string }>[]; row?: string; changeSetId?: string }>
+
+/** 可以開留言串的語意節點種類（27 §3；`src/server/projects/reviews.ts` 的 NODE_KINDS）：語意規格分頁和變更集頁的 pin 只放在這些節點上。 */
+export const THREAD_NODE_KINDS: ReadonlySet<string> = new Set(['story', 'feature', 'rule', 'scenario', 'noun', 'lifecycle'])
+
+/** 變更集頁「改了什麼」裡按了 pin 的節點（D449 (3)）：名稱給側邊的標題用，已經移除的節點只能看、不能開新的留言串。 */
+export type NodeThreadsTarget = Readonly<{ id: string; name: string; kind: string; removed: boolean }>
+
+/**
+ * 每個語意節點上還開著的留言串有幾串（變更集頁的 pin，D449 (3)）：只數人和 Agent 開的 Review 留言串（影響確認串在影響區塊），錨定在例子列上
+ * 的算進它的節點（D382）。傳進來的應該已經只有 `open`、`ready`。
+ */
+export function nodeThreadCounts(threads: readonly Pick<ReviewThreadView, 'kind' | 'anchor'>[]): ReadonlyMap<string, number> {
+	const counts = new Map<string, number>()
+	for (const thread of threads) {
+		if (thread.kind !== 'review' || !('node' in thread.anchor)) continue
+		counts.set(thread.anchor.node, (counts.get(thread.anchor.node) ?? 0) + 1)
+	}
+	return counts
+}
 
 export type ThreadActions = Readonly<{
 	reply: boolean

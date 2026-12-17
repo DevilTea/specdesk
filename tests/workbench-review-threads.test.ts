@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { blockingThreadCount, mayFinalizeThread, threadActions, threadAnchorKind, threadAnchorTarget, type ThreadViewer } from '../app/utils/review-threads'
+import { blockingThreadCount, mayFinalizeThread, nodeThreadCounts, threadActions, threadAnchorKind, threadAnchorTarget, type ThreadViewer } from '../app/utils/review-threads'
 
 // 驗收依據：27 §2（狀態：誰能標 ready、resolve、dismiss、退回 ready）、27 §3（阻擋性）、22 §1.1（定案權限）、22 §3（沒有開著的
 // 阻擋性留言串）、D122、D125、D126、D167、D288。這裡只是 Workbench 顯示或停用按鈕的依據，伺服器照樣每個請求重新檢查。
@@ -77,5 +77,19 @@ describe('the threads that block a merge (22 §3, D126)', () => {
 			{ kind: 'review', state: 'dismissed', blocking: true },
 			{ kind: 'impact', state: 'open', blocking: true },
 		])).toBe(2)
+	})
+})
+
+describe('the thread pins on the nodes under “What changed” (D449 (3))', () => {
+	it('counts review threads per node, rows into their node, and leaves out impact threads and threads on other anchors', () => {
+		const counts = nodeThreadCounts([
+			{ kind: 'review', anchor: { node: 'rule-1' } },
+			{ kind: 'review', anchor: { node: 'scenario-1', row: 'row-1' } },
+			{ kind: 'review', anchor: { node: 'scenario-1' } },
+			{ kind: 'impact', anchor: { changeSetId: 'cs-1' } },
+			{ kind: 'review', anchor: { changeSetId: 'cs-1' } },
+			{ kind: 'review', anchor: { topicId: 'topic-1' } },
+		] as never)
+		expect([...counts]).toEqual([['rule-1', 1], ['scenario-1', 2]])
 	})
 })

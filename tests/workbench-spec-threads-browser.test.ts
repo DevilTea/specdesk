@@ -141,6 +141,15 @@ async function threadsOn(nodeId: string): Promise<Thread[]> {
 	return (await response.json() as { threads: Thread[] }).threads
 }
 
+type ToolResult = { node: { data: Record<string, unknown> }; resource: { revision: string } }
+/** Agent 用 MCP 寫變更集（和 tests/workbench-impact-browser.test.ts 相同的做法）。 */
+async function mcp(name: string, args: unknown): Promise<ToolResult> {
+	const response = await fetch(`${server.origin}/projects/${slug}/mcp`, { method: 'POST', headers: { 'authorization': `Bearer ${agentToken}`, 'accept': 'application/json, text/event-stream', 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) })
+	const text = await response.text()
+	const data = text.split('\n').find(line => line.startsWith('data: '))?.slice(6) ?? text
+	return (JSON.parse(data) as { result: { structuredContent: ToolResult } }).result.structuredContent
+}
+
 describe('threads on a node in the semantic spec tab (D422; phase 1 exit condition 2, step 3)', () => {
 	it('opens a blocking thread on a Rule in an open change set, shows the Agent marking it ready, and resolves it with a Decision', async () => {
 		// 第 3 步：人在變更集的預覽上開阻擋性的串，擋這個變更集的 merge（27 §3）。
@@ -152,7 +161,7 @@ describe('threads on a node in the semantic spec tab (D422; phase 1 exit conditi
 		try {
 			const panel = await openNode(page, ids.r1!, changeSetId)
 			await panel.locator('[data-threads-empty]').waitFor({ timeout: 15_000 })
-			expect((await panel.locator('#threads-heading').innerText()).trim()).toBe('Review threads on this node')
+			expect((await panel.locator('[data-threads-heading]').innerText()).trim()).toBe('Review threads on this node')
 			// Rule 沒有例子表：不給選對象。
 			expect(await panel.locator('[data-thread-open-where]').count()).toBe(0)
 			const form = panel.locator('[data-thread-open-form]')
@@ -208,7 +217,7 @@ describe('threads on a node in the semantic spec tab (D422; phase 1 exit conditi
 			// 按「訪客」那一列的 pin：面板只看那一列，對象固定，不給選。
 			const panel = await openNode(page, ids.s2!, undefined, guest.id)
 			await panel.locator('[data-threads-empty]').waitFor({ timeout: 15_000 })
-			expect((await panel.locator('#threads-heading').innerText()).trim()).toBe('Review threads on this example row')
+			expect((await panel.locator('[data-threads-heading]').innerText()).trim()).toBe('Review threads on this example row')
 			expect(await panel.locator('[data-thread-open-where]').count()).toBe(0)
 			await panel.locator('[data-thread-open-blocking] [data-choice="advisory"]').click()
 			await panel.locator('[data-thread-open-body]').fill('Should a visitor with a pass be allowed?')
@@ -249,6 +258,68 @@ describe('threads on a node in the semantic spec tab (D422; phase 1 exit conditi
 			await node.locator('[data-spec-reading-full]').click()
 			await hint.waitFor({ state: 'detached' })
 			await node.locator('[data-spec-mode="author"]').click()
+		}
+		finally {
+			await close(context, page)
+		}
+	}, 120_000)
+})
+
+describe('pins on the nodes under “What changed” on the change set page (D449 (3))', () => {
+	it('counts only this change set\'s open threads on each node, lists them beside the page, and keeps them out of the discussion column', async () => {
+		const created = await api('POST', `/api/projects/${slug}/change-sets`, { title: 'Door wording' })
+		expect(created.status, await created.clone().text()).toBe(201)
+		const changeSetId = (await created.json() as { changeSet: { id: string } }).changeSet.id
+		const read = await mcp('get_semantic_node', { changeSetId, id: ids.r1 })
+		await mcp('write_semantic_nodes', { changeSetId, operations: [{ op: 'update', id: ids.r1, data: { ...read.node.data, statement: '只有住戶和房客能開門。' } }], expectedRevisions: { [ids.r1!]: read.resource.revision } })
+		// 三串：main 上的（不屬於這個變更集，不算）、這個變更集上錨定在 r1 的（算進 pin）、錨定在變更集上的（在右欄）。
+		const open = async (body: Record<string, unknown>) => {
+			const response = await api('POST', `/api/projects/${slug}/review-threads`, body)
+			expect(response.status, await response.clone().text()).toBe(201)
+		}
+		await open({ anchor: { node: ids.r1 }, at: { branch: 'main' }, body: 'On main, not this change set.', blocking: false })
+		await open({ anchor: { node: ids.r1 }, at: { changeSetId }, body: 'Do tenants count as residents?', blocking: false })
+		await open({ anchor: { changeSetId }, body: 'Ready for review?', blocking: false })
+		const { context, page } = await signedIn()
+		try {
+			await go(page, `/projects/${slug}/change-sets/${changeSetId}`)
+			const row = page.locator(`[data-change-set-content] [data-change-node="${ids.r1}"]`)
+			const pin = row.locator('[data-change-node-pin]')
+			await expect.poll(() => pin.getAttribute('data-change-node-pin-count'), { timeout: 15_000 }).toBe('1')
+			expect(await pin.getAttribute('aria-label')).toBe('Threads on “\u2068只有住戶和房客能開門。\u2069” (1)')
+
+			// 右欄的討論只列錨定在變更集上的那一串，另外寫節點上還有幾串。
+			const discussion = page.locator('aside [data-review-threads-panel]')
+			await discussion.locator('[data-review-thread]').first().waitFor({ timeout: 15_000 })
+			expect(await discussion.locator('[data-review-thread]').count()).toBe(1)
+			expect(await discussion.locator('[data-review-thread]').innerText()).toContain('Ready for review?')
+			expect((await discussion.locator('[data-threads-elsewhere]').innerText()).trim()).toBe('1 more open thread is on a node under “What changed”; use the number next to the node.')
+
+			// 點 pin：側邊只列這個節點在這個變更集的串，附上到語意 Spec 頁的連結。
+			await pin.click()
+			const sheet = page.getByRole('dialog')
+			const panel = sheet.locator('[data-review-threads-panel]')
+			await panel.locator('[data-review-thread]').first().waitFor({ timeout: 15_000 })
+			expect((await panel.locator('[data-threads-heading]').innerText()).trim()).toBe('Review threads on this node in this change set')
+			expect(await panel.locator('[data-review-thread]').count()).toBe(1)
+			expect(await panel.locator('[data-review-thread]').innerText()).toContain('Do tenants count as residents?')
+			const href = new URL(await sheet.locator('[data-change-node-threads-spec]').getAttribute('href') ?? '', server.origin)
+			expect(href.pathname).toBe(`/projects/${slug}/spec`)
+			expect(href.searchParams.get('node')).toBe(ids.r1)
+			expect(href.searchParams.get('changeSetId')).toBe(changeSetId)
+
+			// 在側邊開新的一串：屬於這個變更集、錨定在 r1；關掉之後 pin 變成 2。
+			await panel.locator('[data-thread-open-blocking] [data-choice="advisory"]').click()
+			await panel.locator('[data-thread-open-body]').fill('Visitors with a pass?')
+			await panel.locator('[data-thread-open-submit]').click()
+			await expect.poll(() => panel.locator('[data-review-thread]').count(), { timeout: 15_000 }).toBe(2)
+			const onR1 = (await threadsOn(ids.r1!)).filter(thread => thread.changeSetId === changeSetId)
+			expect(onR1).toHaveLength(2)
+			expect(onR1.every(thread => thread.anchor.node === ids.r1 && thread.openedOn.changeSetId === changeSetId)).toBe(true)
+			await page.keyboard.press('Escape')
+			await sheet.waitFor({ state: 'detached' })
+			await expect.poll(() => pin.getAttribute('data-change-node-pin-count'), { timeout: 15_000 }).toBe('2')
+			await expect.poll(async () => (await discussion.locator('[data-threads-elsewhere]').innerText()).trim(), { timeout: 15_000 }).toBe('2 more open threads are on nodes under “What changed”; use the number next to each node.')
 		}
 		finally {
 			await close(context, page)

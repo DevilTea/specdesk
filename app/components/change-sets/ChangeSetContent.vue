@@ -8,6 +8,7 @@ import type { SemanticOutlineView } from '../../../src/server/projects/semantic-
 import WbLoadError from '../workbench/WbLoadError.vue'
 import DiffLines from './DiffLines.vue'
 import ReadingMore from './ReadingMore.vue'
+import NodeThreadPin from './NodeThreadPin.vue'
 import { useReadingLayer } from '../../composables/useReadingLayer'
 import { describeFetchError, type FetchErrorDetails } from '../../utils/fetch-error'
 import { lineDiff, stableJson, visibleSegments } from '../../utils/line-diff'
@@ -15,6 +16,7 @@ import { diagnosticText } from '../../utils/diagnostic-copy'
 import { READINESS_CHANGES_PAGE_SIZE, READINESS_CHANGES_PAGES, READINESS_OUTLINE_PAGE_SIZE, READINESS_OUTLINE_PAGES } from '../../utils/readiness-view'
 import { nonNodePaths, outlineOrder, SUMMARY_OPEN_LIMIT, summarizeChanges, type SummaryItem, type SummaryKind, type SummaryStatus } from '../../utils/change-summary'
 import { outlineNames, type OutlineName } from '../../utils/spec-view'
+import { THREAD_NODE_KINDS, type NodeThreadsTarget } from '../../utils/review-threads'
 
 /**
  * 改了什麼（D182：核准帶的是審閱的人看到的寫入序號）：變更集的 base 和變更集現在的內容比較，讓審查的人先看懂改了哪些規格節點。
@@ -29,6 +31,8 @@ import { outlineNames, type OutlineName } from '../../utils/spec-view'
  * - 合併變更集另外讀固定的來源 commit（`sourceApi`，`?at=source`）：顯示來源 → 這個變更集的設定差異，變更集和 base 相同、但來源不同時
  *   明確標出「merge 會捨棄來源的修改」（D127、D180：這正是要核准的原因）。
  * - 不是規格節點、也不是 Workspace 設定的檔案（Asset、主題、範例資料等）只寫數量，路徑收在可以展開的清單裡。
+ * - 留言 pin（D449 (3)）：能開留言串的語意節點每一行有一個 pin，數量（`threadCounts`）由頁面讀，點了通知頁面（`threads`）在側邊打開。
+ *   哪些節點有 pin 也通知頁面（`pinned`），右欄的「討論」就不重複列它們的留言串。
  * - 設定讀不到或不合法時照實顯示診斷，不猜。內容是資料，用 `<pre>` 純文字顯示；看不見的格式字元（bidi 控制字元等）換成看得見的
  *   記號。兩邊太長、算不了差異時改成並排顯示。名稱和路徑只用插值顯示。
  */
@@ -49,8 +53,16 @@ const props = defineProps<{
 	paths: readonly string[]
 	/** 語意規格分頁上一個節點的位置。 */
 	nodeLink: (id: string) => RouteLocationRaw
+	/** 每個節點在這個變更集還開著的留言串有幾串（D449 (3)）；沒給時不顯示 pin。 */
+	threadCounts?: ReadonlyMap<string, number>
+	/** 能不能開新的留言串（變更集還開著）。 */
+	threadsOpenable?: boolean
 }>()
-const emit = defineEmits<{ state: [value: Readonly<{ version: string; status: 'loading' | 'loaded' | 'failed' }>] }>()
+const emit = defineEmits<{
+	state: [value: Readonly<{ version: string; status: 'loading' | 'loaded' | 'failed' }>]
+	threads: [node: NodeThreadsTarget]
+	pinned: [nodes: ReadonlySet<string>]
+}>()
 const { t } = useI18n()
 const layer = useReadingLayer()
 
@@ -160,6 +172,13 @@ function detailText(item: SummaryItem): string | undefined {
 	const list = item.details.map(detail => t(`changeSet.content.summary.detail.${detail}`)).join(separator.value)
 	return item.status === 'minor' ? t('changeSet.content.summary.onlyChanged', { list }) : t('changeSet.content.summary.alsoChanged', { list })
 }
+// ---- 留言 pin（D449 (3)）----
+const pinnable = (kind: SummaryKind, id: string) => props.threadCounts !== undefined && THREAD_NODE_KINDS.has(kind) && !isAsset(id)
+const pinCount = (id: string) => props.threadCounts?.get(id) ?? 0
+const pinnedNodes = computed<ReadonlySet<string>>(() => new Set(props.threadCounts === undefined ? [] : (summary.value?.groups ?? []).filter(group => THREAD_NODE_KINDS.has(group.kind)).flatMap(group => group.items.filter(item => !isAsset(item.id)).map(item => item.id))))
+watch(pinnedNodes, (nodes) => { emit('pinned', nodes) }, { immediate: true })
+const openThreads = (kind: SummaryKind, item: SummaryItem) => emit('threads', { id: item.id, name: titleOf(item.id) ?? item.id, kind, removed: item.status === 'removed' })
+
 /** Rule 分屬不只一個 Feature 時，每一條標出它的 Feature。 */
 const manyParents = computed(() => new Set(summary.value?.groups.find(group => group.kind === 'rule')?.items.map(item => item.parent) ?? []).size > 1)
 const featureName = (id: string) => titleOf(id) ?? id
@@ -284,7 +303,7 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
             <li
               v-for="item in group.items"
               :key="item.id"
-              class="flex items-baseline gap-x-2"
+              class="group flex items-baseline gap-x-2"
               :data-change-node="item.id"
               :data-change-status="item.status"
             >
@@ -334,6 +353,13 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
                   dir="auto"
                 >{{ t('changeSet.content.summary.parent', { feature: featureName(item.parent) }) }}</span>
               </span>
+              <NodeThreadPin
+                v-if="pinnable(group.kind, item.id)"
+                :name="titleOf(item.id) ?? item.id"
+                :count="pinCount(item.id)"
+                :openable="Boolean(threadsOpenable) && item.status !== 'removed'"
+                @open="openThreads(group.kind, item)"
+              />
             </li>
           </ul>
         </details>
