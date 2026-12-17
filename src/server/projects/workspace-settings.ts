@@ -754,7 +754,7 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 
 	async function readAtChangeSetPoint(idOrSlug: string, changeSetId: string, at: unknown, actor: ProjectActor): Promise<WorkspaceSettingsRead> {
 		// 先照讀變更集的規則檢查（不是成員、變更集不存在都在這裡擋下），再看 at：不能拿 at 探測專案或變更集。
-		const changeSet = await options.changeSets().get(idOrSlug, changeSetId, actor)
+		const changeSet = await options.changeSets().view(idOrSlug, changeSetId, actor)
 		const commit = at === 'base' ? changeSet.baseCommit : at === 'source' ? changeSet.source?.commit : undefined
 		if (commit === undefined) throw new WorkspaceSettingsError('workspace.invalid_at', 'A change set can be read at its base (at=base); a merge change set also at its source (at=source). Leave at out to read the change set itself.')
 		const project = await (await options.projects()).findProject(idOrSlug)

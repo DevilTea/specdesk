@@ -1005,9 +1005,16 @@ describe('approving waits for the content (D182)', () => {
 			expect(await files.innerText()).toContain('The list of changed files cannot be read.')
 			expect(await files.innerText()).not.toMatch(/0 changed files|No files changed yet/u)
 			// 第 3 層（閱讀模式下收起來，作者模式全部顯示）展開之後也一樣。
-			if (await files.locator('[data-reading-more]').count() > 0) await files.locator('[data-reading-more]').click()
+			if (await files.locator('[data-reading-more][aria-expanded="false"]').count() > 0) await files.locator('[data-reading-more]').click()
 			await files.getByText('Written by').waitFor({ timeout: 15_000 })
 			expect(await files.innerText()).not.toMatch(/0 changed files|No files changed yet/u)
+			// 沒有寫入就放棄：讀得到，真的沒有改到檔案；關閉的變更集不寫「還沒有」。
+			detail = detailOf({ state: 'abandoned', closedAt: NOW, changedPaths: [], changedPathsAvailable: true })
+			await page.reload()
+			await files.getByText('0 changed files').waitFor({ timeout: 15_000 })
+			if (await files.locator('[data-reading-more][aria-expanded="false"]').count() > 0) await files.locator('[data-reading-more]').click()
+			await files.getByText('No files were changed.').waitFor({ timeout: 15_000 })
+			expect(await files.innerText()).not.toContain('No files changed yet')
 		}
 		finally { await close(context, page) }
 	}, 90_000)

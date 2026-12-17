@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
+import { diagnostics } from '../src/logging/diagnostics'
 import { listAudit } from '../src/platform/accounts/audit'
 import { ChangeSetStore } from '../src/platform/change-sets/store'
 import { parseBackupMessage } from '../src/platform/change-sets/trailers'
@@ -221,11 +222,33 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		git(h.clone, 'reflog', 'expire', '--expire=now', '--all')
 		git(h.clone, 'gc', '--quiet', '--prune=now')
 		expect(() => git(h.clone, 'cat-file', '-e', `${abandoned.headCommit}^{commit}`)).toThrow()
-		expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ state: 'abandoned', changedPaths: [], changedPathsAvailable: false })
-		// 建立者自己也能放棄。
+		const warn = vi.spyOn(diagnostics, 'warn').mockImplementation(() => {})
+		try {
+			expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ state: 'abandoned', changedPaths: [], changedPathsAvailable: false })
+			// 營運的人看得到原因。
+			expect(warn.mock.calls.map(call => String(call[0])).filter(message => message.includes(opened.id))).toEqual([expect.stringContaining(abandoned.headCommit)])
+		}
+		finally { warn.mockRestore() }
+		// 建立者自己也能放棄。沒有寫入就放棄：讀得到，真的沒有改到檔案。
 		const mine = await h.service.open(h.projectId, { title: 'mine' }, writer)
 		expect((await h.service.abandon(h.projectId, mine.id, writer)).state).toBe('abandoned')
+		expect(await h.service.get(h.projectId, mine.id, h.admin)).toMatchObject({ state: 'abandoned', changedPaths: [], changedPathsAvailable: true })
 		expect((await h.service.list(h.projectId, h.admin, { states: ['abandoned'] })).map(item => item.id).sort()).toEqual([opened.id, mine.id].sort())
+	})
+
+	it('says the list of changed files cannot be read when the diff of an open change set fails, logs why and still answers the detail (23 §3)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '讀不到清單' }, h.admin)
+		await writeMarker(h, opened.id, 'zh-TW')
+		// base 不在 clone 裡：git diff 失敗。變更集本身還在，照樣可以用。
+		const missing = 'f'.repeat(40)
+		await database.db.updateTable('change_sets').set({ base_commit: missing }).where('id', '=', opened.id).execute()
+		const warn = vi.spyOn(diagnostics, 'warn').mockImplementation(() => {})
+		try {
+			expect(await h.service.get(h.projectId, opened.id, h.admin)).toMatchObject({ state: 'open', baseCommit: missing, available: true, changedPaths: [], changedPathsAvailable: false })
+			expect(warn.mock.calls.map(call => String(call[0])).filter(message => message.includes(opened.id))).toEqual([expect.stringContaining(missing)])
+		}
+		finally { warn.mockRestore() }
 	})
 
 	it('syncs onto an advanced target without conflicts: replays the change set, keeps the write sequence (D133, D176, D182)', async () => {

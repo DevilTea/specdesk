@@ -448,6 +448,8 @@ export type ChangeSetService = Readonly<{
 	extension: ProjectContextExtension
 	list(idOrSlug: string, actor: ProjectActor, options?: Readonly<{ states?: readonly ChangeSetState[] }>): Promise<readonly ChangeSetView[]>
 	get(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetDetail>
+	/** 和 {@link get} 同樣的讀取檢查，只回變更集本身，不讀 Git 算檔案清單、重疊等詳細資料。 */
+	view(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
 	open(idOrSlug: string, input: Readonly<{ title: unknown; targetBranch?: unknown }>, actor: ProjectActor): Promise<ChangeSetView>
 	rename(idOrSlug: string, id: string, title: unknown, actor: ProjectActor): Promise<ChangeSetView>
 	markReady(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
@@ -1198,6 +1200,13 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		return Promise.all((await store.list(project.id, listOptions.states)).map(viewFor))
 	}
 
+	async function view(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView> {
+		const project = await requireProject(idOrSlug)
+		await resolveActor(project.id, actor)
+		await assertState(project.id, 'changeset.read')
+		return viewFor(await requireChangeSet(project.id, id, false))
+	}
+
 	async function get(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetDetail> {
 		const project = await requireProject(idOrSlug)
 		await resolveActor(project.id, actor)
@@ -1207,19 +1216,17 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const repository = await requireRepository(project.id)
 		const clone = layoutOf(project.id).clone
 		const { paths, available, pathsRead } = await local(async (session) => {
-			const relative = (changed: readonly string[]) => changed.map(path => path.slice(repository.workspacePath.length + 1))
-			if (record.state === 'open') {
-				if (await resolveCommit(session, clone, changeSetRef(record.id)) === undefined) return { paths: [] as string[], available: false, pathsRead: false }
-				const changed = await changedPaths(session, clone, record.baseCommit, record.headCommit, repository.workspacePath).catch(() => undefined)
-				return { paths: changed ? relative(changed) : [], available: true, pathsRead: changed !== undefined }
-			}
+			if (record.state === 'open' && await resolveCommit(session, clone, changeSetRef(record.id)) === undefined) return { paths: [] as string[], available: false, pathsRead: false }
 			// 關閉的變更集（23 §3、27 §7）：已 merge 的用 base 到 merge commit（squash 的樹就是 head 的樹，合併變更集的 Workspace
-			// 也換成 head，D86、23 §5.1）；已放棄的用 base 到 head。commit 已經被清掉、讀不到時標成讀不到，不回報成沒有改到檔案。
+			// 也換成 head，D86、23 §5.1）；已放棄的用 base 到 head。commit 已經被清掉等原因讀不到時記一筆，標成讀不到，不回報成沒有改到檔案，
+			// 詳細頁照樣回應。
 			const to = record.state === 'merged' && record.mergedCommit !== null ? record.mergedCommit : record.headCommit
-			const readable = await resolveCommit(session, clone, to) !== undefined && await resolveCommit(session, clone, record.baseCommit) !== undefined
-			const changed = readable ? await changedPaths(session, clone, record.baseCommit, to, repository.workspacePath).catch(() => undefined) : undefined
-			return { paths: changed ? relative(changed) : [], available: true, pathsRead: changed !== undefined }
-		}).catch(() => record.state === 'open' ? { paths: [] as string[], available: false, pathsRead: false } : { paths: [] as string[], available: true, pathsRead: false })
+			const changed = await changedPaths(session, clone, record.baseCommit, to, repository.workspacePath).catch((error: unknown) => {
+				diagnostics.warn(`specdesk: could not read the files change set ${record.id} (${record.state}) changed from ${record.baseCommit} to ${to}; its detail says the list cannot be read: ${error instanceof ChangeSetGitError ? `(${error.failure}) ${error.detail}` : error instanceof Error ? error.message : String(error)}`)
+				return undefined
+			})
+			return { paths: changed ? changed.map(path => path.slice(repository.workspacePath.length + 1)) : [], available: true, pathsRead: changed !== undefined }
+		}).catch(() => ({ paths: [] as string[], available: record.state !== 'open', pathsRead: false }))
 		const externalCommits = record.kind === 'merge-change-set'
 			? (await store.externalCommits(record.id)).map(item => ({ commit: item.commit, paths: item.paths.map(path => path.slice(repository.workspacePath.length + 1)) }))
 			: []
@@ -3051,6 +3058,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		extension,
 		list,
 		get,
+		view,
 		open,
 		rename,
 		markReady,

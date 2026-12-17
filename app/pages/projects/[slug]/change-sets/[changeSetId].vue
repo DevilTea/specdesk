@@ -971,7 +971,7 @@ async function copyClaim(commit: string): Promise<void> {
                 v-else-if="cs.changedPathsAvailable"
                 class="text-xs text-muted"
               >
-                {{ t('changeSet.files.none') }}
+                {{ open ? t('changeSet.files.none') : t('changeSet.files.noneClosed') }}
               </p>
               <template v-if="cs.kind === 'merge-change-set'">
                 <h4 class="pt-2 text-xs font-semibold text-highlighted">
