@@ -7,6 +7,8 @@ import WbChoiceGroup from '../workbench/WbChoiceGroup.vue'
 import WbConfirmDialog from '../workbench/WbConfirmDialog.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import AssetFileDialog from './AssetFileDialog.vue'
+import ReadingMore from './ReadingMore.vue'
+import { useReadingLayer } from '../../composables/useReadingLayer'
 import { useAction } from '../../composables/useAction'
 import { useResource } from '../../composables/useResource'
 import { useWorkbenchFeedback } from '../../composables/useWorkbenchFeedback'
@@ -33,6 +35,8 @@ const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
 const feedback = useWorkbenchFeedback()
 const format = useWorkbenchFormat()
+/** 分層（D449 (2)）：閱讀模式只在有 Asset 時留一行數量，展開才是完整的列表和動作。 */
+const layer = useReadingLayer()
 
 type Filter = 'current' | 'unreferenced' | 'all'
 const filter = shallowRef<Filter>('current')
@@ -126,6 +130,7 @@ const restore = (asset: AssetView) => act(() => $fetch(itemUrl(asset, '/restore'
 
 <template>
   <section
+    v-if="layer.full.value || (assets?.length ?? 0) > 0"
     class="space-y-3 rounded-lg border border-default p-4"
     aria-labelledby="assets-heading"
     data-asset-panel
@@ -139,14 +144,14 @@ const restore = (asset: AssetView) => act(() => $fetch(itemUrl(asset, '/restore'
           {{ t('changeSet.assets.title') }}
         </h3>
         <p
-          v-if="maxBytes !== undefined"
+          v-if="maxBytes !== undefined && layer.full.value"
           class="text-xs text-muted"
         >
           {{ t('changeSet.assets.description', { size: format.bytes(maxBytes) }) }}
         </p>
       </div>
       <UButton
-        v-if="canWrite"
+        v-if="canWrite && layer.full.value"
         size="sm"
         icon="i-lucide-upload"
         :label="t('changeSet.assets.upload.button')"
@@ -156,205 +161,215 @@ const restore = (asset: AssetView) => act(() => $fetch(itemUrl(asset, '/restore'
       />
     </div>
 
-    <WbChoiceGroup
-      v-model="filter"
-      :legend="t('changeSet.assets.filter.legend')"
-      :items="filterItems"
-      data-asset-filter
-    />
-
-    <WbLoadError
-      v-if="listing.error.value"
-      :title="t('changeSet.assets.loadError')"
-      :error="listing.error.value"
-      @retry="listing.refresh()"
-    />
     <p
-      v-else-if="assets && assets.length === 0"
-      class="text-xs text-muted"
-      data-assets-empty
+      v-if="!layer.full.value"
+      class="text-sm text-default"
+      data-assets-count
     >
-      {{ filter === 'unreferenced' ? t('changeSet.assets.emptyUnreferenced') : t('changeSet.assets.empty') }}
+      {{ t('changeSet.assets.count', { n: assets?.length ?? 0 }, assets?.length ?? 0) }}
     </p>
-    <ul
-      v-else-if="assets"
-      class="divide-y divide-default text-sm"
-      :aria-label="t('changeSet.assets.title')"
-      data-asset-list
-    >
-      <li
-        v-for="asset in assets"
-        :key="asset.id"
-        class="flex flex-wrap items-center gap-3 py-2"
-        :data-asset="asset.id"
-        :data-asset-deleted="asset.deleted ? '' : undefined"
+    <ReadingMore v-model="layer.expanded.value" />
+    <template v-if="layer.full.value">
+      <WbChoiceGroup
+        v-model="filter"
+        :legend="t('changeSet.assets.filter.legend')"
+        :items="filterItems"
+        data-asset-filter
+      />
+
+      <WbLoadError
+        v-if="listing.error.value"
+        :title="t('changeSet.assets.loadError')"
+        :error="listing.error.value"
+        @retry="listing.refresh()"
+      />
+      <p
+        v-else-if="assets && assets.length === 0"
+        class="text-xs text-muted"
+        data-assets-empty
       >
-        <img
-          v-if="inline(asset) && !asset.deleted"
-          :src="contentUrl(asset)"
-          alt=""
-          class="size-10 shrink-0 rounded-md border border-default object-cover"
-          loading="lazy"
-          data-asset-thumbnail
+        {{ filter === 'unreferenced' ? t('changeSet.assets.emptyUnreferenced') : t('changeSet.assets.empty') }}
+      </p>
+      <ul
+        v-else-if="assets"
+        class="divide-y divide-default text-sm"
+        :aria-label="t('changeSet.assets.title')"
+        data-asset-list
+      >
+        <li
+          v-for="asset in assets"
+          :key="asset.id"
+          class="flex flex-wrap items-center gap-3 py-2"
+          :data-asset="asset.id"
+          :data-asset-deleted="asset.deleted ? '' : undefined"
         >
-        <UIcon
-          v-else
-          name="i-lucide-file"
-          class="size-10 shrink-0 p-2 text-muted"
-        />
-        <div class="min-w-0 flex-1">
-          <p class="truncate font-medium text-highlighted">
-            <bdi data-asset-name>{{ asset.name }}</bdi>
-          </p>
-          <p class="text-xs text-muted">
-            <span
-              class="font-mono"
-              translate="no"
-            >{{ asset.mediaType }}</span>
-            · {{ format.bytes(asset.size) }}
-            <UBadge
-              v-if="asset.deleted"
-              color="neutral"
-              variant="subtle"
-              size="sm"
-              class="ms-1"
-              :label="t('changeSet.assets.deleted')"
-            />
-          </p>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <a
-            v-if="!asset.deleted"
-            :href="contentUrl(asset)"
-            :target="inline(asset) ? '_blank' : undefined"
-            :rel="inline(asset) ? 'noopener' : undefined"
-            :download="inline(asset) ? undefined : asset.name"
-            class="inline-flex min-h-(--wb-target) min-w-(--wb-target) items-center justify-center px-1 text-sm underline"
-            data-asset-open
-          >{{ inline(asset) ? t('changeSet.assets.open') : t('changeSet.assets.download') }}</a>
-          <template v-if="canWrite && !asset.deleted">
-            <UButton
-              size="sm"
-              color="neutral"
-              variant="outline"
-              :label="t('changeSet.assets.rename.button')"
-              :disabled="acting.pending.value"
-              data-asset-rename
-              @click="startRename(asset)"
-            />
-            <UButton
-              size="sm"
-              color="neutral"
-              variant="outline"
-              :label="t('changeSet.assets.replace.button')"
-              :disabled="acting.pending.value"
-              data-asset-replace
-              @click="replacingId = asset.id"
-            />
-            <UButton
-              size="sm"
-              color="error"
-              variant="outline"
-              :label="t('changeSet.assets.delete.button')"
-              :disabled="acting.pending.value"
-              data-asset-delete
-              @click="deleting = asset"
-            />
-          </template>
-          <UButton
-            v-if="canWrite && asset.deleted"
-            size="sm"
-            color="neutral"
-            variant="outline"
-            :label="t('changeSet.assets.restore.button')"
-            :disabled="acting.pending.value"
-            data-asset-restore
-            @click="restore(asset)"
-          />
-        </div>
-      </li>
-    </ul>
-    <p
-      v-else-if="listing.loading.value"
-      class="text-xs text-muted"
-      role="status"
-    >
-      {{ t('common.loading') }}
-    </p>
-
-    <template v-if="canWrite">
-      <AssetFileDialog
-        v-model:open="uploading"
-        :title="t('changeSet.assets.upload.title')"
-        :description="t('changeSet.assets.upload.description', { size: format.bytes(maxBytes ?? 0) })"
-        :submit-label="t('changeSet.assets.upload.submit')"
-        with-name
-        :max-bytes="maxBytes"
-        :pending="acting.pending.value"
-        @submit="upload"
-      />
-      <AssetFileDialog
-        v-model:open="replaceOpen"
-        :title="t('changeSet.assets.replace.title', { name: isolate(replacing?.name ?? '') })"
-        :description="t('changeSet.assets.replace.description', { size: format.bytes(maxBytes ?? 0) })"
-        :submit-label="t('changeSet.assets.replace.submit')"
-        :with-name="false"
-        :max-bytes="maxBytes"
-        :pending="acting.pending.value"
-        @submit="replace"
-      />
-      <UModal
-        v-model:open="renameOpen"
-        :title="t('changeSet.assets.rename.title')"
-      >
-        <template #body>
-          <form
-            id="asset-rename-form"
-            @submit.prevent="rename"
+          <img
+            v-if="inline(asset) && !asset.deleted"
+            :src="contentUrl(asset)"
+            alt=""
+            class="size-10 shrink-0 rounded-md border border-default object-cover"
+            loading="lazy"
+            data-asset-thumbnail
           >
-            <UFormField
-              :label="t('changeSet.assets.name')"
-              name="name"
-              required
-            >
-              <UInput
-                v-model="newName"
-                class="w-full"
-                autocomplete="off"
-                spellcheck="false"
-                data-asset-rename-input
+          <UIcon
+            v-else
+            name="i-lucide-file"
+            class="size-10 shrink-0 p-2 text-muted"
+          />
+          <div class="min-w-0 flex-1">
+            <p class="truncate font-medium text-highlighted">
+              <bdi data-asset-name>{{ asset.name }}</bdi>
+            </p>
+            <p class="text-xs text-muted">
+              <span
+                class="font-mono"
+                translate="no"
+              >{{ asset.mediaType }}</span>
+              · {{ format.bytes(asset.size) }}
+              <UBadge
+                v-if="asset.deleted"
+                color="neutral"
+                variant="subtle"
+                size="sm"
+                class="ms-1"
+                :label="t('changeSet.assets.deleted')"
               />
-            </UFormField>
-          </form>
-        </template>
-        <template #footer>
-          <div class="flex w-full justify-end gap-2">
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <a
+              v-if="!asset.deleted"
+              :href="contentUrl(asset)"
+              :target="inline(asset) ? '_blank' : undefined"
+              :rel="inline(asset) ? 'noopener' : undefined"
+              :download="inline(asset) ? undefined : asset.name"
+              class="inline-flex min-h-(--wb-target) min-w-(--wb-target) items-center justify-center px-1 text-sm underline"
+              data-asset-open
+            >{{ inline(asset) ? t('changeSet.assets.open') : t('changeSet.assets.download') }}</a>
+            <template v-if="canWrite && !asset.deleted">
+              <UButton
+                size="sm"
+                color="neutral"
+                variant="outline"
+                :label="t('changeSet.assets.rename.button')"
+                :disabled="acting.pending.value"
+                data-asset-rename
+                @click="startRename(asset)"
+              />
+              <UButton
+                size="sm"
+                color="neutral"
+                variant="outline"
+                :label="t('changeSet.assets.replace.button')"
+                :disabled="acting.pending.value"
+                data-asset-replace
+                @click="replacingId = asset.id"
+              />
+              <UButton
+                size="sm"
+                color="error"
+                variant="outline"
+                :label="t('changeSet.assets.delete.button')"
+                :disabled="acting.pending.value"
+                data-asset-delete
+                @click="deleting = asset"
+              />
+            </template>
             <UButton
+              v-if="canWrite && asset.deleted"
+              size="sm"
               color="neutral"
               variant="outline"
-              :label="t('common.cancel')"
-              @click="renamingId = undefined"
-            />
-            <UButton
-              type="submit"
-              form="asset-rename-form"
-              :label="t('common.save')"
-              :loading="acting.pending.value"
-              :disabled="!newName.trim() || newName.trim() === renaming?.name"
-              data-asset-rename-submit
+              :label="t('changeSet.assets.restore.button')"
+              :disabled="acting.pending.value"
+              data-asset-restore
+              @click="restore(asset)"
             />
           </div>
-        </template>
-      </UModal>
-      <WbConfirmDialog
-        v-model:open="deleteOpen"
-        :title="t('changeSet.assets.delete.confirmTitle', { name: isolate(deleting?.name ?? '') })"
-        :description="t('changeSet.assets.delete.confirmDescription')"
-        :confirm-label="t('changeSet.assets.delete.submit')"
-        danger
-        :pending="acting.pending.value"
-        @confirm="remove"
-      />
+        </li>
+      </ul>
+      <p
+        v-else-if="listing.loading.value"
+        class="text-xs text-muted"
+        role="status"
+      >
+        {{ t('common.loading') }}
+      </p>
+
+      <template v-if="canWrite">
+        <AssetFileDialog
+          v-model:open="uploading"
+          :title="t('changeSet.assets.upload.title')"
+          :description="t('changeSet.assets.upload.description', { size: format.bytes(maxBytes ?? 0) })"
+          :submit-label="t('changeSet.assets.upload.submit')"
+          with-name
+          :max-bytes="maxBytes"
+          :pending="acting.pending.value"
+          @submit="upload"
+        />
+        <AssetFileDialog
+          v-model:open="replaceOpen"
+          :title="t('changeSet.assets.replace.title', { name: isolate(replacing?.name ?? '') })"
+          :description="t('changeSet.assets.replace.description', { size: format.bytes(maxBytes ?? 0) })"
+          :submit-label="t('changeSet.assets.replace.submit')"
+          :with-name="false"
+          :max-bytes="maxBytes"
+          :pending="acting.pending.value"
+          @submit="replace"
+        />
+        <UModal
+          v-model:open="renameOpen"
+          :title="t('changeSet.assets.rename.title')"
+        >
+          <template #body>
+            <form
+              id="asset-rename-form"
+              @submit.prevent="rename"
+            >
+              <UFormField
+                :label="t('changeSet.assets.name')"
+                name="name"
+                required
+              >
+                <UInput
+                  v-model="newName"
+                  class="w-full"
+                  autocomplete="off"
+                  spellcheck="false"
+                  data-asset-rename-input
+                />
+              </UFormField>
+            </form>
+          </template>
+          <template #footer>
+            <div class="flex w-full justify-end gap-2">
+              <UButton
+                color="neutral"
+                variant="outline"
+                :label="t('common.cancel')"
+                @click="renamingId = undefined"
+              />
+              <UButton
+                type="submit"
+                form="asset-rename-form"
+                :label="t('common.save')"
+                :loading="acting.pending.value"
+                :disabled="!newName.trim() || newName.trim() === renaming?.name"
+                data-asset-rename-submit
+              />
+            </div>
+          </template>
+        </UModal>
+        <WbConfirmDialog
+          v-model:open="deleteOpen"
+          :title="t('changeSet.assets.delete.confirmTitle', { name: isolate(deleting?.name ?? '') })"
+          :description="t('changeSet.assets.delete.confirmDescription')"
+          :confirm-label="t('changeSet.assets.delete.submit')"
+          danger
+          :pending="acting.pending.value"
+          @confirm="remove"
+        />
+      </template>
     </template>
   </section>
 </template>

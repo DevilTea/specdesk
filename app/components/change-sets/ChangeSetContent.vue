@@ -7,6 +7,8 @@ import type { ChangeSetChanges } from '../../../src/server/projects/impact'
 import type { SemanticOutlineView } from '../../../src/server/projects/semantic-views'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import DiffLines from './DiffLines.vue'
+import ReadingMore from './ReadingMore.vue'
+import { useReadingLayer } from '../../composables/useReadingLayer'
 import { describeFetchError, type FetchErrorDetails } from '../../utils/fetch-error'
 import { lineDiff, stableJson, visibleSegments } from '../../utils/line-diff'
 import { diagnosticText } from '../../utils/diagnostic-copy'
@@ -48,6 +50,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ state: [value: Readonly<{ version: string; status: 'loading' | 'loaded' | 'failed' }>] }>()
 const { t } = useI18n()
+const layer = useReadingLayer()
 
 type Side = Readonly<{ text: string | null; state: string; diagnostics: readonly Readonly<{ code: string; path: string }>[] }>
 type Changes = Readonly<{ nodes: ChangeSetChanges['nodes']; total: number }>
@@ -189,7 +192,10 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
       >
         {{ t('changeSet.content.title') }}
       </h3>
-      <p class="text-xs text-muted">
+      <p
+        v-if="layer.author.value"
+        class="text-xs text-muted"
+      >
         {{ t('changeSet.content.description', { sequence: writeSequence }) }}
       </p>
     </div>
@@ -326,8 +332,16 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
         </details>
       </div>
 
-      <!-- Workspace 設定 -->
+      <!-- Workspace 設定：第 3 層（D449 (2)）；閱讀模式下有改時留一行，不讓人漏看。 -->
+      <p
+        v-if="!layer.full.value && !unchanged"
+        class="text-xs text-warning"
+        data-content-settings-changed
+      >
+        {{ diff ? t('changeSet.content.settingsChanged') : t('changeSet.content.settingsUnreadable') }}
+      </p>
       <div
+        v-if="layer.full.value"
         class="space-y-1"
         data-content-settings
       >
@@ -393,7 +407,7 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
       </div>
     </template>
     <div
-      v-if="current?.source"
+      v-if="current?.source && layer.full.value"
       class="space-y-2 border-t border-default pt-2"
       data-content-source
     >
@@ -427,7 +441,7 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
       </p>
     </div>
     <details
-      v-if="otherPaths.length"
+      v-if="otherPaths.length && layer.full.value"
       class="group text-xs"
       data-content-other-paths
     >
@@ -448,5 +462,9 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
         </li>
       </ul>
     </details>
+    <ReadingMore
+      v-if="current"
+      v-model="layer.expanded.value"
+    />
   </section>
 </template>

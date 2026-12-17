@@ -1586,7 +1586,8 @@
         "merge_source_merged": "來源還沒 merge 過",
         "merge_impact_confirmations": "受影響的資源都確認過",
         "merge_impact_finalizers": "受影響的分類都有人能確認"
-      }
+      },
+      "rest": "另外 {n} 項已經通過，或要按 merge 時才檢查。 | 另外 {n} 項已經通過，或要按 merge 時才檢查。"
     },
     "approvals": {
       "title": "核准",
@@ -1709,7 +1710,9 @@
         "parent": "屬於 {feature}",
         "movedFrom": "原本屬於 {feature}",
         "namesLoadError": "讀不到節點名稱，先顯示 ID。"
-      }
+      },
+      "settingsChanged": "Workspace 設定也改了，展開細節看改了哪幾行。",
+      "settingsUnreadable": "Workspace 設定有一邊讀不到，展開細節看原因。"
     },
     "assets": {
       "title": "Asset",
@@ -1767,7 +1770,8 @@
       },
       "type": "類型",
       "typeHelp": "瀏覽器認不出這個檔案的類型，請選擇內容的類型。",
-      "typeDetected": "類型："
+      "typeDetected": "類型：",
+      "count": "這個變更集有 {n} 個 Asset。 | 這個變更集有 {n} 個 Asset。"
     },
     "topics": {
       "title": "主題",

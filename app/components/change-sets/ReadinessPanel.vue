@@ -9,6 +9,8 @@ import WbLoadError from '../workbench/WbLoadError.vue'
 import WbErrorDescription from '../workbench/WbErrorDescription.vue'
 import SpecFindings from '../spec/SpecFindings.vue'
 import ImpactNodeLabel from './ImpactNodeLabel.vue'
+import ReadingMore from './ReadingMore.vue'
+import { useReadingLayer } from '../../composables/useReadingLayer'
 import { useResource } from '../../composables/useResource'
 import { describeFetchError, type FetchErrorDetails } from '../../utils/fetch-error'
 import {
@@ -65,6 +67,8 @@ const props = defineProps<{
 	nodeLink: (id: string) => RouteLocationRaw
 }>()
 const { t } = useI18n()
+/** 分層（D449 (2)）：「只算間接影響」和「預覽」這兩段說明是第 3 層。 */
+const layer = useReadingLayer()
 
 // ---- 範圍 ----
 type ChangedNodes = ChangeSetChanges['nodes'][number][]
@@ -250,18 +254,21 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
         {{ t('changeSet.readiness.description') }}
       </p>
       <p
+        v-if="layer.full.value"
         class="text-xs text-muted"
         data-readiness-indirect
       >
         {{ t('changeSet.readiness.indirect') }}
       </p>
       <p
+        v-if="layer.full.value"
         class="text-xs text-muted"
         role="note"
         data-readiness-preview
       >
         {{ t('changeSet.readiness.preview') }}
       </p>
+      <ReadingMore v-model="layer.expanded.value" />
     </div>
 
     <!-- 一直在畫面上的 live region：列範圍、檢查的進度和完成都在這裡報讀；沒有內容時只留給輔助技術。 -->

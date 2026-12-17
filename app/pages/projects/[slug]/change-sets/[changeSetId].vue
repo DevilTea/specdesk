@@ -19,6 +19,8 @@ import AssetPanel from '../../../../components/change-sets/AssetPanel.vue'
 import TopicPanel from '../../../../components/change-sets/TopicPanel.vue'
 import FixturePanel from '../../../../components/change-sets/FixturePanel.vue'
 import ReviewThreadsPanel from '../../../../components/change-sets/ReviewThreadsPanel.vue'
+import ReadingMore from '../../../../components/change-sets/ReadingMore.vue'
+import SpecModeSwitch from '../../../../components/spec/SpecModeSwitch.vue'
 import { useProject } from '../../../../composables/useProject'
 import { useResource } from '../../../../composables/useResource'
 import { useAction } from '../../../../composables/useAction'
@@ -26,6 +28,7 @@ import { useMentionCandidates } from '../../../../composables/useMentionCandidat
 import { useAccess } from '../../../../composables/useAccess'
 import { useWorkbenchFeedback } from '../../../../composables/useWorkbenchFeedback'
 import { useWorkbenchFormat } from '../../../../composables/useWorkbenchFormat'
+import { useReadingLayer } from '../../../../composables/useReadingLayer'
 import { impactMergeState } from '../../../../utils/impact-view'
 import { blockedBeforeMerge, mergeChecklist } from '../../../../utils/merge-checklist'
 import { MERGE_STATUS_SENTENCES, mergeStatus } from '../../../../utils/merge-status'
@@ -200,6 +203,15 @@ const snapshot = computed(() => {
 })
 const serverResult = shallowRef<Readonly<{ snapshot: string; restrictions: readonly string[] }>>()
 const serverRestrictions = computed(() => serverResult.value && serverResult.value.snapshot === snapshot.value ? serverResult.value.restrictions : undefined)
+/**
+ * 分層（D449 (2)），閱讀模式和作者模式和語意規格共用（D435 (2)）：標題列的建立者和來源是第 3 層，寫入序號、commit、備份是第 4 層；
+ * 合併前的清單閱讀模式只列擋住的和還在讀的，其他的一行帶過；檔案和作者整段是第 3 層。
+ */
+const headerLayer = useReadingLayer()
+const checklistLayer = useReadingLayer()
+const filesLayer = useReadingLayer()
+const checklistShown = computed(() => checklistLayer.full.value ? checklist.value : checklist.value.filter(item => item.status === 'blocked' || item.status === 'unknown'))
+const checklistRest = computed(() => checklist.value.length - checklistShown.value.length)
 const checklist = computed(() => {
 	const value = cs.value
 	if (!value) return []
@@ -441,6 +453,7 @@ async function copyClaim(commit: string): Promise<void> {
               @click="renaming = false"
             />
           </form>
+          <SpecModeSwitch v-if="!renaming" />
           <!-- 開啟中的變更集可以預覽它的語意規格（P1-26；讀的是變更集的 head，D84）。 -->
           <UButton
             v-if="!renaming && cs.state === 'open'"
@@ -531,7 +544,7 @@ async function copyClaim(commit: string): Promise<void> {
           <dd>
             <bdi class="font-mono">{{ cs.targetBranch }}</bdi>
           </dd>
-          <template v-if="cs.source">
+          <template v-if="cs.source && headerLayer.full.value">
             <dt class="text-muted">
               {{ t('changeSet.fields.source') }}
             </dt>
@@ -543,30 +556,34 @@ async function copyClaim(commit: string): Promise<void> {
               >{{ short(cs.source.commit) }}</code>
             </dd>
           </template>
-          <dt class="text-muted">
-            {{ t('changeSet.fields.createdBy') }}
-          </dt>
-          <dd>
-            <bdi>{{ cs.createdBy.displayName }}</bdi>
-            <span v-if="viaLabel(cs.createdBy.via)"> · {{ viaLabel(cs.createdBy.via) }}</span>
-            · {{ format.dateTime(cs.createdAt) }}
-          </dd>
-          <dt class="text-muted">
-            {{ t('changeSet.fields.sequence') }}
-          </dt>
-          <dd data-change-set-sequence>
-            {{ t('changeSet.fields.sequenceValue', { sequence: cs.writeSequence, generation: cs.targetGeneration }) }}
-          </dd>
-          <dt class="text-muted">
-            {{ t('changeSet.fields.commits') }}
-          </dt>
-          <dd>
-            <code
-              class="font-mono"
-              translate="no"
-            >{{ short(cs.baseCommit) }} → {{ short(cs.headCommit) }}</code>
-          </dd>
-          <template v-if="cs.state === 'open'">
+          <template v-if="headerLayer.full.value">
+            <dt class="text-muted">
+              {{ t('changeSet.fields.createdBy') }}
+            </dt>
+            <dd data-change-set-created-by>
+              <bdi>{{ cs.createdBy.displayName }}</bdi>
+              <span v-if="viaLabel(cs.createdBy.via)"> · {{ viaLabel(cs.createdBy.via) }}</span>
+              · {{ format.dateTime(cs.createdAt) }}
+            </dd>
+          </template>
+          <template v-if="headerLayer.author.value">
+            <dt class="text-muted">
+              {{ t('changeSet.fields.sequence') }}
+            </dt>
+            <dd data-change-set-sequence>
+              {{ t('changeSet.fields.sequenceValue', { sequence: cs.writeSequence, generation: cs.targetGeneration }) }}
+            </dd>
+            <dt class="text-muted">
+              {{ t('changeSet.fields.commits') }}
+            </dt>
+            <dd>
+              <code
+                class="font-mono"
+                translate="no"
+              >{{ short(cs.baseCommit) }} → {{ short(cs.headCommit) }}</code>
+            </dd>
+          </template>
+          <template v-if="cs.state === 'open' && headerLayer.author.value">
             <dt class="text-muted">
               {{ t('changeSet.fields.backup') }}
             </dt>
@@ -582,7 +599,7 @@ async function copyClaim(commit: string): Promise<void> {
               </ULink>
             </dd>
           </template>
-          <template v-if="cs.mergedCommit">
+          <template v-if="cs.mergedCommit && headerLayer.author.value">
             <dt class="text-muted">
               {{ t('changeSet.fields.mergedCommit') }}
             </dt>
@@ -595,6 +612,7 @@ async function copyClaim(commit: string): Promise<void> {
             </dd>
           </template>
         </dl>
+        <ReadingMore v-model="headerLayer.expanded.value" />
       </section>
 
       <!-- 橫幅，照優先順序 -->
@@ -844,102 +862,105 @@ async function copyClaim(commit: string): Promise<void> {
             >
               {{ t('changeSet.files.title', { n: cs.changedPaths.length }, cs.changedPaths.length) }}
             </h3>
-            <!-- 路徑是給要查檔案的人看的：「改了什麼」已經列出改了哪些節點，這裡預設收起來。 -->
-            <details
-              v-if="cs.changedPaths.length"
-              class="group text-xs"
-              data-change-set-file-list
-            >
-              <summary class="flex min-h-(--wb-target) cursor-pointer list-none items-center gap-1 text-muted">
-                <UIcon
-                  name="i-lucide-chevron-right"
-                  class="size-4 shrink-0 transition-transform group-open:rotate-90"
-                />
-                {{ t('changeSet.files.show') }}
-              </summary>
-              <ul class="space-y-0.5 font-mono">
-                <li
-                  v-for="changed in cs.changedPaths"
-                  :key="changed"
-                  translate="no"
+            <ReadingMore v-model="filesLayer.expanded.value" />
+            <template v-if="filesLayer.full.value">
+              <!-- 路徑是給要查檔案的人看的：「改了什麼」已經列出改了哪些節點，這裡預設收起來。 -->
+              <details
+                v-if="cs.changedPaths.length"
+                class="group text-xs"
+                data-change-set-file-list
+              >
+                <summary class="flex min-h-(--wb-target) cursor-pointer list-none items-center gap-1 text-muted">
+                  <UIcon
+                    name="i-lucide-chevron-right"
+                    class="size-4 shrink-0 transition-transform group-open:rotate-90"
+                  />
+                  {{ t('changeSet.files.show') }}
+                </summary>
+                <ul class="space-y-0.5 font-mono">
+                  <li
+                    v-for="changed in cs.changedPaths"
+                    :key="changed"
+                    translate="no"
+                  >
+                    <bdi>{{ changed }}</bdi>
+                  </li>
+                </ul>
+              </details>
+              <p
+                v-else
+                class="text-xs text-muted"
+              >
+                {{ t('changeSet.files.none') }}
+              </p>
+              <template v-if="cs.kind === 'merge-change-set'">
+                <h4 class="pt-2 text-xs font-semibold text-highlighted">
+                  {{ t('changeSet.files.reviewPaths') }}
+                </h4>
+                <ul
+                  class="space-y-0.5 text-xs"
+                  data-change-set-review-paths
                 >
-                  <bdi>{{ changed }}</bdi>
-                </li>
-              </ul>
-            </details>
-            <p
-              v-else
-              class="text-xs text-muted"
-            >
-              {{ t('changeSet.files.none') }}
-            </p>
-            <template v-if="cs.kind === 'merge-change-set'">
+                  <li
+                    v-for="item in cs.reviewPaths"
+                    :key="item.path"
+                    class="flex flex-wrap gap-2"
+                  >
+                    <bdi
+                      class="font-mono"
+                      translate="no"
+                    >{{ item.path }}</bdi>
+                    <code
+                      v-if="item.category"
+                      class="font-mono text-muted"
+                      translate="no"
+                    >{{ item.category }}</code>
+                    <span
+                      v-else
+                      class="text-error"
+                      data-review-path-unclassified
+                    >{{ t('changeSet.files.unclassified') }}</span>
+                  </li>
+                </ul>
+                <h4
+                  v-if="cs.externalCommits.length"
+                  class="pt-2 text-xs font-semibold text-highlighted"
+                >
+                  {{ t('changeSet.files.externalCommits') }}
+                </h4>
+                <ul class="space-y-0.5 text-xs">
+                  <li
+                    v-for="external in cs.externalCommits"
+                    :key="external.commit"
+                  >
+                    <code
+                      class="font-mono"
+                      translate="no"
+                    >{{ short(external.commit) }}</code>
+                    <span
+                      class="ms-1 font-mono text-muted"
+                      translate="no"
+                    >{{ external.paths.join(', ') }}</span>
+                  </li>
+                </ul>
+              </template>
               <h4 class="pt-2 text-xs font-semibold text-highlighted">
-                {{ t('changeSet.files.reviewPaths') }}
-              </h4>
-              <ul
-                class="space-y-0.5 text-xs"
-                data-change-set-review-paths
-              >
-                <li
-                  v-for="item in cs.reviewPaths"
-                  :key="item.path"
-                  class="flex flex-wrap gap-2"
-                >
-                  <bdi
-                    class="font-mono"
-                    translate="no"
-                  >{{ item.path }}</bdi>
-                  <code
-                    v-if="item.category"
-                    class="font-mono text-muted"
-                    translate="no"
-                  >{{ item.category }}</code>
-                  <span
-                    v-else
-                    class="text-error"
-                    data-review-path-unclassified
-                  >{{ t('changeSet.files.unclassified') }}</span>
-                </li>
-              </ul>
-              <h4
-                v-if="cs.externalCommits.length"
-                class="pt-2 text-xs font-semibold text-highlighted"
-              >
-                {{ t('changeSet.files.externalCommits') }}
+                {{ t('changeSet.files.authors') }}
               </h4>
               <ul class="space-y-0.5 text-xs">
                 <li
-                  v-for="external in cs.externalCommits"
-                  :key="external.commit"
+                  v-for="author in cs.authors"
+                  :key="`${author.accountId}:${author.via}`"
                 >
+                  <bdi>{{ author.displayName }}</bdi>
+                  <span v-if="viaLabel(author.via)"> · {{ viaLabel(author.via) }}</span>
                   <code
-                    class="font-mono"
-                    translate="no"
-                  >{{ short(external.commit) }}</code>
-                  <span
                     class="ms-1 font-mono text-muted"
                     translate="no"
-                  >{{ external.paths.join(', ') }}</span>
+                  >{{ author.categories.join(', ') }}</code>
                 </li>
               </ul>
             </template>
-            <h4 class="pt-2 text-xs font-semibold text-highlighted">
-              {{ t('changeSet.files.authors') }}
-            </h4>
-            <ul class="space-y-0.5 text-xs">
-              <li
-                v-for="author in cs.authors"
-                :key="`${author.accountId}:${author.via}`"
-              >
-                <bdi>{{ author.displayName }}</bdi>
-                <span v-if="viaLabel(author.via)"> · {{ viaLabel(author.via) }}</span>
-                <code
-                  class="ms-1 font-mono text-muted"
-                  translate="no"
-                >{{ author.categories.join(', ') }}</code>
-              </li>
-            </ul>
           </section>
         </div>
         <!-- 右欄：狀態、核准、合併前的清單和留言串，捲動內容時留在旁邊（D449 (1)）。 -->
@@ -1024,7 +1045,18 @@ async function copyClaim(commit: string): Promise<void> {
             <p class="text-xs text-muted">
               {{ serverRestrictions ? t('changeSet.checklist.afterMerge') : t('changeSet.checklist.beforeMerge') }}
             </p>
-            <MergeChecklist :items="checklist" />
+            <MergeChecklist
+              v-if="checklistShown.length"
+              :items="checklistShown"
+            />
+            <p
+              v-if="checklistRest > 0"
+              class="text-xs text-muted"
+              data-checklist-rest
+            >
+              {{ t('changeSet.checklist.rest', { n: checklistRest }, checklistRest) }}
+            </p>
+            <ReadingMore v-model="checklistLayer.expanded.value" />
           </section>
           <!-- merge 在清單下面，不能按時寫出第一個原因（D449 (5)）；結果不明時「再 merge 一次」在上方的橫幅裡。 -->
           <div

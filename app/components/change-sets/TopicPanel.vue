@@ -8,6 +8,8 @@ import type { AssetView } from '../../../src/server/projects/assets'
 import { INLINE_ASSET_MEDIA_TYPES } from '../../../src/domain/asset-inline'
 import WbChoiceGroup from '../workbench/WbChoiceGroup.vue'
 import WbLoadError from '../workbench/WbLoadError.vue'
+import ReadingMore from './ReadingMore.vue'
+import { useReadingLayer } from '../../composables/useReadingLayer'
 import SpecFindings from '../spec/SpecFindings.vue'
 import ReferenceNodeList from './ReferenceNodeList.vue'
 import { useResource } from '../../composables/useResource'
@@ -39,6 +41,8 @@ const props = defineProps<{
 	nodeLink: (id: string) => RouteLocationRaw
 }>()
 const { t } = useI18n()
+/** 分層（D449 (2)）：篩選是第 3 層，主題的 ID 是第 4 層。 */
+const layer = useReadingLayer()
 
 type Filter = 'current' | 'active' | 'archived' | 'all'
 const filter = shallowRef<Filter>('current')
@@ -93,6 +97,7 @@ const detailId = (id: string) => `topic-detail-${id}`
     </div>
 
     <WbChoiceGroup
+      v-if="layer.full.value"
       v-model="filter"
       :legend="t('changeSet.topics.filter.legend')"
       :items="filterItems"
@@ -190,7 +195,10 @@ const detailId = (id: string) => `topic-detail-${id}`
               @retry="detail.refresh()"
             />
             <template v-else-if="shown">
-              <p class="text-xs text-muted">
+              <p
+                v-if="layer.author.value"
+                class="text-xs text-muted"
+              >
                 {{ t('changeSet.topics.id') }}
                 <code
                   class="font-mono break-all"
@@ -395,5 +403,6 @@ const detailId = (id: string) => `topic-detail-${id}`
     >
       {{ t('common.loading') }}
     </p>
+    <ReadingMore v-model="layer.expanded.value" />
   </section>
 </template>
