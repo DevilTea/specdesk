@@ -748,6 +748,34 @@ describe('change set actions (23 §3, D182, D212)', () => {
 		finally { await close(context, page) }
 	}, 90_000)
 
+	it('puts 「What changed」 beside a node\'s name on a wide screen and under it on a phone', async () => {
+		for (const touch of [false, true]) {
+			const { context, page } = await signedIn(server.account, touch)
+			try {
+				const statement = 'Approvals need the latest write before a change set can be merged into the main branch of the project'
+				const nodes = [{ id: 'rule-1', kind: 'rule', file: 'semantic/rule-1.json', parent: 'feature-1', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false }]
+				const outline = [{ kind: 'feature', id: 'feature-1', title: 'Approve a change set', rules: [{ id: 'rule-1', statement }] }]
+				await fakeChangeSet(page, () => detailOf(), () => evaluation(), { nodes, outline })
+				await go(page, detailPath())
+				const rule = page.locator('[data-change-node="rule-1"]')
+				const toggle = rule.locator('[data-change-diff-toggle]')
+				await toggle.waitFor({ timeout: 15_000 })
+				const name = (await rule.getByRole('link').boundingBox())!
+				const button = (await toggle.boundingBox())!
+				if (touch) {
+					// 手機：排到名稱底下，名稱不被擠窄。
+					expect(button.y).toBeGreaterThanOrEqual(name.y + name.height - 1)
+				}
+				else {
+					// 寬的畫面：名稱右邊自成一欄，長名稱不會把它擠到下一行。
+					expect(button.x).toBeGreaterThanOrEqual(name.x + name.width - 1)
+					expect(button.y).toBeLessThan(name.y + name.height)
+				}
+			}
+			finally { await close(context, page) }
+		}
+	}, 90_000)
+
 	it('writes an approval condition as how many more approvals it needs, then approved of needed', async () => {
 		const { context, page } = await signedIn(server.account)
 		try {

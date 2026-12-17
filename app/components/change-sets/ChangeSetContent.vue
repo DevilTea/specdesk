@@ -392,17 +392,18 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
               :data-change-node="item.id"
               :data-change-status="item.status"
             >
-              <!-- 滑過或鍵盤移到這一行時才出現 pin：用具名的 group（`group/node`），外層整組的 `group` 不會讓每一行的 pin 一起出現。 -->
-              <div class="group/node flex items-baseline gap-x-2">
+              <!-- 滑過或鍵盤移到這一行時才出現 pin：用具名的 group（`group/node`），外層整組的 `group` 不會讓每一行的 pin 一起出現。
+                   欄位：徽章、名稱、（寬的畫面）改了哪裡、pin；窄的畫面上改了哪裡排到第二行的名稱底下。 -->
+              <div class="group/node grid grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-x-2 md:grid-cols-[auto_minmax(0,1fr)_auto_auto]">
                 <UBadge
                   :color="STATUS_COLOR[item.status]"
                   variant="subtle"
                   size="sm"
-                  class="shrink-0"
+                  class="col-start-1 row-start-1"
                   :label="t(`changeSet.content.summary.status.${item.status}`)"
                 />
                 <!-- 名稱和說明在徽章右邊自己換行，徽章不會單獨佔一行。名稱上下各留（目標大小 − 一行高）÷ 2，單行時剛好一個目標大小高；換成多行時第一行的中心仍在目標大小的一半，和靠上的 pin 對齊。 -->
-                <span class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <span class="col-start-2 row-start-1 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   <template v-if="titleOf(item.id) !== undefined">
                     <!-- Asset 沒有語意規格分頁上的位置，只顯示名稱。 -->
                     <NuxtLink
@@ -439,23 +440,24 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
                     class="text-xs text-muted"
                     dir="auto"
                   >{{ t('changeSet.content.summary.parent', { feature: featureName(item.parent) }) }}</span>
-                  <!-- 「改了哪裡」跟著名稱和說明一起換行：窄的畫面上排到下一行，不把名稱擠窄。 -->
-                  <UButton
-                    v-if="diffable(item.id)"
-                    size="xs"
-                    color="neutral"
-                    variant="link"
-                    class="min-h-(--wb-target) shrink-0 px-0"
-                    :icon="diffOf(item.id) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
-                    :label="t('changeSet.content.summary.whereChanged')"
-                    :aria-expanded="Boolean(diffOf(item.id))"
-                    :aria-controls="`change-diff-${item.id}`"
-                    data-change-diff-toggle
-                    @click="toggleDiff(item)"
-                  />
                 </span>
+                <!-- 「改了哪裡」：寬的畫面在名稱右邊自成一欄；窄的畫面排到名稱下一行，不把名稱擠窄。 -->
+                <UButton
+                  v-if="diffable(item.id)"
+                  size="xs"
+                  color="neutral"
+                  variant="link"
+                  class="col-start-2 row-start-2 min-h-(--wb-target) justify-self-start px-0 md:col-start-3 md:row-start-1"
+                  :icon="diffOf(item.id) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+                  :label="t('changeSet.content.summary.whereChanged')"
+                  :aria-expanded="Boolean(diffOf(item.id))"
+                  :aria-controls="`change-diff-${item.id}`"
+                  data-change-diff-toggle
+                  @click="toggleDiff(item)"
+                />
                 <NodeThreadPin
                   v-if="pinnable(group.kind, item.id)"
+                  class="col-start-3 row-start-1 md:col-start-4"
                   :name="titleOf(item.id) ?? item.id"
                   :count="pinCount(item.id)"
                   :openable="Boolean(threadsOpenable) && item.status !== 'removed'"
