@@ -60,8 +60,9 @@ import { copyText } from '../../../../utils/copy-text'
  *   （`FixturePanel.vue`），展開一個時才讀內容；只能讀（D9）。服務只讀得到開啟中的變更集，關閉之後不顯示。
  *
  * 版面（D449 (1)、(5)）：用滿內容區的寬度。左欄照審閱的順序放內容（衝突、改了什麼、影響到誰、交接準備度、提早提示、Asset、主題、
- * 範例資料、檔案）；右欄固定在旁邊，放現在的狀態（一句話和標成待核准、merge 兩個按鈕）、核准、合併前的清單和留言串。改標題、同步、
- * 改目標和放棄收在標題旁的「⋯」裡。小螢幕右欄排在內容後面，頁面上方先有一句狀態。
+ * 範例資料、檔案）；右欄固定在旁邊，放現在的狀態（一句話；作者的草稿在這裡標成待核准）、核准、合併前的清單、merge 和留言串。
+ * 結果不明時「再 merge 一次」在橫幅裡。改標題、同步、改目標和放棄收在標題旁的「⋯」裡。小螢幕右欄排在內容後面，頁面上方先有一句
+ * 狀態。
  *
  * 標題、分支、路徑和 commit 訊息都是資料：只用插值顯示（`<bdi>`；放進字串的分支名稱用 Unicode 的隔離字元包起來），不當 HTML，
  * 不產生到 Git 平台的連結（D22）。
@@ -605,7 +606,20 @@ async function copyClaim(commit: string): Promise<void> {
         :title="t('changeSet.banner.pendingTitle')"
         :description="t('changeSet.banner.pending', { branch: isolate(cs.mergePending.targetBranch), commit: short(cs.mergePending.commit), date: format.dateTime(cs.mergePending.since) })"
         data-change-set-pending
-      />
+      >
+        <template
+          v-if="canMergePermission"
+          #actions
+        >
+          <UButton
+            icon="i-lucide-git-merge"
+            :label="t('changeSet.merge.repush')"
+            :disabled="!canMerge || acting.pending.value"
+            data-change-set-merge
+            @click="confirming = { kind: 'merge' }"
+          />
+        </template>
+      </UAlert>
       <UAlert
         v-if="open && cs.mergeClaimCommit"
         color="warning"
@@ -934,7 +948,7 @@ async function copyClaim(commit: string): Promise<void> {
           :aria-label="t('changeSet.side.label')"
           data-change-set-side
         >
-          <!-- 現在的狀態（D449 (4)、(5)）：一句話，加上作者標成待核准和 merge 兩個按鈕。 -->
+          <!-- 現在的狀態（D449 (4)）：一句話；作者的草稿在這裡標成待核准。 -->
           <section
             v-if="open"
             class="space-y-3 rounded-lg border border-default p-4"
@@ -960,26 +974,14 @@ async function copyClaim(commit: string): Promise<void> {
                 data-change-set-status-more
               >{{ t('changeSet.status.more', { n: statusMore }, statusMore) }}</span>
             </p>
-            <div class="flex flex-wrap gap-2">
-              <UButton
-                v-if="cs.draft && isAuthor"
-                icon="i-lucide-eye"
-                :label="t('changeSet.ready.button')"
-                :disabled="!writable || acting.pending.value"
-                data-change-set-ready
-                @click="markReady"
-              />
-              <UButton
-                v-if="canMergePermission"
-                icon="i-lucide-git-merge"
-                :variant="canMerge ? 'solid' : 'outline'"
-                :color="canMerge ? 'primary' : 'neutral'"
-                :label="pending ? t('changeSet.merge.repush') : t('changeSet.merge.button')"
-                :disabled="!canMerge || acting.pending.value"
-                data-change-set-merge
-                @click="confirming = { kind: 'merge' }"
-              />
-            </div>
+            <UButton
+              v-if="cs.draft && isAuthor"
+              icon="i-lucide-eye"
+              :label="t('changeSet.ready.button')"
+              :disabled="!writable || acting.pending.value"
+              data-change-set-ready
+              @click="markReady"
+            />
           </section>
           <WbLoadError
             v-if="open && evaluation.error.value"
@@ -1024,6 +1026,29 @@ async function copyClaim(commit: string): Promise<void> {
             </p>
             <MergeChecklist :items="checklist" />
           </section>
+          <!-- merge 在清單下面，不能按時寫出第一個原因（D449 (5)）；結果不明時「再 merge 一次」在上方的橫幅裡。 -->
+          <div
+            v-if="open && canMergePermission && !pending"
+            class="space-y-1"
+            data-change-set-merge-area
+          >
+            <UButton
+              icon="i-lucide-git-merge"
+              :variant="canMerge ? 'solid' : 'outline'"
+              :color="canMerge ? 'primary' : 'neutral'"
+              :label="t('changeSet.merge.button')"
+              :disabled="!canMerge || acting.pending.value"
+              data-change-set-merge
+              @click="confirming = { kind: 'merge' }"
+            />
+            <p
+              v-if="!canMerge && status.kind === 'blocked'"
+              class="text-xs text-muted"
+              data-change-set-merge-reason
+            >
+              {{ statusSentence }}
+            </p>
+          </div>
           <ReviewThreadsPanel
             :key="cs.id"
             :api="context.api('/review-threads')"
