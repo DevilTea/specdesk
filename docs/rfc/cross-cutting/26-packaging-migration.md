@@ -23,7 +23,7 @@
 | 2 UI 模組 | Design System：套件格式、上傳、隔離、widget catalog、DESIGN.md、版本切換（D30、D101、D103）；Partition 和渲染情境（D51、D52）；i18n 模組（D53、D102）；View Spec、Variant 樹、root widget、導覽事件（D104–D108）；Flow；證據；G1（D81）、需求覆蓋；`feature` 標籤移除（D158）；證據的過期判斷、必須擷取的組合和擷取方式（D159、D170）；翻譯缺漏的處理（D160）；切換 Design System 版本的影響範圍（D161、D172） | 涵蓋 uiux 的使用情境（D447），開始撰寫 specdesk 自己的 UI 規格（§3） |
 | 3 草圖和轉正 | 草圖 widget、草圖板；轉正和對應（D94）；轉正時阻擋還開著的草圖留言 | |
 | 4 API 模組 | OpenAPI 撰寫和驗證（D79、D80）；`invokes`／`governedBy`、API diff；範例資料展開成 `examples`；~~範例資料的 schema 驗證~~（範例資料以名詞當型別改在 W-03 做，D333） | |
-| 5 測試案例模組 | 測試案例（D92）；`get_test_basis`、交接的 `tests[]`、`fixtures[]`（D93）；測試依據覆蓋 | |
+| 5 測試案例模組 | 測試案例（D92）；~~`get_test_basis`、~~交接的 `tests[]`（D461 之後是取用規格材料的一種材料 `tests`）、`fixtures[]`（D93）；測試依據覆蓋 | |
 | 6 交付和發佈 | `prepare_work_items`；skills 發佈（npm 加上 SEP-2640）；release 快照（D60、D98）；schema 升級機制（D62、D112）；第一次公開發佈；archive uiux 和 spec-tool | |
 
 - **排序的理由**：

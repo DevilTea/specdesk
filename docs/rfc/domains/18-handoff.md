@@ -18,7 +18,12 @@
 - 範圍：Feature、Rule、Scenario；或 View、Flow、Partition、API operation。
   - 2026-12-13（W-03h1）：第 1 階段只有語意模組，範圍接受 Feature、Rule、Scenario 和 Lifecycle（§2.1）；View、Flow、Partition、API operation 等各自的模組做的時候加上〔推得：D46、D250〕。
 - 材料種類〔共識：D458〕：呼叫時可以指定要哪幾類材料，例如 Rule、Scenario、Lifecycle、名詞和定義、Decision、範例資料、readiness；沒有指定時照下面的展開規則全給。範圍、`pinned`、摘要加 `uri`、分頁都不變。這是之後的工作（[plan/phase-1](../../plan/phase-1.md)「之後的工作」）；在那之前交接沒有這個選項，照下面的規則全給。
-  - 工具改名、參數的形狀、只選部分材料時 `pinned` 怎麼記、`get_test_basis`（[24](../cross-cutting/24-mcp-skills.md) §1）要不要併進來，到實作這一項時再定〔時機已定：D458〕。
+  - ~~工具改名、參數的形狀、只選部分材料時 `pinned` 怎麼記、`get_test_basis`（[24](../cross-cutting/24-mcp-skills.md) §1）要不要併進來，到實作這一項時再定〔時機已定：D458〕。~~ 2026-12-18 定了，見下面四條。
+  - 工具名稱〔共識：D461〕：`get_implementation_context` 改名為 `get_spec_materials`，不留別名；呼叫舊名時拒絕，訊息指向新名。
+  - 參數〔共識：D461〕：選填的 `materials`，是材料種類的白名單：`rules`、`scenarios`、`lifecycles`、`definitions`（名詞和定義）、`decisions`、`fixtures`、`readiness`（包括 `unresolved` 和 `normalization`）。沒有給時全給；空陣列或不認得的值拒絕。不論選了哪些，回應都帶表頭（`contextId`、`scope`、`pinned`、`provenance`、`authority`、`assumptions`）、範圍節點本身、`references` 和動機 Story 的摘要。
+  - `pinned`〔共識：D461〕：`gitCommit` 和展開的節點清單照舊全記；每個資源的 digest 只記選到的材料，加上一律回傳的範圍節點和動機 Story；`contextId` 把材料清單算進去。判斷過期只看選到的材料和一律回傳的節點：內容改了，或這些種類的節點增減，才算過期；沒選的材料種類增減節點不算（§2.1「節點清單不同也標成過期」在給了 `materials` 時照這一條）。選了 `readiness` 時全記，因為 readiness 依賴範圍內的全部內容。全部的材料種類都選時，`pinned` 和沒有給 `materials` 時相同（`contextId` 因為算進材料清單而不同）。
+  - 測試依據〔共識：D461〕：不另外做 `get_test_basis`（修訂 D93）；測試案例模組加一種材料 `tests`，範圍的種類（Flow、Partition、API operation）隨各自的模組加上（[19](19-test-cases.md) §5）。
+  - 現況〔實作〕：還沒有做，工具照舊是 `get_implementation_context`，沒有 `materials`（Issue #269）。
 
 **展開規則**：
 0. **起點**〔共識：D156〕：範圍是語意節點時直接從它開始。範圍是 View、Flow、Partition 或 API operation 時，先反查一步，找到它連到的 Rule、~~Clause、~~Feature（View、Flow 用 `realizes`；API operation 用 `governedBy` 和 `invokes` 的另一端），再從這些節點照下面的規則展開。
@@ -73,7 +78,7 @@ ImplementationContext
   - 動機 Story 和 `fixtures[]` 列出的範例資料也各 pin 一筆 digest：交接帶了它們的摘要，內容改了，交接就不是原來那一份〔推得：D281、D93、D156〕。
 - **`uri` 和讀取**（2026-12-13，W-03h1）〔推得：D78、D281〕：`uri` 的寫法是 `specdesk://handoff?branch=…|changeSet=…&scope=…&context=…&ref=…&digest=…`，帶來源、範圍、當時的 `contextId`、節點和它 pin 的 digest。拿 `uri` 讀到的是那個節點目前的內容，和讀取工具同一份；回應的 `changed` 標明內容和當初 pin 的 digest 是否相同。`ref` 已經不在交接裡時拒絕。
 - **`contextId` 和過期的回報**（2026-12-13，W-03h1）〔推得：D78、D254、D281、D321、D357〕：不保留 bundle，每次讀取都從來源目前的內容重算。
-  - `contextId` 是來源、範圍、展開的節點清單和每一筆 pin 的 digest 的雜湊，不含 `gitCommit` 和 revision；和交接無關的 commit 不改變它，兩次讀到同一個 `contextId` 就是沒有過期。
+  - `contextId` 是來源、範圍、展開的節點清單和每一筆 pin 的 digest 的雜湊，不含 `gitCommit` 和 revision；和交接無關的 commit 不改變它，兩次讀到同一個 `contextId` 就是沒有過期。給了 `materials` 時，`contextId` 用的節點清單和 digest 只含選到的材料和一律回傳的節點，另外算進材料清單；沒選的材料種類增減節點不改變它（§2「材料種類」）〔共識：D461〕。
   - 呼叫端帶著之前的 `contextId` 來讀（直接給、在分頁游標裡，或在 `uri` 裡）而且和現在的不同時，回應帶 `stale`。另外給了之前的 `pinned.gitCommit` 時，伺服器用那個 commit 重算當時的 `pinned`；算出來的 `contextId` 和呼叫端給的相同，才在 `stale.changes` 列出差別（節點清單多了、少了哪些，哪些資源的 digest 改了、多了、少了），否則只標過期。
   - 過期的游標照樣回傳那一頁的項目，連同 `stale`，由呼叫端決定要不要從頭重讀。
 - **介面和分頁**（2026-12-13，W-03h1）〔推得：D78、D84〕：
@@ -98,7 +103,7 @@ ImplementationContext
 
 - ~~**pin 的單位**〔共識：D247〕：`pinned.resources` 除了檔案的 revision，另外記每個內嵌節點（Rule、Clause）的 digest；~~ 2026-12-07 由 D321 修訂：每個 Rule、Clause 是自己的資源，`pinned.resources` 每個節點一筆〔共識：D321〕。版本一致性以節點為單位判斷，是否過期以 digest 為準（§2「版本一致性」）〔共識：D281〕。
   - Rule 的 digest 不含 `notes`、`derivedFrom`、`rank` 和 `parent`，所以重排和搬到另一個 Feature 都不讓這條 Rule 過期；Rule 搬進或搬出範圍內的 Feature，要比對展開的節點清單才看得出來，交接的設計要處理這一點〔推得：D281、D254、D321〕。
-    - 2026-12-09：`pinned` 另外記展開後的節點清單，讀取時節點清單不同也標成過期〔推得：D254、D281、D321〕。
+    - 2026-12-09：`pinned` 另外記展開後的節點清單，讀取時節點清單不同也標成過期〔推得：D254、D281、D321〕。2026-12-18：給了 `materials` 時，只看選到的材料和一律回傳的節點增減（§2「材料種類」）〔共識：D461〕。
   - 例子列以列為單位：`pinned.resources` 每一列一筆 digest，只有改到的列讓交接過期；Scenario 本身的 digest 不含 `examples.rows`〔共識：D357〕。
 - **展開**：展開規則第 1 步之後，從範圍內的節點沿第 1 階段新增的結構性引用（[21](../cross-cutting/21-relations.md) §2）再走一步，不遞迴；W-03 的定義例外，沿依賴遞移展開（2026-12-09，D362，見下面）：
   - 範圍內的 Rule~~、Clause~~ 有錨點，或決策表的條件引用 Lifecycle 時，加上那個 Lifecycle（整份，不切片）。~~Clause 和 Rule 一樣。~~
@@ -106,7 +111,7 @@ ImplementationContext
     - 例子表的狀態欄（[11](11-semantic-spec.md) §2，D354）引用的 Lifecycle 照同樣的理由加進來：結構性引用指向 Lifecycle〔推得：D250、D354〕。
   - 2026-12-09 由 D362 修訂：W-03 的定義（名詞、公式、Predicate、決策表）沿依賴遞移展開，見下面「結構化內文的交接內容」；Lifecycle 和 statement 引用的展開照這一條〔共識：D362〕。
     - 範圍內 Scenario 步驟裡的名詞引用片段算範圍內的節點引用名詞，照 D362 展開那個名詞：D362 只把 statement 的引用留在「只列參照」，步驟不是 statement。名詞 `definition` 裡的文字引用不是值的依賴（不在 21 §5 的依賴圖裡），照 statement 的規則只列參照〔推得：D330、D362〕。
-  - Rule~~、Clause~~ 文字裡 ~~`{{ref:…}}`~~ 引用片段（D324）的目標只列出參照（ref、title、uri），不展開它的內容，也不從它再往下展開；Developer Agent 需要時透過 `uri` 讀取。
+  - Rule~~、Clause~~ 文字裡 ~~`{{ref:…}}`~~ 引用片段（D324）的目標只列出參照（ref、title、uri），不展開它的內容，也不從它再往下展開；~~Developer Agent~~ Agent 需要時透過 `uri` 讀取（用詞 2026-12-18 依 D461 改）。
   - 範圍也可以直接是一個 Lifecycle，這時從錨定在它上面的 Rule~~、Clause~~ 開始，照第 1 步展開到它們的 Feature~~、Contract~~。
 - **輸出**：`ImplementationContext` 新增一個欄位：
 
@@ -158,7 +163,7 @@ ImplementationContext
     - 2026-12-15（P1-33）：開始輸出。決策表讀到兩份以上不同的 Lifecycle 時附這一句（產品的常數 `CROSS_LIFECYCLE_ASSUMPTION`）；決策表有 Lifecycle 欄時另外附一句「Lifecycle 欄只取可達的狀態組合」（`REACHABLE_LIFECYCLE_ASSUMPTION`），原本「不推論公式或 Lifecycle member 之間的關聯」那一句改成「不推論公式之間、Lifecycle 和其他欄之間的關聯」〔推得：D263、D282〕。
 - **證據的欄位**〔共識：D265〕：交接的每一項證據都帶種類（kind）、主張（claim）和假設（assumptions）；標示寫出實際檢查了什麼，不寫籠統的「經過檢查」（[11](11-semantic-spec.md) §6）。
 - **結構化內容是權威**〔共識：D261〕：交接寫明這條規則：Rule~~、Clause~~ 有決策表或受 Lifecycle 約束時，結構化內容是權威，statement 是摘要；兩者不一致是 review finding（[11](11-semantic-spec.md) §2）。
-- **衍生路徑和手寫 Scenario 的分工**：衍生路徑涵蓋順序和可達性；帶資料的例子仍然是手寫 Scenario，帶 `eventPath` 的會標明它對應的路徑。Developer Agent 用衍生路徑寫狀態轉換的測試，用手寫 Scenario 寫資料條件的測試。
+- **衍生路徑和手寫 Scenario 的分工**：衍生路徑涵蓋順序和可達性；帶資料的例子仍然是手寫 Scenario，帶 `eventPath` 的會標明它對應的路徑。~~Developer Agent~~ Agent（用詞 2026-12-18 依 D461 改）用衍生路徑寫狀態轉換的測試，用手寫 Scenario 寫資料條件的測試。
 - **`readiness` 的核心檢查項目增加**（01 §3 的 G2 表已經補上 D241、D242、D264、D265 的部分）：
   - 錨點、決策表條件、`eventPath` 的目標不存在或已軟刪除：照 D110 列為阻擋，和其他引用相同〔推得：D110、D241〕。
   - ~~範圍內的 Lifecycle 有 `define()` 的 warning、條件事件沒有 condition Rule（D232）、assertion FAIL、整合層 lint 的診斷、「檢查沒有完成」，或決策表有缺口、矛盾，或「狀態 × 操作」表有沒答案的格子：列進 `advisory`，不阻擋（D241）~~：2026-12-03 依 D265 改成下一條。

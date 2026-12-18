@@ -57,7 +57,7 @@
 ## 5. 透過 MCP 取得〔共識：D93〕
 
 - 沿用交接的 Implementation Context（見 [18 交接](18-handoff.md)），不另外做新機制：`tests[]` 是範圍內的測試案例，另外新增 `fixtures[]`；Scenario 和 Flow 本來就已經在裡面。
-- 新增 MCP 工具 `get_test_basis(scope)`，只回傳和測試有關的部分。範圍可以是 Feature、Flow、Partition 或 API operation，讓不同角色各取所需。
+- ~~新增 MCP 工具 `get_test_basis(scope)`，只回傳和測試有關的部分。範圍可以是 Feature、Flow、Partition 或 API operation，讓不同角色各取所需。~~ 2026-12-18 由 D461 修訂：不另外做 `get_test_basis`。測試依據是取用規格材料的工具 `get_spec_materials` 的一種材料 `tests`，用 `materials` 只取和測試有關的部分；範圍的種類（Flow、Partition、API operation）隨各自的模組加上，讓不同角色各取所需（[18](18-handoff.md) §2「材料種類」）〔共識：D461〕。
 - 需要 `.feature` 檔的團隊，透過 API 匯出 Gherkin（D59）。
 
 ## 6. 不做的部分〔共識：D90〕
