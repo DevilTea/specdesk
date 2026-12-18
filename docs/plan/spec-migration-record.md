@@ -264,7 +264,7 @@ homelab 的工作階段在缺口紀錄裡記下的：
 | 2026-12-17 13:30:50 | `write_semantic_nodes` | `semantic.invalid_batch`／`semantic.batch_conflicting_operations` | 同一批建立又刪除，試寫的寫法不被接受；寫在哪個變更集，紀錄沒有寫 |
 | 2026-12-17 13:30:59 | `write_semantic_nodes` | `semantic.invalid_node`／`semantic.main_scenario_kind` | 主情境指向同一批刪除的 Rule（在 `d3f0` 上） |
 
-**D270 統計**：照 D456 (3)，轉移期間的寫入被拒計入 D270 的統計，從上面兩張表回填（D283 的計數表還沒有實作）。維度照 D283：原因代碼 × 日期 × 專案，日期用 UTC。種類照上面的分法，寫入被拒、merge 被拒和刻意的試寫分開列，不合併計數。到 2026-12-18 的資料：
+**D270 統計**：照 D456 (3)，轉移期間的寫入被拒計入 D270 的統計，從上面兩張表回填（D283 的計數表還沒有實作）。維度照 D283：原因代碼 × 日期 × 專案，日期用 UTC。種類照上面的分法，寫入被拒、merge 被拒和刻意的試寫分開列，不合併計數。2026-12-18 依 D462：回填寫入被拒和 merge 被拒，刻意的試寫不回填（下表標「不回填」的三列）。到 2026-12-18 的資料：
 
 | 日期（UTC） | 專案 | 種類 | 原因代碼 | 次數 | 對應的時間 |
 | --- | --- | --- | --- | --- | --- |
@@ -272,9 +272,9 @@ homelab 的工作階段在缺口紀錄裡記下的：
 | 2026-12-17 | `specdesk-spec` | 寫入被拒 | `semantic.step_value_invalid` | 1 | 17:10:13 |
 | 2026-12-17 | `specdesk-spec` | 寫入被拒 | `semantic.invalid_node`／`semantic.expression_invalid` | 1 | 23:47:39（細項 `SHAPE_INVALID`） |
 | 2026-12-17 | `specdesk-spec` | merge 被拒 | 409 `merge.restrictions` | 2 | 16:57:37、23:11:56 |
-| 2026-12-17 | `specdesk-spec` | 刻意的試寫 | `semantic.invalid_node`／`semantic.expression_invalid` | 1 | 13:30:43 |
-| 2026-12-17 | `specdesk-spec` | 刻意的試寫 | `semantic.invalid_batch`／`semantic.batch_conflicting_operations` | 1 | 13:30:50 |
-| 2026-12-17 | `specdesk-spec` | 刻意的試寫 | `semantic.invalid_node`／`semantic.main_scenario_kind` | 1 | 13:30:59 |
+| 2026-12-17 | `specdesk-spec` | 刻意的試寫（不回填，D462） | `semantic.invalid_node`／`semantic.expression_invalid` | 1 | 13:30:43 |
+| 2026-12-17 | `specdesk-spec` | 刻意的試寫（不回填，D462） | `semantic.invalid_batch`／`semantic.batch_conflicting_operations` | 1 | 13:30:50 |
+| 2026-12-17 | `specdesk-spec` | 刻意的試寫（不回填，D462） | `semantic.invalid_node`／`semantic.main_scenario_kind` | 1 | 13:30:59 |
 
 試寫的變更集 `01a2819b` 被拒 0 次；試寫本身不算統計期間（D443），對回填沒有影響。~~merge 被拒和刻意的試寫要不要算進「寫入被拒」，D283 沒有寫，這裡只分開列。~~ 2026-12-18 由 D462 定了：merge 被拒記進計數表，和寫入被拒分開列；刻意的試寫不回填。
 
