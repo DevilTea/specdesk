@@ -262,6 +262,8 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
   - 缺口放回既有的覆蓋和 Rule 檢視（Workbench 的追溯矩陣、`get_coverage`），每個缺口指得出目標和有關的 Scenario 列；推得出候選輸入時沿用既有的建議例子列，預期值留給作者照規格填。驗收：完整的決策表照樣可以同時顯示「拒絕分支沒有例子」（決策表檢查器給的證明層級照舊）；補了命中那個分支、有對應的預期值而且通過的列之後，這個缺口才消失。
   - 排程：在目前的四個 bug PR 和 B1–B3（`readiness` 的 `preExisting`、Decision 種類的表單、讀取工具的 `at`）之後。覆蓋報告的形狀會變，欄位名稱實作時定。
   - 實作的起點（main `ddef1b8`）：`bedrock/decision` 的 `matchDecisionTable` 已經回傳 `matched`、`deciding`（`src/platform/semantic/expression-reads.ts:287` 有用）；範例檢查只留輸出（`src/platform/semantic/examples-check.ts:616-617`）；覆蓋裡決策表通過檢查器就給 `proved` 的依據，不看拒絕分支有沒有例子（`src/platform/semantic/coverage.ts:790-795`）。不屬於第 1 階段的工作項目。
+- RFC 的「已轉移」標示和凍結的檢查（D456 第 (1) 點，26 §3）：轉移的變更集 merge 進 `specdesk-spec` 之後，RFC 那一節標「已轉移」並凍結，內容以規格為準；標示和凍結的檢查（例如 `docs/rfc/tools/check.mjs` 擋已轉移章節的內容修改）一起做。已經 merge 的章節列在 [spec-migration-record.md](spec-migration-record.md) §2。標示和檢查的寫法做的時候定。排程：owner 沒有指定。不屬於第 1 階段的工作項目。
+- D283 的計數表（D456 第 (3) 點，26 §3）：服務在資料庫記寫入被拒的「原因代碼 × 日期 × 專案」，不記內容，只給平台管理者看（D283）。轉移期間的寫入被拒另外從 [spec-migration-record.md](spec-migration-record.md) §4.1 回填（D456 第 (3) 點）。排程：在目前的佇列之後。不屬於第 1 階段的工作項目。
 
 ## 架構審查的影響
 

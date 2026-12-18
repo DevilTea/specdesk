@@ -58,4 +58,4 @@ owner 2026-12-17 選了「先試寫規格，第 2 階段只做設計」（handof
 - ~~§2 的兩點要 owner 決定，改 RFC 之後回頭改規格。~~ 2026-12-17 定案（D450），RFC 已改；規格同一天寫進這個變更集（寫入 7）。
 - ~~決策表「token 的權限」裡「Agent token 選定了核准權限」那一列宣告成 `infeasible`（D451 (7)）。~~ 2026-12-17 寫進這個變更集（寫入 7）。
 - 第 2 階段的設計題 P2-15、P2-16（D451 (1)、(3)）。
-- ~~RFC 的地位（D442）在試寫之後由 owner 決定。~~ 2026-12-17 owner 決定逐步轉移（D452），細節還沒有定的見 [spec-migration-record.md](spec-migration-record.md) §5。
+- ~~RFC 的地位（D442）在試寫之後由 owner 決定。~~ 2026-12-17 owner 決定逐步轉移（D452），細節 2026-12-18 由 D456 定了，見 [spec-migration-record.md](spec-migration-record.md) §5。
