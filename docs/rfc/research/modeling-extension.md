@@ -56,6 +56,65 @@ owner 另外確認了 Variant 的定義：Variant 從外部設定 widget 的 sta
   i18n：字典的變數綁到名詞
 ```
 
+### 0.4 擴充後的種類和關係
+
+這一節是整份設計的索引：照 [02](../02-domain-map.md) §1 的分層列出擴充後的資源、名詞型別、關係和結構性引用。「新」是這份設計加的，「改」是這份設計改的。
+
+**資源和元素**
+
+| 層 | 資源 | 裡面的元素 |
+| --- | --- | --- |
+| 1 行為 | Story、Feature | — |
+| 1 行為 | Rule | 公式、Predicate、性質、決策表、**新**：`effects`（操作的結果改什麼） |
+| 1 行為 | Scenario | 步驟、`eventPath`、例子表（欄、列）；**新**：`when` 可以指向操作 |
+| 1 行為 | 名詞 | list 的欄位、enum 的值；**新**：`definedBy` |
+| 1 行為 | Lifecycle（選用） | member、狀態、事件、assertion |
+| 1 行為 | **新**：操作 | 參數、結果（`code`、`kind`、`changes`、`events`、`creates`） |
+| 2 UI | 草圖、View、Variant、Flow | **改**：Variant 加 `represents`；轉場和 View 的動作加 `operation`、依結果分流 |
+| 2 API | OpenAPI 文件（API operation） | **改**：API operation 指向它實現的語意操作，結果對到 response |
+| 2 文案 | 字典 | **改**：key 加變數宣告 `params` |
+| 基礎 | Design System 套件 | **改**：manifest 宣告字典的訊息語法 |
+| 共用 | 範例資料 | — |
+| 3 驗證依據 | 測試案例 | — |
+
+**名詞的型別**
+
+| 種類 | 型別 |
+| --- | --- |
+| 純量 | `boolean`、`integer`、`decimal`、`money`、`enum`；**新**：`text`、`duration`、`instant` |
+| 集合 | **新**：`set`（enum 值的集合） |
+| 多筆 | `list`（欄位是純量）；**新**：識別欄位 `identity`、欄位型別 `ref`、欄位可以是 `set` |
+
+**關係**（跨區塊的語意宣告，D95；七種，**改**：拿掉兩種）
+
+| 關係 | 來源 → 目標 |
+| --- | --- |
+| `motivates` | Story → Feature |
+| `demonstrates` | Scenario → Rule、Feature |
+| `constrains` | Rule → Feature、Rule |
+| `realizes` | View、Variant、Flow → Rule、Feature |
+| `illustrates` | Flow → Scenario |
+| `derivedFrom` | 資源 → 主題、草圖、View |
+| `verifies` | 測試案例 → Rule、Scenario |
+| ~~`governedBy`~~ | Rule → API operation：**改**成 Rule 錨在語意操作上，API operation 指向語意操作 |
+| ~~`invokes`~~ | Flow 轉場、View 動作 → API operation：**改**成衍生（轉場 → 語意操作 → 實現它的 API operation） |
+
+**結構性引用**（資源的內容，不是關係；參與依賴圖、Impact 和交接的展開）
+
+| 從 | 到 | 說明 |
+| --- | --- | --- |
+| Rule 的錨點 | Lifecycle 的事件、狀態；**新**：操作（和結果） | 種類：`condition`、`permission`、`invariant`；事件另有 `data`，操作另有 `effect` |
+| 運算式 | 名詞、公式、Predicate、欄位、enum 值；**新**：決策表的輸出、Lifecycle 的狀態、沿 `ref` 讀對方的欄位 | 公式、Predicate、性質、`effects` 共用 |
+| 決策表的輸入欄 | 名詞、公式、Predicate、Lifecycle member；**新**：決策表的輸出、錨定的操作（`{ operation: true }`） | 輸出的型別可以是**新**：操作的結果 |
+| 名詞 | **新**：`definedBy` → 公式、Predicate、決策表的輸出；`set.of` → enum 名詞；`ref` → list 名詞 | — |
+| **新**：操作 | `params` → 名詞；結果的 `changes` → 名詞；`events` → Lifecycle 的事件；`whenUnavailable` → 同一個操作的結果；`creates` → Lifecycle | — |
+| Scenario | `eventPath` → Lifecycle 的事件；例子表的欄 → 名詞、Lifecycle member、公式、Predicate、決策表的輸出；**新**：`when` → 操作，預期欄 `{ outcome }`、`{ after }`、有 `definedBy` 的名詞；範例資料 | — |
+| Variant | 範例資料；**新**：`represents` → Lifecycle 的狀態、操作的結果、Predicate | — |
+| Flow 的轉場、View 的動作 | 目標 View、Variant；**新**：`operation` → 操作，`next` 依結果 | — |
+| API operation | **新**：`operation` → 操作，結果 → response | — |
+| 字典的 key | **新**：`params` → 名詞 | — |
+| Feature | `keyScenarios` → Scenario、`chapter` → 章（D460，顯示提示，不參與 Impact） | — |
+
 ## 1. 操作〔草案〕（題 1、2、7）
 
 ### 1.1 問題
@@ -304,11 +363,11 @@ Variant 是一組外部設定的 widget state（D108），這一項讓它宣告�
 - 合併照 D108：子 Variant 合併父節點的 `represents`；同一個 Lifecycle member、同一個操作或同一個 Predicate，子節點寫的取代父節點的。
 - Flow 的轉場和 View 的動作（D105 的導覽）加 `operation`：這個 widget 事件呼叫哪個語意操作（§1.8）。轉場可以依結果分流：`next: { <結果 ID>: <步驟> }`。這修訂 D105 和 14 章的 Flow 格式。backlog 的「依 payload 條件分流的轉場」（依列表的哪一列分流）不在這一項的範圍，照舊留著。
 - 檢查：
-  1. **範例資料符合 represents**：Variant 的範例資料拿 `represents` 的 Predicate 求值，不符是 validate error。這樣畫面上的假資料不會和它聲稱的狀態矛盾。
+  1. **範例資料符合 represents**：Variant 的範例資料拿 `represents` 的 Predicate 求值，不符是已知矛盾（§13 的 C 級）。這樣畫面上的假資料不會和它聲稱的狀態矛盾。
   2. **結果都有畫面**：View 裡呼叫的操作，每個結果都要有轉場的去處，或有 Variant 呈現它（例如拒絕時的錯誤狀態），否則是 UI 的覆蓋缺口。
   3. **狀態都有畫面**：Variant 提到某份 Lifecycle 的 member 時，那個 member 可達的狀態都要有 Variant 呈現，否則是 UI 的覆蓋缺口。
   4. **Flow 走得通**：Flow 經過的操作和事件照 Lifecycle 重放，走不通是已知矛盾，比照 `eventPath`（RFC 11 §7.5）。這擴充 D276 已知矛盾的範圍。
-- 缺口的性質（Q4）：第 2、3 項只是報告，不擋 G2 和 merge，比照 D455 (1)。
+- 缺口的性質（Q4）：第 2、3 項只是報告，不擋 G2 和 merge，比照 D455 (1)。各項的級別見 §13.3。
 - `realizes` 照舊。`represents` 是結構性引用，不是新的關係。
 
 ## 7. i18n 的變數〔草案〕（題 8，修訂 D53、D157、D160，第 2 階段 i18n 設計）
@@ -407,3 +466,85 @@ Variant 是一組外部設定的 widget state（D108），這一項讓它宣告�
 - 月曆運算、時區。
 - 依列表的哪一列分流的轉場（backlog）。
 - 規格層級的測試執行（D90）。
+
+## 13. 問題擋在哪個階段：統一的分級〔草案〕
+
+owner 2026-12-18 要求把「哪些矛盾、衝突擋在哪個階段」統一。這一節依 main `080ba930` 的盤點（條文和程式）整理現況，提出一套依**問題的性質**分級的規則，再把擴充的新檢查和現有不一致的地方放進去。
+
+### 13.1 現況
+
+- 條文有兩條原則，各管一段：
+  - 寫入 vs validate（D250，RFC 11 §2）：資源本身看得出來的錯誤寫入時拒絕；牽涉其他資源的只產生診斷，照 D110 處理。
+  - merge vs G2（D81、D110、D265、D393）：merge 只擋資料完整性（schema、圖完整性、目標不存在、G1）；D276 的四種診斷都不擋 merge，其中只有已知矛盾擋 G2，也只有它可以豁免。
+- 兩條原則都看「錯誤在哪裡看得出來」或「錯誤是哪一種」，不看問題本身的性質。結果是同一種問題會因為寫法、位置或閉包有沒有跨資源而落在不同階段。盤點找到 14 處，例如：
+  - 型別、單位、循環錯誤：閉包在同一條 Rule 裡寫入拒絕，跨資源時擋 merge。
+  - Lifecycle 的引用：用 `key` 寫、解析不到時整批拒絕；用 ID 寫、ID 不存在時寫入成功、擋 merge。
+  - FSM 沒用到的事件寫入拒絕（D349）；`define()` 報的「沒有用到的宣告」是未完成。
+  - 覆蓋類的缺口各有各的規則：測試依據覆蓋由設定決定，UI 需求覆蓋直接擋 G2，其他 Locale 缺翻譯可以設定，正規化是資訊，D455 的缺口只是報告。
+  - 交接過期只回報，UI 的正式證據過期擋 G2。
+- validate 的 `error`、`warning`、`advisory` 三級和 merge 的對應只寫在程式和 21 §4 的表，條文沒有統一的定義。
+
+### 13.2 依性質的五級
+
+| 級 | 性質 | 例子 | 寫入 | merge | G2 | 豁免 |
+| --- | --- | --- | --- | --- | --- | --- |
+| A 無法存放 | 資源讀不懂、存不成：形狀錯、字面值解析不了、`key` 解析不到 ID、超過存放的大小上限 | JSON 形狀、ISO 8601 寫錯 | 拒絕 | — | — | 不能 |
+| B 資料不一致 | 規格讀得懂，但自己或和別的資源對不起來：目標不存在、種類不對、型別、單位、循環、名稱重複、值不符合名詞的型別、`ref` 指到不存在的一筆、`effect` 改了 `changes` 沒列的名詞、API operation 沒有對到某個結果 | — | 見 QG1 | 擋 | 擋 | 不能 |
+| C 已知矛盾 | 規格各處都寫得對，但互相衝突，或例子和模型算的不符 | 例子列不符、assertion FAIL、`eventPath` 走不通、兩個 `effect` 給同一個名詞不同的值、i18n 的變數和宣告不符、Variant 的範例資料不符合它的 `represents`、Flow 走不通 | 不擋 | 見 QG2 | 擋 | 可以 |
+| D 未完成、檢查沒有完成 | 還缺東西，或檢查器沒有檢查完 | 沒有 Rule 給出的失敗結果、缺預期值、超過證明上限 | 不擋 | 不擋 | 建議 | 不需要 |
+| E 覆蓋缺口 | 有規則，但證據或畫面不夠 | 測試依據、UI 需求、UI 的結果和狀態、D455 的目標、其他 Locale 的翻譯、UI 正式證據過期 | 不擋 | 不擋 | 見 QG3 | `accept_as_evidence` 等 |
+| 資訊 | 不是問題，只是讓人知道 | 兩條 Rule 給出不同的失敗結果、guard 讀的值會被操作改、正規化提示 | 不擋 | 不擋 | 不列 | — |
+
+規則：
+
+- **級別由性質決定，不由在哪裡看到決定。** 同一種問題不管閉包在哪裡、用什麼形式寫，都是同一級。
+- 「值不符合名詞的型別」是 B，「值符合型別，但落在 Rule 宣告的不可能的組合或違反 Predicate」是 C。這是性質上的差別，不是不一致：前者是資料本身錯，後者是兩處規格說的話衝突（盤點的第 1 處就是這兩種）。
+- 寫入的回應照舊附上所有級別的診斷，作者寫完就看得到；分級只決定「擋不擋、在哪裡擋」。
+- 顯示提示（`keyScenarios`、`chapter`、`decisionTableExample`）出問題一律是 warning，因為它們不參與語意（D439 (4)、D460）。這是「性質」本身的結論，不是例外。
+- `readiness` 照級別列：B、C（沒有豁免的）是 `blocking`，D 是 `advisory`，E 照 QG3，資訊不列。現在列進 `advisory` 的兩種資訊（探索性 assertion 的 FAIL、正規化提示）改歸 D：探索性的 assertion FAIL 是「還沒決定要不要的檢查有反例」，正規化提示是「還沒結構化」，兩者都是未完成。
+
+### 13.3 擴充的新檢查放在哪一級
+
+| 檢查 | 級 |
+| --- | --- |
+| `effect` 改了結果的 `changes` 沒列的名詞；`definedBy` 的型別不符；有 `definedBy` 的名詞當輸入欄；`ref` 指到不存在的一筆；API operation 沒有對到某個結果 | B |
+| 兩個 `effect` 對同一個名詞給不同的值；`effect` 之後違反 invariant；例子列的結果或 after 不符；Variant 的範例資料不符合 `represents`（第一版寫成 validate error，改正）；Flow 走不通；i18n 的變數不符（Q5 的「列進 G2」照這一級） | C |
+| 沒有 Rule 給出的失敗結果、被完全蓋掉的失敗結果；事件不可用又沒有 `whenUnavailable`；「已表達、模型不可驗」；超過證明上限 | D |
+| UI 的結果和狀態沒有畫面（Q4）；D455 的目標缺口 | E |
+| 兩條 Rule 給出不同的失敗結果；guard 讀的值會被操作改 | 資訊 |
+
+### 13.4 現有不一致的處理
+
+| 盤點的項目 | 照五級的處理 |
+| --- | --- |
+| 型別、單位、循環、名稱重複、種類不對的關係：同一條 Rule 內寫入拒絕，跨資源擋 merge | B；寫入擋不擋照 QG1 |
+| Lifecycle 引用用 `key` 解析不到整批拒絕、用 ID 不存在擋 merge | `key` 解析不到是 A（存不成 ID），ID 不存在是 B；性質不同，維持 |
+| FSM 沒用到的事件寫入拒絕（D349）；`define()` 沒用到的宣告是未完成 | 都是 D（宣告了但沒用到，是還沒寫完），修訂 D349 |
+| `guards[].event` 不是 condition 錨點的事件寫入拒絕；condition 錨定的事件不是條件事件擋 merge | 都是 B；寫入擋不擋照 QG1 |
+| 步驟引用預期欄但列沒寫、列缺輸入：寫入拒絕；guard 需要的輸入列沒給：未完成 | 都是 D（缺東西）；不再寫入拒絕 |
+| 上限：存放的大小上限寫入拒絕；分析、證明、編譯的工作量用完是檢查沒有完成 | 存放的上限是 A，工作量是 D；程式把同一條 Rule 內公式編譯超過上限當成寫入拒絕（`expression-compile.ts:245-256`）要修，照 D |
+| 覆蓋類的缺口各有各的規則 | 都是 E，照 QG3 |
+| 交接的 `stale` 只回報；UI 正式證據過期擋 G2 | `stale` 是給讀交接的人的狀態，不是規格的問題，不分級；正式證據過期是 E |
+| View 引用字典裡沒有的 key（15 §4 只寫擋 G2） | 目標不存在，B |
+| Flow 引用 catalog 沒宣告的事件「寫入時驗證」（14 §2） | 目標在 Design System，B；寫入擋不擋照 QG1 |
+| 範例資料「指定 schema 時寫入驗證」（24 §1）和 D333 的 validate error | 已由 D333 定為 B，修 24 §1 的舊句子 |
+| manifest 驗不過（24 §1 沒說拒不拒絕） | 讀不懂是 A；內容不合 manifest schema 是 B，由 G1 擋 merge |
+| 同一筆 assertion FAIL，寫入回應用原本的分析、validate 用 guard 抽象之後的結論 | 寫入回應改用和 validate 相同的結論，同一筆問題只有一個級別 |
+| 01 §4 的 G2 表只寫 Lifecycle 和決策表的四種診斷 | 改成照五級列 |
+| 11 §2 還寫「決策表 `when` 用了不在自己 domain 裡的值」寫入拒絕 | D343 之後表沒有 domain，劃掉 |
+| 覆蓋缺口的 Workspace 設定程式沒有實作 | 照 QG3 實作 |
+
+### 13.5 給 owner 的問題〔待討論〕
+
+- **QG1 B 級在寫入時擋不擋**：建議**只在 merge 擋**，寫入時只有 A 級拒絕。
+  - 理由：同一種錯誤只有一個關卡；批次寫入不會因為一個型別錯誤整批失敗；變更集本來就是草稿，寫入回應照樣立刻附上診斷。
+  - 代價：變更集裡可以暫時存著有 B 級錯誤的內容。
+  - 另一個選擇是照 D250，資源自己看得出來的 B 級錯誤寫入時就拒絕：錯的內容進不了變更集，但同一種錯誤會照閉包的位置落在兩個關卡。
+- **QG2 已知矛盾擋不擋 merge**：建議**擋這個變更集新造成的已知矛盾**，可以豁免。
+  - 怎麼認定「新造成」：base 上就有的照 D459 標出來，不擋。
+  - 理由：已知矛盾是確定的錯，不是還沒寫完，在 review 時就該攔下；只擋新的，就不會被既有的矛盾卡住。
+  - 另一個選擇是照 D265 只擋 G2：merge 進權威分支時可以帶著矛盾，交接時才攔。
+- **QG3 E 級（覆蓋缺口）**：建議**一律只報告，每一種缺口都可以由 Workspace 設定改成擋 G2**，預設不擋。
+  - 這會統一測試依據、UI 需求、UI 的結果和狀態、D455 的目標、其他 Locale 的翻譯、UI 正式證據過期。
+  - 代價：UI 需求覆蓋和正式證據過期現在直接擋 G2，改成預設不擋。
+  - 另一個選擇是照現在各自的規則，只把擴充的新缺口照 Q4 處理。
