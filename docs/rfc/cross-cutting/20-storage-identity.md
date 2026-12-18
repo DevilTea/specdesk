@@ -26,6 +26,7 @@
 ├── semantic/
 │   ├── stories/<id>.json
 │   ├── features/<id>.json
+│   ├── chapters.json               # 章的清單，有順序（D457、D460）
 │   ├── rules/<id>.json             # Rule，每個節點一個檔案（D321；D336 之後沒有 Clause）
 │   ├── nouns/<id>.json             # 名詞（D321）
 │   ├── lifecycles/<id>.json

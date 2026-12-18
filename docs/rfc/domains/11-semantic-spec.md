@@ -15,7 +15,7 @@
 | 節點 | 欄位 | 存放（spec-tool 現況；新格式一律是 JSON，見 D59、[20](../cross-cutting/20-storage-identity.md) §2） |
 | --- | --- | --- |
 | Story | title、actor、goal、value | 自己的檔案 |
-| Feature | title、summary；~~選填的 `mainScenario`（D436）~~ 選填的關鍵情境清單和所屬的章；由工具配發的 rank（D457，欄位名稱和存法設計時定） | 自己的檔案；~~Rule 內嵌在裡面~~ Rule 各自一個檔案（D321） |
+| Feature | title、summary；~~選填的 `mainScenario`（D436）~~ 選填的關鍵情境清單 `keyScenarios` 和所屬的章 `chapter`；由工具配發的 `rank`（D457~~，欄位名稱和存法設計時定~~；欄位見 D460） | 自己的檔案；~~Rule 內嵌在裡面~~ Rule 各自一個檔案（D321） |
 | Rule | statement；「不需要 UI」標示（D84，UI 模組的需求覆蓋用；多個 Partition 時的寫法見 D334）；~~領域定義標示 `definition`（D280）~~（D321 拿掉）；選填的 `constrains`（D336，原本只有 Clause 有）；選填的 `decisionTableExample`（D440） | ~~內嵌在 Feature~~ 自己的檔案，帶 `parent` 和 `rank`（D321） |
 | Scenario | title、~~Gherkin 步驟~~ `given`、`when`、`then` 三段步驟（D331，見下方「內部模型和 Gherkin 分開」）；引用的範例資料（D91） | ~~`.feature` 檔，一個檔案可以放多個~~ 自己的檔案（D59） |
 | ~~Contract~~ | ~~title、summary~~ | ~~自己的檔案；Clause 各自一個檔案（D321）~~（D336：Contract 拿掉，改寫成 Feature） |
@@ -29,7 +29,9 @@
 - ~~**Feature 的主情境**〔共識：D436〕：Feature 可以帶選填的 `mainScenario`，寫一個 Scenario 的 ID，Workbench 的閱讀模式拿它當這個 Feature 第一個完整的例子（§6「節點檢視的分層」）。沒有寫或寫的 Scenario 用不了時，用示範這個 Feature 或它的 Rule 的 Scenario 裡，第一個重放走到 final 狀態、沒有被拒絕的。~~ 2026-12-18 由 D457 取代：只能放一個的 `mainScenario` 換成關鍵情境清單，後備取消，見下一條。
   - ~~細節〔推得：D439〕：`mainScenario` 是顯示的提示，和 `notes` 一樣不算進 digest；只改它不讓引用方受影響（D147）、不讓交接過期；它不是關聯，Impact 不沿它擴散。寫入時目標存在卻不是 Scenario 拒絕；目標不存在、已軟刪除，或不是示範這個 Feature 或它的 Rule 的 Scenario 時，validate 給 warning、不擋 merge，閱讀模式改用後備。後備的「第一個」照 Scenario 的 ID 排序；「走到 final 狀態」指 `eventPath` 重放走完、最後的快照是 final，「沒有被拒絕」指重放沒有走不通；沒有這樣的 Scenario 時用 ID 最小的那一個。沒有 Scenario 時主情境這一段寫「還沒有情境」〔共識：D439〕。~~
     - ~~目標已軟刪除、而且不是 Scenario 時，寫入拒絕：目標存在，只是種類不對，和沒有刪除時相同；上面給 warning 的「已軟刪除」指已軟刪除的 Scenario〔共識：D453〕。~~
-- **Feature 的關鍵情境**〔共識：D457〕：Feature 可以帶一份有順序的關鍵情境清單，每一項是一個 Scenario，不限數量；工具不自動挑選。Feature 頁的情境切換器（§6「Feature 頁」）把關鍵情境各做成一個分頁，沒有設定時只顯示「全部」。同一個 Scenario 可以是 Feature A 的關鍵情境、不是 Feature B 的。它是顯示提示，不算進 digest。欄位名稱和存法設計時定。
+- **Feature 的關鍵情境**〔共識：D457〕：Feature 可以帶一份有順序的關鍵情境清單，每一項是一個 Scenario，不限數量；工具不自動挑選。Feature 頁的情境切換器（§6「Feature 頁」）把關鍵情境各做成一個分頁，沒有設定時只顯示「全部」。同一個 Scenario 可以是 Feature A 的關鍵情境、不是 Feature B 的。它是顯示提示，不算進 digest。~~欄位名稱和存法設計時定。~~
+  - 欄位〔共識：D460〕：選填的 `keyScenarios`，是 Scenario 內部 ID 的陣列，取代 `mainScenario`。同一個 Scenario 在清單裡出現兩次，寫入拒絕。失效的項目（下面「細節」的 warning）在切換器裡跳過，作者模式顯示那筆 warning，閱讀模式不提。
+  - 既有的 `mainScenario`〔共識：D460〕：新欄位上線之後，讀取把舊的 `mainScenario` 當成只有一項的 `keyScenarios`；寫入只收 `keyScenarios`，帶 `mainScenario` 時拒絕，訊息指向新欄位。`specdesk-spec` 的資料由 homelab 用變更集改成新欄位，全部改完之後拿掉讀取的相容。
   - 細節〔推得：D439、D453、D457〕：清單的每一項照原本 `mainScenario` 的規則（D439 第 (4) 點、D453 第 (5) 點）：只改清單不讓引用方受影響（D147）、不讓交接過期；它不是關聯，Impact 不沿它擴散。寫入時目標存在卻不是 Scenario 拒絕，目標已軟刪除、而且不是 Scenario 時也一樣；目標不存在、已軟刪除，或不是示範這個 Feature 或它的 Rule 的 Scenario 時，validate 給 warning、不擋 merge。
   - 現況〔實作〕：程式和 MCP 照舊是 D436 的 `mainScenario` 和 D439 第 (5) 點的後備；改成關鍵情境清單是之後的工作（[plan/phase-1](../../plan/phase-1.md)「之後的工作」）。
 - **每個 Rule、Clause 一個檔案**〔共識：D321〕：Rule、Clause 不再內嵌在 Feature、Contract 的檔案裡。每個節點一個檔案，帶所屬 Feature 或 Contract 的內部 ID（`parent`）和只在同一個 parent 內比較的排序鍵 `rank`；ID 就是檔名，節點的種類由 parent 決定；每個節點有自己的 revision，是衝突的單位（D176），刪除照 D58。Feature、Contract 的檔案只放自己的欄位，新增、刪除、搬移、重排 Rule 都不改到它們。D336 之後只有 Rule，`parent` 一律是 Feature〔共識：D336〕。
@@ -271,7 +273,11 @@
   - 最前面是「使用者目標」區，列出 Story，每個 Story 連到它推動（`motivates`）的 Feature。
   - 正文是章 → Feature → Rule，Rule 照 `rank` 排。Scenario 不在大綱樹裡，改從 Feature 頁看（下面「Feature 頁」）。沒有分章的 Feature 放在正文最後的「未分章」組。
   - 附錄 A 是詞彙表：全部的名詞，照名稱排序，可以篩選。附錄 B 是狀態模型：Lifecycle。UI、API、文案的附錄以後再加。
-- **章**〔共識：D457〕：新的選填分組，只有一層，照產品流程排序。Feature 帶自己的所屬章和由工具配發的 rank，做法比照 Rule（§2「每個 Rule、Clause 一個檔案」）；章本身的順序存成一份有順序的清單。欄位名稱和放在哪個檔案設計時定。
+    - 詞彙表的排序〔共識：D460〕：照名詞的 `title` 排，用 zh-TW 的排序規則，同值照 `key`；篩選同時比對 `title` 和 `key`。
+- **章**〔共識：D457〕：新的選填分組，只有一層，照產品流程排序。Feature 帶自己的所屬章和由工具配發的 rank，做法比照 Rule（§2「每個 Rule、Clause 一個檔案」）；章本身的順序存成一份有順序的清單。~~欄位名稱和放在哪個檔案設計時定。~~
+  - 存法〔共識：D460〕：章的清單存在 `semantic/chapters.json`，內容是 `{ chapters: [{ id, title }] }`，陣列的順序就是章的順序。章的 ID 由工具配發（D57），改標題不影響 Feature。兩個變更集同時改這個檔案，照 D176 是衝突。
+  - Feature 的欄位和順序〔共識：D460〕：選填的 `chapter`（章的 ID）和工具配發的 `rank`。`rank` 比照 Rule：只在同一章裡比，沒有分章的 Feature 在「未分章」組裡比，同值照 ID。`chapter`、`rank` 都不算進 digest；只改 `chapter` 也不讓引用這個 Feature 的節點在 Impact 裡受影響，比照只改順序（D254）和 `notes`（D271）。`chapter` 指到清單裡沒有的章時，validate 給 warning、不擋 merge，這個 Feature 排進「未分章」。
+  - MCP〔共識：D460〕：`write_semantic_nodes` 加一種操作 `chapters { list: [{ id?, alias?, title }] }`，整份取代章的清單，帶 expectedRevision；沒有 `id` 的是新章，可以帶暫時代號 `alias`（`tmp:` 開頭，比照 `create`），同一批的其他操作用這個代號指它。Feature 的 `create` 和 `move` 照 Rule 的寫法帶 `place`（同一章裡的最前、最後、某個 Feature 之前或之後），`move` 可以改 `chapter`；`update` 保留 `chapter` 和 `rank`，`data` 帶 `chapter` 時拒絕；呼叫端不寫 `rank`。`get_semantic_outline` 照章的順序回傳每章的 Feature（照 `rank`），最後是未分章。
 - **節點檢視的分層和兩種模式**〔共識：D435〕：Workbench 的節點檢視（大綱樹點一個節點時看到的內容）分四層：第 1 層一句話（Story 的句子、Feature 的 summary、Rule 的 statement）；第 2 層一個例子；第 3 層完整內容，按了才展開；第 4 層檢查結果和作者用的資訊。閱讀模式顯示第 1、2 層，第 3 層按了才展開，第 4 層不顯示，但節點有已知矛盾或缺口（§7.4）時照樣用一行寫出來；作者模式全部顯示。選擇記在瀏覽器。這只改節點檢視，上面三種畫面、MCP、validate 和交接都不變（大綱樹 2026-12-18 由 D457 修訂，見上面「規格大綱」）。
   - ~~**Feature**：閱讀模式整頁換成閱讀畫面：Story 的句子和 summary → 主情境（§2「Feature 的主情境」）和它在狀態圖上的路徑 → Rule 照 `rank` 排，每條是 statement 加一個例子 → 其他 Scenario 各一行。~~ 2026-12-18 由 D457 取代，見下面「Feature 頁」。
   - **Rule**：第 1 層 statement 和一行問題；第 2 層依內文的種類：決策表取一條規則寫成句子，公式或 Predicate 取一列例子算出結果，只有錨點時是狀態圖的一小段，都沒有時寫「還沒有例子」；第 3 層是完整的決策表（照樣是表格，真假顯示成「是／否」）、公式、全部的例子和 Scenario；錨點、檢查結果、沒有標示的數字（D413）、診斷和 `key` 只在作者模式顯示。
@@ -281,11 +287,15 @@
   - **留言的 pin**：節點和例子列的留言串（`{ node }`、`{ node, row }`，[27](../cross-cutting/27-review.md) §3，D422）在目標上用小 pin 表示：滑過目標出現開留言串的圖示，有留言串時目標上有 pin 和數量，點開才看到留言串。更細的目標（決策表的一條規則、statement 的一句、Lifecycle 的狀態）要新的錨點形狀，之後另外決定。
   - 細節〔推得：D439〕：第一次打開是閱讀模式；模式只有一個，所有節點共用，記在 `localStorage`。Story 的句子由 actor、goal、value 組成；Feature 的閱讀畫面用 `motivates` 這個 Feature 的 Story。「一行問題」只算這個節點自己的已知矛盾和缺口。Rule 的第 2 層取第一個示範它、有例子表的 Scenario 的第一列；決策表取~~第一條規則~~作者用 `decisionTableExample` 指定的規則，沒有寫時取第一條〔共識：D440〕（§8「決策表的例子」）。
 - **Feature 頁**〔共識：D457〕：取代 D435 的 Feature 閱讀畫面，用情境切換器檢視。
+  - 頁首〔共識：D460〕：保留 D439 第 (2) 點，先放 summary，再放每個 `motivates` 這個 Feature 的 Story 各一句，下面是情境切換器。沒有 Scenario 時切換器只有「全部」，寫「還沒有情境」，Rule、名詞、Lifecycle 照樣列出。
   - 切換器預設「全部」；關鍵情境（§2「Feature 的關鍵情境」）各是一個分頁，其他情境收進選單；手機上是下拉選單。沒有設定關鍵情境時只有「全部」。
   - 和這個 Feature 有關的 Rule、名詞、Lifecycle 全部列出。切到某個情境時，跟它有關的項目亮起、其他變淡；另外有「只看相關」的開關。
+    - 範圍〔共識：D460〕：其他情境是示範這個 Feature 或它的 Rule 的 Scenario，扣掉關鍵情境。有關的 Rule 是自己的 Rule（照 `rank`），加上 `constrains` 指向這個 Feature 或它的 Rule 的其他 Feature 的 Rule；後者另列一組「其他 Feature 的約束」，示範那些 Rule 的 Scenario 不算進來。名詞是自己的 Rule（statement、公式、Predicate、決策表）和情境（步驟、例子欄）直接引用的，不遞移展開。Lifecycle 是自己的 Rule 錨定或決策表條件指到的，加上情境的 `eventPath` 和例子表狀態欄指到的。
   - 和情境有關的判斷：Rule 分兩種強度，情境 `demonstrates` 這條 Rule 算強，Rule 的錨點（§7.3）落在情境的 `eventPath` 上算弱；名詞取情境步驟和例子欄位裡的引用；Lifecycle 在狀態圖上把情境走的路徑上色。
+    - 畫面〔共識：D460〕：強關聯的 Rule 照常亮起；弱關聯的 Rule 亮起並帶小標「路徑經過」。「只看相關」兩種都留。
   - **不加必填**：不把任何欄位改成寫入時必填。作者模式的提示寫「為什麼檢查不了」，例如「這條 Rule 只有文字，正確性沒有建模」「這個情境沒有 `eventPath`，狀態路徑沒有驗證」，不寫「欄位沒填」；資料來源是 D455 的報告（下面「範例的目標、命中和斷言」）。
-  - **正確性優先於覆蓋**：作者模式切到某個情境時，每條亮起的 Rule 旁顯示這個情境的列對它的結果（下面「範例的目標、命中和斷言」的結果：通過、不符、缺預期值、沒命中等）；頁首的摘要先講正確性（幾條已驗證通過、幾條有不符、幾條只有文字），覆蓋放次要。閱讀模式在每條 Rule 旁放一個小標記，分「已驗證」「有不符」「只有文字」，細節留在作者模式。
+  - **正確性優先於覆蓋**：作者模式切到某個情境時，每條亮起的 Rule 旁顯示這個情境的列對它的結果（下面「範例的目標、命中和斷言」的結果：通過、不符、缺預期值、沒命中等）；頁首的摘要先講正確性（幾條已驗證通過、幾條有不符、幾條只有文字；2026-12-18 由 D460 加上幾條部分驗證），覆蓋放次要。閱讀模式在每條 Rule 旁放一個小標記，分「已驗證」「有不符」「只有文字」（2026-12-18 由 D460 加上第四種「部分驗證」，見下一條），細節留在作者模式。
+    - 閱讀模式的標記〔共識：D460〕：每條 Rule 一個標記，看這條 Rule 在 D455 報告裡的全部結果，不隨切換器的分頁改變；單一情境的結果留在作者模式。任何一列不符是「有不符」；每個目標都通過是「已驗證」，經證實走不到的目標不算缺口；沒有可以定位的目標是「只有文字」；其他情況（有建模，但有目標沒命中、缺預期值、求不出值或分析沒有完成）是「部分驗證」。
   - 實作順序：先做 D455 的報告，再做上一點的作者模式結果和閱讀模式的小標記；章、附錄、情境切換器和閱讀模式的其他部分不依賴那份報告，可以先做。
 - ~~**測試依據覆蓋**〔D242〕：有宣告（Scenario `demonstrates`、測試案例 `verifies`），加上錨定在轉換上的 permission、invariant Rule 和錨定在狀態上的 invariant Rule 由衍生路徑示範的「衍生」~~：2026-12-03 改成下一條（D264，修訂 D242、D248）。
 - **測試依據覆蓋**〔共識：D264〕：決定一條 Rule~~ 或 Clause~~ 算不算有測試依據，是 G2 的檢查項目。每條 Rule~~、Clause~~ 至少要有一個被接受的驗證依據，並回報依據的種類：
