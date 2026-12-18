@@ -78,7 +78,7 @@ ImplementationContext
   - 動機 Story 和 `fixtures[]` 列出的範例資料也各 pin 一筆 digest：交接帶了它們的摘要，內容改了，交接就不是原來那一份〔推得：D281、D93、D156〕。
 - **`uri` 和讀取**（2026-12-13，W-03h1）〔推得：D78、D281〕：`uri` 的寫法是 `specdesk://handoff?branch=…|changeSet=…&scope=…&context=…&ref=…&digest=…`，帶來源、範圍、當時的 `contextId`、節點和它 pin 的 digest。拿 `uri` 讀到的是那個節點目前的內容，和讀取工具同一份；回應的 `changed` 標明內容和當初 pin 的 digest 是否相同。`ref` 已經不在交接裡時拒絕。
 - **`contextId` 和過期的回報**（2026-12-13，W-03h1）〔推得：D78、D254、D281、D321、D357〕：不保留 bundle，每次讀取都從來源目前的內容重算。
-  - `contextId` 是來源、範圍、展開的節點清單和每一筆 pin 的 digest 的雜湊，不含 `gitCommit` 和 revision；和交接無關的 commit 不改變它，兩次讀到同一個 `contextId` 就是沒有過期。給了 `materials` 時，`contextId` 用的節點清單和 digest 只含選到的材料和一律回傳的節點，另外算進材料清單；沒選的材料種類增減節點不改變它（§2「材料種類」）〔推得：D461〕。
+  - `contextId` 是來源、範圍、展開的節點清單和每一筆 pin 的 digest 的雜湊，不含 `gitCommit` 和 revision；和交接無關的 commit 不改變它，兩次讀到同一個 `contextId` 就是沒有過期。給了 `materials` 時，`contextId` 用的節點清單和 digest 只含選到的材料和一律回傳的節點，另外算進材料清單；沒選的材料種類增減節點不改變它（§2「材料種類」）〔共識：D461〕。
   - 呼叫端帶著之前的 `contextId` 來讀（直接給、在分頁游標裡，或在 `uri` 裡）而且和現在的不同時，回應帶 `stale`。另外給了之前的 `pinned.gitCommit` 時，伺服器用那個 commit 重算當時的 `pinned`；算出來的 `contextId` 和呼叫端給的相同，才在 `stale.changes` 列出差別（節點清單多了、少了哪些，哪些資源的 digest 改了、多了、少了），否則只標過期。
   - 過期的游標照樣回傳那一頁的項目，連同 `stale`，由呼叫端決定要不要從頭重讀。
 - **介面和分頁**（2026-12-13，W-03h1）〔推得：D78、D84〕：
