@@ -21,7 +21,7 @@
   - ~~工具改名、參數的形狀、只選部分材料時 `pinned` 怎麼記、`get_test_basis`（[24](../cross-cutting/24-mcp-skills.md) §1）要不要併進來，到實作這一項時再定〔時機已定：D458〕。~~ 2026-12-18 定了，見下面四條。
   - 工具名稱〔共識：D461〕：`get_implementation_context` 改名為 `get_spec_materials`，不留別名；呼叫舊名時拒絕，訊息指向新名。
   - 參數〔共識：D461〕：選填的 `materials`，是材料種類的白名單：`rules`、`scenarios`、`lifecycles`、`definitions`（名詞和定義）、`decisions`、`fixtures`、`readiness`（包括 `unresolved` 和 `normalization`）。沒有給時全給；空陣列或不認得的值拒絕。不論選了哪些，回應都帶表頭（`contextId`、`scope`、`pinned`、`provenance`、`authority`、`assumptions`）、範圍節點本身、`references` 和動機 Story 的摘要。
-  - `pinned`〔共識：D461〕：`gitCommit` 和展開的節點清單照舊全記；每個資源的 digest 只記選到的材料，加上一律回傳的範圍節點和動機 Story；`contextId` 把材料清單算進去。判斷過期只看選到的材料和一律回傳的節點：內容改了，或這些種類的節點增減，才算過期；沒選的材料種類增減節點不算（§2.1「節點清單不同也標成過期」在給了 `materials` 時照這一條）。選了 `readiness` 時全記，因為 readiness 依賴範圍內的全部內容。七類全選和沒有給 `materials` 的 `pinned` 相同。
+  - `pinned`〔共識：D461〕：`gitCommit` 和展開的節點清單照舊全記；每個資源的 digest 只記選到的材料，加上一律回傳的範圍節點和動機 Story；`contextId` 把材料清單算進去。判斷過期只看選到的材料和一律回傳的節點：內容改了，或這些種類的節點增減，才算過期；沒選的材料種類增減節點不算（§2.1「節點清單不同也標成過期」在給了 `materials` 時照這一條）。選了 `readiness` 時全記，因為 readiness 依賴範圍內的全部內容。全部的材料種類都選時，`pinned` 和沒有給 `materials` 時相同（`contextId` 因為算進材料清單而不同）。
   - 測試依據〔共識：D461〕：不另外做 `get_test_basis`（修訂 D93）；測試案例模組加一種材料 `tests`，範圍的種類（Flow、Partition、API operation）隨各自的模組加上（[19](19-test-cases.md) §5）。
   - 現況〔實作〕：還沒有做，工具照舊是 `get_implementation_context`，沒有 `materials`（Issue #269）。
 
@@ -78,7 +78,7 @@ ImplementationContext
   - 動機 Story 和 `fixtures[]` 列出的範例資料也各 pin 一筆 digest：交接帶了它們的摘要，內容改了，交接就不是原來那一份〔推得：D281、D93、D156〕。
 - **`uri` 和讀取**（2026-12-13，W-03h1）〔推得：D78、D281〕：`uri` 的寫法是 `specdesk://handoff?branch=…|changeSet=…&scope=…&context=…&ref=…&digest=…`，帶來源、範圍、當時的 `contextId`、節點和它 pin 的 digest。拿 `uri` 讀到的是那個節點目前的內容，和讀取工具同一份；回應的 `changed` 標明內容和當初 pin 的 digest 是否相同。`ref` 已經不在交接裡時拒絕。
 - **`contextId` 和過期的回報**（2026-12-13，W-03h1）〔推得：D78、D254、D281、D321、D357〕：不保留 bundle，每次讀取都從來源目前的內容重算。
-  - `contextId` 是來源、範圍、展開的節點清單和每一筆 pin 的 digest 的雜湊，不含 `gitCommit` 和 revision；和交接無關的 commit 不改變它，兩次讀到同一個 `contextId` 就是沒有過期。
+  - `contextId` 是來源、範圍、展開的節點清單和每一筆 pin 的 digest 的雜湊，不含 `gitCommit` 和 revision；和交接無關的 commit 不改變它，兩次讀到同一個 `contextId` 就是沒有過期。給了 `materials` 時，`contextId` 用的節點清單和 digest 只含選到的材料和一律回傳的節點，另外算進材料清單；沒選的材料種類增減節點不改變它（§2「材料種類」）〔推得：D461〕。
   - 呼叫端帶著之前的 `contextId` 來讀（直接給、在分頁游標裡，或在 `uri` 裡）而且和現在的不同時，回應帶 `stale`。另外給了之前的 `pinned.gitCommit` 時，伺服器用那個 commit 重算當時的 `pinned`；算出來的 `contextId` 和呼叫端給的相同，才在 `stale.changes` 列出差別（節點清單多了、少了哪些，哪些資源的 digest 改了、多了、少了），否則只標過期。
   - 過期的游標照樣回傳那一頁的項目，連同 `stale`，由呼叫端決定要不要從頭重讀。
 - **介面和分頁**（2026-12-13，W-03h1）〔推得：D78、D84〕：
