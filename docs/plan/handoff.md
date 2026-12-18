@@ -612,7 +612,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 
 ## 3. 等 owner 決定的事
 
-- **規格閱讀分層的細節**（D439，不急）：§1.2.16；七點都是寫 RFC 時自己定的，最主要的是第一次打開是閱讀模式、`mainScenario` 不算進 digest 也不讓 Impact 擴散、後備主情境照 Scenario 的 ID 挑第一個走到 final 的。第 7 點的決策表部分已由 D440 修訂（作者指定）。
+- **規格閱讀分層的細節**（D439，不急）：§1.2.16；七點都是寫 RFC 時自己定的，最主要的是第一次打開是閱讀模式、`mainScenario` 不算進 digest 也不讓 Impact 擴散、後備主情境照 Scenario 的 ID 挑第一個走到 final 的。第 7 點的決策表部分已由 D440 修訂（作者指定）。2026-12-18 D457 把 `mainScenario` 換成 Feature 上的關鍵情境清單、取消第 5 點的後備，Feature 頁改用情境切換器；還沒有實作，排在 [phase-1.md](phase-1.md) 的「之後的工作」。
 - **第一位平台管理員連結的細節**（D434，不急）：§1.2.14；八點都是實作時自己定的，最主要的是連結只在記憶體（重新啟動就換新的）、停用最後一位管理員之後不再產生（照 D195 用 CLI 補救）、伺服器印的那一次不經過 log 遮罩。
 - ~~優劣相當、留給 owner 的兩件~~（2026-12-16 整理判讀時留下的：定義的 digest 算不算 `key` 和標題；狀態謂詞 `enabled`、`deadEnd` 看不看 guard）。 **2026-12-16 owner 照建議定案：D428（維持含 `key` 和標題，那時的現狀；先前這裡把現狀寫成「不算」是寫錯）、D429（看 guard，實作在 P1-31 之後，見 §2.1 第 11 點）。**
 - **RFC 裡的〔待討論〕**（`node docs/rfc/tools/check.mjs` 會列出）：`cross-cutting/26-packaging-migration.md` §7（Expression、Predicate、Operation Contract 的研究）和「Operation Contract 放在哪一層」；`domains/16-api-contract.md` §1「產生的部分不存檔」裡引用名詞的寫法（這一條本身是〔共識：D333〕，只有引用名詞的寫法在第 4 階段決定）。這些都不在 W-03 的範圍裡。Operation Contract 在 2026-12-14 定了方向（D406），仍然是待研究。guard 抽象、提早寫一小塊規格、正規化覆蓋率的設計題在 2026-12-14 定案（D400–D402、D405）。
