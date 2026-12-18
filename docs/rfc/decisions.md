@@ -748,6 +748,14 @@
 | --- | --- | --- |
 | D458 | 交接改成「取用規格材料」。(1) **定位**：交接從「給 Developer Agent 實作用」改成「取用規格材料」，任何 Agent 依這次的工作（實作、測試、審查、撰寫規格）取得版本固定的材料。(2) **自選材料**：呼叫時可以指定要哪幾類材料，例如 Rule、Scenario、Lifecycle、名詞和定義、Decision、範例資料、readiness；沒有指定時照現在的展開規則全給。範圍、`pinned`、摘要加 `uri`、分頁都不變。(3) **之後再定**：工具改名、參數的形狀、只選部分材料時 `pinned` 怎麼記、`get_test_basis`（D93）要不要併進來，到實作這一項時再定。實作排進之後的工作，現在不做；在那之前交接照 18 §2 的現況全給。例子：(1)、(2) 審查 Agent 審一個變更集裡的 Feature，只要 Rule 和 Scenario：指定這兩類，範圍照同樣的規則展開，拿到的只有範圍內的 Rule 和 Scenario，一樣是摘要加 `uri`、分頁讀取。測試 Agent 寫這個 Feature 的測試，指定 Scenario、範例資料和 Lifecycle。撰寫規格的 Agent 改一條 Rule 之前，指定名詞和定義、Decision，看這條 Rule 用到的定義和留言串記錄的決定。實作的 Agent 沒有指定，拿到的和現在的 `get_implementation_context` 一樣是全部的材料。(3) 這些呼叫用的工具叫什麼、要怎麼寫、只要 Rule 和 Scenario 時 `pinned` 記哪些節點，現在不定。理由：owner 決定的。main `c713444` 的 `get_implementation_context` 展開規則固定、沒有挑材料種類的參數，只要其中幾類材料的 Agent 也拿到整份；18 §1 的定位只寫實作，審查、測試、撰寫規格的工作也需要版本固定的材料。24 §1 的設計原則要考慮上下文大小和 token 成本，自選材料讓 Agent 只拿這次的工作要的部分；沒有指定時全給，現在的用法不變。修訂 18 §1 的定位（交接文件 §7）；補充 D156 | [18](domains/18-handoff.md) §1、§2、[24](cross-cutting/24-mcp-skills.md) §1、[plan/phase-1](../plan/phase-1.md) |
 
+## 2026-12-18（owner 確認交接的 `readiness` 標出 base 上就有的項目）
+
+背景：`validate_change_set` 已經把變更集的 base 上就有的診斷標成 `preExisting`（[plan/handoff](../plan/handoff.md) §1.2.20），交接的 `readiness` 還沒有。轉移規格時，主題 Feature 的一條 Rule 錨在「變更集」Lifecycle 上，`readiness` 多出一筆 base 上原本就有的反例，讀的人會以為是這次寫壞的（[plan/spec-migration-record](../plan/spec-migration-record.md) §4.4，變更集 `01a28400`）。owner 在 2026-12-17 選了 B1 a，2026-12-18 確認開著的阻擋性留言串不標（Issue #263）。
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D459 | 交接的 `readiness` 標出 base 上就有的項目。來源是變更集（預覽）時，`readiness.blocking[]`、`advisory[]` 裡由 validate 的診斷和覆蓋報告（缺口和發現）來的每一項，和變更集的 base（目標分支同步到的 commit）上同一組檢查的結果比，base 上就有的標 `preExisting: true`。比對規則和 `validate_change_set` 相同：診斷來的比等級、診斷碼、檔案、位置、節點和目標，覆蓋報告來的比診斷碼、節點、位置和目標；都不比訊息，同樣的項目 base 上有幾筆，就最多標幾筆。`unresolved.danglingLinks[]`、`validation[]` 的對應項目一起標。阻擋和建議的分法、豁免的判斷都不變。開著的阻擋性留言串不標。`readiness` 另外帶 `base`：比對的 commit；讀不到時（Git 資料遺失）是 null，這時都不標。來源是長期分支時沒有 base，不標，也不帶 `base`。每次讀取多算一次 base 的檢查，沿用既有的快取。實作排進之後的工作（Issue #263）。例子：主題 Feature 的一條 Rule 錨在「變更集」Lifecycle 上，base 上就有的 `conflictBlocksMerge` 反例照樣列在 `blocking`，帶 `preExisting: true`，讀的人看得出不是這次寫壞的；這個變更集新寫壞的決策表矛盾沒有這個標記。理由：owner 選的（B1 a）。validate 已經這樣標，交接的 `readiness` 用同一套比對，兩邊看到的結果一致；不比訊息，是因為 Lifecycle 的反例等文字可能因為不相關的修改而不同。留言串不是 Git 的內容，沒有 base 可以比，它屬於哪個變更集已經寫在 `unresolved.openThreads[].changeSetId`。補充 18 §2 的輸出 | [18](domains/18-handoff.md) §2 |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |

@@ -63,6 +63,11 @@ ImplementationContext
   - `decisions[]` 的每一筆另外帶 `recordedAt` 和 `changeSetId`〔推得：D76〕。列的是算進交接的留言串記錄的 Decision：長期分支內容上的、已經 merge 而且來源包含那次 merge 的變更集的，以及來源變更集自己的；被放棄的、別的還開著的變更集的不列〔共識：D391、D394〕。
   - `readiness.blocking[]`、`advisory[]` 的每一筆是 `{ kind, finding { code, node, path }, message, target?, thread? }`，`kind` 是 11 §7.4 的四種，加上「開著的阻擋性留言串」和「失效的關聯」〔推得：D265、D126、D110〕，以及「merge 本來就會擋的其他 validate error」（`validationError`）〔共識：D393〕。
   - `unresolved` 另外有 `validation[]`：範圍內節點上不屬於四種診斷、也不是失效關聯的 validate error（引用的目標存在但種類不對、內容不合 schema 等），和 `readiness.blocking` 裡 `validationError` 的那幾筆相同，有目標的帶 `target`；`warning` 不列〔共識：D393〕。失效的關聯只算目標不存在或已經軟刪除的〔推得：D58、D110、D393〕。
+  - **base 上就有的項目**〔共識：D459〕：來源是變更集（預覽）時，`readiness.blocking[]`、`advisory[]` 裡由 validate 的診斷和覆蓋報告（缺口和發現）來的每一項，和變更集的 base（目標分支同步到的 commit）上同一組檢查的結果比，base 上就有的標 `preExisting: true`。
+    - 比對規則和 `validate_change_set` 相同（[plan/handoff](../../plan/handoff.md) §1.2.20）：診斷來的比等級、診斷碼、檔案、位置、節點和目標，覆蓋報告來的比診斷碼、節點、位置和目標；都不比訊息，同樣的項目 base 上有幾筆，就最多標幾筆。`unresolved.danglingLinks[]`、`validation[]` 的對應項目一起標。
+    - 阻擋和建議的分法、豁免的判斷都不變。開著的阻擋性留言串不標：它不是 Git 的內容，屬於哪個變更集寫在 `unresolved.openThreads[].changeSetId`。
+    - `readiness` 另外帶 `base`：比對的 commit；讀不到時（Git 資料遺失）是 null，這時都不標。來源是長期分支時沒有 base，不標，也不帶 `base`。
+    - 現況〔實作〕：還沒有做，是之後的工作（Issue #263）。
   - `normalization`（2026-12-15，W-07）：交接只放一行正規化覆蓋率，正規化的提示列在 `readiness.advisory`，是資訊（11 §6〔共識：D402〕）。這一行的形狀 `{ counted, structured, notNeeded, hints }`、算的是 `items` 裡的 Rule、提示的 `code` 是 `rule.normalization_hint`、`kind` 是 `information`，是實作時定的。
     - D413 實作（W-08）之後，提示的條件改成只看數值片段（11 §6〔共識：D413〕）；沒有標示的數字（11 §6）不列進 `readiness`，交接也不另外列，一行比例的形狀不變〔推得：D276、D402、D413〕。
   - 動機 Story 和 `fixtures[]` 列出的範例資料也各 pin 一筆 digest：交接帶了它們的摘要，內容改了，交接就不是原來那一份〔推得：D281、D93、D156〕。
