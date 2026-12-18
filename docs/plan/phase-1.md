@@ -264,6 +264,14 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
   - 實作的起點（main `ddef1b8`）：`bedrock/decision` 的 `matchDecisionTable` 已經回傳 `matched`、`deciding`（`src/platform/semantic/expression-reads.ts:287` 有用）；範例檢查只留輸出（`src/platform/semantic/examples-check.ts:616-617`）；覆蓋裡決策表通過檢查器就給 `proved` 的依據，不看拒絕分支有沒有例子（`src/platform/semantic/coverage.ts:790-795`）。不屬於第 1 階段的工作項目。
 - RFC 的「已轉移」標示和凍結的檢查（D456 第 (1) 點，26 §3）：轉移的變更集 merge 進 `specdesk-spec` 之後，RFC 那一節標「已轉移」並凍結，內容以規格為準；標示和凍結的檢查（例如 `docs/rfc/tools/check.mjs` 擋已轉移章節的內容修改）一起做。已經 merge 的章節列在 [spec-migration-record.md](spec-migration-record.md) §2。標示和檢查的寫法做的時候定。排程：owner 沒有指定。不屬於第 1 階段的工作項目。
 - D283 的計數表（D456 第 (3) 點，26 §3）：服務在資料庫記寫入被拒的「原因代碼 × 日期 × 專案」，不記內容，只給平台管理者看（D283）。轉移期間的寫入被拒另外從 [spec-migration-record.md](spec-migration-record.md) §4.1 回填（D456 第 (3) 點）。排程：在目前的佇列之後。不屬於第 1 階段的工作項目。
+- 規格大綱與 Feature 頁的改版（D457，11 §2「Feature 的關鍵情境」、§6「規格大綱」「章」「Feature 頁」）：範圍：
+  - 大綱：最前面是「使用者目標」區（Story 連到它推動的 Feature）；正文是章 → Feature → Rule，Scenario 從大綱樹拿掉；沒有分章的 Feature 放在最後的「未分章」組；附錄 A 是詞彙表（全部名詞，照名稱排序，可以篩選），附錄 B 是狀態模型（Lifecycle）。UI、API、文案的附錄不在這一項。
+  - 章：選填、只有一層的分組；Feature 帶所屬章和由工具配發的 rank（比照 Rule），章的順序是一份有順序的清單。欄位名稱、放在哪個檔案和 MCP 的寫法設計時定，RFC 補上之後再實作。
+  - 關鍵情境：Feature 上有順序的清單，取代 `mainScenario`（D436）和後備（D439 第 (5) 點）；不算進 digest。已經寫了 `mainScenario` 的 Feature 怎麼轉，設計時提出。
+  - Feature 頁：情境切換器（預設「全部」，關鍵情境各一個分頁，其他收進選單，手機上是下拉選單）；列出有關的 Rule、名詞、Lifecycle，切到情境時有關的亮起、其他變淡，「只看相關」的開關；Rule 的強弱兩種關聯、名詞的引用、Lifecycle 的路徑上色照 11 §6「Feature 頁」。
+  - 作者模式的提示（為什麼檢查不了，不寫欄位沒填）、作者模式每條 Rule 的結果和正確性優先的頁首摘要、閱讀模式的「已驗證／有不符／只有文字」標記：資料都來自 D455 第 (1) 點的報告，所以排在上面「範例的目標、命中和斷言」之後。章、附錄、情境切換器和閱讀模式的其他部分不依賴那份報告，可以先做。
+  - 不加寫入時必填的欄位（D457 第 (5) 點）。替 Feature 填章、替 Scenario 補 `eventPath` 和名詞引用是 homelab 用變更集做的內容工作，不在這一項。
+  - 排程：owner 沒有指定。不屬於第 1 階段的工作項目。
 
 ## 架構審查的影響
 

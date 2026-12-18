@@ -184,7 +184,7 @@ Mark each Rule of an interface Feature (a CLI, a file format, an SDK interface, 
 
 - A Story says who wants what and why. It `motivates` Features.
 - A Feature is one capability or one usage contract (D336). It holds Rules.
-- Name a Feature's `mainScenario` when one Scenario shows the capability best: the happy path, from start to a final state. The Workbench reading view shows it first; without it the first Scenario that reaches a final state is used (D436).
+- Name a Feature's `mainScenario` when one Scenario shows the capability best: the happy path, from start to a final state. The Workbench reading view shows it first; without it the first Scenario that reaches a final state is used (D436). D457 will replace this field with an ordered list of key Scenarios and drop the fallback; that list does not exist yet, so keep writing `mainScenario` until the tools accept the new field.
 - A Rule is one requirement. Its `parent` is its Feature; `constrains` names the other Features or Rules it also constrains.
 - A Scenario is one concrete example. It `demonstrates` Features or Rules.
 - A noun is one domain term with a definition (section 13).

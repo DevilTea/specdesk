@@ -455,5 +455,5 @@ D452 (5) 留下的四件事都定了：
 
 1. 已轉移的標示和以哪一邊為準（D456 (1)）：章節轉移的變更集 merge 進 `specdesk-spec` 之後，RFC 那一節標「已轉移」並凍結，內容以規格為準。之後的決策仍以 D 編號記在 `decisions.md`，規格的內容走變更集修改。RFC 的「已轉移」標示和凍結的檢查（例如 `docs/rfc/tools/check.mjs` 擋已轉移章節的內容修改）一起做，是之後的工作項目（[phase-1.md](phase-1.md) 的「之後的工作」）。
 2. merge 由誰做：2026-12-17 owner 回覆「核准後一起 merge」，審的一方核准之後也 merge（D452）。
-3. `temp_claude` 由 AI 操作的核准（D456 (2)）：是轉移期間的明確例外，22 §1.2、§2（核准和 merge 不能授予 Agent token，由人在 Workbench 執行，MCP 不提供）不改；轉移結束後停用 `temp_claude`。
+3. `temp_claude` 由 AI 操作的核准（D456 (2)）：是轉移期間的明確例外，22 §1.2、§2（核准和 merge 不能授予 Agent token，由人在 Workbench 執行，MCP 不提供）不改；轉移結束後停用 `temp_claude`。「轉移結束」指不必再繼續寫 RFC、全部規格都已經能在 homelab 的 specdesk 上管理的時候（2026-12-18 owner 定，補在 D456）。
 4. 統計（D456 (3)）：轉移期間的寫入被拒計入 D270 的統計，從 §4.1 逐筆記的被拒寫入回填（§4.1 的「D270 統計」）；D283 的計數表排進工作佇列，是之後的實作（[phase-1.md](phase-1.md) 的「之後的工作」）。
