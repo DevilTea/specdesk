@@ -6,7 +6,7 @@ owner 2026-12-17 決定把 RFC 的設計逐步轉移進 `specdesk-spec`，轉移
 
 ## 1. 做法
 
-- **權威**：章節列成已轉移之前，RFC 仍是權威（D442）；寫的時候 RFC 沒寫、寫不清楚或互相矛盾，停下來回報，不在規格裡挑一種讀法。章節怎麼標示成已轉移、兩邊不一致時以哪一邊為準，還沒有定（D452 (5)，§5）。
+- **權威**：章節轉移的變更集 merge 之前，RFC 仍是權威（D442）；寫的時候 RFC 沒寫、寫不清楚或互相矛盾，停下來回報，不在規格裡挑一種讀法。merge 進 `specdesk-spec` 之後，RFC 那一節標「已轉移」並凍結，內容以規格為準；之後的決策仍以 D 編號記在 `decisions.md`，規格的內容走變更集修改（D456 (1)，§5）。
 - **寫**：一個變更集處理一個章節或一節，大章節拆開；只寫 RFC 標〔共識〕〔推得〕的內容，〔待討論〕〔草案〕不寫。寫入一律用 MCP（`write_semantic_nodes`），不用 git（D444）。
 - **審**：審的 subagent 只看變更集、RFC 和 D 編號，不看寫的一方的說明；有問題就在變更集開留言串，不核准；核准之後也由審的一方 merge（owner 2026-12-17：「核准後一起 merge」）。
 - **記**：每個變更集 merge 之後，homelab 的工作階段回報一次，紀錄照下面的格式補：§2 的狀態、§3 的一筆、§4 的缺口。被拒的寫入照 D443 逐筆記時間、工具、原因代碼和一句說明。工具的 bug 交給工具的工作處理，不記在這裡。
@@ -23,7 +23,7 @@ homelab 的工作階段在缺口紀錄裡記下的：
 
 ## 2. 章節的轉移狀態
 
-狀態：未開始、寫入中、審查中、已 merge。已 merge 只表示內容進了 `specdesk-spec` 的 main；RFC 那一節怎麼標示等 §5 第 1 點定了再補。
+狀態：未開始、寫入中、審查中、已 merge。已 merge 表示內容進了 `specdesk-spec` 的 main；照 D456 (1)，從這時起那一節以規格為準，RFC 那一節標「已轉移」並凍結。RFC 的「已轉移」標示和凍結的檢查是之後的工作項目（[phase-1.md](phase-1.md) 的「之後的工作」），2026-12-18 RFC 裡還沒有標。
 
 2026-12-17 23:33Z 以後，`specdesk-spec` 的 main 是 `8be5811`：Rule 736 條、Scenario 548 個、名詞 158 個、Feature 43 個、Story 6 個、Lifecycle 2 個、決策表 29 張；覆蓋 736／736，最強的證據層級是結構正確 701、例子求值一致 6、抽樣 0、證明 29。2026-12-18 讀 `list_change_sets` 時沒有開著的變更集。2026-12-18 00:12Z 第 14 章 merge（`157c22eb`）之後，整個 Workspace 覆蓋 801／801。
 
@@ -252,7 +252,6 @@ homelab 的工作階段在缺口紀錄裡記下的：
 | 2026-12-17 16:57:37 | `01a28458` | merge | 409 `merge.restrictions` | §8 先 merge（`5a360a9`），兩邊都改了同一個 Story 的 `motivates`，Story 檔案衝突；寫入聯集後重新核准，再 merge 成功 |
 | 2026-12-17 17:10:13 | `01a284f4` | `write_semantic_nodes` | `semantic.step_value_invalid` | then 步驟用了 `{{value:promotionDesignSystemOutcome.diagnostic}}`，但有一列沒給這個預期值；拿掉 placeholder 後重寫成功 |
 | 2026-12-17 23:11:56 | `01a284f5` | merge | 409 `merge.restrictions` | 第 12 章先 merge（`c01cf96`），自動同步後，Rule `01a284fa-7287-717b-bd92-12f34d80bca2`（草圖的核准數預設 0）引用的名詞 `approvalsRequired`（`01a276c4-ac9c-70f5-9b48-60755a406160`）被這個變更集改了 definition，但這條 Rule 不在任何影響確認串裡 |
-
 | 2026-12-17 23:47:39 | `01a2865d` | `write_semantic_nodes` | `semantic.invalid_node`／`semantic.expression_invalid`（`SHAPE_INVALID`） | `mul` 給了 4 個參數（只收 2 個），改成巢狀後重送成功 |
 
 合計：寫入被拒 4 次、merge 被拒 2 次。
@@ -264,6 +263,20 @@ homelab 的工作階段在缺口紀錄裡記下的：
 | 2026-12-17 13:30:43 | `write_semantic_nodes` | `semantic.invalid_node`／`semantic.expression_invalid` | 公式沿用 enum 值的 ID；寫在哪個變更集，紀錄沒有寫 |
 | 2026-12-17 13:30:50 | `write_semantic_nodes` | `semantic.invalid_batch`／`semantic.batch_conflicting_operations` | 同一批建立又刪除，試寫的寫法不被接受；寫在哪個變更集，紀錄沒有寫 |
 | 2026-12-17 13:30:59 | `write_semantic_nodes` | `semantic.invalid_node`／`semantic.main_scenario_kind` | 主情境指向同一批刪除的 Rule（在 `d3f0` 上） |
+
+**D270 統計**：照 D456 (3)，轉移期間的寫入被拒計入 D270 的統計，從上面兩張表回填（D283 的計數表還沒有實作）。維度照 D283：原因代碼 × 日期 × 專案，日期用 UTC。種類照上面的分法，寫入被拒、merge 被拒和刻意的試寫分開列，不合併計數。到 2026-12-18 的資料：
+
+| 日期（UTC） | 專案 | 種類 | 原因代碼 | 次數 | 對應的時間 |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-17 | `specdesk-spec` | 寫入被拒 | `semantic.revision_conflict` | 2 | 12:58:33（細項 `semantic.expected_revision_required`）、14:27:35 |
+| 2026-12-17 | `specdesk-spec` | 寫入被拒 | `semantic.step_value_invalid` | 1 | 17:10:13 |
+| 2026-12-17 | `specdesk-spec` | 寫入被拒 | `semantic.invalid_node`／`semantic.expression_invalid` | 1 | 23:47:39（細項 `SHAPE_INVALID`） |
+| 2026-12-17 | `specdesk-spec` | merge 被拒 | 409 `merge.restrictions` | 2 | 16:57:37、23:11:56 |
+| 2026-12-17 | `specdesk-spec` | 刻意的試寫 | `semantic.invalid_node`／`semantic.expression_invalid` | 1 | 13:30:43 |
+| 2026-12-17 | `specdesk-spec` | 刻意的試寫 | `semantic.invalid_batch`／`semantic.batch_conflicting_operations` | 1 | 13:30:50 |
+| 2026-12-17 | `specdesk-spec` | 刻意的試寫 | `semantic.invalid_node`／`semantic.main_scenario_kind` | 1 | 13:30:59 |
+
+試寫的變更集 `01a2819b` 被拒 0 次；試寫本身不算統計期間（D443），對回填沒有影響。merge 被拒和刻意的試寫要不要算進「寫入被拒」，D283 沒有寫，這裡只分開列。
 
 ### 4.2 表達力缺口
 
@@ -436,9 +449,11 @@ homelab 的工作階段在 `specdesk-spec` main（`8be5811`）的全部語意檔
 | `…c279` | UI 需求覆蓋 | 第 61–64 點 |
 | `…c662` | key 找不到、重複、Variant 同名 | 第 61–64 點 |
 
-## 5. 還沒定的事（D452 (5)）
+## 5. 已定（D452 (5)、D456）
 
-1. 章節怎麼標示成已轉移、轉移的那一刻和之後兩邊不一致時以哪一邊為準、之後的決定記在哪裡。
-2. ~~merge 由誰做~~：2026-12-17 owner 回覆「核准後一起 merge」，審的一方核准之後也 merge。
-3. 帳號由 AI 操作的核准怎麼對上 22 §1.2、§2：核准和 merge 不能授予 Agent token，由人在 Workbench 執行，MCP 不提供（22 §1.2 的「不能授予 Agent token 的權限」、§2）。
-4. 這段期間算不算 D270 的統計期間；D443 說 D283 的計數表在整份重寫開始之前做，計數表還沒有實作。
+D452 (5) 留下的四件事都定了：
+
+1. 已轉移的標示和以哪一邊為準（D456 (1)）：章節轉移的變更集 merge 進 `specdesk-spec` 之後，RFC 那一節標「已轉移」並凍結，內容以規格為準。之後的決策仍以 D 編號記在 `decisions.md`，規格的內容走變更集修改。RFC 的「已轉移」標示和凍結的檢查（例如 `docs/rfc/tools/check.mjs` 擋已轉移章節的內容修改）一起做，是之後的工作項目（[phase-1.md](phase-1.md) 的「之後的工作」）。
+2. merge 由誰做：2026-12-17 owner 回覆「核准後一起 merge」，審的一方核准之後也 merge（D452）。
+3. `temp_claude` 由 AI 操作的核准（D456 (2)）：是轉移期間的明確例外，22 §1.2、§2（核准和 merge 不能授予 Agent token，由人在 Workbench 執行，MCP 不提供）不改；轉移結束後停用 `temp_claude`。
+4. 統計（D456 (3)）：轉移期間的寫入被拒計入 D270 的統計，從 §4.1 逐筆記的被拒寫入回填（§4.1 的「D270 統計」）；D283 的計數表排進工作佇列，是之後的實作（[phase-1.md](phase-1.md) 的「之後的工作」）。
