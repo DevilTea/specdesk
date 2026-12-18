@@ -274,6 +274,18 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
   - 不加寫入時必填的欄位（D457 第 (5) 點）。替 Feature 填章、替 Scenario 補 `eventPath` 和名詞引用是 homelab 用變更集做的內容工作，不在這一項。
   - 排程：owner 沒有指定。不屬於第 1 階段的工作項目。
 - 交接的自選材料（D458，18 §1、§2「材料種類」）：交接改成「取用規格材料」，呼叫時可以指定要哪幾類材料（例如 Rule、Scenario、Lifecycle、名詞和定義、Decision、範例資料、readiness），沒有指定時照現在的展開規則全給；範圍、`pinned`、摘要加 `uri`、分頁不變。工具改名、參數的形狀、只選部分材料時 `pinned` 怎麼記、`get_test_basis` 要不要併進來，做這一項時再定（D458 第 (3) 點）。實作的起點（main `c713444`）：`get_implementation_context` 的展開規則固定，沒有挑材料種類的參數（`src/mcp/tools.ts`）。排程：owner 沒有指定。不屬於第 1 階段的工作項目。
+- 建模擴充（D463–D468、D471、D472；D473 排程；設計見 [research/modeling-extension](../rfc/research/modeling-extension.md) §11）：把規格裡有檢查價值的部分建模，並統一問題擋在哪個階段。每一步是一個工作項目，各自一個 PR、附回歸測試，驗收條件照 RFC 和設計文件的例子推；工作量排進來時逐項估。順序：
+  0. 分級統一（D472，21 §4「問題的分級」）：寫入時只拒絕 A 級，B 級改由 validate 擋 merge；merge 擋新造成的已知矛盾（和目標分支 merge 前的狀態比，比對方式同 D459）；覆蓋缺口的 Workspace 設定；設計 §13.4 列的程式和條文修正。後面每一步的新檢查都照這套分級，所以先做。
+  1. 型別（D465、D466、D467 的型別，11 §2「`type` 的寫法」）：`duration`、`instant`、`text`、`set`，涵蓋 bedrock/expression、名詞的型別、MCP、例子表、範例資料；同時量集合的證明規模（36 個值的逐值運算、`count`）。
+  2. 定義組合（D468）：名詞的 `definedBy`、`{ output }` 引用、例子表的 `{ noun }` 預期欄、依賴圖和 Impact（21 §5）。
+  3. ref 和量詞（D467）：list 的識別欄位、`ref`、`forall`、`exists`、`unionOver`、參照完整性、證明上限的回報。
+  4. 操作（D463，11 §2「操作」、§7.3）：節點、結果、四種錨點、合成和它的檢查、`{ operation: true }` 輸入欄、運算式讀 Lifecycle 狀態。
+  5. 例子表的結果和 after（D464，11 §2「受測的操作和結果」）：`{ outcome }`、`{ after }` 欄，接 D455 的報告。
+  6. Lifecycle 的接合（D463 第 (4) 點，11 §7.4）：結果觸發事件、`whenUnavailable`、`creates`、由操作推出 guard 的區域、guard 抽象的「值會被操作改」標記。
+  7. 結論衝突的比對（D464 第 (2) 點）。
+  8. skill 和規格的改寫：skill 的寫法（集合、時間、文字、非功能需求 D471、操作）；`specdesk-spec` 裡受影響的章節開新的變更集改寫（79 條平台 Rule、token、13 章的跨章名詞、D262 的權限矩陣）。
+  - 不在這一項：D469、D470 和 API operation 的對應（D463 第 (5) 點）跟著第 2 階段的 UI、i18n 模組（[phase-2](phase-2.md) P2-06、P2-08–P2-10）和第 4 階段的 API 模組實作。
+  - 排程：在 Issue #263–#269 之後（D473）。狀態：還沒開始。不屬於第 1 階段的工作項目。
 
 ## 架構審查的影響
 
@@ -324,7 +336,7 @@ owner 在 2026-12-03 決定：
 | 權限類的「狀態 × 操作」表 | 可以寫成決策表，這時決策表是權威，順序仍然以 Lifecycle 為準；MCP 巨集操作 dogfood 之後評估；專用撰寫格式列入 backlog；skill 附上不該用 Lifecycle 的反例（D262，修訂 D235） |
 | Lifecycle 分析的假設和跨模型檢查 | 交接的每一項分析結果附上固定的假設說明；新增跨模型的 guard 檢查（P1-33）；不做 data-aware 的 model checking（D263） |
 | 測試依據覆蓋 | 每條 Rule、Clause 至少有一個被接受的驗證依據，回報種類；permission Rule 不再算「衍生」（D264，修訂 D242、D248） |
-| readiness 的診斷 | 分成未完成、檢查沒有完成、已知矛盾、覆蓋缺口；已知矛盾擋 G2、不擋 merge，可以用綁定節點 digest 的 Decision 豁免；只有必要 assertion 的 FAIL 算矛盾；標示寫出實際檢查了什麼；證據帶種類、主張和假設（D265，修訂 D241） |
+| readiness 的診斷 | 分成未完成、檢查沒有完成、已知矛盾、覆蓋缺口；已知矛盾擋 G2、不擋 merge，可以用綁定節點 digest 的 Decision 豁免（2026-12-18 D472 之後新造成的已知矛盾也擋 merge）；只有必要 assertion 的 FAIL 算矛盾；標示寫出實際檢查了什麼；證據帶種類、主張和假設（D265，修訂 D241） |
 | P1-29 的 skill 內容 | 分成撰寫方法和審查準則兩份文件，dogfood 期間修訂（D266） |
 | 領域定義和非功能需求 | dogfood 期間用集中在一個 Feature 的定義類 Rule 加上最小的標示；非功能需求的驗證依據是「其他、人接受」；專用的定義資源 dogfood 之後決定（D267） |
 | 要不要比較 specdesk 和結構化 Markdown | dogfood 期間跑一次兩組的小規模對照試驗，結果決定發佈前要不要做完整的三組研究（D268） |

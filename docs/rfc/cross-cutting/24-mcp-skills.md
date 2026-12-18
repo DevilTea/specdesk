@@ -13,11 +13,11 @@
 | 語意節點的批次寫入工具 | 一次呼叫送出一組操作（例如建立 Feature 連同它的 Rule、搬移 Rule、調整關聯），在同一個交易裡完成；另外提供幾個聚焦的讀取工具（D67）。2026-12-18：章的清單（`chapters` 操作）、Feature 的所屬章和順序（`create`、`move` 帶 `place`）也在這裡寫，大綱的讀取照章的順序回傳 Feature（D460，見 [11](../domains/11-semantic-spec.md) §6「章」） |
 | 測試依據覆蓋的讀取工具 | 讀追溯矩陣的測試依據覆蓋（每條 Rule 的依據種類和層級），和 Workbench 的追溯矩陣同一份計算；屬於 D67 的聚焦讀取工具（D425）。實作是 `get_coverage(at, feature, offset, limit)`：來源和交接一樣由 `at` 指定、沒有預設值，回應和 Workbench 追溯矩陣的 HTTP 讀取相同〔推得：D84、D425〕 |
 | Design System 瀏覽工具 | 讀取各 Design System 目前版本的 metadata、widget catalog、範例、tokens、主題、viewport、DESIGN.md 和實作參照，比對兩個版本的差異。specdesk 不撰寫 Design System（D33） |
-| `upload_design_system` | 把在 specdesk 之外產製的 Design System 套件（npm tarball，D41）上傳到變更集；服務驗證靜態 manifest 和 export interface，用 hash 識別版本（D30、D42） |
+| `upload_design_system` | 把在 specdesk 之外產製的 Design System 套件（npm tarball，D41）上傳到變更集；服務驗證靜態 manifest 和 export interface，用 hash 識別版本（D30、D42）（2026-12-18 由 D472 補充：manifest 讀不懂是 A 級，上傳拒絕；內容不合 manifest schema 是 B 級，由 G1 擋 merge）。2026-12-18 起 manifest 也宣告字典的訊息語法（D470，[15](../domains/15-i18n.md) §2.2） |
 | （無） | 專案的 G0 只在 Workbench 由專案管理者執行，不提供 MCP 工具；G0 完成前這個專案的 MCP 工具都回應「尚未設定」（D117） |
 | 目前身分和範圍的讀取工具 | 回傳 token 的擁有者、token 代表的職責（D179）、可用的權限，以及這些職責附帶的撰寫指引，讓 Agent 撰寫前就知道自己的邊界（D122） |
 | API 契約的寫入工具 | JSON Patch 整批原子套用，另外提供整份取代；寫入時驗證；`operationId` 透過原子改名修改（D79） |
-| 範例資料的寫入工具 | 建立、修改、軟刪除範例資料；指定 schema 時寫入驗證（D91） |
+| 範例資料的寫入工具 | 建立、修改、軟刪除範例資料；~~指定 schema 時寫入驗證（D91）~~ 2026-12-18 依 D472 改正：值不符合名詞是 B 級，寫入不擋、回應附診斷，validate 報 error、擋 merge（D333，[19](../domains/19-test-cases.md) §4） |
 | 測試案例的寫入工具 | 建立、修改測試案例的步驟、`verifies`、前置條件和範例資料；可以從 Scenario 或 Flow 建立（D92） |
 | ~~`get_test_basis(scope)`~~ | ~~只回傳和測試有關的依據：Rule、Scenario、Flow、API operation、測試案例、範例資料；範圍可以是 Feature、Flow、Partition 或 API operation（D93）~~ 2026-12-18 由 D461 修訂：不另外做這個工具，測試依據是 `get_spec_materials` 的材料 `tests`〔共識：D461〕 |
 | `validate(scope?)` | 所有區塊的結構檢查 |
@@ -25,7 +25,7 @@
 | `get_impact(refs \| base)` | 變更影響分析 |
 | `prepare_work_items(scope)` | Issue 草稿，不呼叫平台 |
 | 主題的寫入工具 | 建立、修改、軟刪除主題（D63–D65） |
-| 字典的寫入工具 | 建立字典、管理 Locale、寫入 key 和翻譯；key 透過原子改名修改（D53、D57） |
+| 字典的寫入工具 | 建立字典、管理 Locale、寫入 key 和翻譯；key 透過原子改名修改（D53、D57）。2026-12-18 起也寫 key 的變數宣告 `params`（D470，[15](../domains/15-i18n.md) §2.2） |
 | Workspace 配置的寫入工具 | 模組、Partition、Workspace 設定，包括核准規則和分支政策（D46、D51、D124） |
 | Asset 的寫入工具 | 上傳、替換、軟刪除 Asset（D154）；人也可以透過 Workbench 和 HTTP API 做同樣的操作（D251） |
 | 通用的原子改名 | 「名稱就是契約」的識別名稱都透過原子改名修改，同時更新所有引用（D57） |
@@ -38,7 +38,7 @@
 
 | 分組 | 增加的能力 |
 | --- | --- |
-| 語意節點的批次寫入工具 | 操作種類加上 Lifecycle 的建立、修改、軟刪除；Rule~~、Clause~~ 的 `anchors` 和決策表；Scenario 的 `eventPath`；statement 裡的 ~~`{{ref:<內部 ID>}}`~~ 引用（D324 之後是片段陣列，[21](21-relations.md) §2）。`define()` 的 error 和 [11](../domains/11-semantic-spec.md) §2 的寫入錯誤讓整批寫入失敗，其他檢查結果附在回應的診斷裡；同一批裡新建的資源用暫時代號互相引用（見下方）；代號只在同一次工具呼叫裡有效，範例資料、Asset 這些有自己工具的資源要先建立，再用它的 ID 引用〔推得：D250〕 |
+| 語意節點的批次寫入工具 | 操作種類加上 Lifecycle 的建立、修改、軟刪除；Rule~~、Clause~~ 的 `anchors` 和決策表；Scenario 的 `eventPath`；statement 裡的 ~~`{{ref:<內部 ID>}}`~~ 引用（D324 之後是片段陣列，[21](21-relations.md) §2）。`define()` 的 error 和 [11](../domains/11-semantic-spec.md) §2 的寫入錯誤讓整批寫入失敗，其他檢查結果附在回應的診斷裡（2026-12-18 由 D472 修訂：只有 A 級的無法存放讓整批寫入失敗，B 級以下附在回應的診斷裡，見 [21](21-relations.md) §4「問題的分級」）；同一批裡新建的資源用暫時代號互相引用（見下方）；代號只在同一次工具呼叫裡有效，範例資料、Asset 這些有自己工具的資源要先建立，再用它的 ID 引用〔推得：D250〕 |
 | 語意節點的讀取工具 | 讀一個 Lifecycle 時可以選檢視：模型、可用事件表、折疊後的抽象圖、mermaid 狀態圖、錨點對照（[11](../domains/11-semantic-spec.md) §7.5）；讀決策表時附上檢查器的結果 |
 | `validate(scope?)` | 包含 Lifecycle 和決策表的全部檢查（[11](../domains/11-semantic-spec.md) §7.4、§8） |
 | 衍生的 Scenario | 依 Lifecycle 和覆蓋方式回傳模型衍生的 Scenario 和測試路徑，不寫入任何資源；在模型上重放一條 `eventPath`，回傳走到的狀態或走不通的位置 |
@@ -71,6 +71,8 @@
     - 2026-12-16 實作（D425）：Scenario 的邊界以它示範或例子列算到、有門檻或宣告範圍端點的 Rule 為單位，邊界覆蓋算整個 Workspace 的例子列，建議的例子列只列那條 Rule 沒涵蓋的邊界，和 Workbench 的 Rule 檢視同一份計算；這幾項和名詞的被誰引用都從變更集 head 的索引讀〔推得：D84、D250、D425〕。
 
 **依專案提供端點**〔共識：D117、D123〕：每個專案有自己的 MCP 端點（例如 `/projects/<slug>/mcp`），token 只屬於一個專案。
+
+**建模擴充的寫入**〔共識：D463–D468〕：語意節點的批次寫入工具加上操作的建立、修改、軟刪除（[11](../domains/11-semantic-spec.md) §2「操作」），錨在操作上的 Rule、`expression.effects`，名詞的新型別和 `definedBy`，Scenario 的 `when` 指向操作和例子表的 `{ outcome }`、`{ after }` 欄。寫入時只拒絕 A 級，其他照上一條附診斷〔共識：D472〕。API 契約的寫入工具寫 API operation 的 `operation` 和結果對應，跟著第 4 階段的 API 模組實作（[16](../domains/16-api-contract.md) §1，D473）。
 
 **依權限列出工具**〔共識：D122〕：token 沒有撰寫權限的分類，不列出那個分類的寫入工具；寫入範圍外的資源時拒絕並回傳診斷。
 
