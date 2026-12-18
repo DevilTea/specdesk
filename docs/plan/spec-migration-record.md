@@ -25,7 +25,7 @@ homelab 的工作階段在缺口紀錄裡記下的：
 
 狀態：未開始、寫入中、審查中、已 merge。已 merge 只表示內容進了 `specdesk-spec` 的 main；RFC 那一節怎麼標示等 §5 第 1 點定了再補。
 
-2026-12-17 23:33Z 以後，`specdesk-spec` 的 main 是 `8be5811`：Rule 736 條、Scenario 548 個、名詞 158 個、Feature 43 個、Story 6 個、Lifecycle 2 個、決策表 29 張；覆蓋 736／736，最強的證據層級是結構正確 701、例子求值一致 6、抽樣 0、證明 29。2026-12-18 讀 `list_change_sets` 時沒有開著的變更集。
+2026-12-17 23:33Z 以後，`specdesk-spec` 的 main 是 `8be5811`：Rule 736 條、Scenario 548 個、名詞 158 個、Feature 43 個、Story 6 個、Lifecycle 2 個、決策表 29 張；覆蓋 736／736，最強的證據層級是結構正確 701、例子求值一致 6、抽樣 0、證明 29。2026-12-18 讀 `list_change_sets` 時沒有開著的變更集。2026-12-18 00:12Z 第 14 章 merge（`157c22eb`）之後，整個 Workspace 覆蓋 801／801。
 
 | RFC 章節 | 狀態 | 變更集 | 說明 |
 | --- | --- | --- | --- |
@@ -39,6 +39,7 @@ homelab 的工作階段在缺口紀錄裡記下的：
 | 11 §8 決策表 | 已 merge | `01a2846a`、`01a284f5` | 到 §7 merge（17:00Z），第 11 章全部進了規格 |
 | 12 線框草圖 | 已 merge | `01a284f4` | 6 個留言串還開著，要在「12 收尾」處理（§3.11）；草圖和轉正還沒有實作 |
 | 13 Design System | 已 merge | `01a28647` | 4 個留言串還開著（§3.13）；UI 模組沒有程式 |
+| 14 正式 UI 規格 | 已 merge | `01a2865d` | 4 個問題串還開著（§3.14）；UI 模組沒有程式 |
 | 其他章節 | 未開始 | | homelab 的工作階段 2026-12-17 排的順序：`domains/` 照編號，再 `cross-cutting/` 照編號，01、02 這兩章總覽最後只補前面沒有蓋到的部分 |
 
 ## 3. 每個變更集
@@ -62,6 +63,7 @@ homelab 的工作階段在缺口紀錄裡記下的：
 | 3.11 | `01a284f4-e4b1-75b7-957b-f8fa7205d066` 線框草圖 | 12 | `c01cf96` | 23:11:06 | +38／0 | Story 1、Feature 2、名詞 11、Scenario 25、決策表 4 |
 | 3.12 | `01a284f5-1581-722f-84d3-1b22c0b7fb86` 第 11 章和 token、主題的審查建議收尾 | 10、11、22 | `81a7114` | 23:21:34 | +4／68 | Feature 改 19、Scenario +5（改 5）、名詞改 2、Lifecycle 改 1 |
 | 3.13 | `01a28647-bf4e-73df-9772-0b6d3f2bd4c4` Design System | 13 | `8be5811` | 23:33:06 | +62／0 | Story 1、Feature 4、名詞 16、Scenario 37、決策表 1 |
+| 3.14 | `01a2865d-1e7f-726c-ac69-ea3519eead35` 正式 UI 規格 | 14 | `157c22eb` | 2026-12-18 00:12:18 | +65（修改數資料沒有寫） | 公式 2、Predicate 3、決策表 0 |
 
 另外有 `01a28432-4b6d-72f8-987f-5fec9a1e1893`，是 §1.1 第 1 點的事故中開出來的空變更集，寫入 0 次，已放棄。
 
@@ -227,6 +229,17 @@ homelab 的工作階段在缺口紀錄裡記下的：
   - 建議串 `01a28659-2ed8`（Scenario `01a28651-dcd5-7143-ad95-d89ebb482a7e`）：Given 替 RFC 決定了大小上限要設定在哪裡。
   - 建議串 `01a28659-5658`（Rule `01a28650-37f7-70d8-8912-93711a84b8c1`）：export interface 版本的用途「major 不支援就不載入」可以先寫。
 
+### 3.14 `01a2865d` 正式 UI 規格（RFC 14）
+
+- 2026-12-18 00:12:18Z merge（`157c22eb`，parent `8be5811`）。
+- 寫入 4 次（2026-12-17 23:47:50、23:49:14、23:49:57Z；審查後的修正 2026-12-18 00:05:55Z）。被拒 1 次（§4.1）。
+- 覆蓋：新 Rule 65／65（結構正確 60、例子求值一致 5）；整個 Workspace 801／801。公式 2 個、Predicate 3 個；性質 `noDictionaryIgnoresExtraLocales` 證明，`noCapturedVariantNoEvidence` 因為非線性只抽樣。沒有決策表。boundary 資訊：`evidenceViewportCount`、`evidenceThemeCount` 的 0 沒有例子列（§4.2）。
+- 表達力缺口見 §4.2；RFC 問題見 §4.3。UI 模組沒有程式。
+- 審查：
+  - 第 1 輪不通過。阻擋 2 串：Rule `c4b1`、`c662` 用的「View」包含草圖，等於替 12 §2 第 3 點〔待討論〕做了決定。建議 3 串：`fb53` 也改成正式 View；`9689` 的範圍限定到 Design System widget；`4bfb` 的「不檢查」改成「不強制」（D106）。
+  - 第 2 輪：5 串都改好並 resolve，核准後 merge。
+- 寫的一方開給 owner 的 4 個問題串 merge 後仍開著（§4.6）。
+
 ## 4. 缺口
 
 ### 4.1 被拒的寫入（D443）
@@ -240,7 +253,9 @@ homelab 的工作階段在缺口紀錄裡記下的：
 | 2026-12-17 17:10:13 | `01a284f4` | `write_semantic_nodes` | `semantic.step_value_invalid` | then 步驟用了 `{{value:promotionDesignSystemOutcome.diagnostic}}`，但有一列沒給這個預期值；拿掉 placeholder 後重寫成功 |
 | 2026-12-17 23:11:56 | `01a284f5` | merge | 409 `merge.restrictions` | 第 12 章先 merge（`c01cf96`），自動同步後，Rule `01a284fa-7287-717b-bd92-12f34d80bca2`（草圖的核准數預設 0）引用的名詞 `approvalsRequired`（`01a276c4-ac9c-70f5-9b48-60755a406160`）被這個變更集改了 definition，但這條 Rule 不在任何影響確認串裡 |
 
-合計：寫入被拒 3 次、merge 被拒 2 次。
+| 2026-12-17 23:47:39 | `01a2865d` | `write_semantic_nodes` | `semantic.invalid_node`／`semantic.expression_invalid`（`SHAPE_INVALID`） | `mul` 給了 4 個參數（只收 2 個），改成巢狀後重送成功 |
+
+合計：寫入被拒 4 次、merge 被拒 2 次。
 
 刻意的試寫（`01a28432-d3f0`，確認 D453 (4)、(5) 被拒的情況，結果和 owner 的決定一致，不算真正的拒絕）：
 
@@ -304,6 +319,11 @@ homelab 的工作階段在缺口紀錄裡記下的：
 - 「View 的 widget 都來自 Partition 的 Design System」只能折成一個布林值：名詞 `viewWidgetsFromPartitionDs`（`01a28650-37f7-70ca-8555-1645626ade7f`）。
 - 第 14 章和第 20 章寫出 Partition、View 的名詞後要回頭改：名詞 `switchCheckedResource`（`01a28650-37f7-70cb-9232-915899850eb5`）、`underSwitchedDesignSystem`（`01a28650-37f7-70cc-afcf-07d490451169`）、`viewWidgetsFromPartitionDs`，以及 Rule `01a28650-37f7-7102-aefc-0cea4796c1b4`、`01a28650-37f7-70e5-a7cc-e31589f4404d`。
 
+`01a2865d`（14 正式 UI 規格）：
+
+- **UI 模組沒有實作**：之後要另開變更集，把第 11–13 章約 30 個節點改成引用本章新的名詞（`view`、`formalView`、`variant`、`flow`、`rootViewWidget` 等）；Partition 的名詞留給第 20 章。
+- **boundary 資訊**：名詞 `evidenceViewportCount`、`evidenceThemeCount` 的 0 沒有例子列，因為 RFC 沒說 Partition 能不能選 0 個（佇列第 65 點）。
+
 ### 4.3 RFC 和規格對不上的地方
 
 - **`infeasible` 的範圍比 D451 (7) 的例子寬**（`01a2819b`）：D451 (7) 舉的是「Agent token 選定了核准權限」，但決策表只有「能授予 Agent token」這一欄，所以宣告的是所有不能授予 Agent token 的權限。這和 22 §1.2 一致（不能授予 Agent token 的權限在建立時都不出現選項），只是比 D451 的文字寬，不用改 RFC。
@@ -318,6 +338,7 @@ homelab 的工作階段在缺口紀錄裡記下的：
   - `01a28458`：佇列第 26–31 點；RFC 的引用錯誤（11 §7.2 和 29 §4 引用不存在的 §6「證明的上限」），佇列第 32 點；P1-33 同佇列第 40 點。
   - `01a284f4`：8 點，佇列第 41–48 點。
   - `01a28647`：佇列第 49–54 點（含 52b）。
+  - `01a2865d`：佇列第 61–65 點（2026-12-17 23:5xZ）；D445 只管正式 View（第 66 點）、D105 沒提草圖的 press 事件（第 67 點），2026-12-18 00:0xZ 回報。
 - **還沒有回報的**（homelab 的資料寫了 RFC 沒涵蓋或沒寫，佇列裡沒有）：
   - 主題的標題只能一行：程式會拒絕，D253 只管 Feature 和 Contract（`01a2843d`，Rule `01a28402-5a2b-7630-9765-fceb440a5fee`）。
   - Gherkin 匯出的範圍內有不合法的 Scenario 時是否整個拒絕，什麼算不合法沒定義（Feature `01a28439-d0c1-732d-b487-2e4db0ff8ec2` 的 `notes`；同一則的「讀成另一個關鍵字的檢查」是佇列第 11 點）。
@@ -347,6 +368,7 @@ homelab 的工作階段在缺口紀錄裡記下的：
   - 審查頁「以這些職責核准」在 PM 底下列出其他兩個職責「不能核准……」，乍看像 PM 不能核准（`01a2846a`）；ready 的留言串按鈕叫「接受並解決」、確認對話框的按鈕叫「解決」（`01a28458`）：佇列第八批的 UI 項。
   - 「i18n」「W3C」被當成沒有標示的數字（`text_number_unmarked`，`01a28647`）：佇列第十批的工具項。
   - 開串按鈕「少了」（274 對 317）：已撤回，是審的一方的腳本截斷造成的誤報。
+  - `mul` 只收 2 個參數，描述沒寫 arity，錯誤訊息籠統（`01a2865d`，§4.1）：已回報。
 - **還沒有回報的**（資料寫「只記在缺口紀錄」或「沒有寫是否回報」，佇列裡也沒有）：
   - `get_semantic_outline` 沒帶 `changeSetId` 回 `transport.malformed_payload`，讀 main 的大綱也要先開變更集（`01a2840b`，12:47Z 以前）。
   - `get_impact_confirmations` 對變更集自己改的節點顯示 `unlisted` 加 `changed: true`（`01a28400`）。
@@ -362,10 +384,10 @@ homelab 的工作階段在缺口紀錄裡記下的：
 
 各變更集的留言串和結果記在 §3 各節。整體來看：
 
-- **阻擋**：4 次，都在 merge 前修好：`01a2840b` 2 串（漏了字面值 scale 的推得規則、預期結果取自工具描述不是 RFC）、`01a28458` 1 串（漏了 11 §7.4「證明的上限」）、`01a284f5` 1 串（新 Rule 和第 12 章的 Rule 重複）。
-- **建議**：反覆出現的有 statement 不夠 Singular（`01a2840b`、`01a2846a`、`01a28458`）、`notes` 引用工具描述或留著 `tmp:` 代號和簡稱（`01a2840b`、`01a28448`、`01a28458`）、Scenario 的 Given／When／Then 接不上（`01a283eb`、`01a2846a`）、Scenario 或 Rule 替 RFC 選了讀法或比 RFC 寬（`01a28448`、`01a284f4`、`01a28647`）、寫入拒絕的清單漏項（`01a28437`、`01a28458`）、拆成平行變更集時暫時缺的 Rule（`01a2846a`）。
+- **阻擋**：6 次，都在 merge 前修好：`01a2840b` 2 串（漏了字面值 scale 的推得規則、預期結果取自工具描述不是 RFC）、`01a28458` 1 串（漏了 11 §7.4「證明的上限」）、`01a284f5` 1 串（新 Rule 和第 12 章的 Rule 重複）、`01a2865d` 2 串（Rule 用的「View」含草圖，替 12 §2 第 3 點〔待討論〕做了決定）。
+- **建議**：反覆出現的有 statement 不夠 Singular（`01a2840b`、`01a2846a`、`01a28458`）、`notes` 引用工具描述或留著 `tmp:` 代號和簡稱（`01a2840b`、`01a28448`、`01a28458`）、Scenario 的 Given／When／Then 接不上（`01a283eb`、`01a2846a`）、Scenario 或 Rule 替 RFC 選了讀法或比 RFC 寬（`01a28448`、`01a284f4`、`01a28647`、`01a2865d`）、寫入拒絕的清單漏項（`01a28437`、`01a28458`）、拆成平行變更集時暫時缺的 Rule（`01a2846a`）。
 - **核准被拒**：0 次。
-- **還開著的串**（2026-12-18）：`01a284f4` 6 串（§3.11），`01a28647` 4 串（§3.13）；其他變更集的串都已解決。
+- **還開著的串**（2026-12-18）：`01a284f4` 6 串（§3.11），`01a28647` 4 串（§3.13），`01a2865d` 4 串（§3.14）；其他變更集的串都已解決。
 
 ### 4.6 規格裡等 owner 補 RFC 的地方
 
@@ -404,6 +426,15 @@ homelab 的工作階段在 `specdesk-spec` main（`8be5811`）的全部語意檔
 | Rule `01a28463-11fd-7524-9c77-f347df7df221`、`01a28476-2deb-77bd-ac0f-b0080e4e560b` | 取整數的方式 RFC 沒寫 | 第 31 點 |
 | Rule `01a2844e-fdcc-7580-8a40-fe46096e8a92` | 「第一個」的順序 RFC 沒寫 | 第 18 點 |
 | Rule `01a28402-5a2b-7630-9765-fceb440a5fee` | 主題的標題只能一行 RFC 沒寫 | |
+
+第 14 章（`01a2865d`）寫的一方開給 owner 的 4 個問題串，merge 後仍開著（資料只有 ID 尾碼）：
+
+| 節點 | 問題 | 對應佇列 |
+| --- | --- | --- |
+| Rule `…9689` | D105 的寫入驗證 | 第 61–64 點 |
+| `…838a` | `elaborates` 不在 `realizes` 裡 | 第 61–64 點 |
+| `…c279` | UI 需求覆蓋 | 第 61–64 點 |
+| `…c662` | key 找不到、重複、Variant 同名 | 第 61–64 點 |
 
 ## 5. 還沒定的事（D452 (5)）
 
