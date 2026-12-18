@@ -94,7 +94,7 @@ Criteria for review Agents and humans checking a change set: structured content 
 
 - Read: `validate_change_set`; `readiness.blocking` and `readiness.advisory` from `get_implementation_context`.
 - Check:
-  - No validate errors remain; they block the merge. `mergeBlocked` reflects only these errors: it stays false while a draft flag, approvals, open blocking threads or impact confirmations still block the merge (check 16).
+  - No validate errors remain; they block the merge. `mergeBlocked` reflects only these errors: it stays false while a draft flag, approvals, open blocking threads or impact confirmations still block the merge; the merge checks those separately (see the `validate_change_set` description; threads and confirmations are check 16).
   - Every known contradiction (for example `example.mismatch`, `example.infeasible`, `formula.result_out_of_range`, `property.counterexample`, a decision table contradiction) is fixed, or a human has recorded a waiver with a reason (D265).
   - Unfinished findings (for example `property.vacuous`, `formula.branch_unreachable`, a decision table gap) and check-incomplete findings each have an explanation or a follow-up; they block neither merge nor delivery, so they are easy to leave behind.
 - Finding: "`example.mismatch` on row `<title>` (source: requirement) is still open: the formula or the requirement is wrong; neither the row nor a waiver addresses it."
