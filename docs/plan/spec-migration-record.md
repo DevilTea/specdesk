@@ -276,7 +276,7 @@ homelab 的工作階段在缺口紀錄裡記下的：
 | 2026-12-17 | `specdesk-spec` | 刻意的試寫 | `semantic.invalid_batch`／`semantic.batch_conflicting_operations` | 1 | 13:30:50 |
 | 2026-12-17 | `specdesk-spec` | 刻意的試寫 | `semantic.invalid_node`／`semantic.main_scenario_kind` | 1 | 13:30:59 |
 
-試寫的變更集 `01a2819b` 被拒 0 次；試寫本身不算統計期間（D443），對回填沒有影響。merge 被拒和刻意的試寫要不要算進「寫入被拒」，D283 沒有寫，這裡只分開列。
+試寫的變更集 `01a2819b` 被拒 0 次；試寫本身不算統計期間（D443），對回填沒有影響。~~merge 被拒和刻意的試寫要不要算進「寫入被拒」，D283 沒有寫，這裡只分開列。~~ 2026-12-18 由 D462 定了：merge 被拒記進計數表，和寫入被拒分開列；刻意的試寫不回填。
 
 ### 4.2 表達力缺口
 
