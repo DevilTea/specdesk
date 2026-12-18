@@ -4,7 +4,7 @@
 
 ## 1. 定位〔共識：交接文件 §7〕
 
-- Developer Agent 能依 Feature、Scenario 或指定範圍，取得精確、完整、版本一致的規格上下文，不必自己搜尋整個 repo、猜測資源之間的關係。
+- ~~Developer Agent 能依 Feature、Scenario 或指定範圍，取得精確、完整、版本一致的規格上下文，不必自己搜尋整個 repo、猜測資源之間的關係。~~ 2026-12-18 由 D458 修訂：交接是「取用規格材料」，任何 Agent 依這次的工作（實作、測試、審查、撰寫規格），依 Feature、Scenario 或指定範圍取得版本固定的材料〔共識：D458〕。
 - 基礎沿用 uiux 現有的 Handoff。
 
 ## 2. Implementation Context〔共識：D153、D156〕
@@ -17,6 +17,8 @@
     - 分支要寫分支名稱本身。`release/1~1` 這種 git 的 revision 寫法符合長期分支的樣式 `release/*`，讀到的卻是另一個 commit，所以不算分支，照「來源不存在」拒絕〔推得：D83、D84〕。
 - 範圍：Feature、Rule、Scenario；或 View、Flow、Partition、API operation。
   - 2026-12-13（W-03h1）：第 1 階段只有語意模組，範圍接受 Feature、Rule、Scenario 和 Lifecycle（§2.1）；View、Flow、Partition、API operation 等各自的模組做的時候加上〔推得：D46、D250〕。
+- 材料種類〔共識：D458〕：呼叫時可以指定要哪幾類材料，例如 Rule、Scenario、Lifecycle、名詞和定義、Decision、範例資料、readiness；沒有指定時照下面的展開規則全給。範圍、`pinned`、摘要加 `uri`、分頁都不變。這是之後的工作（[plan/phase-1](../../plan/phase-1.md)「之後的工作」）；在那之前交接沒有這個選項，照下面的規則全給。
+  - 工具改名、參數的形狀、只選部分材料時 `pinned` 怎麼記、`get_test_basis`（[24](../cross-cutting/24-mcp-skills.md) §1）要不要併進來，到實作這一項時再定〔時機已定：D458〕。
 
 **展開規則**：
 0. **起點**〔共識：D156〕：範圍是語意節點時直接從它開始。範圍是 View、Flow、Partition 或 API operation 時，先反查一步，找到它連到的 Rule、~~Clause、~~Feature（View、Flow 用 `realizes`；API operation 用 `governedBy` 和 `invokes` 的另一端），再從這些節點照下面的規則展開。
