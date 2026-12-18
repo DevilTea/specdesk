@@ -1424,6 +1424,7 @@
     "state": {
       "draft": "草稿",
       "ready": "待核准",
+      "approvalsMet": "符合核准規則",
       "merged": "已 merge",
       "abandoned": "已放棄",
       "pending": "merge 結果不明",
