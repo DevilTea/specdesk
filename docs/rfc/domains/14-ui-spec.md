@@ -25,7 +25,7 @@
 0. **Partition**〔共識：D51〕：每個 View 屬於一個 Partition；G1、字典、正式證據的渲染情境都依所屬 Partition 決定。
 
 1. **`stage: exploration | formal`**：`formal` 的 View 必須使用所屬 Partition 的 Design System 的 widget（G1）。〔共識：D63〕不再限制「只有人能把 `stage` 改成 `formal`」：權威來自 merge，`stage` 只標示這個 View 必須遵守 G1 的不變式。
-2. **關聯取代 `requirements`**：`realizes`（實現 Rule、Feature）、`illustrates`（Flow 是某個 Scenario 的互動版本，取代不透明的 `scenarioRef`）、`invokes`（動作呼叫某個 API operation）。見 [21 關聯](../cross-cutting/21-relations.md)。
+2. **關聯取代 `requirements`**：`realizes`（實現 Rule、Feature）、`illustrates`（Flow 是某個 Scenario 的互動版本，取代不透明的 `scenarioRef`）、~~`invokes`（動作呼叫某個 API operation）~~（2026-12-18 由 D463 修訂：`invokes` 拿掉，動作改用 `operation` 指向語意操作，見 §2.3）。見 [21 關聯](../cross-cutting/21-relations.md)。
 3. **View Spec 的新結構**〔共識：D103、D104〕：見 §2.1。原本「欄位先保留、加上 `{ "rule": <參照> }` 寫法」的過渡方案不再需要。
 4. **`feature` 標籤移除**〔共識：D158〕：對應 Feature 改用 `realizes` 指向 Feature；分組改用 Partition；要依 Feature 分組顯示時，從 `realizes` 反查。
 5. ~~**結構修改改用 SourcePatch**〔共識：D158〕：uiux 現在的 `update_view_structure` 是整棵 IR 一起替換，新工具改成 patch，和草圖的 `update_sketch` 一致。~~ 2026-12-17 由 D445 修訂：結構修改用以 ID 指定 widget 的操作，整批原子套用，帶 `expectedRevision`，不整棵替換（見 §1）〔共識：D445〕。
@@ -94,6 +94,7 @@ Variant 新增 `description`：說明這個 Variant 呈現什麼狀態；資料�
 - **導覽是結構性引用**：View 裡某個 widget 的事件指向目標 View 或 Variant，寫法和 Flow 的轉場一樣。「從哪裡打開這個畫面」由衍生索引反查，不用寫。不新增關係詞彙（D95）；Flow 仍然用來描述完整的使用者旅程。
 - **widget 是最小單位**：specdesk 看不到 widget 內部，所以複合 widget（例如帶有編輯、刪除按鈕的表格）必須在 widget catalog 為每個需要被引用的內部互動宣告事件和 payload，例如 `rowEdit`、`rowDelete`，payload 帶列的識別。這樣 Flow 才能把轉場綁在「表格裡的刪除按鈕」上。
 - **寫入時驗證**：Flow 的轉場、導覽和 `behaviors` 只能引用 catalog 宣告過的事件。
+  - 2026-12-18 由 D472 修訂：引用 catalog 沒有宣告的事件是目標不存在，B 級，不擋寫入、回應附診斷，validate 報 error、擋 merge〔共識：D472〕。
 - **產製 Design System 套件的 skill** 要明確教 Agent 這件事：封裝複合 widget 時，凡是 Flow 或導覽可能用到的內部操作，都要宣告成事件。
 - 依 payload 條件分流的轉場（例如「刪除第一列」和「刪除其他列」走不同步驟）第一版不做，列入 [backlog](../backlog.md)。
 
@@ -135,11 +136,24 @@ uiux 切換 Variant 時不重新載入 iframe：一份 iframe 文件就是一個
 
 - 根節點就是 View 的預設狀態；沒有狀態差異的節點只用來分組，相當於資料夾。
 - 只支援單一父節點，不做「同時繼承兩個 Variant」的組合，避免合併規則變複雜。
+- `represents`（2026-12-18）見 §2.3〔共識：D469〕。
 - **同一個 View 裡的狀態轉換**：就是 D105 的導覽指向同 View 的另一個 Variant，等於 View 內建一個狀態機；Flow 是穿過這些狀態的使用者旅程。
 - **證據數量**：正式證據的組合是 Variant × Locale × viewport × 主題，大顆粒 View 會讓數量大增。轉場中的過渡狀態、只用來分組的節點可以設成不擷取；Partition 的渲染情境選擇（D52）也能縮小範圍。
 - **Review 錨點**：`{viewId, widgetId}` 可以再帶 Variant ID，表示留言指的是哪個狀態下的那個 widget（見 [27](../cross-cutting/27-review.md) §3）。
 - **草圖**：草圖底層也是 View（D68），Variant 用同樣的結構。
 - **dogfood 不轉換**：dogfood 只當參考資料（D162）；重寫 specdesk 自己的 UI 規格時，直接照大顆粒的切法撰寫（見 [26](../cross-cutting/26-packaging-migration.md) §3）。
+
+## 2.3 畫面和模型對齊〔共識：D469〕
+
+第 2 階段 UI 模組的設計（D473）。細節和例子見 [research/modeling-extension](../research/modeling-extension.md) §6。
+
+- **Variant 的 `represents`**：Variant 照 D108 是一組外部設定的 widget state。Variant 加 `represents`，每一項是 Lifecycle 的狀態 `{ lifecycleId, member?, state }`、操作的結果 `{ operationId, outcome }` 或 Predicate 的值 `{ predicate, value }`；照 D108 合併，子節點取代父節點同一個目標（同一個 Lifecycle member、同一個操作或同一個 Predicate）的項目。`represents` 是結構性引用，不是新的關係；`realizes` 照舊。
+- **轉場和 View 的動作呼叫操作**：Flow 的轉場和 View 的動作（§2.1「導覽和 widget 事件」）加 `operation`，指向這個 widget 事件呼叫的語意操作；轉場可以依結果分流 `next: { <結果 ID>: <步驟> }`。修訂 D105。依 payload 條件分流（依列表的哪一列）的轉場照舊在 backlog。
+- **檢查**（級別見 [21](../cross-cutting/21-relations.md) §4「問題的分級」，D472）：
+  1. 範例資料拿 `represents` 的 Predicate 求值，不符是已知矛盾（C 級）。
+  2. Flow 經過的操作和事件照 Lifecycle 重放，走不通是已知矛盾（C 級），比照 `eventPath`（[11](11-semantic-spec.md) §7.5）；修訂 D276。
+  3. View 裡呼叫的操作，每個結果都要有轉場的去處或有 Variant 呈現它；Variant 提到某份 Lifecycle 的 member 時，那個 member 可達的狀態都要有 Variant 呈現。兩種都是 UI 的覆蓋缺口（E 級），只報告，預設不擋 G2 和 merge，可以由 Workspace 設定改成擋 G2。
+- Impact：錨在操作上的 Rule 改了，引用這個操作的轉場、View 的動作、Variant 受影響（[21](../cross-cutting/21-relations.md) §5，D463）〔共識：D463〕。
 
 ## 3. 生命週期〔共識：D157〕
 
@@ -162,7 +176,7 @@ exploration（草圖）──(轉正，Agent 在變更集裡執行)──► for
 2. **證據的 i18n**〔共識：D157〕：Locale 切換交給 renderer 後，截圖本身就是翻譯後的畫面，不再另外存翻譯內容（見 [15 i18n](15-i18n.md)）。
 3. **viewport 和主題**〔共識：D33、D52〕：定義由 Design System 套件宣告；正式渲染組合由 View 所屬的 Partition 選用（見 [13 Design System](13-design-system.md)）。
 4. **儲存**〔共識：D61〕：證據維持衍生資料，不進 Git；release 需要凍結時，由快照指令當場渲染（見 [28 Release 快照](../cross-cutting/28-release-snapshot.md)）。
-5. **過期判斷**〔共識：D159〕：證據記錄擷取時所有渲染輸入的摘要，任何一項改變就算過期。G2 的「正式證據是最新的」就靠這項判斷（見 [01](../01-lifecycle.md) §3）。
+5. **過期判斷**〔共識：D159〕：證據記錄擷取時所有渲染輸入的摘要，任何一項改變就算過期。G2 的「正式證據是最新的」就靠這項判斷（見 [01](../01-lifecycle.md) §3）。2026-12-18 由 D472 修訂：正式證據過期是 E 級的覆蓋缺口，預設不擋 G2，可以由 Workspace 設定改成擋。
 
    | 渲染輸入 | 例子 |
    | --- | --- |

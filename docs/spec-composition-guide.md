@@ -29,7 +29,7 @@
 | --- | --- |
 | 某個畫面如何呈現既有義務 | UI 的 View／Variant；用 `realizes` 連回 Rule 或 Feature。只屬於畫面的互動、版面或無障礙細節寫在 View；共通的設計政策查 Design System，不在每個畫面重寫。 |
 | 一段可操作的畫面流程 | Flow 串起 View／Variant 與轉場，可以 `illustrates` 指向 Scenario。Flow 是互動版本，Scenario 保留業務情境與預期。 |
-| HTTP 介面是什麼 | OpenAPI operation 描述傳輸契約。Rule 可用 `governedBy` 指向受約束的 operation；View 動作／Flow 轉場可用 `invokes` 指向所呼叫的 operation。關聯存在不代表 API 已履行該 Rule。 |
+| HTTP 介面是什麼 | OpenAPI operation 描述傳輸契約。~~Rule 可用 `governedBy` 指向受約束的 operation；View 動作／Flow 轉場可用 `invokes` 指向所呼叫的 operation。~~ 2026-12-18 由 D463 修訂：這兩種關聯拿掉；Rule 錨在語意操作上，API operation、View 動作和 Flow 轉場用 `operation` 指向語意操作（[16](rfc/domains/16-api-contract.md) §1）。關聯存在不代表 API 已履行該 Rule。 |
 | 要把上述規格組成產品測試依據 | 測試案例可包含 API、Flow 或文字步驟，並用 `verifies` 指向 Rule 或 Scenario。宣告測試意圖不等於產品測試已執行。 |
 
 細節見 [UI Spec](rfc/domains/14-ui-spec.md)、[Design System](rfc/domains/13-design-system.md)、[API Contract](rfc/domains/16-api-contract.md) 和 [Test Cases](rfc/domains/19-test-cases.md)。

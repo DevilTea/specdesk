@@ -27,6 +27,7 @@
 
 **展開規則**：
 0. **起點**〔共識：D156〕：範圍是語意節點時直接從它開始。範圍是 View、Flow、Partition 或 API operation 時，先反查一步，找到它連到的 Rule、~~Clause、~~Feature（View、Flow 用 `realizes`；API operation 用 `governedBy` 和 `invokes` 的另一端），再從這些節點照下面的規則展開。
+   - 2026-12-18 由 D463 修訂：`governedBy`、`invokes` 拿掉。範圍是 API operation、View、Flow 時，沿 API operation 的 `operation`、轉場和 View 動作的 `operation`、Variant 的 `represents` 找到語意操作，再反查一步找到錨在這個操作上的 Rule，從這些 Rule 照下面的規則展開；操作本身當成定義照 D362 展開（§2.1）〔共識：D463〕。範圍是 Feature 時，錨在同一個操作上、屬於別的 Feature 的 Rule 只列參照，比照錨在同一份 Lifecycle 上的 Rule（`lifecycle.anchor`）〔共識：D463〕。細節見 [research/modeling-extension](../research/modeling-extension.md) §9.2。
 1. Feature → 它的 Rule、示範它的 Scenario、~~約束它的 Contract 和 Clause~~ `constrains` 指向它或它的 Rule 的 Rule（D336）；另外用 `motivates` 反查，加上動機 Story 的摘要（actor、goal、value）〔共識：D156〕。
    - ~~用 `constrains` 加進來的 Rule 要不要照樣展開它自己的錨點和引用、它所屬的 Feature 是不是只列出參照，由交接的設計（W-03h、P1-16）定案〔待討論〕；F-00 設計提案的建議是展開那條 Rule，所屬的 Feature 只列參照、不展開它的其他 Rule。~~ 2026-12-09：用 `constrains` 加進來的 Rule 和範圍內的其他 Rule 一樣，沿錨點和結構性引用展開；它所屬的 Feature 不在第 1 步的範圍裡，只列參照，不展開那個 Feature 的其他 Rule〔推得：D336〕。
      - 2026-12-13（W-03h1）：用 `constrains` 加進來的 Rule 不另外帶示範它的 Scenario；那些 Scenario 屬於它自己的 Feature，要看的時候把範圍指定成那條 Rule〔推得：D336〕。
@@ -37,7 +38,7 @@
    - 範圍內的節點有關係指向範圍外的節點時（例如範圍內的 Scenario 另外示範別的 Feature 的 Rule），目標只列參照，不展開〔推得：D156、D389〕。
 2. → 透過 `realizes`、`illustrates` 找到的**正式** View、Variant、Flow；View 包含 `purpose`、`behaviors` 和導覽，不包含 `notes`（D104）。
 3. → 從 IR 計算出的 Widget 類型、i18n key、Asset。
-4. → `invokes` 和 `governedBy` 的 API operation。
+4. → ~~`invokes` 和 `governedBy` 的 API operation~~（2026-12-18 由 D463 修訂：範圍內的 Rule 錨定的語意操作，和實現它的 API operation）。
 
 **範圍外的 UI**〔共識：D156〕：範圍是 View、Flow 或 Partition 時，UI 只展開範圍內的 View 和 Flow；範圍外、也實現同一條 Rule 的 View 只列出參照，不展開內容。只做前台時不會拉進後台的畫面，但仍然看得到這條規則在別處也有畫面。
 
@@ -67,6 +68,7 @@ ImplementationContext
   - `stories[]: { ref, title, actor, goal, value, motivates[], uri }`：動機 Story 的摘要〔推得：D156〕。
   - `decisions[]` 的每一筆另外帶 `recordedAt` 和 `changeSetId`〔推得：D76〕。列的是算進交接的留言串記錄的 Decision：長期分支內容上的、已經 merge 而且來源包含那次 merge 的變更集的，以及來源變更集自己的；被放棄的、別的還開著的變更集的不列〔共識：D391、D394〕。
   - `readiness.blocking[]`、`advisory[]` 的每一筆是 `{ kind, finding { code, node, path }, message, target?, thread? }`，`kind` 是 11 §7.4 的四種，加上「開著的阻擋性留言串」和「失效的關聯」〔推得：D265、D126、D110〕，以及「merge 本來就會擋的其他 validate error」（`validationError`）〔共識：D393〕。
+    - 2026-12-18 由 D472 修訂：`readiness` 照問題的級別列（[21](../cross-cutting/21-relations.md) §4「問題的分級」）：B、C（沒有豁免的）、F 是 `blocking`，D 是 `advisory`，E 照 Workspace 設定，資訊不列；正規化提示和探索性 assertion 的 FAIL 兩種例外照舊列 `advisory`（D277、D402）〔共識：D472〕。
   - `unresolved` 另外有 `validation[]`：範圍內節點上不屬於四種診斷、也不是失效關聯的 validate error（引用的目標存在但種類不對、內容不合 schema 等），和 `readiness.blocking` 裡 `validationError` 的那幾筆相同，有目標的帶 `target`；`warning` 不列〔共識：D393〕。失效的關聯只算目標不存在或已經軟刪除的〔推得：D58、D110、D393〕。
   - **base 上就有的項目**〔共識：D459〕：來源是變更集（預覽）時，`readiness.blocking[]`、`advisory[]` 裡由 validate 的診斷和覆蓋報告（缺口和發現）來的每一項，和變更集的 base（目標分支同步到的 commit）上同一組檢查的結果比，base 上就有的標 `preExisting: true`。
     - 比對規則和 `validate_change_set` 相同（[plan/handoff](../../plan/handoff.md) §1.2.20）：診斷來的比等級、診斷碼、檔案、位置、節點和目標，覆蓋報告來的比診斷碼、節點、位置和目標；都不比訊息，同樣的項目 base 上有幾筆，就最多標幾筆。`unresolved.danglingLinks[]`、`validation[]` 的對應項目一起標。
@@ -149,7 +151,8 @@ ImplementationContext
     ```
 
   - **證據層級**〔推得：D264、D265、D306、D312、D368〕：每一項證據帶 `kind`（D264 的種類）、`level`（`structure`、`examples`、`sampled`、`proved`）、`claim`、`assumptions`。決策表通過檢查器的層級是 `proved`（方塊代數在格點上精確）；invariant 錨點連到 Predicate 時是 `examples`，錨點寫了 `assume` 而且抽樣沒有反例時是 `sampled`（[11](11-semantic-spec.md) §6，D368）。公式本身沒有依據的種類，證明和抽樣的結果只是層級的顯示。
-  - **假設說明**加上三條〔推得：D263、D265、D312、D355〕：決策表的欄各自獨立取值，不推論公式之間的關聯（可能多報缺口，不會漏報）；「抽樣通過」不是證明；例子的值在整條事件序列上視為不變。
+  - **假設說明**加上三條〔推得：D263、D265、D312、D355〕：決策表的欄各自獨立取值，不推論公式之間的關聯（可能多報缺口，不會漏報）；「抽樣通過」不是證明；例子的值在整條事件序列上視為不變（2026-12-18 由 D464 修訂：改成「`eventPath` 上的值不變；受測的操作照 `effect` 改值」）。
+    - 2026-12-18 由 D463 補充：操作的結果由好幾條 Rule 合成（[11](11-semantic-spec.md) §7.4「操作的結果」），合成後的表照樣沿用「欄各自獨立取值」這一條；決策表的輸出當別的表的輸入時（D468），上游的輸出也照這一條〔共識：D463、D468〕。
   - 「結構化內容是權威」的說明擴大到公式、Predicate、決策表和例子表〔推得：D261、D312〕。
   - 2026-12-14（W-03h3）實作時的判讀〔推得：D147、D306、D330、D340、D362〕：
     - 展開的起點：範圍內 Rule 自己的公式、Predicate、決策表；它的公式、Predicate、性質、錨點的 `assume` 的引用，錨點連到的 Predicate，決策表欄的來源和輸出；範圍內 Scenario 例子表的欄和值，以及步驟文字引用到的名詞。欄位、enum 的值、決策表的輸出算到持有它的名詞、公式或決策表。依賴和 Impact 的依賴圖是同一份（[21](../cross-cutting/21-relations.md) §5，D330）。

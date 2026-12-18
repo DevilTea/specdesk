@@ -19,10 +19,10 @@
 | 階段 | 內容 | 結束時可以做到 |
 | --- | --- | --- |
 | 0 基礎 | 從 uiux 1e82b6db 之後複製並改名（D88、D89）；平台層：帳號、可以替換的登入介面加上本機帳號密碼、平台管理員、專案清單、專案的 G0、ENV 設定（D117、D118、D121）；資料庫同時支援 SQLite 和 PostgreSQL（D120）；職責和權限的框架、核准規則（D122、D124）；儲存引擎：JSON、schemaVersion 1、UUIDv7、revision CAS、交易日誌、軟刪除（D58、D59）；變更集：squash、遠端備份、改目標（D21、D86、D87）；merge 和合併前的限制（D22）；分支模型和分支合併（D83）；兩類 token，一個 token 屬於一個專案（D85、D123）；audit 和 trailer；模組啟用機制（D46、D82）；MCP 和 Workbench 的骨架；完整映像（D96）；建立專案的預設職責、變更集的草稿狀態、衝突處理（D131–D133）；專案的封存和刪除（D136） | 建立專案後，空的 Workspace 可以走完「寫入 → 核准 → merge → push」；驗收情境另外涵蓋同步和衝突、改目標、備份還原、push 被拒的兩種情況、崩潰復原，SQLite 和 PostgreSQL 兩邊都要跑（D187） |
-| 1 語意規格和共用機制 | 語意模型和批次寫入工具（D67）；選用的 Lifecycle 資源（merifold 的有限狀態行為模型），Rule 錨定到狀態和轉換、從模型衍生 Gherkin 和測試路徑（D231–D234）；Gherkin 匯出（D59、D66）；九種關聯和結構性引用、衍生索引、失效引用驗證（D95、D110）；Impact、影響確認串、mention 和收件匣（D147–D150）；主題（D63–D65）；Review：四種狀態、錨點、歸檔、Decision（D73–D77、D99）；範例資料（D91）；Asset；交接的核心部分、G2 框架、`readiness`（D84）；spec-tool 的測試和 fixture 當作回歸基準（D113）；語意規格的畫面（D142）；影響確認的結果和再寫入（D151、D152）；Asset 的權限（D154）；新的錨點（D155）；交接的展開（D156） | ~~spec-tool 的功能都有了~~ 涵蓋 spec-tool 的使用情境（D335），specdesk 可以管理自己的規格，開始重新撰寫 specdesk 自己的語意規格（§3） |
+| 1 語意規格和共用機制 | 語意模型和批次寫入工具（D67）；選用的 Lifecycle 資源（merifold 的有限狀態行為模型），Rule 錨定到狀態和轉換、從模型衍生 Gherkin 和測試路徑（D231–D234）；Gherkin 匯出（D59、D66）；九種關聯（2026-12-18 由 D463 改成七種）和結構性引用、衍生索引、失效引用驗證（D95、D110）；Impact、影響確認串、mention 和收件匣（D147–D150）；主題（D63–D65）；Review：四種狀態、錨點、歸檔、Decision（D73–D77、D99）；範例資料（D91）；Asset；交接的核心部分、G2 框架、`readiness`（D84）；spec-tool 的測試和 fixture 當作回歸基準（D113）；語意規格的畫面（D142）；影響確認的結果和再寫入（D151、D152）；Asset 的權限（D154）；新的錨點（D155）；交接的展開（D156） | ~~spec-tool 的功能都有了~~ 涵蓋 spec-tool 的使用情境（D335），specdesk 可以管理自己的規格，開始重新撰寫 specdesk 自己的語意規格（§3） |
 | 2 UI 模組 | Design System：套件格式、上傳、隔離、widget catalog、DESIGN.md、版本切換（D30、D101、D103）；Partition 和渲染情境（D51、D52）；i18n 模組（D53、D102）；View Spec、Variant 樹、root widget、導覽事件（D104–D108）；Flow；證據；G1（D81）、需求覆蓋；`feature` 標籤移除（D158）；證據的過期判斷、必須擷取的組合和擷取方式（D159、D170）；翻譯缺漏的處理（D160）；切換 Design System 版本的影響範圍（D161、D172） | 涵蓋 uiux 的使用情境（D447），開始撰寫 specdesk 自己的 UI 規格（§3） |
 | 3 草圖和轉正 | 草圖 widget、草圖板；轉正和對應（D94）；轉正時阻擋還開著的草圖留言 | |
-| 4 API 模組 | OpenAPI 撰寫和驗證（D79、D80）；`invokes`／`governedBy`、API diff；範例資料展開成 `examples`；~~範例資料的 schema 驗證~~（範例資料以名詞當型別改在 W-03 做，D333） | |
+| 4 API 模組 | OpenAPI 撰寫和驗證（D79、D80）；~~`invokes`／`governedBy`~~（2026-12-18 由 D463 修訂：API operation 的 `operation` 指向語意操作、結果對到 response）、API diff；範例資料展開成 `examples`；~~範例資料的 schema 驗證~~（範例資料以名詞當型別改在 W-03 做，D333） | |
 | 5 測試案例模組 | 測試案例（D92）；~~`get_test_basis`、~~交接的 `tests[]`（D461 之後是取用規格材料的一種材料 `tests`）、`fixtures[]`（D93）；測試依據覆蓋 | |
 | 6 交付和發佈 | `prepare_work_items`；skills 發佈（npm 加上 SEP-2640）；release 快照（D60、D98）；schema 升級機制（D62、D112）；第一次公開發佈；archive uiux 和 spec-tool | |
 
@@ -157,7 +157,8 @@
 - **前提**（owner 講明的方向）：
   - 契約不綁死在 FSM 上。
   - ~~先不新增第三個公開套件，也不承諾這一層最後放在哪裡。~~ 2026-12-07 由 D307 修訂：Expression（名詞和型別、Formula、Predicate）放在新的第三個共用套件（§8.2），再由 D310 修訂成放在 `bedrock/expression`〔共識：D307、D310〕。
-    - Operation Contract 本身放在哪一層，D307 沒有寫明〔待討論〕。W-03 不處理，列在 [backlog](../backlog.md) §11；不屬於基礎重構（F-00）的範圍。2026-12-14 owner 先定了方向（D406；是方向，不是定案，研究結果可以推翻）：契約的格式放在 specdesk，當成 Rule 的一種結構化內文，前後兩組值的求值重用 `bedrock/expression` 的 `followUp`，不開新套件；做不做等 W-06 那一小塊寫完再決定。2026-12-17 試寫 token 時遇到了現有寫法表達不了的實例，owner 決定把第 (4) 點「事件宣告會改哪些名詞」排進第 2 階段，只做設計（D451 第 (1) 點）：宣告寫在錨在事件上的 Rule，Lifecycle 的撰寫格式不改，沒有列出的名詞維持不變，改成什麼值先寫在文字裡；同時設計「建立」這個錨點（D451 第 (3) 點）。同一天「改成什麼值先寫在文字裡」由 D455 第 (3) 點修訂：結構化的後置條件也納入 P2-15 的設計，模型從 before 和事件算出 actual，在 Scenario 裡和作者寫的 expected 比對，格式照 D406 第 (2) 點的方向在設計時定。Operation Contract 其餘的部分照舊待研究。
+    - 2026-12-18 由 D463 定了：Operation Contract 改成語意操作，是 specdesk 的一種語意節點；前置條件是錨在操作上的 condition、permission Rule，後置條件是 `effect` 和 `invariant`，沒有列在結果 `changes` 裡的名詞維持原值（[11](../domains/11-semantic-spec.md) §2「操作」、§7.3）。實作排進第 1 階段計畫的之後的工作（D473）〔共識：D463、D473〕。下一條是之前的紀錄。
+    - ~~Operation Contract 本身放在哪一層，D307 沒有寫明〔待討論〕。~~ W-03 不處理，列在 [backlog](../backlog.md) §11；不屬於基礎重構（F-00）的範圍。2026-12-14 owner 先定了方向（D406；是方向，不是定案，研究結果可以推翻）：契約的格式放在 specdesk，當成 Rule 的一種結構化內文，前後兩組值的求值重用 `bedrock/expression` 的 `followUp`，不開新套件；做不做等 W-06 那一小塊寫完再決定。2026-12-17 試寫 token 時遇到了現有寫法表達不了的實例，owner 決定把第 (4) 點「事件宣告會改哪些名詞」排進第 2 階段，只做設計（D451 第 (1) 點）：宣告寫在錨在事件上的 Rule，Lifecycle 的撰寫格式不改，沒有列出的名詞維持不變，改成什麼值先寫在文字裡；同時設計「建立」這個錨點（D451 第 (3) 點）。同一天「改成什麼值先寫在文字裡」由 D455 第 (3) 點修訂：結構化的後置條件也納入 P2-15 的設計，模型從 before 和事件算出 actual，在 Scenario 裡和作者寫的 expected 比對，格式照 D406 第 (2) 點的方向在設計時定。Operation Contract 其餘的部分照舊待研究。
 - **待驗證**：
   - 能不能重用 Predicate 表達 precondition、postcondition 和 frame condition（操作沒有改到的部分維持不變）。
   - Merifold 的事件可以引用契約；pure function 或 API 也可以單獨使用同一份契約，不需要 FSM。
@@ -185,8 +186,8 @@
 2. D263 的跨模型 guard 檢查在可達快照上評估決策表的 guard，而且不做 data-aware 的 model checking。如果之後 guard 能引用 Predicate 或 Expression，這條界線要怎麼維持？
    - D345 在 W-03 之後安排 spike，研究 Lifecycle 的有限資料變數和 guard 抽象（決策表條件當布林狀態一起探索）；結果可能修訂 D263，要 owner 確認，在那之前 D263 照舊〔共識：D345〕。2026-12-13：guard 抽象不等 spike，排進計畫補做（W-05），spike 只剩有限資料變數，見 [11](../domains/11-semantic-spec.md) §7.4〔共識：D396〕。
    - 2026-12-15 S-01 的結論：有上限的計數器寫成合成裡的 member，是狀態，不是資料；D263 只改寫固定說明的「不算次數」那一句，會看資料的 model checking 照舊不做，見 [11](../domains/11-semantic-spec.md) §7.5「次數和時間」〔共識：D416、D418、D419〕。
-3. D232 的「模型管順序，Rule 管條件」：Operation Contract 的 precondition 和 condition Rule 是同一件事，還是兩層？Merifold 的事件引用契約時，條件的權威在 Rule 還是契約？ 2026-12-14 的方向（D406，研究結果可以推翻）：當成同一件事，權威留在 Rule；契約不另寫一份前置條件，只補後置條件和「哪些東西不變」。
-4. ~~語意規格已經有 Contract 節點（D260，[11](../domains/11-semantic-spec.md) §2），範圍是 OpenAPI 表達不了的外部契約和跨 Feature 的義務。Operation Contract 和它是不是同一個概念，名稱會不會混淆？~~ 2026-12-08 起語意規格沒有 Contract 節點（D336），名稱不會混淆；Operation Contract 本身仍在 backlog §11。
+3. D232 的「模型管順序，Rule 管條件」：Operation Contract 的 precondition 和 condition Rule 是同一件事，還是兩層？Merifold 的事件引用契約時，條件的權威在 Rule 還是契約？ 2026-12-14 的方向（D406，研究結果可以推翻）：當成同一件事，權威留在 Rule；契約不另寫一份前置條件，只補後置條件和「哪些東西不變」。2026-12-18 由 D463 定了：條件寫在錨在操作上的 Rule，Lifecycle 管順序不變（D232）。
+4. ~~語意規格已經有 Contract 節點（D260，[11](../domains/11-semantic-spec.md) §2），範圍是 OpenAPI 表達不了的外部契約和跨 Feature 的義務。Operation Contract 和它是不是同一個概念，名稱會不會混淆？~~ 2026-12-08 起語意規格沒有 Contract 節點（D336），名稱不會混淆；Operation Contract 本身仍在 backlog §11（2026-12-18 由 D463 改成語意操作，見 §7.2）。
 5. ~~Solver 回報的「未完成」，和 D265 的四種診斷（特別是「未完成」和「檢查沒有完成」）怎麼對應？~~ 由 D312 回答：solver 不支援的證明歸到「檢查沒有完成」；公式求不出值、跨層缺口歸到「未完成」（§8.1 第 5 題）〔共識：D312〕。
 6. ~~Expression 的求值和依賴追蹤如果放進 merifold 或 verdifold，是否符合 D234「需要套件內部時才加進套件」的準則？~~ Expression 放在新的第三個共用套件，不放進 merifold 或 verdifold（D307，§8.2）。
 

@@ -48,11 +48,13 @@
 
 - ~~2026-11-24 的版面是 `features/<id>.json` 內嵌 Rule、`contracts/<id>.json` 內嵌 Clause（D153）。~~ 2026-12-07 改成每個 Rule、Clause 一個檔案，帶 `parent` 和 `rank`；名詞也是自己的檔案〔共識：D321〕。Rule、Clause 的路徑照 D321 是 `semantic/rules/<id>.json`；~~名詞的資料夾名稱和檔案的欄位由基礎重構的設計（F-00）定案〔待討論〕。~~ 名詞的資料夾是 `semantic/nouns/`，欄位見 [11](../domains/11-semantic-spec.md) §2「名詞」〔推得：D321〕。
 - 2026-12-08 起沒有 `contracts/` 資料夾：Contract 和 Clause 由 D336 改寫成 Feature 和 Rule〔共識：D336〕。
+- 操作（2026-12-18）是一個操作一個檔案，放在 `semantic/` 底下，分類 `semantic`，比照名詞〔推得：D243、D321、D463〕；資料夾的名稱（例如 `semantic/operations/`）實作時定。
 - Lifecycle 放在 `semantic/lifecycles/<id>.json`，每個 Lifecycle 一個檔案；~~決策表是 Rule、Clause 的內容，跟著 Feature、Contract 的檔案存放~~〔共識：D250〕（D231、D235，見 [11](../domains/11-semantic-spec.md) §7、§8）。決策表是 Rule~~、Clause~~ 的內容，D321 之後跟著 Rule~~、Clause~~ 自己的檔案存放〔推得：D250、D321〕。
 - Lifecycle 元素、公式、Predicate、決策表、例子列這些內嵌的定義各有工具配發的 UUIDv7，同一個資源改寫時照 ID 保留，換到另一個資源就是新的 ID；所以 §7 的「ID 唯一」對它們同樣成立，同一個 ID 出現在兩個檔案時 validate 報 error、擋 merge〔推得：D57、D321〕。D352、D356 之後呼叫端可以帶回元素的 ID，兩個變更集可能各自把同一個 ID 帶進不同的檔案（例如同一個例子列 ID 進了兩個 Scenario），所以這不只是繞過服務的修改；validate 照樣報出重複〔推得：D352、D356〕。
 - Workspace 的 `schemaVersion` 在第一次公開發佈之前維持 1（D112），F 和 W-03 改格式時不寫升級程式；schema 政策（`src/persistence/schema-policy.ts`）加上一張「schemaVersion → 格式」的表，第一次公開發佈時凍結，之後每改一次格式就加一個版本和升級程式（D62）〔推得：D62、D112、D332〕。
 - 渲染證據是衍生資料，不進 Git（D61）；快取放在服務的資料目錄，每個專案一個子目錄（D134）。
 - `workspace.json` 的 Workspace 設定也包括分支政策（D83）、能否核准自己的變更（D23）和核准規則（D124）。
+- 覆蓋缺口擋不擋 G2 的設定〔共識：D472〕：每一種覆蓋缺口（測試依據、UI 需求、UI 的結果和狀態、D455 的目標、其他 Locale、正式證據過期）都可以設定成擋 G2，預設不擋；設定的名稱和形狀實作時定。
 - Review 歸檔的設定〔共識：D291〕：`review.archive.waitHours`（1–168，預設 24）、`review.archive.offPeakHour`（0–23，UTC 的整點，預設 3）、`review.archive.maxCommitBytes`（256 KiB–8 MiB，預設 1 MiB），意思見 [27](27-review.md) §4 第 9 點。
 
 ### 2.1 兩層儲存〔共識：D72〕
