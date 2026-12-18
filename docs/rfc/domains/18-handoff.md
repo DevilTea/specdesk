@@ -21,7 +21,7 @@
   - ~~工具改名、參數的形狀、只選部分材料時 `pinned` 怎麼記、`get_test_basis`（[24](../cross-cutting/24-mcp-skills.md) §1）要不要併進來，到實作這一項時再定〔時機已定：D458〕。~~ 2026-12-18 定了，見下面四條。
   - 工具名稱〔共識：D461〕：`get_implementation_context` 改名為 `get_spec_materials`，不留別名；呼叫舊名時拒絕，訊息指向新名。
   - 參數〔共識：D461〕：選填的 `materials`，是材料種類的白名單：`rules`、`scenarios`、`lifecycles`、`definitions`（名詞和定義）、`decisions`、`fixtures`、`readiness`（包括 `unresolved` 和 `normalization`）。沒有給時全給；空陣列或不認得的值拒絕。不論選了哪些，回應都帶表頭（`contextId`、`scope`、`pinned`、`provenance`、`authority`、`assumptions`）、範圍節點本身、`references` 和動機 Story 的摘要。
-  - `pinned`〔共識：D461〕：`gitCommit` 和展開的節點清單照舊全記；每個資源的 digest 只記選到的材料；`contextId` 把材料清單算進去，判斷過期只看選到的材料。選了 `readiness` 時全記，因為 readiness 依賴範圍內的全部內容。
+  - `pinned`〔共識：D461〕：`gitCommit` 和展開的節點清單照舊全記；每個資源的 digest 只記選到的材料，加上一律回傳的範圍節點和動機 Story；`contextId` 把材料清單算進去。判斷過期只看選到的材料和一律回傳的節點：內容改了，或這些種類的節點增減，才算過期；沒選的材料種類增減節點不算（§2.1「節點清單不同也標成過期」在給了 `materials` 時照這一條）。選了 `readiness` 時全記，因為 readiness 依賴範圍內的全部內容。七類全選和沒有給 `materials` 的 `pinned` 相同。
   - 測試依據〔共識：D461〕：不另外做 `get_test_basis`（修訂 D93）；測試案例模組加一種材料 `tests`，範圍的種類（Flow、Partition、API operation）隨各自的模組加上（[19](19-test-cases.md) §5）。
   - 現況〔實作〕：還沒有做，工具照舊是 `get_implementation_context`，沒有 `materials`（Issue #269）。
 
@@ -103,7 +103,7 @@ ImplementationContext
 
 - ~~**pin 的單位**〔共識：D247〕：`pinned.resources` 除了檔案的 revision，另外記每個內嵌節點（Rule、Clause）的 digest；~~ 2026-12-07 由 D321 修訂：每個 Rule、Clause 是自己的資源，`pinned.resources` 每個節點一筆〔共識：D321〕。版本一致性以節點為單位判斷，是否過期以 digest 為準（§2「版本一致性」）〔共識：D281〕。
   - Rule 的 digest 不含 `notes`、`derivedFrom`、`rank` 和 `parent`，所以重排和搬到另一個 Feature 都不讓這條 Rule 過期；Rule 搬進或搬出範圍內的 Feature，要比對展開的節點清單才看得出來，交接的設計要處理這一點〔推得：D281、D254、D321〕。
-    - 2026-12-09：`pinned` 另外記展開後的節點清單，讀取時節點清單不同也標成過期〔推得：D254、D281、D321〕。
+    - 2026-12-09：`pinned` 另外記展開後的節點清單，讀取時節點清單不同也標成過期〔推得：D254、D281、D321〕。2026-12-18：給了 `materials` 時，只看選到的材料和一律回傳的節點增減（§2「材料種類」）〔共識：D461〕。
   - 例子列以列為單位：`pinned.resources` 每一列一筆 digest，只有改到的列讓交接過期；Scenario 本身的 digest 不含 `examples.rows`〔共識：D357〕。
 - **展開**：展開規則第 1 步之後，從範圍內的節點沿第 1 階段新增的結構性引用（[21](../cross-cutting/21-relations.md) §2）再走一步，不遞迴；W-03 的定義例外，沿依賴遞移展開（2026-12-09，D362，見下面）：
   - 範圍內的 Rule~~、Clause~~ 有錨點，或決策表的條件引用 Lifecycle 時，加上那個 Lifecycle（整份，不切片）。~~Clause 和 Rule 一樣。~~
