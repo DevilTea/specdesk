@@ -97,6 +97,7 @@
 | [w03-design-v3.md](research/w03-design-v3.md) | W-03 結構化內文的設計提案第三版（2026-12-09，研究紀錄；owner 的決定見 D354–D368） |
 | [p2-widget-core-check.md](research/p2-widget-core-check.md) | 第 2 階段設計：widget-core 0.4.1 實際格式的查證，對照 D407 第 (2) 點的傾向（2026-12-17，研究紀錄） |
 | [p2-ds-manifest.md](research/p2-ds-manifest.md) | 第 2 階段設計：Design System 套件 manifest 和 JSON Schema（D116，2026-12-17 由 D448 定案） |
+| [modeling-extension.md](research/modeling-extension.md) | 建模擴充的整體設計：操作、時間、集合、定義的組合、ref 和量詞、畫面和 i18n 的對齊、非功能需求，以及問題的分級（2026-12-18，研究紀錄；owner 的決定見 D463–D473） |
 
 ## 建議的討論順序
 

@@ -26,7 +26,7 @@
 - **Diff 和 Impact**：在 Git 基準兩端比較 operation 和 schema，分類出破壞性變更，列出受影響的 ~~`invokes` 和 `governedBy` 關聯~~（2026-12-18 由 D463 修訂：實現的語意操作，和錨在它上面的 Rule、引用它的轉場、View 的動作、Variant）。
 - **關聯**：
   - ~~Flow 轉場或 View 動作 `invokes` operation（選用）~~；
-  - Rule~~、Clause~~ ~~`governedBy` operation~~。
+  - ~~Rule、Clause `governedBy` operation~~。
   - 2026-12-18 由 D463 修訂：上面兩種關聯拿掉，改成 API operation 的結構性引用 `operation`（§1）〔共識：D463〕。
 - **排在第 4 階段**（D111），等關聯模型穩定後再加入。
 

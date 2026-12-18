@@ -68,11 +68,11 @@
 | P2-03 | 預覽隔離：sandbox iframe、CSP、短期預覽憑證、訊息通道 | D101、13 §5 | 套件程式碼讀不到 Workbench 的 cookie 和 API；有測試證明 | P2-02 |
 | P2-04 | 根 widget 和 iframe 的執行環境：組 System、渲染情境、i18n 接口、關閉動畫 | D102、D107、13 §4；manifest 草稿 §4 | 範例和 View 都在同一份沙盒文件裡渲染 | P2-03、M1 |
 | P2-05 | 瀏覽 Design System：catalog、tokens、主題、DESIGN.md、範例 | D30、D34、D40 | 範例全部能渲染（G1 的自我檢查） | P2-04 |
-| P2-06 | i18n 模組：字典、key、Locale、檢查和翻譯缺漏；2026-12-18 併進 D470 的變數（15 §2.2） | 15 章、D53、D102、D160、D470 | 15 §4 的檢查都有測試 | P2-01 |
+| P2-06 | i18n 模組：字典、key、Locale、檢查和翻譯缺漏；2026-12-18 併進 D470 的變數（15 §2.2） | 15 章、D53、D102、D160、D470 | 15 §4 的檢查都有測試；15 §2.2 的變數檢查都有測試，級別照 21 §4（B 級的資料不一致、C 級的已知矛盾） | P2-01 |
 | P2-07 | View：格式、Widget ID、撰寫操作、View Spec 的欄位、拿掉 `feature` 標籤 | 14 §2、D104、D158、Q1 | 以 ID 定位的操作整批原子套用，帶 `expectedRevision`；改名不動引用 | Q1、P2-02 |
-| P2-08 | Variant 樹和導覽事件；2026-12-18 併進 D469 的 Variant `represents` 和 View 動作的 `operation`（14 §2.3） | D105、D108、D469 | Variant 只存差異，狀態寫入時照 catalog 的 `state` 驗證；導覽只能引用 catalog 宣告的事件 | P2-07 |
-| P2-09 | Flow；2026-12-18 併進 D469 的轉場 `operation`、依結果分流 `next` 和 Flow 照 Lifecycle 重放（14 §2.3） | 14 章、D105、D108、D469 | 轉場以 `(widget 內部 ID, event)` 觸發，步驟指向 View 或 Variant | P2-08 |
-| P2-10 | G1、需求覆蓋和 D407 (1) 的 Partition 分配；2026-12-18 併進 D469 的「結果、狀態都有畫面」的覆蓋缺口和 D472 覆蓋缺口的 Workspace 設定（E 級，預設不擋） | D81、D84、D407 (1)、01 章、D469、D472 | 正式 View 只用所屬 Partition 的 widget；每個被分配到的 Partition 都要有 View 實現才算覆蓋 | P2-07 |
+| P2-08 | Variant 樹和導覽事件；2026-12-18 併進 D469 的 Variant `represents` 和 View 動作的 `operation`（14 §2.3） | D105、D108、D469 | Variant 只存差異，狀態寫入時照 catalog 的 `state` 驗證；導覽只能引用 catalog 宣告的事件；`represents` 照 D108 合併，子節點取代父節點同一個目標的項目；範例資料不符合 `represents` 報已知矛盾（14 §2.3 檢查 1），都有測試 | P2-07 |
+| P2-09 | Flow；2026-12-18 併進 D469 的轉場 `operation`、依結果分流 `next` 和 Flow 照 Lifecycle 重放（14 §2.3） | 14 章、D105、D108、D469 | 轉場以 `(widget 內部 ID, event)` 觸發，步驟指向 View 或 Variant；轉場可以依結果分流 `next`，Flow 照 Lifecycle 重放走不通報已知矛盾（14 §2.3 檢查 2），都有測試 | P2-08 |
+| P2-10 | G1、需求覆蓋和 D407 (1) 的 Partition 分配；2026-12-18 併進 D469 的「結果、狀態都有畫面」的覆蓋缺口（E 級，預設不擋）；覆蓋缺口的 Workspace 設定由第 1 階段「建模擴充」第 0 步（D472）做好，這一項只負責把 UI 的缺口接上那份設定 | D81、D84、D407 (1)、01 章、D469、D472 | 正式 View 只用所屬 Partition 的 widget；每個被分配到的 Partition 都要有 View 實現才算覆蓋；14 §2.3 檢查 3 的兩種缺口都有測試：預設只報告，Workspace 設定改成擋時擋 G2 | P2-07、第 1 階段「建模擴充」第 0 步 |
 | P2-11 | 證據：擷取、必須擷取的組合、過期判斷 | 14 §4、D96、D159、D170 | 在有 Chromium 的環境擷取；輸入改變時列出過期的原因 | P2-04、P2-08 |
 | P2-12 | 切換 Design System 版本的影響 | D161、D172、13 §6 | 切換時開 `ui` 和 `config` 影響確認串，manifest 差異列成提示 | P2-02、P2-10 |
 | P2-13 | Review 錨點、交接的 UI 欄位、MCP 工具和 skills（含產製套件的 skill） | 27 §3、18 章、24 章、D30 | widget 和 Variant 可以當留言錨點；交接帶 `widgets[].implementationReferences` | P2-07–P2-11 |

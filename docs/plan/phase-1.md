@@ -336,7 +336,7 @@ owner 在 2026-12-03 決定：
 | 權限類的「狀態 × 操作」表 | 可以寫成決策表，這時決策表是權威，順序仍然以 Lifecycle 為準；MCP 巨集操作 dogfood 之後評估；專用撰寫格式列入 backlog；skill 附上不該用 Lifecycle 的反例（D262，修訂 D235） |
 | Lifecycle 分析的假設和跨模型檢查 | 交接的每一項分析結果附上固定的假設說明；新增跨模型的 guard 檢查（P1-33）；不做 data-aware 的 model checking（D263） |
 | 測試依據覆蓋 | 每條 Rule、Clause 至少有一個被接受的驗證依據，回報種類；permission Rule 不再算「衍生」（D264，修訂 D242、D248） |
-| readiness 的診斷 | 分成未完成、檢查沒有完成、已知矛盾、覆蓋缺口；已知矛盾擋 G2、不擋 merge，可以用綁定節點 digest 的 Decision 豁免；只有必要 assertion 的 FAIL 算矛盾；標示寫出實際檢查了什麼；證據帶種類、主張和假設（D265，修訂 D241） |
+| readiness 的診斷 | 分成未完成、檢查沒有完成、已知矛盾、覆蓋缺口；已知矛盾擋 G2、不擋 merge，可以用綁定節點 digest 的 Decision 豁免（2026-12-18 D472 之後新造成的已知矛盾也擋 merge）；只有必要 assertion 的 FAIL 算矛盾；標示寫出實際檢查了什麼；證據帶種類、主張和假設（D265，修訂 D241） |
 | P1-29 的 skill 內容 | 分成撰寫方法和審查準則兩份文件，dogfood 期間修訂（D266） |
 | 領域定義和非功能需求 | dogfood 期間用集中在一個 Feature 的定義類 Rule 加上最小的標示；非功能需求的驗證依據是「其他、人接受」；專用的定義資源 dogfood 之後決定（D267） |
 | 要不要比較 specdesk 和結構化 Markdown | dogfood 期間跑一次兩組的小規模對照試驗，結果決定發佈前要不要做完整的三組研究（D268） |
