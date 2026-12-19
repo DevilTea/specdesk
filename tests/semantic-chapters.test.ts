@@ -244,6 +244,7 @@ describe('chapters (11 §6, D457, D460)', () => {
 		const olds: Awaited<ReturnType<typeof createSemanticNode>>[] = []
 		for (const title of ['old1', 'old2', 'old3', 'old4']) olds.push(await createSemanticNode(engine, 'feature', { title, summary: title }))
 		commitAll(repo, 'pre-D460 Features without rank')
+		const base = git(repo, 'rev-parse', 'HEAD').trim()
 		// 放在 old2 和 old3 之間：old3、old4 補 rank，old1、old2 不動。
 		const made = await write(engine, [{ ...feature('mid'), place: { after: olds[1]!.id } } as SemanticOperation])
 		expect(await outlineTitles(engine)).toEqual(['old1', 'old2', 'mid', 'old3', 'old4'])
@@ -254,6 +255,12 @@ describe('chapters (11 §6, D457, D460)', () => {
 		expect(await rankOf(olds[3]!.id)).toEqual(expect.any(String))
 		const changed = git(repo, 'status', '--porcelain').trimEnd().split('\n').sort()
 		expect(changed).toEqual([` M .specdesk/semantic/features/${olds[2]!.id}.json`, ` M .specdesk/semantic/features/${olds[3]!.id}.json`, `?? .specdesk/semantic/features/${made.aliases['tmp:mid']!}.json`].sort())
+		// 變更集的差異：補上 rank 的 old3、old4 前後順序沒變，不算重排（沒有 rank 的排在前面，D477）；只有 mid 是新的。
+		commitAll(repo, 'mid')
+		const at = (commit: string) => withGitSession({ kind: 'none' }, async session => buildDerivedIndex(await gitTreeSnapshot(session, repo, { commit, workspacePath: '.specdesk' }), PRODUCT_WORKSPACE_INDEX))
+		const diff = semanticDiff(await at(base), await at(git(repo, 'rev-parse', 'HEAD').trim()), PRODUCT_IMPACT_POLICY)
+		expect(diff.nodes.filter(node => node.reordered || node.movedFrom !== undefined)).toEqual([])
+		expect(diff.nodes.filter(node => node.status !== 'unchanged').map(node => [node.id, node.status])).toEqual([[made.aliases['tmp:mid']!, 'added']])
 		// 放在最前面：剩下沒有 rank 的都要補。
 		await write(engine, [{ ...feature('top'), place: { first: true } } as SemanticOperation])
 		expect(await outlineTitles(engine)).toEqual(['top', 'old1', 'old2', 'mid', 'old3', 'old4'])
