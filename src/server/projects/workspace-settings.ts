@@ -21,6 +21,7 @@ import {
 	initialWorkspaceSettings,
 	removedSettingsChangeError,
 	validateWorkspaceSettings,
+	withoutIgnoredSettingsFields,
 	workspaceSettingsWarnings,
 	WorkspaceSettingsError,
 	type PersonalTokenPolicy,
@@ -355,7 +356,7 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 				const manifest = await readWorkspaceManifestInTree(session, { gitArgs: [], cwd: clone, revision: commit, workspacePath: record.workspacePath })
 				return { read: classifyManifest(manifest, commit, branch), tip }
 			}, await gitOptions()))
-			if (read.state === 'valid' && tip !== undefined && read.commit === tip) await (await options.lastValidSettings()).record(projectId, branch, tip, read.settings)
+			if (read.state === 'valid' && tip !== undefined && read.commit === tip) await (await options.lastValidSettings()).record(projectId, branch, tip, withoutIgnoredSettingsFields(read.settings))
 			return read
 		})
 	}
@@ -436,9 +437,9 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 					return { tip, superseded, landed: await read(commit), latest: tip === commit ? undefined : await read(tip) }
 				}, await gitOptions()))
 				if (!found) return
-				if (found.landed.state === 'valid' && !found.superseded) await store.record(projectId, name, commit, found.landed.settings)
+				if (found.landed.state === 'valid' && !found.superseded) await store.record(projectId, name, commit, withoutIgnoredSettingsFields(found.landed.settings))
 				// 之後照常讀一次最新 commit：有效就再蓋過去（較晚的讀取優先）。
-				if (found.latest?.state === 'valid') await store.record(projectId, name, found.tip, found.latest.settings)
+				if (found.latest?.state === 'valid') await store.record(projectId, name, found.tip, withoutIgnoredSettingsFields(found.latest.settings))
 			})
 		}
 		catch (error) {

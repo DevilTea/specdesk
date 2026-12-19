@@ -522,6 +522,31 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 		expect(await h.settings.rulesAt(h.projectId, 'develop')).toMatchObject({ state: 'valid', commit: merged.commit, settings: { approvals: approvalsNeeding(2) }, fallback: { current: { state: 'invalid', commit: broken } } })
 	}, GIT_HEAVY_MS)
 
+	// D481 的暫時相容（spec-migration-record §4.8）：紀錄裡不存忽略的 `partitions`，之後拿掉相容時，紀錄才不會被重新驗證成不合法、當成沒有紀錄。
+	it('records the last valid settings without the ignored partitions, both from a read of the branch and from a merge (D225, D481, spec-migration-record §4.8)', async () => {
+		const legacy = (overrides: Readonly<Record<string, unknown>>) => ({ ...currentManifest({ branches: withDevelop, ...overrides }), partitions: { '01936b3e-7d2a-7c4e-8f00-000000000001': { name: 'default' } } })
+		const recordedKeys = async (branch: string) => Object.keys(((await lastValidStore.get(h.projectId, branch))?.settings ?? {}) as object)
+		const h = await harness(legacy({ approvals: approvalsNeeding(1) }))
+		git(h.remote.workTree, 'push', '-q', 'origin', 'main:refs/heads/develop')
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		// 讀分支記下的：分支上的設定帶著 partitions，紀錄裡沒有。
+		expect(await lastValidStore.get(h.projectId, 'develop')).toMatchObject({ commit: remoteHead(h.remote, 'develop'), settings: { approvals: approvalsNeeding(1) } })
+		expect(await recordedKeys('develop')).not.toContain('partitions')
+		// merge 驗證過的結果：變更集繞過設定服務、直接寫出帶 partitions 的設定，merge 之後的紀錄裡也沒有。
+		const opened = await h.service.open(h.projectId, { title: '收緊規則', targetBranch: 'develop' }, h.admin)
+		const written = await h.service.write(h.projectId, opened.id, h.admin, { categories: ['config'], run: async (engine) => {
+			const current = (await engine.workspace.read('workspace'))!
+			const result = await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: legacy({ approvals: approvalsNeeding(2) }) as never })
+			if (!result.ok) throw new Error('revision conflict')
+		} })
+		await h.service.markReady(h.projectId, opened.id, h.admin)
+		await h.approvals.approve(h.projectId, opened.id, { writeSequence: written.changeSet.writeSequence, targetGeneration: written.changeSet.targetGeneration, roleIds: [h.settingsRole] }, h.admin)
+		const merged = await quietly(() => h.merges.merge(h.projectId, opened.id, h.admin))
+		expect(Object.keys(JSON.parse(git(h.remote.path, 'show', `${merged.commit}:.specdesk/workspace.json`)))).toContain('partitions')
+		expect(await lastValidStore.get(h.projectId, 'develop')).toMatchObject({ commit: merged.commit, settings: { approvals: approvalsNeeding(2) } })
+		expect(await recordedKeys('develop')).not.toContain('partitions')
+	}, GIT_HEAVY_MS)
+
 	it('reads a long-lived branch again after it is forced back to a commit read before, so a newer record does not linger (D225)', async () => {
 		const strictA = currentManifest({ branches: withDevelop, approvals: approvalsNeeding(2) })
 		const h = await harness(strictA)

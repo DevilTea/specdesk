@@ -191,6 +191,18 @@ export type SettingsValidation =
 export const IGNORED_SETTINGS_FIELDS: readonly string[] = Object.freeze(['partitions'])
 
 /**
+ * 拿掉暫時忽略的頂層欄位（{@link IGNORED_SETTINGS_FIELDS}）：沒有時原樣回傳，有時回傳淺層的複本（不改 `settings`）。寫入設定
+ * （{@link applySettingsChange}）和記下最後一份有效設定（D225，`src/server/projects/workspace-settings.ts`）都用它，所以之後拿掉相容時，
+ * 存下來的設定不會因為帶著它而被重新驗證成不合法。暫時的相容，見 docs/plan/spec-migration-record.md §4.8。
+ */
+export function withoutIgnoredSettingsFields<T extends object>(settings: T): T {
+	if (!IGNORED_SETTINGS_FIELDS.some(field => Object.hasOwn(settings, field))) return settings
+	const copy = { ...settings } as Record<string, unknown>
+	for (const field of IGNORED_SETTINGS_FIELDS) delete copy[field]
+	return copy as T
+}
+
+/**
  * 不擋下的提醒（P0-14）：同一份設定裡的分支不一致，例如新變更集的預設目標分支不是變更集可以 merge 到的長期分支（照預設開的變更集
  * 會 merge 不了），或歸檔分支不是長期分支。RFC 沒有把它們列成規則，所以不算不合法：直接 push 的設定這樣寫，專案預設分支上的設定
  * 照樣有效，其他長期分支照常可以用；Workbench 顯示提醒（`WorkspaceSettingsView.warnings`）。另外是暫時忽略的頂層欄位
@@ -421,8 +433,7 @@ export function applySettingsChange(current: JsonObject, change: WorkspaceSettin
 			throw removedSettingsChangeError((change as { op?: unknown }).op) ?? invalidChange(`The change is one of ${SETTINGS_CHANGE_OPS.join(', ')}.`)
 	}
 	// 暫時的相容（spec-migration-record §4.8）：寫入時拿掉忽略的欄位。
-	for (const field of IGNORED_SETTINGS_FIELDS) delete next[field]
-	const validation = validateWorkspaceSettings(next)
+	const validation = validateWorkspaceSettings(withoutIgnoredSettingsFields(next))
 	if (!validation.ok) throw new WorkspaceSettingsError('workspace.invalid_settings', `The Workspace settings would not be valid: ${validation.diagnostics.map(item => `${item.path || '/'} ${item.message}`).join('; ')}`, validation.diagnostics)
 	return { settings: validation.settings }
 }
