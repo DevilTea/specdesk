@@ -540,6 +540,19 @@ owner 2026-12-18 要求把「哪些矛盾、衝突擋在哪個階段」統一。
 | 11 §2 還寫「決策表 `when` 用了不在自己 domain 裡的值」寫入拒絕 | D343 之後表沒有 domain，劃掉 |
 | 覆蓋缺口的 Workspace 設定程式沒有實作 | 照 QG3 實作 |
 
+現況〔實作：本分支〕（建模擴充第 0 步，逐項對上表）：
+
+- 型別、單位、循環、名稱重複、種類不對的關係：已做。同一個資源裡的重複和這次寫入新加的名稱空間重複照舊寫入拒絕，其餘由 validate 報 error。
+- Lifecycle 引用的 `key` 和 ID：不需要改，程式本來就是這樣。
+- FSM 沒用到的事件：已做，`lifecycle.unused_event` 是 advisory 的未完成；`define()` 沒用到的宣告本來就是未完成。
+- `guards[].event`：已做，寫入不擋，validate 報 error。
+- 例子列缺欄位要的值：已做；guard 需要、但不是欄位的輸入照舊是未完成。
+- 上限：已做，同一條 Rule 裡編譯的工作量用完報 `expression.limit`；存放的上限和 Lifecycle 的上限沒有改。
+- 覆蓋缺口和 QG3 的設定：已做 `handoff.blockingCoverageGaps`（[20](../cross-cutting/20-storage-identity.md) §2 的現況）；第 1 階段查得出來的只有測試依據和 D455 的目標。
+- `stale` 和正式證據過期、View 的字典 key、Flow 的事件、manifest：第 1 階段沒有這些程式，跟著各自的模組；範例資料的 24 §1 舊句子已由 D472 改正，程式本來就是 validate 報 error。
+- 寫入回應的 assertion 結論：已做，改用和 validate 相同的 guard 抽象結論。
+- 01 §3 的 G2 表、11 §2 的 domain 句子：條文已在 D472 改了，這一步不需要再改。
+
 ### 13.5 owner 的回答（2026-12-18）
 
 | # | 問題 | 回答 | 修訂 |
