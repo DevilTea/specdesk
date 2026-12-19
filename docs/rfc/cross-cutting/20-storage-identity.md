@@ -101,6 +101,8 @@
   - 前後台的 UI 分組改成 UI 模組的應用：每個 View 屬於一個應用，應用指定 Design System 和字典，見 [14](../domains/14-ui-spec.md) §2。
   - 取用材料、覆蓋和 Impact 的前後台範圍用推的，見 [18](../domains/18-handoff.md) §2 第 0 步。
   - 程式裡的 `partitions` 和 `default` 排在第 1 階段「之後的工作」拿掉（[plan/phase-1](../../plan/phase-1.md)）。
+  - 現況〔實作：本分支〕（2026-12-19）：Workspace 設定沒有 `partitions`，初始化不建立 `default`。MCP 的 `update_workspace_settings` 和 HTTP 的設定寫入不再接受 `add_partition`、`rename_partition`、`remove_partition`：輸入檢查回 `malformed_payload`，診斷的訊息說明這個修改已經拿掉（D475），工具清單的 JSON Schema 不列它們。回應不再有 `partitionId`、`assignedPartitionIds`；`workspace.no_partition`、`workspace.last_partition`、`workspace.partition_not_found`、`workspace.invalid_partition_name`、`workspace.invalid_partition_id`、`workspace.duplicate_partition_name` 這些代碼拿掉，MCP 工具說明、Workbench 文案和 skill 不再提 Partition。`schemaVersion` 維持 1，沒有升級程式（D475 (8)）。
+  - 現況〔實作：本分支〕：已經初始化、帶著舊的 `partitions` 的 Workspace（例如 homelab 的 `specdesk-spec`），照 owner 2026-12-19 在對話中的決定「暫時忽略並警告，寫入時拿掉」：讀到頂層的 `partitions` 時不拒絕、不檢查內容，Workspace 設定的檢視帶提醒 `workspace.ignored_field`（代碼是實作時定的）；下一次寫設定（任何一種修改，包括 `replace`）時拿掉。其他不認得的欄位照舊拒絕。這是暫時的相容，記在 [plan/spec-migration-record](../../plan/spec-migration-record.md) §4.8（D477 (4)），`specdesk-spec` 拿掉 `partitions` 之後移除。
 - 以下是原本的內容，留作紀錄：
   - ~~Partition 是核心概念，代表專案內的分割單位，例如前台、後台、後端，或 monorepo 的子套件。~~
   - ~~Workspace 初始化時自動建立 `default` Partition。~~
@@ -127,6 +129,7 @@
 - 每一步之後都可以回來調整。停用模組時資料保留但隱藏、唯讀（D82，見 [02](../02-domain-map.md)）。
 - 步驟 4 的「匯入字典」是一次性的複製，匯入之後由 specdesk 管理（D45）；這和未來的外部唯讀來源（B13）不同。
 - **配置不受 D9 限制**：Workspace 設定、模組~~、Partition 和指派~~（2026-12-19 由 D475 拿掉 Partition；應用的寫入算配置還是 UI 規格，第 2 階段設計時定〔待討論〕），可以由有「Workspace 配置：撰寫」權限的成員在 Workbench 完成，也可以由 Agent 透過 MCP 修改，都要經過核准和 merge（D122、D124）。規格內容仍然依照 D9，只由 Agent 撰寫。
+- 現況〔實作：本分支〕：初始化變更集寫入的設定只有步驟 1、2 的內容（分支、核准、個人 token 政策、只啟用核心），沒有 Partition（D475）。
 
 ## 7. 並行與一致性〔共識：D134〕
 
