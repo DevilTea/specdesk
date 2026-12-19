@@ -1379,21 +1379,29 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 	}
 
 	private decode(id: string, bytes: Buffer, path: string): StoredResource<Data> {
-		const value = parseJsonBytes(bytes, path)
-		if (!isJsonObject(value))
-			throw new PersistenceError('persistence.invalid_resource', `Resource ${path} is not a JSON object.`)
-		if (value.id !== id) {
-			throw new PersistenceError('persistence.identity_mismatch', `Resource ${path} must keep id exactly equal to its filename identity.`, {
-				diagnostics: [{ code: 'identity.filename_id_mismatch', path: '/id', message: `Resource identity must exactly match ${basename(path)}.` }],
-			})
-		}
-		if (Object.hasOwn(value, 'deleted') && value.deleted !== true)
-			throw new PersistenceError('persistence.invalid_resource', `Resource ${path} has a deleted marker that is not true.`)
-		const { id: _id, deleted: _deleted, ...data } = value
-		void _id
-		void _deleted
-		return { id, deleted: value.deleted === true, data: data as Data, revision: revisionForBytes(bytes) }
+		return decodeStoredResource<Data>(id, bytes, path)
 	}
+}
+
+/**
+ * 一個集合資源檔的位元組解讀成 {@link StoredResource}：JSON 物件、`id` 和檔名相同、刪除標記只能是 `true`，revision 是位元組的雜湊。
+ * 儲存引擎和從 Git 物件讀的唯讀檢視（`src/server/projects/branch-reader.ts`）共用，兩邊讀到的內容和 revision 相同。
+ */
+export function decodeStoredResource<Data extends JsonObject = JsonObject>(id: string, bytes: Uint8Array, path: string): StoredResource<Data> {
+	const value = parseJsonBytes(bytes, path)
+	if (!isJsonObject(value))
+		throw new PersistenceError('persistence.invalid_resource', `Resource ${path} is not a JSON object.`)
+	if (value.id !== id) {
+		throw new PersistenceError('persistence.identity_mismatch', `Resource ${path} must keep id exactly equal to its filename identity.`, {
+			diagnostics: [{ code: 'identity.filename_id_mismatch', path: '/id', message: `Resource identity must exactly match ${basename(path)}.` }],
+		})
+	}
+	if (Object.hasOwn(value, 'deleted') && value.deleted !== true)
+		throw new PersistenceError('persistence.invalid_resource', `Resource ${path} has a deleted marker that is not true.`)
+	const { id: _id, deleted: _deleted, ...data } = value
+	void _id
+	void _deleted
+	return { id, deleted: value.deleted === true, data: data as Data, revision: revisionForBytes(bytes) }
 }
 
 export class WorkspaceFileRepository implements MutableResourceRepository<'workspace', WorkspaceManifest> {

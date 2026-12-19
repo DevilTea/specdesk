@@ -52,6 +52,7 @@ export function specdeskMcpInstructions(context: McpCallContext): string {
 		`specdesk project ${context.slug}, authenticated as ${who}.`,
 		'Call get_identity first for your permissions and the authoring guidance of your roles.',
 		'Every write lands in a change set: open one with open_change_set and pass its changeSetId to every write and change set tool; there is no default change set.',
+		'Tools that read content name what they read with at: { branch } (a long-lived branch such as main; no change set needed) or { changeSetId }.',
 		'When the work is done, mark_change_set_ready; people approve and merge in the Workbench, never through MCP.',
 		'A refusal carries a code and diagnostics; auth.scope_denied names the missing permission keys (requiredKeys).',
 	].join(' ')

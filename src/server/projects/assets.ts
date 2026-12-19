@@ -6,7 +6,8 @@ import { PersistenceError } from '../../persistence/errors'
 import type { FileNativePersistence } from '../../persistence/file-native'
 import { ASSET_WRITE_SCOPE } from '../../platform/change-sets/categories'
 import type { ProjectActor } from '../../platform/projects/service'
-import type { ChangeSetReader, ChangeSetService, ChangeSetView, WriteContext } from './change-sets'
+import { readContentAt, sourceLabel, type BranchContentReader, type ContentAt, type ContentReader } from './branch-reader'
+import type { ChangeSetService, ChangeSetView, WriteContext } from './change-sets'
 import { TOPIC_ASSET_REFERENCES } from './topics'
 
 /**
@@ -43,7 +44,7 @@ import { TOPIC_ASSET_REFERENCES } from './topics'
 export type AssetReferenceSource = Readonly<{
 	/** 給 log 和測試看的名稱，例如 `topic.references`。 */
 	name: string
-	referencedAssetIds(reader: ChangeSetReader): Promise<Iterable<string>>
+	referencedAssetIds(reader: ContentReader): Promise<Iterable<string>>
 }>
 
 /** 產品登記的引用來源：主題的參考資料（P1-09，10 §2）。 */
@@ -115,10 +116,13 @@ export type AssetService = Readonly<{
 	restore(idOrSlug: string, changeSetId: string, assetId: string, input: Readonly<{ expectedRevision?: unknown }>, actor: ProjectActor): Promise<AssetWriteOutcome>
 	/** 只改顯示名稱（D57），內容和 digest 不變。 */
 	rename(idOrSlug: string, changeSetId: string, assetId: string, input: Readonly<{ expectedRevision?: unknown; name?: unknown }>, actor: ProjectActor): Promise<AssetWriteOutcome>
-	/** 變更集裡的 Asset；`unreferenced` 只列出沒有任何資源引用的（D115），已刪除的預設不列出（D58）。 */
-	list(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: Readonly<{ includeDeleted?: boolean; unreferenced?: boolean }>): Promise<readonly AssetView[]>
-	get(idOrSlug: string, changeSetId: string, assetId: string, actor: ProjectActor): Promise<AssetView>
-	content(idOrSlug: string, changeSetId: string, assetId: string, actor: ProjectActor): Promise<Readonly<{ asset: AssetView; content: Buffer }>>
+	/**
+	 * 變更集裡的 Asset；`unreferenced` 只列出沒有任何資源引用的（D115），已刪除的預設不列出（D58）。讀取的來源是變更集（ID），或 MCP 的
+	 * `at`（也可以是長期分支，要建立服務時給 `branches`；Issue #265）。
+	 */
+	list(idOrSlug: string, at: ContentAt, actor: ProjectActor, options?: Readonly<{ includeDeleted?: boolean; unreferenced?: boolean }>): Promise<readonly AssetView[]>
+	get(idOrSlug: string, at: ContentAt, assetId: string, actor: ProjectActor): Promise<AssetView>
+	content(idOrSlug: string, at: ContentAt, assetId: string, actor: ProjectActor): Promise<Readonly<{ asset: AssetView; content: Buffer }>>
 	/** 單一檔案目前的大小上限（位元組，D249）；HTTP 上傳在讀 body 之前用它擋下太大的內容。 */
 	maxBytes(): number
 }>
@@ -129,6 +133,8 @@ export type AssetServiceOptions = Readonly<{
 	maxBytes: () => number
 	/** 引用 Asset 的來源；預設 {@link ASSET_REFERENCE_SOURCES}。 */
 	referenceSources?: readonly AssetReferenceSource[]
+	/** 在長期分支上讀（MCP 的 `at: { branch }`，Issue #265）；沒有時只讀變更集。 */
+	branches?: () => BranchContentReader
 }>
 
 export function createAssetService(options: AssetServiceOptions): AssetService {
@@ -265,17 +271,17 @@ export function createAssetService(options: AssetServiceOptions): AssetService {
 		})
 	}
 
-	async function readIn<T>(idOrSlug: string, changeSetId: string, actor: ProjectActor, assetId: string, run: (reader: ChangeSetReader) => Promise<T>): Promise<T> {
+	async function readIn<T>(idOrSlug: string, at: ContentAt, actor: ProjectActor, assetId: string, run: (reader: ContentReader) => Promise<T>): Promise<T> {
 		try {
-			return await options.changeSets().read(idOrSlug, changeSetId, actor, run)
+			return await readContentAt(options.changeSets(), options.branches, idOrSlug, at, actor, run)
 		}
 		catch (error) {
 			throw translated(error, assetId)
 		}
 	}
 
-	async function list(idOrSlug: string, changeSetId: string, actor: ProjectActor, listOptions: Readonly<{ includeDeleted?: boolean; unreferenced?: boolean }> = {}): Promise<readonly AssetView[]> {
-		return readIn(idOrSlug, changeSetId, actor, '(list)', async (reader) => {
+	async function list(idOrSlug: string, at: ContentAt, actor: ProjectActor, listOptions: Readonly<{ includeDeleted?: boolean; unreferenced?: boolean }> = {}): Promise<readonly AssetView[]> {
+		return readIn(idOrSlug, at, actor, '(list)', async (reader) => {
 			const assets = await reader.assets.list({ includeDeleted: listOptions.includeDeleted === true })
 			if (listOptions.unreferenced !== true) return assets.map(viewOf)
 			const referenced = new Set<string>()
@@ -284,18 +290,18 @@ export function createAssetService(options: AssetServiceOptions): AssetService {
 		})
 	}
 
-	async function get(idOrSlug: string, changeSetId: string, assetId: string, actor: ProjectActor): Promise<AssetView> {
-		return readIn(idOrSlug, changeSetId, actor, assetId, async (reader) => {
+	async function get(idOrSlug: string, at: ContentAt, assetId: string, actor: ProjectActor): Promise<AssetView> {
+		return readIn(idOrSlug, at, actor, assetId, async (reader) => {
 			const asset = isUuidV7(assetId) ? await reader.assets.read(assetId) : undefined
-			if (!asset) throw new AssetError('asset.not_found', `No Asset ${JSON.stringify(assetId)} in this change set.`)
+			if (!asset) throw new AssetError('asset.not_found', `No Asset ${JSON.stringify(assetId)} in ${sourceLabel(at)}.`)
 			return viewOf(asset)
 		})
 	}
 
-	async function content(idOrSlug: string, changeSetId: string, assetId: string, actor: ProjectActor): Promise<Readonly<{ asset: AssetView; content: Buffer }>> {
-		return readIn(idOrSlug, changeSetId, actor, assetId, async (reader) => {
+	async function content(idOrSlug: string, at: ContentAt, assetId: string, actor: ProjectActor): Promise<Readonly<{ asset: AssetView; content: Buffer }>> {
+		return readIn(idOrSlug, at, actor, assetId, async (reader) => {
 			const read = isUuidV7(assetId) ? await reader.assets.readContent(assetId) : undefined
-			if (!read) throw new AssetError('asset.not_found', `No Asset ${JSON.stringify(assetId)} in this change set.`)
+			if (!read) throw new AssetError('asset.not_found', `No Asset ${JSON.stringify(assetId)} in ${sourceLabel(at)}.`)
 			return { asset: viewOf(read.asset), content: read.content }
 		})
 	}

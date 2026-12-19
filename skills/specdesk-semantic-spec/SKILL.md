@@ -19,7 +19,7 @@ In authoring.md, sections 10 to 18 are the method (sentence patterns and anchors
 ## The usual order of work
 
 1. `get_identity`: what this token may write. Tools you cannot use are not listed, and neither are the tools of a module the Workspace has not enabled, so a tool you do not see is one you cannot use. A listed write tool can still refuse content outside the categories this token may write.
-2. Read before writing: `get_semantic_outline`, `search_semantic_nodes`, `find_semantic_names`, the topics behind the area.
+2. Read before writing: `get_semantic_outline`, `search_semantic_nodes`, `find_semantic_names`, the topics behind the area. Reading needs no change set: `at: { branch: "main" }` reads the merged spec (as of the service's last fetch), `at: { changeSetId }` reads a change set.
 3. Every write names a change set: `open_change_set` or pick one from `list_change_sets`. There is no default change set.
 4. Before changing something others use, `get_impact` with `refs`.
 5. Write one coherent unit per `write_semantic_nodes` batch.
@@ -48,5 +48,7 @@ The groups follow the specdesk tool catalogue (RFC 24 §1). The tool description
 | Workspace configuration | `get_workspace_settings`, `get_change_set_workspace_settings`, `update_workspace_settings` |
 | Assets | `list_assets`, `get_asset`, `upload_asset`, `replace_asset`, `rename_asset`, `delete_asset`, `restore_asset` |
 | Implementation handoff | `get_implementation_context` |
+
+**Which version a tool works on.** Tools that read content name it with `at`: `{ branch }` (a long-lived branch such as main) or `{ changeSetId }`, with no default. These are the semantic node reads, `evaluate_expressions`, the derived Scenarios tools, `list_fixtures`, `get_fixture`, `list_topics`, `get_topic`, `list_assets`, `get_asset`, `get_coverage` and `get_implementation_context`. A revision read on main is the one a change set synced to the same commit holds, so you can pass it as `expectedRevisions` there. Tools about a change set take a top-level `changeSetId`: the change set tools, `validate_change_set`, `get_changes`, `get_impact`, `get_impact_confirmations`, `get_change_set_workspace_settings` and every write. A top-level `changeSetId` on a read tool is still accepted as `at: { changeSetId }` for now; write `at`, and never both. Review threads belong to no version (RFC 27 §1): `get_review_thread` takes only `threadId`, and `changeSetId` on `list_review_threads` is a filter.
 
 Not available as tools: approving, merging, resolving or dismissing a review thread, accepting a thread marked ready, confirming Impact, recording a waiver. People do these in the Workbench.

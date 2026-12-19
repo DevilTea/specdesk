@@ -31,6 +31,7 @@ import { NO_PROJECTS } from './projects/lookup'
 import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from './projects/registry'
 import { createHandoffService, type HandoffService } from './projects/handoff'
 import { createSemanticViewService, type SemanticViewService } from './projects/semantic-views'
+import { createBranchContentReader, type BranchContentReader } from './projects/branch-reader'
 import { createInboxService, type InboxService } from './projects/inbox'
 import { createReviewArchiver, type ReviewArchiver } from './projects/review-archive'
 import { createArchiveReader } from './projects/review-archive-reader'
@@ -91,6 +92,8 @@ export type ServerRuntime = Readonly<{
 	handoff: HandoffService
 	/** Workbench 的語意規格畫面（W-03i1）。 */
 	semanticViews: SemanticViewService
+	/** MCP 讀內容的工具在長期分支上讀（`at: { branch }`，Issue #265；`projects/branch-reader.ts`）：來源和交接相同。 */
+	branchContent: BranchContentReader
 	/** Review 的定期自動歸檔（P1-11，`projects/review-archive.ts`）：伺服器在實例守衛完成後呼叫 `start`。 */
 	reviewArchiver: ReviewArchiver
 }>
@@ -242,6 +245,18 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 	})
 	// Workbench 的語意規格畫面（W-03i1）：來源和交接相同，追溯矩陣的覆蓋和交接的 readiness 是同一份計算。
 	const semanticViews: SemanticViewService = createSemanticViewService({
+		projects: projectService,
+		changeSets: options.changeSetStore ?? getChangeSetStore,
+		tokens: options.tokens ?? getTokenService,
+		repositories,
+		workspaceSettings: () => workspaceSettings,
+		reviews: () => reviews,
+		dataDirectory,
+		gitLock,
+		...(options.git ? { git: options.git } : {}),
+	})
+	// MCP 讀內容的工具在長期分支上讀（Issue #265）：來源、誰能讀和拒絕的方式和交接、語意規格畫面相同（`spec-source.ts`，D84）。
+	const branchContent: BranchContentReader = createBranchContentReader({
 		projects: projectService,
 		changeSets: options.changeSetStore ?? getChangeSetStore,
 		tokens: options.tokens ?? getTokenService,
@@ -427,11 +442,12 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		merges,
 		branchMerges,
 		// Asset（P1-07）：寫入都經過變更集服務；單檔大小上限是平台設定（D249），每次寫入讀一次。
-		assets: createAssetService({ changeSets: () => changeSets, maxBytes: () => getPlatformConfig().policy.assetMaxBytes }),
+		assets: createAssetService({ changeSets: () => changeSets, maxBytes: () => getPlatformConfig().policy.assetMaxBytes, branches: () => branchContent }),
 		reviews,
 		inbox,
 		handoff,
 		semanticViews,
+		branchContent,
 		reviewArchiver,
 	})
 	return current
