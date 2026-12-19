@@ -836,7 +836,7 @@
 
 | # | 決定 | 章節 |
 | --- | --- | --- |
-| D478 | **取用規格材料的四個細節**（補充 D461）。(1) **範圍是 Lifecycle 時展開到的 Feature 當成範圍的一部分**：和範圍節點、Story 一樣，不管選了哪些材料都帶、都記進 `pinned`，改了就過期。(2) **照規則，修正 D461 的例子**：多引用一份範例資料會改到 Scenario，選了 `scenarios` 時算過期；只改範例資料的內容、沒選 `fixtures` 時不過期。(3) **推出來的欄位照字面，文件寫明**：選到的材料裡從沒選的材料推出來的欄位（例如 Rule 的 `coverage`、`evidence` 來自 Scenario 和 Decision，Lifecycle 的錨點來自 Rule），要選了來源材料，才會因來源改變而過期。(4) **HTTP 也收 `materials`**：`/handoff` 的查詢參數 `materials`（逗號分隔，照既有 HTTP 路由收清單的寫法），驗證、拒絕、`uri`、`contextId` 和 MCP 相同；不給時照舊全給。另外，不論選了哪些材料，算進交接的留言串、Decision 和 readiness 都照整個範圍算，同一條 Rule 的 `coverage`、`evidence` 不隨 `materials` 改變〔推得：D387、D391、D394、D461〕。 | [18](domains/18-handoff.md) §2、[24](cross-cutting/24-mcp-skills.md) §1 |
+| D478 | **取用規格材料的四個細節**（補充 D461）。(1) **範圍是 Lifecycle 時展開到的 Feature 當成範圍的一部分**：和範圍節點、Story 一樣，不管選了哪些材料都帶、都記進 `pinned`，改了就過期。(2) **照規則，修正 D461 的例子**：多引用一份範例資料會改到 Scenario，選了 `scenarios` 時算過期；只改範例資料的內容、沒選 `fixtures` 時不過期。(3) **推出來的欄位照字面，文件寫明**：選到的材料裡從沒選的材料推出來的欄位（例如 Rule 的 `coverage`、`evidence` 來自 Scenario，Lifecycle 的錨點來自 Rule），要選了來源材料，才會因來源改變而過期；留言串和 Decision 照 D281 不參與過期判斷，選了 `decisions` 也一樣。(4) **HTTP 也收 `materials`**：`/handoff` 的查詢參數 `materials`（逗號分隔，照既有 HTTP 路由收清單的寫法），驗證、拒絕、`uri`、`contextId` 和 MCP 相同；不給時照舊全給。另外，不論選了哪些材料，算進交接的留言串、Decision 和 readiness 都照整個範圍算，同一條 Rule 的 `coverage`、`evidence` 不隨 `materials` 改變〔推得：D387、D391、D394、D461〕。 | [18](domains/18-handoff.md) §2、[24](cross-cutting/24-mcp-skills.md) §1 |
 
 ## 既有、可以重用的決策
 

@@ -48,7 +48,7 @@ const uri = z.string().min(1).max(2048).describe('The uri of an item, reference,
  * 材料種類的白名單（18 §2「材料種類」，D461）：選填，至少一個；不認得的值和空陣列由 schema 拒絕（和 `detail` 不認得的值一樣是
  * `malformed_payload`）。重複的值當成一個。HTTP 和 MCP 共用。
  */
-const materials = z.array(z.enum(SPEC_MATERIALS)).min(1).max(100).optional().describe(`The kinds of material to return (D461), at least one of: ${SPEC_MATERIALS.join(', ')}. definitions are the nouns and the formulas, Predicates and decision tables; readiness also brings unresolved and normalization. Leave it out for all of them. A field derived from a kind you did not pick (a Rule's coverage and evidence come from Scenarios, a Lifecycle's anchors from Rules) is returned, but a change in its source makes the result stale only when you picked the source kind.`)
+const materials = z.array(z.enum(SPEC_MATERIALS)).min(1).max(100).optional().describe(`The kinds of material to return (D461), at least one of: ${SPEC_MATERIALS.join(', ')}. definitions are the nouns and the formulas, Predicates and decision tables; readiness also brings unresolved and normalization. Leave it out for all of them. A field derived from a kind you did not pick (a Rule's coverage and evidence come from Scenarios, a Lifecycle's anchors from Rules) is returned, but a change in its source makes the result stale only when you picked the source kind. Review threads and Decisions never make it stale (D281).`)
 
 export const handoffQuerySchema = z.object({ at: handoffAtSchema, scope, materials, detail, contextId, gitCommit }).strict()
 
