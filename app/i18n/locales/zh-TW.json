@@ -1741,7 +1741,7 @@
         "chapters": {
           "added": "加了 {n} 章 | 加了 {n} 章",
           "removed": "拿掉 {n} 章 | 拿掉 {n} 章",
-          "renamed": "改名 {n} 章 | 改名 {n} 章",
+          "renamed": "改了 {n} 章的名稱 | 改了 {n} 章的名稱",
           "reordered": "改了章的順序"
         },
         "namesLoadError": "讀不到節點名稱，先顯示 ID。",

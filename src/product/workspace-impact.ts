@@ -72,8 +72,11 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 	},
 })
 
-/** 章的清單的差別（`get_changes` 那一筆的 `chapterChanges`）：ID 照各自的順序。 */
-export type ChapterChanges = Readonly<{ added: readonly string[]; removed: readonly string[]; renamed: readonly string[]; reordered: boolean }>
+/**
+ * 章的清單的差別（`get_changes` 那一筆的 `chapterChanges`）：ID 照各自的順序。`removedTitles` 是拿掉的章在 base 的名稱：head 的清單裡
+ * 已經沒有它，從那一章搬出來的 Feature 的 `movedFrom` 要靠它寫出名稱。
+ */
+export type ChapterChanges = Readonly<{ added: readonly string[]; removed: readonly string[]; removedTitles: Readonly<Record<string, string>>; renamed: readonly string[]; reordered: boolean }>
 
 function chapterChanges(before: readonly Chapter[], after: readonly Chapter[]): ChapterChanges {
 	const old = new Map(before.map(chapter => [chapter.id, chapter.title]))
@@ -82,6 +85,7 @@ function chapterChanges(before: readonly Chapter[], after: readonly Chapter[]): 
 	return {
 		added: after.filter(chapter => !old.has(chapter.id)).map(chapter => chapter.id),
 		removed: before.filter(chapter => !now.has(chapter.id)).map(chapter => chapter.id),
+		removedTitles: Object.fromEntries(before.filter(chapter => !now.has(chapter.id)).map(chapter => [chapter.id, chapter.title])),
 		renamed: after.filter(chapter => old.has(chapter.id) && old.get(chapter.id) !== chapter.title).map(chapter => chapter.id),
 		reordered: kept(before, now).join('\n') !== kept(after, old).join('\n'),
 	}

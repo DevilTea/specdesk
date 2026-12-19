@@ -52,7 +52,7 @@ export type SummaryGroup = Readonly<{
 }>
 
 export type ChangeSummary = Readonly<{
-	/** 列出的語意節點數（不含內嵌元素和 Asset）。 */
+	/** 列出的語意節點數（不含內嵌元素、Asset 和章的清單：章的清單不是語意節點）。 */
 	total: number
 	/** 列出的 Asset 數。 */
 	assets: number
@@ -155,7 +155,8 @@ export function summarizeChanges(nodes: readonly ChangedNode[], order: ReadonlyM
 		return counts.length ? [{ status, kinds: counts }] : []
 	})
 	const assets = items.filter(item => item.kind === 'asset').length
-	return { total: items.length - assets, assets, byStatus, groups }
+	const chapterLists = items.filter(item => item.kind === 'chapters').length
+	return { total: items.length - assets - chapterLists, assets, byStatus, groups }
 }
 
 /** 大綱的節點位置：節點依大綱的順序編號，Feature 的 Rule 緊接在 Feature 後面（照 rank）。 */

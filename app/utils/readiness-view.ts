@@ -42,7 +42,7 @@ export type ChangedNode = Readonly<{
 	/** 搬到另一個 Feature 的 Rule：原本的 Feature。搬到另一章的 Feature：原本的章，從未分章搬來是 `null`（D460、D477）。 */
 	movedFrom?: string | null
 	/** 章的清單那一筆（`kind: 'chapters'`）：加的、拿掉的、改名的章，和順序有沒有變（D477）。 */
-	chapterChanges?: Readonly<{ added: readonly string[]; removed: readonly string[]; renamed: readonly string[]; reordered: boolean }>
+	chapterChanges?: Readonly<{ added: readonly string[]; removed: readonly string[]; removedTitles?: Readonly<Record<string, string>>; renamed: readonly string[]; reordered: boolean }>
 	notesChanged?: boolean
 	sourceChanged?: true
 	reordered?: boolean

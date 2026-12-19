@@ -695,13 +695,22 @@ describe('change set actions (23 §3, D182, D212)', () => {
 		const { context, page } = await signedIn(server.account)
 		try {
 			const nodes = [
-				{ id: 'feature-1', kind: 'feature', file: 'semantic/feature-1.json', status: 'unchanged', notesChanged: false, sourceChanged: false, reordered: false, movedFrom: 'chapter-a' },
-				{ id: 'feature-2', kind: 'feature', file: 'semantic/feature-2.json', status: 'unchanged', notesChanged: false, sourceChanged: false, reordered: false, movedFrom: null },
-				{ id: 'chapters', kind: 'chapters', file: 'semantic/chapters.json', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false, affectsReferrers: false, chapterChanges: { added: ['chapter-b'], removed: [], renamed: ['chapter-a'], reordered: true } },
+				// diff 的 Feature 帶 `parent`（它的章）：和 Rule 的 `parent`（Feature）不同，Feature 那一行不寫「在 …」。
+				{ id: 'feature-1', kind: 'feature', file: 'semantic/feature-1.json', parent: 'chapter-b', status: 'unchanged', notesChanged: false, sourceChanged: false, reordered: false, movedFrom: 'chapter-a' },
+				{ id: 'feature-2', kind: 'feature', file: 'semantic/feature-2.json', parent: 'chapter-b', status: 'unchanged', notesChanged: false, sourceChanged: false, reordered: false, movedFrom: null },
+				{ id: 'feature-3', kind: 'feature', file: 'semantic/feature-3.json', parent: 'chapter-b', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false },
+				// 從這個變更集拿掉的章搬出來：名稱讀 base 的（章的清單那一筆的 removedTitles）。
+				{ id: 'feature-4', kind: 'feature', file: 'semantic/feature-4.json', parent: 'chapter-b', status: 'unchanged', notesChanged: false, sourceChanged: false, reordered: false, movedFrom: 'chapter-gone' },
+				// 改到兩個 Feature 的 Rule：每條 Rule 標出它的 Feature。
+				{ id: 'rule-1', kind: 'rule', file: 'semantic/rule-1.json', parent: 'feature-1', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false },
+				{ id: 'rule-2', kind: 'rule', file: 'semantic/rule-2.json', parent: 'feature-3', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false },
+				{ id: 'chapters', kind: 'chapters', file: 'semantic/chapters.json', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false, affectsReferrers: false, chapterChanges: { added: ['chapter-b'], removed: ['chapter-gone'], removedTitles: { 'chapter-gone': 'Archived' }, renamed: ['chapter-a'], reordered: true } },
 			]
 			const outline = [
-				{ kind: 'feature', id: 'feature-1', title: 'Approve a change set', chapter: 'chapter-b', rules: [] },
+				{ kind: 'feature', id: 'feature-1', title: 'Approve a change set', chapter: 'chapter-b', rules: [{ id: 'rule-1', statement: 'Approvals need the latest write' }] },
 				{ kind: 'feature', id: 'feature-2', title: 'Merge a change set', chapter: 'chapter-b', rules: [] },
+				{ kind: 'feature', id: 'feature-3', title: 'Open a change set', chapter: 'chapter-b', rules: [{ id: 'rule-2', statement: 'A title is required' }] },
+				{ kind: 'feature', id: 'feature-4', title: 'Back up a change set', chapter: 'chapter-b', rules: [] },
 			]
 			const chapters = [{ id: 'chapter-a', title: 'Reviewing' }, { id: 'chapter-b', title: 'Merging' }]
 			await fakeChangeSet(page, () => detailOf({ changedPaths: nodes.map(node => node.file) }), () => evaluation(), { nodes, outline, chapters })
@@ -710,7 +719,14 @@ describe('change set actions (23 §3, D182, D212)', () => {
 			await expect.poll(async () => moved.locator('[data-change-moved-from]').innerText(), { timeout: 15_000 }).toBe('was in “Reviewing”')
 			expect(await moved.locator('[data-change-details]').innerText()).toBe('only its chapter changed')
 			expect(await page.locator('[data-change-node="feature-2"] [data-change-moved-from]').innerText()).toBe('was ungrouped')
-			expect(await page.locator('[data-change-node="chapters"] [data-change-chapters]').innerText()).toBe('1 chapter added, 1 chapter renamed, chapter order changed')
+			expect(await page.locator('[data-change-node="feature-4"] [data-change-moved-from]').innerText()).toBe('was in “Archived”')
+			expect(await page.locator('[data-change-node="chapters"] [data-change-chapters]').innerText()).toBe('1 chapter added, 1 chapter removed, 1 chapter renamed, chapter order changed')
+			// Rule 分屬兩個 Feature：Rule 標出 Feature；Feature 的那一行不把章的 ID 當成 Feature 寫出來。
+			await expect.poll(async () => page.locator('[data-change-node="rule-1"]').innerText()).toContain('in Approve a change set')
+			expect(await page.locator('[data-change-node="rule-2"]').innerText()).toContain('in Open a change set')
+			for (const id of ['feature-1', 'feature-2', 'feature-3', 'feature-4']) expect(await page.locator(`[data-change-node="${id}"]`).innerText()).not.toMatch(/chapter-b|\bin Merging/)
+			// 章的清單不是語意節點，不算進總數。
+			expect(await page.locator('[data-change-summary-total]').innerText()).toBe('6 spec nodes in all.')
 			// 章的清單不是規格節點：沒有連結，也沒有「看差異」。
 			expect(await page.locator('[data-change-node="chapters"]').getByRole('link').count()).toBe(0)
 		}

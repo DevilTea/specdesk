@@ -324,6 +324,23 @@ describe('chapters (11 §6, D457, D460)', () => {
 	})
 
 	// review 的 probe3：只改章的清單、搬章和重排，get_changes 也要看得到。
+	it('carries the base title of a removed chapter, so a Feature moved out of it can name it', async () => {
+		const { engine, repo } = await setup()
+		const chapters = await write(engine, [{ op: 'chapters', list: [{ alias: 'tmp:one', title: '出貨' }, { alias: 'tmp:two', title: '退貨' }] }])
+		const one = chapters.aliases['tmp:one']!
+		const made = await write(engine, [feature('A', { chapter: one })])
+		const a = made.aliases['tmp:A']!
+		commitAll(repo, 'base')
+		const base = git(repo, 'rev-parse', 'HEAD').trim()
+		await write(engine, [{ op: 'move', id: a, chapter: null }], { [a]: await revisionOf(engine, a) })
+		await write(engine, [{ op: 'chapters', list: [{ id: chapters.aliases['tmp:two']!, title: '退貨' }], expectedRevision: (await engine.readDocument('chapters'))!.revision }])
+		commitAll(repo, 'remove the chapter')
+		const at = (commit: string) => withGitSession({ kind: 'none' }, async session => buildDerivedIndex(await gitTreeSnapshot(session, repo, { commit, workspacePath: '.specdesk' }), PRODUCT_WORKSPACE_INDEX))
+		const diff = semanticDiff(await at(base), await at(git(repo, 'rev-parse', 'HEAD').trim()), PRODUCT_IMPACT_POLICY)
+		expect(diff.nodes.find(node => node.id === a)).toMatchObject({ movedFrom: one })
+		expect(diff.nodes.find(node => node.kind === 'chapters')).toMatchObject({ chapterChanges: { added: [], removed: [one], removedTitles: { [one]: '出貨' }, renamed: [], reordered: false } })
+	})
+
 	it('lists a Feature moved to another chapter or reordered like a Rule, and the chapter list as an entry of its own', async () => {
 		const { engine, repo } = await setup()
 		const chapters = await write(engine, [{ op: 'chapters', list: [{ alias: 'tmp:one', title: '一' }, { alias: 'tmp:two', title: '二' }, { alias: 'tmp:three', title: '三' }] }])

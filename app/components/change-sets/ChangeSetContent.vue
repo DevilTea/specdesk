@@ -254,12 +254,15 @@ const pinnedNodes = computed<ReadonlySet<string>>(() => new Set(props.threadCoun
 watch(pinnedNodes, (nodes) => { emit('pinned', nodes) }, { immediate: true })
 const openThreads = (kind: SummaryKind, item: SummaryItem) => emit('threads', { id: item.id, name: titleOf(item.id) ?? item.id, kind, removed: item.status === 'removed' })
 
-/** Rule 分屬不只一個 Feature 時，每一條標出它的 Feature。 */
+/** Rule 分屬不只一個 Feature 時，每一條 Rule 標出它的 Feature（Feature 的 `parent` 是章，不標）。 */
 const manyParents = computed(() => new Set(summary.value?.groups.find(group => group.kind === 'rule')?.items.map(item => item.parent) ?? []).size > 1)
 const featureName = (id: string) => titleOf(id) ?? id
-/** 章的名稱（變更集版本的章清單）；清單裡沒有（已經拿掉）時是 ID。 */
+/**
+ * 章的名稱：變更集版本的章清單；這個變更集拿掉的章用章的清單那一筆帶的 base 名稱（`removedTitles`）；都沒有時是 ID。
+ */
 const chapterNames = shallowRef<ReadonlyMap<string, string>>(new Map())
-const chapterName = (id: string) => chapterNames.value.get(id) ?? id
+const removedChapterTitles = computed(() => summary.value?.groups.find(group => group.kind === 'chapters')?.items[0]?.chapterChanges?.removedTitles ?? {})
+const chapterName = (id: string) => chapterNames.value.get(id) ?? removedChapterTitles.value[id] ?? id
 /** Feature 搬章：原本在哪一章（D477）。 */
 const movedFromText = (item: SummaryItem) => item.kind === 'feature'
 	? (item.movedFrom === null ? t('changeSet.content.summary.movedFromUngrouped') : t('changeSet.content.summary.movedFromChapter', { chapter: chapterName(item.movedFrom!) }))
@@ -473,7 +476,7 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
                     data-change-moved-from
                   >{{ movedFromText(item) }}</span>
                   <span
-                    v-else-if="manyParents && item.parent"
+                    v-else-if="manyParents && item.kind === 'rule' && item.parent"
                     class="text-xs text-muted"
                     dir="auto"
                   >{{ t('changeSet.content.summary.parent', { feature: featureName(item.parent) }) }}</span>
