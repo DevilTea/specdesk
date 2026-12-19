@@ -244,13 +244,15 @@ export function handoffFiles(index: DerivedIndex, expansion: HandoffExpansion): 
 
 /**
  * 只算 `pinned` 和 `contextId`（過期判斷用：比對之前那個 commit 的內容時不必組整份交接）。給了 `materials` 時 `pinned` 只記選到的材料，
- * `tracked` 是判斷過期時比對的部分（D461 第 (3) 點，`pinned.ts`）。
+ * `tracked` 是判斷過期時比對的部分（D461 第 (3) 點，`pinned.ts`）。`whole` 是沒有篩過的那一份：留言串、Decision、覆蓋和 `readiness`
+ * 照它算，所以不隨 `materials` 改變（D387、D391、D394：算進交接的留言串錨定在範圍內的節點上，和這次選了哪些材料無關）。
  */
-export function pinHandoffScope(input: Pick<HandoffInput, 'index' | 'policy' | 'source' | 'scope' | 'gitCommit' | 'revisionOf' | 'expansion' | 'materials'>): Readonly<{ expansion: HandoffExpansion; pinned: HandoffPinned; tracked: TrackedPins; contextId: string }> {
+export function pinHandoffScope(input: Pick<HandoffInput, 'index' | 'policy' | 'source' | 'scope' | 'gitCommit' | 'revisionOf' | 'expansion' | 'materials'>): Readonly<{ expansion: HandoffExpansion; pinned: HandoffPinned; whole: HandoffPinned; tracked: TrackedPins; contextId: string }> {
 	const expansion = input.expansion ?? expandHandoffScope(input.index, input.scope)
-	const pinned = selectPinned(expansion, pinHandoff(input.index, input.policy, expansion, { gitCommit: input.gitCommit, ...(input.revisionOf ? { revisionOf: input.revisionOf } : {}) }), input.materials)
+	const whole = pinHandoff(input.index, input.policy, expansion, { gitCommit: input.gitCommit, ...(input.revisionOf ? { revisionOf: input.revisionOf } : {}) })
+	const pinned = selectPinned(expansion, whole, input.materials)
 	const tracked = trackedPins(expansion, pinned, input.materials)
-	return { expansion, pinned, tracked, contextId: handoffContextId(input.source, input.scope, tracked, input.materials) }
+	return { expansion, pinned, whole, tracked, contextId: handoffContextId(input.source, input.scope, tracked, input.materials) }
 }
 
 // 同一個 tree 的索引是快取的（`buildDerivedIndex`），所以照索引記：分頁時每一頁都會重組整份交接，整個 Workspace 的驗證和覆蓋只算一次。
@@ -359,7 +361,7 @@ export async function buildHandoffMaterials(input: HandoffInput): Promise<Handof
 
 async function assemble(input: HandoffInput): Promise<HandoffContext> {
 	const { index, source, materials } = input
-	const { expansion, pinned, contextId } = pinHandoffScope(input)
+	const { expansion, pinned, whole, contextId } = pinHandoffScope(input)
 	const digests = new Map(pinned.resources.map(resource => [resource.ref, resource.digest]))
 	const uriOf = (ref: string) => handoffUri({ source, scope: input.scope, ...(materials === undefined ? {} : { materials }), contextId, ref, ...(digests.has(ref) ? { digest: digests.get(ref)! } : {}) })
 
@@ -386,7 +388,8 @@ async function assemble(input: HandoffInput): Promise<HandoffContext> {
 	// （決定錨點的依據成不成立，11 §6、D278）也讀得到。
 	// 只因依賴展開才帶進來、由範圍外的 Rule 持有的決策表和公式：記在那條 Rule 上的豁免也要讀（D411、D423；哪些算進來由 `readiness.ts` 決定）。
 	const definitionHolders = new Set(expandedDefinitionHolders(expansion))
-	const threads = await input.threads([...new Set([...handoffAnchorIds(pinned), ...definitionHolders])].sort())
+	// 給了 `materials` 時也照沒有篩過的 `pinned` 找：同一條 Rule 的覆蓋、`decisions` 和 `readiness` 不隨選了哪些材料改變（D461）。
+	const threads = await input.threads([...new Set([...handoffAnchorIds(whole), ...definitionHolders])].sort())
 
 	const coverageInput = { policy: input.policy, source, threads, lifecycles: new Set(expansion.lifecycles.map(lifecycle => lifecycle.id)), skipAnchors: definitionHolders, gapsBlock: input.gapsBlock === true }
 	const coverage = await coverageWithDecisions({ index, ...coverageInput })
@@ -463,7 +466,7 @@ async function assemble(input: HandoffInput): Promise<HandoffContext> {
 	const { readiness, unresolved, decisions } = computeHandoffReadiness({
 		source,
 		expansion,
-		pinned,
+		pinned: whole,
 		diagnostics,
 		coverage,
 		threads,

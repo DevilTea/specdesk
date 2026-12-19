@@ -324,9 +324,9 @@ describe.each(TEST_DATABASE_KINDS)('phase 1 exit condition 2 end to end on %s (P
 			expect(context.decisions).toEqual([expect.objectContaining({ ref: threadId, anchor: { node: ids.r1 }, text: '住戶包含租客，不含訪客。' })])
 			// lifecycles 有門的 Lifecycle（r1 錨定在它上面），readiness 有內容、沒有東西擋（讀法 (3)）。
 			expect((context.lifecycles as readonly Json[]).map(item => item.ref)).toContain(ids.door)
-			expect(context.readiness.blocking).toEqual([])
+			expect(context.readiness!.blocking).toEqual([])
 			// advisory 有內容：門的事件和狀態沒有用語（未完成），介面 Feature 那條還沒有驗證依據的 Rule（覆蓋缺口）；都不擋（18 §2、11 §7.4）。
-			const advisory = context.readiness.advisory.map(entry => [entry.kind, entry.finding.code, entry.finding.node])
+			const advisory = context.readiness!.advisory.map(entry => [entry.kind, entry.finding.code, entry.finding.node])
 			expect(advisory).toEqual(expect.arrayContaining([
 				['unfinished', 'lifecycle.event_wording_missing', ids.door],
 				['unfinished', 'lifecycle.state_wording_missing', ids.door],

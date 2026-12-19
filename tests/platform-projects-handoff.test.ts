@@ -591,6 +591,41 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 			const lifecycles = (await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, materials: ['lifecycles'] })).body
 			expect(await tool(client, 'get_spec_materials', { uri: lifecycles.lifecycles[0].uri })).toMatchObject({ isError: false, body: { ref: ids.door, kind: 'lifecycle', changed: false } })
 
+			// HTTP 也收 `materials`（D478），逗號分隔：回應、`contextId`、`uri` 和 MCP 相同（MCP 一次讀完時）；不給時照舊全給。
+			const overHttp = await onMainOf(ids.f!, { materials: 'scenarios,rules' })
+			const overMcp = (await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, materials: ['rules', 'scenarios'], limit: 200 })).body
+			expect(overHttp).toEqual(overMcp)
+			expect(overHttp.contextId).toBe(picked.body.contextId)
+			expect(await call('GET', `/api/projects/${spec.slug}/handoff/node?${new URLSearchParams({ uri: overHttp.items[1].uri }).toString()}`, adminHeaders)).toMatchObject({ status: 200, body: { contextId: picked.body.contextId, ref: overHttp.items[1].ref, changed: false } })
+			expect(Object.keys(await onMainOf(ids.f!)).sort()).toEqual(Object.keys(whole).filter((key: string) => key !== 'nextCursor').sort())
+			// HTTP 和 MCP 拒絕同樣的輸入：不認得的種類得到同一個 body；空的清單都是輸入錯誤。
+			for (const bad of ['bogus', 'tests', 'rules,bogus']) {
+				const http = await handoff({ scope: ids.f!, branch: 'main', materials: bad })
+				expect(http, bad).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+				expect((await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, materials: bad.split(',') })).body, bad).toEqual(http.body)
+			}
+			expect(await handoff({ scope: ids.f!, branch: 'main', materials: '' })).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+
+			// 範圍是 Lifecycle 時展開到的 Feature 一律帶（D478）：Rule 的 `parent` 用 `uri` 讀得到。
+			// main 上沒有 Rule 錨在門上：在變更集裡給 r1 加一個錨點，讀它的預覽。
+			const writer = await connect(spec.slug, await createToken(spec.slug, adminHeaders, ['semantic.write']))
+			const anchored = await openChangeSet('r1 錨在門上')
+			try {
+				const node = await tool(writer, 'get_semantic_node', { changeSetId: anchored, id: ids.r1 })
+				const written = await tool(writer, 'write_semantic_nodes', { changeSetId: anchored, operations: [{ op: 'update', id: ids.r1, data: { ...node.body.node.data, anchors: [{ lifecycleId: ids.door, state: 'opened', kind: 'invariant' }] } }], expectedRevisions: { [ids.r1!]: node.body.resource.revision } })
+				expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true } })
+				const ofDoor = (await tool(client, 'get_spec_materials', { at: { changeSetId: anchored }, scope: ids.door, materials: ['rules'] })).body
+				const r1 = ofDoor.items.find((item: Json) => item.ref === ids.r1)
+				const parent = ofDoor.items.find((item: Json) => item.ref === r1.parent)
+				expect(parent).toMatchObject({ ref: ids.f, kind: 'feature', role: 'expanded' })
+				expect(ofDoor.pinned.resources.map((resource: Json) => resource.ref)).toContain(ids.f)
+				expect(await tool(client, 'get_spec_materials', { uri: parent.uri })).toMatchObject({ isError: false, body: { ref: ids.f, kind: 'feature', changed: false } })
+			}
+			finally {
+				await writer.close()
+				expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${anchored}/abandon`, adminHeaders)).status).toBe(200)
+			}
+
 			// 空陣列、不認得的種類（還沒有測試案例模組，所以 `tests` 也不認得）、和 `uri` 一起給：輸入錯誤。
 			for (const materials of [[], ['bogus'], ['tests'], 'rules'])
 				expect(await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, materials }), JSON.stringify(materials)).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })

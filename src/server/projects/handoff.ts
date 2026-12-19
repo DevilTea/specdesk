@@ -7,7 +7,6 @@ import { ChangeSetGitError, isCommitId, resolveCommit } from '../../platform/git
 import { FIXTURE_RESOURCE_KIND } from '../../platform/fixtures/fixture'
 import type { GitSession, GitSessionOptions } from '../../platform/git/isolated-git'
 import {
-	buildHandoffContext,
 	buildHandoffMaterials,
 	handoffContentReader,
 	handoffFiles,
@@ -56,7 +55,7 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  *   那個 commit 讀不到、算出來的不是呼叫端說的那一份時只標 `stale`，不列差別〔推得：D281、D78〕。
  * - **材料種類**（18 §2「材料種類」，D461）：`materials` 選填，不給時全給。給了時只帶表頭、範圍節點、`references`、動機 Story 和選到的
  *   材料；`contextId`、過期和 `stale.changes` 只看選到的材料和一律回傳的節點。`uri` 帶著材料清單，用它讀一個節點時照同樣的材料重算，
- *   沒選的材料的節點照「不在交接裡」拒絕。HTTP 的整份輸出還沒有這個參數（18 §2「介面和分頁」只寫了 MCP 的）。
+ *   沒選的材料的節點照「不在交接裡」拒絕。HTTP 的整份輸出和 MCP 收同樣的 `materials`（D478）。
  */
 
 export type HandoffAt = SpecAt
@@ -65,6 +64,8 @@ export type HandoffQuery = Readonly<{
 	at: HandoffAt
 	/** 範圍：一個 Feature、Rule、Scenario 或 Lifecycle 的 ID。 */
 	scope: string
+	/** 選到的材料種類（D461）；不給時全給。空陣列或不認得的值照 `handoff.invalid_input` 拒絕（HTTP 和 MCP 的 schema 先擋）。 */
+	materials?: readonly string[]
 	detail?: HandoffDetail
 	/** 之前讀到的那一份（判斷過期）。 */
 	contextId?: string
@@ -72,13 +73,15 @@ export type HandoffQuery = Readonly<{
 	gitCommit?: string
 }>
 
-/** MCP 的分頁讀取另外可以選材料種類（D461；HTTP 的整份輸出還沒有）。空陣列或不認得的值照 `handoff.invalid_input` 拒絕。 */
-export type HandoffPageQuery = HandoffQuery & Readonly<{ materials?: readonly string[]; cursor?: string; limit?: number }>
+export type HandoffPageQuery = HandoffQuery & Readonly<{ cursor?: string; limit?: number }>
 
 export type HandoffReadQuery = Readonly<{ uri: string; gitCommit?: string }>
 
-/** 整份交接（HTTP，D78）：全部的材料。 */
+/** 整份交接（HTTP，D78），沒有給 `materials` 時：全部的材料（Workbench 讀的就是這一種）。 */
 export type HandoffContextView = HandoffContext & Readonly<{ totalItems: number; stale?: HandoffStale }>
+
+/** 整份交接（HTTP），給了 `materials` 時沒選的欄位不出現（D461）。 */
+export type HandoffMaterialsView = HandoffMaterials & Readonly<{ totalItems: number; stale?: HandoffStale }>
 
 /** 分頁的交接（MCP）：第一頁帶表頭，之後每一頁只帶 `contextId` 和項目。 */
 export type HandoffPageView
@@ -101,7 +104,7 @@ export type HandoffReadView = Readonly<{
 }>
 
 export type HandoffService = Readonly<{
-	context(idOrSlug: string, actor: ProjectActor, query: HandoffQuery): Promise<HandoffContextView>
+	context(idOrSlug: string, actor: ProjectActor, query: HandoffQuery): Promise<HandoffMaterialsView>
 	page(idOrSlug: string, actor: ProjectActor, query: HandoffPageQuery): Promise<HandoffPageView>
 	read(idOrSlug: string, actor: ProjectActor, query: HandoffReadQuery): Promise<HandoffReadView>
 }>
@@ -265,10 +268,10 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 	}
 
 	return Object.freeze({
-		async context(idOrSlug: string, actor: ProjectActor, query: HandoffQuery): Promise<HandoffContextView> {
+		async context(idOrSlug: string, actor: ProjectActor, query: HandoffQuery): Promise<HandoffMaterialsView> {
 			const projectId = await begin(idOrSlug, actor)
-			const loaded = await load(projectId, sourceOf(query.at), query.scope, undefined, previousCommitOf(query.gitCommit), true)
-			const context = await buildHandoffContext(inputOf(projectId, loaded, query.scope))
+			const loaded = await load(projectId, sourceOf(query.at), query.scope, materialsOf(query.materials), previousCommitOf(query.gitCommit), true)
+			const context = await buildHandoffMaterials(inputOf(projectId, loaded, query.scope))
 			const stale = staleOf(query.contextId, currentOf(loaded, context), loaded.previous)
 			return { ...context, ...await structured(loaded, context, query.detail), items: await withContent(loaded, context.items, query.detail), totalItems: context.items.length, ...(stale ? { stale } : {}) }
 		},

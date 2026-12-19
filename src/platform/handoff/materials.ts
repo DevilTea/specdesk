@@ -7,7 +7,7 @@ import type { HandoffExpansion } from './expansion'
  *   （包括 `unresolved` 和 `normalization`）。空陣列或不認得的值拒絕。測試案例模組的 `tests` 隨那個模組加上（D461 第 (4) 點），還沒有這個
  *   模組，所以現在不認得（D46）。
  * - **一律回傳**（D461 第 (2) 點）：表頭（`contextId`、`scope`、`pinned`、`provenance`、`authority`、`assumptions`）、範圍節點本身、
- *   `references` 和動機 Story 的摘要（`stories`）。
+ *   `references` 和動機 Story 的摘要（`stories`）。範圍是 Lifecycle 時展開到的 Feature 當成範圍的一部分，一律帶（D478）。
  * - **`pinned`**（D461 第 (3) 點）：`gitCommit` 和展開的節點清單照舊全記；每個資源的 digest 只記選到的材料，加上範圍節點和動機 Story。選了
  *   `readiness` 時全記。過期只看選到的材料和一律回傳的節點（`pinned.ts` 的 `trackedPins`）。
  * - 重複的值當成一個，順序不影響結果（{@link normalizeMaterials} 排成白名單的順序）〔判讀：D461 只拒絕空陣列和不認得的值〕。
@@ -53,15 +53,13 @@ export function pinsEverything(materials: readonly SpecMaterial[] | undefined): 
  * 給了 `materials` 時，回應和 `pinned.resources` 留下的資源：範圍節點、動機 Story，加上選到的材料。內嵌在節點裡、有自己 digest 的單位
  * （例子列，D357）跟著持有它的節點：範圍節點的列跟著範圍節點，其他 Scenario 的列跟著 `scenarios`。
  *
- * 只在範圍是 Lifecycle 時出現、由錨定的 Rule 展開到的 Feature（18 §2.1）不屬於任何一種材料，也不是範圍節點本身，所以給了 `materials`
- * 時不帶、不 pin〔判讀：照 D461 第 (2) 點的字面，等 owner 確認〕。
+ * 範圍是 Lifecycle 時由錨定的 Rule 展開到的 Feature（18 §2.1）當成範圍的一部分：和範圍節點、動機 Story 一樣一律帶、一律 pin，改了就過期
+ * （D478）。所以 Rule 項目的 `parent` 一律讀得到。
  */
 export function materialFilter(expansion: HandoffExpansion, materials: readonly SpecMaterial[]): (resource: Readonly<{ ref: string; holder?: string }>) => boolean {
 	const chosen = new Set<SpecMaterial>(materials)
 	const nodes = new Set<string>([expansion.scope.id])
-	for (const node of expansion.nodes) {
-		if ((node.kind === 'rule' && chosen.has('rules')) || (node.kind === 'scenario' && chosen.has('scenarios'))) nodes.add(node.id)
-	}
+	for (const node of expansion.nodes) if (keepsItem(materials, node)) nodes.add(node.id)
 	const kept = new Set<string>([...nodes, ...expansion.stories.map(story => story.id)])
 	if (chosen.has('fixtures')) for (const fixture of expansion.fixtures) kept.add(fixture.id)
 	if (chosen.has('lifecycles')) for (const lifecycle of expansion.lifecycles) kept.add(lifecycle.id)
@@ -71,9 +69,16 @@ export function materialFilter(expansion: HandoffExpansion, materials: readonly 
 	return resource => kept.has(resource.ref) || (resource.holder !== undefined && !definitions.has(resource.ref) && nodes.has(resource.holder))
 }
 
-/** 給了 `materials` 時回應的 `items` 留下哪些節點：範圍節點本身和選到的 Rule、Scenario（見 {@link materialFilter}）。 */
+/**
+ * 給了 `materials` 時回應的 `items` 留下哪些節點：範圍節點本身、範圍是 Lifecycle 時展開到的 Feature（D478），和選到的 Rule、Scenario
+ * （見 {@link materialFilter}）。
+ */
 export function keepsItem(materials: readonly SpecMaterial[], item: Readonly<{ kind: string; role: string }>): boolean {
-	return item.role === 'scope' || (item.kind === 'rule' && materials.includes('rules')) || (item.kind === 'scenario' && materials.includes('scenarios'))
+	if (item.role === 'scope') return true
+	if (item.kind === 'rule') return materials.includes('rules')
+	if (item.kind === 'scenario') return materials.includes('scenarios')
+	// 展開的節點只有 Feature、Rule、Scenario；範圍不是自己的 Feature 只在範圍是 Lifecycle 時出現（`expansion.ts`）。
+	return item.kind === 'feature'
 }
 
 /** 這次要不要帶這一種材料：沒有給 `materials` 時全給。 */
