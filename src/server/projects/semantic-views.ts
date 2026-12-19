@@ -14,7 +14,7 @@ import { lifecycleScenarios, scenarioReading, type LifecycleScenarioView, type S
 import { nounHints, readingSegments, segmentNouns, stepSegments, type NounHint, type ReadingSegment } from '../../platform/semantic/reading-text'
 import { firstExampleRowSteps } from '../../platform/semantic/gherkin'
 import { SCENARIO_SECTIONS, type ScenarioSection } from '../../platform/semantic/schema'
-import { validationOf } from '../../platform/handoff/waivers'
+import { validationOf, waiverEvaluator } from '../../platform/handoff/waivers'
 import { readSemanticNodeById, semanticOutline, SemanticReadError, type OutlineEntry, type OutlineOptions, type RuleSummary, type SemanticNodeReadOptions, type SemanticNodeView } from '../../platform/semantic/reads'
 import { coverageFindingView, ruleExampleValues, specMutationView, type RuleExamplesView } from '../../platform/semantic/rule-examples-view'
 import { LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
@@ -68,6 +68,11 @@ export type SemanticNodeSourceView = Sourced & Omit<SemanticNodeView, 'resource'
 	 * 一行寫出來。都沒有時沒有這個欄位。
 	 */
 	problems?: Readonly<{ knownContradiction: number; coverageGap: number }>
+	/**
+	 * 這個節點自己的已知矛盾（和 `problems` 同一份 validate 結果，位置在這個節點的）：Workbench 解決留言串、記錄豁免時挑要豁免哪一個
+	 * （11 §7.4〔共識：D265、D278、D329〕；Issue #264）。沒有時沒有這個欄位。
+	 */
+	contradictions?: readonly NodeContradictionView[]
 	/** Scenario 才有：閱讀模式第 2 層的步驟（第一列例子的值）和狀態圖上的路徑（11 §6〔共識：D435 (5)〕，`scenario-reading.ts`）。 */
 	scenarioReading?: ScenarioReadingView
 	/** Lifecycle 才有：`eventPath` 經過它的 Scenario 和各自的路徑（D435 (5)）。 */
@@ -92,6 +97,14 @@ export type ReadingTextView = Readonly<{
 	filledSteps?: ReadingSteps
 	mainSteps?: ReadingSteps
 }>
+
+/**
+ * 節點自己的一個已知矛盾（{@link SemanticNodeSourceView.contradictions}）：診斷碼、位置和 validate 的訊息。位置用豁免的 `finding.path` 那種
+ * 不隨順序改變的寫法（例子列寫列 ID，Rule 的錨點寫錨點內容的 digest；`decision-binding.ts` 的 `stableFindingPath`），照原樣當 `finding`
+ * 送回去就對得上。`row`：位置在例子表的某一列時那一列的 ID。同一個位置、同一個診斷碼的好幾筆合成一項（一份寫了 `finding` 的豁免全部涵蓋，
+ * 11 §7.4），`count` 是幾筆（只有一筆時沒有），`message` 是第一筆的。
+ */
+export type NodeContradictionView = Readonly<{ code: string; path: string; message: string; row?: string; count?: number }>
 
 export type SemanticRuleExamplesView = Sourced & RuleExamplesView
 
@@ -179,9 +192,34 @@ async function readingTextOf(index: DerivedIndex, source: SemanticSource, view: 
 	return { readingText: text, ...(Object.keys(hints).length > 0 ? { nounHints: hints } : {}) }
 }
 
-/** 一個節點自己的已知矛盾和覆蓋缺口（validate 的結果，每份索引算一次）。 */
-async function problemsOf(index: DerivedIndex, id: string): Promise<Readonly<{ problems?: Readonly<{ knownContradiction: number; coverageGap: number }> }>> {
-	return problemCounts(await validationOf(index), id)
+/** 一個節點自己的已知矛盾和覆蓋缺口（validate 的結果，每份索引算一次），以及已知矛盾的清單（挑要豁免的那一個）。 */
+async function problemsOf(index: DerivedIndex, policy: ImpactPolicy, id: string): Promise<Readonly<{ problems?: Readonly<{ knownContradiction: number; coverageGap: number }>; contradictions?: readonly NodeContradictionView[] }>> {
+	const diagnostics = await validationOf(index)
+	const contradictions = nodeContradictions(diagnostics, id, waiverEvaluator(index, policy).stablePath)
+	return { ...problemCounts(diagnostics, id), ...(contradictions.length > 0 ? { contradictions } : {}) }
+}
+
+const STABLE_ROW_POSITION = /^\/examples\/rows\/([^/]+)(?:\/|$)/u
+
+/**
+ * 位置在 `id` 這個節點的已知矛盾（{@link NodeContradictionView}）。`stablePath` 把 validate 用順序寫的位置換成不隨順序改變的寫法（和記錄豁免時
+ * 同一個換法，`handoff/waivers.ts`）。依 validate 的順序，同一個診斷碼和位置只列一次。
+ */
+export function nodeContradictions(diagnostics: readonly Readonly<{ node?: string; kind?: string; code: string; path: string; message: string }>[], id: string, stablePath: (node: string, path: string) => string): readonly NodeContradictionView[] {
+	const found = new Map<string, { code: string; path: string; message: string; row?: string; count: number }>()
+	for (const diagnostic of diagnostics) {
+		if (diagnostic.node !== id || diagnostic.kind !== 'knownContradiction') continue
+		const path = stablePath(id, diagnostic.path)
+		const key = `${diagnostic.code}\u0000${path}`
+		const same = found.get(key)
+		if (same) {
+			same.count += 1
+			continue
+		}
+		const row = STABLE_ROW_POSITION.exec(path)?.[1]
+		found.set(key, { code: diagnostic.code, path, message: diagnostic.message, ...(row === undefined ? {} : { row }), count: 1 })
+	}
+	return [...found.values()].map(({ count, ...item }) => (count > 1 ? { ...item, count } : item))
 }
 
 /** 位置在 `id` 這個節點的已知矛盾和覆蓋缺口有幾個（D439 (3)：只算這個節點自己的）；都沒有時是空物件。 */
@@ -260,7 +298,7 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 					...(scenario ? { scenarioReading: scenario } : {}),
 					...await readingTextOf(index, source, view, { ...(scenario ? { scenario } : {}), ...(feature ? { feature } : {}) }),
 					...(view.node.kind === LIFECYCLE_RESOURCE_KIND ? { scenarios: await lifecycleScenarios(source, view.node.id) } : {}),
-					...await problemsOf(index, view.node.id),
+					...await problemsOf(index, policy, view.node.id),
 					diagnostics: [...view.diagnostics, ...diagnostics.filter(item => !view.diagnostics.includes(item))],
 				}
 			})

@@ -2065,7 +2065,58 @@
         "title": "Decision",
         "deleted": "這個 Decision 的說明已經標記刪除。",
         "label": "Decision（選填）",
-        "help": "解決時一起記錄的決定，之後交接和查歷程時看得到。只有解決時會記錄。"
+        "help": "解決時一起記錄的決定，之後交接和查歷程時看得到。只有解決時會記錄。",
+        "incomplete": "寫下 Decision 才能用這個種類解決。",
+        "incompleteWaive": "寫下 Decision、挑一個要豁免的已知矛盾，才能解決。",
+        "kind": {
+          "legend": "Decision 的種類",
+          "help": "豁免和接受的驗證依據會綁定你在看的版本裡的內容，內容改了就不再算數。",
+          "plain": {
+            "label": "純文字",
+            "description": "只用文字記下決定。"
+          },
+          "accept_as_evidence": {
+            "label": "接受為驗證依據",
+            "description": "接受其他依據（例如人工檢查）驗證這條規則。",
+            "help": "寫下用什麼驗證這條規則，例如人工怎麼檢查。規則改了之前，這份依據都算進測試依據覆蓋。",
+            "recorded": "接受為驗證依據"
+          },
+          "waive": {
+            "label": "豁免已知矛盾",
+            "description": "暫時接受這個節點上的一個已知矛盾。",
+            "help": "寫下為什麼這個矛盾可以先留著。它牽涉的任何一個節點改了，或這個矛盾不再出現，豁免就失效。",
+            "recorded": "豁免已知矛盾"
+          }
+        },
+        "waive": {
+          "legend": "要豁免的已知矛盾",
+          "help": "這個節點在你看的版本裡的已知矛盾。",
+          "helpRow": "這個例子列在你看的版本裡的已知矛盾。",
+          "loadError": "無法讀取這個節點的已知矛盾。",
+          "none": "這個節點在你看的版本裡沒有已知矛盾，沒有可以豁免的。",
+          "noneRow": "這個例子列在你看的版本裡沒有已知矛盾，沒有可以豁免的。",
+          "whereRow": "例子列 {row}",
+          "whereRowTitled": "例子列「{title}」",
+          "whereAnchor": "規則的錨點",
+          "whereNode": "整個節點",
+          "wherePath": "位置 {path}",
+          "count": "這個位置有 {n} 筆 | 這個位置有 {n} 筆"
+        },
+        "refusal": {
+          "title": "沒有記錄這個 Decision",
+          "notOnNode": "豁免和接受驗證依據只能記在語意節點或例子列的留言串上。",
+          "anchorDeleted": "這個留言串的對象在你看的版本裡已經刪除，Decision 綁定不到它。",
+          "anchorMissing": "這個留言串的對象不在你看的版本裡，Decision 綁定不到它。",
+          "evidenceWithFinding": "接受的驗證依據涵蓋整條規則，不指定矛盾。",
+          "evidenceNotOnRule": "只有規則的留言串可以接受驗證依據。",
+          "findingNotOnAnchor": "豁免只能指定這個留言串的對象上的矛盾。",
+          "findingNotOnRow": "這個留言串的對象是一個例子列，只能豁免那一列上的矛盾。",
+          "nothingToWaive": "這個節點在你看的版本裡沒有已知矛盾，沒有可以豁免的。",
+          "noSuchContradiction": "你看的版本裡已經沒有這個已知矛盾，下面的清單已經重新讀取。",
+          "anchorNotInvolved": "在你看的版本裡，這個留言串的對象和那個矛盾無關。",
+          "tooManyNodes": "那個矛盾牽涉的節點超過一份 Decision 能綁定的上限。",
+          "involvesOtherNodes": "這個節點的已知矛盾也牽涉其他節點，豁免要指定是哪一個。"
+        }
       },
       "body": {
         "label": "訊息",
@@ -2095,7 +2146,9 @@
         "descriptionDecision": "解決之後留言串不會再改變，也不能再回覆。你寫的 Decision 會一起記錄。",
         "confirm": "解決",
         "done": "已解決留言串。",
-        "failed": "無法解決這個留言串。"
+        "failed": "無法解決這個留言串。",
+        "descriptionWaive": "解決之後留言串不會再改變，也不能再回覆。Decision 會記成豁免你挑的矛盾，綁定它牽涉的每個節點現在的內容。",
+        "descriptionEvidence": "解決之後留言串不會再改變，也不能再回覆。Decision 會記成這條規則的驗證依據，綁定規則現在的內容。"
       },
       "dismiss": {
         "button": "駁回",

@@ -1178,6 +1178,7 @@ async function copyClaim(commit: string): Promise<void> {
             :openable="open"
             :at="threadAt"
             :viewer="threadViewer"
+            :node-api="context.api('/semantic/nodes')"
             :mentions="mentions"
             :elsewhere="pinnedNodes"
             :impact-panel="open"
@@ -1228,6 +1229,7 @@ async function copyClaim(commit: string): Promise<void> {
             :openable="open && !nodeThreads.removed"
             :at="threadAt"
             :viewer="threadViewer"
+            :node-api="context.api('/semantic/nodes')"
             :mentions="mentions"
             @changed="nodeThreadsChanged()"
           />

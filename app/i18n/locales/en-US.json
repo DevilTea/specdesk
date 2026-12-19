@@ -2065,7 +2065,58 @@
         "title": "Decision",
         "deleted": "The explanation of this Decision was marked deleted.",
         "label": "Decision (optional)",
-        "help": "The decision recorded when you resolve the thread. It shows later in the history and when the work is handed over. It is recorded only when you resolve."
+        "help": "The decision recorded when you resolve the thread. It shows later in the history and when the work is handed over. It is recorded only when you resolve.",
+        "incomplete": "Write the Decision to resolve the thread with this kind.",
+        "incompleteWaive": "Write the Decision and choose the known contradiction to waive to resolve the thread.",
+        "kind": {
+          "legend": "Kind of Decision",
+          "help": "A waiver or accepted evidence is bound to the content as it is in the version you are looking at. Once that content changes, it no longer counts.",
+          "plain": {
+            "label": "Plain text",
+            "description": "Record the decision as text only."
+          },
+          "accept_as_evidence": {
+            "label": "Accept as verification evidence",
+            "description": "Accept other evidence, such as a manual check, as verifying this Rule.",
+            "help": "Say what verifies this Rule, for example how it was checked by hand. It counts toward test-basis coverage until the Rule changes.",
+            "recorded": "Accepted as verification evidence"
+          },
+          "waive": {
+            "label": "Waive a known contradiction",
+            "description": "Accept one known contradiction on this node for now.",
+            "help": "Say why the contradiction can stay for now. The waiver lapses when any node it involves changes, or when the contradiction no longer appears.",
+            "recorded": "Waiver of a known contradiction"
+          }
+        },
+        "waive": {
+          "legend": "Known contradiction to waive",
+          "help": "The known contradictions on this node in the version you are looking at.",
+          "helpRow": "The known contradictions on this example row in the version you are looking at.",
+          "loadError": "Could not read the known contradictions on this node.",
+          "none": "This node has no known contradiction in the version you are looking at, so there is nothing to waive.",
+          "noneRow": "This example row has no known contradiction in the version you are looking at, so there is nothing to waive.",
+          "whereRow": "Example row {row}",
+          "whereRowTitled": "Example row “{title}”",
+          "whereAnchor": "An anchor of the Rule",
+          "whereNode": "The whole node",
+          "wherePath": "At {path}",
+          "count": "{n} finding at this place | {n} findings at this place"
+        },
+        "refusal": {
+          "title": "The Decision was not recorded",
+          "notOnNode": "A waiver or accepted evidence can only be recorded on a thread about a semantic node or an example row.",
+          "anchorDeleted": "What this thread is about is deleted in the version you are looking at, so the Decision cannot be bound to it.",
+          "anchorMissing": "What this thread is about is not in the version you are looking at, so the Decision cannot be bound to it.",
+          "evidenceWithFinding": "Accepted evidence covers the whole Rule; it does not name a contradiction.",
+          "evidenceNotOnRule": "Verification evidence can only be accepted on a thread about a Rule.",
+          "findingNotOnAnchor": "A waiver can only name a contradiction on the node this thread is about.",
+          "findingNotOnRow": "This thread is about one example row, so it can only waive a contradiction on that row.",
+          "nothingToWaive": "This node has no known contradiction in the version you are looking at, so there is nothing to waive.",
+          "noSuchContradiction": "That known contradiction is not in the version you are looking at any more. The list below has been read again.",
+          "anchorNotInvolved": "What this thread is about is not part of that contradiction in the version you are looking at.",
+          "tooManyNodes": "That contradiction involves more nodes than one Decision can bind.",
+          "involvesOtherNodes": "The known contradictions on this node also involve other nodes, so the waiver has to name the one it waives."
+        }
       },
       "body": {
         "label": "Message",
@@ -2095,7 +2146,9 @@
         "descriptionDecision": "A resolved thread does not change again and takes no more replies. The Decision you wrote is recorded with it.",
         "confirm": "Resolve",
         "done": "Thread resolved.",
-        "failed": "Could not resolve the thread."
+        "failed": "Could not resolve the thread.",
+        "descriptionWaive": "A resolved thread does not change again and takes no more replies. The Decision is recorded as a waiver of the contradiction you chose, bound to every node it involves as they are now.",
+        "descriptionEvidence": "A resolved thread does not change again and takes no more replies. The Decision is recorded as verification evidence for this Rule, bound to the Rule as it is now."
       },
       "dismiss": {
         "button": "Dismiss",
