@@ -301,10 +301,8 @@ function noteRead(state: Evaluator, kind: ExpressionDefinitionRef['kind'], name:
 		state.reads.set(key, { from: state.owner, to: { kind, name } })
 }
 
-/** 求一個公式或 Predicate 的本體：期間的引用記在它名下（`reads`）。 */
+/** 求一個公式或 Predicate 的本體：期間的引用記在它名下（`reads`；只在有要求時呼叫）。 */
 function owning<T>(state: Evaluator, owner: ExpressionDefinitionRef, run: () => T): T {
-	if (!state.reads)
-		return run()
 	const previous = state.owner
 	state.owner = owner
 	try {
@@ -323,7 +321,7 @@ function formulaValue(name: string, state: Evaluator): Value {
 		return known
 	const formula = state.compiled.definition.formulas![name]!
 	try {
-		const value = owning(state, { kind: 'formula', name }, () => evaluateNode(formula.expression, ['formulas', name, 'expression'], state))
+		const value = state.reads ? owning(state, { kind: 'formula', name }, () => evaluateNode(formula.expression, ['formulas', name, 'expression'], state)) : evaluateNode(formula.expression, ['formulas', name, 'expression'], state)
 		const type = formula.type
 		if (value.kind === 'number' && type.type !== 'boolean' && type.type !== 'enum' && !intervalContains(rangeOf(type), plain(value.value)))
 			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], `${name} is outside ${type.min ?? '-∞'}..${type.max ?? '∞'}`))
@@ -344,7 +342,8 @@ function predicateValue(name: string, state: Evaluator): boolean {
 	if (known !== undefined)
 		return known
 	try {
-		const value = owning(state, { kind: 'predicate', name }, () => evaluatePredicate(state.compiled.definition.predicates![name]!.predicate, ['predicates', name, 'predicate'], state))
+		const predicate = state.compiled.definition.predicates![name]!.predicate
+		const value = state.reads ? owning(state, { kind: 'predicate', name }, () => evaluatePredicate(predicate, ['predicates', name, 'predicate'], state)) : evaluatePredicate(predicate, ['predicates', name, 'predicate'], state)
 		state.predicates.set(name, value)
 		return value
 	}

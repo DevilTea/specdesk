@@ -2570,6 +2570,8 @@
       "targetScenario": "{scenario}: {counts}",
       "targetRowCount": "{result} (rows: {count})",
       "targetResultSeparator": ": ",
+      "targetPassedUpstream": "Expected values through it match",
+      "targetInconclusive": "Inconclusive: a related row mismatches, so whether this one is wrong cannot be told",
       "targetSuggestions": "Suggested example rows: {count} (fill in the expected values from the requirement)"
     },
     "targetKind": {
@@ -2577,7 +2579,7 @@
       "predicate": "Predicate",
       "threshold": "Threshold",
       "decision_branch": "Decision table branch",
-      "guard": "Conditional event setting",
+      "guard": "Condition event setting",
       "invariant_anchor": "Invariant anchor"
     },
     "targetPassed": {
@@ -2594,7 +2596,7 @@
       "unreachable": "Proved unreachable",
       "no_expected": "No expected value",
       "not_evaluable": "Cannot compute",
-      "inconclusive": "Inconclusive: a related row mismatches",
+      "inconclusive": "Inconclusive",
       "mismatch": "Mismatch",
       "passed": "Passed"
     },

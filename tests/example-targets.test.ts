@@ -166,6 +166,9 @@ describe('targets, hits and assertions of the examples (D455 point 1; 11 §6)', 
 			const subtotal = target(report, ids['tmp:subtotal']!, 'formula', 'subtotal')
 			expect([item.name, card.result, shipping.result, threshold.result, subtotal.result]).toEqual([item.name, item.branch, item.formula, item.threshold, item.subtotal])
 			expect(countsOf(card)).toEqual([[ids['tmp:pay'], { [item.branch]: 1 }]])
+			// 通過時分得出直接寫預期值的（運費）和只是上游經過的（小計）：文字不把上游寫成它自己的預期值一致。
+			if (item.name === 'right') expect([shipping.passedVia, subtotal.passedVia]).toEqual(['direct', 'upstream'])
+			else expect([shipping, subtotal].some(found => 'passedVia' in found)).toBe(false)
 			seen.push(card.result)
 			clearCoverageCaches()
 		}
@@ -270,6 +273,16 @@ describe('targets, hits and assertions of the examples (D455 point 1; 11 §6)', 
 		expect(results(tight, ids['tmp:shipping']!, 'formula')).toEqual([['shipping', 'unchecked']])
 		expect(results(tight, ids['tmp:subtotal']!, 'formula')).toEqual([['subtotal', 'unchecked'], ['discounted', 'unchecked']])
 		expect(results(tight, ids['tmp:decision']!, 'decision_branch')).toEqual([['card', 'not_hit'], ['codSmall', 'not_hit'], ['codLarge', 'not_hit']])
+	})
+
+	it('counts as not checked yet the branches a skipped row reaches only through a table it gives every input of (D380)', async () => {
+		// 兩列只給輸入、沒有預期欄：每一列給齊了付款決策表的輸入，求這張表（D380）。預算只夠第一列：第二列（貨到付款 30000，會走 codLarge）沒有檢查。
+		const { engine, ids } = await workspace([decision(), scenario('tmp:inputs', 'tmp:decision', { examples: pay([row({ paymentMethod: 'card', paymentAmount: '1' }), row({ paymentMethod: 'cashOnDelivery', paymentAmount: '30000' })], []) })])
+		expect(results(await coverageOf(engine), ids['tmp:decision']!, 'decision_branch')).toEqual([['card', 'no_expected'], ['codSmall', 'not_hit'], ['codLarge', 'no_expected']])
+		clearCoverageCaches()
+		const tight = await coverageOf(engine, 1)
+		expect(results(tight, ids['tmp:decision']!, 'decision_branch')).toEqual([['card', 'no_expected'], ['codSmall', 'unchecked'], ['codLarge', 'unchecked']])
+		expect(countsOf(target(tight, ids['tmp:decision']!, 'decision_branch', 'codLarge'))).toEqual([[ids['tmp:inputs'], { unchecked: 1 }]])
 	})
 
 	it('counts the thresholds a computation stopped before as not computable, not as not hit (evaluation limit)', async () => {

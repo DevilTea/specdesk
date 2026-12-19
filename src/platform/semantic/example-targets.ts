@@ -104,6 +104,8 @@ export type ExampleTarget = Readonly<{
 	predicate?: string
 	result: ExampleTargetResult
 	scenarios: readonly ExampleTargetScenario[]
+	/** 通過的公式、Predicate：有列直接寫它的預期值（`direct`），或只是上游經過（`upstream`；文字不寫成它自己的預期值一致）。 */
+	passedVia?: 'direct' | 'upstream'
 	boundaryFinding?: true
 }>
 
@@ -144,7 +146,7 @@ const stronger = (current: ExampleTargetRowResult | undefined, next: ExampleTarg
 type RowRef = Readonly<{ scenarioId: string; row: string; order: number }>
 
 /** 和一個目標有關的列：檢查過的列的結果，和沒有檢查、可能碰到它的列（照列的順序）。 */
-export type ExampleTargetRows = Readonly<{ checked: readonly Readonly<{ ref: RowRef; result: ExampleTargetRowResult }>[]; unchecked: readonly RowRef[] }>
+export type ExampleTargetRows = Readonly<{ checked: readonly Readonly<{ ref: RowRef; result: ExampleTargetRowResult }>[]; unchecked: readonly RowRef[]; passedDirectly: boolean }>
 
 /** 整個 Workspace 的列對目標的結果（{@link indexExampleTargets}）。 */
 export type ExampleTargetIndex = Readonly<{
@@ -158,6 +160,8 @@ export function indexExampleTargets(scenarios: Iterable<readonly [string, Readon
 	const direct = new Map<string, Map<string, ExampleTargetRowResult>>()
 	const attempts = new Map<string, Set<string>>()
 	const unchecked = new Map<string, Set<string>>()
+	/** 有列直接寫預期值而且通過的目標。 */
+	const passedDirectly = new Set<string>()
 	const put = (key: string, ref: string, result: ExampleTargetRowResult) => {
 		let rows = direct.get(key)
 		if (!rows) direct.set(key, rows = new Map())
@@ -174,7 +178,10 @@ export function indexExampleTargets(scenarios: Iterable<readonly [string, Readon
 			if (!refs.has(ref)) refs.set(ref, { scenarioId, row: row.row, order: refs.size })
 			for (const hit of row.hits) put(hit, ref, 'no_expected')
 			for (const check of row.checks) {
-				for (const key of check.direct) put(key, ref, check.result)
+				for (const key of check.direct) {
+					put(key, ref, check.result)
+					if (check.result === 'passed') passedDirectly.add(key)
+				}
 				// 不符只給直接目標；上游經過的定義無法判斷（owner 2026-12-19 確認）。
 				for (const key of check.upstream) put(key, ref, check.result === 'mismatch' ? 'inconclusive' : check.result)
 				for (const key of check.attempted) add(attempts, key, ref)
@@ -192,6 +199,7 @@ export function indexExampleTargets(scenarios: Iterable<readonly [string, Readon
 			return {
 				checked: [...merged].map(([ref, result]) => ({ ref: refs.get(ref)!, result })).sort((a, b) => byOrder(a.ref, b.ref)),
 				unchecked: [...skipped].map(ref => refs.get(ref)!).sort(byOrder),
+				passedDirectly: passedDirectly.has(key),
 			}
 		},
 	}
@@ -275,10 +283,11 @@ export function ruleExampleTargets(world: ExpressionWorld, ruleId: string, data:
 		// 證明走不到的分支沒有列命中得了：沒有做完、沒有檢查的計算不算進它。
 		const unreachable = target.kind === 'decision_branch' && options.unreachableBranches?.has(target.branch!) === true
 		const related = rows.rowsOf(direct, unreachable ? [] : attempts)
-		const shown = unreachable ? { checked: related.checked, unchecked: [] } : related
+		const shown = unreachable ? { ...related, unchecked: [] } : related
 		const result = targetResult(shown, unreachable)
 		counts[result] += 1
-		return { ...target, result, scenarios: scenariosOf(shown, result) }
+		const via = result === 'passed' && (target.kind === 'formula' || target.kind === 'predicate') ? { passedVia: shown.passedDirectly ? 'direct' as const : 'upstream' as const } : {}
+		return { ...target, result, scenarios: scenariosOf(shown, result), ...via }
 	})
 	return { targets, counts, ...(targets.length === 0 ? { textOnly: true as const } : {}) }
 }

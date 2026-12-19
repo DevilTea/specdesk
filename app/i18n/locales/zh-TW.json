@@ -2570,6 +2570,8 @@
       "targetScenario": "{scenario}：{counts}",
       "targetRowCount": "{result} {count} 列",
       "targetResultSeparator": "：",
+      "targetPassedUpstream": "經過它的預期值一致",
+      "targetInconclusive": "無法判斷：有關的列不符，看不出是不是它錯",
       "targetSuggestions": "建議的例子列 {count} 列（預期的值要照需求填）"
     },
     "targetKind": {
@@ -2594,7 +2596,7 @@
       "unreachable": "經證實走不到",
       "no_expected": "缺預期值",
       "not_evaluable": "求不出值",
-      "inconclusive": "有關的列不符，無法判斷",
+      "inconclusive": "無法判斷",
       "mismatch": "不符",
       "passed": "通過"
     },

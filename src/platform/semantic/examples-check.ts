@@ -540,8 +540,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				results.push({ row: rest.id, ...(rest.title === undefined ? {} : { title: rest.title }), source: rest.source, position: positionOf(rest), expects: Object.entries(rest.expect).map(([column, expected]) => ({ column, display: columns.get(column)?.info.display ?? column, expected, status: 'incomplete' as const, code: 'example.evaluation_incomplete' })), guards: [], tables: [] })
 				// 沒有檢查的列在 invariant 錨點的範圍裡算檢查沒有完成（不另外報診斷：上面一筆涵蓋這些列）。
 				for (const { anchor, via } of invariantScope(rest)) invariantOutcomes.push({ anchor: anchor.key, predicate: anchor.predicate, row: rest.id, via, status: 'incomplete' })
-				// 主張目標（D455 第 (1) 點）：沒有檢查的列不知道會命中什麼；它的預期欄、路徑上的 guard 和範圍裡的 invariant 錨點可能經過的目標算還沒檢查（記法和檢查過的列
-				// 沒有做完時相同：表的每個分支和公式、Predicate 欄的閉包，guard 本身，定義的閉包）。
+				// 主張目標（D455 第 (1) 點）：沒有檢查的列不知道會命中什麼；它的預期欄、路徑上的 guard、給齊了輸入的決策表（D380）和範圍裡的 invariant 錨點可能經過的目標
+				// 算還沒檢查（記法和檢查過的列沒有做完時相同：表的每個分支和公式、Predicate 欄的閉包，guard 本身，定義的閉包）。
 				if (collect) {
 					const possible = new Set<string>()
 					const table = (found: WorldDecisionTable) => {
@@ -561,6 +561,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 						possible.add(exampleTargetKey.guard(step.table.id, step.position, eventPath!.lifecycleId))
 						table(step.table)
 					}
+					for (const candidate of candidates) table(candidate)
 					for (const { anchor } of invariantScope(rest)) {
 						possible.add(exampleTargetKey.invariant(anchor.key))
 						for (const key of definitionKeysOf(anchor.predicate)) possible.add(key)

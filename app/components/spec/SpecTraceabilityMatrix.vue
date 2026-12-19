@@ -145,8 +145,14 @@ function targetName(target: TraceabilityExampleTarget): string {
 	if (target.kind === 'threshold') return [target.key, target.operator].filter(Boolean).join(' ') || target.path
 	return target.key ?? target.path
 }
-/** 目標的結果：通過時依目標的種類寫實際檢查了什麼（D265），其他照結果。 */
-const targetResultLabel = (target: TraceabilityExampleTarget): string => target.result === 'passed' ? label('spec.targetPassed', target.kind) : label('spec.targetResult', target.result)
+/**
+ * 目標的結果：通過時依目標的種類寫實際檢查了什麼（D265）；公式、Predicate 只是上游經過時不寫成它自己的預期值一致。無法判斷寫出原因，其他照結果。
+ */
+function targetResultLabel(target: TraceabilityExampleTarget): string {
+	if (target.result === 'passed') return target.passedVia === 'upstream' ? t('spec.matrix.targetPassedUpstream') : label('spec.targetPassed', target.kind)
+	if (target.result === 'inconclusive') return t('spec.matrix.targetInconclusive')
+	return label('spec.targetResult', target.result)
+}
 /** 有關的情境：每個情境一筆，寫情境的 title 和每一種結果的列數（問題在前）。 */
 function targetScenarios(target: TraceabilityExampleTarget): readonly Readonly<{ key: string; text: string }>[] {
 	return target.scenarios.map(item => ({
