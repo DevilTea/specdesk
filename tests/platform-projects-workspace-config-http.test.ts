@@ -20,7 +20,7 @@ import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/da
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
-import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
+import { getProjectRepositoryStore, getProjectService, getRejectionCountStore, resetProjectService } from '../src/server/platform-projects'
 import { getTokenService, resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src/server/runtime'
 import { createPasswordAccount, signIn } from './support/accounts'
@@ -105,6 +105,9 @@ describe('Workspace settings over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_M
 		const id = opened.body.changeSet.id as string
 		expect(await call('GET', `${base}/change-sets/${id}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { workspace: { state: 'absent' } } })
 		const runtime = getServerRuntime()
+		// 寫入被拒的計數表（D283、D462）：寫入的路由被服務拒絕時照代碼計數，讀取的路由不算。
+		const counted = async () => new Map((await (await getRejectionCountStore()).report()).writes.filter(row => row.project.id === g0.projectId).map(row => [row.code, row.count]))
+		const before = await counted()
 		// Workbench 的寫入（20 §6、D56）：落在變更集裡，帶 `config.write`。
 		const initialized = await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'initialize' } })
 		expect(initialized).toMatchObject({ status: 200, body: { written: true, changeSet: { writeSequence: 1 }, settings: { modules: [] } } })
@@ -116,6 +119,8 @@ describe('Workspace settings over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_M
 		const { origin: _origin, ...noOrigin } = adminHeaders
 		void _origin
 		expect(await call('POST', `${base}/change-sets/${id}/workspace`, noOrigin, { change: { op: 'add_partition', name: 'x' } })).toMatchObject({ status: 403, body: { code: 'request.origin_required' } })
+		const afterWrites = await counted()
+		for (const code of ['workspace.revision_conflict', 'workspace.invalid_settings']) expect(afterWrites.get(code), code).toBe((before.get(code) ?? 0) + 1)
 		expect(await call('GET', `${base}/change-sets/${id}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { workspace: { state: 'valid', revision: enabled.body.revision, settings: { modules: ['ui'] } } } })
 
 		// 模擬 P0-13 的 merge；伺服器 runtime 在 fetch 之後把專案轉成正常。
@@ -125,6 +130,7 @@ describe('Workspace settings over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_M
 		expect(await call('GET', `${base}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { phase: 'ready', branch: 'main', read: { state: 'valid', commit: head, settings: { modules: ['ui'] } } } })
 		expect(await call('GET', `${base}/workspace?branch=nope`, adminHeaders)).toMatchObject({ status: 200, body: { read: { state: 'missing_ref', branch: 'nope' } } })
 		expect(await call('GET', `${base}/workspace?branch=a&branch=b`, adminHeaders)).toMatchObject({ status: 400, body: { code: 'workspace.invalid_change' } })
+		expect(await counted()).toEqual(afterWrites)
 	})
 
 	// P0-18：Workbench 顯示要核准的內容時，以變更集的 base 為基準（D182），目標分支之後的新修改不會被看成變更集改回去。

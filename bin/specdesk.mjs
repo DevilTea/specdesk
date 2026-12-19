@@ -70,7 +70,10 @@ Projects (the platform database, like account; archive and delete in the Workben
   project member set <slug> <username> (--role <name>,... | --no-roles)
   project token list <slug> [--account <username>] | project token revoke <slug> <token-id>
                            A project's tokens (masked) and revoking one; members create
-                           their own Agent and personal tokens in the Workbench`)
+                           their own Agent and personal tokens in the Workbench
+  project rejections backfill <slug> <name>
+                           Add a recorded batch of refused writes and merges to the
+                           project's rejection counts, once (D283, D456)`)
 }
 
 /**

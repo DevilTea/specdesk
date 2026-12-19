@@ -59,5 +59,5 @@ export async function configureWorkspaceSettingsForHttp(event: H3Event, services
 	const body = await projectPayload(event, configureSchema)
 	if (!body.ok) return body.response
 	const { change, expectedRevision } = body.data
-	return runProjectRoute(event, async actor => services.workspaceSettings().configure(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), change as WorkspaceSettingsChange, actor, expectedRevision === undefined ? {} : { expectedRevision }))
+	return runProjectRoute(event, async actor => services.workspaceSettings().configure(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), change as WorkspaceSettingsChange, actor, expectedRevision === undefined ? {} : { expectedRevision }), 200, { countRejections: 'write' })
 }

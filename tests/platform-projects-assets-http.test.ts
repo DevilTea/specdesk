@@ -29,7 +29,7 @@ import { createAccessGuardHandler } from '../src/server/access/http'
 import { BODY_DRAIN_MS } from '../src/server/capped-body'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
-import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
+import { getProjectRepositoryStore, getProjectService, getRejectionCountStore, resetProjectService } from '../src/server/platform-projects'
 import { resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { projectDataLayout } from '../src/server/projects/layout'
 import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src/server/runtime'
@@ -291,8 +291,12 @@ describe.each(TEST_DATABASE_KINDS)('Assets over HTTP on %s (D251)', { timeout: H
 
 	it('refuses spoofed types, empty content, bad names and a stale revision like MCP (D249, D57)', async () => {
 		const id = await openChangeSet()
+		// 寫入被拒的計數表（D283、D462）：HTTP 的 Asset 寫入路由被服務拒絕時照代碼計數。同一個專案的其他測試也會被拒，所以比較前後的差。
+		const counted = async (code: string) => (await (await getRejectionCountStore()).report()).writes.filter(row => row.project.id === g0.projectId && row.code === code).reduce((sum, row) => sum + row.count, 0)
+		const mismatchBefore = await counted('asset.media_type_mismatch')
 		expect(await upload(id, admin, PNG, { name: 'x.pdf', mediaType: 'application/pdf' })).toMatchObject({ status: 400, body: { code: 'asset.media_type_mismatch' } })
 		expect(await upload(id, admin, SVG, { name: 'x.png', mediaType: 'image/png' })).toMatchObject({ status: 400, body: { code: 'asset.media_type_mismatch' } })
+		expect(await counted('asset.media_type_mismatch')).toBe(mismatchBefore + 2)
 		expect(await upload(id, admin, new Uint8Array(0), { name: 'x.png', mediaType: 'image/png' })).toMatchObject({ status: 400, body: { code: 'asset.empty' } })
 		expect(await upload(id, admin, PNG, { name: 'a‮gnp.exe', mediaType: 'image/png' })).toMatchObject({ status: 400, body: { code: 'asset.invalid_name' } })
 		expect(await upload(id, admin, PNG, { mediaType: 'image/png' })).toMatchObject({ status: 400, body: { code: 'asset.invalid_name' } })

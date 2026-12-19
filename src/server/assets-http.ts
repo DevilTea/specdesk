@@ -95,6 +95,9 @@ async function binaryBody(event: H3Event, services: HttpAssetServices): Promise<
 	return { ok: false, response: reply(event, refused.status, refused.body) }
 }
 
+/** Asset 的寫入路由被拒時記進計數表（D283、D462）。 */
+const COUNTED = { countRejections: 'write' } as const
+
 function reply(event: H3Event, status: number, body: unknown) {
 	setResponseStatus(event, status)
 	setResponseHeader(event, 'Cache-Control', 'no-store')
@@ -105,32 +108,32 @@ export async function uploadAssetForHttp(event: H3Event, services: HttpAssetServ
 	const body = await binaryBody(event, services)
 	if (!body.ok) return body.response
 	const query = getQuery(event)
-	return runProjectRoute(event, async actor => services.assets().upload(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), { name: query.name, mediaType: query.mediaType, content: body.content }, actor), 201)
+	return runProjectRoute(event, async actor => services.assets().upload(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), { name: query.name, mediaType: query.mediaType, content: body.content }, actor), 201, COUNTED)
 }
 
 export async function replaceAssetForHttp(event: H3Event, services: HttpAssetServices = defaults) {
 	const body = await binaryBody(event, services)
 	if (!body.ok) return body.response
 	const query = getQuery(event)
-	return runProjectRoute(event, async actor => services.assets().replace(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), routeParam(event, 'assetId'), { expectedRevision: query.expectedRevision, mediaType: query.mediaType, content: body.content, ...(query.name !== undefined ? { name: query.name } : {}) }, actor))
+	return runProjectRoute(event, async actor => services.assets().replace(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), routeParam(event, 'assetId'), { expectedRevision: query.expectedRevision, mediaType: query.mediaType, content: body.content, ...(query.name !== undefined ? { name: query.name } : {}) }, actor), 200, COUNTED)
 }
 
 export async function renameAssetForHttp(event: H3Event, services: HttpAssetServices = defaults) {
 	const body = await projectPayload(event, renameAssetSchema)
 	if (!body.ok) return body.response
-	return runProjectRoute(event, async actor => services.assets().rename(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), routeParam(event, 'assetId'), body.data, actor))
+	return runProjectRoute(event, async actor => services.assets().rename(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), routeParam(event, 'assetId'), body.data, actor), 200, COUNTED)
 }
 
 export async function deleteAssetForHttp(event: H3Event, services: HttpAssetServices = defaults) {
 	const body = await projectPayload(event, revisionOnlySchema)
 	if (!body.ok) return body.response
-	return runProjectRoute(event, async actor => services.assets().remove(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), routeParam(event, 'assetId'), body.data, actor))
+	return runProjectRoute(event, async actor => services.assets().remove(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), routeParam(event, 'assetId'), body.data, actor), 200, COUNTED)
 }
 
 export async function restoreAssetForHttp(event: H3Event, services: HttpAssetServices = defaults) {
 	const body = await projectPayload(event, revisionOnlySchema)
 	if (!body.ok) return body.response
-	return runProjectRoute(event, async actor => services.assets().restore(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), routeParam(event, 'assetId'), body.data, actor))
+	return runProjectRoute(event, async actor => services.assets().restore(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), routeParam(event, 'assetId'), body.data, actor), 200, COUNTED)
 }
 
 export function getAssetContentForHttp(event: H3Event, services: HttpAssetServices = defaults) {

@@ -78,6 +78,7 @@ export const POSTGRES_TEST_FILES = Object.freeze([
 	'tests/platform-projects-topics.test.ts',
 	'tests/platform-projects-workspace-config.test.ts',
 	'tests/platform-projects.test.ts',
+	'tests/rejection-counts.test.ts',
 ])
 
 export const SUITES = Object.freeze(['all', 'postgres'])

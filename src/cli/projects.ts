@@ -5,6 +5,8 @@ import { ProjectError, type ProjectService, type RoleView } from '../platform/pr
 import { ProjectStateError } from '../platform/projects/state'
 import { TokenError, type TokenService } from '../platform/projects/tokens'
 import type { ProjectRepositoryStore } from '../platform/repositories/store'
+import { findRejectionBackfill, REJECTION_BACKFILLS } from '../platform/rejections/backfills'
+import { RejectionBackfillError, type RejectionCountStore } from '../platform/rejections/counts'
 import { writeStderrLine, writeStdoutLine } from './output'
 import { cliActor, withPlatformProjects } from './platform-database'
 
@@ -14,6 +16,9 @@ import { cliActor, withPlatformProjects } from './platform-database'
  * - 指令讀和伺服器相同的平台設定，直接寫平台資料庫，伺服器執行中也可以用（D193）。CLI 是主機上的操作者，和
  *   平台管理員一樣能建立專案、指派專案管理，也能管理成員和職責用來補救；動作都記進 audit log。
  * - 專案狀態的規則一樣適用（29 §8）：例如封存中的專案不能改成員和職責。
+ * - `project rejections backfill <slug> <名稱>`：把轉移紀錄的被拒次數回填進寫入和 merge 被拒的計數表（D283、D456 (3)、D462；
+ *   資料在 `src/platform/rejections/backfills.ts`）。同一份只回填一次：再執行時什麼都不改，結束碼照樣是 0。計數表只給平台管理員看
+ *   （`GET /api/platform/rejection-counts`），CLI 不列出。
  * - 封存、解除封存和刪除不在 CLI：它們要等伺服器的 merge 佇列、關掉 runtime、刪資料目錄（D185、29 §7），在
  *   Workbench 或 HTTP 執行。
  */
@@ -35,6 +40,9 @@ directly and work while the server runs; archiving and deleting a project happen
                                              The project's tokens (masked; never the token itself)
   project token revoke <slug> <token-id>     Revoke a token (also in an archived project). Members create
                                              their own tokens in the Workbench; the CLI issues none
+  project rejections backfill <slug> <name>  Add a recorded batch of refused writes and merges to the
+                                             project's rejection counts, once (D283, D456); running it
+                                             again changes nothing. Batches: ${REJECTION_BACKFILLS.map(backfill => backfill.id).join(', ')}
 Role names are the project's own, such as PM, UX, 前端, 後端, QA, Release 負責人, 專案設定 and 專案管理.`
 
 export type ProjectCommandOptions = Readonly<{
@@ -81,7 +89,7 @@ function table(rows: readonly (readonly string[])[]): string[] {
 	return rows.map(row => `  ${row.map((cell, column) => column === row.length - 1 ? cell : cell.padEnd(widths[column]!)).join('  ')}`.trimEnd())
 }
 
-type Services = Readonly<{ accounts: AccountService; projects: ProjectService; tokens: TokenService; repositories: ProjectRepositoryStore }>
+type Services = Readonly<{ accounts: AccountService; projects: ProjectService; tokens: TokenService; repositories: ProjectRepositoryStore; rejections: RejectionCountStore }>
 
 type Command = Readonly<{
 	positionals: number
@@ -232,6 +240,27 @@ const COMMANDS: Readonly<Record<string, Command>> = {
 			return 0
 		},
 	},
+	'rejections backfill': {
+		positionals: 2, values: [], flags: [],
+		async run({ projects, rejections }, parsed, out) {
+			const [slug, name] = parsed.positionals as [string, string]
+			const backfill = findRejectionBackfill(name)
+			if (!backfill) throw new UsageError(`There is no rejection backfill named ${JSON.stringify(name)}. Backfills: ${REJECTION_BACKFILLS.map(item => item.id).join(', ')}.`)
+			const { project } = await projects.getProject(slug, cliActor())
+			const result = await rejections.applyBackfill(backfill, project.id)
+			if (result.status === 'already_applied') {
+				const where = result.projectId === project.id ? slug : `the project ${result.projectId}`
+				out(`The backfill ${backfill.id} was already added to ${where} on ${new Date(result.appliedAt).toISOString()}; nothing changed.`)
+				return 0
+			}
+			out(`Added the backfill ${backfill.id} to the rejection counts of ${slug}:`)
+			out(table([
+				['DATE', 'CODE', 'COUNT', 'DIAGNOSTIC CODES'],
+				...backfill.rows.map(row => [row.date, row.code, String(row.count), Object.entries(row.details ?? {}).map(([code, count]) => `${code} ${count}`).join(', ') || '-']),
+			]).join('\n'))
+			return 0
+		},
+	},
 	'member remove': {
 		positionals: 2, values: [], flags: [],
 		async run({ accounts, projects }, parsed, out) {
@@ -251,7 +280,7 @@ export async function runProjectCommand(options: ProjectCommandOptions): Promise
 	const [group, first, ...rest] = options.argv
 	try {
 		if (group !== 'project') throw new UsageError(`Unknown command ${JSON.stringify(group ?? '')}.`)
-		const nested = first === 'admin' || first === 'member' || first === 'token'
+		const nested = first === 'admin' || first === 'member' || first === 'token' || first === 'rejections'
 		const name = nested ? `${first} ${rest[0] ?? ''}` : first
 		const args = nested ? rest.slice(1) : rest
 		const command = name === undefined ? undefined : COMMANDS[name]
@@ -272,7 +301,7 @@ export async function runProjectCommand(options: ProjectCommandOptions): Promise
 			err(`specdesk: ${error.message}`)
 			return 2
 		}
-		if (error instanceof ProjectError || error instanceof ProjectStateError || error instanceof AccountError || error instanceof TokenError) {
+		if (error instanceof ProjectError || error instanceof ProjectStateError || error instanceof AccountError || error instanceof TokenError || error instanceof RejectionBackfillError) {
 			err(`specdesk: ${error.message}`)
 			return 1
 		}

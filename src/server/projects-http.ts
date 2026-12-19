@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { AccountError, type AccountService } from '../platform/accounts/service'
 import { PROJECT_PERMISSION_KEYS, ROLE_TEMPLATES } from '../platform/projects/permissions'
 import type { ProjectActor, ProjectService } from '../platform/projects/service'
+import type { RejectionOperation } from '../platform/rejections/counts'
 import { DAY_MS, type TokenService } from '../platform/projects/tokens'
 import { getTokenService } from './platform-tokens'
 import { requestPrincipal } from './access/http'
@@ -13,6 +14,7 @@ import { parseIsoInstant } from './iso-instant'
 import { getAccountService } from './platform-accounts'
 import { getProjectService } from './platform-projects'
 import { projectErrorReply } from './project-error-body'
+import { countRefusal } from './rejection-counts'
 import type { ProjectLifecycle } from './projects/lifecycle'
 import { getServerRuntime, peekServerRuntime } from './runtime'
 
@@ -97,13 +99,6 @@ function respond(event: H3Event, status: number, body: unknown) {
 	return body
 }
 
-/** 服務的錯誤轉成 JSON 回應（`project-error-body.ts`，MCP 的工具用同一份對應）；不認得的錯誤往外丟。 */
-function errorResponse(event: H3Event, error: unknown) {
-	const reply = projectErrorReply(error)
-	if (!reply) throw error
-	return respond(event, reply.status, reply.body)
-}
-
 /**
  * 請求的身分：存取守衛放的平台帳號 principal（cookie session），或 `/api/projects/:slug/*` 上那個專案的 token 的
  * principal（P0-07）。透過 token 時，專案服務用 token 這次請求有效的權限判斷（`actor.via`）。
@@ -115,13 +110,19 @@ function actorOf(event: H3Event): ProjectActor {
 	return { kind: 'account', accountId: principal.account.id }
 }
 
-/** 專案路由的共同流程：取得身分、執行、把服務的錯誤轉成 JSON 回應（G0 的路由也用，`repository-http.ts`）。 */
-export async function runProjectRoute(event: H3Event, work: (actor: ProjectActor) => Promise<unknown>, status = 200) {
+/**
+ * 專案路由的共同流程：取得身分、執行、把服務的錯誤轉成 JSON 回應（`project-error-body.ts`，MCP 的工具用同一份對應；不認得的錯誤往外丟）。G0 的路由也用（`repository-http.ts`）。
+ * `countRejections`：寫入和 merge 的路由給，被拒時記進計數表（D283、D462，`rejection-counts.ts`）。
+ */
+export async function runProjectRoute(event: H3Event, work: (actor: ProjectActor) => Promise<unknown>, status = 200, options: Readonly<{ countRejections?: RejectionOperation }> = {}) {
 	try {
 		return respond(event, status, await work(actorOf(event)))
 	}
 	catch (error) {
-		return errorResponse(event, error)
+		const reply = projectErrorReply(error)
+		if (!reply) throw error
+		if (options.countRejections) await countRefusal(options.countRejections, { slug: routeParam(event, 'slug') }, reply)
+		return respond(event, reply.status, reply.body)
 	}
 }
 

@@ -41,6 +41,35 @@ export interface PlatformSchema {
 	review_archive_objects: ReviewArchiveObjectsTable
 	review_mentions: ReviewMentionsTable
 	inbox_items: InboxItemsTable
+	rejection_counts: RejectionCountsTable
+	rejection_count_backfills: RejectionCountBackfillsTable
+}
+
+/**
+ * 寫入和 merge 被拒的計數表（D270 的 dogfood 統計；26 §3〔共識：D283、D462〕；`src/platform/rejections/counts.ts`）。只記原因代碼 ×
+ * 日期 × 專案的次數，不記內容（請求、訊息、資源 ID 都不記）。一次被拒在 `detail` 是空字串的那一列加 1；回應的診斷裡和頂層代碼不同的
+ * 診斷碼，每種另外在 `detail` 是那個診斷碼的那一列加 1（同一次被拒裡同一種只算一次）。
+ */
+export interface RejectionCountsTable {
+	/** 專案的內部 ID（不設外鍵，專案刪除後照樣留著）。 */
+	project_id: string
+	/** 被拒的日期，UTC 的 `YYYY-MM-DD`。 */
+	day: string
+	/** 回應的頂層代碼，例如 `semantic.invalid_node`、`merge.restrictions`。 */
+	code: string
+	/** 空字串：這個代碼被拒的次數。其他：這個代碼底下出現這個診斷碼的次數，例如 `semantic.expression_invalid`。 */
+	detail: string
+	count: number
+}
+
+/** 從轉移紀錄回填過的計數（D456 (3)）：一份回填一列，同一份不會再回填（`src/platform/rejections/backfills.ts`）。 */
+export interface RejectionCountBackfillsTable {
+	/** 回填的名稱，例如 `spec-migration-2026-12-17`。 */
+	id: string
+	/** 回填到哪個專案。 */
+	project_id: string
+	/** Unix 毫秒。 */
+	applied_at: number
 }
 
 /**

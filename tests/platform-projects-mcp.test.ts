@@ -48,7 +48,7 @@ import { createAccessGuardHandler } from '../src/server/access/http'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { MCP_BODY_MAX_BYTES } from '../src/server/mcp-http'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
-import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
+import { getProjectRepositoryStore, getProjectService, getRejectionCountStore, resetProjectService } from '../src/server/platform-projects'
 import { getTokenService, resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src/server/runtime'
 import { createPasswordAccount, signIn } from './support/accounts'
@@ -673,6 +673,10 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/semantic?limit=0`, adminHeaders))).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
 			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/semantic/nodes/${generateUuidV7()}`, adminHeaders))).toMatchObject({ status: 404, body: { code: 'semantic.node_not_found' } })
 
+			// 寫入被拒的計數表（D283、D462）：服務拒絕的寫入照頂層代碼和診斷碼計數；輸入檢查和權限的拒絕不算。
+			// 同一個專案的其他測試也會被拒，所以比較前後的差。
+			const countedWrites = async () => new Map((await (await getRejectionCountStore()).report()).writes.filter(row => row.project.id === ready.projectId).flatMap(row => [[row.code, row.count] as const, ...row.details.map(item => [`${row.code} ${item.code}`, item.count] as const)]))
+			const countsBefore = await countedWrites()
 			// 移動 Rule 到新的 Feature（同一批用代號），ID 不變；沒帶 expectedRevisions 時整批拒絕。
 			const move = [
 				{ op: 'create', kind: 'feature', alias: 'tmp:g', data: { title: '另一個', summary: 'g' } },
@@ -693,6 +697,16 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 
 			// 沒有 semantic.write 的 token 呼叫寫入工具：和服務一樣的權限拒絕。
 			expect(await tool(readerClient, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'delete', id: featureId }], expectedRevisions: {} })).toMatchObject({ isError: true, body: { code: 'auth.scope_denied', requiredKeys: ['semantic.write'] } })
+			const countsAfter = await countedWrites()
+			const added = [...countsAfter].filter(([key, count]) => count !== (countsBefore.get(key) ?? 0)).map(([key, count]) => [key, count - (countsBefore.get(key) ?? 0)] as const).sort(([left], [right]) => left < right ? -1 : 1)
+			expect(added).toEqual([
+				['semantic.invalid_batch', 1],
+				['semantic.invalid_batch semantic.alias_undefined', 1],
+				['semantic.invalid_node', 1],
+				['semantic.invalid_node semantic.rank_assigned_by_tool', 1],
+				['semantic.revision_conflict', 1],
+				['semantic.revision_conflict semantic.expected_revision_required', 1],
+			])
 			const detail = await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}`, adminHeaders)
 			expect(detail.body.changeSet).toMatchObject({ writeSequence: 2, authors: [{ accountId: pm.id, via: `agent-token:${writer.id}`, categories: ['semantic'] }] })
 

@@ -22,7 +22,7 @@ import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/da
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
-import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
+import { getProjectRepositoryStore, getProjectService, getRejectionCountStore, resetProjectService } from '../src/server/platform-projects'
 import { resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src/server/runtime'
 import { createPasswordAccount, signIn } from './support/accounts'
@@ -130,6 +130,9 @@ describe('change set merges over HTTP', () => {
 	it('answers each unmet restriction as a diagnostic, and errors as JSON (22 §3, 29 §3)', async () => {
 		const changeSet = await readyChangeSet(['api'], false)
 		const path = `/api/projects/${g0.slug}/change-sets/${changeSet.id as string}/merge`
+		// 被拒的計數表（D283、D462）：merge.restrictions 和沒通過的限制各算一次；輸入、Origin、找不到的變更集不算。
+		const counted = async () => (await (await getRejectionCountStore()).report()).merges.filter(row => row.project.id === g0.projectId).map(row => [row.code, row.count, row.details.map(item => `${item.code} ${item.count}`)])
+		expect(await counted()).toEqual([])
 		const refused = await call('POST', path, adminHeaders, {})
 		expect(refused).toMatchObject({ status: 409, body: { status: 'blocked', code: 'merge.restrictions' } })
 		expect((refused.body.diagnostics as Json[]).map(item => item.code)).toEqual(['merge.approvals', 'approval.category_unsatisfied'])
@@ -138,6 +141,7 @@ describe('change set merges over HTTP', () => {
 		void _origin
 		expect(await call('POST', path, noOrigin, {})).toMatchObject({ status: 403, body: { code: 'request.origin_required' } })
 		expect(await call('POST', `/api/projects/${g0.slug}/change-sets/0193a1b2-0000-7000-8000-000000000000/merge`, adminHeaders, {})).toMatchObject({ status: 404, body: { code: 'change_set.not_found' } })
+		expect(await counted()).toEqual([['merge.restrictions', 1, ['approval.category_unsatisfied 1', 'merge.approvals 1']]])
 	}, 60_000)
 
 	it('refuses Agent tokens and merges with a personal token, recorded as via personal-token; uses the bot identity (22 §1.2, §2, D129, 23 §2 item 4)', async () => {

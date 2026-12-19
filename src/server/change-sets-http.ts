@@ -171,7 +171,7 @@ const mergeSchema = z.object({}).strict()
 export async function mergeChangeSetForHttp(event: H3Event, services: HttpMergeServices = mergeDefaults) {
 	const body = await projectPayload(event, mergeSchema)
 	if (!body.ok) return body.response
-	return runProjectRoute(event, async actor => services.merges().merge(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor))
+	return runProjectRoute(event, async actor => services.merges().merge(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor), 200, { countRejections: 'merge' })
 }
 
 const dismissClaimSchema = z.object({ commit: z.string().max(200) }).strict()
