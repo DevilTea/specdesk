@@ -22,7 +22,7 @@ import { MERGE_ERROR_HTTP_STATUS, MergeError } from '../src/platform/change-sets
 import { ProjectError } from '../src/platform/projects/service'
 import { findRejectionBackfill, REJECTION_BACKFILLS } from '../src/platform/rejections/backfills'
 import { queryAudit } from '../src/platform/accounts/audit'
-import { checkRejectionBackfill, COUNTED_WRITE_TOOLS, countedRejection, REJECTION_CODE_RULES, RejectionBackfillError, rejectionGroupOf, RejectionCountStore, type RejectionBackfill } from '../src/platform/rejections/counts'
+import { checkRejectionBackfill, COUNTED_WRITE_TOOLS, countedRejection, NON_CONTENT_DIAGNOSTIC_RULES, REJECTION_CODE_RULES, RejectionBackfillError, rejectionGroupOf, RejectionCountStore, type RejectionBackfill } from '../src/platform/rejections/counts'
 import { SEMANTIC_BATCH_ERROR_HTTP_STATUS, SemanticBatchError } from '../src/platform/semantic/batch'
 import { WORKSPACE_SETTINGS_ERROR_HTTP_STATUS } from '../src/platform/workspace/settings'
 import { createAccessGuardHandler } from '../src/server/access/http'
@@ -33,7 +33,8 @@ import { projectErrorReply } from '../src/server/project-error-body'
 import { ASSET_ERROR_HTTP_STATUS } from '../src/server/projects/assets'
 import { FIXTURE_ERROR_HTTP_STATUS } from '../src/server/projects/fixtures'
 import { TOPIC_ERROR_HTTP_STATUS } from '../src/server/projects/topics'
-import { countRefusal, settleRefusalCounts } from '../src/server/rejection-counts'
+import { countRefusal, settleRefusalCounts, settleRefusalCountsForShutdown } from '../src/server/rejection-counts'
+import { onServerShutdown, runServerShutdown } from '../src/server/shutdown'
 import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, RUNS_SQLITE, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 
@@ -75,7 +76,7 @@ describe('which refusals are counted (D283, D462)', () => {
 			['write', 409, 'workspace.not_initialized'], ['write', 409, 'workspace.schema_unsupported'], ['write', 409, 'workspace.settings_unreadable'],
 			['write', 422, 'asset.unreadable'], ['write', 422, 'fixture.unreadable'], ['write', 422, 'topic.unreadable'], ['write', 409, 'semantic.unreadable_resource'],
 			['write', 404, 'semantic.node_not_found'], ['write', 404, 'asset.not_found'], ['write', 404, 'fixture.not_found'], ['write', 404, 'topic.not_found'], ['write', 404, 'workspace.partition_not_found'],
-			['write', 400, 'asset.invalid_input'], ['write', 409, 'workspace.module_disabled'],
+			['write', 400, 'asset.invalid_input'], ['write', 400, 'asset.invalid_base64'], ['write', 409, 'workspace.module_disabled'],
 			['merge', 403, 'merge.agent_token'], ['merge', 409, 'merge.stopped'], ['merge', 409, 'merge.target_moving'], ['merge', 409, 'merge.push_rejected'], ['merge', 409, 'merge.result_unknown'], ['merge', 502, 'merge.fetch_failed'],
 			['branch_merge', 403, 'branch_merge.agent_token'], ['branch_merge', 409, 'branch_merge.stopped'], ['branch_merge', 409, 'branch_merge.up_to_date'], ['branch_merge', 409, 'branch_merge.source_moved'], ['branch_merge', 409, 'branch_merge.result_unknown'], ['branch_merge', 400, 'branch_merge.invalid_input'],
 			// 別組的代碼不算進這一組。
@@ -84,6 +85,25 @@ describe('which refusals are counted (D283, D462)', () => {
 		for (const [operation, status, code] of notCounted) expect(countedRejection(operation, refusal(status, code)), `${operation} ${code}`).toBeUndefined()
 		// 狀態碼不是 4xx 時，代碼對了也不算。
 		expect(countedRejection('write', refusal(500, 'semantic.invalid_node'))).toBeUndefined()
+		// 媒體類型的寫法不對算內容（D480 第二輪審查：只有傳輸編碼 base64 算輸入格式）。
+		expect(countedRejection('write', refusal(400, 'asset.invalid_media_type', ['asset.invalid_media_type']))?.code).toBe('asset.invalid_media_type')
+	})
+
+	it.runIf(RUNS_SQLITE)('does not count a refusal whose diagnostics are all about state, a missing resource or the input format (D480)', () => {
+		// semantic.invalid_batch 只帶讀不懂的名詞檔（`batch.ts` 的 resolveKeys）、沒有章的清單（`chapters`）、expectedRevisions 指到不存在的 ID。
+		for (const diagnostics of [['semantic.unreadable_resource'], ['semantic.invalid_batch'], ['semantic.node_not_found'], ['semantic.node_not_found', 'semantic.unreadable_resource']])
+			expect(countedRejection('write', refusal(400, 'semantic.invalid_batch', diagnostics)), diagnostics.join()).toBeUndefined()
+		// workspace.invalid_change 只有同代碼的診斷（服務補的）：輸入的形狀。
+		expect(countedRejection('write', refusal(400, 'workspace.invalid_change', ['workspace.invalid_change']))).toBeUndefined()
+		// 只要有一個內容或規則的診斷就算；不算的診斷碼照樣記成細項。
+		expect(countedRejection('write', refusal(400, 'semantic.invalid_batch', ['semantic.node_not_found', 'semantic.alias_undefined']))).toEqual({ code: 'semantic.invalid_batch', details: ['semantic.alias_undefined', 'semantic.node_not_found'] })
+		expect(countedRejection('write', refusal(400, 'workspace.invalid_change', ['workspace.unknown_module']))).toEqual({ code: 'workspace.invalid_change', details: ['workspace.unknown_module'] })
+		// 服務沒有更細的診斷、只補一條同代碼的：照頂層代碼算。
+		for (const code of ['asset.empty', 'fixture.invalid', 'semantic.revision_conflict', 'merge.restrictions'])
+			expect(countedRejection(rejectionGroupOf(code)!, refusal(400, code, [code]))?.code, code).toBe(code)
+		// 算的頂層代碼不在不算的診斷碼裡，否則服務補的同代碼診斷會讓它不算；例外只有上面說明的兩個。
+		const counted = Object.entries(REJECTION_CODE_RULES).filter(([, rule]) => rule === 'counted').map(([code]) => code)
+		expect(counted.filter(code => NON_CONTENT_DIAGNOSTIC_RULES[code] !== undefined).sort()).toEqual(['semantic.invalid_batch', 'workspace.invalid_change'])
 	})
 
 	it.runIf(RUNS_SQLITE)('has decided, for every code the write, merge and branch merge services answer, whether it is counted (D480)', () => {
@@ -338,6 +358,52 @@ describe.each(TEST_DATABASE_KINDS)('the rejection count table on %s (D283, D462,
 		await settleRefusalCounts()
 		const report = await store.report()
 		expect(report.writes.filter(row => row.project.id === project).map(row => [row.code, row.count, row.details])).toEqual([['semantic.invalid_node', 1, [{ code: 'semantic.expression_invalid', count: 1 }]]])
+	})
+
+	it('writes one count at a time, so a burst of refusals takes at most one database connection; settling waits for them all (D480)', async () => {
+		const project = await insertProject(db, `queue-${kind}`)
+		const real = new RejectionCountStore({ db: db.db })
+		let running = 0
+		let most = 0
+		const slow = { record: async (...args: Parameters<RejectionCountStore['record']>) => {
+			running += 1
+			most = Math.max(most, running)
+			await new Promise(resolve => setTimeout(resolve, 5))
+			try { return await real.record(...args) }
+			finally { running -= 1 }
+		} } as unknown as RejectionCountStore
+		const reply = projectErrorReply(new SemanticBatchError('semantic.invalid_node', 'Refused.', [{ code: 'semantic.expression_invalid', path: '/', message: 'x' }]))!
+		for (let index = 0; index < 8; index += 1) countRefusal('write', { idOrSlug: project }, reply, async () => slow)
+		expect(await settleRefusalCounts()).toBe(true)
+		expect(most).toBe(1)
+		expect((await real.report()).writes.filter(row => row.project.id === project).map(row => row.count)).toEqual([8])
+	})
+
+	it('waits for the counts before the database closes at shutdown, and gives up after the time limit (D480)', async () => {
+		const project = await insertProject(db, `shutdown-${kind}`)
+		const store = new RejectionCountStore({ db: db.db })
+		const reply = projectErrorReply(new MergeError('merge.restrictions', 'Not yet.'))!
+		const order: string[] = []
+		let release: () => void = () => {}
+		const held = new Promise<void>((resolve) => { release = resolve })
+		countRefusal('merge', { idOrSlug: project }, reply, async () => { await held; order.push('counted'); return store })
+		// 關閉的順序和 `server/plugins/03-database.ts` 相同：先登記關資料庫，後登記等計數（後登記的先執行）。
+		onServerShutdown('the platform database', () => { order.push('database closed') })
+		onServerShutdown('the rejection counts', () => settleRefusalCountsForShutdown())
+		setTimeout(release, 20)
+		await runServerShutdown()
+		expect(order).toEqual(['counted', 'database closed'])
+		// 一直寫不完：逾時就放棄，關閉照常往下走（寫 log）。
+		let unblock: () => void = () => {}
+		const stuck = new Promise<void>((resolve) => { unblock = resolve })
+		countRefusal('merge', { idOrSlug: project }, reply, async () => { await stuck; return store })
+		const started = Date.now()
+		await settleRefusalCountsForShutdown(50)
+		expect(Date.now() - started).toBeLessThan(2_000)
+		expect(await settleRefusalCounts(10)).toBe(false)
+		unblock()
+		expect(await settleRefusalCounts()).toBe(true)
+		expect((await store.report()).merges.filter(row => row.project.id === project).map(row => row.count)).toEqual([2])
 	})
 
 	it('records from the routes without holding up the answer: by slug or ID, branch merges apart; nothing before the database starts', async () => {

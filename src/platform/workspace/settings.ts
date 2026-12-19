@@ -425,7 +425,11 @@ export function applySettingsChange(current: JsonObject, change: WorkspaceSettin
 		}
 		case 'enable_module':
 		case 'disable_module': {
-			if (!isOptionalModule(change.module)) throw new WorkspaceSettingsError('workspace.invalid_change', `${JSON.stringify(change.module)} is not an optional module (${OPTIONAL_MODULES.join(', ')}); the core is always enabled (D46, D82).`)
+			if (!isOptionalModule(change.module)) {
+				const message = `${JSON.stringify(change.module)} is not an optional module (${OPTIONAL_MODULES.join(', ')}); the core is always enabled (D46, D82).`
+				// 診斷碼和設定檢查的相同：寫入的內容不對（被拒的計數照它算，D480），不是輸入的形狀。
+				throw new WorkspaceSettingsError('workspace.invalid_change', message, [{ code: 'workspace.unknown_module', path: '/change/module', message }])
+			}
 			const enabled = Array.isArray(next.modules) ? next.modules.filter(isOptionalModule) : []
 			next.modules = sortModules(change.op === 'enable_module' ? [...new Set([...enabled, change.module])] : enabled.filter(module => module !== change.module))
 			break
@@ -473,7 +477,11 @@ export function partitionNameKey(name: string): string {
 /** Partition 名稱：去掉前後空白，一行、1–100 個字元。 */
 export function normalizePartitionName(raw: unknown): string {
 	const name = typeof raw === 'string' ? raw.trim() : ''
-	if (!isPartitionName(name)) throw new WorkspaceSettingsError('workspace.invalid_change', `A Partition name is one line of 1–${PARTITION_NAME_MAX_LENGTH} characters.`)
+	if (!isPartitionName(name)) {
+		const message = `A Partition name is one line of 1–${PARTITION_NAME_MAX_LENGTH} characters.`
+		// 診斷碼和設定檢查的相同：寫入的內容不對（被拒的計數照它算，D480）。
+		throw new WorkspaceSettingsError('workspace.invalid_change', message, [{ code: 'workspace.invalid_partition_name', path: '/change/name', message }])
+	}
 	return name
 }
 

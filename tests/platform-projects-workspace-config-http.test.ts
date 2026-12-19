@@ -117,11 +117,14 @@ describe('Workspace settings over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_M
 		expect(await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'add_partition', name: 'x' }, expectedRevision: initialized.body.revision })).toMatchObject({ status: 409, body: { code: 'workspace.revision_conflict' } })
 		expect(await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'update', branches: { defaultTarget: 'HEAD' } } })).toMatchObject({ status: 422, body: { code: 'workspace.invalid_settings', diagnostics: [expect.objectContaining({ path: '/branches/defaultTarget' })] } })
 		expect((await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'nope' } })).status).toBe(400)
+		// workspace.invalid_change：寫的值不對（不存在的模組）帶設定檢查的診斷碼，算；只有輸入的形狀不對（沒有要改的欄位）不算（D480）。
+		expect(await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'enable_module', module: 'nope' } })).toMatchObject({ status: 400, body: { code: 'workspace.invalid_change', diagnostics: [{ code: 'workspace.unknown_module', path: '/change/module' }] } })
+		expect(await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'update' } })).toMatchObject({ status: 400, body: { code: 'workspace.invalid_change', diagnostics: [{ code: 'workspace.invalid_change', path: '/' }] } })
 		const { origin: _origin, ...noOrigin } = adminHeaders
 		void _origin
 		expect(await call('POST', `${base}/change-sets/${id}/workspace`, noOrigin, { change: { op: 'add_partition', name: 'x' } })).toMatchObject({ status: 403, body: { code: 'request.origin_required' } })
 		const afterWrites = await counted()
-		for (const code of ['workspace.revision_conflict', 'workspace.invalid_settings']) expect(afterWrites.get(code), code).toBe((before.get(code) ?? 0) + 1)
+		for (const code of ['workspace.revision_conflict', 'workspace.invalid_settings', 'workspace.invalid_change']) expect(afterWrites.get(code), code).toBe((before.get(code) ?? 0) + 1)
 		expect(await call('GET', `${base}/change-sets/${id}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { workspace: { state: 'valid', revision: enabled.body.revision, settings: { modules: ['ui'] } } } })
 
 		// 模擬 P0-13 的 merge；伺服器 runtime 在 fetch 之後把專案轉成正常。

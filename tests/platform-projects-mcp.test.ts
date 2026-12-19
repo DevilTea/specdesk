@@ -693,6 +693,8 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect((await tool(client, 'get_semantic_node', { changeSetId, id: ruleId })).body.node.data).toMatchObject({ parent: moved.body.aliases['tmp:g'] })
 			// 代號沒有定義：整批拒絕；超過上限的批次在輸入檢查就拒絕。
 			expect(await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'relate', id: 'tmp:nowhere', relation: 'motivates', add: [featureId] }] })).toMatchObject({ isError: true, body: { code: 'semantic.invalid_batch', diagnostics: [{ code: 'semantic.alias_undefined', path: '/operations/0/id' }] } })
+			// expectedRevisions 指到不存在的 ID：頂層是 semantic.invalid_batch，但診斷只有「找不到」，不算進被拒的計數（D480）。
+			expect(await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'create', kind: 'feature', data: { title: '不寫入', summary: 'x' } }], expectedRevisions: { '0193a1b2-0000-7000-8000-000000000000': 'r' } })).toMatchObject({ isError: true, body: { code: 'semantic.invalid_batch', diagnostics: [{ code: 'semantic.node_not_found', path: '/expectedRevisions/0193a1b2-0000-7000-8000-000000000000' }] } })
 			const many = Array.from({ length: 201 }, () => ({ op: 'delete', id: featureId }))
 			expect(await tool(client, 'write_semantic_nodes', { changeSetId, operations: many })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 

@@ -2,6 +2,7 @@ import { getPlatformConfig } from '../../src/platform/config'
 import { DatabaseError } from '../../src/platform/database/connection'
 import { closePlatformDatabase, getPlatformDatabase, startPlatformDatabase } from '../../src/platform/database/runtime'
 import { abortInstanceGuard, acquireInstanceLease, InstanceGuardError, releaseInstanceLease } from '../../src/platform/instance-guard'
+import { settleRefusalCountsForShutdown } from '../../src/server/rejection-counts'
 import { exitOnStartupFailure, onServerShutdown } from '../../src/server/shutdown'
 import { diagnostics } from '../../src/logging/diagnostics'
 
@@ -16,7 +17,7 @@ import { diagnostics } from '../../src/logging/diagnostics'
  *   （`instanceGuardReady()`）才開始復原和讀寫。
  * - 訊息只帶遮蔽過的位置（SQLite 的檔案路徑或遮蔽密碼後的網址）；log 遮蔽另外會擋掉設定裡的機密。
  * - 啟動途中失敗時（migration 失敗、資料庫比程式新），`startPlatformDatabase` 先釋放已經取得的租約再關連線。
- * - 關閉時（`src/server/shutdown.ts`）先釋放租約，再關掉連線。建置時的 prerender 不開資料庫。
+ * - 關閉時（`src/server/shutdown.ts`）先等寫入被拒的計數寫完（最多 5 秒，D480），再釋放租約、關掉連線。建置時的 prerender 不開資料庫。
  */
 export default defineNitroPlugin(() => {
 	if (import.meta.prerender) return
@@ -27,6 +28,8 @@ export default defineNitroPlugin(() => {
 		await getPlatformDatabase().catch(() => undefined)
 		await releaseInstanceLease()
 	})
+	// 後登記的先執行：專案 runtime 停下之後、釋放租約和關資料庫之前，等還在佇列裡的被拒計數寫完（`rejection-counts.ts`）。
+	onServerShutdown('the rejection counts', () => settleRefusalCountsForShutdown())
 	startPlatformDatabase(config.database, { guard: acquireInstanceLease })
 		.then(({ database, migration }) => {
 			const upgraded = migration.applied.length > 0 ? `, upgraded from schema version ${migration.from}` : ''

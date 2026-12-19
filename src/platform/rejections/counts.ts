@@ -52,7 +52,7 @@ export const COUNTED_WRITE_TOOLS: ReadonlySet<string> = new Set([
  * 頂層代碼的分類（D480「只算操作自己的代碼」：只算規格內容或規則造成的拒絕）。
  * - `counted`：寫入的內容或規則沒有通過（內容不合法、合併前的限制沒有通過、expected revision 不對）。
  * - `permission`：權限（例如 Agent token 不能 merge）。
- * - `input`：輸入的格式（服務層的 `*.invalid_input`；`malformed_payload` 本來就不在這些代碼族裡）。
+ * - `input`：輸入的格式（服務層的 `*.invalid_input`、傳輸編碼 `asset.invalid_base64`；`malformed_payload` 本來就不在這些代碼族裡）。
  * - `not_found`：找不到要寫的資源。
  * - `state`：專案、Workspace、資源或變更集的狀態（未初始化、已刪除、讀不懂、封存中、已經是最新、有開啟中的合併變更集）。
  * - `transient`：暫時的失敗或和別人競爭（push 被拒、目標一直在動、結果不明、fetch 或 push 失敗、來源已經移動）。
@@ -86,7 +86,7 @@ export const REJECTION_CODE_RULES: Readonly<Record<string, RejectionCodeRule>> =
 	// Asset（`ASSET_ERROR_HTTP_STATUS`）
 	'asset.invalid_name': 'counted',
 	'asset.invalid_media_type': 'counted',
-	'asset.invalid_base64': 'counted',
+	'asset.invalid_base64': 'input',
 	'asset.empty': 'counted',
 	'asset.too_large': 'counted',
 	'asset.media_type_mismatch': 'counted',
@@ -136,6 +136,36 @@ export const REJECTION_CODE_RULES: Readonly<Record<string, RejectionCodeRule>> =
 	'branch_merge.fetch_failed': 'transient',
 })
 
+/**
+ * 診斷碼的分類（D480）：頂層代碼是 `counted` 時，還要看它底下的診斷。診斷碼列在這裡（狀態、找不到、輸入的格式）的不是規格內容
+ * 或規則造成的；一次被拒的診斷全部是這些時不算。沒有列在這裡的診斷碼當成內容或規則的問題（`counted` 的頂層代碼底下，絕大多數
+ * 診斷是節點、設定的內容檢查）。頂層代碼本身也會出現在診斷裡（服務沒有更細的診斷時補一條同代碼的），照
+ * {@link REJECTION_CODE_RULES} 是 `counted`，所以照樣算；例外是下面標成 `input` 的 `workspace.invalid_change`：它的內容問題都帶
+ * 更細的診斷碼（`workspace.unknown_module`、`workspace.invalid_partition_name`、`workspace.invalid_partition_id`），只剩一條同代碼
+ * 診斷的是輸入的形狀（`settings.ts` 的 `invalidChange`）。
+ */
+export const NON_CONTENT_DIAGNOSTIC_RULES: Readonly<Record<string, Exclude<RejectionCodeRule, 'counted'>>> = Object.freeze({
+	// 語意節點
+	'semantic.node_not_found': 'not_found',
+	'semantic.unreadable_resource': 'state',
+	'semantic.resource_deleted': 'state',
+	'semantic.resource_not_deleted': 'state',
+	'semantic.rank_conflicted': 'state',
+	// 這個 Workspace 沒有章的清單（`batch.ts` 的 `chapters`）：診斷碼就是 `semantic.invalid_batch`，只有這一處。
+	'semantic.invalid_batch': 'state',
+	// Workspace 設定
+	'workspace.invalid_change': 'input',
+	'workspace.not_initialized': 'state',
+	'workspace.already_initialized': 'state',
+	'workspace.settings_unreadable': 'state',
+	'workspace.schema_unsupported': 'state',
+	'workspace.partition_not_found': 'not_found',
+	// 範例資料、主題
+	'fixture.unreadable_resource': 'state',
+	'topic.unreadable_resource': 'state',
+	'topic.unreadable_folder': 'state',
+})
+
 /** 各組的代碼族：報表照頂層代碼分組，算不算還要看 {@link REJECTION_CODE_RULES}。 */
 const FAMILIES: Readonly<Record<RejectionOperation, readonly string[]>> = Object.freeze({
 	write: Object.freeze(['semantic.', 'workspace.', 'asset.', 'fixture.', 'topic.']),
@@ -164,12 +194,14 @@ export function countedRejection(operation: RejectionOperation, reply: RefusalRe
 	if (typeof code !== 'string' || code === '') return undefined
 	if (rejectionGroupOf(code) !== operation || REJECTION_CODE_RULES[code] !== 'counted') return undefined
 	const diagnostics = Array.isArray(reply.body.diagnostics) ? reply.body.diagnostics as readonly unknown[] : []
-	const details = new Set<string>()
+	const codes = new Set<string>()
 	for (const item of diagnostics) {
 		const detail = typeof item === 'object' && item !== null ? (item as { code?: unknown }).code : undefined
-		if (typeof detail === 'string' && detail !== '' && detail !== code) details.add(detail)
+		if (typeof detail === 'string' && detail !== '') codes.add(detail)
 	}
-	return Object.freeze({ code, details: Object.freeze([...details].sort()) })
+	// 診斷全部是狀態、找不到或輸入的格式時不算（見 {@link NON_CONTENT_DIAGNOSTIC_RULES}）。沒有診斷時照頂層代碼。
+	if (codes.size > 0 && [...codes].every(detail => NON_CONTENT_DIAGNOSTIC_RULES[detail] !== undefined)) return undefined
+	return Object.freeze({ code, details: Object.freeze([...codes].filter(detail => detail !== code).sort()) })
 }
 
 /** 被拒的日期：UTC 的 `YYYY-MM-DD`。 */

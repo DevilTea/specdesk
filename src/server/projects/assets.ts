@@ -103,10 +103,7 @@ export type AssetWriteOutcome = Readonly<{ written: boolean; changeSet: ChangeSe
 
 /**
  * 內容二選一：MCP 帶 `contentBase64`（JSON-RPC 裡只能放文字），Workbench 的 HTTP 上傳帶原始位元組 `content`（D251，
- * `assets-http.ts`）。兩個都帶或都沒帶時拒絕。
- */
-/**
- * 內容：MCP 帶 `contentBase64`，HTTP 帶原始位元組 `content`。HTTP 的路由讀 body 時已經超過上限、停下不讀時帶 `oversized`
+ * `assets-http.ts`），兩個都帶或都沒帶時拒絕。HTTP 的路由讀 body 時已經超過上限、停下不讀時帶 `oversized`
  * （`declaredBytes` 是 Content-Length 宣告的大小，沒有宣告時不帶）：權限、名稱和類型照常檢查之後以 `asset.too_large` 拒絕，
  * 和 MCP 的順序、代碼相同（被拒的計數也一樣記，D480）。
  */
