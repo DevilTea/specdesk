@@ -106,10 +106,14 @@ export function snapshotReader(snapshot: WorkspaceSnapshot, collections: readonl
 		return Object.freeze({
 			read,
 			ids,
+			// 一次批次讀全部的檔案（一個 `git cat-file --batch`），不是每個 ID 各讀一次。
 			list: async (listOptions?: Readonly<{ includeDeleted?: boolean }>) => {
+				const paths = (await entries()).map(entry => entry.path)
+				const found = await snapshot.read(paths)
 				const resources: StoredResource[] = []
-				for (const id of await ids()) {
-					const resource = await read(id)
+				for (const path of paths) {
+					const bytes = found.get(path)
+					const resource = bytes && decodeStoredResource(idOf(path), bytes, path)
 					if (resource && (listOptions?.includeDeleted === true || !resource.deleted)) resources.push(resource)
 				}
 				return resources
@@ -148,10 +152,15 @@ export function snapshotReader(snapshot: WorkspaceSnapshot, collections: readonl
 			}
 			return { asset, content: Buffer.from(content) }
 		},
+		// 中繼資料一次批次讀，和集合的 list 相同。
 		list: async (listOptions: Readonly<{ includeDeleted?: boolean }> = {}) => {
+			const ids = await assetIds()
+			const metadata = await snapshot.read(ids.map(assetMetadataPath))
 			const found: StoredAsset[] = []
-			for (const id of await assetIds()) {
-				const asset = await readAsset(id)
+			for (const id of ids) {
+				const path = assetMetadataPath(id)
+				const bytes = metadata.get(path)
+				const asset = bytes && decodeStoredAsset(id, bytes, path)
 				if (asset && (listOptions.includeDeleted === true || !asset.deleted)) found.push(asset)
 			}
 			return found

@@ -20,10 +20,21 @@ import { getServerRuntime } from './runtime'
 
 const id = z.string().min(1).max(100)
 
-export const handoffAtSchema = z.union([
-	z.object({ branch: z.string().min(1).max(255).describe('A long-lived branch (as of the service\'s last fetch): the handoff of merged content.') }).strict(),
-	z.object({ changeSetId: id.describe('An open change set: a preview of the handoff, marked unapproved.') }).strict(),
-]).describe('The source of the handoff (D84): exactly one of branch or changeSetId. There is no default.')
+/**
+ * 來源 `at` 的形狀（D84：`{ branch }` 或 `{ changeSetId }`，二擇一、沒有預設值），交接、語意規格畫面和 MCP 讀內容的工具（Issue #265）共用；
+ * 各自只換說明文字。
+ */
+export function specAtSchema(describe: Readonly<{ branch: string; changeSetId: string }>) {
+	return z.union([
+		z.object({ branch: z.string().min(1).max(255).describe(describe.branch) }).strict(),
+		z.object({ changeSetId: id.describe(describe.changeSetId) }).strict(),
+	])
+}
+
+export const handoffAtSchema = specAtSchema({
+	branch: 'A long-lived branch (as of the service\'s last fetch): the handoff of merged content.',
+	changeSetId: 'An open change set: a preview of the handoff, marked unapproved.',
+}).describe('The source of the handoff (D84): exactly one of branch or changeSetId. There is no default.')
 
 const scope = id.describe('The scope: the internal ID of a Feature, Rule, Scenario or Lifecycle.')
 const detail = z.enum(['summary', 'full']).optional().describe('summary (default): each item has its title, summary and uri. full: each item also has its content, the same as get_semantic_node returns, and so does each Lifecycle and definition.')

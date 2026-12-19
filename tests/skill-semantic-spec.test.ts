@@ -43,11 +43,11 @@ function sourceFiles(dir: string): string[] {
 	})
 }
 
-/** 服務回報的診斷代碼：`code: '<代碼>'` 或 `report('<種類>', '<代碼>'` 寫出來的。 */
+/** 服務回報的診斷代碼：`code: '<代碼>'`、`report('<種類>', '<代碼>'` 或錯誤類別的建構式 `…Error('<代碼>'` 寫出來的。 */
 function reportedCodes(): Set<string> {
 	const codes = new Set<string>()
 	for (const file of sourceFiles(join(root, 'src'))) {
-		for (const match of readFileSync(file, 'utf8').matchAll(/(?:code: |report\('[a-zA-Z]+', )'([a-z][a-zA-Z]*\.[a-z][a-z_]*)'/g)) codes.add(match[1]!)
+		for (const match of readFileSync(file, 'utf8').matchAll(/(?:code: |report\('[a-zA-Z]+', |Error\()'([a-z][a-zA-Z]*\.[a-z][a-z_]*)'/g)) codes.add(match[1]!)
 	}
 	return codes
 }

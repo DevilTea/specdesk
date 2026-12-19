@@ -1,6 +1,7 @@
-import { rm } from 'node:fs/promises'
+import { rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
 
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { createApp, createRouter, toNodeListener } from 'h3'
@@ -24,7 +25,7 @@ import { createAccessGuardHandler } from '../src/server/access/http'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
-import { resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
+import { getTokenService, resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src/server/runtime'
 import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
@@ -44,6 +45,11 @@ import { createCurrentWorkspace } from './support/workspace-layout'
 // (3) 長期分支照 D84 的規則：別的長期分支讀到自己的內容；不是長期分支的拒絕（和 `get_coverage` 同一個代碼）。
 // (4) 什麼都不給、或 `at` 和頂層 `changeSetId` 都給（即使相同）時拒絕：和既有的二擇一參數相同。
 // (5) 以變更集為對象的工具維持頂層 `changeSetId`，不收 `at`（D223）。
+// (6) 在分支上讀，誰能讀、專案狀態照交接和 `get_coverage` 的規則（spec-source.ts：成員、token 重新檢查、`content.read`，29 §8、D122）：
+//     未初始化的專案用 `at: { branch }` 讀和 `get_coverage` 一樣被拒絕（`project.uninitialized`），用 `at: { changeSetId }` 照舊讀得到初始化
+//     變更集（讀取工具是 `changeset.read`）；不是成員、token 撤銷之後，分支的讀取當成找不到專案。
+// (7) 長期分支在服務最近一次 fetch 的位置讀（D84）：遠端有、但還沒 fetch 到的長期分支和 `get_coverage` 一樣回 `semantic.source_not_found`，
+//     fetch 之後讀得到。
 // SQLite 和 PostgreSQL 跑同一份。
 
 // 回應的 JSON 只在測試裡讀，不另外寫型別。
@@ -85,11 +91,19 @@ describe.each(TEST_DATABASE_KINDS)('MCP read tools take at on %s (Issue #265, B3
 	let server: Server
 	let origin: string
 	let adminHeaders: Record<string, string>
-	/** main 上有 {@link SEED}、一份範例資料、一個主題和一個 Asset；`dev` 也是長期分支（停在還沒有內容的 commit）；`feature/x` 不是長期分支。 */
+	/** main 上有 {@link SEED}、一份範例資料、一個主題和一個 Asset；`dev` 也是長期分支（停在還沒有內容的 commit），`release/*` 也是；`feature/x` 不是長期分支。 */
 	let spec: G0Project
 	let ids: Record<string, string>
 	let engineHome: string
 	let client: Client
+	let admin: Awaited<ReturnType<typeof createPasswordAccount>>
+	let services: Parameters<typeof createG0Project>[0]
+
+	async function connect(slug: string, secret: string): Promise<Client> {
+		const connected = new Client({ name: 'specdesk-i265-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
+		await connected.connect(new StreamableHTTPClientTransport(new URL(`${origin}/projects/${slug}/mcp`), { requestInit: { headers: { authorization: `Bearer ${secret}` } } }))
+		return connected
+	}
 
 	async function call(method: string, path: string, headers: Record<string, string>, body?: unknown): Promise<Readonly<{ status: number; body: Json }>> {
 		const response = await fetch(`${origin}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
@@ -136,11 +150,11 @@ describe.each(TEST_DATABASE_KINDS)('MCP read tools take at on %s (Issue #265, B3
 		setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 		await startPlatformDatabase(database.config)
 		engineHome = await makeDirectoryOutsideGit('specdesk-mcp-read-at-engine-')
-		const admin = await createPasswordAccount({ accounts: await getAccountService() })
-		const services = { projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }
+		admin = await createPasswordAccount({ accounts: await getAccountService() })
+		services = { projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }
 		spec = await createG0Project(services, { adminAccountId: admin.id, prepare: async (workTree) => {
 			const engine = new FileNativePersistence({ worktreeRoot: workTree, dataDirectory: engineHome, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, collections: PRODUCT_RESOURCE_COLLECTIONS })
-			await createCurrentWorkspace(engine, { branches: { longLived: ['main', 'dev'], changeSetTargets: ['main', 'dev'], branchMerges: [], defaultTarget: 'main', archive: 'main' } })
+			await createCurrentWorkspace(engine, { branches: { longLived: ['main', 'dev', 'release/*'], changeSetTargets: ['main', 'dev'], branchMerges: [], defaultTarget: 'main', archive: 'main' } })
 			git(workTree, 'add', '-A')
 			git(workTree, 'commit', '-q', '-m', 'workspace')
 			git(workTree, 'branch', 'dev')
@@ -174,8 +188,7 @@ describe.each(TEST_DATABASE_KINDS)('MCP read tools take at on %s (Issue #265, B3
 		adminHeaders = { 'cookie': `${cookie.name}=${cookie.value}`, origin, 'content-type': 'application/json' }
 		const created = await call('POST', `/api/projects/${spec.slug}/tokens`, adminHeaders, { name: 'Agent', type: 'agent', expiresInDays: 30, permissions: ['semantic.write', 'topic.write'] })
 		expect(created.status, JSON.stringify(created.body)).toBe(201)
-		client = new Client({ name: 'specdesk-i265-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
-		await client.connect(new StreamableHTTPClientTransport(new URL(`${origin}/projects/${spec.slug}/mcp`), { requestInit: { headers: { authorization: `Bearer ${created.body.secret as string}` } } }))
+		client = await connect(spec.slug, created.body.secret as string)
 	})
 
 	afterAll(async () => {
@@ -259,6 +272,13 @@ describe.each(TEST_DATABASE_KINDS)('MCP read tools take at on %s (Issue #265, B3
 			for (const [name, args] of reads()) expect(await tool(name, { at: { branch }, ...args }), `${name} ${branch}`).toMatchObject({ isError: true, body: { code: 'semantic.source_not_found' } })
 			expect(await tool('get_coverage', { at: { branch } })).toMatchObject({ isError: true, body: { code: 'semantic.source_not_found' } })
 		}
+		// 沒有這個變更集：讀內容的工具照變更集服務回 change_set.not_found（別名和 at 相同），get_coverage 照來源回 semantic.source_not_found。
+		// 兩邊的代碼不同是現有的行為（PR #281 的 review），skill 寫明。
+		for (const [name, args] of reads()) {
+			expect(await tool(name, { at: { changeSetId: 'nope' }, ...args }), name).toMatchObject({ isError: true, body: { code: 'change_set.not_found' } })
+			expect(await tool(name, { changeSetId: 'nope', ...args }), name).toMatchObject({ isError: true, body: { code: 'change_set.not_found' } })
+		}
+		expect(await tool('get_coverage', { at: { changeSetId: 'nope' } })).toMatchObject({ isError: true, body: { code: 'semantic.source_not_found' } })
 	})
 
 	it('needs exactly one source: neither, or at with the top-level changeSetId (even the same one), is refused (D84)', async () => {
@@ -279,5 +299,84 @@ describe.each(TEST_DATABASE_KINDS)('MCP read tools take at on %s (Issue #265, B3
 		}
 		expect(await tool('write_semantic_nodes', { at: { changeSetId }, operations: [] })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 	})
-})
 
+	it('reads a long-lived branch as of the last fetch: one the remote has but the service has not fetched yet is not found, the same as get_coverage (D84)', async () => {
+		// 只推到遠端，不 fetch（定期 fetch 要等伺服器 start，測試裡不跑）。
+		git(spec.remote.workTree, 'push', '-q', 'origin', 'main:refs/heads/release/1')
+		const release = { at: { branch: 'release/1' } }
+		for (const [name, args] of reads()) {
+			const refused = await tool(name, { ...release, ...args })
+			expect(refused, name).toMatchObject({ isError: true, body: { code: 'semantic.source_not_found' } })
+			expect(refused.body.message, name).toContain('as of the last fetch')
+		}
+		expect(await tool('get_coverage', release)).toMatchObject({ isError: true, body: { code: 'semantic.source_not_found' } })
+		await getServerRuntime().fetcher.fetchNow(spec.projectId)
+		expect((await ok('get_topic', { ...release, topicId: ids.topic })).topic.id).toBe(ids.topic)
+		await ok('get_coverage', release)
+	})
+
+	it('checks who reads a branch and the project state the way get_coverage does; a change set reads as before (29 §8, D122)', async () => {
+		// 未初始化的專案：讀取工具（changeset.read）還在，在分支上讀照 content.read 拒絕，在初始化變更集上照舊讀。
+		const fresh = await createG0Project(services, { adminAccountId: admin.id, prepare: workTree => writeFile(join(workTree, 'README.md'), '# spec\n') })
+		try {
+			await getServerRuntime().fetcher.fetchNow(fresh.projectId)
+			const token = await call('POST', `/api/projects/${fresh.slug}/tokens`, adminHeaders, { name: 'Agent', type: 'agent', expiresInDays: 30, permissions: ['config.write'] })
+			expect(token.status, JSON.stringify(token.body)).toBe(201)
+			const freshClient = await connect(fresh.slug, token.body.secret as string)
+			try {
+				const freshTool = async (name: string, args: Json) => {
+					const result = await freshClient.callTool({ name, arguments: args })
+					return { isError: result.isError === true, body: result.structuredContent as Json }
+				}
+				for (const name of ['get_semantic_outline', 'list_topics', 'list_assets', 'list_fixtures', 'get_coverage'])
+					expect(await freshTool(name, { at: { branch: 'main' } }), name).toMatchObject({ isError: true, body: { code: 'project.uninitialized' } })
+				const opened = await call('POST', `/api/projects/${fresh.slug}/change-sets`, adminHeaders, { title: '初始化' })
+				expect(opened.status, JSON.stringify(opened.body)).toBe(201)
+				const changeSetId = opened.body.changeSet.id as string
+				expect(await freshTool('update_workspace_settings', { changeSetId, change: { op: 'initialize' } })).toMatchObject({ isError: false, body: { written: true } })
+				// 初始化變更集還沒 merge，專案照樣是未初始化：分支照樣拒絕。
+				expect(await freshTool('get_semantic_outline', { at: { branch: 'main' } })).toMatchObject({ isError: true, body: { code: 'project.uninitialized' } })
+				for (const name of ['get_semantic_outline', 'list_topics', 'list_assets', 'list_fixtures']) {
+					const read = await freshTool(name, { at: { changeSetId } })
+					expect(read.isError, `${name} ${JSON.stringify(read.body)}`).toBe(false)
+					expect(await freshTool(name, { changeSetId }), name).toEqual(read)
+				}
+			}
+			finally { await freshClient.close() }
+		}
+		finally { await fresh.remote.dispose() }
+
+		// 誰能讀：分支的讀取每次重新檢查成員和 token（22 §1.2）。直接呼叫服務，才看得到 MCP 驗證 token 之後、讀取之前撤銷的情況。
+		const runtime = getServerRuntime()
+		const changeSetId = (await ok('list_change_sets', {})).changeSets[0].id as string
+		type Actor = Parameters<typeof runtime.branchContent.read>[2]
+		const readBranch = (actor: Actor) => runtime.branchContent.read(spec.projectId, 'main', actor, async reader => (await reader.collection(TOPIC_RESOURCE_KIND).ids()).length)
+		const readChangeSet = (actor: Actor) => runtime.changeSets.read(spec.projectId, changeSetId, actor, async reader => (await reader.collection(TOPIC_RESOURCE_KIND).ids()).length)
+		expect(await readBranch({ kind: 'account', accountId: admin.id })).toBe(1)
+		const outsider = await createPasswordAccount({ accounts: await getAccountService() })
+		await expect(readBranch({ kind: 'account', accountId: outsider.id })).rejects.toMatchObject({ code: 'project.not_found' })
+		await expect(readChangeSet({ kind: 'account', accountId: outsider.id })).rejects.toMatchObject({ code: 'project.not_found' })
+
+		const issued = await call('POST', `/api/projects/${spec.slug}/tokens`, adminHeaders, { name: 'Revoked', type: 'agent', expiresInDays: 30, permissions: [] })
+		expect(issued.status, JSON.stringify(issued.body)).toBe(201)
+		const tokenId = issued.body.token.id as string
+		const viaToken: Actor = { kind: 'account', accountId: admin.id, via: { tokenId, projectId: spec.projectId, permissions: [] } }
+		expect(await readBranch(viaToken)).toBe(1)
+		expect(await readChangeSet(viaToken)).toBe(1)
+		await (await getTokenService()).revoke(spec.projectId, tokenId, { kind: 'account', accountId: admin.id })
+		await expect(readBranch(viaToken)).rejects.toMatchObject({ code: 'project.not_found' })
+		await expect(readChangeSet(viaToken)).rejects.toMatchObject({ code: 'project.not_found' })
+
+		// 透過 MCP：撤銷的 token 在下一次呼叫就被拒絕，不論讀哪裡。
+		const second = await call('POST', `/api/projects/${spec.slug}/tokens`, adminHeaders, { name: 'Revoked MCP', type: 'agent', expiresInDays: 30, permissions: [] })
+		expect(second.status, JSON.stringify(second.body)).toBe(201)
+		const revoked = await connect(spec.slug, second.body.secret as string)
+		try {
+			expect((await revoked.callTool({ name: 'list_topics', arguments: { at: { branch: 'main' } } })).isError).not.toBe(true)
+			await (await getTokenService()).revoke(spec.projectId, second.body.token.id as string, { kind: 'account', accountId: admin.id })
+			await expect(revoked.callTool({ name: 'list_topics', arguments: { at: { branch: 'main' } } })).rejects.toThrow()
+			await expect(revoked.callTool({ name: 'list_topics', arguments: { at: { changeSetId } } })).rejects.toThrow()
+		}
+		finally { await revoked.close() }
+	})
+})
