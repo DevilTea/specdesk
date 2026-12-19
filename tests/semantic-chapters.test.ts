@@ -264,6 +264,34 @@ describe('chapters (11 §6, D457, D460)', () => {
 		expect(await outlineTitles(engine)).toEqual(['old4', 'top', 'old1', 'old2', 'mid', 'old3'])
 	})
 
+	it('places a Feature left in a removed chapter in Ungrouped, as it reads (D460 (4))', async () => {
+		const { engine } = await setup()
+		const chapters = await write(engine, [{ op: 'chapters', list: [{ alias: 'tmp:one', title: 'one' }] }])
+		const one = chapters.aliases['tmp:one']!
+		const made = await write(engine, [feature('X1', { chapter: one }), feature('X2', { chapter: one }), feature('X3', { chapter: one }), feature('Y')])
+		await write(engine, [{ op: 'chapters', list: [], expectedRevision: (await engine.readDocument('chapters'))!.revision }])
+		// 拿掉「one」之後 X1–X3 讀成未分章；它們有 rank，和 Y 照 rank 排（兩組各自配發的 rank，交錯的順序不固定）。
+		const before = await outlineTitles(engine)
+		expect([...before].sort()).toEqual(['X1', 'X2', 'X3', 'Y'])
+		const after = (list: readonly string[], anchor: string, title: string) => list.flatMap(item => item === anchor ? [item, title] : [item])
+		// 預設放最後：排在整組（包括 X1–X3）的後面。
+		await write(engine, [feature('Z')])
+		expect(await outlineTitles(engine)).toEqual([...before, 'Z'])
+		// 放在 X3 後面：X3 在這一組裡，照樣接受。
+		await write(engine, [{ ...feature('W'), place: { after: made.aliases['tmp:X3']! } } as SemanticOperation])
+		expect(await outlineTitles(engine)).toEqual(after([...before, 'Z'], 'X3', 'W'))
+		const ungrouped = await outlineTitles(engine)
+		// 同一批先拿掉章：照這一批的清單算組，那一章的 T1 已經是未分章，放在它後面照樣接受。
+		const two = await write(engine, [{ op: 'chapters', list: [{ alias: 'tmp:two', title: 'two' }], expectedRevision: (await engine.readDocument('chapters'))!.revision }, feature('T1', { chapter: 'tmp:two' })])
+		await write(engine, [
+			{ op: 'chapters', list: [], expectedRevision: (await engine.readDocument('chapters'))!.revision },
+			{ ...feature('V'), place: { after: two.aliases['tmp:T1']! } } as SemanticOperation,
+		])
+		const now = await outlineTitles(engine)
+		expect([...now].sort()).toEqual([...ungrouped, 'T1', 'V'].sort())
+		expect(now[now.indexOf('T1') + 1]).toBe('V')
+	})
+
 	it('keeps chapter and rank out of the digest: moving a Feature makes no referrer affected, and the list is a semantic resource for conflicts and approvals', async () => {
 		const { engine, root, repo } = await setup()
 		const chapters = await write(engine, [{ op: 'chapters', list: [{ alias: 'tmp:one', title: '一' }] }])

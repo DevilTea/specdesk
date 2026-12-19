@@ -588,6 +588,8 @@ class Batch {
 	private diskRules: ReadonlyMap<string, StoredResource> | undefined
 	/** 磁碟上所有讀得懂的 Feature（{@link featureSiblings}）。 */
 	private diskFeatures: ReadonlyMap<string, StoredResource> | undefined
+	/** 寫入前的章清單裡的章 ID（{@link chapterIds}）。 */
+	private diskChapterIds: ReadonlySet<string> | undefined
 	/** 這一批 Rule 的 `expression`（key 檢視），整批套用之後才換成存放的形式（{@link resolveExpressions}）。 */
 	private readonly pendingExpressions = new Map<string, { index: number; input: unknown; existing: unknown }>()
 	/** 這一批 Rule 的 `decisionTable`（key 檢視），整批套用之後才換成存放的形式（{@link resolveExpressions}）。 */
@@ -1605,13 +1607,19 @@ class Batch {
 		return plan.rank
 	}
 
-	/** 同一章（`undefined` 是「未分章」）沒有帶刪除標記的 Feature（這一批的版本優先），不含 `excluding`，依 `rank` 再依 ID 排序（沒有 `rank` 的在最前面，D477）。 */
+	/**
+	 * 同一組沒有帶刪除標記的 Feature（這一批的版本優先），不含 `excluding`，依 `rank` 再依 ID 排序（沒有 `rank` 的在最前面，D477）。
+	 * 組照有效的章算，和讀取一樣（`reads.ts` 的 `effectiveChapter`，D460 第 (4) 點）：`chapter` 指到清單裡沒有的章（例如被拿掉的章）時
+	 * 屬於「未分章」那一組。章的清單是這一批到目前為止的版本（前面有 `chapters` 操作時用它）。
+	 */
 	private async featureSiblings(chapter: string | undefined, excluding: string): Promise<readonly Readonly<{ id: string; rank: string | undefined }>[]> {
 		this.diskFeatures ??= await this.readDisk('feature')
+		const chapters = await this.chapterIds()
+		const effective = (value: unknown) => typeof value === 'string' && chapters.has(value) ? value : undefined
+		const group = effective(chapter)
 		const found = new Map<string, Readonly<{ id: string; rank: string | undefined }>>()
 		const consider = (id: string, data: JsonObject, deleted: boolean) => {
-			const value = data[FEATURE_CHAPTER_FIELD]
-			if (id === excluding || deleted || (typeof value === 'string' ? value : undefined) !== chapter) return
+			if (id === excluding || deleted || effective(data[FEATURE_CHAPTER_FIELD]) !== group) return
 			found.set(id, { id, rank: typeof data.rank === 'string' ? data.rank : undefined })
 		}
 		for (const [id, stored] of this.diskFeatures) {
@@ -1621,6 +1629,20 @@ class Batch {
 			if (working.kind === 'feature') consider(working.id, working.data, working.deleted)
 		}
 		return [...found.values()].sort(compareFeatureRanks)
+	}
+
+	/** 這一批到目前為止的章清單裡的章 ID：前面有 `chapters` 操作時是它寫的清單，否則是寫入前的檔案（D460）。 */
+	private async chapterIds(): Promise<ReadonlySet<string>> {
+		if (this.chapterList) return new Set(chaptersOf(this.chapterList.data).map(item => item.id))
+		if (this.diskChapterIds) return this.diskChapterIds
+		let stored: StoredDocument | undefined
+		try { stored = this.engine.hasDocument(CHAPTERS_RESOURCE_KIND) ? await this.engine.readDocument(CHAPTERS_RESOURCE_KIND) : undefined }
+		catch (error) {
+			if (error instanceof PersistenceError) throw new SemanticBatchError('semantic.unreadable_resource', `semantic/chapters.json cannot be read (${error.code}); it was changed around the service.`, [])
+			throw error
+		}
+		this.diskChapterIds = new Set(chaptersOf(stored?.data).map(item => item.id))
+		return this.diskChapterIds
 	}
 
 	/** 同一個 Feature 底下沒有帶刪除標記的 Rule（這一批的版本優先），不含 `excluding`，依 `rank` 再依 ID 排序。 */
