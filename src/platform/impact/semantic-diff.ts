@@ -115,6 +115,7 @@ export type ImpactPolicy = Readonly<{
 /**
  * 一種資源的位置欄位（{@link ImpactPolicy.positionFields}）。`optionalParent`：沒有上層也是一組（Feature 的「未分章」），進出這一組也算搬移，
  * 從那一組搬出來的 `movedFrom` 是 `null`。`unrankedFirst`：沒有排序鍵的排在組的最前面（D460 之前寫的 Feature，D477），否則排在最後（Rule）。
+ * `unrankedFirst` 是暫時的相容（D477）：移除條件見 docs/plan/spec-migration-record.md §4.8 的相容清單，產品不再用時拿掉這個選項。
  */
 export type PositionField = Readonly<{ parent: string; order: string; optionalParent?: true; unrankedFirst?: true }>
 
@@ -338,7 +339,7 @@ function compareCodeUnits(a: string, b: string): number {
 
 /**
  * 位置的順序：排序鍵再依 ID（和 `rule-rank.ts` 的 `compareRules`、`compareFeatureRanks` 相同的規則；鍵的格式這裡不檢查）。沒有鍵的排在最後，
- * `unrankedFirst` 時排在最前面。
+ * `unrankedFirst` 時排在最前面（這個參數是暫時的相容（D477）：移除條件見 docs/plan/spec-migration-record.md §4.8 的相容清單）。
  */
 function compareOrder(a: Readonly<{ id: string; order?: string }>, b: Readonly<{ id: string; order?: string }>, unrankedFirst = false): number {
 	if (a.order !== undefined && b.order !== undefined) return compareCodeUnits(a.order, b.order) || compareCodeUnits(a.id, b.id)

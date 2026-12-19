@@ -618,7 +618,10 @@ export function effectiveChapter(data: JsonObject, chapterOrder: ReadonlyMap<str
 	return typeof chapter === 'string' && chapterOrder.has(chapter) ? chapter : undefined
 }
 
-/** Feature 的順序（D460）：章的順序（未分章最後），同一章裡依 `rank`、再依 ID；沒有 `rank` 的在最前面（{@link compareFeatureRanks}，D477）。 */
+/**
+ * Feature 的順序（D460）：章的順序（未分章最後），同一章裡依 `rank`、再依 ID；沒有 `rank` 的在最前面（{@link compareFeatureRanks}，D477）。
+ * 沒有 `rank` 的部分是暫時的相容（D477）：移除條件見 docs/plan/spec-migration-record.md §4.8 的相容清單。
+ */
 export function compareFeatures(a: JsonObject, aId: string, b: JsonObject, bId: string, chapterOrder: ReadonlyMap<string, number>): number {
 	const group = (data: JsonObject) => {
 		const chapter = effectiveChapter(data, chapterOrder)
