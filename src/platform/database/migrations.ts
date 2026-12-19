@@ -672,4 +672,27 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 			await db.schema.alterTable('review_decisions').addColumn('binding', 'text').execute()
 		},
 	},
+	{
+		version: 22,
+		name: 'rejection-counts',
+		// D270 的 dogfood 統計：寫入和 merge 被拒的計數表（26 §3〔共識：D283、D462〕）。只記原因代碼 × 日期 × 專案的次數，不記內容；
+		// 另外記從轉移紀錄回填過哪一份（D456 (3)），同一份只回填一次。欄位的意思見 `schema.ts`。不設專案的外鍵：統計是平台層級的紀錄，
+		// 比照 audit log，專案刪除之後照樣留著；dogfood 結束後整張表可以清掉（D283）。這個 migration 只建自己的表格，和其他 migration
+		// 沒有依賴。
+		up: async (db) => {
+			await db.schema.createTable('rejection_counts')
+				.addColumn('project_id', 'text', column => column.notNull())
+				.addColumn('day', 'text', column => column.notNull())
+				.addColumn('code', 'text', column => column.notNull())
+				.addColumn('detail', 'text', column => column.notNull())
+				.addColumn('count', 'bigint', column => column.notNull())
+				.addPrimaryKeyConstraint('rejection_counts_pkey', ['project_id', 'day', 'code', 'detail'])
+				.execute()
+			await db.schema.createTable('rejection_count_backfills')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('project_id', 'text', column => column.notNull())
+				.addColumn('applied_at', 'bigint', column => column.notNull())
+				.execute()
+		},
+	},
 ])

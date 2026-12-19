@@ -28,6 +28,7 @@ import type { SemanticViewService } from '../server/projects/semantic-views'
 import { traceabilitySchema } from '../server/semantic-views-http'
 import { changesQuerySchema, derivedScenariosQuerySchema, evaluateQuerySchema, impactQuerySchema, mcpNodeQuerySchema, namesQuerySchema, nodeReadOptions, outlineQuerySchema, replayEventsQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
+import type { RejectionCountStore } from '../platform/rejections/counts'
 import { configureSchema } from '../server/workspace-settings-http'
 
 /**
@@ -89,6 +90,8 @@ export type McpServices = Readonly<{
 	handoff: () => HandoffService
 	/** Workbench 的語意規格畫面讀的資料；MCP 只用追溯矩陣的測試依據覆蓋（`get_coverage`，D425）。 */
 	semanticViews: () => SemanticViewService
+	/** 寫入被拒的計數表（D283、D462）；沒有給時用伺服器的平台資料庫（還沒有啟動時不記）。 */
+	rejections?: () => Promise<RejectionCountStore>
 }>
 
 type Listing = 'everyone' | 'any-permission' | 'any-write' | 'any-write-or-merge' | `${string}.write`

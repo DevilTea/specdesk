@@ -6,6 +6,7 @@ import type { McpCallContext, McpServices } from '../mcp/tools'
 import { PROJECT_STATE_HTTP_STATUS, projectRefusal } from '../platform/projects/state'
 import type { OptionalModule } from '../platform/workspace/settings'
 import { BODY_DRAIN_BYTES, BODY_DRAIN_MS, readCappedBody } from './capped-body'
+import { getRejectionCountStore } from './platform-projects'
 import { createFixtureService } from './projects/fixtures'
 import { createSemanticService } from './projects/semantic'
 import { createTopicService } from './projects/topics'
@@ -56,6 +57,7 @@ function handlerFor(runtime: ServerRuntime): McpHttpHandler {
 			inbox: () => runtime.inbox,
 			handoff: () => runtime.handoff,
 			semanticViews: () => runtime.semanticViews,
+			rejections: getRejectionCountStore,
 		}
 		const created = createSpecdeskMcpHttpHandler(services)
 		handler = created

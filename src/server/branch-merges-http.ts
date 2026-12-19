@@ -14,7 +14,7 @@ import { getServerRuntime } from './runtime'
  *   沒有外部 commit 時直接推 merge commit，回應 200 `{ kind: 'merged', commit, sourceCommit, recovered }`；有的話開合併變更集，回應
  *   201 `{ kind: 'change_set', changeSet, externalCommits, conflicts }`（之後照變更集的流程核准、merge）。限制沒有通過時 409
  *   `branch_merge.restrictions`，`diagnostics` 列出每一項；同一組有開啟中的合併變更集時 409 `branch_merge.merge_change_set_open`，
- *   帶 `changeSetId`。
+ *   帶 `changeSetId`。被拒時記進計數表的分支合併一組（D480，`rejection-counts.ts`）。
  * - `GET /api/projects/:slug/branches`：Workbench 的分支頁要的資料（P0-18，`BranchOverview`）：遠端的分支、哪些是長期分支、結果還不明的
  *   分支合併。只讀；專案的成員（session 或這個專案的 token），不需要 `branch.merge`。
  * - `POST /api/projects/:slug/branches`：`{ name, from: { branch } | { tag } }` 建立長期分支（`branch.create`），回應 201
@@ -36,7 +36,7 @@ export async function mergeBranchesForHttp(event: H3Event, services: HttpBranchM
 		const result = await services.branchMerges().merge(routeParam(event, 'slug'), body.data, actor)
 		if (result.kind === 'change_set') status = 201
 		return result
-	})
+	}, 200, { countRejections: 'branch_merge' })
 	if (status === 201) setResponseStatus(event, 201)
 	return response
 }

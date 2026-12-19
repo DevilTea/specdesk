@@ -103,9 +103,11 @@ export type AssetWriteOutcome = Readonly<{ written: boolean; changeSet: ChangeSe
 
 /**
  * 內容二選一：MCP 帶 `contentBase64`（JSON-RPC 裡只能放文字），Workbench 的 HTTP 上傳帶原始位元組 `content`（D251，
- * `assets-http.ts`）。兩個都帶或都沒帶時拒絕。
+ * `assets-http.ts`），兩個都帶或都沒帶時拒絕。HTTP 的路由讀 body 時已經超過上限、停下不讀時帶 `oversized`
+ * （`declaredBytes` 是 Content-Length 宣告的大小，沒有宣告時不帶）：權限、名稱和類型照常檢查之後以 `asset.too_large` 拒絕，
+ * 和 MCP 的順序、代碼相同（被拒的計數也一樣記，D480）。
  */
-export type AssetContentInput = Readonly<{ mediaType?: unknown; contentBase64?: unknown; content?: Uint8Array }>
+export type AssetContentInput = Readonly<{ mediaType?: unknown; contentBase64?: unknown; content?: Uint8Array; oversized?: Readonly<{ declaredBytes?: number }> }>
 export type AssetUploadInput = AssetContentInput & Readonly<{ name?: unknown }>
 export type AssetReplaceInput = AssetContentInput & Readonly<{ expectedRevision?: unknown; name?: unknown }>
 
@@ -164,6 +166,7 @@ export function createAssetService(options: AssetServiceOptions): AssetService {
 		const mediaType = normalizeMediaType(input.mediaType)
 		if (mediaType === undefined) throw new AssetError('asset.invalid_media_type', 'mediaType is a type/subtype such as image/png, without parameters.')
 		const max = options.maxBytes()
+		if (input.oversized !== undefined) throw new AssetError('asset.too_large', tooLargeMessage(input.oversized.declaredBytes, max))
 		if (input.content !== undefined) {
 			if (input.contentBase64 !== undefined || !(input.content instanceof Uint8Array)) throw new AssetError('asset.invalid_input', 'Send the content once: as raw bytes over HTTP, or as contentBase64 over MCP.')
 			return { mediaType, content: checkedContent(mediaType, Buffer.from(input.content.buffer, input.content.byteOffset, input.content.byteLength), max) }

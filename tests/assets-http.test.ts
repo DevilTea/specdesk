@@ -9,10 +9,11 @@ import { inferMediaType } from '../app/utils/asset-media-type'
 import { acceptsBinaryBody } from '../src/server/binary-body-routes'
 import { readCappedBody } from '../src/server/capped-body'
 import { replaceAssetForHttp, uploadAssetForHttp } from '../src/server/assets-http'
-import type { AssetService } from '../src/server/projects/assets'
+import { AssetError, tooLargeMessage, type AssetService } from '../src/server/projects/assets'
 
 // 驗收依據（D251，20 §8、24 §1）：Workbench 上傳 Asset 的 body 是原始位元組，大小上限（D249）在讀 body 時就生效，不先整個讀進
-// 記憶體；超過時不呼叫服務。這裡測讀 body 的上限和路由的前置檢查，權限、類型和 revision 的行為在
+// 記憶體；超過時不再讀內容，只告訴服務內容超過上限，由服務照 MCP 的順序（權限、名稱、類型）以 `asset.too_large` 拒絕，和 MCP 一樣
+// 記進被拒的計數（D251「大小上限和類型檢查也相同」、D480）。這裡測讀 body 的上限和路由的前置檢查，權限、類型和 revision 的行為在
 // `platform-projects-assets-http.test.ts` 打真正的伺服器。
 
 /** 假的 request：headers 加上可以分段寫入的 body。 */
@@ -75,19 +76,19 @@ describe('the routes that take raw bytes (D251)', () => {
 		expect(acceptsBinaryBody('POST', 'api/projects/p/change-sets/c/assets')).toBe(false)
 	})
 
-	/** 只有 `maxBytes` 和記下呼叫的假服務；路由在 body 不對時不能呼叫它。 */
+	/** 只有 `maxBytes` 和記下呼叫的假服務；路由在 body 不對時不能呼叫它。內容超過上限（`oversized`）時照真的服務以 `asset.too_large` 拒絕。 */
 	function fakeService(max: number) {
 		const calls: unknown[] = []
+		const answer = (args: unknown[]) => {
+			calls.push(args)
+			const oversized = (args.find(arg => typeof arg === 'object' && arg !== null && 'oversized' in arg) as { oversized?: { declaredBytes?: number } } | undefined)?.oversized
+			if (oversized) throw new AssetError('asset.too_large', tooLargeMessage(oversized.declaredBytes, max))
+			return { written: true }
+		}
 		const service = {
 			maxBytes: () => max,
-			upload: async (...args: unknown[]) => {
-				calls.push(args)
-				return { written: true }
-			},
-			replace: async (...args: unknown[]) => {
-				calls.push(args)
-				return { written: true }
-			},
+			upload: async (...args: unknown[]) => answer(args),
+			replace: async (...args: unknown[]) => answer(args),
 		} as unknown as AssetService
 		return { service, calls }
 	}
@@ -112,7 +113,7 @@ describe('the routes that take raw bytes (D251)', () => {
 		return request => fetch(new Request(request.url.replace('http://localhost', origin), request))
 	}
 
-	it('refuses a body over the limit with 413 asset.too_large before calling the service, chunked bodies included', async () => {
+	it('stops reading a body over the limit and lets the service refuse it with 413 asset.too_large, chunked bodies included', async () => {
 		const { service, calls } = fakeService(8)
 		const handle = await app(service)
 		// 沒有 Content-Length 的串流（chunked）。
@@ -123,8 +124,14 @@ describe('the routes that take raw bytes (D251)', () => {
 		expect(await chunked.json()).toMatchObject({ code: 'asset.too_large', diagnostics: [{ code: 'asset.too_large' }] })
 		const declared = await handle(new Request('http://localhost/p/s/c/a?expectedRevision=r&mediaType=image%2Fpng', { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array(9) }))
 		expect(declared.status).toBe(413)
+		expect(declared.headers.get('connection')).toBe('close')
 		expect((await declared.json() as { message: string }).message).toContain('at most 8 bytes')
-		expect(calls).toEqual([])
+		// 服務拿到的是「超過上限」（有 Content-Length 時帶宣告的大小），不是內容。
+		expect(calls).toEqual([
+			['s', 'c', { name: 'a', mediaType: 'image/png', oversized: {} }, { kind: 'account', accountId: 'a' }],
+			['s', 'c', 'a', { expectedRevision: 'r', mediaType: 'image/png', oversized: expect.any(Object) }, { kind: 'account', accountId: 'a' }],
+		])
+		calls.length = 0
 		// 剛好在上限內的才交給服務，內容是原始位元組，名稱和類型照 query。
 		const fits = await handle(new Request('http://localhost/p/s/c?name=%E5%9C%96.png&mediaType=image%2Fpng', { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]) }))
 		expect(fits.status).toBe(201)

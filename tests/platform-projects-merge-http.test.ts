@@ -29,6 +29,7 @@ import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { createG0Project, type G0Project } from './support/g0'
 import { git } from './support/git'
+import { settledRejectionReport } from './support/rejection-counts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
 // 驗收依據（P0-13）：merge 的 HTTP 介面給 P0-18 的 Workbench 和自動化使用。29 §3、D186（session cookie 的改變狀態請求要帶
@@ -130,6 +131,9 @@ describe('change set merges over HTTP', () => {
 	it('answers each unmet restriction as a diagnostic, and errors as JSON (22 §3, 29 §3)', async () => {
 		const changeSet = await readyChangeSet(['api'], false)
 		const path = `/api/projects/${g0.slug}/change-sets/${changeSet.id as string}/merge`
+		// 被拒的計數表（D283、D462）：merge.restrictions 和沒通過的限制各算一次；輸入、Origin、找不到的變更集不算。
+		const counted = async () => (await settledRejectionReport()).merges.filter(row => row.project.id === g0.projectId).map(row => [row.code, row.count, row.details.map(item => `${item.code} ${item.count}`)])
+		expect(await counted()).toEqual([])
 		const refused = await call('POST', path, adminHeaders, {})
 		expect(refused).toMatchObject({ status: 409, body: { status: 'blocked', code: 'merge.restrictions' } })
 		expect((refused.body.diagnostics as Json[]).map(item => item.code)).toEqual(['merge.approvals', 'approval.category_unsatisfied'])
@@ -138,6 +142,10 @@ describe('change set merges over HTTP', () => {
 		void _origin
 		expect(await call('POST', path, noOrigin, {})).toMatchObject({ status: 403, body: { code: 'request.origin_required' } })
 		expect(await call('POST', `/api/projects/${g0.slug}/change-sets/0193a1b2-0000-7000-8000-000000000000/merge`, adminHeaders, {})).toMatchObject({ status: 404, body: { code: 'change_set.not_found' } })
+		expect(await counted()).toEqual([['merge.restrictions', 1, ['approval.category_unsatisfied 1', 'merge.approvals 1']]])
+		// 用專案 ID 定址的路由被拒也記進同一個專案。
+		expect(await call('POST', `/api/projects/${g0.projectId}/change-sets/${changeSet.id as string}/merge`, adminHeaders, {})).toMatchObject({ status: 409, body: { code: 'merge.restrictions' } })
+		expect(await counted()).toEqual([['merge.restrictions', 2, ['approval.category_unsatisfied 2', 'merge.approvals 2']]])
 	}, 60_000)
 
 	it('refuses Agent tokens and merges with a personal token, recorded as via personal-token; uses the bot identity (22 §1.2, §2, D129, 23 §2 item 4)', async () => {
@@ -156,6 +164,9 @@ describe('change set merges over HTTP', () => {
 	}, 60_000)
 
 	it('answers branch merges and branch creation through the server runtime: diagnostics, Agent tokens, permissions and input (P0-14, 23 §5.1, 22 §1.2)', async () => {
+		// 被拒的計數表（D480）：分支合併另列一組，只算限制沒有通過；權限、Agent token、輸入不算，建立長期分支不算。
+		const counted = async () => (await settledRejectionReport()).branchMerges.filter(row => row.project.id === g0.projectId).map(row => [row.code, row.count, row.details.map(item => `${item.code} ${item.count}`)])
+		expect(await counted()).toEqual([])
 		// 預設的設定只有 main 一條長期分支、沒有允許的分支合併。
 		const refused = await call('POST', `/api/projects/${g0.slug}/branch-merges`, adminHeaders, { source: 'main', target: 'main' })
 		expect(refused).toMatchObject({ status: 403, body: { code: 'auth.scope_denied', requiredKeys: ['branch.merge'] } })
@@ -170,6 +181,8 @@ describe('change set merges over HTTP', () => {
 		expect(await call('POST', `/api/projects/${g0.slug}/branch-merges`, { 'authorization': `Bearer ${agent.body.secret as string}`, 'content-type': 'application/json' }, { source: 'main', target: 'main' })).toMatchObject({ status: 403, body: { code: 'branch_merge.agent_token' } })
 		expect(await call('POST', `/api/projects/${g0.slug}/branches`, adminHeaders, { name: 'release/1.0', from: { branch: 'main' } })).toMatchObject({ status: 409, body: { code: 'branch.not_long_lived' } })
 		expect((await call('POST', `/api/projects/${g0.slug}/branches`, adminHeaders, { name: 'release/1.0', from: { branch: 'main', tag: 'v1' } })).status).toBe(400)
+		expect(await counted()).toEqual([['branch_merge.restrictions', 1, ['branch_merge.direction 1', 'branch_merge.same_branch 1']]])
+		expect((await settledRejectionReport()).merges.filter(row => row.project.id === g0.projectId).some(row => row.code.startsWith('branch_merge.'))).toBe(false)
 	}, 60_000)
 
 	it('lists the branches to any member and any token of this project; others get not found or an invalid credential (P0-18, 22 §1.1)', async () => {
