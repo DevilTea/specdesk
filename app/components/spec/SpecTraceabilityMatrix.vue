@@ -3,7 +3,8 @@ import { computed, onMounted, shallowRef, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
 import type { CoverageAnchorStatus, CoverageCheckMark, CoverageLevelCounts, EvidenceLevel } from '../../../src/platform/semantic/coverage'
-import type { TraceabilityRow } from '../../../src/platform/semantic/traceability-view'
+import type { ExampleTargetCounts, ExampleTargetResult } from '../../../src/platform/semantic/example-targets'
+import type { TraceabilityExampleTarget, TraceabilityRow } from '../../../src/platform/semantic/traceability-view'
 import type { SemanticTraceabilityView } from '../../../src/server/projects/semantic-views'
 import WbLoadError from '../workbench/WbLoadError.vue'
 import { useAction } from '../../composables/useAction'
@@ -23,6 +24,8 @@ import type { SpecSource } from '../../utils/spec-view'
  * - permission 錨點只顯示「事件可達」，不算依據（D264）。
  * - 可以用 Feature 篩選（`feature`，由頁面放在網址上）。Partition 的篩選還沒有：第 1 階段的語意節點沒有 Partition 欄位。
  * - 只顯示現在這個篩選讀到的列：換篩選時不留著上一個篩選的列，後面幾頁只接在同一輪、同一個 commit 的第一頁後面。
+ * - **範例的目標、命中和斷言**（D455 第 (1) 點）：依據欄底下另外列這條規則的主張目標依結果分別幾個，沒有任何目標時寫「只有文字」；每個目標的結果和有關的情境列在
+ *   「檢查的細節」裡。只是報告，不改變這一列算不算有依據。
  */
 const props = defineProps<{
 	source: SpecSource
@@ -128,6 +131,32 @@ const STRONGEST_BADGE: Readonly<Record<EvidenceLevel, Readonly<{ color: 'neutral
 	proved: { color: 'success', icon: 'i-lucide-circle-check' },
 }
 
+/** 主張目標的結果，問題在前：不符、求不出值、缺預期值、沒命中、還沒檢查、經證實走不到、通過。 */
+const TARGET_RESULTS: readonly ExampleTargetResult[] = ['mismatch', 'not_evaluable', 'no_expected', 'not_hit', 'unchecked', 'unreachable', 'passed']
+/** 只列數量不是零的結果。 */
+const targetCounts = (counts: ExampleTargetCounts): string => TARGET_RESULTS.filter(result => counts[result] > 0).map(result => t('spec.matrix.targetCount', { result: label('spec.targetResult', result), count: counts[result] })).join(t('spec.matrix.levelSeparator'))
+/** 結果的語氣：通過是成功，不符是錯誤，經證實走不到是中性，其餘是要注意的。顏色之外一定有圖示和文字。 */
+const targetIcon = (result: ExampleTargetResult): string => result === 'passed' ? 'i-lucide-circle-check' : result === 'mismatch' ? 'i-lucide-circle-x' : result === 'unreachable' ? 'i-lucide-info' : 'i-lucide-circle-alert'
+const targetTone = (result: ExampleTargetResult): string => result === 'passed' ? 'text-success' : result === 'mismatch' ? 'text-error' : result === 'unreachable' ? 'text-muted' : 'text-warning'
+/** 目標的名稱：定義、門檻和分支寫 key，guard 寫條件事件，invariant 錨點寫錨定的位置；都沒有時寫在 Rule 裡的位置。 */
+function targetName(target: TraceabilityExampleTarget): string {
+	if (target.kind === 'guard') return target.eventKey ?? target.event ?? target.path
+	if (target.kind === 'invariant_anchor') return [target.display, target.key].filter(Boolean).join(' ') || target.path
+	if (target.kind === 'threshold') return [target.key, target.operator].filter(Boolean).join(' ') || target.path
+	return target.key ?? target.path
+}
+/** 有關的列：同一個情境、同一種結果合成一筆（情境的 title 和列數）。 */
+function targetRows(target: TraceabilityExampleTarget): readonly Readonly<{ key: string; text: string }>[] {
+	const groups = new Map<string, { title: string; result: ExampleTargetResult; count: number }>()
+	for (const row of target.rows) {
+		const key = `${row.scenarioId}\u0000${row.result}`
+		const found = groups.get(key)
+		if (found) found.count += 1
+		else groups.set(key, { title: row.title || row.scenarioId, result: row.result, count: 1 })
+	}
+	return [...groups].map(([key, group]) => ({ key, text: t('spec.matrix.targetRows', { scenario: group.title, count: group.count, result: label('spec.targetResult', group.result) }) }))
+}
+
 type Detail = Readonly<{ key: string; heading: string; claim: string; assumptions: readonly string[] }>
 /** 一列的「檢查的細節」：每一筆依據和每一個檢查標示，伺服器寫的主張和假設原樣列出（英文）。 */
 function details(row: TraceabilityRow): readonly Detail[] {
@@ -218,6 +247,13 @@ function details(row: TraceabilityRow): readonly Detail[] {
           v-if="props.feature"
           class="text-muted"
         >{{ t('spec.matrix.normalizationWorkspace', { counted: view.workspace.normalization.counted, structured: view.workspace.normalization.structured }) }}</span>
+      </p>
+      <p
+        v-if="view"
+        class="text-sm text-default"
+        data-spec-matrix-targets-summary
+      >
+        {{ t('spec.matrix.targetsSummary', { counts: targetCounts(view.summary.exampleTargets.counts) || t('spec.matrix.targetsNone'), textOnly: view.summary.exampleTargets.textOnly }) }}
       </p>
     </div>
     <p
@@ -328,7 +364,7 @@ function details(row: TraceabilityRow): readonly Detail[] {
                     data-spec-matrix-normalization-hint
                   />
                   <details
-                    v-if="item.details.length || item.row.findings.length"
+                    v-if="item.details.length || item.row.findings.length || item.row.exampleTargets.targets.length"
                     class="text-xs text-muted"
                     data-spec-matrix-details
                   >
@@ -364,6 +400,35 @@ function details(row: TraceabilityRow): readonly Detail[] {
                         data-spec-matrix-finding
                       >
                         {{ diagnosticText(finding) }}
+                      </li>
+                      <li
+                        v-for="(target, index) in item.row.exampleTargets.targets"
+                        :key="`t${index}`"
+                        :data-spec-matrix-target="target.kind"
+                        :data-spec-matrix-target-result="target.result"
+                      >
+                        <span class="flex items-start gap-1">
+                          <UIcon
+                            :name="targetIcon(target.result)"
+                            class="mt-0.5 size-3.5 shrink-0"
+                            :class="targetTone(target.result)"
+                            aria-hidden="true"
+                          />
+                          <!-- 種類、名稱和結果在同一行：結果一定跟著它說的是哪個目標（D265）。 -->
+                          <span><span class="font-medium text-default">{{ label('spec.targetKind', target.kind) }}</span> <code
+                            class="font-mono"
+                            translate="no"
+                          >{{ targetName(target) }}</code>{{ t('spec.matrix.targetResultSeparator') }}<span class="text-default">{{ label('spec.targetResult', target.result) }}</span></span>
+                        </span>
+                        <span
+                          v-for="group in targetRows(target)"
+                          :key="group.key"
+                          class="block"
+                        >{{ group.text }}</span>
+                        <span
+                          v-if="target.suggestions?.length"
+                          class="block"
+                        >{{ t('spec.matrix.targetSuggestions', { count: target.suggestions.length }) }}</span>
                       </li>
                     </ul>
                   </details>
@@ -427,6 +492,12 @@ function details(row: TraceabilityRow): readonly Detail[] {
                       {{ markLabel(mark) }}
                     </li>
                   </ul>
+                  <p
+                    class="mt-1.5 text-xs text-muted"
+                    data-spec-matrix-targets
+                  >
+                    {{ item.row.exampleTargets.textOnly ? t('spec.matrix.textOnly') : t('spec.matrix.targets', { counts: targetCounts(item.row.exampleTargets.counts) }) }}
+                  </p>
                 </td>
                 <td
                   class="px-3 py-2"

@@ -2561,7 +2561,32 @@
       "normalizationWorkspace": "整個 Workspace：{counted} 條裡 {structured} 條",
       "normalizationHint": "數字沒有檢查",
       "more": "載入更多",
-      "shown": "已顯示 {shown} 列，共 {total} 列。"
+      "shown": "已顯示 {shown} 列，共 {total} 列。",
+      "targets": "例子目標：{counts}",
+      "targetsSummary": "例子目標：{counts} · 只有文字的規則 {textOnly} 條",
+      "targetsNone": "沒有",
+      "targetCount": "{result} {count} 個",
+      "textOnly": "只有文字：沒有例子檢查得了的目標（沒有建模，或要人工檢查）",
+      "targetRows": "{scenario}：{result} {count} 列",
+      "targetResultSeparator": "：",
+      "targetSuggestions": "有 {count} 列建議的例子列（預期值照規格填）"
+    },
+    "targetKind": {
+      "formula": "公式",
+      "predicate": "Predicate",
+      "threshold": "門檻",
+      "decision_branch": "決策表分支",
+      "guard": "條件事件",
+      "invariant_anchor": "不變條件錨點"
+    },
+    "targetResult": {
+      "not_hit": "沒命中",
+      "unchecked": "還沒檢查",
+      "unreachable": "經證實走不到",
+      "no_expected": "缺預期值",
+      "not_evaluable": "求不出值",
+      "mismatch": "不符",
+      "passed": "通過"
     },
     "evidence": {
       "scenario": "情境示範",

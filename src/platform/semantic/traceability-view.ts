@@ -4,6 +4,7 @@ import { anchorsOf } from './anchors'
 import type { RuleBoundaryCoverage } from './boundary-coverage'
 import type { CoverageCheckMark, CoverageEvidence, CoverageFinding, CoverageLifecycleCell, CoverageReport, CoverageRowStatus, CoverageScenarioCell, CoverageSummary, EvidenceLevel } from './coverage'
 import { summarizeCoverage, TRACEABILITY_COLUMNS } from './coverage'
+import type { ExampleTarget, ExampleTargetRow, RuleExampleTargets } from './example-targets'
 import { FragmentDisplay } from './fragment-display'
 import { indexSemanticSource } from './index-contributors'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
@@ -28,6 +29,8 @@ import { LIFECYCLE_RESOURCE_KIND } from './schema'
  *   Partition 欄位〔推得：11 §6、D46〕。
  * - `summary` 是篩選之後的列數、有依據的列數、缺口數和依最強層級分別數的有依據的列（D451 第 (6) 點）；`workspace` 是整個 Workspace 的
  *   （和覆蓋回報的 `summary` 相同）。每一列另外帶 `strongestLevel`（依據裡最強的層級，缺口的列沒有）。
+ * - **範例的目標、命中和斷言**（D455 第 (1) 點）：`exampleTargets` 照覆蓋原樣帶出，另外補上顯示用的名稱：有關的列帶 Scenario 的 title，guard 帶條件事件的 key
+ *   （`eventKey`），invariant 錨點帶錨定位置的顯示字串（`display`，和 Lifecycle 欄相同）。
  */
 
 export const DEFAULT_TRACEABILITY_LIMIT = 100
@@ -46,6 +49,17 @@ export type TraceabilityLifecycleCell = CoverageLifecycleCell & Readonly<{
 	predicateKey?: string
 }>
 
+/** 追溯矩陣的一個主張目標：覆蓋的 {@link ExampleTarget} 加上顯示用的名稱。 */
+export type TraceabilityExampleTarget = Omit<ExampleTarget, 'rows'> & Readonly<{
+	rows: readonly (ExampleTargetRow & Readonly<{ title: string }>)[]
+	/** guard 的條件事件的 key。 */
+	eventKey?: string
+	/** invariant 錨點的錨定位置的顯示字串。 */
+	display?: string
+}>
+
+export type TraceabilityExampleTargets = Omit<RuleExampleTargets, 'targets'> & Readonly<{ targets: readonly TraceabilityExampleTarget[] }>
+
 export type TraceabilityRow = Readonly<{
 	rule: Readonly<{ id: string; statement: string }>
 	feature: TraceabilityFeature
@@ -63,6 +77,8 @@ export type TraceabilityRow = Readonly<{
 	normalization: RuleNormalization
 	/** 覆蓋算出來、落在這條 Rule 上的其他診斷（沒涵蓋的邊界和建議的例子列、範圍是空的 invariant 錨點、正規化的提示）。 */
 	findings: readonly CoverageFinding[]
+	/** 範例的目標、命中和斷言（D455 第 (1) 點）：只是報告，不改變這一列算不算有依據。 */
+	exampleTargets: TraceabilityExampleTargets
 }>
 
 export type TraceabilityView = Readonly<{
@@ -158,6 +174,19 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 			...(row.boundaries ? { boundaries: row.boundaries } : {}),
 			normalization: row.normalization,
 			findings: findings.get(row.nodeId) ?? [],
+			exampleTargets: {
+				...row.exampleTargets,
+				targets: row.exampleTargets.targets.map((target) => {
+					const eventKey = target.kind === 'guard' && target.lifecycleId !== undefined ? modelOf(target.lifecycleId)?.eventKey(target.event!) : undefined
+					const shown = target.kind === 'invariant_anchor' ? decorated[target.anchor!]?.display : undefined
+					return {
+						...target,
+						rows: target.rows.map(item => ({ ...item, title: titleOf(scenarios.get(item.scenarioId)?.data) })),
+						...(eventKey !== undefined ? { eventKey } : {}),
+						...(typeof shown === 'string' ? { display: shown } : {}),
+					}
+				}),
+			},
 		})
 	}
 	return {

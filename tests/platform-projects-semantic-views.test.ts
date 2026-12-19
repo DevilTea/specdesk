@@ -334,6 +334,11 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 		expect(r2.scenarios).toEqual([{ scenarioId: ids.s5, title: '依角色開門', examplesMark: { source: 'examples_consistent', claim: expect.stringMatching(/2 row\(s\)/u) } }])
 		expect(r2.marks).toEqual([{ source: 'decision_table_checker', claim: expect.stringMatching(/no gap and no contradiction/u) }])
 		expect(r2.lifecycle).toEqual([])
+		// 範例的目標、命中和斷言（D455 第 (1) 點）：r2 的決策表每個分支都有列命中、預期值一致，有關的列帶情境的 title；其他 Rule 沒有例子檢查得了的目標，標成只有文字。
+		expect(r2.exampleTargets.targets.map((target: Json) => [target.kind, target.result])).toEqual([['decision_branch', 'passed'], ['decision_branch', 'passed']])
+		expect(r2.exampleTargets.targets.flatMap((target: Json) => target.rows.map((item: Json) => [item.scenarioId, item.title, item.result]))).toEqual([[ids.s5, '依角色開門', 'passed'], [ids.s5, '依角色開門', 'passed']])
+		for (const id of [ids.r1!, ids.r3!, ids.r4!, ids.x1!]) expect(rowOf(matrix, id).exampleTargets).toMatchObject({ targets: [], textOnly: true })
+		expect(matrix.summary.exampleTargets).toEqual({ counts: { not_hit: 0, unchecked: 0, unreachable: 0, no_expected: 0, not_evaluable: 0, mismatch: 0, passed: 2 }, textOnly: 4 })
 		// r3：invariant 錨點是從模型推出的路徑上的依據，帶它的假設。
 		const r3 = rowOf(matrix, ids.r3!)
 		expect(r3.evidence).toMatchObject([{ kind: 'invariant_anchor', level: 'structure', lifecycleId: ids.door }])
@@ -643,9 +648,9 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 		const accepted = await call('POST', `/api/projects/${spec.slug}/review-threads/${opened.body.thread.id}/resolve`, adminHeaders, { at: { branch: 'main' }, decision: { body: '櫃檯每天人工核對。', kind: 'accept_as_evidence' } })
 		expect(accepted.status, JSON.stringify(accepted.body)).toBe(200)
 		const after = await onMain('/traceability', { feature: ids.x! })
-		expect(after.summary).toEqual({ counted: 1, covered: 1, gaps: 0, byLevel: { structure: 1, examples: 0, sampled: 0, proved: 0 }, normalization: { counted: 1, structured: 0, notNeeded: 0, hints: 0 } })
+		expect(after.summary).toEqual({ counted: 1, covered: 1, gaps: 0, byLevel: { structure: 1, examples: 0, sampled: 0, proved: 0 }, normalization: { counted: 1, structured: 0, notNeeded: 0, hints: 0 }, exampleTargets: { counts: { not_hit: 0, unchecked: 0, unreachable: 0, no_expected: 0, not_evaluable: 0, mismatch: 0, passed: 0 }, textOnly: 1 } })
 		expect(rowOf(after, ids.x1!)).toMatchObject({ status: 'covered', evidence: [{ kind: 'accepted', decisionId: opened.body.thread.id }] })
-		expect(after.workspace).toEqual({ counted: 5, covered: 4, gaps: 1, byLevel: { structure: 3, examples: 0, sampled: 0, proved: 1 }, normalization: { counted: 5, structured: 3, notNeeded: 0, hints: 0 } })
+		expect(after.workspace).toEqual({ counted: 5, covered: 4, gaps: 1, byLevel: { structure: 3, examples: 0, sampled: 0, proved: 1 }, normalization: { counted: 5, structured: 3, notNeeded: 0, hints: 0 }, exampleTargets: { counts: { not_hit: 0, unchecked: 0, unreachable: 0, no_expected: 0, not_evaluable: 0, mismatch: 0, passed: 2 }, textOnly: 4 } })
 	})
 
 	it('names the source and refuses what it cannot read (D84): no default, long-lived branches and open change sets only, members only', async () => {
