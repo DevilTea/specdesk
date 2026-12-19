@@ -13,7 +13,7 @@ import type { MentionSource } from '../../composables/useMentionCandidates'
 import { useResource } from '../../composables/useResource'
 import { useWorkbenchFeedback } from '../../composables/useWorkbenchFeedback'
 import { useWorkbenchFormat } from '../../composables/useWorkbenchFormat'
-import { contradictionKey, decisionField, decisionKindsFor, decisionRefusalReason, waivableContradictions, type DecisionFormKind } from '../../utils/decision-kinds'
+import { contradictionKey, decisionField, decisionKindsFor, decisionRefusalReason, findingRow, waivableContradictions, type DecisionFormKind } from '../../utils/decision-kinds'
 import { diagnosticText } from '../../utils/diagnostic-copy'
 import { describeFetchError, type FetchErrorDiagnostic } from '../../utils/fetch-error'
 import { mentionsField, type MentionCandidate } from '../../utils/mention-targets'
@@ -32,7 +32,7 @@ import { threadActions, threadAnchorKind, threadAnchorTarget, type ThreadViewer 
  * - **Decision 的種類**（Issue #264，owner 2026-12-17 選定的 B2 a；11 §7.4，D265、D278、D329）：錨定在語意節點或例子列上的留言串，解決時
  *   可以選純文字、接受為驗證依據（只在 Rule 上）或豁免已知矛盾（`utils/decision-kinds.ts`）。豁免要挑一個矛盾：清單是留言串錨定的節點在
  *   `at` 那個版本的已知矛盾（`nodeApi` 的節點檢視的 `contradictions`，錨定在例子列上的只列那一列的），和伺服器記錄時算綁定用的是同一個
- *   版本。有種類的 Decision 說明必填。伺服器照 11 §7.4 拒絕（`review.invalid_input`）時，原因照介面語言顯示在表單裡、伺服器的原句收在
+ *   版本。有種類的 Decision 說明必填。伺服器照 11 §7.4 拒絕（`review.invalid_input`，對得上 11 §7.4 的原因）時，原因照介面語言顯示在表單裡、伺服器的原句收在
  *   「詳細資料」，留言串維持開著、選擇留著，矛盾的清單重新讀。記錄的 Decision 顯示種類和豁免的矛盾（說明被標記刪除時照樣顯示，D298）。
  */
 const props = defineProps<{
@@ -155,9 +155,12 @@ const kinds = computed<readonly DecisionFormKind[]>(() => props.nodeApi === unde
 const decisionKind = shallowRef<DecisionFormKind>('plain')
 const kindItems = computed(() => kinds.value.map(value => ({ value, label: t(`changeSet.threads.decision.kind.${value}.label`), description: t(`changeSet.threads.decision.kind.${value}.description`) })))
 const anchorNode = computed(() => 'node' in props.thread.anchor ? props.thread.anchor : undefined)
-/** 錨定節點在 `at` 那個版本的節點檢視（只要 `contradictions` 和例子列的標題）。選了豁免才讀，每次選都重新讀。 */
+/**
+ * 錨定節點在 `at` 那個版本的節點檢視（只要 `contradictions` 和例子列的標題）。選了豁免才讀：每次選、`at` 改變都重新讀；沒有選豁免時
+ * 不讀，伺服器重新連上時（`useResource` 的重讀）也不會每一串各讀一次。
+ */
 const nodeView = useResource(async () => {
-	if (!props.nodeApi || !anchorNode.value) return undefined
+	if (!props.nodeApi || !anchorNode.value || decisionKind.value !== 'waive') return undefined
 	return await $fetch<SemanticNodeSourceView>(`${props.nodeApi}/${encodeURIComponent(anchorNode.value.node)}`, { query: { ...props.at }, cache: 'no-store' })
 }, t('changeSet.threads.decision.waive.loadError'))
 const waivable = computed(() => waivableContradictions(nodeView.data.value?.contradictions, anchorNode.value?.row))
@@ -194,15 +197,36 @@ watch(decisionKind, (kind) => {
 	refusal.value = undefined
 	if (kind === 'waive') void nodeView.refresh()
 })
+watch(() => JSON.stringify(props.at), () => { if (decisionKind.value === 'waive') void nodeView.refresh() })
+/** 換了要豁免的矛盾或改了說明：之前的拒絕不再適用，拿掉提示（清單重讀時自動清掉的選擇不算）。 */
+function pickContradiction(value: string): void {
+	chosen.value = value
+	refusal.value = undefined
+}
+function editDecision(value: string): void {
+	decision.value = value
+	refusal.value = undefined
+}
+/** 已記錄的豁免的位置（和表單同一種寫法）。 */
+const recordedWhere = computed(() => {
+	const finding = props.thread.decision?.finding
+	if (!finding) return undefined
+	const row = findingRow(finding.path)
+	return contradictionWhere({ path: finding.path, ...(row === undefined ? {} : { row }) })
+})
 
-/** 伺服器照 11 §7.4 拒絕記錄的原因（`review.invalid_input`）：介面語言的句子和伺服器的原句。 */
-const refusal = shallowRef<Readonly<{ reason?: string; headline: string; diagnostics: readonly FetchErrorDiagnostic[] }>>()
+/**
+ * 伺服器照 11 §7.4 拒絕記錄的原因（`review.invalid_input`）：介面語言的句子和伺服器的原句。只有對得上 11 §7.4 列的原因時表單才接手顯示，
+ * 其他的拒絕照舊用錯誤的 toast。
+ */
+const refusal = shallowRef<Readonly<{ reason: string; headline: string; diagnostics: readonly FetchErrorDiagnostic[] }>>()
 function decisionRefused(cause: unknown): boolean {
 	const details = describeFetchError(cause, t('changeSet.threads.resolve.failed'))
 	if (details.code !== 'review.invalid_input') return false
 	const raw = details.diagnostics[0]?.message ?? details.message
 	const reason = decisionRefusalReason(raw)
-	refusal.value = { ...(reason ? { reason } : {}), headline: reason ? t(`changeSet.threads.decision.refusal.${reason}`) : details.message, diagnostics: [{ code: details.code, message: raw }] }
+	if (reason === undefined) return false
+	refusal.value = { reason, headline: t(`changeSet.threads.decision.refusal.${reason}`), diagnostics: [{ code: details.code, message: raw }] }
 	if (decisionKind.value === 'waive') void nodeView.refresh()
 	return true
 }
@@ -317,6 +341,7 @@ async function finalize(): Promise<void> {
             translate="no"
             data-thread-decision-finding
           >{{ thread.decision.finding.code }}</code>
+          · <span data-thread-decision-where>{{ recordedWhere }}</span>
         </template>
       </p>
       <p
@@ -470,18 +495,20 @@ async function finalize(): Promise<void> {
         />
         <UFormField
           v-if="actions.recordDecision"
-          :label="decisionKind === 'plain' ? t('changeSet.threads.decision.label') : t('changeSet.threads.decision.labelRequired')"
+          :label="decisionKind === 'plain' ? t('changeSet.threads.decision.label') : t('changeSet.threads.decision.title')"
           :help="decisionKind === 'plain' ? t('changeSet.threads.decision.help') : t(`changeSet.threads.decision.kind.${decisionKind}.help`)"
           :name="`${uid}-decision`"
           :required="decisionKind !== 'plain'"
         >
           <UTextarea
-            v-model="decision"
+            :model-value="decision"
             class="w-full"
             :rows="2"
             autoresize
             :maxlength="20000"
+            :aria-required="decisionKind === 'plain' ? undefined : 'true'"
             data-thread-decision-input
+            @update:model-value="editDecision(String($event ?? ''))"
           />
         </UFormField>
         <div
@@ -497,12 +524,13 @@ async function finalize(): Promise<void> {
           />
           <WbChoiceGroup
             v-else-if="contradictionItems.length"
-            v-model="chosen"
+            :model-value="chosen"
             :legend="t('changeSet.threads.decision.waive.legend')"
             :description="anchorNode?.row === undefined ? t('changeSet.threads.decision.waive.help') : t('changeSet.threads.decision.waive.helpRow')"
             :items="contradictionItems"
             :disabled="acting.pending.value || nodeView.loading.value"
             data-thread-decision-contradictions
+            @update:model-value="pickContradiction(String($event))"
           />
           <p
             v-else-if="nodeView.loading.value || !nodeView.data.value"
@@ -527,7 +555,7 @@ async function finalize(): Promise<void> {
           role="alert"
           :title="t('changeSet.threads.decision.refusal.title')"
           data-thread-decision-refusal
-          :data-refusal-reason="refusal.reason ?? 'other'"
+          :data-refusal-reason="refusal.reason"
         >
           <template #description>
             <div class="space-y-1">
@@ -538,6 +566,7 @@ async function finalize(): Promise<void> {
         </UAlert>
         <p
           v-if="decisionIncomplete"
+          :id="`${uid}-incomplete`"
           class="text-xs text-muted"
           data-thread-decision-incomplete
         >
@@ -585,6 +614,7 @@ async function finalize(): Promise<void> {
             variant="outline"
             :label="thread.state === 'ready' ? t('changeSet.threads.resolve.buttonReady') : t('changeSet.threads.resolve.button')"
             :disabled="acting.pending.value || decisionIncomplete"
+            :aria-describedby="decisionIncomplete ? `${uid}-incomplete` : undefined"
             data-thread-resolve
             @click="confirming = 'resolve'"
           />

@@ -2066,7 +2066,6 @@
         "deleted": "The explanation of this Decision was marked deleted.",
         "label": "Decision (optional)",
         "help": "The decision recorded when you resolve the thread. It shows later in the history and when the work is handed over. It is recorded only when you resolve.",
-        "labelRequired": "Decision (required)",
         "incomplete": "Write the Decision to resolve the thread with this kind.",
         "incompleteWaive": "Write the Decision and choose the known contradiction to waive to resolve the thread.",
         "kind": {

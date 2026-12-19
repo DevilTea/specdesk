@@ -31,6 +31,13 @@ export function waivableContradictions(contradictions: readonly NodeContradictio
 	return row === undefined ? all : all.filter(item => item.row === row)
 }
 
+const ROW_POSITION = /^\/examples\/rows\/([^/]+)(?:\/|$)/u
+
+/** 豁免的位置在例子列上時那一列的 ID（位置是 `finding.path` 的寫法：例子列寫列 ID，D357）；其他是 undefined。 */
+export function findingRow(path: string): string | undefined {
+	return ROW_POSITION.exec(path)?.[1]
+}
+
 /** 一項已知矛盾在畫面上的識別（挑選時的值）。 */
 export function contradictionKey(item: Pick<NodeContradictionView, 'code' | 'path'>): string {
 	return `${item.code} ${item.path}`
@@ -55,7 +62,7 @@ export function decisionField(input: DecisionFormInput): string | Readonly<{ bod
  * 11 §7.4 列的記錄時拒絕（`review.invalid_input`）和記錄有種類的 Decision 時其他的拒絕原因。伺服器的訊息是英文、寫給 Agent 看的
  * （`src/platform/handoff/waivers.ts` 的 `bindDecision`、`src/server/projects/reviews.ts` 的 `transition`）；畫面照這張表換成介面語言的
  * 句子（`changeSet.threads.decision.refusal.<key>`），原句收在「詳細資料」。對不上的照 `review.invalid_input` 的通用句子顯示。
- * tests/decision-kinds.test.ts 用伺服器實際的拒絕訊息檢查每一項都對得上。
+ * tests/workbench-decision-kinds.test.ts 用伺服器實際的拒絕訊息檢查每一項都對得上。
  */
 const REFUSALS: readonly (readonly [RegExp, string])[] = [
 	[/^A (?:waive|accept_as_evidence) Decision is recorded on a thread anchored on a semantic node or on a row of an examples table/u, 'notOnNode'],

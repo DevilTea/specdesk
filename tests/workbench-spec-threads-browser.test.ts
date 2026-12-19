@@ -386,10 +386,17 @@ describe('the kind of Decision when resolving a thread on a node (Issue #264; 11
 			const resolve = item.locator('[data-thread-resolve]')
 			expect(await resolve.isDisabled()).toBe(true)
 			expect(await item.locator('[data-thread-decision-incomplete]').innerText()).toContain('choose the known contradiction to waive')
+			// 停用的原因連到按鈕；說明欄標成必填（標籤只用必填的記號，不另外寫「必填」的文字）。
+			const reasonId = await item.locator('[data-thread-decision-incomplete]').getAttribute('id')
+			expect(reasonId).toBeTruthy()
+			expect(await resolve.getAttribute('aria-describedby')).toBe(reasonId)
+			expect(await item.locator('[data-thread-decision-input]').getAttribute('aria-required')).toBe('true')
+			expect(await item.getByText('Decision (required)').count()).toBe(0)
 			await item.locator('[data-thread-decision-input]').fill('Visitors are fixed in the next version; hand over as the table says.')
 			expect(await resolve.isDisabled()).toBe(true)
 			await options.first().click()
 			expect(await resolve.isDisabled()).toBe(false)
+			expect(await resolve.getAttribute('aria-describedby')).toBeNull()
 			await resolve.click()
 			await dialog(page).waitFor()
 			expect(await dialog(page).innerText()).toContain('recorded as a waiver of the contradiction you chose')
@@ -407,6 +414,8 @@ describe('the kind of Decision when resolving a thread on a node (Issue #264; 11
 			expect(await recorded.locator('[data-thread-decision-kind]').getAttribute('data-thread-decision-kind')).toBe('waive')
 			expect(await recorded.innerText()).toContain('Waiver of a known contradiction')
 			expect(await recorded.locator('[data-thread-decision-finding]').innerText()).toBe('example.mismatch')
+			// 位置和表單同一種寫法。
+			expect(await recorded.locator('[data-thread-decision-where]').innerText()).toBe('Example row “\u2068訪客\u2069”')
 
 			// 錨定在沒有矛盾的那一列上的留言串：只看那一列，沒有可以豁免的。
 			const onAdmin = await openThread({ node: ids.s3!, row: admin.id }, { branch: 'main' }, 'Is the admin row fine?')
@@ -472,6 +481,14 @@ describe('the kind of Decision when resolving a thread on a node (Issue #264; 11
 			await options.first().waitFor({ timeout: 15_000 })
 			await options.first().click()
 			await item.locator('[data-thread-decision-input]').fill('Leave it for now.')
+			// 對不上 11 §7.4 原因的 `review.invalid_input`：表單不接手，照舊用錯誤的 toast。
+			await page.route(url => url.pathname === `/api/projects/${slug}/review-threads/${threadId}/resolve`, route => route.fulfill({ status: 400, json: { code: 'review.invalid_input', message: 'Some other check refused this.' } }), { times: 1 })
+			await item.locator('[data-thread-resolve]').click()
+			await dialog(page).waitFor()
+			await dialog(page).getByRole('button', { name: 'Resolve', exact: true }).click()
+			// 側邊開著時 toast 區在 aria-hidden 底下，照文字找（朗讀區另外有一份，取第一個）。
+			await page.getByText('Some other check refused this.', { exact: true }).first().waitFor({ timeout: 15_000 })
+			expect(await item.locator('[data-thread-decision-refusal]').count()).toBe(0)
 			// 挑了之後，Agent 在這個變更集把那一列改對了：那個版本已經沒有這個矛盾。
 			const read = await mcp('get_semantic_node', { changeSetId, id: ids.s3 })
 			const data = structuredClone(read.node.data) as { examples: { rows: { title: string; expect: Record<string, string> }[] } }
@@ -493,10 +510,45 @@ describe('the kind of Decision when resolving a thread on a node (Issue #264; 11
 			// 清單重新讀過：這個版本沒有矛盾了。
 			await item.locator('[data-thread-decision-nothing]').waitFor({ timeout: 15_000 })
 			expect(await item.locator('[data-thread-resolve]').isDisabled()).toBe(true)
+			// 清單重讀時自動清掉的選擇不會拿掉提示；改了說明之後，之前的拒絕不再適用。
+			expect(await refusal.count()).toBe(1)
+			await item.locator('[data-thread-decision-input]').fill('Leave it for now, really.')
+			await refusal.waitFor({ state: 'detached', timeout: 15_000 })
 		}
 		finally {
 			await close(context, page)
 			await api('POST', `/api/projects/${slug}/change-sets/${changeSetId}/abandon`)
+		}
+	}, 120_000)
+
+	it('reads no node view for a thread where waiving is not chosen, even when the server comes back after a lost request', async () => {
+		const threads = [] as string[]
+		for (const body of ['First?', 'Second?', 'Third?']) threads.push(await openThread({ node: ids.s3! }, { branch: 'main' }, body))
+		const { context, page } = await signedIn()
+		try {
+			const panel = await openNode(page, ids.s3!)
+			for (const id of threads) await panel.locator(`[data-review-thread="${id}"] [data-thread-decision-kind-choice]`).waitFor({ timeout: 15_000 })
+			// 留言串讀的節點檢視只帶來源（節點檢視本身另外帶 lifecycleViews）。
+			let reads = 0
+			page.on('request', (request) => {
+				const url = new URL(request.url())
+				if (url.pathname === `/api/projects/${slug}/semantic/nodes/${ids.s3}` && !url.searchParams.has('lifecycleViews')) reads += 1
+			})
+			// 讓一次留言串清單的請求拿不到回應：畫面記成伺服器連不上；之後任何 API 請求有回應（或 /api/health 回應）就重新連上、重讀每一份資料，
+			// 包括這份清單（第二次請求）。
+			await page.route(url => url.pathname === `/api/projects/${slug}/review-threads`, route => route.abort('connectionrefused'), { times: 1 })
+			let listings = 0
+			page.on('requestfinished', (request) => { if (new URL(request.url()).pathname === `/api/projects/${slug}/review-threads`) listings += 1 })
+			await panel.locator('[data-thread-filter] [data-choice="all"]').click()
+			await expect.poll(() => listings, { timeout: 30_000 }).toBeGreaterThanOrEqual(1)
+			await page.waitForTimeout(1_500)
+			expect(reads).toBe(0)
+			// 選了豁免才讀那一串的。
+			await panel.locator(`[data-review-thread="${threads[0]}"] [data-thread-decision-kind-choice] [data-choice="waive"]`).click()
+			await expect.poll(() => reads, { timeout: 15_000 }).toBe(1)
+		}
+		finally {
+			await close(context, page)
 		}
 	}, 120_000)
 })

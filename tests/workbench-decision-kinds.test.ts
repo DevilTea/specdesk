@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
-import { contradictionKey, DECISION_REFUSAL_KEYS, decisionField, decisionKindsFor, decisionRefusalReason, waivableContradictions } from '../app/utils/decision-kinds'
+import { contradictionKey, DECISION_REFUSAL_KEYS, decisionField, decisionKindsFor, decisionRefusalReason, findingRow, waivableContradictions } from '../app/utils/decision-kinds'
 import { bindDecision, type KnownContradiction, type WaiverEvaluator } from '../src/platform/handoff/waivers'
 import type { DecisionBind } from '../src/platform/reviews/decision-binding'
 
@@ -118,5 +118,14 @@ describe('the reasons the server refuses to record a Decision, in the UI languag
 			const catalog = JSON.parse(await readFile(new URL(`../app/i18n/locales/${locale}.json`, import.meta.url), 'utf8')) as { changeSet: { threads: { decision: { refusal: Record<string, string> } } } }
 			for (const key of DECISION_REFUSAL_KEYS) expect(catalog.changeSet.threads.decision.refusal[key], `${locale} ${key}`).toBeTruthy()
 		}
+	})
+})
+
+describe('where a recorded waiver is (11 §7.4: the position is the row ID on an example row, D357)', () => {
+	it('reads the row of a position on an example row, and nothing elsewhere', () => {
+		expect(findingRow(`/examples/rows/${ROW}/expect/a`)).toBe(ROW)
+		expect(findingRow(`/examples/rows/${ROW}`)).toBe(ROW)
+		expect(findingRow('/eventPath/events/1')).toBeUndefined()
+		expect(findingRow('/anchors/sha256:aa')).toBeUndefined()
 	})
 })
