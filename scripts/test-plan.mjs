@@ -59,6 +59,7 @@ export const POSTGRES_TEST_FILES = Object.freeze([
 	'tests/platform-projects-last-valid-settings.test.ts',
 	'tests/platform-projects-lifecycle.test.ts',
 	'tests/platform-projects-mcp.test.ts',
+	'tests/platform-projects-mcp-read-at.test.ts',
 	'tests/platform-projects-merge-basics.test.ts',
 	'tests/platform-projects-merge-crash-and-queue.test.ts',
 	'tests/platform-projects-merge-settlement.test.ts',

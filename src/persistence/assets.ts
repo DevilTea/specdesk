@@ -234,22 +234,30 @@ export class AssetStore {
 	}
 
 	private decode(id: string, bytes: Buffer, path: string): StoredAsset {
-		const value = parseResourceJsonBytes(bytes, path)
-		if (!isJsonObject(value))
-			throw new PersistenceError('persistence.invalid_resource', `Asset ${path} is not a JSON object.`)
-		if (value.id !== id) {
-			throw new PersistenceError('persistence.identity_mismatch', `Asset ${path} must keep id exactly equal to its directory identity.`, {
-				diagnostics: [{ code: 'identity.directory_id_mismatch', path: '/id', message: `Asset identity must exactly match ${basename(path.slice(0, -ASSET_METADATA_FILENAME.length - 1))}.` }],
-			})
-		}
-		if (Object.hasOwn(value, 'deleted') && value.deleted !== true)
-			throw new PersistenceError('persistence.invalid_resource', `Asset ${path} has a deleted marker that is not true.`)
-		const metadata = Object.fromEntries(Object.entries(value).filter(([key]) => !RESERVED_FIELDS.includes(key)))
-		const validation = validateAssetMetadata(metadata)
-		if (!validation.ok)
-			throw new PersistenceError('persistence.invalid_resource', `Asset ${path} has invalid metadata.`, { diagnostics: validation.diagnostics })
-		return { id, deleted: value.deleted === true, metadata: validation.value, revision: revisionForBytes(bytes) }
+		return decodeStoredAsset(id, bytes, path)
 	}
+}
+
+/**
+ * `asset.json` 的位元組解讀成 {@link StoredAsset}。儲存引擎和從 Git 物件讀的唯讀檢視（`src/server/projects/branch-reader.ts`）共用，
+ * 兩邊讀到的中繼資料和 revision 相同。
+ */
+export function decodeStoredAsset(id: string, bytes: Uint8Array, path: string): StoredAsset {
+	const value = parseResourceJsonBytes(bytes, path)
+	if (!isJsonObject(value))
+		throw new PersistenceError('persistence.invalid_resource', `Asset ${path} is not a JSON object.`)
+	if (value.id !== id) {
+		throw new PersistenceError('persistence.identity_mismatch', `Asset ${path} must keep id exactly equal to its directory identity.`, {
+			diagnostics: [{ code: 'identity.directory_id_mismatch', path: '/id', message: `Asset identity must exactly match ${basename(path.slice(0, -ASSET_METADATA_FILENAME.length - 1))}.` }],
+		})
+	}
+	if (Object.hasOwn(value, 'deleted') && value.deleted !== true)
+		throw new PersistenceError('persistence.invalid_resource', `Asset ${path} has a deleted marker that is not true.`)
+	const metadata = Object.fromEntries(Object.entries(value).filter(([key]) => !RESERVED_FIELDS.includes(key)))
+	const validation = validateAssetMetadata(metadata)
+	if (!validation.ok)
+		throw new PersistenceError('persistence.invalid_resource', `Asset ${path} has invalid metadata.`, { diagnostics: validation.diagnostics })
+	return { id, deleted: value.deleted === true, metadata: validation.value, revision: revisionForBytes(bytes) }
 }
 
 function metadataOf(input: AssetContentInput): AssetMetadata {

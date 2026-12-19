@@ -8,7 +8,8 @@ import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from '../../platform/semant
 import { DERIVED_FROM_FIELD, LIFECYCLE_RESOURCE_KIND, SEMANTIC_RESOURCE_KINDS, type SemanticStoredKind } from '../../platform/semantic/schema'
 import { TOPIC_DIRECTORY, TOPIC_RESOURCE_KIND, TopicValidationError, topicAssetRefs, type TopicStatus } from '../../platform/topics/topic'
 import type { AssetReferenceSource } from './assets'
-import type { ChangeSetReader, ChangeSetService, ChangeSetView, WriteContext } from './change-sets'
+import { readContentAt, sourceLabel, type BranchContentReader, type ContentAt, type ContentReader } from './branch-reader'
+import type { ChangeSetService, ChangeSetView, WriteContext } from './change-sets'
 
 /**
  * 主題的服務（P1-09；10 §2–§4、24 §1「主題的寫入工具」；D63、D64、D58、D130、D143、D230）。
@@ -79,8 +80,9 @@ export type TopicService = Readonly<{
 	update(idOrSlug: string, changeSetId: string, topicId: string, input: TopicUpdateInput, actor: ProjectActor): Promise<TopicWriteOutcome>
 	remove(idOrSlug: string, changeSetId: string, topicId: string, input: TopicRevisionInput, actor: ProjectActor): Promise<TopicWriteOutcome>
 	restore(idOrSlug: string, changeSetId: string, topicId: string, input: TopicRevisionInput, actor: ProjectActor): Promise<TopicWriteOutcome>
-	list(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: TopicListOptions): Promise<Readonly<{ topics: readonly TopicView[]; diagnostics: readonly Diagnostic[] }>>
-	get(idOrSlug: string, changeSetId: string, topicId: string, actor: ProjectActor): Promise<TopicRead>
+	/** 讀取的來源是變更集（ID），或 MCP 的 `at`（也可以是長期分支，要建立服務時給 `branches`；Issue #265）。 */
+	list(idOrSlug: string, at: ContentAt, actor: ProjectActor, options?: TopicListOptions): Promise<Readonly<{ topics: readonly TopicView[]; diagnostics: readonly Diagnostic[] }>>
+	get(idOrSlug: string, at: ContentAt, topicId: string, actor: ProjectActor): Promise<TopicRead>
 }>
 
 const CONTENT_FIELDS = ['title', 'summary', 'userStories', 'links', 'references', 'status'] as const
@@ -165,7 +167,7 @@ async function readAll(collection: Readonly<{ ids(): Promise<readonly string[]>;
 	return found
 }
 
-export function createTopicService(options: Readonly<{ changeSets: () => ChangeSetService }>): TopicService {
+export function createTopicService(options: Readonly<{ changeSets: () => ChangeSetService; branches?: () => BranchContentReader }>): TopicService {
 	async function write(idOrSlug: string, changeSetId: string, actor: ProjectActor, id: string, run: (engine: FileNativePersistence, context: WriteContext) => Promise<StoredResource>): Promise<TopicWriteOutcome> {
 		let stored: StoredResource | undefined
 		try {
@@ -221,17 +223,17 @@ export function createTopicService(options: Readonly<{ changeSets: () => ChangeS
 			})
 	}
 
-	async function readIn<T>(idOrSlug: string, changeSetId: string, actor: ProjectActor, id: string, run: (reader: ChangeSetReader) => Promise<T>): Promise<T> {
+	async function readIn<T>(idOrSlug: string, at: ContentAt, actor: ProjectActor, id: string, run: (reader: ContentReader) => Promise<T>): Promise<T> {
 		try {
-			return await options.changeSets().read(idOrSlug, changeSetId, actor, run)
+			return await readContentAt(options.changeSets(), options.branches, idOrSlug, at, actor, run)
 		}
 		catch (error) {
 			throw translated(error, id)
 		}
 	}
 
-	async function list(idOrSlug: string, changeSetId: string, actor: ProjectActor, listOptions: TopicListOptions = {}): Promise<Readonly<{ topics: readonly TopicView[]; diagnostics: readonly Diagnostic[] }>> {
-		return readIn(idOrSlug, changeSetId, actor, '(list)', reader => reader.snapshot(async (source) => {
+	async function list(idOrSlug: string, at: ContentAt, actor: ProjectActor, listOptions: TopicListOptions = {}): Promise<Readonly<{ topics: readonly TopicView[]; diagnostics: readonly Diagnostic[] }>> {
+		return readIn(idOrSlug, at, actor, '(list)', reader => reader.snapshot(async (source) => {
 			const diagnostics: Diagnostic[] = []
 			const topics = (await readAll(source.collection(TOPIC_RESOURCE_KIND), TOPIC_DIRECTORY, diagnostics))
 				.filter(stored => (listOptions.includeDeleted === true || !stored.deleted) && (listOptions.status === undefined || stored.data.status === listOptions.status))
@@ -240,10 +242,10 @@ export function createTopicService(options: Readonly<{ changeSets: () => ChangeS
 		}))
 	}
 
-	async function get(idOrSlug: string, changeSetId: string, topicId: string, actor: ProjectActor): Promise<TopicRead> {
-		return readIn(idOrSlug, changeSetId, actor, topicId, reader => reader.snapshot(async (source) => {
+	async function get(idOrSlug: string, at: ContentAt, topicId: string, actor: ProjectActor): Promise<TopicRead> {
+		return readIn(idOrSlug, at, actor, topicId, reader => reader.snapshot(async (source) => {
 			const stored = isUuidV7(topicId) ? await source.collection(TOPIC_RESOURCE_KIND).read(topicId) : undefined
-			if (!stored) throw new TopicError('topic.not_found', `No topic ${JSON.stringify(topicId)} in this change set.`)
+			if (!stored) throw new TopicError('topic.not_found', `No topic ${JSON.stringify(topicId)} in ${sourceLabel(at)}.`)
 			const derivedBy: TopicRead['derivedBy'][number][] = []
 			const diagnostics: Diagnostic[] = []
 			// 每種語意資源（包括名詞）和 Lifecycle 都可以帶 derivedFrom（11 §7.3〔推得：D250〕）。這裡直接讀這幾個集合，不用衍生索引的 `referencesTo`：
@@ -280,7 +282,7 @@ export function createTopicService(options: Readonly<{ changeSets: () => ChangeS
  */
 export const TOPIC_ASSET_REFERENCES: AssetReferenceSource = Object.freeze({
 	name: 'topic.references',
-	referencedAssetIds: (reader: ChangeSetReader) => reader.snapshot(async (source) => {
+	referencedAssetIds: (reader: ContentReader) => reader.snapshot(async (source) => {
 		const ids = new Set<string>()
 		for (const topic of await readAll(source.collection(TOPIC_RESOURCE_KIND), TOPIC_DIRECTORY, [])) {
 			if (topic.deleted) continue

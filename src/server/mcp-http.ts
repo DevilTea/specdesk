@@ -38,9 +38,11 @@ const handlers = new WeakMap<ServerRuntime, McpHttpHandler>()
 function handlerFor(runtime: ServerRuntime): McpHttpHandler {
 	let handler = handlers.get(runtime)
 	if (!handler) {
-		const semantic = createSemanticService({ changeSets: () => runtime.changeSets })
-		const fixtures = createFixtureService({ changeSets: () => runtime.changeSets })
-		const topics = createTopicService({ changeSets: () => runtime.changeSets })
+		// 讀內容的工具也可以在長期分支上讀（`at: { branch }`，Issue #265）；HTTP 的路由只讀變更集，不給 `branches`。
+		const branches = () => runtime.branchContent
+		const semantic = createSemanticService({ changeSets: () => runtime.changeSets, branches })
+		const fixtures = createFixtureService({ changeSets: () => runtime.changeSets, branches })
+		const topics = createTopicService({ changeSets: () => runtime.changeSets, branches })
 		const services: McpServices = {
 			projects: runtime.projectService,
 			tokens: runtime.tokens,

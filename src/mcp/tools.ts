@@ -16,7 +16,8 @@ import type { AssetService } from '../server/projects/assets'
 import type { ChangeSetService } from '../server/projects/change-sets'
 import type { FixtureService } from '../server/projects/fixtures'
 import type { HandoffService } from '../server/projects/handoff'
-import { handoffToolSchema } from '../server/handoff-http'
+import type { SpecAt } from '../server/projects/spec-source'
+import { handoffToolSchema, specAtSchema } from '../server/handoff-http'
 import type { TopicService } from '../server/projects/topics'
 import type { InboxService } from '../server/projects/inbox'
 import { inboxQuerySchema } from '../server/inbox-http'
@@ -32,11 +33,16 @@ import { configureSchema } from '../server/workspace-settings-http'
 /**
  * P0-17 的 MCP 工具目錄（24 §1；D46、D54、D117、D122、D165、D179、D223）。
  *
- * **每個工具只是服務的薄包裝**：輸入用 HTTP 介面同一份 schema（再加上 `changeSetId`），呼叫同一個服務方法，回傳和 HTTP
+ * **每個工具只是服務的薄包裝**：輸入用 HTTP 介面同一份 schema（再加上 `changeSetId`，讀內容的工具是 `at`），呼叫同一個服務方法，回傳和 HTTP
  * 回應一樣的 body。權限、專案狀態、鎖和操作紀錄都在服務裡判斷（`src/server/projects/*`），所以同一個 token 透過 MCP 不會
  * 比透過 HTTP 多做任何事。工具清單的篩選只是給 Agent 的方便，不是權限的依據。
  *
  * **D223**：MCP 沒有 session，寫入和變更集操作的工具一律帶 `changeSetId`，沒有預設的變更集。
+ *
+ * **讀內容的工具收 `at`**（Issue #265，owner 2026-12-17 選定的 B3 a'；24 §1 把參數留給實作決定，D165）：`at` 是 `{ changeSetId }` 或
+ * `{ branch }`（長期分支，`branch-reader.ts`），讀 main 不用先開變更集；沒有預設值（D84）。舊的頂層 `changeSetId` 暫時當成
+ * `at: { changeSetId }` 的別名（{@link READ_SOURCE}）。以變更集為對象的工具（validate、`get_changes`、`get_impact`、影響確認、寫入和變更集
+ * 操作）照 D223 維持頂層的 `changeSetId`。
  *
  * **不提供的工具**：核准、merge、分支合併、建立長期分支（22 §2：MCP 不提供不能授予 Agent token 的動作）；token 的管理（22 §1.2：
  * 不能用 token 管理 token）；專案的 G0（24 §1）；用本機的內容覆蓋遠端備份和解除自稱的 merge（由人判斷，D209、D218）；Review 留言串的
@@ -102,6 +108,28 @@ export type McpTool = Readonly<{
 }>
 
 const changeSetId = z.string().min(1).max(100).describe('The change set ID (D223: there is no default change set).')
+/**
+ * 讀內容的工具讀哪一份（Issue #265，B3 a'）：`at`，或舊的頂層 `changeSetId`（`at: { changeSetId }` 的別名，暫時保留）。兩個都給時拒絕，
+ * 不論是否相同：和既有的二擇一參數相同（`get_semantic_node` 的 id 和 key、`get_impact` 的 refs 和 base、交接的 uri 和 at）。
+ */
+const READ_SOURCE = {
+	at: specAtSchema({
+		branch: 'A long-lived branch such as main, as of the service\'s last fetch: reading it needs no change set.',
+		changeSetId: 'A change set: its current content.',
+	}).optional().describe('What to read (D84, no default): exactly one of branch or changeSetId.'),
+	changeSetId: z.string().min(1).max(100).optional().describe('Older spelling of at: { changeSetId }, still accepted for now. Give at or changeSetId, not both.'),
+}
+const ONE_READ_SOURCE = { message: 'Name what to read with at: { branch } or { changeSetId } (D84, no default). The top-level changeSetId is the older spelling of at: { changeSetId }: give at or changeSetId, not both.' }
+const hasOneReadSource = (value: Readonly<{ at?: unknown; changeSetId?: unknown }>) => (value.at === undefined) !== (value.changeSetId === undefined)
+/** 讀取的來源；schema 已經確定 `at` 和 `changeSetId` 剛好一個。 */
+const readSourceOf = (input: Readonly<{ at?: SpecAt; changeSetId?: string }>): SpecAt => input.at ?? { changeSetId: input.changeSetId! }
+/** 讀取的來源，和去掉 `at`、`changeSetId` 之後的其他參數。 */
+function splitReadSource<T extends Readonly<{ at?: SpecAt; changeSetId?: string }>>(input: T): readonly [SpecAt, Omit<T, 'at' | 'changeSetId'>] {
+	const { at, changeSetId: legacy, ...rest } = input
+	return [at ?? { changeSetId: legacy! }, rest]
+}
+/** 讀內容的工具的說明最後都帶這一段：主要用途在前面，來源的細節在 `at` 參數的說明裡。 */
+const READ_AT = ' Reads at: { branch } (a long-lived branch such as main; no change set needed) or { changeSetId }; the top-level changeSetId is the older spelling of at: { changeSetId }. A revision read on a branch equals the one in a change set synced to the same commit when the change set has not changed that resource.'
 const fixtureId = fixtureIdSchema
 const fixtureName = z.string().max(1000).describe('The display name: one line, 1–200 characters.')
 const fixtureValue = z.unknown().describe('The dataset itself: any JSON value. The stored file (indented JSON) is at most 2 MiB, so deeply nested values hold less.')
@@ -329,27 +357,27 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	// Asset（P1-07；20 §8、24 §1「Asset 的寫入工具」；D154：有任何一個內容分類的撰寫權限就能寫，所以列出條件是 `any-write`）。
 	tool({
 		name: 'list_assets',
-		title: 'List the Assets in a change set',
-		description: 'Lists the Assets (shared binary files such as screenshots, sketches and logos) in a change set, without their content: id, name, mediaType, size, digest and the revision to pass as expectedRevision. Deleted Assets are left out unless includeDeleted is true. unreferenced: true lists only the Assets no resource refers to (candidates for soft deletion; nothing is cleaned up automatically). References from topics (their references) count; topic files that cannot be read count as referring to nothing, and validate_change_set reports them.',
+		title: 'List the Assets',
+		description: 'Lists the Assets (shared binary files such as screenshots, sketches and logos) in at, without their content: id, name, mediaType, size, digest and the revision to pass as expectedRevision. Deleted Assets are left out unless includeDeleted is true. unreferenced: true lists only the Assets no resource refers to (candidates for soft deletion; nothing is cleaned up automatically). References from topics (their references) count; topic files that cannot be read count as referring to nothing, and validate_change_set reports them.' + READ_AT,
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
-		input: z.object({ changeSetId, ...listAssetsQuerySchema.shape }).strict(),
-		run: async (input, context, services) => ({ assets: await services.assets().list(context.projectId, input.changeSetId, context.actor, { includeDeleted: input.includeDeleted === true, unreferenced: input.unreferenced === true }) }),
+		input: z.object({ ...READ_SOURCE, ...listAssetsQuerySchema.shape }).strict().refine(hasOneReadSource, ONE_READ_SOURCE),
+		run: async (input, context, services) => ({ assets: await services.assets().list(context.projectId, readSourceOf(input), context.actor, { includeDeleted: input.includeDeleted === true, unreferenced: input.unreferenced === true }) }),
 	}),
 	tool({
 		name: 'get_asset',
-		title: 'Read an Asset in a change set',
-		description: 'Returns one Asset in a change set: its metadata and revision, and with includeContent: true its content as base64 (contentBase64).',
+		title: 'Read an Asset',
+		description: 'Returns one Asset in at: its metadata and revision, and with includeContent: true its content as base64 (contentBase64).' + READ_AT,
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
-		input: z.object({ changeSetId, assetId: assetIdSchema, includeContent: z.boolean().optional() }).strict(),
+		input: z.object({ ...READ_SOURCE, assetId: assetIdSchema, includeContent: z.boolean().optional() }).strict().refine(hasOneReadSource, ONE_READ_SOURCE),
 		run: async (input, context, services) => {
-			if (input.includeContent !== true) return { asset: await services.assets().get(context.projectId, input.changeSetId, input.assetId, context.actor) }
-			const read = await services.assets().content(context.projectId, input.changeSetId, input.assetId, context.actor)
+			if (input.includeContent !== true) return { asset: await services.assets().get(context.projectId, readSourceOf(input), input.assetId, context.actor) }
+			const read = await services.assets().content(context.projectId, readSourceOf(input), input.assetId, context.actor)
 			return { asset: read.asset, contentBase64: read.content.toString('base64') }
 		},
 	}),
@@ -413,75 +441,75 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	// 語意節點（P1-03；24 §1「語意節點的批次寫入工具」：一個批次寫入工具加上幾個聚焦的讀取工具，D67、D250）。
 	tool({
 		name: 'get_semantic_outline',
-		title: 'Outline the semantic spec in a change set',
-		description: 'Lists the Stories, Features, Scenarios, nouns and Lifecycles in a change set by kind and ID: each with its revision (for expectedRevisions), title and relations (motivates, demonstrates), a noun with its key; each Feature with its Rules in order (rank, then ID): their IDs, revisions, statements (display text: each reference shown as the display text of its target) and constrains. Deleted resources and Rules (a Rule of a deleted Feature counts as deleted) are left out unless includeDeleted is true. Pages with cursor and limit; read full content with get_semantic_node.',
+		title: 'Outline the semantic spec',
+		description: 'Lists the Stories, Features, Scenarios, nouns and Lifecycles in at by kind and ID: each with its revision (for expectedRevisions), title and relations (motivates, demonstrates), a noun with its key; each Feature with its Rules in order (rank, then ID): their IDs, revisions, statements (display text: each reference shown as the display text of its target) and constrains. Deleted resources and Rules (a Rule of a deleted Feature counts as deleted) are left out unless includeDeleted is true. Pages with cursor and limit; read full content with get_semantic_node.' + READ_AT,
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
-		input: z.object({ changeSetId, ...outlineQuerySchema.shape }).strict(),
+		input: z.object({ ...READ_SOURCE, ...outlineQuerySchema.shape }).strict().refine(hasOneReadSource, ONE_READ_SOURCE),
 		run: async (input, context, services) => {
-			const { changeSetId: id, ...options } = input
-			return services.semantic().outline(context.projectId, id, context.actor, options)
+			const [source, options] = splitReadSource(input)
+			return services.semantic().outline(context.projectId, source, context.actor, options)
 		},
 	}),
 	tool({
 		name: 'get_semantic_node',
 		title: 'Read one semantic node',
-		description: 'Returns one node by internal ID: a Story, Feature, Rule, Scenario, noun or Lifecycle with its whole content; or a noun by its key instead of id (case-insensitive; only nouns that are not deleted have a name, D341; when two live nouns share the name, which validate reports as an error, it refuses with semantic.name_ambiguous and lists their IDs). A Feature also carries rules, its Rules in order (rank, then ID). A Lifecycle\'s data is the key view (11 §7.2): elements keyed by key with their id inside, references written as keys; write it back as read to replace it. A Lifecycle also carries lifecycle: the behavior digest (keys and wording are left out, D323, D339), the Lifecycle model checks (model warnings, assertion results, check incomplete) and the integration checks (missing event titles, initiators or state narratives, a transient step with one outcome, an empty state machine, states a user alone cannot finish from, nondeterminism in the folded view), none of which block writing (D241); each finding has a kind (unfinished, checkIncomplete, knownContradiction, coverageGap or information; 11 §7.4, D265, D276), left out where the RFC has not classified it yet; their paths point into the stored element format (/machines/<machine id>/…) and their messages name elements by key. lifecycleViews [diagrams, folded, enabled, config] adds lifecycleViews: one state diagram per FSM member, the folded abstract view, the available events table (11 §7.5) and the Config with keys as names. References into a Lifecycle (Rule anchors, decision table Lifecycle conditions and guards, Scenario eventPath events) are read as { id, key }; an anchor also carries display, its path as text such as merge=unknown, and the predicate of an invariant anchor is read by name when the name resolves back to it (11 §7.3). A Scenario with an eventPath also carries replay: the events replayed on the Lifecycle from its initial state (walked with the reached states, blocked at a step with the events that could happen there, unknown when the Lifecycle check did not finish, or unresolved when an event is missing), its diagnostics and whether it marks the demonstrated Rules as checked (11 §6, §7.5). A Scenario\'s examples is the key view write_semantic_nodes takes (columns and row cells by name, enum values by value, states by key; IDs where a name would not resolve back), and a value placeholder reads {{value:<column>}} in stepsText; the node also carries examples.rows, each row computed the way validate checks it (expected columns, guarded events on the eventPath, the decision tables the row gives every input of, and its position; the same as evaluate_expressions with scenario), left out when the Scenario is deleted or its examples table has validate errors. A Scenario with an examples table that is not deleted also carries boundaries (D425): one entry per Rule it demonstrates or its rows reach (via demonstrates, examples), only for Rules with a threshold or a declared range end: rule { id, statement }, boundaries (that Rule\'s boundary coverage over every example row in the Workspace that reaches it: rows, thresholds and domainEnds { covered, total }, uncovered, claim) and findings, only that Rule\'s uncovered boundaries (example.boundary_uncovered, information only, D328) with suggestions: suggested example rows with inputs filled (noun, key, title, value) and the expectation left for you to fill from the requirement (D347); unreachable lists boundaries no input can reach, suggestionsSkipped those left without suggestions when the shared sampling budget ran out. The same computation as the Workbench Rule view and the boundaries and findings of get_coverage, which lists the Rule\'s other coverage findings too and writes the suggested rows by noun ID only. A Rule with a decision table also carries decisionTableCheck (D425): the findings of the decision table check (the same as validate_change_set reports for it, paths under /decisionTable) and analysis (status; whether a gap or a contradiction exists, with a witness; the regions of gaps, overlaps and contradictions; unreachable and ineffective rows; the region each row matches and decides; each output value\'s region; each guard\'s occurs and absent regions). Each region is { boxes, total }: boxes are when entries in the key view, at most ' + `${DECISION_TABLE_REGION_BOX_LIMIT} per region, and overlaps, contradictions and each output's value groups list at most ${DECISION_TABLE_REGION_GROUP_LIMIT} groups; total` + ' is the real count. These three are read from the change set\'s latest write (its head commit), so a write that lands between the two reads can make them newer than the node itself. A noun also carries referencedBy (D425): the nodes that reference it or its fields and enum values (id, kind, deleted, title, relations, elements); truncated means its local relation graph hit the limit, so the list may be incomplete. resource is the node\'s own resource with the revision to pass in expectedRevisions (a Rule has its own revision). A deleted node is returned with deleted: true (a Rule of a deleted Feature also with parentDeleted: true: restore the Feature); a Feature\'s deleted Rules are listed only with includeDeletedRules. A Rule statement and a noun definition are fragments, [{ text } | { ref: <id> }] (D324); a Rule statement may also hold { number: "<text>" } and { plain: "<text>" } fragments, read as stored (D413), and a Rule whose statement text has digits not marked as either also carries unmarkedNumbers: [{ fragment: <index of the text fragment>, numbers: [{ start, text }] }], the same items validate reports as semantic.text_number_unmarked. On read each reference fragment also carries kind (rule, noun, or the wrong kind it names), key (a noun), display (a Rule: the first line of its statement, cut short, with Rules inside shown as … and nouns by title; a noun: its title; D258) and status (deleted, or missing with the ID as display); the node also carries statementText or definitionText, the whole display text. The text of each Scenario step (given, when, then) is fragments the same way, and a Scenario also carries stepsText: { given, when, then }, the display text of each step. Write data back as read: those fields are ignored on write.',
+		description: 'Returns one node by internal ID: a Story, Feature, Rule, Scenario, noun or Lifecycle with its whole content; or a noun by its key instead of id (case-insensitive; only nouns that are not deleted have a name, D341; when two live nouns share the name, which validate reports as an error, it refuses with semantic.name_ambiguous and lists their IDs). A Feature also carries rules, its Rules in order (rank, then ID). A Lifecycle\'s data is the key view (11 §7.2): elements keyed by key with their id inside, references written as keys; write it back as read to replace it. A Lifecycle also carries lifecycle: the behavior digest (keys and wording are left out, D323, D339), the Lifecycle model checks (model warnings, assertion results, check incomplete) and the integration checks (missing event titles, initiators or state narratives, a transient step with one outcome, an empty state machine, states a user alone cannot finish from, nondeterminism in the folded view), none of which block writing (D241); each finding has a kind (unfinished, checkIncomplete, knownContradiction, coverageGap or information; 11 §7.4, D265, D276), left out where the RFC has not classified it yet; their paths point into the stored element format (/machines/<machine id>/…) and their messages name elements by key. lifecycleViews [diagrams, folded, enabled, config] adds lifecycleViews: one state diagram per FSM member, the folded abstract view, the available events table (11 §7.5) and the Config with keys as names. References into a Lifecycle (Rule anchors, decision table Lifecycle conditions and guards, Scenario eventPath events) are read as { id, key }; an anchor also carries display, its path as text such as merge=unknown, and the predicate of an invariant anchor is read by name when the name resolves back to it (11 §7.3). A Scenario with an eventPath also carries replay: the events replayed on the Lifecycle from its initial state (walked with the reached states, blocked at a step with the events that could happen there, unknown when the Lifecycle check did not finish, or unresolved when an event is missing), its diagnostics and whether it marks the demonstrated Rules as checked (11 §6, §7.5). A Scenario\'s examples is the key view write_semantic_nodes takes (columns and row cells by name, enum values by value, states by key; IDs where a name would not resolve back), and a value placeholder reads {{value:<column>}} in stepsText; the node also carries examples.rows, each row computed the way validate checks it (expected columns, guarded events on the eventPath, the decision tables the row gives every input of, and its position; the same as evaluate_expressions with scenario), left out when the Scenario is deleted or its examples table has validate errors. A Scenario with an examples table that is not deleted also carries boundaries (D425): one entry per Rule it demonstrates or its rows reach (via demonstrates, examples), only for Rules with a threshold or a declared range end: rule { id, statement }, boundaries (that Rule\'s boundary coverage over every example row in the Workspace that reaches it: rows, thresholds and domainEnds { covered, total }, uncovered, claim) and findings, only that Rule\'s uncovered boundaries (example.boundary_uncovered, information only, D328) with suggestions: suggested example rows with inputs filled (noun, key, title, value) and the expectation left for you to fill from the requirement (D347); unreachable lists boundaries no input can reach, suggestionsSkipped those left without suggestions when the shared sampling budget ran out. The same computation as the Workbench Rule view and the boundaries and findings of get_coverage, which lists the Rule\'s other coverage findings too and writes the suggested rows by noun ID only. A Rule with a decision table also carries decisionTableCheck (D425): the findings of the decision table check (the same as validate_change_set reports for it, paths under /decisionTable) and analysis (status; whether a gap or a contradiction exists, with a witness; the regions of gaps, overlaps and contradictions; unreachable and ineffective rows; the region each row matches and decides; each output value\'s region; each guard\'s occurs and absent regions). Each region is { boxes, total }: boxes are when entries in the key view, at most ' + `${DECISION_TABLE_REGION_BOX_LIMIT} per region, and overlaps, contradictions and each output's value groups list at most ${DECISION_TABLE_REGION_GROUP_LIMIT} groups; total` + ' is the real count. In a change set these three are read from its latest write (its head commit), so a write that lands between the two reads can make them newer than the node itself; on a branch both come from the same commit. A noun also carries referencedBy (D425): the nodes that reference it or its fields and enum values (id, kind, deleted, title, relations, elements); truncated means its local relation graph hit the limit, so the list may be incomplete. resource is the node\'s own resource with the revision to pass in expectedRevisions (a Rule has its own revision). A deleted node is returned with deleted: true (a Rule of a deleted Feature also with parentDeleted: true: restore the Feature); a Feature\'s deleted Rules are listed only with includeDeletedRules. A Rule statement and a noun definition are fragments, [{ text } | { ref: <id> }] (D324); a Rule statement may also hold { number: "<text>" } and { plain: "<text>" } fragments, read as stored (D413), and a Rule whose statement text has digits not marked as either also carries unmarkedNumbers: [{ fragment: <index of the text fragment>, numbers: [{ start, text }] }], the same items validate reports as semantic.text_number_unmarked. On read each reference fragment also carries kind (rule, noun, or the wrong kind it names), key (a noun), display (a Rule: the first line of its statement, cut short, with Rules inside shown as … and nouns by title; a noun: its title; D258) and status (deleted, or missing with the ID as display); the node also carries statementText or definitionText, the whole display text. The text of each Scenario step (given, when, then) is fragments the same way, and a Scenario also carries stepsText: { given, when, then }, the display text of each step. Write data back as read: those fields are ignored on write.' + READ_AT,
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
-		input: z.object({ changeSetId, ...mcpNodeQuerySchema.shape }).strict().refine(value => (value.id === undefined) !== (value.key === undefined), { message: 'Give id or key, not both.' }),
+		input: z.object({ ...READ_SOURCE, ...mcpNodeQuerySchema.shape }).strict().refine(hasOneReadSource, ONE_READ_SOURCE).refine(value => (value.id === undefined) !== (value.key === undefined), { message: 'Give id or key, not both.' }),
 		run: async (input, context, services) => {
-			const { changeSetId: id, ...query } = input
+			const [source, query] = splitReadSource(input)
 			return query.key !== undefined
-				? services.semantic().nodeByKey(context.projectId, id, query.key, context.actor, nodeReadOptions(query))
-				: services.semantic().node(context.projectId, id, query.id!, context.actor, nodeReadOptions(query))
+				? services.semantic().nodeByKey(context.projectId, source, query.key, context.actor, nodeReadOptions(query))
+				: services.semantic().node(context.projectId, source, query.id!, context.actor, nodeReadOptions(query))
 		},
 	}),
 	tool({
 		name: 'search_semantic_nodes',
-		title: 'Search the semantic spec in a change set',
-		description: 'Finds nodes whose text contains query (case-insensitive): titles, summaries, Story fields, Rule statements, Scenario step texts, noun keys and definitions, Lifecycle subjects, event titles and state narratives, and notes. Rule statements and noun definitions are matched by their display text, so a Rule is found by the title of a noun it refers to (D324). Returns each match with its kind, ID, the matching fields, its resource and a label (a Rule: its statement display text); deleted nodes (and the Rules of a deleted Feature) are left out.',
+		title: 'Search the semantic spec',
+		description: 'Finds nodes whose text contains query (case-insensitive): titles, summaries, Story fields, Rule statements, Scenario step texts, noun keys and definitions, Lifecycle subjects, event titles and state narratives, and notes. Rule statements and noun definitions are matched by their display text, so a Rule is found by the title of a noun it refers to (D324). Returns each match with its kind, ID, the matching fields, its resource and a label (a Rule: its statement display text); deleted nodes (and the Rules of a deleted Feature) are left out.' + READ_AT,
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
-		input: z.object({ changeSetId, ...searchQuerySchema.shape }).strict(),
+		input: z.object({ ...READ_SOURCE, ...searchQuerySchema.shape }).strict().refine(hasOneReadSource, ONE_READ_SOURCE),
 		run: async (input, context, services) => {
-			const { changeSetId: id, ...options } = input
-			return services.semantic().search(context.projectId, id, context.actor, options)
+			const [source, options] = splitReadSource(input)
+			return services.semantic().search(context.projectId, source, context.actor, options)
 		},
 	}),
 	// 公式、Predicate 和名詞的型別（W-03d；設計第三版 §5：查名稱、試算，D328 第 3 點、D341）。
 	tool({
 		name: 'find_semantic_names',
 		title: 'List names in the Workspace namespace',
-		description: 'Lists the names in the Workspace namespace of a change set (11 §2, D324): nouns, formulas, predicates and decision tables that are not deleted (a deleted definition holds no name, D341), filtered by prefix (case-insensitive) and kinds. Each name has its kind, id, holder (the noun itself, or the Rule that holds the formula, predicate or decision table), title, type (a summary such as integer, decimal(2), money TWD(0), enum(3), list(2 fields)), currency and unit (the normal unit text such as 1/kg, never the currency) when it has them, and referencedBy (how many other resources refer to it, a noun counting references to its fields and enum values). Sorted by name; total counts all matches.',
+		description: 'Lists the names in the Workspace namespace in at (11 §2, D324): nouns, formulas, predicates and decision tables that are not deleted (a deleted definition holds no name, D341), filtered by prefix (case-insensitive) and kinds. Each name has its kind, id, holder (the noun itself, or the Rule that holds the formula, predicate or decision table), title, type (a summary such as integer, decimal(2), money TWD(0), enum(3), list(2 fields)), currency and unit (the normal unit text such as 1/kg, never the currency) when it has them, and referencedBy (how many other resources refer to it, a noun counting references to its fields and enum values). Sorted by name; total counts all matches.' + READ_AT,
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
-		input: z.object({ changeSetId, ...namesQuerySchema.shape }).strict(),
+		input: z.object({ ...READ_SOURCE, ...namesQuerySchema.shape }).strict().refine(hasOneReadSource, ONE_READ_SOURCE),
 		run: async (input, context, services) => {
-			const { changeSetId: id, ...options } = input
-			return services.semantic().names(context.projectId, id, context.actor, options)
+			const [source, options] = splitReadSource(input)
+			return services.semantic().names(context.projectId, source, context.actor, options)
 		},
 	}),
 	tool({
 		name: 'evaluate_expressions',
 		title: 'Compute formulas, predicates and decision tables on given values',
-		description: 'Computes formulas, predicates and decision tables of a change set (by name or ID) on values you give for the nouns they read; nothing is written (D328). A decision table\'s formula and predicate columns are computed from the same noun values, and its Lifecycle columns take states; its result has status decided, gap or contradiction, the rules (keys) that matched and that decided, and the outputs by output key (enum values by value), or failed with a code (INPUT_DOMAIN for a value outside a column\'s domain or an infeasible combination). Values are written like the JSON Schema made from the noun: numbers as decimal strings without units or currency (they come from the noun type), enum values by value, a list as objects keyed by field key. Each result has the value (decimal string, boolean or enum value), its type, currency and unit (normal unit text, never the currency), or failed with a code (for example DIVISION_BY_ZERO or RESULT_OUT_OF_RANGE). comparisons: true also lists each comparison computed and its two sides. When a formula or predicate does not compile or a value does not fit, results is empty and diagnostics says why. Expected values in examples come from the requirements: use this to check a formula, never to fill in an expected value (claim repeats this). scenario (a Scenario ID) also computes every row of its examples table the way validate does (W-03f): each expected column with the expected and computed value and a status (consistent, mismatch, infeasible, outOfRange, notEvaluable, gap or incomplete), each guarded conditional event on its eventPath and whether the decision produces it, each decision table the row gives every input of with whether it falls in a declared infeasible combination (tables: consistent, infeasible, notEvaluable or incomplete; D380), and the row\'s position; definitions and inputs may then be left out. When the Scenario has no examples table, is deleted or its examples table has validate errors, rows is left out and unavailable (noExamples, deleted or invalid) with reason says why.',
+		description: 'Computes formulas, predicates and decision tables in at (by name or ID) on values you give for the nouns they read; nothing is written (D328). A decision table\'s formula and predicate columns are computed from the same noun values, and its Lifecycle columns take states; its result has status decided, gap or contradiction, the rules (keys) that matched and that decided, and the outputs by output key (enum values by value), or failed with a code (INPUT_DOMAIN for a value outside a column\'s domain or an infeasible combination). Values are written like the JSON Schema made from the noun: numbers as decimal strings without units or currency (they come from the noun type), enum values by value, a list as objects keyed by field key. Each result has the value (decimal string, boolean or enum value), its type, currency and unit (normal unit text, never the currency), or failed with a code (for example DIVISION_BY_ZERO or RESULT_OUT_OF_RANGE). comparisons: true also lists each comparison computed and its two sides. When a formula or predicate does not compile or a value does not fit, results is empty and diagnostics says why. Expected values in examples come from the requirements: use this to check a formula, never to fill in an expected value (claim repeats this). scenario (a Scenario ID) also computes every row of its examples table the way validate does (W-03f): each expected column with the expected and computed value and a status (consistent, mismatch, infeasible, outOfRange, notEvaluable, gap or incomplete), each guarded conditional event on its eventPath and whether the decision produces it, each decision table the row gives every input of with whether it falls in a declared infeasible combination (tables: consistent, infeasible, notEvaluable or incomplete; D380), and the row\'s position; definitions and inputs may then be left out. When the Scenario has no examples table, is deleted or its examples table has validate errors, rows is left out and unavailable (noExamples, deleted or invalid) with reason says why.' + READ_AT,
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
-		input: z.object({ changeSetId, ...evaluateQuerySchema.shape }).strict(),
+		input: z.object({ ...READ_SOURCE, ...evaluateQuerySchema.shape }).strict().refine(hasOneReadSource, ONE_READ_SOURCE),
 		run: async (input, context, services) => {
-			const { changeSetId: id, ...query } = input
-			return services.semantic().evaluate(context.projectId, id, context.actor, query)
+			const [source, query] = splitReadSource(input)
+			return services.semantic().evaluate(context.projectId, source, context.actor, query)
 		},
 	}),
 	tool({
@@ -527,29 +555,29 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'get_derived_scenarios',
 		title: 'Derive Scenarios and test paths from a Lifecycle',
-		description: 'Computes the Scenarios and test paths derived from a Lifecycle model in a change set (11 §7.5); nothing is written or stored. coverage effects (default) gives one shortest case per distinct event effect (Lifecycle effects coverage); global one per reachable edge; compact drops a case whose path is a strict prefix of another. Each scenario has its stable path id (a digest of the Lifecycle ID and the event IDs, D338, D348; renaming keys keeps it), tags @spec:lifecycle:<id> and @spec:path:<path id>, events as { id, key }, given (the states reached before the last event, as paths such as merge=unknown) and then (the states the last event changes; for a self-loop, the receiving members\' states). file is the derived .feature (Given: state narratives, When: the last event\'s title, Then: narratives of the changed states), in language (default en); includeFile: false leaves it out. scenarios is paged: limit (default 100) and cursor (nextCursor of the previous page); cases counts them all. status truncated means the case limit (counted before compaction) or the check budget was reached and only part is listed; unavailable means the Lifecycle model check did not finish, so there are no paths. claim says what the paths are: planned from the model, not executed tests. A deleted Lifecycle is still read, with lifecycle.deleted: true.',
+		description: 'Computes the Scenarios and test paths derived from a Lifecycle model in at (11 §7.5); nothing is written or stored. coverage effects (default) gives one shortest case per distinct event effect (Lifecycle effects coverage); global one per reachable edge; compact drops a case whose path is a strict prefix of another. Each scenario has its stable path id (a digest of the Lifecycle ID and the event IDs, D338, D348; renaming keys keeps it), tags @spec:lifecycle:<id> and @spec:path:<path id>, events as { id, key }, given (the states reached before the last event, as paths such as merge=unknown) and then (the states the last event changes; for a self-loop, the receiving members\' states). file is the derived .feature (Given: state narratives, When: the last event\'s title, Then: narratives of the changed states), in language (default en); includeFile: false leaves it out. scenarios is paged: limit (default 100) and cursor (nextCursor of the previous page); cases counts them all. status truncated means the case limit (counted before compaction) or the check budget was reached and only part is listed; unavailable means the Lifecycle model check did not finish, so there are no paths. claim says what the paths are: planned from the model, not executed tests. A deleted Lifecycle is still read, with lifecycle.deleted: true.' + READ_AT,
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
-		input: z.object({ changeSetId, ...derivedScenariosQuerySchema.shape }).strict(),
+		input: z.object({ ...READ_SOURCE, ...derivedScenariosQuerySchema.shape }).strict().refine(hasOneReadSource, ONE_READ_SOURCE),
 		run: async (input, context, services) => {
-			const { changeSetId: id, ...options } = input
-			return services.semantic().derivedScenarios(context.projectId, id, context.actor, options)
+			const [source, options] = splitReadSource(input)
+			return services.semantic().derivedScenarios(context.projectId, source, context.actor, options)
 		},
 	}),
 	tool({
 		name: 'replay_event_path',
 		title: 'Replay events on a Lifecycle model',
-		description: 'Replays public events (each its key or element ID) in order from the initial state of a Lifecycle model in a change set, the same way a Scenario eventPath is replayed (11 §7.5); nothing is written. status walked returns reached (the states at the end, as paths such as merge=unknown); blocked returns the step (from 0), the event as { id, key }, the states there and the events that could happen; unknown means the check or the replay did not finish within its budget or the model is not valid; unresolved means an event is not a public event of the Lifecycle (findings name each one).',
+		description: 'Replays public events (each its key or element ID) in order from the initial state of a Lifecycle model in at, the same way a Scenario eventPath is replayed (11 §7.5); nothing is written. status walked returns reached (the states at the end, as paths such as merge=unknown); blocked returns the step (from 0), the event as { id, key }, the states there and the events that could happen; unknown means the check or the replay did not finish within its budget or the model is not valid; unresolved means an event is not a public event of the Lifecycle (findings name each one).' + READ_AT,
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
-		input: z.object({ changeSetId, ...replayEventsQuerySchema.shape }).strict(),
+		input: z.object({ ...READ_SOURCE, ...replayEventsQuerySchema.shape }).strict().refine(hasOneReadSource, ONE_READ_SOURCE),
 		run: async (input, context, services) => {
-			const { changeSetId: id, ...options } = input
-			return services.semantic().replayEvents(context.projectId, id, context.actor, options)
+			const [source, options] = splitReadSource(input)
+			return services.semantic().replayEvents(context.projectId, source, context.actor, options)
 		},
 	}),
 	tool({
@@ -586,25 +614,25 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	// 範例資料（P1-08；24 §1「範例資料的寫入工具」：建立、修改、軟刪除，D91）。寫入的列出條件是 `fixture.write`（D122），讀取所有成員。
 	tool({
 		name: 'list_fixtures',
-		title: 'List the example data in a change set',
-		description: 'Lists the example datasets (named JSON data that Scenarios refer to in fixtures) in a change set, without their value: id, name, deleted and the revision to pass as expectedRevision. Deleted ones are left out unless includeDeleted is true.',
+		title: 'List the example data',
+		description: 'Lists the example datasets (named JSON data that Scenarios refer to in fixtures) in at, without their value: id, name, deleted and the revision to pass as expectedRevision. Deleted ones are left out unless includeDeleted is true.' + READ_AT,
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
-		input: z.object({ changeSetId, ...listFixturesQuerySchema.shape }).strict(),
-		run: async (input, context, services) => services.fixtures().list(context.projectId, input.changeSetId, context.actor, { includeDeleted: input.includeDeleted === true }),
+		input: z.object({ ...READ_SOURCE, ...listFixturesQuerySchema.shape }).strict().refine(hasOneReadSource, ONE_READ_SOURCE),
+		run: async (input, context, services) => services.fixtures().list(context.projectId, readSourceOf(input), context.actor, { includeDeleted: input.includeDeleted === true }),
 	}),
 	tool({
 		name: 'get_fixture',
 		title: 'Read one example dataset',
-		description: 'Returns one example dataset with its value and revision (a deleted one too, with deleted: true), noun (the noun it is typed by: id and key) when it has one, and referencedBy: the Scenarios that name it in fixtures.',
+		description: 'Returns one example dataset with its value and revision (a deleted one too, with deleted: true), noun (the noun it is typed by: id and key) when it has one, and referencedBy: the Scenarios that name it in fixtures.' + READ_AT,
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
-		input: z.object({ changeSetId, fixtureId }).strict(),
-		run: async (input, context, services) => services.fixtures().get(context.projectId, input.changeSetId, input.fixtureId, context.actor),
+		input: z.object({ ...READ_SOURCE, fixtureId }).strict().refine(hasOneReadSource, ONE_READ_SOURCE),
+		run: async (input, context, services) => services.fixtures().get(context.projectId, readSourceOf(input), input.fixtureId, context.actor),
 	}),
 	tool({
 		name: 'create_fixture',
@@ -655,25 +683,25 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	// 主題（P1-09；24 §1「主題的寫入工具」：建立、修改、軟刪除，D63–D65）。寫入的列出條件是 `topic.write`（D122），讀取所有成員。
 	tool({
 		name: 'list_topics',
-		title: 'List the topics in a change set',
-		description: 'Lists the topics (rough ideas, 10 §2) in a change set without their summary and drafts: id, title, status (active or archived), deleted and the revision to pass as expectedRevision. Deleted ones are left out unless includeDeleted is true; status keeps only active or only archived ones.',
+		title: 'List the topics',
+		description: 'Lists the topics (rough ideas, 10 §2) in at without their summary and drafts: id, title, status (active or archived), deleted and the revision to pass as expectedRevision. Deleted ones are left out unless includeDeleted is true; status keeps only active or only archived ones.' + READ_AT,
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
-		input: z.object({ changeSetId, ...listTopicsQuerySchema.shape }).strict(),
-		run: async (input, context, services) => services.topics().list(context.projectId, input.changeSetId, context.actor, { includeDeleted: input.includeDeleted === true, ...(input.status ? { status: input.status } : {}) }),
+		input: z.object({ ...READ_SOURCE, ...listTopicsQuerySchema.shape }).strict().refine(hasOneReadSource, ONE_READ_SOURCE),
+		run: async (input, context, services) => services.topics().list(context.projectId, readSourceOf(input), context.actor, { includeDeleted: input.includeDeleted === true, ...(input.status ? { status: input.status } : {}) }),
 	}),
 	tool({
 		name: 'get_topic',
 		title: 'Read one topic',
-		description: 'Returns one topic with its whole content and revision (a deleted one too, with deleted: true), and derivedBy: the Stories, Features, Rules, Scenarios and Lifecycles that name it in derivedFrom. Open questions about a topic are Review threads anchored on it (D65), not part of the topic.',
+		description: 'Returns one topic with its whole content and revision (a deleted one too, with deleted: true), and derivedBy: the Stories, Features, Rules, Scenarios and Lifecycles that name it in derivedFrom. Open questions about a topic are Review threads anchored on it (D65), not part of the topic.' + READ_AT,
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
-		input: z.object({ changeSetId, topicId }).strict(),
-		run: async (input, context, services) => services.topics().get(context.projectId, input.changeSetId, input.topicId, context.actor),
+		input: z.object({ ...READ_SOURCE, topicId }).strict().refine(hasOneReadSource, ONE_READ_SOURCE),
+		run: async (input, context, services) => services.topics().get(context.projectId, readSourceOf(input), input.topicId, context.actor),
 	}),
 	tool({
 		name: 'create_topic',
@@ -739,7 +767,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'get_review_thread',
 		title: 'Read one review thread',
-		description: 'Returns a review thread with its messages in order (paged: pass nextCursor as cursor for more): comments, state changes and blocking changes. Each message records the version its author read (seen: the change set or branch, the commit, and whether the anchor was present, deleted or missing there with its digest, 27 §4, D73), so you can tell whether a message is about an older version than the one you are working on.',
+		description: 'Returns a review thread with its messages in order (paged: pass nextCursor as cursor for more): comments, state changes and blocking changes. Each message records the version its author read (seen: the change set or branch, the commit, and whether the anchor was present, deleted or missing there with its digest, 27 §4, D73), so you can tell whether a message is about an older version than the one you are working on. It takes no at or changeSetId: a thread is not bound to a version (27 §1), and passing either is refused.',
 		module: CORE_MODULE,
 		operation: 'content.read',
 		listing: 'everyone',

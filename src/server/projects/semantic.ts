@@ -32,6 +32,7 @@ import { lifecycleKeyViewPath } from '../../platform/semantic/lifecycle-key-view
 import { lifecycleModelOf } from '../../platform/semantic/lifecycle-model'
 import { isSemanticStoredKind, LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
 import type { ChangeSetOverlap } from './change-set-overlaps'
+import { readContentAt, sourceLabel, type BranchContentReader, type ContentAt, type ContentReader } from './branch-reader'
 import type { ChangeSetService, ChangeSetView } from './change-sets'
 import { createImpactService, type ImpactService } from './impact'
 import { createWorkspaceValidationService, type WorkspaceValidationReport } from './workspace-validation'
@@ -43,7 +44,8 @@ import { createWorkspaceValidationService, type WorkspaceValidationReport } from
  *   變更集裡（`ChangeSetService.write`，分類 `semantic`），所以權限（`semantic.write`，照實際寫到的資源判斷）、專案狀態
  *   （`content.write`）、作者紀錄、寫入序號和備份都照變更集的規則；整批失敗時 worktree 還原，什麼都不留下。
  * - 變更集服務交出衝突中的資源，批次寫入照 D230 要求它們帶目標版本的 revision（`batch.ts`）。
- * - **讀取**：所有成員都能讀（D122）；在變更集的唯讀檢視上讀，MCP 和 Workbench 的 HTTP 讀取（`semantic-http.ts`）共用。
+ * - **讀取**：所有成員都能讀（D122）；在變更集的唯讀檢視上讀，MCP 和 Workbench 的 HTTP 讀取（`semantic-http.ts`）共用。MCP 的讀取工具另外
+ *   可以在長期分支上讀（`at: { branch }`，Issue #265 的 B3 a'，`branch-reader.ts`）：給了 `branches` 時，來源可以是 {@link ContentAt}。
  * - **驗證**（P1-04；24 §1 的 `validate`）：變更集內容的衍生索引驗證（`workspace-validation.ts`），包括 Asset 的一致性；每一筆帶等級，
  *   `error` 會擋 merge（D110），`warning` 只警告（D58），`advisory` 不擋（D241）。
  * - **寫入的回應帶診斷**（24 §1：寫入錯誤讓整批失敗，其他檢查結果附在回應的診斷裡）：寫入之後，對這一批寫到的資源做只看它們的驗證
@@ -130,7 +132,7 @@ function withoutBatchDiagnostics(validation: readonly ValidationDiagnostic[], di
 
 export type SemanticService = Readonly<{
 	write(projectId: string, changeSetId: string, input: SemanticBatchInput, actor: ProjectActor): Promise<SemanticWriteOutcome>
-	node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, options?: SemanticNodeReadOptions): Promise<SemanticNodeView>
+	node(idOrSlug: string, at: ContentAt, id: string, actor: ProjectActor, options?: SemanticNodeReadOptions): Promise<SemanticNodeView>
 	/**
 	 * 讀一個節點在變更集 base 的樣子（Workbench 變更集頁「改了哪裡」用：和 head 的內容並排比較；只有 HTTP 的 `?at=base`，MCP 不提供）。
 	 * `at` 只接受 `base`，檢查在權限檢查之後（不能拿這個參數探測專案或變更集），和 Workspace 設定的 `?at=base` 相同。base 沒有這個節點時
@@ -138,25 +140,27 @@ export type SemanticService = Readonly<{
 	 */
 	nodeAt(idOrSlug: string, changeSetId: string, id: string, at: unknown, actor: ProjectActor, options?: SemanticNodeReadOptions): Promise<SemanticNodeView>
 	/** 用名稱讀一個定義（F-02：名詞的 `key`；只看沒有刪除的定義，D341）。 */
-	nodeByKey(idOrSlug: string, changeSetId: string, key: string, actor: ProjectActor, options?: SemanticNodeReadOptions): Promise<SemanticNodeView>
-	outline(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: OutlineOptions): Promise<SemanticOutline>
-	search(idOrSlug: string, changeSetId: string, actor: ProjectActor, options: SearchOptions): Promise<SemanticSearch>
+	nodeByKey(idOrSlug: string, at: ContentAt, key: string, actor: ProjectActor, options?: SemanticNodeReadOptions): Promise<SemanticNodeView>
+	outline(idOrSlug: string, at: ContentAt, actor: ProjectActor, options?: OutlineOptions): Promise<SemanticOutline>
+	search(idOrSlug: string, at: ContentAt, actor: ProjectActor, options: SearchOptions): Promise<SemanticSearch>
 	validate(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<WorkspaceValidationReport>
 	/** 語意 diff（P1-13，24 §1 的 `get_changes(base?)`）。 */
 	changes: ImpactService['changes']
 	/** Impact（P1-13，24 §1 的 `get_impact(refs | base)`）。 */
 	impact: ImpactService['impact']
 	/** 一個 Lifecycle 衍生的 Scenario 和測試路徑（P1-22，24 §1「衍生的 Scenario」）。 */
-	derivedScenarios(idOrSlug: string, changeSetId: string, actor: ProjectActor, input: DerivedScenariosInput): Promise<DerivedScenariosView>
+	derivedScenarios(idOrSlug: string, at: ContentAt, actor: ProjectActor, input: DerivedScenariosInput): Promise<DerivedScenariosView>
 	/** 在 Lifecycle 的模型上重放一串事件（P1-22，24 §1「衍生的 Scenario」）。 */
-	replayEvents(idOrSlug: string, changeSetId: string, actor: ProjectActor, input: EventReplayInput): Promise<EventReplayView>
+	replayEvents(idOrSlug: string, at: ContentAt, actor: ProjectActor, input: EventReplayInput): Promise<EventReplayView>
 	/** 查名稱（W-03d）：名稱空間裡沒有刪除的定義。 */
-	names(idOrSlug: string, changeSetId: string, actor: ProjectActor, input?: Readonly<{ prefix?: string; kinds?: readonly NameKind[]; limit?: number }>): Promise<NameListing>
+	names(idOrSlug: string, at: ContentAt, actor: ProjectActor, input?: Readonly<{ prefix?: string; kinds?: readonly NameKind[]; limit?: number }>): Promise<NameListing>
 	/** 試算（W-03d，D328 第 3 點）：不寫入。 */
-	evaluate(idOrSlug: string, changeSetId: string, actor: ProjectActor, input: EvaluationInput): Promise<EvaluationView>
+	evaluate(idOrSlug: string, at: ContentAt, actor: ProjectActor, input: EvaluationInput): Promise<EvaluationView>
 }>
 
-export function createSemanticService(options: Readonly<{ changeSets: () => ChangeSetService }>): SemanticService {
+export function createSemanticService(options: Readonly<{ changeSets: () => ChangeSetService; branches?: () => BranchContentReader }>): SemanticService {
+	const readAt = <T>(idOrSlug: string, at: ContentAt, actor: ProjectActor, run: (reader: ContentReader) => Promise<T>) => readContentAt(options.changeSets(), options.branches, idOrSlug, at, actor, run)
+
 	async function write(projectId: string, changeSetId: string, input: SemanticBatchInput, actor: ProjectActor): Promise<SemanticWriteOutcome> {
 		const outcome = await options.changeSets().write(projectId, changeSetId, actor, {
 			categories: ['semantic'],
@@ -204,14 +208,14 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		return view
 	}
 
-	async function node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
-		const found = await options.changeSets().read(idOrSlug, changeSetId, actor, async (reader) => {
+	async function node(idOrSlug: string, at: ContentAt, id: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
+		const found = await readAt(idOrSlug, at, actor, async (reader) => {
 			const read = await reader.snapshot(source => readSemanticNodeById(source, id, readOptions))
 			return read.view ? { ...read, view: await withIndexReads(read.view, () => reader.headIndex(PRODUCT_WORKSPACE_INDEX)) } : read
 		})
 		if (!found.view) {
 			const skipped = found.diagnostics.length > 0 ? ` ${found.diagnostics.length} semantic file(s) could not be read and were skipped: ${found.diagnostics.map(item => item.path).join(', ')}.` : ''
-			throw new SemanticReadError('semantic.node_not_found', `${id} is not a semantic node in this change set.${skipped}`)
+			throw new SemanticReadError('semantic.node_not_found', `${id} is not a semantic node in ${sourceLabel(at)}.${skipped}`)
 		}
 		// 找的時候略過的、讀不懂的檔案也附在診斷裡（`semantic.unreadable_resource`，`path` 是 Workspace 裡的路徑）。
 		return found.diagnostics.length > 0 ? { ...found.view, diagnostics: [...found.view.diagnostics, ...found.diagnostics] } : found.view
@@ -227,8 +231,8 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 	}
 
 	/** 用名稱讀一個定義（F-02 是名詞的 `key`；24 §1、D341：只看沒有刪除的定義，同名超過一個時不替呼叫端挑）。 */
-	async function nodeByKey(idOrSlug: string, changeSetId: string, key: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
-		const found = await options.changeSets().read(idOrSlug, changeSetId, actor, async (reader) => {
+	async function nodeByKey(idOrSlug: string, at: ContentAt, key: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
+		const found = await readAt(idOrSlug, at, actor, async (reader) => {
 			const read = await reader.snapshot(source => readSemanticNodeByKey(source, key, readOptions))
 			return { ...read, view: await withIndexReads(read.view, () => reader.headIndex(PRODUCT_WORKSPACE_INDEX)) }
 		})
@@ -241,18 +245,18 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		nodeAt,
 		nodeByKey,
 		// 好幾個集合的讀取在同一把共用鎖裡（`snapshot`），並行的搬移不會讓同一個節點出現兩次或找不到。
-		outline: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: OutlineOptions = {}) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => semanticOutline(source, readOptions))),
-		search: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: SearchOptions) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => searchSemanticNodes(source, readOptions))),
+		outline: (idOrSlug: string, at: ContentAt, actor: ProjectActor, readOptions: OutlineOptions = {}) => readAt(idOrSlug, at, actor, reader => reader.snapshot(source => semanticOutline(source, readOptions))),
+		search: (idOrSlug: string, at: ContentAt, actor: ProjectActor, readOptions: SearchOptions) => readAt(idOrSlug, at, actor, reader => reader.snapshot(source => searchSemanticNodes(source, readOptions))),
 		validate: createWorkspaceValidationService({ changeSets: options.changeSets }).validate,
 		...createImpactService({ changeSets: options.changeSets }),
-		derivedScenarios: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input: DerivedScenariosInput) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => readDerivedScenarios(reader, input, async (id) => {
+		derivedScenarios: (idOrSlug: string, at: ContentAt, actor: ProjectActor, input: DerivedScenariosInput) => readAt(idOrSlug, at, actor, reader => readDerivedScenarios(reader, input, async (id) => {
 			// guard 抽象（W-05）要整份索引（決策表、名詞）：只在讀衍生路徑時建。
 			const index = await reader.derivedIndex(PRODUCT_WORKSPACE_INDEX)
 			const resource = index.resources.find(item => item.id === id)
 			return resource ? indexGuardAbstraction(index, resource) : undefined
 		})),
-		replayEvents: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input: EventReplayInput) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => replayLifecycleEvents(reader, input)),
-		names: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input = {}) => options.changeSets().read(idOrSlug, changeSetId, actor, async reader => listNames(await reader.derivedIndex(PRODUCT_WORKSPACE_INDEX), input)),
-		evaluate: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input: EvaluationInput) => options.changeSets().read(idOrSlug, changeSetId, actor, async reader => evaluateInIndex(await reader.derivedIndex(PRODUCT_WORKSPACE_INDEX), input)),
+		replayEvents: (idOrSlug: string, at: ContentAt, actor: ProjectActor, input: EventReplayInput) => readAt(idOrSlug, at, actor, reader => replayLifecycleEvents(reader, input)),
+		names: (idOrSlug: string, at: ContentAt, actor: ProjectActor, input = {}) => readAt(idOrSlug, at, actor, async reader => listNames(await reader.derivedIndex(PRODUCT_WORKSPACE_INDEX), input)),
+		evaluate: (idOrSlug: string, at: ContentAt, actor: ProjectActor, input: EvaluationInput) => readAt(idOrSlug, at, actor, async reader => evaluateInIndex(await reader.derivedIndex(PRODUCT_WORKSPACE_INDEX), input)),
 	})
 }

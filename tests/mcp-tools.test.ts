@@ -70,6 +70,44 @@ describe('the MCP tool catalog (P0-17)', () => {
 		}
 	})
 
+	// Issue #265（owner 2026-12-17 選定的 B3 a'）：讀內容的工具統一收 `at: { changeSetId } | { branch }`，舊的頂層 `changeSetId` 暫時當成
+	// `at: { changeSetId }` 的別名；以變更集為對象的工具（validate、get_changes、get_impact、寫入等）維持頂層 `changeSetId`（D223）。
+	// 兩邊都列出來：新增一個收 changeSetId 的工具時，要決定它屬於哪一邊。
+	it('takes at on the tools that read content, with the old top-level changeSetId as an alias, and keeps changeSetId on the tools about a change set (Issue #265)', async () => {
+		const reads = ['get_semantic_outline', 'get_semantic_node', 'search_semantic_nodes', 'find_semantic_names', 'evaluate_expressions', 'get_derived_scenarios', 'replay_event_path', 'list_fixtures', 'get_fixture', 'list_topics', 'get_topic', 'list_assets', 'get_asset']
+		const changeSetTools = ['get_change_set', 'get_change_set_conflicts', 'rename_change_set', 'mark_change_set_ready', 'abandon_change_set', 'retarget_change_set', 'sync_change_set', 'accept_target_version', 'restore_change_set_backup', 'get_change_set_workspace_settings', 'update_workspace_settings', 'upload_asset', 'replace_asset', 'rename_asset', 'delete_asset', 'restore_asset', 'validate_change_set', 'get_changes', 'get_impact', 'write_semantic_nodes', 'create_fixture', 'update_fixture', 'delete_fixture', 'restore_fixture', 'create_topic', 'update_topic', 'delete_topic', 'restore_topic', 'get_impact_confirmations', 'open_impact_thread']
+		const shapeOf = (definition: McpTool) => definition.input.shape as Record<string, z.ZodType>
+		expect(MCP_TOOLS.filter(definition => Object.hasOwn(shapeOf(definition), 'changeSetId') && definition.name !== 'list_review_threads').map(definition => definition.name).sort()).toEqual([...reads, ...changeSetTools].sort())
+		const extra: Readonly<Record<string, Readonly<Record<string, unknown>>>> = { get_semantic_node: { id: 'n' }, search_semantic_nodes: { query: 'q' }, get_derived_scenarios: { lifecycleId: 'l' }, replay_event_path: { lifecycleId: 'l', events: ['e'] }, get_fixture: { fixtureId: 'f' }, get_topic: { topicId: 't' }, get_asset: { assetId: 'a' } }
+		for (const name of reads) {
+			const definition = MCP_TOOLS.find(item => item.name === name)!
+			const args = extra[name] ?? {}
+			expect(Object.hasOwn(shapeOf(definition), 'at'), name).toBe(true)
+			expect(definition.input.safeParse({ ...args, at: { branch: 'main' } }).success, name).toBe(true)
+			expect(definition.input.safeParse({ ...args, at: { changeSetId: 'c' } }).success, name).toBe(true)
+			expect(definition.input.safeParse({ ...args, changeSetId: 'c' }).success, name).toBe(true)
+			// 沒有預設值（D84）；兩種寫法擇一，即使相同也不能都給。
+			expect(definition.input.safeParse(args).success, name).toBe(false)
+			expect(definition.input.safeParse({ ...args, at: { changeSetId: 'c' }, changeSetId: 'c' }).success, name).toBe(false)
+			expect(definition.input.safeParse({ ...args, at: { branch: 'main', changeSetId: 'c' } }).success, name).toBe(false)
+			expect(definition.input.safeParse({ ...args, at: {} }).success, name).toBe(false)
+			// 別名和 at 交給服務的來源相同。
+			const seen: unknown[] = []
+			const record = (...callArgs: unknown[]) => { seen.push(callArgs[1]); return Promise.resolve({ asset: {}, content: Buffer.alloc(0) }) }
+			const service = new Proxy({}, { get: () => record })
+			const fake = { semantic: () => service, fixtures: () => service, topics: () => service, assets: () => service } as unknown as McpServices
+			await definition.run(definition.input.parse({ ...args, changeSetId: 'c' }) as never, context(), fake)
+			await definition.run(definition.input.parse({ ...args, at: { changeSetId: 'c' } }) as never, context(), fake)
+			await definition.run(definition.input.parse({ ...args, at: { branch: 'main' } }) as never, context(), fake)
+			expect(seen, name).toEqual([{ changeSetId: 'c' }, { changeSetId: 'c' }, { branch: 'main' }])
+		}
+		for (const name of changeSetTools) {
+			const definition = MCP_TOOLS.find(item => item.name === name)!
+			expect(Object.hasOwn(shapeOf(definition), 'at'), name).toBe(false)
+			expect(definition.input.safeParse({ at: { changeSetId: 'c' } }).success, name).toBe(false)
+		}
+	})
+
 	it('lists a write tool only with its permission, and the change set tools only with some write permission (D122)', () => {
 		const byName = (name: string) => MCP_TOOLS.find(item => item.name === name)!
 		expect(toolListed(byName('update_workspace_settings'), context({ permissions: ['config.write'] }))).toBe(true)
@@ -223,7 +261,8 @@ describe('reading a noun by key (F-02 acceptance 3; 24 §1, D341)', () => {
 		const fake = { semantic: () => ({ node: async (...args: unknown[]) => calls.push(['node', ...args]), nodeByKey: async (...args: unknown[]) => calls.push(['nodeByKey', ...args]) }) } as unknown as McpServices
 		await definition.run(definition.input.parse({ changeSetId, key: 'orderId' }) as never, context(), fake)
 		await definition.run(definition.input.parse({ changeSetId, id: nodeId }) as never, context(), fake)
-		expect(calls.map(call => [call[0], call[2], call[3]])).toEqual([['nodeByKey', changeSetId, 'orderId'], ['node', changeSetId, nodeId]])
+		// 舊的頂層 changeSetId 是 `at: { changeSetId }` 的別名（Issue #265）：服務拿到的來源是 at。
+		expect(calls.map(call => [call[0], call[2], call[3]])).toEqual([['nodeByKey', { changeSetId }, 'orderId'], ['node', { changeSetId }, nodeId]])
 	})
 })
 

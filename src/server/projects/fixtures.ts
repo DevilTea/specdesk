@@ -8,7 +8,8 @@ import { nameTableOf, resolveIn, resolveName } from '../../platform/semantic/nam
 import type { ProjectActor } from '../../platform/projects/service'
 import { SEMANTIC_DIRECTORIES } from '../../platform/semantic/collections'
 import { scenarioFixtureRefs } from '../../platform/semantic/schema'
-import type { ChangeSetReader, ChangeSetService, ChangeSetView, WriteContext } from './change-sets'
+import { readContentAt, sourceLabel, type BranchContentReader, type ContentAt, type ContentReader } from './branch-reader'
+import type { ChangeSetService, ChangeSetView, WriteContext } from './change-sets'
 
 /**
  * 範例資料的服務（P1-08；19 §4、24 §1「範例資料的寫入工具」；D91、D58、D130、D230）。
@@ -82,8 +83,9 @@ export type FixtureService = Readonly<{
 	update(idOrSlug: string, changeSetId: string, fixtureId: string, input: FixtureUpdateInput, actor: ProjectActor): Promise<FixtureWriteOutcome>
 	remove(idOrSlug: string, changeSetId: string, fixtureId: string, input: FixtureRevisionInput, actor: ProjectActor): Promise<FixtureWriteOutcome>
 	restore(idOrSlug: string, changeSetId: string, fixtureId: string, input: FixtureRevisionInput, actor: ProjectActor): Promise<FixtureWriteOutcome>
-	list(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: Readonly<{ includeDeleted?: boolean }>): Promise<Readonly<{ fixtures: readonly FixtureView[]; diagnostics: readonly Diagnostic[] }>>
-	get(idOrSlug: string, changeSetId: string, fixtureId: string, actor: ProjectActor): Promise<FixtureRead>
+	/** 讀取的來源是變更集（ID），或 MCP 的 `at`（也可以是長期分支，要建立服務時給 `branches`；Issue #265）。 */
+	list(idOrSlug: string, at: ContentAt, actor: ProjectActor, options?: Readonly<{ includeDeleted?: boolean }>): Promise<Readonly<{ fixtures: readonly FixtureView[]; diagnostics: readonly Diagnostic[] }>>
+	get(idOrSlug: string, at: ContentAt, fixtureId: string, actor: ProjectActor): Promise<FixtureRead>
 }>
 
 function viewOf(stored: StoredResource): FixtureView {
@@ -148,7 +150,7 @@ function translated(error: unknown, id: string): unknown {
 	}
 }
 
-export function createFixtureService(options: Readonly<{ changeSets: () => ChangeSetService }>): FixtureService {
+export function createFixtureService(options: Readonly<{ changeSets: () => ChangeSetService; branches?: () => BranchContentReader }>): FixtureService {
 	async function write(idOrSlug: string, changeSetId: string, actor: ProjectActor, id: string, run: (engine: FileNativePersistence, context: WriteContext) => Promise<StoredResource>): Promise<FixtureWriteOutcome> {
 		let stored: StoredResource | undefined
 		try {
@@ -205,17 +207,17 @@ export function createFixtureService(options: Readonly<{ changeSets: () => Chang
 			})
 	}
 
-	async function readIn<T>(idOrSlug: string, changeSetId: string, actor: ProjectActor, id: string, run: (reader: ChangeSetReader) => Promise<T>): Promise<T> {
+	async function readIn<T>(idOrSlug: string, at: ContentAt, actor: ProjectActor, id: string, run: (reader: ContentReader) => Promise<T>): Promise<T> {
 		try {
-			return await options.changeSets().read(idOrSlug, changeSetId, actor, run)
+			return await readContentAt(options.changeSets(), options.branches, idOrSlug, at, actor, run)
 		}
 		catch (error) {
 			throw translated(error, id)
 		}
 	}
 
-	async function list(idOrSlug: string, changeSetId: string, actor: ProjectActor, listOptions: Readonly<{ includeDeleted?: boolean }> = {}): Promise<Readonly<{ fixtures: readonly FixtureView[]; diagnostics: readonly Diagnostic[] }>> {
-		return readIn(idOrSlug, changeSetId, actor, '(list)', reader => reader.snapshot(async (source) => {
+	async function list(idOrSlug: string, at: ContentAt, actor: ProjectActor, listOptions: Readonly<{ includeDeleted?: boolean }> = {}): Promise<Readonly<{ fixtures: readonly FixtureView[]; diagnostics: readonly Diagnostic[] }>> {
+		return readIn(idOrSlug, at, actor, '(list)', reader => reader.snapshot(async (source) => {
 			const collection = source.collection(FIXTURE_RESOURCE_KIND)
 			const fixtures: FixtureView[] = []
 			const diagnostics: Diagnostic[] = []
@@ -233,10 +235,10 @@ export function createFixtureService(options: Readonly<{ changeSets: () => Chang
 		}))
 	}
 
-	async function get(idOrSlug: string, changeSetId: string, fixtureId: string, actor: ProjectActor): Promise<FixtureRead> {
-		return readIn(idOrSlug, changeSetId, actor, fixtureId, reader => reader.snapshot(async (source) => {
+	async function get(idOrSlug: string, at: ContentAt, fixtureId: string, actor: ProjectActor): Promise<FixtureRead> {
+		return readIn(idOrSlug, at, actor, fixtureId, reader => reader.snapshot(async (source) => {
 			const stored = isUuidV7(fixtureId) ? await source.collection(FIXTURE_RESOURCE_KIND).read(fixtureId) : undefined
-			if (!stored) throw new FixtureError('fixture.not_found', `No example dataset ${JSON.stringify(fixtureId)} in this change set.`)
+			if (!stored) throw new FixtureError('fixture.not_found', `No example dataset ${JSON.stringify(fixtureId)} in ${sourceLabel(at)}.`)
 			const referencedBy: FixtureRead['referencedBy'][number][] = []
 			const diagnostics: Diagnostic[] = []
 			const scenarios = source.collection('scenario')
