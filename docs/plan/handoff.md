@@ -591,6 +591,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **Scenario 的步驟顯示原始的值片段**（#208 的截圖比對時發現，main 也一樣）：步驟文字裡的值片段照原樣顯示成 `{{value:approvalsRequired}}` 這類字串（截圖看到的，沒有查原因）。 2026-12-16 查過：這是讀取時刻意產生的顯示字串（`src/platform/semantic/reads.ts`）；D435 定為閱讀模式填第一列例子的值，排在 §1.2.16。
 - issue #108：高負載時的逾時和計時斷言不穩定（見 §5.4）。
 - issue #25：研究提案，沒有排進計畫。
+- **初始化變更集還沒有 Workspace manifest 時讀 outline 是內部錯誤**（2026-12-19，#281 實作時看到）：在未初始化專案的初始化變更集裡，還沒寫入 Workspace manifest 就呼叫 `get_semantic_outline`，回 `request.internal_error`（log 是 PersistenceError「Create a current-policy Workspace manifest…」）。路徑是 `ChangeSetService.read`，#281 沒有改它；main 上應該也一樣，沒有實際驗證。應該回一個明確的錯誤碼，要不要做由 owner 決定。
 
 ## 2. 下一步
 
