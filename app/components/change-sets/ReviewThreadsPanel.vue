@@ -53,6 +53,8 @@ const props = defineProps<{
 	headingId?: string
 	/** 變更集頁：這一頁有影響區塊（`ImpactPanel.vue`，開啟中的變更集），影響確認串列在那裡。 */
 	impactPanel?: boolean
+	/** `…/semantic/nodes`：解決錨定在節點上的留言串時，豁免要讀節點的已知矛盾（`ReviewThreadItem.vue`，Issue #264）。 */
+	nodeApi?: string
 }>()
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
@@ -234,6 +236,7 @@ async function open(): Promise<void> {
         :viewer="viewer"
         :mentions="mentions"
         :here="'node' in target ? { node: target.node, rows: target.rows } : undefined"
+        :node-api="nodeApi"
         @changed="changed()"
       />
     </ul>

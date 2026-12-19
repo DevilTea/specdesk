@@ -516,6 +516,7 @@ const outlineBodyId = 'spec-outline-body'
                       :openable="threadsOpenable"
                       :at="source"
                       :viewer="threadViewer"
+                      :node-api="context.api('/semantic/nodes')"
                       :mentions="mentions"
                       @changed="readPins()"
                     />

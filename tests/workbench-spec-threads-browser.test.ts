@@ -32,7 +32,10 @@ const ACCESS_TABLE: JsonObject = {
 	hitPolicy: 'unique',
 	rules: [{ key: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }, { key: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }],
 }
-/** 門禁（Feature f）：r1 的 permission 錨點在門的 `open` 事件；r2 是決策表。Scenario s2 示範 r2，例子表兩列。 */
+/**
+ * 門禁（Feature f）：r1 的 permission 錨點在門的 `open` 事件；r2 是決策表。Scenario s2 示範 r2，例子表兩列。Scenario s3 也示範 r2，
+ * 「訪客」那一列的預期值和決策表不一致（已知矛盾 `example.mismatch`，Decision 種類的表單用，Issue #264）。
+ */
 const SEED: readonly SemanticOperation[] = [
 	{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(DOOR as never) },
 	{ op: 'create', kind: 'noun', alias: 'tmp:role', data: { key: 'role', title: '角色', definition: '使用者的角色。', type: { type: 'enum', values: ['admin', 'guest'] } } },
@@ -42,6 +45,10 @@ const SEED: readonly SemanticOperation[] = [
 	{ op: 'create', kind: 'scenario', alias: 'tmp:s2', data: { title: '依角色開門', when: ['使用者刷卡'], then: ['門打開'], demonstrates: ['tmp:r2'], examples: { inputs: ['role'], expects: ['access.allowed'], rows: [
 		{ title: '管理員', source: 'requirement', values: { role: 'admin' }, expect: { 'access.allowed': 'yes' } },
 		{ title: '訪客', source: 'requirement', values: { role: 'guest' }, expect: { 'access.allowed': 'no' } },
+	] } } },
+	{ op: 'create', kind: 'scenario', alias: 'tmp:s3', data: { title: '訪客也能開門？', when: ['使用者刷卡'], then: ['門打開'], demonstrates: ['tmp:r2'], examples: { inputs: ['role'], expects: ['access.allowed'], rows: [
+		{ title: '管理員', source: 'requirement', values: { role: 'admin' }, expect: { 'access.allowed': 'yes' } },
+		{ title: '訪客', source: 'requirement', values: { role: 'guest' }, expect: { 'access.allowed': 'yes' } },
 	] } } },
 ]
 
@@ -134,7 +141,7 @@ async function openNode(page: Page, id: string, changeSetId?: string, row?: stri
 	return panel
 }
 const pinCount = async (page: Page, id: string, target: string) => page.locator(`[data-spec-node][data-spec-node-id="${id}"] [data-spec-thread-pin="${target}"]`).getAttribute('data-spec-thread-pin-count')
-type Thread = { id: string; state: string; blocking: boolean; anchor: Record<string, string>; changeSetId: string | null; openedOn: Record<string, string>; messageCount: number; decision: { body: string } | null }
+type Thread = { id: string; state: string; blocking: boolean; anchor: Record<string, string>; changeSetId: string | null; openedOn: Record<string, string>; messageCount: number; decision: { body: string; kind?: string; binds?: { node: string; row?: string; digest: string }[]; finding?: { code: string; node: string; path: string } } | null }
 async function threadsOn(nodeId: string): Promise<Thread[]> {
 	const response = await api('GET', `/api/projects/${slug}/review-threads?anchorKind=node&anchorId=${nodeId}`)
 	expect(response.status, await response.clone().text()).toBe(200)
@@ -323,6 +330,173 @@ describe('pins on the nodes under “What changed” on the change set page (D44
 		}
 		finally {
 			await close(context, page)
+		}
+	}, 120_000)
+})
+
+// 驗收依據：Issue #264（owner 2026-12-17 選定的 B2 a，原文：「解決留言串的表單加種類選擇：純文字、接受為驗證依據、豁免（挑要豁免的矛盾）；
+// 伺服器的拒絕照 11 §7.4 顯示。」）；11 §7.4（豁免已知矛盾、牽涉多個節點時 `finding` 必填、記錄時的拒絕）〔共識：D265、D278、D329、D410〕
+// 〔推得：D353、D357〕；27 §4 第 4 點（Decision 帶種類、綁定和 finding）。後端的規則在 tests/platform-projects-handoff.test.ts，這裡是
+// Workbench 的表單：選項、挑矛盾、送出的內容、記錄之後的顯示和拒絕的顯示。
+describe('the kind of Decision when resolving a thread on a node (Issue #264; 11 §7.4)', () => {
+	type ScenarioRows = { node: { data: { examples: { rows: { id: string; title: string; expect: Record<string, string> }[] } } }; contradictions?: { code: string; path: string; row?: string }[] }
+	async function rowsOf(id: string, at = 'branch=main'): Promise<ScenarioRows> {
+		const response = await api('GET', `/api/projects/${slug}/semantic/nodes/${id}?${at}`)
+		expect(response.status, await response.clone().text()).toBe(200)
+		return await response.json() as ScenarioRows
+	}
+	async function openThread(anchor: Record<string, string>, at: Record<string, string>, body: string): Promise<string> {
+		const response = await api('POST', `/api/projects/${slug}/review-threads`, { anchor, at, body, blocking: false })
+		expect(response.status, await response.clone().text()).toBe(201)
+		return (await response.json() as { thread: { id: string } }).thread.id
+	}
+	async function thread(id: string): Promise<Thread> {
+		const response = await api('GET', `/api/projects/${slug}/review-threads/${id}`)
+		expect(response.status, await response.clone().text()).toBe(200)
+		return (await response.json() as { thread: Thread }).thread
+	}
+	const choices = async (group: Locator) => group.locator('[data-choice]').evaluateAll(items => items.map(item => item.getAttribute('data-choice')))
+
+	it('waives the known contradiction picked from the node\'s list, binding every node it involves, and shows it on the thread', async () => {
+		const scenario = await rowsOf(ids.s3!)
+		const guest = scenario.node.data.examples.rows.find(row => row.title === '訪客')!
+		const admin = scenario.node.data.examples.rows.find(row => row.title === '管理員')!
+		// 節點檢視帶這個節點的已知矛盾，位置寫列 ID（和豁免的 `finding.path` 同一種寫法，D357）。
+		expect(scenario.contradictions).toEqual([expect.objectContaining({ code: 'example.mismatch', row: guest.id })])
+		expect(scenario.contradictions![0]!.path.startsWith(`/examples/rows/${guest.id}/`)).toBe(true)
+		const threadId = await openThread({ node: ids.s3! }, { branch: 'main' }, 'Should visitors really get in?')
+		const { context, page } = await signedIn()
+		try {
+			const panel = await openNode(page, ids.s3!)
+			const item = panel.locator(`[data-review-thread="${threadId}"]`)
+			await item.waitFor({ timeout: 15_000 })
+			// Scenario 上沒有「接受為驗證依據」（驗證依據屬於 Rule，11 §6）；預設是純文字。
+			const kinds = item.locator('[data-thread-decision-kind-choice]')
+			expect(await choices(kinds)).toEqual(['plain', 'waive'])
+			expect(await kinds.locator('[data-choice="plain"]').getAttribute('aria-pressed')).toBe('true')
+			await kinds.locator('[data-choice="waive"]').click()
+			// 清單是這個節點在看的版本（main）的已知矛盾：寫出在哪一列。
+			const list = item.locator('[data-thread-decision-contradictions]')
+			await list.waitFor({ timeout: 15_000 })
+			const options = list.locator('[data-choice]')
+			expect(await options.count()).toBe(1)
+			expect(await options.first().innerText()).toContain('Example row “\u2068訪客\u2069”')
+			expect(await options.first().innerText()).toContain('example.mismatch')
+			// 說明和要豁免的矛盾都要有才能解決。
+			const resolve = item.locator('[data-thread-resolve]')
+			expect(await resolve.isDisabled()).toBe(true)
+			expect(await item.locator('[data-thread-decision-incomplete]').innerText()).toContain('choose the known contradiction to waive')
+			await item.locator('[data-thread-decision-input]').fill('Visitors are fixed in the next version; hand over as the table says.')
+			expect(await resolve.isDisabled()).toBe(true)
+			await options.first().click()
+			expect(await resolve.isDisabled()).toBe(false)
+			await resolve.click()
+			await dialog(page).waitFor()
+			expect(await dialog(page).innerText()).toContain('recorded as a waiver of the contradiction you chose')
+			await dialog(page).getByRole('button', { name: 'Resolve', exact: true }).click()
+			await expect.poll(async () => (await thread(threadId)).state, { timeout: 15_000 }).toBe('resolved')
+			// 送出的是挑的那一個矛盾；綁定由伺服器算：那一列、它的 Scenario、持有那張表的 Rule、表讀的名詞（D410）。
+			const resolved = await thread(threadId)
+			expect(resolved.decision).toMatchObject({ body: 'Visitors are fixed in the next version; hand over as the table says.', kind: 'waive', finding: { code: 'example.mismatch', node: ids.s3, path: scenario.contradictions![0]!.path } })
+			const bound = resolved.decision!.binds!.map(bind => bind.row ?? bind.node).sort()
+			expect(bound).toEqual([ids.s3!, guest.id, ids.r2!, ids.role!].sort())
+			// 記錄之後留言串上寫出種類和豁免的矛盾（看所有的留言串）。
+			await panel.locator('[data-thread-filter] [data-choice="all"]').click()
+			const recorded = panel.locator(`[data-review-thread="${threadId}"] [data-thread-decision]`)
+			await recorded.waitFor({ timeout: 15_000 })
+			expect(await recorded.locator('[data-thread-decision-kind]').getAttribute('data-thread-decision-kind')).toBe('waive')
+			expect(await recorded.innerText()).toContain('Waiver of a known contradiction')
+			expect(await recorded.locator('[data-thread-decision-finding]').innerText()).toBe('example.mismatch')
+
+			// 錨定在沒有矛盾的那一列上的留言串：只看那一列，沒有可以豁免的。
+			const onAdmin = await openThread({ node: ids.s3!, row: admin.id }, { branch: 'main' }, 'Is the admin row fine?')
+			await page.keyboard.press('Escape')
+			const rowPanel = await openNode(page, ids.s3!, undefined, admin.id)
+			const rowItem = rowPanel.locator(`[data-review-thread="${onAdmin}"]`)
+			await rowItem.waitFor({ timeout: 15_000 })
+			await rowItem.locator('[data-thread-decision-kind-choice] [data-choice="waive"]').click()
+			const nothing = rowItem.locator('[data-thread-decision-nothing]')
+			await nothing.waitFor({ timeout: 15_000 })
+			expect((await nothing.innerText()).trim()).toBe('This example row has no known contradiction in the version you are looking at, so there is nothing to waive.')
+			expect(await rowItem.locator('[data-thread-resolve]').isDisabled()).toBe(true)
+		}
+		finally {
+			await close(context, page)
+		}
+	}, 120_000)
+
+	it('accepts other verification evidence on a Rule, without a contradiction, and shows it on the thread', async () => {
+		const threadId = await openThread({ node: ids.r1! }, { branch: 'main' }, 'How is this verified?')
+		const { context, page } = await signedIn()
+		try {
+			const panel = await openNode(page, ids.r1!)
+			const item = panel.locator(`[data-review-thread="${threadId}"]`)
+			await item.waitFor({ timeout: 15_000 })
+			const kinds = item.locator('[data-thread-decision-kind-choice]')
+			expect(await choices(kinds)).toEqual(['plain', 'accept_as_evidence', 'waive'])
+			await kinds.locator('[data-choice="accept_as_evidence"]').click()
+			expect(await item.locator('[data-thread-decision-waive]').count()).toBe(0)
+			expect(await item.locator('[data-thread-resolve]').isDisabled()).toBe(true)
+			await item.locator('[data-thread-decision-input]').fill('The guard checks residents by hand every quarter.')
+			await item.locator('[data-thread-resolve]').click()
+			await dialog(page).waitFor()
+			expect(await dialog(page).innerText()).toContain('recorded as verification evidence for this Rule')
+			await dialog(page).getByRole('button', { name: 'Resolve', exact: true }).click()
+			await expect.poll(async () => (await thread(threadId)).state, { timeout: 15_000 }).toBe('resolved')
+			const resolved = await thread(threadId)
+			expect(resolved.decision).toMatchObject({ body: 'The guard checks residents by hand every quarter.', kind: 'accept_as_evidence', binds: [{ node: ids.r1 }] })
+			expect(resolved.decision).not.toHaveProperty('finding')
+			await panel.locator('[data-thread-filter] [data-choice="all"]').click()
+			const recorded = panel.locator(`[data-review-thread="${threadId}"] [data-thread-decision]`)
+			await recorded.waitFor({ timeout: 15_000 })
+			expect(await recorded.innerText()).toContain('Accepted as verification evidence')
+			expect(await recorded.locator('[data-thread-decision-finding]').count()).toBe(0)
+		}
+		finally {
+			await close(context, page)
+		}
+	}, 120_000)
+
+	it('shows why the server refused the waiver (11 §7.4) in the form, keeps the thread open and reads the list again', async () => {
+		const created = await api('POST', `/api/projects/${slug}/change-sets`, { title: 'Visitors' })
+		expect(created.status, await created.clone().text()).toBe(201)
+		const changeSetId = (await created.json() as { changeSet: { id: string } }).changeSet.id
+		const threadId = await openThread({ node: ids.s3! }, { changeSetId }, 'Visitors again?')
+		const { context, page } = await signedIn()
+		try {
+			const panel = await openNode(page, ids.s3!, changeSetId)
+			const item = panel.locator(`[data-review-thread="${threadId}"]`)
+			await item.waitFor({ timeout: 15_000 })
+			await item.locator('[data-thread-decision-kind-choice] [data-choice="waive"]').click()
+			const options = item.locator('[data-thread-decision-contradictions] [data-choice]')
+			await options.first().waitFor({ timeout: 15_000 })
+			await options.first().click()
+			await item.locator('[data-thread-decision-input]').fill('Leave it for now.')
+			// 挑了之後，Agent 在這個變更集把那一列改對了：那個版本已經沒有這個矛盾。
+			const read = await mcp('get_semantic_node', { changeSetId, id: ids.s3 })
+			const data = structuredClone(read.node.data) as { examples: { rows: { title: string; expect: Record<string, string> }[] } }
+			data.examples.rows.find(row => row.title === '訪客')!.expect['access.allowed'] = 'no'
+			await mcp('write_semantic_nodes', { changeSetId, operations: [{ op: 'update', id: ids.s3, data }], expectedRevisions: { [ids.s3!]: read.resource.revision } })
+			await expect.poll(async () => (await rowsOf(ids.s3!, `changeSetId=${changeSetId}`)).contradictions, { timeout: 15_000 }).toBeUndefined()
+			await item.locator('[data-thread-resolve]').click()
+			await dialog(page).waitFor()
+			await dialog(page).getByRole('button', { name: 'Resolve', exact: true }).click()
+			// 拒絕的原因寫在表單裡（照介面語言），伺服器的原句收在詳細資料；留言串還開著，寫的說明留著。
+			const refusal = item.locator('[data-thread-decision-refusal]')
+			await refusal.waitFor({ timeout: 15_000 })
+			expect(await refusal.getAttribute('data-refusal-reason')).toBe('noSuchContradiction')
+			expect(await refusal.innerText()).toContain('That known contradiction is not in the version you are looking at any more.')
+			await refusal.locator('[data-error-details] button').click()
+			await expect.poll(async () => refusal.innerText(), { timeout: 15_000 }).toContain('That version has no known contradiction example.mismatch at')
+			expect((await thread(threadId)).state).toBe('open')
+			expect(await item.locator('[data-thread-decision-input]').inputValue()).toBe('Leave it for now.')
+			// 清單重新讀過：這個版本沒有矛盾了。
+			await item.locator('[data-thread-decision-nothing]').waitFor({ timeout: 15_000 })
+			expect(await item.locator('[data-thread-resolve]').isDisabled()).toBe(true)
+		}
+		finally {
+			await close(context, page)
+			await api('POST', `/api/projects/${slug}/change-sets/${changeSetId}/abandon`)
 		}
 	}, 120_000)
 })
