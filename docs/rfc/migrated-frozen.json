@@ -8,12 +8,6 @@
       "sha256": "34fe7561f81a9494e6ca9935d7e502c9e3b541d120e9a845341f73127154c8d4"
     },
     {
-      "file": "cross-cutting/23-git-team-server.md",
-      "heading": "## 5. 核准與 merge",
-      "commit": "96839f9",
-      "sha256": "1c24a840c7c857d98faf868042ba80f4f6d71bb482f34fa9bb920bb01b92e012"
-    },
-    {
       "file": "cross-cutting/29-platform-accounts.md",
       "heading": "## 4. 平台設定",
       "commit": "81a7114",
