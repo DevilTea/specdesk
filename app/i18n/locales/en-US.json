@@ -2406,9 +2406,7 @@
     },
     "reading": {
       "storySentence": "{actor} wants to {goal}, so that {value}.",
-      "main": "Main scenario",
       "noScenario": "No scenario yet.",
-      "mainFallback": "(No main scenario is set; this one was picked automatically.)",
       "path": "States walked on the state diagram",
       "pathOf": "States walked on “{lifecycle}”",
       "stepNumber": "Step {n}",
@@ -2470,6 +2468,44 @@
         "type": "Type:",
         "values": "One of: {values}",
         "open": "Open the noun"
+      }
+    },
+    "featurePage": {
+      "switcher": "Scenario",
+      "all": "All",
+      "other": "Other scenario ({n}) | Other scenarios ({n})",
+      "otherSelected": "Other scenario: ",
+      "otherOption": "Other scenario: {title}",
+      "onlyRelated": "Related only",
+      "constraints": "Constraints from other features",
+      "constraintOf": "Belongs to feature",
+      "nouns": "Nouns",
+      "lifecycles": "Lifecycles",
+      "relation": {
+        "strong": "Demonstrated by the scenario",
+        "weak": "On the path",
+        "used": "Used by this scenario",
+        "none": "(not related to this scenario)"
+      },
+      "mark": {
+        "verified": "Verified by examples",
+        "mismatch": "Has a mismatch",
+        "partial": "Partly verified",
+        "text_only": "Text only"
+      },
+      "result": "This scenario, per target: {counts}",
+      "hint": {
+        "textOnly": "This rule is only text; its correctness is not modeled.",
+        "noEventPath": "This scenario has no eventPath; its state path is not verified."
+      },
+      "correctness": "Correctness: {verified} verified, {mismatch} with a mismatch, {partial} partly verified, {textOnly} text only",
+      "coverage": "Coverage: {covered} of {counted} rules have accepted evidence",
+      "keyProblems": {
+        "title": "A key scenario cannot be used; the scenario switcher skips it | {n} key scenarios cannot be used; the scenario switcher skips them",
+        "missing": "{id} does not exist.",
+        "deleted": "{id} is deleted.",
+        "not_scenario": "{id} is not a scenario.",
+        "not_demonstrating": "{id} does not demonstrate this feature or its rules."
       }
     },
     "node": {

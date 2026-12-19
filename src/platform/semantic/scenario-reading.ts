@@ -43,6 +43,7 @@ export async function lifecycleScenarios(source: SemanticSource, lifecycleId: st
 	return found
 }
 
-async function lifecycleDiagrams(source: SemanticSource, lifecycleId: string): Promise<readonly MemberDiagram[] | undefined> {
+/** 一份 Lifecycle 每個 member 的狀態圖（key 檢視）；讀不到時是 `undefined`。 */
+export async function lifecycleDiagrams(source: SemanticSource, lifecycleId: string): Promise<readonly MemberDiagram[] | undefined> {
 	return (await readSemanticNodeById(source, lifecycleId, { lifecycleViews: ['diagrams'] })).view?.lifecycleViews?.diagrams?.members
 }

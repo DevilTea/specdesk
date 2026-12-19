@@ -333,8 +333,8 @@ function checkFeatureHints(resource: IndexedResource, index: DerivedIndex): read
 	if (resourceDeleted(index, resource)) return []
 	const found: ValidationDiagnostic[] = []
 	for (const [position, target] of featureKeyScenariosOf(resource.data).entries()) {
-		const why = keyScenarioProblem(index, resource.id, target)
-		if (why !== undefined) found.push({ code: 'semantic.key_scenario_unusable', path: keyScenarioPath(resource.data, position), message: `The key scenario ${target} ${why}; the Feature page skips it (D460).`, level: 'warning', file: resource.file, node: resource.id, target })
+		const problem = keyScenarioProblem(index, resource.id, target)
+		if (problem !== undefined) found.push({ code: 'semantic.key_scenario_unusable', path: keyScenarioPath(resource.data, position), message: `The key scenario ${target} ${KEY_SCENARIO_PROBLEM_TEXT[problem](index, target)}; the Feature page skips it (D460).`, level: 'warning', file: resource.file, node: resource.id, target })
 	}
 	const chapter = resource.data[FEATURE_CHAPTER_FIELD]
 	if (isUuidV7(chapter) && !chaptersOf(index.documents.get(CHAPTERS_RESOURCE_KIND)?.data).some(item => item.id === chapter))
@@ -342,16 +342,27 @@ function checkFeatureHints(resource: IndexedResource, index: DerivedIndex): read
 	return found
 }
 
-/** 關鍵情境用不了的原因（英文，接在 ID 後面）；用得了時是 `undefined`。 */
-function keyScenarioProblem(index: DerivedIndex, feature: string, target: string): string | undefined {
+/** 關鍵情境用不了的原因（D460 第 (1) 點）：不存在、不是 Scenario、已軟刪除、不示範這個 Feature 或它的 Rule。 */
+export type KeyScenarioProblem = 'missing' | 'not_scenario' | 'deleted' | 'not_demonstrating'
+
+/** validate 訊息裡的原因（英文，接在 ID 後面）。 */
+const KEY_SCENARIO_PROBLEM_TEXT: Readonly<Record<KeyScenarioProblem, (index: DerivedIndex, target: string) => string>> = {
+	missing: () => 'does not exist',
+	not_scenario: (index, target) => `is a ${index.resolve(target)[0]?.kind ?? 'node'}, not a Scenario`,
+	deleted: () => 'is deleted',
+	not_demonstrating: () => 'does not demonstrate this Feature or one of its Rules',
+}
+
+/** 關鍵情境用不了的原因；用得了時是 `undefined`。validate（`semantic.key_scenario_unusable`）和 Feature 頁（`feature-page.ts`）用同一份判斷。 */
+export function keyScenarioProblem(index: DerivedIndex, feature: string, target: string): KeyScenarioProblem | undefined {
 	const found = index.resolve(target)
-	if (found.length === 0) return 'does not exist'
+	if (found.length === 0) return 'missing'
 	const scenario = found.find(node => node.kind === 'scenario')
-	if (!scenario) return `is a ${found[0]!.kind}, not a Scenario`
-	if (scenario.deleted) return 'is deleted'
+	if (!scenario) return 'not_scenario'
+	if (scenario.deleted) return 'deleted'
 	const demonstrated = index.referencesFrom(target).filter(reference => reference.relation === 'demonstrates').map(reference => reference.target)
 	const shows = demonstrated.some(id => id === feature || index.resolve(id).some(node => node.kind === 'rule' && node.parent === feature))
-	return shows ? undefined : 'does not demonstrate this Feature or one of its Rules'
+	return shows ? undefined : 'not_demonstrating'
 }
 
 /** 索引裡的 Lifecycle（讀不懂的檔案不在 `resources` 裡，算不存在，D110）。每份索引建一次。 */

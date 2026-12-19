@@ -39,13 +39,13 @@ const ACCESS_TABLE: JsonObject = {
 }
 /**
  * 門禁（Feature f）：r1 的 permission 錨點在門的 `open` 事件；r2 是決策表（角色 × 允許）；r3 的 invariant 錨點在門的 `opened` 狀態；r4 只有
- * 文字。訪客登記（Feature x）：x1 只有文字，放在「訪客」這一章（門禁沒有分章）。Scenario s1 示範 r1（走門的 Lifecycle），s5 示範 r2（帶例子表）。
- * Story st 的動機是門禁。
+ * 文字。訪客登記（Feature x）：x1 只有文字，放在「訪客」這一章（門禁沒有分章）。Scenario s1 示範 r1（走門的 Lifecycle），是門禁的關鍵情境；s5
+ * 示範 r2（帶例子表）。Story st 的動機是門禁。
  */
 const SEED: readonly SemanticOperation[] = [
 	{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(DOOR as never) },
 	{ op: 'create', kind: 'noun', alias: 'tmp:role', data: { key: 'role', title: '角色', definition: '使用者的角色。', type: { type: 'enum', values: ['admin', 'guest'] } } },
-	{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門禁', summary: '誰能開門。' } },
+	{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門禁', summary: '誰能開門。', keyScenarios: ['tmp:s1'] } },
 	rule('tmp:r1', 'tmp:f', '只有住戶能開門。', { anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'permission' }] }),
 	rule('tmp:r2', 'tmp:f', '依{{ref:role}}決定：管理員可以開門，訪客不行。', { decisionTable: ACCESS_TABLE }),
 	rule('tmp:r3', 'tmp:f', '門開著時才回報可通過。', { anchors: [{ lifecycleId: 'tmp:door', state: 'opened', kind: 'invariant' }] }),
@@ -244,7 +244,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await page.locator(`[data-spec-outline-group="lifecycles"] [data-spec-outline-node="${ids.door}"]`).innerText()).toContain('門')
 			expect(await page.locator('[data-spec-outline-group="lifecycles"] h4').innerText()).toBe('Appendix B: State models')
 			// 詞彙表的篩選比對名稱和 key（D460 第 (9) 點）。
-			const filter = page.locator('[data-spec-outline-glossary-filter] input')
+			const filter = page.locator('input[data-spec-outline-glossary-filter], [data-spec-outline-glossary-filter] input').first()
 			await filter.fill('ROLE')
 			expect(await page.locator(`[data-spec-outline-group="glossary"] [data-spec-outline-node="${ids.role}"]`).count()).toBe(1)
 			await filter.fill('沒有這個')
@@ -842,50 +842,94 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 		finally { await close(context, page) }
 	}, 180_000)
 
-	it('shows a Feature in reading mode: the Story sentence, one main scenario with its state path, the Rules in rank, then the other scenarios (D435, D436)', async () => {
+	it('shows a Feature as the Feature page: the Story sentence, a scenario switcher that lights up the related Rules, nouns and Lifecycle path, and correctness first (D457, D460)', async () => {
 		const { context, page } = await signedIn()
 		try {
-			// 預設是閱讀模式；這裡的瀏覽器先記成作者模式，切回閱讀模式，重新載入還是閱讀模式（選擇記在瀏覽器）。
+			// 作者模式（這個瀏覽器先記成作者模式）：同一頁，加上正確性摘要（先講正確性，覆蓋次要）和識別碼。
 			let node = await openNode(page, ids.f!)
-			expect(await node.locator('[data-spec-feature-reading]').count()).toBe(0)
+			const featurePage = node.locator('[data-spec-feature-page]')
+			await featurePage.waitFor({ timeout: 15_000 })
+			expect(await featurePage.getAttribute('data-spec-feature-page-mode')).toBe('author')
+			expect(await node.locator('[data-spec-feature-correctness]').innerText()).toMatch(/^Correctness: \d+ verified, \d+ with a mismatch, \d+ partly verified, \d+ text only$/u)
+			expect(await node.locator('[data-spec-feature-coverage]').innerText()).toMatch(/^Coverage: \d+ of 4 rules have accepted evidence$/u)
+			await node.locator('[data-spec-node-identity]').waitFor({ state: 'attached' })
+			// 切到閱讀模式，重新載入還是閱讀模式（選擇記在瀏覽器）；作者的資訊不在頁上。
 			await node.locator('[data-spec-mode-switch] [data-spec-mode="reading"]').click()
-			await node.locator('[data-spec-feature-reading]').waitFor({ timeout: 15_000 })
-			expect(await node.locator('[data-spec-mode="reading"]').getAttribute('aria-pressed')).toBe('true')
+			await expect.poll(() => featurePage.getAttribute('data-spec-feature-page-mode')).toBe('reading')
 			await page.reload({ waitUntil: 'networkidle' })
 			node = page.locator(`[data-spec-node][data-spec-node-id="${ids.f}"]`)
-			const reading = node.locator('[data-spec-feature-reading]')
-			await reading.waitFor({ timeout: 15_000 })
-			// 作者的資訊（識別碼、診斷）不在閱讀畫面。
+			await node.locator('[data-spec-feature-page][data-spec-feature-page-mode="reading"]').waitFor({ timeout: 15_000 })
 			expect(await node.locator('[data-spec-node-identity]').count()).toBe(0)
-			// Story 寫成一句話，連到 Story；summary 在下面。
-			// 整句是正文，只有角色是連到 Story 的連結。
-			expect(await reading.locator('[data-spec-reading-stories] li').first().innerText()).toContain('控制誰能進門')
-			expect((await reading.locator(`[data-spec-reading-stories] [data-spec-node-link="${ids.st}"]`).innerText()).trim()).toBe('管理員')
-			expect(await reading.locator('[data-spec-reading-summary]').innerText()).toContain('誰能開門。')
-			// 沒有指定主情境：照後備挑一個（門的 Lifecycle 沒有終點狀態，所以是 ID 最小的那個），另一個列在其他情境。
-			const main = reading.locator('[data-spec-reading-main]')
-			expect(await main.locator('[data-spec-reading-main-fallback]').count()).toBe(1)
-			const mainId = await main.locator('[data-spec-node-link]').first().getAttribute('data-spec-node-link')
-			const first = [ids.s1, ids.s5].sort()[0]!
-			expect(mainId).toBe(first)
-			expect(await attributes(page, '[data-spec-reading-scenarios] [data-spec-node-link]', 'data-spec-node-link')).toEqual([ids.s1, ids.s5].filter(id => id !== first))
-			// s1 走門的 Lifecycle：關著 → open → 開著。
-			if (first === ids.s1) {
-				expect(await main.locator('[data-spec-reading-path]').getAttribute('data-spec-reading-path-status')).toBe('walked')
-				expect(await texts(page, '[data-spec-reading-state]')).toEqual(['closed', 'opened'])
-			}
+			expect(await node.locator('[data-spec-feature-correctness]').count()).toBe(0)
+			// 頁首：summary，再來 Story 的句子（只有角色是連到 Story 的連結）。
+			expect(await node.locator('[data-spec-reading-summary]').innerText()).toContain('誰能開門。')
+			expect(await node.locator('[data-spec-reading-stories] li').first().innerText()).toContain('控制誰能進門')
+			expect((await node.locator(`[data-spec-reading-stories] [data-spec-node-link="${ids.st}"]`).innerText()).trim()).toBe('管理員')
 			// 局部關聯圖是第 3 層：按了才展開。
 			expect(await page.locator('[data-spec-relations]').count()).toBe(0)
 			await page.locator('[data-spec-reading-relations]').click()
 			await page.locator('[data-spec-relations]').waitFor()
-			// 規則照 rank 排，每條帶一個例子：r1、r3 是狀態圖的一小段，r2 是決策表的第一條規則，r4 還沒有例子（D435 (3)）。
+
+			// 切換器：「全部」（預設）和關鍵情境 s1 的分頁；其他情境（s5）在選單裡。
+			expect(await attributes(page, '[data-spec-feature-tab]', 'data-spec-feature-tab')).toEqual(['all', ids.s1])
+			expect(await node.locator('[data-spec-feature-tab="all"]').getAttribute('aria-pressed')).toBe('true')
+			expect(await node.locator('[data-spec-feature-menu]').innerText()).toContain('Other scenario (1)')
+			// 「全部」：Rule 照 rank 全部列出，不亮也不淡；每條一個正確性標記（圖示加文字）。r2 的兩個分支都有通過的列；r4 只有文字。
 			expect(await attributes(page, '[data-spec-reading-rule]', 'data-spec-reading-rule')).toEqual([ids.r1, ids.r2, ids.r3, ids.r4])
-			expect(await attributes(page, '[data-spec-reading-rules] [data-spec-rule-example]', 'data-spec-rule-example-kind')).toEqual(['anchor', 'table', 'anchor', 'none'])
-			// 切回作者模式，原本的內容回來。
+			expect(await attributes(page, '[data-spec-feature-rule]', 'data-spec-feature-relation')).toEqual(['off', 'off', 'off', 'off'])
+			expect(await node.locator(`[data-spec-feature-rule="${ids.r2}"] [data-spec-rule-mark]`).getAttribute('data-spec-rule-mark')).toBe('verified')
+			expect((await node.locator(`[data-spec-feature-rule="${ids.r2}"] [data-spec-rule-mark]`).innerText()).trim()).toBe('Verified by examples')
+			expect(await node.locator(`[data-spec-feature-rule="${ids.r4}"] [data-spec-rule-mark]`).getAttribute('data-spec-rule-mark')).toBe('text_only')
+			expect(await node.locator('[data-spec-feature-only-related]').count()).toBe(0)
+			expect(await node.locator(`[data-spec-feature-noun="${ids.role}"]`).count()).toBe(1)
+			expect(await node.locator(`[data-spec-feature-lifecycle="${ids.door}"]`).count()).toBe(1)
+
+			// 切到 s1：它示範的 r1 是強關聯，錨在它走過的「開著」狀態上的 r3 是弱關聯（帶「路徑經過」）；其他變淡，給螢幕閱讀器的文字寫出無關。
+			await node.locator(`[data-spec-feature-tab="${ids.s1}"]`).click()
+			expect(await node.locator(`[data-spec-feature-tab="${ids.s1}"]`).getAttribute('aria-pressed')).toBe('true')
+			expect(await node.locator('[data-spec-feature-scenario]').getAttribute('data-spec-feature-scenario-id')).toBe(ids.s1)
+			expect(await attributes(page, '[data-spec-feature-rule]', 'data-spec-feature-relation')).toEqual(['strong', 'none', 'weak', 'none'])
+			expect((await node.locator(`[data-spec-feature-rule="${ids.r1}"] [data-spec-feature-tag]`).innerText()).trim()).toBe('Demonstrated by the scenario')
+			expect((await node.locator(`[data-spec-feature-rule="${ids.r3}"] [data-spec-feature-tag]`).innerText()).trim()).toBe('On the path')
+			expect(await node.locator(`[data-spec-feature-rule="${ids.r2}"] .sr-only`).innerText()).toContain('not related to this scenario')
+			// 狀態圖上走過的路徑：關著 → open → 開著，畫在門的 Lifecycle 底下。
+			const lifecycle = node.locator(`[data-spec-feature-lifecycle="${ids.door}"]`)
+			expect(await lifecycle.getAttribute('data-spec-feature-relation')).toBe('used')
+			expect(await lifecycle.locator('[data-spec-reading-path]').getAttribute('data-spec-reading-path-status')).toBe('walked')
+			expect(await texts(page, `[data-spec-feature-lifecycle="${ids.door}"] [data-spec-reading-state]`)).toEqual(['closed', 'opened'])
+			expect(await node.locator(`[data-spec-feature-noun="${ids.role}"]`).getAttribute('data-spec-feature-relation')).toBe('none')
+			// 「只看相關」：變淡的收起來，強弱兩種都留。
+			const onlyRelated = node.locator('[data-spec-feature-only-related]')
+			await onlyRelated.click()
+			expect(await onlyRelated.getAttribute('aria-pressed')).toBe('true')
+			await expect.poll(() => attributes(page, '[data-spec-feature-rule]', 'data-spec-feature-rule')).toEqual([ids.r1, ids.r3])
+			expect(await node.locator(`[data-spec-feature-noun="${ids.role}"]`).count()).toBe(0)
+			await onlyRelated.click()
+
+			// 從選單切到 s5：它示範的 r2 亮起，它步驟引用的名詞「角色」亮起；s5 沒有 eventPath，門的 Lifecycle 變淡。
+			await node.locator('[data-spec-feature-menu]').click()
+			await page.getByRole('menuitem', { name: '依角色開門' }).click()
+			await expect.poll(() => node.locator('[data-spec-feature-scenario]').getAttribute('data-spec-feature-scenario-id')).toBe(ids.s5)
+			expect(await node.locator('[data-spec-feature-menu]').getAttribute('aria-pressed')).toBe('true')
+			expect(await attributes(page, '[data-spec-feature-rule]', 'data-spec-feature-relation')).toEqual(['none', 'strong', 'none', 'none'])
+			expect(await node.locator(`[data-spec-feature-noun="${ids.role}"]`).getAttribute('data-spec-feature-relation')).toBe('used')
+			expect(await lifecycle.getAttribute('data-spec-feature-relation')).toBe('none')
+			// 閱讀模式沒有單一情境的結果和「為什麼檢查不了」。
+			expect(await node.locator('[data-spec-feature-result]').count()).toBe(0)
+			expect(await node.locator('[data-spec-feature-hint]').count()).toBe(0)
+
+			// 作者模式（同一個情境）：亮起的 r2 旁寫這個情境的列的結果；只有文字的 r4、沒有 eventPath 的 s5 寫為什麼檢查不了。
 			await node.locator('[data-spec-mode="author"]').click()
-			// 識別碼在收合的 details 裡，看不見但在頁面上。
-			await node.locator('[data-spec-node-identity]').waitFor({ state: 'attached' })
-			expect(await reading.count()).toBe(0)
+			await expect.poll(() => node.locator('[data-spec-feature-page]').getAttribute('data-spec-feature-page-mode')).toBe('author')
+			expect(await node.locator(`[data-spec-feature-rule="${ids.r2}"] [data-spec-feature-result]`).innerText()).toBe('This scenario, per target: Passed: 2')
+			expect(await node.locator(`[data-spec-feature-rule="${ids.r4}"] [data-spec-feature-hint="text-only"]`).innerText()).toBe('This rule is only text; its correctness is not modeled.')
+			expect(await node.locator('[data-spec-feature-hint="no-event-path"]').innerText()).toBe('This scenario has no eventPath; its state path is not verified.')
+			expect(await page.locator('[data-spec-page]').innerText()).not.toMatch(GENERIC_CHECK)
+
+			// 窄畫面：切換器換成一個下拉選單。
+			await page.setViewportSize({ width: 390, height: 844 })
+			await node.locator('[data-spec-feature-select]').waitFor()
+			expect(await node.locator('[data-spec-feature-tabs]').isVisible()).toBe(false)
 		}
 		finally { await close(context, page) }
 	}, 120_000)

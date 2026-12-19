@@ -37,7 +37,7 @@ const path = computed(() => {
 })
 /**
  * 按了路徑上的哪個狀態：它的說明（narrative）寫在路徑下面。滑鼠停著也看得到（提示框），但手機沒有滑鼠，要能點。
- * 換了主情境就收起來。
+ * 換了情境就收起來。
  */
 const opened = shallowRef<string>()
 watch(() => props.path, () => { opened.value = undefined })

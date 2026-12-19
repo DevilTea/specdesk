@@ -2406,9 +2406,7 @@
     },
     "reading": {
       "storySentence": "{actor}想要{goal}，這樣{value}。",
-      "main": "主情境",
       "noScenario": "還沒有情境。",
-      "mainFallback": "（沒有指定主情境，這是自動挑的）",
       "path": "在狀態圖上走過的狀態",
       "pathOf": "在「{lifecycle}」上走過的狀態",
       "stepNumber": "第 {n} 步",
@@ -2470,6 +2468,44 @@
         "type": "型別：",
         "values": "可以是：{values}",
         "open": "打開名詞頁"
+      }
+    },
+    "featurePage": {
+      "switcher": "情境",
+      "all": "全部",
+      "other": "其他情境（{n}） | 其他情境（{n}）",
+      "otherSelected": "其他情境：",
+      "otherOption": "其他情境：{title}",
+      "onlyRelated": "只看相關",
+      "constraints": "其他功能的約束",
+      "constraintOf": "屬於功能",
+      "nouns": "名詞",
+      "lifecycles": "Lifecycle",
+      "relation": {
+        "strong": "情境示範",
+        "weak": "路徑經過",
+        "used": "這個情境用到",
+        "none": "（和這個情境無關）"
+      },
+      "mark": {
+        "verified": "已驗證",
+        "mismatch": "有不符",
+        "partial": "部分驗證",
+        "text_only": "只有文字"
+      },
+      "result": "這個情境對各目標：{counts}",
+      "hint": {
+        "textOnly": "這條規則只有文字，正確性沒有建模。",
+        "noEventPath": "這個情境沒有 eventPath，狀態路徑沒有驗證。"
+      },
+      "correctness": "正確性：已驗證 {verified} 條、有不符 {mismatch} 條、部分驗證 {partial} 條、只有文字 {textOnly} 條",
+      "coverage": "覆蓋：{counted} 條規則裡 {covered} 條有驗證依據",
+      "keyProblems": {
+        "title": "有 {n} 個關鍵情境用不了，情境切換器略過它 | 有 {n} 個關鍵情境用不了，情境切換器略過它們",
+        "missing": "{id} 不存在。",
+        "deleted": "{id} 已刪除。",
+        "not_scenario": "{id} 不是情境。",
+        "not_demonstrating": "{id} 沒有示範這個功能或它的規則。"
       }
     },
     "node": {
