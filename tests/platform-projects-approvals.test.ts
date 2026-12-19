@@ -36,7 +36,7 @@ import { git, makeDirectoryOutsideGit } from './support/git'
 import { deferred } from './support/storage-project'
 import { renameTestNote, TEST_NOTES, writeTestNote } from './support/test-resource'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
-import { currentManifest, partitionNamed, writeCurrentWorkspace } from './support/workspace-layout'
+import { currentManifest, settingsMarked, writeCurrentWorkspace } from './support/workspace-layout'
 
 // 驗收依據（P0-12，docs/plan/phase-0.md）：「核准帶的寫入序號不符就拒絕；一人多職勾兩個職責能滿足兩個條件」。其他行為照 RFC：
 // - 22 §2.1、D124、D177：以職責身分核准、計數、「不同的人」開關、merge 時用當下的職責和權限重新計算；核准之後又寫入就作廢。
@@ -62,7 +62,7 @@ type Account = Extract<ProjectActor, { kind: 'account' }>
 
 async function setLocale(engine: FileNativePersistence, locale: string): Promise<void> {
 	const current = (await engine.workspace.read('workspace'))!
-	const result = await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, ...partitionNamed(locale) } as WorkspaceManifest })
+	const result = await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, ...settingsMarked(locale) } as WorkspaceManifest })
 	if (!result.ok) throw new Error('revision conflict')
 }
 
@@ -240,7 +240,7 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', { timeout: HEAV
 		const worktree = join(projectDataLayout(h.home, h.projectId).worktrees, changeSetId)
 		const path = join(worktree, '.specdesk', 'workspace.json')
 		const manifest = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
-		writeFileSync(path, `${JSON.stringify({ ...manifest, ...partitionNamed(locale) }, null, '\t')}\n`)
+		writeFileSync(path, `${JSON.stringify({ ...manifest, ...settingsMarked(locale) }, null, '\t')}\n`)
 		git(worktree, 'add', '-A')
 		git(worktree, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'unrecorded write')
 		const head = git(worktree, 'rev-parse', 'HEAD').trim()
@@ -530,7 +530,7 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', { timeout: HEAV
 		const conflicting = (workTree: string) => {
 			const path = join(workTree, '.specdesk', 'workspace.json')
 			const manifest = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
-			writeFileSync(path, `${JSON.stringify({ ...manifest, ...partitionNamed(`de-${randomBytes(2).toString('hex')}`) }, null, '\t')}\n`)
+			writeFileSync(path, `${JSON.stringify({ ...manifest, ...settingsMarked(`de-${randomBytes(2).toString('hex')}`) }, null, '\t')}\n`)
 		}
 		const changeSet = await readyChangeSet(h)
 		await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)
@@ -800,7 +800,7 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', { timeout: HEAV
 			writeFileSync(join(workTree, '.specdesk', 'notes.txt'), 'not a resource\n')
 			writeFileSync(join(workTree, 'README.md'), 'outside the Workspace\n')
 			const manifest = JSON.parse(git(workTree, 'show', 'HEAD:.specdesk/workspace.json')) as Record<string, unknown>
-			writeFileSync(join(workTree, '.specdesk', 'workspace.json'), `${JSON.stringify({ ...manifest, ...partitionNamed('fr-FR') }, null, '\t')}\n`)
+			writeFileSync(join(workTree, '.specdesk', 'workspace.json'), `${JSON.stringify({ ...manifest, ...settingsMarked('fr-FR') }, null, '\t')}\n`)
 		}, 'side')
 		git(h.remote.workTree, 'checkout', '-q', 'main')
 		await h.fetcher.fetchNow(h.projectId)

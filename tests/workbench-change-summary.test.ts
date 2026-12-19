@@ -14,7 +14,7 @@ describe('the change set summary (D182: what the reviewer sees before approving)
 			node('f1', 'feature', 'added'),
 			node('row1', 'exampleRow', 'modified', { holder: 's1' }),
 			node('n1', 'noun', 'unchanged', { notesChanged: true }),
-			node('x1', 'partition', 'removed'),
+			node('x1', 'somethingElse', 'removed'),
 		])
 		expect(summary.total).toBe(6)
 		expect(summary.byStatus).toEqual([
@@ -65,7 +65,7 @@ describe('the change set summary (D182: what the reviewer sees before approving)
 	})
 
 	it('counts Assets apart from the semantic nodes, in their own group after them (D154)', () => {
-		const summary = summarizeChanges([node('a1', 'asset', 'added'), node('r1', 'rule', 'modified'), node('x1', 'partition', 'modified')])
+		const summary = summarizeChanges([node('a1', 'asset', 'added'), node('r1', 'rule', 'modified'), node('x1', 'somethingElse', 'modified')])
 		expect(summary.total).toBe(2)
 		expect(summary.assets).toBe(1)
 		expect(summary.groups.map(group => group.kind)).toEqual(['rule', 'asset', 'other'])

@@ -299,7 +299,7 @@ describe('counting approvals (D177)', () => {
 })
 
 describe('approval rules from the Workspace settings on the target branch (P0-15, D166)', () => {
-	const settings = (approvals: Record<string, unknown>) => ({ state: 'valid', branch: 'main', commit: 'c'.repeat(40), settings: { ...initialWorkspaceSettings({ schemaVersion: 1, defaultBranch: 'main', generateId: () => '01936b3e-7d2a-7c4e-8f00-000000000001' }), approvals } }) as WorkspaceSettingsRead
+	const settings = (approvals: Record<string, unknown>) => ({ state: 'valid', branch: 'main', commit: 'c'.repeat(40), settings: { ...initialWorkspaceSettings({ schemaVersion: 1, defaultBranch: 'main' }), approvals } }) as WorkspaceSettingsRead
 
 	it('converts valid settings: allowSelfApproval, distinctApprovers and permission or role conditions', () => {
 		const read = settings({ allowSelfApproval: false, distinctApprovers: true, rules: { api: [{ kind: 'role', roleId: 'r-backend', count: 1 }, { kind: 'permission', count: 2 }], topic: [{ kind: 'permission', count: 0 }] } })

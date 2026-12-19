@@ -10,7 +10,7 @@ import { MAX_RESOURCE_BYTES, type ContributedResource, type IndexContributor, ty
  * - **存放**：`fixtures/<id>.json`，每份資料集一個檔案（20 §2）；ID 由工具配發的 UUIDv7（D57、D134），呼叫端不能指定。
  * - **內容**（檔案是內部格式，D54）：`name`（顯示名稱，可以隨時修改，不是契約的識別，20 §3；規則和 Asset 的名稱相同：去掉前後空白後
  *   1–200 個字元、一行）和 `value`（資料集本身，任何 JSON 值）。名稱沿用交接 `fixtures[]` 的 `name`（18 §2）。
- * - **不屬於任何 Partition**（19 §4、D91）：內容沒有 Partition 的欄位；驗證是嚴格的，多出來的欄位（例如 `partitionId`）一律拒絕。
+ * - **核心的獨立資源**（19 §4、D91）：驗證是嚴格的，多出來的欄位一律拒絕。
  * - **不互相引用**（D114）：第一版每份資料集各自獨立，`value` 裡的字串不解析成引用，所以範例資料不持有任何引用。
  * - **以名詞當型別**（W-03d；19 §4〔共識：D333〕〔推得：D110、D147、D324、D330、D333、D358〕）：選填的 `noun` 存名詞的內部 ID（MCP 寫名稱，
  *   服務換成 ID）。它是結構性引用：名詞不存在、不是名詞擋 merge，已刪除只警告；值不符合由名詞產生的 JSON Schema（數值是十進位字串，
@@ -49,7 +49,7 @@ export function validateFixtureData(data: unknown): readonly Diagnostic[] {
 	if (!isRecord(data)) return [{ code: 'fixture.invalid_value', path: '', message: 'An example dataset is a JSON object with name and value.' }]
 	for (const key of Object.keys(data)) {
 		if (!(FIELDS as readonly string[]).includes(key))
-			issues.push({ code: 'fixture.unknown_field', path: `/${key}`, message: key === 'partitionId' || key === 'partition' ? 'An example dataset belongs to no Partition (19 §4, D91).' : key === 'schema' ? 'OpenAPI schemas for example data come with the API module (phase 4); to give example data a type, name a noun in noun (19 §4).' : `${key} is not a field of an example dataset; it has name, value and noun.` })
+			issues.push({ code: 'fixture.unknown_field', path: `/${key}`, message: key === 'schema' ? 'OpenAPI schemas for example data come with the API module (phase 4); to give example data a type, name a noun in noun (19 §4).' : `${key} is not a field of an example dataset; it has name, value and noun.` })
 	}
 	if (Object.hasOwn(data, FIXTURE_NOUN_FIELD) && !isUuidV7(data[FIXTURE_NOUN_FIELD]))
 		issues.push({ code: 'fixture.invalid_noun', path: `/${FIXTURE_NOUN_FIELD}`, message: 'noun is the internal ID (a lowercase UUIDv7) of the noun this example data is typed by; the MCP tools also take the noun\'s key (19 §4, D333).' })

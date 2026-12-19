@@ -114,15 +114,18 @@ describe('Workspace settings over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_M
 		expect(initialized).toMatchObject({ status: 200, body: { written: true, changeSet: { writeSequence: 1 }, settings: { modules: [] } } })
 		const enabled = await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'enable_module', module: 'ui' }, expectedRevision: initialized.body.revision })
 		expect(enabled).toMatchObject({ status: 200, body: { written: true, settings: { modules: ['ui'] } } })
-		expect(await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'add_partition', name: 'x' }, expectedRevision: initialized.body.revision })).toMatchObject({ status: 409, body: { code: 'workspace.revision_conflict' } })
+		expect(await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'enable_module', module: 'api' }, expectedRevision: initialized.body.revision })).toMatchObject({ status: 409, body: { code: 'workspace.revision_conflict' } })
 		expect(await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'update', branches: { defaultTarget: 'HEAD' } } })).toMatchObject({ status: 422, body: { code: 'workspace.invalid_settings', diagnostics: [expect.objectContaining({ path: '/branches/defaultTarget' })] } })
 		expect((await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'nope' } })).status).toBe(400)
+		// D475 拿掉的修改：輸入檢查就拒絕，診斷的訊息說明已經拿掉（D475 (7)）；格式錯誤不算進計數。
+		for (const op of ['add_partition', 'rename_partition', 'remove_partition'])
+			expect(await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op, name: 'x' } }), op).toMatchObject({ status: 400, body: { code: 'malformed_payload', diagnostics: [{ path: '/change/op', message: expect.stringContaining(`"${op}" is no longer a Workspace settings change`) }] } })
 		// workspace.invalid_change：寫的值不對（不存在的模組）帶設定檢查的診斷碼，算；只有輸入的形狀不對（沒有要改的欄位）不算（D480）。
 		expect(await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'enable_module', module: 'nope' } })).toMatchObject({ status: 400, body: { code: 'workspace.invalid_change', diagnostics: [{ code: 'workspace.unknown_module', path: '/change/module' }] } })
 		expect(await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'update' } })).toMatchObject({ status: 400, body: { code: 'workspace.invalid_change', diagnostics: [{ code: 'workspace.invalid_change', path: '/' }] } })
 		const { origin: _origin, ...noOrigin } = adminHeaders
 		void _origin
-		expect(await call('POST', `${base}/change-sets/${id}/workspace`, noOrigin, { change: { op: 'add_partition', name: 'x' } })).toMatchObject({ status: 403, body: { code: 'request.origin_required' } })
+		expect(await call('POST', `${base}/change-sets/${id}/workspace`, noOrigin, { change: { op: 'enable_module', module: 'api' } })).toMatchObject({ status: 403, body: { code: 'request.origin_required' } })
 		const afterWrites = await counted()
 		for (const code of ['workspace.revision_conflict', 'workspace.invalid_settings', 'workspace.invalid_change']) expect(afterWrites.get(code), code).toBe((before.get(code) ?? 0) + 1)
 		expect(await call('GET', `${base}/change-sets/${id}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { workspace: { state: 'valid', revision: enabled.body.revision, settings: { modules: ['ui'] } } } })
@@ -188,8 +191,7 @@ describe('Workspace settings over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_M
 		git(work, 'fetch', '-q', 'origin')
 		git(work, 'reset', '-q', '--hard', 'origin/main')
 		await mkdir(join(work, '.specdesk'), { recursive: true })
-		const merged = JSON.parse(git(work, 'show', 'HEAD:.specdesk/workspace.json')) as Record<string, unknown>
-		await writeFile(join(work, '.specdesk', 'workspace.json'), resourceJsonBytes({ ...currentManifest(), partitions: merged.partitions, personalTokenElevatedPermissions: 'deny' }))
+		await writeFile(join(work, '.specdesk', 'workspace.json'), resourceJsonBytes({ ...currentManifest(), personalTokenElevatedPermissions: 'deny' }))
 		git(work, 'commit', '-q', '-am', 'deny elevated personal tokens')
 		git(work, 'push', '-q', 'origin', 'main')
 		await getServerRuntime().fetcher.fetchNow(g0.projectId)
@@ -215,7 +217,7 @@ describe('Workspace settings over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_M
 		const opened = await call('POST', `${base}/change-sets`, adminHeaders, { title: 'D230 衝突' })
 		expect(opened.status, JSON.stringify(opened.body)).toBe(201)
 		const id = opened.body.changeSet.id as string
-		const ours = await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'add_partition', name: '我方' } })
+		const ours = await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'enable_module', module: 'test' } })
 		expect(ours.status, JSON.stringify(ours.body)).toBe(200)
 		// 有人直接在目標分支改了同一個資源，內容不同。
 		const work = project.remote.workTree

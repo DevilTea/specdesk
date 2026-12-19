@@ -49,11 +49,11 @@ import { createTestDatabase, type TestDatabaseTarget } from './database'
 import { createBareRepository, createG0Project, type BareRepository } from './g0'
 import { git, makeDirectoryOutsideGit } from './git'
 import { renameTestNote, TEST_NOTE_PATH, TEST_NOTES, testNoteTitle, writeTestNote } from './test-resource'
-import { partitionNamed, writeCurrentWorkspace } from './workspace-layout'
+import { settingsMarked, writeCurrentWorkspace } from './workspace-layout'
 
-// 預設 Partition 的名稱是這份測試辨認 manifest 版本的記號（見 `setMarker`）；設定一直是合法的。
+// `settingsMarked` 的記號是這份測試辨認 manifest 版本的方式（見 `setMarker`）；設定一直是合法的。
 export const WORKSPACE = async (workTree: string) => {
-	await writeCurrentWorkspace(join(workTree, '.specdesk'), partitionNamed('en-US'))
+	await writeCurrentWorkspace(join(workTree, '.specdesk'), settingsMarked('en-US'))
 	await writeTestNote(join(workTree, '.specdesk'))
 }
 /** 測試用 note 在 repo 裡的路徑（相對於 repo 根目錄的片段）。 */
@@ -69,10 +69,10 @@ export async function eventually(check: () => boolean | Promise<boolean>, what: 
 	throw new Error(`timed out waiting for ${what}`)
 }
 
-/** 把 manifest 的記號（預設 Partition 的名稱）改成 `marker`：合法的 Workspace 設定變更。 */
+/** 把 manifest 的記號（`settingsMarked`）改成 `marker`：合法的 Workspace 設定變更。 */
 export async function setMarker(engine: FileNativePersistence, marker: string): Promise<void> {
 	const current = (await engine.workspace.read('workspace'))!
-	const result = await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, ...partitionNamed(marker) } as WorkspaceManifest })
+	const result = await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, ...settingsMarked(marker) } as WorkspaceManifest })
 	if (!result.ok) throw new Error('revision conflict')
 }
 

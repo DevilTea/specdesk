@@ -15,7 +15,7 @@ import { TEST_DATABASE_KINDS } from './support/database'
 import { git } from './support/git'
 import { TEST_NOTE_PATH, testNoteTitle } from './support/test-resource'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
-import { partitionNamed } from './support/workspace-layout'
+import { settingsMarked } from './support/workspace-layout'
 import { WORKSPACE, NOTE, CLI, eventually, noteTitleAt, pushToRemote, ASSET_ID, ASSET_PNG, ASSET_PNG2, ASSET_FILES, writeAssetFiles, editJson, remoteRefs, type Harness, useChangeSetsSuite } from './support/change-sets-suite'
 
 // 簽章備份的辨認（D209、D210、D224）、重播和偽造的備份、金鑰輪替、衝突 ref、寫入序號的延續、標題和 Asset。
@@ -43,7 +43,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		writeFileSync(file, rewrite(bumped))
 		git(work, 'fetch', '-q', 'origin', `refs/specdesk/change-sets/${id}`)
 		git(work, 'checkout', '-q', '--detach', of)
-		editJson(join(work, '.specdesk', 'workspace.json'), (value) => { Object.assign(value, partitionNamed(locale)) })
+		editJson(join(work, '.specdesk', 'workspace.json'), (value) => { Object.assign(value, settingsMarked(locale)) })
 		git(work, 'add', '-A')
 		git(work, 'commit', '-q', '-F', file)
 		const forged = git(work, 'rev-parse', 'HEAD').trim()
@@ -89,7 +89,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		})
 		expect((await store.get(h.projectId, replayed.id))?.backupDivergedCommit).toBe(replay)
 		expect((await store.get(h.projectId, same.id))?.backupDivergedCommit).toBe(twin)
-		expect(manifestAt(h.layout.clone, (await h.service.get(h.projectId, replayed.id, h.admin)).headCommit)).toMatchObject(partitionNamed('ja-JP'))
+		expect(manifestAt(h.layout.clone, (await h.service.get(h.projectId, replayed.id, h.admin)).headCommit)).toMatchObject(settingsMarked('ja-JP'))
 		expect(await auditOf(h.projectId, 'change_set.local_stale')).toEqual([])
 	}, 60_000)
 
@@ -110,7 +110,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		const after = await h2.service.get(h2.projectId, opened.id, h2.admin)
 		expect(after.backup.divergedCommit).toBe(older)
 		expect(after.contentLostAt).not.toBeNull()
-		expect(manifestAt(h.layout.clone, after.headCommit)).not.toMatchObject(partitionNamed('zh-TW'))
+		expect(manifestAt(h.layout.clone, after.headCommit)).not.toMatchObject(settingsMarked('zh-TW'))
 		expect(remoteRefs(h.remote)[`refs/specdesk/change-sets/${opened.id}`]).toBe(older)
 	}, 60_000)
 
@@ -128,7 +128,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		})
 		const after = await h.service.get(h.projectId, opened.id, h.admin)
 		expect(after.backup.divergedCommit).toBe(forged)
-		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(partitionNamed('zh-TW'))
+		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(settingsMarked('zh-TW'))
 		expect(await auditOf(h.projectId, 'change_set.local_stale')).toEqual([])
 		expect(remoteRefs(h.remote)[`refs/specdesk/change-sets/${opened.id}`]).toBe(forged)
 	}, 60_000)
@@ -147,7 +147,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		const after = await h2.service.get(h2.projectId, opened.id, h2.admin)
 		expect(after.available).toBe(true)
 		expect(after.backup.divergedCommit).toBe(forged)
-		expect(manifestAt(h.layout.clone, after.headCommit)).not.toMatchObject(partitionNamed('fr-FR'))
+		expect(manifestAt(h.layout.clone, after.headCommit)).not.toMatchObject(settingsMarked('fr-FR'))
 	}, 60_000)
 
 	it('treats a descendant with broken trailers or another change set\'s ID as foreign (D209, D210)', async () => {
@@ -218,11 +218,11 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 			const after = await h2.service.get(h2.projectId, opened.id, h2.admin)
 			if (rotation === 'previous') {
 				expect(after.backup.divergedAt).toBeNull()
-				expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(partitionNamed('ja-JP'))
+				expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(settingsMarked('ja-JP'))
 			}
 			else {
 				expect(after.backup.divergedCommit).toBe(newer)
-				expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(partitionNamed('zh-TW'))
+				expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(settingsMarked('zh-TW'))
 			}
 		}
 	}, 90_000)
@@ -240,7 +240,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		const h2 = await reopen(h, { backupSigner: () => stranger.changeSetBackups })
 		await quietly(async () => { await h2.fetcher.fetchNow(h2.projectId) })
 		const restored = await h2.service.restoreBackup(h2.projectId, opened.id, h2.admin)
-		expect(manifestAt(h.layout.clone, restored.headCommit)).toMatchObject(partitionNamed('zh-TW'))
+		expect(manifestAt(h.layout.clone, restored.headCommit)).toMatchObject(settingsMarked('zh-TW'))
 	}, 60_000)
 
 	it('keeps an orphan\'s unresolved conflict refs reachable when moving its Git data aside, and records them (23 §6)', async () => {
@@ -250,7 +250,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		await backedUp(h, opened.id)
 		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
 		await writeMarker(h, opened.id, 'ja-JP')
-		pushToRemote(h.remote, workTree => editJson(join(workTree, '.specdesk', 'workspace.json'), (value) => { Object.assign(value, partitionNamed('de-DE')) }))
+		pushToRemote(h.remote, workTree => editJson(join(workTree, '.specdesk', 'workspace.json'), (value) => { Object.assign(value, settingsMarked('de-DE')) }))
 		await h.fetcher.fetchNow(h.projectId)
 		const ours = git(h.clone, 'rev-parse', `refs/specdesk/conflicts/${opened.id}/1/ours`).trim()
 		await database.db.deleteFrom('change_set_conflicts').where('change_set_id', '=', opened.id).execute()
@@ -262,7 +262,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		const containing = git(h.clone, 'for-each-ref', '--contains', ours, '--format=%(refname)').trim().split('\n')
 		const keptOurs = containing.find(ref => /^refs\/specdesk\/orphans\/[^/]+\/\d+-[0-9a-f]{6}\/conflicts\/1\/ours$/u.test(ref))
 		expect(keptOurs).toBeDefined()
-		expect(manifestAt(h.clone, keptOurs!)).toMatchObject(partitionNamed('ja-JP'))
+		expect(manifestAt(h.clone, keptOurs!)).toMatchObject(settingsMarked('ja-JP'))
 		const kept = (await auditOf(h.projectId, 'change_set.worktree_kept'))[0]
 		expect(kept?.details?.keptRefs).toEqual(expect.arrayContaining([keptOurs, expect.stringMatching(/\/head$/u), expect.stringMatching(/\/base$/u), expect.stringMatching(/\/backup$/u)]))
 		expect(git(h.clone, 'for-each-ref', `refs/specdesk/conflicts/${opened.id}/`)).toBe('')
@@ -277,7 +277,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		// 本機在同步時有了衝突（我方的版本在 conflicts/<id>/1/ours），但還沒備份。
 		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
 		const local = await writeMarker(h, opened.id, 'ko-KR')
-		pushToRemote(h.remote, workTree => editJson(join(workTree, '.specdesk', 'workspace.json'), (value) => { Object.assign(value, partitionNamed('de-DE')) }))
+		pushToRemote(h.remote, workTree => editJson(join(workTree, '.specdesk', 'workspace.json'), (value) => { Object.assign(value, settingsMarked('de-DE')) }))
 		await h.fetcher.fetchNow(h.projectId)
 		const oursLocal = git(h.clone, 'rev-parse', `refs/specdesk/conflicts/${opened.id}/1/ours`).trim()
 		expect(oursLocal).toBe(local.changeSet.headCommit)
@@ -396,7 +396,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		const after = await h3.service.get(h3.projectId, opened.id, h3.admin)
 		expect(after.backup.divergedCommit).toBe(older)
 		expect(after.contentLostAt).not.toBeNull()
-		expect(manifestAt(h.layout.clone, after.headCommit)).not.toMatchObject(partitionNamed('zh-TW'))
+		expect(manifestAt(h.layout.clone, after.headCommit)).not.toMatchObject(settingsMarked('zh-TW'))
 	}, 90_000)
 
 	it('continues the write sequence from a restored backup, so a later own backup of an abandoned history is foreign when backing up (23 §3.7, D182, D210)', async () => {
@@ -426,7 +426,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		})
 		const after = await h2.service.get(h2.projectId, opened.id, h2.admin)
 		expect(after.backup.divergedCommit).toBe(second)
-		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(partitionNamed('fr-FR'))
+		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(settingsMarked('fr-FR'))
 		expect(await auditOf(h.projectId, 'change_set.local_stale')).toEqual([])
 	}, 90_000)
 
@@ -469,7 +469,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		expect(parseBackupMessage(git(h.remote.path, 'show', '-s', '--format=%B', next))?.sequence).toBe(7)
 		expect((await store.get(h.projectId, opened.id))?.backupSequence).toBe(7)
 		expect(isAncestorIn(h.remote.path, newer, next)).toBe(true)
-		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(partitionNamed('zh-TW'))
+		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(settingsMarked('zh-TW'))
 		expect((await auditOf(h.projectId, 'change_set.local_stale'))[0]?.details).toMatchObject({ reason: 'newer_own_backup', remoteCommit: newer })
 	}, 60_000)
 

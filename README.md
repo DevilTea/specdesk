@@ -29,7 +29,7 @@ specdesk project create spec --name "Spec" --admin alice    # or in the Workbenc
 # then connect the repository (G0) in the Workbench or over HTTP: see "Connecting the repository (G0)"
 ```
 
-**Creating the Workspace (D56, D214).** `specdesk init` was removed: the command now only prints where to go instead and exits with status 2. A repository without a Workspace connects too, and the project is then **uninitialized**: only the tools the initialization change set needs are open (Workspace configuration, change sets, approval and merge). Open a change set on the default branch and initialize the Workspace in it, then enable modules and add Partitions in the same change set if you like:
+**Creating the Workspace (D56, D214).** `specdesk init` was removed: the command now only prints where to go instead and exits with status 2. A repository without a Workspace connects too, and the project is then **uninitialized**: only the tools the initialization change set needs are open (Workspace configuration, change sets, approval and merge). Open a change set on the default branch and initialize the Workspace in it, then enable modules in the same change set if you like:
 
 ```sh
 POST /api/projects/<slug>/change-sets                       {"title": "Initialize the Workspace"}
@@ -38,7 +38,7 @@ POST /api/projects/<slug>/change-sets/<id>/workspace        {"change": {"op": "e
 GET  /api/projects/<slug>/workspace                         # the settings merged on the default branch
 ```
 
-Writing Workspace configuration needs `config.write`, and the request always lands in a change set. The other changes are `update` (branches, approvals, personal token policy, modules), `replace`, `disable_module`, `add_partition`, `rename_partition` and `remove_partition`. The initial settings use the repository's default branch for the long-lived branches, the change set targets, the default target and the archive branch. Only the core module is enabled, and there is one Partition named `default`. A Workspace keeps at least one Partition. Partition names are unique: the comparison applies NFKC normalization, treats runs of spaces as one and ignores case (D213). Merging the change set makes the project ready; a Workspace that reaches the default branch some other way is seen at the next fetch. A repository that already has a Workspace at the current `schemaVersion` is ready as soon as G0 completes.
+Writing Workspace configuration needs `config.write`, and the request always lands in a change set. The changes are `initialize`, `update` (branches, approvals, personal token policy, modules), `replace`, `enable_module` and `disable_module`. The initial settings use the repository's default branch for the long-lived branches, the change set targets, the default target and the archive branch, and only the core module is enabled. The Workspace settings have no Partitions (D475). Settings written before that may still carry a top-level `partitions`: it is ignored with the warning `workspace.ignored_field` and removed the next time the settings change (D481). Merging the change set makes the project ready; a Workspace that reaches the default branch some other way is seen at the next fetch. A repository that already has a Workspace at the current `schemaVersion` is ready as soon as G0 completes.
 
 **Git is required.** The server runs `git` (and `ssh` for SSH remotes) to connect, clone and fetch each project's repository. specdesk keeps no version history of its own: Git is the history. Discovery and every other command never need Git.
 

@@ -43,7 +43,10 @@ import { currentManifest } from './support/workspace-layout'
 //   變更集判斷的設定以目標分支上的版本為準，所以變更集裡還沒 merge 的修改不算。
 // - 22 §1.2、D85：Workspace 設定可以禁止個人 token 帶不能授予 Agent token 的權限，關掉之後既有 token 上的這些權限立即失效。
 // - 23 §4 第 4 點：繞過服務直接改 Workspace 的 commit 在 fetch 之後重新驗證、標出來。
-// - D82：初始化時只啟用核心；D51：自動建立 `default` Partition；D134：新資源的 ID 由工具配發。
+// - D82：初始化時只啟用核心；D475 (1)：Workspace 設定沒有 Partition，初始化不建立 `default`；D475 (7)：新增、改名、刪除 Partition
+//   的修改不再接受。
+// - D475 (8) 之後 owner 2026-12-19 的決定（暫時的相容，docs/plan/spec-migration-record.md §4.8）：已經初始化、帶著舊的 `partitions`
+//   的 Workspace 照樣讀得到（忽略它，給提醒 `workspace.ignored_field`），下一次寫設定時拿掉。
 // 合併由 P0-13 執行，這裡把變更集的 head 直接 push 到遠端的預設分支來模擬 merge 之後的狀態。SQLite 和 PostgreSQL 跑同一份。
 
 const CLI: ProjectActor = { kind: 'cli', label: 'test' }
@@ -217,15 +220,17 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 		expect(initialized).toMatchObject({ written: true, changeSet: { writeSequence: 1 } })
 		expect(initialized.settings.branches).toEqual({ longLived: ['main'], changeSetTargets: ['main'], branchMerges: [], defaultTarget: 'main', archive: 'main' })
 		expect(initialized.settings.modules).toEqual([])
-		expect(initialized.settings.partitions).toEqual({ [initialized.partitionId!]: { name: 'default' } })
-		// 步驟 2、3 在同一個變更集裡繼續寫（20 §6）。
-		const modules = await h.settings.configure(h.projectId, opened.id, { op: 'enable_module', module: 'api' }, h.admin)
-		const partition = await h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: '後端' }, h.admin, { expectedRevision: modules.revision })
-		expect(partition.changeSet.writeSequence).toBe(3)
-		expect(git(h.clone, 'diff', '--name-only', opened.baseCommit, partition.changeSet.headCommit)).toBe('.specdesk/workspace.json\n')
+		expect(Object.keys(initialized.settings)).not.toContain('partitions')
+		expect(Object.keys(JSON.parse(git(h.clone, 'show', `${initialized.changeSet.headCommit}:.specdesk/workspace.json`)))).not.toContain('partitions')
+		expect(Object.keys(initialized)).not.toContain('partitionId')
+		// 之後的步驟在同一個變更集裡繼續寫（20 §6）。
+		const modules = await h.settings.configure(h.projectId, opened.id, { op: 'enable_module', module: 'test' }, h.admin)
+		const second = await h.settings.configure(h.projectId, opened.id, { op: 'update', modules: ['api'] }, h.admin, { expectedRevision: modules.revision })
+		expect(second.changeSet.writeSequence).toBe(3)
+		expect(git(h.clone, 'diff', '--name-only', opened.baseCommit, second.changeSet.headCommit)).toBe('.specdesk/workspace.json\n')
 		expect((await h.changeSets.get(h.projectId, opened.id, h.admin)).authors).toEqual([expect.objectContaining({ accountId: h.admin.accountId, categories: ['config'] })])
 		const inChangeSet = await h.settings.readInChangeSet(h.projectId, opened.id, h.admin)
-		expect(inChangeSet).toMatchObject({ state: 'valid', revision: partition.revision, settings: { modules: ['api'] } })
+		expect(inChangeSet).toMatchObject({ state: 'valid', revision: second.revision, settings: { modules: ['api'] } })
 
 		// 變更集還沒 merge：預設分支上沒有 Workspace，fetch 之後仍然是未初始化。
 		await h.fetcher.fetchNow(h.projectId)
@@ -306,7 +311,7 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 		// 不合法的結果整個不算：寫入序號不變，worktree 還原。
 		const bad = await refusal(h.settings.configure(h.projectId, opened.id, { op: 'update', branches: { defaultTarget: 'refs/heads/main' } }, h.admin))
 		expect(bad).toMatchObject({ code: 'workspace.invalid_settings', diagnostics: [expect.objectContaining({ path: '/branches/defaultTarget' })] })
-		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: 'x' }, h.admin, { expectedRevision: 'r_stale' }))).toMatchObject({ code: 'workspace.revision_conflict' })
+		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'enable_module', module: 'api' }, h.admin, { expectedRevision: 'r_stale' }))).toMatchObject({ code: 'workspace.revision_conflict' })
 		expect((await h.changeSets.get(h.projectId, opened.id, h.admin)).writeSequence).toBe(1)
 		expect(await h.settings.readInChangeSet(h.projectId, opened.id, h.admin)).toMatchObject({ state: 'valid', revision: first.revision })
 		// 設定沒有改變時不產生寫入。
@@ -315,17 +320,17 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 
 		// 沒有 `config.write` 的成員（PM 範本）不能寫 Workspace 配置；Agent token 帶著 `config.write` 可以，作者算擁有者（D85）。
 		const pm = await member(h.projectId, ['pm'])
-		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: 'x' }, pm))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['config.write'] })
+		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'enable_module', module: 'api' }, pm))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['config.write'] })
 		const created = await h.tokens.create(h.projectId, { name: 'Agent', type: 'agent', expiresAt: Date.now() + YEAR_MS, permissions: ['config.write'] }, h.admin)
-		const viaAgent = await h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: '前台' }, { ...h.admin, via: { tokenId: created.token.id, projectId: h.projectId, permissions: ['config.write'] } })
+		const viaAgent = await h.settings.configure(h.projectId, opened.id, { op: 'enable_module', module: 'test' }, { ...h.admin, via: { tokenId: created.token.id, projectId: h.projectId, permissions: ['config.write'] } })
 		expect(viaAgent.changeSet.writeSequence).toBe(2)
-		expect(viaAgent.settings.partitions[viaAgent.partitionId!]).toEqual({ name: '前台' })
+		expect(viaAgent.settings.modules).toEqual(['test'])
 		const outsider = await account()
-		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: 'x' }, outsider))).toMatchObject({ code: 'project.not_found' })
+		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'enable_module', module: 'api' }, outsider))).toMatchObject({ code: 'project.not_found' })
 
 		// 封存時 Workspace 配置的寫入暫停（29 §8、D197）。
 		await h.lifecycle.archive(h.projectId, CLI)
-		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: 'x' }, h.admin))).toMatchObject({ code: 'project.archived' })
+		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'enable_module', module: 'api' }, h.admin))).toMatchObject({ code: 'project.archived' })
 	})
 
 	// D230（23 §4 第 1 點）：寫入衝突中的資源一律要帶目標分支版本的 expectedRevision；沒帶或帶我方的舊 revision 都拒絕，回傳衝突的
@@ -333,7 +338,7 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 	it('refuses a write to conflicted settings without the target version\'s expectedRevision or with the change set\'s old one, whatever the op; the target revision resolves it (D230, 23 §4)', async () => {
 		const h = await harness({ prepare: workTree => writeWorkspace(workTree, currentManifest()) })
 		const opened = await h.changeSets.open(h.projectId, { title: '衝突' }, h.admin)
-		const ours = await h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: '我方' }, h.admin)
+		const ours = await h.settings.configure(h.projectId, opened.id, { op: 'enable_module', module: 'api' }, h.admin)
 		// 有人直接在目標分支改了同一個資源，內容不同：同步之後是衝突。
 		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, currentManifest({ personalTokenElevatedPermissions: 'deny' })))
 		await h.fetcher.fetchNow(h.projectId)
@@ -344,8 +349,8 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 		expect(target.state === 'valid' && target.revision).not.toBe(ours.revision)
 		const worktreeBefore = git(join(h.layout.worktrees, opened.id), 'show', 'HEAD:.specdesk/workspace.json')
 		const attempts: readonly (readonly [Parameters<WorkspaceSettingsService['configure']>[2], Readonly<{ expectedRevision?: string }>])[] = [
-			[{ op: 'add_partition', name: '沒帶' }, {}],
-			[{ op: 'add_partition', name: '我方的舊 revision' }, { expectedRevision: ours.revision }],
+			[{ op: 'disable_module', module: 'api' }, {}],
+			[{ op: 'update', modules: ['i18n'] }, { expectedRevision: ours.revision }],
 			[{ op: 'enable_module', module: 'ui' }, {}],
 			[{ op: 'update', approvals: { allowSelfApproval: false } }, { expectedRevision: ours.revision }],
 			[{ op: 'replace', settings: currentManifest() }, {}],
@@ -360,7 +365,7 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 		expect(git(join(h.layout.worktrees, opened.id), 'show', 'HEAD:.specdesk/workspace.json')).toBe(worktreeBefore)
 		expect(git(join(h.layout.worktrees, opened.id), 'status', '--porcelain').trim()).toBe('')
 		// 以目標分支的版本為基礎（帶它的 revision）就能寫，解決衝突、算一次寫入。
-		const resolved = await h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: '我方' }, h.admin, { expectedRevision: target.state === 'valid' ? target.revision : '' })
+		const resolved = await h.settings.configure(h.projectId, opened.id, { op: 'enable_module', module: 'api' }, h.admin, { expectedRevision: target.state === 'valid' ? target.revision : '' })
 		expect(resolved).toMatchObject({ written: true, changeSet: { writeSequence: conflicted.writeSequence + 1, conflicts: [] }, settings: { personalTokenElevatedPermissions: 'deny' } })
 		// 解決之後回到一般的規則：expectedRevision 可以不帶。
 		expect(await h.settings.configure(h.projectId, opened.id, { op: 'enable_module', module: 'ui' }, h.admin)).toMatchObject({ written: true, changeSet: { conflicts: [] } })
@@ -369,7 +374,7 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 	it('refuses to write settings the target branch deleted while they are conflicted; taking the target version first, then initializing, recreates them (D230, 23 §4 item 2)', async () => {
 		const h = await harness({ prepare: workTree => writeWorkspace(workTree, currentManifest()) })
 		const opened = await h.changeSets.open(h.projectId, { title: '目標刪掉了' }, h.admin)
-		const ours = await h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: '我方' }, h.admin)
+		const ours = await h.settings.configure(h.projectId, opened.id, { op: 'enable_module', module: 'api' }, h.admin)
 		await pushToRemote(h.remote, async (workTree) => {
 			await rm(join(workTree, '.specdesk'), { recursive: true, force: true })
 			await writeFile(join(workTree, 'notes.md'), 'x')
@@ -381,7 +386,7 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 		// 目標分支上沒有這個資源，就沒有目標版本的 revision 可以帶：不論帶什麼都拒絕。
 		for (const options of [{}, { expectedRevision: ours.revision }]) {
 			expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'initialize' }, h.admin, options))).toMatchObject({ code: 'workspace.revision_conflict', message: expect.stringContaining('accept_target_version') })
-			expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: 'x' }, h.admin, options))).toMatchObject({ code: 'workspace.revision_conflict' })
+			expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'enable_module', module: 'api' }, h.admin, options))).toMatchObject({ code: 'workspace.revision_conflict' })
 		}
 		expect(await h.changeSets.get(h.projectId, opened.id, h.admin)).toMatchObject({ writeSequence: conflicted.writeSequence, conflicts: [{ path: 'workspace.json' }] })
 		// 採用目標的版本是另一個明確的解決方式（照舊）；之後照一般的寫入重新建立。
@@ -583,20 +588,38 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 		expect(await h.settings.personalTokenPolicy(h.projectId)).toBe('allow')
 	})
 
-	it('removes Partitions but never the last, and keeps names unique, also through replace (D213)', async () => {
+	it('no longer takes the Partition changes D475 removed: refused before anything is written, saying why (D475 (7))', async () => {
 		const h = await harness()
 		const opened = await h.changeSets.open(h.projectId, { title: '初始化' }, h.admin)
+		const removed = [{ op: 'add_partition', name: '後台' }, { op: 'rename_partition', partitionId: '01936b3e-7d2a-7c4e-8f00-0000000000aa', name: 'x' }, { op: 'remove_partition', partitionId: '01936b3e-7d2a-7c4e-8f00-0000000000aa' }]
+		const refuseAll = async () => {
+			for (const change of removed) {
+				const refused = await refusal(h.settings.configure(h.projectId, opened.id, change as never, h.admin))
+				expect(refused, change.op).toMatchObject({ code: 'workspace.invalid_change', message: expect.stringContaining(`"${change.op}" is no longer a Workspace settings change`) })
+			}
+		}
+		// 還沒初始化時也是同一個拒絕（不是 `workspace.not_initialized`）。
+		await refuseAll()
 		const initialized = await h.settings.configure(h.projectId, opened.id, { op: 'initialize' }, h.admin)
-		const first = initialized.partitionId!
-		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'remove_partition', partitionId: first }, h.admin))).toMatchObject({ code: 'workspace.last_partition' })
-		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: 'Default' }, h.admin))).toMatchObject({ code: 'workspace.invalid_settings', diagnostics: [expect.objectContaining({ code: 'workspace.duplicate_partition_name' })] })
-		const added = await h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: '後台' }, h.admin)
-		const removed = await h.settings.configure(h.projectId, opened.id, { op: 'remove_partition', partitionId: first }, h.admin)
-		expect(removed.settings.partitions).toEqual({ [added.partitionId!]: { name: '後台' } })
-		const current = structuredClone(removed.settings) as Record<string, unknown>
-		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'replace', settings: { ...current, partitions: {} } }, h.admin))).toMatchObject({ code: 'workspace.invalid_settings', diagnostics: [expect.objectContaining({ code: 'workspace.no_partition' })] })
-		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'replace', settings: { ...current, partitions: { ...removed.settings.partitions, '01936b3e-7d2a-7c4e-8f00-0000000000aa': { name: '前台' } } } }, h.admin))).toMatchObject({ code: 'workspace.invalid_change' })
-		expect((await h.changeSets.get(h.projectId, opened.id, h.admin)).writeSequence).toBe(3)
+		await refuseAll()
+		expect(await h.changeSets.get(h.projectId, opened.id, h.admin)).toMatchObject({ writeSequence: 1, headCommit: initialized.changeSet.headCommit })
+	})
+
+	it('reads a Workspace initialized before D475 with its partitions ignored and a warning, and drops them at the next settings write (D475 (8), spec-migration-record §4.8)', async () => {
+		const legacy = currentManifest({ partitions: { '01936b3e-7d2a-7c4e-8f00-000000000001': { name: 'default' } } })
+		const h = await harness({ prepare: workTree => writeWorkspace(workTree, legacy) })
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await projects.projectState(h.projectId))?.phase).toBe('ready')
+		expect(await h.settings.view(h.projectId, h.admin)).toMatchObject({ read: { state: 'valid' }, warnings: [{ code: 'workspace.ignored_field', path: '/partitions' }] })
+		const opened = await h.changeSets.open(h.projectId, { title: '拿掉 partitions' }, h.admin)
+		expect(await h.settings.readInChangeSet(h.projectId, opened.id, h.admin)).toMatchObject({ state: 'valid' })
+		// 模組本來就沒有啟用：只因為拿掉 partitions，這次才算一次寫入。
+		const written = await h.settings.configure(h.projectId, opened.id, { op: 'disable_module', module: 'ui' }, h.admin)
+		expect(written).toMatchObject({ written: true, changeSet: { writeSequence: 1 } })
+		expect(Object.keys(written.settings)).not.toContain('partitions')
+		expect(JSON.parse(git(h.clone, 'show', `${written.changeSet.headCommit}:.specdesk/workspace.json`))).toEqual(currentManifest())
+		const merged = await mergeByPush(h, opened.id)
+		expect(await h.settings.view(h.projectId, h.admin)).toMatchObject({ read: { state: 'valid', commit: merged }, warnings: [] })
 	})
 
 	it('refuses Workspace configuration while the credentials have failed (29 §8, D197)', async () => {

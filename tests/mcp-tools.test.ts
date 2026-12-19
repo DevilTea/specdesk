@@ -52,6 +52,13 @@ describe('the MCP tool catalog (P0-17)', () => {
 		}
 	})
 
+	it('says nothing about Partitions in any title, description or input schema: the core has none (D475)', () => {
+		for (const definition of MCP_TOOLS) {
+			const advertised = JSON.stringify({ title: definition.title, description: definition.description, input: z.toJSONSchema(definition.input, { io: 'input', unrepresentable: 'any' }) })
+			expect(advertised, definition.name).not.toMatch(/partition/iu)
+		}
+	})
+
 	it('takes a changeSetId on every tool that acts on a change set; there is no default change set (D223)', () => {
 		// Review 留言串（P1-10）不綁分支和變更集（27 §1）：看的版本寫在 `at`，不是 `changeSetId` 參數。收件匣和 mention 的對象（P1-12）
 		// 是整個專案的。交接（W-03h1）和測試依據覆蓋（D425）的來源也寫在 `at`：長期分支或變更集，由呼叫端指定，沒有預設值（D84），所以什麼都不給時拒絕。

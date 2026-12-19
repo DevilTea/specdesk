@@ -11,8 +11,8 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } f
 /**
  * 交接範圍的展開（W-03h1、P1-16；18 §2 展開規則第 0、1 步、§2.1「展開」）：從範圍節點算出交接要帶的節點，只看衍生索引，不讀內容以外的東西。
  *
- * **範圍**（18 §2「輸入」、§2.1）：Feature、Rule、Scenario，或一個 Lifecycle。View、Flow、Partition、API operation 屬於之後階段的模組
- * （D46）。範圍節點不存在、實際上已刪除或不是這四種時丟出 {@link HandoffScopeError}。
+ * **範圍**（18 §2「輸入」、§2.1）：Feature、Rule、Scenario，或一個 Lifecycle。View、Flow、應用、API operation、服務屬於之後階段的模組
+ * （D46、D475；沒有 Partition 範圍）。範圍節點不存在、實際上已刪除或不是這四種時丟出 {@link HandoffScopeError}。
  *
  * **第 1 步**（18 §2〔共識：D156、D336〕）：
  * - Feature → 它的 Rule（`parent`）、示範它或它的 Rule 的 Scenario（`demonstrates`）、`constrains` 指向它或它的 Rule 的 Rule；另外用

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { resourceJsonBytes, type FileNativePersistence, type PersistenceFaultPoint } from '../src/persistence'
 import { crashImage, listFiles, makeStorageProject, type StorageProject } from './support/storage-project'
-import { currentManifest, partitionNamed, partitionNameOf } from './support/workspace-layout'
+import { currentManifest, settingsMarked, settingsMarkerOf } from './support/workspace-layout'
 
 /**
  * 儲存引擎的路徑安全和崩潰復原的邊界情況（P0-10 review 補強；D115、20 §7、23 §5.5）：
@@ -456,11 +456,11 @@ describe('recovery refuses a journal not written for the Workspace layout, and k
 		return files
 	}
 
-	/** 一筆未完成（沒有 COMMITTED）的交易：備份把 manifest 還原成預設 Partition 叫 `restored` 的版本，日誌的格式由 `journal` 給。 */
+	/** 一筆未完成（沒有 COMMITTED）的交易：備份把 manifest 還原成記號是 `restored` 的版本，日誌的格式由 `journal` 給。 */
 	async function pendingJournal(engine: FileNativePersistence, journal: (entries: unknown[]) => unknown): Promise<string> {
 		const directory = join(engine.stateDirectory, 'transactions', randomUUID())
 		await mkdir(join(directory, 'backup'), { recursive: true })
-		await writeFile(join(directory, 'backup', 'workspace.json'), resourceJsonBytes(currentManifest(partitionNamed('restored'))))
+		await writeFile(join(directory, 'backup', 'workspace.json'), resourceJsonBytes(currentManifest(settingsMarked('restored'))))
 		await writeFile(join(directory, 'journal.json'), JSON.stringify(journal([{ path: 'workspace.json', existed: true }])))
 		return directory
 	}
@@ -498,14 +498,14 @@ describe('recovery refuses a journal not written for the Workspace layout, and k
 				}
 			},
 		})
-		await engine.withLock(() => engine.applyFileTransaction([{ path: 'workspace.json', bytes: resourceJsonBytes(currentManifest(partitionNamed('written'))) }], 'test'))
+		await engine.withLock(() => engine.applyFileTransaction([{ path: 'workspace.json', bytes: resourceJsonBytes(currentManifest(settingsMarked('written'))) }], 'test'))
 		expect(seen).toEqual([{ format: 'specdesk-storage-journal/1', layout: 'v1', workspacePath: '.specdesk', entries: [{ path: 'workspace.json', existed: true }] }])
 		// 日誌從來不在 Workspace 裡。
 		expect(await listFiles(root)).toEqual(['workspace.json'])
 
 		const transaction = await pendingJournal(engine, entries => ({ format: 'specdesk-storage-journal/1', layout: 'v1', workspacePath: '.specdesk', entries }))
 		const own = project.open(project.repo)
-		expect(partitionNameOf((await own.workspace.read('workspace'))?.resource)).toBe('restored')
+		expect(settingsMarkerOf((await own.workspace.read('workspace'))?.resource)).toBe('restored')
 		expect(await listFiles(transaction)).toEqual([])
 	})
 })

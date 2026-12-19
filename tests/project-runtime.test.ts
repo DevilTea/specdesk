@@ -12,7 +12,7 @@ import type { ProjectLookup, ProjectRuntimeRecord } from '../src/server/projects
 import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from '../src/server/projects/registry'
 import { commitAll, initGit, makeDirectoryOutsideGit } from './support/git'
 import { deferred } from './support/storage-project'
-import { partitionNamed, partitionNameOf, writeCurrentWorkspace } from './support/workspace-layout'
+import { settingsMarked, settingsMarkerOf, writeCurrentWorkspace } from './support/workspace-layout'
 
 /**
  * 以專案為單位的 runtime（P0-08；29 §1「資料目錄底下，每個專案一個子目錄」、D134、D115、D191）：
@@ -96,7 +96,7 @@ describe('two projects side by side (P0-08 acceptance)', () => {
 			// 另一個專案照常取得鎖、讀寫。
 			expect(await withTimeout(b.persistence.withLock(async () => 'b'), 2000)).toBe('b')
 			const current = (await b.persistence.workspace.read('workspace'))!
-			const written = await b.persistence.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, ...partitionNamed('beta only') } })
+			const written = await b.persistence.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, ...settingsMarked('beta-only') } })
 			expect(written.ok).toBe(true)
 		}
 		finally {
@@ -104,8 +104,8 @@ describe('two projects side by side (P0-08 acceptance)', () => {
 			await holding
 		}
 		// 寫入只落在 beta 的 Workspace。
-		expect(partitionNameOf(JSON.parse(await readFile(join(beta, '.specdesk', 'workspace.json'), 'utf8')))).toBe('beta only')
-		expect(partitionNameOf(JSON.parse(await readFile(join(alpha, '.specdesk', 'workspace.json'), 'utf8')))).toBe('default')
+		expect(settingsMarkerOf(JSON.parse(await readFile(join(beta, '.specdesk', 'workspace.json'), 'utf8')))).toBe('beta-only')
+		expect(settingsMarkerOf(JSON.parse(await readFile(join(alpha, '.specdesk', 'workspace.json'), 'utf8')))).toBeUndefined()
 	})
 
 	it('opens another worktree of the same project with the same data subdirectory (for P0-11)', async () => {
