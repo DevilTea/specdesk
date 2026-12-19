@@ -1763,11 +1763,7 @@ describe('the context, its uris and paging (18 §2 output; D78, D261, D264, D312
 // (3) `unresolved.danglingLinks`、`validation` 的對應項目一起標。(4) 阻擋和建議的分法、豁免不變；開著的阻擋性留言串不標。
 // (5) `readiness.base` 是比對的 commit；讀不到時是 null、都不標；來源是長期分支時沒有 `base`、不標。
 describe('items already on the change set\'s base (Issue #263; 18 §2, D459)', () => {
-	const strip = (entries: readonly ReadinessEntry[]) => entries.map((entry) => {
-		const copy: Partial<ReadinessEntry> = { ...entry }
-		delete copy.preExisting
-		return copy
-	})
+	const strip = (entries: readonly ReadinessEntry[]) => entries.map(entry => Object.fromEntries(Object.entries(entry).filter(([key]) => key !== 'preExisting')))
 
 	it('marks what base has under the same level, code, file, path, node and target, never comparing the message, at most as many as base has', async () => {
 		const workspace = await doorWorkspace()
@@ -1836,6 +1832,32 @@ describe('items already on the change set\'s base (Issue #263; 18 §2, D459)', (
 		expect(unreadable.readiness.blocking).toEqual(without.readiness.blocking)
 		expect(unreadable.readiness.advisory).toEqual(without.readiness.advisory)
 		expect(unreadable.unresolved).toEqual(without.unresolved)
+	})
+
+	it('marks every kind of entry that comes from validate or coverage: a validate error in blocking and in unresolved, a contradiction of a definition a dependency brings in, a failed exploratory assertion and a normalization hint; a coverage finding at another path is not the same', async () => {
+		const workspace = await doorWorkspace()
+		const { ids } = workspace
+		const scoped = await pins(workspace, ids.f!, { changeSetId: 'cs-1' })
+		// x1 在範圍外，持有一張只因依賴展開才帶進來的決策表（D411）。
+		const expansion = { ...scoped.expansion, definitions: [...scoped.expansion.definitions, { id: 'T', kind: 'decisionTable', holder: ids.x1!, from: [ids.r2!] }] } as never
+		const head: ValidationDiagnostic[] = [
+			{ level: 'error', code: 'validation.target_kind', path: '/demonstrates/0', message: 'demonstrates from a scenario names a lifecycle.', node: ids.s1!, file: 'semantic/scenarios/s1.json', target: ids.door! },
+			{ level: 'advisory', kind: 'knownContradiction', code: 'decision_table.contradiction', path: '/decisionTable/rules/1', message: 'Two rules disagree (role = admin).', node: ids.x1!, file: 'semantic/rules/x1.json' },
+			{ level: 'advisory', kind: 'information', code: 'lifecycle.assertion_failed', path: '/assertions/0', message: 'Counterexample: open, lock.', node: ids.door!, file: 'semantic/lifecycles/door.json' },
+		]
+		const base = head.map(item => ({ ...item, message: `${item.message} (on base)` }))
+		const finding = (code: string, kind: CoverageFinding['kind'], node: string, path: string, message: string, target?: string): CoverageFinding => ({ kind, code, nodeId: node, nodeKind: 'rule', file: 'semantic/rules/x.json', path, message, ...(target === undefined ? {} : { target }) })
+		const coverage = { gaps: [], findings: [finding('rule.normalization_hint', 'information', ids.r3!, '/statement', 'A number nothing checks.'), finding('anchor.invariant_examples_empty', 'unfinished', ids.r1!, '/anchors/1', 'No example rows.', ids.door!)] }
+		// 只有位置不同的覆蓋發現不是同一筆。
+		const baseCoverage = { gaps: [], findings: [finding('rule.normalization_hint', 'information', ids.r3!, '/statement', 'A number nothing checks yet.'), finding('anchor.invariant_examples_empty', 'unfinished', ids.r1!, '/anchors/0', 'No example rows.', ids.door!)] }
+		const result = computeHandoffReadiness({ source: { changeSetId: 'cs-1' }, expansion, pinned: scoped.pinned, diagnostics: head, coverage, threads: [], base: { commit: 'base-commit', diagnostics: base, coverage: baseCoverage } })
+		const flags = (entries: readonly ReadinessEntry[], code: string) => entries.filter(entry => entry.finding.code === code).map(entry => [entry.kind, entry.finding.node, entry.preExisting === true])
+		expect(flags(result.readiness.blocking, 'validation.target_kind')).toEqual([['validationError', ids.s1, true]])
+		expect(result.unresolved.validation.map(item => [item.code, item.node, item.preExisting === true])).toEqual([['validation.target_kind', ids.s1, true]])
+		expect(flags(result.readiness.blocking, 'decision_table.contradiction')).toEqual([['knownContradiction', ids.x1, true]])
+		expect(flags(result.readiness.advisory, 'lifecycle.assertion_failed')).toEqual([['information', ids.door, true]])
+		expect(flags(result.readiness.advisory, 'rule.normalization_hint')).toEqual([['information', ids.r3, true]])
+		expect(flags(result.readiness.advisory, 'anchor.invariant_examples_empty')).toEqual([['unfinished', ids.r1, false]])
 	})
 
 	it('compares with the same checks run on the base index: what the change set broke is not marked, what base already had is (D459 example)', async () => {

@@ -426,7 +426,7 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 		? undefined
 		: input.base === null
 			? null
-			: { commit: input.base.commit, diagnostics: await validationOf(input.base.index), coverage: await coverageWithDecisions({ index: input.base.index, ...coverageInput }) }
+			: await Promise.all([validationOf(input.base.index), coverageWithDecisions({ index: input.base.index, ...coverageInput })]).then(([baseDiagnostics, baseCoverage]) => ({ commit: input.base!.commit, diagnostics: baseDiagnostics, coverage: baseCoverage }))
 	const { readiness, unresolved, decisions } = computeHandoffReadiness({
 		source,
 		expansion,
