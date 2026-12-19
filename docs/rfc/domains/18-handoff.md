@@ -15,19 +15,20 @@
   - 2026-12-13：tag 當來源延到第 6 階段，和 release 快照一起做（[28](../cross-cutting/28-release-snapshot.md)）；在那之前來源只接受長期分支和變更集〔共識：D390〕。
   - 長期分支讀的是最近一次 fetch 到的遠端分支；變更集要是開啟中的，讀它目前的 head。不是長期分支的分支、已經放棄或已經 merge 的變更集，照「來源不存在」拒絕〔推得：D84、D390〕。
     - 分支要寫分支名稱本身。`release/1~1` 這種 git 的 revision 寫法符合長期分支的樣式 `release/*`，讀到的卻是另一個 commit，所以不算分支，照「來源不存在」拒絕〔推得：D83、D84〕。
-- 範圍：Feature、Rule、Scenario；或 View、Flow、Partition、API operation。
-  - 2026-12-13（W-03h1）：第 1 階段只有語意模組，範圍接受 Feature、Rule、Scenario 和 Lifecycle（§2.1）；View、Flow、Partition、API operation 等各自的模組做的時候加上〔推得：D46、D250〕。
+- 範圍：Feature、Rule、Scenario；或 View、Flow、~~Partition~~、API operation、應用（第 2 階段）、API 的服務（第 4 階段）（2026-12-19 由 D475 修訂，展開見下面第 0 步）。
+  - 2026-12-13（W-03h1）：第 1 階段只有語意模組，範圍接受 Feature、Rule、Scenario 和 Lifecycle（§2.1）；View、Flow、~~Partition~~ 應用、API operation、服務等各自的模組做的時候加上〔推得：D46、D250〕（2026-12-19 由 D475 修訂）。
 - 材料種類〔共識：D458〕：呼叫時可以指定要哪幾類材料，例如 Rule、Scenario、Lifecycle、名詞和定義、Decision、範例資料、readiness；沒有指定時照下面的展開規則全給。範圍、`pinned`、摘要加 `uri`、分頁都不變。這是之後的工作（[plan/phase-1](../../plan/phase-1.md)「之後的工作」）；在那之前交接沒有這個選項，照下面的規則全給。
   - ~~工具改名、參數的形狀、只選部分材料時 `pinned` 怎麼記、`get_test_basis`（[24](../cross-cutting/24-mcp-skills.md) §1）要不要併進來，到實作這一項時再定〔時機已定：D458〕。~~ 2026-12-18 定了，見下面四條。
   - 工具名稱〔共識：D461〕：`get_implementation_context` 改名為 `get_spec_materials`，不留別名；呼叫舊名時拒絕，訊息指向新名。
   - 參數〔共識：D461〕：選填的 `materials`，是材料種類的白名單：`rules`、`scenarios`、`lifecycles`、`definitions`（名詞和定義）、`decisions`、`fixtures`、`readiness`（包括 `unresolved` 和 `normalization`）。沒有給時全給；空陣列或不認得的值拒絕。不論選了哪些，回應都帶表頭（`contextId`、`scope`、`pinned`、`provenance`、`authority`、`assumptions`）、範圍節點本身、`references` 和動機 Story 的摘要。
   - `pinned`〔共識：D461〕：`gitCommit` 和展開的節點清單照舊全記；每個資源的 digest 只記選到的材料，加上一律回傳的範圍節點和動機 Story；`contextId` 把材料清單算進去。判斷過期只看選到的材料和一律回傳的節點：內容改了，或這些種類的節點增減，才算過期；沒選的材料種類增減節點不算（§2.1「節點清單不同也標成過期」在給了 `materials` 時照這一條）。選了 `readiness` 時全記，因為 readiness 依賴範圍內的全部內容。全部的材料種類都選時，`pinned` 和沒有給 `materials` 時相同（`contextId` 因為算進材料清單而不同）。
-  - 測試依據〔共識：D461〕：不另外做 `get_test_basis`（修訂 D93）；測試案例模組加一種材料 `tests`，範圍的種類（Flow、Partition、API operation）隨各自的模組加上（[19](19-test-cases.md) §5）。
+  - 測試依據〔共識：D461〕：不另外做 `get_test_basis`（修訂 D93）；測試案例模組加一種材料 `tests`，範圍的種類（Flow、~~Partition~~ 應用、API operation、服務）隨各自的模組加上（[19](19-test-cases.md) §5）（2026-12-19 由 D475 修訂）。
   - 現況〔實作〕：還沒有做，工具照舊是 `get_implementation_context`，沒有 `materials`（Issue #269）。
 
 **展開規則**：
-0. **起點**〔共識：D156〕：範圍是語意節點時直接從它開始。範圍是 View、Flow、Partition 或 API operation 時，先反查一步，找到它連到的 Rule、~~Clause、~~Feature（View、Flow 用 `realizes`；API operation 用 `governedBy` 和 `invokes` 的另一端），再從這些節點照下面的規則展開。
+0. **起點**〔共識：D156〕：範圍是語意節點時直接從它開始。範圍是 View、Flow、~~Partition~~ 或 API operation 時，先反查一步，找到它連到的 Rule、~~Clause、~~Feature（View、Flow 用 `realizes`；API operation 用 `governedBy` 和 `invokes` 的另一端），再從這些節點照下面的規則展開。
    - 2026-12-18 由 D463 修訂：`governedBy`、`invokes` 拿掉。範圍是 API operation、View、Flow 時，沿 API operation 的 `operation`、轉場和 View 動作的 `operation`、Variant 的 `represents` 找到語意操作，再反查一步找到錨在這個操作上的 Rule，從這些 Rule 照下面的規則展開；操作本身當成定義照 D362 展開（§2.1）〔共識：D463〕。範圍是 Feature 時，錨在同一個操作上、屬於別的 Feature 的 Rule 只列參照，比照錨在同一份 Lifecycle 上的 Rule（`lifecycle.anchor`）〔共識：D463〕。細節見 [research/modeling-extension](../research/modeling-extension.md) §9.2。
+   - 2026-12-19 由 D475 修訂：拿掉 Partition 範圍（取代 D156、D461 (4) 的 Partition 範圍）。前後台的範圍用推的：範圍可以是應用（第 2 階段）或 API 的服務（第 4 階段）；從應用的 View、Flow，或服務的 API operation，找到它們呼叫或實現的語意操作，反查錨在上面的 Rule 和 `realizes` 的 Feature，再照下面的規則展開〔共識：D475〕。只啟用核心模組時不分前後台，用章（D460）整理閱讀〔共識：D475〕。
 1. Feature → 它的 Rule、示範它的 Scenario、~~約束它的 Contract 和 Clause~~ `constrains` 指向它或它的 Rule 的 Rule（D336）；另外用 `motivates` 反查，加上動機 Story 的摘要（actor、goal、value）〔共識：D156〕。
    - ~~用 `constrains` 加進來的 Rule 要不要照樣展開它自己的錨點和引用、它所屬的 Feature 是不是只列出參照，由交接的設計（W-03h、P1-16）定案〔待討論〕；F-00 設計提案的建議是展開那條 Rule，所屬的 Feature 只列參照、不展開它的其他 Rule。~~ 2026-12-09：用 `constrains` 加進來的 Rule 和範圍內的其他 Rule 一樣，沿錨點和結構性引用展開；它所屬的 Feature 不在第 1 步的範圍裡，只列參照，不展開那個 Feature 的其他 Rule〔推得：D336〕。
      - 2026-12-13（W-03h1）：用 `constrains` 加進來的 Rule 不另外帶示範它的 Scenario；那些 Scenario 屬於它自己的 Feature，要看的時候把範圍指定成那條 Rule〔推得：D336〕。
@@ -40,14 +41,14 @@
 3. → 從 IR 計算出的 Widget 類型、i18n key、Asset。
 4. → ~~`invokes` 和 `governedBy` 的 API operation~~（2026-12-18 由 D463 修訂：範圍內的 Rule 錨定的語意操作，和實現它的 API operation）。
 
-**範圍外的 UI**〔共識：D156〕：範圍是 View、Flow 或 Partition 時，UI 只展開範圍內的 View 和 Flow；範圍外、也實現同一條 Rule 的 View 只列出參照，不展開內容。只做前台時不會拉進後台的畫面，但仍然看得到這條規則在別處也有畫面。
+**範圍外的 UI**〔共識：D156〕：範圍是 View、Flow 或 ~~Partition~~ 應用（2026-12-19 由 D475 修訂）時，UI 只展開範圍內的 View 和 Flow；範圍外、也實現同一條 Rule 的 View 只列出參照，不展開內容。只做前台時不會拉進後台的畫面，但仍然看得到這條規則在別處也有畫面。
 
 **輸出**：
 
 ```text
 ImplementationContext
 ├── contextId, scope
-├── pinned: { gitCommit, resources[{ref, revision, digest}], designSystems[] }   # 範圍可能跨多個 Partition（D51、D52）
+├── pinned: { gitCommit, resources[{ref, revision, digest}], designSystems[] }   # 範圍可能跨多個應用（D475；原本寫 Partition，D51、D52）
 ├── items[]: { ref, kind, title, summary, uri }        # 分頁，可選詳細程度
 ├── widgets[]: { type, capability, implementationReferences }   # 來自 Design System 套件的 widget catalog 和實作參照（D34）
 ├── i18n[]: { dictionaryId, keys[], values }         # i18n 模組；每份字典一筆，範圍內的 key 和各 Locale 的原始值（D53、D55）
@@ -88,7 +89,7 @@ ImplementationContext
   - HTTP：`GET /api/projects/:slug/handoff` 一次輸出整份；`GET /api/projects/:slug/handoff/node?uri=…` 讀一個節點。
   - MCP：`get_implementation_context(at, scope, detail, cursor, limit, contextId, gitCommit, uri)`。`at` 是 `{ branch }` 或 `{ changeSetId }`，必填、沒有預設值（D84）；`items[]` 分頁，預設每頁 50 筆、最多 200 筆；第一頁帶整份交接的其他欄位，之後的頁只帶 `contextId`、`items`、`totalItems`、`nextCursor`。給 `uri` 時讀那一個節點，不另外做 MCP resource。
   - 所有成員都能讀（D122），專案狀態照 [29](../cross-cutting/29-platform-accounts.md) §8。錯誤代碼：`handoff.source_not_found`、`handoff.source_unavailable`、`handoff.scope_not_found`、`handoff.scope_deleted`、`handoff.scope_kind`、`handoff.invalid_input`、`handoff.invalid_cursor`、`handoff.invalid_uri`、`handoff.ref_not_in_context`，HTTP 和 MCP 相同。
-- 可以用 Partition 當作範圍，例如只產生前台的 Implementation Context（D51）；widget 資訊來自那個 Partition 的 Design System。
+- ~~可以用 Partition 當作範圍，例如只產生前台的 Implementation Context（D51）；widget 資訊來自那個 Partition 的 Design System。~~ 2026-12-19 由 D475 修訂：可以用應用當作範圍（第 2 階段，D475 (4)），例如只產生前台的材料；widget 資訊來自那個應用的 Design System〔推得：D475〕。
 - **版本一致性**：讀取時比對 `pinned` 的 revision，不一致就標為過期。
   - 〔共識：D281〕2026-12-04 起，「過期」以 `pinned` 鎖定的 digest 判斷，不看檔案 revision：只改 `derivedFrom`、`notes` 或順序都不會讓交接過期（D254、D271、D275）。revision 只用來快速判斷「有沒有可能變了」，再用 digest 確認。uiux 的 Handoff schema 已經有 `gitCommit` 欄位，但從來沒有填過；新工具一律填上。
 - **G2**（D84）：檢查項目見 [01 生命週期](../01-lifecycle.md) §3。Implementation Context 一律可以產生，結果放在 `readiness`；有阻擋項目時，拒絕執行正式交付的動作（例如 `prepare_work_items`）。

@@ -8,7 +8,7 @@
 | --- | --- |
 | `get_implementation_context(at, scope, detail, cursor, limit, contextId, gitCommit, uri)` | 實作交接（見 [18 交接](../domains/18-handoff.md) §2「介面和分頁」）；`at` 指定來源，沒有預設值（D84）。2026-12-18 由 D458 改成「取用規格材料」：之後可以指定要哪幾類材料~~，工具改名、參數和 `get_test_basis` 要不要併進來到實作時再定~~（18 §1、§2）〔共識：D458〕。2026-12-18：改名為 `get_spec_materials(at, scope, materials, detail, cursor, limit, contextId, gitCommit, uri)`，不留別名；`materials` 是材料種類的白名單；`get_test_basis` 併進來，是材料 `tests`（18 §2「材料種類」）〔共識：D461〕 |
 | `sketch` / `update_sketch` | 草圖；`update_sketch` 接受 SourcePatch |
-| 轉正操作 | 在變更集裡就地把草圖轉成正式 View：換成所屬 Partition 的 Design System 的 widget（保留 Widget ID）、抽出 i18n key、把 `stage` 改成 `formal`，同一個交易（D63）；每個草圖 widget 可以換成一個 widget、換成一組子樹、刪除或先不指定，並可帶 Variant 和事件的對應（D94） |
+| 轉正操作 | 在變更集裡就地把草圖轉成正式 View：換成所屬 ~~Partition~~ 應用的 Design System 的 widget（2026-12-19 由 D475 修訂；保留 Widget ID）、抽出 i18n key、把 `stage` 改成 `formal`，同一個交易（D63）；每個草圖 widget 可以換成一個 widget、換成一組子樹、刪除或先不指定，並可帶 Variant 和事件的對應（D94） |
 | 變更集工具 | 列出、開啟變更集（寫入和變更集操作一律帶變更集 ID，沒有預設的變更集，D223），改目標分支，查看同步狀態和衝突資源；核准、merge 和分支合併不提供 MCP 工具，由人在 Workbench 執行，或用個人 token 透過 API 執行（D22、D83、D85、D124） |
 | 語意節點的批次寫入工具 | 一次呼叫送出一組操作（例如建立 Feature 連同它的 Rule、搬移 Rule、調整關聯），在同一個交易裡完成；另外提供幾個聚焦的讀取工具（D67）。2026-12-18：章的清單（`chapters` 操作）、Feature 的所屬章和順序（`create`、`move` 帶 `place`）也在這裡寫，大綱的讀取照章的順序回傳 Feature（D460，見 [11](../domains/11-semantic-spec.md) §6「章」） |
 | 測試依據覆蓋的讀取工具 | 讀追溯矩陣的測試依據覆蓋（每條 Rule 的依據種類和層級），和 Workbench 的追溯矩陣同一份計算；屬於 D67 的聚焦讀取工具（D425）。實作是 `get_coverage(at, feature, offset, limit)`：來源和交接一樣由 `at` 指定、沒有預設值，回應和 Workbench 追溯矩陣的 HTTP 讀取相同〔推得：D84、D425〕 |
@@ -26,7 +26,7 @@
 | `prepare_work_items(scope)` | Issue 草稿，不呼叫平台 |
 | 主題的寫入工具 | 建立、修改、軟刪除主題（D63–D65） |
 | 字典的寫入工具 | 建立字典、管理 Locale、寫入 key 和翻譯；key 透過原子改名修改（D53、D57）。2026-12-18 起也寫 key 的變數宣告 `params`（D470，[15](../domains/15-i18n.md) §2.2） |
-| Workspace 配置的寫入工具 | 模組、Partition、Workspace 設定，包括核准規則和分支政策（D46、D51、D124） |
+| Workspace 配置的寫入工具 | 模組、~~Partition、~~Workspace 設定，包括核准規則和分支政策（D46、D51、D124；2026-12-19 由 D475 拿掉 Partition） |
 | Asset 的寫入工具 | 上傳、替換、軟刪除 Asset（D154）；人也可以透過 Workbench 和 HTTP API 做同樣的操作（D251） |
 | 通用的原子改名 | 「名稱就是契約」的識別名稱都透過原子改名修改，同時更新所有引用（D57） |
 | 變更集的生命週期 | 標成可以審查、改標題、放棄變更集（D132、D145） |

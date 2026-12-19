@@ -4,7 +4,7 @@
 
 每個區塊都要回答四件事：**管理什麼內容**、**誰是權威來源**、**有什麼生命週期**、**依賴哪些區塊**。分層見 §1，總覽見 §2，細節見各章。
 
-所有區塊的寫入都發生在變更集裡，經過核准並 merge 才成為權威（D21、D22，見 [23 Git](cross-cutting/23-git-team-server.md)）。各區塊共用的機制不算區塊：Partition、Asset 和 Workspace 設定（[20](cross-cutting/20-storage-identity.md)）、Review 和決策紀錄（[27](cross-cutting/27-review.md)）、關聯（[21](cross-cutting/21-relations.md)）。
+所有區塊的寫入都發生在變更集裡，經過核准並 merge 才成為權威（D21、D22，見 [23 Git](cross-cutting/23-git-team-server.md)）。各區塊共用的機制不算區塊：~~Partition、~~Asset 和 Workspace 設定（[20](cross-cutting/20-storage-identity.md)）、Review 和決策紀錄（[27](cross-cutting/27-review.md)）、關聯（[21](cross-cutting/21-relations.md)）。（2026-12-19 由 D475 修訂：Partition 不再是核心概念；前後台的 UI 分組改成 UI 模組的應用，見 [14](domains/14-ui-spec.md) §2。）
 
 對外介面只有 MCP 和 API；Workspace 的檔案是 specdesk 的內部格式（D54）。
 
@@ -60,7 +60,7 @@ specdesk 分成核心和選配模組（D46）。「模組」欄標示每個區�
 
 - **模組 ID**：`ui`、`i18n`、`api`、`test`，和分類 ID 對齊（D130）；核心一律啟用，不寫進設定〔推得：D46、D130〕。
 - **預設**：初始化時只啟用核心。設定精靈（D56 第 2 步）提供常見組合讓人快速選擇，例如「有畫面的產品」是 UI 加 i18n，「library」是核心加 API。
-- **依賴**：模組之間沒有硬性依賴。部分規則要兩個模組同時啟用才適用，例如正式 View 的 i18n 欄位必須用 key（D49）需要 UI 加 i18n；Partition 的 Design System 欄位需要 UI，字典欄位需要 i18n。
+- **依賴**：模組之間沒有硬性依賴。部分規則要兩個模組同時啟用才適用，例如正式 View 的 i18n 欄位必須用 key（D49）需要 UI 加 i18n；~~Partition 的 Design System 欄位需要 UI，字典欄位需要 i18n。~~ 2026-12-19 由 D475 修訂：應用是 UI 模組的資源，它的字典欄位需要 i18n〔推得：D475〕。
 - **停用**：
   - 停用是一次配置變更，要核准並 merge（D56）。
   - 資料保留不刪，但隱藏、唯讀；MCP 不列出對應的工具，驗證也不檢查那個模組。
@@ -74,8 +74,8 @@ specdesk 分成核心和選配模組（D46）。「模組」欄標示每個區�
 | [語意規格](domains/11-semantic-spec.md) | 核心 | Story、Feature、Rule、Scenario、~~Contract、Clause~~、名詞（D321、D336）、操作（D463）；選用的 Lifecycle（D231） | 新工具（重用 spec-tool 模型） | 沒有狀態欄位；merge 進目標分支就是權威（[11](domains/11-semantic-spec.md) §4） | 想法 |
 | [線框草圖](domains/12-wireframes.md) | UI | Agent 畫的低保真草圖 | 非權威 | 草圖 → 選定／放棄 → 轉正 | 想法、語意規格（參照） |
 | [Design System](domains/13-design-system.md) | UI | Design System 套件：DESIGN.md、tokens、widgets、主題、viewport（D33） | Design System 套件本身；specdesk 只讀取、驗證和瀏覽（D30、D33） | 建立中 → 可用 → 演進 | — |
-| [正式 UI 規格](domains/14-ui-spec.md) | UI | View、Variant、Flow、渲染證據 | 新工具（證據是衍生資料） | `stage: formal`；merge 進目標分支就是權威 | Design System、語意規格、i18n |
-| [i18n](domains/15-i18n.md) | i18n | 具名字典：`Record<字典, Record<locale, Record<key, text>>>`；每個 Partition 最多指定一份，可以共用（D51、D53）（2026-12-18 由 D470 修訂：key 另外帶變數宣告 `params`） | specdesk（第一版只有由 specdesk 管理的字典，D45） | 隨變更集 merge | 無；搭配 UI 模組時，key 由 View 使用、由 renderer 翻譯 |
+| [正式 UI 規格](domains/14-ui-spec.md) | UI | View、Variant、Flow、渲染證據；應用（有畫面的前端，例如前台、後台管理介面，D475） | 新工具（證據是衍生資料） | `stage: formal`；merge 進目標分支就是權威 | Design System、語意規格、i18n |
+| [i18n](domains/15-i18n.md) | i18n | 具名字典：`Record<字典, Record<locale, Record<key, text>>>`；~~每個 Partition 最多指定一份，可以共用（D51、D53）~~ 每個應用可以用多份，多個應用可以共用同一份（2026-12-19 由 D475 修訂）（2026-12-18 由 D470 修訂：key 另外帶變數宣告 `params`） | specdesk（第一版只有由 specdesk 管理的字典，D45） | 隨變更集 merge | 無；搭配 UI 模組時，key 由 View 使用、由 renderer 翻譯 |
 | [API 契約](domains/16-api-contract.md) | API | OpenAPI 文件 | OpenAPI 檔 | merge 進目標分支就是權威 | — |
 | [交接](domains/18-handoff.md) | 核心 | Implementation Context、Issue 草稿 | 衍生 | 每次產生 | 所有權威區塊 |
 | [測試案例](domains/19-test-cases.md) | 測試案例 | 測試案例：引用 Flow、API operation、Scenario 的步驟，加上 `verifies` 和範例資料；只提供測試依據，不管執行結果（D90、D92） | specdesk | 隨變更集 merge | 語意規格；UI、API（參照，選用） |
@@ -117,5 +117,5 @@ Review（跨區塊，見 27）：可以錨定在任何區塊
 ## 5. 問題紀錄
 
 - ~~i18n 字典到底由誰管~~：由 specdesk 管理（D45、D53），見 [15-i18n.md](domains/15-i18n.md)。
-- ~~viewport 和主題要從 Workspace 設定搬進 Design System 嗎~~：定義放進 Design System 套件，由各 Partition 選用（D33、D52），見 [13-design-system.md](domains/13-design-system.md)。
+- ~~viewport 和主題要從 Workspace 設定搬進 Design System 嗎~~：定義放進 Design System 套件，由各 ~~Partition~~ 應用選用（D33、D52；2026-12-19 由 D475 修訂），見 [13-design-system.md](domains/13-design-system.md)。
 - ~~想法草稿和線框草圖要不要合成同一個區塊~~：不合併（D64），見 [10-ideas.md](domains/10-ideas.md)。

@@ -17,7 +17,9 @@
    - config 寬鬆，備註放在 `meta`。
 2. **底層是 `stage: exploration` 的 View（以及連到它們的 Flow；Flow 本身沒有 `stage`，可以同時連到草圖和正式 View，由 D94 推得）**：
    - 共用畫布、Widget 樹、留言 pin 和 Flow 播放器。
-   - **草圖屬於 Partition**〔共識：D64〕：依 D51，每個 View 都屬於一個 Partition，沒指定就屬於 `default`。轉正前可以改；轉正時使用那個 Partition 的 Design System 和字典。
+   - ~~**草圖屬於 Partition**〔共識：D64〕：依 D51，每個 View 都屬於一個 Partition，沒指定就屬於 `default`。轉正前可以改；轉正時使用那個 Partition 的 Design System 和字典。~~
+   - **草圖屬於應用**〔推得：D64、D475〕：2026-12-19 由 D475 修訂。每個 View 屬於一個應用（D475 (2)），草圖也是。轉正前可以改；轉正時使用那個應用的 Design System 和字典。
+     - 初始化不再建立 `default`，草圖沒有指定應用時怎麼處理，第 2 階段設計應用時定〔待討論〕。
    - **支援 Variant**〔共識：D68〕：同一張草圖的幾種狀態，例如空狀態和錯誤狀態。底層就是 View，成本很低；Variant 用和正式 View 一樣的樹狀結構（D108）。
    - 草圖按鈕宣告 `press` 事件，接上 Flow 就能變成可點的原型（選用）。
 3. **Agent 畫法**：
@@ -33,13 +35,13 @@
 ## 3. 轉正〔共識：D63〕
 
 - **不使用 Proposal**。人用留言告訴自己的 Agent 選哪一版，Agent 在變更集裡呼叫一個原子的轉正操作，在同一個交易裡完成：
-  - **就地**把草圖 widget 換成所屬 Partition 的 Design System 的 widget，Widget ID 保留，留言串不會斷；
-  - 啟用 i18n 模組時，依 D49 把文字抽成 key，寫進 Partition 的字典（見 [15 i18n](15-i18n.md)）；
+  - **就地**把草圖 widget 換成所屬 ~~Partition~~ 應用的 Design System 的 widget（2026-12-19 由 D475 修訂），Widget ID 保留，留言串不會斷；
+  - 啟用 i18n 模組時，依 D49 把文字抽成 key，寫進 ~~Partition 的字典~~ 所屬應用的字典（見 [15 i18n](15-i18n.md)）；2026-12-19 由 D475 修訂：一個應用可以用多份字典，抽出的 key 寫進哪一份，第 3 階段設計轉正時定〔待討論〕；
   - 把 `stage` 改成 `formal`。
 - 語意節點和關聯由 Agent 另外在同一個變更集裡建立或調整。
 - 草圖板上沒被選中的其他版本，用軟刪除處理（D58），需要時可以在變更集裡復原。
 - 權威來自 merge：merge 時由人審查轉正的結果（D22）。
-- 轉正後的 View 必須遵守 G1 的不變式：只能使用所屬 Partition 的 Design System 的 widget（見 [13 Design System](13-design-system.md)）。
+- 轉正後的 View 必須遵守 G1 的不變式：只能使用所屬 ~~Partition~~ 應用的 Design System 的 widget（見 [13 Design System](13-design-system.md)）（2026-12-19 由 D475 修訂：Partition 改成應用）。
 
 ### 3.1 邊界情況〔共識：D94〕
 
@@ -66,7 +68,7 @@
 | 被刪除的 widget 上的留言串 | 留言串保留，錨點顯示「widget 已移除」，在 View 層級看得到（比照 [27](../cross-cutting/27-review.md) §4 第 7 點） |
 | 草圖的留言串 | 變更集轉正了某張草圖時，那張草圖上還開著的留言串擋 merge，迫使人在轉正前處理掉；只修改草圖、沒有轉正的變更集不受影響（見 27 §3） |
 | 抽出的 key 已經存在 | 字典裡的文字（以預設 Locale 比對）相同時重用那個 key；不同時**拒絕整個轉正操作**並列出所有衝突，避免改到其他 View 的文案。Agent 改用別的 key，或明確選擇沿用字典裡既有的文字 |
-| Partition 沒有指定 Design System | 拒絕，因為沒有可以對應的 widget。可以在同一個變更集裡先替 Partition 指定 Design System，再轉正。有指定但目前的版本沒通過 G1 的可用條件時，照 D81 只產生診斷 |
+| ~~Partition~~ 應用沒有指定 Design System | 拒絕，因為沒有可以對應的 widget。可以在同一個變更集裡先替 ~~Partition~~ 應用指定 Design System，再轉正（2026-12-19 由 D475 修訂：Partition 改成應用）。有指定但目前的版本沒通過 G1 的可用條件時，照 D81 只產生診斷 |
 | 另一個變更集也在改同一張草圖 | 不需要新規則：提早提示會先警告（[23](../cross-cutting/23-git-team-server.md) §4）；先 merge 的成功，後一個在同步時列出衝突，重新撰寫。被轉正操作軟刪除的其他草圖版本照 D58 處理 |
 
 **第一版不做**：退回草圖（把正式 View 改回 `exploration`）。需要大改時，開新的草圖，用 `derivedFrom` 指向原本的 View。

@@ -42,6 +42,7 @@
   - `readiness` 標出 base 上就有的項目（D459）：Issue #263。
   - Decision 種類的表單（Issue #264）、讀取工具統一收 `at`（Issue #265）：owner 2026-12-17 在對話中選定做法（B2 a、B3 a'），原文記在 Issue 裡，沒有記成 D 編號。#265 的 Issue 寫明 24 §1（D165）把工具的名稱和參數留給實作決定，所以不算 RFC 的契約變更。這兩項 phase-1 還沒有列，Issue 寫明做的 PR 要一併加上。
 - 建模擴充和問題的分級（D463–D473，2026-12-18，#274）：只改了文件，實作排在 #263–#269 之後，見 §1.2.21。
+- 2026-12-19 owner 在對話中決定的事：D474（specdesk 的定位，寫進 [RFC README](../rfc/README.md)「定位」）和 D475（拿掉核心的 Partition，前台、後台改成第 2 階段 UI 模組的「應用」；取用材料的前後台範圍從畫面和 API 推）。都只改了文件；D475 要寫程式的部分排在 phase-1「之後的工作」，在 #269 之後、建模擴充之前（§2.1 第 16 點）。
 - 各項目的狀態以 [phase-1.md](phase-1.md) 表格的「狀態」欄為準，每個 PR merge 後更新。
 
 ### 1.2 W-03 的進度
@@ -554,7 +555,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **bedrock 的決策表 define 工作量上限**（W-03c1）：10,000,000 單位是估計值，沒有用真實的表量測過。W-03e 已經讓 specdesk 的寫入上限保證通過檢查的表 define 得過。
 - **方塊代數的分割沒有最小化**（W-03c2）：結果正確，但區域可能比必要的多。
 - **語意規格頁可以開留言串的節點種類**（P1-31）：`app/pages/projects/[slug]/spec.vue` 的 `THREAD_NODE_KINDS` 是伺服器 `NODE_KINDS`（`src/server/projects/reviews.ts`）的複本，目前一致；伺服器加種類時畫面不會跟著變，沒有測試擋。
-- **Workspace 設定的留言錨點 `{scope:"workspace"}`**（P1-28）：27 §3 列了這個錨點，D167 定了它的定案權限（`config.finalize`），還沒有實作；owner 在 2026-12-15 決定 P1-28 先不做。同一件事的另一半：27 §3 把 Partition 列在 `{ resourceId }` 的例子裡〔推得：D76〕，但 Partition 存在 Workspace 設定裡、不在衍生索引裡，現在用它的 ID 開留言串會得到 `review.anchor_not_found`（獨立 review 讀程式發現的，沒有另外跑測試確認）；owner 還沒有看過這一點。要加錨點的種類、看到的版本怎麼記、歸檔格式（`archive-format.ts` 的解析是嚴格的）、HTTP 和 MCP 的輸入、Workbench 的顯示；RFC 沒有寫版本和 digest 怎麼記，做之前先確認。 2026-12-16：Partition 錨不到也等這個錨點一起處理，27 §3 加註（D424）。
+- **Workspace 設定的留言錨點 `{scope:"workspace"}`**（P1-28）：27 §3 列了這個錨點，D167 定了它的定案權限（`config.finalize`），還沒有實作；owner 在 2026-12-15 決定 P1-28 先不做。同一件事的另一半：27 §3 把 Partition 列在 `{ resourceId }` 的例子裡〔推得：D76〕，但 Partition 存在 Workspace 設定裡、不在衍生索引裡，現在用它的 ID 開留言串會得到 `review.anchor_not_found`（獨立 review 讀程式發現的，沒有另外跑測試確認）；owner 還沒有看過這一點。要加錨點的種類、看到的版本怎麼記、歸檔格式（`archive-format.ts` 的解析是嚴格的）、HTTP 和 MCP 的輸入、Workbench 的顯示；RFC 沒有寫版本和 digest 怎麼記，做之前先確認。 2026-12-16：Partition 錨不到也等這個錨點一起處理，27 §3 加註（D424）。2026-12-19：D475 拿掉 Partition，D424 不再適用，這一半不用處理了；應用能不能錨定是第 2 階段的設計題（27 §3）。
 - **guard 抽象的成本**（W-05）：每一組值都重新建可達圖、重做 assertion 檢查，巢狀 `defs` 也每組重算，沒有因式分解；超過工作量上限時會正確回報檢查沒有完成，只是效能。
 - **`model-assertions.ts` 的 mutation 分數**：W-05 之後 87.69%，main 上 W-05 之前是 87.31%，都低於 CI mutation 工作流程的 90 門檻；存活的大多是既有的 `budget.consume()` 和錯誤訊息。這個工作流程不在 gate 裡。
 - **Workbench 的 `readiness` 面板沒有顯示 `preExisting`**（2026-12-19，#277）：變更集頁的 `readiness` 面板（`app/components/change-sets/ReadinessPanel.vue`）讀到的項目已經帶 `preExisting`，畫面還沒有標出來。D459 只規定交接的輸出，沒有寫畫面。
@@ -623,6 +624,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
       - #268 規格大綱與 Feature 頁改版（D457、D460）：大綱最前面是使用者目標，正文是章 → Feature → Rule，最後是詞彙表；Feature 頁可以切換情境，相關的 Rule 和名詞亮起來；關鍵情境取代主情境。
       - #269 取用規格材料（D458、D461）：`get_implementation_context` 改名為 `get_spec_materials`，可以只拿需要的幾類材料。
       - #267 「已轉移」標示和寫入被拒的統計（D456 (1)、(3)，D462）：轉移進 `specdesk-spec` 的 RFC 章節標「已轉移」並檢查沒有再被改；服務統計寫入和 merge 被拒的原因，給平台管理者看。
+    - **#269 之後、建模擴充之前：拿掉核心的 Partition**（D475 (7)，2026-12-19 排進來）：拿掉 Workspace 設定的 `partitions`、初始化建立的 `default` 和相關的測試、MCP 工具描述；取用材料的 Partition 範圍程式沒有做，只改註解。前台、後台改成第 2 階段 UI 模組的「應用」。實作的起點和開工前要 owner 決定的事（已初始化的 Workspace 裡的 `partitions` 怎麼處理）見 phase-1「之後的工作」。還沒有 Issue。
     - **第二段：建模擴充**（D463–D473，第一段做完才開始）
       0. 問題的分級統一（D472）：寫入時只擋存不進去的錯誤；型別、單位這類錯誤改成到 merge 才擋；merge 擋這次新造成的已知矛盾；覆蓋缺口預設只報告，可以設定成擋交付。會改到現有的寫入檢查和測試。
       1. 新型別（D465–D467）：時間長度、時間點、一行文字、enum 的集合。

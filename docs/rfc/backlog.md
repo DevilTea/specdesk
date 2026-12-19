@@ -68,7 +68,7 @@
 | 項目 | 來源 |
 | --- | --- |
 | 服務帳號（不屬於任何人的 token） | D85，[22](cross-cutting/22-access-approval.md) §1 |
-| 職責的範圍限制：限定目標分支或 Partition | D122，[22](cross-cutting/22-access-approval.md) §1.1 |
+| 職責的範圍限制：限定目標分支或 ~~Partition~~ 應用、服務（2026-12-19 由 D475 修訂） | D122、D475，[22](cross-cutting/22-access-approval.md) §1.1 |
 | token 移交：成員離開時把 token 轉給別人 | [22](cross-cutting/22-access-approval.md) §1（D85 討論時決定） |
 
 ## 8. Release 快照

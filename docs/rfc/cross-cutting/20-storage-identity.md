@@ -22,7 +22,7 @@
 
 ```text
 <規格 repo>/.specdesk/              # 預設名稱（D89）；路徑在 G0 指定（D70）
-├── workspace.json                  # manifest、Workspace 設定、啟用的模組、Partition 和指派
+├── workspace.json                  # manifest、Workspace 設定、啟用的模組（Partition 和指派由 D475 拿掉）
 ├── semantic/
 │   ├── stories/<id>.json
 │   ├── features/<id>.json
@@ -32,7 +32,7 @@
 │   ├── lifecycles/<id>.json
 │   └── scenarios/<id>.json
 ├── ui/
-│   ├── views/<id>.json             # 含 stage、所屬 Partition、links
+│   ├── views/<id>.json             # 含 stage、所屬應用（D475，原本是 Partition）、links
 │   └── flows/<id>.json
 ├── topics/<id>.json                # 主題（D64）
 ├── fixtures/<id>.json              # 範例資料（D91）
@@ -71,7 +71,7 @@
 
 ## 3. ID〔共識：D57〕
 
-- **specdesk 自己的資源一律用內部 ID 建立關聯**：Partition、Design System、字典、View、Flow、語意節點、測試案例、範例資料等。顯示名稱可以隨時修改，不會破壞關聯。
+- **specdesk 自己的資源一律用內部 ID 建立關聯**：~~Partition~~ 應用（2026-12-19 由 D475 修訂）、Design System、字典、View、Flow、語意節點、測試案例、範例資料等。顯示名稱可以隨時修改，不會破壞關聯。
 - 所有資源共用同一個 UUID 空間。新資源一律由工具配發 UUIDv7，呼叫端不能指定〔共識：D134〕。
 - ~~從 uiux 轉換過來的 v4 ID，讀取時仍然有效〔共識：D134〕~~：不轉換 uiux 的資料（D162），所以不會有 v4 ID（D165）。
 - **名稱本身就是契約的識別**，保留名稱，只能透過原子的改名操作修改，同時更新所有內部引用：
@@ -95,15 +95,20 @@
 - 這也解決了變更集之間的問題：變更集 A 刪掉資源 X、變更集 B 同時新增指向 X 的引用，A 先 merge 之後，B 的引用指向的是「已刪除」的 X，驗證能清楚報出來，不會變成無法解析的懸空引用。
 - **永久清除**〔共識：D97〕：第一版不做，列入 [backlog](../backlog.md)。已刪除的資源不出現在列表和交接裡，留著幾乎不造成干擾；清除要確認所有開著的變更集都沒有引用它，已歸檔的留言串也會失去錨定對象；Git 歷史仍然保留檔案，省不了多少空間。之後要做時，由人在變更集裡明確執行，並保留只有 ID 和「已清除」標記的墓碑，讓引用仍然解析得到。
 
-## 5. Partition〔共識：D51〕
+## 5. ~~Partition~~（2026-12-19 由 D475 拿掉）〔共識：D475〕
 
-- Partition 是核心概念，代表專案內的分割單位，例如前台、後台、後端，或 monorepo 的子套件。
-- Workspace 初始化時自動建立 `default` Partition。
-- 每個 View 屬於一個 Partition。
-- 每個 Partition 最多指定一個 Design System（UI 模組啟用時）和一份字典（i18n 模組啟用時）；多個 Partition 可以整份共用同一個。
-- Partition 有內部 ID，名稱可以隨時修改（D57）。
-- 〔共識：D213〕Workspace 至少要有一個 Partition；名稱在 Workspace 內不重複（先做 NFKC 正規化、不分大小寫，D238）；沒有任何內容引用時可以刪除（第 0 階段還沒有會引用 Partition 的內容）。
-- 〔共識：D156〕交接可以用 Partition 當作範圍，展開方式見 [18](../domains/18-handoff.md) §2。
+- 2026-12-19 由 D475 修訂：Partition 不再是核心概念。Workspace 設定不再有 Partition，初始化不建立 `default`；語意規格（Feature、Rule、Scenario、名詞、Lifecycle、操作）不分前後台，一律共用。
+  - 前後台的 UI 分組改成 UI 模組的應用：每個 View 屬於一個應用，應用指定 Design System 和字典，見 [14](../domains/14-ui-spec.md) §2。
+  - 取用材料、覆蓋和 Impact 的前後台範圍用推的，見 [18](../domains/18-handoff.md) §2 第 0 步。
+  - 程式裡的 `partitions` 和 `default` 排在第 1 階段「之後的工作」拿掉（[plan/phase-1](../../plan/phase-1.md)）。
+- 以下是原本的內容，留作紀錄：
+  - ~~Partition 是核心概念，代表專案內的分割單位，例如前台、後台、後端，或 monorepo 的子套件。~~
+  - ~~Workspace 初始化時自動建立 `default` Partition。~~
+  - ~~每個 View 屬於一個 Partition。~~
+  - ~~每個 Partition 最多指定一個 Design System（UI 模組啟用時）和一份字典（i18n 模組啟用時）；多個 Partition 可以整份共用同一個。~~
+  - ~~Partition 有內部 ID，名稱可以隨時修改（D57）。~~
+  - ~~〔共識：D213〕Workspace 至少要有一個 Partition；名稱在 Workspace 內不重複（先做 NFKC 正規化、不分大小寫，D238）；沒有任何內容引用時可以刪除（第 0 階段還沒有會引用 Partition 的內容）。~~ 名稱不重複的規則改用在應用（D475）。
+  - ~~〔共識：D156〕交接可以用 Partition 當作範圍，展開方式見 [18](../domains/18-handoff.md) §2。~~
 
 ## 6. 初始化流程〔共識：D56〕
 
@@ -114,14 +119,14 @@
 | 0 | **專案的 G0**：repo 遠端和認證（D25、D117，見 [23](23-git-team-server.md)） | — |
 | 1 | **Workspace 的底層設定**：允許的目標分支（D28）、能否核准自己的變更（D23）等政策 | 核心 |
 | 2 | **啟用模組**：UI、i18n、API、測試案例（D46） | 核心 |
-| 3 | **定義 Partition**：自動建立 `default`，可以再新增 | 核心 |
+| 3 | ~~**定義 Partition**：自動建立 `default`，可以再新增~~（2026-12-19 由 D475 拿掉） | ~~核心~~ |
 | 4 | **建立或匯入資源**：上傳 Design System 套件；建立字典，或從既有檔案匯入字典 | UI、i18n |
-| 5 | **指派**：每個 Partition 指定一個 Design System、一份字典 | UI、i18n |
+| 5 | ~~**指派**：每個 Partition 指定一個 Design System、一份字典~~ 2026-12-19 由 D475 修訂：Design System 和字典改由應用指定（[14](../domains/14-ui-spec.md) §2）；初始化變更集要不要建立應用，第 2 階段設計時定〔待討論〕 | UI、i18n |
 
 - 步驟 1–5 合起來就是 Workspace 的第一個變更集，要核准並 merge。
 - 每一步之後都可以回來調整。停用模組時資料保留但隱藏、唯讀（D82，見 [02](../02-domain-map.md)）。
 - 步驟 4 的「匯入字典」是一次性的複製，匯入之後由 specdesk 管理（D45）；這和未來的外部唯讀來源（B13）不同。
-- **配置不受 D9 限制**：Workspace 設定、模組、Partition 和指派，可以由有「Workspace 配置：撰寫」權限的成員在 Workbench 完成，也可以由 Agent 透過 MCP 修改，都要經過核准和 merge（D122、D124）。規格內容仍然依照 D9，只由 Agent 撰寫。
+- **配置不受 D9 限制**：Workspace 設定、模組~~、Partition 和指派~~（2026-12-19 由 D475 拿掉 Partition；應用的寫入算配置還是 UI 規格，第 2 階段設計時定），可以由有「Workspace 配置：撰寫」權限的成員在 Workbench 完成，也可以由 Agent 透過 MCP 修改，都要經過核准和 merge（D122、D124）。規格內容仍然依照 D9，只由 Agent 撰寫。
 
 ## 7. 並行與一致性〔共識：D134〕
 

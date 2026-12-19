@@ -12,7 +12,7 @@
   1. 所有寫入都經過服務。這是產品的必要條件：ID 配發、交易、寫入時的檢查、暫時代號、衍生索引和變更集都依賴它。
   2. 規格撰寫只用 MCP 是第一版的範圍選擇，不是必要條件。為了匯入和遷移，透過 HTTP（個人 token）開放批次寫入，在 dogfood 之後評估（[24](24-mcp-skills.md) §3）。
   - 降級路徑：平台停擺時，Workspace 的 JSON 仍然在 Git 裡讀得到；在服務以外做的修改，由 merge 的驗證抓出來（[21](21-relations.md) §4）。
-- **配置不受 D9 限制**〔共識：D56〕：Workspace 設定、模組、Partition 和指派屬於專案配置，不是規格內容。有「Workspace 配置：撰寫」權限的成員可以在 Workbench 完成，Agent 也可以透過 MCP 修改，都要經過核准和 merge（見 [20](20-storage-identity.md) §6）。
+- **配置不受 D9 限制**〔共識：D56〕：Workspace 設定、模組~~、Partition 和指派~~（2026-12-19 由 D475 拿掉 Partition）屬於專案配置，不是規格內容。有「Workspace 配置：撰寫」權限的成員可以在 Workbench 完成，Agent 也可以透過 MCP 修改，都要經過核准和 merge（見 [20](20-storage-identity.md) §6）。
 - ~~**第一個 owner**〔D29〕：由 CLI 建立~~：改成第一位平台管理員由 CLI 建立，之後再改成平時用伺服器印出的一次性連結在網頁上建立（D433）；專案的建立者預設得到「專案管理」和「專案設定」職責，專案的 G0 由有「專案管理」的成員執行（D117、D131，見 [29](29-platform-accounts.md) §2、§6）。
 - **人核准 canonical 內容**〔共識：交接文件〕：Agent 可以分析、提案、協助修改，但不能擅自提升規格的權威性。
 - **核准由 specdesk 處理**〔共識：D22〕：內容在 Workbench 審查，變更集由 specdesk merge 進目標分支（見 [23 Git](23-git-team-server.md)），不經過 GitHub／GitLab 的 PR／MR。2026-11-20 起核准和 merge 分成兩個動作（D124，見 §2.1）。
@@ -35,7 +35,7 @@
   | API 契約 | `api` |
   | 測試案例 | `test` |
   | 範例資料 | `fixture` |
-  | Workspace 配置（模組、Partition、Workspace 設定，包括分支政策） | `config` |
+  | Workspace 配置（模組、~~Partition、~~Workspace 設定，包括分支政策；2026-12-19 由 D475 拿掉 Partition，應用屬於哪個分類第 2 階段設計時定） | `config` |
 
   Asset 不另外設分類：有任何一個內容分類撰寫權限就能上傳和替換（D154，見 [20](20-storage-identity.md) §8）。
 
@@ -83,7 +83,7 @@
   UX、後端和 QA 有語意規格的撰寫權限（D139、D146）：關聯存在來源資源上（D95），UX 要寫跨 View 的 UI 層級 Rule（D103），後端要在 Rule~~、Clause~~ 上寫 `governedBy`（2026-12-18 由 D463 修訂：`governedBy` 拿掉，後端要寫錨在語意操作上的 Rule），QA 要補 Scenario（D140）；語意規格的核准仍然只在 PM 範本。
 - **每個專案至少要有一位成員擁有「專案管理」**；最後一位不能被移除或拿掉這個職責。
 - **存放位置**：職責的定義和成員的指派都存在平台資料庫，不進 Git。職責是存取控制，寫入當下就要判斷；放在 Workspace 設定的話，每個分支可能各有一份，判斷時用哪一份說不清楚。修改只限「專案管理」，記進 audit log。
-- **範圍限制第一版不做**：職責不能再限定目標分支或 Partition，列入 [backlog](../backlog.md)。目標分支的保護由 §2.1 的核准規則和 merge 方向（D83）處理；不同團隊各自開專案就能分開。
+- **範圍限制第一版不做**：職責不能再限定目標分支或 ~~Partition~~ 應用、服務（2026-12-19 由 D475 修訂），列入 [backlog](../backlog.md)。目標分支的保護由 §2.1 的核准規則和 merge 方向（D83）處理；不同團隊各自開專案就能分開。
 - 這等於回到 uiux 原本「權限 key 加 preset」的方向（`src/application/access/keys.ts`），再加上分類和多職責。
 
 ### 1.2 token〔共識：D85、D123〕

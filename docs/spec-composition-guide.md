@@ -4,7 +4,7 @@
 
 ## 先分清楚三種結構
 
-1. **組織範圍。** Workspace 管理專案規格，可用 Partition 分組及指定適用設定。Partition 不是使用者需求的上下層。[儲存與識別 RFC](rfc/cross-cutting/20-storage-identity.md)
+1. **組織範圍。** Workspace 管理專案規格，~~可用 Partition 分組及指定適用設定。Partition 不是使用者需求的上下層。~~ 語意規格不分前後台，一律共用（2026-12-19 由 D475 修訂：拿掉核心的 Partition）。啟用 UI 模組時，View 依「應用」分組（例如前台、後台管理介面），應用指定 Design System 和字典；應用也不是使用者需求的上下層。[儲存與識別 RFC](rfc/cross-cutting/20-storage-identity.md)、[正式 UI 規格 RFC §2](rfc/domains/14-ui-spec.md)
 2. **需求大綱。** 畫面看起來是 Story → Feature → Rule，但只有 **Rule 由 Feature 擁有**；Story 透過 `motivates` 連到 Feature。Scenario 是獨立資源，透過 `demonstrates` 連到 Feature 或 Rule，不是 Rule 的子節點。示範 Feature 不會自動替它的每條 Rule 算覆蓋。[Semantic Spec RFC §2、§6](rfc/domains/11-semantic-spec.md)
 3. **規格組合。** Noun、Lifecycle、UI、API、測試案例各自有職責。有些邊是「這份規格示範／實現哪個義務」的語意關聯；有些邊只是內容需要的結構性引用，例如 `eventPath` 引用 Lifecycle 事件。兩種都可供影響分析，但不能把每種引用都當成驗證證據。[關聯 RFC §2–3](rfc/cross-cutting/21-relations.md)
 
