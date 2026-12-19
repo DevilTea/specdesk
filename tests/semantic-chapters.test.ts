@@ -21,6 +21,7 @@ import { createSemanticNode, readSemanticNode, type SemanticSource } from '../sr
 import { semanticOutline } from '../src/platform/semantic/reads'
 import { PRODUCT_RESOURCE_COLLECTIONS, PRODUCT_RESOURCE_DOCUMENTS } from '../src/product/workspace-collections'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
+import { changedByChangeSet } from '../src/server/projects/impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { commitAll, git } from './support/git'
 import { withoutLifecycleChecks } from './support/lifecycle-checks'
@@ -364,5 +365,7 @@ describe('chapters (11 §6, D457, D460)', () => {
 		expect(list).toMatchObject({ id: 'chapters', file: CHAPTERS_PATH, status: 'modified', affectsReferrers: false, chapterChanges: { added: [listed.aliases['tmp:four']], removed: [], renamed: [one], reordered: true } })
 		// 搬章、重排、章的清單都不讓引用方受影響。
 		expect(diff.nodes.filter(node => node.affectsReferrers)).toEqual([])
+		// 只搬章或只重排的 Feature 也不算 D149 的「這個變更集也改到它」（11 §6〔推得：D460、D477〕；Rule 搬到另一個 Feature 才算，見 impact.test.ts）。
+		expect([...changedByChangeSet(diff.nodes)].filter(id => [a, b, c, d].includes(id))).toEqual([])
 	})
 })
