@@ -1,0 +1,17 @@
+{
+  "$comment": "RFC 凍結的已轉移章節（D456 (1)）：標〔已轉移：specdesk-spec <commit>〕的章節內容的 sha256，由 tools/check.mjs 比對；範圍是那個標題到下一個同級或更高級的標題之前。改凍結的章節要同時改這份清單（node docs/rfc/tools/check.mjs --update-frozen），標記和寫法見 README.md 的「狀態標記」。",
+  "sections": [
+    {
+      "file": "cross-cutting/22-access-approval.md",
+      "heading": "### 1.2 token",
+      "commit": "81a7114",
+      "sha256": "34fe7561f81a9494e6ca9935d7e502c9e3b541d120e9a845341f73127154c8d4"
+    },
+    {
+      "file": "cross-cutting/29-platform-accounts.md",
+      "heading": "## 4. 平台設定",
+      "commit": "81a7114",
+      "sha256": "ef902ed0f0975027a891ef0d91c2023a6fc82bf098825e0c9c078ca71f16b407"
+    }
+  ]
+}

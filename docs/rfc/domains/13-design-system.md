@@ -1,4 +1,4 @@
-# 13 Design System
+# 13 Design System〔已轉移、待同步：specdesk-spec 8be5811〕
 
 [← 索引](../README.md)
 
