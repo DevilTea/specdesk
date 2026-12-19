@@ -402,7 +402,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		const unmarked = kind === 'rule' && !read.deleted && !viaParent ? statementUnmarkedNumbers(read.data) : []
 		return {
 			view: {
-				// Feature 舊的 `mainScenario` 讀成一項的 `keyScenarios`（D460 第 (2) 點），讀到的內容可以原樣寫回。暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md 的相容清單）。
+				// Feature 舊的 `mainScenario` 讀成一項的 `keyScenarios`（D460 第 (2) 點），讀到的內容可以原樣寫回。暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。
 				node: { kind, id, deleted: read.deleted || viaParent, ...(viaParent ? { parentDeleted: true as const } : {}), data: kind === 'feature' ? featureReadData(data as JsonObject) : data as JsonObject, ...(shown ? { [`${field}Text`]: shown.text } : {}), ...(stepsText ? { stepsText } : {}) },
 				resource: refOf(kind, read, display),
 				diagnostics: read.diagnostics,

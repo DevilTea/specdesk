@@ -317,7 +317,7 @@ function unmarkedNumberFindings(resource: IndexedResource, index: DerivedIndex):
 	return statementUnmarkedNumbers(resource.data).map(item => ({ code: 'semantic.text_number_unmarked', path: `/statement/${item.fragment}/text`, message: unmarkedNumberMessage(item.numbers), level: 'advisory' as const, kind: 'information' as const, file: resource.file, node: resource.id }))
 }
 
-/** 關鍵情境的第 `index` 項在檔案裡的位置：`keyScenarios` 的那一項，或舊的 `mainScenario`（D460 第 (2) 點）。舊欄位的部分是暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md 的相容清單）。 */
+/** 關鍵情境的第 `index` 項在檔案裡的位置：`keyScenarios` 的那一項，或舊的 `mainScenario`（D460 第 (2) 點）。舊欄位的部分是暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。 */
 function keyScenarioPath(data: JsonObject, index: number): string {
 	return Array.isArray(data[FEATURE_KEY_SCENARIOS_FIELD]) || featureMainScenarioOf(data) === undefined ? `/${FEATURE_KEY_SCENARIOS_FIELD}/${index}` : `/${FEATURE_MAIN_SCENARIO_FIELD}`
 }

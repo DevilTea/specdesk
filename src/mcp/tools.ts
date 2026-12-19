@@ -111,6 +111,7 @@ const changeSetId = z.string().min(1).max(100).describe('The change set ID (D223
 /**
  * 讀內容的工具讀哪一份（Issue #265，B3 a'）：`at`，或舊的頂層 `changeSetId`（`at: { changeSetId }` 的別名，暫時保留）。兩個都給時拒絕，
  * 不論是否相同：和既有的二擇一參數相同（`get_semantic_node` 的 id 和 key、`get_impact` 的 refs 和 base、交接的 uri 和 at）。
+ * 別名是暫時的相容（D477 (4)）：移除條件見 docs/plan/spec-migration-record.md §4.8 的相容清單。
  */
 const READ_SOURCE = {
 	at: specAtSchema({

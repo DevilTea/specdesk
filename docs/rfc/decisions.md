@@ -822,6 +822,14 @@
 | --- | --- | --- |
 | D476 | **範例目標的斷言和結果**（補充 D455 (1)）。(A) **間接的檢查算斷言**：預期值的計算經過一個目標，就算這個目標有對應的預期值；表的輸出欄的預期算到決定結果的分支，guard 步驟的檢查算到那一刻決定結果的分支，invariant 錨點的預期隱含為成立。「經過」和「命中」只算這一列的計算實際讀到值的定義，`if` 沒走到的一邊不算。(B) **沒命中的決策表分支只指出目標**，不附建議的例子列（現有的邊界建議推不出會命中那個分支的輸入）；依分支條件產生候選輸入記在 backlog §11〔待討論〕。(C) **通過傳給全部，不符只給直接目標**：檢查一致時，經過的每個目標都算通過；不符時，只有直接寫預期值的目標（預期欄的定義和它自己的門檻、決定結果的分支、guard、invariant 錨點和它的 Predicate）是不符，上游經過的定義是新的結果「無法判斷」（`inconclusive`）。 | [11](domains/11-semantic-spec.md) §6 |
 
+## 2026-12-19（owner 在對話中確認 Feature 頁和章的三個細節，以及暫時相容的記錄）
+
+背景：實作 D457、D460（Issue #268，PR #283）時，review 發現 `specdesk-spec` 現有的 Feature 都沒有 `rank`，第一次在「未分章」放 Feature 就會改寫同組所有 Feature 的檔案，和同時在改 Feature 的變更集衝突；只改章的變更集在 `get_changes` 裡是空的；RFC 沒有定義目標全部經證實走不到的 Rule 怎麼標。owner 選了做法，並要求因為新改動而為 `specdesk-spec` 留的相容做法都記下來，之後不要殘留。
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D477 | **Feature 頁和章的三個細節，以及暫時相容的記錄**。(1) **沒有 `rank` 的 Feature**：照 ID 排在同一組的最前面；放在最後（預設）或有 `rank` 的成員旁邊，只寫新的（或被搬的）那一個檔案；只有放在沒有 `rank` 的成員之間或前面時，才替需要的那幾個補上 `rank`。這是暫時的相容，`specdesk-spec` 的 Feature 都補上 `rank` 之後，`rank` 改成必填、這段處理拿掉。(2) **章的改變列進差異**：比照 Rule，Feature 搬章和重排在 `get_changes` 和 Workbench 的變更集差異裡列出，章的清單（`semantic/chapters.json`）的改變另列一項。(3) **目標全部經證實走不到的 Rule** 在閱讀模式和摘要裡算「部分驗證」，不算「已驗證」（補充 D460 第 (10) 點）。(4) **暫時的相容要記下來、不要殘留**：為了還沒跟上新規則的 `specdesk-spec` 而留的相容做法（例如 (1)、D460 第 (2) 點的 `mainScenario` 讀取、#281 讀取工具的頂層 `changeSetId` 別名），列在 [spec-migration-record](../plan/spec-migration-record.md) §4.8，每一項寫明程式位置和移除條件；程式裡的相容處理加註解指向那份清單。`specdesk-spec` 補齊之後，移除相容做法是 D475 第 (9) 點同步工作的一部分。 | [11](domains/11-semantic-spec.md) §2、§6；[plan/spec-migration-record](../plan/spec-migration-record.md) §4.8 |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |

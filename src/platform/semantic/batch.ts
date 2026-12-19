@@ -1567,7 +1567,7 @@ class Batch {
 			return { rank: ranks[at]!, changes: scope.map((sibling, order) => ({ id: sibling.id, from: sibling.rank, to: ranks[order < at ? order : order + 1]! })) }
 		}
 		// 沒有 `rank` 的 Feature（D460 之前寫的）照 ID 排在組的最前面（`compareFeatureRanks`）。暫時的相容（owner 2026-12-19，D477）：
-		// `specdesk-spec` 的 Feature 都補上 `rank` 之後移除（docs/plan/spec-migration-record.md 的相容清單）。
+		// `specdesk-spec` 的 Feature 都補上 `rank` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。
 		const legacy = group.kind === 'feature' ? leadingUnranked(siblings) : 0
 		let plan: Readonly<{ rank: string; changes: readonly Readonly<{ id: string; from: string | undefined; to: string }>[] }>
 		if (position < legacy) {
@@ -1759,7 +1759,7 @@ class Batch {
 
 /**
  * 寫入只收 `keyScenarios`，帶舊的 `mainScenario` 時拒絕，訊息指向新欄位（11 §2「Feature 的關鍵情境」〔共識：D460〕）。
- * 暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md 的相容清單）。移除之後 `mainScenario` 是不認得的欄位，照一般的規則拒絕。
+ * 暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。移除之後 `mainScenario` 是不認得的欄位，照一般的規則拒絕。
  */
 function rejectMainScenario(data: Data, path: string): void {
 	if (!isRecord(data) || !Object.hasOwn(data, FEATURE_MAIN_SCENARIO_FIELD)) return

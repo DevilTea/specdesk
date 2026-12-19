@@ -73,7 +73,7 @@ export function compareRules(a: Readonly<{ id: string; rank: unknown }>, b: Read
 /**
  * Feature 在同一組裡的順序（11 §6「章」〔共識：D460〕）：`rank` 再依 ID。沒有 `rank` 的 Feature（D460 之前寫的，`rank` 不合法的也算）
  * 照 ID 排在最前面（owner 2026-12-19，D477），新放進來的 Feature 才不用改寫它們的檔案。
- * 暫時的相容：`specdesk-spec` 的 Feature 都補上 `rank` 之後移除（docs/plan/spec-migration-record.md 的相容清單）。
+ * 暫時的相容：`specdesk-spec` 的 Feature 都補上 `rank` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。
  */
 export function compareFeatureRanks(a: Readonly<{ id: string; rank: unknown }>, b: Readonly<{ id: string; rank: unknown }>): number {
 	const left = isRank(a.rank) ? a.rank : undefined

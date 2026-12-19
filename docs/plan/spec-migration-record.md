@@ -468,6 +468,16 @@ homelab 的工作階段在 `specdesk-spec` main（`8be5811`）的全部語意檔
 - 名詞 `switchCheckedResource`（`01a28650-37f7-70cb-9232-915899850eb5`）、`underSwitchedDesignSystem`（`01a28650-37f7-70cc-afcf-07d490451169`）：切換 Design System 版本的影響改成以應用為單位。
 - Rule `01a28650-37f7-7102-aefc-0cea4796c1b4`、`01a28650-37f7-70e5-a7cc-e31589f4404d`（§4.2 列的兩條，要回頭改）。
 
+### 4.8 暫時的相容做法（D477 (4)）
+
+2026-12-19 起記。為了還沒跟上新規則的 `specdesk-spec` 而留在程式裡的相容做法。`specdesk-spec` 補齊之後移除，移除併進建模擴充第 8 步（D475 (9)），不要殘留。程式裡的相容處理有註解指向這一節。
+
+| 相容做法 | 程式位置 | `specdesk-spec` 要補的 | 移除時要做的 | 來源 |
+| --- | --- | --- | --- | --- |
+| 沒有 `rank` 的 Feature 照 ID 排在同組最前面，放置時只在必要時補 `rank` | `src/platform/semantic/rule-rank.ts`（`compareFeatureRanks`）、`src/platform/semantic/batch.ts`（`featureRankAt`、`placeAmong`、`leadingUnranked`）、`src/platform/semantic/schema.ts`（`rank` 選填）、`src/product/workspace-impact.ts`（`unrankedFirst`） | 每個 Feature 補上 `rank`（用變更集搬移或重排配發） | `rank` 改成必填，拿掉沒有 `rank` 的分支 | D460、D477 (1)、PR #283 |
+| Feature 舊的 `mainScenario` 讀成一項的 `keyScenarios`，寫入帶 `mainScenario` 時拒絕 | `src/platform/semantic/schema.ts`（`FEATURE_MAIN_SCENARIO_FIELD`、`featureKeyScenariosOf`、`featureReadData`、`featureMainScenarioOf`）、`src/platform/semantic/reads.ts`（節點讀取）、`src/platform/semantic/index-contributors.ts`（`keyScenarioPath`）、`src/platform/semantic/batch.ts`（寫入拒絕）、`src/product/workspace-impact.ts`（`ignoredFields`） | 每個 Feature 的 `mainScenario` 改成 `keyScenarios` | 拿掉讀取的轉換，schema 不再認得 `mainScenario` | D460 (2)、PR #283 |
+| 讀取工具的頂層 `changeSetId` 是 `at: { changeSetId }` 的別名 | `src/mcp/tools.ts`（`READ_SOURCE`、`hasOneReadSource`） | 不是規格內容；homelab 的 Agent 和 skill 改用 `at` | 拿掉別名（Issue #265 只寫「暫時」，什麼時候拿掉還沒定） | Issue #265、PR #281 |
+
 ## 5. 已定（D452 (5)、D456）
 
 D452 (5) 留下的四件事都定了：

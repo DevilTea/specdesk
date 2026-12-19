@@ -38,12 +38,12 @@ import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
 export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 	// Feature 的 `chapter`、`rank`（D460 第 (4) 點）比照 Rule：不算進 digest（只改章或順序不算修改、不讓引用方受影響），diff 照樣列出搬章和重排
 	// （owner 2026-12-19，D477）。沒有章是「未分章」那一組；沒有 `rank` 的（D460 之前寫的）排在組的最前面，暫時的相容：`specdesk-spec` 的 Feature
-	// 都補上 `rank` 之後拿掉 `unrankedFirst`（docs/plan/spec-migration-record.md 的相容清單）。
+	// 都補上 `rank` 之後拿掉 `unrankedFirst`（docs/plan/spec-migration-record.md §4.8 的相容清單）。
 	positionFields: Object.freeze({
 		rule: Object.freeze({ parent: RULE_PARENT_FIELD, order: 'rank' }),
 		feature: Object.freeze({ parent: FEATURE_CHAPTER_FIELD, order: 'rank', optionalParent: true as const, unrankedFirst: true as const }),
 	}),
-	// Feature 的關鍵情境（D460，舊的 `mainScenario` 也是；`mainScenario` 是暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md 的相容清單）。）和 Rule 的決策表例子（D440）是顯示的提示：和 `notes` 一樣不算修改、不讓引用方受影響，
+	// Feature 的關鍵情境（D460，舊的 `mainScenario` 也是；`mainScenario` 是暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。）和 Rule 的決策表例子（D440）是顯示的提示：和 `notes` 一樣不算修改、不讓引用方受影響，
 	// Impact 也不沿它擴散（11 §2〔推得：D439、D457〕、§8〔推得：D440〕）。決策表例子指同一個檔案裡的規則，不是關聯，所以不在 `excludedRelations`。
 	ignoredFields: Object.freeze(['notes', FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD, RULE_DECISION_TABLE_EXAMPLE_FIELD]),
 	excludedRelations: Object.freeze([DERIVED_FROM_FIELD, RULE_PARENT_FIELD, FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD]),
