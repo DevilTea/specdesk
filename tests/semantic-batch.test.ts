@@ -10,6 +10,7 @@ import { createSemanticNode, readSemanticNode, rulesOf } from '../src/platform/s
 import { readSemanticNodeById, searchSemanticNodes, semanticOutline } from '../src/platform/semantic/reads'
 import { MAX_RANK_LENGTH } from '../src/platform/semantic/rule-rank'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
+import { validate } from './support/expressions'
 import { crashImage, listFiles, makeStorageProject } from './support/storage-project'
 
 // 驗收依據（P1-03，docs/plan/phase-1.md）：「一批操作中任一個失敗，整批都沒有寫入；崩潰後依交易日誌復原；代號重複或沒有定義時
@@ -151,23 +152,25 @@ describe('semantic batch writes (P1-03; 24 §1, D67, D250)', () => {
 			{ op: 'create', kind: 'scenario', data: { title: 'S', when: ['y'], then: [], demonstrates: ['tmp:f'] } },
 		], await revisionsOf(engine, g.a1))))
 		expect(step).toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'semantic.required', path: '/operations/2/data/then' })] })
-		// 種類不對是儲存引擎在寫入時檢查的（跨資源）：同樣整批不寫。
+		// 名稱撞名是儲存引擎在寫入時檢查的（跨資源，A 級，D324、D472）：同樣整批不寫。
 		const kind = await refusal(applySemanticBatch(engine, batch([
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
-			{ op: 'create', kind: 'story', data: { title: 'T', actor: 'A', goal: 'G', value: 'V', motivates: [g.a1] } },
+			{ op: 'create', kind: 'noun', data: { key: 'amount', title: '金額', definition: 'd', type: { type: 'integer' } } },
+			{ op: 'create', kind: 'noun', data: { key: 'amount', title: '金額', definition: 'd', type: { type: 'integer' } } },
 		])))
-		expect(kind).toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/operations/1/data/motivates/0' })] })
+		expect(kind).toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'semantic.name_duplicate', path: expect.stringMatching(/^\/operations\/[12]\/data\/key$/u) })] })
 		expect(await listFiles(root)).toEqual(before)
 		expect(await readFile(join(root, 'semantic', 'rules', `${g.a1}.json`))).toEqual(bytes)
 	})
 
-	it('checks a forward alias reference against the whole batch: a relation to a node created later of the wrong kind is refused', async () => {
+	it('resolves a forward alias reference against the whole batch: a relation to a node created later of the wrong kind is written and reported by validate (B, D472)', async () => {
 		const { engine } = await openEngine()
-		const refused = await refusal(applySemanticBatch(engine, batch([
-			{ op: 'create', kind: 'scenario', data: { title: 'S', ...steps, demonstrates: ['tmp:story'] } },
+		const written = await applySemanticBatch(engine, batch([
+			{ op: 'create', kind: 'scenario', alias: 'tmp:scenario', data: { title: 'S', ...steps, demonstrates: ['tmp:story'] } },
 			{ op: 'create', kind: 'story', alias: 'tmp:story', data: { title: 'T', actor: 'A', goal: 'G', value: 'V', motivates: [missingId()] } },
-		])))
-		expect(refused.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/operations/0/data/demonstrates/0' })])
+		]))
+		expect((await readSemanticNode(engine, 'scenario', written.aliases['tmp:scenario']!))!.data.demonstrates).toEqual([written.aliases['tmp:story']])
+		expect((await validate(engine)).filter(item => item.code === 'validation.target_kind').map(item => [item.node, item.path, item.level])).toEqual([[written.aliases['tmp:scenario'], '/demonstrates/0', 'error']])
 	})
 
 	it('refuses the whole batch for a duplicate, undefined or malformed alias (D250)', async () => {
@@ -451,7 +454,7 @@ describe('the position of a Rule: place, move and rank (11 §2, 24 §1, D321)', 
 })
 
 describe('relation edits (11 §2, D110, D250, D336)', () => {
-	it('adds and removes targets; refuses a duplicate, a missing removal, a relation the node does not have and a target of the wrong kind; accepts a missing target', async () => {
+	it('adds and removes targets; refuses a duplicate, a missing removal and a relation the node does not have; accepts a missing target and a target of the wrong kind (B, D472)', async () => {
 		const { engine } = await openEngine()
 		const g = await graph(engine)
 		const story = await createSemanticNode(engine, 'story', { title: 'T', actor: 'A', goal: 'G', value: 'V', motivates: [g.a.id] })
@@ -463,25 +466,32 @@ describe('relation edits (11 §2, D110, D250, D336)', () => {
 		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'relate', id: story.id, relation: 'motivates', add: [g.b.id] }], next)))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.duplicate_relation', path: '/operations/0/add/0' })] })
 		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'relate', id: story.id, relation: 'motivates', remove: [g.a.id] }], next)))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.relation_not_found', path: '/operations/0/remove/0' })] })
 		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'relate', id: story.id, relation: 'demonstrates', add: [g.a1] }], next)))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.invalid_relation' })] })
-		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'relate', id: story.id, relation: 'motivates', add: [g.a1] }], next)))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/operations/0' })] })
-		// Rule 的 constrains（D336）：加上其他 Feature、Rule；指向自己的 Feature 拒絕；拿掉最後一個目標時整個欄位拿掉（有寫就不能是空的）。
+		// 種類不對是 B 級：寫入不擋，validate 報（21 §4，D472）。
+		await applySemanticBatch(engine, batch([{ op: 'relate', id: story.id, relation: 'motivates', add: [g.a1] }], next))
+		const kinds = async () => (await validate(engine)).filter(item => ['validation.target_kind', 'semantic.constrains_own_parent'].includes(item.code)).map(item => [item.code, item.node])
+		expect(await kinds()).toEqual([['validation.target_kind', story.id]])
+		await applySemanticBatch(engine, batch([{ op: 'relate', id: story.id, relation: 'motivates', remove: [g.a1] }], await revisionsOf(engine, story.id)))
+		// Rule 的 constrains（D336）：加上其他 Feature、Rule；指向自己的 Feature 寫入不擋，validate 報（B）；拿掉最後一個目標時整個欄位拿掉（有寫就不能是空的）。
 		await applySemanticBatch(engine, batch([{ op: 'relate', id: g.a1, relation: 'constrains', add: [g.b.id, g.b1] }], await revisionsOf(engine, g.a1)))
 		expect((await readSemanticNode(engine, 'rule', g.a1))!.data.constrains).toEqual([g.b.id, g.b1].sort())
-		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'relate', id: g.a1, relation: 'constrains', add: [g.a.id] }], await revisionsOf(engine, g.a1))))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.constrains_own_parent', path: '/operations/0' })] })
-		await applySemanticBatch(engine, batch([{ op: 'relate', id: g.a1, relation: 'constrains', remove: [g.b.id, g.b1] }], await revisionsOf(engine, g.a1)))
+		await applySemanticBatch(engine, batch([{ op: 'relate', id: g.a1, relation: 'constrains', add: [g.a.id] }], await revisionsOf(engine, g.a1)))
+		expect(await kinds()).toEqual([['semantic.constrains_own_parent', g.a1]])
+		await applySemanticBatch(engine, batch([{ op: 'relate', id: g.a1, relation: 'constrains', remove: [g.a.id, g.b.id, g.b1] }], await revisionsOf(engine, g.a1)))
 		expect((await readSemanticNode(engine, 'rule', g.a1))!.data).not.toHaveProperty('constrains')
 		// Feature 沒有 constrains（D336 之後只有 Rule 有）。
 		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'relate', id: g.a.id, relation: 'constrains', add: [g.b.id] }], await revisionsOf(engine, g.a.id))))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.invalid_relation' })] })
 	})
 
-	it('moving a Rule into the Feature it constrains is refused, because constrains cannot name its own parent, nor the Rule itself', async () => {
+	it('moving a Rule into the Feature it constrains, or making constrains name the Rule itself, is written and reported by validate (11 §2〔推得：D336、D250〕, B, D472)', async () => {
 		const { engine } = await openEngine()
 		const g = await graph(engine)
 		await applySemanticBatch(engine, batch([{ op: 'relate', id: g.a1, relation: 'constrains', add: [g.b.id] }], await revisionsOf(engine, g.a1)))
-		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'move', id: g.a1, parent: g.b.id }], await revisionsOf(engine, g.a1))))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.constrains_own_parent' })] })
-		// review 第 4 點：constrains 也不能指向 Rule 自己（11 §2〔推得：D336、D250〕）。
-		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'relate', id: g.a1, relation: 'constrains', add: [g.a1] }], await revisionsOf(engine, g.a1))))).toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'semantic.constrains_self' })] })
-		expect((await readSemanticNode(engine, 'rule', g.a1))!.data.constrains).toEqual([g.b.id])
+		await applySemanticBatch(engine, batch([{ op: 'move', id: g.a1, parent: g.b.id }], await revisionsOf(engine, g.a1)))
+		// review 第 4 點：constrains 也不能指向 Rule 自己。
+		await applySemanticBatch(engine, batch([{ op: 'relate', id: g.a1, relation: 'constrains', add: [g.a1] }], await revisionsOf(engine, g.a1)))
+		expect((await readSemanticNode(engine, 'rule', g.a1))!.data.constrains).toEqual([g.a1, g.b.id].sort())
+		const found = (await validate(engine)).filter(item => item.code.startsWith('semantic.constrains_')).map(item => [item.code, item.node, item.level])
+		expect(found.sort()).toEqual([['semantic.constrains_own_parent', g.a1, 'error'], ['semantic.constrains_self', g.a1, 'error']])
 	})
 })
 

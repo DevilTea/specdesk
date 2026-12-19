@@ -13,7 +13,7 @@ import type { BranchMergeService } from '../src/server/projects/branch-merges'
 import { TEST_DATABASE_KINDS } from './support/database'
 import type { BareRepository } from './support/g0'
 import { git } from './support/git'
-import { CLI, GIT_HEAVY_MS, RELEASE, setModules, renameNote, editNote, pushTo, remoteHead, parentsOf, installHook, type Opened, type Harness, useBranchMergesSuite } from './support/branch-merges-suite'
+import { CLI, GIT_HEAVY_MS, RELEASE, setModules, renameNote, editNote, editJson, pushTo, remoteHead, parentsOf, installHook, type Opened, type Harness, useBranchMergesSuite } from './support/branch-merges-suite'
 
 // 分支合併的合併前限制、不會 merge 兩次、non-fast-forward 的重試、fetch 失敗和結果不明。
 
@@ -121,6 +121,51 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 			expect.objectContaining({ code: 'validation.target_missing', level: 'error', target: ruleId }),
 		])
 		expect(remoteHead(h.remote, 'main')).toBe(before)
+	}, GIT_HEAVY_MS)
+
+	// C 級（21 §4、22 §3「分支合併」那一欄〔共識：D472〕）：兩邊各自沒有矛盾，合起來才有：release 上（透過服務）新增示範決策表的 Scenario，
+	// main 上有人直接 push 改了表的輸出。分支合併的結果有目的分支沒有的已知矛盾，被擋（`branch_merge.new_contradiction`，後面列出那一筆）；
+	// 目的分支上也有了同樣的 Scenario（同樣的診斷碼、節點和位置）之後不算新的，照常 merge。
+	it('blocks a branch merge with a known contradiction the target does not have, and not once the target has the same one (C, 21 §4, 22 §3, D472)', async () => {
+		const h = await harness()
+		await allowSemantic(h)
+		const table = { key: 'access', inputs: ['role'], outputs: [{ key: 'allowed', type: { type: 'enum', values: ['yes', 'no'] } }], hitPolicy: 'unique', rules: [{ key: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }, { key: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }] }
+		let made: Readonly<Record<string, string>> = {}
+		const batchOn = async (input: SemanticBatchInput) => {
+			await h.fetcher.fetchNow(h.projectId)
+			await changeOn(h, RELEASE, async (engine) => { made = { ...made, ...(await applySemanticBatch(engine, input)).aliases } })
+		}
+		await batchOn({ operations: [
+			{ op: 'create', kind: 'noun', data: { key: 'role', title: '角色', definition: '使用者的角色。', type: { type: 'enum', values: ['admin', 'guest'] } } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門禁', summary: '誰能開門。' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '管理員可以開門，訪客不行。', decisionTable: table } },
+		] })
+		// main 也有這張表（同一個 commit）。
+		git(h.remote.workTree, 'fetch', '-q', 'origin')
+		git(h.remote.workTree, 'push', '-q', '--force', 'origin', `origin/${RELEASE}:refs/heads/main`)
+		await batchOn({ operations: [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '管理員開門', when: ['刷卡'], then: ['門打開'], demonstrates: [made['tmp:r']!], examples: { inputs: ['role'], expects: ['access.allowed'], rows: [{ title: '管理員', source: 'requirement', values: { role: 'admin' }, expect: { 'access.allowed': 'yes' } }] } } }] })
+		const scenario = made['tmp:s']!
+		const scenarioFile = `semantic/scenarios/${scenario}.json`
+		pushTo(h.remote, 'main', workTree => editJson(workTree, `semantic/rules/${made['tmp:r']}.json`, (rule) => {
+			// enum 的值存 ID：管理員那一列改成訪客那一列的值（no）。
+			const stored = rule.decisionTable as { rules: { key: string; then: Record<string, unknown> }[] }
+			const no = stored.rules.find(item => item.key === 'guest')!.then
+			return { ...rule, decisionTable: { ...stored, rules: stored.rules.map(item => item.key === 'admin' ? { ...item, then: no } : item) } }
+		}), 'admins may not open the door any more, outside specdesk')
+		await h.fetcher.fetchNow(h.projectId)
+		const before = remoteHead(h.remote, 'main')
+		const refused = await refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)) as BranchMergeError
+		expect(refused.code).toBe('branch_merge.restrictions')
+		expect(refused.diagnostics.map(item => [item.code, (item as { node?: string }).node ?? null])).toEqual([['branch_merge.new_contradiction', null], ['example.mismatch', scenario]])
+		expect(remoteHead(h.remote, 'main')).toBe(before)
+		// main 上也有了同樣的 Scenario：不是這次新造成的。
+		const content = git(h.remote.workTree, 'show', `origin/${RELEASE}:.specdesk/${scenarioFile}`)
+		pushTo(h.remote, 'main', (workTree) => {
+			mkdirSync(join(workTree, '.specdesk/semantic/scenarios'), { recursive: true })
+			writeFileSync(join(workTree, '.specdesk', scenarioFile), content)
+		}, 'the same Scenario on main, outside specdesk')
+		await h.fetcher.fetchNow(h.projectId)
+		expect(await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)).toMatchObject({ kind: 'merged' })
 	}, GIT_HEAVY_MS)
 
 	// F-01 驗收 (6)（21 §4〔共識：D321〕）：每條 Rule 是自己的檔案；有人直接在來源分支 push 刪掉一條 Rule 的檔案（外部 commit），

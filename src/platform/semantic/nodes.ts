@@ -162,7 +162,7 @@ export function restoreSemanticNode(engine: FileNativePersistence, kind: Semanti
 // ---- 內部 ----
 
 function present<Kind extends SemanticResourceKind>(kind: Kind, stored: StoredResource<SemanticData[Kind] & JsonObject>): SemanticNodeRead<Kind> {
-	return { ...stored, kind, diagnostics: validateSemanticData(kind, stored.data) }
+	return { ...stored, kind, diagnostics: validateSemanticData(kind, stored.data, { id: stored.id }) }
 }
 
 type Prepared = Readonly<{
@@ -223,7 +223,8 @@ function prepareWith(kind: SemanticResourceKind, input: unknown, current: Readon
 	Object.assign(data, mapFragmentSlots(kind, data, stripOutputFields))
 	// 寫入時省略的 `given` 等於空陣列（11 §2〔推得：D331〕）：在檢查之前補上，存檔一定有三段，省略和寫空陣列存成同樣的位元組。
 	if (kind === 'scenario' && !Object.hasOwn(data, 'given')) data.given = []
-	const local = validateSemanticData(kind, data)
+	// 只拒絕 A 級（無法存放，21 §4「問題的分級」，D472）；B 級照樣寫入，寫入的回應附診斷、validate 報 error。
+	const local = validateSemanticData(kind, data, { ...(current ? { id: current.id } : {}), scope: 'storage' })
 	if (local.length > 0) throw new SemanticValidationError(`The ${kind} is not valid.`, local)
 	// 片段陣列的正規化（21 §2〔推得：D324〕）：檢查過之後才合併，片段的位置不變，診斷的位置照呼叫端寫的。
 	Object.assign(data, mapFragmentSlots(kind, data, value => normalizeFragments(value as readonly Fragment[])))

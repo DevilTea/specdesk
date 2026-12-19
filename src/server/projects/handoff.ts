@@ -35,6 +35,7 @@ import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import type { ProjectGitLock } from './git-lock'
 import type { ReviewService } from './reviews'
 import { createSpecSourceReader, type SpecAt } from './spec-source'
+import { blockingCoverageGapsOf, type CoverageGapKind } from '../../platform/workspace/settings'
 import type { WorkspaceSettingsService } from './workspace-settings'
 
 /**
@@ -115,7 +116,7 @@ export type HandoffServiceOptions = Readonly<{
 	tokens?: () => Promise<TokenService>
 	repositories: () => Promise<ProjectRepositoryStore>
 	/** 長期分支的清單（以專案預設分支上的 Workspace 設定為準，D166）。呼叫時不持有 git 鎖。 */
-	workspaceSettings: () => Pick<WorkspaceSettingsService, 'longLivedBranches'>
+	workspaceSettings: () => Pick<WorkspaceSettingsService, 'longLivedBranches'> & Partial<Pick<WorkspaceSettingsService, 'readAt'>>
 	/** 錨定在交接內容上的留言串（資料庫和歸檔的）。 */
 	reviews: () => Pick<ReviewService, 'anchoredThreads'>
 	/** `SPECDESK_HOME`。 */
@@ -213,8 +214,19 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		}
 	}
 
-	function inputOf(projectId: string, loaded: Loaded, scope: string): HandoffInput {
+	/**
+	 * 交接的來源上的 Workspace 設定「擋 G2 的覆蓋缺口」（`handoff.blockingCoverageGaps`，20 §2〔共識：D472〕）。以來源的內容為準〔判讀：D166 沒有列這個設定〕；讀不到、
+	 * 沒有 Workspace 或設定不合法時當成都不擋（預設）。在 `load` 之外讀（不持有 git 鎖）。
+	 */
+	async function blockingGapsOf(projectId: string, loaded: Loaded): Promise<ReadonlySet<CoverageGapKind>> {
+		const read = await options.workspaceSettings().readAt?.(projectId, { commit: loaded.commit })
+		return read?.state === 'valid' ? blockingCoverageGapsOf(read.settings) : new Set()
+	}
+
+	async function inputOf(projectId: string, loaded: Loaded, scope: string): Promise<HandoffInput> {
+		const blockingCoverageGaps = await blockingGapsOf(projectId, loaded)
 		return {
+			...(blockingCoverageGaps.size > 0 ? { blockingCoverageGaps } : {}),
 			index: loaded.index,
 			policy,
 			source: loaded.source,
@@ -271,7 +283,7 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		async context(idOrSlug: string, actor: ProjectActor, query: HandoffQuery): Promise<HandoffMaterialsView> {
 			const projectId = await begin(idOrSlug, actor)
 			const loaded = await load(projectId, sourceOf(query.at), query.scope, materialsOf(query.materials), previousCommitOf(query.gitCommit), true)
-			const context = await buildHandoffMaterials(inputOf(projectId, loaded, query.scope))
+			const context = await buildHandoffMaterials(await inputOf(projectId, loaded, query.scope))
 			const stale = staleOf(query.contextId, currentOf(loaded, context), loaded.previous)
 			return { ...context, ...await structured(loaded, context, query.detail), items: await withContent(loaded, context.items, query.detail), totalItems: context.items.length, ...(stale ? { stale } : {}) }
 		},
@@ -279,7 +291,7 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		async page(idOrSlug: string, actor: ProjectActor, query: HandoffPageQuery): Promise<HandoffPageView> {
 			const projectId = await begin(idOrSlug, actor)
 			const loaded = await load(projectId, sourceOf(query.at), query.scope, materialsOf(query.materials), previousCommitOf(query.gitCommit), query.cursor === undefined)
-			const context = await buildHandoffMaterials(inputOf(projectId, loaded, query.scope))
+			const context = await buildHandoffMaterials(await inputOf(projectId, loaded, query.scope))
 			const page = pageHandoffItems(context.items, context.contextId, { ...(query.cursor === undefined ? {} : { cursor: query.cursor }), ...(query.limit === undefined ? {} : { limit: query.limit }) })
 			const stale = staleOf(page.cursorContextId ?? query.contextId, currentOf(loaded, context), loaded.previous)
 			const rest = {

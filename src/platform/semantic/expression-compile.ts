@@ -16,8 +16,8 @@ import { compiledNamesToIds, storedTypePath, toBedrockScalar, toBedrockType, typ
  *   型別的 `{ noun }`）走到的定義和名詞。名詞的型別內嵌；公式的 `type: { noun }` 換成那個名詞的純量型別。
  * - **診斷對回 ID**（{@link CompiledExpressions.locate}）：bedrock 的位置（`['formulas', <名稱>, 'expression', …]`）換成持有那個定義的資源和
  *   存放格式裡的 JSON pointer；訊息裡 ID 衍生的名稱換回 ID（不換成 `key`：改 `key` 不改變診斷）。
- * - **寫入時的型別檢查**（{@link localExpressionIssues}，11 §2〔推得：D250〕）：閉包都在同一條 Rule 裡的定義（只引用同一條 Rule 的公式、
- *   Predicate 和字面值）照樣編譯，錯誤寫入拒絕。
+ * - **閉包在同一條 Rule 裡的型別檢查**（{@link localExpressionIssues}，11 §2）：閉包都在同一條 Rule 裡的定義（只引用同一條 Rule 的公式、
+ *   Predicate 和字面值）照樣編譯。2026-12-18 D472 之後錯誤是 B 級，不擋寫入，validate 報 error；編譯的工作量用完是 D 級（`expression.limit`）。
  * - **validate**（{@link ruleCompositionFindings}，21 §4、D110、D359）：閉包用到別的資源的定義，引用都解析得到時編譯它的閉包，錯誤（型別、
  *   幣別、單位、scale、循環）是 error、擋 merge；閉包有不存在或種類不對的引用時不編譯（那些引用本身已經是 error）。每條 Rule 各自編譯
  *   自己的閉包，結果只看閉包，不看 Workspace 裡其他不相干的定義（所以只看幾個資源的驗證和整個 Workspace 的驗證結果相同）。
@@ -239,8 +239,10 @@ function localTo(world: ExpressionWorld, closure: Closure, rule: string): boolea
 }
 
 /**
- * 寫入時的型別檢查（11 §2〔推得：D250〕）：一條 Rule（`data` 是它的內容，格式已經通過 `validateRuleExpression`）裡閉包都在這條 Rule 裡的
- * 定義，照樣編譯；型別、幣別、單位、scale、循環錯誤都是寫入拒絕（`semantic.expression_invalid`）。閉包用到別的資源的定義不在這裡檢查。
+ * 閉包在同一條 Rule 裡的型別檢查（11 §2）：一條 Rule（`data` 是它的內容，格式已經通過 `validateRuleExpression`）裡閉包都在這條 Rule 裡的
+ * 定義，照樣編譯；型別、幣別、單位、scale、循環錯誤是 `semantic.expression_invalid`（性質是 `semantic.property_invalid`）。2026-12-18 D472 之後這些
+ * 都是 B 級：不擋寫入，validate 報 error（`schema.ts` 標成資料不一致）。編譯的工作量用完不在這裡（D 級，`expression.limit`）。閉包用到別的資源的定義
+ * 不在這裡檢查。
  */
 export function localExpressionIssues(id: string, data: JsonObject, limits?: CompileLimits): readonly Diagnostic[] {
 	const world = new ExpressionWorld([{ kind: 'rule', id, deleted: false, data }])
@@ -248,7 +250,8 @@ export function localExpressionIssues(id: string, data: JsonObject, limits?: Com
 	const local = [...world.definitionsOf(id), ...world.propertiesOf(id)].filter(definition => localTo(world, closureOf(world, [definition.id]), id))
 	if (local.length === 0) return []
 	const compiled = compileDefinitions(world, closureOf(world, local.map(definition => definition.id)), limits)
-	return compiled.result.diagnostics.map((diagnostic) => {
+	// 編譯的工作量用完（`incomplete`）是檢查沒有完成（D 級），不是內容的錯（設計 §13.4，D472）：validate 報 `expression.limit`（{@link ruleCompositionFindings}）。
+	return compiled.result.diagnostics.filter(diagnostic => diagnostic.severity !== 'incomplete').map((diagnostic) => {
 		const place = compiled.locate(diagnostic.path)
 		return { code: diagnostic.path[0] === 'properties' ? PROPERTY_INVALID : 'semantic.expression_invalid', path: place?.pointer ?? '/expression', message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (11 §2).` }
 	})
@@ -263,7 +266,8 @@ export type ExpressionFinding = Diagnostic & Readonly<{ level: 'error' | 'warnin
  *   公式型別的 `{ noun }` 要是有型別的純量名詞）：`expression.reference_missing`、`expression.reference_kind`，error。目標所在的資源已軟刪除
  *   只警告（`expression.reference_deleted`）。一般規則的「目標不存在、種類不對、已刪除」在 validate 的引用檢查（`validate.ts`）。
  * - 閉包用到別的資源、引用都解析得到的定義：編譯閉包，錯誤是 `expression.composition_invalid`（error，擋 merge）；超過編譯的上限是
- *   `expression.limit`（建議性、檢查沒有完成）。
+ *   `expression.limit`（建議性、檢查沒有完成）。閉包都在這條 Rule 裡的定義也編譯，只報 `expression.limit`（錯誤由節點本身的檢查報，
+ *   {@link localExpressionIssues}；D472 之前工作量用完是寫入拒絕，設計 §13.4 改成檢查沒有完成）。
  * - Rule 實際上已刪除時，error 都降成 warning（21 §4〔共識：D257〕〔推得：D257〕）。
  */
 export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, limits?: CompileLimits): readonly ExpressionFinding[] {
@@ -282,14 +286,17 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 			if (finding) findings.push(finding)
 		}
 		findings.push(...deletedReferenceFindings(world, referencesOf(definition), ruleId))
-		if (closure.problems.length > 0 || localTo(world, closure, ruleId)) continue
+		if (closure.problems.length > 0) continue
 		roots.push(definition.id)
 	}
 	for (const root of roots) {
+		// 閉包都在這條 Rule 裡的定義：錯誤由節點本身的檢查報（`semantic.expression_invalid`，B 級，D472），這裡只報編譯的工作量用完（D 級，設計 §13.4）。
+		const local = localTo(world, closureOf(world, [root]), ruleId)
 		const compiled = compileDefinitions(world, closureOf(world, [root]), limits)
 		for (const diagnostic of compiled.result.diagnostics) {
 			const place = compiled.locate(diagnostic.path)
-			// 只報落在這個定義上的診斷：閉包裡別的定義的錯誤由持有它的 Rule 報（或在寫入時已經擋下）。
+			// 只報落在這個定義上的診斷：閉包裡別的定義的錯誤由持有它的 Rule 報。
+			if (diagnostic.severity !== 'incomplete' && local) continue
 			if (diagnostic.severity === 'incomplete') {
 				if (findings.some(item => item.code === 'expression.limit' && item.path === definitions.find(definition => definition.id === root)!.element.path)) continue
 				findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'expression.limit', path: definitions.find(definition => definition.id === root)!.element.path, message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)}; the formula or predicate was not checked (11 §6).` })

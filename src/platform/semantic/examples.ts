@@ -3,6 +3,7 @@ import { canonicalExpressionDecimal } from 'bedrock/expression'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { isDecimalString } from './decision-table'
+import { checksConsistency, type CheckScope } from './grades'
 import { memberPathProblem } from './lifecycle'
 
 /**
@@ -91,11 +92,14 @@ type Add = (path: string, message: string, code?: string) => void
 
 /**
  * 檢查 Scenario 的 `examples`（選填；沒有這個欄位時通過）。只看這個 Scenario（`eventPath` 和例子表在同一個資源裡），不讀其他資源（11 §2）。
+ * `scope` 是 `'storage'` 時只檢查 A 級：欄的來源種類不對、列缺少輸入欄的值是 B 級，不列（11 §2 例子表的寫入拒絕清單，2026-12-18 D472 修訂；
+ * `grades.ts`）。
  */
-export function validateExamplesField(holder: Readonly<Record<string, unknown>>): readonly Diagnostic[] {
+export function validateExamplesField(holder: Readonly<Record<string, unknown>>, scope: CheckScope = 'all'): readonly Diagnostic[] {
 	if (!Object.hasOwn(holder, EXAMPLES_FIELD)) return []
 	const issues: Diagnostic[] = []
 	const add: Add = (path, message, code = EXAMPLES_INVALID) => issues.push({ code, path, message })
+	const inconsistent: Add = checksConsistency(scope) ? add : () => {}
 	const at = `/${EXAMPLES_FIELD}`
 	const value = holder[EXAMPLES_FIELD]
 	if (!isRecord(value)) {
@@ -136,7 +140,7 @@ export function validateExamplesField(holder: Readonly<Record<string, unknown>>)
 			}
 			for (const key of Object.keys(column)) if (key !== 'id' && key !== 'source') add(jsonPointer(path, key), `${key} is not a field of a column; it has id and source (11 §2).`)
 			claim(column.id, jsonPointer(path, 'id'))
-			const source = field === 'inputs' ? inputSource(column.source, jsonPointer(path, 'source'), add) : expectSource(column.source, jsonPointer(path, 'source'), add)
+			const source = field === 'inputs' ? inputSource(column.source, jsonPointer(path, 'source'), add, scope) : expectSource(column.source, jsonPointer(path, 'source'), add, scope)
 			if (!source) continue
 			const identity = exampleColumnIdentity(source)
 			const first = sources.get(identity)
@@ -194,7 +198,8 @@ export function validateExamplesField(holder: Readonly<Record<string, unknown>>)
 					if (kind === undefined) add(entryAt, `${column} is not an input column of this examples table (11 §2).`)
 					else inputValueShape(entry, entryAt, kind, add)
 				}
-				for (const column of inputColumns.keys()) if (!Object.hasOwn(row.values, column)) add(jsonPointer(valuesAt, column), `The row has no value for the input column ${column}; every row gives a value for every input column (11 §2).`)
+				// 列缺少輸入欄的值：B 級，不擋寫入、擋 merge（11 §2，D453 (3)、D472）。
+				for (const column of inputColumns.keys()) if (!Object.hasOwn(row.values, column)) inconsistent(jsonPointer(valuesAt, column), `The row has no value for the input column ${column}; every row gives a value for every input column (11 §2).`)
 			}
 			const expectAt = jsonPointer(path, 'expect')
 			if (!isRecord(row.expect)) add(expectAt, 'expect maps expected column IDs to values; it may name only some of them, and is {} when it names none (11 §2).')
@@ -210,8 +215,11 @@ export function validateExamplesField(holder: Readonly<Record<string, unknown>>)
 	return issues
 }
 
-/** 輸入欄的來源：`{ noun: <名詞 ID> }` 或 `{ lifecycleId, member? }`。 */
-function inputSource(value: unknown, path: string, add: Add): StoredInputSource | undefined {
+/**
+ * 輸入欄的來源：`{ noun: <名詞 ID> }` 或 `{ lifecycleId, member? }`。寫了預期欄的來源（公式、Predicate、輸出）是種類不對，B 級（D472）：`'storage'`
+ * 時照預期欄來源的形狀檢查、照樣存。
+ */
+function inputSource(value: unknown, path: string, add: Add, scope: CheckScope): StoredInputSource | StoredExpectSource | undefined {
 	if (!isRecord(value)) {
 		add(path, 'An input column\'s source is { noun } or { lifecycleId, member? } (11 §2).')
 		return undefined
@@ -236,8 +244,11 @@ function inputSource(value: unknown, path: string, add: Add): StoredInputSource 
 		return ok ? value as StoredInputSource : undefined
 	}
 	if (['formula', 'predicate', 'output'].some(kind => Object.hasOwn(value, kind))) {
-		add(path, 'An input column reads a noun or a Lifecycle member\'s state; formulas, predicates and decision table outputs are expected columns (expects) (11 §2).')
-		return undefined
+		if (checksConsistency(scope) || Object.hasOwn(value, 'noun')) {
+			add(path, 'An input column reads a noun or a Lifecycle member\'s state; formulas, predicates and decision table outputs are expected columns (expects) (11 §2).')
+			return undefined
+		}
+		return expectSource(value, path, add, 'all')
 	}
 	if (!Object.hasOwn(value, 'noun') || Object.keys(value).length !== 1) {
 		add(path, 'An input column\'s source is exactly { noun } or { lifecycleId, member? } (11 §2).')
@@ -250,15 +261,21 @@ function inputSource(value: unknown, path: string, add: Add): StoredInputSource 
 	return value as StoredInputSource
 }
 
-/** 預期欄的來源：`{ formula }`、`{ predicate }` 或 `{ output }`（決策表的輸出 ID）。 */
-function expectSource(value: unknown, path: string, add: Add): StoredExpectSource | undefined {
+/**
+ * 預期欄的來源：`{ formula }`、`{ predicate }` 或 `{ output }`（決策表的輸出 ID）。寫了輸入欄的來源（名詞、Lifecycle）是種類不對，B 級（D472）：
+ * `'storage'` 時照輸入欄來源的形狀檢查、照樣存。
+ */
+function expectSource(value: unknown, path: string, add: Add, scope: CheckScope): StoredExpectSource | StoredInputSource | undefined {
 	if (!isRecord(value)) {
 		add(path, 'An expected column\'s source is { formula }, { predicate } or { output } (11 §2).')
 		return undefined
 	}
 	if (Object.hasOwn(value, 'noun') || Object.hasOwn(value, 'lifecycleId')) {
-		add(path, 'An expected column reads a formula, a predicate or a decision table output; nouns and Lifecycle members are input columns (inputs) (11 §2).')
-		return undefined
+		if (checksConsistency(scope) || ['formula', 'predicate', 'output'].some(kind => Object.hasOwn(value, kind))) {
+			add(path, 'An expected column reads a formula, a predicate or a decision table output; nouns and Lifecycle members are input columns (inputs) (11 §2).')
+			return undefined
+		}
+		return inputSource(value, path, add, 'all')
 	}
 	const kinds = ['formula', 'predicate', 'output'].filter(kind => Object.hasOwn(value, kind))
 	if (kinds.length !== 1 || Object.keys(value).length !== 1) {
@@ -309,9 +326,9 @@ function inputValueShape(value: unknown, at: string, kind: 'noun' | 'lifecycle',
 
 /**
  * 步驟的值佔位（11 §2「值的佔位」〔推得：D250、D328〕）：`{ value: <欄 ID> }` 只能指向這個 Scenario 例子表的欄；指向預期欄時每一列都要寫那個預期
- * （匯出會缺值）。片段本身的形狀（一個欄位、值是 UUIDv7）在 `fragments.ts`。
+ * （匯出會缺值）。片段本身的形狀（一個欄位、值是 UUIDv7）在 `fragments.ts`。有列沒寫預期欄的值是 B 級（2026-12-18 D472 修訂）：`'storage'` 不列。
  */
-export function validateStepValues(holder: Readonly<Record<string, unknown>>, sections: readonly string[]): readonly Diagnostic[] {
+export function validateStepValues(holder: Readonly<Record<string, unknown>>, sections: readonly string[], scope: CheckScope = 'all'): readonly Diagnostic[] {
 	const issues: Diagnostic[] = []
 	const examples = isRecord(holder[EXAMPLES_FIELD]) ? holder[EXAMPLES_FIELD] : undefined
 	const columnIds = (field: string) => new Set(Array.isArray(examples?.[field]) ? (examples[field] as unknown[]).flatMap(column => isRecord(column) && typeof column.id === 'string' ? [column.id] : []) : [])
@@ -329,6 +346,7 @@ export function validateStepValues(holder: Readonly<Record<string, unknown>>, se
 				const column = fragment.value
 				if (!examples) issues.push({ code: STEP_VALUE_INVALID, path, message: 'A value placeholder is filled from a row of the Scenario\'s examples table, and this Scenario has none; write the value itself, or add an examples table (11 §2).' })
 				else if (expects.has(column)) {
+					if (!checksConsistency(scope)) continue
 					const missing = rows.filter(row => !isRecord(row.expect) || !Object.hasOwn(row.expect, column)).map(row => String(row.id))
 					if (missing.length > 0) issues.push({ code: STEP_VALUE_INVALID, path, message: `This placeholder shows the expected column ${column}, but ${missing.length} row(s) do not give that expected value (${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', …' : ''}), so the export would miss it; give it in every row, or write the step without the placeholder (11 §2).` })
 				}

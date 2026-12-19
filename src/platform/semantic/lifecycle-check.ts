@@ -17,7 +17,7 @@ import type { LifecycleConditionRef, LifecycleDomainResolution, LifecycleDomainR
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { lifecycleDigest } from './lifecycle'
 import type { CompiledLifecycle } from './lifecycle-compile'
-import { lifecycleElementsDigest, validateLifecycleElements, type LifecycleAssertionElement } from './lifecycle-elements'
+import { lifecycleElementsDigest, lifecycleUnusedEvents, validateLifecycleElements, type LifecycleAssertionElement } from './lifecycle-elements'
 import { lintLifecycle } from './lifecycle-lint'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import type { SemanticSource } from './nodes'
@@ -195,6 +195,14 @@ export function lifecycleModelRefusals(data: unknown, limits?: LifecycleLimits):
 	return defineFindings(model.compiled, defineLifecycleModel(model.compiled.config, limits), limits).filter(item => item.level === 'invalid').map(item => ({ code: item.code, path: item.path, message: item.message }))
 }
 
+/**
+ * FSM 沒有用到的事件（11 §7.2〔共識：D349〕，2026-12-18 D472 修訂）：未完成（D 級），比照 `define()` 的「沒有用到的宣告」，不擋寫入和 merge，G2 列建議。
+ * 位置是存放的元素格式裡那個事件元素。
+ */
+function unusedEventFindings(data: unknown): readonly LifecycleFinding[] {
+	return lifecycleUnusedEvents(data).map(item => ({ code: 'lifecycle.unused_event', path: item.path, message: `The FSM event ${item.event} is not used by any transition (a state's on) or signal filter (select.event); an FSM event exists only through them, so remove it or use it (D349, D472).`, level: 'advisory' as const, kind: 'unfinished' as const }))
+}
+
 /** 整合層 lint 的這幾種要看編譯結果的狀態外殼；外殼因為 member 路徑太多沒有寫時不列（見檔頭）。 */
 const STATE_ENVELOPE_LINTS: ReadonlySet<string> = new Set(['lifecycle.state_wording_missing', 'lifecycle.single_outcome_step', 'lifecycle.interrupt_only_step'])
 
@@ -211,6 +219,7 @@ export function checkLifecycle(data: unknown, limits?: LifecycleLimits): Lifecyc
 	const entry = cached(compiled.config, limits)
 	const findings = defineFindings(compiled, entry.definition, limits)
 	if (findings.some(item => item.level === 'invalid')) return { digest, status: 'invalid', findings }
+	findings.push(...unusedEventFindings(data))
 	const lint = () => lintFindings(model, entry.definition)
 	if (!entry.definition.valid) return { digest, status: 'incomplete', findings: [...findings, ...lint()] }
 	entry.assertions ??= verifyLifecycleAssertions(entry.definition, { analysis: effective(limits).assertions })

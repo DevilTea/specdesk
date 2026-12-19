@@ -24,6 +24,7 @@ import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
 import type { SemanticSource } from './nodes'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf } from './chapters'
+import { dataInconsistencies } from './grades'
 import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, FEATURE_CHAPTER_FIELD, FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD, featureKeyScenariosOf, featureMainScenarioOf, fragmentSlots, LIFECYCLE_RESOURCE_KIND, relationFields, RULE_PARENT_FIELD, RULE_PARENT_TARGET_KINDS, ruleParentOf, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, STEP_REF_TARGET_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
 import { statementUnmarkedNumbers, unmarkedNumberMessage } from './normalization'
 import { DEFINITION_REF_RELATION, FRAGMENT_REF_TARGET_KINDS, fragmentRefs, idLikeTextHints, STATEMENT_REF_RELATION, STEP_REF_RELATION } from './fragments'
@@ -106,7 +107,8 @@ const EXPRESSION_REF_TARGET_KINDS: Readonly<Partial<Record<ExpressionReference['
 
 function extract(kind: SemanticResourceKind, resource: IndexedResource): ContributedResource {
 	const data = resource.data
-	const diagnostics = validateSemanticData(kind, data, { id: resource.id })
+	// schema 診斷只有 A 級（無法存放，只有繞過服務的檔案才會有）；B 級的資料不一致在檢查階段報（{@link dataInconsistencyFindings}，21 §4，D472）。
+	const diagnostics = validateSemanticData(kind, data, { id: resource.id, scope: 'storage' })
 	const elements: { id: string; kind: string; path: string }[] = []
 	const references: ContributedResource['references'][number][] = []
 	for (const relation of relationFields(kind, data)) {
@@ -474,19 +476,46 @@ export function indexExampleLifecycles(index: DerivedIndex): ExampleLifecycleLoo
 /** Feature 寫入時沿關鍵情境往下讀的關係（D460）。 */
 const FEATURE_TARGET_REFERENCES: Readonly<Record<string, readonly string[]>> = Object.freeze({ [FEATURE_KEY_SCENARIOS_FIELD]: Object.freeze(['demonstrates']) })
 
+type SemanticCheck = (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => Promise<readonly ValidationDiagnostic[]>
+
+/** 各種語意節點自己的檢查（B 級的資料不一致另外由 {@link dataInconsistencyFindings} 報，每一種都有）。 */
+const SEMANTIC_CHECKS: Readonly<Partial<Record<SemanticResourceKind, SemanticCheck>>> = Object.freeze({
+	rule: (resource, index, context) => checkRule(resource, index, context),
+	noun: async (resource, index) => idLikeFindings(resource, index, 'noun'),
+	feature: async (resource, index) => checkFeatureHints(resource, index),
+	scenario: async (resource, index, context) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario'), ...await checkScenarioExamples(resource, index, context)],
+})
+
+/**
+ * 節點內容本身看得出來的 B 級問題（資料不一致，21 §4「問題的分級」〔共識：D472〕）：型別、單位、循環（即使閉包在這個資源裡）、型別定義自己矛盾、
+ * 值不合型別、例子列缺欄位要的值、欄的來源種類不對、`constrains` 指向自己或自己的 Feature、guard 的事件不是 condition 錨點的事件（`grades.ts`）。
+ * 寫入不擋；validate 報 error，擋 merge 和 G2，不能豁免。實際上已刪除的資源只警告（21 §4〔共識：D257〕、D376：已刪除來源上的 error 降成 warning）。
+ * 診斷碼和訊息和原本寫入拒絕時相同（`semantic.*`），帶 `node`。
+ */
+function dataInconsistencyFindings(kind: SemanticResourceKind, resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
+	const options = { id: resource.id }
+	const found = dataInconsistencies(validateSemanticData(kind, resource.data, options), validateSemanticData(kind, resource.data, { ...options, scope: 'storage' }))
+	if (found.length === 0) return []
+	const level = resourceDeleted(index, resource) ? 'warning' as const : 'error' as const
+	return found.map(item => ({ ...item, level, file: resource.file, node: resource.id }))
+}
+
 /** 語意節點的五個集合（`story`、`feature`、`rule`、`scenario`、`noun`）。 */
-export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.freeze(SEMANTIC_RESOURCE_KINDS.map(kind => Object.freeze({
-	kind,
-	directory: SEMANTIC_DIRECTORIES[kind],
-	extract: (resource: IndexedResource) => extract(kind, resource),
-	...(kind === 'rule' ? { referrerSource: true, check: (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => checkRule(resource, index, context) } : {}),
-	...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
-	...(kind === 'rule' || kind === 'noun' || kind === 'scenario' ? { elementSource: true } : {}),
-	...(kind === 'noun' ? { check: async (resource: IndexedResource, index: DerivedIndex) => idLikeFindings(resource, index, 'noun') } : {}),
-	// Feature 的關鍵情境（D460）：只看幾個資源的驗證寫到 Feature 時，一起讀關鍵情境的 Scenario `demonstrates` 的 Rule（看它們的 `parent`）。
-	...(kind === 'feature' ? { check: async (resource: IndexedResource, index: DerivedIndex) => checkFeatureHints(resource, index), targetReferences: FEATURE_TARGET_REFERENCES } : {}),
-	...(kind === 'scenario' ? { check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario'), ...await checkScenarioExamples(resource, index, context)], targetReferrers: ['eventPath.lifecycle', EXAMPLES_REF_RELATIONS.lifecycle], targetReferences: { demonstrates: [ANCHOR_RELATION, ANCHOR_PREDICATE_RELATION] } } : {}),
-})))
+export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.freeze(SEMANTIC_RESOURCE_KINDS.map((kind) => {
+	const own = SEMANTIC_CHECKS[kind]
+	return Object.freeze({
+		kind,
+		directory: SEMANTIC_DIRECTORIES[kind],
+		extract: (resource: IndexedResource) => extract(kind, resource),
+		check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...dataInconsistencyFindings(kind, resource, index), ...(own ? await own(resource, index, context) : [])],
+		...(kind === 'rule' ? { referrerSource: true } : {}),
+		...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
+		...(kind === 'rule' || kind === 'noun' || kind === 'scenario' ? { elementSource: true } : {}),
+		// Feature 的關鍵情境（D460）：只看幾個資源的驗證寫到 Feature 時，一起讀關鍵情境的 Scenario `demonstrates` 的 Rule（看它們的 `parent`）。
+		...(kind === 'feature' ? { targetReferences: FEATURE_TARGET_REFERENCES } : {}),
+		...(kind === 'scenario' ? { targetReferrers: ['eventPath.lifecycle', EXAMPLES_REF_RELATIONS.lifecycle], targetReferences: { demonstrates: [ANCHOR_RELATION, ANCHOR_PREDICATE_RELATION] } } : {}),
+	})
+}))
 
 /**
  * 追溯矩陣 Scenario 格的「經過檢查」（11 §6〔共識：D250〕；給 P1-15 的覆蓋計算和 P1-26 的矩陣）：帶 `eventPath` 的 Scenario 重放

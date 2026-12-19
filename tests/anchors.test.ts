@@ -275,7 +275,7 @@ describe('the anchors format and write-time refusals (11 §2, §7.3)', () => {
 		expect(semanticBatchSchema.safeParse({ operations: [{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: 'r', anchors: [{ lifecycleId: 'tmp:door', event: 'open', kind: 'data' }] } }] }).success).toBe(true)
 	})
 
-	it('requires a guard event to be the event of one of the Rule\'s condition anchors (11 §8; refused at write)', async () => {
+	it('requires a guard event to be the event of one of the Rule\'s condition anchors (11 §8; B since D472: written, error in validate)', async () => {
 		const granted = missingId('granted')
 		const ids = createUuidV7Generator()
 		// 決策表本身照 W-03e 的格式（只讀同一條 Rule 的 Predicate），guard 寫成 `{ event, output, values }`。
@@ -300,10 +300,13 @@ describe('the anchors format and write-time refusals (11 §2, §7.3)', () => {
 			const data = tableData(event)
 			return { expression: data.expression, decisionTable: data.decisionTable } as unknown as Partial<SemanticInput['rule']>
 		}
-		expect(codes((await refusal(rule(tableFields(granted)), SemanticValidationError)).diagnostics)).toEqual([['semantic.decision_table_guard_unanchored', '/decisionTable/guards/0/event']])
+		// 寫入不擋：guard 的事件不是 condition 錨點的事件是 B 級（21 §4，§13.4，D472），validate 報 error。
+		const unanchored = await rule(tableFields(granted))
 		await rule({ ...tableFields(granted), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' })] })
-		expect(codes((await refusal(rule({ ...tableFields(granted), anchors: [anchor(LIFECYCLE, 'invariant', { event: 'granted' })] }), SemanticValidationError)).diagnostics)).toEqual([['semantic.decision_table_guard_unanchored', '/decisionTable/guards/0/event']])
+		const invariant = await rule({ ...tableFields(granted), anchors: [anchor(LIFECYCLE, 'invariant', { event: 'granted' })] })
 		await rule({ ...tableFields(granted), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' }), otherGranted] })
+		const found = (await validate(engine)).filter(item => item.code === 'semantic.decision_table_guard_unanchored').map(item => [item.level, item.node, item.path])
+		expect(found.sort()).toEqual([['error', unanchored.id, '/decisionTable/guards/0/event'], ['error', invariant.id, '/decisionTable/guards/0/event']].sort())
 	})
 })
 

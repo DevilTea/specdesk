@@ -31,7 +31,8 @@ import { validateDerivedIndex } from './validate'
  *   檔案的引用往下讀（公式的閉包），公式的組合錯誤和 `semantic.element_id_duplicate` 才和整個 Workspace 的驗證相同。
  *
  * 不做的檢查：不符合版面的檔案、Asset 的一致性、和目標分支比對節點 ID（那些在 `validate` 和 merge 時做）；Lifecycle 的 guard 抽象（W-05）照原本的分析，
- * 結論改看 guard 之下的 assertion 和兩種 guard 的診斷只有 `validate` 有（`ValidationContext.focused`）。`too_large` 照列出的
+ * 結論改看 guard 之下的 assertion 和兩種 guard 的診斷只有 `validate` 有（`ValidationContext.focused`）。寫入的回應另外在整個 Workspace 的索引上
+ * 算寫到的 Lifecycle 的 guard 抽象，取代原本的分析（`src/server/projects/semantic.ts`，2026-12-18 D472 修訂 11 §7.4）。`too_large` 照列出的
  * 大小估算（Asset 的內容只看列出的大小）。
  */
 

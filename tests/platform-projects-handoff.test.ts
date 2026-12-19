@@ -937,6 +937,30 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 		expect(rewaived.readiness.blocking).toEqual([])
 		expect(contradictions(rewaived.readiness.advisory)).toEqual([['decision_table.contradiction', w1, onTable], ['example.mismatch', w5, again]])
 	})
+
+	// E 級（21 §4、20 §2〔共識：D472〕）：覆蓋缺口預設不擋 G2；交接的來源上的 Workspace 設定 `handoff.blockingCoverageGaps` 列了的種類才擋。這一項最後跑，跑完把設定改回來。
+	it('blocks G2 with the coverage gaps the Workspace settings on the source name, and with none by default (D472)', async () => {
+		const gapsIn = (list: readonly Json[]) => list.filter(item => item.kind === 'coverageGap').map(item => [item.finding.code, item.finding.node])
+		const before = await onMainOf(ids.f!)
+		expect(gapsIn(before.readiness.blocking)).toEqual([])
+		const advisory = gapsIn(before.readiness.advisory)
+		expect(advisory.length).toBeGreaterThan(0)
+		const setGaps = (kinds: readonly string[] | undefined) => pushToMain(async (engine) => {
+			const current = (await engine.workspace.read('workspace'))!
+			const resource = { ...current.resource as unknown as Record<string, unknown> }
+			delete resource.handoff
+			const result = await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...resource, ...(kinds ? { handoff: { blockingCoverageGaps: kinds } } : {}) } as never })
+			if (!result.ok) throw new Error('revision conflict')
+		})
+		await setGaps(['testBasis'])
+		const strict = await onMainOf(ids.f!)
+		expect(gapsIn(strict.readiness.blocking)).toEqual(advisory)
+		expect(gapsIn(strict.readiness.advisory)).toEqual([])
+		// 讀的是交接的來源上的設定：dev 沒有改，照舊不擋。
+		expect(gapsIn((await handoff({ scope: ids.f!, branch: 'dev' })).body.readiness.blocking)).toEqual([])
+		await setGaps(undefined)
+		expect(gapsIn((await onMainOf(ids.f!)).readiness.blocking)).toEqual([])
+	})
 })
 
 function first(context: Json): Json {

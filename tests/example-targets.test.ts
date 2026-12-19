@@ -7,7 +7,8 @@ import type { FileNativePersistence } from '../src/persistence'
 import { clearFocusedCache } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
-import { clearCoverageCaches, computeCoverage, type CoverageReport, type CoverageRow } from '../src/platform/semantic/coverage'
+import { buildHandoffContext } from '../src/platform/handoff/context'
+import { clearCoverageCaches, computeCoverage, exampleTargetGaps, type CoverageReport, type CoverageRow } from '../src/platform/semantic/coverage'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { clearEventPathReplayCache } from '../src/platform/semantic/event-path'
 import { NO_EXAMPLE_TARGETS, ruleExampleTargets, type ExampleTarget, type ExampleTargetKind } from '../src/platform/semantic/example-targets'
@@ -15,6 +16,8 @@ import { indexWorld } from '../src/platform/semantic/index-contributors'
 import type { LegacyLifecycleInput } from '../src/platform/semantic/lifecycle-import'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { traceabilityView } from '../src/platform/semantic/traceability-view'
+import type { CoverageGapKind } from '../src/platform/workspace/settings'
+import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { expressionWorkspace, indexOf, ORDER_NOUNS, ORDER_RULES, stored, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
 
@@ -115,6 +118,32 @@ const FEE: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:fee', d
 	fee: { title: '手續費', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' }, expression: { op: 'if', condition: { op: 'gt', args: [{ noun: 'coupon' }, money('100')] }, then: money('0'), else: { formula: 'codFee' } } },
 } } } }
 const feeRows = (rows: readonly JsonObject[]): JsonObject => ({ inputs: ['coupon'], expects: ['fee'], rows: [...rows] })
+
+describe('the D455 target gaps are E-level coverage gaps the Workspace settings can make block G2 (21 §4, 20 §2, D455 (1) revised by D472)', () => {
+	it('counts a target without a passing row as a gap, and lists those gaps under readiness.blocking only when exampleTargets is set', async () => {
+		const both = await workspace([decision(), scenario('tmp:cards', 'tmp:decision', { examples: pay([row({ paymentMethod: 'card', paymentAmount: '100' }, { 'paymentDecision.allowed': true })]) })])
+		const rule = both.ids['tmp:decision']!
+		const report = await coverageOf(both.engine)
+		// 通過的 card 不是缺口；沒命中的兩個貨到付款分支是，位置是目標在 Rule 檔案裡的位置。
+		const gaps = exampleTargetGaps(report.rows.filter(item => item.nodeId === rule), true)
+		expect(gaps.map(gap => [gap.code, gap.nodeId, gap.path, gap.blocking])).toEqual(['codSmall', 'codLarge'].map(key => ['coverage.example_target', rule, target(report, rule, 'decision_branch', key).path, true]))
+		// 覆蓋報告本身的 gaps 不變（只有測試依據的缺口，D455 (4)）。
+		expect(report.gaps.every(gap => gap.code === 'coverage.no_evidence')).toBe(true)
+		const index = await indexOf(both.engine)
+		const handoff = (blockingCoverageGaps?: readonly CoverageGapKind[]) => buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: rule, gitCommit: 'commit-1', threads: async () => [], ...(blockingCoverageGaps ? { blockingCoverageGaps: new Set(blockingCoverageGaps) } : {}) })
+		const targetGaps = (list: readonly { kind: string; finding: { code: string; node: string; path: string } }[]) => list.filter(item => item.finding.code === 'coverage.example_target').map(item => [item.finding.node, item.finding.path])
+		const expected = ['codSmall', 'codLarge'].map(key => [rule, target(report, rule, 'decision_branch', key).path])
+		// 預設不擋，也不列進 readiness（只在覆蓋報告裡，D455 (4)）。
+		const byDefault = await handoff()
+		expect(targetGaps(byDefault.readiness.blocking)).toEqual([])
+		expect(targetGaps(byDefault.readiness.advisory)).toEqual([])
+		const strict = await handoff(['exampleTargets'])
+		expect(targetGaps(strict.readiness.blocking)).toEqual(expected)
+		expect(strict.readiness.blocking.filter(item => item.finding.code === 'coverage.example_target').every(item => item.kind === 'coverageGap')).toBe(true)
+		// 只列 testBasis 時 D455 的目標缺口照樣不列。
+		expect(targetGaps((await handoff(['testBasis'])).readiness.blocking)).toEqual([])
+	})
+})
 
 describe('targets, hits and assertions of the examples (D455 point 1; 11 §6)', () => {
 	it('counts the branch a row actually hits, not an equal output; a complete table still shows the branch no row hits, until a passing row hits it', async () => {

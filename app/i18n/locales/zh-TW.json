@@ -433,6 +433,7 @@
       "claimed": "目標分支上有一個自稱是這個變更集 merge、簽章卻驗不過的 commit。要有人先處理，這個變更集才能 merge。",
       "agent_token": "Agent token 不能 merge。請在 Workbench merge，或用個人 token 透過 API merge。",
       "restrictions": "這個變更集還不能 merge，請看還沒達成的項目。",
+      "new_contradiction": "這次 merge 會帶進目標分支原本沒有的已知矛盾。請修好，或請有定案權限的人在那個節點的 Review 留言串逐一豁免。",
       "push_rejected": "Git 主機因為權限或分支保護拒絕了這次 push。請讓服務的金鑰或 token 能 push 到目標分支（包括繞過分支保護），再 merge 一次。",
       "target_moving": "push 的期間目標分支一直有新的 commit，所以沒有 merge。請再試一次。",
       "push_failed": "merge 的 push 失敗了，沒有 merge。請再試一次。",
@@ -460,6 +461,7 @@
       "agent_token": "Agent token 不能執行分支合併。請在 Workbench 執行，或用個人 token 透過 API 執行。",
       "invalid_input": "請指定來源分支和目的分支。",
       "restrictions": "這次分支合併還不能執行，請看還沒達成的項目。",
+      "new_contradiction": "這次分支合併會帶進目的分支原本沒有的已知矛盾。請修好，或請有定案權限的人在那個節點的 Review 留言串逐一豁免。",
       "up_to_date": "目的分支已經包含來源分支，沒有東西可以合併。",
       "source_moved": "你看過之後來源分支又前進了。請重新確認再合併一次。",
       "merge_change_set_open": "這兩條分支已經有一個開啟中的合併變更集。請先完成或放棄它。",
@@ -626,7 +628,8 @@
       "unavailable": "Lifecycle 的模型沒有完成檢查，所以沒有衍生測試路徑。"
     },
     "coverage": {
-      "no_evidence": "這條規則還沒有被接受的驗證依據：沒有情境示範它、沒有通過檢查器的決策表、沒有衍生路徑的依據，也沒有人在 Review 接受其他依據。"
+      "no_evidence": "這條規則還沒有被接受的驗證依據：沒有情境示範它、沒有通過檢查器的決策表、沒有衍生路徑的依據，也沒有人在 Review 接受其他依據。",
+      "example_target": "這條規則的某個目標（決策表的一列，或公式、Predicate 的一個分支）還沒有命中它、預期值又通過的例子列。"
     },
     "decision_table": {
       "gap": "決策表沒有規則回答這些輸入。",

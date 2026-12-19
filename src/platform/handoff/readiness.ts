@@ -231,7 +231,7 @@ type CoverageMatch = Readonly<{ code: string; node: string; path: string; target
 /** 覆蓋報告的缺口和發現，依報告的順序（缺口的位置是 `/`，和 `readiness` 的 `finding.path` 相同）。 */
 function coverageMatches(coverage: Pick<CoverageReport, 'gaps' | 'findings'>): readonly CoverageMatch[] {
 	return [
-		...coverage.gaps.map(gap => ({ code: gap.code, node: gap.nodeId, path: '/' })),
+		...coverage.gaps.map(gap => ({ code: gap.code, node: gap.nodeId, path: gap.path ?? '/' })),
 		...coverage.findings.map(finding => ({ code: finding.code, node: finding.nodeId, path: finding.path, ...(finding.target === undefined ? {} : { target: finding.target }) })),
 	]
 }
@@ -338,8 +338,9 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	}
 
 	for (const [position, gap] of input.coverage.gaps.entries()) {
-		if (!inScope.has(gap.nodeId) || !once('coverageGap', gap.code, gap.nodeId, '/', undefined, gap.message)) continue
-		;(gap.blocking ? blocking : advisory).push({ kind: 'coverageGap', finding: { code: gap.code, node: gap.nodeId, path: '/' }, message: gap.message, ...marked(coverageBefore[position]) })
+		const at = gap.path ?? '/'
+		if (!inScope.has(gap.nodeId) || !once('coverageGap', gap.code, gap.nodeId, at, undefined, gap.message)) continue
+		;(gap.blocking ? blocking : advisory).push({ kind: 'coverageGap', finding: { code: gap.code, node: gap.nodeId, path: at }, message: gap.message, ...marked(coverageBefore[position]) })
 	}
 	for (const [position, finding] of input.coverage.findings.entries()) {
 		if (!inScope.has(finding.nodeId)) continue

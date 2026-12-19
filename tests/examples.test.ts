@@ -234,11 +234,16 @@ describe('write-time refusals of an examples table and value placeholders (W-03f
 		expect(await refusal(later([scenario({ eventPath: { lifecycleId: 'tmp:payment', events: ['submit'] }, examples: { inputs: [{ lifecycleId: 'tmp:payment' }], expects: [], rows: [{ source: 'requirement', values: { payment: 'draft' }, expect: {} }] } })]))).toEqual([['semantic.examples_invalid', '/operations/0/data/examples/inputs']])
 	})
 
-	it('refuses a placeholder for a column that is not in the table, or for an expected column a row does not give; the batch resolves {{value:<column name>}}', async () => {
+	it('refuses a placeholder for a column that is not in the table; writes one for an expected column a row does not give and validate reports it (B, D472); the batch resolves {{value:<column name>}}', async () => {
 		const { engine, later } = await workspace()
 		const make = (data: JsonObject) => later([scenario(data)])
 		expect(await refusal(make({ then: ['運費 {{value:total}}'], examples: shippingExamples() }))).toEqual([['semantic.step_value_invalid', '/operations/0/data/then/0/text']])
-		expect(await refusal(make({ then: ['運費 {{value:shipping}}'], examples: shippingExamples([{ source: 'requirement', values: { items: [{ unitPrice: '1', quantity: '1' }], coupon: '0' }, expect: {} }]) }))).toEqual([['semantic.step_value_invalid', '/operations/0/data/then/0/text/1/value']])
+		// 列沒寫步驟引用的預期欄的值：B 級（11 §2、D453 (3) 由 D472 修訂），寫入不擋，validate 報 error、擋 merge。
+		const missing = await make({ then: ['運費 {{value:shipping}}'], examples: shippingExamples([{ source: 'requirement', values: { items: [{ unitPrice: '1', quantity: '1' }], coupon: '0' }, expect: {} }]) })
+		const missingId = missing.aliases['tmp:s']!
+		const found = (await validate(engine)).filter(item => item.node === missingId && item.code === 'semantic.step_value_invalid')
+		expect(found.map(item => [item.level, item.path])).toEqual([['error', '/then/0/text/1/value']])
+		await write(engine, [{ op: 'delete', id: missingId }], { [missingId]: await revisionOf(engine, 'scenario', missingId) })
 		// 名稱比對不分大小寫。
 		const written = await make({ then: ['運費 {{value:SHIPPING}}'], examples: shippingExamples() })
 		const data = await stored(engine, 'scenario', written.aliases['tmp:s']!)

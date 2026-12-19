@@ -22,6 +22,7 @@ import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/c
 import { clearCoverageCaches, type CoverageFinding, type CoverageGap } from '../src/platform/semantic/coverage'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { clearNameCache } from '../src/platform/semantic/names'
+import type { CoverageGapKind } from '../src/platform/workspace/settings'
 import { EXAMPLE_ROW_KIND, PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { expressionWorkspace, indexOf, revisionOf, stored, write } from './support/expressions'
 import { keyViewOf } from './support/lifecycle-elements'
@@ -124,7 +125,7 @@ const fileRevision = (root: string) => (file: string): string | undefined => {
 	}
 }
 
-type ContextOptions = Readonly<{ source?: HandoffSource; threads?: readonly HandoffThread[]; gapsBlock?: boolean; gitCommit?: string; asked?: (readonly string[])[]; base?: Parameters<typeof buildHandoffContext>[0]['base'] }>
+type ContextOptions = Readonly<{ source?: HandoffSource; threads?: readonly HandoffThread[]; gapsBlock?: boolean; blockingCoverageGaps?: readonly CoverageGapKind[]; gitCommit?: string; asked?: (readonly string[])[]; base?: Parameters<typeof buildHandoffContext>[0]['base'] }>
 
 async function context(workspace: Workspace, scope: string, options: ContextOptions = {}): Promise<HandoffContext> {
 	return buildHandoffContext({
@@ -139,6 +140,7 @@ async function context(workspace: Workspace, scope: string, options: ContextOpti
 			return options.threads ?? []
 		},
 		...(options.gapsBlock === undefined ? {} : { gapsBlock: options.gapsBlock }),
+		...(options.blockingCoverageGaps === undefined ? {} : { blockingCoverageGaps: new Set(options.blockingCoverageGaps) }),
 		...(options.base === undefined ? {} : { base: options.base }),
 	})
 }
@@ -691,6 +693,28 @@ describe('readiness (W-03h1 acceptance 1; 01 §3, 11 §7.4; D265, D276, D387, D3
 		expect(besidesLifecycles(brief(strict.readiness.advisory, name))).toEqual([])
 		// readiness 不算進 `contextId`：同樣的內容是同一份交接。
 		expect(strict.contextId).toBe(byDefault.contextId)
+	})
+
+	it('blocks G2 with the coverage gap kinds the Workspace settings name, and with none by default (E, 21 §4, 20 §2, D472)', async () => {
+		const workspace = await doorWorkspace()
+		const { ids } = workspace
+		const name = namer(ids)
+		const gaps = (list: HandoffContext['readiness']['blocking']) => brief(list, name).filter(item => item[0] === 'coverageGap')
+		// 預設（沒有設定）：測試依據的缺口只列 advisory，D455 的目標缺口不進 readiness。
+		const byDefault = await context(workspace, ids.f!)
+		expect(gaps(byDefault.readiness.blocking)).toEqual([])
+		expect(gaps(byDefault.readiness.advisory).map(item => item[1])).toEqual(['coverage.no_evidence'])
+		// testBasis：測試依據的缺口擋 G2（和 gapsBlock 相同）。
+		const testBasis = await context(workspace, ids.f!, { blockingCoverageGaps: ['testBasis'] })
+		expect(gaps(testBasis.readiness.blocking)).toEqual([['coverageGap', 'coverage.no_evidence', 'c2', '/']])
+		expect(gaps(testBasis.readiness.advisory)).toEqual([])
+		// 只列 exampleTargets：測試依據的缺口照舊只是 advisory（D455 的目標缺口見 example-targets.test.ts）。
+		const targets = await context(workspace, ids.f!, { blockingCoverageGaps: ['exampleTargets'] })
+		expect(gaps(targets.readiness.advisory).map(item => item[1])).toEqual(['coverage.no_evidence'])
+		// 之後階段才有的種類列了也沒有缺口可擋。
+		const later = await context(workspace, ids.f!, { blockingCoverageGaps: ['uiRequirements', 'uiOutcomes', 'otherLocales', 'staleEvidence'] })
+		expect(gaps(later.readiness.blocking)).toEqual([])
+		expect(later.contextId).toBe(byDefault.contextId)
 	})
 
 	it('lists a normalization hint under advisory as information and gives the ratio of the Rules in items (W-07 acceptance (d), (e); 11 §6, D402)', async () => {

@@ -441,6 +441,12 @@ export type ReviewService = Readonly<{
 	 * （W-03h1，18 §2 的 `readiness`、`unresolved.openThreads` 和 `decisions[]`）呼叫：呼叫端已經檢查過成員身分和專案狀態。
 	 */
 	anchoredThreads(projectId: string, anchorIds: readonly string[]): Promise<readonly ReviewThreadView[]>
+	/**
+	 * 合併前限制「沒有這個 merge 新造成的已知矛盾」的豁免（22 §3、11 §7.4，D472）：錨定在這些節點上的留言串記錄的 `waive` Decision 綁定。算進來的留言串
+	 * 〔判讀，比照交接的 D391〕：在長期分支內容上開的、屬於這個變更集的（`changeSetId`；分支合併是 null），以及屬於已經 merge 的變更集的；被放棄的、別的還開著的
+	 * 變更集的不算。效力（digest、涵蓋）由呼叫端在 merge 的結果上判斷。給 merge 服務呼叫（呼叫端已經檢查過權限）。
+	 */
+	mergeWaivers(projectId: string, changeSetId: string | null, anchorIds: readonly string[]): Promise<readonly DecisionBinding[]>
 }>
 
 export type ReviewServiceOptions = Readonly<{
@@ -1496,6 +1502,23 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				? reviewThreadView(item.db, { decision: decisions.get(item.id) ?? null, waitMs: waitOf(projectId), deletions: deletionsOf([], pendingOf(item.id)), held: tombstonesHeld(pendingOf(item.id)) })
 				: archivedThreadView(item.archived!, deletionsOf(snapshot?.tombstones.get(item.id) ?? [], pendingOf(item.id)), tombstonesHeld(pendingOf(item.id))))
 			return { threads, ...(merged.length > limit ? { nextCursor: shown.at(-1)!.id } : {}) }
+		},
+
+		async mergeWaivers(projectId: string, changeSetId: string | null, anchorIds: readonly string[]) {
+			const threads = (await this.anchoredThreads(projectId, anchorIds)).filter(thread => thread.decision?.kind === 'waive')
+			if (threads.length === 0) return []
+			const store = await options.changeSets()
+			const states = new Map<string, string | undefined>()
+			const bindings: DecisionBinding[] = []
+			for (const thread of threads) {
+				const owner = thread.changeSetId
+				if (owner !== null && owner !== changeSetId) {
+					if (!states.has(owner)) states.set(owner, (await store.get(projectId, owner))?.state)
+					if (states.get(owner) !== 'merged') continue
+				}
+				bindings.push({ kind: 'waive', binds: thread.decision!.binds ?? [], ...(thread.decision!.finding ? { finding: thread.decision!.finding } : {}) })
+			}
+			return bindings
 		},
 
 		async anchoredThreads(projectId: string, anchorIds: readonly string[]) {

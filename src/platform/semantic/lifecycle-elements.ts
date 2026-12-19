@@ -35,7 +35,8 @@ import { DERIVED_FROM_FIELD, validateDerivedFromField } from './schema'
  *
  * **同一個資源內的檢查**（{@link validateLifecycleElements}；11 §2、F-00 設計提案 §4.7）：欄位、必填、值的種類；`key` 的寫法和
  * 不重複的範圍（11 §7.2「`key` 的範圍」）；元素 ID 是 UUIDv7、整份不重複；說明和旗標只在根的公開事件；`necessary` 必填；敘述和
- * title 只能一行；內部引用都解析得到（member 的機器不能形成循環；根是 FSM 時 `machines` 只有它自己；根不能是 member）；FSM 的事件要被轉換或 signal filter 用到（D349）。`fold.merge` 的鏈和循環
+ * title 只能一行；內部引用都解析得到（member 的機器不能形成循環；根是 FSM 時 `machines` 只有它自己；根不能是 member）。FSM 沒用到的事件（D349）
+ * 2026-12-18 D472 之後是未完成，不在這裡（{@link lifecycleUnusedEvents}）。`fold.merge` 的鏈和循環
  * 不擋（D301，由編譯器正規化並回報）。`defineLifecycle()` 的檢查在編譯之後（`lifecycle-compile.ts`）。
  *
  * **digest**（{@link lifecycleElementsDigest}；11 §7.2，D323、D339）：拿掉 `key`、`title`、`narrative`、`subject`、`notes`、`derivedFrom`
@@ -434,6 +435,30 @@ function collectMachine(issues: Issues, machine: unknown, at: string, claim: (id
 }
 
 /** 第二輪：一台機器裡的引用都解析得到。 */
+/**
+ * FSM 沒有用到的事件（11 §7.2「FSM 的事件要被用到」〔共識：D349〕）：事件元素要出現在某個狀態的 `on`，或某個 signal filter 的 `event`。Config 的 FSM
+ * 事件只來自轉換，沒用到的事件編譯之後會消失。2026-12-18 D472 修訂：沒有用到是 D 級的未完成（比照 `define()` 的「沒有用到的宣告」），不擋寫入；
+ * 診斷指向那個事件元素（存放的元素格式的位置）。`data` 要先通過 {@link validateLifecycleElements}。
+ */
+export function lifecycleUnusedEvents(data: unknown): readonly Readonly<{ path: string; event: string }>[] {
+	const found: { path: string; event: string }[] = []
+	const machines = isRecord(data) && isRecord(data.machines) ? data.machines : {}
+	for (const [machineId, machine] of Object.entries(machines)) {
+		if (!isRecord(machine) || machine.kind !== 'fsm' || !isRecord(machine.events)) continue
+		const used = new Set<unknown>()
+		for (const state of Object.values(isRecord(machine.states) ? machine.states : {})) {
+			if (isRecord(state) && isRecord(state.on)) for (const eventId of Object.keys(state.on)) used.add(eventId)
+		}
+		for (const signal of Object.values(isRecord(machine.signals) ? machine.signals : {})) {
+			if (isRecord(signal) && isRecord(signal.select)) used.add(signal.select.event)
+		}
+		for (const eventId of Object.keys(machine.events)) {
+			if (!used.has(eventId)) found.push({ path: jsonPointer(jsonPointer(jsonPointer('/machines', machineId), 'events'), eventId), event: eventId })
+		}
+	}
+	return found
+}
+
 function checkMachineReferences(issues: Issues, id: string, machine: Record<string, unknown>, all: ReadonlyMap<string, MachineFacts>, root: string | undefined): void {
 	const isRoot = id === root
 	const facts = all.get(id)!
@@ -495,18 +520,7 @@ function checkMachineReferences(issues: Issues, id: string, machine: Record<stri
 			if (signal.select.event !== undefined) reference(signal.select.event, jsonPointer(pointer, 'event'), facts.events, 'lifecycle.unknown_event', 'an event of this FSM')
 			if (signal.select.target !== undefined) reference(signal.select.target, jsonPointer(pointer, 'target'), facts.states, 'lifecycle.unknown_state', 'a state of this FSM')
 		}
-		// FSM 的事件要出現在某個狀態的 `on`，或某個 signal filter 的 `event`（D349）：Config 的 FSM 事件只來自轉換，沒用到的事件
-		// 編譯之後會消失。
-		const used = new Set<unknown>()
-		for (const state of Object.values(isRecord(machine.states) ? machine.states : {})) {
-			if (isRecord(state) && isRecord(state.on)) for (const eventId of Object.keys(state.on)) used.add(eventId)
-		}
-		for (const signal of Object.values(signals)) {
-			if (isRecord(signal) && isRecord(signal.select)) used.add(signal.select.event)
-		}
-		for (const eventId of Object.keys(events)) {
-			if (!used.has(eventId)) issues.add('lifecycle.unused_event', jsonPointer(jsonPointer(at, 'events'), eventId), 'This FSM event is not used by any transition (a state\'s on) or signal filter (select.event); an FSM event exists only through them, so remove it or use it (D349).')
-		}
+		// FSM 的事件要被用到（D349）：2026-12-18 D472 之後沒用到的事件是 D 級的未完成，不在這裡拒絕，見 {@link lifecycleUnusedEvents}。
 	}
 	else if (facts.kind === 'composition') {
 		for (const [memberId, value] of Object.entries(isRecord(machine.members) ? machine.members : {})) {

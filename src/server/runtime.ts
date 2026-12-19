@@ -295,6 +295,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		reviewBlockers: (projectId, changeSetId) => reviews.mergeBlockers(projectId, changeSetId),
 		// 合併前的限制「影響確認」（P1-14，22 §3、D149）。
 		impactBlockers: (projectId, changeSetId) => reviews.impactMergeDiagnostics(projectId, changeSetId),
+		// 合併前限制「沒有這個 merge 新造成的已知矛盾」的豁免（22 §3、11 §7.4，D472）。
+		contradictionWaivers: (projectId, changeSetId, anchorIds) => reviews.mergeWaivers(projectId, changeSetId, anchorIds),
 		...(options.git ? { git: options.git } : {}),
 	})
 	// 分支合併（P0-14）：排進 merge 的目的分支佇列（23 §5 第 6 點），合併變更集交給變更集服務。
@@ -313,6 +315,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		allowLocalRemotes,
 		fetchNow: projectId => fetcher.fetchNow(projectId),
 		mergeSigner: () => getPlatformConfig().secretKey.changeSetMerges,
+		contradictionWaivers: (projectId, changeSetId, anchorIds) => reviews.mergeWaivers(projectId, changeSetId, anchorIds),
 		...(options.git ? { git: options.git } : {}),
 	})
 	// Review 的定期自動歸檔（P1-11，D74、D99）：排進歸檔分支的 merge 佇列（23 §5 第 6 點），簽章和 merge 同一把子金鑰（D216）。

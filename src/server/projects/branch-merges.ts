@@ -21,9 +21,11 @@ import type { BackupSigner } from '../../platform/secret-key'
 import { branchMergeDirection } from '../../platform/workspace/branch-model'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
 import type { ValidationDiagnostic, WorkspaceIndexConfig } from '../../platform/derived-index/index'
-import { validateMergeResult } from '../../platform/derived-index/merge-check'
+import { checkMergeResult } from '../../platform/derived-index/merge-check'
+import type { DecisionBinding } from '../../platform/reviews/decision-binding'
+import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
-import { workspaceValidationDiagnostics } from './workspace-validation'
+import { contradictionNodes, waivedContradictions, workspaceValidationDiagnostics } from './workspace-validation'
 import type { ChangeSetService, ChangeSetView } from './change-sets'
 import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
 import type { ProjectGitLock } from './git-lock'
@@ -105,6 +107,11 @@ export type BranchMergeServiceOptions = Readonly<{
 	beforeCreatePush?: (branch: string) => Promise<void>
 	/** 衍生索引和 `validate` 的設定（P1-04）；預設是產品的設定（`src/product/workspace-index.ts`）。 */
 	workspaceIndex?: WorkspaceIndexConfig
+	/**
+	 * 合併前限制「沒有這個 merge 新造成的已知矛盾」的豁免（22 §3、11 §7.4，D472；`reviews.ts` 的 `mergeWaivers`，分支合併不屬於任何變更集，`changeSetId` 是
+	 * null）。沒給（只測分支合併本身的測試）時沒有豁免；伺服器一定給。
+	 */
+	contradictionWaivers?: (projectId: string, changeSetId: string | null, anchorIds: readonly string[]) => Promise<readonly DecisionBinding[]>
 }>
 
 export type BranchMergeResult =
@@ -451,8 +458,10 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		const clone = layoutOf(projectId).clone
 		const validation = await workspaceValidationDiagnostics({
 			code: 'branch_merge.invalid_result',
-			read: config => local(projectId, g => validateMergeResult(g, clone, { result: commit, base, workspacePath, config })),
+			read: config => local(projectId, g => checkMergeResult(g, clone, { result: commit, base, workspacePath, config })),
 			config: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX,
+			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：來源分支上已經有、目的分支沒有的也算新的；有效的豁免涵蓋的不算。
+			contradictions: { code: 'branch_merge.new_contradiction', waived: async merge => waivedContradictions(merge, options.contradictionWaivers ? await options.contradictionWaivers(projectId, null, contradictionNodes(merge)) : [], PRODUCT_IMPACT_POLICY) },
 		})
 		return { blocking: [...found, ...validation.blocking], warnings: validation.warnings }
 	}

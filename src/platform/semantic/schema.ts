@@ -5,6 +5,7 @@ import { decisionTableWhySlots, mapDecisionTableWhy, validateDecisionTableField,
 import { validateEventPathField, type EventPath } from './event-path'
 import { validateExamplesField, validateStepValues, type StoredExamples } from './examples'
 import { localExpressionIssues } from './expression-compile'
+import { checksConsistency, type CheckScope } from './grades'
 import { validateRuleExpression, type StoredRuleExpression } from './expression-format'
 import { validateNounType, type StoredNounType } from './noun-type'
 import { isRank, MAX_RANK_LENGTH } from './rule-rank'
@@ -107,7 +108,7 @@ export const RULE_PARENT_TARGET_KINDS: readonly string[] = Object.freeze(['featu
  * `derivedFrom`（P1-09；21 §3、D63）：語意節點的來源。五種資源（包括 Rule、名詞，11 §2〔推得：D95、D321〕）和 Lifecycle 都可以帶（21 §3
  * 「資源 → 主題、草圖、View」，存在來源資源上；11 §7.3〔推得：D250〕）。Lifecycle 的格式在 `lifecycle.ts`。內部 ID 的列表，格式和
  * 其他關係相同（UUIDv7、不重複、有寫就至少一個），選填。目標種類目前只有主題（`topic`）：草圖和 View 在之後的階段，加上時在
- * {@link DERIVED_FROM_TARGET_KINDS} 補上。目標存在但不是主題時寫入拒絕（11 §2、D250）；不存在、已軟刪除只產生診斷（D110）。Impact
+ * {@link DERIVED_FROM_TARGET_KINDS} 補上。目標存在但不是主題是 B 級（2026-12-18 D472 修訂；原本寫入拒絕），validate 報 error；不存在、已軟刪除只產生診斷（D110）。Impact
  * 不沿 `derivedFrom` 擴散（D147，`src/product/workspace-impact.ts`），只改它也不算修改（D271）。
  */
 export const DERIVED_FROM_FIELD = 'derivedFrom'
@@ -178,7 +179,8 @@ class Issues {
 
 /**
  * 檢查一份節點內容本身（不讀其他資源）：格式、Scenario 的三段步驟、重複的關係、Rule 的 `constrains` 不指向自己的 `parent`。回傳的診斷是空的就
- * 通過。
+ * 通過。預設兩級都檢查：A 級（無法存放，寫入拒絕）和 B 級（資料不一致，寫入不擋、validate 報 error）；寫入的路徑用 `scope: 'storage'` 只檢查
+ * A 級（`grades.ts`，21 §4「問題的分級」，D472）。
  */
 export function validateSemanticData(kind: SemanticResourceKind, data: unknown, options: SemanticValidationOptions = {}): readonly Diagnostic[] {
 	const issues = new Issues()
@@ -213,7 +215,7 @@ export function validateSemanticData(kind: SemanticResourceKind, data: unknown, 
 			rule(issues, data, options)
 			break
 		case 'noun':
-			noun(issues, data)
+			noun(issues, data, options.scope)
 			break
 		case 'scenario':
 			scenarioFields(issues, data)
@@ -222,8 +224,8 @@ export function validateSemanticData(kind: SemanticResourceKind, data: unknown, 
 			targets(issues, data, '', 'demonstrates', true)
 			issues.list.push(...validateEventPathField(data))
 			// 例子表和步驟的值佔位（W-03f；11 §2「例子表」「值的佔位」，`examples.ts`）。
-			issues.list.push(...validateExamplesField(data))
-			issues.list.push(...validateStepValues(data, SCENARIO_SECTIONS))
+			issues.list.push(...validateExamplesField(data, options.scope))
+			issues.list.push(...validateStepValues(data, SCENARIO_SECTIONS, options.scope))
 			targets(issues, data, '', SCENARIO_FIXTURES_FIELD, false, FIXTURE_REFERENCES)
 			break
 	}
@@ -329,10 +331,11 @@ export function featureMainScenarioOf(data: JsonObject): string | undefined {
 export const RULE_EXPRESSION_FIELD = 'expression'
 
 /**
- * 內容檢查的選項：`id` 是資源的 ID（Rule 的公式和 Predicate 閉包在同一條 Rule 裡時的型別檢查要用它把診斷對回 Rule，W-03d）；沒給時用
- * 一個固定的 ID，診斷的位置不受影響。
+ * 內容檢查的選項：`id` 是資源的 ID（Rule 的公式和 Predicate 閉包在同一條 Rule 裡時的型別檢查要用它把診斷對回 Rule，W-03d；`constrains` 指向
+ * 自己也要用它）；沒給時用一個固定的 ID，診斷的位置不受影響，`constrains` 指向自己不檢查。`scope`：`'storage'` 只檢查 A 級（寫入時拒絕的），
+ * 預設 `'all'` 兩級都檢查（`grades.ts`，21 §4「問題的分級」，D472）。
  */
-export type SemanticValidationOptions = Readonly<{ id?: string }>
+export type SemanticValidationOptions = Readonly<{ id?: string; scope?: CheckScope }>
 
 /** Rule 自己的欄位（F-01；11 §2「Rule 檔的欄位」〔推得：D321、D324、D336〕）。 */
 function rule(issues: Issues, data: Record<string, unknown>, options: SemanticValidationOptions): void {
@@ -343,25 +346,28 @@ function rule(issues: Issues, data: Record<string, unknown>, options: SemanticVa
 	else if (!isRank(data.rank)) issues.add('semantic.invalid_value', '/rank', `rank is an order key of 1 to ${MAX_RANK_LENGTH} characters of 0-9, A-Z and a-z (an integer part, then a fraction not ending in 0); the tool assigns it (11 §2).`)
 	issues.list.push(...validateFragments(data.statement, '/statement', 'statement', { markedText: true }))
 	issues.list.push(...validateAnchorsField(data, ''))
-	issues.list.push(...validateDecisionTableField(data, ''))
-	issues.list.push(...validateGuardAnchors(data, ''))
+	issues.list.push(...validateDecisionTableField(data, '', options.scope))
+	// guard 的事件不是這條 Rule 的 condition 錨點的事件：B 級，不擋寫入（D472，11 §7.3）。
+	if (checksConsistency(options.scope)) issues.list.push(...validateGuardAnchors(data, ''))
 	validateDecisionTableExample(issues, data)
 	if (Object.hasOwn(data, 'uiNotNeeded') && data.uiNotNeeded !== true)
 		issues.add('semantic.invalid_value', '/uiNotNeeded', 'uiNotNeeded is stored only as true; leave it out when the Rule needs UI.')
 	if (Object.hasOwn(data, 'normalizationNotNeeded') && data.normalizationNotNeeded !== true)
 		issues.add('semantic.invalid_value', '/normalizationNotNeeded', 'normalizationNotNeeded is stored only as true; leave it out when the Rule counts toward the normalization coverage (D402).')
-	// 公式和 Predicate（W-03d；11 §2〔推得：D250〕）：格式通過之後，閉包都在這條 Rule 裡的定義照樣編譯，型別、幣別、單位、scale 和循環錯誤
-	// 寫入拒絕（`expression-compile.ts`）。
+	// 公式和 Predicate（W-03d；11 §2〔推得：D250〕）：格式通過之後，閉包都在這條 Rule 裡的定義照樣編譯（`expression-compile.ts`）。型別、幣別、單位、scale
+	// 和循環錯誤不論閉包在哪裡都是 B 級：不擋寫入，validate 報 error（D472）。編譯的工作量用完是檢查沒有完成（D 級），不在這裡（`expression.limit`）。
 	if (Object.hasOwn(data, RULE_EXPRESSION_FIELD)) {
-		const shape = validateRuleExpression(data[RULE_EXPRESSION_FIELD], `/${RULE_EXPRESSION_FIELD}`)
+		const shape = validateRuleExpression(data[RULE_EXPRESSION_FIELD], `/${RULE_EXPRESSION_FIELD}`, options.scope)
 		issues.list.push(...shape)
-		if (shape.length === 0) issues.list.push(...localExpressionIssues(options.id ?? LOCAL_RULE_ID, data as JsonObject))
+		if (shape.length === 0 && checksConsistency(options.scope)) issues.list.push(...localExpressionIssues(options.id ?? LOCAL_RULE_ID, data as JsonObject))
 	}
 	targets(issues, data, '', 'constrains', false)
-	// `constrains` 是「除了所屬的 Feature 之外」也約束的地方，不能指向自己的 Feature（11 §2〔共識：D336〕；寫入時拒絕〔推得：D336〕）。
-	if (isUuidV7(parent) && Array.isArray(data.constrains)) {
+	// `constrains` 是「除了所屬的 Feature 之外」也約束的地方，不能指向自己的 Feature，也不能指向這條 Rule 自己（11 §2〔共識：D336〕）。B 級：不擋寫入，
+	// validate 報 error（D472）。指向自己要知道這條 Rule 的 ID（`options.id`；validate 和儲存引擎的檢查都會給）。
+	if (Array.isArray(data.constrains) && checksConsistency(options.scope)) {
 		for (const [index, target] of data.constrains.entries()) {
-			if (target === parent) issues.add('semantic.constrains_own_parent', jsonPointer('/constrains', index), `constrains names ${parent}, the Rule's own Feature; a Rule already constrains its Feature, so constrains lists only the other Features or Rules it also constrains (D336).`)
+			if (isUuidV7(parent) && target === parent) issues.add('semantic.constrains_own_parent', jsonPointer('/constrains', index), `constrains names ${parent}, the Rule's own Feature; a Rule already constrains its Feature, so constrains lists only the other Features or Rules it also constrains (D336).`)
+			else if (options.id !== undefined && target === options.id) issues.add('semantic.constrains_self', jsonPointer('/constrains', index), `constrains names ${options.id}, the Rule itself; a Rule constrains other Features or Rules (D336).`)
 		}
 	}
 }
@@ -391,11 +397,11 @@ const LOCAL_RULE_ID = '00000000-0000-7000-8000-000000000000'
  *   `semantic.noun_type_not_supported` 拿掉）。
  * - 沒有 `parent` 或分組欄位（11 §2「不分組」〔推得：D324〕）。
  */
-function noun(issues: Issues, data: Record<string, unknown>): void {
+function noun(issues: Issues, data: Record<string, unknown>, scope: CheckScope | undefined): void {
 	for (const key of Object.keys(data)) {
 		if (!NOUN_FIELDS.includes(key)) issues.add('semantic.unknown_field', jsonPointer('', key), `${key} is not a field of this node.`)
 	}
-	if (Object.hasOwn(data, 'type')) issues.list.push(...validateNounType(data.type, '/type'))
+	if (Object.hasOwn(data, 'type')) issues.list.push(...validateNounType(data.type, '/type', scope))
 	const key = data.key
 	if (key === undefined) issues.add('semantic.required', '/key', 'key is required: the noun\'s English identifier in camelCase, unique in the Workspace (11 §2).')
 	else if (!isNounKey(key)) issues.add('semantic.invalid_key', '/key', `key is camelCase starting with a lowercase letter, ASCII letters and digits only, at most ${MAX_NOUN_KEY_LENGTH} characters, for example orderId (11 §2, D340).`)
@@ -433,32 +439,6 @@ export const SCENARIO_FIXTURES_FIELD = 'fixtures'
 export function scenarioFixtureRefs(data: JsonObject): readonly string[] {
 	const list = data[SCENARIO_FIXTURES_FIELD]
 	return Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : []
-}
-
-/** 找出一個 ID 是哪一種資源；不存在時是 `undefined`（D110：不擋寫入）。 */
-export type NodeKindResolver = (id: string) => Promise<string | undefined>
-
-/**
- * 關係的目標存在、但種類不在允許範圍內時寫入拒絕（11 §2、D250）。目標不存在不在這裡處理（D110）；已軟刪除的目標仍然存在，
- * 照樣檢查種類。`resolve` 回傳的種類可以是語意節點以外的資源（例如其他集合），一樣不允許。
- *
- * 只檢查這次寫入**新加**的關係：這個資源寫入之前已經有的同一個目標（`previous`）不再檢查。原本合法的關係可能因為繞過服務的修改而
- * 變成種類不對，那牽涉其他資源，照 D110 只產生診斷，不擋寫入（11 §2〔推得：D110、D250〕）；不然之後任何一次改寫這個資源，都會因為
- * 不是這次寫的關係被拒絕。搬移 Rule 只改 `parent`，原本的關係照樣不算新加（11 §2〔推得：D110、D321〕）。
- */
-export async function checkRelationKinds(kind: SemanticResourceKind, data: JsonObject, resolve: NodeKindResolver, previous?: JsonObject): Promise<readonly Diagnostic[]> {
-	const issues = new Issues()
-	const before = new Map((previous ? relationFields(kind, previous) : []).map(field => [field.relation, new Set(field.targets)]))
-	for (const field of relationFields(kind, data)) {
-		const kept = before.get(field.relation)
-		for (const [index, target] of field.targets.entries()) {
-			if (kept?.has(target)) continue
-			const targetKind = await resolve(target)
-			if (targetKind !== undefined && !(field.allowed as readonly string[]).includes(targetKind))
-				issues.add('semantic.relation_target_kind', jsonPointer(field.path, index), `${field.relation} from a ${kind} cannot target a ${targetKind} (${target}); it targets ${field.allowed.join(', ')} (11 §2).`)
-		}
-	}
-	return issues.list
 }
 
 // ---- 內部的檢查 ----

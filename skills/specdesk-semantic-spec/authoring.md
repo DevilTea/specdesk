@@ -99,7 +99,7 @@ A numeric noun type (`integer`, `decimal`, `money`) may carry a `unit`; the unit
     { "literal": { "type": "decimal", "value": "0", "unit": "kg" } } ] } } } }
 ```
 
-Here `parcelWeight` is a `kg` noun. A unit, currency, type, scale or cycle error whose definitions all sit in this Rule refuses the write; one that involves another resource is a validate error that blocks the merge.
+Here `parcelWeight` is a `kg` noun. A unit, currency, type, scale or cycle error does not refuse the write, even when every definition sits in this Rule: `validation` in the response lists it, and it is a validate error that blocks the merge until you fix it.
 
 ## 6. Decision table or formula
 
