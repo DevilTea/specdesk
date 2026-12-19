@@ -1,5 +1,5 @@
 import { diagnostics as log } from '../../logging/diagnostics'
-import { CHAPTERS_PATH, CHAPTERS_RESOURCE_KIND } from '../../platform/semantic/chapters'
+import { CHAPTERS_PATH, CHAPTERS_RESOURCE_KIND, chaptersOf } from '../../platform/semantic/chapters'
 import type { FileNativePersistence } from '../../persistence/file-native'
 import { validateResources } from '../../platform/derived-index/focused'
 import type { ValidationDiagnostic } from '../../platform/derived-index/index'
@@ -31,7 +31,7 @@ import {
 } from '../../platform/semantic/reads'
 import { lifecycleKeyViewPath } from '../../platform/semantic/lifecycle-key-view'
 import { lifecycleModelOf } from '../../platform/semantic/lifecycle-model'
-import { isSemanticStoredKind, LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
+import { FEATURE_CHAPTER_FIELD, isSemanticStoredKind, LIFECYCLE_RESOURCE_KIND } from '../../platform/semantic/schema'
 import type { ChangeSetOverlap } from './change-set-overlaps'
 import { readContentAt, sourceLabel, type BranchContentReader, type ContentAt, type ContentReader } from './branch-reader'
 import type { ChangeSetService, ChangeSetView } from './change-sets'
@@ -170,11 +170,33 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 					conflicted: new Set(conflicts.filter(conflict => isSemanticStoredKind(conflict.kind)).map(conflict => conflict.key)),
 				})
 				// 在變更集的鎖裡讀（還沒有別的寫入），整批寫入已經提交。
-				const validation = await writtenDiagnostics(engine, result.resources.map(resource => resource.kind === CHAPTERS_RESOURCE_KIND ? CHAPTERS_PATH : `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`))
+				const written = result.resources.map(resource => resource.kind === CHAPTERS_RESOURCE_KIND ? CHAPTERS_PATH : `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`)
+				const orphaned = await orphanedFeatureFiles(engine, result, new Set(written))
+				const validation = [
+					...await writtenDiagnostics(engine, written),
+					// 章的清單拿掉了還有 Feature 的章：那些 Feature 這一批沒有寫，一樣在回應裡帶 `semantic.chapter_missing`（11 §6「章」〔共識：D460〕）。
+					...(orphaned.length === 0 ? [] : (await writtenDiagnostics(engine, orphaned)).filter(item => item.code === 'semantic.chapter_missing')),
+				]
 				return { ...result, validation: withAliases(withoutBatchDiagnostics(await withKeyViewPaths(engine, validation), result.diagnostics), result.aliases) }
 			},
 		})
 		return { ...outcome.result, written: outcome.written, changeSet: outcome.changeSet, overlaps: await options.changeSets().overlaps(projectId, changeSetId) }
+	}
+
+	/** 這一批改了章的清單時，`chapter` 指到清單裡沒有的章、這一批沒有寫到的 Feature 檔案（沒有帶刪除標記的）。 */
+	async function orphanedFeatureFiles(engine: FileNativePersistence, result: SemanticBatchResult, written: ReadonlySet<string>): Promise<readonly string[]> {
+		if (!result.resources.some(resource => resource.kind === CHAPTERS_RESOURCE_KIND)) return []
+		try {
+			const listed = new Set(chaptersOf((await engine.readDocument('chapters'))?.data).map(chapter => chapter.id))
+			return (await engine.collection('feature').list())
+				.filter(stored => typeof stored.data[FEATURE_CHAPTER_FIELD] === 'string' && !listed.has(stored.data[FEATURE_CHAPTER_FIELD]))
+				.map(stored => `${SEMANTIC_DIRECTORIES.feature}/${stored.id}.json`)
+				.filter(file => !written.has(file))
+		}
+		catch (error) {
+			log.warn(`specdesk: listing the Features of a removed chapter failed; the write itself succeeded: ${error instanceof Error ? error.message : String(error)}`)
+			return []
+		}
 	}
 
 	async function writtenDiagnostics(engine: FileNativePersistence, files: readonly string[]): Promise<readonly ValidationDiagnostic[]> {
