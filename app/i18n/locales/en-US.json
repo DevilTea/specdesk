@@ -1727,6 +1727,7 @@
           "notes": "notes",
           "source": "source fields",
           "moved": "its feature",
+          "chapter": "its chapter",
           "reordered": "order"
         },
         "onlyChanged": "only {list} changed",
@@ -1734,6 +1735,15 @@
         "rows": "example rows: {list}",
         "parent": "in {feature}",
         "movedFrom": "was in {feature}",
+        "movedFromChapter": "was in “{chapter}”",
+        "movedFromUngrouped": "was ungrouped",
+        "chaptersKind": "Chapter list",
+        "chapters": {
+          "added": "{n} chapter added | {n} chapters added",
+          "removed": "{n} chapter removed | {n} chapters removed",
+          "renamed": "{n} chapter renamed | {n} chapters renamed",
+          "reordered": "chapter order changed"
+        },
         "namesLoadError": "Could not read the node names, so IDs are shown.",
         "assetKind": "Asset",
         "assets": "It also changes {n} Asset. | It also changes {n} Assets.",

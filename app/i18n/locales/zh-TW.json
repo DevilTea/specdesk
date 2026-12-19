@@ -1727,6 +1727,7 @@
           "notes": "備註",
           "source": "來源欄位",
           "moved": "所屬的功能",
+          "chapter": "所屬的章",
           "reordered": "順序"
         },
         "onlyChanged": "只改了 {list}",
@@ -1734,6 +1735,15 @@
         "rows": "例子列：{list}",
         "parent": "屬於 {feature}",
         "movedFrom": "原本屬於 {feature}",
+        "movedFromChapter": "原本在「{chapter}」",
+        "movedFromUngrouped": "原本未分章",
+        "chaptersKind": "章的清單",
+        "chapters": {
+          "added": "加了 {n} 章 | 加了 {n} 章",
+          "removed": "拿掉 {n} 章 | 拿掉 {n} 章",
+          "renamed": "改名 {n} 章 | 改名 {n} 章",
+          "reordered": "改了章的順序"
+        },
         "namesLoadError": "讀不到節點名稱，先顯示 ID。",
         "assetKind": "Asset",
         "assets": "另外改了 {n} 個 Asset。 | 另外改了 {n} 個 Asset。",

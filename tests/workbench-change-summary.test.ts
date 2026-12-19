@@ -51,6 +51,17 @@ describe('the change set summary (D182: what the reviewer sees before approving)
 		expect(item).toMatchObject({ status: 'minor', details: ['moved'], movedFrom: 'f0', parent: 'f1' })
 	})
 
+	// 搬章、重排比照 Rule 列出來，章的清單自己一筆（owner 2026-12-19，D477）。
+	it('lists a Feature moved to another chapter or out of Ungrouped, and the chapter list after the semantic kinds', () => {
+		expect(changeDetails(node('f1', 'feature', 'unchanged', { movedFrom: 'c0', reordered: true }))).toEqual(['chapter', 'reordered'])
+		expect(changeDetails(node('f1', 'feature', 'unchanged', { movedFrom: null }))).toEqual(['chapter'])
+		const chapterChanges = { added: ['c9'], removed: [], renamed: ['c1'], reordered: true }
+		const summary = summarizeChanges([node('chapters', 'chapters', 'modified', { chapterChanges }), node('f1', 'feature', 'unchanged', { movedFrom: null, parent: 'c1' }), node('l1', 'lifecycle', 'modified')])
+		expect(summary.groups.map(group => group.kind)).toEqual(['feature', 'lifecycle', 'chapters'])
+		expect(summary.groups[0]!.items[0]).toMatchObject({ status: 'minor', details: ['chapter'], movedFrom: null })
+		expect(summary.groups[2]!.items[0]).toMatchObject({ id: 'chapters', status: 'modified', chapterChanges })
+	})
+
 	it('counts Assets apart from the semantic nodes, in their own group after them (D154)', () => {
 		const summary = summarizeChanges([node('a1', 'asset', 'added'), node('r1', 'rule', 'modified'), node('x1', 'partition', 'modified')])
 		expect(summary.total).toBe(2)

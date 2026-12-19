@@ -4,7 +4,7 @@ import { type ChangedNode, EXAMPLE_ROW_KIND } from './readiness-view'
  * 變更集頁「改了什麼」的純邏輯（D182：核准的是審查的人在這裡看到的版本）：把語意 diff（`…/changes` 的 `nodes`）整理成各種類的數量和
  * 依種類分組的清單，讓審查的人先看懂改了哪些節點，不用讀檔案路徑。
  *
- * - **種類的順序**：照讀規格的順序，Story → Feature → Rule → Scenario → 名詞 → Lifecycle，其他種類排最後。
+ * - **種類的順序**：照讀規格的順序，Story → Feature → Rule → Scenario → 名詞 → Lifecycle，再來是章的清單（D460；diff 裡自己一筆，D477），其他種類排最後。
  * - **內嵌元素**（帶 `holder` 的節點，目前只有 Scenario 的例子列，D357）不另外列：它們是持有它的資源的一部分，改了它，持有的資源也算修改。
  *   持有的資源本身不在 diff 裡時照樣列出（`modified`），本身只有小修改時也算 `modified`；改了哪些列記在那一項的 `rows`，同一個資源只列一次。
  *   這樣「改了什麼」的 Scenario 和交接準備度（`readiness-view.ts`）一樣，把例子列算成持有它的 Scenario。
@@ -15,7 +15,7 @@ import { type ChangedNode, EXAMPLE_ROW_KIND } from './readiness-view'
  */
 
 /** 分組的種類順序（語意節點）。 */
-export const SUMMARY_KINDS = ['story', 'feature', 'rule', 'scenario', 'noun', 'lifecycle'] as const
+export const SUMMARY_KINDS = ['story', 'feature', 'rule', 'scenario', 'noun', 'lifecycle', 'chapters'] as const
 /** Asset 不是語意節點（D154）：自己一組，排在語意節點後面，不算進語意節點的總數。 */
 export type SummaryKind = typeof SUMMARY_KINDS[number] | 'asset' | 'other'
 
@@ -26,8 +26,8 @@ export type SummaryKind = typeof SUMMARY_KINDS[number] | 'asset' | 'other'
 export const SUMMARY_STATUSES = ['added', 'addedDeleted', 'modified', 'minor', 'restored', 'deleted', 'removed'] as const
 export type SummaryStatus = typeof SUMMARY_STATUSES[number]
 
-/** 一個節點除了內容以外改了什麼。 */
-export type ChangeDetail = 'notes' | 'source' | 'moved' | 'reordered'
+/** 一個節點除了內容以外改了什麼：`moved` 是 Rule 搬到另一個 Feature，`chapter` 是 Feature 搬到另一章（D477）。 */
+export type ChangeDetail = 'notes' | 'source' | 'moved' | 'chapter' | 'reordered'
 
 export type SummaryItem = Readonly<{
 	id: string
@@ -36,8 +36,10 @@ export type SummaryItem = Readonly<{
 	details: readonly ChangeDetail[]
 	/** Rule：所屬的 Feature。 */
 	parent?: string
-	/** 搬到另一個 Feature 的 Rule：原本的 Feature。 */
-	movedFrom?: string
+	/** 搬到另一個 Feature 的 Rule：原本的 Feature。搬到另一章的 Feature：原本的章，從未分章搬來是 `null`。 */
+	movedFrom?: string | null
+	/** 章的清單：改了什麼（{@link ChangedNode.chapterChanges}）。 */
+	chapterChanges?: ChangedNode['chapterChanges']
 	/** 這個資源持有的、有改的例子列，各狀態的數量（只有出現的狀態），依 {@link SUMMARY_STATUSES} 的順序。沒有改到例子列時沒有這個欄位。 */
 	rows?: readonly Readonly<{ status: SummaryStatus; count: number }>[]
 }>
@@ -88,7 +90,7 @@ export function changeDetails(node: ChangedNode): readonly ChangeDetail[] {
 	const details: ChangeDetail[] = []
 	if (node.notesChanged) details.push('notes')
 	if (node.sourceChanged) details.push('source')
-	if (node.movedFrom !== undefined) details.push('moved')
+	if (node.movedFrom !== undefined) details.push(node.kind === 'feature' ? 'chapter' : 'moved')
 	if (node.reordered) details.push('reordered')
 	return details
 }
@@ -125,6 +127,7 @@ export function summarizeChanges(nodes: readonly ChangedNode[], order: ReadonlyM
 			details: changeDetails(node),
 			...(node.parent === undefined ? {} : { parent: node.parent }),
 			...(node.movedFrom === undefined ? {} : { movedFrom: node.movedFrom }),
+			...(node.chapterChanges === undefined ? {} : { chapterChanges: node.chapterChanges }),
 			...(rows ? { rows: rowCounts(rows.statuses) } : {}),
 		}
 	})

@@ -133,6 +133,15 @@ describe('the scopes a change set touches (P1-27; 18 §2 scope kinds, owner deci
 		expect(scopes.map(scope => scope.id)).toEqual(['l-1'])
 	})
 
+	it('leaves out a Feature that only moved to another chapter and the chapter list: neither changes the handoff (D477)', () => {
+		const { scopes, deleted } = readinessScopes([
+			changed(FEATURE, 'feature', 'unchanged', { movedFrom: null, reordered: true }),
+			changed('chapters', 'chapters', 'modified', { chapterChanges: { added: [], removed: ['c0'], renamed: [], reordered: false } }),
+		], outline)
+		expect(scopes).toEqual([])
+		expect(deleted).toBe(0)
+	})
+
 	it('orders Features, Lifecycles, Rules, then Scenarios, each by title and then ID', () => {
 		const { scopes } = readinessScopes([changed('s-lost', 'scenario'), changed('r-orphan', 'rule'), changed('l-1', 'lifecycle'), changed('r-1', 'rule'), changed(OTHER_FEATURE, 'feature')], outline)
 		expect(scopes.map(scope => scope.id)).toEqual([OTHER_FEATURE, FEATURE, 'l-1', 'r-orphan', 's-lost'])

@@ -49,6 +49,13 @@ import type { DerivedIndex, IndexedNode, IndexedResource } from '../derived-inde
  * | `modified` | digest 改變 | 是 |
  * | `unchanged` | digest 相同，只改了 `notes`、來源（`derivedFrom`）、位置或順序（`notesChanged`、`sourceChanged`、`movedFrom`、`reordered`） | 否 |
  *
+ * Feature 的位置（11 §6「章」〔共識：D460〕）比照 Rule：`chapter` 是上層（沒有章是「未分章」，也是一組），`rank` 是排序鍵；搬章標 `movedFrom`
+ * （原本的章，從未分章搬來是 `null`），重排標 `reordered`（owner 2026-12-19 決定「比照 Rule 列出來」，D477）。
+ *
+ * 單檔的文件資源（衍生索引的 `documents`，產品是章的清單 `semantic/chapters.json`）不是節點，另外各列一筆（`id`、`kind` 都是文件的種類）：內容不同就是
+ * `added`、`removed` 或 `modified`，`affectsReferrers` 是 false（章的清單改了不讓任何 Feature 受影響，D460 第 (4) 點）；改了什麼由
+ * {@link ImpactPolicy.documentChange} 補上（產品是 `chapterChanges`）。
+ *
  * 結果依檔案、ID 排序，同樣的兩份內容一定得到同樣的結果。成本是兩份索引的節點各走一遍（O(節點數)）。
  */
 
@@ -58,7 +65,7 @@ export type ImpactPolicy = Readonly<{
 	 * 資源種類 → 位置欄位（不算進 digest，D254、D321）：`parent` 是在哪個上層資源（改了是搬移，diff 標 `movedFrom`），`order` 是同一個
 	 * 上層裡的排序鍵（和兄弟的相對順序改了是重排，diff 標 `reordered`）。
 	 */
-	positionFields: Readonly<Partial<Record<string, Readonly<{ parent: string; order: string }>>>>
+	positionFields: Readonly<Partial<Record<string, PositionField>>>
 	/** 每個節點都不算進 digest 的欄位（D147 的 `notes`）。 */
 	ignoredFields: readonly string[]
 	/** 不讓來源受影響的關係（D147 的 `derivedFrom`）。 */
@@ -101,7 +108,15 @@ export type ImpactPolicy = Readonly<{
 	 * 回傳 undefined 時受影響的是持有引用的資源。
 	 */
 	referrerUnit?: (index: DerivedIndex, reference: Readonly<{ file: string; path: string; source: Readonly<{ id: string; kind: string }> }>) => EmbeddedUnit | undefined
+	/** 文件資源（見檔頭）改了什麼，合進 diff 的那一筆；`base`、`head` 是兩邊的內容（沒有那個檔案時是 undefined）。 */
+	documentChange?: (kind: string, base: JsonObject | undefined, head: JsonObject | undefined) => Readonly<Record<string, unknown>>
 }>
+
+/**
+ * 一種資源的位置欄位（{@link ImpactPolicy.positionFields}）。`optionalParent`：沒有上層也是一組（Feature 的「未分章」），進出這一組也算搬移，
+ * 從那一組搬出來的 `movedFrom` 是 `null`。`unrankedFirst`：沒有排序鍵的排在組的最前面（D460 之前寫的 Feature，D477），否則排在最後（Rule）。
+ */
+export type PositionField = Readonly<{ parent: string; order: string; optionalParent?: true; unrankedFirst?: true }>
 
 /** 當成節點的內嵌元素（W-03f 的例子列）：自己的 ID、種類和持有它的資源。 */
 export type EmbeddedUnit = Readonly<{ id: string; kind: string; holder: string }>
@@ -301,8 +316,11 @@ export type NodeChange = Readonly<{
 	notesChanged: boolean
 	/** 只記來源的欄位（`derivedFrom`）改了（D271：只改它不影響引用方）；沒改時不出現。 */
 	sourceChanged?: true
-	/** Rule 從另一個 Feature 搬過來（ID 不變，只改 `parent`；21 §5：不影響引用方）：原本的 `parent`。 */
-	movedFrom?: string
+	/**
+	 * Rule 從另一個 Feature 搬過來（ID 不變，只改 `parent`；21 §5：不影響引用方）：原本的 `parent`。Feature 從另一章搬過來：原本的章，從未分章搬來是
+	 * `null`（D460、D477）。
+	 */
+	movedFrom?: string | null
 	/** 同一個 ID 的種類改了（繞過服務的檔案；merge 會擋，21 §4）：原本的種類。 */
 	previousKind?: string
 	/** 內嵌元素的節點（W-03f 的例子列，D357）：持有它的資源（head 的；`removed` 是 base 的）。 */
@@ -318,11 +336,21 @@ function compareCodeUnits(a: string, b: string): number {
 	return a < b ? -1 : a > b ? 1 : 0
 }
 
-/** 位置的順序：排序鍵再依 ID（和 `rule-rank.ts` 的 `compareRules` 相同的規則；鍵的格式這裡不檢查）。 */
-function compareOrder(a: Readonly<{ id: string; order?: string }>, b: Readonly<{ id: string; order?: string }>): number {
+/**
+ * 位置的順序：排序鍵再依 ID（和 `rule-rank.ts` 的 `compareRules`、`compareFeatureRanks` 相同的規則；鍵的格式這裡不檢查）。沒有鍵的排在最後，
+ * `unrankedFirst` 時排在最前面。
+ */
+function compareOrder(a: Readonly<{ id: string; order?: string }>, b: Readonly<{ id: string; order?: string }>, unrankedFirst = false): number {
 	if (a.order !== undefined && b.order !== undefined) return compareCodeUnits(a.order, b.order) || compareCodeUnits(a.id, b.id)
-	if (a.order !== b.order) return a.order === undefined ? 1 : -1
+	if (a.order !== b.order) return (a.order === undefined) !== unrankedFirst ? 1 : -1
 	return compareCodeUnits(a.id, b.id)
+}
+
+/** 位置的分組（同一種資源、同一個上層）：沒有位置欄位、或沒有上層而且不是 `optionalParent` 的不分組。 */
+function groupKey(state: NodeState, policy: ImpactPolicy): string | undefined {
+	const position = policy.positionFields[state.kind]
+	if (!position || (state.parent === undefined && position.optionalParent !== true)) return undefined
+	return `${state.kind}\u0000${state.parent ?? ''}`
 }
 
 /**
@@ -331,24 +359,27 @@ function compareOrder(a: Readonly<{ id: string; order?: string }>, b: Readonly<{
  * 時，優先留下排序鍵沒改的 Rule，所以工具重新配發但相對順序沒變的同值鄰居不算重排，被搬的是鍵改了的那條。這是推定：同一個結果可能有
  * 不同的搬法（例如兩條互換），只列出其中一組最少的。兄弟的新增、刪除、搬入搬出本身不讓其他節點算重排；搬到另一個 Feature 是 `movedFrom`。
  */
-function relativelyReordered(before: ReadonlyMap<string, NodeState>, after: ReadonlyMap<string, NodeState>): ReadonlySet<string> {
+function relativelyReordered(before: ReadonlyMap<string, NodeState>, after: ReadonlyMap<string, NodeState>, policy: ImpactPolicy): ReadonlySet<string> {
 	const groups = (states: ReadonlyMap<string, NodeState>) => {
 		const result = new Map<string, NodeState[]>()
 		for (const state of states.values()) {
-			if (state.parent === undefined) continue
+			const key = groupKey(state, policy)
+			if (key === undefined) continue
 			const other = (states === before ? after : before).get(state.id)
-			if (other?.parent !== state.parent) continue
-			const list = result.get(state.parent)
+			if (other === undefined || groupKey(other, policy) !== key) continue
+			const list = result.get(key)
 			if (list) list.push(state)
-			else result.set(state.parent, [state])
+			else result.set(key, [state])
 		}
 		return result
 	}
 	const reordered = new Set<string>()
 	const oldGroups = groups(before)
-	for (const [parent, list] of groups(after)) {
-		const oldPosition = new Map([...(oldGroups.get(parent) ?? [])].sort(compareOrder).map((state, index) => [state.id, index]))
-		const common = [...list].sort(compareOrder).filter(state => oldPosition.has(state.id))
+	for (const [key, list] of groups(after)) {
+		const unrankedFirst = policy.positionFields[list[0]!.kind]?.unrankedFirst === true
+		const order = (a: NodeState, b: NodeState) => compareOrder(a, b, unrankedFirst)
+		const oldPosition = new Map([...(oldGroups.get(key) ?? [])].sort(order).map((state, index) => [state.id, index]))
+		const common = [...list].sort(order).filter(state => oldPosition.has(state.id))
 		for (const id of movedByLis(common.map(state => ({ id: state.id, position: oldPosition.get(state.id)!, keyChanged: before.get(state.id)!.order !== state.order })))) reordered.add(id)
 	}
 	return reordered
@@ -385,7 +416,7 @@ function movedByLis(items: readonly Readonly<{ id: string; position: number; key
 export function semanticDiff(base: DerivedIndex, head: DerivedIndex, policy: ImpactPolicy): SemanticDiff {
 	const before = nodeDigests(base, policy)
 	const after = nodeDigests(head, policy)
-	const reorderedIds = relativelyReordered(before, after)
+	const reorderedIds = relativelyReordered(before, after, policy)
 	const changes: NodeChange[] = []
 	for (const id of new Set([...before.keys(), ...after.keys()])) {
 		const old = before.get(id)
@@ -398,7 +429,7 @@ export function semanticDiff(base: DerivedIndex, head: DerivedIndex, policy: Imp
 		else status = old.digest === now.digest ? 'unchanged' : 'modified'
 		const notesChanged = old !== undefined && now !== undefined && old.notesDigest !== now.notesDigest
 		const sourceChanged = old !== undefined && now !== undefined && old.sourceDigest !== now.sourceDigest
-		const movedFrom = old !== undefined && now !== undefined && old.parent !== undefined && now.parent !== undefined && old.parent !== now.parent ? old.parent : undefined
+		const movedFrom = movedFromOf(old, now, policy)
 		const previousKind = old && now && old.kind !== now.kind ? old.kind : undefined
 		const reordered = movedFrom === undefined && reorderedIds.has(id)
 		if (status === 'unchanged' && !notesChanged && !sourceChanged && movedFrom === undefined && !reordered) continue
@@ -419,8 +450,41 @@ export function semanticDiff(base: DerivedIndex, head: DerivedIndex, policy: Imp
 			digests: { base: old?.digest ?? null, head: now?.digest ?? null },
 		}))
 	}
+	changes.push(...documentChanges(base, head, policy))
 	changes.sort((a, b) => compareCodeUnits(a.file, b.file) || compareCodeUnits(a.id, b.id))
 	return { nodes: changes }
+}
+
+/** 搬到另一個上層：原本的上層（`optionalParent` 的種類從沒有上層的那一組搬來是 `null`）；沒有搬是 undefined。 */
+function movedFromOf(old: NodeState | undefined, now: NodeState | undefined, policy: ImpactPolicy): string | null | undefined {
+	if (old === undefined || now === undefined || old.kind !== now.kind || old.parent === now.parent) return undefined
+	if (policy.positionFields[now.kind]?.optionalParent === true) return old.parent ?? null
+	return old.parent !== undefined && now.parent !== undefined ? old.parent : undefined
+}
+
+/** 文件資源的差別（見檔頭）：內容不同的每一份一筆。 */
+function documentChanges(base: DerivedIndex, head: DerivedIndex, policy: ImpactPolicy): readonly NodeChange[] {
+	const changes: NodeChange[] = []
+	for (const kind of new Set([...base.documents.keys(), ...head.documents.keys()])) {
+		const old = base.documents.get(kind)
+		const now = head.documents.get(kind)
+		const digest = (data: JsonObject | undefined) => data === undefined ? null : sha256(canonicalJsonStringify({ kind, content: data }))
+		const digests = { base: digest(old?.data), head: digest(now?.data) }
+		if (digests.base === digests.head) continue
+		changes.push(Object.freeze({
+			id: kind,
+			kind,
+			file: (now ?? old)!.file,
+			deleted: false,
+			status: old === undefined ? 'added' as const : now === undefined ? 'removed' as const : 'modified' as const,
+			affectsReferrers: false,
+			notesChanged: false,
+			reordered: false,
+			digests,
+			...policy.documentChange?.(kind, old?.data, now?.data),
+		}))
+	}
+	return changes
 }
 
 /** 變更集在某個時間點的內容：base（目標分支同步到的 commit）和 head。 */

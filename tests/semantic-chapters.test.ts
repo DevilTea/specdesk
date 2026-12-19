@@ -284,5 +284,33 @@ describe('chapters (11 §6, D457, D460)', () => {
 		expect(computeImpact(after, new Set(diff.nodes.filter(node => node.affectsReferrers).map(node => node.id)), PRODUCT_IMPACT_POLICY, new Set(diff.nodes.map(node => node.id)), before)).toEqual([])
 		expect(engine.classifyResourcePath(CHAPTERS_PATH)).toEqual({ kind: 'chapters', key: 'chapters' })
 		expect(categoryOfResource('chapters')).toBe('semantic')
+		// 搬章比照 Rule 列在 diff 裡（owner 2026-12-19「比照 Rule 列出來」，D477）：從未分章搬來的 movedFrom 是 null。
+		expect(diff.nodes.map(node => [node.id, node.status, node.movedFrom, node.parent, node.reordered])).toEqual([[a, 'unchanged', null, chapters.aliases['tmp:one'], false]])
+	})
+
+	// review 的 probe3：只改章的清單、搬章和重排，get_changes 也要看得到。
+	it('lists a Feature moved to another chapter or reordered like a Rule, and the chapter list as an entry of its own', async () => {
+		const { engine, repo } = await setup()
+		const chapters = await write(engine, [{ op: 'chapters', list: [{ alias: 'tmp:one', title: '一' }, { alias: 'tmp:two', title: '二' }, { alias: 'tmp:three', title: '三' }] }])
+		const [one, two, three] = ['tmp:one', 'tmp:two', 'tmp:three'].map(alias => chapters.aliases[alias]!) as [string, string, string]
+		const made = await write(engine, [feature('A', { chapter: one }), feature('B', { chapter: one }), feature('C', { chapter: one }), feature('D')])
+		const [a, b, c, d] = ['tmp:A', 'tmp:B', 'tmp:C', 'tmp:D'].map(alias => made.aliases[alias]!) as [string, string, string, string]
+		commitAll(repo, 'base')
+		const base = git(repo, 'rev-parse', 'HEAD').trim()
+		// C 搬到 A 前面（重排）；B 搬到「二」；D 從未分章搬到「三」；章：改「一」的名稱、對調「二」和「三」、加「四」。
+		await write(engine, [{ op: 'move', id: c, place: { before: a } }], { [c]: await revisionOf(engine, c) })
+		await write(engine, [{ op: 'move', id: b, chapter: two }], { [b]: await revisionOf(engine, b) })
+		await write(engine, [{ op: 'move', id: d, chapter: three }], { [d]: await revisionOf(engine, d) })
+		const listed = await write(engine, [{ op: 'chapters', list: [{ id: one, title: '一（改）' }, { id: three, title: '三' }, { id: two, title: '二' }, { alias: 'tmp:four', title: '四' }], expectedRevision: (await engine.readDocument('chapters'))!.revision }])
+		commitAll(repo, 'move and reorder')
+		const head = git(repo, 'rev-parse', 'HEAD').trim()
+		const at = (commit: string) => withGitSession({ kind: 'none' }, async session => buildDerivedIndex(await gitTreeSnapshot(session, repo, { commit, workspacePath: '.specdesk' }), PRODUCT_WORKSPACE_INDEX))
+		const diff = semanticDiff(await at(base), await at(head), PRODUCT_IMPACT_POLICY)
+		const features = diff.nodes.filter(node => node.kind === 'feature').map(node => [node.id, node.status, node.movedFrom, node.reordered, node.affectsReferrers])
+		expect(features).toEqual([[b, 'unchanged', one, false, false], [c, 'unchanged', undefined, true, false], [d, 'unchanged', null, false, false]].sort((x, y) => (x[0] as string) < (y[0] as string) ? -1 : 1))
+		const list = diff.nodes.find(node => node.kind === 'chapters')
+		expect(list).toMatchObject({ id: 'chapters', file: CHAPTERS_PATH, status: 'modified', affectsReferrers: false, chapterChanges: { added: [listed.aliases['tmp:four']], removed: [], renamed: [one], reordered: true } })
+		// 搬章、重排、章的清單都不讓引用方受影響。
+		expect(diff.nodes.filter(node => node.affectsReferrers)).toEqual([])
 	})
 })
