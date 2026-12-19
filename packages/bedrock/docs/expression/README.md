@@ -55,7 +55,7 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 ## 求值
 
-`evaluateExpression(handle, inputs, { formulas?, predicates?, comparisons?, branches? })`：數值輸入是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 的 `"1.250"` 和 `"1.25"` 相同；money 的幣別和單位由名詞的型別決定），list 是物件陣列。輸入錯誤時整體失敗；個別公式求不出值（`DIVISION_BY_ZERO`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）時那一項是 `failed`，其他照算。結果的數值寫成宣告的 scale（例如 money scale 0 是 `"1080"`）。只要求部分公式時，只需要它們依賴的名詞。單位只是型別檢查，不影響求出的值。
+`evaluateExpression(handle, inputs, { formulas?, predicates?, comparisons?, branches?, reads? })`：數值輸入是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 的 `"1.250"` 和 `"1.25"` 相同；money 的幣別和單位由名詞的型別決定），list 是物件陣列。輸入錯誤時整體失敗；個別公式求不出值（`DIVISION_BY_ZERO`、`RESULT_OUT_OF_RANGE`、`EVALUATION_LIMIT`）時那一項是 `failed`，其他照算。結果的數值寫成宣告的 scale（例如 money scale 0 是 `"1080"`）。只要求部分公式時，只需要它們依賴的名詞。單位只是型別檢查，不影響求出的值。
 
 ## 比較的位置和比較兩邊的值
 
@@ -64,6 +64,7 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 - `getExpressionComparisons(handle)` 依文件順序（path 逐段比較，索引照數字大小）列出每個 `eq`、`neq`、`gt`、`gte`、`lt`、`lte`：運算元的種類（`number`、`boolean`、`enum`）、數值比較兩邊較細的 `scale`（`10^-scale` 是兩邊的差翻轉的間距），以及比較是否在 `sum` 裡、每一筆明細各求一次（`perItem`）。
 - `evaluateExpression(..., { comparisons: true })` 另外回傳 `comparisons`：這次求值實際算到的每個比較，依求值的順序列出兩邊的值和結果。數值是精確的十進位字串（去掉結尾的零），`sum` 裡的比較另外帶明細的索引 `item`。短路沒有算到的比較不列出。
 - `evaluateExpression(..., { branches: true })` 另外回傳 `branches`：這次求值走到的每個 `if` 分支，每一項是 `{ path, branch }`（`path` 是那個 `if` 的位置，`branch` 是 `then` 或 `else`）。同一個分支只列一次，照第一次走到的順序；`sum` 裡的 `if` 只要有一筆明細走到就算。
+- `evaluateExpression(..., { reads: true })` 另外回傳 `reads`：每個公式、Predicate 的本體實際讀到的公式和 Predicate，每一項是 `{ from, to }`（`{ kind, name }`）。求值走到那個引用才算：`if` 沒走到的一邊、`any`、`all` 短路沒有算到的引用不列出。要求的項目依賴的定義照樣先算好，它們本體的讀取也會列出；某一項實際經過哪些定義，要從它沿著 `from` → `to` 走。同一組只列一次，照第一次讀到的順序。只記錄，不改變結果。
 
 ## 由型別產生 JSON Schema
 

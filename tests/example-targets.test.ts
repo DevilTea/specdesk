@@ -10,7 +10,8 @@ import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { clearCoverageCaches, computeCoverage, type CoverageReport, type CoverageRow } from '../src/platform/semantic/coverage'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { clearEventPathReplayCache } from '../src/platform/semantic/event-path'
-import type { ExampleTarget, ExampleTargetKind } from '../src/platform/semantic/example-targets'
+import { NO_EXAMPLE_TARGETS, ruleExampleTargets, type ExampleTarget, type ExampleTargetKind } from '../src/platform/semantic/example-targets'
+import { indexWorld } from '../src/platform/semantic/index-contributors'
 import type { LegacyLifecycleInput } from '../src/platform/semantic/lifecycle-import'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { traceabilityView } from '../src/platform/semantic/traceability-view'
@@ -25,6 +26,11 @@ import { keyViewOf } from './support/lifecycle-elements'
 // (3) 缺口放回覆蓋和追溯矩陣，指得出目標和有關的 Scenario 列；推得出候選輸入時沿用建議的例子列，預期值留空。完整的決策表照樣可以同時顯示「拒絕分支沒有例子」（依據照舊
 //     是證明）；補了命中那個分支、有對應的預期值而且通過的列之後，缺口才消失。
 // (4) 只加報告：覆蓋的定義（D264）、最強層級（D451 第 (6) 點）和覆蓋的診斷不變，不擋 G2（D455）。
+// owner 2026-12-19 的決定（phase-1 那一項、11 §6 的現況）：
+// (A) 預期值的計算經過它就算斷言（表的輸出欄算到決定結果的分支、guard 步驟、invariant 隱含 true 都算）。
+// (B) 決策表分支沒命中時先不附建議的例子列，只指出目標。
+// (C) 通過傳給經過的全部目標；不符只給直接寫預期值的目標（和它自己的分支、門檻），上游經過的定義是 `inconclusive`（有關的列不符，無法判斷）。
+// 經過、命中只算實際讀到值的定義：`if` 沒走到的一邊不算（review 的 probe）。
 
 const cleanup: string[] = []
 afterEach(async () => {
@@ -95,6 +101,21 @@ async function rowIds(engine: FileNativePersistence, scenario: string): Promise<
 	return ((await stored(engine, 'scenario', scenario)).examples as { rows: { id: string }[] }).rows.map(item => item.id)
 }
 
+
+/** 目標的有關 Scenario：`[Scenario ID, 每一種結果的列數]`。 */
+const countsOf = (target: ExampleTarget) => target.scenarios.map(item => [item.scenarioId, item.counts] as const)
+
+const money = (value: string): JsonObject => ({ literal: { type: 'money', currency: 'TWD', value } })
+/**
+ * review 的 probe：`codFee` 故意寫錯（折價券加 999；折價券至少 50 才加，裡面有一個門檻）；`fee` 折價券超過 100 是 0，否則讀 `codFee`。`codFee` 是 `fee` 的依賴，
+ * 求值時照樣先算好（門檻的比較也算到），但沒有被讀到就不算經過。
+ */
+const FEE: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:fee', data: { parent: 'tmp:order', statement: '折價券超過 100 元時免手續費，否則收貨到付款手續費。', expression: { formulas: {
+	codFee: { title: '貨到付款手續費', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' }, expression: { op: 'if', condition: { op: 'gte', args: [{ noun: 'coupon' }, money('50')] }, then: { op: 'add', args: [{ noun: 'coupon' }, money('999')] }, else: money('999') } },
+	fee: { title: '手續費', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' }, expression: { op: 'if', condition: { op: 'gt', args: [{ noun: 'coupon' }, money('100')] }, then: money('0'), else: { formula: 'codFee' } } },
+} } } }
+const feeRows = (rows: readonly JsonObject[]): JsonObject => ({ inputs: ['coupon'], expects: ['fee'], rows: [...rows] })
+
 describe('targets, hits and assertions of the examples (D455 point 1; 11 §6)', () => {
 	it('counts the branch a row actually hits, not an equal output; a complete table still shows the branch no row hits, until a passing row hits it', async () => {
 		// 兩列都是信用卡：都命中 card；兩個貨到付款的分支沒有列命中。codSmall 的輸出和 card 相同（允許），照樣不算命中。
@@ -105,52 +126,68 @@ describe('targets, hits and assertions of the examples (D455 point 1; 11 §6)', 
 		// 完整的表通過檢查器，依據照舊是證明（D455 只加報告，D264、D451 第 (6) 點不變）。
 		expect(rowOf(report, rule).evidence.map(item => [item.kind, item.level])).toEqual([['scenario', 'examples'], ['decision_table', 'proved']])
 		expect(rowOf(report, rule).strongestLevel).toBe('proved')
-		// 分支用元素 ID 和規則的位置定位；有關的列指得出 Scenario 和列。
+		// 分支用元素 ID 和規則的位置定位；有關的 Scenario 帶每一種結果的列數和得出結果的列。
 		const table = (await stored(both.engine, 'rule', rule)).decisionTable as { id: string; rules: { id: string }[] }
 		const card = target(report, rule, 'decision_branch', 'card')
 		expect(card).toMatchObject({ path: '/decisionTable/rules/0', table: table.id, branch: table.rules[0]!.id })
-		const rows = await rowIds(both.engine, both.ids['tmp:cards']!)
-		expect(card.rows).toEqual(rows.map(id => ({ scenarioId: both.ids['tmp:cards'], row: id, result: 'passed' })))
-		expect(target(report, rule, 'decision_branch', 'codLarge').rows).toEqual([])
-		// 決策表分支不附邊界覆蓋的建議：儲存格切換點的建議其他欄是抽樣填的，不一定命中這個分支。
-		expect(target(report, rule, 'decision_branch', 'codSmall').suggestions).toBeUndefined()
+		expect(card.scenarios).toEqual([{ scenarioId: both.ids['tmp:cards'], counts: { passed: 2 }, rows: await rowIds(both.engine, both.ids['tmp:cards']!) }])
+		expect(target(report, rule, 'decision_branch', 'codLarge').scenarios).toEqual([])
+		// 決策表分支不指向建議的例子列（owner 2026-12-19：先不附，只指出目標）。
+		expect(target(report, rule, 'decision_branch', 'codSmall')).not.toHaveProperty('boundaryFinding')
 
 		// 補一列命中拒絕的分支（codLarge）、預期值正確：那個缺口才消失，codSmall 仍然沒命中。
 		const more = await workspace([decision(), scenario('tmp:cards', 'tmp:decision', { examples: pay([row({ paymentMethod: 'card', paymentAmount: '100' }, { 'paymentDecision.allowed': true }), row({ paymentMethod: 'card', paymentAmount: '25000' }, { 'paymentDecision.allowed': true }), row({ paymentMethod: 'cashOnDelivery', paymentAmount: '30000' }, { 'paymentDecision.allowed': false })]) })])
 		const after = await coverageOf(more.engine)
 		expect(results(after, more.ids['tmp:decision']!, 'decision_branch')).toEqual([['card', 'passed'], ['codSmall', 'not_hit'], ['codLarge', 'passed']])
-		expect(target(after, more.ids['tmp:decision']!, 'decision_branch', 'codLarge').suggestions).toBeUndefined()
 	})
 
-	it('tells apart no expected value, a model that lacks an input, a wrong expected value and a right one on the same rows', async () => {
-		const rule = (ids: Ids) => ids['tmp:decision']!
-		const shippingRule = (ids: Ids) => ids['tmp:shipping']!
-		// 同一列：信用卡 100 元；運費的列：明細 999、折價券 0（運費 80，沒有免運）。
+	it('tells apart no expected value, a model that lacks an input, a wrong expected value and a right one on the same rows; a mismatch goes only to the direct target', async () => {
+		// 同一列：信用卡 100 元；運費的列：明細 999、折價券 0（運費 80，沒有免運）。運費讀免運（Predicate，門檻在裡面），免運讀折扣後金額，折扣後金額讀小計（另一條 Rule）。
 		const card = { paymentMethod: 'card', paymentAmount: '100' }
 		const lines = { items: [{ unitPrice: '999', quantity: '1' }], coupon: '0' }
 		const fee = (examples: JsonObject) => scenario('tmp:fee', 'tmp:shipping', { examples })
 		const cases = [
 			// 不填預期值：命中了（列給齊了表的輸入，求值到這個分支），沒有斷言。運費沒有預期欄，列不會求值到它：沒命中。
-			{ name: 'no expected', table: pay([row(card)], []), shipping: { inputs: ['items', 'coupon'], expects: [], rows: [row(lines)] }, branch: 'no_expected', formula: 'not_hit' },
-			// 讓模型缺輸入：例子表沒有付款金額、折價券的欄，求不出值。
-			{ name: 'lacks an input', table: pay([row({ paymentMethod: 'card' }, { 'paymentDecision.allowed': true })], undefined, ['paymentMethod']), shipping: { inputs: ['items'], expects: ['shipping'], rows: [row({ items: lines.items }, { shipping: '80' })] }, branch: 'not_evaluable', formula: 'not_evaluable' },
-			{ name: 'wrong', table: pay([row(card, { 'paymentDecision.allowed': false })]), shipping: { inputs: ['items', 'coupon'], expects: ['shipping'], rows: [row(lines, { shipping: '0' })] }, branch: 'mismatch', formula: 'mismatch' },
-			{ name: 'right', table: pay([row(card, { 'paymentDecision.allowed': true })]), shipping: { inputs: ['items', 'coupon'], expects: ['shipping'], rows: [row(lines, { shipping: '80' })] }, branch: 'passed', formula: 'passed' },
+			{ name: 'no expected', table: pay([row(card)], []), shipping: { inputs: ['items', 'coupon'], expects: [], rows: [row(lines)] }, branch: 'no_expected', formula: 'not_hit', threshold: 'not_hit', subtotal: 'not_hit' },
+			// 讓模型缺輸入：例子表沒有付款金額、折價券的欄，求不出值（閉包裡的每個定義和門檻都是）。
+			{ name: 'lacks an input', table: pay([row({ paymentMethod: 'card' }, { 'paymentDecision.allowed': true })], undefined, ['paymentMethod']), shipping: { inputs: ['items'], expects: ['shipping'], rows: [row({ items: lines.items }, { shipping: '80' })] }, branch: 'not_evaluable', formula: 'not_evaluable', threshold: 'not_evaluable', subtotal: 'not_evaluable' },
+			// 填錯：直接寫預期值的運費是不符；它讀到的免運（和裡面的門檻）、上游的小計無法判斷（owner 2026-12-19 的 C）。
+			{ name: 'wrong', table: pay([row(card, { 'paymentDecision.allowed': false })]), shipping: { inputs: ['items', 'coupon'], expects: ['shipping'], rows: [row(lines, { shipping: '0' })] }, branch: 'mismatch', formula: 'mismatch', threshold: 'inconclusive', subtotal: 'inconclusive' },
+			// 填對：通過傳給經過的全部目標。
+			{ name: 'right', table: pay([row(card, { 'paymentDecision.allowed': true })]), shipping: { inputs: ['items', 'coupon'], expects: ['shipping'], rows: [row(lines, { shipping: '80' })] }, branch: 'passed', formula: 'passed', threshold: 'passed', subtotal: 'passed' },
 		] as const
 		const seen: string[] = []
 		for (const item of cases) {
 			const { engine, ids } = await workspace([decision(), scenario('tmp:pay', 'tmp:decision', { examples: item.table }), fee(item.shipping as unknown as JsonObject)])
 			const report = await coverageOf(engine)
-			const card = target(report, rule(ids), 'decision_branch', 'card')
-			const shipping = target(report, shippingRule(ids), 'formula', 'shipping')
-			// 門檻在 Predicate freeShipping 裡（運費讀它）：和運費一起經過，結果相同。
-			const threshold = rowOf(report, shippingRule(ids)).exampleTargets.targets.find(found => found.kind === 'threshold')!
-			expect([item.name, card.result, shipping.result, threshold.result]).toEqual([item.name, item.branch, item.formula, item.formula])
-			if (item.branch !== 'not_evaluable') expect(card.rows.map(found => found.result)).toEqual([item.branch])
+			const card = target(report, ids['tmp:decision']!, 'decision_branch', 'card')
+			const shipping = target(report, ids['tmp:shipping']!, 'formula', 'shipping')
+			const threshold = rowOf(report, ids['tmp:shipping']!).exampleTargets.targets.find(found => found.kind === 'threshold')!
+			const subtotal = target(report, ids['tmp:subtotal']!, 'formula', 'subtotal')
+			expect([item.name, card.result, shipping.result, threshold.result, subtotal.result]).toEqual([item.name, item.branch, item.formula, item.threshold, item.subtotal])
+			expect(countsOf(card)).toEqual([[ids['tmp:pay'], { [item.branch]: 1 }]])
 			seen.push(card.result)
 			clearCoverageCaches()
 		}
 		expect(new Set(seen).size).toBe(4)
+	})
+
+	it('counts only the definitions a row actually reads: the side an if does not take is neither hit nor asserted (review probe)', async () => {
+		// 折價券 200：fee 走 then（0），沒有讀 codFee。預期 fee = 0 通過，codFee 照樣沒命中，不算通過。
+		const taken = await workspace([FEE, scenario('tmp:big', 'tmp:fee', { examples: feeRows([row({ coupon: '200' }, { fee: '0' })]) })])
+		const report = await coverageOf(taken.engine)
+		const rule = taken.ids['tmp:fee']!
+		expect(results(report, rule, 'formula')).toEqual([['codFee', 'not_hit'], ['fee', 'passed']])
+		// fee 的門檻算到了；codFee 的門檻只在沒有被讀到的計算裡算到，照樣沒命中。
+		expect([...results(report, rule, 'threshold')].sort()).toEqual([['codFee', 'not_hit'], ['fee', 'passed']])
+
+		// 折價券 50：fee 走 else，讀 codFee。需求是 80，codFee 寫錯算出 1049：fee 直接寫預期值，是不符；codFee 是上游，無法判斷（不算不符）。
+		const other = await workspace([FEE, scenario('tmp:small', 'tmp:fee', { examples: feeRows([row({ coupon: '50' }, { fee: '80' })]) })])
+		const wrong = await coverageOf(other.engine)
+		expect(results(wrong, other.ids['tmp:fee']!, 'formula')).toEqual([['codFee', 'inconclusive'], ['fee', 'mismatch']])
+		// fee 自己的門檻跟著 fee 是不符；codFee 的門檻是上游，無法判斷。
+		expect([...results(wrong, other.ids['tmp:fee']!, 'threshold')].sort()).toEqual([['codFee', 'inconclusive'], ['fee', 'mismatch']])
+		expect(wrong.summary.exampleTargets.counts).toMatchObject({ inconclusive: 2, mismatch: 2 })
 	})
 
 	it('keeps a mismatch when another row passes, and does not let a walked eventPath stand for an effect nothing checks', async () => {
@@ -158,7 +195,8 @@ describe('targets, hits and assertions of the examples (D455 point 1; 11 §6)', 
 		const report = await coverageOf(mixed.engine)
 		const card = target(report, mixed.ids['tmp:decision']!, 'decision_branch', 'card')
 		expect(card.result).toBe('mismatch')
-		expect(card.rows.map(item => item.result)).toEqual(['passed', 'mismatch'])
+		// 得出結果的列是不符的那一列。
+		expect(card.scenarios).toEqual([{ scenarioId: mixed.ids['tmp:pay'], counts: { passed: 1, mismatch: 1 }, rows: [(await rowIds(mixed.engine, mixed.ids['tmp:pay']!))[1]] }])
 
 		// 帶 eventPath 的 Scenario 重放成功（Scenario 格有重放的標示），列只給輸入：運費的公式沒有任何列求值到，不算通過。
 		const walked = await workspace([scenario('tmp:walk', 'tmp:shipping', { eventPath: { lifecycleId: 'tmp:payment', events: ['submit', 'paymentAccepted'] }, examples: { inputs: ['items', 'coupon'], expects: [], rows: [row({ items: [{ unitPrice: '999', quantity: '1' }], coupon: '0' })] } })])
@@ -167,12 +205,14 @@ describe('targets, hits and assertions of the examples (D455 point 1; 11 §6)', 
 		expect(shipping.scenarios.map(cell => cell.mark?.source)).toEqual(['event_path_replay'])
 		expect(shipping.exampleTargets.counts.passed).toBe(0)
 		expect(shipping.exampleTargets.targets.map(item => item.result)).toEqual(shipping.exampleTargets.targets.map(() => 'not_hit'))
-		// 沒命中的門檻附上邊界覆蓋的建議的例子列（D347）：輸入填好，預期留空；和覆蓋的 `example.boundary_uncovered` 是同一份。
+		// 沒命中的門檻指向邊界覆蓋的 `example.boundary_uncovered`（建議的例子列在那一筆，輸入填好、預期留空，D347），不另外複製一份。
 		const threshold = shipping.exampleTargets.targets.find(item => item.kind === 'threshold')!
-		const boundary = walkedReport.findings.find(item => item.code === 'example.boundary_uncovered' && item.path === threshold.path)!
-		expect(threshold.suggestions).toEqual(boundary.suggestions)
-		expect(threshold.suggestions!.length).toBeGreaterThan(0)
-		expect(threshold.suggestions!.every(item => item.reason === 'boundary' && !('expect' in item))).toBe(true)
+		expect(threshold).toMatchObject({ boundaryFinding: true })
+		expect(threshold).not.toHaveProperty('suggestions')
+		const boundary = walkedReport.findings.filter(item => item.nodeId === walked.ids['tmp:shipping'])
+		const suggested = boundary.find(item => item.code === 'example.boundary_uncovered' && item.path === threshold.path && item.target === threshold.definition)!
+		expect(suggested.suggestions!.length).toBeGreaterThan(0)
+		expect(suggested.suggestions!.every(item => item.reason === 'boundary' && !('expect' in item))).toBe(true)
 	})
 
 	it('reports guards and invariant anchors as the results on a state path', async () => {
@@ -186,41 +226,74 @@ describe('targets, hits and assertions of the examples (D455 point 1; 11 §6)', 
 		const report = await coverageOf(engine)
 		const rule = ids['tmp:decision']!
 		const guards = rowOf(report, rule).exampleTargets.targets.filter(item => item.kind === 'guard')
-		expect(guards.map(item => [item.path, item.result, item.rows.map(found => found.result)])).toEqual([['/decisionTable/guards/0', 'mismatch', ['passed', 'mismatch']], ['/decisionTable/guards/1', 'not_hit', []]])
-		expect(guards[0]!.lifecycleId).toBe(ids['tmp:payment'])
+		expect(guards.map(item => [item.path, item.lifecycleId, item.result, countsOf(item)])).toEqual([['/decisionTable/guards/0', ids['tmp:payment'], 'mismatch', [[ids['tmp:paid'], { passed: 1, mismatch: 1 }]]], ['/decisionTable/guards/1', ids['tmp:payment'], 'not_hit', []]])
 		// guard 的檢查經過那一刻決定結果的分支：card 通過、codLarge 不符；codSmall 沒有列命中。
 		expect(results(report, rule, 'decision_branch')).toEqual([['card', 'passed'], ['codSmall', 'not_hit'], ['codLarge', 'mismatch']])
+		// invariant 錨點和它的 Predicate 是直接目標（隱含預期成立）：第二列不符。Predicate 讀的小計是上游：第一列通過，第二列無法判斷，通過蓋過無法判斷。
 		const anchor = rowOf(report, ids['tmp:invariant']!).exampleTargets.targets.find(item => item.kind === 'invariant_anchor')!
 		expect(anchor).toMatchObject({ path: '/anchors/0', anchor: 0, key: 'couponWithinSubtotal', lifecycleId: ids['tmp:payment'], result: 'mismatch' })
-		expect(anchor.rows.map(item => item.result)).toEqual(['passed', 'mismatch'])
+		expect(countsOf(anchor)).toEqual([[ids['tmp:paid'], { passed: 1, mismatch: 1 }]])
+		expect(target(report, ids['tmp:invariant']!, 'predicate', 'couponWithinSubtotal').result).toBe('mismatch')
+		expect(countsOf(target(report, ids['tmp:subtotal']!, 'formula', 'subtotal'))).toEqual([[ids['tmp:paid'], { passed: 1, inconclusive: 1 }]])
+		expect(target(report, ids['tmp:subtotal']!, 'formula', 'subtotal').result).toBe('passed')
+
+		// 同一個 guard 的事件錨在兩份 Lifecycle 上時，每份 Lifecycle 各是一個目標，不只取第一個錨點。
+		const index = await indexOf(engine)
+		const data = (await stored(engine, 'rule', rule)) as JsonObject & { anchors: JsonObject[] }
+		const another = '01a2755a-0000-7000-8000-000000000001'
+		const twice = { ...data, anchors: [...data.anchors, { ...data.anchors[0]!, lifecycleId: another }] }
+		const split = ruleExampleTargets(indexWorld(index), rule, twice, NO_EXAMPLE_TARGETS).targets.filter(item => item.kind === 'guard')
+		expect(split.map(item => [item.path, item.lifecycleId])).toEqual([['/decisionTable/guards/0', ids['tmp:payment']], ['/decisionTable/guards/0', another], ['/decisionTable/guards/1', ids['tmp:payment']]])
 	})
 
-	it('marks a proved unreachable branch apart from one no row hits, a Rule without targets as text only, and targets the budget left unchecked', async () => {
+	it('marks a proved unreachable branch, a Rule without targets as text only, and as not checked yet only what the rows the budget skipped could reach', async () => {
 		// `first`：信用卡的第二條規則永遠被第一條蓋過，不會決定結果（檢查器證明的）。
 		const shadowed: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:shadowed', data: { parent: 'tmp:order', statement: '信用卡接受，其他拒絕。',
 			decisionTable: { key: 'shadowed', inputs: ['paymentMethod'], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'first',
 				rules: [{ key: 'card', when: { paymentMethod: 'card' }, then: { ok: true } }, { key: 'cardAgain', when: { paymentMethod: 'card' }, then: { ok: false } }, { key: 'other', then: { ok: false } }] } } }
 		const text: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:text', data: { parent: 'tmp:order', statement: '客服會在一天內回覆。' } }
-		const { engine, ids } = await workspace([shadowed, text, scenario('tmp:pay', 'tmp:shadowed', { examples: { inputs: ['paymentMethod'], expects: ['shadowed.ok'], rows: [row({ paymentMethod: 'card' }, { 'shadowed.ok': true }), row({ paymentMethod: 'card' }, { 'shadowed.ok': true })] } })])
+		const lines = { items: [{ unitPrice: '999', quantity: '1' }], coupon: '0' }
+		const { engine, ids } = await workspace([decision(), shadowed, text,
+			scenario('tmp:pay', 'tmp:shadowed', { examples: { inputs: ['paymentMethod'], expects: ['shadowed.ok'], rows: [row({ paymentMethod: 'card' }, { 'shadowed.ok': true }), row({ paymentMethod: 'card' }, { 'shadowed.ok': true })] } }),
+			scenario('tmp:ship', 'tmp:shipping', { examples: { inputs: ['items', 'coupon'], expects: ['shipping'], rows: [row(lines, { shipping: '80' })] } })])
 		const report = await coverageOf(engine)
 		expect(results(report, ids['tmp:shadowed']!, 'decision_branch')).toEqual([['card', 'passed'], ['cardAgain', 'unreachable'], ['other', 'not_hit']])
-		expect(rowOf(report, ids['tmp:text']!).exampleTargets).toEqual({ targets: [], counts: { not_hit: 0, unchecked: 0, unreachable: 0, no_expected: 0, not_evaluable: 0, mismatch: 0, passed: 0 }, textOnly: true })
+		expect(rowOf(report, ids['tmp:text']!).exampleTargets).toEqual({ targets: [], counts: { not_hit: 0, unchecked: 0, unreachable: 0, no_expected: 0, not_evaluable: 0, inconclusive: 0, mismatch: 0, passed: 0 }, textOnly: true })
 		expect(rowOf(report, ids['tmp:shadowed']!).exampleTargets.textOnly).toBeUndefined()
+		expect(results(report, ids['tmp:shipping']!, 'formula')).toEqual([['shipping', 'passed']])
 
-		// 預算只夠第一列：第二列沒有檢查，它的預期欄可能經過的分支算求不出值；沒有列命中的分支是還沒檢查，不是沒命中；證明走不到的照舊。
+		// 預算只夠第一列：pay 的第二列和 ship 的列沒有檢查。它們可能碰到的目標（shadowed 表的分支、運費的閉包）沒有別的列時是還沒檢查；
+		// 沒有檢查的列碰不到的目標（付款決策表的分支）照舊是沒命中；證明走不到的照舊。
 		const tight = await coverageOf(engine, 1)
 		const branches = rowOf(tight, ids['tmp:shadowed']!).exampleTargets.targets.filter(item => item.kind === 'decision_branch')
-		expect(branches.map(item => [item.key, item.result, item.rows.map(found => found.result)])).toEqual([['card', 'passed', ['passed', 'not_evaluable']], ['cardAgain', 'unreachable', []], ['other', 'not_evaluable', ['not_evaluable']]])
-		// 沒有任何列碰到的 Rule 的公式：還沒檢查。
+		expect(branches.map(item => [item.key, item.result, countsOf(item)])).toEqual([['card', 'passed', [[ids['tmp:pay'], { passed: 1, unchecked: 1 }]]], ['cardAgain', 'unreachable', []], ['other', 'unchecked', [[ids['tmp:pay'], { unchecked: 1 }]]]])
 		expect(results(tight, ids['tmp:shipping']!, 'formula')).toEqual([['shipping', 'unchecked']])
+		expect(results(tight, ids['tmp:subtotal']!, 'formula')).toEqual([['subtotal', 'unchecked'], ['discounted', 'unchecked']])
+		expect(results(tight, ids['tmp:decision']!, 'decision_branch')).toEqual([['card', 'not_hit'], ['codSmall', 'not_hit'], ['codLarge', 'not_hit']])
+	})
+
+	it('counts the thresholds a computation stopped before as not computable, not as not hit (evaluation limit)', async () => {
+		// 四次方超過位數的上限（bedrock 的 `maxDigits`，EVALUATION_LIMIT）：Predicate 的比較還沒算到就停了。門檻和公式一樣是求不出值，不是沒命中、也不指向建議的例子列。
+		const power: SemanticOperation[] = [
+			{ op: 'create', kind: 'noun', alias: 'tmp:base', data: { key: 'base', title: '底數', definition: '一個整數。', type: { type: 'integer' } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:power', data: { parent: 'tmp:order', statement: '底數的四次方至少 10 時算大。', expression: {
+				formulas: { fourth: { title: '四次方', type: { type: 'integer' }, expression: { op: 'mul', args: [{ op: 'mul', args: [{ noun: 'base' }, { noun: 'base' }] }, { op: 'mul', args: [{ noun: 'base' }, { noun: 'base' }] }] } } },
+				predicates: { large: { title: '大', predicate: { op: 'gte', args: [{ formula: 'fourth' }, { literal: { type: 'integer', value: '10' } }] } } },
+			} } },
+		]
+		const { engine, ids } = await workspace([...power, scenario('tmp:huge', 'tmp:power', { examples: { inputs: ['base'], expects: ['large'], rows: [row({ base: `1${'0'.repeat(300)}` }, { large: true })] } })])
+		const report = await coverageOf(engine)
+		const rule = ids['tmp:power']!
+		expect(results(report, rule, 'predicate')).toEqual([['large', 'not_evaluable']])
+		const thresholds = rowOf(report, rule).exampleTargets.targets.filter(item => item.kind === 'threshold')
+		expect(thresholds.map(item => item.result)).toEqual(['not_evaluable'])
+		expect(thresholds[0]).not.toHaveProperty('boundaryFinding')
 	})
 
 	it('adds the report without changing what coverage counts, and the traceability matrix carries it with display names', async () => {
 		const { engine, ids } = await workspace([decision(), scenario('tmp:cards', 'tmp:decision', { examples: pay([row({ paymentMethod: 'card', paymentAmount: '100' }, { 'paymentDecision.allowed': true })]) })])
 		const index = await indexOf(engine)
 		const report = await computeCoverage(index)
-		// 覆蓋的診斷沒有新的種類（缺口只是報告，不進 readiness）。
-		expect(new Set(report.findings.map(item => item.code))).toEqual(new Set(['example.boundary_uncovered', 'rule.normalization_hint'].filter(code => report.findings.some(item => item.code === code))))
 		expect(report.gaps.every(gap => gap.code === 'coverage.no_evidence')).toBe(true)
 		const counts = report.summary.exampleTargets.counts
 		expect(Object.values(counts).reduce((sum, count) => sum + count, 0)).toBe(report.rows.reduce((sum, item) => sum + item.exampleTargets.targets.length, 0))
@@ -229,7 +302,7 @@ describe('targets, hits and assertions of the examples (D455 point 1; 11 §6)', 
 		const view = await traceabilityView(index, report)
 		const matrixRow = view.rows.find(item => item.rule.id === ids['tmp:decision'])!
 		const card = matrixRow.exampleTargets.targets.find(item => item.key === 'card')!
-		expect(card.rows.map(item => [item.title, item.result])).toEqual([['cards', 'passed']])
+		expect(card.scenarios.map(item => [item.title, item.counts])).toEqual([['cards', { passed: 1 }]])
 		expect(view.summary.exampleTargets).toEqual(report.summary.exampleTargets)
 	})
 })

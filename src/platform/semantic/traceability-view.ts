@@ -4,7 +4,7 @@ import { anchorsOf } from './anchors'
 import type { RuleBoundaryCoverage } from './boundary-coverage'
 import type { CoverageCheckMark, CoverageEvidence, CoverageFinding, CoverageLifecycleCell, CoverageReport, CoverageRowStatus, CoverageScenarioCell, CoverageSummary, EvidenceLevel } from './coverage'
 import { summarizeCoverage, TRACEABILITY_COLUMNS } from './coverage'
-import type { ExampleTarget, ExampleTargetRow, RuleExampleTargets } from './example-targets'
+import type { ExampleTarget, ExampleTargetScenario, RuleExampleTargets } from './example-targets'
 import { FragmentDisplay } from './fragment-display'
 import { indexSemanticSource } from './index-contributors'
 import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
@@ -29,7 +29,7 @@ import { LIFECYCLE_RESOURCE_KIND } from './schema'
  *   Partition 欄位〔推得：11 §6、D46〕。
  * - `summary` 是篩選之後的列數、有依據的列數、缺口數和依最強層級分別數的有依據的列（D451 第 (6) 點）；`workspace` 是整個 Workspace 的
  *   （和覆蓋回報的 `summary` 相同）。每一列另外帶 `strongestLevel`（依據裡最強的層級，缺口的列沒有）。
- * - **範例的目標、命中和斷言**（D455 第 (1) 點）：`exampleTargets` 照覆蓋原樣帶出，另外補上顯示用的名稱：有關的列帶 Scenario 的 title，guard 帶條件事件的 key
+ * - **範例的目標、命中和斷言**（D455 第 (1) 點）：`exampleTargets` 照覆蓋原樣帶出，另外補上顯示用的名稱：有關的 Scenario 帶 title，guard 帶條件事件的 key
  *   （`eventKey`），invariant 錨點帶錨定位置的顯示字串（`display`，和 Lifecycle 欄相同）。
  */
 
@@ -50,8 +50,8 @@ export type TraceabilityLifecycleCell = CoverageLifecycleCell & Readonly<{
 }>
 
 /** 追溯矩陣的一個主張目標：覆蓋的 {@link ExampleTarget} 加上顯示用的名稱。 */
-export type TraceabilityExampleTarget = Omit<ExampleTarget, 'rows'> & Readonly<{
-	rows: readonly (ExampleTargetRow & Readonly<{ title: string }>)[]
+export type TraceabilityExampleTarget = Omit<ExampleTarget, 'scenarios'> & Readonly<{
+	scenarios: readonly (ExampleTargetScenario & Readonly<{ title: string }>)[]
 	/** guard 的條件事件的 key。 */
 	eventKey?: string
 	/** invariant 錨點的錨定位置的顯示字串。 */
@@ -181,7 +181,7 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 					const shown = target.kind === 'invariant_anchor' ? decorated[target.anchor!]?.display : undefined
 					return {
 						...target,
-						rows: target.rows.map(item => ({ ...item, title: titleOf(scenarios.get(item.scenarioId)?.data) })),
+						scenarios: target.scenarios.map(item => ({ ...item, title: titleOf(scenarios.get(item.scenarioId)?.data) })),
 						...(eventKey !== undefined ? { eventKey } : {}),
 						...(typeof shown === 'string' ? { display: shown } : {}),
 					}

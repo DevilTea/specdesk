@@ -131,8 +131,8 @@ const STRONGEST_BADGE: Readonly<Record<EvidenceLevel, Readonly<{ color: 'neutral
 	proved: { color: 'success', icon: 'i-lucide-circle-check' },
 }
 
-/** 主張目標的結果，問題在前：不符、求不出值、缺預期值、沒命中、還沒檢查、經證實走不到、通過。 */
-const TARGET_RESULTS: readonly ExampleTargetResult[] = ['mismatch', 'not_evaluable', 'no_expected', 'not_hit', 'unchecked', 'unreachable', 'passed']
+/** 主張目標的結果，問題在前：不符、無法判斷、求不出值、缺預期值、沒命中、還沒檢查、經證實走不到、通過。 */
+const TARGET_RESULTS: readonly ExampleTargetResult[] = ['mismatch', 'inconclusive', 'not_evaluable', 'no_expected', 'not_hit', 'unchecked', 'unreachable', 'passed']
 /** 只列數量不是零的結果。 */
 const targetCounts = (counts: ExampleTargetCounts): string => TARGET_RESULTS.filter(result => counts[result] > 0).map(result => t('spec.matrix.targetCount', { result: label('spec.targetResult', result), count: counts[result] })).join(t('spec.matrix.levelSeparator'))
 /** 結果的語氣：通過是成功，不符是錯誤，經證實走不到是中性，其餘是要注意的。顏色之外一定有圖示和文字。 */
@@ -145,16 +145,22 @@ function targetName(target: TraceabilityExampleTarget): string {
 	if (target.kind === 'threshold') return [target.key, target.operator].filter(Boolean).join(' ') || target.path
 	return target.key ?? target.path
 }
-/** 有關的列：同一個情境、同一種結果合成一筆（情境的 title 和列數）。 */
-function targetRows(target: TraceabilityExampleTarget): readonly Readonly<{ key: string; text: string }>[] {
-	const groups = new Map<string, { title: string; result: ExampleTargetResult; count: number }>()
-	for (const row of target.rows) {
-		const key = `${row.scenarioId}\u0000${row.result}`
-		const found = groups.get(key)
-		if (found) found.count += 1
-		else groups.set(key, { title: row.title || row.scenarioId, result: row.result, count: 1 })
-	}
-	return [...groups].map(([key, group]) => ({ key, text: t('spec.matrix.targetRows', { scenario: group.title, count: group.count, result: label('spec.targetResult', group.result) }) }))
+/** 目標的結果：通過時依目標的種類寫實際檢查了什麼（D265），其他照結果。 */
+const targetResultLabel = (target: TraceabilityExampleTarget): string => target.result === 'passed' ? label('spec.targetPassed', target.kind) : label('spec.targetResult', target.result)
+/** 有關的情境：每個情境一筆，寫情境的 title 和每一種結果的列數（問題在前）。 */
+function targetScenarios(target: TraceabilityExampleTarget): readonly Readonly<{ key: string; text: string }>[] {
+	return target.scenarios.map(item => ({
+		key: item.scenarioId,
+		text: t('spec.matrix.targetScenario', {
+			scenario: item.title || item.scenarioId,
+			counts: TARGET_RESULTS.filter(result => (item.counts[result as keyof typeof item.counts] ?? 0) > 0).map(result => t('spec.matrix.targetRowCount', { result: label('spec.targetResult', result), count: item.counts[result as keyof typeof item.counts]! })).join(t('spec.matrix.levelSeparator')),
+		}),
+	}))
+}
+/** 沒命中的門檻：同一條 Rule 的邊界覆蓋診斷裡建議的例子列數（目標只指向那一筆，不另外帶一份）。 */
+function targetSuggestions(row: TraceabilityRow, target: TraceabilityExampleTarget): number {
+	if (!target.boundaryFinding) return 0
+	return row.findings.find(finding => finding.code === 'example.boundary_uncovered' && finding.path === target.path && finding.target === target.definition)?.suggestions?.length ?? 0
 }
 
 type Detail = Readonly<{ key: string; heading: string; claim: string; assumptions: readonly string[] }>
@@ -418,17 +424,17 @@ function details(row: TraceabilityRow): readonly Detail[] {
                           <span><span class="font-medium text-default">{{ label('spec.targetKind', target.kind) }}</span> <code
                             class="font-mono"
                             translate="no"
-                          >{{ targetName(target) }}</code>{{ t('spec.matrix.targetResultSeparator') }}<span class="text-default">{{ label('spec.targetResult', target.result) }}</span></span>
+                          >{{ targetName(target) }}</code>{{ t('spec.matrix.targetResultSeparator') }}<span class="text-default">{{ targetResultLabel(target) }}</span></span>
                         </span>
                         <span
-                          v-for="group in targetRows(target)"
+                          v-for="group in targetScenarios(target)"
                           :key="group.key"
                           class="block"
                         >{{ group.text }}</span>
                         <span
-                          v-if="target.suggestions?.length"
+                          v-if="targetSuggestions(item.row, target) > 0"
                           class="block"
-                        >{{ t('spec.matrix.targetSuggestions', { count: target.suggestions.length }) }}</span>
+                        >{{ t('spec.matrix.targetSuggestions', { count: targetSuggestions(item.row, target) }) }}</span>
                       </li>
                     </ul>
                   </details>

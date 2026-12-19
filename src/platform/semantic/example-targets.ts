@@ -2,7 +2,6 @@ import type { JsonObject } from '../../domain/validation'
 import { isRecord } from '../../domain/validation'
 import { anchorsOf } from './anchors'
 import { ruleBoundaries } from './boundary-coverage'
-import type { SuggestedExampleRow } from './expression-sampling'
 import type { ExpressionWorld } from './expression-world'
 
 /**
@@ -14,66 +13,82 @@ import type { ExpressionWorld } from './expression-world'
  * - `formula`、`predicate`：Rule 自己的公式、Predicate（元素 ID）。
  * - `threshold`：Rule 自己的公式、Predicate 裡的數值比較（門檻；定義 ID 和比較的位置，和邊界覆蓋同一份，`boundary-coverage.ts`）。
  * - `decision_branch`：Rule 的決策表的每一條規則（分支；規則的元素 ID）。
- * - `guard`：決策表的 guard（路徑上的條件事件要由決策產生），只算這條 Rule 有那個事件的 condition 錨點的（沒有錨點的 guard 不在路徑上檢查）。
+ * - `guard`：決策表的 guard（路徑上的條件事件要由決策產生），只算這條 Rule 有那個事件的 condition 錨點的（沒有錨點的 guard 不在路徑上檢查）；同一個事件錨在
+ *   好幾份 Lifecycle 上時，每份 Lifecycle 各是一個目標。
  * - `invariant_anchor`：invariant 錨點連到 Predicate 時（錨點的位置；狀態路徑上那個位置的結果）。
  * 沒有任何目標的 Rule 是 `textOnly`：只有文字的義務，例子檢查不了（沒有建模，或要人工檢查）。
  *
- * **命中**：列實際算到的東西（例子表的一致性檢查，`examples-check.ts`）。公式、Predicate 是列真正求值到它（缺輸入、編譯不過不算，和證據層級的「求值到」相同）；
- * 門檻是求值時實際算到那個比較；決策表分支是 match 時實際決定結果的規則（`bedrock/decision` 的 `deciding`），不看輸出碰巧相同；guard 是列的 `eventPath` 走過那個
- * 條件事件；invariant 錨點是列在它的範圍裡（依位置進來、求不出 Predicate 而被排除的列不算，D355）。
+ * **命中**：列實際算到的東西（例子表的一致性檢查，`examples-check.ts`）。公式、Predicate 是列的計算真的讀到它的值（`bedrock/expression` 的 `reads`：`if` 沒走到的
+ * 一邊、短路沒算到的引用不算；缺輸入、編譯不過也不算）；門檻是讀到的定義裡實際算到那個比較；決策表分支是 match 時實際決定結果的規則（`bedrock/decision` 的
+ * `deciding`），不看輸出碰巧相同；guard 是列的 `eventPath` 走過那個條件事件；invariant 錨點是列在它的範圍裡（依位置進來、求不出 Predicate 而被排除的列不算，D355）。
  *
- * **斷言**（對應的預期值）：列有一個檢查，它的計算經過這個目標。預期欄的公式、Predicate 經過它的閉包和算到的比較；預期欄的決策表輸出經過決定結果的分支和表的
- * 公式、Predicate 欄；路徑上的 guard 經過 guard 本身和那一刻決定結果的分支；invariant 錨點的 Predicate 本身就是斷言（預期成立）。
+ * **斷言**（owner 2026-12-19 確認：預期值的計算經過它就算）：列有一個檢查，它的計算經過這個目標。預期欄的公式、Predicate 經過它實際讀到的定義和算到的比較；
+ * 預期欄的決策表輸出經過決定結果的分支和表的公式、Predicate 欄；路徑上的 guard 經過 guard 本身和那一刻決定結果的分支；invariant 錨點的 Predicate 本身就是斷言（預期成立）。
+ *
+ * **結果的歸屬**（owner 2026-12-19 確認：通過傳給全部，不符只給直接目標）：檢查一致時，經過的每個目標都算通過。不符時，只有直接寫預期值的目標（預期欄的公式或
+ * Predicate 和它自己的門檻、決定結果的分支、guard、invariant 錨點和它的 Predicate）算不符；上游經過的定義（被讀到的公式、Predicate 和它們的門檻，表的公式、
+ * Predicate 欄）是 `inconclusive`：有關的列不符，無法判斷是不是它錯。
  *
  * **結果**（沿用既有的比對）：檢查一致是通過；`example.mismatch`、`example.invariant_violated` 是不符；其他（求不出值、缺輸入、缺口、規則意見不一、落在不可能的組合、
- * 公式超出範圍、超過上限或預算）是求不出值或分析沒有完成。計算沒有做完、不知道會經過哪個目標時（缺輸入、編譯不過、預算用完），那個檢查算進它可能經過的每個目標
- * （定義的閉包和裡面的門檻、表的每個分支）的「求不出值」。一個目標的結果：任何一列不符就是不符（一列通過不會蓋掉另一列的不符），否則有一列通過就是通過，否則
- * 求不出值，否則命中了但缺預期值；沒有列命中時，經證實走不到（決策表檢查器證明的到不了、不會生效的規則）、還沒檢查（這次計算的求值預算用完，有列沒有檢查）和
- * 沒命中分開。
+ * 公式超出範圍、超過上限或預算）是求不出值或分析沒有完成。計算沒有做完、不知道會經過哪個目標時（缺輸入、編譯不過、求值中途失敗或超過上限），那個檢查算進它可能
+ * 經過的每個目標（定義的閉包和裡面的門檻、表的每個分支）的「求不出值」。一個目標的結果：任何一列不符就是不符（一列通過不會蓋掉另一列的不符），否則有一列通過就是
+ * 通過，否則無法判斷、求不出值、命中了但缺預期值；沒有列命中時，經證實走不到（決策表檢查器證明的到不了、不會生效的規則）、還沒檢查（求值預算用完、沒有檢查的列
+ * 可能碰到它）和沒命中分開。
  */
 
 /** 一個檢查對經過的目標給的結果（沿用既有的比對）。 */
 export type ExampleCheckResult = 'passed' | 'mismatch' | 'not_evaluable'
 
 /**
- * 一列的一個檢查（預期欄、路徑上的 guard、invariant 錨點）：`through` 是計算實際經過的目標（{@link exampleTargetKey}），`attempted` 是計算沒有做完時它可能經過的
- * 東西（定義的 key、表的 key，或 guard、invariant 錨點本身）。
+ * 一列的一個檢查（預期欄、路徑上的 guard、invariant 錨點）：`direct` 是直接寫預期值的目標，`upstream` 是計算經過的上游目標（{@link exampleTargetKey}）；
+ * `attempted` 是計算沒有做完時它可能經過的東西（定義的 key、表的 key，或 guard、invariant 錨點本身）。
  */
-export type ExampleTargetCheck = Readonly<{ result: ExampleCheckResult; through: readonly string[]; attempted: readonly string[] }>
+export type ExampleTargetCheck = Readonly<{ result: ExampleCheckResult; direct: readonly string[]; upstream: readonly string[]; attempted: readonly string[] }>
 
-/** 一列命中的目標和它的檢查（`examples-check.ts` 收集，只在覆蓋要求時）。 */
-export type ExampleRowTargets = Readonly<{ row: string; hits: readonly string[]; checks: readonly ExampleTargetCheck[] }>
+/**
+ * 一列命中的目標和它的檢查（`examples-check.ts` 收集，只在覆蓋要求時）。求值預算用完、沒有檢查的列沒有命中和檢查，`unchecked` 是它可能碰到的東西（預期欄、路徑上的
+ * guard 和範圍裡的 invariant 錨點可能經過的定義、表、guard 和錨點的 key）。
+ */
+export type ExampleRowTargets = Readonly<{ row: string; hits: readonly string[]; checks: readonly ExampleTargetCheck[]; unchecked?: readonly string[] }>
 
 /** 目標在內部的 key（只在計算裡用，不對外）。 */
 export const exampleTargetKey = Object.freeze({
 	definition: (id: string) => `definition\u0000${id}`,
 	threshold: (definition: string, path: string) => `threshold\u0000${definition}\u0000${path}`,
 	branch: (table: string, branch: string) => `branch\u0000${table}\u0000${branch}`,
-	guard: (table: string, position: number) => `guard\u0000${table}\u0000${position}`,
+	guard: (table: string, position: number, lifecycleId: string) => `guard\u0000${table}\u0000${position}\u0000${lifecycleId}`,
 	invariant: (anchor: string) => `invariant\u0000${anchor}`,
-	/** 只用在 `attempted`：表的每一個分支。 */
+	/** 只用在 `attempted`、`unchecked`：表的每一個分支。 */
 	table: (table: string) => `table\u0000${table}`,
 })
 
-/** 一列對一個目標的結果：命中了但缺預期值、求不出值或分析沒有完成、不符、通過。 */
-export type ExampleTargetRowResult = 'no_expected' | 'not_evaluable' | 'mismatch' | 'passed'
+/** 一列對一個目標的結果：命中了但缺預期值、求不出值或分析沒有完成、有關的列不符而無法判斷、不符、通過。 */
+export type ExampleTargetRowResult = 'no_expected' | 'not_evaluable' | 'inconclusive' | 'mismatch' | 'passed'
 
 /** 一個目標的結果：一列以上命中時照列的結果；沒有列命中時是沒命中、還沒檢查或經證實走不到。 */
 export type ExampleTargetResult = 'not_hit' | 'unchecked' | 'unreachable' | ExampleTargetRowResult
 
 /** 由弱到強（摘要的順序）。 */
-export const EXAMPLE_TARGET_RESULTS: readonly ExampleTargetResult[] = Object.freeze(['not_hit', 'unchecked', 'unreachable', 'no_expected', 'not_evaluable', 'mismatch', 'passed'])
+export const EXAMPLE_TARGET_RESULTS: readonly ExampleTargetResult[] = Object.freeze(['not_hit', 'unchecked', 'unreachable', 'no_expected', 'not_evaluable', 'inconclusive', 'mismatch', 'passed'])
 
 export type ExampleTargetKind = 'formula' | 'predicate' | 'threshold' | 'decision_branch' | 'guard' | 'invariant_anchor'
 
-/** 和目標有關的一列：Scenario、列 ID 和這一列對這個目標的結果。 */
-export type ExampleTargetRow = Readonly<{ scenarioId: string; row: string; result: ExampleTargetRowResult }>
+/** 一個 Scenario 的列對目標的結果：每一種結果的列數（`unchecked` 是沒有檢查、可能碰到它的列），和最多 {@link TARGET_ROW_SAMPLE} 個得出目標結果的列 ID。 */
+export type ExampleTargetScenario = Readonly<{
+	scenarioId: string
+	counts: Readonly<Partial<Record<ExampleTargetRowResult | 'unchecked', number>>>
+	/** 這個 Scenario 裡結果和目標的結果相同的列（照列的順序，最多 {@link TARGET_ROW_SAMPLE} 個）：不符時就是不符的列。 */
+	rows: readonly string[]
+}>
+
+/** 每個 Scenario 列出的列 ID 的上限：列數在 `counts`，不隨例子表的大小長大。 */
+export const TARGET_ROW_SAMPLE = 3
 
 /**
  * 一個主張目標（見檔頭）。`path` 是 Rule 檔案裡的 JSON pointer；`definition` 是公式、Predicate 或門檻所在的定義，`operator` 是門檻的比較；`table`、`branch` 是決策表
  * 和分支（規則）的元素 ID；`event` 是 guard 的條件事件，`lifecycleId` 是 guard 的 condition 錨點或 invariant 錨點的 Lifecycle；`anchor` 是 invariant 錨點在 `anchors`
- * 的位置，`predicate` 是它連到的 Predicate；`key` 是定義、分支或 Predicate 的名稱。`rows` 是有關的列（照 Scenario 檔案和列的順序）；沒命中的門檻帶建議的例子列
- * （`suggestions`，和邊界覆蓋同一份，預期值留給作者照規格填，D347）。
+ * 的位置，`predicate` 是它連到的 Predicate；`key` 是定義、分支或 Predicate 的名稱。`scenarios` 是有關的 Scenario（照檔案順序）。沒命中的門檻有邊界覆蓋的
+ * `example.boundary_uncovered`（同一條 Rule 的 `findings` 裡同一個 `path` 和 `target`）時標 `boundaryFinding`：建議的例子列在那一筆，不另外複製一份（D347）。
  */
 export type ExampleTarget = Readonly<{
 	kind: ExampleTargetKind
@@ -88,13 +103,11 @@ export type ExampleTarget = Readonly<{
 	anchor?: number
 	predicate?: string
 	result: ExampleTargetResult
-	rows: readonly ExampleTargetRow[]
-	suggestions?: readonly SuggestedExampleRow[]
-	/** 這次的抽樣預算用完，沒有找建議的例子列。 */
-	suggestionsSkipped?: true
+	scenarios: readonly ExampleTargetScenario[]
+	boundaryFinding?: true
 }>
 
-/** 每一種結果的目標數（七種都列，沒有的是 0）。 */
+/** 每一種結果的目標數（每一種都列，沒有的是 0）。 */
 export type ExampleTargetCounts = Readonly<Record<ExampleTargetResult, number>>
 
 /** 一條 Rule 的主張目標：`textOnly` 是沒有任何目標（只有文字的義務，D460 第 (10) 點的「只有文字」）。 */
@@ -104,7 +117,7 @@ export type RuleExampleTargets = Readonly<{ targets: readonly ExampleTarget[]; c
 export type ExampleTargetSummary = Readonly<{ counts: ExampleTargetCounts; textOnly: number }>
 
 export function emptyTargetCounts(): Record<ExampleTargetResult, number> {
-	return { not_hit: 0, unchecked: 0, unreachable: 0, no_expected: 0, not_evaluable: 0, mismatch: 0, passed: 0 }
+	return { not_hit: 0, unchecked: 0, unreachable: 0, no_expected: 0, not_evaluable: 0, inconclusive: 0, mismatch: 0, passed: 0 }
 }
 
 /** 一組 Rule 的 {@link ExampleTargetSummary}。 */
@@ -120,30 +133,40 @@ export function summarizeExampleTargets(rules: readonly RuleExampleTargets[]): E
 
 // ---- 彙整整個 Workspace 的列 ----
 
-/** 列的結果的強弱：不符 > 通過 > 求不出值 > 缺預期值（一列通過不會蓋掉另一列的不符；有通過的列時，另一列求不出值不會讓目標變回求不出值）。 */
-const RANK: Readonly<Record<ExampleTargetRowResult, number>> = { no_expected: 0, not_evaluable: 1, passed: 2, mismatch: 3 }
+/**
+ * 列的結果的強弱：不符 > 通過 > 無法判斷 > 求不出值 > 缺預期值（一列通過不會蓋掉另一列的不符；有通過的列時，另一列無法判斷或求不出值不會讓目標變回那樣；
+ * 無法判斷的列算過了，只是有關的列不符，比求不出值多知道一點）。
+ */
+const RANK: Readonly<Record<ExampleTargetRowResult, number>> = { no_expected: 0, not_evaluable: 1, inconclusive: 2, passed: 3, mismatch: 4 }
 
 const stronger = (current: ExampleTargetRowResult | undefined, next: ExampleTargetRowResult): ExampleTargetRowResult => current === undefined || RANK[next] > RANK[current] ? next : current
 
-/** 整個 Workspace 的列對目標的結果（{@link indexExampleTargets}）。 */
-export type ExampleTargetIndex = Readonly<{
-	/** `direct` 是目標自己的 key；`attempts` 是會算進這個目標的「計算沒有做完」的 key（定義、表）。照列的順序。 */
-	rowsOf: (direct: string, attempts: readonly string[]) => readonly ExampleTargetRow[]
-	/** 這次計算的求值預算用完，有列沒有檢查：沒有列命中的目標是「還沒檢查」，不是「沒命中」。 */
-	unchecked: boolean
-}>
-
 type RowRef = Readonly<{ scenarioId: string; row: string; order: number }>
 
-/** 依 Scenario（檔案順序）和列的順序彙整每一列的目標；`unchecked` 是有 Scenario 的列因為預算用完沒有檢查。 */
-export function indexExampleTargets(scenarios: Iterable<readonly [string, Readonly<{ targets: readonly ExampleRowTargets[] }>]>, unchecked: boolean): ExampleTargetIndex {
+/** 和一個目標有關的列：檢查過的列的結果，和沒有檢查、可能碰到它的列（照列的順序）。 */
+export type ExampleTargetRows = Readonly<{ checked: readonly Readonly<{ ref: RowRef; result: ExampleTargetRowResult }>[]; unchecked: readonly RowRef[] }>
+
+/** 整個 Workspace 的列對目標的結果（{@link indexExampleTargets}）。 */
+export type ExampleTargetIndex = Readonly<{
+	/** `direct` 是目標自己的 key；`attempts` 是會算進這個目標的「計算沒有做完」的 key（定義、表）。 */
+	rowsOf: (direct: string, attempts: readonly string[]) => ExampleTargetRows
+}>
+
+/** 依 Scenario（檔案順序）和列的順序彙整每一列的目標。 */
+export function indexExampleTargets(scenarios: Iterable<readonly [string, Readonly<{ targets: readonly ExampleRowTargets[] }>]>): ExampleTargetIndex {
 	const refs = new Map<string, RowRef>()
 	const direct = new Map<string, Map<string, ExampleTargetRowResult>>()
 	const attempts = new Map<string, Set<string>>()
+	const unchecked = new Map<string, Set<string>>()
 	const put = (key: string, ref: string, result: ExampleTargetRowResult) => {
 		let rows = direct.get(key)
 		if (!rows) direct.set(key, rows = new Map())
 		rows.set(ref, stronger(rows.get(ref), result))
+	}
+	const add = (into: Map<string, Set<string>>, key: string, ref: string) => {
+		let rows = into.get(key)
+		if (!rows) into.set(key, rows = new Set())
+		rows.add(ref)
 	}
 	for (const [scenarioId, analysis] of scenarios) {
 		for (const row of analysis.targets) {
@@ -151,38 +174,56 @@ export function indexExampleTargets(scenarios: Iterable<readonly [string, Readon
 			if (!refs.has(ref)) refs.set(ref, { scenarioId, row: row.row, order: refs.size })
 			for (const hit of row.hits) put(hit, ref, 'no_expected')
 			for (const check of row.checks) {
-				for (const key of check.through) put(key, ref, check.result)
-				for (const key of check.attempted) {
-					let rows = attempts.get(key)
-					if (!rows) attempts.set(key, rows = new Set())
-					rows.add(ref)
-				}
+				for (const key of check.direct) put(key, ref, check.result)
+				// 不符只給直接目標；上游經過的定義無法判斷（owner 2026-12-19 確認）。
+				for (const key of check.upstream) put(key, ref, check.result === 'mismatch' ? 'inconclusive' : check.result)
+				for (const key of check.attempted) add(attempts, key, ref)
 			}
+			for (const key of row.unchecked ?? []) add(unchecked, key, ref)
 		}
 	}
+	const byOrder = (a: RowRef, b: RowRef) => a.order - b.order
 	return {
-		unchecked,
 		rowsOf: (key, attempted) => {
 			const merged = new Map(direct.get(key))
 			for (const attempt of attempted) for (const ref of attempts.get(attempt) ?? []) merged.set(ref, stronger(merged.get(ref), 'not_evaluable'))
-			return [...merged].map(([ref, result]) => ({ ref: refs.get(ref)!, result })).sort((a, b) => a.ref.order - b.ref.order).map(({ ref, result }) => ({ scenarioId: ref.scenarioId, row: ref.row, result }))
+			const skipped = new Set<string>()
+			for (const item of [key, ...attempted]) for (const ref of unchecked.get(item) ?? []) skipped.add(ref)
+			return {
+				checked: [...merged].map(([ref, result]) => ({ ref: refs.get(ref)!, result })).sort((a, b) => byOrder(a.ref, b.ref)),
+				unchecked: [...skipped].map(ref => refs.get(ref)!).sort(byOrder),
+			}
 		},
 	}
 }
 
 /** 沒有任何列時（測試或沒有例子表的 Workspace）。 */
-export const NO_EXAMPLE_TARGETS: ExampleTargetIndex = indexExampleTargets([], false)
+export const NO_EXAMPLE_TARGETS: ExampleTargetIndex = indexExampleTargets([])
 
 // ---- 一條 Rule 的目標 ----
 
-type Located = Omit<ExampleTarget, 'result' | 'rows'> & Readonly<{ direct: string; attempts: readonly string[] }>
+type Located = Omit<ExampleTarget, 'result' | 'scenarios'> & Readonly<{ direct: string; attempts: readonly string[] }>
 
 /** 目標的結果（見檔頭）。 */
-export function targetResult(rows: readonly ExampleTargetRow[], unreachable: boolean, unchecked: boolean): ExampleTargetResult {
+export function targetResult(rows: ExampleTargetRows, unreachable: boolean): ExampleTargetResult {
 	let best: ExampleTargetRowResult | undefined
-	for (const row of rows) best = stronger(best, row.result)
+	for (const row of rows.checked) best = stronger(best, row.result)
 	if (best !== undefined) return best
-	return unreachable ? 'unreachable' : unchecked ? 'unchecked' : 'not_hit'
+	return unreachable ? 'unreachable' : rows.unchecked.length > 0 ? 'unchecked' : 'not_hit'
+}
+
+/** 依 Scenario 彙整有關的列（照檔案和列的順序）：每一種結果的列數，和結果與目標相同的前幾列。 */
+function scenariosOf(rows: ExampleTargetRows, result: ExampleTargetResult): readonly ExampleTargetScenario[] {
+	const found = new Map<string, { counts: Partial<Record<ExampleTargetRowResult | 'unchecked', number>>; rows: string[]; order: number }>()
+	const add = (ref: RowRef, value: ExampleTargetRowResult | 'unchecked') => {
+		let entry = found.get(ref.scenarioId)
+		if (!entry) found.set(ref.scenarioId, entry = { counts: {}, rows: [], order: ref.order })
+		entry.counts[value] = (entry.counts[value] ?? 0) + 1
+		if (value === result && entry.rows.length < TARGET_ROW_SAMPLE) entry.rows.push(ref.row)
+	}
+	for (const { ref, result: value } of rows.checked) add(ref, value)
+	for (const ref of rows.unchecked) add(ref, 'unchecked')
+	return [...found].sort((a, b) => a[1].order - b[1].order).map(([scenarioId, entry]) => ({ scenarioId, counts: entry.counts, rows: entry.rows }))
 }
 
 export type RuleTargetOptions = Readonly<{
@@ -213,10 +254,12 @@ export function ruleExampleTargets(world: ExpressionWorld, ruleId: string, data:
 		}
 		for (const [index, guard] of (Array.isArray(table.table.guards) ? table.table.guards : []).entries()) {
 			if (!isRecord(guard) || typeof guard.event !== 'string') continue
-			const condition = anchors.find(anchor => anchor.kind === 'condition' && anchor.event === guard.event)
-			if (!condition) continue
-			const key = exampleTargetKey.guard(table.id, index)
-			located.push({ kind: 'guard', path: `/decisionTable/guards/${index}`, table: table.id, event: guard.event, lifecycleId: condition.lifecycleId, direct: key, attempts: [key] })
+			// 同一個事件錨在好幾份 Lifecycle 上時，每份 Lifecycle 各是一個目標（和路徑上的 guard 索引相同，`examples-check.ts`）。
+			const lifecycles = new Set(anchors.filter(anchor => anchor.kind === 'condition' && anchor.event === guard.event).map(anchor => anchor.lifecycleId))
+			for (const lifecycleId of lifecycles) {
+				const key = exampleTargetKey.guard(table.id, index, lifecycleId)
+				located.push({ kind: 'guard', path: `/decisionTable/guards/${index}`, table: table.id, event: guard.event, lifecycleId, direct: key, attempts: [key] })
+			}
 		}
 	}
 	for (const [index, anchor] of anchors.entries()) {
@@ -229,12 +272,13 @@ export function ruleExampleTargets(world: ExpressionWorld, ruleId: string, data:
 	}
 	const counts = emptyTargetCounts()
 	const targets = located.map(({ direct, attempts, ...target }): ExampleTarget => {
-		// 證明走不到的分支沒有列命中得了：沒有做完的計算不算進它。
+		// 證明走不到的分支沒有列命中得了：沒有做完、沒有檢查的計算不算進它。
 		const unreachable = target.kind === 'decision_branch' && options.unreachableBranches?.has(target.branch!) === true
 		const related = rows.rowsOf(direct, unreachable ? [] : attempts)
-		const result = targetResult(related, unreachable, rows.unchecked)
+		const shown = unreachable ? { checked: related.checked, unchecked: [] } : related
+		const result = targetResult(shown, unreachable)
 		counts[result] += 1
-		return { ...target, result, rows: related }
+		return { ...target, result, scenarios: scenariosOf(shown, result) }
 	})
 	return { targets, counts, ...(targets.length === 0 ? { textOnly: true as const } : {}) }
 }

@@ -342,8 +342,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect((await matrix.locator('[data-spec-matrix-targets-summary]').innerText()).trim()).toBe('Example targets: Passed: 2 · Rules with text only: 4')
 			expect(await r2.locator('[data-spec-matrix-target]').evaluateAll(items => items.map(item => [item.getAttribute('data-spec-matrix-target'), item.getAttribute('data-spec-matrix-target-result')]))).toEqual([['decision_branch', 'passed'], ['decision_branch', 'passed']])
 			await r2.locator('[data-spec-matrix-details] summary').click()
-			expect(await r2.locator('[data-spec-matrix-target]').first().innerText()).toContain('Decision table branch admin: Passed')
-			expect(await r2.locator('[data-spec-matrix-target]').first().innerText()).toContain('Passed (rows: 1)')
+			expect(await r2.locator('[data-spec-matrix-target]').first().innerText()).toContain('Decision table branch admin: Expected values through it match')
+			expect(await r2.locator('[data-spec-matrix-target]').first().innerText()).toContain('依角色開門: Passed (rows: 1)')
 			// 空格就是缺口。
 			expect(await matrix.locator('[data-spec-matrix-gap]').count()).toBe(2)
 			expect(await matrix.locator(`[data-spec-matrix-row="${ids.r4}"] [data-spec-evidence]`).count()).toBe(0)

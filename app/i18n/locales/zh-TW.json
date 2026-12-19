@@ -2567,17 +2567,26 @@
       "targetsNone": "沒有",
       "targetCount": "{result} {count} 個",
       "textOnly": "只有文字：沒有例子檢查得了的目標（沒有建模，或要人工檢查）",
-      "targetRows": "{scenario}：{result} {count} 列",
+      "targetScenario": "{scenario}：{counts}",
+      "targetRowCount": "{result} {count} 列",
       "targetResultSeparator": "：",
-      "targetSuggestions": "有 {count} 列建議的例子列（預期值照規格填）"
+      "targetSuggestions": "建議的例子列 {count} 列（預期的值要照需求填）"
     },
     "targetKind": {
       "formula": "公式",
       "predicate": "Predicate",
       "threshold": "門檻",
       "decision_branch": "決策表分支",
-      "guard": "條件事件",
+      "guard": "條件事件設定",
       "invariant_anchor": "不變條件錨點"
+    },
+    "targetPassed": {
+      "formula": "預期值一致",
+      "predicate": "預期值一致",
+      "threshold": "經過它的預期值一致",
+      "decision_branch": "經過它的預期值一致",
+      "guard": "決策表產生這個事件",
+      "invariant_anchor": "Predicate 成立"
     },
     "targetResult": {
       "not_hit": "沒命中",
@@ -2585,6 +2594,7 @@
       "unreachable": "經證實走不到",
       "no_expected": "缺預期值",
       "not_evaluable": "求不出值",
+      "inconclusive": "有關的列不符，無法判斷",
       "mismatch": "不符",
       "passed": "通過"
     },

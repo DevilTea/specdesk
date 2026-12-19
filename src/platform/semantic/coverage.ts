@@ -85,8 +85,8 @@ import { LIFECYCLE_RESOURCE_KIND, ruleParentOf } from './schema'
  * 不屬於四種，不改變覆蓋。整個 Workspace 的例子表每份索引跑一次（和 validate 同一份判斷、同樣大小的一份預算）。
  *
  * **範例的目標、命中和斷言**（11 §6〔共識：D455〕，`example-targets.ts`）：每一列另外帶 `exampleTargets`：這條 Rule 的每個主張目標（公式、Predicate、門檻、
- * 決策表分支、guard、連到 Predicate 的 invariant 錨點）有沒有例子列命中、有沒有斷言、結果如何；沒有任何目標的列標 `textOnly`。沒命中的門檻和分支附上邊界覆蓋的建議的
- * 例子列（D347）。只是報告：算不算覆蓋、依據、層級、缺口和 `findings` 都不變，不擋 G2（D455；D472 的設定在建模擴充第 0 步）。摘要另外帶 `exampleTargets`。
+ * 決策表分支、guard、連到 Predicate 的 invariant 錨點）有沒有例子列命中、有沒有斷言、結果如何；沒有任何目標的列標 `textOnly`。沒命中的門檻指向同一條 Rule 的
+ * `example.boundary_uncovered`（建議的例子列在那一筆，D347）。只是報告：算不算覆蓋、依據、層級、缺口和 `findings` 都不變，不擋 G2（D455；D472 的設定在建模擴充第 0 步）。摘要另外帶 `exampleTargets`。
  *
  * **追溯矩陣的欄位**（11 §6〔共識：D142、D250〕）：「Scenario」欄（`scenarios`）列手寫的 Scenario；「Lifecycle」欄（`lifecycle`）列
  * 這條 Rule 的錨點，invariant 錨點標「衍生路徑的證據」、permission 錨點標「事件可達」。決策表和「其他」兩種依據沒有對應的欄，標在
@@ -696,7 +696,7 @@ async function workspaceExamples(index: DerivedIndex, budget = EXAMPLES_VALIDATE
 		}
 	}
 	for (const [key, counts] of tally) invariants.set(key, { ...invariants.get(key)!, ...counts })
-	return { scenarios, invariants, facts: [...scenarios.values()].flatMap(analysis => analysis.facts), targets: indexExampleTargets(scenarios, unchecked) }
+	return { scenarios, invariants, facts: [...scenarios.values()].flatMap(analysis => analysis.facts), targets: indexExampleTargets(scenarios) }
 }
 
 /**
@@ -840,7 +840,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 			findings.push(finding)
 			uncoveredBoundaries.push(finding)
 		}
-		const exampleTargets = withSuggestions(ruleExampleTargets(world, nodeId, item, examples.targets, { ...(table ? { unreachableBranches: table.unreachable } : {}), invariantIndexed: key => examples.invariants.has(key) }), uncoveredBoundaries)
+		const exampleTargets = withBoundaryFindings(ruleExampleTargets(world, nodeId, item, examples.targets, { ...(table ? { unreachableBranches: table.unreachable } : {}), invariantIndexed: key => examples.invariants.has(key) }), uncoveredBoundaries)
 
 		const normalization = ruleNormalization(item, world)
 		if (normalization.hint) findings.push({ kind: 'information', code: NORMALIZATION_HINT_CODE, nodeId, nodeKind: 'rule', file: resource.file, path: '/statement', message: normalizationHintMessage(nodeId, normalization.unchecked) })
@@ -888,18 +888,15 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 }
 
 /**
- * 沒命中的門檻附上邊界覆蓋的建議的例子列（11 §6「缺口」〔共識：D455〕：推得出候選輸入時沿用建議的例子列，D347）：同一個比較的切換點上的建議，落在門檻的兩側。建議沒找
- * （抽樣預算用完）時標 `suggestionsSkipped`。決策表分支不附：儲存格切換點的建議只讓那一欄落在端點上，其他欄是抽樣填的，不一定命中那個分支（例如 `first` 時被前面的規則
- * 蓋過），附上會讓人以為補了就命中。
+ * 沒命中、還沒檢查的門檻指向邊界覆蓋的 `example.boundary_uncovered`（11 §6「缺口」〔共識：D455〕：推得出候選輸入時沿用建議的例子列，D347）：同一條 Rule 的 `findings`
+ * 裡同一個比較的那一筆帶建議的例子列，目標只標 `boundaryFinding`，不另外複製一份。決策表分支不指（owner 2026-12-19 確認先不附，只指出目標）：儲存格切換點的建議
+ * 只讓那一欄落在端點上，其他欄是抽樣填的，不一定命中那個分支。
  */
-function withSuggestions(targets: RuleExampleTargets, uncovered: readonly CoverageFinding[]): RuleExampleTargets {
-	if (uncovered.length === 0 || !targets.targets.some(target => target.result === 'not_hit' || target.result === 'unchecked')) return targets
+function withBoundaryFindings(targets: RuleExampleTargets, uncovered: readonly CoverageFinding[]): RuleExampleTargets {
+	if (uncovered.length === 0) return targets
 	const attach = (target: ExampleTarget): ExampleTarget => {
-		if (target.result !== 'not_hit' && target.result !== 'unchecked') return target
-		const related = target.kind === 'threshold' ? uncovered.filter(finding => finding.path === target.path && finding.target === target.definition) : []
-		if (related.length === 0) return target
-		const suggestions = related.flatMap(finding => finding.suggestions ?? [])
-		return { ...target, ...(suggestions.length > 0 ? { suggestions } : {}), ...(related.some(finding => finding.suggestionsSkipped === true) ? { suggestionsSkipped: true as const } : {}) }
+		if (target.kind !== 'threshold' || (target.result !== 'not_hit' && target.result !== 'unchecked')) return target
+		return uncovered.some(finding => finding.path === target.path && finding.target === target.definition) ? { ...target, boundaryFinding: true } : target
 	}
 	return { ...targets, targets: targets.targets.map(attach) }
 }

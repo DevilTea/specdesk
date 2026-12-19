@@ -2567,7 +2567,8 @@
       "targetsNone": "none",
       "targetCount": "{result}: {count}",
       "textOnly": "Text only: no target the examples can check (not modeled, or check it by hand)",
-      "targetRows": "{scenario}: {result} (rows: {count})",
+      "targetScenario": "{scenario}: {counts}",
+      "targetRowCount": "{result} (rows: {count})",
       "targetResultSeparator": ": ",
       "targetSuggestions": "Suggested example rows: {count} (fill in the expected values from the requirement)"
     },
@@ -2576,8 +2577,16 @@
       "predicate": "Predicate",
       "threshold": "Threshold",
       "decision_branch": "Decision table branch",
-      "guard": "Conditional event",
+      "guard": "Conditional event setting",
       "invariant_anchor": "Invariant anchor"
+    },
+    "targetPassed": {
+      "formula": "Expected values match",
+      "predicate": "Expected values match",
+      "threshold": "Expected values through it match",
+      "decision_branch": "Expected values through it match",
+      "guard": "The decision table produces this event",
+      "invariant_anchor": "The Predicate holds"
     },
     "targetResult": {
       "not_hit": "Not hit",
@@ -2585,6 +2594,7 @@
       "unreachable": "Proved unreachable",
       "no_expected": "No expected value",
       "not_evaluable": "Cannot compute",
+      "inconclusive": "Inconclusive: a related row mismatches",
       "mismatch": "Mismatch",
       "passed": "Passed"
     },

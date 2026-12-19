@@ -2,7 +2,7 @@ import type { Interval } from '../core/lattice'
 import type { SourcePath } from '../core/types'
 import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
-import type { ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionScalarType } from './types'
+import type { ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType } from './types'
 import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
@@ -131,6 +131,10 @@ interface Evaluator {
 	readonly comparisons?: ExpressionComparisonRecord[]
 	/** 有要求時記下走到的每個 `if` 分支；key 是位置加分支，同一個分支只記一次。 */
 	readonly branches?: Map<string, ExpressionBranchRecord>
+	/** 有要求時記下每個公式、Predicate 的本體實際讀到的公式和 Predicate；key 是兩端，同一組只記一次。 */
+	readonly reads?: Map<string, ExpressionReadRecord>
+	/** 正在求本體的公式或 Predicate（記 `reads` 用）。 */
+	owner?: ExpressionDefinitionRef
 	/** 性質的 `holds`：`run: "followUp"` 的引用讀這一份（第二組輸入）。 */
 	readonly followUp?: Evaluator
 	work: number
@@ -176,8 +180,10 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 	}
 	if ('noun' in node)
 		return runOf(node, state).inputs.get(node.noun) as Value
-	if ('formula' in node)
+	if ('formula' in node) {
+		noteRead(state, 'formula', node.formula)
 		return formulaValue(node.formula, runOf(node, state))
+	}
 	if ('field' in node)
 		return item!.values[node.field]!
 	switch (node.op) {
@@ -248,8 +254,10 @@ function equal(a: Value, b: Value): boolean {
 
 function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, state: Evaluator, item?: Item): boolean {
 	tick(state, path)
-	if ('predicate' in predicate)
+	if ('predicate' in predicate) {
+		noteRead(state, 'predicate', predicate.predicate)
 		return predicateValue(predicate.predicate, runOf(predicate, state))
+	}
 	switch (predicate.op) {
 		case 'all':
 			return predicate.args.every((arg, index) => evaluatePredicate(arg, [...path, 'args', index], state, item))
@@ -284,6 +292,29 @@ function shown(value: Value): string | boolean {
 	return value.kind === 'number' ? plain(value.value) : value.value
 }
 
+/** 記下正在求本體的公式或 Predicate 讀到另一個（有要求 `reads` 時）。 */
+function noteRead(state: Evaluator, kind: ExpressionDefinitionRef['kind'], name: string): void {
+	if (!state.reads || !state.owner)
+		return
+	const key = `${state.owner.kind}:${state.owner.name}\u0000${kind}:${name}`
+	if (!state.reads.has(key))
+		state.reads.set(key, { from: state.owner, to: { kind, name } })
+}
+
+/** 求一個公式或 Predicate 的本體：期間的引用記在它名下（`reads`）。 */
+function owning<T>(state: Evaluator, owner: ExpressionDefinitionRef, run: () => T): T {
+	if (!state.reads)
+		return run()
+	const previous = state.owner
+	state.owner = owner
+	try {
+		return run()
+	}
+	finally {
+		state.owner = previous
+	}
+}
+
 function formulaValue(name: string, state: Evaluator): Value {
 	const known = state.formulas.get(name)
 	if (known instanceof Failure)
@@ -292,7 +323,7 @@ function formulaValue(name: string, state: Evaluator): Value {
 		return known
 	const formula = state.compiled.definition.formulas![name]!
 	try {
-		const value = evaluateNode(formula.expression, ['formulas', name, 'expression'], state)
+		const value = owning(state, { kind: 'formula', name }, () => evaluateNode(formula.expression, ['formulas', name, 'expression'], state))
 		const type = formula.type
 		if (value.kind === 'number' && type.type !== 'boolean' && type.type !== 'enum' && !intervalContains(rangeOf(type), plain(value.value)))
 			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], `${name} is outside ${type.min ?? '-∞'}..${type.max ?? '∞'}`))
@@ -313,7 +344,7 @@ function predicateValue(name: string, state: Evaluator): boolean {
 	if (known !== undefined)
 		return known
 	try {
-		const value = evaluatePredicate(state.compiled.definition.predicates![name]!.predicate, ['predicates', name, 'predicate'], state)
+		const value = owning(state, { kind: 'predicate', name }, () => evaluatePredicate(state.compiled.definition.predicates![name]!.predicate, ['predicates', name, 'predicate'], state))
 		state.predicates.set(name, value)
 		return value
 	}
@@ -378,7 +409,8 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 		return { success: false, diagnostics: read as readonly ExpressionDiagnostic[] }
 	const comparisons: ExpressionComparisonRecord[] = []
 	const branches = new Map<string, ExpressionBranchRecord>()
-	const state: Evaluator = { compiled, inputs: read, formulas: new Map(), predicates: new Map(), work: 0, ...(request.comparisons ? { comparisons } : {}), ...(request.branches ? { branches } : {}) }
+	const reads = new Map<string, ExpressionReadRecord>()
+	const state: Evaluator = { compiled, inputs: read, formulas: new Map(), predicates: new Map(), work: 0, ...(request.comparisons ? { comparisons } : {}), ...(request.branches ? { branches } : {}), ...(request.reads ? { reads } : {}) }
 	// 先照「被引用的先」的順序算好要用到的公式和 Predicate，之後的引用都是快取，遞迴不會沿著引用鏈變深。
 	const pending = new Set<string>()
 	for (const name of formulas) {
@@ -403,7 +435,7 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 	const predicateResults: Record<string, ExpressionItemResult<boolean>> = Object.create(null)
 	for (const name of predicates)
 		predicateResults[name] = item(() => predicateValue(name, state))
-	return { success: true, formulas: formulaResults, predicates: predicateResults, ...(request.comparisons ? { comparisons } : {}), ...(request.branches ? { branches: [...branches.values()] } : {}) }
+	return { success: true, formulas: formulaResults, predicates: predicateResults, ...(request.comparisons ? { comparisons } : {}), ...(request.branches ? { branches: [...branches.values()] } : {}), ...(request.reads ? { reads: [...reads.values()] } : {}) }
 }
 
 /** 值放不放得進這個型別的範圍；型別檢查已經保證種類、幣別和小數位數，所以只剩範圍要看。 */

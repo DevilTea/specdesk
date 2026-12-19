@@ -198,7 +198,7 @@ describe('test-basis coverage (P1-15; 11 §6, D264)', () => {
 		for (const evidence of several.evidence) expect(evidence.claim.length).toBeGreaterThan(0)
 
 		expect(report.columns).toEqual(['scenario', 'lifecycle'])
-		expect(report.summary).toEqual({ counted: 16, covered: 8, gaps: 8, byLevel: { structure: 5, examples: 0, sampled: 0, proved: 3 }, normalization: { counted: 16, structured: 13, notNeeded: 0, hints: 0 }, exampleTargets: { counts: { not_hit: 9, unchecked: 0, unreachable: 0, no_expected: 0, not_evaluable: 0, mismatch: 0, passed: 0 }, textOnly: 11 } })
+		expect(report.summary).toEqual({ counted: 16, covered: 8, gaps: 8, byLevel: { structure: 5, examples: 0, sampled: 0, proved: 3 }, normalization: { counted: 16, structured: 13, notNeeded: 0, hints: 0 }, exampleTargets: { counts: { not_hit: 9, unchecked: 0, unreachable: 0, no_expected: 0, not_evaluable: 0, inconclusive: 0, mismatch: 0, passed: 0 }, textOnly: 11 } })
 	})
 
 	it('marks each covered Rule with its strongest evidence level and counts the covered Rules by it, without changing what counts as covered (D451 (6); D264, D306)', async () => {
