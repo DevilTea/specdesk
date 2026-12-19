@@ -3,7 +3,8 @@
 // 標示寫在轉移單位的標題上：整章寫在 H1，一節寫在那一節的 H2、H3。
 // - 〔已轉移：specdesk-spec <commit>〕：凍結。內容以規格為準，RFC 這一節不再改；內容的 sha256 記在清單（docs/rfc/migrated-frozen.json）。
 // - 〔已轉移、待同步：specdesk-spec <commit>〕：已經轉移，但 RFC 之後又改了、規格還沒跟上（spec-migration-record §4.7），同步的變更集 merge 之前還能改，不比對清單。
-// 範圍是這個標題到下一個同級或更高級的標題之前（H1 是整個檔案），包含標題那一行和底下的小節，不含結尾的空行。
+// 範圍是這個標題到下一個同級或更高級的標題之前（H1 是整個檔案），包含標題那一行和底下的小節，不含結尾的空行；換行統一成 LF。
+// 標記只收 H1–H3；凍結的範圍裡不能再有已轉移的標記（凍結的內容整段以規格為準，裡面不會有還能改的部分）。
 import { createHash } from 'node:crypto'
 
 export const FROZEN = '已轉移'
@@ -46,7 +47,7 @@ export function migratedSections(text) {
     if (h) headings.push({ line: i, level: h[1].length })
     const found = markersOf(line).map(migratedMarker).filter(Boolean)
     if (found.length === 0) return
-    if (!h) return problems.push({ line: i, message: `〔${found[0].kind}〕只能標在標題上` })
+    if (!h || h[1].length > 3) return problems.push({ line: i, message: `〔${found[0].kind}〕只能標在 H1–H3 的標題上` })
     if (found.length > 1) return problems.push({ line: i, message: '一個標題只能有一個〔已轉移〕標記' })
     const note = found[0].note.match(NOTE)
     if (!note) return problems.push({ line: i, message: `〔${found[0].kind}〕的說明要寫成「specdesk-spec <commit>」` })
@@ -54,7 +55,11 @@ export function migratedSections(text) {
   })
   const sections = marked.map((m) => {
     const next = headings.find((h) => h.line > m.line && h.level <= m.level)
-    const body = lines.slice(m.line, next ? next.line : lines.length)
+    const end = next ? next.line : lines.length
+    if (m.kind === FROZEN) {
+      for (const inner of marked) if (inner.line > m.line && inner.line < end) problems.push({ line: inner.line, message: `凍結的章節（第 ${m.line + 1} 行）裡不能再標〔${inner.kind}〕` })
+    }
+    const body = lines.slice(m.line, end)
     while (body.length > 1 && body.at(-1).trim() === '') body.pop()
     return { line: m.line, kind: m.kind, commit: m.commit, heading: headingKey(lines[m.line]), sha256: sha256(body.join('\n')) }
   })

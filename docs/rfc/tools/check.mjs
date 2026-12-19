@@ -110,9 +110,17 @@ const FROZEN_LIST = path.join(root, 'migrated-frozen.json')
 const designDocs = designFiles.map((f) => ({ file: rel(f), text: fs.readFileSync(f, 'utf8') }))
 if (process.argv.includes('--update-frozen')) {
   const manifest = JSON.parse(fs.readFileSync(FROZEN_LIST, 'utf8'))
+  const key = (e) => `${e.file} ${e.heading}`
+  const before = new Map(manifest.sections.map((e) => [key(e), e]))
   manifest.sections = frozenEntries(designDocs)
+  const after = new Map(manifest.sections.map((e) => [key(e), e]))
   fs.writeFileSync(FROZEN_LIST, JSON.stringify(manifest, null, 2) + '\n')
-  console.log(`已重寫 ${rel(FROZEN_LIST)}：${manifest.sections.length} 節`)
+  const changes = [
+    ...[...after].filter(([k]) => !before.has(k)).map(([k]) => `  新增：${k}`),
+    ...[...before].filter(([k]) => !after.has(k)).map(([k]) => `  移除：${k}`),
+    ...[...after].filter(([k, e]) => before.has(k) && (before.get(k).sha256 !== e.sha256 || before.get(k).commit !== e.commit)).map(([k]) => `  改變：${k}`),
+  ]
+  console.log(`已重寫 ${rel(FROZEN_LIST)}：${manifest.sections.length} 節${changes.length ? '\n' + changes.join('\n') : '，沒有改變'}`)
 }
 for (const p of frozenProblems(designDocs, JSON.parse(fs.readFileSync(FROZEN_LIST, 'utf8')))) {
   errors.push(p.line === undefined ? `${p.file} ${p.message}` : `${p.file}:${p.line + 1} ${p.message}`)
