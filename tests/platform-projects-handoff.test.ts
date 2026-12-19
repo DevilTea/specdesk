@@ -44,7 +44,7 @@ import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { createCurrentWorkspace } from './support/workspace-layout'
 
 // 驗收依據（W-03h1，docs/plan/phase-1.md 的 W-03h1 列和 P1-16；18 §2、§2.1，24 §1，29 §8）。這個檔案測接線：來源從 Git 讀、留言串從資料庫
-// 和歸檔讀、專案狀態、HTTP 路由和 MCP 的 `get_implementation_context`。範圍怎麼展開、`pinned` 和 `readiness` 的規則本身在
+// 和歸檔讀、專案狀態、HTTP 路由和 MCP 的 `get_spec_materials`（D461 之前叫 `get_implementation_context`）。範圍怎麼展開、`pinned` 和 `readiness` 的規則本身在
 // handoff-context.test.ts。
 // (1) 「從變更集產生的交接標明『未核准』」（D84）；長期分支的交接是已經 merge 的內容。HTTP 一次輸出整份，MCP 分頁加 `uri`（D78）。
 // (2) 「範圍內有 open 的阻擋性留言串時 `readiness.blocking` 不是空的；範圍內有 unique 下矛盾的決策表時 `readiness.blocking` 不是空的；
@@ -308,24 +308,24 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 			expect((await onMainOf(ids.f!)).contextId).toBe(whole.contextId)
 
 			// MCP：第一頁帶整份的表頭和第一批項目，之後每一頁只帶項目；全部接起來和 HTTP 的那一份相同。
-			expect((await client.listTools()).tools.map(item => item.name)).toContain('get_implementation_context')
-			const first = await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f, limit: 3 })
+			expect((await client.listTools()).tools.map(item => item.name)).toContain('get_spec_materials')
+			const first = await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, limit: 3 })
 			expect(first.isError, JSON.stringify(first.body)).toBe(false)
 			const { items: firstItems, nextCursor, ...header } = first.body
 			const { items: wholeItems, ...wholeHeader } = whole
 			expect(header).toEqual(wholeHeader)
 			expect(firstItems).toEqual(wholeItems.slice(0, 3))
-			const second = await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f, limit: 3, cursor: nextCursor })
+			const second = await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, limit: 3, cursor: nextCursor })
 			expect(Object.keys(second.body).sort()).toEqual(['contextId', 'items', 'nextCursor', 'totalItems'])
-			const third = await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f, limit: 3, cursor: second.body.nextCursor })
+			const third = await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, limit: 3, cursor: second.body.nextCursor })
 			expect(third.body).toEqual({ contextId: whole.contextId, items: wholeItems.slice(6), totalItems: 7 })
 			expect([...firstItems, ...second.body.items, ...third.body.items]).toEqual(wholeItems)
 			// 變更集的預覽在 MCP 上也標明未核准。
-			expect((await tool(client, 'get_implementation_context', { at: { changeSetId }, scope: ids.f })).body).toMatchObject({ contextId: preview.contextId, provenance: { approval: 'unapproved', preview: true } })
+			expect((await tool(client, 'get_spec_materials', { at: { changeSetId }, scope: ids.f })).body).toMatchObject({ contextId: preview.contextId, provenance: { approval: 'unapproved', preview: true } })
 
 			// 內容用 `uri` 按需讀取（HTTP 和 MCP 同一個服務）；`detail: full` 直接帶內容。
 			const r2 = wholeItems.find((item: Json) => item.ref === ids.r2)
-			const read = await tool(client, 'get_implementation_context', { uri: r2.uri })
+			const read = await tool(client, 'get_spec_materials', { uri: r2.uri })
 			expect(read).toMatchObject({ isError: false, body: { contextId: whole.contextId, gitCommit: main, ref: ids.r2, kind: 'rule', changed: false } })
 			expect(read.body.digest).toBe(whole.pinned.resources.find((resource: Json) => resource.ref === ids.r2).digest)
 			expect(read.body.content).toMatchObject({ revision: expect.any(String), data: { parent: ids.f, decisionTable: { key: 'access' } } })
@@ -341,24 +341,24 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 			expect(whole.definitions.map((definition: Json) => [definition.key, definition.kind, definition.holder]).sort()).toEqual([['access', 'decisionTable', ids.r2], ['night', 'decisionTable', ids.r3]])
 			expect(whole.assumptions).toHaveLength(3)
 			const pinnedOf = (ref: string) => whole.pinned.resources.find((resource: Json) => resource.ref === ref)
-			const door = await tool(client, 'get_implementation_context', { uri: whole.lifecycles[0].uri })
+			const door = await tool(client, 'get_spec_materials', { uri: whole.lifecycles[0].uri })
 			expect(door).toMatchObject({ isError: false, body: { contextId: whole.contextId, ref: ids.door, kind: 'lifecycle', changed: false, digest: pinnedOf(ids.door!).digest } })
 			expect(door.body.content).toMatchObject({ revision: expect.any(String), data: { root: 'door' }, lifecycle: { status: 'complete' }, lifecycleViews: { enabled: { events: ['open', 'close'], total: 2 }, derivedPaths: { status: 'complete' } } })
 			expect(full.lifecycles[0].content).toEqual(door.body.content)
 			const access = whole.definitions.find((definition: Json) => definition.key === 'access')
 			expect(pinnedOf(access.ref)).toMatchObject({ kind: 'decisionTable', holder: ids.r2 })
-			const table = await tool(client, 'get_implementation_context', { uri: access.uri })
+			const table = await tool(client, 'get_spec_materials', { uri: access.uri })
 			expect(table).toMatchObject({ isError: false, body: { ref: access.ref, kind: 'decisionTable', changed: false, digest: pinnedOf(access.ref).digest, content: { data: { decisionTable: { key: 'access' } }, diagnostics: [] } } })
 			expect(table.body.content.analysis).toBeDefined()
 			expect(full.definitions.find((definition: Json) => definition.key === 'access').content).toEqual(table.body.content)
 			expect(await call('GET', `/api/projects/${spec.slug}/handoff/node?${new URLSearchParams({ uri: access.uri }).toString()}`, adminHeaders)).toEqual({ status: 200, body: table.body })
-			expect(await tool(client, 'get_implementation_context', { uri: whole.nouns[0].uri })).toMatchObject({ isError: false, body: { ref: ids.role, kind: 'noun', changed: false, content: { noun: { type: 'enum(2)' } } } })
+			expect(await tool(client, 'get_spec_materials', { uri: whole.nouns[0].uri })).toMatchObject({ isError: false, body: { ref: ids.role, kind: 'noun', changed: false, content: { noun: { type: 'enum(2)' } } } })
 			expect(whole.lifecycles[0]).not.toHaveProperty('content')
 			// 只列參照的節點、Story 也能用 `uri` 讀。
-			const story = await tool(client, 'get_implementation_context', { uri: whole.stories[0].uri })
+			const story = await tool(client, 'get_spec_materials', { uri: whole.stories[0].uri })
 			expect(story).toMatchObject({ isError: false, body: { ref: ids.st, kind: 'story' } })
 			const reference = whole.references.find((item: Json) => item.ref === ids.c)
-			expect(await tool(client, 'get_implementation_context', { uri: reference.uri })).toMatchObject({ isError: false, body: { ref: ids.c, kind: 'feature' } })
+			expect(await tool(client, 'get_spec_materials', { uri: reference.uri })).toMatchObject({ isError: false, body: { ref: ids.c, kind: 'feature' } })
 			expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${changeSetId}/abandon`, adminHeaders)).status).toBe(200)
 		}
 		finally { await client.close() }
@@ -400,7 +400,7 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 				expect(entry.preExisting === true, JSON.stringify(entry)).toBe(same[0].preExisting === true)
 			}
 			// MCP 的第一頁帶同一份 `readiness`。
-			expect((await tool(client, 'get_implementation_context', { at: { changeSetId }, scope: ids.x })).body.readiness).toEqual(visitors.readiness)
+			expect((await tool(client, 'get_spec_materials', { at: { changeSetId }, scope: ids.x })).body.readiness).toEqual(visitors.readiness)
 
 			// 長期分支：沒有 `base`，不標。
 			const onMain = await onMainOf(ids.x!)
@@ -490,7 +490,7 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 		try {
 			const first = await onMainOf(ids.f!)
 			const known = { contextId: first.contextId as string, gitCommit: first.pinned.gitCommit as string }
-			const page = await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f, limit: 1 })
+			const page = await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, limit: 1 })
 			const uriOf = (ref: string) => first.items.find((item: Json) => item.ref === ref).uri as string
 
 			// 和交接無關的修改（訪客登記的 Rule）：commit 變了，交接還是同一份，不標過期。
@@ -498,7 +498,7 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 			const same = await onMainOf(ids.f!, known)
 			expect(same).toMatchObject({ contextId: known.contextId, pinned: { gitCommit: unrelated } })
 			expect(same).not.toHaveProperty('stale')
-			expect((await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f, limit: 1, cursor: page.body.nextCursor })).body).not.toHaveProperty('stale')
+			expect((await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, limit: 1, cursor: page.body.nextCursor })).body).not.toHaveProperty('stale')
 
 			// r1 的主張改了：digest 不同，之前那一份過期。只給 contextId 時只標過期；再給之前的 gitCommit 時列出差別。
 			await pushToMain(engine => updateRule(engine, ids.r1!, data => ({ ...data, statement: [{ text: '鎖上的門要先解鎖。' }] })))
@@ -510,10 +510,10 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 			// 不帶之前的 contextId 就沒有東西可以比：不標。
 			expect(await onMainOf(ids.f!)).not.toHaveProperty('stale')
 			// 之前那一份的 cursor、`uri` 也帶著它的 contextId：一樣標過期；`uri` 另外說這個節點自己有沒有變。
-			const stalePage = await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f, limit: 1, cursor: page.body.nextCursor, gitCommit: known.gitCommit })
+			const stalePage = await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, limit: 1, cursor: page.body.nextCursor, gitCommit: known.gitCommit })
 			expect(stalePage.body).toMatchObject({ contextId: changed.contextId, stale: { contextId: known.contextId, changes: r1Changed } })
-			expect(await tool(client, 'get_implementation_context', { uri: uriOf(ids.r1!) })).toMatchObject({ isError: false, body: { ref: ids.r1, changed: true, contextId: changed.contextId, stale: { contextId: known.contextId } } })
-			expect(await tool(client, 'get_implementation_context', { uri: uriOf(ids.r2!), gitCommit: known.gitCommit })).toMatchObject({ isError: false, body: { ref: ids.r2, changed: false, stale: { contextId: known.contextId, changes: r1Changed } } })
+			expect(await tool(client, 'get_spec_materials', { uri: uriOf(ids.r1!) })).toMatchObject({ isError: false, body: { ref: ids.r1, changed: true, contextId: changed.contextId, stale: { contextId: known.contextId } } })
+			expect(await tool(client, 'get_spec_materials', { uri: uriOf(ids.r2!), gitCommit: known.gitCommit })).toMatchObject({ isError: false, body: { ref: ids.r2, changed: false, stale: { contextId: known.contextId, changes: r1Changed } } })
 			// 讀不到的 commit、不是那一份的 commit：只標過期，不列差別；不是完整的 commit ID 是輸入錯誤。
 			expect((await onMainOf(ids.f!, { contextId: known.contextId, gitCommit: '0'.repeat(40) })).stale).toEqual({ contextId: known.contextId })
 			expect((await onMainOf(ids.f!, { contextId: 'hc1-00000000000000000000000000000000', gitCommit: known.gitCommit })).stale).toEqual({ contextId: 'hc1-00000000000000000000000000000000' })
@@ -550,6 +550,68 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 		finally { await client.close() }
 	})
 
+	// Issue #269（18 §2「材料種類」，D461）：工具改名為 `get_spec_materials`，舊名不列出、呼叫時拒絕並指向新名；`materials` 只帶選到的材料，
+	// `uri` 記得材料清單，過期只看選到的材料。規則本身在 handoff-context.test.ts。
+	it('serves get_spec_materials with optional materials, and refuses the old get_implementation_context with a pointer to the new name (Issue #269; D461)', async () => {
+		const client = await connect(spec.slug, await createToken(spec.slug, adminHeaders, []))
+		try {
+			const names = (await client.listTools()).tools.map(item => item.name)
+			expect(names).toContain('get_spec_materials')
+			expect(names).not.toContain('get_implementation_context')
+			const old = await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f })
+			expect(old).toMatchObject({ isError: true, body: { status: 'blocked', code: 'tool.renamed' } })
+			expect(old.body.message).toContain('get_spec_materials')
+
+			const whole = (await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f })).body
+			const picked = await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, materials: ['scenarios', 'rules'], limit: 2 })
+			expect(picked.isError, JSON.stringify(picked.body)).toBe(false)
+			expect(Object.keys(picked.body).sort()).toEqual(['assumptions', 'authority', 'contextId', 'items', 'nextCursor', 'pinned', 'provenance', 'references', 'scope', 'stories', 'totalItems'])
+			expect(picked.body).toMatchObject({ scope: whole.scope, provenance: whole.provenance, references: whole.references.map((reference: Json) => ({ ...reference, uri: expect.any(String) })), pinned: { gitCommit: whole.pinned.gitCommit, nodes: whole.pinned.nodes } })
+			expect(picked.body.contextId).not.toBe(whole.contextId)
+			// 門禁沒有範例資料；Lifecycle（s1 走的門）、名詞和決策表沒選，不 pin。
+			const kept = whole.pinned.resources.filter((resource: Json) => !['lifecycle', 'noun', 'decisionTable', 'formula', 'predicate'].includes(resource.kind))
+			expect(picked.body.pinned.resources).toEqual(kept)
+			expect(picked.body.totalItems).toBe(whole.totalItems)
+			const rest = await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, materials: ['rules', 'scenarios'], cursor: picked.body.nextCursor })
+			expect(rest.body).not.toHaveProperty('stale')
+			expect([...picked.body.items, ...rest.body.items].map((item: Json) => item.ref)).toEqual(whole.items.map((item: Json) => item.ref))
+			const onlyRules = (await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, materials: ['rules'] })).body
+			expect(onlyRules.items.map((item: Json) => item.kind)).not.toContain('scenario')
+			expect((await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, materials: ['readiness'] })).body.readiness).toEqual(whole.readiness)
+
+			// `uri` 帶著材料清單：讀回同一份、不標過期；沒選的材料的節點不在這份交接裡（HTTP 讀 `uri` 也一樣）。
+			const rule = picked.body.items.find((item: Json) => item.kind === 'rule')
+			expect(await tool(client, 'get_spec_materials', { uri: rule.uri })).toMatchObject({ isError: false, body: { contextId: picked.body.contextId, ref: rule.ref, changed: false } })
+			expect((await tool(client, 'get_spec_materials', { uri: rule.uri })).body).not.toHaveProperty('stale')
+			const door = new URL(rule.uri as string)
+			door.searchParams.set('ref', ids.door!)
+			door.searchParams.delete('digest')
+			expect(await tool(client, 'get_spec_materials', { uri: door.toString() })).toMatchObject({ isError: true, body: { code: 'handoff.ref_not_in_context' } })
+			expect(await call('GET', `/api/projects/${spec.slug}/handoff/node?${new URLSearchParams({ uri: door.toString() }).toString()}`, adminHeaders)).toMatchObject({ status: 404, body: { code: 'handoff.ref_not_in_context' } })
+			const lifecycles = (await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, materials: ['lifecycles'] })).body
+			expect(await tool(client, 'get_spec_materials', { uri: lifecycles.lifecycles[0].uri })).toMatchObject({ isError: false, body: { ref: ids.door, kind: 'lifecycle', changed: false } })
+
+			// 空陣列、不認得的種類（還沒有測試案例模組，所以 `tests` 也不認得）、和 `uri` 一起給：輸入錯誤。
+			for (const materials of [[], ['bogus'], ['tests'], 'rules'])
+				expect(await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, materials }), JSON.stringify(materials)).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await tool(client, 'get_spec_materials', { uri: rule.uri, materials: ['rules'] })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+
+			// 過期只看選到的材料：只要 Rule 時，Scenario 改了不過期；Rule 改了過期，差別只列 Rule。
+			const known = { contextId: onlyRules.contextId as string, gitCommit: onlyRules.pinned.gitCommit as string }
+			await pushToMain(async (engine) => {
+				const data = await stored(engine, 'scenario', ids.s1!)
+				await write(engine, [{ op: 'update', id: ids.s1!, data: { ...data, title: '鎖上之後再刷一次卡' } }], { [ids.s1!]: await revisionOf(engine, 'scenario', ids.s1!) })
+			})
+			const afterScenario = await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, materials: ['rules'], ...known })
+			expect(afterScenario.body.contextId).toBe(known.contextId)
+			expect(afterScenario.body).not.toHaveProperty('stale')
+			expect((await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, materials: ['scenarios'], contextId: (await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, materials: ['scenarios'] })).body.contextId })).body).not.toHaveProperty('stale')
+			await pushToMain(engine => updateRule(engine, ids.r3!, data => ({ ...data, statement: [{ text: '夜間只有管理員和保全可以開門。' }] })))
+			expect((await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, materials: ['rules'], ...known })).body.stale).toEqual({ contextId: known.contextId, pinnedAt: known.gitCommit, changes: { nodes: { added: [], removed: [] }, resources: { changed: [{ ref: ids.r3, kind: 'rule' }], added: [], removed: [] } } })
+		}
+		finally { await client.close() }
+	})
+
 	it('follows the project state for reading, and refuses a bad source, scope, cursor or uri with the same code over HTTP and MCP (acceptance 1 and 4; 29 §8, D84)', async () => {
 		const projects = await getProjectService()
 		// 設定中、未初始化：拒絕讀取交接。
@@ -559,8 +621,8 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 		expect(await call('GET', `/api/projects/${fresh.slug}/handoff/node?${new URLSearchParams({ uri: 'specdesk://handoff?branch=main' }).toString()}`, adminHeaders)).toMatchObject({ status: 409, body: { code: 'project.uninitialized' } })
 		const freshClient = await connect(fresh.slug, await createToken(fresh.slug, adminHeaders, []))
 		try {
-			expect((await freshClient.listTools()).tools.map(item => item.name)).not.toContain('get_implementation_context')
-			expect(await tool(freshClient, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f })).toMatchObject({ isError: true, body: { code: 'project.uninitialized' } })
+			expect((await freshClient.listTools()).tools.map(item => item.name)).not.toContain('get_spec_materials')
+			expect(await tool(freshClient, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f })).toMatchObject({ isError: true, body: { code: 'project.uninitialized' } })
 		}
 		finally { await freshClient.close() }
 
@@ -570,11 +632,11 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 			const current = (await onMainOf(ids.f!)).contextId
 			await projects.setCredentialsFailed(spec.projectId, true, cli, 'auth')
 			expect((await onMainOf(ids.f!)).contextId).toBe(current)
-			expect((await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f })).body.contextId).toBe(current)
+			expect((await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f })).body.contextId).toBe(current)
 			await projects.setCredentialsFailed(spec.projectId, false, cli)
 			await getServerRuntime().lifecycle.archive(spec.projectId, cli)
-			expect((await client.listTools()).tools.map(item => item.name)).toContain('get_implementation_context')
-			expect((await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f })).body.contextId).toBe(current)
+			expect((await client.listTools()).tools.map(item => item.name)).toContain('get_spec_materials')
+			expect((await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f })).body.contextId).toBe(current)
 			expect((await onMainOf(ids.f!)).contextId).toBe(current)
 			await getServerRuntime().lifecycle.unarchive(spec.projectId, cli)
 
@@ -582,19 +644,19 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 			const refused = async (query: Readonly<Record<string, string>>, args: Json, status: number, code: string) => {
 				const http = await handoff(query)
 				expect(http, JSON.stringify(query)).toMatchObject({ status, body: { code } })
-				const mcp = await tool(client, 'get_implementation_context', args)
+				const mcp = await tool(client, 'get_spec_materials', args)
 				expect(mcp.isError, JSON.stringify(args)).toBe(true)
 				expect(mcp.body).toEqual(http.body)
 			}
 			// 來源由呼叫端指定，沒有預設值（D84）：不給、兩個都給都是輸入錯誤。
 			expect(await handoff({ scope: ids.f! })).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
 			expect(await handoff({ scope: ids.f!, branch: 'main', changeSetId: 'x' })).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
-			expect(await tool(client, 'get_implementation_context', { scope: ids.f })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
-			expect(await tool(client, 'get_implementation_context', {})).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await tool(client, 'get_spec_materials', { scope: ids.f })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await tool(client, 'get_spec_materials', {})).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 			// tag 還不能當來源（D390）：`at` 沒有 tag 的寫法；把 tag 的名字寫在 `branch` 裡，它不是長期分支。
-			expect(await tool(client, 'get_implementation_context', { at: { tag: 'v1.0' }, scope: ids.f })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await tool(client, 'get_spec_materials', { at: { tag: 'v1.0' }, scope: ids.f })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 			expect(await handoff({ scope: ids.f!, tag: 'v1.0' })).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
-			expect(await tool(client, 'get_implementation_context', { uri: first(await onMainOf(ids.f!)).uri, scope: ids.f })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await tool(client, 'get_spec_materials', { uri: first(await onMainOf(ids.f!)).uri, scope: ids.f })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 			// 不是長期分支、不在遠端上、不是開啟中的變更集。
 			git(spec.remote.workTree, 'push', '-q', 'origin', 'main:feature/x')
 			await getServerRuntime().fetcher.fetchNow(spec.projectId)
@@ -614,17 +676,17 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 			await refused({ scope: '01936b3e-7d2a-7c4e-8f00-0000000000ff', branch: 'main' }, { at: { branch: 'main' }, scope: '01936b3e-7d2a-7c4e-8f00-0000000000ff' }, 404, 'handoff.scope_not_found')
 			await refused({ scope: ids.role!, branch: 'main' }, { at: { branch: 'main' }, scope: ids.role }, 400, 'handoff.scope_kind')
 			// cursor 和 `uri`。
-			expect(await tool(client, 'get_implementation_context', { at: { branch: 'main' }, scope: ids.f, cursor: 'no-mark' })).toMatchObject({ isError: true, body: { code: 'handoff.invalid_cursor' } })
+			expect(await tool(client, 'get_spec_materials', { at: { branch: 'main' }, scope: ids.f, cursor: 'no-mark' })).toMatchObject({ isError: true, body: { code: 'handoff.invalid_cursor' } })
 			const node = (uri: string) => call('GET', `/api/projects/${spec.slug}/handoff/node?${new URLSearchParams({ uri }).toString()}`, adminHeaders)
 			const badUri = await node('https://example.test/handoff')
 			expect(badUri).toMatchObject({ status: 400, body: { code: 'handoff.invalid_uri' } })
-			expect((await tool(client, 'get_implementation_context', { uri: 'https://example.test/handoff' })).body).toEqual(badUri.body)
+			expect((await tool(client, 'get_spec_materials', { uri: 'https://example.test/handoff' })).body).toEqual(badUri.body)
 			// 交接裡沒有的節點：拿範圍內節點的 `uri` 換成範圍外的節點。
 			const good = new URL(first(await onMainOf(ids.f!)).uri as string)
 			good.searchParams.set('ref', ids.x1!)
 			const outside = await node(good.toString())
 			expect(outside).toMatchObject({ status: 404, body: { code: 'handoff.ref_not_in_context' } })
-			expect((await tool(client, 'get_implementation_context', { uri: good.toString() })).body).toEqual(outside.body)
+			expect((await tool(client, 'get_spec_materials', { uri: good.toString() })).body).toEqual(outside.body)
 		}
 		finally { await client.close() }
 	})
@@ -803,7 +865,7 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 		// MCP 讀到的是同一份。
 		const client = await connect(spec.slug, await createToken(spec.slug, adminHeaders, []))
 		try {
-			const overMcp = await tool(client, 'get_implementation_context', { at: main, scope: w })
+			const overMcp = await tool(client, 'get_spec_materials', { at: main, scope: w })
 			expect(overMcp.isError, JSON.stringify(overMcp.body)).toBe(false)
 			expect(overMcp.body.readiness).toEqual(after.readiness)
 			expect(overMcp.body.decisions).toEqual(after.decisions)

@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 
 import { createSpecdeskMcpHttpHandler, mcpAuthInfo } from '../src/mcp/server'
-import { MCP_TOOLS, toolCallRefusal, toolListed, type McpCallContext, type McpServices, type McpTool } from '../src/mcp/tools'
+import { MCP_TOOLS, RENAMED_MCP_TOOLS, toolCallRefusal, toolListed, type McpCallContext, type McpServices, type McpTool } from '../src/mcp/tools'
 import { AGENT_TOKEN_UNGRANTABLE_KEYS } from '../src/platform/projects/permissions'
 import type { OptionalModule } from '../src/platform/workspace/settings'
 import { closeServerRuntime, onServerRuntimeClose, startServerRuntime } from '../src/server/runtime'
@@ -55,8 +55,8 @@ describe('the MCP tool catalog (P0-17)', () => {
 	it('takes a changeSetId on every tool that acts on a change set; there is no default change set (D223)', () => {
 		// Review 留言串（P1-10）不綁分支和變更集（27 §1）：看的版本寫在 `at`，不是 `changeSetId` 參數。收件匣和 mention 的對象（P1-12）
 		// 是整個專案的。交接（W-03h1）和測試依據覆蓋（D425）的來源也寫在 `at`：長期分支或變更集，由呼叫端指定，沒有預設值（D84），所以什麼都不給時拒絕。
-		const projectWide = new Set(['get_identity', 'list_change_sets', 'open_change_set', 'list_change_set_backups', 'get_workspace_settings', 'list_review_threads', 'get_review_thread', 'open_review_thread', 'reply_review_thread', 'mark_review_thread_ready', 'reopen_review_thread', 'list_mention_targets', 'list_inbox', 'get_implementation_context', 'get_coverage'])
-		const handoff = MCP_TOOLS.find(item => item.name === 'get_implementation_context')!
+		const projectWide = new Set(['get_identity', 'list_change_sets', 'open_change_set', 'list_change_set_backups', 'get_workspace_settings', 'list_review_threads', 'get_review_thread', 'open_review_thread', 'reply_review_thread', 'mark_review_thread_ready', 'reopen_review_thread', 'list_mention_targets', 'list_inbox', 'get_spec_materials', 'get_coverage'])
+		const handoff = MCP_TOOLS.find(item => item.name === 'get_spec_materials')!
 		expect(handoff.input.safeParse({}).success).toBe(false)
 		expect(handoff.input.safeParse({ scope: 'f' }).success).toBe(false)
 		expect(handoff.input.safeParse({ at: { branch: 'main' }, scope: 'f' }).success).toBe(true)
@@ -163,8 +163,16 @@ describe('the MCP tool catalog (P0-17)', () => {
 		// 衍生的 Scenario（P1-22，24 §1）：只讀、不寫入，所有成員都能用。
 		for (const name of ['get_derived_scenarios', 'replay_event_path']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
 		// 交接（W-03h1，24 §1）：只讀，所有成員都能用（D122）。
-		expect(toolListed(byName('get_implementation_context'), context({ permissions: [] }))).toBe(true)
-		expect(byName('get_implementation_context')).toMatchObject({ readOnly: true, operation: 'content.read' })
+		expect(toolListed(byName('get_spec_materials'), context({ permissions: [] }))).toBe(true)
+		expect(byName('get_spec_materials')).toMatchObject({ readOnly: true, operation: 'content.read' })
+		// D461：舊名 `get_implementation_context` 不留別名，不在目錄裡；改名的對照指向存在的工具。`materials` 是白名單，空陣列、不認得的值和跟 `uri` 一起給都拒絕。
+		expect(MCP_TOOLS.map(item => item.name)).not.toContain('get_implementation_context')
+		expect(RENAMED_MCP_TOOLS).toEqual({ get_implementation_context: 'get_spec_materials' })
+		for (const name of Object.values(RENAMED_MCP_TOOLS)) expect(byName(name)).toBeDefined()
+		const materials = byName('get_spec_materials').input
+		expect(materials.safeParse({ at: { branch: 'main' }, scope: 'f', materials: ['rules', 'scenarios', 'rules'] }).success).toBe(true)
+		for (const bad of [[], ['tests'], ['rule'], 'rules']) expect(materials.safeParse({ at: { branch: 'main' }, scope: 'f', materials: bad }).success, JSON.stringify(bad)).toBe(false)
+		expect(materials.safeParse({ uri: 'specdesk://handoff?branch=main&scope=s&context=c&ref=r', materials: ['rules'] }).success).toBe(false)
 		// 權限只影響列出：呼叫時交給服務判斷，這裡不先拒絕。
 		expect(toolCallRefusal(byName('update_workspace_settings'), context({ permissions: [] }))).toBeUndefined()
 	})

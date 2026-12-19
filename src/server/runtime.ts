@@ -88,7 +88,7 @@ export type ServerRuntime = Readonly<{
 	reviews: ReviewService
 	/** 收件匣（P1-12，`projects/inbox.ts`）。 */
 	inbox: InboxService
-	/** 交接（W-03h1，`projects/handoff.ts`）：Implementation Context 的讀取。 */
+	/** 交接（W-03h1，`projects/handoff.ts`）：取用規格材料的讀取（MCP 的 `get_spec_materials`、HTTP 的 `/handoff`，D461）。 */
 	handoff: HandoffService
 	/** Workbench 的語意規格畫面（W-03i1）。 */
 	semanticViews: SemanticViewService

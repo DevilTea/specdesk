@@ -192,7 +192,7 @@ describe.each(TEST_DATABASE_KINDS)('phase 1 exit condition 2 end to end on %s (P
 			const validation = await call('validate_change_set', { changeSetId: specSet })
 			expect((validation.diagnostics as Json[]).filter(item => item.level === 'error'), JSON.stringify(validation.diagnostics)).toEqual([])
 			// 讀法 (1)：`validate` 沒有錯誤不代表沒有已知矛盾，另外看交接的 `readiness.blocking`：這時候沒有東西擋。
-			const preview = async () => (await call('get_implementation_context', { at: { changeSetId: specSet }, scope: ids.f })) as Json
+			const preview = async () => (await call('get_spec_materials', { at: { changeSetId: specSet }, scope: ids.f })) as Json
 			const blockingOf = (context: Json) => (context.readiness.blocking as Json[]).map(entry => [entry.kind, entry.finding.code, entry.finding.node, entry.thread ?? null])
 			expect(blockingOf(await preview())).toEqual([])
 
@@ -332,7 +332,7 @@ describe.each(TEST_DATABASE_KINDS)('phase 1 exit condition 2 end to end on %s (P
 				['unfinished', 'lifecycle.state_wording_missing', ids.door],
 				['coverageGap', 'coverage.no_evidence', ids.c1],
 			]))
-			// items 分頁（MCP 的 `get_implementation_context` 用的分頁）：一頁一項，照 nextCursor 讀完和整份一樣。
+			// items 分頁（MCP 的 `get_spec_materials` 用的分頁）：一頁一項，照 nextCursor 讀完和整份一樣。
 			const paged: string[] = []
 			let cursor: string | undefined
 			do {

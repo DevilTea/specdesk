@@ -2,14 +2,15 @@ import { getQuery, type H3Event } from 'h3'
 import { z } from 'zod'
 
 import { DEFAULT_HANDOFF_LIMIT, MAX_HANDOFF_LIMIT } from '../platform/handoff/context'
+import { SPEC_MATERIALS } from '../platform/handoff/materials'
 import { projectQuery, routeParam, runProjectRoute } from './projects-http'
 import type { HandoffService } from './projects/handoff'
 import { getServerRuntime } from './runtime'
 
 /**
  * 交接的 HTTP 介面（W-03h1、P1-16；18 §2、D78、D84；規則見 `projects/handoff.ts`）。和其他 `/api/projects/:slug/*` 一樣接受 Workbench 的
- * session cookie 或那個專案的 Bearer token；所有成員都能讀（D122），不是成員的人得到 404。MCP 的 `get_implementation_context` 呼叫
- * 同一個服務、用這裡同一份 schema（MCP 另外分頁）。
+ * session cookie 或那個專案的 Bearer token；所有成員都能讀（D122），不是成員的人得到 404。MCP 的 `get_spec_materials` 呼叫
+ * 同一個服務、用這裡同一份 schema（MCP 另外分頁，另外可以用 `materials` 只選部分材料，D461；HTTP 還沒有這個參數）。
  *
  * - `GET /api/projects/:slug/handoff?scope=…&branch=…|changeSetId=…[&detail=full&contextId=…&gitCommit=…]`：一次輸出整份 Implementation
  *   Context（D78）。`branch` 是長期分支，`changeSetId` 是開啟中的變更集（預覽，「未核准」），兩個給一個，沒有預設值（D84）。`detail=full`
@@ -40,16 +41,23 @@ const scope = id.describe('The scope: the internal ID of a Feature, Rule, Scenar
 const detail = z.enum(['summary', 'full']).optional().describe('summary (default): each item has its title, summary and uri. full: each item also has its content, the same as get_semantic_node returns, and so does each Lifecycle and definition.')
 const contextId = z.string().min(1).max(100).optional().describe('The contextId you read before. When the context differs now, the response has stale.')
 const gitCommit = z.string().min(1).max(100).optional().describe('pinned.gitCommit of the context you read before (a full commit ID). With it, stale.changes lists which pinned digests and nodes differ.')
-const uri = z.string().min(1).max(2048).describe('The uri of an item, reference, Story, example dataset, Lifecycle, noun or definition, copied from an Implementation Context.')
+const uri = z.string().min(1).max(2048).describe('The uri of an item, reference, Story, example dataset, Lifecycle, noun or definition, copied from what get_spec_materials or the handoff returned.')
 
 export const handoffQuerySchema = z.object({ at: handoffAtSchema, scope, detail, contextId, gitCommit }).strict()
 
 export const handoffReadSchema = z.object({ uri, gitCommit }).strict()
 
-/** MCP 的 `get_implementation_context`：給 `uri` 讀一個節點，不然給 `at` 和 `scope` 讀交接（分頁）。 */
+/**
+ * 材料種類的白名單（18 §2「材料種類」，D461）：選填，至少一個；不認得的值和空陣列由 schema 拒絕（和 `detail` 不認得的值一樣是
+ * `malformed_payload`）。重複的值當成一個。
+ */
+const materials = z.array(z.enum(SPEC_MATERIALS)).min(1).max(100).optional().describe(`The kinds of material to return (D461), at least one of: ${SPEC_MATERIALS.join(', ')}. definitions are the nouns and the formulas, Predicates and decision tables; readiness also brings unresolved and normalization. Leave it out for all of them.`)
+
+/** MCP 的 `get_spec_materials`：給 `uri` 讀一個節點，不然給 `at` 和 `scope`（和選填的 `materials`）讀交接（分頁）。 */
 export const handoffToolSchema = z.object({
 	at: handoffAtSchema.optional(),
 	scope: scope.optional(),
+	materials,
 	detail,
 	cursor: z.string().min(1).max(200).optional().describe('nextCursor of the previous page (with the same at and scope).'),
 	limit: z.number().int().min(1).max(MAX_HANDOFF_LIMIT).optional().describe(`Items per page (default ${DEFAULT_HANDOFF_LIMIT}).`),
