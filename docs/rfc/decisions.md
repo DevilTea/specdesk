@@ -844,7 +844,7 @@
 
 | # | 決定 | 章節 |
 | --- | --- | --- |
-| D479 | **已轉移章節的凍結時機和檢查方式**（補充 D456 第 (1) 點）。(1) **同步完才凍結**：已轉移的章節現在就標示；在 §4.7 待同步清單裡的標成「已轉移、待同步」，還可以改，同步的變更集 merge 進 `specdesk-spec` 之後才改標凍結；其他已轉移的章節現在就凍結。(2) **標題加標記，內容存摘要**：章節標題加「〔已轉移：specdesk-spec <commit>〕」或「〔已轉移、待同步：specdesk-spec <commit>〕」，`docs/rfc/tools/check.mjs` 比對一份記著各凍結章節內容 sha256 的清單，內容和清單不符就失敗；不靠 Git 歷史，要改凍結的章節得同時改清單。(3) **第 23 章只凍結 §3、§5**：照 W-06 紀錄的來源；其他小節等之後轉移再標。 | [README](README.md)、[26](cross-cutting/26-packaging-migration.md) §3、[plan/spec-migration-record](../plan/spec-migration-record.md) §2、§4.7 |
+| D479 | **已轉移章節的凍結時機和檢查方式**（補充 D456 第 (1) 點）。(1) **同步完才凍結**：已轉移的章節現在就標示；在 §4.7 待同步清單裡的標成「已轉移、待同步」，還可以改，同步的變更集 merge 進 `specdesk-spec` 之後才改標凍結；其他已轉移的章節現在就凍結。(2) **標題加標記，內容存摘要**：章節標題加「〔已轉移：specdesk-spec <commit>〕」或「〔已轉移、待同步：specdesk-spec <commit>〕」，`docs/rfc/tools/check.mjs` 比對一份記著各凍結章節內容 sha256 的清單，內容和清單不符就失敗；不靠 Git 歷史，要改凍結的章節得同時改清單。(3) **第 23 章只標 §3、§5**：照 W-06 紀錄的來源；其他小節等之後轉移再標。§3 轉移後被 D454 改過，§5 底下的 §5.1 分支合併沒有寫進規格，兩節都標「已轉移、待同步」。(4) **W-06 引用的 22 §2、§4、27 §3 不標**：W-06 只取用這幾節的一部分，不算整節轉移，等正式轉移時再標。 | [README](README.md)、[26](cross-cutting/26-packaging-migration.md) §3、[plan/spec-migration-record](../plan/spec-migration-record.md) §2、§4.7 |
 
 ## 既有、可以重用的決策
 
