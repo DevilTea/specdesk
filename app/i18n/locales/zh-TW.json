@@ -862,7 +862,8 @@
     "topic": "無法變更主題。",
     "example": "情境的例子表有問題。",
     "formula": "公式有問題。",
-    "property": "性質有問題。"
+    "property": "性質有問題。",
+    "tool": "這個工具已經改名，請改用新的名稱。"
   },
   "projects": {
     "title": "專案",

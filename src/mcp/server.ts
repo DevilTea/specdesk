@@ -1,12 +1,12 @@
 import { McpServer, createMcpHandler, type AuthInfo, type CallToolResult, type McpHttpHandler, type StandardSchemaWithJSON } from '@modelcontextprotocol/server'
-import type { z } from 'zod'
+import { z } from 'zod'
 import packageJson from '../../package.json' with { type: 'json' }
 
 import { diagnostics } from '../logging/diagnostics'
 import { isPersistenceBusyError, persistenceBusyResult } from '../persistence/busy'
 import { parseHttpPayload } from '../server/authoring-http'
 import { projectErrorReply } from '../server/project-error-body'
-import { MCP_TOOLS, toolCallRefusal, toolListed, type McpCallContext, type McpServices, type McpTool } from './tools'
+import { MCP_TOOLS, RENAMED_MCP_TOOLS, renamedToolRefusal, toolCallRefusal, toolListed, type McpCallContext, type McpServices, type McpTool } from './tools'
 
 /**
  * 依專案的 MCP 伺服器（P0-17；24 §1、29 §1、§3、§8；D46、D117、D122、D186、D223）。端點是 `/projects/<slug>/mcp`
@@ -17,7 +17,8 @@ import { MCP_TOOLS, toolCallRefusal, toolListed, type McpCallContext, type McpSe
  *   factory；2025 年版的 client 走 SDK 的 stateless fallback。所以 token、權限、專案狀態和模組每次呼叫都重新判斷，撤銷的
  *   token 下一次呼叫就失敗。
  * - **工具清單**：每個請求只登記這次列出的工具（`toolListed`），再加上這次呼叫的那一個（`requestedTool`）：呼叫沒有列出的
- *   工具時得到有代碼的拒絕，不是 `Method not found`。
+ *   工具時得到有代碼的拒絕，不是 `Method not found`。改了名的舊工具（{@link RENAMED_MCP_TOOLS}）不列出，呼叫時得到 `tool.renamed`，
+ *   訊息指向新名（D461）。
  * - **結果**：成功時 `structuredContent` 是和 HTTP 回應一樣的 body；服務的錯誤是 `isError` 的結果，`structuredContent`
  *   和 HTTP 的錯誤 body 相同（`project-error-body.ts`）；輸入不合法時用 HTTP 的 `parseHttpPayload` 驗證，得到一模一樣的
  *   `malformed_payload`（每個問題一個診斷，帶 JSON Pointer）。SDK 只拿 schema 產生工具清單裡的 JSON Schema，不替我們驗證
@@ -110,6 +111,11 @@ export function createSpecdeskMcpServer(request: McpRequest, services: McpServic
 	const server = new McpServer({ name: 'specdesk', version: packageJson.version }, { instructions: specdeskMcpInstructions(request.context) })
 	for (const definition of catalog) {
 		if (toolListed(definition, request.context) || definition.name === request.requestedTool) registerTool(server, definition, request.context, services)
+	}
+	const renamedTo = request.requestedTool === undefined || !Object.hasOwn(RENAMED_MCP_TOOLS, request.requestedTool) ? undefined : RENAMED_MCP_TOOLS[request.requestedTool]
+	if (renamedTo !== undefined && !catalog.some(definition => definition.name === request.requestedTool)) {
+		const refused = renamedToolRefusal(request.requestedTool!, renamedTo)
+		server.registerTool(request.requestedTool!, { description: refused.message, inputSchema: advertised(z.object({}).passthrough()) }, async () => jsonResult(refused, true))
 	}
 	return server
 }

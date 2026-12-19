@@ -9,8 +9,9 @@ import type { FileNativePersistence } from '../src/persistence'
 import { revisionForBytes } from '../src/persistence/file-native'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { clearSnapshotDigestCache } from '../src/platform/derived-index/snapshot'
-import { buildHandoffContext, DEFAULT_HANDOFF_LIMIT, HANDOFF_AUTHORITY_STATEMENT, handoffItemContent, HandoffRequestError, handoffUri, MAX_HANDOFF_LIMIT, pageHandoffItems, parseHandoffUri, pinHandoffScope, type HandoffContext, type HandoffItem } from '../src/platform/handoff/context'
+import { buildHandoffContext, buildHandoffMaterials, DEFAULT_HANDOFF_LIMIT, HANDOFF_AUTHORITY_STATEMENT, handoffItemContent, HandoffRequestError, handoffUri, MAX_HANDOFF_LIMIT, pageHandoffItems, parseHandoffUri, pinHandoffScope, type HandoffContext, type HandoffItem } from '../src/platform/handoff/context'
 import { expandHandoffScope, HandoffScopeError } from '../src/platform/handoff/expansion'
+import { normalizeMaterials, SPEC_MATERIALS, type SpecMaterial } from '../src/platform/handoff/materials'
 import { compareHandoffPins, handoffContextId, hasPinChanges, type HandoffSource } from '../src/platform/handoff/pinned'
 import { computeHandoffReadiness, expandedDefinitionHolders, handoffAnchorIds, type HandoffThread, type ReadinessEntry } from '../src/platform/handoff/readiness'
 import { bindDecision, knownContradictionsIn, validationOf, waiverEvaluator, type KnownContradiction } from '../src/platform/handoff/waivers'
@@ -1317,6 +1318,50 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		expect(kinds(changed, 'r1')).toEqual(['scenario', 'invariant_anchor'])
 		expect(changed.decisions.map(decision => [decision.ref, decision.inEffect])).toEqual([['t1', false], ['t2', true], ['t3', undefined]])
 	})
+
+	// Issue #269 review（D461、D387、D391、D394）：給了 `materials` 時，算進交接的留言串和 Decision 照樣從範圍內全部的節點找，不只從選到的
+	// 材料找：同一條 Rule 的覆蓋和證據不隨選了哪些材料改變，`decisions` 也包含錨在沒選的種類上的 Decision。
+	it('counts the same threads and Decisions whichever kinds of material are picked: coverage, evidence, decisions and readiness do not change (D461, D387, D458 example)', async () => {
+		const workspace = await doorWorkspace()
+		const { ids } = workspace
+		await requireNeverLocked(workspace)
+		const first = await at(workspace)
+		// c2（Rule）接受為驗證依據；門（Lifecycle）的已知矛盾豁免掉；門上另外一串只有文字的 Decision。
+		const accepted = bound(bindDecision(first.evaluator, first.found, { node: ids.c2!, kind: 'rule' }, { kind: 'accept_as_evidence' }))
+		const onDoor = bound(bindDecision(first.evaluator, first.found, { node: ids.door!, kind: 'lifecycle' }, { kind: 'waive' }))
+		const all = [
+			thread('t1', { node: ids.c2! }, decided(accepted, '人工驗過稽核紀錄。')),
+			thread('t2', { node: ids.door! }, decided(onDoor, '鎖是刻意保留的。')),
+			thread('t3', { node: ids.door! }, { state: 'resolved', decision: { text: '門的命名照舊。', recordedAt: '2026-12-14T00:00:00.000Z' } }),
+		]
+		// 和服務一樣：只回錨定在要的 ID 上的留言串（`spec-source.ts` 的 `threadsOf`）。
+		const build = async (materials?: readonly SpecMaterial[]) => buildHandoffMaterials({
+			index: await indexOf(workspace.engine),
+			policy: PRODUCT_IMPACT_POLICY,
+			source: MAIN,
+			scope: ids.f!,
+			gitCommit: 'commit-1',
+			revisionOf: fileRevision(workspace.root),
+			threads: async anchorIds => all.filter(item => 'node' in item.anchor && anchorIds.includes(item.anchor.node)),
+			...(materials === undefined ? {} : { materials: normalizeMaterials(materials)! }),
+		})
+		const whole = await build()
+		const ruleOf = (built: Awaited<ReturnType<typeof build>>, key: string) => built.items.find(item => item.ref === ids[key])
+		// 前提：三串都算進來；c2 靠 Decision 才有依據，r1 的 invariant 錨點靠門上的豁免成立（D278）。
+		expect(whole.decisions!.map(decision => decision.ref)).toEqual(['t1', 't2', 't3'])
+		expect(ruleOf(whole, 'c2')).toMatchObject({ coverage: 'covered', evidence: [expect.objectContaining({ kind: 'accepted' })] })
+		expect(ruleOf(whole, 'r1')!.evidence!.map(entry => entry.kind)).toContain('invariant_anchor')
+		for (const materials of [['decisions'], ['rules'], ['rules', 'decisions'], ['readiness'], ['definitions', 'decisions']] as const) {
+			const picked = await build(materials)
+			const label = materials.join()
+			if (materials.includes('decisions' as never)) expect(picked.decisions, label).toEqual(whole.decisions)
+			if (materials.includes('readiness' as never)) expect([picked.readiness, picked.unresolved], label).toEqual([whole.readiness, whole.unresolved])
+			if (materials.includes('rules' as never)) for (const key of ['r1', 'r2', 'r3', 'c1', 'c2']) {
+				const [got, want] = [ruleOf(picked, key)!, ruleOf(whole, key)!]
+				expect([got.coverage, got.evidence, got.strongestLevel], `${label} ${key}`).toEqual([want.coverage, want.evidence, want.strongestLevel])
+			}
+		}
+	})
 })
 
 // 驗收依據（W-03h3，docs/plan/phase-1.md 的 W-03h3 列和 P1-25；18 §2.1〔共識：D250、D357、D362、D363〕〔推得：D250、D354〕）：
@@ -1886,5 +1931,179 @@ describe('items already on the change set\'s base (Issue #263; 18 §2, D459)', (
 		// `base` 不算進 `contextId`。
 		expect(visitors.contextId).not.toBe(onBranch.contextId)
 		expect((await context(workspace, ids.x!, { source })).contextId).toBe(visitors.contextId)
+	})
+})
+
+// 驗收依據（Issue #269；18 §2「材料種類」〔共識：D458、D461〕）：
+// (1) `materials` 選填，是白名單：`rules`、`scenarios`、`lifecycles`、`definitions`、`decisions`、`fixtures`、`readiness`（包括 `unresolved`、
+//     `normalization`）。沒有給時全給，和 D461 之前相同；空陣列或不認得的值拒絕（`tests` 隨測試案例模組加上，現在沒有）。
+// (2) 不論選了哪些，回應都帶表頭（`contextId`、`scope`、`pinned`、`provenance`、`authority`、`assumptions`）、範圍節點本身、`references` 和
+//     動機 Story 的摘要；其他的只帶選到的。
+// (3) `pinned`：`gitCommit` 和節點清單全記；digest 只記選到的材料、範圍節點和動機 Story；選了 `readiness` 時全記；全部都選時 `pinned` 和沒有
+//     給時相同，`contextId` 因為算進材料清單而不同。
+// (4) 過期只看選到的材料和一律回傳的節點：只改了範例資料、沒選 `fixtures` 時不過期；沒選的種類增減節點不過期（D461 的例子）。
+describe('picking the kinds of material (Issue #269; 18 §2, D458, D461)', () => {
+	const materialsOf = async (workspace: Workspace, scope: string, materials: readonly SpecMaterial[] | undefined, options: Readonly<{ source?: HandoffSource; gitCommit?: string; threads?: readonly HandoffThread[] }> = {}) => buildHandoffMaterials({
+		index: await indexOf(workspace.engine),
+		policy: PRODUCT_IMPACT_POLICY,
+		source: options.source ?? MAIN,
+		scope,
+		gitCommit: options.gitCommit ?? 'commit-1',
+		revisionOf: fileRevision(workspace.root),
+		// 和服務一樣：只回錨定在要的 ID 上的留言串（`spec-source.ts` 的 `threadsOf`）。
+		threads: async anchorIds => (options.threads ?? []).filter(item => 'node' in item.anchor && anchorIds.includes(item.anchor.node)),
+		...(materials === undefined ? {} : { materials: normalizeMaterials(materials)! }),
+	})
+	const pinsOf = async (workspace: Workspace, scope: string, materials: readonly SpecMaterial[] | undefined) => pinHandoffScope({ index: await indexOf(workspace.engine), policy: PRODUCT_IMPACT_POLICY, source: MAIN, scope, gitCommit: 'commit-1', revisionOf: fileRevision(workspace.root), ...(materials === undefined ? {} : { materials: normalizeMaterials(materials)! }) })
+	const HEADER = ['assumptions', 'authority', 'contextId', 'items', 'pinned', 'provenance', 'references', 'scope', 'stories']
+
+	it('accepts a whitelist of kinds in any order, once each, and refuses an empty list or a kind it does not know (D461 (2))', () => {
+		expect(normalizeMaterials(['scenarios', 'rules', 'scenarios'])).toEqual(['rules', 'scenarios'])
+		expect(normalizeMaterials([...SPEC_MATERIALS].reverse())).toEqual(SPEC_MATERIALS)
+		for (const bad of [[], ['tests'], ['rule'], ['Rules'], ['rules', 'bogus'], [1], [null]]) expect(normalizeMaterials(bad), JSON.stringify(bad)).toBeUndefined()
+	})
+
+	it('always gives the header, the scope node, references and the Stories, and only the kinds it was asked for (D461 (2))', async () => {
+		const workspace = await doorWorkspace()
+		const { ids } = workspace
+		const name = namer(ids)
+		// 留言串錨在各種材料上（Scenario、Lifecycle、範例資料、名詞、Rule），選哪幾種材料都照樣算（D461、D387）。
+		const resolved = { state: 'resolved' as const, blocking: false, decision: { text: '照現況。', recordedAt: '2026-12-14T00:00:00.000Z' } }
+		const threads = [
+			thread('t1', { node: ids.s2! }),
+			thread('t2', { node: ids.door! }, { blocking: false }),
+			thread('t3', { node: ids.fx! }),
+			thread('t4', { node: ids.role! }, resolved),
+			thread('t5', { node: ids.r1! }, resolved),
+		]
+		const whole = await materialsOf(workspace, ids.f!, undefined, { threads }) as HandoffContext
+		expect(whole.decisions.map(decision => decision.ref)).toEqual(['t4', 't5'])
+		expect(whole.unresolved.openThreads.map(item => item.ref)).toEqual(['t1', 't2', 't3'])
+		expect(sorted(whole.readiness.blocking.filter(entry => entry.kind === 'openBlockingThread').map(entry => entry.thread!))).toEqual(['t1', 't3'])
+		const picked = await materialsOf(workspace, ids.f!, ['rules', 'scenarios'], { threads })
+		expect(Object.keys(picked).sort()).toEqual(HEADER)
+		expect(picked.items.map(item => name(item.ref))).toEqual(whole.items.map(item => name(item.ref)))
+		expect(picked.references).toEqual(whole.references.map(reference => ({ ...reference, uri: expect.any(String) })))
+		expect(picked.stories.map(story => name(story.ref))).toEqual(['st'])
+		expect(picked).toMatchObject({ scope: whole.scope, authority: whole.authority, assumptions: whole.assumptions, provenance: whole.provenance })
+		// 只要 Rule：範圍節點和 Rule，沒有 Scenario。
+		expect((await materialsOf(workspace, ids.f!, ['rules'])).items.map(item => [name(item.ref), item.role])).toEqual([['f', 'scope'], ['r1', 'expanded'], ['r2', 'expanded'], ['r3', 'expanded'], ...sorted([ids.c1!, ids.c2!]).map(id => [name(id), 'constraint'])])
+		// 每一種材料各自帶出哪些欄位；只要範例資料時 items 只有範圍節點。
+		const fields: Readonly<Record<SpecMaterial, readonly string[]>> = { rules: [], scenarios: [], lifecycles: ['lifecycles'], definitions: ['definitions', 'nouns'], decisions: ['decisions'], fixtures: ['fixtures'], readiness: ['normalization', 'readiness', 'unresolved'] }
+		for (const material of SPEC_MATERIALS) {
+			const one = await materialsOf(workspace, ids.f!, [material], { threads })
+			expect(Object.keys(one).sort(), material).toEqual(sorted([...HEADER, ...fields[material]]))
+			for (const field of fields[material]) expect((one as Record<string, unknown>)[field], `${material} ${field}`).toEqual(field === 'readiness' || field === 'unresolved' || field === 'normalization' || field === 'decisions' ? (whole as Record<string, unknown>)[field] : expect.anything())
+			if (material !== 'rules' && material !== 'scenarios') expect(one.items.map(item => name(item.ref)), material).toEqual(['f'])
+		}
+		const onlyFixtures = await materialsOf(workspace, ids.f!, ['fixtures'], { threads })
+		expect(onlyFixtures.fixtures!.map(fixture => name(fixture.ref))).toEqual(['fx'])
+		// 沒有給時和 D461 之前相同。
+		expect(await materialsOf(workspace, ids.f!, undefined, { threads })).toEqual(await context(workspace, ids.f!, { threads }))
+	})
+
+	it('pins only the kinds it was asked for, the scope node and the Stories, and keeps the whole node list; with readiness it pins everything (D461 (3))', async () => {
+		const workspace = await doorWorkspace()
+		const { engine, ids } = workspace
+		const name = namer(ids)
+		const whole = await pinsOf(workspace, ids.f!, undefined)
+		const rows = (await exampleRows(engine, ids.s5!)).map(row => row.id)
+		const access = ((await stored(engine, 'rule', ids.r2!)).decisionTable as JsonObject).id as string
+		const refs = async (materials: readonly SpecMaterial[]) => (await pinsOf(workspace, ids.f!, materials)).pinned.resources.map(resource => resource.ref)
+		const rulesAndScenarios = await pinsOf(workspace, ids.f!, ['rules', 'scenarios'])
+		expect(rulesAndScenarios.pinned.nodes).toEqual(whole.pinned.nodes)
+		expect(rulesAndScenarios.pinned.gitCommit).toBe(whole.pinned.gitCommit)
+		// 例子列跟著它的 Scenario；範例資料、Lifecycle、名詞和決策表沒選，不 pin。
+		expect(rulesAndScenarios.pinned.resources.map(resource => resource.ref)).toEqual(sorted(['f', 'r1', 'r2', 'r3', 'c1', 'c2', 's1', 's2', 's4', 's5', 'st'].map(item => ids[item]!).concat(rows)))
+		expect(rulesAndScenarios.pinned.resources).toEqual(whole.pinned.resources.filter(resource => rulesAndScenarios.pinned.resources.some(kept => kept.ref === resource.ref)))
+		expect(sorted(await refs(['rules']))).toEqual(sorted(['f', 'r1', 'r2', 'r3', 'c1', 'c2', 'st'].map(item => ids[item]!)))
+		expect(sorted(await refs(['fixtures']))).toEqual(sorted(['f', 'st', 'fx'].map(item => ids[item]!)))
+		expect(sorted(await refs(['lifecycles']))).toEqual(sorted(['f', 'st', 'door', 'alarm'].map(item => ids[item]!)))
+		// 名詞和定義：範圍內 Rule 自己的決策表也是 `definitions` 的材料，不跟著 Rule。
+		expect(sorted(await refs(['definitions']))).toEqual(sorted([ids.f!, ids.st!, ids.role!, access]))
+		expect(sorted(await refs(['decisions']))).toEqual(sorted([ids.f!, ids.st!]))
+		// 判斷過期的節點清單只有範圍節點和選到的種類；`contextId` 算進材料清單。
+		expect(rulesAndScenarios.tracked.nodes.map(name)).toEqual(sorted(['f', 'r1', 'r2', 'r3', 'c1', 'c2', 's1', 's2', 's4', 's5'].map(item => ids[item]!)).map(name))
+		expect((await pinsOf(workspace, ids.f!, ['rules'])).tracked.nodes).toEqual(sorted(['f', 'r1', 'r2', 'r3', 'c1', 'c2'].map(item => ids[item]!)))
+		expect(rulesAndScenarios.contextId).toBe(handoffContextId(MAIN, ids.f!, rulesAndScenarios.tracked, ['rules', 'scenarios']))
+		expect(rulesAndScenarios.contextId).not.toBe(whole.contextId)
+		// 選了 readiness 就全記；全部都選時和沒有給相同，只是 contextId 不同（D461 (3)）。
+		for (const materials of [['readiness'], [...SPEC_MATERIALS]] as const) {
+			const pinned = await pinsOf(workspace, ids.f!, materials)
+			expect(pinned.pinned, materials.join()).toEqual(whole.pinned)
+			expect(pinned.tracked, materials.join()).toEqual({ nodes: whole.pinned.nodes, resources: whole.pinned.resources })
+			expect(pinned.contextId, materials.join()).not.toBe(whole.contextId)
+		}
+		expect((await pinsOf(workspace, ids.f!, ['readiness'])).contextId).not.toBe((await pinsOf(workspace, ids.f!, [...SPEC_MATERIALS])).contextId)
+		// 沒有給時 contextId 和 D461 之前一樣算。
+		expect(whole.contextId).toBe(handoffContextId(MAIN, ids.f!, whole.pinned))
+	})
+
+	it('goes stale only on the kinds it was asked for and what always comes back (D461 (3) and its example)', async () => {
+		const workspace = await doorWorkspace()
+		const { engine, ids } = workspace
+		const before = { rulesAndScenarios: await pinsOf(workspace, ids.f!, ['rules', 'scenarios']), rules: await pinsOf(workspace, ids.f!, ['rules']), fixtures: await pinsOf(workspace, ids.f!, ['fixtures']), readiness: await pinsOf(workspace, ids.f!, ['readiness']) }
+		// 只有範例資料改了：審查 Agent 拿的 Rule 和 Scenario 不過期；選了範例資料或 readiness 的過期。
+		await engine.collection('fixture').update({ id: ids.fx!, expectedRevision: await revisionOf(engine, 'fixture', ids.fx!) as never, data: { name: '管理員', value: 'administrator' } })
+		const afterFixture = { rulesAndScenarios: await pinsOf(workspace, ids.f!, ['rules', 'scenarios']), fixtures: await pinsOf(workspace, ids.f!, ['fixtures']), readiness: await pinsOf(workspace, ids.f!, ['readiness']) }
+		expect(afterFixture.rulesAndScenarios.contextId).toBe(before.rulesAndScenarios.contextId)
+		expect(afterFixture.fixtures.contextId).not.toBe(before.fixtures.contextId)
+		expect(compareHandoffPins(before.fixtures.tracked, afterFixture.fixtures.tracked)).toEqual({ nodes: { added: [], removed: [] }, resources: { changed: [{ ref: ids.fx, kind: 'fixture' }], added: [], removed: [] } })
+		expect(afterFixture.readiness.contextId).not.toBe(before.readiness.contextId)
+		// 名詞的定義改了：沒選 definitions 的不過期。
+		const noun = await stored(engine, 'noun', ids.role!)
+		await write(engine, [{ op: 'update', id: ids.role!, data: { ...noun, definition: '使用者在系統裡的角色。' } }], { [ids.role!]: await revisionOf(engine, 'noun', ids.role!) })
+		expect((await pinsOf(workspace, ids.f!, ['rules', 'scenarios'])).contextId).toBe(before.rulesAndScenarios.contextId)
+		// 多了一個 Scenario：只要 Rule 的不過期（沒選的種類增減節點不算）；要 Scenario 的過期，差別只列 Scenario。
+		const added = (await write(engine, [scenario('tmp:new', '忘記帶卡', [ids.r3!])])).aliases['tmp:new']!
+		expect((await pinsOf(workspace, ids.f!, ['rules'])).contextId).toBe(before.rules.contextId)
+		const grown = await pinsOf(workspace, ids.f!, ['rules', 'scenarios'])
+		expect(grown.contextId).not.toBe(before.rulesAndScenarios.contextId)
+		expect(compareHandoffPins(afterFixture.rulesAndScenarios.tracked, grown.tracked)).toEqual({ nodes: { added: [added], removed: [] }, resources: { changed: [], added: [{ ref: added, kind: 'scenario' }], removed: [] } })
+		// 範圍內的 Rule 改了：要 Rule 的過期；只要範例資料的不過期（範圍節點和 Story 沒變）。
+		const fixturesBefore = await pinsOf(workspace, ids.f!, ['fixtures'])
+		await updateRule(engine, ids.r3!, data => ({ ...data, statement: [{ text: '刷卡要留下紀錄，保存一年。' }] }))
+		expect((await pinsOf(workspace, ids.f!, ['rules'])).contextId).not.toBe(before.rules.contextId)
+		expect((await pinsOf(workspace, ids.f!, ['fixtures'])).contextId).toBe(fixturesBefore.contextId)
+		// 範圍節點和動機 Story 一律 pin：改了就過期。
+		await write(engine, [{ op: 'update', id: ids.st!, data: { ...await stored(engine, 'story', ids.st!), value: '辦公室更安全' } }], { [ids.st!]: await revisionOf(engine, 'story', ids.st!) })
+		expect((await pinsOf(workspace, ids.f!, ['fixtures'])).contextId).not.toBe(fixturesBefore.contextId)
+	})
+
+	it('gives uris that carry the materials, so reading one recomputes the same context (D461 (3))', async () => {
+		const workspace = await doorWorkspace()
+		const { ids } = workspace
+		const picked = await materialsOf(workspace, ids.f!, ['scenarios', 'rules'])
+		for (const entry of [...picked.items, ...picked.stories, ...picked.references]) expect(parseHandoffUri(entry.uri), entry.ref).toMatchObject({ scope: ids.f, materials: ['rules', 'scenarios'], contextId: picked.contextId, ref: entry.ref })
+		const parts = { source: { branch: 'main' }, scope: 's', materials: ['rules', 'fixtures'] as SpecMaterial[], contextId: 'c', ref: 'r' }
+		expect(parseHandoffUri(handoffUri(parts))).toEqual(parts)
+		const ok = 'specdesk://handoff?branch=main&scope=s&context=c&ref=r'
+		expect(parseHandoffUri(`${ok}&materials=readiness`)).toEqual({ source: { branch: 'main' }, scope: 's', materials: ['readiness'], contextId: 'c', ref: 'r' })
+		// 只認得它自己寫出來的寫法：白名單的順序、不重複、不空。
+		for (const bad of ['', 'tests', 'rules,', 'scenarios,rules', 'rules,rules', 'rules%2Cbogus']) expect(requestError(() => parseHandoffUri(`${ok}&materials=${bad}`)), bad).toBe('handoff.invalid_uri')
+	})
+
+	it('always gives and pins the Features a Lifecycle scope expands to, as part of the scope, so a Rule\'s parent can be read (D478)', async () => {
+		const workspace = await doorWorkspace()
+		const { engine, ids } = workspace
+		const name = namer(ids)
+		const picked = await materialsOf(workspace, ids.door!, ['rules'])
+		expect(picked.items.map(item => name(item.ref))).toEqual(['door', 'f', 'r1', 'r2', 'r3', ...sorted([ids.c1!, ids.c2!]).map(name)])
+		expect((await materialsOf(workspace, ids.door!, ['fixtures'])).items.map(item => name(item.ref))).toEqual(['door', 'f'])
+		const pinnedRefs = picked.pinned.resources.map(resource => resource.ref)
+		expect(pinnedRefs).toContain(ids.f)
+		expect(pinnedRefs).toContain(ids.door)
+		// Rule 的 `parent` 是一律帶的 Feature，它的 `uri` 在這份交接裡。
+		const r1 = picked.items.find(item => item.ref === ids.r1)!
+		const feature = picked.items.find(item => item.ref === r1.parent)!
+		expect(parseHandoffUri(feature.uri)).toMatchObject({ materials: ['rules'], ref: ids.f, digest: expect.any(String) })
+		expect(picked).not.toHaveProperty('lifecycles')
+		// Feature 改了：只要範例資料的也過期（它和範圍節點一樣一律 pin）。
+		const before = await pinsOf(workspace, ids.door!, ['fixtures'])
+		expect(before.tracked.nodes).toEqual(sorted([ids.door!, ids.f!]))
+		await write(engine, [{ op: 'update', id: ids.f!, data: { ...await stored(engine, 'feature', ids.f!), summary: '誰能開門、什麼時候。' } }], { [ids.f!]: await revisionOf(engine, 'feature', ids.f!) })
+		const after = await pinsOf(workspace, ids.door!, ['fixtures'])
+		expect(after.contextId).not.toBe(before.contextId)
+		expect(compareHandoffPins(before.tracked, after.tracked).resources.changed).toEqual([{ ref: ids.f, kind: 'feature' }])
 	})
 })

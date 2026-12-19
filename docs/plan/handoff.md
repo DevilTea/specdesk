@@ -86,7 +86,7 @@ W-03h1（2026-12-13 merge）做了：
 - `pinned`：每個節點、每一列例子（D357）、動機 Story 和列出的範例資料各一筆 digest；`contextId` 是來源、範圍、節點清單和 digest 的雜湊。帶著之前的 `contextId` 再讀，內容或節點清單不同時標成過期，給之前的 `gitCommit` 時列出差別（D281）。
 - `readiness`：已知矛盾（unique 和 deny-overrides 下的矛盾，D392；決策表本身的 guard，D388）、失效的關聯、merge 本來就會擋的其他驗證錯誤（`validationError`，D393）、開著的阻擋性留言串進 `blocking`；未完成、檢查沒有完成、沒有依據的 Rule 進 `advisory`。`computeCoverage().findings` 的「範圍是空的未完成」和邊界資訊已經併進來。
 - 留言串和 Decision：算開在長期分支內容上的、已經 merge 而且來源包含那次 merge 的變更集的（D394），以及來源變更集自己的；被放棄的、別的還開著的不算（D387、D391）。
-- 介面：`GET /api/projects/:slug/handoff`、`GET /api/projects/:slug/handoff/node?uri=…`，MCP 的 `get_implementation_context`（分頁）。設定中、未初始化的專案拒絕讀取（29 §8）。
+- 介面：`GET /api/projects/:slug/handoff`、`GET /api/projects/:slug/handoff/node?uri=…`，MCP 的 `get_implementation_context`（分頁；2026-12-19 起改名為 `get_spec_materials`，可以用 `materials` 只拿幾類材料，D461、#269）。設定中、未初始化的專案拒絕讀取（29 §8）。
 
 W-03h1 沒做、留給後面的項目：tag 當來源（D390，第 6 階段）；Lifecycle 的內容（`lifecycles[]`）、Lifecycle 自己的診斷、定義沿依賴遞移展開和它們的 pin（W-03h3）；Decision 的種類和豁免（W-03h2）；「覆蓋缺口是否擋 G2」的 Workspace 設定還不存在，照預設不擋；從長期分支匯出 Gherkin（11 §2 提到「等交接需要讀 Git 物件時一起做」）不在 W-03h1 的驗收裡，沒有做。
 
@@ -623,7 +623,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
       - #265 讀取工具統一收 `at`：MCP 讀取工具指定變更集的參數寫法不一致（`changeSetId`、`at`、不收），統一成 `at`，舊的 `changeSetId` 暫時當別名。（2026-12-19 完成，#281）
       - #266 範例的目標、命中和斷言（D455 (1)）：覆蓋報告對每個要驗證的點（公式的門檻、決策表的分支、狀態路徑），分開報有沒有例子列走到、有沒有寫預期值、對不對、結果。只加報告，不擋。（2026-12-19 完成，#282）
       - #268 規格大綱與 Feature 頁改版（D457、D460）：大綱最前面是使用者目標，正文是章 → Feature → Rule，最後是詞彙表；Feature 頁可以切換情境，相關的 Rule 和名詞亮起來；關鍵情境取代主情境。（2026-12-19 完成，#283）
-      - #269 取用規格材料（D458、D461）：`get_implementation_context` 改名為 `get_spec_materials`，可以只拿需要的幾類材料。
+      - #269 取用規格材料（D458、D461）：`get_implementation_context` 改名為 `get_spec_materials`，可以只拿需要的幾類材料。（2026-12-19 完成，#284）
       - #267 「已轉移」標示和寫入被拒的統計（D456 (1)、(3)，D462）：轉移進 `specdesk-spec` 的 RFC 章節標「已轉移」並檢查沒有再被改；服務統計寫入和 merge 被拒的原因，給平台管理者看。
     - **#269 之後、建模擴充之前：拿掉核心的 Partition**（D475 (7)，2026-12-19 排進來）：拿掉 Workspace 設定的 `partitions`、初始化建立的 `default` 和相關的測試、MCP 工具描述；取用材料的 Partition 範圍程式沒有做，只改註解。前台、後台改成第 2 階段 UI 模組的「應用」。已初始化的 Workspace 照 D475 (8)：`schemaVersion` 維持 1、不寫升級程式，由一次性的腳本或 homelab 的 Agent 開變更集拿掉 `specdesk-spec` 的 `partitions`。實作的起點見 phase-1「之後的工作」。還沒有 Issue。owner 在 2026-12-19 的對話中選定把這一項排在 #269 之後、建模擴充之前；本機 session 的理解：它在 owner 授權一路做完的佇列裡。
     - **第二段：建模擴充**（D463–D473，第一段做完才開始）

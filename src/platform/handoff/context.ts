@@ -12,13 +12,14 @@ import { indexGuardAbstraction, indexLifecycleResolver, indexSemanticSource, ind
 import { readSemanticNodeById, type SemanticNodeView } from '../semantic/reads'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_SECTIONS } from '../semantic/schema'
 import { expandHandoffScope, type ExpandedRole, type HandoffExpansion, type HandoffScopeErrorCode, type HandoffScopeKind } from './expansion'
-import { handoffContextId, pinHandoff, type HandoffPinChanges, type HandoffPinned, type HandoffSource } from './pinned'
+import { keepsItem, MATERIAL_FIELDS, normalizeMaterials, selects, type MaterialField, type SpecMaterial } from './materials'
+import { handoffContextId, pinHandoff, selectPinned, trackedPins, type HandoffPinChanges, type HandoffPinned, type HandoffSource, type TrackedPins } from './pinned'
 import { anchorId, computeHandoffReadiness, countsInHandoff, expandedDefinitionHolders, handoffAnchorIds, type HandoffDecision, type HandoffReadiness, type HandoffThread, type HandoffUnresolved } from './readiness'
 import { HANDOFF_ANALYSIS_ASSUMPTIONS, handoffDefinitions, handoffLifecycleContent, handoffLifecycles, handoffNouns, nounDefinitionSlots, type HandoffDefinition, type HandoffLifecycle, type HandoffLifecycleViews, type HandoffNoun } from './structured'
 import { knownContradictionsIn, validationOf, waiverEvaluator } from './waivers'
 
 /**
- * Implementation Context 的組裝（W-03h1、P1-16；18 §2「輸出」）：範圍展開（`expansion.ts`）、`pinned`（`pinned.ts`）、`readiness`
+ * 交接（取用規格材料，D458；18 §2 的 Implementation Context）的組裝（W-03h1、P1-16；18 §2「輸出」）：範圍展開（`expansion.ts`）、`pinned`（`pinned.ts`）、`readiness`
  * （`readiness.ts`），加上每個項目的摘要、Rule 的證據、動機 Story 的摘要、範例資料、只列參照的節點和 `provenance`。
  *
  * - **來源**（18 §2「輸入」，D84）：長期分支或變更集，由呼叫端指定。變更集產生的是預覽，`provenance.approval` 是 `unapproved`。tag
@@ -33,7 +34,10 @@ import { knownContradictionsIn, validationOf, waiverEvaluator } from './waivers'
  * - **只啟用的模組**（D46）：第 1 階段沒有 `widgets[]`、`i18n[]`、`apis[]`、`tests[]`、`pinned.designSystems`。
  * - **不留 bundle**（D78）：每次讀取都從來源目前的內容重算；`contextId`（`pinned.ts`）用來認出兩次讀到的是不是同一份。
  * - **`uri`**（{@link handoffUri}）：`specdesk://handoff?…`，帶來源、範圍、`contextId`、`ref` 和這個節點 pin 的 digest，拿它就能讀那一個
- *   節點的內容，並知道讀到的還是不是當初那一份〔推得：18 §2「內容透過 `uri` 按需讀取」、D78〕。
+ *   節點的內容，並知道讀到的還是不是當初那一份〔推得：18 §2「內容透過 `uri` 按需讀取」、D78〕。給了 `materials` 時 `uri` 也帶材料清單：
+ *   `contextId` 算進材料清單（D461 第 (3) 點），讀的時候要用同樣的材料重算，才認得出是不是同一份〔推得：D461〕。
+ * - **只選部分材料**（18 §2「材料種類」〔共識：D458、D461〕，`materials.ts`）：{@link buildHandoffMaterials} 只帶表頭、範圍節點、
+ *   `references`、動機 Story 和選到的材料；沒選的欄位不出現在回應裡〔判讀：D461 第 (2) 點列的是回應帶什麼〕。
  */
 
 /** 交接寫明的規則（D261；18 §2.1「結構化內容是權威」，擴大到公式、Predicate、決策表和例子表〔推得：D261、D312〕）。 */
@@ -78,13 +82,14 @@ export const HANDOFF_ERROR_HTTP_STATUS: Readonly<Record<HandoffScopeErrorCode | 
 
 export const HANDOFF_URI_PREFIX = 'specdesk://handoff?'
 
-export type HandoffUriParts = Readonly<{ source: HandoffSource; scope: string; contextId: string; ref: string; digest?: string }>
+export type HandoffUriParts = Readonly<{ source: HandoffSource; scope: string; materials?: readonly SpecMaterial[]; contextId: string; ref: string; digest?: string }>
 
 export function handoffUri(parts: HandoffUriParts): string {
 	const params = new URLSearchParams()
 	if ('branch' in parts.source) params.set('branch', parts.source.branch)
 	else params.set('changeSet', parts.source.changeSetId)
 	params.set('scope', parts.scope)
+	if (parts.materials !== undefined) params.set('materials', parts.materials.join(','))
 	params.set('context', parts.contextId)
 	params.set('ref', parts.ref)
 	if (parts.digest !== undefined) params.set('digest', parts.digest)
@@ -92,10 +97,10 @@ export function handoffUri(parts: HandoffUriParts): string {
 }
 
 export function parseHandoffUri(uri: string): HandoffUriParts {
-	const invalid = () => new HandoffRequestError('handoff.invalid_uri', 'uri is the uri of an item, reference, Story or example data of an Implementation Context (specdesk://handoff?...); copy it as it was returned.')
+	const invalid = () => new HandoffRequestError('handoff.invalid_uri', 'uri is the uri of an item, reference, Story, example dataset, Lifecycle, noun or definition that get_spec_materials or the handoff returned (specdesk://handoff?...); copy it as it was returned.')
 	if (!uri.startsWith(HANDOFF_URI_PREFIX)) throw invalid()
 	const params = new URLSearchParams(uri.slice(HANDOFF_URI_PREFIX.length))
-	const known = new Set(['branch', 'changeSet', 'scope', 'context', 'ref', 'digest'])
+	const known = new Set(['branch', 'changeSet', 'scope', 'materials', 'context', 'ref', 'digest'])
 	for (const key of params.keys()) if (!known.has(key) || params.getAll(key).length !== 1) throw invalid()
 	const branch = params.get('branch')
 	const changeSetId = params.get('changeSet')
@@ -103,8 +108,10 @@ export function parseHandoffUri(uri: string): HandoffUriParts {
 	const contextId = params.get('context')
 	const ref = params.get('ref')
 	const digest = params.get('digest')
-	if ((branch === null) === (changeSetId === null) || !scope || !contextId || !ref || branch === '' || changeSetId === '' || digest === '') throw invalid()
-	return { source: branch !== null ? { branch } : { changeSetId: changeSetId! }, scope, contextId, ref, ...(digest === null ? {} : { digest }) }
+	const listed = params.get('materials')
+	const materials = listed === null ? undefined : normalizeMaterials(listed.split(','))
+	if ((branch === null) === (changeSetId === null) || !scope || !contextId || !ref || branch === '' || changeSetId === '' || digest === '' || (listed !== null && (materials === undefined || materials.join(',') !== listed))) throw invalid()
+	return { source: branch !== null ? { branch } : { changeSetId: changeSetId! }, scope, ...(materials === undefined ? {} : { materials }), contextId, ref, ...(digest === null ? {} : { digest }) }
 }
 
 // ---- 內容 ----
@@ -213,6 +220,8 @@ export type HandoffInput = Readonly<{
 	 * 來源是長期分支時不給。
 	 */
 	base?: Readonly<{ commit: string; index: DerivedIndex }> | null
+	/** 選到的材料（已經用 `normalizeMaterials` 整理過，D461）；不給時全給。只有 {@link buildHandoffMaterials} 看它。 */
+	materials?: readonly SpecMaterial[]
 }>
 
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
@@ -233,11 +242,17 @@ export function handoffFiles(index: DerivedIndex, expansion: HandoffExpansion): 
 	return [...new Set(index.resources.filter(resource => ids.has(resource.id)).map(resource => resource.file))].sort()
 }
 
-/** 只算 `pinned` 和 `contextId`（過期判斷用：比對之前那個 commit 的內容時不必組整份交接）。 */
-export function pinHandoffScope(input: Pick<HandoffInput, 'index' | 'policy' | 'source' | 'scope' | 'gitCommit' | 'revisionOf' | 'expansion'>): Readonly<{ expansion: HandoffExpansion; pinned: HandoffPinned; contextId: string }> {
+/**
+ * 只算 `pinned` 和 `contextId`（過期判斷用：比對之前那個 commit 的內容時不必組整份交接）。給了 `materials` 時 `pinned` 只記選到的材料，
+ * `tracked` 是判斷過期時比對的部分（D461 第 (3) 點，`pinned.ts`）。`whole` 是沒有篩過的那一份：留言串、Decision、覆蓋和 `readiness`
+ * 照它算，所以不隨 `materials` 改變（D387、D391、D394：算進交接的留言串錨定在範圍內的節點上，和這次選了哪些材料無關）。
+ */
+export function pinHandoffScope(input: Pick<HandoffInput, 'index' | 'policy' | 'source' | 'scope' | 'gitCommit' | 'revisionOf' | 'expansion' | 'materials'>): Readonly<{ expansion: HandoffExpansion; pinned: HandoffPinned; whole: HandoffPinned; tracked: TrackedPins; contextId: string }> {
 	const expansion = input.expansion ?? expandHandoffScope(input.index, input.scope)
-	const pinned = pinHandoff(input.index, input.policy, expansion, { gitCommit: input.gitCommit, ...(input.revisionOf ? { revisionOf: input.revisionOf } : {}) })
-	return { expansion, pinned, contextId: handoffContextId(input.source, input.scope, pinned) }
+	const whole = pinHandoff(input.index, input.policy, expansion, { gitCommit: input.gitCommit, ...(input.revisionOf ? { revisionOf: input.revisionOf } : {}) })
+	const pinned = selectPinned(expansion, whole, input.materials)
+	const tracked = trackedPins(expansion, pinned, input.materials)
+	return { expansion, pinned, whole, tracked, contextId: handoffContextId(input.source, input.scope, tracked, input.materials) }
 }
 
 // 同一個 tree 的索引是快取的（`buildDerivedIndex`），所以照索引記：分頁時每一頁都會重組整份交接，整個 Workspace 的驗證和覆蓋只算一次。
@@ -324,12 +339,31 @@ export function coverageWithDecisions(input: Readonly<{
 		: coverageWith(input.index, input.policy, input.gapsBlock === true, coverageDecisions)
 }
 
-/** 組出整份 Implementation Context（項目只有摘要；內容用 {@link handoffItemContent} 另外讀）。範圍不對時丟出 `HandoffScopeError`。 */
-export async function buildHandoffContext(input: HandoffInput): Promise<HandoffContext> {
-	const { index, source } = input
-	const { expansion, pinned, contextId } = pinHandoffScope(input)
+/** 組出整份交接（全部的材料；項目只有摘要，內容用 {@link handoffItemContent} 另外讀）。範圍不對時丟出 `HandoffScopeError`。 */
+export function buildHandoffContext(input: Omit<HandoffInput, 'materials'>): Promise<HandoffContext> {
+	return assemble(input)
+}
+
+/** 取用規格材料（D461）的回應：沒選的材料的欄位不出現。 */
+export type HandoffMaterials = Omit<HandoffContext, MaterialField> & Partial<Pick<HandoffContext, MaterialField>>
+
+/**
+ * 取用規格材料（18 §2「材料種類」，D458、D461）：`input.materials` 沒有給時和 {@link buildHandoffContext} 相同；給了時只帶表頭、範圍節點、
+ * `references`、動機 Story 和選到的材料，`pinned`、`contextId` 和 `uri` 照 `materials.ts` 的規則。
+ */
+export async function buildHandoffMaterials(input: HandoffInput): Promise<HandoffMaterials> {
+	const built = await assemble(input)
+	const { materials } = input
+	if (materials === undefined) return built
+	const dropped = new Set(Object.entries(MATERIAL_FIELDS).filter(([, material]) => !materials.includes(material)).map(([field]) => field))
+	return Object.freeze(Object.fromEntries(Object.entries(built).filter(([field]) => !dropped.has(field)))) as HandoffMaterials
+}
+
+async function assemble(input: HandoffInput): Promise<HandoffContext> {
+	const { index, source, materials } = input
+	const { expansion, pinned, whole, contextId } = pinHandoffScope(input)
 	const digests = new Map(pinned.resources.map(resource => [resource.ref, resource.digest]))
-	const uriOf = (ref: string) => handoffUri({ source, scope: input.scope, contextId, ref, ...(digests.has(ref) ? { digest: digests.get(ref)! } : {}) })
+	const uriOf = (ref: string) => handoffUri({ source, scope: input.scope, ...(materials === undefined ? {} : { materials }), contextId, ref, ...(digests.has(ref) ? { digest: digests.get(ref)! } : {}) })
 
 	const resources = new Map<string, IndexedResource>()
 	for (const resource of index.resources) if (!resources.has(resource.id)) resources.set(resource.id, resource)
@@ -354,7 +388,8 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 	// （決定錨點的依據成不成立，11 §6、D278）也讀得到。
 	// 只因依賴展開才帶進來、由範圍外的 Rule 持有的決策表和公式：記在那條 Rule 上的豁免也要讀（D411、D423；哪些算進來由 `readiness.ts` 決定）。
 	const definitionHolders = new Set(expandedDefinitionHolders(expansion))
-	const threads = await input.threads([...new Set([...handoffAnchorIds(pinned), ...definitionHolders])].sort())
+	// 給了 `materials` 時也照沒有篩過的 `pinned` 找：同一條 Rule 的覆蓋、`decisions` 和 `readiness` 不隨選了哪些材料改變（D461）。
+	const threads = await input.threads([...new Set([...handoffAnchorIds(whole), ...definitionHolders])].sort())
 
 	const coverageInput = { policy: input.policy, source, threads, lifecycles: new Set(expansion.lifecycles.map(lifecycle => lifecycle.id)), skipAnchors: definitionHolders, gapsBlock: input.gapsBlock === true }
 	const coverage = await coverageWithDecisions({ index, ...coverageInput })
@@ -383,7 +418,7 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 		}
 	}
 
-	const items = expansion.nodes.map((node): HandoffItem => {
+	const items = expansion.nodes.filter(node => materials === undefined || keepsItem(materials, node)).map((node): HandoffItem => {
 		const row = node.kind === 'rule' ? rows.get(node.id) : undefined
 		const parent = node.kind === 'rule' ? dataOf(node.id)[RULE_PARENT_FIELD] : undefined
 		return Object.freeze({
@@ -422,7 +457,8 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 		return resource ? [indexGuardAbstraction(index, resource).then(found => [entry.id, found] as const)] : []
 	})))
 	// base 上同一組檢查（D459）：驗證和覆蓋都照索引快取（base 的索引照 tree 快取），覆蓋用同樣的留言串和設定算。
-	const base = input.base === undefined
+	// 沒選 `readiness` 時不比 base：`preExisting` 只在 `readiness` 和 `unresolved` 裡。
+	const base = input.base === undefined || !selects(materials, 'readiness')
 		? undefined
 		: input.base === null
 			? null
@@ -430,7 +466,7 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 	const { readiness, unresolved, decisions } = computeHandoffReadiness({
 		source,
 		expansion,
-		pinned,
+		pinned: whole,
 		diagnostics,
 		coverage,
 		threads,

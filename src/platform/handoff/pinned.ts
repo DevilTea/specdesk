@@ -6,6 +6,7 @@ import { nodeDigests, pinDigests, type ImpactPolicy } from '../impact/semantic-d
 import type { ExpressionWorld } from '../semantic/expression-world'
 import { indexWorld } from '../semantic/index-contributors'
 import type { HandoffExpansion } from './expansion'
+import { materialFilter, pinsEverything, type SpecMaterial } from './materials'
 
 /**
  * 交接的 `pinned` 和過期判斷（W-03h1、P1-16；18 §2「輸出」、§2.1「digest 和過期判斷」，D281、D357）。
@@ -24,6 +25,8 @@ import type { HandoffExpansion } from './expansion'
  *   `rank` 這些不算進 digest 的欄位，revision 會變、交接不過期）。
  * - **`contextId`**（{@link handoffContextId}）：來源、範圍、節點清單和每筆 digest 的雜湊。不含 `gitCommit` 和 revision，所以和交接
  *   無關的 commit 不改變它；兩次讀到同一個 `contextId` 就是沒有過期。
+ * - **只選部分材料**（18 §2「材料種類」〔共識：D461〕，`materials.ts`）：`nodes` 照舊全記；`resources` 只記選到的材料、範圍節點和動機
+ *   Story（選了 `readiness` 時全記）。過期只看 {@link trackedPins}：選到的材料和一律回傳的節點，`contextId` 另外算進材料清單。
  */
 
 export type HandoffSource = Readonly<{ branch: string }> | Readonly<{ changeSetId: string }>
@@ -98,10 +101,34 @@ export function pinHandoff(index: DerivedIndex, policy: ImpactPolicy, expansion:
 
 export const HANDOFF_CONTEXT_ID_PREFIX = 'hc1-'
 
-/** 交接的識別：來源、範圍、節點清單和每筆 digest 的雜湊（見檔頭）。 */
-export function handoffContextId(source: HandoffSource, scopeId: string, pinned: Pick<HandoffPinned, 'nodes' | 'resources'>): string {
-	const content = canonicalJsonStringify({ version: 1, source, scope: scopeId, nodes: pinned.nodes, resources: pinned.resources.map(resource => [resource.ref, resource.digest]) })
+/**
+ * 交接的識別：來源、範圍、節點清單和每筆 digest 的雜湊（見檔頭）。給了 `materials`（已經用 `materials.ts` 的 `normalizeMaterials` 整理過）時算進材料清單，
+ * `pinned` 要是 {@link trackedPins}：全部的材料都選時 `pinned` 和沒有給時相同，`contextId` 不同（D461 第 (3) 點）。沒有給時和 D461
+ * 之前算的相同。
+ */
+export function handoffContextId(source: HandoffSource, scopeId: string, pinned: Pick<HandoffPinned, 'nodes' | 'resources'>, materials?: readonly SpecMaterial[]): string {
+	const content = canonicalJsonStringify({ version: 1, source, scope: scopeId, nodes: pinned.nodes, resources: pinned.resources.map(resource => [resource.ref, resource.digest]), ...(materials === undefined ? {} : { materials }) })
 	return `${HANDOFF_CONTEXT_ID_PREFIX}${createHash('sha256').update(content).digest('hex').slice(0, 32)}`
+}
+
+/** 判斷過期和列出差別時比對的部分（D461 第 (3) 點）：節點清單只留範圍節點和選到的 Rule、Scenario，`resources` 是已經篩過的。 */
+export type TrackedPins = Pick<HandoffPinned, 'nodes' | 'resources'>
+
+/**
+ * 只記選到的材料：`resources` 篩掉沒選的材料（`pinned` 輸出的就是這一份），`nodes` 照舊全記。沒有給 `materials` 或選了 `readiness`
+ * 時原樣回傳。
+ */
+export function selectPinned(expansion: HandoffExpansion, pinned: HandoffPinned, materials: readonly SpecMaterial[] | undefined): HandoffPinned {
+	if (pinsEverything(materials)) return pinned
+	const keep = materialFilter(expansion, materials!)
+	return Object.freeze({ ...pinned, resources: Object.freeze(pinned.resources.filter(keep)) })
+}
+
+/** 過期判斷用的部分（{@link TrackedPins}）：`pinned` 是 {@link selectPinned} 的結果。 */
+export function trackedPins(expansion: HandoffExpansion, pinned: HandoffPinned, materials: readonly SpecMaterial[] | undefined): TrackedPins {
+	if (pinsEverything(materials)) return Object.freeze({ nodes: pinned.nodes, resources: pinned.resources })
+	const keep = materialFilter(expansion, materials!)
+	return Object.freeze({ nodes: Object.freeze(pinned.nodes.filter(ref => keep({ ref }))), resources: pinned.resources })
 }
 
 export type PinnedChange = Readonly<{ ref: string; kind: string; holder?: string }>

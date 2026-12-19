@@ -192,7 +192,7 @@ describe.each(TEST_DATABASE_KINDS)('phase 1 exit condition 2 end to end on %s (P
 			const validation = await call('validate_change_set', { changeSetId: specSet })
 			expect((validation.diagnostics as Json[]).filter(item => item.level === 'error'), JSON.stringify(validation.diagnostics)).toEqual([])
 			// 讀法 (1)：`validate` 沒有錯誤不代表沒有已知矛盾，另外看交接的 `readiness.blocking`：這時候沒有東西擋。
-			const preview = async () => (await call('get_implementation_context', { at: { changeSetId: specSet }, scope: ids.f })) as Json
+			const preview = async () => (await call('get_spec_materials', { at: { changeSetId: specSet }, scope: ids.f })) as Json
 			const blockingOf = (context: Json) => (context.readiness.blocking as Json[]).map(entry => [entry.kind, entry.finding.code, entry.finding.node, entry.thread ?? null])
 			expect(blockingOf(await preview())).toEqual([])
 
@@ -324,15 +324,15 @@ describe.each(TEST_DATABASE_KINDS)('phase 1 exit condition 2 end to end on %s (P
 			expect(context.decisions).toEqual([expect.objectContaining({ ref: threadId, anchor: { node: ids.r1 }, text: '住戶包含租客，不含訪客。' })])
 			// lifecycles 有門的 Lifecycle（r1 錨定在它上面），readiness 有內容、沒有東西擋（讀法 (3)）。
 			expect((context.lifecycles as readonly Json[]).map(item => item.ref)).toContain(ids.door)
-			expect(context.readiness.blocking).toEqual([])
+			expect(context.readiness!.blocking).toEqual([])
 			// advisory 有內容：門的事件和狀態沒有用語（未完成），介面 Feature 那條還沒有驗證依據的 Rule（覆蓋缺口）；都不擋（18 §2、11 §7.4）。
-			const advisory = context.readiness.advisory.map(entry => [entry.kind, entry.finding.code, entry.finding.node])
+			const advisory = context.readiness!.advisory.map(entry => [entry.kind, entry.finding.code, entry.finding.node])
 			expect(advisory).toEqual(expect.arrayContaining([
 				['unfinished', 'lifecycle.event_wording_missing', ids.door],
 				['unfinished', 'lifecycle.state_wording_missing', ids.door],
 				['coverageGap', 'coverage.no_evidence', ids.c1],
 			]))
-			// items 分頁（MCP 的 `get_implementation_context` 用的分頁）：一頁一項，照 nextCursor 讀完和整份一樣。
+			// items 分頁（MCP 的 `get_spec_materials` 用的分頁）：一頁一項，照 nextCursor 讀完和整份一樣。
 			const paged: string[] = []
 			let cursor: string | undefined
 			do {

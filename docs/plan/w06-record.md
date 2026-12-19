@@ -14,7 +14,7 @@ W-06（D397、D400、D401）用 specdesk 自己的寫入工具，把「變更集
 - 內容：1 個 Story、1 個 Feature、8 個有型別的名詞、1 個 Lifecycle、6 條 Rule、6 個 Scenario（例子表共 17 列）。Lifecycle 是一個組合（composition），成員 `status`（7 個狀態，2 個 final）和 `sync`（2 個狀態），13 個公開事件，7 條斷言。
 - merge 時 `validate_change_set`：error 0、warning 0、advisory 2（§4 逐筆說明），`mergeBlocked` false。
 - 每個 Scenario 的例子列和 eventPath 上的 guard，`evaluate_expressions` 都是 `consistent`。
-- `get_implementation_context`（範圍是 Feature，讀 main）：`readiness.blocking` 是空的，`unresolved` 是空的，6 條 Rule 的覆蓋都是 `covered`。
+- `get_implementation_context`（範圍是 Feature，讀 main；2026-12-19 起改名為 `get_spec_materials`，D461）：`readiness.blocking` 是空的，`unresolved` 是空的，6 條 Rule 的覆蓋都是 `covered`。
 - `get_derived_scenarios`：effects 覆蓋 23 個衍生案例，global 40 個。
 
 全部的規格內容都用 MCP 的寫入工具寫（`open_change_set`、`write_semantic_nodes`、`mark_change_set_ready`），用的是 owner 帳號的 Agent token。核准和 merge 不能授予 Agent token，MCP 也不提供（22 §1.2、§2），所以用 owner 帳號的登入 session 走 HTTP。這個暫時的實例只有 owner 一個帳號，被給了全部的角色；核准規則預設允許自己核准、不要求不同的核准人，所以由同一個帳號寫、核准、merge。這是 owner 2026-12-12 授權的 commit、PR、merge 時機評估的一部分。

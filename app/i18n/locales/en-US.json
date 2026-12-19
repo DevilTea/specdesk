@@ -862,7 +862,8 @@
     "topic": "The topic could not be changed.",
     "example": "There is a problem with a Scenario's examples table.",
     "formula": "There is a problem with a formula.",
-    "property": "There is a problem with a property."
+    "property": "There is a problem with a property.",
+    "tool": "This tool has been renamed. Use its new name."
   },
   "projects": {
     "title": "Projects",

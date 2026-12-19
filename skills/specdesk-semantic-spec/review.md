@@ -7,7 +7,7 @@ Criteria for review Agents and humans checking a change set: structured content 
 1. `get_changes` lists what changed: nodes with their `title`, and example rows as their own entries (kind exampleRow, with `holderTitle`, the title of their Scenario). Value changes propagate along formula and decision dependencies (D330); the dependents are not listed here but in `get_impact`, with relation expression.dependency or decisionTable.dependency.
 2. `get_semantic_node` on each changed Rule returns the key view of `expression` and `decisionTable`, plus `definitions` (per formula and Predicate: generated `text`, `dependencies`, type, unit, and `checks` with level `proved` or `sampled`) and `properties` (with `checks`). A Rule with a decision table also has `decisionTableCheck`: the checker's findings and the regions of gaps, overlaps, contradictions and each row. On a Scenario it returns `examples.rows`, each row computed the way validate does, and `boundaries`: the boundary coverage of each Rule it demonstrates or reaches, with uncovered boundaries and suggested rows.
 3. `validate_change_set` lists every diagnostic with its level and, for checks, its `kind`: `knownContradiction`, `unfinished`, `checkIncomplete` or `information` (D265, D276). It checks the whole Workspace, so `preExisting: true` marks a diagnostic the change set's base already had: review the others as this change set's. `resource` names the resource of each diagnostic, and a Lifecycle diagnostic also has `keyPath`, its position with elements named by key.
-4. `get_impact` shows who references what changed. An example row is its own node held by its Scenario (D357): a Scenario whose rows alone changed has `changed: false` there; `get_changes` lists the changed rows (kind exampleRow, `holder`). `get_implementation_context` with `at: { changeSetId }` and a `scope` shows `readiness` (blocking and advisory) and each Rule's evidence (kind, level, claim, assumptions) as an implementer will see it. A Lifecycle scope expands the whole Feature of each Rule anchored on it (D250), so its `readiness` also lists the other Rules of those Features, for example their coverage gaps. `get_coverage` lists the evidence of every Rule in the Workspace (or one Feature), so a Rule without evidence shows up even outside the scope you read.
+4. `get_impact` shows who references what changed. An example row is its own node held by its Scenario (D357): a Scenario whose rows alone changed has `changed: false` there; `get_changes` lists the changed rows (kind exampleRow, `holder`). `get_spec_materials` with `at: { changeSetId }`, a `scope` and `materials: ["rules", "readiness"]` shows `readiness` (blocking and advisory) and each Rule's evidence (kind, level, claim, assumptions) as an implementer will see it. A Lifecycle scope expands the whole Feature of each Rule anchored on it (D250), so its `readiness` also lists the other Rules of those Features, for example their coverage gaps. `get_coverage` lists the evidence of every Rule in the Workspace (or one Feature), so a Rule without evidence shows up even outside the scope you read.
 5. `evaluate_expressions` recomputes any formula, Predicate or decision table on inputs you choose, without writing.
 
 ## Checks
@@ -86,13 +86,13 @@ Criteria for review Agents and humans checking a change set: structured content 
 
 ### 10. Invariant anchors with a Predicate
 
-- Read: the Rule's `anchors` (an invariant anchor's `predicate` and `assume`), diagnostics on the anchor from `validate_change_set`, and the Rule's evidence and `readiness` in `get_implementation_context` (an empty anchor scope is reported with coverage, not by validate; `get_coverage` lists it in the Rule's `findings`).
+- Read: the Rule's `anchors` (an invariant anchor's `predicate` and `assume`), diagnostics on the anchor from `validate_change_set`, and the Rule's evidence and `readiness` in `get_spec_materials` (an empty anchor scope is reported with coverage, not by validate; `get_coverage` lists it in the Rule's `findings`).
 - Check: the anchor's scope has at least one row (rows that pass the anchored place, or rows of Scenarios demonstrating the Rule that have no position on that Lifecycle), or it is unfinished (D327, D355). `assume` describes what may be assumed about data in that state; when none of the samples meets it (`anchor.assume_unmet`), the evidence stays at examples level (D368).
 - Finding: "The invariant on `paid` links `paidEqualsTotal`, but no row reaches `paid` and no Scenario demonstrates the Rule: the anchor scope is empty, so it is no evidence."
 
 ### 11. Diagnostics left unresolved
 
-- Read: `validate_change_set`; `readiness.blocking` and `readiness.advisory` from `get_implementation_context`.
+- Read: `validate_change_set`; `readiness.blocking` and `readiness.advisory` from `get_spec_materials`.
 - Check:
   - No validate errors remain; they block the merge. `mergeBlocked` reflects only these errors: it stays false while a draft flag, approvals, open blocking threads or impact confirmations still block the merge; the merge checks those separately (see the `validate_change_set` description; threads and confirmations are check 16).
   - Every known contradiction (for example `example.mismatch`, `example.infeasible`, `formula.result_out_of_range`, `property.counterexample`, a decision table contradiction) is fixed, or a human has recorded a waiver with a reason (D265).
@@ -132,7 +132,7 @@ For the set of Rules of a Feature, and of the change set:
 
 ### 14. Lifecycle fit and misuse
 
-- Read: the Lifecycle's key view and checks (`get_semantic_node`), `get_derived_scenarios`, the Rules anchored on it (the `anchors` of each Rule; `get_implementation_context` lists the anchors per event and state).
+- Read: the Lifecycle's key view and checks (`get_semantic_node`), `get_derived_scenarios`, the Rules anchored on it (the `anchors` of each Rule; `get_spec_materials` with `materials: ["lifecycles"]` lists the anchors per event and state).
 - Check that a Lifecycle is the right form (D232, D260, D262):
   - The subject has states, and at least one event means something different in different states. Otherwise it should be a Rule or a decision table.
   - States are not values of a data field ("small order", "large order"), and not roles.
