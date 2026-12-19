@@ -1,19 +1,24 @@
 #!/usr/bin/env node
 // RFC 文件檢查：狀態標記、問題紀錄、決定編號、相對連結。
-// 用法：node docs/rfc/tools/check.mjs [--list 草案,待討論]
-// 規則見 README.md 的「狀態標記」；另外檢查標題結構（一個 H1、H2 編號不重複，scripts/rfc-headings.mjs）。
+// 用法：node docs/rfc/tools/check.mjs [--list 草案,待討論] [--update-frozen]
+// 規則見 README.md 的「狀態標記」；另外檢查標題結構（一個 H1、H2 編號不重複，scripts/rfc-headings.mjs），
+// 以及已轉移章節的凍結（D456 (1)，scripts/rfc-migrated.mjs）：標〔已轉移〕的章節內容要和 migrated-frozen.json 記的 sha256 相同。
+// --update-frozen 照目前標〔已轉移〕的章節重寫 migrated-frozen.json，只在確定要凍結或改凍結的章節時用，清單的改變要在 review 看得到。
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { headingProblems } from '../../../scripts/rfc-headings.mjs'
+import { FROZEN, frozenEntries, frozenProblems, PENDING } from '../../../scripts/rfc-migrated.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const STATUSES = ['共識', '推得', '已接受', '實作', '背景', '未來', '草案', '待討論', '推論', '時機已定']
+const STATUSES = ['共識', '推得', '已接受', '實作', '背景', '未來', '草案', '待討論', '推論', '時機已定', FROZEN, PENDING]
 const NEEDS_NOTE = new Set(['共識', '推得', '未來', '時機已定'])
 const NEEDS_DECISION = new Set(['推得', '未來', '時機已定'])
 const OPEN = new Set(['草案', '待討論', '推論'])
 const PER_ITEM = '見各條'
+// 已轉移的兩種標記不是內容的狀態：不算章節的狀態標記，也不影響「見各條」（格式和位置由 scripts/rfc-migrated.mjs 檢查）
+const MIGRATED = new Set([FROZEN, PENDING])
 
 const listArg = process.argv.indexOf('--list')
 const listed = new Set(listArg > 0 ? process.argv[listArg + 1].split(',') : [...OPEN])
@@ -68,7 +73,8 @@ for (const f of designFiles) {
   lines.forEach((line, i) => {
     if (/^```/.test(line)) { fence = !fence; return }
     if (fence) return
-    const markers = parseMarkers(line).map((b) => checkMarker(f, i, b)).filter(Boolean)
+    const allMarkers = parseMarkers(line).map((b) => checkMarker(f, i, b)).filter(Boolean)
+    const markers = allMarkers.filter((mk) => !MIGRATED.has(mk.status))
     for (const mk of markers) if (listed.has(mk.status)) openItems.push(`${rel(f)}:${i + 1} 〔${mk.status}${mk.note ? '：' + mk.note : ''}〕 ${line.replace(/〔[^〕]*〕/g, '').trim().slice(0, 50)}`)
     const h = line.match(/^(#{2,3}) (.*)$/)
     if (h) {
@@ -97,6 +103,19 @@ for (const f of designFiles) {
 // 標題結構：一個 H1、H2 編號不重複（scripts/rfc-headings.mjs）
 for (const f of allFiles) {
   for (const problem of headingProblems(fs.readFileSync(f, 'utf8'))) err(f, problem.line, problem.message)
+}
+
+// 已轉移章節的凍結（D456 (1)）：標〔已轉移〕的章節和 migrated-frozen.json 比對
+const FROZEN_LIST = path.join(root, 'migrated-frozen.json')
+const designDocs = designFiles.map((f) => ({ file: rel(f), text: fs.readFileSync(f, 'utf8') }))
+if (process.argv.includes('--update-frozen')) {
+  const manifest = JSON.parse(fs.readFileSync(FROZEN_LIST, 'utf8'))
+  manifest.sections = frozenEntries(designDocs)
+  fs.writeFileSync(FROZEN_LIST, JSON.stringify(manifest, null, 2) + '\n')
+  console.log(`已重寫 ${rel(FROZEN_LIST)}：${manifest.sections.length} 節`)
+}
+for (const p of frozenProblems(designDocs, JSON.parse(fs.readFileSync(FROZEN_LIST, 'utf8')))) {
+  errors.push(p.line === undefined ? `${p.file} ${p.message}` : `${p.file}:${p.line + 1} ${p.message}`)
 }
 
 // 相對連結

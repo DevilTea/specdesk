@@ -1,0 +1,4 @@
+{
+  "$comment": "RFC 凍結的已轉移章節（D456 (1)）：標〔已轉移：specdesk-spec <commit>〕的章節內容的 sha256，由 tools/check.mjs 比對；範圍是那個標題到下一個同級或更高級的標題之前。改凍結的章節要同時改這份清單（node docs/rfc/tools/check.mjs --update-frozen），標記和寫法見 README.md 的「狀態標記」。",
+  "sections": []
+}
