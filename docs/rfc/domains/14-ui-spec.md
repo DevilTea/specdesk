@@ -1,4 +1,4 @@
-# 14 正式 UI 規格
+# 14 正式 UI 規格〔已轉移、待同步：specdesk-spec 157c22eb〕
 
 [← 索引](../README.md)
 
