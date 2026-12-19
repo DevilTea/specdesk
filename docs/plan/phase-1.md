@@ -284,7 +284,7 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
     - Workbench 文案：`app/i18n/locales/zh-TW.json`、`en-US.json` 的 `workspace.*partition*` 錯誤訊息（zh-TW :230–:247）和範例資料、主題的 `unknown_field`（:751、:774）；`tests/support/i18n-allowlist.mjs:52–:53` 的「Partition」例外。
     - skill：`skills/specdesk-semantic-spec/authoring.md:179`（介面 Feature 標 `uiNotNeeded` 的指引提到 Partition 分配，D407 之後改成應用）。
     - 測試：`tests/support/workspace-layout.ts`（`TEST_DEFAULT_PARTITION_ID` :49–:50）、`tests/fixtures/workbench-workspace/workspace.json`；用到 `partitions` 最多的是 `tests/workspace-settings.test.ts`（43 處）、`tests/platform-projects-workspace-config.test.ts`（27）、`tests/platform-projects-change-sets-write-recovery.test.ts`（27）、`tests/platform-projects-change-sets-backup-recovery.test.ts`（19）、`tests/platform-projects-change-sets-basics.test.ts`（15）、`tests/platform-projects-change-sets-signed-backups.test.ts`（15）、`tests/platform-projects-change-sets-divergence.test.ts`（12），另外十幾個檔案各 1–6 處。
-  - 要 owner 決定的事：已經初始化的 Workspace（例如 homelab 的 `specdesk-spec`）的 `workspace.json` 帶著 `partitions`，設定的驗證只收認得的欄位（`settings.ts:210`）。拿掉之後讀到舊欄位時要拒絕、忽略，還是升 `schemaVersion` 附升級程式（D62），D475 沒有寫；開工前提出。
+  - 已經初始化的 Workspace（例如 homelab 的 `specdesk-spec`）的 `workspace.json` 帶著 `partitions`，設定的驗證只收認得的欄位（`settings.ts:210`）：照 D475 (8) 升 `schemaVersion`，升級程式拿掉 `partitions`（D62）。
   - 排程：在「交接的自選材料」（#269）之後、「建模擴充」之前（D475 (7)）。狀態：還沒開始。不屬於第 1 階段的工作項目。
 - 建模擴充（D463–D468、D471、D472；D473 排程；設計見 [research/modeling-extension](../rfc/research/modeling-extension.md) §11）：把規格裡有檢查價值的部分建模，並統一問題擋在哪個階段。每一步是一個工作項目，各自一個 PR、附回歸測試，驗收條件照 RFC 和設計文件的例子推；工作量排進來時逐項估。順序：
   0. 分級統一（D472，21 §4「問題的分級」）：寫入時只拒絕 A 級，B 級改由 validate 擋 merge；merge 擋新造成的已知矛盾（和目標分支 merge 前的狀態比，比對方式同 D459）；覆蓋缺口的 Workspace 設定；設計 §13.4 列的程式和條文修正。後面每一步的新檢查都照這套分級，所以先做。
