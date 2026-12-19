@@ -17,7 +17,7 @@ import type { RejectionBackfill } from './counts'
 export const REJECTION_BACKFILLS: readonly RejectionBackfill[] = Object.freeze([
 	Object.freeze({
 		id: 'spec-migration-2026-12-17',
-		description: 'Rejected writes and merges recorded while the RFC moved into specdesk-spec (docs/plan/spec-migration-record.md §4.1, D456 (3), D462); the 3 deliberate tries are left out.',
+		description: 'Rejected writes and merges recorded while the RFC moved into specdesk-spec (the migration record spec-migration-record.md §4.1, D456 (3), D462); the 3 deliberate tries are left out.',
 		rows: Object.freeze([
 			Object.freeze({ date: '2026-12-17', code: 'semantic.revision_conflict', count: 2, details: Object.freeze({ 'semantic.expected_revision_required': 1 }) }),
 			Object.freeze({ date: '2026-12-17', code: 'semantic.invalid_node', count: 2, details: Object.freeze({ 'semantic.step_value_invalid': 1, 'semantic.expression_invalid': 1 }) }),
