@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { JsonObject } from '../src/domain/validation'
 import type { ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { clearFocusedCache } from '../src/platform/derived-index/focused'
+import { containsCommit } from '../src/platform/git/change-sets'
+import { withGitSession } from '../src/platform/git/isolated-git'
 import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
 import { newKnownContradictions, type MergeValidation } from '../src/platform/derived-index/merge-check'
 import { blocksMerge } from '../src/platform/derived-index/validate'
@@ -20,6 +22,7 @@ import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { waivedContradictions, workspaceValidationDiagnostics } from '../src/server/projects/workspace-validation'
 import { expressionWorkspace, indexOf, refusalOf, revisionOf, stored, validate, write } from './support/expressions'
+import { git, makeDirectoryOutsideGit } from './support/git'
 import { elementsOf } from './support/lifecycle-elements'
 
 // 驗收依據：21 §4「問題的分級」〔共識：D472〕、設計 docs/rfc/research/modeling-extension.md §13（〔草案〕，以 D472 為準）、phase-1「建模擴充」第 0 步。
@@ -177,6 +180,30 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		const changed = await indexOf(engine)
 		const after = (await validationOf(changed)).filter(item => item.kind === 'knownContradiction' && item.node === scenario)
 		expect([...waivedContradictions({ diagnostics: after, contradictions: after, result: changed }, [bound.binding], PRODUCT_IMPACT_POLICY)]).toEqual([])
+	})
+})
+
+describe('which merged change sets count for the waivers of a merge (D394, D482 (4))', () => {
+	it('counts a commit in the history of one of the tips; not one only on another branch, unknown, or not a commit ID', async () => {
+		const repo = await makeDirectoryOutsideGit('specdesk-contains-')
+		cleanup.push(repo)
+		git(repo, 'init', '-q', '-b', 'main')
+		const commitOn = (message: string) => {
+			git(repo, 'commit', '-q', '--allow-empty', '-m', message)
+			return git(repo, 'rev-parse', 'HEAD').trim()
+		}
+		const root = commitOn('root')
+		const merged = commitOn('a change set merged into main')
+		const main = commitOn('main moves on')
+		git(repo, 'checkout', '-q', '-b', 'dev', root)
+		const dev = commitOn('a change set merged into dev')
+		const contains = (commit: string, tips: readonly string[]) => withGitSession({ kind: 'none' }, session => containsCommit(session, repo, commit, tips))
+		expect(await contains(merged, [main])).toBe(true)
+		expect(await contains(merged, [dev, main])).toBe(true)
+		expect(await contains(dev, [main])).toBe(false)
+		expect(await contains(main, [dev])).toBe(false)
+		expect(await contains('0'.repeat(40), [main])).toBe(false)
+		expect(await contains('main', [main])).toBe(false)
 	})
 })
 

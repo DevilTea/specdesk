@@ -140,7 +140,7 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 	 * README（未初始化）；`prepare`：另外寫進遠端的 Workspace；`beforePush`：merge 每次 push 之前。留言串服務看到的變更集服務模擬重新 clone
 	 * 之後的狀態：已經關閉的變更集讀不到它改了什麼（base 到 head 的 commit 不在了）。
 	 */
-	async function harness(options: Readonly<{ empty?: boolean; prepare?: (workspace: string) => Promise<void>; beforePush?: (changeSetId: string) => Promise<void> }> = {}) {
+	async function harness(options: Readonly<{ empty?: boolean; prepare?: (workspace: string) => Promise<void>; beforePush?: (changeSetId: string) => Promise<void>; onWaivers?: (contains: (mergedCommit: string) => Promise<boolean>) => void }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
@@ -235,7 +235,7 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 			mergeSigner: () => keyring.changeSetMerges,
 			fetchNow: id => fetcher.fetchNow(id),
 			reviewBlockers: (projectId, changeSetId) => reviews.mergeBlockers(projectId, changeSetId),
-			contradictionWaivers: (projectId, changeSetId, anchorIds) => reviews.mergeWaivers(projectId, changeSetId, anchorIds),
+			contradictionWaivers: (projectId, changeSetId, anchorIds, contains) => { options.onWaivers?.(contains); return reviews.mergeWaivers(projectId, changeSetId, anchorIds, contains) },
 			...(options.beforePush ? { beforePush: options.beforePush } : {}),
 		})
 		holder.merges = merges
@@ -863,7 +863,9 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		const table = { key: 'access', inputs: ['role'], outputs: [{ key: 'allowed', type: { type: 'enum', values: ['yes', 'no'] } }], hitPolicy: 'unique', rules: [{ key: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }, { key: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }] }
 		const examples = (value: string, expected: string) => ({ inputs: ['role'], expects: ['access.allowed'], rows: [{ title: value, source: 'requirement', values: { role: value }, expect: { 'access.allowed': expected } }] })
 		let ids: Readonly<Record<string, string>> = {}
-		const h = await harness({ prepare: async (workspace) => {
+		// merge 服務給豁免查詢的 `contains`（D394、D482 (4)）：答的是這次 merge 的結果包不包含那個 commit。
+		let contains: ((mergedCommit: string) => Promise<boolean>) | undefined
+		const h = await harness({ onWaivers: (given) => { contains = given }, prepare: async (workspace) => {
 			// 目標分支上本來就有的矛盾：訪客那一列預期 yes，表說 no。
 			const engine = new FileNativePersistence({ worktreeRoot: dirname(workspace), dataDirectory: join(base, `engine-${randomBytes(4).toString('hex')}`), schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, collections: PRODUCT_RESOURCE_COLLECTIONS })
 			const written = await write(engine, [
@@ -885,6 +887,10 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		const record = (await store.get(h.projectId, opened.id))!
 		await h.approvals.approve(h.projectId, opened.id, { writeSequence: record.writeSequence, targetGeneration: record.targetGeneration, roleIds: [await h.roleId('pm')] }, pm)
 		const blocked = await refusal(h.merges.merge(h.projectId, opened.id, h.admin)) as Error & { diagnostics: readonly { code: string; node?: string; path: string }[] }
+		// 先 merge 的只改主題的變更集在這次的結果裡；不在這個 clone 裡的 commit 不算。
+		const earlier = (await store.get(h.projectId, topicOnly.id))!.mergedCommit!
+		expect(await contains!(earlier)).toBe(true)
+		expect(await contains!('0'.repeat(40))).toBe(false)
 		expect(blocked).toMatchObject({ code: 'merge.restrictions' })
 		expect(blocked.diagnostics.map(item => [item.code, item.node ?? null])).toEqual([['merge.new_contradiction', null], ['example.mismatch', scenario]])
 		const mismatch = blocked.diagnostics[1]!
@@ -896,5 +902,12 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		const thread = await h.reviews.open(h.projectId, { anchor: { node: scenario, row }, at, body: '管理員這一列先照這樣，下一版再改。', blocking: false }, pm)
 		await h.reviews.resolve(h.projectId, thread.thread.id, { at, decision: { body: '先豁免，下一版改例子。', kind: 'waive', finding: { code: mismatch.code, node: scenario, path: mismatch.path.replace('/rows/0/', `/rows/${row}/`) } } }, pm)
 		expect(await h.merges.merge(h.projectId, opened.id, h.admin)).toMatchObject({ changeSet: { state: 'merged' } })
+		// 之後別的 merge 查豁免時，這個已經 merge 的變更集的 Decision 要那次 merge 在結果裡才算（D394、D482 (4)）。
+		const mergedCommit = (await store.get(h.projectId, opened.id))!.mergedCommit!
+		const asked: string[] = []
+		const later = (answer: boolean) => h.reviews.mergeWaivers(h.projectId, null, [scenario], async (commit) => { asked.push(commit); return answer })
+		expect((await later(true)).map(binding => binding.finding?.node)).toEqual([scenario])
+		expect(await later(false)).toEqual([])
+		expect(asked).toEqual([mergedCommit, mergedCommit])
 	})
 })

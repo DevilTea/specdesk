@@ -9,7 +9,7 @@ import { MERGE_PUSH_ATTEMPTS, pushDeniedGuidance, pushRejectedGuidance } from '.
 import { ChangeSetError, type ChangeSetStore } from '../../platform/change-sets/store'
 import { formatBranchMergeMessage, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
 import { combineWorkspace, createMergeCommit, fetchRemoteTag, findExternalCommits, gitMergeTree, insideWorkspace, mergeBases, mergeWorkspace, planResourceMerge, pushNewBranch, workspacePathBlocked, type ExternalCommitFound } from '../../platform/git/branch-merge'
-import { ChangeSetGitError, deleteRef, isAncestor, isCommitId, isSymbolicRef, listRefs, listRemoteRefsUnder, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
+import { ChangeSetGitError, containsCommit, deleteRef, isAncestor, isCommitId, isSymbolicRef, listRefs, listRemoteRefsUnder, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import { pushToBranch, remoteBranchCommit } from '../../platform/git/merge'
 import type { GitFailure } from '../../platform/git/operations'
@@ -111,7 +111,7 @@ export type BranchMergeServiceOptions = Readonly<{
 	 * 合併前限制「沒有這個 merge 新造成的已知矛盾」的豁免（22 §3、11 §7.4，D472；`reviews.ts` 的 `mergeWaivers`，分支合併不屬於任何變更集，`changeSetId` 是
 	 * null）。沒給（只測分支合併本身的測試）時沒有豁免；伺服器一定給。
 	 */
-	contradictionWaivers?: (projectId: string, changeSetId: string | null, anchorIds: readonly string[]) => Promise<readonly DecisionBinding[]>
+	contradictionWaivers?: (projectId: string, changeSetId: string | null, anchorIds: readonly string[], contains: (mergedCommit: string) => Promise<boolean>) => Promise<readonly DecisionBinding[]>
 }>
 
 export type BranchMergeResult =
@@ -423,7 +423,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 			return refuseRestrictions(projectId, request, [{ code: 'branch_merge.outside_conflict', path: '/', message: `Files outside the Workspace conflict between ${target} and ${source} (${outsideConflicts.slice(0, 5).join(', ')}); resolve them with the usual Git flow first (D220).` }], who)
 		if (computed.externalCommits.length > 0 || computed.plan.conflicts.length > 0)
 			return { kind: 'open', plan: { base: D, head: computed.head, source: S, mergeBase: bases[0] ?? null, conflicts: computed.plan.conflicts, externalCommits: computed.externalCommits } }
-		const checked = await resultDiagnostics(projectId, computed.head, D, workspacePath)
+		const checked = await resultDiagnostics(projectId, computed.head, D, S, workspacePath)
 		if (checked.blocking.length > 0) return refuseRestrictions(projectId, request, checked.blocking, who)
 		// 遠端的連線在記下 commit 之前準備好：解析不了遠端或認證時什麼都不記。
 		await remoteOf(projectId, repository)
@@ -448,7 +448,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 	 * 沒有目標不存在的引用，D110；目的分支 `base` 上的內嵌節點 ID 仍然存在，11 §2〔推得：D252、D255〕；Asset 的一致性，20 §8）。
 	 * 已軟刪除的目標只警告（`warnings`）。不屬於任何資源的檔案（例如 uiux 留下的 `access-presets.json`，D122）不驗證。
 	 */
-	async function resultDiagnostics(projectId: string, commit: string, base: string, workspacePath: string): Promise<Readonly<{ blocking: readonly Diagnostic[]; warnings: readonly ValidationDiagnostic[] }>> {
+	async function resultDiagnostics(projectId: string, commit: string, base: string, source: string, workspacePath: string): Promise<Readonly<{ blocking: readonly Diagnostic[]; warnings: readonly ValidationDiagnostic[] }>> {
 		const found: Diagnostic[] = []
 		const read = await options.workspaceSettings().readAt(projectId, { commit })
 		if (read.state !== 'valid') {
@@ -460,8 +460,9 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 			code: 'branch_merge.invalid_result',
 			read: config => local(projectId, g => checkMergeResult(g, clone, { result: commit, base, workspacePath, config })),
 			config: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX,
-			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：來源分支上已經有、目的分支沒有的也算新的；有效的豁免涵蓋的不算。
-			contradictions: { code: 'branch_merge.new_contradiction', waived: async merge => waivedContradictions(merge, options.contradictionWaivers ? await options.contradictionWaivers(projectId, null, contradictionNodes(merge)) : [], PRODUCT_IMPACT_POLICY) },
+			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：來源分支上已經有、目的分支沒有的也算新的；有效的豁免涵蓋的不算。已經 merge 的變更集的豁免
+			// 要 merge 的結果包含那次 merge：目的分支或來源分支的歷史裡有那個 commit（D394、D482 (4)）。
+			contradictions: { code: 'branch_merge.new_contradiction', waived: async merge => waivedContradictions(merge, options.contradictionWaivers ? await options.contradictionWaivers(projectId, null, contradictionNodes(merge), mergedCommit => local(projectId, g => containsCommit(g, clone, mergedCommit, [base, source]))) : [], PRODUCT_IMPACT_POLICY) },
 		})
 		return { blocking: [...found, ...validation.blocking], warnings: validation.warnings }
 	}

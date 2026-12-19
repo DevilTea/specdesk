@@ -7,7 +7,7 @@ import { MERGE_PUSH_ATTEMPTS, MergeError, pushDeniedGuidance, pushRejectedGuidan
 import { ChangeSetError, type ChangeSetRecord, type ChangeSetStore } from '../../platform/change-sets/store'
 import { signMergeMessage, verifyMergeMessage, type ProjectSigner } from '../../platform/change-sets/signature'
 import { formatMergeMessage, parseApprovedBy, parseIdentity, parseMergeMessage, specdeskTrailerLines, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
-import { ChangeSetGitError, changedPaths, commitTreeParentsMessage, isAncestor, isSymbolicRef, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
+import { ChangeSetGitError, changedPaths, commitTreeParentsMessage, containsCommit, isAncestor, isSymbolicRef, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import { checkedOutBranch, createSquashCommit, mergeCandidates, pushToBranch, remoteBranchCommit, resetCheckoutKeep } from '../../platform/git/merge'
 import type { GitFailure } from '../../platform/git/operations'
@@ -147,7 +147,7 @@ export type MergeServiceOptions = Readonly<{
 	 * 合併前限制「沒有這個 merge 新造成的已知矛盾」的豁免（22 §3、11 §7.4，D472；`reviews.ts` 的 `mergeWaivers`）：錨定在這些節點上、算進這個變更集的 merge 的
 	 * 留言串記錄的 Decision 綁定。沒給（只測 merge 本身的測試）時沒有豁免；伺服器一定給。
 	 */
-	contradictionWaivers?: (projectId: string, changeSetId: string | null, anchorIds: readonly string[]) => Promise<readonly DecisionBinding[]>
+	contradictionWaivers?: (projectId: string, changeSetId: string | null, anchorIds: readonly string[], contains: (mergedCommit: string) => Promise<boolean>) => Promise<readonly DecisionBinding[]>
 }>
 
 export type MergeResult = Readonly<{
@@ -688,8 +688,9 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			code: 'merge.invalid_result',
 			read: config => local(projectId, s => checkMergeResult(s, clone, { result: record.headCommit, base: record.baseCommit, workspacePath, config })),
 			config: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX,
-			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：變更集和合併變更集都擋，有效的豁免涵蓋的不算。
-			contradictions: { code: 'merge.new_contradiction', waived: async merge => waivedContradictions(merge, options.contradictionWaivers ? await options.contradictionWaivers(projectId, record.id, contradictionNodes(merge)) : [], PRODUCT_IMPACT_POLICY) },
+			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：變更集和合併變更集都擋，有效的豁免涵蓋的不算。別的變更集的豁免要 merge 的結果（變更集的 head，
+			// 已同步到目標分支）包含那次 merge（D394、D482 (4)）。
+			contradictions: { code: 'merge.new_contradiction', waived: async merge => waivedContradictions(merge, options.contradictionWaivers ? await options.contradictionWaivers(projectId, record.id, contradictionNodes(merge), mergedCommit => local(projectId, s => containsCommit(s, clone, mergedCommit, [record.headCommit]))) : [], PRODUCT_IMPACT_POLICY) },
 		})
 		found.push(...validation.blocking)
 		// 沒有開著的阻擋性留言串（22 §3、27 §3、D126）：屬於這個變更集（錨定在它上面，或在它的版本上開的）的阻擋性留言串（阻擋性只由人設定，D126），

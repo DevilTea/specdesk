@@ -429,3 +429,14 @@ export async function isAncestor(session: GitSession, cwd: string, commit: strin
 	return (await session.run(['merge-base', '--is-ancestor', commit, descendant], { cwd })).ok
 }
 
+/**
+ * `commit` 是不是 `tips` 其中一個的歷史（D394 的「來源包含那次 merge」，merge 時的豁免用，D482 (4)）。`commit` 不是 commit ID、不在這個 clone 裡，或
+ * git 答不出來時都當成沒有包含：豁免不算數，merge 照樣被擋（fail closed）。
+ */
+export async function containsCommit(session: GitSession, cwd: string, commit: string, tips: readonly string[]): Promise<boolean> {
+	// 不在 clone 裡的 commit：`merge-base --is-ancestor` 失敗，也就是沒有包含。
+	if (!isCommitId(commit)) return false
+	for (const tip of tips) if (await isAncestor(session, cwd, commit, tip)) return true
+	return false
+}
+

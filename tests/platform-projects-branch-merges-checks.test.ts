@@ -127,7 +127,12 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 	// main 上有人直接 push 改了表的輸出。分支合併的結果有目的分支沒有的已知矛盾，被擋（`branch_merge.new_contradiction`，後面列出那一筆）；
 	// 目的分支上也有了同樣的 Scenario（同樣的診斷碼、節點和位置）之後不算新的，照常 merge。
 	it('blocks a branch merge with a known contradiction the target does not have, and not once the target has the same one (C, 21 §4, 22 §3, D472)', async () => {
-		const h = await harness()
+		// 豁免查詢拿到的 `contains`（D394、D482 (4)）：答的是目的分支或來源分支的歷史裡有沒有那個 commit。
+		const asked: { changeSetId: string | null; anchorIds: readonly string[]; contains: (mergedCommit: string) => Promise<boolean> }[] = []
+		const h = await harness({ branchMerges: { contradictionWaivers: async (_projectId, changeSetId, anchorIds, contains) => {
+			asked.push({ changeSetId, anchorIds, contains })
+			return []
+		} } })
 		await allowSemantic(h)
 		const table = { key: 'access', inputs: ['role'], outputs: [{ key: 'allowed', type: { type: 'enum', values: ['yes', 'no'] } }], hitPolicy: 'unique', rules: [{ key: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }, { key: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }] }
 		let made: Readonly<Record<string, string>> = {}
@@ -158,6 +163,13 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		expect(refused.code).toBe('branch_merge.restrictions')
 		expect(refused.diagnostics.map(item => [item.code, (item as { node?: string }).node ?? null])).toEqual([['branch_merge.new_contradiction', null], ['example.mismatch', scenario]])
 		expect(remoteHead(h.remote, 'main')).toBe(before)
+		expect(asked.map(item => [item.changeSetId, item.anchorIds])).toEqual([[null, [scenario]]])
+		const developTip = pushTo(h.remote, 'develop', () => {}, 'only on develop')
+		await h.fetcher.fetchNow(h.projectId)
+		const { contains } = asked[0]!
+		expect(await contains(before)).toBe(true)
+		expect(await contains(remoteHead(h.remote, RELEASE))).toBe(true)
+		expect(await contains(developTip)).toBe(false)
 		// main 上也有了同樣的 Scenario：不是這次新造成的。
 		const content = git(h.remote.workTree, 'show', `origin/${RELEASE}:.specdesk/${scenarioFile}`)
 		pushTo(h.remote, 'main', (workTree) => {
