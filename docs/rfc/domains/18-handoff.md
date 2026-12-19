@@ -26,7 +26,7 @@
   - 現況〔實作〕：還沒有做，工具照舊是 `get_implementation_context`，沒有 `materials`（Issue #269）。
 
 **展開規則**：
-0. **起點**〔共識：D156〕：範圍是語意節點時直接從它開始。範圍是 View、Flow、~~Partition~~ 或 API operation 時，先反查一步，找到它連到的 Rule、~~Clause、~~Feature（View、Flow 用 `realizes`；API operation 用 `governedBy` 和 `invokes` 的另一端），再從這些節點照下面的規則展開。
+0. **起點**〔共識：D156〕：範圍是語意節點時直接從它開始。範圍是 View、Flow、~~Partition~~ 或 API operation 時，先反查一步，找到它連到的 Rule、~~Clause、~~Feature（View、Flow 用 `realizes`；API operation 用 ~~`governedBy` 和 `invokes` 的另一端~~ 它引用的語意操作（2026-12-18 由 D463 修訂，見下一條）），再從這些節點照下面的規則展開。
    - 2026-12-18 由 D463 修訂：`governedBy`、`invokes` 拿掉。範圍是 API operation、View、Flow 時，沿 API operation 的 `operation`、轉場和 View 動作的 `operation`、Variant 的 `represents` 找到語意操作，再反查一步找到錨在這個操作上的 Rule，從這些 Rule 照下面的規則展開；操作本身當成定義照 D362 展開（§2.1）〔共識：D463〕。範圍是 Feature 時，錨在同一個操作上、屬於別的 Feature 的 Rule 只列參照，比照錨在同一份 Lifecycle 上的 Rule（`lifecycle.anchor`）〔共識：D463〕。細節見 [research/modeling-extension](../research/modeling-extension.md) §9.2。
    - 2026-12-19 由 D475 修訂：拿掉 Partition 範圍（取代 D156、D461 (4) 的 Partition 範圍）。前後台的範圍用推的：範圍可以是應用（第 2 階段）或 API 的服務（第 4 階段）；從應用的 View、Flow，或服務的 API operation，找到它們呼叫或實現的語意操作，反查錨在上面的 Rule 和 `realizes` 的 Feature，再照下面的規則展開〔共識：D475〕。只啟用核心模組時不分前後台，用章（D460）整理閱讀〔共識：D475〕。
 1. Feature → 它的 Rule、示範它的 Scenario、~~約束它的 Contract 和 Clause~~ `constrains` 指向它或它的 Rule 的 Rule（D336）；另外用 `motivates` 反查，加上動機 Story 的摘要（actor、goal、value）〔共識：D156〕。

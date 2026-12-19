@@ -283,7 +283,7 @@
 | 畫面 | 內容 | 用途 |
 | --- | --- | --- |
 | 大綱樹 | ~~Story → Feature → Rule；Contract → Clause（D336 拿掉）；Scenario 列在它 `demonstrates` 的節點底下~~ 2026-12-18 由 D457 修訂：使用者目標 → 章 → Feature → Rule，加上附錄；Scenario 改從 Feature 頁看（下面「規格大綱」） | 瀏覽和撰寫時掌握整體結構 |
-| 追溯矩陣 | 每條 Rule~~（和 Clause）~~一列，欄位是 `demonstrates` 它的 Scenario、`realizes` 它的 View 或 Flow、~~`governedBy` 的 API operation~~（2026-12-18 由 D463 修訂：錨定的語意操作和實現它的 API operation）、`verifies` 它的測試案例；空格就是缺口，和 D84 的需求覆蓋、測試依據覆蓋用同一份計算 | 審查和 G2 前找缺口；可以用 Feature~~、Partition~~ 篩選（2026-12-19 由 D475 修訂：語意節點不分前後台；啟用 UI 模組之後要不要能用應用篩選，第 2 階段設計時定） |
+| 追溯矩陣 | 每條 Rule~~（和 Clause）~~一列，欄位是 `demonstrates` 它的 Scenario、`realizes` 它的 View 或 Flow、~~`governedBy` 的 API operation~~（2026-12-18 由 D463 修訂：錨定的語意操作和實現它的 API operation）、`verifies` 它的測試案例；空格就是缺口，和 D84 的需求覆蓋、測試依據覆蓋用同一份計算 | 審查和 G2 前找缺口；可以用 Feature~~、Partition~~ 篩選（2026-12-19 由 D475 修訂：語意節點不分前後台；啟用 UI 模組之後要不要能用應用篩選，第 2 階段設計時定〔時機已定：D116〕） |
 | 局部關聯圖 | 以一個節點為中心，畫出一到兩層的關聯和結構性引用 | 看某條 Rule 或某個 View 牽動哪些資源；和 Impact（[21](../cross-cutting/21-relations.md) §5）共用衍生索引 |
 
 - 不做全域關聯圖：節點一多就無法閱讀。

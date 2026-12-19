@@ -35,7 +35,7 @@
   | API 契約 | `api` |
   | 測試案例 | `test` |
   | 範例資料 | `fixture` |
-  | Workspace 配置（模組、~~Partition、~~Workspace 設定，包括分支政策；2026-12-19 由 D475 拿掉 Partition，應用屬於哪個分類第 2 階段設計時定） | `config` |
+  | Workspace 配置（模組、~~Partition、~~Workspace 設定，包括分支政策；2026-12-19 由 D475 拿掉 Partition，應用屬於哪個分類第 2 階段設計時定〔待討論〕） | `config` |
 
   Asset 不另外設分類：有任何一個內容分類撰寫權限就能上傳和替換（D154，見 [20](20-storage-identity.md) §8）。
 

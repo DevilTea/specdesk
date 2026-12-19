@@ -69,13 +69,13 @@
 
 套件宣告它支援哪些 viewport 和主題；每個 ~~Partition~~ 應用從它所指定的 Design System 裡，選出正式證據要用的 viewport 集合和主題集合（D52），並從它~~所指定的字典~~用的字典裡選出 Locale 集合，預設只有預設 Locale（D170，見 [14](14-ui-spec.md) §4 第 1 點）。
 
-2026-12-19 由 D475 修訂：Partition 改成應用。一個應用可以用多份字典，應用的 Locale 集合怎麼由多份字典組成、預設 Locale 是哪一個，第 2 階段 i18n 設計時定〔時機已定：D475〕。
+2026-12-19 由 D475 修訂：Partition 改成應用。一個應用可以用多份字典，應用的 Locale 集合（包括預設 Locale）怎麼由多份字典組成，第 2 階段 i18n 設計時定〔時機已定：D475〕。
 
 ## 4. export interface 必須規定的限制〔共識：D157〕
 
 1. **完全自給自足**：不能從 CDN 或網路載入任何東西。這是 §5 sandbox 隔離的前提，也是證據能重現的前提。
 2. **渲染要穩定**：提供關閉動畫的方式；接受 specdesk 指定的 Locale、主題和 viewport，讓正式證據每次擷取的結果都一樣。
-3. **i18n 的接口**：套件裡的 renderer 要能從 specdesk 收到 Locale 和字典內容，也就是 View 所屬 ~~Partition 那份字典~~ 應用用的字典所有 Locale 的原始資料，加上目前的 Locale 和預設 Locale：`{ locale, defaultLocale, messages }`（D53、D102；2026-12-19 由 D475 修訂：Partition 改成應用，多份字典的 Locale 和預設 Locale 照 §3.4）。renderer 可以選擇回報框架的 missing 事件（D48）。套件自己元件內建的文字（例如「關閉」按鈕）由套件自己的翻譯處理。
+3. **i18n 的接口**：套件裡的 renderer 要能從 specdesk 收到 Locale 和字典內容，也就是 View 所屬 ~~Partition 那份字典~~ 應用使用的字典所有 Locale 的原始資料，加上目前的 Locale 和預設 Locale：`{ locale, defaultLocale, messages }`（D53、D102；2026-12-19 由 D475 修訂：Partition 改成應用，多份字典組成的 Locale 集合（包括預設 Locale）照 §3.4）。renderer 可以選擇回報框架的 missing 事件（D48）。套件自己元件內建的文字（例如「關閉」按鈕）由套件自己的翻譯處理。
 4. **widget-core、widget-vue、Vue 由 specdesk 提供**〔共識：D446〕：widget-core 規定一個應用程式只能有一份 Core，根 widget 又是 specdesk 的，所以套件不打包這三個套件，建置時標成 external；specdesk 在預覽 iframe 裡用 import map 從預覽資源路徑提供，這不算從網路載入（第 1 點）。manifest 宣告相容的版本範圍，不在範圍內的套件版本不載入；specdesk 升級時列出受影響的 Design System，由套件的維護者在自己的 repo 重新建置後上傳新版本。
 
 ## 5. 執行套件程式碼的隔離〔共識：見各條〕
@@ -116,7 +116,7 @@
   - manifest 差異列出的 widget 變動（新增、刪除、props 改變）標在清單上，作為檢查重點的提示；
   - 新版本刪掉一個 widget 時，用到它的 View 違反 G1 的不變式，列在驗證報告裡；要在同一個變更集修好才能 merge（D81），修好的 View 照 D149 算這個變更集改到的資源；
   - 這些 View 的證據都會過期（[14](14-ui-spec.md) §4 第 5 點，D159），確認的人可以對照重新擷取的證據檢查；
-  - 指定這個 Design System 的 ~~Partition~~ 應用本身也算受影響（結構性引用，D147），另外開一串 `config` 分類的影響確認串（D172）；2026-12-19 由 D475 修訂：Partition 改成應用。應用是 UI 模組的資源，不在 Workspace 設定裡，這一串照舊用 `config` 分類還是改用別的分類，第 2 階段設計時定〔待討論〕；
+  - 指定這個 Design System 的 ~~Partition~~ 應用本身也算受影響（結構性引用，D147），另外開一串 `config` 分類的影響確認串（D172）；2026-12-19 由 D475 修訂：Partition 改成應用。D475 修訂 D172 只換主詞，這一串照舊用 `config` 分類〔推得：D172、D475〕；應用本身的寫入屬於哪個權限分類，跟著 [14](14-ui-spec.md) §2 的權限分類一起定；
   - 代價是範圍比較粗，好處是只需要確認一次。
 
 ## 7. uiux 目前的做法〔實作〕
