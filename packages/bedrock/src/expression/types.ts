@@ -211,8 +211,23 @@ export interface ExpressionBranchRecord {
 	branch: 'then' | 'else'
 }
 
+/** 一個公式或 Predicate（求值紀錄用）。 */
+export interface ExpressionDefinitionRef {
+	kind: 'formula' | 'predicate'
+	name: string
+}
+
+/**
+ * 一次求值裡，`from` 的本體實際讀到 `to` 的值：求值走到那個引用才算，`if` 沒走到的一邊、短路沒有算到的引用都不列出。同一組只列一次，照第一次讀到的順序。
+ * 只記錄，不改變求值的結果。
+ */
+export interface ExpressionReadRecord {
+	from: ExpressionDefinitionRef
+	to: ExpressionDefinitionRef
+}
+
 export type ExpressionEvaluationResult
-	= | { success: true, formulas: Readonly<Record<string, ExpressionItemResult<ExpressionOutputValue>>>, predicates: Readonly<Record<string, ExpressionItemResult<boolean>>>, comparisons?: readonly ExpressionComparisonRecord[], branches?: readonly ExpressionBranchRecord[] }
+	= | { success: true, formulas: Readonly<Record<string, ExpressionItemResult<ExpressionOutputValue>>>, predicates: Readonly<Record<string, ExpressionItemResult<boolean>>>, comparisons?: readonly ExpressionComparisonRecord[], branches?: readonly ExpressionBranchRecord[], reads?: readonly ExpressionReadRecord[] }
 		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
 
 export interface ExpressionEvaluationRequest {
@@ -222,6 +237,8 @@ export interface ExpressionEvaluationRequest {
 	comparisons?: boolean
 	/** true 時結果另外列出求值時走到的 `if` 分支（`branches`）。 */
 	branches?: boolean
+	/** true 時結果另外列出每個公式、Predicate 的本體實際讀到的公式和 Predicate（`reads`）。 */
+	reads?: boolean
 }
 
 /**

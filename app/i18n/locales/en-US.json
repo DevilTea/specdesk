@@ -2561,7 +2561,44 @@
       "normalizationWorkspace": "Whole Workspace: {structured} of {counted}",
       "normalizationHint": "Number not checked",
       "more": "Load more",
-      "shown": "Showing {shown} of {total} rows."
+      "shown": "Showing {shown} of {total} rows.",
+      "targets": "Example targets: {counts}",
+      "targetsSummary": "Example targets: {counts} · Rules with text only: {textOnly}",
+      "targetsNone": "none",
+      "targetCount": "{result}: {count}",
+      "textOnly": "Text only: no target the examples can check (not modeled, or check it by hand)",
+      "targetScenario": "{scenario}: {counts}",
+      "targetRowCount": "{result} (rows: {count})",
+      "targetResultSeparator": ": ",
+      "targetPassedUpstream": "Expected values through it match",
+      "targetInconclusive": "Inconclusive: a related row mismatches, so whether this one is wrong cannot be told",
+      "targetSuggestions": "Suggested example rows: {count} (fill in the expected values from the requirement)"
+    },
+    "targetKind": {
+      "formula": "Formula",
+      "predicate": "Predicate",
+      "threshold": "Threshold",
+      "decision_branch": "Decision table branch",
+      "guard": "Condition event setting",
+      "invariant_anchor": "Invariant anchor"
+    },
+    "targetPassed": {
+      "formula": "Expected values match",
+      "predicate": "Expected values match",
+      "threshold": "Expected values through it match",
+      "decision_branch": "Expected values through it match",
+      "guard": "The decision table produces this event",
+      "invariant_anchor": "The Predicate holds"
+    },
+    "targetResult": {
+      "not_hit": "Not hit",
+      "unchecked": "Not checked yet",
+      "unreachable": "Proved unreachable",
+      "no_expected": "No expected value",
+      "not_evaluable": "Cannot compute",
+      "inconclusive": "Inconclusive",
+      "mismatch": "Mismatch",
+      "passed": "Passed"
     },
     "evidence": {
       "scenario": "Scenario demonstration",

@@ -336,6 +336,14 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			const LEVEL_LABELS = { structure: 'structurally correct', examples: 'examples evaluate consistently', sampled: 'sampling passed', proved: 'proved' } as const
 			const counted = Object.entries(LEVEL_LABELS).map(([level, text]) => `${text}: ${strongest.filter(item => item === level).length}`).join(' · ')
 			expect((await matrix.locator('[data-spec-matrix-levels]').innerText()).trim()).toBe(`Rules with a basis by strongest level: ${counted}`)
+			// 範例的目標、命中和斷言（D455 第 (1) 點）：r2 的決策表分支依結果數，沒有目標的 Rule 寫「只有文字」；細節列出每個目標的結果和有關的情境列。
+			expect((await r2.locator('[data-spec-matrix-targets]').innerText()).trim()).toBe('Example targets: Passed: 2')
+			expect((await matrix.locator(`[data-spec-matrix-row="${ids.r4}"] [data-spec-matrix-targets]`).innerText()).trim()).toBe('Text only: no target the examples can check (not modeled, or check it by hand)')
+			expect((await matrix.locator('[data-spec-matrix-targets-summary]').innerText()).trim()).toBe('Example targets: Passed: 2 · Rules with text only: 4')
+			expect(await r2.locator('[data-spec-matrix-target]').evaluateAll(items => items.map(item => [item.getAttribute('data-spec-matrix-target'), item.getAttribute('data-spec-matrix-target-result')]))).toEqual([['decision_branch', 'passed'], ['decision_branch', 'passed']])
+			await r2.locator('[data-spec-matrix-details] summary').click()
+			expect(await r2.locator('[data-spec-matrix-target]').first().innerText()).toContain('Decision table branch admin: Expected values through it match')
+			expect(await r2.locator('[data-spec-matrix-target]').first().innerText()).toContain('依角色開門: Passed (rows: 1)')
 			// 空格就是缺口。
 			expect(await matrix.locator('[data-spec-matrix-gap]').count()).toBe(2)
 			expect(await matrix.locator(`[data-spec-matrix-row="${ids.r4}"] [data-spec-evidence]`).count()).toBe(0)

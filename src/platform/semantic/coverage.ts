@@ -10,6 +10,7 @@ import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableC
 import { deriveLifecyclePaths, type DerivedPathOptions, type DerivedPathsStatus } from './derived-paths'
 import { EXAMPLES_FIELD } from './examples'
 import { analyzeExamples, EXAMPLES_VALIDATE_BUDGET, type ExampleRowFacts, type ExamplesAnalysis } from './examples-check'
+import { indexExampleTargets, ruleExampleTargets, summarizeExampleTargets, type ExampleTarget, type ExampleTargetIndex, type ExampleTargetSummary, type RuleExampleTargets } from './example-targets'
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { closureOf } from './expression-compile'
 import { sampleAnchor, sampleDefinition, SAMPLING_VALIDATE_BUDGET, type AnchorSamplingVerdict, type SuggestedExampleRow } from './expression-sampling'
@@ -82,6 +83,10 @@ import { LIFECYCLE_RESOURCE_KIND, ruleParentOf } from './schema'
  *
  * **邊界覆蓋**（W-03g1，11 §6〔共識：D328〕，`boundary-coverage.ts`）：每一列的 `boundaries`，沒有例子的門檻和值域端點列成資訊（`example.boundary_uncovered`），
  * 不屬於四種，不改變覆蓋。整個 Workspace 的例子表每份索引跑一次（和 validate 同一份判斷、同樣大小的一份預算）。
+ *
+ * **範例的目標、命中和斷言**（11 §6〔共識：D455〕，`example-targets.ts`）：每一列另外帶 `exampleTargets`：這條 Rule 的每個主張目標（公式、Predicate、門檻、
+ * 決策表分支、guard、連到 Predicate 的 invariant 錨點）有沒有例子列命中、有沒有斷言、結果如何；沒有任何目標的列標 `textOnly`。沒命中的門檻指向同一條 Rule 的
+ * `example.boundary_uncovered`（建議的例子列在那一筆，D347）。只是報告：算不算覆蓋、依據、層級、缺口和 `findings` 都不變，不擋 G2（D455；D472 的設定在建模擴充第 0 步）。摘要另外帶 `exampleTargets`。
  *
  * **追溯矩陣的欄位**（11 §6〔共識：D142、D250〕）：「Scenario」欄（`scenarios`）列手寫的 Scenario；「Lifecycle」欄（`lifecycle`）列
  * 這條 Rule 的錨點，invariant 錨點標「衍生路徑的證據」、permission 錨點標「事件可達」。決策表和「其他」兩種依據沒有對應的欄，標在
@@ -218,6 +223,8 @@ export type CoverageRow = Readonly<{
 	boundaries?: RuleBoundaryCoverage
 	/** 正規化覆蓋率（W-07，D402，`normalization.ts`）：有哪些結構化內文、有沒有標「不需要正規化」、有沒有提示。和上面的測試依據覆蓋是兩件事。 */
 	normalization: RuleNormalization
+	/** 範例的目標、命中和斷言（D455 第 (1) 點，`example-targets.ts`）：只是報告，不改變上面的覆蓋。 */
+	exampleTargets: RuleExampleTargets
 }>
 
 /**
@@ -261,12 +268,13 @@ export type CoverageLevelCounts = Readonly<Record<EvidenceLevel, number>>
 
 /**
  * 覆蓋的摘要：`counted` 是算進覆蓋的列（每條實際上沒有軟刪除的 Rule），`covered`、`gaps` 是有依據和沒有依據的列；`byLevel` 把 `covered` 的列依
- * 最強層級分開數（11 §6〔共識：D451〕，加起來等於 `covered`）；`normalization` 是正規化覆蓋率（W-07，D402）。
+ * 最強層級分開數（11 §6〔共識：D451〕，加起來等於 `covered`）；`normalization` 是正規化覆蓋率（W-07，D402）；`exampleTargets` 是這些列的主張目標依結果分別數，和沒有任何
+ * 目標的列數（D455 第 (1) 點）。
  */
-export type CoverageSummary = Readonly<{ counted: number; covered: number; gaps: number; byLevel: CoverageLevelCounts; normalization: NormalizationSummary }>
+export type CoverageSummary = Readonly<{ counted: number; covered: number; gaps: number; byLevel: CoverageLevelCounts; normalization: NormalizationSummary; exampleTargets: ExampleTargetSummary }>
 
 /** 一組列的 {@link CoverageSummary}（覆蓋回報和追溯矩陣篩選之後的列用同一份）。 */
-export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 'strongestLevel' | 'normalization'>[]): CoverageSummary {
+export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 'strongestLevel' | 'normalization' | 'exampleTargets'>[]): CoverageSummary {
 	const byLevel: Record<EvidenceLevel, number> = { structure: 0, examples: 0, sampled: 0, proved: 0 }
 	let covered = 0
 	for (const row of rows) {
@@ -274,7 +282,7 @@ export function summarizeCoverage(rows: readonly Pick<CoverageRow, 'status' | 's
 		covered += 1
 		if (row.strongestLevel !== undefined) byLevel[row.strongestLevel] += 1
 	}
-	return { counted: rows.length, covered, gaps: rows.length - covered, byLevel, normalization: summarizeNormalization(rows.map(row => row.normalization)) }
+	return { counted: rows.length, covered, gaps: rows.length - covered, byLevel, normalization: summarizeNormalization(rows.map(row => row.normalization)), exampleTargets: summarizeExampleTargets(rows.map(row => row.exampleTargets)) }
 }
 
 export type CoverageReport = Readonly<{
@@ -540,13 +548,25 @@ function linkedAnchorCell(anchor: Anchor, view: LifecycleView, visited: boolean,
  * 不合法內容）。
  */
 export async function passingDecisionTableClaim(table: unknown, expression: unknown, context: DecisionTableContext): Promise<string | undefined> {
-	if (validateDecisionTable(table, '', localDefinitionTypes(expression)).length > 0) return undefined
+	return (await decisionTableFacts(table, expression, context)).claim
+}
+
+/**
+ * 一張決策表在覆蓋裡要看的結果：通過檢查器時的主張（{@link passingDecisionTableClaim}），和檢查器證明到不了、或在這個 hit policy 下不會生效的規則（主張目標的
+ * 「經證實走不到」，D455 第 (1) 點；分析沒有完成時是空的）。
+ */
+type DecisionTableFacts = Readonly<{ claim?: string; unreachable: ReadonlySet<string> }>
+
+async function decisionTableFacts(table: unknown, expression: unknown, context: DecisionTableContext): Promise<DecisionTableFacts> {
+	if (validateDecisionTable(table, '', localDefinitionTypes(expression)).length > 0) return { unreachable: new Set() }
 	const stored = table as StoredDecisionTable
 	const check = await checkDecisionTable(stored, context)
+	const analysis = check.analysis
+	const unreachable = new Set(analysis && analysis.status !== 'incomplete' ? [...analysis.unreachable ?? [], ...analysis.ineffective ?? []] : [])
 	// 錨點或決策表所在的 Lifecycle 已軟刪除時不算驗證依據（11 §6〔推得：D264、D257〕）；其他 warning（例如讀的名詞已軟刪除）照樣算，「通過檢查器」
 	// 只看缺口和矛盾。引用解析不到、有 error 時沒有分析結果，自然不算。
-	if (!check.analysis || check.findings.some(finding => finding.code === 'decision_table.lifecycle_deleted')) return undefined
-	return passesDecisionTableChecker(check.analysis) ? decisionTableClaim(check.analysis, stored.hitPolicy) : undefined
+	if (!analysis || check.findings.some(finding => finding.code === 'decision_table.lifecycle_deleted')) return { unreachable }
+	return passesDecisionTableChecker(analysis) ? { claim: decisionTableClaim(analysis, stored.hitPolicy), unreachable } : { unreachable }
 }
 
 /**
@@ -593,19 +613,21 @@ const ACCEPTED_CLAIM = (id: string) => `A person with the finalize permission ac
 type IndexCache = Readonly<{
 	lifecycles: ReadonlyMap<string, IndexedResource>
 	facts: Map<string, LifecycleFacts>
-	tables: Map<string, Promise<string | undefined>>
+	tables: Map<string, Promise<DecisionTableFacts>>
 	replayed: ReadonlySet<string>
 	examples: { found?: Promise<WorkspaceExamples> }
 }>
 
 /**
  * 整個 Workspace 的例子表的結果（W-03g1，{@link workspaceExamples}）：每個 Scenario 的分析（和 validate 同一份判斷，`examples-check.ts` 的 `analyzeExamples`）、
- * 每筆連到 Predicate 的 invariant 錨點的範圍（{@link InvariantExamples}，以 `<Rule ID>/<位置>` 為 key），和每一列算到的東西（邊界覆蓋）。
+ * 每筆連到 Predicate 的 invariant 錨點的範圍（{@link InvariantExamples}，以 `<Rule ID>/<位置>` 為 key），每一列算到的東西（邊界覆蓋），和每一列對主張目標的結果
+ * （D455 第 (1) 點）。
  */
 type WorkspaceExamples = Readonly<{
 	scenarios: ReadonlyMap<string, ExamplesAnalysis>
 	invariants: ReadonlyMap<string, InvariantExamples>
 	facts: readonly ExampleRowFacts[]
+	targets: ExampleTargetIndex
 }>
 
 /**
@@ -674,7 +696,7 @@ async function workspaceExamples(index: DerivedIndex, budget = EXAMPLES_VALIDATE
 		}
 	}
 	for (const [key, counts] of tally) invariants.set(key, { ...invariants.get(key)!, ...counts })
-	return { scenarios, invariants, facts: [...scenarios.values()].flatMap(analysis => analysis.facts) }
+	return { scenarios, invariants, facts: [...scenarios.values()].flatMap(analysis => analysis.facts), targets: indexExampleTargets(scenarios) }
 }
 
 /**
@@ -743,9 +765,9 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		}
 		return views.get(id)
 	}
-	const tableClaim = (key: string, table: unknown, expression: unknown, rule: string): Promise<string | undefined> => {
+	const tableFacts = (key: string, table: unknown, expression: unknown, rule: string): Promise<DecisionTableFacts> => {
 		let found = cache.tables.get(key)
-		if (!found) cache.tables.set(key, found = passingDecisionTableClaim(table, expression, { ...tableContext, rule }))
+		if (!found) cache.tables.set(key, found = decisionTableFacts(table, expression, { ...tableContext, rule }))
 		return found
 	}
 	const replayed = cache.replayed
@@ -787,8 +809,9 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 			evidence.push({ kind: 'scenario', level: checked ? 'examples' : 'structure', scenarioId: cell.scenarioId, claim: checked ? `${SCENARIO_CLAIM} ${cell.examplesMark!.claim}` : SCENARIO_CLAIM, assumptions: [] })
 		}
 
-		if (Object.hasOwn(item, 'decisionTable')) {
-			const claim = await tableClaim(resource.file, item.decisionTable, item.expression, resource.id)
+		const table = Object.hasOwn(item, 'decisionTable') ? await tableFacts(resource.file, item.decisionTable, item.expression, resource.id) : undefined
+		if (table) {
+			const claim = table.claim
 			if (claim !== undefined) {
 				evidence.push({ kind: 'decision_table', level: 'proved', claim, assumptions: decisionTableAssumptions(item.decisionTable) })
 				marks.push({ source: 'decision_table_checker', claim })
@@ -808,12 +831,16 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		}
 
 		const boundaries = ruleBoundaryCoverage(world, nodeId, boundaryFacts)
+		const uncoveredBoundaries: CoverageFinding[] = []
 		for (const missing of boundaries?.uncovered ?? []) {
 			// 建議的例子列（W-03g2）：整份覆蓋共用一份抽樣預算，照 Rule 的順序用；用完之後的邊界不找，標 `suggestionsSkipped`。
 			const suggested = suggestionBudget.remaining > 0 ? boundarySuggestions(world, nodeId, missing) : undefined
 			if (suggested) suggestionBudget.remaining -= suggested.cost
-			findings.push(boundaryFinding(nodeId, resource.file, missing, world, suggested))
+			const finding = boundaryFinding(nodeId, resource.file, missing, world, suggested)
+			findings.push(finding)
+			uncoveredBoundaries.push(finding)
 		}
+		const exampleTargets = withBoundaryFindings(ruleExampleTargets(world, nodeId, item, examples.targets, { ...(table ? { unreachableBranches: table.unreachable } : {}), invariantIndexed: key => examples.invariants.has(key) }), uncoveredBoundaries)
 
 		const normalization = ruleNormalization(item, world)
 		if (normalization.hint) findings.push({ kind: 'information', code: NORMALIZATION_HINT_CODE, nodeId, nodeKind: 'rule', file: resource.file, path: '/statement', message: normalizationHintMessage(nodeId, normalization.unchecked) })
@@ -838,6 +865,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 			marks,
 			...(boundaries ? { boundaries } : {}),
 			normalization,
+			exampleTargets,
 		})
 	}
 	const blocking = options.gapsBlock === true
@@ -857,6 +885,20 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 		gaps,
 		findings,
 	}
+}
+
+/**
+ * 沒命中、還沒檢查的門檻指向邊界覆蓋的 `example.boundary_uncovered`（11 §6「缺口」〔共識：D455〕：推得出候選輸入時沿用建議的例子列，D347）：同一條 Rule 的 `findings`
+ * 裡同一個比較的那一筆帶建議的例子列，目標只標 `boundaryFinding`，不另外複製一份。決策表分支不指（owner 2026-12-19 確認先不附，只指出目標）：儲存格切換點的建議
+ * 只讓那一欄落在端點上，其他欄是抽樣填的，不一定命中那個分支。
+ */
+function withBoundaryFindings(targets: RuleExampleTargets, uncovered: readonly CoverageFinding[]): RuleExampleTargets {
+	if (uncovered.length === 0) return targets
+	const attach = (target: ExampleTarget): ExampleTarget => {
+		if (target.kind !== 'threshold' || (target.result !== 'not_hit' && target.result !== 'unchecked')) return target
+		return uncovered.some(finding => finding.path === target.path && finding.target === target.definition) ? { ...target, boundaryFinding: true } : target
+	}
+	return { ...targets, targets: targets.targets.map(attach) }
 }
 
 /** 例子表讀的 Lifecycle（`eventPath` 或狀態欄）有沒有已軟刪除的。 */

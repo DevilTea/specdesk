@@ -378,8 +378,11 @@ export type EvaluationValue =
 	| Readonly<{ status: 'value'; type: string; value: string | boolean; currency?: string; unit?: string }>
 	| Readonly<{ status: 'failed'; code: string; message: string; definition?: string }>
 
+/** 一次求值裡，`from` 這個定義的本體實際讀到 `to` 的值（定義 ID；`bedrock/expression` 的 `reads`，`if` 沒走到的一邊不算）。 */
+export type EvaluationRead = Readonly<{ from: string; to: string }>
+
 export type EvaluationOutcome =
-	| Readonly<{ ok: true; results: ReadonlyMap<string, EvaluationValue>; comparisons?: readonly Readonly<{ definition: string; rule: string; path: string; operator: string; left: string | boolean; right: string | boolean; result: boolean; item?: number }>[] }>
+	| Readonly<{ ok: true; results: ReadonlyMap<string, EvaluationValue>; comparisons?: readonly Readonly<{ definition: string; rule: string; path: string; operator: string; left: string | boolean; right: string | boolean; result: boolean; item?: number }>[]; reads?: readonly EvaluationRead[] }>
 	| Readonly<{ ok: false; diagnostics: readonly Diagnostic[] }>
 
 /**
@@ -399,7 +402,7 @@ export type PreparedEvaluation =
 	| Readonly<{ ok: true; nouns: ReadonlySet<string>; evaluate: (inputs: Readonly<Record<string, unknown>>) => EvaluationOutcome }>
 	| Readonly<{ ok: false; diagnostics: readonly Diagnostic[] }>
 
-export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[], options: Readonly<{ comparisons?: boolean; limits?: CompileLimits; replace?: CompiledReplacement }> = {}): PreparedEvaluation {
+export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[], options: Readonly<{ comparisons?: boolean; reads?: boolean; limits?: CompileLimits; replace?: CompiledReplacement }> = {}): PreparedEvaluation {
 	const closure = closureOf(world, ids)
 	if (closure.problems.length > 0) return { ok: false, diagnostics: closure.problems.map(problem => ({ code: 'expression.reference_unresolved', path: problem.reference.path, message: `The ${problem.reference.kind} reference ${problem.reference.target} in ${problem.reference.definition} does not resolve (${problem.reason}); fix it before evaluating.` })) }
 	const compiled = compileDefinitions(world, closure, options.limits, options.replace ? { replace: options.replace } : {})
@@ -419,7 +422,7 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 			converted[lifecycleCompiledName(nounId)] = inputValue(noun.type, value)
 		}
 		if (issues.length > 0) return { ok: false, diagnostics: issues }
-		const evaluated = evaluateExpression(data, converted, { formulas, predicates, ...(options.comparisons ? { comparisons: true } : {}) })
+		const evaluated = evaluateExpression(data, converted, { formulas, predicates, ...(options.comparisons ? { comparisons: true } : {}), ...(options.reads ? { reads: true } : {}) })
 		if (!evaluated.success) return { ok: false, diagnostics: evaluated.diagnostics.map(diagnostic => inputDiagnostic(world, diagnostic)) }
 		const results = new Map<string, EvaluationValue>()
 		for (const [name, item] of Object.entries(evaluated.formulas)) {
@@ -436,7 +439,14 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 			const place = compiled.locate(record.path)
 			return { definition: place?.definition ?? '', rule: place?.id ?? '', path: place?.pointer ?? '', operator: record.operator, left: enumBack(world, record.left), right: enumBack(world, record.right), result: record.result, ...(record.item === undefined ? {} : { item: record.item }) }
 		}) : undefined
-		return { ok: true, results, ...(comparisons ? { comparisons } : {}) }
+		const reads = options.reads
+			? (evaluated.reads ?? []).flatMap((record) => {
+					const from = lifecycleElementIdOfName(record.from.name)
+					const to = lifecycleElementIdOfName(record.to.name)
+					return from === undefined || to === undefined ? [] : [{ from, to }]
+				})
+			: undefined
+		return { ok: true, results, ...(comparisons ? { comparisons } : {}), ...(reads ? { reads } : {}) }
 	}
 	return { ok: true, nouns: closure.nouns, evaluate }
 }
