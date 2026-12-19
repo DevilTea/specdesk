@@ -2478,9 +2478,9 @@
       "otherOption": "其他情境：{title}",
       "onlyRelated": "只看相關",
       "constraints": "其他功能的約束",
-      "constraintOf": "屬於功能",
+      "constraintOf": "屬於「{feature}」",
       "nouns": "名詞",
-      "lifecycles": "Lifecycle",
+      "lifecycles": "狀態模型",
       "relation": {
         "strong": "情境示範",
         "weak": "路徑經過",
@@ -2493,7 +2493,8 @@
         "partial": "部分驗證",
         "text_only": "只有文字"
       },
-      "result": "這個情境對各目標：{counts}",
+      "result": "這個情境的 {total} 列：{counts}",
+      "noRows": "這個情境沒有列碰到這條規則。",
       "hint": {
         "textOnly": "這條規則只有文字，正確性沒有建模。",
         "noEventPath": "這個情境沒有 eventPath，狀態路徑沒有驗證。"

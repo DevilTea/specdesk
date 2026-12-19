@@ -2478,9 +2478,9 @@
       "otherOption": "Other scenario: {title}",
       "onlyRelated": "Related only",
       "constraints": "Constraints from other features",
-      "constraintOf": "Belongs to feature",
+      "constraintOf": "Belongs to “{feature}”",
       "nouns": "Nouns",
-      "lifecycles": "Lifecycles",
+      "lifecycles": "State models",
       "relation": {
         "strong": "Demonstrated by the scenario",
         "weak": "On the path",
@@ -2493,7 +2493,8 @@
         "partial": "Partly verified",
         "text_only": "Text only"
       },
-      "result": "This scenario, per target: {counts}",
+      "result": "This scenario's rows ({total}): {counts}",
+      "noRows": "No row of this scenario reaches this rule.",
       "hint": {
         "textOnly": "This rule is only text; its correctness is not modeled.",
         "noEventPath": "This scenario has no eventPath; its state path is not verified."

@@ -146,7 +146,7 @@ const empty = computed(() => props.tree.goals.length + features.value.length + p
         :data-spec-outline-chapter="chapter.id"
       >
         <h4 class="px-2 text-xs font-semibold text-highlighted">
-          {{ chapter.title }}
+          <bdi>{{ chapter.title }}</bdi>
         </h4>
         <ul class="space-y-0.5">
           <SpecOutlineFeature

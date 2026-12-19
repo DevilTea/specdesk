@@ -2,7 +2,6 @@
 import { computed, shallowRef, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
-import type { ExampleTargetResult } from '../../../src/platform/semantic/example-targets'
 import type { FeatureRuleView, RuleMark, ScenarioRuleResult } from '../../../src/platform/semantic/feature-page'
 import type { SemanticNodeSourceView } from '../../../src/server/projects/semantic-views'
 import { featureRelation, FEATURE_ALL, scenarioChoices, type FeatureRelation } from '../../utils/feature-page'
@@ -65,17 +64,24 @@ const steps = computed(() => specStepGroups(scenario.value ? props.view.readingT
 const MARK_ICONS: Readonly<Record<RuleMark, string>> = { verified: 'i-lucide-circle-check', mismatch: 'i-lucide-circle-x', partial: 'i-lucide-circle-dashed', text_only: 'i-lucide-text' }
 const MARK_TONES: Readonly<Record<RuleMark, string>> = { verified: 'text-success', mismatch: 'text-error', partial: 'text-warning', text_only: 'text-muted' }
 const RELATION_ICONS: Readonly<Record<'strong' | 'weak', string>> = { strong: 'i-lucide-link', weak: 'i-lucide-route' }
-/** 結果的顯示順序：先講不符和通過（正確性），再講缺的。 */
-const RESULT_ORDER: readonly ExampleTargetResult[] = ['mismatch', 'passed', 'inconclusive', 'not_evaluable', 'no_expected', 'unchecked', 'not_hit', 'unreachable']
+/** 列的結果的顯示順序：先講不符和通過（正確性），再講缺的（D476 的排序，最後是還沒檢查）。 */
+const RESULT_ORDER = ['mismatch', 'passed', 'inconclusive', 'not_evaluable', 'no_expected', 'unchecked'] as const
+/** 這個情境的列對這條 Rule 的結果，以列為單位（D457 的例子「這個情境的兩列結果：一列通過、一列缺預期值」），沿用追溯矩陣的「{結果} {n} 列」。 */
 function resultText(result: ScenarioRuleResult): string {
-	return RESULT_ORDER.filter(item => (result.counts[item] ?? 0) > 0)
-		.map(item => t('spec.matrix.targetCount', { result: t(`spec.targetResult.${item}`), count: result.counts[item] ?? 0 }))
-		.join(t('spec.reading.example.listSeparator'))
+	const shown = RESULT_ORDER.filter(item => (result.counts[item] ?? 0) > 0)
+	if (shown.length === 0) return t('spec.featurePage.noRows')
+	const total = shown.reduce((sum, item) => sum + (result.counts[item] ?? 0), 0)
+	const counts = shown.map(item => t('spec.matrix.targetRowCount', { result: t(`spec.targetResult.${item}`), count: result.counts[item] ?? 0 })).join(t('spec.reading.example.listSeparator'))
+	return t('spec.featurePage.result', { total, counts })
 }
 const ruleResult = (rule: FeatureRuleView) => scenario.value?.results[rule.id]
 const correctness = computed(() => page.value?.summary)
 const KEY_PROBLEMS = ['missing', 'deleted', 'not_scenario', 'not_demonstrating'] as const
-const itemClass = (kind: 'rule' | 'noun' | 'lifecycle', id: string) => relation(kind, id) === 'none' ? 'opacity-55' : relation(kind, id) === 'off' ? '' : 'border-s-2 border-primary ps-2'
+/**
+ * 變淡的項目：文字、連結、圖示都換成 muted 的顏色（不用 opacity：疊在 muted 文字上會低於 WCAG 1.4.3 的 4.5:1），亮起的項目有左邊的框線；
+ * 兩者都另外有文字（小標或給螢幕閱讀器的「和這個情境無關」），不只靠顏色。
+ */
+const itemClass = (kind: 'rule' | 'noun' | 'lifecycle', id: string) => relation(kind, id) === 'none' ? '**:text-muted!' : relation(kind, id) === 'off' ? '' : 'border-s-2 border-primary ps-2'
 </script>
 
 <template>
@@ -229,7 +235,6 @@ const itemClass = (kind: 'rule' | 'noun' | 'lifecycle', id: string) => relation(
               :color="selectedInMenu ? 'primary' : 'neutral'"
               :variant="selectedInMenu ? 'soft' : 'ghost'"
               trailing-icon="i-lucide-chevron-down"
-              :aria-pressed="selectedInMenu"
               data-spec-feature-menu
             >
               <template v-if="selectedInMenu">
@@ -394,14 +399,20 @@ const itemClass = (kind: 'rule' | 'noun' | 'lifecycle', id: string) => relation(
             v-if="rule.feature"
             class="text-xs text-muted"
           >
-            {{ t('spec.featurePage.constraintOf') }}
-            <ULink
-              :to="props.linkTo(rule.feature.id)"
-              class="text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-              :data-spec-node-link="rule.feature.id"
+            <i18n-t
+              keypath="spec.featurePage.constraintOf"
+              tag="span"
             >
-              <bdi>{{ rule.feature.title || rule.feature.id }}</bdi>
-            </ULink>
+              <template #feature>
+                <ULink
+                  :to="props.linkTo(rule.feature.id)"
+                  class="text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                  :data-spec-node-link="rule.feature.id"
+                >
+                  <bdi>{{ rule.feature.title || rule.feature.id }}</bdi>
+                </ULink>
+              </template>
+            </i18n-t>
           </p>
           <!-- 作者模式：這個情境的列對這條 Rule 的結果（D457 (6)），和為什麼檢查不了（D457 (5)） -->
           <p
@@ -416,7 +427,7 @@ const itemClass = (kind: 'rule' | 'noun' | 'lifecycle', id: string) => relation(
             class="text-xs text-default"
             data-spec-feature-result
           >
-            {{ t('spec.featurePage.result', { counts: resultText(ruleResult(rule)!) }) }}
+            {{ resultText(ruleResult(rule)!) }}
           </p>
         </li>
       </ol>

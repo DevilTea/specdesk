@@ -112,8 +112,17 @@ export type ExampleTarget = Readonly<{
 /** 每一種結果的目標數（每一種都列，沒有的是 0）。 */
 export type ExampleTargetCounts = Readonly<Record<ExampleTargetResult, number>>
 
-/** 一條 Rule 的主張目標：`textOnly` 是沒有任何目標（只有文字的義務，D460 第 (10) 點的「只有文字」）。 */
-export type RuleExampleTargets = Readonly<{ targets: readonly ExampleTarget[]; counts: ExampleTargetCounts; textOnly?: true }>
+/**
+ * 一個 Scenario 的列對一條 Rule 的結果（Feature 頁作者模式「這個情境的結果」，11 §6「Feature 頁」〔推得：D457、D476〕）：每一列算一次，結果是它碰到的這條
+ * Rule 的目標裡最強的（和目標的結果同一個排序：不符 > 通過 > 無法判斷 > 求不出值 > 缺預期值）；只有沒檢查、可能碰到的列是 `unchecked`。
+ */
+export type RuleScenarioRows = Readonly<{ scenarioId: string; counts: Readonly<Partial<Record<ExampleTargetRowResult | 'unchecked', number>>> }>
+
+/**
+ * 一條 Rule 的主張目標：`textOnly` 是沒有任何目標（只有文字的義務，D460 第 (10) 點的「只有文字」）。`scenarioRows` 是碰到這條 Rule 的目標的列依 Scenario 的結果
+ * （{@link RuleScenarioRows}，照檔案順序；經證實走不到的目標沒有列）。它只給 Workbench 的 Feature 頁，追溯矩陣和 `get_coverage` 不帶（`traceability-view.ts`）。
+ */
+export type RuleExampleTargets = Readonly<{ targets: readonly ExampleTarget[]; counts: ExampleTargetCounts; textOnly?: true; scenarioRows?: readonly RuleScenarioRows[] }>
 
 /** 摘要：每一種結果的目標數，和沒有任何目標的 Rule 數。 */
 export type ExampleTargetSummary = Readonly<{ counts: ExampleTargetCounts; textOnly: number }>
@@ -279,6 +288,7 @@ export function ruleExampleTargets(world: ExpressionWorld, ruleId: string, data:
 		located.push({ kind: 'invariant_anchor', path: `/anchors/${index}`, ...(predicateKey === undefined ? {} : { key: predicateKey }), lifecycleId: anchor.lifecycleId, anchor: index, predicate: anchor.predicate, direct: key, attempts: [key] })
 	}
 	const counts = emptyTargetCounts()
+	const perRow = new Map<string, { ref: RowRef; best?: ExampleTargetRowResult }>()
 	const targets = located.map(({ direct, attempts, ...target }): ExampleTarget => {
 		// 證明走不到的分支沒有列命中得了：沒有做完、沒有檢查的計算不算進它。
 		const unreachable = target.kind === 'decision_branch' && options.unreachableBranches?.has(target.branch!) === true
@@ -286,8 +296,32 @@ export function ruleExampleTargets(world: ExpressionWorld, ruleId: string, data:
 		const shown = unreachable ? { ...related, unchecked: [] } : related
 		const result = targetResult(shown, unreachable)
 		counts[result] += 1
+		for (const { ref, result: value } of shown.checked) {
+			const entry = perRowEntry(perRow, ref)
+			entry.best = stronger(entry.best, value)
+		}
+		for (const ref of shown.unchecked) perRowEntry(perRow, ref)
 		const via = result === 'passed' && (target.kind === 'formula' || target.kind === 'predicate') ? { passedVia: shown.passedDirectly ? 'direct' as const : 'upstream' as const } : {}
 		return { ...target, result, scenarios: scenariosOf(shown, result), ...via }
 	})
-	return { targets, counts, ...(targets.length === 0 ? { textOnly: true as const } : {}) }
+	const scenarioRows = new Map<string, { counts: Partial<Record<ExampleTargetRowResult | 'unchecked', number>>; order: number }>()
+	for (const { ref, best } of [...perRow.values()].sort((a, b) => a.ref.order - b.ref.order)) {
+		let entry = scenarioRows.get(ref.scenarioId)
+		if (!entry) scenarioRows.set(ref.scenarioId, entry = { counts: {}, order: ref.order })
+		const value = best ?? 'unchecked'
+		entry.counts[value] = (entry.counts[value] ?? 0) + 1
+	}
+	return {
+		targets,
+		counts,
+		...(targets.length === 0 ? { textOnly: true as const } : {}),
+		...(scenarioRows.size > 0 ? { scenarioRows: [...scenarioRows].map(([scenarioId, entry]) => ({ scenarioId, counts: entry.counts })) } : {}),
+	}
+}
+
+function perRowEntry(perRow: Map<string, { ref: RowRef; best?: ExampleTargetRowResult }>, ref: RowRef): { ref: RowRef; best?: ExampleTargetRowResult } {
+	const key = `${ref.scenarioId}\u0000${ref.row}`
+	let entry = perRow.get(key)
+	if (!entry) perRow.set(key, entry = { ref })
+	return entry
 }

@@ -11,7 +11,7 @@ import { clearCoverageCaches, computeCoverage } from '../src/platform/semantic/c
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { clearEventPathReplayCache } from '../src/platform/semantic/event-path'
 import type { ExampleTarget, ExampleTargetResult, RuleExampleTargets } from '../src/platform/semantic/example-targets'
-import { featurePage, ruleMark, scenarioTargetResult } from '../src/platform/semantic/feature-page'
+import { featurePage, ruleMark } from '../src/platform/semantic/feature-page'
 import { indexSemanticSource } from '../src/platform/semantic/index-contributors'
 import type { LegacyLifecycleInput } from '../src/platform/semantic/lifecycle-import'
 import { clearNameCache } from '../src/platform/semantic/names'
@@ -183,10 +183,11 @@ describe('Feature page (11 §6, D457, D460)', () => {
 		expect(marks[ids.text!]).toBe('text_only')
 		expect(view.rules.find(rule => rule.id === ids.decision)!.covered).toBe(true)
 		// 信用卡付款的列對決策表：一個分支通過、一個缺預期值、一個沒命中；只有文字的 Rule 標 textOnly。
-		expect(view.scenarios[ids.card!]!.results[ids.decision!]).toEqual({ counts: { passed: 1, no_expected: 1, not_hit: 1 } })
+		// 以列為單位（D457 的例子「這個情境的兩列結果：一列通過、一列缺預期值」）：信用卡那列通過，貨到付款那列沒寫預期值。
+		expect(view.scenarios[ids.card!]!.results[ids.decision!]).toEqual({ counts: { passed: 1, no_expected: 1 } })
 		expect(view.scenarios[ids.card!]!.results[ids.text!]).toEqual({ counts: {}, textOnly: true })
-		// 沒有例子表的情境：決策表的每個目標都沒命中。
-		expect(view.scenarios[ids.plain!]!.results[ids.decision!]).toEqual({ counts: { not_hit: 3 } })
+		// 沒有例子表的情境：沒有列碰到決策表。
+		expect(view.scenarios[ids.plain!]!.results[ids.decision!]).toEqual({ counts: {} })
 		const counted = view.rules.filter(rule => rule.mark !== undefined)
 		expect(view.summary).toMatchObject({ counted: counted.length, covered: view.rules.filter(rule => rule.covered).length })
 		expect(view.summary.verified + view.summary.mismatch + view.summary.partial + view.summary.text_only).toBe(counted.length)
@@ -194,11 +195,28 @@ describe('Feature page (11 §6, D457, D460)', () => {
 		expect(view.summary.text_only).toBeGreaterThanOrEqual(1)
 
 		// 加一列寫錯的預期值：整條 Rule 變成「有不符」，不隨情境改變。
-		await write(engine, [scenario('tmp:wrong', [ids.decision!], { examples: { inputs: ['paymentMethod', 'paymentAmount'], expects: ['paymentDecision.allowed'], rows: [row({ paymentMethod: 'cashOnDelivery', paymentAmount: '30000' }, { 'paymentDecision.allowed': true })] } })])
+		const wrong = (await write(engine, [scenario('tmp:wrong', [ids.decision!], { examples: { inputs: ['paymentMethod', 'paymentAmount'], expects: ['paymentDecision.allowed'], rows: [row({ paymentMethod: 'cashOnDelivery', paymentAmount: '30000' }, { 'paymentDecision.allowed': true })] } })])).aliases['tmp:wrong']!
 		clearCoverageCaches()
 		const after = await page(engine, ids.order!)
 		expect(after.rules.find(rule => rule.id === ids.decision)!.mark).toBe('mismatch')
-		expect(after.scenarios[ids.card!]!.results[ids.decision!]).toEqual({ counts: { passed: 1, no_expected: 1, not_hit: 1 } })
+		expect(after.scenarios[ids.card!]!.results[ids.decision!]).toEqual({ counts: { passed: 1, no_expected: 1 } })
+		expect(after.scenarios[wrong]!.results[ids.decision!]).toEqual({ counts: { mismatch: 1 } })
+	})
+
+	// review 的 probe2：兩列命中同一個分支，一列通過、一列沒寫預期值，要是「通過 1 列、缺預期值 1 列」，不是各目標的結果。
+	it('counts the rows of a scenario on a Rule, each row once with the strongest result of the targets it reaches', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const made = await write(engine, [
+			{ op: 'create', kind: 'noun', alias: 'tmp:m', data: { key: 'paymentMethod', title: '付款方式', definition: 'x', type: { type: 'enum', values: [{ value: 'card' }, { value: 'cod' }] } } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:a', data: { key: 'paymentAmount', title: '金額', definition: 'x', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' } } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'f' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:d', data: { parent: 'tmp:f', statement: 'approve', decisionTable: { key: 'approve', inputs: ['paymentMethod', 'paymentAmount'], outputs: [{ key: 'allowed', type: { type: 'boolean' } }], hitPolicy: 'first',
+				rules: [{ key: 'card', when: { paymentMethod: 'card' }, then: { allowed: true } }, { key: 'cod', when: { paymentMethod: 'cod' }, then: { allowed: false } }] } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 's', when: ['pay'], then: ['ok'], demonstrates: ['tmp:d'],
+				examples: { inputs: ['paymentMethod', 'paymentAmount'], expects: ['approve.allowed'], rows: [row({ paymentMethod: 'card', paymentAmount: '100' }, { 'approve.allowed': true }), row({ paymentMethod: 'card', paymentAmount: '200' })] } } },
+		])
+		const view = await page(engine, made.aliases['tmp:f']!)
+		expect(view.scenarios[made.aliases['tmp:s']!]!.results[made.aliases['tmp:d']!]).toEqual({ counts: { passed: 1, no_expected: 1 } })
 	})
 })
 
@@ -215,14 +233,6 @@ describe('reading-mode marks (D460 (10))', () => {
 		expect(ruleMark(of('unreachable'))).toBe('partial')
 	})
 
-	it('gives a scenario the strongest result of its own rows on a target', () => {
-		const t = target('mismatch', [{ scenarioId: 'a', counts: { passed: 2, no_expected: 1 }, rows: [] }, { scenarioId: 'b', counts: { mismatch: 1, passed: 1 }, rows: [] }, { scenarioId: 'c', counts: { unchecked: 2 }, rows: [] }])
-		expect(scenarioTargetResult(t, 'a')).toBe('passed')
-		expect(scenarioTargetResult(t, 'b')).toBe('mismatch')
-		expect(scenarioTargetResult(t, 'c')).toBe('unchecked')
-		expect(scenarioTargetResult(t, 'd')).toBe('not_hit')
-		expect(scenarioTargetResult(target('unreachable'), 'a')).toBe('unreachable')
-	})
 })
 
 describe('Feature page screen helpers (D457 (3), D460 (8))', () => {

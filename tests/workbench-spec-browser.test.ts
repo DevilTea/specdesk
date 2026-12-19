@@ -894,6 +894,9 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect((await node.locator(`[data-spec-feature-rule="${ids.r1}"] [data-spec-feature-tag]`).innerText()).trim()).toBe('Demonstrated by the scenario')
 			expect((await node.locator(`[data-spec-feature-rule="${ids.r3}"] [data-spec-feature-tag]`).innerText()).trim()).toBe('On the path')
 			expect(await node.locator(`[data-spec-feature-rule="${ids.r2}"] .sr-only`).innerText()).toContain('not related to this scenario')
+			// 變淡的項目文字對比照 WCAG 1.4.3 至少 4.5:1（review 第 4 點：原本的 opacity 疊在 muted 文字上不到）。
+			expect(await minimumContrast(page, `[data-spec-feature-rule="${ids.r2}"]`)).toBeGreaterThanOrEqual(4.5)
+			expect(await minimumContrast(page, `[data-spec-feature-noun="${ids.role}"]`)).toBeGreaterThanOrEqual(4.5)
 			// 狀態圖上走過的路徑：關著 → open → 開著，畫在門的 Lifecycle 底下。
 			const lifecycle = node.locator(`[data-spec-feature-lifecycle="${ids.door}"]`)
 			expect(await lifecycle.getAttribute('data-spec-feature-relation')).toBe('used')
@@ -912,7 +915,9 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			await node.locator('[data-spec-feature-menu]').click()
 			await page.getByRole('menuitem', { name: '依角色開門' }).click()
 			await expect.poll(() => node.locator('[data-spec-feature-scenario]').getAttribute('data-spec-feature-scenario-id')).toBe(ids.s5)
-			expect(await node.locator('[data-spec-feature-menu]').getAttribute('aria-pressed')).toBe('true')
+			// 選單的按鈕打開選單，不是開關：不帶 aria-pressed，選到的情境寫在按鈕上。
+			expect(await node.locator('[data-spec-feature-menu]').getAttribute('aria-pressed')).toBeNull()
+			expect(await node.locator('[data-spec-feature-menu]').innerText()).toContain('Other scenario:')
 			expect(await attributes(page, '[data-spec-feature-rule]', 'data-spec-feature-relation')).toEqual(['none', 'strong', 'none', 'none'])
 			expect(await node.locator(`[data-spec-feature-noun="${ids.role}"]`).getAttribute('data-spec-feature-relation')).toBe('used')
 			expect(await lifecycle.getAttribute('data-spec-feature-relation')).toBe('none')
@@ -920,10 +925,10 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(await node.locator('[data-spec-feature-result]').count()).toBe(0)
 			expect(await node.locator('[data-spec-feature-hint]').count()).toBe(0)
 
-			// 作者模式（同一個情境）：亮起的 r2 旁寫這個情境的列的結果；只有文字的 r4、沒有 eventPath 的 s5 寫為什麼檢查不了。
+			// 作者模式（同一個情境）：亮起的 r2 旁寫這個情境的列的結果，以列為單位（D457 的例子）；只有文字的 r4、沒有 eventPath 的 s5 寫為什麼檢查不了。
 			await node.locator('[data-spec-mode="author"]').click()
 			await expect.poll(() => node.locator('[data-spec-feature-page]').getAttribute('data-spec-feature-page-mode')).toBe('author')
-			expect(await node.locator(`[data-spec-feature-rule="${ids.r2}"] [data-spec-feature-result]`).innerText()).toBe('This scenario, per target: Passed: 2')
+			expect(await node.locator(`[data-spec-feature-rule="${ids.r2}"] [data-spec-feature-result]`).innerText()).toBe('This scenario\'s rows (2): Passed (rows: 2)')
 			expect(await node.locator(`[data-spec-feature-rule="${ids.r4}"] [data-spec-feature-hint="text-only"]`).innerText()).toBe('This rule is only text; its correctness is not modeled.')
 			expect(await node.locator('[data-spec-feature-hint="no-event-path"]').innerText()).toBe('This scenario has no eventPath; its state path is not verified.')
 			expect(await page.locator('[data-spec-page]').innerText()).not.toMatch(GENERIC_CHECK)
@@ -1053,3 +1058,55 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 		finally { await close(context, page) }
 	}, 120_000)
 })
+
+/**
+ * 一個元素底下每一段看得見的文字和它背後的底色的最低對比（WCAG 2.x 的相對亮度）。顏色經過 canvas 換成 sRGB（Nuxt UI 的顏色是 oklch），
+ * 文字的不透明度算進祖先的 opacity，底色是往上找到的第一個不透明的背景。
+ */
+async function minimumContrast(page: Page, selector: string): Promise<number> {
+	return page.locator(selector).first().evaluate((root) => {
+		const canvas = document.createElement('canvas')
+		canvas.width = canvas.height = 1
+		const context = canvas.getContext('2d', { willReadFrequently: true })!
+		const rgba = (color: string): [number, number, number, number] => {
+			context.clearRect(0, 0, 1, 1)
+			context.fillStyle = '#000'
+			context.fillStyle = color
+			context.fillRect(0, 0, 1, 1)
+			const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data
+			return [r!, g!, b!, a! / 255]
+		}
+		const luminance = ([r, g, b]: readonly number[]) => {
+			const channel = (value: number) => {
+				const c = value / 255
+				return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+			}
+			return 0.2126 * channel(r!) + 0.7152 * channel(g!) + 0.0722 * channel(b!)
+		}
+		const background = (element: Element): [number, number, number] => {
+			for (let current: Element | null = element; current; current = current.parentElement) {
+				const [r, g, b, a] = rgba(getComputedStyle(current).backgroundColor)
+				if (a > 0.99) return [r, g, b]
+			}
+			return [255, 255, 255]
+		}
+		const opacity = (element: Element) => {
+			let value = 1
+			for (let current: Element | null = element; current; current = current.parentElement) value *= Number(getComputedStyle(current).opacity)
+			return value
+		}
+		let lowest = Number.POSITIVE_INFINITY
+		const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+		for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+			const element = text.parentElement
+			if (!element || !text.textContent?.trim() || element.closest('.sr-only') || element.getClientRects().length === 0) continue
+			const [r, g, b, a] = rgba(getComputedStyle(element).color)
+			const alpha = a * opacity(element)
+			const back = background(element)
+			const shown = [r, g, b].map((value, index) => value * alpha + back[index]! * (1 - alpha))
+			const [light, dark] = [luminance(shown), luminance(back)].sort((x, y) => y - x)
+			lowest = Math.min(lowest, (light! + 0.05) / (dark! + 0.05))
+		}
+		return lowest
+	})
+}

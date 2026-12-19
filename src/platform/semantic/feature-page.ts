@@ -3,7 +3,7 @@ import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { anchorsOf, resourceDeleted } from './anchors'
 import type { CoverageRow } from './coverage'
 import { eventPathOf } from './event-path'
-import type { ExampleTarget, ExampleTargetResult, ExampleTargetRowResult, RuleExampleTargets } from './example-targets'
+import type { ExampleTargetRowResult, RuleExampleTargets } from './example-targets'
 import { scenarioPathReader, type ReadingStory, type ScenarioPathView } from './feature-reading'
 import { keyScenarioProblem, type KeyScenarioProblem } from './index-contributors'
 import type { MemberDiagram } from './lifecycle-lint'
@@ -61,8 +61,11 @@ export type FeatureRuleView = Readonly<{
 	covered?: boolean
 }>
 
-/** 一個情境的列對一條 Rule 的結果（作者模式，D457 (6)）：每一種結果的目標數；`textOnly` 是這條 Rule 沒有目標。 */
-export type ScenarioRuleResult = Readonly<{ counts: Readonly<Partial<Record<ExampleTargetResult, number>>>; textOnly?: true }>
+/**
+ * 一個情境的列對一條 Rule 的結果（作者模式，D457 (6)，例子是「這個情境的兩列結果：一列通過、一列缺預期值」）：每一種結果的列數，每一列算一次，取它碰到的這條
+ * Rule 的目標裡最強的結果（D476 的排序，`example-targets.ts` 的 `RuleScenarioRows`）；沒有列碰到時 `counts` 是空的。`textOnly` 是這條 Rule 沒有目標。
+ */
+export type ScenarioRuleResult = Readonly<{ counts: Readonly<Partial<Record<ExampleTargetRowResult | 'unchecked', number>>>; textOnly?: true }>
 
 export type FeatureScenarioView = Readonly<{
 	id: string
@@ -94,9 +97,6 @@ const SCENARIO_NOUN_RELATION = /^(?:step\.ref|examples\.)/u
 const RULE_LIFECYCLE_RELATIONS: ReadonlySet<string> = new Set(['anchors.lifecycle', 'decisionTable.lifecycle'])
 const SCENARIO_LIFECYCLE_RELATIONS: ReadonlySet<string> = new Set(['eventPath.lifecycle', 'examples.lifecycle'])
 
-/** 列的結果的強弱（和 `example-targets.ts` 相同）：不符 > 通過 > 無法判斷 > 求不出值 > 缺預期值。 */
-const ROW_RANK: readonly ExampleTargetRowResult[] = ['mismatch', 'passed', 'inconclusive', 'not_evaluable', 'no_expected']
-
 /** 一條 Rule 的閱讀模式標記（D460 (10)，見 {@link RuleMark}）。 */
 export function ruleMark(targets: RuleExampleTargets): RuleMark {
 	if (targets.textOnly || targets.targets.length === 0) return 'text_only'
@@ -105,23 +105,9 @@ export function ruleMark(targets: RuleExampleTargets): RuleMark {
 	return open.length > 0 && open.every(target => target.result === 'passed') ? 'verified' : 'partial'
 }
 
-/** 一個情境的列對一個目標的結果：這個情境沒有列碰到它是沒命中；只有沒檢查的列是還沒檢查；經證實走不到照舊。 */
-export function scenarioTargetResult(target: ExampleTarget, scenarioId: string): ExampleTargetResult {
-	if (target.result === 'unreachable') return 'unreachable'
-	const entry = target.scenarios.find(item => item.scenarioId === scenarioId)
-	if (!entry) return 'not_hit'
-	const best = ROW_RANK.find(result => (entry.counts[result] ?? 0) > 0)
-	return best ?? ((entry.counts.unchecked ?? 0) > 0 ? 'unchecked' : 'not_hit')
-}
-
 function scenarioRuleResult(targets: RuleExampleTargets, scenarioId: string): ScenarioRuleResult {
 	if (targets.textOnly || targets.targets.length === 0) return { counts: {}, textOnly: true }
-	const counts: Partial<Record<ExampleTargetResult, number>> = {}
-	for (const target of targets.targets) {
-		const result = scenarioTargetResult(target, scenarioId)
-		counts[result] = (counts[result] ?? 0) + 1
-	}
-	return { counts }
+	return { counts: targets.scenarioRows?.find(item => item.scenarioId === scenarioId)?.counts ?? {} }
 }
 
 function titleOf(resource: IndexedResource): string {
