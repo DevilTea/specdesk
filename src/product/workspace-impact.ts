@@ -5,7 +5,7 @@ import { ANCHOR_RELATION } from '../platform/semantic/anchors'
 import { exampleRowIdAt, exampleRowIndexOf, exampleRowsIn, withoutExampleRows } from '../platform/semantic/examples'
 import { expressionDependents } from '../platform/semantic/expression-impact'
 import { lifecycleElementsDigest } from '../platform/semantic/lifecycle-elements'
-import { DERIVED_FROM_FIELD, FEATURE_MAIN_SCENARIO_FIELD, LIFECYCLE_RESOURCE_KIND, RULE_DECISION_TABLE_EXAMPLE_FIELD, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } from '../platform/semantic/schema'
+import { DERIVED_FROM_FIELD, FEATURE_CHAPTER_FIELD, FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD, LIFECYCLE_RESOURCE_KIND, RULE_DECISION_TABLE_EXAMPLE_FIELD, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } from '../platform/semantic/schema'
 import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
 
 /**
@@ -36,10 +36,10 @@ import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
  */
 export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 	positionFields: Object.freeze({ rule: Object.freeze({ parent: RULE_PARENT_FIELD, order: 'rank' }) }),
-	// Feature 的主情境（D436）和 Rule 的決策表例子（D440）是顯示的提示：和 `notes` 一樣不算修改、不讓引用方受影響，Impact 也不沿它擴散
-	// （11 §2〔推得：D439〕、§8〔推得：D440〕）。決策表例子指同一個檔案裡的規則，不是關聯，所以不在 `excludedRelations`。
-	ignoredFields: Object.freeze(['notes', FEATURE_MAIN_SCENARIO_FIELD, RULE_DECISION_TABLE_EXAMPLE_FIELD]),
-	excludedRelations: Object.freeze([DERIVED_FROM_FIELD, RULE_PARENT_FIELD, FEATURE_MAIN_SCENARIO_FIELD]),
+	// Feature 的關鍵情境（D460，舊的 `mainScenario` 也是）和 Rule 的決策表例子（D440）是顯示的提示：和 `notes` 一樣不算修改、不讓引用方受影響，
+	// Impact 也不沿它擴散（11 §2〔推得：D439、D457〕、§8〔推得：D440〕）。決策表例子指同一個檔案裡的規則，不是關聯，所以不在 `excludedRelations`。
+	ignoredFields: Object.freeze(['notes', FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD, RULE_DECISION_TABLE_EXAMPLE_FIELD]),
+	excludedRelations: Object.freeze([DERIVED_FROM_FIELD, RULE_PARENT_FIELD, FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD]),
 	// 只改 `derivedFrom` 不算修改（D271，和 notes、順序一樣）：資源和 Lifecycle 都一樣，不讓引用方受影響。
 	sourceFields: Object.freeze([DERIVED_FROM_FIELD]),
 	bidirectionalRelations: Object.freeze(['governedBy']),
@@ -52,7 +52,8 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 	pinDigestOf: (kind: string, data: JsonObject) => kind === LIFECYCLE_RESOURCE_KIND ? lifecycleElementsDigest(data) : undefined,
 	dependents: expressionDependents,
 	embeddedNodes: (kind: string, data: JsonObject) => kind === 'scenario' ? exampleRowsIn(data).map(row => ({ id: row.id, kind: EXAMPLE_ROW_KIND, content: row.content })) : [],
-	digestContent: (kind: string, content: Readonly<Record<string, unknown>>) => kind === 'scenario' ? withoutExampleRows(content) : content,
+	// Feature 的 `chapter`、`rank`（D460 第 (4) 點）不算進 digest：只改章或順序不算修改、不讓引用方受影響（比照只改順序，D254），也不標成只改了 notes。
+	digestContent: (kind: string, content: Readonly<Record<string, unknown>>) => kind === 'scenario' ? withoutExampleRows(content) : kind === 'feature' ? withoutFeaturePosition(content) : content,
 	referrerUnit: (index, reference) => {
 		if (reference.source.kind !== 'scenario') return undefined
 		const at = exampleRowIndexOf(reference.path)
@@ -62,6 +63,14 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 		return row === undefined ? undefined : { id: row, kind: EXAMPLE_ROW_KIND, holder: reference.source.id }
 	},
 })
+
+function withoutFeaturePosition(content: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+	if (!Object.hasOwn(content, FEATURE_CHAPTER_FIELD) && !Object.hasOwn(content, 'rank')) return content
+	const { [FEATURE_CHAPTER_FIELD]: _chapter, rank: _rank, ...rest } = content
+	void _chapter
+	void _rank
+	return rest
+}
 
 /** 例子列在 Impact、diff 和影響確認串裡的種類（W-03f，D357）。 */
 export const EXAMPLE_ROW_KIND = 'exampleRow'

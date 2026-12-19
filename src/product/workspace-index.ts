@@ -1,5 +1,6 @@
 import type { DerivedIndex, IndexedResource, WorkspaceIndexConfig } from '../platform/derived-index/index'
 import { FIXTURE_INDEX_CONTRIBUTOR } from '../platform/fixtures/fixture'
+import { CHAPTERS_PATH, CHAPTERS_RESOURCE_KIND, validateChaptersData } from '../platform/semantic/chapters'
 import { fixtureNounFindings } from '../platform/semantic/fixture-noun'
 import { indexLifecycleResolver, LIFECYCLE_INDEX_CONTRIBUTOR, SEMANTIC_INDEX_CONTRIBUTORS } from '../platform/semantic/index-contributors'
 import { TOPIC_INDEX_CONTRIBUTOR } from '../platform/topics/topic'
@@ -18,6 +19,8 @@ import { TOPIC_INDEX_CONTRIBUTOR } from '../platform/topics/topic'
  */
 export const PRODUCT_WORKSPACE_INDEX: WorkspaceIndexConfig = Object.freeze({
 	contributors: Object.freeze([...SEMANTIC_INDEX_CONTRIBUTORS, LIFECYCLE_INDEX_CONTRIBUTOR, Object.freeze({ ...FIXTURE_INDEX_CONTRIBUTOR, check: (resource: IndexedResource, index: DerivedIndex) => fixtureNounFindings(resource, index) }), TOPIC_INDEX_CONTRIBUTOR]),
+	// 章的清單（D460）：`semantic/chapters.json` 合乎版面，內容不合法是 error。
+	documents: Object.freeze([Object.freeze({ kind: CHAPTERS_RESOURCE_KIND, path: CHAPTERS_PATH, validate: validateChaptersData })]),
 	// 決策表條件引用的 Lifecycle 從索引裡的 Lifecycle 資源解析（P1-17）。
 	context: Object.freeze({ lifecycles: indexLifecycleResolver }),
 	// 語意資料夾整個歸語意集合管（20 §2）：底下不符合版面的檔案擋 merge（21 §4〔推得：D250、22 §3〕）。

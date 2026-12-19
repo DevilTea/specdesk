@@ -182,8 +182,23 @@ export type IndexContributor = Readonly<{
  * 索引和驗證用的設定：登記的 contributor 加上驗證的 context。`layoutRoots` 是整個資料夾都歸集合管的地方（例如 `semantic`）：
  * 底下不在任何集合目錄、不是 `<UUIDv7>.json` 的檔案都不符合版面。產品的設定在 `src/product/workspace-index.ts`。
  */
+/**
+ * 單檔的文件資源怎麼進索引（例如章的清單 `semantic/chapters.json`，D460）：固定路徑的一個 JSON 物件，沒有 ID、不是節點。它合乎版面；讀不懂或
+ * `validate` 回報問題時是 error（`validation.unreadable_resource` 或 `validate` 的代碼）。讀得懂的物件放在 {@link DerivedIndex.documents}。
+ */
+export type IndexDocument = Readonly<{
+	kind: string
+	path: string
+	validate(data: JsonObject): readonly Diagnostic[]
+}>
+
+/** 索引裡讀得懂的一份文件資源（內容不一定合法，問題另有 error）。 */
+export type IndexedDocument = Readonly<{ kind: string; file: string; data: JsonObject }>
+
 export type WorkspaceIndexConfig = Readonly<{
 	contributors: readonly IndexContributor[]
+	/** 單檔的文件資源（{@link IndexDocument}）。 */
+	documents?: readonly IndexDocument[]
 	context?: ValidationContext
 	layoutRoots?: readonly string[]
 	/** 上限（預設 {@link MAX_RESOURCE_BYTES}、{@link MAX_SNAPSHOT_JSON_BYTES}）；只給測試調小。 */
@@ -224,8 +239,11 @@ export class DerivedIndex {
 	private readonly bySource: ReadonlyMap<string, readonly IndexedReference[]>
 
 	private readonly byHolder: ReadonlyMap<string, readonly IndexedElement[]>
+	/** 讀得懂的文件資源，依種類查（{@link IndexDocument}）。 */
+	readonly documents: ReadonlyMap<string, IndexedDocument>
 
-	constructor(input: Readonly<{ nodes: readonly IndexedNode[]; references: readonly IndexedReference[]; resources: readonly IndexedResource[]; diagnostics: readonly ValidationDiagnostic[]; config: WorkspaceIndexConfig; bytes?: number; pendingAssetContent?: readonly PendingAssetContent[]; assets?: readonly IndexedAsset[]; names?: readonly IndexedName[]; elements?: readonly IndexedElement[] }>) {
+	constructor(input: Readonly<{ nodes: readonly IndexedNode[]; references: readonly IndexedReference[]; resources: readonly IndexedResource[]; diagnostics: readonly ValidationDiagnostic[]; config: WorkspaceIndexConfig; bytes?: number; pendingAssetContent?: readonly PendingAssetContent[]; assets?: readonly IndexedAsset[]; names?: readonly IndexedName[]; elements?: readonly IndexedElement[]; documents?: readonly IndexedDocument[] }>) {
+		this.documents = new Map((input.documents ?? []).map(document => [document.kind, document]))
 		const nodes = new Map<string, IndexedNode[]>()
 		for (const node of [...input.nodes].sort((a, b) => compareCodeUnits(a.file, b.file))) {
 			const list = nodes.get(node.id)
@@ -306,7 +324,7 @@ export class DerivedIndex {
 	withAssetContent(digests: ReadonlyMap<string, AssetDigest>): DerivedIndex {
 		const diagnostics = [...this.diagnostics]
 		for (const pending of this.pendingAssetContent) diagnostics.push(...assetContentDiagnostics(pending, digests.get(pending.file)))
-		return new DerivedIndex({ nodes: [...this.nodes.values()].flat(), references: this.references, resources: this.resources, diagnostics, config: this.config, bytes: this.bytes, assets: [...this.assets.values()], names: [...this.names.values()].flat(), elements: [...this.elements.values()].flat() })
+		return new DerivedIndex({ nodes: [...this.nodes.values()].flat(), references: this.references, resources: this.resources, diagnostics, config: this.config, bytes: this.bytes, assets: [...this.assets.values()], names: [...this.names.values()].flat(), elements: [...this.elements.values()].flat(), documents: [...this.documents.values()] })
 	}
 
 	/** 可以比對的形式（排序過的節點和引用）：同樣的 Workspace 建出同樣的結果。 */
@@ -504,6 +522,7 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 	const effective = effectivelyDeleted(nodes, parents)
 	const deletedFiles = new Set(effective.nodes.filter(node => node.deleted).map(node => node.file))
 
+	const documents = await indexDocuments(snapshot, config, diagnostics, take, maxResource)
 	await checkLayout(snapshot, config, diagnostics)
 	const assetBudget = { remaining: config.limits?.assetBytes ?? MAX_SNAPSHOT_ASSET_BYTES }
 	const takeAsset = (size: number) => {
@@ -517,7 +536,32 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 	const assets: IndexedAsset[] = []
 	const pendingAssetContent = await indexAssets(snapshot, effective.nodes as IndexedNode[], diagnostics, take, takeAsset, maxResource, options, assets)
 	if (budget.exceeded) diagnostics.push({ level: 'error', code: 'validation.too_large', path: '/', message: `The Workspace has more than ${config.limits?.snapshotBytes ?? MAX_SNAPSHOT_JSON_BYTES} bytes of resource files, so some were not read or checked; the merge is blocked until it is smaller (21 §4).` })
-	return new DerivedIndex({ nodes: effective.nodes, references: effective.references(references), resources, diagnostics, config, bytes: budget.read, pendingAssetContent, assets, names: names.map(name => ({ ...name, deleted: deletedFiles.has(name.file) })), elements: elements.map(element => ({ ...element, deleted: deletedFiles.has(element.file) })) })
+	return new DerivedIndex({ nodes: effective.nodes, references: effective.references(references), resources, diagnostics, config, bytes: budget.read, pendingAssetContent, assets, names: names.map(name => ({ ...name, deleted: deletedFiles.has(name.file) })), elements: elements.map(element => ({ ...element, deleted: deletedFiles.has(element.file) })), documents })
+}
+
+/** 文件資源（{@link IndexDocument}）：存在就讀，讀不懂或內容不合法是 error。 */
+async function indexDocuments(snapshot: WorkspaceSnapshot, config: WorkspaceIndexConfig, diagnostics: ValidationDiagnostic[], take: (size: number) => boolean, maxResource: number): Promise<readonly IndexedDocument[]> {
+	const found: IndexedDocument[] = []
+	for (const document of config.documents ?? []) {
+		// 直接讀這個路徑，不列整個資料夾（只看幾個資源的驗證也讀它，`focused.ts`）；讀不到（不存在、符號連結）時略過，不是一般檔案由 checkLayout 報。
+		const bytes = (await snapshot.read([document.path])).get(document.path)
+		if (bytes === undefined) continue
+		if (bytes.length > maxResource) {
+			diagnostics.push(unreadable(document.path, `it is larger than ${maxResource} bytes`))
+			continue
+		}
+		if (!take(bytes.length)) continue
+		let value: unknown
+		try { value = bytes === undefined ? undefined : JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
+		catch { value = undefined }
+		if (!isJsonObject(value)) {
+			diagnostics.push(unreadable(document.path, 'it is not a JSON object'))
+			continue
+		}
+		for (const item of document.validate(value as JsonObject)) diagnostics.push({ ...item, level: 'error', file: document.path })
+		found.push(Object.freeze({ kind: document.kind, file: document.path, data: value as JsonObject }))
+	}
+	return found
 }
 
 /**
@@ -570,11 +614,14 @@ function offLayout(file: string): ValidationDiagnostic {
  */
 async function checkLayout(snapshot: WorkspaceSnapshot, config: WorkspaceIndexConfig, diagnostics: ValidationDiagnostic[]): Promise<void> {
 	const directories = new Set(config.contributors.map(contributor => contributor.directory))
+	const documentPaths = new Set((config.documents ?? []).map(document => document.path))
 	const seen = new Set<string>()
 	for (const root of [...config.layoutRoots ?? [], ...directories]) {
 		for (const entry of await snapshot.list(root)) {
 			if (seen.has(entry.path)) continue
 			seen.add(entry.path)
+			// 文件資源（D460 的章清單）合乎版面；不是一般檔案時照樣不符合。
+			if (entry.regular && documentPaths.has(entry.path)) continue
 			// 集合資料夾本身不是資料夾（一般檔案、符號連結、gitlink）時，快照列出它自己：不符合版面（21 §4〔推得：D250、22 §3〕）。
 			// 真的資料夾不會出現在列表裡，空的也不會。上一層已經報過（例如 `semantic` 是一個檔案，worktree 列 `semantic/features`
 			// 時也列出它自己）就不重複報。

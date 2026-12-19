@@ -631,7 +631,8 @@ describe('diagnostics of the resources a write changed (24 §1)', () => {
 		// 讀的是寫到的三個檔案、被引用的 Rule、Feature 和 Story、Rule 和寫到的 Rule 的 parent（features[0]、features[2]）；
 		// 其他 Feature、Rule、Story 和 Scenario 不讀。
 		expect(focusedReads).toBeLessThanOrEqual(10)
-		expect(new Set(reads).size).toBe(703)
+		// 整個 Workspace 的驗證另外試讀章的清單（`semantic/chapters.json`，D460；這裡不存在）。
+		expect(new Set(reads).size).toBe(704)
 	})
 })
 

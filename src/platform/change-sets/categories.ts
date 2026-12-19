@@ -20,6 +20,8 @@ const RESOURCE_CATEGORIES: Readonly<Record<string, ContentCategory>> = Object.fr
 	noun: 'semantic',
 	// Lifecycle（P1-17）也屬於語意規格，不新增分類 ID（D243）。
 	lifecycle: 'semantic',
+	// 章的清單（`semantic/chapters.json`，D460）也屬於語意規格。
+	chapters: 'semantic',
 	// 範例資料（P1-08，`fixtures/<id>.json`）：分類 `fixture`（22 §1.1、D130）。
 	fixture: 'fixture',
 	// 主題（P1-09，`topics/<id>.json`）：分類 `topic`（22 §1.1、D130），核准規則預設 0（D143）。

@@ -4,7 +4,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
-import type { BatchOperation, FileNativePersistence, StoredResource } from '../../persistence/file-native'
+import type { BatchOperation, FileNativePersistence, StoredDocument, StoredResource } from '../../persistence/file-native'
 import { isAnchorPredicateName, resolveAnchorPredicateName } from './anchor-predicate-key-view'
 import { ANCHOR_ASSUME_INVALID } from './anchors'
 import { SEMANTIC_DIRECTORIES } from './collections'
@@ -25,9 +25,12 @@ import { resolveLifecycleRefsInput } from './lifecycle-refs'
 import { isNameReference, NAME_SOURCE_KINDS, nameMatch, nameTableOf, overlayNameTable, resolveIn } from './names'
 import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
 import { nounTypeElements, nounTypeFromKeyView } from './noun-type'
-import { compareRules, evenRanks, rankBetween, ranksBetween } from './rule-rank'
+import { compareRules, evenRanks, isRank, rankBetween, ranksBetween } from './rule-rank'
+import { CHAPTERS_RESOURCE_KIND, chaptersOf, chapterTitleIssues, validateChaptersData } from './chapters'
 import {
 	DERIVED_FROM_FIELD,
+	FEATURE_CHAPTER_FIELD,
+	FEATURE_KEY_SCENARIOS_FIELD,
 	FEATURE_MAIN_SCENARIO_FIELD,
 	fragmentSlots,
 	LIFECYCLE_RESOURCE_KIND,
@@ -156,11 +159,15 @@ export type SemanticBatchKind = SemanticStoredKind
 /** Rule 的位置（11 §2「`rank`」、24 §1）：最前、最後、某條 Rule 之前或之後。 */
 export type RulePlace = Readonly<{ first: true }> | Readonly<{ last: true }> | Readonly<{ before: string }> | Readonly<{ after: string }>
 
+/** 章的清單的一項（D460 第 (5) 點）：既有的章帶 `id`；新章沒有 `id`，可以帶暫時代號 `alias`。 */
+export type ChapterInput = Readonly<{ id?: string; alias?: string; title: string }>
+
 export type SemanticOperation =
 	| Readonly<{ op: 'create'; kind: SemanticBatchKind; alias?: string; place?: RulePlace; data: Data }>
 	| Readonly<{ op: 'update'; id: string; data: Data }>
 	| Readonly<{ op: 'delete' | 'restore'; id: string }>
-	| Readonly<{ op: 'move'; id: string; parent?: string; place?: RulePlace }>
+	| Readonly<{ op: 'move'; id: string; parent?: string; chapter?: string | null; place?: RulePlace }>
+	| Readonly<{ op: 'chapters'; list: readonly ChapterInput[]; expectedRevision?: string }>
 	| Readonly<{ op: 'relate'; id: string; relation: SemanticRelation; add?: readonly string[]; remove?: readonly string[] }>
 
 export type SemanticBatchInput = Readonly<{
@@ -173,11 +180,11 @@ export type SemanticBatchOptions = Readonly<{
 	conflicted?: ReadonlySet<string>
 }>
 
-/** 一個操作作用到的節點。 */
+/** 一個操作作用到的節點；`chapters` 操作的 `kind`、`id` 都是 `chapters`。 */
 export type SemanticOperationResult = Readonly<{
 	index: number
 	op: SemanticOperation['op']
-	kind: SemanticBatchKind
+	kind: SemanticBatchKind | typeof CHAPTERS_RESOURCE_KIND
 	id: string
 }>
 
@@ -186,7 +193,7 @@ export type SemanticBatchResult = Readonly<{
 	aliases: Readonly<Record<string, string>>
 	operations: readonly SemanticOperationResult[]
 	/** 實際寫入的資源和寫入後的 revision；內容沒有改變的資源不列出。重新配發排序鍵的 Rule 也在這裡。 */
-	resources: readonly Readonly<{ kind: SemanticStoredKind; id: string; action: BatchOperation['action']; revision: ResourceRevision }>[]
+	resources: readonly Readonly<{ kind: SemanticStoredKind | typeof CHAPTERS_RESOURCE_KIND; id: string; action: BatchOperation['action']; revision: ResourceRevision }>[]
 	/**
 	 * 不擋寫入的檢查結果（D241）：這一批建立或改寫的 Lifecycle 的 `define()` warning、assertion FAIL、「檢查沒有完成」
 	 * （`lifecycle-check.ts`）。`path` 是 key 檢視裡的名稱位置（`/machines/<機器 key>/...`，D353），`resource` 是哪一份。
@@ -245,7 +252,7 @@ export async function applySemanticBatch(engine: FileNativePersistence, input: S
 		throw invalid('expectedRevisions names too many resources.', [{ code: 'semantic.too_many_revisions', path: '/expectedRevisions', message: `expectedRevisions has ${revisionKeys} entries; a batch of ${input.operations.length} operations takes at most ${maxRevisions} (one per operation for the resource it changes, plus ${EXTRA_EXPECTED_REVISIONS} unchanged ones as preconditions).` }])
 	const generateId = () => engine.generateId()
 	const resolved = resolveAliases(input.operations, generateId)
-	const batch = new Batch(engine, generateId, new Map([...resolved.aliases].map(([alias, id]) => [id, alias])), options.conflicted ?? new Set())
+	const batch = new Batch(engine, generateId, new Map([...resolved.aliases].map(([alias, id]) => [id, alias])), options.conflicted ?? new Set(), resolved.aliases)
 	const results: SemanticOperationResult[] = []
 	await batch.prepareLifecycles(resolved.operations, resolved.assigned)
 	const operations = await batch.resolveLifecycleRefs(resolved.operations, resolved.assigned)
@@ -254,8 +261,8 @@ export async function applySemanticBatch(engine: FileNativePersistence, input: S
 	await batch.resolveExpressions()
 	batch.checkLifecycleCount()
 	const writes = await batch.plan(input.expectedRevisions ?? {}, options.conflicted ?? new Set())
-	const resources = await batch.write(writes)
-	const hints = resolved.hints.map((hint): SemanticBatchDiagnostic => ({ code: 'semantic.text_looks_like_ref', path: hint.path, message: hint.message, level: 'advisory', kind: 'information', resource: { kind: results[hint.index]!.kind, id: results[hint.index]!.id } }))
+	const resources = await batch.write(writes, batch.planChapters())
+	const hints = resolved.hints.map((hint): SemanticBatchDiagnostic => ({ code: 'semantic.text_looks_like_ref', path: hint.path, message: hint.message, level: 'advisory', kind: 'information', resource: { kind: results[hint.index]!.kind as SemanticStoredKind, id: results[hint.index]!.id } }))
 	return { aliases: Object.fromEntries(resolved.aliases), operations: results, resources, diagnostics: [...hints, ...batch.lifecycleDiagnostics()] }
 }
 
@@ -279,6 +286,7 @@ function countTargets(operations: readonly SemanticOperation[]): number {
 		for (const key of RELATION_KEYS) total += length(operation.data[key])
 		total += length(operation.data[SCENARIO_FIXTURES_FIELD])
 		total += length(operation.data[DERIVED_FROM_FIELD])
+		total += length(operation.data[FEATURE_KEY_SCENARIOS_FIELD])
 		// 片段陣列的引用（F-03、F-06）：字串裡不同的 `{{ref:…}}`，或片段陣列裡的引用片段；Scenario 的步驟每一步各算。
 		const refCount = (value: unknown) => typeof value === 'string' ? markerCount(value) : Array.isArray(value) ? value.filter(fragment => isRecord(fragment) && Object.hasOwn(fragment, 'ref')).length : 0
 		for (const field of FRAGMENT_INPUT_FIELDS) total += refCount(operation.data[field])
@@ -327,8 +335,18 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 	const issues: Diagnostic[] = []
 	const aliases = new Map<string, string>()
 	const assigned = new Map<number, string>()
-	// 第一輪：定義。
+	// 第一輪：定義。章的清單裡的新章也可以帶代號（D460 第 (5) 點）。
 	for (const [index, operation] of operations.entries()) {
+		if (operation.op === 'chapters' && Array.isArray(operation.list)) {
+			for (const [at, item] of operation.list.entries()) {
+				if (!isRecord(item) || item.alias === undefined) continue
+				const path = `/operations/${index}/list/${at}/alias`
+				if (typeof item.alias !== 'string' || !SEMANTIC_ALIAS_PATTERN.test(item.alias)) issues.push({ code: 'semantic.invalid_alias', path, message: 'An alias is tmp: followed by 1–64 letters, digits, ".", "_" or "-", starting with a letter or digit (24 §1).' })
+				else if (aliases.has(item.alias)) issues.push({ code: 'semantic.alias_duplicate', path, message: `${item.alias} is defined more than once in this batch (D250).` })
+				else aliases.set(item.alias, generateId())
+			}
+			continue
+		}
 		if (operation.op !== 'create' || operation.alias === undefined) continue
 		const path = `/operations/${index}/alias`
 		if (typeof operation.alias !== 'string' || !SEMANTIC_ALIAS_PATTERN.test(operation.alias)) {
@@ -409,8 +427,9 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		for (const key of RELATION_KEYS) {
 			if (Object.hasOwn(copy, key)) copy[key] = refs(copy[key], `${path}/${key}`)
 		}
-		// Feature 的主情境（D436）：同一批建立 Feature 和它的 Scenario 時可以寫代號。
-		if (Object.hasOwn(copy, FEATURE_MAIN_SCENARIO_FIELD)) copy[FEATURE_MAIN_SCENARIO_FIELD] = ref(copy[FEATURE_MAIN_SCENARIO_FIELD], `${path}/${FEATURE_MAIN_SCENARIO_FIELD}`)
+		// Feature 的關鍵情境和所屬的章（D460）：同一批建立 Feature 和它的 Scenario、章時可以寫代號。
+		if (Object.hasOwn(copy, FEATURE_KEY_SCENARIOS_FIELD)) copy[FEATURE_KEY_SCENARIOS_FIELD] = refs(copy[FEATURE_KEY_SCENARIOS_FIELD], `${path}/${FEATURE_KEY_SCENARIOS_FIELD}`)
+		if (Object.hasOwn(copy, FEATURE_CHAPTER_FIELD)) copy[FEATURE_CHAPTER_FIELD] = ref(copy[FEATURE_CHAPTER_FIELD], `${path}/${FEATURE_CHAPTER_FIELD}`)
 		// Rule 的 `parent`（F-01，24 §1：同一批建立 Feature 和它的 Rule，用暫時代號連起來）。
 		if (Object.hasOwn(copy, RULE_PARENT_FIELD)) copy[RULE_PARENT_FIELD] = ref(copy[RULE_PARENT_FIELD], `${path}/${RULE_PARENT_FIELD}`)
 		// Scenario 引用的範例資料（P1-08，D91；結構性引用）。範例資料不在這個工具建立（24 §1〔推得：D250〕：先用自己的工具建立、
@@ -469,7 +488,10 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 			case 'restore':
 				return { ...operation, id: ref(operation.id, `${at}/id`) as string }
 			case 'move':
-				return { ...operation, id: ref(operation.id, `${at}/id`) as string, ...(operation.parent !== undefined ? { parent: ref(operation.parent, `${at}/parent`) as string } : {}), ...place(operation.place, `${at}/place`) }
+				return { ...operation, id: ref(operation.id, `${at}/id`) as string, ...(operation.parent !== undefined ? { parent: ref(operation.parent, `${at}/parent`) as string } : {}), ...(typeof operation.chapter === 'string' ? { chapter: ref(operation.chapter, `${at}/chapter`) as string } : {}), ...place(operation.place, `${at}/place`) }
+			case 'chapters':
+				// 新章的代號在第一輪配發了 ID（{@link Batch.chapters} 照代號取用）；`id` 原樣，由它檢查。
+				return operation
 			case 'relate':
 				return {
 					...operation,
@@ -558,6 +580,8 @@ class Batch {
 	private readonly batchLifecycles = new Map<string, LifecycleElements>()
 	/** 磁碟上所有讀得懂的 Rule（包括已軟刪除的），算位置時才讀，一批最多讀一次。 */
 	private diskRules: ReadonlyMap<string, StoredResource> | undefined
+	/** 磁碟上所有讀得懂的 Feature（{@link featureSiblings}）。 */
+	private diskFeatures: ReadonlyMap<string, StoredResource> | undefined
 	/** 這一批 Rule 的 `expression`（key 檢視），整批套用之後才換成存放的形式（{@link resolveExpressions}）。 */
 	private readonly pendingExpressions = new Map<string, { index: number; input: unknown; existing: unknown }>()
 	/** 這一批 Rule 的 `decisionTable`（key 檢視），整批套用之後才換成存放的形式（{@link resolveExpressions}）。 */
@@ -587,14 +611,18 @@ class Batch {
 	 * `aliasOf`：暫時代號配發的 ID → 代號，讓「在建立之前就操作」得到明確的錯誤。`conflicted`：和目標分支衝突中的資源（D230），工具機械地
 	 * 改寫（重新配發排序鍵）碰到它們時整批拒絕。
 	 */
-	constructor(private readonly engine: FileNativePersistence, private readonly generateId: () => string, private readonly aliasOf: ReadonlyMap<string, string>, private readonly conflicted: ReadonlySet<string>) {}
+	constructor(private readonly engine: FileNativePersistence, private readonly generateId: () => string, private readonly aliasOf: ReadonlyMap<string, string>, private readonly conflicted: ReadonlySet<string>, private readonly aliases: ReadonlyMap<string, string> = new Map()) {}
+
+	/** 這一批的章清單（`chapters` 操作，D460）：寫入前的版本和新的內容。 */
+	private chapterList: { index: number; base?: StoredDocument; data: JsonObject; expectedRevision?: string } | undefined
 
 	async apply(index: number, operation: SemanticOperation, aliasId: string | undefined): Promise<SemanticOperationResult> {
 		const at = `/operations/${index}`
 		switch (operation.op) {
 			case 'create': {
-				if (operation.place !== undefined && operation.kind !== 'rule')
-					throw invalid('place is only for a new Rule.', [{ code: 'semantic.invalid_value', path: `${at}/place`, message: `A new ${operation.kind} has no position; place says where a new Rule goes among its Feature's Rules (11 §2).` }])
+				if (operation.place !== undefined && operation.kind !== 'rule' && operation.kind !== 'feature')
+					throw invalid('place is only for a new Rule or Feature.', [{ code: 'semantic.invalid_value', path: `${at}/place`, message: `A new ${operation.kind} has no position; place says where a new Rule goes among its Feature's Rules (11 §2), or a new Feature among the Features of its chapter (11 §6, D460).` }])
+				if (operation.kind === 'feature') rejectMainScenario(operation.data, `${at}/data`)
 				const id = aliasId ?? this.generateId()
 				if (Object.hasOwn(operation.data, 'id'))
 					throw invalid('id cannot be written in a new node.', [{ code: 'semantic.id_assigned_by_caller', path: `${at}/data/id`, message: 'The tool assigns the ID (D134); name the new node with the operation\'s alias instead.' }])
@@ -605,6 +633,11 @@ class Batch {
 					// `parent` 寫錯時讓內容檢查報出來（這裡先給一個排序鍵，診斷才不會多一條「rank 是必填」）。
 					options = { rank: isUuidV7(parent) ? await this.rankAt(index, parent, operation.place ?? { last: true }, id, `${at}/place`) : rankBetween(undefined, undefined)! }
 				}
+				// Feature 的 `rank`（D460）：同一章裡照 `place` 配發（預設最後）；`chapter` 寫錯時讓內容檢查報出來。
+				if (operation.kind === 'feature' && !Object.hasOwn(operation.data, 'rank')) {
+					const chapter = operation.data[FEATURE_CHAPTER_FIELD]
+					options = { rank: chapter === undefined || isUuidV7(chapter) ? await this.featureRankAt(index, chapter as string | undefined, operation.place ?? { last: true }, id, `${at}/place`) : rankBetween(undefined, undefined)! }
+				}
 				const prepared = this.prepare(index, operation.kind, data, undefined, options, path => `${at}/data${path}`)
 				const working: Working = { kind: operation.kind, id, data: prepared.data, deleted: false, touched: [index], implicit: false, explicit: true, lastFull: { index, mapPath: prepared.mapPath } }
 				this.resources.set(id, working)
@@ -612,6 +645,7 @@ class Batch {
 			}
 			case 'update': {
 				const working = this.editable(await this.resolve(operation.id, `${at}/id`), index)
+				if (working.kind === 'feature') rejectMainScenario(operation.data, `${at}/data`)
 				const data = this.keyViews(index, working.kind, working.id, operation.data, working)
 				const prepared = this.prepare(index, working.kind, data, working, {}, path => `${at}/data${path}`)
 				this.commit(working, index, prepared.data, { index, mapPath: prepared.mapPath })
@@ -627,13 +661,81 @@ class Batch {
 				return this.move(index, operation)
 			case 'relate':
 				return this.relate(index, operation)
+			case 'chapters':
+				return this.chapters(index, operation)
 		}
+	}
+
+	/**
+	 * 整份取代章的清單（11 §6「章」〔共識：D460〕）：既有的章帶 `id`（要是目前清單裡的章，同一個 ID 只能出現一次），新章沒有 `id`、由工具配發
+	 * （帶 `alias` 時是那個代號的 ID）。一批只能有一個 `chapters` 操作。拿掉還有 Feature 的章照樣寫入，validate 給 warning（D460 第 (4) 點）。
+	 */
+	private async chapters(index: number, operation: Extract<SemanticOperation, { op: 'chapters' }>): Promise<SemanticOperationResult> {
+		const at = `/operations/${index}`
+		if (!this.engine.hasDocument(CHAPTERS_RESOURCE_KIND))
+			throw invalid('This Workspace does not keep a chapter list.', [{ code: 'semantic.invalid_batch', path: at, message: 'The storage of this Workspace has no chapter list (semantic/chapters.json); chapters cannot be written here.' }])
+		if (this.chapterList !== undefined)
+			throw invalid('A batch has at most one chapters operation.', [{ code: 'semantic.batch_conflicting_operations', path: at, message: `Operation ${this.chapterList.index} already replaces the chapter list; one chapters operation per batch writes the whole list (D460).` }])
+		if (!Array.isArray(operation.list))
+			throw invalid('chapters needs list.', [{ code: 'semantic.invalid_value', path: `${at}/list`, message: 'list is the whole chapter list in order: [{ id?, alias?, title }] (D460).' }])
+		let base: StoredDocument | undefined
+		try { base = await this.engine.readDocument(CHAPTERS_RESOURCE_KIND) }
+		catch (error) {
+			if (error instanceof PersistenceError) throw new SemanticBatchError('semantic.unreadable_resource', `semantic/chapters.json cannot be read (${error.code}); it was changed around the service.`, [])
+			throw error
+		}
+		const current = new Set(chaptersOf(base?.data).map(item => item.id))
+		const issues: Diagnostic[] = []
+		const seen = new Set<string>()
+		const chapters = operation.list.map((item, position) => {
+			const path = `${at}/list/${position}`
+			if (!isRecord(item)) {
+				issues.push({ code: 'semantic.invalid_value', path, message: 'A chapter is { id?, alias?, title }.' })
+				return { id: '', title: '' }
+			}
+			for (const key of Object.keys(item)) {
+				if (key !== 'id' && key !== 'alias' && key !== 'title') issues.push({ code: 'semantic.unknown_field', path: jsonPointer(path, key), message: `${key} is not a field of a chapter; write { id?, alias?, title }.` })
+			}
+			issues.push(...chapterTitleIssues(item.title, `${path}/title`))
+			let id: string
+			if (item.id !== undefined) {
+				if (item.alias !== undefined) issues.push({ code: 'semantic.invalid_value', path: `${path}/alias`, message: 'An existing chapter keeps its id; alias names a new chapter (one without id).' })
+				id = String(item.id)
+				if (!isUuidV7(item.id) || !current.has(item.id)) issues.push({ code: 'semantic.chapter_not_found', path: `${path}/id`, message: `${String(item.id)} is not a chapter in the current list; leave id out for a new chapter, the tool assigns its ID (D57, D460).` })
+			}
+			else id = typeof item.alias === 'string' ? this.aliases.get(item.alias) ?? this.generateId() : this.generateId()
+			if (seen.has(id)) issues.push({ code: 'semantic.chapter_duplicate', path: `${path}/id`, message: `The chapter ${id} is listed more than once.` })
+			seen.add(id)
+			return { id, title: item.title as string }
+		})
+		const data = { chapters } as unknown as JsonObject
+		if (issues.length === 0) issues.push(...validateChaptersData(data).map(item => ({ ...item, path: `${at}/list${item.path.slice('/chapters'.length)}` })))
+		if (issues.length > 0) throw invalid(`Operation ${index} is refused: the chapter list is not valid. Nothing was written.`, issues)
+		this.chapterList = { index, ...(base ? { base } : {}), data, ...(operation.expectedRevision !== undefined ? { expectedRevision: operation.expectedRevision } : {}) }
+		return { index, op: 'chapters', kind: CHAPTERS_RESOURCE_KIND, id: CHAPTERS_RESOURCE_KIND }
+	}
+
+	/**
+	 * 章清單要交給儲存引擎的操作（{@link chapters}）：檔案存在時要帶讀到的 `expectedRevision`（D460 第 (5) 點），內容沒有改變時不寫。
+	 */
+	planChapters(): BatchOperation | undefined {
+		const list = this.chapterList
+		if (!list) return undefined
+		const path = `/operations/${list.index}/expectedRevision`
+		if (list.base && list.expectedRevision === undefined)
+			throw new SemanticBatchError('semantic.revision_conflict', 'The batch does not match the revisions it was based on; nothing was written.', [{ code: 'semantic.expected_revision_required', path, message: 'The chapter list exists; pass the revision you read (get_semantic_outline chapters.revision) as expectedRevision.' }])
+		if (list.expectedRevision !== undefined && list.expectedRevision !== (list.base?.revision ?? ''))
+			throw new SemanticBatchError('semantic.revision_conflict', 'The batch does not match the revisions it was based on; nothing was written.', [{ code: 'semantic.revision_conflict', path, message: list.base ? 'The chapter list changed since it was read; read it again.' : 'There is no chapter list yet; leave expectedRevision out.' }])
+		if (list.base && canonicalJsonStringify(list.base.data) === canonicalJsonStringify(list.data)) return undefined
+		return { action: 'put', kind: CHAPTERS_RESOURCE_KIND, data: list.data, expectedRevision: list.base?.revision ?? null }
 	}
 
 	private async move(index: number, operation: Extract<SemanticOperation, { op: 'move' }>): Promise<SemanticOperationResult> {
 		const at = `/operations/${index}`
 		const found = await this.resolve(operation.id, `${at}/id`)
-		if (found.kind !== 'rule') throw invalid('Only Rules move.', [{ code: 'semantic.invalid_move', path: `${at}/id`, message: `${operation.id} is a ${found.kind}; move takes a Rule (11 §2).` }])
+		if (found.kind === 'feature') return this.moveFeature(index, operation, found)
+		if (found.kind !== 'rule') throw invalid('Only Rules and Features move.', [{ code: 'semantic.invalid_move', path: `${at}/id`, message: `${operation.id} is a ${found.kind}; move takes a Rule (11 §2) or a Feature (11 §6, D460).` }])
+		if (operation.chapter !== undefined) throw invalid('A Rule has no chapter.', [{ code: 'semantic.invalid_move', path: `${at}/chapter`, message: 'chapter moves a Feature into a chapter; a Rule moves with parent and place (11 §2).' }])
 		if (operation.parent === undefined && operation.place === undefined)
 			throw invalid('move needs parent or place.', [{ code: 'semantic.required', path: at, message: 'Name the Feature to move the Rule into (parent), the place among its Rules (place), or both.' }])
 		const working = this.editable(found, index)
@@ -646,6 +748,29 @@ class Batch {
 		if (operation.place === undefined && parent === current) return result
 		const rank = await this.rankAt(index, parent, operation.place ?? { last: true }, working.id, `${at}/place`)
 		const prepared = this.prepare(index, 'rule', working.data, working, { parent, rank }, () => at)
+		this.commit(working, index, prepared.data, undefined)
+		return result
+	}
+
+	/**
+	 * Feature 的搬移（11 §6「章」〔共識：D460〕）：換 `chapter`（`null` 是搬到「未分章」）、換同一章裡的位置（`place`），或兩者都換；ID 不變，
+	 * 只寫這個 Feature 的檔案（鄰居同值時照 Rule 的規則重新配發）。換 `chapter` 沒有給 `place` 時放在最後；只給 `chapter` 而且就是目前的章時不動。
+	 */
+	private async moveFeature(index: number, operation: Extract<SemanticOperation, { op: 'move' }>, found: Working): Promise<SemanticOperationResult> {
+		const at = `/operations/${index}`
+		if (operation.parent !== undefined) throw invalid('A Feature has no parent.', [{ code: 'semantic.invalid_move', path: `${at}/parent`, message: 'parent moves a Rule into a Feature; a Feature moves with chapter and place (11 §6, D460).' }])
+		if (operation.chapter === undefined && operation.place === undefined)
+			throw invalid('move needs chapter or place.', [{ code: 'semantic.required', path: at, message: 'Name the chapter to move the Feature into (chapter, or null for Ungrouped), the place among the Features of its chapter (place), or both.' }])
+		if (operation.chapter !== undefined && operation.chapter !== null && !isUuidV7(operation.chapter))
+			throw invalid('chapter is a chapter ID.', [{ code: 'semantic.invalid_id', path: `${at}/chapter`, message: `${String(operation.chapter)} is not the ID of a chapter or a tmp: alias of a new chapter in this batch; null moves the Feature to Ungrouped (D460).` }])
+		const working = this.editable(found, index)
+		const currentValue = working.data[FEATURE_CHAPTER_FIELD]
+		const current = typeof currentValue === 'string' ? currentValue : undefined
+		const chapter = operation.chapter === undefined ? current : operation.chapter ?? undefined
+		const result: SemanticOperationResult = { index, op: 'move', kind: 'feature', id: working.id }
+		if (operation.place === undefined && chapter === current) return result
+		const rank = await this.featureRankAt(index, chapter, operation.place ?? { last: true }, working.id, `${at}/place`)
+		const prepared = this.prepare(index, 'feature', working.data, working, { chapter: chapter ?? null, rank }, () => at)
 		this.commit(working, index, prepared.data, undefined)
 		return result
 	}
@@ -745,11 +870,12 @@ class Batch {
 	}
 
 	/** 交給儲存引擎一次寫入；內容檢查的錯誤換回請求的位置。 */
-	async write(writes: readonly Readonly<{ working: Working; operation: BatchOperation }>[]): Promise<SemanticBatchResult['resources']> {
-		if (writes.length === 0) return []
+	async write(writes: readonly Readonly<{ working: Working; operation: BatchOperation }>[], chapters?: BatchOperation): Promise<SemanticBatchResult['resources']> {
+		if (writes.length === 0 && chapters === undefined) return []
+		const operations = [...writes.map(write => write.operation), ...(chapters ? [chapters] : [])]
 		let result: Awaited<ReturnType<FileNativePersistence['writeBatch']>>
 		try {
-			result = await this.engine.writeBatch(writes.map(write => write.operation))
+			result = await this.engine.writeBatch(operations)
 		}
 		catch (error) {
 			if (!(error instanceof SemanticValidationError)) throw error
@@ -769,7 +895,7 @@ class Batch {
 		if (!result.ok) {
 			throw new SemanticBatchError('semantic.revision_conflict', 'A resource changed while the batch was being written; nothing was written. Read it again.', result.conflicts.map(conflict => ({ code: 'semantic.revision_conflict', path: jsonPointer('/expectedRevisions', conflict.id), message: `${conflict.id} changed while the batch was being written; read it again.` })))
 		}
-		return result.results.map((item, index) => ({ kind: item.kind as SemanticStoredKind, id: item.id, action: writes[index]!.operation.action, revision: item.revision }))
+		return result.results.map((item, index) => ({ kind: item.kind as SemanticStoredKind, id: item.id, action: operations[index]!.action, revision: item.revision }))
 	}
 
 	/**
@@ -1392,7 +1518,23 @@ class Batch {
 	 * `rank` 再依 ID 排序。鄰居同值或鍵用完時，把那些 Rule 和這一條一起重新配發等距的鍵（只改 `rank`，工具機械地改寫）。
 	 */
 	private async rankAt(index: number, parent: string, place: RulePlace, moving: string, path: string): Promise<string> {
-		const siblings = await this.siblings(parent, moving)
+		return this.placeAmong(index, { kind: 'rule', group: parent, siblings: await this.siblings(parent, moving) }, place, moving, path)
+	}
+
+	/**
+	 * 新的或搬移的 Feature 在 `chapter` 這一組（`undefined` 是「未分章」）裡的 `rank`（11 §6「章」〔共識：D460〕，比照 Rule）。D460 之前寫的
+	 * Feature 沒有 `rank`，排在組的最後；這一組有這種 Feature 時，整組重新配發（比照 Rule 的鄰居鍵不合法時整個 Feature 重新配發）。
+	 */
+	private async featureRankAt(index: number, chapter: string | undefined, place: RulePlace, moving: string, path: string): Promise<string> {
+		return this.placeAmong(index, { kind: 'feature', group: chapter, siblings: await this.featureSiblings(chapter, moving) }, place, moving, path)
+	}
+
+	/** {@link rankAt}、{@link featureRankAt} 共用：`place` 在這一組兄弟之間的位置和 `rank`，必要時重新配發兄弟的鍵。 */
+	private async placeAmong(index: number, group: Readonly<{ kind: 'rule' | 'feature'; group: string | undefined; siblings: readonly Readonly<{ id: string; rank: string | undefined }>[] }>, place: RulePlace, moving: string, path: string): Promise<string> {
+		const siblings = group.siblings
+		const parent = group.group ?? 'Ungrouped'
+		const noun = group.kind === 'rule' ? 'Rule' : 'Feature'
+		const container = group.kind === 'rule' ? `the Feature ${parent}` : group.group === undefined ? 'Ungrouped' : `the chapter ${parent}`
 		let position: number
 		if ('first' in place && place.first === true) position = 0
 		else if ('last' in place && place.last === true) position = siblings.length
@@ -1400,23 +1542,25 @@ class Batch {
 			const key = 'before' in place ? 'before' : 'after' in place ? 'after' : undefined
 			const target = key === undefined ? undefined : (place as Record<string, unknown>)[key]
 			if (key === undefined || typeof target !== 'string')
-				throw invalid('place is first, last, before or after.', [{ code: 'semantic.invalid_value', path, message: 'place is { first: true }, { last: true }, { before: <Rule ID> } or { after: <Rule ID> } (11 §2).' }])
+				throw invalid('place is first, last, before or after.', [{ code: 'semantic.invalid_value', path, message: `place is { first: true }, { last: true }, { before: <${noun} ID> } or { after: <${noun} ID> } (11 §2).` }])
 			const at = siblings.findIndex(sibling => sibling.id === target)
 			if (at < 0) {
 				const alias = this.aliasOf.get(target)
 				if (alias !== undefined && !this.resources.has(target)) throw invalid(`${alias} is used before the operation that creates it.`, [{ code: 'semantic.alias_used_before_create', path: `${path}/${key}`, message: `${alias} is created by a later operation of this batch; a place can name a Rule only after the operation that creates it.` }])
-				throw invalid(`${target} is not a Rule of ${parent}.`, [{ code: 'semantic.invalid_place', path: `${path}/${key}`, message: `${target} is not a live Rule of the Feature ${parent}${target === moving ? ' other than the Rule being placed' : ''}; ${key} names a Rule of the same Feature that is not deleted (11 §2).` }])
+				throw invalid(`${target} is not a ${noun} of ${parent}.`, [{ code: 'semantic.invalid_place', path: `${path}/${key}`, message: group.kind === 'rule' ? `${target} is not a live Rule of the Feature ${parent}${target === moving ? ' other than the Rule being placed' : ''}; ${key} names a Rule of the same Feature that is not deleted (11 §2).` : `${target} is not a live Feature of ${container}${target === moving ? ' other than the Feature being placed' : ''}; ${key} names a Feature of the same chapter that is not deleted (11 §6, D460).` }])
 			}
 			position = key === 'before' ? at : at + 1
 		}
-		const rank = rankBetween(siblings[position - 1]?.rank, siblings[position]?.rank)
+		// 沒有 `rank` 的 Feature（D460 之前寫的）在組裡時直接整組重新配發。
+		const unranked = group.kind === 'feature' && siblings.some(sibling => !isRank(sibling.rank))
+		const rank = unranked ? undefined : rankBetween(siblings[position - 1]?.rank, siblings[position]?.rank)
 		if (rank !== undefined) return rank
 		// 重新配發：鄰居同值（並行插入之後）時只改那一段同值的 Rule（最少的檔案，減少和其他變更集的假衝突）；鍵用完或鄰居的鍵不合法時
 		// 整個 Feature 重新配發（11 §2；設計提案 §1.5）。
 		// 搬移時那條 Rule 原本的鍵（建立時沒有）：重新配發不要讓它拿回同一個鍵。
 		const current = this.resources.get(moving)?.data.rank
 		const avoid = typeof current === 'string' ? current : undefined
-		const plan = tieReassignment(siblings, position, avoid, avoid === undefined ? undefined : { id: moving, rank: avoid }) ?? (() => {
+		const plan = (unranked ? undefined : tieReassignment(siblings, position, avoid, avoid === undefined ? undefined : { id: moving, rank: avoid })) ?? (() => {
 			const ranks = avoiding(avoid, extra => evenRanks(siblings.length + 1 + extra))!
 			return { rank: ranks[position]!, changes: siblings.map((sibling, order) => ({ id: sibling.id, from: sibling.rank, to: ranks[order < position ? order : order + 1]! })) }
 		})()
@@ -1428,14 +1572,32 @@ class Batch {
 			// D230、D286：衝突中的資源在 worktree 裡是目標分支的版本；工具改寫它會讓衝突被當成已解決、丟掉這個變更集自己的修改。工具不代替人
 			// 決定衝突怎麼解，所以整批拒絕，帶不帶 revision 都一樣〔推得：D230、D286〕。
 			if (this.conflicted.has(working.id))
-				throw new SemanticBatchError('semantic.rank_conflicted', 'Placing this Rule needs new order keys for a Rule that conflicts with the target branch; resolve that conflict first. Nothing was written.', [{ code: 'semantic.rank_conflicted', path: `/operations/${index}`, message: `Placing this Rule needs new order keys for other Rules of the Feature ${parent} (its neighbours have the same key), including ${working.id}, which conflicts with the target branch. specdesk never resolves a conflict for you: resolve it first (accept the target version, or write your version on top of it with the target revision, D230), then place the Rule (D286).` }])
+				throw new SemanticBatchError('semantic.rank_conflicted', `Placing this ${noun} needs new order keys for a ${noun} that conflicts with the target branch; resolve that conflict first. Nothing was written.`, [{ code: 'semantic.rank_conflicted', path: `/operations/${index}`, message: `Placing this ${noun} needs new order keys for other ${noun}s of ${container} (its neighbours have the same key or none), including ${working.id}, which conflicts with the target branch. specdesk never resolves a conflict for you: resolve it first (accept the target version, or write your version on top of it with the target revision, D230), then place the ${noun} (D286).` }])
 			if (working.lifecycle !== undefined)
-				throw invalid('The order keys need reassigning, which changes a Rule deleted or restored in this batch.', [{ code: 'semantic.batch_conflicting_operations', path: `/operations/${index}`, message: `Placing this Rule reassigns the order keys of other Rules of the Feature, including ${working.id}, which is ${working.lifecycle === 'delete' ? 'deleted' : 'restored'} earlier in this batch; place it in another batch (11 §2).` }])
+				throw invalid(`The order keys need reassigning, which changes a ${noun} deleted or restored in this batch.`, [{ code: 'semantic.batch_conflicting_operations', path: `/operations/${index}`, message: `Placing this ${noun} reassigns the order keys of other ${noun}s of ${container}, including ${working.id}, which is ${working.lifecycle === 'delete' ? 'deleted' : 'restored'} earlier in this batch; place it in another batch (11 §2).` }])
 			rewrites.push({ working, rank: change.to })
 		}
 		for (const { working, rank: next } of rewrites)
-			this.commit(working, index, this.prepare(index, 'rule', working.data, working, { rank: next }, () => `/operations/${index}`).data, undefined, true)
+			this.commit(working, index, this.prepare(index, group.kind, working.data, working, { rank: next }, () => `/operations/${index}`).data, undefined, true)
 		return plan.rank
+	}
+
+	/** 同一章（`undefined` 是「未分章」）沒有帶刪除標記的 Feature（這一批的版本優先），不含 `excluding`，依 `rank` 再依 ID 排序（沒有 `rank` 的在最後）。 */
+	private async featureSiblings(chapter: string | undefined, excluding: string): Promise<readonly Readonly<{ id: string; rank: string | undefined }>[]> {
+		this.diskFeatures ??= await this.readDisk('feature')
+		const found = new Map<string, Readonly<{ id: string; rank: string | undefined }>>()
+		const consider = (id: string, data: JsonObject, deleted: boolean) => {
+			const value = data[FEATURE_CHAPTER_FIELD]
+			if (id === excluding || deleted || (typeof value === 'string' ? value : undefined) !== chapter) return
+			found.set(id, { id, rank: typeof data.rank === 'string' ? data.rank : undefined })
+		}
+		for (const [id, stored] of this.diskFeatures) {
+			if (!this.resources.has(id)) consider(id, stored.data, stored.deleted)
+		}
+		for (const working of this.resources.values()) {
+			if (working.kind === 'feature') consider(working.id, working.data, working.deleted)
+		}
+		return [...found.values()].sort(compareRules)
 	}
 
 	/** 同一個 Feature 底下沒有帶刪除標記的 Rule（這一批的版本優先），不含 `excluding`，依 `rank` 再依 ID 排序。 */
@@ -1457,9 +1619,14 @@ class Batch {
 
 	/** 磁碟上所有讀得懂的 Rule（包括已軟刪除的）；讀不懂的檔案略過，由 validate 標出（D110）。 */
 	private async readDiskRules(): Promise<ReadonlyMap<string, StoredResource>> {
+		return this.readDisk('rule')
+	}
+
+	/** 磁碟上一種集合所有讀得懂的資源（包括已軟刪除的）；讀不懂的檔案略過，由 validate 標出（D110）。 */
+	private async readDisk(kind: 'rule' | 'feature'): Promise<ReadonlyMap<string, StoredResource>> {
 		const rules = new Map<string, StoredResource>()
 		await this.engine.withReadLock(async () => {
-			const collection = this.engine.collection('rule')
+			const collection = this.engine.collection(kind)
 			for (const id of await collection.idsUnlocked()) {
 				try {
 					const stored = await collection.readUnlocked(id)
@@ -1565,6 +1732,12 @@ class Batch {
 		else working.explicit = true
 		working.lastFull = lastFull
 	}
+}
+
+/** 寫入只收 `keyScenarios`，帶舊的 `mainScenario` 時拒絕，訊息指向新欄位（11 §2「Feature 的關鍵情境」〔共識：D460〕）。 */
+function rejectMainScenario(data: Data, path: string): void {
+	if (!isRecord(data) || !Object.hasOwn(data, FEATURE_MAIN_SCENARIO_FIELD)) return
+	throw invalid('mainScenario is replaced by keyScenarios.', [{ code: 'semantic.main_scenario_replaced', path: `${path}/${FEATURE_MAIN_SCENARIO_FIELD}`, message: `${FEATURE_MAIN_SCENARIO_FIELD} is replaced by ${FEATURE_KEY_SCENARIOS_FIELD}, an ordered list of Scenario IDs: write ${FEATURE_KEY_SCENARIOS_FIELD}: ["<Scenario ID>"] and leave ${FEATURE_MAIN_SCENARIO_FIELD} out (D460).` }])
 }
 
 function invalid(message: string, diagnostics: readonly Diagnostic[]): SemanticBatchError {

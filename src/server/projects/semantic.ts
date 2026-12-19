@@ -1,4 +1,5 @@
 import { diagnostics as log } from '../../logging/diagnostics'
+import { CHAPTERS_PATH, CHAPTERS_RESOURCE_KIND } from '../../platform/semantic/chapters'
 import type { FileNativePersistence } from '../../persistence/file-native'
 import { validateResources } from '../../platform/derived-index/focused'
 import type { ValidationDiagnostic } from '../../platform/derived-index/index'
@@ -169,7 +170,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 					conflicted: new Set(conflicts.filter(conflict => isSemanticStoredKind(conflict.kind)).map(conflict => conflict.key)),
 				})
 				// 在變更集的鎖裡讀（還沒有別的寫入），整批寫入已經提交。
-				const validation = await writtenDiagnostics(engine, result.resources.map(resource => `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`))
+				const validation = await writtenDiagnostics(engine, result.resources.map(resource => resource.kind === CHAPTERS_RESOURCE_KIND ? CHAPTERS_PATH : `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`))
 				return { ...result, validation: withAliases(withoutBatchDiagnostics(await withKeyViewPaths(engine, validation), result.diagnostics), result.aliases) }
 			},
 		})

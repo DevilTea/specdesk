@@ -1,5 +1,5 @@
 import { FileNativePersistence, type FileNativePersistenceOptions, type RecoveryReport } from '../../persistence/file-native'
-import { PRODUCT_RESOURCE_COLLECTIONS } from '../../product/workspace-collections'
+import { PRODUCT_RESOURCE_COLLECTIONS, PRODUCT_RESOURCE_DOCUMENTS } from '../../product/workspace-collections'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../../product/workspace-schema'
 import { projectDataLayout, type ProjectDataLayout } from './layout'
 import type { ProjectRuntimeRecord } from './lookup'
@@ -81,6 +81,7 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 		...options.engine,
 		// 產品的集合一律登記；測試的集合加在後面。
 		collections: [...PRODUCT_RESOURCE_COLLECTIONS, ...options.engine?.collections ?? []],
+		documents: PRODUCT_RESOURCE_DOCUMENTS,
 	})
 	const persistence = engineFor(record.mainWorktree.root)
 	// 程序啟動後先依交易日誌復原，才做任何讀寫或 Git 操作（D115、23 §5.5、PR #7 的說明）。

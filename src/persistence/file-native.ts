@@ -95,6 +95,23 @@ export type ResourceLookup = Readonly<{
 	stamps?(kind: string): Promise<ReadonlyMap<string, string>>
 }>
 
+/**
+ * 單檔的文件資源：Workspace 裡固定路徑的一個 JSON 物件，沒有 ID 和刪除標記（例如語意規格的章清單 `semantic/chapters.json`，
+ * 11 §6「章」〔共識：D460〕）。和集合一樣由建立引擎的呼叫端登記；revision 一樣是位元組的雜湊，寫入一樣經過批次寫入的交易和 CAS
+ * （{@link BatchOperation} 的 `put`）。檔案不存在時讀到 `undefined`。
+ */
+export type ResourceDocumentDefinition = Readonly<{
+	/** 資源種類，小寫英數字和 `-`；也是它的 key。 */
+	kind: string
+	/** 相對於 Workspace 根目錄的路徑，以 `.json` 結尾。 */
+	path: string
+	/** 寫入前檢查內容；丟出錯誤時整批不寫入，錯誤原樣傳給呼叫端。 */
+	validate?: (data: JsonObject) => void
+}>
+
+/** 讀到的文件資源。 */
+export type StoredDocument = Readonly<{ data: JsonObject; revision: ResourceRevision }>
+
 export type FileNativePersistenceOptions = Readonly<{
 	/** worktree 根目錄（20 §7：每個變更集一個 worktree，每個 worktree 一個引擎實例，D134）。 */
 	worktreeRoot: string
@@ -107,6 +124,8 @@ export type FileNativePersistenceOptions = Readonly<{
 	dataDirectory: string
 	schemaPolicy: WorkspaceSchemaPolicy
 	collections?: readonly ResourceCollectionDefinition[]
+	/** 單檔的文件資源（{@link ResourceDocumentDefinition}）。 */
+	documents?: readonly ResourceDocumentDefinition[]
 	fault?: PersistenceFaultHook
 	lockWaitMilliseconds?: number
 	/** 配發新資源 ID；預設 {@link generateUuidV7}。只給測試替換。 */
@@ -169,6 +188,8 @@ export type BatchOperation =
 	| Readonly<{ action: 'create'; kind: string; data: JsonObject; id?: string }>
 	| Readonly<{ action: 'update'; kind: string; id: string; expectedRevision: ResourceRevision; data: JsonObject }>
 	| Readonly<{ action: 'delete' | 'restore'; kind: string; id: string; expectedRevision: ResourceRevision }>
+	/** 整份取代一份文件資源（{@link ResourceDocumentDefinition}）；`expectedRevision` 是 `null` 時檔案要還不存在。結果的 `id` 是種類。 */
+	| Readonly<{ action: 'put'; kind: string; data: JsonObject; expectedRevision: ResourceRevision | null }>
 
 export type BatchResult =
 	| Readonly<{ ok: true; results: readonly Readonly<{ kind: string; id: string; revision: ResourceRevision }>[] }>
@@ -221,6 +242,7 @@ export class FileNativePersistence {
 	/** Asset（20 §8）：`assets/<id>/` 是固定版面的一部分，不必登記（`assets.ts`）。 */
 	readonly assets: AssetStore
 	private readonly collections = new Map<string, ResourceCollection>()
+	private readonly documents = new Map<string, ResourceDocumentDefinition>()
 	private readonly fault?: PersistenceFaultHook
 	private readonly lockWaitMilliseconds: number
 	/** `close()` 開始之後為 true：新的讀寫一律拒絕。 */
@@ -254,7 +276,38 @@ export class FileNativePersistence {
 			directories.add(definition.directory)
 			this.collections.set(definition.kind, new ResourceCollection(this, definition))
 		}
+		for (const definition of options.documents ?? []) {
+			if (!COLLECTION_KIND_PATTERN.test(definition.kind) || this.collections.has(definition.kind) || this.documents.has(definition.kind) || definition.kind === ASSET_RESOURCE_KIND || this.layout.classifySingletonPath(definition.path) !== undefined)
+				throw new TypeError(`Resource document kind ${definition.kind} is not a lowercase identifier free for documents.`)
+			const segments = definition.path.split('/')
+			if (!definition.path.endsWith('.json') || segments.some(segment => !COLLECTION_SEGMENT_PATTERN.test(segment.replace(/\.json$/u, ''))) || directories.has(segments.slice(0, -1).join('/')) || definition.path.startsWith(`${ASSET_DIRECTORY}/`))
+				throw new TypeError(`Resource document path ${definition.path} must be a lowercase .json path outside the collection and Asset directories.`)
+			this.documents.set(definition.kind, definition)
+		}
 		commitListeners.set(this, new Set())
+	}
+
+	/** 登記過的文件資源有沒有這個種類。 */
+	hasDocument(kind: string): boolean {
+		return this.documents.has(kind)
+	}
+
+	/** 讀一份文件資源（檔案不存在時是 `undefined`）；沒有登記的種類拋出 `TypeError`。 */
+	async readDocument(kind: string): Promise<StoredDocument | undefined> {
+		return this.withReadLock(async () => this.readDocumentUnlocked(kind))
+	}
+
+	/** {@link readDocument}，呼叫端持有鎖；`pending` 是同一批前面已經算好、還沒寫入的內容。 */
+	async readDocumentUnlocked(kind: string, pending: ReadonlyMap<string, Buffer> = new Map()): Promise<StoredDocument | undefined> {
+		const definition = this.documentDefinition(kind)
+		const bytes = pending.get(definition.path) ?? await this.readOptionalBytesUnlocked(definition.path)
+		return bytes === undefined ? undefined : decodeStoredDocument(bytes, definition.path)
+	}
+
+	private documentDefinition(kind: string): ResourceDocumentDefinition {
+		const definition = this.documents.get(kind)
+		if (!definition) throw new TypeError(`Resource document ${kind} is not registered.`)
+		return definition
 	}
 
 	/** 登記過的集合；沒有登記的種類拋出 `TypeError`。 */
@@ -650,6 +703,30 @@ export class FileNativePersistence {
 			// 整批算好的內容：內容檢查讀得到同一批的其他操作（例如同一批新建的資源）。
 			const pending = new Map<string, Buffer>()
 			for (const [index, operation] of operations.entries()) {
+				if (operation.action === 'put') {
+					const definition = this.documentDefinition(operation.kind)
+					const current = pending.get(definition.path) ?? await this.readOptionalBytesUnlocked(definition.path)
+					if (pending.has(definition.path))
+						throw new PersistenceError('persistence.path_rejected', `A batch writes ${definition.path} more than once.`)
+					const currentRevision = current === undefined ? null : revisionForBytes(current)
+					if (currentRevision !== operation.expectedRevision) {
+						// 檔案還不存在時沒有 revision：衝突回報空字串。
+						conflicts.push({ index, id: operation.kind, conflict: { code: 'revision_conflict', currentRevision: currentRevision ?? ('' as ResourceRevision) } })
+						continue
+					}
+					assertNesting(operation.data, definition.path)
+					if (!isJsonObject(operation.data))
+						throw new PersistenceError('persistence.invalid_resource', `Resource data for ${definition.path} must be a JSON object.`)
+					const bytes = resourceJsonBytes(operation.data, definition.path)
+					pending.set(definition.path, bytes)
+					changes.push({ path: definition.path, bytes })
+					results.push({ kind: operation.kind, id: operation.kind, revision: revisionForBytes(bytes) })
+					if (definition.validate) {
+						const validate = definition.validate
+						checks.push(async () => validate(operation.data))
+					}
+					continue
+				}
 				const collection = this.collection(operation.kind)
 				const planned = await collection.planUnlocked(operation, pending, false)
 				if (!planned.ok) {
@@ -749,6 +826,9 @@ export class FileNativePersistence {
 	classifyResourcePath(path: string): VersionedResourceIdentity | undefined {
 		const singleton = this.layout.classifySingletonPath(path)
 		if (singleton) return singleton
+		for (const definition of this.documents.values()) {
+			if (definition.path === path) return { kind: definition.kind, key: definition.kind }
+		}
 		const asset = classifyAssetPath(path)
 		if (asset) return asset
 		const slash = path.lastIndexOf('/')
@@ -1290,7 +1370,7 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 		return this.writeOne({ action: 'restore', kind: this.kind, ...input })
 	}
 
-	private async writeOne(operation: Exclude<BatchOperation, { action: 'create' }>): Promise<ResourceWriteResult> {
+	private async writeOne(operation: Exclude<BatchOperation, { action: 'create' | 'put' }>): Promise<ResourceWriteResult> {
 		return this.persistence.withLock(async () => {
 			await this.persistence.assertWritableUnlocked()
 			const planned = await this.planUnlocked(operation)
@@ -1305,7 +1385,7 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 	 * `validate` 檢查內容，`pending` 是同一批已經算好的內容；批次寫入傳 `false`，整批算好之後才檢查
 	 * （見 {@link FileNativePersistence.writeBatch}）。
 	 */
-	async planUnlocked(operation: BatchOperation, pending: ReadonlyMap<string, Buffer> = new Map(), validate = true): Promise<PlannedWrite> {
+	async planUnlocked(operation: Exclude<BatchOperation, { action: 'put' }>, pending: ReadonlyMap<string, Buffer> = new Map(), validate = true): Promise<PlannedWrite> {
 		if (operation.action === 'create') {
 			const id = operation.id ?? this.persistence.generateId()
 			if (!isUuidV7(id)) throw new TypeError(operation.id === undefined ? 'The ID generator must return a UUIDv7.' : 'A pre-assigned resource ID must be a lowercase UUIDv7.')
@@ -1381,6 +1461,14 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 	private decode(id: string, bytes: Buffer, path: string): StoredResource<Data> {
 		return decodeStoredResource<Data>(id, bytes, path)
 	}
+}
+
+/** 一份文件資源（{@link ResourceDocumentDefinition}）的位元組：JSON 物件，revision 是位元組的雜湊。從 Git 物件讀的唯讀檢視共用。 */
+export function decodeStoredDocument(bytes: Uint8Array, path: string): StoredDocument {
+	const value = parseJsonBytes(bytes, path)
+	if (!isJsonObject(value))
+		throw new PersistenceError('persistence.invalid_resource', `Resource ${path} is not a JSON object.`)
+	return { data: value, revision: revisionForBytes(bytes) }
 }
 
 /**

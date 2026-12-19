@@ -2,7 +2,8 @@ import { assetDigest } from '../../domain/assets'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { ASSET_DIRECTORY, assetContentPath, assetMetadataPath, decodeStoredAsset, type StoredAsset } from '../../persistence/assets'
 import { PersistenceError } from '../../persistence/errors'
-import { decodeStoredResource, type ResourceCollectionDefinition, type StoredResource } from '../../persistence/file-native'
+import { decodeStoredDocument, decodeStoredResource, type ResourceCollectionDefinition, type StoredDocument, type StoredResource } from '../../persistence/file-native'
+import { CHAPTERS_PATH } from '../../platform/semantic/chapters'
 import { buildDerivedIndex, type DerivedIndex, type WorkspaceIndexConfig } from '../../platform/derived-index/index'
 import type { WorkspaceSnapshot } from '../../platform/derived-index/snapshot'
 import type { ProjectActor } from '../../platform/projects/service'
@@ -138,6 +139,17 @@ export function snapshotReader(snapshot: WorkspaceSnapshot, collections: readonl
 		return bytes && decodeStoredAsset(id, bytes, path)
 	}
 
+	/** 章的清單（D460）：讀不懂時是 `undefined`，由 validate 報。 */
+	async function chapters(): Promise<StoredDocument | undefined> {
+		const bytes = await readBytes(CHAPTERS_PATH)
+		if (!bytes) return undefined
+		try { return decodeStoredDocument(bytes, CHAPTERS_PATH) }
+		catch (error) {
+			if (error instanceof PersistenceError) return undefined
+			throw error
+		}
+	}
+
 	const assets: ContentReader['assets'] = Object.freeze({
 		read: readAsset,
 		readContent: async (id: string) => {
@@ -167,7 +179,7 @@ export function snapshotReader(snapshot: WorkspaceSnapshot, collections: readonl
 		},
 	})
 
-	const source: ChangeSetSnapshotSource = Object.freeze({ collection, assets: Object.freeze({ ids: assetIds, read: readAsset }) })
+	const source: ChangeSetSnapshotSource = Object.freeze({ collection, assets: Object.freeze({ ids: assetIds, read: readAsset }), chapters })
 	return Object.freeze({
 		collection,
 		assets,
