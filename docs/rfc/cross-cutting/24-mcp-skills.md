@@ -6,7 +6,7 @@
 
 | 工具 | 用途 |
 | --- | --- |
-| `get_implementation_context(at, scope, detail, cursor, limit, contextId, gitCommit, uri)` | 實作交接（見 [18 交接](../domains/18-handoff.md) §2「介面和分頁」）；`at` 指定來源，沒有預設值（D84）。2026-12-18 由 D458 改成「取用規格材料」：之後可以指定要哪幾類材料~~，工具改名、參數和 `get_test_basis` 要不要併進來到實作時再定~~（18 §1、§2）〔共識：D458〕。2026-12-18：改名為 `get_spec_materials(at, scope, materials, detail, cursor, limit, contextId, gitCommit, uri)`，不留別名；`materials` 是材料種類的白名單；`get_test_basis` 併進來，是材料 `tests`（18 §2「材料種類」）〔共識：D461〕 |
+| `get_implementation_context(at, scope, detail, cursor, limit, contextId, gitCommit, uri)` | 實作交接（見 [18 交接](../domains/18-handoff.md) §2「介面和分頁」）；`at` 指定來源，沒有預設值（D84）。2026-12-18 由 D458 改成「取用規格材料」：之後可以指定要哪幾類材料~~，工具改名、參數和 `get_test_basis` 要不要併進來到實作時再定~~（18 §1、§2）〔共識：D458〕。2026-12-18：改名為 `get_spec_materials(at, scope, materials, detail, cursor, limit, contextId, gitCommit, uri)`，不留別名；`materials` 是材料種類的白名單；`get_test_basis` 併進來，是材料 `tests`（18 §2「材料種類」）〔共識：D461〕。現況〔實作：本分支〕：已改名、有 `materials`；`tests` 等測試案例模組（18 §2「材料種類」的現況） |
 | `sketch` / `update_sketch` | 草圖；`update_sketch` 接受 SourcePatch |
 | 轉正操作 | 在變更集裡就地把草圖轉成正式 View：換成所屬 ~~Partition~~ 應用的 Design System 的 widget（2026-12-19 由 D475 修訂；保留 Widget ID）、抽出 i18n key、把 `stage` 改成 `formal`，同一個交易（D63）；每個草圖 widget 可以換成一個 widget、換成一組子樹、刪除或先不指定，並可帶 Variant 和事件的對應（D94） |
 | 變更集工具 | 列出、開啟變更集（寫入和變更集操作一律帶變更集 ID，沒有預設的變更集，D223），改目標分支，查看同步狀態和衝突資源；核准、merge 和分支合併不提供 MCP 工具，由人在 Workbench 執行，或用個人 token 透過 API 執行（D22、D83、D85、D124） |

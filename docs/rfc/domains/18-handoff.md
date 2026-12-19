@@ -23,7 +23,8 @@
   - 參數〔共識：D461〕：選填的 `materials`，是材料種類的白名單：`rules`、`scenarios`、`lifecycles`、`definitions`（名詞和定義）、`decisions`、`fixtures`、`readiness`（包括 `unresolved` 和 `normalization`）。沒有給時全給；空陣列或不認得的值拒絕。不論選了哪些，回應都帶表頭（`contextId`、`scope`、`pinned`、`provenance`、`authority`、`assumptions`）、範圍節點本身、`references` 和動機 Story 的摘要。
   - `pinned`〔共識：D461〕：`gitCommit` 和展開的節點清單照舊全記；每個資源的 digest 只記選到的材料，加上一律回傳的範圍節點和動機 Story；`contextId` 把材料清單算進去。判斷過期只看選到的材料和一律回傳的節點：內容改了，或這些種類的節點增減，才算過期；沒選的材料種類增減節點不算（§2.1「節點清單不同也標成過期」在給了 `materials` 時照這一條）。選了 `readiness` 時全記，因為 readiness 依賴範圍內的全部內容。全部的材料種類都選時，`pinned` 和沒有給 `materials` 時相同（`contextId` 因為算進材料清單而不同）。
   - 測試依據〔共識：D461〕：不另外做 `get_test_basis`（修訂 D93）；測試案例模組加一種材料 `tests`，範圍的種類（Flow、~~Partition~~ 應用、API operation、服務）隨各自的模組加上（[19](19-test-cases.md) §5）（2026-12-19 由 D475 修訂）。
-  - 現況〔實作〕：還沒有做，工具照舊是 `get_implementation_context`，沒有 `materials`（Issue #269）。
+  - ~~現況〔實作〕：還沒有做，工具照舊是 `get_implementation_context`，沒有 `materials`（Issue #269）。~~
+  - 現況〔實作：本分支〕（Issue #269，2026-12-19）：MCP 工具改名為 `get_spec_materials`，舊名不列出，呼叫時拒絕（`tool.renamed`），訊息指向新名。`materials` 照上面的白名單，重複的值當成一個；空陣列、不認得的值（包括 `tests`，還沒有測試案例模組）和不是陣列的值由輸入檢查拒絕（`malformed_payload`，和 `detail` 不認得的值相同）。沒選的材料的欄位不出現在回應裡：`fixtures`、`lifecycles`、`nouns` 和 `definitions`（`definitions`）、`decisions`、`readiness`、`unresolved` 和 `normalization`（`readiness`）；`items` 只留範圍節點和選到的 Rule、Scenario。例子列跟著它的 Scenario pin，範圍內 Rule 自己的公式、Predicate、決策表屬於 `definitions`。`stale.changes` 只列選到的材料和一律回傳的節點的差別。`uri` 另外帶 `materials`，用 `uri` 讀時照同樣的材料重算 `contextId`，沒選的材料的節點照 `handoff.ref_not_in_context` 拒絕。沒選 `readiness` 時不讀 base（D459）。HTTP 的 `GET …/handoff` 沒有加 `materials`，照舊全給（下面「介面和分頁」只寫了 MCP 的參數）。範圍是 Lifecycle 時展開到的 Feature 不屬於任何一種材料，給了 `materials` 時不帶、不 pin；RFC 沒寫這一點，等 owner 決定。
 
 **展開規則**：
 0. **起點**〔共識：D156〕：範圍是語意節點時直接從它開始。範圍是 View、Flow、~~Partition~~ 或 API operation 時，先反查一步，找到它連到的 Rule、~~Clause、~~Feature（View、Flow 用 `realizes`；API operation 用 ~~`governedBy` 和 `invokes` 的另一端~~ 它引用的語意操作（2026-12-18 由 D463 修訂，見下一條）），再從這些節點照下面的規則展開。
@@ -87,7 +88,7 @@ ImplementationContext
   - 過期的游標照樣回傳那一頁的項目，連同 `stale`，由呼叫端決定要不要從頭重讀。
 - **介面和分頁**（2026-12-13，W-03h1）〔推得：D78、D84〕：
   - HTTP：`GET /api/projects/:slug/handoff` 一次輸出整份；`GET /api/projects/:slug/handoff/node?uri=…` 讀一個節點。
-  - MCP：`get_implementation_context(at, scope, detail, cursor, limit, contextId, gitCommit, uri)`。`at` 是 `{ branch }` 或 `{ changeSetId }`，必填、沒有預設值（D84）；`items[]` 分頁，預設每頁 50 筆、最多 200 筆；第一頁帶整份交接的其他欄位，之後的頁只帶 `contextId`、`items`、`totalItems`、`nextCursor`。給 `uri` 時讀那一個節點，不另外做 MCP resource。
+  - MCP：~~`get_implementation_context(at, scope, detail, cursor, limit, contextId, gitCommit, uri)`~~ `get_spec_materials(at, scope, materials, detail, cursor, limit, contextId, gitCommit, uri)`（2026-12-19 依 D461 改名、加上 `materials`，見上面「材料種類」）。`at` 是 `{ branch }` 或 `{ changeSetId }`，必填、沒有預設值（D84）；`items[]` 分頁，預設每頁 50 筆、最多 200 筆；第一頁帶整份交接的其他欄位，之後的頁只帶 `contextId`、`items`、`totalItems`、`nextCursor`。給 `uri` 時讀那一個節點，不另外做 MCP resource。
   - 所有成員都能讀（D122），專案狀態照 [29](../cross-cutting/29-platform-accounts.md) §8。錯誤代碼：`handoff.source_not_found`、`handoff.source_unavailable`、`handoff.scope_not_found`、`handoff.scope_deleted`、`handoff.scope_kind`、`handoff.invalid_input`、`handoff.invalid_cursor`、`handoff.invalid_uri`、`handoff.ref_not_in_context`，HTTP 和 MCP 相同。
 - ~~可以用 Partition 當作範圍，例如只產生前台的 Implementation Context（D51）；widget 資訊來自那個 Partition 的 Design System。~~ 2026-12-19 由 D475 修訂：可以用應用當作範圍（第 2 階段，D475 (4)），例如只產生前台的材料；widget 資訊來自那個應用的 Design System〔推得：D475〕。
 - **版本一致性**：讀取時比對 `pinned` 的 revision，不一致就標為過期。
