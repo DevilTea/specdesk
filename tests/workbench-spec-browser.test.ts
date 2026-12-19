@@ -233,6 +233,8 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			const story = page.locator(`[data-spec-outline-story="${ids.st}"]`)
 			expect(await attributes(page, `[data-spec-outline-story="${ids.st}"] [data-spec-outline-goal-feature]`, 'data-spec-outline-goal-feature')).toEqual([ids.f])
 			expect(await story.locator('[data-spec-outline-rule]').count()).toBe(0)
+			// 沒有下一層的列（Story、Rule、名詞）沒有展開按鈕；Feature 有。
+			expect(await page.locator(`[data-spec-outline-toggle="${ids.st}"], [data-spec-outline-toggle="${ids.r1}"], [data-spec-outline-toggle="${ids.role}"]`).count()).toBe(0)
 			expect(await page.locator('[data-spec-outline-group="chapter"] h4').innerText()).toBe('訪客')
 			expect(await attributes(page, '[data-spec-outline-group="chapter"] [data-spec-outline-feature]', 'data-spec-outline-feature')).toEqual([ids.x])
 			expect(await page.locator('[data-spec-outline-group="ungrouped"] h4').innerText()).toBe('Ungrouped')
