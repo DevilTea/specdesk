@@ -838,6 +838,14 @@
 | --- | --- | --- |
 | D478 | **取用規格材料的四個細節**（補充 D461）。(1) **範圍是 Lifecycle 時展開到的 Feature 當成範圍的一部分**：和範圍節點、Story 一樣，不管選了哪些材料都帶、都記進 `pinned`，改了就過期。(2) **照規則，修正 D461 的例子**：多引用一份範例資料會改到 Scenario，選了 `scenarios` 時算過期；只改範例資料的內容、沒選 `fixtures` 時不過期。(3) **推出來的欄位照字面，文件寫明**：選到的材料裡從沒選的材料推出來的欄位（例如 Rule 的 `coverage`、`evidence` 來自 Scenario，Lifecycle 的錨點來自 Rule），要選了來源材料，才會因來源改變而過期；留言串和 Decision 照 D281 不參與過期判斷，選了 `decisions` 也一樣。(4) **HTTP 也收 `materials`**：`/handoff` 的查詢參數 `materials`（逗號分隔，照既有 HTTP 路由收清單的寫法），驗證、拒絕、`uri`、`contextId` 和 MCP 相同；不給時照舊全給。另外，不論選了哪些材料，算進交接的留言串、Decision 和 readiness 都照整個範圍算，同一條 Rule 的 `coverage`、`evidence` 不隨 `materials` 改變〔推得：D387、D391、D394、D461〕。 | [18](domains/18-handoff.md) §2、[24](cross-cutting/24-mcp-skills.md) §1 |
 
+## 2026-12-19（owner 在對話中確認已轉移章節的凍結時機和檢查方式）
+
+背景：做 D456 第 (1) 點的「已轉移」標示和凍結的檢查（Issue #267 A，計畫寫「標示和檢查的寫法做的時候定」）時，發現已轉移的第 10–14 章和 22 §3 在轉移之後又被 D463–D478 改過，這些改動列在 [plan/spec-migration-record](../plan/spec-migration-record.md) §4.7，要等建模擴充第 8 步同步（D475 第 (9) 點）。照字面現在凍結，RFC 會比規格新。Claude 提出選項，owner 確認。
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D479 | **已轉移章節的凍結時機和檢查方式**（補充 D456 第 (1) 點）。(1) **同步完才凍結**：已轉移的章節現在就標示；在 §4.7 待同步清單裡的標成「已轉移、待同步」，還可以改，同步的變更集 merge 進 `specdesk-spec` 之後才改標凍結；其他已轉移的章節現在就凍結。(2) **標題加標記，內容存摘要**：章節標題加「〔已轉移：specdesk-spec <commit>〕」或「〔已轉移、待同步：specdesk-spec <commit>〕」，`docs/rfc/tools/check.mjs` 比對一份記著各凍結章節內容 sha256 的清單，內容和清單不符就失敗；不靠 Git 歷史，要改凍結的章節得同時改清單。(3) **第 23 章只凍結 §3、§5**：照 W-06 紀錄的來源；其他小節等之後轉移再標。 | [README](README.md)、[26](cross-cutting/26-packaging-migration.md) §3、[plan/spec-migration-record](../plan/spec-migration-record.md) §2、§4.7 |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |
