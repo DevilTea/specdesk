@@ -306,7 +306,7 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
   7. 結論衝突的比對（D464 第 (2) 點）。
   8. skill 和規格的改寫：skill 的寫法（集合、時間、文字、非功能需求 D471、操作）；`specdesk-spec` 裡受影響的章節開新的變更集改寫（79 條平台 Rule、token、13 章的跨章名詞、D262 的權限矩陣）。D463–D475 改到已轉移章節的內容也在這一步一起同步，清單見 [spec-migration-record.md](spec-migration-record.md) §4.7（D475 (9)）。
   - 不在這一項：D469、D470 和 API operation 的對應（D463 第 (5) 點）跟著第 2 階段的 UI、i18n 模組（[phase-2](phase-2.md) P2-06、P2-08–P2-10）和第 4 階段的 API 模組實作。
-  - 排程：在 Issue #263–#269 之後（D473）。狀態：第 0 步完成：本分支（分級統一：寫入只拒絕 A 級，B 級寫得進去、由 validate 擋 merge 和 G2；變更集 merge 和分支合併擋新造成的已知矛盾（`merge.new_contradiction`、`branch_merge.new_contradiction`），可以豁免；Workspace 設定 `handoff.blockingCoverageGaps`；FSM 沒用到的事件改成未完成；寫入回應的 assertion 用 guard 抽象的結論；已 merge 的變更集的豁免要 merge 的結果包含那次 merge；D472、D459、D482）；第 1–8 步還沒開始。不屬於第 1 階段的工作項目。
+  - 排程：在 Issue #263–#269 之後（D473）。狀態：第 0 步完成：#288（分級統一：寫入只拒絕 A 級，B 級寫得進去、由 validate 擋 merge 和 G2；變更集 merge 和分支合併擋新造成的已知矛盾（`merge.new_contradiction`、`branch_merge.new_contradiction`），可以豁免；Workspace 設定 `handoff.blockingCoverageGaps`；FSM 沒用到的事件改成未完成；寫入回應的 assertion 用 guard 抽象的結論；已 merge 的變更集的豁免要 merge 的結果包含那次 merge；D472、D459、D482）；第 1–8 步還沒開始。不屬於第 1 階段的工作項目。
 
 ## 架構審查的影響
 
