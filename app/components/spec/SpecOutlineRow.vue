@@ -7,7 +7,8 @@ import { SPEC_KIND_ICONS, type SpecNodeKind } from '../../utils/spec-view'
  * 大綱樹的一列（P1-26）：展開或收合的按鈕（有下一層時）和打開節點的連結。名稱是資料，只用插值顯示（`<bdi>`）。
  * 種類用圖示加上給讀屏的文字；目前打開的節點用 `aria-current` 標出來。
  */
-defineProps<{
+// `open` 預設是 `undefined`：Vue 會把沒給的 boolean prop 轉成 `false`，沒有下一層的列就會多出一個沒有作用的展開按鈕。
+withDefaults(defineProps<{
 	kind: SpecNodeKind
 	nodeId: string
 	title: string
@@ -18,7 +19,7 @@ defineProps<{
 	deleted?: boolean
 	/** 名詞的 key 之類的補充（等寬字）。 */
 	detail?: string
-}>()
+}>(), { open: undefined, detail: undefined })
 const emit = defineEmits<{ toggle: [] }>()
 const { t } = useI18n()
 </script>

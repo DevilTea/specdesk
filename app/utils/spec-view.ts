@@ -9,59 +9,75 @@ import type { OutlineEntryView } from '../../src/server/projects/semantic-views'
 // ---- 大綱樹 ----
 
 export type OutlineLeaf = Readonly<{ id: string; title: string; deleted?: true; key?: string }>
-export type OutlineRuleNode = Readonly<{ id: string; statement: string; deleted?: true; scenarios: readonly OutlineLeaf[] }>
-export type OutlineFeatureNode = Readonly<{ id: string; title: string; deleted?: true; rules: readonly OutlineRuleNode[]; scenarios: readonly OutlineLeaf[] }>
-export type OutlineStoryNode = Readonly<{ id: string; title: string; deleted?: true; features: readonly OutlineFeatureNode[] }>
+export type OutlineRuleNode = Readonly<{ id: string; statement: string; deleted?: true }>
+export type OutlineFeatureNode = Readonly<{ id: string; title: string; deleted?: true; rules: readonly OutlineRuleNode[] }>
+/** 使用者目標區的一個 Story：它推動（`motivates`）、而且在大綱裡的 Feature（只是連結，Feature 的內容在正文）。 */
+export type OutlineGoalNode = Readonly<{ id: string; title: string; deleted?: true; features: readonly OutlineLeaf[] }>
+export type OutlineChapterNode = Readonly<{ id: string; title: string; features: readonly OutlineFeatureNode[] }>
+export type OutlineChapter = Readonly<{ id: string; title: string }>
 
 /**
- * 大綱樹（11 §6「Story → Feature → Rule；Scenario 列在它 `demonstrates` 的節點底下」）。
+ * 規格大綱（11 §6「規格大綱」〔共識：D457〕）。
  *
- * - 一個 Feature 被幾個 Story 當成動機，就在每個 Story 底下各出現一次；沒有任何列出來的 Story 指到的 Feature 放在 `features`。
- * - Scenario 示範幾個節點，就在每個節點底下各出現一次；示範的節點都不在大綱裡（已刪除、或這一頁沒有列）的放在 `scenarios`。
- * - 名詞和 Lifecycle 各自一組（計畫的 W-03i1：名詞出現在大綱）。
+ * - `goals`：使用者目標區，每個 Story 連到它推動的 Feature。
+ * - `chapters`：正文，章 → Feature → Rule，照章清單的順序（伺服器已經照章和 `rank` 排好 Feature，D460）；`ungrouped` 是正文最後的「未分章」
+ *   （沒有分章，或 `chapter` 指到清單裡沒有的章）。Rule 照 `rank`。Scenario 不在大綱裡，從 Feature 頁看。
+ * - `nouns`：附錄 A 詞彙表，全部的名詞照 `title` 用 zh-TW 的排序規則排，同值照 `key`（D460 第 (9) 點）。`lifecycles`：附錄 B 狀態模型。
  */
 export type OutlineTree = Readonly<{
-	stories: readonly OutlineStoryNode[]
-	features: readonly OutlineFeatureNode[]
-	scenarios: readonly OutlineLeaf[]
+	goals: readonly OutlineGoalNode[]
+	chapters: readonly OutlineChapterNode[]
+	ungrouped: readonly OutlineFeatureNode[]
 	nouns: readonly OutlineLeaf[]
 	lifecycles: readonly OutlineLeaf[]
 }>
 
 const leaf = (entry: OutlineEntryView): OutlineLeaf => ({ id: entry.id, title: entry.title, ...(entry.deleted ? { deleted: true as const } : {}), ...(entry.key === undefined ? {} : { key: entry.key }) })
 
-export function buildOutlineTree(entries: readonly OutlineEntryView[]): OutlineTree {
+const glossaryCollator = new Intl.Collator('zh-TW')
+const compareCodeUnits = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
+
+/** 詞彙表的順序（D460 第 (9) 點）：`title` 照 zh-TW 的排序規則，同值照 `key`（再同值照 ID，讓順序固定）。 */
+export function sortGlossary(nouns: readonly OutlineLeaf[]): readonly OutlineLeaf[] {
+	return [...nouns].sort((a, b) => glossaryCollator.compare(a.title, b.title) || compareCodeUnits(a.key ?? '', b.key ?? '') || compareCodeUnits(a.id, b.id))
+}
+
+/** 詞彙表的篩選（D460 第 (9) 點）：同時比對 `title` 和 `key`，不分大小寫；空白的篩選字列出全部。 */
+export function filterGlossary(nouns: readonly OutlineLeaf[], query: string): readonly OutlineLeaf[] {
+	const needle = query.trim().toLocaleLowerCase()
+	if (needle === '') return nouns
+	return nouns.filter(noun => noun.title.toLocaleLowerCase().includes(needle) || (noun.key ?? '').toLocaleLowerCase().includes(needle))
+}
+
+export function buildOutlineTree(entries: readonly OutlineEntryView[], chapters: readonly OutlineChapter[] = []): OutlineTree {
 	const featureEntries = entries.filter(entry => entry.kind === 'feature')
-	const targets = new Set<string>(featureEntries.flatMap(feature => [feature.id, ...(feature.rules ?? []).map(rule => rule.id)]))
-	const demonstrating = new Map<string, OutlineLeaf[]>()
-	const loose: OutlineLeaf[] = []
-	for (const entry of entries) {
-		if (entry.kind !== 'scenario') continue
-		const shown = [...new Set(entry.demonstrates ?? [])].filter(id => targets.has(id))
-		if (shown.length === 0) loose.push(leaf(entry))
-		for (const id of shown) demonstrating.set(id, [...(demonstrating.get(id) ?? []), leaf(entry)])
-	}
 	const features = new Map<string, OutlineFeatureNode>(featureEntries.map(entry => [entry.id, {
 		id: entry.id,
 		title: entry.title,
 		...(entry.deleted ? { deleted: true as const } : {}),
-		rules: (entry.rules ?? []).map(rule => ({ id: rule.id, statement: rule.statement, ...(rule.deleted ? { deleted: true as const } : {}), scenarios: demonstrating.get(rule.id) ?? [] })),
-		scenarios: demonstrating.get(entry.id) ?? [],
+		rules: (entry.rules ?? []).map(rule => ({ id: rule.id, statement: rule.statement, ...(rule.deleted ? { deleted: true as const } : {}) })),
 	}]))
-	const motivated = new Set<string>()
-	const stories = entries.filter(entry => entry.kind === 'story').map((entry): OutlineStoryNode => {
-		const own = [...new Set(entry.motivates ?? [])].flatMap((id) => {
+	const byChapter = new Map<string, OutlineFeatureNode[]>(chapters.map(chapter => [chapter.id, []]))
+	const ungrouped: OutlineFeatureNode[] = []
+	for (const entry of featureEntries) {
+		const list = entry.chapter === undefined ? undefined : byChapter.get(entry.chapter)
+		if (list) list.push(features.get(entry.id)!)
+		else ungrouped.push(features.get(entry.id)!)
+	}
+	const goals = entries.filter(entry => entry.kind === 'story').map((entry): OutlineGoalNode => ({
+		id: entry.id,
+		title: entry.title,
+		...(entry.deleted ? { deleted: true as const } : {}),
+		features: [...new Set(entry.motivates ?? [])].flatMap((id) => {
 			const feature = features.get(id)
-			return feature ? [feature] : []
-		})
-		for (const feature of own) motivated.add(feature.id)
-		return { id: entry.id, title: entry.title, ...(entry.deleted ? { deleted: true as const } : {}), features: own }
-	})
+			return feature ? [{ id: feature.id, title: feature.title, ...(feature.deleted ? { deleted: true as const } : {}) }] : []
+		}),
+	}))
 	return {
-		stories,
-		features: [...features.values()].filter(feature => !motivated.has(feature.id)),
-		scenarios: loose,
-		nouns: entries.filter(entry => entry.kind === 'noun').map(leaf),
+		goals,
+		chapters: chapters.map(chapter => ({ id: chapter.id, title: chapter.title, features: byChapter.get(chapter.id)! })),
+		ungrouped,
+		nouns: sortGlossary(entries.filter(entry => entry.kind === 'noun').map(leaf)),
 		lifecycles: entries.filter(entry => entry.kind === 'lifecycle').map(leaf),
 	}
 }
@@ -78,22 +94,14 @@ export function outlineNames(entries: readonly OutlineEntryView[]): ReadonlyMap<
 	return names
 }
 
-/** 大綱樹裡要展開哪些節點，才看得到 `id`（Story 和 Feature 的 ID；樹上的路徑用 `/` 接起來）。 */
+/** 大綱裡每個 Feature（正文的各章和未分章）。 */
+export function outlineFeatures(tree: OutlineTree): readonly OutlineFeatureNode[] {
+	return [...tree.chapters.flatMap(chapter => chapter.features), ...tree.ungrouped]
+}
+
+/** 大綱樹裡要展開哪些節點，才看得到 `id`（Feature 的 ID：它的 Rule 在它底下）。 */
 export function outlinePathsTo(tree: OutlineTree, id: string): readonly string[] {
-	const open: string[] = []
-	const inFeature = (feature: OutlineFeatureNode, prefix: string): boolean => {
-		const path = `${prefix}${feature.id}`
-		const below = feature.rules.some(rule => rule.id === id || rule.scenarios.some(scenario => scenario.id === id)) || feature.scenarios.some(scenario => scenario.id === id)
-		if (below) open.push(path)
-		return below || feature.id === id
-	}
-	for (const story of tree.stories) {
-		let inside = false
-		for (const feature of story.features) inside = inFeature(feature, `${story.id}/`) || inside
-		if (inside) open.push(story.id)
-	}
-	for (const feature of tree.features) inFeature(feature, '')
-	return open
+	return outlineFeatures(tree).filter(feature => feature.rules.some(rule => rule.id === id)).map(feature => feature.id)
 }
 
 // ---- 決策表 ----

@@ -1,45 +1,68 @@
 import { describe, expect, it } from 'vitest'
-import { buildOutlineTree, cellText, cjkGap, decisionTableLayout, foldCopula, outlineNames, outlinePathsTo, relationLayout, relationNodeKind, relationPairs, RELATION_GRAPH_HEIGHT, RELATION_GRAPH_WIDTH, RELATION_KIND_ICONS, shortLabel, specNodeKind, tightenReplaced } from '../app/utils/spec-view'
+import { buildOutlineTree, cellText, filterGlossary, outlineFeatures, sortGlossary, cjkGap, decisionTableLayout, foldCopula, outlineNames, outlinePathsTo, relationLayout, relationNodeKind, relationPairs, RELATION_GRAPH_HEIGHT, RELATION_GRAPH_WIDTH, RELATION_KIND_ICONS, shortLabel, specNodeKind, tightenReplaced } from '../app/utils/spec-view'
 import type { OutlineEntryView } from '../src/server/projects/semantic-views'
 
 // 驗收依據（W-03i1，docs/plan/phase-1.md 的 W-03i1 列和 P1-26；11 §6、11 §8）。語意規格畫面把伺服器的資料排成畫面的純函式；
 // 畫面本身（瀏覽器）在 workbench-spec-browser.test.ts。
-// (1) 大綱樹：Story → Feature → Rule，Scenario 列在它 `demonstrates` 的節點底下；名詞和 Lifecycle 出現在大綱。
+// (1) 規格大綱（11 §6〔共識：D457、D460〕）：使用者目標區（Story → 它推動的 Feature）、正文照章的順序（章 → Feature → Rule，未分章最後），
+//     Scenario 不在大綱裡；附錄 A 詞彙表（zh-TW 排序規則，同值照 key；篩選比對名稱和 key）、附錄 B 狀態模型。
 // (2) 決策表：伺服器的 key 檢視排成一欄一個輸入、一欄一個輸出；沒寫的格是任何值；儲存格的區間和聯集寫得出來。
 // (3) 局部關聯圖：同一對節點一條線；位置固定、落在圖裡、不重疊。
 
 const rule = (id: string, statement: string, rank = 'a') => ({ id, rank, statement })
+// 伺服器已經照章和 rank 排好 Feature（D460）：f3 在章 c1，f1 在章 c2，f2 沒有分章，f4 的章不在清單裡。
 const ENTRIES: readonly OutlineEntryView[] = [
-	{ kind: 'story', id: 'st1', title: '住戶進門', motivates: ['f1', 'gone'] },
-	{ kind: 'story', id: 'st2', title: '管理員巡邏', motivates: ['f1'] },
-	{ kind: 'feature', id: 'f1', title: '門禁', rules: [rule('r1', '只有住戶能開門。'), rule('r2', '訪客不行。', 'b')] },
+	{ kind: 'story', id: 'st1', title: '住戶進門', motivates: ['f1', 'gone', 'f1'] },
+	{ kind: 'story', id: 'st2', title: '管理員巡邏', motivates: ['f1', 'f3'] },
+	{ kind: 'feature', id: 'f3', title: '刷卡紀錄', chapter: 'c1', rules: [] },
+	{ kind: 'feature', id: 'f1', title: '門禁', chapter: 'c2', rules: [rule('r1', '只有住戶能開門。'), rule('r2', '訪客不行。', 'b')] },
 	{ kind: 'feature', id: 'f2', title: '訪客登記', rules: [] },
-	{ kind: 'scenario', id: 's1', title: '住戶刷卡', demonstrates: ['r1', 'r1', 'f1'] },
-	{ kind: 'scenario', id: 's2', title: '訪客刷卡', demonstrates: ['r2'] },
-	{ kind: 'scenario', id: 's3', title: '沒有掛上去', demonstrates: ['elsewhere'] },
+	{ kind: 'feature', id: 'f4', title: '舊章的功能', chapter: 'c-gone', rules: [] },
+	{ kind: 'scenario', id: 's1', title: '住戶刷卡', demonstrates: ['r1', 'f1'] },
 	{ kind: 'noun', id: 'n1', title: '角色', key: 'role' },
+	{ kind: 'noun', id: 'n2', title: '住戶', key: 'resident' },
+	{ kind: 'noun', id: 'n3', title: 'Card', key: 'card' },
+	{ kind: 'noun', id: 'n4', title: '住戶', key: 'household' },
 	{ kind: 'lifecycle', id: 'l1', title: '門' },
 ]
+const CHAPTERS = [{ id: 'c2', title: '開門' }, { id: 'c1', title: '紀錄' }, { id: 'c3', title: '空的章' }]
 
-describe('semantic spec outline tree (P1-26, 11 §6)', () => {
-	it('nests Story → Feature → Rule and lists a Scenario under every node it demonstrates', () => {
-		const tree = buildOutlineTree(ENTRIES)
-		expect(tree.stories.map(story => [story.id, story.features.map(feature => feature.id)])).toEqual([['st1', ['f1']], ['st2', ['f1']]])
-		const feature = tree.stories[0]!.features[0]!
-		expect(feature.rules.map(item => [item.id, item.statement, item.scenarios.map(scenario => scenario.id)])).toEqual([['r1', '只有住戶能開門。', ['s1']], ['r2', '訪客不行。', ['s2']]])
-		// 直接示範 Feature 的 Scenario 列在 Feature 底下；重複寫的目標只算一次。
-		expect(feature.scenarios.map(scenario => scenario.id)).toEqual(['s1'])
-		// 沒有 Story 指到的 Feature、示範的節點不在大綱裡的 Scenario 各自一組；名詞和 Lifecycle 出現在大綱。
-		expect(tree.features.map(item => item.id)).toEqual(['f2'])
-		expect(tree.scenarios.map(item => item.id)).toEqual(['s3'])
-		expect(tree.nouns).toEqual([{ id: 'n1', title: '角色', key: 'role' }])
+describe('semantic spec outline (P1-26, 11 §6「規格大綱」, D457, D460)', () => {
+	it('puts the user goals first: every Story links to the Features it motivates, once each', () => {
+		const tree = buildOutlineTree(ENTRIES, CHAPTERS)
+		expect(tree.goals.map(story => [story.id, story.features.map(feature => feature.id)])).toEqual([['st1', ['f1']], ['st2', ['f1', 'f3']]])
+	})
+
+	it('lays the body out as chapters → Feature → Rule in the chapter list\'s order, Ungrouped last (including a Feature whose chapter is gone), and leaves Scenarios out', () => {
+		const tree = buildOutlineTree(ENTRIES, CHAPTERS)
+		expect(tree.chapters.map(chapter => [chapter.title, chapter.features.map(feature => feature.id)])).toEqual([['開門', ['f1']], ['紀錄', ['f3']], ['空的章', []]])
+		expect(tree.ungrouped.map(feature => feature.id)).toEqual(['f2', 'f4'])
+		expect(tree.chapters[0]!.features[0]!.rules).toEqual([{ id: 'r1', statement: '只有住戶能開門。' }, { id: 'r2', statement: '訪客不行。' }])
+		expect(JSON.stringify(tree)).not.toContain('s1')
+		expect(outlineFeatures(tree).map(feature => feature.id)).toEqual(['f1', 'f3', 'f2', 'f4'])
+		// 沒有章的清單：全部在未分章，照伺服器給的順序。
+		expect(buildOutlineTree(ENTRIES).ungrouped.map(feature => feature.id)).toEqual(['f3', 'f1', 'f2', 'f4'])
+	})
+
+	it('sorts the glossary (appendix A) by title with the zh-TW collator, ties by key, and filters on title and key', () => {
+		const tree = buildOutlineTree(ENTRIES, CHAPTERS)
+		const collator = new Intl.Collator('zh-TW')
+		const expected = ['n1', 'n2', 'n3', 'n4'].map(id => ENTRIES.find(entry => entry.id === id)!).sort((a, b) => collator.compare(a.title, b.title) || (a.key! < b.key! ? -1 : 1)).map(entry => entry.id)
+		expect(tree.nouns.map(noun => noun.id)).toEqual(expected)
+		// 同名的「住戶」照 key：household 在 resident 前面。
+		expect(tree.nouns.map(noun => noun.id).indexOf('n4')).toBeLessThan(tree.nouns.map(noun => noun.id).indexOf('n2'))
+		expect(filterGlossary(tree.nouns, '住戶').map(noun => noun.id)).toEqual(['n4', 'n2'])
+		expect(filterGlossary(tree.nouns, 'ROLE').map(noun => noun.id)).toEqual(['n1'])
+		expect(filterGlossary(tree.nouns, ' card ').map(noun => noun.id)).toEqual(['n3'])
+		expect(filterGlossary(tree.nouns, '  ')).toBe(tree.nouns)
+		expect(sortGlossary([{ id: 'b', title: '甲', key: 'k' }, { id: 'a', title: '甲', key: 'k' }]).map(noun => noun.id)).toEqual(['a', 'b'])
 		expect(tree.lifecycles).toEqual([{ id: 'l1', title: '門' }])
 	})
 
 	it('keeps deletion marks and survives an empty outline', () => {
-		expect(buildOutlineTree([])).toEqual({ stories: [], features: [], scenarios: [], nouns: [], lifecycles: [] })
+		expect(buildOutlineTree([])).toEqual({ goals: [], chapters: [], ungrouped: [], nouns: [], lifecycles: [] })
 		const tree = buildOutlineTree([{ kind: 'feature', id: 'f', title: '舊功能', deleted: true, rules: [{ ...rule('r', '舊規則'), deleted: true }] }])
-		expect(tree.features[0]).toMatchObject({ deleted: true, rules: [{ id: 'r', deleted: true }] })
+		expect(tree.ungrouped[0]).toMatchObject({ deleted: true, rules: [{ id: 'r', deleted: true }] })
 	})
 
 	it('names every node, Rules by their statement', () => {
@@ -49,16 +72,13 @@ describe('semantic spec outline tree (P1-26, 11 §6)', () => {
 		expect(names.has('gone')).toBe(false)
 	})
 
-	it('opens the branches that lead to a node', () => {
-		const tree = buildOutlineTree(ENTRIES)
-		// r2 在 f1 底下，f1 在兩個 Story 底下：兩支都展開。
-		expect([...outlinePathsTo(tree, 'r2')].sort()).toEqual(['st1', 'st1/f1', 'st2', 'st2/f1'])
-		// Feature 自己被選到時只要展開 Story，不必展開它自己。
-		expect([...outlinePathsTo(tree, 'f1')].sort()).toEqual(['st1', 'st2'])
-		expect(outlinePathsTo(tree, 's2')).toContain('st1/f1')
+	it('opens the Feature that holds a selected Rule', () => {
+		const tree = buildOutlineTree(ENTRIES, CHAPTERS)
+		expect(outlinePathsTo(tree, 'r2')).toEqual(['f1'])
+		expect(outlinePathsTo(tree, 'f1')).toEqual([])
 		expect(outlinePathsTo(tree, 'n1')).toEqual([])
-		expect(outlinePathsTo(tree, 'f2')).toEqual([])
 	})
+
 
 	it('maps unknown kinds to the missing kind', () => {
 		expect(specNodeKind('rule')).toBe('rule')

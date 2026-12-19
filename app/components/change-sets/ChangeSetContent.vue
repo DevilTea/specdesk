@@ -130,10 +130,12 @@ const namesFailed = shallowRef(false)
 async function loadNames(mine: number): Promise<void> {
 	try {
 		const entries: SemanticOutlineView['entries'][number][] = []
+		let chapters: SemanticOutlineView['chapters'] = []
 		let cursor: string | undefined
 		for (let read = 0; read < READINESS_OUTLINE_PAGES; read++) {
 			const page = await $fetch<SemanticOutlineView>(props.semanticApi, { query: { changeSetId: props.changeSetId, includeDeleted: 'true', limit: READINESS_OUTLINE_PAGE_SIZE, ...(cursor === undefined ? {} : { cursor }) }, cache: 'no-store' })
 			entries.push(...page.entries)
+			chapters = page.chapters ?? chapters
 			cursor = page.nextCursor
 			if (cursor === undefined) break
 		}
@@ -142,6 +144,7 @@ async function loadNames(mine: number): Promise<void> {
 		const found = new Map(outlineNames(entries))
 		for (const asset of assets) if (!found.has(asset.id)) found.set(asset.id, { kind: 'asset', title: asset.name })
 		names.value = found
+		chapterNames.value = new Map(chapters.map(chapter => [chapter.id, chapter.title]))
 		order.value = outlineOrder(entries)
 		namesFailed.value = false
 	}
@@ -160,7 +163,7 @@ const nodesSentence = computed(() => summary.value?.total ? t('changeSet.content
 /** 語意 diff 太大、沒有全部讀到時，沒列出的節點數。 */
 const cut = computed(() => current.value ? current.value.changes.total - current.value.changes.nodes.length : 0)
 const STATUS_COLOR: Record<SummaryStatus, 'success' | 'info' | 'neutral' | 'warning' | 'error'> = { added: 'success', addedDeleted: 'warning', modified: 'info', minor: 'neutral', restored: 'info', deleted: 'warning', removed: 'error' }
-const kindLabel = (kind: SummaryKind) => kind === 'asset' ? t('changeSet.content.summary.assetKind') : t(`spec.kind.${kind}`)
+const kindLabel = (kind: SummaryKind) => kind === 'asset' ? t('changeSet.content.summary.assetKind') : kind === 'chapters' ? t('changeSet.content.summary.chaptersKind') : t(`spec.kind.${kind}`)
 const separator = computed(() => t('common.listSeparator'))
 const statusLine = (status: SummaryStatus, kinds: readonly Readonly<{ kind: SummaryKind; count: number }>[]) => t('changeSet.content.summary.statusLine', {
 	status: t(`changeSet.content.summary.status.${status}`),
@@ -196,7 +199,9 @@ watch(summary, (value) => {
 	pendingReload = undefined
 	for (const item of value.groups.flatMap(group => group.items)) if (ids.has(item.id)) void loadDiff(item)
 })
-const diffable = (id: string) => props.nodeApi !== undefined && !isAsset(id)
+/** 章的清單（D477）不是語意節點，沒有節點的內容可以比，也沒有分頁上的位置。 */
+const isChapters = (id: string) => summary.value?.groups.some(group => group.kind === 'chapters' && group.items.some(item => item.id === id)) === true
+const diffable = (id: string) => props.nodeApi !== undefined && !isAsset(id) && !isChapters(id)
 const diffOf = (id: string) => diffs.value.get(id)
 const setDiff = (id: string, value: NodeDiff | undefined) => {
 	const next = new Map(diffs.value)
@@ -249,9 +254,31 @@ const pinnedNodes = computed<ReadonlySet<string>>(() => new Set(props.threadCoun
 watch(pinnedNodes, (nodes) => { emit('pinned', nodes) }, { immediate: true })
 const openThreads = (kind: SummaryKind, item: SummaryItem) => emit('threads', { id: item.id, name: titleOf(item.id) ?? item.id, kind, removed: item.status === 'removed' })
 
-/** Rule 分屬不只一個 Feature 時，每一條標出它的 Feature。 */
+/** Rule 分屬不只一個 Feature 時，每一條 Rule 標出它的 Feature（Feature 的 `parent` 是章，不標）。 */
 const manyParents = computed(() => new Set(summary.value?.groups.find(group => group.kind === 'rule')?.items.map(item => item.parent) ?? []).size > 1)
 const featureName = (id: string) => titleOf(id) ?? id
+/**
+ * 章的名稱：變更集版本的章清單；這個變更集拿掉的章用章的清單那一筆帶的 base 名稱（`removedTitles`）；都沒有時是 ID。
+ */
+const chapterNames = shallowRef<ReadonlyMap<string, string>>(new Map())
+const removedChapterTitles = computed(() => summary.value?.groups.find(group => group.kind === 'chapters')?.items[0]?.chapterChanges?.removedTitles ?? {})
+const chapterName = (id: string) => chapterNames.value.get(id) ?? removedChapterTitles.value[id] ?? id
+/** Feature 搬章：原本在哪一章（D477）。 */
+const movedFromText = (item: SummaryItem) => item.kind === 'feature'
+	? (item.movedFrom === null ? t('changeSet.content.summary.movedFromUngrouped') : t('changeSet.content.summary.movedFromChapter', { chapter: chapterName(item.movedFrom!) }))
+	: t('changeSet.content.summary.movedFrom', { feature: featureName(item.movedFrom!) })
+/** 章的清單改了什麼：加、拿掉、改名的章數，和順序有沒有變。 */
+function chapterChangesText(item: SummaryItem): string | undefined {
+	const changes = item.chapterChanges
+	if (!changes) return undefined
+	const parts = [
+		...(changes.added.length ? [t('changeSet.content.summary.chapters.added', { n: changes.added.length }, changes.added.length)] : []),
+		...(changes.removed.length ? [t('changeSet.content.summary.chapters.removed', { n: changes.removed.length }, changes.removed.length)] : []),
+		...(changes.renamed.length ? [t('changeSet.content.summary.chapters.renamed', { n: changes.renamed.length }, changes.renamed.length)] : []),
+		...(changes.reordered ? [t('changeSet.content.summary.chapters.reordered')] : []),
+	]
+	return parts.length ? parts.join(separator.value) : undefined
+}
 
 // ---- Workspace 設定 ----
 const diff = computed(() => {
@@ -406,7 +433,12 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
                 />
                 <!-- 名稱和說明在徽章右邊自己換行，徽章不會單獨佔一行。名稱上下各留（目標大小 − 一行高）÷ 2，單行時剛好一個目標大小高；換成多行時第一行的中心仍在目標大小的一半，和靠上的 pin 對齊。 -->
                 <span class="col-start-2 row-start-1 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                  <template v-if="titleOf(item.id) !== undefined">
+                  <span
+                    v-if="group.kind === 'chapters'"
+                    class="min-w-0 break-words py-[calc((var(--wb-target)_-_1lh)/2)]"
+                    data-change-chapters
+                  >{{ chapterChangesText(item) ?? t('changeSet.content.summary.chaptersKind') }}</span>
+                  <template v-else-if="titleOf(item.id) !== undefined">
                     <!-- Asset 沒有語意規格分頁上的位置，只顯示名稱。 -->
                     <NuxtLink
                       v-if="item.status !== 'removed' && !isAsset(item.id)"
@@ -438,12 +470,13 @@ const otherPaths = computed(() => current.value ? nonNodePaths(props.paths, curr
                     data-change-rows
                   >{{ rowsText(item) }}</span>
                   <span
-                    v-if="item.movedFrom"
+                    v-if="item.movedFrom !== undefined"
                     class="text-xs text-muted"
                     dir="auto"
-                  >{{ t('changeSet.content.summary.movedFrom', { feature: featureName(item.movedFrom) }) }}</span>
+                    data-change-moved-from
+                  >{{ movedFromText(item) }}</span>
                   <span
-                    v-else-if="manyParents && item.parent"
+                    v-else-if="manyParents && item.kind === 'rule' && item.parent"
                     class="text-xs text-muted"
                     dir="auto"
                   >{{ t('changeSet.content.summary.parent', { feature: featureName(item.parent) }) }}</span>

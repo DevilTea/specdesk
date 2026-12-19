@@ -1,16 +1,15 @@
-import { jsonPointer, type Diagnostic } from '../../domain/validation'
+import { jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { ASSET_RESOURCE_KIND } from '../../persistence/assets'
-import type { ResourceCollectionDefinition, ResourceLookup, ResourceValidator } from '../../persistence/file-native'
+import type { ResourceCollectionDefinition, ResourceDocumentDefinition, ResourceLookup, ResourceValidator } from '../../persistence/file-native'
+import { CHAPTERS_PATH, CHAPTERS_RESOURCE_KIND, validateChaptersData } from './chapters'
 import { lifecycleModelRefusals, type LifecycleLimits } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { NAME_SOURCE_KINDS, newNameCollisions, restoredFeatureNameCollisions, restoredNameCollisions } from './names'
 import {
-	checkMainScenarioKind,
 	checkRelationKinds,
 	DERIVED_FROM_FIELD,
 	DERIVED_FROM_TARGET_KINDS,
 	derivedFromRefs,
-	featureMainScenarioOf,
 	LIFECYCLE_RESOURCE_KIND,
 	relationFields,
 	SemanticValidationError,
@@ -52,13 +51,10 @@ function validatorFor(kind: SemanticResourceKind): ResourceValidator {
 		// 名稱空間（D324、D341）：這次新加的名稱和另一個沒有刪除的定義同名時拒絕。
 		const names = await newNameCollisions(workspace, { kind, id, data, previous })
 		if (names.length > 0) throw new SemanticValidationError(`The ${kind}'s name is already used: ${summary(names)}.`, names, resource)
-		const mainScenario = kind === 'feature' ? featureMainScenarioOf(data) : undefined
-		if (mainScenario === undefined && relationFields(kind, data).every(field => field.targets.length === 0)) return
+		// Feature 的關鍵情境（D460）是顯示提示：目標的種類不對也只是 validate 的 warning，不在寫入時檢查（D472）。
+		if (relationFields(kind, data).every(field => field.targets.length === 0)) return
 		const others = new WorkspaceIndex(workspace, id)
 		const resolve = async (target: string) => target === id ? kind : await others.kindOf(target)
-		// Feature 的主情境（D436）：目標存在卻不是 Scenario 時拒絕（11 §2〔推得：D439〕）。
-		const main = mainScenario === undefined ? [] : await checkMainScenarioKind(data, resolve, previous)
-		if (main.length > 0) throw new SemanticValidationError(`The ${kind}'s main Scenario is not a Scenario: ${summary(main)}.`, main, resource)
 		const kinds = await checkRelationKinds(kind, data, resolve, previous)
 		if (kinds.length > 0) throw new SemanticValidationError(`The ${kind} has a relation to a target of the wrong kind: ${summary(kinds)}.`, kinds, resource)
 	}
@@ -152,3 +148,13 @@ export function lifecycleValidator(limits?: LifecycleLimits): ResourceValidator 
 }
 
 export const LIFECYCLE_COLLECTION: ResourceCollectionDefinition = Object.freeze({ kind: LIFECYCLE_RESOURCE_KIND, directory: LIFECYCLE_DIRECTORY, validate: lifecycleValidator() })
+
+/** 章的清單（`chapters.ts`，D460）：儲存引擎登記的文件資源（`file-native.ts` 的 `documents`）。 */
+export const CHAPTERS_DOCUMENT: ResourceDocumentDefinition = Object.freeze({
+	kind: CHAPTERS_RESOURCE_KIND,
+	path: CHAPTERS_PATH,
+	validate: (data: JsonObject) => {
+		const issues = validateChaptersData(data)
+		if (issues.length > 0) throw new SemanticValidationError('The chapter list is not valid.', issues)
+	},
+})

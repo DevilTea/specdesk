@@ -166,6 +166,10 @@ describe('targets, hits and assertions of the examples (D455 point 1; 11 §6)', 
 			const subtotal = target(report, ids['tmp:subtotal']!, 'formula', 'subtotal')
 			expect([item.name, card.result, shipping.result, threshold.result, subtotal.result]).toEqual([item.name, item.branch, item.formula, item.threshold, item.subtotal])
 			expect(countsOf(card)).toEqual([[ids['tmp:pay'], { [item.branch]: 1 }]])
+			// Feature 頁用的 `scenarioRows`：一列只算一次，取它碰到的這條 Rule 的目標裡最強的結果（D457、D476）；填錯時運費不符、門檻無法判斷，那一列算不符。
+			const strongest = { 'no expected': undefined, 'lacks an input': 'not_evaluable', 'wrong': 'mismatch', 'right': 'passed' }[item.name]
+			expect(rowOf(report, ids['tmp:shipping']!).exampleTargets.scenarioRows).toEqual(strongest === undefined ? undefined : [{ scenarioId: ids['tmp:fee'], counts: { [strongest]: 1 } }])
+			expect(rowOf(report, ids['tmp:decision']!).exampleTargets.scenarioRows).toEqual([{ scenarioId: ids['tmp:pay'], counts: { [item.branch]: 1 } }])
 			// 通過時分得出直接寫預期值的（運費）和只是上游經過的（小計）：文字不把上游寫成它自己的預期值一致。
 			if (item.name === 'right') expect([shipping.passedVia, subtotal.passedVia]).toEqual(['direct', 'upstream'])
 			else expect([shipping, subtotal].some(found => 'passedVia' in found)).toBe(false)
@@ -317,5 +321,8 @@ describe('targets, hits and assertions of the examples (D455 point 1; 11 §6)', 
 		const card = matrixRow.exampleTargets.targets.find(item => item.key === 'card')!
 		expect(card.scenarios.map(item => [item.title, item.counts])).toEqual([['cards', { passed: 1 }]])
 		expect(view.summary.exampleTargets).toEqual(report.summary.exampleTargets)
+		// Feature 頁用的 `scenarioRows` 不進追溯矩陣和 `get_coverage`（回應的形狀不變）。
+		expect(report.rows.find(item => item.nodeId === ids['tmp:decision'])!.exampleTargets.scenarioRows).toBeDefined()
+		expect(view.rows.some(item => 'scenarioRows' in item.exampleTargets)).toBe(false)
 	})
 })

@@ -96,7 +96,8 @@ describe('semantic batch writes (P1-03; 24 §1, D67, D250)', () => {
 		]))
 		expect(Object.keys(result.aliases).sort()).toEqual(['tmp:f', 'tmp:rule-body', 'tmp:rule-title', 'tmp:s'])
 		const featureId = result.aliases['tmp:f']!
-		expect((await readSemanticNode(engine, 'feature', featureId))!.data).toEqual({ title: '表單', summary: '送出表單' })
+		// Feature 的 rank 由工具配發（D460）。
+		expect((await readSemanticNode(engine, 'feature', featureId))!.data).toEqual({ title: '表單', summary: '送出表單', rank: expect.any(String) })
 		// 建立的順序就是位置（預設最後），rank 由工具配發。
 		expect(await order(engine, featureId)).toEqual([result.aliases['tmp:rule-title'], result.aliases['tmp:rule-body']])
 		expect((await readSemanticNode(engine, 'rule', result.aliases['tmp:rule-title']!))!.data).toEqual({ parent: featureId, rank: expect.any(String), statement: [{ text: '標題必填' }] })
@@ -113,7 +114,8 @@ describe('semantic batch writes (P1-03; 24 §1, D67, D250)', () => {
 		const g = await graph(engine)
 		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', data: { parent: g.a.id, statement: 'R', rank: 'a' } }])))).toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'semantic.rank_assigned_by_tool', path: '/operations/0/data/rank' })] })
 		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', data: { id: missingId(), parent: g.a.id, statement: 'R' } }])))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.id_assigned_by_caller', path: '/operations/0/data/id' })] })
-		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'create', kind: 'feature', place: { first: true }, data: { title: 'F', summary: 'S' } }])))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.invalid_value', path: '/operations/0/place' })] })
+		// place 只給 Rule 和 Feature（D460）。
+		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'create', kind: 'story', place: { first: true }, data: { title: 'S', actor: 'a', goal: 'g', value: 'v', motivates: [] } }])))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.invalid_value', path: '/operations/0/place' })] })
 		// Feature 的資料不帶 Rule（11 §2、24 §1）。
 		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'create', kind: 'feature', data: { title: 'F', summary: 'S', rules: [{ statement: 'R' }] } }])))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.unknown_field', path: '/operations/0/data/rules' })] })
 		// 批次寫入的操作型別沒有 owner：寫了也不會被當成位置（MCP 的 schema 拒絕這個欄位，platform-projects-mcp.test.ts）。
@@ -582,7 +584,7 @@ describe('focused reads (P1-03; 24 §1, D58)', () => {
 		const first = await semanticOutline(engine, { limit: 1, includeDeleted: true })
 		expect(first.entries).toHaveLength(1)
 		const second = await semanticOutline(engine, { limit: 1, includeDeleted: true, cursor: first.nextCursor! })
-		expect(second).toEqual({ entries: [expect.objectContaining({ id: g.b.id })], diagnostics: [] })
+		expect(second).toEqual({ entries: [expect.objectContaining({ id: g.b.id })], chapters: { list: [] }, diagnostics: [] })
 		expect(await searchSemanticNodes(engine, { query: 'a2' })).toEqual({ matches: [], truncated: false, diagnostics: [] })
 		// B 已軟刪除：B1 實際上也算已刪除，不列出（11 §2〔推得：D58、D321〕）。
 		expect((await searchSemanticNodes(engine, { query: 'b1' })).matches).toEqual([])

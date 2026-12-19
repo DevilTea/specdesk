@@ -522,8 +522,13 @@
       "required": "A required field is missing or empty.",
       "unknown_field": "The node has a field it does not support.",
       "invalid_id": "An internal ID is not valid.",
-      "main_scenario_kind": "The main Scenario of the Feature is not a Scenario.",
-      "main_scenario_unusable": "The main Scenario of the Feature is missing, deleted, or does not demonstrate the Feature or its Rules; the reading view uses another Scenario.",
+      "key_scenario_duplicate": "The same Scenario appears twice in the key scenarios.",
+      "key_scenario_unusable": "A key scenario is missing, deleted, not a Scenario, or does not demonstrate the Feature or its Rules; the scenario switcher skips it.",
+      "main_scenario_replaced": "mainScenario has been replaced by keyScenarios; write keyScenarios instead.",
+      "chapter_missing": "The Feature's chapter is not in the chapter list; the outline shows it under Ungrouped.",
+      "chapter_not_found": "This chapter is not in the chapter list; leave the ID out for a new chapter.",
+      "chapter_duplicate": "The same chapter appears twice in the list.",
+      "too_many_chapters": "The chapter list has too many chapters; it holds at most 500.",
       "id_assigned_by_caller": "IDs for new nodes are assigned by specdesk; leave them out.",
       "duplicate_relation": "A relation names the same target more than once.",
       "relation_target_kind": "A relation points to a node of a kind it cannot target.",
@@ -1722,6 +1727,7 @@
           "notes": "notes",
           "source": "source fields",
           "moved": "its feature",
+          "chapter": "its chapter",
           "reordered": "order"
         },
         "onlyChanged": "only {list} changed",
@@ -1729,6 +1735,15 @@
         "rows": "example rows: {list}",
         "parent": "in {feature}",
         "movedFrom": "was in {feature}",
+        "movedFromChapter": "was in “{chapter}”",
+        "movedFromUngrouped": "was ungrouped",
+        "chaptersKind": "Chapter list",
+        "chapters": {
+          "added": "{n} chapter added | {n} chapters added",
+          "removed": "{n} chapter removed | {n} chapters removed",
+          "renamed": "{n} chapter renamed | {n} chapters renamed",
+          "reordered": "chapter order changed"
+        },
         "namesLoadError": "Could not read the node names, so IDs are shown.",
         "assetKind": "Asset",
         "assets": "It also changes {n} Asset. | It also changes {n} Assets.",
@@ -2381,14 +2396,16 @@
       "collapseAll": "Collapse all",
       "hide": "Hide outline",
       "show": "Show outline",
-      "stories": "User stories and their features",
+      "goals": "User goals",
+      "goalFeatures": "Features that “{name}” motivates",
       "features": "Features",
-      "featuresWithoutStory": "Features without a user story",
-      "looseScenarios": "Scenarios not attached to the outline",
-      "nouns": "Nouns",
-      "lifecycles": "Lifecycles",
+      "ungrouped": "Ungrouped",
+      "emptyChapter": "No features in this chapter yet.",
+      "glossary": "Appendix A: Glossary",
+      "glossaryFilter": "Filter nouns by name or key",
+      "glossaryNoMatch": "No noun matches.",
+      "lifecycles": "Appendix B: State models",
       "noRules": "This feature has no rules yet.",
-      "noFeatures": "The features this user story points to are not in the outline.",
       "truncated": "The spec is too large: the outline lists only the first node. | The spec is too large: the outline lists only the first {n} nodes.",
       "skipped": "{n} file could not be read and is not in the outline. | {n} files could not be read and are not in the outline."
     },
@@ -2399,9 +2416,7 @@
     },
     "reading": {
       "storySentence": "{actor} wants to {goal}, so that {value}.",
-      "main": "Main scenario",
       "noScenario": "No scenario yet.",
-      "mainFallback": "(No main scenario is set; this one was picked automatically.)",
       "path": "States walked on the state diagram",
       "pathOf": "States walked on “{lifecycle}”",
       "stepNumber": "Step {n}",
@@ -2463,6 +2478,45 @@
         "type": "Type:",
         "values": "One of: {values}",
         "open": "Open the noun"
+      }
+    },
+    "featurePage": {
+      "switcher": "Scenario",
+      "all": "All",
+      "other": "Other scenario ({n}) | Other scenarios ({n})",
+      "otherSelected": "Other scenario: ",
+      "otherOption": "Other scenario: {title}",
+      "onlyRelated": "Related only",
+      "constraints": "Constraints from other features",
+      "constraintOf": "Belongs to “{feature}”",
+      "nouns": "Nouns",
+      "lifecycles": "State models",
+      "relation": {
+        "strong": "Demonstrated by the scenario",
+        "weak": "On the path",
+        "used": "Used by this scenario",
+        "none": "(not related to this scenario)"
+      },
+      "mark": {
+        "verified": "Verified by examples",
+        "mismatch": "Has a mismatch",
+        "partial": "Partly verified",
+        "text_only": "Text only"
+      },
+      "result": "This scenario's rows ({total}): {counts}",
+      "noRows": "No row of this scenario reaches this rule.",
+      "hint": {
+        "textOnly": "This rule is only text; its correctness is not modeled.",
+        "noEventPath": "This scenario has no eventPath; its state path is not verified."
+      },
+      "correctness": "Correctness: {verified} verified, {mismatch} with a mismatch, {partial} partly verified, {textOnly} text only",
+      "coverage": "Coverage: {covered} of {counted} rules have accepted evidence",
+      "keyProblems": {
+        "title": "A key scenario cannot be used; the scenario switcher skips it | {n} key scenarios cannot be used; the scenario switcher skips them",
+        "missing": "{id} does not exist.",
+        "deleted": "{id} is deleted.",
+        "not_scenario": "{id} is not a scenario.",
+        "not_demonstrating": "{id} does not demonstrate this feature or its rules."
       }
     },
     "node": {

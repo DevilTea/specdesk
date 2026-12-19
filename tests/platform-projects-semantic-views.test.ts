@@ -289,8 +289,14 @@ describe.each(TEST_DATABASE_KINDS)('reading the specification screens over HTTP 
 		expect(anchored).not.toHaveProperty('problems')
 		// Feature 帶它的 Rule；Lifecycle 和名詞也打得開。
 		expect((await onMain(`/nodes/${ids.f}`)).rules.map((item: Json) => item.id)).toEqual([ids.r1, ids.r2, ids.r3, ids.r4])
-		// Feature 的閱讀畫面每條規則帶一個例子（D435 (3)）。
-		expect(Object.keys((await onMain(`/nodes/${ids.f}`)).reading.examples).sort()).toEqual([ids.r1, ids.r2, ids.r3, ids.r4].sort())
+		// Feature 頁（D457、D460）：Rule 照 rank，每條帶正確性標記（和追溯矩陣同一份覆蓋）；每個情境帶步驟的分段。
+		const feature = await onMain(`/nodes/${ids.f}`)
+		expect(feature.featurePage.rules.map((item: Json) => item.id)).toEqual([ids.r1, ids.r2, ids.r3, ids.r4])
+		expect(feature.featurePage.rules.every((item: Json) => ['verified', 'mismatch', 'partial', 'text_only'].includes(item.mark as string))).toBe(true)
+		const listed = [...feature.featurePage.keyScenarios, ...feature.featurePage.otherScenarios]
+		expect(listed).toContain(ids.s1)
+		expect(Object.keys(feature.readingText.scenarioSteps).sort()).toEqual([...listed].sort())
+		expect(feature).not.toHaveProperty('reading')
 		// Scenario 的閱讀畫面（D435 (5)）：走得通的 eventPath 帶路徑和那個 Lifecycle 的狀態圖；Lifecycle 列出經過它的 Scenario。
 		const walked = (await onMain(`/nodes/${ids.s1}`)).scenarioReading
 		expect(walked.path).toMatchObject({ lifecycleId: ids.door, status: 'walked' })

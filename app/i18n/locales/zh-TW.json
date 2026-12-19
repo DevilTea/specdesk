@@ -522,8 +522,13 @@
       "required": "有必填欄位沒有填或是空的。",
       "unknown_field": "節點帶了不支援的欄位。",
       "invalid_id": "內部 ID 不正確。",
-      "main_scenario_kind": "功能的主情境指向的不是情境。",
-      "main_scenario_unusable": "功能的主情境找不到、已刪除，或沒有示範這個功能和它的規則；閱讀檢視改用別的情境。",
+      "key_scenario_duplicate": "同一個情境在關鍵情境裡出現了兩次。",
+      "key_scenario_unusable": "關鍵情境找不到、已刪除、不是情境，或沒有示範這個功能和它的規則；情境切換器略過它。",
+      "main_scenario_replaced": "mainScenario 已經由 keyScenarios 取代，請改寫 keyScenarios。",
+      "chapter_missing": "功能所屬的章不在章的清單裡；大綱把它放在「未分章」。",
+      "chapter_not_found": "章的清單裡沒有這一章；新的章不要填 ID。",
+      "chapter_duplicate": "同一章在清單裡出現了兩次。",
+      "too_many_chapters": "章太多了，清單最多 500 章。",
       "id_assigned_by_caller": "新節點的 ID 由 specdesk 配發，不要自己填。",
       "duplicate_relation": "同一個關係重複指向同一個目標。",
       "relation_target_kind": "關係指向了不允許的節點種類。",
@@ -1722,6 +1727,7 @@
           "notes": "備註",
           "source": "來源欄位",
           "moved": "所屬的功能",
+          "chapter": "所屬的章",
           "reordered": "順序"
         },
         "onlyChanged": "只改了 {list}",
@@ -1729,6 +1735,15 @@
         "rows": "例子列：{list}",
         "parent": "屬於 {feature}",
         "movedFrom": "原本屬於 {feature}",
+        "movedFromChapter": "原本在「{chapter}」",
+        "movedFromUngrouped": "原本未分章",
+        "chaptersKind": "章的清單",
+        "chapters": {
+          "added": "加了 {n} 章 | 加了 {n} 章",
+          "removed": "拿掉 {n} 章 | 拿掉 {n} 章",
+          "renamed": "改了 {n} 章的名稱 | 改了 {n} 章的名稱",
+          "reordered": "改了章的順序"
+        },
         "namesLoadError": "讀不到節點名稱，先顯示 ID。",
         "assetKind": "Asset",
         "assets": "另外改了 {n} 個 Asset。 | 另外改了 {n} 個 Asset。",
@@ -2381,14 +2396,16 @@
       "collapseAll": "全部收合",
       "hide": "收合大綱",
       "show": "展開大綱",
-      "stories": "user story 和它的功能",
+      "goals": "使用者目標",
+      "goalFeatures": "「{name}」推動的功能",
       "features": "功能",
-      "featuresWithoutStory": "沒有 user story 的功能",
-      "looseScenarios": "沒有掛在大綱上的情境",
-      "nouns": "名詞",
-      "lifecycles": "Lifecycle",
+      "ungrouped": "未分章",
+      "emptyChapter": "這一章還沒有功能。",
+      "glossary": "附錄 A：詞彙表",
+      "glossaryFilter": "用名稱或 key 篩選名詞",
+      "glossaryNoMatch": "沒有符合的名詞。",
+      "lifecycles": "附錄 B：狀態模型",
       "noRules": "這個功能還沒有規則。",
-      "noFeatures": "這個 user story 指到的功能不在大綱裡。",
       "truncated": "Spec 內容太多，大綱只列出前 {n} 個節點。 | Spec 內容太多，大綱只列出前 {n} 個節點。",
       "skipped": "有 {n} 個檔案讀不懂，沒有列在大綱裡。 | 有 {n} 個檔案讀不懂，沒有列在大綱裡。"
     },
@@ -2399,9 +2416,7 @@
     },
     "reading": {
       "storySentence": "{actor}想要{goal}，這樣{value}。",
-      "main": "主情境",
       "noScenario": "還沒有情境。",
-      "mainFallback": "（沒有指定主情境，這是自動挑的）",
       "path": "在狀態圖上走過的狀態",
       "pathOf": "在「{lifecycle}」上走過的狀態",
       "stepNumber": "第 {n} 步",
@@ -2463,6 +2478,45 @@
         "type": "型別：",
         "values": "可以是：{values}",
         "open": "打開名詞頁"
+      }
+    },
+    "featurePage": {
+      "switcher": "情境",
+      "all": "全部",
+      "other": "其他情境（{n}） | 其他情境（{n}）",
+      "otherSelected": "其他情境：",
+      "otherOption": "其他情境：{title}",
+      "onlyRelated": "只看相關",
+      "constraints": "其他功能的約束",
+      "constraintOf": "屬於「{feature}」",
+      "nouns": "名詞",
+      "lifecycles": "狀態模型",
+      "relation": {
+        "strong": "情境示範",
+        "weak": "路徑經過",
+        "used": "這個情境用到",
+        "none": "（和這個情境無關）"
+      },
+      "mark": {
+        "verified": "已驗證",
+        "mismatch": "有不符",
+        "partial": "部分驗證",
+        "text_only": "只有文字"
+      },
+      "result": "這個情境的 {total} 列：{counts}",
+      "noRows": "這個情境沒有列碰到這條規則。",
+      "hint": {
+        "textOnly": "這條規則只有文字，正確性沒有建模。",
+        "noEventPath": "這個情境沒有 eventPath，狀態路徑沒有驗證。"
+      },
+      "correctness": "正確性：已驗證 {verified} 條、有不符 {mismatch} 條、部分驗證 {partial} 條、只有文字 {textOnly} 條",
+      "coverage": "覆蓋：{counted} 條規則裡 {covered} 條有驗證依據",
+      "keyProblems": {
+        "title": "有 {n} 個關鍵情境用不了，情境切換器略過它 | 有 {n} 個關鍵情境用不了，情境切換器略過它們",
+        "missing": "{id} 不存在。",
+        "deleted": "{id} 已刪除。",
+        "not_scenario": "{id} 不是情境。",
+        "not_demonstrating": "{id} 沒有示範這個功能或它的規則。"
       }
     },
     "node": {

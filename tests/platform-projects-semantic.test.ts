@@ -728,6 +728,22 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 	})
 
 	// W-03g2：作者撰寫的性質的檢查結果在寫入回應裡，位置和公式、Predicate 一樣換成 key 檢視的 `key`（D353、D361）；獨立的 validate 維持元素 ID 位置。
+	it('warns in the write response about the Features left in a chapter the chapters operation removed (11 §6, D460)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: 'chapters' }, pm)
+		const made = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'chapters', list: [{ alias: 'tmp:one', title: '一' }, { alias: 'tmp:two', title: '二' }] },
+			{ op: 'create', kind: 'feature', alias: 'tmp:a', data: { title: 'A', summary: 'a', chapter: 'tmp:one' } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:b', data: { title: 'B', summary: 'b', chapter: 'tmp:two' } },
+		] }, pm)
+		expect(made.validation).toEqual([])
+		const chapters = made.resources.find(resource => resource.kind === 'chapters')!
+		// 拿掉「一」：A 這一批沒有寫，回應一樣帶它的 warning；B 的章還在，沒有。
+		const removed = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'chapters', list: [{ id: made.aliases['tmp:two']!, title: '二' }], expectedRevision: chapters.revision }] }, pm)
+		expect(removed.validation.map(item => [item.level, item.code, item.node, item.path])).toEqual([['warning', 'semantic.chapter_missing', made.aliases['tmp:a'], '/chapter']])
+	})
+
 	it('places the findings of an authored property at its key in the write response (W-03g2; D353, D361)', async () => {
 		const h = await harness()
 		const pm = await h.member('pm')

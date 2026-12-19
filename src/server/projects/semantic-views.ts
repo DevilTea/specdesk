@@ -1,4 +1,5 @@
 import type { Diagnostic } from '../../domain/validation'
+import type { Chapter } from '../../platform/semantic/chapters'
 import type { DerivedIndex } from '../../platform/derived-index/index'
 import { coverageWithDecisions } from '../../platform/handoff/context'
 import type { HandoffSource } from '../../platform/handoff/pinned'
@@ -8,7 +9,7 @@ import { indexSemanticSource, indexWorld } from '../../platform/semantic/index-c
 import { localRelations, type LocalRelations, type RelationNode, type RelationOptions } from '../../platform/semantic/local-relations'
 import { nodeTitles, nounReferences } from '../../platform/semantic/node-extras'
 import type { SemanticSource } from '../../platform/semantic/nodes'
-import { featureReading, type FeatureReadingView } from '../../platform/semantic/feature-reading'
+import { featurePage, type FeaturePageView } from '../../platform/semantic/feature-page'
 import { ruleReadingExample, type RuleReadingExample } from '../../platform/semantic/rule-reading'
 import { lifecycleScenarios, scenarioReading, type LifecycleScenarioView, type ScenarioReadingView } from '../../platform/semantic/scenario-reading'
 import { nounHints, readingSegments, segmentNouns, stepSegments, type NounHint, type ReadingSegment } from '../../platform/semantic/reading-text'
@@ -49,7 +50,8 @@ type Sourced = Readonly<{ source: HandoffSource; gitCommit: string }>
 
 export type OutlineEntryView = Omit<OutlineEntry, 'revision' | 'rules'> & Readonly<{ rules?: readonly Omit<RuleSummary, 'revision'>[] }>
 
-export type SemanticOutlineView = Sourced & Readonly<{ entries: readonly OutlineEntryView[]; nextCursor?: string; diagnostics: readonly Diagnostic[] }>
+/** `chapters`：章的清單（D460），依章的順序；大綱照它分組。 */
+export type SemanticOutlineView = Sourced & Readonly<{ entries: readonly OutlineEntryView[]; chapters: readonly Chapter[]; nextCursor?: string; diagnostics: readonly Diagnostic[] }>
 
 export type { NounReference } from '../../platform/semantic/node-extras'
 
@@ -57,10 +59,10 @@ export type SemanticNodeSourceView = Sourced & Omit<SemanticNodeView, 'resource'
 	resource: Omit<SemanticNodeView['resource'], 'revision'>
 	rules?: readonly Omit<RuleSummary, 'revision'>[]
 	/**
-	 * Feature 才有：閱讀模式的畫面要的資料（11 §6〔共識：D435、D436〕，`feature-reading.ts`），加上每條 Rule 的一個例子（`examples`，以 Rule
-	 * 的 ID 為 key，`rule-reading.ts`）。
+	 * Feature 才有：Feature 頁要的資料（11 §6「Feature 頁」〔共識：D457、D460〕，`feature-page.ts`）。閱讀和作者模式共用；每條 Rule 的標記和每個
+	 * 情境的結果來自和追溯矩陣同一份覆蓋（D455 的 `exampleTargets`）。
 	 */
-	reading?: FeatureReadingView & Readonly<{ examples: Readonly<Record<string, RuleReadingExample>> }>
+	featurePage?: FeaturePageView
 	/** Rule 才有：閱讀模式第 2 層的一個例子（11 §6〔共識：D435 (4)〕，`rule-reading.ts`）。 */
 	example?: RuleReadingExample
 	/**
@@ -88,14 +90,15 @@ export type ReadingSteps = Readonly<Record<ScenarioSection, readonly (readonly R
 
 /**
  * 節點檢視分段的文字（D435 (6)）：Rule 的 statement、名詞的定義、Scenario 的步驟（`steps` 留欄名的小標籤，`filledSteps` 填第一列例子的值），
- * Feature 主情境的步驟（`mainSteps`，有例子表時填第一列的值）。Feature 頁的 Rule statement 整句是連到那條 Rule 的連結，不再分段。
+ * Feature 頁每個情境的步驟（`scenarioSteps`，以 Scenario 的 ID 為 key，有例子表時填第一列的值）。Feature 頁的 Rule statement 整句是連到那條
+ * Rule 的連結，不再分段。
  */
 export type ReadingTextView = Readonly<{
 	statement?: readonly ReadingSegment[]
 	definition?: readonly ReadingSegment[]
 	steps?: ReadingSteps
 	filledSteps?: ReadingSteps
-	mainSteps?: ReadingSteps
+	scenarioSteps?: Readonly<Record<string, ReadingSteps>>
 }>
 
 /**
@@ -152,18 +155,6 @@ const withoutRevision = <T extends Readonly<{ revision: unknown }>>(value: T): O
 
 const storedData = (index: DerivedIndex, id: string, kind = 'rule') => index.resources.find(resource => resource.kind === kind && resource.id === id)?.data
 
-/** Feature 的每條 Rule 的一個例子（閱讀畫面，D435 (3)）。 */
-async function ruleExamplesOf(index: DerivedIndex, source: SemanticSource, rules: readonly Readonly<{ id: string }>[]): Promise<Readonly<Record<string, RuleReadingExample>>> {
-	const world = indexWorld(index)
-	const examples: Record<string, RuleReadingExample> = {}
-	for (const rule of rules) {
-		const stored = index.resources.find(resource => resource.kind === 'rule' && resource.id === rule.id)
-		const keyView = stored && (await readSemanticNodeById(source, rule.id)).view?.node.data
-		if (stored && keyView) examples[rule.id] = await ruleReadingExample(index, world, source, rule.id, stored.data, keyView)
-	}
-	return examples
-}
-
 /** 讀取輸出的 Scenario（key 檢視的 `data` 和顯示字串）的步驟分段；`values` 是第一列例子的值（以欄 ID 為 key）。 */
 function readingSteps(data: Readonly<Record<string, unknown>>, stepsText: Readonly<Record<ScenarioSection, readonly string[]>> | undefined, values?: Readonly<Record<string, string>>, flags?: Readonly<Record<string, boolean>>): ReadingSteps {
 	const section = (name: ScenarioSection) => {
@@ -174,19 +165,22 @@ function readingSteps(data: Readonly<Record<string, unknown>>, stepsText: Readon
 }
 
 /** 節點檢視分段的文字和名詞的提示（D435 (6)）。 */
-async function readingTextOf(index: DerivedIndex, source: SemanticSource, view: SemanticNodeView, extra: Readonly<{ scenario?: ScenarioReadingView; feature?: FeatureReadingView }>): Promise<Readonly<{ readingText?: ReadingTextView; nounHints?: Readonly<Record<string, NounHint>> }>> {
+async function readingTextOf(index: DerivedIndex, source: SemanticSource, view: SemanticNodeView, extra: Readonly<{ scenario?: ScenarioReadingView; feature?: FeaturePageView }>): Promise<Readonly<{ readingText?: ReadingTextView; nounHints?: Readonly<Record<string, NounHint>> }>> {
 	const { kind, data, stepsText } = view.node
 	let text: ReadingTextView = {}
 	if (kind === 'rule') text = { statement: readingSegments(data.statement) }
 	else if (kind === 'noun') text = { definition: readingSegments(data.definition) }
 	else if (kind === 'scenario') text = { steps: readingSteps(data, stepsText), ...(extra.scenario?.firstRow ? { filledSteps: readingSteps(data, stepsText, extra.scenario.firstRow.values, extra.scenario.firstRow.flags) } : {}) }
-	else if (kind === 'feature') {
-		const main = extra.feature?.main
-		const mainView = main && (await readSemanticNodeById(source, main.id)).view
-		const filled = main && await firstExampleRowSteps(source, { id: main.id, data: storedData(index, main.id, 'scenario') ?? {} })
-		text = mainView ? { mainSteps: readingSteps(mainView.node.data, mainView.node.stepsText, filled?.values, filled?.flags) } : {}
+	else if (kind === 'feature' && extra.feature) {
+		const scenarioSteps: Record<string, ReadingSteps> = {}
+		for (const id of [...extra.feature.keyScenarios, ...extra.feature.otherScenarios]) {
+			const scenarioView = (await readSemanticNodeById(source, id)).view
+			const filled = await firstExampleRowSteps(source, { id, data: storedData(index, id, 'scenario') ?? {} })
+			if (scenarioView) scenarioSteps[id] = readingSteps(scenarioView.node.data, scenarioView.node.stepsText, filled?.values, filled?.flags)
+		}
+		text = Object.keys(scenarioSteps).length > 0 ? { scenarioSteps } : {}
 	}
-	const lists = [text.statement, text.definition, ...[text.steps, text.filledSteps, text.mainSteps].flatMap(steps => steps ? SCENARIO_SECTIONS.flatMap(name => steps[name]) : [])].filter((list): list is readonly ReadingSegment[] => list !== undefined)
+	const lists = [text.statement, text.definition, ...[text.steps, text.filledSteps, ...Object.values(text.scenarioSteps ?? {})].flatMap(steps => steps ? SCENARIO_SECTIONS.flatMap(name => steps[name]) : [])].filter((list): list is readonly ReadingSegment[] => list !== undefined)
 	if (lists.length === 0) return {}
 	const hints = await nounHints(source, segmentNouns(lists))
 	return { readingText: text, ...(Object.keys(hints).length > 0 ? { nounHints: hints } : {}) }
@@ -274,6 +268,7 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 				const outline = await semanticOutline(indexSemanticSource(index), outlineOptions)
 				return {
 					entries: outline.entries.map(entry => ({ ...withoutRevision(entry), ...(entry.rules ? { rules: entry.rules.map(withoutRevision) } : {}) })),
+					chapters: outline.chapters.list,
 					...(outline.nextCursor === undefined ? {} : { nextCursor: outline.nextCursor }),
 					diagnostics: outline.diagnostics,
 				}
@@ -281,19 +276,18 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 		},
 
 		node(idOrSlug, actor, at, id, nodeOptions = {}) {
-			return reading(idOrSlug, actor, at, async (index) => {
+			return reading(idOrSlug, actor, at, async (index, context) => {
 				const source = indexSemanticSource(index)
 				const { view, diagnostics } = await readSemanticNodeById(source, id, { ...nodeOptions, decisionTableColumns: true, decisionTableCheck: true, examplesColumns: true })
 				if (!view) throw new SemanticReadError('semantic.node_not_found', `${id} is not a Story, Feature, Rule, Scenario, noun or Lifecycle in this source.`)
-				const feature = view.node.kind === 'feature' ? await featureReading(source, view.node.id, view.node.data) : undefined
-				const ruleExamples = feature ? await ruleExamplesOf(index, source, view.rules ?? []) : undefined
+				const feature = view.node.kind === 'feature' ? await featurePage(index, source, view.node.id, (await coverageOf(index, context)).rows) : undefined
 				const scenario = view.node.kind === 'scenario' ? await scenarioReading(source, view.node.id, storedData(index, view.node.id, 'scenario') ?? {}) : undefined
 				return {
 					...view,
 					resource: withoutRevision(view.resource),
 					...(view.rules ? { rules: view.rules.map(withoutRevision) } : {}),
 					...(view.node.kind === 'noun' ? { referencedBy: await nounReferences(index, id) } : {}),
-					...(feature && ruleExamples ? { reading: { ...feature, examples: ruleExamples } } : {}),
+					...(feature ? { featurePage: feature } : {}),
 					...(view.node.kind === 'rule' ? { example: await ruleReadingExample(index, indexWorld(index), source, view.node.id, storedData(index, view.node.id) ?? {}, view.node.data) } : {}),
 					...(scenario ? { scenarioReading: scenario } : {}),
 					...await readingTextOf(index, source, view, { ...(scenario ? { scenario } : {}), ...(feature ? { feature } : {}) }),

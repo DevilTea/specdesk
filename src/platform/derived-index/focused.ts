@@ -245,6 +245,8 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	for (const parent of parents) {
 		for (const path of filesOf(parent)) included.add(path)
 	}
+	// 文件資源（D460 的章清單）很小，一律讀進來：Feature 的 `chapter` 指到清單裡沒有的章時的 warning 要它。
+	for (const document of config.documents ?? []) included.add(document.path)
 
 	const focused: WorkspaceSnapshot = Object.freeze({
 		list: async (directory: string) => (await snapshot.list(directory)).filter(entry => included.has(entry.path)),
@@ -280,7 +282,7 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	}
 	for (const id of assetIds) extra.push({ id, kind: ASSET_RESOURCE_KIND, deleted: false, file: `${ASSET_DIRECTORY}/${id}/${ASSET_METADATA_FILENAME}` })
 
-	const index = new DerivedIndex({ nodes: [...[...core.nodes.values()].flat(), ...extra], references: core.references, resources: core.resources, diagnostics: core.diagnostics, config: { ...core.config, context: { ...core.config.context, focused: true } }, names: [...core.names.values()].flat(), elements: [...core.elements.values()].flat() })
+	const index = new DerivedIndex({ nodes: [...[...core.nodes.values()].flat(), ...extra], references: core.references, resources: core.resources, diagnostics: core.diagnostics, config: { ...core.config, context: { ...core.config.context, focused: true } }, names: [...core.names.values()].flat(), elements: [...core.elements.values()].flat(), documents: [...core.documents.values()] })
 	const nodes = new Set([...index.nodes.values()].flat().filter(node => written.has(node.file)).map(node => node.id))
 	// 上層已軟刪除的警告每個上層一筆、位置是上層的檔案（`validate.ts`）：寫到的資源的上層的那一筆也列出，訊息改成只講這次寫到的資源
 	// （聚焦的索引只讀進寫到的檔案，數量不是那個上層底下的全部）。

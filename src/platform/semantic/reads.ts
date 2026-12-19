@@ -29,8 +29,11 @@ import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './
 import { statementUnmarkedNumbers, type UnmarkedNumbers } from './normalization'
 import { resolveName } from './names'
 import { nounTypeKeyView } from './noun-type'
-import { compareRules } from './rule-rank'
+import { compareFeatureRanks, compareRules } from './rule-rank'
+import { chaptersOf, type Chapter } from './chapters'
 import {
+	FEATURE_CHAPTER_FIELD,
+	featureReadData,
 	fragmentSlots,
 	LIFECYCLE_RESOURCE_KIND,
 	mapFragmentSlots,
@@ -399,7 +402,8 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		const unmarked = kind === 'rule' && !read.deleted && !viaParent ? statementUnmarkedNumbers(read.data) : []
 		return {
 			view: {
-				node: { kind, id, deleted: read.deleted || viaParent, ...(viaParent ? { parentDeleted: true as const } : {}), data: data as JsonObject, ...(shown ? { [`${field}Text`]: shown.text } : {}), ...(stepsText ? { stepsText } : {}) },
+				// Feature 舊的 `mainScenario` 讀成一項的 `keyScenarios`（D460 第 (2) 點），讀到的內容可以原樣寫回。暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。
+				node: { kind, id, deleted: read.deleted || viaParent, ...(viaParent ? { parentDeleted: true as const } : {}), data: kind === 'feature' ? featureReadData(data as JsonObject) : data as JsonObject, ...(shown ? { [`${field}Text`]: shown.text } : {}), ...(stepsText ? { stepsText } : {}) },
 				resource: refOf(kind, read, display),
 				diagnostics: read.diagnostics,
 				...(rules ? { rules } : {}),
@@ -543,15 +547,23 @@ export type OutlineEntry = Readonly<{
 	demonstrates?: readonly string[]
 	/** Feature 才有：它的 Rule，依 `rank` 再依 ID。 */
 	rules?: readonly RuleSummary[]
+	/** Feature 才有：所屬的章（章清單裡有的才算；沒有分章或指到清單裡沒有的章時沒有，排在「未分章」，D460）。 */
+	chapter?: string
+	/** Feature 才有：工具配發的排序鍵（D460 之前寫的 Feature 沒有）。 */
+	rank?: string
 }>
 
+/** 大綱的章清單（`semantic/chapters.json`，D460）：依章的順序；`revision` 是 `chapters` 操作要帶的 `expectedRevision`，檔案還不存在時沒有。 */
+export type OutlineChapters = Readonly<{ revision?: ResourceRevision; list: readonly Chapter[] }>
+
 /** `diagnostics`：讀不懂、所以略過的檔案。 */
-export type SemanticOutline = Readonly<{ entries: readonly OutlineEntry[]; nextCursor?: string; diagnostics: readonly Diagnostic[] }>
+export type SemanticOutline = Readonly<{ entries: readonly OutlineEntry[]; chapters: OutlineChapters; nextCursor?: string; diagnostics: readonly Diagnostic[] }>
 
 export type OutlineOptions = Readonly<{ kinds?: readonly OutlineKind[]; includeDeleted?: boolean; cursor?: string; limit?: number }>
 
 /**
- * 大綱：依種類（Story、Feature、Scenario、名詞、Lifecycle）再依 ID 排列，Rule 列在所屬的 Feature 底下（`rules`，依 `rank` 再依 ID）。`parent`
+ * 大綱：依種類（Story、Feature、Scenario、名詞、Lifecycle）再依 ID 排列，Rule 列在所屬的 Feature 底下（`rules`，依 `rank` 再依 ID）。Feature 照章的順序
+ * 排，每章裡依 `rank` 再依 ID，最後是「未分章」（沒有分章或 `chapter` 指到清單裡沒有的章，D460 第 (4)、(5) 點）；回應附上章的清單（`chapters`）。`parent`
  * 不存在或不是 Feature 的 Rule 不在大綱裡（validate 會報 error，D110），用搜尋或 ID 讀得到。`cursor` 是上一頁的 `nextCursor`
  * （`<種類>:<ID>`），從它之後接著列；頁和頁之間不保證是同一個版本（每一筆都帶 revision，寫入時照樣比對）。
  */
@@ -563,9 +575,19 @@ export async function semanticOutline(source: SemanticSource, options: OutlineOp
 	const entries: OutlineEntry[] = []
 	const skipped: Diagnostic[] = []
 	let rulesByParent: ReadonlyMap<string, readonly RuleSummary[]> | undefined
+	const chapters = await outlineChapters(source)
+	const chapterOrder = new Map(chapters.list.map((chapter, index) => [chapter.id, index]))
 	for (const kind of kinds) {
 		if (after && OUTLINE_KINDS.indexOf(kind) < OUTLINE_KINDS.indexOf(after.kind)) continue
-		const reads = kind === LIFECYCLE_RESOURCE_KIND ? await readLifecycles(source, { includeDeleted }, skipped) : (await readEach(source, kind, skipped)).filter(read => includeDeleted || !read.deleted)
+		let reads = kind === LIFECYCLE_RESOURCE_KIND ? await readLifecycles(source, { includeDeleted }, skipped) : (await readEach(source, kind, skipped)).filter(read => includeDeleted || !read.deleted)
+		if (kind === 'feature') reads = [...reads].sort((a, b) => compareFeatures(a.data, a.id, b.data, b.id, chapterOrder))
+		// 從游標之後接著列：Feature 照上面的順序找游標的位置（找不到時游標失效），其他種類照 ID。
+		let start = 0
+		if (after && kind === after.kind) {
+			start = kind === 'feature' ? reads.findIndex(read => read.id === after.id) + 1 : reads.findIndex(read => read.id > after.id)
+			if (kind === 'feature' && start === 0) throw new SemanticReadError('semantic.invalid_cursor', 'The Feature the cursor points at is no longer in the outline; read the outline again from the start.')
+			if (start < 0) start = reads.length
+		}
 		if (kind === 'feature' && !rulesByParent) {
 			// Feature 底下的 Rule 列出 statement 的顯示字串（21 §2「大綱和搜尋」〔推得：D324〕）。
 			const rules = await readEach(source, 'rule', skipped)
@@ -575,13 +597,37 @@ export async function semanticOutline(source: SemanticSource, options: OutlineOp
 			await display.load(rules.filter(rule => includeDeleted || !rule.deleted).map(rule => rule.data.statement))
 			rulesByParent = groupRules(rules, includeDeleted, display)
 		}
-		for (const read of reads) {
-			if (after && kind === after.kind && read.id <= after.id) continue
-			if (entries.length === limit) return { entries, nextCursor: `${entries.at(-1)!.kind}:${entries.at(-1)!.id}`, diagnostics: skipped }
-			entries.push(outlineEntry(kind, read, rulesByParent))
+		for (const read of reads.slice(start)) {
+			if (entries.length === limit) return { entries, chapters, nextCursor: `${entries.at(-1)!.kind}:${entries.at(-1)!.id}`, diagnostics: skipped }
+			entries.push(outlineEntry(kind, read, rulesByParent, chapterOrder))
 		}
 	}
-	return { entries, diagnostics: skipped }
+	return { entries, chapters, diagnostics: skipped }
+}
+
+/** 章的清單（D460）：檔案不存在、讀不懂或內容不合法時沒有章（讀不懂的由 validate 報）；`revision` 照讀到的檔案。 */
+async function outlineChapters(source: SemanticSource): Promise<OutlineChapters> {
+	const document = await source.chapters?.()
+	if (!document) return { list: [] }
+	return { ...(document.revision ? { revision: document.revision } : {}), list: chaptersOf(document.data) }
+}
+
+/** Feature 所屬、章清單裡有的章；沒有時是 `undefined`（「未分章」）。 */
+export function effectiveChapter(data: JsonObject, chapterOrder: ReadonlyMap<string, number>): string | undefined {
+	const chapter = data[FEATURE_CHAPTER_FIELD]
+	return typeof chapter === 'string' && chapterOrder.has(chapter) ? chapter : undefined
+}
+
+/**
+ * Feature 的順序（D460）：章的順序（未分章最後），同一章裡依 `rank`、再依 ID；沒有 `rank` 的在最前面（{@link compareFeatureRanks}，D477）。
+ * 沒有 `rank` 的部分是暫時的相容（D477）：移除條件見 docs/plan/spec-migration-record.md §4.8 的相容清單。
+ */
+export function compareFeatures(a: JsonObject, aId: string, b: JsonObject, bId: string, chapterOrder: ReadonlyMap<string, number>): number {
+	const group = (data: JsonObject) => {
+		const chapter = effectiveChapter(data, chapterOrder)
+		return chapter === undefined ? chapterOrder.size : chapterOrder.get(chapter)!
+	}
+	return group(a) - group(b) || compareFeatureRanks({ id: aId, rank: a.rank }, { id: bId, rank: b.rank })
 }
 
 /** Rule 依 `parent` 分組，每組依 `rank` 再依 ID 排序；`includeDeleted` 時包括帶刪除標記的 Rule。statement 是顯示字串（要先 `load`）。 */
@@ -606,7 +652,8 @@ function parseCursor(cursor: string | undefined): Readonly<{ kind: OutlineKind; 
 	return { kind: kind as OutlineKind, id: id! }
 }
 
-function outlineEntry(kind: OutlineKind, read: StoredRead, rulesByParent: ReadonlyMap<string, readonly RuleSummary[]> | undefined): OutlineEntry {
+function outlineEntry(kind: OutlineKind, read: StoredRead, rulesByParent: ReadonlyMap<string, readonly RuleSummary[]> | undefined, chapterOrder: ReadonlyMap<string, number>): OutlineEntry {
+	const chapter = kind === 'feature' ? effectiveChapter(read.data, chapterOrder) : undefined
 	const data = read.data as Record<string, unknown>
 	const ids = (value: unknown): readonly string[] | undefined => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined
 	return {
@@ -617,7 +664,7 @@ function outlineEntry(kind: OutlineKind, read: StoredRead, rulesByParent: Readon
 		title: titleOf(kind, read.data),
 		...(kind === 'story' ? { motivates: ids(data.motivates) ?? [] } : {}),
 		...(kind === 'scenario' ? { demonstrates: ids(data.demonstrates) ?? [] } : {}),
-		...(kind === 'feature' ? { rules: rulesByParent?.get(read.id) ?? [] } : {}),
+		...(kind === 'feature' ? { rules: rulesByParent?.get(read.id) ?? [], ...(chapter === undefined ? {} : { chapter }), ...(typeof data.rank === 'string' ? { rank: data.rank } : {}) } : {}),
 		...(kind === 'noun' && typeof data.key === 'string' ? { key: data.key } : {}),
 	}
 }

@@ -200,8 +200,11 @@ describe('spec-tool regression: client.unit.test.ts', () => {
 		const notes = '第一行\n\n- 清單\n  縮排保留\n'
 		const { aliases } = await write(engine, [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { ...FEATURE, notes } }])
 		const id = aliases['tmp:f']!
+		// 工具配發的 `rank` 是位置，`update` 不動它（D460，11 §6「章」）。
+		const { rank } = (await readSemanticNode(engine, 'feature', id))!.data
+		expect(rank).toEqual(expect.any(String))
 		await write(engine, [{ op: 'update', id, data: { title: '新標題', summary: '新摘要', notes } }], await revisions(engine, id))
-		expect((await readSemanticNode(engine, 'feature', id))!.data).toEqual({ title: '新標題', summary: '新摘要', notes })
+		expect((await readSemanticNode(engine, 'feature', id))!.data).toEqual({ title: '新標題', summary: '新摘要', notes, rank })
 	})
 
 	it('C3: a Story motivates one or more Features; the reverse index answers who motivates a Feature, follows relation edits and drops a deleted Story from live reads', async () => {
@@ -847,7 +850,7 @@ describe('spec-tool regression: encoding.unit.test.ts', () => {
 		])
 		const id = aliases['tmp:f']!
 		await write(engine, [{ op: 'update', id, data: { title: text, summary: '只改摘要', notes: `${text}\n第二行 ${text}` } }], await revisions(engine, id))
-		expect((await readSemanticNode(engine, 'feature', id))!.data).toEqual({ title: text, summary: '只改摘要', notes: `${text}\n第二行 ${text}` })
+		expect((await readSemanticNode(engine, 'feature', id))!.data).toEqual({ title: text, summary: '只改摘要', notes: `${text}\n第二行 ${text}`, rank: expect.any(String) })
 		expect((await readSemanticNode(engine, 'rule', aliases['tmp:r']!))!.data.statement).toEqual([{ text }])
 		// 檔案是 UTF-8，不轉成 \u 跳脫。
 		expect(await readFile(join(root, 'semantic', 'features', `${id}.json`), 'utf8')).toContain(`"title": "${text}"`)

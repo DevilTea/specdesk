@@ -58,7 +58,8 @@ export type TraceabilityExampleTarget = Omit<ExampleTarget, 'scenarios'> & Reado
 	display?: string
 }>
 
-export type TraceabilityExampleTargets = Omit<RuleExampleTargets, 'targets'> & Readonly<{ targets: readonly TraceabilityExampleTarget[] }>
+/** 追溯矩陣和 `get_coverage` 的 `exampleTargets`：不帶 Feature 頁用的 `scenarioRows`（`example-targets.ts`）。 */
+export type TraceabilityExampleTargets = Omit<RuleExampleTargets, 'targets' | 'scenarioRows'> & Readonly<{ targets: readonly TraceabilityExampleTarget[] }>
 
 export type TraceabilityRow = Readonly<{
 	rule: Readonly<{ id: string; statement: string }>
@@ -175,7 +176,7 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 			normalization: row.normalization,
 			findings: findings.get(row.nodeId) ?? [],
 			exampleTargets: {
-				...row.exampleTargets,
+				...withoutScenarioRows(row.exampleTargets),
 				targets: row.exampleTargets.targets.map((target) => {
 					const eventKey = target.kind === 'guard' && target.lifecycleId !== undefined ? modelOf(target.lifecycleId)?.eventKey(target.event!) : undefined
 					const shown = target.kind === 'invariant_anchor' ? decorated[target.anchor!]?.display : undefined
@@ -198,4 +199,10 @@ export async function traceabilityView(index: DerivedIndex, report: CoverageRepo
 		total: filtered.length,
 		...(offset + limit < filtered.length ? { nextOffset: offset + limit } : {}),
 	}
+}
+
+function withoutScenarioRows(targets: RuleExampleTargets): Omit<RuleExampleTargets, 'scenarioRows'> {
+	const { scenarioRows, ...rest } = targets
+	void scenarioRows
+	return rest
 }

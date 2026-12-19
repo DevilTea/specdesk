@@ -1,11 +1,12 @@
 import { categoryOfResource } from '../platform/change-sets/categories'
+import { CHAPTERS_RESOURCE_KIND, chaptersOf, type Chapter } from '../platform/semantic/chapters'
 import type { ImpactPolicy } from '../platform/impact/semantic-diff'
 import type { JsonObject } from '../domain/validation'
 import { ANCHOR_RELATION } from '../platform/semantic/anchors'
 import { exampleRowIdAt, exampleRowIndexOf, exampleRowsIn, withoutExampleRows } from '../platform/semantic/examples'
 import { expressionDependents } from '../platform/semantic/expression-impact'
 import { lifecycleElementsDigest } from '../platform/semantic/lifecycle-elements'
-import { DERIVED_FROM_FIELD, FEATURE_MAIN_SCENARIO_FIELD, LIFECYCLE_RESOURCE_KIND, RULE_DECISION_TABLE_EXAMPLE_FIELD, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } from '../platform/semantic/schema'
+import { DERIVED_FROM_FIELD, FEATURE_CHAPTER_FIELD, FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD, LIFECYCLE_RESOURCE_KIND, RULE_DECISION_TABLE_EXAMPLE_FIELD, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } from '../platform/semantic/schema'
 import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
 
 /**
@@ -35,11 +36,17 @@ import { TOPIC_REFERENCES_RELATION } from '../platform/topics/topic'
  * - 分類照 `categories.ts`；Asset 沒有分類（D154）。
  */
 export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
-	positionFields: Object.freeze({ rule: Object.freeze({ parent: RULE_PARENT_FIELD, order: 'rank' }) }),
-	// Feature 的主情境（D436）和 Rule 的決策表例子（D440）是顯示的提示：和 `notes` 一樣不算修改、不讓引用方受影響，Impact 也不沿它擴散
-	// （11 §2〔推得：D439〕、§8〔推得：D440〕）。決策表例子指同一個檔案裡的規則，不是關聯，所以不在 `excludedRelations`。
-	ignoredFields: Object.freeze(['notes', FEATURE_MAIN_SCENARIO_FIELD, RULE_DECISION_TABLE_EXAMPLE_FIELD]),
-	excludedRelations: Object.freeze([DERIVED_FROM_FIELD, RULE_PARENT_FIELD, FEATURE_MAIN_SCENARIO_FIELD]),
+	// Feature 的 `chapter`、`rank`（D460 第 (4) 點）比照 Rule：不算進 digest（只改章或順序不算修改、不讓引用方受影響），diff 照樣列出搬章和重排
+	// （owner 2026-12-19，D477）。沒有章是「未分章」那一組；沒有 `rank` 的（D460 之前寫的）排在組的最前面，暫時的相容：`specdesk-spec` 的 Feature
+	// 都補上 `rank` 之後拿掉 `unrankedFirst`（docs/plan/spec-migration-record.md §4.8 的相容清單）。
+	positionFields: Object.freeze({
+		rule: Object.freeze({ parent: RULE_PARENT_FIELD, order: 'rank' }),
+		feature: Object.freeze({ parent: FEATURE_CHAPTER_FIELD, order: 'rank', optionalParent: true as const, unrankedFirst: true as const }),
+	}),
+	// Feature 的關鍵情境（D460，舊的 `mainScenario` 也是；`mainScenario` 是暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。）和 Rule 的決策表例子（D440）是顯示的提示：和 `notes` 一樣不算修改、不讓引用方受影響，
+	// Impact 也不沿它擴散（11 §2〔推得：D439、D457〕、§8〔推得：D440〕）。決策表例子指同一個檔案裡的規則，不是關聯，所以不在 `excludedRelations`。
+	ignoredFields: Object.freeze(['notes', FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD, RULE_DECISION_TABLE_EXAMPLE_FIELD]),
+	excludedRelations: Object.freeze([DERIVED_FROM_FIELD, RULE_PARENT_FIELD, FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD]),
 	// 只改 `derivedFrom` 不算修改（D271，和 notes、順序一樣）：資源和 Lifecycle 都一樣，不讓引用方受影響。
 	sourceFields: Object.freeze([DERIVED_FROM_FIELD]),
 	bidirectionalRelations: Object.freeze(['governedBy']),
@@ -53,6 +60,8 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 	dependents: expressionDependents,
 	embeddedNodes: (kind: string, data: JsonObject) => kind === 'scenario' ? exampleRowsIn(data).map(row => ({ id: row.id, kind: EXAMPLE_ROW_KIND, content: row.content })) : [],
 	digestContent: (kind: string, content: Readonly<Record<string, unknown>>) => kind === 'scenario' ? withoutExampleRows(content) : content,
+	// 章的清單改了什麼（D477）：加的、拿掉的、改名的章，和留下來的章的相對順序有沒有變。
+	documentChange: (kind: string, base: JsonObject | undefined, head: JsonObject | undefined) => kind === CHAPTERS_RESOURCE_KIND ? { chapterChanges: chapterChanges(chaptersOf(base), chaptersOf(head)) } : {},
 	referrerUnit: (index, reference) => {
 		if (reference.source.kind !== 'scenario') return undefined
 		const at = exampleRowIndexOf(reference.path)
@@ -62,6 +71,25 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 		return row === undefined ? undefined : { id: row, kind: EXAMPLE_ROW_KIND, holder: reference.source.id }
 	},
 })
+
+/**
+ * 章的清單的差別（`get_changes` 那一筆的 `chapterChanges`）：ID 照各自的順序。`removedTitles` 是拿掉的章在 base 的名稱：head 的清單裡
+ * 已經沒有它，從那一章搬出來的 Feature 的 `movedFrom` 要靠它寫出名稱。
+ */
+export type ChapterChanges = Readonly<{ added: readonly string[]; removed: readonly string[]; removedTitles: Readonly<Record<string, string>>; renamed: readonly string[]; reordered: boolean }>
+
+function chapterChanges(before: readonly Chapter[], after: readonly Chapter[]): ChapterChanges {
+	const old = new Map(before.map(chapter => [chapter.id, chapter.title]))
+	const now = new Set(after.map(chapter => chapter.id))
+	const kept = (list: readonly Chapter[], other: ReadonlySet<string> | ReadonlyMap<string, string>) => list.filter(chapter => other.has(chapter.id)).map(chapter => chapter.id)
+	return {
+		added: after.filter(chapter => !old.has(chapter.id)).map(chapter => chapter.id),
+		removed: before.filter(chapter => !now.has(chapter.id)).map(chapter => chapter.id),
+		removedTitles: Object.fromEntries(before.filter(chapter => !now.has(chapter.id)).map(chapter => [chapter.id, chapter.title])),
+		renamed: after.filter(chapter => old.has(chapter.id) && old.get(chapter.id) !== chapter.title).map(chapter => chapter.id),
+		reordered: kept(before, now).join('\n') !== kept(after, old).join('\n'),
+	}
+}
 
 /** 例子列在 Impact、diff 和影響確認串裡的種類（W-03f，D357）。 */
 export const EXAMPLE_ROW_KIND = 'exampleRow'

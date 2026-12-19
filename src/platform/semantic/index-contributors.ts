@@ -1,5 +1,5 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
-import { isRecord, jsonPointer } from '../../domain/validation'
+import { isRecord, jsonPointer, type JsonObject } from '../../domain/validation'
 import type { ContributedResource, DerivedIndex, IndexContributor, IndexedResource, ValidationContext, ValidationDiagnostic, ValidationLevel } from '../derived-index/index'
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
@@ -23,7 +23,8 @@ import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from 
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
 import type { SemanticSource } from './nodes'
-import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, FEATURE_MAIN_SCENARIO_FIELD, featureMainScenarioOf, fragmentSlots, LIFECYCLE_RESOURCE_KIND, relationFields, RULE_PARENT_FIELD, RULE_PARENT_TARGET_KINDS, ruleParentOf, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, STEP_REF_TARGET_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
+import { CHAPTERS_RESOURCE_KIND, chaptersOf } from './chapters'
+import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, FEATURE_CHAPTER_FIELD, FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD, featureKeyScenariosOf, featureMainScenarioOf, fragmentSlots, LIFECYCLE_RESOURCE_KIND, relationFields, RULE_PARENT_FIELD, RULE_PARENT_TARGET_KINDS, ruleParentOf, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, STEP_REF_TARGET_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
 import { statementUnmarkedNumbers, unmarkedNumberMessage } from './normalization'
 import { DEFINITION_REF_RELATION, FRAGMENT_REF_TARGET_KINDS, fragmentRefs, idLikeTextHints, STATEMENT_REF_RELATION, STEP_REF_RELATION } from './fragments'
 
@@ -166,10 +167,10 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 		}
 	}
 	if (kind === 'feature') {
-		// Feature 的主情境 → Scenario（D436）：結構性引用，存在、種類和軟刪除由 {@link checkMainScenario} 報 warning，不擋 merge
-		// （11 §2〔推得：D439〕）；Impact 不沿它擴散（`workspace-impact.ts` 的 `excludedRelations`）。
-		const main = featureMainScenarioOf(data)
-		if (main !== undefined) references.push({ path: `/${FEATURE_MAIN_SCENARIO_FIELD}`, relation: FEATURE_MAIN_SCENARIO_FIELD, category: 'structural', target: main, resolvedBy: 'contributor' })
+		// Feature 的關鍵情境 → Scenario（D457、D460）：結構性引用，存在、種類和軟刪除由 {@link checkKeyScenarios} 報 warning，不擋 merge
+		// （11 §2〔推得：D439、D453、D457〕、D472）；Impact 不沿它擴散（`workspace-impact.ts` 的 `excludedRelations`）。舊的 `mainScenario` 當成一項的清單。
+		for (const [index, target] of featureKeyScenariosOf(data).entries())
+			references.push({ path: keyScenarioPath(data, index), relation: FEATURE_KEY_SCENARIOS_FIELD, category: 'structural', target, resolvedBy: 'contributor' })
 	}
 	if (kind === 'scenario') {
 		// Scenario 的 `eventPath` → Lifecycle（P1-21，21 §2）：Lifecycle 本身和事件名稱的兩層解析在 {@link checkEventPath}。
@@ -316,28 +317,52 @@ function unmarkedNumberFindings(resource: IndexedResource, index: DerivedIndex):
 	return statementUnmarkedNumbers(resource.data).map(item => ({ code: 'semantic.text_number_unmarked', path: `/statement/${item.fragment}/text`, message: unmarkedNumberMessage(item.numbers), level: 'advisory' as const, kind: 'information' as const, file: resource.file, node: resource.id }))
 }
 
-/**
- * Feature 的主情境（D436；11 §2〔推得：D439〕）用不了時的 warning（`semantic.main_scenario_unusable`，不擋 merge，閱讀模式改用後備）：
- * 目標不存在、不是 Scenario（繞過服務）、已軟刪除，或不示範這個 Feature 和它的 Rule（`demonstrates` 沒有這個 Feature，也沒有
- * `parent` 是它的 Rule）。實際上已軟刪除的 Feature 不列。
- */
-function checkMainScenario(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
-	const target = featureMainScenarioOf(resource.data)
-	if (target === undefined || resourceDeleted(index, resource)) return []
-	const why = mainScenarioProblem(index, resource.id, target)
-	return why === undefined ? [] : [{ code: 'semantic.main_scenario_unusable', path: `/${FEATURE_MAIN_SCENARIO_FIELD}`, message: `${FEATURE_MAIN_SCENARIO_FIELD} ${target} ${why}; the reading view uses the first Scenario that reaches a final state instead (D436).`, level: 'warning', file: resource.file, node: resource.id, target }]
+/** 關鍵情境的第 `index` 項在檔案裡的位置：`keyScenarios` 的那一項，或舊的 `mainScenario`（D460 第 (2) 點）。舊欄位的部分是暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md §4.8 的相容清單）。 */
+function keyScenarioPath(data: JsonObject, index: number): string {
+	return Array.isArray(data[FEATURE_KEY_SCENARIOS_FIELD]) || featureMainScenarioOf(data) === undefined ? `/${FEATURE_KEY_SCENARIOS_FIELD}/${index}` : `/${FEATURE_MAIN_SCENARIO_FIELD}`
 }
 
-/** 主情境用不了的原因（英文，接在 ID 後面）；用得了時是 `undefined`。 */
-function mainScenarioProblem(index: DerivedIndex, feature: string, target: string): string | undefined {
+/**
+ * Feature 的顯示提示的 warning（不擋 merge，D472）。實際上已軟刪除的 Feature 不列。
+ * - 關鍵情境（D457、D460；11 §2〔推得：D439、D453、D457〕）的每一項用不了時一筆 `semantic.key_scenario_unusable`：目標不存在、不是 Scenario
+ *   （包括已軟刪除的，D472）、已軟刪除，或不示範這個 Feature 和它的 Rule（`demonstrates` 沒有這個 Feature，也沒有 `parent` 是它的 Rule）。
+ *   Feature 頁的情境切換器跳過它，作者模式顯示這筆 warning。
+ * - `chapter` 指到章清單（`semantic/chapters.json`）裡沒有的章時 `semantic.chapter_missing`（D460 第 (4) 點）：這個 Feature 排進「未分章」。
+ */
+function checkFeatureHints(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
+	if (resourceDeleted(index, resource)) return []
+	const found: ValidationDiagnostic[] = []
+	for (const [position, target] of featureKeyScenariosOf(resource.data).entries()) {
+		const problem = keyScenarioProblem(index, resource.id, target)
+		if (problem !== undefined) found.push({ code: 'semantic.key_scenario_unusable', path: keyScenarioPath(resource.data, position), message: `The key scenario ${target} ${KEY_SCENARIO_PROBLEM_TEXT[problem](index, target)}; the Feature page skips it (D460).`, level: 'warning', file: resource.file, node: resource.id, target })
+	}
+	const chapter = resource.data[FEATURE_CHAPTER_FIELD]
+	if (isUuidV7(chapter) && !chaptersOf(index.documents.get(CHAPTERS_RESOURCE_KIND)?.data).some(item => item.id === chapter))
+		found.push({ code: 'semantic.chapter_missing', path: `/${FEATURE_CHAPTER_FIELD}`, message: `chapter ${chapter} is not in the chapter list (semantic/chapters.json); the outline puts this Feature under Ungrouped. Move it into a listed chapter, or add the chapter back (D460).`, level: 'warning', file: resource.file, node: resource.id })
+	return found
+}
+
+/** 關鍵情境用不了的原因（D460 第 (1) 點）：不存在、不是 Scenario、已軟刪除、不示範這個 Feature 或它的 Rule。 */
+export type KeyScenarioProblem = 'missing' | 'not_scenario' | 'deleted' | 'not_demonstrating'
+
+/** validate 訊息裡的原因（英文，接在 ID 後面）。 */
+const KEY_SCENARIO_PROBLEM_TEXT: Readonly<Record<KeyScenarioProblem, (index: DerivedIndex, target: string) => string>> = {
+	missing: () => 'does not exist',
+	not_scenario: (index, target) => `is a ${index.resolve(target)[0]?.kind ?? 'node'}, not a Scenario`,
+	deleted: () => 'is deleted',
+	not_demonstrating: () => 'does not demonstrate this Feature or one of its Rules',
+}
+
+/** 關鍵情境用不了的原因；用得了時是 `undefined`。validate（`semantic.key_scenario_unusable`）和 Feature 頁（`feature-page.ts`）用同一份判斷。 */
+export function keyScenarioProblem(index: DerivedIndex, feature: string, target: string): KeyScenarioProblem | undefined {
 	const found = index.resolve(target)
-	if (found.length === 0) return 'does not exist'
+	if (found.length === 0) return 'missing'
 	const scenario = found.find(node => node.kind === 'scenario')
-	if (!scenario) return `is a ${found[0]!.kind}, not a Scenario`
-	if (scenario.deleted) return 'is deleted'
+	if (!scenario) return 'not_scenario'
+	if (scenario.deleted) return 'deleted'
 	const demonstrated = index.referencesFrom(target).filter(reference => reference.relation === 'demonstrates').map(reference => reference.target)
 	const shows = demonstrated.some(id => id === feature || index.resolve(id).some(node => node.kind === 'rule' && node.parent === feature))
-	return shows ? undefined : 'does not demonstrate this Feature or one of its Rules'
+	return shows ? undefined : 'not_demonstrating'
 }
 
 /** 索引裡的 Lifecycle（讀不懂的檔案不在 `resources` 裡，算不存在，D110）。每份索引建一次。 */
@@ -446,8 +471,8 @@ export function indexExampleLifecycles(index: DerivedIndex): ExampleLifecycleLoo
 	}
 }
 
-/** Feature 寫入時沿主情境往下讀的關係（D436）。 */
-const FEATURE_TARGET_REFERENCES: Readonly<Record<string, readonly string[]>> = Object.freeze({ [FEATURE_MAIN_SCENARIO_FIELD]: Object.freeze(['demonstrates']) })
+/** Feature 寫入時沿關鍵情境往下讀的關係（D460）。 */
+const FEATURE_TARGET_REFERENCES: Readonly<Record<string, readonly string[]>> = Object.freeze({ [FEATURE_KEY_SCENARIOS_FIELD]: Object.freeze(['demonstrates']) })
 
 /** 語意節點的五個集合（`story`、`feature`、`rule`、`scenario`、`noun`）。 */
 export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.freeze(SEMANTIC_RESOURCE_KINDS.map(kind => Object.freeze({
@@ -458,8 +483,8 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 	...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
 	...(kind === 'rule' || kind === 'noun' || kind === 'scenario' ? { elementSource: true } : {}),
 	...(kind === 'noun' ? { check: async (resource: IndexedResource, index: DerivedIndex) => idLikeFindings(resource, index, 'noun') } : {}),
-	// Feature 的主情境（D436）：只看幾個資源的驗證寫到 Feature 時，一起讀主情境的 Scenario `demonstrates` 的 Rule（看它們的 `parent`）。
-	...(kind === 'feature' ? { check: async (resource: IndexedResource, index: DerivedIndex) => checkMainScenario(resource, index), targetReferences: FEATURE_TARGET_REFERENCES } : {}),
+	// Feature 的關鍵情境（D460）：只看幾個資源的驗證寫到 Feature 時，一起讀關鍵情境的 Scenario `demonstrates` 的 Rule（看它們的 `parent`）。
+	...(kind === 'feature' ? { check: async (resource: IndexedResource, index: DerivedIndex) => checkFeatureHints(resource, index), targetReferences: FEATURE_TARGET_REFERENCES } : {}),
 	...(kind === 'scenario' ? { check: async (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario'), ...await checkScenarioExamples(resource, index, context)], targetReferrers: ['eventPath.lifecycle', EXAMPLES_REF_RELATIONS.lifecycle], targetReferences: { demonstrates: [ANCHOR_RELATION, ANCHOR_PREDICATE_RELATION] } } : {}),
 })))
 
@@ -544,6 +569,11 @@ export function indexSemanticSource(index: DerivedIndex, revisionOf?: (file: str
 			})
 			collections.set(kind, collection)
 			return collection
+		},
+		// 章的清單（D460）：索引裡讀得懂的那一份。
+		chapters: async () => {
+			const document = index.documents.get(CHAPTERS_RESOURCE_KIND)
+			return document ? { data: document.data, revision: (revisionOf?.(document.file) ?? '') as ResourceRevision } : undefined
 		},
 	})
 }

@@ -19,6 +19,7 @@ import type { ChangeSetComparison, ChangeSetService, ChangeSetView } from './cha
  *   只看這個變更集自己的修改。全部從 Git 物件讀（`ChangeSetService.compareIndexes`）。
  * - **`changed`**（D149「這個變更集也改到它」）：受影響的節點和 base 比有任何差別就算，包括只改 notes 或搬到另一個 Feature（21 §5
  *   〔推得〕）；只有順序（`rank`）改了不算：`rank` 是工具機械地配發的（包括重新配發），不代表作者看過它（21 §5〔共識：D346〕）。
+ *   Feature 只搬章或只重排也不算（11 §6〔推得：D460、D477〕）：章和 `rank` 只用來顯示、不算進 digest；Rule 搬到另一個 Feature 是換了所屬、語意變了，章不是。
  * - **衝突中的資源**：worktree 裡衝突中的資源是目標分支的版本（D230），還沒解決之前這個變更集對它的修改不在 head 裡，所以不在 diff
  *   和 Impact 裡；回應帶 `conflicts`，提醒解決之後再查一次。
  * - **`refs`**（24 §1 的 `get_impact(refs)`）：改上游之前先查（skill 教 Agent 這麼做，D147）。把這些節點當成被改的節點，列出 head 裡
@@ -163,9 +164,10 @@ export function lifecycleBehaviorOf(base: ChangeSetComparison['base']['index'], 
 /** 整個變更集的 Impact（不分頁），和 {@link ImpactService.impact} 不帶 `refs`、`since` 時的結果相同。 */
 export type FullImpact = Readonly<{ sources: readonly ImpactSource[]; affected: readonly AffectedNode[]; changed: ReadonlySet<string> }>
 
-/** D149「這個變更集也改到它」的節點：diff 裡除了只改順序（`rank`）以外的都算（見檔頭）。 */
+/** D149「這個變更集也改到它」的節點：diff 裡除了只改順序（`rank`）和 Feature 只搬章以外的都算（見檔頭）。 */
 export function changedByChangeSet(diff: readonly NodeChange[]): ReadonlySet<string> {
-	return new Set(diff.filter(node => !(node.status === 'unchanged' && !node.notesChanged && node.sourceChanged !== true && node.movedFrom === undefined)).map(node => node.id))
+	const moved = (node: NodeChange) => node.movedFrom !== undefined && node.kind === 'rule'
+	return new Set(diff.filter(node => !(node.status === 'unchanged' && !node.notesChanged && node.sourceChanged !== true && !moved(node))).map(node => node.id))
 }
 
 /**

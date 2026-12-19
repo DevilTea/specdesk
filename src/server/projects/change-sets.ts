@@ -6,7 +6,9 @@ import { basename, join, relative } from 'node:path'
 import { generateUuidV7, isUuidV7 } from '../../domain/uuid-v7'
 import { diagnostics } from '../../logging/diagnostics'
 import { isAssetContentPath } from '../../persistence/assets'
-import type { FileNativePersistence, CommittedResourceChange } from '../../persistence/file-native'
+import type { FileNativePersistence, CommittedResourceChange, StoredDocument } from '../../persistence/file-native'
+import { PersistenceError } from '../../persistence/errors'
+import { CHAPTERS_RESOURCE_KIND } from '../../platform/semantic/chapters'
 import { relocateStorageState, resolveStorageStatePlacement, type StorageStatePlacement } from '../../persistence/state-directory'
 import type { AuditActor } from '../../platform/accounts/audit'
 import { ASSET_WRITE_SCOPE, categoryOfResource, isAssetResource } from '../../platform/change-sets/categories'
@@ -282,6 +284,8 @@ export type RemoteBackup = Readonly<{
 /** {@link ChangeSetReader.snapshot} 交給 `run` 的來源：集合資源，加上 Asset 的 ID 和中繼資料（片段陣列的顯示，F-03）。 */
 export type ChangeSetSnapshotSource = Pick<ChangeSetReader, 'collection'> & Readonly<{
 	assets: Readonly<{ ids: () => Promise<readonly string[]>; read: FileNativePersistence['assets']['read'] }>
+	/** 章的清單（`semantic/chapters.json`，D460）；檔案不存在或讀不懂時是 `undefined`（讀不懂的由 validate 報）。 */
+	chapters: () => Promise<StoredDocument | undefined>
 }>
 
 /** 唯讀的檢視：讀取變更集的內容，不能寫入（`read`）。 */
@@ -307,6 +311,16 @@ export type ChangeSetReader = Readonly<{
 	headIndex(config: WorkspaceIndexConfig): Promise<DerivedIndex>
 }>
 
+/** 引擎上的章清單（呼叫端持有鎖）：沒有登記、檔案不存在或讀不懂時是 `undefined`。 */
+async function readChaptersUnlocked(engine: FileNativePersistence): Promise<StoredDocument | undefined> {
+	if (!engine.hasDocument(CHAPTERS_RESOURCE_KIND)) return undefined
+	try { return await engine.readDocumentUnlocked(CHAPTERS_RESOURCE_KIND) }
+	catch (error) {
+		if (error instanceof PersistenceError) return undefined
+		throw error
+	}
+}
+
 function readerOf(engine: FileNativePersistence, headIndex: ChangeSetReader['headIndex']): ChangeSetReader {
 	return Object.freeze({
 		workspace: Object.freeze({ read: engine.workspace.read.bind(engine.workspace), readInspected: engine.workspace.readInspected.bind(engine.workspace) }),
@@ -326,6 +340,7 @@ function readerOf(engine: FileNativePersistence, headIndex: ChangeSetReader['hea
 				},
 				// Asset 的 ID 和中繼資料（片段陣列的顯示認出指向 Asset 的引用，F-03）。
 				assets: Object.freeze({ ids: () => engine.assets.idsUnlocked(), read: (id: string) => engine.assets.readInLock(id) }),
+				chapters: () => readChaptersUnlocked(engine),
 			}))
 		}),
 		derivedIndex: async (config: WorkspaceIndexConfig) => {

@@ -1,6 +1,6 @@
-import type { ResourceCollectionDefinition } from '../persistence/file-native'
+import type { ResourceCollectionDefinition, ResourceDocumentDefinition } from '../persistence/file-native'
 import { FIXTURE_COLLECTION } from '../platform/fixtures/fixture'
-import { LIFECYCLE_COLLECTION, SEMANTIC_COLLECTIONS } from '../platform/semantic/collections'
+import { CHAPTERS_DOCUMENT, LIFECYCLE_COLLECTION, SEMANTIC_COLLECTIONS } from '../platform/semantic/collections'
 import { TOPIC_COLLECTION } from '../platform/topics/topic'
 
 /**
@@ -19,3 +19,8 @@ export const PRODUCT_RESOURCE_COLLECTIONS: readonly ResourceCollectionDefinition
 	FIXTURE_COLLECTION,
 	TOPIC_COLLECTION,
 ])
+
+/**
+ * 產品的儲存引擎登記的文件資源（單檔、沒有 ID）：章的清單 `semantic/chapters.json`（11 §6「章」〔共識：D460〕），分類 `semantic`。
+ */
+export const PRODUCT_RESOURCE_DOCUMENTS: readonly ResourceDocumentDefinition[] = Object.freeze([CHAPTERS_DOCUMENT])

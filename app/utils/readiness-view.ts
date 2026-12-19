@@ -39,8 +39,10 @@ export type ChangedNode = Readonly<{
 	parent?: string
 	/** 例子列：持有它的 Scenario（`removed` 是 base 的）。 */
 	holder?: string
-	/** 搬到另一個 Feature 的 Rule：原本的 Feature。 */
-	movedFrom?: string
+	/** 搬到另一個 Feature 的 Rule：原本的 Feature。搬到另一章的 Feature：原本的章，從未分章搬來是 `null`（D460、D477）。 */
+	movedFrom?: string | null
+	/** 章的清單那一筆（`kind: 'chapters'`）：加的、拿掉的、改名的章，和順序有沒有變（D477）。 */
+	chapterChanges?: Readonly<{ added: readonly string[]; removed: readonly string[]; removedTitles?: Readonly<Record<string, string>>; renamed: readonly string[]; reordered: boolean }>
 	notesChanged?: boolean
 	sourceChanged?: true
 	reordered?: boolean
@@ -93,13 +95,14 @@ function gone(node: ChangedNode): boolean {
 }
 
 /**
- * 這筆差別會不會改變交接的 `readiness`。內容（`status` 不是 `unchanged`）、搬到另一個 Feature（`movedFrom`，兩個 Feature 的交接
- * 都變）和來源（`sourceChanged`：`derivedFrom` 是關聯，目標不存在或已刪除時是失效的關聯，會列進 `blocking`）都算。
+ * 這筆差別會不會改變交接的 `readiness`。內容（`status` 不是 `unchanged`）、Rule 搬到另一個 Feature（`movedFrom`，兩個 Feature 的交接
+ * 都變）和來源（`sourceChanged`：`derivedFrom` 是關聯，目標不存在或已刪除時是失效的關聯，會列進 `blocking`）都算。Feature 搬章（也是 `movedFrom`）
+ * 不改變交接的內容和診斷，不算。
  * 只改 `notes` 或只改順序（`reordered`）的不算：`notes` 和 Rule 的順序會出現在交接的內容裡，但 `readiness` 只看診斷、覆蓋和留言串，
  * 這兩種修改經過 specdesk 寫入時一定合法（寫入時檢查格式），不會多出或少掉任何一項；繞過服務寫出不合法的值時 merge 本來就擋（D393）。
  */
 function affectsHandoff(node: ChangedNode): boolean {
-	return node.status !== 'unchanged' || node.movedFrom !== undefined || node.sourceChanged === true
+	return node.status !== 'unchanged' || (node.kind === 'rule' && node.movedFrom !== undefined) || node.sourceChanged === true
 }
 
 /**
@@ -177,7 +180,7 @@ export function readinessScopes(changed: readonly ChangedNode[], outline: readon
 			// 在 base 就已經刪除的節點不影響任何還在的 Feature；Feature 和 Lifecycle 刪除了就沒有範圍。
 			if (!LEFT.has(node.status) || kind === 'feature' || kind === 'lifecycle') continue
 		}
-		effective.set(node.id, { kind, gone: gone(node), ...(node.parent === undefined ? {} : { parent: node.parent }), ...(node.movedFrom === undefined ? {} : { movedFrom: node.movedFrom }) })
+		effective.set(node.id, { kind, gone: gone(node), ...(node.parent === undefined ? {} : { parent: node.parent }), ...(typeof node.movedFrom === 'string' ? { movedFrom: node.movedFrom } : {}) })
 	}
 
 	type Draft = { id: string; kind: ReadinessScopeKind; changed: boolean; rules: number; scenarios: number }

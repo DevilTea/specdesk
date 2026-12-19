@@ -6,7 +6,7 @@ import type { OutlineEntryView, SemanticNodeSourceView } from '../../../src/serv
 import SpecDecisionCheck from './SpecDecisionCheck.vue'
 import SpecDefinitions from './SpecDefinitions.vue'
 import SpecExamplesTable from './SpecExamplesTable.vue'
-import SpecFeatureReading from './SpecFeatureReading.vue'
+import SpecFeaturePage from './SpecFeaturePage.vue'
 import SpecFindings from './SpecFindings.vue'
 import SpecLifecycleViews from './SpecLifecycleViews.vue'
 import SpecNounType from './SpecNounType.vue'
@@ -42,8 +42,8 @@ import { cellText, decisionTableLayout, outlineNames, specNodeKind, specStepGrou
  * 預設展開；分析的細節（例子怎麼用到這條 Rule、折疊圖、可用事件表）預設收合，標題旁邊照樣寫出要注意的地方。收合只是不顯示，
  * 內容都還在、照樣讀。
  *
- * **閱讀和作者模式**（11 §6〔共識：D435〕，`useSpecMode`）：最上面切換。閱讀模式的 Feature 整頁換成閱讀畫面（`SpecFeatureReading`）；
- * 其他種類在閱讀模式不顯示作者用的資訊（內容的診斷、沒有標示的數字、識別碼）。作者模式和原本的檢視相同。
+ * **閱讀和作者模式**（11 §6〔共識：D435〕，`useSpecMode`）：最上面切換。Feature 在兩種模式都是 Feature 頁（`SpecFeaturePage`，D457、D460），
+ * 作者模式另外顯示結果和提示，下面接著識別碼和診斷；其他種類在閱讀模式不顯示作者用的資訊（內容的診斷、沒有標示的數字、識別碼）。作者模式和原本的檢視相同。
  *
  * 內容是資料，只用插值顯示（`<bdi>`），不當 HTML。名稱從大綱查（`entries`）；查不到的（已刪除、不在這個來源）顯示 ID。
  */
@@ -79,8 +79,8 @@ const kind = computed(() => specNodeKind(node.value?.kind ?? ''))
 const data = computed<Readonly<Record<string, unknown>>>(() => node.value?.data ?? {})
 const names = computed(() => outlineNames(props.entries))
 const { reading } = useSpecMode()
-/** 閱讀模式的 Feature：整頁換成閱讀畫面（D435 (3)）。 */
-const featureReading = computed(() => reading.value && kind.value === 'feature' && view.value?.reading !== undefined)
+/** Feature：兩種模式都是 Feature 頁（11 §6「Feature 頁」〔共識：D457〕）。 */
+const featurePage = computed(() => kind.value === 'feature' && view.value?.featurePage !== undefined)
 /** 閱讀模式的 Rule（D435 (4)）：第 1 層是陳述和一行問題，第 2 層是一個例子，第 3 層（完整的表、公式、全部例子和情境）按了才展開。 */
 const ruleReading = computed(() => reading.value && kind.value === 'rule')
 /**
@@ -206,13 +206,48 @@ function columnLabel(column: Readonly<{ label: string; lifecycleId?: string; id:
 
     <template v-if="view && node && !failed">
       <SpecModeSwitch />
-      <SpecFeatureReading
-        v-if="featureReading"
+      <SpecFeaturePage
+        v-if="featurePage"
         :view="view"
         :title="title"
+        :reading="reading"
         :link-to="props.linkTo"
       />
-      <template v-else>
+      <!-- Feature 頁的作者模式：識別碼和診斷接在下面 -->
+      <template v-if="featurePage && !reading">
+        <details
+          class="text-xs text-muted"
+        >
+          <summary class="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+            {{ t('spec.node.identity') }}
+          </summary>
+          <code
+            class="mt-1 block font-mono"
+            translate="no"
+            data-spec-node-identity
+          >{{ node.id }}</code>
+        </details>
+        <UAlert
+          v-if="view.diagnostics.length"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          :title="t('spec.node.diagnostics')"
+          data-spec-node-diagnostics
+        >
+          <template #description>
+            <ul class="list-disc space-y-1 ps-4">
+              <li
+                v-for="(diagnostic, index) in view.diagnostics"
+                :key="index"
+              >
+                {{ diagnosticText(diagnostic) }}
+              </li>
+            </ul>
+          </template>
+        </UAlert>
+      </template>
+      <template v-else-if="!featurePage">
         <!-- 摘要：節點是什麼、在哪裡，和它自己的簡短欄位 -->
         <header
           class="space-y-3 rounded-lg border border-default p-4"

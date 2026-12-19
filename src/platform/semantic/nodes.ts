@@ -1,7 +1,7 @@
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
-import type { FileNativePersistence, ResourceWriteResult, StoredResource } from '../../persistence/file-native'
+import type { FileNativePersistence, ResourceWriteResult, StoredDocument, StoredResource } from '../../persistence/file-native'
 import { normalizeDecisionTable, type StoredDecisionTable } from './decision-table'
 import { normalizeExamples, type StoredExamples } from './examples'
 import { normalizeRuleExpression, type StoredRuleExpression } from './expression-format'
@@ -10,6 +10,7 @@ import { normalizeStoredNounType, type StoredNounType } from './noun-type'
 import { compareRules, rankBetween } from './rule-rank'
 import {
 	mapFragmentSlots,
+	FEATURE_CHAPTER_FIELD,
 	RULE_PARENT_FIELD,
 	SemanticValidationError,
 	validateSemanticData,
@@ -99,6 +100,8 @@ export type SemanticSource = Readonly<{
 		/** 每個資源檔的內容戳記（選用；名稱空間依它快取，`names.ts`）。 */
 		stamps?(): Promise<ReadonlyMap<string, string>>
 	}>
+	/** 章的清單（選用；`semantic/chapters.json`，D460）：檔案不存在或讀不懂時是 `undefined`。 */
+	chapters?(): Promise<StoredDocument | undefined>
 	/** Asset 的 ID 和中繼資料（選用；片段陣列的顯示用來認出指向 Asset 的引用，F-03，`fragment-display.ts`）。 */
 	assets?: Readonly<{
 		ids(): Promise<readonly string[]>
@@ -172,7 +175,8 @@ type Prepared = Readonly<{
  * 準備內容時由工具給的位置（F-01；11 §2）：建立 Rule 時配發的 `rank`；搬移時新的 `parent` 和 `rank`。給了就以它為準，呼叫端內容裡的
  * `parent`、`rank` 照檔頭的規則比對（搬移時批次寫入不把它們放進內容）。
  */
-export type SemanticPrepareOptions = Readonly<{ parent?: string; rank?: string }>
+/** 工具給的位置：Rule 的 `parent`、`rank`；Feature 的 `chapter`（`null` 是搬到「未分章」）、`rank`（D460）。 */
+export type SemanticPrepareOptions = Readonly<{ parent?: string; rank?: string; chapter?: string | null }>
 
 /** {@link prepareSemanticData} 的結果：正規化之後要寫的內容，以及把內容裡的位置換回呼叫端寫的位置的函式。 */
 export type PreparedSemanticData = Readonly<{ data: JsonObject; mapPath: (path: string) => string }>
@@ -211,6 +215,10 @@ function prepareWith(kind: SemanticResourceKind, input: unknown, current: Readon
 		if (data.uiNotNeeded === false) delete data.uiNotNeeded
 		if (data.normalizationNotNeeded === false) delete data.normalizationNotNeeded
 	}
+	if (kind === 'feature') {
+		const issues = featurePosition(data, input, current, options)
+		if (issues.length > 0) throw new SemanticValidationError('The Feature\'s position cannot be written as given.', issues)
+	}
 	// 片段陣列（F-03、F-06，`fragments.ts`）：讀取時加在引用片段上的輸出欄位忽略（21 §2：讀到的內容可以原樣寫回）。
 	Object.assign(data, mapFragmentSlots(kind, data, stripOutputFields))
 	// 寫入時省略的 `given` 等於空陣列（11 §2〔推得：D331〕）：在檢查之前補上，存檔一定有三段，省略和寫空陣列存成同樣的位元組。
@@ -246,6 +254,30 @@ function prepareWith(kind: SemanticResourceKind, input: unknown, current: Readon
  * Rule 的 `parent`、`rank`（檔頭「Rule 的位置」）：工具給的值優先；改寫時沒有給就沿用目前的值。呼叫端在內容裡寫的值要和最後的值
  * 相同，建立時不能寫 `rank`。
  */
+/**
+ * Feature 的 `chapter`、`rank`（11 §6「章」〔共識：D460〕，比照 Rule 的 `parent`、`rank`）：建立時不能寫 `rank`（工具配發），`chapter` 照
+ * 寫的；改寫時工具給的值優先，沒有給就沿用目前的值，呼叫端在內容裡寫的值要和最後的值相同，改位置用 `move`。
+ */
+function featurePosition(data: Record<string, unknown>, input: Readonly<Record<string, unknown>>, current: Readonly<{ data: JsonObject }> | undefined, options: SemanticPrepareOptions): Diagnostic[] {
+	const issues: Diagnostic[] = []
+	if (!current) {
+		if (Object.hasOwn(input, 'rank'))
+			issues.push({ code: 'semantic.rank_assigned_by_tool', path: '/rank', message: 'rank is assigned by the tool from the place (first, last, before or after a Feature of the same chapter); leave it out (11 §6, D460).' })
+		if (options.rank !== undefined) data.rank = options.rank
+		return issues
+	}
+	const given: Readonly<Record<string, string | undefined>> = { [FEATURE_CHAPTER_FIELD]: options.chapter === undefined ? undefined : options.chapter ?? '', rank: options.rank }
+	for (const key of [FEATURE_CHAPTER_FIELD, 'rank'] as const) {
+		const forced = given[key]
+		const value = forced === undefined ? current.data[key] : forced === '' ? undefined : forced
+		if (Object.hasOwn(input, key) && forced === undefined && input[key] !== value)
+			issues.push({ code: 'semantic.position_changed', path: `/${key}`, message: `${key} is the Feature's position; change it with op: move (to another chapter or another place), not with an update (11 §6, D460).` })
+		if (value === undefined) delete data[key]
+		else data[key] = value
+	}
+	return issues
+}
+
 function rulePosition(data: Record<string, unknown>, input: Readonly<Record<string, unknown>>, current: Readonly<{ data: JsonObject }> | undefined, options: SemanticPrepareOptions): Diagnostic[] {
 	const issues: Diagnostic[] = []
 	if (!current) {
