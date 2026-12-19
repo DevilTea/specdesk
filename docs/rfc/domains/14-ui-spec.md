@@ -22,14 +22,17 @@
 ## 2. 新工具的變動〔共識：D157、D158〕
 
 0. **View Spec 的 `decisions` 欄位移除**〔共識：D76〕：Decision 改成 resolve 留言串時的紀錄，跟著留言串歸檔（見 [27 審查](../cross-cutting/27-review.md)）。
-0. **Partition**〔共識：D51〕：每個 View 屬於一個 Partition；G1、字典、正式證據的渲染情境都依所屬 Partition 決定。
+0. ~~**Partition**〔共識：D51〕：每個 View 屬於一個 Partition；G1、字典、正式證據的渲染情境都依所屬 Partition 決定。~~
+0. **應用**（App，識別名稱 `app`）〔共識：D475〕：2026-12-19 取代 Partition。應用是 UI 模組的具名資源，有內部 ID，代表一個有畫面的前端，例如前台、後台管理介面；名稱照 D213、D238 的規則在 Workspace 內不重複（先做 NFKC 正規化、不分大小寫）。每個 View 屬於一個應用；每個應用最多指定一個 Design System，可以用多份字典（例如前後台共用的一份加上自己的一份），並選出正式證據的渲染情境。G1、字典、正式證據的渲染情境、切換 Design System 版本和修改字典的影響，都依所屬應用決定。
+   - 語意規格不分前後台，一律共用；前後台在 UI 以外的範圍用推的（[18](18-handoff.md) §2 第 0 步）〔共識：D475〕。
+   - 應用存在哪裡、用哪個 MCP 工具寫、屬於哪個權限分類，第 2 階段設計時定〔待討論〕。
 
-1. **`stage: exploration | formal`**：`formal` 的 View 必須使用所屬 Partition 的 Design System 的 widget（G1）。〔共識：D63〕不再限制「只有人能把 `stage` 改成 `formal`」：權威來自 merge，`stage` 只標示這個 View 必須遵守 G1 的不變式。
+1. **`stage: exploration | formal`**：`formal` 的 View 必須使用所屬 ~~Partition~~ 應用的 Design System 的 widget（G1）（2026-12-19 由 D475 修訂：Partition 改成應用）。〔共識：D63〕不再限制「只有人能把 `stage` 改成 `formal`」：權威來自 merge，`stage` 只標示這個 View 必須遵守 G1 的不變式。
 2. **關聯取代 `requirements`**：`realizes`（實現 Rule、Feature）、`illustrates`（Flow 是某個 Scenario 的互動版本，取代不透明的 `scenarioRef`）、~~`invokes`（動作呼叫某個 API operation）~~（2026-12-18 由 D463 修訂：`invokes` 拿掉，動作改用 `operation` 指向語意操作，見 §2.3）。見 [21 關聯](../cross-cutting/21-relations.md)。
 3. **View Spec 的新結構**〔共識：D103、D104〕：見 §2.1。原本「欄位先保留、加上 `{ "rule": <參照> }` 寫法」的過渡方案不再需要。
-4. **`feature` 標籤移除**〔共識：D158〕：對應 Feature 改用 `realizes` 指向 Feature；分組改用 Partition；要依 Feature 分組顯示時，從 `realizes` 反查。
+4. **`feature` 標籤移除**〔共識：D158〕：對應 Feature 改用 `realizes` 指向 Feature；分組改用 ~~Partition~~ 應用（2026-12-19 由 D475 修訂）；要依 Feature 分組顯示時，從 `realizes` 反查。
 5. ~~**結構修改改用 SourcePatch**〔共識：D158〕：uiux 現在的 `update_view_structure` 是整棵 IR 一起替換，新工具改成 patch，和草圖的 `update_sketch` 一致。~~ 2026-12-17 由 D445 修訂：結構修改用以 ID 指定 widget 的操作，整批原子套用，帶 `expectedRevision`，不整棵替換（見 §1）〔共識：D445〕。
-6. **i18n 綁定**：只剩 `{ "$i18n": key, "params": … }`，翻譯交給 renderer（見 [15 i18n](15-i18n.md)）。同時啟用 i18n 模組時，正式 View 的 i18n 欄位必須用 key（D49）；每個 View 屬於一個 Partition，只能引用該 Partition 字典裡的 key（D51、D53）。
+6. **i18n 綁定**：只剩 `{ "$i18n": key, "params": … }`，翻譯交給 renderer（見 [15 i18n](15-i18n.md)）。同時啟用 i18n 模組時，正式 View 的 i18n 欄位必須用 key（D49）；~~每個 View 屬於一個 Partition，只能引用該 Partition 字典裡的 key（D51、D53）。~~ 每個 View 屬於一個應用，引用的 key 要在所屬應用的某一份字典裡（D53；2026-12-19 由 D475 修訂）。
 7. **範例資料**〔共識：D91〕：Variant 可以引用範例資料，作為渲染時的資料，例如列表和表格的內容；預覽和正式證據都用它（見 [19](19-test-cases.md) §4）。
 
 ## 2.1 View Spec〔共識：D103–D105〕
@@ -83,9 +86,9 @@ Variant 新增 `description`：說明這個 Variant 呈現什麼狀態；資料�
 | `intent` | 改名為 `purpose`，拿掉套話 |
 | `interactionRules` | 語意部分改成 `realizes`，UI 部分拆成 `behaviors` |
 | `accessibility` | View 自己的部分改成 `aspect: accessibility` 的 `behaviors`；政策放 DESIGN.md；widget 類型的語意放 widget catalog |
-| `entryConditions` | 導覽改成結構性引用（見下方）；權限前提改成 `realizes` 對應的 Rule；Variant 說明搬到 `description`；渲染情境由 Partition 設定推導 |
+| `entryConditions` | 導覽改成結構性引用（見下方）；權限前提改成 `realizes` 對應的 Rule；Variant 說明搬到 `description`；渲染情境由 ~~Partition~~ 應用的設定推導（D475） |
 | `constraints` | 套話本身就是 G1 和 D49 的檢查；設計政策放 DESIGN.md 或 UI 的 Rule；建模說明放 `notes` |
-| `references` | 來源改用 `derivedFrom`；導覽改成結構性引用；分組用 Partition |
+| `references` | 來源改用 `derivedFrom`；導覽改成結構性引用；分組用 ~~Partition~~ 應用（D475） |
 | `requirements` | 改成 `realizes` |
 | `decisions` | 移除（D76） |
 
@@ -116,7 +119,7 @@ uiux 切換 Variant 時不重新載入 iframe：一份 iframe 文件就是一個
 ### 內建的根 widget（D107）
 
 - IR 的根節點固定是 specdesk 內建的 `View` widget，iframe 掛載的就是它。它負責：
-  - 接收渲染情境：viewport、主題、Locale、所屬 Partition 的字典（D102）；
+  - 接收渲染情境：viewport、主題、Locale、所屬 ~~Partition~~ 應用的字典（D102、D475）；
   - 套用 Variant 的狀態；
   - 把 widget 事件轉給 specdesk：導覽、Flow 轉場、Review 的釘選位置。
 - 切換 Variant、Locale、viewport、主題都透過訊息通道傳送（D101），不重新載入 iframe 文件。
@@ -138,7 +141,7 @@ uiux 切換 Variant 時不重新載入 iframe：一份 iframe 文件就是一個
 - 只支援單一父節點，不做「同時繼承兩個 Variant」的組合，避免合併規則變複雜。
 - `represents`（2026-12-18）見 §2.3〔共識：D469〕。
 - **同一個 View 裡的狀態轉換**：就是 D105 的導覽指向同 View 的另一個 Variant，等於 View 內建一個狀態機；Flow 是穿過這些狀態的使用者旅程。
-- **證據數量**：正式證據的組合是 Variant × Locale × viewport × 主題，大顆粒 View 會讓數量大增。轉場中的過渡狀態、只用來分組的節點可以設成不擷取；Partition 的渲染情境選擇（D52）也能縮小範圍。
+- **證據數量**：正式證據的組合是 Variant × Locale × viewport × 主題，大顆粒 View 會讓數量大增。轉場中的過渡狀態、只用來分組的節點可以設成不擷取；~~Partition~~ 應用的渲染情境選擇（D52、D475）也能縮小範圍。
 - **Review 錨點**：`{viewId, widgetId}` 可以再帶 Variant ID，表示留言指的是哪個狀態下的那個 widget（見 [27](../cross-cutting/27-review.md) §3）。
 - **草圖**：草圖底層也是 View（D68），Variant 用同樣的結構。
 - **dogfood 不轉換**：dogfood 只當參考資料（D162）；重寫 specdesk 自己的 UI 規格時，直接照大顆粒的切法撰寫（見 [26](../cross-cutting/26-packaging-migration.md) §3）。
@@ -167,14 +170,14 @@ exploration（草圖）──(轉正，Agent 在變更集裡執行)──► for
 
 原本在 17 章，2026-11-19 併入本章（D32）；審查和決策紀錄移到 [27 審查](../cross-cutting/27-review.md)。
 
-1. **必須擷取的組合**〔共識：D170；修訂 #491 的「每個 View 只要求一組」〕：每個正式 View 的 `capture` 沒有關掉的 Variant（D108）× 所屬 Partition 選用的 viewport 集合 × 主題集合 × Locale 集合。
-   - Locale 預設只有字典的預設 Locale，Partition 可以加選字典裡的其他 Locale；Partition 沒有指定字典時，只用一個不帶 Locale 的情境。
+1. **必須擷取的組合**〔共識：D170；修訂 #491 的「每個 View 只要求一組」〕：每個正式 View 的 `capture` 沒有關掉的 Variant（D108）× 所屬 ~~Partition~~ 應用選用的 viewport 集合 × 主題集合 × Locale 集合（2026-12-19 由 D475 修訂：Partition 改成應用）。
+   - ~~Locale 預設只有字典的預設 Locale，Partition 可以加選字典裡的其他 Locale；Partition 沒有指定字典時，只用一個不帶 Locale 的情境。~~ 2026-12-19 由 D475 修訂：一個應用可以用多份字典，應用的 Locale 集合（包括預設 Locale）怎麼組成，第 2 階段 i18n 設計時定〔時機已定：D475〕；應用沒有用任何字典時，只用一個不帶 Locale 的情境〔推得：D170、D475〕。
    - G2 的「正式證據是最新的」檢查的就是這個集合裡每一張都存在而且沒有過期（第 5 點）。
    - **擷取**：有 `ui.write` 的人或 Agent token，可以對變更集、長期分支或 tag 觸發擷取。擷取不算內容寫入，不進變更集。
    - **重用**：證據以渲染輸入的摘要（第 5 點）為鍵；merge 之後輸入沒有改變，就直接沿用變更集裡擷取的結果。
    - 自動擷取列入 [backlog](../backlog.md)。
 2. **證據的 i18n**〔共識：D157〕：Locale 切換交給 renderer 後，截圖本身就是翻譯後的畫面，不再另外存翻譯內容（見 [15 i18n](15-i18n.md)）。
-3. **viewport 和主題**〔共識：D33、D52〕：定義由 Design System 套件宣告；正式渲染組合由 View 所屬的 Partition 選用（見 [13 Design System](13-design-system.md)）。
+3. **viewport 和主題**〔共識：D33、D52〕：定義由 Design System 套件宣告；正式渲染組合由 View 所屬的 ~~Partition~~ 應用選用（2026-12-19 由 D475 修訂；見 [13 Design System](13-design-system.md)）。
 4. **儲存**〔共識：D61〕：證據維持衍生資料，不進 Git；release 需要凍結時，由快照指令當場渲染（見 [28 Release 快照](../cross-cutting/28-release-snapshot.md)）。
 5. **過期判斷**〔共識：D159〕：證據記錄擷取時所有渲染輸入的摘要，任何一項改變就算過期。G2 的「正式證據是最新的」就靠這項判斷（見 [01](../01-lifecycle.md) §3）。2026-12-18 由 D472 修訂：正式證據過期是 E 級的覆蓋缺口，預設不擋 G2，可以由 Workspace 設定改成擋。
 
@@ -182,8 +185,8 @@ exploration（草圖）──(轉正，Agent 在變更集裡執行)──► for
    | --- | --- |
    | View 本身 | View 和 Variant 的 revision（含 Variant 繼承來的部分，D108） |
    | 引用的資料 | 引用到的範例資料、Asset 的 revision |
-   | 文字 | 所屬 Partition 字典裡，渲染時交給 renderer 的內容（D102） |
-   | Design System | 所屬 Partition 指定的 Design System 版本 hash（D30） |
+   | 文字 | 所屬 ~~Partition~~ 應用的字典裡，渲染時交給 renderer 的內容（D102、D475） |
+   | Design System | 所屬 ~~Partition~~ 應用指定的 Design System 版本 hash（D30、D475） |
    | 渲染情境 | viewport、主題、Locale |
    | specdesk 自己的部分 | 內建的 `View` widget 等 specdesk 提供的渲染部分的版本（D107） |
 

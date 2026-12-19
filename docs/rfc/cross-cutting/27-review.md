@@ -35,8 +35,9 @@
       - 依節點列出留言串時，`{node: <Scenario ID>}` 列出 Scenario 本身和它所有列上的留言串，資料庫裡的和已經歸檔的一致；帶 `row` 才只列那一列〔共識：D382〕
   - `{topicId}`：主題，用來承載待確認問題〔共識：D65〕
   - `{changeSetId}`：對整個變更集留言，例如「這批改動方向不對」〔共識：D77〕
-  - `{resourceId}`：通用錨點，給上面沒有專用寫法的資源，例如 Flow、API 契約文件、測試案例、範例資料、Design System、字典、Partition。D76 規定 Decision 可以錨定在任何資源上，所以需要這個通用寫法〔推得：D76〕
-    - Partition 現在錨不到：它放在 Workspace 設定裡、不在衍生索引，`{resourceId}` 找不到它（`review.anchor_not_found`）。等 `{scope:"workspace"}` 錨點做的時候和 Workspace 設定裡的其他內容一起處理，不另外讓 `{resourceId}` 認得 Partition〔共識：D424〕
+  - `{resourceId}`：通用錨點，給上面沒有專用寫法的資源，例如 Flow、API 契約文件、測試案例、範例資料、Design System、字典、~~Partition~~ 應用（2026-12-19 由 D475 修訂）。D76 規定 Decision 可以錨定在任何資源上，所以需要這個通用寫法〔推得：D76〕
+    - ~~Partition 現在錨不到：它放在 Workspace 設定裡、不在衍生索引，`{resourceId}` 找不到它（`review.anchor_not_found`）。等 `{scope:"workspace"}` 錨點做的時候和 Workspace 設定裡的其他內容一起處理，不另外讓 `{resourceId}` 認得 Partition〔共識：D424〕~~ 2026-12-19 由 D475 修訂：Partition 拿掉，D424 不再適用。應用是有內部 ID 的具名資源，可以用 `{resourceId}` 錨定〔推得：D76、D475〕。
+      - 怎麼做到（例如讓衍生索引認得應用）取決於應用存在哪裡（[14](../domains/14-ui-spec.md) §2），第 2 階段設計時定〔待討論〕
   - `{apiId, operationId}`：API 契約裡的某個 operation，寫法和 D80 的 operation 引用相同〔共識：D155〕
   - `{dictionaryId, key}`：字典裡的某個 key，用來針對某一句文案留言〔共識：D155〕
 - 錨點一律用內部 ID（D57），不論內容在哪個分支都穩定；內容被軟刪除後，錨點仍然解析得到（D58）〔共識：D73〕。

@@ -74,7 +74,7 @@
 | [12-wireframes.md](domains/12-wireframes.md) | 線框草圖（Agent 畫的低保真草圖） |
 | [13-design-system.md](domains/13-design-system.md) | Design System（DESIGN.md、tokens、widgets、主題、viewport、Design System 套件） |
 | [14-ui-spec.md](domains/14-ui-spec.md) | 正式 UI 規格（View、Variant、Flow、渲染證據） |
-| [15-i18n.md](domains/15-i18n.md) | 多語系（選配模組；具名字典，由 Partition 指定） |
+| [15-i18n.md](domains/15-i18n.md) | 多語系（選配模組；具名字典，由 ~~Partition 指定~~ 應用選用，D475） |
 | [16-api-contract.md](domains/16-api-contract.md) | API 契約（OpenAPI） |
 | [18-handoff.md](domains/18-handoff.md) | 實作交接（Implementation Context） |
 | [19-test-cases.md](domains/19-test-cases.md) | 測試案例（選配模組）與範例資料 |

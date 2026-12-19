@@ -274,6 +274,18 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
   - 不加寫入時必填的欄位（D457 第 (5) 點）。替 Feature 填章、替 Scenario 補 `eventPath` 和名詞引用是 homelab 用變更集做的內容工作，不在這一項。
   - 排程：owner 沒有直接指定；B1 那一項寫的順序是 B1 → 範例的目標、命中和斷言 → 這一項。不屬於第 1 階段的工作項目。
 - 交接的自選材料（D458，18 §1、§2「材料種類」）：交接改成「取用規格材料」，呼叫時可以指定要哪幾類材料（例如 Rule、Scenario、Lifecycle、名詞和定義、Decision、範例資料、readiness），沒有指定時照現在的展開規則全給；範圍、`pinned`、摘要加 `uri`、分頁不變。~~工具改名、參數的形狀、只選部分材料時 `pinned` 怎麼記、`get_test_basis` 要不要併進來，做這一項時再定（D458 第 (3) 點）。~~ 2026-12-18 由 D461 定了：工具改名為 `get_spec_materials`、選填的參數 `materials`、`pinned` 只記選到的材料、不另外做 `get_test_basis`（18 §1、§2）。實作的起點（main `c713444`）：`get_implementation_context` 的展開規則固定，沒有挑材料種類的參數（`src/mcp/tools.ts`）。排程：owner 沒有指定，計畫和 Issue 都沒有寫它和其他項目的先後（handoff §2.1 第 16 點）。不屬於第 1 階段的工作項目。
+- 拿掉核心的 Partition（D475 (7)；20 §5、§6，18 §2）：拿掉 Workspace 設定的 `partitions`、初始化建立的 `default`、取用材料的 Partition 範圍，以及相關的測試和 MCP 工具描述。應用本身跟著第 2 階段的 UI 模組做（[phase-2](phase-2.md) P2-01），不在這一項。驗收條件照 20 §5、§6 和 D475 (8) 推：初始化之後的 Workspace 設定沒有 `partitions`；`add_partition`、`rename_partition`、`remove_partition` 這三種操作不再接受；錯誤代碼和訊息裡沒有 Partition；`schemaVersion` 維持 1，沒有升級程式；`specdesk-spec` 的 `partitions` 拿掉之後，homelab 照常讀得到設定。
+  - 實作的起點（main `8489bb16`，`grep -rn -i partition src/ server/ app/ bin/ tests/`）：
+    - Workspace 設定：`src/platform/workspace/settings.ts` 的 `partitions` 欄位（`PartitionEntry` :74、:85，`DEFAULT_PARTITION_NAME` :116）、初始化建立 `default`（:173、:183）、驗證和 `workspace.no_partition` 等錯誤（:210、:274–:287）、`add_partition`／`rename_partition`／`remove_partition`（`SETTINGS_CHANGE_OPS` :370、`applySettingsChange` :376 起）、名稱正規化（:469–:487、:599–:601）；檔頭註解 :9、:25、:30。
+    - 伺服器：`src/server/projects/workspace-settings.ts` 回傳的 `partitionId`、`assignedPartitionIds`（:155–:158、:781–:825），註解 :51、:82；`src/server/workspace-settings-http.ts:27` 的回應說明；`src/domain/workspace/schema.ts:12` 的註解。
+    - MCP 工具描述：`src/mcp/tools.ts:321`（Workspace 配置工具列了三種 Partition 操作）、:612（範例資料「belongs to no Partition」）、:683（主題「belongs to no Partition」）。
+    - 取用材料的 Partition 範圍：程式沒有做，範圍只接受 Feature、Rule、Scenario、Lifecycle；只有 `src/platform/handoff/expansion.ts:14` 的註解提到。
+    - 只在註解或訊息提到：`src/platform/topics/topic.ts:23、:74` 和 `src/platform/fixtures/fixture.ts:13、:52`（拒絕 `partitionId` 欄位的訊息）、`src/platform/semantic/traceability-view.ts:27–:28`、`app/components/spec/SpecTraceabilityMatrix.vue:24`、`src/server/projects/reviews.ts:69`（D424 的錨點說明）。
+    - Workbench 文案：`app/i18n/locales/zh-TW.json`、`en-US.json` 的 `workspace.*partition*` 錯誤訊息（zh-TW :230–:247）和範例資料、主題的 `unknown_field`（:751、:774）；`tests/support/i18n-allowlist.mjs:52–:53` 的「Partition」例外。
+    - skill：`skills/specdesk-semantic-spec/authoring.md:179`（介面 Feature 標 `uiNotNeeded` 的指引提到 Partition 分配，D407 之後改成應用）。
+    - 測試：`tests/support/workspace-layout.ts`（`TEST_DEFAULT_PARTITION_ID` :49–:50）、`tests/fixtures/workbench-workspace/workspace.json`；用到 `partitions` 最多的是 `tests/workspace-settings.test.ts`（43 處）、`tests/platform-projects-workspace-config.test.ts`（27）、`tests/platform-projects-change-sets-write-recovery.test.ts`（27）、`tests/platform-projects-change-sets-backup-recovery.test.ts`（19）、`tests/platform-projects-change-sets-basics.test.ts`（15）、`tests/platform-projects-change-sets-signed-backups.test.ts`（15）、`tests/platform-projects-change-sets-divergence.test.ts`（12），另外十幾個檔案各 1–6 處。
+  - 已經初始化的 Workspace（例如 homelab 的 `specdesk-spec`）的 `workspace.json` 帶著 `partitions`，設定的驗證只收認得的欄位（`settings.ts:210`）：照 D475 (8)，`schemaVersion` 維持 1、不寫升級程式（D112、D162）；由一次性的腳本，或 homelab 的 Agent 開變更集，拿掉 `specdesk-spec` 的 `partitions`。設定照舊只收認得的欄位，所以新版部署到 homelab 之前或同時要拿掉，否則新版讀不到這份設定（推論，沒有實際試過）。
+  - 排程：在「交接的自選材料」（#269）之後、「建模擴充」之前（D475 (7)）。狀態：還沒開始。不屬於第 1 階段的工作項目。
 - 建模擴充（D463–D468、D471、D472；D473 排程；設計見 [research/modeling-extension](../rfc/research/modeling-extension.md) §11）：把規格裡有檢查價值的部分建模，並統一問題擋在哪個階段。每一步是一個工作項目，各自一個 PR、附回歸測試，驗收條件照 RFC 和設計文件的例子推；工作量排進來時逐項估。順序：
   0. 分級統一（D472，21 §4「問題的分級」）：寫入時只拒絕 A 級，B 級改由 validate 擋 merge；merge 擋新造成的已知矛盾（和目標分支 merge 前的狀態比，比對方式同 D459）；覆蓋缺口的 Workspace 設定；設計 §13.4 列的程式和條文修正。後面每一步的新檢查都照這套分級，所以先做。
   1. 型別（D465、D466、D467 的型別，11 §2「`type` 的寫法」）：`duration`、`instant`、`text`、`set`，涵蓋 bedrock/expression、名詞的型別、MCP、例子表、範例資料；同時量集合的證明規模（36 個值的逐值運算、`count`）。
@@ -283,7 +295,7 @@ W-03、W-06、W-07、W-05、W-08 和 S-01 全部完成之後才繼續：~~P1-02~
   5. 例子表的結果和 after（D464，11 §2「受測的操作和結果」）：`{ outcome }`、`{ after }` 欄，接 D455 的報告。
   6. Lifecycle 的接合（D463 第 (4) 點，11 §7.4）：結果觸發事件、`whenUnavailable`、`creates`、由操作推出 guard 的區域、guard 抽象的「值會被操作改」標記。
   7. 結論衝突的比對（D464 第 (2) 點）。
-  8. skill 和規格的改寫：skill 的寫法（集合、時間、文字、非功能需求 D471、操作）；`specdesk-spec` 裡受影響的章節開新的變更集改寫（79 條平台 Rule、token、13 章的跨章名詞、D262 的權限矩陣）。
+  8. skill 和規格的改寫：skill 的寫法（集合、時間、文字、非功能需求 D471、操作）；`specdesk-spec` 裡受影響的章節開新的變更集改寫（79 條平台 Rule、token、13 章的跨章名詞、D262 的權限矩陣）。D463–D475 改到已轉移章節的內容也在這一步一起同步，清單見 [spec-migration-record.md](spec-migration-record.md) §4.7（D475 (9)）。
   - 不在這一項：D469、D470 和 API operation 的對應（D463 第 (5) 點）跟著第 2 階段的 UI、i18n 模組（[phase-2](phase-2.md) P2-06、P2-08–P2-10）和第 4 階段的 API 模組實作。
   - 排程：在 Issue #263–#269 之後（D473）。狀態：還沒開始。不屬於第 1 階段的工作項目。
 

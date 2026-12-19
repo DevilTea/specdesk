@@ -20,9 +20,9 @@
 | # | 問題 | 章節 |
 | --- | --- | --- |
 | B1 | ~~tokens 在 Design System 套件 manifest 裡的格式~~：DTCG 2025.10（D40） | [13](domains/13-design-system.md) |
-| B2 | ~~一個 Workspace 能有幾套 Design System~~：可以有多個，每個 Partition 最多指定一個（D52，修訂 D37） | [13](domains/13-design-system.md) |
-| B3 | ~~viewport 和主題搬進 Design System~~：定義放進 Design System 套件（D33），正式證據的渲染情境由各 Partition 選用（D52） | [13](domains/13-design-system.md) |
-| B4 | ~~G1 的「可用」條件~~：目前使用的 Design System 版本通過 manifest 驗證，而且所有範例都能渲染（D38；D52 改成以 Partition 為單位） | [13](domains/13-design-system.md) |
+| B2 | ~~一個 Workspace 能有幾套 Design System~~：可以有多個，每個 Partition 最多指定一個（D52，修訂 D37）（2026-12-19 由 D475 改成每個應用） | [13](domains/13-design-system.md) |
+| B3 | ~~viewport 和主題搬進 Design System~~：定義放進 Design System 套件（D33），正式證據的渲染情境由各 Partition 選用（D52）（2026-12-19 由 D475 改成各應用） | [13](domains/13-design-system.md) |
+| B4 | ~~G1 的「可用」條件~~：目前使用的 Design System 版本通過 manifest 驗證，而且所有範例都能渲染（D38；D52 改成以 Partition 為單位）（2026-12-19 由 D475 改成以應用為單位） | [13](domains/13-design-system.md) |
 | B5 | ~~還需要「複製元件到產品」的指令嗎~~：不再提供（D39） | [13](domains/13-design-system.md) |
 | B6 | ~~i18n 字典由誰管、放在哪裡~~：由 specdesk 管理（D45），資料模型見 D53。原本的選項：工具用中立格式，或直接讀寫產品的字典檔，或完全不碰（傾向後者的第二項：讀寫產品字典檔）。結論也會決定 i18n 是否改成跨區塊機制（A3）。注意：讀寫產品字典檔和「變更集只能改 Workspace 目錄」衝突 | [15](domains/15-i18n.md) |
 | B7 | ~~renderer 要不要把框架的 missing 事件回報給工具~~：做成選用能力（D48） | [15](domains/15-i18n.md) |
@@ -32,19 +32,19 @@
 | B11 | ~~tokens、主題、DESIGN.md、viewport 放在 kit 裡，還是由 specdesk 管理~~：都放在 Design System 套件裡（D33） | [13](domains/13-design-system.md) |
 | B12 | ~~上傳的 Design System 套件程式碼怎麼和 Workbench 隔離~~：同一個主機上用 opaque origin、CSP 和不靠 cookie 的預覽資源隔離（D101） | [13](domains/13-design-system.md) |
 | B13 | ~~外部唯讀字串來源~~：第一版不做，已列入 [backlog](backlog.md)（D45） | [15](domains/15-i18n.md) |
-| B14 | ~~交給 renderer 的字典只有目前的 Locale，還是同時給預設 Locale~~：所屬 Partition 字典的所有 Locale（D102） | [15](domains/15-i18n.md) |
-| B15 | ~~未來是否讓每個使用端指定自己的 Design System~~：每個 Partition 最多指定一個 Design System（D51、D52） | [13](domains/13-design-system.md)、[15](domains/15-i18n.md) |
+| B14 | ~~交給 renderer 的字典只有目前的 Locale，還是同時給預設 Locale~~：所屬 Partition 字典的所有 Locale（D102）（2026-12-19 由 D475 改成所屬應用使用的字典） | [15](domains/15-i18n.md) |
+| B15 | ~~未來是否讓每個使用端指定自己的 Design System~~：每個 Partition 最多指定一個 Design System（D51、D52）（2026-12-19 由 D475 改成每個應用） | [13](domains/13-design-system.md)、[15](domains/15-i18n.md) |
 
 ## C. 前段流程
 
 | # | 問題 | 章節 |
 | --- | --- | --- |
-| C1 | ~~想法要不要獨立成區塊，還是和草圖主題合併~~：主題是核心的獨立資源，草圖屬於 Partition（D64） | [10](domains/10-ideas.md) |
+| C1 | ~~想法要不要獨立成區塊，還是和草圖主題合併~~：主題是核心的獨立資源，草圖屬於 Partition（D64）（2026-12-19 由 D475 改成草圖屬於應用） | [10](domains/10-ideas.md) |
 | C2 | ~~待確認問題用獨立清單，還是 Review thread~~：用錨定在主題上的 Review thread（D65） | [10](domains/10-ideas.md) |
 | C3 | ~~Gherkin 要不要支援中文關鍵字~~：內部不帶語言，匯出時選擇（D66） | [11](domains/11-semantic-spec.md) |
 | C4 | ~~語意節點撰寫工具的粒度~~：批次寫入工具加上聚焦的讀取工具（D67） | [11](domains/11-semantic-spec.md) |
 | C5 | ~~草圖要不要支援 Variant（建議要）~~：支援（D68） | [12](domains/12-wireframes.md) |
-| C6 | ~~草圖轉正的 edge case~~（D94）：找不到對應 widget、部分轉正、Variant 和 Flow 一起轉正、被換掉的 widget 上的留言、抽出的 key 衝突、Partition 沒有可用的 Design System、並行修改 | [12](domains/12-wireframes.md) |
+| C6 | ~~草圖轉正的 edge case~~（D94）：找不到對應 widget、部分轉正、Variant 和 Flow 一起轉正、被換掉的 widget 上的留言、抽出的 key 衝突、Partition 沒有可用的 Design System、並行修改（2026-12-19 由 D475 把 Partition 改成應用） | [12](domains/12-wireframes.md) |
 
 ## D. 正式規格、審查、交接、API
 

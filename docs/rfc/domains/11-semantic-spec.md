@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | Story | title、actor、goal、value | 自己的檔案 |
 | Feature | title、summary；~~選填的 `mainScenario`（D436）~~ 選填的關鍵情境清單 `keyScenarios` 和所屬的章 `chapter`；由工具配發的 `rank`（D457~~，欄位名稱和存法設計時定~~；欄位見 D460） | 自己的檔案；~~Rule 內嵌在裡面~~ Rule 各自一個檔案（D321） |
-| Rule | statement；「不需要 UI」標示（D84，UI 模組的需求覆蓋用；多個 Partition 時的寫法見 D334）；~~領域定義標示 `definition`（D280）~~（D321 拿掉）；選填的 `constrains`（D336，原本只有 Clause 有）；選填的 `decisionTableExample`（D440） | ~~內嵌在 Feature~~ 自己的檔案，帶 `parent` 和 `rank`（D321） |
+| Rule | statement；「不需要 UI」標示（D84，UI 模組的需求覆蓋用；多個 ~~Partition~~ 應用時的寫法見 D334、D407；2026-12-19 由 D475 修訂）；~~領域定義標示 `definition`（D280）~~（D321 拿掉）；選填的 `constrains`（D336，原本只有 Clause 有）；選填的 `decisionTableExample`（D440） | ~~內嵌在 Feature~~ 自己的檔案，帶 `parent` 和 `rank`（D321） |
 | Scenario | title、~~Gherkin 步驟~~ `given`、`when`、`then` 三段步驟（D331，見下方「內部模型和 Gherkin 分開」）；引用的範例資料（D91） | ~~`.feature` 檔，一個檔案可以放多個~~ 自己的檔案（D59） |
 | ~~Contract~~ | ~~title、summary~~ | ~~自己的檔案；Clause 各自一個檔案（D321）~~（D336：Contract 拿掉，改寫成 Feature） |
 | ~~Clause~~ | ~~statement~~ | ~~自己的檔案，帶 `parent` 和 `rank`（D321）~~（D336：Clause 拿掉，改寫成 Rule） |
@@ -190,7 +190,7 @@
   - **2026-12-08 由 D336 改寫**〔共識：D336〕：Contract 和 Clause 拿掉，D260 的兩種用法都寫成 Feature 的 Rule：
     1. OpenAPI 表達不了的外部契約（CLI、檔案格式、SDK 介面、事件，D141）寫成介面 Feature（例如「MCP 介面」「commit trailer 格式」）的 Rule。HTTP 介面的形狀照舊寫在 OpenAPI；schema 表達不了的 HTTP 行為約束寫成 Rule，~~用 `governedBy` 指向 operation~~（2026-12-18 由 D463 修訂：Rule 錨在語意操作上，API operation 宣告它實現的語意操作）（見 [16](16-api-contract.md)）。
     2. 同時適用於多個 Feature 的義務，寫成所屬 Feature 或共用政策 Feature 的 Rule，用 `constrains` 連到其他 Feature 或 Rule。
-  - 介面 Feature 的 Rule 在 D334 的 Partition 分配設計完成之前標「不需要 UI」（`uiNotNeeded`）：這是撰寫指引，寫進 skill（P1-29、W-03j），不是機械檢查的規則〔共識：D336〕。
+  - 介面 Feature 的 Rule 在 D334 的 ~~Partition~~ 應用分配（D407；2026-12-19 由 D475 修訂：Partition 改成應用）做好之前標「不需要 UI」（`uiNotNeeded`）：這是撰寫指引，寫進 skill（P1-29、W-03j），不是機械檢查的規則〔共識：D336〕。
   - 依據是 F-B6 的對照：uiux dogfood 的 430 條 Clause 有 90% 自己寫範圍，互轉從來沒有發生；S 模型表達不了「某個 Feature 自己的規則又約束別的 Feature」，範圍擴大要互轉，繼承的範圍改變也不進 Impact（[F-00 設計提案](../research/f00-foundation.md) §7）〔背景〕。
 - **領域定義和非功能需求**〔共識：D267〕：
   - ~~dogfood 期間，領域定義寫成定義類的 Rule，集中在一個 Feature，加上一個最小的標示，讓覆蓋排除這些 Rule（§6）。~~
@@ -283,12 +283,12 @@
 | 畫面 | 內容 | 用途 |
 | --- | --- | --- |
 | 大綱樹 | ~~Story → Feature → Rule；Contract → Clause（D336 拿掉）；Scenario 列在它 `demonstrates` 的節點底下~~ 2026-12-18 由 D457 修訂：使用者目標 → 章 → Feature → Rule，加上附錄；Scenario 改從 Feature 頁看（下面「規格大綱」） | 瀏覽和撰寫時掌握整體結構 |
-| 追溯矩陣 | 每條 Rule~~（和 Clause）~~一列，欄位是 `demonstrates` 它的 Scenario、`realizes` 它的 View 或 Flow、~~`governedBy` 的 API operation~~（2026-12-18 由 D463 修訂：錨定的語意操作和實現它的 API operation）、`verifies` 它的測試案例；空格就是缺口，和 D84 的需求覆蓋、測試依據覆蓋用同一份計算 | 審查和 G2 前找缺口；可以用 Feature、Partition 篩選 |
+| 追溯矩陣 | 每條 Rule~~（和 Clause）~~一列，欄位是 `demonstrates` 它的 Scenario、`realizes` 它的 View 或 Flow、~~`governedBy` 的 API operation~~（2026-12-18 由 D463 修訂：錨定的語意操作和實現它的 API operation）、`verifies` 它的測試案例；空格就是缺口，和 D84 的需求覆蓋、測試依據覆蓋用同一份計算 | 審查和 G2 前找缺口；可以用 Feature~~、Partition~~ 篩選（2026-12-19 由 D475 修訂：語意節點不分前後台；啟用 UI 模組之後要不要能用應用篩選，第 2 階段設計時定〔時機已定：D116〕） |
 | 局部關聯圖 | 以一個節點為中心，畫出一到兩層的關聯和結構性引用 | 看某條 Rule 或某個 View 牽動哪些資源；和 Impact（[21](../cross-cutting/21-relations.md) §5）共用衍生索引 |
 
 - 不做全域關聯圖：節點一多就無法閱讀。
 - 沒啟用的模組，追溯矩陣不顯示對應的欄位（D46）。
-- 第 1 階段 Workbench 的這三種畫面（W-03i1）〔推得：D46、D84、D142〕：都要明確指定來源（長期分支，或開啟中變更集的預覽），畫面寫出讀的 commit。追溯矩陣只能用 Feature 篩選：第 1 階段的語意節點沒有 Partition 欄位。局部關聯圖列出索引裡所有的關係和有索引的資源，畫面一次最多列 30 個節點（讀取本身預設 80、上限 200），超過時寫明；語意規格以外的資源和不存在的目標只列出來。細節見 [plan/handoff](../../plan/handoff.md) §1.2。
+- 第 1 階段 Workbench 的這三種畫面（W-03i1）〔推得：D46、D84、D142〕：都要明確指定來源（長期分支，或開啟中變更集的預覽），畫面寫出讀的 commit。追溯矩陣只能用 Feature 篩選：~~第 1 階段的語意節點沒有 Partition 欄位~~ 語意節點不分前後台（2026-12-19 由 D475 修訂）。局部關聯圖列出索引裡所有的關係和有索引的資源，畫面一次最多列 30 個節點（讀取本身預設 80、上限 200），超過時寫明；語意規格以外的資源和不存在的目標只列出來。細節見 [plan/handoff](../../plan/handoff.md) §1.2。
 - 第 1 階段 Workbench 節點檢視的結構化內文（W-03i2）〔推得：D306、D328、D360〕：公式和 Predicate「在例子上的值」是把這條 Rule 自己的定義，用求值走到它的每一列例子的輸入算一次，最多 100 列；spec mutation 是畫面上按了才算的讀取，不放進 validate；決策表的區域最多列 20 個方塊、每一類最多 50 組，都帶實際的總數；狀態圖是輔助，同樣的內容另外用表格完整列出。細節見 [plan/handoff](../../plan/handoff.md) §1.2。
 - **規格大綱**〔共識：D457〕：修訂上表的大綱樹。
   - 最前面是「使用者目標」區，列出 Story，每個 Story 連到它推動（`motivates`）的 Feature。

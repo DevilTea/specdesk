@@ -58,7 +58,7 @@ owner 另外確認了 Variant 的定義：Variant 從外部設定 widget 的 sta
 
 ### 0.4 擴充後的種類和關係
 
-這一節照 [02](../02-domain-map.md) §1 的分層，列出和這次擴充有關的資源、名詞型別、關係和結構性引用；沒有變動的既有結構性引用（Rule 的 `parent`、statement 和名詞 `definition` 的引用、決策表的儲存格、Partition 的 Design System 和字典、測試案例的步驟等）不列。「新」是這份設計加的，「改」是這份設計改的。
+這一節照 [02](../02-domain-map.md) §1 的分層，列出和這次擴充有關的資源、名詞型別、關係和結構性引用；沒有變動的既有結構性引用（Rule 的 `parent`、statement 和名詞 `definition` 的引用、決策表的儲存格、Partition 的 Design System 和字典（2026-12-19 由 D475 改成應用的 Design System 和字典）、測試案例的步驟等）不列。「新」是這份設計加的，「改」是這份設計改的。
 
 **資源和元素**
 
@@ -348,7 +348,7 @@ D455 的三個驗收情境都寫得出來：
   - `forall(list, 對每一筆的 Predicate)`、`exists(...)`、`count(list, where)`。
   - 沿 ref 讀對方的欄位，例如 `w.view.partition.designSystem`。
 - 參照完整性：ref 一定要指到存在的那一筆。範例資料和例子列違反時是 validate error，D333 的「值符合名詞」包括這一條。
-- 寫得出的例子：「View 的 widget 都來自 Partition 的 Design System」寫成 `forall(widgets, w => w.designSystem = w.view.partition.designSystem)`（`01a28647`）。
+- 寫得出的例子：「View 的 widget 都來自 Partition 的 Design System」寫成 `forall(widgets, w => w.designSystem = w.view.partition.designSystem)`（`01a28647`）。2026-12-19：D475 拿掉 Partition、改成應用，這個例子現在讀成「View 的 widget 都來自應用的 Design System」，`partition` 讀成 `app`。
 - 證據層級照實標（owner 的選擇）：
   - 例子列一律精確求值，到 `examples`。
   - PBT 產生符合參照完整性的資料，可以到 `sampled`。

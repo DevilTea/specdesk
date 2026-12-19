@@ -58,7 +58,7 @@
 | 關卡 | 位置 | 條件 | 為什麼 |
 | --- | --- | --- | --- |
 | G0 | 建立專案時 | 專案管理者設定好 repo 遠端和認證，服務 clone 完成就算通過（D25、D117、D181，見 [23 Git](cross-cutting/23-git-team-server.md)、[29](cross-cutting/29-platform-accounts.md)）；接著用初始化變更集完成初始化流程（D56，見 [20](cross-cutting/20-storage-identity.md)） | 所有寫入都要落在變更集、經過 merge，沒有 repo 就無法運作 |
-| G1（UI 模組） | 任何 `stage: formal` 的 View | 只能使用所屬 Partition 的 Design System 的 widget；那個 Design System 的目前版本要通過 manifest 驗證，而且所有範例都能渲染（D38、D52）。寫入時只產生診斷，merge 時才擋（D81） | 正式 View 的 widget 必須來自 Design System。沒有它，畫出來的就只是草圖 |
+| G1（UI 模組） | 任何 `stage: formal` 的 View | 只能使用所屬 ~~Partition~~ 應用的 Design System 的 widget；那個 Design System 的目前版本要通過 manifest 驗證，而且所有範例都能渲染（D38、D52）（2026-12-19 由 D475 修訂：Partition 改成應用）。寫入時只產生診斷，merge 時才擋（D81） | 正式 View 的 widget 必須來自 Design System。沒有它，畫出來的就只是草圖 |
 | 核准、merge | 變更集 → 長期分支；長期分支 → 長期分支（分支合併，D83） | 由人執行，通過合併前的限制（見 [22 核准](cross-cutting/22-access-approval.md)） | 權威只來自 merge，確保人看過 Agent 寫的內容（D22）；核准和 merge 是兩個動作（D124） |
 | G2 | 正式交付之前 | 見下方「G2」（D84） | 交給 Developer Agent 的必須是一致、完整的規格 |
 | （轉正） | 草圖 → 正式 UI | Agent 在變更集裡執行原子轉正（D63），只在資料完整性出問題時拒絕；merge 時由人審查，轉正的草圖上不能有開著的留言串（D94，見 [12](domains/12-wireframes.md) §3.1） | 權威只來自 merge；轉正後的 View 必須遵守 G1 |
@@ -84,16 +84,16 @@
   | 正式證據是最新的：擷取時的渲染輸入都沒有改變（D159，見 [14](domains/14-ui-spec.md) §4）（2026-12-18 由 D472 修訂：正式證據過期是 E 級，預設不擋，可以由 Workspace 設定改成擋） | UI |
   | 沒有違反 G1 的 View（已 merge 的內容通常已由 D81 保證，只有繞過 specdesk 直接改檔案時才會出現，見 [23](cross-cutting/23-git-team-server.md) §4） | UI |
   | 範圍內的 Flow 只能連到正式 View（D94）（F 級，D472） | UI |
-  | 正式 View 的 i18n 欄位都用 key，而且 key 都在所屬 Partition 字典的預設 Locale 裡（D49、D53、D160）（直接寫文字是 F 級，key 不在字典裡是 B 級，D472） | UI 加 i18n |
+  | 正式 View 的 i18n 欄位都用 key，而且 key 都在所屬 ~~Partition 字典~~ 應用的某一份字典的預設 Locale 裡（D49、D53、D160；2026-12-19 由 D475 修訂：Partition 改成應用，一個應用可以用多份字典）（直接寫文字是 F 級，key 不在字典裡是 B 級，D472） | UI 加 i18n |
   | i18n 的變數（manifest 宣告 ICU MessageFormat 時）：用了沒宣告的變數、`select` 分支不是 enum 值、`plural` 綁非數值名詞是 B 級；語系漏了宣告的變數、`select` 沒涵蓋 enum 值又沒有 `other` 是 C 級（2026-12-18，D470、D472，見 [15](domains/15-i18n.md)） | UI 加 i18n |
   | 其他 Locale 沒有缺少翻譯；是否列為阻擋條件，由 Workspace 設定決定，預設只提示（D160，見 [15](domains/15-i18n.md) §4）（E 級，D472） | UI 加 i18n |
-  | 需求覆蓋：範圍內每條 Rule 都有 View 實現它，或標示「不需要 UI」；~~標成領域定義（`definition: true`）的 Rule 不算（D280）~~ 領域定義是名詞節點，不是 Rule（D321）。uiux 的 `dogfood:check` 已經有這項檢查；多個 Partition 時怎麼表達「不需要 UI」，第 2 階段開工前設計（D334）（2026-12-18 由 D472 修訂：UI 需求覆蓋是 E 級，預設不擋，可以由 Workspace 設定改成擋） | UI |
+  | 需求覆蓋：範圍內每條 Rule 都有 View 實現它，或標示「不需要 UI」；~~標成領域定義（`definition: true`）的 Rule 不算（D280）~~ 領域定義是名詞節點，不是 Rule（D321）。uiux 的 `dogfood:check` 已經有這項檢查；~~多個 Partition 時怎麼表達「不需要 UI」，第 2 階段開工前設計（D334）~~ 多個應用時的寫法見下面「不需要 UI」（D407；2026-12-19 由 D475 修訂：Partition 改成應用）（2026-12-18 由 D472 修訂：UI 需求覆蓋是 E 級，預設不擋，可以由 Workspace 設定改成擋） | UI |
   | UI 的結果和狀態都有畫面：View 呼叫的操作的每個結果、Variant 提到的 member 的可達狀態都有畫面（2026-12-18，D469；E 級，預設不擋，可以由 Workspace 設定改成擋，D472，見 [14](domains/14-ui-spec.md)） | UI |
   | 測試依據覆蓋：範圍內每條 Rule~~、Clause~~ 至少有一個被接受的驗證依據，回報依據的種類：Scenario 示範、測試案例驗證、通過檢查器的決策表、Lifecycle 檢查通過的 invariant 錨點、人在 review 接受的其他依據（D264，見 [11](domains/11-semantic-spec.md) §6）；permission Rule 的事件可達不算；~~標成領域定義的 Rule 不算（D267、D280）~~ 名詞節點不在覆蓋的單位裡（D321）；是否列為阻擋條件，由 Workspace 設定決定，預設不阻擋（D90、D242） | 核心；測試案例模組啟用時也算入測試案例 |
   | Lifecycle 和決策表的檢查結果分成四種（D265，見 [11](domains/11-semantic-spec.md) §7.4）：已知矛盾（例如決策表在 unique 下的矛盾、必要 assertion 的 FAIL）列為阻擋，人可以用綁定節點 digest 的 Decision 豁免；未完成和檢查沒有完成只列進 `advisory`，不阻擋（D241）；覆蓋缺口照上一項；引用的目標不存在照上面「失效的關聯」那一項（見 [18](domains/18-handoff.md) §2.1）（2026-12-18 由 D472 修訂：不只 Lifecycle 和決策表，所有已知矛盾（C 級）都列為阻擋、可以豁免，包括操作、例子表的結果和 after、Flow 走不通、Variant 的範例資料不符合 `represents`；D 級只列 `advisory`） | 核心 |
 
 - **怎麼擋**：Implementation Context 一律可以產生，附上 `readiness`，讓人和 ~~Developer Agent~~ Agent（用詞 2026-12-18 依 D461 改）看到哪些地方還沒準備好。有阻擋項目時，拒絕執行正式交付的動作，例如 `prepare_work_items` 產生 Issue 草稿。
-- **「不需要 UI」**是 Rule 上的欄位，由 Agent 設定，merge 時由人審查。~~多個 Partition 時的寫法（例如把需求正向分配到 Partition）在第 2 階段 UI 模組開工前設計，在那之前照這一條〔時機已定：D334〕。~~ 2026-12-14 定下多個 Partition 時的寫法：由 Feature 宣告它在哪些 Partition 需要 UI，底下的 Rule 沿用，個別 Rule 可以改寫，包括「都不需要」；每個被分配到的 Partition 都要有 View 實現才算覆蓋。實作在第 2 階段，在那之前照這一條〔共識：D407〕。
+- **「不需要 UI」**是 Rule 上的欄位，由 Agent 設定，merge 時由人審查。~~多個 Partition 時的寫法（例如把需求正向分配到 Partition）在第 2 階段 UI 模組開工前設計，在那之前照這一條〔時機已定：D334〕。~~ 2026-12-14 定下多個 Partition 時的寫法：由 Feature 宣告它在哪些 Partition 需要 UI，底下的 Rule 沿用，個別 Rule 可以改寫，包括「都不需要」；每個被分配到的 Partition 都要有 View 實現才算覆蓋。實作在第 2 階段，在那之前照這一條〔共識：D407〕。2026-12-19 由 D475 修訂：上面的 Partition 都改成應用，由 Feature 宣告它在哪些應用需要 UI，每個被分配到的應用都要有 View 實現才算覆蓋〔共識：D475〕。
   - D336 之後原本的 Clause 也是 Rule：介面 Feature 的 Rule（例如 CLI、檔案格式）在 D334 的設計完成之前標「不需要 UI」，這是寫進 skill 的撰寫指引（P1-29、W-03j），不是機械檢查的規則〔共識：D336〕。
 
 ## 4. 這不是瀑布〔共識：交接文件〕

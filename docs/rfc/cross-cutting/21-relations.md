@@ -17,7 +17,7 @@
 | | 關聯（§3 的關係詞彙） | 結構性引用 |
 | --- | --- | --- |
 | 性質 | 跨區塊的語意宣告，例如「這個 View 實現了這條 Rule」 | 資源內容的一部分，少了它資源就不完整 |
-| 例子 | `realizes`、`verifies`~~、`governedBy`~~（2026-12-18 由 D463 拿掉） | Flow 步驟 → View、Variant；轉場的 `(widgetId, event)`；View 的導覽：widget 事件 → View、Variant（D105）；`behaviors` 的 `elaborates` 和 widget（D104）；測試案例的步驟 → Flow、API operation；View → Partition；Partition → Design System、字典；Scenario、Variant、API operation 的範例、測試案例 → 範例資料（D91） |
+| 例子 | `realizes`、`verifies`~~、`governedBy`~~（2026-12-18 由 D463 拿掉） | Flow 步驟 → View、Variant；轉場的 `(widgetId, event)`；View 的導覽：widget 事件 → View、Variant（D105）；`behaviors` 的 `elaborates` 和 widget（D104）；測試案例的步驟 → Flow、API operation；View → ~~Partition~~ 應用；~~Partition~~ 應用 → Design System、字典（2026-12-19 由 D475 修訂）；Scenario、Variant、API operation 的範例、測試案例 → 範例資料（D91） |
 | 共通點 | 都用內部 ID；都檢查目標是否存在、是否已軟刪除；都進衍生索引，做影響分析 | 同左 |
 | 差別 | 用來算需求覆蓋和測試依據覆蓋（D84、D90），並作為交接的展開規則 | 不參與覆蓋率計算 |
 
@@ -186,6 +186,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
 
 - 擴充 P1 的「Changes since Git base」〔已接受：#491 P1〕：語意檔案、View、Flow、OpenAPI、Design System 都用語意層級呈現差異。
 - **Impact**〔共識：D95、D165〕：從變更的資源出發，沿衍生索引列出受影響的關聯和結構性引用的另一端。
+  - **以應用或服務為範圍**〔共識：D475〕：2026-12-19 起，Impact 的範圍可以是應用（第 2 階段）或 API 的服務（第 4 階段），範圍照 [18](../domains/18-handoff.md) §2 第 0 步從應用的 View、Flow 或服務的 API operation 推出來，不另外記錄。
 - **誰算受影響**〔共識：D147〕：
   - 原則是「引用被改資源的一方受影響」。例如改了 Rule，用 `realizes`、`demonstrates`、`verifies` 指向它的 View、Flow、Scenario、測試案例受影響；改了 API operation，~~`invokes` 它的 View、Flow 受影響~~（2026-12-18 由 D463 修訂：見下一條）；改了 widget、範例資料或 Asset，用到它的資源受影響（Asset 見 D154）。
   - ~~`governedBy` 兩個方向都算：Rule 改了，後端也要知道。~~ 2026-12-18 由 D463 修訂：錨在操作上的 Rule 改了，引用這個操作的 API operation、轉場、View 的動作、Variant 受影響；API operation 改了，錨在它實現的操作上的 Rule 也受影響〔共識：D463〕。操作的 `params`、結果、`changes`、`events`、`creates`、`code` 改了，是值的語意改變（下面「值的語意改變沿依賴遞移」）〔推得：D330、D463〕。
@@ -198,7 +199,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
   - D152「自上次確認以來」只看這個變更集自己的修改：中間同步帶進來的目標分支修改不算〔推得：D147、D149、D152〕。
   - Lifecycle 在交接 `pinned.resources` 用 [18](../domains/18-handoff.md) §2.1 只算 `model` 的 digest（D323 之後是行為投影的 digest〔推得：D281、D323〕）；Impact 照 D147 看整個檔案（只排除 notes 和 `derivedFrom`，D271），所以只改說明會讓引用方受影響，但不會讓交接過期（D323 之後說明寫在元素上，不在外殼〔推得：D147、D323〕）。
 - **事先知道**〔共識：D147〕：變更集撰寫期間，Workbench 的變更集頁和 MCP 都能隨時查詢目前的 Impact。skill 教 Agent 改上游前先查 Impact，再決定一起修改下游，或開影響確認串（見 [27](27-review.md) §3.1）。
-- **納入 Design System 的變更**〔共識：D95〕：例如新版本刪掉一個 widget，列出用到它的 View（從 IR 計算，見 [13](../domains/13-design-system.md) §6）。切換 Design System 版本時，指定它的 Partition 底下所有正式 View 都算受影響，因為從 manifest 看不出哪個 widget 的實作改了（D161）。Partition 指定 Design System 和字典是結構性引用，照 D147 一樣算受影響：切換 Design System 版本或修改字典時，指定它的 Partition 算受影響，開 `config` 分類的影響確認串（D172）。結構性引用也一起納入，例如刪掉一份範例資料時，列出引用它的 Scenario 和 Variant。
+- **納入 Design System 的變更**〔共識：D95〕：例如新版本刪掉一個 widget，列出用到它的 View（從 IR 計算，見 [13](../domains/13-design-system.md) §6）。切換 Design System 版本時，指定它的 ~~Partition~~ 應用底下所有正式 View 都算受影響，因為從 manifest 看不出哪個 widget 的實作改了（D161）。~~Partition~~ 應用指定 Design System 和字典是結構性引用，照 D147 一樣算受影響：切換 Design System 版本或修改字典時，指定它的 ~~Partition~~ 應用算受影響，開 `config` 分類的影響確認串（D172）。2026-12-19 由 D475 修訂：Partition 改成應用。D475 修訂 D172 只換主詞，這串照舊用 `config` 分類〔推得：D172、D475〕；應用本身的寫入屬於哪個權限分類，跟著 [14](../domains/14-ui-spec.md) §2 的權限分類一起定（[13](../domains/13-design-system.md) §6）。結構性引用也一起納入，例如刪掉一份範例資料時，列出引用它的 Scenario 和 Variant。
 - **值的語意改變沿依賴遞移**〔共識：D330〕：擴充 D147：名詞的型別、公式或 Predicate 的運算式和型別、決策表的規則改變時，依賴它的公式、Predicate、決策表、例子列和持有它們的節點都受影響；只改說明文字照 D147 只算直接引用；只改 `notes`、順序、`derivedFrom` 照舊不算。~~依賴圖怎麼算、例子列以列還是 Scenario 為單位，由 W-03 的設計定案〔待討論〕。~~ 2026-12-09 定下：
   - **建模擴充的邊**〔共識：D468〕：依賴圖多這些邊，值的語意改變照 D330 沿它們遞移，交接照 D362 遞移展開：名詞到它的 `definedBy`；引用方到 `{ output }`；`set` 名詞到它的 `of`；`ref` 欄位到它指向的 list 名詞；操作到它的 `params` 和結果 `changes` 列的名詞；錨在操作上的 Rule 到操作（[research/modeling-extension](../research/modeling-extension.md) §4.3）。
   - **依賴圖**〔推得：D330、D359〕：節點是名詞、公式、Predicate、決策表、例子列；邊來自編譯後的依賴（`getExpressionDependencies`）、決策表輸入欄的來源和輸出的名詞型別、例子表的欄、Scenario 的 `eventPath` 經過的 guard 所在的決策表（指向那個 Scenario 的每一列，列的 guard 檢查讀它，[11](../domains/11-semantic-spec.md) §2「例子表」，〔推得：D330、D357〕）、例子列給齊了全部輸入的決策表（指向那一列，不可能的組合的檢查讀它，〔推得：D330、D357、D380〕）、invariant 錨點的 Predicate、作者撰寫的性質的引用。整個 Workspace 一張圖，從衍生索引算，可以重建。值的語意改變包括：名詞的 `type`（包括單位）；公式或 Predicate 的運算式和型別；決策表的欄、輸出、規則、不可能的組合、hit policy、guard。只改 `key`、`title`、statement、理由是說明文字。

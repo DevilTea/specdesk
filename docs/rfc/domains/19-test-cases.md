@@ -52,13 +52,13 @@
   | View 的 Variant | 渲染時用的資料，例如列表和表格的內容；預覽和正式證據都用它（見 [14 正式 UI 規格](14-ui-spec.md)） |
   | 測試案例 | 初始資料和輸入資料 |
 
-- **不屬於任何 Partition**：同一份資料可能同時被前台的 View 和後端的 API 使用，和主題一樣（D64）。
+- ~~**不屬於任何 Partition**：同一份資料可能同時被前台的 View 和後端的 API 使用，和主題一樣（D64）。~~ 2026-12-19 由 D475 修訂：核心沒有 Partition。範例資料是核心資源，不屬於任何應用；同一份資料可能同時被前台的 View 和後端的 API 使用〔推得：D91、D475〕。
 - **不做 mock server**：產品可以拿匯出的 OpenAPI 加上範例資料，交給現成的工具產生 mock。這和不內嵌 x18n 是同一個原則：specdesk 提供資料，不提供執行環境。
 
 ## 5. 透過 MCP 取得〔共識：D93〕
 
 - 沿用交接的 Implementation Context（見 [18 交接](18-handoff.md)），不另外做新機制：`tests[]` 是範圍內的測試案例，另外新增 `fixtures[]`；Scenario 和 Flow 本來就已經在裡面。
-- ~~新增 MCP 工具 `get_test_basis(scope)`，只回傳和測試有關的部分。範圍可以是 Feature、Flow、Partition 或 API operation，讓不同角色各取所需。~~ 2026-12-18 由 D461 修訂：不另外做 `get_test_basis`。測試依據是取用規格材料的工具 `get_spec_materials` 的一種材料 `tests`，用 `materials` 只取和測試有關的部分；範圍的種類（Flow、Partition、API operation）隨各自的模組加上，讓不同角色各取所需（[18](18-handoff.md) §2「材料種類」）〔共識：D461〕。
+- ~~新增 MCP 工具 `get_test_basis(scope)`，只回傳和測試有關的部分。範圍可以是 Feature、Flow、Partition 或 API operation，讓不同角色各取所需。~~ 2026-12-18 由 D461 修訂：不另外做 `get_test_basis`。測試依據是取用規格材料的工具 `get_spec_materials` 的一種材料 `tests`，用 `materials` 只取和測試有關的部分；範圍的種類（Flow、~~Partition~~ 應用、API operation、服務；2026-12-19 由 D475 修訂）隨各自的模組加上，讓不同角色各取所需（[18](18-handoff.md) §2「材料種類」）〔共識：D461〕。
 - 需要 `.feature` 檔的團隊，透過 API 匯出 Gherkin（D59）。
 
 ## 6. 不做的部分〔共識：D90〕
