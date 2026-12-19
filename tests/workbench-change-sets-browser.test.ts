@@ -215,14 +215,14 @@ const evaluation = (satisfied = true) => ({
 
 /** 讓詳細頁讀到固定的變更集和核准；其他請求照常（或交給呼叫端另外處理）。 */
 /** 語意 diff（`…/changes`）和大綱（節點名稱）：預設沒有改到規格節點。 */
-type FakeContent = Readonly<{ nodes?: readonly Record<string, unknown>[]; outline?: readonly Record<string, unknown>[] }>
+type FakeContent = Readonly<{ nodes?: readonly Record<string, unknown>[]; outline?: readonly Record<string, unknown>[]; chapters?: readonly Record<string, unknown>[] }>
 
 async function fakeChangeSet(page: Page, detail: () => Record<string, unknown>, approvals: () => unknown = () => evaluation(), content: FakeContent = {}): Promise<void> {
 	const base = `**/api/projects/${server.project.slug}/change-sets/${FAKE_ID}`
 	const nodes = content.nodes ?? []
 	// 「改了什麼」讀語意 diff（核准等它讀到，D182）和大綱（只拿名稱和順序）。
 	await page.route(url => url.pathname.endsWith(`/change-sets/${FAKE_ID}/changes`), route => route.request().method() === 'GET' ? route.fulfill({ json: { changeSet: { id: FAKE_ID, writeSequence: 3, baseCommit: 'a'.repeat(40), headCommit: 'b'.repeat(40) }, base: 'a'.repeat(40), head: 'b'.repeat(40), nodes, total: nodes.length } }) : route.fallback())
-	await page.route(url => url.pathname.endsWith('/semantic') && url.searchParams.get('changeSetId') === FAKE_ID, route => route.request().method() === 'GET' ? route.fulfill({ json: { entries: content.outline ?? [], diagnostics: [] } }) : route.fallback())
+	await page.route(url => url.pathname.endsWith('/semantic') && url.searchParams.get('changeSetId') === FAKE_ID, route => route.request().method() === 'GET' ? route.fulfill({ json: { entries: content.outline ?? [], ...(content.chapters ? { chapters: content.chapters } : {}), diagnostics: [] } }) : route.fallback())
 	await page.route(base, route => route.request().method() === 'GET' ? route.fulfill({ json: { changeSet: detail() } }) : route.fallback())
 	await page.route(`${base}/approvals`, route => route.request().method() === 'GET' ? route.fulfill({ json: { evaluation: approvals() } }) : route.fallback())
 	await page.route(`${base}/workspace`, route => route.request().method() === 'GET' ? route.fulfill({ json: { workspace: { state: 'valid', revision: 'r1', settings: { schemaVersion: 1, approvals: { config: 2 } } } } }) : route.fallback())
@@ -687,6 +687,32 @@ describe('change set actions (23 §3, D182, D212)', () => {
 			expect(await page.locator('[data-change-set-file-list]').evaluate(element => (element as HTMLDetailsElement).open)).toBe(false)
 			// 內容讀到了，核准可以送出（D182）。
 			await page.locator('[data-approval-form]').waitFor({ timeout: 10_000 })
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('lists a Feature moved to another chapter like a moved Rule, and the chapter list as an item of its own (owner 2026-12-19)', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			const nodes = [
+				{ id: 'feature-1', kind: 'feature', file: 'semantic/feature-1.json', status: 'unchanged', notesChanged: false, sourceChanged: false, reordered: false, movedFrom: 'chapter-a' },
+				{ id: 'feature-2', kind: 'feature', file: 'semantic/feature-2.json', status: 'unchanged', notesChanged: false, sourceChanged: false, reordered: false, movedFrom: null },
+				{ id: 'chapters', kind: 'chapters', file: 'semantic/chapters.json', status: 'modified', notesChanged: false, sourceChanged: false, reordered: false, affectsReferrers: false, chapterChanges: { added: ['chapter-b'], removed: [], renamed: ['chapter-a'], reordered: true } },
+			]
+			const outline = [
+				{ kind: 'feature', id: 'feature-1', title: 'Approve a change set', chapter: 'chapter-b', rules: [] },
+				{ kind: 'feature', id: 'feature-2', title: 'Merge a change set', chapter: 'chapter-b', rules: [] },
+			]
+			const chapters = [{ id: 'chapter-a', title: 'Reviewing' }, { id: 'chapter-b', title: 'Merging' }]
+			await fakeChangeSet(page, () => detailOf({ changedPaths: nodes.map(node => node.file) }), () => evaluation(), { nodes, outline, chapters })
+			await go(page, detailPath())
+			const moved = page.locator('[data-change-node="feature-1"]')
+			await expect.poll(async () => moved.locator('[data-change-moved-from]').innerText(), { timeout: 15_000 }).toBe('was in “Reviewing”')
+			expect(await moved.locator('[data-change-details]').innerText()).toBe('only its chapter changed')
+			expect(await page.locator('[data-change-node="feature-2"] [data-change-moved-from]').innerText()).toBe('was ungrouped')
+			expect(await page.locator('[data-change-node="chapters"] [data-change-chapters]').innerText()).toBe('1 chapter added, 1 chapter renamed, chapter order changed')
+			// 章的清單不是規格節點：沒有連結，也沒有「看差異」。
+			expect(await page.locator('[data-change-node="chapters"]').getByRole('link').count()).toBe(0)
 		}
 		finally { await close(context, page) }
 	}, 90_000)
