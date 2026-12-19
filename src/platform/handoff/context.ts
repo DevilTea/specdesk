@@ -208,6 +208,11 @@ export type HandoffInput = Readonly<{
 	threads: (anchorIds: readonly string[]) => Promise<readonly HandoffThread[]>
 	/** Workspace 設定「覆蓋缺口是否擋 G2」（D90）；預設不擋。 */
 	gapsBlock?: boolean
+	/**
+	 * 來源是變更集時：變更集的 base（目標分支同步到的 commit）和它的索引，`readiness` 照它標出 base 上就有的項目（D459）；讀不到時是 null。
+	 * 來源是長期分支時不給。
+	 */
+	base?: Readonly<{ commit: string; index: DerivedIndex }> | null
 }>
 
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
@@ -351,7 +356,8 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 	const definitionHolders = new Set(expandedDefinitionHolders(expansion))
 	const threads = await input.threads([...new Set([...handoffAnchorIds(pinned), ...definitionHolders])].sort())
 
-	const coverage = await coverageWithDecisions({ index, policy: input.policy, source, threads, lifecycles: new Set(expansion.lifecycles.map(lifecycle => lifecycle.id)), skipAnchors: definitionHolders, gapsBlock: input.gapsBlock === true })
+	const coverageInput = { policy: input.policy, source, threads, lifecycles: new Set(expansion.lifecycles.map(lifecycle => lifecycle.id)), skipAnchors: definitionHolders, gapsBlock: input.gapsBlock === true }
+	const coverage = await coverageWithDecisions({ index, ...coverageInput })
 	const rows = new Map(coverage.rows.map(row => [row.nodeId, row]))
 
 	const titleOf = (kind: string, id: string): string => {
@@ -415,6 +421,12 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 		const resource = index.resources.find(item => item.id === entry.id)
 		return resource ? [indexGuardAbstraction(index, resource).then(found => [entry.id, found] as const)] : []
 	})))
+	// base 上同一組檢查（D459）：驗證和覆蓋都照索引快取（base 的索引照 tree 快取），覆蓋用同樣的留言串和設定算。
+	const base = input.base === undefined
+		? undefined
+		: input.base === null
+			? null
+			: await Promise.all([validationOf(input.base.index), coverageWithDecisions({ index: input.base.index, ...coverageInput })]).then(([baseDiagnostics, baseCoverage]) => ({ commit: input.base!.commit, diagnostics: baseDiagnostics, coverage: baseCoverage }))
 	const { readiness, unresolved, decisions } = computeHandoffReadiness({
 		source,
 		expansion,
@@ -423,6 +435,7 @@ export async function buildHandoffContext(input: HandoffInput): Promise<HandoffC
 		coverage,
 		threads,
 		waivers: { evaluator: waiverEvaluator(index, input.policy), contradictions: knownContradictionsIn(diagnostics) },
+		...(base === undefined ? {} : { base }),
 	})
 	const preview = 'changeSetId' in source
 	return Object.freeze({

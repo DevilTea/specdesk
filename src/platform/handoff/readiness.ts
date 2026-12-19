@@ -1,5 +1,6 @@
 import type { ChangeSetState } from '../change-sets/store'
 import type { ValidationDiagnostic } from '../derived-index/index'
+import { diagnosticMatchKey, markPreExisting } from '../derived-index/validate'
 import type { DecisionBind, DecisionBinding, DecisionFinding, DecisionKind } from '../reviews/decision-binding'
 import { ACTIVE_REVIEW_STATES, REVIEW_THREAD_KIND } from '../reviews/threads'
 import type { CoverageReport } from '../semantic/coverage'
@@ -60,6 +61,12 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  *   （依賴鏈上範圍外的決策表和公式那兩點：那條 Rule 上沒有寫 `finding` 的豁免這時不算進來）。
  * - **其他的 `validate` error**（D393）：範圍內節點上 `error` 等級、不屬於四種、也不是失效關聯的診斷，merge 時本來就會擋（22 §3），
  *   正常流程進不了長期分支，只有繞過 specdesk 直接改檔案才會出現；擋 G2。`warning` 不擋 merge，這裡也不列。
+ * - **base 上就有的項目**（18 §2〔共識：D459〕；{@link ReadinessInput.base}）：來源是變更集（預覽）時，由 `validate` 的診斷和覆蓋報告（缺口和
+ *   發現）來的每一項，和變更集的 base 上同一組檢查的結果比，base 上就有的標 `preExisting`。比對規則和 `validate_change_set` 相同
+ *   （{@link markPreExisting}）：診斷比等級、診斷碼、檔案、位置、節點和目標（{@link diagnosticMatchKey}），覆蓋報告比診斷碼、節點、位置和
+ *   目標；都不比訊息，同樣的有幾筆就最多標幾筆。逐筆比的是來源的全部診斷（和 validate 同一份、同一個順序），所以兩邊標的是同樣的診斷。
+ *   `unresolved.danglingLinks`、`validation` 的對應項目一起標。阻擋和建議的分法、豁免都不變；開著的阻擋性留言串不標。`readiness.base` 是
+ *   比對的 commit，base 讀不到時是 null、都不標；來源是長期分支時沒有 `base`。
  */
 
 export type ReadinessEntryKind = 'knownContradiction' | 'unfinished' | 'checkIncomplete' | 'coverageGap' | 'openBlockingThread' | 'danglingLink' | 'validationError' | 'information'
@@ -70,9 +77,19 @@ export const EXPLORATORY_ASSERTION_CODE = 'lifecycle.assertion_failed'
 export type ReadinessFinding = Readonly<{ code: string; node: string; path: string }>
 
 /** `readiness` 的一項（18 §2：`finding { code, node, path }`、`waiver?`）。`waiver`：豁免這個已知矛盾的 Decision（留言串 ID），只出現在 `advisory`。 */
-export type ReadinessEntry = Readonly<{ kind: ReadinessEntryKind; finding: ReadinessFinding; message: string; target?: string; thread?: string; waiver?: string }>
+export type ReadinessEntry = Readonly<{
+	kind: ReadinessEntryKind
+	finding: ReadinessFinding
+	message: string
+	target?: string
+	thread?: string
+	/** 變更集的 base 上就有同樣的項目（D459），不是這個變更集造成的。 */
+	preExisting?: true
+	waiver?: string
+}>
 
-export type HandoffReadiness = Readonly<{ blocking: readonly ReadinessEntry[]; advisory: readonly ReadinessEntry[] }>
+/** `base`：比對 `preExisting` 的 commit（D459）；來源是變更集、base 讀不到時是 null；來源是長期分支時沒有。 */
+export type HandoffReadiness = Readonly<{ blocking: readonly ReadinessEntry[]; advisory: readonly ReadinessEntry[]; base?: string | null }>
 
 export type HandoffThreadAnchor = Readonly<{ node: string; row?: string }> | Readonly<{ resourceId: string }>
 
@@ -93,8 +110,8 @@ export type HandoffThread = Readonly<{
 }>
 
 export type HandoffOpenThread = Readonly<{ ref: string; anchor: HandoffThreadAnchor; state: string; blocking: boolean; changeSetId: string | null }>
-export type HandoffDanglingLink = Readonly<{ code: string; node: string; path: string; target?: string; message: string }>
-export type HandoffValidationFinding = Readonly<{ level: 'error'; code: string; node: string; path: string; target?: string; message: string }>
+export type HandoffDanglingLink = Readonly<{ code: string; node: string; path: string; target?: string; message: string; preExisting?: true }>
+export type HandoffValidationFinding = Readonly<{ level: 'error'; code: string; node: string; path: string; target?: string; message: string; preExisting?: true }>
 export type HandoffUnresolved = Readonly<{ openThreads: readonly HandoffOpenThread[]; danglingLinks: readonly HandoffDanglingLink[]; validation: readonly HandoffValidationFinding[] }>
 
 export type HandoffDecision = Readonly<{
@@ -200,6 +217,30 @@ export function handoffAnchorIds(pinned: Pick<HandoffPinned, 'resources'>): read
 	return [...new Set(pinned.resources.filter(resource => resource.holder === undefined).map(resource => resource.ref))].sort(compareCodeUnits)
 }
 
+/** 變更集的 base 上同一組檢查的結果（D459）。 */
+export type ReadinessBase = Readonly<{
+	commit: string
+	/** base 上的 `validateDerivedIndex` 的結果。 */
+	diagnostics: readonly ValidationDiagnostic[]
+	/** base 上用同樣的參數算的覆蓋。 */
+	coverage: Pick<CoverageReport, 'gaps' | 'findings'>
+}>
+
+type CoverageMatch = Readonly<{ code: string; node: string; path: string; target?: string }>
+
+/** 覆蓋報告的缺口和發現，依報告的順序（缺口的位置是 `/`，和 `readiness` 的 `finding.path` 相同）。 */
+function coverageMatches(coverage: Pick<CoverageReport, 'gaps' | 'findings'>): readonly CoverageMatch[] {
+	return [
+		...coverage.gaps.map(gap => ({ code: gap.code, node: gap.nodeId, path: '/' })),
+		...coverage.findings.map(finding => ({ code: finding.code, node: finding.nodeId, path: finding.path, ...(finding.target === undefined ? {} : { target: finding.target }) })),
+	]
+}
+
+/** 覆蓋報告來的項目的比對鍵（D459）：診斷碼、節點、位置和目標，不比訊息。 */
+function coverageMatchKey(item: CoverageMatch): string {
+	return [item.code, item.node, item.path, item.target ?? ''].join('\u0000')
+}
+
 export type ReadinessInput = Readonly<{
 	source: HandoffSource
 	expansion: HandoffExpansion
@@ -211,6 +252,11 @@ export type ReadinessInput = Readonly<{
 	threads: readonly HandoffThread[]
 	/** 判斷豁免的效力（W-03h2，`waivers.ts`），和來源現在全部的已知矛盾（範圍外的也給：`inEffect` 要看那個矛盾還在不在）。 */
 	waivers?: Readonly<{ evaluator: WaiverEvaluator; contradictions: readonly KnownContradiction[] }>
+	/**
+	 * 來源是變更集時：base 上同一組檢查的結果，標出 `preExisting`（D459）；base 讀不到時是 null（不標，`readiness.base` 是 null）。來源是
+	 * 長期分支時不給（`readiness` 沒有 `base`）。
+	 */
+	base?: ReadinessBase | null
 }>
 
 export type HandoffReadinessResult = Readonly<{ readiness: HandoffReadiness; unresolved: HandoffUnresolved; decisions: readonly HandoffDecision[] }>
@@ -220,6 +266,11 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	const inScope = new Set([...input.expansion.nodes.filter(node => READINESS_NODE_KINDS.has(node.kind)).map(node => node.id), ...lifecycles])
 	const blocking: ReadinessEntry[] = []
 	const advisory: ReadinessEntry[] = []
+	// base 上就有的（D459）：逐筆比來源的全部診斷和覆蓋報告，和 validate 標的是同樣的診斷。
+	const base = input.base ?? undefined
+	const diagnosticsBefore = base ? markPreExisting(input.diagnostics, base.diagnostics, diagnosticMatchKey) : []
+	const coverageBefore = base ? markPreExisting(coverageMatches(input.coverage), coverageMatches(base.coverage), coverageMatchKey) : []
+	const marked = (before: boolean | undefined) => before === true ? { preExisting: true as const } : {}
 	const danglingLinks: HandoffDanglingLink[] = []
 	const validation: HandoffValidationFinding[] = []
 	const seen = new Set<string>()
@@ -257,47 +308,48 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 		else (kind === 'knownContradiction' ? blocking : advisory).push({ kind, ...entry })
 	}
 
-	for (const diagnostic of input.diagnostics) {
+	for (const [position, diagnostic] of input.diagnostics.entries()) {
 		if (diagnostic.node === undefined) continue
 		const finding = { code: diagnostic.code, node: diagnostic.node, path: diagnostic.path }
-		const target = diagnostic.target === undefined ? {} : { target: diagnostic.target }
+		const extra = { ...(diagnostic.target === undefined ? {} : { target: diagnostic.target }), ...marked(diagnosticsBefore[position]) }
 		if (!inScope.has(diagnostic.node)) {
 			// 依賴鏈上範圍外的決策表和公式：只算它們自己位置上的已知矛盾（D411、D423）。
-			if (diagnostic.kind === 'knownContradiction' && onExpanded(diagnostic.node, diagnostic.path, diagnostic.code)) classify(diagnostic.kind, { finding, message: diagnostic.message, ...target })
+			if (diagnostic.kind === 'knownContradiction' && onExpanded(diagnostic.node, diagnostic.path, diagnostic.code)) classify(diagnostic.kind, { finding, message: diagnostic.message, ...extra })
 			continue
 		}
 		if (DANGLING_LINK_CODES.has(diagnostic.code) && diagnostic.level !== 'advisory') {
 			if (!once('danglingLink', diagnostic.code, diagnostic.node, diagnostic.path, diagnostic.target, diagnostic.message)) continue
-			blocking.push({ kind: 'danglingLink', finding, message: diagnostic.message, ...target })
-			danglingLinks.push({ ...finding, ...target, message: diagnostic.message })
+			blocking.push({ kind: 'danglingLink', finding, message: diagnostic.message, ...extra })
+			danglingLinks.push({ ...finding, ...extra, message: diagnostic.message })
 			continue
 		}
 		if (diagnostic.kind !== undefined) {
 			// 探索性 assertion 的 FAIL：種類是資訊，單獨這一種列進 `advisory`（見檔頭）。
 			if (diagnostic.kind === 'information' && diagnostic.code === EXPLORATORY_ASSERTION_CODE && lifecycles.has(diagnostic.node)) {
-				if (once('information', diagnostic.code, diagnostic.node, diagnostic.path, diagnostic.target, diagnostic.message)) advisory.push({ kind: 'information', finding, message: diagnostic.message, ...target })
+				if (once('information', diagnostic.code, diagnostic.node, diagnostic.path, diagnostic.target, diagnostic.message)) advisory.push({ kind: 'information', finding, message: diagnostic.message, ...extra })
 				continue
 			}
-			classify(diagnostic.kind, { finding, message: diagnostic.message, ...target })
+			classify(diagnostic.kind, { finding, message: diagnostic.message, ...extra })
 			continue
 		}
 		if (diagnostic.level !== 'error' || !once('validationError', diagnostic.code, diagnostic.node, diagnostic.path, diagnostic.target, diagnostic.message)) continue
-		blocking.push({ kind: 'validationError', finding, message: diagnostic.message, ...target })
-		validation.push({ level: 'error', ...finding, ...target, message: diagnostic.message })
+		blocking.push({ kind: 'validationError', finding, message: diagnostic.message, ...extra })
+		validation.push({ level: 'error', ...finding, ...extra, message: diagnostic.message })
 	}
 
-	for (const gap of input.coverage.gaps) {
+	for (const [position, gap] of input.coverage.gaps.entries()) {
 		if (!inScope.has(gap.nodeId) || !once('coverageGap', gap.code, gap.nodeId, '/', undefined, gap.message)) continue
-		;(gap.blocking ? blocking : advisory).push({ kind: 'coverageGap', finding: { code: gap.code, node: gap.nodeId, path: '/' }, message: gap.message })
+		;(gap.blocking ? blocking : advisory).push({ kind: 'coverageGap', finding: { code: gap.code, node: gap.nodeId, path: '/' }, message: gap.message, ...marked(coverageBefore[position]) })
 	}
-	for (const finding of input.coverage.findings) {
+	for (const [position, finding] of input.coverage.findings.entries()) {
 		if (!inScope.has(finding.nodeId)) continue
+		const before = marked(coverageBefore[input.coverage.gaps.length + position])
 		// 正規化的提示：種類是資訊，D402 第 5 點要它列進 `advisory`；覆蓋的其他資訊（沒涵蓋的邊界）照舊不列。
 		if (finding.kind === 'information' && finding.code === NORMALIZATION_HINT_CODE) {
-			if (once('information', finding.code, finding.nodeId, finding.path, finding.target, finding.message)) advisory.push({ kind: 'information', finding: { code: finding.code, node: finding.nodeId, path: finding.path }, message: finding.message })
+			if (once('information', finding.code, finding.nodeId, finding.path, finding.target, finding.message)) advisory.push({ kind: 'information', finding: { code: finding.code, node: finding.nodeId, path: finding.path }, message: finding.message, ...before })
 			continue
 		}
-		classify(finding.kind, { finding: { code: finding.code, node: finding.nodeId, path: finding.path }, message: finding.message, ...(finding.target === undefined ? {} : { target: finding.target }) })
+		classify(finding.kind, { finding: { code: finding.code, node: finding.nodeId, path: finding.path }, message: finding.message, ...(finding.target === undefined ? {} : { target: finding.target }), ...before })
 	}
 
 	const openThreads: HandoffOpenThread[] = []
@@ -325,7 +377,7 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 
 	const order = (a: ReadinessEntry, b: ReadinessEntry) => compareCodeUnits(a.finding.node, b.finding.node) || compareCodeUnits(a.finding.path, b.finding.path) || compareCodeUnits(a.finding.code, b.finding.code) || compareCodeUnits(a.thread ?? '', b.thread ?? '') || compareCodeUnits(a.message, b.message) || compareCodeUnits(a.target ?? '', b.target ?? '')
 	return Object.freeze({
-		readiness: Object.freeze({ blocking: Object.freeze(blocking.sort(order)), advisory: Object.freeze(advisory.sort(order)) }),
+		readiness: Object.freeze({ blocking: Object.freeze(blocking.sort(order)), advisory: Object.freeze(advisory.sort(order)), ...(input.base === undefined ? {} : { base: input.base?.commit ?? null }) }),
 		unresolved: Object.freeze({
 			openThreads: Object.freeze(openThreads),
 			danglingLinks: Object.freeze(danglingLinks.sort((a, b) => compareCodeUnits(a.node, b.node) || compareCodeUnits(a.path, b.path) || compareCodeUnits(a.code, b.code) || compareCodeUnits(a.message, b.message) || compareCodeUnits(a.target ?? '', b.target ?? ''))),

@@ -2,7 +2,7 @@ import type { Diagnostic } from '../../domain/validation'
 import { ChangeSetError } from '../../platform/change-sets/store'
 import type { DerivedIndex, ValidationDiagnostic, WorkspaceIndexConfig } from '../../platform/derived-index/index'
 import { SnapshotReadError } from '../../platform/derived-index/snapshot'
-import { blocksMerge, summarizeValidation, validateDerivedIndex, type ValidationSummary } from '../../platform/derived-index/validate'
+import { blocksMerge, diagnosticMatchKey, markPreExisting, summarizeValidation, validateDerivedIndex, type ValidationSummary } from '../../platform/derived-index/validate'
 import type { ProjectActor } from '../../platform/projects/service'
 import { validateLifecycleElements, type LifecycleElements } from '../../platform/semantic/lifecycle-elements'
 import { lifecycleKeyViewPath } from '../../platform/semantic/lifecycle-key-view'
@@ -75,10 +75,6 @@ export type WorkspaceValidationReport = Readonly<{
 	preExisting: ValidationSummary | null
 }>
 
-function sameDiagnosticKey(item: ValidationDiagnostic): string {
-	return [item.level, item.code, item.file ?? '', item.path, item.node ?? '', item.target ?? ''].join('\u0000')
-}
-
 /**
  * 替診斷補上所在的資源、Lifecycle 的 key 檢視位置，給了 `base` 的診斷時標出 base 上就有的（見檔頭）。同樣的診斷在 base 上有幾筆，就最多標
  * 幾筆。
@@ -103,20 +99,17 @@ export async function annotateDiagnostics(index: DerivedIndex, diagnostics: read
 		keyPaths.set(file, convert)
 		return convert
 	}
-	const remaining = new Map<string, number>()
-	for (const item of base ?? []) remaining.set(sameDiagnosticKey(item), (remaining.get(sameDiagnosticKey(item)) ?? 0) + 1)
-	return diagnostics.map((item) => {
+	// 比對規則和交接的 `readiness` 共用（`markPreExisting`，D459）。
+	const preExisting = markPreExisting(diagnostics, base ?? [], diagnosticMatchKey)
+	return diagnostics.map((item, position) => {
 		const at = item.file === undefined ? undefined : byFile.get(item.file)
 		const convert = at?.kind === LIFECYCLE_RESOURCE_KIND ? keyPathOf(item.file!) : null
 		const keyPath = convert ? convert(item.path) : undefined
-		const key = sameDiagnosticKey(item)
-		const left = remaining.get(key) ?? 0
-		if (left > 0) remaining.set(key, left - 1)
 		return {
 			...item,
 			...(at ? { resource: { ...at, title: title(at) } } : {}),
 			...(keyPath !== undefined && keyPath !== item.path ? { keyPath } : {}),
-			...(left > 0 ? { preExisting: true as const } : {}),
+			...(preExisting[position] ? { preExisting: true as const } : {}),
 		}
 	})
 }

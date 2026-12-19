@@ -127,6 +127,8 @@ type Loaded = Readonly<{
 	expansion: HandoffExpansion
 	revisionOf: (file: string) => string | undefined
 	previous?: Readonly<{ commit: string; pinned: HandoffPinned; contextId: string }>
+	/** 來源是變更集、要組整份交接時：base 的索引（D459），讀不到時是 null；長期分支、只讀一個節點時沒有。 */
+	base?: Readonly<{ commit: string; index: DerivedIndex }> | null
 }>
 
 export function createHandoffService(options: HandoffServiceOptions): HandoffService {
@@ -152,15 +154,28 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 
 	/**
 	 * 來源目前的內容（`spec-source.ts`）。只讀交接會帶的檔案算 revision（{@link handoffFiles}），不讀整個 Workspace；同一個 tree 的索引是快取的。
+	 * `withBase`：來源是變更集時另外讀它的 base 的索引（`readiness` 的 `preExisting`，D459）。
 	 */
-	function load(projectId: string, source: HandoffSource, scope: string, previousCommit?: string): Promise<Loaded> {
-		return sources.read(projectId, source, async ({ session, clone, workspacePath, commit, contains, snapshot, index }) => {
+	function load(projectId: string, source: HandoffSource, scope: string, previousCommit: string | undefined, withBase: boolean): Promise<Loaded> {
+		return sources.read(projectId, source, async ({ session, clone, workspacePath, commit, contains, baseCommit, snapshot, index }) => {
 			const expansion = expandHandoffScope(index, scope)
 			const revisions = new Map<string, string>()
 			for (const [file, bytes] of await snapshot.read(handoffFiles(index, expansion))) revisions.set(file, revisionForBytes(bytes))
 			const previous = previousCommit === undefined ? undefined : await pinnedAt(session, clone, workspacePath, source, scope, previousCommit)
-			return { source, commit, contains, index, expansion, revisionOf: (file: string) => revisions.get(file), ...(previous ? { previous } : {}) }
+			const base = withBase && baseCommit !== undefined ? await baseAt(session, clone, workspacePath, baseCommit) : undefined
+			return { source, commit, contains, index, expansion, revisionOf: (file: string) => revisions.get(file), ...(previous ? { previous } : {}), ...(base === undefined ? {} : { base }) }
 		})
+	}
+
+	/** 變更集的 base 的索引（D459）。Git 資料遺失、讀不到時是 null：照樣回傳交接，只是不標 `preExisting`（和 `validate_change_set` 相同）。 */
+	async function baseAt(session: GitSession, clone: string, workspacePath: string, commit: string): Promise<Readonly<{ commit: string; index: DerivedIndex }> | null> {
+		try {
+			return { commit, index: await buildDerivedIndex(await gitTreeSnapshot(session, clone, { commit, workspacePath }), config) }
+		}
+		catch (error) {
+			if (error instanceof SnapshotReadError) return null
+			throw error
+		}
 	}
 
 	/** 之前那個 commit 的 `pinned`（過期時列差別用）。commit 不在這個 clone、讀不到，或範圍在那裡不存在時是 undefined。 */
@@ -188,6 +203,7 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 			revisionOf: loaded.revisionOf,
 			expansion: loaded.expansion,
 			threads: anchorIds => sources.threadsOf(projectId, anchorIds, loaded.contains),
+			...(loaded.base === undefined ? {} : { base: loaded.base }),
 		})
 	}
 
@@ -225,7 +241,7 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 	return Object.freeze({
 		async context(idOrSlug: string, actor: ProjectActor, query: HandoffQuery): Promise<HandoffContextView> {
 			const projectId = await begin(idOrSlug, actor)
-			const loaded = await load(projectId, sourceOf(query.at), query.scope, previousCommitOf(query.gitCommit))
+			const loaded = await load(projectId, sourceOf(query.at), query.scope, previousCommitOf(query.gitCommit), true)
 			const context = await build(projectId, loaded, query.scope)
 			const stale = staleOf(query.contextId, context, loaded.previous)
 			return { ...context, ...await structured(loaded, context, query.detail), items: await withContent(loaded, context.items, query.detail), totalItems: context.items.length, ...(stale ? { stale } : {}) }
@@ -233,7 +249,7 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 
 		async page(idOrSlug: string, actor: ProjectActor, query: HandoffPageQuery): Promise<HandoffPageView> {
 			const projectId = await begin(idOrSlug, actor)
-			const loaded = await load(projectId, sourceOf(query.at), query.scope, previousCommitOf(query.gitCommit))
+			const loaded = await load(projectId, sourceOf(query.at), query.scope, previousCommitOf(query.gitCommit), query.cursor === undefined)
 			const context = await build(projectId, loaded, query.scope)
 			const page = pageHandoffItems(context.items, context.contextId, { ...(query.cursor === undefined ? {} : { cursor: query.cursor }), ...(query.limit === undefined ? {} : { limit: query.limit }) })
 			const stale = staleOf(page.cursorContextId ?? query.contextId, context, loaded.previous)
@@ -251,7 +267,7 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 		async read(idOrSlug: string, actor: ProjectActor, query: HandoffReadQuery): Promise<HandoffReadView> {
 			const projectId = await begin(idOrSlug, actor)
 			const parts = parseHandoffUri(query.uri)
-			const loaded = await load(projectId, sourceOf(parts.source), parts.scope, previousCommitOf(query.gitCommit))
+			const loaded = await load(projectId, sourceOf(parts.source), parts.scope, previousCommitOf(query.gitCommit), false)
 			const { pinned, contextId } = pinHandoffScope({ index: loaded.index, policy, source: loaded.source, scope: parts.scope, gitCommit: loaded.commit, revisionOf: loaded.revisionOf, expansion: loaded.expansion })
 			const { expansion } = loaded
 			const listed = expansion.nodes.find(node => node.id === parts.ref) ?? expansion.references.find(reference => reference.id === parts.ref)

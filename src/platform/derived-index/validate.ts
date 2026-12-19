@@ -168,3 +168,26 @@ export function summarizeValidation(list: readonly ValidationDiagnostic[]): Vali
 export function blocksMerge(list: readonly ValidationDiagnostic[]): readonly ValidationDiagnostic[] {
 	return list.filter(item => item.level === 'error')
 }
+
+/**
+ * 診斷在 base 上「同一筆」的比對鍵（`validate_change_set` 的 `preExisting`，handoff §1.2.20；交接的 `readiness`，18 §2、D459）：等級、診斷碼、
+ * 檔案、位置、節點和目標，不比訊息（Lifecycle 的反例等文字可能因為不相關的修改而不同）。
+ */
+export function diagnosticMatchKey(item: ValidationDiagnostic): string {
+	return [item.level, item.code, item.file ?? '', item.path, item.node ?? '', item.target ?? ''].join('\u0000')
+}
+
+/**
+ * 標出 base 上就有的項目：依 `items` 的順序，`key` 相同的項目 base 上有幾筆，就最多標幾筆。回傳和 `items` 一一對應的結果。validate 和交接的
+ * `readiness` 用同一份，兩邊標的是同樣的診斷（D459）。
+ */
+export function markPreExisting<T>(items: readonly T[], base: readonly T[], key: (item: T) => string): readonly boolean[] {
+	const remaining = new Map<string, number>()
+	for (const item of base) remaining.set(key(item), (remaining.get(key(item)) ?? 0) + 1)
+	return items.map((item) => {
+		const at = key(item)
+		const left = remaining.get(at) ?? 0
+		if (left > 0) remaining.set(at, left - 1)
+		return left > 0
+	})
+}
