@@ -548,7 +548,7 @@ owner 2026-12-18 要求把「哪些矛盾、衝突擋在哪個階段」統一。
 - `guards[].event`：已做，寫入不擋，validate 報 error。
 - 例子列缺欄位要的值：已做；guard 需要、但不是欄位的輸入照舊是未完成。
 - 上限：已做，同一條 Rule 裡編譯的工作量用完報 `expression.limit`；存放的上限和 Lifecycle 的上限沒有改。
-- 覆蓋缺口和 QG3 的設定：已做 `handoff.blockingCoverageGaps`（[20](../cross-cutting/20-storage-identity.md) §2 的現況）；第 1 階段查得出來的只有測試依據和 D455 的目標。
+- 覆蓋缺口和 QG3 的設定：已做 `handoff.blockingCoverageGaps`（D482，[20](../cross-cutting/20-storage-identity.md) §2 的現況）；第 1 階段查得出來的只有測試依據和 D455 的目標。
 - `stale` 和正式證據過期、View 的字典 key、Flow 的事件、manifest：第 1 階段沒有這些程式，跟著各自的模組；範例資料的 24 §1 舊句子已由 D472 改正，程式本來就是 validate 報 error。
 - 寫入回應的 assertion 結論：已做，改用和 validate 相同的 guard 抽象結論。
 - 01 §3 的 G2 表、11 §2 的 domain 句子：條文已在 D472 改了，這一步不需要再改。
