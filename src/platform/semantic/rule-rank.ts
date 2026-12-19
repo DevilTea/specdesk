@@ -70,6 +70,19 @@ export function compareRules(a: Readonly<{ id: string; rank: unknown }>, b: Read
 	return compareCodeUnits(a.id, b.id)
 }
 
+/**
+ * Feature 在同一組裡的順序（11 §6「章」〔共識：D460〕）：`rank` 再依 ID。沒有 `rank` 的 Feature（D460 之前寫的，`rank` 不合法的也算）
+ * 照 ID 排在最前面（owner 2026-12-19，D477），新放進來的 Feature 才不用改寫它們的檔案。
+ * 暫時的相容：`specdesk-spec` 的 Feature 都補上 `rank` 之後移除（docs/plan/spec-migration-record.md 的相容清單）。
+ */
+export function compareFeatureRanks(a: Readonly<{ id: string; rank: unknown }>, b: Readonly<{ id: string; rank: unknown }>): number {
+	const left = isRank(a.rank) ? a.rank : undefined
+	const right = isRank(b.rank) ? b.rank : undefined
+	if (left !== undefined && right !== undefined) return compareCodeUnits(left, right) || compareCodeUnits(a.id, b.id)
+	if (left !== right) return left === undefined ? -1 : 1
+	return compareCodeUnits(a.id, b.id)
+}
+
 /** 兩個小數部分之間的小數部分（`after` 是 undefined 時代表 1）。前提是 `before < after`、都沒有結尾的 `0`。 */
 function midpoint(before: string, after: string | undefined): string {
 	if (after !== undefined) {

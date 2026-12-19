@@ -25,7 +25,7 @@ import { resolveLifecycleRefsInput } from './lifecycle-refs'
 import { isNameReference, NAME_SOURCE_KINDS, nameMatch, nameTableOf, overlayNameTable, resolveIn } from './names'
 import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
 import { nounTypeElements, nounTypeFromKeyView } from './noun-type'
-import { compareRules, evenRanks, isRank, rankBetween, ranksBetween } from './rule-rank'
+import { compareFeatureRanks, compareRules, evenRanks, isRank, rankBetween, ranksBetween } from './rule-rank'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf, chapterTitleIssues, validateChaptersData } from './chapters'
 import {
 	DERIVED_FROM_FIELD,
@@ -560,6 +560,12 @@ function tieReassignment(siblings: readonly Readonly<{ id: string; rank: string 
 		? (after.length <= before.length ? 'after' : 'before')
 		: run.every(sibling => compareRules(moving, sibling) > 0) ? 'before' : run.every(sibling => compareRules(moving, sibling) < 0) ? 'after' : (after.length <= before.length ? 'after' : 'before')
 	return prefer === 'after' ? reassignAfter() ?? reassignBefore() : reassignBefore() ?? reassignAfter()
+}
+
+/** 排在最前面、沒有合法 `rank` 的 Feature 數（{@link compareFeatureRanks} 排序之後）。 */
+function leadingUnranked(siblings: readonly Readonly<{ rank: string | undefined }>[]): number {
+	const first = siblings.findIndex(sibling => isRank(sibling.rank))
+	return first < 0 ? siblings.length : first
 }
 
 /**
@@ -1523,7 +1529,8 @@ class Batch {
 
 	/**
 	 * 新的或搬移的 Feature 在 `chapter` 這一組（`undefined` 是「未分章」）裡的 `rank`（11 §6「章」〔共識：D460〕，比照 Rule）。D460 之前寫的
-	 * Feature 沒有 `rank`，排在組的最後；這一組有這種 Feature 時，整組重新配發（比照 Rule 的鄰居鍵不合法時整個 Feature 重新配發）。
+	 * Feature 沒有 `rank`，照 ID 排在組的最前面；放在它們後面時只寫新的（或被搬的）那一個，放在它們之間或前面時才替需要的那幾個補上
+	 * `rank`（owner 2026-12-19，D477；{@link placeAmong}）。
 	 */
 	private async featureRankAt(index: number, chapter: string | undefined, place: RulePlace, moving: string, path: string): Promise<string> {
 		return this.placeAmong(index, { kind: 'feature', group: chapter, siblings: await this.featureSiblings(chapter, moving) }, place, moving, path)
@@ -1551,19 +1558,35 @@ class Batch {
 			}
 			position = key === 'before' ? at : at + 1
 		}
-		// 沒有 `rank` 的 Feature（D460 之前寫的）在組裡時直接整組重新配發。
-		const unranked = group.kind === 'feature' && siblings.some(sibling => !isRank(sibling.rank))
-		const rank = unranked ? undefined : rankBetween(siblings[position - 1]?.rank, siblings[position]?.rank)
-		if (rank !== undefined) return rank
-		// 重新配發：鄰居同值（並行插入之後）時只改那一段同值的 Rule（最少的檔案，減少和其他變更集的假衝突）；鍵用完或鄰居的鍵不合法時
-		// 整個 Feature 重新配發（11 §2；設計提案 §1.5）。
 		// 搬移時那條 Rule 原本的鍵（建立時沒有）：重新配發不要讓它拿回同一個鍵。
 		const current = this.resources.get(moving)?.data.rank
 		const avoid = typeof current === 'string' ? current : undefined
-		const plan = (unranked ? undefined : tieReassignment(siblings, position, avoid, avoid === undefined ? undefined : { id: moving, rank: avoid })) ?? (() => {
-			const ranks = avoiding(avoid, extra => evenRanks(siblings.length + 1 + extra))!
-			return { rank: ranks[position]!, changes: siblings.map((sibling, order) => ({ id: sibling.id, from: sibling.rank, to: ranks[order < position ? order : order + 1]! })) }
-		})()
+		/** 整段重新配發：`scope` 的鍵全部換成等距的鍵，新的放在 `at`。 */
+		const evenly = (scope: typeof siblings, at: number) => {
+			const ranks = avoiding(avoid, extra => evenRanks(scope.length + 1 + extra))!
+			return { rank: ranks[at]!, changes: scope.map((sibling, order) => ({ id: sibling.id, from: sibling.rank, to: ranks[order < at ? order : order + 1]! })) }
+		}
+		// 沒有 `rank` 的 Feature（D460 之前寫的）照 ID 排在組的最前面（`compareFeatureRanks`）。暫時的相容（owner 2026-12-19，D477）：
+		// `specdesk-spec` 的 Feature 都補上 `rank` 之後移除（docs/plan/spec-migration-record.md 的相容清單）。
+		const legacy = group.kind === 'feature' ? leadingUnranked(siblings) : 0
+		let plan: Readonly<{ rank: string; changes: readonly Readonly<{ id: string; from: string | undefined; to: string }>[] }>
+		if (position < legacy) {
+			// 放在沒有 `rank` 的 Feature 前面或之間：有 `rank` 的排在它們後面，所以插入點後面那幾個沒有 `rank` 的要補上，夾在第一個有
+			// `rank` 的前面；前面那幾個不動。補不進去時整組重新配發。
+			const following = siblings.slice(position, legacy)
+			const ranks = avoiding(avoid, extra => ranksBetween(undefined, siblings[legacy]?.rank, following.length + 1 + extra))
+			plan = ranks ? { rank: ranks[0]!, changes: following.map((sibling, order) => ({ id: sibling.id, from: sibling.rank, to: ranks[order + 1]! })) } : evenly(siblings, position)
+		}
+		else {
+			// 有 `rank` 的那一段（沒有 `legacy` 時就是整組）：放在最後或有 `rank` 的成員旁邊，只寫這一個。
+			const scope = siblings.slice(legacy)
+			const at = position - legacy
+			const rank = rankBetween(scope[at - 1]?.rank, scope[at]?.rank)
+			if (rank !== undefined) return rank
+			// 重新配發：鄰居同值（並行插入之後）時只改那一段同值的 Rule（最少的檔案，減少和其他變更集的假衝突）；鍵用完或鄰居的鍵不合法時
+			// 整個 Feature 重新配發（11 §2；設計提案 §1.5）。
+			plan = tieReassignment(scope, at, avoid, avoid === undefined ? undefined : { id: moving, rank: avoid }) ?? evenly(scope, at)
+		}
 		const rewrites: { working: Working; rank: string }[] = []
 		for (const change of plan.changes) {
 			if (change.to === change.from) continue
@@ -1582,7 +1605,7 @@ class Batch {
 		return plan.rank
 	}
 
-	/** 同一章（`undefined` 是「未分章」）沒有帶刪除標記的 Feature（這一批的版本優先），不含 `excluding`，依 `rank` 再依 ID 排序（沒有 `rank` 的在最後）。 */
+	/** 同一章（`undefined` 是「未分章」）沒有帶刪除標記的 Feature（這一批的版本優先），不含 `excluding`，依 `rank` 再依 ID 排序（沒有 `rank` 的在最前面，D477）。 */
 	private async featureSiblings(chapter: string | undefined, excluding: string): Promise<readonly Readonly<{ id: string; rank: string | undefined }>[]> {
 		this.diskFeatures ??= await this.readDisk('feature')
 		const found = new Map<string, Readonly<{ id: string; rank: string | undefined }>>()
@@ -1597,7 +1620,7 @@ class Batch {
 		for (const working of this.resources.values()) {
 			if (working.kind === 'feature') consider(working.id, working.data, working.deleted)
 		}
-		return [...found.values()].sort(compareRules)
+		return [...found.values()].sort(compareFeatureRanks)
 	}
 
 	/** 同一個 Feature 底下沒有帶刪除標記的 Rule（這一批的版本優先），不含 `excluding`，依 `rank` 再依 ID 排序。 */
@@ -1734,7 +1757,10 @@ class Batch {
 	}
 }
 
-/** 寫入只收 `keyScenarios`，帶舊的 `mainScenario` 時拒絕，訊息指向新欄位（11 §2「Feature 的關鍵情境」〔共識：D460〕）。 */
+/**
+ * 寫入只收 `keyScenarios`，帶舊的 `mainScenario` 時拒絕，訊息指向新欄位（11 §2「Feature 的關鍵情境」〔共識：D460〕）。
+ * 暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md 的相容清單）。移除之後 `mainScenario` 是不認得的欄位，照一般的規則拒絕。
+ */
 function rejectMainScenario(data: Data, path: string): void {
 	if (!isRecord(data) || !Object.hasOwn(data, FEATURE_MAIN_SCENARIO_FIELD)) return
 	throw invalid('mainScenario is replaced by keyScenarios.', [{ code: 'semantic.main_scenario_replaced', path: `${path}/${FEATURE_MAIN_SCENARIO_FIELD}`, message: `${FEATURE_MAIN_SCENARIO_FIELD} is replaced by ${FEATURE_KEY_SCENARIOS_FIELD}, an ordered list of Scenario IDs: write ${FEATURE_KEY_SCENARIOS_FIELD}: ["<Scenario ID>"] and leave ${FEATURE_MAIN_SCENARIO_FIELD} out (D460).` }])

@@ -16,7 +16,8 @@ import { computeImpact } from '../src/platform/impact/impact'
 import { semanticDiff } from '../src/platform/impact/semantic-diff'
 import { applySemanticBatch, SemanticBatchError } from '../src/platform/semantic/batch'
 import { createSemanticNode, deleteSemanticNode, readSemanticNode, type SemanticInput } from '../src/platform/semantic/nodes'
-import { readSemanticNodeById } from '../src/platform/semantic/reads'
+import { handoffItemContent } from '../src/platform/handoff/context'
+import { readSemanticNodeById, searchSemanticNodes, semanticOutline } from '../src/platform/semantic/reads'
 import { PRODUCT_RESOURCE_COLLECTIONS, PRODUCT_RESOURCE_DOCUMENTS } from '../src/product/workspace-collections'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
@@ -137,6 +138,17 @@ describe('Feature keyScenarios (11 §2, D457, D460, D472)', () => {
 		expect(read.view!.node.data).toMatchObject({ keyScenarios: [ids.elsewhere] })
 		expect(read.view!.node.data).not.toHaveProperty('mainScenario')
 		expect(keyWarnings(await validate(engine))).toEqual([['warning', file, '/mainScenario', ids.elsewhere]])
+		// 其他讀取也不露出原始的 mainScenario：交接材料的節點內容、大綱、搜尋（review 第 10 點）。
+		clearDerivedIndexCache()
+		const index = await engine.withReadLock(() => buildDerivedIndex(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX))
+		const content = await handoffItemContent(index, ids.f.id)
+		expect(content!.data).toMatchObject({ keyScenarios: [ids.elsewhere] })
+		expect(content!.data).not.toHaveProperty('mainScenario')
+		const source = { collection: (kind: string) => engine.collection(kind) }
+		expect(JSON.stringify(await semanticOutline(source))).not.toContain('mainScenario')
+		const found = await searchSemanticNodes(source, { query: '變更集' })
+		expect(found.matches.map(match => match.id)).toContain(ids.f.id)
+		expect(JSON.stringify(found)).not.toContain('mainScenario')
 
 		const current = (await readSemanticNode(engine, 'feature', ids.f.id))!
 		const refused = await refusal(applySemanticBatch(engine, { operations: [{ op: 'update', id: ids.f.id, data: { title: '變更集', summary: 's', mainScenario: ids.viaRule } }], expectedRevisions: { [ids.f.id]: current.revision } }))

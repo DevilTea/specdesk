@@ -197,12 +197,14 @@ export function validateSemanticData(kind: SemanticResourceKind, data: unknown, 
 			text(issues, data, '', 'title', true)
 			text(issues, data, '', 'summary')
 			// 舊的 `mainScenario`（D436）：存著的檔案照樣合法，讀取時當成一項的 `keyScenarios`；寫入帶它時拒絕（D460 第 (2) 點，`batch.ts`）。
+			// 暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md 的相容清單）。
 			if (Object.hasOwn(data, FEATURE_MAIN_SCENARIO_FIELD) && !isUuidV7(data[FEATURE_MAIN_SCENARIO_FIELD]))
 				issues.add('semantic.invalid_id', `/${FEATURE_MAIN_SCENARIO_FIELD}`, `${FEATURE_MAIN_SCENARIO_FIELD} is the lowercase UUIDv7 internal ID of a Scenario (D57, D436).`)
 			keyScenarios(issues, data)
 			if (Object.hasOwn(data, FEATURE_CHAPTER_FIELD) && !isUuidV7(data[FEATURE_CHAPTER_FIELD]))
 				issues.add('semantic.invalid_id', `/${FEATURE_CHAPTER_FIELD}`, `${FEATURE_CHAPTER_FIELD} is the lowercase UUIDv7 ID of a chapter in semantic/chapters.json (D57, D460).`)
-			// `rank` 選填：D460 之前寫的 Feature 沒有排序鍵，排在同一組的最後（比照 Rule 的 `compareRules`）。
+			// `rank` 選填：D460 之前寫的 Feature 沒有排序鍵，排在同一組的最前面（`compareFeatureRanks`，D477）。暫時的相容：`specdesk-spec`
+			// 的 Feature 都補上 `rank` 之後改成必填（docs/plan/spec-migration-record.md 的相容清單）。
 			if (Object.hasOwn(data, 'rank') && typeof data.rank !== 'string')
 				issues.add('semantic.invalid_value', '/rank', 'rank is the order key the tool assigns (11 §6, D460).')
 			break
@@ -232,7 +234,8 @@ export function validateSemanticData(kind: SemanticResourceKind, data: unknown, 
 
 /**
  * 舊的 Feature 主情境（D436）：D460 之後由 {@link FEATURE_KEY_SCENARIOS_FIELD} 取代。存著的檔案照樣合法，讀取時當成一項的 `keyScenarios`
- * （{@link featureKeyScenariosOf}、{@link featureReadData}）；寫入帶它時拒絕，訊息指向新欄位（D460 第 (2) 點）。`specdesk-spec` 改完之後拿掉。
+ * （{@link featureKeyScenariosOf}、{@link featureReadData}）；寫入帶它時拒絕，訊息指向新欄位（D460 第 (2) 點）。
+ * 暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md 的相容清單）。用到它的地方都標了這段說明。
  */
 export const FEATURE_MAIN_SCENARIO_FIELD = 'mainScenario'
 
@@ -277,7 +280,7 @@ function keyScenarios(issues: Issues, data: Record<string, unknown>): void {
 
 /**
  * 一份 Feature 內容的關鍵情境（讀取的形式）：`keyScenarios` 裡的 UUIDv7；沒有 `keyScenarios` 時，舊的 `mainScenario` 當成只有一項的清單
- * （D460 第 (2) 點）。
+ * （D460 第 (2) 點）。舊欄位的部分是暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md 的相容清單）。
  */
 export function featureKeyScenariosOf(data: JsonObject): readonly string[] {
 	const list = data[FEATURE_KEY_SCENARIOS_FIELD]
@@ -286,7 +289,10 @@ export function featureKeyScenariosOf(data: JsonObject): readonly string[] {
 	return main === undefined ? [] : [main]
 }
 
-/** Feature 讀取時的內容（D460 第 (2) 點）：舊的 `mainScenario` 換成一項的 `keyScenarios`，讀到的內容可以原樣寫回。 */
+/**
+ * Feature 讀取時的內容（D460 第 (2) 點）：舊的 `mainScenario` 換成一項的 `keyScenarios`，讀到的內容可以原樣寫回。
+ * 暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md 的相容清單）。
+ */
 export function featureReadData<T extends JsonObject>(data: T): T {
 	if (!Object.hasOwn(data, FEATURE_MAIN_SCENARIO_FIELD)) return data
 	const { [FEATURE_MAIN_SCENARIO_FIELD]: main, ...rest } = data
@@ -313,7 +319,7 @@ function validateDecisionTableExample(issues: Issues, data: Record<string, unkno
 		issues.add('semantic.invalid_value', path, `${RULE_DECISION_TABLE_EXAMPLE_FIELD} ${value} is not a rule of this Rule's decisionTable; name one of its rules, or leave it out to show the first rule (D440).`)
 }
 
-/** 一份 Feature 內容的主情境（D436）；沒有寫或不是 UUIDv7 時是 `undefined`。 */
+/** 一份 Feature 內容的主情境（D436）；沒有寫或不是 UUIDv7 時是 `undefined`。暫時的相容（D460 第 (2) 點；owner 2026-12-19 要求記下來、不要殘留，D477）：`specdesk-spec` 的 Feature 都改成 `keyScenarios` 之後移除（docs/plan/spec-migration-record.md 的相容清單）。 */
 export function featureMainScenarioOf(data: JsonObject): string | undefined {
 	const value = data[FEATURE_MAIN_SCENARIO_FIELD]
 	return isUuidV7(value) ? value : undefined
