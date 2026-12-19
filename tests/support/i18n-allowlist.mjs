@@ -49,8 +49,6 @@ export const ALLOWED_WORDS = [
 	'slug', 'repo', 'merge', 'token', 'release',
 	// 同一份 RFC 照用英文的 Git 操作和檔名（23 §2：push 暫時的 ref、clone 到資料目錄、建立第一個 commit，例如加上 README），P0-09 的 G0 訊息。
 	'push', 'commit', 'clone', 'README',
-	// 同一份 RFC 照用英文的領域名詞：Partition（20 §5、D51），P0-15 的 Workspace 設定訊息。
-	'Partition',
 	// 同一份 RFC 照用英文的 Lifecycle 用語：合成模型裡的 member（11 §7.2、§8），P1-20 的決策表訊息。
 	'member',
 	// 同一份 RFC 照用英文的「user story 草稿」（10 §2、§4），P1-09 的主題訊息。

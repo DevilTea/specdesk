@@ -3,7 +3,6 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { WorkspaceManifest } from '../../domain/workspace/schema'
-import { generateUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { diagnostics as log } from '../../logging/diagnostics'
 import { PersistenceError } from '../../persistence/errors'
@@ -20,6 +19,7 @@ import type { LastValidSettingsStore } from '../../platform/workspace/last-valid
 import {
 	applySettingsChange,
 	initialWorkspaceSettings,
+	removedSettingsChangeError,
 	validateWorkspaceSettings,
 	workspaceSettingsWarnings,
 	WorkspaceSettingsError,
@@ -48,7 +48,7 @@ import { createProjectWriteGate } from './write-gate'
  * - 整個專案共用的（長期分支清單、預設目標分支、歸檔分支、個人 token 政策）以**專案預設分支**上的版本為準：
  *   {@link WorkspaceSettingsService.projectSettings}。預設分支是資料庫的「預設分支的覆寫」，沒有覆寫時是遠端 HEAD（每次
  *   fetch 重新讀取，23 §2〔推得：D166〕）。
- * - 模組和 Partition 這類整個專案共用的判斷（例如 MCP 依模組列出工具，P0-17 的 `src/server/mcp-http.ts`）也以專案預設分支為準
+ * - 模組這類整個專案共用的判斷（例如 MCP 依模組列出工具，P0-17 的 `src/server/mcp-http.ts`）也以專案預設分支為準
  *   （{@link WorkspaceSettingsService.projectSettings}）；merge 前的驗證用 merge 結果本身的設定（23 §2〔推得：D166〕）。
  *
  * 呼叫端**不能**持有專案的 git 鎖（讀取會拿共用區段；git 鎖不巢狀取得，`git-lock.ts`）。
@@ -78,8 +78,8 @@ import { createProjectWriteGate } from './write-gate'
  * **寫入 Workspace 配置**（D56、D122，{@link WorkspaceSettingsService.configure}，給 P0-17 的 MCP 工具和之後 Workbench 的
  * 寫入）：一律落在變更集裡（`ChangeSetService.write`，分類 `config`），所以權限（`config.write`）、專案狀態（未初始化也開放
  * `config.write`，29 §8）、作者紀錄、寫入序號和備份都照變更集的規則。寫入前驗證整份設定，不合法就整個寫入不算。
- * 初始化（`initialize`）建立整份設定（20 §6 步驟 1–3，見 `initialWorkspaceSettings`）；之後的步驟（啟用模組、新增
- * Partition、改設定）可以在同一個變更集裡繼續寫（20 §6：步驟 1–5 合起來是第一個變更集）。
+ * 初始化（`initialize`）建立整份設定（20 §6 步驟 1–2，見 `initialWorkspaceSettings`）；之後的步驟（啟用模組、改設定）可以在
+ * 同一個變更集裡繼續寫（20 §6：步驟 1–5 合起來是第一個變更集）。D475 拿掉的修改（`REMOVED_SETTINGS_CHANGE_OPS`）在寫入之前就拒絕。
  *
  * **最後一份有效設定**（D225，23 §2；紀錄在 `src/platform/workspace/last-valid-settings.ts`）：
  * - **什麼時候記**：讀某個分支（`readAt({ branch })`、{@link WorkspaceSettingsService.rulesAt}、專案預設分支的重新讀）讀到
@@ -152,10 +152,6 @@ export type ConfigureOutcome = Readonly<{
 	overlaps: readonly ChangeSetOverlap[]
 	settings: WorkspaceSettings
 	revision: string
-	/** `add_partition` 和 `initialize` 建立的 Partition 的 ID（工具配發，D134）。 */
-	partitionId?: string
-	/** `replace` 修好沒有任何 Partition 可以沿用的設定時，替換內容裡的 key 對應到工具配發的 ID。 */
-	assignedPartitionIds?: Readonly<Record<string, string>>
 }>
 
 /** 給 HTTP 的檢視：專案目前的階段，加上讀到的設定。 */
@@ -774,12 +770,12 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		const expected = configureOptions.expectedRevision
 		if (expected !== undefined && typeof expected !== 'string') throw new WorkspaceSettingsError('workspace.invalid_change', 'expectedRevision is the revision read before the change.')
 		if (!isRecord(change) || typeof change.op !== 'string') throw new WorkspaceSettingsError('workspace.invalid_change', 'Name the change (op).')
+		const removed = removedSettingsChangeError(change.op)
+		if (removed) throw removed
 		const projects = await options.projects()
 		const project = await projects.findProject(idOrSlug)
 		// 預設分支只用來初始化（23 §2 第 1.6 點）；在寫入之外讀，寫入裡持有專案的 git 鎖，不能再讀 Git。
 		const defaultBranch = project ? effectiveDefaultBranch(await (await options.repositories()).repository(project.id)) : null
-		let partitionId: string | undefined
-		let assignedPartitionIds: Readonly<Record<string, string>> | undefined
 		let settings: WorkspaceSettings | undefined
 		let revision: string | undefined
 		const outcome = await options.changeSets().write(idOrSlug, changeSetId, actor, {
@@ -796,18 +792,15 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 				if (change.op === 'initialize') {
 					if (current.state !== 'absent') throw new WorkspaceSettingsError('workspace.already_initialized', 'The change set already has a Workspace; change its settings instead of initializing it.')
 					if (defaultBranch === null) throw unreadable('The project has no default branch yet.')
-					const initial = initialWorkspaceSettings({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION, defaultBranch, generateId: generateUuidV7 })
+					const initial = initialWorkspaceSettings({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION, defaultBranch })
 					revision = await engine.workspace.create(initial as unknown as WorkspaceManifest)
 					settings = initial
-					partitionId = Object.keys(initial.partitions)[0]
 					return
 				}
 				if (current.state === 'absent') throw new WorkspaceSettingsError('workspace.not_initialized', 'The change set has no Workspace yet; initialize it first (op: initialize).')
 				if (current.state === 'unsupported') throw new WorkspaceSettingsError('workspace.schema_unsupported', 'The Workspace in the change set is at another schemaVersion; this specdesk only writes the current one (D62).', current.diagnostics)
 				if (expected !== undefined && expected !== current.revision) throw new WorkspaceSettingsError('workspace.revision_conflict', 'The Workspace settings changed since they were read; read them again.')
-				const applied = applySettingsChange(current.resource!, change, generateUuidV7)
-				partitionId = applied.partitionId
-				assignedPartitionIds = applied.assignedPartitionIds
+				const applied = applySettingsChange(current.resource!, change)
 				settings = applied.settings
 				// 內容沒有改變時，變更集的寫入不會產生 commit（`written: false`），寫入序號也不變。
 				const result = await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision as never, resource: applied.settings as unknown as WorkspaceManifest })
@@ -821,8 +814,6 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 			overlaps: project ? await options.changeSets().overlaps(project.id, changeSetId) : [],
 			settings: settings!,
 			revision: revision!,
-			...(partitionId !== undefined ? { partitionId } : {}),
-			...(assignedPartitionIds !== undefined ? { assignedPartitionIds } : {}),
 		}
 	}
 

@@ -24,7 +24,7 @@ import { makeStorageProject } from './support/storage-project'
 import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
 
 // 驗收依據（P1-08，docs/plan/phase-1.md）：「Scenario 引用已軟刪除的範例資料時出現警告；範例資料不屬於任何 Partition」。其他行為照 RFC：
-// - 19 §4、D91：具名的 JSON 資料集，有內部 ID（D57、D134：工具配發），可以軟刪除（D58）；不屬於任何 Partition；schema 驗證留到第 4 階段。
+// - 19 §4、D91：具名的 JSON 資料集，有內部 ID（D57、D134：工具配發），可以軟刪除（D58）；不屬於任何 Partition（D475 之後核心沒有 Partition，多出來的欄位照樣拒絕）；schema 驗證留到第 4 階段。
 // - D114：範例資料之間不互相引用。20 §2：`fixtures/<id>.json`。22 §1.1、D130：分類 `fixture`。
 // - 11 §2（D91）：Scenario 欄位「引用的範例資料」；21 §2：Scenario → 範例資料是結構性引用，不是關係；21 §4（D110、D257）：目標不存在
 //   擋 merge、已軟刪除只警告，已軟刪除的來源持有的引用只警告；24 §1（D250）：寫內部 ID 的地方都接受同一批的暫時代號。
@@ -84,13 +84,14 @@ describe('example data resources (19 §4, D91, D58, D114)', () => {
 		expect(categoryOfResource(FIXTURE_RESOURCE_KIND)).toBe('fixture')
 	})
 
-	it('belongs to no Partition and has no schema in phase 1: a partition or schema field is refused, like any unknown field (acceptance; 19 §4, D91)', async () => {
+	it('has no other fields and no schema in phase 1: an old partition field or a schema field is refused like any unknown field, without naming Partition (acceptance; 19 §4, D91, D475)', async () => {
 		const { engine } = await setup()
 		const cases: readonly [JsonObject, string][] = [[{ partitionId: newId() }, '/partitionId'], [{ partition: 'web' }, '/partition'], [{ schema: '#/components/schemas/Project' }, '/schema'], [{ refs: [newId()] }, '/refs']]
 		for (const [extra, code] of cases) {
 			const error = await refusal(fixtures(engine).create({ name: 'x', value: 1, ...extra }))
 			expect(error, code).toBeInstanceOf(FixtureValidationError)
 			expect((error as FixtureValidationError).diagnostics, code).toEqual([expect.objectContaining({ code: 'fixture.unknown_field', path: code })])
+			if (code !== '/schema') expect((error as FixtureValidationError).diagnostics[0]!.message, code).toBe(`${code.slice(1)} is not a field of an example dataset; it has name, value and noun.`)
 		}
 		expect((await validate(engine))).toEqual([])
 	})

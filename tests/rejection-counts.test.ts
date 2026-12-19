@@ -75,7 +75,7 @@ describe('which refusals are counted (D283, D462)', () => {
 			['write', 409, 'project.archived'], ['write', 409, 'change_set.closed'], ['write', 503, 'persistence.busy'], ['write', 500, 'request.internal_error'],
 			['write', 409, 'workspace.not_initialized'], ['write', 409, 'workspace.schema_unsupported'], ['write', 409, 'workspace.settings_unreadable'],
 			['write', 422, 'asset.unreadable'], ['write', 422, 'fixture.unreadable'], ['write', 422, 'topic.unreadable'], ['write', 409, 'semantic.unreadable_resource'],
-			['write', 404, 'semantic.node_not_found'], ['write', 404, 'asset.not_found'], ['write', 404, 'fixture.not_found'], ['write', 404, 'topic.not_found'], ['write', 404, 'workspace.partition_not_found'],
+			['write', 404, 'semantic.node_not_found'], ['write', 404, 'asset.not_found'], ['write', 404, 'fixture.not_found'], ['write', 404, 'topic.not_found'],
 			['write', 400, 'asset.invalid_input'], ['write', 400, 'asset.invalid_base64'], ['write', 409, 'workspace.module_disabled'],
 			['merge', 403, 'merge.agent_token'], ['merge', 409, 'merge.stopped'], ['merge', 409, 'merge.target_moving'], ['merge', 409, 'merge.push_rejected'], ['merge', 409, 'merge.result_unknown'], ['merge', 502, 'merge.fetch_failed'],
 			['branch_merge', 403, 'branch_merge.agent_token'], ['branch_merge', 409, 'branch_merge.stopped'], ['branch_merge', 409, 'branch_merge.up_to_date'], ['branch_merge', 409, 'branch_merge.source_moved'], ['branch_merge', 409, 'branch_merge.result_unknown'], ['branch_merge', 400, 'branch_merge.invalid_input'],

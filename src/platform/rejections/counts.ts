@@ -75,9 +75,7 @@ export const REJECTION_CODE_RULES: Readonly<Record<string, RejectionCodeRule>> =
 	// Workspace 設定（`WORKSPACE_SETTINGS_ERROR_HTTP_STATUS`）
 	'workspace.invalid_settings': 'counted',
 	'workspace.invalid_change': 'counted',
-	'workspace.last_partition': 'counted',
 	'workspace.revision_conflict': 'counted',
-	'workspace.partition_not_found': 'not_found',
 	'workspace.not_initialized': 'state',
 	'workspace.already_initialized': 'state',
 	'workspace.settings_unreadable': 'state',
@@ -141,8 +139,7 @@ export const REJECTION_CODE_RULES: Readonly<Record<string, RejectionCodeRule>> =
  * 或規則造成的；一次被拒的診斷全部是這些時不算。沒有列在這裡的診斷碼當成內容或規則的問題（`counted` 的頂層代碼底下，絕大多數
  * 診斷是節點、設定的內容檢查）。頂層代碼本身也會出現在診斷裡（服務沒有更細的診斷時補一條同代碼的），照
  * {@link REJECTION_CODE_RULES} 是 `counted`，所以照樣算；例外是下面標成 `input` 的 `workspace.invalid_change`：它的內容問題都帶
- * 更細的診斷碼（`workspace.unknown_module`、`workspace.invalid_partition_name`、`workspace.invalid_partition_id`），只剩一條同代碼
- * 診斷的是輸入的形狀（`settings.ts` 的 `invalidChange`）。
+ * 更細的診斷碼（`workspace.unknown_module`），只剩一條同代碼診斷的是輸入的形狀（`settings.ts` 的 `invalidChange`）。
  */
 export const NON_CONTENT_DIAGNOSTIC_RULES: Readonly<Record<string, Exclude<RejectionCodeRule, 'counted'>>> = Object.freeze({
 	// 語意節點
@@ -159,7 +156,6 @@ export const NON_CONTENT_DIAGNOSTIC_RULES: Readonly<Record<string, Exclude<Rejec
 	'workspace.already_initialized': 'state',
 	'workspace.settings_unreadable': 'state',
 	'workspace.schema_unsupported': 'state',
-	'workspace.partition_not_found': 'not_found',
 	// 範例資料、主題
 	'fixture.unreadable_resource': 'state',
 	'topic.unreadable_resource': 'state',

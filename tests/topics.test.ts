@@ -25,7 +25,7 @@ import { makeStorageProject } from './support/storage-project'
 
 // 驗收依據（P1-09，docs/plan/phase-1.md）：「主題：標題、想法簡述、user story 草稿、參考資料（Asset）；進行中、已封存；語意節點用
 // `derivedFrom` 指向主題；分類 `topic`」。其他行為照 RFC：
-// - 10 §1–§3（D64、D153）：主題是核心的獨立資源，不屬於任何 Partition；內容是標題、想法簡述、user story 草稿、參考資料（Asset）；
+// - 10 §1–§3（D64、D153）：主題是核心的獨立資源（D475 之後核心沒有 Partition）；內容是標題、想法簡述、user story 草稿、參考資料（Asset）；
 //   狀態只有進行中、已封存。20 §2：`topics/<id>.json`；D57、D134：ID 由工具配發；D58：軟刪除可以復原。22 §1.1、D130：分類 `topic`。
 // - 10 §4、21 §3（D63）：語意節點用 `derivedFrom` 以內部 ID 指向主題，存在來源資源上。11 §2（D250）：關係的目標存在但種類不對時寫入
 //   拒絕；21 §4（D110、D257）：目標不存在擋 merge、已軟刪除只警告。24 §1（D250）：寫內部 ID 的地方接受同一批的暫時代號。
@@ -85,7 +85,7 @@ describe('topic resources (10 §2–§3, 20 §2, D64, D58)', () => {
 		expect(await validate(engine)).toEqual([])
 	})
 
-	it('refuses malformed content on create and on update, and a Partition like any unknown field (10 §1, D64)', async () => {
+	it('refuses malformed content on create and on update, and any unknown field such as an old partitionId (10 §1, D64, D475)', async () => {
 		const { engine } = await setup()
 		const id = newId()
 		const cases: readonly [Record<string, unknown>, string, string][] = [
@@ -124,6 +124,8 @@ describe('topic resources (10 §2–§3, 20 §2, D64, D58)', () => {
 			expect(validateTopicData(data), JSON.stringify(data).slice(0, 80)).toEqual([expect.objectContaining({ code, path })])
 			expect(await refusal(topics(engine).create(data as never)), code).toBeInstanceOf(TopicValidationError)
 		}
+		// D475：核心沒有 Partition，`partitionId` 和其他不認得的欄位一樣拒絕，訊息不再提 Partition。
+		expect(validateTopicData({ title: 't', status: 'active', partitionId: newId() })).toEqual([{ code: 'topic.unknown_field', path: '/partitionId', message: 'partitionId is not a field of a topic; it has title, summary, userStories, links, references and status.' }])
 		expect((await topics(engine).list({ includeDeleted: true }))).toEqual([])
 		const created = await topics(engine).create({ title: 't', status: 'active' })
 		expect(await refusal(topics(engine).update({ id: created.id, expectedRevision: created.revision, data: { title: 't', status: 'paused' } }))).toBeInstanceOf(TopicValidationError)

@@ -434,9 +434,9 @@ describe('the review archive settings in the Workspace (D291)', () => {
 
 	it('changes only the given archive fields with update { review } (D291)', () => {
 		const current = withArchive({ waitHours: 48, offPeakHour: 5 }) as never
-		const changed = applySettingsChange(current, { op: 'update', review: { archive: { offPeakHour: 1 } } }, () => '01936b3e-7d2a-7c4e-8f00-0000000000a9')
+		const changed = applySettingsChange(current, { op: 'update', review: { archive: { offPeakHour: 1 } } })
 		expect(changed.settings.review).toEqual({ archive: { waitHours: 48, offPeakHour: 1 } })
-		expect(() => applySettingsChange(current, { op: 'update', review: { archive: { offPeakHour: 24 } } }, () => 'x')).toThrow(/offPeakHour/u)
+		expect(() => applySettingsChange(current, { op: 'update', review: { archive: { offPeakHour: 24 } } })).toThrow(/offPeakHour/u)
 	})
 })
 

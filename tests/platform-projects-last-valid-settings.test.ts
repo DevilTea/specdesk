@@ -484,11 +484,8 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 		const approved = await h.approvals.approve(h.projectId, opened.id, { writeSequence: fixed.changeSet.writeSequence, targetGeneration: fixed.changeSet.targetGeneration, roleIds: [h.settingsRole] }, h.admin)
 		expect(approved.evaluation).toMatchObject({ satisfied: true, rules: { lastValid: { commit: validCommit } } })
 		const merged = await quietly(() => h.merges.merge(h.projectId, opened.id, h.admin))
-		// 開不了的 manifest 沒有可以沿用的 Partition，ID 由工具重新配發（`assignedPartitionIds`）；其他照替換的內容。
-		const { partitions: _partitions, ...rest } = strict
-		void _partitions
-		expect(fixed.assignedPartitionIds).toBeDefined()
-		expect(JSON.parse(git(h.remote.path, 'show', `${merged.commit}:.specdesk/workspace.json`))).toMatchObject(rest)
+		// merge 的結果就是替換的內容。
+		expect(JSON.parse(git(h.remote.path, 'show', `${merged.commit}:.specdesk/workspace.json`))).toEqual(strict)
 	}, GIT_HEAVY_MS * 2)
 
 	it('records the settings a merge validated as the last valid ones, even when a broken direct push moves the branch before the service reads it (23 §2, D225)', async () => {

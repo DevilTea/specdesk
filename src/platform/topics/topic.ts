@@ -20,7 +20,7 @@ import { MAX_RESOURCE_BYTES, type ContributedResource, type IndexContributor, ty
  *   | `status` | 狀態（10 §3〔共識：D64〕）：進行中、已封存 | 必填，`active` 或 `archived`；服務建立時預設 `active` |
  *
  *   草圖（10 §2 最後一列）存在草圖那邊，用 `derivedFrom` 指向主題，主題本身不記；草圖在之後的階段。
- * - **不屬於任何 Partition**（10 §1、D64）：驗證是嚴格的，多出來的欄位（例如 `partitionId`）一律拒絕。
+ * - **核心的獨立資源**（10 §1、D64）：驗證是嚴格的，多出來的欄位一律拒絕。
  * - **待確認問題**（D65）是錨定在主題上的 Review 留言串（P1-10），主題本身沒有問題清單的欄位。
  * - **參考資料 → Asset** 是結構性引用（21 §2：資源內容的一部分；不是 21 §3 的九種關係），進衍生索引，目標的存在、種類和軟刪除照
  *   D110、D257 由 validate 檢查（不擋寫入）；也是 Asset 的引用來源，「沒有引用的 Asset」看得到（D115，`src/server/projects/topics.ts`）。
@@ -71,7 +71,7 @@ export function validateTopicData(data: unknown): readonly Diagnostic[] {
 	if (!isRecord(data)) return [{ code: 'topic.invalid_value', path: '', message: 'A topic is a JSON object with title and status.' }]
 	for (const key of Object.keys(data)) {
 		if (!(FIELDS as readonly string[]).includes(key))
-			add('topic.unknown_field', `/${key}`, key === 'partitionId' || key === 'partition' ? 'A topic belongs to no Partition (10 §1, D64).' : `${key} is not a field of a topic; it has title, summary, userStories, links, references and status.`)
+			add('topic.unknown_field', `/${key}`, `${key} is not a field of a topic; it has title, summary, userStories, links, references and status.`)
 	}
 	text(data, 'title', true, true, add)
 	text(data, 'summary', false, false, add)

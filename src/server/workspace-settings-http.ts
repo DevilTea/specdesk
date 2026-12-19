@@ -1,7 +1,7 @@
 import { getQuery, type H3Event } from 'h3'
 import { z } from 'zod'
 
-import { SETTINGS_CHANGE_OPS, type WorkspaceSettingsChange } from '../platform/workspace/settings'
+import { removedSettingsChangeMessage, SETTINGS_CHANGE_OPS, type WorkspaceSettingsChange } from '../platform/workspace/settings'
 import { projectPayload, routeParam, runProjectRoute } from './projects-http'
 import type { WorkspaceSettingsService } from './projects/workspace-settings'
 import { getServerRuntime } from './runtime'
@@ -24,8 +24,9 @@ import { getServerRuntime } from './runtime'
  *   內容時當基準（D182）；合併變更集另外可以 `?at=source`（固定的來源 commit，D127、D180）。不接受任意的 commit：先照讀變更集的
  *   權限檢查，其他值才回 400 `workspace.invalid_at`。
  * - `POST /api/projects/:slug/change-sets/:changeSetId/workspace`：`{ change: { op, … }, expectedRevision? }` 在變更集裡修改
- *   Workspace 設定（`config.write`），回傳 `{ written, changeSet, settings, revision, partitionId?, assignedPartitionIds? }`。
- *   `op` 和欄位見 `WorkspaceSettingsChange`（`src/platform/workspace/settings.ts`）。設定在變更集裡衝突中時，`expectedRevision`
+ *   Workspace 設定（`config.write`），回傳 `{ written, changeSet, settings, revision }`。
+ *   `op` 和欄位見 `WorkspaceSettingsChange`（`src/platform/workspace/settings.ts`）；D475 拿掉的修改（`REMOVED_SETTINGS_CHANGE_OPS`）
+ *   回 400 `malformed_payload`，診斷的訊息說明已經拿掉。設定在變更集裡衝突中時，`expectedRevision`
  *   一定要帶，而且是目標分支版本（`GET …/change-sets/:changeSetId/workspace` 讀到的 `revision`）；沒帶或帶我方的舊 revision 都回
  *   409 `workspace.revision_conflict`（D230）。
  */
@@ -34,9 +35,12 @@ export type HttpWorkspaceSettingsServices = Readonly<{ workspaceSettings: () => 
 
 const defaults: HttpWorkspaceSettingsServices = { workspaceSettings: () => getServerRuntime().workspaceSettings }
 
-/** 請求 body 的 schema（MCP 的 Workspace 配置寫入工具用同一份，`src/mcp/tools.ts`）。 */
+/**
+ * 請求 body 的 schema（MCP 的 Workspace 配置寫入工具用同一份，`src/mcp/tools.ts`）。D475 拿掉的修改照樣是格式錯誤，但診斷的訊息
+ * 說明已經拿掉（`removedSettingsChangeMessage`）；工具清單的 JSON Schema 只列現在的修改。
+ */
 export const configureSchema = z.object({
-	change: z.object({ op: z.enum(SETTINGS_CHANGE_OPS) }).passthrough(),
+	change: z.object({ op: z.enum(SETTINGS_CHANGE_OPS, { error: issue => removedSettingsChangeMessage(issue.input) }) }).passthrough(),
 	expectedRevision: z.string().max(200).optional(),
 }).strict()
 

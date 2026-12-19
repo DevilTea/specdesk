@@ -176,7 +176,7 @@ Automatic claims need no authoring (11 §6, D347): the result stays in the decla
 
 ## 9. Also assigned to this skill
 
-Mark each Rule of an interface Feature (a CLI, a file format, an SDK interface, an event) `uiNotNeeded` until the Partition assignment design (D334) is done. This is authoring guidance, not a mechanical check (D336).
+Mark each Rule of an interface Feature (a CLI, a file format, an SDK interface, an event) `uiNotNeeded` until a Feature can declare the apps that need UI (D407, D475; phase 2 UI module). This is authoring guidance, not a mechanical check (D336).
 
 ## 10. From a requirement sentence to nodes
 

@@ -46,15 +46,12 @@ export async function writeManifest(root: string, manifest: unknown, layout: Wor
 	return path
 }
 
-/** 測試 Workspace 的 `default` Partition 的 ID（固定，位元組比對才穩定）。 */
-export const TEST_DEFAULT_PARTITION_ID = '01936b3e-7d2a-7c4e-8f00-000000000001'
-
 /**
  * 目前版本的 manifest：初始化變更集寫入的設定（P0-15，`initialWorkspaceSettings`，預設分支 `main`），`overrides` 蓋在
  * 最上層。
  */
 export function currentManifest(overrides: Readonly<Record<string, unknown>> = {}): Record<string, unknown> {
-	return { ...initialWorkspaceSettings({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION, defaultBranch: 'main', generateId: () => TEST_DEFAULT_PARTITION_ID }), ...overrides }
+	return { ...initialWorkspaceSettings({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION, defaultBranch: 'main' }), ...overrides }
 }
 
 /** specdesk's own policy. */
@@ -85,19 +82,21 @@ export async function writeCurrentWorkspace(root: string, settings: TestWorkspac
 }
 
 /**
- * 只改預設 Partition 名稱的設定：測試拿它當成辨認 manifest 版本的記號（Partition 名稱可以自由填寫，改了設定照樣合法）。
- * 用法：`writeCurrentWorkspace(root, partitionNamed('en-US'))`，或蓋在讀到的 manifest 上。
+ * 測試拿來辨認 manifest 版本的記號：在預設的 `branches` 上，變更集可以 merge 到的分支多列一個 `marker`（改了設定照樣合法，只是多
+ * 允許一個目標分支）。整個 `branches` 一起換掉，所以可以直接蓋在讀到的 manifest 上：
+ * `writeCurrentWorkspace(root, settingsMarked('en-US'))`、`Object.assign(manifest, settingsMarked('fr-FR'))`。`marker` 要是合法的分支名稱。
  */
-export function partitionNamed(name: string): Readonly<{ partitions: Record<string, { name: string }> }> {
-	return { partitions: { [TEST_DEFAULT_PARTITION_ID]: { name } } }
+export function settingsMarked(marker: string): Readonly<{ branches: { longLived: string[]; changeSetTargets: string[]; branchMerges: { from: string; to: string }[]; defaultTarget: string; archive: string } }> {
+	const { branches } = initialWorkspaceSettings({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION, defaultBranch: 'main' })
+	return { branches: { longLived: [...branches.longLived], changeSetTargets: [...branches.changeSetTargets, marker], branchMerges: branches.branchMerges.map(merge => ({ ...merge })), defaultTarget: branches.defaultTarget, archive: branches.archive } }
 }
 
-/** manifest 裡預設 Partition 的名稱（{@link partitionNamed} 的記號）；沒有時是 `undefined`。 */
-export function partitionNameOf(manifest: unknown): string | undefined {
-	const partitions = typeof manifest === 'object' && manifest !== null ? (manifest as Record<string, unknown>).partitions : undefined
-	const entry = typeof partitions === 'object' && partitions !== null ? (partitions as Record<string, unknown>)[TEST_DEFAULT_PARTITION_ID] : undefined
-	const name = typeof entry === 'object' && entry !== null ? (entry as Record<string, unknown>).name : undefined
-	return typeof name === 'string' ? name : undefined
+/** manifest 的記號（{@link settingsMarked}）；沒有時是 `undefined`。 */
+export function settingsMarkerOf(manifest: unknown): string | undefined {
+	const branches = typeof manifest === 'object' && manifest !== null ? (manifest as Record<string, unknown>).branches : undefined
+	const targets = typeof branches === 'object' && branches !== null ? (branches as Record<string, unknown>).changeSetTargets : undefined
+	const marker = Array.isArray(targets) ? targets[1] : undefined
+	return typeof marker === 'string' ? marker : undefined
 }
 
 /** A minimal uiux `schemaVersion` 5 manifest, with `overrides` merged over it: a Workspace this specdesk refuses. */

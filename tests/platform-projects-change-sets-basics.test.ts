@@ -24,7 +24,7 @@ import { git } from './support/git'
 import { startGitHttpServer } from './support/git-http-server'
 import { deferred } from './support/storage-project'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
-import { currentManifest, partitionNamed } from './support/workspace-layout'
+import { currentManifest, settingsMarked } from './support/workspace-layout'
 import { WORKSPACE, NOTE, CLI, eventually, renameNote, noteTitleAt, pushToRemote, editJson, remoteRefs, useChangeSetsSuite } from './support/change-sets-suite'
 
 // 變更集的基本流程：開啟、寫入、標成可以審查、改標題、遠端備份、放棄、同步和衝突、改目標、還原備份、
@@ -85,10 +85,10 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		expect(first).toMatchObject({ written: true, changeSet: { writeSequence: 1, draft: true } })
 		const head = git(h.clone, 'rev-parse', `refs/specdesk/change-sets/${opened.id}`).trim()
 		expect(first.changeSet.headCommit).toBe(head)
-		expect(manifestAt(h.clone, head)).toMatchObject(partitionNamed('zh-TW'))
+		expect(manifestAt(h.clone, head)).toMatchObject(settingsMarked('zh-TW'))
 		// 目標分支和遠端的 main 都沒動。
 		expect(git(h.remote.path, 'rev-parse', 'main').trim()).toBe(mainBefore)
-		expect(manifestAt(h.clone, 'refs/remotes/origin/main')).toMatchObject(partitionNamed('en-US'))
+		expect(manifestAt(h.clone, 'refs/remotes/origin/main')).toMatchObject(settingsMarked('en-US'))
 		// 只有 Workspace 資料夾的變更（23 §3 第 4 點）。
 		expect(git(h.clone, 'diff', '--name-only', opened.baseCommit, head)).toBe('.specdesk/workspace.json\n')
 		const detail = await h.service.get(h.projectId, opened.id, h.admin)
@@ -264,7 +264,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		const head = synced.headCommit
 		// replay：新的 head 只有一個 parent，就是新的 base（沒有把目標分支 merge 進來）。
 		expect(git(h.clone, 'rev-list', '--parents', '-n', '1', head).trim().split(' ')).toEqual([head, upstream])
-		expect(manifestAt(h.clone, head)).toMatchObject(partitionNamed('zh-TW'))
+		expect(manifestAt(h.clone, head)).toMatchObject(settingsMarked('zh-TW'))
 		expect(noteTitleAt(h.clone, head)).toBe('Upstream')
 		expect(git(join(h.layout.worktrees, opened.id), 'rev-parse', 'HEAD').trim()).toBe(head)
 		expect(git(h.clone, 'rev-parse', `refs/specdesk/bases/${opened.id}`).trim()).toBe(upstream)
@@ -282,7 +282,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		await writeMarker(h, opened.id, 'zh-TW')
 		const before = await h.service.get(h.projectId, opened.id, h.admin)
 		const upstream = pushToRemote(h.remote, workTree => editJson(join(workTree, '.specdesk', 'workspace.json'), (value) => {
-			Object.assign(value, partitionNamed('de-DE'))
+			Object.assign(value, settingsMarked('de-DE'))
 		}))
 		await h.fetcher.fetchNow(h.projectId)
 		const synced = await h.service.get(h.projectId, opened.id, h.admin)
@@ -292,17 +292,17 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		// 雙方的版本都在 Git ref 裡：同步前的 head 保留在 conflicts/<id>/1/ours，對方的版本是新的 base。
 		const ours = git(h.clone, 'rev-parse', `refs/specdesk/conflicts/${opened.id}/1/ours`).trim()
 		expect(ours).toBe(before.headCommit)
-		expect(manifestAt(h.clone, ours)).toMatchObject(partitionNamed('zh-TW'))
+		expect(manifestAt(h.clone, ours)).toMatchObject(settingsMarked('zh-TW'))
 		expect(git(h.clone, 'rev-parse', `refs/specdesk/bases/${opened.id}`).trim()).toBe(upstream)
-		expect(manifestAt(h.clone, `refs/specdesk/bases/${opened.id}`)).toMatchObject(partitionNamed('de-DE'))
+		expect(manifestAt(h.clone, `refs/specdesk/bases/${opened.id}`)).toMatchObject(settingsMarked('de-DE'))
 		// 檔案裡沒有衝突標記，worktree 是目標分支的版本（重新撰寫要以它為基礎）。
 		const worktreeManifest = await readFile(join(h.layout.worktrees, opened.id, '.specdesk', 'workspace.json'), 'utf8')
 		expect(worktreeManifest).not.toContain('<<<<<<<')
-		expect(JSON.parse(worktreeManifest)).toMatchObject(partitionNamed('de-DE'))
+		expect(JSON.parse(worktreeManifest)).toMatchObject(settingsMarked('de-DE'))
 		const versions = await h.service.conflicts(h.projectId, opened.id, h.admin)
 		expect(versions).toHaveLength(1)
-		expect(JSON.parse(versions[0]!.ours.content!)).toMatchObject(partitionNamed('zh-TW'))
-		expect(JSON.parse(versions[0]!.theirs.content!)).toMatchObject(partitionNamed('de-DE'))
+		expect(JSON.parse(versions[0]!.ours.content!)).toMatchObject(settingsMarked('zh-TW'))
+		expect(JSON.parse(versions[0]!.theirs.content!)).toMatchObject(settingsMarked('de-DE'))
 		expect(versions[0]!.ours.ref).toBe(`refs/specdesk/conflicts/${opened.id}/1/ours`)
 		// 其他資源照常可以寫，衝突還在。
 		const other = await h.service.write(h.projectId, opened.id, h.admin, { categories: ['config'], run: engine => renameNote(engine, 'Still writable') })
@@ -310,7 +310,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		// 以目標分支的版本為基礎重新撰寫（expectedRevision 是它的 revision）就解決，算一次寫入。
 		const resolved = await writeMarker(h, opened.id, 'zh-Hant-TW')
 		expect(resolved.changeSet).toMatchObject({ writeSequence: before.writeSequence + 2, conflicts: [] })
-		expect(manifestAt(h.clone, resolved.changeSet.headCommit)).toMatchObject(partitionNamed('zh-Hant-TW'))
+		expect(manifestAt(h.clone, resolved.changeSet.headCommit)).toMatchObject(settingsMarked('zh-Hant-TW'))
 		// 解決之後 ours 的 ref 照樣留著（Git 物件）。
 		expect(git(h.clone, 'rev-parse', `refs/specdesk/conflicts/${opened.id}/1/ours`).trim()).toBe(ours)
 		const written = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.written')
@@ -351,7 +351,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		// 權限和開變更集相同（D182）：PM 不是建立者，但有撰寫權限。改目標之前先 fetch，看得到新的分支。
 		const moved = await h.service.retarget(h.projectId, opened.id, { targetBranch: 'release/2.1' }, pm)
 		expect(moved).toMatchObject({ targetBranch: 'release/2.1', targetGeneration: before.targetGeneration + 1, writeSequence: before.writeSequence, baseCommit: release, conflicts: [] })
-		expect(manifestAt(h.clone, moved.headCommit)).toMatchObject(partitionNamed('zh-TW'))
+		expect(manifestAt(h.clone, moved.headCommit)).toMatchObject(settingsMarked('zh-TW'))
 		expect(git(h.clone, 'rev-list', '--parents', '-n', '1', moved.headCommit).trim().split(' ')[1]).toBe(release)
 		expect(await refusal(h.service.retarget(h.projectId, opened.id, { targetBranch: 'release/2.1' }, h.admin))).toMatchObject({ code: 'change_set.same_target' })
 		expect(await refusal(h.service.retarget(h.projectId, opened.id, { targetBranch: 'missing' }, h.admin))).toMatchObject({ code: 'change_set.target_missing' })
@@ -397,7 +397,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		expect((await store.get(fresh.projectId, opened.id))?.backupSequence).toBe(2)
 		expect(restored).toMatchObject({ id: opened.id, state: 'open', draft: true, targetGeneration: 0, title: '要還原的', targetBranch: 'main', baseCommit: opened.baseCommit, createdBy: { accountId: pm.accountId } })
 		expect(restored.restoredAt).not.toBeNull()
-		expect(manifestAt(fresh.clone, restored.headCommit)).toMatchObject(partitionNamed('ja-JP'))
+		expect(manifestAt(fresh.clone, restored.headCommit)).toMatchObject(settingsMarked('ja-JP'))
 		// 寫入者照帳號 ID 記下（不知道分類，D184）；對應不到帳號時用 trailer 的顯示名稱。
 		const detail = await fresh.service.get(fresh.projectId, opened.id, fresh.admin)
 		expect(detail.authors.map(author => [author.accountId, author.categories]).sort()).toEqual([[h.admin.accountId, ['*']], [pm.accountId, ['*']]].sort())
@@ -431,8 +431,8 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		const rebuilt = await h.service.get(h.projectId, opened.id, h.admin)
 		expect(rebuilt).toMatchObject({ state: 'open', draft: true, writeSequence: before.writeSequence + 1, readyAt: null })
 		expect(rebuilt.restoredAt).not.toBeNull()
-		expect(manifestAt(h.layout.clone, rebuilt.headCommit)).toMatchObject(partitionNamed('zh-TW'))
-		expect(JSON.parse(await readFile(join(h.layout.worktrees, opened.id, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject(partitionNamed('zh-TW'))
+		expect(manifestAt(h.layout.clone, rebuilt.headCommit)).toMatchObject(settingsMarked('zh-TW'))
+		expect(JSON.parse(await readFile(join(h.layout.worktrees, opened.id, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject(settingsMarked('zh-TW'))
 		expect((await writeMarker(h, opened.id, 'ja-JP')).changeSet.writeSequence).toBe(before.writeSequence + 2)
 		expect((await h.service.get(h.projectId, unbacked.id, h.admin)).draft).toBe(true)
 	})

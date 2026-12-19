@@ -25,8 +25,7 @@ import { LIFECYCLE_RESOURCE_KIND } from './schema'
  *   `outer.inner=state`，和讀 Rule 時相同），連到 Predicate 的帶它的 key。目標不存在或讀不懂時 title 是空的，畫面顯示 ID。
  * - **依據的種類和證據層級分開**（D312）：`evidence` 每一筆各有 `kind` 和 `level`，原樣帶出；檢查標示帶 `source` 和 `claim`（實際檢查了什麼，
  *   D265），沒有籠統的「經過檢查」。
- * - **篩選**：`feature` 是一個 Feature 的 ID（不存在時丟出 `semantic.node_not_found`）。Partition 的篩選還沒有：第 1 階段的語意節點沒有
- *   Partition 欄位〔推得：11 §6、D46〕。
+ * - **篩選**：`feature` 是一個 Feature 的 ID（不存在時丟出 `semantic.node_not_found`）。語意節點不分前後台，沒有其他篩選（11 §6、D475）。
  * - `summary` 是篩選之後的列數、有依據的列數、缺口數和依最強層級分別數的有依據的列（D451 第 (6) 點）；`workspace` 是整個 Workspace 的
  *   （和覆蓋回報的 `summary` 相同）。每一列另外帶 `strongestLevel`（依據裡最強的層級，缺口的列沒有）。
  * - **範例的目標、命中和斷言**（D455 第 (1) 點）：`exampleTargets` 照覆蓋原樣帶出，另外補上顯示用的名稱：有關的 Scenario 帶 title，guard 帶條件事件的 key

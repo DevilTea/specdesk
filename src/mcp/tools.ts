@@ -350,7 +350,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'update_workspace_settings',
 		title: 'Change the Workspace configuration in a change set',
-		description: 'Changes the Workspace configuration inside a change set (config.write). change.op is one of: initialize (create the Workspace in an uninitialized project); replace { settings }; update { branches?, approvals?, personalTokenElevatedPermissions?, modules?, review? } (review.archive: waitHours 1–168, offPeakHour 0–23 in UTC, maxCommitBytes 262144–8388608); enable_module / disable_module { module: ui | i18n | api | test }; add_partition { name }; rename_partition { partitionId, name }; remove_partition { partitionId }. Pass expectedRevision from get_change_set_workspace_settings to refuse a stale write; while the settings are conflicted in the change set it is required and must be that revision of the target version (D230). Like every change, it takes effect only after people approve and merge the change set.',
+		description: 'Changes the Workspace configuration inside a change set (config.write). change.op is one of: initialize (create the Workspace in an uninitialized project); replace { settings }; update { branches?, approvals?, personalTokenElevatedPermissions?, modules?, review? } (review.archive: waitHours 1–168, offPeakHour 0–23 in UTC, maxCommitBytes 262144–8388608); enable_module / disable_module { module: ui | i18n | api | test }. Pass expectedRevision from get_change_set_workspace_settings to refuse a stale write; while the settings are conflicted in the change set it is required and must be that revision of the target version (D230). Like every change, it takes effect only after people approve and merge the change set.',
 		module: CORE_MODULE,
 		operation: 'config.write',
 		listing: 'config.write',
@@ -645,7 +645,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'create_fixture',
 		title: 'Create an example dataset',
-		description: 'Creates an example dataset in a change set (fixture.write): a display name (one line, 1–200 characters) and value, the data itself as any JSON value (stored as indented JSON of at most 2 MiB). noun (optional) types it by a noun with a type: value is then checked against the noun by validate (not on write). The tool assigns the id; a Scenario refers to it with fixtures: [id] (write_semantic_nodes). Example data belongs to no Partition and does not refer to other example data.',
+		description: 'Creates an example dataset in a change set (fixture.write): a display name (one line, 1–200 characters) and value, the data itself as any JSON value (stored as indented JSON of at most 2 MiB). noun (optional) types it by a noun with a type: value is then checked against the noun by validate (not on write). The tool assigns the id; a Scenario refers to it with fixtures: [id] (write_semantic_nodes). Example data does not refer to other example data.',
 		module: CORE_MODULE,
 		operation: 'content.write',
 		listing: 'fixture.write',
@@ -716,7 +716,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		title: 'Create a topic',
 		description: [
 			'Creates a topic in a change set (topic.write): a rough idea before it becomes semantic nodes (10 §2). title: a short name, one line; summary?: what problem it solves, for whom and roughly how; userStories?: draft "As a … I want … so that …" sentences as free text (not Story nodes yet); links?: https URLs of reference material; references?: IDs of Assets such as screenshots and hand drawings (upload_asset first); status?: active (default) or archived.',
-			'The tool assigns the id. Semantic nodes created from the topic name it in derivedFrom (write_semantic_nodes, D63). A topic belongs to no Partition (D64).',
+			'The tool assigns the id. Semantic nodes created from the topic name it in derivedFrom (write_semantic_nodes, D63).',
 			'Topics need no approval by default (D143): to keep a topic, or to split it over several change sets, merge a change set holding only the topic first and point the later change sets at it; a topic that exists only in a change set goes away with that change set if it is abandoned (D144, D132).',
 		].join(' '),
 		module: CORE_MODULE,

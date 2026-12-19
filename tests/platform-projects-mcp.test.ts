@@ -547,9 +547,14 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		try {
 			const changeSetId = (await tool(client, 'open_change_set', { title: '並行寫入' })).body.changeSet.id as string
 			const initialized = await tool(client, 'update_workspace_settings', { changeSetId, change: { op: 'initialize' } })
-			const results = await Promise.all(['a', 'b'].map(name => tool(client, 'update_workspace_settings', { changeSetId, change: { op: 'add_partition', name }, expectedRevision: initialized.body.revision })))
+			const results = await Promise.all(['ui', 'api'].map(module => tool(client, 'update_workspace_settings', { changeSetId, change: { op: 'enable_module', module }, expectedRevision: initialized.body.revision })))
 			expect(results.filter(result => !result.isError)).toHaveLength(1)
 			expect(results.filter(result => result.isError).map(result => result.body.code)).toEqual(['workspace.revision_conflict'])
+			// D475 拿掉的修改：工具的 JSON Schema 不列，呼叫時是格式錯誤，訊息說明已經拿掉（D475 (7)）。
+			const listed = (await client.listTools()).tools.find(listedTool => listedTool.name === 'update_workspace_settings')
+			expect(JSON.stringify(listed)).not.toMatch(/partition/iu)
+			for (const op of ['add_partition', 'rename_partition', 'remove_partition'])
+				expect(await tool(client, 'update_workspace_settings', { changeSetId, change: { op, name: 'x' } }), op).toMatchObject({ isError: true, body: { code: 'malformed_payload', diagnostics: [{ path: '/change/op', message: expect.stringContaining(`"${op}" is no longer a Workspace settings change`) }] } })
 		}
 		finally { await client.close() }
 	})
@@ -581,10 +586,10 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			const first = await open('第一個')
 			const second = await open('第二個')
 			const elsewhere = await open('別的目標', 'dev')
-			const write = (changeSetId: string, name: string) => tool(client, 'update_workspace_settings', { changeSetId, change: { op: 'add_partition', name } })
-			expect((await write(first, 'one')).body.overlaps).toEqual([])
-			expect((await write(elsewhere, 'three')).body.overlaps).toEqual([])
-			const overlapping = await write(second, 'two')
+			const write = (changeSetId: string, module: string) => tool(client, 'update_workspace_settings', { changeSetId, change: { op: 'enable_module', module } })
+			expect((await write(first, 'ui')).body.overlaps).toEqual([])
+			expect((await write(elsewhere, 'test')).body.overlaps).toEqual([])
+			const overlapping = await write(second, 'api')
 			expect(overlapping).toMatchObject({ isError: false, body: { written: true, overlaps: [{ changeSetId: first, title: '第一個', paths: ['workspace.json'] }] } })
 			expect((await tool(client, 'get_change_set', { changeSetId: first })).body.changeSet.overlaps).toEqual([{ changeSetId: second, title: '第二個', paths: ['workspace.json'] }])
 			expect((await tool(client, 'get_change_set', { changeSetId: elsewhere })).body.changeSet.overlaps).toEqual([])
@@ -602,7 +607,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		const client = await connect(ready.slug, token.secret)
 		try {
 			const changeSetId = (await tool(client, 'open_change_set', { title: 'D230 衝突', targetBranch: 'dev' })).body.changeSet.id as string
-			const ours = await tool(client, 'update_workspace_settings', { changeSetId, change: { op: 'add_partition', name: '我方' } })
+			const ours = await tool(client, 'update_workspace_settings', { changeSetId, change: { op: 'enable_module', module: 'api' } })
 			expect(ours.isError, JSON.stringify(ours.body)).toBe(false)
 			// 有人直接在目標分支改了同一個資源，內容不同。
 			const work = ready.remote.workTree

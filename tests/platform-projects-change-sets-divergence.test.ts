@@ -16,7 +16,7 @@ import { TEST_DATABASE_KINDS } from './support/database'
 import { git } from './support/git'
 import { deferred } from './support/storage-project'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
-import { partitionNamed } from './support/workspace-layout'
+import { settingsMarked } from './support/workspace-layout'
 import { NOTE, eventually, noteTitleAt, pushToRemote, editJson, remoteRefs, type Harness, useChangeSetsSuite } from './support/change-sets-suite'
 
 // review 修正的回歸測試（第二部分）：備份分歧的判斷、hook 印出的誤導訊息、外來備份、保留的 worktree、採用自己較新的
@@ -151,7 +151,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		const opened = await h.service.open(h.projectId, { title: 'foreign abandon' }, h.admin)
 		await writeMarker(h, opened.id, 'zh-TW')
 		await backedUp(h, opened.id)
-		const foreign = pushCraftedBackup(h.remote, opened.id, opened.baseCommit, workTree => editJson(join(workTree, '.specdesk', 'workspace.json'), (value) => { Object.assign(value, partitionNamed('fr-FR')) }), ['Specdesk-Created-By: X <account:x>', 'Specdesk-Title: foreign'])
+		const foreign = pushCraftedBackup(h.remote, opened.id, opened.baseCommit, workTree => editJson(join(workTree, '.specdesk', 'workspace.json'), (value) => { Object.assign(value, settingsMarked('fr-FR')) }), ['Specdesk-Created-By: X <account:x>', 'Specdesk-Title: foreign'])
 		await rm(h.layout.root, { recursive: true, force: true })
 		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
 		expect((await h.service.get(h.projectId, opened.id, h.admin)).backup.divergedCommit).toBe(foreign)
@@ -207,7 +207,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		const after = await h.service.get(h.projectId, opened.id, h.admin)
 		expect(after.contentLostAt).toBeNull()
 		expect(await auditOf(h.projectId, 'change_set.content_lost')).toEqual([])
-		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(partitionNamed('zh-TW'))
+		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(settingsMarked('zh-TW'))
 	})
 
 	it('moves a stale worktree aside with its uncommitted files before forgetting it, and records where (23 §6)', async () => {
@@ -252,8 +252,8 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		const kept = (await auditOf(h.projectId, 'change_set.worktree_kept'))[0]
 		expect(kept?.details).toMatchObject({ head: newer.changeSet.headCommit })
 		expect(restored.salvagedPath).toMatch(/^salvage\/orphan-/u)
-		expect(JSON.parse(readFileSync(join(h.layout.root, restored.salvagedPath!, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject(partitionNamed('ja-JP'))
-		expect(manifestAt(h.layout.clone, restored.headCommit)).toMatchObject(partitionNamed('zh-TW'))
+		expect(JSON.parse(readFileSync(join(h.layout.root, restored.salvagedPath!, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject(settingsMarked('ja-JP'))
+		expect(manifestAt(h.layout.clone, restored.headCommit)).toMatchObject(settingsMarked('zh-TW'))
 	})
 
 	it('does not adopt uncommitted changes of an unknown writer from a broken clone\'s kept worktree; keeps and records them (23 §5.5)', async () => {
@@ -262,13 +262,13 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		await writeMarker(h, opened.id, 'zh-TW')
 		await backedUp(h, opened.id)
 		await h.registry.unload(h.projectId)
-		editJson(join(h.layout.worktrees, opened.id, '.specdesk', 'workspace.json'), (value) => { Object.assign(value, partitionNamed('fr-FR')) })
+		editJson(join(h.layout.worktrees, opened.id, '.specdesk', 'workspace.json'), (value) => { Object.assign(value, settingsMarked('fr-FR')) })
 		git(h.clone, 'config', '--unset', 'remote.origin.url')
 		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
 		const after = await h.service.get(h.projectId, opened.id, h.admin)
-		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(partitionNamed('zh-TW'))
+		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(settingsMarked('zh-TW'))
 		expect(after.salvagedPath).toMatch(/^salvage\//u)
-		expect(JSON.parse(readFileSync(join(h.layout.root, after.salvagedPath!, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject(partitionNamed('fr-FR'))
+		expect(JSON.parse(readFileSync(join(h.layout.root, after.salvagedPath!, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject(settingsMarked('fr-FR'))
 		const discarded = (await auditOf(h.projectId, 'change_set.recovered')).find(item => item.details?.discarded === true)
 		expect(discarded?.details).toMatchObject({ reason: 'unknown_writer', paths: ['workspace.json'] })
 	})
@@ -294,11 +294,11 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		await writeFile(join(transaction, 'backup', 'workspace.json'), original)
 		await writeFile(join(transaction, 'journal.json'), JSON.stringify({ format: 'specdesk-storage-journal/1', layout: 'v1', workspacePath: '.specdesk', entries: [{ path: 'workspace.json', existed: true }] }))
 		await writeFile(join(transaction, 'APPLYING'), '')
-		editJson(join(worktree, '.specdesk', 'workspace.json'), (value) => { Object.assign(value, partitionNamed('fr-FR')) })
+		editJson(join(worktree, '.specdesk', 'workspace.json'), (value) => { Object.assign(value, settingsMarked('fr-FR')) })
 		git(h.clone, 'config', '--unset', 'remote.origin.url')
 		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
 		const after = await h.service.get(h.projectId, opened.id, h.admin)
-		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(partitionNamed('zh-TW'))
+		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(settingsMarked('zh-TW'))
 		expect(noteTitleAt(h.layout.clone, after.headCommit)).toBe('renamed while crashing')
 		expect(after.authors.find(author => author.accountId === h.admin.accountId)?.categories).toContain('config')
 		expect(git(h.layout.clone, 'ls-tree', '--name-only', after.headCommit, '.specdesk/')).not.toContain('stray.txt')
@@ -364,7 +364,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		const after = await h2.service.get(h2.projectId, opened.id, h2.admin)
 		expect(after.contentLostAt).toBeNull()
 		expect(after.backup.divergedAt).toBeNull()
-		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(partitionNamed('ja-JP'))
+		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(settingsMarked('ja-JP'))
 	})
 
 	it('adopts its own newer backup over a consistent older snapshot of the database and data directory, keeping the stale local write aside (23 §3.7, §6)', async () => {
@@ -389,7 +389,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', { timeout: HEAVY_SERVER_
 		await quietly(() => eventually(async () => (await auditOf(h.projectId, 'change_set.local_stale')).length > 0 && (await auditOf(h.projectId, 'change_set.content_lost')).length > 0, 'the rebuild from the newer backup', 15_000))
 		const after = await h3.service.get(h3.projectId, opened.id, h3.admin)
 		expect(after.backup.divergedAt).toBeNull()
-		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(partitionNamed('ja-JP'))
+		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(settingsMarked('ja-JP'))
 		// 過時的資料上寫的那一次沒有默默蓋掉，也沒有丟掉：留在旁邊，標成內容丟失。
 		expect(after.contentLostAt).not.toBeNull()
 		const event = (await auditOf(h.projectId, 'change_set.local_stale'))[0]!
