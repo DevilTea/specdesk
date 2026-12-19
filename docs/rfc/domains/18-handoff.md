@@ -74,7 +74,8 @@ ImplementationContext
     - 比對規則和 `validate_change_set` 相同（[plan/handoff](../../plan/handoff.md) §1.2.20）：診斷來的比等級、診斷碼、檔案、位置、節點和目標，覆蓋報告來的比診斷碼、節點、位置和目標；都不比訊息，同樣的項目 base 上有幾筆，就最多標幾筆。`unresolved.danglingLinks[]`、`validation[]` 的對應項目一起標。
     - 阻擋和建議的分法、豁免的判斷都不變。開著的阻擋性留言串不標：它不是 Git 的內容，屬於哪個變更集寫在 `unresolved.openThreads[].changeSetId`。
     - `readiness` 另外帶 `base`：比對的 commit；讀不到時（Git 資料遺失）是 null，這時都不標。來源是長期分支時沒有 base，不標，也不帶 `base`。
-    - 現況〔實作〕：已實作（Issue #263）。`validate_change_set` 和交接用同一段比對，逐筆比來源的全部診斷，所以兩邊標的是同樣的診斷。base 的覆蓋用和來源相同的留言串和 Workspace 設定算；用 `uri` 讀一個節點、MCP 分頁的第二頁以後不算 base（回應裡沒有 `readiness`）。Workbench 變更集頁的 `readiness` 畫面還沒有顯示這個標記。
+    - base 的覆蓋用和來源相同的留言串、記錄的 Decision 和 Workspace 設定（覆蓋缺口是否擋 G2）算，只換成 base 的內容〔推得：D459〕：D459 說的是「同一組檢查」，留言串和 Workspace 設定不是 Git 的內容，沒有 base 的版本。例子：一條 Rule 有「接受為驗證依據」，綁的是 base 上的 digest；變更集改了這條 Rule，Decision 在來源上失效，出現覆蓋缺口。base 上同樣的 Decision 有效、沒有缺口，所以這個缺口不標 `preExisting`，看得出是這次的修改造成的；不帶 Decision 算 base 的話，base 上也有缺口，就會誤標。
+    - 現況〔實作〕：已實作（Issue #263，#277）。`validate_change_set` 和交接用同一段比對，逐筆比來源的全部診斷，所以兩邊標的是同樣的診斷。用 `uri` 讀一個節點、MCP 分頁的第二頁以後不算 base（回應裡沒有 `readiness`）。Workbench 變更集頁的 `readiness` 畫面還沒有顯示這個標記。
   - `normalization`（2026-12-15，W-07）：交接只放一行正規化覆蓋率，正規化的提示列在 `readiness.advisory`，是資訊（11 §6〔共識：D402〕）。這一行的形狀 `{ counted, structured, notNeeded, hints }`、算的是 `items` 裡的 Rule、提示的 `code` 是 `rule.normalization_hint`、`kind` 是 `information`，是實作時定的。
     - D413 實作（W-08）之後，提示的條件改成只看數值片段（11 §6〔共識：D413〕）；沒有標示的數字（11 §6）不列進 `readiness`，交接也不另外列，一行比例的形狀不變〔推得：D276、D402、D413〕。
   - 動機 Story 和 `fixtures[]` 列出的範例資料也各 pin 一筆 digest：交接帶了它們的摘要，內容改了，交接就不是原來那一份〔推得：D281、D93、D156〕。
