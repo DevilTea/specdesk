@@ -68,6 +68,8 @@ export type SpecSourceContent = Readonly<{
 	commit: string
 	/** 來源的內容包含哪些 commit 的歷史（D394）：來源的 commit；合併變更集的預覽再加上它要 merge 進來的那個來源分支 commit。 */
 	contains: readonly string[]
+	/** 來源是變更集時：它的 base（目標分支同步到的 commit，資料庫在這一刻記的）。長期分支沒有。 */
+	baseCommit?: string
 	index: DerivedIndex
 	snapshot: WorkspaceSnapshot
 	session: GitSession
@@ -158,10 +160,12 @@ export function createSpecSourceReader(options: SpecSourceOptions, wording: Spec
 		let what: string
 		// 合併變更集的 head 只有目標分支一個 parent，來源分支的 commit 要到 merge 時才成為 parent；它的內容卻已經在預覽裡。
 		let alsoContains: readonly string[] = []
+		let baseCommit: string | undefined
 		if ('changeSetId' in source) {
 			const record = isUuidV7(source.changeSetId) ? await (await options.changeSets()).get(projectId, source.changeSetId) : undefined
 			if (!record || record.state !== 'open') throw wording.fail('source_not_found', wording.changeSetNotOpen(source.changeSetId))
 			commitOf = async () => record.headCommit
+			baseCommit = record.baseCommit
 			if (record.source) alsoContains = [record.source.commit]
 			what = `change set ${source.changeSetId}`
 		}
@@ -183,7 +187,7 @@ export function createSpecSourceReader(options: SpecSourceOptions, wording: Spec
 				const commit = await commitOf(session)
 				const snapshot = await gitTreeSnapshot(session, clone, { commit, workspacePath: repository.workspacePath })
 				const index = await buildDerivedIndex(snapshot, config)
-				return use({ source, commit, contains: [commit, ...alsoContains], index, snapshot, session, clone, workspacePath: repository.workspacePath })
+				return use({ source, commit, contains: [commit, ...alsoContains], ...(baseCommit === undefined ? {} : { baseCommit }), index, snapshot, session, clone, workspacePath: repository.workspacePath })
 			}, git))
 		}
 		catch (error) {

@@ -21,7 +21,7 @@ import type { JsonObject } from '../src/domain/validation'
 import { FileNativePersistence } from '../src/persistence'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import type { DatabaseKind } from '../src/platform/database/connection'
-import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
+import { closePlatformDatabase, getPlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { HANDOFF_AUTHORITY_STATEMENT } from '../src/platform/handoff/context'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { EXAMPLE_ROW_KIND } from '../src/product/workspace-impact'
@@ -52,6 +52,8 @@ import { createCurrentWorkspace } from './support/workspace-layout'
 // (3) 「`pinned` 的 revision 或節點 digest 不一致時標為過期」「展開的節點清單不同也算過期」（18 §2.1、D281）；「例子表一列一個 digest，
 //     只有改到的那一列讓交接過期」（D357）；和交接無關的修改不過期。
 // (4) 「設定中、未初始化的專案拒絕讀取交接」，認證失效、封存時開放（29 §8〔推得：D236〕、P1-32 第 5 點）；所有成員都能讀（D122）。
+// Issue #263（18 §2「base 上就有的項目」，D459）：變更集的預覽裡，base 上就有的項目標 `preExisting`，和 `validate_change_set` 標的是同樣的
+// 診斷；`readiness.base` 是變更集的 base，讀不到時是 null；長期分支沒有 `base`。比對規則本身在 handoff-context.test.ts。
 // W-03h3（P1-25；18 §2.1，D362）：整份帶進來的 Lifecycle、展開的名詞和定義用 `uri` 讀得到內容，`detail: full` 直接帶；Lifecycle 的行為改了
 // 交接過期。展開和 `pinned` 的規則本身在 handoff-context.test.ts。
 // SQLite 和 PostgreSQL 跑同一份。
@@ -370,6 +372,57 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 		// 別的專案的 token 讀不到這個專案。
 		const foreign = await createToken(fresh.slug, adminHeaders, [])
 		expect((await handoff({ scope: ids.f!, branch: 'main' }, { authorization: `Bearer ${foreign}` })).status).toBeGreaterThanOrEqual(400)
+	})
+
+	it('marks what the change set\'s base already has in the readiness of a preview, the same diagnostics validate_change_set marks, and nothing on a long-lived branch (Issue #263; 18 §2, D459)', async () => {
+		const secret = await createToken(spec.slug, adminHeaders, ['semantic.write'])
+		const client = await connect(spec.slug, secret)
+		try {
+			// 變更集把 r2 的表寫成 unique 下矛盾的；r3 的缺口、x1 的矛盾 base 上就有。
+			const changeSetId = await openChangeSet('r2 改壞')
+			const node = await tool(client, 'get_semantic_node', { changeSetId, id: ids.r2 })
+			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'update', id: ids.r2, data: { ...node.body.node.data, decisionTable: roleTable('access', [ADMIN, ADMIN_NO, GUEST]) } }], expectedRevisions: { [ids.r2!]: node.body.resource.revision } })
+			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true } })
+			const validation = (await tool(client, 'validate_change_set', { changeSetId })).body
+			expect(validation.base).toMatch(/^[0-9a-f]{40}$/u)
+			const rows = (entries: readonly Json[]) => entries.map(entry => [entry.kind, entry.finding.code, entry.finding.node, entry.preExisting === true])
+
+			const preview = (await handoff({ scope: ids.f!, changeSetId })).body
+			expect(preview.readiness.base).toBe(validation.base)
+			expect(rows(preview.readiness.blocking)).toEqual([['knownContradiction', 'decision_table.contradiction', ids.r2, false]])
+			expect(rows(preview.readiness.advisory)).toContainEqual(['unfinished', 'decision_table.gap', ids.r3, true])
+			const visitors = (await handoff({ scope: ids.x!, changeSetId })).body
+			expect(rows(visitors.readiness.blocking)).toEqual([['knownContradiction', 'decision_table.contradiction', ids.x1, true]])
+			// 和 validate_change_set 標的是同樣的診斷。
+			for (const entry of [...preview.readiness.blocking, ...preview.readiness.advisory, ...visitors.readiness.blocking].filter((item: Json) => item.kind !== 'coverageGap' && item.kind !== 'openBlockingThread')) {
+				const same = validation.diagnostics.filter((item: Json) => item.code === entry.finding.code && item.node === entry.finding.node && item.path === entry.finding.path && item.message === entry.message)
+				expect(same, JSON.stringify(entry)).toHaveLength(1)
+				expect(entry.preExisting === true, JSON.stringify(entry)).toBe(same[0].preExisting === true)
+			}
+			// MCP 的第一頁帶同一份 `readiness`。
+			expect((await tool(client, 'get_implementation_context', { at: { changeSetId }, scope: ids.x })).body.readiness).toEqual(visitors.readiness)
+
+			// 長期分支：沒有 `base`，不標。
+			const onMain = await onMainOf(ids.x!)
+			expect(onMain.readiness).not.toHaveProperty('base')
+			expect(rows(onMain.readiness.blocking)).toEqual([['knownContradiction', 'decision_table.contradiction', ids.x1, false]])
+
+			// base 讀不到（Git 資料遺失）：`base` 是 null，都不標；validate 也一樣。
+			const database = await getPlatformDatabase()
+			const lost = '0'.repeat(40)
+			await database.db.updateTable('change_sets').set({ base_commit: lost }).where('id', '=', changeSetId).execute()
+			try {
+				const unreadable = (await handoff({ scope: ids.x!, changeSetId })).body
+				expect(unreadable.readiness.base).toBeNull()
+				expect(rows(unreadable.readiness.blocking)).toEqual([['knownContradiction', 'decision_table.contradiction', ids.x1, false]])
+				expect((await tool(client, 'validate_change_set', { changeSetId })).body).toMatchObject({ base: null, preExisting: null })
+			}
+			finally {
+				await database.db.updateTable('change_sets').set({ base_commit: validation.base }).where('id', '=', changeSetId).execute()
+			}
+			expect((await call('POST', `/api/projects/${spec.slug}/change-sets/${changeSetId}/abandon`, adminHeaders)).status).toBe(200)
+		}
+		finally { await client.close() }
 	})
 
 	it('lists open blocking threads in scope and a contradictory unique table under blocking, unfinished work only under advisory; Decisions stay after the archive (acceptance 1; D265, D276, D387, D76)', async () => {

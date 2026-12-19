@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { JsonObject } from '../src/domain/validation'
 import type { FileNativePersistence } from '../src/persistence'
 import { revisionForBytes } from '../src/persistence/file-native'
-import { clearDerivedIndexCache } from '../src/platform/derived-index/index'
+import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { clearSnapshotDigestCache } from '../src/platform/derived-index/snapshot'
 import { buildHandoffContext, DEFAULT_HANDOFF_LIMIT, HANDOFF_AUTHORITY_STATEMENT, handoffItemContent, HandoffRequestError, handoffUri, MAX_HANDOFF_LIMIT, pageHandoffItems, parseHandoffUri, pinHandoffScope, type HandoffContext, type HandoffItem } from '../src/platform/handoff/context'
 import { expandHandoffScope, HandoffScopeError } from '../src/platform/handoff/expansion'
@@ -18,7 +18,7 @@ import { pinDigestOf, pinDigests } from '../src/platform/impact/semantic-diff'
 import type { DecisionBinding } from '../src/platform/reviews/decision-binding'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
-import { clearCoverageCaches } from '../src/platform/semantic/coverage'
+import { clearCoverageCaches, type CoverageFinding, type CoverageGap } from '../src/platform/semantic/coverage'
 import { clearDerivedPathsCache } from '../src/platform/semantic/derived-paths'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { EXAMPLE_ROW_KIND, PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
@@ -123,7 +123,7 @@ const fileRevision = (root: string) => (file: string): string | undefined => {
 	}
 }
 
-type ContextOptions = Readonly<{ source?: HandoffSource; threads?: readonly HandoffThread[]; gapsBlock?: boolean; gitCommit?: string; asked?: (readonly string[])[] }>
+type ContextOptions = Readonly<{ source?: HandoffSource; threads?: readonly HandoffThread[]; gapsBlock?: boolean; gitCommit?: string; asked?: (readonly string[])[]; base?: Parameters<typeof buildHandoffContext>[0]['base'] }>
 
 async function context(workspace: Workspace, scope: string, options: ContextOptions = {}): Promise<HandoffContext> {
 	return buildHandoffContext({
@@ -138,6 +138,7 @@ async function context(workspace: Workspace, scope: string, options: ContextOpti
 			return options.threads ?? []
 		},
 		...(options.gapsBlock === undefined ? {} : { gapsBlock: options.gapsBlock }),
+		...(options.base === undefined ? {} : { base: options.base }),
 	})
 }
 
@@ -1753,5 +1754,115 @@ describe('the context, its uris and paging (18 §2 output; D78, D261, D264, D312
 		expect(pageHandoffItems(many, 'c', { limit: 100_000 }).items).toHaveLength(MAX_HANDOFF_LIMIT)
 		expect(pageHandoffItems(many, 'c', { limit: 0 }).items).toHaveLength(1)
 		for (const bad of ['', 'x', '2', ':hc1-a', '2:', '-1:hc1-a', '1.5:hc1-a', '1e3:hc1-a']) expect(requestError(() => pageHandoffItems(items, 'hc1-a', { cursor: bad })), bad).toBe('handoff.invalid_cursor')
+	})
+})
+
+// 驗收依據（Issue #263；18 §2「base 上就有的項目」〔共識：D459〕，比對規則同 handoff §1.2.20 的 `validate_change_set`）：
+// (1) 來源是變更集時，`readiness` 裡由 validate 的診斷和覆蓋報告來的每一項和 base 上同一組檢查的結果比，相同的標 `preExisting: true`。
+// (2) 診斷比等級、診斷碼、檔案、位置、節點和目標；覆蓋報告比診斷碼、節點、位置和目標；都不比訊息；base 上有幾筆就最多標幾筆。
+// (3) `unresolved.danglingLinks`、`validation` 的對應項目一起標。(4) 阻擋和建議的分法、豁免不變；開著的阻擋性留言串不標。
+// (5) `readiness.base` 是比對的 commit；讀不到時是 null、都不標；來源是長期分支時沒有 `base`、不標。
+describe('items already on the change set\'s base (Issue #263; 18 §2, D459)', () => {
+	const strip = (entries: readonly ReadinessEntry[]) => entries.map((entry) => {
+		const copy: Partial<ReadinessEntry> = { ...entry }
+		delete copy.preExisting
+		return copy
+	})
+
+	it('marks what base has under the same level, code, file, path, node and target, never comparing the message, at most as many as base has', async () => {
+		const workspace = await doorWorkspace()
+		const { ids } = workspace
+		const name = namer(ids)
+		const { expansion, pinned } = await pins(workspace, ids.f!, { changeSetId: 'cs-1' })
+		const missing = '01936b3e-7d2a-7c4e-8f00-0000000000ff'
+		const r1File = 'semantic/rules/r1.json'
+		const r2File = 'semantic/rules/r2.json'
+		const s1File = 'semantic/scenarios/s1.json'
+		const head: ValidationDiagnostic[] = [
+			// 訊息不同（例如反例的文字）照樣算同一筆。
+			{ level: 'advisory', kind: 'knownContradiction', code: 'decision_table.contradiction', path: '/decisionTable/rules/0', message: 'admin and adminNo disagree (role = admin).', node: ids.r2!, file: r2File },
+			// 同樣的兩筆（同一張表的兩個缺口），base 上只有一筆：只標第一筆。
+			{ level: 'advisory', kind: 'unfinished', code: 'decision_table.gap', path: '/decisionTable', message: 'No rule covers role = guest.', node: ids.r2!, file: r2File },
+			{ level: 'advisory', kind: 'unfinished', code: 'decision_table.gap', path: '/decisionTable', message: 'No rule covers role = visitor.', node: ids.r2!, file: r2File },
+			{ level: 'error', code: 'validation.target_missing', path: '/demonstrates/0', message: 'The target does not exist.', node: ids.s1!, file: s1File, target: missing },
+			{ level: 'error', code: 'semantic.required', path: '/statement', message: 'statement is required.', node: ids.r2!, file: r2File },
+			{ level: 'error', code: 'validation.target_kind', path: '/demonstrates/1', message: 'demonstrates from a scenario names a noun.', node: ids.s1!, file: s1File, target: ids.door! },
+			{ level: 'advisory', kind: 'checkIncomplete', code: 'decision_table.check_incomplete', path: '/decisionTable', message: 'The analysis ran out of budget.', node: ids.r1!, file: r1File },
+		]
+		const base: ValidationDiagnostic[] = [
+			{ ...head[0]!, message: 'admin and adminNo disagree (role = admin, earlier wording).' },
+			{ ...head[2]!, message: 'No rule covers role = guest.' },
+			{ ...head[3]! },
+			// 等級不同、目標不同、檔案不同：不是同一筆。
+			{ ...head[4]!, level: 'warning' },
+			{ ...head[5]!, target: ids.r2! },
+			{ ...head[6]!, file: 'semantic/rules/elsewhere.json' },
+		]
+		const gap = (node: string, message: string): CoverageGap => ({ category: 'coverage_gap', code: 'coverage.no_evidence', nodeId: node, nodeKind: 'rule', file: 'semantic/rules/x.json', blocking: false, message })
+		const anchorFinding = (node: string, target: string, message: string): CoverageFinding => ({ kind: 'unfinished', code: 'anchor.invariant_examples_empty', nodeId: node, nodeKind: 'rule', file: 'semantic/rules/x.json', path: '/anchors/0', message, target })
+		const coverage = { gaps: [gap(ids.c2!, 'c2 has no evidence.'), gap(ids.r3!, 'r3 has no evidence.')], findings: [anchorFinding(ids.r1!, ids.door!, 'No example rows.'), anchorFinding(ids.c1!, ids.alarm!, 'No example rows.')] }
+		const baseCoverage = { gaps: [gap(ids.c2!, 'c2 had no evidence then.')], findings: [anchorFinding(ids.r1!, ids.alarm!, 'No example rows.'), anchorFinding(ids.c1!, ids.alarm!, 'No rows yet.')] }
+		const threads = [thread('t1', { node: ids.r1! })]
+		const input = { source: { changeSetId: 'cs-1' }, expansion, pinned, diagnostics: head, coverage, threads }
+		const result = computeHandoffReadiness({ ...input, base: { commit: 'base-commit', diagnostics: base, coverage: baseCoverage } })
+		const without = computeHandoffReadiness(input)
+
+		expect(result.readiness.base).toBe('base-commit')
+		const marked = (entries: readonly ReadinessEntry[]) => entries.filter(entry => entry.preExisting === true).map(entry => [entry.kind, entry.finding.code, name(entry.finding.node), entry.message])
+		expect(marked(result.readiness.blocking).sort()).toEqual([
+			['danglingLink', 'validation.target_missing', 's1', 'The target does not exist.'],
+			['knownContradiction', 'decision_table.contradiction', 'r2', 'admin and adminNo disagree (role = admin).'],
+		].sort())
+		expect(marked(result.readiness.advisory).sort()).toEqual([
+			['coverageGap', 'coverage.no_evidence', 'c2', 'c2 has no evidence.'],
+			['unfinished', 'anchor.invariant_examples_empty', 'c1', 'No example rows.'],
+			['unfinished', 'decision_table.gap', 'r2', 'No rule covers role = guest.'],
+		].sort())
+		// 分法和沒有 base 時完全相同，只多了標記。
+		expect(strip(result.readiness.blocking)).toEqual(without.readiness.blocking)
+		expect(strip(result.readiness.advisory)).toEqual(without.readiness.advisory)
+		expect(without.readiness).not.toHaveProperty('base')
+		expect([...without.readiness.blocking, ...without.readiness.advisory].some(entry => 'preExisting' in entry)).toBe(false)
+		// 開著的阻擋性留言串不標。
+		expect(result.readiness.blocking.find(entry => entry.kind === 'openBlockingThread')).toEqual(without.readiness.blocking.find(entry => entry.kind === 'openBlockingThread'))
+		expect(result.readiness.blocking.find(entry => entry.kind === 'openBlockingThread')).not.toHaveProperty('preExisting')
+		// `unresolved` 的對應項目一起標。
+		expect(result.unresolved.danglingLinks).toEqual([{ code: 'validation.target_missing', node: ids.s1, path: '/demonstrates/0', target: missing, message: 'The target does not exist.', preExisting: true }])
+		expect(result.unresolved.validation.map(item => [item.code, 'preExisting' in item])).toEqual(without.unresolved.validation.map(item => [item.code, false]))
+
+		// base 讀不到：`base` 是 null，都不標。
+		const unreadable = computeHandoffReadiness({ ...input, base: null })
+		expect(unreadable.readiness.base).toBeNull()
+		expect(unreadable.readiness.blocking).toEqual(without.readiness.blocking)
+		expect(unreadable.readiness.advisory).toEqual(without.readiness.advisory)
+		expect(unreadable.unresolved).toEqual(without.unresolved)
+	})
+
+	it('compares with the same checks run on the base index: what the change set broke is not marked, what base already had is (D459 example)', async () => {
+		const workspace = await doorWorkspace()
+		const { engine, ids } = workspace
+		const name = namer(ids)
+		const baseIndex = await indexOf(engine)
+		// 變更集把 r2 的表寫成矛盾的；x1 的矛盾、c2 的覆蓋缺口和 Lifecycle 的未完成 base 上就有。
+		await write(engine, [{ op: 'update', id: ids.r2!, data: { parent: ids.f!, statement: '管理員可以開門，訪客不行。', decisionTable: roleTable('access', [ADMIN, ADMIN_NO, GUEST]) } }], { [ids.r2!]: await revisionOf(engine, 'rule', ids.r2!) })
+		const source = { changeSetId: 'cs-1' }
+		const preview = await context(workspace, ids.f!, { source, base: { commit: 'base-commit', index: baseIndex } })
+		expect(preview.readiness.base).toBe('base-commit')
+		const rows = (entries: readonly ReadinessEntry[]) => entries.map(entry => [entry.kind, entry.finding.code, name(entry.finding.node), entry.preExisting === true])
+		expect(rows(preview.readiness.blocking)).toEqual([['knownContradiction', 'decision_table.contradiction', 'r2', false]])
+		// 表矛盾之後 s5 的例子列算不出來：也是這次造成的。
+		expect(besidesLifecycles(rows(preview.readiness.advisory))).toEqual([['coverageGap', 'coverage.no_evidence', 'c2', true], ['unfinished', 'example.not_evaluable', 's5', false]])
+		const lifecycleRows = rows(preview.readiness.advisory).filter(row => ['door', 'alarm'].includes(row[2] as string))
+		expect(lifecycleRows.length).toBeGreaterThan(0)
+		expect(lifecycleRows.every(row => row[3] === true)).toBe(true)
+		const visitors = await context(workspace, ids.x!, { source, base: { commit: 'base-commit', index: baseIndex } })
+		expect(rows(visitors.readiness.blocking)).toEqual([['knownContradiction', 'decision_table.contradiction', 'x1', true]])
+		// 同樣的內容在長期分支上：沒有 `base`，不標。
+		const onBranch = await context(workspace, ids.x!)
+		expect(onBranch.readiness).not.toHaveProperty('base')
+		expect(rows(onBranch.readiness.blocking)).toEqual([['knownContradiction', 'decision_table.contradiction', 'x1', false]])
+		// `base` 不算進 `contextId`。
+		expect(visitors.contextId).not.toBe(onBranch.contextId)
+		expect((await context(workspace, ids.x!, { source })).contextId).toBe(visitors.contextId)
 	})
 })
