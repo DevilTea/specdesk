@@ -59,7 +59,7 @@
    - 變更集備份用哪一種 ref（D87）在 clone 時定下，之後重新驗證不會改，避免已有的備份找不到〔推得：D87〕。
 7. **遠端 URL 在 clone 之後不能改**〔共識：D203〕：要換 repo 就建立新專案。GitHub、GitLab 上改名的 repo 會轉址，原本的 URL 照樣能用。clone 之後更換遠端 URL 列入 [backlog](../backlog.md)。
 
-## 3. 變更集〔共識：D135〕
+## 3. 變更集〔共識：D135〕〔已轉移、待同步：specdesk-spec 96839f9〕
 
 1. **生命週期**〔共識：D132〕：開啟 → 已 merge／已放棄，另外有草稿旗標，取代原本沒有定義的「送審」狀態。
    - 已 merge 是終點。已放棄也是終點，只有一個例外：在 merge 結果不明時放棄的變更集，之後確認那次 merge 落地，就改成已 merge〔推得：D132、D219〕。
@@ -115,7 +115,7 @@
 3. **提早提示**：同一個資源也在另一個開著的變更集裡被修改時，Workbench 和 MCP 在 merge 之前就提示。
 4. **外部變更**：人會直接 commit repo 裡的其他檔案；這些路徑和 Workspace 不同，不會衝突，最多只是 push 被拒絕後重新 fetch 再試一次（§5）。也可能有人繞過服務直接修改 Workspace 檔案。服務不阻擋（「Git 能做的不做」），而是在 fetch 之後重新驗證，把無效內容標出來。規格 repo 的 CI 應該跑 specdesk 的驗證，相當於 uiux 的 `dogfood:check`。
 
-## 5. 核准與 merge〔共識：D135〕
+## 5. 核准與 merge〔共識：D135〕〔已轉移：specdesk-spec 96839f9〕
 
 1. 核准規則滿足後（D124），由有「merge 變更集」權限的人在 Workbench 執行，或用帶有對應權限的個人 token 透過 API 執行（D85；權限和限制見 [22 核准](22-access-approval.md)）。
 2. 步驟：

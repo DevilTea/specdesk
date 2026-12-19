@@ -53,7 +53,7 @@
   - 審查的一方核准之後也 merge〔共識：D452〕。
   - ~~轉移的細節還沒有定：章節怎麼標示成已轉移、兩邊不一致時以哪一邊為準、之後的決定記在哪裡；AI 操作的帳號核准怎麼對上 [22](22-access-approval.md) §1.2、§2；這段期間算不算下面的統計期間，D283 的計數表要不要先做〔待討論〕。~~ 2026-12-18 定了，見下面三條。
   - 已轉移的標示和凍結〔共識：D456〕：一個章節轉移的變更集 merge 進 `specdesk-spec` 之後，RFC 那一節標「已轉移」並凍結，內容以規格為準。之後的決策仍以 D 編號記在 [decisions](../decisions.md)，規格的內容走變更集修改。「已轉移」的標示和凍結的檢查（例如 `docs/rfc/tools/check.mjs` 擋已轉移章節的內容修改）一起做，是之後的工作項目（[plan/phase-1](../../plan/phase-1.md) 的「之後的工作」）。
-    - 現況〔實作：本分支〕：轉移的章節在標題標 `〔已轉移：specdesk-spec <commit>〕`（凍結）或 `〔已轉移、待同步：specdesk-spec <commit>〕`（[plan/spec-migration-record](../../plan/spec-migration-record.md) §4.7 的待同步清單，同步的變更集 merge 之後才凍結），寫法見 [README](../README.md) 的「狀態標記」。凍結章節的內容 sha256 記在 [migrated-frozen.json](../migrated-frozen.json)，`docs/rfc/tools/check.mjs` 比對，內容和清單不符、標記和清單不一致都失敗，不靠 Git 歷史。2026-12-19 凍結的是 22 §1.2、29 §4；10–14 章和 22 §3 標待同步。各章節的對應見 spec-migration-record §2。
+    - 現況〔實作：本分支〕：轉移的章節在標題標 `〔已轉移：specdesk-spec <commit>〕`（凍結）或 `〔已轉移、待同步：specdesk-spec <commit>〕`（[plan/spec-migration-record](../../plan/spec-migration-record.md) §4.7 的待同步清單，同步的變更集 merge 之後才凍結），寫法見 [README](../README.md) 的「狀態標記」。凍結章節的內容 sha256 記在 [migrated-frozen.json](../migrated-frozen.json)，`docs/rfc/tools/check.mjs` 比對，內容和清單不符、標記和清單不一致都失敗，不靠 Git 歷史。2026-12-19 凍結的是 22 §1.2、23 §5、29 §4；10–14 章、22 §3 和 23 §3 標待同步。各章節的對應見 spec-migration-record §2。
   - AI 操作的帳號核准〔共識：D456〕：審查的一方用 Workbench 帳號 `temp_claude` 核准和 merge，是轉移期間的明確例外，[22](22-access-approval.md) §1.2、§2 不改；轉移結束後停用 `temp_claude`。「轉移結束」指不必再繼續寫 RFC、全部規格都已經能在 homelab 的 specdesk 上管理的時候（2026-12-18 owner 定，補在 D456）。
   - 統計〔共識：D456〕：轉移期間的寫入被拒計入下面的統計（D270），從 [plan/spec-migration-record](../../plan/spec-migration-record.md) 逐筆記的被拒寫入回填；D283 的計數表排進工作佇列，是之後的實作。
   - 依 D70 放在專用的規格 repo，不放在程式碼 repo。
