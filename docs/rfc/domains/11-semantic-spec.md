@@ -611,7 +611,7 @@
   - **和問題的分級對應**〔共識：D472〕：未完成和檢查沒有完成是 D 級，已知矛盾是 C 級，覆蓋缺口是 E 級（[21](../cross-cutting/21-relations.md) §4「問題的分級」）。已知矛盾擋這個 merge 新造成的：merge 結果有、目標分支 merge 前沒有，用診斷碼、節點和位置比對；新的也可以豁免；抽樣找到的反例只擋 G2。每一種覆蓋缺口都可以由 Workspace 設定改成擋 G2，預設不擋。
   - **操作的結果**〔共識：D463〕：有任何 Rule 給出失敗的結果時，取 `outcomes` 順序最前面的；全部通過時是唯一的 `success`，好幾個 `success` 要有決定它們的決策表；觸發的事件在目前狀態不可用時，改成那個事件的 `whenUnavailable`。合成後的表沿用交接的假設說明（[18](18-handoff.md) §2.1）。
   - **建模擴充的新檢查**〔共識：D463、D464、D469、D470、D472〕（各檢查的級別見 [research/modeling-extension](../research/modeling-extension.md) §13.3）：
-    - 未完成：沒有 Rule 給出的失敗結果（`whenUnavailable` 引用的和 `source: "environment"` 的除外）；被前面的結果完全蓋掉的失敗結果；好幾個 `success` 卻沒有決策表；事件在可達的快照不可用又沒有 `whenUnavailable`；「已表達、模型不可驗」。宣告的主張超過證明上限照 D360 只標證據層級、不產生診斷；只有需要證明才算完成的檢查證不出時，才是檢查沒有完成〔共識：D472〕。
+    - 未完成：沒有 Rule 給出的失敗結果（`whenUnavailable` 引用的和 `source: "environment"` 的除外）；被前面的結果完全蓋掉的失敗結果；好幾個 `success` 卻沒有決策表；事件在可達的快照不可用又沒有 `whenUnavailable`；「已表達、模型不可驗」。宣告的主張超過證明上限照 D360 只標證據層級、不產生診斷；只有需要證明才算完成的檢查證不出時，才是檢查沒有完成〔推得：D360、D472〕。
     - 已知矛盾：同一個操作、同一個結果對同一個名詞的兩個 `effect` 算得出不同的值；`effect` 之後違反同一個結果的 invariant（條件都通過、before 滿足 invariant 時，照 D361 的性質證明）；例子列的結果或 after 不符（D464）；Flow 照 Lifecycle 重放走不通、Variant 的範例資料不符合 `represents`（D469，[14](14-ui-spec.md)）；i18n 的語系漏了宣告的變數、`select` 沒涵蓋 enum 值（D470，[15](15-i18n.md)）。
     - 資訊：兩條 Rule 給出同一個操作不同的失敗結果；guard 讀的值會被操作改。
 
