@@ -860,6 +860,13 @@
 | # | 決定 | 章節 |
 | --- | --- | --- |
 | D481 | **舊 `partitions` 欄位的暫時相容**（修訂 D475 第 (8) 點）。新版讀到 Workspace 設定的頂層 `partitions` 時不拒絕：忽略它，給提醒（`workspace.ignored_field`），下一次寫設定時拿掉；其他不認得的欄位照舊拒絕。部署順序因此不受限。這是 D477 第 (4) 點的暫時相容，列在 [plan/spec-migration-record](../plan/spec-migration-record.md) §4.8，`specdesk-spec` 拿掉 `partitions` 之後移除。`schemaVersion` 照舊維持 1。 | [20](cross-cutting/20-storage-identity.md) §5、§6 |
+## 2026-12-19（owner 在對話中確認分級統一的實作細節）
+
+背景：實作 D472（建模擴充第 0 步）時，覆蓋缺口的設定形狀（20 §2「實作時定」）、D455 目標的缺口範圍、設定從哪裡讀、merge 時豁免的有效範圍，RFC 沒寫清楚。Claude 提出選項，owner 確認。
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D482 | **分級統一的實作細節**（補充 D472）。(1) **覆蓋缺口的設定**：Workspace 設定的 `handoff.blockingCoverageGaps` 是種類的清單（`testBasis`、`uiRequirements`、`uiOutcomes`、`exampleTargets`、`otherLocales`、`staleEvidence`），列出的擋 G2，沒列的照舊只報告；整個欄位取代，沒寫等於預設。(2) **D455 目標的缺口**：`not_hit`、`no_expected`、`not_evaluable`、`inconclusive`、`mismatch` 算缺口；`passed`、`unreachable`、`unchecked` 不算。`mismatch` 同時是已知矛盾，兩處各列一次。(3) **設定從交接的來源 commit 讀**。(4) **merge 時的豁免**：已 merge 的變更集的豁免 Decision，比照 D394，來源分支包含那次 merge 才算數。〔推得〕新造成的已知矛盾用 D459 的比對鍵判斷（phase-1 第 0 步「比對方式同 D459」）。 | [20](cross-cutting/20-storage-identity.md) §2、[21](cross-cutting/21-relations.md) §4 |
 
 ## 既有、可以重用的決策
 
