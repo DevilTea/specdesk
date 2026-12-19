@@ -1171,6 +1171,9 @@ export class ProjectService {
 			await trx.deleteFrom('project_roles').where('project_id', '=', row.id).execute()
 			// 專案自己的紀錄跟著刪掉，刪除本身記在平台這一層（29 §7）。
 			await trx.deleteFrom('audit_log').where('scope', '=', 'project').where('project_id', '=', row.id).execute()
+			// 寫入和 merge 被拒的計數、回填的紀錄也一起刪（D480；記的時候先鎖專案，`rejections/counts.ts`）。
+			await trx.deleteFrom('rejection_counts').where('project_id', '=', row.id).execute()
+			await trx.deleteFrom('rejection_count_backfills').where('project_id', '=', row.id).execute()
 			await trx.deleteFrom('projects').where('id', '=', row.id).execute()
 			await recordAudit(trx, { actor, action: 'project.deleted', projectId: row.id, target: { kind: 'project', id: row.id }, details: { slug: row.slug, name: row.name, ...details } }, this.#now())
 		})

@@ -20,13 +20,14 @@ import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/da
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
-import { getProjectRepositoryStore, getProjectService, getRejectionCountStore, resetProjectService } from '../src/server/platform-projects'
+import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
 import { getTokenService, resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src/server/runtime'
 import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { createG0Project, type G0Project } from './support/g0'
 import { git } from './support/git'
+import { settledRejectionReport } from './support/rejection-counts'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { currentManifest } from './support/workspace-layout'
 
@@ -106,7 +107,7 @@ describe('Workspace settings over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_M
 		expect(await call('GET', `${base}/change-sets/${id}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { workspace: { state: 'absent' } } })
 		const runtime = getServerRuntime()
 		// 寫入被拒的計數表（D283、D462）：寫入的路由被服務拒絕時照代碼計數，讀取的路由不算。
-		const counted = async () => new Map((await (await getRejectionCountStore()).report()).writes.filter(row => row.project.id === g0.projectId).map(row => [row.code, row.count]))
+		const counted = async () => new Map((await settledRejectionReport()).writes.filter(row => row.project.id === g0.projectId).map(row => [row.code, row.count]))
 		const before = await counted()
 		// Workbench 的寫入（20 §6、D56）：落在變更集裡，帶 `config.write`。
 		const initialized = await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'initialize' } })

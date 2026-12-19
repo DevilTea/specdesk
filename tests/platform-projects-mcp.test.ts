@@ -48,13 +48,14 @@ import { createAccessGuardHandler } from '../src/server/access/http'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { MCP_BODY_MAX_BYTES } from '../src/server/mcp-http'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
-import { getProjectRepositoryStore, getProjectService, getRejectionCountStore, resetProjectService } from '../src/server/platform-projects'
+import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
 import { getTokenService, resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src/server/runtime'
 import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createG0Project, type G0Project } from './support/g0'
 import { git } from './support/git'
+import { settledRejectionReport } from './support/rejection-counts'
 import { keyViewOf } from './support/lifecycle-elements'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
@@ -675,7 +676,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 
 			// 寫入被拒的計數表（D283、D462）：服務拒絕的寫入照頂層代碼和診斷碼計數；輸入檢查和權限的拒絕不算。
 			// 同一個專案的其他測試也會被拒，所以比較前後的差。
-			const countedWrites = async () => new Map((await (await getRejectionCountStore()).report()).writes.filter(row => row.project.id === ready.projectId).flatMap(row => [[row.code, row.count] as const, ...row.details.map(item => [`${row.code} ${item.code}`, item.count] as const)]))
+			const countedWrites = async () => new Map((await settledRejectionReport()).writes.filter(row => row.project.id === ready.projectId).flatMap(row => [[row.code, row.count] as const, ...row.details.map(item => [`${row.code} ${item.code}`, item.count] as const)]))
 			const countsBefore = await countedWrites()
 			// 移動 Rule 到新的 Feature（同一批用代號），ID 不變；沒帶 expectedRevisions 時整批拒絕。
 			const move = [

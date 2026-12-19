@@ -21,7 +21,8 @@ import { MCP_TOOLS, RENAMED_MCP_TOOLS, renamedToolRefusal, toolCallRefusal, tool
  * - **工具清單**：每個請求只登記這次列出的工具（`toolListed`），再加上這次呼叫的那一個（`requestedTool`）：呼叫沒有列出的
  *   工具時得到有代碼的拒絕，不是 `Method not found`。改了名的舊工具（{@link RENAMED_MCP_TOOLS}）不列出，呼叫時得到 `tool.renamed`，
  *   訊息指向新名（D461）。
- * - **被拒的計數**（D283、D462）：寫入工具（`COUNTED_WRITE_TOOLS`）被服務拒絕時記進計數表，規則在 `src/platform/rejections/counts.ts`。
+ * - **被拒的計數**（D283、D462、D480）：寫入工具（`COUNTED_WRITE_TOOLS`）被服務拒絕時記進計數表，不等它寫完；規則在
+ *   `src/platform/rejections/counts.ts`。
  * - **結果**：成功時 `structuredContent` 是和 HTTP 回應一樣的 body；服務的錯誤是 `isError` 的結果，`structuredContent`
  *   和 HTTP 的錯誤 body 相同（`project-error-body.ts`）；輸入不合法時用 HTTP 的 `parseHttpPayload` 驗證，得到一模一樣的
  *   `malformed_payload`（每個問題一個診斷，帶 JSON Pointer）。SDK 只拿 schema 產生工具清單裡的 JSON Schema，不替我們驗證
@@ -106,7 +107,7 @@ function registerTool(server: McpServer, definition: McpTool, context: McpCallCo
 		catch (error) {
 			// 寫入工具被服務拒絕時記進計數表（D283、D462）；HTTP 的寫入路由記同一個代碼（`runProjectRoute` 的 `countRejections`）。
 			const reply = COUNTED_WRITE_TOOLS.has(definition.name) ? projectErrorReply(error) : undefined
-			if (reply) await countRefusal('write', { projectId: context.projectId }, reply, services.rejections)
+			if (reply) countRefusal('write', { idOrSlug: context.projectId }, reply, services.rejections)
 			return toolErrorResult(error)
 		}
 	})

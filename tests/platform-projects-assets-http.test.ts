@@ -29,7 +29,7 @@ import { createAccessGuardHandler } from '../src/server/access/http'
 import { BODY_DRAIN_MS } from '../src/server/capped-body'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
-import { getProjectRepositoryStore, getProjectService, getRejectionCountStore, resetProjectService } from '../src/server/platform-projects'
+import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
 import { resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { projectDataLayout } from '../src/server/projects/layout'
 import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src/server/runtime'
@@ -37,6 +37,7 @@ import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createG0Project, type G0Project } from './support/g0'
 import { git } from './support/git'
+import { settledRejectionReport } from './support/rejection-counts'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -255,6 +256,9 @@ describe.each(TEST_DATABASE_KINDS)('Assets over HTTP on %s (D251)', { timeout: H
 
 	it('refuses a body over the platform limit before reading it, chunked bodies included, and writes nothing (D249)', async () => {
 		const id = await openChangeSet()
+		// 寫入被拒的計數表（D480）：讀 body 時就停下的 `asset.too_large` 也照服務的順序拒絕、和 MCP 一樣計數；不是成員的人照舊是 404，不算。
+		const tooLarge = async () => (await settledRejectionReport()).writes.filter(row => row.project.id === g0.projectId && row.code === 'asset.too_large').reduce((sum, row) => sum + row.count, 0)
+		const tooLargeBefore = await tooLarge()
 		// 宣告的長度遠超過上限、body 一直沒送：不等 body 就回答 413。超過上限之後的丟棄最多等 BODY_DRAIN_MS，所以回答一定要遠早於
 		// 它，否則就是伺服器在等 body（丟棄的期限到了才回答），而不是一個位元組都不讀。
 		const started = performance.now()
@@ -287,16 +291,24 @@ describe.each(TEST_DATABASE_KINDS)('Assets over HTTP on %s (D251)', { timeout: H
 		expect(uploaded).toMatchObject({ status: 201, body: { asset: { size: MAX } } })
 		expect(await replace(id, uploaded.body.asset.id as string, admin, over, { expectedRevision: uploaded.body.asset.revision as string, mediaType: 'image/png' })).toMatchObject({ status: 413, body: { code: 'asset.too_large' } })
 		expect(await writeSequence(id)).toBe(1)
+		expect(await tooLarge()).toBe(tooLargeBefore + 3)
+		const outsider = await cookieOf(await createPasswordAccount({ accounts: await getAccountService() }))
+		expect(await upload(id, outsider, over, { name: 'big.png', mediaType: 'image/png' })).toMatchObject({ status: 404, body: { code: 'project.not_found' } })
+		expect(await tooLarge()).toBe(tooLargeBefore + 3)
 	})
 
 	it('refuses spoofed types, empty content, bad names and a stale revision like MCP (D249, D57)', async () => {
 		const id = await openChangeSet()
 		// 寫入被拒的計數表（D283、D462）：HTTP 的 Asset 寫入路由被服務拒絕時照代碼計數。同一個專案的其他測試也會被拒，所以比較前後的差。
-		const counted = async (code: string) => (await (await getRejectionCountStore()).report()).writes.filter(row => row.project.id === g0.projectId && row.code === code).reduce((sum, row) => sum + row.count, 0)
+		const counted = async (code: string) => (await settledRejectionReport()).writes.filter(row => row.project.id === g0.projectId && row.code === code).reduce((sum, row) => sum + row.count, 0)
 		const mismatchBefore = await counted('asset.media_type_mismatch')
 		expect(await upload(id, admin, PNG, { name: 'x.pdf', mediaType: 'application/pdf' })).toMatchObject({ status: 400, body: { code: 'asset.media_type_mismatch' } })
 		expect(await upload(id, admin, SVG, { name: 'x.png', mediaType: 'image/png' })).toMatchObject({ status: 400, body: { code: 'asset.media_type_mismatch' } })
 		expect(await counted('asset.media_type_mismatch')).toBe(mismatchBefore + 2)
+		// 用專案 ID 定址的路由被拒也記進同一個專案（服務照 ID 或 slug 找專案）。
+		const emptyBefore = await counted('asset.empty')
+		expect(await send('POST', `/api/projects/${g0.projectId}/change-sets/${id}/assets`, admin, new Uint8Array(0), { name: 'x.png', mediaType: 'image/png' })).toMatchObject({ status: 400, body: { code: 'asset.empty' } })
+		expect(await counted('asset.empty')).toBe(emptyBefore + 1)
 		expect(await upload(id, admin, new Uint8Array(0), { name: 'x.png', mediaType: 'image/png' })).toMatchObject({ status: 400, body: { code: 'asset.empty' } })
 		expect(await upload(id, admin, PNG, { name: 'a‮gnp.exe', mediaType: 'image/png' })).toMatchObject({ status: 400, body: { code: 'asset.invalid_name' } })
 		expect(await upload(id, admin, PNG, { mediaType: 'image/png' })).toMatchObject({ status: 400, body: { code: 'asset.invalid_name' } })

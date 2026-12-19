@@ -17,6 +17,8 @@ import { PROJECT_TOKEN_SCAN_PATTERN, SESSION_COOKIE_SCAN_PATTERN, SETUP_TOKEN_SC
  * - 專案（P0-06，帶 `project_id`，29 §2、§7）：`project.created`、`project.admin_assigned`（平台管理員把自己或別人加成
  *   專案管理）、`project.archived`、`project.unarchived`、`project.delete_started`（刪除可能停在中途，開始時先記）、
  *   `project.deleted`。專案自己的操作紀錄在刪除時跟著刪掉，所以刪除記在這一層（29 §7）。
+ * - 寫入和 merge 被拒的計數表（D283、D456 (3)、D480）：`project.rejection_backfill_applied`（CLI 把轉移紀錄回填進某個專案的計數；
+ *   `details.backfill` 是回填的名稱，`rows`、`rejections` 是列數和被拒的次數）。
  *
  * **專案層級**（`scope` 是 `project`；所有成員和這個專案的 token 在 `GET /api/projects/:slug/audit` 讀，平台管理員要先
  * 加進專案，22 §4〔推得：D117、D122〕；刪除專案時跟著刪掉）：
@@ -122,6 +124,7 @@ export type AuditAction
 		| 'project.unarchived'
 		| 'project.delete_started'
 		| 'project.deleted'
+		| 'project.rejection_backfill_applied'
 		| 'project.member_added'
 		| 'project.member_removed'
 		| 'project.member_roles_changed'

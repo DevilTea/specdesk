@@ -71,9 +71,10 @@ Projects (the platform database, like account; archive and delete in the Workben
   project token list <slug> [--account <username>] | project token revoke <slug> <token-id>
                            A project's tokens (masked) and revoking one; members create
                            their own Agent and personal tokens in the Workbench
-  project rejections backfill <slug> <name>
+  project rejections backfill <slug> <name> [--dry-run]
                            Add a recorded batch of refused writes and merges to the
-                           project's rejection counts, once (D283, D456)`)
+                           project's rejection counts, once (D283, D456); --dry-run
+                           shows what it would add`)
 }
 
 /**

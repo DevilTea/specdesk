@@ -112,7 +112,7 @@ function actorOf(event: H3Event): ProjectActor {
 
 /**
  * 專案路由的共同流程：取得身分、執行、把服務的錯誤轉成 JSON 回應（`project-error-body.ts`，MCP 的工具用同一份對應；不認得的錯誤往外丟）。G0 的路由也用（`repository-http.ts`）。
- * `countRejections`：寫入和 merge 的路由給，被拒時記進計數表（D283、D462，`rejection-counts.ts`）。
+ * `countRejections`：寫入、merge 和分支合併的路由給，被拒時記進計數表，不等它寫完（D283、D462、D480，`rejection-counts.ts`）。
  */
 export async function runProjectRoute(event: H3Event, work: (actor: ProjectActor) => Promise<unknown>, status = 200, options: Readonly<{ countRejections?: RejectionOperation }> = {}) {
 	try {
@@ -121,7 +121,7 @@ export async function runProjectRoute(event: H3Event, work: (actor: ProjectActor
 	catch (error) {
 		const reply = projectErrorReply(error)
 		if (!reply) throw error
-		if (options.countRejections) await countRefusal(options.countRejections, { slug: routeParam(event, 'slug') }, reply)
+		if (options.countRejections) countRefusal(options.countRejections, { idOrSlug: routeParam(event, 'slug') }, reply)
 		return respond(event, reply.status, reply.body)
 	}
 }

@@ -3,9 +3,8 @@ import { z } from 'zod'
 
 import { INLINE_ASSET_MEDIA_TYPES } from '../domain/assets'
 import { BODY_DRAIN_BYTES, BODY_DRAIN_MS, readCappedBody } from './capped-body'
-import { projectErrorReply } from './project-error-body'
 import { projectPayload, routeParam, runProjectRoute } from './projects-http'
-import { AssetError, tooLargeMessage, type AssetService } from './projects/assets'
+import type { AssetService } from './projects/assets'
 import { getServerRuntime } from './runtime'
 
 /**
@@ -36,8 +35,9 @@ import { getServerRuntime } from './runtime'
  * 上傳的 body 不用 base64，也不用 `multipart/form-data`（跨站的表單送得出這個類型；`application/octet-stream` 送不出，請求閘門只對
  * 這兩條路由另外接受它，見 `binary-body-routes.ts`）。中繼資料放在 query（名稱可以是任何 Unicode，header 只能放 latin1）。
  * 大小上限在讀 body 時就生效（`capped-body.ts`）：`Content-Length` 超過上限加上丟棄量時一個位元組都不讀；超過上限、或 chunked 的
- * body 讀到超過上限時不再保留內容，讀完丟掉之後回 413 `asset.too_large` 加 `Connection: close`，不呼叫服務。這一步只看大小，和
- * 是誰、是不是成員無關（存取守衛已經驗證過身分），所以不會洩漏專案是否存在；body 的格式（`Content-Type`）也一樣先檢查。
+ * body 讀到超過上限時不再保留內容，讀完丟掉之後加 `Connection: close`，再照常呼叫服務、只告訴它內容超過上限：服務照 MCP 的順序
+ * 檢查權限、名稱和類型，然後回 413 `asset.too_large`（D480：和 MCP 一樣記進被拒的計數）。不是成員的人照舊得到 `project.not_found`，
+ * 所以不會洩漏專案是否存在。body 的格式（`Content-Type`）在讀 body 之前就檢查。
  */
 
 export type HttpAssetServices = Readonly<{ assets: () => AssetService }>
@@ -79,8 +79,11 @@ export function getAssetForHttp(event: H3Event, services: HttpAssetServices = de
 	return runProjectRoute(event, async actor => ({ asset: await services.assets().get(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), routeParam(event, 'assetId'), actor) }))
 }
 
-/** 上傳和替換的 body：`application/octet-stream` 的原始位元組，最多 {@link AssetService.maxBytes}。 */
-async function binaryBody(event: H3Event, services: HttpAssetServices): Promise<Readonly<{ ok: true; content: Buffer }> | Readonly<{ ok: false; response: unknown }>> {
+/**
+ * 上傳和替換的 body：`application/octet-stream` 的原始位元組，最多 {@link AssetService.maxBytes}。超過時停下不讀，回傳 `oversized`：
+ * 路由照常呼叫服務（先檢查權限、名稱和類型），由服務以 `asset.too_large` 拒絕，和 MCP 一樣記進被拒的計數（D249、D480）。
+ */
+async function binaryBody(event: H3Event, services: HttpAssetServices): Promise<Readonly<{ ok: true; content: Readonly<{ content: Buffer } | { oversized: Readonly<{ declaredBytes?: number }> }> }> | Readonly<{ ok: false; response: unknown }>> {
 	const mediaType = getRequestHeader(event, 'content-type')?.split(';', 1)[0]?.trim().toLowerCase()
 	if (mediaType !== 'application/octet-stream') {
 		const message = 'Send the Asset content as the raw request body with Content-Type: application/octet-stream; the name and mediaType go in the query.'
@@ -88,11 +91,10 @@ async function binaryBody(event: H3Event, services: HttpAssetServices): Promise<
 	}
 	const max = services.assets().maxBytes()
 	const content = await readCappedBody(event.node.req, max, { drainBytes: BODY_DRAIN_BYTES, drainMs: BODY_DRAIN_MS })
-	if (content) return { ok: true, content }
+	if (content) return { ok: true, content: { content } }
 	setResponseHeader(event, 'Connection', 'close')
 	const declared = Number(getRequestHeader(event, 'content-length'))
-	const refused = projectErrorReply(new AssetError('asset.too_large', tooLargeMessage(Number.isFinite(declared) && declared > max ? declared : undefined, max)))!
-	return { ok: false, response: reply(event, refused.status, refused.body) }
+	return { ok: true, content: { oversized: Number.isFinite(declared) && declared > max ? { declaredBytes: declared } : {} } }
 }
 
 /** Asset 的寫入路由被拒時記進計數表（D283、D462）。 */
@@ -108,14 +110,14 @@ export async function uploadAssetForHttp(event: H3Event, services: HttpAssetServ
 	const body = await binaryBody(event, services)
 	if (!body.ok) return body.response
 	const query = getQuery(event)
-	return runProjectRoute(event, async actor => services.assets().upload(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), { name: query.name, mediaType: query.mediaType, content: body.content }, actor), 201, COUNTED)
+	return runProjectRoute(event, async actor => services.assets().upload(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), { name: query.name, mediaType: query.mediaType, ...body.content }, actor), 201, COUNTED)
 }
 
 export async function replaceAssetForHttp(event: H3Event, services: HttpAssetServices = defaults) {
 	const body = await binaryBody(event, services)
 	if (!body.ok) return body.response
 	const query = getQuery(event)
-	return runProjectRoute(event, async actor => services.assets().replace(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), routeParam(event, 'assetId'), { expectedRevision: query.expectedRevision, mediaType: query.mediaType, content: body.content, ...(query.name !== undefined ? { name: query.name } : {}) }, actor), 200, COUNTED)
+	return runProjectRoute(event, async actor => services.assets().replace(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), routeParam(event, 'assetId'), { expectedRevision: query.expectedRevision, mediaType: query.mediaType, ...body.content, ...(query.name !== undefined ? { name: query.name } : {}) }, actor), 200, COUNTED)
 }
 
 export async function renameAssetForHttp(event: H3Event, services: HttpAssetServices = defaults) {

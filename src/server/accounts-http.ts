@@ -33,7 +33,7 @@ import type { RejectionCountStore } from '../platform/rejections/counts'
  * - `GET /api/platform/accounts`、`POST /api/platform/accounts`、`PATCH /api/platform/accounts/:id`
  *   （`displayName`、`email`、`admin`、`active`）、`POST /api/platform/accounts/:id/setup-link`；
  * - `GET /api/platform/audit`：平台 audit log，`{ events, nextCursor }`（篩選和分頁見 `audit-http.ts`）。
- * - `GET /api/platform/rejection-counts`：寫入和 merge 被拒的計數表（D283、D462），見 {@link rejectionCountsForHttp}。
+ * - `GET /api/platform/rejection-counts`：寫入、merge 和分支合併被拒的計數表（D283、D462、D480），見 {@link rejectionCountsForHttp}。
  *
  * 權杖只放在設定連結網址的 fragment 和請求的 body 裡，不放在路徑或查詢參數，不會進 log。
  */
@@ -341,14 +341,15 @@ export function platformSettingsForHttp(event: H3Event, services: HttpAccountSer
 }
 
 /**
- * `GET /api/platform/rejection-counts`：寫入和 merge 被拒的計數表（D270 的 dogfood 統計；26 §3〔共識：D283、D462〕），只給平台管理員
- * （D283），條件和其他平台管理一樣（cookie session、loopback 或 https 的 origin）。回應是 `{ writes, merges }`：`merge.*` 和寫入的
- * 代碼分開列、不合併計數（D462 (1)）；每一列是 `{ date, project: { id, slug, name }, code, count, details: [{ code, count }] }`，
- * 日期是 UTC，`details` 是這個代碼底下各個診斷碼出現的次數。專案已經刪除時 `slug`、`name` 是 null。沒有查詢參數。
+ * `GET /api/platform/rejection-counts`：寫入、merge 和分支合併被拒的計數表（D270 的 dogfood 統計；26 §3〔共識：D283、D462、D480〕），
+ * 只給平台管理員（D283；D480 先只有這個 HTTP 出口），條件和其他平台管理一樣（cookie session、loopback 或 https 的 origin）。回應是
+ * `{ writes, merges, branchMerges }`：寫入、`merge.*`、`branch_merge.*` 分開列、不合併計數（D462 (1)、D480）；每一列是
+ * `{ date, project: { id, slug, name }, code, count, details: [{ code, count }] }`，日期是 UTC，`details` 是這個代碼底下各個診斷碼出現的
+ * 次數。專案刪除時它的計數一起刪掉（D480），所以 `slug`、`name` 只在刪除和讀取同時發生時才可能是 null。沒有查詢參數。
  */
 export function rejectionCountsForHttp(event: H3Event, services: HttpAccountServices = defaults) {
 	return admin(event, services, async () => {
 		const report = await (await (services.rejections ?? getRejectionCountStore)()).report()
-		return { writes: report.writes, merges: report.merges }
+		return { writes: report.writes, merges: report.merges, branchMerges: report.branchMerges }
 	})
 }
