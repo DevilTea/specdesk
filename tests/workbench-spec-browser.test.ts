@@ -4,7 +4,7 @@ import { chromium, type Browser, type BrowserContext, type Locator, type Page } 
 import type { JsonObject } from '../src/domain/validation'
 import { FileNativePersistence } from '../src/persistence'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
-import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
+import { PRODUCT_RESOURCE_COLLECTIONS, PRODUCT_RESOURCE_DOCUMENTS } from '../src/product/workspace-collections'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { createPasswordAccount, signIn, uniqueUsername, type TestAccount } from './support/accounts'
 import { write } from './support/expressions'
@@ -39,7 +39,8 @@ const ACCESS_TABLE: JsonObject = {
 }
 /**
  * 門禁（Feature f）：r1 的 permission 錨點在門的 `open` 事件；r2 是決策表（角色 × 允許）；r3 的 invariant 錨點在門的 `opened` 狀態；r4 只有
- * 文字。訪客登記（Feature x）：x1 只有文字。Scenario s1 示範 r1（走門的 Lifecycle），s5 示範 r2（帶例子表）。Story st 的動機是門禁。
+ * 文字。訪客登記（Feature x）：x1 只有文字，放在「訪客」這一章（門禁沒有分章）。Scenario s1 示範 r1（走門的 Lifecycle），s5 示範 r2（帶例子表）。
+ * Story st 的動機是門禁。
  */
 const SEED: readonly SemanticOperation[] = [
 	{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(DOOR as never) },
@@ -49,7 +50,8 @@ const SEED: readonly SemanticOperation[] = [
 	rule('tmp:r2', 'tmp:f', '依{{ref:role}}決定：管理員可以開門，訪客不行。', { decisionTable: ACCESS_TABLE }),
 	rule('tmp:r3', 'tmp:f', '門開著時才回報可通過。', { anchors: [{ lifecycleId: 'tmp:door', state: 'opened', kind: 'invariant' }] }),
 	rule('tmp:r4', 'tmp:f', '進出要留下紀錄。'),
-	{ op: 'create', kind: 'feature', alias: 'tmp:x', data: { title: '訪客登記', summary: '訪客的資料。' } },
+	{ op: 'chapters', list: [{ alias: 'tmp:visitors', title: '訪客' }] },
+	{ op: 'create', kind: 'feature', alias: 'tmp:x', data: { title: '訪客登記', summary: '訪客的資料。', chapter: 'tmp:visitors' } },
 	rule('tmp:x1', 'tmp:x', '訪客要留下 {{number:1 組}}聯絡方式。'),
 	scenario('tmp:s1', '住戶刷卡開門', ['tmp:r1'], { eventPath: { lifecycleId: 'tmp:door', events: ['open'] } }),
 	scenario('tmp:s5', '依角色開門', ['tmp:r2'], { given: ['{{ref:role}}是 {{value:role}}'], examples: { inputs: ['role'], expects: ['access.allowed'], rows: [
@@ -94,7 +96,7 @@ beforeAll(async () => {
 	engineHome = await makeDirectoryOutsideGit('specdesk-spec-browser-engine-')
 	let engine!: FileNativePersistence
 	remote = await createBareRepository({ prepare: async (workTree) => {
-		engine = new FileNativePersistence({ worktreeRoot: workTree, dataDirectory: engineHome, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, collections: PRODUCT_RESOURCE_COLLECTIONS })
+		engine = new FileNativePersistence({ worktreeRoot: workTree, dataDirectory: engineHome, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, collections: PRODUCT_RESOURCE_COLLECTIONS, documents: PRODUCT_RESOURCE_DOCUMENTS })
 		await createCurrentWorkspace(engine, { branches: { longLived: ['main', 'dev', 'fees'], changeSetTargets: ['main', 'dev'], branchMerges: [], defaultTarget: 'main', archive: 'main' } })
 		git(workTree, 'add', '-A')
 		git(workTree, 'commit', '-q', '-m', 'workspace')
@@ -225,19 +227,34 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			const sourceBox = (await page.locator('[data-spec-source]').boundingBox())!
 			const commitBox = (await page.locator('[data-spec-source-commit]').boundingBox())!
 			expect(sourceBox.x + sourceBox.width - (commitBox.x + commitBox.width)).toBeLessThan(48)
-			// 大綱樹：Story → Feature → Rule，Scenario 在它示範的 Rule 底下；沒有 Story 的 Feature、名詞和 Lifecycle 各自一組（11 §6、D363）。
+			// 規格大綱（11 §6〔共識：D457、D460〕）：使用者目標區在最前面（Story 連到它推動的 Feature）；正文照章的順序是章 → Feature → Rule，
+			// 未分章在正文最後；Scenario 不在大綱裡；附錄 A 詞彙表、附錄 B 狀態模型（D363）。
+			expect(await attributes(page, '[data-spec-outline-group]', 'data-spec-outline-group')).toEqual(['goals', 'chapter', 'ungrouped', 'glossary', 'lifecycles'])
 			const story = page.locator(`[data-spec-outline-story="${ids.st}"]`)
-			expect(await story.locator('[data-spec-outline-feature]').evaluateAll(items => items.map(item => item.getAttribute('data-spec-outline-feature')))).toEqual([ids.f])
-			expect(await story.locator(`[data-spec-outline-feature="${ids.f}"] [data-spec-outline-rule]`).evaluateAll(items => items.map(item => item.getAttribute('data-spec-outline-rule')))).toEqual([ids.r1, ids.r2, ids.r3, ids.r4])
-			expect(await story.locator(`[data-spec-outline-rule="${ids.r1}"] [data-spec-outline-kind="scenario"]`).evaluateAll(items => items.map(item => item.getAttribute('data-spec-outline-node')))).toEqual([ids.s1])
-			expect(await attributes(page, '[data-spec-outline-group="features"] [data-spec-outline-feature]', 'data-spec-outline-feature')).toEqual([ids.x])
-			expect(await page.locator(`[data-spec-outline-group="nouns"] [data-spec-outline-node="${ids.role}"]`).innerText()).toContain('角色')
+			expect(await attributes(page, `[data-spec-outline-story="${ids.st}"] [data-spec-outline-goal-feature]`, 'data-spec-outline-goal-feature')).toEqual([ids.f])
+			expect(await story.locator('[data-spec-outline-rule]').count()).toBe(0)
+			expect(await page.locator('[data-spec-outline-group="chapter"] h4').innerText()).toBe('訪客')
+			expect(await attributes(page, '[data-spec-outline-group="chapter"] [data-spec-outline-feature]', 'data-spec-outline-feature')).toEqual([ids.x])
+			expect(await page.locator('[data-spec-outline-group="ungrouped"] h4').innerText()).toBe('Ungrouped')
+			const body = page.locator(`[data-spec-outline-group="ungrouped"] [data-spec-outline-feature="${ids.f}"]`)
+			expect(await attributes(page, `[data-spec-outline-group="ungrouped"] [data-spec-outline-feature="${ids.f}"] [data-spec-outline-rule]`, 'data-spec-outline-rule')).toEqual([ids.r1, ids.r2, ids.r3, ids.r4])
+			expect(await page.locator('[data-spec-outline] [data-spec-outline-kind="scenario"]').count()).toBe(0)
+			expect(await page.locator(`[data-spec-outline-group="glossary"] [data-spec-outline-node="${ids.role}"]`).innerText()).toContain('角色')
+			expect(await page.locator('[data-spec-outline-group="glossary"] h4').innerText()).toBe('Appendix A: Glossary')
 			expect(await page.locator(`[data-spec-outline-group="lifecycles"] [data-spec-outline-node="${ids.door}"]`).innerText()).toContain('門')
+			expect(await page.locator('[data-spec-outline-group="lifecycles"] h4').innerText()).toBe('Appendix B: State models')
+			// 詞彙表的篩選比對名稱和 key（D460 第 (9) 點）。
+			const filter = page.locator('[data-spec-outline-glossary-filter] input')
+			await filter.fill('ROLE')
+			expect(await page.locator(`[data-spec-outline-group="glossary"] [data-spec-outline-node="${ids.role}"]`).count()).toBe(1)
+			await filter.fill('沒有這個')
+			await page.locator('[data-spec-outline-glossary-empty]').waitFor()
+			await filter.fill('')
 			// 收合再展開一個 Feature。
-			await story.locator(`[data-spec-outline-toggle="${ids.f}"]`).click()
-			await expect.poll(() => story.locator('[data-spec-outline-rule]').count()).toBe(0)
-			await story.locator(`[data-spec-outline-toggle="${ids.f}"]`).click()
-			await story.locator(`[data-spec-outline-rule="${ids.r1}"]`).waitFor()
+			await body.locator(`[data-spec-outline-toggle="${ids.f}"]`).click()
+			await expect.poll(() => body.locator('[data-spec-outline-rule]').count()).toBe(0)
+			await body.locator(`[data-spec-outline-toggle="${ids.f}"]`).click()
+			await body.locator(`[data-spec-outline-rule="${ids.r1}"]`).waitFor()
 
 			// 打開 r1：錨點（種類、Lifecycle、顯示字串）。
 			await page.locator(`[data-spec-outline-node="${ids.r1}"]`).first().click()
@@ -405,7 +422,7 @@ describe('semantic spec screens in the Workbench (P1-26, 11 §6)', () => {
 			expect(search(page).get('changeSetId')).toBe(changeSetId)
 			expect(await page.locator('[data-spec-source]').getAttribute('data-spec-source-kind')).toBe('change-set')
 			expect(await page.locator('[data-spec-source-change-set]').innerText()).toContain('Door rules')
-			await page.locator(`[data-spec-outline-story="${ids.st}"] [data-spec-outline-rule="${ids.r4}"]`).waitFor({ timeout: 15_000 })
+			await page.locator(`[data-spec-outline-feature="${ids.f}"] [data-spec-outline-rule="${ids.r4}"]`).waitFor({ timeout: 15_000 })
 			// 預覽裡的連結留在預覽裡。
 			await page.locator(`[data-spec-outline-node="${ids.r4}"]`).first().click()
 			await page.locator(`[data-spec-node][data-spec-node-id="${ids.r4}"]`).waitFor({ timeout: 15_000 })

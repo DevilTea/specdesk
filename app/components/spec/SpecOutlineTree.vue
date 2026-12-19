@@ -2,15 +2,16 @@
 import { computed, shallowRef, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from '#imports'
-import { outlinePathsTo, type OutlineFeatureNode, type OutlineTree } from '../../utils/spec-view'
+import { filterGlossary, outlineFeatures, outlinePathsTo, type OutlineTree } from '../../utils/spec-view'
 import SpecOutlineFeature from './SpecOutlineFeature.vue'
 import SpecOutlineRow from './SpecOutlineRow.vue'
 
 /**
- * 語意規格的大綱樹（P1-26；11 §6）：Story → Feature → Rule，Scenario 列在它示範的節點底下；沒有 Story 的 Feature、沒有掛在大綱上的
- * Scenario、名詞和 Lifecycle 各自一組。每個節點是一個連結（`linkTo`），打開的是節點檢視。
+ * 規格大綱（P1-26；11 §6「規格大綱」〔共識：D457〕）：最前面是「使用者目標」區（Story 和它推動的 Feature 的連結），正文是章 → Feature → Rule，
+ * 正文最後是「未分章」；附錄 A 是詞彙表（全部的名詞，可以篩選），附錄 B 是狀態模型（Lifecycle）。Scenario 不在大綱裡，從 Feature 頁看。每個節點
+ * 是一個連結（`linkTo`），打開的是節點檢視。
  *
- * 一開始 Story 都展開；Feature 在規格不大時也展開，規格大時先收合，免得一進來就是很長的一頁。目前打開的節點所在的那一支一定展開。
+ * Feature 在規格不大時一開始就展開，規格大時先收合，免得一進來就是很長的一頁。目前打開的 Rule 所在的 Feature 一定展開。
  */
 const props = defineProps<{
 	tree: OutlineTree
@@ -22,20 +23,16 @@ const { t } = useI18n()
 /** Feature 預設展開的上限：樹上的 Rule 不超過這個數量時全部展開。 */
 const EXPAND_ALL_UNDER = 40
 
-const featurePaths = computed(() => [
-	...props.tree.stories.flatMap(story => story.features.map(feature => `${story.id}/${feature.id}`)),
-	...props.tree.features.map(feature => feature.id),
-])
-const allPaths = computed(() => [...props.tree.stories.map(story => story.id), ...featurePaths.value])
-const ruleCount = computed(() => [...props.tree.stories.flatMap(story => story.features), ...props.tree.features].reduce((sum, feature: OutlineFeatureNode) => sum + feature.rules.length, 0))
+const features = computed(() => outlineFeatures(props.tree))
+const featurePaths = computed(() => features.value.map(feature => feature.id))
+const ruleCount = computed(() => features.value.reduce((sum, feature) => sum + feature.rules.length, 0))
 
 const open = shallowRef<ReadonlySet<string>>(new Set())
 let initialized = false
-watch(() => [props.tree, props.selected] as const, ([tree, selected], previous) => {
+watch(() => [props.tree, props.selected] as const, ([tree, selected]) => {
 	const next = new Set(open.value)
-	if (!initialized || previous?.[0] !== tree) {
-		for (const story of tree.stories) next.add(story.id)
-		if (!initialized && ruleCount.value <= EXPAND_ALL_UNDER) for (const path of featurePaths.value) next.add(path)
+	if (!initialized) {
+		if (ruleCount.value <= EXPAND_ALL_UNDER) for (const path of featurePaths.value) next.add(path)
 		initialized = true
 	}
 	if (selected) for (const path of outlinePathsTo(tree, selected)) next.add(path)
@@ -47,15 +44,19 @@ function toggle(path: string): void {
 	if (!next.delete(path)) next.add(path)
 	open.value = next
 }
-const expandAll = (): void => { open.value = new Set(allPaths.value) }
+const expandAll = (): void => { open.value = new Set(featurePaths.value) }
 const collapseAll = (): void => { open.value = new Set() }
 
-const empty = computed(() => props.tree.stories.length + props.tree.features.length + props.tree.scenarios.length + props.tree.nouns.length + props.tree.lifecycles.length === 0)
+/** 詞彙表的篩選字（D460 第 (9) 點：同時比對名稱和 `key`）。 */
+const glossaryQuery = shallowRef('')
+const glossary = computed(() => filterGlossary(props.tree.nouns, glossaryQuery.value))
+
+const empty = computed(() => props.tree.goals.length + features.value.length + props.tree.chapters.length + props.tree.nouns.length + props.tree.lifecycles.length === 0)
 </script>
 
 <template>
   <nav
-    class="space-y-4"
+    class="space-y-5"
     :aria-label="t('spec.outline.title')"
     data-spec-outline
   >
@@ -67,8 +68,54 @@ const empty = computed(() => props.tree.stories.length + props.tree.features.len
       {{ t('spec.outline.empty') }}
     </p>
     <template v-else>
+      <section
+        v-if="props.tree.goals.length"
+        class="space-y-1"
+        data-spec-outline-group="goals"
+      >
+        <h4 class="px-2 text-xs font-medium text-muted">
+          {{ t('spec.outline.goals') }}
+        </h4>
+        <ul class="space-y-0.5">
+          <li
+            v-for="story in props.tree.goals"
+            :key="story.id"
+            :data-spec-outline-story="story.id"
+          >
+            <SpecOutlineRow
+              kind="story"
+              :node-id="story.id"
+              :title="story.title"
+              :to="props.linkTo(story.id)"
+              :current="props.selected === story.id"
+              :deleted="story.deleted"
+            />
+            <ul
+              v-if="story.features.length"
+              class="ms-4 border-s border-default ps-2"
+              :aria-label="t('spec.outline.goalFeatures', { name: story.title })"
+            >
+              <li
+                v-for="feature in story.features"
+                :key="feature.id"
+                :data-spec-outline-goal-feature="feature.id"
+              >
+                <SpecOutlineRow
+                  kind="feature"
+                  :node-id="feature.id"
+                  :title="feature.title"
+                  :to="props.linkTo(feature.id)"
+                  :current="false"
+                  :deleted="feature.deleted"
+                />
+              </li>
+            </ul>
+          </li>
+        </ul>
+      </section>
+
       <div
-        v-if="allPaths.length"
+        v-if="featurePaths.length"
         class="flex flex-wrap gap-2"
       >
         <UButton
@@ -91,61 +138,47 @@ const empty = computed(() => props.tree.stories.length + props.tree.features.len
         />
       </div>
 
-      <ul
-        v-if="props.tree.stories.length"
-        class="space-y-0.5"
-        :aria-label="t('spec.outline.stories')"
-      >
-        <li
-          v-for="story in props.tree.stories"
-          :key="story.id"
-          :data-spec-outline-story="story.id"
-        >
-          <SpecOutlineRow
-            kind="story"
-            :node-id="story.id"
-            :title="story.title"
-            :to="props.linkTo(story.id)"
-            :current="props.selected === story.id"
-            :open="open.has(story.id)"
-            :deleted="story.deleted"
-            @toggle="toggle(story.id)"
-          />
-          <ul
-            v-if="open.has(story.id)"
-            class="ms-4 border-s border-default ps-2"
-          >
-            <SpecOutlineFeature
-              v-for="feature in story.features"
-              :key="feature.id"
-              :feature="feature"
-              :path="`${story.id}/${feature.id}`"
-              :open="open"
-              :selected="props.selected"
-              :link-to="props.linkTo"
-              @toggle="toggle"
-            />
-            <li
-              v-if="story.features.length === 0"
-              class="px-2 py-1.5 text-xs text-muted"
-            >
-              {{ t('spec.outline.noFeatures') }}
-            </li>
-          </ul>
-        </li>
-      </ul>
-
       <section
-        v-if="props.tree.features.length"
+        v-for="chapter in props.tree.chapters"
+        :key="chapter.id"
         class="space-y-1"
-        data-spec-outline-group="features"
+        data-spec-outline-group="chapter"
+        :data-spec-outline-chapter="chapter.id"
       >
-        <h4 class="px-2 text-xs font-medium text-muted">
-          {{ props.tree.stories.length ? t('spec.outline.featuresWithoutStory') : t('spec.outline.features') }}
+        <h4 class="px-2 text-xs font-semibold text-highlighted">
+          {{ chapter.title }}
         </h4>
         <ul class="space-y-0.5">
           <SpecOutlineFeature
-            v-for="feature in props.tree.features"
+            v-for="feature in chapter.features"
+            :key="feature.id"
+            :feature="feature"
+            :path="feature.id"
+            :open="open"
+            :selected="props.selected"
+            :link-to="props.linkTo"
+            @toggle="toggle"
+          />
+          <li
+            v-if="chapter.features.length === 0"
+            class="px-2 py-1.5 text-xs text-muted"
+          >
+            {{ t('spec.outline.emptyChapter') }}
+          </li>
+        </ul>
+      </section>
+
+      <section
+        v-if="props.tree.ungrouped.length"
+        class="space-y-1"
+        data-spec-outline-group="ungrouped"
+      >
+        <h4 class="px-2 text-xs font-semibold text-highlighted">
+          {{ props.tree.chapters.length ? t('spec.outline.ungrouped') : t('spec.outline.features') }}
+        </h4>
+        <ul class="space-y-0.5">
+          <SpecOutlineFeature
+            v-for="feature in props.tree.ungrouped"
             :key="feature.id"
             :feature="feature"
             :path="feature.id"
@@ -158,41 +191,25 @@ const empty = computed(() => props.tree.stories.length + props.tree.features.len
       </section>
 
       <section
-        v-if="props.tree.scenarios.length"
-        class="space-y-1"
-        data-spec-outline-group="scenarios"
-      >
-        <h4 class="px-2 text-xs font-medium text-muted">
-          {{ t('spec.outline.looseScenarios') }}
-        </h4>
-        <ul class="space-y-0.5">
-          <li
-            v-for="scenario in props.tree.scenarios"
-            :key="scenario.id"
-          >
-            <SpecOutlineRow
-              kind="scenario"
-              :node-id="scenario.id"
-              :title="scenario.title"
-              :to="props.linkTo(scenario.id)"
-              :current="props.selected === scenario.id"
-              :deleted="scenario.deleted"
-            />
-          </li>
-        </ul>
-      </section>
-
-      <section
         v-if="props.tree.nouns.length"
         class="space-y-1"
-        data-spec-outline-group="nouns"
+        data-spec-outline-group="glossary"
       >
         <h4 class="px-2 text-xs font-medium text-muted">
-          {{ t('spec.outline.nouns') }}
+          {{ t('spec.outline.glossary') }}
         </h4>
+        <UInput
+          v-model="glossaryQuery"
+          size="xs"
+          icon="i-lucide-search"
+          class="w-full px-2"
+          :placeholder="t('spec.outline.glossaryFilter')"
+          :aria-label="t('spec.outline.glossaryFilter')"
+          data-spec-outline-glossary-filter
+        />
         <ul class="space-y-0.5">
           <li
-            v-for="noun in props.tree.nouns"
+            v-for="noun in glossary"
             :key="noun.id"
           >
             <SpecOutlineRow
@@ -204,6 +221,13 @@ const empty = computed(() => props.tree.stories.length + props.tree.features.len
               :current="props.selected === noun.id"
               :deleted="noun.deleted"
             />
+          </li>
+          <li
+            v-if="glossary.length === 0"
+            class="px-2 py-1.5 text-xs text-muted"
+            data-spec-outline-glossary-empty
+          >
+            {{ t('spec.outline.glossaryNoMatch') }}
           </li>
         </ul>
       </section>

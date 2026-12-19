@@ -1,4 +1,5 @@
 import type { Diagnostic } from '../../domain/validation'
+import type { Chapter } from '../../platform/semantic/chapters'
 import type { DerivedIndex } from '../../platform/derived-index/index'
 import { coverageWithDecisions } from '../../platform/handoff/context'
 import type { HandoffSource } from '../../platform/handoff/pinned'
@@ -49,7 +50,8 @@ type Sourced = Readonly<{ source: HandoffSource; gitCommit: string }>
 
 export type OutlineEntryView = Omit<OutlineEntry, 'revision' | 'rules'> & Readonly<{ rules?: readonly Omit<RuleSummary, 'revision'>[] }>
 
-export type SemanticOutlineView = Sourced & Readonly<{ entries: readonly OutlineEntryView[]; nextCursor?: string; diagnostics: readonly Diagnostic[] }>
+/** `chapters`：章的清單（D460），依章的順序；大綱照它分組。 */
+export type SemanticOutlineView = Sourced & Readonly<{ entries: readonly OutlineEntryView[]; chapters: readonly Chapter[]; nextCursor?: string; diagnostics: readonly Diagnostic[] }>
 
 export type { NounReference } from '../../platform/semantic/node-extras'
 
@@ -274,6 +276,7 @@ export function createSemanticViewService(options: SemanticViewServiceOptions): 
 				const outline = await semanticOutline(indexSemanticSource(index), outlineOptions)
 				return {
 					entries: outline.entries.map(entry => ({ ...withoutRevision(entry), ...(entry.rules ? { rules: entry.rules.map(withoutRevision) } : {}) })),
+					chapters: outline.chapters.list,
 					...(outline.nextCursor === undefined ? {} : { nextCursor: outline.nextCursor }),
 					diagnostics: outline.diagnostics,
 				}
