@@ -33,7 +33,10 @@ export type ExpressionBranchesResult
 	= | { success: true, branches: readonly ExpressionBranch[] }
 		| { success: false, diagnostics: readonly ExpressionDiagnostic[] }
 
-/** 內部用：走到一個位置要成立的條件：`outer` 是 `sum` 外面的；在 `sum` 裡時，`list` 是那個 list，`inner` 是每一筆明細上的。 */
+/**
+ * 內部用：走到一個位置要成立的條件：`outer` 是逐筆求值（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`）外面的；在逐筆求值
+ * 的地方時，`list` 是那個 list，`inner` 是每一筆上的。
+ */
 export interface Route {
 	readonly outer: readonly ExpressionPredicate[]
 	readonly list?: string
@@ -64,8 +67,15 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 			return
 		switch (value.op) {
 			case 'round':
-			case 'count':
 				return node(value.arg, [...path, 'arg'], route)
+			case 'count':
+				if ('arg' in value)
+					return node(value.arg, [...path, 'arg'], route)
+				// list 的筆數：`where` 每一筆都會求。
+				return value.where && predicate(value.where, [...path, 'where'], { outer: route.outer, list: value.list, inner: [] })
+			case 'unionOver':
+			case 'intersectOver':
+				return node(value.of, [...path, 'of'], { outer: route.outer, list: value.list, inner: [] })
 			case 'if':
 				visit.branch?.({ path, condition: value.condition, route })
 				predicate(value.condition, [...path, 'condition'], route)
@@ -92,6 +102,10 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 					.map(earlier => value.op === 'all' ? earlier : not(earlier)))))
 			case 'not':
 				return predicate(value.args[0], [...path, 'args', 0], route)
+			case 'forall':
+			case 'exists':
+				// 每一筆都會求 `holds`（不短路）。
+				return predicate(value.holds, [...path, 'holds'], { outer: route.outer, list: value.list, inner: [] })
 			case 'contains':
 			case 'subset':
 			case 'isEmpty':

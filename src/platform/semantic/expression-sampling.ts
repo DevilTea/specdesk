@@ -7,7 +7,7 @@ import { activeProofLimits } from './check-limits'
 import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps } from './expression-compile'
 import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import type { StoredNounType, StoredScalarType } from './noun-type'
+import { fieldScalarType, type StoredNounType, type StoredScalarType } from './noun-type'
 
 /**
  * 公式、Predicate 和撰寫的性質在 validate 裡的證明和抽樣（W-03g2；11 §6「公式的 property-based testing」〔共識：D347、D360、D361〕、§7.4 的歸屬）。
@@ -340,7 +340,9 @@ function valueBack(world: ExpressionWorld, type: StoredNounType, value: unknown)
 		const row: Record<string, unknown> = {}
 		for (const [name, raw] of Object.entries(item)) {
 			const field = type.fields.find(candidate => lifecycleCompiledName(candidate.id) === name)
-			row[field ? field.key : name] = field ? scalar(field.type, raw) : raw
+			// ref（D467）的值是對方識別欄位的值。
+			const fieldType = field ? fieldScalarType(field.type, world.lists) : undefined
+			row[field ? field.key : name] = fieldType ? scalar(fieldType, raw) : raw
 		}
 		return row
 	})
@@ -450,9 +452,10 @@ const PROOF_METHOD: Readonly<Record<ExpressionProofMethod, string>> = { interval
 const NOT_PROVED: Readonly<Record<ExpressionProofIncompleteReason, string>> = {
 	'invalid': 'the claim cannot be stated for the proof',
 	'nonlinear': 'the definition is nonlinear',
-	'unbounded-list': 'a list it reads has no maxItems',
-	'budget': 'the proof ran out of budget',
+	'unbounded-list': 'a list it reads has no maxItems, so no proof limit covers it',
+	'budget': 'the proof went over its limits; with lists, only a few items per list are within them',
 	'unconfirmed': 'the proof reached no confirmed answer',
+	'unsupported': 'the property reads along a ref that its followUp changes, which the proof does not cover',
 }
 const NOT_FINISHED = { 'invalid': 'the definition does not compile', 'no-samples': 'no sample could be checked', 'limit': 'the samples went over the evaluation limits' } as const
 /** 每種主張的說法：證明的主張、抽樣通過的主張。「求值不失敗」的證明只涵蓋除以 0 和超出宣告的範圍，標示寫明（D395）。 */

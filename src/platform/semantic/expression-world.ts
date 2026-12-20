@@ -3,7 +3,7 @@ import { isRecord, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import { inlineEnumValues, ruleDefinitions, ruleProperties, type DefinitionKind, type RuleDefinition, type RuleProperty, type StoredFormula } from './expression-format'
 import { definedNames, nameMatch, resolveIn, type NameEntry, type NameResolution, type NameTable } from './names'
-import { isDecisionScalar, nounTypeElements, setReferences, validateNounType, type SetUniverse, type StoredEnumValue, type StoredNounType, type StoredScalarType } from './noun-type'
+import { identityField, isDecisionScalar, nounTypeElements, refReferences, setReferences, validateNounType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import type { SemanticSource } from './nodes'
 import { RULE_PARENT_FIELD } from './schema'
 
@@ -66,12 +66,17 @@ export class ExpressionWorld {
 			}
 			else if (resource.kind === 'feature' && !this.featureDeleted.has(resource.id)) this.featureDeleted.set(resource.id, resource.deleted)
 		}
-		// 集合的 `of` 要指到 enum 名詞（D466）：指錯的名詞的型別換不成 bedrock 的型別，當成沒有合法的型別（validate 另外報，`setOfIssue`）。
-		for (const noun of [...this.nounMap.values()]) {
-			if (!noun.type || setReferences(noun.type).every(reference => this.setUniverse(reference.target) !== undefined)) continue
-			const { type: _type, ...rest } = noun
-			void _type
-			this.nounMap.set(noun.id, rest)
+		// 集合的 `of` 要指到 enum 名詞（D466）、ref 的 `list` 要指到有識別欄位的 list 名詞（D467）：指錯的名詞的型別換不成 bedrock 的型別，當成沒有合法的
+		// 型別（validate 另外報，`setOfIssue`、`refIssue`）。ref 指到的名詞自己沒有合法的型別時也一樣，所以一直拿掉到沒有變化為止。
+		for (let changed = true; changed;) {
+			changed = false
+			for (const noun of [...this.nounMap.values()]) {
+				if (!noun.type || (setReferences(noun.type).every(reference => this.setUniverse(reference.target) !== undefined) && refReferences(noun.type).every(reference => identityField(this.lists(reference.target)?.type) !== undefined))) continue
+				const { type: _type, ...rest } = noun
+				void _type
+				this.nounMap.set(noun.id, rest)
+				changed = true
+			}
 		}
 		for (const rule of rules) {
 			const deleted = this.ruleDeleted(rule.id)
@@ -118,6 +123,14 @@ export class ExpressionWorld {
 
 	/** {@link setUniverse} 當成換型別時用的函式（`noun-type.ts` 的 `toBedrockType`）。 */
 	readonly universe: SetUniverse = id => this.setUniverse(id)
+
+	/** ref 指到的 list 名詞（D467）：有合法型別的 list 名詞和它的 `key`；不存在、不是 list 時是 undefined。已刪除的名詞照舊查得到（validate 另外警告）。 */
+	readonly lists: ListLookup = (id) => {
+		const noun = this.nounMap.get(id)
+		if (noun?.type?.type !== 'list') return undefined
+		const key = noun.data.key
+		return { type: noun.type as StoredListType, ...(typeof key === 'string' ? { key } : {}) }
+	}
 
 	rule(id: string): WorldResource | undefined {
 		return this.ruleMap.get(id)

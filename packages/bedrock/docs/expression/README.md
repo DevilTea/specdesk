@@ -1,6 +1,6 @@
 # Expression（`bedrock/expression`）
 
-> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 3）。
+> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 4）。
 
 有型別的名詞、公式（Formula）和判斷（Predicate）共用同一套 Expression（D306、D307）：Predicate 是回傳 Boolean 的 Expression，公式只定義一次，其他地方用名稱引用。數值是精確十進位，不經過 JS `number`；十進位、純量型別、格點和單位的規則和 `bedrock/decision` 共用套件內部的 `src/core`。
 
@@ -140,6 +140,7 @@ const moreQuantityNeverLowersSubtotal = {
 
 1. `interval`（區間分析）：由名詞的範圍算出每個公式的值的範圍、每個 Predicate 可能的真假。只能證明，不能給反例；不看 `assume`。
 2. `linear`（線性整數算術）：把值都換成格點上的整數，求主張的否定有沒有解。沒有解是證明；有解就是反例。list 依 `maxItems` 展開成每一筆各一組變數。集合拆成每個值一個 0/1 的變數（D466）：聯集、交集、差集用精確的線性限制定義，`subset`、`isEmpty` 逐值比，`contains` 的值是名詞或欄位時用每個值一個 0/1 的變數，`count` 是 0/1 的總和。逐值的主張在 36 個值、預設的上限內證得出來；逐值的恆等式加總之後的主張（例如排容原理 `count(a ∪ b) + count(a ∩ b) = count(a) + count(b)`）放鬆問題看不出來，會用完預算，回報沒有完成。
+   list 的識別欄位和 ref（D467 (2)(3)）：識別值不重複寫成存在的筆依識別值嚴格遞增（結果和筆的順序無關，所以只看排好的順序不會漏掉反例；範圍兩端都有界時只限制存在的筆）；ref 對方也在主張用到的名詞裡時，每一筆 ref 對對方的每一筆一個 0/1 的變數，這一筆存在時剛好一個是 1、而且那一筆存在、識別值相等。`{ field, follow }` 讀到的值是新的變數，等於對到的那一筆的欄位。`count(list, where)`、`forall`、`exists` 是每一筆一個 0/1 的變數，`unionOver`、`intersectOver` 逐值。規模（每個 list 的 `maxItems` 都設成 n，預設的上限）：`forall` 推出另一個 `forall` 到 8 筆，`exists` 加 `count(list, where)` 到 7 筆，帶 `where` 的 `sum` 等於 0 到 4 筆，沿 ref 讀（兩份各 n 筆的 list）到 5 筆（約 1 秒），識別值不重複本身到 40 筆都在 50 毫秒內。
 
 沒有完成的原因（`reason`）：
 
@@ -147,11 +148,12 @@ const moreQuantityNeverLowersSubtotal = {
 |---|---|---|
 | `invalid` | `DEFINITION_NOT_VALIDATED`、`QUERY_INVALID` | handle 不是 `defineExpression` 回傳的，或主張指到不存在的名稱。沒有 `method` |
 | `nonlinear` | `PROOF_UNSUPPORTED` | 主張依賴兩個都隨輸入改變的值相乘，或除以隨輸入改變的值，而且區間分析證不出來 |
-| `unbounded-list` | `PROOF_UNSUPPORTED` | 主張依賴的 `sum` 用到沒有 `maxItems` 的 list |
+| `unbounded-list` | `PROOF_UNSUPPORTED` | 主張依賴的 `sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver` 用到沒有 `maxItems` 的 list，或沿 ref 讀到這樣的 list |
+| `unsupported` | `PROOF_UNSUPPORTED` | 性質的第二次求值沿 ref 讀，而 `followUp` 改到它讀到的 list 或 ref 欄位（第二組輸入的參照完整性不在證明裡）。抽樣照常檢查 |
 | `budget` | `PROOF_LIMIT` | 用完上限（見下） |
-| `unconfirmed` | `PROOF_LIMIT` | 找到的反例用 `evaluateExpression` 重算時沒有成立，例如反例的 list 比求值的 `maxListItems` 長 |
+| `unconfirmed` | `PROOF_LIMIT` | 找到的反例用 `evaluateExpression` 重算時沒有成立，例如反例的 list 比求值的 `maxListItems` 長，或性質的 `followUp` 改了識別欄位或 ref、第二組輸入違反參照完整性而被捨棄 |
 
-乘以常數、除以常數、`round`（六種捨入方式）、`min`、`max`、`if`、`sum`（含 `where`）和所有的 Predicate 都在片段裡。「常數」是不隨輸入改變的值：字面值，以及字面值的加減乘除、`round`、`min`、`max`。沒有完成不代表主張不成立，只代表這一層證據拿不到。
+乘以常數、除以常數、`round`（六種捨入方式）、`min`、`max`、`if`、`sum`（含 `where`）、list 的 `count`、`unionOver`、`intersectOver`、`{ field, follow }` 和所有的 Predicate（包括 `forall`、`exists`）都在片段裡。「常數」是不隨輸入改變的值：字面值，以及字面值的加減乘除、`round`、`min`、`max`。沒有完成不代表主張不成立，只代表這一層證據拿不到。
 
 `DEFAULT_EXPRESSION_PROOF_LIMITS`（數值是暫定的），一次 `proveExpression` 的上限：
 
@@ -176,6 +178,8 @@ const moreQuantityNeverLowersSubtotal = {
 1. 角落：每個名詞都取範圍的下界或上界，list 是空的、一筆或取到上限（`maxItems`，最多 32 筆；沒有 `maxItems` 時 8 筆）。
 2. 一次只動一個位置：其他名詞留在下界，一個數值的名詞或欄位輪流取它的候選值。候選值是範圍的兩端、0、`thresholds` 給的門檻和定義裡每個數值常數（比較的門檻、宣告的範圍），各取格點上的本身和兩側；幣別和單位跟這個位置相同的常數排在前面。這一段最多用一半的 `samples`。
 3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的值或整個範圍裡的值；沒有界的那一邊最遠到 18 位數。純量的 enum 和 boolean 輪流取每個值。duration、instant 照秒數產生；text 從定義裡的 text 字面值和幾個不同的短字串裡取；集合是任意的子集合。
+
+每個樣本都先修成符合參照完整性的輸入（D467 (2)）：識別值重複的筆從原本的值往上、往下輪流找最近沒用過的值（enum、text 依候選值的順序），找不到時拿掉那一筆；ref 指不到的筆依筆的位置改指對方的某一筆，對方沒有任何一筆時拿掉；拿掉一筆可能讓指到它的 ref 指不到，所以重複到沒有變化為止。只有對方也在樣本裡時才修 ref，和求值相同。
 
 門檻只認定義裡寫出來的數值：比較的一邊是算式時（例如 `x × 3 ≥ 100`），候選值是 100 的兩側，不會反推成 `x` 的 33 和 34。這種門檻落在線性的片段裡時由證明層處理；其餘的可以用 `thresholds` 補。`thresholds` 是呼叫端另外知道的門檻（十進位字串），例如決策表的區間端點。亂數只由 `seed` 決定：同一個 handle、主張和設定，樣本、反例和縮小的結果一定相同。沒給 `seed` 時用定義的內容算（key 的順序不影響），所以同一份定義每次檢查的結果相同（D328）。
 
@@ -272,7 +276,7 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 
 ## 格式版本
 
-`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 3。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
+`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 4。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
 
 ## 上限
 

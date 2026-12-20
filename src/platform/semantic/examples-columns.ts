@@ -6,7 +6,7 @@ import { formulaScalarType } from './expression-compile'
 import { worldOutputs, type ExpressionWorld, type WorldOutput } from './expression-world'
 import { lifecycleColumnDisplay } from './lifecycle-check'
 import type { LifecycleModel } from './lifecycle-model'
-import { type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { fieldScalarType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 
 /**
  * 例子表的欄怎麼對到其他資源（W-03f；11 §2「例子表」，`examples.ts`）：欄的顯示名稱、型別，以及值在存放的寫法（存 ID）和 key 檢視的寫法（傳輸值、
@@ -16,6 +16,7 @@ import { type SetUniverse, type StoredEnumValue, type StoredListType, type Store
  *   `paymentDecision.allowed`）；狀態欄是 member 的 `key` 路徑，根是 FSM 時是根機器的 `key`（和決策表的 Lifecycle 欄相同）。
  * - **型別**：名詞的型別（純量或 list）、公式宣告的型別、Predicate 是 boolean、輸出的型別（直接寫的純量型別或 `{ noun }`），狀態欄是那台 FSM 的狀態。
  * - **集合**（D466）：存 enum 值 ID 的陣列，key 檢視寫傳輸值的陣列；值域是 `of` 指到的 enum 名詞（`universe`）。
+ * - **ref**（D467）：list 的 ref 欄位的值是對方識別欄位的值，照那個欄位的型別轉換（enum 識別存 enum 值 ID，key 檢視寫傳輸值；`lists`）。
  */
 
 /** 讀 Lifecycle 的模型（同步；呼叫端先載入）。`deleted` 是 Lifecycle 已軟刪除。 */
@@ -41,13 +42,15 @@ export type ExampleColumnInfo = Readonly<{
 	output?: WorldOutput
 	/** 集合的值域（D466，`ExpressionWorld.universe`）。 */
 	universe?: SetUniverse
+	/** ref 指到的 list 名詞（D467，`ExpressionWorld.lists`）。 */
+	lists?: ListLookup
 }>
 
 /** 欄的顯示名稱和型別（讀取和寫入用同一個函式，讀到的顯示名稱寫回時對到同一個欄）。 */
 export function exampleColumnInfo(source: StoredInputSource | StoredExpectSource, world: ExpressionWorld, lifecycles: ExampleLifecycleLookup): ExampleColumnInfo {
 	const kind = exampleColumnKind(source)
 	const target = exampleColumnTarget(source)
-	const base = { kind, target, universe: world.universe }
+	const base = { kind, target, universe: world.universe, lists: world.lists }
 	switch (kind) {
 		case 'lifecycle': {
 			const member = (source as Readonly<{ member?: readonly string[] }>).member
@@ -82,7 +85,7 @@ export function exampleColumnInfo(source: StoredInputSource | StoredExpectSource
 export function exampleColumnNumeric(info: ExampleColumnInfo | undefined, field?: string): boolean | undefined {
 	const type = info?.type
 	if (!type) return undefined
-	const scalar = type.type === 'list' ? (field === undefined ? undefined : type.fields.find(candidate => candidate.id === field)?.type) : type
+	const scalar = type.type === 'list' ? (field === undefined ? undefined : fieldScalarType(type.fields.find(candidate => candidate.id === field)?.type, info?.lists)) : type
 	if (!scalar) return undefined
 	return scalar.type === 'integer' || scalar.type === 'decimal' || scalar.type === 'money'
 }
@@ -128,7 +131,7 @@ export function storedToKeyValue(value: unknown, info: ExampleColumnInfo | undef
 			for (const [field, entry] of Object.entries(item)) {
 				const found = type.fields.find(candidate => candidate.id === field)
 				const name = found && type.fields.filter(candidate => candidate.key.toLowerCase() === found.key.toLowerCase()).length === 1 && !Object.hasOwn(out, found.key) ? found.key : field
-				out[name] = scalarToKey(entry, found?.type, info)
+				out[name] = scalarToKey(entry, fieldScalarType(found?.type, info?.lists), info)
 			}
 			return out
 		})
@@ -177,7 +180,7 @@ export function keyToStoredValue(value: unknown, info: ExampleColumnInfo | undef
 					out[name] = entry
 					continue
 				}
-				const converted = scalarToStored(entry, field.type, info)
+				const converted = scalarToStored(entry, fieldScalarType(field.type, info?.lists), info)
 				if (converted.problem) problems.push({ at: [index, name], message: converted.problem })
 				out[field.id] = converted.value
 			}
@@ -194,7 +197,7 @@ export function keyToStoredValue(value: unknown, info: ExampleColumnInfo | undef
  * 存放的值換成由名詞產生的 JSON Schema 的寫法（求值用）：list 的欄位用 `key`、enum 用傳輸值，集合是傳輸值的陣列（D333、D358、D466）。型別對不上的
  * 部分照原樣。
  */
-export function storedToSchemaValue(value: unknown, type: StoredNounType, universe: SetUniverse): unknown {
+export function storedToSchemaValue(value: unknown, type: StoredNounType, universe: SetUniverse, lists?: ListLookup): unknown {
 	const scalar = (entry: unknown, scalarType: StoredScalarType | undefined) => {
 		if (scalarType?.type === 'set' && Array.isArray(entry)) {
 			const values = universe(scalarType.of) ?? []
@@ -210,7 +213,7 @@ export function storedToSchemaValue(value: unknown, type: StoredNounType, univer
 		const out: Record<string, unknown> = {}
 		for (const [field, entry] of Object.entries(item)) {
 			const found = type.fields.find(candidate => candidate.id === field)
-			out[found?.key ?? field] = scalar(entry, found?.type)
+			out[found?.key ?? field] = scalar(entry, fieldScalarType(found?.type, lists))
 		}
 		return out
 	})

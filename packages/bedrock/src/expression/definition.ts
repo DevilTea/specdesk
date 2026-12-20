@@ -4,6 +4,7 @@ import type { TimeKind } from './time'
 import type { ExpressionComparisonSite, ExpressionDefinition, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionFormula, ExpressionLimits, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { divideUnits, formatUnit, multiplyUnits, sameUnit } from '../core/unit'
 import { exact } from './arithmetic'
+import { followSteps, identityType, listType } from './lists'
 import { diagnostic, readLimits, readShape } from './shape'
 import { numericLiteral } from './time'
 
@@ -52,6 +53,8 @@ export interface CompiledExpression {
 	readonly sides: ReadonlyMap<string, readonly [number, number]>
 	/** 每個數值比較兩邊共同的幣別和單位（比較得起來，兩邊一定相同），key 和 `sides` 相同；`in` 不列。 */
 	readonly dimensions: ReadonlyMap<string, ComparisonDimension>
+	/** 每個 `intersectOver` 的集合可以放的值（空的 list 的交集是這些值，D466），key 是它的 path 的 JSON。 */
+	readonly universes: ReadonlyMap<string, readonly string[]>
 	/** 每個性質求值時要的名詞（來源輸入），排序過。 */
 	readonly properties: ReadonlyMap<string, readonly string[]>
 }
@@ -73,6 +76,7 @@ interface Context {
 	readonly comparisons: ExpressionComparisonSite[]
 	readonly sides: Map<string, readonly [number, number]>
 	readonly dimensions: Map<string, ComparisonDimension>
+	readonly universes: Map<string, readonly string[]>
 }
 
 /** duration 的型別：秒數有 `scale` 位小數。 */
@@ -180,9 +184,42 @@ function literalType(literal: ExpressionLiteral): StaticType {
 }
 
 interface Scope {
-	/** 目前在 `sum` 裡時，list 名詞的欄位型別。 */
-	readonly fields?: Readonly<Record<string, ExpressionScalarType>>
+	/** 目前在逐筆求值的地方（`sum`、`count`、`forall`、`exists`、`unionOver`、`intersectOver`，性質的 `map`）時，那個 list 名詞。 */
+	readonly list?: string
 	readonly owner: string
+}
+
+/** 逐筆求值的運算讀的 list：要是 list 名詞，記成依賴；回傳逐筆求值的範圍，list 不合法時回報、回傳 undefined。 */
+function listScope(list: string, path: SourcePath, scope: Scope, context: Context): Scope | undefined {
+	const noun = Object.hasOwn(context.definition.nouns, list) ? context.definition.nouns[list] : undefined
+	if (!noun)
+		return void context.issues.push(diagnostic('UNKNOWN_NOUN', [...path, 'list'], `Unknown noun ${JSON.stringify(list)}`))
+	if (noun.type.type !== 'list')
+		return void context.issues.push(diagnostic('TYPE_MISMATCH', [...path, 'list'], `${list} is not a list`))
+	context.direct.get(scope.owner)!.nouns.add(list)
+	return { owner: scope.owner, list }
+}
+
+/**
+ * list 的 ref 欄位（D467 (2)）：指到的名詞要存在、是 list、有識別欄位。self-ref（指到自己）可以。全部通過時回傳 true。
+ */
+function checkRefs(context: Context): boolean {
+	const before = context.issues.length
+	for (const [name, noun] of Object.entries(context.definition.nouns)) {
+		if (noun.type.type !== 'list')
+			continue
+		for (const [field, type] of Object.entries(noun.type.fields)) {
+			if (type.type !== 'ref')
+				continue
+			const at: SourcePath = ['nouns', name, 'type', 'fields', field, 'list']
+			const target = Object.hasOwn(context.definition.nouns, type.list) ? context.definition.nouns[type.list] : undefined
+			if (!target)
+				context.issues.push(diagnostic('UNKNOWN_NOUN', at, `Unknown noun ${JSON.stringify(type.list)}`))
+			else if (!identityType(context.definition, type.list))
+				context.issues.push(diagnostic('TYPE_MISMATCH', at, listType(context.definition, type.list) ? `${type.list} has no identity; a ref points to a list with an identity` : `${type.list} is not a list; a ref points to a list with an identity`))
+		}
+	}
+	return context.issues.length === before
 }
 
 function merge(a: StaticType, b: StaticType, path: SourcePath, context: Context): StaticType | undefined {
@@ -290,11 +327,19 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 		return formulaType(node.formula, context)
 	}
 	if ('field' in node) {
-		// 形狀檢查保證 field 只在 sum 裡；sum 的 list 不合法時不會往下推，所以這裡一定有欄位表。
-		const type = Object.hasOwn(scope.fields!, node.field) ? scope.fields![node.field] : undefined
-		if (!type)
-			return void context.issues.push(diagnostic('UNKNOWN_FIELD', path, `Unknown field ${JSON.stringify(node.field)}`))
-		return staticOf(type)
+		// 形狀檢查保證 field 只在逐筆求值的地方；list 不合法時不會往下推，所以這裡一定有 list。
+		const read = followSteps(context.definition, scope.list!, node.field, node.follow)
+		if ('error' in read) {
+			const { at, reason, field, list } = read.error
+			const where = at === 0 ? path : [...path, 'follow', at - 1]
+			return void context.issues.push(reason === 'not-ref'
+				? diagnostic('TYPE_MISMATCH', where, `${field} of ${list} is not a ref; follow reads along refs`)
+				: diagnostic('UNKNOWN_FIELD', where, `Unknown field ${JSON.stringify(field)}`))
+		}
+		// 沿 ref 讀到的 list 也是輸入（D487 (1)：讀到對方那一筆時對方是必要的輸入）。
+		read.steps.slice(1)
+			.forEach(step => deps.nouns.add(step.list))
+		return staticOf(read.type)
 	}
 	switch (node.op) {
 		case 'add':
@@ -345,13 +390,9 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 			return condition && a && b ? merge(a, b, path, context) : undefined
 		}
 		case 'sum': {
-			const noun = Object.hasOwn(context.definition.nouns, node.list) ? context.definition.nouns[node.list] : undefined
-			if (!noun)
-				return void context.issues.push(diagnostic('UNKNOWN_NOUN', [...path, 'list'], `Unknown noun ${JSON.stringify(node.list)}`))
-			if (noun.type.type !== 'list')
-				return void context.issues.push(diagnostic('TYPE_MISMATCH', [...path, 'list'], `${node.list} is not a list`))
-			deps.nouns.add(node.list)
-			const inner: Scope = { owner: scope.owner, fields: noun.type.fields }
+			const inner = listScope(node.list, path, scope, context)
+			if (!inner)
+				return undefined
 			const where = node.where === undefined || checkPredicate(node.where, [...path, 'where'], inner, context)
 			const of = infer(node.of, [...path, 'of'], inner, context)
 			if (!where || !numeric(of, [...path, 'of'], context))
@@ -369,8 +410,25 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 			return { kind: 'set', values: [...new Set([...a.values, ...b.values])] }
 		}
 		case 'count': {
-			const a = infer(node.arg, [...path, 'arg'], scope, context)
-			return isSet(a, [...path, 'arg'], context) ? { kind: 'number', integer: true, scale: 0 } : undefined
+			// 兩種 `count` 由形狀分辨（D467 (3)）：有 `arg` 是集合的值的個數，有 `list` 是 list 的筆數。
+			if ('arg' in node) {
+				const a = infer(node.arg, [...path, 'arg'], scope, context)
+				return isSet(a, [...path, 'arg'], context) ? { kind: 'number', integer: true, scale: 0 } : undefined
+			}
+			const inner = listScope(node.list, path, scope, context)
+			if (!inner || (node.where !== undefined && !checkPredicate(node.where, [...path, 'where'], inner, context)))
+				return undefined
+			return { kind: 'number', integer: true, scale: 0 }
+		}
+		case 'unionOver':
+		case 'intersectOver': {
+			const inner = listScope(node.list, path, scope, context)
+			const of = inner && infer(node.of, [...path, 'of'], inner, context)
+			if (!isSet(of, [...path, 'of'], context))
+				return undefined
+			if (node.op === 'intersectOver')
+				context.universes.set(JSON.stringify(path), of.values)
+			return of
 		}
 	}
 }
@@ -481,11 +539,16 @@ function checkPredicate(node: ExpressionPredicate, path: SourcePath, scope: Scop
 				.every(Boolean)
 		case 'not':
 			return checkPredicate(node.args[0], [...path, 'args', 0], scope, context)
+		case 'forall':
+		case 'exists': {
+			const inner = listScope(node.list, path, scope, context)
+			return inner !== undefined && checkPredicate(node.holds, [...path, 'holds'], inner, context)
+		}
 		default: {
 			const [a, b] = node.args.map((arg, index) => infer(arg, [...path, 'args', index], scope, context))
 			if (!a || !b || !comparable(a, b, node.op !== 'eq' && node.op !== 'neq', path, context))
 				return false
-			context.comparisons.push({ path, operator: node.op, operand: a.kind as ExpressionComparisonSite['operand'], ...(a.kind === 'number' ? { scale: Math.max(a.scale, (b as NumberType).scale), ...(a.time ? { time: a.time } : {}) } : {}), perItem: scope.fields !== undefined })
+			context.comparisons.push({ path, operator: node.op, operand: a.kind as ExpressionComparisonSite['operand'], ...(a.kind === 'number' ? { scale: Math.max(a.scale, (b as NumberType).scale), ...(a.time ? { time: a.time } : {}) } : {}), perItem: scope.list !== undefined })
 			if (a.kind === 'number') {
 				context.sides.set(JSON.stringify(path), [a.scale, (b as NumberType).scale])
 				context.dimensions.set(JSON.stringify(path), { ...(a.currency === undefined ? {} : { currency: a.currency }), ...(a.unit === undefined ? {} : { unit: a.unit }) })
@@ -710,9 +773,11 @@ function checkProperty(name: string, context: Context): void {
 				context.issues.push(diagnostic('UNKNOWN_FIELD', [...at, 'set', field], `Unknown field ${JSON.stringify(field)}`))
 				continue
 			}
-			const inferred = infer(expression, [...at, 'set', field], { owner: key, fields: type.fields }, context)
-			if (inferred)
-				fits(inferred, staticOf(target), [...at, 'set', field], context, 'field')
+			const inferred = infer(expression, [...at, 'set', field], { owner: key, list: noun }, context)
+			// ref 欄位放的是對方的識別值（D467 (2)），型別照對方識別欄位的型別。ref 指不到時名詞的檢查已經回報。
+			const scalar = target.type === 'ref' ? identityType(context.definition, target.list) : target
+			if (inferred && scalar)
+				fits(inferred, staticOf(scalar), [...at, 'set', field], context, 'field')
 		}
 	}
 	checkPredicate(property.holds, [...path, 'holds'], scope, context)
@@ -738,7 +803,10 @@ function documentOrder(a: SourcePath, b: SourcePath): number {
  */
 export function compileExpression(definition: ExpressionDefinition, limits: Readonly<ExpressionLimits>): CompiledExpression | readonly ExpressionDiagnostic[] {
 	const issues: ExpressionDiagnostic[] = []
-	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map(), dimensions: new Map() }
+	const context: Context = { definition, issues, formulaTypes: new Map(), predicatesChecked: new Map(), direct: new Map(), comparisons: [], sides: new Map(), dimensions: new Map(), universes: new Map() }
+	// ref 指不到時欄位的型別定不下來，先停在這裡（只報名詞的錯）。
+	if (!checkRefs(context))
+		return issues
 	const { order, blocked, cyclic } = referenceOrder(definition)
 	// 排不進順序的節點不推型別（否則又會沿著引用遞迴）；排得進順序的節點只引用排得進順序的節點，所以不會碰到它們。
 	// 在循環上的報 REFERENCE_CYCLE，只是依賴循環的不另外報。
@@ -777,7 +845,7 @@ export function compileExpression(definition: ExpressionDefinition, limits: Read
 		.slice(0, formulaComparisons)
 		.sort((a, b) => documentOrder(a.path, b.path))
 		.map(site => Object.freeze({ ...site, path: Object.freeze([...site.path]) })))
-	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, sides: context.sides, dimensions: context.dimensions, properties })
+	return Object.freeze({ definition: definition as DeepReadonly<ExpressionDefinition>, limits, dependencies: graph, order, comparisons, sides: context.sides, dimensions: context.dimensions, universes: context.universes, properties })
 }
 
 /**

@@ -207,7 +207,7 @@ function everyInput(definition: ExpressionDefinition, nouns: readonly string[]):
 		if (type.type !== 'list')
 			return domain(type)
 		const fields = Object.keys(type.fields)
-		const rows = product(fields.map(field => domain(type.fields[field]!)))
+		const rows = product(fields.map(field => domain(type.fields[field] as ExpressionScalarType)))
 			.map(row => Object.fromEntries(fields.map((field, index) => [field, row[index]!])))
 		return Array.from({ length: type.maxItems! + 1 }, (_, length) => product(Array.from<typeof rows>({ length })
 			.fill(rows)))
@@ -303,7 +303,7 @@ describe('range analysis on random definitions (W-03b2 acceptance 1)', () => {
 						if (type.type !== 'list')
 							return [name, scalar(type)]
 						return [name, Array.from({ length: random.int(0, type.maxItems ?? 4) }, () => Object.fromEntries(Object.entries(type.fields)
-							.map(([field, fieldType]) => [field, scalar(fieldType)])))]
+							.map(([field, fieldType]) => [field, scalar(fieldType as ExpressionScalarType)])))]
 					}))
 				const result = evaluateExpression(handle, inputs)
 				if (!result.success)
@@ -578,7 +578,7 @@ describe('structural monotonicity on random small definitions (W-03b3 acceptance
 						}
 						else {
 							rows.forEach((row, index) => {
-								for (const value of domain(type.fields[entry.field!]!)
+								for (const value of domain(type.fields[entry.field!] as ExpressionScalarType)
 									.filter(candidate => compareDecimal(candidate as string, row[entry.field!] as string) > 0))
 									larger.push({ ...inputs, [entry.noun]: rows.map((other, position) => position === index ? { ...other, [entry.field!]: value } : other) })
 							})
@@ -755,7 +755,7 @@ function windowOf(definition: ExpressionDefinition): ExpressionDefinition {
 							...noun.type,
 							maxItems: Math.min(noun.type.maxItems ?? 1, 1),
 							fields: Object.fromEntries(Object.entries(noun.type.fields)
-								.map(([field, type]) => [field, scalar(type)])),
+								.map(([field, type]) => [field, scalar(type as ExpressionScalarType)])),
 						},
 			}])),
 	}

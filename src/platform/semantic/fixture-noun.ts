@@ -5,7 +5,8 @@ import { jsonPointer, type Diagnostic, type JsonValue } from '../../domain/valid
 import type { DerivedIndex, IndexedResource, ValidationDiagnostic } from '../derived-index/index'
 import { FIXTURE_NOUN_FIELD } from '../fixtures/fixture'
 import { indexWorld } from './index-contributors'
-import { toBedrockType, type SetUniverse, type StoredNounType } from './noun-type'
+import { listIntegrityProblems } from './list-integrity'
+import { toBedrockType, type ListLookup, type SetUniverse, type StoredNounType } from './noun-type'
 
 /**
  * 範例資料的值符不符合它的名詞（W-03d；19 §4〔共識：D333〕〔推得：D110、D333、D358〕）：值照由名詞產生的 JSON Schema 寫（數值是十進位字串、
@@ -13,17 +14,28 @@ import { toBedrockType, type SetUniverse, type StoredNounType } from './noun-typ
  * Schema 描述同一種寫法，`docs/expression/wire-format.md` 的「值」）：名詞的型別以 `key` 命名換成 bedrock 的型別，值當成那個名詞的輸入。
  *
  * - duration、instant 寫 ISO 8601，text 寫字串，集合寫 enum 傳輸值的陣列（D465–D467）；集合的值域是 `of` 指到的 enum 名詞的值（`universe`）。
+ * - 識別欄位和 ref（D467 (2)、D487 (1)）：ref 寫對方識別欄位的值。範例資料單獨存在時只檢查識別值重複和指向自己這個 list 的 ref
+ *   （{@link listIntegrityProblems}，`fixture.value_mismatch`，訊息寫出是重複的識別值還是找不到的那一筆）；指向別的 list 的 ref 只檢查型別，
+ *   等被例子列引用時才在那一列檢查（`examples-check.ts`）。
  * - 值不符合：`fixture.value_mismatch`，error，擋 merge。
  * - 名詞沒有型別（只有文字定義）：`fixture.noun_kind`，error：範例資料要以有型別的名詞當型別。
  * - 名詞不存在、不是名詞、已刪除：validate 的一般規則（`fixture.noun` 的結構性引用，D110）。
  * - 範例資料本身實際上已刪除時，error 降成 warning（21 §4〔共識：D257〕）。
  */
-export function fixtureValueIssues(type: StoredNounType, value: unknown, universe: SetUniverse): readonly Diagnostic[] {
+export function fixtureValueIssues(type: StoredNounType, value: unknown, universe: SetUniverse, lists: ListLookup = () => undefined, self?: Readonly<{ id: string; key: string }>): readonly Diagnostic[] {
 	const name = 'value'
-	const defined = defineExpression({ nouns: { [name]: { type: toBedrockType(type, 'key', universe) } } })
+	// ref 換成對方識別欄位的型別、拿掉識別欄位：bedrock 只檢查型別，參照完整性在下面照 D487 (1) 的範圍檢查。
+	const converted = toBedrockType(type, 'key', universe, { identity: lists })
+	const { identity: _identity, ...checked } = converted as typeof converted & { identity?: string }
+	void _identity
+	const defined = defineExpression({ nouns: { [name]: { type: checked } } })
 	if (!defined.valid) return [{ code: 'fixture.noun_kind', path: `/${FIXTURE_NOUN_FIELD}`, message: 'The noun\'s type cannot be checked (it is not valid); fix the noun first (19 §4).' }]
 	const result = evaluateExpression(defined.data, { [name]: value }, { formulas: [], predicates: [] })
-	if (result.success) return []
+	if (result.success) {
+		if (type.type !== 'list' || !Array.isArray(value)) return []
+		const list = { id: self?.id ?? '', key: self?.key ?? 'this list', type, items: value, at: (index: number, field?: Readonly<{ key: string }>) => field ? jsonPointer(jsonPointer('/value', index), field.key) : jsonPointer('/value', index) }
+		return listIntegrityProblems([list]).map(problem => ({ code: 'fixture.value_mismatch', path: problem.path, message: problem.message }))
+	}
 	return result.diagnostics.map(diagnostic => ({ code: 'fixture.value_mismatch', path: diagnostic.path.slice(1).reduce<string>((at, segment) => jsonPointer(at, segment), '/value'), message: `${diagnostic.code}: ${diagnostic.message}. The value follows the JSON Schema made from the noun: numbers as decimal strings, durations and instants in ISO 8601, sets as arrays of enum values, list fields by key, enum values by value (19 §4, D333, D358, D465, D466).` }))
 }
 
@@ -37,5 +49,5 @@ export async function fixtureNounFindings(resource: IndexedResource, index: Deri
 	const level = resource.deleted ? 'warning' as const : 'error' as const
 	const at = { file: resource.file, node: resource.id, target: nounId }
 	if (!noun.type) return [{ level, code: 'fixture.noun_kind', path: `/${FIXTURE_NOUN_FIELD}`, ...at, message: `The noun ${nounId} has no type; example data is typed by a noun with a type (19 §4, D333).` }]
-	return fixtureValueIssues(noun.type, resource.data.value as JsonValue, world.universe).map(issue => ({ ...issue, level, ...at }))
+	return fixtureValueIssues(noun.type, resource.data.value as JsonValue, world.universe, world.lists, { id: nounId, key: world.keyOf(nounId) ?? nounId }).map(issue => ({ ...issue, level, ...at }))
 }

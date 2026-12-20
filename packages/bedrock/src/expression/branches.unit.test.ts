@@ -332,6 +332,58 @@ describe('branches inside a sum', () => {
 	})
 })
 
+describe('branches inside list counts, quantifiers and aggregates (D466, D467 (3))', () => {
+	const sets = { type: 'set' as const, values: ['A', 'B'] }
+	const none: ExpressionNode = { literal: { type: 'set', values: [] } }
+	const definition: ExpressionDefinition = {
+		nouns: { lines: { type: { type: 'list', maxItems: 3, fields: { qty: integer({ min: '1', max: '9' }), tags: sets } } } },
+		formulas: {
+			// 每一筆都求 `where`：數量 10 以上走不到。
+			counted: { type: integer(), expression: { op: 'count', list: 'lines', where: is('gt', when(is('gte', field('qty'), int('10')), int('1'), field('qty')), int('5')) } },
+			joined: { type: sets, expression: { op: 'unionOver', list: 'lines', of: when(is('gte', field('qty'), int('10')), field('tags'), none) } },
+			common: { type: sets, expression: { op: 'intersectOver', list: 'lines', of: when(is('gt', field('qty'), int('8')), field('tags'), none) } },
+		},
+		predicates: {
+			every: { predicate: { op: 'forall', list: 'lines', holds: is('gt', when(is('lt', field('qty'), int('1')), int('0'), field('qty')), int('0')) } },
+			some: { predicate: { op: 'exists', list: 'lines', holds: is('gt', when(is('gt', field('qty'), int('4')), int('1'), int('0')), int('0')) } },
+		},
+	}
+
+	it('reaches a branch when some item gets there, and proves it unreachable for every item otherwise', () => {
+		const branches = analyze(definition)
+		expect(branches.map(line))
+			.toEqual([
+				'formulas/counted/expression/where/args/0 then unreachable linear',
+				'formulas/counted/expression/where/args/0 else reached sample',
+				'formulas/joined/expression/of then unreachable linear',
+				'formulas/joined/expression/of else reached sample',
+				'formulas/common/expression/of then reached sample',
+				'formulas/common/expression/of else reached sample',
+				'predicates/every/predicate/holds/args/0 then unreachable linear',
+				'predicates/every/predicate/holds/args/0 else reached sample',
+				'predicates/some/predicate/holds/args/0 then reached sample',
+				'predicates/some/predicate/holds/args/0 else reached sample',
+			])
+		for (const branch of branches)
+			confirm(definition, branch)
+		// 證明層也找得到那一筆。
+		const proved = analyze(definition, { samples: 0 })
+		expect(proved.filter(branch => branch.status === 'reached')
+			.map(line))
+			.toEqual([
+				'formulas/counted/expression/where/args/0 else reached proof',
+				'formulas/joined/expression/of else reached proof',
+				'formulas/common/expression/of then reached proof',
+				'formulas/common/expression/of else reached proof',
+				'predicates/every/predicate/holds/args/0 else reached proof',
+				'predicates/some/predicate/holds/args/0 then reached proof',
+				'predicates/some/predicate/holds/args/0 else reached proof',
+			])
+		for (const branch of proved)
+			confirm(definition, branch)
+	})
+})
+
 describe('requests that cannot be analyzed', () => {
 	it('rejects a definition that was not validated', () => {
 		expect(analyzeExpressionBranches({} as never))

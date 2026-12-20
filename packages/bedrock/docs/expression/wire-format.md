@@ -1,6 +1,6 @@
 # Expression 的 wire format
 
-> **格式版本 3**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）。舊版本的定義在新版本意思不變。
+> **格式版本 4**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）；版本 4 加了 list 的識別欄位、`ref` 欄位、沿 ref 讀的 `follow`、`forall`、`exists`、list 的 `count`、`unionOver` 和 `intersectOver`（D466、D467、D487）。舊版本的定義在新版本意思不變。
 >
 > 版本 2 是定稿：`bedrock/expression` 不再標成實驗性（D325），之後的改動都照上面的版本規則。
 
@@ -36,12 +36,18 @@
 | `{ "type": "instant" }` | `min`、`max` 選填 | UTC 的時間點，ISO 8601 的 `YYYY-MM-DDThh:mm:ssZ` |
 | `{ "type": "text" }` | `maxLength` 選填 | 一行文字 |
 | `{ "type": "set", "values": [...] }` | | `values` 裡不重複的字串組成的陣列（可以是空的） |
-| `{ "type": "list", "fields": { "<key>": <純量型別> } }` | `maxItems` 選填 | 欄位齊全的物件陣列 |
+| `{ "type": "list", "fields": { "<key>": <純量型別或 ref> } }` | `maxItems`、`identity` 選填 | 欄位齊全的物件陣列 |
 
 - `scale` 是 0 到 18 的整數；`currency` 是三個大寫英文字母。
 - `min`、`max` 是十進位字串，依數學上的值判斷：要在型別的格點上（`"0.50"` 在 scale 1 的格點上，integer 的 `"5.0"` 也可以），位數不超過 `maxDigits`（否則是 `DEFINITION_LIMIT`），`min` 不能大於 `max`。
 - enum 的值是不重複的一行字串（不含 LF、VT、FF、CR、NEL、U+2028、U+2029），去掉前後的空白之後不能是空的，例如 `IN_PROGRESS`、`in progress`。
 - list 的欄位以 key 識別，key 的寫法和名稱相同。
+
+### 識別欄位和 ref
+
+- `identity`（D467 (2)）是 list 的一個欄位的 key，欄位的型別要是 `text`、`integer` 或 `enum`（否則是 `SHAPE_INVALID`）。同一個 list 的值裡識別值不重複。
+- ref 欄位 `{ "type": "ref", "list": "<list 名詞>" }` 只能當 list 的欄位，值是對方那一筆的識別值，型別就是對方識別欄位的型別。對方要存在（否則是 `UNKNOWN_NOUN`）、是 list、有 `identity`（否則是 `TYPE_MISMATCH`）；可以指到自己。list 是平的：一對多寫成子 list 的 ref 欄位指到父 list。
+- 參照完整性：輸入裡識別值不重複，ref 的值是對方 list 裡某一筆的識別值。只有同一次輸入也給了對方的值時才檢查 ref；沒有給時 ref 照它的型別檢查（D487 (1)）。違反時整體失敗（`INPUT_INVALID`，`path` 是那一筆的那個欄位，訊息說出是重複的識別值還是找不到的那一筆）。
 
 ### 時間、文字和集合
 
@@ -72,7 +78,7 @@
 | `{ "literal": <字面值> }` | 字面值，見下面 |
 | `{ "noun": "<名稱>", "run"? }` | 純量名詞的值；`run` 見「性質」 |
 | `{ "formula": "<名稱>", "run"? }` | 公式的值；`run` 見「性質」 |
-| `{ "field": "<key>" }` | 只能在 `sum` 的 `of` 和 `where` 裡：目前這一筆明細的欄位 |
+| `{ "field": "<key>", "follow"?: ["<key>", ...] }` | 只能在逐筆求值的地方（見下面）：目前這一筆的欄位；`follow` 見「沿 ref 讀」 |
 | `{ "op": "add" \| "sub", "args": [a, b] }` | 加減 |
 | `{ "op": "mul", "args": [a, b], "scale"?, "rounding"? }` | 乘；給了 `scale` 就要給 `rounding` |
 | `{ "op": "div", "args": [a, b], "scale", "rounding" }` | 除；一定要給 `scale` 和 `rounding` |
@@ -82,6 +88,12 @@
 | `{ "op": "sum", "list": "<list 名詞>", "of": a, "where"?: <Predicate> }` | 加總，不能巢狀 |
 | `{ "op": "union" \| "intersect" \| "difference", "args": [a, b] }` | 集合的聯集、交集、差集（`a` 減掉 `b`） |
 | `{ "op": "count", "arg": a }` | 集合裡有幾個值（integer） |
+| `{ "op": "count", "list": "<list 名詞>", "where"?: <Predicate> }` | list 裡 `where` 成立的筆數，沒有 `where` 是全部的筆數（integer） |
+| `{ "op": "unionOver" \| "intersectOver", "list": "<list 名詞>", "of": a }` | 每一筆的集合 `a` 的聯集、交集；空的 list 的聯集是空集合，交集是集合可以放的全部值 |
+
+- 兩種 `count` 由形狀分辨：有 `arg` 是集合的，有 `list` 是 list 的。
+- 逐筆求值的地方：`sum` 的 `of`、`where`，list 的 `count` 的 `where`，`unionOver`、`intersectOver` 的 `of`，`forall`、`exists` 的 `holds`，以及性質的 `map`。每一筆都求，不提早停：任何一筆求不出值時整個求不出值。這幾個運算不能放在另一個逐筆求值的地方裡（`NESTED_SUM`，D487 (2)），裡面也不能引用具名的 Predicate（`FIELD_OUTSIDE_LIST`）；每一筆只讀自己的欄位和沿 ref 讀到的欄位。
+- 沿 ref 讀（D467 (3)）：`{ "field": "view", "follow": ["app", "designSystem"] }` 讀這一筆的 `view`（ref）指到的那一筆的 `app`（ref）指到的那一筆的 `designSystem`。`field` 和 `follow` 除了最後一個都要是 ref 欄位（否則是 `TYPE_MISMATCH`），每一個都要是那個 list 的欄位（否則是 `UNKNOWN_FIELD`）。經過的 list 也是這個公式或 Predicate 要的輸入（記在依賴圖裡）。
 
 - `rounding` 是 `half-up`、`half-even`、`down`、`up`、`floor`、`ceiling`。
 - 字面值：`{ "type": "boolean", "value": true }`、`{ "type": "integer", "value": "3", "unit"? }`、`{ "type": "decimal", "value": "0.05", "unit"? }`、`{ "type": "money", "currency": "TWD", "value": "1000", "unit"? }`、`{ "type": "enum", "value": "PAID" }`、`{ "type": "duration", "value": "PT2H" }`、`{ "type": "instant", "value": "2026-01-01T00:00:00Z" }`、`{ "type": "text", "value": "備註" }`、`{ "type": "set", "values": ["READ", "WRITE"] }`（可以是空的；集合字面值的型別就是它的那些值）。數值是十進位字串（`-?(0|[1-9]\d*)(\.\d+)?`，integer 沒有小數），不用指數、加號或空白。
@@ -97,7 +109,8 @@
 | `{ "op": "isEmpty", "args": [a] }` | 集合是空的 |
 | `{ "op": "all" \| "any", "args": [p, ...] }` | 至少一個 Predicate |
 | `{ "op": "not", "args": [p] }` | 否定 |
-| `{ "predicate": "<名稱>", "run"? }` | 引用別的 Predicate；不能在 `sum` 裡；`run` 見「性質」 |
+| `{ "op": "forall" \| "exists", "list": "<list 名詞>", "holds": p }` | list 的每一筆都（`forall`）或至少一筆（`exists`）讓 `p` 成立；空的 list 時 `forall` 成立、`exists` 不成立 |
+| `{ "predicate": "<名稱>", "run"? }` | 引用別的 Predicate；不能在逐筆求值的地方；`run` 見「性質」 |
 
 ## 性質
 
@@ -132,7 +145,7 @@
 
 ## 值
 
-`evaluateExpression` 的輸入和 `expressionValueSchema` 產生的 JSON Schema 描述同一種寫法：duration、instant 是上面的 ISO 8601 字串，text 是字串，集合是不重複的值的陣列（順序不拘）；數值是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 時 `"1.250"` 和 `"1.25"` 是同一個值，`"1.255"` 不在格點上；integer 也接受 `"2.0"`；`-0` 等於 `0`），位數不超過 `maxDigits`，要在 `min`、`max` 之間；單位和幣別由型別決定，值不另外寫；enum 是 `values` 裡的字串；list 是欄位齊全、沒有多餘欄位的物件陣列。JSON Schema 把格點和範圍寫成 `pattern`，帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）。duration、instant 的 `pattern` 只寫文法和 duration 的小數位數（instant 不檢查日期是否存在），範圍寫在 `x-bedrock-min`、`x-bedrock-max` 標註，標準的驗證器不檢查，所以擋得比 `evaluateExpression` 鬆；schema 的 `description` 寫明這一點；text 有 `maxLength`；集合是 `uniqueItems` 的 `array`。
+`evaluateExpression` 的輸入和 `expressionValueSchema` 產生的 JSON Schema 描述同一種寫法：duration、instant 是上面的 ISO 8601 字串，text 是字串，集合是不重複的值的陣列（順序不拘）；數值是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 時 `"1.250"` 和 `"1.25"` 是同一個值，`"1.255"` 不在格點上；integer 也接受 `"2.0"`；`-0` 等於 `0`），位數不超過 `maxDigits`，要在 `min`、`max` 之間；單位和幣別由型別決定，值不另外寫；enum 是 `values` 裡的字串；list 是欄位齊全、沒有多餘欄位的物件陣列。JSON Schema 把格點和範圍寫成 `pattern`，帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）。duration、instant 的 `pattern` 只寫文法和 duration 的小數位數（instant 不檢查日期是否存在），範圍寫在 `x-bedrock-min`、`x-bedrock-max` 標註，標準的驗證器不檢查，所以擋得比 `evaluateExpression` 鬆；schema 的 `description` 寫明這一點；text 有 `maxLength`；集合是 `uniqueItems` 的 `array`。有識別欄位的 list 帶 `x-bedrock-identity`（識別欄位的 key）；ref 欄位是對方識別欄位的值的 schema 加上 `x-bedrock-ref`（對方 list 的名稱），對方識別欄位的型別由呼叫端用 `expressionValueSchema` 的 `refs` 選項給（key 是 list 的名稱，沒給時是 `UNKNOWN_NOUN`）。識別值不重複、ref 指到存在的那一筆，標準的驗證器都不檢查，`description` 寫明這一點。
 
 ### 正規形式
 

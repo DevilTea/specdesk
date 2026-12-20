@@ -179,6 +179,9 @@ export type NounTypeLayout = Readonly<{
 export function scalarTypeText(type: unknown): string {
 	if (!isJson(type)) return ''
 	const parts = [text(type.type) ?? '']
+	// ref（D467）：指到的 list 名詞（key 檢視寫的是 ID）。
+	const list = type.type === 'ref' ? text(type.list) : undefined
+	if (list) parts.push(`→ ${list}`)
 	const currency = text(type.currency)
 	if (currency) parts.push(currency)
 	if (isJson(type.unit)) parts.push(Object.entries(type.unit).map(([unit, power]) => power === 1 ? unit : `${unit}^${String(power)}`).join('·'))
@@ -199,6 +202,10 @@ export function nounTypeLayout(type: unknown): NounTypeLayout | undefined {
 		const title = text(field.title)
 		return { id: text(field.id) ?? String(index), key: text(field.key) ?? '', ...(title === undefined ? {} : { title }), type: scalarTypeText(field.type) }
 	})
+	// 識別欄位（D467）存欄位 ID：畫面寫那個欄位的 key。
+	const identity = settings.find(setting => setting.name === 'identity')
+	const identityField = identity ? fields.find(field => field.id === identity.value) : undefined
+	if (identity && identityField?.key) settings.splice(settings.indexOf(identity), 1, { name: 'identity', value: identityField.key })
 	const values = (Array.isArray(type.values) ? type.values : []).map((item, index): NounEnumValue => {
 		if (!isJson(item)) return { id: String(index), value: transportValueText(item) }
 		const title = text(item.title)

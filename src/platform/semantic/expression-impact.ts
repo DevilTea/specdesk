@@ -16,7 +16,7 @@ import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './ind
 import type { InvariantAnchor, InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleElementsDigest } from './lifecycle-elements'
 import { definedByOf } from './defined-by'
-import { setReferences } from './noun-type'
+import { refReferences, setReferences } from './noun-type'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
 
 /**
@@ -27,7 +27,8 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   `getExpressionDependencies` 的直接依賴（測試比對）。決策表的邊是欄的來源（名詞、公式、Predicate）和輸出的 `{ noun }`（設計第三版 §4.2）；
  *   Lifecycle 欄是對 Lifecycle 資源的直接引用，照 D147 已經在 Impact 裡。都從存放的格式算，所以有錯、編譯不過的定義照樣算得出 Impact。整個
  *   Workspace 一張圖，從衍生索引算。
- * - **建模擴充的邊**（21 §5〔共識：D468〕）：名詞到它的 `definedBy`（公式、Predicate，或輸出所在的決策表）；`set` 名詞（包括 list 欄位的集合）到它的 `of`；公式、Predicate 和決策表的
+ * - **建模擴充的邊**（21 §5〔共識：D468〕）：名詞到它的 `definedBy`（公式、Predicate，或輸出所在的決策表）；`set` 名詞（包括 list 欄位的集合）到它的 `of`；list 名詞到它的
+ *   ref 欄位指到的 list 名詞（D467 (2)）；公式、Predicate 和決策表的
  *   輸入欄到 `{ output }` 的輸出所在的決策表（輸出不是節點，算到持有它的表，和例子表的輸出欄一致）。名詞的值包括 `definedBy`（{@link valueDigest}）。
  *   這樣「定義改了 → 由它算出的名詞 → 讀那個名詞的公式、決策表、例子列」沿同一張圖遞移，交接（D362）和矛盾檢查的範圍也用同一份（{@link valueDependencies}）。
  * - **值的語意改變**（{@link valueDigest}）：名詞的 `type`（包括單位、欄位的 `key`、enum 的 `value`；不含元素的 `title`，那是說明文字）；
@@ -119,12 +120,14 @@ export function tableDependencies(world: ExpressionWorld, table: JsonObject): re
 	return [...new Set(decisionTableReferences(table).filter(reference => reference.kind !== 'lifecycle').map(reference => reference.kind === 'output' ? worldOutputs(world).get(reference.target)?.table.id ?? reference.target : reference.target))].sort()
 }
 
-/** 一個名詞直接依賴的名詞和定義（D468，見檔頭「建模擴充的邊」）：`definedBy` 指到的公式、Predicate 或輸出所在的決策表，`set` 的 `of`。 */
+/** 一個名詞直接依賴的名詞和定義（D468，見檔頭「建模擴充的邊」）：`definedBy` 指到的公式、Predicate 或輸出所在的決策表，`set` 的 `of`，ref 的 `list`（D467）。 */
 export function nounDependencies(world: ExpressionWorld, nounId: string): readonly string[] {
 	const noun = world.noun(nounId)
 	if (!noun) return []
 	const found = new Set<string>()
 	for (const reference of setReferences(noun.data.type)) found.add(reference.target)
+	// ref 指到的 list 名詞（D467 (2)、D468 (3)）：它的型別（識別欄位）決定 ref 的值。
+	for (const reference of refReferences(noun.data.type)) found.add(reference.target)
 	const definedBy = definedByOf(noun.data)
 	if (definedBy) found.add(definedBy.kind === 'output' ? worldOutputs(world).get(definedBy.target)?.table.id ?? definedBy.target : definedBy.target)
 	found.delete(nounId)

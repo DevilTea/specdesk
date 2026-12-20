@@ -29,21 +29,22 @@ Do not confuse it with the `source` of a column: in a decision table input or an
 - Define each value once and reference it by name everywhere (D306). Do not restate a total inside a decision table, a Predicate or another formula; reference the formula.
 - One invariant anchor per place (same Lifecycle, state or event, kind) on a Rule. To claim several things there, write one Predicate with `all`, or split the Rule; a second anchor is refused (D386).
 - Formalize where an error is costly; a text-only Rule is still allowed (D306). A statement with numbers or thresholds and no structured content cannot be checked by anything (D398), so prefer structure for those. The normalization coverage counts the Rules with a decision table, formula, Predicate or Lifecycle anchor; mark every meaningful number or threshold in a statement as a number fragment, `{{number:10,000}}`, `{{number:2 秒}}`, `{{number:30%}}` (`{ number: "…" }` in a fragment array), and every number that is not a value (a section, a decision ID, 第 3 點) as a plain-text fragment, `{{plain:§7.4}}`, `{{plain:D405}}` (D413). Only a Rule statement takes them; the text inside is kept as written and shows unchanged. A Rule with a number fragment and no decision table, formula or Predicate gets the information `rule.normalization_hint`, which lists the fragments nothing checks; a Rule with only anchors gets it too, except for numbers that appear as integer, decimal or money literals in a Predicate one of its invariant anchors links (through the formulas and Predicates it uses, and the anchor's `assume`). Write the Predicate with the same number as the statement (`>= 30000`, not `> 29999`). Digits left unmarked in a statement's text are listed by validate as the information `semantic.text_number_unmarked` (in the write response and on the Rule in the Workbench) until you mark them; they get no hint. Mark a Rule `normalizationNotNeeded: true` only when it cannot be written as structured content, for example a response-time target; it then leaves the ratio and gets no hint. Decide this when you write the Rule, not after review: the mark is in the Rule's digest, so adding or removing it later makes a handoff stale and voids a waiver or accepted evidence bound to the Rule (D412). The two fragments are in the digest as well: mark numbers when you write the Rule, because re-marking later has the same effect (D413).
-- A noun describes one data shape within one aggregate: a record `list` with `sum`, filters and Predicates. There is no cross-aggregate reference or quantifier yet (D313).
-- Within one list, write "every item satisfies P" as "the count of items that do not satisfy P equals 0", and "at least one item satisfies P" as "the count of items that satisfy P is greater than 0". Count with `sum` of the literal `1` and a `where` (D420):
+- A noun describes one data shape. Lists stay flat: a list may name an `identity` field (text, integer or enum; its values are unique in the list), and a field may be `{ "type": "ref", "list": "<list noun>" }`, whose value is the identity of an item of that list. Write one-to-many as a ref field on the child list (`widgets.view` → `views`), not as a list inside a list (D467).
+- Within one list, write "every item satisfies P" with `forall` and "at least one item satisfies P" with `exists` (D467, replacing the count-equals-0 idiom of D420). Count matching items with `count` and a `where`; read a referenced item's field with `follow`:
 
 ```json
-"expression": { "formulas": { "itemsWithoutQuantity": {
-  "type": { "type": "integer", "min": "0" },
-  "expression": { "op": "sum", "list": "items",
-    "of": { "literal": { "type": "integer", "value": "1" } },
-    "where": { "op": "not", "args": [{ "op": "gte", "args": [
-      { "field": "quantity" }, { "literal": { "type": "integer", "value": "1" } } ] }] } } } },
-  "predicates": { "everyItemHasQuantity": { "predicate": { "op": "eq", "args": [
-    { "formula": "itemsWithoutQuantity" }, { "literal": { "type": "integer", "value": "0" } } ] } } } }
+"expression": { "predicates": {
+  "everyItemHasQuantity": { "predicate": { "op": "forall", "list": "items", "holds": { "op": "gte", "args": [
+    { "field": "quantity" }, { "literal": { "type": "integer", "value": "1" } } ] } } },
+  "everyWidgetUsesMaterial": { "predicate": { "op": "forall", "list": "widgets", "holds": { "op": "eq", "args": [
+    { "field": "view", "follow": ["app", "designSystem"] }, { "literal": { "type": "enum", "value": "MATERIAL" } } ] } } } },
+  "formulas": { "largeItems": { "type": { "type": "integer", "min": "0" },
+    "expression": { "op": "count", "list": "items", "where": { "op": "gt", "args": [
+      { "field": "quantity" }, { "literal": { "type": "integer", "value": "10" } } ] } } } } }
 ```
 
-  Evaluating such a count on examples works like any formula. A proof over it does not scale: a property or an anchor's sampled Predicate built on filtered sums usually exhausts the proof limit once the list can hold about 5 or more items (with the platform's default limit; whoever runs the instance can raise it), so its evidence stops at examples or sampled, not proved. This is the expected result, not an error in the Rule.
+  `forall`, `exists`, `count` with a list, `sum`, `unionOver` and `intersectOver` do not nest: none of them can sit inside another one's per-item part, so "every view has at least one widget" cannot be written yet (D487 (2)). An examples row that reads along a ref must give every list the expression reaches; a row checks a ref against the target list it gives (D487 (1)), and duplicate identities or refs to no item are errors (`example.value_invalid`, `fixture.value_mismatch`).
+  Evaluating these on examples works like any formula. A proof over a list is bounded by the proof limits: with the platform's default limit a `forall` or `exists` proves up to about 10 items per list, a `count` with `where` about 9, and reading along a ref about 6 items per list (each extra list multiplies the work). Past that, or on a list without `maxItems`, the evidence stops at examples or sampled ("Sampled, not proved (…)"), not proved. This is the expected result, not an error in the Rule.
 - Reach for a list only when the Rule compares or counts across items. When it holds for each item on its own ("a token's effective permission is selected, held by the owner and allowed by the policy", checked permission by permission), describe one generic item with scalar nouns, such as a boolean per condition, and write the Rule over that item. The checks can then prove it; the same Rule over a list of 36 permissions with filtered sums cannot (D451 (2)).
 - Rows of one examples table share the Scenario's `eventPath`. Rows that need a different event path go in another Scenario. A Scenario uses either an `eventPath` or a state column for a given Lifecycle, not both (D354).
 
@@ -340,7 +341,7 @@ How to write it (D416, D417; 11 §7.5):
 
 **Not verified yet.** Counters that affect each other (shared events tie members together), counters together with decision-table guards, and counters written through every surface (this tool, the Workbench, the Gherkin export) have not been verified. If you combine a counter with guards, check the result with `validate_change_set` and report anything odd.
 
-**Counting in data** ("at most 5 items per order", "every line has a positive quantity") is not a Lifecycle counter. Write it with a list noun and the count idiom in section 3 (D420).
+**Counting in data** ("at most 5 items per order", "every line has a positive quantity") is not a Lifecycle counter. Write it with a list noun and `forall`, `exists` or `count` as in section 3 (D467).
 
 ## 16. Temporary aliases
 

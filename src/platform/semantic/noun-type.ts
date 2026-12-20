@@ -1,4 +1,4 @@
-import { canonicalExpressionDecimal, defineExpression, evaluateExpression, expressionValueSchema, formatExpressionUnit, normalizeExpressionUnit, parseExpressionDuration, parseExpressionInstant, type ExpressionJsonSchema, type ExpressionScalarType, type ExpressionUnit, type ExpressionValueType } from 'bedrock/expression'
+import { canonicalExpressionDecimal, defineExpression, evaluateExpression, expressionValueSchema, formatExpressionUnit, normalizeExpressionUnit, parseExpressionDuration, parseExpressionInstant, type ExpressionFieldType, type ExpressionJsonSchema, type ExpressionScalarType, type ExpressionUnit, type ExpressionValueType } from 'bedrock/expression'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
@@ -21,7 +21,8 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  * | `instant` | `min`、`max`（ISO 8601 的 UTC 時間點，例如 `2026-01-01T00:00:00Z`）選填（D465） |
  * | `text` | `maxLength`（正整數）選填（D467） |
  * | `set` | `of`：enum 名詞的 ID；值是那個 enum 的值組成的集合（D466） |
- * | `list` | `fields`：`{ id, key, title?, type }` 的陣列（`type` 是上面的純量型別），至少一個；`maxItems` 選填 |
+ * | `list` | `fields`：`{ id, key, title?, type }` 的陣列（`type` 是上面的純量型別或 ref），至少一個；`maxItems`、`identity` 選填 |
+ * | `ref`（只在 list 的欄位） | `list`：list 名詞的 ID；值是對方一筆的識別值（D467 (2)） |
  *
  * - **欄位和 enum 值是帶 ID 的元素**（D358）：工具配發的 UUIDv7，引用存 ID（公式的 `{ field }`、enum 字面值），改名只改名詞。欄位的
  *   `key` 和名詞的 `key` 寫法相同，同一個名詞裡的重複不分大小寫（D374）；enum 只有一個傳輸值 `value`，任意不空的一行字串，去掉前後空白之後不能是空的（D370）。元素 ID 在這個
@@ -33,6 +34,9 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  * - **時間、文字和集合**（D465、D466、D467）：duration、instant 的 `min`、`max` 寫 ISO 8601，照寫的存（RFC 沒有定 ISO 8601 的正規形式）。`set` 的 `of` 存
  *   enum 名詞的 ID：格式不對是 A 級；指到不存在、不是 enum 的名詞是 B 級的資料不一致（D472，{@link setOfIssue}）。集合的值是那個 enum 的值，引用存 enum 值的 ID，
  *   JSON Schema 和範例資料寫傳輸值 `value`。
+ * - **識別欄位和 ref**（D467 (2)、D487）：list 的 `identity` 存欄位 ID，那個欄位的型別是 `text`、`integer` 或 `enum`，指錯是 A 級。ref 欄位
+ *   `{ type: "ref", list }` 的 `list` 存 list 名詞的 ID：格式不對是 A 級；指到不存在、不是 list 或沒有識別欄位的名詞是 B 級的資料不一致（D472，
+ *   {@link refIssue}）。ref 的值是對方識別欄位的值：存放時照那個欄位的寫法（enum 識別存 enum 值 ID），JSON Schema 和範例資料寫傳輸值。
  *
  * **寫入時拒絕**（11 §2〔推得：D250、D358〕，{@link validateNounType}）：型別的形狀不對（包括不認得的欄位、boolean 或 enum 寫了 `unit`）；
  * 欄位的 `key` 或 enum 的 `value` 在同一個名詞裡重複；元素 ID 重複或格式不對；單位不是正規的存放形式。`min` 大於 `max`、範圍不在 `scale` 的
@@ -45,6 +49,8 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  *   配發。明寫的 `id` 在這個名詞裡找不到時，只要是格式正確的小寫 UUIDv7、這個名詞裡沒有別的元素使用，就當成這個元素的 ID（D352 的規則，
  *   11 §2〔推得：D57、D352、D356〕）。同一次寫入重複明寫、或照 `key`、`value` 沿用的 ID 又被別的元素明寫時拒絕。
  * - 字串的文法不對、單位名稱不合法、指數不是非零整數時拒絕（11 §2〔推得：D250、D367〕）。
+ * - list 的 `identity` 可以寫欄位的 `key` 或 ID，存欄位 ID；ref 的 `list` 和集合的 `of` 一樣可以寫名詞的 `key`、`tmp:` 代號或 ID（`batch.ts` 換成 ID，D467）。
+ *   輸出照存放的寫 ID。
  */
 
 export type StoredEnumValue = Readonly<{ id: string; value: string; title?: string }>
@@ -57,8 +63,12 @@ export type StoredTextType = Readonly<{ type: 'text'; maxLength?: number }>
 /** enum 值的集合（D466）：`of` 是 enum 名詞的 ID。 */
 export type StoredSetType = Readonly<{ type: 'set'; of: string }>
 export type StoredScalarType = Readonly<{ type: 'boolean' }> | StoredNumericType | StoredEnumType | StoredTimeType | StoredTextType | StoredSetType
-export type StoredField = Readonly<{ id: string; key: string; title?: string; type: StoredScalarType }>
-export type StoredListType = Readonly<{ type: 'list'; fields: readonly StoredField[]; maxItems?: number }>
+/** ref（D467 (2)）：list 的欄位指到另一個 list 名詞（`list` 是名詞 ID），值是對方一筆的識別值。 */
+export type StoredRefType = Readonly<{ type: 'ref'; list: string }>
+export type StoredFieldType = StoredScalarType | StoredRefType
+export type StoredField = Readonly<{ id: string; key: string; title?: string; type: StoredFieldType }>
+/** list（D306、D467）：`identity` 是識別欄位的 ID（選填）。 */
+export type StoredListType = Readonly<{ type: 'list'; fields: readonly StoredField[]; maxItems?: number; identity?: string }>
 export type StoredNounType = StoredScalarType | StoredListType
 
 /** 欄位的 `key`（和名詞的 `key` 寫法相同，D358）。 */
@@ -90,7 +100,26 @@ const SCALAR_KINDS = 'boolean | integer | decimal | money | enum | duration | in
  * （{@link validateNounType}）時不看別的名詞。
  */
 export type SetUniverse = (enumNoun: string) => readonly StoredEnumValue[] | undefined
-const LIST_FIELDS: readonly string[] = Object.freeze(['type', 'fields', 'maxItems'])
+const LIST_FIELDS: readonly string[] = Object.freeze(['type', 'fields', 'maxItems', 'identity'])
+
+/** 識別欄位可以用的型別（D467 (2)）。 */
+const IDENTITY_KINDS: ReadonlySet<string> = new Set(['text', 'integer', 'enum'])
+
+/**
+ * ref 指到的 list 名詞（D467 (2)）：名詞 ID → 它的型別（list 名詞）和 `key`；不存在、不是 list 名詞時是 undefined。換成 bedrock 的型別時用。
+ */
+export type ListLookup = (listNoun: string) => Readonly<{ key?: string; type: StoredListType }> | undefined
+
+/**
+ * ref 欄位換成 bedrock 的型別的方式（{@link toBedrockType}）：
+ * - `{ names }`：保留成 ref，對方的名稱由 `names` 給（編譯整組定義時，對方也是定義裡的名詞）。
+ * - `{ identity }`：換成對方識別欄位的型別（只檢查一個名詞的值時，對方不在定義裡）；`self` 是這個名詞在定義裡的名稱，指向自己的 ref 保留成 ref。
+ * - 查不到對方時換成 `text`（型別本身的檢查不看別的名詞；validate 另外報 ref 指錯，{@link refIssue}）。
+ */
+export type RefConversion = Readonly<{ names: (listNoun: string) => string }> | Readonly<{ identity: ListLookup; self?: Readonly<{ id: string; name: string }> }>
+
+/** 只檢查型別本身時：ref 換成 `text`。 */
+const PLACEHOLDER_REFS: RefConversion = Object.freeze({ identity: () => undefined })
 
 /** 寫入時拒絕的診斷碼（設計第三版 §3.9 的 `semantic.noun_type_invalid`）。 */
 export const NOUN_TYPE_INVALID = 'semantic.noun_type_invalid'
@@ -163,11 +192,14 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 				else if (keys.has(asciiLower(field.key))) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'key'), message: `The key ${field.key} is also the key of field ${keys.get(asciiLower(field.key))}, ignoring letter case; field keys are unique in a noun ignoring case, so orderId and orderID cannot both be fields (11 §2, D374).` })
 				else keys.set(asciiLower(field.key), index)
 				title(field, at, issues)
-				if (isRecord(field.type) && field.type.type === 'list') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(jsonPointer(at, 'type'), 'type'), message: `A list field has a scalar type: ${SCALAR_KINDS} (11 §2).` })
+				if (isRecord(field.type) && field.type.type === 'list') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(jsonPointer(at, 'type'), 'type'), message: `A list field has a scalar type: ${SCALAR_KINDS}, or is a ref to a list noun (11 §2, D467).` })
+				else if (isRecord(field.type) && field.type.type === 'ref') refType(field.type, jsonPointer(at, 'type'), issues)
 				else scalar(field.type, jsonPointer(at, 'type'), issues, claim, emptyEnums)
 			}
+			if (Object.hasOwn(value, 'identity')) identity(value.identity, fields, jsonPointer(path, 'identity'), issues)
 		}
 	}
+	else if (isRecord(value) && value.type === 'ref') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'type'), message: 'A ref is the type of a field of a list noun, not of a noun (11 §2, D467).' })
 	else scalar(value, path, issues, claim, emptyEnums)
 	for (const at of emptyEnums) contradictions.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'values'), message: 'An enum has values: a list of at least one { value, title? } (11 §2).' })
 	const result = (list: readonly Diagnostic[]) => checksConsistency(scope) ? [...list, ...contradictions] : list
@@ -175,7 +207,7 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 	// 純量本身（scale、幣別、格點、範圍、位數、單位名稱）交給 bedrock（D326 的 core），診斷換回存放的位置。enum 沒有值時 bedrock 在那個型別上報
 	// `SHAPE_INVALID`，已經算在上面的矛盾裡，不重複列。
 	// 集合只檢查型別本身：值域換成一個佔位的值，`of` 指到的名詞由 validate 檢查（{@link setOfIssue}）。
-	const defined = defineExpression({ nouns: { [NOUN_NAME]: { type: toBedrockType(value as StoredNounType, 'id', PLACEHOLDER_UNIVERSE) } } })
+	const defined = defineExpression({ nouns: { [NOUN_NAME]: { type: toBedrockType(value as StoredNounType, 'id', PLACEHOLDER_UNIVERSE, PLACEHOLDER_REFS) } } })
 	for (const diagnostic of defined.diagnostics) {
 		const at = storedTypePath(value as StoredNounType, path, diagnostic.path.slice(3))
 		if (diagnostic.code === 'SHAPE_INVALID' && emptyEnums.has(at)) continue
@@ -197,6 +229,23 @@ const PLACEHOLDER_UNIVERSE: SetUniverse = enumNoun => [{ id: enumNoun, value: en
  * （`SCALE_MISMATCH`，型別本身只有範圍的端點會報）。其他（數值寫錯、scale 不合法、單位名稱不合法、位數超過上限）是 A 級的形狀或字面值。
  */
 const TYPE_CONTRADICTIONS: ReadonlySet<string> = new Set(['RANGE_INVALID', 'SCALE_MISMATCH'])
+
+/** ref 欄位的型別（D467 (2)）：`{ type: "ref", list: <list 名詞的 ID> }`。指到的名詞由 validate 檢查（{@link refIssue}）。 */
+function refType(value: Readonly<Record<string, unknown>>, path: string, issues: Diagnostic[]): void {
+	for (const key of Object.keys(value)) if (key !== 'type' && key !== 'list') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, key), message: `${key} is not a field of a ref type; a ref is { "type": "ref", "list": <the ID of a list noun> } (11 §2, D467).` })
+	if (!isUuidV7(value.list)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'list'), message: 'A ref is { "type": "ref", "list": <the ID of a list noun with an identity> }; its value is the identity of an item of that list (11 §2, D467).' })
+}
+
+/** 識別欄位（D467 (2)）：這個 list 的一個欄位的 ID，那個欄位的型別是 text、integer 或 enum。 */
+function identity(value: unknown, fields: readonly unknown[], path: string, issues: Diagnostic[]): void {
+	const field = fields.find(item => isRecord(item) && item.id === value)
+	if (!isUuidV7(value) || !isRecord(field)) {
+		issues.push({ code: NOUN_TYPE_INVALID, path, message: 'identity is the ID of a field of this list; that field\'s values are unique in the list (11 §2, D467).' })
+		return
+	}
+	const kind = isRecord(field.type) ? String(field.type.type) : undefined
+	if (kind === undefined || !IDENTITY_KINDS.has(kind)) issues.push({ code: NOUN_TYPE_INVALID, path, message: `identity names the field ${String(field.key)}, whose type is ${kind ?? 'not valid'}; an identity field is text, integer or enum (11 §2, D467).` })
+}
 
 function title(element: Readonly<Record<string, unknown>>, at: string, issues: Diagnostic[]): void {
 	if (!Object.hasOwn(element, 'title')) return
@@ -298,13 +347,35 @@ export function compiledNamesToIds(message: string): string {
  *
  * 集合（D466）的值域是 `of` 指到的 enum 名詞的值，由 `universe` 查；查不到時值域是空的，bedrock 的形狀檢查會報（validate 另外報 `of` 指錯，{@link setOfIssue}）。
  */
-export function toBedrockType(type: StoredNounType, naming: 'id' | 'key', universe: SetUniverse): ExpressionValueType {
+export function toBedrockType(type: StoredNounType, naming: 'id' | 'key', universe: SetUniverse, refs: RefConversion): ExpressionValueType {
 	if (type.type === 'list') {
-		const fields: Record<string, ExpressionScalarType> = {}
-		for (const field of type.fields) fields[naming === 'id' ? lifecycleCompiledName(field.id) : field.key] = toBedrockScalar(field.type, naming, universe)
-		return { type: 'list', fields, ...(type.maxItems === undefined ? {} : { maxItems: type.maxItems }) }
+		const fields: Record<string, ExpressionFieldType> = {}
+		const name = (field: StoredField) => naming === 'id' ? lifecycleCompiledName(field.id) : field.key
+		for (const field of type.fields) fields[name(field)] = field.type.type === 'ref' ? toBedrockRef(field.type, naming, universe, refs) : toBedrockScalar(field.type, naming, universe)
+		const identity = type.identity === undefined ? undefined : type.fields.find(field => field.id === type.identity)
+		return { type: 'list', fields, ...(type.maxItems === undefined ? {} : { maxItems: type.maxItems }), ...(identity ? { identity: name(identity) } : {}) }
 	}
 	return toBedrockScalar(type, naming, universe)
+}
+
+/** ref 欄位換成 bedrock 的型別（{@link RefConversion}）。 */
+function toBedrockRef(type: StoredRefType, naming: 'id' | 'key', universe: SetUniverse, refs: RefConversion): ExpressionFieldType {
+	if ('names' in refs) return { type: 'ref', list: refs.names(type.list) }
+	if (refs.self?.id === type.list) return { type: 'ref', list: refs.self.name }
+	const target = identityField(refs.identity(type.list)?.type)
+	return target ? toBedrockScalar(target.type as StoredScalarType, naming, universe) : { type: 'text' }
+}
+
+/** 欄位的值的型別（D467 (2)）：純量照原樣；ref 是對方識別欄位的型別，查不到對方或它沒有識別欄位時是 undefined。 */
+export function fieldScalarType(type: StoredFieldType | undefined, lists: ListLookup | undefined): StoredScalarType | undefined {
+	if (type?.type !== 'ref') return type
+	return identityField(lists?.(type.list)?.type)?.type as StoredScalarType | undefined
+}
+
+/** list 的識別欄位（D467 (2)）；沒有、或指到的不是 text、integer、enum 欄位時是 undefined。 */
+export function identityField(type: StoredListType | undefined): StoredField | undefined {
+	const field = type?.identity === undefined ? undefined : type.fields.find(item => item.id === type.identity)
+	return field && IDENTITY_KINDS.has(field.type.type) ? field : undefined
 }
 
 export function toBedrockScalar(type: StoredScalarType, naming: 'id' | 'key', universe: SetUniverse): ExpressionScalarType {
@@ -354,11 +425,11 @@ export function nounTypeElements(type: unknown, path = '/type'): readonly NounTy
 }
 
 /** 數值的範圍寫成正規形式（D369）；其他照原樣。給已經通過檢查的型別用（寫入時，{@link normalizeStoredNounType}）。 */
-function normalizeScalar(type: StoredScalarType): StoredScalarType {
+function normalizeScalar<T extends StoredFieldType>(type: T): T {
 	if (type.type !== 'integer' && type.type !== 'decimal' && type.type !== 'money') return type
 	const copy: Record<string, unknown> = { ...type }
 	for (const bound of ['min', 'max'] as const) if (typeof copy[bound] === 'string') copy[bound] = canonicalExpressionDecimal(copy[bound] as string)
-	return copy as StoredScalarType
+	return copy as T
 }
 
 /** 寫入時的正規化：`min`、`max` 轉成正規形式（D369）。 */
@@ -470,7 +541,11 @@ export function nounTypeFromKeyView(input: unknown, existing: unknown, newId: ()
 			const id = assign(field, at, 'field', typeof field.key === 'string' ? previous.get(asciiLower(field.key)) : undefined)
 			return { id, ...rest, ...(Object.hasOwn(field, 'type') ? { type: scalarOf(field.type, jsonPointer(at, 'type'), id) } : {}) }
 		})
-		return { type: { ...input, fields }, issues }
+		// 識別欄位（D467 (2)）可以寫欄位的 `key`（ASCII 小寫比對，D374）或 ID；換成這一次寫入後的欄位 ID。找不到時照原樣，由型別的檢查拒絕。
+		const identity = typeof input.identity === 'string' && !isUuidV7(input.identity)
+			? fields.find(field => isRecord(field) && typeof field.key === 'string' && asciiLower(field.key) === asciiLower(input.identity as string))
+			: undefined
+		return { type: { ...input, fields, ...(isRecord(identity) ? { identity: identity.id } : {}) }, issues }
 	}
 	return { type: scalarOf(input, path, undefined), issues }
 }
@@ -492,8 +567,15 @@ export function nounTypeKeyView(type: unknown): JsonValue {
  * 由名詞型別產生的 JSON Schema（11 §2：欄位名稱用 `key`、enum 用傳輸值，數值是十進位字串，帶單位的數值有 `x-bedrock-unit`；duration、instant 是
  * ISO 8601 的字串，text 是字串，集合是 enum 傳輸值的陣列，D465–D467）。
  */
-export function nounJsonSchema(type: StoredNounType, universe: SetUniverse): ExpressionJsonSchema | undefined {
-	const result = expressionValueSchema(toBedrockType(type, 'key', universe))
+export function nounJsonSchema(type: StoredNounType, universe: SetUniverse, lists: ListLookup): ExpressionJsonSchema | undefined {
+	// ref（D467）：以對方的 `key` 命名，值的寫法是對方識別欄位的寫法（`x-bedrock-ref` 寫對方的 `key`）。
+	const name = (id: string) => lists(id)?.key ?? id
+	const refs: Record<string, ExpressionScalarType> = {}
+	for (const reference of refReferences(type)) {
+		const target = identityField(lists(reference.target)?.type)
+		if (target) refs[name(reference.target)] = toBedrockScalar(target.type as StoredScalarType, 'key', universe)
+	}
+	const result = expressionValueSchema(toBedrockType(type, 'key', universe, { names: name }), { refs })
 	return result.valid ? result.schema : undefined
 }
 
@@ -568,6 +650,27 @@ export function setReferences(type: unknown, path = '/type'): readonly Readonly<
 	if (type.type === 'set') return isUuidV7(type.of) ? [{ path: jsonPointer(path, 'of'), target: type.of }] : []
 	if (type.type !== 'list' || !Array.isArray(type.fields)) return []
 	return type.fields.flatMap((field, index) => isRecord(field) ? setReferences(field.type, jsonPointer(jsonPointer(jsonPointer(path, 'fields'), index), 'type')) : [])
+}
+
+/** list 名詞的每個 ref 欄位的 `list`（D467 (2)）和它在存放形式裡的位置。 */
+export function refReferences(type: unknown, path = '/type'): readonly Readonly<{ path: string; target: string; field: string }>[] {
+	if (!isRecord(type) || type.type !== 'list' || !Array.isArray(type.fields)) return []
+	return type.fields.flatMap((field, index) => isRecord(field) && isRecord(field.type) && field.type.type === 'ref' && isUuidV7(field.type.list) && typeof field.id === 'string'
+		? [{ path: jsonPointer(jsonPointer(jsonPointer(jsonPointer(path, 'fields'), index), 'type'), 'list'), target: field.type.list, field: field.id }]
+		: [])
+}
+
+/**
+ * ref 的 `list` 指錯（B 級的資料不一致，D467、D472）：`target` 是 `list` 指到的資源（沒有時是不存在），回傳問題的說明；指到有識別欄位的 list 名詞時回傳 undefined。
+ */
+export function refIssue(list: string, target: Readonly<{ kind: string; type?: unknown }> | undefined): string | undefined {
+	const tail = 'a ref points to a list noun with an identity, and holds the identity of one of its items (11 §2, D467).'
+	if (!target) return `list names ${list}, which does not exist; ${tail}`
+	if (target.kind !== 'noun') return `list names the ${target.kind} ${list}; ${tail}`
+	if (!isRecord(target.type) || target.type.type !== 'list') return `list names the noun ${list}, which is not a list; ${tail}`
+	if (validateNounType(target.type, '/type', 'storage').length > 0) return `list names the list noun ${list}, whose type is not valid; ${tail}`
+	if (!identityField(target.type as unknown as StoredListType)) return `list names the list noun ${list}, which has no identity; ${tail}`
+	return undefined
 }
 
 /**

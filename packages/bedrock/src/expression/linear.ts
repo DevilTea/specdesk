@@ -21,6 +21,7 @@ import { canonicalDecimal, ceilUnits, floorUnits, fromUnits } from '../core/latt
 import { addLinear, allOf, anyOf, conjunction, constantLinear, disjunction, equalTo, FALSE, isFalse, isTrue, lessOrEqual, lessThan, negate, scaleLinear, TRUE, variableLinear } from '../core/linear-integer'
 import { ceilDivide, floorDivide, gcdOf } from '../core/rational'
 import { divide, exact } from './arithmetic'
+import { listType, scalarFields } from './lists'
 import { isNumericType, latticeOf, numericBound, numericLiteral, shownNumber, timeOf } from './time'
 
 export type UnsupportedReason = 'nonlinear' | 'unbounded-list' | 'budget'
@@ -48,8 +49,10 @@ interface EnumSymbol { readonly kind: 'enum', readonly cases: readonly { readonl
 interface SetSymbol { readonly kind: 'set', readonly members: ReadonlyMap<string, Linear> }
 type Symbolic = NumberSymbol | TruthSymbol | EnumSymbol | SetSymbol
 interface Encoded<T = Symbolic> { readonly value: T, readonly ok: LinearFormula }
-/** `sum` 裡的一筆：欄位的型別和變數。 */
-interface Slot { readonly fields: Fields, readonly variables: Readonly<Record<string, number>> }
+/**
+ * 逐筆求值時的一筆：list 名詞、欄位的值的型別（ref 是對方識別欄位的型別）、變數，以及「這一筆存在」的 0/1 變數。
+ */
+interface Slot { readonly list: string, readonly fields: Fields, readonly variables: Readonly<Record<string, number>>, readonly present: number }
 
 export interface EncodedFormula {
 	readonly value: Symbolic
@@ -163,7 +166,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	const formulas = new Map<string, EncodedFormula>()
 	const predicates = new Map<string, EncodedPredicate>()
 	const scalars = new Map<string, { readonly type: ExpressionScalarType, readonly variable: number }>()
-	const lists = new Map<string, { readonly fields: Fields, readonly slots: readonly { readonly present: number, readonly variables: Readonly<Record<string, number>> }[] }>()
+	const lists = new Map<string, { readonly fields: Fields, readonly slots: readonly Slot[] }>()
 	// text 可能的值：字面值，加上每個 text 變數各一個不同的值（`others`，換回輸入時是不和字面值重複的字串）。
 	const literalTexts = [...textLiterals(definition, new Set())].sort()
 	const others: string[] = []
@@ -311,7 +314,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 
 	/** 輔助變數的上下界：這個運算式在 `raw` 分析裡的值域，換成 scale 的整數單位。 */
 	function boundsOf(node: ExpressionNode, slot: Slot | undefined, scale: number): IntegerVariable {
-		const range = raw.node(node, slot?.fields) as NumberRange
+		const range = raw.node(node, slot?.list) as NumberRange
 		const units = (value: { n: bigint, scale: number }, round: (n: bigint, d: bigint) => bigint): bigint =>
 			scale >= value.scale ? value.n * TEN ** BigInt(scale - value.scale) : round(value.n, TEN ** BigInt(value.scale - scale))
 		return {
@@ -371,6 +374,82 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		return quotient
 	}
 
+	/** 兩個值在 `bit` 是 1 時相等：上下界都有限時寫成線性的不等式（big-M），否則拆成兩種情況。 */
+	function equalWhen(bit: Linear, x: Linear, y: Linear, bounds: IntegerVariable): LinearFormula {
+		if (bounds.min === undefined || bounds.max === undefined)
+			return anyOf(negate(inSet(bit)), equalTo(x, y))
+		const span = bounds.max - bounds.min
+		// x − y + span × bit ≤ span，y − x + span × bit ≤ span：bit 是 0 時兩邊的差不超過範圍的寬度，永遠成立。
+		return allOf(
+			lessOrEqual(addLinear(addLinear(x, y, -1n), bit, span), constantLinear(span)),
+			lessOrEqual(addLinear(addLinear(y, x, -1n), bit, span), constantLinear(span)),
+		)
+	}
+
+	/**
+	 * 一個識別值（`value`，型別的變數範圍是 `bounds`）在 `target` 的哪一筆（D467 (2)）：每一筆一個 0/1 變數，`present` 是 1 時剛好一個是 1，
+	 * 而且那一筆存在、識別值相等；`present` 是 0 時全部是 0。識別值不重複，所以對得到的那一筆是唯一的。同一個 `key` 只建一次。
+	 */
+	const matched = new Map<string, readonly Linear[]>()
+	function matchesOf(key: string, value: Linear, bounds: IntegerVariable, target: string, present: Linear, path: SourcePath): readonly Linear[] {
+		const known = matched.get(key)
+		if (known)
+			return known
+		const identity = listType(definition, target)!.identity!
+		const bits = lists.get(target)!.slots.map((slot) => {
+			const bit = variableLinear(fresh({ min: 0n, max: 1n }, path))
+			constraints.push(lessOrEqual(bit, variableLinear(slot.present)), equalWhen(bit, value, variableLinear(slot.variables[identity]!), bounds))
+			return bit
+		})
+		constraints.push(equalTo(bits.reduce((sum, bit) => addLinear(sum, bit), ZERO), present))
+		matched.set(key, bits)
+		return bits
+	}
+
+	/**
+	 * `{ field, follow }`（D467 (3)）：沿每一步的 ref 找到對方那一筆，最後一個欄位的值用新的變數表示，等於對到的那一筆的欄位（集合逐值）。
+	 * 這一筆不存在時對不到任何一筆，新的變數不受限制，用到它的地方都先看這一筆存不存在。
+	 */
+	const copies = new Map<string, number>()
+	function followed(node: { readonly field: string, readonly follow: readonly string[] }, path: SourcePath, slot: Slot): Symbolic {
+		const keys = [node.field, ...node.follow]
+		let current = { list: slot.list, variable: slot.variables[node.field]!, key: `${slot.list}#${slot.variables[node.field]}` }
+		let type = slot.fields[node.field]!
+		for (const [at, next] of node.follow.entries()) {
+			const target = (listType(definition, current.list)!.fields[keys[at]!] as { list: string }).list
+			const bits = matchesOf(current.key, variableLinear(current.variable), variables[current.variable]!, target, variableLinear(slot.present), path)
+			const targetSlots = lists.get(target)!
+			type = targetSlots.fields[next]!
+			const key = `${current.key}>${next}`
+			let copy = copies.get(key)
+			if (copy === undefined) {
+				const created = scalarVariable(type, path)
+				const width = type.type === 'set' ? type.values.length : 1
+				targetSlots.slots.forEach((entry, index) => {
+					for (let offset = 0; offset < width; offset++) {
+						const source = entry.variables[next]! + offset
+						constraints.push(equalWhen(bits[index]!, variableLinear(created + offset), variableLinear(source), variables[source]!))
+					}
+				})
+				copies.set(key, created)
+				copy = created
+			}
+			current = { list: target, variable: copy, key }
+		}
+		return symbolOf(type, current.variable)
+	}
+
+	/** 這一筆算不算：這一筆存在而且 `where` 成立，0 或 1。 */
+	function countedOf(slot: Slot, where: LinearFormula, path: SourcePath): Linear {
+		if (isTrue(where))
+			return variableLinear(slot.present)
+		const counted = variableLinear(fresh({ min: 0n, max: 1n }, path))
+		const included = inSet(counted)
+		const present = inSet(variableLinear(slot.present))
+		constraints.push(anyOf(allOf(included, present, where), allOf(negate(included), anyOf(negate(present), negate(where)))))
+		return counted
+	}
+
 	function numberOf(node: ExpressionNode, path: SourcePath, slot: Slot | undefined): Encoded<NumberSymbol> {
 		return encodeNode(node, path, slot) as Encoded<NumberSymbol>
 	}
@@ -396,7 +475,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			return { value: formula.value, ok: formula.ok }
 		}
 		if ('field' in node)
-			return { value: symbolOf(slot!.fields[node.field]!, slot!.variables[node.field]!), ok: TRUE }
+			return { value: node.follow ? followed(node as { field: string, follow: readonly string[] }, path, slot!) : symbolOf(slot!.fields[node.field]!, slot!.variables[node.field]!), ok: TRUE }
 		switch (node.op) {
 			case 'add':
 			case 'sub': {
@@ -513,21 +592,15 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				let total = constantLinear(0n)
 				let scale = 0
 				const oks: LinearFormula[] = []
-				for (const entry of list.slots) {
-					const item: Slot = { fields: list.fields, variables: entry.variables }
-					const present = lessOrEqual(constantLinear(1n), variableLinear(entry.present))
+				for (const item of list.slots) {
+					const present = inSet(variableLinear(item.present))
 					const where = node.where ? encodePredicate(node.where, [...path, 'where'], item) : { truth: TRUE, ok: TRUE }
 					const of = numberOf(node.of, [...path, 'of'], item)
 					scale = of.value.scale
 					// 沒有這一筆時不求值；有的時候先求 where，成立才求 of。
 					oks.push(anyOf(negate(present), allOf(where.ok, anyOf(negate(where.truth), of.ok))))
 					// counted 是 0 或 1：這一筆存在而且 where 成立。
-					let counted = variableLinear(entry.present)
-					if (!isTrue(where.truth)) {
-						counted = variableLinear(fresh({ min: 0n, max: 1n }, path))
-						const included = lessOrEqual(constantLinear(1n), counted)
-						constraints.push(anyOf(allOf(included, present, where.truth), allOf(negate(included), anyOf(negate(present), negate(where.truth)))))
-					}
+					const counted = countedOf(item, where.truth, path)
 					const value = of.value.linear
 					if (value.terms.size === 0) {
 						total = addLinear(total, counted, value.constant)
@@ -566,9 +639,32 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				return { value: combined(node.op, a.value, b.value, path), ok: allOf(a.ok, b.ok) }
 			}
 			case 'count': {
-				const a = encodeNode(node.arg, [...path, 'arg'], slot) as Encoded<SetSymbol>
-				const total = [...a.value.members.values()].reduce((sum, bit) => addLinear(sum, bit), ZERO)
-				return { value: { kind: 'number', linear: total, scale: 0 }, ok: a.ok }
+				if ('arg' in node) {
+					const a = encodeNode(node.arg, [...path, 'arg'], slot) as Encoded<SetSymbol>
+					const total = [...a.value.members.values()].reduce((sum, bit) => addLinear(sum, bit), ZERO)
+					return { value: { kind: 'number', linear: total, scale: 0 }, ok: a.ok }
+				}
+				// list 的筆數（D467 (3)）：每一筆算不算的 0/1 加起來；每一筆都求 `where`。
+				let total = ZERO
+				const oks: LinearFormula[] = []
+				for (const item of lists.get(node.list)!.slots) {
+					const where = node.where ? encodePredicate(node.where, [...path, 'where'], item) : { truth: TRUE, ok: TRUE }
+					oks.push(anyOf(negate(inSet(variableLinear(item.present))), where.ok))
+					total = addLinear(total, countedOf(item, where.truth, path))
+				}
+				return { value: { kind: 'number', linear: total, scale: 0 }, ok: conjunction(oks) }
+			}
+			case 'unionOver':
+			case 'intersectOver': {
+				// 每一筆的集合逐值合起來（D466）：聯集是「存在而且在裡面」的或，交集是「不存在或在裡面」的且。
+				const items = lists.get(node.list)!.slots.map(item => ({ present: variableLinear(item.present), of: encodeNode(node.of, [...path, 'of'], item) as Encoded<SetSymbol> }))
+				const values = node.op === 'unionOver'
+					? [...new Set(items.flatMap(item => [...item.of.value.members.keys()]))]
+					: compiled.universes.get(JSON.stringify(path))!
+				const members = new Map(values.map(value => [value, items.reduce((bit, item) => node.op === 'unionOver'
+					? combineBits('union', bit, combineBits('intersect', item.present, member(item.of.value, value), path), path)
+					: combineBits('intersect', bit, combineBits('union', addLinear(ONE, item.present, -1n), member(item.of.value, value), path), path), node.op === 'unionOver' ? ZERO : ONE)]))
+				return { value: { kind: 'set', members }, ok: conjunction(items.map(item => anyOf(negate(inSet(item.present)), item.of.ok))) }
 			}
 		}
 	}
@@ -622,6 +718,17 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				// 逐值寫：否定是「某個值在裡面」的析取，每一種情況的放鬆問題通常馬上就看得出矛盾。
 				return { truth: conjunction([...a.value.members.values()].map(bit => lessOrEqual(bit, ZERO))), ok: a.ok }
 			}
+			case 'forall':
+			case 'exists': {
+				// 每一筆：不存在，或 `holds` 成立（`forall`）；存在而且成立（`exists`）。每一筆都求值，不短路。
+				const items = lists.get(predicate.list)!.slots.map(item => ({ present: inSet(variableLinear(item.present)), holds: encodePredicate(predicate.holds, [...path, 'holds'], item) }))
+				return {
+					truth: predicate.op === 'forall'
+						? conjunction(items.map(item => anyOf(negate(item.present), item.holds.truth)))
+						: disjunction(items.map(item => allOf(item.present, item.holds.truth))),
+					ok: conjunction(items.map(item => anyOf(negate(item.present), item.holds.ok))),
+				}
+			}
 			default: {
 				const a = encodeNode(predicate.args[0], [...path, 'args', 0], slot)
 				const b = encodeNode(predicate.args[1], [...path, 'args', 1], slot)
@@ -664,7 +771,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		const count = type.type === 'text'
 			? 1
 			: type.type === 'list'
-				? Object.values(type.fields)
+				? Object.values(scalarFields(definition, type))
 					.filter(field => field.type === 'text').length * (type.maxItems ?? 0)
 				: 0
 		for (let index = 0; index < count; index++)
@@ -678,8 +785,8 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		}
 		if (type.maxItems === undefined)
 			throw new Unsupported('unbounded-list', ['nouns', name], `The list ${name} has no maxItems, so sums over it cannot be expanded`)
-		const fields = type.fields as Fields
-		const slots: { present: number, variables: Record<string, number> }[] = []
+		const fields = scalarFields(definition, type)
+		const slots: Slot[] = []
 		for (let index = 0; index < type.maxItems; index++) {
 			const present = fresh({ min: 0n, max: 1n }, ['nouns', name])
 			// 存在的筆排在前面：前一筆不存在時，這一筆也不存在。
@@ -689,10 +796,39 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			for (const field of Object.keys(fields)
 				.sort())
 				entries[field] = scalarVariable(fields[field]!, ['nouns', name])
-			slots.push({ present, variables: entries })
+			slots.push({ list: name, fields, present, variables: entries })
 		}
 		lists.set(name, { fields, slots })
 	}
+	// 參照完整性（D467 (2)）：識別值不重複，ref 指到對方存在的一筆（對方也在這次的輸入裡時，和求值相同，D487 (1)）。
+	for (const [name, { slots }] of [...lists].sort(([a], [b]) => a < b ? -1 : 1)) {
+		const type = listType(definition, name)!
+		if (type.identity !== undefined)
+			slots.forEach((slot, index) => index > 0 && constraints.push(increasing(slots[index - 1]!, slot, type.identity!)))
+		for (const field of Object.keys(type.fields)
+			.sort()) {
+			const ref = type.fields[field]!
+			if (ref.type !== 'ref' || !lists.has(ref.list))
+				continue
+			for (const slot of slots)
+				matchesOf(`${name}#${slot.variables[field]}`, variableLinear(slot.variables[field]!), variables[slot.variables[field]!]!, ref.list, variableLinear(slot.present), ['nouns', name])
+		}
+	}
+	/**
+	 * 識別值不重複：存在的筆照識別值嚴格遞增排。結果和筆的順序無關（`sum`、`count`、量詞、`unionOver`、`intersectOver` 都是），所以只看
+	 * 排好的順序不會漏掉反例。範圍有限時只限制存在的筆（big-M）；只有一端有界時往沒有界的方向排，不存在的筆也照排，一定排得下。
+	 */
+	function increasing(previous: Slot, slot: Slot, identity: string): LinearFormula {
+		const [a, b] = [variableLinear(previous.variables[identity]!), variableLinear(slot.variables[identity]!)]
+		const bounds = variables[previous.variables[identity]!]!
+		if (bounds.min !== undefined && bounds.max !== undefined) {
+			const span = bounds.max - bounds.min + 1n
+			// b − a − span × present ≥ 1 − span：存在時 b ≥ a + 1，不存在時永遠成立。
+			return lessOrEqual(constantLinear(1n - span), addLinear(addLinear(b, a, -1n), variableLinear(slot.present), -span))
+		}
+		return bounds.max === undefined ? lessThan(a, b) : lessThan(b, a)
+	}
+
 	// 照「被引用的先」的順序翻，引用的地方直接查表。
 	for (const key of compiled.order) {
 		if (!keys.has(key))

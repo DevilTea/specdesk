@@ -18,7 +18,7 @@ import { compileAnchorAssume, ruleCompositionFindings, worldResources, type SetO
 import { expressionReferences, inlineEnumValues, ruleDefinitions, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings, SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
-import { nounTypeElements, setOfIssue, setReferences } from './noun-type'
+import { nounTypeElements, refIssue, refReferences, setOfIssue, setReferences } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
@@ -96,6 +96,11 @@ export const EXAMPLES_REF_RELATIONS: Readonly<Record<ExamplesReference['kind'], 
  * 只看幾個資源的驗證讀到集合名詞時一起讀 `of` 指的 enum 名詞（`followedRelations`），值域才和整個 Workspace 的驗證相同。
  */
 export const NOUN_SET_OF_RELATION = 'type.setOf'
+/**
+ * list 的 ref 欄位 → 它指到的 list 名詞（D467 (2)、D468 (3)）：`type.ref`，結構性引用，存在、種類和軟刪除由名詞的檢查（`noun.ref_*`）報。只看幾個資源的驗證讀到
+ * 有 ref 的 list 名詞時一起讀它指到的名詞（`followedRelations`，遞移），型別才解析得到，結果和整個 Workspace 的驗證相同。
+ */
+export const NOUN_REF_RELATION = 'type.ref'
 export const EXPRESSION_SET_OF_RELATION = 'expression.setOf'
 
 /**
@@ -230,6 +235,8 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 		for (const element of nounTypeElements(data.type)) elements.push({ id: element.id, kind: element.kind === 'field' ? 'nounField' : 'enumValue', path: element.path })
 		for (const reference of setReferences(data.type))
 			references.push({ path: reference.path, relation: NOUN_SET_OF_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
+		for (const reference of refReferences(data.type))
+			references.push({ path: reference.path, relation: NOUN_REF_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
 		const definedBy = definedByOf(data)
 		if (definedBy) references.push({ path: `/${DEFINED_BY_FIELD}/${definedBy.kind}`, relation: NOUN_DEFINED_BY_RELATION, category: 'structural', target: definedBy.target, resolvedBy: 'contributor', element: true })
 	}
@@ -541,6 +548,24 @@ function setOfFindings(resource: IndexedResource, index: DerivedIndex): readonly
 	return found
 }
 
+/**
+ * list 的 ref 欄位的 `list`（D467 (2)，11 §2）：要指到有識別欄位的 list 名詞。指到不存在的資源（`noun.ref_missing`）、不是名詞、不是 list 或沒有識別欄位的名詞
+ * （`noun.ref_kind`）是 B 級的資料不一致（D472）：error，擋 merge 和 G2；這個名詞本身已刪除時只警告（D483）。指到已刪除的 list 名詞是 warning（`noun.ref_deleted`，
+ * D110）。指錯時這個名詞在公式裡當成沒有型別（`expression-world.ts`）。
+ */
+function refFindings(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
+	const found: ValidationDiagnostic[] = []
+	const holderDeleted = resourceDeleted(index, resource)
+	for (const reference of refReferences(resource.data.type)) {
+		const target = setOfTarget(index, reference.target)
+		const problem = refIssue(reference.target, target)
+		const at = { path: reference.path, file: resource.file, node: resource.id, target: reference.target }
+		if (problem) found.push({ level: holderDeleted ? 'warning' : 'error', code: target ? 'noun.ref_kind' : 'noun.ref_missing', message: problem, ...at })
+		else if (target?.deleted && !holderDeleted) found.push({ level: 'warning', code: 'noun.ref_deleted', message: `list names the list noun ${reference.target}, which is deleted; the ref keeps its type, but restore the noun or point list at a live list noun (D110, D467).`, ...at })
+	}
+	return found
+}
+
 const DEFINED_BY_LABEL: Readonly<Record<string, string>> = Object.freeze({ formula: 'a formula', predicate: 'a predicate', output: 'a decision table output' })
 
 /**
@@ -598,7 +623,7 @@ function setOfTarget(index: DerivedIndex, id: string): SetOfTarget | undefined {
 /** 各種語意節點自己的檢查（B 級的資料不一致另外由 {@link dataInconsistencyFindings} 報，每一種都有）。 */
 const SEMANTIC_CHECKS: Readonly<Partial<Record<SemanticResourceKind, SemanticCheck>>> = Object.freeze({
 	rule: (resource, index, context) => checkRule(resource, index, context),
-	noun: async (resource, index) => [...idLikeFindings(resource, index, 'noun'), ...setOfFindings(resource, index), ...definedByFindings(resource, index)],
+	noun: async (resource, index) => [...idLikeFindings(resource, index, 'noun'), ...setOfFindings(resource, index), ...refFindings(resource, index), ...definedByFindings(resource, index)],
 	feature: async (resource, index) => checkFeatureHints(resource, index),
 	scenario: async (resource, index, context) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario'), ...await checkScenarioExamples(resource, index, context)],
 })
@@ -627,7 +652,7 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		...(kind === 'rule' ? { referrerSource: true } : {}),
 		...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
 		...(kind === 'rule' || kind === 'noun' || kind === 'scenario' ? { elementSource: true } : {}),
-		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION, NOUN_DEFINED_BY_RELATION] } : {}),
+		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION, NOUN_REF_RELATION, NOUN_DEFINED_BY_RELATION] } : {}),
 		...(kind === 'rule' ? { followedRelations: [EXPRESSION_SET_OF_RELATION] } : {}),
 		// Feature 的關鍵情境（D460）：只看幾個資源的驗證寫到 Feature 時，一起讀關鍵情境的 Scenario `demonstrates` 的 Rule（看它們的 `parent`）。
 		...(kind === 'feature' ? { targetReferences: FEATURE_TARGET_REFERENCES } : {}),
