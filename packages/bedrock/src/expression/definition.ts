@@ -1,18 +1,26 @@
 import type { DeepReadonly, SourcePath } from '../core/types'
 import type { Unit } from '../core/unit'
+import type { TimeKind } from './time'
 import type { ExpressionComparisonSite, ExpressionDefinition, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionFormula, ExpressionLimits, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { divideUnits, formatUnit, multiplyUnits, sameUnit } from '../core/unit'
 import { exact } from './arithmetic'
 import { diagnostic, readLimits, readShape } from './shape'
+import { numericLiteral } from './time'
 
-/** 靜態型別：數值統一成 number，帶整數旗標、小數位數、幣別和單位（沒有單位是無量綱）。 */
+/**
+ * 靜態型別：數值統一成 number，帶整數旗標、小數位數、幣別和單位（沒有單位是無量綱）；duration、instant 是帶 `time` 的數值
+ * （秒數，D465）。text 是不透明的一行文字，set 是 enum 值的集合（`values` 是可以放進集合的值）。
+ */
 export type StaticType
 	= | { kind: 'boolean' }
-		| { kind: 'number', integer: boolean, scale: number, currency?: string, unit?: Unit }
+		| { kind: 'number', integer: boolean, scale: number, currency?: string, unit?: Unit, time?: TimeKind }
 		/** `branches`：`if` 合起來的 enum 時，每一支（巢狀的 `if` 展開）的值；比較時每一支分別和另一邊檢查。 */
 		| { kind: 'enum', values: readonly string[], branches?: readonly (readonly string[])[] }
+		| { kind: 'text' }
+		| { kind: 'set', values: readonly string[] }
 type NumberType = Extract<StaticType, { kind: 'number' }>
 type EnumType = Extract<StaticType, { kind: 'enum' }>
+type SetType = Extract<StaticType, { kind: 'set' }>
 
 declare const validatedBrand: unique symbol
 /** 驗證過的 definition 的 handle；只有 `defineExpression` 能產生。 */
@@ -67,6 +75,13 @@ interface Context {
 	readonly dimensions: Map<string, ComparisonDimension>
 }
 
+/** duration 的型別：秒數有 `scale` 位小數。 */
+function duration(scale: number): NumberType {
+	return { kind: 'number', integer: scale === 0, scale, time: 'duration' }
+}
+
+const INSTANT: NumberType = Object.freeze({ kind: 'number', integer: true, scale: 0, time: 'instant' })
+
 /** 型別宣告換成靜態型別。 */
 export function staticOf(type: ExpressionScalarType): StaticType {
 	switch (type.type) {
@@ -74,6 +89,14 @@ export function staticOf(type: ExpressionScalarType): StaticType {
 			return { kind: 'boolean' }
 		case 'enum':
 			return { kind: 'enum', values: type.values }
+		case 'text':
+			return { kind: 'text' }
+		case 'set':
+			return { kind: 'set', values: type.values }
+		case 'duration':
+			return duration(type.scale ?? 0)
+		case 'instant':
+			return INSTANT
 		default:
 			return {
 				kind: 'number',
@@ -88,8 +111,15 @@ export function staticOf(type: ExpressionScalarType): StaticType {
 function describe(type: StaticType): string {
 	if (type.kind !== 'number')
 		return type.kind
+	if (type.time)
+		return type.time
 	const kind = type.currency ? `money ${type.currency}` : type.integer ? 'integer' : 'decimal'
 	return type.unit ? `${kind} in ${formatUnit(type.unit)}` : kind
+}
+
+/** 沒有幣別、單位，也不是時間的數值：duration 只能乘除這種數值（D465）。 */
+function plainNumber(type: NumberType): boolean {
+	return !type.currency && !type.unit && !type.time
 }
 
 function numeric(type: StaticType | undefined, path: SourcePath, context: Context): type is NumberType {
@@ -109,8 +139,15 @@ function sameCurrency(a: NumberType, b: NumberType, path: SourcePath, context: C
 	return false
 }
 
-/** 加減、比較、min、max、if 的兩支、in 的選項和宣告的型別：同幣別，也要同單位（沒有隱含的換算，D359）。 */
+/**
+ * 加減、比較、min、max、if 的兩支、in 的選項和宣告的型別：同樣是（或不是）duration、instant（D465），同幣別，也要同單位（沒有
+ * 隱含的換算，D359）。
+ */
 function sameDimension(a: NumberType, b: NumberType, path: SourcePath, context: Context): boolean {
+	if (a.time !== b.time) {
+		context.issues.push(diagnostic('TYPE_MISMATCH', path, `Cannot combine ${describe(a)} with ${describe(b)}`))
+		return false
+	}
 	if (!sameCurrency(a, b, path, context))
 		return false
 	if (sameUnit(a.unit, b.unit))
@@ -129,6 +166,14 @@ function literalType(literal: ExpressionLiteral): StaticType {
 			return { kind: 'boolean' }
 		case 'enum':
 			return { kind: 'enum', values: [literal.value] }
+		case 'text':
+			return { kind: 'text' }
+		case 'set':
+			return { kind: 'set', values: literal.values }
+		case 'duration':
+			return duration(exact(numericLiteral(literal)).scale)
+		case 'instant':
+			return INSTANT
 		default:
 			return withUnit({ kind: 'number', integer: literal.type === 'integer', scale: exact(literal.value).scale, ...(literal.type === 'money' ? { currency: literal.currency } : {}) }, literal.unit)
 	}
@@ -144,8 +189,12 @@ function merge(a: StaticType, b: StaticType, path: SourcePath, context: Context)
 	if (a.kind === 'number' && b.kind === 'number') {
 		if (!sameDimension(a, b, path, context))
 			return undefined
-		return withUnit({ kind: 'number', integer: a.integer && b.integer, scale: Math.max(a.scale, b.scale), ...(a.currency ? { currency: a.currency } : {}) }, a.unit)
+		return withUnit({ kind: 'number', integer: a.integer && b.integer, scale: Math.max(a.scale, b.scale), ...(a.currency ? { currency: a.currency } : {}), ...(a.time ? { time: a.time } : {}) }, a.unit)
 	}
+	if (a.kind === 'set' && b.kind === 'set')
+		return { kind: 'set', values: [...new Set([...a.values, ...b.values])] }
+	if (a.kind === 'text' && b.kind === 'text')
+		return a
 	if (a.kind === 'enum' && b.kind === 'enum') {
 		// if 的兩支一律取聯集，不在 if 報錯（由公式宣告的型別檢查）；記下每一支，比較時每一支分別和另一邊檢查。
 		return { kind: 'enum', values: [...new Set([...a.values, ...b.values])], branches: [...branchesOf(a), ...branchesOf(b)] }
@@ -156,8 +205,43 @@ function merge(a: StaticType, b: StaticType, path: SourcePath, context: Context)
 	return undefined
 }
 
+/**
+ * 時間的加減（D465）：instant − instant 是 duration；instant ± duration 是 instant；duration ± duration 是 duration。instant 是整數秒，
+ * 所以和它加減的 duration 也要是整數秒（`scale` 0，不是的先 `round`）。其他組合是型別錯誤。
+ */
+function timeSum(node: Extract<ExpressionNode, { op: 'add' | 'sub' }>, a: NumberType, b: NumberType, path: SourcePath, context: Context): StaticType | undefined {
+	const kinds = `${a.time ?? 'number'} ${node.op} ${b.time ?? 'number'}`
+	if (kinds === 'duration add duration' || kinds === 'duration sub duration')
+		return duration(Math.max(a.scale, b.scale))
+	if (kinds === 'instant sub instant')
+		return duration(0)
+	if (kinds === 'instant add duration' || kinds === 'duration add instant' || kinds === 'instant sub duration') {
+		if (a.scale > 0 || b.scale > 0)
+			return void context.issues.push(diagnostic('SCALE_MISMATCH', path, 'An instant is whole seconds; round the duration to scale 0 before adding it to an instant'))
+		return INSTANT
+	}
+	return void context.issues.push(diagnostic('TYPE_MISMATCH', path, node.op === 'add' ? `Cannot add ${describe(a)} and ${describe(b)}` : `Cannot subtract ${describe(b)} from ${describe(a)}`))
+}
+
+/**
+ * 時間的乘除（D465）：duration 乘除沒有幣別、單位的數值是 duration，duration ÷ duration 是沒有單位的數值；scale 照乘除的規則。
+ * instant 不能乘除，duration 不和帶單位、幣別的數值混用。
+ */
+function timeProduct(node: Extract<ExpressionNode, { op: 'mul' | 'div' }>, a: NumberType, b: NumberType, path: SourcePath, context: Context): StaticType | undefined {
+	const scale = node.scale ?? a.scale + b.scale
+	if (node.op === 'mul' && ((a.time === 'duration' && plainNumber(b)) || (b.time === 'duration' && plainNumber(a))))
+		return duration(scale)
+	if (node.op === 'div' && a.time === 'duration' && plainNumber(b))
+		return duration(scale)
+	if (node.op === 'div' && a.time === 'duration' && b.time === 'duration')
+		return { kind: 'number', integer: scale === 0, scale }
+	return void context.issues.push(diagnostic('TYPE_MISMATCH', path, `Cannot ${node.op === 'mul' ? 'multiply' : 'divide'} ${describe(a)} by ${describe(b)}; a duration is multiplied or divided by a number without currency or unit, or divided by a duration`))
+}
+
 /** 乘除的結果：幣別照 money 的規則，單位把指數相加減（D359）；scale 沒有指定時是兩邊相加。 */
 function product(node: Extract<ExpressionNode, { op: 'mul' | 'div' }>, a: NumberType, b: NumberType, path: SourcePath, context: Context): StaticType | undefined {
+	if (a.time || b.time)
+		return timeProduct(node, a, b, path, context)
 	let currency: string | undefined
 	if (node.op === 'mul') {
 		if (a.currency && b.currency)
@@ -216,7 +300,11 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 		case 'add':
 		case 'sub': {
 			const [a, b] = node.args.map((arg, index) => infer(arg, [...path, 'args', index], scope, context))
-			if (!numeric(a, [...path, 'args', 0], context) || !numeric(b, [...path, 'args', 1], context) || !sameDimension(a, b, path, context))
+			if (!numeric(a, [...path, 'args', 0], context) || !numeric(b, [...path, 'args', 1], context))
+				return undefined
+			if (a.time || b.time)
+				return timeSum(node, a, b, path, context)
+			if (!sameDimension(a, b, path, context))
 				return undefined
 			return withUnit({ kind: 'number', integer: a.integer && b.integer, scale: Math.max(a.scale, b.scale), ...(a.currency ? { currency: a.currency } : {}) }, a.unit)
 		}
@@ -231,6 +319,10 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 			const a = infer(node.arg, [...path, 'arg'], scope, context)
 			if (!numeric(a, [...path, 'arg'], context))
 				return undefined
+			if (a.time === 'instant')
+				return void context.issues.push(diagnostic('TYPE_MISMATCH', [...path, 'arg'], 'An instant is already whole seconds; round a duration instead'))
+			if (a.time === 'duration')
+				return duration(node.scale)
 			return withUnit({ kind: 'number', integer: node.scale === 0 && !a.currency, scale: node.scale, ...(a.currency ? { currency: a.currency } : {}) }, a.unit)
 		}
 		case 'min':
@@ -264,9 +356,44 @@ function infer(node: ExpressionNode, path: SourcePath, scope: Scope, context: Co
 			const of = infer(node.of, [...path, 'of'], inner, context)
 			if (!where || !numeric(of, [...path, 'of'], context))
 				return undefined
+			if (of.time === 'instant')
+				return void context.issues.push(diagnostic('TYPE_MISMATCH', [...path, 'of'], 'Cannot add instants; sum durations instead'))
 			return of
 		}
+		case 'union':
+		case 'intersect':
+		case 'difference': {
+			const [a, b] = node.args.map((arg, index) => infer(arg, [...path, 'args', index], scope, context))
+			if (!isSet(a, [...path, 'args', 0], context) || !isSet(b, [...path, 'args', 1], context) || !setsOverlap(a, b, path, context))
+				return undefined
+			return { kind: 'set', values: [...new Set([...a.values, ...b.values])] }
+		}
+		case 'count': {
+			const a = infer(node.arg, [...path, 'arg'], scope, context)
+			return isSet(a, [...path, 'arg'], context) ? { kind: 'number', integer: true, scale: 0 } : undefined
+		}
 	}
+}
+
+function isSet(type: StaticType | undefined, path: SourcePath, context: Context): type is SetType {
+	if (type === undefined)
+		return false
+	if (type.kind !== 'set') {
+		context.issues.push(diagnostic('TYPE_MISMATCH', path, `Expected a set, found ${describe(type)}`))
+		return false
+	}
+	return true
+}
+
+/**
+ * 兩個集合的運算（聯集、交集、差集、子集合）：兩邊可以放的值要有交集，沒有交集時是不同 enum 的集合，是型別錯誤（D466，和 enum
+ * 的比較同一條規則，D375）。空的集合字面值沒有值，和任何集合都可以運算。
+ */
+function setsOverlap(a: SetType, b: SetType, path: SourcePath, context: Context): boolean {
+	if (a.values.length === 0 || b.values.length === 0 || a.values.some(value => b.values.includes(value)))
+		return true
+	context.issues.push(diagnostic('TYPE_MISMATCH', path, `No value of set {${a.values.join(', ')}} is a value of set {${b.values.join(', ')}}`))
+	return false
 }
 
 /** 一個 enum 型別的每一支：`if` 合起來的是它記下的每一支，其他的是它自己。 */
@@ -293,14 +420,18 @@ function overlapping(a: EnumType, b: EnumType, path: SourcePath, context: Contex
 	return failures.length === 0
 }
 
+/**
+ * 比較的兩邊：數值同類（包括同樣是 duration 或 instant）、同幣別、同單位；enum 的值要有交集；boolean、text 只能比相等。集合
+ * 不能直接比（D466 只有包含、子集合和是否為空），兩個集合相等寫成兩個方向的 `subset`。
+ */
 function comparable(a: StaticType, b: StaticType, ordered: boolean, path: SourcePath, context: Context): boolean {
 	if (a.kind === 'number' && b.kind === 'number')
 		return sameDimension(a, b, path, context)
 	if (!ordered && a.kind === 'enum' && b.kind === 'enum')
 		return overlapping(a, b, path, context)
-	if (!ordered && a.kind === b.kind)
+	if (!ordered && a.kind === b.kind && a.kind !== 'set')
 		return true
-	context.issues.push(diagnostic('TYPE_MISMATCH', path, ordered ? `Cannot order ${describe(a)} and ${describe(b)}` : `Cannot compare ${describe(a)} with ${describe(b)}`))
+	context.issues.push(diagnostic('TYPE_MISMATCH', path, a.kind === 'set' || b.kind === 'set' ? 'Sets are compared with subset, contains and isEmpty' : ordered ? `Cannot order ${describe(a)} and ${describe(b)}` : `Cannot compare ${describe(a)} with ${describe(b)}`))
 	return false
 }
 
@@ -319,10 +450,31 @@ function checkPredicate(node: ExpressionPredicate, path: SourcePath, scope: Scop
 		case 'in': {
 			const left = infer(node.args[0], [...path, 'args', 0], scope, context)
 			const options = node.args[1].map((arg, index) => infer(arg, [...path, 'args', 1, index], scope, context))
+			// text 只能比 eq、neq（D467 (1)），集合用 contains（D466）。
+			if (left?.kind === 'text' || left?.kind === 'set') {
+				context.issues.push(diagnostic('TYPE_MISMATCH', [...path, 'args', 0], left.kind === 'text' ? 'Text is compared with eq and neq' : 'Sets are compared with subset, contains and isEmpty'))
+				return false
+			}
 			if (left?.kind === 'number')
 				context.sides.set(JSON.stringify(path), [left.scale, left.scale])
 			return Boolean(left && options.every((option, index) => option && comparable(left, option, false, [...path, 'args', 1, index], context)))
 		}
+		case 'contains': {
+			const [set, element] = node.args.map((arg, index) => infer(arg, [...path, 'args', index], scope, context))
+			if (!isSet(set, [...path, 'args', 0], context) || element === undefined)
+				return false
+			if (element.kind !== 'enum') {
+				context.issues.push(diagnostic('TYPE_MISMATCH', [...path, 'args', 1], `Expected an enum value, found ${describe(element)}`))
+				return false
+			}
+			return set.values.length === 0 || overlapping({ kind: 'enum', values: set.values }, element, path, context)
+		}
+		case 'subset': {
+			const [a, b] = node.args.map((arg, index) => infer(arg, [...path, 'args', index], scope, context))
+			return isSet(a, [...path, 'args', 0], context) && isSet(b, [...path, 'args', 1], context) && setsOverlap(a, b, path, context)
+		}
+		case 'isEmpty':
+			return isSet(infer(node.args[0], [...path, 'args', 0], scope, context), [...path, 'args', 0], context)
 		case 'all':
 		case 'any':
 			return node.args.map((arg, index) => checkPredicate(arg, [...path, 'args', index], scope, context))
@@ -333,7 +485,7 @@ function checkPredicate(node: ExpressionPredicate, path: SourcePath, scope: Scop
 			const [a, b] = node.args.map((arg, index) => infer(arg, [...path, 'args', index], scope, context))
 			if (!a || !b || !comparable(a, b, node.op !== 'eq' && node.op !== 'neq', path, context))
 				return false
-			context.comparisons.push({ path, operator: node.op, operand: a.kind, ...(a.kind === 'number' ? { scale: Math.max(a.scale, (b as NumberType).scale) } : {}), perItem: scope.fields !== undefined })
+			context.comparisons.push({ path, operator: node.op, operand: a.kind as ExpressionComparisonSite['operand'], ...(a.kind === 'number' ? { scale: Math.max(a.scale, (b as NumberType).scale), ...(a.time ? { time: a.time } : {}) } : {}), perItem: scope.fields !== undefined })
 			if (a.kind === 'number') {
 				context.sides.set(JSON.stringify(path), [a.scale, (b as NumberType).scale])
 				context.dimensions.set(JSON.stringify(path), { ...(a.currency === undefined ? {} : { currency: a.currency }), ...(a.unit === undefined ? {} : { unit: a.unit }) })
@@ -362,7 +514,8 @@ function fits(inferred: StaticType, declared: StaticType, path: SourcePath, cont
 	if (declared.kind === 'number' && inferred.kind === 'number') {
 		if (!sameDimension(inferred, declared, path, context))
 			return false
-		if (declared.integer && !inferred.integer) {
+		// duration 的整數秒由下面的小數位數檢查（SCALE_MISMATCH）。
+		if (declared.integer && !inferred.integer && !declared.time) {
 			context.issues.push(diagnostic('TYPE_MISMATCH', path, 'The expression is not an integer; round it to scale 0'))
 			return false
 		}
@@ -372,11 +525,11 @@ function fits(inferred: StaticType, declared: StaticType, path: SourcePath, cont
 		}
 		return true
 	}
-	if (declared.kind === 'enum' && inferred.kind === 'enum') {
+	if ((declared.kind === 'enum' && inferred.kind === 'enum') || (declared.kind === 'set' && inferred.kind === 'set')) {
 		const extra = inferred.values.filter(value => !declared.values.includes(value))
 		if (extra.length === 0)
 			return true
-		context.issues.push(diagnostic('TYPE_MISMATCH', path, `Values not in the declared enum: ${extra.join(', ')}`))
+		context.issues.push(diagnostic('TYPE_MISMATCH', path, `Values not in the declared ${declared.kind}: ${extra.join(', ')}`))
 		return false
 	}
 	if (declared.kind === inferred.kind)

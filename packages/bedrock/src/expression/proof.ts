@@ -11,7 +11,8 @@ import type { DeepReadonly, SourcePath } from '../core/types'
 import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { RangeAnalysis, ValueRange } from './ranges'
-import type { ExpressionDiagnostic, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionValueType } from './types'
+import type { NumericExpressionType } from './time'
+import type { ExpressionDiagnostic, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionScalarType, ExpressionValueType } from './types'
 import { canonicalDecimal } from '../core/lattice'
 import { allOf, conjunction, formulaSize, negate, solveIntegerFormula } from '../core/linear-integer'
 import { compare, exact, format } from './arithmetic'
@@ -20,6 +21,7 @@ import { deriveProperty } from './derive'
 import { evaluateExpression, evaluateExpressionProperty } from './evaluation'
 import { encodeExpression, Unsupported } from './linear'
 import { analyzeRanges } from './ranges'
+import { numericBound, shownNumber, timeOf } from './time'
 
 /**
  * 要證明的主張；`assume` 是前提（一個 Predicate 的名稱），只看前提求值成功而且成立的輸入。
@@ -76,11 +78,17 @@ export type ExpressionProofResult
 		| { status: 'counterexample', method: ExpressionProofMethod, inputs: ExpressionInputs }
 		| { status: 'incomplete', reason: ExpressionProofIncompleteReason, method?: ExpressionProofMethod, diagnostics: readonly ExpressionDiagnostic[] }
 
-/** 值域：數值是閉區間（正規的十進位字串，沒有寫的一端是無界），boolean 是可能的真假，enum 是可能的值。 */
+/**
+ * 值域：數值是閉區間（正規的十進位字串，沒有寫的一端是無界），duration、instant 的兩端寫 ISO 8601，boolean 是可能的真假，
+ * enum 是可能的值，text 是可能的值（知道時才有），集合是可以放進去的值。
+ */
 export type ExpressionValueRange
 	= | { type: 'number', min?: string, max?: string }
+		| { type: 'duration' | 'instant', min?: string, max?: string }
 		| { type: 'boolean', mayBeTrue: boolean, mayBeFalse: boolean }
 		| { type: 'enum', values: readonly string[] }
+		| { type: 'text', values?: readonly string[] }
+		| { type: 'set', values: readonly string[] }
 
 export type ExpressionRangesResult
 	= | { success: true, formulas: Readonly<Record<string, ExpressionValueRange>>, predicates: Readonly<Record<string, { mayBeTrue: boolean, mayBeFalse: boolean }>> }
@@ -135,12 +143,18 @@ function decimal(value: Exact): string {
 	return canonicalDecimal(format(value, value.scale))
 }
 
-function shown(range: ValueRange): ExpressionValueRange {
-	if (range.kind === 'number')
-		return { type: 'number', ...(range.lower ? { min: decimal(range.lower) } : {}), ...(range.upper ? { max: decimal(range.upper) } : {}) }
+function shown(range: ValueRange, type: ExpressionScalarType): ExpressionValueRange {
+	if (range.kind === 'number') {
+		const time = timeOf(type)
+		// instant 的公式求得出值時一定在能寫的範圍裡（refined 的值域和宣告的範圍取交集）。
+		const end = (value: Exact): string => shownNumber(time, decimal(value))!
+		return { type: time ?? 'number', ...(range.lower ? { min: end(range.lower) } : {}), ...(range.upper ? { max: end(range.upper) } : {}) }
+	}
 	if (range.kind === 'boolean')
 		return { type: 'boolean', mayBeTrue: range.mayBeTrue, mayBeFalse: range.mayBeFalse }
-	return { type: 'enum', values: range.values }
+	if (range.kind === 'text')
+		return { type: 'text', ...(range.values ? { values: range.values } : {}) }
+	return { type: range.kind, values: range.values }
 }
 
 /**
@@ -154,7 +168,7 @@ export function analyzeExpressionRanges(handle: ValidatedExpressionDefinition): 
 	const analysis = rangesOf(compiled, 'refined')
 	const formulas: Record<string, ExpressionValueRange> = Object.create(null)
 	for (const [name, formula] of analysis.formulas)
-		formulas[name] = shown(formula.value)
+		formulas[name] = shown(formula.value, compiled.definition.formulas![name]!.type as ExpressionScalarType)
 	const predicates: Record<string, { mayBeTrue: boolean, mayBeFalse: boolean }> = Object.create(null)
 	for (const [name, { range }] of analysis.predicates)
 		predicates[name] = { mayBeTrue: range.mayBeTrue, mayBeFalse: range.mayBeFalse }
@@ -241,9 +255,15 @@ export function defaultInput(type: DeepReadonly<ExpressionValueType>): Expressio
 		case 'enum':
 			return type.values[0]!
 		case 'list':
+		case 'set':
 			return []
-		default:
-			return canonicalDecimal(type.min !== undefined && compare(exact(type.min), exact('0')) > 0 ? type.min : type.max !== undefined && compare(exact(type.max), exact('0')) < 0 ? type.max : '0')
+		case 'text':
+			return ''
+		default: {
+			const min = numericBound(type as NumericExpressionType, 'min')
+			const max = numericBound(type as NumericExpressionType, 'max')
+			return shownNumber(timeOf(type), min !== undefined && compare(exact(min), exact('0')) > 0 ? min : max !== undefined && compare(exact(max), exact('0')) < 0 ? max : '0')!
+		}
 	}
 }
 

@@ -13,9 +13,11 @@
 // - `P#reached`：`holds` 求得出值（不論真假），用來問「有沒有輸入走得到 `holds`」。
 import type { SourcePath } from '../core/types'
 import type { CompiledExpression } from './definition'
+import type { NumericExpressionType } from './time'
 import type { ExpressionDefinition, ExpressionFormula, ExpressionListMap, ExpressionLiteral, ExpressionNode, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionScalarType } from './types'
 import { canonicalDecimal } from '../core/lattice'
 import { compileExpression } from './definition'
+import { isNumericType } from './time'
 
 export interface DerivedProperty {
 	/** 多了改寫出來的公式和 Predicate 的定義。 */
@@ -42,8 +44,10 @@ function isMap(entry: ExpressionNode | ExpressionListMap): entry is ExpressionLi
 	return 'op' in entry && entry.op === 'map'
 }
 
-/** 欄位範圍的一端寫成和欄位同型別的字面值。 */
-function boundLiteral(type: Exclude<ExpressionScalarType, { type: 'boolean' | 'enum' }>, bound: string): ExpressionNode {
+/** 欄位範圍的一端寫成和欄位同型別的字面值（時間的範圍本來就是 ISO 8601 的字面值）。 */
+function boundLiteral(type: NumericExpressionType, bound: string): ExpressionNode {
+	if (type.type === 'duration' || type.type === 'instant')
+		return { literal: { type: type.type, value: bound } }
 	const value = canonicalDecimal(bound)
 	const unit = type.unit === undefined ? {} : { unit: type.unit }
 	const literal: ExpressionLiteral = type.type === 'money'
@@ -89,8 +93,12 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 			case 'sub':
 			case 'mul':
 			case 'div':
+			case 'union':
+			case 'intersect':
+			case 'difference':
 				return { ...value, args: [node(value.args[0], mode), node(value.args[1], mode)] }
 			case 'round':
+			case 'count':
 				return { ...value, arg: node(value.arg, mode) }
 			case 'min':
 			case 'max':
@@ -116,6 +124,8 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 				return { op: value.op, args: value.args.map(arg => predicate(arg, mode)) }
 			case 'not':
 				return { op: 'not', args: [predicate(value.args[0], mode)] }
+			case 'isEmpty':
+				return { op: 'isEmpty', args: [node(value.args[0], mode)] }
 			default:
 				return { op: value.op, args: [node(value.args[0], mode), node(value.args[1], mode)] }
 		}
@@ -142,7 +152,8 @@ export function deriveProperty(compiled: CompiledExpression, name: string): Deri
 		for (const field of Object.keys(entry.set)
 			.sort()) {
 			const target = type.fields[field]! as ExpressionScalarType
-			if (target.type === 'boolean' || target.type === 'enum')
+			// 範圍只有數值有。text 的 `maxLength` 不在這裡排除：證明看的輸入只會更多，證得出來的照樣成立，找到的反例由求值器確認。
+			if (!isNumericType(target))
 				continue
 			if (target.min !== undefined)
 				outside.push({ op: 'lt', args: [entry.set[field]!, boundLiteral(target, target.min)] })

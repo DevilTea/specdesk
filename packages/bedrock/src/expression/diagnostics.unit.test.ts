@@ -54,7 +54,7 @@ describe('type shapes', () => {
 		[{ type: 'list', fields: { a: { type: 'boolean' } }, extra: 1 }, 'SHAPE_INVALID [] Expected a list with fields and an optional maxItems'],
 		[{ type: 'list' }, 'SHAPE_INVALID [] Expected a list with fields and an optional maxItems'],
 		[{ type: 'enum', values: [' '] }, 'SHAPE_INVALID [] Invalid enum type'],
-		[{ type: 'text' }, 'SHAPE_INVALID [] Invalid text type'],
+		[{ type: 'string' }, 'SHAPE_INVALID [] Invalid string type'],
 	])('rejects the type %j', (input, expected) => {
 		expect(shape(input, 'type'))
 			.toEqual([expected])
@@ -100,7 +100,7 @@ describe('literal and expression shapes', () => {
 		[{ literal: { type: 'money', currency: 'tw', value: '1' } }, ['SHAPE_INVALID ["literal"] Invalid money literal']],
 		[{ literal: { type: 'money', currency: 'TWD', value: 1 } }, ['NUMBER_INVALID ["literal","value"] Expected a decimal string']],
 		[{ literal: { type: 'integer', value: '1', unit: { kg: 0 } } }, ['UNIT_INVALID ["literal","unit"] Exponents are nonzero integers: "kg"']],
-		[{ literal: { type: 'text', value: 'x' } }, ['SHAPE_INVALID ["literal"] Invalid text literal']],
+		[{ literal: { type: 'string', value: 'x' } }, ['SHAPE_INVALID ["literal"] Invalid string literal']],
 		[1, ['SHAPE_INVALID [] Expected an expression']],
 		[{ literal: { type: 'integer', value: '1' }, extra: 1 }, ['SHAPE_INVALID [] Unexpected fields next to literal']],
 		[{ noun: 1 }, ['SHAPE_INVALID [] Expected { noun: <name> }']],

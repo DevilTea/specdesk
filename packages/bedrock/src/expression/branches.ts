@@ -64,6 +64,7 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 			return
 		switch (value.op) {
 			case 'round':
+			case 'count':
 				return node(value.arg, [...path, 'arg'], route)
 			case 'if':
 				visit.branch?.({ path, condition: value.condition, route })
@@ -91,6 +92,11 @@ export function routesIn(root: ExpressionNode | ExpressionPredicate, base: Sourc
 					.map(earlier => value.op === 'all' ? earlier : not(earlier)))))
 			case 'not':
 				return predicate(value.args[0], [...path, 'args', 0], route)
+			case 'contains':
+			case 'subset':
+			case 'isEmpty':
+				// 集合的運算不是比較，沒有切換點。
+				return value.args.forEach((arg, index) => node(arg, [...path, 'args', index], route))
 			case 'in':
 				node(value.args[0], [...path, 'args', 0], route)
 				// 比中了就不再求後面的選項。

@@ -44,7 +44,7 @@ describe('checkExpressionShape', () => {
 			.toEqual([['NUMBER_INVALID', ['args', 1, 'literal', 'value']]])
 		expect(codes({ type: 'decimal', scale: 2, unit: 'kg' }, 'type'))
 			.toEqual([['UNIT_INVALID', ['unit']]])
-		expect(codes({ type: 'list', fields: { Bad: { type: 'boolean' }, snake_case: { type: 'boolean' }, ok: { type: 'text' } } }, 'type'))
+		expect(codes({ type: 'list', fields: { Bad: { type: 'boolean' }, snake_case: { type: 'boolean' }, ok: { type: 'string' } } }, 'type'))
 			.toEqual([['NAME_INVALID', ['fields', 'Bad']], ['NAME_INVALID', ['fields', 'snake_case']], ['SHAPE_INVALID', ['fields', 'ok']]])
 	})
 

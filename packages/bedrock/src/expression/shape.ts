@@ -6,6 +6,7 @@ import { onLattice } from '../core/lattice'
 import { isCurrency, isEnumValue, isScale, MAX_SCALE } from '../core/scalar'
 import { storedUnitProblem } from '../core/unit'
 import { compare, exact } from './arithmetic'
+import { secondsOf } from './time'
 
 /** 預設上限。 */
 export const DEFAULT_EXPRESSION_LIMITS: Readonly<ExpressionLimits> = Object.freeze({ maxNodes: 10_000, maxDepth: 64, maxWork: 1_000_000, maxListItems: 10_000, maxDigits: 1_000 })
@@ -128,6 +129,43 @@ function range(value: Data, path: SourcePath, context: Context, lattice: number)
 	return ok
 }
 
+/**
+ * 時間型別範圍的兩端（D465）：duration 是 ISO 8601 的期間、要落在 `scale` 的格點上，instant 是 ISO 8601 的 UTC 時間；`min` 不能
+ * 晚於（大於）`max`。
+ */
+function timeRange(value: Data, path: SourcePath, context: Context, kind: 'duration' | 'instant', lattice: number): boolean {
+	let ok = true
+	const seconds: Partial<Record<'min' | 'max', string>> = {}
+	for (const bound of ['min', 'max'] as const) {
+		const text = value[bound]
+		if (text === undefined)
+			continue
+		const parsed = typeof text === 'string' ? secondsOf(kind, text) : undefined
+		if (parsed === undefined) {
+			ok = fail(context, 'NUMBER_INVALID', [...path, bound], kind === 'duration' ? 'Expected an ISO 8601 duration in days, hours, minutes and seconds, such as PT12H' : 'Expected an ISO 8601 UTC time such as 2026-12-18T00:00:00Z')
+			continue
+		}
+		if (digitCount(parsed) > context.limits.maxDigits)
+			throw new Limit('definition')
+		if (!onLattice(parsed, lattice))
+			ok = fail(context, 'SCALE_MISMATCH', [...path, bound], 'The bound has more fraction digits of a second than the scale')
+		seconds[bound] = parsed
+	}
+	if (ok && seconds.min !== undefined && seconds.max !== undefined && compare(exact(seconds.min), exact(seconds.max)) > 0)
+		ok = fail(context, 'RANGE_INVALID', path, 'min is greater than max')
+	return ok
+}
+
+/** 一行文字（不含換行字元）；text 的值和字面值都照這一條。 */
+export function isLine(value: unknown): value is string {
+	return typeof value === 'string' && !/[\n\v\f\r\u0085\u2028\u2029]/.test(value)
+}
+
+/** enum 值的陣列：每一個都是合法的 enum 值，不重複。 */
+function enumValues(value: unknown): value is readonly string[] {
+	return Array.isArray(value) && value.every(isEnumValue) && new Set(value).size === value.length
+}
+
 /** 數值的位數（不算正負號和小數點）。 */
 export function digitCount(value: string): number {
 	return value.replace(/[-.]/g, '').length
@@ -161,7 +199,20 @@ function scalarType(value: unknown, path: SourcePath, context: Context): boolean
 			}
 			break
 		case 'enum':
-			if (keys(value, ['type', 'values'], []) && Array.isArray(value.values) && value.values.length > 0 && value.values.every(isEnumValue) && new Set(value.values).size === value.values.length)
+		case 'set':
+			if (keys(value, ['type', 'values'], []) && enumValues(value.values) && value.values.length > 0)
+				return true
+			break
+		case 'duration':
+			if (keys(value, ['type'], ['scale', 'min', 'max']))
+				return (value.scale === undefined || scale(value, path, context)) && timeRange(value, path, context, 'duration', (value.scale ?? 0) as number)
+			break
+		case 'instant':
+			if (keys(value, ['type'], ['min', 'max']))
+				return timeRange(value, path, context, 'instant', 0)
+			break
+		case 'text':
+			if (keys(value, ['type'], ['maxLength']) && (value.maxLength === undefined || (Number.isSafeInteger(value.maxLength) && (value.maxLength as number) > 0)))
 				return true
 			break
 	}
@@ -205,6 +256,25 @@ function literal(value: unknown, path: SourcePath, context: Context): boolean {
 				throw new Limit('definition')
 			return unit(value, path, context)
 		}
+		case 'duration':
+		case 'instant': {
+			if (!keys(value, ['type', 'value'], []))
+				break
+			const seconds = typeof value.value === 'string' ? secondsOf(value.type, value.value) : undefined
+			if (seconds === undefined)
+				return fail(context, 'NUMBER_INVALID', [...path, 'value'], value.type === 'duration' ? 'Expected an ISO 8601 duration in days, hours, minutes and seconds, such as PT12H' : 'Expected an ISO 8601 UTC time such as 2026-12-18T00:00:00Z')
+			if (digitCount(seconds) > context.limits.maxDigits)
+				throw new Limit('definition')
+			return true
+		}
+		case 'text':
+			if (keys(value, ['type', 'value'], []) && isLine(value.value))
+				return true
+			break
+		case 'set':
+			if (keys(value, ['type', 'values'], []) && enumValues(value.values))
+				return true
+			break
 	}
 	return fail(context, 'SHAPE_INVALID', path, `Invalid ${value.type} literal`)
 }
@@ -279,6 +349,16 @@ function node(value: unknown, path: SourcePath, context: Context, depth: number,
 			if (keys(value, ['op', 'condition', 'then', 'else'], []))
 				return every([predicate(value.condition, [...path, 'condition'], context, depth + 1, inSum), child(value.then, 'then'), child(value.else, 'else')])
 			break
+		case 'union':
+		case 'intersect':
+		case 'difference':
+			if (pair(value))
+				return every(value.args.map((arg, index) => child(arg, 'args', index)))
+			break
+		case 'count':
+			if (keys(value, ['op', 'arg'], []))
+				return child(value.arg, 'arg')
+			break
 		case 'sum':
 			if (keys(value, ['op', 'list', 'of'], ['where']) && typeof value.list === 'string') {
 				if (inSum)
@@ -306,7 +386,7 @@ function predicate(value: unknown, path: SourcePath, context: Context, depth: nu
 		return !inSum || fail(context, 'FIELD_OUTSIDE_LIST', path, 'A named predicate cannot be used inside sum')
 	}
 	const op = value.op
-	if (typeof op === 'string' && COMPARISONS.has(op) && pair(value))
+	if (typeof op === 'string' && (COMPARISONS.has(op) || op === 'contains' || op === 'subset') && pair(value))
 		return every(value.args.map((arg, index) => expression(arg, 'args', index)))
 	if (op === 'in' && pair(value) && Array.isArray(value.args[1]) && value.args[1].length > 0)
 		return every([expression(value.args[0], 'args', 0), ...(value.args[1] as unknown[]).map((option, index) => expression(option, 'args', 1, index))])
@@ -314,6 +394,8 @@ function predicate(value: unknown, path: SourcePath, context: Context, depth: nu
 		return every(value.args.map((arg, index) => predicate(arg, [...path, 'args', index], context, depth + 1, inSum)))
 	if (op === 'not' && keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length === 1)
 		return predicate(value.args[0], [...path, 'args', 0], context, depth + 1, inSum)
+	if (op === 'isEmpty' && keys(value, ['op', 'args'], []) && Array.isArray(value.args) && value.args.length === 1)
+		return expression(value.args[0], 'args', 0)
 	return fail(context, 'SHAPE_INVALID', path, 'Unknown or malformed predicate')
 }
 

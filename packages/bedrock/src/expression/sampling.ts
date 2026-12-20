@@ -7,13 +7,17 @@
 //    0、呼叫端另外給的門檻和定義裡的每個數值常數（比較的門檻、宣告的範圍），各取格點上的本身和兩側；幣別和單位跟這個
 //    位置相同的常數排在前面。這一段最多用一半的預算。
 // 3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的小值或整個範圍裡的值；純量的 enum 和 boolean 輪流取每個值。
+// duration、instant 照數值（秒數）產生，寫成 ISO 8601（D465）。text 從定義裡的 text 字面值和幾個不同的短字串裡取（D467 (1)），
+// 集合是 enum 值的任意子集合（D466）。
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
 import type { ClaimTarget, ExpressionClaim, ExpressionProofIncompleteReason, ExpressionProofLimits, ExpressionProofMethod } from './proof'
-import type { ExpressionDiagnostic, ExpressionInputs, ExpressionInputValue, ExpressionScalarType } from './types'
+import type { TimeKind } from './time'
+import type { ExpressionDiagnostic, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionScalarType } from './types'
 import { canonicalDecimal, ceilUnits, floorUnits, fromUnits, toUnits } from '../core/lattice'
 import { diagnostic, getCompiled } from './definition'
 import { checkClaim, claimNouns, proveExpression, readClaim } from './proof'
 import { NUMBER } from './shape'
+import { latticeOf, numericBound, secondsOf, shownNumber, timeOf } from './time'
 
 /** 抽樣的設定。 */
 export interface ExpressionSamplingOptions {
@@ -71,13 +75,17 @@ export type ExpressionCheckResult
 		| { status: 'sampled', proof: { reason: ExpressionProofIncompleteReason, diagnostics: readonly ExpressionDiagnostic[] }, counts: ExpressionSampleCounts }
 		| { status: 'incomplete', reason: 'invalid' | 'no-samples' | 'limit', proof?: { reason: ExpressionProofIncompleteReason, diagnostics: readonly ExpressionDiagnostic[] }, counts?: ExpressionSampleCounts, diagnostics: readonly ExpressionDiagnostic[] }
 
-/** 一個純量位置：數值用格點上的整數（值乘上 10^scale）表示。 */
+/** 一個純量位置：數值用格點上的整數（值乘上 10^scale）表示，duration、instant 是秒數（`time`）。 */
 type Slot
-	= | { readonly kind: 'number', readonly scale: number, readonly min?: bigint, readonly max?: bigint, readonly pool: readonly bigint[] }
+	= | { readonly kind: 'number', readonly scale: number, readonly min?: bigint, readonly max?: bigint, readonly pool: readonly bigint[], readonly time?: TimeKind }
 		| { readonly kind: 'boolean' }
 		| { readonly kind: 'enum', readonly values: readonly string[] }
+		/** text 從 `pool` 裡取。 */
+		| { readonly kind: 'text', readonly pool: readonly string[] }
+		/** 集合是 `values` 的子集合，照 `values` 的順序。 */
+		| { readonly kind: 'set', readonly values: readonly string[] }
 interface ListSlot { readonly kind: 'list', readonly fields: readonly (readonly [string, Slot])[], readonly cap: number }
-type Cell = bigint | boolean | string
+type Cell = bigint | boolean | string | readonly string[]
 type Row = Readonly<Record<string, Cell>>
 type Sample = ReadonlyMap<string, Cell | readonly Row[]>
 type Space = readonly (readonly [string, Slot | ListSlot])[]
@@ -127,27 +135,44 @@ function stable(value: unknown): string {
 /** 一個門檻：`kind` 是它的幣別和單位，和位置的幣別、單位相同的門檻排在前面。 */
 interface Threshold { readonly value: string, readonly kind: string }
 
-function kindOf(type: { readonly currency?: unknown, readonly unit?: unknown }): string {
-	return JSON.stringify([type.currency ?? null, type.unit ?? null])
+function kindOf(type: { readonly type?: unknown, readonly currency?: unknown, readonly unit?: unknown }): string {
+	const time = type.type === 'duration' || type.type === 'instant' ? [type.type] : []
+	return JSON.stringify([type.currency ?? null, type.unit ?? null, ...time])
 }
 
-/** 定義裡出現的數值：數值字面值的 `value` 和數值型別的 `min`、`max`。 */
+/** 定義裡出現的數值：數值字面值的 `value` 和數值型別的 `min`、`max`（duration、instant 換成秒數）。 */
 function numbersIn(value: unknown, into: Threshold[]): void {
 	if (typeof value !== 'object' || value === null)
 		return
 	const node = value as Record<string, unknown>
-	if (node.type === 'integer' || node.type === 'decimal' || node.type === 'money') {
+	if (node.type === 'integer' || node.type === 'decimal' || node.type === 'money' || node.type === 'duration' || node.type === 'instant') {
 		for (const key of ['value', 'min', 'max']) {
 			const item = node[key]
-			if (typeof item === 'string' && NUMBER.test(item))
-				into.push({ value: item, kind: kindOf(node) })
+			const seconds = typeof item === 'string' ? secondsOf(timeOf(node as { type: string }), item) : undefined
+			if (seconds !== undefined && NUMBER.test(seconds))
+				into.push({ value: seconds, kind: kindOf(node) })
 		}
 	}
 	for (const item of Object.values(node))
 		numbersIn(item, into)
 }
 
-const literals = new WeakMap<CompiledExpression, readonly Threshold[]>()
+/** 定義裡出現的 text 字面值（呼叫端排序）。 */
+function textsIn(value: unknown, into: Set<string>): Set<string> {
+	if (typeof value !== 'object' || value === null)
+		return into
+	const node = value as Record<string, unknown>
+	if (node.type === 'text' && typeof node.value === 'string')
+		into.add(node.value)
+	for (const item of Object.values(node))
+		textsIn(item, into)
+	return into
+}
+
+/** text 的候選值除了字面值，另外加幾個不同的短字串，讓兩個 text 可以不相等。 */
+const OTHER_TEXTS = 3
+
+const literals = new WeakMap<CompiledExpression, { readonly numbers: readonly Threshold[], readonly texts: readonly string[] }>()
 
 function ascending(a: bigint, b: bigint): number {
 	return a < b ? -1 : a > b ? 1 : 0
@@ -157,14 +182,25 @@ function ascending(a: bigint, b: bigint): number {
  * 一個位置的候選值，依序是：範圍的兩端和 0、呼叫端給的門檻、定義裡幣別和單位相同的數值、定義裡其他的數值；每一個都取
  * 格點上的本身和兩側，留下範圍裡的。
  */
-function slotOf(type: ExpressionScalarType, thresholds: readonly Threshold[], extra: readonly string[]): Slot {
+function slotOf(type: ExpressionScalarType, thresholds: readonly Threshold[], texts: readonly string[], extra: readonly string[]): Slot {
 	if (type.type === 'boolean')
 		return { kind: 'boolean' }
-	if (type.type === 'enum')
-		return { kind: 'enum', values: type.values }
-	const scale = type.type === 'integer' ? 0 : type.scale
-	const min = type.min === undefined ? undefined : ceilUnits(type.min, scale)
-	const max = type.max === undefined ? undefined : floorUnits(type.max, scale)
+	if (type.type === 'enum' || type.type === 'set')
+		return { kind: type.type, values: type.values }
+	if (type.type === 'text') {
+		const others: string[] = []
+		for (let candidate = 0; others.length < OTHER_TEXTS; candidate++) {
+			if (!texts.includes(candidate.toString(36)))
+				others.push(candidate.toString(36))
+		}
+		return { kind: 'text', pool: [...others, ...texts].filter(text => type.maxLength === undefined || [...text].length <= type.maxLength) }
+	}
+	const scale = latticeOf(type)
+	const time = timeOf(type)
+	const low = numericBound(type, 'min')
+	const high = numericBound(type, 'max')
+	const min = low === undefined ? undefined : ceilUnits(low, scale)
+	const max = high === undefined ? undefined : floorUnits(high, scale)
 	const pool = new Set<bigint>()
 	const near = (units: readonly bigint[]): void => {
 		for (const unit of [...units].sort(ascending)) {
@@ -182,24 +218,25 @@ function slotOf(type: ExpressionScalarType, thresholds: readonly Threshold[], ex
 	near(floors(thresholds.filter(item => item.kind === own)
 		.map(item => item.value)))
 	near(floors(thresholds.map(item => item.value)))
-	return { kind: 'number', scale, ...(min === undefined ? {} : { min }), ...(max === undefined ? {} : { max }), pool: [...pool] }
+	return { kind: 'number', scale, ...(min === undefined ? {} : { min }), ...(max === undefined ? {} : { max }), pool: [...pool], ...(time ? { time } : {}) }
 }
 
 function spaceOf(compiled: CompiledExpression, nouns: readonly string[], extra: readonly string[]): Space {
-	let thresholds = literals.get(compiled)
-	if (!thresholds) {
-		const found: Threshold[] = []
-		numbersIn(compiled.definition, found)
-		thresholds = found
-		literals.set(compiled, thresholds)
+	let found = literals.get(compiled)
+	if (!found) {
+		const numbers: Threshold[] = []
+		numbersIn(compiled.definition, numbers)
+		found = { numbers, texts: [...textsIn(compiled.definition, new Set())].sort() }
+		literals.set(compiled, found)
 	}
+	const { numbers: thresholds, texts } = found
 	return nouns.map((name) => {
 		const type = compiled.definition.nouns[name]!.type
 		if (type.type !== 'list')
-			return [name, slotOf(type as ExpressionScalarType, thresholds, extra)] as const
+			return [name, slotOf(type as ExpressionScalarType, thresholds, texts, extra)] as const
 		const fields = Object.keys(type.fields)
 			.sort()
-			.map(field => [field, slotOf(type.fields[field] as ExpressionScalarType, thresholds, extra)] as const)
+			.map(field => [field, slotOf(type.fields[field] as ExpressionScalarType, thresholds, texts, extra)] as const)
 		return [name, { kind: 'list', fields, cap: Math.min(type.maxItems ?? OPEN_LIST_CAP, LIST_CAP, compiled.limits.maxListItems) }] as const
 	})
 }
@@ -219,6 +256,10 @@ function corner(slot: Slot, high: boolean): Cell {
 		return high
 	if (slot.kind === 'enum')
 		return slot.values[high ? slot.values.length - 1 : 0]!
+	if (slot.kind === 'text')
+		return slot.pool[high ? slot.pool.length - 1 : 0]!
+	if (slot.kind === 'set')
+		return high ? slot.values : []
 	return (high ? slot.max : slot.min) ?? anchor(slot)
 }
 
@@ -233,6 +274,10 @@ function randomCell(slot: Slot, random: Random): Cell {
 		return random.int(2) === 1
 	if (slot.kind === 'enum')
 		return slot.values[random.int(slot.values.length)]!
+	if (slot.kind === 'text')
+		return slot.pool[random.int(slot.pool.length)]!
+	if (slot.kind === 'set')
+		return slot.values.filter(() => random.int(2) === 1)
 	const roll = random.int(10)
 	if (roll < 5)
 		return slot.pool[random.int(slot.pool.length)]!
@@ -319,8 +364,9 @@ function* samplesOf(space: Space, random: Random, budget: number): Generator<Sam
 	}
 }
 
-function shownCell(slot: Slot, cell: Cell): string | boolean {
-	return slot.kind === 'number' ? canonicalDecimal(fromUnits(cell as bigint, slot.scale)) : cell as string | boolean
+function shownCell(slot: Slot, cell: Cell): ExpressionInputScalar {
+	// instant 的範圍在能寫的範圍裡，所以寫得成 ISO 8601。
+	return slot.kind === 'number' ? shownNumber(slot.time, canonicalDecimal(fromUnits(cell as bigint, slot.scale)))! : cell as ExpressionInputScalar
 }
 
 function inputsOf(space: Space, sample: Sample): ExpressionInputs {
@@ -329,15 +375,15 @@ function inputsOf(space: Space, sample: Sample): ExpressionInputs {
 		: (sample.get(name) as readonly Row[]).map(row => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, shownCell(fieldSlot, row[field]!)])))]))
 }
 
-function readCell(slot: Slot, value: string | boolean): Cell {
-	return slot.kind === 'number' ? toUnits(value as string, slot.scale)! : value
+function readCell(slot: Slot, value: ExpressionInputScalar): Cell {
+	return slot.kind === 'number' ? toUnits(secondsOf(slot.time, value as string)!, slot.scale)! : value
 }
 
 /** 一組合法的輸入換成樣本。 */
 function sampleOf(space: Space, inputs: ExpressionInputs): Sample {
 	return new Map(space.map(([name, slot]): [string, Cell | readonly Row[]] => [name, slot.kind !== 'list'
-		? readCell(slot, inputs[name] as string | boolean)
-		: (inputs[name] as readonly Readonly<Record<string, string | boolean>>[]).map(row => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, readCell(fieldSlot, row[field]!)])))]))
+		? readCell(slot, inputs[name] as ExpressionInputScalar)
+		: (inputs[name] as readonly Readonly<Record<string, ExpressionInputScalar>>[]).map(row => Object.fromEntries(slot.fields.map(([field, fieldSlot]) => [field, readCell(fieldSlot, row[field]!)])))]))
 }
 
 /**
@@ -364,6 +410,15 @@ function shrink(space: Space, start: Sample, fails: (sample: Sample) => boolean,
 		if (slot.kind === 'enum') {
 			return slot.values.slice(0, slot.values.indexOf(cell as string))
 				.some(value => attempt(put(value)))
+		}
+		if (slot.kind === 'text') {
+			return slot.pool.slice(0, slot.pool.indexOf(cell as string))
+				.some(value => attempt(put(value)))
+		}
+		if (slot.kind === 'set') {
+			// 一次拿掉一個值。
+			const values = cell as readonly string[]
+			return values.some(value => attempt(put(values.filter(item => item !== value))))
 		}
 		const value = cell as bigint
 		const target = anchor(slot)

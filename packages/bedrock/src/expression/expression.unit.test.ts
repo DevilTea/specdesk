@@ -104,7 +104,7 @@ describe('defineExpression', () => {
 			.toEqual([['SHAPE_INVALID', ['nouns', 'a']]])
 		expect(codes({ nouns: { a: { type: 'boolean' } } }))
 			.toEqual([['SHAPE_INVALID', ['nouns', 'a', 'type']]])
-		expect(codes({ nouns: { a: { type: { type: 'text' } } } }))
+		expect(codes({ nouns: { a: { type: { type: 'string' } } } }))
 			.toEqual([['SHAPE_INVALID', ['nouns', 'a', 'type']]])
 		expect(codes([1]))
 			.toEqual([['SHAPE_INVALID', []]])
@@ -275,7 +275,7 @@ describe('evaluateExpression', () => {
 	}
 	const value = (result: ReturnType<typeof run>, name: string) => {
 		const item = result.formulas[name]!
-		return item.status === 'value' ? item.value.value : item.diagnostic.code
+		return item.status === 'value' ? (item.value as { value: unknown }).value : item.diagnostic.code
 	}
 
 	it('evaluates the order example table with exact money', () => {

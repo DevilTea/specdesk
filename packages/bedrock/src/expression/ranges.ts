@@ -5,6 +5,7 @@ import type { Exact } from './arithmetic'
 import type { CompiledExpression } from './definition'
 import type { ExpressionComparisonOperator, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { add, compare, divide, exact, multiply, rescale, subtract } from './arithmetic'
+import { isNumericType, numericBound, numericLiteral } from './time'
 
 /** 數值的值域：閉區間，沒有寫的一端是無界。 */
 export interface NumberRange {
@@ -23,7 +24,21 @@ export interface EnumRange {
 	readonly kind: 'enum'
 	readonly values: readonly string[]
 }
-export type ValueRange = NumberRange | TruthRange | EnumRange
+/**
+ * text 的值域（D467 (1)）：`values` 是可能的值（只有字面值和它們的 `if` 才知道），`maxLength` 是最長幾個字元；沒寫的是不知道。
+ * duration、instant 是數值（秒數）。
+ */
+export interface TextRange {
+	readonly kind: 'text'
+	readonly values?: readonly string[]
+	readonly maxLength?: number
+}
+/** 集合的值域（D466）：可以放進集合的值。 */
+export interface SetRange {
+	readonly kind: 'set'
+	readonly values: readonly string[]
+}
+export type ValueRange = NumberRange | TruthRange | EnumRange | TextRange | SetRange
 
 /** 一個運算式的分析結果：值域，以及求值會不會失敗（除以 0、引用的公式超出宣告的範圍）。 */
 export interface Analyzed<T> {
@@ -105,8 +120,15 @@ export function typeRange(type: ExpressionScalarType): ValueRange {
 			return UNKNOWN
 		case 'enum':
 			return { kind: 'enum', values: type.values }
-		default:
-			return { kind: 'number', ...(type.min === undefined ? {} : { lower: exact(type.min) }), ...(type.max === undefined ? {} : { upper: exact(type.max) }) }
+		case 'text':
+			return { kind: 'text', ...(type.maxLength === undefined ? {} : { maxLength: type.maxLength }) }
+		case 'set':
+			return { kind: 'set', values: type.values }
+		default: {
+			const min = numericBound(type, 'min')
+			const max = numericBound(type, 'max')
+			return { kind: 'number', ...(min === undefined ? {} : { lower: exact(min) }), ...(max === undefined ? {} : { upper: exact(max) }) }
+		}
 	}
 }
 
@@ -136,7 +158,16 @@ function join(a: ValueRange, b: ValueRange): ValueRange {
 		return between(least([lowerEnd(a), lowerEnd(b as NumberRange)]), greatest([upperEnd(a), upperEnd(b as NumberRange)]))
 	if (a.kind === 'boolean')
 		return { kind: 'boolean', mayBeTrue: a.mayBeTrue || (b as TruthRange).mayBeTrue, mayBeFalse: a.mayBeFalse || (b as TruthRange).mayBeFalse }
-	return { kind: 'enum', values: [...new Set([...a.values, ...(b as EnumRange).values])] }
+	if (a.kind === 'text') {
+		const other = b as TextRange
+		const lengths = [a.maxLength, other.maxLength]
+		return {
+			kind: 'text',
+			...(a.values && other.values ? { values: [...new Set([...a.values, ...other.values])].sort() } : {}),
+			...(lengths.every(length => length !== undefined) ? { maxLength: Math.max(...lengths as number[]) } : {}),
+		}
+	}
+	return { kind: a.kind, values: [...new Set([...a.values, ...(b as EnumRange | SetRange).values])] } as EnumRange | SetRange
 }
 
 /** 兩個值域之間可能的大小關係；boolean 和 enum 只有相等、不相等，不相等算在 `less`。 */
@@ -157,10 +188,14 @@ function relate(a: ValueRange, b: ValueRange): { less: boolean, equal: boolean, 
 			greater: false,
 		}
 	}
+	// text 的值不知道時，相等、不相等都有可能。集合不會被比較（型別檢查）。
+	if (a.kind === 'text' && (!a.values || !(b as TextRange).values))
+		return { less: true, equal: true, greater: false }
+	const own = (a as EnumRange).values
 	const values = (b as EnumRange).values
 	return {
-		less: a.values.some(x => values.some(y => x !== y)),
-		equal: a.values.some(x => values.includes(x)),
+		less: own.some(x => values.some(y => x !== y)),
+		equal: own.some(x => values.includes(x)),
 		greater: false,
 	}
 }
@@ -201,7 +236,11 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 				return { range: { kind: 'boolean', mayBeTrue: literal.value, mayBeFalse: !literal.value }, mayFail: false }
 			if (literal.type === 'enum')
 				return { range: { kind: 'enum', values: [literal.value] }, mayFail: false }
-			const value = exact(literal.value)
+			if (literal.type === 'text')
+				return { range: { kind: 'text', values: [literal.value], maxLength: [...literal.value].length }, mayFail: false }
+			if (literal.type === 'set')
+				return { range: { kind: 'set', values: literal.values }, mayFail: false }
+			const value = exact(numericLiteral(literal))
 			return { range: { kind: 'number', lower: value, upper: value }, mayFail: false }
 		}
 		if ('noun' in node)
@@ -271,6 +310,17 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 				}
 				return { range: between(side(lowerEnd(of.range), -1), side(upperEnd(of.range), 1)), mayFail: of.mayFail || (where?.mayFail ?? false) }
 			}
+			case 'union':
+			case 'intersect':
+			case 'difference': {
+				const [a, b] = node.args.map(arg => analyzeNode(arg, fields)) as [Analyzed<SetRange>, Analyzed<SetRange>]
+				return { range: { kind: 'set', values: [...new Set([...a.range.values, ...b.range.values])] }, mayFail: a.mayFail || b.mayFail }
+			}
+			case 'count': {
+				// 集合裡最多是可以放進去的每一個值。
+				const { range, mayFail } = analyzeNode(node.arg, fields) as Analyzed<SetRange>
+				return { range: { kind: 'number', lower: ZERO, upper: { n: BigInt(range.values.length), scale: 0 } }, mayFail }
+			}
 		}
 	}
 
@@ -310,6 +360,13 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 					mayFail: left.mayFail || options.some(option => option.mayFail),
 				}
 			}
+			case 'contains':
+			case 'subset':
+			case 'isEmpty': {
+				// 集合的值域只記可以放進去的值，看不出包不包含：真假都有可能。
+				const args = predicate.args.map(arg => analyzeNode(arg, fields))
+				return { range: UNKNOWN, mayFail: args.some(arg => arg.mayFail) }
+			}
 			default: {
 				const a = analyzeNode(predicate.args[0], fields)
 				const b = analyzeNode(predicate.args[1], fields)
@@ -328,8 +385,12 @@ export function analyzeRanges(compiled: CompiledExpression, mode: RangeMode): Ra
 		const { range: body, mayFail } = analyzeNode(formula.expression, undefined)
 		let within = true
 		let value = body
-		if (body.kind === 'number') {
-			const declared = typeRange(formula.type as ExpressionScalarType) as NumberRange
+		const type = formula.type as ExpressionScalarType
+		// text 的公式超過宣告的 `maxLength` 時求值失敗：值域看得出不會超過才算在範圍裡。
+		if (body.kind === 'text' && type.type === 'text' && type.maxLength !== undefined)
+			within = body.maxLength !== undefined && body.maxLength <= type.maxLength
+		if (body.kind === 'number' && isNumericType(type)) {
+			const declared = typeRange(type) as NumberRange
 			within = order(lowerEnd(declared), lowerEnd(body)) <= 0 && order(upperEnd(body), upperEnd(declared)) <= 0
 			if (mode === 'refined') {
 				const lower = greatest([lowerEnd(body), lowerEnd(declared)])

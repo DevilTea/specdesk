@@ -16,6 +16,7 @@ import type { NumberRange } from './ranges'
 import type { ExpressionDiagnostic, ExpressionNode, ExpressionPredicate, ExpressionScalarType } from './types'
 import { diagnostic, getCompiled } from './definition'
 import { rangesOf } from './proof'
+import { isNumericType } from './time'
 
 /**
  * 公式 `formula` 對一個輸入的單調性。`noun` 是數值名詞時，是它的值變大；是 list 名詞時，有 `field` 是其中一筆的這個欄位
@@ -40,8 +41,9 @@ interface ListContext { readonly name: string, readonly fields: Readonly<Record<
 
 const NONE: Trend = new Map()
 
+/** 數值的輸入：integer、decimal、money，以及當成秒數的 duration、instant（D465）。 */
 function numeric(type: { readonly type: string }): boolean {
-	return type.type === 'integer' || type.type === 'decimal' || type.type === 'money'
+	return isNumericType(type as ExpressionScalarType)
 }
 
 function flip(direction: Direction): Direction {
@@ -146,6 +148,14 @@ function analyze(compiled: CompiledExpression): ReadonlyMap<string, Trend> {
 					result.set(input, 'unknown')
 				return result
 			}
+			case 'union':
+			case 'intersect':
+			case 'difference':
+			case 'count':
+				// 集合不是數值的輸入；集合裡（例如 `if` 的條件）用到的數值輸入，方向不知道。
+				return new Map((value.op === 'count' ? [value.arg] : value.args).flatMap(arg => [...node(arg, list)
+					.keys()])
+					.map(input => [input, 'unknown']))
 		}
 	}
 

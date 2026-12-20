@@ -34,6 +34,43 @@ export type ExpressionScalarType
 		| (DecimalScalarType & ExpressionNumericRefinement)
 		| (MoneyScalarType & ExpressionNumericRefinement)
 		| EnumScalarType
+		| ExpressionDurationType
+		| ExpressionInstantType
+		| ExpressionTextType
+		| ExpressionSetType
+
+/**
+ * 期間（D465）：秒數，最多 `scale` 位小數（沒寫是 0，寫 3 就到毫秒）。`min`、`max` 是 ISO 8601 的期間（`PT1S`），只收日、時、分、
+ * 秒，1 天是 86400 秒。不帶 `unit`：不和帶單位的數值混用。
+ */
+export interface ExpressionDurationType {
+	type: 'duration'
+	scale?: number
+	min?: string
+	max?: string
+}
+
+/** UTC 的時間點（D465），整數秒。`min`、`max` 是 ISO 8601 的 UTC 時間（`2026-12-18T00:00:00Z`）；值在 0001 到 9999 年之間。 */
+export interface ExpressionInstantType {
+	type: 'instant'
+	min?: string
+	max?: string
+}
+
+/** 一行文字（D467 (1)）：`maxLength` 是最多幾個字元（Unicode code point）。只能比 `eq`、`neq`，證明時當成不透明的值。 */
+export interface ExpressionTextType {
+	type: 'text'
+	maxLength?: number
+}
+
+/**
+ * enum 值的集合（D466）：`values` 是可以放進集合的 enum 值（寫法和 enum 的 `values` 相同）。值是不重複的 enum 值的陣列。名稱沿用
+ * `ExpressionScalarType`：它是「不是 list 的型別」，集合也算。
+ */
+export interface ExpressionSetType {
+	type: 'set'
+	values: readonly string[]
+}
 
 /** 名詞的型別：純量，或明細這種 record 的 list（`fields` 以欄位的 key 識別，key 是小寫開頭的 camelCase）。 */
 export type ExpressionValueType
@@ -52,6 +89,14 @@ export type ExpressionLiteral
 		| { type: 'decimal', value: string, unit?: ExpressionUnit }
 		| { type: 'money', currency: string, value: string, unit?: ExpressionUnit }
 		| { type: 'enum', value: string }
+		/** 期間，ISO 8601（`PT12H`、`PT0.2S`），只收日、時、分、秒。 */
+		| { type: 'duration', value: string }
+		/** UTC 的時間點，ISO 8601（`2026-12-18T00:00:00Z`）。 */
+		| { type: 'instant', value: string }
+		/** 一行文字。 */
+		| { type: 'text', value: string }
+		/** enum 值的集合：不重複的 enum 值，可以是空的。 */
+		| { type: 'set', values: readonly string[] }
 
 /**
  * 性質的 `holds` 裡的引用可以加 `run: "followUp"`，讀第二組輸入求出來的值；沒寫是來源輸入（D361）。其他地方不能寫。
@@ -70,6 +115,10 @@ export type ExpressionNode
 		| { op: 'min' | 'max', args: readonly ExpressionNode[] }
 		| { op: 'if', condition: ExpressionPredicate, then: ExpressionNode, else: ExpressionNode }
 		| { op: 'sum', list: string, of: ExpressionNode, where?: ExpressionPredicate }
+		/** 集合的聯集、交集、差集（D466）。 */
+		| { op: 'union' | 'intersect' | 'difference', args: readonly [ExpressionNode, ExpressionNode] }
+		/** 集合裡有幾個值（D466），結果是 integer。 */
+		| { op: 'count', arg: ExpressionNode }
 
 export type ExpressionComparisonOperator = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte'
 
@@ -79,6 +128,12 @@ export type ExpressionPredicate
 		| { op: 'in', args: readonly [ExpressionNode, readonly ExpressionNode[]] }
 		| { op: 'all' | 'any', args: readonly ExpressionPredicate[] }
 		| { op: 'not', args: readonly [ExpressionPredicate] }
+		/** 集合包含這個 enum 值（D466）。 */
+		| { op: 'contains', args: readonly [ExpressionNode, ExpressionNode] }
+		/** 前一個集合的每個值都在後一個集合裡（D466）。 */
+		| { op: 'subset', args: readonly [ExpressionNode, ExpressionNode] }
+		/** 集合是空的（D466）。 */
+		| { op: 'isEmpty', args: readonly [ExpressionNode] }
 		| { predicate: string, run?: ExpressionRun }
 
 export interface ExpressionFormula {
@@ -163,9 +218,11 @@ export interface ExpressionDiagnostic extends DiagnosticBase<ExpressionDiagnosti
 }
 
 /**
- * 輸入：數值用十進位字串（money 的幣別和單位由名詞的型別決定），boolean 用 boolean，enum 用字串，list 用物件陣列。
+ * 輸入：數值用十進位字串（money 的幣別和單位由名詞的型別決定），boolean 用 boolean，enum 用字串，duration、instant 用 ISO 8601
+ * 的字串，text 用字串，set 用 enum 值的陣列，list 用物件陣列。
  */
-export type ExpressionInputValue = string | boolean | readonly Readonly<Record<string, string | boolean>>[]
+export type ExpressionInputScalar = string | boolean | readonly string[]
+export type ExpressionInputValue = ExpressionInputScalar | readonly Readonly<Record<string, ExpressionInputScalar>>[]
 export type ExpressionInputs = Readonly<Record<string, ExpressionInputValue>>
 
 /** 公式的結果：數值寫成宣告的 scale 的十進位字串（例如 money scale 2 是 `"1080.00"`）；單位見公式宣告的型別。 */
@@ -175,6 +232,12 @@ export type ExpressionOutputValue
 		| { type: 'decimal', value: string }
 		| { type: 'money', currency: string, value: string }
 		| { type: 'enum', value: string }
+		/** 正規的 ISO 8601 期間：天、時、分、秒依序拆開，0 的項目不寫，秒的小數去掉結尾的零（`P1DT1H`、`PT0.5S`、`PT0S`）。 */
+		| { type: 'duration', value: string }
+		| { type: 'instant', value: string }
+		| { type: 'text', value: string }
+		/** 照型別的 `values` 的順序。 */
+		| { type: 'set', values: readonly string[] }
 
 export type ExpressionItemResult<T>
 	= | { status: 'value', value: T }
@@ -183,17 +246,20 @@ export type ExpressionItemResult<T>
 /**
  * 比較的位置（邊界覆蓋用）：公式和 Predicate 裡每一個 `eq`、`neq`、`gt`、`gte`、`lt`、`lte`。`scale` 是數值比較兩邊
  * 靜態 scale 較細的一個，`10^-scale` 是兩邊的差翻轉的間距；`perItem` 表示比較在 `sum` 裡，每一筆明細各求一次。
+ * duration、instant 是數值（秒數），`time` 是它的種類。
  */
 export interface ExpressionComparisonSite {
 	path: SourcePath
 	operator: ExpressionComparisonOperator
-	operand: 'number' | 'boolean' | 'enum'
+	operand: 'number' | 'boolean' | 'enum' | 'text'
+	time?: 'duration' | 'instant'
 	scale?: number
 	perItem: boolean
 }
 
 /**
- * 一次求值裡實際算到的一個比較和它兩邊的值：數值是精確的十進位字串（去掉結尾的零），enum 是字串，boolean 是 boolean。
+ * 一次求值裡實際算到的一個比較和它兩邊的值：數值是精確的十進位字串（去掉結尾的零；duration、instant 是秒數，instant 從
+ * 1970-01-01T00:00:00Z 起算），enum 和 text 是字串，boolean 是 boolean。
  * `item` 是 `sum` 裡那一筆明細的索引。
  */
 export interface ExpressionComparisonRecord {
