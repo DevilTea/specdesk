@@ -874,6 +874,13 @@
 | # | 決定 | 章節 |
 | --- | --- | --- |
 | D483 | **分級統一的補充**（補充 D472、D482）。(1) **已刪除資源上的 B 級問題一律只警告**，不擋 merge 和 G2；從 D257 的引用問題推廣到名詞型別自己矛盾、決策表的值不合型別、例子列缺值、constrains、guard 等；復原後回到 error。(2) **比對新已知矛盾時用列 ID**：診斷位置裡例子表的列索引換成列 ID 再比，merge 和 D459 的 `preExisting` 一起；診斷本身的 path 不變。(3) **檢查預算沒用完才比**：base 或 merge 結果任一邊有預算用完而沒查到的例子表，那張表的矛盾不算「新造成的」，只擋 G2（理由同抽樣反例只擋 G2）。(4) **交接讀不到 Workspace 設定或設定不合法時，覆蓋缺口照預設不擋 G2**，readiness 帶一則說明設定讀不到的提醒；不合法的設定本身由 validate 擋 merge。(5) **readiness 的項目可以不屬於節點**：18 §2 的 `finding` 改成 `{ code, path, node?, file? }`，不屬於節點的項目（例如 (4) 的提醒）帶 `file`、不帶 `node`，和 validate 對非節點檔案的診斷同一個慣例；Workbench 沒有 node 時顯示檔名。 | [18](domains/18-handoff.md) §2、 [21](cross-cutting/21-relations.md) §4、[20](cross-cutting/20-storage-identity.md) §2 |
+## 2026-12-20（owner 在對話中確認新型別的細節）
+
+背景：實作 D465–D467 的型別（建模擴充第 1 步）時，instant 加減帶小數的 duration、ISO 字面值的存法、text 長度怎麼算、新型別能不能進決策表，RFC 沒寫清楚。Claude 提出選項，owner 確認。
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D484 | **新型別的細節**（補充 D465、D466、D467）。(1) **instant 加減帶小數的 duration** 報 SCALE_MISMATCH，要先 `round`，不自動取整（比照 decimal 的 scale 規則）。(2) **ISO 8601 字面值照寫的存**，比對時換成秒數；原樣寫回時逐字相同，不像 D369 那樣正規化。(3) **text 的 `maxLength` 算 Unicode 碼位**，結果是決定性的。(4) **決策表的輸入欄照舊只收原本的五種**，duration、instant、text 和集合都不收，之後需要再加。〔推得〕集合不能用 `eq`、`neq`、`in`（D466 列的運算沒有）；例子表的值不合欄的型別是 B 級（D472）。 | [11](domains/11-semantic-spec.md) §2 |
 
 ## 既有、可以重用的決策
 
