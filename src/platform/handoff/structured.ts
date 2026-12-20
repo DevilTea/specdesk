@@ -289,7 +289,7 @@ export function handoffDefinitions(index: DerivedIndex, expansion: HandoffExpans
 		const base = { ref: entry.id, kind: entry.kind, holder: entry.holder, uri: uriOf(entry.id), from: entry.from }
 		if (entry.kind === 'decisionTable') {
 			const table = world.decisionTable(entry.id)
-			return table ? [Object.freeze({ ...base, key: table.key, dependencies: dependencies(tableDependencies(table.table)), assumptions: decisionTableAssumptions(table.table) })] : []
+			return table ? [Object.freeze({ ...base, key: table.key, dependencies: dependencies(tableDependencies(world, table.table)), assumptions: decisionTableAssumptions(table.table) })] : []
 		}
 		const definition = world.definition(entry.id)
 		if (!definition) return []

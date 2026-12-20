@@ -3,10 +3,10 @@ import { isRecord } from '../../domain/validation'
 import type { ValueType } from './decision-table'
 import { exampleColumnKind, exampleColumnTarget, type ExampleColumnKind, type StoredExpectSource, type StoredInputSource } from './examples'
 import { formulaScalarType } from './expression-compile'
-import type { ExpressionWorld, WorldDecisionTable } from './expression-world'
+import { worldOutputs, type ExpressionWorld, type WorldOutput } from './expression-world'
 import { lifecycleColumnDisplay } from './lifecycle-check'
 import type { LifecycleModel } from './lifecycle-model'
-import { isDecisionScalar, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 
 /**
  * 例子表的欄怎麼對到其他資源（W-03f；11 §2「例子表」，`examples.ts`）：欄的顯示名稱、型別，以及值在存放的寫法（存 ID）和 key 檢視的寫法（傳輸值、
@@ -24,35 +24,7 @@ export type ExampleLifecycleLookup = (id: string) => Readonly<{ deleted: boolean
 /** 欄看得到的型別：純量（含狀態）或 list 名詞。 */
 export type ExampleValueType = ValueType | StoredScalarType | StoredListType
 
-/** 一個決策表的輸出：持有它的表、輸出本身（存放的內容）和看得到的型別。 */
-export type WorldOutput = Readonly<{ id: string; key: string; table: WorldDecisionTable; type?: StoredScalarType }>
-
-const outputMaps = new WeakMap<ExpressionWorld, ReadonlyMap<string, WorldOutput>>()
-
-/** 這個 Workspace 裡全部的決策表輸出（依輸出 ID；同一個 ID 有好幾份時取第一份）。 */
-export function worldOutputs(world: ExpressionWorld): ReadonlyMap<string, WorldOutput> {
-	let found = outputMaps.get(world)
-	if (found) return found
-	const map = new Map<string, WorldOutput>()
-	for (const table of world.decisionTables()) {
-		for (const output of Array.isArray(table.table.outputs) ? table.table.outputs : []) {
-			if (!isRecord(output) || !isUuidV7(output.id) || typeof output.key !== 'string' || map.has(output.id)) continue
-			const type = outputType(output.type, world)
-			map.set(output.id, { id: output.id, key: output.key, table, ...(type ? { type } : {}) })
-		}
-	}
-	outputMaps.set(world, found = map)
-	return found
-}
-
-function outputType(type: unknown, world: ExpressionWorld): StoredScalarType | undefined {
-	if (!isRecord(type)) return undefined
-	if (Object.hasOwn(type, 'noun')) {
-		const noun = typeof type.noun === 'string' ? world.noun(type.noun) : undefined
-		return noun?.type && noun.type.type !== 'list' && isDecisionScalar(noun.type) ? noun.type : undefined
-	}
-	return type.type === 'list' || !isDecisionScalar(type as unknown as StoredScalarType) ? undefined : type as unknown as StoredScalarType
-}
+export { worldOutputs, type WorldOutput }
 
 /** 一個欄解析好的樣子。`resolved` 是來源解析得到（顯示名稱是名稱，不是 ID）；`type` 解析不到時沒有。 */
 export type ExampleColumnInfo = Readonly<{

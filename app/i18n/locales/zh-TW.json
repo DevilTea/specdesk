@@ -596,6 +596,10 @@
       "anchor_predicate_unresolved": "不變條件錨點寫的 Predicate 不是現存的 Predicate。請檢查拼字，或改寫它的 ID。",
       "anchor_predicate_ambiguous": "不變條件錨點寫的 Predicate 名稱對到不只一個定義。請改寫 ID，或把重複的改名。",
       "anchor_assume_misplaced": "只有連到 Predicate 的不變條件錨點能寫假設條件。",
+      "defined_by_invalid": "名詞的 definedBy 只能指定一個公式、Predicate 或決策表輸出，存它的 ID。",
+      "defined_by_unresolved": "名詞的 definedBy 寫的公式、Predicate 或決策表輸出對不到沒有刪除的定義。請檢查名稱（輸出寫成「表.輸出」），或改寫 ID。",
+      "defined_by_ambiguous": "名詞的 definedBy 寫的名稱對到好幾個定義。請改寫 ID，或把重複的改名。",
+      "dependency_cycle": "有值經過由定義算出的名詞、公式、Predicate 或決策表繞回自己。請拆掉這個循環。",
       "anchor_assume_invalid": "錨點的假設條件不正確，請檢查形狀和引用。"
     },
     "gherkin": {
@@ -729,7 +733,11 @@
     "noun": {
       "set_of_missing": "集合名詞的 of 指到不存在的東西，要指到列舉名詞。",
       "set_of_kind": "集合名詞的 of 指到的不是列舉名詞。",
-      "set_of_deleted": "集合名詞的 of 指到已刪除的列舉名詞。"
+      "set_of_deleted": "集合名詞的 of 指到已刪除的列舉名詞。",
+      "defined_by_missing": "名詞的 definedBy 指到不存在的東西，要指到公式、Predicate 或決策表的輸出。",
+      "defined_by_kind": "名詞的 definedBy 指到的東西種類不對，和寫的公式、Predicate 或決策表輸出不符。",
+      "defined_by_type": "由定義算出的名詞，型別要和定義完全相同：種類、小數位數、幣別、單位、範圍、長度、集合和列舉值都一樣。",
+      "defined_by_deleted": "名詞的 definedBy 指到的定義所在的規則已刪除。"
     },
     "validation": {
       "unreadable_resource": "有 Workspace 檔案讀不懂，它是在 specdesk 之外改的。",
@@ -785,7 +793,7 @@
     },
     "example": {
       "column_missing": "例子表的欄讀的東西不存在。",
-      "column_kind": "例子表的欄讀的東西種類不對，例如沒有型別的名詞。",
+      "column_kind": "例子表的欄讀的東西種類不對，例如沒有型別的名詞、把由定義算出的名詞當輸入欄，或把沒有 definedBy 的名詞當預期欄。",
       "column_deleted": "例子表的欄讀的東西已刪除。",
       "lifecycle_missing": "狀態欄讀的 Lifecycle 不存在。",
       "member_missing": "狀態欄讀的成員不在 Lifecycle 裡。",

@@ -13,12 +13,13 @@ import { memberPathProblem } from './lifecycle'
  * ```text
  * examples: {
  *   inputs:  [{ id, source: { noun } | { lifecycleId, member? } }],
- *   expects: [{ id, source: { formula } | { predicate } | { output } }],
+ *   expects: [{ id, source: { formula } | { predicate } | { output } | { noun } }],
  *   rows:    [{ id, title?, source: requirement | derived, values: { <輸入欄 ID>: <值> }, expect: { <預期欄 ID>: <值> } }]
  * }
  * ```
  *
- * - **欄**：輸入欄指向名詞，或 Lifecycle 的 member（狀態欄，根是 FSM 時省略 `member`，D354）；預期欄指向公式、Predicate 或決策表的輸出。欄是帶
+ * - **欄**：輸入欄指向名詞，或 Lifecycle 的 member（狀態欄，根是 FSM 時省略 `member`，D354）；預期欄指向公式、Predicate、決策表的輸出，或由定義算出的
+ *   名詞（`definedBy`，D468：實際值照它的定義算，和預期值比對；沒有 `definedBy` 的名詞當預期欄、有 `definedBy` 的名詞當輸入欄是 validate 的 B 級）。欄是帶
  *   ID 的元素，列以欄 ID 為 key（實作細節）。欄 ID 的唯一範圍是這個 Scenario（11 §2〔推得：D57、D352、D356〕）。
  * - **列**：`{ id, title?, source, values, expect }`。`source` 必填、沒有預設值（D356）。`values` 每個輸入欄都要有值，`expect` 可以只寫一部分
  *   預期欄。列 ID 的唯一範圍是整個 Workspace（20 §7，D356），跨檔案的重複由 validate 報。
@@ -57,7 +58,7 @@ export const EXAMPLE_ROW_SOURCES = Object.freeze(['requirement', 'derived'] as c
 export type ExampleRowSource = typeof EXAMPLE_ROW_SOURCES[number]
 
 export type StoredInputSource = Readonly<{ noun: string }> | Readonly<{ lifecycleId: string; member?: readonly string[] }>
-export type StoredExpectSource = Readonly<{ formula: string }> | Readonly<{ predicate: string }> | Readonly<{ output: string }>
+export type StoredExpectSource = Readonly<{ formula: string }> | Readonly<{ predicate: string }> | Readonly<{ output: string }> | Readonly<{ noun: string }>
 export type StoredExampleColumn<Source = StoredInputSource | StoredExpectSource> = Readonly<{ id: string; source: Source }>
 export type StoredAtom = boolean | string
 /** 集合的值（D466）：enum 值 ID 的陣列。 */
@@ -267,24 +268,24 @@ function inputSource(value: unknown, path: string, add: Add, scope: CheckScope):
 }
 
 /**
- * 預期欄的來源：`{ formula }`、`{ predicate }` 或 `{ output }`（決策表的輸出 ID）。寫了輸入欄的來源（名詞、Lifecycle）是種類不對，B 級（D472）：
- * `'storage'` 時照輸入欄來源的形狀檢查、照樣存。
+ * 預期欄的來源：`{ formula }`、`{ predicate }`、`{ output }`（決策表的輸出 ID）或 `{ noun }`（由定義算出的名詞，D468；名詞有沒有 `definedBy` 由 validate 看）。
+ * 寫了 Lifecycle 的來源是種類不對，B 級（D472）：`'storage'` 時照輸入欄來源的形狀檢查、照樣存。
  */
 function expectSource(value: unknown, path: string, add: Add, scope: CheckScope): StoredExpectSource | StoredInputSource | undefined {
 	if (!isRecord(value)) {
-		add(path, 'An expected column\'s source is { formula }, { predicate } or { output } (11 §2).')
+		add(path, 'An expected column\'s source is { formula }, { predicate }, { output } or { noun } (11 §2, D468).')
 		return undefined
 	}
-	if (Object.hasOwn(value, 'noun') || Object.hasOwn(value, 'lifecycleId')) {
-		if (checksConsistency(scope) || ['formula', 'predicate', 'output'].some(kind => Object.hasOwn(value, kind))) {
-			add(path, 'An expected column reads a formula, a predicate or a decision table output; nouns and Lifecycle members are input columns (inputs) (11 §2).')
+	if (Object.hasOwn(value, 'lifecycleId')) {
+		if (checksConsistency(scope) || ['formula', 'predicate', 'output', 'noun'].some(kind => Object.hasOwn(value, kind))) {
+			add(path, 'An expected column reads a formula, a predicate, a decision table output or a noun computed by its definedBy; Lifecycle members are input columns (inputs) (11 §2, D468).')
 			return undefined
 		}
 		return inputSource(value, path, add, 'all')
 	}
-	const kinds = ['formula', 'predicate', 'output'].filter(kind => Object.hasOwn(value, kind))
+	const kinds = ['formula', 'predicate', 'output', 'noun'].filter(kind => Object.hasOwn(value, kind))
 	if (kinds.length !== 1 || Object.keys(value).length !== 1) {
-		add(path, 'An expected column\'s source is exactly one of { formula }, { predicate } or { output } (11 §2).')
+		add(path, 'An expected column\'s source is exactly one of { formula }, { predicate }, { output } or { noun } (11 §2, D468).')
 		return undefined
 	}
 	if (!isUuidV7(value[kinds[0]!])) {

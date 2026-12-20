@@ -29,6 +29,8 @@ import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './
 import { statementUnmarkedNumbers, type UnmarkedNumbers } from './normalization'
 import { resolveName } from './names'
 import { nounTypeKeyView, setReferences } from './noun-type'
+import { DEFINED_BY_FIELD } from './defined-by'
+import { definedByKeyView } from './defined-by-key-view'
 import { compareFeatureRanks, compareRules } from './rule-rank'
 import { chaptersOf, type Chapter } from './chapters'
 import {
@@ -408,6 +410,13 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 				if (stored && isRecord(stored.data)) resources.push({ kind: 'noun', id: target, deleted: stored.deleted, data: stored.data as JsonObject })
 			}
 			typed = nounView(new ExpressionWorld(resources), id)
+		}
+		// 由定義算出的名詞（D468，`defined-by-key-view.ts`）：`definedBy` 寫回會解析回同一個 ID 時寫名稱（輸出寫 `<表>.<輸出>`）。
+		if (kind === 'noun' && Object.hasOwn(read.data, DEFINED_BY_FIELD)) {
+			const unreadable: string[] = []
+			const world = await worldFromSource(source, unreadable)
+			for (const path of unreadable) if (!skipped.some(item => item.path === path)) skipped.push({ code: 'semantic.unreadable_resource', path, message: 'This file cannot be read, so it was left out when resolving definedBy; it was changed outside specdesk.' })
+			data.definedBy = definedByKeyView(read.data.definedBy, world)
 		}
 		const unmarked = kind === 'rule' && !read.deleted && !viaParent ? statementUnmarkedNumbers(read.data) : []
 		return {

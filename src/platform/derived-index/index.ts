@@ -178,7 +178,8 @@ export type IndexContributor = Readonly<{
 	targetReferences?: Readonly<Record<string, readonly string[]>>
 	/**
 	 * 只看幾個資源的驗證讀進這種資源（寫到的、引用的目標或閉包裡的）時，這些關係的目標也一起讀進索引（例如集合名詞 `of` 指的 enum 名詞，D466）：
-	 * 這種資源的檢查和用到它的資源的檢查都要讀那些目標。
+	 * 這種資源的檢查和用到它的資源的檢查都要讀那些目標。目標是內嵌元素時（名詞的 `definedBy` 指的公式、Predicate 或決策表的輸出，D468），持有它的檔案讀進來，
+	 * 再沿閉包往下讀（和元素引用一樣）。
 	 */
 	followedRelations?: readonly string[]
 }>

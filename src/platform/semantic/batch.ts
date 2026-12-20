@@ -9,6 +9,8 @@ import { isAnchorPredicateName, resolveAnchorPredicateName } from './anchor-pred
 import { ANCHOR_ASSUME_INVALID } from './anchors'
 import { SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableElements, decisionTableWhySlots, mapDecisionTableWhy } from './decision-table'
+import { DEFINED_BY_FIELD } from './defined-by'
+import { definedByHasNames, resolveDefinedByNames } from './defined-by-key-view'
 import { convertDecisionTables, type DecisionTableConversion, type LifecycleModelLookup } from './decision-table-key-view'
 import { EXAMPLES_FIELD, examplesElements } from './examples'
 import { exampleColumnInfo, exampleColumnNumeric, type ExampleLifecycleLookup } from './examples-columns'
@@ -630,6 +632,11 @@ class Batch {
 	 */
 	private readonly pendingAnchorAssumes = new Map<string, readonly Readonly<{ placeholder: string; input: unknown; path: string }>[]>()
 	/**
+	 * 這一批名詞用名稱寫的 `definedBy`（D468，`defined-by-key-view.ts`）：公式、Predicate、決策表的輸出可能在同一批才建立，所以先換成指向暫時 ID 的 `definedBy`
+	 * 讓內容檢查照常做，整批套用之後才解析（{@link resolveDefinedBy}）。以名詞的 ID 為 key，每次改寫名詞時重記。
+	 */
+	private readonly pendingDefinedBy = new Map<string, Readonly<{ placeholder: string; input: unknown; path: string }>>()
+	/**
 	 * 這一批 Scenario 的 `examples`（key 檢視）和步驟（值的佔位可能寫名稱），整批套用之後才換成存放的形式（{@link resolveExpressions}，W-03f）。
 	 * `steps` 是這個操作寫的三段步驟（代號已經換好）。
 	 */
@@ -1109,11 +1116,7 @@ class Batch {
 	 */
 	private keyViews(index: number, kind: SemanticBatchKind, id: string, input: Data, working: Working | undefined): Data {
 		if (kind === 'scenario') return this.scenarioKeyViews(index, id, input, working)
-		if (kind === 'noun' && isRecord(input) && Object.hasOwn(input, 'type')) {
-			const converted = nounTypeFromKeyView(input.type, working?.data.type, this.generateId)
-			if (converted.issues.length > 0) throw new SemanticBatchError('semantic.invalid_node', `Operation ${index} is refused: the noun type is not valid. Nothing was written.`, converted.issues.map(item => ({ ...item, path: `/operations/${index}/data${item.path}` })))
-			return { ...input, type: converted.type }
-		}
+		if (kind === 'noun') return this.nounKeyViews(index, id, input, working)
 		if (kind !== 'rule') return input
 		if (!isRecord(input)) {
 			this.pendingExpressions.delete(id)
@@ -1133,6 +1136,43 @@ class Batch {
 		if (Object.hasOwn(input, RULE_DECISION_TABLE_EXAMPLE_FIELD)) this.pendingTableExamples.set(id, { index, input: example })
 		else this.pendingTableExamples.delete(id)
 		return rest
+	}
+
+	/** 名詞的 `type`（換成存放的形式）和用名稱寫的 `definedBy`（換成暫時 ID，整批套用之後解析，D468）。 */
+	private nounKeyViews(index: number, id: string, input: Data, working: Working | undefined): Data {
+		this.pendingDefinedBy.delete(id)
+		if (!isRecord(input)) return input
+		let result: Data = input
+		if (Object.hasOwn(input, 'type')) {
+			const converted = nounTypeFromKeyView(input.type, working?.data.type, this.generateId)
+			if (converted.issues.length > 0) throw new SemanticBatchError('semantic.invalid_node', `Operation ${index} is refused: the noun type is not valid. Nothing was written.`, converted.issues.map(item => ({ ...item, path: `/operations/${index}/data${item.path}` })))
+			result = { ...result, type: converted.type }
+		}
+		const definedBy = input[DEFINED_BY_FIELD]
+		if (isRecord(definedBy) && Object.keys(definedBy).length === 1 && definedByHasNames(definedBy)) {
+			const placeholder = this.generateId()
+			this.pendingDefinedBy.set(id, { placeholder, input: definedBy, path: `/operations/${index}/data/${DEFINED_BY_FIELD}` })
+			result = { ...result, [DEFINED_BY_FIELD]: { [Object.keys(definedBy)[0]!]: placeholder } }
+		}
+		return result
+	}
+
+	/**
+	 * 這一批名詞用名稱寫的 `definedBy`（D468）在整批套用之後的 Workspace 上換成 ID（`defined-by-key-view.ts`）。換不到時整批拒絕，位置是請求裡的位置。
+	 */
+	private async resolveDefinedBy(): Promise<void> {
+		if (this.pendingDefinedBy.size === 0) return
+		const world = new ExpressionWorld(await this.worldResources())
+		const issues: Diagnostic[] = []
+		for (const [noun, entry] of this.pendingDefinedBy) {
+			const working = this.resources.get(noun)
+			const current = working?.data[DEFINED_BY_FIELD]
+			if (!working || !isRecord(current) || !Object.values(current).includes(entry.placeholder)) continue
+			const resolved = resolveDefinedByNames(entry.input, world, entry.path)
+			issues.push(...resolved.issues)
+			if (resolved.issues.length === 0) working.data = { ...working.data, [DEFINED_BY_FIELD]: resolved.value as JsonObject }
+		}
+		if (issues.length > 0) throw invalidNode('A noun\'s definedBy names a formula, predicate or decision table output that does not resolve; nothing was written.', issues)
 	}
 
 	/**
@@ -1249,6 +1289,7 @@ class Batch {
 	 */
 	async resolveExpressions(): Promise<void> {
 		await this.resolveRuleContent()
+		await this.resolveDefinedBy()
 		await this.resolveAnchorPredicates()
 		await this.resolveAnchorAssumes()
 		await this.resolveExamples()
@@ -1305,7 +1346,11 @@ class Batch {
 
 	private async resolveRuleContent(): Promise<void> {
 		if (this.pendingExpressions.size === 0 && this.pendingTables.size === 0 && this.pendingTableExamples.size === 0) return
-		const world = new ExpressionWorld(await this.worldResources())
+		// 公式和 Predicate 的 `{ output }`（D468）用名稱寫時要看得到決策表：這一批改寫的表還沒換好，先用改寫前的版本解析（輸出照 `key` 沿用 ID）。
+		const world = new ExpressionWorld((await this.worldResources()).map((resource) => {
+			const existing = resource.kind === 'rule' && !Object.hasOwn(resource.data, 'decisionTable') ? this.pendingTables.get(resource.id)?.existing : undefined
+			return isRecord(existing) ? { ...resource, data: { ...resource.data, decisionTable: existing as JsonObject } } : resource
+		}))
 		const taken = await this.takenIds(world)
 		const pending = [...this.pendingExpressions.entries()]
 		const conversions = convertExpressions(pending.map(([rule, item]) => ({ rule, input: item.input, existing: item.existing, path: `/operations/${item.index}/data/expression` })), world, this.generateId, taken)
@@ -1316,7 +1361,13 @@ class Batch {
 		const tables = new Map<string, { conversion: DecisionTableConversion; index: number }>()
 		if (this.pendingTables.size > 0) {
 			const converted = new Map([...expressions].map(([rule, entry]) => [rule, entry.conversion.expression]))
-			const resources = (await this.worldResources()).map(resource => resource.kind === 'rule' && converted.get(resource.id) !== undefined ? { ...resource, data: { ...resource.data, expression: converted.get(resource.id)! } } : resource)
+			const resources = (await this.worldResources()).map((resource) => {
+				if (resource.kind !== 'rule') return resource
+				const expression = converted.get(resource.id)
+				// 欄的 `{ output }`（D468）用名稱寫時要看得到別的表：這一批改寫的表還沒換好，先用改寫前的版本解析（輸出照 `key` 沿用 ID）。
+				const existing = !Object.hasOwn(resource.data, 'decisionTable') ? this.pendingTables.get(resource.id)?.existing : undefined
+				return { ...resource, data: { ...resource.data, ...(expression === undefined ? {} : { expression }), ...(isRecord(existing) ? { decisionTable: existing as JsonObject } : {}) } }
+			})
 			const tableWorld = new ExpressionWorld(resources)
 			const lifecycles = await this.lifecycleModels([...this.pendingTables.values()].map(item => item.input))
 			const tablePending = [...this.pendingTables.entries()]

@@ -3,10 +3,11 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue
 import { columnSourceIdentity, columnSourceKind, columnSourceTarget, type StoredColumnSource, type ValueType } from './decision-table'
 import { formulaScalarType } from './expression-compile'
 import type { TakenIds } from './expression-key-view'
-import type { ExpressionWorld } from './expression-world'
+import { worldOutputs, type ExpressionWorld } from './expression-world'
 import { lifecycleColumnDisplay } from './lifecycle-check'
 import type { LifecycleModel } from './lifecycle-model'
 import { isKey, resolveMemberPath, resolveStateIn, written } from './lifecycle-refs'
+import { outputKeyName, resolveOutputName } from './defined-by-key-view'
 import { nameMatch } from './names'
 import { decisionScalar, nounTypeFromKeyView, nounTypeKeyView, type DecisionScalarType, type StoredScalarType } from './noun-type'
 
@@ -18,7 +19,7 @@ import { decisionScalar, nounTypeFromKeyView, nounTypeKeyView, type DecisionScal
  * decisionTable: {
  *   id?, key, title?,
  *   inputs:  [<來源> | { id?, source: <來源> }]，<來源> 是名詞、公式、Predicate 的名稱或 ID、{ noun | formula | predicate: <名稱或 ID> }，
- *            或 { lifecycleId, member?: [<member 的 key 或 ID>…] }
+ *            另一張決策表的輸出 "<表的 key>.<輸出的 key>" 或 { output: <同左或輸出 ID> }（D468），或 { lifecycleId, member?: [<member 的 key 或 ID>…] }
  *   outputs: [{ id?, key, title?, type: <型別的 key 檢視> | { noun: <名稱或 ID> } }],
  *   hitPolicy, deny?: { output: <輸出的 key>, values },
  *   rules:   [{ id?, key, title?, when?: { <欄的顯示名稱>: <儲存格> }, then: { <輸出的 key>: <值> }, why? }],
@@ -27,7 +28,8 @@ import { decisionScalar, nounTypeFromKeyView, nounTypeKeyView, type DecisionScal
  * }
  * ```
  *
- * - **欄的顯示名稱**（11 §8「欄沒有自己的 `key`，顯示用來源的名稱」，設計第三版 §10）：名詞、公式、Predicate 是定義的 `key`；Lifecycle 欄是 member 的
+ * - **欄的顯示名稱**（11 §8「欄沒有自己的 `key`，顯示用來源的名稱」，設計第三版 §10）：名詞、公式、Predicate 是定義的 `key`；決策表的輸出是
+ *   `<表的 key>.<輸出的 key>`（D468）；Lifecycle 欄是 member 的
  *   `key` 路徑，根是 FSM 時是根機器的 `key`。兩個欄的顯示名稱相同（ASCII 小寫比對）時寫入拒絕（11 §8 的寫入時拒絕）。`when` 的 key 寫顯示名稱
  *   （比對不分大小寫）或欄的 ID。
  * - **值**：enum 欄和輸出寫 enum 的傳輸值 `value`（分大小寫，D374），Lifecycle 欄寫狀態的 `key`；也可以直接寫 ID（Lifecycle 的引用也接受
@@ -77,6 +79,13 @@ function columnInfo(source: StoredColumnSource, world: ExpressionWorld, lifecycl
 		const noun = world.noun(target)
 		const type = noun?.type && noun.type.type !== 'list' ? decisionScalar(noun.type) : undefined
 		return { source, ...(type ? { type } : {}), display: world.keyOf(target) ?? target }
+	}
+	if (kind === 'output') {
+		// 另一張決策表的輸出（D468）：值域是那個輸出的型別。
+		const output = worldOutputs(world).get(target)
+		if (!output) return { source, display: target }
+		const type = output.type ? decisionScalar(output.type) : undefined
+		return { source, ...(type ? { type } : {}), display: `${output.table.key}.${output.key}` }
 	}
 	const definition = world.definition(target)
 	if (!definition || definition.kind !== kind) return { source, display: target }
@@ -186,6 +195,15 @@ export function convertDecisionTables(pending: readonly PendingDecisionTable[], 
 			return { kind: kind as SourceKind, id: live[0]!.id }
 		}
 		const sourceOf = (raw: unknown, path: string): StoredColumnSource | undefined => {
+			// 另一張決策表的輸出（D468）：`<表的 key>.<輸出的 key>`（名稱是 camelCase，不會有 `.`）或 `{ output }`。
+			const output = (name: string, at: string): StoredColumnSource | undefined => {
+				const resolved = resolveOutputName(world, name)
+				if ('id' in resolved) return { output: resolved.id }
+				issues.push({ code: resolved.ambiguous ? AMBIGUOUS : UNRESOLVED, path: at, message: `The column source: ${resolved.problem}` })
+				return undefined
+			}
+			if (typeof raw === 'string' && raw.includes('.')) return output(raw, path) ?? raw as unknown as StoredColumnSource
+			if (isRecord(raw) && Object.keys(raw).length === 1 && typeof raw.output === 'string') return isUuidV7(raw.output) ? raw as StoredColumnSource : output(raw.output, jsonPointer(path, 'output')) ?? raw as StoredColumnSource
 			if (typeof raw === 'string') {
 				const found = resolveName(raw, ['noun', 'formula', 'predicate'], path, 'The column source')
 				return found ? { [found.kind]: found.id } as StoredColumnSource : undefined
@@ -224,7 +242,7 @@ export function convertDecisionTables(pending: readonly PendingDecisionTable[], 
 			if (typeof raw === 'string') return !isUuidV7(raw)
 			if (!isRecord(raw)) return false
 			if (Object.hasOwn(raw, 'lifecycleId')) return Array.isArray(raw.member) && raw.member.some(entry => isKey(written(entry)))
-			return ['noun', 'formula', 'predicate'].some(kind => typeof raw[kind] === 'string' && !isUuidV7(raw[kind]))
+			return ['noun', 'formula', 'predicate', 'output'].some(kind => typeof raw[kind] === 'string' && !isUuidV7(raw[kind]))
 		}
 		if (columnInputs) {
 			table.inputs = columnInputs.map((raw, index) => {
@@ -232,7 +250,7 @@ export function convertDecisionTables(pending: readonly PendingDecisionTable[], 
 				const wrapped = isRecord(raw) && Object.hasOwn(raw, 'source')
 				const sourceAt = wrapped ? jsonPointer(path, 'source') : path
 				const source = sourceOf(wrapped ? (raw as Record<string, unknown>).source : raw, sourceAt)
-				const valid = isRecord(source) && (Object.hasOwn(source, 'lifecycleId') || ['noun', 'formula', 'predicate'].some(kind => typeof (source as Record<string, unknown>)[kind] === 'string'))
+				const valid = isRecord(source) && (Object.hasOwn(source, 'lifecycleId') || ['noun', 'formula', 'predicate', 'output'].some(kind => typeof (source as Record<string, unknown>)[kind] === 'string'))
 				const identity = valid ? columnSourceIdentity(source) : undefined
 				const reused = identity === undefined ? undefined : existingColumns.find(column => isRecord(column.source) && columnSourceIdentity(column.source as StoredColumnSource) === identity)?.id
 				const id = wrapped && (raw as Record<string, unknown>).id !== undefined ? (raw as Record<string, unknown>).id : typeof reused === 'string' ? reused : newId()
@@ -437,8 +455,11 @@ export function decisionTableKeyView(table: unknown, world: ExpressionWorld, lif
 			return { id: column.id, source: { ...source, ...(memberView ? { member: memberView } : {}) } } as JsonObject
 		}
 		const target = columnSourceTarget(source as StoredColumnSource)
+		const unique = infos[index] !== undefined && displayCount.get(asciiLower(infos[index]!.display)) === 1
+		// 另一張決策表的輸出（D468）：顯示名稱唯一、原樣寫回會解析回同一個 ID 時寫 `<表>.<輸出>`。
+		if (kind === 'output') return { id: column.id, source: { output: unique ? outputKeyName(world, target) : target } } as JsonObject
 		// 顯示名稱和別的欄撞在一起時寫 ID（寫回時用 ID 寫的欄不算撞名，見 convertDecisionTables）。
-		const name = infos[index] && displayCount.get(asciiLower(infos[index]!.display)) === 1 ? sourceName(target, kind) : undefined
+		const name = unique ? sourceName(target, kind as SourceKind) : undefined
 		return { id: column.id, source: name ?? { [kind]: target } } as JsonObject
 	})
 	const valueView = valueKeyView

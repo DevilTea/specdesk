@@ -29,6 +29,8 @@ import { validateDerivedIndex } from './validate'
  * - 寫到的資源引用內嵌元素（公式、Predicate、名詞的欄位和 enum 值，W-03d），或自己帶內嵌元素時，`elementSource` 集合（Rule、名詞）的
  *   每個檔案同樣依內容戳記快取它的元素 ID 和引用的目標：持有被引用元素的檔案、和寫到的資源有同一個元素 ID 的檔案一起讀進索引，再沿這些
  *   檔案的引用往下讀（公式的閉包），公式的組合錯誤和 `semantic.element_id_duplicate` 才和整個 Workspace 的驗證相同。
+ * - 讀進來的資源的 `followedRelations`（集合的 `of`、名詞的 `definedBy`）的目標也讀；目標是內嵌元素（D468：`definedBy` 指的公式、Predicate、決策表的輸出）時，
+ *   持有它的檔案同樣讀進來，再沿閉包往下讀。依賴循環（`semantic.dependency_cycle`）在名詞或 Rule 往前走得到的範圍裡，所以這樣讀到的範圍就夠判斷循環和代換。
  *
  * 不做的檢查：不符合版面的檔案、Asset 的一致性、和目標分支比對節點 ID（那些在 `validate` 和 merge 時做）；Lifecycle 的 guard 抽象（W-05）照原本的分析，
  * 結論改看 guard 之下的 assertion 和兩種 guard 的診斷只有 `validate` 有（`ValidationContext.focused`）。寫入的回應另外在整個 Workspace 的索引上
@@ -213,8 +215,10 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	}
 
 	// 內嵌元素（W-03d）：寫到的資源引用的目標不是資源檔（公式、Predicate、欄位、enum 值），或寫到的資源自己帶元素時，找出持有那些元素的檔案、
-	// 和寫到的資源有同一個元素 ID 的檔案，再沿讀進來的檔案的引用往下讀（公式的閉包）。
-	if (referenced.size > 0 || writtenElements.size > 0) {
+	// 和寫到的資源有同一個元素 ID 的檔案，再沿讀進來的檔案的引用往下讀（公式的閉包）。`elementSource` 集合只在用到時解析一次。
+	let elementIndex: Readonly<{ cached: ReadonlyMap<string, CachedFile>; holders: ReadonlyMap<string, readonly string[]> }> | undefined
+	const elementHolders = async () => {
+		if (elementIndex) return elementIndex
 		const cached = new Map<string, CachedFile>()
 		const holders = new Map<string, string[]>()
 		for (const [contributor, entries] of listings) {
@@ -224,8 +228,13 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 				for (const element of value?.elements ?? []) holders.set(element, [...(holders.get(element) ?? []), path])
 			}
 		}
-		const queue = [...referenced]
-		const visited = new Set<string>()
+		return elementIndex = { cached, holders }
+	}
+	const visited = new Set<string>()
+	/** 從這些元素出發沿閉包讀進持有它們的檔案（`seeds` 是寫到的資源的元素 ID：持有同一個 ID 的檔案）。 */
+	const readClosure = async (targets: Iterable<string>, seeds: Iterable<string> = []) => {
+		const { cached, holders } = await elementHolders()
+		const queue = [...targets]
 		const take = (path: string) => {
 			if (included.has(path) && !cached.has(path)) return
 			if (visited.has(path)) return
@@ -233,32 +242,38 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 			included.add(path)
 			const value = cached.get(path)
 			if (value?.parent !== undefined) parents.add(value.parent)
-			// 公式的閉包：沿元素引用往下讀；名詞等資源檔的目標照上面的規則已經讀進來（被讀進來的檔案自己的一般引用不必再往下讀）。
+			// 公式的閉包：沿元素引用往下讀；名詞等資源檔的目標照上面的規則已經讀進來（被讀進來的檔案自己的一般引用不必再往下讀，
+			// 要往下讀的由 `followedRelations` 指定，例如名詞的 `definedBy`，D468）。
 			for (const target of value?.elementTargets ?? []) queue.push(target)
 			for (const target of value?.targets ?? []) if (!(value?.elementTargets ?? []).includes(target)) for (const file of filesOf(target)) included.add(file)
 		}
-		for (const id of writtenElements) for (const path of holders.get(id) ?? []) take(path)
+		for (const id of seeds) for (const path of holders.get(id) ?? []) take(path)
 		while (queue.length > 0) {
 			const target = queue.shift()!
 			for (const path of [...filesOf(target), ...(holders.get(target) ?? [])]) take(path)
 		}
 	}
-	// `followedRelations`（D466）：讀進來的這種資源的這些引用的目標也一起讀，讀到新的檔案時再看一輪。
+	if (referenced.size > 0 || writtenElements.size > 0) await readClosure(referenced, writtenElements)
+	// `followedRelations`（D466、D468）：讀進來的這種資源的這些引用的目標也一起讀，讀到新的檔案時再看一輪。目標是內嵌元素時（名詞的 `definedBy` 指到
+	// 公式、Predicate、決策表的輸出）沿它的閉包讀，依賴鏈上的名詞、定義和決策表才和整個 Workspace 的驗證相同（循環、代換，D468）。
 	const following = config.contributors.filter(contributor => (contributor.followedRelations?.length ?? 0) > 0)
 	const followedFiles = new Set<string>()
 	while (following.length > 0) {
 		const pending = [...included].filter(path => !followedFiles.has(path) && following.some(contributor => path.startsWith(`${contributor.directory}/`)))
 		if (pending.length === 0) break
 		const contents = await snapshot.read(pending)
+		const elementTargets: string[] = []
 		for (const path of pending) {
 			followedFiles.add(path)
 			const found = extract(path, contents.get(path))
 			if (!found) continue
 			for (const reference of found.extracted.references) {
 				if (found.contributor.followedRelations?.includes(reference.relation) !== true) continue
-				for (const file of filesOf(reference.target)) included.add(file)
+				if (reference.element === true) elementTargets.push(reference.target)
+				else for (const file of filesOf(reference.target)) included.add(file)
 			}
 		}
+		if (elementTargets.length > 0) await readClosure(elementTargets)
 	}
 	for (const parent of parents) {
 		for (const path of filesOf(parent)) included.add(path)

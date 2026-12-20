@@ -208,7 +208,9 @@ describe('write-time refusals of an examples table and value placeholders (W-03f
 		const duplicate = column({ noun })
 		expect(codes(table({ inputs: [input, duplicate], rows: [row({ values: { [input.id]: '1', [duplicate.id]: '1' } })] }))).toEqual([['semantic.examples_invalid', '/examples/inputs/1/source']])
 		expect(codes(table({ inputs: [input, column({ formula: newId() })] }))).toEqual([['semantic.examples_invalid', '/examples/inputs/1/source']])
-		expect(codes(table({ expects: [column({ noun: newId() })] }))).toEqual([['semantic.examples_invalid', '/examples/expects/0/source']])
+		// 預期欄可以讀由定義算出的名詞（D468，名詞有沒有 `definedBy` 由 validate 看）；Lifecycle 的 member 還是只能當輸入欄。
+		expect(codes(table({ expects: [column({ noun: newId() })] }))).toEqual([])
+		expect(codes(table({ expects: [column({ lifecycleId: newId() })] }))).toEqual([['semantic.examples_invalid', '/examples/expects/0/source']])
 		// rows 是空的；列缺少輸入欄的值；values、expect 的 key 不是欄。
 		expect(codes(table({ rows: [] }))).toEqual([['semantic.examples_invalid', '/examples/rows']])
 		expect(codes(table({ rows: [row({ values: {} })] }))).toEqual([['semantic.examples_invalid', `/examples/rows/0/values/${input.id}`]])

@@ -5,7 +5,7 @@ import { exampleColumnKind, exampleColumnTarget, examplesOf } from './examples'
 import { worldOutputs } from './examples-columns'
 import { guardsOfLifecycle, invariantRowScope } from './examples-check'
 import { eventPathOf } from './event-path'
-import { anchorAssumeDependencies, directDependencies, exampleRowDependencies, propertyDependencies, tableDependencies } from './expression-impact'
+import { anchorAssumeDependencies, directDependencies, exampleRowDependencies, nounDependencies, propertyDependencies, tableDependencies } from './expression-impact'
 import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './index-contributors'
 
 /**
@@ -71,11 +71,17 @@ export function contradictionScope(index: DerivedIndex): ContradictionScope {
 		const table = world.decisionTable(id)
 		if (table) {
 			nodes.add(table.rule)
-			for (const dependency of tableDependencies(table.table)) expand(dependency, nodes, seen)
+			for (const dependency of tableDependencies(world, table.table)) expand(dependency, nodes, seen)
 			for (const reference of decisionTableReferences(table.table)) if (reference.kind === 'lifecycle') nodes.add(reference.target)
 			return
 		}
-		if (world.noun(id) || resources.has(id)) nodes.add(id)
+		if (world.noun(id)) {
+			nodes.add(id)
+			// 由定義算出的名詞（D468）和集合的 `of`：沿依賴圖往下（`expression-impact.ts` 的建模擴充的邊）。
+			for (const dependency of nounDependencies(world, id)) expand(dependency, nodes, seen)
+			return
+		}
+		if (resources.has(id)) nodes.add(id)
 	}
 
 	const ruleNodes = (ruleId: string, nodes: Set<string>, seen: Set<string>): void => {

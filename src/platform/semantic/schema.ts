@@ -8,6 +8,7 @@ import { localExpressionIssues } from './expression-compile'
 import { checksConsistency, type CheckScope } from './grades'
 import { validateRuleExpression, type StoredRuleExpression } from './expression-format'
 import { validateNounType, type StoredNounType } from './noun-type'
+import { DEFINED_BY_FIELD, validateDefinedByField, type StoredDefinedBy } from './defined-by'
 import { isRank, MAX_RANK_LENGTH } from './rule-rank'
 import { validateFragments, type Fragment } from './fragments'
 
@@ -92,7 +93,7 @@ export type StoryData = Readonly<{ title: string; actor: string; goal: string; v
 export type FeatureData = Readonly<{ title: string; summary: string; keyScenarios?: readonly string[]; chapter?: string; rank?: string; mainScenario?: string; notes?: string; derivedFrom?: readonly string[] }>
 export type RuleData = Readonly<{ parent: string; rank: string; statement: readonly Fragment[]; uiNotNeeded?: true; normalizationNotNeeded?: true; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: StoredDecisionTable; decisionTableExample?: string; expression?: StoredRuleExpression; notes?: string; derivedFrom?: readonly string[] }>
 export type ScenarioData = Readonly<{ title: string; given: readonly ScenarioStep[]; when: readonly ScenarioStep[]; then: readonly ScenarioStep[]; demonstrates: readonly string[]; eventPath?: EventPath; examples?: StoredExamples; notes?: string; derivedFrom?: readonly string[]; fixtures?: readonly string[] }>
-export type NounData = Readonly<{ key: string; title: string; definition: readonly Fragment[]; type?: StoredNounType; notes?: string; derivedFrom?: readonly string[] }>
+export type NounData = Readonly<{ key: string; title: string; definition: readonly Fragment[]; type?: StoredNounType; definedBy?: StoredDefinedBy; notes?: string; derivedFrom?: readonly string[] }>
 
 export type SemanticData = Readonly<{ story: StoryData; feature: FeatureData; rule: RuleData; scenario: ScenarioData; noun: NounData }>
 
@@ -382,7 +383,7 @@ export function isNounKey(value: unknown): value is string {
 }
 
 /** 名詞的欄位。 */
-const NOUN_FIELDS: readonly string[] = Object.freeze(['key', 'title', 'definition', 'type', 'notes', DERIVED_FROM_FIELD])
+const NOUN_FIELDS: readonly string[] = Object.freeze(['key', 'title', 'definition', 'type', DEFINED_BY_FIELD, 'notes', DERIVED_FROM_FIELD])
 
 /** 沒給資源 ID 時，閉包在同一條 Rule 裡的型別檢查用的 ID（只用來把診斷對回同一份內容）。 */
 const LOCAL_RULE_ID = '00000000-0000-7000-8000-000000000000'
@@ -395,6 +396,7 @@ const LOCAL_RULE_ID = '00000000-0000-7000-8000-000000000000'
  * - `definition`：片段陣列，必填（`fragments.ts` 的 `validateFragments`）；可以引用其他名詞和 Rule（D340）。
  * - `type`：選填的型別（W-03d；11 §2「`type` 的寫法」，`noun-type.ts`）：寫入時檢查形狀、範圍、格點、元素 ID 和單位（F-02 的
  *   `semantic.noun_type_not_supported` 拿掉）。
+ * - `definedBy`：選填的定義（D468，`defined-by.ts`）：寫入時只檢查形狀（A 級）；目標存在、種類和型別相同（D485）是 B 級，由 validate 檢查。
  * - 沒有 `parent` 或分組欄位（11 §2「不分組」〔推得：D324〕）。
  */
 function noun(issues: Issues, data: Record<string, unknown>, scope: CheckScope | undefined): void {
@@ -402,6 +404,7 @@ function noun(issues: Issues, data: Record<string, unknown>, scope: CheckScope |
 		if (!NOUN_FIELDS.includes(key)) issues.add('semantic.unknown_field', jsonPointer('', key), `${key} is not a field of this node.`)
 	}
 	if (Object.hasOwn(data, 'type')) issues.list.push(...validateNounType(data.type, '/type', scope))
+	if (Object.hasOwn(data, DEFINED_BY_FIELD)) issues.list.push(...validateDefinedByField(data[DEFINED_BY_FIELD]))
 	const key = data.key
 	if (key === undefined) issues.add('semantic.required', '/key', 'key is required: the noun\'s English identifier in camelCase, unique in the Workspace (11 §2).')
 	else if (!isNounKey(key)) issues.add('semantic.invalid_key', '/key', `key is camelCase starting with a lowercase letter, ASCII letters and digits only, at most ${MAX_NOUN_KEY_LENGTH} characters, for example orderId (11 §2, D340).`)

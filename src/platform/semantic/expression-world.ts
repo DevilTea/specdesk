@@ -1,9 +1,9 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
-import { inlineEnumValues, ruleDefinitions, ruleProperties, type DefinitionKind, type RuleDefinition, type RuleProperty } from './expression-format'
+import { inlineEnumValues, ruleDefinitions, ruleProperties, type DefinitionKind, type RuleDefinition, type RuleProperty, type StoredFormula } from './expression-format'
 import { definedNames, nameMatch, resolveIn, type NameEntry, type NameResolution, type NameTable } from './names'
-import { nounTypeElements, setReferences, validateNounType, type SetUniverse, type StoredEnumValue, type StoredNounType } from './noun-type'
+import { isDecisionScalar, nounTypeElements, setReferences, validateNounType, type SetUniverse, type StoredEnumValue, type StoredNounType, type StoredScalarType } from './noun-type'
 import type { SemanticSource } from './nodes'
 import { RULE_PARENT_FIELD } from './schema'
 
@@ -173,7 +173,11 @@ export class ExpressionWorld {
 	keyOf(id: string): string | undefined {
 		const noun = this.nounMap.get(id)
 		if (noun) return typeof noun.data.key === 'string' ? noun.data.key : undefined
-		return this.definitionMap.get(id)?.element.key ?? this.tableMap.get(id)?.key
+		const found = this.definitionMap.get(id)?.element.key ?? this.tableMap.get(id)?.key
+		if (found !== undefined) return found
+		// 決策表的輸出（D468，公式和 Predicate 讀得到）：`<表>.<輸出>`。
+		const output = worldOutputs(this).get(id)
+		return output ? `${output.table.key}.${output.key}` : undefined
 	}
 
 	/** 這個來源的名稱表（名稱空間的規則和 `names.ts` 相同：ASCII 小寫比對，實際上已刪除的定義不佔名稱，D341）。 */
@@ -232,4 +236,44 @@ export async function worldFromSource(source: SemanticSource, skipped: string[] 
 /** `id` 是不是格式正確的內部 ID。 */
 export function isElementId(value: unknown): value is string {
 	return isUuidV7(value)
+}
+
+/** 公式宣告的型別（`{ noun }` 換成那個名詞的純量型別）；解析不到時是 undefined。 */
+export function formulaScalarType(world: ExpressionWorld, formula: StoredFormula): StoredScalarType | undefined {
+	const type = formula.type
+	if (isRecord(type) && Object.hasOwn(type, 'noun')) {
+		const noun = world.noun((type as Readonly<{ noun: string }>).noun)
+		return noun?.type && noun.type.type !== 'list' ? noun.type : undefined
+	}
+	return type as StoredScalarType
+}
+
+/** 一個決策表的輸出：持有它的表、輸出本身（存放的內容）和看得到的型別。 */
+export type WorldOutput = Readonly<{ id: string; key: string; table: WorldDecisionTable; type?: StoredScalarType }>
+
+const outputMaps = new WeakMap<ExpressionWorld, ReadonlyMap<string, WorldOutput>>()
+
+/** 這個 Workspace 裡全部的決策表輸出（依輸出 ID；同一個 ID 有好幾份時取第一份）。 */
+export function worldOutputs(world: ExpressionWorld): ReadonlyMap<string, WorldOutput> {
+	let found = outputMaps.get(world)
+	if (found) return found
+	const map = new Map<string, WorldOutput>()
+	for (const table of world.decisionTables()) {
+		for (const output of Array.isArray(table.table.outputs) ? table.table.outputs : []) {
+			if (!isRecord(output) || !isUuidV7(output.id) || typeof output.key !== 'string' || map.has(output.id)) continue
+			const type = outputType(output.type, world)
+			map.set(output.id, { id: output.id, key: output.key, table, ...(type ? { type } : {}) })
+		}
+	}
+	outputMaps.set(world, found = map)
+	return found
+}
+
+function outputType(type: unknown, world: ExpressionWorld): StoredScalarType | undefined {
+	if (!isRecord(type)) return undefined
+	if (Object.hasOwn(type, 'noun')) {
+		const noun = typeof type.noun === 'string' ? world.noun(type.noun) : undefined
+		return noun?.type && noun.type.type !== 'list' && isDecisionScalar(noun.type) ? noun.type : undefined
+	}
+	return type.type === 'list' || !isDecisionScalar(type as unknown as StoredScalarType) ? undefined : type as unknown as StoredScalarType
 }

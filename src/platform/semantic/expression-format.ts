@@ -76,10 +76,10 @@ const NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u
 export type ExpressionReference = Readonly<{
 	path: string
 	/**
-	 * `noun`：`{ noun }`，或性質的 `followUp` 改的純量名詞；`list`：`sum` 的 `list`，或性質的 `followUp` 用 `map` 改的 list 名詞；`typeNoun`：公式的 `type: { noun }`；`formula`、`predicate`；`field`：`{ field }`
+	 * `noun`：`{ noun }`，或性質的 `followUp` 改的純量名詞；`list`：`sum` 的 `list`，或性質的 `followUp` 用 `map` 改的 list 名詞；`typeNoun`：公式的 `type: { noun }`；`formula`、`predicate`；`output`：決策表的輸出 `{ output }`（D468，編譯成 bedrock 的名詞，值域是輸出的型別）；`field`：`{ field }`
 	 * （`list` 是那個 `sum` 的 list 名詞），或性質的 `followUp` 的 `map` 改的欄位（`list` 是那個 list 名詞）；`enumValue`：enum 字面值。
 	 */
-	kind: 'noun' | 'list' | 'typeNoun' | 'formula' | 'predicate' | 'field' | 'enumValue'
+	kind: 'noun' | 'list' | 'typeNoun' | 'formula' | 'predicate' | 'output' | 'field' | 'enumValue'
 	target: string
 	/** `field` 所在的 `sum` 的 list 名詞（格式正確時）。 */
 	list?: string
@@ -136,6 +136,11 @@ export type WalkContext = Readonly<{
 	issues?: Diagnostic[]
 	/** 引用換成什麼：預設是 ID 衍生的名稱。 */
 	name?: (kind: ExpressionReference['kind'], id: string) => string
+	/**
+	 * 由定義算出的名詞（D468）：`{ noun }` 換成它的定義（編譯用，`definition-graph.ts`）。回傳 undefined 時照一般的名詞。`run` 是引用帶的 `run`（性質的
+	 * `holds` 讀第二組輸入，D361），換成的定義照樣帶。
+	 */
+	substitute?: (noun: string, run: unknown) => unknown
 }>
 
 function refName(context: WalkContext, kind: ExpressionReference['kind'], id: string): string {
@@ -176,14 +181,25 @@ export function walkNode(value: unknown, path: string, context: WalkContext, lis
 	}
 	// 引用：只有一個 key，或另外帶 `run`（性質的 `holds` 裡讀第二組輸入，D361；能不能寫、值對不對由 bedrock 的形狀檢查報）。
 	if (Object.keys(value).length === 1 || (Object.keys(value).length === 2 && Object.hasOwn(value, 'run'))) {
-		for (const kind of ['noun', 'formula', 'field'] as const) {
+		for (const kind of ['noun', 'formula', 'output', 'field'] as const) {
 			if (!Object.hasOwn(value, kind)) continue
 			if (kind === 'field') {
 				const id = idAt(context, value.field, `${path}/field`, 'field', 'A field reference', list)
 				return id === undefined ? value : { ...value, field: refName(context, 'field', id) }
 			}
-			const id = idAt(context, value[kind], `${path}/${kind}`, kind, `A ${kind} reference`)
-			return id === undefined ? value : { ...value, [kind]: refName(context, kind, id) }
+			const id = idAt(context, value[kind], `${path}/${kind}`, kind, `A ${kind === 'output' ? 'decision table output' : kind} reference`)
+			if (id === undefined) return value
+			// 決策表的輸出（D468）：bedrock 沒有輸出的節點，編譯成以輸出 ID 衍生名稱的名詞，值域是輸出的型別（每張表各自檢查，交接的假設說明照舊）。
+			if (kind === 'output') {
+				const { output: _output, ...rest } = value
+				void _output
+				return { ...rest, noun: refName(context, 'output', id) }
+			}
+			if (kind === 'noun') {
+				const substituted = context.substitute?.(id, value.run)
+				if (substituted !== undefined) return substituted
+			}
+			return { ...value, [kind]: refName(context, kind, id) }
 		}
 	}
 	const copy: Record<string, unknown> = { ...value }

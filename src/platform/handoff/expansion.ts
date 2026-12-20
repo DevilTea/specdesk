@@ -2,7 +2,7 @@ import type { DerivedIndex, IndexedNode, IndexedResource } from '../derived-inde
 import { ANCHOR_PREDICATE_RELATION, ANCHOR_RELATION } from '../semantic/anchors'
 import { decisionTableReferences } from '../semantic/decision-table'
 import { worldOutputs } from '../semantic/examples-columns'
-import { directDependencies, tableDependencies } from '../semantic/expression-impact'
+import { valueDependencies } from '../semantic/expression-impact'
 import { DEFINITION_REF_RELATION, STEP_REF_RELATION } from '../semantic/fragments'
 import { DECISION_TABLE_REF_RELATIONS, EXAMPLES_REF_RELATIONS, EXPRESSION_REF_RELATIONS, indexWorld } from '../semantic/index-contributors'
 import { compareRules } from '../semantic/rule-rank'
@@ -37,7 +37,9 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD, SCENARIO_FIXTURES_FIELD } f
  * - 起點：範圍內 Rule 自己的公式、Predicate 和決策表；它的公式、Predicate、性質、錨點的 `assume` 的引用（名詞、公式、Predicate、list 的欄位、
  *   enum 的值）、錨點連到的 Predicate、決策表欄的來源和輸出的 `{ noun }`；範圍內 Scenario 例子表的欄（名詞、公式、Predicate、決策表的輸出）和
  *   值（enum 的值、list 的欄位），以及步驟文字的片段引用到的名詞〔推得：D330、D362〕。欄位、enum 的值和決策表的輸出算到持有它的名詞、公式或決策表。
- * - 依賴和 Impact 的依賴圖同一份（`expression-impact.ts`，D330）：公式和 Predicate 的運算式的引用，決策表欄的來源和輸出的 `{ noun }`。
+ * - 依賴和 Impact 的依賴圖同一份（`expression-impact.ts`，D330）：公式和 Predicate 的運算式的引用，決策表欄的來源和輸出的 `{ noun }`；建模擴充的邊（D468）：
+ *   名詞的 `definedBy`、`set` 的 `of`、`{ output }`（算到輸出所在的決策表）。所以讀到由定義算出的名詞時，算它的公式、Predicate 或決策表和它們的依賴也展開，
+ *   各自在 `pinned.resources` 有一筆。
  * - 展開的名詞不再列參照。展開的公式、Predicate、決策表所在的 Rule 不在範圍內時，那條 Rule 列參照（它的其他內容用 `uri` 讀）；只在依賴鏈上
  *   走到的，relation 是 {@link DEFINITION_DEPENDENCY_RELATION}。這樣走到的範圍外決策表引用的 Lifecycle 只列參照（Lifecycle 不遞迴）。
  * - 名詞 `definition` 文字的引用、statement 的引用只列參照，不沿它們展開〔推得：D330、D362〕；展開的名詞的 `definition` 引用到的目標列參照，
@@ -287,12 +289,6 @@ class Expansion {
 			const holder = outputs.get(target)?.table.id ?? world.enumValue(target)?.holder.id ?? this.#index.elements.get(target)?.find(item => !item.deleted)?.holder.id
 			return holder !== undefined && holder !== target && definitionKind(holder) && !world.rule(holder) ? holder : undefined
 		}
-		const dependenciesOf = (id: string): readonly string[] => {
-			const definition = world.definition(id)
-			if (definition) return directDependencies(world, definition)
-			const table = world.decisionTable(id)
-			return table ? tableDependencies(table.table) : []
-		}
 		const direct = new Map<string, Set<string>>()
 		const root = (node: string, id: string) => {
 			const list = direct.get(node) ?? new Set<string>()
@@ -364,7 +360,7 @@ class Expansion {
 						if (reference.kind === 'lifecycle' && !this.has(reference.target) && this.live(reference.target, LIFECYCLE_RESOURCE_KIND)) refer(reference.target, LIFECYCLE_RESOURCE_KIND, DECISION_TABLE_REF_RELATIONS.lifecycle, node)
 					}
 				}
-				queue.push(...dependenciesOf(id))
+				queue.push(...valueDependencies(world, id))
 			}
 		}
 		// 錨定在帶進來的 Lifecycle 上的範圍外 Rule：`lifecycles[].anchors` 會列到，這裡列參照。

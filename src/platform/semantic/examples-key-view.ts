@@ -15,7 +15,7 @@ import { nameMatch } from './names'
  * ```text
  * examples: {
  *   inputs:  [<名詞的名稱或 ID> | { noun } | { lifecycleId, member?: [<member 的 key 或 ID>…] } | { id?, source: <同左> }],
- *   expects: [<公式或 Predicate 的名稱或 ID> | "<表>.<輸出>" | <輸出 ID> | { formula } | { predicate } | { output } | { id?, source: <同左> }],
+ *   expects: [<公式、Predicate 或由定義算出的名詞（D468）的名稱或 ID> | "<表>.<輸出>" | <輸出 ID> | { formula } | { predicate } | { output } | { noun } | { id?, source: <同左> }],
  *   rows:    [{ id?, title?, source, values: { <欄的顯示名稱或 ID>: <值> }, expect: { <欄的顯示名稱或 ID>: <值> } }]
  * }
  * 步驟的字串：{{value:<欄的顯示名稱或欄 ID>}}
@@ -142,7 +142,9 @@ export function convertExamples(pending: readonly PendingExamples[], world: Expr
 					const definition = world.definition(raw)
 					if (definition) return { [definition.kind]: raw }
 					if (worldOutputs(world).has(raw)) return { output: raw }
-					unresolved(path, `${raw} is not a formula, predicate or decision table output in this change set after this batch; to keep a reference to a missing one, write { formula: "${raw}" } (or predicate, output) (11 §2).`)
+					// 由定義算出的名詞（D468）：名詞有沒有 `definedBy` 由 validate 看。
+					if (world.noun(raw)) return { noun: raw }
+					unresolved(path, `${raw} is not a formula, predicate, decision table output or noun in this change set after this batch; to keep a reference to a missing one, write { formula: "${raw}" } (or predicate, output, noun) (11 §2).`)
 					return raw
 				}
 				const text: string = raw
@@ -150,11 +152,11 @@ export function convertExamples(pending: readonly PendingExamples[], world: Expr
 					const output = resolveOutput(text, path)
 					return output ? { output } : raw
 				}
-				const found = resolveName(text, ['formula', 'predicate'], path, 'The expected column')
+				const found = resolveName(text, ['formula', 'predicate', 'noun'], path, 'The expected column')
 				return found ? { [found.kind]: found.id } : raw
 			}
 			if (!isRecord(raw) || Object.keys(raw).length !== 1) return raw
-			const kind = ['formula', 'predicate', 'output'].find(candidate => Object.hasOwn(raw, candidate))
+			const kind = ['formula', 'predicate', 'output', 'noun'].find(candidate => Object.hasOwn(raw, candidate))
 			const name = kind === undefined ? undefined : raw[kind]
 			if (kind === undefined || typeof name !== 'string' || isUuidV7(name)) return raw
 			const text: string = name

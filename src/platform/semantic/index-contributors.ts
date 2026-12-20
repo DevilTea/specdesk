@@ -25,6 +25,8 @@ import { definedNames, NAME_SOURCE_KINDS } from './names'
 import type { SemanticSource } from './nodes'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf } from './chapters'
 import { dataInconsistencies } from './grades'
+import { DEFINED_BY_FIELD, definedByOf, describeStoredType } from './defined-by'
+import { cycleFindings, resolveDefinedBy } from './definition-graph'
 import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, FEATURE_CHAPTER_FIELD, FEATURE_KEY_SCENARIOS_FIELD, FEATURE_MAIN_SCENARIO_FIELD, featureKeyScenariosOf, featureMainScenarioOf, fragmentSlots, LIFECYCLE_RESOURCE_KIND, relationFields, RULE_PARENT_FIELD, RULE_PARENT_TARGET_KINDS, ruleParentOf, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, STEP_REF_TARGET_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
 import { statementUnmarkedNumbers, unmarkedNumberMessage } from './normalization'
 import { DEFINITION_REF_RELATION, FRAGMENT_REF_TARGET_KINDS, fragmentRefs, idLikeTextHints, STATEMENT_REF_RELATION, STEP_REF_RELATION } from './fragments'
@@ -70,6 +72,7 @@ export const DECISION_TABLE_REF_RELATIONS: Readonly<Record<DecisionTableReferenc
 	noun: 'decisionTable.noun',
 	formula: 'decisionTable.formula',
 	predicate: 'decisionTable.predicate',
+	output: 'decisionTable.output',
 	lifecycle: 'decisionTable.lifecycle',
 	typeNoun: 'decisionTable.typeNoun',
 	why: 'decisionTable.why',
@@ -95,6 +98,12 @@ export const EXAMPLES_REF_RELATIONS: Readonly<Record<ExamplesReference['kind'], 
 export const NOUN_SET_OF_RELATION = 'type.setOf'
 export const EXPRESSION_SET_OF_RELATION = 'expression.setOf'
 
+/**
+ * 名詞的 `definedBy` → 公式、Predicate 或決策表的輸出（D468）：內嵌元素的結構性引用，存在、種類、型別（D485）和軟刪除由名詞的檢查報（`noun.defined_by_*`，
+ * `resolvedBy: 'contributor'`）。只看幾個資源的驗證讀到名詞時沿它讀定義和它的閉包（`followedRelations`），依賴鏈上的循環和代換才和整個 Workspace 的驗證相同。
+ */
+export const NOUN_DEFINED_BY_RELATION = 'noun.definedBy'
+
 /** 公式和 Predicate 的引用在衍生索引裡的關係名稱（W-03d；21 §2 的 W-03 結構性引用表）。 */
 export const EXPRESSION_REF_RELATIONS: Readonly<Record<ExpressionReference['kind'], string>> = Object.freeze({
 	noun: 'expression.noun',
@@ -102,16 +111,17 @@ export const EXPRESSION_REF_RELATIONS: Readonly<Record<ExpressionReference['kind
 	typeNoun: 'expression.typeNoun',
 	formula: 'expression.formula',
 	predicate: 'expression.predicate',
+	output: 'expression.output',
 	field: 'expression.field',
 	enumValue: 'expression.enumValue',
 })
 
 /**
  * 運算式的引用允許的目標種類（21 §2〔推得：D95、D110、D324、D333、D358〕）：`noun`、`sum` 的 `list`、公式型別的 `{ noun }` → 名詞；
- * `formula` → 公式；`predicate` → Predicate，照一般規則（不存在擋 merge、種類不對擋 merge、已刪除只警告）。`{ field }`、enum 字面值是兩層
+ * `formula` → 公式；`predicate` → Predicate；`output` → 決策表的輸出（D468），照一般規則（不存在擋 merge、種類不對擋 merge、已刪除只警告）。`{ field }`、enum 字面值是兩層
  * 解析（名詞，加上裡面的元素），由 Rule 的檢查做（`expression-compile.ts` 的 `ruleCompositionFindings`）。
  */
-const EXPRESSION_REF_TARGET_KINDS: Readonly<Partial<Record<ExpressionReference['kind'], readonly string[]>>> = Object.freeze({ noun: ['noun'], list: ['noun'], typeNoun: ['noun'], formula: ['formula'], predicate: ['predicate'] })
+const EXPRESSION_REF_TARGET_KINDS: Readonly<Partial<Record<ExpressionReference['kind'], readonly string[]>>> = Object.freeze({ noun: ['noun'], list: ['noun'], typeNoun: ['noun'], formula: ['formula'], predicate: ['predicate'], output: ['decisionTableOutput'] })
 
 function extract(kind: SemanticResourceKind, resource: IndexedResource): ContributedResource {
 	const data = resource.data
@@ -135,7 +145,7 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 		// 決策表（W-03e，11 §8；21 §2 的 W-03 結構性引用表）：欄的來源、輸出的 `{ noun }` 是結構性引用，存在、種類和軟刪除由決策表的檢查報
 		// （兩層解析和 D257 的降級在 {@link checkRule}）；理由的引用片段和 statement 相同，由 validate 照 D110、D257 檢查。
 		for (const reference of decisionTableReferences(data.decisionTable))
-			references.push({ path: reference.path, relation: DECISION_TABLE_REF_RELATIONS[reference.kind], category: 'structural', target: reference.target, resolvedBy: 'contributor', ...(reference.kind === 'formula' || reference.kind === 'predicate' ? { element: true as const } : {}) })
+			references.push({ path: reference.path, relation: DECISION_TABLE_REF_RELATIONS[reference.kind], category: 'structural', target: reference.target, resolvedBy: 'contributor', ...(reference.kind === 'formula' || reference.kind === 'predicate' || reference.kind === 'output' ? { element: true as const } : {}) })
 		for (const slot of decisionTableWhySlots(data.decisionTable)) {
 			const seen = new Set<string>()
 			for (const { id: target, index } of fragmentRefs(slot.value)) {
@@ -148,7 +158,7 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 		// 公式和 Predicate（W-03d）：引用存 ID（D324），每個引用一筆結構性引用；公式、Predicate 和直接寫的 enum 值是內嵌元素。
 		for (const reference of expressionReferences(data.expression)) {
 			const allowed = EXPRESSION_REF_TARGET_KINDS[reference.kind]
-			const element = reference.kind === 'formula' || reference.kind === 'predicate' || reference.kind === 'field' || reference.kind === 'enumValue'
+			const element = reference.kind === 'formula' || reference.kind === 'predicate' || reference.kind === 'output' || reference.kind === 'field' || reference.kind === 'enumValue'
 			references.push({ path: reference.path, relation: EXPRESSION_REF_RELATIONS[reference.kind], category: 'structural', target: reference.target, ...(allowed ? { allowed } : { resolvedBy: 'contributor' as const }), ...(element ? { element: true as const } : {}) })
 		}
 		for (const definition of ruleDefinitions(data.expression)) {
@@ -175,7 +185,7 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			// 錨點的 `assume`（W-03g2，D368）：和公式、Predicate 的引用同一套關係，名詞、公式、Predicate 不存在擋 merge、已刪除只警告。
 			for (const reference of anchorAssumeReferences(data.anchors)) {
 				const allowed = EXPRESSION_REF_TARGET_KINDS[reference.kind]
-				const element = reference.kind === 'formula' || reference.kind === 'predicate' || reference.kind === 'field' || reference.kind === 'enumValue'
+				const element = reference.kind === 'formula' || reference.kind === 'predicate' || reference.kind === 'output' || reference.kind === 'field' || reference.kind === 'enumValue'
 				references.push({ path: reference.path, relation: EXPRESSION_REF_RELATIONS[reference.kind], category: 'structural', target: reference.target, ...(allowed ? { allowed } : { resolvedBy: 'contributor' as const }), ...(element ? { element: true as const } : {}) })
 			}
 		}
@@ -220,6 +230,8 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 		for (const element of nounTypeElements(data.type)) elements.push({ id: element.id, kind: element.kind === 'field' ? 'nounField' : 'enumValue', path: element.path })
 		for (const reference of setReferences(data.type))
 			references.push({ path: reference.path, relation: NOUN_SET_OF_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
+		const definedBy = definedByOf(data)
+		if (definedBy) references.push({ path: `/${DEFINED_BY_FIELD}/${definedBy.kind}`, relation: NOUN_DEFINED_BY_RELATION, category: 'structural', target: definedBy.target, resolvedBy: 'contributor', element: true })
 	}
 	// 名詞的 `key`（F-02，名稱空間，D324、D341；`names.ts`）：衍生索引的名稱索引，`validate` 報重複。
 	const names = definedNames(kind, resource.id, data)
@@ -248,6 +260,10 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 			const mapped = deleted && (level === 'error' || level === 'invalid') ? 'warning' : LEVELS[level]
 			found.push({ ...diagnostic, level: mapped, file: resource.file, node: resource.id })
 		}
+	}
+	// 公式、Predicate 和決策表的輸入欄經過名詞的 `definedBy` 或決策表輸出的依賴循環（D468，B 級）：同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份。
+	if (indexWorld(index).rule(resource.id)?.file === resource.file) {
+		for (const finding of cycleFindings(indexWorld(index), { kind: 'rule', id: resource.id })) found.push({ ...finding, level: deleted ? 'warning' : 'error', file: resource.file, node: resource.id })
 	}
 	found.push(...anchorFindingsIn(resource, index))
 	found.push(...anchorPredicateFindings(resource, index))
@@ -525,6 +541,48 @@ function setOfFindings(resource: IndexedResource, index: DerivedIndex): readonly
 	return found
 }
 
+const DEFINED_BY_LABEL: Readonly<Record<string, string>> = Object.freeze({ formula: 'a formula', predicate: 'a predicate', output: 'a decision table output' })
+
+/**
+ * 名詞的 `definedBy`（D468、D485，11 §2「由定義算出的名詞」）：指到不存在的東西（`noun.defined_by_missing`）、種類不對（`noun.defined_by_kind`）、型別和定義不完全
+ * 相同（`noun.defined_by_type`，名詞沒有 `type` 也算）是 B 級（D472）：error，擋 merge 和 G2；名詞本身已刪除時只警告（D483）。定義所在的 Rule 已刪除是 warning
+ * （`noun.defined_by_deleted`，D110）。經過這個名詞的依賴循環是 `semantic.dependency_cycle`（B 級，`definition-graph.ts`）。同一個 ID 有好幾份名詞檔時只檢查索引裡的第一份。
+ */
+function definedByFindings(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
+	const world = indexWorld(index)
+	if (!definedByOf(resource.data) || world.noun(resource.id)?.file !== resource.file) return []
+	const deleted = resourceDeleted(index, resource)
+	const level = deleted ? 'warning' as const : 'error' as const
+	const kindOf = (id: string): string | undefined => {
+		const kind = index.resolve(id)[0]?.kind ?? index.elements.get(id)?.[0]?.kind
+		return kind === 'decisionTableOutput' ? 'decision table output' : kind === 'decisionTable' ? 'decision table' : kind
+	}
+	const resolved = resolveDefinedBy(world, resource.id, kindOf)
+	if (!resolved) return []
+	const at = { file: resource.file, node: resource.id, target: resolved.target, path: `/${DEFINED_BY_FIELD}/${resolved.kind}` }
+	const found: ValidationDiagnostic[] = []
+	const wanted = DEFINED_BY_LABEL[resolved.kind]!
+	switch (resolved.status) {
+		case 'missing':
+			found.push({ level, code: 'noun.defined_by_missing', message: `definedBy.${resolved.kind} names ${resolved.target}, which does not exist; it names ${wanted} that computes this noun (11 §2, D468).`, ...at })
+			break
+		case 'kind':
+			found.push({ level, code: 'noun.defined_by_kind', message: `definedBy.${resolved.kind} names the ${resolved.actual} ${resolved.target}, not ${wanted} (11 §2, D468).`, ...at })
+			break
+		case 'type': {
+			const noun = world.noun(resource.id)
+			found.push({ level, code: 'noun.defined_by_type', message: `The noun's type (${describeStoredType(noun?.type)}) is not the same as the type of the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target} (${describeStoredType(resolved.type)}); a noun computed by definedBy has exactly its definition's type: kind, scale, currency, unit, min, max, maxLength, of and enum values (D485). Write the formula's or output's type as { noun: <this noun> }.`, ...at })
+			break
+		}
+		default:
+			break
+	}
+	if ((resolved.status === 'ok' || resolved.status === 'type') && resolved.deleted && !deleted)
+		found.push({ level: 'warning', code: 'noun.defined_by_deleted', message: `definedBy names ${resolved.target}, whose Rule is deleted; restore it or point definedBy at a live definition (D58, D110, D468).`, ...at })
+	for (const finding of cycleFindings(world, { kind: 'noun', id: resource.id })) found.push({ ...finding, level, file: resource.file, node: resource.id })
+	return found
+}
+
 /**
  * 集合的 `of` 指到的資源（名詞型別的 {@link setOfFindings} 和公式直接寫的集合型別共用，`expression-compile.ts`）：依衍生索引的節點判斷種類和刪除，
  * 名詞時加上型別。內嵌元素（公式、enum 值）的 ID 不是資源，當成不存在。
@@ -540,7 +598,7 @@ function setOfTarget(index: DerivedIndex, id: string): SetOfTarget | undefined {
 /** 各種語意節點自己的檢查（B 級的資料不一致另外由 {@link dataInconsistencyFindings} 報，每一種都有）。 */
 const SEMANTIC_CHECKS: Readonly<Partial<Record<SemanticResourceKind, SemanticCheck>>> = Object.freeze({
 	rule: (resource, index, context) => checkRule(resource, index, context),
-	noun: async (resource, index) => [...idLikeFindings(resource, index, 'noun'), ...setOfFindings(resource, index)],
+	noun: async (resource, index) => [...idLikeFindings(resource, index, 'noun'), ...setOfFindings(resource, index), ...definedByFindings(resource, index)],
 	feature: async (resource, index) => checkFeatureHints(resource, index),
 	scenario: async (resource, index, context) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario'), ...await checkScenarioExamples(resource, index, context)],
 })
@@ -569,7 +627,7 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		...(kind === 'rule' ? { referrerSource: true } : {}),
 		...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
 		...(kind === 'rule' || kind === 'noun' || kind === 'scenario' ? { elementSource: true } : {}),
-		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION] } : {}),
+		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION, NOUN_DEFINED_BY_RELATION] } : {}),
 		...(kind === 'rule' ? { followedRelations: [EXPRESSION_SET_OF_RELATION] } : {}),
 		// Feature 的關鍵情境（D460）：只看幾個資源的驗證寫到 Feature 時，一起讀關鍵情境的 Scenario `demonstrates` 的 Rule（看它們的 `parent`）。
 		...(kind === 'feature' ? { targetReferences: FEATURE_TARGET_REFERENCES } : {}),

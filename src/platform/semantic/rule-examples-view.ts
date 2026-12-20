@@ -69,7 +69,8 @@ export async function ruleExampleValues(index: DerivedIndex, world: ExpressionWo
 	// 每個定義編譯一次；編譯不過（引用解析不到、定義本身有錯）的定義沒有值，原因在 validate。
 	const prepared = world.definitionsOf(ruleId).flatMap((definition) => {
 		const ready = prepareEvaluation(world, [definition.id])
-		return ready.ok ? [{ id: definition.id, nouns: [...ready.nouns], evaluate: ready.evaluate }] : []
+		// 讀決策表輸出的定義（D468）要先決策，這裡只用列給的名詞，不列它。
+		return ready.ok && ready.outputs.size === 0 ? [{ id: definition.id, nouns: [...ready.nouns], evaluate: ready.evaluate }] : []
 	})
 	if (prepared.length === 0) return { scenarios: [], total: 0 }
 	const resources = new Map<string, IndexedResource>()
