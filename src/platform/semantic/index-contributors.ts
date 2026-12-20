@@ -87,6 +87,14 @@ export const EXAMPLES_REF_RELATIONS: Readonly<Record<ExamplesReference['kind'], 
 	field: 'examples.field',
 })
 
+/**
+ * 集合型別的 `of` → enum 名詞（D466）：名詞的型別（包括 list 的欄位）是 `type.setOf`，公式直接寫的集合型別是 `expression.setOf`。結構性引用，
+ * 存在、種類和軟刪除由名詞的檢查（`noun.set_of_*`）和 Rule 的檢查（`expression.reference_*`）報（`resolvedBy: 'contributor'`，不和 D110 的一般規則重複報）。
+ * 只看幾個資源的驗證讀到集合名詞時一起讀 `of` 指的 enum 名詞（`followedRelations`），值域才和整個 Workspace 的驗證相同。
+ */
+export const NOUN_SET_OF_RELATION = 'type.setOf'
+export const EXPRESSION_SET_OF_RELATION = 'expression.setOf'
+
 /** 公式和 Predicate 的引用在衍生索引裡的關係名稱（W-03d；21 §2 的 W-03 結構性引用表）。 */
 export const EXPRESSION_REF_RELATIONS: Readonly<Record<ExpressionReference['kind'], string>> = Object.freeze({
 	noun: 'expression.noun',
@@ -143,7 +151,11 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			const element = reference.kind === 'formula' || reference.kind === 'predicate' || reference.kind === 'field' || reference.kind === 'enumValue'
 			references.push({ path: reference.path, relation: EXPRESSION_REF_RELATIONS[reference.kind], category: 'structural', target: reference.target, ...(allowed ? { allowed } : { resolvedBy: 'contributor' as const }), ...(element ? { element: true as const } : {}) })
 		}
-		for (const definition of ruleDefinitions(data.expression)) elements.push({ id: definition.id, kind: definition.kind, path: definition.path })
+		for (const definition of ruleDefinitions(data.expression)) {
+			elements.push({ id: definition.id, kind: definition.kind, path: definition.path })
+			for (const reference of setReferences(definition.formula?.type, `${definition.path}/type`))
+				references.push({ path: reference.path, relation: EXPRESSION_SET_OF_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
+		}
 		// 性質也是帶 ID 的元素（D361）：同一個 ID 出現在兩個檔案時擋 merge，和公式、Predicate 相同（11 §2）。
 		for (const property of ruleProperties(data.expression)) elements.push({ id: property.id, kind: 'property', path: property.path })
 		for (const value of inlineEnumValues(data.expression)) elements.push({ id: value.id, kind: 'enumValue', path: value.path })
@@ -206,6 +218,8 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			references.push({ path: `/definition/${index}/ref`, relation: DEFINITION_REF_RELATION, category: 'structural', target, allowed: FRAGMENT_REF_TARGET_KINDS })
 		// 名詞型別的欄位和 enum 值（W-03d，D358）：內嵌元素。
 		for (const element of nounTypeElements(data.type)) elements.push({ id: element.id, kind: element.kind === 'field' ? 'nounField' : 'enumValue', path: element.path })
+		for (const reference of setReferences(data.type))
+			references.push({ path: reference.path, relation: NOUN_SET_OF_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
 	}
 	// 名詞的 `key`（F-02，名稱空間，D324、D341；`names.ts`）：衍生索引的名稱索引，`validate` 報重複。
 	const names = definedNames(kind, resource.id, data)
@@ -545,6 +559,8 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		...(kind === 'rule' ? { referrerSource: true } : {}),
 		...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
 		...(kind === 'rule' || kind === 'noun' || kind === 'scenario' ? { elementSource: true } : {}),
+		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION] } : {}),
+		...(kind === 'rule' ? { followedRelations: [EXPRESSION_SET_OF_RELATION] } : {}),
 		// Feature 的關鍵情境（D460）：只看幾個資源的驗證寫到 Feature 時，一起讀關鍵情境的 Scenario `demonstrates` 的 Rule（看它們的 `parent`）。
 		...(kind === 'feature' ? { targetReferences: FEATURE_TARGET_REFERENCES } : {}),
 		...(kind === 'scenario' ? { targetReferrers: ['eventPath.lifecycle', EXAMPLES_REF_RELATIONS.lifecycle], targetReferences: { demonstrates: [ANCHOR_RELATION, ANCHOR_PREDICATE_RELATION] } } : {}),

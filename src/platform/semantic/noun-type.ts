@@ -506,17 +506,30 @@ export function isRichType(type: Readonly<{ type: string }>): type is StoredRich
 
 /**
  * duration、instant、text、set 的值不合型別的原因（存放的寫法：集合是 enum 值 ID 的陣列，D358）。用 `bedrock/expression` 對同一個型別的輸入檢查；
- * `range` 是值本身寫對了、只是超出型別宣告的範圍或長度。合型別時是 undefined。
+ * `range` 是值本身寫對了、只是超出型別宣告的範圍或長度。合型別時是 undefined。集合的訊息寫傳輸值（`value`），不寫 enum 值 ID。
+ * 同一個型別的定義只建一次（例子表每一格都要檢查）。
  */
 export function richValueProblem(value: unknown, type: StoredRichType, universe: SetUniverse): Readonly<{ message: string; range: boolean }> | undefined {
-	const defined = defineExpression({ nouns: { [NOUN_NAME]: { type: toBedrockScalar(type, 'id', universe) } } })
+	const scalar = toBedrockScalar(type, 'key', universe)
+	const key = JSON.stringify(scalar)
+	let defined = richDefinitions.get(key)
+	if (!defined) {
+		if (richDefinitions.size >= RICH_DEFINITION_CACHE) richDefinitions.clear()
+		richDefinitions.set(key, defined = defineExpression({ nouns: { [NOUN_NAME]: { type: scalar } } }))
+	}
 	if (!defined.valid) return { message: `the type ${type.type} cannot be checked (${type.type === 'set' ? `its of ${type.of} is not an enum noun` : 'it is not valid'})`, range: false }
-	const input = type.type === 'set' && Array.isArray(value) ? value.map(item => isUuidV7(item) ? lifecycleCompiledName(item) : item) : value
+	const values = type.type === 'set' ? universe(type.of) ?? [] : []
+	// 存放的集合只寫 enum 值 ID：寫成傳輸值的不能因為換成傳輸值檢查而通過。
+	const written = type.type === 'set' && Array.isArray(value) ? value.find(item => !isUuidV7(item)) : undefined
+	if (written !== undefined) return { message: `${JSON.stringify(written)} is not an enum value ID; a stored set holds the IDs of the enum values (D358, D466)`, range: false }
+	const input = type.type === 'set' && Array.isArray(value) ? value.map(item => values.find(entry => entry.id === item)?.value ?? item) : value
 	const result = evaluateExpression(defined.data, { [NOUN_NAME]: input }, { formulas: [], predicates: [] })
 	if (result.success) return undefined
 	const first = result.diagnostics[0]!
-	return { message: compiledNamesToIds(first.message), range: first.code === 'INPUT_OUT_OF_RANGE' }
+	return { message: first.message, range: first.code === 'INPUT_OUT_OF_RANGE' }
 }
+const richDefinitions = new Map<string, ReturnType<typeof defineExpression>>()
+const RICH_DEFINITION_CACHE = 256
 
 /** 兩個同型別的值相同（duration、instant 依秒數，`PT60S` 和 `PT1M` 相同；集合不看順序）。不是這些型別時用 `===`。 */
 export function sameRichValue(type: Readonly<{ type: string }>, left: unknown, right: unknown): boolean {
@@ -534,8 +547,8 @@ export function sameRichValue(type: Readonly<{ type: string }>, left: unknown, r
 export type DecisionScalarType = Readonly<{ type: 'boolean' }> | StoredNumericType | StoredEnumType
 
 /**
- * 決策表的欄和輸出只收 boolean、integer、decimal、money、enum（11 §8）。D466 寫明集合不進決策表的輸入欄（先用 `contains`、`subset` 變成 boolean）；
- * duration、instant、text 進不進決策表 RFC 沒有寫，先不收（回報 owner）。
+ * 決策表的欄和輸出只收 boolean、integer、decimal、money、enum（11 §8）：duration、instant、text 和集合的輸入欄和輸出都不收（D466、D484 (4)）；
+ * 集合先用 `contains`、`subset` 變成 boolean。
  */
 export function isDecisionScalar(type: StoredScalarType): type is DecisionScalarType {
 	return type.type === 'boolean' || type.type === 'integer' || type.type === 'decimal' || type.type === 'money' || type.type === 'enum'

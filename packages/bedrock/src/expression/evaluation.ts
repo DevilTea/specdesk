@@ -381,7 +381,7 @@ function formulaValue(name: string, state: Evaluator): Value {
 		const value = state.reads ? owning(state, { kind: 'formula', name }, () => evaluateNode(formula.expression, ['formulas', name, 'expression'], state)) : evaluateNode(formula.expression, ['formulas', name, 'expression'], state)
 		const type = formula.type as ExpressionScalarType
 		if (!withinType(value, type))
-			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], type.type === 'text' ? `${name} is longer than ${type.maxLength} characters` : `${name} is outside ${(type as NumericExpressionType).min ?? '-∞'}..${(type as NumericExpressionType).max ?? '∞'}`))
+			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], type.type === 'text' ? `${name} is longer than ${type.maxLength} characters` : `${name} is outside ${rangeText(type as NumericExpressionType)}`))
 		state.formulas.set(name, value)
 		return value
 	}
@@ -590,4 +590,19 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 			return { success: true, outcome: 'failed', diagnostic: error.diagnostic, ...shownFollowUp() }
 		throw error
 	}
+}
+
+/**
+ * 數值型別的範圍，寫在超出範圍的訊息裡：數值照寫的端點；時間是實際的範圍（instant 沒寫端點時是可以寫的範圍 0001–9999 年），
+ * 寫成 ISO 8601。
+ */
+function rangeText(type: NumericExpressionType): string {
+	const kind = timeOf(type)
+	const end = (which: 'min' | 'max', open: string): string => {
+		if (!kind)
+			return type[which] ?? open
+		const bound = numericBound(type, which)
+		return bound === undefined ? open : shownNumber(kind, bound)!
+	}
+	return `${end('min', '-∞')}..${end('max', '∞')}`
 }

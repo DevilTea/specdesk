@@ -243,6 +243,23 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 			for (const path of [...filesOf(target), ...(holders.get(target) ?? [])]) take(path)
 		}
 	}
+	// `followedRelations`（D466）：讀進來的這種資源的這些引用的目標也一起讀，讀到新的檔案時再看一輪。
+	const following = config.contributors.filter(contributor => (contributor.followedRelations?.length ?? 0) > 0)
+	const followedFiles = new Set<string>()
+	while (following.length > 0) {
+		const pending = [...included].filter(path => !followedFiles.has(path) && following.some(contributor => path.startsWith(`${contributor.directory}/`)))
+		if (pending.length === 0) break
+		const contents = await snapshot.read(pending)
+		for (const path of pending) {
+			followedFiles.add(path)
+			const found = extract(path, contents.get(path))
+			if (!found) continue
+			for (const reference of found.extracted.references) {
+				if (found.contributor.followedRelations?.includes(reference.relation) !== true) continue
+				for (const file of filesOf(reference.target)) included.add(file)
+			}
+		}
+	}
 	for (const parent of parents) {
 		for (const path of filesOf(parent)) included.add(path)
 	}

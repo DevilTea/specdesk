@@ -176,6 +176,11 @@ export type IndexContributor = Readonly<{
 	 * key 是這種資源持有的關係，值是目標的哪些關係也要讀進索引：只看幾個資源的驗證寫到這種資源時，那些目標檔案的這些引用的目標也一起讀（內嵌元素再沿閉包往下讀）。
 	 */
 	targetReferences?: Readonly<Record<string, readonly string[]>>
+	/**
+	 * 只看幾個資源的驗證讀進這種資源（寫到的、引用的目標或閉包裡的）時，這些關係的目標也一起讀進索引（例如集合名詞 `of` 指的 enum 名詞，D466）：
+	 * 這種資源的檢查和用到它的資源的檢查都要讀那些目標。
+	 */
+	followedRelations?: readonly string[]
 }>
 
 /**

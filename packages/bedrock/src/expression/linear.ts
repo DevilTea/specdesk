@@ -3,7 +3,8 @@
 // 變數相乘、除以變數和沒有 `maxItems` 的 list 不在片段裡，丟 `Unsupported`。
 // duration、instant 是數值（秒數，D465）。集合拆成每個 enum 值一個 0/1 的變數，集合的運算逐值變成 boolean 的組合，`count` 是
 // 這些 0/1 值的加總（D466）。text 是不透明的值（D467 (1)）：當成 enum，可能的值是定義裡的 text 字面值，加上每個 text 變數各
-// 一個和字面值都不同的值，所以變數之間、變數和字面值之間的相等關係都表示得出來。
+// 一個和字面值都不同的值（內部的標記字串撞到字面值時跳過），所以變數之間、變數和字面值之間的相等關係都表示得出來。兩邊都是
+// 同一份值的清單上的變數（名詞和欄位的 enum、可能的值相同的 text）時，相等就是兩個變數相等，不逐值拆情況。
 //
 // 每個運算式翻成兩樣東西：
 // - 值：數值是「整數線性式 / 10^scale」，boolean 是成立的條件，enum 是每個值成立的條件。
@@ -34,7 +35,11 @@ export class Unsupported extends Error {
 type Fields = Readonly<Record<string, ExpressionScalarType>>
 interface NumberSymbol { readonly kind: 'number', readonly linear: Linear, readonly scale: number }
 interface TruthSymbol { readonly kind: 'boolean', readonly truth: LinearFormula }
-interface EnumSymbol { readonly kind: 'enum', readonly cases: readonly { readonly when: LinearFormula, readonly value: string }[] }
+/**
+ * enum（和當成 enum 的 text）：每個值成立的條件。`variable` 只在值直接是一個名詞或欄位的變數時有：變數的值是 `values` 裡的位置，
+ * 剛好涵蓋變數的範圍（{@link symbolOf} 建的）。
+ */
+interface EnumSymbol { readonly kind: 'enum', readonly cases: readonly { readonly when: LinearFormula, readonly value: string }[], readonly variable?: { readonly index: number, readonly values: readonly string[] } }
 /** 集合：每個可能放進去的值放進去的條件；沒列的值一定不在裡面。 */
 /**
  * 集合：每個可能放進去的值是一個 0/1 的線性式（1 是在集合裡）。聯集、交集、差集用精確的線性限制定義新的 0/1 變數，不用
@@ -162,7 +167,15 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	// text 可能的值：字面值，加上每個 text 變數各一個不同的值（`others`，換回輸入時是不和字面值重複的字串）。
 	const literalTexts = [...textLiterals(definition, new Set())].sort()
 	const others: string[] = []
-	const otherText = (index: number): string => `\u0000${index}`
+	// 標記用的字串要和每個字面值都不同（字面值可以是任何一行文字，包括 `\u0000` 開頭的），撞到時跳過。
+	let nextOther = 0
+	const otherText = (): string => {
+		for (;;) {
+			const text = `\u0000${nextOther++}`
+			if (!literalTexts.includes(text))
+				return text
+		}
+	}
 
 	/** 一個 text 型別可能的值：放得進 `maxLength` 的字面值，加上所有變數各自的值。 */
 	function textValues(type: Extract<ExpressionScalarType, { type: 'text' }>): readonly string[] {
@@ -202,8 +215,10 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 		const linear = variableLinear(variable)
 		if (type.type === 'boolean')
 			return { kind: 'boolean', truth: lessOrEqual(constantLinear(1n), linear) }
-		if (type.type === 'enum' || type.type === 'text')
-			return { kind: 'enum', cases: (type.type === 'enum' ? type.values : textValues(type)).map((value, index) => ({ when: equalTo(linear, constantLinear(BigInt(index))), value })) }
+		if (type.type === 'enum' || type.type === 'text') {
+			const values = type.type === 'enum' ? type.values : textValues(type)
+			return { kind: 'enum', cases: values.map((value, index) => ({ when: equalTo(linear, constantLinear(BigInt(index))), value })), variable: { index: variable, values } }
+		}
 		if (type.type === 'set')
 			return { kind: 'set', members: new Map(type.values.map((value, index) => [value, variableLinear(variable + index)])) }
 		return { kind: 'number', linear, scale: scaleOf(type) }
@@ -216,6 +231,19 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 	function combined(op: 'union' | 'intersect' | 'difference', a: SetSymbol, b: SetSymbol, path: SourcePath): SetSymbol {
 		const values = [...new Set([...a.members.keys(), ...b.members.keys()])]
 		return { kind: 'set', members: new Map(values.map(value => [value, combineBits(op, member(a, value), member(b, value), path)])) }
+	}
+
+	/**
+	 * 兩邊都是同一份值的清單上的變數時，值相同就是變數相同：一條線性等式。逐值的析取在三個以上的變數互相比較時（例如遞移律）
+	 * 會分成太多種情況，等式不會。其他情況回傳 undefined，照逐值的寫法。
+	 */
+	function sameVariable(a: Symbolic, b: Symbolic): LinearFormula | undefined {
+		// 只有 enum 的符號有 `variable`。
+		const x = (a as Partial<EnumSymbol>).variable
+		const y = (b as Partial<EnumSymbol>).variable
+		if (!x || !y || JSON.stringify(x.values) !== JSON.stringify(y.values))
+			return undefined
+		return equalTo(variableLinear(x.index), variableLinear(y.index))
 	}
 
 	/** enum 變數的 one-hot（變數 → 每個值的 0/1 變數），用到時才建。 */
@@ -564,7 +592,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 			case 'in': {
 				const left = encodeNode(predicate.args[0], [...path, 'args', 0], slot)
 				const options = predicate.args[1].map((option, index) => encodeNode(option, [...path, 'args', 1, index], slot))
-				const matches = options.map(option => same(left.value, option.value))
+				const matches = options.map(option => sameVariable(left.value, option.value) ?? same(left.value, option.value))
 				// 選項照順序比，比到相等就停。
 				const ok = options.reduceRight((rest, option, index) => allOf(option.ok, anyOf(matches[index]!, rest)), TRUE)
 				return { truth: disjunction(matches), ok: allOf(left.ok, ok) }
@@ -598,10 +626,11 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 				const a = encodeNode(predicate.args[0], [...path, 'args', 0], slot)
 				const b = encodeNode(predicate.args[1], [...path, 'args', 1], slot)
 				const ok = allOf(a.ok, b.ok)
+				const direct = sameVariable(a.value, b.value)
 				if (predicate.op === 'eq')
-					return { truth: same(a.value, b.value), ok }
+					return { truth: direct ?? same(a.value, b.value), ok }
 				if (predicate.op === 'neq')
-					return { truth: different(a.value, b.value), ok }
+					return { truth: direct ? negate(direct) : different(a.value, b.value), ok }
 				const [x, y] = aligned(a.value as NumberSymbol, b.value as NumberSymbol)
 				switch (predicate.op) {
 					case 'lt':
@@ -639,7 +668,7 @@ export function encodeExpression(compiled: CompiledExpression, raw: RangeAnalysi
 					.filter(field => field.type === 'text').length * (type.maxItems ?? 0)
 				: 0
 		for (let index = 0; index < count; index++)
-			others.push(otherText(others.length))
+			others.push(otherText())
 	}
 	for (const name of [...needed].sort()) {
 		const type = definition.nouns[name]!.type

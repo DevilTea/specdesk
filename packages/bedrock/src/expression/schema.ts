@@ -2,7 +2,7 @@
 // 數值是十進位字串，enum 是傳輸值，list 是欄位齊全的物件陣列。數值的格點和範圍寫成 pattern，所以標準的驗證器就能
 // 擋下格點之間和範圍外的值；帶單位的數值另外加 `x-bedrock-unit` 標註，值是正規的單位字串（D359、D367）。
 // duration、instant 是 ISO 8601 的字串（D465）：pattern 只寫文法和 duration 的小數位數，範圍寫在 `x-bedrock-min`、`x-bedrock-max`
-// 標註（ISO 8601 的寫法），標準的驗證器不檢查範圍。text 是一行文字（`maxLength`），集合是不重複的 enum 值的陣列。
+// 標註（ISO 8601 的寫法），標準的驗證器不檢查範圍，`description` 寫明這一點（D484 (6)）。text 是一行文字（`maxLength`），集合是不重複的 enum 值的陣列。
 import type { ExpressionDiagnostic, ExpressionLimits, ExpressionScalarType, ExpressionValueType } from './types'
 import { toUnits } from '../core/lattice'
 import { formatUnit } from '../core/unit'
@@ -139,6 +139,13 @@ function durationPattern(scale: number): string {
 	return `^-?P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+${fraction}S)?)?$`
 }
 
+/**
+ * duration、instant 的 `description`：標準的驗證器只檢查 pattern（instant 不檢查日期是否存在），範圍寫在 `x-bedrock-min`、`x-bedrock-max`，
+ * 要由認得這兩個標註的檢查補上。
+ */
+const DURATION_DESCRIPTION = 'An ISO 8601 duration in days, hours, minutes and seconds (-P1D for a negative one). The range is in x-bedrock-min and x-bedrock-max, which a standard JSON Schema validator does not check.'
+const INSTANT_DESCRIPTION = 'An ISO 8601 UTC instant to the second (2026-01-01T00:00:00Z) between the years 0001 and 9999. A standard JSON Schema validator checks only the pattern, not whether the date exists, and does not check the range in x-bedrock-min and x-bedrock-max.'
+
 function scalarSchema(type: ExpressionScalarType, maxDigits: number): ExpressionJsonSchema {
 	switch (type.type) {
 		case 'boolean':
@@ -155,6 +162,7 @@ function scalarSchema(type: ExpressionScalarType, maxDigits: number): Expression
 				type: 'string',
 				...(type.type === 'instant' ? { format: 'date-time' } : {}),
 				pattern: type.type === 'instant' ? INSTANT_PATTERN : durationPattern(type.scale ?? 0),
+				description: type.type === 'instant' ? INSTANT_DESCRIPTION : DURATION_DESCRIPTION,
 				...(type.min === undefined ? {} : { 'x-bedrock-min': type.min }),
 				...(type.max === undefined ? {} : { 'x-bedrock-max': type.max }),
 			}

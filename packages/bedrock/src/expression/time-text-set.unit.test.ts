@@ -51,6 +51,10 @@ function shapeCodes(value: unknown, kind: 'type' | 'expression' | 'predicate'): 
 	const result = checkExpressionShape(value, kind)
 	return result.valid ? [] : result.diagnostics.map(item => item.code)
 }
+/** mutant 改過的值：字面值寫 `value`，比較子照寫。 */
+function afterValue(mutant: { readonly after: unknown }): unknown {
+	return typeof mutant.after === 'object' && mutant.after !== null && 'value' in mutant.after ? mutant.after.value : mutant.after
+}
 function defined(definition: unknown) {
 	const result = defineExpression(definition)
 	if (!result.valid)
@@ -387,6 +391,26 @@ describe('evaluation', () => {
 			.toEqual({ type: 'text', value: 'abc' })
 	})
 
+	it('names the actual range of a time formula that leaves it, in ISO 8601', () => {
+		const handle = defined({
+			nouns,
+			formulas: {
+				later: { type: { type: 'instant' }, expression: { op: 'add', args: [noun('start'), duration('PT1S')] } },
+				capped: { type: { type: 'duration', scale: 1, min: 'PT0.50S', max: 'PT24H' }, expression: noun('wait') },
+				counted: { type: { type: 'integer', min: '0', max: '2.0' }, expression: noun('count') },
+				short: { type: { type: 'text', maxLength: 2 }, expression: noun('name') },
+			},
+		})
+		const result = evaluateExpression(handle, { ...BASE, start: '9999-12-31T23:59:59Z', wait: 'P2D' }, { formulas: ['later', 'capped', 'counted', 'short'] })
+		const messages = result.success
+			? Object.fromEntries(Object.entries(result.formulas)
+					.map(([name, item]) => [name, item.status === 'failed' ? item.diagnostic.message : item.status]))
+			: {}
+		// instant 沒寫端點時是可以寫的範圍；duration 的端點寫成正規形式（D484 (5)）；數值照寫的端點（既有的訊息不變）。
+		expect(messages)
+			.toEqual({ later: 'later is outside 0001-01-01T00:00:00Z..9999-12-31T23:59:59Z', capped: 'capped is outside PT0.5S..P1D', counted: 'counted is outside 0..2.0', short: 'short is longer than 2 characters' })
+	})
+
 	it('compares text by its exact characters', () => {
 		expect(holds({ op: 'eq', args: [noun('name'), text('abc')] }))
 			.toBe(true)
@@ -529,6 +553,68 @@ describe('analysis', () => {
 		}
 	})
 
+	it('keeps the other text values apart from every literal and proves equality chains of text and enum variables', () => {
+		const handle = defined({
+			nouns: { ...nouns, x: { type: { type: 'text' } }, y: { type: { type: 'text' } }, z: { type: { type: 'text' } }, a: { type: { type: 'enum', values: DAYS } }, b: { type: { type: 'enum', values: DAYS } } },
+			predicates: {
+				// 字面值長得像「其他的值」的內部標記（`\u0000` 加數字）時，x 仍然可以是別的值。
+				nul: { predicate: { op: 'eq', args: [noun('x'), text('\u00000')] } },
+				nulOrOther: { predicate: { op: 'any', args: [{ op: 'eq', args: [noun('x'), text('\u00000')] }, { op: 'eq', args: [noun('x'), text('\u00001')] }] } },
+				textTransitive: { predicate: { op: 'any', args: [{ op: 'neq', args: [noun('x'), noun('y')] }, { op: 'neq', args: [noun('y'), noun('z')] }, { op: 'eq', args: [noun('x'), noun('z')] }] } },
+				textPigeonhole: { predicate: { op: 'any', args: [{ op: 'eq', args: [noun('x'), noun('y')] }, { op: 'eq', args: [noun('y'), noun('z')] }, { op: 'eq', args: [noun('x'), noun('z')] }] } },
+				enumTransitive: { predicate: { op: 'any', args: [{ op: 'neq', args: [noun('day'), noun('a')] }, { op: 'neq', args: [noun('a'), noun('b')] }, { op: 'eq', args: [noun('day'), noun('b')] }] } },
+				enumIn: { predicate: { op: 'any', args: [{ op: 'not', args: [{ op: 'in', args: [noun('day'), [noun('a')]] }] }, { op: 'eq', args: [noun('a'), noun('day')] }] } },
+				differentLength: { predicate: { op: 'any', args: [{ op: 'neq', args: [noun('name'), noun('x')] }, { op: 'neq', args: [noun('x'), noun('note')] }, { op: 'eq', args: [noun('name'), noun('note')] }] } },
+			},
+		})
+		for (const name of ['nul', 'nulOrOther']) {
+			const found = proveExpression(handle, name)
+			expect(found.status, name)
+				.toBe('counterexample')
+			if (found.status === 'counterexample') {
+				const evaluated = evaluateExpression(handle, found.inputs, { predicates: [name] })
+				expect(evaluated.success && evaluated.predicates[name], name)
+					.toEqual({ status: 'value', value: false })
+			}
+		}
+		for (const name of ['textTransitive', 'enumTransitive', 'enumIn']) {
+			expect(proveExpression(handle, name), name)
+				.toEqual({ status: 'proved', method: 'linear' })
+		}
+		expect(proveExpression(handle, 'textPigeonhole').status)
+			.toBe('counterexample')
+		// 值的清單不同（`name` 有 maxLength）時照逐值的寫法，結果一樣對。
+		expect(proveExpression(handle, 'differentLength'))
+			.toMatchObject({ status: 'proved' })
+		// name 最多 5 個字元，放不下 'abcdef'：x 是 'abcdef' 時 name 一定和它不同。兩邊可能的值的清單不同，不能只比位置。
+		// 值的個數相同、順序不同的 enum 也不能只比位置。
+		const lengths = defined({ nouns: { ...nouns, x: { type: { type: 'text' } }, abc: { type: { type: 'enum', values: ['A', 'B', 'C'] } }, reversed: { type: { type: 'enum', values: ['C', 'B', 'A'] } } }, predicates: {
+			tooLong: { predicate: { op: 'any', args: [{ op: 'neq', args: [noun('name'), noun('x')] }, { op: 'neq', args: [noun('x'), text('abcdef')] }] } },
+			sameDay: { predicate: { op: 'any', args: [{ op: 'neq', args: [noun('abc'), noun('reversed')] }, { op: 'neq', args: [noun('abc'), enumValue('A')] }, { op: 'eq', args: [noun('reversed'), enumValue('A')] }] } },
+		} })
+		for (const name of ['tooLong', 'sameDay']) {
+			expect(proveExpression(lengths, name), name)
+				.toMatchObject({ status: 'proved' })
+		}
+	})
+
+	it('reaches only examples or sampling for a duration times a noun, and proves a duration times a constant', () => {
+		const handle = defined({
+			nouns,
+			predicates: {
+				grows: { predicate: { op: 'gte', args: [{ op: 'mul', args: [noun('wait'), noun('count')] }, noun('wait')] } },
+				tripled: { predicate: { op: 'gte', args: [{ op: 'mul', args: [noun('wait'), integer('3')] }, noun('wait')] } },
+			},
+		})
+		// 乘以名詞在線性片段之外（D465：duration 乘以名詞只到 `examples` 或 `sampled`）；count 是 0 時不成立，抽樣找得到。
+		expect(proveExpression(handle, 'grows'))
+			.toMatchObject({ status: 'incomplete', reason: 'nonlinear' })
+		expect(sampleExpression(handle, { kind: 'always', predicate: 'grows' }, { seed: 'd' }))
+			.toMatchObject({ status: 'counterexample', inputs: { count: '0' } })
+		expect(proveExpression(handle, 'tripled'))
+			.toEqual({ status: 'proved', method: 'linear' })
+	})
+
 	// 量集合的證明規模（modeling-extension §3、§11 第 1 步）：36 個值的逐值運算和 `count`，用預設的上限。
 	it('proves per-value set claims over a universe of 36 values within the default limits', () => {
 		const values = Array.from({ length: 36 }, (_, index) => `V${index}`)
@@ -621,7 +707,7 @@ describe('analysis', () => {
 			])
 	})
 
-	it('leaves ISO literals alone when generating mutants and compares set and time values', () => {
+	it('moves time literals one step of seconds when generating mutants and compares set and time values', () => {
 		const handle = defined({
 			nouns,
 			formulas: {
@@ -631,11 +717,24 @@ describe('analysis', () => {
 			predicates: { soon: { predicate: { op: 'lt', args: [noun('count'), integer('3')] } } },
 		})
 		const generated = generateExpressionMutants(handle)
-		expect(generated.success && generated.mutants.map(mutant => mutant.path.join('.')))
+		// duration、instant 的字面值也移動一個格點（秒），寫成正規的 ISO 8601；集合的字面值不改。
+		expect(generated.success && generated.mutants.map(mutant => [mutant.path.join('.'), mutant.change, afterValue(mutant)]))
 			.toEqual([
-				'predicates.soon.predicate.args.1',
-				'predicates.soon.predicate.args.1',
+				['formulas.due.expression.args.1', 'decrease', 'PT23H59M59S'],
+				['formulas.due.expression.args.1', 'increase', 'P1DT1S'],
+				['predicates.soon.predicate.args.1', 'decrease', '2'],
+				['predicates.soon.predicate.args.1', 'increase', '4'],
 			])
+		// 和 instant 比較：格點是比較另一邊的秒數的小數位數；比較的一邊是字面值時不另外互換比較子（和數值相同）。
+		const compared = defined({ nouns, predicates: { late: { predicate: { op: 'gte', args: [noun('end'), instant('2026-03-01T00:00:00Z')] } }, long: { predicate: { op: 'gt', args: [noun('fine'), duration('PT1.5S')] } } } })
+		const moved = generateExpressionMutants(compared)
+		expect(moved.success && moved.mutants.map(mutant => [mutant.change, afterValue(mutant)]))
+			.toEqual([['decrease', '2026-02-28T23:59:59Z'], ['increase', '2026-03-01T00:00:01Z'], ['decrease', 'PT1.4S'], ['increase', 'PT1.6S']])
+		// 移出 instant 可以寫的範圍的那一邊不產生。
+		const edge = defined({ nouns, predicates: { last: { predicate: { op: 'lte', args: [noun('start'), instant('9999-12-31T23:59:59Z')] } } } })
+		const atEdge = generateExpressionMutants(edge)
+		expect(atEdge.success && atEdge.mutants.map(mutant => mutant.change))
+			.toEqual(['decrease'])
 		const inputs = { ...BASE, end: '2026-03-02T00:00:00Z', open: ['TUE'] }
 		const vectors: ExpressionMutantVector[] = [{ inputs, formulas: { due: 'PT0S' } }, { inputs, formulas: { due: '2026-03-03T00:00:00Z', both: ['TUE', 'MON'] } }]
 		const assessed = assessExpressionMutants(handle, vectors, { seed: 'm' })
@@ -769,6 +868,17 @@ describe('jSON Schema of the new values', () => {
 			.toMatchObject({ valid: true, schema: { 'type': 'string', 'format': 'date-time', 'x-bedrock-min': '2026-01-01T00:00:00Z' } })
 		expect(expressionValueSchema({ type: 'duration', max: 'P1D' }))
 			.toMatchObject({ valid: true, schema: { 'type': 'string', 'x-bedrock-max': 'P1D' } })
+		// 標準的驗證器不檢查 `x-bedrock-*` 的範圍、不檢查日期是否存在：description 寫明（D484 (6) 的要求，不提 SpecDesk）。
+		const described = (type: unknown) => {
+			const result = expressionValueSchema(type)
+			return result.valid ? String(result.schema.description) : ''
+		}
+		expect(described({ type: 'duration' }))
+			.toContain('x-bedrock-min and x-bedrock-max, which a standard JSON Schema validator does not check')
+		expect(described({ type: 'instant' }))
+			.toContain('not whether the date exists')
+		expect(described({ type: 'text' }))
+			.toBe('undefined')
 		expect(expressionValueSchema({ type: 'set', values: ['A', 'B'] }))
 			.toMatchObject({ valid: true, schema: { type: 'array', items: { type: 'string', enum: ['A', 'B'] }, uniqueItems: true } })
 		expect(expressionValueSchema({ type: 'text', maxLength: 3 }))

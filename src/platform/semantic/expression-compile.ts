@@ -4,7 +4,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
 import { PROPERTY_INVALID, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference, type StoredFormula, type WalkContext } from './expression-format'
 import { ExpressionWorld, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { compiledNamesToIds, storedTypePath, toBedrockScalar, toBedrockType, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { compiledNamesToIds, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 
 /**
  * 公式和 Predicate 的編譯器（W-03d；11 §2「名詞、公式和 Predicate」〔推得：D337、D343〕、§8「編譯器都放在 specdesk」〔推得：D325、D343、
@@ -289,7 +289,9 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 			if (finding) findings.push(finding)
 		}
 		findings.push(...deletedReferenceFindings(world, referencesOf(definition), ruleId))
-		if (closure.problems.length > 0) continue
+		const setOf = 'kind' in definition ? inlineSetOfFindings(world, definition, level) : []
+		findings.push(...setOf)
+		if (closure.problems.length > 0 || setOf.some(item => item.level !== 'warning')) continue
 		roots.push(definition.id)
 	}
 	for (const root of roots) {
@@ -309,6 +311,24 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 			if (findings.some(item => item.code === 'expression.composition_invalid' && item.path === place.pointer && item.message.startsWith(`${diagnostic.code}:`))) continue
 			findings.push({ level: level('error'), code: 'expression.composition_invalid', path: place.pointer, message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (21 §4, D110${diagnostic.code === 'UNIT_MISMATCH' ? ', D359' : ''}).` })
 		}
+	}
+	return findings
+}
+
+/**
+ * 公式直接寫的集合型別的 `of`（D466）：和名詞型別的 `noun.set_of_*` 同樣的說明。指到不存在的資源是 `expression.reference_missing`，不是名詞或不是
+ * enum 的名詞是 `expression.reference_kind`（error，擋 merge；Rule 已刪除時只警告）；指到已刪除的 enum 名詞是 `expression.reference_deleted`（warning）。
+ * 有 error 時這個公式不編譯，不另外報值域是空的 `SHAPE_INVALID`。
+ */
+function inlineSetOfFindings(world: ExpressionWorld, definition: WorldDefinition, level: (wanted: 'error' | 'warning') => 'error' | 'warning'): readonly ExpressionFinding[] {
+	const findings: ExpressionFinding[] = []
+	for (const reference of setReferences(definition.element.formula?.type, `${definition.element.path}/type`)) {
+		const noun = world.noun(reference.target)
+		const other = noun ? undefined : world.definition(reference.target) ?? world.property(reference.target) ?? world.rule(reference.target)
+		const kind = noun ? 'noun' : other === undefined ? undefined : 'kind' in other ? other.kind : 'property'
+		const problem = setOfIssue(reference.target, kind === undefined ? undefined : { kind, ...(noun?.type ? { type: noun.type } : {}) })
+		if (problem) findings.push({ level: level('error'), code: kind === undefined ? 'expression.reference_missing' : 'expression.reference_kind', path: reference.path, target: reference.target, message: problem })
+		else if (noun?.deleted) findings.push({ level: 'warning', code: 'expression.reference_deleted', path: reference.path, target: reference.target, message: `of names the enum noun ${reference.target}, which is deleted; the set keeps its values, but restore the noun or point of at a live enum noun (D110, D466).` })
 	}
 	return findings
 }

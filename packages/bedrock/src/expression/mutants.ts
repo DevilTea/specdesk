@@ -21,13 +21,13 @@ import { evaluateExpression } from './evaluation'
 import { claimNouns, defaultInput, rangesOf, readProofLimits, solveGoal } from './proof'
 import { inputStream, shrinkInputs } from './sampling'
 import { NUMBER } from './shape'
-import { secondsOf } from './time'
+import { numericLiteral, secondsOf, shownNumber, timeOf } from './time'
 
 /** 預設最多產生幾個 mutant（數值是暫定的）。 */
 export const DEFAULT_EXPRESSION_MUTANT_LIMIT = 200
 
-/** 會被移動一個格點的字面值：integer、decimal、money。duration、instant 的字面值不改（寫法是 ISO 8601）。 */
-type NumericLiteral = Extract<ExpressionLiteral, { type: 'integer' | 'decimal' | 'money' }>
+/** 會被移動一個格點的字面值：integer、decimal、money，以及 duration、instant（格點是秒的小數位數，改過的值寫成正規的 ISO 8601）。 */
+type NumericLiteral = Extract<ExpressionLiteral, { type: 'integer' | 'decimal' | 'money' | 'duration' | 'instant' }>
 type Toggled = 'gt' | 'gte' | 'lt' | 'lte'
 
 /** 改了什麼：字面值往下、往上一個格點（`before`、`after` 是字面值），或比較子互換（`before`、`after` 是比較子）。 */
@@ -120,7 +120,7 @@ interface Site {
 const TOGGLED = { gt: 'gte', gte: 'gt', lt: 'lte', lte: 'lt' } as const
 
 function isNumeric(node: ExpressionNode): node is { literal: NumericLiteral } {
-	return 'literal' in node && (node.literal.type === 'integer' || node.literal.type === 'decimal' || node.literal.type === 'money')
+	return 'literal' in node && (node.literal.type === 'integer' || node.literal.type === 'decimal' || node.literal.type === 'money' || node.literal.type === 'duration' || node.literal.type === 'instant')
 }
 
 /**
@@ -134,7 +134,7 @@ function* sitesOf(compiled: CompiledExpression, within: Within): Generator<Site>
 
 	function* node(kind: Site['kind'], owner: string, value: ExpressionNode, path: SourcePath, frames: readonly Frame[], fields: Fields | undefined, scale?: number): Generator<Site> {
 		if (isNumeric(value)) {
-			yield { kind, owner, path, frames, literal: value.literal, step: scale ?? exact(value.literal.value).scale }
+			yield { kind, owner, path, frames, literal: value.literal, step: scale ?? exact(numericLiteral(value.literal)).scale }
 			return
 		}
 		if (!('op' in value))
@@ -205,11 +205,17 @@ function replaced<T>(value: T, path: SourcePath, replacement: unknown): T {
 	return { ...value as Record<string, unknown>, [key!]: replaced((value as Record<string, unknown>)[key!], rest, replacement) } as T
 }
 
-/** 字面值移動一個格點（`step` 是格點的小數位數）；寫出來的位數是字面值的值和格點較細的一個，整數移出整數格點時改成 decimal。 */
+/**
+ * 字面值移動一個格點（`step` 是格點的小數位數）；寫出來的位數是字面值的值和格點較細的一個，整數移出整數格點時改成 decimal。
+ * duration、instant 依秒數移動，寫成正規的 ISO 8601；instant 移出可以寫的範圍時寫不出來，值是空的，通不過定義檢查，不產生這個 mutant。
+ */
 function shifted(literal: NumericLiteral, step: number, delta: bigint): NumericLiteral {
-	const value = exact(literal.value)
+	const kind = timeOf(literal)
+	const value = exact(numericLiteral(literal))
 	const scale = Math.max(step, value.scale)
 	const moved = format({ n: value.n * 10n ** BigInt(scale - value.scale) + delta * 10n ** BigInt(scale - step), scale }, scale)
+	if (kind)
+		return { ...literal, value: shownNumber(kind, moved) } as NumericLiteral
 	return { ...literal, ...(literal.type === 'integer' && scale > 0 ? { type: 'decimal' } : {}), value: moved } as NumericLiteral
 }
 

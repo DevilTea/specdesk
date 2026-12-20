@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createUuidV7Generator } from '../src/domain/uuid-v7'
 import type { JsonObject } from '../src/domain/validation'
-import { clearFocusedCache } from '../src/platform/derived-index/focused'
+import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { engineSnapshot } from '../src/platform/derived-index/snapshot'
+import { computeImpact } from '../src/platform/impact/impact'
 import { blocksMerge } from '../src/platform/derived-index/validate'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
 import { normalizeExamples, type StoredExamples } from '../src/platform/semantic/examples'
@@ -14,8 +16,10 @@ import { evaluateInIndex, listNames } from '../src/platform/semantic/expression-
 import { exportGherkin } from '../src/platform/semantic/gherkin'
 import { indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
-import { NOUN_TYPE_INVALID, validateNounType } from '../src/platform/semantic/noun-type'
+import { NOUN_TYPE_INVALID, richValueProblem, validateNounType } from '../src/platform/semantic/noun-type'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
+import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
+import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { expressionWorkspace, indexOf, refusal, revisionOf, stored, validate, write } from './support/expressions'
 
 // 驗收依據（建模擴充第 1 步「型別」，docs/plan/phase-1.md；11 §2「`type` 的寫法」〔共識：D465、D466、D467〕，21 §4 的分級〔共識：D472〕）：
@@ -293,5 +297,82 @@ describe('decision tables take boolean, integer, decimal, money and enum only (a
 		])
 		const found = codes((await validate(engine)).filter(item => item.node === result.aliases['tmp:t']), 'decision_table.source_kind')
 		expect(found).toEqual([['error', 'decision_table.source_kind', '/decisionTable/inputs/0/source/noun'], ['error', 'decision_table.source_kind', '/decisionTable/inputs/1/source/formula'], ['error', 'decision_table.source_kind', '/decisionTable/outputs/0/type/noun']])
+	})
+})
+
+describe('sets in the focused validation and the messages around the new types (PR #289 review; D466, D484)', () => {
+	it('validates only the written files the same way as the whole Workspace when nouns, Rules and Scenarios use sets', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		// 分批寫：只看幾個資源的驗證（寫入回應的 `validation` 用它）要自己讀到 `of` 指的 enum 名詞（前一批寫的）。
+		const first = await write(engine, [
+			{ op: 'create', kind: 'noun', alias: 'tmp:tier', data: noun('memberTier', { type: 'enum', values: ['gold', 'silver'] }) },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S。' } },
+		])
+		const tier = first.aliases['tmp:tier']!
+		const second = await write(engine, [
+			{ op: 'create', kind: 'noun', alias: 'tmp:held', data: noun('heldTiers', { type: 'set', of: tier }) },
+			{ op: 'create', kind: 'noun', alias: 'tmp:members', data: noun('members', { type: 'list', maxItems: 2, fields: [{ key: 'tiers', type: { type: 'set', of: tier } }] }) },
+		])
+		// 只用 `isEmpty` 的 Rule（自己不引用 enum 名詞）；公式直接寫集合型別的另一條 Rule。
+		const third = await write(engine, [
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: first.aliases['tmp:f']!, statement: 'R。', expression: { predicates: { noTier: { predicate: { op: 'isEmpty', args: [{ noun: 'heldTiers' }] } } } } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r2', data: { parent: first.aliases['tmp:f']!, statement: 'R2。', expression: { formulas: { kept: { type: { type: 'set', of: tier }, expression: { noun: 'heldTiers' } } } } } },
+		])
+		const fourth = await write(engine, [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 'S', given: ['g'], when: ['w'], then: ['t'], demonstrates: [third.aliases['tmp:r']!], examples: { inputs: ['heldTiers'], expects: ['noTier'], rows: [{ title: 'a', source: 'requirement', values: { heldTiers: [] }, expect: { noTier: true } }] } } }])
+		const files = [`semantic/nouns/${second.aliases['tmp:held']}.json`, `semantic/nouns/${second.aliases['tmp:members']}.json`, `semantic/rules/${third.aliases['tmp:r']}.json`, `semantic/rules/${third.aliases['tmp:r2']}.json`, `semantic/scenarios/${fourth.aliases['tmp:s']}.json`]
+		const full = await validate(engine)
+		expect(full.filter(item => files.includes(item.file ?? '') && item.level === 'error')).toEqual([])
+		for (const file of files) {
+			clearFocusedCache()
+			const focused = await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file]))
+			expect(focused, file).toEqual(full.filter(item => item.file === file))
+		}
+		// `of` 是結構性引用（`type.setOf`、`expression.setOf`）：enum 名詞改了，Impact 列出用它當值域的集合名詞和公式所在的 Rule。
+		const affected = computeImpact(await indexOf(engine), [tier], PRODUCT_IMPACT_POLICY).map(item => item.id)
+		expect(affected).toEqual(expect.arrayContaining([second.aliases['tmp:held'], second.aliases['tmp:members'], third.aliases['tmp:r2']]))
+	})
+
+	it('explains a formula set type whose of names something other than a live enum noun, like noun.set_of_*, instead of SHAPE_INVALID', async () => {
+		const { engine, ids } = await workspace()
+		const missing = newId()
+		const bad = await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:bad', data: { parent: ids['tmp:f']!, statement: '錯的集合型別。', expression: { formulas: {
+			toText: { type: { type: 'set', of: ids['tmp:code']! }, expression: { noun: 'heldTiers' } },
+			toMissing: { type: { type: 'set', of: missing }, expression: { noun: 'heldTiers' } },
+			toRule: { type: { type: 'set', of: ids['tmp:r']! }, expression: { noun: 'heldTiers' } },
+		} } } }])
+		const found = (await validate(engine)).filter(item => item.node === bad.aliases['tmp:bad'])
+		const formulas = (await stored(engine, 'rule', bad.aliases['tmp:bad']!)).expression as { formulas: Record<string, { key: string }> }
+		const at = (key: string) => `/expression/formulas/${Object.entries(formulas.formulas).find(([, item]) => item.key === key)![0]}/type/of`
+		expect(found.map(item => [item.level, item.code, item.path, item.message.split(';')[0]]).sort()).toEqual([
+			['error', 'expression.reference_kind', at('toRule'), `of names the rule ${ids['tmp:r']}`],
+			['error', 'expression.reference_kind', at('toText'), `of names the noun ${ids['tmp:code']}, which is not an enum`],
+			['error', 'expression.reference_missing', at('toMissing'), `of names ${missing}, which does not exist`],
+		].sort())
+		// enum 名詞刪除之後：只警告，公式照常編譯。
+		const good = await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:good', data: { parent: ids['tmp:f']!, statement: '對的集合型別。', expression: { formulas: { kept: { type: { type: 'set', of: ids['tmp:tier']! }, expression: { noun: 'heldTiers' } } } } } }])
+		await write(engine, [{ op: 'delete', id: ids['tmp:tier']! }], { [ids['tmp:tier']!]: await revisionOf(engine, 'noun', ids['tmp:tier']!) })
+		expect((await validate(engine)).filter(item => item.node === good.aliases['tmp:good']).map(item => [item.level, item.code])).toEqual([['warning', 'expression.reference_deleted']])
+	})
+
+	it('lists the enum values, not their IDs, when a stored set value is not of the column type', () => {
+		const ids = [newId(), newId(), newId()]
+		const universe = () => [{ id: ids[0]!, value: 'gold' }, { id: ids[1]!, value: 'silver' }]
+		const type = { type: 'set', of: newId() } as const
+		const problem = richValueProblem([ids[2]!], type, universe)
+		expect(problem).toEqual({ message: 'Expected a list of distinct values from gold, silver', range: false })
+		expect(problem!.message).not.toContain(ids[0]!)
+		// 存放的集合寫成傳輸值時不能因此通過。
+		expect(richValueProblem(['gold'], type, universe)?.message).toContain('is not an enum value ID')
+		expect(richValueProblem([ids[1]!], type, universe)).toBeUndefined()
+	})
+
+	it('blames the examples row, not the example data, for a text value with a line break in a Gherkin step', async () => {
+		const { engine, ids } = await workspace([{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: {
+			title: '出貨', given: ['折扣碼 {{value:couponCode}}'], when: ['出貨'], then: ['看到結果'], demonstrates: ['tmp:r'],
+			examples: { inputs: ['couponCode'], expects: ['promo'], rows: [{ title: '換行', source: 'requirement', values: { couponCode: 'a b' }, expect: { promo: false } }] },
+		} }])
+		const error = await exportGherkin(engine, { id: ids['tmp:f']! }).then(() => undefined, (caught: unknown) => caught as { code: string; diagnostics: readonly { message: string }[] })
+		expect(error?.code).toBe('gherkin.invalid_source')
+		expect(error?.diagnostics[0]!.message).toContain('fix the value in that examples row')
 	})
 })
