@@ -3,7 +3,7 @@ import { ChangeSetError } from '../../platform/change-sets/store'
 import type { DerivedIndex, ValidationDiagnostic, WorkspaceIndexConfig } from '../../platform/derived-index/index'
 import { SnapshotReadError } from '../../platform/derived-index/snapshot'
 import type { MergeValidation } from '../../platform/derived-index/merge-check'
-import { blocksMerge, diagnosticMatchKeyIn, markPreExisting, summarizeValidation, validateDerivedIndex, type ValidationSummary } from '../../platform/derived-index/validate'
+import { blocksMerge, diagnosticMatchKeyIn, markPreExisting, summarizeValidation, validationOf, type ValidationSummary } from '../../platform/derived-index/validate'
 import { waiverEvaluator } from '../../platform/handoff/waivers'
 import type { ImpactPolicy } from '../../platform/impact/semantic-diff'
 import type { DecisionBinding } from '../../platform/reviews/decision-binding'
@@ -169,13 +169,14 @@ export function createWorkspaceValidationService(options: Readonly<{ changeSets:
 		async validate(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<WorkspaceValidationReport> {
 			const config = options.config ?? PRODUCT_WORKSPACE_INDEX
 			const index = await options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.derivedIndex(config))
-			const diagnostics = await validateDerivedIndex(index)
+			// 驗證結果依衍生索引快取（22 §3「結果由衍生索引快取」；`validationOf`）：和 merge、交接、豁免讀同一份索引時共用。
+			const diagnostics = await validationOf(index)
 			const summary = summarizeValidation(diagnostics)
 			// base 上的同一組檢查（見檔頭）：Git 資料遺失時不標，照樣回傳 worktree 的結果。
 			let base: Readonly<{ commit: string; index: DerivedIndex; diagnostics: readonly ValidationDiagnostic[] }> | null = null
 			try {
 				const comparison = await options.changeSets().compareIndexes(idOrSlug, changeSetId, actor, config)
-				base = { commit: comparison.base.commit, index: comparison.base.index, diagnostics: await validateDerivedIndex(comparison.base.index) }
+				base = { commit: comparison.base.commit, index: comparison.base.index, diagnostics: await validationOf(comparison.base.index) }
 			}
 			catch (error) {
 				if (!(error instanceof ChangeSetError && error.code === 'change_set.unavailable')) throw error

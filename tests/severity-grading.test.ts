@@ -133,14 +133,17 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 	})
 
 	// D483 (3)：任一邊有預算用完而沒查完的例子表，那張表上的矛盾不算這次造成的（只擋 G2）；表以外的位置、別的節點照樣算。
-	it('does not count a contradiction on an examples table either side ran out of budget on (D483 (3))', () => {
+	it('does not count a contradiction on an examples table either side ran out of budget on, but does on one over a per-row limit (D483 (3))', () => {
 		const onTable = contradiction()
 		const elsewhere = contradiction({ path: '/decisionTable/rules/0' })
 		const otherNode = contradiction({ node: 'other' })
-		const incomplete: ValidationDiagnostic = { level: 'advisory', kind: 'checkIncomplete', code: 'example.evaluation_incomplete', path: '/examples/rows/3', node: onTable.node!, message: 'budget' }
+		const incomplete: ValidationDiagnostic = { level: 'advisory', kind: 'checkIncomplete', code: 'example.evaluation_incomplete', path: '/examples/rows/3', node: onTable.node!, message: 'budget', example: { budgetExhausted: true } }
 		expect(newKnownContradictions([onTable, elsewhere, otherNode], [incomplete])).toEqual([elsewhere, otherNode])
 		expect(newKnownContradictions([onTable, incomplete], [])).toEqual([])
 		expect(newKnownContradictions([onTable], [])).toEqual([onTable])
+		// 同一個診斷碼來自每一列決定性的上限（沒有 `budgetExhausted`）：兩邊相同，不排除。
+		const limit: ValidationDiagnostic = { ...incomplete, path: '/examples/rows/0/expect/c', message: 'maxListItems', example: {} }
+		expect(newKnownContradictions([limit, onTable], [limit])).toEqual([onTable])
 	})
 
 	// D483 (2)：比對時例子表的列索引換成列 ID。在不符的列前面插一列通過的列，同一筆不符不算新的（merge 和 validate_change_set 的 `preExisting`）；

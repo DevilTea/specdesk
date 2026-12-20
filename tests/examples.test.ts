@@ -11,6 +11,7 @@ import type { FileNativePersistence } from '../src/persistence'
 import { resourceJsonBytes } from '../src/persistence/file-native'
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { newKnownContradictions } from '../src/platform/derived-index/merge-check'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { blocksMerge } from '../src/platform/derived-index/validate'
 import { computeImpact } from '../src/platform/impact/impact'
@@ -979,6 +980,33 @@ describe('consistency details (review round 2: 4, 5, 10)', () => {
 		expect(found.map(item => [item.code, item.path, item.example?.rows])).toEqual([['example.not_evaluable', '/eventPath/events/1', rows]])
 		expect(found[0]!.message).toContain('paymentDecision, second')
 		expect(found[0]!.message).toContain('coupon')
+	})
+
+	// D483 (3)：merge 只在預算用完（`example.budgetExhausted`）時不把那張表的矛盾算成新造成的；同一個診斷碼來自每一列決定性的上限（這裡是
+	// maxListItems）時兩邊算出來相同，同一張表上新的不符照樣擋 merge。
+	it('leaves out of the new known contradictions only a table whose check ran out of the shared budget, not one over a per-row limit (D483 (3))', async () => {
+		const over = { source: 'requirement', values: { items: [{ unitPrice: '1', quantity: '1' }, { unitPrice: '1', quantity: '1' }], coupon: '0' }, expect: { shipping: '80' } }
+		const wrong = { title: '寫錯', source: 'requirement', values: { items: [{ unitPrice: '999', quantity: '1' }], coupon: '0' }, expect: { shipping: '0' } }
+		const { engine, ids, later } = await workspace([scenario({ examples: shippingExamples([over]) })])
+		const s = ids['tmp:s']!
+		const findings = async (options: Readonly<{ budget?: { remaining: number } }> = {}): Promise<readonly ValidationDiagnostic[]> => {
+			clearDerivedIndexCache()
+			const index = await indexOf(engine)
+			const found = await checkExamples(index.resources.find(item => item.id === s)!.data, false, { ...indexExamplesContext(index), limits: { maxListItems: 1 }, ...options })
+			return found.map(item => ({ ...item, node: s }))
+		}
+		const base = await findings()
+		expect(base.map(item => [item.code, item.example?.budgetExhausted ?? false])).toEqual([['example.evaluation_incomplete', false]])
+		await later([{ op: 'update', id: s, data: { title: '運費', when: ['顧客結帳'], then: ['看到運費'], demonstrates: ['tmp:shipping'], examples: shippingExamples([over, wrong]) } }], { [s]: await revisionOf(engine, 'scenario', s) })
+		const result = await findings()
+		const mismatch = result.filter(item => item.code === 'example.mismatch')
+		expect(mismatch).toHaveLength(1)
+		expect(newKnownContradictions(result, base)).toEqual(mismatch)
+		// 同樣的內容，base 那一次的預算在第一列就用完：比不出是不是這次造成的，不算新的。
+		const exhausted = await findings({ budget: { remaining: 0 } })
+		expect(exhausted.map(item => [item.code, item.example?.budgetExhausted ?? false])).toEqual([['example.evaluation_incomplete', true]])
+		expect(newKnownContradictions(result, exhausted)).toEqual([])
+		expect(newKnownContradictions([...result, ...exhausted], [])).toEqual([])
 	})
 
 	it('reports an evaluation over bedrock\'s limits (more list items than maxListItems) as a check that did not finish (11 §7.4)', async () => {

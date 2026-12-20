@@ -41,11 +41,12 @@ export async function validateMergeResult(session: GitSession, cwd: string, inpu
  * `knownContradiction`、帶節點的診斷）。比對照 D459（`markPreExisting`、`diagnosticMatchKey`：等級、診斷碼、檔案、位置、節點和目標，不比訊息；同一個鍵
  * base 上有幾筆就扣幾筆；D482 記下的推得）；給了兩邊的索引時，例子表的列索引換成列 ID 再比（`diagnosticMatchKeyIn`，D483 (2)）。不算的有：
  * - 抽樣找到的反例（`sampling.found` 是 `sample`）只擋 G2；證明層找到的（`proof`）照樣算〔共識：D472〕。
- * - 任一邊有預算用完而沒查完的例子表（那個節點上的 `example.evaluation_incomplete`）：那張表上的矛盾（位置在 `/examples` 底下）只擋 G2，理由同抽樣
- *   的反例，比不出是不是這次造成的（D483 (3)）。
+ * - 任一邊有預算用完而沒查完的例子表（那個節點上帶 `example.budgetExhausted` 的 `example.evaluation_incomplete`）：那張表上的矛盾（位置在
+ *   `/examples` 底下）只擋 G2，理由同抽樣的反例，比不出是不是這次造成的（D483 (3)）。同一個診斷碼的其他來源（`maxListItems`、編譯和求值的上限、
+ *   決策表沒查完）是每一列決定性的上限，兩邊算出來相同，不排除。
  */
 export function newKnownContradictions(result: readonly ValidationDiagnostic[], base: readonly ValidationDiagnostic[], indexes?: Readonly<{ result: DerivedIndex; base: DerivedIndex }>): readonly ValidationDiagnostic[] {
-	const unchecked = new Set([...result, ...base].flatMap(item => item.code === EXAMPLE_EVALUATION_INCOMPLETE && item.node !== undefined ? [item.node] : []))
+	const unchecked = new Set([...result, ...base].flatMap(item => item.code === EXAMPLE_EVALUATION_INCOMPLETE && item.example?.budgetExhausted === true && item.node !== undefined ? [item.node] : []))
 	const onUncheckedTable = (item: ValidationDiagnostic) => unchecked.has(item.node!) && (item.path === '/examples' || item.path.startsWith('/examples/'))
 	const counted = (item: ValidationDiagnostic) => item.kind === 'knownContradiction' && item.node !== undefined && item.sampling?.found !== 'sample'
 	const candidates = result.filter(item => counted(item) && !onUncheckedTable(item))
@@ -55,5 +56,5 @@ export function newKnownContradictions(result: readonly ValidationDiagnostic[], 
 	return candidates.filter((_, position) => !before[position])
 }
 
-/** 例子表的檢查因為預算用完沒有查完（`examples-check.ts`，11 §7.4 的檢查沒有完成）。 */
+/** 例子表的檢查沒有完成（`examples-check.ts`，11 §7.4）；預算用完的那一種另外帶 `example.budgetExhausted`。 */
 const EXAMPLE_EVALUATION_INCOMPLETE = 'example.evaluation_incomplete'
