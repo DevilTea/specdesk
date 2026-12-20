@@ -1,5 +1,5 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
-import { isRecord, jsonPointer, type JsonObject } from '../../domain/validation'
+import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import type { ContributedResource, DerivedIndex, IndexContributor, IndexedResource, ValidationContext, ValidationDiagnostic, ValidationLevel } from '../derived-index/index'
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
@@ -297,7 +297,22 @@ function anchorAssumeFindings(resource: IndexedResource, index: DerivedIndex, co
 
 /** 一份 Rule 的 `expression` 本身通過寫入時的檢查（繞過服務的檔案不分析，schema 診斷已經報了）。 */
 function diagnosticsFree(resource: IndexedResource): boolean {
-	return !validateSemanticData('rule', resource.data, { id: resource.id }).some(item => item.path.startsWith('/expression'))
+	return !fullSemanticCheck('rule', resource).some(item => item.path.startsWith('/expression'))
+}
+
+const fullChecks = new WeakMap<IndexedResource, readonly Diagnostic[]>()
+
+/**
+ * 節點內容兩級都檢查的結果（`validateSemanticData` 的 `'all'`），每個索引裡的資源算一次：B 級的資料不一致（{@link dataInconsistencyFindings}）和
+ * Rule 的公式能不能拿去組合檢查（{@link diagnosticsFree}）共用，同一條 Rule 的本地定義不必為了這兩個各編譯一次。
+ */
+function fullSemanticCheck(kind: SemanticResourceKind, resource: IndexedResource): readonly Diagnostic[] {
+	let found = fullChecks.get(resource)
+	if (!found) {
+		found = validateSemanticData(kind, resource.data, { id: resource.id })
+		fullChecks.set(resource, found)
+	}
+	return found
 }
 
 /**
@@ -493,8 +508,7 @@ const SEMANTIC_CHECKS: Readonly<Partial<Record<SemanticResourceKind, SemanticChe
  * 診斷碼和訊息和原本寫入拒絕時相同（`semantic.*`），帶 `node`。
  */
 function dataInconsistencyFindings(kind: SemanticResourceKind, resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
-	const options = { id: resource.id }
-	const found = dataInconsistencies(validateSemanticData(kind, resource.data, options), validateSemanticData(kind, resource.data, { ...options, scope: 'storage' }))
+	const found = dataInconsistencies(fullSemanticCheck(kind, resource), validateSemanticData(kind, resource.data, { id: resource.id, scope: 'storage' }))
 	if (found.length === 0) return []
 	const level = resourceDeleted(index, resource) ? 'warning' as const : 'error' as const
 	return found.map(item => ({ ...item, level, file: resource.file, node: resource.id }))

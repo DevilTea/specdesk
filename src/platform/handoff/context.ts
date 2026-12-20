@@ -1,6 +1,7 @@
 import type { Diagnostic, JsonObject } from '../../domain/validation'
 import { isRecord } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
+import { diagnosticMatchKeyIn } from '../derived-index/validate'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { pinDigestOf, type ImpactPolicy } from '../impact/semantic-diff'
 import { computeCoverage, exampleTargetGaps, type CoverageDecision, type CoverageEvidence, type CoverageReport, type CoverageRowStatus, type EvidenceLevel } from '../semantic/coverage'
@@ -221,6 +222,8 @@ export type HandoffInput = Readonly<{
 	 * 列進 `readiness.blocking`（沒有列時它們只在覆蓋報告裡，不進 `readiness`）。其他種類之後的階段才有缺口。
 	 */
 	blockingCoverageGaps?: ReadonlySet<CoverageGapKind>
+	/** 來源上的 Workspace 設定讀不到或不合法時，讀到的狀態（D483 (4)；`readiness` 多一項提醒，覆蓋缺口照預設）。 */
+	settingsUnreadable?: string
 	/**
 	 * 來源是變更集時：變更集的 base（目標分支同步到的 commit）和它的索引，`readiness` 照它標出 base 上就有的項目（D459）；讀不到時是 null。
 	 * 來源是長期分支時不給。
@@ -470,12 +473,14 @@ async function assemble(input: HandoffInput): Promise<HandoffContext> {
 		? undefined
 		: input.base === null
 			? null
-			: await Promise.all([validationOf(input.base.index), coverageWithDecisions({ index: input.base.index, ...coverageInput })]).then(([baseDiagnostics, baseCoverage]) => ({ commit: input.base!.commit, diagnostics: baseDiagnostics, coverage: withTargetGaps(baseCoverage) }))
+			: await Promise.all([validationOf(input.base.index), coverageWithDecisions({ index: input.base.index, ...coverageInput })]).then(([baseDiagnostics, baseCoverage]) => ({ commit: input.base!.commit, diagnostics: baseDiagnostics, coverage: withTargetGaps(baseCoverage), matchKey: diagnosticMatchKeyIn(input.base!.index) }))
 	const { readiness, unresolved, decisions } = computeHandoffReadiness({
 		source,
 		expansion,
 		pinned: whole,
 		diagnostics,
+		diagnosticMatchKey: diagnosticMatchKeyIn(index),
+		...(input.settingsUnreadable === undefined ? {} : { settingsUnreadable: input.settingsUnreadable }),
 		coverage: withTargetGaps(coverage),
 		threads,
 		waivers: { evaluator: waiverEvaluator(index, input.policy), contradictions: knownContradictionsIn(diagnostics) },

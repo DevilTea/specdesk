@@ -528,7 +528,6 @@
       "too_many_chapters": "The chapter list has too many chapters; it holds at most 500.",
       "id_assigned_by_caller": "IDs for new nodes are assigned by specdesk; leave them out.",
       "duplicate_relation": "A relation names the same target more than once.",
-      "relation_target_kind": "A relation points to a node of a kind it cannot target.",
       "batch_size": "A batch has 1 to 200 operations; split larger work into several batches.",
       "invalid_alias": "A temporary alias is not valid, or it names a node that keeps its ID.",
       "alias_duplicate": "The same temporary alias is defined more than once in the batch.",

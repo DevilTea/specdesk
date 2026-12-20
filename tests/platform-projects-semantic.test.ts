@@ -28,7 +28,7 @@ import { createProjectFetcher } from '../src/server/projects/fetcher'
 import { createProjectGitLock } from '../src/server/projects/git-lock'
 import { projectDataLayout } from '../src/server/projects/layout'
 import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
-import { createSemanticService } from '../src/server/projects/semantic'
+import { createSemanticService, guardedLifecycles } from '../src/server/projects/semantic'
 import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
@@ -807,6 +807,16 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		expect(failed(mine)).toEqual(['information'])
 		expect(mine.find(item => item.code === 'lifecycle.assertion_failed')!.path).toMatch(/^\/machines\/order\//u)
 		expect(failed(written.validation)).toEqual([])
+	})
+
+	// 寫入回應的 guard 結論只在有 guard 時才建整份索引（PR #288 review）：某條沒刪除的 Rule 有 condition 錨點在這批的 Lifecycle 上，決策表又帶 `guards`。
+	it('builds the whole index for the guard conclusions only for the written Lifecycles a live Rule guards (D472)', () => {
+		const [l1, l2, l3] = ['l1', 'l2', 'l3']
+		const guarded = (lifecycleId: string, extra: Record<string, unknown> = {}) => ({ deleted: false, data: { anchors: [{ lifecycleId, event: 'e', kind: 'condition' }], decisionTable: { guards: [{ event: 'e', output: 'o', values: [true] }] }, ...extra } })
+		expect([...guardedLifecycles([guarded(l1), guarded(l3)], new Set([l1, l2]))]).toEqual([l1])
+		expect([...guardedLifecycles([{ ...guarded(l1), deleted: true }], new Set([l1]))]).toEqual([])
+		expect([...guardedLifecycles([guarded(l1, { decisionTable: { guards: [] } }), guarded(l1, { decisionTable: {} })], new Set([l1]))]).toEqual([])
+		expect([...guardedLifecycles([guarded(l1, { anchors: [{ lifecycleId: l1, kind: 'invariant' }] })], new Set([l1]))]).toEqual([])
 	})
 
 	it('places the findings of an authored property at its key in the write response (W-03g2; D353, D361)', async () => {

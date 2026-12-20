@@ -688,9 +688,9 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			code: 'merge.invalid_result',
 			read: config => local(projectId, s => checkMergeResult(s, clone, { result: record.headCommit, base: record.baseCommit, workspacePath, config })),
 			config: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX,
-			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：變更集和合併變更集都擋，有效的豁免涵蓋的不算。別的變更集的豁免要 merge 的結果（變更集的 head，
-			// 已同步到目標分支）包含那次 merge（D394、D482 (4)）。
-			contradictions: { code: 'merge.new_contradiction', waived: async merge => waivedContradictions(merge, options.contradictionWaivers ? await options.contradictionWaivers(projectId, record.id, contradictionNodes(merge), mergedCommit => local(projectId, s => containsCommit(s, clone, mergedCommit, [record.headCommit]))) : [], PRODUCT_IMPACT_POLICY) },
+			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：變更集和合併變更集都擋，有效的豁免涵蓋的不算。別的變更集的豁免要 merge 的結果包含那次 merge
+			// （D394、D482 (4)）：變更集的 head（已同步到目標分支）；合併變更集的 head 是重放到目的分支上的結果，歷史裡沒有來源分支，另外看它 pin 的來源分支 commit。
+			contradictions: { code: 'merge.new_contradiction', waived: async merge => waivedContradictions(merge, options.contradictionWaivers ? await options.contradictionWaivers(projectId, record.id, contradictionNodes(merge), mergedCommit => local(projectId, s => containsCommit(s, clone, mergedCommit, record.source ? [record.headCommit, record.source.commit] : [record.headCommit]))) : [], PRODUCT_IMPACT_POLICY) },
 		})
 		found.push(...validation.blocking)
 		// 沒有開著的阻擋性留言串（22 §3、27 §3、D126）：屬於這個變更集（錨定在它上面，或在它的版本上開的）的阻擋性留言串（阻擋性只由人設定，D126），

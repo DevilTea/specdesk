@@ -1956,6 +1956,20 @@ describe('items already on the change set\'s base (Issue #263; 18 §2, D459)', (
 		expect(visitors.contextId).not.toBe(onBranch.contextId)
 		expect((await context(workspace, ids.x!, { source })).contextId).toBe(visitors.contextId)
 	})
+
+	// D483 (2)：`preExisting` 比對時例子表的列索引換成列 ID：在 base 上就不符的列前面插一列通過的列，那筆不符照樣標成 base 上就有。
+	it('matches example rows by row ID: a passing row inserted before a mismatch that base has keeps it pre-existing (D483 (2))', async () => {
+		const workspace = await doorWorkspace()
+		const { engine, ids } = workspace
+		const update = async (rows: readonly JsonObject[]) => write(engine, [{ op: 'update', id: ids.s5!, data: { title: '依角色開門', when: ['使用者刷卡'], then: ['門打開'], demonstrates: [ids.r2!], examples: accessExamples(rows) } }], { [ids.s5!]: await revisionOf(engine, 'scenario', ids.s5!) })
+		const wrongGuest = { ...ACCESS_ROWS[1]!, expect: { 'access.allowed': 'yes' } }
+		await update([wrongGuest])
+		const baseIndex = await indexOf(engine)
+		await update([ACCESS_ROWS[0]!, wrongGuest])
+		const preview = await context(workspace, ids.f!, { source: { changeSetId: 'cs-1' }, base: { commit: 'base-commit', index: baseIndex } })
+		const mismatches = preview.readiness.blocking.filter(entry => entry.finding.code === 'example.mismatch')
+		expect(mismatches.map(entry => [entry.finding.node, entry.finding.path.split('/').slice(0, 4).join('/'), entry.preExisting === true])).toEqual([[ids.s5, '/examples/rows/1', true]])
+	})
 })
 
 // 驗收依據（Issue #269；18 §2「材料種類」〔共識：D458、D461〕）：

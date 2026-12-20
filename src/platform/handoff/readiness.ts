@@ -76,6 +76,12 @@ export const EXPLORATORY_ASSERTION_CODE = 'lifecycle.assertion_failed'
 
 export type ReadinessFinding = Readonly<{ code: string; node: string; path: string }>
 
+/**
+ * 交接來源上的 Workspace 設定讀不到或不合法，覆蓋缺口照預設處理的提醒（D483 (4)）。項目的 `kind` 是檢查沒有完成（照設定擋 G2 的檢查沒有做），列
+ * `advisory`；`finding.node` 是設定檔 `workspace.json`（不是語意節點），`path` 是那個設定。
+ */
+export const SETTINGS_UNREADABLE_CODE = 'handoff.settings_unreadable'
+
 /** `readiness` 的一項（18 §2：`finding { code, node, path }`、`waiver?`）。`waiver`：豁免這個已知矛盾的 Decision（留言串 ID），只出現在 `advisory`。 */
 export type ReadinessEntry = Readonly<{
 	kind: ReadinessEntryKind
@@ -224,6 +230,8 @@ export type ReadinessBase = Readonly<{
 	diagnostics: readonly ValidationDiagnostic[]
 	/** base 上用同樣的參數算的覆蓋。 */
 	coverage: Pick<CoverageReport, 'gaps' | 'findings'>
+	/** base 上診斷的比對鍵（例子表的列換成列 ID，`diagnosticMatchKeyIn`，D483 (2)）；沒給時照位置比。 */
+	matchKey?: (item: ValidationDiagnostic) => string
 }>
 
 type CoverageMatch = Readonly<{ code: string; node: string; path: string; target?: string }>
@@ -247,6 +255,13 @@ export type ReadinessInput = Readonly<{
 	pinned: Pick<HandoffPinned, 'resources'>
 	/** `validateDerivedIndex` 的結果。 */
 	diagnostics: readonly ValidationDiagnostic[]
+	/**
+	 * 來源上的 Workspace 設定讀不到或不合法（D483 (4)）：覆蓋缺口照預設不擋 G2，`advisory` 多一項 {@link SETTINGS_UNREADABLE_CODE} 提醒；值是讀到的
+	 * 狀態（`readAt` 的 `state`，例如 `invalid`）。設定不合法本身由 validate 在 merge 擋。
+	 */
+	settingsUnreadable?: string
+	/** 來源的診斷的比對鍵（和 {@link ReadinessBase.matchKey} 一起給）；沒給時照位置比。 */
+	diagnosticMatchKey?: (item: ValidationDiagnostic) => string
 	coverage: Pick<CoverageReport, 'gaps' | 'findings'>
 	/** 錨定在 {@link handoffAnchorIds} 和 {@link expandedDefinitionHolders} 上的留言串（多給的會略過）。 */
 	threads: readonly HandoffThread[]
@@ -268,10 +283,11 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	const advisory: ReadinessEntry[] = []
 	// base 上就有的（D459）：逐筆比來源的全部診斷和覆蓋報告，和 validate 標的是同樣的診斷。
 	const base = input.base ?? undefined
-	const diagnosticsBefore = base ? markPreExisting(input.diagnostics, base.diagnostics, diagnosticMatchKey) : []
+	const diagnosticsBefore = base ? markPreExisting(input.diagnostics, base.diagnostics, input.diagnosticMatchKey ?? diagnosticMatchKey, base.matchKey ?? diagnosticMatchKey) : []
 	const coverageBefore = base ? markPreExisting(coverageMatches(input.coverage), coverageMatches(base.coverage), coverageMatchKey) : []
 	const marked = (before: boolean | undefined) => before === true ? { preExisting: true as const } : {}
 	const danglingLinks: HandoffDanglingLink[] = []
+	if (input.settingsUnreadable !== undefined) advisory.push({ kind: 'checkIncomplete', finding: { code: SETTINGS_UNREADABLE_CODE, node: 'workspace.json', path: '/handoff/blockingCoverageGaps' }, message: `The Workspace settings of this source cannot be read (${input.settingsUnreadable}), so handoff.blockingCoverageGaps falls back to the default: no coverage gap blocks the handoff (20 §2, D483 (4)). Fix the settings through a change set; invalid settings also block the merge.` })
 	const validation: HandoffValidationFinding[] = []
 	const seen = new Set<string>()
 	// 只合併完全一樣的（同一筆診斷從兩條路進來）：同一個位置上的兩筆不同發現（一張表的兩個缺口）訊息不同，各算一筆。

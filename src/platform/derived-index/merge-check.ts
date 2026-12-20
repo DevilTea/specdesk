@@ -1,7 +1,7 @@
 import type { GitSession } from '../git/isolated-git'
 import { buildDerivedIndex, type DerivedIndex, type ValidationDiagnostic, type WorkspaceIndexConfig } from './index'
 import { gitTreeSnapshot } from './snapshot'
-import { diagnosticMatchKey, markPreExisting, validateDerivedIndex, vanishedNodes } from './validate'
+import { diagnosticMatchKey, diagnosticMatchKeyIn, markPreExisting, validationOf, vanishedNodes } from './validate'
 
 /** merge 前驗證的結果（{@link validateMergeResult}）。 */
 export type MergeValidation = Readonly<{
@@ -20,13 +20,13 @@ export type MergeValidation = Readonly<{
  * （結果是以資源為單位合併的 commit，base 是目的分支）都呼叫這裡。呼叫端持有 repo 的鎖（`gitLock.shared`）。
  *
  * 目標分支也照樣驗證，比出這個 merge 新造成的已知矛盾（21 §4「問題的分級」C 級〔共識：D472〕，22 §3）。成本是兩份 Workspace 的語意檔案各讀一次、
- * 各驗證一次（O(檔案數)，同一個 tree 的索引快取起來，Asset 的 digest 依 blob OID 快取）。
+ * 各驗證一次（O(檔案數)）；索引照 tree 快取，驗證結果依索引快取（`validationOf`，22 §3「結果由衍生索引快取」），Asset 的 digest 依 blob OID 快取。
  */
 export async function checkMergeResult(session: GitSession, cwd: string, input: MergeCheckInput): Promise<MergeValidation> {
 	const result = await buildDerivedIndex(await gitTreeSnapshot(session, cwd, { commit: input.result, workspacePath: input.workspacePath }), input.config)
 	const base = await buildDerivedIndex(await gitTreeSnapshot(session, cwd, { commit: input.base, workspacePath: input.workspacePath }), input.config)
-	const found = await validateDerivedIndex(result)
-	return { diagnostics: [...found, ...vanishedNodes(base, result)], contradictions: newKnownContradictions(found, await validateDerivedIndex(base)), result }
+	const found = await validationOf(result)
+	return { diagnostics: [...found, ...vanishedNodes(base, result)], contradictions: newKnownContradictions(found, await validationOf(base), { result, base }), result }
 }
 
 export type MergeCheckInput = Readonly<{ result: string; base: string; workspacePath: string; config: WorkspaceIndexConfig }>
@@ -39,11 +39,21 @@ export async function validateMergeResult(session: GitSession, cwd: string, inpu
 /**
  * 這個 merge 新造成的已知矛盾（21 §4「問題的分級」〔共識：D472〕，11 §7.4，22 §3）：merge 的結果有、目標分支 merge 前沒有的已知矛盾（`kind` 是
  * `knownContradiction`、帶節點的診斷）。比對照 D459（`markPreExisting`、`diagnosticMatchKey`：等級、診斷碼、檔案、位置、節點和目標，不比訊息；同一個鍵
- * base 上有幾筆就扣幾筆）。抽樣找到的反例（`sampling.found` 是 `sample`）只擋 G2，不在這裡；證明層找到的（`proof`）照樣算〔共識：D472〕。
+ * base 上有幾筆就扣幾筆；D482 記下的推得）；給了兩邊的索引時，例子表的列索引換成列 ID 再比（`diagnosticMatchKeyIn`，D483 (2)）。不算的有：
+ * - 抽樣找到的反例（`sampling.found` 是 `sample`）只擋 G2；證明層找到的（`proof`）照樣算〔共識：D472〕。
+ * - 任一邊有預算用完而沒查完的例子表（那個節點上的 `example.evaluation_incomplete`）：那張表上的矛盾（位置在 `/examples` 底下）只擋 G2，理由同抽樣
+ *   的反例，比不出是不是這次造成的（D483 (3)）。
  */
-export function newKnownContradictions(result: readonly ValidationDiagnostic[], base: readonly ValidationDiagnostic[]): readonly ValidationDiagnostic[] {
+export function newKnownContradictions(result: readonly ValidationDiagnostic[], base: readonly ValidationDiagnostic[], indexes?: Readonly<{ result: DerivedIndex; base: DerivedIndex }>): readonly ValidationDiagnostic[] {
+	const unchecked = new Set([...result, ...base].flatMap(item => item.code === EXAMPLE_EVALUATION_INCOMPLETE && item.node !== undefined ? [item.node] : []))
+	const onUncheckedTable = (item: ValidationDiagnostic) => unchecked.has(item.node!) && (item.path === '/examples' || item.path.startsWith('/examples/'))
 	const counted = (item: ValidationDiagnostic) => item.kind === 'knownContradiction' && item.node !== undefined && item.sampling?.found !== 'sample'
-	const candidates = result.filter(counted)
-	const before = markPreExisting(candidates, base.filter(counted), diagnosticMatchKey)
+	const candidates = result.filter(item => counted(item) && !onUncheckedTable(item))
+	const before = indexes
+		? markPreExisting(candidates, base.filter(counted), diagnosticMatchKeyIn(indexes.result), diagnosticMatchKeyIn(indexes.base))
+		: markPreExisting(candidates, base.filter(counted), diagnosticMatchKey)
 	return candidates.filter((_, position) => !before[position])
 }
+
+/** 例子表的檢查因為預算用完沒有查完（`examples-check.ts`，11 §7.4 的檢查沒有完成）。 */
+const EXAMPLE_EVALUATION_INCOMPLETE = 'example.evaluation_incomplete'

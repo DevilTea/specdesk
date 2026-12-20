@@ -1,4 +1,5 @@
 import { diagnostics as log } from '../../logging/diagnostics'
+import { isRecord, type JsonObject } from '../../domain/validation'
 import { CHAPTERS_PATH, CHAPTERS_RESOURCE_KIND, chaptersOf } from '../../platform/semantic/chapters'
 import type { FileNativePersistence } from '../../persistence/file-native'
 import { validateResources } from '../../platform/derived-index/focused'
@@ -202,16 +203,19 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 	/**
 	 * 這一批建立或改寫的 Lifecycle 的檢查結果改用和 validate 相同的結論（11 §7.4 guard 抽象「其他地方」，2026-12-18 D472 修訂；設計 §13.4）：同一筆問題
 	 * 只有一個級別，例如必要 assertion 的反例在 guard 之下不成立時是資訊，不是已知矛盾。guard 抽象要看表讀的名詞，所以在整個 Workspace 的索引上算
-	 * （`indexGuardAbstraction`，和 validate 共用）；沒有 guard 的 Lifecycle 結果和原本的分析相同。位置換成 key 檢視的名稱位置（D353）。
+	 * （`indexGuardAbstraction`，和 validate 共用）；沒有 guard 的 Lifecycle 結果和原本的分析相同，所以只有在某條沒刪除的 Rule 有 condition 錨點在這批的
+	 * Lifecycle 上、決策表又帶 `guards` 時才建索引（建的時候 Asset 的內容不比對，`deferAssetContent`：這裡用不到）。位置換成 key 檢視的名稱位置（D353）。
 	 * 算不出來時（例如讀取失敗）只記 log，回應維持批次寫入原本的分析，不讓已經成功的寫入失敗。
 	 */
 	async function withGuardConclusions(engine: FileNativePersistence, result: SemanticBatchResult): Promise<SemanticBatchResult['diagnostics']> {
-		const ids = new Set(result.resources.filter(resource => resource.kind === LIFECYCLE_RESOURCE_KIND).map(resource => resource.id))
-		if (ids.size === 0) return result.diagnostics
+		const written = new Set(result.resources.filter(resource => resource.kind === LIFECYCLE_RESOURCE_KIND).map(resource => resource.id))
+		if (written.size === 0) return result.diagnostics
 		try {
 			const replaced = await engine.withReadLock(async () => {
 				await engine.assertWritableUnlocked()
-				const index = await buildDerivedIndex(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX)
+				const ids = guardedLifecycles(await engine.collection('rule').list(), written)
+				if (ids.size === 0) return new Map<string, SemanticBatchResult['diagnostics']>()
+				const index = await buildDerivedIndex(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, { deferAssetContent: true })
 				const found = new Map<string, SemanticBatchResult['diagnostics']>()
 				for (const resource of index.resources) {
 					if (resource.kind !== LIFECYCLE_RESOURCE_KIND || resource.deleted || !ids.has(resource.id) || found.has(resource.id)) continue
@@ -312,4 +316,18 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		names: (idOrSlug: string, at: ContentAt, actor: ProjectActor, input = {}) => readAt(idOrSlug, at, actor, async reader => listNames(await reader.derivedIndex(PRODUCT_WORKSPACE_INDEX), input)),
 		evaluate: (idOrSlug: string, at: ContentAt, actor: ProjectActor, input: EvaluationInput) => readAt(idOrSlug, at, actor, async reader => evaluateInIndex(await reader.derivedIndex(PRODUCT_WORKSPACE_INDEX), input)),
 	})
+}
+
+/** `lifecycles` 裡有 guard 的那幾份：某條沒刪除的 Rule 有 condition 錨點在它上面，決策表又帶 `guards`（11 §8）。 */
+export function guardedLifecycles(rules: readonly Readonly<{ deleted: boolean; data: JsonObject }>[], lifecycles: ReadonlySet<string>): ReadonlySet<string> {
+	const found = new Set<string>()
+	for (const rule of rules) {
+		if (rule.deleted) continue
+		const table = rule.data.decisionTable
+		if (!isRecord(table) || !Array.isArray(table.guards) || table.guards.length === 0 || !Array.isArray(rule.data.anchors)) continue
+		for (const anchor of rule.data.anchors) {
+			if (isRecord(anchor) && anchor.kind === 'condition' && typeof anchor.lifecycleId === 'string' && lifecycles.has(anchor.lifecycleId)) found.add(anchor.lifecycleId)
+		}
+	}
+	return found
 }

@@ -528,7 +528,6 @@
       "too_many_chapters": "章太多了，清單最多 500 章。",
       "id_assigned_by_caller": "新節點的 ID 由 specdesk 配發，不要自己填。",
       "duplicate_relation": "同一個關係重複指向同一個目標。",
-      "relation_target_kind": "關係指向了不允許的節點種類。",
       "batch_size": "一批最多 200 個操作，請拆成幾批。",
       "invalid_alias": "暫時代號的格式不正確，或是指向了保留原本 ID 的節點。",
       "alias_duplicate": "同一批裡重複定義了同一個暫時代號。",

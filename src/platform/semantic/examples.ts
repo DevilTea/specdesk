@@ -3,7 +3,7 @@ import { canonicalExpressionDecimal } from 'bedrock/expression'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { isDecimalString } from './decision-table'
-import { checksConsistency, type CheckScope } from './grades'
+import { checksConsistency, checksMissingValues, type CheckScope } from './grades'
 import { memberPathProblem } from './lifecycle'
 
 /**
@@ -99,7 +99,7 @@ export function validateExamplesField(holder: Readonly<Record<string, unknown>>,
 	if (!Object.hasOwn(holder, EXAMPLES_FIELD)) return []
 	const issues: Diagnostic[] = []
 	const add: Add = (path, message, code = EXAMPLES_INVALID) => issues.push({ code, path, message })
-	const inconsistent: Add = checksConsistency(scope) ? add : () => {}
+	const missingValue: Add = checksMissingValues(scope) ? add : () => {}
 	const at = `/${EXAMPLES_FIELD}`
 	const value = holder[EXAMPLES_FIELD]
 	if (!isRecord(value)) {
@@ -199,7 +199,7 @@ export function validateExamplesField(holder: Readonly<Record<string, unknown>>,
 					else inputValueShape(entry, entryAt, kind, add)
 				}
 				// 列缺少輸入欄的值：B 級，不擋寫入、擋 merge（11 §2，D453 (3)、D472）。
-				for (const column of inputColumns.keys()) if (!Object.hasOwn(row.values, column)) inconsistent(jsonPointer(valuesAt, column), `The row has no value for the input column ${column}; every row gives a value for every input column (11 §2).`)
+				for (const column of inputColumns.keys()) if (!Object.hasOwn(row.values, column)) missingValue(jsonPointer(valuesAt, column), `The row has no value for the input column ${column}; every row gives a value for every input column (11 §2).`)
 			}
 			const expectAt = jsonPointer(path, 'expect')
 			if (!isRecord(row.expect)) add(expectAt, 'expect maps expected column IDs to values; it may name only some of them, and is {} when it names none (11 §2).')
@@ -346,7 +346,7 @@ export function validateStepValues(holder: Readonly<Record<string, unknown>>, se
 				const column = fragment.value
 				if (!examples) issues.push({ code: STEP_VALUE_INVALID, path, message: 'A value placeholder is filled from a row of the Scenario\'s examples table, and this Scenario has none; write the value itself, or add an examples table (11 §2).' })
 				else if (expects.has(column)) {
-					if (!checksConsistency(scope)) continue
+					if (!checksMissingValues(scope)) continue
 					const missing = rows.filter(row => !isRecord(row.expect) || !Object.hasOwn(row.expect, column)).map(row => String(row.id))
 					if (missing.length > 0) issues.push({ code: STEP_VALUE_INVALID, path, message: `This placeholder shows the expected column ${column}, but ${missing.length} row(s) do not give that expected value (${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', …' : ''}), so the export would miss it; give it in every row, or write the step without the placeholder (11 §2).` })
 				}

@@ -1,18 +1,25 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { generateUuidV7 } from '../src/domain/uuid-v7'
-import { resourceJsonBytes, type FileNativePersistence } from '../src/persistence/file-native'
+import { FileNativePersistence, resourceJsonBytes } from '../src/persistence/file-native'
 import { applySemanticBatch, type SemanticBatchInput } from '../src/platform/semantic/batch'
 import { BRANCH_MERGE_ERROR_HTTP_STATUS, BranchMergeError, BranchMergeStore } from '../src/platform/change-sets/branch-merges'
 import { MergeError } from '../src/platform/change-sets/merge'
 import { ProjectService } from '../src/platform/projects/service'
+import { bindDecision, knownContradictionsIn, validationOf, waiverEvaluator } from '../src/platform/handoff/waivers'
+import type { DecisionBinding } from '../src/platform/reviews/decision-binding'
+import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
+import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
+import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import type { BranchMergeService } from '../src/server/projects/branch-merges'
 import { TEST_DATABASE_KINDS } from './support/database'
 import type { BareRepository } from './support/g0'
-import { git } from './support/git'
+import { indexOf, write } from './support/expressions'
+import { git, makeDirectoryOutsideGit } from './support/git'
 import { CLI, GIT_HEAVY_MS, RELEASE, setModules, renameNote, editNote, editJson, pushTo, remoteHead, parentsOf, installHook, type Opened, type Harness, useBranchMergesSuite } from './support/branch-merges-suite'
 
 // 分支合併的合併前限制、不會 merge 兩次、non-fast-forward 的重試、fetch 失敗和結果不明。
@@ -178,6 +185,60 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		}, 'the same Scenario on main, outside specdesk')
 		await h.fetcher.fetchNow(h.projectId)
 		expect(await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)).toMatchObject({ kind: 'merged' })
+	}, GIT_HEAVY_MS)
+
+	// 合併變更集（22 §3 第三欄〔共識：D472〕）：外部 commit 在來源分支帶進目的分支沒有的已知矛盾，分支合併開出合併變更集；核准之後 merge 被擋
+	// （`merge.new_contradiction`）。豁免查詢拿到的 `contains` 也看來源分支：合併變更集的 head 重放到目的分支上，歷史裡沒有來源分支（D394、D482 (4)）。
+	it('blocks merging a merge change set that brings a known contradiction, and asks about waivers against the source branch too (C, 22 §3, D472, D482)', async () => {
+		const asked: { changeSetId: string | null; anchorIds: readonly string[]; contains: (mergedCommit: string) => Promise<boolean> }[] = []
+		let waivers: readonly DecisionBinding[] = []
+		const h = await harness({ merge: { contradictionWaivers: async (_projectId, changeSetId, anchorIds, contains) => {
+			asked.push({ changeSetId, anchorIds, contains })
+			return waivers
+		} } })
+		await allowSemantic(h)
+		const engineHome = await makeDirectoryOutsideGit('specdesk-merge-change-set-contradiction-')
+		const table = { key: 'access', inputs: ['role'], outputs: [{ key: 'allowed', type: { type: 'enum', values: ['yes', 'no'] } }], hitPolicy: 'unique', rules: [{ key: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }, { key: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }] }
+		git(h.remote.workTree, 'fetch', '-q', 'origin')
+		git(h.remote.workTree, 'checkout', '-q', '-B', 'local-contradiction', `origin/${RELEASE}`)
+		const engine = new FileNativePersistence({ worktreeRoot: h.remote.workTree, dataDirectory: engineHome, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, collections: PRODUCT_RESOURCE_COLLECTIONS })
+		const written = await write(engine, [
+			{ op: 'create', kind: 'noun', data: { key: 'role', title: '角色', definition: '使用者的角色。', type: { type: 'enum', values: ['admin', 'guest'] } } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門禁', summary: '誰能開門。' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '管理員可以開門，訪客不行。', decisionTable: table } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '訪客開門', when: ['刷卡'], then: ['門打開'], demonstrates: ['tmp:r'], examples: { inputs: ['role'], expects: ['access.allowed'], rows: [{ title: '訪客', source: 'requirement', values: { role: 'guest' }, expect: { 'access.allowed': 'yes' } }] } } },
+		])
+		const scenario = written.aliases['tmp:s']!
+		// 豁免這筆不符的 Decision（綁在外部 commit 的內容上；merge 結果的內容相同，digest 相同）。
+		const index = await indexOf(engine)
+		const diagnostics = await validationOf(index)
+		const mismatch = diagnostics.find(item => item.code === 'example.mismatch' && item.node === scenario)!
+		const bound = bindDecision(waiverEvaluator(index, PRODUCT_IMPACT_POLICY), knownContradictionsIn(diagnostics), { node: scenario, kind: 'scenario' }, { kind: 'waive', finding: { code: mismatch.code, node: scenario, path: mismatch.path } })
+		if (!bound.ok) throw new Error(bound.message)
+		await rm(engineHome, { recursive: true, force: true })
+		git(h.remote.workTree, 'add', '-A')
+		git(h.remote.workTree, 'commit', '-q', '-m', 'a contradiction on release outside specdesk')
+		const external = git(h.remote.workTree, 'rev-parse', 'HEAD').trim()
+		git(h.remote.workTree, 'push', '-q', 'origin', `HEAD:refs/heads/${RELEASE}`)
+		await h.fetcher.fetchNow(h.projectId)
+		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
+		expect(opened.externalCommits.map(item => item.commit)).toEqual([external])
+		await h.approvals.approve(h.projectId, opened.changeSet.id, { writeSequence: opened.changeSet.writeSequence, targetGeneration: opened.changeSet.targetGeneration, roleIds: [h.settingsRole] }, h.admin)
+		const before = remoteHead(h.remote, 'main')
+		const blocked = await refusal(h.merges.merge(h.projectId, opened.changeSet.id, h.admin)) as MergeError
+		expect(blocked.diagnostics.map(item => [item.code, (item as { node?: string }).node ?? null])).toEqual([['merge.new_contradiction', null], ['example.mismatch', scenario]])
+		expect(remoteHead(h.remote, 'main')).toBe(before)
+		expect(asked.map(item => [item.changeSetId, item.anchorIds])).toEqual([[opened.changeSet.id, [scenario]]])
+		const developTip = pushTo(h.remote, 'develop', () => {}, 'only on develop')
+		await h.fetcher.fetchNow(h.projectId)
+		const { contains } = asked[0]!
+		expect(await contains(before)).toBe(true)
+		expect(await contains(external)).toBe(true)
+		expect(await contains(developTip)).toBe(false)
+		// 豁免涵蓋這筆矛盾時 merge 通過。
+		waivers = [bound.binding]
+		await h.merges.merge(h.projectId, opened.changeSet.id, h.admin)
+		expect(remoteHead(h.remote, 'main')).not.toBe(before)
 	}, GIT_HEAVY_MS)
 
 	// F-01 驗收 (6)（21 §4〔共識：D321〕）：每條 Rule 是自己的檔案；有人直接在來源分支 push 刪掉一條 Rule 的檔案（外部 commit），

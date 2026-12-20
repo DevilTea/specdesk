@@ -756,6 +756,24 @@ describe('key views, display name clashes and the remaining validate codes (revi
 		expect(error?.diagnostics[0]!.message).toContain('example data')
 		expect(error?.diagnostics[0]!.message).not.toContain('this step has a line break')
 	})
+	// 匯出照分級（21 §4〔共識：D472〕、11 §2）：只因 A 級和例子列缺值拒絕。同一條 Rule 內的單位錯誤是 B 級，validate 報 error、擋 merge，不擋匯出；
+	// 列缺少輸入欄的值（匯出會缺值）照樣拒絕。
+	it('exports past a B-level problem such as a unit error inside a Rule, but refuses an examples row missing an input value (11 §2, D472)', async () => {
+		const { engine, ids, later } = await workspace()
+		const written = await later([
+			{ op: 'create', kind: 'rule', alias: 'tmp:bad', data: { parent: 'tmp:order', statement: '單位寫錯。', expression: { formulas: { badUnit: { type: { type: 'decimal', scale: 1 }, expression: { op: 'add', args: [{ literal: { type: 'decimal', value: '1.0', unit: 'kg' } }, { literal: { type: 'decimal', value: '1.0' } }] } } } } } },
+			scenario({ examples: shippingExamples() }),
+		])
+		const bad = written.aliases['tmp:bad']!
+		expect((await validate(engine)).filter(item => item.node === bad && item.level === 'error').map(item => item.code)).toContain('semantic.expression_invalid')
+		const exported = await exportGherkin(engine, { id: ids['tmp:order']! })
+		expect(exported.files[0]!.content).toContain(`@spec:examples:${written.aliases['tmp:s']!}`)
+		const missing = await later([scenario({ examples: shippingExamples([{ title: '少了折價券', source: 'requirement', values: { items: [{ unitPrice: '999', quantity: '1' }] }, expect: { shipping: '80' } }]) }, 'tmp:missing')])
+		const stored = examplesOf((await engine.collection('scenario').read(missing.aliases['tmp:missing']!))!.data)
+		const error = await exportGherkin(engine, { id: ids['tmp:order']! }).then(() => undefined, (caught: unknown) => caught as { code: string; diagnostics: readonly { code: string; path: string }[] })
+		expect(error?.code).toBe('gherkin.invalid_source')
+		expect(error?.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.examples_invalid', `/examples/rows/0/values/${stored.inputs[1]!.id as string}`]])
+	})
 })
 
 // ---- owner 的決定 D379–D381 ----

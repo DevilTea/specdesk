@@ -11,11 +11,18 @@ import type { Diagnostic } from '../../domain/validation'
  *
  * `'storage'` 只檢查 A 級（寫入的路徑用）；`'all'`（預設）兩級都檢查，給 validate 和其他「內容合不合法、能不能拿去分析」的判斷用
  * （B 級的內容不拿去分析，和以前寫入時就擋下一樣）。validate 用 {@link dataInconsistencies} 取出 B 級的診斷。
+ * `'export'` 是 Gherkin 匯出用的：A 級，加上 B 級裡 11 §2 寫明匯出要擋的例子列缺值（列缺少輸入欄的值、步驟的值佔位指向的預期欄有列沒寫，
+ * 匯出會缺值）；其他 B 級（例如單位錯誤）不擋匯出。
  */
-export type CheckScope = 'storage' | 'all'
+export type CheckScope = 'storage' | 'export' | 'all'
 
 /** 這個範圍要不要檢查 B 級（資料不一致）。 */
 export function checksConsistency(scope: CheckScope | undefined): boolean {
+	return scope === undefined || scope === 'all'
+}
+
+/** 這個範圍要不要檢查例子列缺值（B 級裡匯出也要擋的那一種，11 §2）。 */
+export function checksMissingValues(scope: CheckScope | undefined): boolean {
 	return scope !== 'storage'
 }
 

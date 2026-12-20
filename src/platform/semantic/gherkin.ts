@@ -185,7 +185,9 @@ export async function exportGherkin(source: GherkinSource, input: GherkinExportI
 	const owner = await readable(() => source.collection('feature').read(input.id))
 	if (!owner) throw notFound()
 	if (owner.deleted) throw new GherkinExportError('gherkin.node_deleted', `The Feature ${input.id} is deleted; deleted nodes are not exported (D252).`)
-	const ownerIssues = validateSemanticData('feature', owner.data)
+	// 只因 A 級和 11 §2 寫明匯出要擋的例子列缺值拒絕（`grades.ts` 的 `'export'`，21 §4〔共識：D472〕）；其他 B 級（例如單位錯誤）由 validate 擋 merge，
+	// 不擋匯出。
+	const ownerIssues = validateSemanticData('feature', owner.data, { scope: 'export' })
 	if (ownerIssues.length > 0) throw invalidSource([{ kind: 'feature', id: owner.id, issues: ownerIssues }])
 	const title = (owner.data.title as string).trim()
 	const skipped: Diagnostic[] = []
@@ -193,7 +195,7 @@ export async function exportGherkin(source: GherkinSource, input: GherkinExportI
 	const own = rules.filter(rule => !rule.deleted && rule.data[RULE_PARENT_FIELD] === owner.id).sort((left, right) => compareCodeUnits(left.id, right.id))
 	const broken: Readonly<{ kind: string; id: string; issues: readonly Diagnostic[] }>[] = []
 	for (const rule of own) {
-		const issues = validateSemanticData('rule', rule.data)
+		const issues = validateSemanticData('rule', rule.data, { scope: 'export' })
 		if (issues.length > 0) broken.push({ kind: 'rule', id: rule.id, issues })
 	}
 	if (broken.length > 0) throw invalidSource(broken)
@@ -203,7 +205,7 @@ export async function exportGherkin(source: GherkinSource, input: GherkinExportI
 		if (stored.deleted) continue
 		const targets = Array.isArray(stored.data.demonstrates) ? stored.data.demonstrates : []
 		if (!targets.some(target => typeof target === 'string' && scope.has(target))) continue
-		const issues = validateSemanticData('scenario', stored.data)
+		const issues = validateSemanticData('scenario', stored.data, { scope: 'export' })
 		if (issues.length > 0) broken.push({ kind: 'scenario', id: stored.id, issues })
 		else scenarios.push({ id: stored.id, ...(stored.data as unknown as ScenarioData) })
 	}

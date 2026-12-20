@@ -216,17 +216,21 @@ export function createHandoffService(options: HandoffServiceOptions): HandoffSer
 
 	/**
 	 * 交接的來源上的 Workspace 設定「擋 G2 的覆蓋缺口」（`handoff.blockingCoverageGaps`，20 §2〔共識：D472〕）。以來源的內容為準〔判讀：D166 沒有列這個設定〕；讀不到、
-	 * 沒有 Workspace 或設定不合法時當成都不擋（預設）。在 `load` 之外讀（不持有 git 鎖）。
+	 * 沒有 Workspace 或設定不合法時當成都不擋（預設），`unreadable` 帶讀到的狀態，`readiness` 多一項提醒（D483 (4)）。沒有提供 `readAt` 的設定服務
+	 * （測試的替身）當成預設，不提醒。在 `load` 之外讀（不持有 git 鎖）。
 	 */
-	async function blockingGapsOf(projectId: string, loaded: Loaded): Promise<ReadonlySet<CoverageGapKind>> {
-		const read = await options.workspaceSettings().readAt?.(projectId, { commit: loaded.commit })
-		return read?.state === 'valid' ? blockingCoverageGapsOf(read.settings) : new Set()
+	async function blockingGapsOf(projectId: string, loaded: Loaded): Promise<Readonly<{ gaps: ReadonlySet<CoverageGapKind>; unreadable?: string }>> {
+		const service = options.workspaceSettings()
+		if (service.readAt === undefined) return { gaps: new Set() }
+		const read = await service.readAt(projectId, { commit: loaded.commit })
+		return read.state === 'valid' ? { gaps: blockingCoverageGapsOf(read.settings) } : { gaps: new Set(), unreadable: read.state }
 	}
 
 	async function inputOf(projectId: string, loaded: Loaded, scope: string): Promise<HandoffInput> {
-		const blockingCoverageGaps = await blockingGapsOf(projectId, loaded)
+		const { gaps: blockingCoverageGaps, unreadable } = await blockingGapsOf(projectId, loaded)
 		return {
 			...(blockingCoverageGaps.size > 0 ? { blockingCoverageGaps } : {}),
+			...(unreadable === undefined ? {} : { settingsUnreadable: unreadable }),
 			index: loaded.index,
 			policy,
 			source: loaded.source,

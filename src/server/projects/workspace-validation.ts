@@ -3,7 +3,7 @@ import { ChangeSetError } from '../../platform/change-sets/store'
 import type { DerivedIndex, ValidationDiagnostic, WorkspaceIndexConfig } from '../../platform/derived-index/index'
 import { SnapshotReadError } from '../../platform/derived-index/snapshot'
 import type { MergeValidation } from '../../platform/derived-index/merge-check'
-import { blocksMerge, diagnosticMatchKey, markPreExisting, summarizeValidation, validateDerivedIndex, type ValidationSummary } from '../../platform/derived-index/validate'
+import { blocksMerge, diagnosticMatchKeyIn, markPreExisting, summarizeValidation, validateDerivedIndex, type ValidationSummary } from '../../platform/derived-index/validate'
 import { waiverEvaluator } from '../../platform/handoff/waivers'
 import type { ImpactPolicy } from '../../platform/impact/semantic-diff'
 import type { DecisionBinding } from '../../platform/reviews/decision-binding'
@@ -125,7 +125,7 @@ export type WorkspaceValidationReport = Readonly<{
  * 替診斷補上所在的資源、Lifecycle 的 key 檢視位置，給了 `base` 的診斷時標出 base 上就有的（見檔頭）。同樣的診斷在 base 上有幾筆，就最多標
  * 幾筆。
  */
-export async function annotateDiagnostics(index: DerivedIndex, diagnostics: readonly ValidationDiagnostic[], base?: readonly ValidationDiagnostic[]): Promise<readonly ValidationDiagnosticView[]> {
+export async function annotateDiagnostics(index: DerivedIndex, diagnostics: readonly ValidationDiagnostic[], base?: Readonly<{ index: DerivedIndex; diagnostics: readonly ValidationDiagnostic[] }>): Promise<readonly ValidationDiagnosticView[]> {
 	const byFile = new Map<string, Readonly<{ kind: string; id: string }>>()
 	for (const resource of index.resources) if (!byFile.has(resource.file)) byFile.set(resource.file, { kind: resource.kind, id: resource.id })
 	for (const asset of index.assets.values()) if (!byFile.has(asset.file)) byFile.set(asset.file, { kind: 'asset', id: asset.id })
@@ -145,8 +145,8 @@ export async function annotateDiagnostics(index: DerivedIndex, diagnostics: read
 		keyPaths.set(file, convert)
 		return convert
 	}
-	// 比對規則和交接的 `readiness` 共用（`markPreExisting`，D459）。
-	const preExisting = markPreExisting(diagnostics, base ?? [], diagnosticMatchKey)
+	// 比對規則和交接的 `readiness` 共用（`markPreExisting`，D459；例子表的列用列 ID 比，D483 (2)）。
+	const preExisting = base ? markPreExisting(diagnostics, base.diagnostics, diagnosticMatchKeyIn(index), diagnosticMatchKeyIn(base.index)) : []
 	return diagnostics.map((item, position) => {
 		const at = item.file === undefined ? undefined : byFile.get(item.file)
 		const convert = at?.kind === LIFECYCLE_RESOURCE_KIND ? keyPathOf(item.file!) : null
@@ -172,15 +172,15 @@ export function createWorkspaceValidationService(options: Readonly<{ changeSets:
 			const diagnostics = await validateDerivedIndex(index)
 			const summary = summarizeValidation(diagnostics)
 			// base 上的同一組檢查（見檔頭）：Git 資料遺失時不標，照樣回傳 worktree 的結果。
-			let base: Readonly<{ commit: string; diagnostics: readonly ValidationDiagnostic[] }> | null = null
+			let base: Readonly<{ commit: string; index: DerivedIndex; diagnostics: readonly ValidationDiagnostic[] }> | null = null
 			try {
 				const comparison = await options.changeSets().compareIndexes(idOrSlug, changeSetId, actor, config)
-				base = { commit: comparison.base.commit, diagnostics: await validateDerivedIndex(comparison.base.index) }
+				base = { commit: comparison.base.commit, index: comparison.base.index, diagnostics: await validateDerivedIndex(comparison.base.index) }
 			}
 			catch (error) {
 				if (!(error instanceof ChangeSetError && error.code === 'change_set.unavailable')) throw error
 			}
-			const annotated = await annotateDiagnostics(index, diagnostics, base?.diagnostics)
+			const annotated = await annotateDiagnostics(index, diagnostics, base ?? undefined)
 			return {
 				diagnostics: annotated,
 				summary,

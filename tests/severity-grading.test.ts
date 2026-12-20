@@ -20,7 +20,7 @@ import { validateSemanticData } from '../src/platform/semantic/schema'
 import { applySettingsChange, blockingCoverageGapsOf, COVERAGE_GAP_KINDS, initialWorkspaceSettings, validateWorkspaceSettings, WorkspaceSettingsError } from '../src/platform/workspace/settings'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
-import { waivedContradictions, workspaceValidationDiagnostics } from '../src/server/projects/workspace-validation'
+import { annotateDiagnostics, waivedContradictions, workspaceValidationDiagnostics } from '../src/server/projects/workspace-validation'
 import { expressionWorkspace, indexOf, refusalOf, revisionOf, stored, validate, write } from './support/expressions'
 import { git, makeDirectoryOutsideGit } from './support/git'
 import { elementsOf } from './support/lifecycle-elements'
@@ -130,6 +130,52 @@ describe('a merge blocks the known contradictions it brings (C, 21 §4, D459, D4
 		expect(newKnownContradictions([proved], [])).toEqual([proved])
 		expect(newKnownContradictions([contradiction({ node: undefined })], [])).toEqual([])
 		expect(newKnownContradictions([contradiction({ kind: 'unfinished' })], [])).toEqual([])
+	})
+
+	// D483 (3)：任一邊有預算用完而沒查完的例子表，那張表上的矛盾不算這次造成的（只擋 G2）；表以外的位置、別的節點照樣算。
+	it('does not count a contradiction on an examples table either side ran out of budget on (D483 (3))', () => {
+		const onTable = contradiction()
+		const elsewhere = contradiction({ path: '/decisionTable/rules/0' })
+		const otherNode = contradiction({ node: 'other' })
+		const incomplete: ValidationDiagnostic = { level: 'advisory', kind: 'checkIncomplete', code: 'example.evaluation_incomplete', path: '/examples/rows/3', node: onTable.node!, message: 'budget' }
+		expect(newKnownContradictions([onTable, elsewhere, otherNode], [incomplete])).toEqual([elsewhere, otherNode])
+		expect(newKnownContradictions([onTable, incomplete], [])).toEqual([])
+		expect(newKnownContradictions([onTable], [])).toEqual([onTable])
+	})
+
+	// D483 (2)：比對時例子表的列索引換成列 ID。在不符的列前面插一列通過的列，同一筆不符不算新的（merge 和 validate_change_set 的 `preExisting`）；
+	// 新插的不符列照樣是新的。診斷本身的 path 不變。
+	it('matches example rows by row ID, so a passing row inserted before a mismatch does not make it new (D483 (2))', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const written = await write(engine, [
+			{ op: 'create', kind: 'noun', data: { key: 'quantity', title: '數量', definition: 'd', type: { type: 'integer', min: '0' } } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '兩倍。', expression: { formulas: { double: { type: { type: 'integer' }, expression: { op: 'mul', args: [{ noun: 'quantity' }, { literal: { type: 'integer', value: '2' } }] } } } } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '兩倍', when: ['算'], then: ['看到'], demonstrates: ['tmp:r'], examples: { inputs: ['quantity'], expects: ['double'], rows: [{ title: 'wrong', source: 'requirement', values: { quantity: '1' }, expect: { double: '3' } }] } } },
+		])
+		const s = written.aliases['tmp:s']!
+		const baseIndex = await indexOf(engine)
+		const base = await validationOf(baseIndex)
+		const rows = async (list: readonly JsonObject[]) => {
+			await write(engine, [{ op: 'update', id: s, data: { title: '兩倍', when: ['算'], then: ['看到'], demonstrates: [written.aliases['tmp:r']!], examples: { inputs: ['quantity'], expects: ['double'], rows: list as JsonObject[] } } }], { [s]: await revisionOf(engine, 'scenario', s) })
+			clearDerivedIndexCache()
+			const index = await indexOf(engine)
+			return { index, diagnostics: await validationOf(index) }
+		}
+		const wrong = { title: 'wrong', source: 'requirement', values: { quantity: '1' }, expect: { double: '3' } }
+		const inserted = await rows([{ title: 'right', source: 'requirement', values: { quantity: '2' }, expect: { double: '4' } }, wrong])
+		const mismatches = (list: readonly ValidationDiagnostic[]) => list.filter(item => item.code === 'example.mismatch' && item.node === s)
+		const rowOf = (item: ValidationDiagnostic) => item.path.split('/').slice(0, 4).join('/')
+		expect(mismatches(base).map(rowOf)).toEqual(['/examples/rows/0'])
+		expect(mismatches(inserted.diagnostics).map(rowOf)).toEqual(['/examples/rows/1'])
+		expect(newKnownContradictions(inserted.diagnostics, base, { result: inserted.index, base: baseIndex })).toEqual([])
+		// 沒有索引時照位置比：同一筆不符被當成新的（改這一條之前的行為）。
+		expect(mismatches(newKnownContradictions(inserted.diagnostics, base))).toHaveLength(1)
+		const annotated = await annotateDiagnostics(inserted.index, inserted.diagnostics, { index: baseIndex, diagnostics: base })
+		expect(annotated.filter(item => item.code === 'example.mismatch' && item.node === s).map(item => [rowOf(item), item.preExisting === true])).toEqual([['/examples/rows/1', true]])
+		// 前面插的是另一筆不符的列：它是新的，原本那筆不是。
+		const another = await rows([{ title: 'also wrong', source: 'requirement', values: { quantity: '2' }, expect: { double: '5' } }, wrong])
+		expect(newKnownContradictions(another.diagnostics, base, { result: another.index, base: baseIndex }).map(rowOf)).toEqual(['/examples/rows/0'])
 	})
 
 	it('refuses with the operation\'s own code and lists the open contradictions, and lets the waived ones through', async () => {
