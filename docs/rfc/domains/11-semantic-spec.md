@@ -64,14 +64,18 @@
         - mutant：duration、instant 的字面值也移一個格點（秒），寫成正規的 ISO 8601；instant 移出 0001–9999 年的那一邊不產生。既有型別的 mutant 不變。
       - **識別欄位和 ref**〔共識：D467〕：list 名詞可以宣告識別欄位 `identity`（`text`、`integer` 或 `enum`）；欄位可以是 `{ ref: <list 名詞> }`；list 維持平的，一對多用子 list 的 ref 欄位表達。運算 `forall`、`exists`、`count(list, where)`，可以沿 ref 讀對方的欄位。ref 指到不存在的一筆是 B 級的資料不一致（下面「寫入時就拒絕的錯誤」）。例子列精確求值到 `examples`，PBT 產生符合參照完整性的資料到 `sampled`，在證明上限內才到 `proved`，超過時照實回報（[research/modeling-extension](../research/modeling-extension.md) §5）。
     - **由定義算出的名詞**〔共識：D468〕：名詞加選填的 `definedBy`（公式、Predicate 或決策表的輸出），型別要和定義一致。它不是自由的輸入：例子表裡只能是預期欄，下游用算出來的值，操作的 `effect` 不能寫它。一個名詞最多一個 `definedBy`（[research/modeling-extension](../research/modeling-extension.md) §4.1）。
+      - **性質的 `followUp` 不能寫它**〔共識：D486〕：比照操作的 `effect`，性質的 `followUp` 寫有 `definedBy` 的名詞是 B 級（D472），擋 merge 和 G2；要改它就改它的定義讀的名詞。
+      - **同一批寫入的名稱照整批套用後解析**〔共識：D486〕：`{ output: "表.輸出" }` 和 `definedBy` 一樣，照整批寫完之後的狀態對名稱：同一批新建、改名的表和輸出照寫完之後的名稱對到。例：同一批把輸出 `grade` 改名成 `level`、再新增一個 `grade`，`{ output: "表.grade" }` 指到新增的那個。
       - **型別要完全相同**〔共識：D485〕：名詞的型別和定義的型別（Predicate 是 boolean、公式是宣告的型別、決策表的輸出是輸出的型別）解析後的種類、scale、幣別、單位、`min`、`max`、`maxLength`、集合的 `of`、enum 值都要相同；名詞沒有 `type` 也算不同。不同是 B 級（D472，`noun.defined_by_type`），擋 merge 和 G2，不能豁免。skill 教公式和輸出的型別寫 `{ noun: <這個名詞> }`，兩邊自然相同。
       - 現況〔實作：#290〕：存放是 `definedBy: { formula | predicate | output: <ID> }` 其中一個；MCP 寫名稱（輸出寫 `<表的 key>.<輸出的 key>`）或 ID，存 ID，讀回時名稱解析得回同一個目標才寫名稱。形狀不對（`semantic.defined_by_invalid`）、名稱對不到或有歧義（`semantic.defined_by_unresolved`、`semantic.defined_by_ambiguous`）是寫入拒絕（A 級）。
         - 分級（D472）：指到不存在的東西（`noun.defined_by_missing`）、種類不對（`noun.defined_by_kind`）、型別不完全相同（`noun.defined_by_type`）是 validate 的 error；定義所在的 Rule 已刪除是 warning（`noun.defined_by_deleted`）；名詞本身已刪除時都降成 warning。比對 enum 值看值的 ID（各自寫一份同樣的值也不算相同），`min`、`max` 依數值或秒數比，scale 沒寫時當 0。
         - 求值：`definedBy` 指到公式或 Predicate、型別相同、不在循環上的名詞，編譯時換成那個定義，證明和抽樣看得到上下游的關聯；指到決策表輸出的名詞照舊是名詞，值域是輸出的型別（每張表各自檢查，D468 (2)），例子列求值時才照那張表在這一列的決定算。公式和 Predicate 讀 `{ output }` 也一樣：證明和抽樣看輸出型別的整個值域，例子列用決定的值。
         - 公式型別寫的 `{ noun }` 只是型別，不是值的依賴：試算和例子列求值不要求這個名詞的值（不然公式會要自己算出的值當輸入）。
         - 循環：經過名詞的 `definedBy` 或決策表輸出的依賴循環報 `semantic.dependency_cycle`（B 級，不論在不在同一條 Rule），在循環上的每個名詞和 Rule 各報在它持有的那個引用上；只經過公式和 Predicate 的循環照舊是 `expression.composition_invalid`。循環上的名詞不代換；例子列求值到循環時算不出值（`example.not_evaluable`，訊息指向循環）。
-        - 只看幾個資源的驗證讀到名詞時，沿 `definedBy` 讀它指的定義和定義的閉包（`followedRelations`），結果和整個 Workspace 的驗證相同。
-        - 同一批寫入新建的決策表，它的輸出要下一批才能用名稱讀（`definedBy`、`{ output }`），或直接寫輸出的 ID；同一批改寫既有的表時，名稱照改寫前的表解析。
+        - 只看幾個資源的驗證讀到名詞時，沿 `definedBy` 讀它指的定義和定義的閉包（`followedRelations`），名詞、公式、Predicate、決策表和循環的診斷和整個 Workspace 的驗證相同。範圍不含例子表「這一列給齊輸入的表」（D380）：只看幾個資源的驗證沒有讀進例子表沒有引用、但列給齊了輸入的表（不論直接讀輸入的名詞，或經過上游的輸出），這些表上的結果（例如 `example.infeasible`）只在整個 Workspace 的驗證出現。這是既有的限制，不是 `definedBy` 帶進來的，這次沒有修。
+        - 同一批寫入（D486 (2)）：公式、Predicate 和決策表的欄先在改寫前的表上換一輪、配發 ID，再全部在第一輪換好的版本上換一次，所以同一批新建、改名的表和輸出照寫完之後的名稱對到；名詞的 `definedBy` 本來就在整批套用之後解析。
+        - 性質的 `followUp` 寫由定義算出的名詞（D486 (1)）報 `property.follow_up_computed`（validate 的 error），這個性質不編譯、不證明、不抽樣，不會因為代換而把錯的主張證成成立。
+        - 例子列在路徑上的第 k 步讀上游決策表的輸出（直接讀，或經過由輸出算出的名詞）時，上游的表用第 k 步的 Lifecycle 快照決定：路徑上 guard 的表、不可能組合的逐刻檢查都一樣；預期欄用路徑走完的狀態。
     - **欄位和 enum 值**〔共識：D358〕：list 的欄位 `{ id, key, title?, type }`、enum 的值 `{ id, value, title? }` 都是帶工具配發 UUIDv7 的元素，引用存 ID，改名只改名詞。欄位的 `key` 和名詞的 `key` 寫法相同；enum 值只有一個傳輸值 `value`，任意不空的一行字串（例如 `IN_PROGRESS`），MCP、儲存格的 key 檢視和 JSON Schema 都用它。
       - MCP 的 key 檢視寫欄位的 `key` 和 enum 的 `value`，enum 的值可以只寫字串；整份取代時元素依 `id` 對應，沒有 `id` 時沿用同一個名詞裡同 `key`（欄位）或同 `value`（enum 值）的元素的 ID〔推得：D342、D358〕。
         - 欄位的 `key` 用 ASCII 小寫比對：`orderId` 改成 `orderID` 沿用同一個欄位的 ID，是改名；enum 的 `value` 是資料，分大小寫比對〔共識：D374〕。
