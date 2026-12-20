@@ -2,6 +2,7 @@ import { canonicalExpressionDecimal, defineExpression, expressionValueSchema, fo
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
+import { checksConsistency, type CheckScope } from './grades'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 
 /**
@@ -27,8 +28,8 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  * - **數值的值**（D369）：`min`、`max` 依數學上的值判斷是否在格點上；寫入時轉成正規形式（{@link normalizeStoredNounType}）。
  *
  * **寫入時拒絕**（11 §2〔推得：D250、D358〕，{@link validateNounType}）：型別的形狀不對（包括不認得的欄位、boolean 或 enum 寫了 `unit`）；
- * `min` 大於 `max`；範圍不在 `scale` 的格點上；enum 沒有值；欄位的 `key` 或 enum 的 `value` 在同一個名詞裡重複；元素 ID 重複或格式不對；
- * 單位不是正規的存放形式。純量本身的檢查（scale、幣別、格點、範圍、位數、單位名稱）交給 `bedrock/expression`：先把存放的形式換成
+ * 欄位的 `key` 或 enum 的 `value` 在同一個名詞裡重複；元素 ID 重複或格式不對；單位不是正規的存放形式。`min` 大於 `max`、範圍不在 `scale` 的
+ * 格點上、enum 沒有值是型別定義自己矛盾，2026-12-18 D472 之後是 B 級：不擋寫入，validate 報 error（標成資料不一致，`grades.ts`）。純量本身的檢查（scale、幣別、格點、範圍、位數、單位名稱）交給 `bedrock/expression`：先把存放的形式換成
  * bedrock 的型別（名稱用 ID 衍生的名稱，D337、D343），再 `defineExpression`，診斷的位置換回存放的形式。
  *
  * **MCP 的 key 檢視**（{@link nounTypeFromKeyView}、{@link nounTypeKeyView}；11 §2〔推得：D342、D358、D367〕）：
@@ -98,10 +99,13 @@ export function storedUnitIssue(value: unknown): string | undefined {
 
 /**
  * 檢查存放的名詞型別（`path` 是 `type` 欄位的 JSON pointer）。回傳的診斷是空的就通過。先做元素和結構的檢查，通過之後才交給
- * `bedrock/expression` 檢查純量本身。
+ * `bedrock/expression` 檢查純量本身。`scope` 是 `'storage'` 時只檢查 A 級（寫入時拒絕的），型別定義自己矛盾的 B 級不列（`grades.ts`，D472）。
  */
-export function validateNounType(value: unknown, path = '/type'): readonly Diagnostic[] {
+export function validateNounType(value: unknown, path = '/type', scope: CheckScope = 'all'): readonly Diagnostic[] {
 	const issues: Diagnostic[] = []
+	// 型別定義自己矛盾（B 級，D472）：enum 沒有值（位置是那個型別），以及 bedrock 的 `RANGE_INVALID`、`SCALE_MISMATCH`。
+	const contradictions: Diagnostic[] = []
+	const emptyEnums = new Set<string>()
 	const ids = new Map<string, string>()
 	const claim = (id: unknown, at: string) => {
 		if (!isUuidV7(id)) {
@@ -133,20 +137,35 @@ export function validateNounType(value: unknown, path = '/type'): readonly Diagn
 				else keys.set(asciiLower(field.key), index)
 				title(field, at, issues)
 				if (isRecord(field.type) && field.type.type === 'list') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(jsonPointer(at, 'type'), 'type'), message: 'A list field has a scalar type: boolean, integer, decimal, money or enum (11 §2).' })
-				else scalar(field.type, jsonPointer(at, 'type'), issues, claim)
+				else scalar(field.type, jsonPointer(at, 'type'), issues, claim, emptyEnums)
 			}
 		}
 	}
-	else scalar(value, path, issues, claim)
-	if (issues.length > 0) return issues
-	// 純量本身（scale、幣別、格點、範圍、位數、單位名稱）交給 bedrock（D326 的 core），診斷換回存放的位置。
-	const result = defineExpression({ nouns: { [NOUN_NAME]: { type: toBedrockType(value as StoredNounType, 'id') } } })
-	for (const diagnostic of result.diagnostics) issues.push({ code: NOUN_TYPE_INVALID, path: storedTypePath(value as StoredNounType, path, diagnostic.path.slice(3)), message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (11 §2).` })
-	return issues
+	else scalar(value, path, issues, claim, emptyEnums)
+	for (const at of emptyEnums) contradictions.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'values'), message: 'An enum has values: a list of at least one { value, title? } (11 §2).' })
+	const result = (list: readonly Diagnostic[]) => checksConsistency(scope) ? [...list, ...contradictions] : list
+	if (issues.length > 0) return result(issues)
+	// 純量本身（scale、幣別、格點、範圍、位數、單位名稱）交給 bedrock（D326 的 core），診斷換回存放的位置。enum 沒有值時 bedrock 在那個型別上報
+	// `SHAPE_INVALID`，已經算在上面的矛盾裡，不重複列。
+	const defined = defineExpression({ nouns: { [NOUN_NAME]: { type: toBedrockType(value as StoredNounType, 'id') } } })
+	for (const diagnostic of defined.diagnostics) {
+		const at = storedTypePath(value as StoredNounType, path, diagnostic.path.slice(3))
+		if (diagnostic.code === 'SHAPE_INVALID' && emptyEnums.has(at)) continue
+		const issue = { code: NOUN_TYPE_INVALID, path: at, message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (11 §2).` }
+		// 型別定義自己矛盾（`min` 大於 `max`、範圍不在 `scale` 的格點上）是 B 級：不擋寫入，validate 報 error（11 §2、D472）。
+		;(TYPE_CONTRADICTIONS.has(diagnostic.code) ? contradictions : issues).push(issue)
+	}
+	return result(issues)
 }
 
 /** 單獨檢查名詞型別時 bedrock 定義裡的名詞名稱。 */
 const NOUN_NAME = 'noun'
+
+/**
+ * bedrock 的型別檢查裡屬於「型別定義自己矛盾」的診斷碼（11 §2〔共識：D472〕）：`min` 大於 `max`（`RANGE_INVALID`）、範圍的端點不在 `scale` 的格點上
+ * （`SCALE_MISMATCH`，型別本身只有範圍的端點會報）。其他（數值寫錯、scale 不合法、單位名稱不合法、位數超過上限）是 A 級的形狀或字面值。
+ */
+const TYPE_CONTRADICTIONS: ReadonlySet<string> = new Set(['RANGE_INVALID', 'SCALE_MISMATCH'])
 
 function title(element: Readonly<Record<string, unknown>>, at: string, issues: Diagnostic[]): void {
 	if (!Object.hasOwn(element, 'title')) return
@@ -154,7 +173,7 @@ function title(element: Readonly<Record<string, unknown>>, at: string, issues: D
 		issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'title'), message: 'title is one line of text that is not empty; leave it out when there is none.' })
 }
 
-function scalar(value: unknown, path: string, issues: Diagnostic[], claim: (id: unknown, at: string) => void): void {
+function scalar(value: unknown, path: string, issues: Diagnostic[], claim: (id: unknown, at: string) => void, emptyEnums: Set<string>): void {
 	if (!isRecord(value) || typeof value.type !== 'string' || !Object.hasOwn(SCALAR_FIELDS, value.type)) {
 		issues.push({ code: NOUN_TYPE_INVALID, path: isRecord(value) ? jsonPointer(path, 'type') : path, message: 'A type is { "type": boolean | integer | decimal | money | enum } (a noun may also be a list of fields) (11 §2).' })
 		return
@@ -174,8 +193,13 @@ function scalar(value: unknown, path: string, issues: Diagnostic[], claim: (id: 
 	}
 	if (value.type !== 'enum') return
 	const values = value.values
-	if (!Array.isArray(values) || values.length === 0) {
+	if (!Array.isArray(values)) {
 		issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'values'), message: 'An enum has values: a list of at least one { value, title? } (11 §2).' })
+		return
+	}
+	// enum 沒有值是型別定義自己矛盾：B 級，不擋寫入，validate 報 error（11 §2、D472）。
+	if (values.length === 0) {
+		emptyEnums.add(path)
 		return
 	}
 	if (values.length > MAX_ENUM_VALUES) {

@@ -22,10 +22,11 @@ import { matchesAnyBranchPattern } from './branch-patterns'
  * | `personalTokenElevatedPermissions` 個人 token 能不能帶不能授予 Agent token 的權限，預設允許 | D85 | 專案預設分支 |
  * | `modules` 啟用的選配模組（`ui`、`i18n`、`api`、`test`）；核心一律啟用 | D46、D82，02 §2 的模組 ID〔推得〕 | 專案預設分支（23 §2〔推得：D166〕） |
  * | `review.archive` Review 的歸檔設定（可以省略，省略的欄位用預設）：`waitHours` 等待時間 1–168 小時（預設 24）、`offPeakHour` 每天歸檔的 UTC 整點 0–23（預設 3）、`maxCommitBytes` 每個歸檔 commit 的上限 256 KiB–8 MiB（預設 1 MiB） | D99、D291 | 專案預設分支（D166：歸檔設定） |
+ * | `handoff.blockingCoverageGaps` 擋 G2 的覆蓋缺口種類（可以省略，預設空的：都不擋）：{@link COVERAGE_GAP_KINDS} 的子集合 | D472（20 §2：名稱和形狀實作時定） | 交接的來源（長期分支或變更集的內容）〔判讀〕 |
  *
  * - 分支模型的規則（merge 方向的判斷、建立長期分支）在 `branch-model.ts` 和 `src/server/projects/branch-merges.ts`（P0-14）；這裡
  *   只檢查欄位的結構。同一份設定裡的分支不一致只是提醒（{@link workspaceSettingsWarnings}），不算不合法。
- * - G2 的阻擋設定（D90、D160）、寫入它的 specdesk 版本（D60）在之後的工作項目加上。應用和它的 Design System、字典屬於 UI 模組
+ * - G2 的阻擋設定：覆蓋缺口（D90、D160、D455 的缺口照 D472 都是 E 級）是 `handoff.blockingCoverageGaps`；寫入它的 specdesk 版本（D60）在之後的工作項目加上。應用和它的 Design System、字典屬於 UI 模組
  *   （D475，第 2 階段），不在這份設定裡。
  * - 驗證是嚴格的：任何一層出現不認得的欄位都不通過。只有 specdesk 會寫這個檔案（D54），不認得的欄位只會來自繞過服務的
  *   修改（23 §4 第 4 點），那時照「標出無效內容」處理，不默默忽略（例如寫錯名稱的核准規則被當成預設）。
@@ -84,7 +85,22 @@ export type WorkspaceSettings = Readonly<{
 	modules: readonly OptionalModule[]
 	/** 可以省略（之前的 Workspace 沒有這一段）。 */
 	review?: Readonly<{ archive?: ReviewArchiveSettings }>
+	/** G2 的設定（D472）；可以省略。 */
+	handoff?: Readonly<{ blockingCoverageGaps?: readonly CoverageGapKind[] }>
 }>
+
+/**
+ * 覆蓋缺口的種類（21 §4 的 E 級，20 §2〔共識：D472〕）：測試依據（`testBasis`，D90）、UI 需求（`uiRequirements`）、UI 的結果和狀態（`uiOutcomes`）、D455 的目標
+ * （`exampleTargets`）、其他 Locale（`otherLocales`，D160）、正式證據過期（`staleEvidence`）。每一種都可以設定成擋 G2，預設不擋。UI、i18n 和正式證據在之後的階段
+ * 才有，現在列了也沒有缺口可擋。
+ */
+export const COVERAGE_GAP_KINDS = Object.freeze(['testBasis', 'uiRequirements', 'uiOutcomes', 'exampleTargets', 'otherLocales', 'staleEvidence'] as const)
+export type CoverageGapKind = typeof COVERAGE_GAP_KINDS[number]
+
+/** 擋 G2 的覆蓋缺口種類（沒有寫時是空的：都不擋，D472）。 */
+export function blockingCoverageGapsOf(settings: Pick<WorkspaceSettings, 'handoff'>): ReadonlySet<CoverageGapKind> {
+	return new Set(settings.handoff?.blockingCoverageGaps ?? [])
+}
 
 /**
  * 歸檔設定的範圍和預設（D99、D291）。`maxCommitBytes` 的下限 256 KiB 比使用者寫得出的最大一則訊息的檔案（約 120 KB，見
@@ -228,7 +244,7 @@ export function validateWorkspaceSettings(input: unknown): SettingsValidation {
 	const issues: Diagnostic[] = []
 	const issue = (code: string, path: string, message: string) => { issues.push({ code, path, message }) }
 	// 暫時忽略的欄位（{@link IGNORED_SETTINGS_FIELDS}）可以出現，不檢查內容；暫時的相容，見 spec-migration-record §4.8。
-	const root = objectWithKeys(input, '', ['schemaVersion', 'branches', 'approvals', 'personalTokenElevatedPermissions', 'modules'], issue, ['review', ...IGNORED_SETTINGS_FIELDS])
+	const root = objectWithKeys(input, '', ['schemaVersion', 'branches', 'approvals', 'personalTokenElevatedPermissions', 'modules'], issue, ['review', 'handoff', ...IGNORED_SETTINGS_FIELDS])
 	if (!root) return { ok: false, diagnostics: issues.length > 0 ? issues : [{ code: 'schema.expected_object', path: '/', message: 'Expected an object.' }] }
 
 	// 缺少的欄位已經報過 `workspace.missing_field`，下面不再對 undefined 報第二次（JSON 裡沒有 undefined，它只代表缺少）。
@@ -304,6 +320,22 @@ export function validateWorkspaceSettings(input: unknown): SettingsValidation {
 		}
 	}
 
+	// G2 的設定（D472）：整段和欄位都可以省略；擋 G2 的覆蓋缺口是不重複的已知種類。
+	const handoff = objectWithKeys(root.handoff, '/handoff', [], issue, ['blockingCoverageGaps'])
+	if (handoff && handoff.blockingCoverageGaps !== undefined) {
+		const list = handoff.blockingCoverageGaps
+		if (!Array.isArray(list)) issue('workspace.invalid_value', '/handoff/blockingCoverageGaps', `blockingCoverageGaps is a list of coverage gap kinds: ${COVERAGE_GAP_KINDS.join(', ')}.`)
+		else {
+			const seen = new Set<unknown>()
+			list.forEach((kind, index) => {
+				const path = `/handoff/blockingCoverageGaps/${index}`
+				if (!(COVERAGE_GAP_KINDS as readonly unknown[]).includes(kind)) issue('workspace.invalid_value', path, `${JSON.stringify(kind)} is not a coverage gap kind; the kinds are ${COVERAGE_GAP_KINDS.join(', ')} (D472).`)
+				else if (seen.has(kind)) issue('workspace.duplicate_entry', path, `The coverage gap kind ${String(kind)} is listed twice.`)
+				seen.add(kind)
+			})
+		}
+	}
+
 	return issues.length === 0 ? { ok: true, settings: input as WorkspaceSettings } : { ok: false, diagnostics: issues }
 }
 
@@ -347,14 +379,15 @@ export const WORKSPACE_SETTINGS_ERROR_HTTP_STATUS: Readonly<Record<WorkspaceSett
  *
  * - `replace`：整份設定換掉（`schemaVersion` 維持目前的版本）。也是修好繞過服務寫壞的設定的方法。
  * - `update`：以區塊為單位修改：`branches`、`approvals` 只換掉給的欄位（`approvals.rules` 整個換掉），
- *   `personalTokenElevatedPermissions`、`modules` 直接換掉；`review` 的 `archive` 只換掉給的欄位（D291）。
+ *   `personalTokenElevatedPermissions`、`modules` 直接換掉；`review` 的 `archive` 只換掉給的欄位（D291）；`handoff` 只換掉給的欄位
+ *   （`blockingCoverageGaps` 整個換掉，D472）。
  * - `enable_module`、`disable_module`：啟用或停用一個選配模組（D82：停用時資料保留，這裡只改設定）。
  * - D475 拿掉的修改（{@link REMOVED_SETTINGS_CHANGE_OPS}）不再接受。
  */
 export type WorkspaceSettingsChange =
 	| Readonly<{ op: 'initialize' }>
 	| Readonly<{ op: 'replace'; settings: unknown }>
-	| Readonly<{ op: 'update'; branches?: unknown; approvals?: unknown; personalTokenElevatedPermissions?: unknown; modules?: unknown; review?: unknown }>
+	| Readonly<{ op: 'update'; branches?: unknown; approvals?: unknown; personalTokenElevatedPermissions?: unknown; modules?: unknown; review?: unknown; handoff?: unknown }>
 	| Readonly<{ op: 'enable_module' | 'disable_module'; module: unknown }>
 
 export const SETTINGS_CHANGE_OPS = Object.freeze(['initialize', 'replace', 'update', 'enable_module', 'disable_module'] as const)
@@ -396,16 +429,16 @@ export function applySettingsChange(current: JsonObject, change: WorkspaceSettin
 			break
 		}
 		case 'update': {
-			const sections = ['branches', 'approvals', 'personalTokenElevatedPermissions', 'modules', 'review'] as const
+			const sections = ['branches', 'approvals', 'personalTokenElevatedPermissions', 'modules', 'review', 'handoff'] as const
 			const given = sections.filter(section => change[section] !== undefined)
-			if (given.length === 0) throw invalidChange('Name at least one of branches, approvals, personalTokenElevatedPermissions, modules or review.')
+			if (given.length === 0) throw invalidChange('Name at least one of branches, approvals, personalTokenElevatedPermissions, modules, review or handoff.')
 			if (change.review !== undefined) {
 				if (!isRecord(change.review)) throw invalidChange('`review` is an object of the fields to change, such as { archive: { waitHours } }.')
 				const currentReview = isRecord(next.review) ? next.review : {}
 				const archivePatch = change.review.archive
 				next.review = { ...currentReview, ...structuredClone(change.review), ...(isRecord(archivePatch) ? { archive: { ...(isRecord(currentReview.archive) ? currentReview.archive : {}), ...structuredClone(archivePatch) } } : {}) }
 			}
-			for (const section of ['branches', 'approvals'] as const) {
+			for (const section of ['branches', 'approvals', 'handoff'] as const) {
 				const patch = change[section]
 				if (patch === undefined) continue
 				if (!isRecord(patch)) throw invalidChange(`\`${section}\` is an object of the fields to change.`)

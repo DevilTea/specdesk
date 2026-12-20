@@ -2,7 +2,7 @@ import { canonicalJsonBytes } from '../../domain/canonical-json'
 import { isRecord } from '../../domain/validation'
 import type { DerivedIndex, ValidationDiagnostic } from '../derived-index/index'
 import { sha256Digest } from '../derived-index/snapshot'
-import { validateDerivedIndex } from '../derived-index/validate'
+import { validationOf } from '../derived-index/validate'
 import { pinDigestOf, type ImpactPolicy } from '../impact/semantic-diff'
 import { bindUnit, DECISION_BINDS_MAX, stableFindingPath, type DecisionBind, type DecisionBinding, type DecisionFinding, type DecisionKind } from '../reviews/decision-binding'
 import { contradictionScope, type ContradictionScope } from '../semantic/contradiction-scope'
@@ -32,23 +32,8 @@ export function knownContradictionsIn(diagnostics: readonly ValidationDiagnostic
 	return diagnostics.flatMap(diagnostic => diagnostic.kind === 'knownContradiction' && diagnostic.node !== undefined ? [{ code: diagnostic.code, node: diagnostic.node, path: diagnostic.path }] : [])
 }
 
-const validations = new WeakMap<DerivedIndex, Promise<readonly ValidationDiagnostic[]>>()
-
-/**
- * 一份衍生索引的 validate 結果，每份索引算一次（索引照 Git tree 快取，P1-04；交接的每一頁、每次 `uri` 讀取和記錄豁免都用同一份）。
- * 失敗的不留在快取裡。
- */
-export function validationOf(index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
-	let found = validations.get(index)
-	if (!found) {
-		found = validateDerivedIndex(index)
-		validations.set(index, found)
-		found.catch(() => {
-			if (validations.get(index) === found) validations.delete(index)
-		})
-	}
-	return found
-}
+/** 一份衍生索引的 validate 結果，每份索引算一次（`derived-index/validate.ts` 的 `validationOf`；這裡轉出去，既有的呼叫端不用改）。 */
+export { validationOf }
 
 export type WaiverEvaluator = Readonly<{
 	/** 診斷的位置換成不隨順序改變的寫法（例子列寫列 ID，錨點寫內容的 digest）。 */

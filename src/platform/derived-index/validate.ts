@@ -1,3 +1,5 @@
+import { isRecord } from '../../domain/validation'
+import { stableFindingPath } from '../reviews/decision-binding'
 import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel } from './index'
 
 /**
@@ -178,12 +180,52 @@ export function diagnosticMatchKey(item: ValidationDiagnostic): string {
 }
 
 /**
+ * {@link diagnosticMatchKey} 在一份索引上的版本（D483 (2)）：位置裡例子表的列索引換成那一列的 ID 再比（`stableFindingPath`，和豁免的 finding 同一種
+ * 寫法），在不符的列前面插一列不會讓同一筆變成新的。診斷本身的 `path` 不變。找不到列 ID 時照原本的位置比。merge（新造成的已知矛盾）、
+ * `validate_change_set` 和交接的 `preExisting`（D459）都用這一個，兩邊各用自己的索引。
+ */
+export function diagnosticMatchKeyIn(index: DerivedIndex): (item: ValidationDiagnostic) => string {
+	const rows = new Map<string, readonly (string | undefined)[]>()
+	const rowsOf = (node: string): readonly (string | undefined)[] => {
+		let found = rows.get(node)
+		if (!found) {
+			const examples = index.resources.find(resource => resource.id === node)?.data.examples
+			const list = isRecord(examples) && Array.isArray(examples.rows) ? examples.rows : []
+			rows.set(node, found = list.map(row => isRecord(row) && typeof row.id === 'string' ? row.id : undefined))
+		}
+		return found
+	}
+	return (item) => {
+		const node = item.node
+		return node === undefined ? diagnosticMatchKey(item) : diagnosticMatchKey({ ...item, path: stableFindingPath(item.path, position => rowsOf(node)[position]) })
+	}
+}
+
+const validations = new WeakMap<DerivedIndex, Promise<readonly ValidationDiagnostic[]>>()
+
+/**
+ * 一份衍生索引的 validate 結果，每份索引算一次（索引照 Git tree 快取，P1-04、22 §3「結果由衍生索引快取」：merge、交接的每一頁、每次 `uri`
+ * 讀取和記錄豁免都用同一份）。失敗的不留在快取裡。
+ */
+export function validationOf(index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
+	let found = validations.get(index)
+	if (!found) {
+		found = validateDerivedIndex(index)
+		validations.set(index, found)
+		found.catch(() => {
+			if (validations.get(index) === found) validations.delete(index)
+		})
+	}
+	return found
+}
+
+/**
  * 標出 base 上就有的項目：依 `items` 的順序，`key` 相同的項目 base 上有幾筆，就最多標幾筆。回傳和 `items` 一一對應的結果。validate 和交接的
  * `readiness` 用同一份，兩邊標的是同樣的診斷（D459）。
  */
-export function markPreExisting<T>(items: readonly T[], base: readonly T[], key: (item: T) => string): readonly boolean[] {
+export function markPreExisting<T>(items: readonly T[], base: readonly T[], key: (item: T) => string, baseKey: (item: T) => string = key): readonly boolean[] {
 	const remaining = new Map<string, number>()
-	for (const item of base) remaining.set(key(item), (remaining.get(key(item)) ?? 0) + 1)
+	for (const item of base) remaining.set(baseKey(item), (remaining.get(baseKey(item)) ?? 0) + 1)
 	return items.map((item) => {
 		const at = key(item)
 		const left = remaining.get(at) ?? 0

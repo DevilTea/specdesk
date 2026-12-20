@@ -9,7 +9,7 @@ Sections 1 to 9 cover structured content. Sections 10 to 18 cover the method aro
 - Write every expected value in an examples row from the requirement text, a stakeholder's example or another spec, never from what `evaluate_expressions` computes. A row copied from the formula agrees with the formula by construction and cannot catch a formula that misreads the requirement (D328, D347).
 - Use `evaluate_expressions` only to check a formula you wrote: give inputs from a requirement example and compare the result with the number the requirement states. Its response repeats this rule in `claim`.
 - Suggested example rows (from a property counterexample in `validate_change_set`, from an uncovered boundary in `boundaries` on a Scenario read with `get_semantic_node` or in `get_coverage`, or from a surviving mutant in the Workbench Rule view) come with inputs filled and the expectation empty. Fill the expectation from the requirement; if the requirement does not answer it, ask, because the gap is a requirement gap (D347 (3)).
-- A value placeholder `{{value:<column>}}` in a step may only name a column of this Scenario's examples table, never a formula outside it, and a placeholder naming an expected column is refused unless every row gives that column: the exported value becomes a product-test expectation (11 §2).
+- A value placeholder `{{value:<column>}}` in a step may only name a column of this Scenario's examples table, never a formula outside it; naming anything else refuses the write. A placeholder naming an expected column needs that column in every row: the exported value becomes a product-test expectation (11 §2). A row without it does not refuse the write, but `validation` in the response lists it, it is a validate error that blocks the merge, and the Gherkin export refuses the Scenario until every row gives it.
 
 ## 2. What `source` on an examples row means
 
@@ -99,7 +99,7 @@ A numeric noun type (`integer`, `decimal`, `money`) may carry a `unit`; the unit
     { "literal": { "type": "decimal", "value": "0", "unit": "kg" } } ] } } } }
 ```
 
-Here `parcelWeight` is a `kg` noun. A unit, currency, type, scale or cycle error whose definitions all sit in this Rule refuses the write; one that involves another resource is a validate error that blocks the merge.
+Here `parcelWeight` is a `kg` noun. A unit, currency, type, scale or cycle error does not refuse the write, even when every definition sits in this Rule: `validation` in the response lists it, and it is a validate error that blocks the merge until you fix it.
 
 ## 6. Decision table or formula
 

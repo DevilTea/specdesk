@@ -74,8 +74,12 @@ import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type
 
 export type ExampleFindingLayer = 'formula' | 'predicate' | 'decision' | 'lifecycle'
 
-/** 一致性檢查的附加資訊：哪一列、哪個欄、哪一層，以及列的來源和提示（D345 第 5 點、D356）。 */
-export type ExampleFindingDetail = Readonly<{ row?: string; rows?: readonly string[]; column?: string; table?: string; layer?: ExampleFindingLayer; event?: string; source?: ExampleRowSource; hint?: string; definition?: string; rule?: string; anchor?: number; lifecycle?: string; via?: InvariantScopeVia }>
+/**
+ * 一致性檢查的附加資訊：哪一列、哪個欄、哪一層，以及列的來源和提示（D345 第 5 點、D356）。`budgetExhausted`：一次 validate 共用的總預算用完，
+ * 這一列和之後的列沒有檢查（`example.evaluation_incomplete` 的一種；其他的來自每一列的決定性上限，兩次算出來相同）。merge 比對新已知矛盾時，
+ * 只有這一種讓那張表的矛盾不算新造成的（D483 (3)）。
+ */
+export type ExampleFindingDetail = Readonly<{ row?: string; rows?: readonly string[]; column?: string; table?: string; layer?: ExampleFindingLayer; event?: string; source?: ExampleRowSource; hint?: string; definition?: string; rule?: string; anchor?: number; lifecycle?: string; via?: InvariantScopeVia; budgetExhausted?: true }>
 
 /** 列怎麼進 invariant 錨點的範圍（D327）：落在錨定處，或 Scenario `demonstrates` 錨點所在的 Rule、在那份 Lifecycle 上沒有位置。 */
 export type InvariantScopeVia = 'position' | 'demonstrates'
@@ -534,7 +538,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		// 一次 validate 共用的總預算用完：這一列和之後的列沒有檢查（檢查沒有完成，11 §7.4）。
 		if (budget.remaining <= 0) {
 			budgetExhausted = true
-			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'example.evaluation_incomplete', path: rowAt, message: `The evaluation budget of this validation was used up, so this row and the ${examples.rows.length - rowIndex - 1} after it were not checked (11 §7.4).`, example: { row: row.id, source: row.source } })
+			findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'example.evaluation_incomplete', path: rowAt, message: `The evaluation budget of this validation was used up, so this row and the ${examples.rows.length - rowIndex - 1} after it were not checked (11 §7.4).`, example: { row: row.id, source: row.source, budgetExhausted: true } })
 			for (const [index, rest] of examples.rows.entries()) {
 				if (index < rowIndex) continue
 				results.push({ row: rest.id, ...(rest.title === undefined ? {} : { title: rest.title }), source: rest.source, position: positionOf(rest), expects: Object.entries(rest.expect).map(([column, expected]) => ({ column, display: columns.get(column)?.info.display ?? column, expected, status: 'incomplete' as const, code: 'example.evaluation_incomplete' })), guards: [], tables: [] })

@@ -17,6 +17,7 @@ import { readSemanticNodeById, searchSemanticNodes, semanticOutline } from '../s
 import { SemanticValidationError } from '../src/platform/semantic/schema'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { outlineQuerySchema, searchQuerySchema, semanticBatchSchema } from '../src/server/semantic-http'
+import { validate } from './support/expressions'
 import { elementsOf, importFixture, keyViewOf, lifecycleIds, readLegacyFixture, withoutIds } from './support/lifecycle-elements'
 import { makeStorageProject } from './support/storage-project'
 import { HEAVY_TEST_TIMEOUT_MS } from './support/timeouts'
@@ -388,8 +389,9 @@ describe('storing Lifecycles through the batch write: the key view (24 §1, 11 �
 			const refused = await refusal(applySemanticBatch(engine, { operations: [operation] } as SemanticBatchInput), SemanticBatchError)
 			expect(refused.code, operation.op).toBe('semantic.invalid_batch')
 		}
-		const related = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'story', data: { title: 'S', actor: 'a', goal: 'g', value: 'v', motivates: [id] } }] }), SemanticBatchError)
-		expect(codes(related.diagnostics)).toEqual([['semantic.relation_target_kind', '/operations/0/data/motivates/0']])
+		// Story 的 motivates 指向 Lifecycle：種類不對是 B 級，寫入不擋，validate 報（21 §4，D472）。
+		const related = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'story', alias: 'tmp:s', data: { title: 'S', actor: 'a', goal: 'g', value: 'v', motivates: [id] } }] })
+		expect((await validate(engine)).filter(item => item.code === 'validation.target_kind').map(item => [item.node, item.path, item.level])).toEqual([[related.aliases['tmp:s'], '/motivates/0', 'error']])
 	})
 
 	it('refuses a batch that changes more Lifecycles than the cap before checking any of them, and accepts one at the cap', async () => {

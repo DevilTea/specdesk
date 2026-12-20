@@ -193,7 +193,7 @@ spec-tool 的 G1、G2 各是一個測試裡跑一串子案例。下面照 spec-t
 | spec-tool | specdesk | 測試 |
 | --- | --- | --- |
 | `invalid_request` | 請求形狀：MCP 工具的輸入 schema（`malformed_payload`）。內容：`semantic.invalid_node`，診斷是 `semantic.required`、`semantic.unknown_field`、`semantic.invalid_value`、`semantic.invalid_id`。批次本身：`semantic.invalid_batch` | G1、C4、P1、P2 |
-| `relation_invalid` | 寫入時拒絕（D250）：`semantic.relation_target_kind`、`semantic.duplicate_relation`、`semantic.required`（空的關係）、`semantic.constrains_own_parent`、`semantic.constrains_self` | G2、C4、P5、Y2 |
+| `relation_invalid` | 寫入時拒絕（D250）：`semantic.duplicate_relation`、`semantic.required`（空的關係）。目標種類不對、`constrains` 指向自己或自己的上層是 B 級（D472）：照樣寫入，`validate` 報 `validation.target_kind`、`semantic.constrains_self`、`semantic.constrains_own_parent`，error、擋 merge | G2、C4、P5、Y2 |
 | `not_found`（關係的目標） | 不擋寫入（D110）；`validate` 的 `validation.target_missing`，來源沒刪時是 error、擋 merge | W4、G2、Y2 |
 | `not_found`（操作的對象） | `semantic.node_not_found`；已軟刪除的是 `semantic.resource_deleted` | G2（`node_not_found`）；`resource_deleted` 在 `tests/semantic-batch.test.ts` |
 | `referenced_unit` | 沒有對應：刪除不因為被引用而被擋；引用方得到 `validation.target_deleted` 的警告 | G2、S3、K5、Y5 |

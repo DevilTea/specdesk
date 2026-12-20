@@ -95,7 +95,8 @@ import { LIFECYCLE_RESOURCE_KIND, ruleParentOf } from './schema'
  * 單位同樣是 Rule，名詞不在裡面（D321）。
  *
  * **覆蓋缺口**（D265、D276 的第四種診斷）：沒有依據的列，各產生一筆 {@link CoverageGap}。是否阻擋 G2 由 Workspace
- * 設定決定，預設不擋（D90、11 §7.4）；Workspace 設定還沒有這個欄位，呼叫端用 {@link CoverageOptions.gapsBlock} 傳入，預設 `false`。
+ * 設定決定，預設不擋（D90、11 §7.4、D472）：Workspace 設定的 `handoff.blockingCoverageGaps` 列了 `testBasis` 時，呼叫端用 {@link CoverageOptions.gapsBlock}
+ * 傳入，預設 `false`。
  * G2 的閘門本身在第 6 階段（D265），第 1 階段由 P1-16 的 `readiness` 呈現。
  *
  * **D278 的 Decision**：Decision 的種類（「豁免」「接受為驗證依據」）在 W-03h2 加上。預設的來源 {@link NO_COVERAGE_DECISIONS}
@@ -252,16 +253,44 @@ export type CoverageFinding = Readonly<{
 	suggestionsSkipped?: true
 }>
 
-/** 覆蓋缺口（D265、D276 的第四種診斷）。`blocking` 照 Workspace 設定（{@link CoverageOptions.gapsBlock}），預設不擋。 */
+/**
+ * 覆蓋缺口（D265、D276 的第四種診斷；21 §4 的 E 級，D472）。`blocking` 照 Workspace 設定（{@link CoverageOptions.gapsBlock}），預設不擋。
+ * `coverage.no_evidence` 是測試依據的缺口（沒有依據的 Rule）；`coverage.example_target` 是 D455 的目標缺口（{@link exampleTargetGaps}），`path` 是
+ * 目標在 Rule 檔案裡的位置，覆蓋報告的 `gaps` 不列，只有設定成擋 G2 時交接的 `readiness` 才列。
+ */
 export type CoverageGap = Readonly<{
 	category: 'coverage_gap'
-	code: 'coverage.no_evidence'
+	code: 'coverage.no_evidence' | 'coverage.example_target'
 	nodeId: string
 	nodeKind: 'rule'
 	file: string
 	blocking: boolean
 	message: string
+	path?: string
 }>
+
+/**
+ * D455 的目標缺口算哪幾種結果（11 §6「缺口」〔共識：D455〕：補了命中那個分支、有對應的預期值而且通過的列之後缺口才消失）〔判讀〕：沒命中、命中了但缺預期值、
+ * 求不出值或分析沒有完成、有關的列不符而無法判斷、不符。通過不是缺口；經證實走不到（`unreachable`）和還沒檢查（`unchecked`，檢查沒有完成，D 級）分開，不算。
+ */
+const EXAMPLE_TARGET_GAP_RESULTS: ReadonlySet<ExampleTarget['result']> = new Set(['not_hit', 'no_expected', 'not_evaluable', 'inconclusive', 'mismatch'])
+
+/**
+ * D455 的目標缺口（2026-12-18 D472 修訂：E 級的覆蓋缺口，Workspace 設定可以改成擋 G2，預設不擋）：每條列進覆蓋的 Rule 的每個目標，結果在
+ * {@link EXAMPLE_TARGET_GAP_RESULTS} 裡時一筆，位置是目標的 `path`。
+ */
+export function exampleTargetGaps(rows: readonly Pick<CoverageRow, 'nodeId' | 'nodeKind' | 'file' | 'exampleTargets'>[], blocking: boolean): readonly CoverageGap[] {
+	return rows.flatMap(row => row.exampleTargets.targets.filter(target => EXAMPLE_TARGET_GAP_RESULTS.has(target.result)).map((target): CoverageGap => ({
+		category: 'coverage_gap',
+		code: 'coverage.example_target',
+		nodeId: row.nodeId,
+		nodeKind: row.nodeKind,
+		file: row.file,
+		blocking,
+		path: target.path,
+		message: `The ${target.kind.replaceAll('_', ' ')} target${target.key === undefined ? '' : ` ${target.key}`} at ${target.path} of the Rule ${row.nodeId} has no example row that hits it with a passing expected value (result: ${target.result}; 11 §6, D455, D472).`,
+	})))
+}
 
 /** 依最強層級分別數的已覆蓋的 Rule（D451 第 (6) 點）：四個層級都列出，沒有的是 0。 */
 export type CoverageLevelCounts = Readonly<Record<EvidenceLevel, number>>
@@ -304,7 +333,7 @@ export type CoverageDecisionSource = (nodeId: string) => readonly CoverageDecisi
 export const NO_COVERAGE_DECISIONS: CoverageDecisionSource = () => []
 
 export type CoverageOptions = Readonly<{
-	/** Workspace 設定「覆蓋缺口是否擋 G2」（D90）；預設 `false`。 */
+	/** Workspace 設定「測試依據的覆蓋缺口是否擋 G2」（D90、D472，`handoff.blockingCoverageGaps` 的 `testBasis`）；預設 `false`。 */
 	gapsBlock?: boolean
 	/** D278 的 Decision；預設 {@link NO_COVERAGE_DECISIONS}。 */
 	decisions?: CoverageDecisionSource

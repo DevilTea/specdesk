@@ -15,7 +15,7 @@ import { clearNameCache } from '../src/platform/semantic/names'
 import { createSemanticNode } from '../src/platform/semantic/nodes'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
-import { expressionWorkspace, indexOf, refusal, refusalOf, revisionOf, stored, validate, write } from './support/expressions'
+import { expressionWorkspace, indexOf, refusal, revisionOf, stored, validate, write } from './support/expressions'
 
 // PR #136 review 之後的回歸測試（W-03d）。每一條在修正前（c8426168）會失敗：
 // - B1、S2（11 §2〔推得：D324、D341〕）：讀到的 key 檢視原樣寫回，引用不會換成另一個同名的定義，也不會被拒絕。
@@ -145,7 +145,7 @@ describe('element IDs of formulas and predicates (S3, S4; 11 §2〔推得：D255
 })
 
 describe('enum comparisons are type checked (S1; 11 §2, bedrock/expression)', () => {
-	it('refuses or reports an enum literal of another enum, two enum nouns with no common value, and a local inline enum mismatch', async () => {
+	it('refuses an unresolvable enum literal; reports an enum literal of another enum, two enum nouns with no common value, and a local inline enum mismatch', async () => {
 		const { engine } = await expressionWorkspace(cleanup)
 		const base = await write(engine, [
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
@@ -157,12 +157,15 @@ describe('enum comparisons are type checked (S1; 11 §2, bedrock/expression)', (
 		const rule = (alias: string, predicates: unknown) => write(engine, [{ op: 'create', kind: 'rule', alias, data: { parent: f, statement: 'R', expression: { predicates } } }])
 		// (b) 傳輸值依比較的另一邊找：c 不是 orderStatus 的值，就算同一個 Predicate 也讀 color。
 		expect(await refusal(rule('tmp:b', { isC: { predicate: { op: 'all', args: [{ op: 'eq', args: [{ noun: 'color' }, lit('c')] }, { op: 'eq', args: [{ noun: 'orderStatus' }, lit('c')] }] } } }))).toEqual([['semantic.expression_ref_unresolved', '/operations/0/data/expression/predicates/isC/predicate/args/1/args/1/literal/value']])
-		// (d) 閉包都在同一條 Rule 裡：寫入拒絕。
-		const local = await refusalOf(write(engine, [{ op: 'create', kind: 'rule', data: { parent: f, statement: 'R', expression: {
+		// (d) 閉包都在同一條 Rule 裡：B 級（D472），寫入不擋，validate 報 error。
+		const local = await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:d', data: { parent: f, statement: 'R', expression: {
 			formulas: { lvl: { type: { type: 'enum', values: ['x', 'y'] }, expression: lit('x') }, other: { type: { type: 'enum', values: ['z'] }, expression: lit('z') } },
 			predicates: { odd: { predicate: { op: 'eq', args: [{ formula: 'lvl' }, { formula: 'other' }] } } },
-		} } }]))
-		expect(local.map(item => [item.code, item.path, item.message.split(':')[0]])).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/predicates/odd/predicate', 'TYPE_MISMATCH']])
+		} } }])
+		const localId = local.aliases['tmp:d']!
+		const odd = Object.keys(((await stored(engine, 'rule', localId)).expression as { predicates: object }).predicates)[0]!
+		expect((await validate(engine)).filter(item => item.node === localId).map(item => [item.level, item.code, item.path, item.message.split(':')[0]])).toEqual([['error', 'semantic.expression_invalid', `/expression/predicates/${odd}/predicate`, 'TYPE_MISMATCH']])
+		await write(engine, [{ op: 'delete', id: localId }], { [localId]: await revisionOf(engine, 'rule', localId) })
 		// (a) 直接寫別的 enum 的值的 ID、(c) 兩個不同的 enum 名詞比較：用到別的資源，validate 報 error。
 		const a = await rule('tmp:a', { isC: { predicate: { op: 'eq', args: [{ noun: 'orderStatus' }, lit(colorC)] } } })
 		const c = await rule('tmp:c', { same: { predicate: { op: 'eq', args: [{ noun: 'color' }, { noun: 'orderStatus' }] } } })
@@ -301,12 +304,12 @@ describe('second review round (PR #136)', () => {
 		// (a) 用 ID 寫顏色.紅：用到別的資源，validate 報 TYPE_MISMATCH；用傳輸值寫：key 檢視依另一邊的訂單狀態找，寫入時就拒絕。
 		const byId = await rule('tmp:a', { predicates: { odd: { predicate: { op: 'eq', args: [{ op: 'if', condition: cond, then: { noun: 'orderStatus' }, else: lit(red) }, { noun: 'orderStatus' }] } } } })
 		expect(await refusal(rule('tmp:t', { predicates: { odd2: { predicate: { op: 'eq', args: [{ op: 'if', condition: cond, then: { noun: 'orderStatus' }, else: lit('red') }, { noun: 'orderStatus' }] } } } }))).toEqual([['semantic.expression_ref_unresolved', '/operations/0/data/expression/predicates/odd2/predicate/args/0/else/literal/value']])
-		// 閉包都在同一條 Rule 裡的同一種錯誤：寫入拒絕。
-		const local = await refusalOf(rule('tmp:l', {
+		// 閉包都在同一條 Rule 裡的同一種錯誤：B 級（D472），寫入不擋，validate 報 error。
+		const local = await rule('tmp:l', {
 			formulas: { lvl: { type: { type: 'enum', values: ['x', 'y'] }, expression: lit('x') }, other: { type: { type: 'enum', values: ['z'] }, expression: lit('z') } },
 			predicates: { mixed: { predicate: { op: 'eq', args: [{ op: 'if', condition: { op: 'eq', args: [{ formula: 'lvl' }, lit('x')] }, then: { formula: 'lvl' }, else: { formula: 'other' } }, { formula: 'lvl' }] } } },
-		}))
-		expect(local.map(item => [item.code, item.message.split(':')[0]])).toEqual([['semantic.expression_invalid', 'TYPE_MISMATCH']])
+		})
+		expect((await validate(engine)).filter(item => item.node === local.aliases['tmp:l']).map(item => [item.level, item.code, item.message.split(':')[0]])).toEqual([['error', 'semantic.expression_invalid', 'TYPE_MISMATCH']])
 		// (b) if 的兩支一律取聯集，不在 if 報錯，由公式宣告的型別檢查：SpecDesk 裡直接寫的 enum 的值是公式自己的元素，宣告不出兩個名詞的
 		// 聯集，所以錯誤是「不在宣告的 enum 裡」，不是 if 的兩支沒有交集（宣告型別是聯集時可以，見 bedrock 的 diagnostics.unit.test.ts）。
 		const union = await rule('tmp:u', { formulas: { either: { type: { noun: 'orderStatus' }, expression: { op: 'if', condition: cond, then: { noun: 'orderStatus' }, else: { noun: 'color' } } } } })

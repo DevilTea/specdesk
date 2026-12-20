@@ -11,6 +11,7 @@ import type { FileNativePersistence } from '../src/persistence'
 import { resourceJsonBytes } from '../src/persistence/file-native'
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
 import { clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { newKnownContradictions } from '../src/platform/derived-index/merge-check'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { blocksMerge } from '../src/platform/derived-index/validate'
 import { computeImpact } from '../src/platform/impact/impact'
@@ -234,11 +235,16 @@ describe('write-time refusals of an examples table and value placeholders (W-03f
 		expect(await refusal(later([scenario({ eventPath: { lifecycleId: 'tmp:payment', events: ['submit'] }, examples: { inputs: [{ lifecycleId: 'tmp:payment' }], expects: [], rows: [{ source: 'requirement', values: { payment: 'draft' }, expect: {} }] } })]))).toEqual([['semantic.examples_invalid', '/operations/0/data/examples/inputs']])
 	})
 
-	it('refuses a placeholder for a column that is not in the table, or for an expected column a row does not give; the batch resolves {{value:<column name>}}', async () => {
+	it('refuses a placeholder for a column that is not in the table; writes one for an expected column a row does not give and validate reports it (B, D472); the batch resolves {{value:<column name>}}', async () => {
 		const { engine, later } = await workspace()
 		const make = (data: JsonObject) => later([scenario(data)])
 		expect(await refusal(make({ then: ['運費 {{value:total}}'], examples: shippingExamples() }))).toEqual([['semantic.step_value_invalid', '/operations/0/data/then/0/text']])
-		expect(await refusal(make({ then: ['運費 {{value:shipping}}'], examples: shippingExamples([{ source: 'requirement', values: { items: [{ unitPrice: '1', quantity: '1' }], coupon: '0' }, expect: {} }]) }))).toEqual([['semantic.step_value_invalid', '/operations/0/data/then/0/text/1/value']])
+		// 列沒寫步驟引用的預期欄的值：B 級（11 §2、D453 (3) 由 D472 修訂），寫入不擋，validate 報 error、擋 merge。
+		const missing = await make({ then: ['運費 {{value:shipping}}'], examples: shippingExamples([{ source: 'requirement', values: { items: [{ unitPrice: '1', quantity: '1' }], coupon: '0' }, expect: {} }]) })
+		const missingId = missing.aliases['tmp:s']!
+		const found = (await validate(engine)).filter(item => item.node === missingId && item.code === 'semantic.step_value_invalid')
+		expect(found.map(item => [item.level, item.path])).toEqual([['error', '/then/0/text/1/value']])
+		await write(engine, [{ op: 'delete', id: missingId }], { [missingId]: await revisionOf(engine, 'scenario', missingId) })
 		// 名稱比對不分大小寫。
 		const written = await make({ then: ['運費 {{value:SHIPPING}}'], examples: shippingExamples() })
 		const data = await stored(engine, 'scenario', written.aliases['tmp:s']!)
@@ -751,6 +757,24 @@ describe('key views, display name clashes and the remaining validate codes (revi
 		expect(error?.diagnostics[0]!.message).toContain('example data')
 		expect(error?.diagnostics[0]!.message).not.toContain('this step has a line break')
 	})
+	// 匯出照分級（21 §4〔共識：D472〕、11 §2）：只因 A 級和例子列缺值拒絕。同一條 Rule 內的單位錯誤是 B 級，validate 報 error、擋 merge，不擋匯出；
+	// 列缺少輸入欄的值（匯出會缺值）照樣拒絕。
+	it('exports past a B-level problem such as a unit error inside a Rule, but refuses an examples row missing an input value (11 §2, D472)', async () => {
+		const { engine, ids, later } = await workspace()
+		const written = await later([
+			{ op: 'create', kind: 'rule', alias: 'tmp:bad', data: { parent: 'tmp:order', statement: '單位寫錯。', expression: { formulas: { badUnit: { type: { type: 'decimal', scale: 1 }, expression: { op: 'add', args: [{ literal: { type: 'decimal', value: '1.0', unit: 'kg' } }, { literal: { type: 'decimal', value: '1.0' } }] } } } } } },
+			scenario({ examples: shippingExamples() }),
+		])
+		const bad = written.aliases['tmp:bad']!
+		expect((await validate(engine)).filter(item => item.node === bad && item.level === 'error').map(item => item.code)).toContain('semantic.expression_invalid')
+		const exported = await exportGherkin(engine, { id: ids['tmp:order']! })
+		expect(exported.files[0]!.content).toContain(`@spec:examples:${written.aliases['tmp:s']!}`)
+		const missing = await later([scenario({ examples: shippingExamples([{ title: '少了折價券', source: 'requirement', values: { items: [{ unitPrice: '999', quantity: '1' }] }, expect: { shipping: '80' } }]) }, 'tmp:missing')])
+		const stored = examplesOf((await engine.collection('scenario').read(missing.aliases['tmp:missing']!))!.data)
+		const error = await exportGherkin(engine, { id: ids['tmp:order']! }).then(() => undefined, (caught: unknown) => caught as { code: string; diagnostics: readonly { code: string; path: string }[] })
+		expect(error?.code).toBe('gherkin.invalid_source')
+		expect(error?.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.examples_invalid', `/examples/rows/0/values/${stored.inputs[1]!.id as string}`]])
+	})
 })
 
 // ---- owner 的決定 D379–D381 ----
@@ -956,6 +980,33 @@ describe('consistency details (review round 2: 4, 5, 10)', () => {
 		expect(found.map(item => [item.code, item.path, item.example?.rows])).toEqual([['example.not_evaluable', '/eventPath/events/1', rows]])
 		expect(found[0]!.message).toContain('paymentDecision, second')
 		expect(found[0]!.message).toContain('coupon')
+	})
+
+	// D483 (3)：merge 只在預算用完（`example.budgetExhausted`）時不把那張表的矛盾算成新造成的；同一個診斷碼來自每一列決定性的上限（這裡是
+	// maxListItems）時兩邊算出來相同，同一張表上新的不符照樣擋 merge。
+	it('leaves out of the new known contradictions only a table whose check ran out of the shared budget, not one over a per-row limit (D483 (3))', async () => {
+		const over = { source: 'requirement', values: { items: [{ unitPrice: '1', quantity: '1' }, { unitPrice: '1', quantity: '1' }], coupon: '0' }, expect: { shipping: '80' } }
+		const wrong = { title: '寫錯', source: 'requirement', values: { items: [{ unitPrice: '999', quantity: '1' }], coupon: '0' }, expect: { shipping: '0' } }
+		const { engine, ids, later } = await workspace([scenario({ examples: shippingExamples([over]) })])
+		const s = ids['tmp:s']!
+		const findings = async (options: Readonly<{ budget?: { remaining: number } }> = {}): Promise<readonly ValidationDiagnostic[]> => {
+			clearDerivedIndexCache()
+			const index = await indexOf(engine)
+			const found = await checkExamples(index.resources.find(item => item.id === s)!.data, false, { ...indexExamplesContext(index), limits: { maxListItems: 1 }, ...options })
+			return found.map(item => ({ ...item, node: s }))
+		}
+		const base = await findings()
+		expect(base.map(item => [item.code, item.example?.budgetExhausted ?? false])).toEqual([['example.evaluation_incomplete', false]])
+		await later([{ op: 'update', id: s, data: { title: '運費', when: ['顧客結帳'], then: ['看到運費'], demonstrates: ['tmp:shipping'], examples: shippingExamples([over, wrong]) } }], { [s]: await revisionOf(engine, 'scenario', s) })
+		const result = await findings()
+		const mismatch = result.filter(item => item.code === 'example.mismatch')
+		expect(mismatch).toHaveLength(1)
+		expect(newKnownContradictions(result, base)).toEqual(mismatch)
+		// 同樣的內容，base 那一次的預算在第一列就用完：比不出是不是這次造成的，不算新的。
+		const exhausted = await findings({ budget: { remaining: 0 } })
+		expect(exhausted.map(item => [item.code, item.example?.budgetExhausted ?? false])).toEqual([['example.evaluation_incomplete', true]])
+		expect(newKnownContradictions(result, exhausted)).toEqual([])
+		expect(newKnownContradictions([...result, ...exhausted], [])).toEqual([])
 	})
 
 	it('reports an evaluation over bedrock\'s limits (more list items than maxListItems) as a check that did not finish (11 §7.4)', async () => {

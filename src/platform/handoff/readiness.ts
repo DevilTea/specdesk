@@ -74,7 +74,17 @@ export type ReadinessEntryKind = 'knownContradiction' | 'unfinished' | 'checkInc
 /** assertion 的 FAIL（`lifecycle-check.ts`）：必要的 `kind` 是已知矛盾，探索性的是資訊。 */
 export const EXPLORATORY_ASSERTION_CODE = 'lifecycle.assertion_failed'
 
-export type ReadinessFinding = Readonly<{ code: string; node: string; path: string }>
+/**
+ * `readiness` 一項的位置（18 §2：`{ code, path, node?, file? }`，D483 (5)）：屬於節點的項目帶 `node`；不屬於節點的（例如
+ * {@link SETTINGS_UNREADABLE_CODE}）帶 `file`、不帶 `node`，和 validate 對非節點檔案的診斷同一個慣例。豁免綁節點，沒有 `node` 的項目不能豁免。
+ */
+export type ReadinessFinding = Readonly<{ code: string; path: string; node?: string; file?: string }>
+
+/**
+ * 交接來源上的 Workspace 設定讀不到或不合法，覆蓋缺口照預設處理的提醒（D483 (4)）。項目的 `kind` 是檢查沒有完成（照設定擋 G2 的檢查沒有做），列
+ * `advisory`；不屬於節點，`finding` 帶 `file: 'workspace.json'`、不帶 `node`（D483 (5)），`path` 是那個設定。
+ */
+export const SETTINGS_UNREADABLE_CODE = 'handoff.settings_unreadable'
 
 /** `readiness` 的一項（18 §2：`finding { code, node, path }`、`waiver?`）。`waiver`：豁免這個已知矛盾的 Decision（留言串 ID），只出現在 `advisory`。 */
 export type ReadinessEntry = Readonly<{
@@ -224,6 +234,8 @@ export type ReadinessBase = Readonly<{
 	diagnostics: readonly ValidationDiagnostic[]
 	/** base 上用同樣的參數算的覆蓋。 */
 	coverage: Pick<CoverageReport, 'gaps' | 'findings'>
+	/** base 上診斷的比對鍵（例子表的列換成列 ID，`diagnosticMatchKeyIn`，D483 (2)）；沒給時照位置比。 */
+	matchKey?: (item: ValidationDiagnostic) => string
 }>
 
 type CoverageMatch = Readonly<{ code: string; node: string; path: string; target?: string }>
@@ -231,7 +243,7 @@ type CoverageMatch = Readonly<{ code: string; node: string; path: string; target
 /** 覆蓋報告的缺口和發現，依報告的順序（缺口的位置是 `/`，和 `readiness` 的 `finding.path` 相同）。 */
 function coverageMatches(coverage: Pick<CoverageReport, 'gaps' | 'findings'>): readonly CoverageMatch[] {
 	return [
-		...coverage.gaps.map(gap => ({ code: gap.code, node: gap.nodeId, path: '/' })),
+		...coverage.gaps.map(gap => ({ code: gap.code, node: gap.nodeId, path: gap.path ?? '/' })),
 		...coverage.findings.map(finding => ({ code: finding.code, node: finding.nodeId, path: finding.path, ...(finding.target === undefined ? {} : { target: finding.target }) })),
 	]
 }
@@ -247,6 +259,13 @@ export type ReadinessInput = Readonly<{
 	pinned: Pick<HandoffPinned, 'resources'>
 	/** `validateDerivedIndex` 的結果。 */
 	diagnostics: readonly ValidationDiagnostic[]
+	/**
+	 * 來源上的 Workspace 設定讀不到或不合法（D483 (4)）：覆蓋缺口照預設不擋 G2，`advisory` 多一項 {@link SETTINGS_UNREADABLE_CODE} 提醒；值是讀到的
+	 * 狀態（`readAt` 的 `state`，例如 `invalid`）。設定不合法本身由 validate 在 merge 擋。
+	 */
+	settingsUnreadable?: string
+	/** 來源的診斷的比對鍵（和 {@link ReadinessBase.matchKey} 一起給）；沒給時照位置比。 */
+	diagnosticMatchKey?: (item: ValidationDiagnostic) => string
 	coverage: Pick<CoverageReport, 'gaps' | 'findings'>
 	/** 錨定在 {@link handoffAnchorIds} 和 {@link expandedDefinitionHolders} 上的留言串（多給的會略過）。 */
 	threads: readonly HandoffThread[]
@@ -268,10 +287,11 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	const advisory: ReadinessEntry[] = []
 	// base 上就有的（D459）：逐筆比來源的全部診斷和覆蓋報告，和 validate 標的是同樣的診斷。
 	const base = input.base ?? undefined
-	const diagnosticsBefore = base ? markPreExisting(input.diagnostics, base.diagnostics, diagnosticMatchKey) : []
+	const diagnosticsBefore = base ? markPreExisting(input.diagnostics, base.diagnostics, input.diagnosticMatchKey ?? diagnosticMatchKey, base.matchKey ?? diagnosticMatchKey) : []
 	const coverageBefore = base ? markPreExisting(coverageMatches(input.coverage), coverageMatches(base.coverage), coverageMatchKey) : []
 	const marked = (before: boolean | undefined) => before === true ? { preExisting: true as const } : {}
 	const danglingLinks: HandoffDanglingLink[] = []
+	if (input.settingsUnreadable !== undefined) advisory.push({ kind: 'checkIncomplete', finding: { code: SETTINGS_UNREADABLE_CODE, file: 'workspace.json', path: '/handoff/blockingCoverageGaps' }, message: `The Workspace settings of this source cannot be read (${input.settingsUnreadable}), so handoff.blockingCoverageGaps falls back to the default: no coverage gap blocks the handoff (20 §2, D483 (4)). Fix the settings through a change set; invalid settings also block the merge.` })
 	const validation: HandoffValidationFinding[] = []
 	const seen = new Set<string>()
 	// 只合併完全一樣的（同一筆診斷從兩條路進來）：同一個位置上的兩筆不同發現（一張表的兩個缺口）訊息不同，各算一筆。
@@ -299,10 +319,14 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 		.filter(thread => (anchors.has(anchorId(thread.anchor)) || (positions.has(anchorId(thread.anchor)) && waivesExpanded(thread))) && countsInHandoff(thread, input.source))
 	// 豁免（W-03h2）：算進來的留言串記錄的 `waive` Decision，依留言串 ID。
 	const waives = input.waivers ? counted.flatMap(thread => thread.decision?.binding?.kind === 'waive' ? [{ id: thread.id, binding: thread.decision.binding }] : []) : []
-	const waiverOf = (finding: ReadinessFinding): string | undefined => waives.find(waive => input.waivers!.evaluator.covers(waive.binding, finding))?.id
+	// 豁免綁節點（11 §7.4）：沒有 `node` 的項目不能豁免。
+	const waiverOf = (finding: ReadinessFinding): string | undefined => {
+		const node = finding.node
+		return node === undefined ? undefined : waives.find(waive => input.waivers!.evaluator.covers(waive.binding, { code: finding.code, node, path: finding.path }))?.id
+	}
 	const classify = (kind: string | undefined, entry: Omit<ReadinessEntry, 'kind'>) => {
 		if (kind !== 'knownContradiction' && kind !== 'unfinished' && kind !== 'checkIncomplete') return
-		if (!once(kind, entry.finding.code, entry.finding.node, entry.finding.path, entry.target, entry.message)) return
+		if (!once(kind, entry.finding.code, entry.finding.node ?? `file:${entry.finding.file ?? ''}`, entry.finding.path, entry.target, entry.message)) return
 		const waiver = kind === 'knownContradiction' ? waiverOf(entry.finding) : undefined
 		if (waiver !== undefined) advisory.push({ kind, ...entry, waiver })
 		else (kind === 'knownContradiction' ? blocking : advisory).push({ kind, ...entry })
@@ -338,8 +362,9 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	}
 
 	for (const [position, gap] of input.coverage.gaps.entries()) {
-		if (!inScope.has(gap.nodeId) || !once('coverageGap', gap.code, gap.nodeId, '/', undefined, gap.message)) continue
-		;(gap.blocking ? blocking : advisory).push({ kind: 'coverageGap', finding: { code: gap.code, node: gap.nodeId, path: '/' }, message: gap.message, ...marked(coverageBefore[position]) })
+		const at = gap.path ?? '/'
+		if (!inScope.has(gap.nodeId) || !once('coverageGap', gap.code, gap.nodeId, at, undefined, gap.message)) continue
+		;(gap.blocking ? blocking : advisory).push({ kind: 'coverageGap', finding: { code: gap.code, node: gap.nodeId, path: at }, message: gap.message, ...marked(coverageBefore[position]) })
 	}
 	for (const [position, finding] of input.coverage.findings.entries()) {
 		if (!inScope.has(finding.nodeId)) continue
@@ -375,7 +400,7 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 		}
 	}
 
-	const order = (a: ReadinessEntry, b: ReadinessEntry) => compareCodeUnits(a.finding.node, b.finding.node) || compareCodeUnits(a.finding.path, b.finding.path) || compareCodeUnits(a.finding.code, b.finding.code) || compareCodeUnits(a.thread ?? '', b.thread ?? '') || compareCodeUnits(a.message, b.message) || compareCodeUnits(a.target ?? '', b.target ?? '')
+	const order = (a: ReadinessEntry, b: ReadinessEntry) => compareCodeUnits(a.finding.node ?? '', b.finding.node ?? '') || compareCodeUnits(a.finding.file ?? '', b.finding.file ?? '') || compareCodeUnits(a.finding.path, b.finding.path) || compareCodeUnits(a.finding.code, b.finding.code) || compareCodeUnits(a.thread ?? '', b.thread ?? '') || compareCodeUnits(a.message, b.message) || compareCodeUnits(a.target ?? '', b.target ?? '')
 	return Object.freeze({
 		readiness: Object.freeze({ blocking: Object.freeze(blocking.sort(order)), advisory: Object.freeze(advisory.sort(order)), ...(input.base === undefined ? {} : { base: input.base?.commit ?? null }) }),
 		unresolved: Object.freeze({

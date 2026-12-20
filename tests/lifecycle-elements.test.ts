@@ -2,7 +2,7 @@ import { defineLifecycle } from 'bedrock/lifecycle'
 import { describe, expect, it } from 'vitest'
 
 import { compileLifecycle } from '../src/platform/semantic/lifecycle-compile'
-import { lifecycleCompiledName, lifecycleElementIdOfName, lifecycleElementsDigest, validateLifecycleElements, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
+import { lifecycleCompiledName, lifecycleElementIdOfName, lifecycleElementsDigest, lifecycleUnusedEvents, validateLifecycleElements, type LifecycleElements } from '../src/platform/semantic/lifecycle-elements'
 import { importLegacyLifecycle } from '../src/platform/semantic/lifecycle-import'
 import { SemanticValidationError } from '../src/platform/semantic/schema'
 import { fixedIds, importFixture, readLegacyFixture } from './support/lifecycle-elements'
@@ -95,6 +95,14 @@ function issues(base: () => LifecycleElements, change: (doc: Mutable) => void): 
 	const doc = base() as unknown as Mutable
 	change(doc)
 	return validateLifecycleElements(doc).map(item => [item.code, item.path])
+}
+
+/** 改過的文件裡沒有用到的 FSM 事件（D349；D472 之後是 D 級，不擋寫入）：`[code, path]`，形狀和 {@link issues} 相同，寫入的檢查要先通過。 */
+function unused(base: () => LifecycleElements, change: (doc: Mutable) => void): string[][] {
+	const doc = base() as unknown as Mutable
+	change(doc)
+	expect(validateLifecycleElements(doc)).toEqual([])
+	return lifecycleUnusedEvents(doc).map(item => ['lifecycle.unused_event', item.path])
 }
 
 describe('元素格式的檢查（F-04a (1)）', () => {
@@ -193,22 +201,22 @@ describe('元素格式的檢查（F-04a (1)）', () => {
 		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].assertions[id(431)].within = 3 })).toEqual([['semantic.unknown_field', `/machines/${id(410)}/assertions/${id(431)}/within`]])
 	})
 
-	it('FSM 的事件要出現在某個狀態的 on 或某個 signal filter 的 event，否則拒絕（D349）', () => {
-		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].events[id(424)] = { key: 'cancel' } })).toEqual([['lifecycle.unused_event', `/machines/${id(410)}/events/${id(424)}`]])
+	it('FSM 的事件要出現在某個狀態的 on 或某個 signal filter 的 event，否則是未完成（D349；D472：D 級，寫入不擋）', () => {
+		expect(unused(orderPayment, (doc) => { doc.machines[id(410)].events[id(424)] = { key: 'cancel' } })).toEqual([['lifecycle.unused_event', `/machines/${id(410)}/events/${id(424)}`]])
 		// 拿掉唯一用到它的轉換，事件就沒用到。
-		expect(issues(orderPayment, (doc) => { delete doc.machines[id(410)].states[id(412)].on[id(423)] })).toEqual([['lifecycle.unused_event', `/machines/${id(410)}/events/${id(423)}`]])
+		expect(unused(orderPayment, (doc) => { delete doc.machines[id(410)].states[id(412)].on[id(423)] })).toEqual([['lifecycle.unused_event', `/machines/${id(410)}/events/${id(423)}`]])
 		// 只被 signal filter 用到也算用到（`define()` 另外會回報 filter 對不到轉換）。
-		expect(issues(orderPayment, (doc) => {
+		expect(unused(orderPayment, (doc) => {
 			doc.machines[id(410)].events[id(424)] = { key: 'cancel' }
 			doc.machines[id(410)].signals = { [id(425)]: { key: 'cancelled', select: { event: id(424) } } }
 		})).toEqual([])
 		// 合成的事件不需要（它們是 dispatch 的來源，本身就是公開事件）。
-		expect(issues(pipeline, (doc) => { doc.machines[id(610)].events[id(630)] = { key: 'again', dispatch: [{ member: id(613), event: id(616) }] } })).toEqual([])
+		expect(unused(pipeline, (doc) => { doc.machines[id(610)].events[id(630)] = { key: 'again', dispatch: [{ member: id(613), event: id(616) }] } })).toEqual([])
 	})
 
 	it('FSM 內部的引用：initial、on 的事件和目標屬於同一台 FSM', () => {
 		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].initial = id(999) })).toEqual([['lifecycle.unknown_state', `/machines/${id(410)}/initial`]])
-		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].states[id(411)].on = { [id(999)]: id(412) } })).toEqual([['lifecycle.unknown_event', `/machines/${id(410)}/states/${id(411)}/on/${id(999)}`], ['lifecycle.unused_event', `/machines/${id(410)}/events/${id(421)}`]])
+		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].states[id(411)].on = { [id(999)]: id(412) } })).toEqual([['lifecycle.unknown_event', `/machines/${id(410)}/states/${id(411)}/on/${id(999)}`]])
 		expect(issues(orderPayment, (doc) => { doc.machines[id(410)].states[id(411)].on[id(421)] = id(999) })).toEqual([['lifecycle.unknown_state', `/machines/${id(410)}/states/${id(411)}/on/${id(421)}`]])
 	})
 

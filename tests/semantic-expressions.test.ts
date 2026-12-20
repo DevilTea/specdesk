@@ -96,15 +96,12 @@ describe('a noun type (W-03d acceptance 1; 11 §2, D358, D359, D367, D369, D370)
 		expect(brief(await validate(engine), ['semantic.', 'expression.'])).toEqual([])
 	})
 
-	it('refuses a malformed type on write: shape, a unit on boolean or enum, min above max, a bound off the grid, an enum without values, a duplicate field key or enum value, bad element IDs', async () => {
+	it('refuses a malformed type on write: shape, a unit on boolean or enum, a duplicate field key or enum value, bad element IDs; writes a type that contradicts itself and validate reports it (B, D472)', async () => {
 		const { engine } = await expressionWorkspace(cleanup)
 		const cases: readonly (readonly [string, unknown, string])[] = [
 			['an unknown field', { type: 'integer', precision: 2 }, '/type/precision'],
 			['a unit on a boolean', { type: 'boolean', unit: { kg: 1 } }, '/type/unit'],
 			['a unit on an enum', { type: 'enum', values: ['a'], unit: { kg: 1 } }, '/type/unit'],
-			['min above max', { type: 'integer', min: '5', max: '1' }, '/type'],
-			['a bound off the scale grid', { type: 'decimal', scale: 1, min: '0.55' }, '/type/min'],
-			['an enum without values', { type: 'enum', values: [] }, '/type/values'],
 			['a blank enum value', { type: 'enum', values: ['  '] }, '/type/values/0/value'],
 			['a duplicate enum value', { type: 'enum', values: ['a', 'a'] }, '/type/values/1/value'],
 			['a duplicate field key', { type: 'list', fields: [{ key: 'a', type: { type: 'boolean' } }, { key: 'a', type: { type: 'integer' } }] }, '/type/fields/1/key'],
@@ -116,6 +113,18 @@ describe('a noun type (W-03d acceptance 1; 11 §2, D358, D359, D367, D369, D370)
 			const found = await refusal(write(engine, [{ op: 'create', kind: 'noun', data: noun('sample', type) }]))
 			expect(found.map(item => item[1]), label).toContain(`/operations/0/data${path}`)
 			expect(found.every(item => item[0] === 'semantic.noun_type_invalid'), label).toBe(true)
+		}
+		// 型別定義自己矛盾（min 大於 max、界限不在 scale 的格點上、enum 沒有值）是 B 級（21 §4，D472）：寫入不擋，validate 報 error、擋 merge。
+		const contradictions: readonly (readonly [string, unknown, string])[] = [
+			['min above max', { type: 'integer', min: '5', max: '1' }, '/type'],
+			['a bound off the scale grid', { type: 'decimal', scale: 1, min: '0.55' }, '/type/min'],
+			['an enum without values', { type: 'enum', values: [] }, '/type/values'],
+		]
+		for (const [position, [label, type, path]] of contradictions.entries()) {
+			const written = await write(engine, [{ op: 'create', kind: 'noun', alias: 'tmp:n', data: noun(`contradiction${position}`, type) }])
+			const found = (await validate(engine)).filter(item => item.node === written.aliases['tmp:n'])
+			expect(found.map(item => [item.level, item.code, item.path]), label).toEqual([['error', 'semantic.noun_type_invalid', path]])
+			expect(blocksMerge(found), label).toHaveLength(1)
 		}
 		// 存放的形式（單一寫入）：元素 ID 不是 UUIDv7、同一個名詞裡重複、單位不是正規形式都拒絕。
 		const one = newId()
@@ -294,7 +303,7 @@ describe('write-time refusals of a Rule expression (W-03d acceptance 4; 11 §2�
 		expect(await refusal(rule({ formulas: { f: { type: { type: 'list', fields: [] }, expression: { literal: { type: 'integer', value: '1' } } } } }))).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/formulas/f/type/type']])
 	})
 
-	it('refuses type, currency, unit, scale and cycle errors whose closure is all in the Rule, and leaves the same errors across resources to validate', async () => {
+	it('writes type, currency, unit, scale and cycle errors whether the closure is in the Rule or reaches other resources, and validate reports both as errors (B, D472)', async () => {
 		const { engine } = await expressionWorkspace(cleanup)
 		const base = await write(engine, [
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S' } },
@@ -311,9 +320,15 @@ describe('write-time refusals of a Rule expression (W-03d acceptance 4; 11 §2�
 			['type', { predicates: { p: { predicate: { op: 'gt', args: [{ literal: { type: 'boolean', value: true } }, { literal: { type: 'integer', value: '1' } }] } } } }, 'TYPE_MISMATCH', '/operations/0/data/expression/predicates/p/predicate'],
 			['cycle', { formulas: { a: { type: { type: 'integer' }, expression: { formula: 'b' } }, b: { type: { type: 'integer' }, expression: { formula: 'a' } } } }, 'REFERENCE_CYCLE', '/operations/0/data/expression/formulas/a'],
 		]
+		// 閉包在這條 Rule 裡：D472 之前寫入拒絕，現在和跨資源的一樣是 B 級，寫入不擋，validate 報 error（擋 merge），位置是存放的元素 ID。
 		for (const [label, expression, code, path] of cases) {
-			const found = await refusalOf(rule(expression))
-			expect(found.some(item => item.code === 'semantic.expression_invalid' && item.path === path && item.message.startsWith(`${code}:`)), `${label}: ${JSON.stringify(found)}`).toBe(true)
+			const written = await rule(expression)
+			const id = written.aliases['tmp:r']!
+			const elements = (await stored(engine, 'rule', id)).expression as Record<string, Record<string, { key: string }>>
+			const at = path.replace('/operations/0/data', '').replace(/\/(formulas|predicates)\/([^/]+)/u, (_, group: string, key: string) => `/${group}/${Object.entries(elements[group]!).find(([, item]) => item.key === key)![0]}`)
+			const found = (await validate(engine)).filter(item => item.node === id)
+			expect(found.some(item => item.level === 'error' && item.code === 'semantic.expression_invalid' && item.path === at && item.message.startsWith(`${code}:`)), `${label}: ${JSON.stringify(found)}`).toBe(true)
+			await write(engine, [{ op: 'delete', id }], { [id]: await revisionOf(engine, 'rule', id) })
 		}
 		// 用到別的資源（名詞）的同一種錯誤：寫入成功，validate 報 error（擋 merge），位置是公式。
 		const written = await rule({ formulas: { total: { type: { type: 'decimal', scale: 3, unit: 'kg' }, expression: { op: 'add', args: [{ noun: 'parcelWeight' }, { noun: 'packagingWeight' }] } } } })

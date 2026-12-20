@@ -78,6 +78,8 @@ async function revisions(engine: FileNativePersistence, ...ids: string[]): Promi
 const indexOf = (engine: FileNativePersistence): Promise<DerivedIndex> => engine.withReadLock(() => buildDerivedIndex(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX))
 const validate = async (engine: FileNativePersistence): Promise<readonly ValidationDiagnostic[]> => withoutLifecycleChecks(await validateDerivedIndex(await indexOf(engine)))
 const levels = (list: readonly ValidationDiagnostic[]) => list.map(item => [item.level, item.code, item.file]).sort((a, b) => String(a).localeCompare(String(b)))
+/** 寫入不擋、validate 報的 B 級（21 §4〔共識：D472〕）：關係的種類不對、`constrains` 指向自己或自己的 Feature。`[level, code, node]`，排過序。 */
+const inconsistent = async (engine: FileNativePersistence) => (await validate(engine)).filter(item => ['validation.target_kind', 'semantic.constrains_own_parent', 'semantic.constrains_self'].includes(item.code)).map(item => [item.level, item.code, item.node ?? '']).sort((a, b) => String(a).localeCompare(String(b)))
 const order = async (engine: FileNativePersistence, featureId: string) => (await rulesOf(engine, featureId)).map(item => item.id)
 const semanticFiles = async (root: string) => {
 	const result: Record<string, string> = {}
@@ -224,20 +226,22 @@ describe('spec-tool regression: client.unit.test.ts', () => {
 		expect(await validate(engine)).toEqual([])
 	})
 
-	it('C4: duplicate or empty relations, a target of the wrong kind and unknown request fields are refused at write time', async () => {
+	it('C4: duplicate or empty relations and unknown request fields are refused at write time; a target of the wrong kind is written and blocks the merge through validate (D472)', async () => {
 		const { engine, root } = await open()
 		const g = await graph(engine)
 		const before = await semanticFiles(root)
 		const story = (motivates: unknown) => write(engine, [{ op: 'create', kind: 'story', data: { ...STORY, motivates } }])
 		expect(await codes(story([g.a, g.a]))).toEqual(['semantic.duplicate_relation'])
 		expect(await codes(story([]))).toEqual(['semantic.required'])
-		expect(await codes(story([g.a1]))).toEqual(['semantic.relation_target_kind'])
-		expect(await codes(story([g.story]))).toEqual(['semantic.relation_target_kind'])
 		expect(await codes(write(engine, [{ op: 'create', kind: 'story', data: { ...STORY, motivates: [g.a], extra: true } }]))).toEqual(['semantic.unknown_field'])
 		// 操作本身多了欄位：MCP 工具的輸入 schema 就拒絕（spec-tool 的 invalid request keys）。
 		expect(semanticBatchSchema.safeParse({ operations: [{ op: 'create', kind: 'feature', data: FEATURE, owner: g.a }] }).success).toBe(false)
 		expect(semanticBatchSchema.safeParse({ operations: [{ op: 'create', kind: 'feature', data: FEATURE }], expectedRevision: 'r' }).success).toBe(false)
 		expect(await semanticFiles(root)).toEqual(before)
+		// 種類不對是 B 級：寫入不擋，validate 報 error、擋 merge（21 §4，D472）。
+		const wrong = [(await story([g.a1])).resources[0]!.id, (await story([g.story])).resources[0]!.id]
+		expect(await inconsistent(engine)).toEqual(wrong.map(id => ['error', 'validation.target_kind', id]).sort((a, b) => String(a).localeCompare(String(b))))
+		expect(blocksMerge(await validate(engine))).toHaveLength(2)
 	})
 
 	it('C5: of two concurrent writes to one resource with the same expected revision, exactly one succeeds and the other is a revision conflict', async () => {
@@ -302,28 +306,24 @@ describe('spec-tool regression: client-gate.unit.test.ts', () => {
 		expect(await semanticFiles(root)).toEqual(before)
 	})
 
-	it('G2: wrong relation kinds and duplicates are refused; a missing relation target is written and diagnosed; a missing operand is not found; a referenced node can be deleted and its referrers only warn', async () => {
+	it('G2: duplicates are refused; a wrong relation kind or a missing relation target is written and diagnosed; a missing operand is not found; a referenced node can be deleted and its referrers only warn', async () => {
 		const { engine, root } = await open()
 		const g = await graph(engine)
 		const before = await semanticFiles(root)
-		// 種類不對（寫入時拒絕，D250）：motivates 只能指向 Feature；demonstrates 指向 Rule 或 Feature；constrains 指向 Feature 或 Rule。
+		// 種類不對：motivates 只能指向 Feature；demonstrates 指向 Rule 或 Feature；constrains 指向 Feature 或 Rule。D472 之後是 B 級，寫入不擋（最後面另外驗）。
 		const wrongKind: readonly SemanticOperation[] = [
 			{ op: 'create', kind: 'story', data: { ...STORY, motivates: [g.a1] } },
 			{ op: 'create', kind: 'story', data: { ...STORY, motivates: [g.scenario] } },
 			{ op: 'create', kind: 'scenario', data: { title: 'T', ...STEPS, demonstrates: [g.story] } },
 			{ op: 'create', kind: 'scenario', data: { title: 'T', ...STEPS, demonstrates: [g.scenario] } },
-			{ op: 'create', kind: 'rule', data: { parent: g.a, statement: 'R', constrains: [g.story] } },
-			{ op: 'create', kind: 'rule', data: { parent: g.a, statement: 'R', constrains: [g.scenario] } },
+			{ op: 'create', kind: 'rule', data: { parent: g.b, statement: 'R', constrains: [g.story] } },
+			{ op: 'create', kind: 'rule', data: { parent: g.b, statement: 'R', constrains: [g.scenario] } },
 		]
-		for (const [index, operation] of wrongKind.entries()) expect(await codes(write(engine, [operation])), String(index)).toEqual(['semantic.relation_target_kind'])
 		// 重複、空的關係。
 		expect(await codes(write(engine, [{ op: 'create', kind: 'scenario', data: { title: 'T', ...STEPS, demonstrates: [g.a1, g.a1] } }]))).toEqual(['semantic.duplicate_relation'])
 		expect(await codes(write(engine, [{ op: 'create', kind: 'scenario', data: { title: 'T', ...STEPS, demonstrates: [] } }]))).toEqual(['semantic.required'])
 		expect(await codes(write(engine, [{ op: 'create', kind: 'rule', data: { parent: g.a, statement: 'R', constrains: [] } }]))).toEqual(['semantic.required'])
 		expect(await codes(write(engine, [{ op: 'relate', id: g.story, relation: 'motivates', add: [g.a] }], await revisions(engine, g.story)))).toEqual(['semantic.duplicate_relation'])
-		// Rule 的歸屬：constrains 不能指向自己的 Feature 或自己。
-		expect(await codes(write(engine, [{ op: 'create', kind: 'rule', data: { parent: g.a, statement: 'R', constrains: [g.a] } }]))).toEqual(['semantic.constrains_own_parent'])
-		expect(await codes(write(engine, [{ op: 'relate', id: g.a1, relation: 'constrains', add: [g.a1] }], await revisions(engine, g.a1)))).toEqual(['semantic.constrains_self'])
 		// 操作的對象不存在。
 		const missing = newId()
 		for (const operation of [
@@ -355,6 +355,18 @@ describe('spec-tool regression: client-gate.unit.test.ts', () => {
 		// Story、Scenario 各自警告；已刪除的 Feature 底下還有沒刪的 Rule，另外警告一次。
 		expect([...new Set(afterDelete.filter(item => item.code === 'validation.target_deleted').map(item => item.node))].sort()).toEqual([g.a, g.story, g.scenario].sort())
 		expect(afterDelete.filter(item => item.code === 'validation.target_deleted').every(item => item.level === 'warning')).toBe(true)
+
+		// 種類不對、Rule 的 constrains 指向自己的 Feature 或自己（21 §4 的 B 級，D472）：寫入不擋，validate 報 error、擋 merge。
+		const kinds = await write(engine, wrongKind)
+		const own = await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:own', data: { parent: g.b, statement: 'R', constrains: [g.b] } }])
+		await write(engine, [{ op: 'relate', id: g.b1, relation: 'constrains', add: [g.b1] }], await revisions(engine, g.b1))
+		const expected = [
+			...kinds.resources.map(item => ['error', 'validation.target_kind', item.id]),
+			['error', 'semantic.constrains_own_parent', own.aliases['tmp:own']!],
+			['error', 'semantic.constrains_self', g.b1],
+		].sort((a, b) => String(a).localeCompare(String(b)))
+		expect(await inconsistent(engine)).toEqual(expected)
+		expect(blocksMerge(await validate(engine))).toHaveLength(expected.length)
 	})
 
 	it('G3: a write that changes nothing writes nothing: the same content, a relation added and removed again, and a Rule moved to where it already is', async () => {
@@ -470,7 +482,7 @@ describe('spec-tool regression: rule.unit.test.ts', () => {
 })
 
 describe('spec-tool regression: contract.unit.test.ts (D336: a Contract is a Feature of shared policy, a Clause is a Rule with constrains)', () => {
-	it('K1: a policy Rule carries constrains to one or more Features or Rules, stored sorted; an empty list or a Story or Scenario target is refused', async () => {
+	it('K1: a policy Rule carries constrains to one or more Features or Rules, stored sorted; an empty list is refused, a Story or Scenario target is written and reported by validate (D472)', async () => {
 		const { engine } = await open()
 		const g = await graph(engine)
 		const { aliases } = await write(engine, [
@@ -480,8 +492,13 @@ describe('spec-tool regression: contract.unit.test.ts (D336: a Contract is a Fea
 		const rule = aliases['tmp:json']!
 		expect((await readSemanticNode(engine, 'rule', rule))!.data).toEqual({ parent: aliases['tmp:policy'], rank: expect.any(String), statement: [{ text: '回傳 JSON' }], constrains: [g.a, g.b, g.a1].sort() })
 		expect((await indexOf(engine)).referencesFrom(rule).filter(item => item.relation === 'constrains').map(item => item.target).sort()).toEqual([g.a, g.b, g.a1].sort())
-		for (const constrains of [[], [g.story], [g.scenario]]) expect((await refusal(write(engine, [{ op: 'update', id: rule, data: { statement: '回傳 JSON', constrains } }], await revisions(engine, rule)))).code).toBe('semantic.invalid_node')
+		expect((await refusal(write(engine, [{ op: 'update', id: rule, data: { statement: '回傳 JSON', constrains: [] } }], await revisions(engine, rule)))).code).toBe('semantic.invalid_node')
 		expect(await validate(engine)).toEqual([])
+		// Story、Scenario 當目標是 B 級（D472）：寫入不擋，validate 報 error。
+		for (const target of [g.story, g.scenario]) {
+			await write(engine, [{ op: 'update', id: rule, data: { statement: '回傳 JSON', constrains: [target] } }], await revisions(engine, rule))
+			expect(await inconsistent(engine)).toEqual([['error', 'validation.target_kind', rule]])
+		}
 	})
 
 	it('K3: constrains is optional and has no inherited value: left out means the Rule constrains nothing, null is refused, and a given list replaces the old one whole', async () => {
@@ -498,7 +515,7 @@ describe('spec-tool regression: contract.unit.test.ts (D336: a Contract is a Fea
 		expect((await readSemanticNode(engine, 'rule', g.b1))!.data).not.toHaveProperty('constrains')
 	})
 
-	it('K4: a policy Rule keeps its ID and its own constrains when it is reordered or moved to another Feature; moving it into a Feature it constrains is refused', async () => {
+	it('K4: a policy Rule keeps its ID and its own constrains when it is reordered or moved to another Feature; moving it into a Feature it constrains is written and reported by validate (D472)', async () => {
 		const { engine } = await open()
 		const g = await graph(engine)
 		await write(engine, [{ op: 'relate', id: g.b1, relation: 'constrains', add: [g.a] }], await revisions(engine, g.b1))
@@ -510,8 +527,10 @@ describe('spec-tool regression: contract.unit.test.ts (D336: a Contract is a Fea
 		expect(await order(engine, g.b)).toEqual([aliases['tmp:b2'], g.b1])
 		await write(engine, [{ op: 'move', id: g.b1, parent: aliases['tmp:c']! }], await revisions(engine, g.b1))
 		expect((await readSemanticNode(engine, 'rule', g.b1))!.data).toMatchObject({ parent: aliases['tmp:c'], constrains: [g.a] })
-		expect(await codes(write(engine, [{ op: 'move', id: g.b1, parent: g.a }], await revisions(engine, g.b1)))).toEqual(['semantic.constrains_own_parent'])
-		expect((await readSemanticNode(engine, 'rule', g.b1))!.data.parent).toBe(aliases['tmp:c'])
+		// 搬到它約束的 Feature：B 級（D472），寫入不擋，validate 報 error。
+		await write(engine, [{ op: 'move', id: g.b1, parent: g.a }], await revisions(engine, g.b1))
+		expect((await readSemanticNode(engine, 'rule', g.b1))!.data.parent).toBe(g.a)
+		expect(await inconsistent(engine)).toEqual([['error', 'semantic.constrains_own_parent', g.b1]])
 	})
 
 	it('K5: a policy Feature that still has Rules, and a Rule that others constrain or demonstrate, can be soft-deleted; its Rules then count as deleted and referrers only warn', async () => {
@@ -596,7 +615,10 @@ describe('spec-tool regression: scenario.unit.test.ts', () => {
 		const { engine } = await open()
 		const g = await graph(engine)
 		expect((await refusal(write(engine, [{ op: 'relate', id: g.scenario, relation: 'demonstrates', remove: [g.a, g.a1] }], await revisions(engine, g.scenario)))).code).toBe('semantic.invalid_node')
-		expect(await codes(write(engine, [{ op: 'relate', id: g.scenario, relation: 'demonstrates', add: [g.story] }], await revisions(engine, g.scenario)))).toEqual(['semantic.relation_target_kind'])
+		// 指向 Story 是 B 級（D472）：寫入不擋，validate 報 error；拿掉之後再往下。
+		await write(engine, [{ op: 'relate', id: g.scenario, relation: 'demonstrates', add: [g.story] }], await revisions(engine, g.scenario))
+		expect(await inconsistent(engine)).toEqual([['error', 'validation.target_kind', g.scenario]])
+		await write(engine, [{ op: 'relate', id: g.scenario, relation: 'demonstrates', remove: [g.story] }], await revisions(engine, g.scenario))
 		await write(engine, [{ op: 'delete', id: g.a1 }], await revisions(engine, g.a1))
 		expect((await validate(engine)).map(item => [item.level, item.code, item.node, item.target])).toEqual([['warning', 'validation.target_deleted', g.scenario, g.a1]])
 		await write(engine, [{ op: 'delete', id: g.a }], await revisions(engine, g.a))
@@ -661,13 +683,16 @@ describe('spec-tool regression: lifecycle.unit.test.ts (Rule and Clause conversi
 		expect(await validate(engine)).toEqual([])
 	})
 
-	it('Y2: the constrains given on conversion is checked at write time for kind, self and own Feature; a target that does not exist is written and only diagnosed', async () => {
+	it('Y2: the constrains given on conversion is checked by validate for kind, self and own Feature (B, D472); a target that does not exist is written and only diagnosed', async () => {
 		const { engine } = await open()
 		const g = await graph(engine)
 		const relate = async (add: readonly string[]) => write(engine, [{ op: 'relate', id: g.a1, relation: 'constrains', add }], await revisions(engine, g.a1))
-		expect(await codes(relate([g.a]))).toEqual(['semantic.constrains_own_parent'])
-		expect(await codes(relate([g.a1]))).toEqual(['semantic.constrains_self'])
-		expect(await codes(relate([g.story]))).toEqual(['semantic.relation_target_kind'])
+		const unrelate = async (remove: readonly string[]) => write(engine, [{ op: 'relate', id: g.a1, relation: 'constrains', remove }], await revisions(engine, g.a1))
+		for (const [target, code] of [[g.a, 'semantic.constrains_own_parent'], [g.a1, 'semantic.constrains_self'], [g.story, 'validation.target_kind']] as const) {
+			await relate([target])
+			expect(await inconsistent(engine), code).toEqual([['error', code, g.a1]])
+			await unrelate([target])
+		}
 		expect((await readSemanticNode(engine, 'rule', g.a1))!.data).not.toHaveProperty('constrains')
 		const missing = newId()
 		await relate([missing])
@@ -806,7 +831,7 @@ describe('spec-tool regression: persistence-gate.unit.test.ts', () => {
 		expect(await codes(rule(['feature-b']))).toEqual(['semantic.invalid_id'])
 	})
 
-	it('P5: each relation accepts only its own target kinds, whichever kind of node the wrong target is', async () => {
+	it('P5: each relation allows only its own target kinds, whichever kind of node the wrong target is; validate reports the others (D472)', async () => {
 		const { engine } = await open()
 		const g = await graph(engine)
 		const { aliases } = await write(engine, [{ op: 'create', kind: 'noun', alias: 'tmp:n', data: { key: 'changeSet', title: '變更集', definition: '一組一起審查的修改' } }])
@@ -821,8 +846,10 @@ describe('spec-tool regression: persistence-gate.unit.test.ts', () => {
 		for (const relation of Object.keys(allowed) as (keyof typeof allowed)[]) {
 			for (const [kind, target] of Object.entries(targets)) {
 				const attempt = write(engine, [node(relation, target)])
-				if (allowed[relation].includes(kind)) expect((await attempt).resources, `${relation} → ${kind}`).toHaveLength(1)
-				else expect(await codes(attempt), `${relation} → ${kind}`).toEqual(['semantic.relation_target_kind'])
+				// 每一種都寫得進去（種類不對是 B 級，D472），validate 只對不允許的種類報 error。
+				const written = (await attempt).resources[0]!.id
+				const found = (await validate(engine)).filter(item => item.node === written && item.code === 'validation.target_kind')
+				expect(found.map(item => item.level), `${relation} → ${kind}`).toEqual(allowed[relation].includes(kind) ? [] : ['error'])
 			}
 		}
 	})
@@ -866,9 +893,9 @@ describe('spec-tool regression: journal.unit.test.ts', () => {
 			{ op: 'update', id: g.a, data: { title: 'A 改', summary: 'a' } },
 			{ op: 'create', kind: 'feature', alias: 'tmp:new', data: { title: '新的', summary: 'n' } },
 			{ op: 'create', kind: 'rule', data: { parent: 'tmp:new', statement: '新的 Rule' } },
-			{ op: 'create', kind: 'story', data: { ...STORY, motivates: ['tmp:new', g.a1] } },
+			{ op: 'create', kind: 'story', data: { ...STORY, motivates: ['tmp:new', g.a1], extra: true } },
 		], await revisions(engine, g.a)))
-		expect(error).toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'semantic.relation_target_kind', path: expect.stringContaining('/operations/3') })] })
+		expect(error).toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'semantic.unknown_field', path: expect.stringContaining('/operations/3') })] })
 		expect(await semanticFiles(root)).toEqual(before)
 		expect(await validate(engine)).toEqual([])
 	})

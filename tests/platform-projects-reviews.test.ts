@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { resourceJsonBytes } from '../src/persistence/file-native'
+import { FileNativePersistence, resourceJsonBytes } from '../src/persistence/file-native'
 import { AccountService } from '../src/platform/accounts/service'
 import { ApprovalStore } from '../src/platform/change-sets/approvals'
 import { categoryOfResource } from '../src/platform/change-sets/categories'
@@ -23,6 +23,7 @@ import { LastValidSettingsStore } from '../src/platform/workspace/last-valid-set
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { projectErrorReply } from '../src/server/project-error-body'
 import { createApprovalService, workspaceApprovalRules } from '../src/server/projects/approvals'
 import { createAssetService } from '../src/server/projects/assets'
@@ -39,6 +40,7 @@ import { createTopicService } from '../src/server/projects/topics'
 import { createWorkspaceSettingsService, type WorkspaceSettingsService } from '../src/server/projects/workspace-settings'
 import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
+import { write } from './support/expressions'
 import { createBareRepository, createG0Project } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
@@ -138,7 +140,7 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 	 * README（未初始化）；`prepare`：另外寫進遠端的 Workspace；`beforePush`：merge 每次 push 之前。留言串服務看到的變更集服務模擬重新 clone
 	 * 之後的狀態：已經關閉的變更集讀不到它改了什麼（base 到 head 的 commit 不在了）。
 	 */
-	async function harness(options: Readonly<{ empty?: boolean; prepare?: (workspace: string) => Promise<void>; beforePush?: (changeSetId: string) => Promise<void> }> = {}) {
+	async function harness(options: Readonly<{ empty?: boolean; prepare?: (workspace: string) => Promise<void>; beforePush?: (changeSetId: string) => Promise<void>; onWaivers?: (contains: (mergedCommit: string) => Promise<boolean>) => void }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
@@ -233,6 +235,7 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 			mergeSigner: () => keyring.changeSetMerges,
 			fetchNow: id => fetcher.fetchNow(id),
 			reviewBlockers: (projectId, changeSetId) => reviews.mergeBlockers(projectId, changeSetId),
+			contradictionWaivers: (projectId, changeSetId, anchorIds, contains) => { options.onWaivers?.(contains); return reviews.mergeWaivers(projectId, changeSetId, anchorIds, contains) },
 			...(options.beforePush ? { beforePush: options.beforePush } : {}),
 		})
 		holder.merges = merges
@@ -851,5 +854,60 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		expect((await projects.projectState(fresh.projectId))?.phase).toBe('uninitialized')
 		expect(await refusal(fresh.reviews.list(fresh.projectId, fresh.admin))).toMatchObject({ code: 'project.uninitialized' })
 		expect(await refusal(fresh.reviews.open(fresh.projectId, { anchor: { topicId: TOPIC }, at: { branch: 'main' }, body: 'x' }, fresh.admin))).toMatchObject({ code: 'project.uninitialized' })
+	})
+
+	// C 級（21 §4、22 §3〔共識：D472〕）：merge 擋這個 merge 新造成的已知矛盾，用診斷碼、節點和位置和目標分支 merge 前的狀態比（D459）；
+	// 目標分支上本來就有的不擋；新的可以用豁免的 Decision（11 §7.4）放行。
+	it('blocks a merge with the known contradictions it brings, not the ones the target branch has, and lets a waived one through (C, 21 §4, 22 §3, D472)', async () => {
+		const role = { key: 'role', title: '角色', definition: '使用者的角色。', type: { type: 'enum', values: ['admin', 'guest'] } }
+		const table = { key: 'access', inputs: ['role'], outputs: [{ key: 'allowed', type: { type: 'enum', values: ['yes', 'no'] } }], hitPolicy: 'unique', rules: [{ key: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }, { key: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }] }
+		const examples = (value: string, expected: string) => ({ inputs: ['role'], expects: ['access.allowed'], rows: [{ title: value, source: 'requirement', values: { role: value }, expect: { 'access.allowed': expected } }] })
+		let ids: Readonly<Record<string, string>> = {}
+		// merge 服務給豁免查詢的 `contains`（D394、D482 (4)）：答的是這次 merge 的結果包不包含那個 commit。
+		let contains: ((mergedCommit: string) => Promise<boolean>) | undefined
+		const h = await harness({ onWaivers: (given) => { contains = given }, prepare: async (workspace) => {
+			// 目標分支上本來就有的矛盾：訪客那一列預期 yes，表說 no。
+			const engine = new FileNativePersistence({ worktreeRoot: dirname(workspace), dataDirectory: join(base, `engine-${randomBytes(4).toString('hex')}`), schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, collections: PRODUCT_RESOURCE_COLLECTIONS })
+			const written = await write(engine, [
+				{ op: 'create', kind: 'noun', data: role },
+				{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: FEATURE, statement: '管理員可以收藏，訪客不行。', decisionTable: table } },
+				{ op: 'create', kind: 'scenario', alias: 'tmp:old', data: { title: '訪客收藏', when: ['收藏'], then: ['看到結果'], demonstrates: ['tmp:r'], examples: examples('guest', 'yes') } },
+			])
+			ids = Object.fromEntries(Object.entries(written.aliases).map(([alias, id]) => [alias.slice(4), id]))
+		} })
+		const pm = await h.member('pm')
+		// 本來就有的不擋：只改主題的變更集照常 merge。
+		const topicOnly = await h.topicChangeSet(pm)
+		expect(await h.merges.merge(h.projectId, topicOnly.id, h.admin)).toMatchObject({ changeSet: { state: 'merged' } })
+		// 這個變更集帶進新的矛盾：管理員那一列預期 no，表說 yes。
+		const opened = await h.service.open(h.projectId, { title: '管理員的例子' }, pm)
+		const written = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'create', kind: 'scenario', alias: 'tmp:new', data: { title: '管理員收藏', when: ['收藏'], then: ['看到結果'], demonstrates: [ids.r!], examples: examples('admin', 'no') } }] }, pm)
+		const scenario = written.aliases['tmp:new']!
+		await h.service.markReady(h.projectId, opened.id, pm)
+		const record = (await store.get(h.projectId, opened.id))!
+		await h.approvals.approve(h.projectId, opened.id, { writeSequence: record.writeSequence, targetGeneration: record.targetGeneration, roleIds: [await h.roleId('pm')] }, pm)
+		const blocked = await refusal(h.merges.merge(h.projectId, opened.id, h.admin)) as Error & { diagnostics: readonly { code: string; node?: string; path: string }[] }
+		// 先 merge 的只改主題的變更集在這次的結果裡；不在這個 clone 裡的 commit 不算。
+		const earlier = (await store.get(h.projectId, topicOnly.id))!.mergedCommit!
+		expect(await contains!(earlier)).toBe(true)
+		expect(await contains!('0'.repeat(40))).toBe(false)
+		expect(blocked).toMatchObject({ code: 'merge.restrictions' })
+		expect(blocked.diagnostics.map(item => [item.code, item.node ?? null])).toEqual([['merge.new_contradiction', null], ['example.mismatch', scenario]])
+		const mismatch = blocked.diagnostics[1]!
+		expect(mismatch.path).toMatch(/^\/examples\/rows\/0\/expect\//u)
+		// 豁免：在變更集的版本上 resolve 錨在那一列的留言串，附上豁免的 Decision。
+		const node = await h.semantic.node(h.projectId, opened.id, scenario, pm)
+		const row = ((node.node.data.examples as Record<string, unknown>).rows as { id: string }[])[0]!.id
+		const at = { changeSetId: opened.id }
+		const thread = await h.reviews.open(h.projectId, { anchor: { node: scenario, row }, at, body: '管理員這一列先照這樣，下一版再改。', blocking: false }, pm)
+		await h.reviews.resolve(h.projectId, thread.thread.id, { at, decision: { body: '先豁免，下一版改例子。', kind: 'waive', finding: { code: mismatch.code, node: scenario, path: mismatch.path.replace('/rows/0/', `/rows/${row}/`) } } }, pm)
+		expect(await h.merges.merge(h.projectId, opened.id, h.admin)).toMatchObject({ changeSet: { state: 'merged' } })
+		// 之後別的 merge 查豁免時，這個已經 merge 的變更集的 Decision 要那次 merge 在結果裡才算（D394、D482 (4)）。
+		const mergedCommit = (await store.get(h.projectId, opened.id))!.mergedCommit!
+		const asked: string[] = []
+		const later = (answer: boolean) => h.reviews.mergeWaivers(h.projectId, null, [scenario], async (commit) => { asked.push(commit); return answer })
+		expect((await later(true)).map(binding => binding.finding?.node)).toEqual([scenario])
+		expect(await later(false)).toEqual([])
+		expect(asked).toEqual([mergedCommit, mergedCommit])
 	})
 })

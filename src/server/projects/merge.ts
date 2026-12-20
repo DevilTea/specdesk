@@ -7,22 +7,24 @@ import { MERGE_PUSH_ATTEMPTS, MergeError, pushDeniedGuidance, pushRejectedGuidan
 import { ChangeSetError, type ChangeSetRecord, type ChangeSetStore } from '../../platform/change-sets/store'
 import { signMergeMessage, verifyMergeMessage, type ProjectSigner } from '../../platform/change-sets/signature'
 import { formatMergeMessage, parseApprovedBy, parseIdentity, parseMergeMessage, specdeskTrailerLines, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
-import { ChangeSetGitError, changedPaths, commitTreeParentsMessage, isAncestor, isSymbolicRef, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
+import { ChangeSetGitError, changedPaths, commitTreeParentsMessage, containsCommit, isAncestor, isSymbolicRef, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import { checkedOutBranch, createSquashCommit, mergeCandidates, pushToBranch, remoteBranchCommit, resetCheckoutKeep } from '../../platform/git/merge'
 import type { GitFailure } from '../../platform/git/operations'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
-import { workspaceValidationDiagnostics } from './workspace-validation'
+import { contradictionNodes, waivedContradictions, workspaceValidationDiagnostics } from './workspace-validation'
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
 import type { BackupSigner } from '../../platform/secret-key'
 import { holdsConnectionStamp, type ProjectRepositoryStore, type RepositoryRecord } from '../../platform/repositories/store'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
 import type { ValidationDiagnostic, WorkspaceIndexConfig } from '../../platform/derived-index/index'
+import type { DecisionBinding } from '../../platform/reviews/decision-binding'
+import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import { branchMergeDirection } from '../../platform/workspace/branch-model'
 import { combineWorkspace, createMergeCommit, gitMergeTree, insideWorkspace, workspacePathBlocked } from '../../platform/git/branch-merge'
-import { validateMergeResult } from '../../platform/derived-index/merge-check'
+import { checkMergeResult } from '../../platform/derived-index/merge-check'
 import type { ApprovalService } from './approvals'
 import { changeSetView, closingCategories, requireTokenAuthorRight, type ChangeSetService, type ChangeSetView } from './change-sets'
 import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
@@ -141,6 +143,11 @@ export type MergeServiceOptions = Readonly<{
 	 * 項目（`merge.impact_confirmations`、`merge.impact_finalizers`）。沒給（只測 merge 本身的測試）時這一項視為通過；伺服器一定給。
 	 */
 	impactBlockers?: (projectId: string, changeSetId: string) => Promise<readonly Diagnostic[]>
+	/**
+	 * 合併前限制「沒有這個 merge 新造成的已知矛盾」的豁免（22 §3、11 §7.4，D472；`reviews.ts` 的 `mergeWaivers`）：錨定在這些節點上、算進這個變更集的 merge 的
+	 * 留言串記錄的 Decision 綁定。沒給（只測 merge 本身的測試）時沒有豁免；伺服器一定給。
+	 */
+	contradictionWaivers?: (projectId: string, changeSetId: string | null, anchorIds: readonly string[], contains: (mergedCommit: string) => Promise<boolean>) => Promise<readonly DecisionBinding[]>
 }>
 
 export type MergeResult = Readonly<{
@@ -679,8 +686,11 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		// merge）。已軟刪除的目標只警告（D58），merge 成功時放在回應的 `warnings`。
 		const validation = await workspaceValidationDiagnostics({
 			code: 'merge.invalid_result',
-			read: config => local(projectId, s => validateMergeResult(s, clone, { result: record.headCommit, base: record.baseCommit, workspacePath, config })),
+			read: config => local(projectId, s => checkMergeResult(s, clone, { result: record.headCommit, base: record.baseCommit, workspacePath, config })),
 			config: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX,
+			// 這個 merge 新造成的已知矛盾（22 §3，21 §4 C 級，D472）：變更集和合併變更集都擋，有效的豁免涵蓋的不算。別的變更集的豁免要 merge 的結果包含那次 merge
+			// （D394、D482 (4)）：變更集的 head（已同步到目標分支）；合併變更集的 head 是重放到目的分支上的結果，歷史裡沒有來源分支，另外看它 pin 的來源分支 commit。
+			contradictions: { code: 'merge.new_contradiction', waived: async merge => waivedContradictions(merge, options.contradictionWaivers ? await options.contradictionWaivers(projectId, record.id, contradictionNodes(merge), mergedCommit => local(projectId, s => containsCommit(s, clone, mergedCommit, record.source ? [record.headCommit, record.source.commit] : [record.headCommit]))) : [], PRODUCT_IMPACT_POLICY) },
 		})
 		found.push(...validation.blocking)
 		// 沒有開著的阻擋性留言串（22 §3、27 §3、D126）：屬於這個變更集（錨定在它上面，或在它的版本上開的）的阻擋性留言串（阻擋性只由人設定，D126），

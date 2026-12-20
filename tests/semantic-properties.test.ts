@@ -118,7 +118,7 @@ describe('an authored property in the MCP key view (W-03g2 acceptance 3; 11 §6,
 })
 
 describe('a property\'s types and references (W-03g2 acceptance 3; 11 §2, §6, D110)', () => {
-	it('refuses a type error at write time when the closure stays in the Rule, and reports it in validate when it reaches other resources', async () => {
+	it('writes a type error whether the closure stays in the Rule or reaches other resources, and validate reports both (B, D472)', async () => {
 		const { engine, ids, rule, update } = await orderWorkspace()
 		// 閉包都在這條 Rule 裡：公式只有字面值。
 		const local = (await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:local', data: { parent: ids['tmp:order']!, statement: '固定手續費是 {{number:30 元}}。', expression: {
@@ -126,8 +126,11 @@ describe('a property\'s types and references (W-03g2 acceptance 3; 11 §2, §6, 
 			properties: { feeIsThirty: { holds: { op: 'eq', args: [{ formula: 'fee' }, money('30')] } } },
 		} } }])).aliases['tmp:local']!
 		expect(brief(await validate(engine), ['semantic.', 'expression.', 'validation.'])).toEqual([])
-		expect(await refusal(update({ feeIsThirty: { holds: { op: 'eq', args: [{ formula: 'fee' }, { literal: { type: 'integer', value: '30' } }] } } }, local))).toEqual([['semantic.property_invalid', '/operations/0/data/expression/properties/feeIsThirty/holds']])
-		// 用到名詞：寫入時不檢查組合，validate 報，位置在性質上。
+		// 閉包在這條 Rule 裡：D472 之前寫入拒絕，現在寫入不擋，validate 報 error，位置在性質上（存放的元素 ID）。
+		await update({ feeIsThirty: { holds: { op: 'eq', args: [{ formula: 'fee' }, { literal: { type: 'integer', value: '30' } }] } } }, local)
+		const localProperty = Object.keys(((await stored(engine, 'rule', local)).expression as { properties: object }).properties)[0]!
+		expect(brief(await validate(engine), ['semantic.'])).toEqual([['error', 'semantic.property_invalid', `semantic/rules/${local}.json`, `/expression/properties/${localProperty}/holds`]])
+		// 用到名詞：validate 報組合的錯誤，位置在性質上。
 		await update({ wrong: { holds: { op: 'eq', args: [{ formula: 'discounted' }, { literal: { type: 'integer', value: '30' } }] } } })
 		const propertyId = Object.keys(((await stored(engine, 'rule', rule)).expression as { properties: object }).properties)[0]!
 		expect(brief(await validate(engine), ['expression.'])).toEqual([['error', 'expression.composition_invalid', `semantic/rules/${rule}.json`, `/expression/properties/${propertyId}/holds`]])

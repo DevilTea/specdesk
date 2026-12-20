@@ -433,6 +433,7 @@
       "claimed": "The target branch has a commit that claims to be this change set's merge without a valid signature. Someone has to look at it before this change set can be merged.",
       "agent_token": "Agent tokens cannot merge. Merge in the Workbench, or with a personal token through the API.",
       "restrictions": "The change set cannot be merged yet. See the items that are not met.",
+      "new_contradiction": "The merge brings known contradictions the target branch does not have. Fix them, or have someone who may finalize waive each one in a Review thread on its node.",
       "push_rejected": "The Git host refused the push because of permissions or branch protection. Allow the service key or token to push to the target branch, including past its protection, then merge again.",
       "target_moving": "The target branch kept moving while the merge was pushed, so nothing was merged. Try again.",
       "push_failed": "Pushing the merge failed, so nothing was merged. Try again.",
@@ -460,6 +461,7 @@
       "agent_token": "Agent tokens cannot run branch merges. Run it in the Workbench, or with a personal token through the API.",
       "invalid_input": "Name the source and target branches.",
       "restrictions": "The branch merge cannot run yet; see the items not met.",
+      "new_contradiction": "The branch merge brings known contradictions the target branch does not have. Fix them, or have someone who may finalize waive each one in a Review thread on its node.",
       "up_to_date": "The target branch already contains the source branch; there is nothing to merge.",
       "source_moved": "The source branch moved since you looked at it. Look at it again and merge again.",
       "merge_change_set_open": "A merge change set for these two branches is still open. Finish or abandon it first.",
@@ -526,7 +528,6 @@
       "too_many_chapters": "The chapter list has too many chapters; it holds at most 500.",
       "id_assigned_by_caller": "IDs for new nodes are assigned by specdesk; leave them out.",
       "duplicate_relation": "A relation names the same target more than once.",
-      "relation_target_kind": "A relation points to a node of a kind it cannot target.",
       "batch_size": "A batch has 1 to 200 operations; split larger work into several batches.",
       "invalid_alias": "A temporary alias is not valid, or it names a node that keeps its ID.",
       "alias_duplicate": "The same temporary alias is defined more than once in the batch.",
@@ -626,7 +627,8 @@
       "unavailable": "The Lifecycle model was not fully checked, so no test paths were derived from it."
     },
     "coverage": {
-      "no_evidence": "This rule has no accepted verification basis yet: no Scenario demonstrates it, no decision table passes the checker, it has no derived-path basis, and nothing else was accepted in Review."
+      "no_evidence": "This rule has no accepted verification basis yet: no Scenario demonstrates it, no decision table passes the checker, it has no derived-path basis, and nothing else was accepted in Review.",
+      "example_target": "A target of this rule (a decision table row or a branch of a formula or predicate) has no example row that hits it with a passing expected value."
     },
     "decision_table": {
       "gap": "No rule in the decision table answers these inputs.",

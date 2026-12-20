@@ -3,6 +3,7 @@ import { canonicalExpressionDecimal } from 'bedrock/expression'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { ruleDefinitions } from './expression-format'
+import { checksConsistency, type CheckScope } from './grades'
 import { validateFragments } from './fragments'
 import { memberPathProblem } from './lifecycle'
 import { MAX_ENUM_VALUES, NOUN_TYPE_INVALID, validateNounType, type StoredScalarType } from './noun-type'
@@ -225,10 +226,10 @@ export function localDefinitionTypes(expression: unknown): ReadonlyMap<string, S
  * 檢查 `holder.decisionTable`（Rule 上的選填欄位）本身；沒有這個欄位時通過。`path` 是 Rule 的 JSON pointer。只讀這條 Rule 的內容
  * （同一條 Rule 的公式和 Predicate 給看得出來的型別），不讀其他資源（11 §2）。
  */
-export function validateDecisionTableField(holder: Record<string, unknown>, path: string): readonly Diagnostic[] {
+export function validateDecisionTableField(holder: Record<string, unknown>, path: string, scope: CheckScope = 'all'): readonly Diagnostic[] {
 	if (!Object.hasOwn(holder, 'decisionTable')) return []
 	const at = jsonPointer(path, 'decisionTable')
-	const issues = [...validateDecisionTable(holder.decisionTable, at, localDefinitionTypes(holder.expression))]
+	const issues = [...validateDecisionTable(holder.decisionTable, at, localDefinitionTypes(holder.expression), scope)]
 	// 表的 `key` 和這條 Rule 的公式、Predicate 都在名稱空間裡（D324），同一條 Rule 裡也不能重複（ASCII 小寫，D341）。
 	const table = holder.decisionTable
 	if (isRecord(table) && typeof table.key === 'string') {
@@ -271,10 +272,13 @@ type Add = (path: string, message: string, code?: string) => void
 
 /**
  * 檢查一張決策表本身；`at` 是表格的 JSON pointer，`local` 是同一條 Rule 裡看得出型別的定義（{@link localDefinitionTypes}）。回傳的診斷是
- * 空的就通過，之後可以當成 {@link StoredDecisionTable} 使用。
+ * 空的就通過，之後可以當成 {@link StoredDecisionTable} 使用。`scope` 是 `'storage'` 時只檢查 A 級：值不合型別、輸出型別自己矛盾不列
+ * （11 §8 的寫入拒絕清單，2026-12-18 D472 修訂；`grades.ts`）。
  */
-export function validateDecisionTable(value: unknown, at: string, local: ReadonlyMap<string, StoredScalarType> = new Map()): readonly Diagnostic[] {
+export function validateDecisionTable(value: unknown, at: string, local: ReadonlyMap<string, StoredScalarType> = new Map(), scope: CheckScope = 'all'): readonly Diagnostic[] {
 	const issues: Diagnostic[] = []
+	// 值不合型別（儲存格、`then`、`deny.values`、`guards[].values` 對同一條 Rule 的公式、Predicate 和輸出的型別）是 B 級：`'storage'` 不檢查（D472）。
+	const typed = checksConsistency(scope)
 	const add: Add = (path, message, code = DECISION_TABLE_INVALID) => issues.push({ code, path, message })
 	if (!isRecord(value)) {
 		add(at, 'decisionTable is an object { id, key, title?, inputs, outputs, hitPolicy, deny?, rules, infeasible?, guards? } (11 §8).')
@@ -318,7 +322,7 @@ export function validateDecisionTable(value: unknown, at: string, local: Readonl
 		else sources.set(identity, path)
 		if (isUuidV7(item.id)) {
 			const kind = columnSourceKind(source)
-			columns.set(item.id, kind === 'formula' || kind === 'predicate' ? local.get(columnSourceTarget(source)) : undefined)
+			columns.set(item.id, typed && (kind === 'formula' || kind === 'predicate') ? local.get(columnSourceTarget(source)) : undefined)
 			if (kind === 'lifecycle') lifecycleColumns.add(item.id)
 		}
 	}
@@ -342,8 +346,8 @@ export function validateDecisionTable(value: unknown, at: string, local: Readonl
 			else outputKeys.set(asciiLower(key), path)
 		}
 		titleField(item, path, add)
-		const type = outputType(item.type, jsonPointer(path, 'type'), add, claim)
-		if (isUuidV7(item.id)) outputs.set(item.id, type)
+		const type = outputType(item.type, jsonPointer(path, 'type'), add, claim, scope)
+		if (isUuidV7(item.id)) outputs.set(item.id, typed ? type : undefined)
 	}
 	if (Array.isArray(value.outputs) && value.outputs.length === 0) add(jsonPointer(at, 'outputs'), 'A decision table has at least one output (11 §8).')
 
@@ -580,7 +584,7 @@ function sourceOf(value: unknown, path: string, add: Add): StoredColumnSource | 
 }
 
 /** 輸出的型別：純量型別（直接寫的 enum 的值是帶 ID 的元素），或 `{ noun: <名詞 ID> }`。看得出型別時回傳。 */
-function outputType(value: unknown, path: string, add: Add, claim: (id: unknown, at: string) => void): ValueType | undefined {
+function outputType(value: unknown, path: string, add: Add, claim: (id: unknown, at: string) => void, scope: CheckScope): ValueType | undefined {
 	if (isRecord(value) && Object.hasOwn(value, 'noun')) {
 		if (Object.keys(value).length !== 1) add(path, 'A type taken from a noun is { noun: <noun ID> } alone (11 §8).')
 		else if (!isUuidV7(value.noun)) add(jsonPointer(path, 'noun'), 'noun is the internal ID (a lowercase UUIDv7) of a scalar noun (D324).')
@@ -590,7 +594,7 @@ function outputType(value: unknown, path: string, add: Add, claim: (id: unknown,
 		add(jsonPointer(path, 'type'), 'An output has a scalar type: boolean, integer, decimal, money or enum (11 §8).')
 		return undefined
 	}
-	const problems = validateNounType(value, path)
+	const problems = validateNounType(value, path, scope)
 	for (const issue of problems) add(issue.path, issue.message, issue.code === NOUN_TYPE_INVALID ? DECISION_TABLE_INVALID : issue.code)
 	if (isRecord(value) && value.type === 'enum' && Array.isArray(value.values)) {
 		for (const [index, item] of value.values.entries()) if (isRecord(item) && isUuidV7(item.id)) claim(item.id, `${path}/values/${index}/id`)

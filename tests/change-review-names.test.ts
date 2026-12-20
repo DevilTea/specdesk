@@ -54,7 +54,8 @@ describe('validate diagnostics a reader can place (handoff §1.2.20)', () => {
 		const written = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: keyViewOf(DOOR as never) }] })
 		const doorId = written.aliases['tmp:door']!
 		const ids = lifecycleIds((await engine.collection('lifecycle').read(doorId))!.data as unknown as LifecycleElements)
-		const base = await validateDerivedIndex(await indexOf(engine))
+		const baseIndex = await indexOf(engine)
+		const base = await validateDerivedIndex(baseIndex)
 		const unanchored = base.find(item => item.code === 'lifecycle.condition_event_unanchored')!
 		expect(unanchored.path).toBe(`/machines/${ids.machine('door')}/events/${ids.event('open')}/condition`)
 
@@ -63,7 +64,7 @@ describe('validate diagnostics a reader can place (handoff §1.2.20)', () => {
 		const scenario = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '懸空', when: [{ text: [{ text: '送出' }] }], then: [{ text: [{ text: '看到' }] }], demonstrates: [missing] } }] })
 		const scenarioId = scenario.aliases['tmp:s']!
 		const head = await indexOf(engine)
-		const annotated = await annotateDiagnostics(head, await validateDerivedIndex(head), base)
+		const annotated = await annotateDiagnostics(head, await validateDerivedIndex(head), { index: baseIndex, diagnostics: base })
 
 		const lifecycleItem = annotated.find(item => item.code === 'lifecycle.condition_event_unanchored')
 		expect(lifecycleItem).toMatchObject({
@@ -79,7 +80,7 @@ describe('validate diagnostics a reader can place (handoff §1.2.20)', () => {
 
 		// 沒有 base 時不標；同一筆診斷在 base 上只有一筆時，head 上兩筆只標一筆。
 		expect((await annotateDiagnostics(head, [unanchored])).some(item => item.preExisting)).toBe(false)
-		expect((await annotateDiagnostics(head, [unanchored, unanchored], [unanchored])).map(item => item.preExisting === true)).toEqual([true, false])
+		expect((await annotateDiagnostics(head, [unanchored, unanchored], { index: baseIndex, diagnostics: [unanchored] })).map(item => item.preExisting === true)).toEqual([true, false])
 	})
 })
 

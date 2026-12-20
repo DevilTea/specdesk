@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { HandoffReadiness, ReadinessEntry } from '../src/platform/handoff/readiness'
 import {
 	entryKindKey,
+	entryLocation,
 	isFresh,
 	liveOutline,
 	nextBatch,
@@ -284,5 +285,14 @@ describe('summarising one scope\'s readiness (18 §2, 11 §7.4, D265)', () => {
 			expect(Object.keys(group).sort(), locale).toEqual(['advisory', 'blocking'])
 			expect(Object.keys(groupHint).sort(), locale).toEqual(['advisory', 'blocking'])
 		}
+	})
+})
+
+// 18 §2、D483 (5)：readiness 的項目可以不屬於節點；面板顯示節點，沒有節點時顯示檔名。
+describe('where an entry is shown (18 §2, D483 (5))', () => {
+	it('shows the node of an entry on a node, and the file of one that is not on a node', () => {
+		expect(entryLocation({ finding: { code: 'x', node: 'r-1', path: '/a' } })).toEqual({ node: 'r-1' })
+		expect(entryLocation({ finding: { code: 'handoff.settings_unreadable', file: 'workspace.json', path: '/handoff/blockingCoverageGaps' } })).toEqual({ file: 'workspace.json' })
+		expect(entryLocation({ finding: { code: 'x', path: '/' } })).toBeUndefined()
 	})
 })

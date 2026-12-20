@@ -28,7 +28,7 @@ import { createProjectFetcher } from '../src/server/projects/fetcher'
 import { createProjectGitLock } from '../src/server/projects/git-lock'
 import { projectDataLayout } from '../src/server/projects/layout'
 import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
-import { createSemanticService } from '../src/server/projects/semantic'
+import { createSemanticService, guardedLifecycles } from '../src/server/projects/semantic'
 import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
@@ -742,6 +742,81 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		// 拿掉「一」：A 這一批沒有寫，回應一樣帶它的 warning；B 的章還在，沒有。
 		const removed = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'chapters', list: [{ id: made.aliases['tmp:two']!, title: '二' }], expectedRevision: chapters.revision }] }, pm)
 		expect(removed.validation.map(item => [item.level, item.code, item.node, item.path])).toEqual([['warning', 'semantic.chapter_missing', made.aliases['tmp:a'], '/chapter']])
+	})
+
+	// 21 §4「問題的分級」〔共識：D472〕：寫入只拒絕 A 級；B 級寫得進去，寫入的回應附上 error，validate 擋 merge。
+	it('writes data inconsistencies (B) and returns them as errors in the write response; validate blocks the merge, and A is still refused (21 §4, D472)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: 'grading' }, pm)
+		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '訂單', summary: '訂單的規則。' } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:g', data: { title: '付款', summary: '付款的規則。' } },
+			// constrains 指向自己的 Feature、指向 Story（種類不對）；名詞的型別自己矛盾（min 大於 max）。
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: '共用的規則。', constrains: ['tmp:f', 'tmp:s'] } },
+			{ op: 'create', kind: 'story', alias: 'tmp:s', data: { title: '下單', actor: '顧客', goal: '買東西', value: '拿到商品', motivates: ['tmp:g'] } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:n', data: { key: 'quantity', title: '數量', definition: '買幾個。', type: { type: 'integer', min: '5', max: '1' } } },
+		] }, pm)
+		const at = (alias: string) => written.aliases[alias]!
+		expect(written.validation.filter(item => item.level === 'error').map(item => [item.code, item.node]).sort()).toEqual([
+			['semantic.constrains_own_parent', at('tmp:r')],
+			['semantic.noun_type_invalid', at('tmp:n')],
+			['validation.target_kind', at('tmp:r')],
+		].sort())
+		const report = await h.semantic.validate(h.projectId, opened.id, pm)
+		expect(report.mergeBlocked).toBe(true)
+		expect(report.diagnostics.filter(item => item.level === 'error').map(item => item.code).sort()).toEqual(['semantic.constrains_own_parent', 'semantic.noun_type_invalid', 'validation.target_kind'])
+		// A 級照舊拒絕：不認得的欄位。
+		expect(await refusal(h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'create', kind: 'feature', data: { title: 'X', summary: 'x', owner: 'pm' } }] }, pm))).toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'semantic.unknown_field' })] })
+	})
+
+	// §13.4「同一筆 assertion FAIL，寫入回應用原本的分析、validate 用 guard 抽象之後的結論」→ 寫入回應改用和 validate 相同的結論（D472）。
+	it('gives the write response the same Lifecycle conclusions as validate, under the decision-table guards (21 §4, 11 §7.4, D405, D472)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: 'guards' }, pm)
+		const state = (is: string) => ({ kind: 'state', is })
+		const order = keyViewOf({
+			subject: { title: '訂單', summary: '送出、核准和分期。' },
+			model: { kind: 'fsm', id: 'order', initial: 'submitted', states: {
+				submitted: { on: { autoApprove: 'autoApproved', sendToReview: 'reviewing' } },
+				reviewing: { on: { approve: 'reviewedApproved' } },
+				autoApproved: { on: { offerInstalment: 'instalmentUnreviewed', finish: 'done' } },
+				reviewedApproved: { on: { offerInstalment: 'instalment', finish: 'done' } },
+				instalmentUnreviewed: { on: { finish: 'done' } },
+				instalment: { on: { finish: 'done' } },
+				done: { type: 'final' },
+			}, assertions: { instalmentReviewed: { kind: 'invariant', assert: { kind: 'not', of: state('instalmentUnreviewed') } } } },
+			events: { autoApprove: { condition: true }, sendToReview: { condition: true }, offerInstalment: { condition: true } },
+			assertions: { instalmentReviewed: { necessary: true } },
+		} as never)
+		// 低於 10000 自動核准；30000 以上才提供分期：沒有審核就分期走不到，原本的分析報的 FAIL 在 guard 之下是資訊（W-05 的例子）。
+		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'create', kind: 'noun', data: { key: 'total', title: '總額', definition: '訂單的總額。', type: { type: 'money', currency: 'TWD', scale: 0, min: '0' } } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '訂單', summary: '訂單的規則。' } },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:order', data: order },
+			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '總額低於門檻自動核准，其他送審。', anchors: [{ lifecycleId: 'tmp:order', event: 'autoApprove', kind: 'condition' }, { lifecycleId: 'tmp:order', event: 'sendToReview', kind: 'condition' }], decisionTable: { key: 'review', inputs: ['total'], outputs: [{ key: 'verdict', type: { type: 'enum', values: ['auto', 'review'] } }], hitPolicy: 'unique', rules: [{ key: 'small', when: { total: { lt: '10000' } }, then: { verdict: 'auto' } }, { key: 'large', when: { total: { gte: '10000' } }, then: { verdict: 'review' } }], guards: [{ event: 'autoApprove', output: 'verdict', values: ['auto'] }, { event: 'sendToReview', output: 'verdict', values: ['review'] }] } } },
+			{ op: 'create', kind: 'rule', data: { parent: 'tmp:f', statement: '總額達到門檻提供分期。', anchors: [{ lifecycleId: 'tmp:order', event: 'offerInstalment', kind: 'condition' }], decisionTable: { key: 'instalment', inputs: ['total'], outputs: [{ key: 'offer', type: { type: 'boolean' } }], hitPolicy: 'unique', rules: [{ key: 'yes', when: { total: { gte: '30000' } }, then: { offer: true } }, { key: 'no', when: { total: { lt: '30000' } }, then: { offer: false } }], guards: [{ event: 'offerInstalment', output: 'offer', values: [true] }] } } },
+		] }, pm)
+		const lifecycleId = written.aliases['tmp:order']!
+		const failed = (list: readonly { code: string; kind?: string }[]) => list.filter(item => item.code === 'lifecycle.assertion_failed').map(item => item.kind)
+		const report = await h.semantic.validate(h.projectId, opened.id, pm)
+		expect(failed(report.diagnostics.filter(item => item.node === lifecycleId))).toEqual(['information'])
+		// 寫入的回應：和 validate 相同的結論（資訊），沒有原本分析的已知矛盾；位置是 key 檢視的名稱位置（D353）。
+		const mine = written.diagnostics.filter(item => item.resource.id === lifecycleId)
+		expect(failed(mine)).toEqual(['information'])
+		expect(mine.find(item => item.code === 'lifecycle.assertion_failed')!.path).toMatch(/^\/machines\/order\//u)
+		expect(failed(written.validation)).toEqual([])
+	})
+
+	// 寫入回應的 guard 結論只在有 guard 時才建整份索引（PR #288 review）：某條沒刪除的 Rule 有 condition 錨點在這批的 Lifecycle 上，決策表又帶 `guards`。
+	it('builds the whole index for the guard conclusions only for the written Lifecycles a live Rule guards (D472)', () => {
+		const [l1, l2, l3] = ['l1', 'l2', 'l3']
+		const guarded = (lifecycleId: string, extra: Record<string, unknown> = {}) => ({ deleted: false, data: { anchors: [{ lifecycleId, event: 'e', kind: 'condition' }], decisionTable: { guards: [{ event: 'e', output: 'o', values: [true] }] }, ...extra } })
+		expect([...guardedLifecycles([guarded(l1), guarded(l3)], new Set([l1, l2]))]).toEqual([l1])
+		expect([...guardedLifecycles([{ ...guarded(l1), deleted: true }], new Set([l1]))]).toEqual([])
+		expect([...guardedLifecycles([guarded(l1, { decisionTable: { guards: [] } }), guarded(l1, { decisionTable: {} })], new Set([l1]))]).toEqual([])
+		expect([...guardedLifecycles([guarded(l1, { anchors: [{ lifecycleId: l1, kind: 'invariant' }] })], new Set([l1]))]).toEqual([])
 	})
 
 	it('places the findings of an authored property at its key in the write response (W-03g2; D353, D361)', async () => {

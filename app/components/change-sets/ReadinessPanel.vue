@@ -16,6 +16,7 @@ import { useResource } from '../../composables/useResource'
 import { describeFetchError, type FetchErrorDetails } from '../../utils/fetch-error'
 import {
 	entryKindKey,
+	entryLocation,
 	isFresh,
 	liveOutline,
 	nextBatch,
@@ -219,7 +220,7 @@ function toggle(id: string): void {
 const entriesId = (id: string) => `readiness-entries-${id}`
 
 /** SpecFindings 的一筆：`code` 是診斷的代碼（照介面語言的句子依它）。 */
-type EntryFinding = ReadinessEntry & Readonly<{ code: string }>
+type EntryFinding = ReadinessEntry & Readonly<{ code: string; location: ReturnType<typeof entryLocation> }>
 type Row = Readonly<{
 	scope: ReadinessScope
 	state: 'unchecked' | 'stale' | 'error' | 'checked'
@@ -232,7 +233,7 @@ const rows = computed((): readonly Row[] => scopes.value.map((scope) => {
 	if (result === undefined) return { scope, state: 'unchecked', groups: [] }
 	const state = !isFresh(result, props.version) ? 'stale' : 'error' in result ? 'error' : 'checked'
 	if ('error' in result) return { scope, state, result, groups: [] }
-	const groups = readinessGroups(result.readiness).map(group => ({ severity: group.severity, entries: group.entries.map(entry => ({ ...entry, code: entry.finding.code })) }))
+	const groups = readinessGroups(result.readiness).map(group => ({ severity: group.severity, entries: group.entries.map(entry => ({ ...entry, code: entry.finding.code, location: entryLocation(entry) })) }))
 	return { scope, state, result, summary: summariseReadiness(result.readiness), groups }
 }))
 const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
@@ -508,12 +509,22 @@ const kindLabel = (scope: ReadinessScope) => t(`spec.kind.${scope.kind}`)
                           :label="t(`changeSet.readiness.kind.${entryKindKey(entry.kind)}`)"
                           data-readiness-entry-kind-label
                         />
-                        <span class="text-muted">{{ t('changeSet.readiness.on') }}</span>
-                        <ImpactNodeLabel
-                          :id="entry.finding.node"
-                          :names="names"
-                          :to="nodeLink"
-                        />
+                        <template v-if="entry.location">
+                          <span class="text-muted">{{ t('changeSet.readiness.on') }}</span>
+                          <ImpactNodeLabel
+                            v-if="'node' in entry.location"
+                            :id="entry.location.node"
+                            :names="names"
+                            :to="nodeLink"
+                          />
+                          <!-- 不屬於節點的項目（D483 (5)）只有檔名：照原樣顯示，不翻譯。 -->
+                          <bdi
+                            v-else
+                            class="font-mono text-muted break-all"
+                            translate="no"
+                            data-readiness-entry-file
+                          >{{ entry.location.file }}</bdi>
+                        </template>
                         <template v-if="entry.waiver !== undefined">
                           <UBadge
                             color="neutral"

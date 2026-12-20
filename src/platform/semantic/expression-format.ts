@@ -2,6 +2,7 @@ import { canonicalExpressionDecimal, checkExpressionShape } from 'bedrock/expres
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, jsonValueNestingExceeds, type Diagnostic, type JsonObject } from '../../domain/validation'
+import type { CheckScope } from './grades'
 import { lifecycleCompiledName } from './lifecycle-elements'
 import { compiledNamesToIds, NOUN_TYPE_INVALID, storedUnitIssue, validateNounType, type StoredScalarType } from './noun-type'
 
@@ -276,8 +277,9 @@ export function inlineEnumValues(expression: unknown): readonly Readonly<{ id: s
 
 /**
  * 檢查存放的 `expression`（不讀其他資源）。回傳的診斷是空的就通過；閉包在這條 Rule 裡的型別檢查另外做（`expression-compile.ts`）。
+ * `scope` 是 `'storage'` 時公式型別自己矛盾的 B 級不列（`grades.ts`，D472）。
  */
-export function validateRuleExpression(value: unknown, path = '/expression'): readonly Diagnostic[] {
+export function validateRuleExpression(value: unknown, path = '/expression', scope: CheckScope = 'all'): readonly Diagnostic[] {
 	const issues: Diagnostic[] = []
 	if (!isRecord(value)) return [{ code: EXPRESSION_INVALID, path, message: 'expression is an object { formulas?, predicates?, properties? }, each keyed by element ID (11 §2).' }]
 	for (const key of Object.keys(value)) {
@@ -330,7 +332,7 @@ export function validateRuleExpression(value: unknown, path = '/expression'): re
 				continue
 			}
 			if (kind === 'formula') {
-				formulaType(element.type, jsonPointer(elementAt, 'type'), issues, claim)
+				formulaType(element.type, jsonPointer(elementAt, 'type'), issues, claim, scope)
 				if (!Object.hasOwn(element, 'expression')) issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(elementAt, 'expression'), message: 'expression is required: the formula\'s expression (11 §2).' })
 				else shape(walkNode(element.expression, jsonPointer(elementAt, 'expression'), context), 'expression', jsonPointer(elementAt, 'expression'), issues)
 			}
@@ -403,7 +405,7 @@ function validateProperties(map: unknown, at: string, issues: Diagnostic[], clai
 }
 
 /** 公式的型別：純量型別（直接寫的 enum 的值是帶 ID 的元素），或 `{ noun: <名詞 ID> }`。 */
-function formulaType(value: unknown, path: string, issues: Diagnostic[], claim: (id: string, at: string) => void): void {
+function formulaType(value: unknown, path: string, issues: Diagnostic[], claim: (id: string, at: string) => void, scope: CheckScope): void {
 	if (isRecord(value) && Object.hasOwn(value, 'noun')) {
 		if (Object.keys(value).length !== 1) issues.push({ code: EXPRESSION_INVALID, path, message: 'A type taken from a noun is { noun: <noun ID> } alone (11 §2).' })
 		else if (!isUuidV7(value.noun)) issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, 'noun'), message: 'noun is the internal ID (a lowercase UUIDv7) of a scalar noun (D324).' })
@@ -413,7 +415,7 @@ function formulaType(value: unknown, path: string, issues: Diagnostic[], claim: 
 		issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, 'type'), message: 'A formula has a scalar type: boolean, integer, decimal, money or enum (11 §2).' })
 		return
 	}
-	for (const issue of validateNounType(value, path)) issues.push({ ...issue, code: issue.code === NOUN_TYPE_INVALID ? EXPRESSION_INVALID : issue.code })
+	for (const issue of validateNounType(value, path, scope)) issues.push({ ...issue, code: issue.code === NOUN_TYPE_INVALID ? EXPRESSION_INVALID : issue.code })
 	if (isRecord(value) && value.type === 'enum' && Array.isArray(value.values)) {
 		for (const [index, item] of value.values.entries()) if (isRecord(item) && isUuidV7(item.id)) claim(item.id, `${path}/values/${index}`)
 	}

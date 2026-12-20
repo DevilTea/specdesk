@@ -1,9 +1,11 @@
 import type { Diagnostic, JsonObject } from '../../domain/validation'
 import { isRecord } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource } from '../derived-index/index'
+import { diagnosticMatchKeyIn } from '../derived-index/validate'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { pinDigestOf, type ImpactPolicy } from '../impact/semantic-diff'
-import { computeCoverage, type CoverageDecision, type CoverageEvidence, type CoverageRowStatus, type EvidenceLevel } from '../semantic/coverage'
+import { computeCoverage, exampleTargetGaps, type CoverageDecision, type CoverageEvidence, type CoverageReport, type CoverageRowStatus, type EvidenceLevel } from '../semantic/coverage'
+import type { CoverageGapKind } from '../workspace/settings'
 import { summarizeNormalization, type NormalizationSummary } from '../semantic/normalization'
 import { FragmentDisplay } from '../semantic/fragment-display'
 import { checkDecisionTable, type DecisionTableAnalysisView, type DecisionTableFinding } from '../semantic/decision-table-check'
@@ -213,8 +215,15 @@ export type HandoffInput = Readonly<{
 	expansion?: HandoffExpansion
 	/** 錨定在這些 ID 上的留言串（資料庫和歸檔的）。 */
 	threads: (anchorIds: readonly string[]) => Promise<readonly HandoffThread[]>
-	/** Workspace 設定「覆蓋缺口是否擋 G2」（D90）；預設不擋。 */
+	/** Workspace 設定「測試依據的覆蓋缺口是否擋 G2」（D90）；預設不擋。`blockingCoverageGaps` 列了 `testBasis` 時也擋。 */
 	gapsBlock?: boolean
+	/**
+	 * Workspace 設定 `handoff.blockingCoverageGaps`（20 §2〔共識：D472〕）：擋 G2 的覆蓋缺口種類。`testBasis` 讓測試依據的缺口擋；`exampleTargets` 讓 D455 的目標缺口
+	 * 列進 `readiness.blocking`（沒有列時它們只在覆蓋報告裡，不進 `readiness`）。其他種類之後的階段才有缺口。
+	 */
+	blockingCoverageGaps?: ReadonlySet<CoverageGapKind>
+	/** 來源上的 Workspace 設定讀不到或不合法時，讀到的狀態（D483 (4)；`readiness` 多一項提醒，覆蓋缺口照預設）。 */
+	settingsUnreadable?: string
 	/**
 	 * 來源是變更集時：變更集的 base（目標分支同步到的 commit）和它的索引，`readiness` 照它標出 base 上就有的項目（D459）；讀不到時是 null。
 	 * 來源是長期分支時不給。
@@ -391,8 +400,10 @@ async function assemble(input: HandoffInput): Promise<HandoffContext> {
 	// 給了 `materials` 時也照沒有篩過的 `pinned` 找：同一條 Rule 的覆蓋、`decisions` 和 `readiness` 不隨選了哪些材料改變（D461）。
 	const threads = await input.threads([...new Set([...handoffAnchorIds(whole), ...definitionHolders])].sort())
 
-	const coverageInput = { policy: input.policy, source, threads, lifecycles: new Set(expansion.lifecycles.map(lifecycle => lifecycle.id)), skipAnchors: definitionHolders, gapsBlock: input.gapsBlock === true }
+	const coverageInput = { policy: input.policy, source, threads, lifecycles: new Set(expansion.lifecycles.map(lifecycle => lifecycle.id)), skipAnchors: definitionHolders, gapsBlock: input.gapsBlock === true || input.blockingCoverageGaps?.has('testBasis') === true }
 	const coverage = await coverageWithDecisions({ index, ...coverageInput })
+	// D455 的目標缺口設定成擋 G2 時（D472）才列進 `readiness`；base 上也照同樣的規則算，`preExisting` 才比得出來（D459）。
+	const withTargetGaps = (report: Awaited<ReturnType<typeof coverageWithDecisions>>): Pick<CoverageReport, 'gaps' | 'findings'> => input.blockingCoverageGaps?.has('exampleTargets') === true ? { gaps: [...report.gaps, ...exampleTargetGaps(report.rows, true)], findings: report.findings } : report
 	const rows = new Map(coverage.rows.map(row => [row.nodeId, row]))
 
 	const titleOf = (kind: string, id: string): string => {
@@ -462,13 +473,15 @@ async function assemble(input: HandoffInput): Promise<HandoffContext> {
 		? undefined
 		: input.base === null
 			? null
-			: await Promise.all([validationOf(input.base.index), coverageWithDecisions({ index: input.base.index, ...coverageInput })]).then(([baseDiagnostics, baseCoverage]) => ({ commit: input.base!.commit, diagnostics: baseDiagnostics, coverage: baseCoverage }))
+			: await Promise.all([validationOf(input.base.index), coverageWithDecisions({ index: input.base.index, ...coverageInput })]).then(([baseDiagnostics, baseCoverage]) => ({ commit: input.base!.commit, diagnostics: baseDiagnostics, coverage: withTargetGaps(baseCoverage), matchKey: diagnosticMatchKeyIn(input.base!.index) }))
 	const { readiness, unresolved, decisions } = computeHandoffReadiness({
 		source,
 		expansion,
 		pinned: whole,
 		diagnostics,
-		coverage,
+		diagnosticMatchKey: diagnosticMatchKeyIn(index),
+		...(input.settingsUnreadable === undefined ? {} : { settingsUnreadable: input.settingsUnreadable }),
+		coverage: withTargetGaps(coverage),
 		threads,
 		waivers: { evaluator: waiverEvaluator(index, input.policy), contradictions: knownContradictionsIn(diagnostics) },
 		...(base === undefined ? {} : { base }),

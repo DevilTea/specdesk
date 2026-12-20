@@ -60,6 +60,11 @@ export const COUNTED_WRITE_TOOLS: ReadonlySet<string> = new Set([
  *
  * 這是允許清單：只有 `counted` 的代碼才算，表上沒有的代碼一律不算。`tests/rejection-counts.test.ts` 檢查每個服務的錯誤代碼表
  * （`*_ERROR_HTTP_STATUS`）的每個代碼都在這裡分過類，新增代碼時一定要決定算不算。
+ *
+ * 問題的分級（21 §4〔共識：D472〕）之後寫入只拒絕 A 級（無法存放）。頂層代碼沒有變：`semantic.invalid_node` 等照樣只在內容不能存時出現，所以照樣是
+ * `counted`；B 級的診斷碼（{@link RETIRED_WRITE_DIAGNOSTICS}）不再出現在寫入被拒的回應裡，改由 validate 報、擋 merge。merge 和分支合併多了一項限制
+ * （`merge.new_contradiction`、`branch_merge.new_contradiction`，C 級的新已知矛盾），是 `merge.restrictions`、`branch_merge.restrictions` 底下的診斷碼，
+ * 是規則造成的拒絕，照樣算。
  */
 export type RejectionCodeRule = 'counted' | 'permission' | 'input' | 'not_found' | 'state' | 'transient' | 'read'
 
@@ -161,6 +166,19 @@ export const NON_CONTENT_DIAGNOSTIC_RULES: Readonly<Record<string, Exclude<Rejec
 	'topic.unreadable_resource': 'state',
 	'topic.unreadable_folder': 'state',
 })
+
+/**
+ * D472 之後不再讓寫入被拒的診斷碼（B 級的資料不一致、D 級的未完成；只列整個診斷碼都不再拒絕的，A、B 兩級共用的診斷碼不在這裡）。報表裡這些
+ * `detail` 只會出現在這次修改之前的日期（或回填的資料）；比較前後的統計時要知道這一點。`tests/severity-grading.test.ts` 檢查它們不在
+ * {@link NON_CONTENT_DIAGNOSTIC_RULES}（舊的計數照樣是內容的問題）。
+ */
+export const RETIRED_WRITE_DIAGNOSTICS: ReadonlySet<string> = new Set([
+	'semantic.relation_target_kind',
+	'semantic.constrains_own_parent',
+	'semantic.constrains_self',
+	'semantic.decision_table_guard_unanchored',
+	'lifecycle.unused_event',
+])
 
 /** 各組的代碼族：報表照頂層代碼分組，算不算還要看 {@link REJECTION_CODE_RULES}。 */
 const FAMILIES: Readonly<Record<RejectionOperation, readonly string[]>> = Object.freeze({

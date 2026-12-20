@@ -20,6 +20,7 @@ import {
 } from '../src/platform/semantic/nodes'
 import { SemanticValidationError } from '../src/platform/semantic/schema'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
+import { validate } from './support/expressions'
 import { makeStorageProject, NOTES } from './support/storage-project'
 
 // 驗收依據（P1-01、F-01、F-06，docs/plan/phase-1.md）：「~~步驟順序不合法~~（F-06 (1)：D331 之後是三段步驟，`when`、`then` 至少一步）、
@@ -56,6 +57,14 @@ async function refusal(promise: Promise<unknown>): Promise<SemanticValidationErr
 		throw error
 	}
 	throw new Error('expected a SemanticValidationError')
+}
+
+/**
+ * validate 報的 B 級診斷（21 §4〔共識：D472〕：寫入不擋，validate 報 error、擋 merge）：`[code, node, path, level]`，只留 `codes` 裡的代碼。
+ * 關係的目標種類不對是 `validation.target_kind`（存放的順序，排序之後），`constrains` 指向自己或自己的 Feature 是 `semantic.constrains_*`。
+ */
+async function inconsistencies(engine: FileNativePersistence, codes: readonly string[] = ['validation.target_kind', 'semantic.constrains_own_parent', 'semantic.constrains_self']): Promise<readonly (readonly [string, string, string, string])[]> {
+	return (await validate(engine)).filter(item => codes.includes(item.code)).map(item => [item.code, item.node ?? '', item.path, item.level] as const)
 }
 
 const story = (motivates: readonly string[], extra: Partial<SemanticInput['story']> = {}): SemanticInput['story'] => ({ title: '撰寫規格', actor: 'PM', goal: '寫下需求', value: '團隊有共同的依據', motivates, ...extra })
@@ -196,8 +205,9 @@ describe('semantic node storage (11 §2, 20 §2, D57, D59, D134, D321)', () => {
 		const sc = await createSemanticNode(engine, 'scenario', scenario([f.id], { notes: 'Scenario 的備註' }))
 		expect((await readSemanticNode(engine, 'story', s.id))!.data.notes).toBe('Story 的備註')
 		expect((await readSemanticNode(engine, 'scenario', sc.id))!.data.notes).toBe('Scenario 的備註')
-		// Rule 的 derivedFrom 只能指向主題（21 §3），種類不對在寫入時拒絕（11 §2、D250）。
-		expect((await refusal(createSemanticNode(engine, 'rule', rule(f.id, { derivedFrom: [f.id] })))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/derivedFrom/0' })])
+		// Rule 的 derivedFrom 只能指向主題（21 §3）；種類不對是 B 級，寫入不擋，validate 報 error（21 §4，D472）。
+		const wrong = await createSemanticNode(engine, 'rule', rule(f.id, { derivedFrom: [f.id] }))
+		expect(await inconsistencies(engine)).toEqual([['validation.target_kind', wrong.id, '/derivedFrom/0', 'error']])
 	})
 
 	it('reports diagnostics when reading a file changed around the service', async () => {
@@ -264,7 +274,7 @@ describe('Scenario steps are three sections: given, when, then (F-06 acceptance 
 	})
 })
 
-describe('relation targets are checked at write time (11 §2, 21 §3–§4, D110, D250, D336)', () => {
+describe('relation targets: the kind and self are B, written and reported by validate (11 §2, 21 §3–§4, D110, D250, D336, D472)', () => {
 	it('accepts the allowed target kinds of motivates, demonstrates and constrains (F-01 acceptance 10)', async () => {
 		const { engine } = await openEngine()
 		const g = await graph(engine)
@@ -275,52 +285,60 @@ describe('relation targets are checked at write time (11 §2, 21 §3–§4, D110
 		await createSemanticNode(engine, 'story', story([g.featureId]))
 	})
 
-	it('refuses a Rule whose constrains names its own Feature, at write time (11 §2〔推得：D336〕)', async () => {
+	it('writes a Rule whose constrains names its own Feature; validate reports it as an error (11 §2〔推得：D336〕, 21 §4 B, D472)', async () => {
 		const { engine } = await openEngine()
 		const g = await graph(engine)
-		const error = await refusal(createSemanticNode(engine, 'rule', rule(g.featureId, { constrains: [g.otherFeatureId, g.featureId] })))
-		expect(error.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.constrains_own_parent', '/constrains/1']])
+		const created = await createSemanticNode(engine, 'rule', rule(g.featureId, { constrains: [g.otherFeatureId, g.featureId] }))
 		const current = (await readSemanticNode(engine, 'rule', g.ruleId))!
-		expect((await refusal(updateSemanticNode(engine, 'rule', { id: g.ruleId, expectedRevision: current.revision, data: { statement: [{ text: 'X' }], constrains: [g.featureId] } }))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.constrains_own_parent', path: '/constrains/0' })])
-		// 直接用儲存引擎寫也一樣（內容本身就看得出來）。
-		expect((await refusal(engine.collection('rule').create({ parent: g.featureId, rank: 'a2', statement: [{ text: 'X' }], constrains: [g.featureId] }))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.constrains_own_parent' })])
+		expect((await updateSemanticNode(engine, 'rule', { id: g.ruleId, expectedRevision: current.revision, data: { statement: [{ text: 'X' }], constrains: [g.featureId] } })).ok).toBe(true)
+		// 直接用儲存引擎寫也一樣：寫入只檢查 A 級。
+		const direct = await engine.collection('rule').create({ parent: g.featureId, rank: 'a2', statement: [{ text: 'X' }], constrains: [g.featureId] })
+		// 存放的 constrains 排過序；位置是存放的位置。
+		expect(new Set(await inconsistencies(engine))).toEqual(new Set([
+			['semantic.constrains_own_parent', created.id, `/constrains/${[g.otherFeatureId, g.featureId].sort().indexOf(g.featureId)}`, 'error'],
+			['semantic.constrains_own_parent', g.ruleId, '/constrains/0', 'error'],
+			['semantic.constrains_own_parent', direct.id, '/constrains/0', 'error'],
+		]))
 	})
 
 	it('refuses a target that exists but has a kind the relation does not allow', async () => {
 		const { engine } = await openEngine()
 		const g = await graph(engine)
 		const sc = await createSemanticNode(engine, 'scenario', scenario([g.ruleId]))
-		const note = await engine.collection('note').create({ title: '語意以外的資源' })
+		// 語意以外的資源：用產品的主題（衍生索引認得的種類；測試用的 `note` 集合不在索引裡，會變成目標不存在）。
+		const note = await engine.collection('topic').create({ title: '語意以外的資源', status: 'active' })
 		const cases: readonly [string, Promise<unknown>, string, string][] = [
 			['story motivates a rule', createSemanticNode(engine, 'story', story([g.ruleId])), '/motivates/0', 'rule'],
 			['story motivates a story', createSemanticNode(engine, 'story', story([g.storyId])), '/motivates/0', 'story'],
 			['story motivates a scenario', createSemanticNode(engine, 'story', story([sc.id])), '/motivates/0', 'scenario'],
 			['scenario demonstrates a story', createSemanticNode(engine, 'scenario', scenario([g.storyId])), '/demonstrates/0', 'story'],
 			['scenario demonstrates a scenario', createSemanticNode(engine, 'scenario', scenario([sc.id])), '/demonstrates/0', 'scenario'],
-			['scenario demonstrates a non-semantic resource', createSemanticNode(engine, 'scenario', scenario([note.id])), '/demonstrates/0', 'note'],
+			['scenario demonstrates a non-semantic resource', createSemanticNode(engine, 'scenario', scenario([note.id])), '/demonstrates/0', 'topic'],
 			['rule constrains a story', createSemanticNode(engine, 'rule', rule(g.featureId, { constrains: [g.storyId] })), '/constrains/0', 'story'],
 			['rule constrains a scenario', createSemanticNode(engine, 'rule', rule(g.featureId, { constrains: [sc.id] })), '/constrains/0', 'scenario'],
 		]
-		// 每個嘗試一建立就開始跑，先接住拒絕，下面逐一檢查，不留下未處理的 rejection（時序不定，CI 上才出現）。
-		for (const [, attempt] of cases) attempt.catch(() => undefined)
-		for (const [label, attempt, path, kind] of cases) {
-			const error = await refusal(attempt)
-			expect(error.diagnostics, label).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path })])
-			expect(error.diagnostics[0]!.message, label).toContain(`cannot target a ${kind}`)
+		// 寫入不擋（B 級，D472）：每一筆都寫進去，validate 對每一筆報一個種類不對的 error。
+		const written = await Promise.all(cases.map(([, attempt]) => attempt as Promise<{ id: string }>))
+		const found = await validate(engine)
+		for (const [position, [label, , path, kind]] of cases.entries()) {
+			const diagnostics = found.filter(item => item.node === written[position]!.id && item.code === 'validation.target_kind')
+			expect(diagnostics.map(item => [item.path, item.level]), label).toEqual([[path, 'error']])
+			expect(diagnostics[0]!.message, label).toContain(`a ${kind};`)
 		}
-		expect((await listSemanticNodes(engine, 'story')).map(item => item.id)).toEqual([g.storyId])
-		expect((await listSemanticNodes(engine, 'scenario')).map(item => item.id)).toEqual([sc.id])
-		expect((await listSemanticNodes(engine, 'rule')).map(item => item.id)).toEqual([g.ruleId, g.otherRuleId])
+		expect(await listSemanticNodes(engine, 'story')).toHaveLength(4)
 	})
 
 	it('refuses a relation to the node itself, judged on the content being written', async () => {
 		const { engine } = await openEngine()
 		const g = await graph(engine)
 		const sc = await createSemanticNode(engine, 'scenario', scenario([g.ruleId]))
-		// Scenario 示範它自己。
-		const self = await refusal(updateSemanticNode(engine, 'scenario', { id: sc.id, expectedRevision: sc.revision, data: scenario([sc.id]) }))
-		expect(self.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/demonstrates/0' })])
-		expect((await readSemanticNode(engine, 'scenario', sc.id))!.revision).toBe(sc.revision)
+		// Scenario 示範它自己：寫入不擋，validate 報種類不對（21 §4 B，D472）。
+		expect((await updateSemanticNode(engine, 'scenario', { id: sc.id, expectedRevision: sc.revision, data: scenario([sc.id]) })).ok).toBe(true)
+		expect(await inconsistencies(engine)).toEqual([['validation.target_kind', sc.id, '/demonstrates/0', 'error']])
+		// Rule 的 constrains 指向自己：`semantic.constrains_self`，validate 才看得到 Rule 自己的 ID。
+		const current = (await readSemanticNode(engine, 'rule', g.otherRuleId))!
+		expect((await updateSemanticNode(engine, 'rule', { id: g.otherRuleId, expectedRevision: current.revision, data: { statement: [{ text: 'X' }], constrains: [g.otherRuleId] } })).ok).toBe(true)
+		expect(await inconsistencies(engine, ['semantic.constrains_self'])).toEqual([['semantic.constrains_self', g.otherRuleId, '/constrains/0', 'error']])
 	})
 
 	it('accepts a target that does not exist or is soft-deleted (D110: diagnostics later, not a write refusal), but still checks a soft-deleted target\'s kind', async () => {
@@ -330,13 +348,17 @@ describe('relation targets are checked at write time (11 §2, 21 §3–§4, D110
 		await createSemanticNode(engine, 'scenario', scenario([missingId(), g.ruleId]))
 		const f = (await readSemanticNode(engine, 'feature', g.featureId))!
 		expect((await deleteSemanticNode(engine, 'feature', { id: f.id, expectedRevision: f.revision })).ok).toBe(true)
-		// 已軟刪除的 Feature 和它的 Rule 仍然存在：種類對就接受，種類不對照樣拒絕（D58）。
+		// 已軟刪除的 Feature 和它的 Rule 仍然存在：種類照樣檢查（D58），種類不對是 validate 的 error（21 §4 B，D472）。
 		await createSemanticNode(engine, 'story', story([g.featureId]))
 		await createSemanticNode(engine, 'scenario', scenario([g.ruleId]))
-		expect((await refusal(createSemanticNode(engine, 'story', story([g.ruleId])))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind' })])
+		const wrongRule = await createSemanticNode(engine, 'story', story([g.ruleId]))
 		const s = (await readSemanticNode(engine, 'story', g.storyId))!
 		expect((await deleteSemanticNode(engine, 'story', { id: s.id, expectedRevision: s.revision })).ok).toBe(true)
-		expect((await refusal(createSemanticNode(engine, 'scenario', scenario([g.storyId])))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind' })])
+		const wrongStory = await createSemanticNode(engine, 'scenario', scenario([g.storyId]))
+		expect(new Set(await inconsistencies(engine))).toEqual(new Set([
+			['validation.target_kind', wrongRule.id, '/motivates/0', 'error'],
+			['validation.target_kind', wrongStory.id, '/demonstrates/0', 'error'],
+		]))
 	})
 
 	it('writes a Rule whose parent does not exist or is not a Feature: the parent is a structural reference checked by validate (11 §2〔推得：D110、D321〕)', async () => {
@@ -377,7 +399,7 @@ describe('relation targets are checked at write time (11 §2, 21 §3–§4, D110
 		}
 	})
 
-	it('sees operations earlier in the same batch when it checks a target kind, and writes nothing when one is refused', async () => {
+	it('writes a batch whose relation names a node created earlier in it with the wrong kind; validate reports it', async () => {
 		// 固定的 ID 產生器：先算出同一批第一個操作會拿到的 ID。
 		const source = { now: () => 1_700_000_000_000, random: (bytes: Uint8Array) => { bytes.fill(7) } }
 		const ids = createUuidV7Generator(source)
@@ -388,13 +410,12 @@ describe('relation targets are checked at write time (11 §2, 21 §3–§4, D110
 			{ action: 'create', kind: 'story', data: story([missingId()]) as unknown as JsonObject },
 			{ action: 'create', kind: 'scenario', data: scenario([storyId]) as unknown as JsonObject },
 		])
-		const error = await refusal(result)
-		expect(error.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/demonstrates/0' })])
-		expect(await listSemanticNodes(engine, 'story', { includeDeleted: true })).toEqual([])
-		expect(await listSemanticNodes(engine, 'scenario', { includeDeleted: true })).toEqual([])
+		await result
+		const [scenarioNode] = await listSemanticNodes(engine, 'scenario')
+		expect(await inconsistencies(engine)).toEqual([['validation.target_kind', scenarioNode!.id, '/demonstrates/0', 'error']])
 	})
 
-	it('checks the kind of the relations a write adds, not the ones the stored version already had (11 §2〔推得：D110、D250〕)', async () => {
+	it('reports a wrong kind whether it was already stored or added by this write (11 §2〔推得：D110、D250〕, D472)', async () => {
 		const { engine, root } = await openEngine()
 		const g = await graph(engine)
 		// 繞過服務把 Rule 的 constrains 改成指向一個 Story。
@@ -403,13 +424,17 @@ describe('relation targets are checked at write time (11 §2, 21 §3–§4, D110
 		const stored = JSON.parse(await readFile(path, 'utf8')) as JsonObject
 		await writeFile(path, `${JSON.stringify({ ...stored, constrains: [g.storyId] }, null, 2)}\n`)
 		const current = (await readSemanticNode(engine, 'rule', r.id))!
-		// 原本就在的關係不擋改寫；這次新加的、種類不對的關係照樣拒絕。
+		// 原本就在的關係和這次新加的種類不對的關係都不擋寫入，validate 都報（21 §4 B，D472）。
 		const kept = await updateSemanticNode(engine, 'rule', { id: r.id, expectedRevision: current.revision, data: { statement: [{ text: '改過' }], constrains: [g.storyId] } })
 		expect(kept.ok).toBe(true)
 		const revision = kept.ok ? kept.revision : current.revision
 		const sc = await createSemanticNode(engine, 'scenario', scenario([g.ruleId]))
-		const added = await refusal(updateSemanticNode(engine, 'rule', { id: r.id, expectedRevision: revision, data: { statement: [{ text: '改過' }], constrains: [g.storyId, sc.id] } }))
-		expect(added.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/constrains/1' })])
+		expect((await updateSemanticNode(engine, 'rule', { id: r.id, expectedRevision: revision, data: { statement: [{ text: '改過' }], constrains: [g.storyId, sc.id] } })).ok).toBe(true)
+		const stored2 = [g.storyId, sc.id].sort()
+		expect(new Set(await inconsistencies(engine))).toEqual(new Set([
+			['validation.target_kind', r.id, `/constrains/${stored2.indexOf(g.storyId)}`, 'error'],
+			['validation.target_kind', r.id, `/constrains/${stored2.indexOf(sc.id)}`, 'error'],
+		]))
 	})
 })
 
@@ -470,15 +495,18 @@ describe('semantic writes follow revision CAS (20 §7, D134)', () => {
 })
 
 describe('diagnostic paths point at what the caller wrote (11 §2, D250)', () => {
-	it('reports relation errors at the caller\'s index, before relation targets are sorted', async () => {
+	it('reports duplicate relations at the caller\'s index, before relation targets are sorted; a wrong kind is reported by validate at the stored position', async () => {
 		const { engine } = await openEngine()
 		const g = await graph(engine)
 		// UUIDv7 依建立順序遞增：Story 的 ID 比 Feature 的大，排序之後順序相反。
 		expect(g.storyId > g.featureId && g.storyId > g.ruleId).toBe(true)
-		// 種類錯誤（儲存引擎回報、換回排序前的位置）：服務函式和直接用儲存引擎寫都指向呼叫端的第 0 個。
-		expect((await refusal(createSemanticNode(engine, 'story', story([g.storyId, g.featureId])))).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.relation_target_kind', '/motivates/0']])
-		expect((await refusal(engine.collection('story').create({ ...story([g.storyId, g.featureId]) } as unknown as JsonObject))).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.relation_target_kind', '/motivates/0']])
-		expect((await refusal(createSemanticNode(engine, 'rule', rule(g.otherFeatureId, { constrains: [g.storyId, g.ruleId] })))).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.relation_target_kind', '/constrains/0']])
+		// 種類錯誤是 B 級（D472）：寫入不擋，validate 報在存放的位置（排序之後，Story 在後面）。
+		const a = await createSemanticNode(engine, 'story', story([g.storyId, g.featureId]))
+		const b = await createSemanticNode(engine, 'rule', rule(g.otherFeatureId, { constrains: [g.storyId, g.ruleId] }))
+		expect(new Set(await inconsistencies(engine))).toEqual(new Set([
+			['validation.target_kind', a.id, '/motivates/1', 'error'],
+			['validation.target_kind', b.id, '/constrains/1', 'error'],
+		]))
 		// 重複（排序之前檢查）：第二次出現的位置，排序之後它會在別的位置。
 		expect((await refusal(createSemanticNode(engine, 'scenario', scenario([g.ruleId, g.ruleId, g.featureId])))).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.duplicate_relation', '/demonstrates/1']])
 		// 寫進去的內容仍然排序。
@@ -504,14 +532,15 @@ describe('Rules are soft-deleted like any resource (D58, D321)', () => {
 		expect((await rulesOf(engine, g.featureId)).map(item => item.id)).toEqual([g.ruleId, g.otherRuleId])
 	})
 
-	it('accepts a relation to a deleted Rule when the kind is allowed, and refuses it when it is not (D110, D250)', async () => {
+	it('accepts a relation to a deleted Rule; a wrong kind is written and reported by validate (D110, D250, D472)', async () => {
 		const { engine } = await openEngine()
 		const g = await graph(engine)
 		const current = (await readSemanticNode(engine, 'rule', g.ruleId))!
 		expect((await deleteSemanticNode(engine, 'rule', { id: g.ruleId, expectedRevision: current.revision })).ok).toBe(true)
 		await createSemanticNode(engine, 'scenario', scenario([g.ruleId]))
 		await createSemanticNode(engine, 'rule', rule(g.otherFeatureId, { constrains: [g.ruleId] }))
-		expect((await refusal(createSemanticNode(engine, 'story', story([g.ruleId])))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/motivates/0' })])
+		const wrong = await createSemanticNode(engine, 'story', story([g.ruleId]))
+		expect(await inconsistencies(engine)).toEqual([['validation.target_kind', wrong.id, '/motivates/0', 'error']])
 	})
 
 	it('runs a collection\'s validate on create and update only, not on soft delete or restore', async () => {
