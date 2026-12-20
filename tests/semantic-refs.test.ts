@@ -13,6 +13,7 @@ import { expandHandoffScope } from '../src/platform/handoff/expansion'
 import { pinHandoff } from '../src/platform/handoff/pinned'
 import { computeImpact } from '../src/platform/impact/impact'
 import type { SemanticOperation } from '../src/platform/semantic/batch'
+import { prepareEvaluation } from '../src/platform/semantic/expression-compile'
 import { evaluateInIndex, ruleDefinitionViews, rulePropertyViews } from '../src/platform/semantic/expression-reads'
 import { exportGherkin } from '../src/platform/semantic/gherkin'
 import { indexWorld } from '../src/platform/semantic/index-contributors'
@@ -266,6 +267,23 @@ describe('no nested quantifiers, and nouns computed by a definition in the per-i
 		expect(await at({ predicates: { p: { predicate: { op: 'forall', list: 'views', holds: { op: 'gt', args: [{ op: 'count', list: 'widgets' }, integer('0')] } } } } })).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/predicates/p/predicate/holds/args/0']])
 		// 每一筆裡直接寫具名的 Predicate。
 		expect(await at({ predicates: { q: { predicate: { op: 'gt', args: [{ op: 'count', list: 'widgets' }, integer('0')] } }, p: { predicate: { op: 'forall', list: 'views', holds: { predicate: 'q' } } } } })).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/predicates/p/predicate/holds']])
+	})
+
+	it('records a read of the predicate itself when a per-item part reads a noun it computes (D455 trace)', async () => {
+		const { engine, ids } = await workspace([rule('tmp:d', { predicates: { manyWidgets: { predicate: { op: 'gt', args: [{ op: 'count', list: 'widgets' }, integer('1')] } } } })])
+		await write(engine, [{ op: 'create', kind: 'noun', data: { ...noun('many', { type: 'boolean' }), definedBy: { predicate: 'manyWidgets' } } }])
+		const many = { op: 'eq', args: [{ noun: 'many' }, { literal: { type: 'boolean', value: true } }] }
+		const more = await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:c', data: { parent: ids['tmp:f']!, statement: 'x。', expression: { formulas: { countedWhenMany: { type: { type: 'integer', min: '0', max: '3' }, expression: { op: 'count', list: 'widgets', where: many } } } } as unknown as JsonObject } }])
+		const world = indexWorld(await indexOf(engine))
+		const counted = world.definitionsOf(more.aliases['tmp:c']!)[0]!.id
+		const predicate = world.definitionsOf(ids['tmp:d']!)[0]!.id
+		const prepared = prepareEvaluation(world, [counted], { reads: true })
+		if (!prepared.ok) throw new Error(JSON.stringify(prepared.diagnostics))
+		const outcome = prepared.evaluate({ [ids['tmp:widgets']!]: [{ view: '1', size: '7' }, { view: '2', size: '1' }] })
+		if (!outcome.ok) throw new Error(JSON.stringify(outcome.diagnostics))
+		// 每一筆裡讀的名詞編譯成隱藏公式；讀它記成讀它換成的 Predicate，隱藏公式的名稱不出現。
+		expect(outcome.reads).toEqual([{ from: counted, to: predicate }])
+		expect(JSON.stringify(outcome)).not.toContain('predicateNoun')
 	})
 
 	it('reads a noun computed by a predicate in every per-item part, like a noun computed by a formula', async () => {
