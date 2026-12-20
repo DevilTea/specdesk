@@ -19,6 +19,7 @@ import { indexWorld } from '../src/platform/semantic/index-contributors'
 import { clearNameCache } from '../src/platform/semantic/names'
 import { NOUN_TYPE_INVALID } from '../src/platform/semantic/noun-type'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
+import { CHECK_LIMITS_DEFAULT, setCheckLimits } from '../src/platform/semantic/check-limits'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { expressionWorkspace, indexOf, refusal, stored, validate, write } from './support/expressions'
@@ -39,6 +40,7 @@ afterEach(async () => {
 	clearDerivedIndexCache()
 	clearFocusedCache()
 	clearNameCache()
+	setCheckLimits(undefined)
 })
 
 const newId = createUuidV7Generator()
@@ -110,7 +112,6 @@ describe('identity and ref fields (acceptance 1; 11 §2, D467 (2), D472)', () =>
 		const { engine, ids } = await workspace()
 		const list = (type: unknown) => [{ op: 'create', kind: 'noun', data: noun('bad', type) }] as SemanticOperation[]
 		expect(await refusal(write(engine, list({ type: 'list', identity: 'nope', fields: [{ key: 'a', type: { type: 'text' } }] })))).toEqual([[NOUN_TYPE_INVALID, '/operations/0/data/type/identity']])
-		expect(await refusal(write(engine, list({ type: 'list', identity: 'a', fields: [{ key: 'a', type: { type: 'decimal', scale: 2 } }] })))).toEqual([[NOUN_TYPE_INVALID, '/operations/0/data/type/identity']])
 		expect(await refusal(write(engine, list({ type: 'list', fields: [{ key: 'a', type: { type: 'ref', list: ids['tmp:apps'], extra: 1 } }] })))).toEqual([[NOUN_TYPE_INVALID, '/operations/0/data/type/fields/0/type/extra']])
 		expect(await refusal(write(engine, list({ type: 'ref', list: ids['tmp:apps'] })))).toEqual([[NOUN_TYPE_INVALID, '/operations/0/data/type/type']])
 		expect(await refusal(write(engine, list({ type: 'list', fields: [{ key: 'a', type: { type: 'ref', list: 'noSuchList' } }] })))).toEqual([['semantic.ref_key_unresolved', '/operations/0/data/type/fields/0/type/list']])
@@ -138,6 +139,40 @@ describe('identity and ref fields (acceptance 1; 11 §2, D467 (2), D472)', () =>
 		const after = await validate(engine)
 		expect(codes(after.filter(item => item.node === ids['tmp:views']), 'noun.ref')).toEqual([['warning', 'noun.ref_deleted', '/type/fields/1/type/list']])
 		expect(indexWorld(await indexOf(engine)).noun(ids['tmp:widgets']!)?.type).toBeDefined()
+	})
+})
+
+describe('an identity field of the wrong type (B; 11 §2, D467 (2), D472)', () => {
+	it('accepts it on write, reports noun.identity_type, treats the list as having no identity and reports the refs to it', async () => {
+		const { engine, ids } = await workspace()
+		const viewsType = (await stored(engine, 'noun', ids['tmp:views']!)).type as StoredList
+		const revision = (await engine.collection('noun').read(ids['tmp:views']!))!.revision
+		// 識別欄位改指 ref 欄位 app（不是 text、integer、enum）：寫得進去。
+		await write(engine, [{ op: 'update', id: ids['tmp:views']!, data: { ...noun('views'), type: { ...viewsType, identity: fieldId(viewsType, 'app') } } } as SemanticOperation], { [ids['tmp:views']!]: revision })
+		expect(((await stored(engine, 'noun', ids['tmp:views']!)).type as StoredList).identity).toBe(fieldId(viewsType, 'app'))
+		const found = await validate(engine)
+		const views = found.filter(item => item.node === ids['tmp:views'])
+		expect(views.filter(item => item.code === 'noun.identity_type').map(item => [item.level, item.path])).toEqual([['error', '/type/identity']])
+		expect(blocksMerge(views.filter(item => item.code === 'noun.identity_type')).length).toBe(1)
+		// 指向它的 ref 照既有規則報 noun.ref_kind（沒有識別欄位）。
+		const ref = found.filter(item => item.node === ids['tmp:widgets'] && item.code.startsWith('noun.ref'))
+		expect(ref.map(item => [item.level, item.code, item.path])).toEqual([['error', 'noun.ref_kind', '/type/fields/0/type/list']])
+		expect(ref[0]!.message).toContain('has no identity')
+		// views 本身照樣有型別，只是沒有識別欄位；widgets 的 ref 解析不到，當成沒有型別。
+		const world = indexWorld(await indexOf(engine))
+		expect(world.noun(ids['tmp:views']!)?.type).toBeDefined()
+		expect(world.noun(ids['tmp:widgets']!)?.type).toBeUndefined()
+		// 讀 widgets 的公式、例子表、範例資料報「沒有型別」時指回根因（ref 指的 list 有問題）。
+		const note = 'a ref list or set of in it names a noun with a problem'
+		expect(found.filter(item => item.node === ids['tmp:r'] && item.code === 'expression.reference_kind').every(item => item.message.includes(note))).toBe(true)
+		expect(found.some(item => item.node === ids['tmp:r'] && item.code === 'expression.reference_kind')).toBe(true)
+		const fixture = (await engine.collection('fixture').create({ name: '元件', noun: ids['tmp:widgets']!, value: [{ view: '1', size: '1' }] })).id
+		const more = await write(engine, [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 's', given: ['元件'], when: ['檢查'], then: ['結果'], demonstrates: [ids['tmp:r']!], examples: { inputs: ['widgets'], expects: ['anyBig'], rows: [{ title: 'a', source: 'requirement', values: { widgets: [] }, expect: { anyBig: false } }] } } }])
+		const after = await validate(engine)
+		expect(after.filter(item => item.file === `fixtures/${fixture}.json`).map(item => [item.code, item.message.includes(note)])).toEqual([['fixture.noun_kind', true]])
+		expect(after.filter(item => item.node === more.aliases['tmp:s'] && item.code === 'example.column_kind').map(item => item.message.includes(note))).toEqual([true])
+		// 識別欄位指到不存在的欄位照舊是 A 級。
+		expect(await refusal(write(engine, [{ op: 'create', kind: 'noun', data: noun('bad', { type: 'list', identity: 'nope', fields: [{ key: 'a', type: { type: 'decimal', scale: 2 } }] }) }]))).toEqual([[NOUN_TYPE_INVALID, '/operations/0/data/type/identity']])
 	})
 })
 
@@ -197,6 +232,83 @@ describe('quantifiers, list counts and reading along refs (acceptance 2; 11 §2,
 		expect(check('tmp:bounded')).toMatchObject({ status: 'proved', level: 'proved' })
 		expect(check('tmp:unbounded')).toMatchObject({ status: 'sampled', level: 'sampled' })
 		expect(check('tmp:unbounded').text).toContain('Sampled, not proved (a list it reads has no maxItems, so no proof limit covers it)')
+	})
+
+	it('adds the sentence about lists to a proof over its limits only when the claim reads a list', async () => {
+		const property = { assume: { op: 'forall', list: 'widgets', holds: { op: 'lte', args: [{ field: 'size' }, integer('5')] } }, holds: { op: 'not', args: [{ op: 'exists', list: 'widgets', holds: { op: 'gt', args: [{ field: 'size' }, integer('5')] } }] } }
+		// 差的絕對值不是負的：要分兩個情況才證得出，情況上限 1 時超過上限。
+		const low = { noun: 'low' }
+		const high = { noun: 'high' }
+		const scalar = { assume: { op: 'lte', args: [low, integer('100')] }, holds: { op: 'gte', args: [{ op: 'if', condition: { op: 'lte', args: [low, high] }, then: { op: 'sub', args: [high, low] }, else: { op: 'sub', args: [low, high] } }, integer('0')] } }
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:low', data: noun('low', { type: 'integer', min: '0', max: '100' }) },
+			{ op: 'create', kind: 'noun', alias: 'tmp:high', data: noun('high', { type: 'integer', min: '0', max: '100' }) },
+			{ op: 'create', kind: 'rule', alias: 'tmp:lists', data: { parent: 'tmp:f', statement: '大小。', expression: { properties: { none: property } } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:scalars', data: { parent: 'tmp:f', statement: '高低。', expression: { properties: { ordered: scalar } } } },
+		])
+		setCheckLimits({ ...CHECK_LIMITS_DEFAULT, proofCases: 1 })
+		const world = indexWorld(await indexOf(engine))
+		const check = (rule: string) => rulePropertyViews(world, ids[rule]!)[0]!.checks!.find(item => item.claim === 'property')!.text
+		expect(check('tmp:lists')).toContain('Sampled, not proved (the proof went over its limits; with lists, only a few items per list are within them)')
+		expect(check('tmp:scalars')).toContain('Sampled, not proved (the proof went over its limits):')
+	})
+})
+
+describe('no nested quantifiers, and nouns computed by a definition in the per-item parts (D487 (2), D468)', () => {
+	const rule = (alias: string, expression: unknown): SemanticOperation => ({ op: 'create', kind: 'rule', alias, data: { parent: 'tmp:f', statement: 'x。', expression } as JsonObject })
+
+	it('refuses a quantifier inside a per-item part and a named predicate there on write', async () => {
+		const { engine, ids } = await workspace()
+		const at = (expression: unknown) => refusal(write(engine, [{ op: 'create', kind: 'rule', data: { parent: ids['tmp:f']!, statement: 'x。', expression } as JsonObject }]))
+		const size = { op: 'eq', args: [{ field: 'size' }, integer('1')] }
+		// forall 裡放 exists、forall 裡放 count：巢狀（NESTED_SUM）。
+		expect(await at({ predicates: { p: { predicate: { op: 'forall', list: 'views', holds: { op: 'exists', list: 'widgets', holds: size } } } } })).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/predicates/p/predicate/holds']])
+		expect(await at({ predicates: { p: { predicate: { op: 'forall', list: 'views', holds: { op: 'gt', args: [{ op: 'count', list: 'widgets' }, integer('0')] } } } } })).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/predicates/p/predicate/holds/args/0']])
+		// 每一筆裡直接寫具名的 Predicate。
+		expect(await at({ predicates: { q: { predicate: { op: 'gt', args: [{ op: 'count', list: 'widgets' }, integer('0')] } }, p: { predicate: { op: 'forall', list: 'views', holds: { predicate: 'q' } } } } })).toEqual([['semantic.expression_invalid', '/operations/0/data/expression/predicates/p/predicate/holds']])
+	})
+
+	it('reads a noun computed by a predicate in every per-item part, like a noun computed by a formula', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:perm', data: noun('perm', { type: 'enum', values: ['READ', 'WRITE'] }) },
+			{ op: 'create', kind: 'noun', alias: 'tmp:roles', data: noun('roles', { type: 'list', maxItems: 2, fields: [{ key: 'perms', type: { type: 'set', of: 'perm' } }] }) },
+			rule('tmp:d', { formulas: { widgetCount: { type: { type: 'integer', min: '0', max: '3' }, expression: { op: 'count', list: 'widgets' } } }, predicates: { hasWidgets: { predicate: { op: 'gt', args: [{ op: 'count', list: 'widgets' }, integer('0')] } } } }),
+		])
+		await write(engine, [
+			{ op: 'create', kind: 'noun', alias: 'tmp:wc', data: { ...noun('wc', { type: 'integer', min: '0', max: '3' }), definedBy: { formula: 'widgetCount' } } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:hw', data: { ...noun('hw', { type: 'boolean' }), definedBy: { predicate: 'hasWidgets' } } },
+		])
+		const hw = { op: 'eq', args: [{ noun: 'hw' }, { literal: { type: 'boolean', value: true } }] }
+		const wc = { op: 'gte', args: [{ noun: 'wc' }, integer('1')] }
+		const perms = (condition: unknown) => ({ op: 'if', condition, then: { field: 'perms' }, else: { literal: { type: 'set', values: [] } } })
+		const each = (condition: unknown, p: string) => ({
+			formulas: {
+				[`${p}Counted`]: { type: { type: 'integer', min: '0', max: '3' }, expression: { op: 'count', list: 'widgets', where: condition } },
+				[`${p}Summed`]: { type: { type: 'integer', min: '0', max: '27' }, expression: { op: 'sum', list: 'widgets', of: { op: 'if', condition, then: { field: 'size' }, else: integer('0') } } },
+				[`${p}Unioned`]: { type: { type: 'set', of: 'perm' }, expression: { op: 'unionOver', list: 'roles', of: perms(condition) } },
+				[`${p}Intersected`]: { type: { type: 'set', of: 'perm' }, expression: { op: 'intersectOver', list: 'roles', of: perms(condition) } },
+			},
+			predicates: {
+				[`${p}Every`]: { predicate: { op: 'forall', list: 'views', holds: condition } },
+				[`${p}Some`]: { predicate: { op: 'exists', list: 'widgets', holds: condition } },
+			},
+		})
+		const more = await write(engine, [rule('tmp:byPredicate', each(hw, 'byPredicate')), rule('tmp:byFormula', each(wc, 'byFormula'))].map(item => ({ ...item, data: { ...(item as { data: JsonObject }).data, parent: ids['tmp:f']! } }) as SemanticOperation))
+		const found = await validate(engine)
+		const errors = (alias: string) => found.filter(item => item.node === more.aliases[alias] && item.level === 'error').map(item => [item.code, item.path, item.message])
+		expect(errors('tmp:byFormula')).toEqual([])
+		expect(errors('tmp:byPredicate')).toEqual([])
+		// 求值：widgets 有兩筆（hasWidgets 成立），每一筆都讀到 hw = true。
+		const index = await indexOf(engine)
+		const roles = [{ perms: ['READ'] }, { perms: ['READ', 'WRITE'] }]
+		const definitions = ['Counted', 'Summed', 'Unioned', 'Intersected', 'Every', 'Some'].map(name => `byPredicate${name}`)
+		const results = async (widgets: unknown) => {
+			const evaluated = await evaluateInIndex(index, { definitions, inputs: { views, widgets, roles } })
+			expect(evaluated.diagnostics ?? []).toEqual([])
+			return Object.fromEntries(evaluated.results.map(item => [item.name, 'value' in item ? item.value : undefined]))
+		}
+		expect(await results([{ view: '1', size: '7' }, { view: '2', size: '1' }])).toEqual({ byPredicateCounted: '2', byPredicateSummed: '8', byPredicateUnioned: ['READ', 'WRITE'], byPredicateIntersected: ['READ'], byPredicateEvery: true, byPredicateSome: true })
+		expect(await results([])).toEqual({ byPredicateCounted: '0', byPredicateSummed: '0', byPredicateUnioned: [], byPredicateIntersected: [], byPredicateEvery: false, byPredicateSome: false })
 	})
 })
 
@@ -315,6 +427,38 @@ describe('the dependency graph follows refs (acceptance 4; 21 §5, D468 (3), D36
 			const focused = await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file]))
 			expect(focused, file).toEqual(full.filter(item => item.file === file))
 		}
+	})
+
+	it('affects the example data and rows of a noun whose ref or set of reaches a changed type, as if its own type changed (D330, D333)', async () => {
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'noun', alias: 'tmp:tier', data: noun('tier', { type: 'enum', values: ['GOLD', 'SILVER'] }) },
+			{ op: 'create', kind: 'noun', alias: 'tmp:held', data: noun('heldTiers', { type: 'set', of: 'tier' }) },
+		])
+		const widgetsData = (await engine.collection('fixture').create({ name: '元件', noun: ids['tmp:widgets']!, value: [{ view: '1', size: '1' }] })).id
+		const heldData = (await engine.collection('fixture').create({ name: '等級', noun: ids['tmp:held']!, value: ['GOLD'] })).id
+		const more = await write(engine, [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 's', given: ['元件'], when: ['檢查'], then: ['結果'], demonstrates: [ids['tmp:r']!], examples: { inputs: ['widgets'], expects: ['anyBig'], rows: [{ title: 'a', source: 'requirement', values: { widgets: { fixture: widgetsData } }, expect: { anyBig: false } }] } } }])
+		const row = ((await stored(engine, 'scenario', more.aliases['tmp:s']!)).examples as { rows: { id: string }[] }).rows[0]!.id
+		/** 改一個名詞（`change` 改它的型別或標題），回傳 Impact 列出的 [ID, relation]。 */
+		const impactOf = async (id: string, change: (data: JsonObject) => JsonObject) => {
+			const before = await indexOf(engine)
+			const read = (await engine.collection('noun').read(id))!
+			await write(engine, [{ op: 'update', id, data: change(read.data) } as SemanticOperation], { [id]: read.revision })
+			const head = await indexOf(engine)
+			return computeImpact(head, [id], PRODUCT_IMPACT_POLICY, new Set([id]), before).flatMap(item => item.via.map(via => [item.id, via.relation] as const))
+		}
+		// views 的識別欄位型別改了（integer → text）：widgets 的 ref 的值跟著變，它的範例資料和讀它的列受影響。
+		const viewsChanged = await impactOf(ids['tmp:views']!, (data) => {
+			const type = data.type as StoredList
+			return { ...data, type: { ...type, fields: type.fields.map(field => field.key === 'id' ? { ...field, type: { type: 'text' } } : field) } } as unknown as JsonObject
+		})
+		expect(viewsChanged).toContainEqual([widgetsData, 'fixture.dependency'])
+		expect(viewsChanged).toContainEqual([row, 'examples.dependency'])
+		// 集合走同一條路徑：enum 的值改了，以集合名詞為型別的範例資料受影響。
+		const tierChanged = await impactOf(ids['tmp:tier']!, data => ({ ...data, type: { ...(data.type as JsonObject), values: [...((data.type as JsonObject).values as JsonObject[]), { value: 'BRONZE' }] } }) as JsonObject)
+		expect(tierChanged).toContainEqual([heldData, 'fixture.dependency'])
+		// 只改說明文字不算（D330）。
+		const retitled = await impactOf(ids['tmp:views']!, data => ({ ...data, title: '畫面的新名稱' }))
+		expect(retitled.filter(([id]) => id === widgetsData || id === row)).toEqual([])
 	})
 
 	it('expands the lists a ref reaches into a handoff and blocks it when one is soft-deleted (D362, D486 (3))', async () => {

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isRecord, type JsonObject } from '../../domain/validation'
 import type { DerivedIndex } from '../derived-index/index'
+import { FIXTURE_NOUN_FIELD, FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { anchorsOf } from './anchors'
 import { decisionTableReferences } from './decision-table'
 import { EXAMPLES_FIELD, examplesOf, exampleColumnKind, exampleColumnTarget, type StoredExamples } from './examples'
@@ -47,6 +48,9 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   {@link EXAMPLES_DEPENDENCY_RELATION}）受影響。新增、修改或拿掉錨點（包括改 `predicate`），或錨點因為 Lifecycle、Predicate 刪除而進出範圍時，改變前後範圍內的列
  *   都受影響：每一列在 head 和 base 的範圍不同就受影響（取聯集）。範圍和一致性檢查同一份判斷（`examples-check.ts` 的 `invariantRowScope`），每個 Scenario 算一次，
  *   每一列只查狀態欄；錨點的識別是 Rule 和錨點的內容（Lifecycle、目標、種類、Predicate），只換順序不算改變。沒有 base 時，給的 Rule（給 Feature 時是它底下的 Rule，和定義的處理一致）的錨點範圍內的列都受影響。
+ * - **範例資料**（21 §5〔推得：D330、D333、D467〕）：範例資料以名詞為型別（D333）。名詞的值的語意改變時，以它為型別的範例資料照 D147 直接受影響（`fixture.noun`）；
+ *   另外，名詞沿 ref 的 `list`、集合的 `of` 被波及時（目標的型別改了，ref、集合的值跟著變），以它為型別的範例資料也受影響（relation {@link FIXTURE_DEPENDENCY_RELATION}，
+ *   位置是 `/noun`），和那個名詞自己的型別改了時一樣。這條只沿 ref、`set.of` 走（`definedBy` 不改變名詞的型別），一路遞移。讀那個名詞的例子列照上面「例子列」的規則受影響。
  * - **作者撰寫的性質**（W-03g2；21 §2「作者撰寫的性質的引用」、§5「依賴圖」〔推得：D330、D359、D361〕）：性質是終點，沒有東西依賴它。性質的 `assume`、`holds`、
  *   `followUp` 引用的名詞、公式、Predicate（{@link propertyDependencies}，引用的算法和定義相同）值的語意改變，或沿依賴被波及時，持有性質的 Rule 受影響
  *   （relation {@link EXPRESSION_DEPENDENCY_RELATION}，位置是那個性質）：性質的檢查結果（證明、抽樣、反例）可能跟著變。
@@ -65,6 +69,8 @@ export const DECISION_TABLE_DEPENDENCY_RELATION = 'decisionTable.dependency'
 export const EXAMPLES_DEPENDENCY_RELATION = 'examples.dependency'
 /** 持有 invariant 錨點的 Rule 沿錨點的 Predicate（W-03g1，D383）或 `assume` 的引用（W-03g2，D368）受影響。 */
 export const ANCHOR_DEPENDENCY_RELATION = 'anchors.dependency'
+/** 範例資料的名詞沿 ref、`set.of` 被波及（D330、D333、D467）。 */
+export const FIXTURE_DEPENDENCY_RELATION = 'fixture.dependency'
 
 export type ExpressionDependent = Readonly<{ affected: string; file: string; path: string; changed: string; relation: string; unit?: Readonly<{ id: string; kind: string; holder: string }> }>
 
@@ -287,6 +293,7 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 			result.push({ affected: property.rule, file: property.file, path: property.element.path, changed: source, relation: EXPRESSION_DEPENDENCY_RELATION })
 		}
 	}
+	result.push(...fixtureDependents(head, headWorld, baseWorld, seeds))
 	for (const [id, source] of reached) {
 		const table = headWorld.decisionTable(id)
 		if (table) {
@@ -296,6 +303,37 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 		const definition = headWorld.definition(id)
 		if (!definition?.file) continue
 		result.push({ affected: definition.rule, file: definition.file, path: definition.element.path, changed: source, relation: EXPRESSION_DEPENDENCY_RELATION })
+	}
+	return result
+}
+
+/**
+ * 範例資料沿 ref、`set.of` 受影響（見檔頭「範例資料」）：從值的語意改變的名詞出發，沿「持有 ref 或集合的名詞 → 它指到的名詞」的反向走，走到的名詞（不含出發的名詞，
+ * 它們的範例資料照 D147 直接受影響）的範例資料。
+ */
+function fixtureDependents(head: DerivedIndex, world: ExpressionWorld, base: ExpressionWorld | undefined, seeds: ReadonlyMap<string, string>): readonly ExpressionDependent[] {
+	const holders = new Map<string, string[]>()
+	for (const noun of world.nouns()) {
+		for (const reference of [...setReferences(noun.data.type), ...refReferences(noun.data.type)]) {
+			if (reference.target !== noun.id) holders.set(reference.target, [...(holders.get(reference.target) ?? []), noun.id])
+		}
+	}
+	const reached = new Map<string, string>()
+	const queue = [...seeds].filter(([id]) => world.noun(id) || base?.noun(id))
+	while (queue.length > 0) {
+		const [id, source] = queue.shift()!
+		for (const holder of holders.get(id) ?? []) {
+			if (reached.has(holder) || seeds.has(holder)) continue
+			reached.set(holder, source)
+			queue.push([holder, source])
+		}
+	}
+	if (reached.size === 0) return []
+	const result: ExpressionDependent[] = []
+	for (const resource of head.resources) {
+		const noun = resource.kind === FIXTURE_RESOURCE_KIND ? resource.data[FIXTURE_NOUN_FIELD] : undefined
+		const source = typeof noun === 'string' ? reached.get(noun) : undefined
+		if (source !== undefined) result.push({ affected: resource.id, file: resource.file, path: `/${FIXTURE_NOUN_FIELD}`, changed: source, relation: FIXTURE_DEPENDENCY_RELATION })
 	}
 	return result
 }

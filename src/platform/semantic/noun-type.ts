@@ -34,7 +34,8 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  * - **時間、文字和集合**（D465、D466、D467）：duration、instant 的 `min`、`max` 寫 ISO 8601，照寫的存（RFC 沒有定 ISO 8601 的正規形式）。`set` 的 `of` 存
  *   enum 名詞的 ID：格式不對是 A 級；指到不存在、不是 enum 的名詞是 B 級的資料不一致（D472，{@link setOfIssue}）。集合的值是那個 enum 的值，引用存 enum 值的 ID，
  *   JSON Schema 和範例資料寫傳輸值 `value`。
- * - **識別欄位和 ref**（D467 (2)、D487）：list 的 `identity` 存欄位 ID，那個欄位的型別是 `text`、`integer` 或 `enum`，指錯是 A 級。ref 欄位
+ * - **識別欄位和 ref**（D467 (2)、D487）：list 的 `identity` 存欄位 ID，那個欄位的型別是 `text`、`integer` 或 `enum`：指到不存在的欄位是 A 級，
+ *   指到其他型別的欄位是 B 級（`noun.identity_type`，D472）。ref 欄位
  *   `{ type: "ref", list }` 的 `list` 存 list 名詞的 ID：格式不對是 A 級；指到不存在、不是 list 或沒有識別欄位的名詞是 B 級的資料不一致（D472，
  *   {@link refIssue}）。ref 的值是對方識別欄位的值：存放時照那個欄位的寫法（enum 識別存 enum 值 ID），JSON Schema 和範例資料寫傳輸值。
  *
@@ -123,6 +124,8 @@ const PLACEHOLDER_REFS: RefConversion = Object.freeze({ identity: () => undefine
 
 /** 寫入時拒絕的診斷碼（設計第三版 §3.9 的 `semantic.noun_type_invalid`）。 */
 export const NOUN_TYPE_INVALID = 'semantic.noun_type_invalid'
+/** list 的 `identity` 指到的欄位不是 text、integer、enum（B 級，D472）。 */
+export const NOUN_IDENTITY_TYPE = 'noun.identity_type'
 
 /** 一個名詞的元素：欄位、enum 值（list 欄位裡的 enum 值也是），以及它在存放形式裡的位置。 */
 export type NounTypeElement = Readonly<{ id: string; kind: 'field' | 'enumValue'; path: string; key?: string; value?: string; field?: string }>
@@ -196,7 +199,7 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 				else if (isRecord(field.type) && field.type.type === 'ref') refType(field.type, jsonPointer(at, 'type'), issues)
 				else scalar(field.type, jsonPointer(at, 'type'), issues, claim, emptyEnums)
 			}
-			if (Object.hasOwn(value, 'identity')) identity(value.identity, fields, jsonPointer(path, 'identity'), issues)
+			if (Object.hasOwn(value, 'identity')) identity(value.identity, fields, jsonPointer(path, 'identity'), issues, contradictions)
 		}
 	}
 	else if (isRecord(value) && value.type === 'ref') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'type'), message: 'A ref is the type of a field of a list noun, not of a noun (11 §2, D467).' })
@@ -236,15 +239,18 @@ function refType(value: Readonly<Record<string, unknown>>, path: string, issues:
 	if (!isUuidV7(value.list)) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'list'), message: 'A ref is { "type": "ref", "list": <the ID of a list noun with an identity> }; its value is the identity of an item of that list (11 §2, D467).' })
 }
 
-/** 識別欄位（D467 (2)）：這個 list 的一個欄位的 ID，那個欄位的型別是 text、integer 或 enum。 */
-function identity(value: unknown, fields: readonly unknown[], path: string, issues: Diagnostic[]): void {
+/**
+ * 識別欄位（D467 (2)）：這個 list 的一個欄位的 ID，那個欄位的型別是 text、integer 或 enum。指到不存在的欄位是 A 級（引用同一個資源裡不存在的元素）；
+ * 指到其他型別的欄位是型別錯誤，B 級（D472，{@link NOUN_IDENTITY_TYPE}）：寫得進去，validate 報 error，這個 list 當成沒有識別欄位。
+ */
+function identity(value: unknown, fields: readonly unknown[], path: string, issues: Diagnostic[], contradictions: Diagnostic[]): void {
 	const field = fields.find(item => isRecord(item) && item.id === value)
 	if (!isUuidV7(value) || !isRecord(field)) {
 		issues.push({ code: NOUN_TYPE_INVALID, path, message: 'identity is the ID of a field of this list; that field\'s values are unique in the list (11 §2, D467).' })
 		return
 	}
 	const kind = isRecord(field.type) ? String(field.type.type) : undefined
-	if (kind === undefined || !IDENTITY_KINDS.has(kind)) issues.push({ code: NOUN_TYPE_INVALID, path, message: `identity names the field ${String(field.key)}, whose type is ${kind ?? 'not valid'}; an identity field is text, integer or enum (11 §2, D467).` })
+	if (kind === undefined || !IDENTITY_KINDS.has(kind)) contradictions.push({ code: NOUN_IDENTITY_TYPE, path, message: `identity names the field ${String(field.key)}, whose type is ${kind ?? 'not valid'}; an identity field is text, integer or enum, so the list has no identity until it is fixed, and refs to it are reported as noun.ref_kind (11 §2, D467, D472).` })
 }
 
 function title(element: Readonly<Record<string, unknown>>, at: string, issues: Diagnostic[]): void {
@@ -352,7 +358,8 @@ export function toBedrockType(type: StoredNounType, naming: 'id' | 'key', univer
 		const fields: Record<string, ExpressionFieldType> = {}
 		const name = (field: StoredField) => naming === 'id' ? lifecycleCompiledName(field.id) : field.key
 		for (const field of type.fields) fields[name(field)] = field.type.type === 'ref' ? toBedrockRef(field.type, naming, universe, refs) : toBedrockScalar(field.type, naming, universe)
-		const identity = type.identity === undefined ? undefined : type.fields.find(field => field.id === type.identity)
+		// 識別欄位的型別不對時（B 級）當成沒有識別欄位。
+		const identity = identityField(type)
 		return { type: 'list', fields, ...(type.maxItems === undefined ? {} : { maxItems: type.maxItems }), ...(identity ? { identity: name(identity) } : {}) }
 	}
 	return toBedrockScalar(type, naming, universe)

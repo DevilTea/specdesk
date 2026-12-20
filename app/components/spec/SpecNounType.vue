@@ -19,7 +19,7 @@ const props = defineProps<{
 	linkTo: (id: string) => RouteLocationRaw
 }>()
 const { t, te } = useI18n()
-const layout = computed(() => nounTypeLayout(props.type))
+const layout = computed(() => nounTypeLayout(props.type, props.noun?.jsonSchema))
 const elements = computed(() => nounElementNames(layout.value))
 const schema = computed(() => props.noun?.jsonSchema === undefined ? '' : JSON.stringify(props.noun.jsonSchema, null, 2))
 const usedIn = (relation: string): string => {

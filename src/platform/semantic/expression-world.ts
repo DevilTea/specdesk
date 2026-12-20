@@ -3,7 +3,7 @@ import { isRecord, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import { inlineEnumValues, ruleDefinitions, ruleProperties, type DefinitionKind, type RuleDefinition, type RuleProperty, type StoredFormula } from './expression-format'
 import { definedNames, nameMatch, resolveIn, type NameEntry, type NameResolution, type NameTable } from './names'
-import { identityField, isDecisionScalar, nounTypeElements, refReferences, setReferences, validateNounType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { identityField, isDecisionScalar, NOUN_IDENTITY_TYPE, nounTypeElements, refReferences, setReferences, validateNounType, type ListLookup, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 import type { SemanticSource } from './nodes'
 import { RULE_PARENT_FIELD } from './schema'
 
@@ -35,6 +35,8 @@ export type WorldEnumValue = Readonly<{ id: string; value: string; holder: Reado
 
 export class ExpressionWorld {
 	private readonly nounMap = new Map<string, WorldNoun>()
+	/** 型別本身合法、因為 `set` 的 `of` 或 ref 的 `list` 指錯（或指到沒有合法型別的名詞）而當成沒有型別的名詞。 */
+	private readonly droppedByReference = new Set<string>()
 	private readonly ruleMap = new Map<string, WorldResource>()
 	private readonly featureDeleted = new Map<string, boolean>()
 	private readonly definitionMap = new Map<string, WorldDefinition>()
@@ -53,7 +55,8 @@ export class ExpressionWorld {
 		for (const resource of resources) {
 			if (resource.kind === 'noun' && !this.nounMap.has(resource.id)) {
 				const type = resource.data.type
-				const valid = type !== undefined && validateNounType(type).length === 0
+				// 識別欄位的型別不對（`noun.identity_type`，B 級）時，這個 list 照樣有型別，只是當成沒有識別欄位（`identityField`）；指向它的 ref 照 `refIssue` 報。
+				const valid = type !== undefined && validateNounType(type).every(issue => issue.code === NOUN_IDENTITY_TYPE)
 				this.nounMap.set(resource.id, { id: resource.id, data: resource.data, deleted: resource.deleted, ...(valid ? { type: type as unknown as StoredNounType } : {}), ...(resource.file ? { file: resource.file } : {}) })
 				for (const element of valid ? nounTypeElements(type) : []) {
 					if (element.kind === 'enumValue' && element.value !== undefined && !this.enumMap.has(element.id))
@@ -75,6 +78,7 @@ export class ExpressionWorld {
 				const { type: _type, ...rest } = noun
 				void _type
 				this.nounMap.set(noun.id, rest)
+				this.droppedByReference.add(noun.id)
 				changed = true
 			}
 		}
@@ -113,6 +117,14 @@ export class ExpressionWorld {
 
 	noun(id: string): WorldNoun | undefined {
 		return this.nounMap.get(id)
+	}
+
+	/**
+	 * 名詞沒有型別的原因是它指到的名詞（`set` 的 `of`、ref 的 `list`），不是型別本身：讀它的公式、例子表、範例資料報「沒有型別」時，加一句指回根因
+	 * （`noun.set_of_*`、`noun.ref_*`）。
+	 */
+	typeDroppedByReference(id: string): boolean {
+		return this.droppedByReference.has(id)
 	}
 
 	/** 集合的值域（D466）：enum 名詞的值；不存在、不是 enum 名詞時是 undefined。已刪除的名詞照舊查得到（validate 另外警告）。 */
@@ -294,4 +306,9 @@ function outputType(type: unknown, world: ExpressionWorld): StoredScalarType | u
 		return noun?.type && noun.type.type !== 'list' && isDecisionScalar(noun.type) ? noun.type : undefined
 	}
 	return type.type === 'list' || !isDecisionScalar(type as unknown as StoredScalarType) ? undefined : type as unknown as StoredScalarType
+}
+
+/** 名詞因為指到的名詞而沒有型別時，「沒有型別」的訊息後面加的一句（{@link ExpressionWorld.typeDroppedByReference}）；其他情況是空字串。 */
+export function droppedTypeNote(world: ExpressionWorld, id: string): string {
+	return world.typeDroppedByReference(id) ? ` Its own type is valid, but a ref list or set of in it names a noun with a problem (noun.ref_* or noun.set_of_* on this noun or on the noun it names), so it has no type until that is fixed.` : ''
 }

@@ -145,9 +145,9 @@ export type WalkContext = Readonly<{
 	name?: (kind: ExpressionReference['kind'], id: string) => string
 	/**
 	 * 由定義算出的名詞（D468）：`{ noun }` 換成它的定義（編譯用，`definition-graph.ts`）。回傳 undefined 時照一般的名詞。`run` 是引用帶的 `run`（性質的
-	 * `holds` 讀第二組輸入，D361），換成的定義照樣帶。
+	 * `holds` 讀第二組輸入，D361），換成的定義照樣帶。`list` 是引用所在的逐筆求值的地方的 list（不在逐筆求值的地方時是 undefined）。
 	 */
-	substitute?: (noun: string, run: unknown) => unknown
+	substitute?: (noun: string, run: unknown, list: string | undefined) => unknown
 }>
 
 function refName(context: WalkContext, kind: ExpressionReference['kind'], id: string): string {
@@ -216,7 +216,7 @@ export function walkNode(value: unknown, path: string, context: WalkContext, lis
 				return { ...rest, noun: refName(context, 'output', id) }
 			}
 			if (kind === 'noun') {
-				const substituted = context.substitute?.(id, value.run)
+				const substituted = context.substitute?.(id, value.run, list)
 				if (substituted !== undefined) return substituted
 			}
 			return { ...value, [kind]: refName(context, kind, id) }

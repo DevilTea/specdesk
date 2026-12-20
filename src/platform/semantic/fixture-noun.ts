@@ -4,6 +4,7 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { jsonPointer, type Diagnostic, type JsonValue } from '../../domain/validation'
 import type { DerivedIndex, IndexedResource, ValidationDiagnostic } from '../derived-index/index'
 import { FIXTURE_NOUN_FIELD } from '../fixtures/fixture'
+import { droppedTypeNote } from './expression-world'
 import { indexWorld } from './index-contributors'
 import { listIntegrityProblems } from './list-integrity'
 import { toBedrockType, type ListLookup, type SetUniverse, type StoredNounType } from './noun-type'
@@ -48,6 +49,6 @@ export async function fixtureNounFindings(resource: IndexedResource, index: Deri
 	if (!noun) return []
 	const level = resource.deleted ? 'warning' as const : 'error' as const
 	const at = { file: resource.file, node: resource.id, target: nounId }
-	if (!noun.type) return [{ level, code: 'fixture.noun_kind', path: `/${FIXTURE_NOUN_FIELD}`, ...at, message: `The noun ${nounId} has no type; example data is typed by a noun with a type (19 §4, D333).` }]
+	if (!noun.type) return [{ level, code: 'fixture.noun_kind', path: `/${FIXTURE_NOUN_FIELD}`, ...at, message: `The noun ${nounId} has no type; example data is typed by a noun with a type (19 §4, D333).${droppedTypeNote(world, nounId)}` }]
 	return fixtureValueIssues(noun.type, resource.data.value as JsonValue, world.universe, world.lists, { id: nounId, key: world.keyOf(nounId) ?? nounId }).map(issue => ({ ...issue, level, ...at }))
 }

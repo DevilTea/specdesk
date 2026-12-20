@@ -10,7 +10,7 @@ import { replaySnapshot, replayVisitedStates, eventPathOf, type EventPath } from
 import { examplesOf, type ExampleRowSource, type StoredExampleColumn, type StoredExamples, type StoredExpectSource, type StoredInputSource } from './examples'
 import { exampleColumnInfo, storedToSchemaValue, worldOutputs, type ExampleColumnInfo, type ExampleLifecycleLookup } from './examples-columns'
 import { closureOf, prepareEvaluation, type CompiledReplacement, type CompileLimits, type EvaluationOutcome, type EvaluationValue, type PreparedEvaluation } from './expression-compile'
-import type { ExpressionWorld, WorldDecisionTable } from './expression-world'
+import { droppedTypeNote, type ExpressionWorld, type WorldDecisionTable } from './expression-world'
 import type { InvariantAnchor, InvariantAnchorIndex } from './invariant-anchors'
 import { definedByOf } from './defined-by'
 import { definitionGraph, graphNodeName } from './definition-graph'
@@ -267,8 +267,8 @@ function resolveColumn(column: StoredExampleColumn, info: ExampleColumnInfo, fie
 			if (!noun) return wrongKind('a noun')
 			if (!noun.type) {
 				add('error', 'example.column_kind', path, field === 'inputs'
-					? `The column reads the noun ${target}, which has no type; an input column reads a noun with a type, because only a typed noun has values to give (11 §2, D110).`
-					: `The expected column reads the noun ${world.keyOf(target) ?? target}, which has no type; a noun computed by its definedBy has its definition's type (11 §2, D468, D485).`, target)
+					? `The column reads the noun ${target}, which has no type; an input column reads a noun with a type, because only a typed noun has values to give (11 §2, D110).${droppedTypeNote(world, target)}`
+					: `The expected column reads the noun ${world.keyOf(target) ?? target}, which has no type; a noun computed by its definedBy has its definition's type (11 §2, D468, D485).${droppedTypeNote(world, target)}`, target)
 				return false
 			}
 			// 由定義算出的名詞（D468）：不是自由的輸入，只能當預期欄（實際值照定義算）；預期欄的名詞要照定義算得出來。訊息寫名詞的 key。

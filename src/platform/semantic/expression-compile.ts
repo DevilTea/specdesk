@@ -4,7 +4,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
 import { PROPERTY_INVALID, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference, type WalkContext } from './expression-format'
 import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
-import { ExpressionWorld, formulaScalarType, worldOutputs, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
+import { droppedTypeNote, ExpressionWorld, formulaScalarType, worldOutputs, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 import { compiledNamesToIds, fieldScalarType, refReferences, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 
@@ -223,18 +223,45 @@ function isFollowUpTarget(reference: ExpressionReference): boolean {
 	return /\/followUp\/[^/]+$/u.test(reference.path)
 }
 
-/** 換掉一個由定義算出的名詞（{@link Closure.substituted}）：公式是 `{ formula }`，Predicate 是取值成 boolean 的 `if`。`run` 照樣帶（D361）。 */
-function substitutedNode(substitution: Substitution, run: unknown): unknown {
+/**
+ * 換掉一個由定義算出的名詞（{@link Closure.substituted}）：公式是 `{ formula }`，Predicate 是取值成 boolean 的 `if`。`run` 照樣帶（D361）。
+ *
+ * 由 Predicate 算出的名詞在逐筆求值的地方（`sum`、`count(list, where)`、`unionOver`、`intersectOver`、`forall`、`exists` 的每一筆，以及性質的 `map`）：
+ * bedrock 不讓那裡引用具名的 Predicate（`FIELD_OUTSIDE_LIST`，作者在每一筆裡直接寫具名的 Predicate 照舊拒絕），所以換成一個取值成 boolean 的隱藏公式
+ * （{@link derivedPredicateName}），和由公式算出的名詞一樣用 `{ formula }` 引用。名詞的值和每一筆無關，它的定義照自己的規則檢查（D487 (2)）。
+ */
+function substitutedNode(substitution: Substitution, run: unknown, noun: string, list: string | undefined, hidden: Map<string, string>): unknown {
 	const extra = run === undefined ? {} : { run }
 	if (substitution.kind === 'formula') return { formula: lifecycleCompiledName(substitution.target), ...extra }
-	return { op: 'if', condition: { predicate: lifecycleCompiledName(substitution.target), ...extra }, then: { literal: { type: 'boolean', value: true } }, else: { literal: { type: 'boolean', value: false } } }
+	if (list !== undefined) {
+		hidden.set(derivedPredicateName(noun), substitution.target)
+		return { formula: derivedPredicateName(noun), ...extra }
+	}
+	return predicateAsValue(substitution.target, extra)
 }
 
-/** 編譯閉包時的 walk：由定義算出的名詞換成它的定義。 */
-function compileContext(closure: Closure, definition: string): WalkContext {
-	return { definition, references: [], substitute: (noun, run) => {
+/** Predicate 取值成 boolean：`if (predicate) then true else false`。 */
+function predicateAsValue(predicate: string, extra: Readonly<Record<string, unknown>>): unknown {
+	return { op: 'if', condition: { predicate: lifecycleCompiledName(predicate), ...extra }, then: { literal: { type: 'boolean', value: true } }, else: { literal: { type: 'boolean', value: false } } }
+}
+
+/** 由 Predicate 算出的名詞在逐筆求值的地方換成的隱藏公式的名稱（不是 ID 衍生的名稱，`locate` 對它回 undefined）。 */
+function derivedPredicateName(noun: string): string {
+	return `${DERIVED_PREDICATE_PREFIX}${noun.replaceAll('-', '')}`
+}
+
+const DERIVED_PREDICATE_PREFIX = 'predicateNoun'
+
+/** {@link derivedPredicateName} 的反向：隱藏公式名稱 → 名詞 ID；不是隱藏公式時是 undefined。 */
+function derivedPredicateNoun(name: string): string | undefined {
+	return name.startsWith(DERIVED_PREDICATE_PREFIX) ? lifecycleElementIdOfName(`x${name.slice(DERIVED_PREDICATE_PREFIX.length)}`) : undefined
+}
+
+/** 編譯閉包時的 walk：由定義算出的名詞換成它的定義；用到的隱藏公式記在 `hidden`（名稱 → Predicate 的 ID）。 */
+function compileContext(closure: Closure, definition: string, hidden: Map<string, string>): WalkContext {
+	return { definition, references: [], substitute: (noun, run, list) => {
 		const substitution = closure.substituted.get(noun)
-		return substitution ? substitutedNode(substitution, run) : undefined
+		return substitution ? substitutedNode(substitution, run, noun, list, hidden) : undefined
 	} }
 }
 
@@ -272,9 +299,10 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 	}
 	const formulas: Record<string, ExpressionFormula> = {}
 	const predicates: Record<string, ExpressionPredicateDefinition> = {}
+	const hidden = new Map<string, string>()
 	for (const id of [...closure.definitions].sort()) {
 		const definition = world.definition(id)!
-		const context = compileContext(closure, id)
+		const context = compileContext(closure, id, hidden)
 		if (definition.element.formula) {
 			const type = formulaScalarType(world, definition.element.formula)
 			formulas[lifecycleCompiledName(id)] = {
@@ -284,12 +312,13 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 		}
 		else predicates[lifecycleCompiledName(id)] = { predicate: walkPredicate(definition.element.predicate?.predicate, '', context) as ExpressionPredicateDefinition['predicate'] }
 	}
-	for (const [name, predicate] of Object.entries(extra.predicates ?? {})) predicates[name] = { predicate: walkPredicate(predicate, '', compileContext(closure, name)) as ExpressionPredicateDefinition['predicate'] }
+	for (const [name, predicate] of Object.entries(extra.predicates ?? {})) predicates[name] = { predicate: walkPredicate(predicate, '', compileContext(closure, name, hidden)) as ExpressionPredicateDefinition['predicate'] }
 	for (const [name, formula] of Object.entries(extra.replace?.formulas ?? {})) if (Object.hasOwn(formulas, name)) formulas[name] = formula
 	for (const [name, predicate] of Object.entries(extra.replace?.predicates ?? {})) if (Object.hasOwn(predicates, name)) predicates[name] = predicate
 	// 性質（W-03g2，D361）：名稱也用 ID 衍生的名稱，所以改 `key` 不改變編譯結果（D337）。
 	const properties: Record<string, ExpressionProperty> = {}
-	for (const id of [...closure.properties].sort()) properties[lifecycleCompiledName(id)] = walkProperty(world.property(id)!.element.property, '', compileContext(closure, id)) as ExpressionProperty
+	for (const id of [...closure.properties].sort()) properties[lifecycleCompiledName(id)] = walkProperty(world.property(id)!.element.property, '', compileContext(closure, id, hidden)) as ExpressionProperty
+	for (const [name, predicate] of [...hidden].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) formulas[name] = { type: { type: 'boolean' }, expression: predicateAsValue(predicate, {}) as ExpressionFormula['expression'] }
 	const definition: ExpressionDefinition = { nouns, ...(Object.keys(formulas).length > 0 ? { formulas } : {}), ...(Object.keys(predicates).length > 0 ? { predicates } : {}), ...(Object.keys(properties).length > 0 ? { properties } : {}) }
 	const result = defineExpression(definition, limits ? { limits } : {})
 	return { definition, result, locate: path => locate(world, path) }
@@ -385,7 +414,7 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 		// 這條 Rule 自己的引用的兩層解析和種類（別的 Rule 的引用由那條 Rule 自己報）。
 		for (const problem of closure.problems) {
 			if (problem.reference.definition !== definition.id) continue
-			const finding = problemFinding(problem, level('error'))
+			const finding = problemFinding(world, problem, level('error'))
 			if (finding) findings.push(finding)
 		}
 		findings.push(...deletedReferenceFindings(world, referencesOf(definition), ruleId))
@@ -458,12 +487,12 @@ function inlineSetOfFindings(setOfTarget: SetOfTargetLookup, definition: WorldDe
 }
 
 /** 一個解析不到的引用的診斷（兩層的引用和種類）；一般規則已經報的（名詞、公式、Predicate 不存在或種類不對）是 undefined。 */
-function problemFinding(problem: ClosureProblem, level: 'error' | 'warning'): ExpressionFinding | undefined {
+function problemFinding(world: ExpressionWorld, problem: ClosureProblem, level: 'error' | 'warning'): ExpressionFinding | undefined {
 	const reference = problem.reference
 	if (reference.kind === 'noun' || reference.kind === 'list' || reference.kind === 'typeNoun') {
 		if (problem.reason === 'missing' || problem.reason === 'kind') return undefined
 		const message = problem.reason === 'untyped'
-			? `${reference.target} is a noun without a type; a formula or predicate uses only typed nouns (11 §2).`
+			? `${reference.target} is a noun without a type; a formula or predicate uses only typed nouns (11 §2).${droppedTypeNote(world, reference.target)}`
 			: problem.reason === 'notList' ? `The list of a sum, or of a followUp map, names ${reference.target}, a noun that is not a list (11 §2).` : `${reference.target} is a list noun; ${reference.kind === 'typeNoun' ? 'a formula type takes a scalar noun' : 'only sum reads a list noun, and a followUp changes one with map'} (11 §2, 21 §2).`
 		return { level, code: 'expression.reference_kind', path: reference.path, target: reference.target, message }
 	}
@@ -514,7 +543,7 @@ export function compileAnchorAssume(world: ExpressionWorld, ruleId: string, pred
 	const references = storedPredicateReferences(assume, at, predicate)
 	const closure = closureOf(world, [predicate], references)
 	const own = closure.problems.filter(problem => references.includes(problem.reference))
-	const findings: ExpressionFinding[] = [...own.flatMap(problem => problemFinding(problem, level) ?? []), ...deletedReferenceFindings(world, references, ruleId)]
+	const findings: ExpressionFinding[] = [...own.flatMap(problem => problemFinding(world, problem, level) ?? []), ...deletedReferenceFindings(world, references, ruleId)]
 	if (closure.problems.length > 0) return { findings }
 	const compiled = compileDefinitions(world, closure, limits, { predicates: { [ANCHOR_ASSUME_NAME]: assume } })
 	for (const diagnostic of compiled.result.diagnostics) {
@@ -608,8 +637,11 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 		}) : undefined
 		const reads = options.reads
 			? (evaluated.reads ?? []).flatMap((record) => {
+					// 隱藏公式（{@link derivedPredicateName}）：讀它就是讀它換成的 Predicate；它自己讀 Predicate 的那一筆不列。
+					if (derivedPredicateNoun(record.from.name) !== undefined) return []
+					const hiddenNoun = derivedPredicateNoun(record.to.name)
 					const from = lifecycleElementIdOfName(record.from.name)
-					const to = lifecycleElementIdOfName(record.to.name)
+					const to = hiddenNoun === undefined ? lifecycleElementIdOfName(record.to.name) : closure.substituted.get(hiddenNoun)?.target
 					return from === undefined || to === undefined ? [] : [{ from, to }]
 				})
 			: undefined
