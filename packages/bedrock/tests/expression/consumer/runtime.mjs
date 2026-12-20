@@ -4,7 +4,7 @@ function assert(condition, message) {
 	if (!condition)
 		throw new Error(message)
 }
-const expected = ['DEFAULT_EXPRESSION_LIMITS', 'DEFAULT_EXPRESSION_MUTANT_LIMIT', 'DEFAULT_EXPRESSION_PROOF_LIMITS', 'DEFAULT_EXPRESSION_SAMPLING', 'EXPRESSION_FORMAT_VERSION', 'analyzeExpressionBranches', 'analyzeExpressionMonotonicity', 'analyzeExpressionRanges', 'assessExpressionMutants', 'canonicalExpressionDecimal', 'checkExpression', 'checkExpressionShape', 'defineExpression', 'evaluateExpression', 'evaluateExpressionProperty', 'expressionValueSchema', 'findExpressionBoundaryInputs', 'formatExpressionUnit', 'generateExpressionMutants', 'getExpressionComparisons', 'getExpressionDependencies', 'normalizeExpressionUnit', 'proveExpression', 'sampleExpression']
+const expected = ['DEFAULT_EXPRESSION_LIMITS', 'DEFAULT_EXPRESSION_MUTANT_LIMIT', 'DEFAULT_EXPRESSION_PROOF_LIMITS', 'DEFAULT_EXPRESSION_SAMPLING', 'EXPRESSION_FORMAT_VERSION', 'analyzeExpressionBranches', 'analyzeExpressionMonotonicity', 'analyzeExpressionRanges', 'assessExpressionMutants', 'canonicalExpressionDecimal', 'checkExpression', 'checkExpressionShape', 'defineExpression', 'evaluateExpression', 'evaluateExpressionProperty', 'expressionValueSchema', 'findExpressionBoundaryInputs', 'formatExpressionUnit', 'generateExpressionMutants', 'getExpressionComparisons', 'getExpressionDependencies', 'normalizeExpressionUnit', 'parseExpressionDuration', 'parseExpressionInstant', 'proveExpression', 'sampleExpression']
 assert(JSON.stringify(Object.keys(api)
 	.sort()) === JSON.stringify(expected), `Unexpected public exports: ${Object.keys(api)}`)
 const money = value => ({ literal: { type: 'money', currency: 'TWD', value } })

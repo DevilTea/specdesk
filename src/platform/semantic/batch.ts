@@ -11,7 +11,7 @@ import { SEMANTIC_DIRECTORIES } from './collections'
 import { decisionTableElements, decisionTableWhySlots, mapDecisionTableWhy } from './decision-table'
 import { convertDecisionTables, type DecisionTableConversion, type LifecycleModelLookup } from './decision-table-key-view'
 import { EXAMPLES_FIELD, examplesElements } from './examples'
-import type { ExampleLifecycleLookup } from './examples-columns'
+import { exampleColumnInfo, exampleColumnNumeric, type ExampleLifecycleLookup } from './examples-columns'
 import { convertExamples, resolveStepValues, type ExamplesConversion } from './examples-key-view'
 import { inlineEnumValues, normalizeExpressionLiterals, ruleDefinitions, storedPredicateIssues } from './expression-format'
 import { convertAnchorAssume, convertExpressions, type TakenIds } from './expression-key-view'
@@ -24,7 +24,7 @@ import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { resolveLifecycleRefsInput } from './lifecycle-refs'
 import { isNameReference, NAME_SOURCE_KINDS, nameMatch, nameTableOf, overlayNameTable, resolveIn } from './names'
 import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
-import { nounTypeElements, nounTypeFromKeyView } from './noun-type'
+import { nounTypeElements, nounTypeFromKeyView, setReferences } from './noun-type'
 import { compareFeatureRanks, compareRules, evenRanks, isRank, rankBetween, ranksBetween } from './rule-rank'
 import { CHAPTERS_RESOURCE_KIND, chaptersOf, chapterTitleIssues, validateChaptersData } from './chapters'
 import {
@@ -314,8 +314,11 @@ const STATEMENT_SYNTAX = Object.freeze({ ...FRAGMENT_SYNTAX, markedText: true })
 
 // ---- 暫時代號 ----
 
-/** 字串裡用 `key` 寫的引用（F-03）：比對用的名稱 → 寫的 `key`、套用期間的暫時 ID、出現的位置。 */
-type KeyReference = Readonly<{ key: string; placeholder: string; paths: string[] }>
+/**
+ * 用 `key` 寫的引用：比對用的名稱 → 寫的 `key`、套用期間的暫時 ID、出現的位置。`paths` 是字串裡的 `{{ref:key}}`（F-03），`setPaths` 是名詞型別裡
+ * 集合的 `of`（D466）。
+ */
+type KeyReference = Readonly<{ key: string; placeholder: string; paths: string[]; setPaths: string[] }>
 
 /** 近似但不合法的標記（照文字存，回應附提示）：哪一個操作、請求裡的位置。 */
 type InputHint = Readonly<{ index: number; path: string; message: string }>
@@ -398,7 +401,7 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 			}
 			const match = nameMatch(target.key)
 			let entry = keys.get(match)
-			if (!entry) keys.set(match, entry = { key: target.key, placeholder: generateId(), paths: [] })
+			if (!entry) keys.set(match, entry = { key: target.key, placeholder: generateId(), paths: [], setPaths: [] })
 			if (!entry.paths.includes(path)) entry.paths.push(path)
 			return { ref: entry.placeholder }
 		})
@@ -422,8 +425,25 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 	const anchors = (value: unknown, path: string): unknown => Array.isArray(value)
 		? value.map((anchor, index) => isRecord(anchor) && Object.hasOwn(anchor, 'lifecycleId') ? { ...anchor, lifecycleId: ref(anchor.lifecycleId, `${path}/${index}/lifecycleId`) } : anchor)
 		: value
+	// 名詞型別裡集合的 `of`（D466，24 §1 列出的寫內部 ID 的位置之一）：ID 照寫、`tmp:` 代號換成 ID、其他字串是名詞的 `key`，先換成暫時 ID，整批套用之後
+	// 才解析（{@link Batch.resolveKeys}）。list 的欄位也可以是集合。
+	const setOf = (value: unknown, path: string): unknown => {
+		if (!isRecord(value)) return value
+		if (value.type === 'list' && Array.isArray(value.fields)) return { ...value, fields: value.fields.map((field, at) => isRecord(field) && Object.hasOwn(field, 'type') ? { ...field, type: setOf(field.type, `${path}/fields/${at}/type`) } : field) }
+		const written = isUuidV7(value.of)
+		const of: unknown = value.of
+		if (value.type !== 'set' || typeof of !== 'string' || written) return value
+		if (of.startsWith(ALIAS_PREFIX)) return { ...value, of: ref(of, `${path}/of`) }
+		const match = nameMatch(of)
+		let entry = keys.get(match)
+		if (!entry) keys.set(match, entry = { key: of, placeholder: generateId(), paths: [], setPaths: [] })
+		entry.setPaths.push(`${path}/of`)
+		return { ...value, of: entry.placeholder }
+	}
 	const data = (value: Data, path: string, index: number): Data => {
 		const copy: Record<string, unknown> = { ...value }
+		// 只有名詞有頂層的 `type`。
+		if (isRecord(copy.type)) copy.type = setOf(copy.type, `${path}/type`)
 		for (const key of RELATION_KEYS) {
 			if (Object.hasOwn(copy, key)) copy[key] = refs(copy[key], `${path}/${key}`)
 		}
@@ -917,7 +937,10 @@ class Batch {
 		// 讀不懂的名詞檔（只有繞過服務才會有）可能用了同一個名稱：解析到另一個名詞就是默默挑了一個，所以這時整批拒絕，列出那些檔案。
 		if (table.unreadable.length > 0) {
 			const files = table.unreadable.map(item => `${SEMANTIC_DIRECTORIES[item.kind as SemanticResourceKind] ?? item.kind}/${item.id}.json`)
-			throw invalid('A reference names a noun key, but some noun files cannot be read; nothing was written.', [...keys.values()].flatMap(entry => entry.paths.map(path => ({ code: 'semantic.unreadable_resource', path, message: `{{ref:${entry.key}}} cannot be resolved for sure: ${files.length} noun file(s) cannot be read and might use the same name (${files.join(', ')}); they were changed outside specdesk. Fix those files, or refer by internal ID ({{ref:<id>}}).` }))))
+			throw invalid('A reference names a noun key, but some noun files cannot be read; nothing was written.', [...keys.values()].flatMap(entry => [
+				...entry.paths.map(path => ({ code: 'semantic.unreadable_resource', path, message: `{{ref:${entry.key}}} cannot be resolved for sure: ${files.length} noun file(s) cannot be read and might use the same name (${files.join(', ')}); they were changed outside specdesk. Fix those files, or refer by internal ID ({{ref:<id>}}).` })),
+				...entry.setPaths.map(path => ({ code: 'semantic.unreadable_resource', path, message: `of: ${JSON.stringify(entry.key)} cannot be resolved for sure: ${files.length} noun file(s) cannot be read and might use the same name (${files.join(', ')}); they were changed outside specdesk. Fix those files, or write the enum noun's internal ID.` })),
+			]))
 		}
 		const issues: Diagnostic[] = []
 		const ids = new Map<string, string>()
@@ -932,11 +955,24 @@ class Batch {
 				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `{{ref:${entry.key}}} names the ${found.kind} ${found.id}; a reference by name in text names a noun. Refer to the Rule that defines it instead (21 §2).` })
 				else issues.push({ code: 'semantic.ref_key_unresolved', path, message: `{{ref:${entry.key}}} is not the key of a live noun in this change set after this batch.${found.deleted.length > 0 ? ` A deleted noun holds no name (D341): ${found.deleted.map(item => `${item.id} (${item.key})`).join(', ')} ${found.deleted.length === 1 ? 'is' : 'are'} deleted; restore it, or refer to it by internal ID.` : ' Create the noun (in this batch or before), or check the spelling (keys are camelCase, compared ignoring case).'}` })
 			}
+			for (const path of entry.setPaths) {
+				if (found.status === 'ambiguous') issues.push({ code: 'semantic.ref_key_ambiguous', path, message: `of: ${JSON.stringify(entry.key)} names more than one live noun (${found.matches.map(item => `${item.id} (${item.key})`).join(', ')}); names are unique ignoring case (D324, D341). Write the enum noun's internal ID, or rename all but one first.` })
+				else if (found.status === 'found') issues.push({ code: 'semantic.ref_key_unresolved', path, message: `of: ${JSON.stringify(entry.key)} names the ${found.kind} ${found.id}; a set is made of the values of an enum noun (11 §2, D466).` })
+				else issues.push({ code: 'semantic.ref_key_unresolved', path, message: `of: ${JSON.stringify(entry.key)} is not the key of a live noun in this change set after this batch; a set is made of the values of an enum noun (11 §2, D466).${found.deleted.length > 0 ? ` A deleted noun holds no name (D341): ${found.deleted.map(item => `${item.id} (${item.key})`).join(', ')} ${found.deleted.length === 1 ? 'is' : 'are'} deleted; restore it, or write its internal ID.` : ' Create the enum noun (in this batch or before), or check the spelling (keys are camelCase, compared ignoring case).'}` })
+			}
 		}
 		if (issues.length > 0) throw invalid('A reference names a noun key that does not resolve; nothing was written.', issues)
 		const swap = (fragment: unknown) => isRecord(fragment) && typeof fragment.ref === 'string' && ids.has(fragment.ref) ? { ref: ids.get(fragment.ref)! } : fragment
 		const placeholders = (value: unknown) => Array.isArray(value) && value.some(fragment => swap(fragment) !== fragment)
+		// 名詞型別裡集合的 `of`（D466）。
+		const swapOf = (type: unknown): unknown => {
+			if (!isRecord(type)) return type
+			if (type.type === 'set' && typeof type.of === 'string' && ids.has(type.of)) return { ...type, of: ids.get(type.of)! }
+			if (type.type === 'list' && Array.isArray(type.fields)) return { ...type, fields: type.fields.map(field => isRecord(field) && isRecord(field.type) ? { ...field, type: swapOf(field.type) } : field) }
+			return type
+		}
 		for (const working of this.resources.values()) {
+			if (working.kind === 'noun' && isRecord(working.data.type) && setReferences(working.data.type).some(reference => ids.has(reference.target))) working.data = { ...working.data, type: swapOf(working.data.type) as JsonObject }
 			if (working.kind === LIFECYCLE_RESOURCE_KIND) continue
 			const kind = working.kind
 			if (!fragmentSlots(kind, working.data).some(slot => placeholders(slot.value))) continue
@@ -1380,7 +1416,11 @@ class Batch {
 		for (const { working, index, data } of updates) {
 			const base = `/operations/${index}/data`
 			let prepared: ReturnType<typeof prepareSemanticData>
-			try { prepared = prepareSemanticData('scenario', data, working.base ? { id: working.id, data: working.base.data } : undefined) }
+			// 例子表的十進位字串只在數值欄正規化（text 欄照寫的存，D467）：欄的型別由整批套用之後的名詞、定義查。
+			const examples = isRecord(data[EXAMPLES_FIELD]) ? data[EXAMPLES_FIELD] : undefined
+			const columnInfos = new Map((['inputs', 'expects'] as const).flatMap(field => Array.isArray(examples?.[field]) ? examples[field].filter(isRecord).filter(column => typeof column.id === 'string' && isRecord(column.source)).map(column => [column.id as string, exampleColumnInfo(column.source as never, world, lifecycles)] as const) : []))
+			const exampleNumeric = (column: string, field?: string) => exampleColumnNumeric(columnInfos.get(column), field)
+			try { prepared = prepareSemanticData('scenario', data, working.base ? { id: working.id, data: working.base.data } : undefined, { exampleNumeric }) }
 			catch (error) {
 				if (!(error instanceof SemanticValidationError)) throw error
 				throw invalidNode(`Operation ${index} is refused: ${error.message} Nothing was written.`, error.diagnostics.map(diagnostic => ({ ...diagnostic, path: `${base}${diagnostic.path}` })))
@@ -1757,7 +1797,10 @@ class Batch {
 				if (local.length > 0) throw new SemanticValidationError('The lifecycle is not valid.', local)
 				return { data: input as JsonObject, mapPath: (path: string) => path }
 			}
-			return prepareSemanticData(kind, input, current && { id: current.id, data: current.data }, options)
+			// Scenario 新寫的例子表都經過 {@link Batch.scenarioKeyViews}（在那裡依欄的型別正規化）；走到這裡的例子表是已經存的內容（例如 `relate`），
+			// 不再正規化，text 欄裡像十進位字串的值（D467）不會被改寫。
+			const prepareOptions = kind === 'scenario' && options.exampleNumeric === undefined ? { ...options, exampleNumeric: () => false } : options
+			return prepareSemanticData(kind, input, current && { id: current.id, data: current.data }, prepareOptions)
 		}
 		catch (error) {
 			if (!(error instanceof SemanticValidationError)) throw error

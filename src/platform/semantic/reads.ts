@@ -28,7 +28,7 @@ import { decorateLifecycleRefs, type LifecycleModelSource } from './lifecycle-re
 import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './nodes'
 import { statementUnmarkedNumbers, type UnmarkedNumbers } from './normalization'
 import { resolveName } from './names'
-import { nounTypeKeyView } from './noun-type'
+import { nounTypeKeyView, setReferences } from './noun-type'
 import { compareFeatureRanks, compareRules } from './rule-rank'
 import { chaptersOf, type Chapter } from './chapters'
 import {
@@ -397,7 +397,9 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		}
 		if (kind === 'noun' && Object.hasOwn(read.data, 'type')) {
 			data.type = nounTypeKeyView(read.data.type)
-			typed = nounView(new ExpressionWorld([{ kind: 'noun', id, deleted: read.deleted, data: read.data }]), id)
+			// 集合（D466）的值域要讀 `of` 指到的 enum 名詞，所以用整個 Workspace；其他型別只看名詞自己。
+			const world = setReferences(read.data.type).length > 0 ? await worldFromSource(source, []) : new ExpressionWorld([{ kind: 'noun', id, deleted: read.deleted, data: read.data }])
+			typed = nounView(world, id)
 		}
 		const unmarked = kind === 'rule' && !read.deleted && !viaParent ? statementUnmarkedNumbers(read.data) : []
 		return {

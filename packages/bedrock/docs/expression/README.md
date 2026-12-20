@@ -79,6 +79,8 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 `canonicalExpressionDecimal(value)`：十進位字串的正規形式（D369），去掉小數部分結尾的零，`-0` 寫成 `0`，例如 `"1.250"` 是 `"1.25"`。存放值的一方在寫入時用它，同一個值只有一種寫法；比較和格點的判斷都依數學上的值，不需要先轉換。
 
+`parseExpressionDuration(text)`、`parseExpressionInstant(text)`：ISO 8601 的期間、UTC 時間點換成十進位的秒數（instant 從 1970-01-01T00:00:00Z 起算），寫法和輸入相同（見 [wire-format.md](wire-format.md) 的「時間、文字和集合」）；不合法時回傳 undefined。呼叫端比較兩個時間值（例如 `PT60S` 和 `PT1M`）時用它，依秒數比較。
+
 ## 依賴圖
 
 `getExpressionDependencies(handle)` 回傳每個公式和 Predicate 直接、遞移依賴的名詞、公式和 Predicate，以及 `dependents`：每個名稱被哪些公式和 Predicate 遞移依賴（給 Impact 用）。

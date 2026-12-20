@@ -1,4 +1,4 @@
-import { defineExpression, evaluateExpression, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionLimits, type ExpressionNoun, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { defineExpression, evaluateExpression, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PROPERTY_INVALID, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference, type StoredFormula, type WalkContext } from './expression-format'
@@ -168,7 +168,7 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 	const nouns: Record<string, ExpressionNoun> = {}
 	for (const id of [...closure.nouns].sort()) {
 		const noun = world.noun(id)
-		if (noun?.type) nouns[lifecycleCompiledName(id)] = { type: toBedrockType(noun.type, 'id') }
+		if (noun?.type) nouns[lifecycleCompiledName(id)] = { type: toBedrockType(noun.type, 'id', world.universe) }
 	}
 	const formulas: Record<string, ExpressionFormula> = {}
 	const predicates: Record<string, ExpressionPredicateDefinition> = {}
@@ -178,7 +178,7 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 		if (definition.element.formula) {
 			const type = formulaScalarType(world, definition.element.formula)
 			formulas[lifecycleCompiledName(id)] = {
-				type: type ? toBedrockScalar(type, 'id') : { type: 'boolean' },
+				type: type ? toBedrockScalar(type, 'id', world.universe) : { type: 'boolean' },
 				expression: walkNode(definition.element.formula.expression, '', context) as ExpressionFormula['expression'],
 			}
 		}
@@ -227,6 +227,9 @@ function localTo(world: ExpressionWorld, closure: Closure, rule: string): boolea
 	for (const id of closure.definitions) if (world.definition(id)?.rule !== rule) return false
 	for (const id of closure.properties) if (world.property(id)?.rule !== rule) return false
 	for (const id of [...closure.definitions, ...closure.properties]) {
+		// 直接寫的集合型別（D466）讀 `of` 指到的 enum 名詞的值，不在這條 Rule 裡。
+		const type = world.definition(id)?.element.formula?.type
+		if (isRecord(type) && (type as Readonly<{ type?: unknown }>).type === 'set') return false
 		for (const reference of referencesOf((world.definition(id) ?? world.property(id))!)) {
 			if (reference.kind === 'field') return false
 			if (reference.kind === 'enumValue') {
@@ -382,7 +385,7 @@ export function compileAnchorAssume(world: ExpressionWorld, ruleId: string, pred
 
 /** 試算的一個結果：公式的值（數值是十進位字串；帶幣別、正規的單位字串，D367）或 Predicate 的真假，或求不出值的原因。 */
 export type EvaluationValue =
-	| Readonly<{ status: 'value'; type: string; value: string | boolean; currency?: string; unit?: string }>
+	| Readonly<{ status: 'value'; type: string; value: string | boolean | readonly string[]; currency?: string; unit?: string }>
 	| Readonly<{ status: 'failed'; code: string; message: string; definition?: string }>
 
 /** 一次求值裡，`from` 這個定義的本體實際讀到 `to` 的值（定義 ID；`bedrock/expression` 的 `reads`，`if` 沒走到的一邊不算）。 */
@@ -426,7 +429,7 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 				issues.push({ code: 'expression.input_unexpected', path: `/${nounId}`, message: `${nounId} is not a noun these formulas and predicates read.` })
 				continue
 			}
-			converted[lifecycleCompiledName(nounId)] = inputValue(noun.type, value)
+			converted[lifecycleCompiledName(nounId)] = inputValue(world, noun.type, value)
 		}
 		if (issues.length > 0) return { ok: false, diagnostics: issues }
 		const evaluated = evaluateExpression(data, converted, { formulas, predicates, ...(options.comparisons ? { comparisons: true } : {}), ...(options.reads ? { reads: true } : {}) })
@@ -473,17 +476,23 @@ export function compiledInputs(world: ExpressionWorld, nouns: ReadonlySet<string
 	const inputs: Record<string, unknown> = {}
 	for (const [nounId, value] of values) {
 		const type = world.noun(nounId)?.type
-		if (type && nouns.has(nounId) && value !== undefined) inputs[lifecycleCompiledName(nounId)] = inputValue(type, value)
+		if (type && nouns.has(nounId) && value !== undefined) inputs[lifecycleCompiledName(nounId)] = inputValue(world, type, value)
 	}
 	return inputs
 }
 
 /** 輸入的值換成編譯後的寫法：list 的欄位 `key` 換成欄位 ID 衍生的名稱，enum 的傳輸值換成 enum 值 ID 衍生的名稱；其他照原樣交給 bedrock 檢查。 */
-function inputValue(type: StoredNounType, value: unknown): unknown {
-	const scalar = (scalarType: StoredScalarType, raw: unknown): unknown => {
-		if (scalarType.type !== 'enum' || typeof raw !== 'string') return raw
-		const found = scalarType.values.find(item => item.value === raw)
+function inputValue(world: ExpressionWorld, type: StoredNounType, value: unknown): unknown {
+	const transport = (values: readonly Readonly<{ id: string; value: string }>[], raw: unknown): unknown => {
+		if (typeof raw !== 'string') return raw
+		const found = values.find(item => item.value === raw)
 		return found ? lifecycleCompiledName(found.id) : raw
+	}
+	const scalar = (scalarType: StoredScalarType, raw: unknown): unknown => {
+		if (scalarType.type === 'enum') return transport(scalarType.values, raw)
+		// 集合（D466）：陣列裡的每個傳輸值換成那個 enum 的值。
+		if (scalarType.type === 'set' && Array.isArray(raw)) return raw.map(item => transport(world.setUniverse(scalarType.of) ?? [], item))
+		return raw
 	}
 	if (type.type !== 'list') return scalar(type, value)
 	if (!Array.isArray(value)) return value
@@ -523,9 +532,12 @@ function enumBack(world: ExpressionWorld, value: string | boolean): string | boo
 	return id ? world.enumValue(id)?.value ?? id : value
 }
 
-function outputValue(world: ExpressionWorld, type: StoredScalarType, value: Readonly<{ type: string; value: string | boolean; currency?: string }>): EvaluationValue {
+function outputValue(world: ExpressionWorld, type: StoredScalarType, value: ExpressionOutputValue): EvaluationValue {
 	const unit = 'unit' in type && type.unit ? formatExpressionUnit(type.unit as ExpressionUnit) : undefined
-	return { status: 'value', type: value.type, value: typeof value.value === 'string' ? enumBack(world, value.value) as string : value.value, ...(value.currency ? { currency: value.currency } : {}), ...(unit ? { unit } : {}) }
+	// 集合（D466）的值是 enum 傳輸值的陣列，照 enum 的順序；text、時間照原樣（text 不會是 ID 衍生的名稱以外的東西被誤換：只有 enum 和集合換回傳輸值）。
+	if (value.type === 'set') return { status: 'value', type: 'set', value: value.values.map(item => enumBack(world, item) as string) }
+	const shown = value.type === 'enum' ? enumBack(world, value.value) : value.value
+	return { status: 'value', type: value.type, value: shown, ...('currency' in value && value.currency ? { currency: value.currency } : {}), ...(unit ? { unit } : {}) }
 }
 
 // ---- 依賴和由結構產生的文字 ----
@@ -629,12 +641,18 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 	return definition.element.formula ? `${label} = ${node(definition.element.formula.expression)}` : `${label} ⇔ ${predicate(definition.element.predicate?.predicate)}`
 }
 
-/** 型別的摘要（查名稱、讀取用）：`integer`、`decimal(2)`、`money TWD(0)`、`enum(3)`、`list(2 fields)`，帶單位時加上正規字串。 */
+/**
+ * 型別的摘要（查名稱、讀取用）：`integer`、`decimal(2)`、`money TWD(0)`、`enum(3)`、`list(2 fields)`，帶單位時加上正規字串；`duration(3)`、`instant`、
+ * `text`、`text(40)`、`set`（D465–D467）。
+ */
 export function typeSummary(type: StoredNounType | StoredScalarType | undefined): string | undefined {
 	if (!type) return undefined
 	if (type.type === 'list') return `list(${type.fields.length} field${type.fields.length === 1 ? '' : 's'})`
 	if (type.type === 'enum') return `enum(${type.values.length})`
 	if (type.type === 'boolean') return 'boolean'
+	if (type.type === 'duration') return `duration(${type.scale ?? 0})`
+	if (type.type === 'instant' || type.type === 'set') return type.type
+	if (type.type === 'text') return type.maxLength === undefined ? 'text' : `text(${type.maxLength})`
 	const unit = type.unit ? ` ${formatExpressionUnit(type.unit)}` : ''
 	if (type.type === 'integer') return `integer${unit}`
 	if (type.type === 'decimal') return `decimal(${type.scale ?? 0})${unit}`

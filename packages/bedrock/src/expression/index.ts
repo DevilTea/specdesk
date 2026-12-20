@@ -21,6 +21,7 @@ export type { ExpressionJsonSchema, ExpressionValueSchemaResult } from './schema
 export { expressionValueSchema } from './schema'
 export type { ExpressionShapeKind, ExpressionShapeResult } from './shape'
 export { checkExpressionShape, DEFAULT_EXPRESSION_LIMITS } from './shape'
+export { parseDuration as parseExpressionDuration, parseInstant as parseExpressionInstant } from './time'
 export type { DeepReadonly, ExpressionBranchRecord, ExpressionComparisonOperator, ExpressionComparisonRecord, ExpressionComparisonSite, ExpressionDefinition, ExpressionDefinitionRef, ExpressionDependencies, ExpressionDependencyEntry, ExpressionDiagnostic, ExpressionDiagnosticCode, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionFormula, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionLimits, ExpressionListMap, ExpressionLiteral, ExpressionNode, ExpressionNoun, ExpressionNumericRefinement, ExpressionOutputValue, ExpressionPredicate, ExpressionPredicateDefinition, ExpressionProperty, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionRoundingMode, ExpressionRun, ExpressionScalarType, ExpressionUnit, ExpressionValueType, SourcePath } from './types'
 
 /**

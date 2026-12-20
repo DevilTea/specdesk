@@ -25,6 +25,9 @@ import { memberPathProblem } from './lifecycle'
  * - **值的寫法**（照 `bedrock/expression` 的輸入，存 ID）：boolean 是 `true`、`false`；數值是十進位字串，單位和幣別照欄的型別（D359），寫入時
  *   轉成正規形式（D369）；enum 存 enum 值的 ID（D358）；list 是 record 的陣列，以欄位 ID 為 key；狀態欄存狀態 ID（D354）；也可以寫
  *   `{ fixture: <範例資料 ID> }`（D333）。預期欄的值是純量（公式、Predicate、決策表的輸出都是純量）。
+ * - **時間、文字和集合**（D465–D467；照上面的規則推，RFC 沒有逐項寫）：duration、instant 寫 ISO 8601 的字串，text 寫字串，照寫的存；集合存 enum
+ *   值 ID 的陣列（輸入欄和預期欄都可以）。寫入時不知道欄的型別，所以任何字串都收，型別由 validate 檢查（B 級，D472）；十進位字串的正規化只套用在
+ *   型別是數值或不知道型別的欄（{@link normalizeExamples} 的 `types`），text 欄的 `"1.50"` 照寫的存。
  * - **值的佔位**（11 §2〔推得：D250、D328〕）：步驟片段 `{ value: <欄 ID> }`，匯出時換成那一列的值（`gherkin.ts`）。
  *
  * **寫入時拒絕**（11 §2〔推得：D250、D318、D354、D356〕，{@link validateExamplesField}、{@link validateStepValues}）：欄重複（同一個來源）；欄的來源
@@ -57,9 +60,11 @@ export type StoredInputSource = Readonly<{ noun: string }> | Readonly<{ lifecycl
 export type StoredExpectSource = Readonly<{ formula: string }> | Readonly<{ predicate: string }> | Readonly<{ output: string }>
 export type StoredExampleColumn<Source = StoredInputSource | StoredExpectSource> = Readonly<{ id: string; source: Source }>
 export type StoredAtom = boolean | string
-export type StoredListItem = Readonly<Record<string, StoredAtom>>
-export type StoredInputValue = StoredAtom | readonly StoredListItem[] | Readonly<{ fixture: string }>
-export type StoredExampleRow = Readonly<{ id: string; title?: string; source: ExampleRowSource; values: Readonly<Record<string, StoredInputValue>>; expect: Readonly<Record<string, StoredAtom>> }>
+/** 集合的值（D466）：enum 值 ID 的陣列。 */
+export type StoredSetValue = readonly string[]
+export type StoredListItem = Readonly<Record<string, StoredAtom | StoredSetValue>>
+export type StoredInputValue = StoredAtom | StoredSetValue | readonly StoredListItem[] | Readonly<{ fixture: string }>
+export type StoredExampleRow = Readonly<{ id: string; title?: string; source: ExampleRowSource; values: Readonly<Record<string, StoredInputValue>>; expect: Readonly<Record<string, StoredAtom | StoredSetValue>> }>
 export type StoredExamples = Readonly<{ inputs: readonly StoredExampleColumn<StoredInputSource>[]; expects: readonly StoredExampleColumn<StoredExpectSource>[]; rows: readonly StoredExampleRow[] }>
 
 export type ExampleColumnKind = 'noun' | 'lifecycle' | 'formula' | 'predicate' | 'output'
@@ -207,7 +212,7 @@ export function validateExamplesField(holder: Readonly<Record<string, unknown>>,
 				for (const [column, entry] of Object.entries(row.expect)) {
 					const entryAt = jsonPointer(expectAt, column)
 					if (!expectColumns.has(column)) add(entryAt, `${column} is not an expected column of this examples table (11 §2).`)
-					else if (!atomShape(entry)) add(entryAt, `${JSON.stringify(entry)} is not an expected value: write true or false, a decimal string, or an enum value ID (11 §2).`)
+					else if (!atomShape(entry) && !setShape(entry)) add(entryAt, `${JSON.stringify(entry)} is not an expected value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), or a set as a list of enum value IDs (11 §2).`)
 				}
 			}
 		}
@@ -289,9 +294,16 @@ function expectSource(value: unknown, path: string, add: Add, scope: CheckScope)
 	return value as StoredExpectSource
 }
 
-/** 一個單一的值的寫法：boolean、十進位字串或元素 ID（enum 值、狀態）。 */
+/**
+ * 一個單一的值的寫法：boolean 或字串（十進位字串、元素 ID、ISO 8601 的時間、text）。字串合不合欄的型別要看名詞，是 validate 的事（D472 B 級）。
+ */
 function atomShape(value: unknown): boolean {
-	return typeof value === 'boolean' || isDecimalString(value) || isUuidV7(value)
+	return typeof value === 'boolean' || typeof value === 'string'
+}
+
+/** 集合的值的寫法（D466）：enum 值 ID 的陣列（可以是空的）。 */
+function setShape(value: unknown): boolean {
+	return Array.isArray(value) && value.every(item => isUuidV7(item))
 }
 
 /** 輸入值的寫法（不看型別，型別要看名詞，是 validate 的事）：狀態欄只能寫狀態 ID。 */
@@ -308,6 +320,11 @@ function inputValueShape(value: unknown, at: string, kind: 'noun' | 'lifecycle',
 	}
 	if (Array.isArray(value)) {
 		if (value.length > EXAMPLES_MAX_LIST_ITEMS) add(at, `A list value has at most ${EXAMPLES_MAX_LIST_ITEMS} items.`, EXAMPLES_TOO_LARGE)
+		// 集合（D466）：enum 值 ID 的陣列；list：record 的陣列。
+		if (value.length > 0 && value.every(item => typeof item === 'string')) {
+			for (const [index, item] of value.entries()) if (!isUuidV7(item)) add(jsonPointer(at, index), `${JSON.stringify(item)} is not an enum value ID: a set value is a list of enum value IDs (D358, D466); write_semantic_nodes also takes the enum values.`)
+			return
+		}
 		for (const [index, item] of value.entries()) {
 			const itemAt = jsonPointer(at, index)
 			if (!isRecord(item)) {
@@ -316,12 +333,12 @@ function inputValueShape(value: unknown, at: string, kind: 'noun' | 'lifecycle',
 			}
 			for (const [field, entry] of Object.entries(item)) {
 				if (!isUuidV7(field)) add(jsonPointer(itemAt, field), `${field} is not a field ID: list items are keyed by the noun's field IDs (D358); write_semantic_nodes also takes field keys.`)
-				else if (!atomShape(entry)) add(jsonPointer(itemAt, field), `${JSON.stringify(entry)} is not a field value: write true or false, a decimal string, or an enum value ID.`)
+				else if (!atomShape(entry) && !setShape(entry)) add(jsonPointer(itemAt, field), `${JSON.stringify(entry)} is not a field value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), or a set as a list of enum value IDs.`)
 			}
 		}
 		return
 	}
-	add(at, `${JSON.stringify(value)} is not a value: write true or false, a decimal string, an enum value ID, a list of items, or { fixture: <example data ID> } (11 §2).`)
+	add(at, `${JSON.stringify(value)} is not a value: write true or false, a string (a decimal string, an enum value ID, an ISO 8601 duration or instant, or text), a set as a list of enum value IDs, a list of items, or { fixture: <example data ID> } (11 §2).`)
 }
 
 /**
@@ -464,18 +481,27 @@ export function withoutExampleRows(content: Readonly<Record<string, unknown>>): 
 	return { ...content, [EXAMPLES_FIELD]: rest }
 }
 
-/** 寫入時的正規化（D369）：值和預期裡的數值轉成正規形式。給已經通過檢查的例子表用。 */
-export function normalizeExamples(examples: StoredExamples): JsonObject {
-	const atom = (value: unknown): unknown => isDecimalString(value) ? canonicalExpressionDecimal(value) : value
-	const input = (value: unknown): unknown => Array.isArray(value)
-		? value.map(item => isRecord(item) ? Object.fromEntries(Object.entries(item).map(([field, entry]) => [field, atom(entry)])) : item)
-		: atom(value)
+/**
+ * 欄（或 list 的欄位）的值是不是數值：`true` 是數值，`false` 不是（text、時間、集合等），`undefined` 是不知道。{@link normalizeExamples} 用。
+ * `field` 是 list 名詞的欄位 ID。
+ */
+export type ExampleNumericLookup = (column: string, field?: string) => boolean | undefined
+
+/**
+ * 寫入時的正規化（D369）：值和預期裡的數值轉成正規形式。給已經通過檢查的例子表用。`numeric` 說明欄的型別（批次寫入由名詞查，見
+ * `batch.ts`）；確定不是數值的欄（例如 text，D467）照寫的存，不知道型別時照舊正規化十進位字串。
+ */
+export function normalizeExamples(examples: StoredExamples, numeric: ExampleNumericLookup = () => undefined): JsonObject {
+	const atom = (value: unknown, isNumeric: boolean | undefined): unknown => isNumeric !== false && isDecimalString(value) ? canonicalExpressionDecimal(value) : value
+	const input = (column: string, value: unknown): unknown => Array.isArray(value)
+		? value.map(item => isRecord(item) ? Object.fromEntries(Object.entries(item).map(([field, entry]) => [field, atom(entry, numeric(column, field))])) : item)
+		: atom(value, numeric(column))
 	return {
 		...examples,
 		rows: examples.rows.map(row => ({
 			...row,
-			values: Object.fromEntries(Object.entries(row.values).map(([column, value]) => [column, input(value)])),
-			expect: Object.fromEntries(Object.entries(row.expect).map(([column, value]) => [column, atom(value)])),
+			values: Object.fromEntries(Object.entries(row.values).map(([column, value]) => [column, input(column, value)])),
+			expect: Object.fromEntries(Object.entries(row.expect).map(([column, value]) => [column, atom(value, numeric(column))])),
 		})),
 	} as unknown as JsonObject
 }

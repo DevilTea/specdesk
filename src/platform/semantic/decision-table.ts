@@ -6,7 +6,7 @@ import { ruleDefinitions } from './expression-format'
 import { checksConsistency, type CheckScope } from './grades'
 import { validateFragments } from './fragments'
 import { memberPathProblem } from './lifecycle'
-import { MAX_ENUM_VALUES, NOUN_TYPE_INVALID, validateNounType, type StoredScalarType } from './noun-type'
+import { isDecisionScalar, MAX_ENUM_VALUES, NOUN_TYPE_INVALID, validateNounType, type DecisionScalarType, type StoredScalarType } from './noun-type'
 
 /**
  * Rule 的 `decisionTable`：SpecDesk 的決策表格式（W-03e；11 §8「SpecDesk 的決策表格式」〔推得：D306、D313、D324、D326、D343、D344、
@@ -164,7 +164,7 @@ export function latticeScale(type: Readonly<{ type: string; scale?: number }>): 
 }
 
 /** 欄或輸出看得到的型別：純量型別，或 Lifecycle 欄的狀態 ID（`states`）。 */
-export type ValueType = StoredScalarType | Readonly<{ type: 'states'; states: readonly string[] }>
+export type ValueType = DecisionScalarType | Readonly<{ type: 'states'; states: readonly string[] }>
 
 /** 一個值（`then`、`deny.values`、`guards[].values`）不合型別的原因；`range` 時也檢查 `min`、`max`。合型別時是 undefined。 */
 export function valueProblem(value: unknown, type: ValueType, range: boolean): string | undefined {
@@ -212,12 +212,13 @@ export function cellProblems(cell: unknown, type: ValueType, at: string): readon
 }
 
 /** 同一條 Rule 裡看得出型別的定義（11 §8 的寫入時拒絕「型別在這條 Rule 裡看得出來時」）：Predicate 是 boolean，直接寫型別的公式是那個型別。 */
-export function localDefinitionTypes(expression: unknown): ReadonlyMap<string, StoredScalarType> {
-	const types = new Map<string, StoredScalarType>()
+export function localDefinitionTypes(expression: unknown): ReadonlyMap<string, DecisionScalarType> {
+	const types = new Map<string, DecisionScalarType>()
 	for (const definition of ruleDefinitions(expression)) {
 		if (definition.kind === 'predicate') types.set(definition.id, { type: 'boolean' })
 		const type: unknown = definition.formula?.type
-		if (isRecord(type) && !Object.hasOwn(type, 'noun') && type.type !== 'list' && validateNounType(type).length === 0) types.set(definition.id, type as unknown as StoredScalarType)
+		// 決策表收不進的型別（duration、instant、text、set）不列：欄讀到它時由 validate 報（`decision-table-check.ts`）。
+		if (isRecord(type) && !Object.hasOwn(type, 'noun') && type.type !== 'list' && validateNounType(type).length === 0 && isDecisionScalar(type as unknown as StoredScalarType)) types.set(definition.id, type as unknown as DecisionScalarType)
 	}
 	return types
 }
@@ -275,7 +276,7 @@ type Add = (path: string, message: string, code?: string) => void
  * 空的就通過，之後可以當成 {@link StoredDecisionTable} 使用。`scope` 是 `'storage'` 時只檢查 A 級：值不合型別、輸出型別自己矛盾不列
  * （11 §8 的寫入拒絕清單，2026-12-18 D472 修訂；`grades.ts`）。
  */
-export function validateDecisionTable(value: unknown, at: string, local: ReadonlyMap<string, StoredScalarType> = new Map(), scope: CheckScope = 'all'): readonly Diagnostic[] {
+export function validateDecisionTable(value: unknown, at: string, local: ReadonlyMap<string, DecisionScalarType> = new Map(), scope: CheckScope = 'all'): readonly Diagnostic[] {
 	const issues: Diagnostic[] = []
 	// 值不合型別（儲存格、`then`、`deny.values`、`guards[].values` 對同一條 Rule 的公式、Predicate 和輸出的型別）是 B 級：`'storage'` 不檢查（D472）。
 	const typed = checksConsistency(scope)
@@ -590,7 +591,8 @@ function outputType(value: unknown, path: string, add: Add, claim: (id: unknown,
 		else if (!isUuidV7(value.noun)) add(jsonPointer(path, 'noun'), 'noun is the internal ID (a lowercase UUIDv7) of a scalar noun (D324).')
 		return undefined
 	}
-	if (isRecord(value) && value.type === 'list') {
+	// list 和決策表收不進的純量（duration、instant、text、set）一樣是欄位組合不允許（A 級，D472）。
+	if (isRecord(value) && (value.type === 'list' || ['duration', 'instant', 'text', 'set'].includes(String(value.type)))) {
 		add(jsonPointer(path, 'type'), 'An output has a scalar type: boolean, integer, decimal, money or enum (11 §8).')
 		return undefined
 	}
@@ -599,7 +601,7 @@ function outputType(value: unknown, path: string, add: Add, claim: (id: unknown,
 	if (isRecord(value) && value.type === 'enum' && Array.isArray(value.values)) {
 		for (const [index, item] of value.values.entries()) if (isRecord(item) && isUuidV7(item.id)) claim(item.id, `${path}/values/${index}/id`)
 	}
-	return problems.length === 0 ? value as unknown as StoredScalarType : undefined
+	return problems.length === 0 ? value as unknown as DecisionScalarType : undefined
 }
 
 /** 一格的寫法（不看型別）：單一的值或區間，或不空、不巢狀的陣列。Lifecycle 欄只能寫狀態 ID。回傳寫法是否正確。 */

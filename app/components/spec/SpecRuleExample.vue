@@ -26,7 +26,7 @@ const inputValue = (value: unknown): string => typeof value === 'boolean' ? t(va
 const resultValue = (result: ReadingResult): string => {
 	if ('failed' in result) return t('spec.reading.example.failed')
 	if (typeof result.value === 'boolean') return result.kind === 'predicate' ? t(result.value ? 'spec.reading.example.holds' : 'spec.reading.example.fails') : t(result.value ? 'spec.reading.yes' : 'spec.reading.no')
-	return result.value
+	return transportValueText(result.value)
 }
 /** 一格寫進句子的樣子：哪一個句型（真假寫成「欄：是／否」，接在欄名後面寫「是否」讀起來像問句；其他寫成「欄是值」），值的前後要不要空格。 */
 type Item = Readonly<{ label: string; value: string; keypath: string; lead: boolean; trail: boolean }>

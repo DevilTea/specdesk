@@ -25,7 +25,7 @@ import { ExpressionWorld, worldFromSource } from './expression-world'
 import { lifecycleDomainResolver } from './lifecycle-check'
 import type { LifecycleModel } from './lifecycle-model'
 import { readSemanticNode, type SemanticSource } from './nodes'
-import { compiledNamesToIds, type StoredScalarType } from './noun-type'
+import { compiledNamesToIds, decisionScalar, isDecisionScalar, type StoredScalarType } from './noun-type'
 
 /**
  * 決策表的檢查（W-03e；11 §8，D235、D241、D250、D263、D326、D343）：引用解析之後編譯成 `bedrock/decision` 的決策表（`decision-table-compile.ts`），
@@ -274,6 +274,10 @@ async function resolveColumn(column: StoredColumn, context: DecisionTableContext
 			add('error', 'decision_table.source_kind', at, `The column reads the list noun ${target}; a decision table column reads a scalar (11 §8, 21 §2).`, target)
 			return undefined
 		}
+		if (!isDecisionScalar(noun.type)) {
+			add('error', 'decision_table.source_kind', at, notDecisionScalar(`The column reads the noun ${target}`, noun.type), target)
+			return undefined
+		}
 		if (noun.deleted) add('warning', 'decision_table.source_deleted', at, `The column reads the noun ${target}, which is deleted (D58, D110).`, target)
 		return { id: column.id, kind, target, display: world.keyOf(target) ?? target, type: noun.type, deleted: noun.deleted, label: enumLabel }
 	}
@@ -288,12 +292,16 @@ async function resolveColumn(column: StoredColumn, context: DecisionTableContext
 		add('error', 'decision_table.source_kind', at, `The formula ${target} has no scalar type that resolves (its type noun is missing, has no type or is a list), so the column has no type (11 §8).`, target)
 		return undefined
 	}
+	if (!isDecisionScalar(type)) {
+		add('error', 'decision_table.source_kind', at, notDecisionScalar(`The column reads the formula ${target}`, type), target)
+		return undefined
+	}
 	if (definition.deleted && definition.rule !== context.rule) add('warning', 'decision_table.source_deleted', at, `The column reads the ${kind} ${target}, whose Rule is deleted (D58, D110).`, target)
 	return { id: column.id, kind, target, display: definition.element.key, type, deleted: definition.deleted, label: enumLabel }
 }
 
 function resolveOutputType(output: StoredOutput, world: ExpressionWorld, path: string, add: (level: DecisionTableFindingLevel, code: string, path: string, message: string, target?: string) => void): ValueType | undefined {
-	if (!Object.hasOwn(output.type, 'noun')) return output.type as StoredScalarType
+	if (!Object.hasOwn(output.type, 'noun')) return decisionScalar(output.type as StoredScalarType)
 	const target = (output.type as Readonly<{ noun: string }>).noun
 	const at = jsonPointer(path, 'noun')
 	const noun = world.noun(target)
@@ -305,8 +313,18 @@ function resolveOutputType(output: StoredOutput, world: ExpressionWorld, path: s
 		add('error', 'decision_table.source_kind', at, `The output type names the noun ${target}, which ${noun.type ? 'is a list' : 'has no type'}; an output type takes a scalar noun (11 §8).`, target)
 		return undefined
 	}
+	if (!isDecisionScalar(noun.type)) {
+		add('error', 'decision_table.source_kind', at, notDecisionScalar(`The output type names the noun ${target}`, noun.type), target)
+		return undefined
+	}
 	if (noun.deleted) add('warning', 'decision_table.source_deleted', at, `The output type names the noun ${target}, which is deleted (D58, D110).`, target)
 	return noun.type
+}
+
+/** 決策表收不進的型別（11 §8；集合照 D466 先用 `contains`、`subset` 變成 boolean）。 */
+function notDecisionScalar(subject: string, type: StoredScalarType): string {
+	const hint = type.type === 'set' ? ' Turn the set into a boolean first with a predicate (contains, subset, isEmpty) and read that predicate (11 §2, D466).' : ' Compare it in a predicate and read that predicate.'
+	return `${subject}, whose type is ${type.type}; a decision table column or output is boolean, integer, decimal, money or enum (11 §8).${hint}`
 }
 
 function describeSource(column: ResolvedColumn): string {

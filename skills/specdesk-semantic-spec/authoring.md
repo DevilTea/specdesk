@@ -101,6 +101,8 @@ A numeric noun type (`integer`, `decimal`, `money`) may carry a `unit`; the unit
 
 Here `parcelWeight` is a `kg` noun. A unit, currency, type, scale or cycle error does not refuse the write, even when every definition sits in this Rule: `validation` in the response lists it, and it is a validate error that blocks the merge until you fix it.
 
+**Time, text and sets** (D465, D466, D467): a noun type can also be `duration` (seconds, with `scale`), `instant` (UTC, whole seconds), `text` (one line, optional `maxLength`) or `set` (`of` names an enum noun by key, alias or ID). Write times in ISO 8601 (`PT90M`, `P1DT2H`, `2026-03-01T00:00:00Z`); durations take days, hours, minutes and seconds only, with no months or time zones. `instant - instant` is a duration, `instant ± duration` is an instant, and a duration never mixes with a `unit`. Text compares only with `eq` and `neq`. Sets use `contains`, `subset`, `isEmpty`, `union`, `intersect`, `difference` and `count`, never `eq`; examples rows and fixtures write a set as an array of enum values. Decision table columns and outputs take only boolean, integer, decimal, money and enum.
+
 ## 6. Decision table or formula
 
 Pick by the shape of the requirement:

@@ -160,6 +160,14 @@ export function walkNode(value: unknown, path: string, context: WalkContext, lis
 			const id = idAt(context, literal.value, `${path}/literal/value`, 'enumValue', 'An enum literal\'s value')
 			return { ...value, literal: { ...literal, value: id === undefined ? literal.value : refName(context, 'enumValue', id) } }
 		}
+		// 集合字面值（D466）：每一項是 enum 值的 ID，和 enum 字面值一樣。
+		if (literal.type === 'set' && Array.isArray(literal.values)) {
+			const values = literal.values.map((item, index) => {
+				const id = idAt(context, item, `${path}/literal/values/${index}`, 'enumValue', 'A set literal\'s value')
+				return id === undefined ? item : refName(context, 'enumValue', id)
+			})
+			return { ...value, literal: { ...literal, values } }
+		}
 		if (Object.hasOwn(literal, 'unit')) {
 			const problem = storedUnitIssue(literal.unit)
 			if (problem) context.issues?.push({ code: EXPRESSION_INVALID, path: `${path}/literal/unit`, message: `${problem}.` })
@@ -412,7 +420,7 @@ function formulaType(value: unknown, path: string, issues: Diagnostic[], claim: 
 		return
 	}
 	if (isRecord(value) && value.type === 'list') {
-		issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, 'type'), message: 'A formula has a scalar type: boolean, integer, decimal, money or enum (11 §2).' })
+		issues.push({ code: EXPRESSION_INVALID, path: jsonPointer(path, 'type'), message: 'A formula has a scalar type: boolean, integer, decimal, money, enum, duration, instant, text or set (11 §2).' })
 		return
 	}
 	for (const issue of validateNounType(value, path, scope)) issues.push({ ...issue, code: issue.code === NOUN_TYPE_INVALID ? EXPRESSION_INVALID : issue.code })
@@ -446,12 +454,15 @@ function shape(value: unknown, kind: 'expression' | 'predicate', path: string, i
 }
 
 /** 寫入時的正規化（D369）：一段運算式或 Predicate 裡的數值字面值轉成正規形式。給已經通過檢查的內容用。 */
+const NUMERIC_LITERAL_TYPES: ReadonlySet<string> = new Set(['integer', 'decimal', 'money'])
+
 export function normalizeExpressionLiterals(value: unknown): unknown {
 	if (Array.isArray(value)) return value.map(normalizeExpressionLiterals)
 	if (!isRecord(value)) return value
 	const copy: Record<string, unknown> = {}
 	for (const [key, item] of Object.entries(value)) copy[key] = normalizeExpressionLiterals(item)
-	if (Object.hasOwn(value, 'literal') && isRecord(value.literal) && typeof value.literal.value === 'string' && value.literal.type !== 'enum' && NUMBER.test(value.literal.value))
+	// 只有數值字面值（integer、decimal、money）：text 字面值的 "1.50" 照寫的存（D467），duration、instant 照寫的 ISO 8601 存。
+	if (Object.hasOwn(value, 'literal') && isRecord(value.literal) && typeof value.literal.value === 'string' && NUMERIC_LITERAL_TYPES.has(String(value.literal.type)) && NUMBER.test(value.literal.value))
 		copy.literal = { ...(copy.literal as Record<string, unknown>), value: canonicalExpressionDecimal(value.literal.value) }
 	return copy
 }

@@ -18,7 +18,7 @@ import { compileAnchorAssume, ruleCompositionFindings, worldResources } from './
 import { expressionReferences, inlineEnumValues, ruleDefinitions, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings, SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
-import { nounTypeElements } from './noun-type'
+import { nounTypeElements, setOfIssue, setReferences } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
@@ -493,10 +493,30 @@ const FEATURE_TARGET_REFERENCES: Readonly<Record<string, readonly string[]>> = O
 
 type SemanticCheck = (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => Promise<readonly ValidationDiagnostic[]>
 
+/**
+ * 名詞型別裡集合的 `of`（D466，11 §2）：要指到 enum 名詞。指到不存在的資源（`noun.set_of_missing`）、不是名詞或不是 enum 的名詞
+ * （`noun.set_of_kind`）是 B 級的資料不一致（D472）：error，擋 merge；集合的名詞本身已刪除時只警告（D483）。指到已刪除的 enum 名詞是 warning
+ * （`noun.set_of_deleted`，比照結構性引用指到已刪除的資源，D110）。`of` 寫成 enum 名詞以外的東西時，這個名詞在公式裡當成沒有型別（`expression-world.ts`）。
+ */
+function setOfFindings(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
+	const found: ValidationDiagnostic[] = []
+	const holderDeleted = resourceDeleted(index, resource)
+	for (const reference of setReferences(resource.data.type)) {
+		const nodes = index.resolve(reference.target)
+		const node = nodes.find(item => item.kind === 'noun') ?? nodes[0]
+		const target = node?.kind === 'noun' ? index.resources.find(item => item.kind === 'noun' && item.id === reference.target && item.file === node.file) : undefined
+		const problem = setOfIssue(reference.target, node && { kind: node.kind, ...(target ? { type: target.data.type } : {}) })
+		const at = { path: reference.path, file: resource.file, node: resource.id, target: reference.target }
+		if (problem) found.push({ level: holderDeleted ? 'warning' : 'error', code: node ? 'noun.set_of_kind' : 'noun.set_of_missing', message: problem, ...at })
+		else if (node?.deleted && !holderDeleted) found.push({ level: 'warning', code: 'noun.set_of_deleted', message: `of names the enum noun ${reference.target}, which is deleted; the set keeps its values, but restore the noun or point of at a live enum noun (D110, D466).`, ...at })
+	}
+	return found
+}
+
 /** 各種語意節點自己的檢查（B 級的資料不一致另外由 {@link dataInconsistencyFindings} 報，每一種都有）。 */
 const SEMANTIC_CHECKS: Readonly<Partial<Record<SemanticResourceKind, SemanticCheck>>> = Object.freeze({
 	rule: (resource, index, context) => checkRule(resource, index, context),
-	noun: async (resource, index) => idLikeFindings(resource, index, 'noun'),
+	noun: async (resource, index) => [...idLikeFindings(resource, index, 'noun'), ...setOfFindings(resource, index)],
 	feature: async (resource, index) => checkFeatureHints(resource, index),
 	scenario: async (resource, index, context) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario'), ...await checkScenarioExamples(resource, index, context)],
 })

@@ -1,4 +1,4 @@
-import { canonicalExpressionDecimal, defineExpression, expressionValueSchema, formatExpressionUnit, normalizeExpressionUnit, type ExpressionJsonSchema, type ExpressionScalarType, type ExpressionUnit, type ExpressionValueType } from 'bedrock/expression'
+import { canonicalExpressionDecimal, defineExpression, evaluateExpression, expressionValueSchema, formatExpressionUnit, normalizeExpressionUnit, parseExpressionDuration, parseExpressionInstant, type ExpressionJsonSchema, type ExpressionScalarType, type ExpressionUnit, type ExpressionValueType } from 'bedrock/expression'
 
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject, type JsonValue } from '../../domain/validation'
@@ -17,6 +17,10 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  * | `decimal` | `scale`；`min`、`max`、`unit` 選填 |
  * | `money` | `currency`、`scale`；`min`、`max`、`unit` 選填 |
  * | `enum` | `values`：`{ id, value, title? }` 的陣列，至少一個 |
+ * | `duration` | `scale`（預設 0）、`min`、`max`（ISO 8601 的期間，例如 `PT1S`）選填（D465） |
+ * | `instant` | `min`、`max`（ISO 8601 的 UTC 時間點，例如 `2026-01-01T00:00:00Z`）選填（D465） |
+ * | `text` | `maxLength`（正整數）選填（D467） |
+ * | `set` | `of`：enum 名詞的 ID；值是那個 enum 的值組成的集合（D466） |
  * | `list` | `fields`：`{ id, key, title?, type }` 的陣列（`type` 是上面的純量型別），至少一個；`maxItems` 選填 |
  *
  * - **欄位和 enum 值是帶 ID 的元素**（D358）：工具配發的 UUIDv7，引用存 ID（公式的 `{ field }`、enum 字面值），改名只改名詞。欄位的
@@ -26,6 +30,9 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
  *   NFC、指數非零（`bedrock/expression` 的正規化，D366：bedrock 的格式只收存放的形式）。無量綱不寫 `unit`。boolean、enum 寫了 `unit`
  *   拒絕。幣別照舊在 money 的 `currency`，不放進 `unit`。
  * - **數值的值**（D369）：`min`、`max` 依數學上的值判斷是否在格點上；寫入時轉成正規形式（{@link normalizeStoredNounType}）。
+ * - **時間、文字和集合**（D465、D466、D467）：duration、instant 的 `min`、`max` 寫 ISO 8601，照寫的存（RFC 沒有定 ISO 8601 的正規形式）。`set` 的 `of` 存
+ *   enum 名詞的 ID：格式不對是 A 級；指到不存在、不是 enum 的名詞是 B 級的資料不一致（D472，{@link setOfIssue}）。集合的值是那個 enum 的值，引用存 enum 值的 ID，
+ *   JSON Schema 和範例資料寫傳輸值 `value`。
  *
  * **寫入時拒絕**（11 §2〔推得：D250、D358〕，{@link validateNounType}）：型別的形狀不對（包括不認得的欄位、boolean 或 enum 寫了 `unit`）；
  * 欄位的 `key` 或 enum 的 `value` 在同一個名詞裡重複；元素 ID 重複或格式不對；單位不是正規的存放形式。`min` 大於 `max`、範圍不在 `scale` 的
@@ -42,7 +49,14 @@ import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-ele
 
 export type StoredEnumValue = Readonly<{ id: string; value: string; title?: string }>
 export type StoredNumericType = Readonly<{ type: 'integer' | 'decimal' | 'money'; scale?: number; currency?: string; min?: string; max?: string; unit?: ExpressionUnit }>
-export type StoredScalarType = Readonly<{ type: 'boolean' }> | StoredNumericType | Readonly<{ type: 'enum'; values: readonly StoredEnumValue[] }>
+export type StoredEnumType = Readonly<{ type: 'enum'; values: readonly StoredEnumValue[] }>
+/** 時間（D465）：duration 的 `scale` 預設 0；`min`、`max` 是 ISO 8601。 */
+export type StoredTimeType = Readonly<{ type: 'duration'; scale?: number; min?: string; max?: string }> | Readonly<{ type: 'instant'; min?: string; max?: string }>
+/** 一行文字（D467 (1)）。 */
+export type StoredTextType = Readonly<{ type: 'text'; maxLength?: number }>
+/** enum 值的集合（D466）：`of` 是 enum 名詞的 ID。 */
+export type StoredSetType = Readonly<{ type: 'set'; of: string }>
+export type StoredScalarType = Readonly<{ type: 'boolean' }> | StoredNumericType | StoredEnumType | StoredTimeType | StoredTextType | StoredSetType
 export type StoredField = Readonly<{ id: string; key: string; title?: string; type: StoredScalarType }>
 export type StoredListType = Readonly<{ type: 'list'; fields: readonly StoredField[]; maxItems?: number }>
 export type StoredNounType = StoredScalarType | StoredListType
@@ -62,7 +76,20 @@ const SCALAR_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze
 	decimal: Object.freeze(['type', 'scale', 'min', 'max', 'unit']),
 	money: Object.freeze(['type', 'currency', 'scale', 'min', 'max', 'unit']),
 	enum: Object.freeze(['type', 'values']),
+	duration: Object.freeze(['type', 'scale', 'min', 'max']),
+	instant: Object.freeze(['type', 'min', 'max']),
+	text: Object.freeze(['type', 'maxLength']),
+	set: Object.freeze(['type', 'of']),
 })
+
+/** 純量型別的種類（訊息用）。 */
+const SCALAR_KINDS = 'boolean | integer | decimal | money | enum | duration | instant | text | set'
+
+/**
+ * 集合的值域：enum 名詞的 ID → 它的 enum 值（不存在、不是 enum 名詞時是 undefined）。換成 bedrock 的型別時用（{@link toBedrockType}）；只檢查型別本身
+ * （{@link validateNounType}）時不看別的名詞。
+ */
+export type SetUniverse = (enumNoun: string) => readonly StoredEnumValue[] | undefined
 const LIST_FIELDS: readonly string[] = Object.freeze(['type', 'fields', 'maxItems'])
 
 /** 寫入時拒絕的診斷碼（設計第三版 §3.9 的 `semantic.noun_type_invalid`）。 */
@@ -136,7 +163,7 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 				else if (keys.has(asciiLower(field.key))) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(at, 'key'), message: `The key ${field.key} is also the key of field ${keys.get(asciiLower(field.key))}, ignoring letter case; field keys are unique in a noun ignoring case, so orderId and orderID cannot both be fields (11 §2, D374).` })
 				else keys.set(asciiLower(field.key), index)
 				title(field, at, issues)
-				if (isRecord(field.type) && field.type.type === 'list') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(jsonPointer(at, 'type'), 'type'), message: 'A list field has a scalar type: boolean, integer, decimal, money or enum (11 §2).' })
+				if (isRecord(field.type) && field.type.type === 'list') issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(jsonPointer(at, 'type'), 'type'), message: `A list field has a scalar type: ${SCALAR_KINDS} (11 §2).` })
 				else scalar(field.type, jsonPointer(at, 'type'), issues, claim, emptyEnums)
 			}
 		}
@@ -147,7 +174,8 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 	if (issues.length > 0) return result(issues)
 	// 純量本身（scale、幣別、格點、範圍、位數、單位名稱）交給 bedrock（D326 的 core），診斷換回存放的位置。enum 沒有值時 bedrock 在那個型別上報
 	// `SHAPE_INVALID`，已經算在上面的矛盾裡，不重複列。
-	const defined = defineExpression({ nouns: { [NOUN_NAME]: { type: toBedrockType(value as StoredNounType, 'id') } } })
+	// 集合只檢查型別本身：值域換成一個佔位的值，`of` 指到的名詞由 validate 檢查（{@link setOfIssue}）。
+	const defined = defineExpression({ nouns: { [NOUN_NAME]: { type: toBedrockType(value as StoredNounType, 'id', PLACEHOLDER_UNIVERSE) } } })
 	for (const diagnostic of defined.diagnostics) {
 		const at = storedTypePath(value as StoredNounType, path, diagnostic.path.slice(3))
 		if (diagnostic.code === 'SHAPE_INVALID' && emptyEnums.has(at)) continue
@@ -160,6 +188,9 @@ export function validateNounType(value: unknown, path = '/type', scope: CheckSco
 
 /** 單獨檢查名詞型別時 bedrock 定義裡的名詞名稱。 */
 const NOUN_NAME = 'noun'
+
+/** 只檢查型別本身時集合的值域：一個以 `of` 為 ID 的佔位值。 */
+const PLACEHOLDER_UNIVERSE: SetUniverse = enumNoun => [{ id: enumNoun, value: enumNoun }]
 
 /**
  * bedrock 的型別檢查裡屬於「型別定義自己矛盾」的診斷碼（11 §2〔共識：D472〕）：`min` 大於 `max`（`RANGE_INVALID`）、範圍的端點不在 `scale` 的格點上
@@ -175,7 +206,7 @@ function title(element: Readonly<Record<string, unknown>>, at: string, issues: D
 
 function scalar(value: unknown, path: string, issues: Diagnostic[], claim: (id: unknown, at: string) => void, emptyEnums: Set<string>): void {
 	if (!isRecord(value) || typeof value.type !== 'string' || !Object.hasOwn(SCALAR_FIELDS, value.type)) {
-		issues.push({ code: NOUN_TYPE_INVALID, path: isRecord(value) ? jsonPointer(path, 'type') : path, message: 'A type is { "type": boolean | integer | decimal | money | enum } (a noun may also be a list of fields) (11 §2).' })
+		issues.push({ code: NOUN_TYPE_INVALID, path: isRecord(value) ? jsonPointer(path, 'type') : path, message: `A type is { "type": ${SCALAR_KINDS} } (a noun may also be a list of fields) (11 §2).` })
 		return
 	}
 	const allowed = SCALAR_FIELDS[value.type]!
@@ -188,9 +219,12 @@ function scalar(value: unknown, path: string, issues: Diagnostic[], claim: (id: 
 		if (problem) issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'unit'), message: `${problem}.` })
 	}
 	for (const bound of ['min', 'max']) {
-		if (Object.hasOwn(value, bound) && allowed.includes(bound) && typeof value[bound] !== 'string')
-			issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, bound), message: `${bound} is a decimal string such as "0" or "12.50" (11 §2, D369).` })
+		if (!Object.hasOwn(value, bound) || !allowed.includes(bound) || typeof value[bound] === 'string') continue
+		const example = value.type === 'duration' ? 'an ISO 8601 duration such as "PT1S" or "P30D" (11 §2, D465)' : value.type === 'instant' ? 'an ISO 8601 UTC instant such as "2026-01-01T00:00:00Z" (11 §2, D465)' : 'a decimal string such as "0" or "12.50" (11 §2, D369)'
+		issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, bound), message: `${bound} is ${example}.` })
 	}
+	if (value.type === 'set' && !isUuidV7(value.of))
+		issues.push({ code: NOUN_TYPE_INVALID, path: jsonPointer(path, 'of'), message: 'A set type is { "type": "set", "of": <the ID of an enum noun> }; its values are values of that enum (11 §2, D466).' })
 	if (value.type !== 'enum') return
 	const values = value.values
 	if (!Array.isArray(values)) {
@@ -261,22 +295,33 @@ export function compiledNamesToIds(message: string): string {
  *   `value` 不改變任何分析結果）。
  * - `key`：欄位用 `key`、enum 用傳輸值 `value`。給由名詞產生的 JSON Schema 和範例資料的值用：那是匯出的資料契約，欄位名稱照舊用名詞的
  *   `key`（11 §2〔推得：D333、D340〕）。
+ *
+ * 集合（D466）的值域是 `of` 指到的 enum 名詞的值，由 `universe` 查；查不到時值域是空的，bedrock 的形狀檢查會報（validate 另外報 `of` 指錯，{@link setOfIssue}）。
  */
-export function toBedrockType(type: StoredNounType, naming: 'id' | 'key'): ExpressionValueType {
+export function toBedrockType(type: StoredNounType, naming: 'id' | 'key', universe: SetUniverse): ExpressionValueType {
 	if (type.type === 'list') {
 		const fields: Record<string, ExpressionScalarType> = {}
-		for (const field of type.fields) fields[naming === 'id' ? lifecycleCompiledName(field.id) : field.key] = toBedrockScalar(field.type, naming)
+		for (const field of type.fields) fields[naming === 'id' ? lifecycleCompiledName(field.id) : field.key] = toBedrockScalar(field.type, naming, universe)
 		return { type: 'list', fields, ...(type.maxItems === undefined ? {} : { maxItems: type.maxItems }) }
 	}
-	return toBedrockScalar(type, naming)
+	return toBedrockScalar(type, naming, universe)
 }
 
-export function toBedrockScalar(type: StoredScalarType, naming: 'id' | 'key'): ExpressionScalarType {
+export function toBedrockScalar(type: StoredScalarType, naming: 'id' | 'key', universe: SetUniverse): ExpressionScalarType {
+	const bounds = (value: Readonly<{ min?: string; max?: string }>) => ({ ...(value.min === undefined ? {} : { min: value.min }), ...(value.max === undefined ? {} : { max: value.max }) })
 	switch (type.type) {
 		case 'boolean':
 			return { type: 'boolean' }
 		case 'enum':
 			return { type: 'enum', values: type.values.map(item => naming === 'id' ? lifecycleCompiledName(item.id) : item.value) }
+		case 'duration':
+			return { type: 'duration', ...(type.scale === undefined ? {} : { scale: type.scale }), ...bounds(type) }
+		case 'instant':
+			return { type: 'instant', ...bounds(type) }
+		case 'text':
+			return { type: 'text', ...(type.maxLength === undefined ? {} : { maxLength: type.maxLength }) }
+		case 'set':
+			return { type: 'set', values: (universe(type.of) ?? []).map(item => naming === 'id' ? lifecycleCompiledName(item.id) : item.value) }
 		default: {
 			const numeric = type as StoredNumericType
 			const range = { ...(numeric.min === undefined ? {} : { min: numeric.min }), ...(numeric.max === undefined ? {} : { max: numeric.max }), ...(numeric.unit === undefined ? {} : { unit: numeric.unit }) }
@@ -310,7 +355,7 @@ export function nounTypeElements(type: unknown, path = '/type'): readonly NounTy
 
 /** 數值的範圍寫成正規形式（D369）；其他照原樣。給已經通過檢查的型別用（寫入時，{@link normalizeStoredNounType}）。 */
 function normalizeScalar(type: StoredScalarType): StoredScalarType {
-	if (type.type === 'boolean' || type.type === 'enum') return type
+	if (type.type !== 'integer' && type.type !== 'decimal' && type.type !== 'money') return type
 	const copy: Record<string, unknown> = { ...type }
 	for (const bound of ['min', 'max'] as const) if (typeof copy[bound] === 'string') copy[bound] = canonicalExpressionDecimal(copy[bound] as string)
 	return copy as StoredScalarType
@@ -443,8 +488,78 @@ export function nounTypeKeyView(type: unknown): JsonValue {
 	return scalarView(type)
 }
 
-/** 由名詞型別產生的 JSON Schema（11 §2：欄位名稱用 `key`、enum 用傳輸值，數值是十進位字串，帶單位的數值有 `x-bedrock-unit`）。 */
-export function nounJsonSchema(type: StoredNounType): ExpressionJsonSchema | undefined {
-	const result = expressionValueSchema(toBedrockType(type, 'key'))
+/**
+ * 由名詞型別產生的 JSON Schema（11 §2：欄位名稱用 `key`、enum 用傳輸值，數值是十進位字串，帶單位的數值有 `x-bedrock-unit`；duration、instant 是
+ * ISO 8601 的字串，text 是字串，集合是 enum 傳輸值的陣列，D465–D467）。
+ */
+export function nounJsonSchema(type: StoredNounType, universe: SetUniverse): ExpressionJsonSchema | undefined {
+	const result = expressionValueSchema(toBedrockType(type, 'key', universe))
 	return result.valid ? result.schema : undefined
+}
+
+/** duration、instant、text、set（D465–D467）：值不是十進位字串、boolean 或單一的 enum 值的型別。 */
+export type StoredRichType = StoredTimeType | StoredTextType | StoredSetType
+
+export function isRichType(type: Readonly<{ type: string }>): type is StoredRichType {
+	return type.type === 'duration' || type.type === 'instant' || type.type === 'text' || type.type === 'set'
+}
+
+/**
+ * duration、instant、text、set 的值不合型別的原因（存放的寫法：集合是 enum 值 ID 的陣列，D358）。用 `bedrock/expression` 對同一個型別的輸入檢查；
+ * `range` 是值本身寫對了、只是超出型別宣告的範圍或長度。合型別時是 undefined。
+ */
+export function richValueProblem(value: unknown, type: StoredRichType, universe: SetUniverse): Readonly<{ message: string; range: boolean }> | undefined {
+	const defined = defineExpression({ nouns: { [NOUN_NAME]: { type: toBedrockScalar(type, 'id', universe) } } })
+	if (!defined.valid) return { message: `the type ${type.type} cannot be checked (${type.type === 'set' ? `its of ${type.of} is not an enum noun` : 'it is not valid'})`, range: false }
+	const input = type.type === 'set' && Array.isArray(value) ? value.map(item => isUuidV7(item) ? lifecycleCompiledName(item) : item) : value
+	const result = evaluateExpression(defined.data, { [NOUN_NAME]: input }, { formulas: [], predicates: [] })
+	if (result.success) return undefined
+	const first = result.diagnostics[0]!
+	return { message: compiledNamesToIds(first.message), range: first.code === 'INPUT_OUT_OF_RANGE' }
+}
+
+/** 兩個同型別的值相同（duration、instant 依秒數，`PT60S` 和 `PT1M` 相同；集合不看順序）。不是這些型別時用 `===`。 */
+export function sameRichValue(type: Readonly<{ type: string }>, left: unknown, right: unknown): boolean {
+	if (type.type === 'duration' || type.type === 'instant') {
+		const parse = type.type === 'duration' ? parseExpressionDuration : parseExpressionInstant
+		const a = typeof left === 'string' ? parse(left) : undefined
+		const b = typeof right === 'string' ? parse(right) : undefined
+		return a !== undefined && a === b
+	}
+	if (type.type === 'set') return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every(item => right.includes(item))
+	return left === right
+}
+
+/** 決策表的欄和輸出能用的純量型別（11 §8：`bedrock/decision` 的值域）。 */
+export type DecisionScalarType = Readonly<{ type: 'boolean' }> | StoredNumericType | StoredEnumType
+
+/**
+ * 決策表的欄和輸出只收 boolean、integer、decimal、money、enum（11 §8）。D466 寫明集合不進決策表的輸入欄（先用 `contains`、`subset` 變成 boolean）；
+ * duration、instant、text 進不進決策表 RFC 沒有寫，先不收（回報 owner）。
+ */
+export function isDecisionScalar(type: StoredScalarType): type is DecisionScalarType {
+	return type.type === 'boolean' || type.type === 'integer' || type.type === 'decimal' || type.type === 'money' || type.type === 'enum'
+}
+
+/** 決策表收得進的型別；收不進的（或沒有型別）是 undefined。 */
+export function decisionScalar(type: StoredScalarType | undefined): DecisionScalarType | undefined {
+	return type && isDecisionScalar(type) ? type : undefined
+}
+
+/** 型別裡每個集合的 `of`（list 的欄位也算）和它在存放形式裡的位置。 */
+export function setReferences(type: unknown, path = '/type'): readonly Readonly<{ path: string; target: string }>[] {
+	if (!isRecord(type)) return []
+	if (type.type === 'set') return isUuidV7(type.of) ? [{ path: jsonPointer(path, 'of'), target: type.of }] : []
+	if (type.type !== 'list' || !Array.isArray(type.fields)) return []
+	return type.fields.flatMap((field, index) => isRecord(field) ? setReferences(field.type, jsonPointer(jsonPointer(jsonPointer(path, 'fields'), index), 'type')) : [])
+}
+
+/**
+ * 集合的 `of` 指錯（B 級的資料不一致，D466、D472）：`target` 是 `of` 指到的資源（沒有時是不存在），回傳問題的說明；指到 enum 名詞時回傳 undefined。
+ */
+export function setOfIssue(of: string, target: Readonly<{ kind: string; type?: unknown }> | undefined): string | undefined {
+	if (!target) return `of names ${of}, which does not exist; a set's values are the values of an enum noun (11 §2, D466).`
+	if (target.kind !== 'noun') return `of names the ${target.kind} ${of}; a set's values are the values of an enum noun (11 §2, D466).`
+	if (!isRecord(target.type) || target.type.type !== 'enum') return `of names the noun ${of}, which is not an enum; a set's values are the values of an enum noun (11 §2, D466).`
+	return undefined
 }

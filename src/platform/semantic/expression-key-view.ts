@@ -70,21 +70,29 @@ function runOf(value: Record<string, unknown>): Record<string, unknown> {
 
 type EnumValue = Readonly<{ id: string; value: string }>
 
-/** 型別的查詢：名詞的型別、公式宣告的型別（`{ noun }` 已經換成名詞的型別）。 */
-type TypeLookup = Readonly<{ noun(id: string): StoredNounType | undefined; formula(id: string): StoredScalarType | undefined }>
+/** 型別的查詢：名詞的型別、公式宣告的型別（`{ noun }` 已經換成名詞的型別）、集合的值域（`of` 指到的 enum 名詞的值，D466）。 */
+type TypeLookup = Readonly<{ noun(id: string): StoredNounType | undefined; formula(id: string): StoredScalarType | undefined; universe(id: string): readonly EnumValue[] | undefined }>
 
 const SECTIONS = [['formulas', 'formula'], ['predicates', 'predicate']] as const
 
-function enumValues(type: StoredScalarType | StoredNounType | undefined): readonly EnumValue[] | undefined {
+/** enum 型別的值；集合（D466）是它的值域（`of` 指到的 enum 名詞的值）。 */
+function enumValues(type: StoredScalarType | StoredNounType | undefined, lookup?: TypeLookup): readonly EnumValue[] | undefined {
+	if (type?.type === 'set') return lookup?.universe(type.of)
 	return type?.type === 'enum' ? type.values.map(item => ({ id: item.id, value: item.value })) : undefined
 }
 
-/** 一個 enum 字面值和它比較的另一邊的 enum（看不出來時沒有 `expected`）。 */
-type EnumLiteral = Readonly<{ path: string; literal: Record<string, unknown>; expected?: readonly EnumValue[] }>
+/**
+ * 一個 enum 值的字面值和它比較的另一邊的 enum（看不出來時沒有 `expected`）：enum 字面值的 `value`，或集合字面值（D466）`values` 的一項。`value` 是
+ * 寫的值，`assign` 換掉它。
+ */
+type EnumLiteral = Readonly<{ path: string; value: unknown; assign: (value: string) => void; expected?: readonly EnumValue[] }>
 
 /**
  * 一個定義（存 ID 的形式；enum 字面值可以還是傳輸值）裡每個 enum 字面值和它比較的另一邊的 enum：`eq`、`neq` 的另一個運算元、`in` 的左邊或
  * 選項、`if` 的另一支或公式宣告的型別。讀取和寫入用同一個函式，讀到的內容寫回時解析回同一個 ID。
+ *
+ * 集合（D466）：集合字面值的每一項比照 enum 字面值，另一邊是集合的值域：`union`、`intersect`、`difference`、`subset` 的另一個運算元、`contains`
+ * 的元素（反過來，`contains` 的元素是 enum 字面值時，另一邊是集合的值域）、`if` 的另一支或公式宣告的集合型別。
  */
 function enumLiterals(root: unknown, kind: DefinitionKind, base: string, declared: StoredScalarType | undefined, lookup: TypeLookup): readonly EnumLiteral[] {
 	const found: EnumLiteral[] = []
@@ -92,12 +100,17 @@ function enumLiterals(root: unknown, kind: DefinitionKind, base: string, declare
 		if (!isRecord(value)) return undefined
 		if (typeof value.noun === 'string') {
 			const type = lookup.noun(value.noun)
-			return type?.type === 'list' ? undefined : enumValues(type)
+			return type?.type === 'list' ? undefined : enumValues(type, lookup)
 		}
-		if (typeof value.formula === 'string') return enumValues(lookup.formula(value.formula))
+		if (typeof value.formula === 'string') return enumValues(lookup.formula(value.formula), lookup)
 		if (typeof value.field === 'string') {
 			const type = list === undefined ? undefined : lookup.noun(list)
-			return type?.type === 'list' ? enumValues((type as StoredListType).fields.find(field => field.id === value.field)?.type) : undefined
+			return type?.type === 'list' ? enumValues((type as StoredListType).fields.find(field => field.id === value.field)?.type, lookup) : undefined
+		}
+		// 集合的運算（D466）：看得出的那幾個運算元的值域合起來。
+		if (SET_OPS.has(String(value.op)) && Array.isArray(value.args)) {
+			const parts = value.args.map(item => staticEnum(item, list)).filter((item): item is readonly EnumValue[] => item !== undefined)
+			return parts.length === 0 ? undefined : parts.flat()
 		}
 		// `if` 的兩支取聯集（D375）：看得出的那幾支的值合起來。
 		if (value.op === 'if') {
@@ -109,7 +122,12 @@ function enumLiterals(root: unknown, kind: DefinitionKind, base: string, declare
 	const node = (value: unknown, at: string, list: string | undefined, expected: readonly EnumValue[] | undefined): void => {
 		if (!isRecord(value)) return
 		if (isRecord(value.literal)) {
-			if (value.literal.type === 'enum') found.push({ path: `${at}/literal/value`, literal: value.literal, ...(expected ? { expected } : {}) })
+			const literal = value.literal
+			if (literal.type === 'enum') found.push({ path: `${at}/literal/value`, value: literal.value, assign: (id) => { literal.value = id }, ...(expected ? { expected } : {}) })
+			if (literal.type === 'set' && Array.isArray(literal.values)) {
+				const values = literal.values
+				values.forEach((item, index) => found.push({ path: `${at}/literal/values/${index}`, value: item, assign: (id) => { values[index] = id }, ...(expected ? { expected } : {}) }))
+			}
 			return
 		}
 		if (value.op === 'if') {
@@ -122,6 +140,12 @@ function enumLiterals(root: unknown, kind: DefinitionKind, base: string, declare
 			const inner = typeof value.list === 'string' ? value.list : undefined
 			node(value.of, `${at}/of`, inner, undefined)
 			predicate(value.where, `${at}/where`, inner)
+			return
+		}
+		if (SET_OPS.has(String(value.op)) && Array.isArray(value.args)) {
+			const [left, right] = value.args as unknown[]
+			node(left, `${at}/args/0`, list, expected ?? staticEnum(right, list))
+			node(right, `${at}/args/1`, list, staticEnum(left, list) ?? expected)
 			return
 		}
 		if (Object.hasOwn(value, 'arg')) node(value.arg, `${at}/arg`, list, undefined)
@@ -142,10 +166,13 @@ function enumLiterals(root: unknown, kind: DefinitionKind, base: string, declare
 			node(args[1], `${at}/args/1`, list, staticEnum(args[0], list))
 		}
 	}
-	if (kind === 'formula') node(root, base, undefined, enumValues(declared))
+	if (kind === 'formula') node(root, base, undefined, enumValues(declared, lookup))
 	else predicate(root, base, undefined)
 	return found
 }
+
+/** 結果是集合的運算（D466）。 */
+const SET_OPS: ReadonlySet<string> = new Set(['union', 'intersect', 'difference'])
 
 /** 看不出比較的另一邊時，「這個定義用到的 enum」：宣告的型別、引用的名詞（含 list 名詞的 enum 欄位）、引用的公式宣告的型別。 */
 function fallbackEnumValues(root: unknown, kind: DefinitionKind, declared: StoredScalarType | undefined, lookup: TypeLookup): readonly EnumValue[] {
@@ -155,7 +182,7 @@ function fallbackEnumValues(root: unknown, kind: DefinitionKind, declared: Store
 	else walkPredicate(root, '', context)
 	const found: EnumValue[] = []
 	const fromType = (type: StoredScalarType | StoredNounType | undefined) => {
-		if (type?.type === 'enum') found.push(...enumValues(type)!)
+		if (type?.type === 'enum' || type?.type === 'set') found.push(...enumValues(type, lookup) ?? [])
 		if (type?.type === 'list') for (const field of (type as StoredListType).fields) fromType(field.type)
 	}
 	fromType(declared)
@@ -179,6 +206,7 @@ function worldLookup(world: ExpressionWorld): TypeLookup {
 			const formula = world.definition(id)?.element.formula
 			return formula ? formulaScalarType(world, formula) : undefined
 		},
+		universe: id => world.setUniverse(id)?.map(item => ({ id: item.id, value: item.value })),
 	}
 }
 
@@ -214,6 +242,8 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 		if (!isRecord(value)) return value
 		if (Object.hasOwn(value, 'literal') && isRecord(value.literal)) {
 			const literal: Record<string, unknown> = { ...value.literal }
+			// 集合字面值的值換成 ID 時就地改這個陣列（{@link enumLiterals}），先複製一份，不改到呼叫端的輸入。
+			if (Array.isArray(literal.values)) literal.values = [...literal.values]
 			if (Object.hasOwn(literal, 'unit')) {
 				const parsed = normalizeExpressionUnit(literal.unit)
 				if (!parsed.ok) issues.push({ code: 'semantic.expression_invalid', path: `${at}/literal/unit`, message: `${parsed.message}. unit is an object such as { "kg": -1 } or text such as "1/kg" (11 §2, D367).` })
@@ -269,10 +299,10 @@ function writers(world: ExpressionWorld, lookup: TypeLookup, resolve: ResolveNam
 	const resolveEnumLiterals = (converted: unknown, kind: DefinitionKind, bodyAt: string, declared: StoredScalarType | undefined, what: string): void => {
 		let fallback: readonly EnumValue[] | undefined
 		for (const literal of enumLiterals(converted, kind, bodyAt, declared, lookup)) {
-			const value = literal.literal.value
+			const value = literal.value
 			if (typeof value !== 'string' || isUuidV7(value)) continue
 			const ids = enumIdsOf(value, literal, () => fallback ??= fallbackEnumValues(converted, kind, declared, lookup))
-			if (ids.length === 1) literal.literal.value = ids[0]
+			if (ids.length === 1) literal.assign(ids[0]!)
 			else if (literal.expected && ids.length > 1) issues.push({ code: 'semantic.expression_ref_ambiguous', path: literal.path, message: `${JSON.stringify(value)} is a value of more than one enum it is compared with (${ids.join(', ')}); write the enum value's ID (D358).` })
 			else if (literal.expected) issues.push({ code: 'semantic.expression_ref_unresolved', path: literal.path, message: `${JSON.stringify(value)} is not a value of the enum it is compared with (${literal.expected.map(item => item.value).join(', ')}); write one of those values, or the enum value's ID (D358).` })
 			else issues.push({ code: ids.length === 0 ? 'semantic.expression_ref_unresolved' : 'semantic.expression_ref_ambiguous', path: literal.path, message: ids.length === 0 ? `${JSON.stringify(value)} is not a value of an enum this ${what} uses (its declared type, the nouns and formulas it reads); write a value of that enum, or the enum value's ID (D358).` : `${JSON.stringify(value)} is a value of more than one enum this ${what} uses (${ids.join(', ')}); write the enum value's ID (D358).` })
@@ -384,7 +414,14 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 			}
 			// 直接寫的型別（直接寫的 enum 的值照名詞 enum 的 key 檢視，D358）：先全部換好，同一批裡任何定義引用它時看到的都是同一個型別。
 			const previous = existing.find(definition => definition.id === entry.id)?.formula?.type
-			const converted = nounTypeFromKeyView(type, isRecord(previous) && !Object.hasOwn(previous, 'noun') ? previous : undefined, newId, jsonPointer(entry.at, 'type'))
+			let converted = nounTypeFromKeyView(type, isRecord(previous) && !Object.hasOwn(previous, 'noun') ? previous : undefined, newId, jsonPointer(entry.at, 'type'))
+			// 直接寫的集合型別（D466）：`of` 可以寫 enum 名詞的名稱。
+			if (isRecord(converted.type) && converted.type.type === 'set' && typeof converted.type.of === 'string' && !isUuidV7(converted.type.of)) {
+				const target = nounByName(converted.type.of)
+				converted = target === undefined
+					? { ...converted, issues: [...converted.issues, { code: 'semantic.expression_ref_unresolved', path: jsonPointer(jsonPointer(entry.at, 'type'), 'of'), message: `of: ${JSON.stringify(converted.type.of)} is not the name of a live noun in this change set after this batch; a set is made of the values of an enum noun (11 §2, D466).` }] }
+					: { ...converted, type: { ...converted.type, of: target } }
+			}
 			convertedTypes.set(entry.id, converted)
 			declaredTypes.set(entry.id, isRecord(converted.type) ? converted.type as unknown as StoredScalarType : undefined)
 		}
@@ -407,6 +444,7 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 	const lookup: TypeLookup = {
 		noun: base.noun,
 		formula: id => declaredTypes.has(id) ? declaredTypes.get(id) : all.some(entry => entry.id === id) ? undefined : base.formula(id),
+		universe: base.universe,
 	}
 	// 第二輪：型別和運算式。
 	return pending.map((item): ExpressionConversion => {
@@ -600,12 +638,12 @@ function readers(expression: unknown, world: ExpressionWorld) {
 		const display = structuredClone(body) as unknown
 		let fallback: readonly EnumValue[] | undefined
 		for (const literal of enumLiterals(display, kind, '', declared, lookup)) {
-			const id = literal.literal.value
+			const id = literal.value
 			if (typeof id !== 'string') continue
 			const value = world.enumValue(id)?.value
 			if (value === undefined || isUuidV7(value)) continue
 			const ids = enumIdsOf(value, literal, () => fallback ??= fallbackEnumValues(body, kind, declared, lookup))
-			if (ids.length === 1 && ids[0] === id) literal.literal.value = value
+			if (ids.length === 1 && ids[0] === id) literal.assign(value)
 		}
 		return node(display, list)
 	}
@@ -636,12 +674,12 @@ export function ruleExpressionKeyView(expression: unknown, world: ExpressionWorl
 			const display = structuredClone(body) as unknown
 			let fallback: readonly EnumValue[] | undefined
 			for (const literal of enumLiterals(display, kind, '', declared, lookup)) {
-				const id = literal.literal.value
+				const id = literal.value
 				if (typeof id !== 'string') continue
 				const value = world.enumValue(id)?.value
 				if (value === undefined || isUuidV7(value)) continue
 				const ids = enumIdsOf(value, literal, () => fallback ??= fallbackEnumValues(body, kind, declared, lookup))
-				if (ids.length === 1 && ids[0] === id) literal.literal.value = value
+				if (ids.length === 1 && ids[0] === id) literal.assign(value)
 			}
 			const view: Record<string, unknown> = { id: definition.id }
 			for (const [field, item] of Object.entries(rest)) {

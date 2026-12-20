@@ -24,7 +24,7 @@ import type { SpecMutationReport } from './spec-mutation'
 export const RULE_EXAMPLE_ROW_LIMIT = 100
 
 /** 一個定義在一列上的值：公式是十進位字串（boolean 的公式是布林），Predicate 是布林；求不出值時是原因的代碼。 */
-export type RuleExampleValue = Readonly<{ value: string | boolean }> | Readonly<{ failed: string }>
+export type RuleExampleValue = Readonly<{ value: string | boolean | readonly string[] }> | Readonly<{ failed: string }>
 /** 一列的值，以定義的 ID 為 key；沒有給齊輸入的定義不在裡面。 */
 export type RuleExampleRow = Readonly<{ row: string; title?: string; values: Readonly<Record<string, RuleExampleValue>> }>
 
