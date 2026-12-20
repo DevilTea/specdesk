@@ -125,7 +125,7 @@ const fileRevision = (root: string) => (file: string): string | undefined => {
 	}
 }
 
-type ContextOptions = Readonly<{ source?: HandoffSource; threads?: readonly HandoffThread[]; gapsBlock?: boolean; blockingCoverageGaps?: readonly CoverageGapKind[]; gitCommit?: string; asked?: (readonly string[])[]; base?: Parameters<typeof buildHandoffContext>[0]['base'] }>
+type ContextOptions = Readonly<{ source?: HandoffSource; threads?: readonly HandoffThread[]; gapsBlock?: boolean; blockingCoverageGaps?: readonly CoverageGapKind[]; gitCommit?: string; asked?: (readonly string[])[]; base?: Parameters<typeof buildHandoffContext>[0]['base']; settingsUnreadable?: string }>
 
 async function context(workspace: Workspace, scope: string, options: ContextOptions = {}): Promise<HandoffContext> {
 	return buildHandoffContext({
@@ -142,6 +142,7 @@ async function context(workspace: Workspace, scope: string, options: ContextOpti
 		...(options.gapsBlock === undefined ? {} : { gapsBlock: options.gapsBlock }),
 		...(options.blockingCoverageGaps === undefined ? {} : { blockingCoverageGaps: new Set(options.blockingCoverageGaps) }),
 		...(options.base === undefined ? {} : { base: options.base }),
+		...(options.settingsUnreadable === undefined ? {} : { settingsUnreadable: options.settingsUnreadable }),
 	})
 }
 
@@ -153,9 +154,10 @@ const sorted = (list: readonly string[]) => [...list].sort()
 /** ID 換回測試裡的名字（看得懂的期望值）。 */
 const namer = (ids: Ids) => {
 	const names = new Map(Object.entries(ids).map(([name, id]) => [id, name]))
-	return (id: string) => names.get(id) ?? id
+	// readiness 的項目可以不屬於節點（D483 (5)）：這些夾具的項目都有 `node`，沒有時寫成 `-`。
+	return (id: string | undefined) => id === undefined ? '-' : names.get(id) ?? id
 }
-const brief = (entries: readonly ReadinessEntry[], name: (id: string) => string) => entries.map(entry => [entry.kind, entry.finding.code, name(entry.finding.node), entry.finding.path])
+const brief = (entries: readonly ReadinessEntry[], name: (id: string | undefined) => string) => entries.map(entry => [entry.kind, entry.finding.code, name(entry.finding.node), entry.finding.path])
 /** 不看帶進來的 Lifecycle 自己的診斷：門、警報的事件和狀態沒有寫敘述，W-03h3 起它們也在範圍裡（另有專門的測試）。 */
 const besidesLifecycles = <Row extends readonly unknown[]>(rows: readonly Row[]): Row[] => rows.filter(row => !['door', 'alarm', 'ring'].includes(row[2] as string))
 const exampleRows = async (engine: FileNativePersistence, id: string) => ((await stored(engine, 'scenario', id)).examples as JsonObject & { rows: (JsonObject & { id: string; title: string })[] }).rows
@@ -1100,8 +1102,7 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 		const ofX1 = bound(bindDecision(evaluator, found, { node: ids.x1!, kind: 'rule' }, { kind: 'waive', finding: one(ids.x1!, 'decision_table.contradiction') }))
 		const bare: DecisionBinding = { kind: 'waive', binds: [ofX1.binds.find(bind => bind.node === ids.x1)!] }
 		const ofGuard = bound(bindDecision(evaluator, found, { node: ids.x5!, kind: 'rule' }, { kind: 'waive', finding: one(ids.x5!, 'decision_table.guard_never_occurs') }))
-		const built = await context(workspace, ids.f!, {
-			threads: [
+		const threads = [
 				thread('t1', { node: ids.x4! }, decided(whole)),
 				thread('t2', { node: ids.x1! }, decided(bare)),
 				// 記在被放棄的變更集、別的還開著的變更集裡的豁免不算（D391）。
@@ -1110,11 +1111,17 @@ describe('waivers and accepted evidence (W-03h2; 11 §6, §7.4, 18 §2; D265, D2
 				// 豁免的矛盾在別條 Rule 的表上（留言串錨定在 x1，綁的是 x5、x4）：不算。
 				thread('t6', { node: ids.x1! }, decided(ofGuard)),
 				thread('t7', { node: ids.x1! }, decided(whole)),
-			],
-		})
+		]
+		const built = await context(workspace, ids.f!, { threads })
 		expect(outside(built.readiness.blocking)).toEqual([all[0], all[2]])
 		expect(built.readiness.advisory.filter(entry => entry.waiver !== undefined).map(entry => [entry.finding.code, name(entry.finding.node), entry.waiver])).toEqual([['decision_table.contradiction', 'x4', 't1']])
 		expect(built.decisions.map(decision => [decision.ref, decision.kind, decision.inEffect])).toEqual([['t1', 'waive', true]])
+		// 不屬於節點的項目（D483 (4)(5)）：帶 `file`、不帶 `node`，有豁免在生效時也不會被拿去查豁免、不會丟例外；其他項目不變。
+		const reminded = await context(workspace, ids.f!, { threads, settingsUnreadable: 'invalid' })
+		const reminder = reminded.readiness.advisory.filter(entry => entry.finding.code === 'handoff.settings_unreadable')
+		expect(reminder).toEqual([{ kind: 'checkIncomplete', finding: { code: 'handoff.settings_unreadable', file: 'workspace.json', path: '/handoff/blockingCoverageGaps' }, message: expect.stringContaining('(invalid)') }])
+		expect(reminded.readiness.blocking).toEqual(built.readiness.blocking)
+		expect(reminded.readiness.advisory.filter(entry => entry !== reminder[0])).toEqual(built.readiness.advisory)
 		// 來源是那個還開著的變更集時，它記的豁免算。
 		const preview = await context(workspace, ids.f!, { threads: [thread('t4', { node: ids.x5! }, { ...decided(ofGuard), changeSetId: 'cs-other', changeSetState: 'open' })], source: { changeSetId: 'cs-other' } })
 		expect(outside(preview.readiness.blocking)).toEqual([all[0], all[1]])

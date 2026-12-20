@@ -279,6 +279,15 @@ export function readinessGroups(readiness: HandoffReadiness): readonly Readonly<
 
 const ENTRY_KINDS: ReadonlySet<string> = new Set<ReadinessEntryKind>(['knownContradiction', 'unfinished', 'checkIncomplete', 'coverageGap', 'openBlockingThread', 'danglingLink', 'validationError', 'information'])
 
+/**
+ * 一項顯示在哪裡（18 §2，D483 (5)）：屬於節點的項目顯示節點（`node`）；不屬於節點的（例如 Workspace 設定讀不到的提醒）帶 `file`、不帶 `node`，
+ * 顯示檔名。兩個都沒有時是 undefined（不顯示位置）。
+ */
+export function entryLocation(entry: Pick<ReadinessEntry, 'finding'>): Readonly<{ node: string }> | Readonly<{ file: string }> | undefined {
+	if (entry.finding.node !== undefined) return { node: entry.finding.node }
+	return entry.finding.file === undefined ? undefined : { file: entry.finding.file }
+}
+
 /** 介面字串 `changeSet.readiness.kind.<key>` 的 key；伺服器之後多了種類時顯示 `other`。 */
 export function entryKindKey(kind: string): ReadinessEntryKind | 'other' {
 	return ENTRY_KINDS.has(kind) ? kind as ReadinessEntryKind : 'other'

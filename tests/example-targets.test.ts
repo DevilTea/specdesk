@@ -131,7 +131,7 @@ describe('the D455 target gaps are E-level coverage gaps the Workspace settings 
 		expect(report.gaps.every(gap => gap.code === 'coverage.no_evidence')).toBe(true)
 		const index = await indexOf(both.engine)
 		const handoff = (blockingCoverageGaps?: readonly CoverageGapKind[]) => buildHandoffContext({ index, policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: rule, gitCommit: 'commit-1', threads: async () => [], ...(blockingCoverageGaps ? { blockingCoverageGaps: new Set(blockingCoverageGaps) } : {}) })
-		const targetGaps = (list: readonly { kind: string; finding: { code: string; node: string; path: string } }[]) => list.filter(item => item.finding.code === 'coverage.example_target').map(item => [item.finding.node, item.finding.path])
+		const targetGaps = (list: readonly { kind: string; finding: { code: string; node?: string; path: string } }[]) => list.filter(item => item.finding.code === 'coverage.example_target').map(item => [item.finding.node, item.finding.path])
 		const expected = ['codSmall', 'codLarge'].map(key => [rule, target(report, rule, 'decision_branch', key).path])
 		// 預設不擋，也不列進 readiness（只在覆蓋報告裡，D455 (4)）。
 		const byDefault = await handoff()

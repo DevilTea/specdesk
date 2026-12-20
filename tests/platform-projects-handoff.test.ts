@@ -958,14 +958,14 @@ describe.each(TEST_DATABASE_KINDS)('reading a handoff over HTTP and MCP on %s (W
 		expect(gapsIn(strict.readiness.advisory)).toEqual([])
 		// 讀的是交接的來源上的設定：dev 沒有改，照舊不擋。
 		expect(gapsIn((await handoff({ scope: ids.f!, branch: 'dev' })).body.readiness.blocking)).toEqual([])
-		const reminders = (list: readonly Json[]) => list.filter(item => item.finding.code === 'handoff.settings_unreadable').map(item => [item.kind, item.finding.node, item.finding.path])
+		const reminders = (list: readonly Json[]) => list.filter(item => item.finding.code === 'handoff.settings_unreadable').map(item => [item.kind, 'node' in item.finding, item.finding.file, item.finding.path])
 		expect(reminders(strict.readiness.advisory)).toEqual([])
 		// 設定不合法時（D483 (4)）：覆蓋缺口照預設不擋，`advisory` 多一項提醒。
 		await setGaps(['testBasis', 'noSuchGap'])
 		const invalid = await onMainOf(ids.f!)
 		expect(gapsIn(invalid.readiness.blocking)).toEqual([])
 		expect(gapsIn(invalid.readiness.advisory)).toEqual(advisory)
-		expect(reminders(invalid.readiness.advisory)).toEqual([['checkIncomplete', 'workspace.json', '/handoff/blockingCoverageGaps']])
+		expect(reminders(invalid.readiness.advisory)).toEqual([['checkIncomplete', false, 'workspace.json', '/handoff/blockingCoverageGaps']])
 		expect(reminders(invalid.readiness.blocking)).toEqual([])
 		await setGaps(undefined)
 		const restored = await onMainOf(ids.f!)
