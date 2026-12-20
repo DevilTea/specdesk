@@ -48,11 +48,12 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  *   公式自己的值域主張沒有找到反例、而範圍外展開的 Predicate 抽樣時碰到依賴的公式超出值域時，那筆 `formula.result_out_of_range` 報在 Predicate
  *   的位置（`/expression/predicates/<ID>`，`expression-sampling.ts`），也算，持有那個 Predicate 的 Rule 上的豁免照同樣的規則算；Predicate 位置上的
  *   其他診斷、性質和那條 Rule 沒有展開的公式不列〔推得：D423〕。同一條 Rule 同時持有展開的表和公式時，各個位置都算。
- * - **展開的定義上的 B 級 error**（18 §2.1〔共識：D486 (3)〕；{@link expandedDefinitionErrorScope}）：依賴展開帶進來的名詞（整個名詞檔案）和範圍外的 Rule 持有的
+ * - **展開的定義上的 B 級 error**（18 §2.1〔共識：D486 (3)〕；{@link expandedDefinitionErrorScope}）：依賴展開帶進來的名詞（說明文字 `definition` 以外的位置，D486 (4)）和範圍外的 Rule 持有的
  *   展開的決策表、公式、Predicate（它們自己的位置）上的 `validate` error，照範圍內的節點列：失效的關聯（例如 `noun.defined_by_deleted`、`noun.set_of_missing`、
  *   `expression.reference_deleted`：指到已軟刪除的定義照 D110 擋）是 `danglingLink`，其他 error（例如 `noun.defined_by_type`、循環）是 `validationError`。
  *   B 級不能豁免（D472），所以這些項目不看留言串。項目屬於持有它的節點（名詞，或持有定義的 Rule），帶 `node`；不屬於節點的診斷（只有 `file`）不會在
- *   這些位置上（D483 (5)）。已知矛盾、未完成和檢查沒有完成照上兩點。
+ *   這些位置上（D483 (5)）。已知矛盾、未完成和檢查沒有完成照上兩點。名詞的說明文字裡的引用照 18 §2.1 只列參照，指到已軟刪除的資源不擋（merge 時照
+ *   D110 警告），所以名詞看型別、`definedBy`、集合的 `of`、名稱這些影響值算不算得出來的位置，不看 `/definition`〔共識：D486 (4)〕。
  * - **留言串**（27 §3，D126；D387、D391、D394）：錨定在 `pinned.resources` 的資源上（例子列的錨點算它的 Scenario）。算進來的有三種
  *   （{@link countsInHandoff}）：在長期分支的內容上開的（`changeSetId` 是 null）、屬於已經 merge、來源的 commit 包含那次 merge 的變更集的（內容在來源上，
  *   D394），以及來源是變更集（預覽）時屬於那個變更集的。屬於被放棄的、或別的還開著的變更集的不算：談的內容不在長期分支上。只看一般的留言串
@@ -215,9 +216,12 @@ export function expandedDefinitionPositions(expansion: Pick<HandoffExpansion, 'n
 }
 
 /**
- * 依賴展開帶進來的定義上要算 B 級 error 的範圍（D486 (3)）：範圍外的名詞 → null（整個名詞檔案都算）；範圍外的 Rule 持有的決策表、公式、
+ * 依賴展開帶進來的定義上要算 B 級 error 的範圍（D486 (3)）：範圍外的名詞 → null（說明文字 {@link NOUN_DEFINITION_TEXT_PATH} 以外都算，D486 (4)）；範圍外的 Rule 持有的決策表、公式、
  * Predicate → 那條 Rule 檔案裡它們自己的位置（不限診斷碼）。
  */
+/** 名詞的說明文字（片段陣列）：裡面的引用只列參照，不是值的依賴（18 §2.1，D486 (4)）。 */
+const NOUN_DEFINITION_TEXT_PATH = '/definition'
+
 export function expandedDefinitionErrorScope(expansion: Pick<HandoffExpansion, 'nodes' | 'definitions'>): ReadonlyMap<string, readonly string[] | null> {
 	const inScope = new Set(expansion.nodes.map(node => node.id))
 	const scope = new Map<string, Set<string> | null>()
@@ -336,12 +340,13 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	// 依賴鏈上範圍外的決策表（D411）和公式（D423）：持有它的 Rule 上只算記錄了這些位置上的豁免的留言串（見檔頭）。
 	const positions = expandedDefinitionPositions(input.expansion)
 	const onExpanded = (node: string, path: string, code: string): boolean => positions.get(node)?.some(at => (path === at.path || path.startsWith(`${at.path}/`)) && (at.code === undefined || at.code === code)) === true
-	// 展開的定義上的 B 級 error（D486 (3)）：名詞整個算，範圍外的 Rule 只算展開的定義自己的位置。
+	// 展開的定義上的 B 級 error（D486 (3)、(4)）：名詞算說明文字以外的位置，範圍外的 Rule 只算展開的定義自己的位置。
 	const errorScope = expandedDefinitionErrorScope(input.expansion)
+	const under = (path: string, at: string) => path === at || path.startsWith(`${at}/`)
 	const onExpandedDefinition = (node: string, path: string): boolean => {
 		if (!errorScope.has(node)) return false
 		const paths = errorScope.get(node)
-		return paths === null || paths!.some(at => path === at || path.startsWith(`${at}/`))
+		return paths === null ? !under(path, NOUN_DEFINITION_TEXT_PATH) : paths!.some(at => under(path, at))
 	}
 	const expandedContradictions = input.diagnostics.flatMap(diagnostic => diagnostic.kind === 'knownContradiction' && diagnostic.node !== undefined && onExpanded(diagnostic.node, diagnostic.path, diagnostic.code) ? [{ code: diagnostic.code, node: diagnostic.node, path: diagnostic.path }] : [])
 	const waivesExpanded = (thread: HandoffThread): boolean => {

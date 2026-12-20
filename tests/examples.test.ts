@@ -960,6 +960,46 @@ describe('row results for the tables a row gives every input of (review round 2:
 		expect(row.expects.map(item => [item.display, item.actual, item.status])).toEqual([['stage.started', true, 'consistent']])
 	})
 
+	describe('through a noun computed by the upstream output (D468)', () => {
+		// stage 讀 twice 的狀態；startedFlag 由 stage.started 算；fresh 是 startedFlag 為 false。路徑只走 first：那一步之前在 start。
+		const operations = (gate: JsonObject, extra: readonly SemanticOperation[] = []): SemanticOperation[] => [
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:twice', data: keyViewOf(TWICE) },
+			{ op: 'create', kind: 'rule', alias: 'tmp:stage', data: { parent: 'tmp:order', statement: '看走到哪裡。', decisionTable: { key: 'stage', inputs: [{ lifecycleId: 'tmp:twice' }], outputs: [{ key: 'started', type: { type: 'boolean' } }], hitPolicy: 'first',
+				rules: [{ key: 'notYet', when: { twice: 'start' }, then: { started: false } }, { key: 'otherwise', then: { started: true } }] } } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:startedFlag', data: { key: 'startedFlag', title: '已開始', definition: '由 stage 算。', type: { type: 'boolean' }, definedBy: { output: 'stage.started' } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:fresh', data: { parent: 'tmp:order', statement: '還沒開始。', expression: { predicates: { fresh: { predicate: { op: 'eq', args: [{ noun: 'startedFlag' }, { literal: { type: 'boolean', value: false } }] } } } } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:gate', data: { parent: 'tmp:order', statement: '還沒開始才能走第一步。', anchors: [{ lifecycleId: 'tmp:twice', event: 'first', kind: 'condition' }], decisionTable: gate } },
+			...extra,
+		]
+		const gateOn = (column: string, fresh: boolean): JsonObject => ({ key: 'gate', inputs: [column], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'fresh', when: { [column]: fresh }, then: { ok: true } }, { key: 'otherwise', then: { ok: false } }], guards: [{ event: 'first', output: 'ok', values: [true] }] })
+		const path = (expects: readonly string[], expect: JsonObject) => scenario({ eventPath: { lifecycleId: 'tmp:twice', events: ['first'] }, demonstrates: ['tmp:gate'], examples: { inputs: ['paymentMethod'], expects: [...expects], rows: [{ source: 'requirement', values: { paymentMethod: 'card' }, expect }] } })
+		const rowOf = async (engine: FileNativePersistence, id: string) => (await readSemanticNodeById(engine, id)).view!.examples!.rows![0]!
+
+		it('the guard reads the computed noun directly at its step; the expected column at the end', async () => {
+			const { engine, ids } = await workspace([...operations(gateOn('startedFlag', false)), path(['startedFlag'], { startedFlag: true })])
+			expect(brief((await validate(engine)).filter(item => item.node === ids['tmp:s']))).toEqual([])
+			const row = await rowOf(engine, ids['tmp:s']!)
+			expect(row.guards.map(guard => [guard.event, guard.status])).toEqual([['first', 'consistent']])
+			expect(row.expects.map(item => [item.display, item.actual, item.status])).toEqual([['startedFlag', true, 'consistent']])
+		})
+
+		it('the guard reads a predicate column over the computed noun at its step', async () => {
+			const { engine, ids } = await workspace([...operations(gateOn('fresh', true)), path(['fresh'], { fresh: false })])
+			expect(brief((await validate(engine)).filter(item => item.node === ids['tmp:s']))).toEqual([])
+			const row = await rowOf(engine, ids['tmp:s']!)
+			expect(row.guards.map(guard => [guard.event, guard.status])).toEqual([['first', 'consistent']])
+			expect(row.expects.map(item => [item.display, item.actual, item.status])).toEqual([['fresh', false, 'consistent']])
+		})
+
+		it('checks every step of a table that reaches the Lifecycle only through the computed noun: an infeasible combination at step 0 is reported (D380)', async () => {
+			const late: SemanticOperation = { op: 'create', kind: 'rule', alias: 'tmp:late', data: { parent: 'tmp:order', statement: '一定已開始。', decisionTable: { key: 'late', inputs: ['startedFlag'], outputs: [{ key: 'z', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'a', then: { z: true } }], infeasible: [{ when: { startedFlag: false }, why: '不會還沒開始。' }] } } }
+			const always: JsonObject = { key: 'gate', inputs: ['paymentMethod'], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'otherwise', then: { ok: true } }], guards: [{ event: 'first', output: 'ok', values: [true] }] }
+			const { engine, ids } = await workspace([...operations(always, [late]), path([], {})])
+			expect(brief((await validate(engine)).filter(item => item.node === ids['tmp:s']))).toEqual([['advisory', 'knownContradiction', 'example.infeasible', '/examples/rows/0']])
+			expect((await rowOf(engine, ids['tmp:s']!)).tables).toContainEqual({ table: 'late', status: 'infeasible', code: 'example.infeasible' })
+		})
+	})
+
 	it('gives no rows, and the reason, when a value check fails validate, the Scenario is deleted or has no examples (the same checks as validate)', async () => {
 		const { engine, ids, later } = await workspace([scenario({ examples: { inputs: ['paymentAmount'], expects: [], rows: [{ source: 'requirement', values: { paymentAmount: '30000' }, expect: {} }] } }), scenario({ title: '沒有例子表' }, 'tmp:plain')])
 		const noun = ids['tmp:paymentAmount']!

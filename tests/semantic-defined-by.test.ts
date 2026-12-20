@@ -214,6 +214,10 @@ describe('examples tables read computed nouns as expected values (acceptance 3; 
 			['error', 'example.column_kind', ids['tmp:s']!, '/examples/expects/0/source'],
 			['error', 'example.column_kind', ids['tmp:s']!, '/examples/inputs/1/source'],
 		])
+		// 訊息寫名詞的 key，不寫 ID。
+		const input = (await validate(engine)).find(item => item.code === 'example.column_kind' && item.path === '/examples/inputs/1/source')!
+		expect(input.message).toContain('the noun shippingFee,')
+		expect(input.message).not.toContain(ids['tmp:fee']!)
 	})
 })
 
@@ -425,6 +429,49 @@ describe('review fixes (D486)', () => {
 		expect(await readiness(ids['tmp:r3']!)).toContainEqual(['danglingLink', 'noun.defined_by_deleted', ids['tmp:fee']])
 	})
 
+	it('blocks the handoff when the of of an expanded set noun is soft-deleted (D486 (3))', async () => {
+		const { engine, ids } = await shop([
+			{ op: 'create', kind: 'noun', alias: 'tmp:colour', data: noun('colour', { type: 'enum', values: ['R', 'G'] }) },
+			{ op: 'create', kind: 'noun', alias: 'tmp:colours', data: noun('colours', { type: 'set', of: 'colour' }) },
+			{ op: 'create', kind: 'rule', alias: 'tmp:scope', data: { parent: 'tmp:f', statement: '幾個顏色。', expression: { formulas: { many: { type: { type: 'integer' }, expression: { op: 'count', arg: { noun: 'colours' } } } } } } },
+		])
+		await softDelete(engine, 'noun', ids['tmp:colour']!)
+		const blocking = (await buildHandoffContext({ index: await indexOf(engine), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:scope']!, gitCommit: 'c', threads: async () => [] })).readiness.blocking
+		expect(blocking.map(entry => [entry.kind, entry.finding.code, entry.finding.node])).toContainEqual(['danglingLink', 'noun.set_of_deleted', ids['tmp:colours']])
+	})
+
+	it('does not block on references in the definition text of an expanded noun (D486 (4))', async () => {
+		const { engine, ids } = await shop([
+			{ op: 'create', kind: 'rule', alias: 'tmp:other', data: { parent: 'tmp:f', statement: '另一條。' } },
+			{ op: 'create', kind: 'noun', alias: 'tmp:linked', data: { key: 'linked', title: '有引用', definition: '見 {{ref:tmp:other}}。', type: twd } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:scope', data: { parent: 'tmp:f', statement: '讀 linked。', expression: { formulas: { useIt: { type: twd, expression: { noun: 'linked' } } } } } },
+		])
+		await softDelete(engine, 'rule', ids['tmp:other']!)
+		// 名詞本身照 D110 有失效關聯的診斷（merge 時警告），但交接只列參照、不擋。
+		expect((await validate(engine)).some(item => item.node === ids['tmp:linked'] && item.path.startsWith('/definition/'))).toBe(true)
+		const blocking = (await buildHandoffContext({ index: await indexOf(engine), policy: PRODUCT_IMPACT_POLICY, source: { branch: 'main' }, scope: ids['tmp:scope']!, gitCommit: 'c', threads: async () => [] })).readiness.blocking
+		expect(blocking.filter(entry => entry.finding.node === ids['tmp:linked'])).toEqual([])
+	})
+
+	it('does not make a table over a noun computed from a constant a candidate of every Scenario: the row gives it no value (D380)', async () => {
+		const { engine, ids } = await shop([
+			{ op: 'create', kind: 'noun', alias: 'tmp:floor', data: noun('feeFloor', twd, { definedBy: { formula: 'floorFee' } }) },
+			{ op: 'create', kind: 'rule', alias: 'tmp:floorRule', data: { parent: 'tmp:f', statement: '底價。', expression: { formulas: { floorFee: { type: { noun: 'feeFloor' }, expression: money('10') } } } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:viaNoun', data: { parent: 'tmp:f', statement: '讀底價。', decisionTable: { key: 'viaNoun', inputs: ['feeFloor'], outputs: [{ key: 'h', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'a', then: { h: true } }] } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:mixed', data: { parent: 'tmp:f', statement: '讀底價和小計。', decisionTable: { key: 'mixed', inputs: ['feeFloor', 'subtotal'], outputs: [{ key: 'h', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'a', then: { h: true } }] } } },
+			{ op: 'create', kind: 'noun', data: noun('unrelated', { type: 'boolean' }) },
+		])
+		const tablesOf = async (inputs: readonly string[], values: JsonObject) => {
+			const { aliases } = await write(engine, [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: 'x', given: ['g'], when: ['w'], then: ['t'], demonstrates: [ids['tmp:r1']!], examples: { inputs: [...inputs], expects: [], rows: [{ source: 'requirement', values, expect: {} }] } } }])
+			return (await readSemanticNodeById(engine, aliases['tmp:s']!)).view!.examples!.rows![0]!.tables.map(item => item.table)
+		}
+		expect(await tablesOf(['unrelated'], { unrelated: true })).toEqual([])
+		// 給了小計：讀小計的表（也讀常數算出的底價）照舊是候選，只讀底價的不是。
+		const withSubtotal = await tablesOf(['subtotal'], { subtotal: '500' })
+		expect(withSubtotal).toContain('mixed')
+		expect(withSubtotal).not.toContain('viaNoun')
+	})
+
 	it('proves and samples through the substituted definition: a range claim holds only because the noun is computed (review 7)', async () => {
 		// 運費名詞的型別沒有上限；運費公式只算得出 0 或 60。代換之後 0..60 的主張成立、0..59 有反例；沒有代換時兩個都會報。
 		const { engine, ids } = await shop([{ op: 'create', kind: 'rule', alias: 'tmp:c', data: { parent: 'tmp:f', statement: '運費的範圍。', expression: { formulas: {
@@ -438,11 +485,14 @@ describe('review fixes (D486)', () => {
 	})
 
 	it('refuses a value for a noun read only as a formula type, like a substituted noun (review suggestion)', async () => {
-		const { engine } = await shop()
+		const { engine, ids } = await shop()
 		const index = await indexOf(engine)
 		const result = await evaluateInIndex(index, { definitions: ['fee'], inputs: { subtotal: '1200', shippingFee: '0' } })
 		expect(result.diagnostics?.map(item => item.code)).toEqual(['expression.input_unexpected'])
 		expect((await evaluateInIndex(index, { definitions: ['fee'], inputs: { subtotal: '1200' } })).results.map(item => 'value' in item ? item.value : item.status)).toEqual(['0'])
+		// 和決策表一起試算時也一樣。
+		const withTable = await evaluateInIndex(index, { definitions: ['fee', 'gradeTable'], inputs: { subtotal: '1200', shippingFee: '0' } })
+		expect(withTable.diagnostics?.map(item => [item.code, item.path])).toEqual([['expression.input_unexpected', `/${ids['tmp:fee']}`]])
 	})
 
 	it('does not count the range ends of computed nouns or nouns read only as a type as boundaries to cover (review suggestion)', async () => {
@@ -456,6 +506,17 @@ describe('review fixes (D486)', () => {
 		const nounEnds = (rule: string) => ruleBoundaries(world, rule).ends.filter(end => end.kind === 'noun').map(end => [end.target, end.bound])
 		expect(nounEnds(ids['tmp:useFloor']!)).toEqual([[ids['tmp:subtotal'], 'min']])
 		expect(nounEnds(ids['tmp:floorRule']!)).toEqual([])
+	})
+
+	it('does not count the range ends of an ordinary noun read only as a formula type', async () => {
+		const { engine, ids } = await shop([
+			{ op: 'create', kind: 'noun', alias: 'tmp:cap', data: noun('feeCap', { ...twd, min: '0', max: '100' }) },
+			{ op: 'create', kind: 'rule', alias: 'tmp:capRule', data: { parent: 'tmp:f', statement: '上限型別。', expression: { formulas: { capped: { type: { noun: 'feeCap' }, expression: money('10') } } } } },
+		])
+		const ends = ruleBoundaries(indexWorld(await indexOf(engine)), ids['tmp:capRule']!).ends
+		expect(ends.filter(end => end.kind === 'noun')).toEqual([])
+		// 公式自己宣告的值域照算（型別是 feeCap 的值域）。
+		expect(ends.filter(end => end.kind === 'formula').map(end => end.bound)).toEqual(['min', 'max'])
 	})
 
 	it('points a row at the dependency cycle instead of calling the cyclic noun a missing input column (review suggestion)', async () => {
