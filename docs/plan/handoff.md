@@ -589,6 +589,7 @@ W-06 在 2026-12-14 完成，經過和結果見 [w06-record.md](w06-record.md)�
 - **批次寫入的 HTTP schema 說明過時**（W-03j）：`src/server/semantic-http.ts` 裡名詞的 data 還寫著 type 尚未提供、Rule 的 data 沒提 `expression`；MCP 的 `write_semantic_nodes` 說明是新的。
 - **手機上來源框的說明擠成窄欄**（#208 的截圖比對時發現，main 也一樣）：390 寬時「看的是哪一份」框裡的說明文字只剩很窄的一欄（約 6 行）。
 - **Scenario 的步驟顯示原始的值片段**（#208 的截圖比對時發現，main 也一樣）：步驟文字裡的值片段照原樣顯示成 `{{value:approvalsRequired}}` 這類字串（截圖看到的，沒有查原因）。 2026-12-16 查過：這是讀取時刻意產生的顯示字串（`src/platform/semantic/reads.ts`）；D435 定為閱讀模式填第一列例子的值，排在 §1.2.16。
+- **只看幾個資源的驗證不含 D380 的候選表**（2026-12-20，#290 的 review 發現，既有的問題）：寫入回應這類只看幾個資源的驗證（`focused.ts`），沒有讀進例子表沒有引用、但例子列給齊了輸入的決策表（D380 的候選；直接讀輸入名詞或經過上游輸出都一樣），這些表上的結果（例如 `example.infeasible`）只在整個 Workspace 的 validate 出現。11 §2「由定義算出的名詞」的現況寫了這個範圍；要修就在 `focused.ts` 依例子表的輸入名詞和 Lifecycle 另外讀候選表。
 - issue #108：高負載時的逾時和計時斷言不穩定（見 §5.4）。
 - issue #25：研究提案，沒有排進計畫。
 - **初始化變更集還沒有 Workspace manifest 時讀 outline 是內部錯誤**（2026-12-19，#281 實作時看到）：在未初始化專案的初始化變更集裡，還沒寫入 Workspace manifest 就呼叫 `get_semantic_outline`，回 `request.internal_error`（log 是 PersistenceError「Create a current-policy Workspace manifest…」）。路徑是 `ChangeSetService.read`，#281 沒有改它；main 上應該也一樣，沒有實際驗證。應該回一個明確的錯誤碼，要不要做由 owner 決定。
