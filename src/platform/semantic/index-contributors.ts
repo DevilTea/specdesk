@@ -14,7 +14,7 @@ import { checkExamples, compileTableForExamples, EXAMPLES_VALIDATE_BUDGET, type 
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleModelOf } from './lifecycle-model'
-import { compileAnchorAssume, ruleCompositionFindings, worldResources } from './expression-compile'
+import { compileAnchorAssume, ruleCompositionFindings, worldResources, type SetOfTarget } from './expression-compile'
 import { expressionReferences, inlineEnumValues, ruleDefinitions, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings, SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
@@ -257,7 +257,7 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 	// 公式和 Predicate（W-03d）：兩層的引用、種類，以及閉包用到別的資源時的組合錯誤（21 §4、D110、D359）。內容本身不合法的已經在 schema
 	// 診斷裡；同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份。
 	if (Object.hasOwn(resource.data, 'expression') && diagnosticsFree(resource) && indexWorld(index).rule(resource.id)?.file === resource.file) {
-		for (const finding of ruleCompositionFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
+		for (const finding of ruleCompositionFindings(indexWorld(index), resource.id, undefined, id => setOfTarget(index, id))) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 證明和抽樣（W-03g2，11 §6）：建議性診斷，不擋 merge；一次 validate 共用一份抽樣預算。
 		for (const finding of ruleSamplingFindings(indexWorld(index), resource.id, samplingBudget(context))) found.push({ ...finding, file: resource.file, node: resource.id })
 	}
@@ -516,15 +516,25 @@ function setOfFindings(resource: IndexedResource, index: DerivedIndex): readonly
 	const found: ValidationDiagnostic[] = []
 	const holderDeleted = resourceDeleted(index, resource)
 	for (const reference of setReferences(resource.data.type)) {
-		const nodes = index.resolve(reference.target)
-		const node = nodes.find(item => item.kind === 'noun') ?? nodes[0]
-		const target = node?.kind === 'noun' ? index.resources.find(item => item.kind === 'noun' && item.id === reference.target && item.file === node.file) : undefined
-		const problem = setOfIssue(reference.target, node && { kind: node.kind, ...(target ? { type: target.data.type } : {}) })
+		const target = setOfTarget(index, reference.target)
+		const problem = setOfIssue(reference.target, target)
 		const at = { path: reference.path, file: resource.file, node: resource.id, target: reference.target }
-		if (problem) found.push({ level: holderDeleted ? 'warning' : 'error', code: node ? 'noun.set_of_kind' : 'noun.set_of_missing', message: problem, ...at })
-		else if (node?.deleted && !holderDeleted) found.push({ level: 'warning', code: 'noun.set_of_deleted', message: `of names the enum noun ${reference.target}, which is deleted; the set keeps its values, but restore the noun or point of at a live enum noun (D110, D466).`, ...at })
+		if (problem) found.push({ level: holderDeleted ? 'warning' : 'error', code: target ? 'noun.set_of_kind' : 'noun.set_of_missing', message: problem, ...at })
+		else if (target?.deleted && !holderDeleted) found.push({ level: 'warning', code: 'noun.set_of_deleted', message: `of names the enum noun ${reference.target}, which is deleted; the set keeps its values, but restore the noun or point of at a live enum noun (D110, D466).`, ...at })
 	}
 	return found
+}
+
+/**
+ * 集合的 `of` 指到的資源（名詞型別的 {@link setOfFindings} 和公式直接寫的集合型別共用，`expression-compile.ts`）：依衍生索引的節點判斷種類和刪除，
+ * 名詞時加上型別。內嵌元素（公式、enum 值）的 ID 不是資源，當成不存在。
+ */
+function setOfTarget(index: DerivedIndex, id: string): SetOfTarget | undefined {
+	const nodes = index.resolve(id)
+	const node = nodes.find(item => item.kind === 'noun') ?? nodes[0]
+	if (!node) return undefined
+	const resource = node.kind === 'noun' ? index.resources.find(item => item.kind === 'noun' && item.id === id && item.file === node.file) : undefined
+	return { kind: node.kind, deleted: node.deleted, ...(resource ? { type: resource.data.type } : {}) }
 }
 
 /** 各種語意節點自己的檢查（B 級的資料不一致另外由 {@link dataInconsistencyFindings} 報，每一種都有）。 */

@@ -273,7 +273,7 @@ export type ExpressionFinding = Diagnostic & Readonly<{ level: 'error' | 'warnin
  *   {@link localExpressionIssues}；D472 之前工作量用完是寫入拒絕，設計 §13.4 改成檢查沒有完成）。
  * - Rule 實際上已刪除時，error 都降成 warning（21 §4〔共識：D257〕〔推得：D257〕）。
  */
-export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, limits?: CompileLimits): readonly ExpressionFinding[] {
+export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, limits?: CompileLimits, setOfTarget: SetOfTargetLookup = worldSetOfTarget(world)): readonly ExpressionFinding[] {
 	const deleted = world.ruleDeleted(ruleId)
 	const level = (wanted: 'error' | 'warning') => deleted ? 'warning' as const : wanted
 	const findings: ExpressionFinding[] = []
@@ -289,9 +289,10 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 			if (finding) findings.push(finding)
 		}
 		findings.push(...deletedReferenceFindings(world, referencesOf(definition), ruleId))
-		const setOf = 'kind' in definition ? inlineSetOfFindings(world, definition, level) : []
+		const setOf = 'kind' in definition ? inlineSetOfFindings(setOfTarget, definition, level) : []
 		findings.push(...setOf)
-		if (closure.problems.length > 0 || setOf.some(item => item.level !== 'warning')) continue
+		// `of` 指錯（不是指到已刪除的 enum 名詞）時值域是空的，不編譯；Rule 已刪除、error 降成 warning 時也一樣。
+		if (closure.problems.length > 0 || setOf.some(item => item.code !== 'expression.reference_deleted')) continue
 		roots.push(definition.id)
 	}
 	for (const root of roots) {
@@ -316,19 +317,32 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 }
 
 /**
- * 公式直接寫的集合型別的 `of`（D466）：和名詞型別的 `noun.set_of_*` 同樣的說明。指到不存在的資源是 `expression.reference_missing`，不是名詞或不是
- * enum 的名詞是 `expression.reference_kind`（error，擋 merge；Rule 已刪除時只警告）；指到已刪除的 enum 名詞是 `expression.reference_deleted`（warning）。
- * 有 error 時這個公式不編譯，不另外報值域是空的 `SHAPE_INVALID`。
+ * 集合的 `of` 指到的資源：種類、是否已刪除，名詞時加上型別；不存在（或是內嵌元素的 ID）時 undefined。validate 用衍生索引判斷
+ * （`index-contributors.ts`，和名詞型別的 `noun.set_of_*` 同一個判斷），只看幾個資源和整個 Workspace 的驗證結果相同。
  */
-function inlineSetOfFindings(world: ExpressionWorld, definition: WorldDefinition, level: (wanted: 'error' | 'warning') => 'error' | 'warning'): readonly ExpressionFinding[] {
+export type SetOfTarget = Readonly<{ kind: string; deleted: boolean; type?: unknown }>
+export type SetOfTargetLookup = (id: string) => SetOfTarget | undefined
+
+/** 沒有衍生索引時（直接呼叫）：只認得 world 裡的名詞。 */
+function worldSetOfTarget(world: ExpressionWorld): SetOfTargetLookup {
+	return (id) => {
+		const noun = world.noun(id)
+		return noun && { kind: 'noun', deleted: noun.deleted, ...(noun.type ? { type: noun.type } : {}) }
+	}
+}
+
+/**
+ * 公式直接寫的集合型別的 `of`（D466）：和名詞型別的 `noun.set_of_*` 同樣的判斷和說明。指到不存在的資源是 `expression.reference_missing`，不是名詞或不是
+ * enum 的名詞是 `expression.reference_kind`（error，擋 merge；Rule 已刪除時只警告）；指到已刪除的 enum 名詞是 `expression.reference_deleted`（warning）。
+ * 指錯時這個公式不編譯，不另外報值域是空的 `SHAPE_INVALID`。
+ */
+function inlineSetOfFindings(setOfTarget: SetOfTargetLookup, definition: WorldDefinition, level: (wanted: 'error' | 'warning') => 'error' | 'warning'): readonly ExpressionFinding[] {
 	const findings: ExpressionFinding[] = []
 	for (const reference of setReferences(definition.element.formula?.type, `${definition.element.path}/type`)) {
-		const noun = world.noun(reference.target)
-		const other = noun ? undefined : world.definition(reference.target) ?? world.property(reference.target) ?? world.rule(reference.target)
-		const kind = noun ? 'noun' : other === undefined ? undefined : 'kind' in other ? other.kind : 'property'
-		const problem = setOfIssue(reference.target, kind === undefined ? undefined : { kind, ...(noun?.type ? { type: noun.type } : {}) })
-		if (problem) findings.push({ level: level('error'), code: kind === undefined ? 'expression.reference_missing' : 'expression.reference_kind', path: reference.path, target: reference.target, message: problem })
-		else if (noun?.deleted) findings.push({ level: 'warning', code: 'expression.reference_deleted', path: reference.path, target: reference.target, message: `of names the enum noun ${reference.target}, which is deleted; the set keeps its values, but restore the noun or point of at a live enum noun (D110, D466).` })
+		const target = setOfTarget(reference.target)
+		const problem = setOfIssue(reference.target, target)
+		if (problem) findings.push({ level: level('error'), code: target ? 'expression.reference_kind' : 'expression.reference_missing', path: reference.path, target: reference.target, message: problem })
+		else if (target?.deleted) findings.push({ level: 'warning', code: 'expression.reference_deleted', path: reference.path, target: reference.target, message: `of names the enum noun ${reference.target}, which is deleted; the set keeps its values, but restore the noun or point of at a live enum noun (D110, D466).` })
 	}
 	return findings
 }

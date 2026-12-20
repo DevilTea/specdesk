@@ -522,7 +522,10 @@ export function richValueProblem(value: unknown, type: StoredRichType, universe:
 	// 存放的集合只寫 enum 值 ID：寫成傳輸值的不能因為換成傳輸值檢查而通過。
 	const written = type.type === 'set' && Array.isArray(value) ? value.find(item => !isUuidV7(item)) : undefined
 	if (written !== undefined) return { message: `${JSON.stringify(written)} is not an enum value ID; a stored set holds the IDs of the enum values (D358, D466)`, range: false }
-	const input = type.type === 'set' && Array.isArray(value) ? value.map(item => values.find(entry => entry.id === item)?.value ?? item) : value
+	// 不在 enum 裡的 ID 直接報錯：不能退回原字串，否則剛好等於某個傳輸值時會誤放行。
+	const unknown = type.type === 'set' && Array.isArray(value) ? value.find(item => !values.some(entry => entry.id === item)) : undefined
+	if (unknown !== undefined) return { message: `${JSON.stringify(unknown)} is not the ID of a value of the enum noun ${(type as StoredSetType).of}; the values are ${values.map(entry => entry.value).join(', ') || '(none)'} (D358, D466)`, range: false }
+	const input = type.type === 'set' && Array.isArray(value) ? value.map(item => values.find(entry => entry.id === item)!.value) : value
 	const result = evaluateExpression(defined.data, { [NOUN_NAME]: input }, { formulas: [], predicates: [] })
 	if (result.success) return undefined
 	const first = result.diagnostics[0]!

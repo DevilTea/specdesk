@@ -359,11 +359,79 @@ describe('sets in the focused validation and the messages around the new types (
 		const universe = () => [{ id: ids[0]!, value: 'gold' }, { id: ids[1]!, value: 'silver' }]
 		const type = { type: 'set', of: newId() } as const
 		const problem = richValueProblem([ids[2]!], type, universe)
-		expect(problem).toEqual({ message: 'Expected a list of distinct values from gold, silver', range: false })
+		expect(problem).toEqual({ message: `"${ids[2]}" is not the ID of a value of the enum noun ${type.of}; the values are gold, silver (D358, D466)`, range: false })
 		expect(problem!.message).not.toContain(ids[0]!)
 		// 存放的集合寫成傳輸值時不能因此通過。
 		expect(richValueProblem(['gold'], type, universe)?.message).toContain('is not an enum value ID')
 		expect(richValueProblem([ids[1]!], type, universe)).toBeUndefined()
+	})
+
+	it('refuses a stored set value ID that is not in the enum even when it equals a transport value (PR #289 review)', () => {
+		const ids = [newId(), newId()]
+		// 傳輸值剛好是 UUIDv7 格式：不在 enum 裡的 ID 不能退回原字串而和它相同。
+		const shaped = newId()
+		const universe = () => [{ id: ids[0]!, value: 'gold' }, { id: ids[1]!, value: shaped }]
+		const type = { type: 'set', of: newId() } as const
+		expect(richValueProblem([shaped], type, universe)).toEqual({ message: `"${shaped}" is not the ID of a value of the enum noun ${type.of}; the values are gold, ${shaped} (D358, D466)`, range: false })
+		expect(richValueProblem([ids[1]!, ids[0]!], type, universe)).toBeUndefined()
+	})
+
+	it('reports a set of naming a formula, a Feature, an enum value, a Rule, a text noun or a deleted enum the same way in the noun type, the formula type, the focused and the full validation', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const first = await write(engine, [
+			{ op: 'create', kind: 'noun', alias: 'tmp:tier', data: noun('memberTier', { type: 'enum', values: ['gold', 'silver'] }) },
+			{ op: 'create', kind: 'noun', alias: 'tmp:old', data: noun('oldTier', { type: 'enum', values: ['x', 'y'] }) },
+			{ op: 'create', kind: 'noun', alias: 'tmp:code', data: noun('code', { type: 'text' }) },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S。' } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: 'tmp:f', statement: 'R。', expression: { formulas: { two: { type: { type: 'integer' }, expression: { literal: { type: 'integer', value: '2' } } } } } } },
+		])
+		const ids = first.aliases
+		const formula = Object.keys(((await stored(engine, 'rule', ids['tmp:r']!)).expression as { formulas: JsonObject }).formulas)[0]!
+		const value = ((await stored(engine, 'noun', ids['tmp:tier']!)).type as { values: { id: string }[] }).values[0]!.id
+		await write(engine, [{ op: 'delete', id: ids['tmp:old']! }], { [ids['tmp:old']!]: await revisionOf(engine, 'noun', ids['tmp:old']!) })
+		const targets = { formula, feature: ids['tmp:f']!, value, rule: ids['tmp:r']!, text: ids['tmp:code']!, deleted: ids['tmp:old']! }
+		const found: Record<string, readonly (readonly [string, string, string])[]> = {}
+		for (const [label, target] of Object.entries(targets)) {
+			const written = await write(engine, [
+				{ op: 'create', kind: 'noun', alias: 'tmp:n', data: noun(`${label}Set`, { type: 'set', of: target }) },
+				{ op: 'create', kind: 'rule', alias: 'tmp:x', data: { parent: ids['tmp:f']!, statement: `${label}。`, expression: { formulas: { [`${label}Kept`]: { type: { type: 'set', of: target }, expression: { literal: { type: 'set', values: [] } } } } } } },
+			])
+			const full = await validate(engine)
+			for (const [kind, file] of [['noun', `semantic/nouns/${written.aliases['tmp:n']}.json`], ['rule', `semantic/rules/${written.aliases['tmp:x']}.json`]] as const) {
+				clearFocusedCache()
+				const focused = await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file]))
+				expect(focused, `${label} ${kind}`).toEqual(full.filter(item => item.file === file))
+				found[`${label} ${kind}`] = focused.filter(item => item.path.endsWith('/type/of')).map(item => [item.level, item.code, item.message.split(';')[0]!] as const)
+			}
+		}
+		const missing = (target: string) => `of names ${target}, which does not exist`
+		expect(found).toEqual({
+			'formula noun': [['error', 'noun.set_of_missing', missing(formula)]],
+			'formula rule': [['error', 'expression.reference_missing', missing(formula)]],
+			'feature noun': [['error', 'noun.set_of_kind', `of names the feature ${targets.feature}`]],
+			'feature rule': [['error', 'expression.reference_kind', `of names the feature ${targets.feature}`]],
+			'value noun': [['error', 'noun.set_of_missing', missing(value)]],
+			'value rule': [['error', 'expression.reference_missing', missing(value)]],
+			'rule noun': [['error', 'noun.set_of_kind', `of names the rule ${targets.rule}`]],
+			'rule rule': [['error', 'expression.reference_kind', `of names the rule ${targets.rule}`]],
+			'text noun': [['error', 'noun.set_of_kind', `of names the noun ${targets.text}, which is not an enum`]],
+			'text rule': [['error', 'expression.reference_kind', `of names the noun ${targets.text}, which is not an enum`]],
+			'deleted noun': [['warning', 'noun.set_of_deleted', expect.any(String)]],
+			'deleted rule': [['warning', 'expression.reference_deleted', `of names the enum noun ${targets.deleted}, which is deleted`]],
+		})
+	})
+
+	it('does not compile a formula whose set of is wrong after its Rule is deleted (no extra SHAPE_INVALID)', async () => {
+		const { engine } = await expressionWorkspace(cleanup)
+		const first = await write(engine, [
+			{ op: 'create', kind: 'noun', alias: 'tmp:code', data: noun('code', { type: 'text' }) },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S。' } },
+		])
+		const rule = (await write(engine, [{ op: 'create', kind: 'rule', alias: 'tmp:r', data: { parent: first.aliases['tmp:f']!, statement: 'R。', expression: { formulas: { bad: { type: { type: 'set', of: first.aliases['tmp:code']! }, expression: { literal: { type: 'set', values: [] } } } } } } }])).aliases['tmp:r']!
+		const ofRule = async () => (await validate(engine)).filter(item => item.node === rule && item.code.startsWith('expression.')).map(item => [item.level, item.code])
+		expect(await ofRule()).toEqual([['error', 'expression.reference_kind']])
+		await write(engine, [{ op: 'delete', id: rule }], { [rule]: await revisionOf(engine, 'rule', rule) })
+		expect(await ofRule()).toEqual([['warning', 'expression.reference_kind']])
 	})
 
 	it('blames the examples row, not the example data, for a text value with a line break in a Gherkin step', async () => {
