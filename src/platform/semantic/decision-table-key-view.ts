@@ -8,7 +8,7 @@ import { lifecycleColumnDisplay } from './lifecycle-check'
 import type { LifecycleModel } from './lifecycle-model'
 import { isKey, resolveMemberPath, resolveStateIn, written } from './lifecycle-refs'
 import { nameMatch } from './names'
-import { nounTypeFromKeyView, nounTypeKeyView, type StoredScalarType } from './noun-type'
+import { decisionScalar, nounTypeFromKeyView, nounTypeKeyView, type DecisionScalarType, type StoredScalarType } from './noun-type'
 
 /**
  * Rule 的 `decisionTable` 的 MCP key 檢視（W-03e；11 §2「MCP 的 key 檢視以名稱為 key、引用寫名稱，`id` 放在元素裡」〔推得：D323、D324〕、
@@ -75,23 +75,23 @@ function columnInfo(source: StoredColumnSource, world: ExpressionWorld, lifecycl
 	}
 	if (kind === 'noun') {
 		const noun = world.noun(target)
-		const type = noun?.type && noun.type.type !== 'list' ? noun.type : undefined
+		const type = noun?.type && noun.type.type !== 'list' ? decisionScalar(noun.type) : undefined
 		return { source, ...(type ? { type } : {}), display: world.keyOf(target) ?? target }
 	}
 	const definition = world.definition(target)
 	if (!definition || definition.kind !== kind) return { source, display: target }
-	const type: StoredScalarType | undefined = kind === 'predicate' ? { type: 'boolean' } : formulaScalarType(world, definition.element.formula!)
+	const type = kind === 'predicate' ? { type: 'boolean' as const } : decisionScalar(formulaScalarType(world, definition.element.formula!))
 	return { source, ...(type ? { type } : {}), display: definition.element.key }
 }
 
 /** 輸出的型別：直接寫的純量型別，或 `{ noun }` 的名詞型別。 */
-function outputValueType(type: unknown, world: ExpressionWorld): StoredScalarType | undefined {
+function outputValueType(type: unknown, world: ExpressionWorld): DecisionScalarType | undefined {
 	if (!isRecord(type)) return undefined
 	if (Object.hasOwn(type, 'noun')) {
 		const noun = typeof type.noun === 'string' ? world.noun(type.noun) : undefined
-		return noun?.type && noun.type.type !== 'list' ? noun.type : undefined
+		return noun?.type && noun.type.type !== 'list' ? decisionScalar(noun.type) : undefined
 	}
-	return type.type === 'list' ? undefined : type as unknown as StoredScalarType
+	return type.type === 'list' ? undefined : decisionScalar(type as unknown as StoredScalarType)
 }
 
 /** 一個傳輸值或狀態 `key` 換成 ID（找不到時是 undefined）；ID、boolean、數值原樣。 */
@@ -293,7 +293,7 @@ export function convertDecisionTables(pending: readonly PendingDecisionTable[], 
 
 		// ---- 輸出 ----
 		const existingOutputs = Array.isArray(existing?.outputs) ? existing.outputs.filter(isRecord) : []
-		const outputs: { id: string; key?: string; type?: StoredScalarType }[] = []
+		const outputs: { id: string; key?: string; type?: DecisionScalarType }[] = []
 		if (Array.isArray(input.outputs)) {
 			table.outputs = input.outputs.map((raw, index) => {
 				const path = jsonPointer(jsonPointer(at, 'outputs'), index)

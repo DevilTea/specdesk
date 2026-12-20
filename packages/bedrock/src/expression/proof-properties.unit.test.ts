@@ -188,9 +188,10 @@ function domain(type: ExpressionScalarType): readonly (string | boolean)[] {
 		return [false, true]
 	if (type.type === 'enum')
 		return type.values
-	const scale = type.type === 'integer' ? 0 : type.scale
+	const numeric = type as Extract<ExpressionScalarType, { type: 'integer' | 'decimal' | 'money' }>
+	const scale = numeric.type === 'integer' ? 0 : numeric.scale
 	const values: string[] = []
-	for (let units = ceilUnits(type.min!, scale); units <= floorUnits(type.max!, scale); units++)
+	for (let units = ceilUnits(numeric.min!, scale); units <= floorUnits(numeric.max!, scale); units++)
 		values.push(canonicalDecimal(fromUnits(units, scale)))
 	return values
 }
@@ -288,10 +289,11 @@ describe('range analysis on random definitions (W-03b2 acceptance 1)', () => {
 					return random.chance(0.5)
 				if (type.type === 'enum')
 					return random.pick(type.values)
-				const scale = type.type === 'integer' ? 0 : type.scale
+				const numeric = type as Extract<ExpressionScalarType, { type: 'integer' | 'decimal' | 'money' }>
+				const scale = numeric.type === 'integer' ? 0 : numeric.scale
 				// 沒有界的一邊從另一邊往外取 12 格。
-				const low = type.min === undefined ? (type.max === undefined ? -6n : floorUnits(type.max, scale) - 12n) : ceilUnits(type.min, scale)
-				const high = type.max === undefined ? low + 12n : floorUnits(type.max, scale)
+				const low = numeric.min === undefined ? (numeric.max === undefined ? -6n : floorUnits(numeric.max, scale) - 12n) : ceilUnits(numeric.min, scale)
+				const high = numeric.max === undefined ? low + 12n : floorUnits(numeric.max, scale)
 				return canonicalDecimal(fromUnits(low + BigInt(random.int(0, Number(high - low))), scale))
 			}
 			for (let round = 0; round < 12; round++) {
@@ -330,12 +332,13 @@ describe('range analysis on random definitions (W-03b2 acceptance 1)', () => {
 							.toContain(item.value.value)
 					}
 					else {
-						expect(within(item.value.value, shown as { min?: string, max?: string }), `${seed} ${name} = ${item.value.value} outside ${JSON.stringify(shown)} for ${JSON.stringify(inputs)}`)
+						const value = (item.value as { value: string }).value
+						expect(within(value, shown as { min?: string, max?: string }), `${seed} ${name} = ${value} outside ${JSON.stringify(shown)} for ${JSON.stringify(inputs)}`)
 							.toBe(true)
 						// `raw` 的值域不看宣告的範圍，同樣要包住求出的值。
 						if (body.kind !== 'number')
 							throw new Error('Expected a numeric range')
-						expect(within(item.value.value, {
+						expect(within(value, {
 							...(body.lower ? { min: fromUnits(body.lower.n, body.lower.scale) } : {}),
 							...(body.upper ? { max: fromUnits(body.upper.n, body.upper.scale) } : {}),
 						}), `${seed} ${name} raw`)
@@ -548,7 +551,7 @@ describe('structural monotonicity on random small definitions (W-03b3 acceptance
 					if (!evaluated.success)
 						throw new Error(JSON.stringify(evaluated.diagnostics))
 					const item = evaluated.formulas[formula]!
-					known.set(key, item.status === 'value' ? item.value.value as string : undefined)
+					known.set(key, item.status === 'value' ? (item.value as { value: string }).value : undefined)
 				}
 				return known.get(key)
 			}
@@ -627,7 +630,7 @@ describe('mutants on random small definitions (W-03b3 acceptance 6)', () => {
 					if (!evaluated.success)
 						throw new Error(JSON.stringify(evaluated.diagnostics))
 					const item = evaluated.formulas[last]!
-					vectors.push({ inputs: inputs[index]!, formulas: { [last]: item.status === 'value' ? item.value.value : 'none' } })
+					vectors.push({ inputs: inputs[index]!, formulas: { [last]: item.status === 'value' ? (item.value as { value: string | boolean }).value : 'none' } })
 				}
 			}
 			// 樣本給得少，讓一部分分得出來的 mutant 留給證明層找。
@@ -672,7 +675,7 @@ describe('mutants on random small definitions (W-03b3 acceptance 6)', () => {
 					if (!evaluated.success)
 						throw new Error(`${context} ${JSON.stringify(evaluated.diagnostics)}`)
 					const item = evaluated.formulas[last!]!
-					return item.status === 'value' && item.value.value === vector.formulas![last!]
+					return item.status === 'value' && (item.value as { value: unknown }).value === vector.formulas![last!]
 				}
 				const kills = vectors.map(vector => consistent(handle, vector) && !consistent(changed.data, vector))
 				const label = result.verdict === 'killed' ? 'killed' : result.verdict === 'equivalent' ? `equivalent/${result.method}` : result.verdict === 'survived' ? `survived/${result.found}` : `unknown/${result.reason}`
@@ -728,9 +731,10 @@ describe('mutants on random small definitions (W-03b3 acceptance 6)', () => {
 
 /** 沒有界的那一邊補上一個小視窗、list 最多一筆：得到的輸入只是合法輸入的一部分，用來找「不該被證明」的反例。 */
 function windowOf(definition: ExpressionDefinition): ExpressionDefinition {
-	const scalar = (type: ExpressionScalarType): ExpressionScalarType => {
-		if (type.type === 'boolean' || type.type === 'enum')
-			return type
+	const scalar = (given: ExpressionScalarType): ExpressionScalarType => {
+		if (given.type === 'boolean' || given.type === 'enum')
+			return given
+		const type = given as Extract<ExpressionScalarType, { type: 'integer' | 'decimal' | 'money' }>
 		const scale = type.type === 'integer' ? 0 : type.scale
 		const low = type.min === undefined ? undefined : ceilUnits(type.min, scale)
 		const high = type.max === undefined ? undefined : floorUnits(type.max, scale)
@@ -781,7 +785,7 @@ describe('proofs on random definitions whose nouns may have no bounds', () => {
 				const open = nouns.some((name) => {
 					const type = definition.nouns[name]!.type
 					const types = type.type === 'list' ? Object.values(type.fields) : [type]
-					return types.some(item => item.type !== 'boolean' && item.type !== 'enum' && (item.min === undefined || item.max === undefined))
+					return types.some(item => item.type !== 'boolean' && item.type !== 'enum' && ((item as Extract<ExpressionScalarType, { type: 'integer' | 'decimal' | 'money' }>).min === undefined || (item as Extract<ExpressionScalarType, { type: 'integer' | 'decimal' | 'money' }>).max === undefined))
 				})
 				const result = proveExpression(handle, target as ExpressionClaim)
 				const context = `${seed} ${JSON.stringify(target)} ${JSON.stringify(result)}`

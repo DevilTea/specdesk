@@ -34,7 +34,7 @@ function mutantsOf(definition: ExpressionDefinition, options: Parameters<typeof 
 
 /** 一個 mutant 寫成好比對的一行：位置、改法、改之前和改之後。 */
 function shown(mutant: Pick<ExpressionMutant, 'path' | 'change' | 'before' | 'after'>): string {
-	const text = (value: ExpressionMutant['before']): string => typeof value === 'string' ? value : `${value.value}${value.type === 'integer' ? '' : `:${value.type}`}`
+	const text = (value: ExpressionMutant['before']): string => typeof value === 'string' ? value : `${(value as { value: string }).value}${value.type === 'integer' ? '' : `:${value.type}`}`
 	return `${mutant.path.join('/')} ${mutant.change} ${text(mutant.before)} -> ${text(mutant.after)}`
 }
 

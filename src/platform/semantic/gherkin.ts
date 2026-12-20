@@ -291,9 +291,10 @@ async function exampleValues(source: GherkinSource, scenarios: readonly (Scenari
 			return fixtures.get(id) === undefined ? id : JSON.stringify(fixtures.get(id))
 		}
 		const type = info?.type
-		if (type?.type === 'list') return JSON.stringify(storedToSchemaValue(value, type))
+		// list 和集合（D466）寫成 JSON：list 的欄位用 `key`，enum 和集合的值用傳輸值。
+		if (type?.type === 'list' || type?.type === 'set') return JSON.stringify(storedToSchemaValue(value, type, world.universe))
 		if (type?.type === 'states') return typeof value === 'string' ? info?.model?.keyOf(value) ?? value : String(value)
-		if (typeof value === 'string' && isUuidV7(value)) return type?.type === 'enum' ? String(storedToSchemaValue(value, type as StoredScalarType)) : world.enumValue(value)?.value ?? value
+		if (typeof value === 'string' && isUuidV7(value)) return type?.type === 'enum' ? String(storedToSchemaValue(value, type as StoredScalarType, world.universe)) : world.enumValue(value)?.value ?? value
 		return typeof value === 'string' || typeof value === 'boolean' ? String(value) : JSON.stringify(value)
 	}
 }
@@ -354,10 +355,10 @@ async function renderScenarioSteps(source: GherkinSource, scenarios: readonly (S
 	const render = (scenario: ScenarioData & Readonly<{ id: string }>, valueText?: (column: string) => string, row?: string) => SCENARIO_SECTIONS.flatMap(section => scenario[section].map((step, index) => {
 		const rendered = { keyword: section, text: display.show(step.text, valueText).text, path: `/${section}/${index}/text` }
 		if (LINE_BREAK.test(rendered.text)) {
-			// 例子列的值（只有範例資料的字串可能有換行字元，例如 U+2028）：指出是哪一列、哪個欄的值，不說成步驟的文字（W-03f）。
+			// 例子列的值有換行字元（例如 text 欄的值寫了 U+2028，或列用的範例資料的字串）：指出是哪一列、哪個欄的值，不說成步驟的文字（W-03f）。
 			const culprits = valueText ? step.text.flatMap(fragment => 'value' in fragment && LINE_BREAK.test(valueText(fragment.value)) ? [fragment.value] : []) : []
 			const reason = culprits.length > 0
-				? `in the row ${row}, the value of the column ${[...new Set(culprits)].join(', ')} has a line break (a string in the example data it uses, changed or written with a line break), so the step would not be one line; fix that example data.`
+				? `in the row ${row}, the value of the column ${[...new Set(culprits)].join(', ')} has a line break, so the step would not be one line; fix the value in that examples row (or the string in the example data the row uses).`
 				: `${multilineReason(step.text, display)} Run validate (11 §2).`
 			multiline.push({ code: 'semantic.invalid_value', path: rendered.path, message: `scenario ${scenario.id}: ${reason}` })
 		}

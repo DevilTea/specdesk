@@ -319,13 +319,15 @@ export function inputsBack(world: ExpressionWorld, inputs: ExpressionInputs): Sa
 	for (const [name, value] of Object.entries(inputs)) {
 		const id = lifecycleElementIdOfName(name)
 		const type = id === undefined ? undefined : world.noun(id)?.type
-		out[id ?? name] = type ? valueBack(type, value) : value
+		out[id ?? name] = type ? valueBack(world, type, value) : value
 	}
 	return out
 }
 
-function valueBack(type: StoredNounType, value: unknown): unknown {
+function valueBack(world: ExpressionWorld, type: StoredNounType, value: unknown): unknown {
 	const scalar = (scalarType: StoredScalarType, raw: unknown): unknown => {
+		// 集合（D466）：ID 衍生的名稱換回 enum 的傳輸值。
+		if (scalarType.type === 'set' && Array.isArray(raw)) return raw.map(item => world.setUniverse(scalarType.of)?.find(candidate => lifecycleCompiledName(candidate.id) === item)?.value ?? item)
 		if (scalarType.type !== 'enum' || typeof raw !== 'string') return raw
 		return scalarType.values.find(item => lifecycleCompiledName(item.id) === raw)?.value ?? raw
 	}

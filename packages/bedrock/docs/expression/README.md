@@ -1,6 +1,6 @@
 # Expression（`bedrock/expression`）
 
-> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 2）。
+> 定義的格式見 [wire-format.md](wire-format.md)（格式版本 3）。
 
 有型別的名詞、公式（Formula）和判斷（Predicate）共用同一套 Expression（D306、D307）：Predicate 是回傳 Boolean 的 Expression，公式只定義一次，其他地方用名稱引用。數值是精確十進位，不經過 JS `number`；十進位、純量型別、格點和單位的規則和 `bedrock/decision` 共用套件內部的 `src/core`。
 
@@ -29,7 +29,7 @@ const checked = defineExpression({
 })
 ```
 
-- **名詞的型別**：`boolean`、`integer`、`decimal`（帶 `scale`）、`money`（帶 `currency` 和 `scale`）、`enum`（不重複的一行字串，去掉前後的空白之後不是空的），以及明細這種 record 的 `list`（`fields` 以欄位的 key 識別，可以有 `maxItems`）。數值型別可以有 `min`、`max`（十進位字串）和 `unit`。
+- **名詞的型別**：`boolean`、`integer`、`decimal`（帶 `scale`）、`money`（帶 `currency` 和 `scale`）、`enum`（不重複的一行字串，去掉前後的空白之後不是空的），`duration`（期間，ISO 8601，帶 `scale`）、`instant`（UTC 的時間點，ISO 8601）、`text`（一行文字，可以有 `maxLength`）、`set`（`values` 的子集合），以及明細這種 record 的 `list`（`fields` 以欄位的 key 識別，可以有 `maxItems`）。數值型別可以有 `min`、`max`（十進位字串）和 `unit`；duration、instant 的 `min`、`max` 寫 ISO 8601。時間、文字和集合的寫法和型別規則見 [wire-format.md](wire-format.md) 的「時間、文字和集合」和「型別規則」（D465、D466、D467）。
 - **單位**：`unit` 是單位名稱 → 非零整數指數的物件，例如公斤是 `{ "kg": 1 }`、每公斤是 `{ "kg": -1 }`。單位名稱由作者自訂，沒有隱含的換算。細節見 [wire-format.md](wire-format.md#單位)。
 - **Expression**：字面值、`{ noun }`、`{ formula }`、只能在 `sum` 裡用的 `{ field }`；`add`、`sub`；`mul`、`div`（`div` 一定要給 `scale` 和 `rounding`，`mul` 給了 `scale` 就要給 `rounding`）；`round`；`min`、`max`；`if`（`condition` 是 Predicate）；`sum`（對 list 名詞加總，可以有 `where` 篩選，不能巢狀）。
 - **捨入方式**：`half-up`、`half-even`、`down`、`up`、`floor`、`ceiling`。
@@ -61,7 +61,7 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 
 邊界覆蓋要知道每個比較在哪裡、兩邊的值是多少：
 
-- `getExpressionComparisons(handle)` 依文件順序（path 逐段比較，索引照數字大小）列出每個 `eq`、`neq`、`gt`、`gte`、`lt`、`lte`：運算元的種類（`number`、`boolean`、`enum`）、數值比較兩邊較細的 `scale`（`10^-scale` 是兩邊的差翻轉的間距），以及比較是否在 `sum` 裡、每一筆明細各求一次（`perItem`）。
+- `getExpressionComparisons(handle)` 依文件順序（path 逐段比較，索引照數字大小）列出每個 `eq`、`neq`、`gt`、`gte`、`lt`、`lte`：運算元的種類（`number`、`boolean`、`enum`、`text`；duration、instant 是 `number`，另外有 `time` 標明哪一種，`scale` 是秒的小數位數）、數值比較兩邊較細的 `scale`（`10^-scale` 是兩邊的差翻轉的間距），以及比較是否在 `sum` 裡、每一筆明細各求一次（`perItem`）。
 - `evaluateExpression(..., { comparisons: true })` 另外回傳 `comparisons`：這次求值實際算到的每個比較，依求值的順序列出兩邊的值和結果。數值是精確的十進位字串（去掉結尾的零），`sum` 裡的比較另外帶明細的索引 `item`。短路沒有算到的比較不列出。
 - `evaluateExpression(..., { branches: true })` 另外回傳 `branches`：這次求值走到的每個 `if` 分支，每一項是 `{ path, branch }`（`path` 是那個 `if` 的位置，`branch` 是 `then` 或 `else`）。同一個分支只列一次，照第一次走到的順序；`sum` 裡的 `if` 只要有一筆明細走到就算。
 - `evaluateExpression(..., { reads: true })` 另外回傳 `reads`：每個公式、Predicate 的本體實際讀到的公式和 Predicate，每一項是 `{ from, to }`（`{ kind, name }`）。求值走到那個引用才算：`if` 沒走到的一邊、`any`、`all` 短路沒有算到的引用不列出。要求的項目依賴的定義照樣先算好，它們本體的讀取也會列出；某一項實際經過哪些定義，要從它沿著 `from` → `to` 走。同一組只列一次，照第一次讀到的順序。只記錄，不改變結果。
@@ -78,6 +78,8 @@ diagnostic code 是 UPPER_SNAKE，不加 namespace（D311），型別是 `Expres
 ## 數值的正規形式
 
 `canonicalExpressionDecimal(value)`：十進位字串的正規形式（D369），去掉小數部分結尾的零，`-0` 寫成 `0`，例如 `"1.250"` 是 `"1.25"`。存放值的一方在寫入時用它，同一個值只有一種寫法；比較和格點的判斷都依數學上的值，不需要先轉換。
+
+`parseExpressionDuration(text)`、`parseExpressionInstant(text)`：ISO 8601 的期間、UTC 時間點換成十進位的秒數（instant 從 1970-01-01T00:00:00Z 起算），寫法和輸入相同（見 [wire-format.md](wire-format.md) 的「時間、文字和集合」）；不合法時回傳 undefined。呼叫端比較兩個時間值（例如 `PT60S` 和 `PT1M`）時用它，依秒數比較。
 
 ## 依賴圖
 
@@ -124,7 +126,7 @@ const moreQuantityNeverLowersSubtotal = {
 - `{ kind: 'property', property }`：這個性質對所有輸入都成立，也就是沒有一組輸入的 `outcome` 是 `violated`。`unmet`、`discarded`、`failed` 的輸入不在性質的範圍裡，不算反例。
 - `{ kind: 'vacuous', property }`：這個性質什麼都檢查不到，也就是沒有一組輸入的 `outcome` 是 `holds` 或 `violated`（`assume` 不會成立、第二組輸入一定超出範圍，或求值一定失敗）。這種主張的「反例」是一組走得到 `holds` 的輸入。什麼都檢查不到的性質，`property` 的主張也會是 `proved`（沒有輸入可以反駁），所以兩個要一起看；`checkExpression` 會替你看。
 
-「所有輸入」是每個名詞依型別允許的值：格點上、範圍裡的數值，enum 的每個值，list 的長度從 0 到 `maxItems`。`always`、`never`、`range` 只看求值成功的輸入，求值失敗的輸入不算反例；要知道會不會失敗，用 `defined`。
+「所有輸入」是每個名詞依型別允許的值：格點上、範圍裡的數值（duration、instant 是秒數），enum 的每個值，任意的 text（和定義裡的 text 字面值都不同的值當成同一類，反例裡寫成短字串），集合的每個子集合，list 的長度從 0 到 `maxItems`。`always`、`never`、`range` 只看求值成功的輸入，求值失敗的輸入不算反例；要知道會不會失敗，用 `defined`。
 
 求值的上限（見「上限」：位數、work、list 的筆數）不在主張的範圍裡：四種主張都不把「超過求值上限」當成反例，`proved` 也不保證超過上限的輸入求得出值。例如名詞 `x` 是沒有範圍的 integer、公式是 `x × 10` 時，`defined` 是 `proved`，但 1,000 位數的 `x` 求值會是 `EVALUATION_LIMIT`。超過上限是工具的限制，不是定義的毛病。`assume` 對所有輸入都不成立時，主張成立（沒有輸入可以反駁），所以值得另外用 `never` 檢查 `assume` 的 Predicate。
 
@@ -137,7 +139,7 @@ const moreQuantityNeverLowersSubtotal = {
 `method` 是用到的方法，依序嘗試：
 
 1. `interval`（區間分析）：由名詞的範圍算出每個公式的值的範圍、每個 Predicate 可能的真假。只能證明，不能給反例；不看 `assume`。
-2. `linear`（線性整數算術）：把值都換成格點上的整數，求主張的否定有沒有解。沒有解是證明；有解就是反例。list 依 `maxItems` 展開成每一筆各一組變數。
+2. `linear`（線性整數算術）：把值都換成格點上的整數，求主張的否定有沒有解。沒有解是證明；有解就是反例。list 依 `maxItems` 展開成每一筆各一組變數。集合拆成每個值一個 0/1 的變數（D466）：聯集、交集、差集用精確的線性限制定義，`subset`、`isEmpty` 逐值比，`contains` 的值是名詞或欄位時用每個值一個 0/1 的變數，`count` 是 0/1 的總和。逐值的主張在 36 個值、預設的上限內證得出來；逐值的恆等式加總之後的主張（例如排容原理 `count(a ∪ b) + count(a ∩ b) = count(a) + count(b)`）放鬆問題看不出來，會用完預算，回報沒有完成。
 
 沒有完成的原因（`reason`）：
 
@@ -163,7 +165,7 @@ const moreQuantityNeverLowersSubtotal = {
 
 ### 值的範圍
 
-`analyzeExpressionRanges(handle)` 回傳區間分析的結果：`formulas` 裡每個公式是 `{ type: 'number', min?, max? }`（沒有 `min` 或 `max` 是那一邊沒有界）、`{ type: 'boolean', mayBeTrue, mayBeFalse }` 或 `{ type: 'enum', values }`，`predicates` 裡每個 Predicate 是 `{ mayBeTrue, mayBeFalse }`。範圍是保守的：求值成功時的值一定在裡面，但範圍裡的值不一定都出現。數值公式的範圍不會超出宣告的 `min`、`max`。
+`analyzeExpressionRanges(handle)` 回傳區間分析的結果：`formulas` 裡每個公式是 `{ type: 'number', min?, max? }`（沒有 `min` 或 `max` 是那一邊沒有界）、`{ type: 'duration' | 'instant', min?, max? }`（兩端寫 ISO 8601）、`{ type: 'boolean', mayBeTrue, mayBeFalse }`、`{ type: 'enum', values }`、`{ type: 'text', values? }`（只有知道可能的值時才有 `values`）或 `{ type: 'set', values }`（可能放進去的值），`predicates` 裡每個 Predicate 是 `{ mayBeTrue, mayBeFalse }`。範圍是保守的：求值成功時的值一定在裡面，但範圍裡的值不一定都出現。數值公式的範圍不會超出宣告的 `min`、`max`。
 
 ## 抽樣檢查
 
@@ -173,7 +175,7 @@ const moreQuantityNeverLowersSubtotal = {
 
 1. 角落：每個名詞都取範圍的下界或上界，list 是空的、一筆或取到上限（`maxItems`，最多 32 筆；沒有 `maxItems` 時 8 筆）。
 2. 一次只動一個位置：其他名詞留在下界，一個數值的名詞或欄位輪流取它的候選值。候選值是範圍的兩端、0、`thresholds` 給的門檻和定義裡每個數值常數（比較的門檻、宣告的範圍），各取格點上的本身和兩側；幣別和單位跟這個位置相同的常數排在前面。這一段最多用一半的 `samples`。
-3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的值或整個範圍裡的值；沒有界的那一邊最遠到 18 位數。純量的 enum 和 boolean 輪流取每個值。
+3. 隨機：每個數值一半的機會取候選值，其餘取靠近 0 的值或整個範圍裡的值；沒有界的那一邊最遠到 18 位數。純量的 enum 和 boolean 輪流取每個值。duration、instant 照秒數產生；text 從定義裡的 text 字面值和幾個不同的短字串裡取；集合是任意的子集合。
 
 門檻只認定義裡寫出來的數值：比較的一邊是算式時（例如 `x × 3 ≥ 100`），候選值是 100 的兩側，不會反推成 `x` 的 33 和 34。這種門檻落在線性的片段裡時由證明層處理；其餘的可以用 `thresholds` 補。`thresholds` 是呼叫端另外知道的門檻（十進位字串），例如決策表的區間端點。亂數只由 `seed` 決定：同一個 handle、主張和設定，樣本、反例和縮小的結果一定相同。沒給 `seed` 時用定義的內容算（key 的順序不影響），所以同一份定義每次檢查的結果相同（D328）。
 
@@ -248,14 +250,14 @@ Mutant 是把定義改一處的版本，用來問「手上的測試向量分不�
 
 `generateExpressionMutants(handle, { limit?, within? })` 產生 mutant，回傳 `{ success: true, mutants, truncated }`。每個 mutant（`ExpressionMutant`）有 `path`（改的位置）、`change`、`before`、`after` 和 `definition`（改過的整份定義，可以直接交給 `defineExpression`）。一次只改一處：
 
-- 數值字面值減一個格點（`decrease`）或加一個格點（`increase`）；`before` 和 `after` 是字面值。字面值直接是比較的一邊時，格點取另一邊的小數位數：另一邊的值只落在那個格點上，移得比它細分不出來（整數和 `1.5` 比，移成 `1.4`、`1.6` 都和原本的等價，所以移成 `0.5`、`2.5`）；`in` 的選項照被測的那一邊。這裡的小數位數是型別上的：另一邊是 `x × 10` 這種實際上只落在更粗的格點上的算式時，移一格可能還是等價。其他位置（算式裡的常數）用字面值的值自己的小數位數（`2.0` 是 0 位）。整數字面值移到小數格點上時型別改成 decimal；幣別和單位不變。
+- 數值字面值減一個格點（`decrease`）或加一個格點（`increase`）；`before` 和 `after` 是字面值。字面值直接是比較的一邊時，格點取另一邊的小數位數：另一邊的值只落在那個格點上，移得比它細分不出來（整數和 `1.5` 比，移成 `1.4`、`1.6` 都和原本的等價，所以移成 `0.5`、`2.5`）；`in` 的選項照被測的那一邊。這裡的小數位數是型別上的：另一邊是 `x × 10` 這種實際上只落在更粗的格點上的算式時，移一格可能還是等價。其他位置（算式裡的常數）用字面值的值自己的小數位數（`2.0` 是 0 位）。整數字面值移到小數格點上時型別改成 decimal；幣別和單位不變。duration、instant 的字面值也算數值字面值：依秒數移一個格點（例如和 scale 0 的 instant 比較時移一秒），`after` 寫成正規的 ISO 8601（`P1D` 移成 `PT23H59M59S`、`P1DT1S`）；instant 移出可以寫的範圍（0001–9999 年）的那一邊不產生。
 - 大小比較互換比較子（`toggle`）：`gte` 和 `gt` 互換、`lte` 和 `lt` 互換；`before` 和 `after` 是比較子。只在比較的兩邊都不直接是數值字面值時產生：有字面值時，在格點上 `gte v` 就是 `gt v − 格點`，和改字面值是同一個 mutant。`eq`、`neq` 不換。
 
 順序是公式在前、Predicate 在後，各照定義裡的順序；同一個運算式裡由外到內、由左到右。性質不改，改過的定義裡性質照舊。改了之後通不過 `defineExpression` 的不產生；除數改成 0 通得過，照樣產生，它在每一組輸入上都是求值失敗。最多產生 `limit` 個（預設 `DEFAULT_EXPRESSION_MUTANT_LIMIT`，200，數值是暫定的），還有更多時 `truncated` 是 true。
 
 `within` 是 `{ formulas?, predicates? }`，各是名稱的陣列：給了的話只改列出的公式和 Predicate 裡的位置（沒列的那一種一個都不改），`limit` 只算它們的。一份定義裡只有一部分是要量的對象、其餘是它依賴的東西時用它；判斷時向量照樣看整份定義，所以依賴它的公式的預期值也抓得到它的 mutant。
 
-`assessExpressionMutants(handle, vectors, { limit?, within?, limits?, seed?, samples?, shrinkSteps?, thresholds? })` 判斷每個 mutant 的下場。`vectors` 是測試向量，每個是 `{ inputs, formulas?, predicates? }`：一組輸入，加上預期的公式值（十進位字串、enum 值或 boolean）和 Predicate 值（boolean）。向量在一份定義上「一致」是指寫到的每個公式和 Predicate 都求得出值，而且和預期相同；數值依數學上的值比較（`'500.0'` 等於 `500`）。在原本的定義上就不一致的向量不用。向量從哪裡來是呼叫端的事。
+`assessExpressionMutants(handle, vectors, { limit?, within?, limits?, seed?, samples?, shrinkSteps?, thresholds? })` 判斷每個 mutant 的下場。`vectors` 是測試向量，每個是 `{ inputs, formulas?, predicates? }`：一組輸入，加上預期的公式值（十進位字串、enum 值、text、ISO 8601 的時間、集合的值的陣列或 boolean）和 Predicate 值（boolean）。向量在一份定義上「一致」是指寫到的每個公式和 Predicate 都求得出值，而且和預期相同；數值依數學上的值比較（`'500.0'` 等於 `500`），時間依秒數比較（`PT24H` 等於 `P1D`），集合不管順序。在原本的定義上就不一致的向量不用。向量從哪裡來是呼叫端的事。
 
 結果是 `{ success: true, status, truncated, results }`，`results` 照產生的順序，每一項是 `mutant`（`path`、`change`、`before`、`after`）加上：
 
@@ -270,7 +272,7 @@ handle 不合法時兩個函式都是 `{ success: false, diagnostics }`（`DEFIN
 
 ## 格式版本
 
-`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 2。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
+`EXPRESSION_FORMAT_VERSION` 是 `defineExpression` 接受的格式的版本（D366），目前是 3。呼叫端的編譯器以這個版本為目標，物件本身不帶版本；格式改變時版本號加一，並更新 [wire-format.md](wire-format.md)。
 
 ## 上限
 

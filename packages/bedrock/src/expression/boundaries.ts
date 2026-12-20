@@ -18,6 +18,7 @@ import { diagnostic, getCompiled } from './definition'
 import { evaluateExpression } from './evaluation'
 import { readProofLimits, solveGoal } from './proof'
 import { inputStream, shrinkInputs } from './sampling'
+import { formatDuration } from './time'
 
 /** 一個切換點：`path` 是公式或 Predicate 裡一個數值比較的位置，`step` 是兩邊的差除以 `10^-scale`。 */
 export interface ExpressionBoundaryPoint {
@@ -143,11 +144,14 @@ export function findExpressionBoundaryInputs(handle: ValidatedExpressionDefiniti
 			const [first] = items as [Wanted, ...Wanted[]]
 			const comparison = nodeAt(compiled, first.path) as { args: readonly [ExpressionNode, ExpressionNode] }
 			const { currency, unit } = compiled.dimensions.get(first.key)!
-			const value: ExpressionLiteral = {
-				...(currency !== undefined ? { type: 'money', currency } : { type: first.difference.includes('.') ? 'decimal' : 'integer' }),
-				value: first.difference,
-				...(unit === undefined ? {} : { unit }),
-			} as ExpressionLiteral
+			// 時間的比較（duration 和 duration、instant 和 instant）相減是 duration，差寫成 ISO 8601 的期間。
+			const value: ExpressionLiteral = sites.get(first.key)!.time
+				? { type: 'duration', value: formatDuration(first.difference) }
+				: {
+						...(currency !== undefined ? { type: 'money', currency } : { type: first.difference.includes('.') ? 'decimal' : 'integer' }),
+						value: first.difference,
+						...(unit === undefined ? {} : { unit }),
+					} as ExpressionLiteral
 			const taken: ExpressionPredicate = { op: 'eq', args: [{ op: 'sub', args: comparison.args }, { literal: value }] }
 			const solved = solveGoal(reachGoal(compiled, kind, owner, first.path, routes.get(first.key)!, taken), limits)
 			for (const item of items) {

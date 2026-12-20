@@ -1,10 +1,10 @@
-import { defineExpression, evaluateExpression, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionLimits, type ExpressionNoun, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
+import { defineExpression, evaluateExpression, formatExpressionUnit, type DefineExpressionResult, type ExpressionComparisonRecord, type ExpressionDefinition, type ExpressionDiagnostic, type ExpressionFormula, type ExpressionLimits, type ExpressionNoun, type ExpressionOutputValue, type ExpressionPredicateDefinition, type ExpressionProperty, type ExpressionUnit, type SourcePath, type ValidatedExpressionDefinition } from 'bedrock/expression'
 
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PROPERTY_INVALID, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference, type StoredFormula, type WalkContext } from './expression-format'
 import { ExpressionWorld, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
-import { compiledNamesToIds, storedTypePath, toBedrockScalar, toBedrockType, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
+import { compiledNamesToIds, setOfIssue, setReferences, storedTypePath, toBedrockScalar, toBedrockType, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 
 /**
  * 公式和 Predicate 的編譯器（W-03d；11 §2「名詞、公式和 Predicate」〔推得：D337、D343〕、§8「編譯器都放在 specdesk」〔推得：D325、D343、
@@ -168,7 +168,7 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 	const nouns: Record<string, ExpressionNoun> = {}
 	for (const id of [...closure.nouns].sort()) {
 		const noun = world.noun(id)
-		if (noun?.type) nouns[lifecycleCompiledName(id)] = { type: toBedrockType(noun.type, 'id') }
+		if (noun?.type) nouns[lifecycleCompiledName(id)] = { type: toBedrockType(noun.type, 'id', world.universe) }
 	}
 	const formulas: Record<string, ExpressionFormula> = {}
 	const predicates: Record<string, ExpressionPredicateDefinition> = {}
@@ -178,7 +178,7 @@ export function compileDefinitions(world: ExpressionWorld, closure: Closure, lim
 		if (definition.element.formula) {
 			const type = formulaScalarType(world, definition.element.formula)
 			formulas[lifecycleCompiledName(id)] = {
-				type: type ? toBedrockScalar(type, 'id') : { type: 'boolean' },
+				type: type ? toBedrockScalar(type, 'id', world.universe) : { type: 'boolean' },
 				expression: walkNode(definition.element.formula.expression, '', context) as ExpressionFormula['expression'],
 			}
 		}
@@ -227,6 +227,9 @@ function localTo(world: ExpressionWorld, closure: Closure, rule: string): boolea
 	for (const id of closure.definitions) if (world.definition(id)?.rule !== rule) return false
 	for (const id of closure.properties) if (world.property(id)?.rule !== rule) return false
 	for (const id of [...closure.definitions, ...closure.properties]) {
+		// 直接寫的集合型別（D466）讀 `of` 指到的 enum 名詞的值，不在這條 Rule 裡。
+		const type = world.definition(id)?.element.formula?.type
+		if (isRecord(type) && (type as Readonly<{ type?: unknown }>).type === 'set') return false
 		for (const reference of referencesOf((world.definition(id) ?? world.property(id))!)) {
 			if (reference.kind === 'field') return false
 			if (reference.kind === 'enumValue') {
@@ -270,7 +273,7 @@ export type ExpressionFinding = Diagnostic & Readonly<{ level: 'error' | 'warnin
  *   {@link localExpressionIssues}；D472 之前工作量用完是寫入拒絕，設計 §13.4 改成檢查沒有完成）。
  * - Rule 實際上已刪除時，error 都降成 warning（21 §4〔共識：D257〕〔推得：D257〕）。
  */
-export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, limits?: CompileLimits): readonly ExpressionFinding[] {
+export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, limits?: CompileLimits, setOfTarget: SetOfTargetLookup = worldSetOfTarget(world)): readonly ExpressionFinding[] {
 	const deleted = world.ruleDeleted(ruleId)
 	const level = (wanted: 'error' | 'warning') => deleted ? 'warning' as const : wanted
 	const findings: ExpressionFinding[] = []
@@ -286,7 +289,10 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 			if (finding) findings.push(finding)
 		}
 		findings.push(...deletedReferenceFindings(world, referencesOf(definition), ruleId))
-		if (closure.problems.length > 0) continue
+		const setOf = 'kind' in definition ? inlineSetOfFindings(setOfTarget, definition, level) : []
+		findings.push(...setOf)
+		// `of` 指錯（不是指到已刪除的 enum 名詞）時值域是空的，不編譯；Rule 已刪除、error 降成 warning 時也一樣。
+		if (closure.problems.length > 0 || setOf.some(item => item.code !== 'expression.reference_deleted')) continue
 		roots.push(definition.id)
 	}
 	for (const root of roots) {
@@ -306,6 +312,37 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 			if (findings.some(item => item.code === 'expression.composition_invalid' && item.path === place.pointer && item.message.startsWith(`${diagnostic.code}:`))) continue
 			findings.push({ level: level('error'), code: 'expression.composition_invalid', path: place.pointer, message: `${diagnostic.code}: ${compiledNamesToIds(diagnostic.message)} (21 §4, D110${diagnostic.code === 'UNIT_MISMATCH' ? ', D359' : ''}).` })
 		}
+	}
+	return findings
+}
+
+/**
+ * 集合的 `of` 指到的資源：種類、是否已刪除，名詞時加上型別；不存在（或是內嵌元素的 ID）時 undefined。validate 用衍生索引判斷
+ * （`index-contributors.ts`，和名詞型別的 `noun.set_of_*` 同一個判斷），只看幾個資源和整個 Workspace 的驗證結果相同。
+ */
+export type SetOfTarget = Readonly<{ kind: string; deleted: boolean; type?: unknown }>
+export type SetOfTargetLookup = (id: string) => SetOfTarget | undefined
+
+/** 沒有衍生索引時（直接呼叫）：只認得 world 裡的名詞。 */
+function worldSetOfTarget(world: ExpressionWorld): SetOfTargetLookup {
+	return (id) => {
+		const noun = world.noun(id)
+		return noun && { kind: 'noun', deleted: noun.deleted, ...(noun.type ? { type: noun.type } : {}) }
+	}
+}
+
+/**
+ * 公式直接寫的集合型別的 `of`（D466）：和名詞型別的 `noun.set_of_*` 同樣的判斷和說明。指到不存在的資源是 `expression.reference_missing`，不是名詞或不是
+ * enum 的名詞是 `expression.reference_kind`（error，擋 merge；Rule 已刪除時只警告）；指到已刪除的 enum 名詞是 `expression.reference_deleted`（warning）。
+ * 指錯時這個公式不編譯，不另外報值域是空的 `SHAPE_INVALID`。
+ */
+function inlineSetOfFindings(setOfTarget: SetOfTargetLookup, definition: WorldDefinition, level: (wanted: 'error' | 'warning') => 'error' | 'warning'): readonly ExpressionFinding[] {
+	const findings: ExpressionFinding[] = []
+	for (const reference of setReferences(definition.element.formula?.type, `${definition.element.path}/type`)) {
+		const target = setOfTarget(reference.target)
+		const problem = setOfIssue(reference.target, target)
+		if (problem) findings.push({ level: level('error'), code: target ? 'expression.reference_kind' : 'expression.reference_missing', path: reference.path, target: reference.target, message: problem })
+		else if (target?.deleted) findings.push({ level: 'warning', code: 'expression.reference_deleted', path: reference.path, target: reference.target, message: `of names the enum noun ${reference.target}, which is deleted; the set keeps its values, but restore the noun or point of at a live enum noun (D110, D466).` })
 	}
 	return findings
 }
@@ -382,7 +419,7 @@ export function compileAnchorAssume(world: ExpressionWorld, ruleId: string, pred
 
 /** 試算的一個結果：公式的值（數值是十進位字串；帶幣別、正規的單位字串，D367）或 Predicate 的真假，或求不出值的原因。 */
 export type EvaluationValue =
-	| Readonly<{ status: 'value'; type: string; value: string | boolean; currency?: string; unit?: string }>
+	| Readonly<{ status: 'value'; type: string; value: string | boolean | readonly string[]; currency?: string; unit?: string }>
 	| Readonly<{ status: 'failed'; code: string; message: string; definition?: string }>
 
 /** 一次求值裡，`from` 這個定義的本體實際讀到 `to` 的值（定義 ID；`bedrock/expression` 的 `reads`，`if` 沒走到的一邊不算）。 */
@@ -426,7 +463,7 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 				issues.push({ code: 'expression.input_unexpected', path: `/${nounId}`, message: `${nounId} is not a noun these formulas and predicates read.` })
 				continue
 			}
-			converted[lifecycleCompiledName(nounId)] = inputValue(noun.type, value)
+			converted[lifecycleCompiledName(nounId)] = inputValue(world, noun.type, value)
 		}
 		if (issues.length > 0) return { ok: false, diagnostics: issues }
 		const evaluated = evaluateExpression(data, converted, { formulas, predicates, ...(options.comparisons ? { comparisons: true } : {}), ...(options.reads ? { reads: true } : {}) })
@@ -473,17 +510,23 @@ export function compiledInputs(world: ExpressionWorld, nouns: ReadonlySet<string
 	const inputs: Record<string, unknown> = {}
 	for (const [nounId, value] of values) {
 		const type = world.noun(nounId)?.type
-		if (type && nouns.has(nounId) && value !== undefined) inputs[lifecycleCompiledName(nounId)] = inputValue(type, value)
+		if (type && nouns.has(nounId) && value !== undefined) inputs[lifecycleCompiledName(nounId)] = inputValue(world, type, value)
 	}
 	return inputs
 }
 
 /** 輸入的值換成編譯後的寫法：list 的欄位 `key` 換成欄位 ID 衍生的名稱，enum 的傳輸值換成 enum 值 ID 衍生的名稱；其他照原樣交給 bedrock 檢查。 */
-function inputValue(type: StoredNounType, value: unknown): unknown {
-	const scalar = (scalarType: StoredScalarType, raw: unknown): unknown => {
-		if (scalarType.type !== 'enum' || typeof raw !== 'string') return raw
-		const found = scalarType.values.find(item => item.value === raw)
+function inputValue(world: ExpressionWorld, type: StoredNounType, value: unknown): unknown {
+	const transport = (values: readonly Readonly<{ id: string; value: string }>[], raw: unknown): unknown => {
+		if (typeof raw !== 'string') return raw
+		const found = values.find(item => item.value === raw)
 		return found ? lifecycleCompiledName(found.id) : raw
+	}
+	const scalar = (scalarType: StoredScalarType, raw: unknown): unknown => {
+		if (scalarType.type === 'enum') return transport(scalarType.values, raw)
+		// 集合（D466）：陣列裡的每個傳輸值換成那個 enum 的值。
+		if (scalarType.type === 'set' && Array.isArray(raw)) return raw.map(item => transport(world.setUniverse(scalarType.of) ?? [], item))
+		return raw
 	}
 	if (type.type !== 'list') return scalar(type, value)
 	if (!Array.isArray(value)) return value
@@ -523,9 +566,12 @@ function enumBack(world: ExpressionWorld, value: string | boolean): string | boo
 	return id ? world.enumValue(id)?.value ?? id : value
 }
 
-function outputValue(world: ExpressionWorld, type: StoredScalarType, value: Readonly<{ type: string; value: string | boolean; currency?: string }>): EvaluationValue {
+function outputValue(world: ExpressionWorld, type: StoredScalarType, value: ExpressionOutputValue): EvaluationValue {
 	const unit = 'unit' in type && type.unit ? formatExpressionUnit(type.unit as ExpressionUnit) : undefined
-	return { status: 'value', type: value.type, value: typeof value.value === 'string' ? enumBack(world, value.value) as string : value.value, ...(value.currency ? { currency: value.currency } : {}), ...(unit ? { unit } : {}) }
+	// 集合（D466）的值是 enum 傳輸值的陣列，照 enum 的順序；text、時間照原樣（text 不會是 ID 衍生的名稱以外的東西被誤換：只有 enum 和集合換回傳輸值）。
+	if (value.type === 'set') return { status: 'value', type: 'set', value: value.values.map(item => enumBack(world, item) as string) }
+	const shown = value.type === 'enum' ? enumBack(world, value.value) : value.value
+	return { status: 'value', type: value.type, value: shown, ...('currency' in value && value.currency ? { currency: value.currency } : {}), ...(unit ? { unit } : {}) }
 }
 
 // ---- 依賴和由結構產生的文字 ----
@@ -629,12 +675,18 @@ export function definitionText(world: ExpressionWorld, id: string): string | und
 	return definition.element.formula ? `${label} = ${node(definition.element.formula.expression)}` : `${label} ⇔ ${predicate(definition.element.predicate?.predicate)}`
 }
 
-/** 型別的摘要（查名稱、讀取用）：`integer`、`decimal(2)`、`money TWD(0)`、`enum(3)`、`list(2 fields)`，帶單位時加上正規字串。 */
+/**
+ * 型別的摘要（查名稱、讀取用）：`integer`、`decimal(2)`、`money TWD(0)`、`enum(3)`、`list(2 fields)`，帶單位時加上正規字串；`duration(3)`、`instant`、
+ * `text`、`text(40)`、`set`（D465–D467）。
+ */
 export function typeSummary(type: StoredNounType | StoredScalarType | undefined): string | undefined {
 	if (!type) return undefined
 	if (type.type === 'list') return `list(${type.fields.length} field${type.fields.length === 1 ? '' : 's'})`
 	if (type.type === 'enum') return `enum(${type.values.length})`
 	if (type.type === 'boolean') return 'boolean'
+	if (type.type === 'duration') return `duration(${type.scale ?? 0})`
+	if (type.type === 'instant' || type.type === 'set') return type.type
+	if (type.type === 'text') return type.maxLength === undefined ? 'text' : `text(${type.maxLength})`
 	const unit = type.unit ? ` ${formatExpressionUnit(type.unit)}` : ''
 	if (type.type === 'integer') return `integer${unit}`
 	if (type.type === 'decimal') return `decimal(${type.scale ?? 0})${unit}`

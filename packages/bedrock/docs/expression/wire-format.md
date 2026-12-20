@@ -1,6 +1,6 @@
 # Expression 的 wire format
 
-> **格式版本 2**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 1 的定義在版本 2 意思不變。
+> **格式版本 3**（`EXPRESSION_FORMAT_VERSION`）。形狀改變時版本號加一，並更新這份文件；只收緊檢查時版本不變。版本 2 加了 `properties` 和引用上的 `run`；版本 3 加了 `duration`、`instant`、`text`、`set` 四種型別、它們的字面值和集合的運算（D465、D466、D467）。舊版本的定義在新版本意思不變。
 >
 > 版本 2 是定稿：`bedrock/expression` 不再標成實驗性（D325），之後的改動都照上面的版本規則。
 
@@ -32,12 +32,24 @@
 | `{ "type": "decimal", "scale": s }` | `min`、`max`、`unit` 選填 | `10^-s` 的格點上的值（去掉結尾的零之後最多 `s` 位小數） |
 | `{ "type": "money", "currency": "TWD", "scale": s }` | `min`、`max`、`unit` 選填 | 帶幣別的金額，格點和 decimal 相同 |
 | `{ "type": "enum", "values": [...] }` | | `values` 裡的一個字串 |
+| `{ "type": "duration" }` | `scale`（預設 0）、`min`、`max` 選填 | 期間，ISO 8601 的 `PnDTnHnMnS`，秒有 `10^-scale` 的格點 |
+| `{ "type": "instant" }` | `min`、`max` 選填 | UTC 的時間點，ISO 8601 的 `YYYY-MM-DDThh:mm:ssZ` |
+| `{ "type": "text" }` | `maxLength` 選填 | 一行文字 |
+| `{ "type": "set", "values": [...] }` | | `values` 裡不重複的字串組成的陣列（可以是空的） |
 | `{ "type": "list", "fields": { "<key>": <純量型別> } }` | `maxItems` 選填 | 欄位齊全的物件陣列 |
 
 - `scale` 是 0 到 18 的整數；`currency` 是三個大寫英文字母。
 - `min`、`max` 是十進位字串，依數學上的值判斷：要在型別的格點上（`"0.50"` 在 scale 1 的格點上，integer 的 `"5.0"` 也可以），位數不超過 `maxDigits`（否則是 `DEFINITION_LIMIT`），`min` 不能大於 `max`。
 - enum 的值是不重複的一行字串（不含 LF、VT、FF、CR、NEL、U+2028、U+2029），去掉前後的空白之後不能是空的，例如 `IN_PROGRESS`、`in progress`。
 - list 的欄位以 key 識別，key 的寫法和名稱相同。
+
+### 時間、文字和集合
+
+- `duration`（D465）是期間，運算時是秒數：只收日、時、分、秒（`P30D`、`PT12H`、`P1DT0.5S`），1 天固定是 86400 秒，沒有年、月、週；至少一項，有 `T` 時後面至少一項，只有秒可以有小數，前面可以有 `-`（負的期間）。`scale` 是秒的小數位數（0 到 18），`min`、`max` 是同樣寫法的期間。不帶 `unit`。
+- `instant`（D465）是 UTC 的時間點，整數秒，只收 `YYYY-MM-DDThh:mm:ssZ`：年份 0001 到 9999、日期要存在、沒有閏秒、沒有時區和小數秒。沒有寫 `min`、`max` 時，範圍就是能寫的 0001-01-01T00:00:00Z 到 9999-12-31T23:59:59Z。不做月曆運算和時區換算。
+- `text`（D467）是一行文字，可以是空字串，規則和 enum 的值相同但不去掉空白、可以是空的。`maxLength` 是正整數，長度以 Unicode code point 計（和 JSON Schema 的 `maxLength` 相同）。
+- `set`（D466）是有限的值的集合，`values` 是可以放進去的值（不重複、至少一個，寫法和 enum 的值相同），值是 `values` 的子集合。
+- 四種都是純量型別，可以當名詞、list 的欄位和公式宣告的型別。
 
 ### 單位
 
@@ -68,9 +80,11 @@
 | `{ "op": "min" \| "max", "args": [a, ...] }` | 至少一個運算元 |
 | `{ "op": "if", "condition": <Predicate>, "then": a, "else": b }` | 條件 |
 | `{ "op": "sum", "list": "<list 名詞>", "of": a, "where"?: <Predicate> }` | 加總，不能巢狀 |
+| `{ "op": "union" \| "intersect" \| "difference", "args": [a, b] }` | 集合的聯集、交集、差集（`a` 減掉 `b`） |
+| `{ "op": "count", "arg": a }` | 集合裡有幾個值（integer） |
 
 - `rounding` 是 `half-up`、`half-even`、`down`、`up`、`floor`、`ceiling`。
-- 字面值：`{ "type": "boolean", "value": true }`、`{ "type": "integer", "value": "3", "unit"? }`、`{ "type": "decimal", "value": "0.05", "unit"? }`、`{ "type": "money", "currency": "TWD", "value": "1000", "unit"? }`、`{ "type": "enum", "value": "PAID" }`。數值是十進位字串（`-?(0|[1-9]\d*)(\.\d+)?`，integer 沒有小數），不用指數、加號或空白。
+- 字面值：`{ "type": "boolean", "value": true }`、`{ "type": "integer", "value": "3", "unit"? }`、`{ "type": "decimal", "value": "0.05", "unit"? }`、`{ "type": "money", "currency": "TWD", "value": "1000", "unit"? }`、`{ "type": "enum", "value": "PAID" }`、`{ "type": "duration", "value": "PT2H" }`、`{ "type": "instant", "value": "2026-01-01T00:00:00Z" }`、`{ "type": "text", "value": "備註" }`、`{ "type": "set", "values": ["READ", "WRITE"] }`（可以是空的；集合字面值的型別就是它的那些值）。數值是十進位字串（`-?(0|[1-9]\d*)(\.\d+)?`，integer 沒有小數），不用指數、加號或空白。
 
 ## Predicate
 
@@ -78,6 +92,9 @@
 | --- | --- |
 | `{ "op": "eq" \| "neq" \| "gt" \| "gte" \| "lt" \| "lte", "args": [a, b] }` | 比較 |
 | `{ "op": "in", "args": [a, [b, ...]] }` | 等於其中一個；至少一個選項 |
+| `{ "op": "contains", "args": [集合, a] }` | `a`（enum）在集合裡 |
+| `{ "op": "subset", "args": [a, b] }` | 集合 `a` 的每個值都在 `b` 裡 |
+| `{ "op": "isEmpty", "args": [a] }` | 集合是空的 |
 | `{ "op": "all" \| "any", "args": [p, ...] }` | 至少一個 Predicate |
 | `{ "op": "not", "args": [p] }` | 否定 |
 | `{ "predicate": "<名稱>", "run"? }` | 引用別的 Predicate；不能在 `sum` 裡；`run` 見「性質」 |
@@ -109,11 +126,16 @@
 - 幣別：金額乘金額、數值除以金額是 `TYPE_MISMATCH`；同幣別的金額相除時幣別抵銷，單位照乘除另外計算。
 - 公式宣告的型別要放得下推得的型別：同類、同幣別、同單位，小數位數不超過宣告（超過要明確 `round`），宣告 `integer` 時結果必須是整數。
 - 單位只是型別檢查：同一份定義去掉所有 `unit` 之後，求值的結果逐項相同。
+- 時間（D465）：`instant − instant` 是 duration（scale 0）；`instant ± duration` 是 instant，duration 要是整數秒（scale 0，帶小數秒的要先 `round`，否則是 `SCALE_MISMATCH`）；`duration ± duration` 是 duration，scale 取較細的；duration 乘、除不帶幣別、單位的數值還是 duration，duration 除以 duration 是不帶單位的數值。instant 不能乘除、`round`、`sum`。duration 和 instant 只和同一種時間比較、取 `min`、`max`、放進同一個 `if`，和數值混用是 `TYPE_MISMATCH`。
+- 文字（D467）：只能 `eq`、`neq`（不能比大小，也不能用 `in`），兩邊都要是 text。宣告的 `maxLength` 和數值的範圍一樣在求值時檢查（`RESULT_OUT_OF_RANGE`），不是型別錯誤。
+- 集合（D466）：`union`、`intersect`、`difference`、`subset` 兩邊的 `values` 要有交集（空集合的字面值和誰都相容），完全沒有交集時是 `TYPE_MISMATCH`；結果可能放進去的值是兩邊的聯集。`contains` 的值是 enum，要有可能在集合裡。集合不能用 `eq`、`neq`、`in` 和比大小比較，改用 `subset`、`contains`、`isEmpty`。宣告集合的公式，推得的值都要在宣告的 `values` 裡。
 
 ## 值
 
-`evaluateExpression` 的輸入和 `expressionValueSchema` 產生的 JSON Schema 描述同一種寫法：數值是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 時 `"1.250"` 和 `"1.25"` 是同一個值，`"1.255"` 不在格點上；integer 也接受 `"2.0"`；`-0` 等於 `0`），位數不超過 `maxDigits`，要在 `min`、`max` 之間；單位和幣別由型別決定，值不另外寫；enum 是 `values` 裡的字串；list 是欄位齊全、沒有多餘欄位的物件陣列。JSON Schema 把格點和範圍寫成 `pattern`，帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）。
+`evaluateExpression` 的輸入和 `expressionValueSchema` 產生的 JSON Schema 描述同一種寫法：duration、instant 是上面的 ISO 8601 字串，text 是字串，集合是不重複的值的陣列（順序不拘）；數值是十進位字串，依數學上的值判斷是否在型別的格點上（scale 2 時 `"1.250"` 和 `"1.25"` 是同一個值，`"1.255"` 不在格點上；integer 也接受 `"2.0"`；`-0` 等於 `0`），位數不超過 `maxDigits`，要在 `min`、`max` 之間；單位和幣別由型別決定，值不另外寫；enum 是 `values` 裡的字串；list 是欄位齊全、沒有多餘欄位的物件陣列。JSON Schema 把格點和範圍寫成 `pattern`，帶單位的數值另外有 `x-bedrock-unit` 標註，值是正規的單位字串（例如 `"1/kg"`，不含幣別）。duration、instant 的 `pattern` 只寫文法和 duration 的小數位數（instant 不檢查日期是否存在），範圍寫在 `x-bedrock-min`、`x-bedrock-max` 標註，標準的驗證器不檢查，所以擋得比 `evaluateExpression` 鬆；schema 的 `description` 寫明這一點；text 有 `maxLength`；集合是 `uniqueItems` 的 `array`。
 
 ### 正規形式
 
-值的正規形式（`canonicalExpressionDecimal`）：去掉小數部分結尾的零，全部是零時連小數點一起去掉，`-0` 寫成 `0`，例如 `"1.250"` 是 `"1.25"`。這和 `bedrock/decision` 的 solver 產生的見證是同一種寫法。存放值的一方在寫入時轉成這個形式，同一個值只有一種寫法；`defineExpression` 和 `evaluateExpression` 依數學上的值判斷，不要求輸入已經是正規形式。
+求值的結果：duration 寫成正規的期間（天、時、分、秒依序拆開，是 0 的項目不寫，秒的小數去掉結尾的零，0 是 `PT0S`，負的在前面加 `-`，例如 `P1DT1H1M1.5S`）；instant 寫成 `YYYY-MM-DDThh:mm:ssZ`，算出來超出 0001 到 9999 年時是 `RESULT_OUT_OF_RANGE`；集合照型別的 `values` 的順序。比較的紀錄（`comparisons`）和比較的切換點裡，時間的兩邊是秒數（instant 從 1970-01-01T00:00:00Z 起算）。
+
+數值的正規形式（`canonicalExpressionDecimal`）：去掉小數部分結尾的零，全部是零時連小數點一起去掉，`-0` 寫成 `0`，例如 `"1.250"` 是 `"1.25"`。這和 `bedrock/decision` 的 solver 產生的見證是同一種寫法。存放值的一方在寫入時轉成這個形式，同一個值只有一種寫法；`defineExpression` 和 `evaluateExpression` 依數學上的值判斷，不要求輸入已經是正規形式。

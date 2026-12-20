@@ -3,7 +3,7 @@ import { isRecord, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import { inlineEnumValues, ruleDefinitions, ruleProperties, type DefinitionKind, type RuleDefinition, type RuleProperty } from './expression-format'
 import { definedNames, nameMatch, resolveIn, type NameEntry, type NameResolution, type NameTable } from './names'
-import { nounTypeElements, validateNounType, type StoredNounType } from './noun-type'
+import { nounTypeElements, setReferences, validateNounType, type SetUniverse, type StoredEnumValue, type StoredNounType } from './noun-type'
 import type { SemanticSource } from './nodes'
 import { RULE_PARENT_FIELD } from './schema'
 
@@ -61,6 +61,13 @@ export class ExpressionWorld {
 			}
 			else if (resource.kind === 'feature' && !this.featureDeleted.has(resource.id)) this.featureDeleted.set(resource.id, resource.deleted)
 		}
+		// 集合的 `of` 要指到 enum 名詞（D466）：指錯的名詞的型別換不成 bedrock 的型別，當成沒有合法的型別（validate 另外報，`setOfIssue`）。
+		for (const noun of [...this.nounMap.values()]) {
+			if (!noun.type || setReferences(noun.type).every(reference => this.setUniverse(reference.target) !== undefined)) continue
+			const { type: _type, ...rest } = noun
+			void _type
+			this.nounMap.set(noun.id, rest)
+		}
 		for (const rule of rules) {
 			const deleted = this.ruleDeleted(rule.id)
 			for (const element of ruleDefinitions(rule.data.expression)) {
@@ -97,6 +104,15 @@ export class ExpressionWorld {
 	noun(id: string): WorldNoun | undefined {
 		return this.nounMap.get(id)
 	}
+
+	/** 集合的值域（D466）：enum 名詞的值；不存在、不是 enum 名詞時是 undefined。已刪除的名詞照舊查得到（validate 另外警告）。 */
+	setUniverse(id: string): readonly StoredEnumValue[] | undefined {
+		const type = this.nounMap.get(id)?.type
+		return type?.type === 'enum' ? type.values : undefined
+	}
+
+	/** {@link setUniverse} 當成換型別時用的函式（`noun-type.ts` 的 `toBedrockType`）。 */
+	readonly universe: SetUniverse = id => this.setUniverse(id)
 
 	rule(id: string): WorldResource | undefined {
 		return this.ruleMap.get(id)

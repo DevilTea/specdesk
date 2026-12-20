@@ -2,16 +2,21 @@ import type { Interval } from '../core/lattice'
 import type { SourcePath } from '../core/types'
 import type { Exact } from './arithmetic'
 import type { CompiledExpression, ValidatedExpressionDefinition } from './definition'
-import type { ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputValue, ExpressionItemResult, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType } from './types'
+import type { NumericExpressionType } from './time'
+import type { ExpressionBranchRecord, ExpressionComparisonRecord, ExpressionDefinitionRef, ExpressionDiagnostic, ExpressionEvaluationRequest, ExpressionEvaluationResult, ExpressionInputs, ExpressionInputScalar, ExpressionInputValue, ExpressionItemResult, ExpressionNode, ExpressionOutputValue, ExpressionPredicate, ExpressionPropertyEvaluation, ExpressionReadRecord, ExpressionScalarType, ExpressionValueType } from './types'
 import { intervalContains, onLattice } from '../core/lattice'
 import { add, compare, divide, DivisionByZero, exact, format, multiply, rescale, subtract } from './arithmetic'
 import { diagnostic, getCompiled } from './definition'
-import { digitCount, NUMBER } from './shape'
+import { digitCount, isLine, NUMBER } from './shape'
+import { formatDuration, formatInstant, isNumericType, latticeOf, numericBound, numericLiteral, secondsOf, shownNumber, timeOf } from './time'
 
 type Value
 	= | { kind: 'number', value: Exact }
 		| { kind: 'boolean', value: boolean }
 		| { kind: 'enum', value: string }
+		| { kind: 'text', value: string }
+		/** enum 值的集合（D466）。 */
+		| { kind: 'set', value: ReadonlySet<string> }
 /** sum 裡的一筆明細：欄位的值和它在 list 裡的索引。 */
 interface Item { readonly values: Readonly<Record<string, Value>>, readonly index: number }
 type Inputs = ReadonlyMap<string, Value | readonly Item[]>
@@ -22,12 +27,19 @@ class Failure extends Error {
 	}
 }
 
-/** 型別宣告的範圍寫成閉區間；沒有寫的一端是無界。 */
-function rangeOf(type: { readonly min?: string, readonly max?: string }): Interval {
+/** 型別宣告的範圍寫成閉區間（時間是秒數，instant 沒寫的一端是能寫的最早、最晚的時間）；沒有寫的一端是無界。 */
+function rangeOf(type: NumericExpressionType): Interval {
+	const min = numericBound(type, 'min')
+	const max = numericBound(type, 'max')
 	return {
-		...(type.min === undefined ? {} : { lower: { value: type.min, inclusive: true } }),
-		...(type.max === undefined ? {} : { upper: { value: type.max, inclusive: true } }),
+		...(min === undefined ? {} : { lower: { value: min, inclusive: true } }),
+		...(max === undefined ? {} : { upper: { value: max, inclusive: true } }),
 	}
+}
+
+/** text 的長度：Unicode code point 的個數（和 JSON Schema 的 `maxLength` 相同）。 */
+function textLength(value: string): number {
+	return [...value].length
 }
 
 /** 精確值寫成十進位字串，去掉結尾的零（比較兩邊的值用）。 */
@@ -42,18 +54,31 @@ function scalarInput(raw: unknown, type: ExpressionScalarType, path: SourcePath,
 			return typeof raw === 'boolean' ? { kind: 'boolean', value: raw } : diagnostic('INPUT_INVALID', path, 'Expected a boolean')
 		case 'enum':
 			return typeof raw === 'string' && type.values.includes(raw) ? { kind: 'enum', value: raw } : diagnostic('INPUT_INVALID', path, `Expected one of ${type.values.join(', ')}`)
+		case 'text':
+			if (!isLine(raw))
+				return diagnostic('INPUT_INVALID', path, 'Expected one line of text')
+			if (type.maxLength !== undefined && textLength(raw) > type.maxLength)
+				return diagnostic('INPUT_OUT_OF_RANGE', path, `Expected at most ${type.maxLength} characters`)
+			return { kind: 'text', value: raw }
+		case 'set':
+			if (!Array.isArray(raw) || !raw.every(item => typeof item === 'string' && type.values.includes(item)) || new Set(raw).size !== raw.length)
+				return diagnostic('INPUT_INVALID', path, `Expected a list of distinct values from ${type.values.join(', ')}`)
+			return { kind: 'set', value: new Set(raw as readonly string[]) }
 		default: {
 			// 依數學上的值判斷是否在格點上（D369）：scale 2 的 `"1.250"` 和 `"1.25"` 相同，integer 也接受 `"2.0"`。
-			if (typeof raw !== 'string' || !NUMBER.test(raw))
-				return diagnostic('INPUT_INVALID', path, 'Expected a decimal string')
-			if (digitCount(raw) > maxDigits)
+			// duration、instant 寫 ISO 8601，換成秒數之後照數值檢查（D465）。
+			const time = timeOf(type)
+			const text = typeof raw !== 'string' ? undefined : time ? secondsOf(time, raw) : NUMBER.test(raw) ? raw : undefined
+			if (text === undefined)
+				return diagnostic('INPUT_INVALID', path, time === 'duration' ? 'Expected an ISO 8601 duration in days, hours, minutes and seconds, such as PT12H' : time === 'instant' ? 'Expected an ISO 8601 UTC time such as 2026-12-18T00:00:00Z' : 'Expected a decimal string')
+			if (digitCount(text) > maxDigits)
 				return diagnostic('EVALUATION_LIMIT', path, `A value has more than ${maxDigits} digits`, 'incomplete')
-			const scale = type.type === 'integer' ? 0 : type.scale
-			if (!onLattice(raw, scale))
-				return diagnostic('INPUT_INVALID', path, `Expected at most ${scale} fraction digits`)
-			if (!intervalContains(rangeOf(type), raw))
+			const scale = latticeOf(type)
+			if (!onLattice(text, scale))
+				return diagnostic('INPUT_INVALID', path, time ? `Expected at most ${scale} fraction digits of a second` : `Expected at most ${scale} fraction digits`)
+			if (!intervalContains(rangeOf(type), text))
 				return diagnostic('INPUT_OUT_OF_RANGE', path, `Expected a value from ${type.min ?? '-∞'} to ${type.max ?? '∞'}`)
-			return { kind: 'number', value: exact(raw) }
+			return { kind: 'number', value: exact(text) }
 		}
 	}
 }
@@ -174,8 +199,12 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 				return { kind: 'boolean', value: literal.value }
 			case 'enum':
 				return { kind: 'enum', value: literal.value }
+			case 'text':
+				return { kind: 'text', value: literal.value }
+			case 'set':
+				return { kind: 'set', value: new Set(literal.values) }
 			default:
-				return { kind: 'number', value: exact(literal.value, literal.type === 'integer') }
+				return { kind: 'number', value: exact(numericLiteral(literal), literal.type === 'integer') }
 		}
 	}
 	if ('noun' in node)
@@ -243,7 +272,23 @@ function evaluateNode(node: ExpressionNode, path: SourcePath, state: Evaluator, 
 			// 空的總和是 0。
 			return total ?? { kind: 'number', value: { n: 0n, scale: 0 } }
 		}
+		case 'union':
+		case 'intersect':
+		case 'difference': {
+			const a = members(evaluateNode(node.args[0], [...path, 'args', 0], state, item))
+			const b = members(evaluateNode(node.args[1], [...path, 'args', 1], state, item))
+			const values = node.op === 'union' ? [...a, ...b] : [...a].filter(value => b.has(value) === (node.op === 'intersect'))
+			tick(state, path, Math.ceil((a.size + b.size) / 32))
+			return { kind: 'set', value: new Set(values) }
+		}
+		case 'count':
+			return { kind: 'number', value: { n: BigInt(members(evaluateNode(node.arg, [...path, 'arg'], state, item)).size), scale: 0 } }
 	}
+}
+
+function members(value: Value): ReadonlySet<string> {
+	// 型別檢查已經保證運算元是集合；這裡只是收窄型別。
+	return (value as Extract<Value, { kind: 'set' }>).value
 }
 
 function equal(a: Value, b: Value): boolean {
@@ -269,6 +314,17 @@ function evaluatePredicate(predicate: ExpressionPredicate, path: SourcePath, sta
 			const left = evaluateNode(predicate.args[0], [...path, 'args', 0], state, item)
 			return predicate.args[1].some((option, index) => equal(left, evaluateNode(option, [...path, 'args', 1, index], state, item)))
 		}
+		case 'contains': {
+			const set = members(evaluateNode(predicate.args[0], [...path, 'args', 0], state, item))
+			return set.has(evaluateNode(predicate.args[1], [...path, 'args', 1], state, item).value as string)
+		}
+		case 'subset': {
+			const a = members(evaluateNode(predicate.args[0], [...path, 'args', 0], state, item))
+			const b = members(evaluateNode(predicate.args[1], [...path, 'args', 1], state, item))
+			return [...a].every(value => b.has(value))
+		}
+		case 'isEmpty':
+			return members(evaluateNode(predicate.args[0], [...path, 'args', 0], state, item)).size === 0
 		default: {
 			const a = evaluateNode(predicate.args[0], [...path, 'args', 0], state, item)
 			const b = evaluateNode(predicate.args[1], [...path, 'args', 1], state, item)
@@ -288,8 +344,9 @@ function comparison(operator: ExpressionComparisonRecord['operator'], a: Value, 
 	return operator === 'gt' ? order > 0 : operator === 'gte' ? order >= 0 : operator === 'lt' ? order < 0 : order <= 0
 }
 
+/** 比較兩邊的值：數值是十進位（duration、instant 是秒數），其他照原樣。型別檢查保證集合不會被比較。 */
 function shown(value: Value): string | boolean {
-	return value.kind === 'number' ? plain(value.value) : value.value
+	return value.kind === 'number' ? plain(value.value) : value.value as string | boolean
 }
 
 /** 記下正在求本體的公式或 Predicate 讀到另一個（有要求 `reads` 時）。 */
@@ -322,9 +379,9 @@ function formulaValue(name: string, state: Evaluator): Value {
 	const formula = state.compiled.definition.formulas![name]!
 	try {
 		const value = state.reads ? owning(state, { kind: 'formula', name }, () => evaluateNode(formula.expression, ['formulas', name, 'expression'], state)) : evaluateNode(formula.expression, ['formulas', name, 'expression'], state)
-		const type = formula.type
-		if (value.kind === 'number' && type.type !== 'boolean' && type.type !== 'enum' && !intervalContains(rangeOf(type), plain(value.value)))
-			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], `${name} is outside ${type.min ?? '-∞'}..${type.max ?? '∞'}`))
+		const type = formula.type as ExpressionScalarType
+		if (!withinType(value, type))
+			throw new Failure(diagnostic('RESULT_OUT_OF_RANGE', ['formulas', name], type.type === 'text' ? `${name} is longer than ${type.maxLength} characters` : `${name} is outside ${rangeText(type as NumericExpressionType)}`))
 		state.formulas.set(name, value)
 		return value
 	}
@@ -366,6 +423,16 @@ function output(value: Value, type: ExpressionScalarType): ExpressionOutputValue
 			return { type: 'decimal', value: format((value as Extract<Value, { kind: 'number' }>).value, type.scale) }
 		case 'money':
 			return { type: 'money', currency: type.currency, value: format((value as Extract<Value, { kind: 'number' }>).value, type.scale) }
+		case 'duration':
+			return { type: 'duration', value: formatDuration(plain((value as Extract<Value, { kind: 'number' }>).value)) }
+		case 'instant':
+			// 公式的值已經檢查過在能寫的範圍裡（RESULT_OUT_OF_RANGE）。
+			return { type: 'instant', value: formatInstant(plain((value as Extract<Value, { kind: 'number' }>).value))! }
+		case 'text':
+			return { type: 'text', value: value.value as string }
+		case 'set':
+			return { type: 'set', values: type.values.filter(item => members(value)
+				.has(item)) }
 	}
 }
 
@@ -437,17 +504,31 @@ export function evaluateExpression(handle: ValidatedExpressionDefinition, inputs
 	return { success: true, formulas: formulaResults, predicates: predicateResults, ...(request.comparisons ? { comparisons } : {}), ...(request.branches ? { branches: [...branches.values()] } : {}), ...(request.reads ? { reads: [...reads.values()] } : {}) }
 }
 
-/** 值放不放得進這個型別的範圍；型別檢查已經保證種類、幣別和小數位數，所以只剩範圍要看。 */
+/**
+ * 值放不放得進這個型別的範圍；型別檢查已經保證種類、幣別和小數位數，所以只剩數值的範圍（instant 是能寫的範圍）和 text 的
+ * `maxLength` 要看。
+ */
 function withinType(value: Value, type: ExpressionScalarType): boolean {
-	return value.kind !== 'number' || type.type === 'boolean' || type.type === 'enum' || intervalContains(rangeOf(type), plain(value.value))
+	if (value.kind === 'text')
+		return type.type !== 'text' || type.maxLength === undefined || textLength(value.value) <= type.maxLength
+	return value.kind !== 'number' || !isNumericType(type) || intervalContains(rangeOf(type), plain(value.value))
 }
 
-function shownInput(value: Value | readonly Item[]): ExpressionInputValue {
-	if (Array.isArray(value)) {
+/** 一個值寫成輸入的寫法：時間寫 ISO 8601，集合照型別的 `values` 的順序。 */
+function shownScalar(value: Value, type: ExpressionScalarType): ExpressionInputScalar {
+	if (value.kind === 'number')
+		return shownNumber(timeOf(type), plain(value.value))!
+	if (value.kind === 'set')
+		return (type as Extract<ExpressionScalarType, { type: 'set' }>).values.filter(item => value.value.has(item))
+	return value.value
+}
+
+function shownInput(value: Value | readonly Item[], type: ExpressionValueType): ExpressionInputValue {
+	if (type.type === 'list') {
 		return (value as readonly Item[]).map(entry => Object.fromEntries(Object.entries(entry.values)
-			.map(([field, item]) => [field, shown(item)])))
+			.map(([field, item]) => [field, shownScalar(item, type.fields[field]!)])))
 	}
-	return shown(value as Value)
+	return shownScalar(value as Value, type)
 }
 
 /**
@@ -468,7 +549,7 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 	const path: SourcePath = ['properties', property]
 	const source: Evaluator = { compiled, inputs: read, formulas: new Map(), predicates: new Map(), work: 0 }
 	let second: Map<string, Value | readonly Item[]> | undefined
-	const shownFollowUp = (): { followUp?: ExpressionInputs } => second ? { followUp: Object.fromEntries([...second].map(([name, value]) => [name, shownInput(value)])) } : {}
+	const shownFollowUp = (): { followUp?: ExpressionInputs } => second ? { followUp: Object.fromEntries([...second].map(([name, value]) => [name, shownInput(value, compiled.definition.nouns[name]!.type as ExpressionValueType)])) } : {}
 	try {
 		if (assume && !evaluatePredicate(assume as ExpressionPredicate, [...path, 'assume'], source))
 			return { success: true, outcome: 'unmet' }
@@ -509,4 +590,19 @@ export function evaluateExpressionProperty(handle: ValidatedExpressionDefinition
 			return { success: true, outcome: 'failed', diagnostic: error.diagnostic, ...shownFollowUp() }
 		throw error
 	}
+}
+
+/**
+ * 數值型別的範圍，寫在超出範圍的訊息裡：數值照寫的端點；時間是實際的範圍（instant 沒寫端點時是可以寫的範圍 0001–9999 年），
+ * 寫成 ISO 8601。
+ */
+function rangeText(type: NumericExpressionType): string {
+	const kind = timeOf(type)
+	const end = (which: 'min' | 'max', open: string): string => {
+		if (!kind)
+			return type[which] ?? open
+		const bound = numericBound(type, which)
+		return bound === undefined ? open : shownNumber(kind, bound)!
+	}
+	return `${end('min', '-∞')}..${end('max', '∞')}`
 }

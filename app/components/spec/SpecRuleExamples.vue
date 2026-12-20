@@ -211,7 +211,7 @@ async function loadMutation(): Promise<void> {
                       translate="no"
                     >{{ (valueOf(item, definition.id) as { failed: string }).failed }}</code>
                   </template>
-                  <bdi v-else>{{ text((valueOf(item, definition.id) as { value: string | boolean }).value) }}</bdi>
+                  <bdi v-else>{{ text((valueOf(item, definition.id) as { value: string | boolean | readonly string[] }).value) }}</bdi>
                 </td>
               </tr>
             </tbody>

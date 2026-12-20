@@ -21,11 +21,13 @@ import { evaluateExpression } from './evaluation'
 import { claimNouns, defaultInput, rangesOf, readProofLimits, solveGoal } from './proof'
 import { inputStream, shrinkInputs } from './sampling'
 import { NUMBER } from './shape'
+import { numericLiteral, secondsOf, shownNumber, timeOf } from './time'
 
 /** 預設最多產生幾個 mutant（數值是暫定的）。 */
 export const DEFAULT_EXPRESSION_MUTANT_LIMIT = 200
 
-type NumericLiteral = Exclude<ExpressionLiteral, { type: 'boolean' | 'enum' }>
+/** 會被移動一個格點的字面值：integer、decimal、money，以及 duration、instant（格點是秒的小數位數，改過的值寫成正規的 ISO 8601）。 */
+type NumericLiteral = Extract<ExpressionLiteral, { type: 'integer' | 'decimal' | 'money' | 'duration' | 'instant' }>
 type Toggled = 'gt' | 'gte' | 'lt' | 'lte'
 
 /** 改了什麼：字面值往下、往上一個格點（`before`、`after` 是字面值），或比較子互換（`before`、`after` 是比較子）。 */
@@ -58,7 +60,7 @@ export type ExpressionMutants
  */
 export interface ExpressionMutantVector {
 	inputs: ExpressionInputs
-	formulas?: Readonly<Record<string, string | boolean>>
+	formulas?: Readonly<Record<string, string | boolean | readonly string[]>>
 	predicates?: Readonly<Record<string, boolean>>
 }
 
@@ -118,7 +120,7 @@ interface Site {
 const TOGGLED = { gt: 'gte', gte: 'gt', lt: 'lte', lte: 'lt' } as const
 
 function isNumeric(node: ExpressionNode): node is { literal: NumericLiteral } {
-	return 'literal' in node && node.literal.type !== 'boolean' && node.literal.type !== 'enum'
+	return 'literal' in node && (node.literal.type === 'integer' || node.literal.type === 'decimal' || node.literal.type === 'money' || node.literal.type === 'duration' || node.literal.type === 'instant')
 }
 
 /**
@@ -132,7 +134,7 @@ function* sitesOf(compiled: CompiledExpression, within: Within): Generator<Site>
 
 	function* node(kind: Site['kind'], owner: string, value: ExpressionNode, path: SourcePath, frames: readonly Frame[], fields: Fields | undefined, scale?: number): Generator<Site> {
 		if (isNumeric(value)) {
-			yield { kind, owner, path, frames, literal: value.literal, step: scale ?? exact(value.literal.value).scale }
+			yield { kind, owner, path, frames, literal: value.literal, step: scale ?? exact(numericLiteral(value.literal)).scale }
 			return
 		}
 		if (!('op' in value))
@@ -141,6 +143,7 @@ function* sitesOf(compiled: CompiledExpression, within: Within): Generator<Site>
 		const inner = [...frames, { predicate: false, value, fields, depth: path.length, ...(item ? { item } : {}) }]
 		switch (value.op) {
 			case 'round':
+			case 'count':
 				return yield* node(kind, owner, value.arg, [...path, 'arg'], inner, fields)
 			case 'if':
 				yield* predicate(kind, owner, value.condition, [...path, 'condition'], inner, fields)
@@ -202,11 +205,17 @@ function replaced<T>(value: T, path: SourcePath, replacement: unknown): T {
 	return { ...value as Record<string, unknown>, [key!]: replaced((value as Record<string, unknown>)[key!], rest, replacement) } as T
 }
 
-/** 字面值移動一個格點（`step` 是格點的小數位數）；寫出來的位數是字面值的值和格點較細的一個，整數移出整數格點時改成 decimal。 */
+/**
+ * 字面值移動一個格點（`step` 是格點的小數位數）；寫出來的位數是字面值的值和格點較細的一個，整數移出整數格點時改成 decimal。
+ * duration、instant 依秒數移動，寫成正規的 ISO 8601；instant 移出可以寫的範圍時寫不出來，值是空的，通不過定義檢查，不產生這個 mutant。
+ */
 function shifted(literal: NumericLiteral, step: number, delta: bigint): NumericLiteral {
-	const value = exact(literal.value)
+	const kind = timeOf(literal)
+	const value = exact(numericLiteral(literal))
 	const scale = Math.max(step, value.scale)
 	const moved = format({ n: value.n * 10n ** BigInt(scale - value.scale) + delta * 10n ** BigInt(scale - step), scale }, scale)
+	if (kind)
+		return { ...literal, value: shownNumber(kind, moved) } as NumericLiteral
 	return { ...literal, ...(literal.type === 'integer' && scale > 0 ? { type: 'decimal' } : {}), value: moved } as NumericLiteral
 }
 
@@ -328,18 +337,38 @@ function readVectors(vectors: unknown, definition: CompiledExpression['definitio
 			for (const [name, value] of Object.entries(expected)) {
 				if (!Object.hasOwn(definition[kind] ?? {}, name))
 					return bad([index, kind, name], `Unknown ${kind === 'formulas' ? 'formula' : 'predicate'} ${JSON.stringify(name)}`)
-				if (typeof value !== 'boolean' && (kind === 'predicates' || typeof value !== 'string'))
-					return bad([index, kind, name], kind === 'formulas' ? 'Expected a decimal string, an enum value or a boolean' : 'Expected a boolean')
+				const formulaValue = typeof value === 'string' || (Array.isArray(value) && value.every(item => typeof item === 'string'))
+				if (typeof value !== 'boolean' && (kind === 'predicates' || !formulaValue))
+					return bad([index, kind, name], kind === 'formulas' ? 'Expected a decimal string, an enum value, text, an ISO 8601 time, a list of set values or a boolean' : 'Expected a boolean')
 			}
 		}
 	}
 	return vectors as readonly ExpressionMutantVector[]
 }
 
-function sameValue(value: ExpressionOutputValue | boolean, expected: string | boolean): boolean {
-	if (typeof value === 'boolean' || value.type === 'boolean' || value.type === 'enum')
+/**
+ * 結果和預期的值相同：數值依數學上的值比較，duration、instant 依秒數比較（ISO 8601 的寫法可以不同，`PT24H` 和 `P1D` 相同），
+ * 集合不管順序。
+ */
+function sameValue(value: ExpressionOutputValue | boolean, expected: string | boolean | readonly string[]): boolean {
+	if (typeof value === 'boolean' || value.type === 'boolean' || value.type === 'enum' || value.type === 'text')
 		return (typeof value === 'boolean' ? value : value.value) === expected
-	return typeof expected === 'string' && NUMBER.test(expected) && compareDecimal(value.value, expected) === 0
+	if (value.type === 'set')
+		return Array.isArray(expected) && expected.length === value.values.length && value.values.every(item => expected.includes(item))
+	if (typeof expected !== 'string')
+		return false
+	if (value.type === 'duration' || value.type === 'instant') {
+		const seconds = secondsOf(value.type, expected)
+		return seconds !== undefined && compareDecimal(secondsOf(value.type, value.value)!, seconds) === 0
+	}
+	return NUMBER.test(expected) && compareDecimal(value.value, expected) === 0
+}
+
+/** 兩個結果相同（mutant 和原本的定義比）。 */
+function sameOutput(a: ExpressionOutputValue | boolean, b: ExpressionOutputValue | boolean): boolean {
+	if (typeof a === 'boolean' || typeof b === 'boolean')
+		return a === b
+	return sameValue(a, b.type === 'set' ? b.values : b.value)
 }
 
 /** 向量在一份定義上一致：寫到的每個公式和 Predicate 都求得出值，而且和預期的相同。 */
@@ -357,8 +386,10 @@ function consistent(handle: ValidatedExpressionDefinition, vector: ExpressionMut
 function definite(range: ValueRange): string | undefined {
 	if (range.kind === 'boolean')
 		return range.mayBeTrue === range.mayBeFalse ? undefined : String(range.mayBeTrue)
-	if (range.kind === 'enum')
-		return range.values.length === 1 ? range.values[0] : undefined
+	if (range.kind === 'enum' || range.kind === 'text')
+		return range.values?.length === 1 ? range.values[0] : undefined
+	if (range.kind === 'set')
+		return undefined
 	return range.lower && range.upper && compare(range.lower, range.upper) === 0 ? `${range.lower.n}e-${range.lower.scale}` : undefined
 }
 
@@ -506,7 +537,7 @@ function verdictOf(
 		const value = (before[site.kind][site.owner] as { value: ExpressionOutputValue | boolean }).value
 		const after = evaluateExpression(candidate.handle, inputs, request)
 		const item: ExpressionItemResult<ExpressionOutputValue | boolean> = after.success ? after[site.kind][site.owner]! : { status: 'failed', diagnostic: after.diagnostics[0]! }
-		const same = item.status === 'value' && (typeof item.value === 'boolean' ? item.value === value : sameValue(item.value, (value as ExpressionOutputValue).value))
+		const same = item.status === 'value' && sameOutput(item.value, value)
 		return same ? undefined : { before: value, after: item }
 	}
 	const survived = (found: 'sample' | 'proof', start: ExpressionInputs): ExpressionMutantVerdict => {

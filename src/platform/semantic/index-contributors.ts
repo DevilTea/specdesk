@@ -14,11 +14,11 @@ import { checkExamples, compileTableForExamples, EXAMPLES_VALIDATE_BUDGET, type 
 import type { ExampleLifecycleLookup } from './examples-columns'
 import { invariantAnchorIndex, type InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleModelOf } from './lifecycle-model'
-import { compileAnchorAssume, ruleCompositionFindings, worldResources } from './expression-compile'
+import { compileAnchorAssume, ruleCompositionFindings, worldResources, type SetOfTarget } from './expression-compile'
 import { expressionReferences, inlineEnumValues, ruleDefinitions, ruleProperties, type ExpressionReference } from './expression-format'
 import { anchorSamplingFindings, ruleSamplingFindings, SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
 import { ExpressionWorld } from './expression-world'
-import { nounTypeElements } from './noun-type'
+import { nounTypeElements, setOfIssue, setReferences } from './noun-type'
 import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import { validateLifecycleElements } from './lifecycle-elements'
 import { definedNames, NAME_SOURCE_KINDS } from './names'
@@ -87,6 +87,14 @@ export const EXAMPLES_REF_RELATIONS: Readonly<Record<ExamplesReference['kind'], 
 	field: 'examples.field',
 })
 
+/**
+ * 集合型別的 `of` → enum 名詞（D466）：名詞的型別（包括 list 的欄位）是 `type.setOf`，公式直接寫的集合型別是 `expression.setOf`。結構性引用，
+ * 存在、種類和軟刪除由名詞的檢查（`noun.set_of_*`）和 Rule 的檢查（`expression.reference_*`）報（`resolvedBy: 'contributor'`，不和 D110 的一般規則重複報）。
+ * 只看幾個資源的驗證讀到集合名詞時一起讀 `of` 指的 enum 名詞（`followedRelations`），值域才和整個 Workspace 的驗證相同。
+ */
+export const NOUN_SET_OF_RELATION = 'type.setOf'
+export const EXPRESSION_SET_OF_RELATION = 'expression.setOf'
+
 /** 公式和 Predicate 的引用在衍生索引裡的關係名稱（W-03d；21 §2 的 W-03 結構性引用表）。 */
 export const EXPRESSION_REF_RELATIONS: Readonly<Record<ExpressionReference['kind'], string>> = Object.freeze({
 	noun: 'expression.noun',
@@ -143,7 +151,11 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			const element = reference.kind === 'formula' || reference.kind === 'predicate' || reference.kind === 'field' || reference.kind === 'enumValue'
 			references.push({ path: reference.path, relation: EXPRESSION_REF_RELATIONS[reference.kind], category: 'structural', target: reference.target, ...(allowed ? { allowed } : { resolvedBy: 'contributor' as const }), ...(element ? { element: true as const } : {}) })
 		}
-		for (const definition of ruleDefinitions(data.expression)) elements.push({ id: definition.id, kind: definition.kind, path: definition.path })
+		for (const definition of ruleDefinitions(data.expression)) {
+			elements.push({ id: definition.id, kind: definition.kind, path: definition.path })
+			for (const reference of setReferences(definition.formula?.type, `${definition.path}/type`))
+				references.push({ path: reference.path, relation: EXPRESSION_SET_OF_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
+		}
 		// 性質也是帶 ID 的元素（D361）：同一個 ID 出現在兩個檔案時擋 merge，和公式、Predicate 相同（11 §2）。
 		for (const property of ruleProperties(data.expression)) elements.push({ id: property.id, kind: 'property', path: property.path })
 		for (const value of inlineEnumValues(data.expression)) elements.push({ id: value.id, kind: 'enumValue', path: value.path })
@@ -206,6 +218,8 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			references.push({ path: `/definition/${index}/ref`, relation: DEFINITION_REF_RELATION, category: 'structural', target, allowed: FRAGMENT_REF_TARGET_KINDS })
 		// 名詞型別的欄位和 enum 值（W-03d，D358）：內嵌元素。
 		for (const element of nounTypeElements(data.type)) elements.push({ id: element.id, kind: element.kind === 'field' ? 'nounField' : 'enumValue', path: element.path })
+		for (const reference of setReferences(data.type))
+			references.push({ path: reference.path, relation: NOUN_SET_OF_RELATION, category: 'structural', target: reference.target, resolvedBy: 'contributor' })
 	}
 	// 名詞的 `key`（F-02，名稱空間，D324、D341；`names.ts`）：衍生索引的名稱索引，`validate` 報重複。
 	const names = definedNames(kind, resource.id, data)
@@ -243,7 +257,7 @@ async function checkRule(resource: IndexedResource, index: DerivedIndex, context
 	// 公式和 Predicate（W-03d）：兩層的引用、種類，以及閉包用到別的資源時的組合錯誤（21 §4、D110、D359）。內容本身不合法的已經在 schema
 	// 診斷裡；同一個 ID 有好幾份 Rule 檔時只檢查索引裡的第一份。
 	if (Object.hasOwn(resource.data, 'expression') && diagnosticsFree(resource) && indexWorld(index).rule(resource.id)?.file === resource.file) {
-		for (const finding of ruleCompositionFindings(indexWorld(index), resource.id)) found.push({ ...finding, file: resource.file, node: resource.id })
+		for (const finding of ruleCompositionFindings(indexWorld(index), resource.id, undefined, id => setOfTarget(index, id))) found.push({ ...finding, file: resource.file, node: resource.id })
 		// 證明和抽樣（W-03g2，11 §6）：建議性診斷，不擋 merge；一次 validate 共用一份抽樣預算。
 		for (const finding of ruleSamplingFindings(indexWorld(index), resource.id, samplingBudget(context))) found.push({ ...finding, file: resource.file, node: resource.id })
 	}
@@ -493,10 +507,40 @@ const FEATURE_TARGET_REFERENCES: Readonly<Record<string, readonly string[]>> = O
 
 type SemanticCheck = (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => Promise<readonly ValidationDiagnostic[]>
 
+/**
+ * 名詞型別裡集合的 `of`（D466，11 §2）：要指到 enum 名詞。指到不存在的資源（`noun.set_of_missing`）、不是名詞或不是 enum 的名詞
+ * （`noun.set_of_kind`）是 B 級的資料不一致（D472）：error，擋 merge；集合的名詞本身已刪除時只警告（D483）。指到已刪除的 enum 名詞是 warning
+ * （`noun.set_of_deleted`，比照結構性引用指到已刪除的資源，D110）。`of` 寫成 enum 名詞以外的東西時，這個名詞在公式裡當成沒有型別（`expression-world.ts`）。
+ */
+function setOfFindings(resource: IndexedResource, index: DerivedIndex): readonly ValidationDiagnostic[] {
+	const found: ValidationDiagnostic[] = []
+	const holderDeleted = resourceDeleted(index, resource)
+	for (const reference of setReferences(resource.data.type)) {
+		const target = setOfTarget(index, reference.target)
+		const problem = setOfIssue(reference.target, target)
+		const at = { path: reference.path, file: resource.file, node: resource.id, target: reference.target }
+		if (problem) found.push({ level: holderDeleted ? 'warning' : 'error', code: target ? 'noun.set_of_kind' : 'noun.set_of_missing', message: problem, ...at })
+		else if (target?.deleted && !holderDeleted) found.push({ level: 'warning', code: 'noun.set_of_deleted', message: `of names the enum noun ${reference.target}, which is deleted; the set keeps its values, but restore the noun or point of at a live enum noun (D110, D466).`, ...at })
+	}
+	return found
+}
+
+/**
+ * 集合的 `of` 指到的資源（名詞型別的 {@link setOfFindings} 和公式直接寫的集合型別共用，`expression-compile.ts`）：依衍生索引的節點判斷種類和刪除，
+ * 名詞時加上型別。內嵌元素（公式、enum 值）的 ID 不是資源，當成不存在。
+ */
+function setOfTarget(index: DerivedIndex, id: string): SetOfTarget | undefined {
+	const nodes = index.resolve(id)
+	const node = nodes.find(item => item.kind === 'noun') ?? nodes[0]
+	if (!node) return undefined
+	const resource = node.kind === 'noun' ? index.resources.find(item => item.kind === 'noun' && item.id === id && item.file === node.file) : undefined
+	return { kind: node.kind, deleted: node.deleted, ...(resource ? { type: resource.data.type } : {}) }
+}
+
 /** 各種語意節點自己的檢查（B 級的資料不一致另外由 {@link dataInconsistencyFindings} 報，每一種都有）。 */
 const SEMANTIC_CHECKS: Readonly<Partial<Record<SemanticResourceKind, SemanticCheck>>> = Object.freeze({
 	rule: (resource, index, context) => checkRule(resource, index, context),
-	noun: async (resource, index) => idLikeFindings(resource, index, 'noun'),
+	noun: async (resource, index) => [...idLikeFindings(resource, index, 'noun'), ...setOfFindings(resource, index)],
 	feature: async (resource, index) => checkFeatureHints(resource, index),
 	scenario: async (resource, index, context) => [...await checkEventPath(resource, index), ...idLikeFindings(resource, index, 'scenario'), ...await checkScenarioExamples(resource, index, context)],
 })
@@ -525,6 +569,8 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 		...(kind === 'rule' ? { referrerSource: true } : {}),
 		...(NAME_SOURCE_KINDS.includes(kind) ? { nameSource: true } : {}),
 		...(kind === 'rule' || kind === 'noun' || kind === 'scenario' ? { elementSource: true } : {}),
+		...(kind === 'noun' ? { followedRelations: [NOUN_SET_OF_RELATION] } : {}),
+		...(kind === 'rule' ? { followedRelations: [EXPRESSION_SET_OF_RELATION] } : {}),
 		// Feature 的關鍵情境（D460）：只看幾個資源的驗證寫到 Feature 時，一起讀關鍵情境的 Scenario `demonstrates` 的 Rule（看它們的 `parent`）。
 		...(kind === 'feature' ? { targetReferences: FEATURE_TARGET_REFERENCES } : {}),
 		...(kind === 'scenario' ? { targetReferrers: ['eventPath.lifecycle', EXAMPLES_REF_RELATIONS.lifecycle], targetReferences: { demonstrates: [ANCHOR_RELATION, ANCHOR_PREDICATE_RELATION] } } : {}),

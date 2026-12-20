@@ -17,7 +17,7 @@ import { examplesColumnInfos, examplesColumnNames, examplesColumnViews, examples
 import { ruleExpressionKeyView } from './expression-key-view'
 import { nounView, ruleDefinitionViews, rulePropertyViews, type DefinitionView, type NounView, type PropertyView } from './expression-reads'
 import { SAMPLING_VALIDATE_BUDGET } from './expression-sampling'
-import { ExpressionWorld, worldFromSource } from './expression-world'
+import { ExpressionWorld, worldFromSource, type WorldResource } from './expression-world'
 import { FragmentDisplay } from './fragment-display'
 import { defineLifecycleModel, lifecycleDomainResolver, readLifecycle, type LifecycleCheck, type LifecycleRead } from './lifecycle-check'
 import { compileLifecycle } from './lifecycle-compile'
@@ -28,7 +28,7 @@ import { decorateLifecycleRefs, type LifecycleModelSource } from './lifecycle-re
 import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './nodes'
 import { statementUnmarkedNumbers, type UnmarkedNumbers } from './normalization'
 import { resolveName } from './names'
-import { nounTypeKeyView } from './noun-type'
+import { nounTypeKeyView, setReferences } from './noun-type'
 import { compareFeatureRanks, compareRules } from './rule-rank'
 import { chaptersOf, type Chapter } from './chapters'
 import {
@@ -397,7 +397,17 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 		}
 		if (kind === 'noun' && Object.hasOwn(read.data, 'type')) {
 			data.type = nounTypeKeyView(read.data.type)
-			typed = nounView(new ExpressionWorld([{ kind: 'noun', id, deleted: read.deleted, data: read.data }]), id)
+			// 集合（D466）的值域要讀 `of` 指到的 enum 名詞：只多讀那幾個名詞（讀不懂或不存在時這個名詞當成沒有型別，和公式裡相同）。
+			const resources: WorldResource[] = [{ kind: 'noun', id, deleted: read.deleted, data: read.data }]
+			for (const target of new Set(setReferences(read.data.type).map(reference => reference.target))) {
+				if (target === id) continue
+				const stored = await source.collection('noun').read(target).catch((error: unknown) => {
+					if (error instanceof PersistenceError) return undefined
+					throw error
+				})
+				if (stored && isRecord(stored.data)) resources.push({ kind: 'noun', id: target, deleted: stored.deleted, data: stored.data as JsonObject })
+			}
+			typed = nounView(new ExpressionWorld(resources), id)
 		}
 		const unmarked = kind === 'rule' && !read.deleted && !viaParent ? statementUnmarkedNumbers(read.data) : []
 		return {

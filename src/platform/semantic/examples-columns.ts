@@ -6,7 +6,7 @@ import { formulaScalarType } from './expression-compile'
 import type { ExpressionWorld, WorldDecisionTable } from './expression-world'
 import { lifecycleColumnDisplay } from './lifecycle-check'
 import type { LifecycleModel } from './lifecycle-model'
-import type { StoredListType, StoredNounType, StoredScalarType } from './noun-type'
+import { isDecisionScalar, type SetUniverse, type StoredEnumValue, type StoredListType, type StoredNounType, type StoredScalarType } from './noun-type'
 
 /**
  * 例子表的欄怎麼對到其他資源（W-03f；11 §2「例子表」，`examples.ts`）：欄的顯示名稱、型別，以及值在存放的寫法（存 ID）和 key 檢視的寫法（傳輸值、
@@ -15,13 +15,14 @@ import type { StoredListType, StoredNounType, StoredScalarType } from './noun-ty
  * - **顯示名稱**（設計第三版 §10：實作細節）：名詞、公式、Predicate 是定義的 `key`；決策表的輸出是 `<表的 key>.<輸出的 key>`（設計第三版 §2.4 的
  *   `paymentDecision.allowed`）；狀態欄是 member 的 `key` 路徑，根是 FSM 時是根機器的 `key`（和決策表的 Lifecycle 欄相同）。
  * - **型別**：名詞的型別（純量或 list）、公式宣告的型別、Predicate 是 boolean、輸出的型別（直接寫的純量型別或 `{ noun }`），狀態欄是那台 FSM 的狀態。
+ * - **集合**（D466）：存 enum 值 ID 的陣列，key 檢視寫傳輸值的陣列；值域是 `of` 指到的 enum 名詞（`universe`）。
  */
 
 /** 讀 Lifecycle 的模型（同步；呼叫端先載入）。`deleted` 是 Lifecycle 已軟刪除。 */
 export type ExampleLifecycleLookup = (id: string) => Readonly<{ deleted: boolean; model?: LifecycleModel }> | undefined
 
 /** 欄看得到的型別：純量（含狀態）或 list 名詞。 */
-export type ExampleValueType = ValueType | StoredListType
+export type ExampleValueType = ValueType | StoredScalarType | StoredListType
 
 /** 一個決策表的輸出：持有它的表、輸出本身（存放的內容）和看得到的型別。 */
 export type WorldOutput = Readonly<{ id: string; key: string; table: WorldDecisionTable; type?: StoredScalarType }>
@@ -48,9 +49,9 @@ function outputType(type: unknown, world: ExpressionWorld): StoredScalarType | u
 	if (!isRecord(type)) return undefined
 	if (Object.hasOwn(type, 'noun')) {
 		const noun = typeof type.noun === 'string' ? world.noun(type.noun) : undefined
-		return noun?.type && noun.type.type !== 'list' ? noun.type : undefined
+		return noun?.type && noun.type.type !== 'list' && isDecisionScalar(noun.type) ? noun.type : undefined
 	}
-	return type.type === 'list' ? undefined : type as unknown as StoredScalarType
+	return type.type === 'list' || !isDecisionScalar(type as unknown as StoredScalarType) ? undefined : type as unknown as StoredScalarType
 }
 
 /** 一個欄解析好的樣子。`resolved` 是來源解析得到（顯示名稱是名稱，不是 ID）；`type` 解析不到時沒有。 */
@@ -66,13 +67,15 @@ export type ExampleColumnInfo = Readonly<{
 	machine?: string
 	/** 預期欄是決策表的輸出時：那個輸出。 */
 	output?: WorldOutput
+	/** 集合的值域（D466，`ExpressionWorld.universe`）。 */
+	universe?: SetUniverse
 }>
 
 /** 欄的顯示名稱和型別（讀取和寫入用同一個函式，讀到的顯示名稱寫回時對到同一個欄）。 */
 export function exampleColumnInfo(source: StoredInputSource | StoredExpectSource, world: ExpressionWorld, lifecycles: ExampleLifecycleLookup): ExampleColumnInfo {
 	const kind = exampleColumnKind(source)
 	const target = exampleColumnTarget(source)
-	const base = { kind, target }
+	const base = { kind, target, universe: world.universe }
 	switch (kind) {
 		case 'lifecycle': {
 			const member = (source as Readonly<{ member?: readonly string[] }>).member
@@ -100,15 +103,34 @@ export function exampleColumnInfo(source: StoredInputSource | StoredExpectSource
 	}
 }
 
+/**
+ * 例子表的欄（或 list 名詞的欄位）是不是數值（寫入時的正規化用，`examples.ts` 的 `normalizeExamples`）：數值型別是 true，其他知道型別的是 false，
+ * 不知道型別時是 undefined。
+ */
+export function exampleColumnNumeric(info: ExampleColumnInfo | undefined, field?: string): boolean | undefined {
+	const type = info?.type
+	if (!type) return undefined
+	const scalar = type.type === 'list' ? (field === undefined ? undefined : type.fields.find(candidate => candidate.id === field)?.type) : type
+	if (!scalar) return undefined
+	return scalar.type === 'integer' || scalar.type === 'decimal' || scalar.type === 'money'
+}
+
 // ---- 值的轉換 ----
 
+/** enum 值 ID 換成傳輸值：只在原樣寫回會換回同一個 ID 時才換。 */
+function enumToKey(value: string, values: readonly StoredEnumValue[]): string {
+	const found = values.find(item => item.id === value)
+	const back = found ? values.find(item => item.value === found.value) : undefined
+	return found && back?.id === value && !isUuidV7(found.value) ? found.value : value
+}
+
 function scalarToKey(value: unknown, type: StoredScalarType | ValueType | undefined, info?: ExampleColumnInfo): unknown {
-	if (typeof value !== 'string' || !isUuidV7(value) || !type) return value
-	if (type.type === 'enum') {
-		const found = type.values.find(item => item.id === value)
-		const back = found ? type.values.find(item => item.value === found.value) : undefined
-		return found && back?.id === value && !isUuidV7(found.value) ? found.value : value
+	if (type?.type === 'set' && Array.isArray(value)) {
+		const values = info?.universe?.(type.of) ?? []
+		return value.map(item => typeof item === 'string' && isUuidV7(item) ? enumToKey(item, values) : item)
 	}
+	if (typeof value !== 'string' || !isUuidV7(value) || !type) return value
+	if (type.type === 'enum') return enumToKey(value, type.values)
 	if (type.type === 'states' && info?.model) {
 		const key = info.model.keyOf(value)
 		if (key === undefined || !type.states.includes(value) || isUuidV7(key)) return value
@@ -134,7 +156,7 @@ export function storedToKeyValue(value: unknown, info: ExampleColumnInfo | undef
 			for (const [field, entry] of Object.entries(item)) {
 				const found = type.fields.find(candidate => candidate.id === field)
 				const name = found && type.fields.filter(candidate => candidate.key.toLowerCase() === found.key.toLowerCase()).length === 1 && !Object.hasOwn(out, found.key) ? found.key : field
-				out[name] = scalarToKey(entry, found?.type)
+				out[name] = scalarToKey(entry, found?.type, info)
 			}
 			return out
 		})
@@ -144,6 +166,12 @@ export function storedToKeyValue(value: unknown, info: ExampleColumnInfo | undef
 
 /** 一個傳輸值或狀態 `key` 換成 ID；找不到時回報。ID、boolean、數值照原樣。 */
 function scalarToStored(value: unknown, type: StoredScalarType | ValueType | undefined, info?: ExampleColumnInfo): Readonly<{ value: unknown; problem?: string }> {
+	if (type?.type === 'set' && Array.isArray(value)) {
+		const values = info?.universe?.(type.of) ?? []
+		const unknown = value.filter(item => typeof item === 'string' && !isUuidV7(item) && !values.some(candidate => candidate.value === item))
+		const converted = value.map(item => typeof item === 'string' && !isUuidV7(item) ? values.find(candidate => candidate.value === item)?.id ?? item : item)
+		return unknown.length === 0 ? { value: converted } : { value: converted, problem: `${unknown.map(item => JSON.stringify(item)).join(', ')} ${unknown.length === 1 ? 'is not a value' : 'are not values'} of the enum the set is made of (${values.map(item => item.value).join(', ')}); write those values, or the enum values' IDs (D358, D466).` }
+	}
 	if (typeof value !== 'string' || isUuidV7(value) || !type) return { value }
 	if (type.type === 'enum') {
 		const found = type.values.find(item => item.value === value)
@@ -177,7 +205,7 @@ export function keyToStoredValue(value: unknown, info: ExampleColumnInfo | undef
 					out[name] = entry
 					continue
 				}
-				const converted = scalarToStored(entry, field.type)
+				const converted = scalarToStored(entry, field.type, info)
 				if (converted.problem) problems.push({ at: [index, name], message: converted.problem })
 				out[field.id] = converted.value
 			}
@@ -190,9 +218,16 @@ export function keyToStoredValue(value: unknown, info: ExampleColumnInfo | undef
 	return { value: converted.value, problems: converted.problem ? [{ at: [], message: converted.problem }] : [] }
 }
 
-/** 存放的值換成由名詞產生的 JSON Schema 的寫法（求值用）：list 的欄位用 `key`、enum 用傳輸值（D333、D358）。型別對不上的部分照原樣。 */
-export function storedToSchemaValue(value: unknown, type: StoredNounType): unknown {
+/**
+ * 存放的值換成由名詞產生的 JSON Schema 的寫法（求值用）：list 的欄位用 `key`、enum 用傳輸值，集合是傳輸值的陣列（D333、D358、D466）。型別對不上的
+ * 部分照原樣。
+ */
+export function storedToSchemaValue(value: unknown, type: StoredNounType, universe: SetUniverse): unknown {
 	const scalar = (entry: unknown, scalarType: StoredScalarType | undefined) => {
+		if (scalarType?.type === 'set' && Array.isArray(entry)) {
+			const values = universe(scalarType.of) ?? []
+			return entry.map(item => values.find(candidate => candidate.id === item)?.value ?? item)
+		}
 		if (scalarType?.type !== 'enum' || typeof entry !== 'string') return entry
 		return scalarType.values.find(item => item.id === entry)?.value ?? entry
 	}

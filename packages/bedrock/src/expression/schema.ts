@@ -1,10 +1,13 @@
 // 由名詞的型別產生值的 JSON Schema（draft 2020-12，D313、D317、D333）。值的寫法和 `evaluateExpression` 的輸入相同：
 // 數值是十進位字串，enum 是傳輸值，list 是欄位齊全的物件陣列。數值的格點和範圍寫成 pattern，所以標準的驗證器就能
 // 擋下格點之間和範圍外的值；帶單位的數值另外加 `x-bedrock-unit` 標註，值是正規的單位字串（D359、D367）。
+// duration、instant 是 ISO 8601 的字串（D465）：pattern 只寫文法和 duration 的小數位數，範圍寫在 `x-bedrock-min`、`x-bedrock-max`
+// 標註（ISO 8601 的寫法），標準的驗證器不檢查範圍，`description` 寫明這一點（D484 (6)）。text 是一行文字（`maxLength`），集合是不重複的 enum 值的陣列。
 import type { ExpressionDiagnostic, ExpressionLimits, ExpressionScalarType, ExpressionValueType } from './types'
 import { toUnits } from '../core/lattice'
 import { formatUnit } from '../core/unit'
 import { readLimits, readShape } from './shape'
+import { latticeOf } from './time'
 
 export type ExpressionJsonSchema = Readonly<Record<string, unknown>>
 
@@ -124,14 +127,47 @@ export function decimalPattern(scale: number, maxDigits: number, min?: bigint, m
 	return `^(?!(?:\\D*\\d){${maxDigits + 1}})(?:${alternatives.join('|')})$`
 }
 
+/** 一行文字：不含 LF、VT、FF、CR、NEL、U+2028、U+2029。 */
+const TEXT_PATTERN = '^[^\\n\\v\\f\\r\\u0085\\u2028\\u2029]*$'
+
+/** ISO 8601 的 UTC 時間點：`YYYY-MM-DDThh:mm:ssZ`，年份 0001 到 9999（月份的天數、閏年由求值時檢查）。 */
+const INSTANT_PATTERN = '^(?!0000)\\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\dZ$'
+
+/** ISO 8601 的期間：日、時、分、秒，至少一項，有 `T` 時後面至少一項；秒的小數最多 `scale` 位（結尾的零不算）。 */
+function durationPattern(scale: number): string {
+	const fraction = scale === 0 ? '(?:\\.0+)?' : `(?:\\.\\d{1,${scale}}0*)?`
+	return `^-?P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+${fraction}S)?)?$`
+}
+
+/**
+ * duration、instant 的 `description`：標準的驗證器只檢查 pattern（instant 不檢查日期是否存在），範圍寫在 `x-bedrock-min`、`x-bedrock-max`，
+ * 要由認得這兩個標註的檢查補上。
+ */
+const DURATION_DESCRIPTION = 'An ISO 8601 duration in days, hours, minutes and seconds (-P1D for a negative one). The range is in x-bedrock-min and x-bedrock-max, which a standard JSON Schema validator does not check.'
+const INSTANT_DESCRIPTION = 'An ISO 8601 UTC instant to the second (2026-01-01T00:00:00Z) between the years 0001 and 9999. A standard JSON Schema validator checks only the pattern, not whether the date exists, and does not check the range in x-bedrock-min and x-bedrock-max.'
+
 function scalarSchema(type: ExpressionScalarType, maxDigits: number): ExpressionJsonSchema {
 	switch (type.type) {
 		case 'boolean':
 			return { type: 'boolean' }
 		case 'enum':
 			return { type: 'string', enum: [...type.values] }
+		case 'text':
+			return { type: 'string', pattern: TEXT_PATTERN, ...(type.maxLength === undefined ? {} : { maxLength: type.maxLength }) }
+		case 'set':
+			return { type: 'array', items: { type: 'string', enum: [...type.values] }, uniqueItems: true }
+		case 'duration':
+		case 'instant':
+			return {
+				type: 'string',
+				...(type.type === 'instant' ? { format: 'date-time' } : {}),
+				pattern: type.type === 'instant' ? INSTANT_PATTERN : durationPattern(type.scale ?? 0),
+				description: type.type === 'instant' ? INSTANT_DESCRIPTION : DURATION_DESCRIPTION,
+				...(type.min === undefined ? {} : { 'x-bedrock-min': type.min }),
+				...(type.max === undefined ? {} : { 'x-bedrock-max': type.max }),
+			}
 		default: {
-			const scale = type.type === 'integer' ? 0 : type.scale
+			const scale = latticeOf(type)
 			// 範圍已經由形狀檢查確定在格點上。
 			const min = type.min === undefined ? undefined : toUnits(type.min, scale)
 			const max = type.max === undefined ? undefined : toUnits(type.max, scale)

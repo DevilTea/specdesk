@@ -58,7 +58,8 @@ function domain(type: ExpressionScalarType): readonly (string | boolean)[] {
 	if (type.type === 'enum')
 		return type.values
 	const values: string[] = []
-	for (let value = Number(type.min); value <= Number(type.max); value++)
+	const { min, max } = type as Extract<ExpressionScalarType, { type: 'integer' | 'decimal' | 'money' }>
+	for (let value = Number(min); value <= Number(max); value++)
 		values.push(String(value))
 	return values
 }
@@ -139,7 +140,7 @@ function observed(context: ReturnType<typeof analyzed>, formula: string, entry: 
 		if (!result.success)
 			throw new Error(JSON.stringify(result.diagnostics))
 		const item = result.formulas[formula]!
-		return item.status === 'value' ? item.value.value as string : undefined
+		return item.status === 'value' ? (item.value as { value: unknown }).value as string : undefined
 	}
 	const seen = { up: false, down: false }
 	for (const inputs of everyInput(names, used)) {

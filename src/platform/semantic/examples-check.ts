@@ -3,7 +3,7 @@ import { matchDecisionTable } from 'bedrock/decision'
 import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
-import { compareDecimals, isDecimalString, localDefinitionTypes, validateDecisionTable, valueProblem, type StoredDecisionTable, type StoredValue } from './decision-table'
+import { compareDecimals, isDecimalString, localDefinitionTypes, validateDecisionTable, valueProblem, type StoredDecisionTable, type StoredValue, type ValueType } from './decision-table'
 import { compileForCheck, uncompiledReason, type DecisionTableCheck, type LifecycleDomainResolver } from './decision-table-check'
 import { compiledName, idOf, literalFor, storedValue } from './decision-table-compile'
 import { replaySnapshot, replayVisitedStates, eventPathOf, type EventPath } from './event-path'
@@ -13,7 +13,7 @@ import { closureOf, prepareEvaluation, type CompiledReplacement, type CompileLim
 import type { ExpressionWorld, WorldDecisionTable } from './expression-world'
 import type { InvariantAnchor, InvariantAnchorIndex } from './invariant-anchors'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
-import { compiledNamesToIds, type StoredScalarType } from './noun-type'
+import { compiledNamesToIds, isRichType, richValueProblem, sameRichValue, type StoredScalarType } from './noun-type'
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
 
 /**
@@ -98,7 +98,7 @@ export type ExampleRowFacts = Readonly<{
 	comparisons: readonly Readonly<{ definition: string; path: string; item?: number; left: string | boolean; right: string | boolean }>[]
 	tables: ReadonlyMap<string, ReadonlyMap<string, unknown>>
 	nouns: ReadonlyMap<string, unknown>
-	formulas: ReadonlyMap<string, string | boolean>
+	formulas: ReadonlyMap<string, ExampleValue>
 	/** 預期欄和算出的值一致的公式、Predicate（規格 mutation 的測試向量用，`spec-mutation.ts`）。 */
 	expected: readonly string[]
 	/** 預期欄和決策一致的輸出：那張表 match 的輸入和那個輸出（`bedrock/decision` 的寫法，規格 mutation 的測試向量用）。 */
@@ -185,7 +185,7 @@ function prepareExamples(examples: StoredExamples, scenarioDeleted: boolean, con
 			const entry = columns.get(columnId)
 			const type = entry?.usable ? entry.info.type : undefined
 			if (!type || type.type === 'list') continue
-			const problem = valueProblem(value, type, false)
+			const problem = typedValueProblem(value, type, entry!.info, false)
 			if (problem) add('error', 'example.value_invalid', `/examples/rows/${rowIndex}/expect/${jsonPointer('', columnId).slice(1)}`, `${problem}; the expected column ${entry!.info.display} has that type (11 §2, D110).`)
 		}
 	}
@@ -332,14 +332,25 @@ function checkInputValue(value: unknown, info: ExampleColumnInfo, path: string, 
 	scalar(value, type as StoredScalarType, path, describe)
 
 	function scalar(entry: unknown, scalarType: StoredScalarType, at: string, what: string) {
-		const problem = valueProblem(entry, scalarType, false)
+		const problem = typedValueProblem(entry, scalarType, info, false)
 		if (problem) {
 			add('error', 'example.value_invalid', at, `${problem}; ${what} (11 §2, D110).`)
 			return
 		}
-		const range = valueProblem(entry, scalarType, true)
+		const range = typedValueProblem(entry, scalarType, info, true)
 		if (range) add('error', 'example.input_out_of_range', at, `${range}: the input is outside the range the noun declares, so the example is written wrong; ${what} (D314, D318).`)
 	}
+}
+
+/**
+ * 一個值不合欄的型別的原因（{@link valueProblem}；duration、instant、text、set 用 `bedrock/expression` 的輸入檢查，D465–D467）。`range` 時也檢查
+ * 宣告的範圍和長度。合型別時是 undefined。
+ */
+function typedValueProblem(value: unknown, type: ValueType | StoredScalarType, info: ExampleColumnInfo, range: boolean): string | undefined {
+	if (!isRichType(type)) return valueProblem(value, type, range)
+	const problem = richValueProblem(value, type, info.universe ?? (() => undefined))
+	if (!problem || (problem.range && !range)) return undefined
+	return problem.message
 }
 
 // ---- 一致性檢查 ----
@@ -409,7 +420,7 @@ export type ExampleRowResult = Readonly<{
 	title?: string
 	source: ExampleRowSource
 	position: Readonly<{ reached?: readonly string[]; states?: Readonly<Record<string, string>> }>
-	expects: readonly Readonly<{ column: string; display: string; expected: StoredValue; actual?: StoredValue | string; status: ExampleResultStatus; code?: string }>[]
+	expects: readonly Readonly<{ column: string; display: string; expected: ExampleValue; actual?: ExampleValue; status: ExampleResultStatus; code?: string }>[]
 	guards: readonly Readonly<{ step: number; event: string; table: string; produced?: boolean; status: ExampleResultStatus; code?: string }>[]
 	/**
 	 * 這一列給齊了全部輸入的決策表（D380）：有沒有落在宣告的不可能的組合裡。`infeasible` 和 validate 的 `example.infeasible` 是同一份判斷（同一張表在預期欄、
@@ -530,7 +541,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		const rowAt = `/examples/rows/${rowIndex}`
 		const rowStart = findings.length
 		const position = positionOf(row)
-		const expectResults = new Map<string, { column: string; display: string; expected: StoredValue; actual?: StoredValue | string; status: ExampleResultStatus; code?: string }>()
+		const expectResults = new Map<string, { column: string; display: string; expected: ExampleValue; actual?: ExampleValue; status: ExampleResultStatus; code?: string }>()
 		for (const [columnId, expected] of Object.entries(row.expect)) expectResults.set(columnId, { column: columnId, display: columns.get(columnId)?.info.display ?? columnId, expected, status: 'consistent' })
 		const guardResults: { step: number; event: string; table: string; produced?: boolean; status: ExampleResultStatus; code?: string }[] = []
 		const tableResults: { table: string; status: ExampleResultStatus; code?: string }[] = []
@@ -599,7 +610,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			const value = row.values[columnId]
 			const noun = world.noun(nounId)
 			if (!noun?.type) continue
-			inputs.set(nounId, isRecord(value) && typeof value.fixture === 'string' ? context.fixture(value.fixture)?.value : storedToSchemaValue(value, noun.type))
+			inputs.set(nounId, isRecord(value) && typeof value.fixture === 'string' ? context.fixture(value.fixture)?.value : storedToSchemaValue(value, noun.type, world.universe))
 		}
 		const rowStates = new Map<string, string>()
 		for (const [key, columnId] of stateColumns) {
@@ -847,7 +858,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			}
 			shown.actual = value.value
 			if (!sameComputed(world, expected, value))
-				report('knownContradiction', 'example.mismatch', at, `${entry.info.display}: the row expects ${label(world, expected)}, the ${kind} computes ${String(value.value)}.`, extra)
+				report('knownContradiction', 'example.mismatch', at, `${entry.info.display}: the row expects ${label(world, expected)}, the ${kind} computes ${Array.isArray(value.value) ? JSON.stringify(value.value) : String(value.value)}.`, extra)
 			else expectedDefinitions.push(entry.info.target)
 		}
 		// 6. 給齊了輸入的其他決策表（D380）：這一列寫出這個組合就是主張它會發生，落在宣告的不可能的組合裡是已知矛盾（D379）。表有 `eventPath` 那份
@@ -906,7 +917,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			}
 		}
 		if (collect) {
-			const formulas = new Map<string, string | boolean>()
+			const formulas = new Map<string, ExampleValue>()
 			for (const [id, result] of values) if (result.value?.status === 'value' && world.definition(id)?.kind === 'formula') formulas.set(id, result.value.value)
 			rowFacts.push({ row: row.id, comparisons, tables: tableValues, nouns: inputs, formulas, expected: expectedDefinitions, decided: decidedOutputs })
 			for (const pending of pendingChecks) checks.push({ result: checkResultOf(pending.shown.status), direct: pending.direct, upstream: pending.upstream, attempted: pending.attempted })
@@ -1137,21 +1148,31 @@ function sameMember(left: readonly string[] | undefined, right: readonly string[
 	return (left ?? []).join('.') === (right ?? []).join('.')
 }
 
+/** 例子表的一個值（存放的寫法）：boolean、字串，或集合的 enum 值 ID 陣列（D466）。 */
+export type ExampleValue = StoredValue | readonly string[]
+
 /** 兩個存放的值相同（數值依數學上的值，D369）。 */
 function sameStored(left: unknown, right: unknown): boolean {
 	if (isDecimalString(left) && isDecimalString(right)) return compareDecimals(left, right) === 0
 	return left === right
 }
 
-/** 存放的預期值和算出的值相同：enum 的預期存 ID，算出的是傳輸值；數值依數學上的值。 */
+/**
+ * 存放的預期值和算出的值相同：enum 的預期存 ID，算出的是傳輸值；數值依數學上的值；duration、instant 依秒數；集合存 enum 值 ID 的陣列，算出的是
+ * 傳輸值的陣列，不看順序（D465、D466）。
+ */
 function sameComputed(world: ExpressionWorld, expected: unknown, value: Extract<EvaluationValue, { status: 'value' }>): boolean {
+	if (value.type === 'set') return Array.isArray(expected) && sameRichValue(value, expected.map(item => typeof item === 'string' && isUuidV7(item) ? world.enumValue(item)?.value ?? item : item), value.value)
+	if (value.type === 'duration' || value.type === 'instant') return sameRichValue(value, expected, value.value)
+	if (value.type === 'text') return expected === value.value
 	if (typeof expected === 'string' && isUuidV7(expected)) return world.enumValue(expected)?.value === value.value
 	return sameStored(expected, value.value)
 }
 
-/** 值的顯示：enum 值和狀態寫傳輸值或 `key`。 */
+/** 值的顯示：enum 值和狀態寫傳輸值或 `key`；集合寫成傳輸值的 JSON 陣列。 */
 function label(world: ExpressionWorld, value: unknown): string {
 	if (value === undefined) return '(nothing)'
+	if (Array.isArray(value)) return JSON.stringify(value.map(item => typeof item === 'string' && isUuidV7(item) ? world.enumValue(item)?.value ?? item : item))
 	if (typeof value === 'string' && isUuidV7(value)) return world.enumValue(value)?.value ?? value
 	return String(value)
 }

@@ -3,7 +3,7 @@ import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validat
 import { PersistenceError } from '../../persistence/errors'
 import type { FileNativePersistence, ResourceWriteResult, StoredDocument, StoredResource } from '../../persistence/file-native'
 import { normalizeDecisionTable, type StoredDecisionTable } from './decision-table'
-import { normalizeExamples, type StoredExamples } from './examples'
+import { normalizeExamples, type ExampleNumericLookup, type StoredExamples } from './examples'
 import { normalizeRuleExpression, type StoredRuleExpression } from './expression-format'
 import { normalizeFragments, stripOutputFields, type Fragment } from './fragments'
 import { normalizeStoredNounType, type StoredNounType } from './noun-type'
@@ -176,7 +176,8 @@ type Prepared = Readonly<{
  * `parent`、`rank` 照檔頭的規則比對（搬移時批次寫入不把它們放進內容）。
  */
 /** 工具給的位置：Rule 的 `parent`、`rank`；Feature 的 `chapter`（`null` 是搬到「未分章」）、`rank`（D460）。 */
-export type SemanticPrepareOptions = Readonly<{ parent?: string; rank?: string; chapter?: string | null }>
+/** `exampleNumeric`：例子表的欄是不是數值（{@link normalizeExamples}；批次寫入由名詞查）。 */
+export type SemanticPrepareOptions = Readonly<{ parent?: string; rank?: string; chapter?: string | null; exampleNumeric?: ExampleNumericLookup }>
 
 /** {@link prepareSemanticData} 的結果：正規化之後要寫的內容，以及把內容裡的位置換回呼叫端寫的位置的函式。 */
 export type PreparedSemanticData = Readonly<{ data: JsonObject; mapPath: (path: string) => string }>
@@ -233,7 +234,7 @@ function prepareWith(kind: SemanticResourceKind, input: unknown, current: Readon
 	if (kind === 'rule' && isRecord(data.expression)) data.expression = normalizeRuleExpression(data.expression as unknown as StoredRuleExpression)
 	if (kind === 'rule' && isRecord(data.decisionTable)) data.decisionTable = normalizeDecisionTable(data.decisionTable as unknown as StoredDecisionTable)
 	// 例子表的數值轉成正規形式（W-03f，D369）。
-	if (kind === 'scenario' && isRecord(data.examples)) data.examples = normalizeExamples(data.examples as unknown as StoredExamples)
+	if (kind === 'scenario' && isRecord(data.examples)) data.examples = normalizeExamples(data.examples as unknown as StoredExamples, options.exampleNumeric)
 	// 關係目標排序，記下每個位置原本在哪裡。
 	const orders = new Map<string, readonly number[]>()
 	for (const relation of ['motivates', 'demonstrates', 'constrains', 'derivedFrom']) {
