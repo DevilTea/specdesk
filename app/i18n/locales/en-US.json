@@ -726,6 +726,11 @@
       "reference_unresolved": "A formula or predicate has a reference that cannot be resolved, so it cannot be computed.",
       "input_unexpected": "A value was given for a noun that these formulas and predicates do not read."
     },
+    "noun": {
+      "set_of_missing": "A set noun’s of names nothing; it must name an enum noun.",
+      "set_of_kind": "A set noun’s of names something other than an enum noun.",
+      "set_of_deleted": "A set noun’s of names an enum noun that is deleted."
+    },
     "validation": {
       "unreadable_resource": "A Workspace file cannot be read; it was changed outside specdesk.",
       "duplicate_id": "The same internal ID is in two places. Remove one copy.",
@@ -860,6 +865,7 @@
     "example": "There is a problem with a Scenario's examples table.",
     "formula": "There is a problem with a formula.",
     "property": "There is a problem with a property.",
+    "noun": "There is a problem with a noun’s type.",
     "tool": "This tool has been renamed. Use its new name."
   },
   "projects": {

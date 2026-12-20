@@ -726,6 +726,11 @@
       "reference_unresolved": "公式或 Predicate 有解析不到的引用，算不出來。",
       "input_unexpected": "給了這些公式和 Predicate 沒有用到的名詞的值。"
     },
+    "noun": {
+      "set_of_missing": "集合名詞的 of 指到不存在的東西，要指到列舉名詞。",
+      "set_of_kind": "集合名詞的 of 指到的不是列舉名詞。",
+      "set_of_deleted": "集合名詞的 of 指到已刪除的列舉名詞。"
+    },
     "validation": {
       "unreadable_resource": "有 Workspace 檔案讀不懂，它是在 specdesk 之外改的。",
       "duplicate_id": "同一個內部 ID 出現在兩個地方，請拿掉其中一份。",
@@ -860,6 +865,7 @@
     "example": "情境的例子表有問題。",
     "formula": "公式有問題。",
     "property": "性質有問題。",
+    "noun": "名詞的型別有問題。",
     "tool": "這個工具已經改名，請改用新的名稱。"
   },
   "projects": {
