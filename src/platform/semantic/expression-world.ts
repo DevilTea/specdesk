@@ -43,7 +43,12 @@ export class ExpressionWorld {
 	private readonly tableMap = new Map<string, WorldDecisionTable>()
 	private table?: NameTable
 
-	constructor(resources: Iterable<WorldResource>) {
+	/**
+	 * `names` 是名稱空間（選用）：只放了幾個資源的 Workspace 照整個來源的名稱表解析名稱（例如讀名詞的 `definedBy` 時只讀它指到的 Rule，`reads.ts`）；
+	 * 沒給時用這些資源自己建一張。
+	 */
+	constructor(resources: Iterable<WorldResource>, names?: NameTable) {
+		if (names) this.table = names
 		const rules: WorldResource[] = []
 		for (const resource of resources) {
 			if (resource.kind === 'noun' && !this.nounMap.has(resource.id)) {

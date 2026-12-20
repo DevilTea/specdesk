@@ -1346,36 +1346,46 @@ class Batch {
 
 	private async resolveRuleContent(): Promise<void> {
 		if (this.pendingExpressions.size === 0 && this.pendingTables.size === 0 && this.pendingTableExamples.size === 0) return
-		// 公式和 Predicate 的 `{ output }`（D468）用名稱寫時要看得到決策表：這一批改寫的表還沒換好，先用改寫前的版本解析（輸出照 `key` 沿用 ID）。
-		const world = new ExpressionWorld((await this.worldResources()).map((resource) => {
-			const existing = resource.kind === 'rule' && !Object.hasOwn(resource.data, 'decisionTable') ? this.pendingTables.get(resource.id)?.existing : undefined
-			return isRecord(existing) ? { ...resource, data: { ...resource.data, decisionTable: existing as JsonObject } } : resource
+		/**
+		 * 名稱照整批套用之後的狀態解析（D486 (2)）：公式、Predicate 和決策表的欄可以用名稱讀這一批新建、改名的表的輸出（`{ output: "表.輸出" }`），決策表的欄也讀這一批
+		 * 換好的公式和 Predicate，兩邊互相依賴。所以換兩輪：第一輪公式和 Predicate 在改寫前的表上換、表在第一輪換好的公式上換，只為了配發 ID（問題先不報）；第二輪
+		 * 兩邊都在第一輪換好的版本上換（`existing` 是第一輪的結果，元素照 `key` 沿用第一輪配發的 ID），這一輪的問題才報。沒有改寫決策表時只換一輪（和以前相同）。
+		 */
+		const base = await this.worldResources()
+		const withRules = (expressionsOf: ReadonlyMap<string, unknown>, tablesOf: ReadonlyMap<string, unknown>) => new ExpressionWorld(base.map((resource) => {
+			if (resource.kind !== 'rule') return resource
+			const expression = expressionsOf.get(resource.id)
+			const table = !Object.hasOwn(resource.data, 'decisionTable') ? tablesOf.get(resource.id) : undefined
+			return { ...resource, data: { ...resource.data, ...(isRecord(expression) ? { expression: expression as JsonObject } : {}), ...(isRecord(table) ? { decisionTable: table as JsonObject } : {}) } }
 		}))
-		const taken = await this.takenIds(world)
+		const existingTables = new Map([...this.pendingTables].map(([rule, item]) => [rule, item.existing]))
+		const taken = await this.takenIds(withRules(new Map(), existingTables))
 		const pending = [...this.pendingExpressions.entries()]
-		const conversions = convertExpressions(pending.map(([rule, item]) => ({ rule, input: item.input, existing: item.existing, path: `/operations/${item.index}/data/expression` })), world, this.generateId, taken)
+		const tablePending = [...this.pendingTables.entries()]
+		const lifecycles = this.pendingTables.size > 0 ? await this.lifecycleModels([...this.pendingTables.values()].map(item => item.input)) : undefined
+		// 明寫的 ID 是不是那條 Rule 自己的，兩輪都照寫入前的內容（`owned`）判斷；`existing` 只是沿用 ID 的來源。
+		const convertRound = (expressionExisting: ReadonlyMap<string, unknown>, expressionWorld: ExpressionWorld, tableExisting: ReadonlyMap<string, unknown>, tableWorldOf: (converted: ReadonlyMap<string, unknown>) => ExpressionWorld) => {
+			const conversions = convertExpressions(pending.map(([rule, item]) => ({ rule, input: item.input, existing: expressionExisting.get(rule), owned: item.existing, path: `/operations/${item.index}/data/expression` })), expressionWorld, this.generateId, taken)
+			const converted = new Map(conversions.map((conversion, position) => [pending[position]![0], conversion.expression]))
+			const tableConversions = tablePending.length > 0 ? convertDecisionTables(tablePending.map(([rule, item]) => ({ rule, input: item.input, existing: tableExisting.get(rule), owned: item.existing, path: `/operations/${item.index}/data/decisionTable`, anchors: this.resources.get(rule)?.data.anchors })), tableWorldOf(converted), lifecycles!, this.generateId, taken) : []
+			return { conversions, converted, tableConversions }
+		}
+		const originalExpressions = new Map(pending.map(([rule, item]) => [rule, item.existing]))
+		let round = convertRound(originalExpressions, withRules(new Map(), existingTables), existingTables, converted => withRules(converted, existingTables))
+		if (tablePending.length > 0) {
+			const first = round
+			const firstTables = new Map(tablePending.map(([rule, item], position) => [rule, isRecord(first.tableConversions[position]?.table) ? first.tableConversions[position]!.table : item.existing]))
+			const firstExpressions = new Map(pending.map(([rule, item]) => [rule, isRecord(first.converted.get(rule)) ? first.converted.get(rule) : item.existing]))
+			round = convertRound(firstExpressions, withRules(new Map(), firstTables), firstTables, converted => withRules(converted, firstTables))
+		}
+		const { conversions, tableConversions } = round
 		const issues = conversions.flatMap(conversion => conversion.issues)
 		if (issues.length > 0) throw invalidNode('A formula or predicate of the batch cannot be written as given; nothing was written.', issues)
 		const expressions = new Map(conversions.map((conversion, position) => [pending[position]![0], { conversion, index: pending[position]![1].index }]))
-		// 決策表（W-03e）：欄可以讀這一批換好的公式和 Predicate，所以在換好的版本上解析。
 		const tables = new Map<string, { conversion: DecisionTableConversion; index: number }>()
-		if (this.pendingTables.size > 0) {
-			const converted = new Map([...expressions].map(([rule, entry]) => [rule, entry.conversion.expression]))
-			const resources = (await this.worldResources()).map((resource) => {
-				if (resource.kind !== 'rule') return resource
-				const expression = converted.get(resource.id)
-				// 欄的 `{ output }`（D468）用名稱寫時要看得到別的表：這一批改寫的表還沒換好，先用改寫前的版本解析（輸出照 `key` 沿用 ID）。
-				const existing = !Object.hasOwn(resource.data, 'decisionTable') ? this.pendingTables.get(resource.id)?.existing : undefined
-				return { ...resource, data: { ...resource.data, ...(expression === undefined ? {} : { expression }), ...(isRecord(existing) ? { decisionTable: existing as JsonObject } : {}) } }
-			})
-			const tableWorld = new ExpressionWorld(resources)
-			const lifecycles = await this.lifecycleModels([...this.pendingTables.values()].map(item => item.input))
-			const tablePending = [...this.pendingTables.entries()]
-			const tableConversions = convertDecisionTables(tablePending.map(([rule, item]) => ({ rule, input: item.input, existing: item.existing, path: `/operations/${item.index}/data/decisionTable`, anchors: this.resources.get(rule)?.data.anchors })), tableWorld, lifecycles, this.generateId, taken)
-			const tableIssues = tableConversions.flatMap(conversion => conversion.issues)
-			if (tableIssues.length > 0) throw invalidNode('A decision table of the batch cannot be written as given; nothing was written.', tableIssues)
-			for (const [position, conversion] of tableConversions.entries()) tables.set(tablePending[position]![0], { conversion, index: tablePending[position]![1].index })
-		}
+		const tableIssues = tableConversions.flatMap(conversion => conversion.issues)
+		if (tableIssues.length > 0) throw invalidNode('A decision table of the batch cannot be written as given; nothing was written.', tableIssues)
+		for (const [position, conversion] of tableConversions.entries()) tables.set(tablePending[position]![0], { conversion, index: tablePending[position]![1].index })
 		for (const rule of new Set([...expressions.keys(), ...tables.keys(), ...this.pendingTableExamples.keys()])) {
 			const working = this.resources.get(rule)
 			const expression = expressions.get(rule)

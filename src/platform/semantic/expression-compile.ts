@@ -2,6 +2,7 @@ import { defineExpression, evaluateExpression, formatExpressionUnit, type Define
 
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PROPERTY_INVALID, storedPredicateReferences, walkNode, walkPredicate, walkProperty, type ExpressionReference, type WalkContext } from './expression-format'
+import { definedByOf } from './defined-by'
 import { definitionGraph } from './definition-graph'
 import { ExpressionWorld, formulaScalarType, worldOutputs, type WorldDefinition, type WorldProperty, type WorldResource } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
@@ -352,6 +353,10 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 		findings.push(...deletedReferenceFindings(world, referencesOf(definition), ruleId))
 		const setOf = 'kind' in definition ? inlineSetOfFindings(setOfTarget, definition, level) : []
 		findings.push(...setOf)
+		// 性質的 `followUp` 寫了有 `definedBy` 的名詞（D486 (1)）：B 級；這個性質不編譯、不檢查（不然 followUp 給的值被定義蓋掉，錯的主張也證得出來）。
+		const computed = 'kind' in definition ? [] : computedFollowUps(world, definition)
+		for (const noun of computed) findings.push({ level: level('error'), code: 'property.follow_up_computed', path: jsonPointer(`${definition.element.path}/followUp`, noun), target: noun, message: `followUp changes ${world.keyOf(noun) ?? noun}, a noun computed by its definedBy, which is not a free input; change the nouns its definition reads instead (D486, 11 §6).` })
+		if (computed.length > 0) continue
 		// `of` 指錯（不是指到已刪除的 enum 名詞）時值域是空的，不編譯；Rule 已刪除、error 降成 warning 時也一樣。
 		if (closure.problems.length > 0 || setOf.some(item => item.code !== 'expression.reference_deleted')) continue
 		roots.push(definition.id)
@@ -375,6 +380,12 @@ export function ruleCompositionFindings(world: ExpressionWorld, ruleId: string, 
 		}
 	}
 	return findings
+}
+
+/** 性質的 `followUp` 寫的、有 `definedBy` 的名詞（D486 (1)：不能寫，B 級）。 */
+export function computedFollowUps(world: ExpressionWorld, property: WorldProperty): readonly string[] {
+	const followUp = property.element.property.followUp
+	return isRecord(followUp) ? Object.keys(followUp).filter(noun => definedByOf(world.noun(noun)?.data) !== undefined) : []
 }
 
 /**
@@ -528,7 +539,8 @@ export function prepareEvaluation(world: ExpressionWorld, ids: readonly string[]
 				continue
 			}
 			const noun = world.noun(nounId)
-			if (!noun?.type || !closure.nouns.has(nounId)) {
+			// 只當型別讀的名詞（`{ noun }` 型別，D485）和被代換的名詞（D468）一樣不是輸入。
+			if (!noun?.type || !closure.nouns.has(nounId) || closure.typeOnly.has(nounId)) {
 				issues.push({ code: 'expression.input_unexpected', path: `/${nounId}`, message: `${nounId} is not a noun these formulas and predicates read.` })
 				continue
 			}

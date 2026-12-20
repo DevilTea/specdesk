@@ -32,8 +32,8 @@ import { asciiLower, nounTypeFromKeyView, nounTypeKeyView, type StoredListType, 
  *   沒有刪除的定義，D341），`{ field }` 寫欄位的 `key`（在那個 `sum` 的 list 名詞裡找，不分大小寫，D374），enum 字面值的 `value` 寫傳輸值。
  *   也可以直接寫 ID。名稱解析看整批套用之後的狀態（同一批建立或改名的名詞、公式也算，不論操作的先後），和 `{{ref:<key>}}` 相同（21 §2
  *   〔推得：D250、D324、D341、D342〕）；先找同一條 Rule 這次寫的定義。找不到、同名的超過一個、或種類不對時整批拒絕，不替呼叫端挑一個。
- * - **決策表的輸出**（D468）：`{ output: "<表的 key>.<輸出的 key>" }`，也可以直接寫輸出的 ID。名稱看已經存在的決策表（同一批改寫的表照改寫前的狀態解析，
- *   同一批新建的表的輸出要等下一批才能用名稱讀，或直接寫 ID）；讀取時名稱解析得回同一個輸出才寫名稱，否則寫 ID。enum 字面值也在輸出的型別裡找。
+ * - **決策表的輸出**（D468）：`{ output: "<表的 key>.<輸出的 key>" }`，也可以直接寫輸出的 ID。名稱照整批套用之後的狀態解析（D486 (2)：同一批新建、改名的表和輸出
+ *   照寫完之後的名稱對到，`batch.ts` 換兩輪）；讀取時名稱解析得回同一個輸出才寫名稱，否則寫 ID。enum 字面值也在輸出的型別裡找。
  * - **enum 字面值的傳輸值**（{@link enumLiterals}）：先看比較的另一邊（`eq`、`neq` 的另一個運算元、`in` 的左邊或選項、`if` 的另一支或公式
  *   宣告的型別）是哪一個 enum，只在那個 enum 裡找；看不出另一邊的 enum 時，才在「這個定義用到的 enum」裡找，剛好一個符合時用它。找不到或
  *   有歧義時拒絕，請直接寫 enum 值的 ID。型別本身由 bedrock 檢查（enum 的值要有交集）。這是 MCP 寫法的實作細節（24 §1）。
@@ -47,8 +47,11 @@ import { asciiLower, nounTypeFromKeyView, nounTypeKeyView, type StoredListType, 
  *   存檔逐字相同，引用不會默默換成另一個同名的定義（D324：引用存 ID，名稱不是契約）。
  */
 
-/** 這一批要換的一條 Rule 的 `expression`（key 檢視）。 */
-export type PendingExpression = Readonly<{ rule: string; input: unknown; existing: unknown; path: string }>
+/**
+ * 這一批要換的一條 Rule 的 `expression`（key 檢視）。`existing` 是沿用 ID 的來源（同種、同 `key` 的元素）；`owned` 是寫入前的內容，判斷明寫的 `id` 是不是
+ * 這條 Rule 自己的（沒給時同 `existing`）。批次換第二輪時兩者不同：沿用第一輪配發的 ID，明寫的 ID 照寫入前的內容檢查（`batch.ts`）。
+ */
+export type PendingExpression = Readonly<{ rule: string; input: unknown; existing: unknown; owned?: unknown; path: string }>
 
 /** 換好的結果：存放的形式，以及把存放格式的位置換回 key 檢視的位置的函式。 */
 export type ExpressionConversion = Readonly<{ rule: string; expression?: JsonObject; issues: readonly Diagnostic[]; keyPath: (pointer: string) => string }>
@@ -345,6 +348,7 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 		assignedProperties.set(item.rule, propertyList)
 		if (!isRecord(item.input)) continue
 		const existing = ruleDefinitions(item.existing)
+		const owned = Object.hasOwn(item, 'owned') ? ruleDefinitions(item.owned) : existing
 		// 性質（W-03g2，D361）：不在名稱空間裡，ID 是持有者範圍（只和同一條 Rule 的元素對照，由內容檢查做）。
 		if (isRecord(item.input.properties)) {
 			const before = ruleProperties(item.existing)
@@ -376,7 +380,7 @@ export function convertExpressions(pending: readonly PendingExpression[], world:
 				let id: string
 				if (value.id !== undefined) {
 					const written = value.id
-					const own = typeof written === 'string' ? existing.find(element => element.id === written) : undefined
+					const own = typeof written === 'string' ? owned.find(element => element.id === written) : undefined
 					const occupant = typeof written === 'string' && !own ? taken(written) : undefined
 					if (typeof written !== 'string' || !isUuidV7(written)) {
 						issues.push({ code: 'semantic.expression_invalid', path: jsonPointer(at, 'id'), message: `${JSON.stringify(written)} is not an element ID: element IDs are lowercase UUIDv7 (D57); leave id out to have the tool assign one (D134).` })

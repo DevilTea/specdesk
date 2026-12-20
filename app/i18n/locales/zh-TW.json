@@ -825,7 +825,8 @@
     "property": {
       "counterexample": "有一組合法的輸入讓撰寫的性質不成立。",
       "vacuous": "性質的假設永遠不成立，所以這個性質什麼都沒檢查到。",
-      "sampling_incomplete": "性質的抽樣沒有做完，例如第二組輸入全部被捨棄。"
+      "sampling_incomplete": "性質的抽樣沒有做完，例如第二組輸入全部被捨棄。",
+      "follow_up_computed": "性質的 followUp 改了由定義算出的名詞，它不是自由的輸入。請改它的定義讀的名詞。"
     }
   },
   "diagnosticFallback": {

@@ -19,6 +19,7 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  * | `validate` 的診斷，`kind` 是已知矛盾 | 在範圍內的 Feature、Rule、Scenario、Lifecycle 上（見下） | `blocking`（`knownContradiction`）；有效的豁免涵蓋時改列 `advisory`，帶 `waiver` |
  * | `validate` 的診斷，`kind` 是已知矛盾 | 在只因依賴展開才帶進來、由範圍外的 Rule 持有的決策表或公式上（見下，D411、D423） | 同上 |
  * | `validate` 的診斷，`kind` 是未完成、檢查沒有完成 | 同上 | `advisory` |
+ * | 失效的關聯和其他的 `validate` error（B 級） | 在依賴展開帶進來的名詞上，或範圍外的 Rule 持有的展開的決策表、公式、Predicate 的位置上（見下，D486 (3)） | 同下兩列 |
  * | 探索性 assertion 的 FAIL（{@link EXPLORATORY_ASSERTION_CODE}，`kind` 是資訊） | 範圍內的 Lifecycle | `advisory`（`information`） |
  * | `validate` 的其他診斷，`kind` 是資訊 | 同上 | 不列（D276、D296） |
  * | 失效的關聯（{@link DANGLING_LINK_CODES}，error 或 warning） | 同上 | `blocking`（`danglingLink`）和 `unresolved.danglingLinks`（01 §3，D58、D110） |
@@ -34,7 +35,7 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  *   行為投影的 digest，D278）；`define()` 的 warning（未完成）和預算用完（檢查沒有完成）列 `advisory`；模型不合法是 `validate` 的 error，
  *   照 D393 擋。探索性 assertion 的 FAIL 不算矛盾（D265），診斷的種類是資訊，但 P1-25 的驗收要它列進 `advisory`，所以單獨這一種照列，
  *   項目的 `kind` 是 `information`〔推得：D265、D276、D363〕；其他資訊（整合層 lint 的提示，D296）照舊不列。遞移展開的名詞和定義
- *   （D362）只帶內容，持有它們的範圍外 Rule 上的診斷不列（不展開那條 Rule 的其他內容），下兩點除外。
+ *   （D362）只帶內容，持有它們的範圍外 Rule 上的診斷不列（不展開那條 Rule 的其他內容），下三點除外。
  * - **依賴鏈上範圍外的決策表**（18 §2.1〔共識：D411〕；{@link expandedDefinitionPositions}）：只因依賴展開才帶進來、由範圍外的 Rule 持有的決策表，
  *   表上的已知矛盾（位置在那條 Rule 的 `decisionTable` 底下）照範圍內的表列進 `blocking`，有效的豁免涵蓋時改列 `advisory`。只算這張表上的
  *   已知矛盾：表的未完成、檢查沒有完成，和那條 Rule 其他內容（公式、性質、錨點）上的診斷照舊不列〔推得：D411〕。豁免記在錨定那條 Rule 的
@@ -47,6 +48,11 @@ import type { KnownContradiction, WaiverEvaluator } from './waivers'
  *   公式自己的值域主張沒有找到反例、而範圍外展開的 Predicate 抽樣時碰到依賴的公式超出值域時，那筆 `formula.result_out_of_range` 報在 Predicate
  *   的位置（`/expression/predicates/<ID>`，`expression-sampling.ts`），也算，持有那個 Predicate 的 Rule 上的豁免照同樣的規則算；Predicate 位置上的
  *   其他診斷、性質和那條 Rule 沒有展開的公式不列〔推得：D423〕。同一條 Rule 同時持有展開的表和公式時，各個位置都算。
+ * - **展開的定義上的 B 級 error**（18 §2.1〔共識：D486 (3)〕；{@link expandedDefinitionErrorScope}）：依賴展開帶進來的名詞（整個名詞檔案）和範圍外的 Rule 持有的
+ *   展開的決策表、公式、Predicate（它們自己的位置）上的 `validate` error，照範圍內的節點列：失效的關聯（例如 `noun.defined_by_deleted`、`noun.set_of_missing`、
+ *   `expression.reference_deleted`：指到已軟刪除的定義照 D110 擋）是 `danglingLink`，其他 error（例如 `noun.defined_by_type`、循環）是 `validationError`。
+ *   B 級不能豁免（D472），所以這些項目不看留言串。項目屬於持有它的節點（名詞，或持有定義的 Rule），帶 `node`；不屬於節點的診斷（只有 `file`）不會在
+ *   這些位置上（D483 (5)）。已知矛盾、未完成和檢查沒有完成照上兩點。
  * - **留言串**（27 §3，D126；D387、D391、D394）：錨定在 `pinned.resources` 的資源上（例子列的錨點算它的 Scenario）。算進來的有三種
  *   （{@link countsInHandoff}）：在長期分支的內容上開的（`changeSetId` 是 null）、屬於已經 merge、來源的 commit 包含那次 merge 的變更集的（內容在來源上，
  *   D394），以及來源是變更集（預覽）時屬於那個變更集的。屬於被放棄的、或別的還開著的變更集的不算：談的內容不在長期分支上。只看一般的留言串
@@ -167,6 +173,10 @@ export const DANGLING_LINK_CODES: ReadonlySet<string> = new Set([
 	'example.state_missing',
 	'expression.reference_missing',
 	'expression.reference_deleted',
+	'noun.defined_by_missing',
+	'noun.defined_by_deleted',
+	'noun.set_of_missing',
+	'noun.set_of_deleted',
 ])
 
 function compareCodeUnits(a: string, b: string): number {
@@ -202,6 +212,27 @@ export function expandedDefinitionPositions(expansion: Pick<HandoffExpansion, 'n
 		positions.set(definition.holder, (positions.get(definition.holder) ?? new Map()).set(at.path, at))
 	}
 	return new Map([...positions].sort(([a], [b]) => compareCodeUnits(a, b)).map(([holder, at]) => [holder, [...at.values()].sort((a, b) => compareCodeUnits(a.path, b.path))]))
+}
+
+/**
+ * 依賴展開帶進來的定義上要算 B 級 error 的範圍（D486 (3)）：範圍外的名詞 → null（整個名詞檔案都算）；範圍外的 Rule 持有的決策表、公式、
+ * Predicate → 那條 Rule 檔案裡它們自己的位置（不限診斷碼）。
+ */
+export function expandedDefinitionErrorScope(expansion: Pick<HandoffExpansion, 'nodes' | 'definitions'>): ReadonlyMap<string, readonly string[] | null> {
+	const inScope = new Set(expansion.nodes.map(node => node.id))
+	const scope = new Map<string, Set<string> | null>()
+	for (const definition of expansion.definitions) {
+		if (definition.kind === 'noun') {
+			if (!inScope.has(definition.id)) scope.set(definition.id, null)
+			continue
+		}
+		if (definition.holder === undefined || inScope.has(definition.holder)) continue
+		const path = definition.kind === 'decisionTable' ? DECISION_TABLE_PATH : definitionPath(definition.kind, definition.id)
+		const paths = scope.get(definition.holder)
+		if (paths === null) continue
+		scope.set(definition.holder, (paths ?? new Set()).add(path))
+	}
+	return new Map([...scope].map(([node, paths]) => [node, paths === null ? null : [...paths].sort(compareCodeUnits)]))
 }
 
 /** 持有依賴鏈上範圍外的決策表、公式或 Predicate 的 Rule 的 ID，依字碼排序（{@link expandedDefinitionPositions}）。 */
@@ -305,6 +336,13 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 	// 依賴鏈上範圍外的決策表（D411）和公式（D423）：持有它的 Rule 上只算記錄了這些位置上的豁免的留言串（見檔頭）。
 	const positions = expandedDefinitionPositions(input.expansion)
 	const onExpanded = (node: string, path: string, code: string): boolean => positions.get(node)?.some(at => (path === at.path || path.startsWith(`${at.path}/`)) && (at.code === undefined || at.code === code)) === true
+	// 展開的定義上的 B 級 error（D486 (3)）：名詞整個算，範圍外的 Rule 只算展開的定義自己的位置。
+	const errorScope = expandedDefinitionErrorScope(input.expansion)
+	const onExpandedDefinition = (node: string, path: string): boolean => {
+		if (!errorScope.has(node)) return false
+		const paths = errorScope.get(node)
+		return paths === null || paths!.some(at => path === at || path.startsWith(`${at}/`))
+	}
 	const expandedContradictions = input.diagnostics.flatMap(diagnostic => diagnostic.kind === 'knownContradiction' && diagnostic.node !== undefined && onExpanded(diagnostic.node, diagnostic.path, diagnostic.code) ? [{ code: diagnostic.code, node: diagnostic.node, path: diagnostic.path }] : [])
 	const waivesExpanded = (thread: HandoffThread): boolean => {
 		const binding = thread.decision?.binding
@@ -339,7 +377,8 @@ export function computeHandoffReadiness(input: ReadinessInput): HandoffReadiness
 		if (!inScope.has(diagnostic.node)) {
 			// 依賴鏈上範圍外的決策表和公式：只算它們自己位置上的已知矛盾（D411、D423）。
 			if (diagnostic.kind === 'knownContradiction' && onExpanded(diagnostic.node, diagnostic.path, diagnostic.code)) classify(diagnostic.kind, { finding, message: diagnostic.message, ...extra })
-			continue
+			// 展開的名詞和定義上的失效關聯、B 級 error（D486 (3)）：照下面範圍內的規則。
+			if (diagnostic.kind !== undefined || !onExpandedDefinition(diagnostic.node, diagnostic.path)) continue
 		}
 		if (DANGLING_LINK_CODES.has(diagnostic.code) && diagnostic.level !== 'advisory') {
 			if (!once('danglingLink', diagnostic.code, diagnostic.node, diagnostic.path, diagnostic.target, diagnostic.message)) continue

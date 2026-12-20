@@ -825,7 +825,8 @@
     "property": {
       "counterexample": "Some valid inputs make an authored property false.",
       "vacuous": "A property's assumption never holds, so the property checks nothing.",
-      "sampling_incomplete": "Sampling a property did not finish, for example because every second input was discarded."
+      "sampling_incomplete": "Sampling a property did not finish, for example because every second input was discarded.",
+      "follow_up_computed": "A property's followUp changes a noun computed by definedBy, which is not a free input. Change the nouns its definition reads instead."
     }
   },
   "diagnosticFallback": {

@@ -230,13 +230,13 @@ async function evaluateDefinitionsInIndex(index: DerivedIndex, input: Evaluation
 	// 試算要的名詞：公式和 Predicate 的閉包，加上決策表直接讀的名詞；其他名詞是多給的，照 W-03d 拒絕。
 	if (tableIds.length > 0) {
 		const closure = closureOf(world, [...ids, ...columnDefinitions])
-		const allowed = new Set([...closure.nouns, ...closure.outputs, ...nounColumns])
+		const allowed = new Set([...[...closure.nouns].filter(id => !closure.typeOnly.has(id)), ...closure.outputs, ...nounColumns])
 		const extra = Object.keys(inputs).filter(id => !allowed.has(id))
 		if (extra.length > 0) return { results: [], diagnostics: extra.map(id => ({ code: 'expression.input_unexpected', path: `/${id}`, message: `${id} is not a noun these formulas, predicates and decision tables read.` })), claim: EVALUATION_CLAIM }
 	}
 	const pick = (definitions: readonly string[]) => {
 		const closure = closureOf(world, definitions)
-		return tableIds.length === 0 ? inputs : Object.fromEntries(Object.entries(inputs).filter(([id]) => closure.nouns.has(id) || closure.outputs.has(id)))
+		return tableIds.length === 0 ? inputs : Object.fromEntries(Object.entries(inputs).filter(([id]) => (closure.nouns.has(id) && !closure.typeOnly.has(id)) || closure.outputs.has(id)))
 	}
 	const outcome = ids.length > 0 ? evaluateDefinitions(world, ids, pick(ids), { comparisons: input.comparisons === true }) : { ok: true as const, results: new Map<string, EvaluationValue>() }
 	if (!outcome.ok) return { results: [], diagnostics: outcome.diagnostics, claim: EVALUATION_CLAIM }

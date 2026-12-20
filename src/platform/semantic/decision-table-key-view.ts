@@ -46,8 +46,11 @@ import { decisionScalar, nounTypeFromKeyView, nounTypeKeyView, type DecisionScal
 /** 同步讀 Lifecycle 的模型（批次寫入和讀取先載入）。 */
 export type LifecycleModelLookup = (id: string) => LifecycleModel | undefined
 
-/** 這一批要換的一條 Rule 的 `decisionTable`（key 檢視）。`anchors` 是這條 Rule 整批套用之後的錨點（存放的形式）。 */
-export type PendingDecisionTable = Readonly<{ rule: string; input: unknown; existing: unknown; path: string; anchors: unknown }>
+/**
+ * 這一批要換的一條 Rule 的 `decisionTable`（key 檢視）。`anchors` 是這條 Rule 整批套用之後的錨點（存放的形式）。`existing` 是沿用 ID 的來源；`owned` 是寫入前的
+ * 表，判斷明寫的表和輸出的 ID 是不是這張表自己的（沒給時同 `existing`，見 {@link PendingExpression} 的同名欄位）。
+ */
+export type PendingDecisionTable = Readonly<{ rule: string; input: unknown; existing: unknown; owned?: unknown; path: string; anchors: unknown }>
 
 export type DecisionTableConversion = Readonly<{ rule: string; table?: unknown; issues: readonly Diagnostic[]; keyPath: (pointer: string) => string }>
 
@@ -147,7 +150,8 @@ export function convertDecisionTables(pending: readonly PendingDecisionTable[], 
 		for (const [field, value] of Object.entries(input)) if (!['id', 'inputs', 'outputs', 'deny', 'rules', 'infeasible', 'guards'].includes(field)) table[field] = value
 
 		// ---- 表的 ID：Workspace 的唯一範圍。----
-		const ownIds = new Set<string>([existing?.id, ...(Array.isArray(existing?.outputs) ? existing.outputs.map(output => isRecord(output) ? output.id : undefined) : [])].filter((id): id is string => typeof id === 'string'))
+		const before = Object.hasOwn(item, 'owned') ? (isRecord(item.owned) ? item.owned : undefined) : existing
+		const ownIds = new Set<string>([before?.id, ...(Array.isArray(before?.outputs) ? before.outputs.map(output => isRecord(output) ? output.id : undefined) : [])].filter((id): id is string => typeof id === 'string'))
 		const workspaceId = (written: unknown, fallback: string | undefined, path: string): string => {
 			if (written === undefined) return fallback ?? newId()
 			if (typeof written !== 'string' || !isUuidV7(written)) {

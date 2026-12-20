@@ -13,7 +13,7 @@ import { closureOf, prepareEvaluation, type CompiledReplacement, type CompileLim
 import type { ExpressionWorld, WorldDecisionTable } from './expression-world'
 import type { InvariantAnchor, InvariantAnchorIndex } from './invariant-anchors'
 import { definedByOf } from './defined-by'
-import { definitionGraph } from './definition-graph'
+import { definitionGraph, graphNodeName } from './definition-graph'
 import type { LifecycleModel, LifecycleStateRef } from './lifecycle-model'
 import { compiledNamesToIds, isRichType, richValueProblem, sameRichValue, type StoredScalarType } from './noun-type'
 import { exampleTargetKey, type ExampleCheckResult, type ExampleRowTargets, type ExampleTargetCheck } from './example-targets'
@@ -271,7 +271,13 @@ function resolveColumn(column: StoredExampleColumn, info: ExampleColumnInfo, fie
 				return false
 			}
 			if (field === 'expects' && !definitionGraph(world).computed(target)) {
-				add('error', 'example.column_kind', path, `The expected column reads the noun ${target}, whose definedBy does not resolve to a formula, predicate or decision table output of the same type, or is in a dependency cycle (the noun's own diagnostics say which), so it cannot be computed (D468, D485).`, target)
+				const resolved = definitionGraph(world).resolution(target)
+				const why = resolved?.status === 'untyped'
+					? `its definedBy names the ${resolved.kind === 'output' ? 'decision table output' : resolved.kind} ${resolved.target}, whose type does not resolve (the diagnostics of that definition say why)`
+					: resolved?.status === 'ok'
+						? 'its definedBy is on a dependency cycle (semantic.dependency_cycle on the noun)'
+						: `its definedBy does not resolve to a formula, predicate or decision table output of the same type (${resolved ? `noun.defined_by_${resolved.status}` : 'noun.defined_by_missing'} on the noun)`
+				add('error', 'example.column_kind', path, `The expected column reads the noun ${target}, which cannot be computed: ${why} (D468, D485).`, target)
 				return false
 			}
 			if (noun.deleted) add('warning', 'example.column_deleted', path, `The column reads the noun ${target}, which is deleted (D110).`, target)
@@ -676,12 +682,16 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			for (const [key, definition] of trace.thresholds) (direct.has(definition) ? own : upstream).push(key)
 			return { direct: own, upstream, attempted: trace.attempted }
 		}
-		const evaluate = (id: string): Promise<DefinitionResult> => {
-			if (evaluating.has(id)) return Promise.resolve({ failed: 'depends on itself (a dependency cycle; validate reports it, D468)' })
-			let found = values.get(id)
+		/**
+		 * 一個定義在路徑的第 `moment` 步的值（D468：讀決策表輸出的定義，值跟著那張表在那一步的決定；不讀輸出的定義每一步都一樣）。預期欄、invariant 讀最後一步。
+		 */
+		const evaluate = (id: string, moment: number = finalCount): Promise<DefinitionResult> => {
+			const key = `${id}\u0000${moment}`
+			if (evaluating.has(key)) return Promise.resolve({ failed: 'depends on itself (a dependency cycle; validate reports it, D468)' })
+			let found = values.get(key)
 			if (!found) {
-				evaluating.add(id)
-				values.set(id, found = evaluateOnce(id).finally(() => evaluating.delete(id)))
+				evaluating.add(key)
+				values.set(key, found = evaluateOnce(id, moment).finally(() => evaluating.delete(key)))
 			}
 			return found
 		}
@@ -689,29 +699,32 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		 * 一個輸入名詞的值（D468）：由定義算出的名詞照它的定義算（指到決策表的輸出時照那張表決定），其他名詞是這一列給的值。值照名詞的 JSON Schema 寫（求值的輸入）。
 		 */
 		type InputValue = Readonly<{ value: unknown } | { missing: readonly string[] } | { failed: string; incomplete?: true }>
-		const nounInput = async (nounId: string): Promise<InputValue> => {
+		const nounInput = async (nounId: string, moment: number): Promise<InputValue> => {
 			const definition = graph.computed(nounId)
 			const noun = world.noun(nounId)
+			// 名詞的 `definedBy` 在循環上（D468）：它不是這一列給的值，指出循環，不說它不是輸入欄。
+			const cycle = definition ? undefined : graph.cycles.find(found => found.nodes.some(node => node.kind === 'noun' && node.id === nounId))
+			if (cycle) return { failed: `the noun ${world.keyOf(nounId) ?? nounId} is on a dependency cycle (${[...cycle.nodes, cycle.nodes[0]!].map(node => graphNodeName(world, node)).join(' → ')}); validate reports it (D468)` }
 			if (!definition || !noun?.type) {
 				const value = inputs.get(nounId)
 				return value === undefined ? { missing: [nounId] } : { value }
 			}
 			const shown = world.keyOf(nounId) ?? nounId
 			if (definition.kind === 'output') {
-				const decided = await outputInput(definition.target)
+				const decided = await outputInput(definition.target, moment)
 				return 'stored' in decided ? { value: storedToSchemaValue(decided.stored, noun.type, world.universe) } : decided
 			}
-			const result = await evaluate(definition.target)
+			const result = await evaluate(definition.target, moment)
 			if (result.missing) return { missing: result.missing }
 			if (result.failed !== undefined) return { failed: `the noun ${shown} is computed by ${world.keyOf(definition.target) ?? definition.target}, which ${result.failed}`, ...(result.incomplete ? { incomplete: true as const } : {}) }
 			if (result.value?.status !== 'value') return { failed: `the noun ${shown} is computed by ${world.keyOf(definition.target) ?? definition.target}, which fails (${result.value?.status === 'failed' ? `${result.value.code}: ${result.value.message}` : 'no value'})`, ...(result.value?.status === 'failed' && result.value.code === 'EVALUATION_LIMIT' ? { incomplete: true as const } : {}) }
 			return { value: result.value.value }
 		}
-		/** 決策表輸出的值（D468）：照那張表在這一列（路徑走完時）的決定；值是存放的寫法（enum 是 ID）。 */
-		const outputInput = async (outputId: string): Promise<Readonly<{ stored: unknown } | { missing: readonly string[] } | { failed: string; incomplete?: true }>> => {
+		/** 決策表輸出的值（D468）：照那張表在這一列、路徑第 `moment` 步的決定（下游在哪一步讀，就用那一步的快照）；值是存放的寫法（enum 是 ID）。 */
+		const outputInput = async (outputId: string, moment: number): Promise<Readonly<{ stored: unknown } | { missing: readonly string[] } | { failed: string; incomplete?: true }>> => {
 			const output = worldOutputs(world).get(outputId)
 			if (!output) return { failed: `the decision table output ${outputId} does not resolve` }
-			const outcome = await decide(output.table, finalCount)
+			const outcome = await decide(output.table, moment)
 			const name = `${output.table.key}.${output.key}`
 			switch (outcome.status) {
 				case 'decided': {
@@ -725,7 +738,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				default: return { failed: `the rules of the decision table ${output.table.key} that match this row disagree, so ${name} has no single answer` }
 			}
 		}
-		const evaluateOnce = async (id: string): Promise<DefinitionResult> => {
+		const evaluateOnce = async (id: string, moment: number): Promise<DefinitionResult> => {
 			const ready = preparedOf(id)
 			let result: DefinitionResult
 			if (!ready.ok) {
@@ -738,13 +751,13 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				const missing: string[] = []
 				let failure: Extract<InputValue, { failed: string }> | undefined
 				for (const noun of ready.nouns) {
-					const value = await nounInput(noun)
+					const value = await nounInput(noun, moment)
 					if ('value' in value) given[noun] = value.value
 					else if ('missing' in value) missing.push(...value.missing)
 					else failure ??= value
 				}
 				for (const output of ready.outputs) {
-					const value = await outputInput(output)
+					const value = await outputInput(output, moment)
 					const type = worldOutputs(world).get(output)?.type
 					if ('stored' in value) given[output] = type ? storedToSchemaValue(value.stored, type, world.universe) : value.stored
 					else if ('missing' in value) missing.push(...value.missing)
@@ -760,7 +773,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					// 超過 bedrock 的上限（例如 list 的項目數超過 `maxListItems`，`expression.evaluation_limit`）是檢查沒有完成，不是未完成（11 §7.4）。
 					result = outcome.ok ? { value: outcome.results.get(id)! } : { failed: outcome.diagnostics.map(item => item.message).join('; '), ...(outcome.diagnostics.some(item => LIMIT_CODES.includes(item.code)) ? { incomplete: true as const } : {}) }
 					if (collect && outcome.ok) for (const record of outcome.comparisons ?? []) comparisons.push({ definition: record.definition, path: record.path, ...(record.item === undefined ? {} : { item: record.item }), left: record.left, right: record.right })
-					if (collect) {
+					if (collect && (moment === finalCount || !traces.has(id))) {
 						// 命中、經過的只算實際讀到值的定義（`if` 沒走到的一邊不算）；中途失敗時還沒算到的算求不出值。
 						const trace = traceFrom(id, outcome, () => definitionKeysOf(id))
 						traces.set(id, trace)
@@ -769,7 +782,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					}
 				}
 			}
-			settled.set(id, result)
+			if (moment === finalCount || !settled.has(id)) settled.set(id, result)
 			return result
 		}
 		const nounNames = (ids: readonly string[]) => ids.map(id => world.keyOf(id) ?? id).join(', ')
@@ -781,7 +794,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			let found = decisions.get(key)
 			if (!found) {
 				deciding.add(key)
-				decisions.set(key, found = match(table, snapshotAt(moment)).finally(() => deciding.delete(key)))
+				decisions.set(key, found = match(table, moment).finally(() => deciding.delete(key)))
 			}
 			return found
 		}
@@ -789,8 +802,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 		 * match 經過的主張目標（D455 第 (1) 點，只在收集時）：決定結果的分支和表的公式、Predicate 欄的計算；沒有做完（缺輸入、求不出）時，不知道會落在哪個分支，算表的
 		 * 每個分支和沒有求值的欄的定義。缺口、落在不可能的組合時確定沒有分支決定，不算分支。
 		 */
-		const match = async (table: WorldDecisionTable, snapshot: readonly LifecycleStateRef[] | undefined): Promise<TableOutcome> => {
-			const outcome = await matchRaw(table, snapshot)
+		const match = async (table: WorldDecisionTable, moment: number): Promise<TableOutcome> => {
+			const outcome = await matchRaw(table, moment)
 			if (!collect) return outcome
 			const unfinished = outcome.status === 'missing' || outcome.status === 'failed'
 			const direct = new Set<string>()
@@ -808,7 +821,8 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 			for (const key of direct) hits.add(key)
 			return { ...outcome, targets: { direct: [...direct], upstream: [...upstream], attempted: [...attempted] } }
 		}
-		const matchRaw = async (table: WorldDecisionTable, snapshot: readonly LifecycleStateRef[] | undefined): Promise<TableOutcome> => {
+		const matchRaw = async (table: WorldDecisionTable, moment: number): Promise<TableOutcome> => {
+			const snapshot = snapshotAt(moment)
 			const check = await compiled(table)
 			if (!check.compiled) {
 				const reason = uncompiledReason(check.findings)
@@ -822,7 +836,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				let value: unknown
 				if (column.kind === 'noun' || column.kind === 'output') {
 					// 由定義算出的名詞照它的定義算，另一張表的輸出照那張表決定（D468；每張表各自檢查）。
-					const computed = column.kind === 'noun' ? await nounInput(column.target) : await outputInput(column.target)
+					const computed = column.kind === 'noun' ? await nounInput(column.target, moment) : await outputInput(column.target, moment)
 					if ('failed' in computed) return { status: 'failed', reason: `the column ${column.display}: ${computed.failed}`, ...(computed.incomplete ? { incomplete: true as const } : {}) }
 					if ('missing' in computed) {
 						if (column.kind === 'noun' && !graph.computed(column.target)) missing.push(column.display)
@@ -837,7 +851,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 					else value = rowStates.get(stateKey(column.target, member))
 				}
 				else {
-					const result = await evaluate(column.target)
+					const result = await evaluate(column.target, moment)
 					if (result.value?.status === 'failed') {
 						if (result.value.code === 'RESULT_OUT_OF_RANGE') return { status: 'failed', reason: result.value.message, outOfRange: { definition: result.value.definition ?? column.target, message: result.value.message } }
 						return { status: 'failed', reason: `the ${column.kind} ${column.display} that the column reads fails (${result.value.code}: ${result.value.message})`, ...(result.value.code === 'EVALUATION_LIMIT' ? { incomplete: true as const } : {}) }
@@ -983,7 +997,7 @@ async function consistency(data: JsonObject, examples: StoredExamples, columns: 
 				tableResults.push({ table: table.key, status: 'infeasible', code: 'example.infeasible' })
 				continue
 			}
-			const moments = eventPath && tableReadsLifecycle(table, eventPath.lifecycleId) ? Array.from({ length: finalCount + 1 }, (_, index) => index) : [finalCount]
+			const moments = eventPath && tableReadsLifecycle(table, eventPath.lifecycleId, world) ? Array.from({ length: finalCount + 1 }, (_, index) => index) : [finalCount]
 			let shown: { table: string; status: ExampleResultStatus; code?: string } = { table: table.key, status: 'consistent' }
 			for (const moment of moments) {
 				const outcome = await decide(table, moment)
@@ -1133,13 +1147,12 @@ function scopeOfInvariants(data: JsonObject, eventPath: EventPath | undefined, p
 }
 /**
  * 一個世界裡的決策表索引（每個世界建一次；實際上已刪除的 Rule 的表不算）。`direct` 依名詞或 Lifecycle 查；公式、Predicate 的欄依閉包讀的名詞查（`byNoun`；
- * 閉包不讀名詞的不算：列沒有給它任何值），一個 Scenario 只看自己的名詞碰到的項目，不掃整個世界。`closures` 是欄的公式、Predicate 讀的名詞（解析不到時
- * undefined）。`guards` 依 Lifecycle 和事件查路徑上的 guard。
+ * 閉包不讀名詞的不算：列沒有給它任何值），一個 Scenario 只看自己的名詞碰到的項目，不掃整個世界（閉包讀的名詞由 `closureReads` 快取）。`guards` 依 Lifecycle 和
+ * 事件查路徑上的 guard。
  */
 type TableIndex = Readonly<{
 	direct: ReadonlyMap<string, readonly WorldDecisionTable[]>
 	byNoun: ReadonlyMap<string, readonly Readonly<{ nouns: readonly string[]; tables: readonly WorldDecisionTable[] }>[]>
-	closures: ReadonlyMap<string, Readonly<{ nouns: readonly string[]; outputs: readonly string[] }> | undefined>
 	/** 讀由定義算出的名詞、決策表的輸出的表（D468）：給齊與否要沿依賴看。 */
 	computed: readonly WorldDecisionTable[]
 	guards: ReadonlyMap<string, readonly GuardEntry[]>
@@ -1174,17 +1187,12 @@ function tableIndex(world: ExpressionWorld): TableIndex {
 		}
 	}
 	const byNoun = new Map<string, Readonly<{ nouns: readonly string[]; tables: readonly WorldDecisionTable[] }>[]>()
-	const closures = new Map<string, Readonly<{ nouns: readonly string[]; outputs: readonly string[] }> | undefined>()
 	for (const [definition, tables] of viaDefinition) {
-		const closure = closureOf(world, [definition])
-		if (closure.problems.length > 0) {
-			closures.set(definition, undefined)
-			continue
-		}
-		const nouns = [...closure.nouns]
-		closures.set(definition, { nouns, outputs: [...closure.outputs] })
+		const read = closureReads(world, definition)
+		if (!read) continue
+		const nouns = read.nouns
 		for (const noun of nouns) byNoun.set(noun, [...(byNoun.get(noun) ?? []), { nouns, tables }])
-		if (closure.outputs.size > 0 || nouns.some(noun => definedByOf(world.noun(noun)?.data))) for (const table of tables) computed.add(table)
+		if (read.outputs.length > 0 || nouns.some(noun => definedByOf(world.noun(noun)?.data))) for (const table of tables) computed.add(table)
 	}
 	// 路徑上的 guard：條件事件的 condition 錨點和那條 Rule 的決策表的 guard（實際上已刪除的 Rule 不算）。
 	const guards = new Map<string, GuardEntry[]>()
@@ -1205,7 +1213,7 @@ function tableIndex(world: ExpressionWorld): TableIndex {
 			}
 		}
 	}
-	const index: TableIndex = { direct, byNoun, closures, computed: [...computed], guards }
+	const index: TableIndex = { direct, byNoun, computed: [...computed], guards }
 	tableIndexes.set(world, index)
 	return index
 }
@@ -1257,9 +1265,16 @@ export function exampleInputTables(examples: StoredExamples, world: ExpressionWo
 		const output = worldOutputs(world).get(id)
 		return output !== undefined && allGiven(output.table)
 	}
+	/** 正在看的定義（循環上的名詞不代換、閉包會讀回自己：不算給了，循環由依賴圖報）。 */
+	const visitingDefinitions = new Set<string>()
 	const closureGiven = (definition: string): boolean => {
-		const read = index.closures.has(definition) ? index.closures.get(definition) : closureReads(world, definition)
-		return read !== undefined && read.nouns.every(nounGiven) && read.outputs.every(outputGiven)
+		if (visitingDefinitions.has(definition)) return false
+		const read = closureReads(world, definition)
+		if (read === undefined) return false
+		visitingDefinitions.add(definition)
+		const result = read.nouns.every(nounGiven) && read.outputs.every(outputGiven)
+		visitingDefinitions.delete(definition)
+		return result
 	}
 	const nounGiven = (noun: string): boolean => {
 		const definition = graph.computed(noun)
@@ -1277,14 +1292,51 @@ export function exampleInputTables(examples: StoredExamples, world: ExpressionWo
 	return [...found].filter(table => !table.deleted && !world.ruleDeleted(table.rule) && allGiven(table))
 }
 
-/** 一個定義的閉包讀的名詞和決策表輸出（解析不到時是 undefined）。 */
-function closureReads(world: ExpressionWorld, definition: string): Readonly<{ nouns: readonly string[]; outputs: readonly string[] }> | undefined {
+type ClosureReads = Readonly<{ nouns: readonly string[]; outputs: readonly string[] }>
+const closureReadCache = new WeakMap<ExpressionWorld, Map<string, ClosureReads | null>>()
+
+/**
+ * 一個定義的閉包讀值的名詞和決策表輸出（解析不到時是 undefined；每個世界、每個定義算一次）。只當公式型別（`{ noun }`）的名詞不算：它的值沒有被讀（D468），
+ * 而 D485 教的 `type: { noun: <由這個公式算出的名詞> }` 算進來會讓公式讀回自己。
+ */
+function closureReads(world: ExpressionWorld, definition: string): ClosureReads | undefined {
+	let cache = closureReadCache.get(world)
+	if (!cache) closureReadCache.set(world, cache = new Map())
+	const known = cache.get(definition)
+	if (known !== undefined) return known ?? undefined
 	const closure = closureOf(world, [definition])
-	return closure.problems.length > 0 ? undefined : { nouns: [...closure.nouns], outputs: [...closure.outputs] }
+	const found = closure.problems.length > 0 ? null : { nouns: [...closure.nouns].filter(noun => !closure.typeOnly.has(noun)), outputs: [...closure.outputs] }
+	cache.set(definition, found)
+	return found ?? undefined
 }
 
-function tableReadsLifecycle(table: WorldDecisionTable, lifecycleId: string): boolean {
-	return tableInputs(table).some(column => column.source.lifecycleId === lifecycleId)
+/**
+ * 一張表的輸入會不會跟著 Lifecycle 的狀態變：直接有那份 Lifecycle 的欄，或沿決策表的輸出、由定義算出的名詞（D468）讀到有那份 Lifecycle 的欄的上游表。
+ */
+function tableReadsLifecycle(table: WorldDecisionTable, lifecycleId: string, world: ExpressionWorld, seen = new Set<string>()): boolean {
+	if (seen.has(table.id)) return false
+	seen.add(table.id)
+	const graph = definitionGraph(world)
+	const outputs = worldOutputs(world)
+	const upstream = (output: string) => {
+		const held = outputs.get(output)?.table
+		return held !== undefined && tableReadsLifecycle(held, lifecycleId, world, seen)
+	}
+	const viaDefinition = (definition: string) => (closureReads(world, definition)?.outputs ?? []).some(upstream) || (closureReads(world, definition)?.nouns ?? []).some(viaNoun)
+	const viaNoun = (noun: string): boolean => {
+		const computed = graph.computed(noun)
+		if (!computed || seen.has(`noun:${noun}`)) return false
+		seen.add(`noun:${noun}`)
+		return computed.kind === 'output' ? upstream(computed.target) : viaDefinition(computed.target)
+	}
+	return tableInputs(table).some((column) => {
+		const source = column.source
+		if (source.lifecycleId === lifecycleId) return true
+		if (typeof source.output === 'string') return upstream(source.output)
+		if (typeof source.noun === 'string') return viaNoun(source.noun)
+		const definition = typeof source.formula === 'string' ? source.formula : typeof source.predicate === 'string' ? source.predicate : undefined
+		return definition !== undefined && viaDefinition(definition)
+	})
 }
 
 /** 路徑上每個有 guard 的條件事件：guard 所在的表、輸出和值（實際上已刪除的 Rule 不算；索引每個世界建一次）。 */

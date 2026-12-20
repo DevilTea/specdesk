@@ -941,6 +941,25 @@ describe('row results for the tables a row gives every input of (review round 2:
 		expect(row.tables).toEqual([{ table: 'gate', status: 'infeasible', code: 'example.infeasible' }])
 	})
 
+	it('reads an upstream table output at the guard\'s step: the guard on a path sees the output decided from the state at that step, not at the end (D468)', async () => {
+		// stage 讀 twice 的狀態；gate 讀 stage 的輸出，guard 在 first 上。路徑只走 first：那一步之前在 start，stage 說還沒開始，gate 產生 first。
+		// 用路徑走完的狀態（middle）算 stage 的話，gate 不產生 first，會報錯的 example.mismatch。
+		const { engine, ids } = await workspace([
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:twice', data: keyViewOf(TWICE) },
+			{ op: 'create', kind: 'rule', alias: 'tmp:stage', data: { parent: 'tmp:order', statement: '看走到哪裡。', decisionTable: { key: 'stage', inputs: [{ lifecycleId: 'tmp:twice' }], outputs: [{ key: 'started', type: { type: 'boolean' } }], hitPolicy: 'first',
+				rules: [{ key: 'notYet', when: { twice: 'start' }, then: { started: false } }, { key: 'otherwise', then: { started: true } }] } } },
+			{ op: 'create', kind: 'rule', alias: 'tmp:gate', data: { parent: 'tmp:order', statement: '還沒開始才能走第一步。', anchors: [{ lifecycleId: 'tmp:twice', event: 'first', kind: 'condition' }],
+				decisionTable: { key: 'gate', inputs: ['stage.started'], outputs: [{ key: 'ok', type: { type: 'boolean' } }], hitPolicy: 'first', rules: [{ key: 'fresh', when: { 'stage.started': false }, then: { ok: true } }, { key: 'otherwise', then: { ok: false } }],
+					guards: [{ event: 'first', output: 'ok', values: [true] }] } } },
+			scenario({ eventPath: { lifecycleId: 'tmp:twice', events: ['first'] }, demonstrates: ['tmp:gate'], examples: { inputs: ['paymentMethod'], expects: ['stage.started'], rows: [{ source: 'requirement', values: { paymentMethod: 'card' }, expect: { 'stage.started': true } }] } }),
+		])
+		expect(brief((await validate(engine)).filter(item => item.node === ids['tmp:s']))).toEqual([])
+		const row = (await readSemanticNodeById(engine, ids['tmp:s']!)).view!.examples!.rows![0]!
+		expect(row.guards.map(guard => [guard.event, guard.status])).toEqual([['first', 'consistent']])
+		// 預期欄照路徑走完的狀態（middle）：stage 說已經開始。
+		expect(row.expects.map(item => [item.display, item.actual, item.status])).toEqual([['stage.started', true, 'consistent']])
+	})
+
 	it('gives no rows, and the reason, when a value check fails validate, the Scenario is deleted or has no examples (the same checks as validate)', async () => {
 		const { engine, ids, later } = await workspace([scenario({ examples: { inputs: ['paymentAmount'], expects: [], rows: [{ source: 'requirement', values: { paymentAmount: '30000' }, expect: {} }] } }), scenario({ title: '沒有例子表' }, 'tmp:plain')])
 		const noun = ids['tmp:paymentAmount']!
