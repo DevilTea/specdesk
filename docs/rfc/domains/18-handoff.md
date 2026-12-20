@@ -72,6 +72,7 @@ ImplementationContext
   - `stories[]: { ref, title, actor, goal, value, motivates[], uri }`：動機 Story 的摘要〔推得：D156〕。
   - `decisions[]` 的每一筆另外帶 `recordedAt` 和 `changeSetId`〔推得：D76〕。列的是算進交接的留言串記錄的 Decision：長期分支內容上的、已經 merge 而且來源包含那次 merge 的變更集的，以及來源變更集自己的；被放棄的、別的還開著的變更集的不列〔共識：D391、D394〕。
   - `readiness.blocking[]`、`advisory[]` 的每一筆是 `{ kind, finding { code, node, path }, message, target?, thread? }`，`kind` 是 11 §7.4 的四種，加上「開著的阻擋性留言串」和「失效的關聯」〔推得：D265、D126、D110〕，以及「merge 本來就會擋的其他 validate error」（`validationError`）〔共識：D393〕。
+    - 現況〔實作：#288〕：`finding` 照 D483 (5) 是 `{ code, path, node?, file? }`。屬於節點的項目帶 `node`；不屬於節點的項目帶 `file`、不帶 `node`，和 validate 對非節點檔案的診斷同一個慣例，現在只有 Workspace 設定讀不到或不合法的提醒 `handoff.settings_unreadable`（`file` 是 `workspace.json`，D483 (4)）。豁免綁節點，沒有 `node` 的項目不查豁免。Workbench 的準備度面板沒有 `node` 時顯示檔名。
     - 2026-12-18 由 D472 修訂：`readiness` 照問題的級別列（[21](../cross-cutting/21-relations.md) §4「問題的分級」）：B、C（沒有豁免的）、F 是 `blocking`，D 是 `advisory`，E 照 Workspace 設定，資訊不列；正規化提示和探索性 assertion 的 FAIL 兩種例外照舊列 `advisory`（D277、D402）〔共識：D472〕。
       - 現況〔實作：#288〕：E 照來源 commit 上的 `handoff.blockingCoverageGaps`（[20](../cross-cutting/20-storage-identity.md) §2 的現況）；列了 `exampleTargets` 時，D455 的目標缺口（哪些結果算缺口照 D482 (2)）以 `coverage.example_target` 列在 `blocking`，位置是目標在 Rule 裡的位置，沒列時不出現。
   - `unresolved` 另外有 `validation[]`：範圍內節點上不屬於四種診斷、也不是失效關聯的 validate error（引用的目標存在但種類不對、內容不合 schema 等），和 `readiness.blocking` 裡 `validationError` 的那幾筆相同，有目標的帶 `target`；`warning` 不列〔共識：D393〕。失效的關聯只算目標不存在或已經軟刪除的〔推得：D58、D110、D393〕。

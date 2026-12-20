@@ -55,7 +55,7 @@
 - 渲染證據是衍生資料，不進 Git（D61）；快取放在服務的資料目錄，每個專案一個子目錄（D134）。
 - `workspace.json` 的 Workspace 設定也包括分支政策（D83）、能否核准自己的變更（D23）和核准規則（D124）。
 - 覆蓋缺口擋不擋 G2 的設定〔共識：D472〕：每一種覆蓋缺口（測試依據、UI 需求、UI 的結果和狀態、D455 的目標、其他 Locale、正式證據過期）都可以設定成擋 G2，預設不擋；設定的名稱和形狀實作時定。
-  - 現況〔實作：#288〕（名稱和形狀照 D482 (1)，讀的位置照 D482 (3)）：`handoff.blockingCoverageGaps`，選填的清單，值是 `testBasis`（測試依據）、`uiRequirements`、`uiOutcomes`、`exampleTargets`（D455 的目標）、`otherLocales`、`staleEvidence`，不能重複，沒寫時都不擋；`update` 照 `branches`、`approvals` 整個欄位取代。交接讀它的來源 commit 上的設定。第 1 階段查得出來的只有 `testBasis`（`coverage.no_evidence`）和 `exampleTargets`（`coverage.example_target`：目標沒有預期相符的列命中），其他種類跟著各自的模組。來源上的 Workspace 設定讀不到或不合法時，覆蓋缺口照預設不擋 G2，`readiness.advisory` 多一項 `handoff.settings_unreadable`（種類是檢查沒有完成，`finding.node` 是 `workspace.json`）；不合法的設定本身由 validate 擋 merge（D483 (4)）。
+  - 現況〔實作：#288〕（名稱和形狀照 D482 (1)，讀的位置照 D482 (3)）：`handoff.blockingCoverageGaps`，選填的清單，值是 `testBasis`（測試依據）、`uiRequirements`、`uiOutcomes`、`exampleTargets`（D455 的目標）、`otherLocales`、`staleEvidence`，不能重複，沒寫時都不擋；`update` 照 `branches`、`approvals` 整個欄位取代。交接讀它的來源 commit 上的設定。第 1 階段查得出來的只有 `testBasis`（`coverage.no_evidence`）和 `exampleTargets`（`coverage.example_target`：目標沒有預期相符的列命中），其他種類跟著各自的模組。來源上的 Workspace 設定讀不到或不合法時，覆蓋缺口照預設不擋 G2，`readiness.advisory` 多一項 `handoff.settings_unreadable`（種類是檢查沒有完成；不屬於節點，`finding` 帶 `file: 'workspace.json'`、不帶 `node`，D483 (5)）；不合法的設定本身由 validate 擋 merge（D483 (4)）。
 - Review 歸檔的設定〔共識：D291〕：`review.archive.waitHours`（1–168，預設 24）、`review.archive.offPeakHour`（0–23，UTC 的整點，預設 3）、`review.archive.maxCommitBytes`（256 KiB–8 MiB，預設 1 MiB），意思見 [27](27-review.md) §4 第 9 點。
 
 ### 2.1 兩層儲存〔共識：D72〕
