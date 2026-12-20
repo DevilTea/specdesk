@@ -4,7 +4,7 @@ import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isRecord, type Diagnostic } from '../../domain/validation'
 import { anchorsOf } from './anchors'
 import { activeProofLimits } from './check-limits'
-import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions } from './expression-compile'
+import { ANCHOR_ASSUME_NAME, closureOf, compileAnchorAssume, compileDefinitions, computedFollowUps } from './expression-compile'
 import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expression-world'
 import { lifecycleCompiledName, lifecycleElementIdOfName } from './lifecycle-elements'
 import type { StoredNounType, StoredScalarType } from './noun-type'
@@ -91,6 +91,8 @@ export function sampleDefinition(world: ExpressionWorld, id: string): Definition
 function compute(world: ExpressionWorld, id: string): DefinitionSampling | undefined {
 	const subject = world.definition(id) ?? world.property(id)
 	if (!subject) return undefined
+	// `followUp` 寫了由定義算出的名詞（D486 (1)，B 級）：給的值會被定義蓋掉，不檢查。
+	if (!('kind' in subject) && computedFollowUps(world, subject).length > 0) return undefined
 	const closure = closureOf(world, [id])
 	if (closure.problems.length > 0) return undefined
 	const compiled = compileDefinitions(world, closure)

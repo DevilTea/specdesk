@@ -15,6 +15,8 @@ import type { ExpressionWorld, WorldDefinition, WorldProperty } from './expressi
 import { indexExampleLifecycles, indexInvariantAnchors, indexWorld } from './index-contributors'
 import type { InvariantAnchor, InvariantAnchorIndex } from './invariant-anchors'
 import { lifecycleElementsDigest } from './lifecycle-elements'
+import { definedByOf } from './defined-by'
+import { setReferences } from './noun-type'
 import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
 
 /**
@@ -25,6 +27,9 @@ import { LIFECYCLE_RESOURCE_KIND, RULE_PARENT_FIELD } from './schema'
  *   `getExpressionDependencies` 的直接依賴（測試比對）。決策表的邊是欄的來源（名詞、公式、Predicate）和輸出的 `{ noun }`（設計第三版 §4.2）；
  *   Lifecycle 欄是對 Lifecycle 資源的直接引用，照 D147 已經在 Impact 裡。都從存放的格式算，所以有錯、編譯不過的定義照樣算得出 Impact。整個
  *   Workspace 一張圖，從衍生索引算。
+ * - **建模擴充的邊**（21 §5〔共識：D468〕）：名詞到它的 `definedBy`（公式、Predicate，或輸出所在的決策表）；`set` 名詞（包括 list 欄位的集合）到它的 `of`；公式、Predicate 和決策表的
+ *   輸入欄到 `{ output }` 的輸出所在的決策表（輸出不是節點，算到持有它的表，和例子表的輸出欄一致）。名詞的值包括 `definedBy`（{@link valueDigest}）。
+ *   這樣「定義改了 → 由它算出的名詞 → 讀那個名詞的公式、決策表、例子列」沿同一張圖遞移，交接（D362）和矛盾檢查的範圍也用同一份（{@link valueDependencies}）。
  * - **值的語意改變**（{@link valueDigest}）：名詞的 `type`（包括單位、欄位的 `key`、enum 的 `value`；不含元素的 `title`，那是說明文字）；
  *   公式的 `type` 和運算式；Predicate 的運算式；決策表的欄、輸出的 ID 和型別、hit policy、`deny`、規則（ID、`when`、`then`，順序）、不可能的
  *   組合（ID、`when`）和 guard（不含 `key`、`title`、理由，11 §2〔推得：D147、D330〕、設計第三版 §4.2）；定義出現、消失，或實際的刪除狀態改變（Feature 軟刪除、復原時，它底下 Rule 的定義也算）。只改 `key`、`title`、statement 是說明文字，不在這裡：
@@ -84,7 +89,7 @@ function typeValue(type: unknown): unknown {
 /** 一個名詞或定義的「值」的 digest（見檔頭）；不存在時是 undefined。 */
 export function valueDigest(world: ExpressionWorld, id: string): string | undefined {
 	const noun = world.noun(id)
-	if (noun) return sha256({ kind: 'noun', deleted: noun.deleted, type: typeValue(noun.data.type) })
+	if (noun) return sha256({ kind: 'noun', deleted: noun.deleted, type: typeValue(noun.data.type), ...(noun.data.definedBy === undefined ? {} : { definedBy: noun.data.definedBy }) })
 	const table = world.decisionTable(id)
 	if (table) return sha256({ kind: 'decisionTable', deleted: table.deleted, value: tableValue(table.table) })
 	const definition = world.definition(id)
@@ -109,9 +114,30 @@ function tableValue(table: JsonObject): unknown {
 	}
 }
 
-/** 一張決策表直接依賴的名詞和定義：欄的來源和輸出的 `{ noun }`（見檔頭的依賴圖）。 */
-export function tableDependencies(table: JsonObject): readonly string[] {
-	return [...new Set(decisionTableReferences(table).filter(reference => reference.kind !== 'lifecycle').map(reference => reference.target))].sort()
+/** 一張決策表直接依賴的名詞和定義：欄的來源和輸出的 `{ noun }`；`{ output }` 欄算到輸出所在的決策表（見檔頭的依賴圖）。 */
+export function tableDependencies(world: ExpressionWorld, table: JsonObject): readonly string[] {
+	return [...new Set(decisionTableReferences(table).filter(reference => reference.kind !== 'lifecycle').map(reference => reference.kind === 'output' ? worldOutputs(world).get(reference.target)?.table.id ?? reference.target : reference.target))].sort()
+}
+
+/** 一個名詞直接依賴的名詞和定義（D468，見檔頭「建模擴充的邊」）：`definedBy` 指到的公式、Predicate 或輸出所在的決策表，`set` 的 `of`。 */
+export function nounDependencies(world: ExpressionWorld, nounId: string): readonly string[] {
+	const noun = world.noun(nounId)
+	if (!noun) return []
+	const found = new Set<string>()
+	for (const reference of setReferences(noun.data.type)) found.add(reference.target)
+	const definedBy = definedByOf(noun.data)
+	if (definedBy) found.add(definedBy.kind === 'output' ? worldOutputs(world).get(definedBy.target)?.table.id ?? definedBy.target : definedBy.target)
+	found.delete(nounId)
+	return [...found].sort()
+}
+
+/** 依賴圖上一個節點（名詞、公式、Predicate、決策表）直接依賴的節點；其他 ID 是空的。 */
+export function valueDependencies(world: ExpressionWorld, id: string): readonly string[] {
+	if (world.noun(id)) return nounDependencies(world, id)
+	const definition = world.definition(id)
+	if (definition) return directDependencies(world, definition)
+	const table = world.decisionTable(id)
+	return table ? tableDependencies(world, table.table) : []
 }
 
 /** 一個定義直接依賴的名詞和定義（見檔頭的依賴圖）。 */
@@ -139,6 +165,8 @@ function referencedValues(world: ExpressionWorld, references: readonly Expressio
 			// 決策表輸出的 enum 值不是公式能引用的 enum（`expression-compile.ts` 報引用不存在），不算依賴。
 			if (holder && holder.kind !== 'decisionTable' && holder.id !== self) found.add(holder.id)
 		}
+		// 決策表的輸出（D468）：算到輸出所在的決策表。
+		else if (reference.kind === 'output') found.add(worldOutputs(world).get(reference.target)?.table.id ?? reference.target)
 		else found.add(reference.target)
 	}
 	return [...found].sort()
@@ -217,7 +245,10 @@ export function expressionDependents(head: DerivedIndex, base: DerivedIndex | un
 		for (const dependency of directDependencies(headWorld, definition)) dependents.set(dependency, [...(dependents.get(dependency) ?? []), definition.id])
 	}
 	for (const table of headWorld.decisionTables()) {
-		for (const dependency of tableDependencies(table.table)) dependents.set(dependency, [...(dependents.get(dependency) ?? []), table.id])
+		for (const dependency of tableDependencies(headWorld, table.table)) dependents.set(dependency, [...(dependents.get(dependency) ?? []), table.id])
+	}
+	for (const noun of headWorld.nouns()) {
+		for (const dependency of nounDependencies(headWorld, noun.id)) dependents.set(dependency, [...(dependents.get(dependency) ?? []), noun.id])
 	}
 	const reached = new Map<string, string>()
 	const queue = [...seeds.entries()]

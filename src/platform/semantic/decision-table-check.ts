@@ -21,7 +21,7 @@ import {
 import { crossModelCheck, type CrossModelView } from './cross-model-check'
 import { compileDecisionTable, compiledName, compileWhen, idOf, sameValue, storedInputs, storedRegion, storedValue, type StoredRegion } from './decision-table-compile'
 import { formulaScalarType } from './expression-compile'
-import { ExpressionWorld, worldFromSource } from './expression-world'
+import { ExpressionWorld, worldFromSource, worldOutputs } from './expression-world'
 import { lifecycleDomainResolver } from './lifecycle-check'
 import type { LifecycleModel } from './lifecycle-model'
 import { readSemanticNode, type SemanticSource } from './nodes'
@@ -258,6 +258,23 @@ async function resolveColumn(column: StoredColumn, context: DecisionTableContext
 		return { id: column.id, kind, target, display: result.display ?? column.id, type: { type: 'states', states: result.states }, deleted: result.deleted, label: value => typeof value === 'string' && label ? label(value) : String(value), ...(result.model ? { model: result.model } : {}) }
 	}
 	const at = jsonPointer(path, kind)
+	if (kind === 'output') {
+		// 另一張決策表的輸出（D468）：值域是那個輸出的型別（每張表各自檢查，交接的假設說明照舊）。循環由依賴圖報（`definition-graph.ts`）。
+		const output = worldOutputs(world).get(target)
+		if (!output) {
+			const other = world.noun(target) ? 'noun' : world.definition(target)?.kind
+			if (other) add('error', 'decision_table.source_kind', at, `${target} is a ${other}, not a decision table output; write { ${other}: … } to read it (11 §8).`, target)
+			else add('error', 'decision_table.source_missing', at, `The column reads the decision table output ${target}, which does not exist in this change set (D110, D468).`, target)
+			return undefined
+		}
+		const type = decisionScalar(output.type)
+		if (!type) {
+			add('error', 'decision_table.source_kind', at, `The decision table output ${target} has no type that resolves, so the column has no type (11 §8, D468).`, target)
+			return undefined
+		}
+		if (output.table.deleted && output.table.rule !== context.rule) add('warning', 'decision_table.source_deleted', at, `The column reads the decision table output ${target}, whose Rule is deleted (D58, D110).`, target)
+		return { id: column.id, kind, target, display: `${output.table.key}.${output.key}`, type, deleted: output.table.deleted, label: enumLabel }
+	}
 	if (kind === 'noun') {
 		const noun = world.noun(target)
 		if (!noun) {

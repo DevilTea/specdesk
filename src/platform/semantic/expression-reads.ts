@@ -8,9 +8,10 @@ import { matchDecisionTable } from 'bedrock/decision'
 import { localDefinitionTypes, validateDecisionTable, type StoredDecisionTable, type StoredValue } from './decision-table'
 import { compileForCheck, uncompiledReason, type ResolvedColumn } from './decision-table-check'
 import { compiledName, idOf, literalFor, storedValue } from './decision-table-compile'
+import { resolveOutputName } from './defined-by-key-view'
 import { closureOf, definitionDependencies, definitionText, evaluateDefinitions, formulaScalarType, typeSummary, type DefinitionDependencies, type EvaluationValue } from './expression-compile'
 import { claimChecks, SAMPLING_VALIDATE_BUDGET, type ClaimCheck } from './expression-sampling'
-import type { ExpressionWorld } from './expression-world'
+import { worldOutputs, type ExpressionWorld } from './expression-world'
 import { exampleRowResults, type ExampleRowResult } from './examples-check'
 import { indexExamplesContext, indexLifecycleResolver, indexWorld } from './index-contributors'
 import { nameMatch } from './names'
@@ -203,7 +204,13 @@ async function evaluateDefinitionsInIndex(index: DerivedIndex, input: Evaluation
 	const ids = requested.filter(id => world.definition(id) !== undefined)
 	const tableIds = requested.filter(id => world.decisionTable(id) !== undefined)
 	const inputs: Record<string, unknown> = {}
-	for (const [name, value] of Object.entries(input.inputs)) inputs[resolve(name, ['noun'], 'a noun')] = value
+	for (const [name, value] of Object.entries(input.inputs)) {
+		// 公式和 Predicate 讀的決策表輸出（D468）：寫 `<表>.<輸出>` 或輸出的 ID，給輸出的值（照輸出的型別寫）。
+		const output = !world.noun(name) && (name.includes('.') || worldOutputs(world).has(name)) ? resolveOutputName(world, name) : undefined
+		if (output && 'id' in output && worldOutputs(world).has(output.id)) inputs[output.id] = value
+		else if (output && 'problem' in output && name.includes('.')) throw new SemanticReadError('semantic.invalid_query', output.problem)
+		else inputs[resolve(name, ['noun'], 'a noun')] = value
+	}
 	// 決策表（W-03e）：編譯好的表，以及欄的來源裡的公式和 Predicate（用同樣的名詞值算）。
 	const tables: { id: string; outcome: Awaited<ReturnType<typeof compileForCheck>> }[] = []
 	for (const id of tableIds) {
@@ -222,13 +229,14 @@ async function evaluateDefinitionsInIndex(index: DerivedIndex, input: Evaluation
 	}
 	// 試算要的名詞：公式和 Predicate 的閉包，加上決策表直接讀的名詞；其他名詞是多給的，照 W-03d 拒絕。
 	if (tableIds.length > 0) {
-		const allowed = new Set([...closureOf(world, [...ids, ...columnDefinitions]).nouns, ...nounColumns])
+		const closure = closureOf(world, [...ids, ...columnDefinitions])
+		const allowed = new Set([...[...closure.nouns].filter(id => !closure.typeOnly.has(id)), ...closure.outputs, ...nounColumns])
 		const extra = Object.keys(inputs).filter(id => !allowed.has(id))
 		if (extra.length > 0) return { results: [], diagnostics: extra.map(id => ({ code: 'expression.input_unexpected', path: `/${id}`, message: `${id} is not a noun these formulas, predicates and decision tables read.` })), claim: EVALUATION_CLAIM }
 	}
 	const pick = (definitions: readonly string[]) => {
-		const nouns = closureOf(world, definitions).nouns
-		return tableIds.length === 0 ? inputs : Object.fromEntries(Object.entries(inputs).filter(([id]) => nouns.has(id)))
+		const closure = closureOf(world, definitions)
+		return tableIds.length === 0 ? inputs : Object.fromEntries(Object.entries(inputs).filter(([id]) => (closure.nouns.has(id) && !closure.typeOnly.has(id)) || closure.outputs.has(id)))
 	}
 	const outcome = ids.length > 0 ? evaluateDefinitions(world, ids, pick(ids), { comparisons: input.comparisons === true }) : { ok: true as const, results: new Map<string, EvaluationValue>() }
 	if (!outcome.ok) return { results: [], diagnostics: outcome.diagnostics, claim: EVALUATION_CLAIM }

@@ -596,6 +596,10 @@
       "anchor_predicate_unresolved": "The Predicate an invariant anchor names does not match a live Predicate. Check the spelling, or write its ID.",
       "anchor_predicate_ambiguous": "The name an invariant anchor gives for its Predicate matches more than one definition. Write its ID, or rename the duplicates.",
       "anchor_assume_misplaced": "Only an invariant anchor that links a Predicate can have an assume.",
+      "defined_by_invalid": "A noun’s definedBy is exactly one of formula, predicate or output, naming what computes the noun by its ID.",
+      "defined_by_unresolved": "The formula, predicate or decision table output a noun’s definedBy names does not match a live definition. Check the name (an output is written table.output), or write its ID.",
+      "defined_by_ambiguous": "The name in a noun’s definedBy matches more than one definition. Write its ID, or rename the duplicates.",
+      "dependency_cycle": "A value depends on itself through nouns computed by definedBy, formulas, predicates or decision tables. Break the loop.",
       "anchor_assume_invalid": "An anchor's assume is not valid: check its shape and references."
     },
     "gherkin": {
@@ -729,7 +733,11 @@
     "noun": {
       "set_of_missing": "A set noun’s of names nothing; it must name an enum noun.",
       "set_of_kind": "A set noun’s of names something other than an enum noun.",
-      "set_of_deleted": "A set noun’s of names an enum noun that is deleted."
+      "set_of_deleted": "A set noun’s of names an enum noun that is deleted.",
+      "defined_by_missing": "A noun’s definedBy names something that does not exist; it must name a formula, predicate or decision table output.",
+      "defined_by_kind": "A noun’s definedBy names something of the wrong kind for formula, predicate or output.",
+      "defined_by_type": "A noun computed by definedBy must have exactly its definition’s type: kind, scale, currency, unit, range, length, set and enum values.",
+      "defined_by_deleted": "A noun’s definedBy names a definition whose Rule is deleted."
     },
     "validation": {
       "unreadable_resource": "A Workspace file cannot be read; it was changed outside specdesk.",
@@ -785,7 +793,7 @@
     },
     "example": {
       "column_missing": "A column of the examples table reads something that does not exist.",
-      "column_kind": "A column of the examples table reads the wrong kind of thing, such as a noun without a type.",
+      "column_kind": "A column of the examples table reads the wrong kind of thing, such as a noun without a type, a computed noun as an input, or a noun without definedBy as an expected column.",
       "column_deleted": "A column of the examples table reads something that is deleted.",
       "lifecycle_missing": "A state column reads a Lifecycle that does not exist.",
       "member_missing": "A state column reads a member that the Lifecycle does not have.",
@@ -817,7 +825,8 @@
     "property": {
       "counterexample": "Some valid inputs make an authored property false.",
       "vacuous": "A property's assumption never holds, so the property checks nothing.",
-      "sampling_incomplete": "Sampling a property did not finish, for example because every second input was discarded."
+      "sampling_incomplete": "Sampling a property did not finish, for example because every second input was discarded.",
+      "follow_up_computed": "A property's followUp changes a noun computed by definedBy, which is not a free input. Change the nouns its definition reads instead."
     }
   },
   "diagnosticFallback": {

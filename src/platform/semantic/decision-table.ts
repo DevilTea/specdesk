@@ -70,6 +70,8 @@ export type StoredColumnSource =
 	| Readonly<{ noun: string }>
 	| Readonly<{ formula: string }>
 	| Readonly<{ predicate: string }>
+	/** 另一張決策表的輸出（D468）：值域是那個輸出的型別，循環是 B 級。 */
+	| Readonly<{ output: string }>
 	| Readonly<{ lifecycleId: string; member?: readonly string[] }>
 export type StoredColumn = Readonly<{ id: string; source: StoredColumnSource }>
 export type StoredOutputType = StoredScalarType | Readonly<{ noun: string }>
@@ -96,19 +98,20 @@ export type StoredDecisionTable = Readonly<{
 }>
 
 /** 欄的來源種類。 */
-export type ColumnSourceKind = 'noun' | 'formula' | 'predicate' | 'lifecycle'
+export type ColumnSourceKind = 'noun' | 'formula' | 'predicate' | 'output' | 'lifecycle'
 
 export function columnSourceKind(source: StoredColumnSource): ColumnSourceKind {
 	if (Object.hasOwn(source, 'lifecycleId')) return 'lifecycle'
 	if (Object.hasOwn(source, 'noun')) return 'noun'
 	if (Object.hasOwn(source, 'formula')) return 'formula'
+	if (Object.hasOwn(source, 'output')) return 'output'
 	return 'predicate'
 }
 
-/** 欄的來源指向的 ID（名詞、公式、Predicate 的 ID；Lifecycle 是 `lifecycleId`）。 */
+/** 欄的來源指向的 ID（名詞、公式、Predicate、決策表輸出的 ID；Lifecycle 是 `lifecycleId`）。 */
 export function columnSourceTarget(source: StoredColumnSource): string {
 	const record = source as Readonly<Record<string, unknown>>
-	return String(record.lifecycleId ?? record.noun ?? record.formula ?? record.predicate)
+	return String(record.lifecycleId ?? record.noun ?? record.formula ?? record.predicate ?? record.output)
 }
 
 /** 判斷「兩個欄同一個來源」用的字串。 */
@@ -551,10 +554,10 @@ function titleField(value: Record<string, unknown>, path: string, add: Add): voi
 		add(jsonPointer(path, 'title'), 'title is one line of text that is not empty; leave it out when there is none.')
 }
 
-/** 欄的來源：`{ noun }`、`{ formula }`、`{ predicate }`（定義的內部 ID），或 `{ lifecycleId, member? }`。 */
+/** 欄的來源：`{ noun }`、`{ formula }`、`{ predicate }`、`{ output }`（定義、決策表輸出的內部 ID，D468），或 `{ lifecycleId, member? }`。 */
 function sourceOf(value: unknown, path: string, add: Add): StoredColumnSource | undefined {
 	if (!isRecord(value)) {
-		add(path, 'source is { noun }, { formula }, { predicate } or { lifecycleId, member? } (11 §8).')
+		add(path, 'source is { noun }, { formula }, { predicate }, { output } or { lifecycleId, member? } (11 §8, D468).')
 		return undefined
 	}
 	if (Object.hasOwn(value, 'lifecycleId')) {
@@ -571,9 +574,9 @@ function sourceOf(value: unknown, path: string, add: Add): StoredColumnSource | 
 		}
 		return ok ? value as StoredColumnSource : undefined
 	}
-	const kinds = ['noun', 'formula', 'predicate'].filter(kind => Object.hasOwn(value, kind))
+	const kinds = ['noun', 'formula', 'predicate', 'output'].filter(kind => Object.hasOwn(value, kind))
 	if (kinds.length !== 1 || Object.keys(value).length !== 1) {
-		add(path, 'source is exactly one of { noun }, { formula }, { predicate }, or { lifecycleId, member? } (11 §8).')
+		add(path, 'source is exactly one of { noun }, { formula }, { predicate }, { output }, or { lifecycleId, member? } (11 §8, D468).')
 		return undefined
 	}
 	const target = value[kinds[0]!]
@@ -763,7 +766,7 @@ export function normalizeDecisionTable(table: StoredDecisionTable): JsonObject {
 }
 
 /** 表裡指向其他資源的引用（衍生索引用），位置相對於 Rule。 */
-export type DecisionTableReference = Readonly<{ path: string; kind: 'noun' | 'formula' | 'predicate' | 'lifecycle' | 'typeNoun'; target: string }>
+export type DecisionTableReference = Readonly<{ path: string; kind: 'noun' | 'formula' | 'predicate' | 'output' | 'lifecycle' | 'typeNoun'; target: string }>
 
 export function decisionTableReferences(table: unknown): readonly DecisionTableReference[] {
 	if (!isRecord(table)) return []
@@ -772,7 +775,7 @@ export function decisionTableReferences(table: unknown): readonly DecisionTableR
 		for (const [index, column] of table.inputs.entries()) {
 			const source = isRecord(column) && isRecord(column.source) ? column.source : undefined
 			if (!source) continue
-			for (const kind of ['lifecycleId', 'noun', 'formula', 'predicate'] as const) {
+			for (const kind of ['lifecycleId', 'noun', 'formula', 'predicate', 'output'] as const) {
 				if (isUuidV7(source[kind])) found.push({ path: `/decisionTable/inputs/${index}/source/${kind}`, kind: kind === 'lifecycleId' ? 'lifecycle' : kind, target: source[kind] })
 			}
 		}

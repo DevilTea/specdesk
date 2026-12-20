@@ -27,8 +27,10 @@ import { lifecycleModelOf, type LifecycleModel } from './lifecycle-model'
 import { decorateLifecycleRefs, type LifecycleModelSource } from './lifecycle-refs'
 import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './nodes'
 import { statementUnmarkedNumbers, type UnmarkedNumbers } from './normalization'
-import { resolveName } from './names'
+import { resolveName, sourceNameTable } from './names'
 import { nounTypeKeyView, setReferences } from './noun-type'
+import { DEFINED_BY_FIELD, definedByOf } from './defined-by'
+import { definedByKeyView } from './defined-by-key-view'
 import { compareFeatureRanks, compareRules } from './rule-rank'
 import { chaptersOf, type Chapter } from './chapters'
 import {
@@ -409,6 +411,8 @@ async function findNodeById(source: SemanticSource, id: string, options: Semanti
 			}
 			typed = nounView(new ExpressionWorld(resources), id)
 		}
+		// 由定義算出的名詞（D468，`defined-by-key-view.ts`）：`definedBy` 寫回會解析回同一個 ID 時寫名稱（輸出寫 `<表>.<輸出>`）。
+		if (kind === 'noun' && Object.hasOwn(read.data, DEFINED_BY_FIELD)) data.definedBy = await definedByReadView(source, id, read, skipped)
 		const unmarked = kind === 'rule' && !read.deleted && !viaParent ? statementUnmarkedNumbers(read.data) : []
 		return {
 			view: {
@@ -807,4 +811,40 @@ export class SemanticReadError extends Error {
 		this.name = 'SemanticReadError'
 		this.code = code
 	}
+}
+
+/**
+ * 讀名詞的 `definedBy`（D468，`defined-by-key-view.ts`）：只多讀它指到的定義所在的 Rule（公式、Predicate 照名稱表找到持有的 Rule；輸出逐一讀 Rule，
+ * 找到持有它的表就停），名稱照整個來源的名稱表（依內容戳記快取，`names.ts`）解析，所以寫名稱還是 ID 的判斷和讀整個 Workspace 相同。
+ */
+async function definedByReadView(source: SemanticSource, id: string, read: Readonly<{ deleted: boolean; data: JsonObject }>, skipped: Diagnostic[]): Promise<JsonValue> {
+	const names = await sourceNameTable(source)
+	for (const item of names.unreadable) {
+		const path = `semantic/${item.kind}s/${item.id}.json`
+		if (!skipped.some(entry => entry.path === path)) skipped.push({ code: 'semantic.unreadable_resource', path, message: 'This file cannot be read, so it was left out when resolving definedBy; it was changed outside specdesk.' })
+	}
+	const resources: WorldResource[] = [{ kind: 'noun', id, deleted: read.deleted, data: read.data }]
+	const readRule = async (rule: string): Promise<WorldResource | undefined> => {
+		const stored = await source.collection('rule').read(rule).catch((error: unknown) => {
+			if (error instanceof PersistenceError) return undefined
+			throw error
+		})
+		return stored && isRecord(stored.data) ? { kind: 'rule', id: rule, deleted: stored.deleted, data: stored.data as JsonObject } : undefined
+	}
+	const target = definedByOf(read.data)
+	if (target && target.kind !== 'output') {
+		const holder = names.byId(target.target)?.resource
+		const rule = holder === undefined ? undefined : await readRule(holder)
+		if (rule) resources.push(rule)
+	}
+	else if (target) {
+		for (const rule of await source.collection('rule').ids()) {
+			const found = await readRule(rule)
+			const table = found?.data.decisionTable
+			if (!found || !isRecord(table) || !Array.isArray(table.outputs) || !table.outputs.some(output => isRecord(output) && output.id === target.target)) continue
+			resources.push(found)
+			break
+		}
+	}
+	return definedByKeyView(read.data.definedBy, new ExpressionWorld(resources, names))
 }

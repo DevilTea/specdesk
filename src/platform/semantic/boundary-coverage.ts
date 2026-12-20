@@ -3,6 +3,7 @@ import { getExpressionComparisons } from 'bedrock/expression'
 import { isRecord } from '../../domain/validation'
 import { isDecimalString, latticeScale, type StoredCondition, type StoredDecisionTable } from './decision-table'
 import type { ExampleRowFacts } from './examples-check'
+import { definedByOf } from './defined-by'
 import { closureOf, compileDefinitions, formulaScalarType } from './expression-compile'
 import type { ExpressionWorld } from './expression-world'
 import type { StoredScalarType } from './noun-type'
@@ -18,7 +19,7 @@ import type { StoredScalarType } from './noun-type'
  *   （例如一條規則寫 `lte 20000`、另一條寫 `gt 20000`）。
  * - **涵蓋**：每個切換點都有一列落在上面，門檻才算「兩側都有例子」。算的列是整個 Workspace 裡求值時實際算到那個比較（或 match 了那張表）的列，來自例子表的一致性
  *   檢查（`examples-check.ts` 的 {@link ExampleRowFacts}）；PBT 的樣本不是例子，不算（設計第三版 §3.8）。
- * - **值域端點**另外計數：這條 Rule 自己的公式宣告的 `min`、`max`，和它的公式、Predicate 讀的純量名詞、決策表的名詞欄宣告的 `min`、`max`；有一列的值剛好是那個端點
+ * - **值域端點**另外計數：這條 Rule 自己的公式宣告的 `min`、`max`，和它的公式、Predicate 讀值的純量名詞、決策表的名詞欄宣告的 `min`、`max`（由定義算出的名詞不算，D468）；有一列的值剛好是那個端點
  *   就算涵蓋。名詞的值只看求值時算到這條 Rule 的列。
  * - 主張寫「例子 N 列；門檻 k／n 兩側都有例子；值域端點 i／j」。沒涵蓋的切換點附在結果裡；建議的例子列（D347 第 3 點）在 `boundary-suggestions.ts`。
  */
@@ -107,7 +108,7 @@ export function ruleBoundaries(world: ExpressionWorld, ruleId: string): RuleBoun
 	const nouns = new Set<string>()
 	if (own.length > 0) {
 		const closure = closureOf(world, own.map(definition => definition.id))
-		for (const noun of closure.nouns) nouns.add(noun)
+		for (const noun of closure.nouns) if (!closure.typeOnly.has(noun)) nouns.add(noun)
 		if (closure.problems.length === 0) {
 			const compiled = compileDefinitions(world, closure)
 			const comparisons = compiled.result.valid ? getExpressionComparisons(compiled.result.data) ?? [] : []
@@ -162,7 +163,9 @@ export function ruleBoundaries(world: ExpressionWorld, ruleId: string): RuleBoun
 			}
 		}
 	}
+	// 由定義算出的名詞（有 `definedBy`，D468）不是例子表的輸入，例子列給不了它的值，所以不算值域端點（否則是永遠補不上的缺口）；只當型別讀的名詞（`{ noun }` 型別）也不算。
 	for (const noun of [...nouns].sort()) {
+		if (definedByOf(world.noun(noun)?.data)) continue
 		const type = world.noun(noun)?.type
 		for (const bound of ['min', 'max'] as const) {
 			const value = type && type.type !== 'list' ? numericBound(type, bound) : undefined

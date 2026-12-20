@@ -177,7 +177,8 @@ function readableValue(world: ExpressionWorld, lifecycles: LifecycleLookup, sour
 async function valuesExample(index: DerivedIndex, world: ExpressionWorld, ruleId: string): Promise<RuleReadingExample | undefined> {
 	const prepared = world.definitionsOf(ruleId).flatMap((definition) => {
 		const ready = prepareEvaluation(world, [definition.id])
-		return ready.ok ? [{ definition, nouns: [...ready.nouns], evaluate: ready.evaluate }] : []
+		// 讀決策表輸出的定義（D468）要先決策，這裡只用列給的名詞，不列它。
+		return ready.ok && ready.outputs.size === 0 ? [{ definition, nouns: [...ready.nouns], evaluate: ready.evaluate }] : []
 	})
 	if (prepared.length === 0) return undefined
 	// 示範這條 Rule 的 Scenario 先（D439 (7)），依 ID；之後是其他算到它的。
